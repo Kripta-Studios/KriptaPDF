@@ -38,9 +38,6 @@
 #define KP2_BV(v) __asm__("" : "+x"(v))
 #endif
 
-#if defined(KRIPTA_KP2_SLOTS)
-#define KP2_SLOTS KRIPTA_KP2_SLOTS
-#endif
 #ifndef KP2_W0
 #define KP2_W0 16      /* primera ventana de Brent (vueltas); censo: RESULTADO_KRETPORT2.md */
 #endif
@@ -49,9 +46,6 @@
 #endif
 #ifndef KP2_SLOTS
 #define KP2_SLOTS 3
-#endif
-#if defined(KRIPTA_KP2_SLOTS_T)
-#define KP2_SLOTS_T KRIPTA_KP2_SLOTS_T
 #endif
 #ifndef KP2_SLOTS_T
 #define KP2_SLOTS_T KP2_SLOTS   /* ranuras de los núcleos con trampa */

@@ -73,12 +73,8 @@
     defined(KRIPTA_I60_XREF) || \
     defined(KRIPTA_V4P) || \
     defined(KRIPTA_V4G) || \
-    defined(KRIPTA_K5U_KIB) || \
-    defined(KRIPTA_I60_ZONA_KIB) || \
-    defined(KRIPTA_K32_MASK) || \
     defined(KRIPTA_P6) || \
     defined(KRIPTA_P6_FM) || \
-    defined(BP_P3_PASO) || \
     defined(BP_P6_MIN_PX) || \
     defined(BP_P6_TROZO_PX) || \
     defined(BP_P6_FM_MASCARA) || \
@@ -112,8 +108,6 @@
     defined(KRIPTA_KP_TROZOS) || \
     defined(KRIPTA_KP2_CEB) || \
     defined(KRIPTA_KP2_FIRM) || \
-    defined(KRIPTA_KP2_SLOTS) || \
-    defined(KRIPTA_KP2_SLOTS_T) || \
     defined(KRIPTA_G4_OCLU_BLQ) || \
     defined(KRIPTA_G4_OCLU_FRANJA_LOG2) || \
     defined(KRIPTA_G4_OCLU_MAX_MIB) || \
@@ -127,7 +121,6 @@
     defined(KRIPTA_OV2_PAREJAS) || \
     defined(KRIPTA_OV2_LOTE_MIB) || \
     defined(KRIPTA_OV2_RAMPA) || \
-    defined(KRIPTA_FIJO_FONDO_PX) || \
     defined(KRIPTA_FIJO_OBJSTM) || \
     defined(KRIPTA_FIJO_FRANJAS) || \
     defined(KRIPTA_AO_TUB) || \
@@ -136,15 +129,11 @@
     defined(KRIPTA_BAO_SLOTS) || \
     defined(KRIPTA_A2) || \
     defined(KRIPTA_H1_IDX) || \
-    defined(KRIPTA_AO_TROZO_KIB) || \
     defined(KRIPTA_AO_VENT) || \
-    defined(KRIPTA_AO_ZONA_KIB) || \
-    defined(KRIPTA_AO_MIN_KIB) || \
     defined(KRIPTA_G2_FUSION_MAX_PX) || \
     defined(KRIPTA_G2_FUSION_COLA_MIB) || \
     defined(KRIPTA_G2_FUSION_TRABAJO_KIB) || \
-    defined(KRIPTA_G2_FUSION_GRANDE_PX) || \
-    defined(KRIPTA_G2_FUSION_LDUMAX)
+    defined(KRIPTA_G2_FUSION_GRANDE_PX)
 #error "KX: estas macros las fija src/kripta_profile.h; use solo -DKRIPTA_BASELINE"
 #endif
 

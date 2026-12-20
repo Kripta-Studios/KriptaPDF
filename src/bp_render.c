@@ -6710,12 +6710,7 @@ static int bp_k5_exec_multi(bp_doc *doc, bp_arena *arena, const bp_val **stms, i
         }
         if (!ao_hecho)
 #endif
-#if defined(KRIPTA_K5U_KIB)
-        /* K5U (criba_conjunta): también los flujos Flate de al menos KRIPTA_K5U_KIB comprimidos. */
-        if (sg->mode == BP_CR_FLATE && (sg->len >= 2u * chunk || sg->len >= (size_t)KRIPTA_K5U_KIB * 1024u)) {
-#else
         if (sg->mode == BP_CR_FLATE && sg->len >= 2u * chunk) {
-#endif
             for (int t = 0; t < BP_PBIN_MAX_SLOTS; t++) ctx->slots[t].active = false;
             k->consumed = 0;
             bp_par_flate_opts o;

@@ -41,27 +41,15 @@
 #endif
 
 /* Parámetros: solo kripta_profile.h define KRIPTA_*; aquí, nombres propios. */
-#if defined(KRIPTA_AO_TROZO_KIB)
-#define AO_TROZO ((size_t)KRIPTA_AO_TROZO_KIB * 1024u)
-#else
 #define AO_TROZO ((size_t)1024u * 1024u)
-#endif
 #if defined(KRIPTA_AO_VENT)
 #define AO_VENT KRIPTA_AO_VENT
 #else
 #define AO_VENT 16
 #endif
 #define AO_RESTA 2
-#if defined(KRIPTA_AO_ZONA_KIB)
-#define AO_ZONA ((size_t)KRIPTA_AO_ZONA_KIB * 1024u)
-#else
 #define AO_ZONA ((size_t)1024u * 1024u)
-#endif
-#if defined(KRIPTA_AO_MIN_KIB)
-#define AO_MIN ((size_t)KRIPTA_AO_MIN_KIB * 1024u)
-#else
 #define AO_MIN ((size_t)64u * 1024u)
-#endif
 #if AO_VENT < 2 || AO_VENT > BP_PBIN_MAX_SLOTS
 #error "KRIPTA_AO_VENT fuera de [2, BP_PBIN_MAX_SLOTS]"
 #endif

@@ -40,8 +40,6 @@
  *   - antes de interpolar el color se mira si el pixel ya es de un triangulo posterior (no se calcula ni
  *     se intenta el maximo atomico de un triangulo que pierde); camino de un solo centro de pixel sin
  *     coeficientes ni division salvo si acierta (bp_g2_px1); trabajos de 512 KiB (G2: 256);
- *   - KRIPTA_G2_FUSION_LDUMAX (opcional, solo arm64 con Clang): maximo atomico de una instruccion
- *     (__atomic_fetch_max: LDUMAX de LSE) en lugar del bucle de comparar e intercambiar.
  *
  * G4 (encargo 4, -DKRIPTA_G4_OCLU, opcional): los trabajos de filas no se pintan en la fase 3; se guardan con
  * las cajas de sus bloques y una fase 5 los recorre de atras hacia delante con oclusion por teselas
@@ -148,18 +146,7 @@ static inline uint8_t bp_g2_canal_8(uint32_t u) {
     return (uint8_t)((u + 4u) >> 3);
 }
 
-#if defined(KRIPTA_G2_FUSION_LDUMAX) && KRIPTA_G2_FUSION_LDUMAX && defined(__aarch64__) && \
-    defined(__has_builtin)
-#if __has_builtin(__atomic_fetch_max)
-#define BP_G2_LDUMAX 1
-#endif
-#endif
 static inline void bp_g2_max(uint64_t *p, uint64_t v) {
-#ifdef BP_G2_LDUMAX
-    /* G3 (opcional): maximo atomico sin signo de una instruccion (LDUMAX con LSE); mismo resultado. */
-    (void)__atomic_fetch_max(p, v, __ATOMIC_RELAXED);
-    return;
-#endif
     uint64_t o = __atomic_load_n(p, __ATOMIC_RELAXED);
     while (o < v && !__atomic_compare_exchange_n(p, &o, v, true, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
     }

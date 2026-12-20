@@ -46,16 +46,6 @@ static int bp_i60_xref_flujo(const bp_par_flate_opts *o, bp_xref_par_ctx *xc, ui
     cfg.hilos = o->num_threads;
     cfg.mapa8 = bp_i60_xref_mapa;
     cfg.ctx = xc;
-#if defined(KRIPTA_I60_ZONA_KIB)
-    /* Ronda 2 (Kripta Studios, 2026-12-18; ronda2/PLAN.md §2): sobre G64 la zona por defecto de
-     * g60_flujo es KRIPTA_G60_ZONA_KIB = 1024 (G63); I60_XREF se midió con la de G61 (256). Esta
-     * macro fija la zona solo para el stream XRef. Solo cambia el reparto: el flujo y lo que recibe
-     * bp_xref_par_on_chunk son los mismos. */
-#if KRIPTA_I60_ZONA_KIB < 64 || KRIPTA_I60_ZONA_KIB > 4096
-#error "KRIPTA_I60_ZONA_KIB fuera de [64, 4096]"
-#endif
-    cfg.zona = (size_t)KRIPTA_I60_ZONA_KIB * 1024u;
-#endif
     return g60_flujo(&cfg, total_out);
 }
 
