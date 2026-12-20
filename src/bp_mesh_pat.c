@@ -5345,3 +5345,5 @@ int bp_render_tiling_pattern_fill(bp_doc *doc, bp_arena *arena, const bp_val *pa
 /* B1 (Kripta Studios, 2026-12-18): relleno con patrón por franjas. */
 #include "kripta_bg1_pat.inc"
 #endif
+
+#include "kripta_mallas.inc" /* sombreados de malla 4, 6 y 7 (Kripta Studios) */

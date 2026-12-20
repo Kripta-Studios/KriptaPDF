@@ -1377,6 +1377,25 @@ static void bp_render_shading(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
         return;
     }
 
+    if ((sh_type == 4 || sh_type == 6 || sh_type == 7) && sh_val->type == BP_VAL_STREAM) {
+        /* Mallas de triángulos y de parches (kripta_mallas.inc). */
+        if (smask_dict != NULL) {
+            size_t npx = (size_t)surf->w * (size_t)surf->h;
+            float *srgba = (float *)calloc(npx * 4u, sizeof(float));
+            if (!srgba) return;
+            bp_surface ts = {surf->w, surf->h, srgba, false, NULL};
+            bp_render_shading_mesh(doc, arena, sh_val, ctm, NULL, 1.0f, BP_BM_NORMAL, &ts);
+            float *lum = bp_render_smask_lum(doc, arena, fc, smask_dict, resources,
+                                             smask_ctm, clip_mask, surf->w, surf->h, num_threads, depth);
+            bp_composite_surface(surf, &ts, lum, alpha, bm, num_threads);
+            free(lum);
+            free(srgba);
+        } else {
+            bp_render_shading_mesh(doc, arena, sh_val, ctm, clip_mask, alpha, bm, surf);
+        }
+        return;
+    }
+
     if (smask_dict != NULL) {
         size_t npx = (size_t)surf->w * (size_t)surf->h;
         float *srgba = (float *)calloc(npx * 4u, sizeof(float));

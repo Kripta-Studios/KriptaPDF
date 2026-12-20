@@ -548,6 +548,9 @@ int bp_render_shading_type2_3(bp_doc *doc, bp_arena *arena, const bp_val *sh_dic
 int bp_render_shading_type5(bp_doc *doc, bp_arena *arena, const bp_val *sh_stm,
                             bp_mat ctm, const uint8_t *clip_mask,
                             float alpha, bp_blend_mode bm, bp_surface *surf, int num_threads);
+/* Sombreados de malla tipo 4, 6 y 7 (kripta_mallas.inc); 0 si dibujó, -1 si no. */
+int bp_render_shading_mesh(bp_doc *doc, bp_arena *arena, const bp_val *sh_stm, bp_mat ctm,
+                           const uint8_t *clip_mask, float alpha, bp_blend_mode bm, bp_surface *surf);
 int bp_render_shading_type5_rgba8(bp_doc *doc, bp_arena *arena, const bp_val *sh_stm,
                                   bp_mat ctm, int w, int h, uint8_t *out_rgba8, int num_threads);
 int bp_render_tiling_pattern_fill(bp_doc *doc, bp_arena *arena, const bp_val *pat_stm,
