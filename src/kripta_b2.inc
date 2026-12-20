@@ -34,9 +34,6 @@
 
 #include <sched.h>
 
-#ifndef KRIPTA_B2_LADO
-#define KRIPTA_B2_LADO 16
-#endif
 #if KRIPTA_B2_LADO < 1 || KRIPTA_B2_LADO > 4096
 #error "KRIPTA_B2_LADO fuera de [1, 4096]"
 #endif

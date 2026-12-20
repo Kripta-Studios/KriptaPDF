@@ -9,15 +9,15 @@
  * núcleo se compila en la misma unidad y con las mismas opciones que el bucle de K0 (con
  * -ffast-math, -ffp-contract=fast en los dos), y no hay reducciones entre píxeles, así que la
  * única libertad del compilador (contraer a*b+c en FMA) se aplica a la misma expresión.
- * Dos grupos (PLAN §4):
+ * Dos grupos:
  *  - KRIPTA_P6: núcleos con una sola operación redondeada por valor de salida (copia, un producto,
  *    un clamp): clip, premul, fondo. Ni -ffast-math (reasociación) ni la contracción FMA pueden
  *    darles otro resultado, así que son iguales a K0 por construcción.
  *  - KRIPTA_P6_FM (exige P6): núcleos con dos o más operaciones (a*(b*c), sumas de tres
  *    productos, x*255+0.5): con -ffast-math el compilador puede reasociar o contraer distinto en
- *    la copia noinline que en el bucle de K0 en línea (gcc lo hace: banco/prueba_p6.sh, nucleo 0
- *    con -march=native). Su igualdad no se demuestra leyendo: la decide la puerta RGB del Mac.
- * La puerta RGB del Mac (PLAN §7) y banco/prueba_p6.c comprueban el resultado frente a K0. */
+ *    la copia noinline que en el bucle de K0 en línea (gcc lo hace con el núcleo 0
+ *    y -march=native). Su igualdad no se demuestra leyendo: la decide la puerta RGB del Mac.
+ * La puerta RGB de Arena comprueba el resultado frente a K0. */
 #ifndef KRIPTA_P6_INC
 #define KRIPTA_P6_INC
 
@@ -25,16 +25,13 @@
 #error "KRIPTA_P6_FM exige KRIPTA_P6"
 #endif
 
-/* Ronda 2 (Kripta Studios, 2026-12-18): sitios de P6_FM. El bit k de
+/* Sitios de P6_FM (Kripta Studios, 2026-12-18). El bit k de
  * BP_P6_FM_MASCARA decide si el sitio k usa su núcleo; con el bit a 0 ese sitio ejecuta el bucle
  * de K0 en su sitio, como sin P6_FM. 0 comb (smask × clip), 1 caché u8, 2 caché /Alpha,
  * 3 caché /Luminosity, 4 superficie /Alpha, 5 superficie /Luminosity, 6 bandas /Alpha,
  * 7 bandas /Luminosity con /BC, 8 bandas /Luminosity, 9 LUT de /TR, 10 lum × clip.
- * El perfil no la fija (todos los sitios); solo la cambian los bancos del PC para aislar. */
+ * El perfil la fija a 0x7DF: todos los sitios salvo el 5. */
 #if defined(KRIPTA_P6_FM)
-#ifndef BP_P6_FM_MASCARA
-#define BP_P6_FM_MASCARA 0x7FFu
-#endif
 #define BP_P6_FM(k) ((((unsigned)(BP_P6_FM_MASCARA)) >> (k)) & 1u)
 #endif
 

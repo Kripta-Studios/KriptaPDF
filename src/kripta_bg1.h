@@ -27,9 +27,6 @@
 #endif
 
 /* Filas por franja del lienzo diferido: 16 filas de 1000 px en float RGBA son 256 KiB. */
-#ifndef KRIPTA_BG1_FILAS
-#define KRIPTA_BG1_FILAS 16
-#endif
 #if KRIPTA_BG1_FILAS < 1 || KRIPTA_BG1_FILAS > 4096
 #error "KRIPTA_BG1_FILAS fuera de [1, 4096]"
 #endif

@@ -501,9 +501,6 @@ static void f1_run_seq(const f1_seq *s, f1_ws *ws, f1_lanes *L, const int *list,
  *  - F2_MEZCLA: cuando una condición se cumple en al menos 1/4 de los carriles pero no en todos (con
  *    bloques pasa a menudo: un carril que ya escapó sigue en el lote hasta el cierre), las salidas y los
  *    contadores se escriben por mezcla con máscara en lugar de carril a carril. */
-#ifndef KRIPTA_F2_BLOQUE
-#define KRIPTA_F2_BLOQUE 1
-#endif
 #ifndef F2_SONDA_MIN
 #define F2_SONDA_MIN (2 * F1_L)   /* puntos mínimos del tramo para sondear (el fuzz lo baja a 1) */
 #endif

@@ -46,30 +46,6 @@
 #define OV2_MALLOC_PAR(n) OV2_MALLOC(n) /* parejas: si falla, se pinta sin parejas */
 #endif
 
-#ifndef KRIPTA_OV2_MIN_ACT
-#define KRIPTA_OV2_MIN_ACT 8192
-#endif
-#ifndef KRIPTA_OV2_FILAS
-#define KRIPTA_OV2_FILAS 32
-#endif
-#ifndef KRIPTA_OV2_TROZO
-#define KRIPTA_OV2_TROZO 65536 /* puntos por trozo de extracción */
-#endif
-#ifndef KRIPTA_OV2_EMPINADA
-#define KRIPTA_OV2_EMPINADA 1 /* filas enteras de aristas empinadas sin ramas */
-#endif
-#ifndef KRIPTA_OV2_PAREJAS
-#define KRIPTA_OV2_PAREJAS 1 /* recorrer juntas las aristas que se encuentran en un extremo en y */
-#endif
-#ifndef KRIPTA_OV2_LOTE_MIB
-#define KRIPTA_OV2_LOTE_MIB 64 /* memoria de franjas por lote */
-#endif
-#ifndef KRIPTA_OV2_RAMPA
-#define KRIPTA_OV2_RAMPA 1 /* parejas tendidas: tramo constante como rampa, sin ramas */
-#endif
-#ifndef KRIPTA_OV2_SUB
-#define KRIPTA_OV2_SUB 0
-#endif
 #if KRIPTA_OV2_MIN_ACT < 1024 || KRIPTA_OV2_FILAS < 1 || KRIPTA_OV2_FILAS > 1024 || KRIPTA_OV2_TROZO < 1024 || KRIPTA_OV2_LOTE_MIB < 1
 #error "OV2: parámetros fuera de rango"
 #endif

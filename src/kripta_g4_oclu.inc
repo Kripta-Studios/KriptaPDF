@@ -32,20 +32,8 @@
 #ifndef KRIPTA_G4_OCLU_INC
 #define KRIPTA_G4_OCLU_INC
 
-#ifndef KRIPTA_G4_OCLU_TESELA_LOG2
-#define KRIPTA_G4_OCLU_TESELA_LOG2 3 /* teselas de 8 x 8 px */
-#endif
-#ifndef KRIPTA_G4_OCLU_FRANJA_LOG2
-#define KRIPTA_G4_OCLU_FRANJA_LOG2 4 /* franjas de 16 filas (>= tesela) */
-#endif
-#ifndef KRIPTA_G4_OCLU_BLQ
-#define KRIPTA_G4_OCLU_BLQ 16 /* cuadrilateros por bloque de oclusion */
-#endif
 #if KRIPTA_G4_OCLU_FRANJA_LOG2 < KRIPTA_G4_OCLU_TESELA_LOG2
 #error "KRIPTA_G4_OCLU_FRANJA_LOG2 < KRIPTA_G4_OCLU_TESELA_LOG2"
-#endif
-#ifndef KRIPTA_G4_OCLU_MAX_MIB
-#define KRIPTA_G4_OCLU_MAX_MIB 512u /* bytes guardados como maximo; si se pasa, el resto se pinta como G3 */
 #endif
 #define BP_G4_T (1 << KRIPTA_G4_OCLU_TESELA_LOG2)
 #define BP_G4_F (1 << KRIPTA_G4_OCLU_FRANJA_LOG2)

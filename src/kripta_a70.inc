@@ -45,20 +45,11 @@
 #ifndef KRIPTA_K42
 #error "A70 reuses the K42 band kernel: KRIPTA_A70 requires KRIPTA_K42"
 #endif
-#ifndef KRIPTA_A70_MAXT
-#define KRIPTA_A70_MAXT 4
-#endif
 #if KRIPTA_A70_MAXT < 2 || KRIPTA_A70_MAXT > 16
 #error "A70 supports 2..16 band workers"
 #endif
-#ifndef KRIPTA_A70_MAX_MIB
-#define KRIPTA_A70_MAX_MIB 96
-#endif
 #if KRIPTA_A70_MAX_MIB < 8 || KRIPTA_A70_MAX_MIB > 512
 #error "A70 log budget must be 8..512 MiB"
-#endif
-#ifndef KRIPTA_A70_MIN_COMP_MIB
-#define KRIPTA_A70_MIN_COMP_MIB 16
 #endif
 #if KRIPTA_A70_MIN_COMP_MIB < 0 || KRIPTA_A70_MIN_COMP_MIB > 4096
 #error "A70 activation threshold must be 0..4096 MiB"

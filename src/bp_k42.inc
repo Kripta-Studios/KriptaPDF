@@ -21,16 +21,10 @@
  * Threads are created per qualifying flush and joined before returning, as
  * the final float to RGBA conversion already does. No spinning, no queue.
  */
-#ifndef KRIPTA_K42_MAXT
-#define KRIPTA_K42_MAXT 6
-#endif
 #if KRIPTA_K42_MAXT < 2 || KRIPTA_K42_MAXT > 16
 #error "K42 supports 2..16 band threads"
 #endif
 /* Work estimate in rough nanoseconds below which the flush stays serial. */
-#ifndef KRIPTA_K42_MIN_WORK
-#define KRIPTA_K42_MIN_WORK 2000000u
-#endif
 #define BP_K42_RECT_COST 16u
 #define BP_K42_MIN_ROWS 64
 

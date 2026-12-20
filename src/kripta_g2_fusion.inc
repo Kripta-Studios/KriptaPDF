@@ -50,15 +50,6 @@
 #error "KRIPTA_G2_FUSION requiere KRIPTA_G2_FIJO y KRIPTA_K31"
 #endif
 
-#ifndef KRIPTA_G2_FUSION_MAX_PX
-#define KRIPTA_G2_FUSION_MAX_PX (16u * 1024u * 1024u) /* bufer de 8 B/pixel: 128 MiB como maximo */
-#endif
-#ifndef KRIPTA_G2_FUSION_COLA_MIB
-#define KRIPTA_G2_FUSION_COLA_MIB 64u /* bytes copiados pendientes como maximo */
-#endif
-#ifndef KRIPTA_G2_FUSION_TRABAJO_KIB
-#define KRIPTA_G2_FUSION_TRABAJO_KIB 512u /* bytes por trabajo (aprox.): reparte el raster entre hilos (G3: 512; G2: 256) */
-#endif
 #define BP_G2_ORDEN_MAX ((1ull << 31) - 1ull) /* G3: 31 bits de orden y 33 de color (G2: 34 y 30) */
 #define BP_G2_BLQ 64 /* cuadrilateros por bloque del descarte por caja (G3) */
 
@@ -77,9 +68,6 @@ typedef struct bp_g2_trabajo {
     } d;
 } bp_g2_trabajo;
 
-#ifndef KRIPTA_G2_FUSION_GRANDE_PX
-#define KRIPTA_G2_FUSION_GRANDE_PX 32768u /* G3: caja de mas pixeles: el cuadrilatero se reparte por franjas */
-#endif
 #define BP_G2_FRANJA_PX 16384u /* G3: pixeles de caja por franja (aprox.) */
 
 typedef struct bp_g2_fus {

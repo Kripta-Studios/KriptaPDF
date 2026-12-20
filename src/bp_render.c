@@ -1536,9 +1536,6 @@ static inline int bp_hex_val(uint8_t c) {
 /* Kripta Studios, 2026-12-18, AGPL-3.0-only. Bounded prefetch queue.
  * A buffer is owned by exactly one of the consumer, the producer,
  * the FIFO or the free list. Only the producer advances the decoder. */
-#ifndef KRIPTA_K18_EXTRA
-#define KRIPTA_K18_EXTRA 8
-#endif
 #if KRIPTA_K18_EXTRA < 0 || KRIPTA_K18_EXTRA > 12
 #error "K18 supports 0..12 additional reader buffers"
 #endif
@@ -6569,12 +6566,6 @@ static int bp_k5_exec_multi(bp_doc *doc, bp_arena *arena, const bp_val **stms, i
     if (!doc || !stms || n_stms < 2 || !surf || !surf->rgba) return 1;
     /* Kripta Studios, 2026-12-18. Limit parallel scratch slots in the
      * multi-stream path only. Keep the original eligibility thresholds. */
-# ifndef KRIPTA_K5B_SLOTS
-#  define KRIPTA_K5B_SLOTS 8
-# endif
-# ifndef KRIPTA_K5B_CHUNK_KIB
-#  define KRIPTA_K5B_CHUNK_KIB 256
-# endif
 # if KRIPTA_K5B_SLOTS < 4 || KRIPTA_K5B_SLOTS > 14 || KRIPTA_K5B_CHUNK_KIB < 128 || KRIPTA_K5B_CHUNK_KIB > 320
 #  error "Unsupported K5b scheduling limits"
 # endif

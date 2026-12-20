@@ -48,12 +48,6 @@
  */
 
 #ifdef KRIPTA_K35
-#ifndef KRIPTA_K35_MIN_OUT
-#define KRIPTA_K35_MIN_OUT 0
-#endif
-#ifndef KRIPTA_K35_SINGLES
-#define KRIPTA_K35_SINGLES 1
-#endif
 #endif
 
 #if defined(__GNUC__) || defined(__clang__)

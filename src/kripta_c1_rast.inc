@@ -21,12 +21,6 @@
 
 #include <stdatomic.h>
 
-#ifndef KRIPTA_C1_OPS
-#define KRIPTA_C1_OPS 2048 /* operaciones por tanda */
-#endif
-#ifndef KRIPTA_C1_FILAS
-#define KRIPTA_C1_FILAS 16 /* filas por franja */
-#endif
 #define C1_ARENA_MAX ((size_t)8u << 20)
 #define C1_MAX_PART 16
 

@@ -6,9 +6,6 @@
 #ifndef KRIPTA_K36_INC
 #define KRIPTA_K36_INC
 
-#ifndef KRIPTA_K36_SLOTS
-#define KRIPTA_K36_SLOTS 3      /* 2..BP_SH5_RING_SLOTS; RSS extra <= (S-1)*buf_bytes */
-#endif
 #if KRIPTA_K36_SLOTS < 2 || KRIPTA_K36_SLOTS > BP_SH5_RING_SLOTS
 #error "KRIPTA_K36_SLOTS debe estar en [2, BP_SH5_RING_SLOTS]"
 #endif
