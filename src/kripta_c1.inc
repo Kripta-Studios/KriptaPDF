@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* C1 (Kripta Studios, 2026-12-19; cebolla_c1/RESULTADO.md): enganches del lote diferido de recortes
+/* C1 (Kripta Studios, 2026-12-19): enganches del lote diferido de recortes
  * y rellenos en bp_render.c, solo con KRIPTA_C1. El lote es del intérprete de la página (profundidad
  * 0); los intérpretes anidados (formularios, patrones, Type 3, máscaras suaves) ven el contexto nulo
  * y siguen con K0. El contexto va en un puntero por hilo que fija el intérprete mientras ejecuta y

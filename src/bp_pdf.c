@@ -1562,7 +1562,7 @@ static int bp_xref_par_on_chunk(int tid, uint64_t global_off,
 }
 
 #if defined(KRIPTA_I60_XREF)
-/* Kripta Studios I60_XREF (2026-12-18; infinito_q2/PLAN.md): tubería continua de G60 para el
+/* Kripta Studios I60_XREF (2026-12-18): tubería continua de G60 para el
  * stream XRef grande, en src/kripta_i60_xref.inc. */
 #include "kripta_i60_xref.inc"
 #endif
@@ -2297,7 +2297,7 @@ static bool load_xref(bp_doc *doc, char *err_buf, size_t err_cap) {
 }
 
 #if defined(KRIPTA_FIJO_OBJSTM)
-#include "kripta_fijo.inc" /* FIJO (Kripta Studios, 2026-12-19; fijo_f1) */
+#include "kripta_fijo.inc" /* FIJO (Kripta Studios, 2026-12-19) */
 #endif
 
 /* ==================== Cgroup & Affinity Hardware Detection ==================== */
@@ -2519,7 +2519,7 @@ static bp_doc *open_common(bp_doc *doc, char *err_buf, size_t err_cap) {
     }
     doc->page_count = (int)cnt;
 #if defined(KRIPTA_H1_IDX)
-    /* H1_IDX (Kripta Studios, 2026-12-19; holistico_h1): con más de 4096 páginas (el mismo umbral
+    /* H1_IDX (Kripta Studios, 2026-12-19): con más de 4096 páginas (el mismo umbral
      * a partir del cual bp_resolve_page lo construye cuando encuentra un árbol degenerado), el
      * índice de páginas se construye al abrir, como hace un visor: «Abrir» termina cuando el
      * documento está listo para ir a cualquier página. Es la misma función que el camino perezoso

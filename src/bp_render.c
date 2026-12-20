@@ -2,9 +2,9 @@
 /* Contribución de optimización de Kripta Studios (2026-12-18), K5: generalización
  * opcional de la ruta pbin + Flate paralelo a /Contents con varios streams.
  * Desactivada por defecto; se activa con -DKRIPTA_K5.
- * Ver NOTAS.md. Código derivado bajo la misma licencia AGPL-3.0-only. */
+ *. Código derivado bajo la misma licencia AGPL-3.0-only. */
 #include "kripta_profile.h" /* KX: perfil por host (Kripta Studios, 2026-12-18) */
-/* Contribución de optimización Kripta Studios (2026-12-18), encargo K27:
+/* Contribución de optimización Kripta Studios (2026-12-18), K27:
  * ganchos de productor tras moveto (BP_K27_NOTE), vacíos sin -DKRIPTA_K27. */
 #define _POSIX_C_SOURCE 200809L
 #include "bp_internal.h"
@@ -15,7 +15,7 @@
 #include <ctype.h>
 #include <limits.h>
 #if defined(KRIPTA_P6)
-#include "kripta_p6.inc" /* P6 (Kripta Studios, 2026-12-18; paralelo_p) */
+#include "kripta_p6.inc" /* P6 (Kripta Studios, 2026-12-18) */
 #endif
 
 /* ==================== Color Space Helpers ==================== */
@@ -189,7 +189,7 @@ static bp_cs_kind bp_classify_cs(bp_doc *doc, bp_arena *arena, bp_val *cs_val, b
     return BP_CS_RGB;
 }
 
-/* kret_port #4: profundidad acotada en Separation/DeviceN/Indexed, hival en [0, 255] e índice en size_t,
+/* profundidad acotada en Separation/DeviceN/Indexed, hival en [0, 255] e índice en size_t,
  * adaptados de kret-pdf-engine arena-5f0974a (commit 5f0974a), © no0bie, AGPL-3.0-only, src/bp_render.c (bp_eval_color_depth). */
 static void bp_eval_color_depth(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
                                 bp_cs_kind cs, bp_val *cs_obj,
@@ -577,7 +577,7 @@ static bool bp_form_bbox_screen_bounds(bp_doc *doc, bp_arena *arena, const bp_va
 }
 
 #if defined(KRIPTA_FIJO_FRANJAS)
-/* FRANJAS (fijo_f1, 2026-12-19): textura de formulario por franjas; ver src/kripta_fijo_franjas.inc. Grabación de
+/* FRANJAS (Kripta Studios, 2026-12-19): textura de formulario por franjas; ver src/kripta_fijo_franjas.inc. Grabación de
  * composiciones: hijos directos del contenido que se graba (profundidad depth) y su máscara suave. */
 #define BP_FJ_FILAS 16
 #define BP_FJ_MIN_PX 262144u
@@ -816,7 +816,7 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
     bool is_premul = true;
 
 #if defined(KRIPTA_FIJO_FRANJAS)
-    /* FRANJAS (fijo_f1): la misma textura u8 que el bloque de abajo, por franjas y sin superficie float completa;
+    /* FRANJAS: la misma textura u8 que el bloque de abajo, por franjas y sin superficie float completa;
      * NULL si el contenido no es solo q Q cm gs Do de formularios o algo no encaja: entonces, K0. */
     if (!cached_u8 && allow_cache && obj_num > 0 && num_threads >= 2 &&
         (size_t)cw * (size_t)ch * 4u <= BP_FORM_CACHE_MAX_ENTRY_BYTES &&
@@ -2375,11 +2375,11 @@ static void bp_path_bbox_dev(const bp_path *p, bp_mat ctm, double *ox0, double *
 }
 
 #if defined(KRIPTA_B1) || defined(KRIPTA_GU1)
-/* BG1 (Kripta Studios, 2026-12-18; babel_guiones_bg1): lienzo diferido de la página. */
+/* BG1 (Kripta Studios, 2026-12-18): lienzo diferido de la página. */
 #include "kripta_bg1.inc"
 #endif
 #if defined(KRIPTA_C1)
-/* C1 (Kripta Studios, 2026-12-19; cebolla_c1): contexto del lote diferido de recortes. */
+/* C1 (Kripta Studios, 2026-12-19): contexto del lote diferido de recortes. */
 #include "kripta_c1.inc"
 #endif
 static void bp_paint_fill(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_func_cache *fc,
@@ -3099,7 +3099,7 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
 }
 
 #if defined(KRIPTA_FIJO_FRANJAS)
-#include "kripta_fijo_franjas.inc" /* FRANJAS (Kripta Studios, 2026-12-19; fijo_f1) */
+#include "kripta_fijo_franjas.inc" /* FRANJAS (Kripta Studios, 2026-12-19) */
 #endif
 
 /* ==================== Compact Axis-Aligned Rectangle Batch ==================== */
@@ -3401,11 +3401,11 @@ static inline uint32_t bp_swar_val_4_digits(uint32_t sub) {
 #endif
 
 #if defined(KRIPTA_V4G)
-/* V4G (Kripta Studios, 2026-12-18; brecha_v/PLAN.md): lote de trazos diferidos. */
+/* V4G (Kripta Studios, 2026-12-18): lote de trazos diferidos. */
 #include "kripta_v4_lote.inc"
 #endif
 #if defined(KRIPTA_A2)
-/* A2_PLUMA (Kripta Studios, 2026-12-19; abismo_a2): Bézier rectas y vértices colineales. */
+/* A2_PLUMA (Kripta Studios, 2026-12-19): Bézier rectas y vértices colineales. */
 #include "kripta_a2.inc"
 #endif
 
@@ -3665,7 +3665,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
     dispatch_op:;
         bp_gstate *gs = &gs_stack[gs_top];
 #if defined(KRIPTA_A2)
-        /* A2 (abismo_a2, kripta_a2.inc): una Bézier recta es exactamente `x3 y3 l`. */
+        /* A2 (kripta_a2.inc): una Bézier recta es exactamente `x3 y3 l`. */
         if (a2_es_curva(op_code)) {
             double a2x, a2y;
             if (a2_punto_actual(stag_n, stag_closed, stag_x, stag_y, rbatch.len, &path, &a2x, &a2y) &&
@@ -3689,7 +3689,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
 #endif
 #if defined(KRIPTA_V4G)
         /* V4G: los trazos diferidos se pintan antes de cualquier operador no inocuo. */
-        /* BG1 (babel_guiones_bg1): `S` con rectángulos en rbatch pinta en su caso (K42) antes de
+        /* BG1: `S` con rectángulos en rbatch pinta en su caso (K42) antes de
          * llegar al lote, así que también vacía el lote antes (orden de K0). */
         if (v4l.n > 0 && (!bp_v4_op_inocuo(op_code) || (op_code == BP_OP1('S') && rbatch.len > 0)))
             bp_v4_lote_vaciar(&v4l, surf, num_threads);
@@ -4344,7 +4344,7 @@ static void *bp_conv_worker(void *arg) {
 }
 
 #if defined(KRIPTA_B1) || defined(KRIPTA_GU1)
-/* BG1 (Kripta Studios, 2026-12-18; babel_guiones_bg1): tubería por franjas del lienzo. */
+/* BG1 (Kripta Studios, 2026-12-18): tubería por franjas del lienzo. */
 #include "kripta_bg1_tub.inc"
 #endif
 
@@ -4372,7 +4372,7 @@ static void bp_p_conv_trozo(void *ctx, int k) {
 
 #define BP_PBIN_MAX_SLOTS 16
 #if defined(KRIPTA_BAO_SLOTS)
-/* AO_VENT64 (Kripta Studios, 2026-12-19; bao_b1): más ranuras para la ventana de AO_TUB (KRIPTA_AO_VENT). */
+/* AO_VENT64 (Kripta Studios, 2026-12-19): más ranuras para la ventana de AO_TUB (KRIPTA_AO_VENT). */
 #undef BP_PBIN_MAX_SLOTS
 #define BP_PBIN_MAX_SLOTS KRIPTA_BAO_SLOTS
 #endif
@@ -4600,7 +4600,7 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
                                 const uint8_t **pp, const uint8_t *end) {
     bp_gstate *gs = &ctx->gs_stack[ctx->gs_top];
 #if defined(KRIPTA_A2)
-    /* A2 (abismo_a2, kripta_a2.inc): una Bézier recta es exactamente `x3 y3 l`. */
+    /* A2 (kripta_a2.inc): una Bézier recta es exactamente `x3 y3 l`. */
     if (a2_es_curva(op_code)) {
         double a2x, a2y;
         if (a2_punto_actual(ctx->stag_n, ctx->stag_closed, ctx->stag_x, ctx->stag_y, ctx->rbatch.len, &ctx->path, &a2x, &a2y) &&
@@ -5307,7 +5307,7 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
                     }
                 }
 #if defined(KRIPTA_A2)
-                /* A2 (abismo_a2, kripta_a2.inc): una Bézier recta tras m/l se guarda como `x3 y3 l`; y
+                /* A2 (kripta_a2.inc): una Bézier recta tras m/l se guarda como `x3 y3 l`; y
                  * m + 4..15 l + h cuyos vértices colineales dejan un rectángulo de ejes, como el re de abajo. */
                 if (a2_es_curva(op_code) && tmp_kind == BP_PBIN_NUMS && s->cmds_len > 0) {
                     const bp_pbin_cmd *a2p = &s->cmds[s->cmds_len - 1];
@@ -6384,7 +6384,7 @@ static inline void bp_k5_note_seam(bp_k5_ctx *k) {
 }
 
 #if defined(KRIPTA_K5_TOPE)
-/* K5_TOPE (criba_conjunta/capa_tope.py, 2026-12-19): una costura sin punto seguro de más de 1 MiB (flujo corrupto)
+/* K5_TOPE (Kripta Studios, 2026-12-19): una costura sin punto seguro de más de 1 MiB (flujo corrupto)
  * no se vuelve a explorar en cada ola hasta que doble, como en bp_k5_drain; mientras, la ranura entera va a la
  * costura (mismos bytes y orden: misma secuencia de operadores, ejecutada en serie). */
 static inline bool bp_k5_tope_salta(const bp_k5_ctx *k) {
@@ -6559,7 +6559,7 @@ static bool bp_k5_seq_segment(bp_k5_ctx *k, const bp_cr_seg *seg, uint8_t *blk,
 /* Returns 1 if declined before drawing anything (caller runs the original path),
  * 0 once it has taken ownership of the page content (success or conservative stop). */
 #if defined(KRIPTA_AO_TUB)
-/* AO_TUB (Kripta Studios, 2026-12-19; abismo_ovillo_ao): tubería G60 + trozos fijos + reproducción solapada. */
+/* AO_TUB (Kripta Studios, 2026-12-19): tubería G60 + trozos fijos + reproducción solapada. */
 #include "kripta_ao_tub.inc"
 #endif
 static int bp_k5_exec_multi(bp_doc *doc, bp_arena *arena, const bp_val **stms, int n_stms,
@@ -6760,7 +6760,7 @@ static int bp_k5_exec_multi(bp_doc *doc, bp_arena *arena, const bp_val **stms, i
 
 /* ==================== Public Render API ==================== */
 
-#if defined(KRIPTA_FIJO_OBJSTM) || defined(KRIPTA_FIJO_FRANJAS) /* fijo_f1: la de K0 pasa a bp_render_page_k0; la envoltura va al final */
+#if defined(KRIPTA_FIJO_OBJSTM) || defined(KRIPTA_FIJO_FRANJAS) /* FIJO: la de K0 pasa a bp_render_page_k0; la envoltura va al final */
 #define bp_render_page bp_render_page_k0
 int bp_render_page_k0(bp_doc *doc, int page_idx, int wpx, int hpx,
                       const bp_render_opts *opts, uint8_t *rgba_out);
@@ -7014,7 +7014,7 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
     } else
 #endif
 #if defined(KRIPTA_V4P)
-    /* V4P (brecha_v): el mismo relleno, por tramos en el grupo persistente. */
+    /* V4P: el mismo relleno, por tramos en el grupo persistente. */
     bp_v4_rellenar_fondo(rgba_f, npx, bg, num_threads);
 #else
     for (size_t i = 0; i < npx; i++) {
@@ -7569,7 +7569,7 @@ void bp_free_search_hits(bp_search_hit *hits) {
 }
 
 #if defined(KRIPTA_FIJO_OBJSTM) || defined(KRIPTA_FIJO_FRANJAS)
-/* FIJO (fijo_f1): bp_render_page de K0 (bp_render_page_k0) con, alrededor, el explorador de object streams (OBJSTM) y
+/* FIJO: bp_render_page de K0 (bp_render_page_k0) con, alrededor, el explorador de object streams (OBJSTM) y
  * la página por franjas (FRANJAS). */
 #undef bp_render_page
 static void bp_fj_conv_filas(const float *src, uint8_t *dst, size_t i0, size_t i1) {

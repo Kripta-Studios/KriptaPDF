@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* V4P (Kripta Studios, 2026-12-18; brecha_v/PLAN.md §4): grupo de hilos persistente.
+/* V4P (Kripta Studios, 2026-12-18): grupo de hilos persistente.
  * Obra derivada de Kret-PDF-Engine v0.1.0 (no0bie). src/bp_rast.c lo incluye solo con
  * KRIPTA_V4P; las demás unidades lo usan a través de src/kripta_v4.h.
  *

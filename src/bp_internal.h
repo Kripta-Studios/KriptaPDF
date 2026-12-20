@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 #include "kripta_profile.h" /* KX: perfil por host (Kripta Studios, 2026-12-18) */
-/* Contribución de optimización Kripta Studios (2026-12-18), encargo K27:
+/* Contribución de optimización Kripta Studios (2026-12-18), K27:
  * raster especulativo de prefijos cerrados de caminos finos, solo con -DKRIPTA_K27. */
 #ifndef BP_INTERNAL_H
 #define BP_INTERNAL_H
@@ -283,7 +283,7 @@ typedef uint64_t bp_xref_entry;
 #define BP_XREF_LOW(e)  ((uint32_t)((e) & 0xFFFFFULL))
 
 /* LRU ObjStm cache entry */
-#if defined(KRIPTA_FIJO_OBJSTM) /* fijo_f1: caché de object streams mayor para el explorador */
+#if defined(KRIPTA_FIJO_OBJSTM) /* FIJO: caché de object streams mayor para el explorador */
 #define BP_OBJSTM_CACHE_SLOTS 32
 #else
 #define BP_OBJSTM_CACHE_SLOTS 8
@@ -668,12 +668,12 @@ void bp_rast_fill_path(const bp_path *path, bp_mat ctm, bool even_odd,
 void bp_rast_clip_path(const bp_path *path, bp_mat ctm, bool even_odd,
                        uint8_t *clip_mask, int w, int h);
 #if defined(KRIPTA_B2) && defined(KRIPTA_V4P)
-/* B2 (babel_guiones_bg1): la misma máscara, con las filas en bandas en el grupo de V4P. */
+/* B2: la misma máscara, con las filas en bandas en el grupo de V4P. */
 void bp_b2_clip_path_par(const bp_path *path, bp_mat ctm, bool even_odd,
                          uint8_t *clip_mask, int w, int h, int num_threads);
 #endif
 #if defined(KRIPTA_C1)
-#include "kripta_c1.h" /* C1 (Kripta Studios, 2026-12-19; cebolla_c1) */
+#include "kripta_c1.h" /* C1 (Kripta Studios, 2026-12-19) */
 #endif
 void bp_rast_stroke_path(const bp_path *path, bp_mat ctm,
                          double line_width, int line_cap, int line_join, double miter_limit,
@@ -730,12 +730,12 @@ int bp_exec_content_stream(bp_doc *doc, bp_arena *arena,
                            bp_surface *surf, int num_threads, int depth);
 
 #if defined(KRIPTA_V4P) || defined(KRIPTA_V4G)
-#include "kripta_v4.h" /* V4 (Kripta Studios, 2026-12-18; brecha_v/PLAN.md) */
+#include "kripta_v4.h" /* V4 (Kripta Studios, 2026-12-18) */
 #endif
 #if defined(KRIPTA_B1) || defined(KRIPTA_GU1)
-#include "kripta_bg1.h" /* BG1 (Kripta Studios, 2026-12-18; babel_guiones_bg1) */
+#include "kripta_bg1.h" /* BG1 (Kripta Studios, 2026-12-18) */
 #endif
-#if defined(KRIPTA_FIJO_FRANJAS) /* FRANJAS (fijo_f1): filas de las composiciones de K0; ver src/bp_rast.c */
+#if defined(KRIPTA_FIJO_FRANJAS) /* FRANJAS: filas de las composiciones de K0; ver src/bp_rast.c */
 void *bp_fijo_sh23_preparar(bp_doc *doc, bp_arena *arena, const bp_val *sh_dict, bp_mat ctm, float alpha, bp_blend_mode bm);
 void bp_fijo_sh23_filas(const void *p, bp_surface *surf, int y0, int y1);
 void bp_fijo_sh23_liberar(void *p);
@@ -744,7 +744,7 @@ void bp_fijo_comp_affine_filas(bp_surface *dst, const bp_surface *src, bp_mat sr
 void bp_fijo_comp_surf_filas(bp_surface *dst, const bp_surface *src, const float *smask_lum,
                              float group_alpha, bp_blend_mode bm, int r0, int r1);
 #endif
-#if defined(KRIPTA_FIJO_OBJSTM) /* FIJO (fijo_f1): explorador de object streams; ver src/kripta_fijo.inc */
+#if defined(KRIPTA_FIJO_OBJSTM) /* FIJO: explorador de object streams; ver src/kripta_fijo.inc */
 void *bp_fijo_explorar_ini(bp_doc *doc, const bp_val *resources, int num_threads);
 void bp_fijo_explorar_fin(void *ex);
 #endif

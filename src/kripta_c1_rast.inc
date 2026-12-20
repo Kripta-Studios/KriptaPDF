@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* C1 (Kripta Studios, 2026-12-19; cebolla_c1/RESULTADO.md): lote diferido de recortes y rellenos
+/* C1 (Kripta Studios, 2026-12-19): lote diferido de recortes y rellenos
  * sólidos. Se incluye al final de bp_rast.c (usa bp_edge, bp_act_x, build_clipped_edges, sort_act_x,
  * cmp_act_x_qsort y composite_straight_px de K0) solo con KRIPTA_C1.
  *

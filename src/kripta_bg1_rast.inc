@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* GU1 (Kripta Studios, 2026-12-18; babel_guiones_bg1/RESULTADO.md): trazos de V4G por franjas del
+/* GU1 (Kripta Studios, 2026-12-18): trazos de V4G por franjas del
  * lienzo diferido. Obra derivada de Kret-PDF-Engine v0.1.0 (no0bie). src/bp_rast.c lo incluye solo
  * con KRIPTA_GU1, justo después de kripta_v4_guiones.inc (usa bp_v4g_segmento, BP_V4G_OPACO,
  * raster_solid_rect y stroke_span_solid).

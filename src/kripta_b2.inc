@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* B2 (Kripta Studios, 2026-12-19; babel_guiones_bg1/RESULTADO_BG2.md): muestreo por bloques de los
+/* B2 (Kripta Studios, 2026-12-19): muestreo por bloques de los
  * patrones de mosaico de semejanzas (sim_tree). Obra derivada de Kret-PDF-Engine v0.1.0 (no0bie).
  * src/bp_mesh_pat.c lo incluye solo con KRIPTA_B2, justo antes de bp_pat_worker.
  *
@@ -370,7 +370,7 @@ static inline int bp_b2_fase_y(const bp_b2_per *pr, int y) {
 }
 
 #if defined(KRIPTA_BZ_TRAMOS)
-/* BZ_TRAMOS (Kripta Studios, 2026-12-19; bao_b1): tramos por subfila (kripta_bz_tramos.inc). */
+/* BZ_TRAMOS (Kripta Studios, 2026-12-19): tramos por subfila (kripta_bz_tramos.inc). */
 #include "kripta_bz_tramos.inc"
 #endif
 

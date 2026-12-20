@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* Contribucion de optimizacion (G4_OCLU, -DKRIPTA_G4_OCLU sobre G2_FUSION): Kripta Studios, 2026-12-19
- * (contra_galgo_g1, encargo 4). Obra derivada de Kret-PDF-Engine v0.1.0 (no0bie).
+ * . Obra derivada de Kret-PDF-Engine v0.1.0 (no0bie).
  * Idea publica (autor de PDFinitivo): con relleno opaco el color de una muestra lo pone el ultimo
  * triangulo que la cubre; recorriendo los bloques de atras hacia delante con un mapa de cobertura por
  * teselas, un bloque cuya caja cae entera en teselas ya cubiertas del todo no se rasteriza. No se copia

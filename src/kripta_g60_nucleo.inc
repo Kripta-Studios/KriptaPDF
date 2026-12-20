@@ -13,7 +13,7 @@
  * escriben como una palabra elegida sin salto, lim_in va en un registro y las copias solapadas a
  * menos de 16 bytes usan un patrón NEON (idea de COPIA_CORTA de Quijote 2 v2.0.0, src/inflar.c,
  * MIT, (c) 2026 Damián Verde; reimplementada). Sin la macro, igual que G61.
- * G64 (REVISION_G63.md, B3): la copia corta NEON solo toma dist en [1, 15] bytes; dist 0 (hoy
+ * G64: la copia corta NEON solo toma dist en [1, 15] bytes; dist 0 (hoy
  * inalcanzable) va a la copia de 16 bytes, que siempre avanza, y no al bucle de g63_salto[0] = 0.
  *
  * Devuelve siempre en una frontera de símbolo (se puede volver a llamar para seguir):

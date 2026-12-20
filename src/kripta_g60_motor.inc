@@ -106,7 +106,7 @@ static int bp_g60_intentar(bp_par_render_ctx *ctx, bp_doc *doc, size_t off, size
     rc = g60_flujo(&cfg, &total);
     if (rc == 0) {
         /* Un flujo válido más corto que la imagen deja filas de salida incompletas: se componen
-         * con lo recibido (K0 compone también las suyas; ver PLAN.md, diferencia conocida). */
+         * con lo recibido (K0 compone también las suyas, diferencia conocida). */
         (void)g60_caja_terminar(&caja, 1);
         if (atomic_load(&caja.error)) rc = -1;
     } else if (rc < 0) {

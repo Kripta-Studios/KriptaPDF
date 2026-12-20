@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* C1 (Kripta Studios, 2026-12-19; cebolla_c1/RESULTADO.md): lote diferido de recortes y rellenos
+/* C1 (Kripta Studios, 2026-12-19): lote diferido de recortes y rellenos
  * sólidos sobre la máscara de recorte de la página, solo con -DKRIPTA_C1 (lo fija kripta_profile.h).
  *
  * Mientras el lote está abierto, los recortes (W n, W* n) y los rellenos sólidos (re f, f, F, f*) de

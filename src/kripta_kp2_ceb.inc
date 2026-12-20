@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* KP2_CEB (Kripta Studios, kret_port2, 2026-12-19): fila barata para los recortes de C1. Obra derivada de
+/* KP2_CEB (Kripta Studios, 2026-12-19): fila barata para los recortes de C1. Obra derivada de
  * Kret-PDF-Engine v0.1.0 (no0bie). Idea adaptada de kret-pdf-engine, etiqueta arena-5f0974a (commit 5f0974a),
  * src/bp_rast.c (bp_clip_shrink, clip_rows_heavy4_neon, clip_contains_px), (c) no0bie, AGPL-3.0-only:
  *  - con dos aristas activas de sentido contrario que cubren las cuatro subfilas, si la izquierda queda a la

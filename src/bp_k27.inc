@@ -1,11 +1,11 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* Contribución de optimización Kripta Studios (2026-12-18), encargo K27.
+/* Contribución de optimización Kripta Studios (2026-12-18), K27.
  *
  * Speculative band raster of immutable closed-subpath prefixes for the
  * "dense thin triangles" fill (try_fast_thin_fill, all_simple_tris branch).
  * Private include of bp_rast.c, compiled only with -DKRIPTA_K27.
  *
- * Invariants (see NOTAS.md):
+ * Invariants:
  *  - Workers never read the live bp_path, the surface, the clip or the gstate
  *    while speculating. The producer (interpreter thread) copies the first
  *    three points of each closed subpath into a bounded ring slot.

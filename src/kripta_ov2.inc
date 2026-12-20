@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* OV2 (Kripta Studios, 2026-12-19; ovillo_o2/RESULTADO_OVILLO2.md). Obra derivada de
+/* OV2 (Kripta Studios, 2026-12-19). Obra derivada de
  * Kret-PDF-Engine v0.1.0 (no0bie), AGPL-3.0-only. Solo con KRIPTA_OV2 (rama Mac del perfil);
  * bp_rast.c lo incluye justo antes de bp_rast_fill_path.
  *
@@ -36,7 +36,7 @@
 
 #include <stdatomic.h>
 
-/* Reservas: las pruebas de fallo de memoria las sustituyen (ovillo_o2/ejecutor/prueba_fallo.c). */
+/* Reservas: una prueba de fallo de memoria puede sustituirlas definiendo OV2_MALLOC antes. */
 #ifndef OV2_MALLOC
 #define OV2_MALLOC(n) malloc(n)
 #define OV2_CALLOC(n, s) calloc((n), (s))

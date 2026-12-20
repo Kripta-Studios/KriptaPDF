@@ -24,7 +24,7 @@
  *     entero de un solo uso fusionado con el mod/idiv siguiente.
  * Los puntos con alguna entrada NaN (el recorte del dominio la deja pasar) se evalúan con K0.
  *
- * KRIPTA_KP_CADENA (kret_port, Kripta Studios, 2026-12-19): cadenas largas de LMOD_SC con el mismo
+ * KRIPTA_KP_CADENA (Kripta Studios, 2026-12-19; adaptado de kret-pdf-engine arena-5f0974a, ver NOTICE): cadenas largas de LMOD_SC con el mismo
  * divisor D (forma (r, l) -> ((r*r + l + k) mod D, r), detectada en el SSA, no en el PDF) van por un
  * núcleo con reducción perezosa: q = vqdmulh(t, floor(2^31/D)) da el cociente o el cociente menos uno,
  * el resto queda en [0, 2D) y solo se corrige al final; 40 carriles en registros y dos rondas por
@@ -1971,7 +1971,7 @@ static bool render_sh1_rows_e1(const sh_type1_ctx *ctx, int y0, int y1) {
     return true;
 }
 
-/* ---------------------------------------------------------------- KP_TROZOS (kret_port, 2026-12-19)
+/* ---------------------------------------------------------------- KP_TROZOS (Kripta Studios, 2026-12-19)
  * Reparto del sombreado tipo 1 con E1 en trozos de KP_TROZO_PX píxeles de una fila (múltiplo de 4, desde
  * el inicio de la fila) con el contador atómico de bp_p_repartir, en vez de pares de filas: el último
  * trozo de un núcleo lento deja menos cola. Cada píxel se calcula exactamente igual que en

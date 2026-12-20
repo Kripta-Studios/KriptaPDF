@@ -9,7 +9,7 @@
 /* Contribucion de optimizacion de Kripta Studios, 2026-12-18 (K4): con
  * -DKRIPTA_K4, decodificacion especulativa de dos tramos en dos carriles del
  * mismo nucleo para la via imagen (work_steal && on_wave); ver
- * src/kripta_k4.inc y NOTAS.md. Sin la macro el codigo es el original. */
+ * src/kripta_k4.inc. Sin la macro el codigo es el original. */
 /* Contribucion de optimizacion de Kripta Studios, 2026-12-18 (K25): con -DKRIPTA_K25
  * la fase CONSUME reparte los chunks especulativos (uint16) en subtareas alineadas a
  * fila global mediante cola estatica por ola; sin la macro el codigo es el original. */

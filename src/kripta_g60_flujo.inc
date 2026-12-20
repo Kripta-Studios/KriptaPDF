@@ -273,7 +273,7 @@ static int g60_tabla(uint32_t *tab, int raiz, int cap, const uint8_t *lens, int 
 }
 
 
-/* G63_CAB (Kripta Studios, 2026-12-18; gigapixel_q2/RESULTADO_G63.md): construcción rápida de las
+/* G63_CAB (Kripta Studios, 2026-12-18): construcción rápida de las
  * mismas tablas. En Gigapíxel hay ~82 000 cabeceras dinámicas y cada una costaba 5 us en caliente
  * (~10 us de media en la tubería, ~14 % del núcleo). Cambios, sin cambiar ninguna entrada:
  *   - códigos cortos por longitudes crecientes con duplicación de la tabla (memcpy) en lugar de
@@ -850,7 +850,7 @@ static int g60_crecer8(g60_ranura *r, size_t need) {
     return 1;
 }
 
-/* Memoria (RSS; REVISION_G63.md, B1). Todo escala con zona_base (KRIPTA_G60_ZONA_KIB; G63 y G64
+/* Memoria (RSS). Todo escala con zona_base (KRIPTA_G60_ZONA_KIB; G63 y G64
  * usan 1024 KiB, G61 256). Por ranura, con zona_base = 1 MiB:
  *   ent   zona_base + G60_MARGEN + G60_RELLENO            ~1,13 MiB, siempre (g60_cargar);
  *   b8    cosedor: 3 * zona_base + VENT + HOLGURA        ~3,03 MiB de entrada (g60_memoria);
@@ -1210,7 +1210,7 @@ static int g60_mapear_parte(g60_tub *t, g60_ranura *r, int hilo) {
  * que se van turnando no retengan cada una su máximo. */
 static void g60_recortar(const g60_tub *t, g60_ranura *r) {
 #if defined(AO_G60_RETENER)
-    /* AO_TUB (abismo_ovillo_ao): solo en la copia que incluye kripta_ao_tub.inc (bp_render.c), que define
+    /* AO_TUB: solo en la copia que incluye kripta_ao_tub.inc (bp_render.c), que define
      * AO_G60_RETENER; bp_stream.c no la define y preprocesa igual. Con contenido de razón ~4 las partes de la
      * primera tanda de zonas pasan de 4 * zona_base y se liberaban en cada parte (fallos de página). */
     if (r->cap8 > (size_t)AO_G60_RETENER * t->zona_base) {

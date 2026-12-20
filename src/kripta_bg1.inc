@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* BG1 (Kripta Studios, 2026-12-18; babel_guiones_bg1/RESULTADO.md): lienzo diferido de la página.
+/* BG1 (Kripta Studios, 2026-12-18): lienzo diferido de la página.
  * Obra derivada de Kret-PDF-Engine v0.1.0 (no0bie). src/bp_render.c lo incluye solo con KRIPTA_B1 o
  * KRIPTA_GU1, antes de bp_paint_fill; la tubería por franjas está en kripta_bg1_tub.inc (después
  * de bp_conv_worker, que usa tal cual).

@@ -4,7 +4,7 @@
 #ifndef KRIPTA_Q1_PS_INC
 #define KRIPTA_Q1_PS_INC
 
-/* Q1_PSMEM (Kripta Studios, 2026-12-19; contra_q2_q1/RESULTADO_Q1.md §3.2). Memoria del AST de
+/* Q1_PSMEM (Kripta Studios, 2026-12-19). Memoria del AST de
  * programas de tipo 4 grandes. En K0 la pila de trabajo (scr) crece por realloc doblando (cada
  * crecimiento estrena páginas y copia lo anterior) y, al cerrar el procedimiento raíz, sus nodos se
  * copian otra vez a un trozo nuevo de la arena: en un programa de 1,6 MB son ~8,7 MB de páginas

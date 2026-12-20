@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* BG1 (Kripta Studios, 2026-12-18; babel_guiones_bg1/RESULTADO.md): tubería por franjas del lienzo
+/* BG1 (Kripta Studios, 2026-12-18): tubería por franjas del lienzo
  * diferido. Obra derivada de Kret-PDF-Engine v0.1.0 (no0bie). src/bp_render.c lo incluye solo con
  * KRIPTA_B1 o KRIPTA_GU1, después de bp_conv_worker.
  *

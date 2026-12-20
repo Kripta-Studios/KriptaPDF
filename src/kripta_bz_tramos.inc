@@ -1,8 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* BZ_TRAMOS (Kripta Studios, 2026-12-19; bao_b1/RESULTADO_BAO.md): patrones de mosaico de semejanzas
+/* BZ_TRAMOS (Kripta Studios, 2026-12-19): patrones de mosaico de semejanzas
  * (sim_tree) resueltos por tramos a lo largo de cada subfila de muestras. Obra derivada de Kret-PDF-Engine
- * v0.1.0 (no0bie). src/kripta_b2.inc lo incluye solo con KRIPTA_BZ_TRAMOS; también lo incluye el
- * microbanco bao_b1/banco/banco_tramos.c.
+ * v0.1.0 (no0bie). src/kripta_b2.inc lo incluye solo con KRIPTA_BZ_TRAMOS.
  *
  * Las muestras son las de K0, B2 y referencia.py: 4x4 por píxel, en x = px + 0,125 + 0,25·i e
  * y = py + 0,125 + 0,25·j. Las 4·W muestras de una subfila (j fijo) están en una recta del espacio de cada

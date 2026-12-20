@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* kripta_a2.inc (Kripta Studios, 2026-12-19; abismo_a2): dos normalizaciones exactas del camino general.
+/* kripta_a2.inc (Kripta Studios, 2026-12-19): dos normalizaciones exactas del camino general.
  *
  * 1. Bézier recta. Una cúbica cuyos puntos de control están a menos de A2_TOL (1e-9 por coordenada) de sus
  *    extremos (P1 junto a P0 y P2 junto a P3; en `v` P1 es P0 y en `y` P2 es P3) la aplana bp_path_cubic en la

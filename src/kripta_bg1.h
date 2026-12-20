@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* BG1 (Kripta Studios, 2026-12-18; babel_guiones_bg1/RESULTADO.md). Obra derivada de
+/* BG1 (Kripta Studios, 2026-12-18). Obra derivada de
  * Kret-PDF-Engine v0.1.0 (no0bie). Declaraciones comunes de las dos piezas de BG1, que solo existen
  * con su macro (src/bp_internal.h incluye esta cabecera al final, solo si alguna está definida):
  *   KRIPTA_B1  (Babel): el relleno con patrón de mosaico de la página se prepara al llegar al `f`

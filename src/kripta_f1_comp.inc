@@ -70,7 +70,7 @@ static void r2_jit_compilar(f1_seq *s);
 static void r2_jit_liberar(f1_seq *s);
 #endif
 
-/* R2_P1 (empaque_e1, 2026-12-19): con KRIPTA_R2_P1, F1 también toma programas cuyos tramos son todos de periodo 1
+/* R2_P1 (Kripta Studios, 2026-12-19): con KRIPTA_R2_P1, F1 también toma programas cuyos tramos son todos de periodo 1
  * (oráculo), que si no evalúa K0 con su propio Brent; así van por F2 y R2_JIT. */
 #if defined(KRIPTA_R2_P1)
 #define R2_PMIN 1

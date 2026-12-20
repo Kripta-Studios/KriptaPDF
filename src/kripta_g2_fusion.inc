@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* Contribucion de optimizacion (G2_FUSION, -DKRIPTA_G2_FUSION sobre G2_FIJO y K31): Kripta Studios,
- * 2026-12-19 (contra_galgo_g1, encargos 2 y 3). Obra derivada de Kret-PDF-Engine v0.1.0 (no0bie).
+ * 2026-12-19 . Obra derivada de Kret-PDF-Engine v0.1.0 (no0bie).
  * Ideas estudiadas en Galgo 0.1.0 (MIT): pintar la malla segun se descomprime y resolver el orden
  * con un maximo atomico por pixel (orden en los bits altos, color en los bajos). No se copia codigo.
  *
@@ -26,7 +26,7 @@
  * K0. Cambia pixeles (la cobertura de G2_FIJO y el color a 1/8 de nivel antes de componer). Solo desde
  * bp_mesh_pat.c. Orden de 31 bits: si una malla tiene mas de 2^30 triangulos se cae a la via serie.
  *
- * G3 (encargo 3; ninguna macro nueva obligatoria, todo generico):
+ * G3:
  *   - un cuadrilatero finito fuera del rango fijo (|d| >= 2^21 px) cuya caja toca la superficie ya no
  *     aborta la fusion (G2 la abortaba y la malla entera se repintaba por la via serie de K0: +70 ms en
  *     una malla fuera de la pagina): se pinta con la prueba en float de K0 (bp_g2_tri_k0_max), tras una
@@ -41,7 +41,7 @@
  *     se intenta el maximo atomico de un triangulo que pierde); camino de un solo centro de pixel sin
  *     coeficientes ni division salvo si acierta (bp_g2_px1); trabajos de 512 KiB (G2: 256);
  *
- * G4 (encargo 4, -DKRIPTA_G4_OCLU, opcional): los trabajos de filas no se pintan en la fase 3; se guardan con
+ * G4 (KRIPTA_G4_OCLU): los trabajos de filas no se pintan en la fase 3; se guardan con
  * las cajas de sus bloques y una fase 5 los recorre de atras hacia delante con oclusion por teselas
  * (kripta_g4_oclu.inc). Misma salida bit a bit. Sin la macro, este fichero es el de G3. */
 #ifndef KRIPTA_G2_FUSION_INC

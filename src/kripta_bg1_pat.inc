@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* B1 (Kripta Studios, 2026-12-18; babel_guiones_bg1/RESULTADO.md): relleno con patrón de mosaico
+/* B1 (Kripta Studios, 2026-12-18): relleno con patrón de mosaico
  * por franjas del lienzo diferido. Obra derivada de Kret-PDF-Engine v0.1.0 (no0bie).
  * src/bp_mesh_pat.c lo incluye solo con KRIPTA_B1, después de bp_render_tiling_pattern_fill.
  *
@@ -184,7 +184,7 @@ void bp_bg1_patron_franja(bp_bg1_patron *pj, bp_surface *surf, int Y0, int Y1) {
     bp_pat_worker(&job);
 }
 
-/* B2 (Kripta Studios, 2026-12-19; babel_guiones_bg1): periodo del relleno (kripta_b2.inc). Se
+/* B2 (Kripta Studios, 2026-12-19): periodo del relleno (kripta_b2.inc). Se
  * prepara al guardar el relleno y se calcula por trozos al pintar las franjas. conv8 es la conversión
  * de la página (bp_conv_worker), para tener también el periodo opaco en RGBA8. */
 void bp_b2_patron_periodo(bp_bg1_patron *pj, void (*conv8)(const float *, uint8_t *, size_t)) {

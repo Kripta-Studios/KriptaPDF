@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* V4G (Kripta Studios, 2026-12-18; brecha_v/PLAN.md §4): lote de trazos diferidos del intérprete
+/* V4G (Kripta Studios, 2026-12-18): lote de trazos diferidos del intérprete
  * general (bp_exec_content_stream_impl). Obra derivada de Kret-PDF-Engine v0.1.0 (no0bie).
  * src/bp_render.c lo incluye solo con KRIPTA_V4G, antes de bp_exec_content_stream_impl.
  *

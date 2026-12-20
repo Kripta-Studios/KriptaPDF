@@ -39,7 +39,7 @@
  * (PF_K35_STEP) que reproduce la semantica del generico (marcadores nuevos si
  * la distancia sale del tramo, last_marker_pos con el mismo valor) y puede
  * entrelazarse con el otro tramo del par. Sin la macro este fichero compila
- * exactamente como G4. Ver K35.md.
+ * exactamente como G4..
  *   KRIPTA_K35_MIN_OUT=N  out_pos minimo para entrar en el carril con
  *                         seguimiento (0 por defecto; 32768 evita la primera
  *                         ventana; SIZE_MAX lo anula: control A/A de K35).

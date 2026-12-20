@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* V4 (Kripta Studios, 2026-12-18; brecha_v/PLAN.md). Obra derivada de Kret-PDF-Engine v0.1.0
+/* V4 (Kripta Studios, 2026-12-18). Obra derivada de Kret-PDF-Engine v0.1.0
  * (no0bie). Declaraciones comunes de las dos piezas de V4, que solo existen con su macro:
  *   KRIPTA_V4P: grupo de hilos persistente (src/kripta_v4_pool.inc, unidad bp_rast.c). Sustituye
  *               el pthread_create/join por llamada de los repartos por filas de K0 sin cambiar

@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* AO_TUB (Kripta Studios, 2026-12-19; abismo_ovillo_ao/RESULTADO_AO.md). Obra derivada de
+/* AO_TUB (Kripta Studios, 2026-12-19). Obra derivada de
  * Kret-PDF-Engine v0.1.0 (no0bie), AGPL-3.0-only. Solo con KRIPTA_AO_TUB (rama Mac del perfil);
  * bp_render.c lo incluye justo antes de bp_k5_exec_multi.
  *
@@ -36,7 +36,7 @@
 
 #ifndef BP_G60_FLUJO_INC
 #define G60_PREAD(fd, dst, n, off) bp_pread_fd((fd), (dst), (n), (off))
-#define AO_G60_RETENER 8u /* g60_recortar: ranuras retenidas hasta 8 * zona_base (gancho de ensamblar_ao.py) */
+#define AO_G60_RETENER 8u /* g60_recortar: ranuras retenidas hasta 8 * zona_base */
 #include "kripta_g60_flujo.inc"
 #endif
 

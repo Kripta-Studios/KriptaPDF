@@ -35,7 +35,7 @@ typedef z_stream bp_zstream;
 #define STBI_NO_STDIO
 #include "../third_party/stb_image.h"
 #if defined(KRIPTA_OF1_LD) && defined(KRIPTA_K7)
-/* OF1_LD (Kripta Studios, 2026-12-18; oraculo_fractal_of1/RESULTADO.md §3.2): FlateDecode de una
+/* OF1_LD (Kripta Studios, 2026-12-18): FlateDecode de una
  * pasada con la libdeflate que ya usa K7 (misma biblioteca y versión del perfil KX). */
 #include <libdeflate.h>
 #endif
@@ -149,7 +149,7 @@ static int bp_flate_run(const uint8_t *src, size_t src_len, int window_bits,
  * diccionario, Adler-32 comprobado, éxito explícito y nunca salida parcial. Para todo flujo DEFLATE
  * válido, zlib llega a Z_STREAM_END con los mismos bytes (status 0 de bp_flate_run); un flujo
  * inválido que una biblioteca rechace y la otra no daría salidas distintas, como ya ocurre con K7
- * (RESULTADO.md §3.2). Bytes tras el final del flujo: los dos los ignoran. */
+ *. Bytes tras el final del flujo: los dos los ignoran. */
 static int of1_ld_flate(const uint8_t *src, size_t src_len, uint8_t **dst_out, size_t *dst_len_out) {
     if (src_len < 6) return 1;
     unsigned cmf = src[0], flg = src[1];
@@ -614,7 +614,7 @@ static inline uint8_t bp_paeth(uint8_t a, uint8_t b, uint8_t c) {
     return (pb <= pc) ? b : c;
 }
 
-/* kret_port #4: src y dst (y prev) pueden solaparse (bp_apply_predictor filtra en su sitio): sin restrict y
+/* src y dst (y prev) pueden solaparse (bp_apply_predictor filtra en su sitio): sin restrict y
  * con memmove, como kret-pdf-engine arena-5f0974a (commit 5f0974a), © no0bie, AGPL-3.0-only, src/bp_stream.c. */
 static void bp_unfilter_png_row(uint8_t ftype, const uint8_t *src,
                                 const uint8_t *prev, uint8_t *dst,
@@ -2440,7 +2440,7 @@ static int bp_par_on_wave(uint64_t total_out_so_far, void *user_ctx) {
 }
 
 #if defined(KRIPTA_G60)
-/* Kripta Studios G60/G61/G62 (2026-12-18; gigapixel_q2/PLAN.md): tubería Deflate continua
+/* Kripta Studios G60/G61/G62 (2026-12-18): tubería Deflate continua
  * y suma por cajas para la imagen gigante, en src/kripta_g60_motor.inc. */
 #include "kripta_g60_motor.inc"
 #endif

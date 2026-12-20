@@ -4,7 +4,7 @@
 #endif
 #include "bp_internal.h"
 #if defined(KRIPTA_OF1_SH1P)
-/* OF1_SH1P (Kripta Studios, 2026-12-18; oraculo_fractal_of1): el sombreado tipo 1 reparte sus
+/* OF1_SH1P (Kripta Studios, 2026-12-18): el sombreado tipo 1 reparte sus
  * pares de filas con bp_p_repartir (grupo persistente de P6) en lugar de crear nt-1 hilos. */
 #if !defined(KRIPTA_P6)
 #error "KRIPTA_OF1_SH1P exige KRIPTA_P6 (grupo persistente de kripta_p_hilos.inc)"
@@ -429,7 +429,7 @@ static inline void ps_skip_ws_comments(const uint8_t *src, size_t len, size_t *p
 }
 
 #ifdef KRIPTA_OF1_PS
-/* OF1_PS (Kripta Studios, 2026-12-18; oraculo_fractal_of1/RESULTADO.md §3.1). Memoria de
+/* OF1_PS (Kripta Studios, 2026-12-18). Memoria de
  * procedimientos { ... } con el MISMO texto: el analizador de K0 solo depende de los bytes del
  * procedimiento y de su profundidad, así que dos procedimientos con bytes idénticos a la misma
  * profundidad dan el mismo AST (mismos nodos, mismos valores) y el mismo éxito. Si un tramo ya
@@ -1577,7 +1577,7 @@ static bool summaries_equal(const if_summary *a, const if_summary *b) {
  * ========================================================================= */
 
 #if defined(KRIPTA_R2_BRENT)
-/* R2_BRENT (empaque_e1): x + n·d igual que n sumas «x += d» seguidas. Por producto si x y d son enteros y todo
+/* R2_BRENT: x + n·d igual que n sumas «x += d» seguidas. Por producto si x y d son enteros y todo
  * cabe por debajo de 2^52 (entonces cada suma es exacta); si no, una a una (volatile: sin reasociar). */
 static double r2_cnt_suma(double x, uint64_t n, double d) {
     if (n == 0) return x;
@@ -2644,7 +2644,7 @@ static void exec_repeat_if(const repeat_if_info *ri, double *stack, uint8_t *is_
                 for (int j = 0; j < ri->n_nc; j++) {
                     int s = ri->nc_slots[j];
 #if defined(KRIPTA_R2_BRENT)
-                    /* R2_BRENT (empaque_e1): igualdad de bits, sin la tolerancia 1e-13 de K0. */
+                    /* R2_BRENT: igualdad de bits, sin la tolerancia 1e-13 de K0. */
                     if (memcmp(&reg[s], &snap[s], sizeof(double)) != 0) {
 #else
                     if (fabs(reg[s] - snap[s]) > 1e-13) {
@@ -3103,7 +3103,7 @@ static const jit_const_pool g_jit_consts = {
 
 typedef struct { uint8_t *buf; size_t len, cap; bool err; } jit_buf;
 
-/* kret_port #4: comprobaciones de límites adaptadas de kret-pdf-engine arena-5f0974a (commit 5f0974a), © no0bie, AGPL-3.0-only, src/bp_ps.c. */
+/* comprobaciones de límites adaptadas de kret-pdf-engine arena-5f0974a (commit 5f0974a), © no0bie, AGPL-3.0-only, src/bp_ps.c. */
 static void jb_u8(jit_buf *j, uint8_t b) { if (j->err || j->len >= j->cap) { j->err = true; return; } j->buf[j->len++] = b; }
 static void jb_u32(jit_buf *j, uint32_t v) { if (j->err || j->len > j->cap || j->cap - j->len < 4) { j->err = true; return; } memcpy(j->buf + j->len, &v, 4); j->len += 4; }
 static void jb_u64(jit_buf *j, uint64_t v) { if (j->err || j->len > j->cap || j->cap - j->len < 8) { j->err = true; return; } memcpy(j->buf + j->len, &v, 8); j->len += 8; }
@@ -3603,7 +3603,7 @@ static const _Alignas(16) jit_const_pool_a64 g_jit_consts_a64 = {
 
 typedef struct { uint32_t *buf; size_t len, cap; bool err; } a64_buf;
 
-/* kret_port #4: comprobaciones de límites adaptadas de kret-pdf-engine arena-5f0974a (commit 5f0974a), © no0bie, AGPL-3.0-only, src/bp_ps.c. */
+/* comprobaciones de límites adaptadas de kret-pdf-engine arena-5f0974a (commit 5f0974a), © no0bie, AGPL-3.0-only, src/bp_ps.c. */
 static void a64_emit(a64_buf *j, uint32_t insn) {
     if (j->err || j->len >= j->cap) { j->err = true; return; }
     j->buf[j->len++] = insn;

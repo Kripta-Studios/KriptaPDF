@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* P6 (Kripta Studios, 2026-12-18; paralelo_p/PLAN.md §4). Obra derivada de Kret-PDF-Engine
+/* P6 (Kripta Studios, 2026-12-18). Obra derivada de Kret-PDF-Engine
  * v0.1.0 (no0bie). Lo incluye src/bp_render.c, solo con KRIPTA_P6.
  *
  * Bucles por píxel que K0 hace en serie en formularios, máscaras suaves y fondo de página. Cada
@@ -25,7 +25,7 @@
 #error "KRIPTA_P6_FM exige KRIPTA_P6"
 #endif
 
-/* Ronda 2 (Kripta Studios, 2026-12-18; ronda2/PLAN.md §4): sitios de P6_FM. El bit k de
+/* Ronda 2 (Kripta Studios, 2026-12-18): sitios de P6_FM. El bit k de
  * BP_P6_FM_MASCARA decide si el sitio k usa su núcleo; con el bit a 0 ese sitio ejecuta el bucle
  * de K0 en su sitio, como sin P6_FM. 0 comb (smask × clip), 1 caché u8, 2 caché /Alpha,
  * 3 caché /Luminosity, 4 superficie /Alpha, 5 superficie /Luminosity, 6 bandas /Alpha,
@@ -154,7 +154,7 @@ static BP_P6_NOINLINE void bp_p6_k_f_lum(const bp_p6_arg *p, size_t i0, size_t i
     }
 }
 
-/* Ronda 2 (ronda2/PLAN.md §4): /Luminosity sin /BC desde la superficie float de vista completa
+/* Ronda 2: /Luminosity sin /BC desde la superficie float de vista completa
  * (sitio 5). Es el único sitio de P6_FM que dio otro RGB en el PC: gcc 15 (-O3 -ffast-math,
  * x86-64-v2) deja ese bucle de K0 escalar y en el orden del código, ((0.30 r + 0.59 g) + 0.11 b) × a,
  * mientras que bp_p6_k_f_lum (como el bucle de bandas del sitio 8, que sí coincide) se vectoriza y

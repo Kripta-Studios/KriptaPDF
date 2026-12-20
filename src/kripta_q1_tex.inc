@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* Q1_TEXBIL (Kripta Studios, 2026-12-19; contra_q2_q1/RESULTADO_Q2.md §2). Obra derivada de
+/* Q1_TEXBIL (Kripta Studios, 2026-12-19). Obra derivada de
  * Kret-PDF-Engine v0.1.0 (no0bie). src/bp_rast.c lo incluye solo con KRIPTA_Q1_TEXBIL.
  *
  * Muestreo de texturas u8 premultiplicadas (las de la caché de formularios) en el compuesto afín,

@@ -16,7 +16,7 @@
  *
  * F1B (2026-12-19):
  *  - sin y cos propios y vectorizables (f1_sin_fast: pocos ULP de libm; no los mismos bits que libm);
- *  - R2 (empaque_e1, 2026-12-19): Brent compara siempre los bits (antes, F1B_TOL=1e-9 admitía |a - b| <= 1e-9·|a|);
+ *  - R2 (Kripta Studios, 2026-12-19): Brent compara siempre los bits (antes, F1B_TOL=1e-9 admitía |a - b| <= 1e-9·|a|);
  *  - exactos: cota barata de |sin|,|cos| que descarta antes de calcular «c < sin·sin» (F1B_FILTRO),
  *    ventana de Brent con razón 9/8 (F1B_PWS), contador global de vueltas, instantáneas por
  *    máscara, memoria de trabajo una vez por hilo y lotes de F1_ROWS filas. */
@@ -482,7 +482,7 @@ static void f1_run_seq(const f1_seq *s, f1_ws *ws, f1_lanes *L, const int *list,
     }
 }
 
-/* F2 (Kripta Studios, 2026-12-19; firmamento_f2/RESULTADO_F2.md). Mismo trabajo por vuelta que
+/* F2 (Kripta Studios, 2026-12-19). Mismo trabajo por vuelta que
  * f1_run_seq (el cuerpo de f2_vuelta y de f2_cierre es el suyo, copiado), con otro calendario:
  *  - KRIPTA_F2_BLOQUE=K: K vueltas seguidas (como mucho las que le queden al carril que menos tenga) y solo
  *    entonces fin, Brent, instantáneas y saltos. Exacto: si un carril no dispara ninguna condición en una
@@ -777,7 +777,7 @@ static void f2_lane_load(const f1_seq *s, f1_lanes *L, f1_ws *ws, int l, int px,
 }
 
 #if defined(KRIPTA_R2_JIT) && BP_PS_HAVE_JIT_A64
-/* R2_JIT (Kripta Studios, empaque_e1, 2026-12-19). JIT ARM64 (NEON, 2 carriles por registro) de las kb vueltas
+/* R2_JIT (Kripta Studios, 2026-12-19). JIT ARM64 (NEON, 2 carriles por registro) de las kb vueltas
  * de un bloque F2. Hace lo mismo que kb llamadas a f2_vuelta, carril a carril y con las mismas operaciones IEEE
  * (sin FMA; LT y EQ dan 1.0 o +0.0; la condición es «valor != 0»), con el estado en registros: por cada par de
  * carriles carga los huecos, hace kb vueltas y los guarda. Salidas y contadores se mezclan con la máscara de la

@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* KP2_FIRM (Kripta Studios, kret_port2, 2026-12-19): núcleo en flujo para tramos F2 de paso cuadrático (con o sin
+/* KP2_FIRM (Kripta Studios, 2026-12-19): núcleo en flujo para tramos F2 de paso cuadrático (con o sin
  * trampa de senos). Obra derivada de Kret-PDF-Engine v0.1.0 (no0bie). Esquema adaptado de kret-pdf-engine, etiqueta
  * arena-5f0974a (commit 5f0974a), src/bp_ps_fast.h (PSF_P_ONE, psf_p_slow, psf_p_step: 3 ranuras de 2 carriles
  * float64 en registros, relleno carril a carril, comparación con la instantánea en cada vuelta) y src/bp_ps.c
@@ -11,7 +11,7 @@
  *    solo x·y → ·k → +c (upstream mezcla la trampa en el estado con bsl y la mete en la cadena).
  *  - El contador sale de las marcas de vuelta, no de un vector.
  *  - Ventana de Brent creciente por carril (KP2_W0, KP2_WS), no fija de 64: ve periodos de cualquier longitud.
- *  - La trampa usa la cota de R2_JIT (empaque_e1), solo para descartar; la decisión exacta la toma el intérprete de
+ *  - La trampa usa la cota de R2_JIT, solo para descartar; la decisión exacta la toma el intérprete de
  *    F1 (f1_ir_list, con el mismo seno f1_sin_fast que la ruta de referencia).
  *  - Al primer uso de cada tramo, autoprueba bit a bit contra el intérprete de F1 vuelta a vuelta (como
  *    r2_jit_probar); si algo no coincide, el tramo sigue por F2.
@@ -39,7 +39,7 @@
 #endif
 
 #ifndef KP2_W0
-#define KP2_W0 16      /* primera ventana de Brent (vueltas); censo: RESULTADO_KRETPORT2.md */
+#define KP2_W0 16      /* primera ventana de Brent (vueltas) */
 #endif
 #ifndef KP2_WS
 #define KP2_WS 3       /* crecimiento: w += w >> KP2_WS */

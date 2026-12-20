@@ -742,7 +742,7 @@ int bp_render_shading_type2_3(bp_doc *doc, bp_arena *arena, const bp_val *sh_dic
 }
 
 #if defined(KRIPTA_FIJO_FRANJAS)
-/* FRANJAS (fijo_f1, 2026-12-19): bp_render_shading_type2_3 partida en preparar (lo mismo que K0 antes de repartir
+/* FRANJAS (Kripta Studios, 2026-12-19): bp_render_shading_type2_3 partida en preparar (lo mismo que K0 antes de repartir
  * filas: inversa, Coords, Domain, Extend, BBox, espacio de color, función y su LUT) y filas [y0, y1) con
  * bp_sh23_worker, el trabajador de K0 (cada fila parte de py). La preparación no toca la superficie. */
 typedef struct bp_fijo_sh23 {
@@ -3006,7 +3006,7 @@ static int bp_render_shading_type5_impl(bp_doc *doc, bp_arena *arena, const bp_v
             bjobs[t].r1 = (nrows * (t + 1)) / bnt;
         }
 #if defined(KRIPTA_V4P)
-        /* V4P (brecha_v): mismas tareas y partición, en el grupo persistente. */
+        /* V4P: mismas tareas y partición, en el grupo persistente. */
         bp_v4_lanzar(bp_sh5_bounds_worker, bjobs, sizeof(bjobs[0]), bnt);
         (void)bthreads;
         (void)bthread_ok;
@@ -3041,7 +3041,7 @@ static int bp_render_shading_type5_impl(bp_doc *doc, bp_arena *arena, const bp_v
             jobs[t].band_y1 = (surf->h * (t + 1)) / nt;
         }
 #if defined(KRIPTA_V4P)
-        /* V4P (brecha_v): mismas tareas y partición, en el grupo persistente. */
+        /* V4P: mismas tareas y partición, en el grupo persistente. */
         bp_v4_lanzar(bp_sh5_worker, jobs, sizeof(jobs[0]), nt);
         (void)threads;
         (void)thread_ok;
@@ -4743,7 +4743,7 @@ typedef struct bp_pat_job {
     bp_blend_mode bm;
     bp_surface *surf;
 #if defined(KRIPTA_B2)
-    /* B2 (babel_guiones_bg1): periodo del relleno (kripta_b2.inc), compartido por los trabajos, o NULL. */
+    /* B2: periodo del relleno (kripta_b2.inc), compartido por los trabajos, o NULL. */
     struct bp_b2_per *b2;
 #endif
 } bp_pat_job;
@@ -4763,7 +4763,7 @@ static inline void bp_pat_write_px(bp_surface *surf, int idx,
 }
 
 #if defined(KRIPTA_B2)
-/* B2 (Kripta Studios, 2026-12-19; babel_guiones_bg1): muestreo por bloques de sim_tree. */
+/* B2 (Kripta Studios, 2026-12-19): muestreo por bloques de sim_tree. */
 #include "kripta_b2.inc"
 #endif
 static void *bp_pat_worker(void *arg) {
@@ -5342,6 +5342,6 @@ int bp_render_tiling_pattern_fill(bp_doc *doc, bp_arena *arena, const bp_val *pa
     return 0;
 }
 #if defined(KRIPTA_B1)
-/* B1 (Kripta Studios, 2026-12-18; babel_guiones_bg1): relleno con patrón por franjas. */
+/* B1 (Kripta Studios, 2026-12-18): relleno con patrón por franjas. */
 #include "kripta_bg1_pat.inc"
 #endif

@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* Contribución de optimización Kripta Studios (2026-12-18), encargo K27:
+/* Contribución de optimización Kripta Studios (2026-12-18), K27:
  * solape lectura/raster de prefijos cerrados de triángulos finos (bp_k27.inc),
  * solo con -DKRIPTA_K27; sin la macro el código es K0. */
 #ifdef __linux__
@@ -17,7 +17,7 @@
 #endif
 #include <ctype.h>
 #if defined(KRIPTA_V4P)
-/* V4P (Kripta Studios, 2026-12-18; brecha_v/PLAN.md): grupo de hilos persistente. */
+/* V4P (Kripta Studios, 2026-12-18): grupo de hilos persistente. */
 #include "kripta_v4_pool.inc"
 #endif
 
@@ -627,7 +627,7 @@ void bp_composite_surface_offset(bp_surface *dst, const bp_surface *src, int dx0
         tasks[i] = (comp_surf_task){dst, src, smask_lum, group_alpha, bm, dx0, dy0, w, y0, y1};
     }
 #if defined(KRIPTA_V4P)
-    /* V4P (brecha_v): mismas tareas y partición, en el grupo persistente. */
+    /* V4P: mismas tareas y partición, en el grupo persistente. */
     bp_v4_lanzar(comp_surf_worker, tasks, sizeof(tasks[0]), nt);
     (void)threads;
     (void)thread_ok;
@@ -969,7 +969,7 @@ void bp_composite_surface_affine(bp_surface *dst, const bp_surface *src,
         tasks[i] = (comp_affine_task){dst, src, dst_to_src, smask_lum, alpha, bm, x0, x1, ty0, ty1};
     }
 #if defined(KRIPTA_V4P)
-    /* V4P (brecha_v): mismas tareas y partición, en el grupo persistente. */
+    /* V4P: mismas tareas y partición, en el grupo persistente. */
     bp_v4_lanzar(comp_affine_worker, tasks, sizeof(tasks[0]), nt);
     (void)threads;
     (void)thread_ok;
@@ -989,7 +989,7 @@ void bp_composite_surface_affine(bp_surface *dst, const bp_surface *src,
 }
 
 #if defined(KRIPTA_FIJO_FRANJAS)
-/* FRANJAS (fijo_f1, 2026-12-19): filas [r0, r1) de bp_composite_surface_affine y de bp_composite_surface (desplazamiento
+/* FRANJAS (Kripta Studios, 2026-12-19): filas [r0, r1) de bp_composite_surface_affine y de bp_composite_surface (desplazamiento
  * 0, 0): mismas comprobaciones, misma inversa, mismos límites y el mismo trabajador de fila que K0. */
 void bp_fijo_comp_affine_filas(bp_surface *dst, const bp_surface *src, bp_mat src_to_dst,
                                const float *smask_lum, float alpha, bp_blend_mode bm, int r0, int r1) {
@@ -1656,7 +1656,7 @@ static bool try_fast_thin_fill(const bp_path *path, bp_mat ctm,
                 etasks[i] = (thin_extract_task){path, ctm, tris, w, h, s0, s1};
             }
 #if defined(KRIPTA_V4P)
-            /* V4P (brecha_v): mismas tareas y partición, en el grupo persistente. */
+            /* V4P: mismas tareas y partición, en el grupo persistente. */
             bp_v4_lanzar(thin_extract_worker, etasks, sizeof(etasks[0]), nt);
             (void)ethreads;
             (void)ethread_ok;
@@ -1724,7 +1724,7 @@ static bool try_fast_thin_fill(const bp_path *path, bp_mat ctm,
         pthread_t threads[64];
         bool thread_ok[64] = {0};
 #if defined(KRIPTA_V4P)
-        /* V4P (brecha_v): las nt tareas toman franjas de la misma cola que en K0. */
+        /* V4P: las nt tareas toman franjas de la misma cola que en K0. */
         bp_v4_lanzar(thin_fill_worker, &sh, 0, nt);
         (void)threads;
         (void)thread_ok;
@@ -2214,7 +2214,7 @@ static void bp_p_scan_trozo(void *ctx, int k) {
 #endif
 
 #ifdef KRIPTA_OV2
-#include "kripta_ov2.inc" /* OV2 (ovillo_o2) */
+#include "kripta_ov2.inc" /* OV2 */
 #endif
 void bp_rast_fill_path(const bp_path *path, bp_mat ctm, bool even_odd,
                        float r, float g, float b, float a, bp_blend_mode bm,
@@ -2275,7 +2275,7 @@ void bp_rast_fill_path(const bp_path *path, bp_mat ctm, bool even_odd,
 #endif
 
 #ifdef KRIPTA_OV2
-    /* OV2 (ovillo_o2): acumulación de área si la barrida sería patológica (solo por coste). */
+    /* OV2: acumulación de área si la barrida sería patológica (solo por coste). */
     if (ov2_rellenar(path, ctm, even_odd, r, g, b, a, bm, clip_mask, surf, num_threads)) {
         return;
     }
@@ -2469,7 +2469,7 @@ void bp_rast_clip_path(const bp_path *path, bp_mat ctm, bool even_odd,
 }
 
 #if defined(KRIPTA_B2) && defined(KRIPTA_V4P)
-/* B2 (Kripta Studios, 2026-12-19; babel_guiones_bg1): bp_rast_clip_path con las filas repartidas en
+/* B2 (Kripta Studios, 2026-12-19): bp_rast_clip_path con las filas repartidas en
  * bandas en el grupo de V4P. scanline_fill_worker ya admite bandas (siembra las aristas activas que
  * cruzan band_y0 y calcula cada fila desde las aristas, como en el relleno por bandas de K0), y las
  * bandas escriben filas disjuntas de la máscara: los mismos bytes que bp_rast_clip_path. */
@@ -2965,12 +2965,12 @@ static void raster_aa_segment(bp_surface *surf, const uint8_t *clip_mask,
 }
 
 #if defined(KRIPTA_V4G)
-/* V4G (Kripta Studios, 2026-12-18; brecha_v/PLAN.md): trazos rectos por franjas. */
+/* V4G (Kripta Studios, 2026-12-18): trazos rectos por franjas. */
 #include "kripta_v4_guiones.inc"
 
 #endif
 #if defined(KRIPTA_GU1)
-/* GU1 (Kripta Studios, 2026-12-18; babel_guiones_bg1): trazos de V4G por franjas. */
+/* GU1 (Kripta Studios, 2026-12-18): trazos de V4G por franjas. */
 #include "kripta_bg1_rast.inc"
 #endif
 static inline double edge_signed_dist(double px, double py, bp_pt a, bp_pt b) {
@@ -3524,7 +3524,7 @@ void bp_rast_stroke_path(const bp_path *path, bp_mat ctm,
             };
         }
 #if defined(KRIPTA_V4P)
-        /* V4P (brecha_v): mismas tareas y partición, en el grupo persistente. */
+        /* V4P: mismas tareas y partición, en el grupo persistente. */
         bp_v4_lanzar(stroke_path_worker, tasks, sizeof(tasks[0]), nt);
         (void)threads;
         (void)thread_ok;
@@ -4327,6 +4327,6 @@ void bp_rast_draw_text(bp_font_cache *fc, const char *base_font,
 }
 
 #if defined(KRIPTA_C1)
-/* C1 (Kripta Studios, 2026-12-19; cebolla_c1): lote diferido de recortes y rellenos. */
+/* C1 (Kripta Studios, 2026-12-19): lote diferido de recortes y rellenos. */
 #include "kripta_c1_rast.inc"
 #endif

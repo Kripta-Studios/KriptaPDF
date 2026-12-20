@@ -6,7 +6,7 @@
 #ifndef KRIPTA_FIJO_INC
 #define KRIPTA_FIJO_INC
 
-/* KRIPTA_FIJO_OBJSTM (fijo_f1, 2026-12-19): al empezar a dibujar una página, un hilo explorador recorre el grafo de
+/* KRIPTA_FIJO_OBJSTM (Kripta Studios, 2026-12-19): al empezar a dibujar una página, un hilo explorador recorre el grafo de
  * objetos alcanzable desde su /Resources (diccionarios y matrices, sin /Parent) por oleadas, y en cada oleada infla en
  * paralelo los object streams que hacen falta y no están en la caché (BP_OBJSTM_CACHE_SLOTS pasa a 32). El hilo que
  * dibuja hace lo mismo que en K0: si su object stream ya está en la caché, lo usa; si no, lo infla él. La caché solo

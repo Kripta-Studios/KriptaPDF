@@ -1,12 +1,12 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* FRANJAS (Kripta Studios, 2026-12-19; fijo_f1/RESULTADO_FIJO.md): textura de un formulario por franjas.
+/* FRANJAS (Kripta Studios, 2026-12-19): textura de un formulario por franjas.
  * Obra derivada de Kret-PDF-Engine v0.1.0 (no0bie). src/bp_render.c lo incluye solo con KRIPTA_FIJO_FRANJAS,
  * antes de «Compact Axis-Aligned Rectangle Batch».
  *
  * K0 dibuja la textura de un formulario cacheable (cw × ch) en una superficie float de cw × ch × 16 bytes, la
  * cuantiza a u8 y la mete en la caché; si el contenido usa una máscara suave, la calcula en otra superficie
  * float de cw × ch × 16 más una luminancia de cw × ch × 4. Son memoria nueva que se toca una vez: fallos de
- * página que con 12 hilos se atienden casi en serie (fijo_f1, sonda TECHO).
+ * página que con 12 hilos se atienden casi en serie.
  *
  * Aquí, si el contenido del formulario es solo q, Q, cm, gs y Do de formularios:
  *  1. Grabación: el intérprete de K0 ejecuta el contenido sobre una superficie que no se toca. Cada Do de un
