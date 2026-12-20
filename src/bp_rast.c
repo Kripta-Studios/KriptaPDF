@@ -2699,6 +2699,15 @@ typedef struct bp_seg {
     bp_pt p0, p1;
 } bp_seg;
 
+/* Convierte a int un límite de caja ya redondeado. Una anchura de trazo o un inglete desmesurados
+ * dan cajas fuera del rango de int; se acotan a ±2^30, que el recorte al lienzo deja igual.
+ * NaN va al límite inferior. */
+static inline int stroke_ent(double v) {
+    if (v >= 1073741824.0) return 1073741824;
+    if (v > -1073741824.0) return (int)v;
+    return -1073741824;
+}
+
 static inline void stroke_put_px(bp_surface *surf, const uint8_t *clip_mask,
                                  float *cov_buf, int cov_x0, int cov_y0, int cov_w,
                                  int px, int py, float cov,
@@ -2726,10 +2735,10 @@ static void raster_aa_disk(bp_surface *surf, const uint8_t *clip_mask,
                            double cx, double cy, double rad,
                            int band_y0, int band_y1,
                            float r, float g, float b, float eff_a, bp_blend_mode bm) {
-    int bx0 = (int)floor(cx - rad - 1.0);
-    int bx1 = (int)ceil(cx + rad + 1.0);
-    int by0 = (int)floor(cy - rad - 1.0);
-    int by1 = (int)ceil(cy + rad + 1.0);
+    int bx0 = stroke_ent(floor(cx - rad - 1.0));
+    int bx1 = stroke_ent(ceil(cx + rad + 1.0));
+    int by0 = stroke_ent(floor(cy - rad - 1.0));
+    int by1 = stroke_ent(ceil(cy + rad + 1.0));
     if (bx0 < 0) bx0 = 0;
     if (bx1 > surf->w) bx1 = surf->w;
     if (by0 < band_y0) by0 = band_y0;
@@ -2757,10 +2766,10 @@ static void raster_aa_box(bp_surface *surf, const uint8_t *clip_mask,
         ymax <= (double)band_y0 || ymin >= (double)band_y1) {
         return;
     }
-    int bx0 = (int)floor(xmin);
-    int bx1 = (int)ceil(xmax);
-    int by0 = (int)floor(ymin);
-    int by1 = (int)ceil(ymax);
+    int bx0 = stroke_ent(floor(xmin));
+    int bx1 = stroke_ent(ceil(xmax));
+    int by0 = stroke_ent(floor(ymin));
+    int by1 = stroke_ent(ceil(ymax));
     if (bx0 < 0) bx0 = 0;
     if (bx1 > surf->w) bx1 = surf->w;
     if (by0 < band_y0) by0 = band_y0;
@@ -2878,10 +2887,10 @@ static void raster_solid_rect(bp_surface *surf, const uint8_t *clip_mask,
         ymax <= (double)band_y0 || ymin >= (double)band_y1) {
         return;
     }
-    int bx0 = (int)ceil(xmin - 0.5);
-    int bx1 = (int)floor(xmax - 0.5) + 1;
-    int by0 = (int)ceil(ymin - 0.5);
-    int by1 = (int)floor(ymax - 0.5) + 1;
+    int bx0 = stroke_ent(ceil(xmin - 0.5));
+    int bx1 = stroke_ent(floor(xmax - 0.5)) + 1;
+    int by0 = stroke_ent(ceil(ymin - 0.5));
+    int by1 = stroke_ent(floor(ymax - 0.5)) + 1;
     if (bx0 < 0) bx0 = 0;
     if (bx1 > surf->w) bx1 = surf->w;
     if (by0 < band_y0) by0 = band_y0;
@@ -2987,10 +2996,10 @@ static void raster_aa_segment(bp_surface *surf, const uint8_t *clip_mask,
     if (bminy < (double)band_y0) bminy = (double)band_y0;
     if (bmaxy > (double)band_y1) bmaxy = (double)band_y1;
 
-    int bx0 = (int)floor(bminx);
-    int bx1 = (int)ceil(bmaxx);
-    int by0 = (int)floor(bminy);
-    int by1 = (int)ceil(bmaxy);
+    int bx0 = stroke_ent(floor(bminx));
+    int bx1 = stroke_ent(ceil(bmaxx));
+    int by0 = stroke_ent(floor(bminy));
+    int by1 = stroke_ent(ceil(bmaxy));
     if (bx0 < 0) bx0 = 0;
     if (bx1 > surf->w) bx1 = surf->w;
     if (by0 < band_y0) by0 = band_y0;
@@ -3031,9 +3040,9 @@ static void raster_aa_segment(bp_surface *surf, const uint8_t *clip_mask,
                 xn += dxn;
                 if (x_lo > x_hi) continue;
                 double v0 = x_lo - 0.5;
-                int rx0 = (int)v0;
+                int rx0 = stroke_ent(v0);
                 if ((double)rx0 < v0) rx0++;
-                int rx1 = (int)(x_hi + 0.5);
+                int rx1 = stroke_ent(x_hi + 0.5);
                 if (rx0 < bx0) rx0 = bx0;
                 if (rx1 > bx1) rx1 = bx1;
                 if (rx0 < rx1) {
@@ -3069,9 +3078,9 @@ static void raster_aa_segment(bp_surface *surf, const uint8_t *clip_mask,
                 }
                 if (x_lo > x_hi) continue;
                 double v0 = x_lo - 0.5;
-                int rx0 = (int)v0;
+                int rx0 = stroke_ent(v0);
                 if ((double)rx0 < v0) rx0++;
-                int rx1 = (int)(x_hi + 0.5);
+                int rx1 = stroke_ent(x_hi + 0.5);
                 if (rx0 < bx0) rx0 = bx0;
                 if (rx1 > bx1) rx1 = bx1;
                 if (rx0 < rx1) {
@@ -3109,8 +3118,8 @@ static void raster_aa_segment(bp_surface *surf, const uint8_t *clip_mask,
             if (nhi < x_hi) x_hi = nhi;
         }
         if (x_lo > x_hi) continue;
-        int rx0 = (int)floor(x_lo - 0.5);
-        int rx1 = (int)ceil(x_hi - 0.5) + 1;
+        int rx0 = stroke_ent(floor(x_lo - 0.5));
+        int rx1 = stroke_ent(ceil(x_hi - 0.5)) + 1;
         if (rx0 < bx0) rx0 = bx0;
         if (rx1 > bx1) rx1 = bx1;
 
@@ -3174,10 +3183,10 @@ static void raster_aa_convex_tri(bp_surface *surf, const uint8_t *clip_mask,
     double maxx = fmax(a.x, fmax(b.x, c.x)) + 1.0;
     double miny = fmin(a.y, fmin(b.y, c.y)) - 1.0;
     double maxy = fmax(a.y, fmax(b.y, c.y)) + 1.0;
-    int bx0 = (int)floor(minx); if (bx0 < 0) bx0 = 0;
-    int bx1 = (int)ceil(maxx); if (bx1 > surf->w) bx1 = surf->w;
-    int by0 = (int)floor(miny); if (by0 < band_y0) by0 = band_y0;
-    int by1 = (int)ceil(maxy); if (by1 > band_y1) by1 = band_y1;
+    int bx0 = stroke_ent(floor(minx)); if (bx0 < 0) bx0 = 0;
+    int bx1 = stroke_ent(ceil(maxx)); if (bx1 > surf->w) bx1 = surf->w;
+    int by0 = stroke_ent(floor(miny)); if (by0 < band_y0) by0 = band_y0;
+    int by1 = stroke_ent(ceil(maxy)); if (by1 > band_y1) by1 = band_y1;
 
     for (int py = by0; py < by1; py++) {
         double cy = (double)py + 0.5;
@@ -3575,10 +3584,10 @@ void bp_rast_stroke_path(const bp_path *path, bp_mat ctm,
             if (dy > maxy) maxy = dy;
         }
         double pad = half_w * 2.0 + 2.0;
-        int bx0 = (int)floor(minx - pad); if (bx0 < 0) bx0 = 0;
-        int by0 = (int)floor(miny - pad); if (by0 < 0) by0 = 0;
-        int bx1 = (int)ceil(maxx + pad); if (bx1 > surf->w) bx1 = surf->w;
-        int by1 = (int)ceil(maxy + pad); if (by1 > surf->h) by1 = surf->h;
+        int bx0 = stroke_ent(floor(minx - pad)); if (bx0 < 0) bx0 = 0;
+        int by0 = stroke_ent(floor(miny - pad)); if (by0 < 0) by0 = 0;
+        int bx1 = stroke_ent(ceil(maxx + pad)); if (bx1 > surf->w) bx1 = surf->w;
+        int by1 = stroke_ent(ceil(maxy + pad)); if (by1 > surf->h) by1 = surf->h;
         int bw = bx1 - bx0, bh = by1 - by0;
         if (bw > 0 && bh > 0 && (size_t)bw * (size_t)bh <= 4 * 1024 * 1024) {
             float *cov_buf = (float *)calloc((size_t)bw * (size_t)bh, sizeof(float));
