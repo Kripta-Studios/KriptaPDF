@@ -430,6 +430,21 @@ static inline int bp_pthread_create_small(pthread_t *th, void *(*fn)(void *), vo
     return pthread_create(th, NULL, fn, arg);
 }
 
+/* ¿Es finito v? Mirando los bits del exponente: con -ffast-math isfinite() se da por cierto siempre. */
+static inline bool bp_finito(double v) {
+    uint64_t b;
+    memcpy(&b, &v, sizeof(b));
+    return ((b >> 52) & 0x7FFu) != 0x7FFu;
+}
+
+/* Matriz finita y con todos sus términos por debajo de lim en valor absoluto. */
+static inline bool bp_mat_razonable(bp_mat m, double lim) {
+    double v[6] = {m.a, m.b, m.c, m.d, m.e, m.f};
+    for (int i = 0; i < 6; i++)
+        if (!bp_finito(v[i]) || v[i] > lim || v[i] < -lim) return false;
+    return true;
+}
+
 /* ==================== PDF Value Helpers ==================== */
 
 static inline bp_val *bp_dict_get(const bp_val *d, const char *key) {

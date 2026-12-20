@@ -23,6 +23,11 @@ GNU Affero General Public License v3.0 only (AGPL-3.0-only). El texto completo e
    - src/kripta_e1.inc (KRIPTA_KP_CADENA, enigma): reducción perezosa de src/bp_int_shade.h y src/bp_int_run.h;
      src/bp_ps.c, src/bp_render.c y src/bp_stream.c: comprobaciones de límites del JIT, del espacio de color
      indexado y de las filas PNG solapadas.
+   - src/kripta_t3.inc (fuentes Type3): tablas de codificación bp_t3_name_pool y bp_t3_enc_* (según kret, de las
+     tablas _fontdata_enc_* de ReportLab), bp_t3_build_encoding, bp_t3_find_charproc, bp_t3_font_usable y
+     bp_show_type3 (aquí bp_t3_show), de src/bp_render.c. Cambios: el estado del CharProc entra al intérprete
+     por una semilla de hilo, d0/d1 por el operador frío, presupuesto de glifos y bytes y nivel de anidamiento
+     por hilo.
    - Idea, no código, de otro proyecto: BoquitaPDF 1.5.0 (etiqueta v1.5.0;
      en PDF Arena entró la v1.5.1, PR #25), (c) 2026 Alexander (AlekJulM),
      github.com/AlekJulM/BoquitaPDF, licencia MIT. La idea: hacer las rondas del enigma en carriles NEON de

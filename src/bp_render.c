@@ -338,6 +338,11 @@ typedef struct bp_gstate {
     double h_scale;
     double text_rise;
     int render_mode;
+    /* Fuente Type3 elegida con Tf (kripta_t3.inc): diccionario, recursos donde se eligió,
+     * y profundidad del intérprete. NULL con cualquier otra fuente. */
+    const bp_val *t3_font;
+    const bp_val *t3_res;
+    int t3_depth;
 } bp_gstate;
 
 static void bp_gstate_init_default(bp_gstate *gs, bp_mat base_ctm) {
@@ -2568,15 +2573,27 @@ static inline bool bp_next_op_is_ET(const uint8_t *p, const uint8_t *end) {
 }
 
 static inline bool bp_text_is_subpixel(const bp_gstate *gs) {
+    if (gs->t3_font) return false; /* un CharProc puede pintar fuera del cuerpo nominal */
     if (gs->font_size <= 0.0) return true;
     double c = gs->tm.c * gs->ctm.a + gs->tm.d * gs->ctm.c;
     double d = gs->tm.c * gs->ctm.b + gs->tm.d * gs->ctm.d;
     return (c * c + d * d) * (gs->font_size * gs->font_size) < 0.25;
 }
 
+static void bp_t3_show(bp_doc *doc, bp_gstate *gs, const uint8_t *bytes, size_t len, bp_surface *surf);
+/* Estado con que arranca el próximo intérprete (lo consume y lo borra), y anchura d0/d1 del CharProc en curso. */
+static _Thread_local const bp_gstate *bp_t3_semilla;
+static _Thread_local double *bp_t3_ancho;
+static void bp_t3_tf(bp_doc *doc, bp_arena *arena, bp_gstate *gs, const bp_val *fdict,
+                     const bp_val *resources, int depth);
+
 static void bp_draw_text_bytes(bp_doc *doc, bp_gstate *gs, const uint8_t *bytes, size_t len,
                                bp_surface *surf, const uint8_t *p_after, const uint8_t *end_buf) {
     if (!bytes || len == 0) return;
+    if (gs->t3_font) { /* Type3: cada glifo es un flujo de contenido (kripta_t3.inc) */
+        bp_t3_show(doc, gs, bytes, len, surf);
+        return;
+    }
     if (p_after && bp_text_is_subpixel(gs) && bp_next_op_is_ET(p_after, end_buf)) {
         return;
     }
@@ -3043,6 +3060,15 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
             bp_eval_color(doc, arena, fc, gs->stroke_cs, gs->stroke_cs_obj, comps, nc, gs->stroke_rgb);
         }
         break;
+    case BP_OP2('d', '0'):
+    case BP_OP2('d', '1'):
+        /* Anchura del glifo de un CharProc de Type3 (se usa si /Widths no la da). */
+        if (bp_t3_ancho && n_ops >= (op_code == BP_OP2('d', '0') ? 2 : 6)) {
+            double wx = bp_op_num(ops, n_ops, op_code == BP_OP2('d', '0') ? n_ops - 2 : n_ops - 6, 0.0);
+            if (bp_finito(wx)) *bp_t3_ancho = wx;
+            bp_t3_ancho = NULL;
+        }
+        break;
     case BP_OP2('s', 'h'):
         if (n_ops >= 1 && ops[n_ops - 1].kind == TOK_NAME) {
             bp_val *sh_val = bp_res_lookup(rc, doc, arena, resources, "Shading", bp_op_name(tb, &ops[n_ops - 1]));
@@ -3418,6 +3444,10 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
     bp_gstate gs_stack[BP_MAX_GSTATE];
     int gs_top = 0;
     bp_gstate_init_default(&gs_stack[0], base_ctm);
+    if (bp_t3_semilla) { /* CharProc de Type3: hereda el estado del texto (kripta_t3.inc) */
+        gs_stack[0] = *bp_t3_semilla;
+        bp_t3_semilla = NULL;
+    }
 #if defined(KRIPTA_C1)
     /* C1: el lote es de la página; los intérpretes anidados no lo ven. */
     bp_c1_ctx c1x;
@@ -4117,6 +4147,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                     snprintf(gs->font_name, sizeof(gs->font_name), "%s", fname);
                     gs->font_res_dict = resources;
                     bp_val *fdict = bp_res_lookup(&rc, doc, arena, resources, "Font", gs->font_name);
+                    bp_t3_tf(doc, arena, gs, fdict, resources, depth);
                     if (fdict && fdict->type == BP_VAL_DICT) {
                         bp_val *bf = bp_dict_get_resolved(doc, arena, fdict, "BaseFont");
                         if (bf && bf->type == BP_VAL_NAME) {
@@ -4225,6 +4256,8 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
     bp_tok_buf_free(&tb);
     return 0;
 }
+
+#include "kripta_t3.inc" /* Type3 (procedencia: kret-pdf-engine arena-5f0974a) */
 
 int bp_exec_content_stream(bp_doc *doc, bp_arena *arena,
                            const uint8_t *stream_data, size_t stream_len,
@@ -4863,6 +4896,7 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
                 snprintf(gs->font_name, sizeof(gs->font_name), "%s", fname);
                 gs->font_res_dict = ctx->resources;
                 bp_val *fdict = bp_res_lookup(&ctx->rc, ctx->doc, ctx->arena, ctx->resources, "Font", gs->font_name);
+                bp_t3_tf(ctx->doc, ctx->arena, gs, fdict, ctx->resources, ctx->depth);
                 if (fdict && fdict->type == BP_VAL_DICT) {
                     bp_val *bf = bp_dict_get_resolved(ctx->doc, ctx->arena, fdict, "BaseFont");
                     if (bf && bf->type == BP_VAL_NAME) snprintf(gs->base_font, sizeof(gs->base_font), "%s", bf->u.str.s);
@@ -6104,6 +6138,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                     gs->font_name[cp] = '\0';
                     gs->font_res_dict = ctx->resources;
                     bp_val *fdict = bp_res_lookup(&ctx->rc, ctx->doc, ctx->arena, ctx->resources, "Font", gs->font_name);
+                    bp_t3_tf(ctx->doc, ctx->arena, gs, fdict, ctx->resources, ctx->depth);
                     if (fdict && fdict->type == BP_VAL_DICT) {
                         bp_val *bf = bp_dict_get_resolved(ctx->doc, ctx->arena, fdict, "BaseFont");
                         if (bf && bf->type == BP_VAL_NAME) snprintf(gs->base_font, sizeof(gs->base_font), "%s", bf->u.str.s);

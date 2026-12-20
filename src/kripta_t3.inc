@@ -1,0 +1,328 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Fuentes Type3 (ISO 32000-1, 9.6.5). Incluido por bp_render.c después de bp_exec_content_stream_impl.
+ *
+ * Procedencia: portado de kret-pdf-engine, etiqueta arena-5f0974a (no0bie, AGPL-3.0), src/bp_render.c:
+ * tablas de codificación bp_t3_name_pool/bp_t3_enc_* (las de ReportLab, como dice kret), bp_t3_build_encoding,
+ * bp_t3_find_charproc, bp_t3_font_usable y bp_show_type3. Adaptación de Kripta Studios (2026-12-20) a este árbol,
+ * que no tiene bp_exec_content_stream_glyph ni la caché de fuentes de kret:
+ *   - Tf guarda en el estado gráfico la fuente Type3 (t3_font), los recursos donde se eligió y la profundidad;
+ *   - el estado del CharProc se pasa al intérprete anidado por bp_t3_semilla (hilo local), que el intérprete
+ *     copia al arrancar; d0/d1 dejan la anchura en bp_t3_ancho;
+ *   - límites: anidamiento de CharProcs (BP_T3_ANIDA), glifos pintados por operador de texto de nivel 0
+ *     (BP_T3_PRESUPUESTO, compartido por los anidados) y la profundidad del intérprete (48, como los formularios).
+ */
+
+#define BP_T3_ANIDA       3
+#define BP_T3_PRESUPUESTO 4096u
+#define BP_T3_BYTES       (16u << 20)
+
+/* Presupuesto de los glifos anidados (texto Type3 dentro de un CharProc, también a través de formularios) de un
+ * operador de texto de nivel 0: glifos y bytes de CharProc. Los glifos del nivel 0 no lo gastan (su número
+ * es proporcional al contenido). bp_t3_nivel: anidamiento de CharProcs en este hilo. */
+typedef struct { uint32_t glifos; size_t bytes; } bp_t3_cupo;
+static _Thread_local bp_t3_cupo *bp_t3_presupuesto;
+static _Thread_local int bp_t3_nivel;
+
+static const char bp_t3_name_pool[] =
+    ".notdef\0space\0exclam\0quotedbl\0numbersign\0dollar\0percent\0ampersand\0quote"
+    "right\0parenleft\0parenright\0asterisk\0plus\0comma\0hyphen\0period\0slash\0zer"
+    "o\0one\0two\0three\0four\0five\0six\0seven\0eight\0nine\0colon\0semicolon\0less"
+    "\0equal\0greater\0question\0at\0A\0B\0C\0D\0E\0F\0G\0H\0I\0J\0K\0L\0M\0N\0O\0P\0"
+    "Q\0R\0S\0T\0U\0V\0W\0X\0Y\0Z\0bracketleft\0backslash\0bracketright\0asciicircum"
+    "\0underscore\0quoteleft\0a\0b\0c\0d\0e\0f\0g\0h\0i\0j\0k\0l\0m\0n\0o\0p\0q\0r\0"
+    "s\0t\0u\0v\0w\0x\0y\0z\0braceleft\0bar\0braceright\0asciitilde\0exclamdown\0cen"
+    "t\0sterling\0fraction\0yen\0florin\0section\0currency\0quotesingle\0quotedbllef"
+    "t\0guillemotleft\0guilsinglleft\0guilsinglright\0fi\0fl\0endash\0dagger\0dagger"
+    "dbl\0periodcentered\0paragraph\0bullet\0quotesinglbase\0quotedblbase\0quotedblr"
+    "ight\0guillemotright\0ellipsis\0perthousand\0questiondown\0grave\0acute\0circum"
+    "flex\0tilde\0macron\0breve\0dotaccent\0dieresis\0ring\0cedilla\0hungarumlaut\0o"
+    "gonek\0caron\0emdash\0AE\0ordfeminine\0Lslash\0Oslash\0OE\0ordmasculine\0ae\0do"
+    "tlessi\0lslash\0oslash\0oe\0germandbls\0Euro\0Scaron\0Zcaron\0trademark\0scaron"
+    "\0zcaron\0Ydieresis\0brokenbar\0copyright\0logicalnot\0registered\0degree\0plus"
+    "minus\0twosuperior\0threesuperior\0mu\0onesuperior\0onequarter\0onehalf\0threeq"
+    "uarters\0Agrave\0Aacute\0Acircumflex\0Atilde\0Adieresis\0Aring\0Ccedilla\0Egrav"
+    "e\0Eacute\0Ecircumflex\0Edieresis\0Igrave\0Iacute\0Icircumflex\0Idieresis\0Eth\0"
+    "Ntilde\0Ograve\0Oacute\0Ocircumflex\0Otilde\0Odieresis\0multiply\0Ugrave\0Uacut"
+    "e\0Ucircumflex\0Udieresis\0Yacute\0Thorn\0agrave\0aacute\0acircumflex\0atilde\0"
+    "adieresis\0aring\0ccedilla\0egrave\0eacute\0ecircumflex\0edieresis\0igrave\0iac"
+    "ute\0icircumflex\0idieresis\0eth\0ntilde\0ograve\0oacute\0ocircumflex\0otilde\0"
+    "odieresis\0divide\0ugrave\0uacute\0ucircumflex\0udieresis\0yacute\0thorn\0ydier"
+    "esis\0universal\0existential\0suchthat\0asteriskmath\0minus\0congruent\0Alpha\0"
+    "Beta\0Chi\0Delta\0Epsilon\0Phi\0Gamma\0Eta\0Iota\0theta1\0Kappa\0Lambda\0Mu\0Nu"
+    "\0Omicron\0Pi\0Theta\0Rho\0Sigma\0Tau\0Upsilon\0sigma1\0Omega\0Xi\0Psi\0Zeta\0t"
+    "herefore\0perpendicular\0radicalex\0alpha\0beta\0chi\0delta\0epsilon\0phi\0gamm"
+    "a\0eta\0iota\0phi1\0kappa\0lambda\0nu\0omicron\0pi\0theta\0rho\0sigma\0tau\0ups"
+    "ilon\0omega1\0omega\0xi\0psi\0zeta\0similar\0Upsilon1\0minute\0lessequal\0infin"
+    "ity\0club\0diamond\0heart\0spade\0arrowboth\0arrowleft\0arrowup\0arrowright\0ar"
+    "rowdown\0second\0greaterequal\0proportional\0partialdiff\0notequal\0equivalence"
+    "\0approxequal\0arrowvertex\0arrowhorizex\0carriagereturn\0aleph\0Ifraktur\0Rfra"
+    "ktur\0weierstrass\0circlemultiply\0circleplus\0emptyset\0intersection\0union\0p"
+    "ropersuperset\0reflexsuperset\0notsubset\0propersubset\0reflexsubset\0element\0"
+    "notelement\0angle\0gradient\0registerserif\0copyrightserif\0trademarkserif\0pro"
+    "duct\0radical\0dotmath\0logicaland\0logicalor\0arrowdblboth\0arrowdblleft\0arro"
+    "wdblup\0arrowdblright\0arrowdbldown\0lozenge\0angleleft\0registersans\0copyrigh"
+    "tsans\0trademarksans\0summation\0parenlefttp\0parenleftex\0parenleftbt\0bracket"
+    "lefttp\0bracketleftex\0bracketleftbt\0bracelefttp\0braceleftmid\0braceleftbt\0b"
+    "raceex\0angleright\0integral\0integraltp\0integralex\0integralbt\0parenrighttp\0"
+    "parenrightex\0parenrightbt\0bracketrighttp\0bracketrightex\0bracketrightbt\0bra"
+    "cerighttp\0bracerightmid\0bracerightbt\0"
+;
+static const uint16_t bp_t3_enc_standard[256] = {
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    8, 14, 21, 30, 41, 48, 56, 66, 77, 87, 98, 107, 112, 118, 125, 132,
+    138, 143, 147, 151, 157, 162, 167, 171, 177, 183, 188, 194, 204, 209, 215, 223,
+    232, 235, 237, 239, 241, 243, 245, 247, 249, 251, 253, 255, 257, 259, 261, 263,
+    265, 267, 269, 271, 273, 275, 277, 279, 281, 283, 285, 287, 299, 309, 322, 334,
+    345, 355, 357, 359, 361, 363, 365, 367, 369, 371, 373, 375, 377, 379, 381, 383,
+    385, 387, 389, 391, 393, 395, 397, 399, 401, 403, 405, 407, 417, 421, 432, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 443, 454, 459, 468, 477, 481, 488, 496, 505, 517, 530, 544, 558, 573, 576,
+    0, 579, 586, 593, 603, 0, 618, 628, 635, 650, 663, 677, 692, 701, 0, 713,
+    0, 726, 732, 738, 749, 755, 762, 768, 778, 0, 787, 792, 0, 800, 813, 820,
+    826, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 833, 0, 836, 0, 0, 0, 0, 848, 855, 862, 865, 0, 0, 0, 0,
+    0, 878, 0, 0, 0, 881, 0, 0, 890, 897, 904, 907, 0, 0, 0, 0,
+};
+
+static const uint16_t bp_t3_enc_winansi[256] = {
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    8, 14, 21, 30, 41, 48, 56, 505, 77, 87, 98, 107, 112, 118, 125, 132,
+    138, 143, 147, 151, 157, 162, 167, 171, 177, 183, 188, 194, 204, 209, 215, 223,
+    232, 235, 237, 239, 241, 243, 245, 247, 249, 251, 253, 255, 257, 259, 261, 263,
+    265, 267, 269, 271, 273, 275, 277, 279, 281, 283, 285, 287, 299, 309, 322, 334,
+    726, 355, 357, 359, 361, 363, 365, 367, 369, 371, 373, 375, 377, 379, 381, 383,
+    385, 387, 389, 391, 393, 395, 397, 399, 401, 403, 405, 407, 417, 421, 432, 628,
+    918, 628, 635, 481, 650, 692, 586, 593, 738, 701, 923, 544, 862, 628, 930, 628,
+    628, 345, 66, 517, 663, 628, 579, 826, 749, 937, 947, 558, 904, 628, 954, 961,
+    8, 443, 454, 459, 496, 477, 971, 488, 778, 981, 836, 530, 991, 118, 1002, 755,
+    1013, 1020, 1030, 1042, 732, 1056, 618, 603, 792, 1059, 865, 677, 1071, 1082, 1090, 713,
+    1104, 1111, 1118, 1130, 1137, 1147, 833, 1153, 1162, 1169, 1176, 1188, 1198, 1205, 1212, 1224,
+    1234, 1238, 1245, 1252, 1259, 1271, 1278, 1288, 855, 1297, 1304, 1311, 1323, 1333, 1340, 907,
+    1346, 1353, 1360, 1372, 1379, 1389, 878, 1395, 1404, 1411, 1418, 1430, 1440, 1447, 1454, 1466,
+    1476, 1480, 1487, 1494, 1501, 1513, 1520, 1530, 897, 1537, 1544, 1551, 1563, 1573, 1580, 1586,
+};
+
+static const uint16_t bp_t3_enc_macroman[256] = {
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    8, 14, 21, 30, 41, 48, 56, 505, 77, 87, 98, 107, 112, 118, 125, 132,
+    138, 143, 147, 151, 157, 162, 167, 171, 177, 183, 188, 194, 204, 209, 215, 223,
+    232, 235, 237, 239, 241, 243, 245, 247, 249, 251, 253, 255, 257, 259, 261, 263,
+    265, 267, 269, 271, 273, 275, 277, 279, 281, 283, 285, 287, 299, 309, 322, 334,
+    726, 355, 357, 359, 361, 363, 365, 367, 369, 371, 373, 375, 377, 379, 381, 383,
+    385, 387, 389, 391, 393, 395, 397, 399, 401, 403, 405, 407, 417, 421, 432, 0,
+    1137, 1147, 1153, 1169, 1238, 1278, 1323, 1353, 1346, 1360, 1379, 1372, 1389, 1395, 1411, 1404,
+    1418, 1430, 1447, 1440, 1454, 1466, 1480, 1494, 1487, 1501, 1520, 1513, 1544, 1537, 1551, 1563,
+    586, 1013, 454, 459, 488, 628, 618, 907, 1002, 981, 937, 732, 778, 0, 833, 855,
+    0, 1020, 0, 0, 477, 1056, 0, 0, 0, 0, 0, 836, 865, 0, 878, 897,
+    713, 443, 991, 0, 481, 0, 0, 530, 677, 692, 8, 1104, 1130, 1271, 862, 904,
+    579, 826, 517, 663, 345, 66, 1530, 0, 1586, 961, 468, 496, 544, 558, 573, 576,
+    593, 603, 635, 650, 701, 1118, 1176, 1111, 1188, 1162, 1205, 1212, 1224, 1198, 1252, 1259,
+    0, 1245, 1304, 1311, 1297, 881, 738, 749, 755, 762, 768, 787, 792, 800, 813, 820,
+};
+
+static const uint16_t bp_t3_enc_symbol[256] = {
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    8, 14, 1596, 30, 1606, 48, 56, 1618, 77, 87, 1627, 107, 112, 1640, 125, 132,
+    138, 143, 147, 151, 157, 162, 167, 171, 177, 183, 188, 194, 204, 209, 215, 223,
+    1646, 1656, 1662, 1667, 1671, 1677, 1685, 1689, 1695, 1699, 1704, 1711, 1717, 1724, 1727, 1730,
+    1738, 1741, 1747, 1751, 1757, 1761, 1769, 1776, 1782, 1785, 1789, 287, 1794, 309, 1804, 334,
+    1818, 1828, 1834, 1839, 1843, 1849, 1857, 1861, 1867, 1871, 1876, 1881, 1887, 1056, 1894, 1897,
+    1905, 1908, 1914, 1918, 1924, 1928, 1936, 1943, 1949, 1952, 1956, 407, 417, 421, 1961, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    918, 1969, 1978, 1985, 468, 1995, 481, 2004, 2009, 2017, 2023, 2029, 2039, 2049, 2057, 2068,
+    1013, 1020, 2078, 2085, 1288, 2098, 2111, 628, 1530, 2123, 2132, 2144, 692, 2156, 2168, 2181,
+    2196, 2202, 2211, 2220, 2232, 2247, 2258, 2267, 2280, 2286, 2301, 2316, 2326, 2339, 2352, 2360,
+    2371, 2377, 2386, 2400, 2415, 2430, 2438, 2446, 991, 2454, 2465, 2475, 2488, 2501, 2512, 2526,
+    2539, 2547, 2557, 2570, 2584, 2598, 2608, 2620, 2632, 2644, 2658, 2672, 2686, 2698, 2711, 2723,
+    0, 2731, 2742, 2751, 2762, 2773, 2784, 2797, 2810, 2823, 2838, 2853, 2868, 2881, 2895, 0,
+};
+
+static void bp_t3_build_encoding(bp_doc *doc, bp_arena *arena, bp_val *font, const char *out[256]) {
+    bp_val *enc = bp_dict_get_resolved(doc, arena, font, "Encoding");
+    bp_val *base = (enc && enc->type == BP_VAL_DICT)
+                 ? bp_dict_get_resolved(doc, arena, enc, "BaseEncoding") : enc;
+    const uint16_t *tab = bp_t3_enc_standard;
+    if (base && base->type == BP_VAL_NAME) {
+        const char *n = base->u.str.s;
+        if (!strcmp(n, "WinAnsiEncoding")) tab = bp_t3_enc_winansi;
+        else if (!strcmp(n, "MacRomanEncoding")) tab = bp_t3_enc_macroman;
+        else if (!strcmp(n, "SymbolEncoding")) tab = bp_t3_enc_symbol;
+    }
+    for (int i = 0; i < 256; i++) out[i] = bp_t3_name_pool + tab[i];
+    if (!enc || enc->type != BP_VAL_DICT) return;
+    bp_val *diff = bp_dict_get_resolved(doc, arena, enc, "Differences");
+    if (!diff || diff->type != BP_VAL_ARRAY) return;
+    int64_t code = 256;
+    for (int i = 0; i < diff->u.arr.len; i++) {
+        bp_val *v = bp_resolve(doc, arena, diff->u.arr.items[i]);
+        if (!v) continue;
+        if (v->type == BP_VAL_INT) {
+            code = v->u.i;
+        } else if (v->type == BP_VAL_NAME && code >= 0 && code < 256) {
+            out[code++] = v->u.str.s;
+        }
+    }
+}
+
+static bp_val *bp_t3_find_charproc(bp_doc *doc, bp_arena *arena, bp_val *charprocs,
+                                   const char *name) {
+    if (!charprocs || !name || !name[0]) return NULL;
+    bp_val *cp = bp_dict_get_resolved(doc, arena, charprocs, name);
+    return (cp && cp->type == BP_VAL_STREAM) ? cp : NULL;
+}
+
+static bool bp_t3_font_usable(bp_doc *doc, bp_arena *arena, bp_val *fdict) {
+    if (!fdict || fdict->type != BP_VAL_DICT) return false;
+    if (!bp_val_is_name(bp_dict_get_resolved(doc, arena, fdict, "Subtype"), "Type3")) return false;
+    bp_val *cp = bp_dict_get_resolved(doc, arena, fdict, "CharProcs");
+    return cp && cp->type == BP_VAL_DICT && cp->u.dict.len > 0;
+}
+
+/* Tf: con una fuente Type3 con CharProcs, se dibuja con sus procedimientos; con cualquier otra, como antes. */
+static void bp_t3_tf(bp_doc *doc, bp_arena *arena, bp_gstate *gs, const bp_val *fdict,
+                     const bp_val *resources, int depth) {
+    gs->t3_font = NULL;
+    gs->t3_res = NULL;
+    if (!fdict || !bp_t3_font_usable(doc, arena, (bp_val *)fdict)) return;
+    gs->t3_font = fdict;
+    gs->t3_res = resources;
+    gs->t3_depth = depth;
+}
+
+/* Pinta una cadena con la fuente Type3 de gs ejecutando el CharProc de cada código en el espacio del glifo:
+ *   glifo -> dispositivo = FontMatrix * escala(Tfs) * traslación(pluma, 0) * [Th 0 0 1 0 Trise] * Tm * CTM.
+ * El CharProc hereda todo el estado del texto salvo la CTM (color, alfa, fusión, máscara suave, recorte) y
+ * resuelve sus recursos con los /Resources de la fuente o, si no tiene, con los del contexto del Tf.
+ * Avance: w0 = Widths[código - FirstChar] (o la anchura de d0/d1, o MissingWidth) por FontMatrix.a;
+ * tx = (w0 * Tfs + Tc + Tw[código 32]) * Th. Los modos 3 y 7 no ejecutan el glifo; la pluma avanza igual. */
+static void bp_t3_show(bp_doc *doc, bp_gstate *gs, const uint8_t *bytes, size_t len, bp_surface *surf) {
+    bp_val *font = (bp_val *)gs->t3_font;
+    if (!font || !bytes || len == 0) return;
+    bp_arena arena;
+    bp_arena_init(&arena, 16 * 1024);
+    bp_val *charprocs = bp_dict_get_resolved(doc, &arena, font, "CharProcs");
+    if (!charprocs || charprocs->type != BP_VAL_DICT) {
+        bp_arena_free(&arena);
+        return;
+    }
+    bp_mat fm = {0.001, 0.0, 0.0, 0.001, 0.0, 0.0};
+    bp_val *fmv = bp_dict_get_resolved(doc, &arena, font, "FontMatrix");
+    if (fmv && fmv->type == BP_VAL_ARRAY && fmv->u.arr.len == 6) {
+        bp_mat tmp;
+        bp_read_matrix(doc, &arena, fmv, &tmp);
+        if (bp_mat_razonable(tmp, 1e12)) fm = tmp;
+    }
+    const bp_val *gres = bp_dict_get_resolved(doc, &arena, font, "Resources");
+    if (!gres || gres->type != BP_VAL_DICT) gres = gs->t3_res;
+
+    const char *enc[256];
+    bp_t3_build_encoding(doc, &arena, font, enc);
+    bp_val *widths = bp_dict_get_resolved(doc, &arena, font, "Widths");
+    bool have_widths = widths && widths->type == BP_VAL_ARRAY;
+    int first_char = (int)bp_val_int(bp_dict_get_resolved(doc, &arena, font, "FirstChar"), 0);
+    double missing_width = 0.0;
+    bp_val *fdsc = bp_dict_get_resolved(doc, &arena, font, "FontDescriptor");
+    if (fdsc && fdsc->type == BP_VAL_DICT)
+        missing_width = bp_val_num(bp_dict_get_resolved(doc, &arena, fdsc, "MissingWidth"), 0.0);
+
+    bp_mat text_to_dev;
+    if (gs->h_scale == 100.0 && gs->text_rise == 0.0) {
+        text_to_dev = bp_mat_mul(gs->tm, gs->ctm);
+    } else {
+        bp_mat trm_local = {gs->h_scale / 100.0, 0.0, 0.0, 1.0, 0.0, gs->text_rise};
+        text_to_dev = bp_mat_mul(bp_mat_mul(trm_local, gs->tm), gs->ctm);
+    }
+
+    bp_t3_cupo local_budget = {BP_T3_PRESUPUESTO, BP_T3_BYTES};
+    bp_t3_cupo *prev_budget = bp_t3_presupuesto;
+    bp_t3_cupo *budget = prev_budget ? prev_budget : &local_budget;
+    bp_t3_presupuesto = budget;
+    bool may_paint = bp_t3_nivel < BP_T3_ANIDA && gs->t3_depth < 46 &&
+                     gs->render_mode != 3 && gs->render_mode != 7;
+#if defined(KRIPTA_C1)
+    /* C1: lo que el lote de la página tenga guardado va antes que los glifos. */
+    if (may_paint && bp_c1_tls && bp_c1_tls->lote && bp_c1_abierto(bp_c1_tls->lote, NULL, NULL))
+        bp_c1_vaciar(bp_c1_tls->lote);
+#endif
+#ifdef KRIPTA_A70
+    /* A70: como sh y Do, los glifos Type3 se pintan en el coordinador tras vaciar el registro. */
+    a70_reg *a70r = may_paint ? a70_tls : NULL;
+    if (a70r) a70_direct_begin(a70r, 3);
+#endif
+
+    const double fs = gs->font_size;
+    double pen = 0.0;
+    for (size_t i = 0; i < len; i++) {
+        unsigned code = bytes[i];
+        double glyph_w = -1.0;
+        if (have_widths) {
+            int64_t wi = (int64_t)code - first_char;
+            if (wi >= 0 && wi < widths->u.arr.len) {
+                double wn = bp_val_num(bp_resolve(doc, &arena, widths->u.arr.items[wi]), -1.0);
+                if (bp_finito(wn) && wn >= 0.0 && wn < 1e12) glyph_w = wn;
+            }
+        }
+        double d_w = -1.0;
+        bool anidado = bp_t3_nivel > 0;
+        if (may_paint && (!anidado || budget->glifos > 0) && fs != 0.0 && bp_finito(fs)) {
+            bp_val *cp = bp_t3_find_charproc(doc, &arena, charprocs, enc[code]);
+            if (!cp) cp = bp_t3_find_charproc(doc, &arena, charprocs, ".notdef");
+            if (cp) {
+                size_t clen = 0;
+                uint8_t *cdata = bp_decode_stream(doc, &arena, cp, &clen);
+                if (cdata && clen > 0 && (!anidado || clen <= budget->bytes)) {
+                    if (anidado) {
+                        budget->glifos--;
+                        budget->bytes -= clen;
+                    }
+                    bp_mat pen_m = {1.0, 0.0, 0.0, 1.0, pen, 0.0};
+                    bp_mat origin = bp_mat_mul(pen_m, text_to_dev);
+                    bp_mat fs_m = {fs, 0.0, 0.0, fs, 0.0, 0.0};
+                    bp_gstate seed = *gs;
+                    seed.ctm = bp_mat_mul(fm, bp_mat_mul(fs_m, origin));
+                    if (!bp_mat_razonable(seed.ctm, 1e12)) { /* matriz desbocada: no se pinta */
+                        free(cdata);
+                        goto avance;
+                    }
+                    seed.tm = bp_mat_identity();
+                    seed.tlm = bp_mat_identity();
+                    seed.clip_owned = false; /* comparte el recorte del texto; no lo libera */
+                    seed.t3_font = NULL;     /* el texto de un CharProc no hereda esta fuente */
+                    seed.t3_res = NULL;
+                    seed.font_res_dict = NULL;
+                    seed.font_name[0] = '\0';
+                    double *prev_w = bp_t3_ancho;
+                    bp_t3_ancho = &d_w;
+                    bp_t3_semilla = &seed;
+                    bp_t3_nivel++;
+                    bp_exec_content_stream_impl(doc, &arena, NULL, cdata, clen, gres, seed.ctm, surf, 1,
+                                                gs->t3_depth + 1);
+                    bp_t3_nivel--;
+                    bp_t3_semilla = NULL;
+                    bp_t3_ancho = prev_w;
+                }
+                free(cdata);
+            }
+        }
+    avance:;
+        double wx = glyph_w;
+        if (wx < 0.0) wx = d_w >= 0.0 ? d_w : missing_width;
+        if (!bp_finito(wx)) wx = 0.0;
+        pen += (wx * fm.a) * fs + gs->char_space + (code == 32 ? gs->word_space : 0.0);
+    }
+#ifdef KRIPTA_A70
+    if (a70r) a70_direct_end(a70r);
+#endif
+    bp_t3_presupuesto = prev_budget;
+    bp_arena_free(&arena);
+    if (bp_finito(pen)) {
+        bp_mat adv = {1.0, 0.0, 0.0, 1.0, pen * (gs->h_scale / 100.0), 0.0};
+        gs->tm = bp_mat_mul(adv, gs->tm);
+    }
+}
