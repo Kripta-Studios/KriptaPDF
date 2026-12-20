@@ -450,7 +450,14 @@ static inline double bp_val_num(const bp_val *v, double def) {
 static inline int64_t bp_val_int(const bp_val *v, int64_t def) {
     if (!v) return def;
     if (v->type == BP_VAL_INT) return v->u.i;
-    if (v->type == BP_VAL_REAL) return (int64_t)v->u.r;
+    if (v->type == BP_VAL_REAL) {
+        /* Un real fuera del rango de int64_t (o NaN) no se puede convertir: es UB. Se satura. */
+        double r = v->u.r;
+        if (r != r) return def;
+        if (r >= 9223372036854775807.0) return INT64_MAX;
+        if (r <= -9223372036854775808.0) return INT64_MIN;
+        return (int64_t)r;
+    }
     return def;
 }
 
