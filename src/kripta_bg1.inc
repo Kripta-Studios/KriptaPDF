@@ -22,14 +22,10 @@
 
 typedef struct bp_bg1_item {
     int tipo; /* 1 trazo (GU1), 2 patrón (B1) */
-#if defined(KRIPTA_GU1)
     bp_v4_trazo t;
     bp_bg1_geo g;
-#endif
-#if defined(KRIPTA_B1)
     bp_bg1_patron *pj;
     uint8_t *clip; /* máscara del relleno, propiedad del lienzo */
-#endif
     int y0, y1;    /* filas a las que puede llegar */
 } bp_bg1_item;
 
@@ -87,7 +83,6 @@ static bool bp_bg1_hueco(bp_bg1_lienzo *ld) {
     return true;
 }
 
-#if defined(KRIPTA_GU1)
 /* true si el trazo ha quedado guardado (V4G lo aceptaría); no toca la superficie. */
 static bool bp_bg1_meter_trazo(bp_bg1_lienzo *ld, const bp_gstate *gs, const bp_path *path,
                                const bp_surface *surf) {
@@ -108,14 +103,10 @@ static bool bp_bg1_meter_trazo(bp_bg1_lienzo *ld, const bp_gstate *gs, const bp_
     ld->n++;
     return true;
 }
-#endif
 
-#if defined(KRIPTA_B2) && defined(KRIPTA_B1)
 /* B2: bp_conv_worker sobre npx píxeles (kripta_bg1_tub.inc, después de bp_conv_worker). */
 static void bp_b2_conv8(const float *src, uint8_t *dst, size_t npx);
-#endif
 
-#if defined(KRIPTA_B1)
 /* 1: guardado (el lienzo se queda clip); 0: K0 no pintaría nada (clip sigue siendo del llamador);
  * -1: no se ha podido guardar (el llamador vacía el lienzo y sigue la ruta de K0). */
 static int bp_bg1_meter_patron(bp_bg1_lienzo *ld, bp_doc *doc, bp_arena *arena, const bp_val *pat_stm,
@@ -130,9 +121,7 @@ static int bp_bg1_meter_patron(bp_bg1_lienzo *ld, bp_doc *doc, bp_arena *arena, 
     int r = bp_bg1_patron_preparar(doc, arena, pat_stm, page_ctm, fill_ctm, rx0, ry0, rx1, ry1,
                                    clip, alpha, bm, surf, &pj, &y0, &y1);
     if (r <= 0) return r;
-#if defined(KRIPTA_B2)
     bp_b2_patron_periodo(pj, bp_b2_conv8);
-#endif
     bp_bg1_item *it = &ld->it[ld->n];
     memset(it, 0, sizeof(*it));
     it->tipo = 2;
@@ -144,6 +133,5 @@ static int bp_bg1_meter_patron(bp_bg1_lienzo *ld, bp_doc *doc, bp_arena *arena, 
     ld->clip_bytes += npx;
     return 1;
 }
-#endif
 
 #endif /* BP_BG1_INC */

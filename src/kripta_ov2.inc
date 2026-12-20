@@ -757,9 +757,7 @@ static void ov2_liberar(ov2_ctx *c) {
 typedef void (*ov2_fn)(void *ctx, int k);
 
 static void ov2_repartir(ov2_fn fn, void *ctx, int m, int nt) {
-#if defined(KRIPTA_P6)
     bp_p_repartir(fn, ctx, m, nt);
-#endif
 }
 
 /* true: pintado (o nada que pintar). false: no aplica o falta memoria, y la superficie no se ha tocado. */
@@ -777,9 +775,7 @@ static bool ov2_rellenar(const bp_path *path, bp_mat ctm, bool even_odd,
     c.r = r; c.g = g; c.b = b; c.a = a; c.bm = bm;
     c.clip = clip_mask; c.surf = surf;
     atomic_init(&c.fallo, 0);
-#if KRIPTA_OV2_SUB
     c.por_sub = !even_odd && a >= 1.0f && bm == BP_BM_NORMAL && path->sub_len > 1;
-#endif
     /* trozos de subpaths con unos KRIPTA_OV2_TROZO puntos cada uno (no dependen de los hilos) */
     int cap = path->pt_len / KRIPTA_OV2_TROZO + 2;
     if (cap > path->sub_len) cap = path->sub_len;

@@ -6,7 +6,6 @@
 #ifndef KRIPTA_FIJO_INC
 #define KRIPTA_FIJO_INC
 
-#if defined(KRIPTA_FIJO_OBJSTM)
 /* KRIPTA_FIJO_OBJSTM (fijo_f1, 2026-12-19): al empezar a dibujar una página, un hilo explorador recorre el grafo de
  * objetos alcanzable desde su /Resources (diccionarios y matrices, sin /Parent) por oleadas, y en cada oleada infla en
  * paralelo los object streams que hacen falta y no están en la caché (BP_OBJSTM_CACHE_SLOTS pasa a 32). El hilo que
@@ -190,6 +189,5 @@ void bp_fijo_explorar_fin(void *p) {
     pthread_join(x->th, NULL);
     free(x->vis); free(x->fr); free(x->sig); free(x);
 }
-#endif
 
 #endif /* KRIPTA_FIJO_INC */

@@ -184,7 +184,6 @@ void bp_bg1_patron_franja(bp_bg1_patron *pj, bp_surface *surf, int Y0, int Y1) {
     bp_pat_worker(&job);
 }
 
-#if defined(KRIPTA_B2)
 /* B2 (Kripta Studios, 2026-12-19; babel_guiones_bg1): periodo del relleno (kripta_b2.inc). Se
  * prepara al guardar el relleno y se calcula por trozos al pintar las franjas. conv8 es la conversión
  * de la página (bp_conv_worker), para tener también el periodo opaco en RGBA8. */
@@ -221,12 +220,9 @@ const uint8_t *bp_b2_patron_opaco(bp_bg1_patron *pj, const bp_surface *surf, int
     *px0 = pr->px0; *py0 = pr->py0; *P = pr->P; *Q = pr->Q;
     return pr->b8;
 }
-#endif
 
 void bp_bg1_patron_liberar(bp_bg1_patron *pj) {
-#if defined(KRIPTA_B2)
     if (pj) bp_b2_per_liberar(pj->base_job.b2);
-#endif
     free(pj);
 }
 

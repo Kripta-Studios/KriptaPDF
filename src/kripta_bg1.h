@@ -34,7 +34,6 @@
 #error "KRIPTA_BG1_FILAS fuera de [1, 4096]"
 #endif
 
-#if defined(KRIPTA_GU1)
 /* Geometría de un trazo de V4G para pintarlo por franjas (bp_rast.c). tipo 0: K0 no pinta nada;
  * 1: recta horizontal o vertical (raster_solid_rect); 2: oblicua sin suavizar. Para el tipo 2, snap
  * guarda (xt, xn) tal como K0 los tiene al empezar cada franja que toca el trazo: la primera es la
@@ -55,9 +54,7 @@ void bp_rast_bg1_snap(bp_bg1_geo *g, int filas);
 /* El trazo, restringido a las filas [Y0, Y1) de la franja que empieza en Y0 (múltiplo de filas). */
 void bp_rast_bg1_franja(bp_surface *surf, const bp_v4_trazo *t, const bp_bg1_geo *g, int filas,
                         int Y0, int Y1);
-#endif
 
-#if defined(KRIPTA_B1)
 /* Relleno con patrón de mosaico preparado (bp_mesh_pat.c). */
 typedef struct bp_bg1_patron bp_bg1_patron;
 /* Hace lo mismo que bp_render_tiling_pattern_fill hasta el reparto de filas, sin tocar la
@@ -73,11 +70,8 @@ int bp_bg1_patron_preparar(bp_doc *doc, bp_arena *arena, const bp_val *pat_stm,
  * o una vista de su teselo con las mismas coordenadas y medidas). */
 void bp_bg1_patron_franja(bp_bg1_patron *pj, bp_surface *surf, int Y0, int Y1);
 void bp_bg1_patron_liberar(bp_bg1_patron *pj);
-#if defined(KRIPTA_B2)
 void bp_b2_patron_periodo(bp_bg1_patron *pj, void (*conv8)(const float *, uint8_t *, size_t));
 const uint8_t *bp_b2_patron_opaco(bp_bg1_patron *pj, const bp_surface *surf, int Y0, int Y1,
                                   int *px0, int *py0, int *P, int *Q);
-#endif
-#endif
 
 #endif /* KRIPTA_BG1_H */

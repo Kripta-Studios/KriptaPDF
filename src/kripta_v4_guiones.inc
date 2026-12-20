@@ -280,9 +280,7 @@ void bp_rast_v4_pintar(bp_surface *surf, const bp_v4_trazo *t, int n, int num_th
         fr[i].y0 = (int)((int64_t)h * i / nb);
         fr[i].y1 = (int)((int64_t)h * (i + 1) / nb);
     }
-#if defined(KRIPTA_V4P)
     bp_v4_lanzar(bp_v4g_franja_tarea, fr, sizeof(fr[0]), nb);
-#endif
 }
 
 #endif /* BP_V4G_INC */

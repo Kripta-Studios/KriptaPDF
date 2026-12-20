@@ -80,11 +80,9 @@ typedef struct pf_k4_lane {
     const pf_lit_huff  *lh;
     const pf_dist_huff *dh;
     uint32_t            e;      /* entrada litlen ya cargada, sin consumir */
-#ifdef KRIPTA_K35
     uint16_t           *base;   /* c->spec_buf (indice 0 del tramo) */
     int64_t             lmp;    /* last_marker_pos mientras el carril sigue marcadores */
     int                 trk;    /* 1 = carril con seguimiento (semantica del bucle generico) */
-#endif
 } pf_k4_lane;
 
 #define PF_K4_EOB    1
@@ -249,7 +247,6 @@ save:
     return rc;
 }
 
-#ifdef KRIPTA_K35
 /* ============================ K35: carril con seguimiento de marcadores ============================ */
 
 /* Un simbolo del carril P, como PF_K4_STEP, mas la semantica del bucle
@@ -438,7 +435,6 @@ save:
     A->in_p = ain; A->bb = abb; A->cnt = acnt; A->out_p = aout; A->e = ae; A->lmp = almp;
     return rc;
 }
-#endif /* KRIPTA_K35 */
 
 /* ============================ decodificador reanudable ============================ */
 
@@ -448,11 +444,9 @@ enum {
     PF_K4_ST_GEN,       /* dentro de un bloque, en el bucle generico */
     PF_K4_ST_BLKEND,    /* EOB consumido; falta calcular pos y las paradas */
     PF_K4_ST_DONE       /* terminado; rc = valor de retorno del original */
-#ifdef KRIPTA_K35
     , PF_K4_ST_TFAST    /* K35: suspendido en frontera de simbolo, dentro de un
                          * bloque, con track_markers == true; L listo para
                          * pf_k35_dual_run / pf_k35_solo_run (L.trk == 1) */
-#endif
 };
 
 #ifdef KRIPTA_K35
@@ -555,12 +549,10 @@ static PF_K4_NOINLINE void pf_k4_drive(pf_k4_dec *d, bool solo) {
     case PF_K4_ST_FAST:   goto l_fast;
     case PF_K4_ST_GEN:    goto l_gen;
     case PF_K4_ST_BLKEND: goto l_blkend;
-#ifdef KRIPTA_K35
     case PF_K4_ST_TFAST:
         /* El kernel dual pudo avanzar este carril sin que saliera por el. */
         last_marker_pos = d->L.lmp;
         goto l_tfast;
-#endif
     default:              goto l_hdr;
     }
 
@@ -753,7 +745,6 @@ l_gen:
         const uint32_t * restrict ltab = lh->table;
         const uint32_t * restrict dtab = dh->table;
         for (;;) {
-#ifdef KRIPTA_K35
             /* Frontera de simbolo con seguimiento activo y entrada de sobra:
              * el resto del bloque va por el carril con seguimiento. Las
              * comprobaciones de capacidad y de error del generico las repite
@@ -762,7 +753,6 @@ l_gen:
                 buf_len >= 16u && in_p <= in_safe_end && c->spec_cap >= 280u) {
                 goto l_tfast_enter;
             }
-#endif
             if (PF_UNLIKELY(out_pos + 280u > c->spec_cap)) {
                 if (pf_ensure_spec_cap(c, out_pos + 65536u) != 0) goto l_fail;
             }
@@ -865,7 +855,6 @@ l_gen:
         }
     }
 
-#ifdef KRIPTA_K35
 l_tfast_enter:
     /* Misma recarga que haria el generico aqui (in_p + 8 <= in_end se cumple
      * porque in_p <= in_safe_end) y carga de e: invariante de entrada del
@@ -922,7 +911,6 @@ l_tfast:
             T.base = c->spec_buf;
         }
     }
-#endif
 
 l_blkend:
     pos = (size_t)(in_p - buf) * 8u - (size_t)cnt;
@@ -1009,11 +997,9 @@ l_save:
     d->L.out_p = out_p;
     d->L.out_safe_end = out_safe_end;
     d->L.e = e;
-#ifdef KRIPTA_K35
     d->L.base = c->spec_buf;
     d->L.lmp = last_marker_pos;
     d->L.trk = (st == PF_K4_ST_TFAST) ? 1 : 0;
-#endif
     d->st = st;
 }
 
@@ -1022,11 +1008,9 @@ l_save:
  * bloque) o termina. El otro carril no se toca. */
 static void pf_k4_after_kernel(pf_k4_dec *d, int code) {
     pf_chunk_state *c = d->c;
-#ifdef KRIPTA_K35
     /* Carril con seguimiento: EOB -> BLKEND y cola -> GEN siguen con
      * track_markers == true y el last_marker_pos que deja el kernel. */
     if (d->L.trk) d->last_marker_pos = d->L.lmp;
-#endif
     switch (code) {
     case PF_K4_EOB:
         PF_K4_DADD(PF_K4_D_X_EOB, 1);
@@ -1051,9 +1035,7 @@ static void pf_k4_after_kernel(pf_k4_dec *d, int code) {
         }
         d->L.out_p = c->spec_buf + op;
         d->L.out_safe_end = c->spec_buf + (c->spec_cap - 280u);
-#ifdef KRIPTA_K35
         d->L.base = c->spec_buf;
-#endif
         break;
     }
     default:
@@ -1085,15 +1067,11 @@ static void pf_k4_decode_pair(pf_pool *pool, int ka, int kb, const size_t *local
     pf_k4_drive(&A, false);
     pf_k4_drive(&B, false);
 
-#ifdef KRIPTA_K35 /* STACK: K35 resuelto a mano; sin K35, linea original */
     while (PF_K4_ST_IS_LANE(A.st) && PF_K4_ST_IS_LANE(B.st)) {
-#endif
-#ifdef KRIPTA_K35
         /* Los dos sin seguimiento: kernel K4 intacto. Si alguno sigue
          * marcadores: kernel K35 (el otro carril se comporta como en K4). */
         const bool k35_trk = (A.st == PF_K4_ST_TFAST) || (B.st == PF_K4_ST_TFAST);
         int rc = k35_trk ? pf_k35_dual_run(&A.L, &B.L) : pf_k4_dual_run(&A.L, &B.L);
-#endif
         pf_k4_after_kernel((rc & PF_K4_LANE_B) ? &B : &A, rc & 0xFF);
     }
 
@@ -1104,7 +1082,6 @@ static void pf_k4_decode_pair(pf_pool *pool, int ka, int kb, const size_t *local
     cb->err = B.rc;
 }
 
-#if defined(KRIPTA_K35) && KRIPTA_K35_SINGLES
 /* K35: tramo suelto por el decodificador reanudable en solitario (misma
  * transcripcion que ya usa el superviviente de un par), para que su prologo
  * tambien use el carril con seguimiento. Mismo contrato que
@@ -1118,7 +1095,6 @@ static void pf_k35_decode_single(pf_pool *pool, int k, const size_t *local_stops
     pf_k4_drive(&D, true);
     c->err = D.rc;
 }
-#endif
 
 /* ============================ plan y reparto ============================ */
 
@@ -1164,9 +1140,7 @@ static void pf_k4_claim_loop(pf_pool *pool, const size_t *local_stops) {
         int kb = pool->k4_unit_b[u];
         if (kb < 0) {
             PF_K4_DADD(PF_K4_D_U_SINGLE, 1);
-#if defined(KRIPTA_K35) && KRIPTA_K35_SINGLES
             pf_k35_decode_single(pool, ka, local_stops);
-#endif
             PF_K4_DADD(PF_K4_D_SINGLE_OUT, pool->chunks[ka].err == 0 ? pool->chunks[ka].out_len : 0);
         } else {
             pf_k4_decode_pair(pool, ka, kb, local_stops);

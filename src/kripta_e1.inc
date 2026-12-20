@@ -779,7 +779,6 @@ static void e1_fuse(e1_low *L, const int *out_v, int n_out) {
 /* Cadenas de LMOD_SC encadenadas como una recurrencia de dos términos (r, l) -> ((r*r + l + k) mod D, r):
  * paso j lee a = d(j-1) y c = d(j-2) (j = 1: c = a del paso 0). Los valores intermedios que solo usa la
  * cadena no se escriben: el lote recorre los pasos con r y l en registros. */
-#if defined(KRIPTA_KP_CADENA)
 static void e1_paso_add(e1_low *L, const e1_vins *q) {
     if (L->nps == L->cps) {
         int nc = L->cps ? L->cps * 2 : 1024;
@@ -791,9 +790,7 @@ static void e1_paso_add(e1_low *L, const e1_vins *q) {
     e1_paso s = {(uint32_t)q->k2, q->m, (uint32_t)q->k, q->sh};
     L->ps[L->nps++] = s;
 }
-#endif
 
-#if defined(KRIPTA_KP_CADENA)
 /* KP: como e1_chain, pero solo rachas de KP_MIN_PASOS o más con el mismo D en todos los pasos y en las
  * que la reducción perezosa es exacta. Rachas más cortas o que no cumplen: se quedan como LMOD_SC.
  *
@@ -850,7 +847,6 @@ static void kp_cadena(e1_low *L, const int *out_v, int n_out) {
     free(nuse);
     free(run);
 }
-#endif
 
 #if defined(KRIPTA_KP16)
 /* KP16 (Kripta Studios, 2026-12-20). Idea de origen: BoquitaPDF 1.5.0 (AlekJulM, MIT) hace las rondas del
@@ -1156,10 +1152,8 @@ static e1_prog *e1_lower(e1_build *B, const e1_ent *stk, int sp, int n_in, int n
     if (L->bad) goto malo;
 
     e1_fuse(L, out_v, n_out);
-#if defined(KRIPTA_KP_CADENA)
     kp_cadena(L, out_v, n_out);
     if (L->bad) goto malo;
-#endif
 
     /* asignación de registros (lineal; el destino nunca coincide con un operando) */
     {
@@ -1237,12 +1231,10 @@ static e1_prog *e1_lower(e1_build *B, const e1_ent *stk, int sp, int n_in, int n
         size_t lanes = por_punto ? (size_t)(192 * 1024) / por_punto : E1_L;
         if (lanes > E1_L) lanes = E1_L;
         if (lanes < 64) lanes = 64;
-#if defined(KRIPTA_KP_CADENA)
         /* con una cadena perezosa, lotes múltiplos de KP_G y de E1_CB, para no dejar bloques a medias */
         bool kp_hay = false;
         for (int c = 0; c < P->n_code; c++) if (P->code[c].op == E1K_CHAINL) kp_hay = true;
         if (kp_hay && lanes >= KP_GL) lanes -= lanes % KP_GL;
-#endif
         P->lanes = (int)(lanes & ~(size_t)(E1_CB - 1));
     }
     goto fin;
@@ -1274,7 +1266,6 @@ fin:
 #define E1_R
 #endif
 
-#if defined(KRIPTA_KP_CADENA)
 /* Núcleo de la cadena perezosa (E1K_CHAINL). Entradas r0 (a) y l0 (c); salidas r final (dr) y l final (dl).
  * Reducción perezosa con vqdmulhq_s32, 40 carriles en registros, dos rondas por iteración (los papeles de
  * x e y se intercambian sin mover registros), barrera de registros y desenrollado completo: adaptados de
@@ -1377,7 +1368,6 @@ static void kp_cadena_run(const int32_t *E1_R r0, const int32_t *E1_R l0, int32_
         for (int j = 0; j < cnt; j++) { dr[i0 + j] = b[j]; dl[i0 + j] = a[j]; }
     }
 }
-#endif
 
 #if defined(KRIPTA_KP16)
 /* KP16: núcleo de 16 bits (ver kp16_prueba). Bloques de KP16_G puntos: KP16_NV vectores de 8 carriles para x
@@ -1641,7 +1631,6 @@ static void e1_run(const e1_prog *P, int32_t *I, double *F, int n, int L) {
                 }
                 break;
             }
-#if defined(KRIPTA_KP_CADENA)
             case E1K_CHAINL:
 #if defined(KRIPTA_KP16)
                 if (q->pad) {
@@ -1651,7 +1640,6 @@ static void e1_run(const e1_prog *P, int32_t *I, double *F, int n, int L) {
 #endif
                 kp_cadena_run(ai, ci, di, I + (size_t)q->b * L, n, P->pasos + q->k, q->k2);
                 break;
-#endif
             case E1K_LMOD_SC: LOOP { uint32_t y = U(ai[i]); uint32_t t = y * y + U(ci[i]) + k2; di[i] = (int32_t)(t - MAGQ(t) * D); } break;
             case E1K_LDIV_K: LOOP { uint32_t t = U(ai[i]) + k2; di[i] = (int32_t)((MAGQ(t) ^ sk) - sk); } break;
             case E1K_LDIV_M: LOOP { uint32_t t = U(ai[i]) * U(bi[i]) + k2; di[i] = (int32_t)((MAGQ(t) ^ sk) - sk); } break;
@@ -1983,7 +1971,6 @@ static bool render_sh1_rows_e1(const sh_type1_ctx *ctx, int y0, int y1) {
     return true;
 }
 
-#if defined(KRIPTA_KP_TROZOS)
 /* ---------------------------------------------------------------- KP_TROZOS (kret_port, 2026-12-19)
  * Reparto del sombreado tipo 1 con E1 en trozos de KP_TROZO_PX píxeles de una fila (múltiplo de 4, desde
  * el inicio de la fila) con el contador atómico de bp_p_repartir, en vez de pares de filas: el último
@@ -2242,4 +2229,3 @@ static void kp_sh1_repartir(const sh_type1_ctx *ctx, int nt) {
     for (int i = 0; i < KP_RANURAS; i++) kp_ranura_libera(&J->r[i]);
     free(J);
 }
-#endif

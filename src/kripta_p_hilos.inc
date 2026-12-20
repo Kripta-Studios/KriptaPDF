@@ -63,13 +63,11 @@ void bp_p_repartir(bp_p_trozo_fn fn, void *ctx, int m, int nt) {
         bp_p_correr(&j);
         return;
     }
-#if defined(KRIPTA_P6) && defined(KRIPTA_V4P)
     /* P6 + V4P: un solo grupo persistente, el de V4P. Las nt tareas reciben el
      * mismo trabajo (tam = 0) y toman trozos del mismo contador atómico: cada trozo una sola vez, como arriba. Si el
      * grupo está ocupado (llamada anidada u otro hilo), bp_v4_lanzar hace la ruta de K0 (un hilo por tarea). */
     bp_v4_lanzar(bp_p_hilo_llamada, &j, 0, nt);
     return;
-#endif
     bp_p_por_llamada(&j, nt);
 }
 

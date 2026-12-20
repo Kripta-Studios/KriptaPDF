@@ -57,9 +57,7 @@ typedef struct f1_seq {
     double cnt_step[BP_PS_SLOT_MAX];
     bool cnt_int[BP_PS_SLOT_MAX];
     int skip;
-#if defined(KRIPTA_KP2_FIRM)
     int kp2_estado;                 /* KP2_FIRM: 0 sin probar, 2 en autoprueba, 1 núcleo en flujo verificado, -1 no encaja */
-#endif
 #if defined(KRIPTA_R2_JIT) && BP_PS_HAVE_JIT_A64
     void *r2_jit;                   /* R2_JIT (kripta_f1_exec.inc): vueltas compiladas, o NULL */
     size_t r2_jit_cap;

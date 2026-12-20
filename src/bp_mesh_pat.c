@@ -2755,10 +2755,8 @@ static int bp_render_shading_type5_impl(bp_doc *doc, bp_arena *arena, const bp_v
 #ifdef KRIPTA_G2_FUSION
                     /* G2_FUSION: si arranca, los tramos se pintan en on_chunk/on_wave y K36 no se usa. */
                     bp_g2_fus g2fus;
-#ifdef KRIPTA_G4_OCLU
                     ctx.g4_veto = bp_dict_get_resolved(doc, arena, dict, "BBox") != NULL ||
                                   bp_dict_get_resolved(doc, arena, dict, "Background") != NULL;
-#endif /* KRIPTA_G4_OCLU */
                     if (bp_g2_fus_abrir(&g2fus, &pool, &ctx, n_bg_total, nt, row_bytes)) pc.g2 = &g2fus;
 #endif /* KRIPTA_G2_FUSION */
 #ifdef KRIPTA_K36
@@ -2767,21 +2765,17 @@ static int bp_render_shading_type5_impl(bp_doc *doc, bp_arena *arena, const bp_v
                      * crear, pc.k36 queda NULL y todo sigue sincrono (K31). */
                     bp_k36_q k36q;
                     pthread_t k36_th;
-#ifdef KRIPTA_G2_FUSION
                     if (!pc.g2 && bp_k36_start(&k36q, &k36_th, ring_mem, buf_bytes, ring_slots,
-#endif /* KRIPTA_G2_FUSION */
                                      &pool, &ctx, n_bg_total, nt)) {
                         pc.k36 = &k36q;
                     }
 #endif
 #ifdef KRIPTA_K31
                     int k31_rc = bp_par_flate_run(&pfo, &pf_tot);
-#ifdef KRIPTA_G2_FUSION
                     if (pc.g2) { /* drena las costuras y, si rc == 0, vuelca el búfer a la superficie */
                         k31_rc = bp_g2_fus_cerrar(pc.g2, k31_rc);
                         pc.g2 = NULL;
                     }
-#endif /* KRIPTA_G2_FUSION */
                     /* Mismo criterio que K0 (rc == 0). La continuidad ya se
                      * exigio ola a ola en on_wave; aqui no se reintroduce
                      * una caida tardia (repintado) que K0 no tiene. */
@@ -2789,7 +2783,6 @@ static int bp_render_shading_type5_impl(bp_doc *doc, bp_arena *arena, const bp_v
                         if (pc.stage_got >= row_bytes) bp_sh5_pf_flush_stage(&pc);
                         done_pf = true;
                     }
-#ifdef KRIPTA_K36
                     /* Drena siempre (rc 0 o no): los tramos cedidos son los
                      * mismos que K31 ya habria pintado. Tras el join, pool,
                      * ctx y ring_mem vuelven a ser exclusivos de este hilo
@@ -2798,7 +2791,6 @@ static int bp_render_shading_type5_impl(bp_doc *doc, bp_arena *arena, const bp_v
                         bp_k36_finish(&k36q, k36_th);
                         pc.k36 = NULL;
                     }
-#endif
 #else
                     if (bp_par_flate_run(&pfo, &pf_tot) == 0) {
                         if (pc.stage_got >= row_bytes) bp_sh5_pf_flush_stage(&pc);

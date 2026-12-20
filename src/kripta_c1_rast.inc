@@ -53,9 +53,7 @@ typedef struct c1_op {
     int *left_w;
     int ne, y0, y1;
     bool vacio;
-#if defined(KRIPTA_KP2_CEB)
     float kp2_hmax;    /* KP2_CEB: alto máximo de las aristas (fase A); 0: no se sabe */
-#endif
 } c1_op;
 
 typedef struct { int a, b; float v; int sub; } c1_ent; /* b < 0: parcial v en a; si no, 1.0f en [a, b); sub: subfila */
@@ -860,20 +858,16 @@ static void c1_franja_barrido(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int lo, 
     }
     int *act = t->act;
     int act_len = 0, next_e = 0;
-#if defined(KRIPTA_KP2_CEB)
     /* KP2_CEB: se salta (búsqueda binaria) las aristas que acabaron antes de ya; el bucle de abajo las pasaría sin
      * añadirlas. */
     next_e = kp2_primera(edges, ne, o->kp2_hmax, ya);
-#endif
     while (next_e < ne && edges[next_e].ymin < (double)ya) {
         if (bp_edge_ymax(&edges[next_e]) > (double)ya) act[act_len++] = next_e;
         next_e++;
     }
-#if defined(KRIPTA_KP2_CEB)
     /* KP2_CEB: franja sin cambios (dos aristas que dejan todo lo vivo dentro). */
     if (recorte && act_len == 2 && !(next_e < ne && edges[next_e].ymin < (double)yb) &&
         kp2_franja_igual(l, o, &edges[act[0]], &edges[act[1]], ya, yb)) return;
-#endif
     /* Caché: si las aristas activas no cambian, son verticales (dx_dy == 0, así que ex = x0 en
      * todas las subfilas) y cubren las cuatro subfilas de las dos filas, y left_w es igual, las
      * aportaciones de la fila son las mismas que las de la fila guardada. */
@@ -892,10 +886,8 @@ static void c1_franja_barrido(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int lo, 
             bool row_has_left = lw_row && (lw_row[0] | lw_row[1] | lw_row[2] | lw_row[3]);
             if (act_len == 0 && !row_has_left) {
                 if (recorte) c1_matar_fila(l, y);
-#if defined(KRIPTA_KP2_CEB)
             } else if (recorte && !row_has_left && kp2_fila(l, edges, act, act_len, y)) {
                 /* KP2_CEB: fila resuelta sin c1_tramos (la caché de aportaciones t->E sigue valiendo). */
-#endif
             } else {
                 bool plena = true;
                 for (int i = 0; i < act_len && plena; i++) {
@@ -1114,9 +1106,7 @@ static void c1_tarea_aristas(bp_c1_lote *l, int part, int k) {
     o->edges = edges;
     o->left_w = left_w;
     o->ne = ne;
-#if defined(KRIPTA_KP2_CEB)
     o->kp2_hmax = kp2_hmax(edges, ne);
-#endif
     o->y0 = y0;
     o->y1 = y1;
 }
@@ -1331,9 +1321,7 @@ bool bp_c1_meter_ruta(bp_c1_lote *l, const bp_path *path, bp_mat ctm, bool even_
     }
     if (path->sub_len >= 1000) return false;                    /* try_fast_thin_fill */
     if (path->pt_len >= 200000 && l->h >= 256 && l->nt <= 2) return false; /* bandas de aristas */
-#ifdef KRIPTA_K27
     if (path->k27) return false;
-#endif
     c1_op *o = c1_op_nueva(l);
     if (!o) return false;
     o->tipo = C1_RUTA;

@@ -267,9 +267,7 @@ static void f1_lane_jump(const f1_seq *s, f1_lanes *L, double *reg, int l) {
 }
 
 /* Ejecuta el tramo para los puntos de la lista (pila de cada uno en ws). */
-#if defined(KRIPTA_F2_BLOQUE) || defined(KRIPTA_F2_SONDA)
 __attribute__((unused))
-#endif
 static void f1_run_seq(const f1_seq *s, f1_ws *ws, f1_lanes *L, const int *list, int nlist, const int *spv) {
     double *reg = ws->reg;
     for (int c = 0; c < s->n_consts; c++) {
@@ -484,7 +482,6 @@ static void f1_run_seq(const f1_seq *s, f1_ws *ws, f1_lanes *L, const int *list,
     }
 }
 
-#if defined(KRIPTA_F2_BLOQUE) || defined(KRIPTA_F2_SONDA)
 /* F2 (Kripta Studios, 2026-12-19; firmamento_f2/RESULTADO_F2.md). Mismo trabajo por vuelta que
  * f1_run_seq (el cuerpo de f2_vuelta y de f2_cierre es el suyo, copiado), con otro calendario:
  *  - KRIPTA_F2_BLOQUE=K: K vueltas seguidas (como mucho las que le queden al carril que menos tenga) y solo
@@ -511,7 +508,6 @@ static void f1_run_seq(const f1_seq *s, f1_ws *ws, f1_lanes *L, const int *list,
 #define F2_SONDA_MIN (2 * F1_L)   /* puntos mínimos del tramo para sondear (el fuzz lo baja a 1) */
 #endif
 
-#if defined(KRIPTA_F2_ANGULO)
 /* Ángulo límite (grados) del filtro de KRIPTA_F2_ANGULO para la constante c de la condición. */
 static double f2_angulo_lim(double c) {
     double v = c - 1e-7;
@@ -530,7 +526,6 @@ static void f2_angulo_keep(uint8_t *restrict keep, const double *restrict x, int
         keep[l] &= (uint8_t)!(fuera & ok);
     }
 }
-#endif
 
 static void f2_vuelta(const f1_seq *s, f1_lanes *L, double *reg, int nact, uint8_t *fired) {
     uint8_t cnd[F1_L];
@@ -546,12 +541,10 @@ static void f2_vuelta(const f1_seq *s, f1_lanes *L, double *reg, int nact, uint8
             const double lim = u->sc_c - 1e-7;
             uint8_t keep[F1_L];
             memset(keep, 1, (size_t)nact);
-#if defined(KRIPTA_F2_ANGULO)
             (void)lim;
             const double th = f2_angulo_lim(u->sc_c);
             for (int t = 0; t < u->n_tr; t++)
                 f2_angulo_keep(keep, reg + (size_t)u->tr_reg[t] * F1_L, nact, u->tr_cos[t], th);
-#endif
             int k = 0;
             for (int l = 0; l < nact; l++) {
                 cnd[l] = 0;
@@ -628,7 +621,6 @@ static void f2_vuelta(const f1_seq *s, f1_lanes *L, double *reg, int nact, uint8
             if (k * 4 >= nact) f1_ir_all(s->insns, u->post1, u->body1, reg, nact);
             else f1_ir_list(s->insns, u->post1, u->body1, reg, idx, k);
         }
-#if defined(KRIPTA_F2_MEZCLA)
         if (k * 4 >= nact) {
             /* F2_MEZCLA: con muchos carriles, salidas y contadores por mezcla con máscara (vectorizable) en vez de
              * listas de índices. Mismos valores: los carriles sin condición conservan los suyos (el contador
@@ -672,7 +664,6 @@ static void f2_vuelta(const f1_seq *s, f1_lanes *L, double *reg, int nact, uint8
             for (int l = 0; l < nact; l++) fired[l] |= cnd[l];
             continue;
         }
-#endif
         for (int o = 0; o < u->n_out; o++) {
             const f1_out *ou = &u->out[o];
             const double *src = reg + (size_t)ou->src * F1_L;
@@ -827,9 +818,7 @@ static void r2_jit_cb(const f1_seq *s, int64_t r, double *base, uint64_t m0, uin
 }
 
 static bool r2_es_trampa(const f1_unit *u) {
-#if defined(KRIPTA_F2_ANGULO)
     return u->n_tr && F1B_FILTRO;
-#endif
 }
 
 /* Unidades admitidas; operandos definidos antes en la misma unidad (o huecos y constantes). */
@@ -937,9 +926,7 @@ static void *r2_jit_emitir(const f1_seq *s, int W, size_t *cap_out) {
     for (int r = 0; r < s->P; r++) {
         const f1_unit *u = &s->u[r];
         if (!r2_es_trampa(u)) continue;
-#if defined(KRIPTA_F2_ANGULO)
         const double th = f2_angulo_lim(u->sc_c);
-#endif
         (void)th;
         trlit[r] = nlit;
         for (int t = 0; t < u->n_tr; t++) {
@@ -1339,15 +1326,12 @@ static void f2_run_seq(const f1_seq *s, f1_ws *ws, f1_lanes *L, const int *list,
         for (int l = 0; l < F1_L; l++) r[l] = v;
     }
     uint8_t fired[F1_L], fin[F1_L];
-#if defined(KRIPTA_KP2_FIRM)
     /* KP2_FIRM: núcleo en flujo si el tramo encaja (si no, devuelve false sin tocar nada); antes de la sonda. */
     if (kp2_tramo(s, ws, list, nlist, spv, NULL)) return;
-#endif
     L->g = 0;
     const int *lst = list;
     int nl = nlist;
     const uint64_t *remp = NULL;
-#if defined(KRIPTA_F2_SONDA)
     uint64_t rem[F1_CHUNK];
     int l2[F1_CHUNK];
     if (nlist >= F2_SONDA_MIN) {
@@ -1380,7 +1364,6 @@ static void f2_run_seq(const f1_seq *s, f1_ws *ws, f1_lanes *L, const int *list,
         nl = n2;
         remp = rem;
     }
-#endif
     int next = 0, nact = 0;
     while (nact < F1_L && next < nl) {
         f2_lane_load(s, L, ws, nact, lst[next], spv, remp);
@@ -1414,7 +1397,6 @@ static void f2_run_seq(const f1_seq *s, f1_ws *ws, f1_lanes *L, const int *list,
         }
     }
 }
-#endif
 
 static bool f1_ws_regs(f1_ws *ws, int n_regs) {
     if (n_regs <= ws->cap_regs) return true;
@@ -1458,9 +1440,7 @@ static bool f1_eval_batch(const bp_ps_func *fn, int n, const double *uin, const 
             int k = 0;
             for (int i = 0; i < cn; i++) if (pcv[i] == pmin) list[k++] = i;
             const f1_seq *s = &prog->f1_seqs[prog->code[pmin].u.repeat_idx];
-#if defined(KRIPTA_F2_BLOQUE) || defined(KRIPTA_F2_SONDA)
             f2_run_seq(s, ws, L, list, k, spv);
-#endif
             for (int q = 0; q < k; q++) {
                 int i = list[q];
                 int sp = spv[i];

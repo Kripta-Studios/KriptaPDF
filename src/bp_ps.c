@@ -3428,11 +3428,9 @@ static bool jit_compile_repeat4(repeat_if_info *ri) {
         for (int k = 0; k < ri->n_nc; k++) {
             int s = ri->nc_slots[k];
             int ys = jit_load_reg(j, loc, s, 13);
-#if defined(KRIPTA_R2_BRENT)
             /* R2_BRENT: VPCMPEQQ (igualdad de los 64 bits) en lugar de |a - b| <= 1e-13. */
             if (snap_ymm[k] >= 0) vex_rr(j, 13, ys, snap_ymm[k], 2, 1, 0, 0x29);
             else vex_rsp_disp32(j, 13, ys, snap_off + k * 32, 2, 1, 0, 0x29);
-#endif
             emit_vmovmskpd(j, 13);
             if (k == 0) { jb_u8(j, 0x89); jb_u8(j, 0xC1); }
             else { jb_u8(j, 0x21); jb_u8(j, 0xC1); }
@@ -5630,9 +5628,7 @@ int bp_render_shading_type1(bp_doc *doc, bp_arena *arena, const bp_val *sh_dict,
         render_sh1_rows(&ctx, 0, surf->h);
     } else {
 #ifdef KRIPTA_OF1_SH1P
-#if defined(KRIPTA_KP_TROZOS)
         if (ctx.e1) kp_sh1_repartir(&ctx, nt); else
-#endif
         bp_p_repartir(of1_sh1_trozo, &ctx, (surf->h + 1) / 2, nt);
 #else
         pthread_t threads[64];

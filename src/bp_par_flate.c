@@ -1863,26 +1863,20 @@ typedef struct pf_pool {
     uint64_t        wave_bar_target;
     int             done_count;
 #if defined(KRIPTA_KX_MAC) /* KX */
-#ifdef KRIPTA_K25
     size_t          k25_row;     /* 0: K25 inactivo para este stream */
     int             k25_ntasks;  /* 0: CONSUME K0 en esta ola */
     pf_k25_task     k25_tasks[PF_K25_MAX_TASKS];
     pf_k25_mapkey   k25_map[PF_MAX_THREADS];
-#endif
-#ifdef KRIPTA_K4
     bool            k4_on;                      /* via imagen: work_steal && on_wave */
     int             k4_n_units;
     int             k4_unit_a[PF_MAX_CHUNKS];   /* unidad u: tramo a, y b (-1 si solo) */
     int             k4_unit_b[PF_MAX_CHUNKS];
     _Atomic int     k4_next_unit;
-#endif
 #elif defined(KRIPTA_KX_LINUX) /* KX */
-#ifdef KRIPTA_K25
     size_t          k25_row;     /* 0: K25 inactivo para este stream */
     int             k25_ntasks;  /* 0: CONSUME K0 en esta ola */
     pf_k25_task     k25_tasks[PF_K25_MAX_TASKS];
     pf_k25_mapkey   k25_map[PF_MAX_THREADS];
-#endif
 #endif /* KX */
 } pf_pool;
 

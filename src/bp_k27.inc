@@ -22,7 +22,6 @@
  *    ineligible fill, allocation/thread failure) stops, joins and frees; K0
  *    then runs unchanged on the untouched path.
  */
-#ifdef KRIPTA_K27
 
 #ifndef BP_K27_BATCH
 #define BP_K27_BATCH 16384          /* subpaths per ring slot */
@@ -519,4 +518,3 @@ static bool k27_finish(const bp_path *path, bp_mat ctm, int num_threads,
     return true;
 }
 
-#endif /* KRIPTA_K27 */

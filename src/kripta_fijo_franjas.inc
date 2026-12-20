@@ -376,12 +376,10 @@ static void *bp_fj_tarea(void *arg) {
                     bp_surface mv = {cw, ch, (float *)bp_fj_virtual(mt, y0, cw, 16u), false, NULL};
                     for (int k2 = 0; k2 < L->nsh; k2++) bp_fijo_sh23_filas(L->sh[k2], &mv, y0, y1);
                     const float *mrgba = mv.rgba;
-#if defined(KRIPTA_P6_FM)
                     if (L->is_alpha ? BP_P6_FM(4) : BP_P6_FM(5)) {
                         bp_p6_arg pa = {lv, mrgba, NULL, NULL, NULL, {0}};
                         (L->is_alpha ? bp_p6_k_f_alpha : bp_p6_k_f_lum_sup)(&pa, i0, i1);
                     } else
-#endif
                     if (L->is_alpha) {
                         for (size_t i = i0; i < i1; i++) lv[i] = bp_clampf(mrgba[i * 4u + 3u], 0.0f, 1.0f);
                     } else {
@@ -406,12 +404,10 @@ static void *bp_fj_tarea(void *arg) {
                 bp_surface mv = {cw, ch, (float *)bp_fj_virtual(mt, y0, cw, 16u), false, NULL};
                 if (L->has_mask_op) bp_fj_componer(&mv, &L->mask, NULL, y0, y1);
                 const float *mrgba = mv.rgba;
-#if defined(KRIPTA_P6_FM)
                 if (L->is_alpha ? BP_P6_FM(6) : L->has_bc ? BP_P6_FM(7) : BP_P6_FM(8)) {
                     bp_p6_arg pa = {lv, mrgba, NULL, NULL, NULL, {0}};
                     (L->is_alpha ? bp_p6_k_f_alpha : L->has_bc ? bp_p6_k_f_lum_bc : bp_p6_k_f_lum)(&pa, i0, i1);
                 } else
-#endif
                 if (L->is_alpha) {
                     for (size_t i = i0; i < i1; i++) lv[i] = bp_clampf(mrgba[i * 4u + 3u], 0.0f, 1.0f);
                 } else if (L->has_bc) {
@@ -428,12 +424,10 @@ static void *bp_fj_tarea(void *arg) {
                 }
                 }
                 if (L->has_lut) {
-#if defined(KRIPTA_P6_FM)
                     if (BP_P6_FM(9)) {
                         bp_p6_arg pa = {lv, NULL, NULL, NULL, L->lut, {0}};
                         bp_p6_k_lut(&pa, i0, i1);
                     } else
-#endif
                     for (size_t i = i0; i < i1; i++) {
                         int idx = (int)(lv[i] * 255.0f + 0.5f);
                         if (idx < 0) idx = 0;
@@ -452,12 +446,10 @@ static void *bp_fj_tarea(void *arg) {
         }
         /* cuantización de la caché (bp_render_form_xobject_ex, will_try_cache) */
         uint8_t *u8 = tb->u8;
-#if defined(KRIPTA_P6_FM)
         if (BP_P6_FM(1)) {
             bp_p6_arg pa = {NULL, frgba, NULL, u8, NULL, {0}};
             bp_p6_k_u8(&pa, i0, i1);
         } else
-#endif
         for (size_t i = i0; i < i1; i++) {
             float a = bp_clampf(frgba[i * 4u + 3u], 0.0f, 1.0f);
             float pr = bp_clampf(frgba[i * 4u + 0u] * a, 0.0f, 1.0f);

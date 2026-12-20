@@ -102,9 +102,7 @@ static int bp_g60_intentar(bp_par_render_ctx *ctx, bp_doc *doc, size_t off, size
     cfg.hilos = nthreads;
     cfg.parar = parar;
     cfg.mapa8 = g60_caja_mapa8;
-#if defined(KRIPTA_G61)
     cfg.mapa16 = g60_caja_mapa16;
-#endif
     cfg.fin_parte = g60_caja_fin_parte;
     cfg.ctx = &caja;
     uint64_t total = 0;

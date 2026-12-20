@@ -3681,13 +3681,9 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
             bp_bg1_lienzo *bg1 = bp_bg1_activo(surf, depth);
             if (bg1 && !bp_bg1_op_inocuo(op_code)) {
                 bool bg1_dif = false;
-#if defined(KRIPTA_GU1)
                 if (op_code == BP_OP1('S') && rbatch.len == 0) bg1_dif = true;
-#endif
-#if defined(KRIPTA_B1)
                 if ((op_code == BP_OP1('f') || op_code == BP_OP1('F') || op_code == BP_OP2('f', '*')) &&
                     gs->fill_cs == BP_CS_PATTERN && gs->fill_pat_name[0]) bg1_dif = true;
-#endif
                 if (!bg1_dif) bp_bg1_vaciar(bg1, false);
             }
         }
@@ -3844,10 +3840,8 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
         case BP_OP1('F'):
             if (stag_n == 0 && rbatch.len > 0 && path.pt_len == 0 && pending_clip == 0 &&
 #ifdef KRIPTA_K42 /* K42 */
-#if defined(KRIPTA_C1)
                 (gs->fill_alpha <= 1e-7f || bp_c1_rects(&rbatch, gs, surf) ||
                  bp_k42_paint_fill(&rbatch, gs, surf, num_threads))) {
-#endif
 #else /* K42 */
                 (gs->fill_alpha <= 1e-7f || bp_rect_batch_paint_fill(&rbatch, gs, surf))) {
 #endif /* K42 */
@@ -6384,9 +6378,7 @@ typedef struct bp_k5_ctx {
     bp_pbin_ctx base;      /* MUST stay first: pbin callbacks receive &base */
     uint64_t consumed;     /* bytes of the current segment absorbed by the interpreter */
     size_t scan_gate;      /* amortises seam rescans while feeding sequentially */
-#if defined(KRIPTA_K5_TOPE)
     size_t wave_gate;      /* K5_TOPE: lo mismo en las olas */
-#endif
     bool fatal;            /* allocation failure: conservative stop, no repaint */
     /* fallback / route counters */
     unsigned long long n_waves, n_replay, n_seam_unclean, n_slot_raw;
@@ -6583,7 +6575,6 @@ static int bp_k5_exec_multi(bp_doc *doc, bp_arena *arena, const bp_val **stms, i
                             int num_threads, int page_idx) {
     (void)page_idx;
     if (!doc || !stms || n_stms < 2 || !surf || !surf->rgba) return 1;
-#ifdef KRIPTA_K5B
     /* Kripta Studios, 2026-12-18. Limit parallel scratch slots in the
      * multi-stream path only. Keep the original eligibility thresholds. */
 # ifndef KRIPTA_K5B_SLOTS
@@ -6596,7 +6587,6 @@ static int bp_k5_exec_multi(bp_doc *doc, bp_arena *arena, const bp_val **stms, i
 #  error "Unsupported K5b scheduling limits"
 # endif
     int nt = num_threads > KRIPTA_K5B_SLOTS ? KRIPTA_K5B_SLOTS : num_threads;
-#endif
     if (nt < 4) return 1;
     size_t chunk = (doc->mem_budget_bytes >= 512u * 1024u * 1024u) ? (320u * 1024u) : (256u * 1024u);
 
@@ -6661,9 +6651,7 @@ static int bp_k5_exec_multi(bp_doc *doc, bp_arena *arena, const bp_val **stms, i
         return 1;
     }
     bp_pbin_ctx *ctx = &k->base;
-#if defined(KRIPTA_K5) && defined(KRIPTA_K5C) /* K5c */
     ctx->k5c_raw = true;
-#endif /* K5c */
     ctx->doc = doc;
     ctx->arena = arena;
     ctx->resources = resources;
@@ -6676,18 +6664,15 @@ static int bp_k5_exec_multi(bp_doc *doc, bp_arena *arena, const bp_val **stms, i
     bp_path_init(&ctx->path);
     ctx->rbatch.surf_h = surf->h;
     bp_tok_buf_init(&ctx->tb);
-#ifdef KRIPTA_A70 /* A70 */
     uint64_t a70_bytes = 0;
     for (int i = 0; i < nseg; i++) a70_bytes += segs[i].len;
     a70_reg *a70r = a70_start(doc, surf, num_threads, a70_bytes);
-#endif /* A70 */
 
     for (int i = 0; i < nseg && !k->fatal; i++) {
         const bp_cr_seg *sg = &segs[i];
         bool opened = false;
         bool need_seq = true;
         uint64_t skip = 0;
-#if defined(KRIPTA_AO_TUB)
         /* AO_TUB: 0 completo; 1 no aplicable (sigue K5); 2 parcial: se reanuda en serie desde consumed. */
         bool ao_hecho = false;
         if (sg->mode == BP_CR_FLATE) {
@@ -6705,7 +6690,6 @@ static int bp_k5_exec_multi(bp_doc *doc, bp_arena *arena, const bp_val **stms, i
             }
         }
         if (!ao_hecho)
-#endif
         if (sg->mode == BP_CR_FLATE && sg->len >= 2u * chunk) {
             for (int t = 0; t < BP_PBIN_MAX_SLOTS; t++) ctx->slots[t].active = false;
             k->consumed = 0;
@@ -6721,10 +6705,8 @@ static int bp_k5_exec_multi(bp_doc *doc, bp_arena *arena, const bp_val **stms, i
             o.src_len = sg->len;
             o.num_threads = nt;
             o.chunk_comp_bytes = chunk;
-#ifdef KRIPTA_K5B
             if (o.chunk_comp_bytes > KRIPTA_K5B_CHUNK_KIB * 1024u)
                 o.chunk_comp_bytes = KRIPTA_K5B_CHUNK_KIB * 1024u;
-#endif
             o.on_chunk = bp_pbin_on_chunk;
             o.on_wave = bp_k5_on_wave;
             o.ctx = ctx;
@@ -6758,13 +6740,9 @@ static int bp_k5_exec_multi(bp_doc *doc, bp_arena *arena, const bp_val **stms, i
         bp_pbin_exec_raw_slice(ctx, ctx->seam_buf, ctx->seam_len);
         ctx->seam_len = 0;
     }
-#ifdef KRIPTA_A70 /* A70 */
     a70_stop(a70r, page_idx);
-#endif /* A70 */
 
-#if defined(KRIPTA_C1)
     bp_c1_cerrar_ctx(&ctx->c1); /* C1: antes de liberar las máscaras */
-#endif
     for (int t = 0; t < BP_PBIN_MAX_SLOTS; t++) {
         free(ctx->slots[t].cmds);
         free(ctx->slots[t].nums);
@@ -7602,7 +7580,6 @@ void bp_free_search_hits(bp_search_hit *hits) {
 /* FIJO (fijo_f1): bp_render_page de K0 (bp_render_page_k0) con, alrededor, el explorador de object streams (OBJSTM) y
  * la página por franjas (FRANJAS). */
 #undef bp_render_page
-#if defined(KRIPTA_FIJO_FRANJAS)
 static void bp_fj_conv_filas(const float *src, uint8_t *dst, size_t i0, size_t i1) {
     bp_conv_job j = {src, dst, i0, i1};
     bp_conv_worker(&j);
@@ -7681,12 +7658,10 @@ static int bp_fj_pagina(bp_doc *doc, int page_idx, int wpx, int hpx, const bp_re
     bp_arena_free(&arena);
     return hecho ? 0 : 1;
 }
-#endif
 
 int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
                    const bp_render_opts *opts, uint8_t *rgba_out) {
     bool valida = (doc && rgba_out && wpx > 0 && hpx > 0 && page_idx >= 0 && page_idx < doc->page_count);
-#if defined(KRIPTA_FIJO_OBJSTM)
     void *ex = NULL;
     bp_arena fa;
     if (valida) {
@@ -7695,17 +7670,12 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
         if (bp_resolve_page(doc, &fa, page_idx, &pg) == 0 && pg.resources && pg.resources->type == BP_VAL_DICT)
             ex = bp_fijo_explorar_ini(doc, pg.resources, bp_get_num_threads(doc, opts));
     }
-#endif
     int r;
-#if defined(KRIPTA_FIJO_FRANJAS)
     if (valida && bp_fj_pagina(doc, page_idx, wpx, hpx, opts, rgba_out) == 0) r = 0;
     else
-#endif
     r = bp_render_page_k0(doc, page_idx, wpx, hpx, opts, rgba_out);
-#if defined(KRIPTA_FIJO_OBJSTM)
     bp_fijo_explorar_fin(ex);
     if (valida) bp_arena_free(&fa);
-#endif
     return r;
 }
 #endif

@@ -65,7 +65,6 @@ typedef struct bp_p6_arg {
 
 typedef void (*bp_p6_nucleo)(const bp_p6_arg *a, size_t i0, size_t i1);
 
-#if defined(KRIPTA_P6_FM)
 /* bp_render_form_xobject_ex: combined_lum = smask_lum × clip */
 static BP_P6_NOINLINE void bp_p6_k_comb_smask(const bp_p6_arg *p, size_t i0, size_t i1) {
     float *combined_lum = p->f;
@@ -76,7 +75,6 @@ static BP_P6_NOINLINE void bp_p6_k_comb_smask(const bp_p6_arg *p, size_t i0, siz
     }
 }
 
-#endif
 
 /* combined_lum = clip (y los dos lum = clip de bp_render_smask_lum) */
 static BP_P6_NOINLINE void bp_p6_k_clip(const bp_p6_arg *p, size_t i0, size_t i1) {
@@ -87,7 +85,6 @@ static BP_P6_NOINLINE void bp_p6_k_clip(const bp_p6_arg *p, size_t i0, size_t i1
     }
 }
 
-#if defined(KRIPTA_P6_FM)
 /* Caché u8 premultiplicada del formulario */
 static BP_P6_NOINLINE void bp_p6_k_u8(const bp_p6_arg *p, size_t i0, size_t i1) {
     const float *frgba = p->fa;
@@ -104,7 +101,6 @@ static BP_P6_NOINLINE void bp_p6_k_u8(const bp_p6_arg *p, size_t i0, size_t i1) 
     }
 }
 
-#endif
 
 /* Premultiplicación en sitio (formulario sin caché, no identidad) */
 static BP_P6_NOINLINE void bp_p6_k_premul(const bp_p6_arg *p, size_t i0, size_t i1) {
@@ -117,7 +113,6 @@ static BP_P6_NOINLINE void bp_p6_k_premul(const bp_p6_arg *p, size_t i0, size_t 
     }
 }
 
-#if defined(KRIPTA_P6_FM)
 /* bp_render_smask_lum, desde la caché u8: /Alpha (sitio mixto con /Luminosity) */
 static BP_P6_NOINLINE void bp_p6_k_cache_alpha(const bp_p6_arg *p, size_t i0, size_t i1) {
     float *lum = p->f;
@@ -166,7 +161,6 @@ static BP_P6_NOINLINE void bp_p6_k_f_lum(const bp_p6_arg *p, size_t i0, size_t i
  * reasocia la suma a (0.11 b + 0.59 g) + 0.30 r. Aquí: la misma expresión, elemento a elemento, sin
  * vectorizar y sin reasociar; la contracción a FMA se deja como en K0 (mismas opciones). En gcc,
  * atributo optimize; en clang, los pragmas equivalentes. */
-#if defined(KRIPTA_P6_FM)
 #if defined(__clang__)
 #define BP_P6_ORDEN_FUENTE
 #elif defined(__GNUC__)
@@ -189,7 +183,6 @@ static BP_P6_NOINLINE BP_P6_ORDEN_FUENTE void bp_p6_k_f_lum_sup(const bp_p6_arg 
         lum[i] = bp_clampf(l, 0.0f, 1.0f);
     }
 }
-#endif
 
 /* bp_render_smask_lum por bandas: /Luminosity con /BC */
 static BP_P6_NOINLINE void bp_p6_k_f_lum_bc(const bp_p6_arg *p, size_t i0, size_t i1) {
@@ -222,7 +215,6 @@ static BP_P6_NOINLINE void bp_p6_k_mul_clip(const bp_p6_arg *p, size_t i0, size_
     }
 }
 
-#endif /* KRIPTA_P6_FM */
 
 /* Fondo de la página (bp_render_page) */
 static BP_P6_NOINLINE void bp_p6_k_fondo(const bp_p6_arg *p, size_t i0, size_t i1) {

@@ -195,7 +195,6 @@ static int G60_N(g60_nucleo)(g60_inf *z, G60_SIM **pout, G60_SIM *lim, const G60
                 const uint64_t lits = e >> 48;
                 e = par[bb & G60_LMASK];
                 if (G60_RARO(dist > (size_t)(out - base))) goto fin;
-#if defined(KRIPTA_G63_NUCLEO)
                 /* G63_NUCLEO: los dos literales entran como una palabra de 64 bits elegida sin salto. */
                 uint64_t t[G60_ANCHO * sizeof(G60_SIM) / 8];
                 memcpy(t, out - dist, sizeof t);
@@ -203,7 +202,6 @@ static int G60_N(g60_nucleo)(g60_inf *z, G60_SIM **pout, G60_SIM *lim, const G60
                                                          : (lits & 0xFFu) | ((lits & 0xFF00u) << 8) | (t[0] & ~(uint64_t)0xFFFFFFFFu);
                 t[0] = eslit ? w0 : t[0];
                 memcpy(out, t, sizeof t);
-#endif
                 const size_t tope = eslit ? (size_t)G60_ANCHO : (dist < G60_ANCHO ? dist : (size_t)G60_ANCHO);
                 if (G60_PROB(largo <= tope)) {
                     out += largo;

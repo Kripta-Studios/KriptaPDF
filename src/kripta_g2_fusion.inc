@@ -102,7 +102,6 @@ typedef struct bp_g2_fus {
     uint64_t cola_off;       /* bytes [cola_off, cola_off + cola_len) guardados de olas previas */
     size_t cola_len;
     uint8_t *cola_buf;       /* capacidad 2 * row_bytes */
-#ifdef KRIPTA_G4_OCLU
     int g4;                  /* G4: oclusion inversa activa */
     int g4_nblk;             /* bloques de BP_G4_BLQ cuadrilateros por fila */
     int g4_nq;               /* cuadrilateros (filas) en g4_idx */
@@ -111,7 +110,6 @@ typedef struct bp_g2_fus {
     atomic_size_t g4_bytes;  /* bytes guardados */
     atomic_int g4_q3;        /* filas pintadas en la fase 3 (tope de memoria) */
     atomic_int g4_sig;       /* siguiente franja de la fase 5 */
-#endif /* KRIPTA_G4_OCLU */
 } bp_g2_fus;
 
 static void bp_g2_encolar(bp_g2_fus *f, bp_g2_trabajo *t, bool esperar);
@@ -445,10 +443,8 @@ static int bp_g2_filas(bp_g2_fus *f, const uint8_t *base, int q0, int nq) {
     return 0;
 }
 
-#ifdef KRIPTA_G4_OCLU
 static void bp_g2_pool_fase(bp_sh5_pool *pool, const bp_sh5_ctx *ctx, int fase, int n_bg, int nt, bool esperar);
 #include "kripta_g4_oclu.inc"
-#endif /* KRIPTA_G4_OCLU */
 
 /* Filas enteras de [off, off + len): primera fila entera y fin (exclusivo). */
 static inline void bp_g2_rango(uint64_t off, size_t len, size_t rb, int64_t *rf, int64_t *re) {
@@ -470,10 +466,8 @@ static int bp_g2_fus_chunk(int tid, uint64_t off, const uint8_t *data, size_t le
         for (int64_t q = rf; q < re - 1; q += trozo) {
             int nq = (int)((re - 1 - q) < trozo ? (re - 1 - q) : trozo);
             size_t nb = (size_t)(nq + 1) * rb;
-#ifdef KRIPTA_G4_OCLU
             size_t nbx = f->g4 ? nb + bp_g4_extra(f, nq) : nb; /* G4: y las cajas de sus bloques */
             bp_g2_trabajo *t = (bp_g2_trabajo *)malloc(offsetof(bp_g2_trabajo, d) + (nbx > sizeof(t->d) ? nbx : sizeof(t->d)));
-#endif
             if (!t) return -1;
             t->tipo = 0;
             t->q0 = (int)q;
@@ -543,10 +537,8 @@ static int bp_g2_fus_wave(uint64_t total, bp_sh5_pf_ctx *pc) {
         for (int64_t c = q; c < d0; c += trozo) {
             int nq = (int)((d0 - c) < trozo ? (d0 - c) : trozo);
             size_t nb = (size_t)(nq + 1) * rb;
-#ifdef KRIPTA_G4_OCLU
             size_t nbx = f->g4 ? nb + bp_g4_extra(f, nq) : nb; /* G4: y las cajas de sus bloques */
             bp_g2_trabajo *t = (bp_g2_trabajo *)malloc(offsetof(bp_g2_trabajo, d) + (nbx > sizeof(t->d) ? nbx : sizeof(t->d)));
-#endif
             if (!t) return -1;
             t->tipo = 0;
             t->q0 = (int)c;
@@ -575,12 +567,10 @@ static int bp_g2_fus_wave(uint64_t total, bp_sh5_pf_ctx *pc) {
  * Fase 4 (pool): vuelca el bufer a la superficie por franjas de filas. */
 static void bp_g2_fus_fase(bp_sh5_pool *pool, const bp_sh5_ctx *ctx, int tid) {
     bp_g2_fus *f = (bp_g2_fus *)ctx->g2_fus;
-#ifdef KRIPTA_G4_OCLU
     if (pool->phase == 5) { /* G4: pasada inversa por franjas */
         bp_g4_fase5(f);
         return;
     }
-#endif /* KRIPTA_G4_OCLU */
     if (pool->phase == 3) {
         for (;;) {
             pthread_mutex_lock(&f->mu);
@@ -594,7 +584,6 @@ static void bp_g2_fus_fase(bp_sh5_pool *pool, const bp_sh5_ctx *ctx, int tid) {
             }
             pthread_mutex_unlock(&f->mu);
             if (!t) return;
-#ifdef KRIPTA_G4_OCLU
             /* G4: un trabajo de filas se guarda con las cajas de sus bloques (salvo pasado el tope de memoria:
              * entonces se pinta ya, como G3; el maximo no depende del orden). */
             if (f->g4 && t->tipo == 0 && !atomic_load_explicit(&f->error, memory_order_relaxed) &&
@@ -611,7 +600,6 @@ static void bp_g2_fus_fase(bp_sh5_pool *pool, const bp_sh5_ctx *ctx, int tid) {
                 continue;
             }
             if (f->g4 && t->tipo == 0) atomic_fetch_add(&f->g4_q3, t->nq);
-#endif /* KRIPTA_G4_OCLU */
             if (!atomic_load_explicit(&f->error, memory_order_relaxed) &&
                 (t->tipo == 0 ? bp_g2_filas(f, t->d.bytes, t->q0, t->nq) : bp_g2_franja(f, t)) != 0) {
                 atomic_store_explicit(&f->error, 1, memory_order_relaxed);
@@ -705,7 +693,6 @@ static bool bp_g2_fus_abrir(bp_g2_fus *f, bp_sh5_pool *pool, bp_sh5_ctx *ctx, in
     f->n_bg = n_bg;
     f->nt = nt;
     ctx->g2_fus = f;
-#ifdef KRIPTA_G4_OCLU
     /* G4: solo con relleno opaco seguro (superficie directa, modo normal, sin alfa ni mascara) y sin /BBox
      * ni /Background en la shading (ctx->g4_veto). */
     f->g4 = !ctx->g4_veto && ctx->bm == BP_BM_NORMAL && !ctx->clip_mask && ctx->alpha >= 1.0f - 1e-6f;
@@ -713,7 +700,6 @@ static bool bp_g2_fus_abrir(bp_g2_fus *f, bp_sh5_pool *pool, bp_sh5_ctx *ctx, in
     atomic_init(&f->g4_bytes, 0);
     atomic_init(&f->g4_q3, 0);
     atomic_init(&f->g4_sig, 0);
-#endif /* KRIPTA_G4_OCLU */
     bp_g2_pool_fase(pool, ctx, 3, n_bg, nt, false);
     return true;
 }
@@ -735,7 +721,6 @@ static int bp_g2_fus_cerrar(bp_g2_fus *f, int rc) {
     while (f->pool->active > 0) pthread_cond_wait(&f->pool->cv_done, &f->pool->mu);
     pthread_mutex_unlock(&f->pool->mu);
     if (rc == 0 && atomic_load_explicit(&f->error, memory_order_relaxed)) rc = -1;
-#ifdef KRIPTA_G4_OCLU
     if (rc == 0 && f->g4) rc = bp_g4_cerrar(f); /* G4: fase 5 (pasada inversa) */
     while (f->g4_hechos) {
         bp_g2_trabajo *t = f->g4_hechos;
@@ -744,7 +729,6 @@ static int bp_g2_fus_cerrar(bp_g2_fus *f, int rc) {
     }
     free(f->g4_idx);
     f->g4_idx = NULL;
-#endif /* KRIPTA_G4_OCLU */
     if (rc == 0) bp_g2_pool_fase(f->pool, ctx, 4, f->n_bg, f->nt, true);
     while (f->cab) {
         bp_g2_trabajo *t = f->cab;

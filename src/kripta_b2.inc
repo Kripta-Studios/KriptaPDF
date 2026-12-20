@@ -400,11 +400,9 @@ static void bp_b2_sim(const bp_pat_job *j, double root_pstep) {
         }
         return;
     }
-#if defined(KRIPTA_BZ_TRAMOS)
     /* BZ_TRAMOS: sin periodo, fila a fila por tramos. */
     bp_bz_sim_tramos(&c, j, root_pstep, ax0, ax1, ay0, ay1);
     return;
-#endif
     bp_b2_est raiz;
     bp_b2_raiz(j, root_pstep, &raiz);
     bp_b2_bloques(&c, &raiz, ax0, ax1, ay0, ay1);

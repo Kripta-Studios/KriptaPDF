@@ -11,7 +11,6 @@
 #ifndef KRIPTA_V4_H
 #define KRIPTA_V4_H
 
-#if defined(KRIPTA_V4P)
 /* Ejecuta fn(base + i*tam) para i en [0, n) y vuelve cuando han terminado todas. Con tam == 0
  * todas reciben el mismo puntero (repartos con cola compartida, como thin_fill o sh1). Si el
  * grupo está ocupado (otra llamada en curso, anidada o de otro hilo) o no se pudo crear, hace
@@ -20,9 +19,7 @@
 void bp_v4_lanzar(void *(*fn)(void *), void *base, size_t tam, int n);
 /* Relleno del lienzo float de página con el color de fondo, por tramos en el grupo. */
 void bp_v4_rellenar_fondo(float *rgba, size_t npx, const float bg[4], int num_threads);
-#endif
 
-#if defined(KRIPTA_V4G)
 /* Un trazo diferido: lo que K0 pasaría a raster_aa_segment(..., 0, surf->h, ...) en la ruta
  * rápida de bp_rast_stroke_path (un subcamino abierto de dos puntos, sin guiones efectivos). */
 typedef struct bp_v4_trazo {
@@ -44,6 +41,5 @@ bool bp_rast_v4_preparar(const bp_path *path, bp_mat ctm, double line_width, int
 /* Pinta los n trazos en su orden. Cada píxel recibe las mismas composiciones, en el mismo
  * orden y con los mismos operandos que en K0; las franjas solo reparten filas. */
 void bp_rast_v4_pintar(bp_surface *surf, const bp_v4_trazo *t, int n, int num_threads);
-#endif
 
 #endif /* KRIPTA_V4_H */

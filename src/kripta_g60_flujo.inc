@@ -275,7 +275,6 @@ static int g60_tabla(uint32_t *tab, int raiz, int cap, const uint8_t *lens, int 
 }
 
 
-#if defined(KRIPTA_G63_CAB)
 /* G63_CAB (Kripta Studios, 2026-12-18; gigapixel_q2/RESULTADO_G63.md): construcción rápida de las
  * mismas tablas. En Gigapíxel hay ~82 000 cabeceras dinámicas y cada una costaba 5 us en caliente
  * (~10 us de media en la tubería, ~14 % del núcleo). Cambios, sin cambiar ninguna entrada:
@@ -428,7 +427,6 @@ static void g63_construir_par(g60_inf *z, const uint8_t *lens, int nlit, const u
         }
     }
 }
-#endif
 
 /* Lee la cabecera del bloque siguiente y deja listas las tablas. 0 si no es válida. */
 static int g60_cabecera(g60_inf *z) {
@@ -453,13 +451,11 @@ static int g60_cabecera(g60_inf *z) {
     if (tipo == 1) {
         for (int i = 0; i < 288; i++) lens[i] = (uint8_t)(i < 144 ? 8 : i < 256 ? 9 : i < 280 ? 7 : 8);
         for (int i = 0; i < 32; i++) lens[288 + i] = 5;
-#if defined(KRIPTA_G63_CAB)
         uint16_t rv[288 + 32];
         if (!g63_tabla(z->lit, G60_LB, G60_LMAX, lens, 288, 0, rv) ||
             !g63_tabla(z->dis, G60_DB, G60_DMAX, lens + 288, 32, 1, rv + 288))
             return 0;
         g63_construir_par(z, lens, 288, rv);
-#endif
         z->fase = G60_F_HUF;
         return 1;
     }
@@ -501,14 +497,12 @@ static int g60_cabecera(g60_inf *z) {
         while (rep--) lens[i++] = v;
     }
     if (!lens[256]) return 0;
-#if defined(KRIPTA_G63_CAB)
     uint16_t rv[288 + 32];
     if (!g63_tabla(z->lit, G60_LB, G60_LMAX, lens, nlit, 0, rv) ||
         !g63_tabla(z->dis, G60_DB, G60_DMAX, lens + nlit, ndis, 1, rv + nlit))
         return 0;
     if (z->agotada || z->in > z->fin + 8) return 0;
     g63_construir_par(z, lens, nlit, rv);
-#endif
     z->fase = G60_F_HUF;
     return 1;
 }
@@ -693,7 +687,6 @@ static void g60_resolver(const uint16_t *s, const uint8_t *tabla, uint8_t *d, si
     for (; k < n; k++) d[k] = tabla[s[k]];
 }
 
-#if defined(KRIPTA_G63_MAPA)
 /* G63_MAPA (Kripta Studios, 2026-12-18): resolución por piezas con ocho consultas empaquetadas en
  * una palabra de 64 bits (idea de resolver() de Quijote 2 v2.0.0, src/inflar.c, MIT, (c) 2026
  * Damián Verde; reimplementada). En Gigapíxel el 97 % de los grupos de 8 píxeles tiene marcadores,
@@ -724,7 +717,6 @@ static void g63_resolver(const uint16_t *s, const uint8_t *tabla, uint8_t *d, si
 #endif
     for (; k < n; k++) d[k] = tabla[s[k]];
 }
-#endif
 
 /* ------------------------------------------------------------------ tubería */
 
@@ -990,10 +982,8 @@ static void g60_decodificar(g60_tub *t, g60_ranura *r) {
                 r->cambio = 1;
             }
         }
-#if defined(KRIPTA_G64)
         /* G64 (M2): pasado el final del flujo solo hay relleno de ceros: la parte no vale. */
         if (G60_RARO(g60_posicion(z) > (uint64_t)t->cfg->len * 8u)) res = G60_R_ERR;
-#endif
         r->n16 = o16;
         r->n8 = o8;
         r->r = res;
@@ -1088,14 +1078,12 @@ static int g60_seguir(g60_tub *t, g60_ranura *s, uint64_t meta) {
         }
         break;
     }
-#if defined(KRIPTA_G64)
     /* G64 (M2): si el lector ha pasado de los 8 * len bits del flujo, lo decodificado incluye
      * símbolos del relleno de ceros: error (truncado, como K0) y no se entrega nada de la parte. */
     if (G60_RARO(g60_posicion(z) > (uint64_t)t->cfg->len * 8u)) {
         res = G60_R_ERR;
         o8 = 0;
     }
-#endif
     s->n8 = o8;
     s->r = res;
     t->bits = g60_posicion(z);
@@ -1147,12 +1135,10 @@ static void g60_coser(g60_tub *t) {
                 }
                 /* Solo en frontera de bloque: a mitad de bloque, un candidato falso en el mismo
                  * bit no debe tomarse por cabecera. */
-#if defined(KRIPTA_G64)
                 /* G64 (M1): con menos de G60_VENT bytes de historia, los marcadores anteriores al
                  * comienzo del flujo se resolverían con ceros; entonces cose el cosedor, que
                  * comprueba dist > out - base como zlib. */
                 if ((uint64_t)ini == t->bits && t->zs->fase == G60_F_CAB && t->hist == G60_VENT) {
-#endif
                     t->plan_ini++;
                     pthread_mutex_unlock(&t->m);
                     g60_aceptar(t, c);
@@ -1202,9 +1188,7 @@ static int g60_mapear_parte(g60_tub *t, g60_ranura *r, int hilo) {
     const g60_cfg *cfg = t->cfg;
     size_t n16 = r->n16;
     if (n16) {
-#if defined(KRIPTA_G63_MAPA)
         if (0) {
-#endif
             if (cfg->mapa16(cfg->ctx, hilo, r->pos, r->b16 + G60_VENT, n16, r->tabla)) return -1;
         } else {
             /* Los últimos G60_VENT símbolos de 16 bits ya están en b8[0, VENT) si hubo cambio. */
@@ -1212,9 +1196,7 @@ static int g60_mapear_parte(g60_tub *t, g60_ranura *r, int hilo) {
             uint8_t *pz = t->pieza[hilo];
             for (size_t k = 0; k < hasta; k += G60_PIEZA) {
                 size_t m = hasta - k < G60_PIEZA ? hasta - k : G60_PIEZA;
-#if defined(KRIPTA_G63_MAPA)
                 g63_resolver(r->b16 + G60_VENT + k, r->tabla, pz, m);
-#endif
                 if (cfg->mapa8(cfg->ctx, hilo, r->pos + k, pz, m)) return -1;
             }
             if (r->cambio && cfg->mapa8(cfg->ctx, hilo, r->pos + hasta, r->b8, G60_VENT + r->n8)) return -1;

@@ -350,9 +350,7 @@ static bool a70_try_fill(a70_reg *r, const bp_gstate *gs, const bp_path *path, b
     if (surf != r->surf) return false;
     if (gs->fill_cs == BP_CS_PATTERN && gs->fill_pat_name[0]) return false;
     if (gs->smask_dict != NULL) return false;
-#ifdef KRIPTA_K27
     if (path->k27) return false;
-#endif
     if (path->sub_len >= 1000 || path->pt_len > A70_MAX_PTS) return false;
     if (!(num_threads > 2 || path->pt_len < 200000 || surf->h < 256)) return false;
     if (path->sub_len == 0 || gs->fill_alpha <= 1e-7f) return true;

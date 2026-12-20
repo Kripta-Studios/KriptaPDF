@@ -21,7 +21,6 @@ typedef struct bp_bg1_tub {
 } bp_bg1_tub;
 
 static void *bp_bg1_tub_snap(void *arg) {
-#if defined(KRIPTA_GU1)
     bp_bg1_tub *tb = (bp_bg1_tub *)arg;
     bp_bg1_lienzo *ld = tb->ld;
     for (;;) {
@@ -32,11 +31,9 @@ static void *bp_bg1_tub_snap(void *arg) {
             if (ld->it[i].tipo == 1) bp_rast_bg1_snap(&ld->it[i].g, tb->filas);
         }
     }
-#endif
     return NULL;
 }
 
-#if defined(KRIPTA_B2) && defined(KRIPTA_B1)
 static void bp_b2_conv8(const float *src, uint8_t *dst, size_t npx) {
     bp_conv_job job = {src, dst, 0, npx};
     bp_conv_worker(&job);
@@ -74,7 +71,6 @@ static bool bp_b2_franja_directa(bp_bg1_tub *tb, int Y0, int Y1) {
     }
     return true;
 }
-#endif
 
 static void *bp_bg1_tub_franjas(void *arg) {
     bp_bg1_tub *tb = (bp_bg1_tub *)arg;
@@ -93,9 +89,7 @@ static void *bp_bg1_tub_franjas(void *arg) {
         if (b >= tb->nb) break;
         int Y0 = b * tb->filas;
         int Y1 = Y0 + tb->filas < h ? Y0 + tb->filas : h;
-#if defined(KRIPTA_B2) && defined(KRIPTA_B1)
         if (tb->final && bp_b2_franja_directa(tb, Y0, Y1)) continue;
-#endif
         bp_surface ts = *surf;
         if (tile) {
             ts.rgba = (float *)(void *)((uintptr_t)tile - (uintptr_t)((size_t)Y0 * (size_t)w * 4u * sizeof(float)));
@@ -114,12 +108,8 @@ static void *bp_bg1_tub_franjas(void *arg) {
         for (int k = 0; k < ld->n; k++) {
             bp_bg1_item *it = &ld->it[k];
             if (it->y1 <= Y0 || it->y0 >= Y1) continue;
-#if defined(KRIPTA_GU1)
             if (it->tipo == 1) bp_rast_bg1_franja(&ts, &it->t, &it->g, tb->filas, Y0, Y1);
-#endif
-#if defined(KRIPTA_B1)
             if (it->tipo == 2) bp_bg1_patron_franja(it->pj, &ts, Y0, Y1);
-#endif
         }
         if (tb->final) {
             bp_conv_job job = {ts.rgba, ld->rgba_out, (size_t)Y0 * (size_t)w, (size_t)Y1 * (size_t)w};
@@ -147,7 +137,6 @@ static void bp_bg1_vaciar(bp_bg1_lienzo *ld, bool final) {
     if (nt < 1) nt = 1;
 
     double *snaps = NULL;
-#if defined(KRIPTA_GU1)
     /* Geometría de cada trazo (en serie, es poco) y sus sumas por fila (en paralelo por trazos). */
     size_t nsnap = 0;
     for (int k = 0; k < ld->n; k++) {
@@ -177,17 +166,14 @@ static void bp_bg1_vaciar(bp_bg1_lienzo *ld, bool final) {
             bp_v4_lanzar(bp_bg1_tub_snap, &tb, 0, nt);
         }
     }
-#endif
     bp_v4_lanzar(bp_bg1_tub_franjas, &tb, 0, nt);
 
     free(snaps);
     for (int k = 0; k < ld->n; k++) {
-#if defined(KRIPTA_B1)
         if (ld->it[k].tipo == 2) {
             bp_bg1_patron_liberar(ld->it[k].pj);
             free(ld->it[k].clip);
         }
-#endif
     }
     ld->n = 0;
     ld->clip_bytes = 0;
