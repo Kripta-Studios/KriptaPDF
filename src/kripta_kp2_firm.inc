@@ -772,34 +772,6 @@ __attribute__((destructor)) static void kp2_d_imprimir(void) {
 }
 #endif
 
-#if defined(KRIPTA_KP2_CENSO)
-#include <stdio.h>
-/* Censo (solo para medir políticas): por punto, vuelta de entrada mu y periodo lambda exactos (Brent con igualdad de
- * bits sobre X e Y) o la vuelta en que deja de cumplirse; una línea «P reps fin mu lambda» en KP2_CENSO. */
-static void kp2_censo(const kp2_ctx *c, double x0, double y0, double cu, double cv, uint64_t reps) {
-    static FILE *f;
-    if (!f) { const char *e = getenv("KP2_CENSO"); f = fopen(e ? e : "kp2_censo.txt", "a"); if (!f) return; }
-    double tx = x0, ty = y0, hx = x0, hy = y0;
-    uint64_t n = 0, pot = 1, lam = 0, adv = 0;
-    for (;;) {
-        if (!kp2_paso(c, &hx, &hy, cu, cv, &adv)) { fprintf(f, "%d %llu E %llu 0\n", c->s->P, (unsigned long long)reps, (unsigned long long)(n + 1)); return; }
-        n++;
-        if (n >= reps) { fprintf(f, "%d %llu R %llu 0\n", c->s->P, (unsigned long long)reps, (unsigned long long)n); return; }
-        lam++;
-        if (kp2_bits(tx) == kp2_bits(hx) && kp2_bits(ty) == kp2_bits(hy)) break;
-        if (lam == pot) { tx = hx; ty = hy; pot *= 2; lam = 0; }
-    }
-    tx = x0; ty = y0; hx = x0; hy = y0;
-    for (uint64_t k = 0; k < lam; k++) kp2_paso(c, &hx, &hy, cu, cv, &adv);
-    uint64_t mu = 0;
-    while (!(kp2_bits(tx) == kp2_bits(hx) && kp2_bits(ty) == kp2_bits(hy))) {
-        kp2_paso(c, &tx, &ty, cu, cv, &adv);
-        kp2_paso(c, &hx, &hy, cu, cv, &adv);
-        mu++;
-    }
-    fprintf(f, "%d %llu C %llu %llu\n", c->s->P, (unsigned long long)reps, (unsigned long long)mu, (unsigned long long)lam);
-}
-#endif
 
 /* Hilo: memoria de trabajo de los arrays de entrada y salida. */
 static _Thread_local double kp2_tb[8][KP2_N];
@@ -867,9 +839,6 @@ static bool kp2_tramo(const f1_seq *s, f1_ws *ws, const int *list, int nlist, co
     kp2_correr(&c, &io);
 #ifdef KRIPTA_KP2_DIAG
     kp2_d_t_nucleo += (long long)(kp2_d_ns() - t0_);
-#endif
-#if defined(KRIPTA_KP2_CENSO)
-    for (int q = 0; q < nlist; q++) kp2_censo(&c, IX[q], IY[q], c.p.cu >= 0 ? ICU[q] : c.p.cuc, c.p.cv >= 0 ? ICV[q] : c.p.cvc, s->reps);
 #endif
     for (int q = 0; q < nlist; q++) {
         int px = list[q], sp = spv[px];
