@@ -84,7 +84,6 @@
     defined(KRIPTA_K5_TOPE) || \
     defined(KRIPTA_K7) || \
     defined(KRIPTA_K8) || \
-    defined(KRIPTA_KP16) || \
     defined(KRIPTA_KP2_CEB) || \
     defined(KRIPTA_KP2_FIRM) || \
     defined(KRIPTA_KP_CADENA) || \
@@ -210,13 +209,13 @@
 #define KRIPTA_G4_OCLU_MAX_MIB 512u
 #define KRIPTA_G4_OCLU_TESELA_LOG2 3
 /* Funciones PostScript tipo 4 (fractal, oráculo, firmamento, enigma): compilador y ejecución por lotes (F1,
- * F2_BLOQUE), núcleos E1 y cadena perezosa (KP_CADENA, en carriles de 16 bits con KP16), memoria del AST (OF1_PS, Q1_PSMEM), sombreado tipo 1
- * repartido (OF1_SH1P), Brent exacto (R2_BRENT), JIT (R2_JIT, R2_P1) y núcleo en flujo (KP2_FIRM) */
+ * F2_BLOQUE), núcleos E1 y cadena perezosa (KP_CADENA, en carriles de 16 bits cuando el módulo cabe en 15),
+ * memoria del AST (OF1_PS, Q1_PSMEM), sombreado tipo 1 repartido (OF1_SH1P), Brent exacto (R2_BRENT), JIT (R2_JIT,
+ * R2_P1) y núcleo en flujo (KP2_FIRM) */
 #define KRIPTA_F1 1
 #define KRIPTA_F2_BLOQUE 16
 #define KRIPTA_E1 1
 #define KRIPTA_KP_CADENA 1
-#define KRIPTA_KP16 1
 #define KRIPTA_OF1_PS 1
 #define KRIPTA_Q1_PSMEM 1
 #define KRIPTA_OF1_SH1P 1

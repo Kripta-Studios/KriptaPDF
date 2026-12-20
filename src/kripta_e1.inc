@@ -51,14 +51,10 @@
 #error "KP_ESC tiene que ser múltiplo de 4"
 #endif
 #define KP_G (4 * KP_NV + KP_ESC)    /* carriles del núcleo perezoso por bloque */
-#if defined(KRIPTA_KP16)
 /* KP16: carriles de 16 bits para las cadenas cuyo módulo cabe en 15 bits (ver kp16_prueba y kp16_run). */
 #define KP16_NV 12          /* vectores de 8 carriles de 16 bits (el mejor de 10 a 14) */
 #define KP16_G (8 * KP16_NV)
 #define KP_GA KP16_G        /* bloque que fija lotes y trozos */
-#else
-#define KP_GA KP_G
-#endif
 #define KP_GL ((KP_GA % 8) ? 2 * KP_GA : KP_GA)   /* múltiplo común del bloque y de E1_CB (8) */
 #define KP_MIN_PASOS 16
 #if defined(__aarch64__)
@@ -117,9 +113,7 @@ typedef struct e1_prog {
     int lanes;              /* puntos por lote */
     e1_paso *pasos;         /* pasos de las cadenas */
     int n_pasos;
-#if defined(KRIPTA_KP16)
     int16_t *kp16c;         /* KP16: clave de cada paso multiplicada por D^-1 mod 2^16 (ver kp16_prueba) */
-#endif
 } e1_prog;
 
 static void e1_free(struct e1_prog *e) {
@@ -127,9 +121,7 @@ static void e1_free(struct e1_prog *e) {
     free(e->code);
     free(e->kf);
     free(e->pasos);
-#if defined(KRIPTA_KP16)
     free(e->kp16c);
-#endif
     free(e);
 }
 
@@ -840,7 +832,6 @@ static void kp_cadena(e1_low *L, const int *out_v, int n_out) {
     free(run);
 }
 
-#if defined(KRIPTA_KP16)
 /* KP16 (Kripta Studios, 2026-12-20). Idea de origen: BoquitaPDF 1.5.0 (AlekJulM, MIT) hace las rondas del
  * enigma en carriles NEON de 16 bits con una prueba exhaustiva de que nada desborda. Este código es propio:
  * no se ha leído ni traducido el de BoquitaPDF (ver kret_port/CREDITOS.md).
@@ -916,7 +907,6 @@ static int kp16_prueba(const e1_paso *ps, int np, int16_t *c_out, uint32_t *par_
     }
     return 0;
 }
-#endif
 
 /* Compila el programa a e1_prog. Devuelve NULL si no entra. */
 static e1_prog *e1_lower(e1_build *B, const e1_ent *stk, int sp, int n_in, int n_out, const double *domain) {
@@ -1207,7 +1197,6 @@ static e1_prog *e1_lower(e1_build *B, const e1_ent *stk, int sp, int n_in, int n
         P->n_ri = nri;
         P->n_rf = nrf;
         P->pasos = L->ps; P->n_pasos = L->nps; L->ps = NULL;
-#if defined(KRIPTA_KP16)
         P->kp16c = NULL;
         for (int c = 0; c < P->n_code; c++) {
             e1_ins *z = &P->code[c];
@@ -1217,7 +1206,6 @@ static e1_prog *e1_lower(e1_build *B, const e1_ent *stk, int sp, int n_in, int n
             uint32_t par = 0; int modo = kp16_prueba(P->pasos + z->k, z->k2, P->kp16c + z->k, &par);
             if (modo) { z->pad = (uint16_t)modo; z->m = par; }
         }
-#endif
         for (int o = 0; o < n_out; o++) P->out_reg[o] = (out_v[o] >= 0) ? phys[out_v[o]] : -1;
         size_t por_punto = (size_t)nri * 4 + (size_t)nrf * 8;
         size_t lanes = por_punto ? (size_t)(192 * 1024) / por_punto : E1_L;
@@ -1361,7 +1349,6 @@ static void kp_cadena_run(const int32_t *E1_R r0, const int32_t *E1_R l0, int32_
     }
 }
 
-#if defined(KRIPTA_KP16)
 /* KP16: núcleo de 16 bits (ver kp16_prueba). Bloques de KP16_G puntos: KP16_NV vectores de 8 carriles para x
  * (= l) e y (= r), dos rondas por iteración intercambiando los papeles. Relleno: el primer punto del bloque. */
 static inline int32_t kp16_canon(int32_t v, int32_t p) { v %= p; return v < 0 ? v + p : v; }
@@ -1439,7 +1426,6 @@ static void kp16_run(const int32_t *E1_R r0, const int32_t *E1_R l0, int32_t *E1
         for (int j = 0; j < V && j < cnt; j++) { dr[i0 + j] = kp16_canon(b[j], p); dl[i0 + j] = kp16_canon(a[j], p); }
     }
 }
-#endif
 
 static void e1_run(const e1_prog *P, int32_t *I, double *F, int n, int L) {
     const e1_ins *end = P->code + P->n_code;
@@ -1547,12 +1533,10 @@ static void e1_run(const e1_prog *P, int32_t *I, double *F, int n, int L) {
                 break;
             }
             case E1K_CHAINL:
-#if defined(KRIPTA_KP16)
                 if (q->pad) {
                     kp16_run(ai, ci, di, I + (size_t)q->b * L, n, P->pasos + q->k, q->k2, P->kp16c + q->k, q->m, q->pad);
                     break;
                 }
-#endif
                 kp_cadena_run(ai, ci, di, I + (size_t)q->b * L, n, P->pasos + q->k, q->k2);
                 break;
             case E1K_LMOD_SC: LOOP { uint32_t y = U(ai[i]); uint32_t t = y * y + U(ci[i]) + k2; di[i] = (int32_t)(t - MAGQ(t) * D); } break;
@@ -1703,7 +1687,6 @@ static e1_prog *e1_from_ast(const ps_ast_node *root, const bp_ps_func *fn) {
     return P;
 }
 
-#if defined(KRIPTA_KP16)
 /* KP16: clase QoS «interactiva» (macOS) para el hilo que compila una función grande y para los que hacen
  * trozos, una vez por hilo. Sin ella el planificador del M6 da a estos hilos menos núcleos rápidos: en el
  * enigma, 27 ms más (datos16/tiempos16_qos.jsonl). Solo cambia dónde corren los hilos, no qué calculan. */
@@ -1718,7 +1701,6 @@ static void kp16_qos_alta(void) {}
 #endif
 
 #define KP16_GRANDE (256u * 1024u)   /* función "grande" (el enigma: 4,7 MB): su compilación va con QoS alta */
-#endif
 
 /* ps_compile_bytes con E1: un solo análisis sintáctico; el programa de K0/F1 se compila igual. */
 static bp_ps_prog *e1_ps_compile_bytes(const uint8_t *src, size_t len, const bp_ps_func *fn) {
@@ -1732,9 +1714,7 @@ static bp_ps_prog *e1_ps_compile_bytes(const uint8_t *src, size_t len, const bp_
         return NULL;
     }
     free(scr.items);
-#if defined(KRIPTA_KP16)
     if (len >= KP16_GRANDE) kp16_qos_alta();
-#endif
     e1_prog *e1 = e1_from_ast(&root, fn);
     bp_ps_prog *prog = f1_compile(&root);
     if (!prog) {
@@ -1894,11 +1874,7 @@ static bool render_sh1_rows_e1(const sh_type1_ctx *ctx, int y0, int y1) {
 #error "el reparto en trozos de kripta_e1.inc requiere KRIPTA_OF1_SH1P"
 #endif
 #if defined(KP_G)
-#if defined(KRIPTA_KP16)
 #define KP_TROZO_PX (KP_GL * ((200 + KP_GL / 2) / KP_GL > 0 ? (200 + KP_GL / 2) / KP_GL : 1))  /* ~200 px, bloques enteros */
-#else
-#define KP_TROZO_PX ((KP_GL == KP_G) ? 5 * KP_G : 2 * KP_GL)  /* bloques enteros del núcleo perezoso y múltiplo de 8 */
-#endif
 #else
 #define KP_TROZO_PX 200
 #endif
@@ -1928,13 +1904,11 @@ static void kp_ranura_libera(kp_sh1_ranura *s) {
 static bool kp_ranura_prepara(kp_sh1_ranura *s, const sh_type1_ctx *ctx) {
     if (s->lista) return s->lista > 0;
     size_t cap = KP_TROZO_PX;
-#if defined(KRIPTA_KP16)
     {   /* trozos lineales (kp_sh1_trozo16): hasta 3 píxeles de cola por cada fila que toque el trozo */
         int gpf = ctx->surf->w / 4;
         if (gpf < 1) gpf = 1;
         cap = KP_TROZO_PX + 3 * ((size_t)KP_TROZO_PX / 4 / (size_t)gpf + 2);
     }
-#endif
     s->pts = (f1_pt *)malloc(cap * sizeof(f1_pt));
     s->pu = (double *)malloc(cap * 2 * sizeof(double));
     s->ev = (double *)malloc(cap * 4 * sizeof(double));
@@ -2080,7 +2054,6 @@ static void kp_sh1_trozo(void *arg, int k) {
     __atomic_store_n(&J->ocupada[i], 0, __ATOMIC_RELEASE);
 }
 
-#if defined(KRIPTA_KP16)
 /* KP16: trozos lineales. La imagen se recorre como una sola tira de grupos de 4 píxeles (gpf = w/4 por fila; la
  * cola de la fila, w % 4, va con su último grupo, como en render_sh1_rows_e1) y cada trozo son KP_TROZO_PX/4
  * grupos seguidos, aunque crucen de fila: el lote E1 llena bloques enteros del núcleo y no queda un bloque a
@@ -2117,7 +2090,6 @@ static void kp_sh1_trozo16(void *arg, int k) {
     if (ok) kp_sh1_evalua(ctx, s, n);
     __atomic_store_n(&J->ocupada[i], 0, __ATOMIC_RELEASE);
 }
-#endif
 
 /* Sustituye a bp_p_repartir(of1_sh1_trozo, ...) cuando ctx->e1. */
 static void kp_sh1_repartir(const sh_type1_ctx *ctx, int nt) {
@@ -2128,12 +2100,10 @@ static void kp_sh1_repartir(const sh_type1_ctx *ctx, int nt) {
         return;
     }
     J->ctx = ctx;
-#if defined(KRIPTA_KP16)
     if (w >= 4) {
         long long tot = (long long)(w / 4) * h, U = KP_TROZO_PX / 4;
         bp_p_repartir(kp_sh1_trozo16, J, (int)((tot + U - 1) / U), nt);
     } else
-#endif
     {
         J->por_fila = (w + KP_TROZO_PX - 1) / KP_TROZO_PX;
         bp_p_repartir(kp_sh1_trozo, J, J->por_fila * h, nt);
