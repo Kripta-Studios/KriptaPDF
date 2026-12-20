@@ -2648,6 +2648,9 @@ void bp_trim_caches(bp_doc *doc) {
     if (doc->fonts) {
         bp_font_cache_trim(doc->fonts);
     }
+#ifndef KRIPTA_SIN_FUENTES
+    bp_kf_cache_recortar(doc->kf); /* FUENTES */
+#endif
     pthread_mutex_unlock(&doc->cache_mu);
 #if defined(__linux__) && defined(__GLIBC__)
     (void)malloc_trim(0);
@@ -2684,6 +2687,9 @@ void bp_close(bp_doc *doc) {
     if (doc->fonts) {
         bp_font_cache_destroy(doc->fonts);
     }
+#ifndef KRIPTA_SIN_FUENTES
+    bp_kf_cache_liberar(doc->kf); /* FUENTES */
+#endif
 
     bp_arena_free(&doc->meta_arena);
     free(doc->xref);

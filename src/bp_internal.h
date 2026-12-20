@@ -381,6 +381,9 @@ typedef struct bp_shading_cache_entry {
 
 /* Font cache */
 typedef struct bp_font_cache bp_font_cache;
+struct bp_kf_cache; /* FUENTES: fuentes incrustadas del documento (src/kripta_fuentes.c) */
+void bp_kf_cache_liberar(struct bp_kf_cache *c);
+void bp_kf_cache_recortar(struct bp_kf_cache *c);
 
 struct bp_doc {
     const uint8_t *data;
@@ -426,6 +429,7 @@ struct bp_doc {
      * omisión (/OCProperties /D), ordenados. oc_n_off == 0: nada que ocultar (lo normal). */
     int *oc_off;
     int oc_n_off;
+    struct bp_kf_cache *kf;    /* FUENTES: caché de fuentes incrustadas (NULL hasta el primer uso) */
 };
 
 static inline int bp_pthread_create_small(pthread_t *th, void *(*fn)(void *), void *arg) {

@@ -343,6 +343,12 @@ typedef struct bp_gstate {
     const bp_val *t3_font;
     const bp_val *t3_res;
     int t3_depth;
+#ifndef KRIPTA_SIN_FUENTES
+    /* FUENTES: fuente incrustada de (font_res_dict, font_name), resuelta al dibujar; NULL = no incrustada */
+    const struct bp_kf_fuente *kf;
+    const bp_val *kf_res;
+    char kf_nombre[64];
+#endif
 } bp_gstate;
 
 static void bp_gstate_init_default(bp_gstate *gs, bp_mat base_ctm) {
@@ -2585,6 +2591,10 @@ static void bp_apply_pending_clip(bp_gstate *gs, const bp_path *path, int pendin
     }
 }
 
+#ifndef KRIPTA_SIN_FUENTES
+#include "kripta_fuentes_gs.inc" /* FUENTES (Kripta Studios, 2026-12-20): texto con fuentes incrustadas */
+#endif
+
 static inline bool bp_next_op_is_ET(const uint8_t *p, const uint8_t *end) {
     while (p < end && (bp_cc[*p] & BP_CC_WS)) p++;
     return (p + 2 <= end && p[0] == 'E' && p[1] == 'T' &&
@@ -2616,6 +2626,9 @@ static void bp_draw_text_bytes(bp_doc *doc, bp_gstate *gs, const uint8_t *bytes,
     if (p_after && bp_text_is_subpixel(gs) && bp_next_op_is_ET(p_after, end_buf)) {
         return;
     }
+#ifndef KRIPTA_SIN_FUENTES
+    if (bp_kf_dibujar(doc, gs, bytes, len, surf)) return; /* FUENTES: fuente con programa incrustado */
+#endif
     if (!doc->fonts) {
         pthread_mutex_lock(&doc->cache_mu);
         if (!doc->fonts) doc->fonts = bp_font_cache_create(NULL);
@@ -4242,6 +4255,9 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
             gs->tlm = bp_mat_identity();
             break;
         case BP_OP2('E', 'T'):
+#ifndef KRIPTA_SIN_FUENTES
+            bp_kf_fin_texto(gs, surf); /* FUENTES: recorte de texto pendiente (Tr 4..7) */
+#endif
             break;
         case BP_OP2('T', 'd'):
             if (n_ops >= 2) {
@@ -4996,6 +5012,9 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
         gs->tlm = bp_mat_identity();
         return;
     case BP_OP2('E', 'T'):
+#ifndef KRIPTA_SIN_FUENTES
+        bp_kf_fin_texto(gs, ctx->surf); /* FUENTES */
+#endif
         return;
     case BP_OP2('T', 'd'):
         if (n_ops >= 2) {
@@ -5777,6 +5796,9 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                     gs->tlm = tm;
                     bp_draw_text_bytes(ctx->doc, gs, raw + cmd->str_off, cmd->str_len,
                                        ctx->surf, k_et_bytes, k_et_bytes + 2);
+#ifndef KRIPTA_SIN_FUENTES
+                    bp_kf_fin_texto(gs, ctx->surf); /* FUENTES: el bloque lleva su ET */
+#endif
                 }
             }
             continue;
@@ -6237,6 +6259,9 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
             gs->tlm = bp_mat_identity();
             break;
         case BP_OP2('E', 'T'):
+#ifndef KRIPTA_SIN_FUENTES
+            bp_kf_fin_texto(gs, ctx->surf); /* FUENTES */
+#endif
             break;
         case BP_OP2('T', 'd'):
             if (na >= 2) {

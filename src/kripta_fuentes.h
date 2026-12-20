@@ -1,0 +1,45 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* FUENTES (Kripta Studios, 2026-12-20): fuentes incrustadas de un PDF (ISO 32000-1, 9.6 a 9.8).
+ *
+ * Une el diccionario de fuente del PDF con su programa incrustado (src/kripta_fnt_prog.c):
+ *   - fuentes simples /Type1, /MMType1 y /TrueType con FontFile, FontFile2 o FontFile3 (Type1C, OpenType):
+ *     /Encoding (nombre o diccionario con /BaseEncoding y /Differences), /FirstChar, /Widths, /MissingWidth
+ *     y las reglas de 9.6.6.4 para escoger el cmap de una TrueType (simbólica o no);
+ *   - fuentes compuestas /Type0 con CIDFontType2 (FontFile2 y /CIDToGIDMap) o CIDFontType0 (FontFile3
+ *     CIDFontType0C u OpenType): /Encoding Identity-H, Identity-V o un CMap incrustado (codespacerange,
+ *     cidrange, cidchar), /W, /DW, /DW2.
+ * Devuelve contornos en el espacio de usuario, listos para los rasterizadores de cobertura del motor; no
+ * pinta nada por sí mismo. Las fuentes sin programa incrustado (o con uno ilegible) no se tocan: el motor
+ * sigue con su ruta de siempre. -DKRIPTA_SIN_FUENTES lo deja todo como antes. */
+#ifndef KRIPTA_FUENTES_H
+#define KRIPTA_FUENTES_H
+
+#include "bp_internal.h"
+
+typedef struct bp_kf_fuente bp_kf_fuente;
+
+/* La fuente incrustada de /Font /<nombre> en `resources`, o NULL si no tiene programa incrustado que se
+ * pueda usar. El resultado vive hasta bp_close() y es de solo lectura (vale entre hilos). */
+const bp_kf_fuente *bp_kf_buscar(bp_doc *doc, const bp_val *resources, const char *nombre);
+
+/* Libera la caché de fuentes del documento (bp_close) o solo los contornos guardados (bp_trim_caches). */
+void bp_kf_cache_liberar(struct bp_kf_cache *c);
+void bp_kf_cache_recortar(struct bp_kf_cache *c);
+
+typedef struct bp_kf_estado {
+    bp_mat tm, ctm;   /* matriz de texto y CTM */
+    double tam;       /* Tfs */
+    double tc, tw;    /* espaciado de carácter y de palabra */
+    double th;        /* escala horizontal (Tz / 100) */
+    double subida;    /* Ts */
+    int w, h;         /* lienzo, para descartar glifos que caen fuera */
+    double margen;    /* margen de descarte en píxeles (medio grosor del trazo) */
+} bp_kf_estado;
+
+/* Añade a `ruta` (puede ser NULL: solo avance) los contornos de la cadena, en el espacio de usuario, y
+ * devuelve en (dx, dy) el desplazamiento total en el espacio de texto, con Tc, Tw y Tz ya aplicados.
+ * *hubo queda en true si la cadena tenía algún glifo (aunque cayera fuera del lienzo). */
+void bp_kf_trazar(const bp_kf_fuente *f, const uint8_t *bytes, size_t len, const bp_kf_estado *e,
+                  bp_path *ruta, double *dx, double *dy, bool *hubo);
+
+#endif /* KRIPTA_FUENTES_H */

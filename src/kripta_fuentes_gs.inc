@@ -1,0 +1,114 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* FUENTES (Kripta Studios, 2026-12-20): texto con fuentes incrustadas, lado del estado gráfico.
+ * Se incluye desde bp_render.c, tras bp_apply_pending_clip. El contorno de cada cadena (Tj, o cada cadena
+ * de un TJ) sale de bp_kf_trazar en el espacio de usuario y se pinta de una vez con los rasterizadores de
+ * cobertura del motor según el modo de texto (ISO 32000-1, 9.3.6):
+ *   0 relleno · 1 trazo · 2 relleno y trazo · 3 invisible · 4..7 lo mismo y además recorte.
+ * Los modos 4..7 acumulan el contorno (ya en píxeles) y lo intersecan con el recorte al llegar ET. */
+#include "kripta_fuentes.h"
+
+typedef struct bp_kf_recorte {
+    bp_path ruta; /* en píxeles */
+    bool activo;
+    int w, h;
+} bp_kf_recorte;
+static _Thread_local bp_kf_recorte bp_kf_rec_tls;
+
+static void bp_apply_pending_clip(bp_gstate *gs, const bp_path *path, int pending_clip, int w, int h);
+
+/* ET: aplica el recorte de texto que haya quedado pendiente. */
+static void bp_kf_fin_texto(bp_gstate *gs, bp_surface *surf) {
+    bp_kf_recorte *r = &bp_kf_rec_tls;
+    if (!r->activo) return;
+    r->activo = false;
+    if (surf && surf->w == r->w && surf->h == r->h && surf->w > 0 && surf->h > 0) {
+        /* si ningún glifo tocaba el lienzo, el recorte queda vacío: un rectángulo fuera de él */
+        if (r->ruta.pt_len <= 0) bp_path_rect(&r->ruta, -16.0, -16.0, 1.0, 1.0);
+        bp_mat ctm = gs->ctm;
+        gs->ctm = bp_mat_identity();
+        bp_apply_pending_clip(gs, &r->ruta, 1, surf->w, surf->h);
+        gs->ctm = ctm;
+    }
+    bp_path_free(&r->ruta);
+}
+
+/* Dibuja la cadena si la fuente actual tiene programa incrustado. false = que siga la ruta de siempre. */
+static bool bp_kf_dibujar(bp_doc *doc, bp_gstate *gs, const uint8_t *bytes, size_t len, bp_surface *surf) {
+    if (gs->kf_res != gs->font_res_dict || strcmp(gs->kf_nombre, gs->font_name) != 0) {
+        gs->kf = bp_kf_buscar(doc, gs->font_res_dict, gs->font_name);
+        gs->kf_res = gs->font_res_dict;
+        memcpy(gs->kf_nombre, gs->font_name, sizeof(gs->kf_nombre));
+    }
+    if (!gs->kf) return false;
+
+    int modo = gs->render_mode;
+    if (modo < 0 || modo > 7) modo = 0;
+    bool rellena = (modo == 0 || modo == 2 || modo == 4 || modo == 6) && gs->fill_alpha > 1e-7f;
+    bool traza = (modo == 1 || modo == 2 || modo == 5 || modo == 6) && gs->stroke_alpha > 1e-7f;
+    bool recorta = modo >= 4;
+    bool lienzo = surf && surf->rgba && surf->w > 0 && surf->h > 0;
+
+    bp_kf_estado e;
+    e.tm = gs->tm;
+    e.ctm = gs->ctm;
+    e.tam = gs->font_size;
+    e.tc = gs->char_space;
+    e.tw = gs->word_space;
+    e.th = gs->h_scale / 100.0;
+    e.subida = gs->text_rise;
+    e.w = lienzo ? surf->w : 0;
+    e.h = lienzo ? surf->h : 0;
+    e.margen = 0.0;
+    if (traza) {
+        double m = 0.5 * fabs(gs->line_width) * bp_mat_scale(gs->ctm) * (gs->miter_limit > 1.0 ? gs->miter_limit : 1.0);
+        e.margen = (m < 1e6) ? m : 1e6;
+    }
+
+    bp_path ruta;
+    bp_path_init(&ruta);
+    double dx = 0.0, dy = 0.0;
+    bool hubo = false;
+    bp_kf_trazar(gs->kf, bytes, len, &e, (lienzo && (rellena || traza || recorta)) ? &ruta : NULL, &dx, &dy, &hubo);
+
+    if (ruta.pt_len > 0 && (rellena || traza)) {
+#ifdef KRIPTA_A70 /* A70 */
+        if (bp_a70_text_tls) bp_a70_text_tls->barrier(bp_a70_text_tls->ctx);
+#endif /* A70 */
+        if (rellena) {
+            bp_rast_fill_path(&ruta, gs->ctm, false, gs->fill_rgb[0], gs->fill_rgb[1], gs->fill_rgb[2],
+                              gs->fill_alpha, gs->bm, gs->clip_mask, surf, 1);
+        }
+        if (traza) {
+            bp_rast_stroke_path(&ruta, gs->ctm, gs->line_width, gs->line_cap, gs->line_join, gs->miter_limit,
+                                gs->dash_arr, gs->dash_len, gs->dash_phase, gs->stroke_rgb[0],
+                                gs->stroke_rgb[1], gs->stroke_rgb[2], gs->stroke_alpha, gs->bm,
+                                gs->clip_mask, surf, 1);
+        }
+    }
+    if (recorta && lienzo && hubo) {
+        bp_kf_recorte *r = &bp_kf_rec_tls;
+        if (!r->activo || r->w != surf->w || r->h != surf->h) {
+            bp_path_free(&r->ruta);
+            bp_path_init(&r->ruta);
+            r->activo = true;
+            r->w = surf->w;
+            r->h = surf->h;
+        }
+        for (int si = 0; si < ruta.sub_len; si++) {
+            const bp_subpath *sp = &ruta.subs[si];
+            int n = BP_SUB_COUNT(sp);
+            for (int k = 0; k < n; k++) {
+                double px, py;
+                bp_mat_apply(gs->ctm, ruta.pts[sp->start + k].x, ruta.pts[sp->start + k].y, &px, &py);
+                if (k == 0) bp_path_move(&r->ruta, px, py);
+                else bp_path_line(&r->ruta, px, py);
+            }
+            if (n > 0) bp_path_close(&r->ruta);
+        }
+    }
+    bp_path_free(&ruta);
+
+    bp_mat avance = {1.0, 0.0, 0.0, 1.0, dx, dy};
+    gs->tm = bp_mat_mul(avance, gs->tm);
+    return true;
+}

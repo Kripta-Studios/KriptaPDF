@@ -16,6 +16,8 @@ add_library(kret_pdf_engine
     src/bp_render.c
     src/bp_stream.c
     src/bp_fax.c
+    src/kripta_fnt_prog.c
+    src/kripta_fuentes.c
 )
 add_library(kret_pdf_engine::kret_pdf_engine ALIAS kret_pdf_engine)
 
