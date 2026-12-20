@@ -65,7 +65,6 @@ GNU Affero General Public License v3.0 only (AGPL-3.0-only). El texto completo e
 5. Contribuciones de Kripta Studios
    - Todos los cambios sobre kret-pdf-engine v0.1.0 marcados con macros KRIPTA_* (ver src/kripta_profile.h),
      también bajo AGPL-3.0-only.
-   - La idea de K6 se acredita a Parker Loflin.
    - Código propio, sin portar de ningún motor: src/kripta_inline.inc (imágenes en línea),
      src/kripta_oc.inc (contenido opcional), src/kripta_mallas.inc (sombreados de malla 4, 6 y 7),
      src/kripta_anot.inc (apariencias de anotaciones) y el /Decode de DCTDecode en src/bp_stream.c.
@@ -92,3 +91,20 @@ GNU Affero General Public License v3.0 only (AGPL-3.0-only). El texto completo e
      repositorio no incluye ningún fichero de fuente. La elección de esas caras para las 14 estándar sigue
      lo que hace PDFium (BSD-3-Clause) en cada plataforma; no se ha copiado su código. Sustituye a la ruta de
      texto de kret-pdf-engine v0.1.0, que usaba stb_truetype (ya no forma parte del motor).
+
+7. Ideas de otros lectores de PDF Arena (solo ideas: no se ha copiado ni traducido su código)
+   - Galgo 0.1.0
+     - Origen: https://github.com/s-counago/galgo (etiqueta v0.1.0)
+     - Autor: (c) 2026 s-counago
+     - Licencia: MIT
+     - src/kripta_g2_fijo.inc (KRIPTA_G2_FIJO): coordenadas en punto fijo de 8 bits y color de Gouraud en
+       RGB8 con un camino entero por cuadrilátero.
+     - src/kripta_g2_fusion.inc (KRIPTA_G2_FUSION): pintar la malla según se descomprime y resolver el orden
+       con un máximo atómico por píxel.
+     - src/kripta_ao_tub.inc (KRIPTA_AO_TUB): varias zonas de descompresión por hilo para los flujos medianos.
+   - PDFinitivo
+     - Origen: https://github.com/WinixRunFun/PDFinitivo (PDF Arena fija la etiqueta v0.1.4)
+     - Autor: (c) 2026 WinixRunFun
+     - Licencia: MIT
+     - src/kripta_g4_oclu.inc (KRIPTA_G4_OCLU): idea pública de su autor; con relleno opaco, un bloque de la
+       malla cuya caja cae entera en teselas ya cubiertas por triángulos posteriores no se rasteriza.
