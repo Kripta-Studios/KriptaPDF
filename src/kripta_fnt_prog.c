@@ -865,6 +865,32 @@ static bool cff_abrir(kfp_fuente *f) {
             memset(&ft, 0, sizeof(ft));
             if (fdd.d) cff_dict(&fdd, &ft);
             cff_priv(b, &ft, &f->fds[i]);
+            /* las fuentes CID suelen llevar la FontMatrix en los diccionarios del FDArray: si el
+             * Top DICT no trae una, vale la del primero (y si trae las dos, se componen) */
+            if (i == 0 && ft.hay_fmat) {
+                bool bien = true;
+                for (int k = 0; k < 6; k++) {
+                    if (!(fabs(ft.fmat[k]) < 1e6)) bien = false;
+                }
+                if (bien && (ft.fmat[0] != 0.0 || ft.fmat[1] != 0.0) && (ft.fmat[2] != 0.0 || ft.fmat[3] != 0.0)) {
+                    if (!top.hay_fmat) {
+                        memcpy(f->fmat, ft.fmat, sizeof(f->fmat));
+                    } else {
+                        double t[6], *m1 = ft.fmat, *m2 = f->fmat;
+                        t[0] = m1[0] * m2[0] + m1[1] * m2[2];
+                        t[1] = m1[0] * m2[1] + m1[1] * m2[3];
+                        t[2] = m1[2] * m2[0] + m1[3] * m2[2];
+                        t[3] = m1[2] * m2[1] + m1[3] * m2[3];
+                        t[4] = m1[4] * m2[0] + m1[5] * m2[2] + m2[4];
+                        t[5] = m1[4] * m2[1] + m1[5] * m2[3] + m2[5];
+                        bool ok2 = true;
+                        for (int k = 0; k < 6; k++) {
+                            if (!(fabs(t[k]) < 1e6)) ok2 = false;
+                        }
+                        if (ok2 && (t[0] != 0.0 || t[1] != 0.0) && (t[2] != 0.0 || t[3] != 0.0)) memcpy(f->fmat, t, sizeof(t));
+                    }
+                }
+            }
         }
         /* FDSelect */
         size_t fso;
