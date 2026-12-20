@@ -52,6 +52,8 @@ typedef struct bp_bg1_item {
             int n;
             bool f32, trazo;
             float half_w;         /* trazo: mitad del grosor, como en bp_k42_paint_stroke */
+            bool cubre;           /* un rectángulo opaco que tapa entera la anchura en las filas [cy0, cy1] */
+            float cy0, cy1;
         } rects;
         int pixel;                /* índice del píxel */
         bp_fj_rec *formulario;
@@ -69,6 +71,7 @@ typedef struct bp_bg1_lienzo {
     bool convertido; /* rgba_out ya tiene la página */
     bp_bg1_item *it;
     int n, cap;
+    int cubiertas;     /* lotes de it con rects.cubre (bp_ld_cubierta no busca si no hay) */
     size_t clip_bytes; /* máscaras de patrón guardadas (una por relleno, de w x h bytes) */
     bp_doc *doc;
     int prof;          /* profundidad del intérprete que lo llena */

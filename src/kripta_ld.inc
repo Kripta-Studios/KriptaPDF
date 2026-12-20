@@ -34,6 +34,17 @@ static bool bp_ld_meter_rects(bp_bg1_lienzo *ld, const bp_rect_batch *rb, const 
     if (!bp_k42_caja_px(&caja, half_w, ld->surf->w, ld->surf->h, &it->x0, &it->y0, &it->x1, &it->y1)) {
         it->x0 = it->x1 = it->y0 = it->y1 = 0; /* no llega a ninguna fila */
     }
+    if (!trazo && rb->len == 1) {
+        /* Cobertura 65535 en cada píxel que tapa entero, y alfa como en bp_rect_batch_composite: escribe
+         * (r, g, b, 1) sin leer el destino en las filas [cy0, cy1] si cubre toda la anchura. */
+        float x0, y0, x1, y1;
+        bp_rect_batch_get(rb, 0, &x0, &y0, &x1, &y1);
+        it->u.rects.cubre = ((float)65535u * (1.0f / 65535.0f)) * alpha >= 0.9999f &&
+                            x0 <= 0.0f && x1 >= (float)ld->surf->w && y0 < y1;
+        it->u.rects.cy0 = y0;
+        it->u.rects.cy1 = y1;
+        if (it->u.rects.cubre) ld->cubiertas++;
+    }
     ld->n++;
     return true;
 }
