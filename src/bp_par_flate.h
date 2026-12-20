@@ -1,7 +1,4 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* Kripta Studios, 2026-12-18: contribución de optimización K16 (-DKRIPTA_K16):
- * campos opcionales min_sub_chunk / max_chunk_out / chunk_out_init y contrato
- * de vida de punteros de on_chunk documentado. Sin la macro: idéntico al original. */
 #include "kripta_profile.h" /* KX: perfil por host (Kripta Studios, 2026-12-18) */
 #ifndef BP_PAR_FLATE_H
 #define BP_PAR_FLATE_H
@@ -14,7 +11,7 @@
  * global_off: exact uncompressed byte offset from the start of the stream.
  * data, len:  resolved uncompressed bytes for this chunk (valid until callback returns).
  * Return 0 on success, non-zero to abort stream. */
-/* KRIPTA_K16 lifetime note (used by bp_render.c K16 producer): `data` points into the
+/* Lifetime note: `data` points into the
  * per-chunk out_buf / spec_buf of the pool. Those buffers are not written, freed or
  * realloc'ed between the CONSUME phase of a wave and the return of on_wave for that
  * same wave (the post-wave shrink realloc runs after on_wave; the next DECODE phase
@@ -48,14 +45,6 @@ typedef struct bp_par_flate_opts {
      * corte INTERIOR nuevo caiga en un global_off multiplo de este valor (fila).
      * Solo tiene efecto con work_steal. */
     size_t split_row_bytes;
-#endif
-#ifdef KRIPTA_K16
-    /* All three default to the original behaviour when 0 (every other caller memsets
-     * or designated-initialises opts, so they keep exactly the original path). */
-    size_t min_sub_chunk;    /* Floor for the per-chunk compressed size (0 -> 256 KiB) */
-    size_t max_chunk_out;    /* Per-chunk decoded-size ceiling; exceeding it fails the
-                              * run with -1 so the caller can degrade (0 -> unlimited) */
-    size_t chunk_out_init;   /* First out_buf allocation per chunk (0 -> 2 MiB) */
 #endif
 } bp_par_flate_opts;
 

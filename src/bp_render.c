@@ -3,10 +3,6 @@
  * opcional de la ruta pbin + Flate paralelo a /Contents con varios streams.
  * Desactivada por defecto; se activa con -DKRIPTA_K5.
  * Ver NOTAS.md. Código derivado bajo la misma licencia AGPL-3.0-only. */
-/* Kripta Studios, 2026-12-18: contribución de optimización K16 (-DKRIPTA_K16):
- * productor del lector de contenido multi-/Contents acelerado con inflado DEFLATE
- * paralelo (bp_par_flate_run) tras un anillo acotado; el consumidor y el intérprete
- * no cambian y ven exactamente los mismos bytes y trozos. Sin la macro: original. */
 #include "kripta_profile.h" /* KX: perfil por host (Kripta Studios, 2026-12-18) */
 /* Contribución de optimización Kripta Studios (2026-12-18), encargo K27:
  * ganchos de productor tras moveto (BP_K27_NOTE), vacíos sin -DKRIPTA_K27. */
@@ -18,10 +14,6 @@
 #include "bp_par_flate.h"
 #include <ctype.h>
 #include <limits.h>
-#ifdef KRIPTA_K16
-#include <stdatomic.h>
-#include <stdio.h>
-#endif
 #if defined(KRIPTA_P6)
 #include "kripta_p6.inc" /* P6 (Kripta Studios, 2026-12-18; paralelo_p) */
 #endif
@@ -1559,91 +1551,7 @@ typedef enum bp_cr_mode {
     BP_CR_RAW,
     BP_CR_FLATE,
     BP_CR_MEM
-#ifdef KRIPTA_K16
-    , BP_CR_PARFL /* reader-only mode: bytes come from the K16 ring (never a seg mode) */
-#endif
 } bp_cr_mode;
-
-#ifdef KRIPTA_K16
-/* ---------- K16: parallel-inflate producer (Kripta Studios, 2026-12-18) ----------
- * Tunables (all overridable with -D...):
- *   KRIPTA_K16_THREADS     DEFLATE threads incl. coordinator (clamped to page num_threads)
- *   KRIPTA_K16_CHUNK_KB    compressed KiB per chunk and per wave slot (also sub_chunk floor)
- *   KRIPTA_K16_RING_KB     decoded-bytes ring between inflater and producer
- *   KRIPTA_K16_MAX_OUT_KB  per-chunk decoded ceiling; above it -> serial fallback
- *   KRIPTA_K16_OUT_INIT_KB first out_buf allocation per chunk inside bp_par_flate
- *   KRIPTA_K16_MIN_COMP_KB minimum compressed size of a /Contents stream to go parallel
- *   KRIPTA_K16_MIN_BUDGET_MB page mem budget below which K16 stays off (0 budget = no limit) */
-#ifndef KRIPTA_K16_THREADS
-#define KRIPTA_K16_THREADS 4
-#endif
-#ifndef KRIPTA_K16_CHUNK_KB
-#define KRIPTA_K16_CHUNK_KB 128
-#endif
-#ifndef KRIPTA_K16_RING_KB
-#define KRIPTA_K16_RING_KB 4096
-#endif
-#ifndef KRIPTA_K16_MAX_OUT_KB
-#define KRIPTA_K16_MAX_OUT_KB 3072
-#endif
-#ifndef KRIPTA_K16_OUT_INIT_KB
-#define KRIPTA_K16_OUT_INIT_KB 512
-#endif
-#ifndef KRIPTA_K16_MIN_COMP_KB
-#define KRIPTA_K16_MIN_COMP_KB 4096
-#endif
-#ifndef KRIPTA_K16_MIN_BUDGET_MB
-#define KRIPTA_K16_MIN_BUDGET_MB 128
-#endif
-#define BP_K16_MAX_ENT 64 /* >= PF_MAX_CHUNKS: at most one on_chunk per chunk per wave */
-
-typedef struct bp_k16_ent {
-    uint64_t off;
-    const uint8_t *p;
-    size_t len;
-} bp_k16_ent;
-
-enum { BP_K16_RD_OK = 0, BP_K16_RD_END, BP_K16_RD_FAIL, BP_K16_RD_STOP };
-enum {
-    BP_K16_CAUSE_NONE = 0,
-    BP_K16_CAUSE_UNSUITABLE, /* bp_par_flate_run rc=1 (header, too small, <2 threads) */
-    BP_K16_CAUSE_PAR_ERR,    /* rc=-1: data error, truncation, max_chunk_out, alloc */
-    BP_K16_CAUSE_ORDER,      /* wave chunks not contiguous with what was emitted */
-    BP_K16_CAUSE_ENT,        /* more on_chunk calls in a wave than slots */
-    BP_K16_CAUSE_COUNT,      /* rc=0 but bytes handed over != bytes accounted */
-    BP_K16_CAUSE_DIVERGE,    /* serial re-inflate ended before the emitted prefix */
-    BP_K16_CAUSE_START,      /* ring malloc / pthread_create failed: original path used */
-    BP_K16_NCAUSE
-};
-
-typedef struct bp_k16 {
-    /* Fixed before the producer thread exists; read-only afterwards. */
-    bool enabled;
-    int nthreads;
-    bool sync_init;
-    pthread_mutex_t mu;
-    pthread_cond_t cv_data;  /* inflater -> producer: bytes available / done */
-    pthread_cond_t cv_space; /* producer -> inflater: ring space / abort */
-    bool stop;               /* sticky; set by bp_cr_destroy (consumer stopped asking) */
-
-    /* Per K16 segment. `active`, `tid`, `read_total`, `seg_*` belong to the producer
-     * thread (or to bp_cr_destroy after the producer was joined). */
-    bool active;
-    pthread_t tid;
-    bool done;               /* inflater finished; par_rc valid           (mu) */
-    bool abort;              /* segment closing; inflater must bail out    (mu) */
-    int par_rc;              /*                                            (mu) */
-    int fail_cause;          /* set by inflater before done               (mu) */
-    uint8_t *ring;
-    size_t ring_cap, rd, wr, count; /* SPSC ring; rd/wr/count under mu, copies outside */
-    uint64_t read_total;     /* bytes of this stream handed to bp_cr_fill_chunk */
-    uint64_t wave_out;       /* bytes of this stream accepted by on_wave (inflater) */
-    size_t seg_off, seg_len;
-    bp_par_flate_opts opts;
-    atomic_int n_ent;
-    bp_k16_ent ent[BP_K16_MAX_ENT];
-} bp_k16;
-#endif /* KRIPTA_K16 */
 
 typedef struct bp_cr_seg {
     bp_cr_mode mode;
@@ -1692,9 +1600,6 @@ typedef struct bp_content_reader {
     pthread_mutex_t mu;
     pthread_cond_t cv_prod;
     pthread_cond_t cv_cons;
-#ifdef KRIPTA_K16
-    bp_k16 k16;
-#endif
 } bp_content_reader;
 
 #ifdef KRIPTA_K18 /* K18 */
@@ -1725,128 +1630,8 @@ static void bp_k18_prepare(bp_content_reader *cr) {
     }
 }
 #endif /* K18 */
-#ifdef KRIPTA_K16
-/* on_chunk runs in parallel on the bp_par_flate workers. work_steal is off, so each
- * worker consumes exactly its own chunk once per wave; we only record (offset, ptr,
- * len). Pointer lifetime: see bp_par_flate.h -- valid until on_wave of the same wave
- * returns, and on_wave is the only reader. */
-static int bp_k16_on_chunk(int thread_idx, uint64_t global_off,
-                           const uint8_t *data, size_t len, void *ctx) {
-    (void)thread_idx;
-    bp_k16 *k = (bp_k16 *)ctx;
-    if (len == 0) return 0;
-    int i = atomic_fetch_add_explicit(&k->n_ent, 1, memory_order_relaxed);
-    if (i >= BP_K16_MAX_ENT) return 1;
-    k->ent[i].off = global_off;
-    k->ent[i].p = data;
-    k->ent[i].len = len;
-    return 0;
-}
-
-/* on_wave runs on the coordinating (inflater) thread after the CONSUME barrier, so all
- * ent[] writes are visible. Validate first (nothing of a bad wave is ever published),
- * then append in offset order to the ring, blocking on ring space (back-pressure). */
-static int bp_k16_on_wave(uint64_t total_out_so_far, void *ctx) {
-    bp_k16 *k = (bp_k16 *)ctx;
-    int n = atomic_load_explicit(&k->n_ent, memory_order_relaxed);
-    atomic_store_explicit(&k->n_ent, 0, memory_order_relaxed);
-    if (n > BP_K16_MAX_ENT) {
-        k->fail_cause = BP_K16_CAUSE_ENT;
-        return -1;
-    }
-    for (int i = 1; i < n; i++) {
-        bp_k16_ent e = k->ent[i];
-        int j = i - 1;
-        while (j >= 0 && k->ent[j].off > e.off) {
-            k->ent[j + 1] = k->ent[j];
-            j--;
-        }
-        k->ent[j + 1] = e;
-    }
-    uint64_t exp = k->wave_out;
-    for (int i = 0; i < n; i++) {
-        if (k->ent[i].off != exp) {
-            k->fail_cause = BP_K16_CAUSE_ORDER;
-            return -1;
-        }
-        exp += (uint64_t)k->ent[i].len;
-    }
-    if (exp != total_out_so_far) {
-        k->fail_cause = BP_K16_CAUSE_ORDER;
-        return -1;
-    }
-    for (int i = 0; i < n; i++) {
-        const uint8_t *p = k->ent[i].p;
-        size_t left = k->ent[i].len;
-        while (left > 0) {
-            pthread_mutex_lock(&k->mu);
-            while (k->count == k->ring_cap && !k->stop && !k->abort) {
-                pthread_cond_wait(&k->cv_space, &k->mu);
-            }
-            if (k->stop || k->abort) {
-                pthread_mutex_unlock(&k->mu);
-                return -1;
-            }
-            size_t space = k->ring_cap - k->count;
-            size_t wr = k->wr;
-            pthread_mutex_unlock(&k->mu);
-
-            size_t m = left < space ? left : space;
-            size_t first = k->ring_cap - wr;
-            if (first > m) first = m;
-            memcpy(k->ring + wr, p, first);
-            if (m > first) memcpy(k->ring, p + first, m - first);
-
-            pthread_mutex_lock(&k->mu);
-            k->wr = (wr + m) % k->ring_cap;
-            k->count += m;
-            pthread_cond_signal(&k->cv_data);
-            pthread_mutex_unlock(&k->mu);
-            p += m;
-            left -= m;
-        }
-    }
-    k->wave_out = exp;
-    return 0;
-}
-
-static void *bp_k16_inflater_main(void *arg) {
-    bp_k16 *k = (bp_k16 *)arg;
-    uint64_t tot = 0;
-    int rc = bp_par_flate_run(&k->opts, &tot);
-    pthread_mutex_lock(&k->mu);
-    k->par_rc = rc;
-    if (rc != 0 && k->fail_cause == BP_K16_CAUSE_NONE) {
-        k->fail_cause = (rc == 1) ? BP_K16_CAUSE_UNSUITABLE : BP_K16_CAUSE_PAR_ERR;
-    }
-    k->done = true;
-    pthread_cond_broadcast(&k->cv_data);
-    pthread_mutex_unlock(&k->mu);
-    return NULL;
-}
-
-/* Wakes the inflater (abort), joins it and frees the ring. Safe to call repeatedly.
- * Called by the producer thread, or by bp_cr_destroy after the producer was joined. */
-static void bp_k16_seg_close(bp_content_reader *cr) {
-    bp_k16 *k = &cr->k16;
-    if (!k->active) return;
-    pthread_mutex_lock(&k->mu);
-    k->abort = true;
-    pthread_cond_broadcast(&k->cv_space);
-    pthread_cond_broadcast(&k->cv_data);
-    pthread_mutex_unlock(&k->mu);
-    pthread_join(k->tid, NULL);
-    k->active = false;
-    free(k->ring);
-    k->ring = NULL;
-    k->ring_cap = 0;
-}
-#endif /* KRIPTA_K16 */
 
 static void bp_cr_close_cur(bp_content_reader *cr) {
-#ifdef KRIPTA_K16
-    bp_k16_seg_close(cr);
-#endif
     if (cr->flate) {
         bp_flate_stream_close(cr->flate);
         cr->flate = NULL;
@@ -1892,181 +1677,6 @@ static bool bp_cr_open_next(bp_content_reader *cr) {
     return false;
 }
 
-#ifdef KRIPTA_K16
-/* Producer thread only. Mirrors bp_cr_open_next for an eligible FLATE segment: same
- * cur_idx advance, no separator emitted here (separators are only emitted on segment
- * end, exactly like the original). Returns false -> caller runs bp_cr_open_next, which
- * opens the very same segment the original way. */
-static bool bp_k16_try_open(bp_content_reader *cr) {
-    bp_k16 *k = &cr->k16;
-    if (cr->cur_idx >= cr->n_segs) return false;
-    const bp_cr_seg *seg = &cr->segs[cr->cur_idx];
-    if (seg->mode != BP_CR_FLATE || seg->len < (size_t)KRIPTA_K16_MIN_COMP_KB * 1024u) return false;
-
-    bp_cr_close_cur(cr);
-    size_t cap = (size_t)KRIPTA_K16_RING_KB * 1024u;
-    uint8_t *ring = (uint8_t *)malloc(cap);
-    if (!ring) {
-        return false;
-    }
-    pthread_mutex_lock(&k->mu);
-    bool stopped = k->stop;
-    k->done = false;
-    k->abort = false;
-    k->par_rc = 0;
-    k->fail_cause = BP_K16_CAUSE_NONE;
-    k->ring = ring;
-    k->ring_cap = cap;
-    k->rd = k->wr = k->count = 0;
-    pthread_mutex_unlock(&k->mu);
-    if (stopped) {
-        free(ring);
-        k->ring = NULL;
-        k->ring_cap = 0;
-        return false;
-    }
-    k->read_total = 0;
-    k->wave_out = 0;
-    atomic_store_explicit(&k->n_ent, 0, memory_order_relaxed);
-    k->seg_off = seg->off;
-    k->seg_len = seg->len;
-
-    bp_par_flate_opts *o = &k->opts;
-    memset(o, 0, sizeof(*o));
-    bp_doc *doc = cr->doc;
-    if (doc->owns_mmap && doc->fd >= 0) { /* same source selection as bp_flate_stream */
-        o->use_pread = true;
-        o->fd = doc->fd;
-        o->file_off = seg->off;
-    } else {
-        o->fd = -1;
-        o->src = doc->data + seg->off;
-    }
-    o->src_len = seg->len;
-    o->work_steal = false; /* one on_chunk per worker per wave; order restored in on_wave */
-    o->num_threads = k->nthreads;
-    o->chunk_comp_bytes = (size_t)KRIPTA_K16_CHUNK_KB * 1024u;
-    o->min_sub_chunk = (size_t)KRIPTA_K16_CHUNK_KB * 1024u;
-    o->max_chunk_out = (size_t)KRIPTA_K16_MAX_OUT_KB * 1024u;
-    o->chunk_out_init = (size_t)KRIPTA_K16_OUT_INIT_KB * 1024u;
-    o->on_chunk = bp_k16_on_chunk;
-    o->on_wave = bp_k16_on_wave;
-    o->ctx = k;
-
-    if (pthread_create(&k->tid, NULL, bp_k16_inflater_main, k) != 0) {
-        free(ring);
-        k->ring = NULL;
-        k->ring_cap = 0;
-        return false;
-    }
-    k->active = true;
-    cr->cur_idx++;
-    cr->mode = BP_CR_PARFL;
-    return true;
-}
-
-/* Producer thread only. Copies up to `want` ring bytes. Blocks only while the ring is
- * empty and the inflater is still running; every wait re-checks stop/abort. */
-static size_t bp_k16_read(bp_content_reader *cr, uint8_t *dst, size_t want, int *st) {
-    bp_k16 *k = &cr->k16;
-    pthread_mutex_lock(&k->mu);
-    while (k->count == 0 && !k->done && !k->stop && !k->abort) {
-        pthread_cond_wait(&k->cv_data, &k->mu);
-    }
-    if (k->stop || k->abort) {
-        pthread_mutex_unlock(&k->mu);
-        *st = BP_K16_RD_STOP;
-        return 0;
-    }
-    if (k->count == 0) { /* done and drained */
-        bool ok = (k->par_rc == 0 && k->wave_out == k->read_total);
-        if (k->par_rc == 0 && !ok) k->fail_cause = BP_K16_CAUSE_COUNT;
-        pthread_mutex_unlock(&k->mu);
-        *st = ok ? BP_K16_RD_END : BP_K16_RD_FAIL;
-        return 0;
-    }
-    size_t avail = k->count;
-    size_t rd = k->rd;
-    pthread_mutex_unlock(&k->mu);
-
-    size_t m = want < avail ? want : avail;
-    size_t first = k->ring_cap - rd;
-    if (first > m) first = m;
-    memcpy(dst, k->ring + rd, first);
-    if (m > first) memcpy(dst + first, k->ring, m - first);
-
-    pthread_mutex_lock(&k->mu);
-    k->rd = (rd + m) % k->ring_cap;
-    k->count -= m;
-    pthread_cond_signal(&k->cv_space);
-    pthread_mutex_unlock(&k->mu);
-    k->read_total += m;
-    *st = BP_K16_RD_OK;
-    return m;
-}
-
-/* Producer thread only. The parallel run could not finish this stream. Everything
- * handed over so far (read_total bytes) is a prefix of what bp_flate_stream yields
- * (deterministic DEFLATE; waves are only published after full validation). Reopen the
- * stream the original way, discard exactly read_total bytes, and continue in
- * BP_CR_FLATE mode, so the downstream byte sequence (and hence every 1 MiB chunk,
- * separator and EOF) is the one the original producer would have generated. */
-static bool bp_k16_stopped(bp_k16 *k) {
-    pthread_mutex_lock(&k->mu);
-    bool s = k->stop;
-    pthread_mutex_unlock(&k->mu);
-    return s;
-}
-
-/* Returns true if the consumer stopped asking while discarding (caller ends production). */
-static bool bp_k16_fallback(bp_content_reader *cr) {
-    bp_k16 *k = &cr->k16;
-    uint64_t skip = k->read_total;
-    size_t off = k->seg_off, len = k->seg_len;
-    bp_cr_close_cur(cr); /* joins inflater, frees ring, mode = NONE */
-
-    bp_flate_stream *fs = bp_flate_stream_open(cr->doc, off, len);
-    if (!fs) {
-        /* Original: a FLATE segment whose open fails is skipped without separator. */
-        if (skip > 0 && cr->cur_idx < cr->n_segs) cr->need_sep = true;
-        return false;
-    }
-    if (skip > 0) {
-        bool stopped = false;
-        uint8_t stack_scr[16384];
-        size_t scap = 256u * 1024u;
-        uint8_t *scr = (uint8_t *)malloc(scap);
-        if (!scr) {
-            scr = stack_scr;
-            scap = sizeof(stack_scr);
-        }
-        uint64_t left = skip;
-        bool seof = false;
-        while (left > 0) {
-            size_t w = left < (uint64_t)scap ? (size_t)left : scap;
-            int64_t r = bp_flate_stream_read(fs, scr, w, &seof);
-            if (r > 0) left -= (uint64_t)r;
-            if (seof || r <= 0) break;
-            if (bp_k16_stopped(k)) { stopped = true; break; }
-        }
-        if (scr != stack_scr) free(scr);
-        if (stopped) {
-            bp_flate_stream_close(fs);
-            return true;
-        }
-        if (left > 0 || seof) {
-            /* Stream ended at (or, impossibly, before) the emitted prefix: segment end. */
-            bp_flate_stream_close(fs);
-            if (cr->cur_idx < cr->n_segs) cr->need_sep = true;
-            return false;
-        }
-    }
-    cr->flate = fs;
-    cr->mode = BP_CR_FLATE;
-    return false;
-}
-#endif /* KRIPTA_K16 */
-
 static size_t bp_cr_fill_chunk(bp_content_reader *cr, uint8_t *dst, size_t dst_cap, bool *eof_out) {
     size_t pos = 0;
     bool hit_eof = false;
@@ -2077,12 +1687,7 @@ static size_t bp_cr_fill_chunk(bp_content_reader *cr, uint8_t *dst, size_t dst_c
             continue;
         }
         if (cr->mode == BP_CR_NONE) {
-#ifdef KRIPTA_K16
-            /* k16.enabled is only ever true on the threaded producer path. */
-            if (!(cr->k16.enabled && bp_k16_try_open(cr)) && !bp_cr_open_next(cr)) {
-#else
             if (!bp_cr_open_next(cr)) {
-#endif
                 hit_eof = true;
                 break;
             }
@@ -2125,30 +1730,6 @@ static size_t bp_cr_fill_chunk(bp_content_reader *cr, uint8_t *dst, size_t dst_c
                 if (cr->cur_idx < cr->n_segs) cr->need_sep = true;
             }
         }
-#ifdef KRIPTA_K16
-        else if (cr->mode == BP_CR_PARFL) {
-            int st = BP_K16_RD_OK;
-            size_t r = bp_k16_read(cr, dst + pos, want, &st);
-            pos += r;
-            if (st == BP_K16_RD_END) {
-                /* Same end-of-segment rule as the FLATE branch. */
-                bp_cr_close_cur(cr);
-                if (cr->cur_idx < cr->n_segs) cr->need_sep = true;
-            } else if (st == BP_K16_RD_FAIL) {
-                /* -> BP_CR_FLATE resumed, or segment ended; true = consumer gone */
-                if (bp_k16_fallback(cr)) {
-                    hit_eof = true;
-                    break;
-                }
-            } else if (st == BP_K16_RD_STOP) {
-                /* Only bp_cr_destroy sets stop: nobody will read this chunk again.
-                 * Finish the producer promptly (it exits after publishing eof). */
-                bp_cr_close_cur(cr);
-                hit_eof = true;
-                break;
-            }
-        }
-#endif
     }
     *eof_out = hit_eof;
     return pos;
@@ -2196,45 +1777,8 @@ static void *bp_cr_producer_worker(void *arg) {
     return NULL;
 }
 
-#ifdef KRIPTA_K16
-/* k16_threads: 0 keeps the original producer (all callers except the main multi-
- * /Contents page path). Called before the producer thread exists. */
-static void bp_k16_prepare(bp_content_reader *cr, int k16_threads) {
-    bp_k16 *k = &cr->k16;
-    int nt = k16_threads < KRIPTA_K16_THREADS ? k16_threads : KRIPTA_K16_THREADS;
-    if (k16_threads <= 0 || cr->n_segs < 2 || nt < 2) return;
-    if (pthread_mutex_init(&k->mu, NULL) != 0) return;
-    if (pthread_cond_init(&k->cv_data, NULL) != 0) {
-        pthread_mutex_destroy(&k->mu);
-        return;
-    }
-    if (pthread_cond_init(&k->cv_space, NULL) != 0) {
-        pthread_cond_destroy(&k->cv_data);
-        pthread_mutex_destroy(&k->mu);
-        return;
-    }
-    k->sync_init = true;
-    k->nthreads = nt;
-    k->enabled = true;
-}
-
-static void bp_k16_finish(bp_content_reader *cr) {
-    bp_k16 *k = &cr->k16;
-    if (k->sync_init) {
-        pthread_cond_destroy(&k->cv_space);
-        pthread_cond_destroy(&k->cv_data);
-        pthread_mutex_destroy(&k->mu);
-        k->sync_init = false;
-    }
-    k->enabled = false;
-}
-
-static bool bp_cr_init_k16(bp_content_reader *cr, bp_doc *doc, bp_arena *arena,
-                           const bp_val **streams, int n_streams, int k16_threads) {
-#else
 static bool bp_cr_init(bp_content_reader *cr, bp_doc *doc, bp_arena *arena,
                        const bp_val **streams, int n_streams) {
-#endif
     memset(cr, 0, sizeof(*cr));
     cr->doc = doc;
     cr->cap = BP_CR_BUF_SIZE;
@@ -2329,28 +1873,15 @@ static bool bp_cr_init(bp_content_reader *cr, bp_doc *doc, bp_arena *arena,
     pthread_mutex_init(&cr->mu, NULL);
     pthread_cond_init(&cr->cv_prod, NULL);
     pthread_cond_init(&cr->cv_cons, NULL);
-#ifdef KRIPTA_K16
-    bp_k16_prepare(cr, k16_threads);
-#endif
     if (pthread_create(&cr->prod_tid, NULL, bp_cr_producer_worker, cr) == 0) {
         cr->has_thread = true;
     } else {
-#ifdef KRIPTA_K16
-        bp_k16_finish(cr); /* no producer thread -> synchronous original path only */
-#endif
         pthread_cond_destroy(&cr->cv_cons);
         pthread_cond_destroy(&cr->cv_prod);
         pthread_mutex_destroy(&cr->mu);
     }
     return true;
 }
-
-#ifdef KRIPTA_K16
-static bool bp_cr_init(bp_content_reader *cr, bp_doc *doc, bp_arena *arena,
-                       const bp_val **streams, int n_streams) {
-    return bp_cr_init_k16(cr, doc, arena, streams, n_streams, 0);
-}
-#endif
 
 static void bp_cr_destroy(bp_content_reader *cr) {
     if (!cr) return;
@@ -2359,18 +1890,6 @@ static void bp_cr_destroy(bp_content_reader *cr) {
         cr->prod_stop = true;
         pthread_cond_signal(&cr->cv_prod);
         pthread_mutex_unlock(&cr->mu);
-#ifdef KRIPTA_K16
-        /* The producer may be blocked on the K16 ring rather than on cv_prod: raise the
-         * sticky stop under the ring mutex (no lost wake-up: every ring wait re-checks
-         * stop under that mutex) so producer and inflater both bail out. */
-        if (cr->k16.sync_init) {
-            pthread_mutex_lock(&cr->k16.mu);
-            cr->k16.stop = true;
-            pthread_cond_broadcast(&cr->k16.cv_data);
-            pthread_cond_broadcast(&cr->k16.cv_space);
-            pthread_mutex_unlock(&cr->k16.mu);
-        }
-#endif
         pthread_join(cr->prod_tid, NULL);
         pthread_cond_destroy(&cr->cv_cons);
         pthread_cond_destroy(&cr->cv_prod);
@@ -2378,10 +1897,6 @@ static void bp_cr_destroy(bp_content_reader *cr) {
         cr->has_thread = false;
     }
     bp_cr_close_cur(cr);
-#ifdef KRIPTA_K16
-    /* K16: bp_cr_close_cur has joined a still-running inflater (stop already raised). */
-    bp_k16_finish(cr);
-#endif
     if (cr->segs) {
         for (int i = 0; i < cr->n_segs; i++) free(cr->segs[i].mem_buf);
         free(cr->segs);
@@ -7584,17 +7099,7 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
 #endif
         if (!done_par && total_raw > 512u * 1024u) {
             bp_content_reader cr;
-#ifdef KRIPTA_K16
-            /* Structural gate: several /Contents streams, a threaded engine, and no tight
-             * memory budget. The per-stream gate (FLATE, size) is applied by the producer. */
-            int k16_threads = (n_stms >= 2 && num_threads >= 2 &&
-                               (doc->mem_budget_bytes == 0 ||
-                                doc->mem_budget_bytes >= (size_t)KRIPTA_K16_MIN_BUDGET_MB * 1024u * 1024u))
-                              ? num_threads : 0;
-            if (bp_cr_init_k16(&cr, doc, &arena, stm_list, n_stms, k16_threads)) {
-#else
             if (bp_cr_init(&cr, doc, &arena, stm_list, n_stms)) {
-#endif
                 bp_exec_content_stream_impl(doc, &arena, &cr, NULL, 0,
                                             page.resources, base_ctm, &surf, num_threads, 0);
                 bp_cr_destroy(&cr);

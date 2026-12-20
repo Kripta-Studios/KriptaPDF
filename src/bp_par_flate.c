@@ -1,7 +1,4 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* Kripta Studios, 2026-12-18: contribución de optimización K16 (-DKRIPTA_K16):
- * suelo de sub_chunk, techo de salida por trozo y capacidad inicial opcionales,
- * sólo activos si el llamador los pide; sin la macro el código es el original. */
 #include "kripta_profile.h" /* KX: perfil por host (Kripta Studios, 2026-12-18) */
 /* Contribucion de optimizacion de Kripta Studios, 2026-12-18 (K25): con -DKRIPTA_K25
  * la fase CONSUME reparte los chunks especulativos (uint16) en subtareas alineadas a
@@ -16,10 +13,6 @@
 /* Contribucion de optimizacion de Kripta Studios, 2026-12-18 (K25): con -DKRIPTA_K25
  * la fase CONSUME reparte los chunks especulativos (uint16) en subtareas alineadas a
  * fila global mediante cola estatica por ola; sin la macro el codigo es el original. */
-/* Contribucion de optimizacion de Kripta Studios, 2026-12-18 (K39, RAM): con
- * -DKRIPTA_K39 la via imagen pread (use_pread+work_steal+on_wave+split_row_bytes
- * de K25) usa un solo bufer de prelectura y pide la ola siguiente justo tras
- * DECODE (unico lector de wave_buf). Sin la macro el codigo es el original. */
 /* Contribucion de optimizacion de Kripta Studios, 2026-12-18 (K28 sobre G25, RAM):
  * con KRIPTA_K28=15 la ola de la via imagen K4 usa 15/16 del volumen (G2515).
  * Sin la macro el codigo es el original. */
@@ -1093,17 +1086,10 @@ typedef struct pf_chunk_state {
     size_t    prev_win_copy_len;
     uint8_t  *resolve_map;
     uint64_t  global_off;
-#ifdef KRIPTA_K16
-    size_t    k16_need_limit; /* 0 = unlimited; else max `need` accepted by ensure_* */
-    size_t    k16_out_init;   /* 0 = 2 MiB */
-#endif
 } pf_chunk_state;
 
 static int pf_ensure_spec_cap(pf_chunk_state *c, size_t need) {
     if (need <= c->spec_cap) return 0;
-#ifdef KRIPTA_K16
-    if (c->k16_need_limit && need > c->k16_need_limit) return -1;
-#endif
     size_t ncap = c->spec_cap ? c->spec_cap : (256u * 1024u);
     while (ncap < need) {
         size_t step = (ncap >= 1024u * 1024u) ? (ncap >> 2) : ncap;
@@ -1120,13 +1106,7 @@ static int pf_ensure_spec_cap(pf_chunk_state *c, size_t need) {
 
 static int pf_ensure_out_cap(pf_chunk_state *c, size_t need) {
     if (need <= c->out_cap) return 0;
-#ifdef KRIPTA_K16
-    if (c->k16_need_limit && need > c->k16_need_limit) return -1;
-    size_t ncap = c->out_cap ? c->out_cap
-                             : (c->k16_out_init ? c->k16_out_init : (2u * 1024u * 1024u));
-#else
     size_t ncap = c->out_cap ? c->out_cap : (2u * 1024u * 1024u);
-#endif
     while (ncap < need) {
         size_t step = (ncap >= 2u * 1024u * 1024u) ? (ncap >> 2) : ncap;
         if (step < 512u * 1024u) step = 512u * 1024u;
@@ -2525,16 +2505,6 @@ int bp_par_flate_run(const bp_par_flate_opts *opts, uint64_t *total_out_bytes) {
     pool->k25_row = use_ws ? opts->split_row_bytes : 0u;
     pool->k25_ntasks = 0;
 #endif
-#ifdef KRIPTA_K39
-    /* K39: solo via imagen G25 (pread + work_steal efectivo + on_wave + hook de
-     * division de filas). Sin K25 no hay hook: K39 queda inactivo (original). */
-#ifdef KRIPTA_K25
-    const bool k39_on = opts->use_pread && use_ws && (opts->on_wave != NULL) &&
-                        (opts->split_row_bytes != 0u);
-#else
-    const bool k39_on = false;
-#endif
-#endif
 
     pthread_mutex_init(&pool->mu, NULL);
     pthread_cond_init(&pool->cond_work, NULL);
@@ -2543,14 +2513,6 @@ int bp_par_flate_run(const bp_par_flate_opts *opts, uint64_t *total_out_bytes) {
 
     for (int k = 0; k < n_chunks; k++) {
         pool->chunks[k].thread_idx = k;
-#ifdef KRIPTA_K16
-        /* `need` passed to ensure_* is out_pos + up to 256 KiB of headroom, so the
-         * accepted chunk output is <= max_chunk_out; above it the chunk errors out,
-         * the wave is rejected and the run returns -1 (caller degrades). */
-        pool->chunks[k].k16_need_limit = opts->max_chunk_out
-            ? opts->max_chunk_out + 256u * 1024u : 0u;
-        pool->chunks[k].k16_out_init = opts->chunk_out_init;
-#endif
     }
     for (int t = 0; t < nthreads; t++) {
         uint8_t *rmap = (uint8_t *)malloc(65536u);
@@ -2568,16 +2530,7 @@ int bp_par_flate_run(const bp_par_flate_opts *opts, uint64_t *total_out_bytes) {
     }
 
     size_t sub_chunk = use_ws ? ((chunk_comp * 2u) / 3u) : chunk_comp;
-#ifdef KRIPTA_K16
-    {
-        /* Only callers that set min_sub_chunk (the K16 producer) may go below 256 KiB. */
-        size_t floor_sc = opts->min_sub_chunk ? opts->min_sub_chunk : (256u * 1024u);
-        if (floor_sc < 32u * 1024u) floor_sc = 32u * 1024u;
-        if (sub_chunk < floor_sc) sub_chunk = floor_sc;
-    }
-#else
     if (sub_chunk < 256u * 1024u) sub_chunk = 256u * 1024u;
-#endif
     /* Thread 0 runs libz/zlib-ng Z_NO_FLUSH (~1.5x faster than speculative uint16 decode) */
 #if defined(KRIPTA_KX_MAC) /* KX */
     size_t t0_chunk = use_ws ? (sub_chunk * (opts->on_wave ? 3u : 2u)) : (sub_chunk + sub_chunk / 2u);
@@ -2648,20 +2601,11 @@ int bp_par_flate_run(const bp_par_flate_opts *opts, uint64_t *total_out_bytes) {
         reader.src_len = opts->src_len;
         reader.buf_cap = wave_in_cap;
         reader.bufs[0] = (uint8_t *)malloc(wave_in_cap);
-#ifdef KRIPTA_K39
-        /* K39: un solo slot (bufs[1] = NULL; free(NULL) es valido en todas las salidas). */
-        reader.bufs[1] = k39_on ? NULL : (uint8_t *)malloc(wave_in_cap);
-#else
         reader.bufs[1] = (uint8_t *)malloc(wave_in_cap);
-#endif
         pthread_mutex_init(&reader.mu, NULL);
         pthread_cond_init(&reader.cond_req, NULL);
         pthread_cond_init(&reader.cond_done, NULL);
-#ifdef KRIPTA_K39
-        if (reader.bufs[0] && (k39_on || reader.bufs[1]) &&
-#else
         if (reader.bufs[0] && reader.bufs[1] &&
-#endif
             pthread_create(&reader.tid, NULL, pf_reader_thread, &reader) == 0) {
             use_async_reader = true;
             pf_reader_request(&reader, 2u, 0);
@@ -2772,10 +2716,6 @@ int bp_par_flate_run(const bp_par_flate_opts *opts, uint64_t *total_out_bytes) {
                     pool->wave_buf_len = (size_t)r2;
                 }
                 pool->file_buf_base_off = opts->file_off + wave_byte_off;
-#ifdef KRIPTA_K39
-                /* K39: la peticion de la ola siguiente se emite tras DECODE. */
-                if (!k39_on) {
-#endif
 
                 /* Prefetch next wave asynchronously while workers decode current wave! */
                 int next_slot = 1 - cur_slot;
@@ -2785,9 +2725,6 @@ int bp_par_flate_run(const bp_par_flate_opts *opts, uint64_t *total_out_bytes) {
                 } else {
                     pf_reader_request(&reader, opts->src_len, next_slot);
                 }
-#ifdef KRIPTA_K39
-                }
-#endif
             } else {
                 size_t read_len = rem_bytes < wave_in_cap ? rem_bytes : wave_in_cap;
                 ssize_t got = pf_pread_exact(opts->fd, pread_fallback, read_len,
@@ -2840,18 +2777,6 @@ int bp_par_flate_run(const bp_par_flate_opts *opts, uint64_t *total_out_bytes) {
         if (pool->k4_on) pf_k4_plan(pool);
 #endif
         pf_dispatch_phase(pool, PF_PHASE_DECODE);
-#ifdef KRIPTA_K39
-        /* K39: pf_dispatch_phase(DECODE) solo retorna cuando todos los hilos
-         * activos han terminado su tarea (done_count bajo pool->mu); despues
-         * nadie lee wave_buf (merge/CONSUME/on_wave usan out_buf/spec_buf). Se
-         * pide ya la ola siguiente sobre el unico slot: mismo offset que el
-         * original. Siempre queda una peticion en vuelo para la espera de la
-         * siguiente vuelta o para el drenaje final. */
-        if (k39_on && use_async_reader) {
-            size_t k39_next = wave_byte_off + wave_comp_bytes;
-            pf_reader_request(&reader, k39_next < opts->src_len ? k39_next : opts->src_len, 0);
-        }
-#endif
 
         size_t cur_expected_bit = start_rel_bit;
         bool wave_stream_end = false;
@@ -2984,9 +2909,6 @@ int bp_par_flate_run(const bp_par_flate_opts *opts, uint64_t *total_out_bytes) {
             }
         }
 
-#ifdef KRIPTA_K39
-        if (!k39_on)
-#endif
         cur_slot = 1 - cur_slot;
         if (wave_stream_end) break;
 

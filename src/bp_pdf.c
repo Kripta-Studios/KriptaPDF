@@ -3,10 +3,6 @@
 /* Kripta Studios, 2026-12-18: optimization contribution K20 (opt-in,
  * -DKRIPTA_K20, see kripta_k20.inc) on top of K3+K7. Derived work of
  * Kret-PDF-Engine v0.1.0 (5b32cff, no0bie), AGPL-3.0-only. */
-/* Kripta Studios, 2026-12-18: optimization contribution K41 (opt-in,
- * -DKRIPTA_K41=1|2|3): parallel compressed-XRef opening; bit 1 = G4/K4 dual
- * lanes via an XRef on_wave, bit 2 = K25 row-split CONSUME, 3 = both. See
- * K41.md. Without the macro the compiled code is the K3+K7+K20 original. */
 #ifdef __APPLE__
 #ifndef _DARWIN_C_SOURCE
 #define _DARWIN_C_SOURCE
@@ -30,27 +26,6 @@
 
 #ifdef KRIPTA_K7
 #include <libdeflate.h>
-#endif
-
-/* ---- K41 (Kripta Studios, 2026-12-18): configuracion que falla cerrada ---- */
-#ifdef KRIPTA_K41
-#  if (KRIPTA_K41 + 0) < 1 || (KRIPTA_K41 + 0) > 3
-#    error "KRIPTA_K41 debe valer 1 (K4 dual), 2 (K25 por filas) o 3 (ambos)"
-#  endif
-#  define BP_K41_DUAL  (((KRIPTA_K41 + 0) & 1) != 0)
-#  define BP_K41_SPLIT (((KRIPTA_K41 + 0) & 2) != 0)
-#  if ((KRIPTA_K41 + 0) & 1) && !defined(KRIPTA_K4)
-#    error "KRIPTA_K41 bit 1 requiere -DKRIPTA_K4 (carriles duales de G4) en todas las TU"
-#  endif
-#  if ((KRIPTA_K41 + 0) & 2) && !defined(KRIPTA_K25)
-#    error "KRIPTA_K41 bit 2 requiere -DKRIPTA_K25 (split_row_bytes) en todas las TU"
-#  endif
-#  if defined(KRIPTA_K39) && !defined(KRIPTA_K41_ALLOW_K39)
-#    error "K41 no esta validado con K39: limitar K39 a imagenes y definir KRIPTA_K41_ALLOW_K39"
-#  endif
-/* Cortes interiores del CONSUME en multiplos de 16 entradas: las fronteras de
- * tarea caen en lineas de 64 B de xref32 (relativas a 'first'). */
-#  define BP_K41_ROW_ENTRIES 16u
 #endif
 
 #ifdef BP_USE_ZLIB_NG
@@ -1413,17 +1388,9 @@ typedef struct bp_xref_par_ctx {
     bp_xref_par_frag *frags;
     int n_frags;
     int cap_frags;
-#ifdef KRIPTA_K41
-    /* K41: aborto escrito desde varios hilos -> atomico (K0 usa el bool plano). */
-    _Atomic int k41_abort;
-#endif
 } bp_xref_par_ctx;
 
-#ifdef KRIPTA_K41
-#define BP_XREF_PAR_ABORT(xc) atomic_store_explicit(&(xc)->k41_abort, 1, memory_order_relaxed)
-#else
 #define BP_XREF_PAR_ABORT(xc) ((xc)->aborted_promote = true)
-#endif
 
 #define K41_DADD(i, v) ((void)0)
 #define K41_DIAG_ONLY(x)
@@ -1477,13 +1444,7 @@ static bool bp_xref_par_decode_span32(bp_xref_par_ctx *xc, int tid, const uint8_
                         slot = bp_xref32_intern_stm(doc, xc->st, s32);
                         pthread_mutex_unlock(&xc->mu);
                         if (slot == 0u) {
-#ifdef KRIPTA_K41 /* STACK: K41 resuelto a mano; sin K41, linea original */
-                            BP_XREF_PAR_ABORT(xc);
-                            K41_DADD(K41_D_FAIL_INTERN, 1);
-                            K41_SPAN_FLUSH();
-#else
                             xc->aborted_promote = true;
-#endif
                             return false;
                         }
                         if (tc) {
@@ -1496,26 +1457,14 @@ static bool bp_xref_par_decode_span32(bp_xref_par_ctx *xc, int tid, const uint8_
                 }
                 x32[obj_num] = 0x80000000u | (slot << 14) | (uint32_t)f3;
             } else {
-#ifdef KRIPTA_K41 /* STACK: K41 resuelto a mano; sin K41, linea original */
-                BP_XREF_PAR_ABORT(xc);
-                K41_DADD(K41_D_FAIL_T2, 1);
-                K41_SPAN_FLUSH();
-#else
                 xc->aborted_promote = true;
-#endif
                 return false;
             }
         } else if (type == 1) {
             if (f3 == 0 && f2 < 0x80000000ULL) {
                 x32[obj_num] = (uint32_t)f2;
             } else {
-#ifdef KRIPTA_K41 /* STACK: K41 resuelto a mano; sin K41, linea original */
-                BP_XREF_PAR_ABORT(xc);
-                K41_DADD(K41_D_FAIL_T1, 1);
-                K41_SPAN_FLUSH();
-#else
                 xc->aborted_promote = true;
-#endif
                 return false;
             }
         } else {
@@ -1615,21 +1564,6 @@ static int bp_xref_par_on_chunk(int tid, uint64_t global_off,
     }
     return 0;
 }
-
-#if defined(KRIPTA_K41) && BP_K41_DUAL
-/* K41 bit 1: on_wave de XRef. Su unico fin es que bp_par_flate_run habilite
- * la via K4 (k4_on = use_ws && on_wave). Se invoca en el hilo coordinador tras
- * la barrera del CONSUME de cada ola. Nunca devuelve 2 (fin anticipado): el
- * flujo se sigue decodificando y validando hasta el final como en K0. Si algun
- * on_chunk marco aborto (ya habria devuelto -1 -> consume_err -> rc -1 antes de
- * llegar aqui), se devuelve -1: misma politica, nunca un exito nuevo. */
-static int bp_xref_par_on_wave(uint64_t total_out_so_far, void *vctx) {
-    bp_xref_par_ctx *xc = (bp_xref_par_ctx *)vctx;
-    (void)total_out_so_far;
-    K41_DADD(K41_D_WAVES, 1);
-    return atomic_load_explicit(&xc->k41_abort, memory_order_relaxed) ? -1 : 0;
-}
-#endif
 
 #if defined(KRIPTA_I60_XREF)
 /* Kripta Studios I60_XREF (2026-12-18; infinito_q2/PLAN.md): tubería continua de G60 para el
@@ -2032,17 +1966,6 @@ static bool parse_xref_stream(bp_doc *doc, xref_state *st, size_t off, int64_t *
                 pfo.chunk_comp_bytes = 512u * 1024u;
                 pfo.on_chunk = bp_xref_par_on_chunk;
                 pfo.ctx = &xc;
-#ifdef KRIPTA_K41
-                /* K41 (Kripta Studios, 2026-12-18): solo este stream XRef
-                 * (Flate plano, un unico par, >= 1 MiB, stride <= 24). */
-                atomic_init(&xc.k41_abort, 0);
-#if BP_K41_DUAL
-                pfo.on_wave = bp_xref_par_on_wave;   /* activa K4: k4_on = use_ws && on_wave */
-#endif
-#if BP_K41_SPLIT
-                pfo.split_row_bytes = stride * BP_K41_ROW_ENTRIES; /* <= 384 B, multiplo de stride */
-#endif
-#endif
 
                 uint64_t pf_tot = 0;
 #if defined(KRIPTA_I60_XREF)
@@ -2055,13 +1978,6 @@ static bool parse_xref_stream(bp_doc *doc, xref_state *st, size_t off, int64_t *
                 pthread_mutex_destroy(&xc.mu);
                 free(xc.tc);
                 free(xc.frags);
-#ifdef KRIPTA_K41
-                /* Tras el join de los trabajadores: traslado single-thread al
-                 * bool de K0; la decision de abajo es la original. */
-                if (atomic_load_explicit(&xc.k41_abort, memory_order_relaxed)) xc.aborted_promote = true;
-                K41_DADD(prc == 0 ? K41_D_OK : (prc == 1 ? K41_D_PRC1 : K41_D_PRCNEG), 1);
-                K41_DADD(K41_D_ABORT, xc.aborted_promote ? 1 : 0);
-#endif
                 if (prc == 0 && !xc.aborted_promote) {
                     int64_t dec_ent = (int64_t)(pf_tot / (uint64_t)stride);
                     if (dec_ent > pairs[0].cnt) dec_ent = pairs[0].cnt;

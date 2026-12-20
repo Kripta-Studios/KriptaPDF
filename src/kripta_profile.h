@@ -52,12 +52,8 @@
     defined(KRIPTA_K35_MIN_OUT) || \
     defined(KRIPTA_K35_SINGLES) || \
     defined(KRIPTA_K40) || \
-    defined(KRIPTA_K41) || \
-    defined(KRIPTA_K41_ALLOW_K39) || \
     defined(KRIPTA_K43) || \
     defined(KRIPTA_K28) || \
-    defined(KRIPTA_K39) || \
-    defined(KRIPTA_K16) || \
     defined(KRIPTA_K5) || \
     defined(KRIPTA_K5B) || \
     defined(KRIPTA_K5C) || \
