@@ -4321,6 +4321,10 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                     } else if (it->kind == TOK_NUM) {
                         double tx = -(it->u.num / 1000.0) * gs->font_size * (gs->h_scale / 100.0);
                         bp_mat m_adv = {1.0, 0.0, 0.0, 1.0, tx, 0.0};
+                        if (bp_kf_vertical(doc, gs)) { /* FUENTES: en escritura vertical el ajuste va en y */
+                            m_adv.e = 0.0;
+                            m_adv.f = -(it->u.num / 1000.0) * gs->font_size;
+                        }
                         gs->tm = bp_mat_mul(m_adv, gs->tm);
                     }
                 }
@@ -5065,6 +5069,10 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
                 } else if (it->kind == TOK_NUM) {
                     double tx = -(it->u.num / 1000.0) * gs->font_size * (gs->h_scale / 100.0);
                     bp_mat m_adv = {1.0, 0.0, 0.0, 1.0, tx, 0.0};
+                    if (bp_kf_vertical(ctx->doc, gs)) { /* FUENTES */
+                        m_adv.e = 0.0;
+                        m_adv.f = -(it->u.num / 1000.0) * gs->font_size;
+                    }
                     gs->tm = bp_mat_mul(m_adv, gs->tm);
                 }
             }

@@ -39,6 +39,7 @@ typedef struct bp_kf_estado {
 /* Añade a `ruta` (puede ser NULL: solo avance) los contornos de la cadena, en el espacio de usuario, y
  * devuelve en (dx, dy) el desplazamiento total en el espacio de texto, con Tc, Tw y Tz ya aplicados.
  * *hubo queda en true si la cadena tenía algún glifo (aunque cayera fuera del lienzo). */
+bool bp_kf_es_vertical(const bp_kf_fuente *f);
 void bp_kf_trazar(const bp_kf_fuente *f, const uint8_t *bytes, size_t len, const bp_kf_estado *e,
                   bp_path *ruta, double *dx, double *dy, bool *hubo);
 

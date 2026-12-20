@@ -32,14 +32,25 @@ static void bp_kf_fin_texto(bp_gstate *gs, bp_surface *surf) {
     bp_path_free(&r->ruta);
 }
 
-/* Dibuja la cadena si la fuente actual tiene programa incrustado. false = que siga la ruta de siempre. */
-static bool bp_kf_dibujar(bp_doc *doc, bp_gstate *gs, const uint8_t *bytes, size_t len, bp_surface *surf) {
+/* Fuente incrustada de la fuente actual del estado gráfico (búsqueda perezosa), o NULL. */
+static inline const bp_kf_fuente *bp_kf_actual(bp_doc *doc, bp_gstate *gs) {
     if (gs->kf_res != gs->font_res_dict || strcmp(gs->kf_nombre, gs->font_name) != 0) {
         gs->kf = bp_kf_buscar(doc, gs->font_res_dict, gs->font_name);
         gs->kf_res = gs->font_res_dict;
         memcpy(gs->kf_nombre, gs->font_name, sizeof(gs->kf_nombre));
     }
-    if (!gs->kf) return false;
+    return gs->kf;
+}
+
+/* ¿La fuente actual es incrustada y de escritura vertical? (los ajustes de TJ van entonces en y) */
+static inline bool bp_kf_vertical(bp_doc *doc, bp_gstate *gs) {
+    const bp_kf_fuente *f = bp_kf_actual(doc, gs);
+    return f && bp_kf_es_vertical(f);
+}
+
+/* Dibuja la cadena si la fuente actual tiene programa incrustado. false = que siga la ruta de siempre. */
+static bool bp_kf_dibujar(bp_doc *doc, bp_gstate *gs, const uint8_t *bytes, size_t len, bp_surface *surf) {
+    if (!bp_kf_actual(doc, gs)) return false;
 
     int modo = gs->render_mode;
     if (modo < 0 || modo > 7) modo = 0;
