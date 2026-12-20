@@ -11,6 +11,7 @@
 #define KF_MAX_TOTAL_BYTES ((size_t)256u << 20) /* todos los programas de un documento */
 #define KF_MAX_FUENTES 4096                     /* diccionarios de fuente recordados por documento */
 #define KF_MAX_CACHE_GLIFOS ((size_t)48u << 20) /* contornos guardados por programa */
+#define KF_MAX_CACHE_PLANOS ((size_t)16u << 20) /* contornos aplanados guardados por programa */
 #define KF_MAX_CMAP_BYTES ((size_t)16u << 20)
 #define KF_MAX_RANGOS 200000
 #define KF_MAX_ANCHOS 200000
@@ -50,6 +51,16 @@ typedef struct kf_glifo {
     float *xy;
 } kf_glifo;
 
+/* Contorno de un glifo ya aplanado para una parte lineal de la matriz glifo -> usuario y una tolerancia
+ * (clave): puntos sin la traslación, que se suma al ponerlo en la cadena. */
+typedef struct kf_plano {
+    int gid;
+    double clave[5]; /* a, b, c, d, tolerancia */
+    int n_pts, n_subs;
+    bp_pt *pts;
+    uint32_t *subs; /* número de puntos y bit de cerrado de cada subtrayecto, como bp_subpath */
+} kf_plano;
+
 typedef struct kf_prog {
     int obj_num;
     const uint8_t *datos;
@@ -60,6 +71,9 @@ typedef struct kf_prog {
     kf_glifo **g; /* n_glifos punteros; NULL = sin construir */
     int n_glifos;
     size_t bytes;
+    kf_plano **planos; /* tabla abierta de cap_planos huecos (potencia de 2) */
+    int n_planos, cap_planos;
+    size_t bytes_planos;
 } kf_prog;
 
 typedef struct kf_rango {
@@ -129,12 +143,21 @@ static void kf_soltar(const uint8_t *datos, size_t n, bool proyectado) {
     else free((void *)datos);
 }
 
+static void kf_planos_vaciar(kf_prog *p) {
+    for (int i = 0; i < p->cap_planos; i++) free(p->planos[i]);
+    free(p->planos);
+    p->planos = NULL;
+    p->n_planos = p->cap_planos = 0;
+    p->bytes_planos = 0;
+}
+
 static void kf_prog_liberar(kf_prog *p) {
     if (!p) return;
     if (p->g) {
         for (int i = 0; i < p->n_glifos; i++) free(p->g[i]);
         free(p->g);
     }
+    kf_planos_vaciar(p);
     kfp_cerrar(p->fp);
     kf_soltar(p->datos, p->n, p->proyectado);
     pthread_mutex_destroy(&p->mu);
@@ -268,16 +291,13 @@ static kf_prog *kf_prog_abrir(struct bp_kf_cache *c, kf_prog *p, const uint8_t *
     return p;
 }
 
-/* El glifo `gid` ya construido. Si la caché del programa está llena devuelve uno temporal (*temporal). */
+/* El glifo `gid` ya construido, con p->mu tomado. Si la caché del programa está llena devuelve uno temporal
+ * (*temporal). */
 static kf_glifo *kf_glifo_de(kf_prog *p, int gid, bool *temporal) {
     *temporal = false;
     if (gid < 0 || gid >= p->n_glifos) return NULL;
-    pthread_mutex_lock(&p->mu);
     kf_glifo *g = p->g[gid];
-    if (g) {
-        pthread_mutex_unlock(&p->mu);
-        return g;
-    }
+    if (g) return g;
     kfp_contorno_t co;
     kfp_contorno_ini(&co);
     double av = -1.0;
@@ -317,7 +337,6 @@ static kf_glifo *kf_glifo_de(kf_prog *p, int gid, bool *temporal) {
         }
     }
     kfp_contorno_liberar(&co);
-    pthread_mutex_unlock(&p->mu);
     return g;
 }
 
@@ -1185,6 +1204,7 @@ void bp_kf_cache_recortar(struct bp_kf_cache *c) {
             p->g[g] = NULL;
         }
         p->bytes = 0;
+        kf_planos_vaciar(p);
         pthread_mutex_unlock(&p->mu);
     }
     pthread_mutex_unlock(&c->mu);
@@ -1251,6 +1271,128 @@ static void kf_emitir(const kf_glifo *g, bp_mat m, double plano, bp_path *ruta) 
     }
 }
 
+static uint64_t kf_plano_huella(int gid, const double clave[5]) {
+    uint64_t h = 1469598103934665603ULL ^ (uint64_t)(uint32_t)gid;
+    for (int i = 0; i < 5; i++) {
+        uint64_t b;
+        memcpy(&b, &clave[i], sizeof(b));
+        h = (h ^ b) * 1099511628211ULL;
+        h ^= h >> 29;
+    }
+    return h;
+}
+
+/* Hueco de la tabla de planos de p para (gid, clave): el que la tiene o el vacío donde iría. */
+static int kf_plano_hueco(const kf_prog *p, int gid, const double clave[5]) {
+    int m = p->cap_planos - 1;
+    for (int i = (int)(kf_plano_huella(gid, clave) & (uint64_t)m);; i = (i + 1) & m) {
+        const kf_plano *e = p->planos[i];
+        if (!e || (e->gid == gid && memcmp(e->clave, clave, sizeof(e->clave)) == 0)) return i;
+    }
+}
+
+/* Guarda e en la tabla de p si cabe en el tope (y entonces es de la tabla); false si no. */
+static bool kf_plano_guardar(kf_prog *p, kf_plano *e, size_t bytes) {
+    if (p->bytes_planos + bytes > KF_MAX_CACHE_PLANOS) return false;
+    if (2 * (p->n_planos + 1) > p->cap_planos) { /* carga <= 1/2 */
+        int nc = p->cap_planos ? 2 * p->cap_planos : 256;
+        kf_plano **nt = (kf_plano **)calloc((size_t)nc, sizeof(*nt));
+        if (!nt) return false;
+        kf_plano **vieja = p->planos;
+        int vc = p->cap_planos;
+        p->planos = nt;
+        p->cap_planos = nc;
+        for (int i = 0; i < vc; i++) {
+            if (vieja[i]) p->planos[kf_plano_hueco(p, vieja[i]->gid, vieja[i]->clave)] = vieja[i];
+        }
+        free(vieja);
+    }
+    p->planos[kf_plano_hueco(p, e->gid, e->clave)] = e;
+    p->n_planos++;
+    p->bytes_planos += bytes;
+    return true;
+}
+
+/* El contorno del glifo g aplanado con la parte lineal de m y la tolerancia `plano`, con p->mu tomado: de
+ * la tabla del programa o construido ahora (*temporal si no cupo en ella: lo libera quien llama). Aplanar
+ * sin la traslación hace que el resultado no dependa de dónde cae el glifo, y que valga para todas sus
+ * apariciones con el mismo tamaño y giro. */
+static const kf_plano *kf_plano_de(kf_prog *p, int gid, const kf_glifo *g, bp_mat m, double plano, bool *temporal) {
+    *temporal = false;
+    const double clave[5] = {m.a, m.b, m.c, m.d, plano};
+    if (p->cap_planos > 0) {
+        const kf_plano *e = p->planos[kf_plano_hueco(p, gid, clave)];
+        if (e) return e;
+    }
+    bp_path t;
+    bp_path_init(&t);
+    kf_emitir(g, (bp_mat){m.a, m.b, m.c, m.d, 0.0, 0.0}, plano, &t);
+    size_t bytes = sizeof(kf_plano) + (size_t)t.pt_len * sizeof(bp_pt) + (size_t)t.sub_len * sizeof(uint32_t);
+    kf_plano *e = (kf_plano *)malloc(bytes);
+    if (e) {
+        e->gid = gid;
+        memcpy(e->clave, clave, sizeof(clave));
+        e->n_pts = t.pt_len;
+        e->n_subs = t.sub_len;
+        e->pts = (bp_pt *)(e + 1);
+        e->subs = (uint32_t *)(e->pts + t.pt_len);
+        if (t.pt_len) memcpy(e->pts, t.pts, (size_t)t.pt_len * sizeof(bp_pt));
+        for (int i = 0; i < t.sub_len; i++) e->subs[i] = t.subs[i].count_closed;
+        if (!kf_plano_guardar(p, e, bytes)) *temporal = true;
+    }
+    bp_path_free(&t);
+    return e;
+}
+
+/* Pone en la cadena el glifo aplanado, trasladado a (tx, ty): cada subtrayecto es un bp_path_move y,
+ * de una vez, lo que harían sus bp_path_line (el subtrayecto recién abierto sigue abierto). */
+static void kf_poner(const kf_plano *e, double tx, double ty, bp_path *ruta) {
+    if (!bp_path_grow_pts(ruta, e->n_pts) || !bp_path_grow_subs(ruta, e->n_subs)) return;
+    const bp_pt *q = e->pts;
+    for (int s = 0; s < e->n_subs; s++) {
+        int n = (int)(e->subs[s] & 0x7FFFFFFFu);
+        bp_path_move(ruta, q[0].x + tx, q[0].y + ty);
+        bp_pt *d = ruta->pts + ruta->pt_len;
+        for (int k = 1; k < n; k++) {
+            d[k - 1].x = q[k].x + tx;
+            d[k - 1].y = q[k].y + ty;
+        }
+        if (n > 1) {
+            ruta->pt_len += n - 1;
+            ruta->subs[ruta->sub_len - 1].count_closed += (uint32_t)(n - 1);
+            ruta->cur_x = d[n - 2].x;
+            ruta->cur_y = d[n - 2].y;
+        }
+        if (e->subs[s] & BP_SUB_CLOSED_BIT) bp_path_close(ruta);
+        q += n;
+    }
+}
+
+/* Glifos (de la tabla del programa) de una cadena a la espera de ponerse en ella: se ponen por tandas, con
+ * el sitio reservado de una vez en vez de ir creciendo el trayecto. */
+#define KF_TANDA 64
+typedef struct kf_tanda {
+    struct {
+        const kf_plano *e;
+        double tx, ty;
+    } v[KF_TANDA];
+    int n;
+} kf_tanda;
+
+static void kf_tanda_poner(kf_tanda *t, bp_path *ruta) {
+    int64_t pts = 0, subs = 0;
+    for (int i = 0; i < t->n; i++) {
+        pts += t->v[i].e->n_pts;
+        subs += t->v[i].e->n_subs;
+    }
+    if (pts < INT32_MAX / 2 && subs < INT32_MAX / 2) {
+        bp_path_grow_pts(ruta, (int)pts);
+        bp_path_grow_subs(ruta, (int)subs);
+    }
+    for (int i = 0; i < t->n; i++) kf_poner(t->v[i].e, t->v[i].tx, t->v[i].ty, ruta);
+    t->n = 0;
+}
+
 static inline bool kf_mat_ok(bp_mat m) {
     return fabs(m.a) < 1e12 && fabs(m.b) < 1e12 && fabs(m.c) < 1e12 && fabs(m.d) < 1e12 && fabs(m.e) < 1e15 &&
            fabs(m.f) < 1e15;
@@ -1281,6 +1423,10 @@ void bp_kf_trazar(const bp_kf_fuente *f, const uint8_t *bytes, size_t len, const
         bp_mat td = bp_mat_mul(e->tm, e->ctm);
         if (fabs(tam) * hypot(td.c, td.d) < 0.25) pinta = false;
     }
+    /* la cadena entera con el cerrojo del programa: sus cachés de glifos y de contornos aplanados */
+    pthread_mutex_lock(&f->prog->mu);
+    kf_tanda tanda;
+    tanda.n = 0;
     size_t pos = 0;
     while (pos < len) {
         int gid;
@@ -1350,7 +1496,21 @@ void bp_kf_trazar(const bp_kf_fuente *f, const uint8_t *bytes, size_t len, const
                 double mg = e->margen + 2.0;
                 bool fuera = (mxx < -mg || mnx > (double)e->w + mg || mxy < -mg || mny > (double)e->h + mg);
                 bool sano = fabs(mnx) < 1e12 && fabs(mxx) < 1e12 && fabs(mny) < 1e12 && fabs(mxy) < 1e12;
-                if (!fuera && sano && kf_mat_ok(gm)) kf_emitir(g, gm, plano, ruta);
+                if (!fuera && sano && kf_mat_ok(gm)) {
+                    bool ap_temporal = false;
+                    const kf_plano *ap = kf_plano_de(f->prog, gid, g, gm, plano, &ap_temporal);
+                    if (ap && ap_temporal) { /* no cupo en la tabla: se pone ya, tras los pendientes, y se suelta */
+                        kf_tanda_poner(&tanda, ruta);
+                        kf_poner(ap, gm.e, gm.f, ruta);
+                        free((void *)ap);
+                    } else if (ap) {
+                        if (tanda.n == KF_TANDA) kf_tanda_poner(&tanda, ruta);
+                        tanda.v[tanda.n].e = ap;
+                        tanda.v[tanda.n].tx = gm.e;
+                        tanda.v[tanda.n].ty = gm.f;
+                        tanda.n++;
+                    }
+                }
             }
             if (temporal) free(g);
         }
@@ -1360,6 +1520,8 @@ void bp_kf_trazar(const bp_kf_fuente *f, const uint8_t *bytes, size_t len, const
             tx += (w0 * tam + tc + (espacio ? tw : 0.0)) * th;
         }
     }
+    if (tanda.n > 0) kf_tanda_poner(&tanda, ruta);
+    pthread_mutex_unlock(&f->prog->mu);
     if (!(fabs(tx) < 1e15)) tx = 0.0;
     if (!(fabs(ty) < 1e15)) ty = 0.0;
     if (dx) *dx = tx;
