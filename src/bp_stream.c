@@ -2440,7 +2440,7 @@ static int bp_par_on_wave(uint64_t total_out_so_far, void *user_ctx) {
 }
 
 #if defined(KRIPTA_G60)
-/* Kripta Studios G60/G61/G62 (2026-12-18): tubería Deflate continua
+/* Kripta Studios G60/G61 (2026-12-18): tubería Deflate continua
  * y suma por cajas para la imagen gigante, en src/kripta_g60_motor.inc. */
 #include "kripta_g60_motor.inc"
 #endif

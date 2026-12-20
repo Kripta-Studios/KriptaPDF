@@ -50,7 +50,6 @@ static int bp_g60_intentar(bp_par_render_ctx *ctx, bp_doc *doc, size_t off, size
 
     g60_caja caja;
     memset(&caja, 0, sizeof(caja));
-    caja.modo = G60_CAJA_KRET;
     caja.comps = info->comps;
     caja.hilos = 0;
     caja.row_bytes = ctx->row_bytes;
@@ -65,8 +64,6 @@ static int bp_g60_intentar(bp_par_render_ctx *ctx, bp_doc *doc, size_t off, size
     int32_t *run_end = (int32_t *)malloc((size_t)W * sizeof(int32_t));
     int32_t *dyt = (int32_t *)malloc((size_t)H * sizeof(int32_t));
     uint32_t *ancho = (uint32_t *)malloc((size_t)ctx->dst_w * sizeof(uint32_t));
-    uint32_t *wa = NULL, *wy = NULL;
-    uint8_t *valida = NULL;
     int rc = 1;
     uint64_t parar = ctx->stop_out_bytes;
     int64_t filas_lim = ctx->r_vis_max;
@@ -75,11 +72,9 @@ static int bp_g60_intentar(bp_par_render_ctx *ctx, bp_doc *doc, size_t off, size
         goto fin;
     }
 
-    if (caja.modo == G60_CAJA_KRET) {
-        if (!g60_caja_columnas_kret(W, ctx->dst_w, ctx->span_s, ctx->span_e, box_of, run_end, ancho)) goto fin;
-        for (int64_t r = 0; r < H; r++) dyt[r] = r < filas_lim ? bp_g60_dy_fila(ctx, r) : -1;
-        caja.ancho = ancho;
-    }
+    if (!g60_caja_columnas_kret(W, ctx->dst_w, ctx->span_s, ctx->span_e, box_of, run_end, ancho)) goto fin;
+    for (int64_t r = 0; r < H; r++) dyt[r] = r < filas_lim ? bp_g60_dy_fila(ctx, r) : -1;
+    caja.ancho = ancho;
     caja.box_of = box_of;
     caja.run_end = run_end;
     caja.dyt = dyt;
@@ -118,9 +113,6 @@ fin:
     free(run_end);
     free(dyt);
     free(ancho);
-    free(wa);
-    free(wy);
-    free(valida);
     return rc;
 }
 

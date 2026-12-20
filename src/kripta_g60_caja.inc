@@ -1,30 +1,23 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* G60/G61/G62 (Kripta Studios, 2026-12-18): suma por cajas sobre las piezas de la tubería G60.
+/* G60/G61 (Kripta Studios, 2026-12-18): suma por cajas sobre las piezas de la tubería G60.
  * Obra derivada de Kret-PDF-Engine v0.1.0 (no0bie), AGPL-3.0-only. Solo con KRIPTA_G60.
  *
  * Idea (sumas privadas por hilo de la fila de salida en curso, volcado con contador de bytes
  * pendientes por fila, bytes sueltos de un píxel partido entre piezas tratados uno a uno)
  * reimplementada a partir de Quijote 2 v2.0.0, src/imagen.c (MIT, (c) 2026 Damián Verde,
  * github.com/DVerdeV/quijote@76eb41b). Sin código copiado: aquí las fronteras de caja, la
- * correspondencia fila -> fila de salida y el redondeo los decide el llamador (los de Kret
- * para G60/G61; área exacta para G62).
+ * correspondencia fila -> fila de salida y el redondeo los decide el llamador (los de Kret).
  *
- * Modo KRET (G60, G61). Cada columna pertenece a lo sumo a una caja (box_of) y cada fila a lo
+ * Cada columna pertenece a lo sumo a una caja (box_of) y cada fila a lo
  * sumo a una fila de salida (dyt). Se suman enteros sin signo de 64 bits: el resultado no
  * depende del orden ni del reparto en piezas. Al cerrar una fila de salida el número de
  * muestras de la celda es filas(dy) * ancho(caja), lo mismo que cuenta bp_accum_span_rgb.
- * Modo AREA (G62). Columna c: caja box_of[c] con peso wa[c] (ow = entera) y, si wa < ow, la
- * caja siguiente con peso ow - wa. Fila r: dyt[r] con peso wy[r] y, si wy < oh, dyt[r] + 1
- * con oh - wy. Valor final (2S + T) / (2T), T = w * h, el de area.redondear.
  *
- * Cada hilo tiene dos ranuras privadas de fila de salida (en KRET basta una; en AREA una fila
- * fuente puede tocar dos). Se vuelcan al cambiar de fila, al acabar cada parte de la tubería y
+ * Cada hilo tiene dos ranuras privadas de fila de salida. Se vuelcan al cambiar de fila, al acabar cada parte de la tubería y
  * al final. Al volcar se resta del contador de bytes pendientes de la fila; a cero, la fila
  * está completa y se compone (una sola vez) con el callback componer. */
 #ifndef BP_G60_CAJA_INC
 #define BP_G60_CAJA_INC
-
-enum { G60_CAJA_KRET = 0, G60_CAJA_AREA = 1 };
 
 typedef struct g60_ranura_fila {
     int dy;          /* -1 libre */
@@ -41,21 +34,17 @@ typedef struct g60_priv {
 } g60_priv;
 
 typedef struct g60_caja {
-    int modo, comps, hilos;
+    int comps, hilos;
     size_t row_bytes;
     int64_t img_w, img_h;
     int dst_w, dst_h;
     const int32_t *box_of;   /* por columna: celda (puede estar fuera de [0, dst_w)) o -1 */
     const int32_t *run_end;  /* por columna: fin del tramo de columnas enteras de la misma celda */
-    const uint32_t *wa;      /* AREA: peso de la columna en su celda primaria (ow = entera) */
     const int32_t *dyt;      /* por fila: fila de salida (puede estar fuera de [0, dst_h)) */
-    const uint32_t *wy;      /* AREA */
-    uint32_t ow, oh;         /* AREA: pesos completos de columna y de fila */
-    const uint32_t *ancho;   /* KRET: muestras por fila en cada celda */
-    const uint8_t *valida;   /* AREA: celdas con cobertura */
+    const uint32_t *ancho;   /* muestras por fila en cada celda */
     int64_t filas_lim;       /* filas >= filas_lim no cuentan (parada anticipada) */
     uint64_t *faltan;        /* por fila de salida */
-    uint32_t *nfilas;        /* KRET: filas fuente por fila de salida */
+    uint32_t *nfilas;        /* filas fuente por fila de salida */
     uint64_t **acc;          /* por fila de salida: dst_w * 4 compartidas */
     uint8_t *cerrada;
     pthread_mutex_t mu[64];
@@ -200,25 +189,11 @@ static inline void g60_sumar_gris16(const uint16_t *p, size_t n, uint64_t *s, co
 
 static void g60_caja_cerrar(g60_caja *c, int dy, uint64_t *celdas) {
     const int w = c->dst_w;
-    if (c->modo == G60_CAJA_KRET) {
-        const uint64_t nf = c->nfilas[dy];
-        for (int dx = 0; dx < w; dx++) {
-            uint64_t *e = celdas + (size_t)dx * 4u;
-            if (c->comps == 1) e[1] = e[2] = e[0];
-            e[3] = nf * (uint64_t)c->ancho[dx];
-        }
-    } else {
-        const uint64_t t = (uint64_t)c->img_w * (uint64_t)c->img_h;
-        for (int dx = 0; dx < w; dx++) {
-            uint64_t *e = celdas + (size_t)dx * 4u;
-            if (!c->valida[dx]) {
-                e[3] = 0;
-                continue;
-            }
-            for (int k = 0; k < 3; k++) e[k] = (2u * e[k] + t) / (2u * t);
-            if (c->comps == 1) e[1] = e[2] = e[0];
-            e[3] = 1;
-        }
+    const uint64_t nf = c->nfilas[dy];
+    for (int dx = 0; dx < w; dx++) {
+        uint64_t *e = celdas + (size_t)dx * 4u;
+        if (c->comps == 1) e[1] = e[2] = e[0];
+        e[3] = nf * (uint64_t)c->ancho[dx];
     }
     pthread_mutex_lock(&c->comp_mu);
     c->componer(c->ctx, dy, celdas);
@@ -277,21 +252,13 @@ static g60_ranura_fila *g60_caja_ranura(g60_caja *c, g60_priv *v, int dy, int ot
 
 /* Lleva la suma horizontal del segmento a sus filas de salida. */
 static void g60_caja_repartir(g60_caja *c, g60_priv *v, int64_t r, size_t bytes) {
-    const int dy0 = c->dyt[r];
-    const int dos = c->modo == G60_CAJA_AREA && c->wy[r] < c->oh;
-    for (int t = 0; t < 1 + dos; t++) {
-        const int dy = dy0 + t;
-        if (dy < 0 || dy >= c->dst_h) continue;
-        const uint64_t peso = c->modo == G60_CAJA_AREA ? (t ? c->oh - c->wy[r] : c->wy[r]) : 1u;
-        g60_ranura_fila *f = g60_caja_ranura(c, v, dy, dos ? dy0 + 1 - t : -2);
+    const int dy = c->dyt[r];
+    if (dy >= 0 && dy < c->dst_h) {
+        g60_ranura_fila *f = g60_caja_ranura(c, v, dy, -2);
         if (v->lo < f->lo) f->lo = v->lo;
         if (v->hi > f->hi) f->hi = v->hi;
         uint64_t *d = f->s, *h = v->h;
-        if (peso == 1u) {
-            for (size_t k = (size_t)v->lo * 3u; k < (size_t)v->hi * 3u; k++) d[k] += h[k];
-        } else {
-            for (size_t k = (size_t)v->lo * 3u; k < (size_t)v->hi * 3u; k++) d[k] += h[k] * peso;
-        }
+        for (size_t k = (size_t)v->lo * 3u; k < (size_t)v->hi * 3u; k++) d[k] += h[k];
         f->bytes += bytes;
     }
     if (v->lo < v->hi) memset(v->h + (size_t)v->lo * 3u, 0, (size_t)(v->hi - v->lo) * 3u * sizeof(uint64_t));
@@ -302,8 +269,7 @@ static void g60_caja_repartir(g60_caja *c, g60_priv *v, int64_t r, size_t bytes)
 static inline int g60_caja_fila_util(const g60_caja *c, int64_t r) {
     if (r >= c->filas_lim) return 0;
     const int dy = c->dyt[r];
-    if (dy >= 0 && dy < c->dst_h) return 1;
-    return c->modo == G60_CAJA_AREA && c->wy[r] < c->oh && dy + 1 >= 0 && dy + 1 < c->dst_h;
+    return dy >= 0 && dy < c->dst_h;
 }
 
 static inline void g60_caja_tocar(g60_priv *v, int dx) {
@@ -314,21 +280,9 @@ static inline void g60_caja_tocar(g60_priv *v, int dx) {
 /* Un byte suelto (canal k de la columna col). */
 static inline void g60_caja_byte(const g60_caja *c, g60_priv *v, int64_t col, int k, uint64_t x) {
     const int b = c->box_of[col];
-    if (c->modo == G60_CAJA_KRET) {
-        if (b < 0) return;
-        v->h[(size_t)b * 3u + (size_t)k] += x;
-        g60_caja_tocar(v, b);
-        return;
-    }
-    const uint32_t wa = c->wa[col];
-    if (b >= 0 && b < c->dst_w) {
-        v->h[(size_t)b * 3u + (size_t)k] += x * wa;
-        g60_caja_tocar(v, b);
-    }
-    if (wa < c->ow && b + 1 >= 0 && b + 1 < c->dst_w) {
-        v->h[(size_t)(b + 1) * 3u + (size_t)k] += x * (c->ow - wa);
-        g60_caja_tocar(v, b + 1);
-    }
+    if (b < 0) return;
+    v->h[(size_t)b * 3u + (size_t)k] += x;
+    g60_caja_tocar(v, b);
 }
 
 /* Píxeles enteros [c0, c1) de la fila, con p el byte de la columna c0 (8 o 16 bits). */
@@ -342,15 +296,6 @@ static void g60_caja_pixeles(const g60_caja *c, g60_priv *v, int64_t c0, int64_t
         if (fin > c1) fin = c1;
         if (fin <= col) fin = col + 1;
         const size_t off = (size_t)(col - c0) * (size_t)comps;
-        if (c->modo == G60_CAJA_AREA && c->wa[col] < c->ow) {
-            /* columna partida entre dos celdas */
-            for (int k = 0; k < comps; k++) {
-                uint64_t x = p16 ? tabla[p16[off + (size_t)k]] : p8[off + (size_t)k];
-                g60_caja_byte(c, v, col, k, x);
-            }
-            col++;
-            continue;
-        }
         if (b >= 0 && b < c->dst_w) {
             uint64_t s[3] = {0, 0, 0};
             const size_t n = (size_t)(fin - col);
@@ -362,11 +307,7 @@ static void g60_caja_pixeles(const g60_caja *c, g60_priv *v, int64_t c0, int64_t
                 else g60_sumar_gris8(p8 + off, n, s);
             }
             uint64_t *h = v->h + (size_t)b * 3u;
-            if (c->modo == G60_CAJA_AREA) {
-                for (int k = 0; k < comps; k++) h[k] += s[k] * c->ow;
-            } else {
-                for (int k = 0; k < comps; k++) h[k] += s[k];
-            }
+            for (int k = 0; k < comps; k++) h[k] += s[k];
             g60_caja_tocar(v, b);
         }
         col = fin;
@@ -442,7 +383,6 @@ static int g60_caja_iniciar(g60_caja *c) {
             c->faltan[dy] += c->row_bytes;
             c->nfilas[dy]++;
         }
-        if (c->modo == G60_CAJA_AREA && c->wy[r] < c->oh && dy + 1 >= 0 && dy + 1 < h) c->faltan[dy + 1] += c->row_bytes;
     }
     for (int t = 0; t < c->hilos; t++) {
         g60_priv *v = &c->priv[t];
@@ -473,7 +413,7 @@ static int g60_caja_terminar(g60_caja *c, int componer_incompletas) {
         if (!a) continue;
         incompletas++;
         c->acc[dy] = NULL;
-        if (componer_incompletas && c->modo == G60_CAJA_KRET) {
+        if (componer_incompletas) {
             const uint64_t falta_filas = (c->faltan[dy] + c->row_bytes - 1) / c->row_bytes;
             c->nfilas[dy] = c->nfilas[dy] > falta_filas ? c->nfilas[dy] - (uint32_t)falta_filas : 0;
             if (c->nfilas[dy]) g60_caja_cerrar(c, dy, a);
