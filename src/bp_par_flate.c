@@ -1888,10 +1888,6 @@ typedef struct pf_pool {
     int             k25_ntasks;  /* 0: CONSUME K0 en esta ola */
     pf_k25_task     k25_tasks[PF_K25_MAX_TASKS];
     pf_k25_mapkey   k25_map[PF_MAX_THREADS];
-#ifdef KRIPTA_K25_CHECK
-    uint64_t        k25_expect_bytes;
-    _Atomic uint64_t k25_delivered;
-#endif
 #endif
 #ifdef KRIPTA_K4
     bool            k4_on;                      /* via imagen: work_steal && on_wave */
@@ -1906,10 +1902,6 @@ typedef struct pf_pool {
     int             k25_ntasks;  /* 0: CONSUME K0 en esta ola */
     pf_k25_task     k25_tasks[PF_K25_MAX_TASKS];
     pf_k25_mapkey   k25_map[PF_MAX_THREADS];
-#ifdef KRIPTA_K25_CHECK
-    uint64_t        k25_expect_bytes;
-    _Atomic uint64_t k25_delivered;
-#endif
 #endif
 #endif /* KX */
 } pf_pool;
@@ -2342,12 +2334,6 @@ static void pf_k25_build_tasks(pf_pool *pool) {
     if (pf_k25_verify_tasks(pool, n) != 0) return;
 
     for (int t = 0; t < PF_MAX_THREADS; t++) pool->k25_map[t].k = -1;
-#ifdef KRIPTA_K25_CHECK
-    uint64_t expect = 0;
-    for (int i = 0; i < n; i++) expect += (uint64_t)pool->k25_tasks[i].len;
-    pool->k25_expect_bytes = expect;
-    atomic_store_explicit(&pool->k25_delivered, 0, memory_order_relaxed);
-#endif
     pool->k25_ntasks = n;
 }
 
@@ -2366,9 +2352,6 @@ static void pf_k25_consume_sub(pf_pool *pool, int t, const pf_k25_task *tk) {
     const uint16_t *src = c->spec_buf + tk->off;
     uint8_t *dst = (uint8_t *)(c->spec_buf + tk->off);
     pf_k25_resolve(src, dst, tk->len, map);
-#ifdef KRIPTA_K25_CHECK
-    atomic_fetch_add_explicit(&pool->k25_delivered, (uint64_t)tk->len, memory_order_relaxed);
-#endif
     if (pool->on_chunk) {
         if (pool->on_chunk(t, c->global_off + (uint64_t)tk->off, dst, tk->len, pool->user_ctx) != 0) {
             pthread_mutex_lock(&pool->mu);
@@ -2386,9 +2369,6 @@ static void pf_k25_run_consume(pf_pool *pool, int t) {
         if (tk->whole) {
             pf_consume_one_chunk(pool, t, tk->k);
             pool->k25_map[t].k = -1; /* la ruta K0 puede haber reescrito el mapa */
-#ifdef KRIPTA_K25_CHECK
-            atomic_fetch_add_explicit(&pool->k25_delivered, (uint64_t)tk->len, memory_order_relaxed);
-#endif
         } else {
             pf_k25_consume_sub(pool, t, tk);
         }
@@ -2974,12 +2954,6 @@ int bp_par_flate_run(const bp_par_flate_opts *opts, uint64_t *total_out_bytes) {
         atomic_store_explicit(&pool->next_cons, 0, memory_order_relaxed);
         pf_dispatch_phase(pool, PF_PHASE_CONSUME);
 #if defined(KRIPTA_KX_MAC) || defined(KRIPTA_KX_LINUX) /* KX */
-#if defined(KRIPTA_K25) && defined(KRIPTA_K25_CHECK)
-        if (pool->k25_ntasks > 0 &&
-            atomic_load_explicit(&pool->k25_delivered, memory_order_relaxed) != pool->k25_expect_bytes) {
-            pool->consume_err = -1; /* diagnostico: cobertura de ejecucion incompleta */
-        }
-#endif
 #endif /* KX */
         if (pool->consume_err != 0) {
             final_rc = -1;

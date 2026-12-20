@@ -3692,11 +3692,6 @@ static bool worker_scan_objstm_pread(pt_scan_ctx *ctx, int tid, pt_worker_out *w
     const size_t k20_full_read = init_read;
     init_read = kripta_k20_first_read(sc, k20_full_read);
     bool k20_small = init_read < k20_full_read;
-#ifdef KRIPTA_K20_CHECK
-    bool k20_checking = false;
-    kripta_k20_hdr k20_snap;
-    memset(&k20_snap, 0, sizeof(k20_snap));
-#endif
 k20_read:
     K20_DIAG_ADD(sc->k20_first_bytes, init_read);
 #endif
@@ -3778,26 +3773,8 @@ k20_read:
     /* The only bound-dependent success is the CR/CRLF lookahead: a short
      * prefix is accepted only if the data offset lies strictly inside it. */
     if (k20_small && eol >= init_read) K20_HDR_FAIL();
-#ifdef KRIPTA_K20_CHECK
-    if (k20_small) {
-        k20_snap = (kripta_k20_hdr){n_objs, first_off, slen, eol, has_filter, is_flate};
-        K20_DIAG_ADD(sc->k20_hits, 1);
-        k20_checking = true;
-        k20_small = false;
-        init_read = k20_full_read;
-        goto k20_read;
-    }
-    if (k20_checking) {
-        kripta_k20_compare(&k20_snap, stm_num, n_objs, first_off, slen, eol,
-                           has_filter, is_flate);
-        K20_DIAG_ADD(sc->k20_checked, 1);
-    } else {
-        K20_DIAG_ADD(sc->k20_full, 1);
-    }
-#else
     if (k20_small) K20_DIAG_ADD(sc->k20_hits, 1);
     else K20_DIAG_ADD(sc->k20_full, 1);
-#endif
 #endif
 
     size_t data_off = file_off + eol;

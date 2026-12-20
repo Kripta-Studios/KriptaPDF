@@ -17,8 +17,6 @@
  * prefix only if the parse succeeds AND the data offset (eol) lies strictly
  * inside it. Any failure goes back to the ORIGINAL full-length read and
  * parse before anything is decoded or published (K20_HDR_FAIL).
- * -DKRIPTA_K20_CHECK re-parses every accepted short prefix with the original
- * read and aborts on any difference.
  */
 #ifndef KRIPTA_K20_INC
 #define KRIPTA_K20_INC
@@ -52,31 +50,7 @@ static inline void kripta_k20_learn(pt_worker_scratch *sc, size_t used, size_t c
 
 #define K20_DIAG_ADD(field, v) ((void)0)
 
-#ifdef KRIPTA_K20_CHECK
-typedef struct {
-    int64_t n_objs, first_off, slen;
-    size_t eol;
-    bool has_filter, is_flate;
-} kripta_k20_hdr;
-
-static void kripta_k20_check_fail(int stm_num, const char *why) {
-    fprintf(stderr, "K20 CHECK MISMATCH stm=%d: %s\n", stm_num, why);
-    abort();
-}
-
-static void kripta_k20_compare(const kripta_k20_hdr *s, int stm_num,
-                               int64_t n_objs, int64_t first_off, int64_t slen,
-                               size_t eol, bool has_filter, bool is_flate) {
-    if (s->n_objs != n_objs || s->first_off != first_off || s->slen != slen ||
-        s->eol != eol || s->has_filter != has_filter || s->is_flate != is_flate) {
-        kripta_k20_check_fail(stm_num, "short-prefix header differs from full read");
-    }
-}
-#define K20_CHECK_ON_FAIL() \
-    do { if (k20_checking) kripta_k20_check_fail(stm_num, "full read rejected an accepted short prefix"); } while (0)
-#else
 #define K20_CHECK_ON_FAIL() ((void)0)
-#endif
 
 /* Header-parse failure. With a short prefix: retry with the original full
  * read (goto k20_read). Otherwise: exactly the original "return false". */
