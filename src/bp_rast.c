@@ -2804,10 +2804,16 @@ static void raster_aa_segment(bp_surface *surf, const uint8_t *clip_mask,
     double bminy = fmin(p0.y, p1.y) - pad;
     double bmaxy = fmax(p0.y, p1.y) + pad;
 
-    if (bmaxx <= 0.0 || bminx >= (double)surf->w ||
-        bmaxy <= (double)band_y0 || bminy >= (double)band_y1) {
+    if (!(bmaxx > 0.0) || !(bminx < (double)surf->w) ||
+        !(bmaxy > (double)band_y0) || !(bminy < (double)band_y1)) { /* también NaN */
         return;
     }
+    /* Coordenadas infinitas o enormes (una cm hostil): recortar antes de convertir a int, que fuera de rango es UB.
+     * Con valores normales da los mismos bx0..by1 que antes (se recortaban después). */
+    if (bminx < 0.0) bminx = 0.0;
+    if (bmaxx > (double)surf->w) bmaxx = (double)surf->w;
+    if (bminy < (double)band_y0) bminy = (double)band_y0;
+    if (bmaxy > (double)band_y1) bmaxy = (double)band_y1;
 
     int bx0 = (int)floor(bminx);
     int bx1 = (int)ceil(bmaxx);
