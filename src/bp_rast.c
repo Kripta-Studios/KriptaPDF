@@ -2474,6 +2474,126 @@ void bp_a70_fill_band(const bp_path *path, bp_mat ctm, bool even_odd,
     free(edges);
     free(left_w);
 }
+
+/* LD1 (Kripta Studios, 2026-12-20): el relleno de bp_rast_fill_path partido para la lista de dibujo
+ * (kripta_bg1.h). bp_ld_relleno_preparar repite, sin pintar, las decisiones de ruta de bp_rast_fill_path
+ * y copia el path; bp_ld_relleno_aristas construye las aristas como la ruta estándar con una banda de
+ * aristas (build_clipped_edges_band sobre [0, h)); bp_ld_relleno_filas pinta unas filas con
+ * scanline_fill_worker, como cuando K0 reparte esas filas entre hilos. */
+struct bp_ld_relleno {
+    bp_path path; /* copia, hasta construir las aristas */
+    bp_mat ctm;
+    int w, h;
+    bool even_odd;
+    float r, g, b, a;
+    bp_blend_mode bm;
+    bp_edge *edges;
+    int ne, y0, y1;
+    int *left_w;
+};
+
+bp_ld_relleno *bp_ld_relleno_preparar(const bp_path *path, bp_mat ctm, bool even_odd,
+                                      float r, float g, float b, float a, bp_blend_mode bm,
+                                      int w, int h, int num_threads, int *x0, int *x1, bool *nada) {
+    *nada = false;
+    if (path->sub_len == 0 || w <= 0 || h <= 0 || a <= 1e-7f) {
+        *nada = true;
+        return NULL;
+    }
+    if (path->sub_len == 1 && BP_SUB_COUNT(&path->subs[0]) >= 3 && BP_SUB_COUNT(&path->subs[0]) <= 16) {
+        int n = BP_SUB_COUNT(&path->subs[0]);
+        double minx = 1e300, miny = 1e300, maxx = -1e300, maxy = -1e300;
+        for (int i = 0; i < n; i++) {
+            bp_pt sp = path->pts[path->subs[0].start + i];
+            double dx, dy;
+            bp_mat_apply(ctm, sp.x, sp.y, &dx, &dy);
+            if (dx < minx) minx = dx;
+            if (dx > maxx) maxx = dx;
+            if (dy < miny) miny = dy;
+            if (dy > maxy) maxy = dy;
+        }
+        if (maxx <= 0.0 || minx >= (double)w || maxy <= 0.0 || miny >= (double)h) {
+            *nada = true;
+            return NULL;
+        }
+        if (maxx - minx <= 1.2 && maxy - miny <= 1.2) return NULL; /* polígono de un píxel */
+    }
+    if (path->sub_len >= 1000 || path->k27) return NULL;          /* try_fast_thin_fill, K27 */
+    if (h <= 65535 && w <= (1 << 26) && ov2_caro(path, ctm, h)) return NULL; /* OV2 */
+    if (path->pt_len >= 200000 && h >= 256 && num_threads <= 2) return NULL;  /* bandas de aristas */
+    if (path->pt_len > (1 << 20)) return NULL;
+    bp_ld_relleno *f = (bp_ld_relleno *)calloc(1, sizeof(*f));
+    if (!f) return NULL;
+    f->path.pts = (bp_pt *)malloc((size_t)(path->pt_len > 0 ? path->pt_len : 1) * sizeof(bp_pt));
+    f->path.subs = (bp_subpath *)malloc((size_t)path->sub_len * sizeof(bp_subpath));
+    if (!f->path.pts || !f->path.subs) {
+        bp_ld_relleno_liberar(f);
+        return NULL;
+    }
+    if (path->pt_len > 0) memcpy(f->path.pts, path->pts, (size_t)path->pt_len * sizeof(bp_pt));
+    memcpy(f->path.subs, path->subs, (size_t)path->sub_len * sizeof(bp_subpath));
+    f->path.pt_len = f->path.pt_cap = path->pt_len;
+    f->path.sub_len = f->path.sub_cap = path->sub_len;
+    f->ctm = ctm;
+    f->w = w;
+    f->h = h;
+    f->even_odd = even_odd;
+    f->r = r; f->g = g; f->b = b; f->a = a;
+    f->bm = bm;
+    /* columnas a las que puede llegar: la caja de los puntos con holgura */
+    double bx0 = 1e300, bx1 = -1e300;
+    for (int i = 0; i < path->pt_len; i++) {
+        double dx = ctm.a * path->pts[i].x + ctm.c * path->pts[i].y + ctm.e;
+        if (dx < bx0) bx0 = dx;
+        if (dx > bx1) bx1 = dx;
+    }
+    *x0 = 0;
+    *x1 = w;
+    if (bx0 <= bx1 && bx0 > -1e9 && bx1 < 1e9) {
+        double c0 = floor(bx0) - 2.0, c1 = ceil(bx1) + 3.0;
+        if (c0 > 0.0) *x0 = c0 > (double)w ? w : (int)c0;
+        if (c1 < (double)w) *x1 = c1 < 0.0 ? 0 : (int)c1;
+    }
+    return f;
+}
+
+void bp_ld_relleno_aristas(bp_ld_relleno *f, int *y0, int *y1) {
+    f->edges = build_clipped_edges_band(&f->path, f->ctm, f->w, 0, f->h, &f->ne, &f->y0, &f->y1, &f->left_w, true);
+    if ((!f->edges && !f->left_w) || f->y0 >= f->y1) {
+        free(f->edges);
+        free(f->left_w);
+        f->edges = NULL;
+        f->left_w = NULL;
+        f->y0 = f->y1 = 0;
+    }
+    free(f->path.pts);
+    free(f->path.subs);
+    f->path.pts = NULL;
+    f->path.subs = NULL;
+    *y0 = f->y0;
+    *y1 = f->y1;
+}
+
+void bp_ld_relleno_filas(const bp_ld_relleno *f, bp_surface *surf, int Y0, int Y1) {
+    int ty0 = f->y0 > Y0 ? f->y0 : Y0;
+    int ty1 = f->y1 < Y1 ? f->y1 : Y1;
+    if (ty0 >= ty1) return;
+    scanline_fill_task t = {
+        f->edges, f->ne, f->left_w, 0, f->even_odd, ty0, ty1, surf->w,
+        surf, NULL, NULL, f->r, f->g, f->b, f->a, f->bm
+    };
+    scanline_fill_worker(&t);
+}
+
+void bp_ld_relleno_liberar(bp_ld_relleno *f) {
+    if (!f) return;
+    free(f->edges);
+    free(f->left_w);
+    free(f->path.pts);
+    free(f->path.subs);
+    free(f);
+}
+
 #endif /* A70 */
 void bp_rast_clip_path(const bp_path *path, bp_mat ctm, bool even_odd,
                        uint8_t *clip_mask, int w, int h) {

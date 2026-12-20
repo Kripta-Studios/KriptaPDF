@@ -774,6 +774,20 @@ bool bp_a70_stroke_band(const bp_path *path, bp_mat ctm,
                         float r, float g, float b, float a, bp_blend_mode bm,
                         const uint8_t *clip_mask, bp_surface *surf, int band_y0, int band_y1,
                         bool check_only, double *half_w_out);
+/* LD1 (Kripta Studios, 2026-12-20): piezas por franjas de la lista de dibujo de BG1 (kripta_bg1.inc).
+ * bp_ld_relleno_preparar decide, sin pintar, lo que haría bp_rast_fill_path con estos argumentos: si
+ * iría por la ruta estándar con una banda de aristas, copia el path y devuelve el relleno (y en *x0, *x1
+ * las columnas a las que puede llegar); si no pintaría nada, NULL con *nada = true; si iría por otra
+ * ruta (polígono de un píxel, relleno fino, K27, OV2, bandas de aristas) o falta memoria, NULL. */
+typedef struct bp_ld_relleno bp_ld_relleno;
+bp_ld_relleno *bp_ld_relleno_preparar(const bp_path *path, bp_mat ctm, bool even_odd,
+                                      float r, float g, float b, float a, bp_blend_mode bm,
+                                      int w, int h, int num_threads, int *x0, int *x1, bool *nada);
+/* Las aristas (una vez, en cualquier hilo) y las filas [*y0, *y1) a las que llega el relleno. */
+void bp_ld_relleno_aristas(bp_ld_relleno *f, int *y0, int *y1);
+/* El relleno, solo en las filas [Y0, Y1) de surf (la superficie o una vista con sus coordenadas). */
+void bp_ld_relleno_filas(const bp_ld_relleno *f, bp_surface *surf, int Y0, int Y1);
+void bp_ld_relleno_liberar(bp_ld_relleno *f);
 #endif /* A70 */
 /* bp_render.c */
 int bp_exec_content_stream(bp_doc *doc, bp_arena *arena,
