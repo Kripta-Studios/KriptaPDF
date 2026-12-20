@@ -36,6 +36,12 @@ Opciones de libdeflate (`cmake/kripta_kx.cmake`; sin red):
 
 Variables de entorno que lee el motor: `KRET_PDF_THREADS` (número de hilos) y `KRET_PDF_MEM_MB` (límite de memoria).
 
+## Comprobaciones
+
+`python3 tools/comprobar_macros.py` comprueba, sin compilar, que `src/kripta_profile.h` es la única fuente de las macros `KRIPTA_*` (nadie más las define, todas están en su lista `#error` y todas se usan), que no queda ninguna `KRIPTA_*` que nada defina, que los comentarios no citan documentos internos y que el número de condicionales de preprocesador no sube de su tope. Sale con 1 si algo falla.
+
+La exactitud y el tiempo se validan con la puerta RGB y las mediciones en frío de PDF Arena.
+
 ## Créditos y licencia
 
 - kret-pdf-engine, © no0bie, AGPL-3.0-only: la base (v0.1.0) y el código adaptado de la etiqueta `arena-5f0974a`.

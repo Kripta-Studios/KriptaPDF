@@ -70,7 +70,6 @@
     defined(KRIPTA_K31) || \
     defined(KRIPTA_K35) || \
     defined(KRIPTA_K35_MIN_OUT) || \
-    defined(KRIPTA_K35_SINGLES) || \
     defined(KRIPTA_K36) || \
     defined(KRIPTA_K36_SLOTS) || \
     defined(KRIPTA_K4) || \
@@ -101,7 +100,6 @@
     defined(KRIPTA_OV2_MIN_ACT) || \
     defined(KRIPTA_OV2_PAREJAS) || \
     defined(KRIPTA_OV2_RAMPA) || \
-    defined(KRIPTA_OV2_SUB) || \
     defined(KRIPTA_OV2_TROZO) || \
     defined(KRIPTA_P6) || \
     defined(KRIPTA_P6_FM) || \
@@ -142,7 +140,6 @@
 #define KRIPTA_K4 1
 #define KRIPTA_K35 1
 #define KRIPTA_K35_MIN_OUT 0
-#define KRIPTA_K35_SINGLES 1
 #define KRIPTA_K40 1
 #define KRIPTA_K28 15
 #define KRIPTA_G60 1
@@ -175,7 +172,6 @@
 #define KRIPTA_OV2_MIN_ACT 8192
 #define KRIPTA_OV2_FILAS 32
 #define KRIPTA_OV2_TROZO 65536
-#define KRIPTA_OV2_SUB 1
 #define KRIPTA_OV2_EMPINADA 1
 #define KRIPTA_OV2_PAREJAS 1
 #define KRIPTA_OV2_LOTE_MIB 64

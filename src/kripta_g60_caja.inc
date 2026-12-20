@@ -7,7 +7,7 @@
  * reimplementada a partir de Quijote 2 v2.0.0, src/imagen.c (MIT, (c) 2026 Damián Verde,
  * github.com/DVerdeV/quijote@76eb41b). Sin código copiado: aquí las fronteras de caja, la
  * correspondencia fila -> fila de salida y el redondeo los decide el llamador (los de Kret
- * para G60/G61; área exacta de calidad/gigapixel/area.py para G62).
+ * para G60/G61; área exacta para G62).
  *
  * Modo KRET (G60, G61). Cada columna pertenece a lo sumo a una caja (box_of) y cada fila a lo
  * sumo a una fila de salida (dyt). Se suman enteros sin signo de 64 bits: el resultado no

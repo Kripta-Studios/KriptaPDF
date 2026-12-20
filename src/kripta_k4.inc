@@ -41,10 +41,8 @@
  * entrelazarse con el otro tramo del par. Sin la macro este fichero compila
  * exactamente como G4..
  *   KRIPTA_K35_MIN_OUT=N  out_pos minimo para entrar en el carril con
- *                         seguimiento (0 por defecto; 32768 evita la primera
- *                         ventana; SIZE_MAX lo anula: control A/A de K35).
- *   KRIPTA_K35_SINGLES=0  los tramos sueltos siguen por la ruta original
- *                         (1 por defecto: van por pf_k4_drive en solitario).
+ *                         seguimiento (el perfil fija 0).
+ * Los tramos sueltos van por pf_k4_drive en solitario (K35_SINGLES).
  */
 
 #ifdef KRIPTA_K35

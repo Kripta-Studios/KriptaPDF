@@ -28,7 +28,7 @@
  * de los hilos). Cada franja la pinta un solo hilo, que recorre las aristas en el orden del path:
  * cada celda recibe las mismas sumas en el mismo orden con cualquier número de hilos.
  *
- * Variante KRIPTA_OV2_SUB (opcional): si todos los subpaths encierran área del mismo signo, la
+ * Por subpaths (OV2_SUB): si todos los subpaths encierran área del mismo signo, la
  * regla es no nula, el alfa es 1 y el modo normal, cada subpath se resuelve por separado y se
  * combinan como capas del mismo color (1 - prod(1 - c_i)), como pintarlos uno tras otro. */
 #ifndef BP_OV2_INC
