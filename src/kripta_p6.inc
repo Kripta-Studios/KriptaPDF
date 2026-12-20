@@ -35,13 +35,7 @@
 #ifndef BP_P6_FM_MASCARA
 #define BP_P6_FM_MASCARA 0x7FFu
 #endif
-#if defined(KRIPTA_Q1_MASK5)
-/* Q1_MASK5 (Kripta Studios, 2026-12-19; contra_q2_q1/RESULTADO_Q2.md §2): también el sitio 5 (luminosidad de
- * una superficie float) se reparte entre hilos, aunque el perfil lo deje en serie. */
-#define BP_P6_FM(k) (((((unsigned)(BP_P6_FM_MASCARA)) | 0x20u) >> (k)) & 1u)
-#else
 #define BP_P6_FM(k) ((((unsigned)(BP_P6_FM_MASCARA)) >> (k)) & 1u)
-#endif
 #endif
 
 #if defined(__GNUC__) || defined(__clang__)

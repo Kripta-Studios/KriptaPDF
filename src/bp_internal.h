@@ -748,14 +748,4 @@ void bp_fijo_comp_surf_filas(bp_surface *dst, const bp_surface *src, const float
 void *bp_fijo_explorar_ini(bp_doc *doc, const bp_val *resources, int num_threads);
 void bp_fijo_explorar_fin(void *ex);
 #endif
-#if defined(KRIPTA_FIJO_REUSO) /* FIJO (fijo_f1): reserva de bloques grandes; ver src/kripta_fijo.inc */
-void *bp_fijo_malloc(size_t n);
-void *bp_fijo_calloc(size_t a, size_t b);
-void *bp_fijo_realloc(void *p, size_t n);
-void bp_fijo_free(void *p);
-#define malloc(n) bp_fijo_malloc(n)
-#define calloc(a, b) bp_fijo_calloc((a), (b))
-#define realloc(p, n) bp_fijo_realloc((p), (n))
-#define free(p) bp_fijo_free(p)
-#endif
 #endif /* BP_INTERNAL_H */

@@ -47,7 +47,6 @@
     defined(KRIPTA_K42) || \
     defined(KRIPTA_K42_MAXT) || \
     defined(KRIPTA_K42_MIN_WORK) || \
-    defined(KRIPTA_K42_SERIAL) || \
     defined(KRIPTA_K35) || \
     defined(KRIPTA_K35_MIN_OUT) || \
     defined(KRIPTA_K35_SINGLES) || \
@@ -58,7 +57,6 @@
     defined(KRIPTA_K5C) || \
     defined(KRIPTA_G60) || \
     defined(KRIPTA_G61) || \
-    defined(KRIPTA_G62) || \
     defined(KRIPTA_G60_ZONA_KIB) || \
     defined(KRIPTA_G63_CAB) || \
     defined(KRIPTA_G63_NUCLEO) || \
@@ -94,15 +92,12 @@
     defined(KRIPTA_OF1_PS) || \
     defined(KRIPTA_OF1_LD) || \
     defined(KRIPTA_OF1_SH1P) || \
-    defined(KRIPTA_Q1_PSLIN) || \
     defined(KRIPTA_Q1_PSMEM) || \
     defined(KRIPTA_F2_BLOQUE) || \
     defined(KRIPTA_F2_SONDA) || \
     defined(KRIPTA_F2_ANGULO) || \
     defined(KRIPTA_F2_MEZCLA) || \
-    defined(KRIPTA_F2_SINFILTRO) || \
     defined(KRIPTA_Q1_TEXBIL) || \
-    defined(KRIPTA_Q1_MASK5) || \
     defined(KRIPTA_C1) || \
     defined(KRIPTA_C1_OPS) || \
     defined(KRIPTA_C1_FILAS) || \
@@ -117,11 +112,8 @@
     defined(KRIPTA_KP_TROZOS) || \
     defined(KRIPTA_KP2_CEB) || \
     defined(KRIPTA_KP2_FIRM) || \
-    defined(KRIPTA_KP2_W0) || \
-    defined(KRIPTA_KP2_WS) || \
     defined(KRIPTA_KP2_SLOTS) || \
     defined(KRIPTA_KP2_SLOTS_T) || \
-    defined(KRIPTA_KP2_PAR) || \
     defined(KRIPTA_G4_OCLU_BLQ) || \
     defined(KRIPTA_G4_OCLU_FRANJA_LOG2) || \
     defined(KRIPTA_G4_OCLU_MAX_MIB) || \
@@ -135,11 +127,6 @@
     defined(KRIPTA_OV2_PAREJAS) || \
     defined(KRIPTA_OV2_LOTE_MIB) || \
     defined(KRIPTA_OV2_RAMPA) || \
-    defined(KRIPTA_FIJO_QOS) || \
-    defined(KRIPTA_FIJO_REUSO) || \
-    defined(KRIPTA_FIJO_REUSO_MIB) || \
-    defined(KRIPTA_FIJO_F1WS) || \
-    defined(KRIPTA_FIJO_FONDO) || \
     defined(KRIPTA_FIJO_FONDO_PX) || \
     defined(KRIPTA_FIJO_OBJSTM) || \
     defined(KRIPTA_FIJO_FRANJAS) || \
@@ -148,12 +135,9 @@
     defined(KRIPTA_BZ_TRAMOS) || \
     defined(KRIPTA_BAO_SLOTS) || \
     defined(KRIPTA_A2) || \
-    defined(KRIPTA_A2_SOLO_RECTS) || \
-    defined(KRIPTA_A2_SOLO_CURVAS) || \
     defined(KRIPTA_H1_IDX) || \
     defined(KRIPTA_AO_TROZO_KIB) || \
     defined(KRIPTA_AO_VENT) || \
-    defined(KRIPTA_AO_RESTA) || \
     defined(KRIPTA_AO_ZONA_KIB) || \
     defined(KRIPTA_AO_MIN_KIB) || \
     defined(KRIPTA_G2_FUSION_MAX_PX) || \

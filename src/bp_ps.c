@@ -481,7 +481,7 @@ static uint64_t of1_ps_hash(const uint8_t *p, size_t n, int depth) {
 }
 #endif
 
-#if defined(KRIPTA_Q1_PSLIN) || defined(KRIPTA_Q1_PSMEM)
+#if defined(KRIPTA_Q1_PSMEM)
 #include "kripta_q1_ps.inc"
 #endif
 
@@ -506,17 +506,6 @@ static bool ps_parse_proc(const uint8_t *src, size_t len, size_t *pos, ps_ast_no
             scr->len = base;
             return false;
         }
-#ifdef KRIPTA_Q1_PSLIN
-        /* Q1_PSLIN: tramo de línea del nivel 0 ya analizado (kripta_q1_ps.inc). */
-        if (depth == 0 && q1_psl.tabla) {
-            int q1_r = q1_psl_paso(src, len, pos, arena, scr);
-            if (q1_r < 0) {
-                scr->len = base;
-                return false;
-            }
-            if (q1_r > 0) continue;
-        }
-#endif
         uint8_t c = src[*pos];
         if (c == '}') {
             (*pos)++;
@@ -651,20 +640,6 @@ static bool ps_parse_program(const uint8_t *src, size_t len, ps_ast_node *root,
             }
             q1_psm.activo = 0;
             q1_psm.trozo = NULL;
-            return q1_ok;
-        }
-    }
-#endif
-#ifdef KRIPTA_Q1_PSLIN
-    /* Q1_PSLIN: con la memoria encendida se vuelve a entrar aquí (q1_psl.tabla ya no es NULL). */
-    if (len >= Q1_PSL_MIN_PROG && !q1_psl.tabla) {
-        q1_psl_entrada *q1_t = (q1_psl_entrada *)calloc(Q1_PSL_HUECOS, sizeof(q1_psl_entrada));
-        if (q1_t) {
-            memset(&q1_psl, 0, sizeof(q1_psl));
-            q1_psl.tabla = q1_t;
-            bool q1_ok = ps_parse_program(src, len, root, arena, scr);
-            memset(&q1_psl, 0, sizeof(q1_psl));
-            free(q1_t);
             return q1_ok;
         }
     }

@@ -35,8 +35,6 @@
  *                        = N*(nthreads-1), mismo volumen de ola y t0_chunk.
  *   KRIPTA_K4_LANES=1    control A/A: mismo plan/geometria, cada par se
  *                        decodifica A y luego B con pf_spec_and_zng_decode.
- *   KRIPTA_K4_PAIR_ALL   experimento: empareja todos los tramos posibles
- *                        (mide s aislado; no es la politica de produccion).
  *
  * K35 (Kripta Studios, 2026-12-18, AGPL-3.0-only; opcional, -DKRIPTA_K35
  * junto a -DKRIPTA_K4): prologo con marcadores dentro de los carriles. El
@@ -1158,13 +1156,9 @@ static void pf_k4_plan(pf_pool *pool) {
     int W = pool->t_act - 1;
     int P = 0;
     if (R >= 2) {
-#ifdef KRIPTA_K4_PAIR_ALL
-        P = R / 2;
-#else
         if (W < 1) W = 1;
         if (R > W) P = R - W;
         if (P > R / 2) P = R / 2;
-#endif
     }
     int n = 0, k = 1;
     for (int i = 0; i < P; i++, k += 2) {

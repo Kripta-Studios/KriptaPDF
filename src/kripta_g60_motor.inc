@@ -1,12 +1,11 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* G60/G61/G62 (Kripta Studios, 2026-12-18): enganche de la tubería continua en la ruta de la
+/* G60/G61 (Kripta Studios, 2026-12-18): enganche de la tubería continua en la ruta de la
  * imagen gigante de bp_stream.c. Obra derivada de Kret-PDF-Engine v0.1.0 (no0bie).
  * bp_stream.c lo incluye solo con KRIPTA_G60, justo antes de bp_render_giant_par_flate, que lo
  * llama en lugar de bp_par_flate_run cuando aplica (y si no, devuelve 1 sin haber tocado nada).
  *
  * G60: decodifica con kripta_g60_flujo.inc y suma por cajas en piezas de 8 KiB resueltas.
  * G61: igual, pero suma directamente los símbolos de 16 bits con la tabla de la ventana.
- * G62: G60 con filtro de área exacta (solo si la imagen cae en una rejilla entera del destino).
  * Las cajas de G60/G61 son los tramos [span_s, span_e) que ya calculó bp_compute_axis_spans
  * para este ctx, y la fila de salida de cada fila fuente se calcula con la misma expresión
  * que bp_par_process_row; la celda se compone con el mismo bp_composite_accum_row. */
@@ -15,12 +14,6 @@
 
 #if defined(KRIPTA_G61) && !defined(KRIPTA_G60)
 #error "KRIPTA_G61 requiere KRIPTA_G60"
-#endif
-#if defined(KRIPTA_G62) && !defined(KRIPTA_G60)
-#error "KRIPTA_G62 requiere KRIPTA_G60"
-#endif
-#if defined(KRIPTA_G61) && defined(KRIPTA_G62)
-#error "KRIPTA_G61 y KRIPTA_G62 son variantes excluyentes"
 #endif
 
 #define G60_PREAD(fd, dst, n, off) bp_pread_fd((fd), (dst), (n), (off))
@@ -44,15 +37,6 @@ static int bp_g60_dy_fila(const bp_par_render_ctx *c, int64_t r) {
     int dy = (int)floor(py) - c->dy0;
     return (dy >= 0 && dy < c->dst_h) ? dy : -1;
 }
-
-#if defined(KRIPTA_G62)
-static int bp_g62_entero(double x, int64_t *out) {
-    double r = floor(x + 0.5);
-    if (!(fabs(x - r) <= 1e-6 * (fabs(x) > 1.0 ? fabs(x) : 1.0))) return 0;
-    *out = (int64_t)r;
-    return 1;
-}
-#endif
 
 /* 0 hecho, -1 error, 1 no aplica (no se ha leído ni compuesto nada). */
 static int bp_g60_intentar(bp_par_render_ctx *ctx, bp_doc *doc, size_t off, size_t src_len, bool use_pread,
@@ -94,50 +78,6 @@ static int bp_g60_intentar(bp_par_render_ctx *ctx, bp_doc *doc, size_t off, size
         goto fin;
     }
 
-#if defined(KRIPTA_G62)
-    {
-        /* Rejilla entera: la imagen cubre [e, e + a) x [f + d, f) con a, -d, e, f enteros,
-         * a > 0, d < 0 (fila 0 arriba), reducción en los dos ejes y sin /Decode. Si no, G60. */
-        int64_t a, d, e, f;
-        if (!ctx->apply_decode && bp_g62_entero(ctx->ctm.a, &a) && bp_g62_entero(ctx->ctm.d, &d) &&
-            bp_g62_entero(ctx->ctm.e, &e) && bp_g62_entero(ctx->ctm.f, &f) && a > 0 && d < 0 && a <= W && -d <= H &&
-            (uint64_t)W * (uint64_t)H <= (UINT64_MAX / 2u - 1u) / 255u / (uint64_t)a) {
-            wa = (uint32_t *)malloc((size_t)W * sizeof(uint32_t));
-            wy = (uint32_t *)malloc((size_t)H * sizeof(uint32_t));
-            valida = (uint8_t *)malloc((size_t)ctx->dst_w);
-            if (!wa || !wy || !valida) {
-                rc = -1;
-                goto fin;
-            }
-            const int64_t ow = a, oh = -d;
-            const int64_t base_x = e - ctx->dx0, base_y = f + d - ctx->dy0;
-            g60_caja_eje_area(W, ow, (int)base_x, box_of, wa);
-            g60_caja_tramos_area(W, (uint32_t)ow, box_of, wa, run_end);
-            g60_caja_eje_area(H, oh, (int)base_y, dyt, wy);
-            for (int dx = 0; dx < ctx->dst_w; dx++) {
-                int64_t X = (int64_t)dx - base_x;
-                valida[dx] = (uint8_t)(X >= 0 && X < ow);
-            }
-            /* filas que tocan alguna fila de salida visible */
-            int64_t i_hi = (int64_t)ctx->dst_h - base_y;
-            if (i_hi > oh) i_hi = oh;
-            int64_t jmax = i_hi <= 0 ? 0 : (i_hi * H + oh - 1) / oh;
-            if (jmax > H) jmax = H;
-            filas_lim = jmax;
-            parar = (uint64_t)jmax * (uint64_t)ctx->row_bytes;
-            caja.modo = G60_CAJA_AREA;
-            caja.ow = (uint32_t)ow;
-            caja.oh = (uint32_t)oh;
-            caja.wa = wa;
-            caja.wy = wy;
-            caja.valida = valida;
-            if (parar == 0) {
-                rc = 0; /* nada visible */
-                goto fin;
-            }
-        }
-    }
-#endif
     if (caja.modo == G60_CAJA_KRET) {
         if (!g60_caja_columnas_kret(W, ctx->dst_w, ctx->span_s, ctx->span_e, box_of, run_end, ancho)) goto fin;
         for (int64_t r = 0; r < H; r++) dyt[r] = r < filas_lim ? bp_g60_dy_fila(ctx, r) : -1;

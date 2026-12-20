@@ -136,10 +136,6 @@ static void *bp_k42_worker(void *arg) {
 
 /* Number of bands for this flush, or 1 to keep the K0 serial path. */
 static int bp_k42_plan(const bp_rect_batch *rb, const bp_surface *surf, int num_threads) {
-#ifdef KRIPTA_K42_SERIAL
-    (void)rb; (void)surf; (void)num_threads;
-    return 1;
-#else
     if (num_threads < 2 || rb->len <= 0 || surf->w <= 0 || surf->h < 2 * BP_K42_MIN_ROWS) return 1;
     uint64_t npx = (uint64_t)surf->w * (uint64_t)surf->h;
     uint64_t work = (uint64_t)rb->len * BP_K42_RECT_COST + npx;
@@ -149,7 +145,6 @@ static int bp_k42_plan(const bp_rect_batch *rb, const bp_surface *surf, int num_
     uint64_t by_work = work / ((uint64_t)KRIPTA_K42_MIN_WORK / 2u);
     if ((uint64_t)nt > by_work) nt = (int)by_work;
     return nt < 2 ? 1 : nt;
-#endif
 }
 
 /* Returns false only when the coverage plane cannot be allocated, as K0 does. */

@@ -51,11 +51,7 @@
 #else
 #define AO_VENT 16
 #endif
-#if defined(KRIPTA_AO_RESTA)
-#define AO_RESTA KRIPTA_AO_RESTA
-#else
 #define AO_RESTA 2
-#endif
 #if defined(KRIPTA_AO_ZONA_KIB)
 #define AO_ZONA ((size_t)KRIPTA_AO_ZONA_KIB * 1024u)
 #else

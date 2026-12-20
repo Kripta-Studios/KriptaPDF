@@ -97,9 +97,6 @@ static inline double f1_trig_bound(double x, int cos_) {
 #ifndef F1B_PWS
 #define F1B_PWS 3
 #endif
-#if defined(KRIPTA_F2_SINFILTRO) && !defined(F1B_FILTRO)
-#define F1B_FILTRO 0   /* F2: sin la cota previa de sin|cos (con F1B_SIN el seno propio ya es tan barato como la cota) */
-#endif
 #ifndef F1B_FILTRO
 #define F1B_FILTRO 1
 #endif
@@ -1708,59 +1705,6 @@ static void f1_sh1_rows_buf(const sh_type1_ctx *ctx, f1_sh1_buf *B, int y0, int 
     }
 }
 
-#if defined(KRIPTA_FIJO_F1WS)
-/* FIJO F1WS (fijo_f1, 2026-12-19): con OF1_SH1P cada trozo de 2 filas pedía y soltaba la memoria de trabajo
- * (unos 9 MB: páginas nuevas en cada trozo). Aquí cada hilo guarda la suya (clave de pthread, se libera al acabar
- * el hilo) y la reutiliza mientras el ancho de la superficie no cambie; los registros crecen si hace falta, como en
- * sh1_worker. Misma memoria de trabajo que la ruta de un solo hilo: mismos píxeles. */
-typedef struct f1_fijo_ranura { f1_sh1_buf *b; size_t cap; } f1_fijo_ranura;
-static pthread_key_t f1_fijo_clave;
-static pthread_once_t f1_fijo_una = PTHREAD_ONCE_INIT;
-static bool f1_fijo_clave_ok;
-static void f1_fijo_soltar(void *p) {
-    f1_fijo_ranura *r = (f1_fijo_ranura *)p;
-    if (!r) return;
-    f1_sh1_buf_free(r->b);
-    free(r);
-}
-static void f1_fijo_ini(void) { f1_fijo_clave_ok = pthread_key_create(&f1_fijo_clave, f1_fijo_soltar) == 0; }
-static bool render_sh1_rows_f1(const sh_type1_ctx *ctx, int y0, int y1) {
-    (void)pthread_once(&f1_fijo_una, f1_fijo_ini);
-    f1_fijo_ranura *r = f1_fijo_clave_ok ? (f1_fijo_ranura *)pthread_getspecific(f1_fijo_clave) : NULL;
-    if (f1_fijo_clave_ok && !r) {
-        r = (f1_fijo_ranura *)calloc(1, sizeof(*r));
-        if (r && pthread_setspecific(f1_fijo_clave, r) != 0) {
-            free(r);
-            r = NULL;
-        }
-    }
-    size_t cap = (size_t)ctx->surf->w * F1_ROWS;
-    if (r && r->b && r->cap != cap) {
-        f1_sh1_buf_free(r->b);
-        r->b = NULL;
-    }
-    if (r && r->b) {
-        bool ok = true;
-        for (int c = 0; ok && c < ctx->n_funcs; c++) {
-            const bp_ps_prog *pg = ctx->funcs[c]->u.t4.prog;
-            for (int i = 0; ok && i < pg->f1_n; i++) ok = f1_ws_regs(&r->b->ws, pg->f1_seqs[i].n_regs);
-        }
-        if (!ok) return false;   /* nada dibujado todavía: lo hace render_sh1_rows de K0 */
-    } else {
-        f1_sh1_buf *b = f1_sh1_buf_new(ctx);
-        if (!b) return false;
-        if (!r) {                /* sin clave: como el original */
-            f1_sh1_rows_buf(ctx, b, y0, y1);
-            f1_sh1_buf_free(b);
-            return true;
-        }
-        r->b = b;
-        r->cap = cap;
-    }
-    f1_sh1_rows_buf(ctx, r->b, y0, y1);
-    return true;
-}
-#else
 static bool render_sh1_rows_f1(const sh_type1_ctx *ctx, int y0, int y1) {
     f1_sh1_buf *b = f1_sh1_buf_new(ctx);
     if (!b) return false;   /* nada dibujado todavía: lo hace render_sh1_rows de K0 */
@@ -1768,4 +1712,3 @@ static bool render_sh1_rows_f1(const sh_type1_ctx *ctx, int y0, int y1) {
     f1_sh1_buf_free(b);
     return true;
 }
-#endif /* KRIPTA_FIJO_F1WS */

@@ -779,7 +779,7 @@ static void e1_fuse(e1_low *L, const int *out_v, int n_out) {
 /* Cadenas de LMOD_SC encadenadas como una recurrencia de dos términos (r, l) -> ((r*r + l + k) mod D, r):
  * paso j lee a = d(j-1) y c = d(j-2) (j = 1: c = a del paso 0). Los valores intermedios que solo usa la
  * cadena no se escriben: el lote recorre los pasos con r y l en registros. */
-#if defined(KRIPTA_E1_CADENA) || defined(KRIPTA_KP_CADENA)
+#if defined(KRIPTA_KP_CADENA)
 static void e1_paso_add(e1_low *L, const e1_vins *q) {
     if (L->nps == L->cps) {
         int nc = L->cps ? L->cps * 2 : 1024;
@@ -790,51 +790,6 @@ static void e1_paso_add(e1_low *L, const e1_vins *q) {
     }
     e1_paso s = {(uint32_t)q->k2, q->m, (uint32_t)q->k, q->sh};
     L->ps[L->nps++] = s;
-}
-#endif
-
-#if defined(KRIPTA_E1_CADENA)
-static void e1_chain(e1_low *L, const int *out_v, int n_out) {
-    int nv = L->nv;
-    int32_t *nuse = (int32_t *)calloc((size_t)(nv + 1), sizeof(int32_t));
-    int32_t *run = (int32_t *)malloc(((size_t)L->n + 1) * sizeof(int32_t));
-    if (!nuse || !run) { free(nuse); free(run); return; }
-    for (int t = 0; t < L->n; t++) {
-        const e1_vins *q = &L->v[t];
-        if (q->op == E1K_DEAD) continue;
-        if (q->a >= 0) nuse[q->a]++;
-        if (q->b >= 0) nuse[q->b]++;
-        if (q->c >= 0) nuse[q->c]++;
-    }
-    for (int o = 0; o < n_out; o++) if (out_v[o] >= 0) nuse[out_v[o]] += 8;
-    int nr = 0;
-    for (int t = 0; t <= L->n && !L->bad; t++) {
-        const e1_vins *q = (t < L->n) ? &L->v[t] : NULL;
-        if (q && q->op == E1K_DEAD) continue;
-        bool sc = q && q->op == E1K_LMOD_SC && q->k > 1;
-        bool ext = false;
-        if (sc && nr > 0) {
-            const e1_vins *p1 = &L->v[run[nr - 1]];
-            int lprev = (nr == 1) ? L->v[run[0]].a : L->v[run[nr - 2]].d;
-            /* al alargar, d(nr-2) pasa a intermedio: solo puede usarlo la cadena (a, b del paso nr-1 y c de este) */
-            bool interno_ok = (nr == 1) || (nuse[lprev] == 3 && !L->vpin[lprev]);
-            ext = q->a == p1->d && q->c == lprev && interno_ok;
-        }
-        if (ext) { run[nr++] = t; continue; }
-        if (nr >= 2) {
-            int first = L->nps;
-            for (int j = 0; j < nr; j++) e1_paso_add(L, &L->v[run[j]]);
-            e1_vins *z = &L->v[run[nr - 1]];
-            int r0 = L->v[run[0]].a, l0 = L->v[run[0]].c;
-            int dl = L->v[run[nr - 2]].d;
-            for (int j = 0; j < nr - 1; j++) L->v[run[j]].op = E1K_DEAD;
-            z->op = E1K_CHAIN; z->a = r0; z->c = l0; z->b = dl; z->k = first; z->k2 = nr;
-        }
-        nr = 0;
-        if (sc) run[nr++] = t;
-    }
-    free(nuse);
-    free(run);
 }
 #endif
 
@@ -1201,12 +1156,6 @@ static e1_prog *e1_lower(e1_build *B, const e1_ent *stk, int sp, int n_in, int n
     if (L->bad) goto malo;
 
     e1_fuse(L, out_v, n_out);
-#if defined(KRIPTA_E1_CADENA)
-    /* En el PC (AVX-512) la cadena no gana al recorrido por instrucción (19 frente a 15 us/punto):
-     * queda para medirla en el M1 y para la GPU. */
-    e1_chain(L, out_v, n_out);
-    if (L->bad) goto malo;
-#endif
 #if defined(KRIPTA_KP_CADENA)
     kp_cadena(L, out_v, n_out);
     if (L->bad) goto malo;

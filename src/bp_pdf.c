@@ -2300,7 +2300,7 @@ static bool load_xref(bp_doc *doc, char *err_buf, size_t err_cap) {
     return ok;
 }
 
-#if defined(KRIPTA_FIJO_QOS) || defined(KRIPTA_FIJO_REUSO) || defined(KRIPTA_FIJO_OBJSTM)
+#if defined(KRIPTA_FIJO_OBJSTM)
 #include "kripta_fijo.inc" /* FIJO (Kripta Studios, 2026-12-19; fijo_f1) */
 #endif
 
@@ -2465,9 +2465,6 @@ static bp_doc *open_common(bp_doc *doc, char *err_buf, size_t err_cap) {
     }
 
     bp_detect_hw_limits(&doc->num_threads, &doc->mem_budget_bytes);
-#if defined(KRIPTA_FIJO_QOS)
-    bp_fijo_abrir(); /* FIJO: QoS USER_INTERACTIVE */
-#endif
 
     bp_arena_init(&doc->meta_arena, 64 * 1024);
     pthread_mutex_init(&doc->cache_mu, NULL);

@@ -38,12 +38,6 @@
 #define KP2_BV(v) __asm__("" : "+x"(v))
 #endif
 
-#if defined(KRIPTA_KP2_W0)
-#define KP2_W0 KRIPTA_KP2_W0
-#endif
-#if defined(KRIPTA_KP2_WS)
-#define KP2_WS KRIPTA_KP2_WS
-#endif
 #if defined(KRIPTA_KP2_SLOTS)
 #define KP2_SLOTS KRIPTA_KP2_SLOTS
 #endif
@@ -61,9 +55,6 @@
 #endif
 #ifndef KP2_SLOTS_T
 #define KP2_SLOTS_T KP2_SLOTS   /* ranuras de los núcleos con trampa */
-#endif
-#if defined(KRIPTA_KP2_PAR)
-#define KP2_PAR KRIPTA_KP2_PAR
 #endif
 #ifndef KP2_PAR
 #define KP2_PAR 0      /* 1: dos vueltas por paso del bucle (igualdad y eventos una vez por par); en el M6 no gana */

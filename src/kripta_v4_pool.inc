@@ -143,46 +143,8 @@ static void *bp_v4p_fondo_tarea(void *arg) {
     return NULL;
 }
 
-#if defined(KRIPTA_FIJO_FONDO)
-/* FIJO FONDO (fijo_f1, 2026-12-19): el fondo por trozos de KRIPTA_FIJO_FONDO_PX píxeles que toma el primer hilo libre
- * (contador atómico), en vez de un tramo fijo por hilo: un hilo en un núcleo lento no retrasa al resto. Cada píxel
- * recibe el mismo valor: mismos píxeles. */
-#ifndef KRIPTA_FIJO_FONDO_PX
-#define KRIPTA_FIJO_FONDO_PX 16384u
-#endif
-typedef struct bp_fijo_fondo { float *rgba; size_t npx; float bg[4]; int m; int sig; } bp_fijo_fondo;
-static void *bp_fijo_fondo_tarea(void *arg) {
-    bp_fijo_fondo *f = (bp_fijo_fondo *)arg;
-    for (;;) {
-        int k = __atomic_fetch_add(&f->sig, 1, __ATOMIC_RELAXED);
-        if (k >= f->m) break;
-        size_t a = (size_t)k * KRIPTA_FIJO_FONDO_PX, z = a + KRIPTA_FIJO_FONDO_PX > f->npx ? f->npx : a + KRIPTA_FIJO_FONDO_PX;
-        float *p = f->rgba;
-        for (size_t i = a; i < z; i++) {
-            p[i * 4u + 0u] = f->bg[0];
-            p[i * 4u + 1u] = f->bg[1];
-            p[i * 4u + 2u] = f->bg[2];
-            p[i * 4u + 3u] = f->bg[3];
-        }
-    }
-    return NULL;
-}
-#endif
-
 /* Mismos valores en las mismas posiciones que el bucle serie de bp_render_page. */
 void bp_v4_rellenar_fondo(float *rgba, size_t npx, const float bg[4], int num_threads) {
-#if defined(KRIPTA_FIJO_FONDO)
-    if (num_threads >= 2 && npx >= 262144u) {
-        bp_fijo_fondo ff;
-        ff.rgba = rgba;
-        ff.npx = npx;
-        memcpy(ff.bg, bg, sizeof(ff.bg));
-        ff.m = (int)((npx + KRIPTA_FIJO_FONDO_PX - 1u) / KRIPTA_FIJO_FONDO_PX);
-        ff.sig = 0;
-        bp_v4_lanzar(bp_fijo_fondo_tarea, &ff, 0, num_threads > 16 ? 16 : num_threads);
-        return;
-    }
-#endif
     int nt = num_threads > 16 ? 16 : num_threads;
     if (nt < 2 || npx < 262144u) nt = 1;
     bp_v4p_fondo t[16];

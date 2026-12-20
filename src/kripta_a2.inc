@@ -80,12 +80,7 @@ static inline bool a2_punto_actual(int stag_n, bool stag_closed, const double *s
 }
 
 static inline bool a2_es_curva(uint32_t op) {
-#if defined(KRIPTA_A2_SOLO_RECTS) /* diagnóstico: solo la parte 2 */
-    (void)op;
-    return false;
-#else
     return op == BP_OP1('c') || op == BP_OP1('v') || op == BP_OP1('y');
-#endif
 }
 
 static inline bool a2_entre(double a, double b, double c) {
@@ -95,10 +90,6 @@ static inline bool a2_entre(double a, double b, double c) {
 /* Quita los vértices colineales de un polígono cerrado de 5 a 16 vértices. Solo escribe (y devuelve cierto) si
  * quedan 4 que forman un rectángulo de ejes con la prueba de K0 (`h` con 4 vértices escalonados). */
 static bool a2_rect_colineal(const double *xs, const double *ys, int n, double *ox, double *oy) {
-#if defined(KRIPTA_A2_SOLO_CURVAS) /* diagnóstico: solo la parte 1 */
-    (void)xs; (void)ys; (void)n; (void)ox; (void)oy;
-    return false;
-#endif
     if (n < 5 || n > 16) return false;
     double x[16], y[16];
     int m = n;
