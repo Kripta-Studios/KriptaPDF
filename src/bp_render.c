@@ -2714,8 +2714,21 @@ static inline void bp_skip_ws_comments_cr(const uint8_t **pp, const uint8_t **pe
     *pend = end;
 }
 
+/* Arrays anidados en un flujo de contenido: los operandos de PDF anidan como mucho un nivel ([..] TJ, [..] d), y
+ * los arrays interiores no se guardan. Pasado este nivel, un '[' se salta y su contenido se aplana, sin recursión:
+ * un PDF con cientos de miles de '[' seguidos desbordaba la pila. */
+#define BP_CONTENT_ARRAY_MAX_DEPTH 32
+
+static bp_op_val bp_next_token_cr_n(const uint8_t **pp, const uint8_t **pend,
+                                    bp_content_reader *cr, bp_tok_buf *tb, char op_out[32], int nivel);
+
 static bp_op_val bp_next_token_cr(const uint8_t **pp, const uint8_t **pend,
                                     bp_content_reader *cr, bp_tok_buf *tb, char op_out[32]) {
+    return bp_next_token_cr_n(pp, pend, cr, tb, op_out, 0);
+}
+
+static bp_op_val bp_next_token_cr_n(const uint8_t **pp, const uint8_t **pend,
+                                    bp_content_reader *cr, bp_tok_buf *tb, char op_out[32], int nivel) {
     bp_op_val tok;
     tok.kind = TOK_NONE;
     op_out[0] = '\0';
@@ -2891,8 +2904,9 @@ retry:
             bp_skip_ws_comments_cr(&p, &end, cr);
             if (p >= end) break;
             if (*p == ']') { p++; break; }
+            if (*p == '[' && nivel >= BP_CONTENT_ARRAY_MAX_DEPTH) { p++; continue; }
             char sub_op[32];
-            bp_op_val item = bp_next_token_cr(&p, &end, cr, tb, sub_op);
+            bp_op_val item = bp_next_token_cr_n(&p, &end, cr, tb, sub_op, nivel + 1);
             if (item.kind == TOK_NONE) break;
             if (item.kind != TOK_OP && item.kind != TOK_ARRAY) {
                 bp_tok_append_arr(tb, &item);
