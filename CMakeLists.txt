@@ -77,3 +77,17 @@ if(KRET_PDF_INSTALL)
         DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/kret_pdf_engine
     )
 endif()
+
+# Pruebas, solo si KriptaPDF es el proyecto principal (no se evalúan cuando otro proyecto lo incluye, como el
+# adaptador de Arena): `ctest --test-dir build`.
+if(PROJECT_IS_TOP_LEVEL)
+    enable_testing()
+    add_executable(kripta_humo tests/humo.c)
+    target_link_libraries(kripta_humo PRIVATE kret_pdf_engine::kret_pdf_engine)
+    add_test(NAME humo COMMAND kripta_humo)
+    find_package(Python3 COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME comprobar_macros
+                 COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tools/comprobar_macros.py ${CMAKE_CURRENT_SOURCE_DIR})
+    endif()
+endif()

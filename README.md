@@ -8,7 +8,7 @@ El README original de kret-pdf-engine, con la arquitectura del motor y la API en
 
 ## Qué añade
 
-Todas las aportaciones van detrás de macros `KRIPTA_*`. Se activan por plataforma en un único sitio, [`src/kripta_profile.h`](src/kripta_profile.h), que también resume qué hace cada una: en Mac arm64 (la build de Arena) todas; en Linux x86_64, la descompresión paralela y el índice; en el resto, ninguna. Con `-DKRIPTA_BASELINE` se compila el comportamiento de kret-pdf-engine v0.1.0. Entre ellas:
+Todas las aportaciones van detrás de macros `KRIPTA_*`. Se activan por plataforma en un único sitio, [`src/kripta_profile.h`](src/kripta_profile.h), que también resume qué hace cada una: en Mac arm64 (la build de Arena) todas; en Linux x86_64, la descompresión Deflate paralela (K8, K25), la prelectura de K18, Brent exacto (R2_BRENT) y el índice; en el resto, ninguna. Con `-DKRIPTA_BASELINE` se compila el comportamiento de kret-pdf-engine v0.1.0. Entre ellas:
 
 - detección de ciclos exacta, por igualdad de bits, en las funciones PostScript tipo 4, sin tolerancias;
 - núcleos NEON con reducción perezosa para recurrencias modulares con clave;
@@ -38,7 +38,10 @@ Variables de entorno que lee el motor: `KRET_PDF_THREADS` (número de hilos) y `
 
 ## Comprobaciones
 
-`python3 tools/comprobar_macros.py` comprueba, sin compilar, que `src/kripta_profile.h` es la única fuente de las macros `KRIPTA_*` (nadie más las define, todas están en su lista `#error` y todas se usan), que no queda ninguna `KRIPTA_*` que nada defina, que los comentarios no citan documentos internos y que el número de condicionales de preprocesador no sube de su tope. Sale con 1 si algo falla.
+`ctest --test-dir build` (tras compilar) ejecuta las dos pruebas:
+
+- `humo` (`tests/humo.c`): abre un PDF de dos páginas generado en memoria, comprueba píxeles conocidos de un rectángulo, que un sombreado con función PostScript tipo 4 no sale de un solo color y que las dos páginas son idénticas con 1 y con 8 hilos;
+- `comprobar_macros`: `python3 tools/comprobar_macros.py` comprueba, sin compilar, que `src/kripta_profile.h` es la única fuente de las macros `KRIPTA_*` (nadie más las define, todas están en su lista `#error` y todas se usan), que no queda ninguna `KRIPTA_*` que nada defina, que los comentarios no citan documentos internos y que el número de condicionales de preprocesador no sube de su tope. Sale con 1 si algo falla.
 
 La exactitud y el tiempo se validan con la puerta RGB y las mediciones en frío de PDF Arena.
 
