@@ -28,6 +28,9 @@ GNU Affero General Public License v3.0 only (AGPL-3.0-only). El texto completo e
      bp_show_type3 (aquí bp_t3_show), de src/bp_render.c. Cambios: el estado del CharProc entra al intérprete
      por una semilla de hilo, d0/d1 por el operador frío, presupuesto de glifos y bytes y nivel de anidamiento
      por hilo.
+   - src/bp_fax.c y src/bp_fax.h (filtro CCITTFaxDecode, G3 y G4): copiados de src/bp_fax.c y src/bp_fax.h.
+     Cambio: con datos rotos tras alguna fila buena se devuelven las filas hechas. La llamada desde
+     bp_decode_stream sigue la de src/bp_stream.c de kret.
    - Idea, no código, de otro proyecto: BoquitaPDF 1.5.0 (etiqueta v1.5.0;
      en PDF Arena entró la v1.5.1, PR #25), (c) 2026 Alexander (AlekJulM),
      github.com/AlekJulM/BoquitaPDF, licencia MIT. La idea: hacer las rondas del enigma en carriles NEON de

@@ -11,6 +11,7 @@
 #endif
 #include "bp_internal.h"
 #include "bp_par_flate.h"
+#include "bp_fax.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -784,6 +785,23 @@ static bool bp_name_eq(const bp_val *v, const char *a, const char *b) {
     return strcmp(v->u.str.s, a) == 0 || (b && strcmp(v->u.str.s, b) == 0);
 }
 
+/* /DecodeParms de CCITTFaxDecode con los valores resueltos (bp_fax_decode lee con bp_dict_get). */
+static const bp_val *bp_fax_parms(bp_doc *doc, bp_arena *arena, const bp_val *p) {
+    if (!p || p->type != BP_VAL_DICT || p->u.dict.len <= 0) return p;
+    bp_val *copia = (bp_val *)bp_arena_alloc(arena, sizeof(bp_val));
+    bp_dict_kv *kvs = (bp_dict_kv *)bp_arena_alloc(arena, (size_t)p->u.dict.len * sizeof(bp_dict_kv));
+    if (!copia || !kvs) return p;
+    *copia = *p;
+    copia->u.dict.kvs = kvs;
+    copia->u.dict.cap = p->u.dict.len;
+    for (int i = 0; i < p->u.dict.len; i++) {
+        kvs[i].key = p->u.dict.kvs[i].key;
+        bp_val *rv = bp_resolve(doc, arena, p->u.dict.kvs[i].val);
+        kvs[i].val = rv ? rv : p->u.dict.kvs[i].val;
+    }
+    return copia;
+}
+
 uint8_t *bp_decode_stream(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, size_t *out_len) {
     if (out_len) *out_len = 0;
     if (!doc || !stm_val || stm_val->type != BP_VAL_STREAM) return NULL;
@@ -888,6 +906,22 @@ uint8_t *bp_decode_stream(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, s
         } else if (bp_name_eq(f, "DCTDecode", "DCT")) {
             /* Pass through JPEG bytes untouched for bp_render_image_xobject */
             continue;
+        } else if (bp_name_eq(f, "CCITTFaxDecode", "CCF")) {
+            /* CCITT G3/G4 (bp_fax.c, de kret arena-5f0974a): a 1 bit por muestra, filas alineadas a byte. */
+            const bp_val *rp = bp_fax_parms(doc, arena, p);
+            int64_t fw = bp_val_int(dict ? bp_dict_get_resolved(doc, arena, dict, "Width") : NULL, 0);
+            int64_t fh = bp_val_int(dict ? bp_dict_get_resolved(doc, arena, dict, "Height") : NULL, 0);
+            if (fw <= 0) fw = bp_val_int(bp_dict_get(rp, "Columns"), 1728);
+            if (fh <= 0) fh = bp_val_int(bp_dict_get(rp, "Rows"), 0);
+            if (fw <= 0 || fh <= 0 || fw > (int64_t)BP_FAX_MAX_COLUMNS || fh > (int64_t)BP_FAX_MAX_ROWS) {
+                free(cur);
+                return NULL;
+            }
+            next = bp_fax_decode(cur, cur_len, (int)fw, (int)fh, rp);
+            free(cur);
+            if (!next) return NULL;
+            cur = next;
+            cur_len = (((size_t)fw + 7u) >> 3) * (size_t)fh;
         } else {
             /* Unknown/unsupported filter: keep current bytes */
             continue;
