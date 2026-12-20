@@ -7,8 +7,8 @@
  *   KRIPTA_GU1 (Guiones): los trazos que V4G aceptaría van al lienzo diferido; cada franja pinta
  *              los suyos con las sumas por fila de K0 precalculadas (sin repetirlas por franja).
  * Lienzo diferido: en la página (profundidad 0), el fondo no se escribe al empezar. Las operaciones que
- * se saben pintar por filas igual que K0 (las dos de arriba, rellenos sólidos y lotes de rectángulos:
- * kripta_bg1.inc) se guardan en orden en una lista de dibujo; la primera
+ * se saben pintar por filas igual que K0 (las dos de arriba, rellenos sólidos, lotes de rectángulos,
+ * formularios: kripta_bg1.inc) se guardan en orden en una lista de dibujo; la primera
  * que no, o el final del contenido, las pinta franja a franja (fondo, operaciones en su orden y, si es el
  * final del contenido, conversión a RGBA8 de esa franja), en el grupo persistente de V4P y con reparto
  * dinámico de franjas. Cada píxel recibe los mismos valores, las mismas composiciones en el mismo orden
@@ -16,9 +16,10 @@
 #ifndef KRIPTA_BG1_H
 #define KRIPTA_BG1_H
 
-/* La lista de dibujo pinta con las funciones de fila de V4P, V4G, A70 y K42. */
-#if !(defined(KRIPTA_V4P) && defined(KRIPTA_V4G) && defined(KRIPTA_A70) && defined(KRIPTA_K42))
-#error "KRIPTA_B1 y KRIPTA_GU1 requieren KRIPTA_V4P, KRIPTA_V4G, KRIPTA_A70 y KRIPTA_K42"
+/* La lista de dibujo pinta con las funciones de fila de V4P, V4G, A70, K42 y FRANJAS. */
+#if !(defined(KRIPTA_V4P) && defined(KRIPTA_V4G) && defined(KRIPTA_A70) && defined(KRIPTA_K42) && \
+      defined(KRIPTA_FIJO_FRANJAS))
+#error "KRIPTA_B1 y KRIPTA_GU1 requieren KRIPTA_V4P, KRIPTA_V4G, KRIPTA_A70, KRIPTA_K42 y KRIPTA_FIJO_FRANJAS"
 #endif
 
 /* Filas por franja del lienzo diferido: 16 filas de 1000 px en float RGBA son 256 KiB. */

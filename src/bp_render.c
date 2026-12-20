@@ -452,6 +452,16 @@ static uint8_t *bp_form_cache_insert(bp_doc *doc, int obj_num, int cw, int ch,
         if (owns_out) *owns_out = true;
         return rgba;
     }
+#if defined(KRIPTA_B1) || defined(KRIPTA_GU1)
+    /* LD1: mientras la lista de dibujo guarda composiciones que leen texturas de la caché, nada se expulsa: la
+     * textura nueva se queda fuera de la caché (de quien la pidió, como si no cupiera). */
+    if (doc->form_cache_len > 0 && doc->form_cache_bytes + bytes > max_total &&
+        __atomic_load_n(&doc->form_cache_pins, __ATOMIC_RELAXED) != 0) {
+        pthread_mutex_unlock(&doc->cache_mu);
+        if (owns_out) *owns_out = true;
+        return rgba;
+    }
+#endif
     /* FIFO eviction so form cache stays strictly within budget */
     while (doc->form_cache_len > 0 && doc->form_cache_bytes + bytes > max_total) {
         size_t ev_b = (size_t)doc->form_cache[0].w * (size_t)doc->form_cache[0].h * 4u;
@@ -614,6 +624,13 @@ typedef struct bp_fj_rec {
     bp_fj_op *ops;
     bp_fj_lum *lums;
     void **sh;       /* modo 2: sombreados preparados (bp_fijo_sh23_preparar) */
+    /* LD1: grabación de un Do para la lista de dibujo de BG1 (bp_ld_meter_formulario). En la ruta ajustada,
+     * capturar convierte el formulario en un lienzo hijo de lienzo (bp_ld_capturar_grupo); capturado: hecho. */
+    struct bp_bg1_lienzo *lienzo;
+    bool (*capturar)(struct bp_fj_rec *R, bp_doc *doc, bp_arena *arena, const bp_val *form_stm,
+                     const bp_val *form_res, bp_mat form_ctm, int ix0, int iy0, int tw, int th,
+                     float alpha, bp_blend_mode bm, int num_threads, int depth);
+    bool capturado;
 } bp_fj_rec;
 static __thread bp_fj_rec *bp_fj_r;
 /* grabaciones en curso en todo el proceso: los ganchos miran esto (lectura simple) antes que la variable del hilo */
@@ -743,9 +760,6 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
     if ((exceeds_cache_tier && !is_full_identity) ||
         edge_w > (double)max_dim + 1.5 || edge_h > (double)max_dim + 1.5 ||
         tight_crop_to_surf) {
-#if defined(KRIPTA_FIJO_FRANJAS)
-        if (BP_FJ_HAY() && bp_fj_r && bp_fj_r->depth == depth) { bp_fj_r->ok = false; bp_fj_r->motivo = 2; free(combined_lum); return; } /* FRANJAS: ruta ajustada, K0 */
-#endif
         int ix0 = (int)floor(sx0) - 1;
         int iy0 = (int)floor(sy0) - 1;
         int ix1 = (int)ceil(sx1) + 1;
@@ -756,6 +770,22 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
         if (iy1 > surf->h) iy1 = surf->h;
         int tw = ix1 - ix0;
         int th = iy1 - iy0;
+#if defined(KRIPTA_FIJO_FRANJAS)
+        if (BP_FJ_HAY() && bp_fj_r && bp_fj_r->depth == depth) {
+            /* FRANJAS: ruta ajustada, K0. Si el Do es para la lista de dibujo (LD1), el formulario pasa a ser un
+             * lienzo hijo (sin superficie que componer, K0 no pinta nada). */
+            bp_fj_rec *R = bp_fj_r;
+            R->ok = false;
+            R->motivo = 2;
+            if (R->capturar && !eff_lum) {
+                R->capturado = tw <= 0 || th <= 0 ||
+                               R->capturar(R, doc, arena, form_stm, form_res, form_ctm, ix0, iy0, tw, th, alpha, bm,
+                                           num_threads, depth);
+            }
+            free(combined_lum);
+            return;
+        }
+#endif
         if (tw > 0 && th > 0) {
             size_t sz = (size_t)tw * (size_t)th * 4u;
             float *tmp_rgba = (float *)calloc(sz, sizeof(float));
@@ -3150,6 +3180,20 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
             }
             if (xobj && xobj->type == BP_VAL_STREAM) {
                 bp_val *sub = bp_dict_get_resolved(doc, arena, xobj->u.stream.dict, "Subtype");
+#if defined(KRIPTA_B1) || defined(KRIPTA_GU1)
+                /* LD1: con el lienzo pendiente, un formulario va a la lista de dibujo si se puede (o K0 no
+                 * pinta nada); si no, y con una imagen, antes se vacía el lienzo. */
+                bp_bg1_lienzo *ld = bp_bg1_activo(surf, depth);
+                if (ld) {
+                    if (bp_val_is_name(sub, "Form") &&
+                        (!bp_form_bbox_screen_bounds(doc, arena, xobj->u.stream.dict, gs->ctm, surf->w, surf->h,
+                                                     NULL, NULL, NULL, NULL) ||
+                         bp_ld_meter_formulario(ld, doc, arena, xobj, resources, gs, num_threads, depth))) {
+                        break;
+                    }
+                    bp_bg1_vaciar(ld, false);
+                }
+#endif
                 if (bp_val_is_name(sub, "Image")) {
                     bp_pintar_imagen(doc, arena, fc, resources, gs, xobj, surf, num_threads, depth);
                 } else if (bp_val_is_name(sub, "Form")) {
@@ -4288,10 +4332,11 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
 
 #undef BP_FLUSH_STAG
 #if defined(KRIPTA_B1) || defined(KRIPTA_GU1)
-    /* BG1: final del contenido de la página: fondo, operaciones guardadas y conversión. */
+    /* BG1: final del contenido de la página: fondo, operaciones guardadas y conversión. El de un lienzo hijo
+     * sigue pendiente: lo pinta su padre (bp_ld_capturar_grupo). */
     {
         bp_bg1_lienzo *bg1 = bp_bg1_activo(surf, depth);
-        if (bg1) bp_bg1_vaciar(bg1, true);
+        if (bg1 && !bg1->hijo) bp_bg1_vaciar(bg1, true);
     }
 #endif
 #if defined(KRIPTA_V4G)
@@ -7086,6 +7131,8 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
         memcpy(bg1ld.bg, bg, sizeof(bg1ld.bg));
         bg1ld.rgba_out = rgba_out;
         bg1ld.num_threads = num_threads;
+        bg1ld.doc = doc;
+        bg1ld.pagina = &bg1ld;
     } else
 #endif
 #if defined(KRIPTA_V4P)

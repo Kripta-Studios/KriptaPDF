@@ -1,10 +1,11 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* LD1 (Kripta Studios, 2026-12-20): lo que la lista de dibujo de BG1 (kripta_bg1.inc) graba a través de los
- * lotes de rectángulos. Obra derivada de
+ * lotes de rectángulos y de la grabadora de FRANJAS. Obra derivada de
  * Kret-PDF-Engine v0.1.0 (no0bie). src/bp_render.c lo incluye justo antes de kripta_bg1_tub.inc.
  *
- * Cada operación guarda los argumentos con los que K0 la pintaría en ese momento (copias de los rectángulos).
- * kripta_bg1_tub.inc las pinta con las mismas funciones de fila que K0. */
+ * Cada operación guarda los argumentos con los que K0 la pintaría en ese momento (copias de los rectángulos;
+ * texturas de la caché fijadas con doc->form_cache_pins para que nada las expulse hasta
+ * pintarlas). kripta_bg1_tub.inc las pinta con las mismas funciones de fila que K0. */
 /* El lote de rectángulos que bp_k42_run pintaría con estos argumentos (relleno o trazo, sin recorte). */
 static bool bp_ld_meter_rects(bp_bg1_lienzo *ld, const bp_rect_batch *rb, const uint8_t *clip_mask, bool trazo,
                               float half_w, float r, float g, float b, float alpha) {
@@ -37,7 +38,16 @@ static bool bp_ld_meter_rects(bp_bg1_lienzo *ld, const bp_rect_batch *rb, const 
     return true;
 }
 
-static void bp_bg1_item_liberar(bp_bg1_item *it) {
+static void bp_bg1_item_liberar(bp_bg1_lienzo *ld, bp_bg1_item *it);
+
+static void bp_ld_hijo_liberar(bp_bg1_lienzo *c) {
+    for (int k = 0; k < c->n; k++) bp_bg1_item_liberar(c, &c->it[k]);
+    free(c->it);
+    free(c->superficie_hijo.rgba);
+    free(c);
+}
+
+static void bp_bg1_item_liberar(bp_bg1_lienzo *ld, bp_bg1_item *it) {
     switch (it->tipo) {
     case BP_BG1_PATRON:
         bp_bg1_patron_liberar(it->u.patron.pj);
@@ -45,7 +55,131 @@ static void bp_bg1_item_liberar(bp_bg1_item *it) {
         break;
     case BP_LD_RELLENO: bp_ld_relleno_liberar(it->u.relleno); break;
     case BP_LD_RECTS: free(it->u.rects.rects); break;
+    case BP_LD_FORMULARIO:
+        bp_fj_rec_liberar(it->u.formulario);
+        free(it->u.formulario);
+        __atomic_sub_fetch(&ld->doc->form_cache_pins, 1, __ATOMIC_RELAXED);
+        break;
+    case BP_LD_GRUPO: bp_ld_hijo_liberar(it->u.grupo.hijo); break;
+    case BP_LD_SUPERFICIE: free(it->u.superficie.rgba); break;
     default: break;
     }
     it->tipo = 0;
 }
+
+/* R->capturar: desde la ruta ajustada de bp_render_form_xobject_ex, cuando la grabadora R graba un Do para
+ * el lienzo R->lienzo: en lugar de pintar el formulario en una superficie float de tw x th y componerla en (ix0, iy0)
+ * con alpha y bm, su contenido llena un lienzo hijo. La superficie se reserva como en K0 (sin tocarla: solo
+ * se escribe si el hijo se vacía). false: sin memoria o demasiados niveles (K0). */
+static bool bp_ld_capturar_grupo(bp_fj_rec *R, bp_doc *doc, bp_arena *arena, const bp_val *form_stm,
+                                 const bp_val *form_res, bp_mat form_ctm, int ix0, int iy0, int tw, int th,
+                                 float alpha, bp_blend_mode bm, int num_threads, int depth) {
+    bp_bg1_lienzo *padre = R->lienzo;
+    if (depth + 1 >= BP_LD_NIVELES || !bp_bg1_hueco(padre) ||
+        !bp_ld_cabe(padre, (size_t)tw * (size_t)th * 4u * sizeof(float))) {
+        return false;
+    }
+    float *rgba = (float *)calloc((size_t)tw * (size_t)th * 4u, sizeof(float));
+    bp_bg1_lienzo *c = (bp_bg1_lienzo *)calloc(1, sizeof(*c));
+    if (!rgba || !c) {
+        free(rgba);
+        free(c);
+        return false;
+    }
+    c->superficie_hijo = (bp_surface){tw, th, rgba, false, NULL};
+    c->surf = &c->superficie_hijo;
+    c->num_threads = num_threads;
+    c->pendiente = true;
+    c->doc = doc;
+    c->prof = depth + 1;
+    c->hijo = true;
+    c->pagina = padre->pagina;
+    bp_mat sub_ctm = form_ctm;
+    sub_ctm.e -= (double)ix0;
+    sub_ctm.f -= (double)iy0;
+    size_t flen = 0;
+    uint8_t *fdata = bp_decode_stream(doc, arena, form_stm, &flen);
+    if (fdata && flen > 0) {
+        bp_bg1_lienzo *ld_antes = bp_bg1_ld;
+        bp_bg1_ld = c;
+        bp_exec_content_stream(doc, arena, fdata, flen, form_res, sub_ctm, c->surf, num_threads, depth + 1);
+        bp_bg1_ld = ld_antes;
+    }
+    free(fdata);
+    /* El hueco de padre se reservó antes: el contenido del hijo no añade nada a padre. */
+    bp_bg1_item *it = &padre->it[padre->n];
+    memset(it, 0, sizeof(*it));
+    it->x0 = ix0; it->x1 = ix0 + tw;
+    it->y0 = iy0; it->y1 = iy0 + th;
+    it->a = alpha;
+    it->bm = bm;
+    if (c->pendiente) {
+        it->tipo = BP_LD_GRUPO;
+        it->u.grupo.hijo = c;
+        it->u.grupo.dx0 = ix0;
+        it->u.grupo.dy0 = iy0;
+    } else { /* el hijo se vació: su superficie ya está pintada, como la de K0 */
+        it->tipo = BP_LD_SUPERFICIE;
+        it->u.superficie.rgba = rgba;
+        it->u.superficie.w = tw;
+        it->u.superficie.h = th;
+        it->u.superficie.dx0 = ix0;
+        it->u.superficie.dy0 = iy0;
+        c->superficie_hijo.rgba = NULL;
+        bp_ld_hijo_liberar(c);
+    }
+    padre->n++;
+    return true;
+}
+
+/* Do de un formulario con el lienzo pendiente (bp_exec_cold_op). Se graba con FRANJAS lo que haría K0: si son
+ * composiciones de texturas sin máscara, van a la lista (con sus texturas fijadas); si el formulario va por
+ * la ruta ajustada, bp_ld_capturar_grupo lo ha convertido en un lienzo hijo. true si ha quedado guardado o K0
+ * no pintaría nada; false: el llamador vacía el lienzo y sigue la ruta de K0. */
+static bool bp_ld_meter_formulario(bp_bg1_lienzo *ld, bp_doc *doc, bp_arena *arena, const bp_val *xobj,
+                                   const bp_val *resources, const bp_gstate *gs, int num_threads, int depth) {
+    if (gs->clip_mask || gs->smask_dict) return false;
+    bp_fj_rec *R = (bp_fj_rec *)calloc(1, sizeof(*R));
+    if (!R) return false;
+    R->depth = depth;
+    R->ok = true;
+    R->lienzo = ld;
+    R->capturar = bp_ld_capturar_grupo;
+    bp_fj_rec *rec_antes = bp_fj_r;
+    bp_bg1_lienzo *ld_antes = bp_bg1_ld;
+    bp_fj_r = R;
+    bp_bg1_ld = NULL;
+    __atomic_add_fetch(&bp_fj_activos, 1, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&doc->form_cache_pins, 1, __ATOMIC_RELAXED); /* nada se expulsa mientras se graba */
+    bp_surface fs = {ld->surf->w, ld->surf->h, bp_fj_nada, false, NULL};
+    bp_render_form_xobject(doc, arena, xobj, resources, gs->ctm, NULL, NULL, gs->fill_alpha, gs->bm,
+                           &fs, num_threads, depth);
+    __atomic_sub_fetch(&bp_fj_activos, 1, __ATOMIC_RELAXED);
+    bp_fj_r = rec_antes;
+    bp_bg1_ld = ld_antes;
+    bool hecho = R->capturado;
+    if (!hecho && R->ok && R->nlum == 0 && R->nsh == 0) {
+        size_t propias = 0; /* texturas que K0 liberaría al componer */
+        for (int i = 0; i < R->nops; i++) {
+            size_t npx = (size_t)R->ops[i].tex.w * (size_t)R->ops[i].tex.h;
+            if (R->ops[i].own_f) propias += npx * 4u * sizeof(float);
+            if (R->ops[i].own_u8) propias += npx * 4u;
+        }
+        if (R->nops == 0) {
+            hecho = true; /* K0 no compone nada */
+        } else {
+            bp_bg1_item *it = bp_bg1_hueco(ld);
+            if (it && bp_ld_cabe(ld, propias)) {
+                it->tipo = BP_LD_FORMULARIO; /* se queda la fijación */
+                it->u.formulario = R;
+                ld->n++;
+                return true;
+            }
+        }
+    }
+    __atomic_sub_fetch(&doc->form_cache_pins, 1, __ATOMIC_RELAXED);
+    bp_fj_rec_liberar(R);
+    free(R);
+    return hecho;
+}
+

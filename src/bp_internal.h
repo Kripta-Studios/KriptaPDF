@@ -457,6 +457,9 @@ struct bp_doc {
     int form_cache_len;
     int form_cache_cap;
     size_t form_cache_bytes;
+#if defined(KRIPTA_B1) || defined(KRIPTA_GU1)
+    int form_cache_pins;       /* LD1 (atómico): composiciones guardadas que leen texturas de la caché */
+#endif
 
     bp_shading_cache_entry *sh_cache;
     int sh_cache_len;
@@ -788,6 +791,8 @@ void bp_ld_relleno_aristas(bp_ld_relleno *f, int *y0, int *y1);
 /* El relleno, solo en las filas [Y0, Y1) de surf (la superficie o una vista con sus coordenadas). */
 void bp_ld_relleno_filas(const bp_ld_relleno *f, bp_surface *surf, int Y0, int Y1);
 void bp_ld_relleno_liberar(bp_ld_relleno *f);
+void bp_ld_componer_filas(bp_surface *dst, const bp_surface *src, int dx0, int dy0, float alpha, bp_blend_mode bm,
+                          int r0, int r1, int c0, int c1);
 #endif /* A70 */
 /* bp_render.c */
 int bp_exec_content_stream(bp_doc *doc, bp_arena *arena,

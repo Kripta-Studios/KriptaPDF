@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* BG1 (Kripta Studios, 2026-12-18): lienzo diferido de la página, que con LD1 (2026-12-20) es una lista de
  * dibujo. Obra derivada de Kret-PDF-Engine v0.1.0 (no0bie). src/bp_render.c lo incluye solo con KRIPTA_B1 o
- * KRIPTA_GU1, antes de bp_paint_fill; la grabación de lotes de rectángulos está en
+ * KRIPTA_GU1, antes de bp_paint_fill; la grabación de lotes de rectángulos y formularios está en
  * kripta_ld.inc y la tubería por franjas en kripta_bg1_tub.inc (los dos después de bp_conv_worker, que la
  * tubería usa tal cual).
  *
@@ -13,24 +13,35 @@
  *   - `S`: el lote de rectángulos (núcleo de K42) o, con GU1, el trazo que V4G aceptaría;
  *   - `f`/`F`/`f*`: el lote de rectángulos, el polígono de un píxel del intérprete, el relleno sólido sin
  *     recorte ni máscara suave que iría por la ruta estándar de bp_rast_fill_path y, con B1, el relleno con
- *     patrón de mosaico (con su máscara de recorte).
+ *     patrón de mosaico (con su máscara de recorte);
+ *   - `Do` de un formulario sin recorte ni máscara suave: las composiciones que haría K0 con texturas de la
+ *     caché (grabadora de FRANJAS, kripta_fijo_franjas.inc) o, en la ruta ajustada (formulario mayor que la
+ *     caché), un lienzo hijo con el contenido del formulario.
  * Cualquier otro operador vacía antes el lienzo (bp_bg1_vaciar(ld, false)): fondo y operaciones guardadas por
  * franjas, y desde ahí todo sigue como sin BG1. El final del contenido lo vacía con conversión
  * (bp_bg1_vaciar(ld, true)): cada franja, además, pasa a RGBA8 con bp_conv_worker, y bp_render_page no vuelve a
- * convertir. Entre el final del contenido y la conversión de K0 nadie toca la superficie. */
+ * convertir. Entre el final del contenido y la conversión de K0 nadie toca la superficie.
+ *
+ * Un lienzo hijo cumple el mismo contrato sobre la superficie del formulario (la de K0, a cero), con dos
+ * diferencias: no tiene fondo ni conversión, y no guarda trazos ni patrones (sus franjas no empiezan en
+ * múltiplos de KRIPTA_BG1_FILAS de su superficie). Si el formulario termina con el hijo pendiente, el padre lo
+ * pinta en cada franja en una tesela propia y la compone como K0 compone la superficie del formulario. */
 typedef enum bp_bg1_tipo {
     BP_BG1_TRAZO = 1,  /* trazo de V4G (GU1) */
     BP_BG1_PATRON,     /* relleno con patrón de mosaico (B1) */
     BP_LD_RELLENO,     /* relleno sólido de la ruta estándar, con las aristas preparadas una vez */
     BP_LD_RECTS,       /* lote de rectángulos, relleno o trazo (núcleo de K42) */
     BP_LD_PIXEL,       /* polígono de un píxel del intérprete */
+    BP_LD_FORMULARIO,  /* composiciones grabadas de un Do de formulario en caché */
+    BP_LD_GRUPO,       /* formulario de la ruta ajustada: lienzo hijo pendiente */
+    BP_LD_SUPERFICIE,  /* formulario de la ruta ajustada ya pintado en su superficie float */
 } bp_bg1_tipo;
 
 typedef struct bp_bg1_item {
     bp_bg1_tipo tipo;
     int y0, y1;        /* filas a las que puede llegar */
     int x0, x1;        /* columnas a las que puede llegar */
-    float r, g, b, a;  /* color y alfa (RECTS, PIXEL) */
+    float r, g, b, a;  /* color y alfa (RECTS, PIXEL); alfa del grupo (GRUPO, SUPERFICIE) */
     bp_blend_mode bm;
     union {
         struct { bp_v4_trazo t; bp_bg1_geo g; } trazo;
@@ -43,6 +54,9 @@ typedef struct bp_bg1_item {
             float half_w;         /* trazo: mitad del grosor, como en bp_k42_paint_stroke */
         } rects;
         int pixel;                /* índice del píxel */
+        bp_fj_rec *formulario;
+        struct { struct bp_bg1_lienzo *hijo; int dx0, dy0; } grupo;
+        struct { float *rgba; int w, h, dx0, dy0; } superficie;
     } u;
 } bp_bg1_item;
 
@@ -56,31 +70,40 @@ typedef struct bp_bg1_lienzo {
     bp_bg1_item *it;
     int n, cap;
     size_t clip_bytes; /* máscaras de patrón guardadas (una por relleno, de w x h bytes) */
-    size_t copias;     /* bytes de lo que guarda la lista desde que se vació */
-    bool sin_memoria;  /* una franja no tuvo memoria de trabajo y no se pintó */
+    bp_doc *doc;
+    int prof;          /* profundidad del intérprete que lo llena */
+    bool hijo;         /* lienzo de un formulario (BP_LD_GRUPO) */
+    bp_surface superficie_hijo;
+    struct bp_bg1_lienzo *pagina; /* el lienzo de la página (él mismo, si lo es) */
+    size_t copias;     /* página: bytes de lo que guardan sus listas (y las de sus hijos) desde que se vació */
+    bool sin_memoria;  /* página: una franja no tuvo memoria de trabajo y no se pintó */
 } bp_bg1_lienzo;
 
 /* Tope de las máscaras guardadas: K0 libera cada una al acabar su relleno; el lienzo las guarda
  * hasta vaciarse. Pasado el tope, el relleno vacía el lienzo y sigue la ruta de K0. */
 #define BP_BG1_CLIP_MAX ((size_t)64u * 1024u * 1024u)
-/* Tope de lo que guarda la lista de LD1 (copias de caminos y rectángulos), que K0 liberaría al acabar
- * cada operación. Pasado el tope, la operación vacía el lienzo y sigue la ruta de K0. */
+/* Niveles de lienzos hijos anidados (el de la página es el 0). */
+#define BP_LD_NIVELES 8
+/* Tope de lo que guardan las listas de LD1 (copias de caminos y rectángulos, texturas propias de los
+ * formularios y superficies de los grupos), que K0 liberaría al acabar cada operación. Pasado el tope, la
+ * operación vacía el lienzo y sigue la ruta de K0. */
 #define BP_LD_COPIAS_MAX ((size_t)256u * 1024u * 1024u)
 
-/* Cuenta n bytes más en el presupuesto del lienzo; false si no caben. */
+/* Cuenta n bytes más en el presupuesto de la página; false si no caben. */
 static inline bool bp_ld_cabe(struct bp_bg1_lienzo *ld, size_t n) {
-    if (n > BP_LD_COPIAS_MAX - ld->copias) return false;
-    ld->copias += n;
+    struct bp_bg1_lienzo *p = ld->pagina;
+    if (n > BP_LD_COPIAS_MAX - p->copias) return false;
+    p->copias += n;
     return true;
 }
 
-/* El lienzo que está llenando el intérprete de la página en este hilo (lo fija bp_render_page). */
+/* El lienzo que está llenando el intérprete de este hilo (lo fijan bp_render_page y la captura de un grupo). */
 static _Thread_local bp_bg1_lienzo *bp_bg1_ld;
 
 /* El lienzo pendiente de esta superficie, si el intérprete es el que lo llena. */
 static inline bp_bg1_lienzo *bp_bg1_activo(const bp_surface *surf, int depth) {
     bp_bg1_lienzo *ld = bp_bg1_ld;
-    return (depth == 0 && ld && ld->pendiente && ld->surf == surf) ? ld : NULL;
+    return (ld && depth == ld->prof && ld->pendiente && ld->surf == surf) ? ld : NULL;
 }
 
 /* Operadores que pueden llegar con el lienzo pendiente: los que no leen ni escriben la superficie y los que
@@ -97,7 +120,7 @@ static inline bool bp_bg1_diferible(uint32_t op) {
     case BP_OP2('s', 'c'): case BP_OP2('S', 'C'): case BP_OP3('s', 'c', 'n'): case BP_OP3('S', 'C', 'N'):
     case BP_OP3('B', 'M', 'C'): case BP_OP3('B', 'D', 'C'): case BP_OP3('E', 'M', 'C'):
     case BP_OP2('M', 'P'): case BP_OP2('D', 'P'): case BP_OP2('B', 'X'): case BP_OP2('E', 'X'):
-    case BP_OP1('S'): case BP_OP1('f'): case BP_OP1('F'): case BP_OP2('f', '*'):
+    case BP_OP1('S'): case BP_OP1('f'): case BP_OP1('F'): case BP_OP2('f', '*'): case BP_OP2('D', 'o'):
         return true;
     default:
         return false;
@@ -125,6 +148,7 @@ static bp_bg1_item *bp_bg1_hueco(bp_bg1_lienzo *ld) {
 /* true si el trazo ha quedado guardado (V4G lo aceptaría); no toca la superficie. */
 static bool bp_bg1_meter_trazo(bp_bg1_lienzo *ld, const bp_gstate *gs, const bp_path *path,
                                const bp_surface *surf) {
+    if (ld->hijo) return false;
     bp_v4_trazo t;
     if (!bp_rast_v4_preparar(path, gs->ctm, gs->line_width, gs->line_cap,
                              gs->dash_arr, gs->dash_len,
@@ -150,7 +174,7 @@ static int bp_bg1_meter_patron(bp_bg1_lienzo *ld, bp_doc *doc, bp_arena *arena, 
                                double rx0, double ry0, double rx1, double ry1,
                                uint8_t *clip, float alpha, bp_blend_mode bm, bp_surface *surf) {
     size_t npx = (size_t)surf->w * (size_t)surf->h;
-    if (ld->clip_bytes + npx > BP_BG1_CLIP_MAX) return -1;
+    if (ld->hijo || ld->clip_bytes + npx > BP_BG1_CLIP_MAX) return -1;
     bp_bg1_item *it = bp_bg1_hueco(ld);
     if (!it) return -1;
     bp_bg1_patron *pj = NULL;
@@ -215,4 +239,6 @@ static bool bp_ld_meter_pixel(bp_bg1_lienzo *ld, int idx, float r, float g, floa
 /* En kripta_ld.inc. */
 static bool bp_ld_meter_rects(bp_bg1_lienzo *ld, const struct bp_rect_batch *rb, const uint8_t *clip_mask, bool trazo,
                               float half_w, float r, float g, float b, float alpha);
+static bool bp_ld_meter_formulario(bp_bg1_lienzo *ld, bp_doc *doc, bp_arena *arena, const bp_val *xobj,
+                                   const bp_val *resources, const bp_gstate *gs, int num_threads, int depth);
 

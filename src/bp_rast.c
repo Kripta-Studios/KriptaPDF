@@ -2594,6 +2594,28 @@ void bp_ld_relleno_liberar(bp_ld_relleno *f) {
     free(f);
 }
 
+/* Filas [r0, r1) del destino de bp_composite_surface_offset(dst, src, dx0, dy0, NULL, alpha, bm) con las
+ * mismas comprobaciones y el mismo trabajador de fila, solo en las columnas [c0, c1) de src (float): fuera
+ * de ellas la fuente es transparente y el trabajador no haría nada. */
+void bp_ld_componer_filas(bp_surface *dst, const bp_surface *src, int dx0, int dy0, float alpha, bp_blend_mode bm,
+                          int r0, int r1, int c0, int c1) {
+    if (!dst || !src || !dst->rgba || !src->rgba || alpha <= 1e-7f) return;
+    if (dx0 < 0 || dy0 < 0 || dx0 >= dst->w || dy0 >= dst->h) return;
+    int max_w = dst->w - dx0;
+    int max_h = dst->h - dy0;
+    int w = max_w < src->w ? max_w : src->w;
+    int h = max_h < src->h ? max_h : src->h;
+    int y0 = r0 - dy0, y1 = r1 - dy0; /* filas de la fuente */
+    if (y0 < 0) y0 = 0;
+    if (y1 > h) y1 = h;
+    if (c0 < 0) c0 = 0;
+    if (c1 > w) c1 = w;
+    if (y0 >= y1 || c0 >= c1) return;
+    bp_surface vista = *src;
+    vista.rgba = src->rgba + (size_t)c0 * 4u;
+    comp_surf_task t = {dst, &vista, NULL, alpha, bm, dx0 + c0, dy0, c1 - c0, y0, y1};
+    comp_surf_worker(&t);
+}
 #endif /* A70 */
 void bp_rast_clip_path(const bp_path *path, bp_mat ctm, bool even_odd,
                        uint8_t *clip_mask, int w, int h) {
