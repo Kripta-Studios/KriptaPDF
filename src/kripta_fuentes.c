@@ -1234,7 +1234,7 @@ static void kf_emitir(const kf_glifo *g, bp_mat m, double plano, bp_path *ruta) 
     const float *xy = g->xy;
     int k = 0;
     double x, y, x1, y1, x2, y2, cx = 0.0, cy = 0.0;
-    for (int i = 0; i < g->n_ops; i++) {
+    for (int i = 0; i < g->n_ops && ruta->pt_len < BP_KF_MAX_PUNTOS; i++) {
         switch (g->ops[i]) {
         case KFP_MOVE:
             bp_mat_apply(m, xy[k], xy[k + 1], &x, &y);
@@ -1437,6 +1437,7 @@ void bp_kf_trazar(const bp_kf_fuente *f, const uint8_t *bytes, size_t len, const
     pthread_mutex_lock(&f->prog->mu);
     kf_tanda tanda;
     tanda.n = 0;
+    int64_t puntos = ruta ? ruta->pt_len : 0; /* los de la ruta más los de la tanda pendiente */
     size_t pos = 0;
     while (pos < len) {
         int gid;
@@ -1479,6 +1480,7 @@ void bp_kf_trazar(const bp_kf_fuente *f, const uint8_t *bytes, size_t len, const
             }
         }
         if (hubo) *hubo = true;
+        if (pinta && puntos >= BP_KF_MAX_PUNTOS) pinta = false;
         if (pinta || w0 < 0.0) {
             bool temporal = false;
             kf_glifo *g = kf_glifo_de(f->prog, gid, &temporal);
@@ -1509,6 +1511,7 @@ void bp_kf_trazar(const bp_kf_fuente *f, const uint8_t *bytes, size_t len, const
                 if (!fuera && sano && kf_mat_ok(gm)) {
                     bool ap_temporal = false;
                     const kf_plano *ap = kf_plano_de(f->prog, gid, g, gm, plano, &ap_temporal);
+                    if (ap) puntos += ap->n_pts;
                     if (ap && ap_temporal) { /* no cupo en la tabla: se pone ya, tras los pendientes, y se suelta */
                         kf_tanda_poner(&tanda, ruta);
                         kf_poner(ap, gm.e, gm.f, ruta);

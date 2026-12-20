@@ -136,7 +136,7 @@ static void bp_kf_dibujar(bp_doc *doc, bp_gstate *gs, const uint8_t *bytes, size
             r->w = surf->w;
             r->h = surf->h;
         }
-        for (int si = 0; si < ruta.sub_len; si++) {
+        for (int si = 0; si < ruta.sub_len && r->ruta.pt_len < BP_KF_MAX_PUNTOS; si++) {
             const bp_subpath *sp = &ruta.subs[si];
             int n = BP_SUB_COUNT(sp);
             for (int k = 0; k < n; k++) {

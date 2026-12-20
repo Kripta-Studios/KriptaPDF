@@ -29,6 +29,10 @@ const bp_kf_fuente *bp_kf_buscar(bp_doc *doc, const bp_val *resources, const cha
 void bp_kf_cache_liberar(struct bp_kf_cache *c);
 void bp_kf_cache_recortar(struct bp_kf_cache *c);
 
+/* Puntos como mucho en la ruta de una cadena y en el recorte de texto acumulado: una cadena de millones de
+ * glifos sobre el lienzo no puede pedir gigas de ruta (lo que pase del tope no se pinta). */
+#define BP_KF_MAX_PUNTOS (1 << 22)
+
 typedef struct bp_kf_estado {
     bp_mat tm, ctm;   /* matriz de texto y CTM */
     double tam;       /* Tfs */
