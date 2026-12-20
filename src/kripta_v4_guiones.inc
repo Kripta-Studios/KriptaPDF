@@ -282,20 +282,6 @@ void bp_rast_v4_pintar(bp_surface *surf, const bp_v4_trazo *t, int n, int num_th
     }
 #if defined(KRIPTA_V4P)
     bp_v4_lanzar(bp_v4g_franja_tarea, fr, sizeof(fr[0]), nb);
-#else
-    pthread_t th[BP_V4G_MAX_FRANJAS];
-    bool ok[BP_V4G_MAX_FRANJAS] = {0};
-    for (int i = 1; i < nb; i++) {
-        if (bp_pthread_create_small(&th[i], bp_v4g_franja_tarea, &fr[i]) == 0) {
-            ok[i] = true;
-        } else {
-            bp_v4g_franja_tarea(&fr[i]);
-        }
-    }
-    bp_v4g_franja_tarea(&fr[0]);
-    for (int i = 1; i < nb; i++) {
-        if (ok[i]) pthread_join(th[i], NULL);
-    }
 #endif
 }
 

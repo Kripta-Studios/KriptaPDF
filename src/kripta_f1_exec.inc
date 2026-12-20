@@ -562,12 +562,6 @@ static void f2_vuelta(const f1_seq *s, f1_lanes *L, double *reg, int nact, uint8
             const double th = f2_angulo_lim(u->sc_c);
             for (int t = 0; t < u->n_tr; t++)
                 f2_angulo_keep(keep, reg + (size_t)u->tr_reg[t] * F1_L, nact, u->tr_cos[t], th);
-#else
-            for (int t = 0; t < u->n_tr; t++) {
-                const double *ar = reg + (size_t)u->tr_reg[t] * F1_L;
-                const int cz = u->tr_cos[t];
-                for (int l = 0; l < nact; l++) keep[l] &= (uint8_t)(f1_trig_bound(ar[l], cz) > lim);
-            }
 #endif
             int k = 0;
             for (int l = 0; l < nact; l++) {
@@ -846,9 +840,6 @@ static void r2_jit_cb(const f1_seq *s, int64_t r, double *base, uint64_t m0, uin
 static bool r2_es_trampa(const f1_unit *u) {
 #if defined(KRIPTA_F2_ANGULO)
     return u->n_tr && F1B_FILTRO;
-#else
-    (void)u;
-    return false;
 #endif
 }
 
@@ -959,8 +950,6 @@ static void *r2_jit_emitir(const f1_seq *s, int W, size_t *cap_out) {
         if (!r2_es_trampa(u)) continue;
 #if defined(KRIPTA_F2_ANGULO)
         const double th = f2_angulo_lim(u->sc_c);
-#else
-        const double th = -1.0;
 #endif
         (void)th;
         trlit[r] = nlit;
@@ -1482,8 +1471,6 @@ static bool f1_eval_batch(const bp_ps_func *fn, int n, const double *uin, const 
             const f1_seq *s = &prog->f1_seqs[prog->code[pmin].u.repeat_idx];
 #if defined(KRIPTA_F2_BLOQUE) || defined(KRIPTA_F2_SONDA)
             f2_run_seq(s, ws, L, list, k, spv);
-#else
-            f1_run_seq(s, ws, L, list, k, spv);
 #endif
             for (int q = 0; q < k; q++) {
                 int i = list[q];

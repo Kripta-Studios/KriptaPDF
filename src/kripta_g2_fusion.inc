@@ -473,8 +473,6 @@ static int bp_g2_fus_chunk(int tid, uint64_t off, const uint8_t *data, size_t le
 #ifdef KRIPTA_G4_OCLU
             size_t nbx = f->g4 ? nb + bp_g4_extra(f, nq) : nb; /* G4: y las cajas de sus bloques */
             bp_g2_trabajo *t = (bp_g2_trabajo *)malloc(offsetof(bp_g2_trabajo, d) + (nbx > sizeof(t->d) ? nbx : sizeof(t->d)));
-#else
-            bp_g2_trabajo *t = (bp_g2_trabajo *)malloc(offsetof(bp_g2_trabajo, d) + (nb > sizeof(t->d) ? nb : sizeof(t->d)));
 #endif
             if (!t) return -1;
             t->tipo = 0;
@@ -548,8 +546,6 @@ static int bp_g2_fus_wave(uint64_t total, bp_sh5_pf_ctx *pc) {
 #ifdef KRIPTA_G4_OCLU
             size_t nbx = f->g4 ? nb + bp_g4_extra(f, nq) : nb; /* G4: y las cajas de sus bloques */
             bp_g2_trabajo *t = (bp_g2_trabajo *)malloc(offsetof(bp_g2_trabajo, d) + (nbx > sizeof(t->d) ? nbx : sizeof(t->d)));
-#else
-            bp_g2_trabajo *t = (bp_g2_trabajo *)malloc(offsetof(bp_g2_trabajo, d) + (nb > sizeof(t->d) ? nb : sizeof(t->d)));
 #endif
             if (!t) return -1;
             t->tipo = 0;

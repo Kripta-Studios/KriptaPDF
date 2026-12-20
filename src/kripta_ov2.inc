@@ -759,9 +759,6 @@ typedef void (*ov2_fn)(void *ctx, int k);
 static void ov2_repartir(ov2_fn fn, void *ctx, int m, int nt) {
 #if defined(KRIPTA_P6)
     bp_p_repartir(fn, ctx, m, nt);
-#else
-    (void)nt;
-    for (int k = 0; k < m; k++) fn(ctx, k);
 #endif
 }
 

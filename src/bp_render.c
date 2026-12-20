@@ -3847,8 +3847,6 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
 #if defined(KRIPTA_C1)
                 (gs->fill_alpha <= 1e-7f || bp_c1_rects(&rbatch, gs, surf) ||
                  bp_k42_paint_fill(&rbatch, gs, surf, num_threads))) {
-#else
-                (gs->fill_alpha <= 1e-7f || bp_k42_paint_fill(&rbatch, gs, surf, num_threads))) {
 #endif
 #else /* K42 */
                 (gs->fill_alpha <= 1e-7f || bp_rect_batch_paint_fill(&rbatch, gs, surf))) {
@@ -6598,8 +6596,6 @@ static int bp_k5_exec_multi(bp_doc *doc, bp_arena *arena, const bp_val **stms, i
 #  error "Unsupported K5b scheduling limits"
 # endif
     int nt = num_threads > KRIPTA_K5B_SLOTS ? KRIPTA_K5B_SLOTS : num_threads;
-#else
-    int nt = num_threads > 14 ? 14 : num_threads;
 #endif
     if (nt < 4) return 1;
     size_t chunk = (doc->mem_budget_bytes >= 512u * 1024u * 1024u) ? (320u * 1024u) : (256u * 1024u);
@@ -7051,19 +7047,12 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
     /* V4P (brecha_v): el mismo relleno, por tramos en el grupo persistente. */
     bp_v4_rellenar_fondo(rgba_f, npx, bg, num_threads);
 #else
-#if defined(KRIPTA_P6)
-    {
-        bp_p6_arg pa = {rgba_f, NULL, NULL, NULL, NULL, {bg[0], bg[1], bg[2], bg[3]}};
-        bp_p6_mapa(bp_p6_k_fondo, &pa, npx, num_threads);
-    }
-#else
     for (size_t i = 0; i < npx; i++) {
         rgba_f[i * 4u + 0u] = bg[0];
         rgba_f[i * 4u + 1u] = bg[1];
         rgba_f[i * 4u + 2u] = bg[2];
         rgba_f[i * 4u + 3u] = bg[3];
     }
-#endif
 #endif
 
     bp_surface surf = {wpx, hpx, rgba_f, false, NULL};
@@ -7142,12 +7131,6 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
             if (en > npx) en = npx;
             jobs[n_jobs++] = (bp_conv_job){rgba_f, rgba_out, st, en};
         }
-#if defined(KRIPTA_V4P)
-        /* V4P (brecha_v): mismas n_jobs tareas, en el grupo persistente. */
-        bp_v4_lanzar(bp_conv_worker, jobs, sizeof(jobs[0]), n_jobs);
-        (void)tids;
-        (void)tok;
-#else
         for (int t = 1; t < n_jobs; t++) {
             if (bp_pthread_create_small(&tids[t], bp_conv_worker, &jobs[t]) == 0) {
                 tok[t] = true;
@@ -7159,7 +7142,6 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
         for (int t = 1; t < n_jobs; t++) {
             if (tok[t]) pthread_join(tids[t], NULL);
         }
-#endif
 #endif
     } else {
         bp_conv_job job = {rgba_f, rgba_out, 0, npx};

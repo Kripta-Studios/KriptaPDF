@@ -3432,11 +3432,6 @@ static bool jit_compile_repeat4(repeat_if_info *ri) {
             /* R2_BRENT: VPCMPEQQ (igualdad de los 64 bits) en lugar de |a - b| <= 1e-13. */
             if (snap_ymm[k] >= 0) vex_rr(j, 13, ys, snap_ymm[k], 2, 1, 0, 0x29);
             else vex_rsp_disp32(j, 13, ys, snap_off + k * 32, 2, 1, 0, 0x29);
-#else
-            if (snap_ymm[k] >= 0) emit_vsubpd(j, 13, ys, snap_ymm[k]);
-            else vex_rsp_disp32(j, 13, ys, snap_off + k * 32, 1, 1, 0, 0x5C);
-            emit_vandpd(j, 13, 13, 14);
-            emit_vcmppd(j, 13, 13, 15, 2);
 #endif
             emit_vmovmskpd(j, 13);
             if (k == 0) { jb_u8(j, 0x89); jb_u8(j, 0xC1); }
@@ -5643,11 +5638,6 @@ int bp_render_shading_type1(bp_doc *doc, bp_arena *arena, const bp_val *sh_dict,
         pthread_t threads[64];
         sh_type1_job job = { &ctx };
         ctx.next_y = 0;
-#if defined(KRIPTA_V4P)
-        /* V4P (brecha_v): las nt tareas toman filas de la misma cola (ctx.next_y) que en K0. */
-        bp_v4_lanzar(sh1_worker, &job, 0, nt);
-        (void)threads;
-#else
         int spawned = 0;
         for (int t = 0; t < nt - 1; t++) {
             if (pthread_create(&threads[t], NULL, sh1_worker, &job) == 0) {
@@ -5658,7 +5648,6 @@ int bp_render_shading_type1(bp_doc *doc, bp_arena *arena, const bp_val *sh_dict,
         for (int t = 0; t < spawned; t++) {
             pthread_join(threads[t], NULL);
         }
-#endif
 #endif
     }
 

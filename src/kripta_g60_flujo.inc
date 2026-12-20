@@ -274,42 +274,6 @@ static int g60_tabla(uint32_t *tab, int raiz, int cap, const uint8_t *lens, int 
     return 1;
 }
 
-#if !defined(KRIPTA_G63_CAB) /* con G63_CAB la sustituye g63_construir_par (sin aviso de no usada) */
-/* Tabla combinada a partir de lit y dis ya construidas. */
-static void g60_construir_par(g60_inf *z) {
-    const uint32_t *lit = z->lit, *dis = z->dis;
-    uint64_t *par = z->par;
-    for (unsigned i = 0; i < (1u << G60_LB); i++) {
-        uint32_t e = lit[i];
-        uint64_t p = 0;
-        if (!(e & (G60_E_SUB | G60_E_MAL | G60_E_FIN))) {
-            unsigned c1 = (e >> 5) & 15u, t1 = e & 31u;
-            if (e & G60_E_LIT) {
-                uint64_t v1 = (e >> 16) & 0xFFu;
-                uint32_t e2 = lit[i >> c1];
-                unsigned c2 = (e2 >> 5) & 15u;
-                if ((e2 & G60_E_LIT) && !(e2 & (G60_E_SUB | G60_E_MAL)) && c1 + c2 <= G60_LB) {
-                    unsigned n = c1 + c2;
-                    p = G60_P_LIT | n | (2ull << 16) | ((uint64_t)n << 25) | (v1 << 48) |
-                        ((uint64_t)((e2 >> 16) & 0xFFu) << 56);
-                } else {
-                    p = G60_P_LIT | c1 | (1ull << 16) | ((uint64_t)c1 << 25) | (v1 << 48);
-                }
-            } else if (t1 <= G60_LB) {
-                unsigned largo = (e >> 16) + (unsigned)((i >> c1) & G60_MASCARA(t1 - c1));
-                uint32_t d = dis[(i >> t1) & G60_DMASK];
-                unsigned dc = (d >> 5) & 15u, dt = d & 31u;
-                if (!(d & (G60_E_SUB | G60_E_MAL)) && t1 + dc <= G60_LB) {
-                    unsigned n = t1 + dt;
-                    p = G60_P_COPIA | n | ((uint64_t)largo << 16) | ((uint64_t)(t1 + dc) << 25) |
-                        ((uint64_t)(d >> 16) << 32);
-                }
-            }
-        }
-        par[i] = p;
-    }
-}
-#endif
 
 #if defined(KRIPTA_G63_CAB)
 /* G63_CAB (Kripta Studios, 2026-12-18; gigapixel_q2/RESULTADO_G63.md): construcción rápida de las
@@ -495,11 +459,6 @@ static int g60_cabecera(g60_inf *z) {
             !g63_tabla(z->dis, G60_DB, G60_DMAX, lens + 288, 32, 1, rv + 288))
             return 0;
         g63_construir_par(z, lens, 288, rv);
-#else
-        if (!g60_tabla(z->lit, G60_LB, G60_LMAX, lens, 288, 0) ||
-            !g60_tabla(z->dis, G60_DB, G60_DMAX, lens + 288, 32, 1))
-            return 0;
-        g60_construir_par(z);
 #endif
         z->fase = G60_F_HUF;
         return 1;
@@ -549,12 +508,6 @@ static int g60_cabecera(g60_inf *z) {
         return 0;
     if (z->agotada || z->in > z->fin + 8) return 0;
     g63_construir_par(z, lens, nlit, rv);
-#else
-    if (!g60_tabla(z->lit, G60_LB, G60_LMAX, lens, nlit, 0) ||
-        !g60_tabla(z->dis, G60_DB, G60_DMAX, lens + nlit, ndis, 1))
-        return 0;
-    if (z->agotada || z->in > z->fin + 8) return 0;
-    g60_construir_par(z);
 #endif
     z->fase = G60_F_HUF;
     return 1;
@@ -1199,8 +1152,6 @@ static void g60_coser(g60_tub *t) {
                  * comienzo del flujo se resolverían con ceros; entonces cose el cosedor, que
                  * comprueba dist > out - base como zlib. */
                 if ((uint64_t)ini == t->bits && t->zs->fase == G60_F_CAB && t->hist == G60_VENT) {
-#else
-                if ((uint64_t)ini == t->bits && t->zs->fase == G60_F_CAB) {
 #endif
                     t->plan_ini++;
                     pthread_mutex_unlock(&t->m);
@@ -1253,8 +1204,6 @@ static int g60_mapear_parte(g60_tub *t, g60_ranura *r, int hilo) {
     if (n16) {
 #if defined(KRIPTA_G63_MAPA)
         if (0) {
-#else
-        if (cfg->mapa16) {
 #endif
             if (cfg->mapa16(cfg->ctx, hilo, r->pos, r->b16 + G60_VENT, n16, r->tabla)) return -1;
         } else {
@@ -1265,8 +1214,6 @@ static int g60_mapear_parte(g60_tub *t, g60_ranura *r, int hilo) {
                 size_t m = hasta - k < G60_PIEZA ? hasta - k : G60_PIEZA;
 #if defined(KRIPTA_G63_MAPA)
                 g63_resolver(r->b16 + G60_VENT + k, r->tabla, pz, m);
-#else
-                g60_resolver(r->b16 + G60_VENT + k, r->tabla, pz, m);
 #endif
                 if (cfg->mapa8(cfg->ctx, hilo, r->pos + k, pz, m)) return -1;
             }

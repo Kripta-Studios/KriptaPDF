@@ -203,14 +203,6 @@ static int G60_N(g60_nucleo)(g60_inf *z, G60_SIM **pout, G60_SIM *lim, const G60
                                                          : (lits & 0xFFu) | ((lits & 0xFF00u) << 8) | (t[0] & ~(uint64_t)0xFFFFFFFFu);
                 t[0] = eslit ? w0 : t[0];
                 memcpy(out, t, sizeof t);
-#else
-                G60_SIM t[G60_ANCHO];
-                memcpy(t, out - dist, sizeof t);
-                if (eslit) {
-                    t[0] = (G60_SIM)(lits & 0xFFu);
-                    t[1] = (G60_SIM)((lits >> 8) & 0xFFu);
-                }
-                memcpy(out, t, sizeof t);
 #endif
                 const size_t tope = eslit ? (size_t)G60_ANCHO : (dist < G60_ANCHO ? dist : (size_t)G60_ANCHO);
                 if (G60_PROB(largo <= tope)) {

@@ -7,10 +7,8 @@
  *   bp_p_repartir(fn, ctx, m, nt): ejecuta fn(ctx, k) para k = 0..m-1, cada trozo exactamente
  *   una vez, con hasta nt hilos (el llamador incluido) que toman el trozo siguiente de un
  *   contador atómico. Vuelve cuando han terminado todos. Las tareas no pueden esperarse entre sí.
- *     - Con KRIPTA_P6 los hilos son de un grupo persistente (se crean una vez por proceso). Si el
- *       grupo está ocupado (llamada anidada o de otro documento), se usa la ruta de abajo.
- *     - Sin P6 (o grupo ocupado): nt-1 hilos nuevos por llamada, como K0 (bp_pthread_create_small);
- *       si alguno no se crea, los demás (y el llamador) se quedan sus trozos: no se pierde ninguno.
+ *     Los hilos son los del grupo persistente de V4P (bp_v4_lanzar). Si el grupo está ocupado
+ *     (llamada anidada o de otro documento), bp_v4_lanzar crea un hilo por tarea, como K0.
  *
  *   bp_p_trozos(len, nt): cuántos trozos usar para len filas con nt hilos: nt, la partición de
  *   K0 (banda k = trozo k).

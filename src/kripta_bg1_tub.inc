@@ -32,8 +32,6 @@ static void *bp_bg1_tub_snap(void *arg) {
             if (ld->it[i].tipo == 1) bp_rast_bg1_snap(&ld->it[i].g, tb->filas);
         }
     }
-#else
-    (void)arg;
 #endif
     return NULL;
 }

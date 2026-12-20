@@ -722,12 +722,6 @@ int bp_render_shading_type2_3(bp_doc *doc, bp_arena *arena, const bp_val *sh_dic
             jobs[t].y0 = (surf->h * t) / nt;
             jobs[t].y1 = (surf->h * (t + 1)) / nt;
         }
-#if defined(KRIPTA_V4P)
-        /* V4P (brecha_v): mismas tareas y partición, en el grupo persistente. */
-        bp_v4_lanzar(bp_sh23_worker, jobs, sizeof(jobs[0]), nt);
-        (void)threads;
-        (void)thread_ok;
-#else
         for (int t = 1; t < nt; t++) {
             if (pthread_create(&threads[t], NULL, bp_sh23_worker, &jobs[t]) == 0) {
                 thread_ok[t] = true;
@@ -739,7 +733,6 @@ int bp_render_shading_type2_3(bp_doc *doc, bp_arena *arena, const bp_val *sh_dic
         for (int t = 1; t < nt; t++) {
             if (thread_ok[t]) pthread_join(threads[t], NULL);
         }
-#endif
 #endif
     }
 
@@ -2776,8 +2769,6 @@ static int bp_render_shading_type5_impl(bp_doc *doc, bp_arena *arena, const bp_v
                     pthread_t k36_th;
 #ifdef KRIPTA_G2_FUSION
                     if (!pc.g2 && bp_k36_start(&k36q, &k36_th, ring_mem, buf_bytes, ring_slots,
-#else
-                    if (bp_k36_start(&k36q, &k36_th, ring_mem, buf_bytes, ring_slots,
 #endif /* KRIPTA_G2_FUSION */
                                      &pool, &ctx, n_bg_total, nt)) {
                         pc.k36 = &k36q;
@@ -5339,12 +5330,6 @@ int bp_render_tiling_pattern_fill(bp_doc *doc, bp_arena *arena, const bp_val *pa
             jobs[t].y0 = iy0 + (span_h * t) / nt;
             jobs[t].y1 = iy0 + (span_h * (t + 1)) / nt;
         }
-#if defined(KRIPTA_V4P)
-        /* V4P (brecha_v): mismas tareas y partición, en el grupo persistente. */
-        bp_v4_lanzar(bp_pat_worker, jobs, sizeof(jobs[0]), nt);
-        (void)threads;
-        (void)thread_ok;
-#else
         for (int t = 1; t < nt; t++) {
             if (pthread_create(&threads[t], NULL, bp_pat_worker, &jobs[t]) == 0) {
                 thread_ok[t] = true;
@@ -5356,7 +5341,6 @@ int bp_render_tiling_pattern_fill(bp_doc *doc, bp_arena *arena, const bp_val *pa
         for (int t = 1; t < nt; t++) {
             if (thread_ok[t]) pthread_join(threads[t], NULL);
         }
-#endif
 #endif
     }
 

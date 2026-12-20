@@ -1107,16 +1107,12 @@ static void pf_k4_decode_pair(pf_pool *pool, int ka, int kb, const size_t *local
 
 #ifdef KRIPTA_K35 /* STACK: K35 resuelto a mano; sin K35, linea original */
     while (PF_K4_ST_IS_LANE(A.st) && PF_K4_ST_IS_LANE(B.st)) {
-#else
-    while (A.st == PF_K4_ST_FAST && B.st == PF_K4_ST_FAST) {
 #endif
 #ifdef KRIPTA_K35
         /* Los dos sin seguimiento: kernel K4 intacto. Si alguno sigue
          * marcadores: kernel K35 (el otro carril se comporta como en K4). */
         const bool k35_trk = (A.st == PF_K4_ST_TFAST) || (B.st == PF_K4_ST_TFAST);
         int rc = k35_trk ? pf_k35_dual_run(&A.L, &B.L) : pf_k4_dual_run(&A.L, &B.L);
-#else
-        int rc = pf_k4_dual_run(&A.L, &B.L);
 #endif
         pf_k4_after_kernel((rc & PF_K4_LANE_B) ? &B : &A, rc & 0xFF);
     }
@@ -1190,8 +1186,6 @@ static void pf_k4_claim_loop(pf_pool *pool, const size_t *local_stops) {
             PF_K4_DADD(PF_K4_D_U_SINGLE, 1);
 #if defined(KRIPTA_K35) && KRIPTA_K35_SINGLES
             pf_k35_decode_single(pool, ka, local_stops);
-#else
-            pf_decode_one_spec_chunk(pool, ka, local_stops);
 #endif
             PF_K4_DADD(PF_K4_D_SINGLE_OUT, pool->chunks[ka].err == 0 ? pool->chunks[ka].out_len : 0);
         } else {

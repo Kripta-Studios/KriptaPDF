@@ -2334,12 +2334,6 @@ void bp_rast_fill_path(const bp_path *path, bp_mat ctm, bool even_odd,
                     surf, clip_mask, NULL, r, g, b, a, bm
                 };
             }
-#if defined(KRIPTA_V4P)
-            /* V4P (brecha_v): mismas tareas y partición, en el grupo persistente. */
-            bp_v4_lanzar(scanline_fill_worker, tasks, sizeof(tasks[0]), nt);
-            (void)threads;
-            (void)thread_ok;
-#else
             for (int i = 1; i < nt; i++) {
                 if (bp_pthread_create_small(&threads[i], scanline_fill_worker, &tasks[i]) == 0) {
                     thread_ok[i] = true;
@@ -2351,7 +2345,6 @@ void bp_rast_fill_path(const bp_path *path, bp_mat ctm, bool even_odd,
             for (int i = 1; i < nt; i++) {
                 if (thread_ok[i]) pthread_join(threads[i], NULL);
             }
-#endif
 #endif
         }
 
