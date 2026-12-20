@@ -6,8 +6,9 @@
  *                       0x8000 + k, k = 0 el byte más antiguo de los 32 KiB anteriores).
  * Idea de la tabla combinada (una consulta de 11 bits da uno o dos literales, o una copia entera
  * con su longitud y el código de distancia) tomada de Quijote 2 v2.0.0 (MIT, (c) 2026 Damián
- * Verde, github.com/DVerdeV/quijote@76eb41b, src/inflar_nucleo.h). Reimplementada desde cero:
- * formato de tabla, copia y control de límites propios; no hay código copiado.
+ * Verde, github.com/DVerdeV/quijote@76eb41b, src/inflar_nucleo.h; texto de la licencia en
+ * LICENSES/Quijote-MIT.txt). Este bucle está adaptado del de Quijote 2 y sigue de cerca su
+ * estructura; se usa bajo los términos de esa licencia.
  *
  * G63 (Kripta Studios, 2026-12-18): con KRIPTA_G63_NUCLEO, los dos literales de la tabla par se
  * escriben como una palabra elegida sin salto, lim_in va en un registro y las copias solapadas a

@@ -3,9 +3,11 @@
  * Obra derivada de Kret-PDF-Engine v0.1.0 (no0bie), AGPL-3.0-only. Solo se compila con
  * KRIPTA_G60 (src/kripta_profile.h, rama Mac arm64); sin la macro bp_stream.c no lo incluye.
  *
- * Procedencia de las ideas. Reimplementa, sin copiar código, el diseño de Quijote 2 v2.0.0
- * (github.com/DVerdeV/quijote@76eb41b, src/inflar.c e inflar_nucleo.h; licencia MIT,
- * Copyright (c) 2026 Damián Verde (DVerdeV)):
+ * Procedencia. Adaptado de Quijote 2 v2.0.0 (github.com/DVerdeV/quijote@76eb41b, src/inflar.c e
+ * inflar_nucleo.h; licencia MIT, Copyright (c) 2026 Damián Verde (DVerdeV); texto de la licencia en
+ * LICENSES/Quijote-MIT.txt). Partes de este fichero siguen de cerca el código original (el estado
+ * de cada zona, el buscador de bloques por máscara, la toma y recarga de bits) y se usan bajo los
+ * términos de esa licencia. Del diseño de Quijote 2 se toman:
  *   - zonas de entrada de tamaño fijo decodificadas a ciegas en paralelo, con marcadores de
  *     16 bits para las referencias a la ventana desconocida y paso a 8 bits en cuanto los
  *     últimos 32 KiB propios no tienen marcadores;
@@ -13,8 +15,8 @@
  *     y si no decodifica él mismo el hueco con la ventana real (sin barreras de oleada);
  *   - resolución de marcadores por piezas pequeñas (caben en L1) entregadas a quien reduce;
  *   - tabla combinada de 11 bits y buscador de bloques por máscara de 64 posiciones + Kraft.
- * Los nombres, formatos de tabla, política de memoria (búferes que crecen, recarga deslizante
- * de la entrada, tope blando por parte) y la interfaz son propios.
+ * Son de Kripta Studios la integración en el motor, la política de memoria (búferes que crecen,
+ * recarga deslizante de la entrada, tope blando por parte) y la interfaz.
  *
  * G63 (Kripta Studios, 2026-12-18), sobre G61:
  *   G63_CAB   construcción rápida de las tablas de cada bloque (mismas tablas);

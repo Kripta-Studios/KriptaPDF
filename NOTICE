@@ -32,12 +32,22 @@ GNU Affero General Public License v3.0 only (AGPL-3.0-only). El texto completo e
      (kp16_prueba), el núcleo (kp16_run) y los trozos lineales (kp_sh1_trozo16), en src/kripta_e1.inc, son
      de Kripta Studios, AGPL-3.0-only.
 
-3. libdeflate 1.24
+3. Código adaptado de Quijote 2
+   - Origen: https://github.com/DVerdeV/quijote, etiqueta v2.0.0 (commit 76eb41b)
+   - Autor: (c) 2026 Damián Verde (DVerdeV)
+   - Licencia: MIT (texto íntegro en LICENSES/Quijote-MIT.txt)
+   - src/kripta_g60_flujo.inc y src/kripta_g60_nucleo.inc (KRIPTA_G60, Deflate continuo de la imagen gigante):
+     adaptados de src/inflar.c y src/inflar_nucleo.h; partes del código siguen de cerca el original.
+   - Ideas de Quijote 2 reimplementadas, sin su código: la caja de reducción de imágenes (src/kripta_g60_caja.inc,
+     de src/imagen.c), los bloques de babel (src/kripta_b2.inc), el índice de la xref en flujo
+     (src/kripta_i60_xref.inc, de src/fichero.c) y la política de texturas (src/kripta_q1_tex.inc, de compone.c).
+
+4. libdeflate 1.24
    - Origen: https://github.com/ebiggers/libdeflate (release v1.24), copia en third_party/libdeflate
    - Autor: (c) Eric Biggers y colaboradores
    - Licencia: MIT (COPYING.libdeflate y third_party/libdeflate/COPYING)
 
-4. Contribuciones de Kripta Studios
+5. Contribuciones de Kripta Studios
    - Todos los cambios sobre kret-pdf-engine v0.1.0 marcados con macros KRIPTA_* (ver src/kripta_profile.h),
      también bajo AGPL-3.0-only.
    - La idea de K6 se acredita a Parker Loflin.

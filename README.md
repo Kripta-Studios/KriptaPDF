@@ -48,6 +48,7 @@ La exactitud y el tiempo se validan con la puerta RGB y las mediciones en frío 
 ## Créditos y licencia
 
 - kret-pdf-engine, © no0bie, AGPL-3.0-only: la base (v0.1.0) y el código adaptado de la etiqueta `arena-5f0974a`.
+- Quijote 2 v2.0.0, © 2026 Damián Verde (DVerdeV), MIT (`LICENSES/Quijote-MIT.txt`): el Deflate continuo de la imagen gigante (`src/kripta_g60_flujo.inc` y `src/kripta_g60_nucleo.inc`) está adaptado de su código, y otras ideas suyas están reimplementadas (detalle en NOTICE).
 - libdeflate 1.24, © Eric Biggers y colaboradores, MIT (`COPYING.libdeflate`).
 - Ideas acreditadas en NOTICE a sus autores.
 - Aportaciones de Kripta Studios, AGPL-3.0-only.
