@@ -56,13 +56,7 @@
 #if !defined(KP16_NV)
 #define KP16_NV 12          /* vectores de 8 carriles de 16 bits (barrido 10-14 en el M6: 12) */
 #endif
-#if !defined(KP16_ESC)
-#define KP16_ESC 0          /* carriles escalares de 32 bits (0, 4, 8): en el M6 frenan el núcleo de 16 bits */
-#endif
-#if (KP16_ESC % 4) != 0
-#error "KP16_ESC tiene que ser múltiplo de 4"
-#endif
-#define KP16_G (8 * KP16_NV + KP16_ESC)
+#define KP16_G (8 * KP16_NV)
 #define KP_GA KP16_G        /* bloque que fija lotes y trozos */
 #else
 #define KP_GA KP_G
@@ -1371,19 +1365,8 @@ static void kp_cadena_run(const int32_t *E1_R r0, const int32_t *E1_R l0, int32_
 
 #if defined(KRIPTA_KP16)
 /* KP16: núcleo de 16 bits (ver kp16_prueba). Bloques de KP16_G puntos: KP16_NV vectores de 8 carriles para x
- * (= l) e y (= r), dos rondas por iteración intercambiando los papeles, y KP16_ESC carriles escalares que hacen
- * la cadena perezosa de 32 bits de kp_cadena_run con las entradas exactas. Relleno: el primer punto del bloque. */
+ * (= l) e y (= r), dos rondas por iteración intercambiando los papeles. Relleno: el primer punto del bloque. */
 static inline int32_t kp16_canon(int32_t v, int32_t p) { v %= p; return v < 0 ? v + p : v; }
-#if !defined(KP16_LD)
-#define KP16_LD 0          /* 1: clave cargada con ld1r en cada vector (en el M6, un 13 % más lento) */
-#endif
-#if defined(__aarch64__)
-static inline int16x8_t kp16_ld1r(const int16_t *p) {
-    int16x8_t r;
-    __asm__ volatile("ld1r {%0.8h}, [%1]" : "=w"(r) : "r"(p), "m"(*p));
-    return r;
-}
-#endif
 #if !defined(__aarch64__)
 static inline int16_t kp16_w(int32_t v) { return (int16_t)(uint16_t)(uint32_t)v; }
 static inline int16_t kp16_sat(int64_t v) { return (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v); }
@@ -1396,10 +1379,6 @@ static void kp16_run(const int32_t *E1_R r0, const int32_t *E1_R l0, int32_t *E1
                      int n, const e1_paso *ps, int np, const int16_t *cs, uint32_t par, int modo) {
     const int32_t p = (int32_t)ps[0].D;
     const int16_t R = (int16_t)(uint16_t)(par & 0xFFFFu), nM = (int16_t)(uint16_t)(par >> 16);
-#if KP16_ESC > 0
-    const uint32_t Du = ps[0].D;
-    const int32_t inv0 = (int32_t)(2147483648u / Du);
-#endif
     enum { V = 8 * KP16_NV };
     for (int i0 = 0; i0 < n; i0 += KP16_G) {
         int cnt = (n - i0 < KP16_G) ? n - i0 : KP16_G;
@@ -1408,22 +1387,12 @@ static void kp16_run(const int32_t *E1_R r0, const int32_t *E1_R l0, int32_t *E1
             int s = i0 + (j < cnt ? j : 0);
             a[j] = (int16_t)kp16_canon(l0[s], p); b[j] = (int16_t)kp16_canon(r0[s], p);
         }
-#if KP16_ESC > 0
-        uint32_t sa[KP16_ESC], sb[KP16_ESC];
-        for (int s = 0; s < KP16_ESC; s++) {
-            int x = i0 + (V + s < cnt ? V + s : 0);
-            sa[s] = (uint32_t)l0[x]; sb[s] = (uint32_t)r0[x];
-        }
-#endif
 #if defined(__aarch64__)
         int16x8_t X[KP16_NV], Y[KP16_NV];
         for (int j = 0; j < KP16_NV; j++) { X[j] = vld1q_s16(a + 8 * j); Y[j] = vld1q_s16(b + 8 * j); }
         int16x8_t vR = vdupq_n_s16(R), vM = vdupq_n_s16(nM), vP = vdupq_n_s16((int16_t)p);
         __asm__ volatile("" : "+w"(vR), "+w"(vM), "+w"(vP));
-#if defined(__ARM_FEATURE_QRDMX) && KP16_LD
-        /* t se carga de memoria en cada vector (puerto de carga) en lugar de copiar un registro con la clave */
-#define KP16_T(c, s) (modo == 3 ? vqrdmlahq_s16(kp16_ld1r(cs + (c)), (s), vM) : vaddq_s16(kp16_ld1r(cs + (c)), vqrdmulhq_s16((s), vM)))
-#elif defined(__ARM_FEATURE_QRDMX)
+#if defined(__ARM_FEATURE_QRDMX)
 #define KP16_T(c, s) (modo == 3 ? vqrdmlahq_s16((c), (s), vM) : vaddq_s16((c), vqrdmulhq_s16((s), vM)))
 #else
 #define KP16_T(c, s) vaddq_s16((c), vqrdmulhq_s16((s), vM))
@@ -1431,65 +1400,26 @@ static void kp16_run(const int32_t *E1_R r0, const int32_t *E1_R l0, int32_t *E1
 #define KP16_RONDA(x, y, c) do { int16x8_t h_ = vqrdmulhq_s16((y), (y)); (x) = vmlaq_s16((x), (y), (y)); \
         (x) = vmlsq_s16((x), h_, vR); int16x8_t t_ = KP16_T((c), (x)); (x) = vmlaq_s16((x), t_, vP); } while (0)
         int i = 0;
-#if defined(KP16_MODO1)
-        modo = 1;
-#endif
-#if defined(__ARM_FEATURE_QRDMX) && KP16_LD
-#define KP16_C1 i
-#define KP16_C2 (i + 1)
-#else
-#define KP16_C1 c1
-#define KP16_C2 c2
-#endif
         if (modo == 3) {
             for (; i + 1 < np; i += 2) {
-                int16x8_t c1 = vld1q_dup_s16(cs + i), c2 = vld1q_dup_s16(cs + i + 1); (void)c1; (void)c2;
+                int16x8_t c1 = vld1q_dup_s16(cs + i), c2 = vld1q_dup_s16(cs + i + 1);
 #pragma clang loop unroll(full)
-                for (int j = 0; j < KP16_NV; j++) { KP16_RONDA(X[j], Y[j], KP16_C1); KP16_RONDA(Y[j], X[j], KP16_C2); }
-#if KP16_ESC > 0
-                for (int s = 0; s < KP16_ESC; s++) {
-                    uint32_t t1 = sa[s] + ps[i].k2 + sb[s] * sb[s];
-                    uint32_t m1 = t1 - (uint32_t)(((uint64_t)t1 * (uint32_t)inv0) >> 31) * Du;
-                    uint32_t t2 = sb[s] + ps[i + 1].k2 + m1 * m1;
-                    sb[s] = t2 - (uint32_t)(((uint64_t)t2 * (uint32_t)inv0) >> 31) * Du;
-                    sa[s] = m1;
-                    __asm__ volatile("" : "+r"(sa[s]), "+r"(sb[s]));
-                }
-#endif
+                for (int j = 0; j < KP16_NV; j++) { KP16_RONDA(X[j], Y[j], c1); KP16_RONDA(Y[j], X[j], c2); }
             }
         } else {
             for (; i + 1 < np; i += 2) {
-                int16x8_t c1 = vld1q_dup_s16(cs + i), c2 = vld1q_dup_s16(cs + i + 1); (void)c1; (void)c2;
+                int16x8_t c1 = vld1q_dup_s16(cs + i), c2 = vld1q_dup_s16(cs + i + 1);
 #pragma clang loop unroll(full)
-                for (int j = 0; j < KP16_NV; j++) { KP16_RONDA(X[j], Y[j], KP16_C1); KP16_RONDA(Y[j], X[j], KP16_C2); }
-#if KP16_ESC > 0
-                for (int s = 0; s < KP16_ESC; s++) {
-                    uint32_t t1 = sa[s] + ps[i].k2 + sb[s] * sb[s];
-                    uint32_t m1 = t1 - (uint32_t)(((uint64_t)t1 * (uint32_t)inv0) >> 31) * Du;
-                    uint32_t t2 = sb[s] + ps[i + 1].k2 + m1 * m1;
-                    sb[s] = t2 - (uint32_t)(((uint64_t)t2 * (uint32_t)inv0) >> 31) * Du;
-                    sa[s] = m1;
-                    __asm__ volatile("" : "+r"(sa[s]), "+r"(sb[s]));
-                }
-#endif
+                for (int j = 0; j < KP16_NV; j++) { KP16_RONDA(X[j], Y[j], c1); KP16_RONDA(Y[j], X[j], c2); }
             }
         }
         bool impar = i < np;
         if (impar) {
-            int16x8_t c1 = vld1q_dup_s16(cs + i); (void)c1;
-            for (int j = 0; j < KP16_NV; j++) KP16_RONDA(X[j], Y[j], KP16_C1);
-#if KP16_ESC > 0
-            for (int s = 0; s < KP16_ESC; s++) {
-                uint32_t t1 = sa[s] + ps[i].k2 + sb[s] * sb[s];
-                sa[s] = sb[s];
-                sb[s] = t1 - (uint32_t)(((uint64_t)t1 * (uint32_t)inv0) >> 31) * Du;
-            }
-#endif
+            int16x8_t c1 = vld1q_dup_s16(cs + i);
+            for (int j = 0; j < KP16_NV; j++) KP16_RONDA(X[j], Y[j], c1);
         }
 #undef KP16_RONDA
 #undef KP16_T
-#undef KP16_C1
-#undef KP16_C2
         /* tras un número impar de rondas, x guarda la r nueva e y la l */
         for (int j = 0; j < KP16_NV; j++) {
             vst1q_s16(a + 8 * j, impar ? Y[j] : X[j]);
@@ -1506,22 +1436,9 @@ static void kp16_run(const int32_t *E1_R r0, const int32_t *E1_R l0, int32_t *E1
                 int16_t t = (modo == 3) ? kp16_qrdmlah(cs[i], s, nM) : kp16_w(cs[i] + kp16_qrdmulh(s, nM));
                 a[j] = y; b[j] = kp16_w(s + (int32_t)t * p);
             }
-#if KP16_ESC > 0
-            for (int s = 0; s < KP16_ESC; s++) {
-                uint32_t t1 = sa[s] + ps[i].k2 + sb[s] * sb[s];
-                sa[s] = sb[s];
-                sb[s] = t1 - (uint32_t)(((uint64_t)t1 * (uint32_t)inv0) >> 31) * Du;
-            }
-#endif
         }
 #endif
         for (int j = 0; j < V && j < cnt; j++) { dr[i0 + j] = kp16_canon(b[j], p); dl[i0 + j] = kp16_canon(a[j], p); }
-#if KP16_ESC > 0
-        for (int s = 0; s < KP16_ESC && V + s < cnt; s++) {
-            dr[i0 + V + s] = (int32_t)(sb[s] >= Du ? sb[s] - Du : sb[s]);
-            dl[i0 + V + s] = (int32_t)(sa[s] >= Du ? sa[s] - Du : sa[s]);
-        }
-#endif
     }
 }
 #endif
