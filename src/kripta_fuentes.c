@@ -15,6 +15,7 @@
 #define KF_MAX_FUENTES 4096                     /* diccionarios de fuente recordados por documento */
 #define KF_MAX_CACHE_GLIFOS ((size_t)48u << 20) /* contornos guardados por programa */
 #define KF_MAX_CACHE_PLANOS ((size_t)32u << 20) /* contornos aplanados guardados por documento */
+#define KF_MAX_CACHE_DOC ((size_t)512u << 20)   /* contornos guardados por documento */
 #define KF_MAX_CMAP_BYTES ((size_t)16u << 20)
 #define KF_MAX_RANGOS 200000
 #define KF_MAX_ANCHOS 200000
@@ -79,6 +80,7 @@ typedef struct kf_prog {
     int n_planos, cap_planos;
     size_t bytes_planos;
     _Atomic size_t *planos_doc; /* los de todos los programas del documento, para el tope */
+    _Atomic size_t *glifos_doc; /* contornos guardados de todos los programas del documento, para el tope */
 } kf_prog;
 
 typedef struct kf_rango {
@@ -137,6 +139,7 @@ struct bp_kf_cache {
     int n_progs, cap_progs;
     size_t bytes;
     _Atomic size_t bytes_planos;
+    _Atomic size_t bytes_glifos; /* contornos guardados, de todos los programas (KF_MAX_CACHE_DOC) */
     kf_prog *sistema[KF_N_CARAS]; /* caras del sistema ya abiertas (también están en progs) */
     bool sistema_probada[KF_N_CARAS];
     bp_kf_fuente *defecto; /* para un Tf sin fuente en los recursos */
@@ -288,6 +291,7 @@ static kf_prog *kf_prog_abrir(struct bp_kf_cache *c, kf_prog *p, const uint8_t *
         return NULL;
     }
     kfp_presupuesto(fp, &c->pasos);
+    p->glifos_doc = &c->bytes_glifos;
     int ng = kfp_n_glifos(fp);
     p->g = (kf_glifo **)calloc((size_t)ng, sizeof(kf_glifo *));
     if (!p->g) {
@@ -341,7 +345,13 @@ static kf_glifo *kf_glifo_de(kf_prog *p, int gid, bool *temporal) {
         g->y0 = y0;
         g->x1 = x1;
         g->y1 = y1;
-        if (p->bytes + bytes <= KF_MAX_CACHE_GLIFOS) {
+        bool guarda = p->bytes + bytes <= KF_MAX_CACHE_GLIFOS;
+        if (guarda &&
+            atomic_fetch_add_explicit(p->glifos_doc, bytes, memory_order_relaxed) + bytes > KF_MAX_CACHE_DOC) {
+            atomic_fetch_sub_explicit(p->glifos_doc, bytes, memory_order_relaxed);
+            guarda = false;
+        }
+        if (guarda) {
             p->g[gid] = g;
             p->bytes += bytes;
         } else {
@@ -1223,6 +1233,7 @@ void bp_kf_cache_recortar(struct bp_kf_cache *c) {
         kf_planos_vaciar(p);
         pthread_mutex_unlock(&p->mu);
     }
+    atomic_store_explicit(&c->bytes_glifos, 0, memory_order_relaxed);
     /* entre páginas (sin hilos dibujando): los contornos se reconstruirán, con presupuesto nuevo */
     __atomic_store_n(&c->pasos, KF_MAX_PASOS, __ATOMIC_RELAXED);
     pthread_mutex_unlock(&c->mu);
