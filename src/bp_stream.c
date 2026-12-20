@@ -48,25 +48,8 @@ static ssize_t bp_pread_exact(int fd, uint8_t *dst, size_t want, size_t off) {
 
 /* ==================== Flate Decompression ==================== */
 
-#ifdef KRIPTA_Q1_ADLER
-#include "kripta_q1_adler.inc"
-#endif
-
 static int bp_flate_run(const uint8_t *src, size_t src_len, int window_bits,
                         uint8_t **dst_out, size_t *dst_len_out) {
-#ifdef KRIPTA_Q1_ADLER
-    /* Q1_ADLER: envoltorio zlib válido -> deflate crudo desde el byte 2, sin Adler-32. Salida vacía o
-     * error sin salida: ruta de K0 entera (kripta_q1_adler.inc). */
-    if (window_bits == 0 && q1_adler_cabecera(src, src_len)) {
-        int q1_r = bp_flate_run(src + 2, src_len - 2, -15, dst_out, dst_len_out);
-        if (q1_r == 0 && *dst_len_out > 0) return 0;
-        if (q1_r == 0) {
-            free(*dst_out);
-            *dst_out = NULL;
-            *dst_len_out = 0;
-        }
-    }
-#endif
     bp_zstream zs;
     memset(&zs, 0, sizeof(zs));
 
@@ -180,12 +163,7 @@ static int of1_ld_flate(const uint8_t *src, size_t src_len, uint8_t **dst_out, s
         uint8_t *dst = (uint8_t *)malloc(cap);
         if (!dst) break;
         size_t usado_in = 0, usado_out = 0;
-#ifdef KRIPTA_Q1_ADLER
-        /* Q1_ADLER: cabecera ya validada arriba; el cuerpo en crudo, sin Adler-32. */
-        enum libdeflate_result r = libdeflate_deflate_decompress_ex(d, src + 2, src_len - 2, dst, cap, &usado_in, &usado_out);
-#else
         enum libdeflate_result r = libdeflate_zlib_decompress_ex(d, src, src_len, dst, cap, &usado_in, &usado_out);
-#endif
         if (r == LIBDEFLATE_SUCCESS) {
             libdeflate_free_decompressor(d);
             if (usado_out == 0) { /* K0 devuelve su búfer de 4096 B vacío: se le deja a K0 */

@@ -78,20 +78,14 @@
     defined(KRIPTA_K36) || \
     defined(KRIPTA_K36_SLOTS) || \
     defined(KRIPTA_K36_PF_NT) || \
-    defined(KRIPTA_I60) || \
     defined(KRIPTA_I60_XREF) || \
     defined(KRIPTA_V4P) || \
     defined(KRIPTA_V4G) || \
-    defined(KRIPTA_V5) || \
     defined(KRIPTA_K5U_KIB) || \
     defined(KRIPTA_I60_ZONA_KIB) || \
-    defined(KRIPTA_K32) || \
     defined(KRIPTA_K32_MASK) || \
-    defined(KRIPTA_K32_PTHREAD) || \
     defined(KRIPTA_P2) || \
     defined(KRIPTA_P2_SIN_MADV) || \
-    defined(KRIPTA_P3) || \
-    defined(KRIPTA_P3_FONDO) || \
     defined(KRIPTA_P6) || \
     defined(KRIPTA_P6_FM) || \
     defined(KRIPTA_P7) || \
@@ -120,8 +114,6 @@
     defined(KRIPTA_F2_SINFILTRO) || \
     defined(KRIPTA_Q1_TEXBIL) || \
     defined(KRIPTA_Q1_MASK5) || \
-    defined(KRIPTA_Q1_ADLER) || \
-    defined(KRIPTA_Q1_COUNT) || \
     defined(KRIPTA_C1) || \
     defined(KRIPTA_C1_OPS) || \
     defined(KRIPTA_C1_FILAS) || \

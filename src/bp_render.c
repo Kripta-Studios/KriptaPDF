@@ -10,11 +10,6 @@
 #include "kripta_profile.h" /* KX: perfil por host (Kripta Studios, 2026-12-18) */
 /* Contribución de optimización Kripta Studios (2026-12-18), encargo K27:
  * ganchos de productor tras moveto (BP_K27_NOTE), vacíos sin -DKRIPTA_K27. */
-/* K32 (Kripta Studios, 2026-12-18; superficie_k32, ronda2): <dispatch/dispatch.h> y
- * _SC_NPROCESSORS_ONLN necesitan la visibilidad Darwin junto a _POSIX_C_SOURCE. */
-#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE) && (defined(KRIPTA_K32) || defined(KRIPTA_K32_PTHREAD))
-#define _DARWIN_C_SOURCE 1
-#endif
 #define _POSIX_C_SOURCE 200809L
 #include "bp_internal.h"
 #if defined(KRIPTA_P6) || defined(KRIPTA_P7)
@@ -3894,9 +3889,6 @@ static inline uint32_t bp_swar_val_4_digits(uint32_t sub) {
 /* V4G (Kripta Studios, 2026-12-18; brecha_v/PLAN.md): lote de trazos diferidos. */
 #include "kripta_v4_lote.inc"
 #endif
-#if defined(KRIPTA_V5) && !defined(KRIPTA_K5)
-#error "KRIPTA_V5 requiere KRIPTA_K5"
-#endif
 #if defined(KRIPTA_A2)
 /* A2_PLUMA (Kripta Studios, 2026-12-19; abismo_a2): Bézier rectas y vértices colineales. */
 #include "kripta_a2.inc"
@@ -7067,11 +7059,6 @@ static bool bp_k5_seq_segment(bp_k5_ctx *k, const bp_cr_seg *seg, uint8_t *blk,
     return true;
 }
 
-#if defined(KRIPTA_V5)
-/* V5 (Kripta Studios, 2026-12-18; brecha_v/PLAN.md): puerta por la forma del contenido. */
-#include "kripta_v5.inc"
-
-#endif
 /* Returns 1 if declined before drawing anything (caller runs the original path),
  * 0 once it has taken ownership of the page content (success or conservative stop). */
 #if defined(KRIPTA_AO_TUB)
@@ -7149,10 +7136,6 @@ static int bp_k5_exec_multi(bp_doc *doc, bp_arena *arena, const bp_val **stms, i
     }
     if (!why && nseg == 0) why = "empty";
     if (!why && par_bytes < 2u * 1024u * 1024u) why = "small";
-#if defined(KRIPTA_V5)
-    /* V5: un camino enorme todavía abierto al principio: la ruta original es más rápida. */
-    if (!why && bp_v5_solo_camino(doc, segs, nseg)) why = "v5_camino";
-#endif
     if (why) {
         free(segs);
         return 1;
@@ -7298,18 +7281,6 @@ static int bp_k5_exec_multi(bp_doc *doc, bp_arena *arena, const bp_val **stms, i
     return 0;
 }
 #endif /* KRIPTA_K5 */
-
-#if defined(KRIPTA_K32) || defined(KRIPTA_K32_PTHREAD)
-#if defined(KRIPTA_P6) || defined(KRIPTA_P7)
-#error "K32 y P6/P7 se solapan en el fondo y la conversión de bp_render_page (ronda2/PLAN.md §3)"
-#endif
-#if (defined(KRIPTA_K32) || defined(KRIPTA_K32_PTHREAD)) && defined(KRIPTA_V4P)
-#error "K32 y V4P se solapan en el fondo y la conversión de bp_render_page (criba_conjunta/ensamblar_c65.py)"
-#endif
-/* K32: superficie float (relleno/conversión). Contribución de optimización de
- * Kripta Studios, 2026-12-18 (superficie_k32; rebasado sobre G64 en ronda2). */
-#include "bp_k32_surface.inc"
-#endif
 
 /* ==================== Public Render API ==================== */
 
@@ -7576,14 +7547,6 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
         bp_p6_mapa(bp_p6_k_fondo, &pa, npx, num_threads);
     }
 #else
-#if defined(KRIPTA_K32) || defined(KRIPTA_K32_PTHREAD)
-#if BP_K32_FILL_ON
-    /* K32: primera escritura por bandas en paralelo, mismos cuatro float; si no aplica,
-     * bucle original. */
-    int k32_fill_arm = bp_k32_fill_bg(rgba_f, npx, bg, num_threads);
-    if (k32_fill_arm == BP_K32_ARM_K0)
-#endif
-#endif
     for (size_t i = 0; i < npx; i++) {
         rgba_f[i * 4u + 0u] = bg[0];
         rgba_f[i * 4u + 1u] = bg[1];
@@ -7656,16 +7619,6 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
 
     bp_arena_free(&arena);
 
-#if defined(KRIPTA_K32) || defined(KRIPTA_K32_PTHREAD)
-#if BP_K32_CONV_ON
-    /* K32: mismos bp_conv_job y bp_conv_worker sobre el pool de libdispatch ya despertado
-     * por el relleno; si no aplica, K0. */
-    int k32_conv_arm = bp_k32_convert(rgba_f, rgba_out, npx, num_threads);
-    if (k32_conv_arm != BP_K32_ARM_K0) {
-        /* hecho */
-    } else
-#endif
-#endif
 #if defined(KRIPTA_B1) || defined(KRIPTA_GU1)
     if (bg1ld.convertido) {
         /* BG1: la última franja ya dejó la página en rgba_out. */

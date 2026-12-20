@@ -2841,9 +2841,6 @@ typedef struct pt_worker_out {
     bool k3_reject;
     int k3_starts;
 #endif
-#if defined(KRIPTA_Q1_COUNT) && defined(KRIPTA_K3)
-    int q1c_marcados;   /* Q1_COUNT: nodos anotados por este trabajador (sin atómico compartido) */
-#endif
 } pt_worker_out;
 
 #define PT_F_INLINE2 (1ULL << 63)
@@ -2864,14 +2861,6 @@ typedef struct pt_scan_ctx {
     int num_workers;
 #ifdef KRIPTA_K3
     _Atomic uint32_t *k3_rank;
-#endif
-#if defined(KRIPTA_Q1_COUNT) && defined(KRIPTA_K3)
-    /* Q1_COUNT (kripta_q1_count.inc): promesas de /Count anotadas durante el barrido. */
-    _Atomic uint32_t *q1c_cola;
-    _Atomic uint64_t *q1c_hoja, *q1c_pag;
-    int *q1c_pags, *q1c_base;
-    atomic_int q1c_malo, q1c_nf;
-    int q1c_f_obj[2], q1c_f_rango[2];
 #endif
 } pt_scan_ctx;
 
@@ -3118,9 +3107,6 @@ static void k3_propose(pt_scan_ctx *ctx, pt_worker_out *w, int obj, int count,
 static inline uint32_t k3_get(const pt_scan_ctx *ctx, int i) {
     return atomic_load_explicit(&ctx->k3_rank[i], memory_order_relaxed);
 }
-#if defined(KRIPTA_Q1_COUNT) && defined(KRIPTA_K3)
-#include "kripta_q1_count.inc"
-#endif
 
 
 #endif
@@ -3207,9 +3193,6 @@ static void scan_page_or_pages_dict(pt_scan_ctx *ctx, int tid, pt_worker_out *w,
                 } else if (vlen == 4 && memcmp(vptr, "Page", 4) == 0) {
                     /* Leaf page found: record immediately and exit without scanning rest! */
                     ctx->nodes[obj_num] = pt_make_leaf_page(false);
-#if defined(KRIPTA_Q1_COUNT) && defined(KRIPTA_K3)
-                    q1c_pagina(ctx, obj_num);
-#endif
                     if (lk_cap > 64) free(local_kids);
                     return;
                 } else {
@@ -3396,9 +3379,6 @@ static void scan_page_or_pages_dict(pt_scan_ctx *ctx, int tid, pt_worker_out *w,
             }
         }
 
-#if defined(KRIPTA_Q1_COUNT) && defined(KRIPTA_K3)
-        if (ctx->q1c_cola) q1c_nodo(ctx, w, obj_num, k3_count, local_kids, lk_len);
-#endif
         if (has_mb) {
             if (w->mb_len == w->mb_cap) {
                 w->mb_cap = w->mb_cap ? w->mb_cap * 2 : 64;
@@ -3631,16 +3611,8 @@ static bool kripta_k7_try(pt_worker_scratch *sc, size_t budget,
     /* The wrapper verifies Adler-32. No allocation, no growth, no partial
      * output accepted. On any failure, zlib starts again from byte zero. */
     size_t consumed = 0, produced = 0;
-#ifdef KRIPTA_Q1_ADLER
-    /* Q1_ADLER: cuerpo en crudo desde el byte 2 y la suma sin comprobar; consumed cuenta la cabecera y los
-     * 4 bytes de la suma, para que la condición consumed == len siga siendo la de K7. */
-    enum libdeflate_result rc = libdeflate_deflate_decompress_ex(
-        sc->k7_decoder, input + 2, len - 2, sc->dec_buf, sc->dec_cap, &consumed, &produced);
-    if (rc == LIBDEFLATE_SUCCESS) consumed += 6;
-#else
     enum libdeflate_result rc = libdeflate_zlib_decompress_ex(
         sc->k7_decoder, input, len, sc->dec_buf, sc->dec_cap, &consumed, &produced);
-#endif
     if (rc != LIBDEFLATE_SUCCESS || consumed != len ||
         produced <= first || produced > sc->dec_cap) {
         return false;
@@ -3657,12 +3629,6 @@ static bool kripta_k7_try(pt_worker_scratch *sc, size_t budget,
 #include "kripta_k20.inc"
 #else
 #define K20_HDR_FAIL() return false
-#endif
-
-#if defined(KRIPTA_I60)
-/* Kripta Studios I60 (2026-12-18; infinito_q2/PLAN.md): analizador mínimo de nodos /Pages,
- * en src/kripta_i60.inc. */
-#include "kripta_i60.inc"
 #endif
 
 static bool worker_scan_objstm_pread(pt_scan_ctx *ctx, int tid, pt_worker_out *w,
@@ -3970,17 +3936,8 @@ kripta_k7_ready:
         }
         if (c.end == 0) {
             ctx->nodes[c.onum] = pt_make_leaf_page(false);
-#if defined(KRIPTA_Q1_COUNT) && defined(KRIPTA_K3)
-            q1c_pagina(ctx, c.onum);
-#endif
         } else {
-#if defined(KRIPTA_I60)
-            /* I60: false = no ha tocado nada; analizador general de K0. */
-            if (!bp_i60_nodo(ctx, tid, w, c.onum, dec_buf, c.end, c.start))
-                scan_page_or_pages_dict(ctx, tid, w, c.onum, dec_buf, c.end, c.start);
-#else
             scan_page_or_pages_dict(ctx, tid, w, c.onum, dec_buf, c.end, c.start);
-#endif
         }
     }
     return true;
@@ -4347,9 +4304,6 @@ static bool k3_index(pt_scan_ctx *ctx, int *pages, bp_page_tree_index *idx,
         starts += ctx->workers[t].k3_starts;
     }
     if (starts < nt) return false;
-#if defined(KRIPTA_Q1_COUNT) && defined(KRIPTA_K3)
-    if (q1c_verificar(ctx, pages)) goto q1c_listo;   /* sin la pasada de k3_check */
-#endif
     pthread_t threads[64];
     bool launched[64] = {false};
     k3_range ranges[64];
@@ -4362,9 +4316,6 @@ static bool k3_index(pt_scan_ctx *ctx, int *pages, bp_page_tree_index *idx,
     for (int t = 1; t < nt; t++) if (launched[t]) pthread_join(threads[t], NULL);
     for (int t = 0; t < nt; t++) if (!ranges[t].ok) return false;
 
-#if defined(KRIPTA_Q1_COUNT) && defined(KRIPTA_K3)
-q1c_listo:;
-#endif
     /* With no siblings after a subtree, inherited attributes live to the
      * end of the document. Preserve even K0's end-of-document sentinels. */
     bp_page_tree_index out;
@@ -4419,10 +4370,6 @@ reject:
     free(out.res_pages); free(out.res_objs); free(out.res_node_objs);
     return false;
 }
-
-#if defined(KRIPTA_P3)
-#include "kripta_p3.inc" /* P3 (Kripta Studios, 2026-12-18; paralelo_p) */
-#endif
 
 #endif
 static bool bp_build_page_tree_index(bp_doc *doc) {
@@ -4508,19 +4455,11 @@ static bool bp_build_page_tree_index(bp_doc *doc) {
         doc->page_count < cap && (size_t)doc->page_count <= SIZE_MAX / sizeof(*ctx.k3_rank)) {
         const size_t bytes = (size_t)doc->page_count * sizeof(*ctx.k3_rank);
         if (!doc->mem_budget_bytes || bytes <= doc->mem_budget_bytes / 16) {
-#if defined(KRIPTA_P3)
-            /* P3: ceros del sistema en lugar del bucle en serie (mismo contenido: todo 0). */
-            ctx.k3_rank = calloc(1, bytes);
-#else
             ctx.k3_rank = malloc(bytes);
             if (ctx.k3_rank)
                 for (int i = 0; i < doc->page_count; i++) atomic_init(&ctx.k3_rank[i], 0);
-#endif
         }
     }
-#endif
-#if defined(KRIPTA_Q1_COUNT) && defined(KRIPTA_K3)
-    if (ctx.k3_rank) q1c_reservar(&ctx);
 #endif
     if (n_stm > 0) {
         pthread_t threads[64];
@@ -4581,14 +4520,6 @@ static bool bp_build_page_tree_index(bp_doc *doc) {
     /* Iterative DFS from pages_root_obj_num */
     int out_cap = doc->page_count > 0 ? doc->page_count : 64;
     int *page_objs = (int *)malloc((size_t)out_cap * sizeof(int));
-#if defined(KRIPTA_Q1_COUNT) && defined(KRIPTA_K3)
-    /* Q1_COUNT: la lista rellenada en el barrido pasa a ser page_objs (mismo tamaño). */
-    if (ctx.q1c_pags && page_objs && out_cap == doc->page_count) {
-        free(page_objs);
-        page_objs = ctx.q1c_pags;
-        ctx.q1c_pags = NULL;
-    }
-#endif
     int out_count = 0;
 
     int stack_cap = 1024;
@@ -4607,18 +4538,10 @@ static bool bp_build_page_tree_index(bp_doc *doc) {
     int tidx_mb_cap = 0, tidx_rot_cap = 0, tidx_res_cap = 0;
 
 #ifdef KRIPTA_K3
-#if defined(KRIPTA_P3)
-    const bool ranked = bp_p3_index(&ctx, page_objs, &tidx,
-                                    all_mb, total_mb, all_rot, total_rot, all_res, total_res);
-#else
     const bool ranked = k3_index(&ctx, page_objs, &tidx,
                                 all_mb, total_mb, all_rot, total_rot, all_res, total_res);
-#endif
     free(ctx.k3_rank);
     ctx.k3_rank = NULL;
-#if defined(KRIPTA_Q1_COUNT) && defined(KRIPTA_K3)
-    q1c_liberar(&ctx);
-#endif
     if (ranked) {
         out_count = doc->page_count;
         goto k3_complete;
@@ -4863,21 +4786,11 @@ static bool bp_build_page_tree_index(bp_doc *doc) {
 #ifdef KRIPTA_K3
 k3_complete:
 #endif
-#if defined(KRIPTA_P3_FONDO) && defined(KRIPTA_P3) && defined(KRIPTA_K3)
-    if (!bp_p3_liberar_fondo(&ctx, (size_t)cap * sizeof(uint64_t))) {
-        for (int t = 0; t < num_workers; t++) {
-            bp_vm_free(ctx.workers[t].kids_pool, (size_t)ctx.workers[t].kids_cap * sizeof(int32_t));
-        }
-        bp_vm_free(ctx.nodes, (size_t)cap * sizeof(uint64_t));
-    }
-    free(ctx.workers);
-#else
     for (int t = 0; t < num_workers; t++) {
         bp_vm_free(ctx.workers[t].kids_pool, (size_t)ctx.workers[t].kids_cap * sizeof(int32_t));
     }
     free(ctx.workers);
     bp_vm_free(ctx.nodes, (size_t)cap * sizeof(uint64_t));
-#endif
     free(all_mb);
     free(all_rot);
     free(all_res);
