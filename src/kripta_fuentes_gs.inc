@@ -74,9 +74,14 @@ static void bp_kf_dibujar(bp_doc *doc, bp_gstate *gs, const uint8_t *bytes, size
     double grosor = gs->line_width;
     if (traza) {
         /* el contorno de un glifo nunca se traza más fino que un píxel de dispositivo, como hace PDFium (con
-         * todo trazo): a 0,3 pt y 96 ppp, la cobertura exacta deja letras huecas casi invisibles */
+         * todo trazo): a 0,3 pt y 96 ppp, la cobertura exacta deja letras huecas casi invisibles. Por arriba,
+         * un millón de píxeles ya cubre cualquier lienzo (y descarta grosores no finitos). */
         double esc = bp_mat_scale(gs->ctm);
-        if (esc > 1e-12 && fabs(grosor) * esc < 1.0) grosor = 1.0 / esc;
+        if (esc > 1e-12) {
+            double px = fabs(grosor) * esc;
+            if (px < 1.0) grosor = 1.0 / esc;
+            else if (!(px <= 1e6)) grosor = 1e6 / esc;
+        }
         double m = 0.5 * fabs(grosor) * esc * (gs->miter_limit > 1.0 ? gs->miter_limit : 1.0);
         e.margen = (m < 1e6) ? m : 1e6;
     }

@@ -452,7 +452,7 @@ static bool kf_rango_buscar(const kf_rangos *t, uint32_t cod, int nb, uint32_t *
 /* Primer carácter de un destino de /ToUnicode (UTF-16BE en hexadecimal; se queda con el primero de una
  * ligadura). 0 si no es válido. */
 static uint32_t kf_utf16_primero(const kf_lex *l) {
-    if (l->nbytes == 1) return l->val;
+    if (l->nbytes <= 1) return l->nbytes == 1 ? l->val : 0;
     int nb = l->nbytes < 4 ? l->nbytes : 4;
     uint32_t u = (l->val >> (8 * (nb - 2))) & 0xFFFFu;
     if (u >= 0xD800 && u <= 0xDBFF) {
