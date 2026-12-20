@@ -53,9 +53,7 @@
 #define KP_G (4 * KP_NV + KP_ESC)    /* carriles del núcleo perezoso por bloque */
 #if defined(KRIPTA_KP16)
 /* KP16: carriles de 16 bits para las cadenas cuyo módulo cabe en 15 bits (ver kp16_prueba y kp16_run). */
-#if !defined(KP16_NV)
-#define KP16_NV 12          /* vectores de 8 carriles de 16 bits (barrido 10-14 en el M6: 12) */
-#endif
+#define KP16_NV 12          /* vectores de 8 carriles de 16 bits (el mejor de 10 a 14) */
 #define KP16_G (8 * KP16_NV)
 #define KP_GA KP16_G        /* bloque que fija lotes y trozos */
 #else
@@ -1709,10 +1707,7 @@ static e1_prog *e1_from_ast(const ps_ast_node *root, const bp_ps_func *fn) {
 /* KP16: clase QoS «interactiva» (macOS) para el hilo que compila una función grande y para los que hacen
  * trozos, una vez por hilo. Sin ella el planificador del M6 da a estos hilos menos núcleos rápidos: en el
  * enigma, 27 ms más (datos16/tiempos16_qos.jsonl). Solo cambia dónde corren los hilos, no qué calculan. */
-#if !defined(KP16_QOS)
-#define KP16_QOS 1
-#endif
-#if defined(__APPLE__) && KP16_QOS
+#if defined(__APPLE__)
 #include <pthread/qos.h>
 static void kp16_qos_alta(void) {
     static _Thread_local int hecho;
