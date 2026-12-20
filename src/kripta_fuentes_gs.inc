@@ -39,10 +39,12 @@ static void bp_kf_pintar(const bp_gstate *gs, const bp_path *ruta, bool rellena,
 #ifdef KRIPTA_A70 /* A70 */
     if (a70_tls) {
         a70_reg *r = a70_tls;
-        bp_gstate g = *gs;
-        g.line_width = grosor;
-        if (rellena && a70_try_fill(r, &g, ruta, false, surf, 1)) rellena = false;
-        if (traza && !rellena && a70_try_stroke(r, &g, ruta, surf)) traza = false;
+        if (rellena && a70_try_fill(r, gs, ruta, false, surf, 1)) rellena = false;
+        if (traza && !rellena) {
+            bp_gstate g = *gs; /* el trazo con el grosor de glifo */
+            g.line_width = grosor;
+            if (a70_try_stroke(r, &g, ruta, surf)) traza = false;
+        }
         if (!rellena && !traza) return;
         a70_direct_begin(r, 4);
         bp_kf_pintar(gs, ruta, rellena, traza, grosor, surf);
