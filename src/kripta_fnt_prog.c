@@ -403,6 +403,16 @@ static kfp_buf glyf_de(const kfp_fuente *f, int gid) {
     return r;
 }
 
+/* Desplazamiento horizontal del contorno: el origen del glifo es el punto fantasma pp1 = (xMin - lsb, 0),
+ * con xMin de la cabecera del glifo y lsb de 'hmtx' (TrueType, 'glyf' y 'hmtx'), así que el contorno se
+ * corre lsb - xMin. Sin lsb legible no se corre. */
+static double sfnt_desplazamiento(const kfp_fuente *f, int gid, kfp_buf g) {
+    if (f->n_hm <= 0 || g.n < 10) return 0.0;
+    size_t o = gid < f->n_hm ? (size_t)gid * 4u + 2u : (size_t)f->n_hm * 4u + (size_t)(gid - f->n_hm) * 2u;
+    if (!cabe(&f->hmtx, o, 2)) return 0.0;
+    return (double)rs16(&f->hmtx, o) - (double)rs16(&g, 2);
+}
+
 static void tt_contorno(kfp_contorno_t *o, const kfp_xf *t, const uint8_t *fl, const int32_t *xs,
                         const int32_t *ys, int s, int e) {
     int n = e - s + 1;
@@ -2101,7 +2111,9 @@ bool kfp_contorno(const kfp_fuente *f, int gid, kfp_contorno_t *c, double *avanc
     double a = -1.0;
     if (f->clase == KFP_GLYF) {
         int presu = KFP_MAX_COMP_TOTAL;
-        tt_glifo(f, gid, KFP_XF_ID, c, 0, &presu);
+        kfp_xf t = KFP_XF_ID;
+        t.e = sfnt_desplazamiento(f, gid, glyf_de(f, gid));
+        tt_glifo(f, gid, t, c, 0, &presu);
         a = sfnt_avance(f, gid);
     } else if (f->clase == KFP_CFF) {
         long pasos = 0;
