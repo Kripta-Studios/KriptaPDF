@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* FUENTES (Kripta Studios, 2026-12-20): fuentes incrustadas de un PDF (ISO 32000-1, 9.6 a 9.8).
+/* FUENTES (Kripta Studios, 2026-12-20): fuentes de un PDF que no son Type3 (ISO 32000-1, 9.6 a 9.8).
  *
  * Une el diccionario de fuente del PDF con su programa incrustado (src/kripta_fnt_prog.c):
  *   - fuentes simples /Type1, /MMType1 y /TrueType con FontFile, FontFile2 o FontFile3 (Type1C, OpenType):
@@ -8,9 +8,12 @@
  *   - fuentes compuestas /Type0 con CIDFontType2 (FontFile2 y /CIDToGIDMap) o CIDFontType0 (FontFile3
  *     CIDFontType0C u OpenType): /Encoding Identity-H, Identity-V o un CMap incrustado (codespacerange,
  *     cidrange, cidchar), /W, /DW, /DW2.
+ * Las fuentes sin programa incrustado (o con uno ilegible) se dibujan con una cara TrueType del sistema
+ * (Arial, Times New Roman o Courier New, o sus equivalentes Liberation) que se lee con el mismo lector:
+ * código -> nombre de glifo -> Unicode -> glifo en las simples, código -> /ToUnicode -> glifo en las
+ * compuestas. Un Tf sin diccionario de fuente válido usa Helvetica (es decir, Arial).
  * Devuelve contornos en el espacio de usuario, listos para los rasterizadores de cobertura del motor; no
- * pinta nada por sí mismo. Las fuentes sin programa incrustado (o con uno ilegible) no se tocan: el motor
- * sigue con su ruta de siempre. -DKRIPTA_SIN_FUENTES lo deja todo como antes. */
+ * pinta nada por sí mismo. */
 #ifndef KRIPTA_FUENTES_H
 #define KRIPTA_FUENTES_H
 
@@ -18,8 +21,8 @@
 
 typedef struct bp_kf_fuente bp_kf_fuente;
 
-/* La fuente incrustada de /Font /<nombre> en `resources`, o NULL si no tiene programa incrustado que se
- * pueda usar. El resultado vive hasta bp_close() y es de solo lectura (vale entre hilos). */
+/* La fuente de /Font /<nombre> en `resources`, o NULL si no se puede dibujar (Type3, o ninguna cara del
+ * sistema a mano). El resultado vive hasta bp_close() y es de solo lectura (vale entre hilos). */
 const bp_kf_fuente *bp_kf_buscar(bp_doc *doc, const bp_val *resources, const char *nombre);
 
 /* Libera la caché de fuentes del documento (bp_close) o solo los contornos guardados (bp_trim_caches). */

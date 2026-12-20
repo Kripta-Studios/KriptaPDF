@@ -8,7 +8,7 @@
  * What changes. While a registry is active, the coordinating thread (the one that replays
  * pbin chunks) no longer touches the page surface. Every paint operation that reaches the
  * surface is appended, already resolved, to a display log: single-pixel composites, path
- * fills, thin strokes, rectangle batches and upright glyph blits, each with its colour,
+ * fills, thin strokes and rectangle batches, each with its colour,
  * alpha, blend mode and the clip mask pointer in force. N band workers own disjoint row
  * bands [h*i/N, h*(i+1)/N) and walk the same log in the same order, painting only their
  * rows with the K0 routines (or their band entry points in bp_rast.c).
@@ -23,17 +23,15 @@
  *     primitive evaluates each pixel from its own row (see bp_a70_stroke_band).
  *   - RECTS: bp_k42_worker (already exact against bp_rect_batch_paint_*) on the band,
  *     with a per-worker coverage plane whose band rows are zeroed after each use.
- *   - GLYPH: the glyph cache stays on the coordinator; the bitmap is copied into the log
- *     and the worker runs K0's blit loop on the band rows.
  * Anything else that reaches the surface (patterns, soft masks, shadings, XObjects,
- * non-upright or giant glyphs, wide strokes, huge paths, K27 paths, other surfaces) takes
+ * text, wide strokes, huge paths, K27 paths, other surfaces) takes
  * the current route: drain the log (every worker has painted everything queued), clear
  * the thread-local hooks, run the K0 call on the coordinator, restore the hooks.
  * Clip masks: the coordinator still builds them (they are state, not surface). A mask
  * referenced by queued operations is never written or freed in place: a new clip on an
  * owned mask is applied to a copy (copy-on-write), and masks released by Q are retired
  * to the current log block and freed when every worker has left that block.
- * Floating point: the copied fragments (fast path 1, stroke preamble, glyph loop, rect
+ * Floating point: the copied fragments (fast path 1, stroke preamble, rect
  * stroke preamble) are textual copies; under -ffast-math a copy may in principle be
  * contracted differently, so the byte comparison of the RGB stays the acceptance test.
  *
@@ -60,12 +58,11 @@
 #define A70_PUB_OPS     64u
 #define A70_PIX_RUN     512u
 #define A70_MAX_PTS     65536
-#define A70_MAX_GLYPH   ((size_t)256 << 10)
 #define A70_MIN_ROWS    64
 #define A70_COV_MAX     ((size_t)128 << 20)
 #define A70_AL(n)       (((size_t)(n) + 7u) & ~(size_t)7u)
 
-enum { A70_PIX = 1, A70_FILL, A70_STROKE, A70_RECTS, A70_GLYPH };
+enum { A70_PIX = 1, A70_FILL, A70_STROKE, A70_RECTS };
 enum { A70_WHY_FILL = 0, A70_WHY_STROKE, A70_WHY_RECTS, A70_WHY_COLD, A70_WHY_TEXT,
        A70_WHY_CLIP, A70_WHY_N };
 
@@ -110,13 +107,6 @@ typedef struct a70_op_rects {
     float r, g, b, alpha, half_w;
     int32_t stroke, use_f32, len; /* followed by bp_dev_rect[len] or bp_dev_rect16[len] */
 } a70_op_rects;
-
-typedef struct a70_op_glyph {
-    a70_hdr h;
-    const uint8_t *clip;
-    float r, g, b, a;
-    int32_t bm, gw, gh, dst_x0, dst_y0, cx0, cy0, cx1, cy1, pad; /* followed by gw*gh bytes */
-} a70_op_glyph;
 
 typedef struct a70_blk {
     struct a70_blk *next;
@@ -455,31 +445,6 @@ static bool a70_try_rects(a70_reg *r, const struct bp_rect_batch *rb, const bp_g
     return true;
 }
 
-static bool a70_glyph_cb(void *vctx, const uint8_t *bmp, int gw, int gh, int dst_x0, int dst_y0,
-                         int cx0, int cy0, int cx1, int cy1, float cr, float cg, float cb, float ca,
-                         bp_blend_mode bm, const uint8_t *clip_mask, bp_surface *surf) {
-    a70_reg *r = (a70_reg *)vctx;
-    size_t n = (size_t)gw * (size_t)gh;
-    a70_op_glyph *op = NULL;
-    if (surf == r->surf && gw > 0 && gh > 0 && n <= A70_MAX_GLYPH) {
-        op = (a70_op_glyph *)a70_begin(r, A70_GLYPH, A70_AL(sizeof(a70_op_glyph)) + n, cy0, cy1);
-    }
-    if (!op) {
-        a70_drain(r);
-        return false;
-    }
-    op->clip = clip_mask;
-    op->r = cr; op->g = cg; op->b = cb; op->a = ca;
-    op->bm = (int32_t)bm;
-    op->gw = gw; op->gh = gh;
-    op->dst_x0 = dst_x0; op->dst_y0 = dst_y0;
-    op->cx0 = cx0; op->cy0 = cy0; op->cx1 = cx1; op->cy1 = cy1;
-    op->pad = 0;
-    memcpy((uint8_t *)op + A70_AL(sizeof(a70_op_glyph)), bmp, n);
-    a70_commit(r, op);
-    return true;
-}
-
 static void a70_barrier_cb(void *vctx) {
     a70_reg *r = (a70_reg *)vctx;
     a70_drain(r);
@@ -601,17 +566,6 @@ static void a70_exec(a70_worker *w, const a70_hdr *h) {
                (size_t)(by1 - by0) * (size_t)surf->w * sizeof(uint16_t));
         break;
     }
-    case A70_GLYPH: {
-        const a70_op_glyph *op = (const a70_op_glyph *)h;
-        int cy0 = op->cy0 > by0 ? op->cy0 : by0;
-        int cy1 = op->cy1 < by1 ? op->cy1 : by1;
-        if (cy0 < cy1) {
-            bp_a70_glyph_band((const uint8_t *)op + A70_AL(sizeof(a70_op_glyph)), op->gw,
-                              op->dst_x0, op->dst_y0, op->cx0, cy0, op->cx1, cy1,
-                              op->r, op->g, op->b, op->a, (bp_blend_mode)op->bm, op->clip, surf);
-        }
-        break;
-    }
     default:
         break;
     }
@@ -731,7 +685,6 @@ static a70_reg *a70_start(bp_doc *doc, bp_surface *surf, int num_threads, uint64
     r->bytes_live = acct;
     r->n_live_blocks = 1;
     r->hooks.ctx = r;
-    r->hooks.glyph = a70_glyph_cb;
     r->hooks.barrier = a70_barrier_cb;
     for (int i = 0; i < nw; i++) {
         if (bp_pthread_create_small(&r->w[i].tid, a70_worker_main, &r->w[i]) != 0) {

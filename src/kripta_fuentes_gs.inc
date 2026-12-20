@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* FUENTES (Kripta Studios, 2026-12-20): texto con fuentes incrustadas, lado del estado gráfico.
+/* FUENTES (Kripta Studios, 2026-12-20): texto con fuentes no Type3, lado del estado gráfico.
  * Se incluye desde bp_render.c, tras bp_apply_pending_clip. El contorno de cada cadena (Tj, o cada cadena
  * de un TJ) sale de bp_kf_trazar en el espacio de usuario y se pinta de una vez con los rasterizadores de
  * cobertura del motor según el modo de texto (ISO 32000-1, 9.3.6):
@@ -32,7 +32,8 @@ static void bp_kf_fin_texto(bp_gstate *gs, bp_surface *surf) {
     bp_path_free(&r->ruta);
 }
 
-/* Fuente incrustada de la fuente actual del estado gráfico (búsqueda perezosa), o NULL. */
+/* Fuente de la fuente actual del estado gráfico (búsqueda perezosa): su programa o una cara del sistema; NULL
+ * si no se puede dibujar con este módulo. */
 static inline const bp_kf_fuente *bp_kf_actual(bp_doc *doc, bp_gstate *gs) {
     if (gs->kf_res != gs->font_res_dict || strcmp(gs->kf_nombre, gs->font_name) != 0) {
         gs->kf = bp_kf_buscar(doc, gs->font_res_dict, gs->font_name);
@@ -42,15 +43,15 @@ static inline const bp_kf_fuente *bp_kf_actual(bp_doc *doc, bp_gstate *gs) {
     return gs->kf;
 }
 
-/* ¿La fuente actual es incrustada y de escritura vertical? (los ajustes de TJ van entonces en y) */
+/* ¿La fuente actual es de escritura vertical? (los ajustes de TJ van entonces en y) */
 static inline bool bp_kf_vertical(bp_doc *doc, bp_gstate *gs) {
     const bp_kf_fuente *f = bp_kf_actual(doc, gs);
     return f && bp_kf_es_vertical(f);
 }
 
-/* Dibuja la cadena si la fuente actual tiene programa incrustado. false = que siga la ruta de siempre. */
-static bool bp_kf_dibujar(bp_doc *doc, bp_gstate *gs, const uint8_t *bytes, size_t len, bp_surface *surf) {
-    if (!bp_kf_actual(doc, gs)) return false;
+/* Dibuja la cadena con la fuente actual (su programa incrustado o una cara del sistema) y avanza Tm. */
+static void bp_kf_dibujar(bp_doc *doc, bp_gstate *gs, const uint8_t *bytes, size_t len, bp_surface *surf) {
+    if (!bp_kf_actual(doc, gs)) return;
 
     int modo = gs->render_mode;
     if (modo < 0 || modo > 7) modo = 0;
@@ -121,5 +122,4 @@ static bool bp_kf_dibujar(bp_doc *doc, bp_gstate *gs, const uint8_t *bytes, size
 
     bp_mat avance = {1.0, 0.0, 0.0, 1.0, dx, dy};
     gs->tm = bp_mat_mul(avance, gs->tm);
-    return true;
 }

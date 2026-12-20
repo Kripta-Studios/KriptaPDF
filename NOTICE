@@ -84,5 +84,8 @@ GNU Affero General Public License v3.0 only (AGPL-3.0-only). El texto completo e
      (https://github.com/fonttools/fonttools, licencia MIT, (c) Just van Rossum y colaboradores). La Adobe
      Glyph List es (c) 2002-2019 Adobe, licencia BSD de 3 cláusulas; su aviso completo va en la cabecera
      del fichero.
-   - third_party/stb_truetype.h (Sean Barrett, dominio público/MIT) sigue usándose solo para el texto sin
-     fuente incrustada (fuentes del sistema), como en kret-pdf-engine v0.1.0.
+   - Las fuentes sin programa incrustado se dibujan con caras TrueType del sistema (Arial, Times New Roman y
+     Courier New, o Liberation en Linux), leídas en tiempo de ejecución con el mismo lector propio; el
+     repositorio no incluye ningún fichero de fuente. La elección de esas caras para las 14 estándar sigue
+     lo que hace PDFium (BSD-3-Clause) en cada plataforma; no se ha copiado su código. Sustituye a la ruta de
+     texto de kret-pdf-engine v0.1.0, que usaba stb_truetype (ya no forma parte del motor).

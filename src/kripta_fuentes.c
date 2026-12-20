@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* FUENTES (Kripta Studios, 2026-12-20): fuentes incrustadas de un PDF; ver kripta_fuentes.h.
+/* FUENTES (Kripta Studios, 2026-12-20): fuentes de un PDF, incrustadas o servidas por una cara del
+ * sistema; ver kripta_fuentes.h.
  * Código propio de Kripta Studios, escrito a partir de ISO 32000-1 (9.6 a 9.8 y 9.7.5/9.7.6 para los
  * CMap) y de la nota técnica 5014 de Adobe (formato de los CMap). */
 #include "kripta_fuentes.h"
@@ -13,6 +14,32 @@
 #define KF_MAX_CMAP_BYTES ((size_t)16u << 20)
 #define KF_MAX_RANGOS 200000
 #define KF_MAX_ANCHOS 200000
+
+/* Caras del sistema para las fuentes sin programa incrustado: familia (palo seco, con serifa,
+ * monoespaciada) más negrita (+1) y cursiva (+2). Son las que usa PDFium en cada plataforma para las 14
+ * estándar (Helvetica, Times y Courier se sirven con Arial, Times New Roman y Courier New, que tienen sus
+ * mismas métricas). Los ficheros se abren solo para leer. */
+enum { KF_SANS = 0, KF_SERIF = 4, KF_MONO = 8, KF_NEGRITA = 1, KF_CURSIVA = 2, KF_N_CARAS = 12 };
+#if defined(_WIN32)
+static const char *const kf_dir_sistema = "C:/Windows/Fonts";
+static const char *const kf_ficheros[KF_N_CARAS] = {
+    "arial.ttf", "arialbd.ttf", "ariali.ttf", "arialbi.ttf", "times.ttf", "timesbd.ttf",
+    "timesi.ttf", "timesbi.ttf", "cour.ttf", "courbd.ttf", "couri.ttf", "courbi.ttf"};
+#elif defined(__APPLE__)
+static const char *const kf_dir_sistema = "/System/Library/Fonts/Supplemental";
+static const char *const kf_ficheros[KF_N_CARAS] = {
+    "Arial.ttf", "Arial Bold.ttf", "Arial Italic.ttf", "Arial Bold Italic.ttf",
+    "Times New Roman.ttf", "Times New Roman Bold.ttf", "Times New Roman Italic.ttf",
+    "Times New Roman Bold Italic.ttf", "Courier New.ttf", "Courier New Bold.ttf",
+    "Courier New Italic.ttf", "Courier New Bold Italic.ttf"};
+#else
+static const char *const kf_dir_sistema = "/usr/share/fonts/liberation";
+static const char *const kf_ficheros[KF_N_CARAS] = {
+    "LiberationSans-Regular.ttf", "LiberationSans-Bold.ttf", "LiberationSans-Italic.ttf",
+    "LiberationSans-BoldItalic.ttf", "LiberationSerif-Regular.ttf", "LiberationSerif-Bold.ttf",
+    "LiberationSerif-Italic.ttf", "LiberationSerif-BoldItalic.ttf", "LiberationMono-Regular.ttf",
+    "LiberationMono-Bold.ttf", "LiberationMono-Italic.ttf", "LiberationMono-BoldItalic.ttf"};
+#endif
 
 /* ----------------------------------------------------------------------------------- estructuras */
 typedef struct kf_glifo {
@@ -35,9 +62,13 @@ typedef struct kf_prog {
 } kf_prog;
 
 typedef struct kf_rango {
-    uint32_t lo, hi, cid;
+    uint32_t lo, hi, val; /* códigos lo..hi -> val, val + 1, ... */
     uint8_t nbytes;
 } kf_rango;
+typedef struct kf_rangos {
+    kf_rango *v; /* ordenados por (nbytes, lo) */
+    int n, cap;
+} kf_rangos;
 typedef struct kf_espacio {
     uint32_t lo, hi;
     uint8_t nbytes;
@@ -54,6 +85,7 @@ typedef struct kf_vert { /* /W2: avance vertical y vector de posición, en em */
 struct bp_kf_fuente {
     kf_prog *prog;
     bool compuesta, vertical;
+    bool sustituta; /* sin programa incrustado utilizable: se dibuja con una cara del sistema */
     double fm[6]; /* espacio de glifo -> espacio de texto con em = 1 */
     /* simple */
     uint16_t gid[256];
@@ -62,8 +94,8 @@ struct bp_kf_fuente {
     bool cmap_identidad;
     kf_espacio esp[32];
     int n_esp;
-    kf_rango *rangos;
-    int n_rangos;
+    kf_rangos cmap;    /* código -> CID */
+    kf_rangos unicode; /* código -> Unicode (/ToUnicode), para la cara sustituta */
     uint16_t *c2g; /* /CIDToGIDMap en flujo */
     size_t n_c2g;
     bool por_charset; /* CID -> glifo por el charset del CFF */
@@ -84,6 +116,10 @@ struct bp_kf_cache {
     kf_prog **progs;
     int n_progs, cap_progs;
     size_t bytes;
+    kf_prog *sistema[KF_N_CARAS]; /* caras del sistema ya abiertas (también están en progs) */
+    bool sistema_probada[KF_N_CARAS];
+    bp_kf_fuente *defecto; /* para un Tf sin fuente en los recursos */
+    bool defecto_probada;
 };
 
 /* ------------------------------------------------------------------------------------- programas */
@@ -167,11 +203,10 @@ static uint8_t *kf_leer_flujo(bp_doc *doc, bp_arena *arena, const bp_val *stm, s
     return buf;
 }
 
-static kf_prog *kf_prog_de(struct bp_kf_cache *c, bp_doc *doc, bp_arena *arena, const bp_val *stm, int pista) {
-    int num = stm->u.stream.obj_num;
-    for (int i = 0; i < c->n_progs; i++) {
-        if (c->progs[i]->obj_num == num && num > 0) return c->progs[i]->fp ? c->progs[i] : NULL;
-    }
+static kf_prog *kf_prog_abrir(struct bp_kf_cache *c, kf_prog *p, uint8_t *datos, size_t n, int pista);
+
+/* Hueco nuevo en la lista de programas del documento (obj_num 0: no viene de un flujo). */
+static kf_prog *kf_prog_nuevo(struct bp_kf_cache *c, int obj_num) {
     if (c->n_progs >= KF_MAX_FUENTES) return NULL;
     if (c->n_progs >= c->cap_progs) {
         int nc = c->cap_progs ? c->cap_progs * 2 : 16;
@@ -182,12 +217,27 @@ static kf_prog *kf_prog_de(struct bp_kf_cache *c, bp_doc *doc, bp_arena *arena, 
     }
     kf_prog *p = (kf_prog *)calloc(1, sizeof(kf_prog));
     if (!p) return NULL;
-    p->obj_num = num;
+    p->obj_num = obj_num;
     pthread_mutex_init(&p->mu, NULL);
-    c->progs[c->n_progs++] = p; /* también los fallidos: no se reintenta en cada Tf */
+    c->progs[c->n_progs++] = p;
+    return p;
+}
+
+static kf_prog *kf_prog_de(struct bp_kf_cache *c, bp_doc *doc, bp_arena *arena, const bp_val *stm, int pista) {
+    int num = stm->u.stream.obj_num;
+    for (int i = 0; i < c->n_progs; i++) {
+        if (c->progs[i]->obj_num == num && num > 0) return c->progs[i]->fp ? c->progs[i] : NULL;
+    }
+    kf_prog *p = kf_prog_nuevo(c, num); /* también los fallidos: no se reintenta en cada Tf */
+    if (!p) return NULL;
     if (c->bytes >= KF_MAX_TOTAL_BYTES) return NULL;
     size_t n = 0;
     uint8_t *datos = kf_leer_flujo(doc, arena, stm, KF_MAX_PROG_BYTES, &n);
+    return kf_prog_abrir(c, p, datos, n, pista);
+}
+
+/* Abre el programa (se queda con `datos`). NULL si no se reconoce. */
+static kf_prog *kf_prog_abrir(struct bp_kf_cache *c, kf_prog *p, uint8_t *datos, size_t n, int pista) {
     if (!datos) return NULL;
     kfp_fuente *fp = kfp_abrir(datos, n, pista);
     if (!fp) {
@@ -365,26 +415,58 @@ static int kf_cmp_rango(const void *a, const void *b) {
     return x->lo < y->lo ? -1 : (x->lo > y->lo ? 1 : 0);
 }
 
-static bool kf_rango_mas(bp_kf_fuente *f, int *cap, uint32_t lo, uint32_t hi, uint32_t cid, int nb) {
-    if (f->n_rangos >= KF_MAX_RANGOS || hi < lo || nb < 1 || nb > 4) return false;
-    if (f->n_rangos >= *cap) {
-        int nc = *cap ? *cap * 2 : 64;
-        kf_rango *np = (kf_rango *)realloc(f->rangos, (size_t)nc * sizeof(kf_rango));
+static bool kf_rango_mas(kf_rangos *t, uint32_t lo, uint32_t hi, uint32_t val, int nb) {
+    if (t->n >= KF_MAX_RANGOS || hi < lo || nb < 1 || nb > 4) return false;
+    if (t->n >= t->cap) {
+        int nc = t->cap ? t->cap * 2 : 64;
+        kf_rango *np = (kf_rango *)realloc(t->v, (size_t)nc * sizeof(kf_rango));
         if (!np) return false;
-        f->rangos = np;
-        *cap = nc;
+        t->v = np;
+        t->cap = nc;
     }
-    kf_rango *r = &f->rangos[f->n_rangos++];
+    kf_rango *r = &t->v[t->n++];
     r->lo = lo;
     r->hi = hi;
-    r->cid = cid;
+    r->val = val;
     r->nbytes = (uint8_t)nb;
     return true;
 }
 
-static void kf_cmap_leer(bp_kf_fuente *f, const uint8_t *d, size_t n) {
+/* Valor del código `cod` de `nb` bytes en la tabla ordenada; false si ningún rango lo cubre. */
+static bool kf_rango_buscar(const kf_rangos *t, uint32_t cod, int nb, uint32_t *val) {
+    int lo = 0, hi = t->n;
+    while (lo < hi) {
+        int mid = (lo + hi) / 2;
+        const kf_rango *r = &t->v[mid];
+        if (r->nbytes < nb || (r->nbytes == nb && r->hi < cod)) lo = mid + 1;
+        else hi = mid;
+    }
+    if (lo >= t->n) return false;
+    const kf_rango *r = &t->v[lo];
+    if (r->nbytes != nb || cod < r->lo || cod > r->hi) return false;
+    uint64_t v = (uint64_t)r->val + (cod - r->lo);
+    *val = v <= 0xFFFFFFFFu ? (uint32_t)v : 0;
+    return true;
+}
+
+/* Primer carácter de un destino de /ToUnicode (UTF-16BE en hexadecimal; se queda con el primero de una
+ * ligadura). 0 si no es válido. */
+static uint32_t kf_utf16_primero(const kf_lex *l) {
+    if (l->nbytes == 1) return l->val;
+    int nb = l->nbytes < 4 ? l->nbytes : 4;
+    uint32_t u = (l->val >> (8 * (nb - 2))) & 0xFFFFu;
+    if (u >= 0xD800 && u <= 0xDBFF) {
+        if (nb < 4) return 0;
+        uint32_t b = l->val & 0xFFFFu;
+        return (b >= 0xDC00 && b <= 0xDFFF) ? 0x10000u + ((u - 0xD800u) << 10) + (b - 0xDC00u) : 0;
+    }
+    return u;
+}
+
+/* CMap incrustado (codespacerange, cidrange, cidchar) o /ToUnicode (bfrange, bfchar). */
+static void kf_cmap_leer(bp_kf_fuente *f, const uint8_t *d, size_t n, bool a_unicode) {
     kf_lex l = {d, d + n, 0, 0, 0, NULL, 0};
-    int cap = f->n_rangos; /* puede venir con los rangos de un /UseCMap: la capacidad es al menos lo usado */
+    kf_rangos *t = a_unicode ? &f->unicode : &f->cmap; /* con /UseCMap puede traer ya los rangos del padre */
     long vueltas = 0;
     bool wmode_sig = false;
     for (;;) {
@@ -395,7 +477,7 @@ static void kf_cmap_leer(bp_kf_fuente *f, const uint8_t *d, size_t n) {
             continue;
         }
         if (wmode_sig && l.tipo == 2) {
-            if (l.val == 1) f->vertical = true;
+            if (l.val == 1 && !a_unicode) f->vertical = true;
             wmode_sig = false;
             continue;
         }
@@ -408,14 +490,14 @@ static void kf_cmap_leer(bp_kf_fuente *f, const uint8_t *d, size_t n) {
                 int nb = l.nbytes;
                 kf_lex_sig(&l);
                 if (l.tipo != 1) break;
-                if (f->n_esp < 32 && nb >= 1 && nb <= 4 && l.val >= lo) {
+                if (!a_unicode && f->n_esp < 32 && nb >= 1 && nb <= 4 && l.val >= lo) {
                     f->esp[f->n_esp].lo = lo;
                     f->esp[f->n_esp].hi = l.val;
                     f->esp[f->n_esp].nbytes = (uint8_t)nb;
                     f->n_esp++;
                 }
             }
-        } else if (kf_lex_es(&l, "begincidrange")) {
+        } else if (kf_lex_es(&l, a_unicode ? "beginbfrange" : "begincidrange")) {
             for (;;) {
                 kf_lex_sig(&l);
                 if (l.tipo != 1) break;
@@ -425,34 +507,44 @@ static void kf_cmap_leer(bp_kf_fuente *f, const uint8_t *d, size_t n) {
                 if (l.tipo != 1) break;
                 uint32_t hi = l.val;
                 kf_lex_sig(&l);
-                if (l.tipo != 2) break;
-                if (!kf_rango_mas(f, &cap, lo, hi, l.val, nb) && f->n_rangos >= KF_MAX_RANGOS) return;
+                if (a_unicode && l.tipo == 5 && l.n == 1 && l.s[0] == '[') { /* un destino por código */
+                    for (uint32_t cod = lo;; cod++) {
+                        kf_lex_sig(&l);
+                        if (l.tipo != 1) break;
+                        if (cod <= hi) (void)kf_rango_mas(t, cod, cod, kf_utf16_primero(&l), nb);
+                    }
+                    continue;
+                }
+                if (l.tipo != (a_unicode ? 1 : 2)) break;
+                uint32_t val = a_unicode ? kf_utf16_primero(&l) : l.val;
+                if (!kf_rango_mas(t, lo, hi, val, nb) && t->n >= KF_MAX_RANGOS) return;
             }
-        } else if (kf_lex_es(&l, "begincidchar")) {
+        } else if (kf_lex_es(&l, a_unicode ? "beginbfchar" : "begincidchar")) {
             for (;;) {
                 kf_lex_sig(&l);
                 if (l.tipo != 1) break;
                 uint32_t lo = l.val;
                 int nb = l.nbytes;
                 kf_lex_sig(&l);
-                if (l.tipo != 2) break;
-                if (!kf_rango_mas(f, &cap, lo, lo, l.val, nb) && f->n_rangos >= KF_MAX_RANGOS) return;
+                if (l.tipo != (a_unicode ? 1 : 2)) break;
+                uint32_t val = a_unicode ? kf_utf16_primero(&l) : l.val;
+                if (!kf_rango_mas(t, lo, lo, val, nb) && t->n >= KF_MAX_RANGOS) return;
             }
         }
     }
-    if (f->n_rangos > 1) qsort(f->rangos, (size_t)f->n_rangos, sizeof(kf_rango), kf_cmp_rango);
+    if (t->n > 1) qsort(t->v, (size_t)t->n, sizeof(kf_rango), kf_cmp_rango);
 }
 
-/* Siguiente código de una cadena de fuente compuesta: bytes consumidos y CID. */
-static int kf_sig_cid(const bp_kf_fuente *f, const uint8_t *b, size_t len, size_t pos, uint32_t *cid,
-                      bool *espacio) {
+/* Siguiente código de una cadena de fuente compuesta: bytes consumidos, el código y su CID. */
+static int kf_sig_cid(const bp_kf_fuente *f, const uint8_t *b, size_t len, size_t pos, uint32_t *cod_out,
+                      uint32_t *cid, bool *espacio) {
     *espacio = false;
     if (f->cmap_identidad) {
         if (len - pos >= 2) {
-            *cid = ((uint32_t)b[pos] << 8) | b[pos + 1];
+            *cid = *cod_out = ((uint32_t)b[pos] << 8) | b[pos + 1];
             return 2;
         }
-        *cid = 0;
+        *cid = *cod_out = 0;
         return 1;
     }
     uint32_t cod = 0;
@@ -464,28 +556,14 @@ static int kf_sig_cid(const bp_kf_fuente *f, const uint8_t *b, size_t len, size_
         cod = (cod << 8) | b[pos + (size_t)n - 1];
         for (int i = 0; i < f->n_esp; i++) {
             if (f->esp[i].nbytes == n && cod >= f->esp[i].lo && cod <= f->esp[i].hi) {
-                /* búsqueda binaria entre los rangos de n bytes */
-                int lo = 0, hi = f->n_rangos;
-                while (lo < hi) {
-                    int mid = (lo + hi) / 2;
-                    const kf_rango *r = &f->rangos[mid];
-                    if (r->nbytes < n || (r->nbytes == n && r->hi < cod)) lo = mid + 1;
-                    else hi = mid;
-                }
-                *cid = 0;
-                if (lo < f->n_rangos) {
-                    const kf_rango *r = &f->rangos[lo];
-                    if (r->nbytes == n && cod >= r->lo && cod <= r->hi) {
-                        uint64_t v = (uint64_t)r->cid + (cod - r->lo);
-                        *cid = v <= 0xFFFFFFFFu ? (uint32_t)v : 0;
-                    }
-                }
+                *cod_out = cod;
+                if (!kf_rango_buscar(&f->cmap, cod, n, cid)) *cid = 0;
                 *espacio = (n == 1 && cod == 32);
                 return n;
             }
         }
     }
-    *cid = 0;
+    *cid = *cod_out = 0;
     if ((size_t)nmin > len - pos) nmin = (int)(len - pos);
     return nmin < 1 ? 1 : nmin;
 }
@@ -502,7 +580,8 @@ static int kf_cmp_ancho(const void *a, const void *b) {
 
 static void kf_fuente_liberar(bp_kf_fuente *f) {
     if (!f) return;
-    free(f->rangos);
+    free(f->cmap.v);
+    free(f->unicode.v);
     free(f->c2g);
     free(f->anchos);
     free(f->verts);
@@ -514,10 +593,9 @@ static inline double kf_num_ok(const bp_val *v, double def) {
     return (fabs(r) < 1e9) ? r : def;
 }
 
-/* glifo de un nombre en una fuente TrueType: cmap Unicode, cmap Mac, nombres de 'post' */
-static int kf_tt_por_nombre(const kfp_fuente *fp, const char *nm) {
+/* glifo de un carácter en el cmap Unicode de una fuente TrueType; 0 si no está */
+static int kf_tt_por_unicode(const kfp_fuente *fp, uint32_t u) {
     int g = 0;
-    uint32_t u = kfp_unicode_de_nombre(nm);
     if (u) {
         g = kfp_cmap(fp, 3, 1, u);
         if (g <= 0) g = kfp_cmap(fp, 3, 10, u);
@@ -532,6 +610,12 @@ static int kf_tt_por_nombre(const kfp_fuente *fp, const char *nm) {
             }
         }
     }
+    return g > 0 ? g : 0;
+}
+
+/* glifo de un nombre en una fuente TrueType: cmap Unicode, cmap Mac, nombres de 'post' */
+static int kf_tt_por_nombre(const kfp_fuente *fp, const char *nm) {
+    int g = kf_tt_por_unicode(fp, kfp_unicode_de_nombre(nm));
     if (g <= 0) {
         for (int c = 0; c < 256 && g <= 0; c++) {
             if (strcmp(kfp_nombre_base(2, c), nm) == 0) g = kfp_cmap(fp, 1, 0, (uint32_t)c);
@@ -559,7 +643,7 @@ static void kf_cargar_simple(bp_doc *doc, bp_arena *arena, const bp_val *fd, con
     bool dif[256];
     memset(nom, 0, sizeof(nom));
     memset(dif, 0, sizeof(dif));
-    bp_val *enc = bp_dict_get_resolved(doc, arena, fd, "Encoding");
+    bp_val *enc = fd ? bp_dict_get_resolved(doc, arena, fd, "Encoding") : NULL;
     bp_val *base = (enc && enc->type == BP_VAL_DICT) ? bp_dict_get_resolved(doc, arena, enc, "BaseEncoding") : enc;
     int tabla = -1;
     if (base && base->type == BP_VAL_NAME) {
@@ -570,6 +654,8 @@ static void kf_cargar_simple(bp_doc *doc, bp_arena *arena, const bp_val *fd, con
     int flags = (int)(bp_val_int(desc ? bp_dict_get_resolved(doc, arena, desc, "Flags") : NULL, 0) & 0xFFFF);
     bool simbolica = (flags & 4) != 0 && (flags & 32) == 0;
     if (tabla < 0 && es_truetype && enc && enc->type == BP_VAL_DICT && !simbolica) tabla = 0; /* 9.6.6.4 */
+    /* la cara sustituta no trae la codificación propia de la fuente: la de las estándar latinas (9.6.6.2) */
+    if (tabla < 0 && f->sustituta && !simbolica) tabla = 0;
     if (tabla >= 0) {
         for (int c = 0; c < 256; c++) {
             const char *s = kfp_nombre_base(tabla, c);
@@ -641,7 +727,7 @@ static void kf_cargar_simple(bp_doc *doc, bp_arena *arena, const bp_val *fd, con
     }
     /* --- anchos --- */
     for (int c = 0; c < 256; c++) f->ancho[c] = -1.0f;
-    bp_val *wv = bp_dict_get_resolved(doc, arena, fd, "Widths");
+    bp_val *wv = fd ? bp_dict_get_resolved(doc, arena, fd, "Widths") : NULL;
     if (wv && wv->type == BP_VAL_ARRAY) {
         int64_t first = bp_val_int(bp_dict_get_resolved(doc, arena, fd, "FirstChar"), 0);
         double falta = kf_num_ok(desc ? bp_dict_get_resolved(doc, arena, desc, "MissingWidth") : NULL, 0.0);
@@ -653,6 +739,11 @@ static void kf_cargar_simple(bp_doc *doc, bp_arena *arena, const bp_val *fd, con
             } else {
                 f->ancho[c] = (float)(falta / 1000.0);
             }
+        }
+    } else if (clase == KFP_GLYF) { /* sin /Widths: el avance de 'hmtx', que se lee sin construir el glifo */
+        for (int c = 0; c < 256; c++) {
+            double a = kfp_avance(fp, f->gid[c]);
+            if (a >= 0.0) f->ancho[c] = (float)(a * f->fm[0]);
         }
     }
 }
@@ -685,13 +776,13 @@ static void kf_cargar_compuesta(bp_doc *doc, bp_arena *arena, const bp_val *fd, 
             size_t n = 0;
             uint8_t *d = kf_leer_flujo(doc, arena, cadena[k], KF_MAX_CMAP_BYTES, &n);
             if (d) {
-                kf_cmap_leer(f, d, n);
+                kf_cmap_leer(f, d, n, false);
                 free(d);
                 leido = true;
             }
         }
         if (leido) {
-            if (f->n_rangos > 0) {
+            if (f->cmap.n > 0) {
                 f->cmap_identidad = false;
                 if (f->n_esp == 0) {
                     f->esp[0].lo = 0;
@@ -703,7 +794,13 @@ static void kf_cargar_compuesta(bp_doc *doc, bp_arena *arena, const bp_val *fd, 
         }
     }
     /* --- CID -> glifo --- */
-    if (tipo2 || kfp_clase(fp) == KFP_GLYF) {
+    if (f->sustituta) { /* los CID no dicen nada a la cara sustituta: código -> Unicode -> glifo */
+        bp_val *tu = bp_dict_get_resolved(doc, arena, fd, "ToUnicode");
+        size_t n = 0;
+        uint8_t *d = (tu && tu->type == BP_VAL_STREAM) ? kf_leer_flujo(doc, arena, tu, KF_MAX_CMAP_BYTES, &n) : NULL;
+        if (d) kf_cmap_leer(f, d, n, true);
+        free(d);
+    } else if (tipo2 || kfp_clase(fp) == KFP_GLYF) {
         bp_val *m = bp_dict_get_resolved(doc, arena, cidf, "CIDToGIDMap");
         if (m && m->type == BP_VAL_STREAM) {
             size_t n = 0;
@@ -830,11 +927,112 @@ static void kf_cargar_compuesta(bp_doc *doc, bp_arena *arena, const bp_val *fd, 
     }
 }
 
-static bp_kf_fuente *kf_cargar(struct bp_kf_cache *c, bp_doc *doc, bp_arena *arena, const bp_val *fd) {
+/* ------------------------------------------------------------------------- fuentes del sistema */
+/* Lee entero un fichero de fuente del sistema, con tope de tamaño. */
+static uint8_t *kf_leer_fichero(const char *ruta, size_t *n_out) {
+    *n_out = 0;
+    FILE *fh = fopen(ruta, "rb");
+    if (!fh) return NULL;
+    uint8_t *buf = NULL;
+    long sz = (fseek(fh, 0, SEEK_END) == 0) ? ftell(fh) : -1;
+    if (sz > 0 && (size_t)sz <= KF_MAX_PROG_BYTES && fseek(fh, 0, SEEK_SET) == 0) {
+        buf = (uint8_t *)malloc((size_t)sz);
+        if (buf && fread(buf, 1, (size_t)sz, fh) == (size_t)sz) {
+            *n_out = (size_t)sz;
+        } else {
+            free(buf);
+            buf = NULL;
+        }
+    }
+    fclose(fh);
+    return buf;
+}
+
+static kf_prog *kf_prog_sistema(struct bp_kf_cache *c, const char *dir, int cara) {
+    if (!c->sistema_probada[cara]) {
+        c->sistema_probada[cara] = true;
+        char ruta[1024];
+        int k = snprintf(ruta, sizeof(ruta), "%s/%s", dir, kf_ficheros[cara]);
+        size_t n = 0;
+        uint8_t *datos = (k > 0 && (size_t)k < sizeof(ruta)) ? kf_leer_fichero(ruta, &n) : NULL;
+        kf_prog *p = datos ? kf_prog_nuevo(c, 0) : NULL;
+        if (p) c->sistema[cara] = kf_prog_abrir(c, p, datos, n, KFP_PISTA_SFNT);
+        else free(datos);
+    }
+    return c->sistema[cara];
+}
+
+/* La cara pedida o, si el sistema no la tiene, la más parecida que haya. */
+static kf_prog *kf_sustituto(struct bp_kf_cache *c, const char *dir, int cara) {
+    const int prueba[] = {cara, cara & ~KF_CURSIVA, cara & ~(KF_CURSIVA | KF_NEGRITA),
+                          cara & (KF_CURSIVA | KF_NEGRITA), KF_SANS};
+    for (size_t i = 0; i < sizeof(prueba) / sizeof(prueba[0]); i++) {
+        kf_prog *p = kf_prog_sistema(c, dir, prueba[i]);
+        if (p) return p;
+    }
+    return NULL;
+}
+
+/* ¿Contiene `s` alguna de las palabras (sin distinguir mayúsculas en ASCII)? */
+static bool kf_alguna(const char *s, const char *const *palabras) {
+    for (; *palabras; palabras++) {
+        for (const char *p = s; *p; p++) {
+            size_t i = 0;
+            while ((*palabras)[i] && p[i] && (p[i] | 0x20) == ((*palabras)[i] | 0x20)) i++;
+            if (!(*palabras)[i]) return true;
+        }
+    }
+    return false;
+}
+
+/* Cara del sistema para una fuente sin programa: por el nombre (/BaseFont) y por el descriptor (/Flags
+ * FixedPitch, Serif, Italic y ForceBold; /FontWeight; /ItalicAngle). */
+static int kf_cara(bp_doc *doc, bp_arena *arena, const bp_val *fd, const bp_val *desc) {
+    static const char *const mono[] = {"Courier", "Mono", "Consola", "Fixed", "Typewriter", NULL};
+    static const char *const serifa[] = {"Times", "Serif", "Roman", "Georgia", "Palatino", "Garamond",
+                                         "Bookman", "Century", "Cambria", "Minion", NULL};
+    static const char *const palo[] = {"Arial", "Helvetica", "Sans", "Verdana", "Tahoma", "Calibri", "Gothic", NULL};
+    static const char *const negrita[] = {"Bold", "Black", "Heavy", "Semibold", "Demi", NULL};
+    static const char *const cursiva[] = {"Italic", "Oblique", "Slant", NULL};
+    bp_val *bf = bp_dict_get_resolved(doc, arena, fd, "BaseFont");
+    const char *nm = (bf && bf->type == BP_VAL_NAME && bf->u.str.s) ? bf->u.str.s : "";
+    int64_t flags = desc ? bp_val_int(bp_dict_get_resolved(doc, arena, desc, "Flags"), 0) : 0;
+    double peso = desc ? kf_num_ok(bp_dict_get_resolved(doc, arena, desc, "FontWeight"), 0.0) : 0.0;
+    double angulo = desc ? kf_num_ok(bp_dict_get_resolved(doc, arena, desc, "ItalicAngle"), 0.0) : 0.0;
+    bool es_palo = kf_alguna(nm, palo), es_serifa = !es_palo && kf_alguna(nm, serifa);
+    int cara = KF_SANS;
+    if (kf_alguna(nm, mono) || (!es_palo && !es_serifa && (flags & 1))) cara = KF_MONO;
+    else if (es_serifa || (!es_palo && (flags & 2))) cara = KF_SERIF;
+    if (kf_alguna(nm, negrita) || (flags & (1 << 18)) || peso >= 600.0) cara |= KF_NEGRITA;
+    if (kf_alguna(nm, cursiva) || (flags & 64) || angulo != 0.0) cara |= KF_CURSIVA;
+    return cara;
+}
+
+/* La fuente de un Tf que no lleva a ningún diccionario de fuente válido: Helvetica, como PDFium. */
+static bp_kf_fuente *kf_defecto(struct bp_kf_cache *c, bp_doc *doc, bp_arena *arena, const char *dir) {
+    if (!c->defecto_probada) {
+        c->defecto_probada = true;
+        kf_prog *prog = kf_sustituto(c, dir, KF_SANS);
+        bp_kf_fuente *f = prog ? (bp_kf_fuente *)calloc(1, sizeof(bp_kf_fuente)) : NULL;
+        if (f) {
+            f->prog = prog;
+            f->sustituta = true;
+            kfp_matriz(prog->fp, f->fm);
+            kf_cargar_simple(doc, arena, NULL, NULL, f, false);
+        }
+        c->defecto = f;
+    }
+    return c->defecto;
+}
+
+/* *invalida queda en true si el diccionario no es una fuente que se pueda usar (y se dibuja con la de
+ * por defecto); una Type3 no es de este módulo. Sin programa incrustado utilizable, cara del sistema. */
+static bp_kf_fuente *kf_cargar(struct bp_kf_cache *c, bp_doc *doc, bp_arena *arena, const bp_val *fd,
+                               const char *dir, bool *invalida) {
+    *invalida = true;
     if (!fd || fd->type != BP_VAL_DICT) return NULL;
     bp_val *st = bp_dict_get_resolved(doc, arena, fd, "Subtype");
-    if (!st || st->type != BP_VAL_NAME) return NULL;
-    const char *sub = st->u.str.s;
+    const char *sub = (st && st->type == BP_VAL_NAME && st->u.str.s) ? st->u.str.s : "Type1";
     const bp_val *cidf = NULL;
     bool compuesta = false, tipo2 = false, es_tt = false;
     if (strcmp(sub, "Type0") == 0) {
@@ -847,28 +1045,32 @@ static bp_kf_fuente *kf_cargar(struct bp_kf_cache *c, bp_doc *doc, bp_arena *are
         compuesta = true;
     } else if (strcmp(sub, "TrueType") == 0) {
         es_tt = true;
-    } else if (strcmp(sub, "Type1") != 0 && strcmp(sub, "MMType1") != 0) {
-        return NULL; /* Type3 y lo desconocido no son de este módulo */
+    } else if (strcmp(sub, "Type3") == 0) {
+        *invalida = false;
+        return NULL;
     }
+    *invalida = false;
     bp_val *desc = bp_dict_get_resolved(doc, arena, compuesta ? cidf : fd, "FontDescriptor");
-    if (!desc || desc->type != BP_VAL_DICT) return NULL;
-    bp_val *ff = bp_dict_get_resolved(doc, arena, desc, "FontFile2");
+    if (desc && desc->type != BP_VAL_DICT) desc = NULL;
+    bp_val *ff = desc ? bp_dict_get_resolved(doc, arena, desc, "FontFile2") : NULL;
     int pista = KFP_PISTA_SFNT;
-    if (!ff || ff->type != BP_VAL_STREAM) {
+    if (desc && (!ff || ff->type != BP_VAL_STREAM)) {
         ff = bp_dict_get_resolved(doc, arena, desc, "FontFile3");
         pista = KFP_PISTA_AUTO;
     }
-    if (!ff || ff->type != BP_VAL_STREAM) {
+    if (desc && (!ff || ff->type != BP_VAL_STREAM)) {
         ff = bp_dict_get_resolved(doc, arena, desc, "FontFile");
         pista = KFP_PISTA_TYPE1;
     }
-    if (!ff || ff->type != BP_VAL_STREAM) return NULL;
-    kf_prog *prog = kf_prog_de(c, doc, arena, ff, pista);
+    kf_prog *prog = (ff && ff->type == BP_VAL_STREAM) ? kf_prog_de(c, doc, arena, ff, pista) : NULL;
+    bool sustituta = !prog;
+    if (sustituta) prog = kf_sustituto(c, dir, kf_cara(doc, arena, compuesta ? cidf : fd, desc));
     if (!prog) return NULL;
     bp_kf_fuente *f = (bp_kf_fuente *)calloc(1, sizeof(bp_kf_fuente));
     if (!f) return NULL;
     f->prog = prog;
     f->compuesta = compuesta;
+    f->sustituta = sustituta;
     kfp_matriz(prog->fp, f->fm);
     if (compuesta) kf_cargar_compuesta(doc, arena, fd, cidf, f, tipo2);
     else kf_cargar_simple(doc, arena, fd, desc, f, es_tt);
@@ -909,7 +1111,7 @@ static uint64_t kf_huella(const bp_val *v, int prof, uint64_t h, int *presu) {
 }
 
 const bp_kf_fuente *bp_kf_buscar(bp_doc *doc, const bp_val *resources, const char *nombre) {
-    if (!doc || !resources || resources->type != BP_VAL_DICT || !nombre || !nombre[0]) return NULL;
+    if (!doc) return NULL;
     if (!doc->kf) {
         pthread_mutex_lock(&doc->cache_mu);
         if (!doc->kf) {
@@ -923,12 +1125,18 @@ const bp_kf_fuente *bp_kf_buscar(bp_doc *doc, const bp_val *resources, const cha
         if (!doc->kf) return NULL;
     }
     struct bp_kf_cache *c = doc->kf;
+    const char *dir = doc->font_dir ? doc->font_dir : kf_dir_sistema;
     bp_arena arena;
     bp_arena_init(&arena, 16 * 1024);
     bp_kf_fuente *f = NULL;
-    bp_val *fs = bp_dict_get_resolved(doc, &arena, resources, "Font");
+    bool con_recursos = resources && resources->type == BP_VAL_DICT && nombre && nombre[0];
+    bp_val *fs = con_recursos ? bp_dict_get_resolved(doc, &arena, resources, "Font") : NULL;
     bp_val *crudo = (fs && fs->type == BP_VAL_DICT) ? bp_dict_get(fs, nombre) : NULL;
-    if (crudo) {
+    if (!crudo) {
+        pthread_mutex_lock(&c->mu);
+        f = kf_defecto(c, doc, &arena, dir);
+        pthread_mutex_unlock(&c->mu);
+    } else {
         uint64_t clave;
         if (crudo->type == BP_VAL_REF) {
             clave = 0x8000000000000000ULL | (uint64_t)(uint32_t)crudo->u.ref.num;
@@ -947,7 +1155,9 @@ const bp_kf_fuente *bp_kf_buscar(bp_doc *doc, const bp_val *resources, const cha
         }
         if (!hallada && c->n < KF_MAX_FUENTES) {
             bp_val *fd = bp_resolve(doc, &arena, crudo);
-            f = kf_cargar(c, doc, &arena, fd);
+            bool invalida = false;
+            f = kf_cargar(c, doc, &arena, fd, dir, &invalida);
+            if (!f && invalida) f = kf_defecto(c, doc, &arena, dir);
             if (c->n >= c->cap) {
                 int ncap = c->cap ? c->cap * 2 : 16;
                 void *np = realloc(c->ent, (size_t)ncap * sizeof(*c->ent));
@@ -958,10 +1168,10 @@ const bp_kf_fuente *bp_kf_buscar(bp_doc *doc, const bp_val *resources, const cha
             }
             if (c->n < c->cap) {
                 c->ent[c->n].clave = clave;
-                c->ent[c->n].f = f; /* también NULL: «no es incrustada» se recuerda */
+                c->ent[c->n].f = f; /* también NULL: «no se puede dibujar» se recuerda */
                 c->n++;
             } else {
-                kf_fuente_liberar(f);
+                if (f != c->defecto) kf_fuente_liberar(f);
                 f = NULL;
             }
         }
@@ -989,7 +1199,10 @@ void bp_kf_cache_recortar(struct bp_kf_cache *c) {
 
 void bp_kf_cache_liberar(struct bp_kf_cache *c) {
     if (!c) return;
-    for (int i = 0; i < c->n; i++) kf_fuente_liberar(c->ent[i].f);
+    for (int i = 0; i < c->n; i++) {
+        if (c->ent[i].f != c->defecto) kf_fuente_liberar(c->ent[i].f);
+    }
+    kf_fuente_liberar(c->defecto);
     free(c->ent);
     for (int i = 0; i < c->n_progs; i++) kf_prog_liberar(c->progs[i]);
     free(c->progs);
@@ -1088,9 +1301,12 @@ void bp_kf_trazar(const bp_kf_fuente *f, const uint8_t *bytes, size_t len, const
             w0 = f->ancho[c];
             espacio = (c == 32);
         } else {
-            int n = kf_sig_cid(f, bytes, len, pos, &cid, &espacio);
+            uint32_t cod = 0;
+            int n = kf_sig_cid(f, bytes, len, pos, &cod, &cid, &espacio);
             pos += (size_t)n;
-            if (f->c2g) gid = cid < f->n_c2g ? f->c2g[cid] : 0;
+            uint32_t u = 0;
+            if (f->sustituta) gid = kf_rango_buscar(&f->unicode, cod, n, &u) ? kf_tt_por_unicode(fp, u) : 0;
+            else if (f->c2g) gid = cid < f->n_c2g ? f->c2g[cid] : 0;
             else if (f->por_charset) gid = kfp_gid_cid(fp, cid);
             else gid = cid <= 65535u ? (int)cid : 0;
             if (gid < 0) gid = 0;
@@ -1119,7 +1335,7 @@ void bp_kf_trazar(const bp_kf_fuente *f, const uint8_t *bytes, size_t len, const
             kf_glifo *g = kf_glifo_de(f->prog, gid, &temporal);
             if (w0 < 0.0) /* sin /Widths: el avance del programa */
                 w0 = (g && g->avance >= 0.0f) ? (double)g->avance * f->fm[0] : 0.0;
-            if (pinta && g && g->n_ops > 0) {
+            if (pinta && g && g->n_ops > 0 && !(f->sustituta && gid == 0)) { /* sin glifo en la sustituta */
                 /* glifo -> texto (con tamaño, escala, subida y la pluma) -> usuario */
                 double ox = tx, oy = ty + subida;
                 if (f->vertical) { /* el origen vertical está en (w0/2, vy) del glifo, o donde diga /W2 */

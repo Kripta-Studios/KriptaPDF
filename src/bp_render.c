@@ -327,7 +327,6 @@ typedef struct bp_gstate {
 
     /* Text state */
     char font_name[64];
-    char base_font[128];
     const bp_val *font_res_dict;
     double font_size;
     bp_mat tm;
@@ -343,7 +342,7 @@ typedef struct bp_gstate {
     const bp_val *t3_font;
     const bp_val *t3_res;
     int t3_depth;
-    /* FUENTES: fuente incrustada de (font_res_dict, font_name), resuelta al dibujar; NULL = no incrustada */
+    /* FUENTES: fuente de (font_res_dict, font_name), resuelta al dibujar; NULL = no se dibuja */
     const struct bp_kf_fuente *kf;
     const bp_val *kf_res;
     char kf_nombre[64];
@@ -362,7 +361,6 @@ static void bp_gstate_init_default(bp_gstate *gs, bp_mat base_ctm) {
     gs->tm = bp_mat_identity();
     gs->tlm = bp_mat_identity();
     gs->h_scale = 100.0;
-    strcpy(gs->base_font, "Helvetica");
 }
 
 static bool bp_gstate_ensure_clip_owned(bp_gstate *gs, int w, int h) {
@@ -2626,76 +2624,7 @@ static void bp_draw_text_bytes(bp_doc *doc, bp_gstate *gs, const uint8_t *bytes,
     if (p_after && bp_text_is_subpixel(gs) && bp_next_op_is_ET(p_after, end_buf)) {
         return;
     }
-    if (bp_kf_dibujar(doc, gs, bytes, len, surf)) return; /* FUENTES: fuente con programa incrustado */
-    if (!doc->fonts) {
-        pthread_mutex_lock(&doc->cache_mu);
-        if (!doc->fonts) doc->fonts = bp_font_cache_create(NULL);
-        pthread_mutex_unlock(&doc->cache_mu);
-        if (!doc->fonts) return;
-    }
-    bp_mat text_to_dev;
-    if (gs->h_scale == 100.0 && gs->text_rise == 0.0) {
-        text_to_dev = bp_mat_mul(gs->tm, gs->ctm);
-    } else {
-        bp_mat trm_local = {
-            gs->h_scale / 100.0, 0.0,
-            0.0, 1.0,
-            0.0, gs->text_rise
-        };
-        text_to_dev = bp_mat_mul(bp_mat_mul(trm_local, gs->tm), gs->ctm);
-    }
-
-    /* Fast device-bbox offscreen culling for standalone CAD/blueprint text labels */
-    if (p_after && bp_next_op_is_ET(p_after, end_buf)) {
-        double fs = fabs(gs->font_size);
-        if (fs > 0.0 && fs < 1e6) {
-            double uw = (double)len * (fs * 1.25 + fabs(gs->char_space) + fabs(gs->word_space)) + fs;
-            double uy0 = -0.5 * fs;
-            double uy1 = 1.4 * fs;
-            double cx[4], cy[4];
-            bp_mat_apply(text_to_dev, -0.5 * fs, uy0, &cx[0], &cy[0]);
-            bp_mat_apply(text_to_dev, uw,        uy0, &cx[1], &cy[1]);
-            bp_mat_apply(text_to_dev, -0.5 * fs, uy1, &cx[2], &cy[2]);
-            bp_mat_apply(text_to_dev, uw,        uy1, &cx[3], &cy[3]);
-            double minx = fmin(fmin(cx[0], cx[1]), fmin(cx[2], cx[3]));
-            double maxx = fmax(fmax(cx[0], cx[1]), fmax(cx[2], cx[3]));
-            double miny = fmin(fmin(cy[0], cy[1]), fmin(cy[2], cy[3]));
-            double maxy = fmax(fmax(cy[0], cy[1]), fmax(cy[2], cy[3]));
-            if (maxx < -4.0 || minx > (double)surf->w + 4.0 ||
-                maxy < -4.0 || miny > (double)surf->h + 4.0) {
-                return;
-            }
-        }
-    }
-
-    double adv = 0.0;
-
-    if (gs->render_mode == 3) {
-        bp_rast_draw_text(doc->fonts, gs->base_font, bytes, len,
-                          text_to_dev, gs->font_size,
-                          0.0f, 0.0f, 0.0f, 0.0f, gs->bm,
-                          gs->clip_mask, surf, &adv);
-    } else if (gs->render_mode == 1 || gs->render_mode == 5) {
-        bp_rast_draw_text(doc->fonts, gs->base_font, bytes, len,
-                          text_to_dev, gs->font_size,
-                          gs->stroke_rgb[0], gs->stroke_rgb[1], gs->stroke_rgb[2], gs->stroke_alpha,
-                          gs->bm, gs->clip_mask, surf, &adv);
-    } else {
-        bp_rast_draw_text(doc->fonts, gs->base_font, bytes, len,
-                          text_to_dev, gs->font_size,
-                          gs->fill_rgb[0], gs->fill_rgb[1], gs->fill_rgb[2], gs->fill_alpha,
-                          gs->bm, gs->clip_mask, surf, &adv);
-    }
-
-    double extra = (gs->char_space * (double)len) * (gs->h_scale / 100.0);
-    if (gs->word_space != 0.0) {
-        for (size_t i = 0; i < len; i++) {
-            if (bytes[i] == ' ') extra += gs->word_space * (gs->h_scale / 100.0);
-        }
-    }
-    double total_adv = adv * (gs->h_scale / 100.0) + extra;
-    bp_mat m_adv = {1.0, 0.0, 0.0, 1.0, total_adv, 0.0};
-    gs->tm = bp_mat_mul(m_adv, gs->tm);
+    bp_kf_dibujar(doc, gs, bytes, len, surf);
 }
 
 /* ==================== Inline Image Skipping ==================== */
@@ -4273,14 +4202,6 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                     gs->font_res_dict = resources;
                     bp_val *fdict = bp_res_lookup(&rc, doc, arena, resources, "Font", gs->font_name);
                     bp_t3_tf(doc, arena, gs, fdict, resources, depth);
-                    if (fdict && fdict->type == BP_VAL_DICT) {
-                        bp_val *bf = bp_dict_get_resolved(doc, arena, fdict, "BaseFont");
-                        if (bf && bf->type == BP_VAL_NAME) {
-                            snprintf(gs->base_font, sizeof(gs->base_font), "%s", bf->u.str.s);
-                        } else {
-                            strcpy(gs->base_font, "Helvetica");
-                        }
-                    }
                 }
             }
             break;
@@ -5032,11 +4953,6 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
                 gs->font_res_dict = ctx->resources;
                 bp_val *fdict = bp_res_lookup(&ctx->rc, ctx->doc, ctx->arena, ctx->resources, "Font", gs->font_name);
                 bp_t3_tf(ctx->doc, ctx->arena, gs, fdict, ctx->resources, ctx->depth);
-                if (fdict && fdict->type == BP_VAL_DICT) {
-                    bp_val *bf = bp_dict_get_resolved(ctx->doc, ctx->arena, fdict, "BaseFont");
-                    if (bf && bf->type == BP_VAL_NAME) snprintf(gs->base_font, sizeof(gs->base_font), "%s", bf->u.str.s);
-                    else strcpy(gs->base_font, "Helvetica");
-                }
             }
         }
         return;
@@ -6283,11 +6199,6 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                     gs->font_res_dict = ctx->resources;
                     bp_val *fdict = bp_res_lookup(&ctx->rc, ctx->doc, ctx->arena, ctx->resources, "Font", gs->font_name);
                     bp_t3_tf(ctx->doc, ctx->arena, gs, fdict, ctx->resources, ctx->depth);
-                    if (fdict && fdict->type == BP_VAL_DICT) {
-                        bp_val *bf = bp_dict_get_resolved(ctx->doc, ctx->arena, fdict, "BaseFont");
-                        if (bf && bf->type == BP_VAL_NAME) snprintf(gs->base_font, sizeof(gs->base_font), "%s", bf->u.str.s);
-                        else strcpy(gs->base_font, "Helvetica");
-                    }
                 }
             }
             break;
@@ -6905,6 +6816,14 @@ static int bp_k5_exec_multi(bp_doc *doc, bp_arena *arena, const bp_val **stms, i
 
 /* ==================== Public Render API ==================== */
 
+/* Carpeta de fuentes del sistema pedida por quien llama; vale la primera que se pida. */
+static void bp_pedir_font_dir(bp_doc *doc, const bp_render_opts *opts) {
+    if (!opts || !opts->font_dir || !opts->font_dir[0] || doc->font_dir) return;
+    pthread_mutex_lock(&doc->cache_mu);
+    if (!doc->font_dir) doc->font_dir = strdup(opts->font_dir);
+    pthread_mutex_unlock(&doc->cache_mu);
+}
+
 #if defined(KRIPTA_FIJO_OBJSTM) || defined(KRIPTA_FIJO_FRANJAS) /* FIJO: la de K0 pasa a bp_render_page_k0; la envoltura va al final */
 #define bp_render_page bp_render_page_k0
 int bp_render_page_k0(bp_doc *doc, int page_idx, int wpx, int hpx,
@@ -6915,14 +6834,7 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
     if (!doc || !rgba_out || wpx <= 0 || hpx <= 0) return -1;
     if (page_idx < 0 || page_idx >= doc->page_count) return -1;
 
-    /* Initialize font cache only if custom font_dir is requested; otherwise lazy on first visible text */
-    if (opts && opts->font_dir && opts->font_dir[0]) {
-        pthread_mutex_lock(&doc->cache_mu);
-        if (!doc->fonts) {
-            doc->fonts = bp_font_cache_create(opts->font_dir);
-        }
-        pthread_mutex_unlock(&doc->cache_mu);
-    }
+    bp_pedir_font_dir(doc, opts);
 
     bp_arena arena;
     bp_arena_init(&arena, 64 * 1024);
@@ -7783,11 +7695,7 @@ static int bp_fj_pagina(bp_doc *doc, int page_idx, int wpx, int hpx, const bp_re
         return 1;
     }
     /* el prólogo de bp_render_page: fuentes si se pidió carpeta, matriz y fondo */
-    if (opts && opts->font_dir && opts->font_dir[0]) {
-        pthread_mutex_lock(&doc->cache_mu);
-        if (!doc->fonts) doc->fonts = bp_font_cache_create(opts->font_dir);
-        pthread_mutex_unlock(&doc->cache_mu);
-    }
+    bp_pedir_font_dir(doc, opts);
     bp_mat base_ctm = bp_compute_page_ctm(&page, wpx, hpx, opts);
     float bg[4] = {1.0f, 1.0f, 1.0f, 1.0f};
     if (opts && opts->bg_rgba != 0) {

@@ -379,9 +379,7 @@ typedef struct bp_shading_cache_entry {
     float *rgba;               /* Straight RGBA float [0..1] */
 } bp_shading_cache_entry;
 
-/* Font cache */
-typedef struct bp_font_cache bp_font_cache;
-struct bp_kf_cache; /* FUENTES: fuentes incrustadas del documento (src/kripta_fuentes.c) */
+struct bp_kf_cache; /* FUENTES: fuentes del documento (src/kripta_fuentes.c) */
 void bp_kf_cache_liberar(struct bp_kf_cache *c);
 void bp_kf_cache_recortar(struct bp_kf_cache *c);
 
@@ -421,7 +419,7 @@ struct bp_doc {
     int sh_cache_len;
     int sh_cache_cap;
 
-    bp_font_cache *fonts;
+    char *font_dir;            /* carpeta de fuentes del sistema pedida en bp_render_opts; NULL = la de siempre */
     int num_threads;
     size_t mem_budget_bytes;   /* Effective RAM budget (cgroup memory.max or host MemTotal) */
 
@@ -718,17 +716,6 @@ void bp_rast_stroke_path(const bp_path *path, bp_mat ctm,
                          float r, float g, float b, float a, bp_blend_mode bm,
                          const uint8_t *clip_mask, bp_surface *surf, int num_threads);
 
-/* Font & Text rendering */
-bp_font_cache *bp_font_cache_create(const char *font_dir);
-void bp_font_cache_trim(bp_font_cache *fc);
-void bp_font_cache_destroy(bp_font_cache *fc);
-void bp_rast_draw_text(bp_font_cache *fc, const char *base_font,
-                       const uint8_t *bytes, size_t len,
-                       bp_mat text_to_dev, double font_size,
-                       float r, float g, float b, float a, bp_blend_mode bm,
-                       const uint8_t *clip_mask, bp_surface *surf,
-                       double *advance_out);
-
 #ifdef KRIPTA_A70 /* A70 */
 /* A70 (Kripta Studios, 2026-12-18, AGPL-3.0-only): row-band painting of the pbin replay.
  * Band entry points of the K0 rasterizers. Each one paints, of the operation the
@@ -744,18 +731,10 @@ bool bp_a70_stroke_band(const bp_path *path, bp_mat ctm,
                         float r, float g, float b, float a, bp_blend_mode bm,
                         const uint8_t *clip_mask, bp_surface *surf, int band_y0, int band_y1,
                         bool check_only, double *half_w_out);
-void bp_a70_glyph_band(const uint8_t *bmp, int gw, int dst_x0, int dst_y0,
-                       int cx0, int cy0, int cx1, int cy1,
-                       float r, float g, float b, float a, bp_blend_mode bm,
-                       const uint8_t *clip_mask, bp_surface *surf);
-/* Text hook, set only on the coordinating thread while its registry is active. glyph()
- * returns true when the upright glyph blit was queued; when it returns false it has
- * already drained the queue, so the caller may paint directly. barrier() drains. */
+/* Text hook, set only on the coordinating thread while its registry is active. barrier()
+ * drains the queue, so the caller may paint the text directly. */
 typedef struct bp_a70_text_hooks {
     void *ctx;
-    bool (*glyph)(void *ctx, const uint8_t *bmp, int gw, int gh, int dst_x0, int dst_y0,
-                  int cx0, int cy0, int cx1, int cy1, float r, float g, float b, float a,
-                  bp_blend_mode bm, const uint8_t *clip_mask, bp_surface *surf);
     void (*barrier)(void *ctx);
 } bp_a70_text_hooks;
 extern _Thread_local const bp_a70_text_hooks *bp_a70_text_tls;
