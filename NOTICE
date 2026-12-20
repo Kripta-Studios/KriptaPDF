@@ -67,3 +67,20 @@ GNU Affero General Public License v3.0 only (AGPL-3.0-only). El texto completo e
    - Código propio, sin portar de ningún motor: src/kripta_inline.inc (imágenes en línea),
      src/kripta_oc.inc (contenido opcional), src/kripta_mallas.inc (sombreados de malla 4, 6 y 7),
      src/kripta_anot.inc (apariencias de anotaciones) y el /Decode de DCTDecode en src/bp_stream.c.
+
+6. Fuentes incrustadas (Kripta Studios, 2026)
+   - src/kripta_fnt_prog.c/.h: lector propio de programas de fuente (TrueType/glyf, CFF con charstrings
+     Type 2 y Type 1 con eexec), y src/kripta_fuentes.c/.h y src/kripta_fuentes_gs.inc: fuentes simples y
+     Type0 de PDF, codificaciones, CMap, anchos y modos de texto. Código escrito por Kripta Studios a partir
+     de las especificaciones públicas (ISO 32000-1; Apple/Microsoft TrueType y OpenType; notas técnicas de
+     Adobe 5176 «The Compact Font Format», 5177 «The Type 2 Charstring Format», 5014 «CMap and CIDFont
+     Files», «Adobe Type 1 Font Format»), AGPL-3.0-only. No usa FreeType ni stb_truetype, y no se ha copiado
+     código de kret-pdf-engine arena-5f0974a (que pinta las fuentes incrustadas con FreeType) ni de ningún
+     otro lector de PDF. Los glifos son contornos que pinta el rasterizador de cobertura del motor.
+   - src/kripta_fnt_datos.h: tablas de datos generadas (StandardEncoding, WinAnsiEncoding, MacRomanEncoding,
+     cadenas estándar de CFF y Adobe Glyph List), volcadas de las tablas de fontTools
+     (https://github.com/fonttools/fonttools, licencia MIT, (c) Just van Rossum y colaboradores). La Adobe
+     Glyph List es (c) 2002-2019 Adobe, licencia BSD de 3 cláusulas; su aviso completo va en la cabecera
+     del fichero.
+   - third_party/stb_truetype.h (Sean Barrett, dominio público/MIT) sigue usándose solo para el texto sin
+     fuente incrustada (fuentes del sistema), como en kret-pdf-engine v0.1.0.
