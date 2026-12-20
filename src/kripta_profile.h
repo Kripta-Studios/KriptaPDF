@@ -150,6 +150,7 @@
     defined(KRIPTA_R2_JIT) || \
     defined(KRIPTA_R2_P1) || \
     defined(KRIPTA_KP_CADENA) || \
+    defined(KRIPTA_KP16) || \
     defined(KRIPTA_KP_TROZOS) || \
     defined(KRIPTA_KP_SONDA) || \
     defined(KRIPTA_KP2_CEB) || \
@@ -306,6 +307,8 @@
 /* kret_port/capa_kp.py (2026-12-19): ports de kret arena-5f0974a (cadena perezosa) y reparto en trozos */
 #define KRIPTA_KP_CADENA 1
 #define KRIPTA_KP_TROZOS 1
+/* kret_port/capa_kp16.py (2026-12-20): carriles de 16 bits para la cadena perezosa */
+#define KRIPTA_KP16 1
 /* kret_port2/capa_kp2.py (2026-12-19): ports de kret arena-5f0974a (CREDITOS.md) */
 #define KRIPTA_KP2_CEB 1
 #define KRIPTA_KP2_FIRM 1

@@ -51,7 +51,23 @@
 #error "KP_ESC tiene que ser múltiplo de 4"
 #endif
 #define KP_G (4 * KP_NV + KP_ESC)    /* carriles del núcleo perezoso por bloque */
-#define KP_GL ((KP_G % 8) ? 2 * KP_G : KP_G)   /* múltiplo común de KP_G y E1_CB (8) */
+#if defined(KRIPTA_KP16)
+/* KP16: carriles de 16 bits para las cadenas cuyo módulo cabe en 15 bits (ver kp16_prueba y kp16_run). */
+#if !defined(KP16_NV)
+#define KP16_NV 12          /* vectores de 8 carriles de 16 bits (barrido 10-14 en el M6: 12) */
+#endif
+#if !defined(KP16_ESC)
+#define KP16_ESC 0          /* carriles escalares de 32 bits (0, 4, 8): en el M6 frenan el núcleo de 16 bits */
+#endif
+#if (KP16_ESC % 4) != 0
+#error "KP16_ESC tiene que ser múltiplo de 4"
+#endif
+#define KP16_G (8 * KP16_NV + KP16_ESC)
+#define KP_GA KP16_G        /* bloque que fija lotes y trozos */
+#else
+#define KP_GA KP_G
+#endif
+#define KP_GL ((KP_GA % 8) ? 2 * KP_GA : KP_GA)   /* múltiplo común del bloque y de E1_CB (8) */
 #define KP_MIN_PASOS 16
 #if defined(__aarch64__)
 #include <arm_neon.h>
@@ -109,6 +125,9 @@ typedef struct e1_prog {
     int lanes;              /* puntos por lote */
     e1_paso *pasos;         /* pasos de las cadenas */
     int n_pasos;
+#if defined(KRIPTA_KP16)
+    int16_t *kp16c;         /* KP16: clave de cada paso multiplicada por D^-1 mod 2^16 (ver kp16_prueba) */
+#endif
 } e1_prog;
 
 static void e1_free(struct e1_prog *e) {
@@ -116,6 +135,9 @@ static void e1_free(struct e1_prog *e) {
     free(e->code);
     free(e->kf);
     free(e->pasos);
+#if defined(KRIPTA_KP16)
+    free(e->kp16c);
+#endif
     free(e);
 }
 
@@ -875,6 +897,84 @@ static void kp_cadena(e1_low *L, const int *out_v, int n_out) {
 }
 #endif
 
+#if defined(KRIPTA_KP16)
+/* KP16 (Kripta Studios, 2026-12-20). Idea de origen: BoquitaPDF 1.5.0 (AlekJulM, MIT) hace las rondas del
+ * enigma en carriles NEON de 16 bits con una prueba exhaustiva de que nada desborda. Este código es propio:
+ * no se ha leído ni traducido el de BoquitaPDF (ver kret_port/CREDITOS.md).
+ *
+ * Representación: cada valor de la cadena es un int16 v en [-B, B] con v = valor exacto (mod p), p = D impar.
+ * Ronda (x, y) -> (y, x + y^2 + k mod p), en aritmética de 16 bits con vuelta (mod 2^16):
+ *   h = sqrdmulh(y, y)        = floor((2 y^2 + 2^15) / 2^16), sin saturar si |y| < 2^15
+ *   s = x + y*y - h*R         con R = 2^15 - r (mod 2^16) y r = 2^15 (mod p)
+ *       el entero S = x + e + h*r, e = y^2 - h*2^15 en [-2^14, 2^14], es = x + y^2 (mod p) y = s (mod 2^16)
+ *   t = c + sqrdmulh(s, -M)   con M ~ 2^15/p y c = k * p^-1 (mod 2^16)  (q' = t - c ~ -S/p)
+ *   y' = s + t*p              = S + q' p + k (mod 2^16), y como entero es = x + y^2 + k (mod p)
+ * Si |S| y |S + q' p + k| caben en int16, las cuentas con vuelta dan esos enteros exactos. La prueba recorre
+ * todos los y de [-B, B] (cota de S) y todos los S posibles (cota de y'), con k en el representante centrado
+ * [-(p-1)/2, (p-1)/2], y sube B hasta un punto fijo: y' en [-B, B] cuando x, y lo están. Las entradas se
+ * reducen antes a [0, p) (congruentes con las exactas: los dividendos de la cadena son enteros exactos) y el
+ * resultado se lleva a [0, p) al final. Con sqrdmlah, t sale en una instrucción (c + q' saturado): solo si
+ * ningún c + q' satura (modo 3); si no, t = c + q' con suma de vuelta (modo 1). 0: no se cumple, 32 bits. */
+static int kp16_prueba(const e1_paso *ps, int np, int16_t *c_out, uint32_t *par_out) {
+    const int64_t p = ps[0].D;
+    if (np < 1 || p < 3 || p > 32767 || !(p & 1)) return 0;
+    for (int i = 0; i < np; i++) if ((int64_t)ps[i].D != p) return 0;
+    uint32_t inv = (uint32_t)p;                         /* p^-1 mod 2^16 (Newton) */
+    for (int i = 0; i < 5; i++) inv = (inv * (2u - (uint32_t)p * inv)) & 0xFFFFu;
+    if ((((uint32_t)p * inv) & 0xFFFFu) != 1u) return 0;
+    const int64_t hk = (p - 1) / 2, r0 = 32768 % p;
+    const int64_t m0 = (32768 + p / 2) / p;
+    static const int dm[5] = {0, -1, 1, -2, 2};
+    for (int ir = 0; ir < 2; ir++) {
+        const int64_t rr = ir ? r0 - p : r0;
+        for (int im = 0; im < 5; im++) {
+            const int64_t M = m0 + dm[im];
+            if (M < 1 || M > 32767) continue;
+            int64_t B = p - 1, qmin = 0, qmax = 0;
+            bool ok = false;
+            for (int it = 0; it < 64; it++) {
+                int64_t emin = INT64_MAX, emax = INT64_MIN;
+                for (int64_t y = 0; y <= B; y++) {      /* y^2 es par en y: basta [0, B] */
+                    int64_t h = (2 * y * y + 32768) >> 16, e = y * y - h * 32768 + h * rr;
+                    if (e < emin) emin = e;
+                    if (e > emax) emax = e;
+                }
+                int64_t smin = -B + emin, smax = B + emax;
+                if (smin < -32768 || smax > 32767) break;
+                int64_t fmin = INT64_MAX, fmax = INT64_MIN;
+                qmin = INT64_MAX; qmax = INT64_MIN;
+                for (int64_t s = smin; s <= smax; s++) {
+                    int64_t q = (2 * s * (-M) + 32768) >> 16;     /* sqrdmulh(s, -M), sin saturar */
+                    int64_t f = s + q * p;
+                    if (f < fmin) fmin = f;
+                    if (f > fmax) fmax = f;
+                    if (q < qmin) qmin = q;
+                    if (q > qmax) qmax = q;
+                }
+                int64_t ymin = fmin - hk, ymax = fmax + hk;
+                if (ymin < -32768 || ymax > 32767) break;
+                int64_t nb = (-ymin > ymax) ? -ymin : ymax;
+                if (nb <= B) { ok = true; break; }
+                B = nb;
+            }
+            if (!ok) continue;
+            int modo = 3;
+            for (int i = 0; i < np; i++) {
+                int64_t k = (int64_t)(int32_t)ps[i].k2 % p;
+                if (k < 0) k += p;
+                if (k > hk) k -= p;
+                int16_t c = (int16_t)(uint16_t)(((uint32_t)(k & 0xFFFF) * inv) & 0xFFFFu);
+                c_out[i] = c;
+                if (c + qmin < -32768 || c + qmax > 32767) modo = 1;
+            }
+            *par_out = (uint32_t)((32768 - rr) & 0xFFFF) | ((uint32_t)(uint16_t)(int16_t)(-M) << 16);
+            return modo;
+        }
+    }
+    return 0;
+}
+#endif
+
 /* Compila el programa a e1_prog. Devuelve NULL si no entra. */
 static e1_prog *e1_lower(e1_build *B, const e1_ent *stk, int sp, int n_in, int n_out, const double *domain) {
     int N = B->n;
@@ -1172,6 +1272,17 @@ static e1_prog *e1_lower(e1_build *B, const e1_ent *stk, int sp, int n_in, int n
         P->n_ri = nri;
         P->n_rf = nrf;
         P->pasos = L->ps; P->n_pasos = L->nps; L->ps = NULL;
+#if defined(KRIPTA_KP16)
+        P->kp16c = NULL;
+        for (int c = 0; c < P->n_code; c++) {
+            e1_ins *z = &P->code[c];
+            if (z->op != E1K_CHAINL) continue;
+            z->pad = 0;
+            if (!P->kp16c && !(P->kp16c = (int16_t *)calloc((size_t)P->n_pasos + 1, sizeof(int16_t)))) continue;
+            uint32_t par = 0; int modo = kp16_prueba(P->pasos + z->k, z->k2, P->kp16c + z->k, &par);
+            if (modo) { z->pad = (uint16_t)modo; z->m = par; }
+        }
+#endif
         for (int o = 0; o < n_out; o++) P->out_reg[o] = (out_v[o] >= 0) ? phys[out_v[o]] : -1;
         size_t por_punto = (size_t)nri * 4 + (size_t)nrf * 8;
         size_t lanes = por_punto ? (size_t)(192 * 1024) / por_punto : E1_L;
@@ -1319,6 +1430,163 @@ static void kp_cadena_run(const int32_t *E1_R r0, const int32_t *E1_R l0, int32_
 }
 #endif
 
+#if defined(KRIPTA_KP16)
+/* KP16: núcleo de 16 bits (ver kp16_prueba). Bloques de KP16_G puntos: KP16_NV vectores de 8 carriles para x
+ * (= l) e y (= r), dos rondas por iteración intercambiando los papeles, y KP16_ESC carriles escalares que hacen
+ * la cadena perezosa de 32 bits de kp_cadena_run con las entradas exactas. Relleno: el primer punto del bloque. */
+static inline int32_t kp16_canon(int32_t v, int32_t p) { v %= p; return v < 0 ? v + p : v; }
+#if !defined(KP16_LD)
+#define KP16_LD 0          /* 1: clave cargada con ld1r en cada vector (en el M6, un 13 % más lento) */
+#endif
+#if defined(__aarch64__)
+static inline int16x8_t kp16_ld1r(const int16_t *p) {
+    int16x8_t r;
+    __asm__ volatile("ld1r {%0.8h}, [%1]" : "=w"(r) : "r"(p), "m"(*p));
+    return r;
+}
+#endif
+#if !defined(__aarch64__)
+static inline int16_t kp16_w(int32_t v) { return (int16_t)(uint16_t)(uint32_t)v; }
+static inline int16_t kp16_sat(int64_t v) { return (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v); }
+static inline int16_t kp16_qrdmulh(int16_t a, int16_t b) { return kp16_sat((2 * (int64_t)a * b + 32768) >> 16); }
+static inline int16_t kp16_qrdmlah(int16_t c, int16_t a, int16_t b) {
+    return kp16_sat(((int64_t)c * 65536 + 2 * (int64_t)a * b + 32768) >> 16);
+}
+#endif
+static void kp16_run(const int32_t *E1_R r0, const int32_t *E1_R l0, int32_t *E1_R dr, int32_t *E1_R dl,
+                     int n, const e1_paso *ps, int np, const int16_t *cs, uint32_t par, int modo) {
+    const int32_t p = (int32_t)ps[0].D;
+    const int16_t R = (int16_t)(uint16_t)(par & 0xFFFFu), nM = (int16_t)(uint16_t)(par >> 16);
+#if KP16_ESC > 0
+    const uint32_t Du = ps[0].D;
+    const int32_t inv0 = (int32_t)(2147483648u / Du);
+#endif
+    enum { V = 8 * KP16_NV };
+    for (int i0 = 0; i0 < n; i0 += KP16_G) {
+        int cnt = (n - i0 < KP16_G) ? n - i0 : KP16_G;
+        int16_t a[V], b[V];
+        for (int j = 0; j < V; j++) {
+            int s = i0 + (j < cnt ? j : 0);
+            a[j] = (int16_t)kp16_canon(l0[s], p); b[j] = (int16_t)kp16_canon(r0[s], p);
+        }
+#if KP16_ESC > 0
+        uint32_t sa[KP16_ESC], sb[KP16_ESC];
+        for (int s = 0; s < KP16_ESC; s++) {
+            int x = i0 + (V + s < cnt ? V + s : 0);
+            sa[s] = (uint32_t)l0[x]; sb[s] = (uint32_t)r0[x];
+        }
+#endif
+#if defined(__aarch64__)
+        int16x8_t X[KP16_NV], Y[KP16_NV];
+        for (int j = 0; j < KP16_NV; j++) { X[j] = vld1q_s16(a + 8 * j); Y[j] = vld1q_s16(b + 8 * j); }
+        int16x8_t vR = vdupq_n_s16(R), vM = vdupq_n_s16(nM), vP = vdupq_n_s16((int16_t)p);
+        __asm__ volatile("" : "+w"(vR), "+w"(vM), "+w"(vP));
+#if defined(__ARM_FEATURE_QRDMX) && KP16_LD
+        /* t se carga de memoria en cada vector (puerto de carga) en lugar de copiar un registro con la clave */
+#define KP16_T(c, s) (modo == 3 ? vqrdmlahq_s16(kp16_ld1r(cs + (c)), (s), vM) : vaddq_s16(kp16_ld1r(cs + (c)), vqrdmulhq_s16((s), vM)))
+#elif defined(__ARM_FEATURE_QRDMX)
+#define KP16_T(c, s) (modo == 3 ? vqrdmlahq_s16((c), (s), vM) : vaddq_s16((c), vqrdmulhq_s16((s), vM)))
+#else
+#define KP16_T(c, s) vaddq_s16((c), vqrdmulhq_s16((s), vM))
+#endif
+#define KP16_RONDA(x, y, c) do { int16x8_t h_ = vqrdmulhq_s16((y), (y)); (x) = vmlaq_s16((x), (y), (y)); \
+        (x) = vmlsq_s16((x), h_, vR); int16x8_t t_ = KP16_T((c), (x)); (x) = vmlaq_s16((x), t_, vP); } while (0)
+        int i = 0;
+#if defined(KP16_MODO1)
+        modo = 1;
+#endif
+#if defined(__ARM_FEATURE_QRDMX) && KP16_LD
+#define KP16_C1 i
+#define KP16_C2 (i + 1)
+#else
+#define KP16_C1 c1
+#define KP16_C2 c2
+#endif
+        if (modo == 3) {
+            for (; i + 1 < np; i += 2) {
+                int16x8_t c1 = vld1q_dup_s16(cs + i), c2 = vld1q_dup_s16(cs + i + 1); (void)c1; (void)c2;
+#pragma clang loop unroll(full)
+                for (int j = 0; j < KP16_NV; j++) { KP16_RONDA(X[j], Y[j], KP16_C1); KP16_RONDA(Y[j], X[j], KP16_C2); }
+#if KP16_ESC > 0
+                for (int s = 0; s < KP16_ESC; s++) {
+                    uint32_t t1 = sa[s] + ps[i].k2 + sb[s] * sb[s];
+                    uint32_t m1 = t1 - (uint32_t)(((uint64_t)t1 * (uint32_t)inv0) >> 31) * Du;
+                    uint32_t t2 = sb[s] + ps[i + 1].k2 + m1 * m1;
+                    sb[s] = t2 - (uint32_t)(((uint64_t)t2 * (uint32_t)inv0) >> 31) * Du;
+                    sa[s] = m1;
+                    __asm__ volatile("" : "+r"(sa[s]), "+r"(sb[s]));
+                }
+#endif
+            }
+        } else {
+            for (; i + 1 < np; i += 2) {
+                int16x8_t c1 = vld1q_dup_s16(cs + i), c2 = vld1q_dup_s16(cs + i + 1); (void)c1; (void)c2;
+#pragma clang loop unroll(full)
+                for (int j = 0; j < KP16_NV; j++) { KP16_RONDA(X[j], Y[j], KP16_C1); KP16_RONDA(Y[j], X[j], KP16_C2); }
+#if KP16_ESC > 0
+                for (int s = 0; s < KP16_ESC; s++) {
+                    uint32_t t1 = sa[s] + ps[i].k2 + sb[s] * sb[s];
+                    uint32_t m1 = t1 - (uint32_t)(((uint64_t)t1 * (uint32_t)inv0) >> 31) * Du;
+                    uint32_t t2 = sb[s] + ps[i + 1].k2 + m1 * m1;
+                    sb[s] = t2 - (uint32_t)(((uint64_t)t2 * (uint32_t)inv0) >> 31) * Du;
+                    sa[s] = m1;
+                    __asm__ volatile("" : "+r"(sa[s]), "+r"(sb[s]));
+                }
+#endif
+            }
+        }
+        bool impar = i < np;
+        if (impar) {
+            int16x8_t c1 = vld1q_dup_s16(cs + i); (void)c1;
+            for (int j = 0; j < KP16_NV; j++) KP16_RONDA(X[j], Y[j], KP16_C1);
+#if KP16_ESC > 0
+            for (int s = 0; s < KP16_ESC; s++) {
+                uint32_t t1 = sa[s] + ps[i].k2 + sb[s] * sb[s];
+                sa[s] = sb[s];
+                sb[s] = t1 - (uint32_t)(((uint64_t)t1 * (uint32_t)inv0) >> 31) * Du;
+            }
+#endif
+        }
+#undef KP16_RONDA
+#undef KP16_T
+#undef KP16_C1
+#undef KP16_C2
+        /* tras un número impar de rondas, x guarda la r nueva e y la l */
+        for (int j = 0; j < KP16_NV; j++) {
+            vst1q_s16(a + 8 * j, impar ? Y[j] : X[j]);
+            vst1q_s16(b + 8 * j, impar ? X[j] : Y[j]);
+        }
+#else
+        /* misma aritmética de 16 bits en C, instrucción a instrucción, para probar fuera de arm64 */
+        for (int i = 0; i < np; i++) {
+            for (int j = 0; j < V; j++) {
+                int16_t x = a[j], y = b[j];
+                int16_t h = kp16_qrdmulh(y, y);
+                int16_t s = kp16_w(x + (int32_t)y * y);
+                s = kp16_w(s - (int32_t)h * R);
+                int16_t t = (modo == 3) ? kp16_qrdmlah(cs[i], s, nM) : kp16_w(cs[i] + kp16_qrdmulh(s, nM));
+                a[j] = y; b[j] = kp16_w(s + (int32_t)t * p);
+            }
+#if KP16_ESC > 0
+            for (int s = 0; s < KP16_ESC; s++) {
+                uint32_t t1 = sa[s] + ps[i].k2 + sb[s] * sb[s];
+                sa[s] = sb[s];
+                sb[s] = t1 - (uint32_t)(((uint64_t)t1 * (uint32_t)inv0) >> 31) * Du;
+            }
+#endif
+        }
+#endif
+        for (int j = 0; j < V && j < cnt; j++) { dr[i0 + j] = kp16_canon(b[j], p); dl[i0 + j] = kp16_canon(a[j], p); }
+#if KP16_ESC > 0
+        for (int s = 0; s < KP16_ESC && V + s < cnt; s++) {
+            dr[i0 + V + s] = (int32_t)(sb[s] >= Du ? sb[s] - Du : sb[s]);
+            dl[i0 + V + s] = (int32_t)(sa[s] >= Du ? sa[s] - Du : sa[s]);
+        }
+#endif
+    }
+}
+#endif
+
 static void e1_run(const e1_prog *P, int32_t *I, double *F, int n, int L) {
     const e1_ins *end = P->code + P->n_code;
     for (const e1_ins *q = P->code; q < end; q++) {
@@ -1426,6 +1694,12 @@ static void e1_run(const e1_prog *P, int32_t *I, double *F, int n, int L) {
             }
 #if defined(KRIPTA_KP_CADENA)
             case E1K_CHAINL:
+#if defined(KRIPTA_KP16)
+                if (q->pad) {
+                    kp16_run(ai, ci, di, I + (size_t)q->b * L, n, P->pasos + q->k, q->k2, P->kp16c + q->k, q->m, q->pad);
+                    break;
+                }
+#endif
                 kp_cadena_run(ai, ci, di, I + (size_t)q->b * L, n, P->pasos + q->k, q->k2);
                 break;
 #endif
@@ -1580,6 +1854,26 @@ static e1_prog *e1_from_ast(const ps_ast_node *root, const bp_ps_func *fn) {
     return P;
 }
 
+#if defined(KRIPTA_KP16)
+/* KP16: clase QoS «interactiva» (macOS) para el hilo que compila una función grande y para los que hacen
+ * trozos, una vez por hilo. Sin ella el planificador del M6 da a estos hilos menos núcleos rápidos: en el
+ * enigma, 27 ms más (datos16/tiempos16_qos.jsonl). Solo cambia dónde corren los hilos, no qué calculan. */
+#if !defined(KP16_QOS)
+#define KP16_QOS 1
+#endif
+#if defined(__APPLE__) && KP16_QOS
+#include <pthread/qos.h>
+static void kp16_qos_alta(void) {
+    static _Thread_local int hecho;
+    if (!hecho) { pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0); hecho = 1; }
+}
+#else
+static void kp16_qos_alta(void) {}
+#endif
+
+#define KP16_GRANDE (256u * 1024u)   /* función "grande" (el enigma: 4,7 MB): su compilación va con QoS alta */
+#endif
+
 /* ps_compile_bytes con E1: un solo análisis sintáctico; el programa de K0/F1 se compila igual. */
 static bp_ps_prog *e1_ps_compile_bytes(const uint8_t *src, size_t len, const bp_ps_func *fn) {
     (void)ps_compile_bytes;     /* lo sustituye esta función (analiza una vez para E1 y para F1/K0) */
@@ -1594,6 +1888,9 @@ static bp_ps_prog *e1_ps_compile_bytes(const uint8_t *src, size_t len, const bp_
     free(scr.items);
 #if defined(KRIPTA_KP_SONDA)
     kp_sonda_t[KP_S_PARSE] = kp_ahora();
+#endif
+#if defined(KRIPTA_KP16)
+    if (len >= KP16_GRANDE) kp16_qos_alta();
 #endif
     e1_prog *e1 = e1_from_ast(&root, fn);
 #if defined(KRIPTA_KP_SONDA)
@@ -1761,7 +2058,11 @@ static bool render_sh1_rows_e1(const sh_type1_ctx *ctx, int y0, int y1) {
 #error "KRIPTA_KP_TROZOS va sobre KRIPTA_OF1_SH1P"
 #endif
 #if defined(KP_G)
+#if defined(KRIPTA_KP16)
+#define KP_TROZO_PX (KP_GL * ((200 + KP_GL / 2) / KP_GL > 0 ? (200 + KP_GL / 2) / KP_GL : 1))  /* ~200 px, bloques enteros */
+#else
 #define KP_TROZO_PX ((KP_GL == KP_G) ? 5 * KP_G : 2 * KP_GL)  /* bloques enteros del núcleo perezoso y múltiplo de 8 */
+#endif
 #else
 #define KP_TROZO_PX 200
 #endif
@@ -1791,6 +2092,13 @@ static void kp_ranura_libera(kp_sh1_ranura *s) {
 static bool kp_ranura_prepara(kp_sh1_ranura *s, const sh_type1_ctx *ctx) {
     if (s->lista) return s->lista > 0;
     size_t cap = KP_TROZO_PX;
+#if defined(KRIPTA_KP16)
+    {   /* trozos lineales (kp_sh1_trozo16): hasta 3 píxeles de cola por cada fila que toque el trozo */
+        int gpf = ctx->surf->w / 4;
+        if (gpf < 1) gpf = 1;
+        cap = KP_TROZO_PX + 3 * ((size_t)KP_TROZO_PX / 4 / (size_t)gpf + 2);
+    }
+#endif
     s->pts = (f1_pt *)malloc(cap * sizeof(f1_pt));
     s->pu = (double *)malloc(cap * 2 * sizeof(double));
     s->ev = (double *)malloc(cap * 4 * sizeof(double));
@@ -1805,19 +2113,18 @@ static bool kp_ranura_prepara(kp_sh1_ranura *s, const sh_type1_ctx *ctx) {
 
 /* Fila py, píxeles [x0, x1): x0 múltiplo de 4; x1 múltiplo de 4 o igual a w. Mismo cuerpo que una fila de
  * render_sh1_rows_e1. */
-static void kp_sh1_seg(const sh_type1_ctx *ctx, kp_sh1_ranura *s, int py, int x0, int x1) {
+/* Junta en el lote de la ranura (a partir de *pn) los puntos de la fila py, píxeles [x0, x1). */
+static void kp_sh1_junta(const sh_type1_ctx *ctx, kp_sh1_ranura *s, int py, int x0, int x1, int *pn) {
     bp_surface *surf = ctx->surf;
     int w = surf->w;
     const uint8_t *cm = ctx->clip_mask;
     int cw = ctx->clip_w;
     int ch = ctx->clip_h;
-    bool fast_opaque = (ctx->alpha == 1.0f && ctx->bm == BP_BM_NORMAL);
-    int n_comp = (int)ctx->cs_kind;
     double du = ctx->inv.a;
     double dv = ctx->inv.b;
     f1_pt *pts = s->pts;
-    double *pu = s->pu, *pv = s->pv, *ev = s->ev, *tmp = s->tmp;
-    int n = 0;
+    double *pu = s->pu, *pv = s->pv;
+    int n = *pn;
     double y_center = (double)py + 0.5;
     bool clip_y_ok = (!cm || py < ch);
     int px = x0;
@@ -1868,6 +2175,16 @@ static void kp_sh1_seg(const sh_type1_ctx *ctx, kp_sh1_ranura *s, int py, int x0
         }
     }
     if (x1 == w) for (; px < w; px++) f1_sh1_push(ctx, py, px, clip_y_ok, pts, pu, pv, &n);
+    *pn = n;
+}
+
+/* Evalúa con E1 los n puntos juntados en la ranura y escribe sus píxeles. */
+static void kp_sh1_evalua(const sh_type1_ctx *ctx, kp_sh1_ranura *s, int n) {
+    bp_surface *surf = ctx->surf;
+    bool fast_opaque = (ctx->alpha == 1.0f && ctx->bm == BP_BM_NORMAL);
+    int n_comp = (int)ctx->cs_kind;
+    f1_pt *pts = s->pts;
+    double *pu = s->pu, *pv = s->pv, *ev = s->ev, *tmp = s->tmp;
     int ne = 0;
     for (int i = 0; i < n; i++) {
         if (pts[i].bg) continue;
@@ -1896,6 +2213,12 @@ static void kp_sh1_seg(const sh_type1_ctx *ctx, kp_sh1_ranura *s, int py, int x0
         }
         sh_write_pixel(surf, pts[i].idx, sr, sg, sb, pts[i].mask, fast_opaque, ctx->alpha, ctx->bm);
     }
+}
+
+static void kp_sh1_seg(const sh_type1_ctx *ctx, kp_sh1_ranura *s, int py, int x0, int x1) {
+    int n = 0;
+    kp_sh1_junta(ctx, s, py, x0, x1, &n);
+    kp_sh1_evalua(ctx, s, n);
 }
 
 static void kp_sh1_trozo(void *arg, int k) {
@@ -1927,6 +2250,51 @@ static void kp_sh1_trozo(void *arg, int k) {
 #endif
 }
 
+#if defined(KRIPTA_KP16)
+/* KP16: trozos lineales. La imagen se recorre como una sola tira de grupos de 4 píxeles (gpf = w/4 por fila; la
+ * cola de la fila, w % 4, va con su último grupo, como en render_sh1_rows_e1) y cada trozo son KP_TROZO_PX/4
+ * grupos seguidos, aunque crucen de fila: el lote E1 llena bloques enteros del núcleo y no queda un bloque a
+ * medias al final de cada fila (1000 = 10 x 96 + 40). Cada píxel se calcula igual que antes; solo cambia con
+ * qué otros píxeles comparte lote, y E1 evalúa cada punto por separado. */
+static void kp_sh1_trozo16(void *arg, int k) {
+    kp16_qos_alta();
+#if defined(KRIPTA_KP_SONDA)
+    double t0 = kp_ahora();
+#endif
+    kp_sh1_job *J = (kp_sh1_job *)arg;
+    const sh_type1_ctx *ctx = J->ctx;
+    const int w = ctx->surf->w, gpf = w / 4;
+    const long long tot = (long long)gpf * ctx->surf->h, U = KP_TROZO_PX / 4;
+    long long u0 = (long long)k * U, u1 = u0 + U;
+    if (u1 > tot) u1 = tot;
+    int i = 0;
+    for (;; i = (i + 1) % KP_RANURAS) {
+        int libre = 0;
+        if (__atomic_compare_exchange_n(&J->ocupada[i], &libre, 1, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) break;
+    }
+    kp_sh1_ranura *s = &J->r[i];
+    bool ok = kp_ranura_prepara(s, ctx);
+    bool fast_opaque = (ctx->alpha == 1.0f && ctx->bm == BP_BM_NORMAL);
+    int n = 0;
+    for (long long u = u0; u < u1;) {
+        int py = (int)(u / gpf), g0 = (int)(u % gpf);
+        int g1 = (u1 - u < gpf - g0) ? g0 + (int)(u1 - u) : gpf;
+        int x0 = 4 * g0, x1 = (g1 == gpf) ? w : 4 * g1;
+        if (ok) kp_sh1_junta(ctx, s, py, x0, x1, &n);
+        else {
+            bool clip_y_ok = (!ctx->clip_mask || py < ctx->clip_h);
+            for (int px = x0; px < x1; px++) render_sh1_scalar_pixel(ctx, py, px, clip_y_ok, fast_opaque, (int)ctx->cs_kind);
+        }
+        u += g1 - g0;
+    }
+    if (ok) kp_sh1_evalua(ctx, s, n);
+    __atomic_store_n(&J->ocupada[i], 0, __ATOMIC_RELEASE);
+#if defined(KRIPTA_KP_SONDA)
+    kp_sonda_hilo(t0, kp_ahora());
+#endif
+}
+#endif
+
 /* Sustituye a bp_p_repartir(of1_sh1_trozo, ...) cuando ctx->e1. */
 static void kp_sh1_repartir(const sh_type1_ctx *ctx, int nt) {
     kp_sh1_job *J = (kp_sh1_job *)calloc(1, sizeof(kp_sh1_job));
@@ -1936,8 +2304,16 @@ static void kp_sh1_repartir(const sh_type1_ctx *ctx, int nt) {
         return;
     }
     J->ctx = ctx;
-    J->por_fila = (w + KP_TROZO_PX - 1) / KP_TROZO_PX;
-    bp_p_repartir(kp_sh1_trozo, J, J->por_fila * h, nt);
+#if defined(KRIPTA_KP16)
+    if (w >= 4) {
+        long long tot = (long long)(w / 4) * h, U = KP_TROZO_PX / 4;
+        bp_p_repartir(kp_sh1_trozo16, J, (int)((tot + U - 1) / U), nt);
+    } else
+#endif
+    {
+        J->por_fila = (w + KP_TROZO_PX - 1) / KP_TROZO_PX;
+        bp_p_repartir(kp_sh1_trozo, J, J->por_fila * h, nt);
+    }
     for (int i = 0; i < KP_RANURAS; i++) kp_ranura_libera(&J->r[i]);
     free(J);
 }

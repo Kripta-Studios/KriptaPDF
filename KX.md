@@ -20,3 +20,6 @@ Sin rutas en `cmake/kripta_kx.cmake` se compila la copia de `third_party/libdefl
 kret_port (KRIPTA_KP_CADENA y endurecimientos de bp_ps.c, bp_render.c y bp_stream.c): código
 adaptado de kret-pdf-engine, etiqueta arena-5f0974a (commit 5f0974a, 2026-12-19), (c) no0bie,
 AGPL-3.0-only. Detalle en NOTICE (sección 2).
+
+KP16 (KRIPTA_KP16, cadena del enigma en carriles de 16 bits): código propio de Kripta Studios;
+la idea viene de BoquitaPDF 1.5.0 (AlekJulM, MIT). Detalle en NOTICE (sección 2).

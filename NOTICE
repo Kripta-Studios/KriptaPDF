@@ -23,6 +23,14 @@ GNU Affero General Public License v3.0 only (AGPL-3.0-only). El texto completo e
    - src/kripta_e1.inc (KRIPTA_KP_CADENA, enigma): reducción perezosa de src/bp_int_shade.h y src/bp_int_run.h;
      src/bp_ps.c, src/bp_render.c y src/bp_stream.c: comprobaciones de límites del JIT, del espacio de color
      indexado y de las filas PNG solapadas.
+   - Idea, no código, de otro proyecto: BoquitaPDF 1.5.0 (etiqueta v1.5.0;
+     en PDF Arena entró la v1.5.1, PR #25), (c) 2026 Alexander (AlekJulM),
+     github.com/AlekJulM/BoquitaPDF, licencia MIT. La idea: hacer las rondas del enigma en carriles NEON de
+     16 bits cuando el módulo es impar y menor que 2^15, con reducción perezosa, la clave plegada en una
+     multiplicación-acumulación y una prueba exhaustiva previa de que ningún valor intermedio desborda (si no,
+     la ruta de 32 bits). No se ha leído, copiado ni traducido código de BoquitaPDF: la prueba de cotas
+     (kp16_prueba), el núcleo (kp16_run) y los trozos lineales (src/kripta_e1.inc, KRIPTA_KP16) son de
+     Kripta Studios, AGPL-3.0-only.
 
 3. libdeflate 1.24
    - Origen: https://github.com/ebiggers/libdeflate (release v1.24), copia en third_party/libdeflate
