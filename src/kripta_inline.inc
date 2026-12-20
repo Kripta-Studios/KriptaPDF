@@ -292,6 +292,44 @@ static void bp_pintar_imagen(bp_doc *doc, bp_arena *arena, bp_func_cache *fc, co
                              const bp_gstate *gs, const bp_val *xobj, bp_surface *surf, int num_threads,
                              int depth);
 
+/* Pintura de imágenes en línea por página, en píxeles de su caja en el lienzo: 2^30 (unos 1.000 lienzos de
+ * 1000 x 1000) o 64 lienzos, lo que sea más. Con máscara suave cuenta el lienzo entero (la máscara se
+ * dibuja a tamaño de página para cada imagen) y cada imagen cuenta al menos BP_INL_PINTURA_MIN. Decenas de
+ * miles de imágenes en línea que cubren la página eran minutos de relleno. */
+#define BP_INL_MAX_PINTURA 1073741824.0
+#define BP_INL_PINTURA_MIN 16384.0
+
+static void bp_inl_pagina(bp_doc *doc) {
+    __atomic_store_n(&doc->inl_pintura, 0, __ATOMIC_RELAXED);
+}
+
+/* Descuenta la imagen que se va a pintar con gs->ctm; false si la página ya no tiene presupuesto. */
+static bool bp_inl_pintar(bp_doc *doc, const bp_gstate *gs, const bp_surface *surf) {
+    if (!surf) return true;
+    double lienzo = (double)surf->w * (double)surf->h;
+    double area = lienzo;
+    if (!gs->smask_dict) {
+        double x0 = 1e300, y0 = 1e300, x1 = -1e300, y1 = -1e300;
+        for (int i = 0; i < 4; i++) {
+            double dx, dy;
+            bp_mat_apply(gs->ctm, (double)(i & 1), (double)(i >> 1), &dx, &dy);
+            x0 = fmin(x0, dx);
+            y0 = fmin(y0, dy);
+            x1 = fmax(x1, dx);
+            y1 = fmax(y1, dy);
+        }
+        x0 = fmax(x0, 0.0);
+        y0 = fmax(y0, 0.0);
+        x1 = fmin(x1, (double)surf->w);
+        y1 = fmin(y1, (double)surf->h);
+        area = (x1 > x0 && y1 > y0) ? (x1 - x0) * (y1 - y0) : 0.0;
+    }
+    double tope = fmax(64.0 * lienzo, BP_INL_MAX_PINTURA);
+    if ((double)__atomic_load_n(&doc->inl_pintura, __ATOMIC_RELAXED) > tope) return false;
+    int64_t coste = (int64_t)fmax(area, BP_INL_PINTURA_MIN);
+    return (double)__atomic_add_fetch(&doc->inl_pintura, coste, __ATOMIC_RELAXED) <= tope;
+}
+
 /* BI: lee la imagen en línea que empieza en *pp (justo tras BI), deja *pp tras EI y la pinta. */
 static void bp_inline_image_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_func_cache *fc,
                                const bp_val *resources, const bp_gstate *gs, bp_surface *surf,
@@ -321,7 +359,7 @@ static void bp_inline_image_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, b
         else n = bp_inl_tam_crudo(doc, arena, dict);
     }
     bool ok = n > 0 ? bp_inl_leer_n(&r, &pb, n) : bp_inl_buscar_ei(&r, &pb);
-    if (ok && dict && !pb.roto && pb.n > 0) {
+    if (ok && dict && !pb.roto && pb.n > 0 && bp_inl_pintar(doc, gs, surf)) {
         bp_val stm;
         memset(&stm, 0, sizeof(stm));
         stm.type = BP_VAL_STREAM;

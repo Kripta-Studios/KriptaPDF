@@ -474,6 +474,7 @@ struct bp_doc {
     int *oc_off;
     int oc_n_off;
     struct bp_kf_cache *kf;    /* caché de fuentes incrustadas (NULL hasta el primer uso) */
+    int64_t inl_pintura;       /* píxeles pintados por imágenes en línea en la página en curso (kripta_inline.inc) */
 };
 
 static inline int bp_pthread_create_small(pthread_t *th, void *(*fn)(void *), void *arg) {
