@@ -2434,6 +2434,16 @@ static void bp_paint_fill(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_fun
         }
     }
 #endif
+#if defined(KRIPTA_B1) || defined(KRIPTA_GU1)
+    /* LD1: con el lienzo pendiente, el relleno sólido va a la lista de dibujo; si no se puede, antes se vacía. */
+    if (!(gs->fill_cs == BP_CS_PATTERN && gs->fill_pat_name[0])) {
+        bp_bg1_lienzo *ld = bp_bg1_activo(surf, depth);
+        if (ld) {
+            if (bp_ld_meter_relleno(ld, gs, path, even_odd, num_threads)) return;
+            bp_bg1_vaciar(ld, false);
+        }
+    }
+#endif
     if (gs->fill_cs == BP_CS_PATTERN && gs->fill_pat_name[0]) {
         bp_val *pat_val = bp_res_lookup(rc, doc, arena, resources, "Pattern", gs->fill_pat_name);
         if (!pat_val) return;
@@ -2457,33 +2467,28 @@ static void bp_paint_fill(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_fun
         bp_rast_clip_path(path, gs->ctm, even_odd, pat_clip, surf->w, surf->h);
 #endif
 
-        if (pat_val->type == BP_VAL_STREAM) {
 #if defined(KRIPTA_B1)
-            /* B1: en la página con el lienzo pendiente, el relleno se prepara y se guarda. */
-            bp_bg1_lienzo *bg1 = bp_bg1_activo(surf, depth);
-            if (bg1) {
-                int bg1r = bp_bg1_meter_patron(bg1, doc, arena, pat_val, base_ctm, gs->ctm,
-                                               rx0, ry0, rx1, ry1, pat_clip,
-                                               gs->fill_alpha, gs->bm, surf);
-                if (bg1r > 0) return; /* pat_clip es ahora del lienzo */
-                if (bg1r == 0) {
-                    free(pat_clip);
-                    return;
-                }
-                bp_bg1_vaciar(bg1, false);
+        /* B1: con el lienzo pendiente, el relleno con patrón de mosaico se prepara y se guarda; si no se puede, y
+         * con un patrón de sombreado (que pinta en su sitio), antes se vacía el lienzo. */
+        bp_bg1_lienzo *bg1 = bp_bg1_activo(surf, depth);
+        if (bg1) {
+            int bg1r = pat_val->type != BP_VAL_STREAM ? -1 :
+                       bp_bg1_meter_patron(bg1, doc, arena, pat_val, base_ctm, gs->ctm,
+                                           rx0, ry0, rx1, ry1, pat_clip,
+                                           gs->fill_alpha, gs->bm, surf);
+            if (bg1r > 0) return; /* pat_clip es ahora del lienzo */
+            if (bg1r == 0) {
+                free(pat_clip);
+                return;
             }
+            bp_bg1_vaciar(bg1, false);
+        }
 #endif
+        if (pat_val->type == BP_VAL_STREAM) {
             bp_render_tiling_pattern_fill(doc, arena, pat_val, base_ctm, gs->ctm,
                                           rx0, ry0, rx1, ry1, pat_clip,
                                           gs->fill_alpha, gs->bm, surf, num_threads);
         } else if (pat_val->type == BP_VAL_DICT) {
-#if defined(KRIPTA_B1)
-            /* B1: un patrón de sombreado pinta en su sitio: antes, el lienzo. */
-            {
-                bp_bg1_lienzo *bg1 = bp_bg1_activo(surf, depth);
-                if (bg1) bp_bg1_vaciar(bg1, false);
-            }
-#endif
             int ptype = (int)bp_val_int(bp_dict_get_resolved(doc, arena, pat_val, "PatternType"), 0);
             if (ptype == 2) {
                 bp_val *sh_val = bp_dict_get_resolved(doc, arena, pat_val, "Shading");
@@ -3758,13 +3763,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
         /* BG1: con el lienzo pendiente, todo operador que no sea diferible lo vacía antes. */
         {
             bp_bg1_lienzo *bg1 = bp_bg1_activo(surf, depth);
-            if (bg1 && !bp_bg1_op_inocuo(op_code)) {
-                bool bg1_dif = false;
-                if (op_code == BP_OP1('S') && rbatch.len == 0) bg1_dif = true;
-                if ((op_code == BP_OP1('f') || op_code == BP_OP1('F') || op_code == BP_OP2('f', '*')) &&
-                    gs->fill_cs == BP_CS_PATTERN && gs->fill_pat_name[0]) bg1_dif = true;
-                if (!bg1_dif) bp_bg1_vaciar(bg1, false);
-            }
+            if (bg1 && !bp_bg1_diferible(op_code)) bp_bg1_vaciar(bg1, false);
         }
 #endif
 #if defined(KRIPTA_V4G)
@@ -3919,7 +3918,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
             if (stag_n == 0 && rbatch.len > 0 && path.pt_len == 0 && pending_clip == 0 &&
 #ifdef KRIPTA_K42 /* K42 */
                 (gs->fill_alpha <= 1e-7f || bp_c1_rects(&rbatch, gs, surf) ||
-                 bp_k42_paint_fill(&rbatch, gs, surf, num_threads))) {
+                 bp_k42_paint_fill(&rbatch, gs, surf, num_threads, depth))) {
 #else /* K42 */
                 (gs->fill_alpha <= 1e-7f || bp_rect_batch_paint_fill(&rbatch, gs, surf))) {
 #endif /* K42 */
@@ -3965,6 +3964,17 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                         if (!gs->clip_mask || gs->clip_mask[idx]) {
                             float cov = (float)(area > 1.0 ? 1.0 : area);
                             if (cov > 1e-6f) {
+#if defined(KRIPTA_B1) || defined(KRIPTA_GU1)
+                                /* LD1: con el lienzo pendiente, el píxel va a la lista de dibujo; si no cabe,
+                                 * antes se vacía. */
+                                bp_bg1_lienzo *ld = bp_bg1_activo(surf, depth);
+                                if (ld && !bp_ld_meter_pixel(ld, idx, gs->fill_rgb[0], gs->fill_rgb[1],
+                                                             gs->fill_rgb[2], gs->fill_alpha * cov, gs->bm)) {
+                                    bp_bg1_vaciar(ld, false);
+                                    ld = NULL;
+                                }
+                                if (!ld)
+#endif
                                 bp_composite_pixel(surf, idx,
                                                    gs->fill_rgb[0], gs->fill_rgb[1], gs->fill_rgb[2],
                                                    gs->fill_alpha * cov, gs->bm);
@@ -3990,7 +4000,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
         case BP_OP1('S'):
             if (stag_n == 0 && rbatch.len > 0 && path.pt_len == 0 && pending_clip == 0 &&
 #ifdef KRIPTA_K42 /* K42 */
-                (gs->stroke_alpha <= 1e-7f || bp_k42_paint_stroke(&rbatch, gs, surf, num_threads))) {
+                (gs->stroke_alpha <= 1e-7f || bp_k42_paint_stroke(&rbatch, gs, surf, num_threads, depth))) {
 #else /* K42 */
                 (gs->stroke_alpha <= 1e-7f || bp_rect_batch_paint_stroke(&rbatch, gs, surf))) {
 #endif /* K42 */
@@ -4429,7 +4439,8 @@ static void *bp_conv_worker(void *arg) {
 }
 
 #if defined(KRIPTA_B1) || defined(KRIPTA_GU1)
-/* BG1 (Kripta Studios, 2026-12-18): tubería por franjas del lienzo. */
+/* BG1 (Kripta Studios, 2026-12-18): lo que graba la lista de dibujo (LD1) y la tubería por franjas del lienzo. */
+#include "kripta_ld.inc"
 #include "kripta_bg1_tub.inc"
 #endif
 
@@ -7141,11 +7152,11 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
     bp_bg1_ld = NULL;
     if (bg1_on && bg1ld.pendiente) bp_bg1_vaciar(&bg1ld, false);
     free(bg1ld.it);
-#endif
-
-    bp_arena_free(&arena);
-
-#if defined(KRIPTA_B1) || defined(KRIPTA_GU1)
+    if (bg1ld.sin_memoria) { /* alguna franja no tuvo memoria de trabajo: la página no está entera */
+        bp_arena_free(&arena);
+        free(rgba_f);
+        return -1;
+    }
     if (bg1ld.convertido) {
         /* BG1: la última franja ya dejó la página en rgba_out. */
     } else
@@ -7185,6 +7196,7 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
         bp_conv_worker(&job);
     }
 
+    bp_arena_free(&arena);
     free(rgba_f);
     if (doc->mem_budget_bytes > 0 && doc->mem_budget_bytes <= 48u * 1024u * 1024u) {
         bp_trim_caches(doc);

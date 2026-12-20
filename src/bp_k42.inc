@@ -190,9 +190,20 @@ static int bp_k42_plan(const bp_rect_batch *rb, const bp_surface *surf, int num_
     return nt < 2 ? 1 : nt;
 }
 
-/* Returns false only when the coverage plane cannot be allocated, as K0 does. */
+/* Returns false only when the coverage plane cannot be allocated, as K0 does. With the deferred canvas of
+ * this interpreter pending (BG1), the batch goes to its display list instead; if it cannot, the canvas is
+ * painted first. */
 static bool bp_k42_run(const bp_rect_batch *rb, const bp_surface *surf, const uint8_t *clip_mask,
-                       bool stroke, float half_w, float r, float g, float b, float alpha, int nt) {
+                       bool stroke, float half_w, float r, float g, float b, float alpha, int num_threads,
+                       int depth) {
+#if defined(KRIPTA_B1) || defined(KRIPTA_GU1)
+    bp_bg1_lienzo *ld = bp_bg1_activo(surf, depth);
+    if (ld) {
+        if (bp_ld_meter_rects(ld, rb, clip_mask, stroke, half_w, r, g, b, alpha)) return true;
+        bp_bg1_vaciar(ld, false);
+    }
+#endif
+    int nt = bp_k42_plan(rb, surf, num_threads);
     size_t npx = (size_t)surf->w * (size_t)surf->h;
     uint16_t *cov = (uint16_t *)calloc(npx, sizeof(uint16_t));
     if (!cov) return false;
@@ -226,16 +237,17 @@ static bool bp_k42_run(const bp_rect_batch *rb, const bp_surface *surf, const ui
 
 /* Where bp_rect_batch_paint_fill / _stroke would paint the batch, the same coverage and composite
  * by bands; otherwise their K0 answer. */
-static bool bp_k42_paint_fill(const bp_rect_batch *rb, const bp_gstate *gs, bp_surface *surf, int num_threads) {
+static bool bp_k42_paint_fill(const bp_rect_batch *rb, const bp_gstate *gs, bp_surface *surf, int num_threads,
+                              int depth) {
     if (rb->len <= 0 || gs->fill_cs == BP_CS_PATTERN || gs->smask_dict != NULL || gs->bm != BP_BM_NORMAL) {
         return bp_rect_batch_paint_fill(rb, gs, surf);
     }
     return bp_k42_run(rb, surf, gs->clip_mask, false, 0.0f,
-                      gs->fill_rgb[0], gs->fill_rgb[1], gs->fill_rgb[2], gs->fill_alpha,
-                      bp_k42_plan(rb, surf, num_threads));
+                      gs->fill_rgb[0], gs->fill_rgb[1], gs->fill_rgb[2], gs->fill_alpha, num_threads, depth);
 }
 
-static bool bp_k42_paint_stroke(const bp_rect_batch *rb, const bp_gstate *gs, bp_surface *surf, int num_threads) {
+static bool bp_k42_paint_stroke(const bp_rect_batch *rb, const bp_gstate *gs, bp_surface *surf, int num_threads,
+                                int depth) {
     if (rb->len <= 0 || gs->dash_len > 0 || gs->smask_dict != NULL || gs->bm != BP_BM_NORMAL) {
         return bp_rect_batch_paint_stroke(rb, gs, surf);
     }
@@ -251,6 +263,5 @@ static bool bp_k42_paint_stroke(const bp_rect_batch *rb, const bp_gstate *gs, bp
     }
     if (eff_alpha <= 1e-6f) return true;
     return bp_k42_run(rb, surf, gs->clip_mask, true, half_w,
-                      gs->stroke_rgb[0], gs->stroke_rgb[1], gs->stroke_rgb[2], eff_alpha,
-                      bp_k42_plan(rb, surf, num_threads));
+                      gs->stroke_rgb[0], gs->stroke_rgb[1], gs->stroke_rgb[2], eff_alpha, num_threads, depth);
 }

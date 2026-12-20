@@ -1,32 +1,49 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* BG1 (Kripta Studios, 2026-12-18): lienzo diferido de la página.
- * Obra derivada de Kret-PDF-Engine v0.1.0 (no0bie). src/bp_render.c lo incluye solo con KRIPTA_B1 o
- * KRIPTA_GU1, antes de bp_paint_fill; la tubería por franjas está en kripta_bg1_tub.inc (después
- * de bp_conv_worker, que usa tal cual).
+/* BG1 (Kripta Studios, 2026-12-18): lienzo diferido de la página, que con LD1 (2026-12-20) es una lista de
+ * dibujo. Obra derivada de Kret-PDF-Engine v0.1.0 (no0bie). src/bp_render.c lo incluye solo con KRIPTA_B1 o
+ * KRIPTA_GU1, antes de bp_paint_fill; la grabación de lotes de rectángulos está en
+ * kripta_ld.inc y la tubería por franjas en kripta_bg1_tub.inc (los dos después de bp_conv_worker, que la
+ * tubería usa tal cual).
  *
- * Contrato (ver kripta_bg1.h). bp_render_page abre el lienzo en lugar de escribir el fondo, y solo
- * para el intérprete de la página (profundidad 0, sobre esa superficie). Mientras el lienzo está
- * pendiente, la superficie no tiene ningún valor válido y solo se admiten:
- *   - los operadores que no leen ni escriben la superficie (la lista de V4G, sin `S`);
- *   - con GU1, `S` sin lote de rectángulos pendiente: si V4G aceptaría el trazo, se guarda con sus
- *     valores; si no, se vacía el lienzo y sigue la ruta de V4G;
- *   - con B1, `f`/`F` en espacio de color de patrón: si el patrón es de mosaico se prepara y se
- *     guarda (con su máscara de recorte); si no, se vacía el lienzo y sigue la ruta de K0.
- * Cualquier otro operador vacía antes el lienzo (bp_bg1_vaciar(ld, false)): fondo y operaciones
- * guardadas por franjas, y desde ahí todo sigue como sin BG1. El final del contenido lo vacía con
- * conversión (bp_bg1_vaciar(ld, true)): cada franja, además, pasa a RGBA8 con bp_conv_worker, y
- * bp_render_page no vuelve a convertir. Entre el final del contenido y la conversión de K0 nadie
- * toca la superficie. */
-#ifndef BP_BG1_INC
-#define BP_BG1_INC
+ * Contrato (ver kripta_bg1.h). bp_render_page abre el lienzo en lugar de escribir el fondo, y solo para el
+ * intérprete de la página (profundidad 0, sobre esa superficie). Mientras el lienzo está pendiente, la
+ * superficie no tiene ningún valor válido y solo se admiten los operadores de bp_bg1_diferible. Los que pintan
+ * pasan por un gancho que guarda la operación en la lista, con sus argumentos ya resueltos, si sabe pintarla
+ * por filas igual que K0; si no, vacía antes el lienzo y sigue la ruta de K0:
+ *   - `S`: el lote de rectángulos (núcleo de K42) o, con GU1, el trazo que V4G aceptaría;
+ *   - `f`/`F`/`f*`: el lote de rectángulos, el polígono de un píxel del intérprete, el relleno sólido sin
+ *     recorte ni máscara suave que iría por la ruta estándar de bp_rast_fill_path y, con B1, el relleno con
+ *     patrón de mosaico (con su máscara de recorte).
+ * Cualquier otro operador vacía antes el lienzo (bp_bg1_vaciar(ld, false)): fondo y operaciones guardadas por
+ * franjas, y desde ahí todo sigue como sin BG1. El final del contenido lo vacía con conversión
+ * (bp_bg1_vaciar(ld, true)): cada franja, además, pasa a RGBA8 con bp_conv_worker, y bp_render_page no vuelve a
+ * convertir. Entre el final del contenido y la conversión de K0 nadie toca la superficie. */
+typedef enum bp_bg1_tipo {
+    BP_BG1_TRAZO = 1,  /* trazo de V4G (GU1) */
+    BP_BG1_PATRON,     /* relleno con patrón de mosaico (B1) */
+    BP_LD_RELLENO,     /* relleno sólido de la ruta estándar, con las aristas preparadas una vez */
+    BP_LD_RECTS,       /* lote de rectángulos, relleno o trazo (núcleo de K42) */
+    BP_LD_PIXEL,       /* polígono de un píxel del intérprete */
+} bp_bg1_tipo;
 
 typedef struct bp_bg1_item {
-    int tipo; /* 1 trazo (GU1), 2 patrón (B1) */
-    bp_v4_trazo t;
-    bp_bg1_geo g;
-    bp_bg1_patron *pj;
-    uint8_t *clip; /* máscara del relleno, propiedad del lienzo */
-    int y0, y1;    /* filas a las que puede llegar */
+    bp_bg1_tipo tipo;
+    int y0, y1;        /* filas a las que puede llegar */
+    int x0, x1;        /* columnas a las que puede llegar */
+    float r, g, b, a;  /* color y alfa (RECTS, PIXEL) */
+    bp_blend_mode bm;
+    union {
+        struct { bp_v4_trazo t; bp_bg1_geo g; } trazo;
+        struct { bp_bg1_patron *pj; uint8_t *clip; /* máscara del relleno, propiedad del lienzo */ } patron;
+        bp_ld_relleno *relleno;
+        struct {
+            void *rects;          /* copia de bp_dev_rect o bp_dev_rect16 */
+            int n;
+            bool f32, trazo;
+            float half_w;         /* trazo: mitad del grosor, como en bp_k42_paint_stroke */
+        } rects;
+        int pixel;                /* índice del píxel */
+    } u;
 } bp_bg1_item;
 
 typedef struct bp_bg1_lienzo {
@@ -39,23 +56,36 @@ typedef struct bp_bg1_lienzo {
     bp_bg1_item *it;
     int n, cap;
     size_t clip_bytes; /* máscaras de patrón guardadas (una por relleno, de w x h bytes) */
+    size_t copias;     /* bytes de lo que guarda la lista desde que se vació */
+    bool sin_memoria;  /* una franja no tuvo memoria de trabajo y no se pintó */
 } bp_bg1_lienzo;
 
 /* Tope de las máscaras guardadas: K0 libera cada una al acabar su relleno; el lienzo las guarda
  * hasta vaciarse. Pasado el tope, el relleno vacía el lienzo y sigue la ruta de K0. */
 #define BP_BG1_CLIP_MAX ((size_t)64u * 1024u * 1024u)
+/* Tope de lo que guarda la lista de LD1 (copias de caminos y rectángulos), que K0 liberaría al acabar
+ * cada operación. Pasado el tope, la operación vacía el lienzo y sigue la ruta de K0. */
+#define BP_LD_COPIAS_MAX ((size_t)256u * 1024u * 1024u)
 
-/* El lienzo de la página que se está interpretando en este hilo (lo fija bp_render_page). */
+/* Cuenta n bytes más en el presupuesto del lienzo; false si no caben. */
+static inline bool bp_ld_cabe(struct bp_bg1_lienzo *ld, size_t n) {
+    if (n > BP_LD_COPIAS_MAX - ld->copias) return false;
+    ld->copias += n;
+    return true;
+}
+
+/* El lienzo que está llenando el intérprete de la página en este hilo (lo fija bp_render_page). */
 static _Thread_local bp_bg1_lienzo *bp_bg1_ld;
 
-/* El lienzo pendiente de esta superficie, si el intérprete está en la página. */
+/* El lienzo pendiente de esta superficie, si el intérprete es el que lo llena. */
 static inline bp_bg1_lienzo *bp_bg1_activo(const bp_surface *surf, int depth) {
     bp_bg1_lienzo *ld = bp_bg1_ld;
     return (depth == 0 && ld && ld->pendiente && ld->surf == surf) ? ld : NULL;
 }
 
-/* Operadores que no leen ni escriben la superficie (la lista de V4G sin `S`). */
-static inline bool bp_bg1_op_inocuo(uint32_t op) {
+/* Operadores que pueden llegar con el lienzo pendiente: los que no leen ni escriben la superficie y los que
+ * pintan solo a través de un gancho del lienzo. */
+static inline bool bp_bg1_diferible(uint32_t op) {
     switch (op) {
     case BP_OP1('m'): case BP_OP1('l'): case BP_OP1('c'): case BP_OP1('v'): case BP_OP1('y'):
     case BP_OP1('h'): case BP_OP2('r', 'e'):
@@ -65,6 +95,9 @@ static inline bool bp_bg1_op_inocuo(uint32_t op) {
     case BP_OP1('g'): case BP_OP1('G'): case BP_OP2('r', 'g'): case BP_OP2('R', 'G'):
     case BP_OP1('k'): case BP_OP1('K'): case BP_OP2('c', 's'): case BP_OP2('C', 'S'):
     case BP_OP2('s', 'c'): case BP_OP2('S', 'C'): case BP_OP3('s', 'c', 'n'): case BP_OP3('S', 'C', 'N'):
+    case BP_OP3('B', 'M', 'C'): case BP_OP3('B', 'D', 'C'): case BP_OP3('E', 'M', 'C'):
+    case BP_OP2('M', 'P'): case BP_OP2('D', 'P'): case BP_OP2('B', 'X'): case BP_OP2('E', 'X'):
+    case BP_OP1('S'): case BP_OP1('f'): case BP_OP1('F'): case BP_OP2('f', '*'):
         return true;
     default:
         return false;
@@ -73,14 +106,20 @@ static inline bool bp_bg1_op_inocuo(uint32_t op) {
 
 static void bp_bg1_vaciar(bp_bg1_lienzo *ld, bool final);
 
-static bool bp_bg1_hueco(bp_bg1_lienzo *ld) {
-    if (ld->n < ld->cap) return true;
-    int nc = ld->cap ? ld->cap * 2 : 1024;
-    bp_bg1_item *ni = (bp_bg1_item *)realloc(ld->it, (size_t)nc * sizeof(*ni));
-    if (!ni) return false;
-    ld->it = ni;
-    ld->cap = nc;
-    return true;
+/* Un hueco para una operación más, a cero; NULL sin memoria. */
+static bp_bg1_item *bp_bg1_hueco(bp_bg1_lienzo *ld) {
+    if (ld->n == ld->cap) {
+        int nc = ld->cap ? ld->cap * 2 : 1024;
+        bp_bg1_item *ni = (bp_bg1_item *)realloc(ld->it, (size_t)nc * sizeof(*ni));
+        if (!ni) return NULL;
+        ld->it = ni;
+        ld->cap = nc;
+    }
+    bp_bg1_item *it = &ld->it[ld->n];
+    memset(it, 0, sizeof(*it));
+    it->x1 = ld->surf->w;
+    it->y1 = ld->surf->h;
+    return it;
 }
 
 /* true si el trazo ha quedado guardado (V4G lo aceptaría); no toca la superficie. */
@@ -93,13 +132,10 @@ static bool bp_bg1_meter_trazo(bp_bg1_lienzo *ld, const bp_gstate *gs, const bp_
                              gs->bm, gs->clip_mask, surf, &t)) {
         return false;
     }
-    if (!bp_bg1_hueco(ld)) return false;
-    bp_bg1_item *it = &ld->it[ld->n];
-    memset(it, 0, sizeof(*it));
-    it->tipo = 1;
-    it->t = t;
-    it->y0 = 0;
-    it->y1 = surf->h;
+    bp_bg1_item *it = bp_bg1_hueco(ld);
+    if (!it) return false;
+    it->tipo = BP_BG1_TRAZO;
+    it->u.trazo.t = t;
     ld->n++;
     return true;
 }
@@ -115,18 +151,17 @@ static int bp_bg1_meter_patron(bp_bg1_lienzo *ld, bp_doc *doc, bp_arena *arena, 
                                uint8_t *clip, float alpha, bp_blend_mode bm, bp_surface *surf) {
     size_t npx = (size_t)surf->w * (size_t)surf->h;
     if (ld->clip_bytes + npx > BP_BG1_CLIP_MAX) return -1;
-    if (!bp_bg1_hueco(ld)) return -1;
+    bp_bg1_item *it = bp_bg1_hueco(ld);
+    if (!it) return -1;
     bp_bg1_patron *pj = NULL;
     int y0 = 0, y1 = 0;
     int r = bp_bg1_patron_preparar(doc, arena, pat_stm, page_ctm, fill_ctm, rx0, ry0, rx1, ry1,
                                    clip, alpha, bm, surf, &pj, &y0, &y1);
     if (r <= 0) return r;
     bp_b2_patron_periodo(pj, bp_b2_conv8);
-    bp_bg1_item *it = &ld->it[ld->n];
-    memset(it, 0, sizeof(*it));
-    it->tipo = 2;
-    it->pj = pj;
-    it->clip = clip;
+    it->tipo = BP_BG1_PATRON;
+    it->u.patron.pj = pj;
+    it->u.patron.clip = clip;
     it->y0 = y0;
     it->y1 = y1;
     ld->n++;
@@ -134,4 +169,50 @@ static int bp_bg1_meter_patron(bp_bg1_lienzo *ld, bp_doc *doc, bp_arena *arena, 
     return 1;
 }
 
-#endif /* BP_BG1_INC */
+/* LD1: relleno sólido sin recorte ni máscara suave (bp_paint_fill). true si ha quedado guardado o K0 no
+ * pintaría nada; false: el llamador vacía el lienzo y sigue la ruta de K0. Las aristas se construyen al
+ * vaciar, en paralelo (kripta_bg1_tub.inc); hasta entonces el relleno puede llegar a todas las filas. */
+static bool bp_ld_meter_relleno(bp_bg1_lienzo *ld, const bp_gstate *gs, const bp_path *path, bool even_odd,
+                                int num_threads) {
+    if (gs->clip_mask || gs->smask_dict) return false;
+    bp_bg1_item *it = bp_bg1_hueco(ld);
+    if (!it) return false;
+    int x0 = 0, x1 = 0;
+    bool nada = false;
+    bp_ld_relleno *f = bp_ld_relleno_preparar(path, gs->ctm, even_odd, gs->fill_rgb[0], gs->fill_rgb[1],
+                                              gs->fill_rgb[2], gs->fill_alpha, gs->bm, ld->surf->w, ld->surf->h,
+                                              num_threads, &x0, &x1, &nada);
+    if (!f) return nada;
+    /* la copia del camino y, al vaciar, sus aristas (del mismo orden) */
+    if (!bp_ld_cabe(ld, 2u * ((size_t)path->pt_len * sizeof(bp_pt) + (size_t)path->sub_len * sizeof(bp_subpath)))) {
+        bp_ld_relleno_liberar(f);
+        return false;
+    }
+    it->tipo = BP_LD_RELLENO;
+    it->u.relleno = f;
+    it->x0 = x0;
+    it->x1 = x1;
+    ld->n++;
+    return true;
+}
+
+/* LD1: el polígono de un píxel del intérprete (bp_composite_pixel en idx). */
+static bool bp_ld_meter_pixel(bp_bg1_lienzo *ld, int idx, float r, float g, float b, float a, bp_blend_mode bm) {
+    bp_bg1_item *it = bp_bg1_hueco(ld);
+    if (!it) return false;
+    it->tipo = BP_LD_PIXEL;
+    it->u.pixel = idx;
+    it->x0 = idx % ld->surf->w;
+    it->x1 = it->x0 + 1;
+    it->y0 = idx / ld->surf->w;
+    it->y1 = it->y0 + 1;
+    it->r = r; it->g = g; it->b = b; it->a = a;
+    it->bm = bm;
+    ld->n++;
+    return true;
+}
+
+/* En kripta_ld.inc. */
+static bool bp_ld_meter_rects(bp_bg1_lienzo *ld, const struct bp_rect_batch *rb, const uint8_t *clip_mask, bool trazo,
+                              float half_w, float r, float g, float b, float alpha);
+
