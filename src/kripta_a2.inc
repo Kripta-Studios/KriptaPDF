@@ -119,6 +119,4 @@ static bool a2_rect_colineal(const double *xs, const double *ys, int n, double *
     return true;
 }
 
-#define A2_CUENTA(v) ((void)0)
-
 #endif /* KRIPTA_A2_INC */

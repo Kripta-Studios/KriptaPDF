@@ -3671,7 +3671,6 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
             if (a2_punto_actual(stag_n, stag_closed, stag_x, stag_y, rbatch.len, &path, &a2x, &a2y) &&
                 a2_curva_recta_ops(op_code, ops, n_ops, a2x, a2y)) {
                 op_code = BP_OP1('l');
-                A2_CUENTA(a2_n_curvas);
             }
         }
 #endif
@@ -3781,7 +3780,6 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                 fabs(gs->ctm.b) < 1e-12 && fabs(gs->ctm.c) < 1e-12 &&
                 a2_rect_colineal(stag_x, stag_y, stag_n, stag_x, stag_y)) {
                 stag_n = 4;
-                A2_CUENTA(a2_n_rects);
             }
 #endif
             if (stag_n == 4 && !stag_closed && path.pt_len == 0 &&
@@ -4608,7 +4606,6 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
         if (a2_punto_actual(ctx->stag_n, ctx->stag_closed, ctx->stag_x, ctx->stag_y, ctx->rbatch.len, &ctx->path, &a2x, &a2y) &&
         a2_curva_recta_ops(op_code, ops, n_ops, a2x, a2y)) {
         op_code = BP_OP1('l');
-        A2_CUENTA(a2_n_curvas);
         }
     }
 #endif
@@ -4698,7 +4695,6 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
             fabs(gs->ctm.b) < 1e-12 && fabs(gs->ctm.c) < 1e-12 &&
             a2_rect_colineal(ctx->stag_x, ctx->stag_y, ctx->stag_n, ctx->stag_x, ctx->stag_y)) {
             ctx->stag_n = 4;
-            A2_CUENTA(a2_n_rects);
         }
 #endif
         if (ctx->stag_n == 4 && !ctx->stag_closed && ctx->path.pt_len == 0 &&
@@ -5323,7 +5319,6 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
                         tmp_nums[1] = tmp_nums[tmp_n - 1];
                         tmp_n = 2;
                         op_code = BP_OP1('l');
-                        A2_CUENTA(a2_n_curvas_tok);
                     }
                 }
                 if (op_code == BP_OP1('h') && tmp_n == 0 && tmp_kind == BP_PBIN_NUMS && s->cmds_len >= 5) {
@@ -5359,7 +5354,6 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
                                 a2c->n_args = 4;
                                 s->cmds_len = a2m + 1;
                                 s->nums_len = a2c->arg_off + 4u;
-                                A2_CUENTA(a2_n_rects_tok);
                                 goto cmd_emitted;
                             }
                         }
@@ -5731,7 +5725,6 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                                 &ctx->path, &a2x, &a2y) &&
                 a2_curva_recta(a2_op, a, na, a2x, a2y)) {
                 a2_op = BP_OP1('l');
-                A2_CUENTA(a2_n_curvas);
             }
         }
         switch (a2_op) {
@@ -5812,7 +5805,6 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                 fabs(gs->ctm.b) < 1e-12 && fabs(gs->ctm.c) < 1e-12 &&
                 a2_rect_colineal(ctx->stag_x, ctx->stag_y, ctx->stag_n, ctx->stag_x, ctx->stag_y)) {
                 ctx->stag_n = 4;
-                A2_CUENTA(a2_n_rects);
             }
 #endif
             if (ctx->stag_n == 4 && !ctx->stag_closed && ctx->path.pt_len == 0 &&

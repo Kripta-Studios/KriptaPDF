@@ -62,11 +62,6 @@
 #define PF_K4_NOINLINE
 #endif
 
-/* ============================ telemetria opcional ============================ */
-
-#define PF_K4_DADD(i, v) ((void)0)
-#define PF_K4_DIAG_ONLY(x)
-
 /* ============================ estado de carril ============================ */
 
 /* Mismo contenido que mk4_lane de micro_k4.c. */
@@ -232,7 +227,6 @@ static PF_K4_NOINLINE int pf_k4_dual_run(pf_k4_lane *A, pf_k4_lane *B) {
         if (PF_UNLIKELY(aout >= aoutsafe)) { rc = PF_K4_CAP; goto save; }
         if (PF_UNLIKELY(bin > binsafe))    { rc = PF_K4_TAIL | PF_K4_LANE_B; goto save; }
         if (PF_UNLIKELY(bout >= boutsafe)) { rc = PF_K4_CAP | PF_K4_LANE_B; goto save; }
-        PF_K4_DIAG_ONLY(iters++;)
         PF_K4_STEP(a, a_eob, a_err);
         PF_K4_STEP(b, b_eob, b_err);
     }
@@ -243,7 +237,6 @@ b_err: rc = PF_K4_ERR | PF_K4_LANE_B; goto save;
 save:
     A->in_p = ain; A->bb = abb; A->cnt = acnt; A->out_p = aout; A->e = ae;
     B->in_p = bin; B->bb = bbb; B->cnt = bcnt; B->out_p = bout; B->e = be;
-    PF_K4_DIAG_ONLY(A->diag_iters += iters;)
     return rc;
 }
 
@@ -1013,19 +1006,16 @@ static void pf_k4_after_kernel(pf_k4_dec *d, int code) {
     if (d->L.trk) d->last_marker_pos = d->L.lmp;
     switch (code) {
     case PF_K4_EOB:
-        PF_K4_DADD(PF_K4_D_X_EOB, 1);
         d->out_pos = (size_t)(d->L.out_p - c->spec_buf);
         d->st = PF_K4_ST_BLKEND;
         pf_k4_drive(d, false);
         break;
     case PF_K4_TAIL:
-        PF_K4_DADD(PF_K4_D_X_TAIL, 1);
         d->out_pos = (size_t)(d->L.out_p - c->spec_buf);
         d->st = PF_K4_ST_GEN;
         pf_k4_drive(d, false);
         break;
     case PF_K4_CAP: {
-        PF_K4_DADD(PF_K4_D_X_CAP, 1);
         /* Identico al realloc de :1057-1063; despues el carril sigue en FAST. */
         size_t op = (size_t)(d->L.out_p - c->spec_buf);
         if (pf_ensure_spec_cap(c, op + 65536u) != 0) {
@@ -1039,7 +1029,6 @@ static void pf_k4_after_kernel(pf_k4_dec *d, int code) {
         break;
     }
     default:
-        PF_K4_DADD(PF_K4_D_X_ERR, 1);
         d->rc = -1;
         d->st = PF_K4_ST_DONE;
         break;
@@ -1052,12 +1041,10 @@ static void pf_k4_decode_pair(pf_pool *pool, int ka, int kb, const size_t *local
     pf_chunk_state *cb = &pool->chunks[kb];
     if (!ca->cand_found || !cb->cand_found) {
         /* Degradacion: el que tenga candidato va por la ruta original. */
-        PF_K4_DADD(PF_K4_D_U_DEGR, 1);
         pf_decode_one_spec_chunk(pool, ka, local_stops);
         pf_decode_one_spec_chunk(pool, kb, local_stops);
         return;
     }
-    PF_K4_DADD(PF_K4_D_U_PAIR, 1);
 
     pf_k4_dec A, B;
     pf_k4_dec_init(&A, pool, ka, local_stops);
@@ -1125,8 +1112,6 @@ static void pf_k4_plan(pf_pool *pool) {
     }
     pool->k4_n_units = n;
     atomic_store_explicit(&pool->k4_next_unit, 0, memory_order_relaxed);
-    PF_K4_DADD(PF_K4_D_WAVES, 1);
-    PF_K4_DADD(PF_K4_D_SPEC, (uint64_t)(R > 0 ? R : 0));
 }
 
 /* Sustituye al bucle `next_dec` de t1..n y de t0 cuando se une. Cada unidad se
@@ -1139,9 +1124,7 @@ static void pf_k4_claim_loop(pf_pool *pool, const size_t *local_stops) {
         int ka = pool->k4_unit_a[u];
         int kb = pool->k4_unit_b[u];
         if (kb < 0) {
-            PF_K4_DADD(PF_K4_D_U_SINGLE, 1);
             pf_k35_decode_single(pool, ka, local_stops);
-            PF_K4_DADD(PF_K4_D_SINGLE_OUT, pool->chunks[ka].err == 0 ? pool->chunks[ka].out_len : 0);
         } else {
             pf_k4_decode_pair(pool, ka, kb, local_stops);
         }

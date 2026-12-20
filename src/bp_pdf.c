@@ -1392,8 +1392,6 @@ typedef struct bp_xref_par_ctx {
 
 #define BP_XREF_PAR_ABORT(xc) ((xc)->aborted_promote = true)
 
-#define K41_DADD(i, v) ((void)0)
-#define K41_DIAG_ONLY(x)
 
 static bool bp_xref_par_decode_span32(bp_xref_par_ctx *xc, int tid, const uint8_t *ep, size_t take, int obj_num) {
     bp_doc *doc = xc->doc;
@@ -1403,7 +1401,6 @@ static bool bp_xref_par_decode_span32(bp_xref_par_ctx *xc, int tid, const uint8_
     bp_xref_par_tc *tc = (xc->tc && tid >= 0 && tid < xc->n_tc) ? &xc->tc[tid] : NULL;
     int32_t last_stm = -1;
     uint32_t last_slot = 0u;
-#define K41_SPAN_FLUSH() ((void)0)
 
     for (size_t i = 0; i < take; i++, ep += stride, obj_num++) {
         uint64_t type, f2, f3;
@@ -1473,7 +1470,6 @@ static bool bp_xref_par_decode_span32(bp_xref_par_ctx *xc, int tid, const uint8_
     }
     return true;
 }
-#undef K41_SPAN_FLUSH
 
 static int bp_xref_par_submit_frag(bp_xref_par_ctx *xc, uint64_t entry_idx, size_t off_in_ent,
                                    const uint8_t *src, size_t flen) {
@@ -3562,7 +3558,6 @@ static bool worker_scan_objstm_pread(pt_scan_ctx *ctx, int tid, pt_worker_out *w
     init_read = kripta_k20_first_read(sc, k20_full_read);
     bool k20_small = init_read < k20_full_read;
 k20_read:
-    K20_DIAG_ADD(sc->k20_first_bytes, init_read);
 #endif
     if (!pread_all(doc->fd, sc->io_buf, init_read, file_off)) K20_HDR_FAIL();
 
@@ -3642,8 +3637,6 @@ k20_read:
     /* The only bound-dependent success is the CR/CRLF lookahead: a short
      * prefix is accepted only if the data offset lies strictly inside it. */
     if (k20_small && eol >= init_read) K20_HDR_FAIL();
-    if (k20_small) K20_DIAG_ADD(sc->k20_hits, 1);
-    else K20_DIAG_ADD(sc->k20_full, 1);
 #endif
 
     size_t data_off = file_off + eol;
@@ -3667,11 +3660,7 @@ k20_read:
         }
     }
 #ifdef KRIPTA_K20
-    /* Size hint only (never changes parsed bytes). Diag compares bytes
-     * actually copied against what the K7 read pattern would copy. */
-    K20_DIAG_ADD(sc->k20_rest_bytes, need_io - avail);
-    K20_DIAG_ADD(sc->k20_k7_bytes, k20_full_read +
-                 (total_need > k20_full_read ? total_need - k20_full_read : 0));
+    /* Size hint only (never changes parsed bytes). */
     kripta_k20_learn(sc, total_need, target_init);
 #endif
 

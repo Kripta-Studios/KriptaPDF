@@ -48,20 +48,14 @@ static inline void kripta_k20_learn(pt_worker_scratch *sc, size_t used, size_t c
     sc->k20_hint = h;
 }
 
-#define K20_DIAG_ADD(field, v) ((void)0)
-
-#define K20_CHECK_ON_FAIL() ((void)0)
-
 /* Header-parse failure. With a short prefix: retry with the original full
  * read (goto k20_read). Otherwise: exactly the original "return false". */
 #define K20_HDR_FAIL() do {                                      \
         if (k20_small) {                                         \
             k20_small = false;                                   \
             init_read = k20_full_read;                           \
-            K20_DIAG_ADD(sc->k20_retry, 1);                      \
             goto k20_read;                                       \
         }                                                        \
-        K20_CHECK_ON_FAIL();                                     \
         return false;                                            \
     } while (0)
 
