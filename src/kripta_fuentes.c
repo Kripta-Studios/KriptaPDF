@@ -1141,10 +1141,10 @@ static uint64_t kf_huella(const bp_val *v, int prof, uint64_t h, int *presu) {
         for (size_t i = 0; v->u.str.s && i < v->u.str.len; i++) h = (h ^ (uint8_t)v->u.str.s[i]) * 1099511628211ULL;
         break;
     case BP_VAL_ARRAY:
-        for (int i = 0; i < v->u.arr.len; i++) h = kf_huella(v->u.arr.items[i], prof + 1, h, presu);
+        for (int i = 0; i < v->u.arr.len && *presu > 0; i++) h = kf_huella(v->u.arr.items[i], prof + 1, h, presu);
         break;
     case BP_VAL_DICT:
-        for (int i = 0; i < v->u.dict.len; i++) {
+        for (int i = 0; i < v->u.dict.len && *presu > 0; i++) {
             for (const char *k = v->u.dict.kvs[i].key; k && *k; k++) h = (h ^ (uint8_t)*k) * 1099511628211ULL;
             h = kf_huella(v->u.dict.kvs[i].val, prof + 1, h, presu);
         }
@@ -1211,7 +1211,9 @@ const bp_kf_fuente *bp_kf_buscar(bp_doc *doc, const bp_val *resources, const cha
         if (crudo->type == BP_VAL_REF) {
             clave = 0x8000000000000000ULL | (uint64_t)(uint32_t)crudo->u.ref.num;
         } else {
-            int presu = 20000;
+            /* 4.096 nodos bastan para distinguir un diccionario de fuente simple entero (sus /Widths y
+             * /Differences son unos cientos) y acotan lo que cuesta cada cambio de fuente */
+            int presu = 4096;
             clave = kf_huella(crudo, 0, 1469598103934665603ULL, &presu) & 0x7FFFFFFFFFFFFFFFULL;
         }
         pthread_mutex_lock(&c->mu);
