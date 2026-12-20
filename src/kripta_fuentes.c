@@ -10,7 +10,8 @@
 
 /* ------------------------------------------------------------------------------------------ topes */
 #define KF_MAX_PROG_BYTES ((size_t)64u << 20)   /* un programa de fuente descomprimido */
-#define KF_MAX_TOTAL_BYTES ((size_t)256u << 20) /* todos los programas de un documento */
+#define KF_MAX_TOTAL_BYTES ((size_t)256u << 20) /* lo descodificado (programas, CMap, CIDToGIDMap, aunque no
+                                                 * sirvan) y las tablas de /W y CMap, por documento */
 #define KF_MAX_FUENTES 4096                     /* diccionarios de fuente recordados por documento */
 #define KF_MAX_CACHE_GLIFOS ((size_t)48u << 20) /* contornos guardados por programa */
 #define KF_MAX_CACHE_PLANOS ((size_t)32u << 20) /* contornos aplanados guardados por documento */
@@ -171,10 +172,12 @@ static void kf_prog_liberar(kf_prog *p) {
     free(p);
 }
 
-/* Descodifica el flujo del programa con tope de tamaño. */
+/* Descodifica el flujo del programa con tope de tamaño. Lo descodificado se cuenta en KF_MAX_TOTAL_BYTES
+ * aunque luego no sirva: miles de flujos distintos que inflan hasta el tope y no son fuentes no pueden
+ * descodificarse uno tras otro. */
 static uint8_t *kf_leer_flujo(bp_doc *doc, bp_arena *arena, const bp_val *stm, size_t tope, size_t *n_out) {
     *n_out = 0;
-    if (!stm || stm->type != BP_VAL_STREAM) return NULL;
+    if (!stm || stm->type != BP_VAL_STREAM || doc->kf->bytes >= KF_MAX_TOTAL_BYTES) return NULL;
     size_t off = stm->u.stream.data_off, len = stm->u.stream.data_len;
     if (off > doc->data_len || len > doc->data_len - off) return NULL;
     const bp_val *d = stm->u.stream.dict;
@@ -219,6 +222,7 @@ static uint8_t *kf_leer_flujo(bp_doc *doc, bp_arena *arena, const bp_val *stm, s
             n += (size_t)r;
         }
         bp_flate_stream_close(fs);
+        doc->kf->bytes += n;
         if (!ok || n == 0) {
             free(buf);
             return NULL;
@@ -231,6 +235,7 @@ static uint8_t *kf_leer_flujo(bp_doc *doc, bp_arena *arena, const bp_val *stm, s
     size_t n = 0;
     uint8_t *buf = bp_decode_stream(doc, arena, stm, &n);
     if (!buf) return NULL;
+    doc->kf->bytes += n;
     if (n == 0 || n > tope) {
         free(buf);
         return NULL;
@@ -268,7 +273,6 @@ static kf_prog *kf_prog_de(struct bp_kf_cache *c, bp_doc *doc, bp_arena *arena, 
     }
     kf_prog *p = kf_prog_nuevo(c, num); /* también los fallidos: no se reintenta en cada Tf */
     if (!p) return NULL;
-    if (c->bytes >= KF_MAX_TOTAL_BYTES) return NULL;
     size_t n = 0;
     uint8_t *datos = kf_leer_flujo(doc, arena, stm, KF_MAX_PROG_BYTES, &n);
     return kf_prog_abrir(c, p, datos, n, false, pista);
@@ -296,7 +300,6 @@ static kf_prog *kf_prog_abrir(struct bp_kf_cache *c, kf_prog *p, const uint8_t *
     p->proyectado = proyectado;
     p->fp = fp;
     p->n_glifos = ng;
-    c->bytes += n;
     return p;
 }
 
@@ -1051,7 +1054,7 @@ static bp_kf_fuente *kf_defecto(struct bp_kf_cache *c, bp_doc *doc, bp_arena *ar
 static bp_kf_fuente *kf_cargar(struct bp_kf_cache *c, bp_doc *doc, bp_arena *arena, const bp_val *fd,
                                const char *dir, bool *invalida) {
     *invalida = true;
-    if (!fd || fd->type != BP_VAL_DICT) return NULL;
+    if (!fd || fd->type != BP_VAL_DICT || c->bytes >= KF_MAX_TOTAL_BYTES) return NULL;
     bp_val *st = bp_dict_get_resolved(doc, arena, fd, "Subtype");
     const char *sub = (st && st->type == BP_VAL_NAME && st->u.str.s) ? st->u.str.s : "Type1";
     const bp_val *cidf = NULL;
@@ -1095,6 +1098,9 @@ static bp_kf_fuente *kf_cargar(struct bp_kf_cache *c, bp_doc *doc, bp_arena *are
     kfp_matriz(prog->fp, f->fm);
     if (compuesta) kf_cargar_compuesta(doc, arena, fd, cidf, f, tipo2);
     else kf_cargar_simple(doc, arena, fd, desc, f, es_tt);
+    /* cada diccionario Type0 lee su CMap, su /W y su /W2 aunque los comparta con otros: cuentan en el tope */
+    c->bytes += (size_t)(f->cmap.n + f->unicode.n) * sizeof(kf_rango) + (size_t)f->n_anchos * sizeof(kf_ancho) +
+                (size_t)f->n_verts * sizeof(kf_vert) + f->n_c2g * sizeof(uint16_t);
     return f;
 }
 
