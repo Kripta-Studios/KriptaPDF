@@ -1812,7 +1812,7 @@ static bool parse_classic_xref(bp_doc *doc, xref_state *st, size_t off, int64_t 
             set_err(err_buf, err_cap, "Invalid classic xref subsection count");
             return false;
         }
-        if (start_obj + count > INT_MAX) {
+        if (start_obj > INT_MAX || count > INT_MAX - start_obj) { /* sin sumar: start_obj + count podía desbordar */
             set_err(err_buf, err_cap, "XRef object count overflow");
             return false;
         }
@@ -1994,7 +1994,8 @@ static bool parse_xref_stream(bp_doc *doc, xref_state *st, size_t off, int64_t *
     int max_needed = (int)sz;
     int valid_pairs = 0;
     for (int p = 0; p < n_pairs; p++) {
-        if (pairs[p].first < 0 || pairs[p].cnt < 0 || pairs[p].first + pairs[p].cnt > INT_MAX) break;
+        if (pairs[p].first < 0 || pairs[p].cnt < 0 || pairs[p].first > INT_MAX ||
+            pairs[p].cnt > INT_MAX - pairs[p].first) break; /* sin sumar: first + cnt podía desbordar */
         if ((int)(pairs[p].first + pairs[p].cnt) > max_needed) {
             max_needed = (int)(pairs[p].first + pairs[p].cnt);
         }
