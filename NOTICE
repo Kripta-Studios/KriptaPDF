@@ -31,6 +31,11 @@ GNU Affero General Public License v3.0 only (AGPL-3.0-only). El texto completo e
    - src/bp_fax.c y src/bp_fax.h (filtro CCITTFaxDecode, G3 y G4): copiados de src/bp_fax.c y src/bp_fax.h.
      Cambio: con datos rotos tras alguna fila buena se devuelven las filas hechas. La llamada desde
      bp_decode_stream sigue la de src/bp_stream.c de kret.
+   - src/bp_stream.c, máscaras de imagen (/SMask, /Mask plantilla y /Mask clave de color): bp_image_mask,
+     bp_free_image_mask, bp_load_image_mask, bp_smask_alpha, bp_colorkey_masked, el bucle con máscara de
+     bp_render_normal_worker (aquí bp_render_masked_worker) y la detección de la máscara de
+     bp_render_image_xobject_impl. Cambios: sin JPX, ICC ni rejilla reducida; las imágenes sin máscara siguen
+     por el bucle de siempre.
    - Idea, no código, de otro proyecto: BoquitaPDF 1.5.0 (etiqueta v1.5.0;
      en PDF Arena entró la v1.5.1, PR #25), (c) 2026 Alexander (AlekJulM),
      github.com/AlekJulM/BoquitaPDF, licencia MIT. La idea: hacer las rondas del enigma en carriles NEON de

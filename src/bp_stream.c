@@ -3191,6 +3191,298 @@ static void *bp_render_normal_worker(void *arg) {
     return NULL;
 }
 
+/* ==================== Máscaras de imagen: /SMask, /Mask plantilla y /Mask clave de color ====================
+ * Procedencia: kret-pdf-engine, etiqueta arena-5f0974a (no0bie, AGPL-3.0), src/bp_stream.c: bp_image_mask,
+ * bp_free_image_mask, bp_load_image_mask, bp_smask_alpha, bp_colorkey_masked y el bucle de
+ * bp_render_normal_worker con máscara (aquí bp_render_masked_worker). Adaptación de Kripta Studios
+ * (2026-12-20): sin JPX ni ICC ni rejilla reducida (la rejilla de muestras es la decodificada); la máscara
+ * suave sin /ColorSpace se lee como DeviceGray de una componente; las imágenes sin máscara siguen por
+ * bp_render_normal_worker sin cambios. */
+
+typedef struct bp_image_mask {
+    uint8_t *raw;
+    size_t raw_len;
+    size_t row_bytes;
+    bp_image_info info;
+    bool free_stbi;
+    bool stencil;      /* true for an /ImageMask stencil: alpha = 1 - sample */
+} bp_image_mask;
+
+static void bp_free_image_mask(bp_image_mask *mask) {
+    if (!mask || !mask->raw) return;
+    if (mask->free_stbi) stbi_image_free(mask->raw);
+    else free(mask->raw);
+    mask->raw = NULL;
+}
+
+/* Decode and normalize an image mask stream. Returns false (leaving the mask empty) if the stream is missing,
+ * malformed or undecodable, in which case the image is rendered unmasked. */
+static bool bp_load_image_mask(bp_doc *doc, bp_arena *arena, const bp_val *mask_stm,
+                               bool stencil, bp_image_mask *mask) {
+    memset(mask, 0, sizeof(*mask));
+    if (!mask_stm || mask_stm->type != BP_VAL_STREAM) return false;
+    bp_image_info mi;
+    if (!bp_parse_image_info(doc, arena, mask_stm, &mi)) return false;
+    bool use_stencil = stencil && mi.is_mask;
+    size_t dlen = 0;
+    uint8_t *dec = bp_decode_stream(doc, arena, mask_stm, &dlen);
+    if (!dec) return false;
+    uint8_t *pixels = dec;
+    bool free_stbi = false;
+    if (mi.is_dct) {
+        int jw = 0, jh = 0, jch = 0;
+        stbi_uc *gray = stbi_load_from_memory(dec, (int)dlen, &jw, &jh, &jch, 1);
+        free(dec);
+        if (!gray || jw <= 0 || jh <= 0) {
+            if (gray) stbi_image_free(gray);
+            return false;
+        }
+        mi.img_w = jw;
+        mi.img_h = jh;
+        mi.bpc = 8;
+        pixels = gray;
+        dlen = (size_t)jw * (size_t)jh;
+        free_stbi = true;
+    }
+    if (!use_stencil) { /* soft masks are single-component DeviceGray images */
+        mi.is_mask = false;
+        mi.cs_type = BP_CS_GRAY;
+        mi.comps = 1;
+        mi.dmin[0] = 0.0;
+        mi.dmax[0] = 1.0;
+        bp_val *dv = bp_dict_get_resolved(doc, arena, mask_stm->u.stream.dict, "Decode");
+        if (dv && dv->type == BP_VAL_ARRAY && dv->u.arr.len >= 2) {
+            mi.dmin[0] = bp_val_num(bp_resolve(doc, arena, dv->u.arr.items[0]), 0.0);
+            mi.dmax[0] = bp_val_num(bp_resolve(doc, arena, dv->u.arr.items[1]), 1.0);
+        }
+    }
+    mask->raw = pixels;
+    mask->raw_len = dlen;
+    mask->row_bytes = ((size_t)mi.img_w * (size_t)mi.comps * (size_t)mi.bpc + 7u) / 8u;
+    mask->info = mi;
+    mask->free_stbi = free_stbi;
+    mask->stencil = use_stencil;
+    return true;
+}
+
+static inline float bp_smask_alpha(const bp_image_mask *mask,
+                                   int64_t main_w, int64_t main_h,
+                                   int64_t ix, int64_t iy) {
+    if (!mask || !mask->raw || !mask->info.img_w || !mask->info.img_h) return 1.0f;
+    if (main_w <= 0 || main_h <= 0) return 1.0f;
+    if (ix < 0) ix = 0;
+    else if (ix >= main_w) ix = main_w - 1;
+    if (iy < 0) iy = 0;
+    else if (iy >= main_h) iy = main_h - 1;
+    int64_t mx = ix, my = iy;
+    if (mask->info.img_w != main_w) {
+        mx = (int64_t)floor(((double)ix + 0.5) * (double)mask->info.img_w / (double)main_w);
+    }
+    if (mask->info.img_h != main_h) {
+        my = (int64_t)floor(((double)iy + 0.5) * (double)mask->info.img_h / (double)main_h);
+    }
+    float r = 0.0f, g = 0.0f, b = 0.0f, a = 0.0f;
+    bp_sample_decoded_pixel(mask->raw, mask->raw_len, mask->row_bytes, &mask->info,
+                            mx, my, &r, &g, &b, &a);
+    return bp_clampf(mask->stencil ? a : r, 0.0f, 1.0f);
+}
+
+/* True when the source sample at (ix, iy) matches a colour-key /Mask array. Ranges are compared with raw
+ * component sample values (before /Decode and colour conversion), as PDF colour key masking requires. */
+static inline bool bp_colorkey_masked(const uint8_t *raw, size_t raw_len, size_t row_bytes,
+                                      const bp_image_info *info, const double *ranges,
+                                      int64_t ix, int64_t iy) {
+    if (!ranges || !raw || info->comps <= 0 || info->comps > 4) return false;
+    if (ix < 0) ix = 0;
+    else if (ix >= info->img_w) ix = info->img_w - 1;
+    if (iy < 0) iy = 0;
+    else if (iy >= info->img_h) iy = info->img_h - 1;
+    size_t row_off = (size_t)iy * row_bytes;
+    if (row_off >= raw_len) return false;
+    const uint8_t *row = raw + row_off;
+    size_t row_avail = raw_len - row_off;
+    int comps = info->comps;
+    int bpc = info->bpc;
+    if (bpc == 8) {
+        size_t p = (size_t)ix * (size_t)comps;
+        for (int c = 0; c < comps; c++) {
+            double v = (p + (size_t)c < row_avail) ? (double)row[p + (size_t)c] : 0.0;
+            if (v < ranges[c * 2] || v > ranges[c * 2 + 1]) return false;
+        }
+        return true;
+    }
+    if (bpc == 16) {
+        size_t p = (size_t)ix * (size_t)comps * 2u;
+        for (int c = 0; c < comps; c++) {
+            double v = 0.0;
+            if (p + (size_t)c * 2u + 1u < row_avail) {
+                v = (double)(((uint16_t)row[p + (size_t)c * 2u] << 8) |
+                             row[p + (size_t)c * 2u + 1u]);
+            }
+            if (v < ranges[c * 2] || v > ranges[c * 2 + 1]) return false;
+        }
+        return true;
+    }
+    int ppb = 8 / bpc;
+    uint8_t mask = (uint8_t)((1u << bpc) - 1u);
+    size_t base_s = (size_t)ix * (size_t)comps;
+    for (int c = 0; c < comps; c++) {
+        size_t si = base_s + (size_t)c;
+        size_t bi = si / (size_t)ppb;
+        double v = 0.0;
+        if (bi < row_avail) {
+            int shift = (ppb - 1 - (int)(si % (size_t)ppb)) * bpc;
+            v = (double)((row[bi] >> shift) & mask);
+        }
+        if (v < ranges[c * 2] || v > ranges[c * 2 + 1]) return false;
+    }
+    return true;
+}
+
+typedef struct bp_mask_worker_args {
+    const uint8_t *raw;
+    size_t raw_len;
+    size_t row_bytes;
+    const bp_image_info *info;
+    int64_t native_w, native_h;
+    const bp_image_mask *smask;
+    const double *colorkey;
+    const uint8_t *ck_raw;
+    size_t ck_raw_len;
+    size_t ck_row_bytes;
+    const bp_image_info *ck_info;
+    float stencil_fill[3];
+    bp_mat inv_ctm;
+    float alpha;
+    bp_blend_mode bm;
+    bp_surface *surf;
+    int dx0, dx1;
+    int y_start, y_end;
+    double step_x, step_y;
+} bp_mask_worker_args;
+
+static inline void bp_mask_sample(const bp_mask_worker_args *w, int64_t ix, int64_t iy,
+                                  float *r, float *g, float *b, float *a) {
+    bp_sample_decoded_pixel(w->raw, w->raw_len, w->row_bytes, w->info, ix, iy, r, g, b, a);
+}
+
+static void *bp_render_masked_worker(void *arg) {
+    bp_mask_worker_args *w = (bp_mask_worker_args *)arg;
+    const bp_image_info *info = w->info;
+    bp_mat inv = w->inv_ctm;
+    bool use_nearest = (info->is_mask || info->cs_type == BP_CS_INDEXED);
+    bool downsample = (w->step_x > 1.5 || w->step_y > 1.5);
+
+    for (int dy = w->y_start; dy < w->y_end; dy++) {
+        double py = (double)dy + 0.5;
+        for (int dx = w->dx0; dx < w->dx1; dx++) {
+            double px = (double)dx + 0.5;
+            double u, v;
+            bp_mat_apply(inv, px, py, &u, &v);
+            if (u < 0.0 || u > 1.0 || v < 0.0 || v > 1.0) continue;
+
+            double sx = u * (double)w->native_w;
+            double sy = (1.0 - v) * (double)w->native_h;
+            float r = 0.0f, g = 0.0f, b = 0.0f, a = 0.0f;
+
+            if (downsample) {
+                int64_t ix0 = (int64_t)floor(sx - 0.5 * w->step_x);
+                int64_t ix1 = (int64_t)ceil(sx + 0.5 * w->step_x);
+                int64_t iy0 = (int64_t)floor(sy - 0.5 * w->step_y);
+                int64_t iy1 = (int64_t)ceil(sy + 0.5 * w->step_y);
+                if (ix0 < 0) ix0 = 0;
+                if (iy0 < 0) iy0 = 0;
+                if (ix1 > w->native_w) ix1 = w->native_w;
+                if (iy1 > w->native_h) iy1 = w->native_h;
+                if (ix0 >= ix1) ix1 = ix0 + 1 <= w->native_w ? ix0 + 1 : ix0;
+                if (iy0 >= iy1) iy1 = iy0 + 1 <= w->native_h ? iy0 + 1 : iy0;
+
+                int64_t stepx = (ix1 - ix0 > 8) ? (ix1 - ix0) / 8 : 1;
+                int64_t stepy = (iy1 - iy0 > 8) ? (iy1 - iy0) / 8 : 1;
+                float sr = 0, sg = 0, sb = 0, sa = 0;
+                int cnt = 0;
+                for (int64_t iy = iy0; iy < iy1; iy += stepy) {
+                    for (int64_t ix = ix0; ix < ix1; ix += stepx) {
+                        float pr = 0.0f, pg = 0.0f, pb = 0.0f, pa = 0.0f;
+                        bp_mask_sample(w, ix, iy, &pr, &pg, &pb, &pa);
+                        float ma = bp_smask_alpha(w->smask, w->native_w, w->native_h, ix, iy);
+                        if (w->colorkey && bp_colorkey_masked(w->ck_raw, w->ck_raw_len,
+                                                              w->ck_row_bytes, w->ck_info,
+                                                              w->colorkey, ix, iy)) ma = 0.0f;
+                        sr += pr * pa * ma;
+                        sg += pg * pa * ma;
+                        sb += pb * pa * ma;
+                        sa += pa * ma;
+                        cnt++;
+                    }
+                }
+                if (cnt > 0 && sa > 0.0f) {
+                    float inv_c = 1.0f / (float)cnt;
+                    a = sa * inv_c;
+                    r = sr / sa;
+                    g = sg / sa;
+                    b = sb / sa;
+                }
+            } else if (use_nearest) {
+                int64_t ix = (int64_t)floor(sx);
+                int64_t iy = (int64_t)floor(sy);
+                bp_mask_sample(w, ix, iy, &r, &g, &b, &a);
+                a *= bp_smask_alpha(w->smask, w->native_w, w->native_h, ix, iy);
+                if (w->colorkey && bp_colorkey_masked(w->ck_raw, w->ck_raw_len,
+                                                      w->ck_row_bytes, w->ck_info,
+                                                      w->colorkey, ix, iy)) a = 0.0f;
+            } else {
+                double fx = sx - 0.5;
+                double fy = sy - 0.5;
+                int64_t x0 = (int64_t)floor(fx);
+                int64_t y0 = (int64_t)floor(fy);
+                float tx = (float)(fx - (double)x0);
+                float ty = (float)(fy - (double)y0);
+
+                float r00, g00, b00, a00, r10, g10, b10, a10;
+                float r01, g01, b01, a01, r11, g11, b11, a11;
+                bp_mask_sample(w, x0,     y0,     &r00, &g00, &b00, &a00);
+                bp_mask_sample(w, x0 + 1, y0,     &r10, &g10, &b10, &a10);
+                bp_mask_sample(w, x0,     y0 + 1, &r01, &g01, &b01, &a01);
+                bp_mask_sample(w, x0 + 1, y0 + 1, &r11, &g11, &b11, &a11);
+                if (w->smask && w->smask->raw) {
+                    a00 *= bp_smask_alpha(w->smask, w->native_w, w->native_h, x0,     y0);
+                    a10 *= bp_smask_alpha(w->smask, w->native_w, w->native_h, x0 + 1, y0);
+                    a01 *= bp_smask_alpha(w->smask, w->native_w, w->native_h, x0,     y0 + 1);
+                    a11 *= bp_smask_alpha(w->smask, w->native_w, w->native_h, x0 + 1, y0 + 1);
+                }
+                if (w->colorkey) {
+                    if (bp_colorkey_masked(w->ck_raw, w->ck_raw_len, w->ck_row_bytes, w->ck_info, w->colorkey, x0,     y0))     a00 = 0.0f;
+                    if (bp_colorkey_masked(w->ck_raw, w->ck_raw_len, w->ck_row_bytes, w->ck_info, w->colorkey, x0 + 1, y0))     a10 = 0.0f;
+                    if (bp_colorkey_masked(w->ck_raw, w->ck_raw_len, w->ck_row_bytes, w->ck_info, w->colorkey, x0,     y0 + 1)) a01 = 0.0f;
+                    if (bp_colorkey_masked(w->ck_raw, w->ck_raw_len, w->ck_row_bytes, w->ck_info, w->colorkey, x0 + 1, y0 + 1)) a11 = 0.0f;
+                }
+
+                float w00 = (1.0f - tx) * (1.0f - ty);
+                float w10 = tx * (1.0f - ty);
+                float w01 = (1.0f - tx) * ty;
+                float w11 = tx * ty;
+                r = r00 * w00 + r10 * w10 + r01 * w01 + r11 * w11;
+                g = g00 * w00 + g10 * w10 + g01 * w01 + g11 * w11;
+                b = b00 * w00 + b10 * w10 + b01 * w01 + b11 * w11;
+                a = a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11;
+            }
+
+            if (info->is_mask) {
+                /* Stencil /ImageMask XObjects paint with the current fill colour. */
+                r = w->stencil_fill[0];
+                g = w->stencil_fill[1];
+                b = w->stencil_fill[2];
+            }
+            float sa = a * w->alpha;
+            if (sa > 0.0f) {
+                bp_composite_pixel(w->surf, dy * w->surf->w + dx, r, g, b, sa, w->bm);
+            }
+        }
+    }
+    return NULL;
+}
+
 /* ==================== Public Image XObject Entry Point ==================== */
 
 int bp_render_image_xobject(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
@@ -3211,6 +3503,32 @@ int bp_render_image_xobject_fill(bp_doc *doc, bp_arena *arena, const bp_val *img
     if (info.is_mask && fill_rgb) {
         for (int c = 0; c < 3; c++) info.mask_rgb[c] = bp_clampf(fill_rgb[c], 0.0f, 1.0f);
     }
+
+    /* Máscaras de la imagen (8.9.6): /SMask (luminancia = alfa), /Mask flujo (plantilla: alfa = 1 - muestra) o
+     * /Mask matriz (clave de color). Lógica de kret arena-5f0974a (bp_render_image_xobject_impl). */
+    bp_val *smask_val = info.is_mask ? NULL : bp_dict_get_resolved(doc, arena, img_stm->u.stream.dict, "SMask");
+    bool mask_is_stencil = false;
+    bool has_smask = (smask_val && smask_val->type == BP_VAL_STREAM);
+    double colorkey_vals[16];
+    int colorkey_n = 0;
+    if (!has_smask && !info.is_mask) {
+        bp_val *mask_val = bp_dict_get_resolved(doc, arena, img_stm->u.stream.dict, "Mask");
+        if (mask_val && mask_val->type == BP_VAL_STREAM) {
+            smask_val = mask_val;
+            mask_is_stencil = true;
+            has_smask = true;
+        } else if (mask_val && mask_val->type == BP_VAL_ARRAY) {
+            int len = (int)mask_val->u.arr.len;
+            bool ok = (len >= 2 && len <= 16 && (len & 1) == 0);
+            for (int i = 0; ok && i < len; i++) {
+                bp_val *v = bp_resolve(doc, arena, mask_val->u.arr.items[i]);
+                if (!v || (v->type != BP_VAL_INT && v->type != BP_VAL_REAL)) ok = false;
+                else colorkey_vals[i] = bp_val_num(v, 0.0);
+            }
+            if (ok) colorkey_n = len / 2;
+        }
+    }
+    bool has_colorkey = (colorkey_n > 0);
 
     /* Compute destination bounding box on surf from unit square [0..1]^2 */
     double xs[4], ys[4];
@@ -3259,6 +3577,7 @@ int bp_render_image_xobject_fill(bp_doc *doc, bp_arena *arena, const bp_val *img
                     info.pred_bpc == 8);
 
     if ((info.is_flate || info.is_raw) && info.bpc == 8 && img_stm->u.stream.obj_num != BP_STREAM_MEM &&
+        !has_smask && !has_colorkey &&
         !info.is_mask && info.cs_type != BP_CS_LAB && pred_ok &&
         total_bytes > 16ULL * 1024ULL * 1024ULL) {
         return bp_render_giant_streaming(doc, img_stm, &info, ctm, alpha, bm,
@@ -3301,6 +3620,47 @@ int bp_render_image_xobject_fill(bp_doc *doc, bp_arena *arena, const bp_val *img
     size_t row_bytes = ((size_t)info.img_w * (size_t)info.comps * (size_t)info.bpc + 7u) / 8u;
     double step_x = hypot(inv_ctm.a, inv_ctm.c) * (double)info.img_w;
     double step_y = hypot(inv_ctm.b, inv_ctm.d) * (double)info.img_h;
+
+    if (has_colorkey && colorkey_n != info.comps) has_colorkey = false;
+    bp_image_mask smask;
+    memset(&smask, 0, sizeof(smask));
+    bool smask_on = has_smask && bp_load_image_mask(doc, arena, smask_val, mask_is_stencil, &smask);
+    if (smask_on || has_colorkey) {
+        /* Con máscara: bp_render_masked_worker (de kret), por filas y en hilos como abajo. */
+        int mh = dy1 - dy0, mw = dx1 - dx0;
+        int mt = num_threads > 0 ? num_threads : 1;
+        if (mt > mh) mt = mh;
+        if ((int64_t)mw * (int64_t)mh < 65536) mt = 1;
+        if (mt > 32) mt = 32;
+        pthread_t mtid[32];
+        bool mok[32] = {0};
+        bp_mask_worker_args margs[32];
+        int per = mh / mt, rem2 = mh % mt, y = dy0;
+        for (int t = 0; t < mt; t++) {
+            int span = per + (t < rem2 ? 1 : 0);
+            margs[t] = (bp_mask_worker_args){
+                .raw = pixels, .raw_len = pixels_len, .row_bytes = row_bytes, .info = &info,
+                .native_w = info.img_w, .native_h = info.img_h,
+                .smask = smask_on ? &smask : NULL, .colorkey = has_colorkey ? colorkey_vals : NULL,
+                .ck_raw = pixels, .ck_raw_len = pixels_len, .ck_row_bytes = row_bytes, .ck_info = &info,
+                .stencil_fill = {info.mask_rgb[0], info.mask_rgb[1], info.mask_rgb[2]},
+                .inv_ctm = inv_ctm, .alpha = alpha, .bm = bm, .surf = surf, .dx0 = dx0, .dx1 = dx1,
+                .y_start = y, .y_end = y + span, .step_x = step_x, .step_y = step_y
+            };
+            y += span;
+            if (t > 0) {
+                if (bp_pthread_create_small(&mtid[t], bp_render_masked_worker, &margs[t]) == 0) mok[t] = true;
+                else bp_render_masked_worker(&margs[t]);
+            }
+        }
+        bp_render_masked_worker(&margs[0]);
+        for (int t = 1; t < mt; t++)
+            if (mok[t]) pthread_join(mtid[t], NULL);
+        bp_free_image_mask(&smask);
+        if (free_stbi) stbi_image_free(pixels);
+        else free(pixels);
+        return 0;
+    }
 
     int dst_h = dy1 - dy0;
     int dst_w = dx1 - dx0;
