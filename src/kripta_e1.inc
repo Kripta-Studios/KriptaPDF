@@ -1979,7 +1979,7 @@ static bool render_sh1_rows_e1(const sh_type1_ctx *ctx, int y0, int y1) {
  * (w no múltiplo de 4) va por f1_sh1_push igual que allí. La memoria de trabajo (lote E1 y búferes)
  * sale de un pequeño fondo por ranura, tomada y devuelta con CAS, para no pedir memoria por trozo. */
 #if !defined(KRIPTA_OF1_SH1P)
-#error "KRIPTA_KP_TROZOS va sobre KRIPTA_OF1_SH1P"
+#error "el reparto en trozos de kripta_e1.inc requiere KRIPTA_OF1_SH1P"
 #endif
 #if defined(KP_G)
 #if defined(KRIPTA_KP16)

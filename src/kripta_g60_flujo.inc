@@ -16,20 +16,18 @@
  * Los nombres, formatos de tabla, política de memoria (búferes que crecen, recarga deslizante
  * de la entrada, tope blando por parte) y la interfaz son propios.
  *
- * G63 (Kripta Studios, 2026-12-18; gigapixel_q2/RESULTADO_G63.md), sobre G61 y solo con sus macros
- * (sin ellas este fichero preprocesa igual que el de G61):
- *   KRIPTA_G63_CAB   construcción rápida de las tablas de cada bloque (mismas tablas);
- *   KRIPTA_G63_MAPA  resolución por piezas con consultas empaquetadas y suma en 8 bits;
- *   KRIPTA_G63_NUCLEO (kripta_g60_nucleo.inc) literales sin salto y copias cortas NEON.
+ * G63 (Kripta Studios, 2026-12-18), sobre G61:
+ *   G63_CAB   construcción rápida de las tablas de cada bloque (mismas tablas);
+ *   G63_MAPA  resolución por piezas con consultas empaquetadas y suma en 8 bits;
+ *   G63_NUCLEO (kripta_g60_nucleo.inc, KRIPTA_G63_NUCLEO) literales sin salto y copias cortas NEON.
  *
- * G64 (Kripta Studios, 2026-12-18; gigapixel_q2/REVISION_G63.md, «Correcciones G64»), sobre G63:
- *   KRIPTA_G64  mismo resultado que K0/zlib con flujos hostiles o dañados, fuera del bucle interno:
+ * G64 (Kripta Studios, 2026-12-18), sobre G63:
+ *   mismo resultado que K0/zlib con flujos hostiles o dañados, fuera del bucle interno:
  *     M1  el cosedor solo acepta una zona especulada con la ventana real completa
  *         (t->hist == G60_VENT); si no, cose él mismo y una distancia anterior al comienzo del
  *         flujo falla como en zlib («invalid distance too far back»);
  *     M2  una parte que acaba más allá de los 8 * len bits del flujo (ha leído el relleno de
  *         ceros) es un error y no se entrega, como el truncado de K0 (Z_BUF_ERROR).
- *   Sin KRIPTA_G64 (y sin las macros G63) este fichero preprocesa igual que el de G61.
  *
  * Interfaz (todo static; el incluidor define G60_PREAD(fd, dst, n, off) -> int64_t):
  *   int g60_flujo(const g60_cfg *cfg, uint64_t *total_out)

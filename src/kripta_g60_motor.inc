@@ -12,9 +12,6 @@
 #ifndef BP_G60_MOTOR_INC
 #define BP_G60_MOTOR_INC
 
-#if defined(KRIPTA_G61) && !defined(KRIPTA_G60)
-#error "KRIPTA_G61 requiere KRIPTA_G60"
-#endif
 
 #define G60_PREAD(fd, dst, n, off) bp_pread_fd((fd), (dst), (n), (off))
 #include "kripta_g60_flujo.inc"

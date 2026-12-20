@@ -489,16 +489,16 @@ static void f1_run_seq(const f1_seq *s, f1_ws *ws, f1_lanes *L, const int *list,
  *    vuelta, su estado ya no cambia y tampoco dispara en las siguientes (basta mirar la última); y si el
  *    estado de la vuelta g es el de la vuelta g - lam, el resto es periódico se compruebe en la vuelta que
  *    se compruebe. Cambia en qué vuelta se detecta el ciclo, no lo que vale.
- *  - KRIPTA_F2_SONDA: la primera vuelta de cada punto del tramo va en lotes de F1_L carriles sin bloques;
+ *  - F2_SONDA: la primera vuelta de cada punto del tramo va en lotes de F1_L carriles sin bloques;
  *    los que acaban en ella salen, y los demás se guardan en su pila (exacto: es el estado del intérprete)
  *    con las vueltas que les faltan y siguen después en bloques. Si en un lote acaba menos de 1/4, se deja
  *    de sondear. Es lo que evita que los puntos que llegan ya convergidos hagan K vueltas en vez de 1.
- *  - KRIPTA_F2_ANGULO: en «c < sin|cos(a)·sin|cos(b)» (c >= 0), el filtro previo es un intervalo de ángulo en
+ *  - F2_ANGULO: en «c < sin|cos(a)·sin|cos(b)» (c >= 0), el filtro previo es un intervalo de ángulo en
  *    lugar de la cota polinómica: |sin x°| > c - 1e-7 solo si x mod 180 está en (th, 180 - th), con th =
  *    asin(c - 1e-7) en grados menos 1e-6 (cos: x + 90). Descarta un subconjunto de lo que descarta la cota (los
  *    carriles que quedan se calculan igual), así que el resultado no cambia; cuesta una reducción y dos
  *    comparaciones en vez de dos polinomios. Fuera de |x| <= 1e7, o con NaN, no descarta.
- *  - KRIPTA_F2_MEZCLA: cuando una condición se cumple en al menos 1/4 de los carriles pero no en todos (con
+ *  - F2_MEZCLA: cuando una condición se cumple en al menos 1/4 de los carriles pero no en todos (con
  *    bloques pasa a menudo: un carril que ya escapó sigue en el lote hasta el cierre), las salidas y los
  *    contadores se escriben por mezcla con máscara en lugar de carril a carril. */
 #ifndef KRIPTA_F2_BLOQUE
@@ -508,7 +508,7 @@ static void f1_run_seq(const f1_seq *s, f1_ws *ws, f1_lanes *L, const int *list,
 #define F2_SONDA_MIN (2 * F1_L)   /* puntos mínimos del tramo para sondear (el fuzz lo baja a 1) */
 #endif
 
-/* Ángulo límite (grados) del filtro de KRIPTA_F2_ANGULO para la constante c de la condición. */
+/* Ángulo límite (grados) del filtro de F2_ANGULO para la constante c de la condición. */
 static double f2_angulo_lim(double c) {
     double v = c - 1e-7;
     if (!(v > 0.0)) return -1.0;           /* no descarta nada */
