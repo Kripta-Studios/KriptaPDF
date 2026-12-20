@@ -3605,13 +3605,30 @@ int bp_render_image_xobject_fill(bp_doc *doc, bp_arena *arena, const bp_val *img
             if (jpeg_rgb) stbi_image_free(jpeg_rgb);
             return -1;
         }
+        int jpeg_comps = info.comps; /* los del /ColorSpace del diccionario */
         info.img_w = jw;
         info.img_h = jh;
         info.bpc = 8;
         info.comps = 3;
         info.cs_type = BP_CS_RGB;
+        double jdmin[3], jdmax[3];
+        bool jdec = false;
+        if (!info.is_default_decode && (jpeg_comps == 1 || jpeg_comps == 3)) {
+            /* /Decode en DCTDecode (8.9.5.2): se aplica a las muestras del JPEG; uno gris vale para R, G y B. */
+            for (int c = 0; c < 3; c++) {
+                jdmin[c] = info.dmin[jpeg_comps == 1 ? 0 : c];
+                jdmax[c] = info.dmax[jpeg_comps == 1 ? 0 : c];
+            }
+            jdec = true;
+        }
+        info.comps = 3;
+        info.cs_type = BP_CS_RGB;
         for (int c = 0; c < 3; c++) { info.dmin[c] = 0.0; info.dmax[c] = 1.0; }
         info.is_default_decode = true;
+        if (jdec) {
+            for (int c = 0; c < 3; c++) { info.dmin[c] = jdmin[c]; info.dmax[c] = jdmax[c]; }
+            info.is_default_decode = false;
+        }
         pixels = jpeg_rgb;
         pixels_len = (size_t)jw * (size_t)jh * 3u;
         free_stbi = true;
