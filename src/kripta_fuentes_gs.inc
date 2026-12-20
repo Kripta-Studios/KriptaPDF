@@ -71,8 +71,13 @@ static void bp_kf_dibujar(bp_doc *doc, bp_gstate *gs, const uint8_t *bytes, size
     e.w = lienzo ? surf->w : 0;
     e.h = lienzo ? surf->h : 0;
     e.margen = 0.0;
+    double grosor = gs->line_width;
     if (traza) {
-        double m = 0.5 * fabs(gs->line_width) * bp_mat_scale(gs->ctm) * (gs->miter_limit > 1.0 ? gs->miter_limit : 1.0);
+        /* el contorno de un glifo nunca se traza más fino que un píxel de dispositivo, como hace PDFium (con
+         * todo trazo): a 0,3 pt y 96 ppp, la cobertura exacta deja letras huecas casi invisibles */
+        double esc = bp_mat_scale(gs->ctm);
+        if (esc > 1e-12 && fabs(grosor) * esc < 1.0) grosor = 1.0 / esc;
+        double m = 0.5 * fabs(grosor) * esc * (gs->miter_limit > 1.0 ? gs->miter_limit : 1.0);
         e.margen = (m < 1e6) ? m : 1e6;
     }
 
@@ -91,7 +96,7 @@ static void bp_kf_dibujar(bp_doc *doc, bp_gstate *gs, const uint8_t *bytes, size
                               gs->fill_alpha, gs->bm, gs->clip_mask, surf, 1);
         }
         if (traza) {
-            bp_rast_stroke_path(&ruta, gs->ctm, gs->line_width, gs->line_cap, gs->line_join, gs->miter_limit,
+            bp_rast_stroke_path(&ruta, gs->ctm, grosor, gs->line_cap, gs->line_join, gs->miter_limit,
                                 gs->dash_arr, gs->dash_len, gs->dash_phase, gs->stroke_rgb[0],
                                 gs->stroke_rgb[1], gs->stroke_rgb[2], gs->stroke_alpha, gs->bm,
                                 gs->clip_mask, surf, 1);
