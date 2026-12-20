@@ -43,8 +43,33 @@ static inline int64_t bp_pread_fd(int fd, uint8_t *dst, size_t want, uint64_t of
     }
     return (int64_t)done;
 }
+/* Proyecta un fichero entero en memoria, solo para leer (NULL si no existe, está vacío o pasa de `tope`). */
+static inline const uint8_t *bp_proyectar_lectura(const char *ruta, size_t tope, size_t *n_out) {
+    *n_out = 0;
+    HANDLE fh = CreateFileA(ruta, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (fh == INVALID_HANDLE_VALUE) return NULL;
+    LARGE_INTEGER sz;
+    const uint8_t *p = NULL;
+    if (GetFileSizeEx(fh, &sz) && sz.QuadPart > 0 && (uint64_t)sz.QuadPart <= (uint64_t)tope) {
+        HANDLE hmap = CreateFileMappingA(fh, NULL, PAGE_READONLY, 0, 0, NULL);
+        if (hmap) {
+            p = (const uint8_t *)MapViewOfFile(hmap, FILE_MAP_READ, 0, 0, 0);
+            CloseHandle(hmap);
+        }
+        if (p) *n_out = (size_t)sz.QuadPart;
+    }
+    CloseHandle(fh);
+    return p;
+}
+static inline void bp_soltar_proyeccion(const uint8_t *p, size_t n) {
+    (void)n;
+    if (p) UnmapViewOfFile(p);
+}
 #else
 #include <errno.h>
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
 #include <unistd.h>
 static inline int64_t bp_pread_fd(int fd, uint8_t *dst, size_t want, uint64_t off) {
     size_t done = 0;
@@ -58,6 +83,24 @@ static inline int64_t bp_pread_fd(int fd, uint8_t *dst, size_t want, uint64_t of
         done += (size_t)n;
     }
     return (int64_t)done;
+}
+/* Proyecta un fichero entero en memoria, solo para leer (NULL si no existe, está vacío o pasa de `tope`). */
+static inline const uint8_t *bp_proyectar_lectura(const char *ruta, size_t tope, size_t *n_out) {
+    *n_out = 0;
+    int fd = open(ruta, O_RDONLY);
+    if (fd < 0) return NULL;
+    struct stat st;
+    void *p = MAP_FAILED;
+    if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0 && (uint64_t)st.st_size <= (uint64_t)tope) {
+        p = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+    }
+    close(fd);
+    if (p == MAP_FAILED) return NULL;
+    *n_out = (size_t)st.st_size;
+    return (const uint8_t *)p;
+}
+static inline void bp_soltar_proyeccion(const uint8_t *p, size_t n) {
+    if (p) munmap((void *)p, n);
 }
 #endif
 

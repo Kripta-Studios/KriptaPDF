@@ -52,8 +52,9 @@ typedef struct kf_glifo {
 
 typedef struct kf_prog {
     int obj_num;
-    uint8_t *datos;
+    const uint8_t *datos;
     size_t n;
+    bool proyectado; /* datos proyectados de un fichero (cara del sistema), no en el montón */
     kfp_fuente *fp;
     pthread_mutex_t mu;
     kf_glifo **g; /* n_glifos punteros; NULL = sin construir */
@@ -123,6 +124,11 @@ struct bp_kf_cache {
 };
 
 /* ------------------------------------------------------------------------------------- programas */
+static void kf_soltar(const uint8_t *datos, size_t n, bool proyectado) {
+    if (proyectado) bp_soltar_proyeccion(datos, n);
+    else free((void *)datos);
+}
+
 static void kf_prog_liberar(kf_prog *p) {
     if (!p) return;
     if (p->g) {
@@ -130,7 +136,7 @@ static void kf_prog_liberar(kf_prog *p) {
         free(p->g);
     }
     kfp_cerrar(p->fp);
-    free(p->datos);
+    kf_soltar(p->datos, p->n, p->proyectado);
     pthread_mutex_destroy(&p->mu);
     free(p);
 }
@@ -203,7 +209,8 @@ static uint8_t *kf_leer_flujo(bp_doc *doc, bp_arena *arena, const bp_val *stm, s
     return buf;
 }
 
-static kf_prog *kf_prog_abrir(struct bp_kf_cache *c, kf_prog *p, uint8_t *datos, size_t n, int pista);
+static kf_prog *kf_prog_abrir(struct bp_kf_cache *c, kf_prog *p, const uint8_t *datos, size_t n, bool proyectado,
+                              int pista);
 
 /* Hueco nuevo en la lista de programas del documento (obj_num 0: no viene de un flujo). */
 static kf_prog *kf_prog_nuevo(struct bp_kf_cache *c, int obj_num) {
@@ -233,26 +240,28 @@ static kf_prog *kf_prog_de(struct bp_kf_cache *c, bp_doc *doc, bp_arena *arena, 
     if (c->bytes >= KF_MAX_TOTAL_BYTES) return NULL;
     size_t n = 0;
     uint8_t *datos = kf_leer_flujo(doc, arena, stm, KF_MAX_PROG_BYTES, &n);
-    return kf_prog_abrir(c, p, datos, n, pista);
+    return kf_prog_abrir(c, p, datos, n, false, pista);
 }
 
 /* Abre el programa (se queda con `datos`). NULL si no se reconoce. */
-static kf_prog *kf_prog_abrir(struct bp_kf_cache *c, kf_prog *p, uint8_t *datos, size_t n, int pista) {
+static kf_prog *kf_prog_abrir(struct bp_kf_cache *c, kf_prog *p, const uint8_t *datos, size_t n, bool proyectado,
+                              int pista) {
     if (!datos) return NULL;
     kfp_fuente *fp = kfp_abrir(datos, n, pista);
     if (!fp) {
-        free(datos);
+        kf_soltar(datos, n, proyectado);
         return NULL;
     }
     int ng = kfp_n_glifos(fp);
     p->g = (kf_glifo **)calloc((size_t)ng, sizeof(kf_glifo *));
     if (!p->g) {
         kfp_cerrar(fp);
-        free(datos);
+        kf_soltar(datos, n, proyectado);
         return NULL;
     }
     p->datos = datos;
     p->n = n;
+    p->proyectado = proyectado;
     p->fp = fp;
     p->n_glifos = ng;
     c->bytes += n;
@@ -928,36 +937,18 @@ static void kf_cargar_compuesta(bp_doc *doc, bp_arena *arena, const bp_val *fd, 
 }
 
 /* ------------------------------------------------------------------------- fuentes del sistema */
-/* Lee entero un fichero de fuente del sistema, con tope de tamaño. */
-static uint8_t *kf_leer_fichero(const char *ruta, size_t *n_out) {
-    *n_out = 0;
-    FILE *fh = fopen(ruta, "rb");
-    if (!fh) return NULL;
-    uint8_t *buf = NULL;
-    long sz = (fseek(fh, 0, SEEK_END) == 0) ? ftell(fh) : -1;
-    if (sz > 0 && (size_t)sz <= KF_MAX_PROG_BYTES && fseek(fh, 0, SEEK_SET) == 0) {
-        buf = (uint8_t *)malloc((size_t)sz);
-        if (buf && fread(buf, 1, (size_t)sz, fh) == (size_t)sz) {
-            *n_out = (size_t)sz;
-        } else {
-            free(buf);
-            buf = NULL;
-        }
-    }
-    fclose(fh);
-    return buf;
-}
-
 static kf_prog *kf_prog_sistema(struct bp_kf_cache *c, const char *dir, int cara) {
     if (!c->sistema_probada[cara]) {
         c->sistema_probada[cara] = true;
         char ruta[1024];
         int k = snprintf(ruta, sizeof(ruta), "%s/%s", dir, kf_ficheros[cara]);
         size_t n = 0;
-        uint8_t *datos = (k > 0 && (size_t)k < sizeof(ruta)) ? kf_leer_fichero(ruta, &n) : NULL;
+        /* proyectado y no leído: de un fichero de casi 1 MB solo se tocan las tablas y los glifos usados */
+        const uint8_t *datos =
+            (k > 0 && (size_t)k < sizeof(ruta)) ? bp_proyectar_lectura(ruta, KF_MAX_PROG_BYTES, &n) : NULL;
         kf_prog *p = datos ? kf_prog_nuevo(c, 0) : NULL;
-        if (p) c->sistema[cara] = kf_prog_abrir(c, p, datos, n, KFP_PISTA_SFNT);
-        else free(datos);
+        if (p) c->sistema[cara] = kf_prog_abrir(c, p, datos, n, true, KFP_PISTA_SFNT);
+        else kf_soltar(datos, n, true);
     }
     return c->sistema[cara];
 }
