@@ -912,6 +912,7 @@ typedef struct bp_image_info {
     bp_cs_type cs_type;
     bp_cs_type base_cs;
     bool is_mask;
+    float mask_rgb[3]; /* color con que pinta una ImageMask (el de relleno; negro si no se da) */
     int hival;
     uint8_t palette[256 * 3];
     double dmin[4];
@@ -3005,9 +3006,9 @@ static inline void bp_sample_decoded_pixel(const uint8_t *raw, size_t raw_len, s
     }
 
     if (info->is_mask) {
-        *out_r = 0.0f;
-        *out_g = 0.0f;
-        *out_b = 0.0f;
+        *out_r = info->mask_rgb[0];
+        *out_g = info->mask_rgb[1];
+        *out_b = info->mask_rgb[2];
         *out_a = 1.0f - bp_clampf((float)vals[0], 0.0f, 1.0f);
         return;
     }
@@ -3157,11 +3158,21 @@ static void *bp_render_normal_worker(void *arg) {
 int bp_render_image_xobject(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
                             bp_mat ctm, float alpha, bp_blend_mode bm,
                             bp_surface *surf, int num_threads) {
+    return bp_render_image_xobject_fill(doc, arena, img_stm, ctm, alpha, bm, surf, num_threads, NULL);
+}
+
+/* Como bp_render_image_xobject; una ImageMask (stencil) pinta con fill_rgb (ISO 32000-1, 8.9.6.2). */
+int bp_render_image_xobject_fill(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
+                                 bp_mat ctm, float alpha, bp_blend_mode bm,
+                                 bp_surface *surf, int num_threads, const float *fill_rgb) {
     if (!doc || !img_stm || !surf || (!surf->rgba && !surf->rgba8_direct) || surf->w <= 0 || surf->h <= 0) return -1;
     if (alpha <= 0.0f) return 0;
 
     bp_image_info info;
     if (!bp_parse_image_info(doc, arena, img_stm, &info)) return -1;
+    if (info.is_mask && fill_rgb) {
+        for (int c = 0; c < 3; c++) info.mask_rgb[c] = bp_clampf(fill_rgb[c], 0.0f, 1.0f);
+    }
 
     /* Compute destination bounding box on surf from unit square [0..1]^2 */
     double xs[4], ys[4];

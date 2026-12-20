@@ -516,6 +516,9 @@ int64_t bp_doc_read_bytes(bp_doc *doc, uint8_t *dst, size_t want, size_t off);
 int bp_render_image_xobject(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
                             bp_mat ctm, float alpha, bp_blend_mode bm,
                             bp_surface *surf, int num_threads);
+int bp_render_image_xobject_fill(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
+                                 bp_mat ctm, float alpha, bp_blend_mode bm,
+                                 bp_surface *surf, int num_threads, const float *fill_rgb);
 
 /* bp_ps.c */
 typedef struct bp_ps_func bp_ps_func;

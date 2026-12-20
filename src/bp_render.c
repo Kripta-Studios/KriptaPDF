@@ -3088,7 +3088,8 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
                         float *irgba = (float *)calloc(npx * 4u, sizeof(float));
                         if (irgba) {
                             bp_surface isurf = {surf->w, surf->h, irgba, false, NULL};
-                            bp_render_image_xobject(doc, arena, xobj, gs->ctm, 1.0f, BP_BM_NORMAL, &isurf, num_threads);
+                            bp_render_image_xobject_fill(doc, arena, xobj, gs->ctm, 1.0f, BP_BM_NORMAL, &isurf, num_threads,
+                                                         gs->fill_rgb);
                             float *lum = bp_render_smask_lum(doc, arena, fc, gs->smask_dict, resources,
                                                              gs->smask_ctm, gs->clip_mask, surf->w, surf->h,
                                                              num_threads, depth);
@@ -3097,7 +3098,8 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
                             free(irgba);
                         }
                     } else {
-                        bp_render_image_xobject(doc, arena, xobj, gs->ctm, gs->fill_alpha, gs->bm, surf, num_threads);
+                        bp_render_image_xobject_fill(doc, arena, xobj, gs->ctm, gs->fill_alpha, gs->bm, surf, num_threads,
+                                                 gs->fill_rgb);
                     }
                 } else if (bp_val_is_name(sub, "Form")) {
                     if (bp_form_bbox_screen_bounds(doc, arena, xobj->u.stream.dict, gs->ctm,
