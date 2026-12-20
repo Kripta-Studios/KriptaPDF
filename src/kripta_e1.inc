@@ -834,7 +834,7 @@ static void kp_cadena(e1_low *L, const int *out_v, int n_out) {
 
 /* KP16 (Kripta Studios, 2026-12-20). Idea de origen: BoquitaPDF 1.5.0 (AlekJulM, MIT) hace las rondas del
  * enigma en carriles NEON de 16 bits con una prueba exhaustiva de que nada desborda. Este código es propio:
- * no se ha leído ni traducido el de BoquitaPDF (ver kret_port/CREDITOS.md).
+ * no se ha leído ni traducido el de BoquitaPDF (ver NOTICE).
  *
  * Representación: cada valor de la cadena es un int16 v en [-B, B] con v = valor exacto (mod p), p = D impar.
  * Ronda (x, y) -> (y, x + y^2 + k mod p), en aritmética de 16 bits con vuelta (mod 2^16):
@@ -1689,7 +1689,7 @@ static e1_prog *e1_from_ast(const ps_ast_node *root, const bp_ps_func *fn) {
 
 /* KP16: clase QoS «interactiva» (macOS) para el hilo que compila una función grande y para los que hacen
  * trozos, una vez por hilo. Sin ella el planificador del M6 da a estos hilos menos núcleos rápidos: en el
- * enigma, 27 ms más (datos16/tiempos16_qos.jsonl). Solo cambia dónde corren los hilos, no qué calculan. */
+ * enigma, 27 ms más. Solo cambia dónde corren los hilos, no qué calculan. */
 #if defined(__APPLE__)
 #include <pthread/qos.h>
 static void kp16_qos_alta(void) {
