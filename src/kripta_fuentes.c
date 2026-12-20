@@ -793,8 +793,9 @@ static void kf_cargar_simple(bp_doc *doc, bp_arena *arena, const bp_val *fd, con
         int64_t first = bp_val_int(bp_dict_get_resolved(doc, arena, fd, "FirstChar"), 0);
         double falta = kf_num_ok(desc ? bp_dict_get_resolved(doc, arena, desc, "MissingWidth") : NULL, 0.0);
         for (int c = 0; c < 256; c++) {
-            int64_t i = (int64_t)c - first;
-            if (i >= 0 && i < wv->u.arr.len) {
+            /* c - first sin desbordar: /FirstChar puede valer INT64_MIN (un real enorme y negativo) */
+            uint64_t i = (uint64_t)c - (uint64_t)first;
+            if (first <= c && i < (uint64_t)wv->u.arr.len) {
                 bp_val *v = bp_resolve(doc, arena, wv->u.arr.items[i]);
                 f->ancho[c] = (float)(kf_num_ok(v, 0.0) / 1000.0);
             } else {
