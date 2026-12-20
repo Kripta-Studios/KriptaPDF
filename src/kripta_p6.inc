@@ -216,18 +216,6 @@ static BP_P6_NOINLINE void bp_p6_k_mul_clip(const bp_p6_arg *p, size_t i0, size_
 }
 
 
-/* Fondo de la página (bp_render_page) */
-static BP_P6_NOINLINE void bp_p6_k_fondo(const bp_p6_arg *p, size_t i0, size_t i1) {
-    float *rgba_f = p->f;
-    const float *bg = p->bg;
-    for (size_t i = i0; i < i1; i++) {
-        rgba_f[i * 4u + 0u] = bg[0];
-        rgba_f[i * 4u + 1u] = bg[1];
-        rgba_f[i * 4u + 2u] = bg[2];
-        rgba_f[i * 4u + 3u] = bg[3];
-    }
-}
-
 typedef struct bp_p6_reparto {
     bp_p6_nucleo k;
     const bp_p6_arg *a;

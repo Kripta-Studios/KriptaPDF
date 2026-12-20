@@ -5458,6 +5458,7 @@ static void render_sh1_rows(const sh_type1_ctx *ctx, int y0, int y1) {
     }
 }
 
+#if !defined(KRIPTA_OF1_SH1P) /* con OF1_SH1P las filas las reparte of1_sh1_trozo */
 static void *sh1_worker(void *arg) {
     sh_type1_ctx *ctx = ((sh_type1_job *)arg)->ctx;
     int h = ctx->surf->h;
@@ -5485,6 +5486,7 @@ static void *sh1_worker(void *arg) {
     }
     return NULL;
 }
+#endif
 
 #ifdef KRIPTA_OF1_SH1P
 /* OF1_SH1P: el trozo k son las filas [2k, 2k+2) (las mismas parejas que toma sh1_worker de K0

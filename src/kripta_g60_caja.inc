@@ -524,27 +524,4 @@ static int g60_caja_columnas_kret(int64_t img_w, int dst_w, const int *span_s, c
     return 1;
 }
 
-/* AREA en un eje: n fuente, m salida (1 <= m <= n), celda de la imagen 0 en el destino = base.
- * Elemento j (cubre [j*m, (j+1)*m) en unidades de 1/m; la celda i cubre [i*n, (i+1)*n)):
- * celda base + floor(j*m/n) con peso min((j+1)m, (i+1)n) - j*m (m si es entero) y, si el peso
- * es menor que m, la celda siguiente con el resto. */
-static void g60_caja_eje_area(int64_t n, int64_t m, int base, int32_t *celda, uint32_t *peso) {
-    for (int64_t j = 0; j < n; j++) {
-        int64_t i = (j * m) / n;
-        int64_t fin = (i + 1) * n;
-        int64_t hasta = (j + 1) * m;
-        celda[j] = (int32_t)(base + i);
-        peso[j] = hasta <= fin ? (uint32_t)m : (uint32_t)(fin - j * m);
-    }
-}
-
-/* AREA: tramos de columnas enteras de la misma celda (las partidas forman tramo de una). */
-static void g60_caja_tramos_area(int64_t img_w, uint32_t ow, const int32_t *box_of, const uint32_t *wa,
-                                 int32_t *run_end) {
-    for (int64_t col = img_w - 1; col >= 0; col--)
-        run_end[col] = (wa[col] == ow && col + 1 < img_w && wa[col + 1] == ow && box_of[col + 1] == box_of[col])
-                           ? run_end[col + 1]
-                           : (int32_t)(col + 1);
-}
-
 #endif /* BP_G60_CAJA_INC */
