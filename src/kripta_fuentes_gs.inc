@@ -32,6 +32,35 @@ static void bp_kf_fin_texto(bp_gstate *gs, bp_surface *surf) {
     bp_path_free(&r->ruta);
 }
 
+/* Pinta el contorno de una cadena (en el espacio de usuario) con el relleno y el trazo del estado. Con A70
+ * activo se encola en sus bandas como cualquier trayecto; lo que no quepa se pinta aquí tras vaciar la cola. */
+static void bp_kf_pintar(const bp_gstate *gs, const bp_path *ruta, bool rellena, bool traza, double grosor,
+                         bp_surface *surf) {
+#ifdef KRIPTA_A70 /* A70 */
+    if (a70_tls) {
+        a70_reg *r = a70_tls;
+        bp_gstate g = *gs;
+        g.line_width = grosor;
+        if (rellena && a70_try_fill(r, &g, ruta, false, surf, 1)) rellena = false;
+        if (traza && !rellena && a70_try_stroke(r, &g, ruta, surf)) traza = false;
+        if (!rellena && !traza) return;
+        a70_direct_begin(r, 4);
+        bp_kf_pintar(gs, ruta, rellena, traza, grosor, surf);
+        a70_direct_end(r);
+        return;
+    }
+#endif /* A70 */
+    if (rellena) {
+        bp_rast_fill_path(ruta, gs->ctm, false, gs->fill_rgb[0], gs->fill_rgb[1], gs->fill_rgb[2], gs->fill_alpha,
+                          gs->bm, gs->clip_mask, surf, 1);
+    }
+    if (traza) {
+        bp_rast_stroke_path(ruta, gs->ctm, grosor, gs->line_cap, gs->line_join, gs->miter_limit, gs->dash_arr,
+                            gs->dash_len, gs->dash_phase, gs->stroke_rgb[0], gs->stroke_rgb[1], gs->stroke_rgb[2],
+                            gs->stroke_alpha, gs->bm, gs->clip_mask, surf, 1);
+    }
+}
+
 /* Fuente de la fuente actual del estado gráfico (búsqueda perezosa): su programa o una cara del sistema; NULL
  * si no se puede dibujar con este módulo. */
 static inline const bp_kf_fuente *bp_kf_actual(bp_doc *doc, bp_gstate *gs) {
@@ -92,21 +121,7 @@ static void bp_kf_dibujar(bp_doc *doc, bp_gstate *gs, const uint8_t *bytes, size
     bool hubo = false;
     bp_kf_trazar(gs->kf, bytes, len, &e, (lienzo && (rellena || traza || recorta)) ? &ruta : NULL, &dx, &dy, &hubo);
 
-    if (ruta.pt_len > 0 && (rellena || traza)) {
-#ifdef KRIPTA_A70 /* A70 */
-        if (bp_a70_text_tls) bp_a70_text_tls->barrier(bp_a70_text_tls->ctx);
-#endif /* A70 */
-        if (rellena) {
-            bp_rast_fill_path(&ruta, gs->ctm, false, gs->fill_rgb[0], gs->fill_rgb[1], gs->fill_rgb[2],
-                              gs->fill_alpha, gs->bm, gs->clip_mask, surf, 1);
-        }
-        if (traza) {
-            bp_rast_stroke_path(&ruta, gs->ctm, grosor, gs->line_cap, gs->line_join, gs->miter_limit,
-                                gs->dash_arr, gs->dash_len, gs->dash_phase, gs->stroke_rgb[0],
-                                gs->stroke_rgb[1], gs->stroke_rgb[2], gs->stroke_alpha, gs->bm,
-                                gs->clip_mask, surf, 1);
-        }
-    }
+    if (ruta.pt_len > 0 && (rellena || traza)) bp_kf_pintar(gs, &ruta, rellena, traza, grosor, surf);
     if (recorta && lienzo && hubo) {
         bp_kf_recorte *r = &bp_kf_rec_tls;
         if (!r->activo || r->w != surf->w || r->h != surf->h) {

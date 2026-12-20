@@ -23,10 +23,11 @@
  *     primitive evaluates each pixel from its own row (see bp_a70_stroke_band).
  *   - RECTS: bp_k42_worker (already exact against bp_rect_batch_paint_*) on the band,
  *     with a per-worker coverage plane whose band rows are zeroed after each use.
+ * Text outlines are queued as FILL and STROKE like any path.
  * Anything else that reaches the surface (patterns, soft masks, shadings, XObjects,
- * text, wide strokes, huge paths, K27 paths, other surfaces) takes
+ * wide strokes, huge paths, K27 paths, other surfaces) takes
  * the current route: drain the log (every worker has painted everything queued), clear
- * the thread-local hooks, run the K0 call on the coordinator, restore the hooks.
+ * the thread-local registry, run the K0 call on the coordinator, restore it.
  * Clip masks: the coordinator still builds them (they are state, not surface). A mask
  * referenced by queued operations is never written or freed in place: a new clip on an
  * owned mask is applied to a copy (copy-on-write), and masks released by Q are retired
@@ -140,7 +141,6 @@ struct a70_reg {
     uint64_t seq;
     size_t unpub_bytes;
     uint32_t unpub_ops;
-    bp_a70_text_hooks hooks;
     /* shared, under mu */
     a70_blk *tail_blk;
     size_t tail_off;
@@ -253,12 +253,10 @@ static void a70_direct_begin(a70_reg *r, int why) {
     (void)why;
     a70_drain(r);
     a70_tls = NULL;
-    bp_a70_text_tls = NULL;
 }
 
 static void a70_direct_end(a70_reg *r) {
     a70_tls = r;
-    bp_a70_text_tls = &r->hooks;
 }
 
 /* ---- coordinator side: recording ---- */
@@ -443,11 +441,6 @@ static bool a70_try_rects(a70_reg *r, const struct bp_rect_batch *rb, const bp_g
            rb->use_f32 ? (const void *)rb->rects : (const void *)rb->rects16, bytes);
     a70_commit(r, op);
     return true;
-}
-
-static void a70_barrier_cb(void *vctx) {
-    a70_reg *r = (a70_reg *)vctx;
-    a70_drain(r);
 }
 
 /* Free (or retire, while queued operations may still read it) a clip mask. */
@@ -684,8 +677,6 @@ static a70_reg *a70_start(bp_doc *doc, bp_surface *surf, int num_threads, uint64
     r->first = r->cur = r->tail_blk = b0;
     r->bytes_live = acct;
     r->n_live_blocks = 1;
-    r->hooks.ctx = r;
-    r->hooks.barrier = a70_barrier_cb;
     for (int i = 0; i < nw; i++) {
         if (bp_pthread_create_small(&r->w[i].tid, a70_worker_main, &r->w[i]) != 0) {
             pthread_mutex_lock(&r->mu);
@@ -700,7 +691,6 @@ static a70_reg *a70_start(bp_doc *doc, bp_surface *surf, int num_threads, uint64
         r->w[i].started = true;
     }
     a70_tls = r;
-    bp_a70_text_tls = &r->hooks;
     return r;
 }
 
@@ -717,7 +707,6 @@ static void a70_stop(a70_reg *r, int page_idx) {
         if (r->w[i].started) pthread_join(r->w[i].tid, NULL);
     }
     a70_tls = NULL;
-    bp_a70_text_tls = NULL;
     /* Every worker is at the tail: all earlier blocks are gone; free what is left. */
     a70_blk *bk = r->cur;
     pthread_mutex_lock(&r->mu);

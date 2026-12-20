@@ -3637,12 +3637,6 @@ bool bp_a70_stroke_band(const bp_path *path, bp_mat ctm,
     return true;
 }
 #endif /* A70 */
-#ifdef KRIPTA_A70 /* A70 */
-/* A70 (Kripta Studios, 2026-12-18, AGPL-3.0-only). Text hook of the coordinating thread
- * (NULL on every other thread and whenever no A70 registry is active). */
-_Thread_local const bp_a70_text_hooks *bp_a70_text_tls = NULL;
-#endif /* A70 */
-
 #if defined(KRIPTA_C1)
 /* C1 (Kripta Studios, 2026-12-19): lote diferido de recortes y rellenos. */
 #include "kripta_c1_rast.inc"

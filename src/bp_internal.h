@@ -731,13 +731,6 @@ bool bp_a70_stroke_band(const bp_path *path, bp_mat ctm,
                         float r, float g, float b, float a, bp_blend_mode bm,
                         const uint8_t *clip_mask, bp_surface *surf, int band_y0, int band_y1,
                         bool check_only, double *half_w_out);
-/* Text hook, set only on the coordinating thread while its registry is active. barrier()
- * drains the queue, so the caller may paint the text directly. */
-typedef struct bp_a70_text_hooks {
-    void *ctx;
-    void (*barrier)(void *ctx);
-} bp_a70_text_hooks;
-extern _Thread_local const bp_a70_text_hooks *bp_a70_text_tls;
 #endif /* A70 */
 /* bp_render.c */
 int bp_exec_content_stream(bp_doc *doc, bp_arena *arena,

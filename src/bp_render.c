@@ -2775,7 +2775,7 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
                             uint32_t op_code) {
 #ifdef KRIPTA_A70 /* A70 */
     /* The only cold operators that reach the surface without bp_paint_fill/_stroke or the
-     * text hooks: run them on the coordinator after a drain, with the hooks cleared. */
+     * text painting: run them on the coordinator after a drain, with the registry cleared. */
     if (a70_tls && (op_code == BP_OP2('s', 'h') || op_code == BP_OP2('D', 'o'))) {
         a70_reg *a70r = a70_tls;
         a70_direct_begin(a70r, 3);
