@@ -4,11 +4,11 @@ Motor de renderizado de PDF en C11, de Kripta Studios, preparado para [PDF Arena
 
 **KriptaPDF es una obra derivada de [kret-pdf-engine](https://github.com/no0bie/kret-pdf-engine), de no0bie.** El mérito de la base (parser, filtros, intérprete de contenidos, rasterizador y compilador de funciones PostScript) es de su autor. Nuestro trabajo son las capas de rendimiento y exactitud que se añaden encima, más algunas piezas adaptadas de una versión posterior de kret-pdf-engine. Todo se detalla en [NOTICE](NOTICE). Se distribuye bajo la misma licencia, **AGPL-3.0-only** ([LICENSE](LICENSE)).
 
-El README original de kret-pdf-engine, con la arquitectura del motor y la API en C, está en [README.kret-pdf-engine.md](README.kret-pdf-engine.md). Los nombres internos (`kret_pdf_engine`, `bp_*`) se mantienen para no romper la API ni los adaptadores.
+El README original de kret-pdf-engine, con la arquitectura del motor y la API en C, está en [README.kret-pdf-engine.md](README.kret-pdf-engine.md) (su apartado «With Make» no aplica aquí: KriptaPDF se compila solo con CMake). Los nombres internos (`kret_pdf_engine`, `bp_*`) se mantienen para no romper la API ni los adaptadores.
 
 ## Qué añade
 
-Todas las aportaciones van detrás de macros `KRIPTA_*`, activadas por plataforma en `src/kripta_profile.h` y descritas en [KX.md](KX.md) y [STACK.md](STACK.md). Con `-DKRIPTA_BASELINE` se compila el comportamiento de kret-pdf-engine v0.1.0. Entre ellas:
+Todas las aportaciones van detrás de macros `KRIPTA_*`. Se activan por plataforma en un único sitio, [`src/kripta_profile.h`](src/kripta_profile.h), que también resume qué hace cada una: en Mac arm64 (la build de Arena) todas; en Linux x86_64, la descompresión paralela y el índice; en el resto, ninguna. Con `-DKRIPTA_BASELINE` se compila el comportamiento de kret-pdf-engine v0.1.0. Entre ellas:
 
 - detección de ciclos exacta, por igualdad de bits, en las funciones PostScript tipo 4, sin tolerancias;
 - núcleos NEON con reducción perezosa para recurrencias modulares con clave;
@@ -25,7 +25,14 @@ cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --parallel
 ```
 
-Se enlaza como el objetivo CMake `kret_pdf_engine::kret_pdf_engine` (`FetchContent` o `find_package`). Solo depende de `zlib`, `libm` y `pthreads`; libdeflate va incluida en `third_party/`.
+Se enlaza como el objetivo CMake `kret_pdf_engine::kret_pdf_engine` (`FetchContent` o `find_package`). Solo depende de `zlib`, `libm` y `pthreads`; libdeflate 1.24 va incluida en `third_party/`.
+
+Opciones de libdeflate (`cmake/kripta_kx.cmake`; sin red):
+
+- sin opciones: se compila la copia de `third_party/libdeflate` (lo que usa Arena);
+- `-DKRIPTA_LIBDEFLATE_HEADER=/ruta/libdeflate.h -DKRIPTA_LIBDEFLATE_LIBRARY=/ruta/libdeflate.a`: otra libdeflate 1.24 estática;
+- `-DKRIPTA_LIBDEFLATE_VENDOR=OFF`: sin libdeflate, y por tanto sin el índice K3/K7/K20;
+- `-DKRIPTA_REQUIRE_LIBDEFLATE=ON`: error de configuración si no hay libdeflate.
 
 Variables de entorno que lee el motor: `KRET_PDF_THREADS` (número de hilos) y `KRET_PDF_MEM_MB` (límite de memoria).
 

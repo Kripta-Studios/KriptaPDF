@@ -38,6 +38,6 @@ GNU Affero General Public License v3.0 only (AGPL-3.0-only). El texto completo e
    - Licencia: MIT (COPYING.libdeflate y third_party/libdeflate/COPYING)
 
 4. Contribuciones de Kripta Studios
-   - Todos los cambios sobre kret-pdf-engine v0.1.0 marcados con macros KRIPTA_* (ver src/kripta_profile.h
-     y KX.md), también bajo AGPL-3.0-only.
+   - Todos los cambios sobre kret-pdf-engine v0.1.0 marcados con macros KRIPTA_* (ver src/kripta_profile.h),
+     también bajo AGPL-3.0-only.
    - La idea de K6 se acredita a Parker Loflin.
