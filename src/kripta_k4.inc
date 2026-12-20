@@ -31,10 +31,6 @@
  *
  * Macros:
  *   KRIPTA_K4            activa todo esto (sin ella el fichero no se incluye).
- *   KRIPTA_K4_DENSITY=N  (1 por defecto; 2 o 3) tramos especulativos por ola
- *                        = N*(nthreads-1), mismo volumen de ola y t0_chunk.
- *   KRIPTA_K4_LANES=1    control A/A: mismo plan/geometria, cada par se
- *                        decodifica A y luego B con pf_spec_and_zng_decode.
  *
  * K35 (Kripta Studios, 2026-12-18, AGPL-3.0-only; opcional, -DKRIPTA_K35
  * junto a -DKRIPTA_K4): prologo con marcadores dentro de los carriles. El
@@ -51,15 +47,6 @@
  *                         (1 por defecto: van por pf_k4_drive en solitario).
  */
 
-#ifndef KRIPTA_K4_DENSITY
-#define KRIPTA_K4_DENSITY 1
-#endif
-#ifndef KRIPTA_K4_LANES
-#define KRIPTA_K4_LANES 2   /* 1 = control A/A: pares en serie con la ruta original */
-#endif
-#if KRIPTA_K4_DENSITY < 1 || KRIPTA_K4_DENSITY > 3
-#error "KRIPTA_K4_DENSITY debe ser 1, 2 o 3"
-#endif
 #ifdef KRIPTA_K35
 #ifndef KRIPTA_K35_MIN_OUT
 #define KRIPTA_K35_MIN_OUT 0
@@ -1089,13 +1076,6 @@ static void pf_k4_decode_pair(pf_pool *pool, int ka, int kb, const size_t *local
         return;
     }
     PF_K4_DADD(PF_K4_D_U_PAIR, 1);
-#if KRIPTA_K4_LANES < 2
-    /* Control A/A del reparto: mismo plan y geometria, sin ILP. */
-    pf_decode_one_spec_chunk(pool, ka, local_stops);
-    pf_decode_one_spec_chunk(pool, kb, local_stops);
-    PF_K4_DADD(PF_K4_D_PAIR_OUT, (ca->err == 0 ? ca->out_len : 0) + (cb->err == 0 ? cb->out_len : 0));
-    return;
-#endif
 
     pf_k4_dec A, B;
     pf_k4_dec_init(&A, pool, ka, local_stops);

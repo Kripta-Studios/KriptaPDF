@@ -162,9 +162,6 @@ static void bz_muestras(const bp_pat_node *p, double wu, double wv, double du, d
 /* Muestras ks..ke dentro de una sola celda de p; (wu, wv): la muestra ks, envuelta. */
 static void bz_celda(const bp_pat_node *p, double wu, double wv, double du, double dv, double idu, double idv,
                      double pstep, int ks, int ke, bz_fila *px, int prof) {
-#ifdef BZ_CONTAR
-    BZ_CONTAR;
-#endif
     int fa, fb;
     const bool oblicua = du != 0.0 && dv != 0.0;
     const double nrel = (double)(ke - ks);

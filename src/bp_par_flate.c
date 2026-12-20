@@ -2483,13 +2483,6 @@ int bp_par_flate_run(const bp_par_flate_opts *opts, uint64_t *total_out_bytes) {
     const bool k4_on = use_ws && (opts->on_wave != NULL);
     const int k4_base_chunks = n_chunks;
     (void)k4_base_chunks;
-#if KRIPTA_K4_DENSITY > 1
-    if (k4_on) {
-        int nc = 1 + KRIPTA_K4_DENSITY * (nthreads - 1);
-        if (nc > PF_MAX_CHUNKS) nc = PF_MAX_CHUNKS;
-        if (nc > n_chunks) n_chunks = nc;
-    }
-#endif
 #endif
 
     pool->num_threads = nthreads;
@@ -2534,20 +2527,6 @@ int bp_par_flate_run(const bp_par_flate_opts *opts, uint64_t *total_out_bytes) {
     /* Thread 0 runs libz/zlib-ng Z_NO_FLUSH (~1.5x faster than speculative uint16 decode) */
 #if defined(KRIPTA_KX_MAC) /* KX */
     size_t t0_chunk = use_ws ? (sub_chunk * (opts->on_wave ? 3u : 2u)) : (sub_chunk + sub_chunk / 2u);
-#if defined(KRIPTA_K4) && KRIPTA_K4_DENSITY > 1
-    /* Mismo volumen especulativo por ola y mismo t0_chunk, repartido en mas
-     * tramos. Si el tramo bajara del minimo original (256 KiB) se conserva la
-     * geometria original (degradacion conservadora). */
-    if (n_chunks != k4_base_chunks) {
-        size_t k4_vol = (size_t)(k4_base_chunks - 1) * sub_chunk;
-        size_t k4_sub = k4_vol / (size_t)(n_chunks - 1);
-        if (k4_sub >= 256u * 1024u) {
-            sub_chunk = k4_sub;
-        } else {
-            n_chunks = k4_base_chunks;
-        }
-    }
-#endif
 #else /* KX */
     size_t t0_chunk = use_ws ? (sub_chunk * 2u) : (sub_chunk + sub_chunk / 2u);
 #endif /* KX */
@@ -2573,9 +2552,6 @@ int bp_par_flate_run(const bp_par_flate_opts *opts, uint64_t *total_out_bytes) {
      * el numero de trabajadores o tramos. Cociente y resto evitan
      * desbordar size_t, incluso para tamanos no divisibles por 16. */
     if (k4_on
-#if KRIPTA_K4_DENSITY > 1
-        && n_chunks > k4_base_chunks
-#endif
     ) {
         const size_t k28_sub = (sub_chunk / 16u) * KRIPTA_K28 +
                                ((sub_chunk % 16u) * KRIPTA_K28) / 16u;

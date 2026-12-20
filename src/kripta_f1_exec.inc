@@ -12,11 +12,10 @@
  *    con igualdad de bits. Si se repite, lo que queda es periódico: se saltan los periodos enteros
  *    que caben y los contadores (huecos que solo suman constantes y nadie lee) avanzan lo medido en
  *    un periodo, solo si todo es entero y cabe en 2^53 (así la suma es exacta); el resto se ejecuta.
- * Con F1B_SIN=0 el resultado es bit a bit el de ejecutar todas las vueltas con este IR, que hace las
- * mismas operaciones que el intérprete (sin FMA, mismas guardas y la misma libm).
+ * El IR hace las mismas operaciones que el intérprete (sin FMA, mismas guardas), salvo el seno:
  *
- * F1B (2026-12-19), por omisión:
- *  - F1B_SIN=1: sin y cos propios y vectorizables (pocos ULP de libm; no los mismos bits que libm);
+ * F1B (2026-12-19):
+ *  - sin y cos propios y vectorizables (f1_sin_fast: pocos ULP de libm; no los mismos bits que libm);
  *  - R2 (empaque_e1, 2026-12-19): Brent compara siempre los bits (antes, F1B_TOL=1e-9 admitía |a - b| <= 1e-9·|a|);
  *  - exactos: cota barata de |sin|,|cos| que descarta antes de calcular «c < sin·sin» (F1B_FILTRO),
  *    ventana de Brent con razón 9/8 (F1B_PWS), contador global de vueltas, instantáneas por
@@ -89,7 +88,7 @@ static inline double f1_trig_bound(double x, int cos_) {
     return ok ? v : 2.0;
 }
 
-/* F1B_SIN (por defecto 1): sin y cos en grados propios, sin llamar a libm, para |x·π/180| <= 1e5.
+/* sin y cos en grados propios, sin llamar a libm, para |x·π/180| <= 1e5.
  * Mismo argumento en radianes que el intérprete (x·π/180 redondeado), reducción de Cody y Waite en
  * tres partes con fma (no se puede reasociar) y los polinomios de fdlibm en |r| <= π/4: error de
  * pocos ULP frente a libm, no los mismos bits. Sin ramas: el compilador lo vectoriza (NEON en
@@ -99,9 +98,6 @@ static inline double f1_trig_bound(double x, int cos_) {
 #endif
 #ifndef F1B_FILTRO
 #define F1B_FILTRO 1
-#endif
-#ifndef F1B_SIN
-#define F1B_SIN 1
 #endif
 static inline double f1_sin_fast(double x, int cos_) {
     double y = x * BP_PS_DEG_TO_RAD;
@@ -121,7 +117,6 @@ static inline double f1_sin_fast(double x, int cos_) {
 static inline bool f1_sin_fast_ok(double x) { return fabs(x * BP_PS_DEG_TO_RAD) <= 1e5; }
 
 static void f1_trig_all(double *restrict d, const double *x, int n, int cos_) {
-#if F1B_SIN
     int bad = 0;
     for (int l = 0; l < n; l++) {
         double a = x[l];
@@ -130,15 +125,9 @@ static void f1_trig_all(double *restrict d, const double *x, int n, int cos_) {
         d[l] = f1_sin_fast(ok ? a : 0.0, cos_);
     }
     if (bad) for (int l = 0; l < n; l++) if (!f1_sin_fast_ok(x[l])) d[l] = cos_ ? cos(x[l] * BP_PS_DEG_TO_RAD) : sin(x[l] * BP_PS_DEG_TO_RAD);
-#else
-    if (cos_) for (int l = 0; l < n; l++) d[l] = cos(x[l] * BP_PS_DEG_TO_RAD);
-    else for (int l = 0; l < n; l++) d[l] = sin(x[l] * BP_PS_DEG_TO_RAD);
-#endif
 }
 static inline double f1_trig1(double a, int cos_) {
-#if F1B_SIN
     if (f1_sin_fast_ok(a)) return f1_sin_fast(a, cos_);
-#endif
     return cos_ ? cos(a * BP_PS_DEG_TO_RAD) : sin(a * BP_PS_DEG_TO_RAD);
 }
 

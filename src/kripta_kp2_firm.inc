@@ -12,7 +12,7 @@
  *  - El contador sale de las marcas de vuelta, no de un vector.
  *  - Ventana de Brent creciente por carril (KP2_W0, KP2_WS), no fija de 64: ve periodos de cualquier longitud.
  *  - La trampa usa la cota de R2_JIT (empaque_e1), solo para descartar; la decisión exacta la toma el intérprete de
- *    F1 (f1_ir_list, con el mismo seno F1B_SIN que la ruta de referencia).
+ *    F1 (f1_ir_list, con el mismo seno f1_sin_fast que la ruta de referencia).
  *  - Al primer uso de cada tramo, autoprueba bit a bit contra el intérprete de F1 vuelta a vuelta (como
  *    r2_jit_probar); si algo no coincide, el tramo sigue por F2.
  * El paso que se reconoce (por la forma del IR, no por constantes ni número de vueltas):
@@ -225,7 +225,6 @@ static bool kp2_plan_paso(const f1_seq *s, const f1_unit *u, kp2_plan *p) {
 }
 
 static bool kp2_plan_trampa(const f1_seq *s, const f1_unit *u, kp2_plan *p) {
-#if F1B_FILTRO
     if (!u->sc || u->n_tr != 2 || u->n_out != 1 || u->post1 != u->body1 || !(u->pre0 <= u->preA && u->preA < u->post1)) return false;
     for (int c = 0; c < s->n_cnt; c++) if (u->cnt_on[c]) return false;
     const f1_out *ou = &u->out[0];
@@ -273,10 +272,6 @@ static bool kp2_plan_trampa(const f1_seq *s, const f1_unit *u, kp2_plan *p) {
     p->tlim = u->sc_c - 1e-7;
     p->tsgn = p->tlim > 0.0;
     return true;
-#else
-    (void)s; (void)u; (void)p;
-    return false;
-#endif
 }
 
 static bool kp2_planear(const f1_seq *s, kp2_plan *p) {
