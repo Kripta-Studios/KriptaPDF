@@ -23,7 +23,6 @@ typedef struct bp_p_trabajo {
     void *ctx;
     int m;
     atomic_int sig;
-    int cupo;          /* hilos del grupo que aún pueden unirse (P6) */
 } bp_p_trabajo;
 
 static void bp_p_correr(bp_p_trabajo *j) {
@@ -39,16 +38,6 @@ static void *bp_p_hilo_llamada(void *arg) {
     return NULL;
 }
 
-/* Ruta por llamada: como K0, nt-1 hilos nuevos y el llamador. */
-static void bp_p_por_llamada(bp_p_trabajo *j, int nt) {
-    pthread_t th[BP_P_GRUPO_MAX];
-    bool ok[BP_P_GRUPO_MAX] = {false};
-    for (int t = 1; t < nt; t++) ok[t] = bp_pthread_create_small(&th[t], bp_p_hilo_llamada, j) == 0;
-    bp_p_correr(j);
-    for (int t = 1; t < nt; t++) if (ok[t]) pthread_join(th[t], NULL);
-}
-
-
 void bp_p_repartir(bp_p_trozo_fn fn, void *ctx, int m, int nt) {
     if (m <= 0) return;
     if (nt > m) nt = m;
@@ -58,17 +47,14 @@ void bp_p_repartir(bp_p_trozo_fn fn, void *ctx, int m, int nt) {
     j.ctx = ctx;
     j.m = m;
     atomic_init(&j.sig, 0);
-    j.cupo = 0;
     if (nt <= 1) {
         bp_p_correr(&j);
         return;
     }
-    /* P6 + V4P: un solo grupo persistente, el de V4P. Las nt tareas reciben el
-     * mismo trabajo (tam = 0) y toman trozos del mismo contador atómico: cada trozo una sola vez, como arriba. Si el
-     * grupo está ocupado (llamada anidada u otro hilo), bp_v4_lanzar hace la ruta de K0 (un hilo por tarea). */
+    /* Grupo persistente de V4P: las nt tareas reciben el mismo trabajo (tam = 0) y toman trozos del mismo
+     * contador atómico: cada trozo una sola vez, como arriba. Si el grupo está ocupado (llamada anidada u otro
+     * hilo), bp_v4_lanzar hace la ruta de K0 (un hilo por tarea). */
     bp_v4_lanzar(bp_p_hilo_llamada, &j, 0, nt);
-    return;
-    bp_p_por_llamada(&j, nt);
 }
 
 #endif /* KRIPTA_P_HILOS_INC */
