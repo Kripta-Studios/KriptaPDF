@@ -6369,16 +6369,8 @@ typedef struct bp_k5_ctx {
     size_t scan_gate;      /* amortises seam rescans while feeding sequentially */
     size_t wave_gate;      /* K5_TOPE: lo mismo en las olas */
     bool fatal;            /* allocation failure: conservative stop, no repaint */
-    /* fallback / route counters */
-    unsigned long long n_waves, n_replay, n_seam_unclean, n_slot_raw;
-    unsigned long long bytes_par, bytes_seq, bytes_skip;
-    unsigned n_par_ok, n_par_rej, n_par_resume, n_seq, n_discontig, n_open_fail;
-    size_t seam_max;
 } bp_k5_ctx;
 
-static inline void bp_k5_note_seam(bp_k5_ctx *k) {
-    if (k->base.seam_len > k->seam_max) k->seam_max = k->base.seam_len;
-}
 
 #if defined(KRIPTA_K5_TOPE)
 /* K5_TOPE (Kripta Studios, 2026-12-19): una costura sin punto seguro de más de 1 MiB (flujo corrupto)
@@ -6402,7 +6394,6 @@ static int bp_k5_on_wave(uint64_t total_out_so_far, void *vctx) {
     bp_k5_ctx *k = (bp_k5_ctx *)vctx; /* vctx == &k->base, first member */
     bp_pbin_ctx *ctx = &k->base;
     int rc = 0;
-    k->n_waves++;
     for (int t = 0; t < ctx->n_slots; t++) {
         bp_pbin_slot *s = &ctx->slots[t];
         if (!s->active) continue;
@@ -6410,7 +6401,6 @@ static int bp_k5_on_wave(uint64_t total_out_so_far, void *vctx) {
         if (rc != 0) continue;
         if (s->global_off != k->consumed || s->head_off > s->raw_len ||
             s->tail_off > s->raw_len || s->head_off > s->tail_off) {
-            k->n_discontig++;
             rc = -1;
             continue;
         }
@@ -6420,7 +6410,6 @@ static int bp_k5_on_wave(uint64_t total_out_so_far, void *vctx) {
             rc = -1;
             continue;
         }
-        k->bytes_par += s->raw_len;
         bool tope = bp_k5_tope_salta(k); /* K5_TOPE */
         if (s->ok && !tope) {
             if (s->head_off > 0) {
@@ -6438,25 +6427,20 @@ static int bp_k5_on_wave(uint64_t total_out_so_far, void *vctx) {
                 size_t tlen = s->raw_len - s->tail_off;
                 if (tlen > 0) memcpy(ctx->seam_buf, s->raw + s->tail_off, tlen);
                 ctx->seam_len = tlen;
-                k->n_replay++;
                 k->consumed += s->raw_len;
-                bp_k5_note_seam(k);
                 continue;
             }
-            k->n_seam_unclean++;
             size_t rem_len = s->raw_len - s->head_off;
             if (rem_len > 0) {
                 memcpy(ctx->seam_buf + ctx->seam_len, s->raw + s->head_off, rem_len);
                 ctx->seam_len += rem_len;
             }
         } else {
-            k->n_slot_raw++;
             if (s->raw_len > 0) {
                 memcpy(ctx->seam_buf + ctx->seam_len, s->raw, s->raw_len);
                 ctx->seam_len += s->raw_len;
             }
         }
-        bp_k5_note_seam(k);
         bool dummy_clean = false;
         size_t safe_end = tope ? 0 : bp_pbin_scan_seam(ctx->seam_buf, ctx->seam_len, &dummy_clean);
         if (safe_end > 0) {
@@ -6503,8 +6487,6 @@ static void bp_k5_feed(bp_k5_ctx *k, const uint8_t *data, size_t len) {
     }
     memcpy(ctx->seam_buf + ctx->seam_len, data, len);
     ctx->seam_len = need;
-    k->bytes_seq += len;
-    bp_k5_note_seam(k);
     bp_k5_drain(k, false);
 }
 
@@ -6529,7 +6511,6 @@ static bool bp_k5_seq_segment(bp_k5_ctx *k, const bp_cr_seg *seg, uint8_t *blk,
     }
     bp_flate_stream *fs = bp_flate_stream_open(doc, seg->off, seg->len);
     if (!fs) {
-        k->n_open_fail++;
         return opened_already;
     }
     while (!k->fatal) {
@@ -6543,7 +6524,6 @@ static bool bp_k5_seq_segment(bp_k5_ctx *k, const bp_cr_seg *seg, uint8_t *blk,
                 skip -= d;
                 src += d;
                 got -= d;
-                k->bytes_skip += d;
             }
             if (got > 0) bp_k5_feed(k, src, got);
         }
@@ -6663,10 +6643,8 @@ static int bp_k5_exec_multi(bp_doc *doc, bp_arena *arena, const bp_val **stms, i
             if (ao == 0) {
                 opened = true;
                 need_seq = false;
-                k->n_par_ok++;
                 ao_hecho = true;
             } else if (ao == 2) {
-                k->n_par_resume++;
                 opened = (k->consumed > 0);
                 skip = k->consumed;
                 ao_hecho = true;
@@ -6700,17 +6678,14 @@ static int bp_k5_exec_multi(bp_doc *doc, bp_arena *arena, const bp_val **stms, i
             if (rc == 0) {
                 opened = true;
                 need_seq = false;
-                k->n_par_ok++;
             } else if (rc == 1 && k->consumed == 0) {
-                k->n_par_rej++;
+                /* rechazado antes de consumir nada: va entero por la ruta secuencial */
             } else {
-                k->n_par_resume++;
                 opened = (k->consumed > 0);
                 skip = k->consumed;
             }
         }
         if (need_seq && !k->fatal) {
-            k->n_seq++;
             opened = bp_k5_seq_segment(k, sg, blk, skip, opened);
         }
         if (opened && i + 1 < nseg) {

@@ -132,13 +132,11 @@ static void *ao_conductor(void *a) {
 static int ao_un_trozo(bp_k5_ctx *k, bp_pbin_slot *s) {
     bp_pbin_ctx *ctx = &k->base;
     s->active = false;
-    k->n_waves++;
     /* Como bp_k5_on_wave, salvo que head/tail solo se exigen si el trozo se tokenizó (s->ok): uno que no (imagen en
      * línea, binario) puede quedar con head_off > tail_off = 0 y va entero a la costura; K5 lo tomaba por
      * discontinuidad y seguía en serie el resto del segmento. */
     if (s->global_off != k->consumed ||
         (s->ok && (s->head_off > s->raw_len || s->tail_off > s->raw_len || s->head_off > s->tail_off))) {
-        k->n_discontig++;
         return -1;
     }
     size_t need = ctx->seam_len + s->raw_len;
@@ -146,7 +144,6 @@ static int ao_un_trozo(bp_k5_ctx *k, bp_pbin_slot *s) {
         k->fatal = true;
         return -1;
     }
-    k->bytes_par += s->raw_len;
     bool tope = bp_k5_tope_salta(k); /* K5_TOPE */
     if (s->ok && !tope) {
         if (s->head_off > 0) {
@@ -164,25 +161,20 @@ static int ao_un_trozo(bp_k5_ctx *k, bp_pbin_slot *s) {
             size_t tlen = s->raw_len - s->tail_off;
             if (tlen > 0) memcpy(ctx->seam_buf, s->raw + s->tail_off, tlen);
             ctx->seam_len = tlen;
-            k->n_replay++;
             k->consumed += s->raw_len;
-            bp_k5_note_seam(k);
             return 0;
         }
-        k->n_seam_unclean++;
         size_t rem_len = s->raw_len - s->head_off;
         if (rem_len > 0) {
             memcpy(ctx->seam_buf + ctx->seam_len, s->raw + s->head_off, rem_len);
             ctx->seam_len += rem_len;
         }
     } else {
-        k->n_slot_raw++;
         if (s->raw_len > 0) {
             memcpy(ctx->seam_buf + ctx->seam_len, s->raw, s->raw_len);
             ctx->seam_len += s->raw_len;
         }
     }
-    bp_k5_note_seam(k);
     bool dummy_clean = false;
     size_t safe_end = tope ? 0 : bp_pbin_scan_seam(ctx->seam_buf, ctx->seam_len, &dummy_clean);
     if (safe_end > 0) {
