@@ -271,6 +271,10 @@ struct bp_val {
     } u;
 };
 
+/* Flujo en memoria (imágenes en línea, kripta_inline.inc): u.stream.obj_num vale BP_STREAM_MEM y
+ * u.stream.data_off es la dirección de los datos (data_len bytes), no un desplazamiento en doc->data. */
+#define BP_STREAM_MEM (-0x4D454D)
+
 /* Compact 8-byte XRef entry:
  * bits 62..63: type (0=free, 1=uncompressed offset, 2=in ObjStm)
  * bits 20..61: 42-bit file offset (type 1) or objstm num (type 2)

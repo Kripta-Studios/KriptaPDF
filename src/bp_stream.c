@@ -790,7 +790,9 @@ uint8_t *bp_decode_stream(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, s
 
     size_t off = stm_val->u.stream.data_off;
     size_t len = stm_val->u.stream.data_len;
-    if (off > doc->data_len || len > doc->data_len - off) return NULL;
+    const uint8_t *mem = NULL;
+    if (stm_val->u.stream.obj_num == BP_STREAM_MEM) mem = (const uint8_t *)(uintptr_t)off;
+    else if (off > doc->data_len || len > doc->data_len - off) return NULL;
 
     const bp_val *dict = stm_val->u.stream.dict;
     bp_val *filter_val = dict ? bp_dict_get_resolved(doc, arena, dict, "Filter") : NULL;
@@ -827,7 +829,9 @@ uint8_t *bp_decode_stream(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, s
 
     uint8_t *cur = (uint8_t *)malloc(len ? len : 1);
     if (!cur) return NULL;
-    if (len > 0) {
+    if (len > 0 && mem) {
+        memcpy(cur, mem, len);
+    } else if (len > 0) {
         if (doc->owns_mmap && doc->fd >= 0 && len > 1024u * 1024u) {
             if (bp_pread_exact(doc->fd, cur, len, off) != (ssize_t)len) {
                 free(cur);
@@ -3220,7 +3224,7 @@ int bp_render_image_xobject_fill(bp_doc *doc, bp_arena *arena, const bp_val *img
                     info.pred_colors == info.comps &&
                     info.pred_bpc == 8);
 
-    if ((info.is_flate || info.is_raw) && info.bpc == 8 &&
+    if ((info.is_flate || info.is_raw) && info.bpc == 8 && img_stm->u.stream.obj_num != BP_STREAM_MEM &&
         !info.is_mask && info.cs_type != BP_CS_LAB && pred_ok &&
         total_bytes > 16ULL * 1024ULL * 1024ULL) {
         return bp_render_giant_streaming(doc, img_stm, &info, ctm, alpha, bm,

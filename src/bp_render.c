@@ -2709,6 +2709,33 @@ static void bp_skip_inline_image(const uint8_t **pp, const uint8_t **pend, bp_co
     *pend = end;
 }
 
+/* Pinta un XObject imagen (o una imagen en línea) como Do: con recorte o máscara suave, en una superficie
+ * aparte que luego se compone; si no, directamente. Una ImageMask pinta con el color de relleno. */
+static void bp_pintar_imagen(bp_doc *doc, bp_arena *arena, bp_func_cache *fc, const bp_val *resources,
+                             const bp_gstate *gs, const bp_val *xobj, bp_surface *surf, int num_threads,
+                             int depth) {
+    if (gs->clip_mask || gs->smask_dict) {
+        size_t npx = (size_t)surf->w * (size_t)surf->h;
+        float *irgba = (float *)calloc(npx * 4u, sizeof(float));
+        if (irgba) {
+            bp_surface isurf = {surf->w, surf->h, irgba, false, NULL};
+            bp_render_image_xobject_fill(doc, arena, xobj, gs->ctm, 1.0f, BP_BM_NORMAL, &isurf, num_threads,
+                                         gs->fill_rgb);
+            float *lum = bp_render_smask_lum(doc, arena, fc, gs->smask_dict, resources,
+                                             gs->smask_ctm, gs->clip_mask, surf->w, surf->h,
+                                             num_threads, depth);
+            bp_composite_surface(surf, &isurf, lum, gs->fill_alpha, gs->bm, num_threads);
+            free(lum);
+            free(irgba);
+        }
+    } else {
+        bp_render_image_xobject_fill(doc, arena, xobj, gs->ctm, gs->fill_alpha, gs->bm, surf, num_threads,
+                                     gs->fill_rgb);
+    }
+}
+
+#include "kripta_inline.inc" /* imágenes en línea BI/ID/EI */
+
 /* Cold operator handler (kept out-of-line so hot interpreter loop keeps locals in registers) */
 #if defined(__clang__) || defined(__GNUC__)
 __attribute__((noinline))
@@ -3083,24 +3110,7 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
             if (xobj && xobj->type == BP_VAL_STREAM) {
                 bp_val *sub = bp_dict_get_resolved(doc, arena, xobj->u.stream.dict, "Subtype");
                 if (bp_val_is_name(sub, "Image")) {
-                    if (gs->clip_mask || gs->smask_dict) {
-                        size_t npx = (size_t)surf->w * (size_t)surf->h;
-                        float *irgba = (float *)calloc(npx * 4u, sizeof(float));
-                        if (irgba) {
-                            bp_surface isurf = {surf->w, surf->h, irgba, false, NULL};
-                            bp_render_image_xobject_fill(doc, arena, xobj, gs->ctm, 1.0f, BP_BM_NORMAL, &isurf, num_threads,
-                                                         gs->fill_rgb);
-                            float *lum = bp_render_smask_lum(doc, arena, fc, gs->smask_dict, resources,
-                                                             gs->smask_ctm, gs->clip_mask, surf->w, surf->h,
-                                                             num_threads, depth);
-                            bp_composite_surface(surf, &isurf, lum, gs->fill_alpha, gs->bm, num_threads);
-                            free(lum);
-                            free(irgba);
-                        }
-                    } else {
-                        bp_render_image_xobject_fill(doc, arena, xobj, gs->ctm, gs->fill_alpha, gs->bm, surf, num_threads,
-                                                 gs->fill_rgb);
-                    }
+                    bp_pintar_imagen(doc, arena, fc, resources, gs, xobj, surf, num_threads, depth);
                 } else if (bp_val_is_name(sub, "Form")) {
                     if (bp_form_bbox_screen_bounds(doc, arena, xobj->u.stream.dict, gs->ctm,
                                                    surf->w, surf->h, NULL, NULL, NULL, NULL)) {
@@ -4208,7 +4218,9 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
             }
             break;
         case BP_OP2('B', 'I'):
-            bp_skip_inline_image(&p, &end, cr);
+            if (rbatch.len > 0) bp_rect_batch_flush_to_path(&rbatch, &path);
+            BP_FLUSH_STAG();
+            bp_inline_image_op(doc, arena, &rc, &fc, resources, gs, surf, num_threads, depth, &p, &end, cr);
             safe_end = (cr && !cr->eof && (size_t)(end - p) > BP_CR_REFILL_THRESH)
                        ? (end - BP_CR_REFILL_THRESH) : end;
             fast_end = ((size_t)(safe_end - p) > 64u) ? (safe_end - 64u) : p;
@@ -4946,7 +4958,10 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
         }
         return;
     case BP_OP2('B', 'I'):
-        if (pp) bp_skip_inline_image(pp, &end, NULL);
+        if (ctx->rbatch.len > 0) bp_rect_batch_flush_to_path(&ctx->rbatch, &ctx->path);
+        bp_pbin_flush_stag(ctx);
+        if (pp) bp_inline_image_op(ctx->doc, ctx->arena, &ctx->rc, &ctx->fc, ctx->resources, gs, ctx->surf,
+                                   ctx->num_threads, ctx->depth, pp, &end, NULL);
         return;
     default:
         if (ctx->rbatch.len > 0) bp_rect_batch_flush_to_path(&ctx->rbatch, &ctx->path);
