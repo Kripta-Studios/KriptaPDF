@@ -1,0 +1,83 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* BG1 (Kripta Studios, 2026-12-18; babel_guiones_bg1/RESULTADO.md). Obra derivada de
+ * Kret-PDF-Engine v0.1.0 (no0bie). Declaraciones comunes de las dos piezas de BG1, que solo existen
+ * con su macro (src/bp_internal.h incluye esta cabecera al final, solo si alguna está definida):
+ *   KRIPTA_B1  (Babel): el relleno con patrón de mosaico de la página se prepara al llegar al `f`
+ *              y se pinta después, por franjas de filas, en el lienzo diferido.
+ *   KRIPTA_GU1 (Guiones): los trazos que V4G aceptaría van al lienzo diferido; cada franja pinta
+ *              los suyos con las sumas por fila de K0 precalculadas (sin repetirlas por franja).
+ * Lienzo diferido (las dos): en la página (profundidad 0), el fondo no se escribe al empezar. Las
+ * operaciones diferibles se guardan en orden; la primera que no lo es, o el final del contenido, las
+ * pinta franja a franja (fondo, operaciones en su orden y, si es el final del contenido, conversión
+ * a RGBA8 de esa franja), en el grupo persistente de V4P y con reparto dinámico de franjas. Cada
+ * píxel recibe los mismos valores, las mismas composiciones en el mismo orden y la misma conversión
+ * que en K0; las franjas solo reparten filas. */
+#ifndef KRIPTA_BG1_H
+#define KRIPTA_BG1_H
+
+#if defined(KRIPTA_B1) || defined(KRIPTA_GU1)
+#define BP_BG1 1
+#endif
+
+#if defined(KRIPTA_B1) && !defined(KRIPTA_V4P)
+#error "KRIPTA_B1 requiere KRIPTA_V4P"
+#endif
+#if defined(KRIPTA_GU1) && !(defined(KRIPTA_V4P) && defined(KRIPTA_V4G))
+#error "KRIPTA_GU1 requiere KRIPTA_V4P y KRIPTA_V4G"
+#endif
+
+/* Filas por franja del lienzo diferido: 16 filas de 1000 px en float RGBA son 256 KiB. */
+#ifndef KRIPTA_BG1_FILAS
+#define KRIPTA_BG1_FILAS 16
+#endif
+#if KRIPTA_BG1_FILAS < 1 || KRIPTA_BG1_FILAS > 4096
+#error "KRIPTA_BG1_FILAS fuera de [1, 4096]"
+#endif
+
+#if defined(KRIPTA_GU1)
+/* Geometría de un trazo de V4G para pintarlo por franjas (bp_rast.c). tipo 0: K0 no pinta nada;
+ * 1: recta horizontal o vertical (raster_solid_rect); 2: oblicua sin suavizar. Para el tipo 2, snap
+ * guarda (xt, xn) tal como K0 los tiene al empezar cada franja que toca el trazo: la primera es la
+ * fila by0 y las demás, la primera fila de cada franja (múltiplos de filas). */
+typedef struct bp_bg1_geo {
+    int tipo;
+    int bx0, bx1, by0, by1;
+    double min_cx, max_cx;
+    double xt0, xn0, dxt, dxn, xt_w, xn_w;
+    double *snap;
+} bp_bg1_geo;
+
+/* Rellena g con las mismas expresiones que raster_aa_segment (banda 0..h) y devuelve cuántos
+ * pares (xt, xn) necesita snap (0 si no es oblicua). No toca la superficie. */
+int bp_rast_bg1_geo(const bp_surface *surf, const bp_v4_trazo *t, int filas, bp_bg1_geo *g);
+/* Las sumas por fila de K0 desde by0, guardando el par al empezar cada franja. */
+void bp_rast_bg1_snap(bp_bg1_geo *g, int filas);
+/* El trazo, restringido a las filas [Y0, Y1) de la franja que empieza en Y0 (múltiplo de filas). */
+void bp_rast_bg1_franja(bp_surface *surf, const bp_v4_trazo *t, const bp_bg1_geo *g, int filas,
+                        int Y0, int Y1);
+#endif
+
+#if defined(KRIPTA_B1)
+/* Relleno con patrón de mosaico preparado (bp_mesh_pat.c). */
+typedef struct bp_bg1_patron bp_bg1_patron;
+/* Hace lo mismo que bp_render_tiling_pattern_fill hasta el reparto de filas, sin tocar la
+ * superficie. Devuelve 1 y *out si hay que pintar (las filas de la página a las que llega van en
+ * y0 e y1), 0 si K0 no pintaría nada (devuelve antes de repartir) o -1 sin memoria (el llamador
+ * sigue la ruta de K0). */
+int bp_bg1_patron_preparar(bp_doc *doc, bp_arena *arena, const bp_val *pat_stm,
+                           bp_mat page_ctm, bp_mat fill_ctm,
+                           double rx0, double ry0, double rx1, double ry1,
+                           const uint8_t *clip_mask, float alpha, bp_blend_mode bm,
+                           bp_surface *surf, bp_bg1_patron **out, int *y0, int *y1);
+/* Las filas [Y0, Y1) del relleno, con el trabajador de K0, sobre surf (la superficie de la página
+ * o una vista de su teselo con las mismas coordenadas y medidas). */
+void bp_bg1_patron_franja(bp_bg1_patron *pj, bp_surface *surf, int Y0, int Y1);
+void bp_bg1_patron_liberar(bp_bg1_patron *pj);
+#if defined(KRIPTA_B2)
+void bp_b2_patron_periodo(bp_bg1_patron *pj, void (*conv8)(const float *, uint8_t *, size_t));
+const uint8_t *bp_b2_patron_opaco(bp_bg1_patron *pj, const bp_surface *surf, int Y0, int Y1,
+                                  int *px0, int *py0, int *P, int *Q);
+#endif
+#endif
+
+#endif /* KRIPTA_BG1_H */

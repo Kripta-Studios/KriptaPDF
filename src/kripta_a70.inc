@@ -1,0 +1,892 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Kripta Studios, 2026-12-18. Contribution to the Kret 0.1.0 derivative (no0bie).
+ *
+ * A70. Row-band painting of the pbin replay (Abismo-like pages).
+ * Included by bp_render.c only under -DKRIPTA_A70 (set by kripta_profile.h), right after
+ * bp_k42.inc. Forward declarations live before bp_paint_fill.
+ *
+ * What changes. While a registry is active, the coordinating thread (the one that replays
+ * pbin chunks) no longer touches the page surface. Every paint operation that reaches the
+ * surface is appended, already resolved, to a display log: single-pixel composites, path
+ * fills, thin strokes, rectangle batches and upright glyph blits, each with its colour,
+ * alpha, blend mode and the clip mask pointer in force. N band workers own disjoint row
+ * bands [h*i/N, h*(i+1)/N) and walk the same log in the same order, painting only their
+ * rows with the K0 routines (or their band entry points in bp_rast.c).
+ *
+ * Why the RGB is K0's. A pixel belongs to exactly one band. Its owner applies to it the
+ * operations of the log in log order, which is K0's order, through the same arithmetic:
+ *   - PIX: the coordinator runs K0's code up to the final bp_composite_pixel call; the
+ *     worker makes that call with the same arguments.
+ *   - FILL: bp_a70_fill_band = K0's fast path 1 (one pixel) or K0's edge list over the
+ *     whole surface plus scanline_fill_worker on the band rows, as K0 does with threads.
+ *   - STROKE: only widths below 2 px and not the translucent union route; there every
+ *     primitive evaluates each pixel from its own row (see bp_a70_stroke_band).
+ *   - RECTS: bp_k42_worker (already exact against bp_rect_batch_paint_*) on the band,
+ *     with a per-worker coverage plane whose band rows are zeroed after each use.
+ *   - GLYPH: the glyph cache stays on the coordinator; the bitmap is copied into the log
+ *     and the worker runs K0's blit loop on the band rows.
+ * Anything else that reaches the surface (patterns, soft masks, shadings, XObjects,
+ * non-upright or giant glyphs, wide strokes, huge paths, K27 paths, other surfaces) takes
+ * the current route: drain the log (every worker has painted everything queued), clear
+ * the thread-local hooks, run the K0 call on the coordinator, restore the hooks.
+ * Clip masks: the coordinator still builds them (they are state, not surface). A mask
+ * referenced by queued operations is never written or freed in place: a new clip on an
+ * owned mask is applied to a copy (copy-on-write), and masks released by Q are retired
+ * to the current log block and freed when every worker has left that block.
+ * Floating point: the copied fragments (fast path 1, stroke preamble, glyph loop, rect
+ * stroke preamble) are textual copies; under -ffast-math a copy may in principle be
+ * contracted differently, so the byte comparison of the RGB stays the acceptance test.
+ *
+ * Memory: log blocks of 1 MiB, bounded by KRIPTA_A70_MAX_MIB (backpressure: the
+ * coordinator waits for the workers), plus one w*h uint16 coverage plane per worker.
+ * Activation (a70_start): pbin page with at least KRIPTA_A70_MIN_COMP_MIB of compressed
+ * content, num_threads >= 4, >= 64 rows per band. Never by document name or seed.
+ */
+#ifndef KRIPTA_K42
+#error "A70 reuses the K42 band kernel: KRIPTA_A70 requires KRIPTA_K42"
+#endif
+#ifndef KRIPTA_A70_MAXT
+#define KRIPTA_A70_MAXT 4
+#endif
+#if KRIPTA_A70_MAXT < 2 || KRIPTA_A70_MAXT > 16
+#error "A70 supports 2..16 band workers"
+#endif
+#ifndef KRIPTA_A70_MAX_MIB
+#define KRIPTA_A70_MAX_MIB 96
+#endif
+#if KRIPTA_A70_MAX_MIB < 8 || KRIPTA_A70_MAX_MIB > 512
+#error "A70 log budget must be 8..512 MiB"
+#endif
+#ifndef KRIPTA_A70_MIN_COMP_MIB
+#define KRIPTA_A70_MIN_COMP_MIB 16
+#endif
+#if KRIPTA_A70_MIN_COMP_MIB < 0 || KRIPTA_A70_MIN_COMP_MIB > 4096
+#error "A70 activation threshold must be 0..4096 MiB"
+#endif
+
+#define A70_BLOCK_BYTES ((size_t)1 << 20)
+#define A70_PUB_BYTES   ((size_t)128 << 10)
+#define A70_PUB_OPS     64u
+#define A70_PIX_RUN     512u
+#define A70_MAX_PTS     65536
+#define A70_MAX_GLYPH   ((size_t)256 << 10)
+#define A70_MIN_ROWS    64
+#define A70_COV_MAX     ((size_t)128 << 20)
+#define A70_AL(n)       (((size_t)(n) + 7u) & ~(size_t)7u)
+
+#ifdef KRIPTA_A70_DIAG
+#include <stdio.h>
+#include <time.h>
+static uint64_t a70_now(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+    return (uint64_t)ts.tv_sec * UINT64_C(1000000000) + (uint64_t)ts.tv_nsec;
+}
+#endif
+
+enum { A70_PIX = 1, A70_FILL, A70_STROKE, A70_RECTS, A70_GLYPH };
+enum { A70_WHY_FILL = 0, A70_WHY_STROKE, A70_WHY_RECTS, A70_WHY_COLD, A70_WHY_TEXT,
+       A70_WHY_CLIP, A70_WHY_N };
+
+typedef struct a70_hdr {
+    uint32_t kind;
+    uint32_t size;      /* bytes of this record, header included, multiple of 8 */
+    int32_t y0, y1;     /* conservative row range [y0, y1) */
+} a70_hdr;
+
+typedef struct a70_px {
+    int32_t idx;
+    float r, g, b, a;
+    int32_t bm;
+} a70_px;
+
+typedef struct a70_op_pix {
+    a70_hdr h;
+    uint32_t n, pad;    /* followed by a70_px[n] */
+} a70_op_pix;
+
+typedef struct a70_op_fill {
+    a70_hdr h;
+    bp_mat ctm;
+    const uint8_t *clip;
+    float r, g, b, a;
+    int32_t bm, eo, pt_len, sub_len; /* followed by bp_pt[pt_len], bp_subpath[sub_len] */
+} a70_op_fill;
+
+typedef struct a70_op_stroke {
+    a70_hdr h;
+    bp_mat ctm;
+    const uint8_t *clip;
+    double lw, miter, phase;
+    double dash[16];
+    float r, g, b, a;
+    int32_t bm, cap, join, dash_len, pt_len, sub_len; /* followed by points, subpaths */
+} a70_op_stroke;
+
+typedef struct a70_op_rects {
+    a70_hdr h;
+    const uint8_t *clip;
+    float r, g, b, alpha, half_w;
+    int32_t stroke, use_f32, len; /* followed by bp_dev_rect[len] or bp_dev_rect16[len] */
+} a70_op_rects;
+
+typedef struct a70_op_glyph {
+    a70_hdr h;
+    const uint8_t *clip;
+    float r, g, b, a;
+    int32_t bm, gw, gh, dst_x0, dst_y0, cx0, cy0, cx1, cy1, pad; /* followed by gw*gh bytes */
+} a70_op_glyph;
+
+typedef struct a70_blk {
+    struct a70_blk *next;
+    size_t cap, used, sealed, acct;
+    int done;
+    int n_frees, cap_frees;
+    void **frees;
+    size_t frees_bytes;
+} a70_blk;
+#define A70_BLK_HDR A70_AL(sizeof(a70_blk))
+#define A70_BLK_DATA(bk) ((uint8_t *)(bk) + A70_BLK_HDR)
+
+typedef struct a70_worker {
+    struct a70_reg *reg;
+    pthread_t tid;
+    bool started;
+    int y0, y1;
+    uint64_t done_seq;
+    uint16_t *cov;
+#ifdef KRIPTA_A70_DIAG
+    uint64_t busy_ns, ops_seen, ops_run;
+#endif
+} a70_worker;
+
+struct a70_reg {
+    bp_surface *surf;
+    int nw;
+    a70_worker w[KRIPTA_A70_MAXT];
+    pthread_mutex_t mu;
+    pthread_cond_t cv_work, cv_prog;
+    /* coordinator only */
+    a70_blk *first, *cur;
+    a70_op_pix *run;
+    uint64_t seq;
+    size_t unpub_bytes;
+    uint32_t unpub_ops;
+    bp_a70_text_hooks hooks;
+    /* shared, under mu */
+    a70_blk *tail_blk;
+    size_t tail_off;
+    uint64_t tail_seq;
+    size_t bytes_live, budget;
+    int n_live_blocks, n_waiting;
+    bool closing, coord_waiting;
+#ifdef KRIPTA_A70_DIAG
+    size_t max_live;
+    uint64_t n_op[8], n_px, n_direct[A70_WHY_N], n_drain, drain_ns, n_bp, bp_ns, n_cow, n_retire;
+    uint64_t t_start;
+#endif
+};
+
+static void a70_blk_free_locked(a70_reg *r, a70_blk *bk) {
+    for (int i = 0; i < bk->n_frees; i++) free(bk->frees[i]);
+    free(bk->frees);
+    r->bytes_live -= bk->acct + bk->frees_bytes;
+    r->n_live_blocks--;
+    free(bk);
+}
+
+/* Make the log visible to the workers up to the current end. Closes the open pixel run. */
+static void a70_publish(a70_reg *r) {
+    r->run = NULL;
+    pthread_mutex_lock(&r->mu);
+    r->tail_blk = r->cur;
+    r->tail_off = r->cur->used;
+    r->tail_seq = r->seq;
+    if (r->n_waiting > 0) pthread_cond_broadcast(&r->cv_work);
+    pthread_mutex_unlock(&r->mu);
+    r->unpub_bytes = 0;
+    r->unpub_ops = 0;
+}
+
+/* Wait until every worker has painted everything queued so far. */
+static void a70_drain(a70_reg *r) {
+#ifdef KRIPTA_A70_DIAG
+    uint64_t t0 = a70_now();
+#endif
+    a70_publish(r);
+    pthread_mutex_lock(&r->mu);
+    for (;;) {
+        bool all = true;
+        for (int i = 0; i < r->nw; i++) {
+            if (r->w[i].done_seq < r->tail_seq) { all = false; break; }
+        }
+        if (all) break;
+        r->coord_waiting = true;
+        pthread_cond_wait(&r->cv_prog, &r->mu);
+    }
+    r->coord_waiting = false;
+    pthread_mutex_unlock(&r->mu);
+#ifdef KRIPTA_A70_DIAG
+    r->n_drain++;
+    r->drain_ns += a70_now() - t0;
+#endif
+}
+
+/* Seal the current block and open a new one of at least `sz` bytes. Before allocating,
+ * wait (backpressure) while the live log plus retired masks exceed the budget. */
+static bool a70_new_block(a70_reg *r, size_t sz) {
+    a70_blk *c = r->cur;
+    size_t cap = sz > A70_BLOCK_BYTES ? sz : A70_BLOCK_BYTES;
+    size_t acct = A70_BLK_HDR + cap;
+    a70_publish(r);
+    pthread_mutex_lock(&r->mu);
+    if (r->bytes_live + acct > r->budget && r->n_live_blocks > 1) {
+#ifdef KRIPTA_A70_DIAG
+        uint64_t t0 = a70_now();
+        r->n_bp++;
+#endif
+        while (r->bytes_live + acct > r->budget && r->n_live_blocks > 1) {
+            r->coord_waiting = true;
+            pthread_cond_wait(&r->cv_prog, &r->mu);
+        }
+        r->coord_waiting = false;
+#ifdef KRIPTA_A70_DIAG
+        r->bp_ns += a70_now() - t0;
+#endif
+    }
+    pthread_mutex_unlock(&r->mu);
+    a70_blk *nb = (a70_blk *)malloc(acct);
+    if (!nb) return false;
+    memset(nb, 0, sizeof(*nb));
+    nb->cap = cap;
+    nb->acct = acct;
+    c->sealed = c->used;
+    c->next = nb;
+    r->cur = nb;
+    pthread_mutex_lock(&r->mu);
+    r->bytes_live += acct;
+    r->n_live_blocks++;
+#ifdef KRIPTA_A70_DIAG
+    if (r->bytes_live > r->max_live) r->max_live = r->bytes_live;
+#endif
+    pthread_mutex_unlock(&r->mu);
+    a70_publish(r); /* moves the tail to the new block: the old one can now be left */
+    return true;
+}
+
+/* Room for `sz` more bytes at the end of the current block (new block if needed). */
+static bool a70_reserve(a70_reg *r, size_t sz) {
+    if (r->cur->used + sz <= r->cur->cap) return true;
+    return a70_new_block(r, sz);
+}
+
+/* New record of `sz` bytes, or NULL (allocation failure: caller takes the direct route). */
+static void *a70_begin(a70_reg *r, uint32_t kind, size_t sz, int y0, int y1) {
+    sz = A70_AL(sz);
+    if (sz > UINT32_MAX) return NULL;
+    r->run = NULL;
+    if (!a70_reserve(r, sz)) return NULL;
+    a70_hdr *h = (a70_hdr *)(A70_BLK_DATA(r->cur) + r->cur->used);
+    h->kind = kind;
+    h->size = (uint32_t)sz;
+    h->y0 = y0;
+    h->y1 = y1;
+    return h;
+}
+
+static void a70_commit(a70_reg *r, void *rec) {
+    a70_hdr *h = (a70_hdr *)rec;
+    r->cur->used += h->size;
+    r->seq++;
+    r->unpub_bytes += h->size;
+    r->unpub_ops++;
+#ifdef KRIPTA_A70_DIAG
+    r->n_op[h->kind & 7u]++;
+#endif
+    if (r->unpub_bytes >= A70_PUB_BYTES || r->unpub_ops >= A70_PUB_OPS) a70_publish(r);
+}
+
+static void a70_direct_begin(a70_reg *r, int why) {
+    (void)why;
+#ifdef KRIPTA_A70_DIAG
+    if (why >= 0 && why < A70_WHY_N) r->n_direct[why]++;
+#endif
+    a70_drain(r);
+    a70_tls = NULL;
+    bp_a70_text_tls = NULL;
+}
+
+static void a70_direct_end(a70_reg *r) {
+    a70_tls = r;
+    bp_a70_text_tls = &r->hooks;
+}
+
+/* ---- coordinator side: recording ---- */
+
+static void a70_pix(a70_reg *r, int idx, float cr, float cg, float cb, float ca, bp_blend_mode bm) {
+    int row = idx / r->surf->w;
+    a70_op_pix *run = r->run;
+    if (run && run->n < A70_PIX_RUN && r->cur->used + sizeof(a70_px) <= r->cur->cap) {
+        a70_px *e = (a70_px *)(A70_BLK_DATA(r->cur) + r->cur->used);
+        *e = (a70_px){idx, cr, cg, cb, ca, (int32_t)bm};
+        run->n++;
+        run->h.size += (uint32_t)sizeof(a70_px);
+        r->cur->used += sizeof(a70_px);
+        r->unpub_bytes += sizeof(a70_px);
+        if (row < run->h.y0) run->h.y0 = row;
+        if (row + 1 > run->h.y1) run->h.y1 = row + 1;
+#ifdef KRIPTA_A70_DIAG
+        r->n_px++;
+#endif
+        return;
+    }
+    a70_op_pix *op = (a70_op_pix *)a70_begin(r, A70_PIX, sizeof(a70_op_pix) + sizeof(a70_px), row, row + 1);
+    if (!op) {
+        /* No memory for the log: same composite on the coordinator, after a drain. */
+        a70_direct_begin(r, A70_WHY_FILL);
+        bp_composite_pixel(r->surf, idx, cr, cg, cb, ca, bm);
+        a70_direct_end(r);
+        return;
+    }
+    op->n = 1;
+    op->pad = 0;
+    a70_px *e = (a70_px *)(op + 1);
+    *e = (a70_px){idx, cr, cg, cb, ca, (int32_t)bm};
+#ifdef KRIPTA_A70_DIAG
+    r->n_px++;
+#endif
+    a70_commit(r, op);
+    if (r->unpub_ops != 0) r->run = op; /* still unpublished: it may grow in place */
+}
+
+/* Row range of a path under ctm, with two rows of slack, clamped to the surface. */
+static void a70_path_rows(const bp_path *path, bp_mat ctm, double pad, int h, int *y0, int *y1) {
+    double miny = 1e300, maxy = -1e300;
+    for (int i = 0; i < path->pt_len; i++) {
+        double dx, dy;
+        bp_mat_apply(ctm, path->pts[i].x, path->pts[i].y, &dx, &dy);
+        if (dy < miny) miny = dy;
+        if (dy > maxy) maxy = dy;
+    }
+    if (!(miny <= maxy) || !(miny > -1e9) || !(maxy < 1e9)) {
+        *y0 = 0;
+        *y1 = h;
+        return;
+    }
+    double a = floor(miny - pad) - 2.0;
+    double b = ceil(maxy + pad) + 2.0;
+    *y0 = a < 0.0 ? 0 : (a > (double)h ? h : (int)a);
+    *y1 = b < 0.0 ? 0 : (b > (double)h ? h : (int)b);
+}
+
+static bool a70_copy_path(void *dst, const bp_path *path) {
+    uint8_t *p = (uint8_t *)dst;
+    if (path->pt_len > 0) memcpy(p, path->pts, (size_t)path->pt_len * sizeof(bp_pt));
+    p += A70_AL((size_t)path->pt_len * sizeof(bp_pt));
+    if (path->sub_len > 0) memcpy(p, path->subs, (size_t)path->sub_len * sizeof(bp_subpath));
+    return true;
+}
+
+static size_t a70_path_bytes(const bp_path *path) {
+    return A70_AL((size_t)path->pt_len * sizeof(bp_pt)) + A70_AL((size_t)path->sub_len * sizeof(bp_subpath));
+}
+
+/* True when the fill has been queued, or K0 would paint nothing. False: direct route. */
+static bool a70_try_fill(a70_reg *r, const bp_gstate *gs, const bp_path *path, bool even_odd,
+                         bp_surface *surf, int num_threads) {
+    if (surf != r->surf) return false;
+    if (gs->fill_cs == BP_CS_PATTERN && gs->fill_pat_name[0]) return false;
+    if (gs->smask_dict != NULL) return false;
+#ifdef KRIPTA_K27
+    if (path->k27) return false;
+#endif
+    if (path->sub_len >= 1000 || path->pt_len > A70_MAX_PTS) return false;
+    if (!(num_threads > 2 || path->pt_len < 200000 || surf->h < 256)) return false;
+    if (path->sub_len == 0 || gs->fill_alpha <= 1e-7f) return true;
+    int y0, y1;
+    a70_path_rows(path, gs->ctm, 0.0, surf->h, &y0, &y1);
+    if (y0 >= y1) return true;
+    a70_op_fill *op = (a70_op_fill *)a70_begin(r, A70_FILL, A70_AL(sizeof(a70_op_fill)) + a70_path_bytes(path), y0, y1);
+    if (!op) return false;
+    op->ctm = gs->ctm;
+    op->clip = gs->clip_mask;
+    op->r = gs->fill_rgb[0];
+    op->g = gs->fill_rgb[1];
+    op->b = gs->fill_rgb[2];
+    op->a = gs->fill_alpha;
+    op->bm = (int32_t)gs->bm;
+    op->eo = even_odd ? 1 : 0;
+    op->pt_len = path->pt_len;
+    op->sub_len = path->sub_len;
+    a70_copy_path((uint8_t *)op + A70_AL(sizeof(a70_op_fill)), path);
+    a70_commit(r, op);
+    return true;
+}
+
+static bool a70_try_stroke(a70_reg *r, const bp_gstate *gs, const bp_path *path, bp_surface *surf) {
+    if (surf != r->surf || gs->smask_dict != NULL) return false;
+    if (path->pt_len > A70_MAX_PTS || gs->dash_len < 0 || gs->dash_len > 16) return false;
+    double hw = 0.0;
+    if (!bp_a70_stroke_band(path, gs->ctm, gs->line_width, gs->line_cap, gs->line_join, gs->miter_limit,
+                            gs->dash_arr, gs->dash_len, gs->dash_phase,
+                            gs->stroke_rgb[0], gs->stroke_rgb[1], gs->stroke_rgb[2], gs->stroke_alpha,
+                            gs->bm, gs->clip_mask, surf, 0, surf->h, true, &hw)) {
+        return false;
+    }
+    if (hw <= 0.0) return true; /* K0 paints nothing */
+    int y0, y1;
+    a70_path_rows(path, gs->ctm, 2.0 * hw + 2.0, surf->h, &y0, &y1);
+    if (y0 >= y1) return true;
+    a70_op_stroke *op = (a70_op_stroke *)a70_begin(r, A70_STROKE, A70_AL(sizeof(a70_op_stroke)) + a70_path_bytes(path), y0, y1);
+    if (!op) return false;
+    op->ctm = gs->ctm;
+    op->clip = gs->clip_mask;
+    op->lw = gs->line_width;
+    op->miter = gs->miter_limit;
+    op->phase = gs->dash_phase;
+    memcpy(op->dash, gs->dash_arr, sizeof(op->dash));
+    op->r = gs->stroke_rgb[0];
+    op->g = gs->stroke_rgb[1];
+    op->b = gs->stroke_rgb[2];
+    op->a = gs->stroke_alpha;
+    op->bm = (int32_t)gs->bm;
+    op->cap = gs->line_cap;
+    op->join = gs->line_join;
+    op->dash_len = gs->dash_len;
+    op->pt_len = path->pt_len;
+    op->sub_len = path->sub_len;
+    a70_copy_path((uint8_t *)op + A70_AL(sizeof(a70_op_stroke)), path);
+    a70_commit(r, op);
+    return true;
+}
+
+/* Same contract as bp_rect_batch_paint_fill / _stroke (true = batch consumed). */
+static bool a70_try_rects(a70_reg *r, const struct bp_rect_batch *rb, const bp_gstate *gs,
+                          bp_surface *surf, bool stroke) {
+    float cr, cg, cb, alpha, half_w = 0.0f;
+    if (!stroke) {
+        if (rb->len <= 0 || gs->fill_cs == BP_CS_PATTERN || gs->smask_dict != NULL || gs->bm != BP_BM_NORMAL) {
+            return false;
+        }
+        cr = gs->fill_rgb[0]; cg = gs->fill_rgb[1]; cb = gs->fill_rgb[2];
+        alpha = gs->fill_alpha;
+    } else {
+        if (rb->len <= 0 || gs->dash_len > 0 || gs->smask_dict != NULL || gs->bm != BP_BM_NORMAL) {
+            return false;
+        }
+        /* Same preamble as bp_rect_batch_paint_stroke. */
+        double scale = bp_mat_scale(gs->ctm);
+        double lw_px = gs->line_width * scale;
+        if (lw_px <= 0.0) lw_px = 0.5;
+        float eff_alpha = gs->stroke_alpha;
+        half_w = (float)(lw_px * 0.5);
+        if (half_w < 0.25f) {
+            eff_alpha *= (float)(lw_px / 0.5);
+            half_w = 0.25f;
+        }
+        if (eff_alpha <= 1e-6f) return true;
+        cr = gs->stroke_rgb[0]; cg = gs->stroke_rgb[1]; cb = gs->stroke_rgb[2];
+        alpha = eff_alpha;
+    }
+    size_t esz = rb->use_f32 ? sizeof(bp_dev_rect) : sizeof(bp_dev_rect16);
+    size_t bytes = (size_t)rb->len * esz;
+    a70_op_rects *op = NULL;
+    if (surf == r->surf && bytes <= r->budget / 4u) {
+        op = (a70_op_rects *)a70_begin(r, A70_RECTS, A70_AL(sizeof(a70_op_rects)) + bytes, 0, surf->h);
+    }
+    if (!op) {
+        a70_direct_begin(r, A70_WHY_RECTS);
+        bool ok = stroke ? bp_rect_batch_paint_stroke(rb, gs, surf) : bp_rect_batch_paint_fill(rb, gs, surf);
+        a70_direct_end(r);
+        return ok;
+    }
+    op->clip = gs->clip_mask;
+    op->r = cr; op->g = cg; op->b = cb;
+    op->alpha = alpha;
+    op->half_w = half_w;
+    op->stroke = stroke ? 1 : 0;
+    op->use_f32 = rb->use_f32 ? 1 : 0;
+    op->len = rb->len;
+    memcpy((uint8_t *)op + A70_AL(sizeof(a70_op_rects)),
+           rb->use_f32 ? (const void *)rb->rects : (const void *)rb->rects16, bytes);
+    a70_commit(r, op);
+    return true;
+}
+
+static bool a70_glyph_cb(void *vctx, const uint8_t *bmp, int gw, int gh, int dst_x0, int dst_y0,
+                         int cx0, int cy0, int cx1, int cy1, float cr, float cg, float cb, float ca,
+                         bp_blend_mode bm, const uint8_t *clip_mask, bp_surface *surf) {
+    a70_reg *r = (a70_reg *)vctx;
+    size_t n = (size_t)gw * (size_t)gh;
+    a70_op_glyph *op = NULL;
+    if (surf == r->surf && gw > 0 && gh > 0 && n <= A70_MAX_GLYPH) {
+        op = (a70_op_glyph *)a70_begin(r, A70_GLYPH, A70_AL(sizeof(a70_op_glyph)) + n, cy0, cy1);
+    }
+    if (!op) {
+#ifdef KRIPTA_A70_DIAG
+        r->n_direct[A70_WHY_TEXT]++;
+#endif
+        a70_drain(r);
+        return false;
+    }
+    op->clip = clip_mask;
+    op->r = cr; op->g = cg; op->b = cb; op->a = ca;
+    op->bm = (int32_t)bm;
+    op->gw = gw; op->gh = gh;
+    op->dst_x0 = dst_x0; op->dst_y0 = dst_y0;
+    op->cx0 = cx0; op->cy0 = cy0; op->cx1 = cx1; op->cy1 = cy1;
+    op->pad = 0;
+    memcpy((uint8_t *)op + A70_AL(sizeof(a70_op_glyph)), bmp, n);
+    a70_commit(r, op);
+    return true;
+}
+
+static void a70_barrier_cb(void *vctx) {
+    a70_reg *r = (a70_reg *)vctx;
+#ifdef KRIPTA_A70_DIAG
+    r->n_direct[A70_WHY_TEXT]++;
+#endif
+    a70_drain(r);
+}
+
+/* Free (or retire, while queued operations may still read it) a clip mask. */
+static void a70_retire(a70_reg *r, void *p, size_t bytes) {
+    a70_blk *c = r->cur;
+    if (c->n_frees == c->cap_frees) {
+        int ncap = c->cap_frees ? c->cap_frees * 2 : 8;
+        void **nf = (void **)realloc(c->frees, (size_t)ncap * sizeof(void *));
+        if (!nf) {
+            a70_drain(r); /* nothing queued can read it any more */
+            free(p);
+            return;
+        }
+        c->frees = nf;
+        c->cap_frees = ncap;
+    }
+    c->frees[c->n_frees++] = p;
+    c->frees_bytes += bytes;
+    pthread_mutex_lock(&r->mu);
+    r->bytes_live += bytes;
+#ifdef KRIPTA_A70_DIAG
+    r->n_retire++;
+    if (r->bytes_live > r->max_live) r->max_live = r->bytes_live;
+#endif
+    pthread_mutex_unlock(&r->mu);
+    /* Retired masks are freed with their block: once they weigh an eighth of the budget,
+     * close the block so that it can be left (and the backpressure applies to them). */
+    if (c->frees_bytes >= r->budget / 8u && !a70_new_block(r, 0)) {
+        a70_drain(r); /* no new block: wait until nothing queued can read the masks */
+    }
+}
+
+static void a70_free_clip(uint8_t *m) {
+    a70_reg *r = a70_tls;
+    if (!r) {
+        free(m);
+        return;
+    }
+    a70_retire(r, m, (size_t)r->surf->w * (size_t)r->surf->h);
+}
+
+/* Before a clip is intersected into an owned mask: give the gstate a private copy. */
+static void a70_clip_cow(a70_reg *r, bp_gstate *gs, int w, int h) {
+    if (!gs->clip_owned || !gs->clip_mask) return;
+    size_t n = (size_t)w * (size_t)h;
+    uint8_t *nb = (uint8_t *)malloc(n);
+    if (!nb) {
+#ifdef KRIPTA_A70_DIAG
+        r->n_direct[A70_WHY_CLIP]++;
+#endif
+        a70_drain(r); /* in-place update is then safe, as in K0 */
+        return;
+    }
+    memcpy(nb, gs->clip_mask, n);
+    a70_retire(r, gs->clip_mask, n);
+    gs->clip_mask = nb;
+#ifdef KRIPTA_A70_DIAG
+    r->n_cow++;
+#endif
+}
+
+/* ---- band workers ---- */
+
+static void a70_exec(a70_worker *w, const a70_hdr *h) {
+    a70_reg *r = w->reg;
+    bp_surface *surf = r->surf;
+    const int by0 = w->y0, by1 = w->y1;
+    if (h->y1 <= by0 || h->y0 >= by1) return;
+#ifdef KRIPTA_A70_DIAG
+    w->ops_run++;
+#endif
+    switch (h->kind) {
+    case A70_PIX: {
+        const a70_op_pix *op = (const a70_op_pix *)h;
+        const a70_px *e = (const a70_px *)(op + 1);
+        const int lo = by0 * surf->w, hi = by1 * surf->w;
+        for (uint32_t i = 0; i < op->n; i++) {
+            if (e[i].idx >= lo && e[i].idx < hi) {
+                bp_composite_pixel(surf, e[i].idx, e[i].r, e[i].g, e[i].b, e[i].a, (bp_blend_mode)e[i].bm);
+            }
+        }
+        break;
+    }
+    case A70_FILL: {
+        const a70_op_fill *op = (const a70_op_fill *)h;
+        const uint8_t *p = (const uint8_t *)op + A70_AL(sizeof(a70_op_fill));
+        bp_path path;
+        memset(&path, 0, sizeof(path));
+        path.pts = (bp_pt *)p;
+        path.pt_len = path.pt_cap = op->pt_len;
+        path.subs = (bp_subpath *)(p + A70_AL((size_t)op->pt_len * sizeof(bp_pt)));
+        path.sub_len = path.sub_cap = op->sub_len;
+        bp_a70_fill_band(&path, op->ctm, op->eo != 0, op->r, op->g, op->b, op->a, (bp_blend_mode)op->bm,
+                         op->clip, surf, by0, by1);
+        break;
+    }
+    case A70_STROKE: {
+        const a70_op_stroke *op = (const a70_op_stroke *)h;
+        const uint8_t *p = (const uint8_t *)op + A70_AL(sizeof(a70_op_stroke));
+        bp_path path;
+        memset(&path, 0, sizeof(path));
+        path.pts = (bp_pt *)p;
+        path.pt_len = path.pt_cap = op->pt_len;
+        path.subs = (bp_subpath *)(p + A70_AL((size_t)op->pt_len * sizeof(bp_pt)));
+        path.sub_len = path.sub_cap = op->sub_len;
+        (void)bp_a70_stroke_band(&path, op->ctm, op->lw, op->cap, op->join, op->miter,
+                                 op->dash, op->dash_len, op->phase, op->r, op->g, op->b, op->a,
+                                 (bp_blend_mode)op->bm, op->clip, surf, by0, by1, false, NULL);
+        break;
+    }
+    case A70_RECTS: {
+        const a70_op_rects *op = (const a70_op_rects *)h;
+        const uint8_t *p = (const uint8_t *)op + A70_AL(sizeof(a70_op_rects));
+        bp_rect_batch rb;
+        memset(&rb, 0, sizeof(rb));
+        rb.use_f32 = op->use_f32 != 0;
+        if (rb.use_f32) rb.rects = (bp_dev_rect *)p;
+        else rb.rects16 = (bp_dev_rect16 *)p;
+        rb.len = rb.cap = op->len;
+        rb.surf_h = surf->h;
+        bp_k42_job job = {
+            .rb = &rb, .surf = surf, .clip_mask = op->clip, .cov = w->cov,
+            .r = op->r, .g = op->g, .b = op->b, .alpha = op->alpha,
+            .half_w = op->half_w, .stroke = op->stroke != 0,
+            .row0 = by0, .row1 = by1
+        };
+        bp_k42_worker(&job);
+        memset(w->cov + (size_t)by0 * (size_t)surf->w, 0,
+               (size_t)(by1 - by0) * (size_t)surf->w * sizeof(uint16_t));
+        break;
+    }
+    case A70_GLYPH: {
+        const a70_op_glyph *op = (const a70_op_glyph *)h;
+        int cy0 = op->cy0 > by0 ? op->cy0 : by0;
+        int cy1 = op->cy1 < by1 ? op->cy1 : by1;
+        if (cy0 < cy1) {
+            bp_a70_glyph_band((const uint8_t *)op + A70_AL(sizeof(a70_op_glyph)), op->gw,
+                              op->dst_x0, op->dst_y0, op->cx0, cy0, op->cx1, cy1,
+                              op->r, op->g, op->b, op->a, (bp_blend_mode)op->bm, op->clip, surf);
+        }
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+static void *a70_worker_main(void *arg) {
+    a70_worker *w = (a70_worker *)arg;
+    a70_reg *r = w->reg;
+    a70_blk *blk = r->first;
+    size_t off = 0;
+    uint64_t seq = 0;
+    pthread_mutex_lock(&r->mu);
+    for (;;) {
+        while (seq == r->tail_seq && !r->closing) {
+            r->n_waiting++;
+            pthread_cond_wait(&r->cv_work, &r->mu);
+            r->n_waiting--;
+        }
+        if (seq == r->tail_seq) {
+            /* Closing and caught up: leave the sealed blocks behind the tail, so that only
+             * the tail block is left for a70_stop. */
+            while (blk != r->tail_blk && off >= blk->sealed) {
+                a70_blk *nx = blk->next;
+                if (++blk->done == r->nw) a70_blk_free_locked(r, blk);
+                blk = nx;
+                off = 0;
+            }
+            break;
+        }
+        a70_blk *tb = r->tail_blk;
+        size_t toff = r->tail_off;
+        uint64_t tseq = r->tail_seq;
+        pthread_mutex_unlock(&r->mu);
+#ifdef KRIPTA_A70_DIAG
+        uint64_t t0 = a70_now();
+#endif
+        a70_blk *start = blk;
+        int left = 0;
+        for (;;) {
+            if (blk == tb && off >= toff) break;
+            if (blk != tb && off >= blk->sealed) {
+                blk = blk->next;
+                off = 0;
+                left++;
+                continue;
+            }
+            const a70_hdr *h = (const a70_hdr *)(A70_BLK_DATA(blk) + off);
+#ifdef KRIPTA_A70_DIAG
+            w->ops_seen++;
+#endif
+            a70_exec(w, h);
+            off += h->size;
+        }
+#ifdef KRIPTA_A70_DIAG
+        w->busy_ns += a70_now() - t0;
+#endif
+        pthread_mutex_lock(&r->mu);
+        a70_blk *bk = start;
+        for (int i = 0; i < left; i++) {
+            a70_blk *nx = bk->next;
+            if (++bk->done == r->nw) a70_blk_free_locked(r, bk);
+            bk = nx;
+        }
+        seq = tseq;
+        w->done_seq = tseq;
+        if (r->coord_waiting) pthread_cond_broadcast(&r->cv_prog);
+    }
+    pthread_mutex_unlock(&r->mu);
+    return NULL;
+}
+
+static void a70_destroy(a70_reg *r) {
+    for (int i = 0; i < r->nw; i++) free(r->w[i].cov);
+    pthread_cond_destroy(&r->cv_work);
+    pthread_cond_destroy(&r->cv_prog);
+    pthread_mutex_destroy(&r->mu);
+    free(r);
+}
+
+/* Activation by size and shape only: a pbin page whose compressed content reaches the
+ * threshold, enough threads, and at least A70_MIN_ROWS rows per band. */
+static a70_reg *a70_start(bp_doc *doc, bp_surface *surf, int num_threads, uint64_t comp_bytes) {
+    if (a70_tls || !surf || !surf->rgba || surf->w <= 0 || surf->h <= 0 || surf->premul) return NULL;
+    if (num_threads < 4) return NULL;
+    if (comp_bytes < ((uint64_t)KRIPTA_A70_MIN_COMP_MIB << 20)) return NULL;
+    if ((uint64_t)surf->w * (uint64_t)surf->h > (uint64_t)INT_MAX) return NULL;
+    int nw = KRIPTA_A70_MAXT;
+    if (nw > num_threads - 1) nw = num_threads - 1;
+    if (nw > surf->h / A70_MIN_ROWS) nw = surf->h / A70_MIN_ROWS;
+    size_t npx = (size_t)surf->w * (size_t)surf->h;
+    while (nw >= 2 && (size_t)nw * npx * sizeof(uint16_t) > A70_COV_MAX) nw--;
+    if (nw < 2) return NULL;
+    size_t budget = (size_t)KRIPTA_A70_MAX_MIB << 20;
+    if (doc && doc->mem_budget_bytes > 0 &&
+        budget + (size_t)nw * npx * sizeof(uint16_t) > doc->mem_budget_bytes / 4u) {
+        return NULL;
+    }
+    a70_reg *r = (a70_reg *)calloc(1, sizeof(a70_reg));
+    if (!r) return NULL;
+    r->surf = surf;
+    r->nw = nw;
+    r->budget = budget;
+    pthread_mutex_init(&r->mu, NULL);
+    pthread_cond_init(&r->cv_work, NULL);
+    pthread_cond_init(&r->cv_prog, NULL);
+    for (int i = 0; i < nw; i++) {
+        r->w[i].reg = r;
+        r->w[i].y0 = (int)(((int64_t)surf->h * i) / nw);
+        r->w[i].y1 = (int)(((int64_t)surf->h * (i + 1)) / nw);
+        r->w[i].cov = (uint16_t *)calloc(npx, sizeof(uint16_t));
+        if (!r->w[i].cov) {
+            a70_destroy(r);
+            return NULL;
+        }
+    }
+    size_t acct = A70_BLK_HDR + A70_BLOCK_BYTES;
+    a70_blk *b0 = (a70_blk *)malloc(acct);
+    if (!b0) {
+        a70_destroy(r);
+        return NULL;
+    }
+    memset(b0, 0, sizeof(*b0));
+    b0->cap = A70_BLOCK_BYTES;
+    b0->acct = acct;
+    r->first = r->cur = r->tail_blk = b0;
+    r->bytes_live = acct;
+    r->n_live_blocks = 1;
+    r->hooks.ctx = r;
+    r->hooks.glyph = a70_glyph_cb;
+    r->hooks.barrier = a70_barrier_cb;
+#ifdef KRIPTA_A70_DIAG
+    r->t_start = a70_now();
+    r->max_live = acct;
+#endif
+    for (int i = 0; i < nw; i++) {
+        if (bp_pthread_create_small(&r->w[i].tid, a70_worker_main, &r->w[i]) != 0) {
+            pthread_mutex_lock(&r->mu);
+            r->closing = true;
+            pthread_cond_broadcast(&r->cv_work);
+            pthread_mutex_unlock(&r->mu);
+            for (int k = 0; k < i; k++) pthread_join(r->w[k].tid, NULL);
+            free(b0);
+            a70_destroy(r);
+            return NULL;
+        }
+        r->w[i].started = true;
+    }
+    a70_tls = r;
+    bp_a70_text_tls = &r->hooks;
+    return r;
+}
+
+/* Paint everything queued, join the workers and release the log. NULL-safe. */
+static void a70_stop(a70_reg *r, int page_idx) {
+    (void)page_idx;
+    if (!r) return;
+    a70_drain(r);
+    pthread_mutex_lock(&r->mu);
+    r->closing = true;
+    pthread_cond_broadcast(&r->cv_work);
+    pthread_mutex_unlock(&r->mu);
+    for (int i = 0; i < r->nw; i++) {
+        if (r->w[i].started) pthread_join(r->w[i].tid, NULL);
+    }
+    a70_tls = NULL;
+    bp_a70_text_tls = NULL;
+#ifdef KRIPTA_A70_DIAG
+    uint64_t busy_min = UINT64_MAX, busy_max = 0;
+    for (int i = 0; i < r->nw; i++) {
+        if (r->w[i].busy_ns < busy_min) busy_min = r->w[i].busy_ns;
+        if (r->w[i].busy_ns > busy_max) busy_max = r->w[i].busy_ns;
+    }
+    fprintf(stderr,
+            "[A70] page=%d nw=%d ops=%llu pix_runs=%llu px=%llu fill=%llu stroke=%llu rects=%llu glyph=%llu "
+            "direct_fill=%llu direct_stroke=%llu direct_rects=%llu direct_cold=%llu direct_text=%llu "
+            "clip_drain=%llu cow=%llu retire=%llu drains=%llu drain_us=%llu bp_waits=%llu bp_us=%llu "
+            "max_live_kib=%zu busy_min_us=%llu busy_max_us=%llu wall_us=%llu\n",
+            page_idx, r->nw, (unsigned long long)r->seq,
+            (unsigned long long)r->n_op[A70_PIX], (unsigned long long)r->n_px,
+            (unsigned long long)r->n_op[A70_FILL], (unsigned long long)r->n_op[A70_STROKE],
+            (unsigned long long)r->n_op[A70_RECTS], (unsigned long long)r->n_op[A70_GLYPH],
+            (unsigned long long)r->n_direct[A70_WHY_FILL], (unsigned long long)r->n_direct[A70_WHY_STROKE],
+            (unsigned long long)r->n_direct[A70_WHY_RECTS], (unsigned long long)r->n_direct[A70_WHY_COLD],
+            (unsigned long long)r->n_direct[A70_WHY_TEXT], (unsigned long long)r->n_direct[A70_WHY_CLIP],
+            (unsigned long long)r->n_cow, (unsigned long long)r->n_retire,
+            (unsigned long long)r->n_drain, (unsigned long long)(r->drain_ns / 1000u),
+            (unsigned long long)r->n_bp, (unsigned long long)(r->bp_ns / 1000u),
+            r->max_live >> 10, (unsigned long long)(busy_min / 1000u), (unsigned long long)(busy_max / 1000u),
+            (unsigned long long)((a70_now() - r->t_start) / 1000u));
+#endif
+    /* Every worker is at the tail: all earlier blocks are gone; free what is left. */
+    a70_blk *bk = r->cur;
+    pthread_mutex_lock(&r->mu);
+    while (bk) {
+        a70_blk *nx = bk->next;
+        a70_blk_free_locked(r, bk);
+        bk = nx;
+    }
+    pthread_mutex_unlock(&r->mu);
+    a70_destroy(r);
+}

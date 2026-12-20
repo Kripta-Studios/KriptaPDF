@@ -1,0 +1,317 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* AO_TUB (Kripta Studios, 2026-12-19; abismo_ovillo_ao/RESULTADO_AO.md). Obra derivada de
+ * Kret-PDF-Engine v0.1.0 (no0bie), AGPL-3.0-only. Solo con KRIPTA_AO_TUB (rama Mac del perfil);
+ * bp_render.c lo incluye justo antes de bp_k5_exec_multi.
+ *
+ * Qué cambia. En K5, un segmento Flate grande pasa por bp_par_flate_run: olas con barrera
+ * (DECODE, cosido, CONSUME) y, al final de cada ola, la reproducción en serie en el coordinador
+ * mientras los demás hilos esperan. Con núcleos desiguales (M6: 2 Super + 4 P + 6 E) cada ola
+ * dura lo que el tramo más lento, y reproducir y descomprimir nunca van a la vez.
+ * AO_TUB cambia solo el transporte:
+ *   - la tubería continua de G60 (kripta_g60_flujo.inc: zonas repartidas sin barreras, cosedor en
+ *     serie, entrega en paralelo) descomprime el segmento con su propio hilo conductor;
+ *   - lo decodificado se copia en trozos FIJOS de AO_TROZO bytes del flujo (j * AO_TROZO), en un
+ *     anillo de AO_VENT ranuras; el hilo que completa un trozo lo tokeniza con bp_pbin_on_chunk
+ *     (la misma función de K5, ranura = j % AO_VENT);
+ *   - el coordinador (este hilo, con los ganchos de A70) reproduce los trozos en orden con el
+ *     mismo cuerpo que bp_k5_on_wave aplica a cada ranura, mientras la tubería sigue.
+ * Los cortes no dependen de hilos ni de tiempos (siempre j * AO_TROZO): el resultado es
+ * determinista. El contenido que se ejecuta y su orden son los de K5.
+ *
+ * Contrapresión. Un productor espera si su trozo j >= sig + AO_VENT (sig: siguiente trozo que
+ * reproduce el coordinador). Las partes se mapean en el orden del flujo y cada parte de forma
+ * secuencial, así que los bytes del trozo sig nunca los retiene un productor parado: no hay
+ * interbloqueo. Si el coordinador abandona (memoria, discontinuidad), los productores salen con -1
+ * y g60_flujo termina.
+ *
+ * Resultado de ao_tub_segmento: 0 segmento completo; 1 no aplicable y nada consumido (sigue la
+ * ruta original); 2 parcial: k->consumed es exacto y el llamador reanuda en serie desde ahí, como
+ * la reanudación de K5 tras un fallo de bp_par_flate_run. */
+#ifndef BP_AO_TUB_INC
+#define BP_AO_TUB_INC
+
+#if !defined(KRIPTA_K5) || !defined(KRIPTA_G60)
+#error "KRIPTA_AO_TUB requiere KRIPTA_K5 y KRIPTA_G60"
+#endif
+
+#ifndef BP_G60_FLUJO_INC
+#define G60_PREAD(fd, dst, n, off) bp_pread_fd((fd), (dst), (n), (off))
+#define AO_G60_RETENER 8u /* g60_recortar: ranuras retenidas hasta 8 * zona_base (gancho de ensamblar_ao.py) */
+#include "kripta_g60_flujo.inc"
+#endif
+
+/* Parámetros: solo kripta_profile.h define KRIPTA_*; aquí, nombres propios. */
+#if defined(KRIPTA_AO_TROZO_KIB)
+#define AO_TROZO ((size_t)KRIPTA_AO_TROZO_KIB * 1024u)
+#else
+#define AO_TROZO ((size_t)1024u * 1024u)
+#endif
+#if defined(KRIPTA_AO_VENT)
+#define AO_VENT KRIPTA_AO_VENT
+#else
+#define AO_VENT 16
+#endif
+#if defined(KRIPTA_AO_RESTA)
+#define AO_RESTA KRIPTA_AO_RESTA
+#else
+#define AO_RESTA 2
+#endif
+#if defined(KRIPTA_AO_ZONA_KIB)
+#define AO_ZONA ((size_t)KRIPTA_AO_ZONA_KIB * 1024u)
+#else
+#define AO_ZONA ((size_t)1024u * 1024u)
+#endif
+#if defined(KRIPTA_AO_MIN_KIB)
+#define AO_MIN ((size_t)KRIPTA_AO_MIN_KIB * 1024u)
+#else
+#define AO_MIN ((size_t)64u * 1024u)
+#endif
+#if AO_VENT < 2 || AO_VENT > BP_PBIN_MAX_SLOTS
+#error "KRIPTA_AO_VENT fuera de [2, BP_PBIN_MAX_SLOTS]"
+#endif
+
+typedef struct ao_tub {
+    bp_k5_ctx *k;
+    size_t T;
+    unsigned W;
+    uint8_t *buf[AO_VENT];
+    _Atomic size_t lleno[AO_VENT];  /* bytes copiados en el trozo vivo de cada ranura */
+    uint64_t listo[AO_VENT];        /* j + 1 del trozo ya tokenizado en la ranura; 0 si no (bajo m) */
+    _Atomic uint64_t sig;           /* siguiente trozo que reproduce el coordinador */
+    pthread_mutex_t m;
+    pthread_cond_t c;
+    int parar;                      /* el coordinador abandona */
+    int fin;                        /* el conductor ha terminado */
+    int rc;                         /* de g60_flujo */
+    int err;                        /* fallo al tokenizar (memoria) */
+    uint64_t total;
+    g60_cfg cfg;
+} ao_tub;
+
+static int ao_tokenizar(ao_tub *t, uint64_t j, size_t n) {
+    unsigned r = (unsigned)(j % t->W);
+    int e = bp_pbin_on_chunk((int)r, j * (uint64_t)t->T, t->buf[r], n, &t->k->base);
+    pthread_mutex_lock(&t->m);
+    if (e) t->err = 1;
+    else t->listo[r] = j + 1u;
+    pthread_cond_broadcast(&t->c);
+    pthread_mutex_unlock(&t->m);
+    return e;
+}
+
+/* Productor (cualquier hilo de G60): partes cosidas, en orden dentro de cada parte. */
+static int ao_mapa8(void *vc, int hilo, uint64_t pos, const uint8_t *p, size_t n) {
+    ao_tub *t = (ao_tub *)vc;
+    (void)hilo;
+    while (n > 0) {
+        uint64_t j = pos / t->T;
+        size_t off = (size_t)(pos % t->T);
+        size_t m = t->T - off;
+        if (m > n) m = n;
+        if (j >= atomic_load_explicit(&t->sig, memory_order_acquire) + t->W) {
+            pthread_mutex_lock(&t->m);
+            while (!t->parar && j >= atomic_load_explicit(&t->sig, memory_order_acquire) + t->W)
+                pthread_cond_wait(&t->c, &t->m);
+            int sal = t->parar;
+            pthread_mutex_unlock(&t->m);
+            if (sal) return -1;
+        }
+        unsigned r = (unsigned)(j % t->W);
+        memcpy(t->buf[r] + off, p, m);
+        size_t antes = atomic_fetch_add_explicit(&t->lleno[r], m, memory_order_acq_rel);
+        if (antes + m == t->T && ao_tokenizar(t, j, t->T)) return -1;
+        pos += m;
+        p += m;
+        n -= m;
+    }
+    return 0;
+}
+
+static void *ao_conductor(void *a) {
+    ao_tub *t = (ao_tub *)a;
+    uint64_t tot = 0;
+    int rc = g60_flujo(&t->cfg, &tot);
+    if (rc == 0 && (tot % t->T) != 0) {
+        /* Último trozo, incompleto: ya está copiado entero (g60_flujo ha vuelto). */
+        if (ao_tokenizar(t, tot / t->T, (size_t)(tot % t->T))) rc = -1;
+    }
+    pthread_mutex_lock(&t->m);
+    t->rc = rc;
+    t->total = tot;
+    t->fin = 1;
+    pthread_cond_broadcast(&t->c);
+    pthread_mutex_unlock(&t->m);
+    return NULL;
+}
+
+/* Cuerpo de bp_k5_on_wave para una ranura (mismas operaciones y en el mismo orden). */
+static int ao_un_trozo(bp_k5_ctx *k, bp_pbin_slot *s) {
+    bp_pbin_ctx *ctx = &k->base;
+    s->active = false;
+    k->n_waves++;
+    /* Como bp_k5_on_wave, salvo que head/tail solo se exigen si el trozo se tokenizó (s->ok): uno que no (imagen en
+     * línea, binario) puede quedar con head_off > tail_off = 0 y va entero a la costura; K5 lo tomaba por
+     * discontinuidad y seguía en serie el resto del segmento. */
+    if (s->global_off != k->consumed ||
+        (s->ok && (s->head_off > s->raw_len || s->tail_off > s->raw_len || s->head_off > s->tail_off))) {
+        k->n_discontig++;
+        return -1;
+    }
+    size_t need = ctx->seam_len + s->raw_len;
+    if (need < ctx->seam_len || !bp_pbin_seam_reserve(ctx, need)) {
+        k->fatal = true;
+        return -1;
+    }
+    k->bytes_par += s->raw_len;
+    bool tope = bp_k5_tope_salta(k); /* K5_TOPE */
+    if (s->ok && !tope) {
+        if (s->head_off > 0) {
+            memcpy(ctx->seam_buf + ctx->seam_len, s->raw, s->head_off);
+            ctx->seam_len += s->head_off;
+        }
+        bool seam_clean = false;
+        bp_pbin_scan_seam(ctx->seam_buf, ctx->seam_len, &seam_clean);
+        if (seam_clean) {
+            if (ctx->seam_len > 0) {
+                bp_pbin_exec_raw_slice(ctx, ctx->seam_buf, ctx->seam_len);
+                ctx->seam_len = 0;
+            }
+            bp_pbin_replay_slot(ctx, s);
+            size_t tlen = s->raw_len - s->tail_off;
+            if (tlen > 0) memcpy(ctx->seam_buf, s->raw + s->tail_off, tlen);
+            ctx->seam_len = tlen;
+            k->n_replay++;
+            k->consumed += s->raw_len;
+            bp_k5_note_seam(k);
+            return 0;
+        }
+        k->n_seam_unclean++;
+        size_t rem_len = s->raw_len - s->head_off;
+        if (rem_len > 0) {
+            memcpy(ctx->seam_buf + ctx->seam_len, s->raw + s->head_off, rem_len);
+            ctx->seam_len += rem_len;
+        }
+    } else {
+        k->n_slot_raw++;
+        if (s->raw_len > 0) {
+            memcpy(ctx->seam_buf + ctx->seam_len, s->raw, s->raw_len);
+            ctx->seam_len += s->raw_len;
+        }
+    }
+    bp_k5_note_seam(k);
+    bool dummy_clean = false;
+    size_t safe_end = tope ? 0 : bp_pbin_scan_seam(ctx->seam_buf, ctx->seam_len, &dummy_clean);
+    if (safe_end > 0) {
+        bp_pbin_exec_raw_slice(ctx, ctx->seam_buf, safe_end);
+        size_t left = ctx->seam_len - safe_end;
+        if (left > 0) memmove(ctx->seam_buf, ctx->seam_buf + safe_end, left);
+        ctx->seam_len = left;
+    }
+    if (!tope) bp_k5_tope_fija(k); /* K5_TOPE */
+    k->consumed += s->raw_len;
+    return 0;
+}
+
+static int ao_tub_segmento(bp_k5_ctx *k, bp_doc *doc, const bp_cr_seg *sg, int num_threads) {
+    if (sg->mode != BP_CR_FLATE || sg->len < AO_MIN) return 1;
+    int h = num_threads - AO_RESTA;
+    if (h < 2) h = 2;
+    if (h > G60_MAX_HILOS) h = G60_MAX_HILOS;
+    ao_tub *t = (ao_tub *)calloc(1, sizeof(ao_tub));
+    if (!t) return 1;
+    t->k = k;
+    t->T = AO_TROZO;
+    t->W = AO_VENT;
+    for (unsigned r = 0; r < t->W; r++) {
+        if (!(t->buf[r] = (uint8_t *)malloc(t->T))) {
+            for (unsigned q = 0; q < r; q++) free(t->buf[q]);
+            free(t);
+            return 1;
+        }
+        atomic_init(&t->lleno[r], 0);
+    }
+    atomic_init(&t->sig, 0);
+    if (pthread_mutex_init(&t->m, NULL) != 0) {
+        for (unsigned r = 0; r < t->W; r++) free(t->buf[r]);
+        free(t);
+        return 1;
+    }
+    pthread_cond_init(&t->c, NULL);
+    /* Zonas como las de Galgo para flujos medianos: varias por hilo. Con la zona base de 1 MiB, G60 la acorta a
+     * 2 MiB / razón y las partes caben en 4 * zona base, así que g60_recortar no libera las ranuras en cada parte
+     * (con 256 KiB y razón 4 las liberaba siempre: 3,4 veces más fallos de página). */
+    size_t zona = sg->len / ((size_t)h * 4u);
+    if (zona > AO_ZONA) zona = AO_ZONA;
+    if (zona < 64u * 1024u) zona = 64u * 1024u;
+    t->cfg.fd = (doc->owns_mmap && doc->fd >= 0) ? doc->fd : -1;
+    t->cfg.src = doc->data;
+    t->cfg.pos = (int64_t)sg->off;
+    t->cfg.len = (int64_t)sg->len;
+    t->cfg.hilos = h;
+    t->cfg.zona = zona;
+    t->cfg.parar = 0;
+    t->cfg.mapa8 = ao_mapa8;
+    t->cfg.mapa16 = NULL;
+    t->cfg.fin_parte = NULL;
+    t->cfg.ctx = t;
+
+    bp_pbin_ctx *ctx = &k->base;
+    for (int q = 0; q < BP_PBIN_MAX_SLOTS; q++) ctx->slots[q].active = false;
+    k->consumed = 0;
+
+    pthread_t cond;
+    pthread_attr_t at;
+    pthread_attr_init(&at);
+    pthread_attr_setstacksize(&at, 1024u * 1024u);
+    int lanz = pthread_create(&cond, &at, ao_conductor, t);
+    pthread_attr_destroy(&at);
+    if (lanz != 0) {
+        pthread_cond_destroy(&t->c);
+        pthread_mutex_destroy(&t->m);
+        for (unsigned r = 0; r < t->W; r++) free(t->buf[r]);
+        free(t);
+        return 1;
+    }
+
+    int rc_rep = 0;
+    for (uint64_t j = 0;; j++) {
+        unsigned r = (unsigned)(j % t->W);
+        pthread_mutex_lock(&t->m);
+        while (t->listo[r] != j + 1u && !t->fin && !t->err) pthread_cond_wait(&t->c, &t->m);
+        bool hay = t->listo[r] == j + 1u;
+        pthread_mutex_unlock(&t->m);
+        if (!hay) break;
+        rc_rep = ao_un_trozo(k, &ctx->slots[r]);
+        atomic_store_explicit(&t->lleno[r], 0, memory_order_relaxed);
+        pthread_mutex_lock(&t->m);
+        t->listo[r] = 0;
+        atomic_store_explicit(&t->sig, j + 1u, memory_order_release);
+        if (rc_rep != 0) t->parar = 1;
+        pthread_cond_broadcast(&t->c);
+        pthread_mutex_unlock(&t->m);
+        if (rc_rep != 0) break;
+    }
+    pthread_mutex_lock(&t->m);
+    t->parar = 1;
+    pthread_cond_broadcast(&t->c);
+    pthread_mutex_unlock(&t->m);
+    pthread_join(cond, NULL);
+
+    for (int q = 0; q < BP_PBIN_MAX_SLOTS; q++) ctx->slots[q].active = false;
+    int res;
+    if (t->rc == 0 && !t->err && rc_rep == 0 && k->consumed == t->total) res = 0;
+    else if (k->consumed == 0 && t->rc == 1) res = 1;
+    else res = 2;
+#ifdef KRIPTA_K5_DIAG
+    fprintf(stderr, "[AO] seg comp=%zu hilos=%d zona=%zu g60_rc=%d total=%llu consumido=%llu err=%d rep=%d res=%d\n",
+            sg->len, h, zona, t->rc, (unsigned long long)t->total, (unsigned long long)k->consumed, t->err,
+            rc_rep, res);
+#endif
+    pthread_cond_destroy(&t->c);
+    pthread_mutex_destroy(&t->m);
+    for (unsigned r = 0; r < t->W; r++) free(t->buf[r]);
+    free(t);
+    return res;
+}
+
+#endif /* BP_AO_TUB_INC */

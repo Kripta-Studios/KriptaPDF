@@ -1,0 +1,35 @@
+KriptaPDF: motor de PDF de Kripta Studios para PDF Arena
+==========================================================
+
+Este motor es una obra derivada de kret-pdf-engine, de no0bie, y se distribuye bajo la misma licencia,
+GNU Affero General Public License v3.0 only (AGPL-3.0-only). El texto completo está en LICENSE.
+
+1. Base: kret-pdf-engine v0.1.0
+   - Origen: https://github.com/no0bie/kret-pdf-engine (etiqueta v0.1.0)
+   - Autor: (c) no0bie
+   - Licencia: AGPL-3.0-only
+
+2. Código adaptado de una versión posterior de kret-pdf-engine
+   - Origen: kret-pdf-engine, etiqueta arena-5f0974a (commit 5f0974a)
+   - Autor: (c) no0bie
+   - Licencia: AGPL-3.0-only
+   - src/kripta_kp2_ceb.inc (KRIPTA_KP2_CEB, cebolla): fila barata del recorte, adaptada de src/bp_rast.c
+     (bp_clip_shrink, clip_rows_heavy4_neon, clip_contains_px, clip_row_fastgen). Cambios: va dentro de las
+     franjas de C1, sin NEON, con la suma de cobertura exacta de K0 y vuelta a la ruta general ante la duda.
+   - src/kripta_kp2_firm.inc (KRIPTA_KP2_FIRM, firmamento y oráculo): núcleo en flujo, adaptado de
+     src/bp_ps_fast.h (PSF_P_ONE, psf_p_slow, psf_p_step) y src/bp_ps.c (pair_quadratic, pair_sine_gt).
+     Cambios: igualdad de bits (sin tolerancia), ventana de Brent creciente por carril, trampa dudosa decidida
+     por el intérprete, autoprueba bit a bit contra el intérprete y núcleos especializados por constantes.
+   - src/kripta_e1.inc (KRIPTA_KP_CADENA, enigma): reducción perezosa de src/bp_int_shade.h y src/bp_int_run.h;
+     src/bp_ps.c, src/bp_render.c y src/bp_stream.c: comprobaciones de límites del JIT, del espacio de color
+     indexado y de las filas PNG solapadas.
+
+3. libdeflate 1.24
+   - Origen: https://github.com/ebiggers/libdeflate (release v1.24), copia en third_party/libdeflate
+   - Autor: (c) Eric Biggers y colaboradores
+   - Licencia: MIT (COPYING.libdeflate y third_party/libdeflate/COPYING)
+
+4. Contribuciones de Kripta Studios
+   - Todos los cambios sobre kret-pdf-engine v0.1.0 marcados con macros KRIPTA_* (ver src/kripta_profile.h
+     y KX.md), también bajo AGPL-3.0-only.
+   - La idea de K6 se acredita a Parker Loflin.
