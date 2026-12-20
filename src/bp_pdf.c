@@ -2645,7 +2645,7 @@ void bp_trim_caches(bp_doc *doc) {
         free(doc->sh_cache[i].rgba);
     }
     doc->sh_cache_len = 0;
-    bp_kf_cache_recortar(doc->kf); /* FUENTES */
+    bp_kf_cache_recortar(doc->kf);
     pthread_mutex_unlock(&doc->cache_mu);
 #if defined(__linux__) && defined(__GLIBC__)
     (void)malloc_trim(0);
@@ -2680,7 +2680,7 @@ void bp_close(bp_doc *doc) {
     free(doc->sh_cache);
 
     free(doc->font_dir);
-    bp_kf_cache_liberar(doc->kf); /* FUENTES */
+    bp_kf_cache_liberar(doc->kf);
 
     bp_arena_free(&doc->meta_arena);
     free(doc->xref);

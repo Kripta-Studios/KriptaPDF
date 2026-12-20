@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
 /* Apariencias de anotaciones (ISO 32000-1, 12.5.5): cada anotación visible con /AP /N se dibuja tras el
  * contenido de la página. La forma de apariencia se coloca así: su /BBox, transformada por su /Matrix, se lleva
  * al /Rect de la anotación con escala y traslación (algoritmo 8.1 de 12.5.5). Se saltan las anotaciones con

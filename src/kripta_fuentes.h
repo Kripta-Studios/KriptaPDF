@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* FUENTES (Kripta Studios, 2026-12-20): fuentes de un PDF que no son Type3 (ISO 32000-1, 9.6 a 9.8).
+/* Fuentes de un PDF que no son Type3 (ISO 32000-1, 9.6 a 9.8). Kripta Studios, 2026-12-20.
  *
  * Une el diccionario de fuente del PDF con su programa incrustado (src/kripta_fnt_prog.c):
  *   - fuentes simples /Type1, /MMType1 y /TrueType con FontFile, FontFile2 o FontFile3 (Type1C, OpenType):

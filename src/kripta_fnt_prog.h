@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* FUENTES (Kripta Studios, 2026-12-20): programas de fuente incrustados.
+/* Programas de fuente incrustados. Kripta Studios, 2026-12-20.
  *
  * Lector propio, sin dependencias, de los tres formatos de programa de fuente que admite un PDF:
  *   - sfnt con contornos TrueType ('glyf') u OpenType-CFF ('CFF '), con sus 'cmap', 'hmtx' y 'post';
@@ -35,7 +35,7 @@ void kfp_contorno_vaciar(kfp_contorno_t *c);
 void kfp_contorno_liberar(kfp_contorno_t *c);
 
 enum { KFP_GLYF = 1, KFP_CFF = 2, KFP_TYPE1 = 3 };
-enum { KFP_PISTA_AUTO = 0, KFP_PISTA_SFNT = 1, KFP_PISTA_CFF = 2, KFP_PISTA_TYPE1 = 3 };
+enum { KFP_PISTA_AUTO = 0, KFP_PISTA_SFNT = 1, KFP_PISTA_TYPE1 = 3 };
 
 typedef struct kfp_fuente kfp_fuente;
 

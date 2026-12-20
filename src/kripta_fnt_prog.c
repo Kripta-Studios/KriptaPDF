@@ -1,9 +1,9 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* FUENTES (Kripta Studios, 2026-12-20): programas de fuente incrustados; ver kripta_fnt_prog.h.
- * Código propio de Kripta Studios, escrito a partir de las especificaciones públicas: «TrueType Reference
- * Manual» / OpenType (tablas sfnt, glyf, cmap), nota técnica 5176 de Adobe (CFF), nota técnica 5177
- * (charstrings Type 2) y «Adobe Type 1 Font Format» (eexec y charstrings Type 1). No deriva del código de
- * ningún otro lector. */
+/* Programas de fuente incrustados; ver kripta_fnt_prog.h.
+ * Código propio de Kripta Studios (2026-12-20), escrito a partir de las especificaciones públicas:
+ * «TrueType Reference Manual» / OpenType (tablas sfnt, glyf, cmap), nota técnica 5176 de Adobe (CFF), nota
+ * técnica 5177 (charstrings Type 2) y «Adobe Type 1 Font Format» (eexec y charstrings Type 1). No deriva
+ * del código de ningún otro lector. */
 #include "kripta_fnt_prog.h"
 #include "kripta_fnt_datos.h"
 #include "kripta_fnt_unicode.inc"

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* Imágenes en línea BI ... ID ... EI (ISO 32000-1, 8.9.7). Kripta Studios, 2026-12-20.
- * Incluido por bp_render.c después de bp_skip_inline_image (antes, BI solo se saltaba).
+ * Incluido por bp_render.c después de bp_skip_inline_image.
  *
  * Lectura byte a byte a través de bp_inl_rd, que pide más datos al lector de contenido cuando hace falta
  * (bp_cr_refill puede mover el búfer: aquí nunca se guardan punteros a él, todo se copia).
