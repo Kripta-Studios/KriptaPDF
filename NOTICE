@@ -64,3 +64,6 @@ GNU Affero General Public License v3.0 only (AGPL-3.0-only). El texto completo e
    - Todos los cambios sobre kret-pdf-engine v0.1.0 marcados con macros KRIPTA_* (ver src/kripta_profile.h),
      también bajo AGPL-3.0-only.
    - La idea de K6 se acredita a Parker Loflin.
+   - Código propio, sin portar de ningún motor: src/kripta_inline.inc (imágenes en línea),
+     src/kripta_oc.inc (contenido opcional), src/kripta_mallas.inc (sombreados de malla 4, 6 y 7),
+     src/kripta_anot.inc (apariencias de anotaciones) y el /Decode de DCTDecode en src/bp_stream.c.

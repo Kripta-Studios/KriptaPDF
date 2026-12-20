@@ -4375,6 +4375,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
 }
 
 #include "kripta_t3.inc" /* Type3 (procedencia: kret-pdf-engine arena-5f0974a) */
+#include "kripta_anot.inc" /* apariencias de anotaciones */
 
 int bp_exec_content_stream(bp_doc *doc, bp_arena *arena,
                            const uint8_t *stream_data, size_t stream_len,
@@ -6921,6 +6922,11 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
 
     int num_threads = bp_get_num_threads(doc, opts);
 
+    /* apariencias de anotaciones: se dibujan tras el contenido (NULL si no hay ninguna) */
+    const bp_val *an_res = NULL;
+    size_t an_len = 0;
+    uint8_t *an_data = bp_anot_preparar(doc, &arena, &page, &an_res, &an_len);
+
     bp_val *contents = bp_dict_get_resolved(doc, &arena, page.page_dict, "Contents");
     const bp_val *stm_stack[64];
     const bp_val **stm_list = stm_stack;
@@ -6953,7 +6959,7 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
     /* Ultra-low-RAM direct-to-RGBA8888 fast path for single giant Image XObject pages
      * (e.g. scanned posters / gigapixel images on 16-32 MiB Android-class budgets):
      * skips allocating the 16 MiB float intermediate surface completely. */
-    if (doc->mem_budget_bytes > 0 && doc->mem_budget_bytes <= 40u * 1024u * 1024u &&
+    if (doc->mem_budget_bytes > 0 && doc->mem_budget_bytes <= 40u * 1024u * 1024u && !an_data &&
         n_stms > 0 && total_raw > 0 && total_raw <= 1024u && page.resources && page.resources->type == BP_VAL_DICT) {
         size_t slen = 0;
         uint8_t *sdata = bp_load_page_contents(doc, &arena, page.page_dict, &slen);
@@ -7103,6 +7109,8 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
                 bp_exec_content_stream_impl(doc, &band_arena, NULL, stream_data, stream_len,
                                             page.resources, band_ctm, &bsurf, num_threads, 0);
             }
+            if (an_data)
+                bp_exec_content_stream_impl(doc, &band_arena, NULL, an_data, an_len, an_res, band_ctm, &bsurf, num_threads, 0);
             bp_arena_free(&band_arena);
             bp_conv_job job = {rgba_f, rgba_out + (size_t)y0 * (size_t)wpx * 4u, 0, bpx};
             bp_conv_worker(&job);
@@ -7124,7 +7132,7 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
      * de esas rutas (nulo o de 192 MiB o más) y con hilos. Si no, el relleno de siempre. */
     bp_bg1_lienzo bg1ld;
     memset(&bg1ld, 0, sizeof(bg1ld));
-    bool bg1_on = (n_stms > 0 && total_raw < 4u * 1024u * 1024u && num_threads >= 2 &&
+    bool bg1_on = (n_stms > 0 && !an_data && total_raw < 4u * 1024u * 1024u && num_threads >= 2 &&
                    npx >= 262144u &&
                    (doc->mem_budget_bytes == 0 || doc->mem_budget_bytes >= 192u * 1024u * 1024u));
     if (bg1_on) {
@@ -7191,6 +7199,8 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
         }
     }
     free(stm_heap);
+    if (an_data)
+        bp_exec_content_stream_impl(doc, &arena, NULL, an_data, an_len, an_res, base_ctm, &surf, num_threads, 0);
 #if defined(KRIPTA_B1) || defined(KRIPTA_GU1)
     /* BG1: si el contenido no llegó a vaciar el lienzo (vacío, o sin intérprete), fondo ahora. */
     bp_bg1_ld = NULL;
@@ -7714,6 +7724,14 @@ static int bp_fj_pagina(bp_doc *doc, int page_idx, int wpx, int hpx, const bp_re
     if (bp_resolve_page(doc, &arena, page_idx, &page) != 0 || !page.resources || page.resources->type != BP_VAL_DICT) {
         bp_arena_free(&arena);
         return 1;
+    }
+    {   /* con apariencias de anotaciones que dibujar, K0 */
+        const bp_val *ar = NULL;
+        size_t al = 0;
+        if (bp_anot_preparar(doc, &arena, &page, &ar, &al)) {
+            bp_arena_free(&arena);
+            return 1;
+        }
     }
     /* antes de descomprimir nada: flujos de contenido (uno o una matriz de hasta 8) que sumen poco; si no, K0 los
      * descomprimiría dos veces */
