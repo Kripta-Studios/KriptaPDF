@@ -17,6 +17,7 @@
 #define KF_MAX_CMAP_BYTES ((size_t)16u << 20)
 #define KF_MAX_RANGOS 200000
 #define KF_MAX_ANCHOS 200000
+#define KF_MAX_PASOS 200000000L /* pasos de intérprete para construir glifos, por documento (kfp_presupuesto) */
 
 /* Caras del sistema para las fuentes sin programa incrustado: familia (palo seco, con serifa,
  * monoespaciada) más negrita (+1) y cursiva (+2). Son las que usa PDFium en cada plataforma para las 14
@@ -139,6 +140,7 @@ struct bp_kf_cache {
     bool sistema_probada[KF_N_CARAS];
     bp_kf_fuente *defecto; /* para un Tf sin fuente en los recursos */
     bool defecto_probada;
+    long pasos; /* lo que queda de KF_MAX_PASOS */
 };
 
 /* ------------------------------------------------------------------------------------- programas */
@@ -281,6 +283,7 @@ static kf_prog *kf_prog_abrir(struct bp_kf_cache *c, kf_prog *p, const uint8_t *
         kf_soltar(datos, n, proyectado);
         return NULL;
     }
+    kfp_presupuesto(fp, &c->pasos);
     int ng = kfp_n_glifos(fp);
     p->g = (kf_glifo **)calloc((size_t)ng, sizeof(kf_glifo *));
     if (!p->g) {
@@ -1136,6 +1139,7 @@ const bp_kf_fuente *bp_kf_buscar(bp_doc *doc, const bp_val *resources, const cha
             struct bp_kf_cache *nc = (struct bp_kf_cache *)calloc(1, sizeof(struct bp_kf_cache));
             if (nc) {
                 pthread_mutex_init(&nc->mu, NULL);
+                nc->pasos = KF_MAX_PASOS;
                 doc->kf = nc;
             }
         }
@@ -1213,6 +1217,8 @@ void bp_kf_cache_recortar(struct bp_kf_cache *c) {
         kf_planos_vaciar(p);
         pthread_mutex_unlock(&p->mu);
     }
+    /* entre páginas (sin hilos dibujando): los contornos se reconstruirán, con presupuesto nuevo */
+    __atomic_store_n(&c->pasos, KF_MAX_PASOS, __ATOMIC_RELAXED);
     pthread_mutex_unlock(&c->mu);
 }
 

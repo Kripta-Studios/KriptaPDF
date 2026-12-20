@@ -159,6 +159,7 @@ typedef struct t1_sub {
 struct kfp_fuente {
     int clase;
     kfp_buf todo; /* el búfer prestado */
+    long *presupuesto; /* ver kfp_presupuesto; se descuenta con atómicos */
     int n_glifos;
     double fmat[6];
 
@@ -462,9 +463,14 @@ static void tt_contorno(kfp_contorno_t *o, const kfp_xf *t, const uint8_t *fl, c
     co_close(o);
 }
 
-static void tt_glifo(const kfp_fuente *f, int gid, kfp_xf t, kfp_contorno_t *o, int prof, int *presu) {
+static void tt_glifo(const kfp_fuente *f, int gid, kfp_xf t, kfp_contorno_t *o, int prof, int *presu,
+                     long *pasos) {
     if (prof > KFP_MAX_COMP || *presu <= 0 || o->err) return;
     (*presu)--;
+    if (++*pasos > KFP_MAX_PASOS) {
+        o->err = true;
+        return;
+    }
     kfp_buf g = glyf_de(f, gid);
     if (g.n < 10) return;
     int nc = rs16(&g, 0);
@@ -473,6 +479,11 @@ static void tt_glifo(const kfp_fuente *f, int gid, kfp_xf t, kfp_contorno_t *o, 
         size_t p = 10;
         if (!cabe(&g, p, (size_t)nc * 2u + 2u)) return;
         int npts = (int)r16(&g, p + 2u * (size_t)(nc - 1)) + 1;
+        *pasos += npts; /* cada componente vuelve a leer los puntos de su glifo */
+        if (*pasos > KFP_MAX_PASOS) {
+            o->err = true;
+            return;
+        }
         p += (size_t)nc * 2u;
         p += 2u + r16(&g, p);
         if (p > g.n) return;
@@ -607,7 +618,7 @@ static void tt_glifo(const kfp_fuente *f, int gid, kfp_xf t, kfp_contorno_t *o, 
         h.d = m10 * t.b + m11 * t.d;
         h.e = dx * t.a + dy * t.c + t.e;
         h.f = dx * t.b + dy * t.d + t.f;
-        tt_glifo(f, gi, h, o, prof + 1, presu);
+        tt_glifo(f, gi, h, o, prof + 1, presu, pasos);
         if (!(fl & 0x20u)) return;
     }
 }
@@ -2110,24 +2121,29 @@ int kfp_n_glifos(const kfp_fuente *f) { return f ? f->n_glifos : 0; }
 void kfp_matriz(const kfp_fuente *f, double m[6]) { memcpy(m, f->fmat, 6 * sizeof(double)); }
 bool kfp_es_cid(const kfp_fuente *f) { return f && f->clase == KFP_CFF && f->cid; }
 
+void kfp_presupuesto(kfp_fuente *f, long *pasos) {
+    if (f) f->presupuesto = pasos;
+}
+
 bool kfp_contorno(const kfp_fuente *f, int gid, kfp_contorno_t *c, double *avance) {
     kfp_contorno_vaciar(c);
     if (avance) *avance = -1.0;
     if (!f || gid < 0 || gid >= f->n_glifos) return false;
+    if (f->presupuesto && __atomic_load_n(f->presupuesto, __ATOMIC_RELAXED) <= 0) return false;
     double a = -1.0;
+    long pasos = 0;
     if (f->clase == KFP_GLYF) {
         int presu = KFP_MAX_COMP_TOTAL;
         kfp_xf t = KFP_XF_ID;
         t.e = sfnt_desplazamiento(f, gid, glyf_de(f, gid));
-        tt_glifo(f, gid, t, c, 0, &presu);
+        tt_glifo(f, gid, t, c, 0, &presu, &pasos);
         a = sfnt_avance(f, gid);
     } else if (f->clase == KFP_CFF) {
-        long pasos = 0;
         t2_glifo(f, gid, KFP_XF_ID, c, &a, 0, &pasos);
     } else if (f->clase == KFP_TYPE1) {
-        long pasos = 0;
         t1_glifo(f, gid, KFP_XF_ID, 0.0, 0.0, c, &a, NULL, 0, &pasos);
     }
+    if (f->presupuesto) __atomic_sub_fetch(f->presupuesto, pasos, __ATOMIC_RELAXED);
     if (avance) *avance = a;
     if (c->err) {
         c->n_ops = 0;
