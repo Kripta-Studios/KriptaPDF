@@ -6,6 +6,7 @@
  * ningún otro lector. */
 #include "kripta_fnt_prog.h"
 #include "kripta_fnt_datos.h"
+#include "kripta_fnt_unicode.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -244,6 +245,11 @@ const char *kfp_nombre_base(int tabla, int codigo) {
     if (tabla == 1) return kfd_winansi[codigo];
     if (tabla == 2) return kfd_macroman[codigo];
     return kfd_standard[codigo];
+}
+
+uint32_t kfp_unicode_base(int tabla, int codigo) {
+    if (codigo < 0 || codigo > 255) return 0;
+    return kfd_unicode_base[(tabla == 1 || tabla == 2) ? tabla : 0][codigo];
 }
 
 /* ========================================================================================== sfnt */

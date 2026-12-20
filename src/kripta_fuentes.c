@@ -622,9 +622,9 @@ static int kf_tt_por_unicode(const kfp_fuente *fp, uint32_t u) {
     return g > 0 ? g : 0;
 }
 
-/* glifo de un nombre en una fuente TrueType: cmap Unicode, cmap Mac, nombres de 'post' */
-static int kf_tt_por_nombre(const kfp_fuente *fp, const char *nm) {
-    int g = kf_tt_por_unicode(fp, kfp_unicode_de_nombre(nm));
+/* glifo de un nombre (de Unicode u) en una fuente TrueType: cmap Unicode, cmap Mac, nombres de 'post' */
+static int kf_tt_por_nombre(const kfp_fuente *fp, const char *nm, uint32_t u) {
+    int g = kf_tt_por_unicode(fp, u);
     if (g <= 0) {
         for (int c = 0; c < 256 && g <= 0; c++) {
             if (strcmp(kfp_nombre_base(2, c), nm) == 0) g = kfp_cmap(fp, 1, 0, (uint32_t)c);
@@ -697,12 +697,14 @@ static void kf_cargar_simple(bp_doc *doc, bp_arena *arena, const bp_val *fd, con
         int g = 0;
         const char *nm = nom[c];
         if (tt_modo) {
+            /* los nombres de la codificación base tienen su Unicode en tabla; los de /Differences, en la AGL */
+            uint32_t uc = !nm ? 0 : (dif[c] ? kfp_unicode_de_nombre(nm) : kfp_unicode_base(tabla, c));
             bool hay30 = kfp_cmap(fp, 3, 0, 0) >= 0;
             if (simbolica && hay30 && !dif[c]) {
                 g = kf_tt_simbolico(fp, c);
-                if (g <= 0 && nm) g = kf_tt_por_nombre(fp, nm);
+                if (g <= 0 && nm) g = kf_tt_por_nombre(fp, nm, uc);
             } else {
-                if (nm) g = kf_tt_por_nombre(fp, nm);
+                if (nm) g = kf_tt_por_nombre(fp, nm, uc);
                 if (g <= 0 && (!nm || simbolica || !enc)) g = kf_tt_simbolico(fp, c);
                 if (g <= 0 && !nm) {
                     int u = kfp_cmap(fp, 3, 1, (uint32_t)c);

@@ -65,5 +65,7 @@ int kfp_cmap(const kfp_fuente *f, int plataforma, int codificacion, uint32_t cod
 uint32_t kfp_unicode_de_nombre(const char *nombre);
 /* Tablas de codificación base: 0 Standard, 1 WinAnsi, 2 MacRoman. Devuelve "" para .notdef. */
 const char *kfp_nombre_base(int tabla, int codigo);
+/* kfp_unicode_de_nombre(kfp_nombre_base(tabla, codigo)), de una tabla: sin buscar en la AGL. */
+uint32_t kfp_unicode_base(int tabla, int codigo);
 
 #endif /* KRIPTA_FNT_PROG_H */
