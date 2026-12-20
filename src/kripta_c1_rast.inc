@@ -1,11 +1,11 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* C1 (Kripta Studios, 2026-12-19): lote diferido de recortes y rellenos
- * sólidos. Se incluye al final de bp_rast.c (usa bp_edge, bp_act_x, build_clipped_edges, sort_act_x,
- * cmp_act_x_qsort y composite_straight_px de K0) solo con KRIPTA_C1.
+ * sólidos. Se incluye al final de bp_rast.c (usa bp_edge, bp_act_x, build_clipped_edges, sort_act_x y
+ * composite_straight_px de K0) solo con KRIPTA_C1.
  *
  * Cada fila ejecuta las operaciones guardadas en el orden del contenido, con el barrido de 4 subfilas de
- * scanline_fill_worker (mismas aristas de build_clipped_edges, misma siembra, mismo orden de la lista
- * activa y la misma x en float).
+ * scanline_fill_worker (mismas aristas de build_clipped_edges, misma siembra, la misma ordenación total
+ * de los cortes y la misma x en float).
  *
  * Recorte con cobertura de área. La parte viva de la página es, en cada subfila, un tramo [xl, xr) con
  * extremos fraccionarios, cortado además por la máscara binaria de antes del lote (que no se toca salvo
@@ -361,15 +361,12 @@ static inline int c1_cortes(const bp_edge *edges, const int *act, int act_len, d
             } else if (ex < (double)w) {
                 xs[n_xs].x = ex;
                 xs[n_xs].dir = d;
+                xs[n_xs].e = act[i];
                 n_xs++;
             }
         }
     }
-    if (n_xs <= 32) {
-        sort_act_x(xs, n_xs);
-    } else {
-        qsort(xs, (size_t)n_xs, sizeof(bp_act_x), cmp_act_x_qsort);
-    }
+    sort_act_x(xs, n_xs);
     return n_xs;
 }
 

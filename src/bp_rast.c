@@ -1744,6 +1744,7 @@ static inline int8_t bp_edge_dir(const bp_edge *e) {
 typedef struct bp_act_x {
     float x;
     int8_t dir;
+    int e; /* índice de la arista: desempata cortes en la misma x */
 } bp_act_x;
 
 static int cmp_edge_ymin(const void *a, const void *b) {
@@ -1754,24 +1755,38 @@ static int cmp_edge_ymin(const void *a, const void *b) {
     return 0;
 }
 
-static inline void sort_act_x(bp_act_x *arr, int n) {
-    for (int i = 1; i < n; i++) {
-        bp_act_x key = arr[i];
-        int j = i - 1;
-        while (j >= 0 && arr[j].x > key.x) {
-            arr[j + 1] = arr[j];
-            j--;
-        }
-        arr[j + 1] = key;
-    }
-}
-
+/* Los cortes de una subfila se ordenan por (x, arista): un orden total, así que el resultado no depende
+ * del orden de entrada ni del algoritmo (con aristas en orden de índice es el de la inserción estable). */
 static int cmp_act_x_qsort(const void *a, const void *b) {
     const bp_act_x *pa = (const bp_act_x *)a;
     const bp_act_x *pb = (const bp_act_x *)b;
     if (pa->x < pb->x) return -1;
     if (pa->x > pb->x) return 1;
-    return 0;
+    return (pa->e > pb->e) - (pa->e < pb->e);
+}
+
+static inline bool act_x_antes(const bp_act_x *a, const bp_act_x *b) {
+    return a->x < b->x || (a->x == b->x && a->e < b->e);
+}
+
+/* Inserción, lineal si la lista ya viene casi ordenada (la de la subfila anterior); si hay que mover más
+ * que unas pocas veces n, qsort. */
+static inline void sort_act_x(bp_act_x *arr, int n) {
+    int64_t presu = 8 * (int64_t)n + 64;
+    for (int i = 1; i < n; i++) {
+        bp_act_x key = arr[i];
+        int j = i - 1;
+        while (j >= 0 && act_x_antes(&key, &arr[j])) {
+            arr[j + 1] = arr[j];
+            j--;
+            if (--presu < 0) {
+                arr[j + 1] = key;
+                qsort(arr, (size_t)n, sizeof(bp_act_x), cmp_act_x_qsort);
+                return;
+            }
+        }
+        arr[j + 1] = key;
+    }
 }
 
 static bp_edge *build_clipped_edges_band(const bp_path *path, bp_mat ctm,
@@ -1971,6 +1986,24 @@ typedef struct scanline_fill_task {
     bp_blend_mode bm;
 } scanline_fill_task;
 
+/* Listas del barrido en un solo bloque de capacidad *cap (0 la primera vez): xs (cortes de una subfila), act
+ * (aristas activas) y otras. Lo hace con el doble de capacidad conservando las act_len primeras de act;
+ * false si no hay memoria (el bloque anterior sigue valiendo). */
+static bool crecer_act(bp_act_x **xs, int **act, int **otras, int *cap, int act_len) {
+    int nc = *cap ? *cap * 2 : 256;
+    if (nc > (1 << 26)) return false;
+    bp_act_x *b = (bp_act_x *)malloc((size_t)nc * (sizeof(bp_act_x) + 2 * sizeof(int)));
+    if (!b) return false;
+    int *a = (int *)(b + nc);
+    if (act_len > 0) memcpy(a, *act, (size_t)act_len * sizeof(int));
+    free(*xs);
+    *xs = b;
+    *act = a;
+    *otras = a + nc;
+    *cap = nc;
+    return true;
+}
+
 static void *scanline_fill_worker(void *arg) {
     scanline_fill_task *t = (scanline_fill_task *)arg;
     int w = t->w;
@@ -1982,29 +2015,27 @@ static void *scanline_fill_worker(void *arg) {
     float *row_cov = (float *)calloc((size_t)w, sizeof(float));
     if (!row_cov) return NULL;
 
-    int act_cap = 256;
-    int *act = (int *)malloc((size_t)act_cap * sizeof(int));
-    bp_act_x *xs = (bp_act_x *)malloc((size_t)act_cap * sizeof(bp_act_x));
-    if (!act || !xs) {
-        free(row_cov);
-        free(act);
-        free(xs);
-        return NULL;
-    }
+    /* act: aristas activas, en el orden x de la última subfila (así la ordenación de la siguiente es casi
+     * lineal); otras: las activas sin corte en la subfila, que van detrás. */
+    int act_cap = 0;
+    int *act = NULL, *otras = NULL;
+    bp_act_x *xs = NULL;
+    bool ok = crecer_act(&xs, &act, &otras, &act_cap, 0);
 
     /* Seed active edges that cross band_y0 */
     int act_len = 0;
     int next_e = 0;
-    while (next_e < ne && edges[next_e].ymin < (double)t->band_y0) {
+    while (ok && next_e < ne && edges[next_e].ymin < (double)t->band_y0) {
         if (bp_edge_ymax(&edges[next_e]) > (double)t->band_y0) {
-            if (act_len == act_cap) {
-                act_cap *= 2;
-                act = (int *)realloc(act, (size_t)act_cap * sizeof(int));
-                xs = (bp_act_x *)realloc(xs, (size_t)act_cap * sizeof(bp_act_x));
-            }
-            act[act_len++] = next_e;
+            if (act_len == act_cap) ok = crecer_act(&xs, &act, &otras, &act_cap, act_len);
+            if (ok) act[act_len++] = next_e;
         }
         next_e++;
+    }
+    if (!ok) {
+        free(row_cov);
+        free(xs);
+        return NULL;
     }
 
     static const double sub_off[4] = {0.125, 0.375, 0.625, 0.875};
@@ -2012,11 +2043,7 @@ static void *scanline_fill_worker(void *arg) {
     for (int y = t->band_y0; y < t->band_y1; y++) {
         /* Add edges starting in [y, y+1) */
         while (next_e < ne && edges[next_e].ymin < (double)(y + 1)) {
-            if (act_len == act_cap) {
-                act_cap *= 2;
-                act = (int *)realloc(act, (size_t)act_cap * sizeof(int));
-                xs = (bp_act_x *)realloc(xs, (size_t)act_cap * sizeof(bp_act_x));
-            }
+            if (act_len == act_cap && !crecer_act(&xs, &act, &otras, &act_cap, act_len)) break;
             act[act_len++] = next_e;
             next_e++;
         }
@@ -2036,7 +2063,7 @@ static void *scanline_fill_worker(void *arg) {
         for (int sub = 0; sub < 4; sub++) {
             double ys = (double)y + sub_off[sub];
             int winding = lw_row ? lw_row[sub] : 0;
-            int n_xs = 0;
+            int n_xs = 0, n_otras = 0;
             for (int i = 0; i < act_len; i++) {
                 const bp_edge *e = &edges[act[i]];
                 if (e->ymin <= ys && ys < bp_edge_ymax(e)) {
@@ -2047,9 +2074,12 @@ static void *scanline_fill_worker(void *arg) {
                     } else if (ex < (double)w) {
                         xs[n_xs].x = ex;
                         xs[n_xs].dir = d;
+                        xs[n_xs].e = act[i];
                         n_xs++;
+                        continue;
                     }
                 }
+                otras[n_otras++] = act[i];
             }
 
             bool inside = t->even_odd ? ((winding & 1) != 0) : (winding != 0);
@@ -2062,11 +2092,9 @@ static void *scanline_fill_worker(void *arg) {
                 continue;
             }
 
-            if (n_xs <= 32) {
-                sort_act_x(xs, n_xs);
-            } else {
-                qsort(xs, (size_t)n_xs, sizeof(bp_act_x), cmp_act_x_qsort);
-            }
+            sort_act_x(xs, n_xs);
+            for (int i = 0; i < n_xs; i++) act[i] = xs[i].e;
+            memcpy(act + n_xs, otras, (size_t)n_otras * sizeof(int));
 
             double span_x0 = 0.0;
 
@@ -2170,7 +2198,6 @@ static void *scanline_fill_worker(void *arg) {
     }
 
     free(row_cov);
-    free(act);
     free(xs);
     return NULL;
 }
