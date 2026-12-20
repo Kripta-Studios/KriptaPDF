@@ -25,6 +25,12 @@ typedef struct bp_kf_fuente bp_kf_fuente;
  * sistema a mano). El resultado vive hasta bp_close() y es de solo lectura (vale entre hilos). */
 const bp_kf_fuente *bp_kf_buscar(bp_doc *doc, const bp_val *resources, const char *nombre);
 
+/* Al empezar a dibujar una página de wpx x hpx píxeles: repone los presupuestos de la página (pasos para
+ * construir contornos y pintura de texto). */
+void bp_kf_pagina(bp_doc *doc, int wpx, int hpx);
+/* Descuenta `px` píxeles del presupuesto de pintura de texto de la página; false si ya no queda. */
+bool bp_kf_gastar(bp_doc *doc, double px);
+
 /* Libera la caché de fuentes del documento (bp_close) o solo los contornos guardados (bp_trim_caches). */
 void bp_kf_cache_liberar(struct bp_kf_cache *c);
 void bp_kf_cache_recortar(struct bp_kf_cache *c);

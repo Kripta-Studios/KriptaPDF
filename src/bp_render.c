@@ -6895,6 +6895,7 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
                    const bp_render_opts *opts, uint8_t *rgba_out) {
     if (!doc || !rgba_out || wpx <= 0 || hpx <= 0) return -1;
     if (page_idx < 0 || page_idx >= doc->page_count) return -1;
+    bp_kf_pagina(doc, wpx, hpx);
 
     bp_pedir_font_dir(doc, opts);
 
@@ -7793,6 +7794,7 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
     void *ex = NULL;
     bp_arena fa;
     if (valida) {
+        bp_kf_pagina(doc, wpx, hpx);
         bp_arena_init(&fa, 16 * 1024);
         bp_page_resolved pg;
         if (bp_resolve_page(doc, &fa, page_idx, &pg) == 0 && pg.resources && pg.resources->type == BP_VAL_DICT)
