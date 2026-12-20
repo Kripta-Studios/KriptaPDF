@@ -1816,31 +1816,6 @@ static ssize_t pf_reader_wait(pf_async_reader *r, size_t *off_out) {
     return err ? -1 : (ssize_t)rlen;
 }
 
-#ifdef KRIPTA_K39_DIAG
-/* K39 diagnostico (solo con -DKRIPTA_K39_DIAG): espera en pf_reader_wait,
- * peticiones, relecturas sincronas y olas; volcado a stderr en atexit. */
-#include <stdio.h>
-#include <time.h>
-enum { PF_K39_D_WAIT_NS, PF_K39_D_WAITS, PF_K39_D_SLOW, PF_K39_D_REQS,
-       PF_K39_D_REDO, PF_K39_D_WAVES, PF_K39_D_RUNS, PF_K39_D_N };
-static _Atomic uint64_t pf_k39_diag[PF_K39_D_N];
-static pthread_once_t pf_k39_diag_once = PTHREAD_ONCE_INIT;
-static uint64_t pf_k39_now_ns(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
-}
-static void pf_k39_diag_print(void) {
-    fprintf(stderr, "[K39] runs=%llu waves=%llu reqs=%llu waits=%llu wait_ms=%.3f slow(>100us)=%llu redo=%llu\n",
-            (unsigned long long)pf_k39_diag[PF_K39_D_RUNS], (unsigned long long)pf_k39_diag[PF_K39_D_WAVES],
-            (unsigned long long)pf_k39_diag[PF_K39_D_REQS], (unsigned long long)pf_k39_diag[PF_K39_D_WAITS],
-            (double)pf_k39_diag[PF_K39_D_WAIT_NS] / 1e6, (unsigned long long)pf_k39_diag[PF_K39_D_SLOW],
-            (unsigned long long)pf_k39_diag[PF_K39_D_REDO]);
-}
-static void pf_k39_diag_reg_once(void) { (void)atexit(pf_k39_diag_print); }
-#define PF_K39_ADD(i, v) atomic_fetch_add_explicit(&pf_k39_diag[(i)], (uint64_t)(v), memory_order_relaxed)
-#endif
-
 /* ==================== Thread Pool & Wave Coordinator ==================== */
 
 typedef enum pf_phase {
@@ -2582,12 +2557,6 @@ int bp_par_flate_run(const bp_par_flate_opts *opts, uint64_t *total_out_bytes) {
 #else
     const bool k39_on = false;
 #endif
-#ifdef KRIPTA_K39_DIAG
-    if (k39_on) {
-        pthread_once(&pf_k39_diag_once, pf_k39_diag_reg_once);
-        PF_K39_ADD(PF_K39_D_RUNS, 1);
-    }
-#endif
 #endif
 
     pthread_mutex_init(&pool->mu, NULL);
@@ -2799,19 +2768,7 @@ int bp_par_flate_run(const bp_par_flate_opts *opts, uint64_t *total_out_bytes) {
         if (opts->use_pread) {
             if (use_async_reader) {
                 size_t got_off = 0;
-#ifdef KRIPTA_K39_DIAG
-                uint64_t k39_t0 = k39_on ? pf_k39_now_ns() : 0u;
-#endif
                 ssize_t got = pf_reader_wait(&reader, &got_off);
-#ifdef KRIPTA_K39_DIAG
-                if (k39_on) {
-                    uint64_t k39_dt = pf_k39_now_ns() - k39_t0;
-                    PF_K39_ADD(PF_K39_D_WAIT_NS, k39_dt);
-                    PF_K39_ADD(PF_K39_D_WAITS, 1);
-                    if (k39_dt > 100000u) PF_K39_ADD(PF_K39_D_SLOW, 1);
-                    PF_K39_ADD(PF_K39_D_WAVES, 1);
-                }
-#endif
                 if (got < 0) { final_rc = -1; break; }
                 if (got > 0 && wave_byte_off >= got_off && wave_byte_off < got_off + (size_t)got) {
                     size_t delta = wave_byte_off - got_off;
@@ -2838,15 +2795,6 @@ int bp_par_flate_run(const bp_par_flate_opts *opts, uint64_t *total_out_bytes) {
                     pool->wave_buf_len = (size_t)r2;
                 }
                 pool->file_buf_base_off = opts->file_off + wave_byte_off;
-#ifdef KRIPTA_K39_DIAG
-                if (k39_on) { /* relectura sincrona = no se uso el tramo prelecturado */
-                    bool k39_hit = got > 0 && wave_byte_off >= got_off &&
-                                   wave_byte_off - got_off < (size_t)got &&
-                                   pool->wave_buf == reader.bufs[cur_slot] + (wave_byte_off - got_off) &&
-                                   pool->wave_buf_len == (size_t)got - (wave_byte_off - got_off);
-                    if (!k39_hit) PF_K39_ADD(PF_K39_D_REDO, 1);
-                }
-#endif
 #ifdef KRIPTA_K39
                 /* K39: la peticion de la ola siguiente se emite tras DECODE. */
                 if (!k39_on) {
@@ -2925,9 +2873,6 @@ int bp_par_flate_run(const bp_par_flate_opts *opts, uint64_t *total_out_bytes) {
         if (k39_on && use_async_reader) {
             size_t k39_next = wave_byte_off + wave_comp_bytes;
             pf_reader_request(&reader, k39_next < opts->src_len ? k39_next : opts->src_len, 0);
-#ifdef KRIPTA_K39_DIAG
-            PF_K39_ADD(PF_K39_D_REQS, 1);
-#endif
         }
 #endif
 

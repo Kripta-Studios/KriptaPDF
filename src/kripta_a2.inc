@@ -128,17 +128,6 @@ static bool a2_rect_colineal(const double *xs, const double *ys, int n, double *
     return true;
 }
 
-#if defined(KRIPTA_A2_DIAG)
-#include <stdatomic.h>
-static _Atomic long a2_n_curvas, a2_n_rects, a2_n_rects_tok, a2_n_curvas_tok;
-#define A2_CUENTA(v) atomic_fetch_add_explicit(&(v), 1, memory_order_relaxed)
-static void a2_informe(void) {
-    fprintf(stderr, "A2_DIAG curvas_tok=%ld rects_tok=%ld curvas_interp=%ld rects_interp=%ld\n",
-            (long)a2_n_curvas_tok, (long)a2_n_rects_tok, (long)a2_n_curvas, (long)a2_n_rects);
-}
-__attribute__((constructor)) static void a2_informe_reg(void) { atexit(a2_informe); }
-#else
 #define A2_CUENTA(v) ((void)0)
-#endif
 
 #endif /* KRIPTA_A2_INC */

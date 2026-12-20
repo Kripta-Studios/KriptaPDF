@@ -74,16 +74,6 @@
 #define A70_COV_MAX     ((size_t)128 << 20)
 #define A70_AL(n)       (((size_t)(n) + 7u) & ~(size_t)7u)
 
-#ifdef KRIPTA_A70_DIAG
-#include <stdio.h>
-#include <time.h>
-static uint64_t a70_now(void) {
-    struct timespec ts;
-    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
-    return (uint64_t)ts.tv_sec * UINT64_C(1000000000) + (uint64_t)ts.tv_nsec;
-}
-#endif
-
 enum { A70_PIX = 1, A70_FILL, A70_STROKE, A70_RECTS, A70_GLYPH };
 enum { A70_WHY_FILL = 0, A70_WHY_STROKE, A70_WHY_RECTS, A70_WHY_COLD, A70_WHY_TEXT,
        A70_WHY_CLIP, A70_WHY_N };
@@ -155,9 +145,6 @@ typedef struct a70_worker {
     int y0, y1;
     uint64_t done_seq;
     uint16_t *cov;
-#ifdef KRIPTA_A70_DIAG
-    uint64_t busy_ns, ops_seen, ops_run;
-#endif
 } a70_worker;
 
 struct a70_reg {
@@ -180,11 +167,6 @@ struct a70_reg {
     size_t bytes_live, budget;
     int n_live_blocks, n_waiting;
     bool closing, coord_waiting;
-#ifdef KRIPTA_A70_DIAG
-    size_t max_live;
-    uint64_t n_op[8], n_px, n_direct[A70_WHY_N], n_drain, drain_ns, n_bp, bp_ns, n_cow, n_retire;
-    uint64_t t_start;
-#endif
 };
 
 static void a70_blk_free_locked(a70_reg *r, a70_blk *bk) {
@@ -210,9 +192,6 @@ static void a70_publish(a70_reg *r) {
 
 /* Wait until every worker has painted everything queued so far. */
 static void a70_drain(a70_reg *r) {
-#ifdef KRIPTA_A70_DIAG
-    uint64_t t0 = a70_now();
-#endif
     a70_publish(r);
     pthread_mutex_lock(&r->mu);
     for (;;) {
@@ -226,10 +205,6 @@ static void a70_drain(a70_reg *r) {
     }
     r->coord_waiting = false;
     pthread_mutex_unlock(&r->mu);
-#ifdef KRIPTA_A70_DIAG
-    r->n_drain++;
-    r->drain_ns += a70_now() - t0;
-#endif
 }
 
 /* Seal the current block and open a new one of at least `sz` bytes. Before allocating,
@@ -241,18 +216,11 @@ static bool a70_new_block(a70_reg *r, size_t sz) {
     a70_publish(r);
     pthread_mutex_lock(&r->mu);
     if (r->bytes_live + acct > r->budget && r->n_live_blocks > 1) {
-#ifdef KRIPTA_A70_DIAG
-        uint64_t t0 = a70_now();
-        r->n_bp++;
-#endif
         while (r->bytes_live + acct > r->budget && r->n_live_blocks > 1) {
             r->coord_waiting = true;
             pthread_cond_wait(&r->cv_prog, &r->mu);
         }
         r->coord_waiting = false;
-#ifdef KRIPTA_A70_DIAG
-        r->bp_ns += a70_now() - t0;
-#endif
     }
     pthread_mutex_unlock(&r->mu);
     a70_blk *nb = (a70_blk *)malloc(acct);
@@ -266,9 +234,6 @@ static bool a70_new_block(a70_reg *r, size_t sz) {
     pthread_mutex_lock(&r->mu);
     r->bytes_live += acct;
     r->n_live_blocks++;
-#ifdef KRIPTA_A70_DIAG
-    if (r->bytes_live > r->max_live) r->max_live = r->bytes_live;
-#endif
     pthread_mutex_unlock(&r->mu);
     a70_publish(r); /* moves the tail to the new block: the old one can now be left */
     return true;
@@ -300,17 +265,11 @@ static void a70_commit(a70_reg *r, void *rec) {
     r->seq++;
     r->unpub_bytes += h->size;
     r->unpub_ops++;
-#ifdef KRIPTA_A70_DIAG
-    r->n_op[h->kind & 7u]++;
-#endif
     if (r->unpub_bytes >= A70_PUB_BYTES || r->unpub_ops >= A70_PUB_OPS) a70_publish(r);
 }
 
 static void a70_direct_begin(a70_reg *r, int why) {
     (void)why;
-#ifdef KRIPTA_A70_DIAG
-    if (why >= 0 && why < A70_WHY_N) r->n_direct[why]++;
-#endif
     a70_drain(r);
     a70_tls = NULL;
     bp_a70_text_tls = NULL;
@@ -335,9 +294,6 @@ static void a70_pix(a70_reg *r, int idx, float cr, float cg, float cb, float ca,
         r->unpub_bytes += sizeof(a70_px);
         if (row < run->h.y0) run->h.y0 = row;
         if (row + 1 > run->h.y1) run->h.y1 = row + 1;
-#ifdef KRIPTA_A70_DIAG
-        r->n_px++;
-#endif
         return;
     }
     a70_op_pix *op = (a70_op_pix *)a70_begin(r, A70_PIX, sizeof(a70_op_pix) + sizeof(a70_px), row, row + 1);
@@ -352,9 +308,6 @@ static void a70_pix(a70_reg *r, int idx, float cr, float cg, float cb, float ca,
     op->pad = 0;
     a70_px *e = (a70_px *)(op + 1);
     *e = (a70_px){idx, cr, cg, cb, ca, (int32_t)bm};
-#ifdef KRIPTA_A70_DIAG
-    r->n_px++;
-#endif
     a70_commit(r, op);
     if (r->unpub_ops != 0) r->run = op; /* still unpublished: it may grow in place */
 }
@@ -523,9 +476,6 @@ static bool a70_glyph_cb(void *vctx, const uint8_t *bmp, int gw, int gh, int dst
         op = (a70_op_glyph *)a70_begin(r, A70_GLYPH, A70_AL(sizeof(a70_op_glyph)) + n, cy0, cy1);
     }
     if (!op) {
-#ifdef KRIPTA_A70_DIAG
-        r->n_direct[A70_WHY_TEXT]++;
-#endif
         a70_drain(r);
         return false;
     }
@@ -543,9 +493,6 @@ static bool a70_glyph_cb(void *vctx, const uint8_t *bmp, int gw, int gh, int dst
 
 static void a70_barrier_cb(void *vctx) {
     a70_reg *r = (a70_reg *)vctx;
-#ifdef KRIPTA_A70_DIAG
-    r->n_direct[A70_WHY_TEXT]++;
-#endif
     a70_drain(r);
 }
 
@@ -567,10 +514,6 @@ static void a70_retire(a70_reg *r, void *p, size_t bytes) {
     c->frees_bytes += bytes;
     pthread_mutex_lock(&r->mu);
     r->bytes_live += bytes;
-#ifdef KRIPTA_A70_DIAG
-    r->n_retire++;
-    if (r->bytes_live > r->max_live) r->max_live = r->bytes_live;
-#endif
     pthread_mutex_unlock(&r->mu);
     /* Retired masks are freed with their block: once they weigh an eighth of the budget,
      * close the block so that it can be left (and the backpressure applies to them). */
@@ -594,18 +537,12 @@ static void a70_clip_cow(a70_reg *r, bp_gstate *gs, int w, int h) {
     size_t n = (size_t)w * (size_t)h;
     uint8_t *nb = (uint8_t *)malloc(n);
     if (!nb) {
-#ifdef KRIPTA_A70_DIAG
-        r->n_direct[A70_WHY_CLIP]++;
-#endif
         a70_drain(r); /* in-place update is then safe, as in K0 */
         return;
     }
     memcpy(nb, gs->clip_mask, n);
     a70_retire(r, gs->clip_mask, n);
     gs->clip_mask = nb;
-#ifdef KRIPTA_A70_DIAG
-    r->n_cow++;
-#endif
 }
 
 /* ---- band workers ---- */
@@ -615,9 +552,6 @@ static void a70_exec(a70_worker *w, const a70_hdr *h) {
     bp_surface *surf = r->surf;
     const int by0 = w->y0, by1 = w->y1;
     if (h->y1 <= by0 || h->y0 >= by1) return;
-#ifdef KRIPTA_A70_DIAG
-    w->ops_run++;
-#endif
     switch (h->kind) {
     case A70_PIX: {
         const a70_op_pix *op = (const a70_op_pix *)h;
@@ -722,9 +656,6 @@ static void *a70_worker_main(void *arg) {
         size_t toff = r->tail_off;
         uint64_t tseq = r->tail_seq;
         pthread_mutex_unlock(&r->mu);
-#ifdef KRIPTA_A70_DIAG
-        uint64_t t0 = a70_now();
-#endif
         a70_blk *start = blk;
         int left = 0;
         for (;;) {
@@ -736,15 +667,9 @@ static void *a70_worker_main(void *arg) {
                 continue;
             }
             const a70_hdr *h = (const a70_hdr *)(A70_BLK_DATA(blk) + off);
-#ifdef KRIPTA_A70_DIAG
-            w->ops_seen++;
-#endif
             a70_exec(w, h);
             off += h->size;
         }
-#ifdef KRIPTA_A70_DIAG
-        w->busy_ns += a70_now() - t0;
-#endif
         pthread_mutex_lock(&r->mu);
         a70_blk *bk = start;
         for (int i = 0; i < left; i++) {
@@ -819,10 +744,6 @@ static a70_reg *a70_start(bp_doc *doc, bp_surface *surf, int num_threads, uint64
     r->hooks.ctx = r;
     r->hooks.glyph = a70_glyph_cb;
     r->hooks.barrier = a70_barrier_cb;
-#ifdef KRIPTA_A70_DIAG
-    r->t_start = a70_now();
-    r->max_live = acct;
-#endif
     for (int i = 0; i < nw; i++) {
         if (bp_pthread_create_small(&r->w[i].tid, a70_worker_main, &r->w[i]) != 0) {
             pthread_mutex_lock(&r->mu);
@@ -855,30 +776,6 @@ static void a70_stop(a70_reg *r, int page_idx) {
     }
     a70_tls = NULL;
     bp_a70_text_tls = NULL;
-#ifdef KRIPTA_A70_DIAG
-    uint64_t busy_min = UINT64_MAX, busy_max = 0;
-    for (int i = 0; i < r->nw; i++) {
-        if (r->w[i].busy_ns < busy_min) busy_min = r->w[i].busy_ns;
-        if (r->w[i].busy_ns > busy_max) busy_max = r->w[i].busy_ns;
-    }
-    fprintf(stderr,
-            "[A70] page=%d nw=%d ops=%llu pix_runs=%llu px=%llu fill=%llu stroke=%llu rects=%llu glyph=%llu "
-            "direct_fill=%llu direct_stroke=%llu direct_rects=%llu direct_cold=%llu direct_text=%llu "
-            "clip_drain=%llu cow=%llu retire=%llu drains=%llu drain_us=%llu bp_waits=%llu bp_us=%llu "
-            "max_live_kib=%zu busy_min_us=%llu busy_max_us=%llu wall_us=%llu\n",
-            page_idx, r->nw, (unsigned long long)r->seq,
-            (unsigned long long)r->n_op[A70_PIX], (unsigned long long)r->n_px,
-            (unsigned long long)r->n_op[A70_FILL], (unsigned long long)r->n_op[A70_STROKE],
-            (unsigned long long)r->n_op[A70_RECTS], (unsigned long long)r->n_op[A70_GLYPH],
-            (unsigned long long)r->n_direct[A70_WHY_FILL], (unsigned long long)r->n_direct[A70_WHY_STROKE],
-            (unsigned long long)r->n_direct[A70_WHY_RECTS], (unsigned long long)r->n_direct[A70_WHY_COLD],
-            (unsigned long long)r->n_direct[A70_WHY_TEXT], (unsigned long long)r->n_direct[A70_WHY_CLIP],
-            (unsigned long long)r->n_cow, (unsigned long long)r->n_retire,
-            (unsigned long long)r->n_drain, (unsigned long long)(r->drain_ns / 1000u),
-            (unsigned long long)r->n_bp, (unsigned long long)(r->bp_ns / 1000u),
-            r->max_live >> 10, (unsigned long long)(busy_min / 1000u), (unsigned long long)(busy_max / 1000u),
-            (unsigned long long)((a70_now() - r->t_start) / 1000u));
-#endif
     /* Every worker is at the tail: all earlier blocks are gone; free what is left. */
     a70_blk *bk = r->cur;
     pthread_mutex_lock(&r->mu);

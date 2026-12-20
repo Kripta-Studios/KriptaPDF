@@ -302,11 +302,6 @@ static int ao_tub_segmento(bp_k5_ctx *k, bp_doc *doc, const bp_cr_seg *sg, int n
     if (t->rc == 0 && !t->err && rc_rep == 0 && k->consumed == t->total) res = 0;
     else if (k->consumed == 0 && t->rc == 1) res = 1;
     else res = 2;
-#ifdef KRIPTA_K5_DIAG
-    fprintf(stderr, "[AO] seg comp=%zu hilos=%d zona=%zu g60_rc=%d total=%llu consumido=%llu err=%d rep=%d res=%d\n",
-            sg->len, h, zona, t->rc, (unsigned long long)t->total, (unsigned long long)k->consumed, t->err,
-            rc_rep, res);
-#endif
     pthread_cond_destroy(&t->c);
     pthread_mutex_destroy(&t->m);
     for (unsigned r = 0; r < t->W; r++) free(t->buf[r]);

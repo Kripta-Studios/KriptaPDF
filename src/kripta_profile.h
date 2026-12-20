@@ -37,7 +37,6 @@
     defined(KRIPTA_HAVE_LIBDEFLATE) || \
     defined(KRIPTA_K25) || \
     defined(KRIPTA_K27) || \
-    defined(KRIPTA_K27_DIAG) || \
     defined(BP_K27_NOTE) || \
     defined(BP_K27_BATCH) || \
     defined(BP_K27_START) || \
@@ -49,32 +48,23 @@
     defined(KRIPTA_K42_MAXT) || \
     defined(KRIPTA_K42_MIN_WORK) || \
     defined(KRIPTA_K42_SERIAL) || \
-    defined(KRIPTA_K42_DIAG) || \
     defined(KRIPTA_K35) || \
     defined(KRIPTA_K35_MIN_OUT) || \
     defined(KRIPTA_K35_SINGLES) || \
     defined(KRIPTA_K40) || \
-    defined(KRIPTA_K40_SELFTEST) || \
     defined(KRIPTA_K41) || \
-    defined(KRIPTA_K41_DIAG) || \
     defined(KRIPTA_K41_ALLOW_K39) || \
     defined(KRIPTA_K43) || \
-    defined(KRIPTA_K43_CHECK) || \
-    defined(KRIPTA_K43_DIAG) || \
     defined(KRIPTA_K28) || \
     defined(KRIPTA_K39) || \
-    defined(KRIPTA_K39_DIAG) || \
     defined(KRIPTA_K16) || \
-    defined(KRIPTA_K16_DIAG) || \
     defined(KRIPTA_K5) || \
     defined(KRIPTA_K5B) || \
     defined(KRIPTA_K5C) || \
-    defined(KRIPTA_K5_DIAG) || \
     defined(KRIPTA_G60) || \
     defined(KRIPTA_G61) || \
     defined(KRIPTA_G62) || \
     defined(KRIPTA_G60_ZONA_KIB) || \
-    defined(KRIPTA_G60_DIAG) || \
     defined(KRIPTA_G63_CAB) || \
     defined(KRIPTA_G63_NUCLEO) || \
     defined(KRIPTA_G63_MAPA) || \
@@ -84,9 +74,7 @@
     defined(KRIPTA_A70_MAXT) || \
     defined(KRIPTA_A70_MAX_MIB) || \
     defined(KRIPTA_A70_MIN_COMP_MIB) || \
-    defined(KRIPTA_A70_DIAG) || \
     defined(KRIPTA_K31) || \
-    defined(KRIPTA_K31_DIAG) || \
     defined(KRIPTA_K36) || \
     defined(KRIPTA_K36_SLOTS) || \
     defined(KRIPTA_K36_PF_NT) || \
@@ -100,8 +88,6 @@
     defined(KRIPTA_K32) || \
     defined(KRIPTA_K32_MASK) || \
     defined(KRIPTA_K32_PTHREAD) || \
-    defined(KRIPTA_K32_DIAG) || \
-    defined(KRIPTA_K32_SELFTEST) || \
     defined(KRIPTA_P2) || \
     defined(KRIPTA_P2_SIN_MADV) || \
     defined(KRIPTA_P3) || \
@@ -118,7 +104,6 @@
     defined(KRIPTA_B1) || \
     defined(KRIPTA_GU1) || \
     defined(KRIPTA_BG1_FILAS) || \
-    defined(KRIPTA_BG1_DIAG) || \
     defined(KRIPTA_B2) || \
     defined(KRIPTA_B2_LADO) || \
     defined(KRIPTA_F1) || \
@@ -140,19 +125,16 @@
     defined(KRIPTA_C1) || \
     defined(KRIPTA_C1_OPS) || \
     defined(KRIPTA_C1_FILAS) || \
-    defined(KRIPTA_C1_DIAG) || \
     defined(KRIPTA_G2_FIJO) || \
     defined(KRIPTA_G2_RGB8) || \
     defined(KRIPTA_G2_FUSION) || \
     defined(KRIPTA_G4_OCLU) || \
-    defined(KRIPTA_G4_OCLU_DIAG) || \
     defined(KRIPTA_R2_BRENT) || \
     defined(KRIPTA_R2_JIT) || \
     defined(KRIPTA_R2_P1) || \
     defined(KRIPTA_KP_CADENA) || \
     defined(KRIPTA_KP16) || \
     defined(KRIPTA_KP_TROZOS) || \
-    defined(KRIPTA_KP_SONDA) || \
     defined(KRIPTA_KP2_CEB) || \
     defined(KRIPTA_KP2_FIRM) || \
     defined(KRIPTA_KP2_W0) || \
@@ -160,8 +142,6 @@
     defined(KRIPTA_KP2_SLOTS) || \
     defined(KRIPTA_KP2_SLOTS_T) || \
     defined(KRIPTA_KP2_PAR) || \
-    defined(KRIPTA_KP2_DIAG) || \
-    defined(KRIPTA_KP2_CENSO) || \
     defined(KRIPTA_G4_OCLU_BLQ) || \
     defined(KRIPTA_G4_OCLU_FRANJA_LOG2) || \
     defined(KRIPTA_G4_OCLU_MAX_MIB) || \
@@ -182,7 +162,6 @@
     defined(KRIPTA_FIJO_FONDO) || \
     defined(KRIPTA_FIJO_FONDO_PX) || \
     defined(KRIPTA_P7_POR_HILO) || \
-    defined(KRIPTA_FIJO_SONDA) || \
     defined(KRIPTA_FIJO_OBJSTM) || \
     defined(KRIPTA_FIJO_FRANJAS) || \
     defined(KRIPTA_AO_TUB) || \
@@ -190,7 +169,6 @@
     defined(KRIPTA_BZ_TRAMOS) || \
     defined(KRIPTA_BAO_SLOTS) || \
     defined(KRIPTA_A2) || \
-    defined(KRIPTA_A2_DIAG) || \
     defined(KRIPTA_A2_SOLO_RECTS) || \
     defined(KRIPTA_A2_SOLO_CURVAS) || \
     defined(KRIPTA_H1_IDX) || \

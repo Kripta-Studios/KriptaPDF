@@ -1844,9 +1844,6 @@ static e1_prog *e1_from_ast(const ps_ast_node *root, const bp_ps_func *fn) {
     int sp = 0;
     e1_prog *P = NULL;
     if (e1_symexec(&B, root->u.proc.items, root->u.proc.len, fn->n_in, stk, &sp)) {
-#if defined(KRIPTA_KP_SONDA)
-        kp_sonda_t[KP_S_SIM] = kp_ahora();
-#endif
         P = e1_lower(&B, stk, sp, fn->n_in, fn->n_out, fn->domain);
     }
     free(B.nd);
@@ -1886,16 +1883,10 @@ static bp_ps_prog *e1_ps_compile_bytes(const uint8_t *src, size_t len, const bp_
         return NULL;
     }
     free(scr.items);
-#if defined(KRIPTA_KP_SONDA)
-    kp_sonda_t[KP_S_PARSE] = kp_ahora();
-#endif
 #if defined(KRIPTA_KP16)
     if (len >= KP16_GRANDE) kp16_qos_alta();
 #endif
     e1_prog *e1 = e1_from_ast(&root, fn);
-#if defined(KRIPTA_KP_SONDA)
-    kp_sonda_t[KP_S_E1] = kp_ahora();
-#endif
     bp_ps_prog *prog = f1_compile(&root);
     if (!prog) {
         prog = (bp_ps_prog *)calloc(1, sizeof(bp_ps_prog));
@@ -1905,9 +1896,6 @@ static bp_ps_prog *e1_ps_compile_bytes(const uint8_t *src, size_t len, const bp_
         }
     }
     ps_ast_arena_free(&arena);
-#if defined(KRIPTA_KP_SONDA)
-    kp_sonda_t[KP_S_F1] = kp_ahora();
-#endif
     if (!prog) { e1_free(e1); return NULL; }
     prog->e1 = e1;
     return prog;
@@ -2222,9 +2210,6 @@ static void kp_sh1_seg(const sh_type1_ctx *ctx, kp_sh1_ranura *s, int py, int x0
 }
 
 static void kp_sh1_trozo(void *arg, int k) {
-#if defined(KRIPTA_KP_SONDA)
-    double t0 = kp_ahora();
-#endif
     kp_sh1_job *J = (kp_sh1_job *)arg;
     const sh_type1_ctx *ctx = J->ctx;
     int py = k / J->por_fila, x0 = (k % J->por_fila) * KP_TROZO_PX;
@@ -2245,9 +2230,6 @@ static void kp_sh1_trozo(void *arg, int k) {
         for (int px = x0; px < x1; px++) render_sh1_scalar_pixel(ctx, py, px, clip_y_ok, fast_opaque, (int)ctx->cs_kind);
     }
     __atomic_store_n(&J->ocupada[i], 0, __ATOMIC_RELEASE);
-#if defined(KRIPTA_KP_SONDA)
-    kp_sonda_hilo(t0, kp_ahora());
-#endif
 }
 
 #if defined(KRIPTA_KP16)
@@ -2258,9 +2240,6 @@ static void kp_sh1_trozo(void *arg, int k) {
  * qué otros píxeles comparte lote, y E1 evalúa cada punto por separado. */
 static void kp_sh1_trozo16(void *arg, int k) {
     kp16_qos_alta();
-#if defined(KRIPTA_KP_SONDA)
-    double t0 = kp_ahora();
-#endif
     kp_sh1_job *J = (kp_sh1_job *)arg;
     const sh_type1_ctx *ctx = J->ctx;
     const int w = ctx->surf->w, gpf = w / 4;
@@ -2289,9 +2268,6 @@ static void kp_sh1_trozo16(void *arg, int k) {
     }
     if (ok) kp_sh1_evalua(ctx, s, n);
     __atomic_store_n(&J->ocupada[i], 0, __ATOMIC_RELEASE);
-#if defined(KRIPTA_KP_SONDA)
-    kp_sonda_hilo(t0, kp_ahora());
-#endif
 }
 #endif
 

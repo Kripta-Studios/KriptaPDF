@@ -52,9 +52,6 @@
  * tarea caen en lineas de 64 B de xref32 (relativas a 'first'). */
 #  define BP_K41_ROW_ENTRIES 16u
 #endif
-#if defined(KRIPTA_K41_DIAG) && !defined(KRIPTA_K41)
-#  error "KRIPTA_K41_DIAG requiere KRIPTA_K41"
-#endif
 
 #ifdef BP_USE_ZLIB_NG
 #include <zlib-ng.h>
@@ -806,10 +803,6 @@ static void free_objstm_slot(bp_objstm_slot *s) {
     s->stm_obj_num = -1;
 }
 
-#if defined(KRIPTA_FIJO_SONDA) /* fijo_f1: sonda de diagnóstico, nunca en un candidato */
-#include <mach/mach_time.h>
-#define decode_objstm decode_objstm_k0
-#endif
 static bool decode_objstm(bp_doc *doc, int stm_num, int depth, bp_objstm_slot *out_slot) {
     memset(out_slot, 0, sizeof(*out_slot));
     out_slot->stm_obj_num = -1;
@@ -879,38 +872,6 @@ static bool decode_objstm(bp_doc *doc, int stm_num, int depth, bp_objstm_slot *o
     out_slot->obj_offs = obj_offs;
     return true;
 }
-
-#if defined(KRIPTA_FIJO_SONDA)
-#undef decode_objstm
-/* Sonda: hora de inicio (ms desde la carga), duración (ms) y bytes inflados de cada decode_objstm; a stderr al salir. */
-#define BP_SONDA_MAX 4096
-static double bp_sonda_reg[BP_SONDA_MAX][4];
-static int bp_sonda_n;
-static uint64_t bp_sonda_t0;
-static mach_timebase_info_data_t bp_sonda_tb;
-static double bp_sonda_ms(uint64_t t) { return (double)(t - bp_sonda_t0) * bp_sonda_tb.numer / bp_sonda_tb.denom / 1e6; }
-__attribute__((constructor)) static void bp_sonda_ini(void) { mach_timebase_info(&bp_sonda_tb); bp_sonda_t0 = mach_absolute_time(); }
-__attribute__((destructor)) static void bp_sonda_fin(void) {
-    double tot = 0, mb = 0;
-    for (int i = 0; i < bp_sonda_n && i < BP_SONDA_MAX; i++) { tot += bp_sonda_reg[i][1]; mb += bp_sonda_reg[i][2]; }
-    fprintf(stderr, "FIJO_OBJSTM {\"n\":%d,\"ms\":%.4f,\"mb\":%.3f,\"llamadas\":[", bp_sonda_n, tot, mb / 1048576.0);
-    for (int i = 0; i < bp_sonda_n && i < BP_SONDA_MAX; i++)
-        fprintf(stderr, "%s[%.4f,%.4f,%.0f,%.0f]", i ? "," : "", bp_sonda_reg[i][0], bp_sonda_reg[i][1], bp_sonda_reg[i][2], bp_sonda_reg[i][3]);
-    fprintf(stderr, "]}\n");
-}
-static bool decode_objstm(bp_doc *doc, int stm_num, int depth, bp_objstm_slot *out_slot) {
-    uint64_t a = mach_absolute_time();
-    bool r = decode_objstm_k0(doc, stm_num, depth, out_slot);
-    uint64_t b = mach_absolute_time();
-    int i = __atomic_fetch_add(&bp_sonda_n, 1, __ATOMIC_RELAXED);
-    if (i < BP_SONDA_MAX) {
-        bp_sonda_reg[i][0] = bp_sonda_ms(a); bp_sonda_reg[i][1] = bp_sonda_ms(b) - bp_sonda_ms(a);
-        bp_sonda_reg[i][2] = r ? (double)out_slot->buf_len : 0.0;
-        bp_sonda_reg[i][3] = (double)pthread_mach_thread_np(pthread_self());
-    }
-    return r;
-}
-#endif
 
 static bp_val *load_from_objstm(bp_doc *doc, bp_arena *arena, int stm_num, uint32_t idx, int depth) {
     pthread_mutex_lock(&doc->cache_mu);
@@ -1464,51 +1425,8 @@ typedef struct bp_xref_par_ctx {
 #define BP_XREF_PAR_ABORT(xc) ((xc)->aborted_promote = true)
 #endif
 
-#ifdef KRIPTA_K41_DIAG
-/* K41 diagnostico opt-in: un fetch_add relajado por llamada (no por entrada),
- * resumen unico en stderr al salir. Cambia poco el bucle pero no cronometrar con el. */
-enum {
-    K41_D_RUNS, K41_D_OK, K41_D_PRC1, K41_D_PRCNEG, K41_D_ABORT, K41_D_DEC_ENT,
-    K41_D_WAVES, K41_D_CALLS, K41_D_SPAN_ENT, K41_D_FAIL_T2, K41_D_FAIL_T1,
-    K41_D_FAIL_INTERN, K41_D_HIT_LAST, K41_D_HIT_TC, K41_D_LOCKS,
-    K41_D_FRAG_SUB, K41_D_FRAG_DONE, K41_D_N
-};
-#define K41_D_TH 17 /* tid 0..15 y fila 16 para tid<0 (fragmentos) */
-static _Atomic uint64_t k41_diag[K41_D_N];
-static _Atomic uint64_t k41_diag_th[K41_D_TH][2]; /* [llamadas, entradas] */
-static pthread_once_t k41_diag_once = PTHREAD_ONCE_INIT;
-#define K41_DADD(i, v) atomic_fetch_add_explicit(&k41_diag[(i)], (uint64_t)(v), memory_order_relaxed)
-static void k41_diag_print(void) {
-    static const char *nm[K41_D_N] = {
-        "runs", "ok", "prc1", "prc_neg", "abort", "dec_ent",
-        "waves", "on_chunk", "span_ent", "fail_t2", "fail_t1",
-        "fail_intern", "hit_last", "hit_tc", "intern_locks",
-        "frag_submit", "frag_done"
-    };
-    fprintf(stderr, "[K41] mode=%d", (int)(KRIPTA_K41 + 0));
-    for (int i = 0; i < K41_D_N; i++) {
-        fprintf(stderr, " %s=%llu", nm[i],
-                (unsigned long long)atomic_load_explicit(&k41_diag[i], memory_order_relaxed));
-    }
-    fprintf(stderr, "\n[K41] per-tid calls/entries:");
-    for (int t = 0; t < K41_D_TH; t++) {
-        uint64_t c = atomic_load_explicit(&k41_diag_th[t][0], memory_order_relaxed);
-        if (c) fprintf(stderr, " t%d=%llu/%llu", t == 16 ? -1 : t, (unsigned long long)c,
-                       (unsigned long long)atomic_load_explicit(&k41_diag_th[t][1], memory_order_relaxed));
-    }
-    fprintf(stderr, "\n");
-}
-static void k41_diag_reg_once(void) { (void)atexit(k41_diag_print); }
-static void k41_diag_th_add(int tid, uint64_t ent) {
-    int r = (tid >= 0 && tid < 16) ? tid : 16;
-    atomic_fetch_add_explicit(&k41_diag_th[r][0], 1u, memory_order_relaxed);
-    atomic_fetch_add_explicit(&k41_diag_th[r][1], ent, memory_order_relaxed);
-}
-#define K41_DIAG_ONLY(x) x
-#else
 #define K41_DADD(i, v) ((void)0)
 #define K41_DIAG_ONLY(x)
-#endif
 
 static bool bp_xref_par_decode_span32(bp_xref_par_ctx *xc, int tid, const uint8_t *ep, size_t take, int obj_num) {
     bp_doc *doc = xc->doc;
@@ -1518,16 +1436,7 @@ static bool bp_xref_par_decode_span32(bp_xref_par_ctx *xc, int tid, const uint8_
     bp_xref_par_tc *tc = (xc->tc && tid >= 0 && tid < xc->n_tc) ? &xc->tc[tid] : NULL;
     int32_t last_stm = -1;
     uint32_t last_slot = 0u;
-#ifdef KRIPTA_K41_DIAG /* STACK: K41 resuelto a mano (sin DIAG, sin linea) */
-    K41_DIAG_ONLY(uint64_t d_last = 0u; uint64_t d_tc = 0u; uint64_t d_lock = 0u;)
-    K41_DIAG_ONLY(k41_diag_th_add(tid, take); K41_DADD(K41_D_SPAN_ENT, take);)
-#endif
-#ifdef KRIPTA_K41_DIAG
-#define K41_SPAN_FLUSH() do { K41_DADD(K41_D_HIT_LAST, d_last); K41_DADD(K41_D_HIT_TC, d_tc); \
-                              K41_DADD(K41_D_LOCKS, d_lock); } while (0)
-#else
 #define K41_SPAN_FLUSH() ((void)0)
-#endif
 
     for (size_t i = 0; i < take; i++, ep += stride, obj_num++) {
         uint64_t type, f2, f3;
@@ -1559,20 +1468,11 @@ static bool bp_xref_par_decode_span32(bp_xref_par_ctx *xc, int tid, const uint8_
                 int32_t s32 = (int32_t)f2;
                 if (s32 == last_stm && last_slot != 0u) {
                     slot = last_slot;
-#ifdef KRIPTA_K41_DIAG /* STACK: K41 resuelto a mano (sin DIAG, sin linea) */
-                    K41_DIAG_ONLY(d_last++;)
-#endif
                 } else {
                     uint32_t h = ((uint32_t)s32 * 2654435761u) & BP_XREF_TC_MASK;
                     if (tc && tc->stm[h] == s32 && tc->slot[h] != 0u) {
                         slot = tc->slot[h];
-#ifdef KRIPTA_K41_DIAG /* STACK: K41 resuelto a mano (sin DIAG, sin linea) */
-                        K41_DIAG_ONLY(d_tc++;)
-#endif
                     } else {
-#ifdef KRIPTA_K41_DIAG /* STACK: K41 resuelto a mano (sin DIAG, sin linea) */
-                        K41_DIAG_ONLY(d_lock++;)
-#endif
                         pthread_mutex_lock(&xc->mu);
                         slot = bp_xref32_intern_stm(doc, xc->st, s32);
                         pthread_mutex_unlock(&xc->mu);
@@ -1622,9 +1522,6 @@ static bool bp_xref_par_decode_span32(bp_xref_par_ctx *xc, int tid, const uint8_
             x32[obj_num] = 0u;
         }
     }
-#ifdef KRIPTA_K41_DIAG /* STACK: K41 resuelto a mano (sin DIAG, sin linea) */
-    K41_SPAN_FLUSH();
-#endif
     return true;
 }
 #undef K41_SPAN_FLUSH
@@ -1665,10 +1562,6 @@ static int bp_xref_par_submit_frag(bp_xref_par_ctx *xc, uint64_t entry_idx, size
         done = true;
     }
     pthread_mutex_unlock(&xc->mu);
-#ifdef KRIPTA_K41_DIAG /* STACK: K41 resuelto a mano (sin DIAG, sin linea) */
-    K41_DADD(K41_D_FRAG_SUB, 1);
-    K41_DADD(K41_D_FRAG_DONE, done ? 1 : 0);
-#endif
 
     if (done && entry_idx < (uint64_t)xc->cnt) {
         int obj_num = (int)(xc->first + (int64_t)entry_idx);
@@ -1684,9 +1577,6 @@ static int bp_xref_par_submit_frag(bp_xref_par_ctx *xc, uint64_t entry_idx, size
 static int bp_xref_par_on_chunk(int tid, uint64_t global_off,
                                 const uint8_t *data, size_t len, void *vctx) {
     bp_xref_par_ctx *xc = (bp_xref_par_ctx *)vctx;
-#ifdef KRIPTA_K41_DIAG /* STACK: K41 resuelto a mano (sin DIAG, sin linea) */
-    K41_DADD(K41_D_CALLS, 1);
-#endif
     if (global_off >= xc->total_bytes || len == 0) return 0;
     if (global_off + (uint64_t)len > xc->total_bytes) {
         len = (size_t)(xc->total_bytes - global_off);
@@ -2152,10 +2042,6 @@ static bool parse_xref_stream(bp_doc *doc, xref_state *st, size_t off, int64_t *
 #if BP_K41_SPLIT
                 pfo.split_row_bytes = stride * BP_K41_ROW_ENTRIES; /* <= 384 B, multiplo de stride */
 #endif
-#ifdef KRIPTA_K41_DIAG
-                pthread_once(&k41_diag_once, k41_diag_reg_once);
-                K41_DADD(K41_D_RUNS, 1);
-#endif
 #endif
 
                 uint64_t pf_tot = 0;
@@ -2179,9 +2065,6 @@ static bool parse_xref_stream(bp_doc *doc, xref_state *st, size_t off, int64_t *
                 if (prc == 0 && !xc.aborted_promote) {
                     int64_t dec_ent = (int64_t)(pf_tot / (uint64_t)stride);
                     if (dec_ent > pairs[0].cnt) dec_ent = pairs[0].cnt;
-#ifdef KRIPTA_K41_DIAG /* STACK: K41 resuelto a mano (sin DIAG, sin linea) */
-                    K41_DADD(K41_D_DEC_ENT, (uint64_t)dec_ent);
-#endif
                     single_pair_decoded = dec_ent;
                     stream_ok = true;
                     par_xref_done = true;

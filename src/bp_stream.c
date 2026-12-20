@@ -1809,8 +1809,7 @@ static void bp_compute_axis_spans(int64_t img_len, double scale, double trans,
 #include <arm_neon.h>
 #endif
 
-#if (defined(KRIPTA_K40) || defined(KRIPTA_K40_SELFTEST)) && \
-    defined(__aarch64__) && !defined(__AVX2__)
+#if defined(KRIPTA_K40) && defined(__aarch64__) && !defined(__AVX2__)
 #define BP_K40_NEON 1
 /* K40 (Kripta Studios, 2026-12-18). Suma exacta de los canales de n>=16 pixeles
  * RGB8 contiguos en p[0 .. 3n).

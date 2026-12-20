@@ -279,9 +279,6 @@ static void *bp_fijo_explorador(void *arg) {
             if (!rep) x->stm[x->nstm++] = s;
         }
         pthread_mutex_unlock(&doc->cache_mu);
-#if defined(KRIPTA_FIJO_SONDA)
-        fprintf(stderr, "FIJO_EXP t=%.4f ola=%d nfr=%d nstm=%d\n", bp_sonda_ms(mach_absolute_time()), ola, x->nfr, x->nstm);
-#endif
         if (x->nstm > 0) {
             pthread_t ay[BP_FIJO_EXP_AYUD];
             bool ok[BP_FIJO_EXP_AYUD] = {false};
@@ -299,9 +296,6 @@ static void *bp_fijo_explorador(void *arg) {
         }
     }
     bp_arena_free(&a);
-#if defined(KRIPTA_FIJO_SONDA)
-    fprintf(stderr, "FIJO_EXP t=%.4f fin\n", bp_sonda_ms(mach_absolute_time()));
-#endif
     return NULL;
 }
 /* ¿Alguna referencia de los recursos (dos niveles, sin resolver nada) vive en un object stream? Si no, no hay cadena
@@ -319,9 +313,6 @@ static bool bp_fijo_hay_objstm(bp_doc *doc, const bp_val *v, int prof) {
 }
 
 void *bp_fijo_explorar_ini(bp_doc *doc, const bp_val *resources, int num_threads) {
-#if defined(KRIPTA_FIJO_SONDA)
-    fprintf(stderr, "FIJO_EXP t=%.4f ini nt=%d\n", bp_sonda_ms(mach_absolute_time()), num_threads);
-#endif
     if (!doc || !resources || num_threads < 2) return NULL;
     pthread_mutex_lock(&doc->cache_mu); /* como el explorador al leer la xref */
     bool hay = bp_fijo_hay_objstm(doc, resources, 0);

@@ -4811,22 +4811,6 @@ static inline double lerp_domain(double x, double d0, double d1, double e0, doub
 }
 
 #if defined(KRIPTA_E1)
-#if defined(KRIPTA_KP_SONDA)
-/* kret_port KP_SONDA: marcas de tiempo del sombreado tipo 1 (solo para medir; stderr). */
-enum { KP_S_ENTRADA, KP_S_INFLA0, KP_S_INFLA1, KP_S_PARSE, KP_S_E1, KP_S_F1, KP_S_COMPILADO, KP_S_PARALELO, KP_S_SIM, KP_S_N };
-static double kp_sonda_t[KP_S_N];
-static int64_t kp_sonda_pri = INT64_MAX, kp_sonda_ult = 0, kp_sonda_cpu = 0, kp_sonda_trozos = 0;
-static double kp_ahora(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (double)t.tv_sec + (double)t.tv_nsec * 1e-9; }
-static void kp_sonda_hilo(double a, double b) {
-    int64_t x = (int64_t)(a * 1e9), y = (int64_t)(b * 1e9), v;
-    v = __atomic_load_n(&kp_sonda_pri, __ATOMIC_RELAXED);
-    while (x < v && !__atomic_compare_exchange_n(&kp_sonda_pri, &v, x, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {}
-    v = __atomic_load_n(&kp_sonda_ult, __ATOMIC_RELAXED);
-    while (y > v && !__atomic_compare_exchange_n(&kp_sonda_ult, &v, y, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {}
-    __atomic_fetch_add(&kp_sonda_cpu, y - x, __ATOMIC_RELAXED);
-    __atomic_fetch_add(&kp_sonda_trozos, 1, __ATOMIC_RELAXED);
-}
-#endif
 static bp_ps_prog *e1_ps_compile_bytes(const uint8_t *src, size_t len, const bp_ps_func *fn);
 #endif
 static bp_ps_func *func_compile_internal(bp_doc *doc, bp_arena *arena, bp_val *func_val, int depth) {
@@ -5028,13 +5012,7 @@ static bp_ps_func *func_compile_internal(bp_doc *doc, bp_arena *arena, bp_val *f
         fn->n_out = rng_len / 2;
 
         size_t raw_len = 0;
-#if defined(KRIPTA_KP_SONDA)
-        kp_sonda_t[KP_S_INFLA0] = kp_ahora();
-#endif
         uint8_t *raw = bp_decode_stream(doc, arena, stm, &raw_len);
-#if defined(KRIPTA_KP_SONDA)
-        kp_sonda_t[KP_S_INFLA1] = kp_ahora();
-#endif
         if (!raw || raw_len == 0) {
             bp_func_free(fn);
             return NULL;
@@ -5544,18 +5522,12 @@ static void *sh1_worker(void *arg) {
 /* OF1_SH1P: el trozo k son las filas [2k, 2k+2) (las mismas parejas que toma sh1_worker de K0
  * con su contador atómico). Cada píxel se calcula igual; solo cambia qué hilo lo hace. */
 static void of1_sh1_trozo(void *arg, int k) {
-#if defined(KRIPTA_KP_SONDA)
-    double kp_t0 = kp_ahora();
-#endif
     sh_type1_ctx *ctx = (sh_type1_ctx *)arg;
     int h = ctx->surf->h;
     int y0 = 2 * k;
     int y1 = y0 + 2;
     if (y1 > h) y1 = h;
     render_sh1_rows(ctx, y0, y1);
-#if defined(KRIPTA_KP_SONDA)
-    kp_sonda_hilo(kp_t0, kp_ahora());
-#endif
 }
 #endif
 
@@ -5591,9 +5563,6 @@ int bp_render_shading_type1(bp_doc *doc, bp_arena *arena, const bp_val *sh_dict,
                             bp_mat ctm, const uint8_t *clip_mask, int clip_w, int clip_h,
                             float alpha, bp_blend_mode bm, bp_surface *surf, int num_threads) {
     if (!sh_dict || !surf || !surf->rgba || surf->w <= 0 || surf->h <= 0) return -1;
-#if defined(KRIPTA_KP_SONDA)
-    kp_sonda_t[KP_S_ENTRADA] = kp_ahora();
-#endif
     sh_dict = bp_resolve(doc, arena, (bp_val *)sh_dict);
     if (!sh_dict) return -1;
     if (sh_dict->type == BP_VAL_STREAM) sh_dict = sh_dict->u.stream.dict;
@@ -5677,9 +5646,6 @@ int bp_render_shading_type1(bp_doc *doc, bp_arena *arena, const bp_val *sh_dict,
         if (!ctx.funcs[0]) return -1;
     }
 
-#if defined(KRIPTA_KP_SONDA)
-    kp_sonda_t[KP_S_COMPILADO] = kp_ahora();
-#endif
 #if defined(KRIPTA_F1)
     ctx.f1 = f1_sh1_usable(&ctx);
 #endif
@@ -5721,23 +5687,8 @@ int bp_render_shading_type1(bp_doc *doc, bp_arena *arena, const bp_val *sh_dict,
 #endif
     }
 
-#if defined(KRIPTA_KP_SONDA)
-    kp_sonda_t[KP_S_PARALELO] = kp_ahora();
-#endif
     for (int i = 0; i < ctx.n_funcs; i++) {
         bp_func_free(ctx.funcs[i]);
     }
-#if defined(KRIPTA_KP_SONDA)
-    {
-        double e = kp_sonda_t[KP_S_ENTRADA], z = kp_ahora();
-        double p0 = kp_sonda_pri == INT64_MAX ? 0.0 : (double)kp_sonda_pri * 1e-9, p1 = (double)kp_sonda_ult * 1e-9;
-        fprintf(stderr, "KP_SONDA ms: inflar_ini %.2f inflar_fin %.2f parse %.2f simbolica %.2f e1 %.2f f1 %.2f compilado %.2f primer_trozo %.2f "
-                "ultimo_trozo %.2f paralelo_fin %.2f liberado %.2f | cpu_trozos %.1f trozos %lld hilos %d\n",
-                (kp_sonda_t[KP_S_INFLA0] - e) * 1e3, (kp_sonda_t[KP_S_INFLA1] - e) * 1e3, (kp_sonda_t[KP_S_PARSE] - e) * 1e3, (kp_sonda_t[KP_S_SIM] - e) * 1e3,
-                (kp_sonda_t[KP_S_E1] - e) * 1e3, (kp_sonda_t[KP_S_F1] - e) * 1e3, (kp_sonda_t[KP_S_COMPILADO] - e) * 1e3,
-                p0 ? (p0 - e) * 1e3 : -1.0, p0 ? (p1 - e) * 1e3 : -1.0, (kp_sonda_t[KP_S_PARALELO] - e) * 1e3, (z - e) * 1e3,
-                (double)kp_sonda_cpu * 1e-6, (long long)kp_sonda_trozos, nt);
-    }
-#endif
     return 0;
 }

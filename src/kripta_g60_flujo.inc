@@ -1436,14 +1436,6 @@ static int g60_flujo(const g60_cfg *cfg, uint64_t *total_out) {
         rc = t->error ? -1 : 0;
         if (!rc && t->cfg->parar == 0 && !t->fin_flujo) rc = -1;
     }
-#ifdef KRIPTA_G60_DIAG
-    fprintf(stderr, "G60: partes=%llu aceptadas=%llu descartadas=%llu seguidas=%llu reintentos=%llu "
-                    "bytes16=%llu bytes8=%llu salida=%llu rc=%d\n",
-            (unsigned long long)t->est.partes, (unsigned long long)t->est.aceptadas,
-            (unsigned long long)t->est.descartadas, (unsigned long long)t->est.seguidas,
-            (unsigned long long)t->est.reintentos, (unsigned long long)t->est.bytes16,
-            (unsigned long long)t->est.bytes8, (unsigned long long)t->salida, rc);
-#endif
     if (total_out) *total_out = t->salida;
     for (int i = 0; i < G60_RANURAS; i++) {
         g60_ranura *r = t->ran + i;

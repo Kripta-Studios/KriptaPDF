@@ -20,9 +20,6 @@
  * Las franjas solo reparten filas: ninguna operación lee otra fila. */
 
 #include <stdatomic.h>
-#ifdef KRIPTA_C1_DIAG
-#include <time.h>
-#endif
 
 #ifndef KRIPTA_C1_OPS
 #define KRIPTA_C1_OPS 2048 /* operaciones por tanda */
@@ -142,10 +139,6 @@ struct bp_c1_lote {
     bool coord_ok, trabajo;
     pthread_cond_t cv_trabajo, cv_hecho;
     c1_tmp tmp[C1_MAX_PART];
-#ifdef KRIPTA_C1_DIAG
-    atomic_llong d_recortes, d_rutas, d_rects, d_tandas, d_pend, d_compuesta, d_matados;
-    long long d_ns_a, d_ns_b, d_ns_mat, d_ns_meter;
-#endif
 };
 
 typedef struct { bp_c1_lote *l; int part; } c1_arg;
@@ -684,14 +677,8 @@ static void c1_fila_ruta(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int y, const 
     }
     if (sobre) {
         c1_pendiente(l, y, o);
-#ifdef KRIPTA_C1_DIAG
-        atomic_fetch_add(&l->d_pend, 1);
-#endif
         return;
     }
-#ifdef KRIPTA_C1_DIAG
-    atomic_fetch_add(&l->d_compuesta, 1);
-#endif
     c1_materializar_fila(l, y, o->seq);
     float *row_cov = t->rc;
     for (int i = 0; i < n; i++) {
@@ -790,9 +777,6 @@ static void c1_fila_rects(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int y) {
         for (int i = 0; i < o->nrect; i++) {
             if (c1_rect_cubre(l->w, l->h, y, y + 1, lx0, lx1, R[i * 4], R[i * 4 + 1], R[i * 4 + 2], R[i * 4 + 3])) {
                 c1_pendiente(l, y, o);
-#ifdef KRIPTA_C1_DIAG
-                atomic_fetch_add(&l->d_pend, 1);
-#endif
                 return;
             }
         }
@@ -807,9 +791,6 @@ static void c1_fila_rects(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int y) {
         if (cov[px - lx0]) { alguno = true; break; }
     }
     if (!alguno) return;
-#ifdef KRIPTA_C1_DIAG
-    atomic_fetch_add(&l->d_compuesta, 1);
-#endif
     c1_materializar_fila(l, y, o->seq);
     /* bp_rect_batch_composite de K0 sobre la fila. */
     const float inv65535 = 1.0f / 65535.0f;
@@ -1065,9 +1046,6 @@ static void c1_tarea_franja(bp_c1_lote *l, int part, int bi) {
             bd->rgb[1] = o->g;
             bd->rgb[2] = o->b;
             bd->bseq = o->seq;
-#ifdef KRIPTA_C1_DIAG
-            atomic_fetch_add(&l->d_pend, hi - lo);
-#endif
             continue;
         }
         if (o->tipo == C1_RECTS) {
@@ -1165,15 +1143,7 @@ static void c1_ejecutar_x(bp_c1_lote *l, bool grupo) {
             break;
         }
     }
-#ifdef KRIPTA_C1_DIAG
-    atomic_fetch_add(&l->d_tandas, 1);
-    struct timespec c1t0, c1t1, c1t2;
-    clock_gettime(CLOCK_MONOTONIC, &c1t0);
-#endif
     c1_correr(l, c1_tarea_aristas, l->xnops, grupo && l->xnops >= 8);
-#ifdef KRIPTA_C1_DIAG
-    clock_gettime(CLOCK_MONOTONIC, &c1t1);
-#endif
     for (int k = 0; k < l->xnops; k++) {
         c1_op *o = &l->xops[k];
         if (o->ne + 1 > 0) {
@@ -1181,11 +1151,6 @@ static void c1_ejecutar_x(bp_c1_lote *l, bool grupo) {
         }
     }
     c1_correr(l, c1_tarea_franja, l->nb, grupo);
-#ifdef KRIPTA_C1_DIAG
-    clock_gettime(CLOCK_MONOTONIC, &c1t2);
-    l->d_ns_a += (c1t1.tv_sec - c1t0.tv_sec) * 1000000000LL + (c1t1.tv_nsec - c1t0.tv_nsec);
-    l->d_ns_b += (c1t2.tv_sec - c1t1.tv_sec) * 1000000000LL + (c1t2.tv_nsec - c1t1.tv_nsec);
-#endif
     l->filas_listas = true;
     for (int k = 0; k < l->xnops; k++) {
         free(l->xops[k].edges);
@@ -1262,13 +1227,6 @@ bp_c1_lote *bp_c1_lote_crear(void) {
 void bp_c1_lote_destruir(bp_c1_lote *l) {
     if (!l) return;
     bp_c1_vaciar(l);
-#ifdef KRIPTA_C1_DIAG
-    fprintf(stderr, "[C1] recortes=%lld rutas=%lld rects=%lld tandas=%lld filas_pendientes=%lld "
-            "filas_compuestas=%lld matados=%lld hilos=%d | aristas=%.1f franjas=%.1f materializar=%.1f ms\n",
-            (long long)l->d_recortes, (long long)l->d_rutas, (long long)l->d_rects, (long long)l->d_tandas,
-            (long long)l->d_pend, (long long)l->d_compuesta, (long long)l->d_matados, l->np,
-            l->d_ns_a / 1e6, l->d_ns_b / 1e6, l->d_ns_mat / 1e6);
-#endif
     c1_grupo_destruir(l);
     for (int i = 0; i < C1_MAX_PART; i++) c1_tmp_liberar(&l->tmp[i]);
     free(l->ops);
@@ -1345,9 +1303,6 @@ bool bp_c1_meter_recorte(bp_c1_lote *l, const bp_path *path, bp_mat ctm, bool ev
     if (path->sub_len > 0 && !c1_copiar_ruta(l, o, path)) return false;
     l->nops++;
     l->seq = o->seq;
-#ifdef KRIPTA_C1_DIAG
-    atomic_fetch_add(&l->d_recortes, 1);
-#endif
     c1_quizas_ejecutar(l);
     return true;
 }
@@ -1392,9 +1347,6 @@ bool bp_c1_meter_ruta(bp_c1_lote *l, const bp_path *path, bp_mat ctm, bool even_
     if (!c1_copiar_ruta(l, o, path)) return false;
     l->nops++;
     l->seq = o->seq;
-#ifdef KRIPTA_C1_DIAG
-    atomic_fetch_add(&l->d_rutas, 1);
-#endif
     c1_quizas_ejecutar(l);
     return true;
 }
@@ -1434,9 +1386,6 @@ bool bp_c1_meter_rects(bp_c1_lote *l, int n, float r, float g, float b, float a)
     }
     l->nops++;
     l->seq = o->seq;
-#ifdef KRIPTA_C1_DIAG
-    atomic_fetch_add(&l->d_rects, 1);
-#endif
     c1_quizas_ejecutar(l);
     return true;
 }
@@ -1446,16 +1395,8 @@ void bp_c1_vaciar(bp_c1_lote *l) {
     if (l->nops > 0) c1_ejecutar(l);
     c1_esperar(l);
     if (l->filas_listas) {
-#ifdef KRIPTA_C1_DIAG
-        struct timespec c1t0, c1t1;
-        clock_gettime(CLOCK_MONOTONIC, &c1t0);
-#endif
         c1_preparar_grupo(l, false);
         c1_correr(l, c1_tarea_materializar, l->nb, l->grupo_ok);
-#ifdef KRIPTA_C1_DIAG
-        clock_gettime(CLOCK_MONOTONIC, &c1t1);
-        l->d_ns_mat += (c1t1.tv_sec - c1t0.tv_sec) * 1000000000LL + (c1t1.tv_nsec - c1t0.tv_nsec);
-#endif
     }
     l->activo = false;
     l->filas_listas = false;

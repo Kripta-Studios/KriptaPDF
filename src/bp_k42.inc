@@ -34,22 +34,6 @@
 #define BP_K42_RECT_COST 16u
 #define BP_K42_MIN_ROWS 64
 
-#ifdef KRIPTA_K42_DIAG
-#include <time.h>
-static uint64_t bp_k42_now(void) {
-    struct timespec ts;
-    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
-    return (uint64_t)ts.tv_sec * UINT64_C(1000000000) + (uint64_t)ts.tv_nsec;
-}
-static void bp_k42_log(char op, const bp_rect_batch *rb, const bp_surface *surf,
-                       int nt, bool ok, uint64_t t0) {
-    uint64_t dt = bp_k42_now() - t0;
-    if (dt < 100000u) return;
-    fprintf(stderr, "K42 {\"op\":\"%c\",\"len\":%d,\"w\":%d,\"h\":%d,\"nt\":%d,\"ok\":%d,\"us\":%llu}\n",
-            op, rb->len, surf->w, surf->h, nt, ok ? 1 : 0, (unsigned long long)((dt + 500u) / 1000u));
-}
-#endif
-
 /* Same body as bp_rect_batch_add_box_cov, restricted to rows [r0, r1). */
 static inline void bp_k42_add_box_cov(uint16_t *cov, int w, int h, float x0, float y0, float x1, float y1,
                                       float weight, int r0, int r1) {
@@ -203,9 +187,6 @@ static bool bp_k42_run(const bp_rect_batch *rb, const bp_surface *surf, const ui
 }
 
 static bool bp_k42_paint_fill(const bp_rect_batch *rb, const bp_gstate *gs, bp_surface *surf, int num_threads) {
-#ifdef KRIPTA_K42_DIAG
-    uint64_t t0 = bp_k42_now();
-#endif
     int nt = bp_k42_plan(rb, surf, num_threads);
     bool ok;
     if (nt < 2 || gs->fill_cs == BP_CS_PATTERN || gs->smask_dict != NULL || gs->bm != BP_BM_NORMAL) {
@@ -215,16 +196,10 @@ static bool bp_k42_paint_fill(const bp_rect_batch *rb, const bp_gstate *gs, bp_s
         ok = bp_k42_run(rb, surf, gs->clip_mask, false, 0.0f,
                         gs->fill_rgb[0], gs->fill_rgb[1], gs->fill_rgb[2], gs->fill_alpha, nt);
     }
-#ifdef KRIPTA_K42_DIAG
-    bp_k42_log('f', rb, surf, nt, ok, t0);
-#endif
     return ok;
 }
 
 static bool bp_k42_paint_stroke(const bp_rect_batch *rb, const bp_gstate *gs, bp_surface *surf, int num_threads) {
-#ifdef KRIPTA_K42_DIAG
-    uint64_t t0 = bp_k42_now();
-#endif
     int nt = bp_k42_plan(rb, surf, num_threads);
     bool ok;
     if (nt < 2 || gs->dash_len > 0 || gs->smask_dict != NULL || gs->bm != BP_BM_NORMAL) {
@@ -248,8 +223,5 @@ static bool bp_k42_paint_stroke(const bp_rect_batch *rb, const bp_gstate *gs, bp
                             gs->stroke_rgb[0], gs->stroke_rgb[1], gs->stroke_rgb[2], eff_alpha, nt);
         }
     }
-#ifdef KRIPTA_K42_DIAG
-    bp_k42_log('S', rb, surf, nt, ok, t0);
-#endif
     return ok;
 }

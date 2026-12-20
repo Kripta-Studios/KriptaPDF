@@ -29,14 +29,6 @@
 
 static float bp_fj_nada[16];
 static bool bp_fj_solo_ops(bp_doc *doc, bp_arena *arena, const uint8_t *d, size_t n, const bp_val *res, bool sombras);
-#if defined(KRIPTA_FIJO_SONDA)
-#include <time.h>
-static double bp_fj_ms(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (double)ts.tv_sec * 1e3 + (double)ts.tv_nsec * 1e-6;
-}
-#endif /* superficie de grabación: nadie escribe en ella */
 
 static bool bp_fj_crecer(void **p, int *cap, int n, size_t tam) {
     if (n < *cap) return true;
@@ -535,16 +527,9 @@ static bool bp_fj_pagina_franjas(bp_doc *doc, bp_fj_rec *R, int wpx, int hpx, in
 /* Textura u8 premultiplicada (la que K0 metería en la caché) o NULL para seguir por K0. */
 static uint8_t *bp_fj_franjas(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, const bp_val *form_res,
                               bp_mat f_base, int cw, int ch, int num_threads, int depth) {
-#if defined(KRIPTA_FIJO_SONDA)
-    double fj_t0 = bp_fj_ms();
-#endif
     size_t flen = 0;
     uint8_t *fdata = bp_decode_stream(doc, arena, form_stm, &flen);
     if (!fdata || flen == 0 || !bp_fj_solo_ops(doc, arena, fdata, flen, form_res, false)) {
-#if defined(KRIPTA_FIJO_SONDA)
-        fprintf(stderr, "FIJO_FJ cw=%d ch=%d depth=%d no_solo_formas flen=%zu: %.*s\n", cw, ch, depth, flen,
-                (int)(flen > 160 ? 160 : flen), fdata ? (const char *)fdata : "");
-#endif
         free(fdata);
         return NULL;
     }
@@ -560,9 +545,6 @@ static uint8_t *bp_fj_franjas(bp_doc *doc, bp_arena *arena, const bp_val *form_s
     bp_fj_r = prev;
     __atomic_sub_fetch(&bp_fj_activos, 1, __ATOMIC_RELAXED);
     free(fdata);
-#if defined(KRIPTA_FIJO_SONDA)
-    double fj_t1 = bp_fj_ms();
-#endif
     bool mask = bp_fj_verificar(doc, &R);
     uint8_t *u8 = R.ok ? (uint8_t *)malloc((size_t)cw * (size_t)ch * 4u) : NULL;
     if (u8) {
@@ -579,10 +561,6 @@ static uint8_t *bp_fj_franjas(bp_doc *doc, bp_arena *arena, const bp_val *form_s
         }
     }
     /* Las fichas de máscara ya las liberó el operador Do (free(lum)). */
-#if defined(KRIPTA_FIJO_SONDA)
-    fprintf(stderr, "FIJO_FJ ms=%.4f grab=%.4f tubo=%.4f nt=%d cw=%d ch=%d depth=%d ok=%d nops=%d nlum=%d u8=%d motivo=%d\n",
-            bp_fj_ms() - fj_t0, fj_t1 - fj_t0, bp_fj_ms() - fj_t1, num_threads, cw, ch, depth, (int)R.ok, R.nops, R.nlum, u8 != NULL, R.motivo);
-#endif
     bp_fj_rec_liberar(&R);
     return u8;
 }

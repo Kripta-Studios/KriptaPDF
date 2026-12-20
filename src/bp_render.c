@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* Contribución de optimización de Kripta Studios (2026-12-18), K5: generalización
  * opcional de la ruta pbin + Flate paralelo a /Contents con varios streams.
- * Desactivada por defecto; se activa con -DKRIPTA_K5 (telemetría: -DKRIPTA_K5_DIAG).
+ * Desactivada por defecto; se activa con -DKRIPTA_K5.
  * Ver NOTAS.md. Código derivado bajo la misma licencia AGPL-3.0-only. */
 /* Kripta Studios, 2026-12-18: contribución de optimización K16 (-DKRIPTA_K16):
  * productor del lector de contenido multi-/Contents acelerado con inflado DEFLATE
@@ -1578,8 +1578,7 @@ typedef enum bp_cr_mode {
  *   KRIPTA_K16_MAX_OUT_KB  per-chunk decoded ceiling; above it -> serial fallback
  *   KRIPTA_K16_OUT_INIT_KB first out_buf allocation per chunk inside bp_par_flate
  *   KRIPTA_K16_MIN_COMP_KB minimum compressed size of a /Contents stream to go parallel
- *   KRIPTA_K16_MIN_BUDGET_MB page mem budget below which K16 stays off (0 budget = no limit)
- *   KRIPTA_K16_DIAG        compact stderr telemetry */
+ *   KRIPTA_K16_MIN_BUDGET_MB page mem budget below which K16 stays off (0 budget = no limit) */
 #ifndef KRIPTA_K16_THREADS
 #define KRIPTA_K16_THREADS 4
 #endif
@@ -1648,14 +1647,6 @@ typedef struct bp_k16 {
     bp_par_flate_opts opts;
     atomic_int n_ent;
     bp_k16_ent ent[BP_K16_MAX_ENT];
-#ifdef KRIPTA_K16_DIAG
-    const char *d_off_reason;
-    int d_nsegs, d_par_segs, d_fallbacks, d_stops, d_seg_no;
-    unsigned d_cause[BP_K16_NCAUSE];
-    unsigned d_seg_waves;    /* inflater-owned during a segment */
-    uint64_t d_seg_full_waits, d_waves, d_full_waits, d_empty_waits;
-    uint64_t d_bytes_par, d_bytes_skip, d_bytes_raw, d_bytes_flate, d_bytes_mem, d_bytes_sep;
-#endif
 } bp_k16;
 #endif /* KRIPTA_K16 */
 
@@ -1816,9 +1807,6 @@ static int bp_k16_on_wave(uint64_t total_out_so_far, void *ctx) {
         while (left > 0) {
             pthread_mutex_lock(&k->mu);
             while (k->count == k->ring_cap && !k->stop && !k->abort) {
-#ifdef KRIPTA_K16_DIAG
-                k->d_seg_full_waits++;
-#endif
                 pthread_cond_wait(&k->cv_space, &k->mu);
             }
             if (k->stop || k->abort) {
@@ -1845,9 +1833,6 @@ static int bp_k16_on_wave(uint64_t total_out_so_far, void *ctx) {
         }
     }
     k->wave_out = exp;
-#ifdef KRIPTA_K16_DIAG
-    k->d_seg_waves++;
-#endif
     return 0;
 }
 
@@ -1878,14 +1863,6 @@ static void bp_k16_seg_close(bp_content_reader *cr) {
     pthread_mutex_unlock(&k->mu);
     pthread_join(k->tid, NULL);
     k->active = false;
-#ifdef KRIPTA_K16_DIAG
-    k->d_waves += k->d_seg_waves;
-    k->d_full_waits += k->d_seg_full_waits;
-    k->d_bytes_par += k->read_total;
-    fprintf(stderr, "[K16] seg#%d comp=%zu out_emitido=%llu olas=%u par_rc=%d fin=%d causa=%d anillo_lleno=%llu\n",
-            k->d_seg_no, k->seg_len, (unsigned long long)k->read_total, k->d_seg_waves,
-            k->par_rc, (int)k->done, k->fail_cause, (unsigned long long)k->d_seg_full_waits);
-#endif
     free(k->ring);
     k->ring = NULL;
     k->ring_cap = 0;
@@ -1956,9 +1933,6 @@ static bool bp_k16_try_open(bp_content_reader *cr) {
     size_t cap = (size_t)KRIPTA_K16_RING_KB * 1024u;
     uint8_t *ring = (uint8_t *)malloc(cap);
     if (!ring) {
-#ifdef KRIPTA_K16_DIAG
-        k->d_cause[BP_K16_CAUSE_START]++;
-#endif
         return false;
     }
     pthread_mutex_lock(&k->mu);
@@ -1982,11 +1956,6 @@ static bool bp_k16_try_open(bp_content_reader *cr) {
     atomic_store_explicit(&k->n_ent, 0, memory_order_relaxed);
     k->seg_off = seg->off;
     k->seg_len = seg->len;
-#ifdef KRIPTA_K16_DIAG
-    k->d_seg_waves = 0;
-    k->d_seg_full_waits = 0;
-    k->d_seg_no = cr->cur_idx;
-#endif
 
     bp_par_flate_opts *o = &k->opts;
     memset(o, 0, sizeof(*o));
@@ -2014,17 +1983,11 @@ static bool bp_k16_try_open(bp_content_reader *cr) {
         free(ring);
         k->ring = NULL;
         k->ring_cap = 0;
-#ifdef KRIPTA_K16_DIAG
-        k->d_cause[BP_K16_CAUSE_START]++;
-#endif
         return false;
     }
     k->active = true;
     cr->cur_idx++;
     cr->mode = BP_CR_PARFL;
-#ifdef KRIPTA_K16_DIAG
-    k->d_par_segs++;
-#endif
     return true;
 }
 
@@ -2034,9 +1997,6 @@ static size_t bp_k16_read(bp_content_reader *cr, uint8_t *dst, size_t want, int 
     bp_k16 *k = &cr->k16;
     pthread_mutex_lock(&k->mu);
     while (k->count == 0 && !k->done && !k->stop && !k->abort) {
-#ifdef KRIPTA_K16_DIAG
-        k->d_empty_waits++;
-#endif
         pthread_cond_wait(&k->cv_data, &k->mu);
     }
     if (k->stop || k->abort) {
@@ -2089,10 +2049,6 @@ static bool bp_k16_fallback(bp_content_reader *cr) {
     bp_k16 *k = &cr->k16;
     uint64_t skip = k->read_total;
     size_t off = k->seg_off, len = k->seg_len;
-#ifdef KRIPTA_K16_DIAG
-    k->d_fallbacks++;
-    k->d_cause[k->fail_cause < BP_K16_NCAUSE ? k->fail_cause : 0]++;
-#endif
     bp_cr_close_cur(cr); /* joins inflater, frees ring, mode = NONE */
 
     bp_flate_stream *fs = bp_flate_stream_open(cr->doc, off, len);
@@ -2120,11 +2076,6 @@ static bool bp_k16_fallback(bp_content_reader *cr) {
             if (bp_k16_stopped(k)) { stopped = true; break; }
         }
         if (scr != stack_scr) free(scr);
-#ifdef KRIPTA_K16_DIAG
-        k->d_bytes_skip += skip - left;
-        if (left > 0 && !stopped) k->d_cause[BP_K16_CAUSE_DIVERGE]++;
-        if (stopped) k->d_stops++;
-#endif
         if (stopped) {
             bp_flate_stream_close(fs);
             return true;
@@ -2149,9 +2100,6 @@ static size_t bp_cr_fill_chunk(bp_content_reader *cr, uint8_t *dst, size_t dst_c
         if (cr->need_sep) {
             dst[pos++] = ' ';
             cr->need_sep = false;
-#ifdef KRIPTA_K16_DIAG
-            cr->k16.d_bytes_sep++;
-#endif
             continue;
         }
         if (cr->mode == BP_CR_NONE) {
@@ -2221,9 +2169,6 @@ static size_t bp_cr_fill_chunk(bp_content_reader *cr, uint8_t *dst, size_t dst_c
             } else if (st == BP_K16_RD_STOP) {
                 /* Only bp_cr_destroy sets stop: nobody will read this chunk again.
                  * Finish the producer promptly (it exits after publishing eof). */
-#ifdef KRIPTA_K16_DIAG
-                cr->k16.d_stops++;
-#endif
                 bp_cr_close_cur(cr);
                 hit_eof = true;
                 break;
@@ -2231,9 +2176,6 @@ static size_t bp_cr_fill_chunk(bp_content_reader *cr, uint8_t *dst, size_t dst_c
         }
 #endif
     }
-#ifdef KRIPTA_K16_DIAG
-    cr->k16.d_bytes_raw += pos; /* total bytes produced (all routes); split at report */
-#endif
     *eof_out = hit_eof;
     return pos;
 }
@@ -2350,12 +2292,6 @@ static void *bp_cr_producer_worker(void *arg) {
 static void bp_k16_prepare(bp_content_reader *cr, int k16_threads) {
     bp_k16 *k = &cr->k16;
     int nt = k16_threads < KRIPTA_K16_THREADS ? k16_threads : KRIPTA_K16_THREADS;
-#ifdef KRIPTA_K16_DIAG
-    k->d_nsegs = cr->n_segs;
-    k->d_off_reason = (k16_threads <= 0) ? "ruta_no_candidata"
-                    : (cr->n_segs < 2) ? "un_solo_segmento"
-                    : (nt < 2) ? "hilos<2" : NULL;
-#endif
     if (k16_threads <= 0 || cr->n_segs < 2 || nt < 2) return;
     if (pthread_mutex_init(&k->mu, NULL) != 0) return;
     if (pthread_cond_init(&k->cv_data, NULL) != 0) {
@@ -2374,27 +2310,6 @@ static void bp_k16_prepare(bp_content_reader *cr, int k16_threads) {
 
 static void bp_k16_finish(bp_content_reader *cr) {
     bp_k16 *k = &cr->k16;
-#ifdef KRIPTA_K16_DIAG
-    if (k->enabled || (k->d_off_reason && k->d_nsegs >= 2)) {
-        uint64_t tot = k->d_bytes_raw;
-        uint64_t orig = tot - (tot >= k->d_bytes_par + k->d_bytes_sep ? k->d_bytes_par + k->d_bytes_sep : tot);
-        fprintf(stderr,
-                "[K16] lector: productor=%s segs=%d hilos=%d segs_par=%d olas=%llu bytes_total=%llu "
-                "bytes_par=%llu bytes_ruta_original=%llu sep=%llu descartados_fallback=%llu "
-                "fallbacks=%d [unsuit=%u par_err=%u orden=%u ent=%u cuenta=%u diverg=%u arranque=%u] "
-                "paradas=%d esperas_anillo_vacio=%llu esperas_anillo_lleno=%llu\n",
-                k->enabled ? "K16" : (k->d_off_reason ? k->d_off_reason : "original"),
-                k->d_nsegs, k->nthreads, k->d_par_segs, (unsigned long long)k->d_waves,
-                (unsigned long long)tot, (unsigned long long)k->d_bytes_par,
-                (unsigned long long)orig, (unsigned long long)k->d_bytes_sep,
-                (unsigned long long)k->d_bytes_skip, k->d_fallbacks,
-                k->d_cause[BP_K16_CAUSE_UNSUITABLE], k->d_cause[BP_K16_CAUSE_PAR_ERR],
-                k->d_cause[BP_K16_CAUSE_ORDER], k->d_cause[BP_K16_CAUSE_ENT],
-                k->d_cause[BP_K16_CAUSE_COUNT], k->d_cause[BP_K16_CAUSE_DIVERGE],
-                k->d_cause[BP_K16_CAUSE_START], k->d_stops,
-                (unsigned long long)k->d_empty_waits, (unsigned long long)k->d_full_waits);
-    }
-#endif
     if (k->sync_init) {
         pthread_cond_destroy(&k->cv_space);
         pthread_cond_destroy(&k->cv_data);
@@ -7087,27 +7002,13 @@ typedef struct bp_k5_ctx {
     size_t wave_gate;      /* K5_TOPE: lo mismo en las olas */
 #endif
     bool fatal;            /* allocation failure: conservative stop, no repaint */
-    /* fallback / route counters (always kept; printed only with KRIPTA_K5_DIAG) */
+    /* fallback / route counters */
     unsigned long long n_waves, n_replay, n_seam_unclean, n_slot_raw;
     unsigned long long bytes_par, bytes_seq, bytes_skip;
     unsigned n_par_ok, n_par_rej, n_par_resume, n_seq, n_discontig, n_open_fail;
     size_t seam_max;
-#ifdef KRIPTA_K5_DIAG /* A70-K5DIAG */
-    uint64_t d_onwave_ns; /* coordinator time inside bp_k5_on_wave (verify + replay) */
-#endif /* A70-K5DIAG */
 } bp_k5_ctx;
 
-#ifdef KRIPTA_K5_DIAG /* A70-K5DIAG */
-/* Kripta Studios, 2026-12-18 (abismo_bandas, accion 9): per-segment report of how K5c
- * routes each /Contents stream (parallel waves or sequential feed) and where the
- * coordinator spends its time. Diagnostic build only (macbuild rejects *_DIAG). */
-#include <time.h>
-static uint64_t bp_k5d_ns(clockid_t c) {
-    struct timespec ts;
-    if (clock_gettime(c, &ts) != 0) return 0;
-    return (uint64_t)ts.tv_sec * UINT64_C(1000000000) + (uint64_t)ts.tv_nsec;
-}
-#endif /* A70-K5DIAG */
 static inline void bp_k5_note_seam(bp_k5_ctx *k) {
     if (k->base.seam_len > k->seam_max) k->seam_max = k->base.seam_len;
 }
@@ -7134,9 +7035,6 @@ static int bp_k5_on_wave(uint64_t total_out_so_far, void *vctx) {
     bp_k5_ctx *k = (bp_k5_ctx *)vctx; /* vctx == &k->base, first member */
     bp_pbin_ctx *ctx = &k->base;
     int rc = 0;
-#ifdef KRIPTA_K5_DIAG /* A70-K5DIAG */
-    uint64_t d_t0 = bp_k5d_ns(CLOCK_MONOTONIC);
-#endif /* A70-K5DIAG */
     k->n_waves++;
     for (int t = 0; t < ctx->n_slots; t++) {
         bp_pbin_slot *s = &ctx->slots[t];
@@ -7203,9 +7101,6 @@ static int bp_k5_on_wave(uint64_t total_out_so_far, void *vctx) {
         if (!tope) bp_k5_tope_fija(k); /* K5_TOPE */
         k->consumed += s->raw_len;
     }
-#ifdef KRIPTA_K5_DIAG /* A70-K5DIAG */
-    k->d_onwave_ns += bp_k5d_ns(CLOCK_MONOTONIC) - d_t0;
-#endif /* A70-K5DIAG */
     return rc;
 }
 
@@ -7378,9 +7273,6 @@ static int bp_k5_exec_multi(bp_doc *doc, bp_arena *arena, const bp_val **stms, i
     if (!why && bp_v5_solo_camino(doc, segs, nseg)) why = "v5_camino";
 #endif
     if (why) {
-#ifdef KRIPTA_K5_DIAG
-        fprintf(stderr, "[K5] page=%d declined=%s n_stms=%d\n", page_idx, why, n_stms);
-#endif
         free(segs);
         return 1;
     }
@@ -7388,9 +7280,6 @@ static int bp_k5_exec_multi(bp_doc *doc, bp_arena *arena, const bp_val **stms, i
     uint8_t *blk = (uint8_t *)malloc(BP_K5_SEQ_BLOCK);
     bp_k5_ctx *k = (bp_k5_ctx *)calloc(1, sizeof(bp_k5_ctx));
     if (!blk || !k) {
-#ifdef KRIPTA_K5_DIAG
-        fprintf(stderr, "[K5] page=%d declined=oom n_stms=%d\n", page_idx, n_stms);
-#endif
         free(blk);
         free(k);
         free(segs);
@@ -7417,23 +7306,12 @@ static int bp_k5_exec_multi(bp_doc *doc, bp_arena *arena, const bp_val **stms, i
     for (int i = 0; i < nseg; i++) a70_bytes += segs[i].len;
     a70_reg *a70r = a70_start(doc, surf, num_threads, a70_bytes);
 #endif /* A70 */
-#ifdef KRIPTA_K5_DIAG /* A70-K5DIAG */
-    fprintf(stderr, "[K5] page=%d plan segs=%d nt=%d chunk=%zu par_min_comp=%zu par_bytes=%zu mem_budget=%zu\n",
-            page_idx, nseg, nt, chunk, 2u * chunk, par_bytes, doc->mem_budget_bytes);
-#endif /* A70-K5DIAG */
 
     for (int i = 0; i < nseg && !k->fatal; i++) {
         const bp_cr_seg *sg = &segs[i];
         bool opened = false;
         bool need_seq = true;
         uint64_t skip = 0;
-#ifdef KRIPTA_K5_DIAG /* A70-K5DIAG */
-        const char *d_route = (sg->mode == BP_CR_FLATE) ? "seq_small" : "seq_raw";
-        uint64_t d_w0 = bp_k5d_ns(CLOCK_MONOTONIC), d_c0 = bp_k5d_ns(CLOCK_THREAD_CPUTIME_ID);
-        uint64_t d_o0 = k->d_onwave_ns;
-        unsigned long long d_wv0 = k->n_waves, d_rp0 = k->n_replay, d_su0 = k->n_seam_unclean;
-        unsigned long long d_bp0 = k->bytes_par, d_bs0 = k->bytes_seq;
-#endif /* A70-K5DIAG */
 #if defined(KRIPTA_AO_TUB)
         /* AO_TUB: 0 completo; 1 no aplicable (sigue K5); 2 parcial: se reanuda en serie desde consumed. */
         bool ao_hecho = false;
@@ -7495,9 +7373,6 @@ static int bp_k5_exec_multi(bp_doc *doc, bp_arena *arena, const bp_val **stms, i
                 opened = (k->consumed > 0);
                 skip = k->consumed;
             }
-#ifdef KRIPTA_K5_DIAG /* A70-K5DIAG */
-            d_route = (rc == 0) ? "par" : ((rc == 1 && k->consumed == 0) ? "par_rej_seq" : "par_resume_seq");
-#endif /* A70-K5DIAG */
         }
         if (need_seq && !k->fatal) {
             k->n_seq++;
@@ -7508,20 +7383,6 @@ static int bp_k5_exec_multi(bp_doc *doc, bp_arena *arena, const bp_val **stms, i
             bp_k5_feed(k, &sep, 1);
         }
         bp_k5_drain(k, true);
-#ifdef KRIPTA_K5_DIAG /* A70-K5DIAG */
-        {
-            uint64_t d_w = bp_k5d_ns(CLOCK_MONOTONIC) - d_w0, d_c = bp_k5d_ns(CLOCK_THREAD_CPUTIME_ID) - d_c0;
-            uint64_t d_o = k->d_onwave_ns - d_o0;
-            fprintf(stderr,
-                    "[K5] page=%d seg=%d/%d mode=%s comp=%zu route=%s waves=%llu replay=%llu seam_unclean=%llu "
-                    "bytes_par=%llu bytes_seq=%llu wall_us=%llu coord_cpu_us=%llu onwave_us=%llu outside_wave_us=%llu\n",
-                    page_idx, i, nseg, sg->mode == BP_CR_FLATE ? "flate" : "raw", sg->len, d_route,
-                    k->n_waves - d_wv0, k->n_replay - d_rp0, k->n_seam_unclean - d_su0,
-                    k->bytes_par - d_bp0, k->bytes_seq - d_bs0,
-                    (unsigned long long)(d_w / 1000u), (unsigned long long)(d_c / 1000u),
-                    (unsigned long long)(d_o / 1000u), (unsigned long long)((d_w - d_o) / 1000u));
-        }
-#endif /* A70-K5DIAG */
     }
     if (ctx->seam_len > 0) {
         bp_pbin_exec_raw_slice(ctx, ctx->seam_buf, ctx->seam_len);
@@ -7530,17 +7391,6 @@ static int bp_k5_exec_multi(bp_doc *doc, bp_arena *arena, const bp_val **stms, i
 #ifdef KRIPTA_A70 /* A70 */
     a70_stop(a70r, page_idx);
 #endif /* A70 */
-
-#ifdef KRIPTA_K5_DIAG
-    fprintf(stderr,
-            "[K5] page=%d segs=%d par_ok=%u par_rej=%u par_resume=%u seq=%u open_fail=%u "
-            "waves=%llu replay=%llu seam_unclean=%llu slot_raw=%llu discontig=%u fatal=%d "
-            "bytes_par=%llu bytes_seq=%llu bytes_skip=%llu seam_max=%zu\n",
-            page_idx, nseg, k->n_par_ok, k->n_par_rej, k->n_par_resume, k->n_seq,
-            k->n_open_fail, k->n_waves, k->n_replay, k->n_seam_unclean, k->n_slot_raw,
-            k->n_discontig, k->fatal ? 1 : 0, k->bytes_par, k->bytes_seq, k->bytes_skip,
-            k->seam_max);
-#endif
 
 #if defined(KRIPTA_C1)
     bp_c1_cerrar_ctx(&ctx->c1); /* C1: antes de liberar las máscaras */
@@ -7887,12 +7737,6 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
                 done_par = true;
             }
         }
-#ifdef KRIPTA_K5_DIAG
-        else if (!done_par && n_stms >= 2) {
-            fprintf(stderr, "[K5] page=%d declined=gate n_stms=%d total_raw=%zu threads=%d\n",
-                    page_idx, n_stms, total_raw, num_threads);
-        }
-#endif
 #endif
         if (!done_par && total_raw > 512u * 1024u) {
             bp_content_reader cr;
@@ -8521,9 +8365,6 @@ static int bp_fj_pagina(bp_doc *doc, int page_idx, int wpx, int hpx, const bp_re
     __atomic_sub_fetch(&bp_fj_activos, 1, __ATOMIC_RELAXED);
     free(data);
     bool hecho = R.ok && bp_fj_pagina_franjas(doc, &R, wpx, hpx, num_threads, bg, rgba_out, bp_fj_conv_filas);
-#if defined(KRIPTA_FIJO_SONDA)
-    fprintf(stderr, "FIJO_FJ pagina ok=%d nops=%d nlum=%d hecho=%d motivo=%d\n", (int)R.ok, R.nops, R.nlum, (int)hecho, R.motivo);
-#endif
     bp_fj_rec_liberar(&R);
     bp_arena_free(&arena);
     return hecho ? 0 : 1;

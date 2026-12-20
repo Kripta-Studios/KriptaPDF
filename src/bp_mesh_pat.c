@@ -1,14 +1,12 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* Contribucion de optimizacion (K31, activable con -DKRIPTA_K31; telemetria
- * opt-in -DKRIPTA_K31_DIAG): Kripta Studios, 2026-12-18. Descompresion de la
+/* Contribucion de optimizacion (K31, activable con -DKRIPTA_K31): Kripta Studios, 2026-12-18. Descompresion de la
  * malla tipo 5 con work_steal (tickets atomicos por ola, orden por global_off
  * verificado en on_wave). Sin la macro el codigo es el original. */
 /* Contribucion de optimizacion (K36, -DKRIPTA_K36 sobre -DKRIPTA_K31): Kripta
  * Studios, 2026-12-18. Solapa la descompresion PF de la malla tipo 5 con el
  * rasterizado via cola acotada en los slots existentes de ring_mem (ver
  * kripta_k36.inc). Sin la macro el codigo es el de K31. */
-/* Contribucion de optimizacion (K43, -DKRIPTA_K43; comprobacion opt-in
- * -DKRIPTA_K43_CHECK, telemetria opt-in -DKRIPTA_K43_DIAG): Kripta Studios,
+/* Contribucion de optimizacion (K43, -DKRIPTA_K43): Kripta Studios,
  * 2026-12-18. Certificado de ruta por quad en los bits 30/31 libres del indice
  * empaquetado del bin de malla tipo 5 (solo si nrows-1 <= 1024): el consumidor
  * salta el recalculo del bbox y entra directo al par de triangulos o al camino
@@ -17,25 +15,12 @@
 #if defined(KRIPTA_K36) && !defined(KRIPTA_K31)
 #error "KRIPTA_K36 requiere KRIPTA_K31 (es la configuracion medida)"
 #endif
-#if defined(KRIPTA_K36) && defined(KRIPTA_K31_DIAG)
-#error "KRIPTA_K31_DIAG no es valido con KRIPTA_K36: on_wave ya no incluye la pintura y t_wave seria enganoso"
-#endif
 #include "bp_internal.h"
 #if defined(KRIPTA_P6) || defined(KRIPTA_P7)
 #include "kripta_p.h" /* P6/P7 (Kripta Studios, 2026-12-18; paralelo_p) */
 #endif
 #include "bp_par_flate.h"
 #include <float.h>
-#if defined(KRIPTA_K43_CHECK) || defined(KRIPTA_K43_DIAG)
-#if !defined(KRIPTA_K43)
-#error "KRIPTA_K43_CHECK / KRIPTA_K43_DIAG requieren KRIPTA_K43"
-#endif
-#include <stdio.h>
-#include <stdlib.h>
-#endif
-#ifdef KRIPTA_K43_DIAG
-#include <stdatomic.h>
-#endif
 #ifdef __AVX2__
 #include <immintrin.h>
 #elif defined(__ARM_NEON) || defined(__aarch64__)
@@ -1523,50 +1508,6 @@ static inline void bp_quad_raster_band(const bp_mesh_vert * restrict v00,
                             out_y_base, out_rgba, out_rgba8, 0u);
 }
 
-#ifdef KRIPTA_K43_CHECK
-/* Reclasifica con la aritmetica original: -1 descarte, 0 par, 1 camino 1x1. */
-static int bp_k43_classify(const bp_mesh_vert *v00, const bp_mesh_vert *v10,
-                           const bp_mesh_vert *v01, const bp_mesh_vert *v11,
-                           int w, int band_y0, int band_y1, float f_by0, float f_by1, float fw,
-                           int *opx0, int *opy0) {
-    float qymin = fminf(fminf(v00->dy, v10->dy), fminf(v01->dy, v11->dy));
-    float qymax = fmaxf(fmaxf(v00->dy, v10->dy), fmaxf(v01->dy, v11->dy));
-    if (qymax < f_by0 + 0.499f || qymin > f_by1 - 0.499f) return -1;
-    float qxmin = fminf(fminf(v00->dx, v10->dx), fminf(v01->dx, v11->dx));
-    float qxmax = fmaxf(fmaxf(v00->dx, v10->dx), fmaxf(v01->dx, v11->dx));
-    if (qxmax < 0.499f || qxmin > fw - 0.499f) return -1;
-    float cxmin = qxmin > -1.0f ? qxmin : -1.0f;
-    float cxmax = qxmax < fw + 1.0f ? qxmax : fw + 1.0f;
-    float cymin = qymin > f_by0 - 1.0f ? qymin : f_by0 - 1.0f;
-    float cymax = qymax < f_by1 + 1.0f ? qymax : f_by1 + 1.0f;
-    int px0 = bp_fast_floorf(cxmin - 0.5005f) + 1;
-    int px1 = bp_fast_floorf(cxmax - 0.4995f);
-    if (px0 < 0) px0 = 0;
-    if (px1 >= w) px1 = w - 1;
-    if (px0 > px1) return -1;
-    int py0 = bp_fast_floorf(cymin - 0.5005f) + 1;
-    int py1 = bp_fast_floorf(cymax - 0.4995f);
-    if (py0 < band_y0) py0 = band_y0;
-    if (py1 >= band_y1) py1 = band_y1 - 1;
-    if (py0 > py1) return -1;
-    *opx0 = px0;
-    *opy0 = py0;
-    return (px0 == px1 && py0 == py1) ? 1 : 0;
-}
-#endif
-
-#ifdef KRIPTA_K43_DIAG
-static _Atomic unsigned long long g_k43_items, g_k43_pair, g_k43_onepx;
-static atomic_flag g_k43_atexit = ATOMIC_FLAG_INIT;
-static void bp_k43_diag_report(void) {
-    unsigned long long n = atomic_load(&g_k43_items);
-    unsigned long long p = atomic_load(&g_k43_pair), o = atomic_load(&g_k43_onepx);
-    double d = n ? 100.0 / (double)n : 0.0;
-    fprintf(stderr, "K43_DIAG items=%llu pair=%llu (%.1f%%) onepx=%llu (%.1f%%) sin_cert=%llu (%.1f%%)\n",
-            n, p, (double)p * d, o, (double)o * d, n - p - o, (double)(n - p - o) * d);
-}
-#endif
-
 /* Consumidor de un item del bin. k43_mask = 0 fuerza el recorrido original
  * (lo usa test_k43.c como referencia en la misma unidad). */
 static inline void bp_k43_consume(const bp_mesh_vert *chunk_verts, int vpr, uint32_t p, uint32_t k43_mask,
@@ -1578,30 +1519,6 @@ static inline void bp_k43_consume(const bp_mesh_vert *chunk_verts, int vpr, uint
     int qc = (int)(pi & 0xFFFFFu);
     const bp_mesh_vert *vrow0 = chunk_verts + (size_t)r * (size_t)vpr;
     const bp_mesh_vert *vrow1 = vrow0 + (size_t)vpr;
-#ifdef KRIPTA_K43_CHECK
-    if (cert) {
-        int cpx0 = 0, cpy0 = 0;
-        int k = bp_k43_classify(&vrow0[qc], &vrow0[qc + 1], &vrow1[qc], &vrow1[qc + 1],
-                                w, by0, by1, f_by0, f_by1, fw, &cpx0, &cpy0);
-        bool ok;
-        if (cert & BP_K43_PAIR) {
-            ok = !(cert & BP_K43_ONEPX) && k != 1;
-        } else {
-            float qxmin = fminf(fminf(vrow0[qc].dx, vrow0[qc + 1].dx), fminf(vrow1[qc].dx, vrow1[qc + 1].dx));
-            float qymin = fminf(fminf(vrow0[qc].dy, vrow0[qc + 1].dy), fminf(vrow1[qc].dy, vrow1[qc + 1].dy));
-            int epx0 = bp_fast_floorf((qxmin > -1.0f ? qxmin : -1.0f) - 0.5005f) + 1;
-            int epy0 = bp_fast_floorf((qymin > f_by0 - 1.0f ? qymin : f_by0 - 1.0f) - 0.5005f) + 1;
-            if (epx0 < 0) epx0 = 0;
-            if (epy0 < by0) epy0 = by0;
-            ok = (k == 1 && cpx0 == epx0 && cpy0 == epy0);
-        }
-        if (!ok) {
-            fprintf(stderr, "K43_CHECK FALLO cert=%08x clase=%d r=%d qc=%d banda=[%d,%d)\n",
-                    (unsigned)cert, k, r, qc, by0, by1);
-            abort();
-        }
-    }
-#endif
     bp_quad_raster_band_k43(&vrow0[qc], &vrow0[qc + 1], &vrow1[qc], &vrow1[qc + 1],
                             w, by0, by1, f_by0, f_by1, fw, 0, out_rgba, out_rgba8, cert);
 }
@@ -2421,29 +2338,15 @@ static void bp_sh5_run_worker_phase(bp_sh5_pool *pool, const bp_sh5_ctx *ctx, in
 #ifdef KRIPTA_K43
                 /* Mismo predicado de capacidad que el bin: sin el, decodificacion original. */
                 const uint32_t k43_mask = BP_K43_CAP_OK(ctx) ? BP_K43_BITS : 0u;
-#ifdef KRIPTA_K43_DIAG
-                if (!atomic_flag_test_and_set(&g_k43_atexit)) atexit(bp_k43_diag_report);
-                unsigned long long d_n = 0, d_p = 0, d_o = 0;
-#endif
                 for (int src_t = 0; src_t < pool->n_workers; src_t++) {
                     const bp_sh5_bin *bin = &pool->bins[src_t][j];
                     const uint32_t *items = bin->items;
                     uint32_t n = bin->len;
                     for (uint32_t i = 0; i < n; i++) {
-#ifdef KRIPTA_K43_DIAG
-                        d_n++;
-                        d_p += (items[i] & k43_mask & BP_K43_PAIR) != 0u;
-                        d_o += (items[i] & k43_mask & BP_K43_ONEPX) != 0u;
-#endif
                         bp_k43_consume(ctx->chunk_verts, vpr, items[i], k43_mask, w, by0, by1,
                                        f_by0, f_by1, fw, out_rgba, ctx->out_rgba8);
                     }
                 }
-#ifdef KRIPTA_K43_DIAG
-                atomic_fetch_add(&g_k43_items, d_n);
-                atomic_fetch_add(&g_k43_pair, d_p);
-                atomic_fetch_add(&g_k43_onepx, d_o);
-#endif
 #else
                 for (int src_t = 0; src_t < pool->n_workers; src_t++) {
                     const bp_sh5_bin *bin = &pool->bins[src_t][j];
@@ -2631,10 +2534,6 @@ static void bp_sh5_process_chunk(bp_sh5_pool *pool, bp_sh5_ctx *ctx,
  * apuntan a buffers POR TRAMO (out_buf/spec_buf de chunks[k]) que no se tocan
  * hasta despues de on_wave (el realloc de recorte va tras on_wave). */
 #include <stdatomic.h>
-#if defined(KRIPTA_K31_DIAG)
-#include <stdio.h>
-#include <time.h>
-#endif
 
 /* PF_MAX_CHUNKS (bp_par_flate.c) = 64 tramos por ola como maximo, incluida
  * la densidad K4. Margen x2; un exceso aborta la ola (on_chunk != 0) antes de
@@ -2702,28 +2601,6 @@ static int bp_k31_seal(bp_k31_set *ks, uint64_t total, int *n_inv) {
     return n;
 }
 
-#ifdef KRIPTA_K31_DIAG
-static double bp_k31_now(void) {
-#if defined(_WIN32)
-    struct timespec ts;
-    timespec_get(&ts, TIME_UTC);
-#else
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-#endif
-    return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
-}
-
-typedef struct bp_k31_diag {
-    unsigned waves;
-    unsigned long callbacks;
-    unsigned long inversions;
-    unsigned waves_reordered;
-    int max_slots;
-    uint64_t bytes;
-    double t_wave;          /* acumulado dentro de on_wave (incluye pintura) */
-} bp_k31_diag;
-#endif
 #endif /* KRIPTA_K31 */
 
 typedef struct bp_sh5_pf_slot {
@@ -2748,9 +2625,6 @@ typedef struct bp_sh5_pf_ctx {
 #ifdef KRIPTA_K31
     bool k31_on;            /* true solo si pfo.work_steal se activo con K31 */
     bp_k31_set k31;
-#ifdef KRIPTA_K31_DIAG
-    bp_k31_diag dg;
-#endif
 #endif
 #ifdef KRIPTA_K36
     struct bp_k36_q *k36;   /* != NULL: los flush ceden a la cola (solape) */
@@ -2822,24 +2696,9 @@ static void bp_sh5_pf_flush_stage(bp_sh5_pf_ctx *pc) {
  * intactos); solo cambia de donde salen los tramos: slots sellados y en orden
  * de global_off en lugar de slots[tid]. */
 static int bp_sh5_k31_on_wave(uint64_t total_out_so_far, bp_sh5_pf_ctx *pc) {
-#ifdef KRIPTA_K31_DIAG
-    double t0 = bp_k31_now();
-#endif
     int inv = 0;
     int n = bp_k31_seal(&pc->k31, total_out_so_far, &inv);
-#ifdef KRIPTA_K31_DIAG
-    pc->dg.waves++;
-    if (n > 0) pc->dg.callbacks += (unsigned long)n;
-    pc->dg.inversions += (unsigned long)inv;
-    if (inv > 0) pc->dg.waves_reordered++;
-    if (n > pc->dg.max_slots) pc->dg.max_slots = n;
-#endif
     if (n < 0) {
-#ifdef KRIPTA_K31_DIAG
-        fprintf(stderr, "[K31] ola %u: orden/continuidad invalida (consumido=%llu total=%llu)\n",
-                pc->dg.waves, (unsigned long long)pc->k31.consumed,
-                (unsigned long long)total_out_so_far);
-#endif
         return -1;
     }
     for (int t = 0; t < n; t++) {
@@ -2860,10 +2719,6 @@ static int bp_sh5_k31_on_wave(uint64_t total_out_so_far, bp_sh5_pf_ctx *pc) {
     if (pc->stage_got >= pc->row_bytes) {
         bp_sh5_pf_flush_stage(pc);
     }
-#ifdef KRIPTA_K31_DIAG
-    pc->dg.bytes = pc->k31.consumed;
-    pc->dg.t_wave += bp_k31_now() - t0;
-#endif
     return 0;
 }
 #endif /* KRIPTA_K31 */
@@ -3152,9 +3007,6 @@ static int bp_render_shading_type5_impl(bp_doc *doc, bp_arena *arena, const bp_v
                     bp_k31_init(&pc.k31);
                     pc.k31_on = true;
                     pfo.work_steal = true;
-#ifdef KRIPTA_K31_DIAG
-                    double k31_t0 = bp_k31_now();
-#endif
 #endif
 
                     uint64_t pf_tot = 0;
@@ -3206,15 +3058,6 @@ static int bp_render_shading_type5_impl(bp_doc *doc, bp_arena *arena, const bp_v
                         bp_k36_finish(&k36q, k36_th);
                         pc.k36 = NULL;
                     }
-#endif
-#ifdef KRIPTA_K31_DIAG
-                    fprintf(stderr,
-                            "[K31] %s rc=%d olas=%u callbacks=%lu olas_reordenadas=%u inversiones=%lu "
-                            "max_slots=%d bytes=%llu/%llu pf_total=%.3f ms on_wave=%.3f ms\n",
-                            done_pf ? "OK" : "CAIDA_A_SERIE", k31_rc, pc.dg.waves, pc.dg.callbacks,
-                            pc.dg.waves_reordered, pc.dg.inversions, pc.dg.max_slots,
-                            (unsigned long long)pc.k31.consumed, (unsigned long long)pf_tot,
-                            (bp_k31_now() - k31_t0) * 1e3, pc.dg.t_wave * 1e3);
 #endif
 #else
                     if (bp_par_flate_run(&pfo, &pf_tot) == 0) {

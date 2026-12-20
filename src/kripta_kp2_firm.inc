@@ -411,13 +411,6 @@ typedef struct kp2_slot {
     uint64_t snapadv[2];
 } kp2_slot;
 
-#ifdef KRIPTA_KP2_DIAG
-#include <time.h>
-static double kp2_d_ns(void) { struct timespec q; clock_gettime(CLOCK_MONOTONIC, &q); return q.tv_sec * 1e9 + q.tv_nsec; }
-static _Atomic long long kp2_d_t_nucleo, kp2_d_t_tramo, kp2_d_vc;
-static _Atomic long long kp2_d_fin[4], kp2_d_lam_le64, kp2_d_lam_gt64, kp2_d_vueltas, kp2_d_lentas, kp2_d_puntos[3];
-#endif
-
 /* Marca de evento del carril: instantánea o fin. Con KP2_PAR las instantáneas caen en vueltas globales pares (al final
  * de un par), y así se toman con el estado del par sin rehacerlo. */
 static inline void kp2_prog(kp2_slot *S, const kp2_io *io, int l) {
@@ -461,17 +454,11 @@ static void kp2_terminar(kp2_slot *S, kp2_io *io, int l, double xv, double yv, u
     io->OY[id] = yv;
     io->OADV[id] = adv;
     if (io->OFIN) io->OFIN[id] = (uint8_t)motivo;
-#ifdef KRIPTA_KP2_DIAG
-    kp2_d_fin[motivo & 3]++;
-#endif
 }
 
 /* Ruta lenta: rehace en escalar la vuelta tn de los dos carriles (desde el estado de antes) y trata los eventos. */
 __attribute__((noinline))
 static void kp2_lento(const kp2_ctx *c, kp2_slot *S, kp2_io *io, int64_t tn) {
-#ifdef KRIPTA_KP2_DIAG
-    kp2_d_lentas++;
-#endif
     for (int l = 0; l < 2; l++) {
         if (S->id[l] < 0) continue;
         double *xa = (double *)&S->x, *ya = (double *)&S->y;
@@ -486,9 +473,6 @@ static void kp2_lento(const kp2_ctx *c, kp2_slot *S, kp2_io *io, int64_t tn) {
         if (kp2_bits(xv) == kp2_bits(sx[l]) && kp2_bits(yv) == kp2_bits(sy[l])) {
             /* Ciclo exacto: el estado de la vuelta it es el de snapit. */
             uint64_t lam = it - (uint64_t)S->snapit[l];
-#ifdef KRIPTA_KP2_DIAG
-            if (lam <= 64) kp2_d_lam_le64++; else kp2_d_lam_gt64++;
-#endif
             uint64_t rem = io->reps - it, q = rem / lam, rr = rem % lam;
             adv += q * (adv - S->snapadv[l]);
             for (uint64_t k = 0; k < rr; k++)
@@ -610,11 +594,7 @@ static void kp2_evento2(const kp2_ctx *c, kp2_slot *S, kp2_io *io, int64_t tn, i
     } \
 } while (0)
 
-#ifdef KRIPTA_KP2_DIAG
-#define KP2_DVC kp2_d_vc++
-#else
 #define KP2_DVC (void)0
-#endif
 /* Una función por combinación (constantes de compilación): DYX (Y ← V + (Y² − X²) o + (X² − Y²)), TSGN (prueba de
  * signos de la trampa) y ONM (máscara de carriles vivos: hace falta solo si la cota de la trampa puede ser cierta en
  * los carriles vacíos, (0, 0); si no, un carril vacío no dispara nada: no escapa, no cumple la trampa y su
@@ -762,17 +742,6 @@ static bool kp2_probar(const kp2_ctx *c0, f1_ws *ws) {
     return ok;
 }
 
-#if defined(KRIPTA_KP2_DIAG)
-#include <stdio.h>
-__attribute__((destructor)) static void kp2_d_imprimir(void) {
-    fprintf(stderr, "KP2_FIRM: tramos P1 %lld P2 %lld; fines: no cumple %lld, vueltas %lld, ciclo %lld (periodo <=64 %lld, >64 %lld); "
-            "rutas lentas %lld; tiempo núcleo %.1f ms, tramo %.1f ms; vueltas-ranura %lld\n", (long long)kp2_d_puntos[1], (long long)kp2_d_puntos[2], (long long)kp2_d_fin[1],
-            (long long)kp2_d_fin[2], (long long)kp2_d_fin[3], (long long)kp2_d_lam_le64, (long long)kp2_d_lam_gt64,
-            (long long)kp2_d_lentas, kp2_d_t_nucleo / 1e6, kp2_d_t_tramo / 1e6, (long long)kp2_d_vc);
-}
-#endif
-
-
 /* Hilo: memoria de trabajo de los arrays de entrada y salida. */
 static _Thread_local double kp2_tb[8][KP2_N];
 static _Thread_local uint64_t kp2_tadv[KP2_N];
@@ -829,17 +798,8 @@ static bool kp2_tramo(const f1_seq *s, f1_ws *ws, const int *list, int nlist, co
         }
         if (!(B * km + 360.0 <= 1e7)) return false;
     }
-#ifdef KRIPTA_KP2_DIAG
-    kp2_d_puntos[s->P]++;
-#endif
     kp2_io io = {IX, IY, ICU, ICV, OX, OY, kp2_tadv, NULL, nlist, 0, s->reps};
-#ifdef KRIPTA_KP2_DIAG
-    double t0_ = kp2_d_ns();
-#endif
     kp2_correr(&c, &io);
-#ifdef KRIPTA_KP2_DIAG
-    kp2_d_t_nucleo += (long long)(kp2_d_ns() - t0_);
-#endif
     for (int q = 0; q < nlist; q++) {
         int px = list[q], sp = spv[px];
         double *stk = ws->stk + (size_t)px * BP_PS_STACK_MAX;

@@ -177,10 +177,6 @@ static int bp_g60_intentar(bp_par_render_ctx *ctx, bp_doc *doc, size_t off, size
     } else if (rc < 0) {
         (void)g60_caja_terminar(&caja, 0);
     }
-#ifdef KRIPTA_G60_DIAG
-    fprintf(stderr, "G60: modo=%s total=%llu parar=%llu rc=%d\n", caja.modo == G60_CAJA_AREA ? "area" : "kret",
-            (unsigned long long)total, (unsigned long long)parar, rc);
-#endif
 fin:
     g60_caja_liberar(&caja);
     free(box_of);

@@ -92,10 +92,6 @@ struct bp_k27_spec {
 
     int n_workers;
     pthread_t th[64];
-#ifdef KRIPTA_K27_DIAG
-    long d_units_ext, d_units_rast, d_units_comp, d_ring_full;
-    int d_batches_at_fill;
-#endif
 };
 
 typedef struct k27_unit {
@@ -206,24 +202,15 @@ static void k27_complete(struct bp_k27_spec *s, const k27_unit *u) {
             sl->state = K27_SLOT_READY;
             pthread_cond_broadcast(&s->cv_work);
         }
-#ifdef KRIPTA_K27_DIAG
-        s->d_units_ext++;
-#endif
     } else if (u->kind == K27_U_RAST) {
         k27_slot *sl = &s->slots[u->slot];
         s->band_busy[u->band] = 0;
         s->band_next[u->band]++;
         if (--sl->bands_left == 0) sl->state = K27_SLOT_FREE;
-#ifdef KRIPTA_K27_DIAG
-        s->d_units_rast++;
-#endif
     } else {
         s->band_busy[u->band] = 0;
         s->band_comp[u->band] = 1;
         s->bands_composited++;
-#ifdef KRIPTA_K27_DIAG
-        s->d_units_comp++;
-#endif
     }
     if (s->main_waiting) pthread_cond_signal(&s->cv_main);
 }
@@ -253,9 +240,6 @@ static int k27_publish_locked(struct bp_k27_spec *s, const bp_path *p, int upto)
     int q = s->pub_seq;
     k27_slot *sl = &s->slots[q % BP_K27_RING];
     if (sl->state != K27_SLOT_FREE) {
-#ifdef KRIPTA_K27_DIAG
-        s->d_ring_full++;
-#endif
         return 0;
     }
     int first = s->published_subs;
@@ -306,18 +290,7 @@ static void k27_shutdown(struct bp_k27_spec *s, int why) {
     pthread_cond_broadcast(&s->cv_work);
     pthread_mutex_unlock(&s->mu);
     for (int i = 0; i < s->n_workers; i++) pthread_join(s->th[i], NULL);
-#ifdef KRIPTA_K27_DIAG
-    fprintf(stderr, "[K27] %s subs=%d batches=%d at_fill=%d bands=%d workers=%d ext=%ld rast=%ld comp=%ld ring_full=%ld\n",
-            why == K27_WHY_FINISH ? "used" :
-            why == K27_WHY_RESET ? "discard:reset" :
-            why == K27_WHY_STATE ? "discard:ctm/size" :
-            why == K27_WHY_SUBPATH ? "discard:subpath" :
-            why == K27_WHY_FILL ? "discard:fill-route" : "discard:other-fill",
-            s->published_subs, s->pub_seq, s->d_batches_at_fill, s->nb, s->n_workers,
-            s->d_units_ext, s->d_units_rast, s->d_units_comp, s->d_ring_full);
-#else
     (void)why;
-#endif
     pthread_cond_destroy(&s->cv_main);
     pthread_cond_destroy(&s->cv_work);
     pthread_mutex_destroy(&s->mu);
@@ -524,9 +497,6 @@ static bool k27_finish(const bp_path *path, bp_mat ctm, int num_threads,
         return false;
     }
     pthread_mutex_lock(&s->mu);
-#ifdef KRIPTA_K27_DIAG
-    s->d_batches_at_fill = s->pub_seq;
-#endif
     /* Publish the suffix (path cannot change during the fill). */
     while (s->published_subs < path->sub_len) {
         int rc = k27_publish_locked(s, path, path->sub_len);

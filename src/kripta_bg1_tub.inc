@@ -12,24 +12,12 @@
 #ifndef BP_BG1_TUB_INC
 #define BP_BG1_TUB_INC
 
-#if defined(KRIPTA_BG1_DIAG)
-#include <time.h>
-static double bp_bg1_diag_ms(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (double)ts.tv_sec * 1e3 + (double)ts.tv_nsec * 1e-6;
-}
-#endif
-
 typedef struct bp_bg1_tub {
     bp_bg1_lienzo *ld;
     int filas, nb;
     bool fondo, final;
     int sig;   /* siguiente franja (atómico) */
     int sig_t; /* siguiente trazo de las sumas previas (atómico) */
-#if defined(KRIPTA_BG1_DIAG)
-    double t_lanz;
-#endif
 } bp_bg1_tub;
 
 static void *bp_bg1_tub_snap(void *arg) {
@@ -100,18 +88,11 @@ static void *bp_bg1_tub_franjas(void *arg) {
      * (16 MiB a 1000 px) no se llega a tocar, ni a fallar sus páginas de memoria. El teselo se ve
      * con las coordenadas de la página: ts.rgba apunta filas*Y0 píxeles antes del teselo (aritmética
      * de enteros: el motor solo indexa las filas [Y0, Y1) de la franja). Sin memoria, la página. */
-#if defined(KRIPTA_BG1_DIAG)
-    double bg1_ti = bp_bg1_diag_ms();
-    int bg1_nb = 0;
-#endif
     float *tile = NULL;
     if (tb->final) tile = (float *)malloc((size_t)tb->filas * (size_t)w * 4u * sizeof(float));
     for (;;) {
         int b = __atomic_fetch_add(&tb->sig, 1, __ATOMIC_RELAXED);
         if (b >= tb->nb) break;
-#if defined(KRIPTA_BG1_DIAG)
-        bg1_nb++;
-#endif
         int Y0 = b * tb->filas;
         int Y1 = Y0 + tb->filas < h ? Y0 + tb->filas : h;
 #if defined(KRIPTA_B2) && defined(KRIPTA_B1)
@@ -148,18 +129,11 @@ static void *bp_bg1_tub_franjas(void *arg) {
         }
     }
     free(tile);
-#if defined(KRIPTA_BG1_DIAG)
-    fprintf(stderr, "[BG1] hilo arranca=%.3f termina=%.3f franjas=%d\n", bg1_ti - tb->t_lanz, bp_bg1_diag_ms() - tb->t_lanz, bg1_nb);
-#endif
     return NULL;
 }
 
 
 static void bp_bg1_vaciar(bp_bg1_lienzo *ld, bool final) {
-#if defined(KRIPTA_BG1_DIAG)
-    double bg1_t0 = bp_bg1_diag_ms(), bg1_t1 = bg1_t0;
-    int bg1_n = ld->n;
-#endif
     bp_surface *surf = ld->surf;
     const int filas = KRIPTA_BG1_FILAS;
     bp_bg1_tub tb;
@@ -206,15 +180,7 @@ static void bp_bg1_vaciar(bp_bg1_lienzo *ld, bool final) {
         }
     }
 #endif
-#if defined(KRIPTA_BG1_DIAG)
-    bg1_t1 = bp_bg1_diag_ms();
-    tb.t_lanz = bg1_t1;
-#endif
     bp_v4_lanzar(bp_bg1_tub_franjas, &tb, 0, nt);
-#if defined(KRIPTA_BG1_DIAG)
-    fprintf(stderr, "[BG1] vaciar final=%d fondo=%d items=%d franjas=%d hilos=%d prep=%.3f franjas_ms=%.3f\n",
-            (int)tb.final, (int)tb.fondo, bg1_n, tb.nb, nt, bg1_t1 - bg1_t0, bp_bg1_diag_ms() - bg1_t1);
-#endif
 
     free(snaps);
     for (int k = 0; k < ld->n; k++) {
