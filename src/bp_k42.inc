@@ -11,8 +11,10 @@
  * bp_rect_batch_add_box_cov applies. Path selection (single cell or general)
  * is decided on the full box, before the row limits. Each cell therefore sees
  * the same sequence of saturating additions as in K0, with no reliance on
- * commutativity. The composite step reuses bp_rect_batch_composite on a band
- * view of the surface. Bands write disjoint rows, so there is no shared write.
+ * commutativity. The composite step reuses bp_rect_batch_composite, one row at
+ * a time, on the columns and rows of the band that the batch can reach (R1, below):
+ * outside that box every coverage cell is 0 and the K0 routine skips the pixel.
+ * Bands write disjoint rows, so there is no shared write.
  *
  * The kernel below is a textual copy of the K0 kernel plus the row limits.
  * Under -ffast-math a copy may in principle be contracted differently, so the
@@ -20,6 +22,8 @@
  *
  * Threads are created per qualifying flush and joined before returning, as
  * the final float to RGBA conversion already does. No spinning, no queue.
+ * A flush too small for threads runs the same worker as a single band on the
+ * caller, so it also composites only the box instead of the whole page.
  */
 #if KRIPTA_K42_MAXT < 2 || KRIPTA_K42_MAXT > 16
 #error "K42 supports 2..16 band threads"
@@ -76,6 +80,41 @@ static inline void bp_k42_add_box_cov(uint16_t *cov, int w, int h, float x0, flo
     }
 }
 
+/* R1 (Kripta Studios, 2026-12-20): device box of the rectangles of a batch. */
+typedef struct bp_k42_caja {
+    float x0, y0, x1, y1;
+} bp_k42_caja;
+
+static inline void bp_k42_caja_ini(bp_k42_caja *c) {
+    c->x0 = c->y0 = 1e30f;
+    c->x1 = c->y1 = -1e30f;
+}
+
+static inline void bp_k42_caja_mas(bp_k42_caja *c, float x0, float y0, float x1, float y1) {
+    if (x0 > x1) { float t = x0; x0 = x1; x1 = t; }
+    if (y0 > y1) { float t = y0; y0 = y1; y1 = t; }
+    if (x0 < c->x0) c->x0 = x0;
+    if (x1 > c->x1) c->x1 = x1;
+    if (y0 < c->y0) c->y0 = y0;
+    if (y1 > c->y1) c->y1 = y1;
+}
+
+/* Pixels [*ix0, *ix1) x [*iy0, *iy1) of a w x h surface that hold every coverage cell the boxes
+ * (each grown by pad, the stroke half width) can reach: bp_k42_add_box_cov covers at most
+ * [floor(x0), ceil(x1)), and the box keeps two more columns and rows on each side. False when
+ * it is empty. */
+static inline bool bp_k42_caja_px(const bp_k42_caja *c, float pad, int w, int h,
+                                  int *ix0, int *iy0, int *ix1, int *iy1) {
+    if (!(c->x0 <= c->x1) || !(c->y0 <= c->y1)) return false;
+    float a;
+    *ix0 = 0; *iy0 = 0; *ix1 = w; *iy1 = h;
+    a = floorf(c->x0 - pad) - 2.0f; if (a > 0.0f) *ix0 = a >= (float)w ? w : (int)a;
+    a = floorf(c->y0 - pad) - 2.0f; if (a > 0.0f) *iy0 = a >= (float)h ? h : (int)a;
+    a = ceilf(c->x1 + pad) + 3.0f; if (a < (float)w) *ix1 = a <= 0.0f ? 0 : (int)a;
+    a = ceilf(c->y1 + pad) + 3.0f; if (a < (float)h) *iy1 = a <= 0.0f ? 0 : (int)a;
+    return *ix0 < *ix1 && *iy0 < *iy1;
+}
+
 typedef struct bp_k42_job {
     const bp_rect_batch *rb;
     const bp_surface *surf;
@@ -100,12 +139,15 @@ static void *bp_k42_worker(void *arg) {
      * that cannot reach this band, in either orientation. */
     const float lo = (float)r0 - (half_w + 2.0f);
     const float hi = (float)r1 + (half_w + 2.0f);
+    bp_k42_caja caja;
+    bp_k42_caja_ini(&caja);
     for (int i = 0; i < rb->len; i++) {
         float x0, y0, x1, y1;
         bp_rect_batch_get(rb, i, &x0, &y0, &x1, &y1);
         float ya = y0 < y1 ? y0 : y1;
         float yb = y0 < y1 ? y1 : y0;
         if (yb < lo || ya > hi) continue;
+        bp_k42_caja_mas(&caja, x0, y0, x1, y1);
         if (!j->stroke) {
             bp_k42_add_box_cov(cov, w, h, x0, y0, x1, y1, 1.0f, r0, r1);
             continue;
@@ -118,17 +160,24 @@ static void *bp_k42_worker(void *arg) {
             bp_k42_add_box_cov(cov, w, h, x1 - half_w, y0 + half_w, x1 + half_w, y1 - half_w, 1.0f, r0, r1);
         }
     }
-    /* Composite this band with the unmodified K0 routine on a band view. */
-    size_t off = (size_t)r0 * (size_t)w;
-    bp_surface band = *j->surf;
-    band.h = r1 - r0;
-    band.rgba = j->surf->rgba + off * 4u;
-    bp_rect_batch_composite(&band, j->clip_mask ? j->clip_mask + off : NULL, cov + off,
-                            j->r, j->g, j->b, j->alpha);
+    /* Composite the box rows of this band with the unmodified K0 routine, one row view at a time. */
+    int ix0, iy0, ix1, iy1;
+    if (!bp_k42_caja_px(&caja, half_w, w, h, &ix0, &iy0, &ix1, &iy1)) return NULL;
+    if (iy0 < r0) iy0 = r0;
+    if (iy1 > r1) iy1 = r1;
+    for (int y = iy0; y < iy1; y++) {
+        size_t off = (size_t)y * (size_t)w + (size_t)ix0;
+        bp_surface fila = *j->surf;
+        fila.w = ix1 - ix0;
+        fila.h = 1;
+        fila.rgba = j->surf->rgba + off * 4u;
+        bp_rect_batch_composite(&fila, j->clip_mask ? j->clip_mask + off : NULL, cov + off,
+                                j->r, j->g, j->b, j->alpha);
+    }
     return NULL;
 }
 
-/* Number of bands for this flush, or 1 to keep the K0 serial path. */
+/* Number of bands for this flush (1: a single band on the caller). */
 static int bp_k42_plan(const bp_rect_batch *rb, const bp_surface *surf, int num_threads) {
     if (num_threads < 2 || rb->len <= 0 || surf->w <= 0 || surf->h < 2 * BP_K42_MIN_ROWS) return 1;
     uint64_t npx = (uint64_t)surf->w * (uint64_t)surf->h;
@@ -175,42 +224,33 @@ static bool bp_k42_run(const bp_rect_batch *rb, const bp_surface *surf, const ui
     return true;
 }
 
+/* Where bp_rect_batch_paint_fill / _stroke would paint the batch, the same coverage and composite
+ * by bands; otherwise their K0 answer. */
 static bool bp_k42_paint_fill(const bp_rect_batch *rb, const bp_gstate *gs, bp_surface *surf, int num_threads) {
-    int nt = bp_k42_plan(rb, surf, num_threads);
-    bool ok;
-    if (nt < 2 || gs->fill_cs == BP_CS_PATTERN || gs->smask_dict != NULL || gs->bm != BP_BM_NORMAL) {
-        nt = 1;
-        ok = bp_rect_batch_paint_fill(rb, gs, surf);
-    } else {
-        ok = bp_k42_run(rb, surf, gs->clip_mask, false, 0.0f,
-                        gs->fill_rgb[0], gs->fill_rgb[1], gs->fill_rgb[2], gs->fill_alpha, nt);
+    if (rb->len <= 0 || gs->fill_cs == BP_CS_PATTERN || gs->smask_dict != NULL || gs->bm != BP_BM_NORMAL) {
+        return bp_rect_batch_paint_fill(rb, gs, surf);
     }
-    return ok;
+    return bp_k42_run(rb, surf, gs->clip_mask, false, 0.0f,
+                      gs->fill_rgb[0], gs->fill_rgb[1], gs->fill_rgb[2], gs->fill_alpha,
+                      bp_k42_plan(rb, surf, num_threads));
 }
 
 static bool bp_k42_paint_stroke(const bp_rect_batch *rb, const bp_gstate *gs, bp_surface *surf, int num_threads) {
-    int nt = bp_k42_plan(rb, surf, num_threads);
-    bool ok;
-    if (nt < 2 || gs->dash_len > 0 || gs->smask_dict != NULL || gs->bm != BP_BM_NORMAL) {
-        nt = 1;
-        ok = bp_rect_batch_paint_stroke(rb, gs, surf);
-    } else {
-        /* Same preamble as bp_rect_batch_paint_stroke. */
-        double scale = bp_mat_scale(gs->ctm);
-        double lw_px = gs->line_width * scale;
-        if (lw_px <= 0.0) lw_px = 0.5;
-        float eff_alpha = gs->stroke_alpha;
-        float half_w = (float)(lw_px * 0.5);
-        if (half_w < 0.25f) {
-            eff_alpha *= (float)(lw_px / 0.5);
-            half_w = 0.25f;
-        }
-        if (eff_alpha <= 1e-6f) {
-            ok = true;
-        } else {
-            ok = bp_k42_run(rb, surf, gs->clip_mask, true, half_w,
-                            gs->stroke_rgb[0], gs->stroke_rgb[1], gs->stroke_rgb[2], eff_alpha, nt);
-        }
+    if (rb->len <= 0 || gs->dash_len > 0 || gs->smask_dict != NULL || gs->bm != BP_BM_NORMAL) {
+        return bp_rect_batch_paint_stroke(rb, gs, surf);
     }
-    return ok;
+    /* Same preamble as bp_rect_batch_paint_stroke. */
+    double scale = bp_mat_scale(gs->ctm);
+    double lw_px = gs->line_width * scale;
+    if (lw_px <= 0.0) lw_px = 0.5;
+    float eff_alpha = gs->stroke_alpha;
+    float half_w = (float)(lw_px * 0.5);
+    if (half_w < 0.25f) {
+        eff_alpha *= (float)(lw_px / 0.5);
+        half_w = 0.25f;
+    }
+    if (eff_alpha <= 1e-6f) return true;
+    return bp_k42_run(rb, surf, gs->clip_mask, true, half_w,
+                      gs->stroke_rgb[0], gs->stroke_rgb[1], gs->stroke_rgb[2], eff_alpha,
+                      bp_k42_plan(rb, surf, num_threads));
 }
