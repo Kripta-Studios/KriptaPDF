@@ -8,8 +8,8 @@
  * ganchos de productor tras moveto (BP_K27_NOTE), vacíos sin -DKRIPTA_K27. */
 #define _POSIX_C_SOURCE 200809L
 #include "bp_internal.h"
-#if defined(KRIPTA_P6) || defined(KRIPTA_P7)
-#include "kripta_p.h" /* P6/P7 (Kripta Studios, 2026-12-18; paralelo_p) */
+#if defined(KRIPTA_P6)
+#include "kripta_p.h" /* P6 */
 #endif
 #include "bp_par_flate.h"
 #include <ctype.h>
@@ -4358,8 +4358,8 @@ static void *bp_conv_worker(void *arg) {
 #include "kripta_bg1_tub.inc"
 #endif
 
-#if defined(KRIPTA_P6) || defined(KRIPTA_P7)
-/* P6/P7: el bp_conv_worker de K0 sobre los píxeles del trozo k. */
+#if defined(KRIPTA_P6)
+/* P6: el bp_conv_worker de K0 sobre los píxeles del trozo k. */
 typedef struct bp_p_conv {
     const float *src;
     uint8_t *dst;
@@ -7131,12 +7131,8 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
 #endif
     if (num_threads > 1 && npx >= 262144u) {
         int nt = num_threads > 16 ? 16 : num_threads;
-#if defined(KRIPTA_P6) || defined(KRIPTA_P7)
-#if defined(KRIPTA_P7)
-        bp_p_conv c = {rgba_f, rgba_out, npx, nt * BP_P7_POR_HILO};
-#else
+#if defined(KRIPTA_P6)
         bp_p_conv c = {rgba_f, rgba_out, npx, nt};
-#endif
         bp_p_repartir(bp_p_conv_trozo, &c, c.m, nt);
 #else
         pthread_t tids[16];

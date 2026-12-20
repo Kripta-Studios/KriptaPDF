@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* P6/P7: reparto por trozos con contador atómico y, con KRIPTA_P6, grupo de hilos persistente
- * (Kripta Studios, 2026-12-18; paralelo_p/PLAN.md §4–§5). Obra derivada de Kret-PDF-Engine
- * v0.1.0 (no0bie). Lo incluye src/bp_rast.c, solo con KRIPTA_P6 o KRIPTA_P7; la declaración
+/* P6: reparto por trozos con contador atómico y grupo de hilos persistente
+ * (Kripta Studios, 2026-12-18). Obra derivada de Kret-PDF-Engine
+ * v0.1.0 (no0bie). Lo incluye src/bp_rast.c, solo con KRIPTA_P6; la declaración
  * está en src/kripta_p.h.
  *
  * Exactitud: cada trozo se ejecuta una sola vez y por una sola llamada a fn; qué hilo lo hace y
@@ -109,7 +109,7 @@ void bp_p_repartir(bp_p_trozo_fn fn, void *ctx, int m, int nt) {
         return;
     }
 #if defined(KRIPTA_P6) && defined(KRIPTA_V4P)
-    /* P6/P7 + V4P (criba_conjunta/ensamblar_c65.py): un solo grupo persistente, el de V4P. Las nt tareas reciben el
+    /* P6 + V4P: un solo grupo persistente, el de V4P. Las nt tareas reciben el
      * mismo trabajo (tam = 0) y toman trozos del mismo contador atómico: cada trozo una sola vez, como arriba. Si el
      * grupo está ocupado (llamada anidada u otro hilo), bp_v4_lanzar hace la ruta de K0 (un hilo por tarea). */
     bp_v4_lanzar(bp_p_hilo_llamada, &j, 0, nt);

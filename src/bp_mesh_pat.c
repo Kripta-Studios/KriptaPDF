@@ -6,18 +6,12 @@
  * Studios, 2026-12-18. Solapa la descompresion PF de la malla tipo 5 con el
  * rasterizado via cola acotada en los slots existentes de ring_mem (ver
  * kripta_k36.inc). Sin la macro el codigo es el de K31. */
-/* Contribucion de optimizacion (K43, -DKRIPTA_K43): Kripta Studios,
- * 2026-12-18. Certificado de ruta por quad en los bits 30/31 libres del indice
- * empaquetado del bin de malla tipo 5 (solo si nrows-1 <= 1024): el consumidor
- * salta el recalculo del bbox y entra directo al par de triangulos o al camino
- * 1x1. Misma aritmetica de area/color/cobertura; ver NOTAS_K43.md. Sin la
- * macro el codigo es el anterior. */
 #if defined(KRIPTA_K36) && !defined(KRIPTA_K31)
 #error "KRIPTA_K36 requiere KRIPTA_K31 (es la configuracion medida)"
 #endif
 #include "bp_internal.h"
-#if defined(KRIPTA_P6) || defined(KRIPTA_P7)
-#include "kripta_p.h" /* P6/P7 (Kripta Studios, 2026-12-18; paralelo_p) */
+#if defined(KRIPTA_P6)
+#include "kripta_p.h" /* P6 */
 #endif
 #include "bp_par_flate.h"
 #include <float.h>
@@ -581,8 +575,8 @@ static void *bp_sh23_worker(void *arg) {
     return NULL;
 }
 
-#if defined(KRIPTA_P6) || defined(KRIPTA_P7)
-/* P6/P7: el trabajo de K0 con las filas del trozo k (cada fila parte de py; nada se acumula
+#if defined(KRIPTA_P6)
+/* P6: el trabajo de K0 con las filas del trozo k (cada fila parte de py; nada se acumula
  * entre filas). */
 typedef struct bp_p_sh23 {
     bp_sh23_job base;
@@ -715,7 +709,7 @@ int bp_render_shading_type2_3(bp_doc *doc, bp_arena *arena, const bp_val *sh_dic
         base_job.y1 = surf->h;
         bp_sh23_worker(&base_job);
     } else {
-#if defined(KRIPTA_P6) || defined(KRIPTA_P7)
+#if defined(KRIPTA_P6)
         bp_p_sh23 c = {base_job, surf->h, bp_p_trozos(surf->h, nt)};
         bp_p_repartir(bp_p_sh23_trozo, &c, c.m, nt);
 #else
@@ -1413,116 +1407,6 @@ static inline bool bp_tri_hit_1px(const bp_mesh_vert * restrict a,
     return true;
 }
 
-#ifdef KRIPTA_K43
-/* K43: certificados en el indice empaquetado del bin (bits libres 30/31).
- *  PAIR : para ESTA banda el original nunca llega al camino 1x1 (px0<px1 tras
- *         recorte, o >=2 filas tras recorte de banda); si el original descarta
- *         el quad, los dos triangulos tambien se descartan (bbox subconjunto,
- *         sin NaN), asi que se llama directamente al par.
- *  ONEPX: el original llega al camino 1x1 en esta banda (px0==px1, py0==py1,
- *         sin descarte, garantizado con margen 5e-4 para |coord| < 4096). */
-#define BP_K43_PAIR   0x80000000u
-#define BP_K43_ONEPX  0x40000000u
-#define BP_K43_BITS   (BP_K43_PAIR | BP_K43_ONEPX)
-#define BP_K43_YOK    0x1u          /* solo en el array de carriles del bin */
-#define BP_K43_LIM    4096.0f       /* cota de precision para ONEPX (ulp <= 2^-12) */
-/* Capacidad: r (<= nrows-2) ocupa bits 20..29 y qc (< vpr <= 2^20) bits 0..19. */
-#define BP_K43_CAP_OK(ctx) ((ctx)->nrows - 1 <= 1024 && (ctx)->vpr <= (1 << 20))
-
-static inline void bp_quad_raster_band_k43(const bp_mesh_vert * restrict v00,
-                                           const bp_mesh_vert * restrict v10,
-                                           const bp_mesh_vert * restrict v01,
-                                           const bp_mesh_vert * restrict v11,
-                                           int w, int band_y0, int band_y1,
-                                           float f_by0, float f_by1, float fw,
-                                           int out_y_base, float * restrict out_rgba, uint8_t * restrict out_rgba8,
-                                           uint32_t cert) {
-    if (!(cert & BP_K43_PAIR)) {
-        int px0, py0;
-        if (cert & BP_K43_ONEPX) {
-            /* Mismas expresiones que el original para px0/py0; px1==px0 y
-             * py1==py0 y la ausencia de descarte vienen certificadas. */
-            float qymin = fminf(fminf(v00->dy, v10->dy), fminf(v01->dy, v11->dy));
-            float qxmin = fminf(fminf(v00->dx, v10->dx), fminf(v01->dx, v11->dx));
-            float cxmin = qxmin > -1.0f ? qxmin : -1.0f;
-            float cymin = qymin > f_by0 - 1.0f ? qymin : f_by0 - 1.0f;
-            px0 = bp_fast_floorf(cxmin - 0.5005f) + 1;
-            if (px0 < 0) px0 = 0;
-            py0 = bp_fast_floorf(cymin - 0.5005f) + 1;
-            if (py0 < band_y0) py0 = band_y0;
-        } else {
-            /* Recorrido original, sin cambios. */
-            float qymin = fminf(fminf(v00->dy, v10->dy), fminf(v01->dy, v11->dy));
-            float qymax = fmaxf(fmaxf(v00->dy, v10->dy), fmaxf(v01->dy, v11->dy));
-            if (qymax < f_by0 + 0.499f || qymin > f_by1 - 0.499f) return;
-
-            float qxmin = fminf(fminf(v00->dx, v10->dx), fminf(v01->dx, v11->dx));
-            float qxmax = fmaxf(fmaxf(v00->dx, v10->dx), fmaxf(v01->dx, v11->dx));
-            if (qxmax < 0.499f || qxmin > fw - 0.499f) return;
-
-            float cxmin = qxmin > -1.0f ? qxmin : -1.0f;
-            float cxmax = qxmax < fw + 1.0f ? qxmax : fw + 1.0f;
-            float cymin = qymin > f_by0 - 1.0f ? qymin : f_by0 - 1.0f;
-            float cymax = qymax < f_by1 + 1.0f ? qymax : f_by1 + 1.0f;
-
-            px0 = bp_fast_floorf(cxmin - 0.5005f) + 1;
-            int px1 = bp_fast_floorf(cxmax - 0.4995f);
-            if (px0 < 0) px0 = 0;
-            if (px1 >= w) px1 = w - 1;
-            if (px0 > px1) return;
-
-            py0 = bp_fast_floorf(cymin - 0.5005f) + 1;
-            int py1 = bp_fast_floorf(cymax - 0.4995f);
-            if (py0 < band_y0) py0 = band_y0;
-            if (py1 >= band_y1) py1 = band_y1 - 1;
-            if (py0 > py1) return;
-
-            if (!(px0 == px1 && py0 == py1)) goto k43_pair;
-        }
-        /* Unica posicion del camino 1x1 (identico al original). */
-        float cx = (float)px0 + 0.5f;
-        float cy = (float)py0 + 0.5f;
-        size_t px_idx = (size_t)(py0 - out_y_base) * (size_t)w + (size_t)px0;
-        /* Draw tri 2 first: in painter's order tri 2 overwrites tri 1, so skip tri 1 if tri 2 hits */
-        if (!bp_tri_hit_1px(v10, v11, v01, cx, cy, out_rgba, out_rgba8, px_idx)) {
-            bp_tri_hit_1px(v00, v10, v01, cx, cy, out_rgba, out_rgba8, px_idx);
-        }
-        return;
-    }
-k43_pair:
-    /* Unica posicion de las dos invocaciones del par (mismo orden). */
-    bp_rasterize_tri_band(v00, v10, v01, w, band_y0, band_y1, out_y_base, out_rgba, out_rgba8);
-    bp_rasterize_tri_band(v10, v11, v01, w, band_y0, band_y1, out_y_base, out_rgba, out_rgba8);
-}
-
-/* Firma original intacta (micro test_color_k21.c y rutas sin bin): cert = 0
- * es exactamente el recorrido original. */
-static inline void bp_quad_raster_band(const bp_mesh_vert * restrict v00,
-                                       const bp_mesh_vert * restrict v10,
-                                       const bp_mesh_vert * restrict v01,
-                                       const bp_mesh_vert * restrict v11,
-                                       int w, int band_y0, int band_y1,
-                                       float f_by0, float f_by1, float fw,
-                                       int out_y_base, float * restrict out_rgba, uint8_t * restrict out_rgba8) {
-    bp_quad_raster_band_k43(v00, v10, v01, v11, w, band_y0, band_y1, f_by0, f_by1, fw,
-                            out_y_base, out_rgba, out_rgba8, 0u);
-}
-
-/* Consumidor de un item del bin. k43_mask = 0 fuerza el recorrido original
- * (lo usa test_k43.c como referencia en la misma unidad). */
-static inline void bp_k43_consume(const bp_mesh_vert *chunk_verts, int vpr, uint32_t p, uint32_t k43_mask,
-                                  int w, int by0, int by1, float f_by0, float f_by1, float fw,
-                                  float *out_rgba, uint8_t *out_rgba8) {
-    const uint32_t cert = p & k43_mask;
-    const uint32_t pi = p & ~k43_mask;
-    int r = (int)(pi >> 20);
-    int qc = (int)(pi & 0xFFFFFu);
-    const bp_mesh_vert *vrow0 = chunk_verts + (size_t)r * (size_t)vpr;
-    const bp_mesh_vert *vrow1 = vrow0 + (size_t)vpr;
-    bp_quad_raster_band_k43(&vrow0[qc], &vrow0[qc + 1], &vrow1[qc], &vrow1[qc + 1],
-                            w, by0, by1, f_by0, f_by1, fw, 0, out_rgba, out_rgba8, cert);
-}
-#else /* !KRIPTA_K43: original */
 static inline void bp_quad_raster_band(const bp_mesh_vert * restrict v00,
                                        const bp_mesh_vert * restrict v10,
                                        const bp_mesh_vert * restrict v01,
@@ -1573,7 +1457,6 @@ static inline void bp_quad_raster_band(const bp_mesh_vert * restrict v00,
     bp_rasterize_tri_band(v00, v10, v01, w, band_y0, band_y1, out_y_base, out_rgba, out_rgba8);
     bp_rasterize_tri_band(v10, v11, v01, w, band_y0, band_y1, out_y_base, out_rgba, out_rgba8);
 }
-#endif /* KRIPTA_K43 */
 
 static void bp_sh5_raster_band_chunk_verts(const bp_sh5_ctx *ctx, int band_y0, int band_y1,
                                            int out_y_base, float *out_rgba, uint8_t *out_rgba8) {
@@ -1952,44 +1835,6 @@ static inline void bp_sh5_bin_push(bp_sh5_bin *bin, uint32_t val) {
     bin->items[bin->len++] = val;
 }
 
-#ifdef KRIPTA_K43
-/* Emision con certificado. Mismas bandas jb0..jb1 y mismo orden de push que
- * el original; solo cambian los bits 30/31 (ceros si no hay capacidad: kb=0).
- * Bandas: [cy0 + jb*band_h, min(.. + band_h, cy1)), identicas a job_y0/job_y1. */
-static inline void bp_k43_push(bp_sh5_bin *bins, uint32_t packed, uint32_t kb,
-                               float py0f, float py1f, int py0, int py1, int jb0, int jb1,
-                               int cy0, int cy1, int band_h) {
-    const uint32_t xpair = kb & BP_K43_PAIR;
-    if (xpair) {
-        /* px0 < px1 tras recorte: ninguna banda puede ir al camino 1x1. */
-        for (int jb = jb0; jb <= jb1; jb++) bp_sh5_bin_push(&bins[jb], packed | xpair);
-        return;
-    }
-    if ((kb & BP_K43_ONEPX) && py0 == py1) {
-        /* Una sola fila => una sola banda (jb0 == jb1). */
-        bp_sh5_bin_push(&bins[jb0], packed | BP_K43_ONEPX);
-        return;
-    }
-    /* Certificado por filas: >= 2 filas tras el recorte de ESTA banda. Se exige
-     * que py0/py1 vengan de conversiones float->int en rango. */
-    const bool yok = (kb & BP_K43_YOK) && py0f > -0x1p30f && py1f < 0x1p30f;
-    for (int jb = jb0; jb <= jb1; jb++) {
-        uint32_t cert = 0u;
-        if (yok) {
-            int by0j = cy0 + jb * band_h;
-            int by1j = by0j + band_h;
-            if (by1j > cy1) by1j = cy1;
-            int lo = py0 > by0j ? py0 : by0j;
-            int hi = py1 < by1j - 1 ? py1 : by1j - 1;
-            if (hi > lo) cert = BP_K43_PAIR;
-        }
-        bp_sh5_bin_push(&bins[jb], packed | cert);
-    }
-}
-#define BP_K43_PUSH(kb, f0, f1) \
-    bp_k43_push(my_bins, packed, (kb), (f0), (f1), py0, py1, jb0, jb1, cy0, cy1, band_h)
-#endif
-
 typedef struct bp_sh5_pool {
     pthread_mutex_t mu;
     pthread_cond_t cv_start;
@@ -2062,29 +1907,6 @@ static void bp_sh5_bin_rows_range(bp_sh5_pool *pool, const bp_sh5_ctx *ctx, int 
     const float32x4_t v_half_lo = vdupq_n_f32(0.4995f);
     const float32x4_t v_one     = vdupq_n_f32(1.0f);
 #endif
-#ifdef KRIPTA_K43
-    /* Capacidad comprobada explicitamente: sin ella no se emite ningun bit. */
-    const uint32_t k43_on = BP_K43_CAP_OK(ctx) ? 0xFFFFFFFFu : 0u;
-    (void)k43_on; /* sin SIMD solo hay cola escalar: nunca emite certificados */
-#if defined(__AVX2__)
-    const __m256  v_k43_zero = _mm256_setzero_ps();
-    const __m256  v_k43_wm1  = _mm256_set1_ps(fw - 1.0f);
-    const __m256  v_k43_lim  = _mm256_set1_ps(BP_K43_LIM);
-    const __m256  v_k43_abs  = _mm256_castsi256_ps(_mm256_set1_epi32(0x7FFFFFFF));
-    const __m256i v_k43_on   = _mm256_set1_epi32((int)k43_on);
-    const __m256i v_k43_pair = _mm256_set1_epi32((int)BP_K43_PAIR);
-    const __m256i v_k43_one  = _mm256_set1_epi32((int)BP_K43_ONEPX);
-    const __m256i v_k43_yok  = _mm256_set1_epi32((int)BP_K43_YOK);
-#elif defined(__ARM_NEON) || defined(__aarch64__)
-    const float32x4_t v_k43_zero = vdupq_n_f32(0.0f);
-    const float32x4_t v_k43_wm1  = vdupq_n_f32(fw - 1.0f);
-    const float32x4_t v_k43_lim  = vdupq_n_f32(BP_K43_LIM);
-    const uint32x4_t  v_k43_on   = vdupq_n_u32(k43_on);
-    const uint32x4_t  v_k43_pair = vdupq_n_u32(BP_K43_PAIR);
-    const uint32x4_t  v_k43_one  = vdupq_n_u32(BP_K43_ONEPX);
-    const uint32x4_t  v_k43_yok  = vdupq_n_u32(BP_K43_YOK);
-#endif
-#endif
 
     for (int r = r0; r < r1; r++) {
         float pair_ymin = row_ymin[r] < row_ymin[r + 1] ? row_ymin[r] : row_ymin[r + 1];
@@ -2155,29 +1977,6 @@ static void bp_sh5_bin_rows_range(bp_sh5_pool *pool, const bp_sh5_ctx *ctx, int 
                     float py0_a[8], py1_a[8];
                     _mm256_storeu_ps(py0_a, py0_v);
                     _mm256_storeu_ps(py1_a, py1_v);
-#ifdef KRIPTA_K43
-                    uint32_t k43_a[8];
-                    {
-                        /* Sin NaN en las 8 coordenadas (min_ps no propaga NaN de forma fiable). */
-                        __m256 ord = _mm256_and_ps(
-                            _mm256_and_ps(_mm256_cmp_ps(x00, x10, _CMP_ORD_Q), _mm256_cmp_ps(x01, x11, _CMP_ORD_Q)),
-                            _mm256_and_ps(_mm256_cmp_ps(y00, y10, _CMP_ORD_Q), _mm256_cmp_ps(y01, y11, _CMP_ORD_Q)));
-                        __m256 px0c = _mm256_max_ps(px0_v, v_k43_zero);
-                        __m256 px1c = _mm256_min_ps(px1_v, v_k43_wm1);
-                        __m256 xwide = _mm256_and_ps(ord, _mm256_cmp_ps(px0c, px1c, _CMP_LT_OQ));
-                        __m256 lim = _mm256_and_ps(
-                            _mm256_and_ps(_mm256_cmp_ps(_mm256_and_ps(qxmin, v_k43_abs), v_k43_lim, _CMP_LT_OQ),
-                                          _mm256_cmp_ps(_mm256_and_ps(qxmax, v_k43_abs), v_k43_lim, _CMP_LT_OQ)),
-                            _mm256_and_ps(_mm256_cmp_ps(_mm256_and_ps(qymin, v_k43_abs), v_k43_lim, _CMP_LT_OQ),
-                                          _mm256_cmp_ps(_mm256_and_ps(qymax, v_k43_abs), v_k43_lim, _CMP_LT_OQ)));
-                        __m256 xone = _mm256_and_ps(_mm256_and_ps(ord, lim), _mm256_cmp_ps(px0c, px1c, _CMP_EQ_OQ));
-                        __m256i bits = _mm256_or_si256(
-                            _mm256_or_si256(_mm256_and_si256(_mm256_castps_si256(xwide), v_k43_pair),
-                                            _mm256_and_si256(_mm256_castps_si256(xone), v_k43_one)),
-                            _mm256_and_si256(_mm256_castps_si256(ord), v_k43_yok));
-                        _mm256_storeu_si256((__m256i *)(void *)k43_a, _mm256_and_si256(bits, v_k43_on));
-                    }
-#endif
                     while (hit_mask) {
                         int lane = __builtin_ctz(hit_mask);
                         hit_mask &= hit_mask - 1u;
@@ -2190,11 +1989,7 @@ static void bp_sh5_bin_rows_range(bp_sh5_pool *pool, const bp_sh5_ctx *ctx, int 
                         int jb1 = (py1 - cy0) / band_h;
                         if (jb1 >= nj) jb1 = nj - 1;
                         uint32_t packed = r_packed | (uint32_t)(c + lane);
-#ifdef KRIPTA_K43
-                        BP_K43_PUSH(k43_a[lane], py0_a[lane], py1_a[lane]);
-#else
                         for (int jb = jb0; jb <= jb1; jb++) bp_sh5_bin_push(&my_bins[jb], packed);
-#endif
                     }
                 }
             }
@@ -2229,27 +2024,6 @@ static void bp_sh5_bin_rows_range(bp_sh5_pool *pool, const bp_sh5_ctx *ctx, int 
                     float py0_a[4], py1_a[4];
                     vst1q_f32(py0_a, py0_v);
                     vst1q_f32(py1_a, py1_v);
-#ifdef KRIPTA_K43
-                    uint32_t k43_a[4];
-                    {
-                        /* Sin NaN en las 8 coordenadas (comprobado en las entradas,
-                         * no se depende de la propagacion NaN de FMIN/FMAX). */
-                        uint32x4_t ord = vandq_u32(
-                            vandq_u32(vandq_u32(vceqq_f32(x00, x00), vceqq_f32(x10, x10)),
-                                      vandq_u32(vceqq_f32(x01, x01), vceqq_f32(x11, x11))),
-                            vandq_u32(vandq_u32(vceqq_f32(y00, y00), vceqq_f32(y10, y10)),
-                                      vandq_u32(vceqq_f32(y01, y01), vceqq_f32(y11, y11))));
-                        float32x4_t px0c = vmaxq_f32(px0_v, v_k43_zero);
-                        float32x4_t px1c = vminq_f32(px1_v, v_k43_wm1);
-                        uint32x4_t xwide = vandq_u32(ord, vcltq_f32(px0c, px1c));
-                        uint32x4_t lim = vandq_u32(vandq_u32(vcaltq_f32(qxmin, v_k43_lim), vcaltq_f32(qxmax, v_k43_lim)),
-                                                   vandq_u32(vcaltq_f32(qymin, v_k43_lim), vcaltq_f32(qymax, v_k43_lim)));
-                        uint32x4_t xone = vandq_u32(vandq_u32(ord, lim), vceqq_f32(px0c, px1c));
-                        uint32x4_t bits = vorrq_u32(vorrq_u32(vandq_u32(xwide, v_k43_pair), vandq_u32(xone, v_k43_one)),
-                                                    vandq_u32(ord, v_k43_yok));
-                        vst1q_u32(k43_a, vandq_u32(bits, v_k43_on));
-                    }
-#endif
                     while (hit_mask) {
                         int lane = __builtin_ctz(hit_mask);
                         hit_mask &= hit_mask - 1u;
@@ -2262,11 +2036,7 @@ static void bp_sh5_bin_rows_range(bp_sh5_pool *pool, const bp_sh5_ctx *ctx, int 
                         int jb1 = (py1 - cy0) / band_h;
                         if (jb1 >= nj) jb1 = nj - 1;
                         uint32_t packed = r_packed | (uint32_t)(c + lane);
-#ifdef KRIPTA_K43
-                        BP_K43_PUSH(k43_a[lane], py0_a[lane], py1_a[lane]);
-#else
                         for (int jb = jb0; jb <= jb1; jb++) bp_sh5_bin_push(&my_bins[jb], packed);
-#endif
                     }
                 }
             }
@@ -2335,19 +2105,6 @@ static void bp_sh5_run_worker_phase(bp_sh5_pool *pool, const bp_sh5_ctx *ctx, in
                 int by1 = pool->job_y1[j];
                 float f_by0 = (float)by0;
                 float f_by1 = (float)by1;
-#ifdef KRIPTA_K43
-                /* Mismo predicado de capacidad que el bin: sin el, decodificacion original. */
-                const uint32_t k43_mask = BP_K43_CAP_OK(ctx) ? BP_K43_BITS : 0u;
-                for (int src_t = 0; src_t < pool->n_workers; src_t++) {
-                    const bp_sh5_bin *bin = &pool->bins[src_t][j];
-                    const uint32_t *items = bin->items;
-                    uint32_t n = bin->len;
-                    for (uint32_t i = 0; i < n; i++) {
-                        bp_k43_consume(ctx->chunk_verts, vpr, items[i], k43_mask, w, by0, by1,
-                                       f_by0, f_by1, fw, out_rgba, ctx->out_rgba8);
-                    }
-                }
-#else
                 for (int src_t = 0; src_t < pool->n_workers; src_t++) {
                     const bp_sh5_bin *bin = &pool->bins[src_t][j];
                     const uint32_t *items = bin->items;
@@ -2362,7 +2119,6 @@ static void bp_sh5_run_worker_phase(bp_sh5_pool *pool, const bp_sh5_ctx *ctx, in
                                             w, by0, by1, f_by0, f_by1, fw, 0, out_rgba, ctx->out_rgba8);
                     }
                 }
-#endif /* KRIPTA_K43 */
             } else {
                 bp_sh5_raster_band_chunk_verts(ctx, pool->job_y0[j], pool->job_y1[j], 0, out_rgba, ctx->out_rgba8);
             }
@@ -2964,13 +2720,6 @@ static int bp_render_shading_type5_impl(bp_doc *doc, bp_arena *arena, const bp_v
                 bool done_pf = false;
                 if (!tight_mem && nt >= 4 && resolved->u.stream.data_len >= 4u * 1024u * 1024u) {
                     int pf_nt = nt > 16 ? 16 : nt;
-#if defined(KRIPTA_K36) && defined(KRIPTA_K36_PF_NT)
-                    /* Knob de ensayo. OJO: el numero de hilos PF fija la
-                     * geometria de olas y, por el flush de fin de ola, los
-                     * cortes de tramo. Cambia la particion (no el orden); hay
-                     * que revalidar bits. Por defecto no se define. */
-                    if (KRIPTA_K36_PF_NT >= 4 && pf_nt > KRIPTA_K36_PF_NT) pf_nt = KRIPTA_K36_PF_NT;
-#endif
                     bp_sh5_pf_ctx pc;
                     memset(&pc, 0, sizeof(pc));
                     pc.pool = &pool;
@@ -5401,8 +5150,8 @@ static void *bp_pat_worker(void *arg) {
     return NULL;
 }
 
-#if defined(KRIPTA_P6) || defined(KRIPTA_P7)
-/* P6/P7: el trabajo de K0 con las filas del trozo k (cada fila parte de py). */
+#if defined(KRIPTA_P6)
+/* P6: el trabajo de K0 con las filas del trozo k (cada fila parte de py). */
 typedef struct bp_p_pat {
     bp_pat_job base;
     int y0, h, m;
@@ -5577,7 +5326,7 @@ int bp_render_tiling_pattern_fill(bp_doc *doc, bp_arena *arena, const bp_val *pa
         base_job.y1 = iy1;
         bp_pat_worker(&base_job);
     } else {
-#if defined(KRIPTA_P6) || defined(KRIPTA_P7)
+#if defined(KRIPTA_P6)
         bp_p_pat c = {base_job, iy0, span_h, bp_p_trozos(span_h, nt)};
         bp_p_repartir(bp_p_pat_trozo, &c, c.m, nt);
 #else

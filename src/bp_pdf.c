@@ -2589,23 +2589,13 @@ bp_doc *bp_open_file(const char *path, char *err_buf, size_t err_cap) {
         return NULL;
     }
     size_t len = (size_t)st.st_size;
-#if defined(KRIPTA_P2)
-    /* P2 (Kripta Studios, 2026-12-18; paralelo_p/PLAN.md §2): proyección compartida de solo
-     * lectura. Nadie escribe en doc->data, así que los bytes vistos son los mismos que con
-     * MAP_PRIVATE; lo que cambia es que el núcleo no prepara una copia diferida (COW) del
-     * objeto del fichero, cuyo coste en XNU puede crecer con las páginas ya residentes. */
-    void *mapped = mmap(NULL, len, PROT_READ, MAP_SHARED, fd, 0);
-#else
     void *mapped = mmap(NULL, len, PROT_READ, MAP_PRIVATE, fd, 0);
-#endif
     if (mapped == MAP_FAILED) {
         close(fd);
         set_err(err_buf, err_cap, strerror(errno));
         return NULL;
     }
-#if !defined(KRIPTA_P2_SIN_MADV)
     posix_madvise(mapped, len, POSIX_MADV_RANDOM);
-#endif
 #endif
 
     bp_doc *doc = (bp_doc *)calloc(1, sizeof(bp_doc));

@@ -12,8 +12,8 @@
 #include <unistd.h>
 #endif
 #include "bp_internal.h"
-#if defined(KRIPTA_P6) || defined(KRIPTA_P7)
-#include "kripta_p.h" /* P6/P7 (Kripta Studios, 2026-12-18; paralelo_p) */
+#if defined(KRIPTA_P6)
+#include "kripta_p.h" /* P6 */
 #endif
 #include <ctype.h>
 #if defined(KRIPTA_V4P)
@@ -35,8 +35,8 @@
 
 #define STB_TRUETYPE_IMPLEMENTATION
 #include "../third_party/stb_truetype.h"
-#if defined(KRIPTA_P6) || defined(KRIPTA_P7)
-#include "kripta_p_hilos.inc" /* P6/P7 (Kripta Studios, 2026-12-18; paralelo_p) */
+#if defined(KRIPTA_P6)
+#include "kripta_p_hilos.inc" /* P6 */
 #endif
 
 #if defined(__clang__)
@@ -574,8 +574,8 @@ static void *comp_surf_worker(void *arg) {
     return NULL;
 }
 
-#if defined(KRIPTA_P6) || defined(KRIPTA_P7)
-/* P6/P7: la misma tarea de K0 con las filas del trozo k. */
+#if defined(KRIPTA_P6)
+/* P6: la misma tarea de K0 con las filas del trozo k. */
 typedef struct bp_p_comp_surf {
     comp_surf_task base;
     int h, m;
@@ -611,7 +611,7 @@ void bp_composite_surface_offset(bp_surface *dst, const bp_surface *src, int dx0
     }
 
     if (nt > 64) nt = 64;
-#if defined(KRIPTA_P6) || defined(KRIPTA_P7)
+#if defined(KRIPTA_P6)
     {
         bp_p_comp_surf c = {{dst, src, smask_lum, group_alpha, bm, dx0, dy0, w, 0, h}, h, bp_p_trozos(h, nt)};
         bp_p_repartir(bp_p_comp_surf_trozo, &c, c.m, nt);
@@ -890,7 +890,7 @@ static void *comp_affine_worker(void *arg) {
     return NULL;
 }
 
-#if defined(KRIPTA_P6) || defined(KRIPTA_P7)
+#if defined(KRIPTA_P6)
 typedef struct bp_p_comp_aff {
     comp_affine_task base;
     int y0, bh, m;
@@ -953,7 +953,7 @@ void bp_composite_surface_affine(bp_surface *dst, const bp_surface *src,
     }
 
     if (nt > 64) nt = 64;
-#if defined(KRIPTA_P6) || defined(KRIPTA_P7)
+#if defined(KRIPTA_P6)
     {
         bp_p_comp_aff c = {{dst, src, dst_to_src, smask_lum, alpha, bm, x0, x1, y0, y1}, y0, bh, bp_p_trozos(bh, nt)};
         bp_p_repartir(bp_p_comp_aff_trozo, &c, c.m, nt);
@@ -2196,8 +2196,8 @@ static void *scanline_fill_worker(void *arg) {
     return NULL;
 }
 
-#if defined(KRIPTA_P6) || defined(KRIPTA_P7)
-/* P6/P7: la tarea de K0 con las filas del trozo k. El trabajador siembra las aristas activas en
+#if defined(KRIPTA_P6)
+/* P6: la tarea de K0 con las filas del trozo k. El trabajador siembra las aristas activas en
  * la fila inicial de su banda y calcula cada x desde la arista (sin acumular entre filas), así
  * que el contenido de cada fila no depende de dónde empieza la banda. */
 typedef struct bp_p_scan {
@@ -2314,7 +2314,7 @@ void bp_rast_fill_path(const bp_path *path, bp_mat ctm, bool even_odd,
             };
             scanline_fill_worker(&t);
         } else {
-#if defined(KRIPTA_P6) || defined(KRIPTA_P7)
+#if defined(KRIPTA_P6)
             /* Cada trozo siembra sus aristas activas recorriendo las anteriores: con muchas
              * aristas, como mucho 2 trozos por hilo. */
             int m = bp_p_trozos(bh, nt);

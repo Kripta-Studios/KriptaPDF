@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* Contribucion de optimizacion (G2_FIJO, -DKRIPTA_G2_FIJO): Kripta Studios, 2026-12-19
- * (contra_galgo_g1, encargo 2; encargo 3: el color RGB8 del vertice solo se calcula con G2_RGB8).
+
  * Obra derivada de Kret-PDF-Engine v0.1.0 (no0bie).
  * Idea estudiada en Galgo 0.1.0 (MIT): coordenadas en punto fijo de 8 bits y color de Gouraud en
  * RGB8 con un camino entero por cuadrilatero. No se copia codigo.
@@ -15,12 +15,9 @@
  * Cambia pixeles (se mide con el dif de la Arena). Las filas extremas se ajustan a las de K0 cuando
  * hace falta (ver bp_g2_caja: determinismo entre numeros de hilos). Si algun vertice esta fuera de |d| < 2^21 px o
  * no es finito, el cuadrilatero va por el camino de K0 sin cambios (bp_g2_cuadro devuelve false).
- * Solo se incluye desde bp_mesh_pat.c, en la rama sin K43. */
+ * Solo se incluye desde bp_mesh_pat.c. */
 #ifndef KRIPTA_G2_FIJO_INC
 #define KRIPTA_G2_FIJO_INC
-#ifdef KRIPTA_K43
-#error "KRIPTA_G2_FIJO sustituye la rama sin K43 de bp_quad_raster_band"
-#endif
 
 #define BP_G2_LIM 2097152.0f /* 2^21 px: |coordenada fija| < 2^29 */
 
@@ -35,12 +32,6 @@ static inline void bp_g2_fijar(bp_mesh_vert *v) {
         v->fy = 0;
         v->c8[3] = 1u; /* fuera de rango o NaN: camino de K0 */
     }
-#if defined(KRIPTA_G2_RGB8) && KRIPTA_G2_RGB8
-    /* El color RGB8 del vertice solo lo usa G2_RGB8 (G3: sin el, no se calcula). */
-    v->c8[0] = (uint8_t)(bp_clampf(v->r, 0.0f, 1.0f) * 255.0f + 0.5f);
-    v->c8[1] = (uint8_t)(bp_clampf(v->g, 0.0f, 1.0f) * 255.0f + 0.5f);
-    v->c8[2] = (uint8_t)(bp_clampf(v->b, 0.0f, 1.0f) * 255.0f + 0.5f);
-#endif
 }
 
 typedef struct bp_g2_tri {
@@ -89,7 +80,6 @@ static inline bool bp_g2_px(const bp_g2_tri *t, int64_t X, int64_t Y,
     int64_t e2 = t->A2 * X + t->B2 * Y + t->C2;
     if ((e0 | e1 | e2) < 0) return false;
     float f0 = (float)e0 * t->inv, f1 = (float)e1 * t->inv, f2 = 1.0f - f0 - f1;
-#if !defined(KRIPTA_G2_RGB8) || !KRIPTA_G2_RGB8
     /* Color en float como K0 (solo la cobertura es entera): menos dif, mismo coste. */
     float r = bp_clampf(f0 * t->a->r + f1 * t->b->r + f2 * t->c->r, 0.0f, 1.0f);
     float g = bp_clampf(f0 * t->a->g + f1 * t->b->g + f2 * t->c->g, 0.0f, 1.0f);
@@ -105,28 +95,6 @@ static inline bool bp_g2_px(const bp_g2_tri *t, int64_t X, int64_t Y,
         p[3] = 255u;
     }
     return true;
-#else
-    int r =(int)(f0 * (float)t->a->c8[0] + f1 * (float)t->b->c8[0] + f2 * (float)t->c->c8[0] + 0.5f);
-    int g = (int)(f0 * (float)t->a->c8[1] + f1 * (float)t->b->c8[1] + f2 * (float)t->c->c8[1] + 0.5f);
-    int b = (int)(f0 * (float)t->a->c8[2] + f1 * (float)t->b->c8[2] + f2 * (float)t->c->c8[2] + 0.5f);
-    r = r < 0 ? 0 : (r > 255 ? 255 : r);
-    g = g < 0 ? 0 : (g > 255 ? 255 : g);
-    b = b < 0 ? 0 : (b > 255 ? 255 : b);
-    if (out_f) {
-        float *p = out_f + px_idx * 4u;
-        p[0] = (float)r * (1.0f / 255.0f);
-        p[1] = (float)g * (1.0f / 255.0f);
-        p[2] = (float)b * (1.0f / 255.0f);
-        p[3] = 1.0f;
-    } else {
-        uint8_t *p = out_u8 + px_idx * 4u;
-        p[0] = (uint8_t)r;
-        p[1] = (uint8_t)g;
-        p[2] = (uint8_t)b;
-        p[3] = 255u;
-    }
-    return true;
-#endif
 }
 
 /* Caja de pixeles del cuadrilatero dentro de [x_lo, x_hi] x [y_lo, y_hi] (centros px*256+128 dentro

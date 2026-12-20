@@ -757,7 +757,7 @@ static void ov2_liberar(ov2_ctx *c) {
 typedef void (*ov2_fn)(void *ctx, int k);
 
 static void ov2_repartir(ov2_fn fn, void *ctx, int m, int nt) {
-#if defined(KRIPTA_P6) || defined(KRIPTA_P7)
+#if defined(KRIPTA_P6)
     bp_p_repartir(fn, ctx, m, nt);
 #else
     (void)nt;

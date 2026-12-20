@@ -52,7 +52,6 @@
     defined(KRIPTA_K35_MIN_OUT) || \
     defined(KRIPTA_K35_SINGLES) || \
     defined(KRIPTA_K40) || \
-    defined(KRIPTA_K43) || \
     defined(KRIPTA_K28) || \
     defined(KRIPTA_K5) || \
     defined(KRIPTA_K5B) || \
@@ -73,24 +72,18 @@
     defined(KRIPTA_K31) || \
     defined(KRIPTA_K36) || \
     defined(KRIPTA_K36_SLOTS) || \
-    defined(KRIPTA_K36_PF_NT) || \
     defined(KRIPTA_I60_XREF) || \
     defined(KRIPTA_V4P) || \
     defined(KRIPTA_V4G) || \
     defined(KRIPTA_K5U_KIB) || \
     defined(KRIPTA_I60_ZONA_KIB) || \
     defined(KRIPTA_K32_MASK) || \
-    defined(KRIPTA_P2) || \
-    defined(KRIPTA_P2_SIN_MADV) || \
     defined(KRIPTA_P6) || \
     defined(KRIPTA_P6_FM) || \
-    defined(KRIPTA_P7) || \
     defined(BP_P3_PASO) || \
     defined(BP_P6_MIN_PX) || \
     defined(BP_P6_TROZO_PX) || \
     defined(BP_P6_FM_MASCARA) || \
-    defined(BP_P7_POR_HILO) || \
-    defined(BP_P7_FILAS_MIN) || \
     defined(KRIPTA_B1) || \
     defined(KRIPTA_GU1) || \
     defined(KRIPTA_BG1_FILAS) || \
@@ -114,7 +107,6 @@
     defined(KRIPTA_C1_OPS) || \
     defined(KRIPTA_C1_FILAS) || \
     defined(KRIPTA_G2_FIJO) || \
-    defined(KRIPTA_G2_RGB8) || \
     defined(KRIPTA_G2_FUSION) || \
     defined(KRIPTA_G4_OCLU) || \
     defined(KRIPTA_R2_BRENT) || \
@@ -149,7 +141,6 @@
     defined(KRIPTA_FIJO_F1WS) || \
     defined(KRIPTA_FIJO_FONDO) || \
     defined(KRIPTA_FIJO_FONDO_PX) || \
-    defined(KRIPTA_P7_POR_HILO) || \
     defined(KRIPTA_FIJO_OBJSTM) || \
     defined(KRIPTA_FIJO_FRANJAS) || \
     defined(KRIPTA_AO_TUB) || \
