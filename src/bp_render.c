@@ -2736,6 +2736,73 @@ static void bp_pintar_imagen(bp_doc *doc, bp_arena *arena, bp_func_cache *fc, co
 
 #include "kripta_inline.inc" /* imágenes en línea BI/ID/EI */
 
+/* Contenido opcional (kripta_oc.inc): con algún OCG apagado en el documento, BMC/BDC/EMC llevan la cuenta
+ * del contenido marcado de este intérprete (bp_mc, por hilo; cada intérprete guarda y repone la del que lo
+ * llamó). /OC /nombre BDC con una capa no visible abre un nivel de estado gráfico con el recorte vacío, así
+ * que nada de lo que siga pinta, pero los operadores de estado se ejecutan (8.11.3.2). Su EMC cierra el nivel
+ * y conserva el estado que se cambió dentro, salvo el recorte. Sin OCG apagados, estos operadores no hacen
+ * nada, como antes. */
+typedef struct bp_mc_estado {
+    int mc;       /* secuencias de contenido marcado abiertas */
+    int oc_mc;    /* 0, o la profundidad de la secuencia que oculta */
+    int oc_nivel; /* nivel de estado gráfico abierto al ocultar */
+} bp_mc_estado;
+static _Thread_local bp_mc_estado bp_mc;
+
+static void bp_oc_marca(bp_doc *doc, bp_arena *arena, const bp_val *resources, bp_surface *surf,
+                        bp_gstate *gs_stack, int *gs_top_io, const bp_op_val *ops, int n_ops,
+                        const bp_tok_buf *tb, uint32_t op_code) {
+    int gs_top = *gs_top_io;
+    if (op_code == BP_OP3('B', 'M', 'C')) {
+        bp_mc.mc++;
+        return;
+    }
+    if (op_code == BP_OP3('B', 'D', 'C')) {
+        bp_mc.mc++;
+        if (bp_mc.oc_mc != 0 || n_ops < 2 || ops[n_ops - 2].kind != TOK_NAME || ops[n_ops - 1].kind != TOK_NAME)
+            return;
+        if (strcmp(bp_op_name(tb, &ops[n_ops - 2]), "OC") != 0) return;
+        bp_val *props = bp_dict_get_resolved(doc, arena, resources, "Properties");
+        bp_val *pv = bp_dict_get(props, bp_op_name(tb, &ops[n_ops - 1]));
+        if (!pv || bp_oc_visible(doc, arena, pv) || gs_top + 1 >= BP_MAX_GSTATE) return;
+#if defined(KRIPTA_C1)
+        bp_c1_vaciar_ctx(bp_c1_tls);
+#endif
+        gs_stack[gs_top + 1] = gs_stack[gs_top];
+        gs_stack[gs_top + 1].clip_owned = false;
+        gs_top++;
+        if (bp_gstate_ensure_clip_owned(&gs_stack[gs_top], surf->w, surf->h))
+            memset(gs_stack[gs_top].clip_mask, 0, (size_t)surf->w * (size_t)surf->h);
+        bp_mc.oc_mc = bp_mc.mc;
+        bp_mc.oc_nivel = gs_top;
+        *gs_top_io = gs_top;
+        return;
+    }
+    /* EMC */
+    if (bp_mc.mc <= 0) return;
+    if (bp_mc.oc_mc == bp_mc.mc) {
+        int lvl = bp_mc.oc_nivel;
+        if (lvl >= 1 && gs_top >= lvl) {
+#if defined(KRIPTA_C1)
+            bp_c1_vaciar_ctx(bp_c1_tls); /* el lote puede apuntar a las máscaras que se liberan */
+#endif
+            bp_gstate dentro = gs_stack[lvl];
+            for (; gs_top >= lvl; gs_top--) {
+                if (gs_stack[gs_top].clip_owned && gs_stack[gs_top].clip_mask) free(gs_stack[gs_top].clip_mask);
+            }
+            uint8_t *cm = gs_stack[lvl - 1].clip_mask;
+            bool co = gs_stack[lvl - 1].clip_owned;
+            gs_stack[lvl - 1] = dentro;
+            gs_stack[lvl - 1].clip_mask = cm;
+            gs_stack[lvl - 1].clip_owned = co;
+            *gs_top_io = gs_top;
+        }
+        bp_mc.oc_mc = 0;
+        bp_mc.oc_nivel = 0;
+    }
+    bp_mc.mc--;
+}
+
 /* Cold operator handler (kept out-of-line so hot interpreter loop keeps locals in registers) */
 #if defined(__clang__) || defined(__GNUC__)
 __attribute__((noinline))
@@ -3087,6 +3154,12 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
             bp_eval_color(doc, arena, fc, gs->stroke_cs, gs->stroke_cs_obj, comps, nc, gs->stroke_rgb);
         }
         break;
+    case BP_OP3('B', 'M', 'C'):
+    case BP_OP3('B', 'D', 'C'):
+    case BP_OP3('E', 'M', 'C'):
+        if (doc->oc_n_off > 0)
+            bp_oc_marca(doc, arena, resources, surf, gs_stack, gs_top_io, ops, n_ops, tb, op_code);
+        break;
     case BP_OP2('d', '0'):
     case BP_OP2('d', '1'):
         /* Anchura del glifo de un CharProc de Type3 (se usa si /Widths no la da). */
@@ -3107,6 +3180,10 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
     case BP_OP2('D', 'o'):
         if (n_ops >= 1 && ops[n_ops - 1].kind == TOK_NAME) {
             bp_val *xobj = bp_res_lookup(rc, doc, arena, resources, "XObject", bp_op_name(tb, &ops[n_ops - 1]));
+            if (xobj && xobj->type == BP_VAL_STREAM && doc->oc_n_off > 0 &&
+                !bp_oc_visible(doc, arena, bp_dict_get(xobj->u.stream.dict, "OC"))) {
+                break; /* XObject en una capa apagada */
+            }
             if (xobj && xobj->type == BP_VAL_STREAM) {
                 bp_val *sub = bp_dict_get_resolved(doc, arena, xobj->u.stream.dict, "Subtype");
                 if (bp_val_is_name(sub, "Image")) {
@@ -3459,6 +3536,11 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
     if (bp_t3_semilla) { /* CharProc de Type3: hereda el estado del texto (kripta_t3.inc) */
         gs_stack[0] = *bp_t3_semilla;
         bp_t3_semilla = NULL;
+    }
+    bp_mc_estado mc_prev = {0, 0, 0}; /* contenido marcado del intérprete que llama (bp_oc_marca) */
+    if (doc->oc_n_off > 0) {
+        mc_prev = bp_mc;
+        memset(&bp_mc, 0, sizeof(bp_mc));
     }
 #if defined(KRIPTA_C1)
     /* C1: el lote es de la página; los intérpretes anidados no lo ven. */
@@ -4262,6 +4344,8 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
         }
         gs_top--;
     }
+
+    if (doc->oc_n_off > 0) bp_mc = mc_prev;
 
     bp_func_cache_destroy(&fc);
     free(rbatch.rects);
@@ -6904,7 +6988,7 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
                     }
                 }
             }
-            if (simple_im && saw_do) {
+            if (simple_im && saw_do && doc->oc_n_off == 0) {
                 bp_val *xdict = bp_dict_get_resolved(doc, &arena, page.resources, "XObject");
                 bp_val *xobj = (xdict && xdict->type == BP_VAL_DICT)
                     ? bp_dict_get_resolved(doc, &arena, xdict, im_name) : NULL;
@@ -7051,7 +7135,8 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
 
     if (n_stms > 0) {
         bool done_par = false;
-        if (n_stms == 1 && total_raw >= 4u * 1024u * 1024u && num_threads >= 4 &&
+        /* Con capas apagadas (contenido opcional), solo el intérprete en serie sabe ocultarlas. */
+        if (n_stms == 1 && total_raw >= 4u * 1024u * 1024u && num_threads >= 4 && doc->oc_n_off == 0 &&
             (doc->mem_budget_bytes == 0 || doc->mem_budget_bytes >= 192u * 1024u * 1024u)) {
             if (bp_try_exec_content_stream_parallel(doc, &arena, stm_list[0],
                                                     page.resources, base_ctm, &surf, num_threads, 0) == 0) {
@@ -7061,7 +7146,7 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
 #ifdef KRIPTA_K5
         /* K5 (Kripta Studios, 2026-12-18): multi-stream generalisation; returns 1 only if
          * it declined before drawing anything, so the original path never repaints. */
-        if (!done_par && n_stms >= 2 && total_raw >= 4u * 1024u * 1024u && num_threads >= 4 &&
+        if (!done_par && n_stms >= 2 && total_raw >= 4u * 1024u * 1024u && num_threads >= 4 && doc->oc_n_off == 0 &&
             (doc->mem_budget_bytes == 0 || doc->mem_budget_bytes >= 192u * 1024u * 1024u)) {
             if (bp_k5_exec_multi(doc, &arena, stm_list, n_stms, page.resources, base_ctm,
                                  &surf, num_threads, page_idx) == 0) {

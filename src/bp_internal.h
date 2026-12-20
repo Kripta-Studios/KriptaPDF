@@ -421,6 +421,11 @@ struct bp_doc {
     bp_font_cache *fonts;
     int num_threads;
     size_t mem_budget_bytes;   /* Effective RAM budget (cgroup memory.max or host MemTotal) */
+
+    /* Contenido opcional (kripta_oc.inc): números de objeto de los OCG apagados en la configuración por
+     * omisión (/OCProperties /D), ordenados. oc_n_off == 0: nada que ocultar (lo normal). */
+    int *oc_off;
+    int oc_n_off;
 };
 
 static inline int bp_pthread_create_small(pthread_t *th, void *(*fn)(void *), void *arg) {
@@ -504,6 +509,9 @@ static inline int bp_get_num_threads(const bp_doc *doc, const bp_render_opts *op
 bp_val *bp_parse_obj_at(bp_doc *doc, bp_arena *arena, const uint8_t *buf, size_t len, size_t *pos);
 bp_val *bp_load_obj(bp_doc *doc, bp_arena *arena, int obj_num);
 bp_val *bp_resolve(bp_doc *doc, bp_arena *arena, bp_val *v);
+/* Contenido opcional (kripta_oc.inc): ¿es visible el OCG u OCMD v (sin resolver: una referencia o un
+ * diccionario)? Siempre true si el documento no apaga ningún OCG. */
+bool bp_oc_visible(bp_doc *doc, bp_arena *arena, const bp_val *v);
 bp_val *bp_dict_get_resolved(bp_doc *doc, bp_arena *arena, const bp_val *d, const char *key);
 int bp_resolve_page(bp_doc *doc, bp_arena *arena, int page_idx, bp_page_resolved *out);
 bool bp_read_rect(bp_doc *doc, bp_arena *arena, bp_val *arr, double out[4]);

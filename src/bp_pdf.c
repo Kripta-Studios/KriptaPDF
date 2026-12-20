@@ -2444,6 +2444,8 @@ static bool bp_build_page_tree_index(bp_doc *doc);
 static pthread_mutex_t g_tree_build_mu;
 #endif
 
+#include "kripta_oc.inc" /* contenido opcional: OCG apagados y visibilidad de OCG/OCMD */
+
 static bp_doc *open_common(bp_doc *doc, char *err_buf, size_t err_cap) {
     /* Verify %PDF- header within first 1024 bytes */
     size_t hdr_limit = doc->data_len < 1024 ? doc->data_len : 1024;
@@ -2492,6 +2494,8 @@ static bp_doc *open_common(bp_doc *doc, char *err_buf, size_t err_cap) {
         return NULL;
     }
     doc->pages_root_obj_num = pages_ref->u.ref.num;
+
+    bp_oc_cargar(doc, catalog);
 
     bp_val *outlines_ref = bp_dict_get(catalog, "Outlines");
     if (outlines_ref && outlines_ref->type == BP_VAL_REF) {
