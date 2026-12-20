@@ -928,11 +928,15 @@ static bool cff_abrir(kfp_fuente *f) {
             if (fmt == 0) {
                 for (int g = 0; g < f->n_glifos; g++) f->fdsel[g] = (uint8_t)r8(b, fso + 1 + (size_t)g);
             } else if (fmt == 3) {
-                unsigned nr = r16(b, fso + 1);
+                /* los tramos van en orden creciente (nota 5176, FDSelect formato 3); uno que retrocede
+                 * acaba la tabla, así que se escribe cada glifo una vez como mucho */
+                unsigned nr = r16(b, fso + 1), previo = 0;
                 size_t p = fso + 3;
                 for (unsigned i = 0; i < nr; i++, p += 3) {
                     if (!cabe(b, p, 5)) break;
                     unsigned g0 = r16(b, p), fdi = r8(b, p + 2), g1 = r16(b, p + 3);
+                    if (g0 < previo) break;
+                    previo = g0;
                     for (unsigned g = g0; g < g1 && (int)g < f->n_glifos; g++) f->fdsel[g] = (uint8_t)fdi;
                 }
             }
