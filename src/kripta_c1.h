@@ -2,13 +2,15 @@
 /* C1 (Kripta Studios, 2026-12-19): lote diferido de recortes y rellenos
  * sólidos sobre la máscara de recorte de la página, solo con -DKRIPTA_C1 (lo fija kripta_profile.h).
  *
- * Mientras el lote está abierto, los recortes (W n, W* n) y los rellenos sólidos (re f, f, F, f*) de
- * la página se guardan en orden y se ejecutan por franjas de filas: cada fila repite, en el mismo
- * orden y con la aritmética de K0, el barrido de 4 subfilas del recorte y del relleno, pero el
- * recorte solo toca los tramos que cambian (vanos por fila, no la página entera) y el último relleno
- * opaco que cubre toda la parte viva de una fila queda pendiente hasta que un recorte mata píxeles o
- * se cierra el lote (K0 sobrescribiría el mismo valor). Cualquier otro operador cierra el lote antes
- * de ejecutarse. Definición en kripta_c1_rast.inc (bp_rast.c); enganches en bp_render.c. */
+ * El lote se abre con el primer recorte (W n, W* n) de la página. Mientras está abierto, los recortes y
+ * los rellenos sólidos (re f, f, F, f*) de la página se guardan en orden y se ejecutan por franjas de
+ * filas con el barrido de 4 subfilas de K0. El recorte que corta cada horizontal en un solo tramo (los
+ * convexos, por ejemplo) deja en cada subfila un tramo vivo con extremos fraccionarios: un píxel a medio
+ * cubrir recibe cada relleno en proporción a su área viva, y el último relleno opaco que cubre toda la
+ * parte viva de una fila queda pendiente hasta que un recorte quita área (que recibe ese color) o se
+ * cierra el lote. Cualquier otro operador cierra el lote antes de
+ * ejecutarse; al cerrarlo la máscara queda binaria (viva con área >= 0,5, como la de K0). Definición en
+ * kripta_c1_rast.inc (bp_rast.c); enganches en bp_render.c. */
 #ifndef KRIPTA_C1_H
 #define KRIPTA_C1_H
 

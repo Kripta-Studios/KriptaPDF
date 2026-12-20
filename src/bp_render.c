@@ -2576,9 +2576,13 @@ static void bp_apply_pending_clip(bp_gstate *gs, const bp_path *path, int pendin
                 bp_c1_vaciar(cx->lote);
             }
             if (bp_gstate_ensure_clip_owned(gs, w, h)) {
-                bp_rast_clip_path(path, gs->ctm, pending_clip == 2, gs->clip_mask, w, h);
                 if (!cx->lote) cx->lote = bp_c1_lote_crear();
-                if (cx->lote) (void)bp_c1_abrir(cx->lote, gs, gs->clip_mask, cx->surf, cx->nt);
+                if (cx->lote && bp_c1_abrir(cx->lote, gs, gs->clip_mask, cx->surf, cx->nt) &&
+                    bp_c1_meter_recorte(cx->lote, path, gs->ctm, pending_clip == 2)) {
+                    return;
+                }
+                if (cx->lote) bp_c1_vaciar(cx->lote);
+                bp_rast_clip_path(path, gs->ctm, pending_clip == 2, gs->clip_mask, w, h);
             }
             return;
         }

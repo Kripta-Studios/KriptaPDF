@@ -3,22 +3,32 @@
  * sólidos. Se incluye al final de bp_rast.c (usa bp_edge, bp_act_x, build_clipped_edges, sort_act_x,
  * cmp_act_x_qsort y composite_straight_px de K0) solo con KRIPTA_C1.
  *
- * Exactitud. Cada fila ejecuta las operaciones guardadas en el orden del contenido. Para cada fila,
- * el barrido de 4 subfilas es el de scanline_fill_worker (mismas aristas de build_clipped_edges, la
- * misma siembra por banda, el mismo orden de la lista activa y la misma ordenación), y las
- * aportaciones a row_cov se guardan en el orden en que K0 las suma. La suma de un píxel se rehace con
- * esas aportaciones en ese orden (con barrera contra la reasociación), así que la decisión del
- * recorte (cov < 0,5) y la cobertura del relleno son las de K0, bit a bit. Lo que cambia es dónde se
- * trabaja:
- *  - recorte: solo los tramos vivos de la fila [lx0, lx1); fuera de ellos la máscara ya es 0 y K0 la
- *    volvería a poner a 0;
- *  - relleno: si en toda la parte viva de la fila K0 sobrescribiría (normal, alfa efectiva >= 0,9999,
- *    que escribe r, g, b, 1 sin leer el destino), la fila guarda ese color como pendiente; cuando un
- *    recorte mata un píxel vivo, se escribe en él el pendiente (es lo que K0 dejó allí), y al cerrar
- *    el lote se escribe en los que siguen vivos. Si no, se materializa el pendiente y la fila se
- *    compone con el código de K0.
+ * Cada fila ejecuta las operaciones guardadas en el orden del contenido, con el barrido de 4 subfilas de
+ * scanline_fill_worker (mismas aristas de build_clipped_edges, misma siembra, mismo orden de la lista
+ * activa y la misma x en float).
+ *
+ * Recorte con cobertura de área. La parte viva de la página es, en cada subfila, un tramo [xl, xr) con
+ * extremos fraccionarios, cortado además por la máscara binaria de antes del lote (que no se toca salvo
+ * para poner a 0 los píxeles muertos). El área viva de un píxel es la suma, en el orden de las subfilas,
+ * de la parte de cada tramo dentro del píxel por 1/4: los mismos términos float que K0 suma a row_cov,
+ * así que con un solo recorte el área es la cov de K0 bit a bit. Un recorte que corta cada horizontal en
+ * un solo tramo (c1_un_tramo: los convexos y cualquier figura monótona en y) deja un solo tramo por subfila
+ * (la intersección); con uno que no lo es se cierran las filas y lo ejecuta K0 sobre la máscara
+ * (c1_ejecutar_x). Al cerrar el lote la máscara queda viva donde el área es >= 0,5, la regla de K0.
+ *
+ * Color de la parte viva. Si la fila es uniforme (uni), toda su parte viva tiene el color m, y la
+ * superficie guarda el color del píxel con esa parte de color m. Un relleno opaco normal que cubre
+ * toda la parte viva (K0 sobrescribiría r, g, b, 1) no toca la superficie: queda pendiente. Cuando un
+ * recorte quita área de un píxel, esa área recibe el pendiente: se suma (pendiente - m) por el área
+ * perdida, en color premultiplicado (la parte viva es opaca). Al materializar se hace lo mismo con el
+ * área que sigue viva y m pasa a ser el pendiente. Así, en recortes anidados cada trozo de píxel acaba
+ * con el color del último relleno que lo cubrió, ponderado por su área exacta en x. Los demás rellenos
+ * se componen como en K0 con la alfa por el área viva del píxel (1 en el interior: igual que K0), y la
+ * fila deja de ser uniforme: su parte viva toma el color del píxel. Un relleno que cubre una fila no
+ * uniforme la compone con alfa igual al área viva y la vuelve uniforme.
  * Las franjas solo reparten filas: ninguna operación lee otra fila. */
 
+#include <float.h>
 #include <stdatomic.h>
 
 #define C1_ARENA_MAX ((size_t)8u << 20)
@@ -47,27 +57,37 @@ typedef struct c1_op {
     int *left_w;
     int ne, y0, y1;
     bool vacio;
+    bool un_tramo;     /* recorte: un solo tramo por subfila (fase A) */
     float kp2_hmax;    /* KP2_CEB: alto máximo de las aristas (fase A); 0: no se sabe */
 } c1_op;
 
 typedef struct { int a, b; float v; int sub; } c1_ent; /* b < 0: parcial v en a; si no, 1.0f en [a, b); sub: subfila */
 typedef struct { int s, e; float suma; } c1_seg;
 
-/* Estado de una fila (48 bytes; las franjas tienen 16 filas, así que dos franjas no comparten línea
+/* Subfila sin parte viva: xl = C1_VACIO, xr = -C1_VACIO (no cuentan en mínimos ni máximos). */
+#define C1_VACIO FLT_MAX
+
+/* Estado de una fila (96 bytes; las franjas tienen 16 filas, así que dos franjas no comparten línea
  * de caché). El relleno pendiente de la fila es el más reciente (por número de operación) entre el de
- * la fila (pseq) y el de su franja (bseq), si es posterior a la última materialización (mseq). */
+ * la fila (pseq) y el de su franja (bseq), si es posterior a la última materialización (mseq); solo
+ * lo hay en filas uniformes. */
 typedef struct c1_fila {
     int lx0, lx1;      /* vano vivo: fuera de él la máscara de la fila es 0 */
+    float xl[4], xr[4]; /* parte viva de cada subfila, dentro de [lx0, lx1) */
     long long pseq;    /* relleno pendiente propio de la fila */
     long long mseq;    /* última materialización */
-    float rgb[3];
-    int pad[3];
+    float rgb[3];      /* color del pendiente propio */
+    float m[3];        /* color de la parte viva (si uni) */
+    bool uni;
+    char pad[15];
 } c1_fila;
+_Static_assert(sizeof(c1_fila) == 96, "c1_fila: 16 filas por franja en líneas de caché propias");
 
 typedef struct c1_banda {
     long long bseq;    /* relleno pendiente de toda la franja */
     float rgb[3];
-    int pad[11];
+    bool uni;          /* todas las filas vivas de la franja son uniformes */
+    char pad[43];
 } c1_banda;
 
 typedef struct c1_tmp {
@@ -126,6 +146,7 @@ struct bp_c1_lote {
     int ntareas;
     atomic_int sig;
     int nb, bh;        /* franjas */
+    int xk0, xk1;      /* operaciones [xk0, xk1) de la tanda que ejecutan las franjas */
     /* cauce: un hilo coordinador ejecuta la tanda anterior mientras se guarda la siguiente */
     pthread_t coord;
     bool coord_ok, trabajo;
@@ -325,30 +346,41 @@ static void c1_correr(bp_c1_lote *l, void (*fn)(bp_c1_lote *, int, int), int n, 
 
 /* ---------------------------------------------------------------- fila: barrido de K0 */
 
+/* Cortes de las aristas activas con la subfila ys, como en scanline_fill_worker: los de x en (0, w) quedan en xs,
+ * ordenados (devuelve cuántos), y los de x <= 0 se suman a *winding. */
+static inline int c1_cortes(const bp_edge *edges, const int *act, int act_len, double ys, int w, bp_act_x *xs,
+                            int *winding) {
+    int n_xs = 0;
+    for (int i = 0; i < act_len; i++) {
+        const bp_edge *e = &edges[act[i]];
+        if (e->ymin <= ys && ys < bp_edge_ymax(e)) {
+            double ex = e->x0 + (ys - e->ymin) * e->dx_dy;
+            int d = bp_edge_dir(e);
+            if (ex <= 0.0) {
+                *winding += d;
+            } else if (ex < (double)w) {
+                xs[n_xs].x = ex;
+                xs[n_xs].dir = d;
+                n_xs++;
+            }
+        }
+    }
+    if (n_xs <= 32) {
+        sort_act_x(xs, n_xs);
+    } else {
+        qsort(xs, (size_t)n_xs, sizeof(bp_act_x), cmp_act_x_qsort);
+    }
+    return n_xs;
+}
+
 /* Las aportaciones de la fila y a row_cov, en el orden de scanline_fill_worker. */
 static int c1_tramos(const bp_edge *edges, const int *act, int act_len, const int *lw_row, bool eo,
                      int y, int w, bp_act_x *xs, c1_ent *E, int *min_tx, int *max_tx) {
     static const double sub_off[4] = {0.125, 0.375, 0.625, 0.875};
     int n = 0, mn = w, mx = -1;
     for (int sub = 0; sub < 4; sub++) {
-        double ys = (double)y + sub_off[sub];
         int winding = lw_row ? lw_row[sub] : 0;
-        int n_xs = 0;
-        for (int i = 0; i < act_len; i++) {
-            const bp_edge *e = &edges[act[i]];
-            if (e->ymin <= ys && ys < bp_edge_ymax(e)) {
-                double ex = e->x0 + (ys - e->ymin) * e->dx_dy;
-                int d = bp_edge_dir(e);
-                if (ex <= 0.0) {
-                    winding += d;
-                } else if (ex < (double)w) {
-                    xs[n_xs].x = ex;
-                    xs[n_xs].dir = d;
-                    n_xs++;
-                }
-            }
-        }
-
+        int n_xs = c1_cortes(edges, act, act_len, (double)y + sub_off[sub], w, xs, &winding);
         bool inside = eo ? ((winding & 1) != 0) : (winding != 0);
         if (n_xs == 0) {
             if (inside) {
@@ -357,12 +389,6 @@ static int c1_tramos(const bp_edge *edges, const int *act, int act_len, const in
                 E[n++] = (c1_ent){0, w, 0.0f, sub};
             }
             continue;
-        }
-
-        if (n_xs <= 32) {
-            sort_act_x(xs, n_xs);
-        } else {
-            qsort(xs, (size_t)n_xs, sizeof(bp_act_x), cmp_act_x_qsort);
         }
 
         double span_x0 = 0.0;
@@ -479,6 +505,45 @@ static int c1_segmentos(const c1_ent *E, int n, int lx0, int lx1, int *bp, c1_se
     return ns;
 }
 
+/* La parte de cada subfila de la fila y dentro del recorte, [cl[k], cr[k]) o vacía: los tramos de
+ * c1_tramos (misma x, mismo winding, mismas sujeciones a [0, w)), del primero al último. Con un recorte
+ * de un solo tramo (c1_un_tramo) hay uno; más solo por redondeo de x en aristas que se cruzan, y entonces se
+ * juntan. */
+static void c1_subfilas(const bp_edge *edges, const int *act, int act_len, const int *lw_row, bool eo,
+                        int y, int w, bp_act_x *xs, float *cl, float *cr) {
+    static const double sub_off[4] = {0.125, 0.375, 0.625, 0.875};
+    for (int sub = 0; sub < 4; sub++) {
+        int winding = lw_row ? lw_row[sub] : 0;
+        int n_xs = c1_cortes(edges, act, act_len, (double)y + sub_off[sub], w, xs, &winding);
+        double a = C1_VACIO, b = -C1_VACIO, span_x0 = 0.0;
+        bool inside = eo ? ((winding & 1) != 0) : (winding != 0);
+        for (int i = 0; i <= n_xs; i++) {
+            double sx1;
+            if (i == n_xs) {
+                if (!inside) break;
+                sx1 = (double)w;
+            } else {
+                winding += xs[i].dir;
+                bool now_inside = eo ? ((winding & 1) != 0) : (winding != 0);
+                if (!inside && now_inside) {
+                    span_x0 = xs[i].x;
+                    inside = true;
+                }
+                if (!inside || now_inside) continue;
+                inside = false;
+                sx1 = xs[i].x > (double)w ? (double)w : xs[i].x;
+            }
+            double sx0 = span_x0 < 0.0 ? 0.0 : span_x0;
+            if (sx1 > sx0) {
+                if (sx0 < a) a = sx0;
+                if (sx1 > b) b = sx1;
+            }
+        }
+        cl[sub] = (float)a;
+        cr[sub] = (float)b;
+    }
+}
+
 /* ---------------------------------------------------------------- fila: efectos */
 
 static inline void c1_px_opaco(float *d, const float *rgb) {
@@ -486,6 +551,36 @@ static inline void c1_px_opaco(float *d, const float *rgb) {
     d[1] = rgb[1];
     d[2] = rgb[2];
     d[3] = 1.0f;
+}
+
+/* Área viva de [px, px + 1) (0..1): la parte de cada tramo dentro del píxel, sumada en el orden de las
+ * subfilas con los términos float de c1_tramos y la misma barrera que c1_suma, por 1/4. */
+static inline float c1_area(const float *xl, const float *xr, int px) {
+    double p0 = (double)px, p1 = p0 + 1.0;
+    float s = 0.0f;
+    for (int k = 0; k < 4; k++) {
+        double a = xl[k], b = xr[k];
+        if (!(a < b) || b <= p0 || a >= p1) continue;
+        s += (a <= p0 && b >= p1) ? 1.0f : (float)((b < p1 ? b : p1) - (a > p0 ? a : p0));
+        C1_OPACO(s);
+    }
+    return s * 0.25f;
+}
+
+/* Píxeles [*fa, *fb) llenos en las cuatro subfilas (área 1). */
+static inline void c1_llenos(const float *xl, const float *xr, int *fa, int *fb) {
+    float a = xl[0], b = xr[0];
+    for (int k = 1; k < 4; k++) {
+        if (xl[k] > a) a = xl[k];
+        if (xr[k] < b) b = xr[k];
+    }
+    *fa = *fb = 0;
+    if (!(a < b)) return;
+    int ca = (int)ceilf(a), fl = (int)floorf(b);
+    if (ca < fl) {
+        *fa = ca;
+        *fb = fl;
+    }
 }
 
 /* Relleno pendiente de la fila y (NULL: ninguno). */
@@ -497,138 +592,247 @@ static inline const float *c1_pend(const bp_c1_lote *l, int y) {
     return NULL;
 }
 
-/* El recorte deja a 0 [x0, x1) de la fila; lo vivo recibe antes el relleno pendiente. */
-static void c1_matar(bp_c1_lote *l, int y, int x0, int x1) {
-    if (x0 >= x1) return;
+/* Las cuatro subfilas de una fila, o los cuatro canales de un píxel, a la vez. */
+typedef float c1_v4 __attribute__((vector_size(16)));
+typedef int32_t c1_m4 __attribute__((vector_size(16)));
+
+static inline c1_v4 c1_v4_de(const float *p) {
+    c1_v4 v;
+    memcpy(&v, p, sizeof v);
+    return v;
+}
+static inline c1_v4 c1_v4_todo(float x) {
+    c1_v4 v = {x, x, x, x};
+    return v;
+}
+/* m ? a : b por subfila (m: 0 o -1). */
+static inline c1_v4 c1_v4_sel(c1_m4 m, c1_v4 a, c1_v4 b) {
+    return (c1_v4)((m & (c1_m4)a) | (~m & (c1_m4)b));
+}
+/* Mínimo y máximo de las cuatro (sin NaN). */
+static inline float c1_v4_min(c1_v4 v) {
+    return fminf(fminf(v[0], v[1]), fminf(v[2], v[3]));
+}
+static inline float c1_v4_max(c1_v4 v) {
+    return fmaxf(fmaxf(v[0], v[1]), fmaxf(v[2], v[3]));
+}
+static inline bool c1_m4_alguno(c1_m4 m) {
+    return (m[0] | m[1] | m[2] | m[3]) != 0;
+}
+static inline bool c1_m4_todos(c1_m4 m) {
+    return (m[0] & m[1] & m[2] & m[3]) != 0;
+}
+
+/* Diferencia rgb - m (alfa 0) para c1_depositar. */
+static inline c1_v4 c1_dif(const float *rgb, const float *m) {
+    c1_v4 v = {rgb[0] - m[0], rgb[1] - m[1], rgb[2] - m[2], 0.0f};
+    return v;
+}
+
+/* El área da del píxel d, que la superficie cuenta con el color m (opaco), pasa a tener el color rgb (opaco):
+ * en premultiplicado, rgb += (rgb - m) * da y la alfa no cambia (dif = c1_dif(rgb, m)). */
+static inline void c1_depositar(float *d, c1_v4 dif, float da) {
+    c1_v4 v = c1_v4_de(d);
+    float k = da;
+    if (__builtin_expect(v[3] < 0.9999f, 0)) k = da / v[3];   /* casi nunca: la página suele ser opaca */
+    v += dif * k;
+    memcpy(d, &v, sizeof v);
+}
+
+/* Un cuarto de la parte de los trozos [a[k], b[k]) (uno por subfila; vacío si b[k] <= a[k]) dentro de [px, px + 1). */
+static inline float c1_peso(c1_v4 a, c1_v4 b, float px) {
+    c1_v4 p0 = c1_v4_todo(px), p1 = c1_v4_todo(px + 1.0f);
+    c1_v4 v = c1_v4_sel(b < p1, b, p1) - c1_v4_sel(a > p0, a, p0);
+    v = c1_v4_sel(v > 0.0f, v, c1_v4_todo(0.0f));
+    return ((v[0] + v[1]) + (v[2] + v[3])) * 0.25f;
+}
+
+/* Los trozos [a[k], b[k]) dejan de estar vivos: cada píxel vivo que tocan recibe el pendiente rgb en su peso. Lo
+ * normal es que quepan en uno o dos píxeles (el borde se mueve poco de un recorte al siguiente): el peso del
+ * segundo es el total menos el del primero. */
+static inline void c1_depositar_trozos(float *d, const uint8_t *m, c1_v4 dif, c1_v4 a, c1_v4 b) {
+    c1_m4 v = a < b;
+    if (!c1_m4_alguno(v)) return;
+    float lo = c1_v4_min(c1_v4_sel(v, a, c1_v4_todo(C1_VACIO)));
+    float hi = c1_v4_max(c1_v4_sel(v, b, c1_v4_todo(-C1_VACIO)));
+    c1_v4 len = c1_v4_sel(v, b - a, c1_v4_todo(0.0f));
+    float tot = ((len[0] + len[1]) + (len[2] + len[3])) * 0.25f;
+    int p0 = (int)floorf(lo), p1 = (int)ceilf(hi);
+    if (p1 - p0 <= 2) {
+        float w0 = p1 - p0 == 1 ? tot : c1_peso(a, b, (float)p0);
+        if (m[p0]) c1_depositar(&d[(size_t)p0 * 4u], dif, w0);
+        if (p1 - p0 == 2 && m[p0 + 1]) c1_depositar(&d[(size_t)(p0 + 1) * 4u], dif, tot - w0);
+        return;
+    }
+    for (int px = p0; px < p1; px++) {
+        if (!m[px]) continue;
+        float w = c1_peso(a, b, (float)px);
+        if (w > 0.0f) c1_depositar(&d[(size_t)px * 4u], dif, w);
+    }
+}
+
+/* La parte viva de la fila y, de color m, pasa a tener el color rgb: los píxeles llenos lo toman y los
+ * parciales lo reciben en su área viva. */
+static void c1_escribir_vivo(bp_c1_lote *l, int y, const float *rgb) {
+    const c1_fila *f = &l->F[y];
+    const uint8_t *m = l->mask + (size_t)y * (size_t)l->w;
+    float *d = l->rgba + (size_t)y * (size_t)l->w * 4u;
+    c1_v4 dif = c1_dif(rgb, f->m);
+    int fa, fb;
+    c1_llenos(f->xl, f->xr, &fa, &fb);
+    for (int px = f->lx0; px < f->lx1; px++) {
+        if (!m[px]) continue;
+        if (px >= fa && px < fb) {
+            c1_px_opaco(&d[(size_t)px * 4u], rgb);
+        } else {
+            float a = c1_area(f->xl, f->xr, px);
+            if (a > 0.0f) c1_depositar(&d[(size_t)px * 4u], dif, a);
+        }
+    }
+}
+
+static inline void c1_fila_vacia(c1_fila *f) {
+    f->lx0 = f->lx1 = 0;
+    for (int k = 0; k < 4; k++) {
+        f->xl[k] = C1_VACIO;
+        f->xr[k] = -C1_VACIO;
+    }
+}
+
+/* La fila deja de ser uniforme (un relleno ha compuesto en su parte viva). */
+static inline void c1_desunificar(bp_c1_lote *l, int y) {
+    l->F[y].uni = false;
+    l->B[y / KRIPTA_C1_FILAS].uni = false;
+}
+
+/* El recorte mata la fila entera: lo vivo recibe antes el relleno pendiente. */
+static void c1_matar_fila(bp_c1_lote *l, int y) {
+    c1_fila *f = &l->F[y];
+    if (f->lx0 >= f->lx1) return;
+    uint8_t *m = l->mask + (size_t)y * (size_t)l->w;
+    const float *rgb = c1_pend(l, y);
+    if (rgb) c1_escribir_vivo(l, y, rgb);
+    memset(m + f->lx0, 0, (size_t)(f->lx1 - f->lx0));
+    c1_fila_vacia(f);
+}
+
+/* Recorte de la fila viva y: la parte viva de cada subfila pasa a ser su intersección con [cl[k], cr[k]).
+ * Lo que se pierde recibe el relleno pendiente; los píxeles fuera del nuevo vano quedan a 0 en la máscara. */
+static void c1_fila_recorte(bp_c1_lote *l, int y, const float *cl, const float *cr) {
+    c1_fila *f = &l->F[y];
+    const c1_v4 vac = c1_v4_todo(C1_VACIO), xl = c1_v4_de(f->xl), xr = c1_v4_de(f->xr);
+    c1_v4 vl = c1_v4_de(cl), vr = c1_v4_de(cr);
+    c1_v4 a = c1_v4_sel(xl > vl, xl, vl), b = c1_v4_sel(xr < vr, xr, vr);
+    c1_m4 viva = a < b;
+    c1_v4 nl = c1_v4_sel(viva, a, vac), nr = c1_v4_sel(viva, b, -vac);
+    if (!c1_m4_alguno((nl != xl) | (nr != xr))) return;
     uint8_t *m = l->mask + (size_t)y * (size_t)l->w;
     const float *rgb = c1_pend(l, y);
     if (rgb) {
+        /* Lo que muere: [xl, nl) a la izquierda y [nr, xr) a la derecha de cada subfila que sigue viva, [xl, xr) de
+         * la que se vacía. */
         float *d = l->rgba + (size_t)y * (size_t)l->w * 4u;
-        for (int px = x0; px < x1; px++) {
-            if (m[px]) {
-                c1_px_opaco(&d[(size_t)px * 4u], rgb);
-                m[px] = 0;
-            }
-        }
-    } else {
-        memset(m + x0, 0, (size_t)(x1 - x0));
+        c1_v4 dif = c1_dif(rgb, f->m);
+        c1_depositar_trozos(d, m, dif, xl, c1_v4_sel(viva, nl, xr));
+        c1_depositar_trozos(d, m, dif, c1_v4_sel(viva, nr, xr), xr);
     }
+    /* Nuevo vano: los píxeles que tocan la parte viva, sin los muertos de los extremos. Solo cambia si toda la
+     * parte viva queda a la derecha de lx0 + 1 o a la izquierda de lx1 - 1. */
+    if (c1_m4_todos(nl >= c1_v4_todo((float)(f->lx0 + 1))) ||
+        c1_m4_todos(nr <= c1_v4_todo((float)(f->lx1 - 1)))) {
+        float hl = c1_v4_min(nl), hr = c1_v4_max(nr);
+        int na = f->lx1, nb = f->lx1;
+        if (hl < hr) {
+            int ia = (int)floorf(hl), ib = (int)ceilf(hr);
+            na = ia > f->lx0 ? ia : f->lx0;
+            nb = ib < f->lx1 ? ib : f->lx1;
+            if (na > nb) na = nb;
+        }
+        memset(m + f->lx0, 0, (size_t)(na - f->lx0));
+        memset(m + nb, 0, (size_t)(f->lx1 - nb));
+        while (na < nb && !m[na]) na++;
+        while (nb > na && !m[nb - 1]) nb--;
+        if (na >= nb) {
+            c1_fila_vacia(f);
+            return;
+        }
+        f->lx0 = na;
+        f->lx1 = nb;
+        c1_v4 fa = c1_v4_todo((float)na), fb = c1_v4_todo((float)nb);
+        a = c1_v4_sel(nl > fa, nl, fa);
+        b = c1_v4_sel(nr < fb, nr, fb);
+        viva = a < b;
+        nl = c1_v4_sel(viva, a, vac);
+        nr = c1_v4_sel(viva, b, -vac);
+    }
+    memcpy(f->xl, &nl, sizeof nl);
+    memcpy(f->xr, &nr, sizeof nr);
 }
 
-static void c1_matar_fila(bp_c1_lote *l, int y) {
-    c1_matar(l, y, l->F[y].lx0, l->F[y].lx1);
-    l->F[y].lx0 = l->F[y].lx1 = 0;
-}
-
-/* Escribe el pendiente en lo vivo de la fila (lo que K0 ya tendría ahí); seq: operación en curso. */
+/* Escribe el pendiente en lo vivo de la fila (seq: operación en curso); m pasa a ser el pendiente. */
 static void c1_materializar_fila(bp_c1_lote *l, int y, long long seq) {
+    c1_fila *f = &l->F[y];
     const float *rgb = c1_pend(l, y);
-    l->F[y].mseq = seq;
+    f->mseq = seq;
     if (!rgb) return;
+    c1_escribir_vivo(l, y, rgb);
+    f->m[0] = rgb[0];
+    f->m[1] = rgb[1];
+    f->m[2] = rgb[2];
+}
+
+/* Fila no uniforme a la que un relleno opaco cubre toda la parte viva: se compone ya, con alfa igual al
+ * área viva (1 en el interior: K0 escribe rgb, 1), y la fila pasa a ser uniforme de ese color. */
+static void c1_unificar(bp_c1_lote *l, int y, const float *rgb, long long seq) {
+    c1_fila *f = &l->F[y];
     const uint8_t *m = l->mask + (size_t)y * (size_t)l->w;
     float *d = l->rgba + (size_t)y * (size_t)l->w * 4u;
-    for (int px = l->F[y].lx0; px < l->F[y].lx1; px++) {
-        if (m[px]) c1_px_opaco(&d[(size_t)px * 4u], rgb);
+    int fa, fb;
+    c1_llenos(f->xl, f->xr, &fa, &fb);
+    for (int px = f->lx0; px < f->lx1; px++) {
+        if (!m[px]) continue;
+        if (px >= fa && px < fb) {
+            c1_px_opaco(&d[(size_t)px * 4u], rgb);
+        } else {
+            composite_straight_px(&d[(size_t)px * 4u], rgb[0], rgb[1], rgb[2], c1_area(f->xl, f->xr, px),
+                                  BP_BM_NORMAL);
+        }
     }
+    f->m[0] = rgb[0];
+    f->m[1] = rgb[1];
+    f->m[2] = rgb[2];
+    f->uni = true;
+    f->mseq = seq;
 }
 
+/* El relleno o cubre toda la parte viva de la fila y K0 la sobrescribiría con su color. */
 static void c1_pendiente(bp_c1_lote *l, int y, const c1_op *o) {
     c1_fila *f = &l->F[y];
-    f->rgb[0] = o->r;
-    f->rgb[1] = o->g;
-    f->rgb[2] = o->b;
+    const float rgb[3] = {o->r, o->g, o->b};
+    if (!f->uni) {
+        c1_unificar(l, y, rgb, o->seq);
+        return;
+    }
+    f->rgb[0] = rgb[0];
+    f->rgb[1] = rgb[1];
+    f->rgb[2] = rgb[2];
     f->pseq = o->seq;
 }
 
-/* Recorte: K0 deja a 0 los píxeles con cov < 0,5 (cov = row_cov * 0,25) y los demás igual. */
-static void c1_fila_recorte_general(bp_c1_lote *l, c1_tmp *t, int y, const c1_ent *E, int n) {
-    int lx0 = l->F[y].lx0, lx1 = l->F[y].lx1;
-    int ns = c1_segmentos(E, n, lx0, lx1, t->bp, t->S);
-    int prim = -1, ult = -1;
-    for (int i = 0; i < ns; i++) {
-        float cov = t->S[i].suma * 0.25f;
-        if (cov < 0.5f) {
-            c1_matar(l, y, t->S[i].s, t->S[i].e);
-        } else {
-            if (prim < 0) prim = t->S[i].s;
-            ult = t->S[i].e;
-        }
-    }
-    if (prim < 0) {
-        l->F[y].lx0 = l->F[y].lx1 = 0;
-        return;
-    }
-    const uint8_t *m = l->mask + (size_t)y * (size_t)l->w;
-    while (prim < ult && !m[prim]) prim++;
-    while (ult > prim && !m[ult - 1]) ult--;
-    if (prim >= ult) prim = ult = 0;
-    l->F[y].lx0 = prim;
-    l->F[y].lx1 = ult;
-}
-
-/* Vía rápida (cada subfila con un solo tramo lleno): en I = [max a_s, min b_s) cada píxel recibe
- * exactamente cuatro 1.0f (suma 4, se queda); fuera de O (la envolvente de todas las aportaciones)
- * no recibe nada (suma 0, muere); solo los píxeles de O \ I se evalúan con su suma exacta. */
-static void c1_fila_recorte(bp_c1_lote *l, c1_tmp *t, int y, const c1_ent *E, int n) {
-    int lx0 = l->F[y].lx0, lx1 = l->F[y].lx1;
-    int fa[4] = {0, 0, 0, 0}, fb[4] = {0, 0, 0, 0}, nf[4] = {0, 0, 0, 0};
-    int omin = l->w, omax = 0;
-    bool rapido = true;
-    for (int i = 0; i < n; i++) {
-        int lo, hi;
-        if (E[i].b < 0) {
-            lo = E[i].a;
-            hi = E[i].a + 1;
-        } else {
-            int s = E[i].sub;
-            if (nf[s]++) rapido = false;
-            fa[s] = E[i].a;
-            fb[s] = E[i].b;
-            lo = E[i].a;
-            hi = E[i].b;
-        }
-        if (lo < omin) omin = lo;
-        if (hi > omax) omax = hi;
-    }
-    if (n == 0) {
-        c1_matar_fila(l, y);
-        return;
-    }
-    int ia = 0, ib = 0;
-    if (rapido) {
-        ia = fa[0];
-        ib = fb[0];
-        for (int s = 0; s < 4; s++) {
-            if (nf[s] != 1) { rapido = false; break; }
-            if (fa[s] > ia) ia = fa[s];
-            if (fb[s] < ib) ib = fb[s];
-        }
-        if (ia >= ib) rapido = false;
-    }
-    if (!rapido) {
-        c1_fila_recorte_general(l, t, y, E, n);
-        return;
-    }
+/* Cierre de la fila: se materializa el pendiente y la máscara queda viva donde el área es >= 0,5. */
+static void c1_cerrar_fila(bp_c1_lote *l, int y, long long seq) {
+    c1_materializar_fila(l, y, seq);
+    c1_fila *f = &l->F[y];
     uint8_t *m = l->mask + (size_t)y * (size_t)l->w;
-    /* fuera de O */
-    c1_matar(l, y, lx0, lx1 < omin ? lx1 : omin);
-    c1_matar(l, y, lx0 > omax ? lx0 : omax, lx1);
-    /* O \ I, a la izquierda y a la derecha */
-    int za = lx0 > omin ? lx0 : omin, zb = lx1 < ia ? lx1 : ia;
-    for (int px = za; px < zb; px++) {
-        if (m[px] && c1_suma(E, n, px) * 0.25f < 0.5f) c1_matar(l, y, px, px + 1);
+    int fa, fb;
+    c1_llenos(f->xl, f->xr, &fa, &fb);
+    for (int px = f->lx0; px < f->lx1; px++) {
+        if (px >= fa && px < fb) {
+            px = fb - 1;
+            continue;
+        }
+        if (m[px] && c1_area(f->xl, f->xr, px) < 0.5f) m[px] = 0;
     }
-    za = lx0 > ib ? lx0 : ib;
-    zb = lx1 < omax ? lx1 : omax;
-    for (int px = za; px < zb; px++) {
-        if (m[px] && c1_suma(E, n, px) * 0.25f < 0.5f) c1_matar(l, y, px, px + 1);
-    }
-    int prim = lx0 > omin ? lx0 : omin, ult = lx1 < omax ? lx1 : omax;
-    while (prim < ult && !m[prim]) prim++;
-    while (ult > prim && !m[ult - 1]) ult--;
-    if (prim >= ult) prim = ult = 0;
-    l->F[y].lx0 = prim;
-    l->F[y].lx1 = ult;
 }
 
 /* Relleno de ruta: si K0 sobrescribe toda la parte viva de la fila, queda pendiente; si no, se
@@ -672,6 +876,10 @@ static void c1_fila_ruta(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int y, const 
         return;
     }
     c1_materializar_fila(l, y, o->seq);
+    const c1_fila *f = &l->F[y];
+    int fa, fb;
+    c1_llenos(f->xl, f->xr, &fa, &fb);
+    bool toca = false;
     float *row_cov = t->rc;
     for (int i = 0; i < n; i++) {
         if (E[i].b < 0) {
@@ -689,9 +897,13 @@ static void c1_fila_ruta(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int y, const 
             if (cov > 1.0f) cov = 1.0f;
             size_t idx = row_off + (size_t)px;
             if (!l->mask[idx]) continue;
-            composite_straight_px(&l->rgba[idx * 4], o->r, o->g, o->b, o->a * cov, o->bm);
+            float am = (px >= fa && px < fb) ? 1.0f : c1_area(f->xl, f->xr, px);
+            if (am <= 0.0f) continue;
+            composite_straight_px(&l->rgba[idx * 4], o->r, o->g, o->b, o->a * cov * am, o->bm);
+            toca = true;
         }
     }
+    if (toca) c1_desunificar(l, y);
 }
 
 /* bp_rect_batch_add_box_cov de K0 (bp_render.c) limitada a la fila py y a las columnas [xa, xb). */
@@ -784,7 +996,11 @@ static void c1_fila_rects(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int y) {
     }
     if (!alguno) return;
     c1_materializar_fila(l, y, o->seq);
-    /* bp_rect_batch_composite de K0 sobre la fila. */
+    const c1_fila *f = &l->F[y];
+    int fa, fb;
+    c1_llenos(f->xl, f->xr, &fa, &fb);
+    bool toca = false;
+    /* bp_rect_batch_composite de K0 sobre la fila, con la máscara por el área viva del píxel. */
     const float inv65535 = 1.0f / 65535.0f;
     size_t row_off = (size_t)y * (size_t)l->w;
     float r = o->r, g = o->g, b = o->b, alpha = o->a;
@@ -795,9 +1011,10 @@ static void c1_fila_rects(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int y) {
         float c = (float)cv * inv65535;
         uint8_t cm = l->mask[i];
         if (cm == 0) continue;
-        c *= (float)cm * (1.0f / 255.0f);
+        c *= (px >= fa && px < fb) ? (float)cm * (1.0f / 255.0f) : c1_area(f->xl, f->xr, px);
         float sa = c * alpha;
         if (sa <= 0.0f) continue;
+        toca = true;
         float *d = l->rgba + i * 4u;
         float da = d[3];
         if (sa >= 0.9999f) {
@@ -814,6 +1031,7 @@ static void c1_fila_rects(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int y) {
             }
         }
     }
+    if (toca) c1_desunificar(l, y);
 }
 
 /* ---------------------------------------------------------------- franja */
@@ -880,8 +1098,12 @@ static void c1_franja_barrido(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int lo, 
             bool row_has_left = lw_row && (lw_row[0] | lw_row[1] | lw_row[2] | lw_row[3]);
             if (act_len == 0 && !row_has_left) {
                 if (recorte) c1_matar_fila(l, y);
-            } else if (recorte && !row_has_left && kp2_fila(l, edges, act, act_len, y)) {
-                /* KP2_CEB: fila resuelta sin c1_tramos (la caché de aportaciones t->E sigue valiendo). */
+            } else if (recorte) {
+                /* KP2_CEB: con dos aristas que cubren la fila, sin cambios o sus tramos sin la lista general. */
+                float cl[4], cr[4];
+                int kp = row_has_left ? 0 : kp2_subfilas(&l->F[y], edges, act, act_len, y, l->w, cl, cr);
+                if (kp == 0) c1_subfilas(edges, act, act_len, lw_row, o->eo, y, l->w, t->xs, cl, cr);
+                if (kp != 1) c1_fila_recorte(l, y, cl, cr);
             } else {
                 bool plena = true;
                 for (int i = 0; i < act_len && plena; i++) {
@@ -905,8 +1127,7 @@ static void c1_franja_barrido(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int lo, 
                     c_mx = mx;
                     c_lw = lw_row;
                 }
-                if (recorte) c1_fila_recorte(l, t, y, t->E, n);
-                else c1_fila_ruta(l, t, o, y, t->E, n, mn, mx);
+                c1_fila_ruta(l, t, o, y, t->E, n, mn, mx);
             }
         } else {
             cache = false;
@@ -991,17 +1212,27 @@ static void c1_tarea_franja(bp_c1_lote *l, int part, int bi) {
             int a = 0, z = l->w;
             while (a < z && !m[a]) a++;
             while (z > a && !m[z - 1]) z--;
-            l->F[y].lx0 = a < z ? a : 0;
-            l->F[y].lx1 = a < z ? z : 0;
-            l->F[y].pseq = 0;
-            l->F[y].mseq = 0;
+            c1_fila *f = &l->F[y];
+            c1_fila_vacia(f);
+            if (a < z) {
+                f->lx0 = a;
+                f->lx1 = z;
+                for (int k = 0; k < 4; k++) {
+                    f->xl[k] = (float)a;
+                    f->xr[k] = (float)z;
+                }
+            }
+            f->pseq = 0;
+            f->mseq = 0;
+            f->uni = false;
         }
         l->B[bi].bseq = 0;
+        l->B[bi].uni = false;
     }
     int lo, hi, bx0 = 0, bx1 = 0;
     bool caja = false;
     c1_vivas(l, b0, b1, &lo, &hi);
-    for (int k = 0; k < l->xnops && lo < hi; k++) {
+    for (int k = l->xk0; k < l->xk1 && lo < hi; k++) {
         const c1_op *o = &l->xops[k];
         if (o->tipo == C1_RECORTE) {
             c1_franja_barrido(l, t, o, lo, hi);
@@ -1026,8 +1257,16 @@ static void c1_tarea_franja(bp_c1_lote *l, int part, int bi) {
             toda = c1_ruta_caja(l, t, o, lo, hi, bx0, bx1);
         }
         if (toda) {
-            /* K0 sobrescribe con el mismo color todos los píxeles vivos de la franja. */
+            /* K0 sobrescribe con el mismo color todos los píxeles vivos de la franja: queda pendiente en la
+             * franja, con sus filas vivas uniformes. */
             c1_banda *bd = &l->B[bi];
+            if (!bd->uni) {
+                const float rgb[3] = {o->r, o->g, o->b};
+                for (int y = lo; y < hi; y++) {
+                    if (!l->F[y].uni && l->F[y].lx0 < l->F[y].lx1) c1_unificar(l, y, rgb, o->seq);
+                }
+                bd->uni = true;
+            }
             bd->rgb[0] = o->r;
             bd->rgb[1] = o->g;
             bd->rgb[2] = o->b;
@@ -1046,12 +1285,48 @@ static void c1_tarea_franja(bp_c1_lote *l, int part, int bi) {
     }
 }
 
-static void c1_tarea_materializar(bp_c1_lote *l, int part, int bi) {
+static void c1_tarea_cerrar(bp_c1_lote *l, int part, int bi) {
     (void)part;
     int b0 = bi * l->bh;
     int b1 = b0 + l->bh;
     if (b1 > l->h) b1 = l->h;
-    for (int y = b0; y < b1; y++) c1_materializar_fila(l, y, l->seq + 1);
+    for (int y = b0; y < b1; y++) c1_cerrar_fila(l, y, l->seq + 1);
+}
+
+/* La ruta guardada de o (en la tanda en ejecución). */
+static void c1_ruta_de(const bp_c1_lote *l, const c1_op *o, bp_path *p) {
+    memset(p, 0, sizeof(*p));
+    p->pts = (bp_pt *)(l->xarena + o->o_pts);
+    p->pt_len = p->pt_cap = o->npts;
+    p->subs = (bp_subpath *)(l->xarena + o->o_subs);
+    p->sub_len = p->sub_cap = o->nsubs;
+}
+
+/* ¿Deja la ruta (ya aplanada) un solo tramo en cada horizontal? Basta con un subpath cuyas aristas, con la y de
+ * dispositivo de build_clipped_edges (misma cuenta, mismo umbral de arista horizontal), cambian de sentido a lo
+ * sumo dos veces en la vuelta: una horizontal corta entonces a lo sumo una arista de subida y una de bajada, y
+ * entre las dos el winding es 1 o -1 (dentro con las dos reglas). */
+static bool c1_un_tramo(const bp_path *path, bp_mat ctm) {
+    if (path->sub_len == 0) return true;
+    if (path->sub_len != 1) return false;
+    int cnt = BP_SUB_COUNT(&path->subs[0]);
+    if (cnt < 2) return true;
+    const bp_pt *p = path->pts + path->subs[0].start;
+    double y0 = ctm.b * p[0].x + ctm.d * p[0].y + ctm.f, ya = y0;
+    int primero = 0, dir = 0, cambios = 0;
+    for (int i = 0; i < cnt; i++) {
+        double yb = i + 1 == cnt ? y0 : ctm.b * p[i + 1].x + ctm.d * p[i + 1].y + ctm.f;
+        if (!isfinite(yb)) return false;
+        if (fabs(ya - yb) >= 1e-12) {
+            int d = ya < yb ? 1 : -1;
+            if (dir == 0) primero = d;
+            else if (d != dir) cambios++;
+            dir = d;
+        }
+        ya = yb;
+    }
+    if (dir != primero) cambios++;
+    return cambios <= 2;
 }
 
 /* Fase A: aristas de K0 (build_clipped_edges, como bp_rast_clip_path y como la ruta estándar de
@@ -1078,16 +1353,14 @@ static void c1_tarea_aristas(bp_c1_lote *l, int part, int k) {
         o->y1 = y1;
         return;
     }
+    o->un_tramo = true;
     if (o->nsubs == 0) {
         o->vacio = true;
         return;
     }
     bp_path p;
-    memset(&p, 0, sizeof(p));
-    p.pts = (bp_pt *)(l->xarena + o->o_pts);
-    p.pt_len = p.pt_cap = o->npts;
-    p.subs = (bp_subpath *)(l->xarena + o->o_subs);
-    p.sub_len = p.sub_cap = o->nsubs;
+    c1_ruta_de(l, o, &p);
+    if (o->tipo == C1_RECORTE) o->un_tramo = c1_un_tramo(&p, o->ctm);
     int ne = 0, y0 = 0, y1 = 0;
     int *left_w = NULL;
     bp_edge *edges = build_clipped_edges(&p, o->ctm, l->w, l->h, &ne, &y0, &y1, &left_w);
@@ -1120,6 +1393,15 @@ static void c1_preparar_grupo(bp_c1_lote *l, bool crear) {
 
 /* Ejecuta la tanda x (fases A y B) con el grupo; part 0 es quien llama. */
 static void c1_ejecutar_x(bp_c1_lote *l, bool grupo) {
+    if (l->xnops == 1 && l->xops[0].tipo == C1_RECORTE && !l->filas_listas) {
+        /* Un recorte solo, con las filas sin preparar: C1 daría la máscara de K0 (área >= 0,5 de un solo recorte
+         * es su regla) después de preparar todas las filas; K0 la da sin ese coste. */
+        bp_path p;
+        c1_ruta_de(l, &l->xops[0], &p);
+        bp_rast_clip_path(&p, l->xops[0].ctm, l->xops[0].eo, l->mask, l->w, l->h);
+        l->xnops = 0;
+        return;
+    }
     for (int i = 0; i < l->np; i++) {
         if (!c1_tmp_asegurar(&l->tmp[i], 256, l->w)) {
             /* Sin memoria para el trabajo por fila: las operaciones se ejecutan con K0. */
@@ -1134,8 +1416,26 @@ static void c1_ejecutar_x(bp_c1_lote *l, bool grupo) {
             for (int i = 0; i < l->np; i++) c1_tmp_asegurar(&l->tmp[i], o->ne + 1, l->w);
         }
     }
-    c1_correr(l, c1_tarea_franja, l->nb, grupo);
-    l->filas_listas = true;
+    /* Las operaciones se ejecutan por franjas hasta cada recorte de varios tramos, que se ejecuta con K0 sobre la
+     * máscara una vez cerradas las filas (como si el lote se vaciara antes de él). */
+    for (int k0 = 0; k0 < l->xnops;) {
+        int k1 = k0;
+        while (k1 < l->xnops && !(l->xops[k1].tipo == C1_RECORTE && !l->xops[k1].un_tramo)) k1++;
+        if (k1 > k0) {
+            l->xk0 = k0;
+            l->xk1 = k1;
+            c1_correr(l, c1_tarea_franja, l->nb, grupo);
+            l->filas_listas = true;
+        }
+        if (k1 == l->xnops) break;
+        if (l->filas_listas) c1_correr(l, c1_tarea_cerrar, l->nb, grupo);
+        const c1_op *o = &l->xops[k1];
+        bp_path p;
+        c1_ruta_de(l, o, &p);
+        bp_rast_clip_path(&p, o->ctm, o->eo, l->mask, l->w, l->h);
+        l->filas_listas = false;
+        k0 = k1 + 1;
+    }
     for (int k = 0; k < l->xnops; k++) {
         free(l->xops[k].edges);
         free(l->xops[k].left_w);
@@ -1378,7 +1678,7 @@ void bp_c1_vaciar(bp_c1_lote *l) {
     c1_esperar(l);
     if (l->filas_listas) {
         c1_preparar_grupo(l, false);
-        c1_correr(l, c1_tarea_materializar, l->nb, l->grupo_ok);
+        c1_correr(l, c1_tarea_cerrar, l->nb, l->grupo_ok);
     }
     l->activo = false;
     l->filas_listas = false;
