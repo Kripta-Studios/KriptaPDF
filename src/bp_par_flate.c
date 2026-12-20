@@ -2536,9 +2536,6 @@ int bp_par_flate_run(const bp_par_flate_opts *opts, uint64_t *total_out_bytes) {
     pool->work_steal = use_ws;
 #ifdef KRIPTA_K4
     pool->k4_on = k4_on;
-#ifdef KRIPTA_K4_DIAG
-    if (k4_on) pf_k4_diag_register();
-#endif
 #endif
     pool->fd = opts->use_pread ? opts->fd : -1;
     pool->file_end_off = opts->file_off + opts->src_len;

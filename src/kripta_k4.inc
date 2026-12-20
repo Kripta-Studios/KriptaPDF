@@ -37,9 +37,6 @@
  *                        decodifica A y luego B con pf_spec_and_zng_decode.
  *   KRIPTA_K4_PAIR_ALL   experimento: empareja todos los tramos posibles
  *                        (mide s aislado; no es la politica de produccion).
- *   KRIPTA_K4_DIAG       contadores atomicos y un unico resumen en stderr al
- *                        salir del proceso (cambia la forma del kernel: no
- *                        usar para cronometrar).
  *
  * K35 (Kripta Studios, 2026-12-18, AGPL-3.0-only; opcional, -DKRIPTA_K35
  * junto a -DKRIPTA_K4): prologo con marcadores dentro de los carriles. El
@@ -82,87 +79,8 @@
 
 /* ============================ telemetria opcional ============================ */
 
-#ifdef KRIPTA_K4_DIAG
-#include <stdio.h>
-enum {
-    PF_K4_D_WAVES = 0,    /* olas con plan K4 */
-    PF_K4_D_SPEC,         /* tramos especulativos planificados */
-    PF_K4_D_U_PAIR,       /* unidades par ejecutadas */
-    PF_K4_D_U_SINGLE,     /* unidades de un tramo (ruta original) */
-    PF_K4_D_U_DEGR,       /* pares degradados (algun tramo sin candidato) */
-    PF_K4_D_CALLS,        /* llamadas al kernel dual */
-    PF_K4_D_ITERS,        /* iteraciones del bucle dual (1 simbolo por carril) */
-    PF_K4_D_ELEMS,        /* elementos uint16 emitidos dentro del kernel dual */
-    PF_K4_D_INBITS,       /* bits de entrada consumidos dentro del kernel dual */
-    PF_K4_D_X_EOB,        /* salidas del kernel por causa */
-    PF_K4_D_X_ERR,
-    PF_K4_D_X_TAIL,
-    PF_K4_D_X_CAP,
-    PF_K4_D_PAIR_OUT,     /* out_len total de los tramos emparejados */
-    PF_K4_D_SOLO_TAIL,    /* elementos de un carril que sigue solo tras romperse el par */
-    PF_K4_D_PAIR_ZNG,     /* tramos emparejados que cedieron a zlib */
-    PF_K4_D_PAIR_ERR,     /* tramos emparejados con err != 0 */
-    PF_K4_D_SINGLE_OUT,   /* out_len de unidades de un tramo */
-#ifdef KRIPTA_K35
-    PF_K4_D_K35_CALLS,    /* llamadas al kernel dual con algun carril en seguimiento */
-    PF_K4_D_K35_ELEMS,    /* elementos emitidos dentro de ese kernel (ambos carriles) */
-#endif
-    PF_K4_D_N
-};
-static _Atomic uint64_t pf_k4_diag[PF_K4_D_N];
-static pthread_once_t pf_k4_diag_once = PTHREAD_ONCE_INIT;
-
-#define PF_K4_DADD(i, v) \
-    atomic_fetch_add_explicit(&pf_k4_diag[(i)], (uint64_t)(v), memory_order_relaxed)
-
-static double pf_k4_pct(uint64_t a, uint64_t b) { return b ? 100.0 * (double)a / (double)b : 0.0; }
-static double pf_k4_div(uint64_t a, uint64_t b) { return b ? (double)a / (double)b : 0.0; }
-
-static void pf_k4_diag_print(void) {
-    uint64_t v[PF_K4_D_N];
-    for (int i = 0; i < PF_K4_D_N; i++) v[i] = atomic_load_explicit(&pf_k4_diag[i], memory_order_relaxed);
-    if (v[PF_K4_D_WAVES] == 0) return;
-    uint64_t dual = v[PF_K4_D_ELEMS], pout = v[PF_K4_D_PAIR_OUT], solo = v[PF_K4_D_SOLO_TAIL];
-    uint64_t rest = (pout > dual + solo) ? pout - dual - solo : 0;
-    fprintf(stderr,
-            "[kripta_k4] densidad=%d olas=%llu tramos_spec=%llu | unidades pares=%llu solos=%llu degradados=%llu\n"
-            "[kripta_k4] dual: llamadas=%llu iter=%llu elems=%llu (%.3f elem/iter, %.2f bits_in/iter, %.1f elem/llamada)\n"
-            "[kripta_k4] salida emparejada=%llu elem: dual=%.2f%% solo_tras_par=%.2f%% resto(prologo+generico)=%.2f%%"
-            " | salida en solos=%llu (%.2f%% de lo especulativo)\n"
-            "[kripta_k4] causas de salida del kernel: eob=%llu err=%llu cola=%llu capacidad=%llu"
-            " | emparejados que cedieron a zlib=%llu con error=%llu\n",
-            KRIPTA_K4_DENSITY,
-            (unsigned long long)v[PF_K4_D_WAVES], (unsigned long long)v[PF_K4_D_SPEC],
-            (unsigned long long)v[PF_K4_D_U_PAIR], (unsigned long long)v[PF_K4_D_U_SINGLE],
-            (unsigned long long)v[PF_K4_D_U_DEGR],
-            (unsigned long long)v[PF_K4_D_CALLS], (unsigned long long)v[PF_K4_D_ITERS],
-            (unsigned long long)dual,
-            pf_k4_div(dual, v[PF_K4_D_ITERS]), pf_k4_div(v[PF_K4_D_INBITS], v[PF_K4_D_ITERS]),
-            pf_k4_div(dual, v[PF_K4_D_CALLS]),
-            (unsigned long long)pout, pf_k4_pct(dual, pout), pf_k4_pct(solo, pout), pf_k4_pct(rest, pout),
-            (unsigned long long)v[PF_K4_D_SINGLE_OUT],
-            pf_k4_pct(v[PF_K4_D_SINGLE_OUT], v[PF_K4_D_SINGLE_OUT] + pout),
-            (unsigned long long)v[PF_K4_D_X_EOB], (unsigned long long)v[PF_K4_D_X_ERR],
-            (unsigned long long)v[PF_K4_D_X_TAIL], (unsigned long long)v[PF_K4_D_X_CAP],
-            (unsigned long long)v[PF_K4_D_PAIR_ZNG], (unsigned long long)v[PF_K4_D_PAIR_ERR]);
-#ifdef KRIPTA_K35
-    /* Con K35, "dual" sigue siendo solo pf_k4_dual_run; lo que emite el kernel
-     * con seguimiento sale de "resto" y se informa aqui. */
-    fprintf(stderr,
-            "[kripta_k35] singles=%d | kernel dual con seguimiento: llamadas=%llu elems=%llu"
-            " (%.2f%% de la salida emparejada)\n",
-            KRIPTA_K35_SINGLES,
-            (unsigned long long)v[PF_K4_D_K35_CALLS], (unsigned long long)v[PF_K4_D_K35_ELEMS],
-            pf_k4_pct(v[PF_K4_D_K35_ELEMS], pout));
-#endif
-}
-static void pf_k4_diag_register_once(void) { (void)atexit(pf_k4_diag_print); }
-static void pf_k4_diag_register(void) { pthread_once(&pf_k4_diag_once, pf_k4_diag_register_once); }
-#define PF_K4_DIAG_ONLY(x) x
-#else
 #define PF_K4_DADD(i, v) ((void)0)
 #define PF_K4_DIAG_ONLY(x)
-#endif
 
 /* ============================ estado de carril ============================ */
 
@@ -177,9 +95,6 @@ typedef struct pf_k4_lane {
     const pf_lit_huff  *lh;
     const pf_dist_huff *dh;
     uint32_t            e;      /* entrada litlen ya cargada, sin consumir */
-#ifdef KRIPTA_K4_DIAG
-    uint64_t            diag_iters;
-#endif
 #ifdef KRIPTA_K35
     uint16_t           *base;   /* c->spec_buf (indice 0 del tramo) */
     int64_t             lmp;    /* last_marker_pos mientras el carril sigue marcadores */
@@ -327,9 +242,6 @@ static PF_K4_NOINLINE int pf_k4_dual_run(pf_k4_lane *A, pf_k4_lane *B) {
     uint16_t *bout = B->out_p;
     uint16_t *boutsafe = B->out_safe_end;
     uint32_t be = B->e;
-#ifdef KRIPTA_K4_DIAG
-    uint64_t iters = 0;
-#endif
 
     int rc;
     for (;;) {
@@ -1200,12 +1112,6 @@ static void pf_k4_decode_pair(pf_pool *pool, int ka, int kb, const size_t *local
 #else
     while (A.st == PF_K4_ST_FAST && B.st == PF_K4_ST_FAST) {
 #endif
-#ifdef KRIPTA_K4_DIAG
-        const uint16_t *a0 = A.L.out_p, *b0 = B.L.out_p;
-        size_t ab0 = (size_t)(A.L.in_p - A.buf) * 8u - (size_t)A.L.cnt;
-        size_t bb0 = (size_t)(B.L.in_p - B.buf) * 8u - (size_t)B.L.cnt;
-        A.L.diag_iters = 0;
-#endif
 #ifdef KRIPTA_K35
         /* Los dos sin seguimiento: kernel K4 intacto. Si alguno sigue
          * marcadores: kernel K35 (el otro carril se comporta como en K4). */
@@ -1214,52 +1120,14 @@ static void pf_k4_decode_pair(pf_pool *pool, int ka, int kb, const size_t *local
 #else
         int rc = pf_k4_dual_run(&A.L, &B.L);
 #endif
-#ifdef KRIPTA_K4_DIAG
-#ifdef KRIPTA_K35 /* STACK: K35 resuelto a mano; sin K35, bloque original */
-        if (k35_trk) {
-            PF_K4_DADD(PF_K4_D_K35_CALLS, 1);
-            PF_K4_DADD(PF_K4_D_K35_ELEMS, (uint64_t)(A.L.out_p - a0) + (uint64_t)(B.L.out_p - b0));
-        } else
-        {
-            PF_K4_DADD(PF_K4_D_CALLS, 1);
-            PF_K4_DADD(PF_K4_D_ITERS, A.L.diag_iters);
-            PF_K4_DADD(PF_K4_D_ELEMS, (uint64_t)(A.L.out_p - a0) + (uint64_t)(B.L.out_p - b0));
-            PF_K4_DADD(PF_K4_D_INBITS,
-                       ((size_t)(A.L.in_p - A.buf) * 8u - (size_t)A.L.cnt - ab0) +
-                       ((size_t)(B.L.in_p - B.buf) * 8u - (size_t)B.L.cnt - bb0));
-        }
-#else
-        PF_K4_DADD(PF_K4_D_CALLS, 1);
-        PF_K4_DADD(PF_K4_D_ITERS, A.L.diag_iters);
-        PF_K4_DADD(PF_K4_D_ELEMS, (uint64_t)(A.L.out_p - a0) + (uint64_t)(B.L.out_p - b0));
-        PF_K4_DADD(PF_K4_D_INBITS,
-                   ((size_t)(A.L.in_p - A.buf) * 8u - (size_t)A.L.cnt - ab0) +
-                   ((size_t)(B.L.in_p - B.buf) * 8u - (size_t)B.L.cnt - bb0));
-#endif
-#endif
         pf_k4_after_kernel((rc & PF_K4_LANE_B) ? &B : &A, rc & 0xFF);
     }
 
     /* Par roto: el superviviente sigue solo con el bucle original, sin releer. */
-#ifdef KRIPTA_K4_DIAG
-    pf_k4_dec *sv = (A.st != PF_K4_ST_DONE) ? &A : ((B.st != PF_K4_ST_DONE) ? &B : NULL);
-    size_t sv0 = 0;
-#ifdef KRIPTA_K35 /* STACK: K35 resuelto a mano */
-    if (sv) sv0 = PF_K4_ST_IS_LANE(sv->st) ? (size_t)(sv->L.out_p - sv->c->spec_buf) : sv->out_pos;
-#else
-    if (sv) sv0 = (sv->st == PF_K4_ST_FAST) ? (size_t)(sv->L.out_p - sv->c->spec_buf) : sv->out_pos;
-#endif
-#endif
     pf_k4_drive(&A, true);
     pf_k4_drive(&B, true);
     ca->err = A.rc;
     cb->err = B.rc;
-#ifdef KRIPTA_K4_DIAG
-    if (sv && sv->rc == 0 && sv->c->out_len >= sv0) PF_K4_DADD(PF_K4_D_SOLO_TAIL, sv->c->out_len - sv0);
-    PF_K4_DADD(PF_K4_D_PAIR_OUT, (A.rc == 0 ? ca->out_len : 0) + (B.rc == 0 ? cb->out_len : 0));
-    PF_K4_DADD(PF_K4_D_PAIR_ZNG, (uint64_t)(ca->used_zng ? 1 : 0) + (uint64_t)(cb->used_zng ? 1 : 0));
-    PF_K4_DADD(PF_K4_D_PAIR_ERR, (uint64_t)(A.rc != 0) + (uint64_t)(B.rc != 0));
-#endif
 }
 
 #if defined(KRIPTA_K35) && KRIPTA_K35_SINGLES

@@ -1657,24 +1657,6 @@ typedef struct bp_cr_seg {
     uint8_t *mem_buf;
     size_t mem_len;
 } bp_cr_seg;
-#ifdef KRIPTA_K18_DIAG /* K18 */
-#include <time.h>
-#define BP_K18_TRACE 512
-static inline uint64_t bp_k18_now(void) {
-    struct timespec ts;
-    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
-    return (uint64_t)ts.tv_sec * UINT64_C(1000000000) + (uint64_t)ts.tv_nsec;
-}
-typedef struct {
-    uint64_t prod_prv, cons_prv, prod_wait, cons_wait, fill_total, busy_total;
-    uint64_t prod_bytes, cons_bytes, rem_bytes;
-    size_t fills, reads, partials, peak;
-    uint32_t fill_us[BP_K18_TRACE], busy_us[BP_K18_TRACE], pw_us[BP_K18_TRACE], cw_us[BP_K18_TRACE];
-} bp_k18_diag;
-static uint32_t bp_k18_us(uint64_t ns) {
-    return (uint32_t)((ns + 500u) / 1000u);
-}
-#endif /* K18 */
 
 typedef struct bp_content_reader {
     bp_doc *doc;
@@ -1715,9 +1697,6 @@ typedef struct bp_content_reader {
     pthread_mutex_t mu;
     pthread_cond_t cv_prod;
     pthread_cond_t cv_cons;
-#ifdef KRIPTA_K18_DIAG /* K18 */
-    bp_k18_diag k18_trace;
-#endif /* K18 */
 #ifdef KRIPTA_K16
     bp_k16 k16;
 #endif
@@ -2180,58 +2159,16 @@ static size_t bp_cr_fill_chunk(bp_content_reader *cr, uint8_t *dst, size_t dst_c
     return pos;
 }
 
-#ifdef KRIPTA_K18_DIAG /* K18 */
-static inline void bp_k18_record_read(bp_content_reader *cr, size_t take, size_t rem) {
-    bp_k18_diag *d = &cr->k18_trace;
-    d->cons_bytes += take;
-    d->rem_bytes += rem;
-    ++d->reads;
-    d->cons_prv = bp_k18_now();
-}
-static void bp_k18_finish(bp_content_reader *cr, uint64_t stop) {
-    bp_k18_diag *d = &cr->k18_trace;
-    if (d->cons_prv && stop >= d->cons_prv) {
-        uint64_t dt = stop - d->cons_prv;
-        d->busy_total += dt;
-        if (d->reads && d->reads <= BP_K18_TRACE) d->busy_us[d->reads-1] = bp_k18_us(dt);
-    }
-    int slots = 2;
-#ifdef KRIPTA_K18
-    slots = cr->k18_allocated;
-#endif
-    fprintf(stderr, "KA18 {\"slots\":%d,\"thread\":%d,\"fills\":%zu,\"reads\":%zu,\"peak\":%zu,"
-        "\"partials\":%zu,\"prod_bytes\":%llu,\"cons_bytes\":%llu,\"rem_bytes\":%llu,"
-        "\"prod_wait_ns\":%llu,\"cons_wait_ns\":%llu,\"fill_ns\":%llu,\"busy_ns\":%llu,\"us\":[",
-        slots, d->fills != 0, d->fills, d->reads, d->peak, d->partials,
-        (unsigned long long)d->prod_bytes, (unsigned long long)d->cons_bytes, (unsigned long long)d->rem_bytes,
-        (unsigned long long)d->prod_wait, (unsigned long long)d->cons_wait,
-        (unsigned long long)d->fill_total, (unsigned long long)d->busy_total);
-    size_t n = d->reads > d->fills ? d->reads : d->fills;
-    for (size_t i = 0; i < n && i < BP_K18_TRACE; ++i)
-        fprintf(stderr, "%s[%u,%u,%u,%u]", i ? "," : "", d->fill_us[i], d->busy_us[i],
-                d->pw_us[i], d->cw_us[i]);
-    fprintf(stderr, "]}\n");
-}
-#endif /* K18 */
 static void *bp_cr_producer_worker(void *arg) {
     bp_content_reader *cr = (bp_content_reader *)arg;
     for (;;) {
-#ifdef KRIPTA_K18_DIAG /* K18 */
-        uint64_t k18_pw = 0;
-#endif /* K18 */
         pthread_mutex_lock(&cr->mu);
 #ifdef KRIPTA_K18 /* K18 */
         while (!cr->k18_available && !cr->prod_stop) {
 #else /* K18 */
         while (cr->prod_ready && !cr->prod_stop) {
 #endif /* K18 */
-#ifdef KRIPTA_K18_DIAG /* K18 */
-            uint64_t k18_start = bp_k18_now();
-#endif /* K18 */
             pthread_cond_wait(&cr->cv_prod, &cr->mu);
-#ifdef KRIPTA_K18_DIAG /* K18 */
-            k18_pw += bp_k18_now() - k18_start;
-#endif /* K18 */
         }
         if (cr->prod_stop) {
             pthread_mutex_unlock(&cr->mu);
@@ -2244,23 +2181,8 @@ static void *bp_cr_producer_worker(void *arg) {
 #endif /* K18 */
         pthread_mutex_unlock(&cr->mu);
 
-#ifdef KRIPTA_K18_DIAG /* K18 */
-        uint64_t k18_t = bp_k18_now();
-#endif /* K18 */
         bool eof = false;
         size_t got = bp_cr_fill_chunk(cr, cr->bufs[target_idx] + BP_CR_REFILL_THRESH, BP_CR_PROD_SIZE, &eof);
-#ifdef KRIPTA_K18_DIAG /* K18 */
-        bp_k18_diag *d = &cr->k18_trace;
-        uint64_t k18_dt = bp_k18_now() - k18_t;
-        d->fill_total += k18_dt;
-        d->prod_wait += k18_pw;
-        d->prod_bytes += got;
-        if (d->fills < BP_K18_TRACE) {
-            d->fill_us[d->fills] = bp_k18_us(k18_dt);
-            d->pw_us[d->fills] = bp_k18_us(k18_pw);
-        }
-        ++d->fills;
-#endif /* K18 */
 
         pthread_mutex_lock(&cr->mu);
 #ifdef KRIPTA_K18 /* K18 */
@@ -2271,13 +2193,6 @@ static void *bp_cr_producer_worker(void *arg) {
         cr->prod_len = got;
         cr->prod_eof = eof;
         cr->prod_ready = true;
-#endif /* K18 */
-#ifdef KRIPTA_K18_DIAG /* K18 */
-#ifdef KRIPTA_K18
-        if ((size_t)cr->k18_ready > d->peak) d->peak = (size_t)cr->k18_ready;
-#else
-        d->peak = 1;
-#endif
 #endif /* K18 */
         pthread_cond_signal(&cr->cv_cons);
         pthread_mutex_unlock(&cr->mu);
@@ -2444,9 +2359,6 @@ static bool bp_cr_init(bp_content_reader *cr, bp_doc *doc, bp_arena *arena,
 
 static void bp_cr_destroy(bp_content_reader *cr) {
     if (!cr) return;
-#ifdef KRIPTA_K18_DIAG /* K18 */
-    uint64_t k18_stop = bp_k18_now();
-#endif /* K18 */
     if (cr->has_thread) {
         pthread_mutex_lock(&cr->mu);
         cr->prod_stop = true;
@@ -2470,9 +2382,6 @@ static void bp_cr_destroy(bp_content_reader *cr) {
         pthread_mutex_destroy(&cr->mu);
         cr->has_thread = false;
     }
-#ifdef KRIPTA_K18_DIAG /* K18 */
-    bp_k18_finish(cr, k18_stop);
-#endif /* K18 */
     bp_cr_close_cur(cr);
 #ifdef KRIPTA_K16
     /* K16: bp_cr_close_cur has joined a still-running inflater (stop already raised). */
@@ -2496,28 +2405,13 @@ static void bp_cr_refill(bp_content_reader *cr, const uint8_t **pp, const uint8_
     size_t rem = (size_t)(*pend - *pp);
 
     if (cr->has_thread) {
-#ifdef KRIPTA_K18_DIAG /* K18 */
-        bp_k18_diag *d = &cr->k18_trace;
-        uint64_t k18_cw = 0;
-        if (d->cons_prv) {
-            uint64_t busy = bp_k18_now() - d->cons_prv;
-            d->busy_total += busy;
-            if (d->reads && d->reads <= BP_K18_TRACE) d->busy_us[d->reads-1] = bp_k18_us(busy);
-        }
-#endif /* K18 */
         pthread_mutex_lock(&cr->mu);
 #ifdef KRIPTA_K18 /* K18 */
         while (!cr->k18_ready) {
 #else /* K18 */
         while (!cr->prod_ready) {
 #endif /* K18 */
-#ifdef KRIPTA_K18_DIAG /* K18 */
-            uint64_t k18_start = bp_k18_now();
-#endif /* K18 */
             pthread_cond_wait(&cr->cv_cons, &cr->mu);
-#ifdef KRIPTA_K18_DIAG /* K18 */
-            k18_cw += bp_k18_now() - k18_start;
-#endif /* K18 */
         }
 #ifdef KRIPTA_K18 /* K18 */
         bp_k18_block *front = &cr->k18_fifo[cr->k18_head];
@@ -2530,10 +2424,6 @@ static void bp_cr_refill(bp_content_reader *cr, const uint8_t **pp, const uint8_
         bool peof = cr->prod_eof;
 #endif /* K18 */
         int old_idx = cr->active_idx;
-#ifdef KRIPTA_K18_DIAG /* K18 */
-        d->cons_wait += k18_cw;
-        if (d->reads < BP_K18_TRACE) d->cw_us[d->reads] = bp_k18_us(k18_cw);
-#endif /* K18 */
 
         if (rem <= BP_CR_REFILL_THRESH) {
             uint8_t *dst_start = cr->bufs[new_idx] + BP_CR_REFILL_THRESH - rem;
@@ -2553,15 +2443,9 @@ static void bp_cr_refill(bp_content_reader *cr, const uint8_t **pp, const uint8_
             cr->eof = peof;
             *pp = dst_start;
             *pend = cr->bufs[new_idx] + BP_CR_REFILL_THRESH + got;
-#ifdef KRIPTA_K18_DIAG /* K18 */
-            bp_k18_record_read(cr, got, rem);
-#endif /* K18 */
             return;
         }
         /* Rare case: rem > BP_CR_REFILL_THRESH (e.g. inside huge token) */
-#ifdef KRIPTA_K18_DIAG /* K18 */
-        ++d->partials;
-#endif /* K18 */
         if (rem > 0 && *pp != cr->buf) memmove(cr->buf, *pp, rem);
         size_t space = cr->cap - rem;
         size_t take = got < space ? got : space;
@@ -2588,9 +2472,6 @@ static void bp_cr_refill(bp_content_reader *cr, const uint8_t **pp, const uint8_
         cr->eof = peof;
         *pp = cr->buf;
         *pend = cr->buf + rem + take;
-#ifdef KRIPTA_K18_DIAG /* K18 */
-        bp_k18_record_read(cr, take, rem);
-#endif /* K18 */
         return;
     }
 

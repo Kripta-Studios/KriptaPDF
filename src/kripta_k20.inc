@@ -18,7 +18,7 @@
  * inside it. Any failure goes back to the ORIGINAL full-length read and
  * parse before anything is decoded or published (K20_HDR_FAIL).
  * -DKRIPTA_K20_CHECK re-parses every accepted short prefix with the original
- * read and aborts on any difference. -DKRIPTA_K20_DIAG prints counters.
+ * read and aborts on any difference.
  */
 #ifndef KRIPTA_K20_INC
 #define KRIPTA_K20_INC
@@ -50,11 +50,7 @@ static inline void kripta_k20_learn(pt_worker_scratch *sc, size_t used, size_t c
     sc->k20_hint = h;
 }
 
-#ifdef KRIPTA_K20_DIAG
-#define K20_DIAG_ADD(field, v) ((field) += (unsigned long long)(v))
-#else
 #define K20_DIAG_ADD(field, v) ((void)0)
-#endif
 
 #ifdef KRIPTA_K20_CHECK
 typedef struct {

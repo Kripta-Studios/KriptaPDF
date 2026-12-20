@@ -3464,35 +3464,15 @@ typedef struct pt_worker_scratch {
     bool zs_init;
 #ifdef KRIPTA_K7
     struct libdeflate_decompressor *k7_decoder;
-#ifdef KRIPTA_K7_DIAG
-    unsigned long long k7_success, k7_declined, k7_oom, k7_space, k7_error,
-                       k7_length, k7_read, k7_written;
-#endif
 #endif
 #ifdef KRIPTA_K20
     size_t k20_hint;            /* learned first-read size, 0 = not yet */
-#ifdef KRIPTA_K20_DIAG
-    unsigned long long k20_hits, k20_retry, k20_full, k20_checked,
-                       k20_first_bytes, k20_rest_bytes, k20_k7_bytes;
-#endif
 #endif
 } pt_worker_scratch;
 
 static void pt_worker_scratch_free(pt_worker_scratch *sc) {
 #ifdef KRIPTA_K7
     if (sc->k7_decoder) libdeflate_free_decompressor(sc->k7_decoder);
-#ifdef KRIPTA_K7_DIAG
-    fprintf(stderr, "K7 success=%llu declined=%llu oom=%llu space=%llu error=%llu "
-                    "length=%llu read=%llu written=%llu\n", sc->k7_success,
-            sc->k7_declined, sc->k7_oom, sc->k7_space, sc->k7_error, sc->k7_length,
-            sc->k7_read, sc->k7_written);
-#endif
-#endif
-#if defined(KRIPTA_K20) && defined(KRIPTA_K20_DIAG)
-    fprintf(stderr, "K20 hits=%llu retry=%llu full=%llu checked=%llu "
-                    "first_bytes=%llu rest_bytes=%llu k7_bytes=%llu\n",
-            sc->k20_hits, sc->k20_retry, sc->k20_full, sc->k20_checked,
-            sc->k20_first_bytes, sc->k20_rest_bytes, sc->k20_k7_bytes);
 #endif
     if (sc->zs_init) bp_inflateEnd(&sc->zs);
     bp_vm_free(sc->io_buf, sc->io_cap);
@@ -3640,17 +3620,11 @@ static bool kripta_k7_try(pt_worker_scratch *sc, size_t budget,
         !sc->dec_buf || first >= sc->dec_cap || !count || count > first / 3 ||
         input[0] != 0x78 || (input[1] & 0x20u) ||
         (((unsigned)input[0] << 8) | input[1]) % 31u != 0) {
-#ifdef KRIPTA_K7_DIAG
-        sc->k7_declined++;
-#endif
         return false;
     }
     if (!sc->k7_decoder) {
         sc->k7_decoder = libdeflate_alloc_decompressor();
         if (!sc->k7_decoder) {
-#ifdef KRIPTA_K7_DIAG
-            sc->k7_oom++;
-#endif
             return false;
         }
     }
@@ -3669,19 +3643,9 @@ static bool kripta_k7_try(pt_worker_scratch *sc, size_t budget,
 #endif
     if (rc != LIBDEFLATE_SUCCESS || consumed != len ||
         produced <= first || produced > sc->dec_cap) {
-#ifdef KRIPTA_K7_DIAG
-        if (rc == LIBDEFLATE_INSUFFICIENT_SPACE) sc->k7_space++;
-        else if (rc != LIBDEFLATE_SUCCESS) sc->k7_error++;
-        else sc->k7_length++;
-#endif
         return false;
     }
     *written = produced;
-#ifdef KRIPTA_K7_DIAG
-    sc->k7_success++;
-    sc->k7_read += len;
-    sc->k7_written += produced;
-#endif
     return true;
 }
 #endif
@@ -4672,9 +4636,6 @@ static bool bp_build_page_tree_index(bp_doc *doc) {
 #else
     const bool ranked = k3_index(&ctx, page_objs, &tidx,
                                 all_mb, total_mb, all_rot, total_rot, all_res, total_res);
-#endif
-#ifdef KRIPTA_K3_TRACE
-    fprintf(stderr, "K3 %s %d\n", ranked ? "rank" : ctx.k3_rank ? "fallback" : "off", doc->page_count);
 #endif
     free(ctx.k3_rank);
     ctx.k3_rank = NULL;
