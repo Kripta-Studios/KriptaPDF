@@ -196,7 +196,7 @@ static void bp_puntos_contar(bp_puntos_lote *l, int tx0, int ty0, int tx1, int t
 /* Un punto de centro (cx, cy) en el dispositivo, en la racha abierta. */
 static void bp_puntos_poner(bp_puntos_lote *l, double cx, double cy) {
     const int w = l->surf->w, h = l->surf->h;
-    if (!(cx > -2.0 && cx < (double)w + 2.0 && cy > -2.0 && cy < (double)h + 2.0)) return; /* también NaN */
+    if (!bp_punto_cerca(cx, cy, w, 0, h)) return;
     const float fx = (float)cx, fy = (float)cy;
     int tx0, ty0, tx1, ty1;
     if (!bp_puntos_teselas(l, fx, fy, &tx0, &ty0, &tx1, &ty1)) return;

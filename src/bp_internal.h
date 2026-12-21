@@ -815,6 +815,11 @@ typedef struct bp_punto_forma {
 /* Forma de los puntos de grosor line_width con la CTM ctm; false si no cubren nada (CTM singular, grosor nulo,
  * valores no finitos). */
 bool bp_punto_forma_de(bp_mat ctm, double line_width, bp_punto_forma *f);
+/* ¿Centro (cx, cy) a menos de 2 px de las columnas [0, w) y las filas [y0, y1)? (falso con NaN o infinitos):
+ * fuera un punto no cubre nada, y dentro las cuentas de sus muestras (kripta_puntos.inc) caben en int64. */
+static inline bool bp_punto_cerca(double cx, double cy, int w, int y0, int y1) {
+    return cx > -2.0 && cx < (double)w + 2.0 && cy > (double)y0 - 2.0 && cy < (double)y1 + 2.0;
+}
 
 /* Plano de máscaras de 8 x 8 muestras por píxel de una racha de puntos opacos de la misma pintura, en las filas
  * [y0, y1) (kripta_puntos.inc): poner hace el OR de las máscaras de los n puntos de centros c (pares x, y) y

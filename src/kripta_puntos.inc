@@ -113,17 +113,11 @@ static bool punto_mascaras(const bp_punto_forma *f, float fx, float fy, int w, i
     return true;
 }
 
-/* ¿Centro (cx, cy) a menos de 2 px de las columnas [0, w) y las filas [y0, y1)? (falso con NaN o infinitos):
- * fuera no cubre nada, y dentro las cuentas de punto_muestras_de caben en int64. */
-static inline bool punto_cerca(double cx, double cy, int w, int y0, int y1) {
-    return cx > -2.0 && cx < (double)w + 2.0 && cy > (double)y0 - 2.0 && cy < (double)y1 + 2.0;
-}
-
 /* Un punto suelto, compuesto con su cobertura en las filas [band_y0, band_y1). */
 static void raster_punto(bp_surface *surf, const uint8_t *clip_mask, double cx, double cy,
                          const bp_punto_forma *f, int band_y0, int band_y1,
                          float r, float g, float b, float a, bp_blend_mode bm) {
-    if (!punto_cerca(cx, cy, surf->w, band_y0, band_y1)) return;
+    if (!bp_punto_cerca(cx, cy, surf->w, band_y0, band_y1)) return;
     punto_mascara pm;
     if (!punto_mascaras(f, (float)cx, (float)cy, surf->w, band_y0, band_y1, &pm)) return;
     for (int fy = 0; fy < BP_PUNTO_LADO; fy++) {
@@ -222,7 +216,7 @@ void bp_puntos_plano_poner(bp_puntos_plano *p, const bp_punto_forma *f, const fl
     bool hay = false;
     for (size_t i = 0; i < n; i++) {
         const float fx = c[2 * i], fy = c[2 * i + 1];
-        if (!punto_cerca(fx, fy, p->w, p->y0, p->y1)) continue;
+        if (!bp_punto_cerca(fx, fy, p->w, p->y0, p->y1)) continue;
         punto_muestras pt;
         if (!punto_muestras_de(f, fx, fy, p->w, p->y0, p->y1, &pt)) continue;
         if (!plano_directorio(p)) { /* sin memoria: el punto solo, en su sitio */

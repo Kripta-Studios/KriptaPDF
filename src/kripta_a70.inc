@@ -472,7 +472,12 @@ static bool a70_try_rects(a70_reg *r, const struct bp_rect_batch *rb, const bp_g
 static void a70_puntos_cerrar(a70_reg *r) {
     if (!r->puntos_pend) return;
     a70_hdr *h = (a70_hdr *)a70_begin(r, A70_PUNTOS_FIN, sizeof(a70_hdr), 0, r->surf->h);
-    if (!h) return; /* unreachable: the room is kept */
+    /* Unreachable: a70_begin fails only when it needs a new block, and the current one has the room. Every
+     * A70_PUNTOS record reserves the FIN header behind it (a70_puntos_poner grows it in place only while that
+     * room stays), sizeof(a70_hdr) is already a multiple of 8, and nothing else is queued while dots are pending:
+     * whatever would queue closes the run first (bp_puntos_antes_op, bp_puntos_ante_trazo, the pending clip,
+     * the end of the content). */
+    if (!h) return;
     a70_commit(r, h);
     r->puntos_pend = false;
 }
