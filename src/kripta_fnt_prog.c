@@ -205,12 +205,10 @@ struct kfp_fuente {
     } t1_cod[256]; /* nombres de /Encoding en t1_claro; len 0 = .notdef */
     bool t1_cod_std;
 
-    /* nombre -> valor, ordenados (kfp_nom_buscar): glifos Type 1 (valor GID), cadenas de CFF (SID) o de
-     * 'post' (índice de nombre); y GID por SID de CFF o por índice de 'post' ((clave << 16) | GID) */
-    kfp_nom *noms;
-    int n_noms;
-    uint32_t *claves;
-    int n_claves;
+    /* Índices de nombres (kfp_indice_de): se hacen la primera vez que hace falta buscar por nombre más de
+     * KFP_LINEALES veces; antes se recorre la tabla. La mayoría de las fuentes no busca ningún nombre. */
+    struct kfp_indice *ind;
+    int consultas;
 };
 
 /* =========================================================================================== AGL */
@@ -267,9 +265,73 @@ uint32_t kfp_unicode_base(int tabla, int codigo) {
 }
 
 /* ================================================================================ índices de nombres */
-/* Buscar un glifo por su nombre recorría la tabla entera en cada búsqueda, y una fuente simple hace 256
- * (más las de seac): miles de diccionarios de fuente sobre un programa de 65.535 glifos eran minutos. Se
- * ordenan una vez al abrir; a igual nombre, el valor menor, que es el que daba el recorrido. */
+/* Buscar un glifo por su nombre recorre la tabla entera, y una fuente simple puede hacer 256 búsquedas (más las de
+ * seac): miles de diccionarios de fuente sobre un programa de 65.535 glifos eran minutos. Pasadas KFP_LINEALES
+ * búsquedas en una fuente, se ordenan una vez los nombres (GID de cada CharString de Type 1, SID de cada cadena
+ * estándar y propia de CFF, índice de cada nombre de 'post') y los GID por SID o por índice de nombre, y las
+ * búsquedas son binarias. Hacerlo al abrir costaba en cada fuente del sistema, que casi nunca busca por nombre.
+ * A igual nombre gana el valor menor, que es el que da el recorrido. */
+enum { KFP_LINEALES = 8 };
+
+typedef struct kfp_indice {
+    kfp_nom *noms; /* nombre -> valor, ordenados */
+    int n_noms;
+    uint32_t *claves; /* (clave << 16) | GID, ordenados */
+    int n_claves;
+} kfp_indice;
+
+static kfp_buf cff_elem(const kfp_buf *b, const cff_idx *ix, uint32_t i);
+
+typedef bool (*kfp_visita_nom)(void *ctx, const uint8_t *s, uint32_t n, int32_t v);
+typedef bool (*kfp_visita_clave)(void *ctx, uint32_t clave, int gid);
+
+/* Cada nombre con su valor, de valor menor a mayor, hasta que fn devuelve false: glifos de Type 1 (GID), cadenas
+ * de una CFF sin clave CID (SID) o nombres propios de 'post' formato 2.0 (índice, >= 258). */
+static void kfp_recorrer_nombres(const kfp_fuente *f, kfp_visita_nom fn, void *ctx) {
+    if (f->clase == KFP_TYPE1) {
+        for (int i = 0; i < f->n_glifos; i++) {
+            if (!fn(ctx, f->t1_priv + f->t1_cs[i].nom_off, f->t1_cs[i].nom_len, i)) return;
+        }
+    } else if (f->clase == KFP_CFF) {
+        if (f->cid) return;
+        for (int i = 0; i < KFD_N_CFF_STD; i++) {
+            if (!fn(ctx, (const uint8_t *)kfd_cff_std[i], (uint32_t)strlen(kfd_cff_std[i]), i)) return;
+        }
+        uint32_t nc = f->cadenas.n < 65535u - KFD_N_CFF_STD ? f->cadenas.n : 65535u - KFD_N_CFF_STD;
+        for (uint32_t i = 0; i < nc; i++) {
+            kfp_buf c = cff_elem(&f->cff, &f->cadenas, i);
+            if (c.d && !fn(ctx, c.d, (uint32_t)c.n, KFD_N_CFF_STD + (int32_t)i)) return;
+        }
+    } else if (f->clase == KFP_GLYF) {
+        const kfp_buf *b = &f->post;
+        if (r32(b, 0) != 0x00020000u) return;
+        size_t p = 34 + 2u * (size_t)r16(b, 32);
+        for (int i = 0; i < 65536 - 258 && cabe(b, p, 1) && cabe(b, p + 1, b->d[p]); i++, p += 1u + b->d[p]) {
+            if (!fn(ctx, b->d + p + 1, b->d[p], i + 258)) return;
+        }
+    }
+}
+
+/* Cada (clave, GID), de GID menor a mayor: SID de cada glifo de una CFF sin clave CID, o índice de nombre propio
+ * (>= 258) de cada glifo en 'post' formato 2.0. */
+static void kfp_recorrer_claves(const kfp_fuente *f, kfp_visita_clave fn, void *ctx) {
+    if (f->clase == KFP_CFF) {
+        if (f->cid || !f->gid_sid) return;
+        for (int g = 1; g < f->n_glifos; g++) {
+            if (!fn(ctx, (uint32_t)f->gid_sid[g], g)) return;
+        }
+    } else if (f->clase == KFP_GLYF) {
+        const kfp_buf *b = &f->post;
+        if (r32(b, 0) != 0x00020000u) return;
+        unsigned ng = r16(b, 32);
+        if ((int)ng > f->n_glifos) ng = (unsigned)f->n_glifos;
+        for (unsigned g = 0; g < ng; g++) {
+            unsigned idx = r16(b, 34 + 2u * (size_t)g);
+            if (idx >= 258 && !fn(ctx, idx, (int)g)) return;
+        }
+    }
+}
+
 static int kfp_nom_cmp(const void *pa, const void *pb) {
     const kfp_nom *a = (const kfp_nom *)pa, *b = (const kfp_nom *)pb;
     int c = memcmp(a->s, b->s, a->n < b->n ? a->n : b->n);
@@ -278,32 +340,127 @@ static int kfp_nom_cmp(const void *pa, const void *pb) {
     return a->v < b->v ? -1 : (a->v > b->v ? 1 : 0);
 }
 
-static int kfp_nom_buscar(const kfp_fuente *f, const char *nombre) {
-    kfp_nom k = {(const uint8_t *)nombre, (uint32_t)strlen(nombre), INT32_MIN};
-    int lo = 0, hi = f->n_noms;
-    while (lo < hi) { /* primera entrada >= (nombre, INT32_MIN) */
-        int mid = lo + (hi - lo) / 2;
-        if (kfp_nom_cmp(&f->noms[mid], &k) < 0) lo = mid + 1;
-        else hi = mid;
-    }
-    if (lo < f->n_noms && f->noms[lo].n == k.n && memcmp(f->noms[lo].s, k.s, k.n) == 0) return f->noms[lo].v;
-    return -1;
-}
-
 static int kfp_u32_cmp(const void *pa, const void *pb) {
     uint32_t a = *(const uint32_t *)pa, b = *(const uint32_t *)pb;
     return a < b ? -1 : (a > b ? 1 : 0);
 }
 
-/* GID menor con esa clave en f->claves, o -1 */
-static int kfp_clave_gid(const kfp_fuente *f, uint32_t clave) {
-    int lo = 0, hi = f->n_claves;
-    while (lo < hi) {
+static bool kfp_contar_nom(void *ctx, const uint8_t *s, uint32_t n, int32_t v) {
+    (void)s, (void)n, (void)v;
+    ++*(int *)ctx;
+    return true;
+}
+static bool kfp_contar_clave(void *ctx, uint32_t clave, int gid) {
+    (void)clave, (void)gid;
+    ++*(int *)ctx;
+    return true;
+}
+static bool kfp_poner_nom(void *ctx, const uint8_t *s, uint32_t n, int32_t v) {
+    kfp_indice *ix = (kfp_indice *)ctx;
+    ix->noms[ix->n_noms++] = (kfp_nom){s, n, v};
+    return true;
+}
+static bool kfp_poner_clave(void *ctx, uint32_t clave, int gid) {
+    kfp_indice *ix = (kfp_indice *)ctx;
+    ix->claves[ix->n_claves++] = (clave << 16) | (uint32_t)gid;
+    return true;
+}
+
+static void kfp_indice_liberar(kfp_indice *ix) {
+    if (!ix) return;
+    free(ix->noms);
+    free(ix->claves);
+    free(ix);
+}
+
+static kfp_indice *kfp_indexar(const kfp_fuente *f) {
+    int nn = 0, nc = 0;
+    kfp_recorrer_nombres(f, kfp_contar_nom, &nn);
+    kfp_recorrer_claves(f, kfp_contar_clave, &nc);
+    kfp_indice *ix = (kfp_indice *)calloc(1, sizeof(kfp_indice));
+    if (!ix) return NULL;
+    ix->noms = (kfp_nom *)malloc((size_t)(nn ? nn : 1) * sizeof(kfp_nom));
+    ix->claves = (uint32_t *)malloc((size_t)(nc ? nc : 1) * sizeof(uint32_t));
+    if (!ix->noms || !ix->claves) {
+        kfp_indice_liberar(ix);
+        return NULL;
+    }
+    kfp_recorrer_nombres(f, kfp_poner_nom, ix);
+    kfp_recorrer_claves(f, kfp_poner_clave, ix);
+    qsort(ix->noms, (size_t)ix->n_noms, sizeof(kfp_nom), kfp_nom_cmp);
+    qsort(ix->claves, (size_t)ix->n_claves, sizeof(uint32_t), kfp_u32_cmp);
+    return ix;
+}
+
+/* El índice de la fuente, hecho aquí si hace falta; NULL mientras se busque recorriendo (o sin memoria). Varios
+ * hilos pueden buscar a la vez en el mismo programa: el primero que lo publica gana y los demás tiran el suyo. */
+static const kfp_indice *kfp_indice_de(const kfp_fuente *f) {
+    kfp_fuente *m = (kfp_fuente *)f;
+    kfp_indice *ix = __atomic_load_n(&m->ind, __ATOMIC_ACQUIRE);
+    if (ix || __atomic_fetch_add(&m->consultas, 1, __ATOMIC_RELAXED) < KFP_LINEALES) return ix;
+    ix = kfp_indexar(f);
+    if (!ix) return NULL;
+    kfp_indice *antes = NULL;
+    if (!__atomic_compare_exchange_n(&m->ind, &antes, ix, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        kfp_indice_liberar(ix);
+        return antes;
+    }
+    return ix;
+}
+
+static bool kfp_igual_nom(void *ctx, const uint8_t *s, uint32_t n, int32_t v) {
+    kfp_nom *k = (kfp_nom *)ctx;
+    if (n != k->n || memcmp(s, k->s, n) != 0) return true;
+    k->v = v;
+    return false;
+}
+
+/* valor de un nombre, o -1 */
+static int kfp_nom_buscar(const kfp_fuente *f, const char *nombre) {
+    kfp_nom k = {(const uint8_t *)nombre, (uint32_t)strlen(nombre), -1};
+    const kfp_indice *ix = kfp_indice_de(f);
+    if (!ix) {
+        kfp_recorrer_nombres(f, kfp_igual_nom, &k);
+        return k.v;
+    }
+    k.v = INT32_MIN;
+    int lo = 0, hi = ix->n_noms;
+    while (lo < hi) { /* primera entrada >= (nombre, INT32_MIN) */
         int mid = lo + (hi - lo) / 2;
-        if ((f->claves[mid] >> 16) < clave) lo = mid + 1;
+        if (kfp_nom_cmp(&ix->noms[mid], &k) < 0) lo = mid + 1;
         else hi = mid;
     }
-    return (lo < f->n_claves && (f->claves[lo] >> 16) == clave) ? (int)(f->claves[lo] & 0xFFFFu) : -1;
+    if (lo < ix->n_noms && ix->noms[lo].n == k.n && memcmp(ix->noms[lo].s, k.s, k.n) == 0) return ix->noms[lo].v;
+    return -1;
+}
+
+typedef struct {
+    uint32_t clave;
+    int gid;
+} kfp_busca_clave;
+
+static bool kfp_igual_clave(void *ctx, uint32_t clave, int gid) {
+    kfp_busca_clave *k = (kfp_busca_clave *)ctx;
+    if (clave != k->clave) return true;
+    k->gid = gid;
+    return false;
+}
+
+/* GID menor con esa clave, o -1 */
+static int kfp_clave_gid(const kfp_fuente *f, uint32_t clave) {
+    const kfp_indice *ix = kfp_indice_de(f);
+    if (!ix) {
+        kfp_busca_clave k = {clave, -1};
+        kfp_recorrer_claves(f, kfp_igual_clave, &k);
+        return k.gid;
+    }
+    int lo = 0, hi = ix->n_claves;
+    while (lo < hi) {
+        int mid = lo + (hi - lo) / 2;
+        if ((ix->claves[mid] >> 16) < clave) lo = mid + 1;
+        else hi = mid;
+    }
+    return (lo < ix->n_claves && (ix->claves[lo] >> 16) == clave) ? (int)(ix->claves[lo] & 0xFFFFu) : -1;
 }
 
 /* ========================================================================================== sfnt */
@@ -676,33 +833,6 @@ static void tt_glifo(const kfp_fuente *f, int gid, kfp_xf t, kfp_contorno_t *o, 
     }
 }
 
-/* Índices de los nombres propios (índice >= 258) de 'post' formato 2.0. */
-static bool post_indexar(kfp_fuente *f) {
-    const kfp_buf *b = &f->post;
-    if (r32(b, 0) != 0x00020000u) return true;
-    unsigned ng = r16(b, 32);
-    if ((int)ng > f->n_glifos) ng = (unsigned)f->n_glifos;
-    size_t p = 34 + 2u * (size_t)r16(b, 32);
-    int n = 0;
-    for (size_t q = p; n < 65536 - 258 && cabe(b, q, 1) && cabe(b, q + 1, b->d[q]); q += 1u + b->d[q]) n++;
-    f->noms = (kfp_nom *)malloc((size_t)(n ? n : 1) * sizeof(kfp_nom));
-    f->claves = (uint32_t *)malloc((size_t)(ng ? ng : 1) * sizeof(uint32_t));
-    if (!f->noms || !f->claves) return false;
-    for (int i = 0; i < n; i++, p += 1u + b->d[p]) {
-        f->noms[i].s = b->d + p + 1;
-        f->noms[i].n = b->d[p];
-        f->noms[i].v = i + 258;
-    }
-    f->n_noms = n;
-    for (unsigned g = 0; g < ng; g++) {
-        unsigned idx = r16(b, 34 + 2u * (size_t)g);
-        if (idx >= 258) f->claves[f->n_claves++] = ((uint32_t)idx << 16) | g;
-    }
-    qsort(f->noms, (size_t)f->n_noms, sizeof(kfp_nom), kfp_nom_cmp);
-    qsort(f->claves, (size_t)f->n_claves, sizeof(uint32_t), kfp_u32_cmp);
-    return true;
-}
-
 /* nombre del glifo en 'post' formato 2.0 (solo los nombres propios, índice >= 258) */
 static int post_gid(const kfp_fuente *f, const char *nombre) {
     size_t nl = strlen(nombre);
@@ -885,30 +1015,6 @@ static void cff_priv(const kfp_buf *b, const cff_top *t, cff_fd *fd) {
     }
 }
 
-/* Índices de una CFF sin clave CID: SID de cada cadena (estándar y propias) por nombre, y GID por SID. */
-static bool cff_indexar(kfp_fuente *f) {
-    uint32_t nc = f->cadenas.n < 65535u - KFD_N_CFF_STD ? f->cadenas.n : 65535u - KFD_N_CFF_STD;
-    f->noms = (kfp_nom *)malloc(((size_t)KFD_N_CFF_STD + nc) * sizeof(kfp_nom));
-    f->claves = (uint32_t *)malloc((size_t)f->n_glifos * sizeof(uint32_t));
-    if (!f->noms || !f->claves) return false;
-    for (int i = 0; i < KFD_N_CFF_STD; i++) {
-        f->noms[f->n_noms].s = (const uint8_t *)kfd_cff_std[i];
-        f->noms[f->n_noms].n = (uint32_t)strlen(kfd_cff_std[i]);
-        f->noms[f->n_noms++].v = i;
-    }
-    for (uint32_t i = 0; i < nc; i++) {
-        kfp_buf s = cff_elem(&f->cff, &f->cadenas, i);
-        if (!s.d) continue;
-        f->noms[f->n_noms].s = s.d;
-        f->noms[f->n_noms].n = (uint32_t)s.n;
-        f->noms[f->n_noms++].v = KFD_N_CFF_STD + (int)i;
-    }
-    for (int g = 1; g < f->n_glifos; g++) f->claves[f->n_claves++] = ((uint32_t)f->gid_sid[g] << 16) | (uint32_t)g;
-    qsort(f->noms, (size_t)f->n_noms, sizeof(kfp_nom), kfp_nom_cmp);
-    qsort(f->claves, (size_t)f->n_claves, sizeof(uint32_t), kfp_u32_cmp);
-    return true;
-}
-
 static int cff_gid_de_sid(const kfp_fuente *f, int sid) {
     if (sid < 0 || !f->gid_sid) return -1;
     if (sid == 0) return 0;
@@ -1050,7 +1156,6 @@ static bool cff_abrir(kfp_fuente *f) {
     /* codificación propia */
     for (int i = 0; i < 256; i++) f->cod_gid[i] = -1;
     if (!f->cid) {
-        if (!cff_indexar(f)) return false;
         size_t eo;
         if (top.encoding > 1.0 && pos_ok(top.encoding, b, &eo)) {
             unsigned fmt = r8(b, eo);
@@ -1828,16 +1933,6 @@ static bool t1_abrir(kfp_fuente *f) {
             sb->len -= sal;
         }
     }
-    /* índice de nombres, ya descifrado todo (un rango roto puede solapar los nombres) */
-    f->noms = (kfp_nom *)malloc((size_t)f->n_glifos * sizeof(kfp_nom));
-    if (!f->noms) return false;
-    for (int i = 0; i < f->n_glifos; i++) {
-        f->noms[i].s = priv + f->t1_cs[i].nom_off;
-        f->noms[i].n = f->t1_cs[i].nom_len;
-        f->noms[i].v = i;
-    }
-    f->n_noms = f->n_glifos;
-    qsort(f->noms, (size_t)f->n_noms, sizeof(kfp_nom), kfp_nom_cmp);
     return true;
 }
 
@@ -2159,7 +2254,7 @@ kfp_fuente *kfp_abrir(const uint8_t *datos, size_t n, int pista) {
                 f->clase = KFP_CFF;
             } else {
                 f->clase = KFP_GLYF;
-                ok = post_indexar(f);
+                ok = true;
             }
         }
     } else if (es_t1 || pista == KFP_PISTA_TYPE1) {
@@ -2191,8 +2286,7 @@ void kfp_cerrar(kfp_fuente *f) {
     free(f->t1_priv);
     free(f->t1_cs);
     free(f->t1_subrs);
-    free(f->noms);
-    free(f->claves);
+    kfp_indice_liberar(f->ind);
     free(f);
 }
 
