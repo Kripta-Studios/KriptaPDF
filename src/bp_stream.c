@@ -3139,6 +3139,7 @@ typedef struct bp_norm_worker_args {
     size_t raw_len;
     size_t row_bytes;
     const bp_image_info *info;
+    float *tabla; /* bp_sample_decoded_pixel de cada muestra de la imagen (RGBA, por filas), o NULL */
     bp_mat inv_ctm;
     float alpha;
     bp_blend_mode bm;
@@ -3147,6 +3148,38 @@ typedef struct bp_norm_worker_args {
     int y_start, y_end;
     double step_x, step_y;
 } bp_norm_worker_args;
+
+/* bp_sample_decoded_pixel, leído de la tabla si la hay: la misma sujeción de (ix, iy) y los mismos valores. */
+static inline void bp_norm_sample(const bp_norm_worker_args *w, int64_t ix, int64_t iy,
+                                  float *out_r, float *out_g, float *out_b, float *out_a) {
+    const bp_image_info *info = w->info;
+    if (!w->tabla) {
+        bp_sample_decoded_pixel(w->raw, w->raw_len, w->row_bytes, info, ix, iy, out_r, out_g, out_b, out_a);
+        return;
+    }
+    if (ix < 0) ix = 0;
+    if (ix >= info->img_w) ix = info->img_w - 1;
+    if (iy < 0) iy = 0;
+    if (iy >= info->img_h) iy = info->img_h - 1;
+    const float *t = w->tabla + ((size_t)iy * (size_t)info->img_w + (size_t)ix) * 4u;
+    *out_r = t[0];
+    *out_g = t[1];
+    *out_b = t[2];
+    *out_a = t[3];
+}
+
+/* Las filas [y_start, y_end) de la tabla de muestras de w->tabla. */
+static void *bp_norm_tabla_worker(void *arg) {
+    bp_norm_worker_args *w = (bp_norm_worker_args *)arg;
+    const bp_image_info *info = w->info;
+    float *t = w->tabla + (size_t)w->y_start * (size_t)info->img_w * 4u;
+    for (int64_t iy = w->y_start; iy < w->y_end; iy++) {
+        for (int64_t ix = 0; ix < info->img_w; ix++, t += 4) {
+            bp_sample_decoded_pixel(w->raw, w->raw_len, w->row_bytes, info, ix, iy, &t[0], &t[1], &t[2], &t[3]);
+        }
+    }
+    return NULL;
+}
 
 static void *bp_render_normal_worker(void *arg) {
     bp_norm_worker_args *w = (bp_norm_worker_args *)arg;
@@ -3186,8 +3219,7 @@ static void *bp_render_normal_worker(void *arg) {
                 for (int64_t iy = iy0; iy < iy1; iy += stepy) {
                     for (int64_t ix = ix0; ix < ix1; ix += stepx) {
                         float pr = 0.0f, pg = 0.0f, pb = 0.0f, pa = 0.0f;
-                        bp_sample_decoded_pixel(w->raw, w->raw_len, w->row_bytes, info,
-                                                ix, iy, &pr, &pg, &pb, &pa);
+                        bp_norm_sample(w, ix, iy, &pr, &pg, &pb, &pa);
                         sr += pr * pa;
                         sg += pg * pa;
                         sb += pb * pa;
@@ -3205,8 +3237,7 @@ static void *bp_render_normal_worker(void *arg) {
             } else if (use_nearest) {
                 int64_t ix = (int64_t)floor(sx);
                 int64_t iy = (int64_t)floor(sy);
-                bp_sample_decoded_pixel(w->raw, w->raw_len, w->row_bytes, info,
-                                        ix, iy, &r, &g, &b, &a);
+                bp_norm_sample(w, ix, iy, &r, &g, &b, &a);
             } else {
                 double fx = sx - 0.5;
                 double fy = sy - 0.5;
@@ -3217,10 +3248,10 @@ static void *bp_render_normal_worker(void *arg) {
 
                 float r00, g00, b00, a00, r10, g10, b10, a10;
                 float r01, g01, b01, a01, r11, g11, b11, a11;
-                bp_sample_decoded_pixel(w->raw, w->raw_len, w->row_bytes, info, x0,     y0,     &r00, &g00, &b00, &a00);
-                bp_sample_decoded_pixel(w->raw, w->raw_len, w->row_bytes, info, x0 + 1, y0,     &r10, &g10, &b10, &a10);
-                bp_sample_decoded_pixel(w->raw, w->raw_len, w->row_bytes, info, x0,     y0 + 1, &r01, &g01, &b01, &a01);
-                bp_sample_decoded_pixel(w->raw, w->raw_len, w->row_bytes, info, x0 + 1, y0 + 1, &r11, &g11, &b11, &a11);
+                bp_norm_sample(w, x0,     y0,     &r00, &g00, &b00, &a00);
+                bp_norm_sample(w, x0 + 1, y0,     &r10, &g10, &b10, &a10);
+                bp_norm_sample(w, x0,     y0 + 1, &r01, &g01, &b01, &a01);
+                bp_norm_sample(w, x0 + 1, y0 + 1, &r11, &g11, &b11, &a11);
 
                 float w00 = (1.0f - tx) * (1.0f - ty);
                 float w10 = tx * (1.0f - ty);
@@ -3535,6 +3566,46 @@ static void *bp_render_masked_worker(void *arg) {
 
 /* ==================== Public Image XObject Entry Point ==================== */
 
+/* Tope de la tabla de muestras de bp_norm_tabla: 4 Mpx de imagen (64 MiB). */
+#define BP_NORM_TABLA_MAX_PX ((uint64_t)1 << 22)
+
+/* La tabla de bp_render_normal_worker (bp_sample_decoded_pixel de cada muestra), o NULL si no compensa: con
+ * reducción (paso de más de 1,5 muestras: el trabajador promedia solo algunas), si la imagen tiene más de cuatro
+ * veces las muestras de los dst_px píxeles que se pintan, si pasa del tope o del presupuesto de memoria del
+ * documento, o si no hay memoria. */
+static float *bp_norm_tabla(const bp_doc *doc, const bp_image_info *info, const uint8_t *raw, size_t raw_len,
+                            size_t row_bytes, double step_x, double step_y, uint64_t dst_px, int nthreads) {
+    if (!(step_x <= 1.5 && step_y <= 1.5) || info->img_w <= 0 || info->img_h <= 0) return NULL;
+    uint64_t src_px = (uint64_t)info->img_w * (uint64_t)info->img_h;
+    if (src_px > BP_NORM_TABLA_MAX_PX || src_px > 4u * dst_px) return NULL;
+    size_t bytes = (size_t)src_px * 4u * sizeof(float);
+    if (doc->mem_budget_bytes > 0 && bytes > doc->mem_budget_bytes / 8u) return NULL;
+    float *tabla = (float *)malloc(bytes);
+    if (!tabla) return NULL;
+    int nt = nthreads;
+    if (nt > info->img_h) nt = info->img_h;
+    if (src_px < 65536u || nt < 1) nt = 1;
+    pthread_t tids[32];
+    bool tok[32] = {0};
+    bp_norm_worker_args a[32];
+    for (int t = 0; t < nt; t++) {
+        a[t] = (bp_norm_worker_args){
+            .raw = raw, .raw_len = raw_len, .row_bytes = row_bytes, .tabla = tabla, .info = info,
+            .y_start = (int)(((int64_t)info->img_h * t) / nt),
+            .y_end = (int)(((int64_t)info->img_h * (t + 1)) / nt)
+        };
+        if (t > 0) {
+            if (bp_pthread_create_small(&tids[t], bp_norm_tabla_worker, &a[t]) == 0) tok[t] = true;
+            else bp_norm_tabla_worker(&a[t]);
+        }
+    }
+    bp_norm_tabla_worker(&a[0]);
+    for (int t = 1; t < nt; t++) {
+        if (tok[t]) pthread_join(tids[t], NULL);
+    }
+    return tabla;
+}
+
 int bp_render_image_xobject(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
                             bp_mat ctm, float alpha, bp_blend_mode bm,
                             bp_surface *surf, int num_threads) {
@@ -3739,9 +3810,15 @@ int bp_render_image_xobject_fill(bp_doc *doc, bp_arena *arena, const bp_val *img
     if ((int64_t)dst_w * (int64_t)dst_h < 65536) nthreads = 1;
     if (nthreads > 32) nthreads = 32;
 
+    /* Sin la media de la reducción (pasos de hasta 1,5 muestras por píxel), cada muestra se lee para varios
+     * píxeles (cuatro veces cada una en el bilineal): si la imagen no es mucho mayor que lo que se pinta, se
+     * decodifica una sola vez en una tabla, repartida por filas. */
+    float *tabla = bp_norm_tabla(doc, &info, pixels, pixels_len, row_bytes, step_x, step_y,
+                                 (uint64_t)dst_w * (uint64_t)dst_h, nthreads);
+
     if (nthreads <= 1) {
         bp_norm_worker_args args = {
-            .raw = pixels, .raw_len = pixels_len, .row_bytes = row_bytes,
+            .raw = pixels, .raw_len = pixels_len, .row_bytes = row_bytes, .tabla = tabla,
             .info = &info, .inv_ctm = inv_ctm, .alpha = alpha, .bm = bm,
             .surf = surf, .dx0 = dx0, .dx1 = dx1, .y_start = dy0, .y_end = dy1,
             .step_x = step_x, .step_y = step_y
@@ -3757,7 +3834,7 @@ int bp_render_image_xobject_fill(bp_doc *doc, bp_arena *arena, const bp_val *img
         for (int t = 0; t < nthreads; t++) {
             int span = rows_per + (t < rem ? 1 : 0);
             wargs[t] = (bp_norm_worker_args){
-                .raw = pixels, .raw_len = pixels_len, .row_bytes = row_bytes,
+                .raw = pixels, .raw_len = pixels_len, .row_bytes = row_bytes, .tabla = tabla,
                 .info = &info, .inv_ctm = inv_ctm, .alpha = alpha, .bm = bm,
                 .surf = surf, .dx0 = dx0, .dx1 = dx1,
                 .y_start = cur_y, .y_end = cur_y + span,
@@ -3778,6 +3855,7 @@ int bp_render_image_xobject_fill(bp_doc *doc, bp_arena *arena, const bp_val *img
         }
     }
 
+    free(tabla);
     if (free_stbi) stbi_image_free(pixels);
     else free(pixels);
 
