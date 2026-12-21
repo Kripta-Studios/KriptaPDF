@@ -3432,6 +3432,7 @@ typedef struct bp_mask_worker_args {
     size_t ck_raw_len;
     size_t ck_row_bytes;
     const bp_image_info *ck_info;
+    float *tabla; /* bp_mask_muestra de cada muestra de la imagen (RGBA, por filas), o NULL */
     float stencil_fill[3];
     bp_mat inv_ctm;
     float alpha;
@@ -3445,6 +3446,40 @@ typedef struct bp_mask_worker_args {
 static inline void bp_mask_sample(const bp_mask_worker_args *w, int64_t ix, int64_t iy,
                                   float *r, float *g, float *b, float *a) {
     bp_sample_decoded_pixel(w->raw, w->raw_len, w->row_bytes, w->info, ix, iy, r, g, b, a);
+}
+
+/* Una muestra con su máscara, como la usa el bilineal de bp_render_masked_worker: el alfa por el de /SMask o
+ * /Mask plantilla, y a cero si la clave de color la enmascara. */
+static inline void bp_mask_muestra(const bp_mask_worker_args *w, int64_t ix, int64_t iy,
+                                   float *r, float *g, float *b, float *a) {
+    bp_mask_sample(w, ix, iy, r, g, b, a);
+    if (w->smask && w->smask->raw) *a *= bp_smask_alpha(w->smask, w->native_w, w->native_h, ix, iy);
+    if (w->colorkey && bp_colorkey_masked(w->ck_raw, w->ck_raw_len, w->ck_row_bytes, w->ck_info, w->colorkey, ix, iy))
+        *a = 0.0f;
+}
+
+/* bp_mask_muestra leída de la tabla, con la misma sujeción de (ix, iy) a la imagen. */
+static inline void bp_mask_tabla_leer(const bp_mask_worker_args *w, int64_t ix, int64_t iy,
+                                      float *r, float *g, float *b, float *a) {
+    if (ix < 0) ix = 0;
+    if (ix >= w->native_w) ix = w->native_w - 1;
+    if (iy < 0) iy = 0;
+    if (iy >= w->native_h) iy = w->native_h - 1;
+    const float *t = w->tabla + ((size_t)iy * (size_t)w->native_w + (size_t)ix) * 4u;
+    *r = t[0];
+    *g = t[1];
+    *b = t[2];
+    *a = t[3];
+}
+
+/* Las filas [y_start, y_end) de la tabla de w->tabla. */
+static void *bp_mask_tabla_worker(void *arg) {
+    bp_mask_worker_args *w = (bp_mask_worker_args *)arg;
+    float *t = w->tabla + (size_t)w->y_start * (size_t)w->native_w * 4u;
+    for (int64_t iy = w->y_start; iy < w->y_end; iy++) {
+        for (int64_t ix = 0; ix < w->native_w; ix++, t += 4) bp_mask_muestra(w, ix, iy, &t[0], &t[1], &t[2], &t[3]);
+    }
+    return NULL;
 }
 
 static void *bp_render_masked_worker(void *arg) {
@@ -3507,11 +3542,38 @@ static void *bp_render_masked_worker(void *arg) {
             } else if (use_nearest) {
                 int64_t ix = (int64_t)floor(sx);
                 int64_t iy = (int64_t)floor(sy);
-                bp_mask_sample(w, ix, iy, &r, &g, &b, &a);
-                a *= bp_smask_alpha(w->smask, w->native_w, w->native_h, ix, iy);
-                if (w->colorkey && bp_colorkey_masked(w->ck_raw, w->ck_raw_len,
-                                                      w->ck_row_bytes, w->ck_info,
-                                                      w->colorkey, ix, iy)) a = 0.0f;
+                if (w->tabla) {
+                    bp_mask_tabla_leer(w, ix, iy, &r, &g, &b, &a);
+                } else {
+                    bp_mask_sample(w, ix, iy, &r, &g, &b, &a);
+                    a *= bp_smask_alpha(w->smask, w->native_w, w->native_h, ix, iy);
+                    if (w->colorkey && bp_colorkey_masked(w->ck_raw, w->ck_raw_len,
+                                                          w->ck_row_bytes, w->ck_info,
+                                                          w->colorkey, ix, iy)) a = 0.0f;
+                }
+            } else if (w->tabla) {
+                double fx = sx - 0.5;
+                double fy = sy - 0.5;
+                int64_t x0 = (int64_t)floor(fx);
+                int64_t y0 = (int64_t)floor(fy);
+                float tx = (float)(fx - (double)x0);
+                float ty = (float)(fy - (double)y0);
+
+                float r00, g00, b00, a00, r10, g10, b10, a10;
+                float r01, g01, b01, a01, r11, g11, b11, a11;
+                bp_mask_tabla_leer(w, x0,     y0,     &r00, &g00, &b00, &a00);
+                bp_mask_tabla_leer(w, x0 + 1, y0,     &r10, &g10, &b10, &a10);
+                bp_mask_tabla_leer(w, x0,     y0 + 1, &r01, &g01, &b01, &a01);
+                bp_mask_tabla_leer(w, x0 + 1, y0 + 1, &r11, &g11, &b11, &a11);
+
+                float w00 = (1.0f - tx) * (1.0f - ty);
+                float w10 = tx * (1.0f - ty);
+                float w01 = (1.0f - tx) * ty;
+                float w11 = tx * ty;
+                r = r00 * w00 + r10 * w10 + r01 * w01 + r11 * w11;
+                g = g00 * w00 + g10 * w10 + g01 * w01 + g11 * w11;
+                b = b00 * w00 + b10 * w10 + b01 * w01 + b11 * w11;
+                a = a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11;
             } else {
                 double fx = sx - 0.5;
                 double fy = sy - 0.5;
@@ -3566,44 +3628,50 @@ static void *bp_render_masked_worker(void *arg) {
 
 /* ==================== Public Image XObject Entry Point ==================== */
 
-/* Tope de la tabla de muestras de bp_norm_tabla: 4 Mpx de imagen (64 MiB). */
-#define BP_NORM_TABLA_MAX_PX ((uint64_t)1 << 22)
+/* Tope de las tablas de muestras de los trabajadores de imagen: 4 Mpx de imagen (64 MiB). */
+#define BP_TABLA_MAX_PX ((uint64_t)1 << 22)
 
-/* La tabla de bp_render_normal_worker (bp_sample_decoded_pixel de cada muestra), o NULL si no compensa: con
- * reducción (paso de más de 1,5 muestras: el trabajador promedia solo algunas), si la imagen tiene más de cuatro
- * veces las muestras de los dst_px píxeles que se pintan, si pasa del tope o del presupuesto de memoria del
- * documento, o si no hay memoria. */
-static float *bp_norm_tabla(const bp_doc *doc, const bp_image_info *info, const uint8_t *raw, size_t raw_len,
-                            size_t row_bytes, double step_x, double step_y, uint64_t dst_px, int nthreads) {
-    if (!(step_x <= 1.5 && step_y <= 1.5) || info->img_w <= 0 || info->img_h <= 0) return NULL;
-    uint64_t src_px = (uint64_t)info->img_w * (uint64_t)info->img_h;
-    if (src_px > BP_NORM_TABLA_MAX_PX || src_px > 4u * dst_px) return NULL;
+/* Bytes de la tabla de muestras (RGBA float por muestra) de una imagen de img_w x img_h muestras que se pinta
+ * en dst_px píxeles, o 0 si no compensa: con reducción (paso de más de 1,5 muestras; los trabajadores promedian
+ * solo algunas), si la imagen tiene más de cuatro veces las muestras de los píxeles que se pintan, o si pasa del
+ * tope o de un octavo del presupuesto de memoria del documento. */
+static size_t bp_tabla_bytes(const bp_doc *doc, int64_t img_w, int64_t img_h, double step_x, double step_y,
+                             uint64_t dst_px) {
+    if (!(step_x <= 1.5 && step_y <= 1.5) || img_w <= 0 || img_h <= 0) return 0;
+    uint64_t src_px = (uint64_t)img_w * (uint64_t)img_h;
+    if (src_px > BP_TABLA_MAX_PX || src_px > 4u * dst_px) return 0;
     size_t bytes = (size_t)src_px * 4u * sizeof(float);
-    if (doc->mem_budget_bytes > 0 && bytes > doc->mem_budget_bytes / 8u) return NULL;
-    float *tabla = (float *)malloc(bytes);
-    if (!tabla) return NULL;
-    int nt = nthreads;
-    if (nt > info->img_h) nt = info->img_h;
-    if (src_px < 65536u || nt < 1) nt = 1;
+    if (doc->mem_budget_bytes > 0 && bytes > doc->mem_budget_bytes / 8u) return 0;
+    return bytes;
+}
+
+/* Tareas de una tabla de img_h filas (a lo sumo nt, y una sola si la imagen es pequeña): reparte las filas en
+ * [y0[t], y1[t]) y devuelve cuántas. */
+static int bp_tabla_tareas(int img_h, int64_t src_px, int nt, int y0[32], int y1[32]) {
+    if (nt > img_h) nt = img_h;
+    if (nt > 32) nt = 32;
+    if (src_px < 65536 || nt < 1) nt = 1;
+    for (int t = 0; t < nt; t++) {
+        y0[t] = (int)(((int64_t)img_h * t) / nt);
+        y1[t] = (int)(((int64_t)img_h * (t + 1)) / nt);
+    }
+    return nt;
+}
+
+/* fn sobre las n tareas de base (tam bytes cada una): la 0 en quien llama y las demás en hilos, como los
+ * trabajadores de imagen (en quien llama si no se puede crear el hilo). */
+static void bp_tabla_lanzar(void *(*fn)(void *), void *base, size_t tam, int n) {
     pthread_t tids[32];
     bool tok[32] = {0};
-    bp_norm_worker_args a[32];
-    for (int t = 0; t < nt; t++) {
-        a[t] = (bp_norm_worker_args){
-            .raw = raw, .raw_len = raw_len, .row_bytes = row_bytes, .tabla = tabla, .info = info,
-            .y_start = (int)(((int64_t)info->img_h * t) / nt),
-            .y_end = (int)(((int64_t)info->img_h * (t + 1)) / nt)
-        };
-        if (t > 0) {
-            if (bp_pthread_create_small(&tids[t], bp_norm_tabla_worker, &a[t]) == 0) tok[t] = true;
-            else bp_norm_tabla_worker(&a[t]);
-        }
+    for (int t = 1; t < n; t++) {
+        void *a = (char *)base + (size_t)t * tam;
+        if (bp_pthread_create_small(&tids[t], fn, a) == 0) tok[t] = true;
+        else fn(a);
     }
-    bp_norm_tabla_worker(&a[0]);
-    for (int t = 1; t < nt; t++) {
+    fn(base);
+    for (int t = 1; t < n; t++) {
         if (tok[t]) pthread_join(tids[t], NULL);
     }
-    return tabla;
 }
 
 int bp_render_image_xobject(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
@@ -3776,18 +3844,36 @@ int bp_render_image_xobject_fill(bp_doc *doc, bp_arena *arena, const bp_val *img
         pthread_t mtid[32];
         bool mok[32] = {0};
         bp_mask_worker_args margs[32];
+        const bp_mask_worker_args comun = {
+            .raw = pixels, .raw_len = pixels_len, .row_bytes = row_bytes, .info = &info,
+            .native_w = info.img_w, .native_h = info.img_h,
+            .smask = smask_on ? &smask : NULL, .colorkey = has_colorkey ? colorkey_vals : NULL,
+            .ck_raw = pixels, .ck_raw_len = pixels_len, .ck_row_bytes = row_bytes, .ck_info = &info,
+            .stencil_fill = {info.mask_rgb[0], info.mask_rgb[1], info.mask_rgb[2]},
+            .inv_ctm = inv_ctm, .alpha = alpha, .bm = bm, .surf = surf, .dx0 = dx0, .dx1 = dx1,
+            .step_x = step_x, .step_y = step_y
+        };
+        /* La tabla de muestras ya enmascaradas, como en bp_render_normal_worker. */
+        size_t tabla_bytes = bp_tabla_bytes(doc, info.img_w, info.img_h, step_x, step_y, (uint64_t)mw * (uint64_t)mh);
+        float *tabla = tabla_bytes ? (float *)malloc(tabla_bytes) : NULL;
+        if (tabla) {
+            int ty0[32], ty1[32];
+            int nt = bp_tabla_tareas(info.img_h, (int64_t)info.img_w * info.img_h, mt, ty0, ty1);
+            for (int t = 0; t < nt; t++) {
+                margs[t] = comun;
+                margs[t].tabla = tabla;
+                margs[t].y_start = ty0[t];
+                margs[t].y_end = ty1[t];
+            }
+            bp_tabla_lanzar(bp_mask_tabla_worker, margs, sizeof(margs[0]), nt);
+        }
         int per = mh / mt, rem2 = mh % mt, y = dy0;
         for (int t = 0; t < mt; t++) {
             int span = per + (t < rem2 ? 1 : 0);
-            margs[t] = (bp_mask_worker_args){
-                .raw = pixels, .raw_len = pixels_len, .row_bytes = row_bytes, .info = &info,
-                .native_w = info.img_w, .native_h = info.img_h,
-                .smask = smask_on ? &smask : NULL, .colorkey = has_colorkey ? colorkey_vals : NULL,
-                .ck_raw = pixels, .ck_raw_len = pixels_len, .ck_row_bytes = row_bytes, .ck_info = &info,
-                .stencil_fill = {info.mask_rgb[0], info.mask_rgb[1], info.mask_rgb[2]},
-                .inv_ctm = inv_ctm, .alpha = alpha, .bm = bm, .surf = surf, .dx0 = dx0, .dx1 = dx1,
-                .y_start = y, .y_end = y + span, .step_x = step_x, .step_y = step_y
-            };
+            margs[t] = comun;
+            margs[t].tabla = tabla;
+            margs[t].y_start = y;
+            margs[t].y_end = y + span;
             y += span;
             if (t > 0) {
                 if (bp_pthread_create_small(&mtid[t], bp_render_masked_worker, &margs[t]) == 0) mok[t] = true;
@@ -3797,6 +3883,7 @@ int bp_render_image_xobject_fill(bp_doc *doc, bp_arena *arena, const bp_val *img
         bp_render_masked_worker(&margs[0]);
         for (int t = 1; t < mt; t++)
             if (mok[t]) pthread_join(mtid[t], NULL);
+        free(tabla);
         bp_free_image_mask(&smask);
         if (free_stbi) stbi_image_free(pixels);
         else free(pixels);
@@ -3813,8 +3900,20 @@ int bp_render_image_xobject_fill(bp_doc *doc, bp_arena *arena, const bp_val *img
     /* Sin la media de la reducción (pasos de hasta 1,5 muestras por píxel), cada muestra se lee para varios
      * píxeles (cuatro veces cada una en el bilineal): si la imagen no es mucho mayor que lo que se pinta, se
      * decodifica una sola vez en una tabla, repartida por filas. */
-    float *tabla = bp_norm_tabla(doc, &info, pixels, pixels_len, row_bytes, step_x, step_y,
-                                 (uint64_t)dst_w * (uint64_t)dst_h, nthreads);
+    size_t tabla_bytes = bp_tabla_bytes(doc, info.img_w, info.img_h, step_x, step_y, (uint64_t)dst_w * (uint64_t)dst_h);
+    float *tabla = tabla_bytes ? (float *)malloc(tabla_bytes) : NULL;
+    if (tabla) {
+        int ty0[32], ty1[32];
+        int nt = bp_tabla_tareas(info.img_h, (int64_t)info.img_w * info.img_h, nthreads, ty0, ty1);
+        bp_norm_worker_args ta[32];
+        for (int t = 0; t < nt; t++) {
+            ta[t] = (bp_norm_worker_args){
+                .raw = pixels, .raw_len = pixels_len, .row_bytes = row_bytes, .tabla = tabla, .info = &info,
+                .y_start = ty0[t], .y_end = ty1[t]
+            };
+        }
+        bp_tabla_lanzar(bp_norm_tabla_worker, ta, sizeof(ta[0]), nt);
+    }
 
     if (nthreads <= 1) {
         bp_norm_worker_args args = {
