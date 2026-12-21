@@ -3311,6 +3311,7 @@ typedef struct bp_rect_batch {
     int len;
     int cap;
     bp_mat ctm;
+    int sentido;       /* de recorrido en el espacio de usuario, común a todas las cajas: 1 antihorario, -1 horario */
 } bp_rect_batch;
 
 static void bp_rect_batch_promote_f32(bp_rect_batch *rb) {
@@ -3382,6 +3383,34 @@ static inline void bp_rect_batch_get(const bp_rect_batch *rb, int i,
     }
 }
 
+/* Sentido de recorrido de cuatro vértices en el espacio de usuario (fórmula del área): 1 antihorario, -1 horario. */
+static inline int bp_sentido_cuadrilatero(const double *x, const double *y) {
+    double a = 0.0;
+    for (int i = 0; i < 4; i++) a += x[i] * y[(i + 1) & 3] - x[(i + 1) & 3] * y[i];
+    return a < 0.0 ? -1 : 1;
+}
+
+/* La caja [x0, x1] x [y0, y1] (x0 <= x1, y0 <= y1) como subtrayecto cerrado, en ese sentido; la antihoraria es la
+ * de `x0 y0 w h re`. */
+static void bp_path_caja(bp_path *path, double x0, double y0, double x1, double y1, int sentido) {
+    if (sentido < 0) bp_path_rect(path, x0, y1, x1 - x0, y0 - y1);
+    else bp_path_rect(path, x0, y0, x1 - x0, y1 - y0);
+}
+
+/* ¿Puede ir al lote una caja con esta matriz y este sentido? Lo vacío lo admite todo y toma los dos. */
+static inline bool bp_rect_batch_admite(bp_rect_batch *rb, const bp_mat *ctm, int sentido) {
+    if (rb->len == 0) {
+        rb->ctm = *ctm;
+        rb->sentido = sentido;
+        return true;
+    }
+    return rb->sentido == sentido && memcmp(&rb->ctm, ctm, sizeof(bp_mat)) == 0;
+}
+
+/* El lote guarda cajas del dispositivo, sin sentido; todas tienen el del lote (bp_rect_batch_admite). Al pasarlas
+ * al trayecto, cada una vuelve con ese sentido en el espacio de usuario: con el de la caja del dispositivo, en una
+ * página con el eje y invertido salían al revés y, con la regla del número de vueltas, anulaban a los subtrayectos
+ * que se les superponen (ISO 32000-1, 8.5.3.3.2). */
 static void bp_rect_batch_flush_to_path(bp_rect_batch *rb, bp_path *path) {
     if (rb->len <= 0) return;
     bp_mat inv;
@@ -3392,7 +3421,7 @@ static void bp_rect_batch_flush_to_path(bp_rect_batch *rb, bp_path *path) {
             double ux0, uy0, ux1, uy1;
             bp_mat_apply(inv, (double)rx0, (double)ry0, &ux0, &uy0);
             bp_mat_apply(inv, (double)rx1, (double)ry1, &ux1, &uy1);
-            bp_path_rect(path, ux0, uy0, ux1 - ux0, uy1 - uy0);
+            bp_path_caja(path, fmin(ux0, ux1), fmin(uy0, uy1), fmax(ux0, ux1), fmax(uy0, uy1), rb->sentido);
         }
     }
     rb->len = 0;
@@ -3957,15 +3986,9 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                         dy1 < -pad || dy0 > (double)surf->h + pad) {
                         break;
                     }
-                    if (path.pt_len == 0) {
-                        if (rbatch.len == 0) {
-                            rbatch.ctm = gs->ctm;
-                            bp_rect_batch_push(&rbatch, (float)dx0, (float)dy0, (float)dx1, (float)dy1);
-                            break;
-                        } else if (memcmp(&rbatch.ctm, &gs->ctm, sizeof(bp_mat)) == 0) {
-                            bp_rect_batch_push(&rbatch, (float)dx0, (float)dy0, (float)dx1, (float)dy1);
-                            break;
-                        }
+                    if (path.pt_len == 0 && bp_rect_batch_admite(&rbatch, &gs->ctm, w * h < 0.0 ? -1 : 1)) {
+                        bp_rect_batch_push(&rbatch, (float)dx0, (float)dy0, (float)dx1, (float)dy1);
+                        break;
                     }
                 }
                 if (rbatch.len > 0) bp_rect_batch_flush_to_path(&rbatch, &path);
@@ -3996,6 +4019,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                     is_rect = true;
                 }
                 if (is_rect) {
+                    int sentido = bp_sentido_cuadrilatero(stag_x, stag_y);
                     double ux0 = stag_x[0] < stag_x[2] ? stag_x[0] : stag_x[2];
                     double ux1 = stag_x[0] > stag_x[2] ? stag_x[0] : stag_x[2];
                     double uy0 = stag_y[0] < stag_y[2] ? stag_y[0] : stag_y[2];
@@ -4014,13 +4038,12 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                         dy1 < -pad || dy0 > (double)surf->h + pad) {
                         break;
                     }
-                    if (rbatch.len == 0) rbatch.ctm = gs->ctm;
-                    if (memcmp(&rbatch.ctm, &gs->ctm, sizeof(bp_mat)) == 0) {
+                    if (bp_rect_batch_admite(&rbatch, &gs->ctm, sentido)) {
                         bp_rect_batch_push(&rbatch, (float)dx0, (float)dy0, (float)dx1, (float)dy1);
                         break;
                     }
                     bp_rect_batch_flush_to_path(&rbatch, &path);
-                    bp_path_rect(&path, ux0, uy0, ux1 - ux0, uy1 - uy0);
+                    bp_path_caja(&path, ux0, uy0, ux1, uy1, sentido);
                     break;
                 }
             }
@@ -4887,15 +4910,9 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
                     dy1 < -pad || dy0 > (double)ctx->surf->h + pad) {
                     return;
                 }
-                if (ctx->path.pt_len == 0) {
-                    if (ctx->rbatch.len == 0) {
-                        ctx->rbatch.ctm = gs->ctm;
-                        bp_rect_batch_push(&ctx->rbatch, (float)dx0, (float)dy0, (float)dx1, (float)dy1);
-                        return;
-                    } else if (memcmp(&ctx->rbatch.ctm, &gs->ctm, sizeof(bp_mat)) == 0) {
-                        bp_rect_batch_push(&ctx->rbatch, (float)dx0, (float)dy0, (float)dx1, (float)dy1);
-                        return;
-                    }
+                if (ctx->path.pt_len == 0 && bp_rect_batch_admite(&ctx->rbatch, &gs->ctm, w * h < 0.0 ? -1 : 1)) {
+                    bp_rect_batch_push(&ctx->rbatch, (float)dx0, (float)dy0, (float)dx1, (float)dy1);
+                    return;
                 }
             }
             if (ctx->rbatch.len > 0) bp_rect_batch_flush_to_path(&ctx->rbatch, &ctx->path);
@@ -4925,6 +4942,7 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
                 is_rect = true;
             }
             if (is_rect) {
+                int sentido = bp_sentido_cuadrilatero(ctx->stag_x, ctx->stag_y);
                 double ux0 = ctx->stag_x[0] < ctx->stag_x[2] ? ctx->stag_x[0] : ctx->stag_x[2];
                 double ux1 = ctx->stag_x[0] > ctx->stag_x[2] ? ctx->stag_x[0] : ctx->stag_x[2];
                 double uy0 = ctx->stag_y[0] < ctx->stag_y[2] ? ctx->stag_y[0] : ctx->stag_y[2];
@@ -4943,13 +4961,12 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
                     dy1 < -pad || dy0 > (double)ctx->surf->h + pad) {
                     return;
                 }
-                if (ctx->rbatch.len == 0) ctx->rbatch.ctm = gs->ctm;
-                if (memcmp(&ctx->rbatch.ctm, &gs->ctm, sizeof(bp_mat)) == 0) {
+                if (bp_rect_batch_admite(&ctx->rbatch, &gs->ctm, sentido)) {
                     bp_rect_batch_push(&ctx->rbatch, (float)dx0, (float)dy0, (float)dx1, (float)dy1);
                     return;
                 }
                 bp_rect_batch_flush_to_path(&ctx->rbatch, &ctx->path);
-                bp_path_rect(&ctx->path, ux0, uy0, ux1 - ux0, uy1 - uy0);
+                bp_path_caja(&ctx->path, ux0, uy0, ux1, uy1, sentido);
                 return;
             }
         }
@@ -5999,15 +6016,9 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                         dy1 < -pad || dy0 > (double)ctx->surf->h + pad) {
                         break;
                     }
-                    if (ctx->path.pt_len == 0) {
-                        if (ctx->rbatch.len == 0) {
-                            ctx->rbatch.ctm = gs->ctm;
-                            bp_rect_batch_push(&ctx->rbatch, (float)dx0, (float)dy0, (float)dx1, (float)dy1);
-                            break;
-                        } else if (memcmp(&ctx->rbatch.ctm, &gs->ctm, sizeof(bp_mat)) == 0) {
-                            bp_rect_batch_push(&ctx->rbatch, (float)dx0, (float)dy0, (float)dx1, (float)dy1);
-                            break;
-                        }
+                    if (ctx->path.pt_len == 0 && bp_rect_batch_admite(&ctx->rbatch, &gs->ctm, w * h < 0.0 ? -1 : 1)) {
+                        bp_rect_batch_push(&ctx->rbatch, (float)dx0, (float)dy0, (float)dx1, (float)dy1);
+                        break;
                     }
                 }
                 if (ctx->rbatch.len > 0) bp_rect_batch_flush_to_path(&ctx->rbatch, &ctx->path);
@@ -6037,6 +6048,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                     is_rect = true;
                 }
                 if (is_rect) {
+                    int sentido = bp_sentido_cuadrilatero(ctx->stag_x, ctx->stag_y);
                     double ux0 = ctx->stag_x[0] < ctx->stag_x[2] ? ctx->stag_x[0] : ctx->stag_x[2];
                     double ux1 = ctx->stag_x[0] > ctx->stag_x[2] ? ctx->stag_x[0] : ctx->stag_x[2];
                     double uy0 = ctx->stag_y[0] < ctx->stag_y[2] ? ctx->stag_y[0] : ctx->stag_y[2];
@@ -6055,13 +6067,12 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                         dy1 < -pad || dy0 > (double)ctx->surf->h + pad) {
                         break;
                     }
-                    if (ctx->rbatch.len == 0) ctx->rbatch.ctm = gs->ctm;
-                    if (memcmp(&ctx->rbatch.ctm, &gs->ctm, sizeof(bp_mat)) == 0) {
+                    if (bp_rect_batch_admite(&ctx->rbatch, &gs->ctm, sentido)) {
                         bp_rect_batch_push(&ctx->rbatch, (float)dx0, (float)dy0, (float)dx1, (float)dy1);
                         break;
                     }
                     bp_rect_batch_flush_to_path(&ctx->rbatch, &ctx->path);
-                    bp_path_rect(&ctx->path, ux0, uy0, ux1 - ux0, uy1 - uy0);
+                    bp_path_caja(&ctx->path, ux0, uy0, ux1, uy1, sentido);
                     break;
                 }
             }
