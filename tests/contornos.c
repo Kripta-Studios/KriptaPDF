@@ -1,19 +1,26 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* Prueba de los contornos del relleno por acumulación (Kripta Studios): el mismo dibujo escrito de dos formas
- * equivalentes según ISO 32000 (8.5.3.3, regla no nula) tiene que dar los mismos píxeles.
- *  - separado: un subpath por aguja (A B C h);
- *  - unido: las agujas en grupos dentro de un subpath, de la A de una a la A de la siguiente y, al final, de
- *    vuelta por las mismas A (tramos de ida y vuelta, que no cambian el número de vueltas), con algunos lados
- *    escritos como Bézier rectas (c, v e y con los controles en los extremos);
- *  - girado: un subpath por aguja, pero cada una desde otro de sus vértices y en el otro sentido (todas, y el
- *    triángulo grande también: con la regla no nula pintan lo mismo).
- * Son NAGUJAS triángulos finos que cruzan la página: con LADO px de alto, la media de aristas activas por fila
- * pasa del umbral del relleno por acumulación. Los dos empiezan con un triángulo grande fuera de la página, del
- * mismo sentido, para que el de un subpath por aguja tampoco vaya por la ruta de rellenos finos.
- * Comprueba que las tres páginas salen idénticas byte a byte, con 1 y con 8 hilos, y que pintan algo.
+/* Prueba de los contornos del relleno por acumulación (Kripta Studios). Todos los paths pasan del umbral del
+ * relleno por acumulación: con LADO px de alto, la media de aristas activas por fila pasa de 8192.
+ *
+ * 1. El mismo dibujo escrito de formas equivalentes según ISO 32000 (8.5.3.3, regla no nula) tiene que dar los
+ *    mismos píxeles. Son NAGUJAS triángulos finos que cruzan la página, detrás de un triángulo grueso fuera de
+ *    ella, del mismo sentido:
+ *     - separado: un subpath por aguja (A B C h);
+ *     - unido: las agujas en grupos dentro de un subpath, de la A de una a la A de la siguiente y, al final, de
+ *       vuelta por las mismas A (tramos de ida y vuelta, que no cambian el número de vueltas), con algunos lados
+ *       escritos como Bézier rectas (c, v e y con los controles en los extremos);
+ *     - girado: un subpath por aguja, pero cada una desde otro de sus vértices y en el otro sentido (todas, y el
+ *       triángulo grueso también: con la regla no nula pintan lo mismo).
+ *    Las tres páginas, idénticas byte a byte, con 1 y con 8 hilos, y pintando algo.
+ * 2. Piezas contiguas: un disco en abanico de NABANICO triángulos finos que comparten lados es una sola región y
+ *    sale opaco por dentro (como capas independientes saldría al 63 %), escriba el path los triángulos en un
+ *    orden o en el contrario (byte a byte), con 1 y con 8 hilos.
+ * 3. Gruesos: NRECT copias del mismo polígono de 32,5 px de ancho dejan la columna 32 a medio cubrir, como una
+ *    sola (como capas independientes saldría opaca).
  * Sale con 0 si todo va bien. */
 #include <math.h>
 #include <stdarg.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -21,7 +28,7 @@
 
 #include "kret_pdf_engine.h"
 
-enum { LADO = 64, NAGUJAS = 12000, GRUPO = 700 };
+enum { LADO = 64, NAGUJAS = 12000, GRUPO = 700, NABANICO = 20000, NRECT = 4200 };
 
 typedef struct texto { char *b; size_t n, cap; } texto;
 
@@ -109,21 +116,49 @@ static void contenido(texto *t, int forma) {
     poner(t, "f\n");
 }
 
-static texto pdf(int forma) {
-    texto c = {0}, t = {0};
-    contenido(&c, forma);
+/* Abanico de centro (32,3; 31,7) y radio 30, del primer triángulo al último o al revés. */
+static void abanico(texto *t, bool al_reves) {
+    poner(t, "0 g\n");
+    for (int k = 0; k < NABANICO; k++) {
+        const int i = al_reves ? NABANICO - 1 - k : k;
+        const double a0 = i * 2.0 * 3.141592653589793 / NABANICO, a1 = (i + 1) * 2.0 * 3.141592653589793 / NABANICO;
+        poner(t, "32.3 31.7 m %.5f %.5f l %.5f %.5f l h\n", 32.3 + 30.0 * cos(a0), 31.7 + 30.0 * sin(a0),
+              32.3 + 30.0 * cos(a1), 31.7 + 30.0 * sin(a1));
+    }
+    poner(t, "f\n");
+}
+
+/* NRECT veces el mismo pentágono: el rectángulo [0, 32,5] x [0, 64] con un vértice más fuera de la página, a la
+ * izquierda (un rectángulo de 4 vértices iría por la ruta de rectángulos y no por la de paths). */
+static void gruesos(texto *t) {
+    poner(t, "0 g\n");
+    for (int k = 0; k < NRECT; k++) poner(t, "0 0 m 32.5 0 l 32.5 64 l 0 64 l -10 32 l h\n");
+    poner(t, "f\n");
+}
+
+/* El PDF de una página de lado_pt x lado_pt con el contenido c. */
+static texto pdf(const texto *c, int lado_pt) {
+    texto t = {0};
     size_t off[4];
     poner(&t, "%%PDF-1.4\n");
     off[0] = t.n; poner(&t, "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
     off[1] = t.n; poner(&t, "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n");
-    off[2] = t.n; poner(&t, "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R >>\nendobj\n");
-    off[3] = t.n; poner(&t, "4 0 obj\n<< /Length %zu >>\nstream\n", c.n);
-    anadir(&t, c.b, c.n);
+    off[2] = t.n;
+    poner(&t, "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] /Contents 4 0 R >>\nendobj\n", lado_pt, lado_pt);
+    off[3] = t.n; poner(&t, "4 0 obj\n<< /Length %zu >>\nstream\n", c->n);
+    anadir(&t, c->b, c->n);
     poner(&t, "\nendstream\nendobj\n");
     size_t xref = t.n;
     poner(&t, "xref\n0 5\n0000000000 65535 f \n");
     for (int i = 0; i < 4; i++) poner(&t, "%010zu 00000 n \n", off[i]);
     poner(&t, "trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n%zu\n%%%%EOF\n", xref);
+    return t;
+}
+
+static texto pdf_agujas(int forma) {
+    texto c = {0};
+    contenido(&c, forma);
+    texto t = pdf(&c, 100);
     free(c.b);
     return t;
 }
@@ -144,7 +179,7 @@ static void dibujar(const texto *t, int hilos, uint8_t *px) {
 }
 
 int main(void) {
-    texto sep = pdf(SEPARADO), uni = pdf(UNIDO), gir = pdf(GIRADO);
+    texto sep = pdf_agujas(SEPARADO), uni = pdf_agujas(UNIDO), gir = pdf_agujas(GIRADO);
     static uint8_t a[LADO * LADO * 4], b[LADO * LADO * 4], c[LADO * LADO * 4], d[LADO * LADO * 4];
     dibujar(&sep, 8, a);
     dibujar(&uni, 8, b);
@@ -159,6 +194,35 @@ int main(void) {
     free(sep.b);
     free(uni.b);
     free(gir.b);
+
+    texto ca = {0}, cr = {0}, cg = {0};
+    abanico(&ca, false);
+    abanico(&cr, true);
+    gruesos(&cg);
+    texto ab = pdf(&ca, LADO), ar = pdf(&cr, LADO), gr = pdf(&cg, LADO);
+    dibujar(&ab, 8, a);
+    dibujar(&ab, 1, b);
+    dibujar(&ar, 8, c);
+    COMPROBAR(memcmp(a, b, sizeof(a)) == 0, "el abanico da otra imagen con 1 y con 8 hilos");
+    COMPROBAR(memcmp(a, c, sizeof(a)) == 0, "el abanico escrito al revés no da lo mismo");
+    int claros = 0;
+    for (int y = 0; y < LADO; y++)
+        for (int x = 0; x < LADO; x++)
+            if (hypot(x + 0.5 - 32.3, y + 0.5 - (LADO - 31.7)) < 28.0) claros += a[(y * LADO + x) * 4] > 1;
+    COMPROBAR(claros == 0, "el abanico no sale opaco por dentro (%d píxeles claros)", claros);
+    dibujar(&gr, 8, d);
+    int medio = 0;
+    for (int y = 0; y < LADO; y++) {
+        const uint8_t *f = d + (size_t)y * LADO * 4;
+        medio += f[31 * 4] == 0 && f[32 * 4] >= 120 && f[32 * 4] <= 135 && f[33 * 4] == 255;
+    }
+    COMPROBAR(medio == LADO, "las copias del polígono grueso no dejan la columna 32 a medias (%d filas bien)", medio);
+    free(ca.b);
+    free(cr.b);
+    free(cg.b);
+    free(ab.b);
+    free(ar.b);
+    free(gr.b);
     printf("contornos: %s\n", fallos ? "FALLA" : "ok");
     return fallos ? 1 : 0;
 }
