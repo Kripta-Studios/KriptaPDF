@@ -642,28 +642,96 @@ static inline void ov2_capa(double *restrict pr, int x, float s) {
     pr[x] *= 1.0 - (double)ov2_cob(s, false);
 }
 
-/* Fila entera que el contorno solo cruza con dos aristas tendidas (|dx/dy| >= 1), de x0 a x1 la de dirección da
- * y de y0 a y1 la de dirección db: la suma por prefijo de la celda c es da R_a(c) + db R_b(c), donde R(c) es el
- * área de la celda a la derecha de la arista, Q(c + 1 - l) - Q(c - l) con l el extremo izquierdo, k el ancho y
- * Q(v) = 0 (v <= 0), v^2 / 2k (0 <= v <= k), v - k/2 (v >= k). A la derecha de las dos, da + db = 0. */
+/* n filas enteras seguidas (la primera, fila fr de la franja) que el contorno solo cruza con dos aristas tendidas
+ * (|dx/dy| >= 1), con x arriba xa la de dirección da y xb la de dirección db: la suma por prefijo de la celda c es
+ * da R_a(c) + db R_b(c), donde R(c) es el área de la celda a la derecha de la arista, Q(c + 1 - l) - Q(c - l) con l
+ * el extremo izquierdo de la arista en la fila, k = |dx/dy| y Q(v) = 0 (v <= 0), v^2 / 2k (0 <= v <= k), v - k/2
+ * (v >= k). A la izquierda de las dos y a la derecha de las dos (da + db = 0) no queda nada; como da = -db, la capa
+ * de la celda c es |D(c + 1) - D(c)| con D(v) = Q_a(v - l_a) - Q_b(v - l_b). */
 static inline double ov2_q(double v, double k, double i2k) {
-    double u = v < 0.0 ? 0.0 : (v > k ? k : v);
-    return u * u * i2k + (v > k ? v - k : 0.0);
+    double u = fmin(fmax(v, 0.0), k);
+    return u * u * i2k + fmax(v - k, 0.0);
 }
 
-static inline void ov2_llanas(double *restrict pr, double xa0, double xa1, double da, double xb0, double xb1,
-                              double db) {
-    const double la = xa0 < xa1 ? xa0 : xa1, ka = fabs(xa1 - xa0), ia = 0.5 / ka;
-    const double lb = xb0 < xb1 ? xb0 : xb1, kb = fabs(xb1 - xb0), ib = 0.5 / kb;
-    const int c0 = (int)(la < lb ? la : lb);
-    const int c1 = (int)ceil(la + ka > lb + kb ? la + ka : lb + kb);
-    double qa = ov2_q((double)c0 - la, ka, ia), qb = ov2_q((double)c0 - lb, kb, ib);
-    for (int c = c0; c < c1; c++) {
-        double qa1 = ov2_q((double)(c + 1) - la, ka, ia), qb1 = ov2_q((double)(c + 1) - lb, kb, ib);
-        ov2_capa(pr, c, (float)(da * (qa1 - qa) + db * (qb1 - qb)));
-        qa = qa1;
-        qb = qb1;
+static void ov2_tendidas(double *restrict P, int st, int fr, int n, double xa, double dxa, double xb, double dxb) {
+    double c0[KRIPTA_OV2_FILAS], ua[KRIPTA_OV2_FILAS], ub[KRIPTA_OV2_FILAS], dq[KRIPTA_OV2_FILAS];
+    double m[8][KRIPTA_OV2_FILAS];
+    int nc[KRIPTA_OV2_FILAS];
+    const double ka = fabs(dxa), kb = fabs(dxb), ia = 0.5 / ka, ib = 0.5 / kb;
+    const double la0 = xa + (dxa < 0.0 ? dxa : 0.0), lb0 = xb + (dxb < 0.0 ? dxb : 0.0);
+    int K = 0;
+    for (int k = 0; k < n; k++) {
+        const double la = la0 + (double)k * dxa, lb = lb0 + (double)k * dxb;
+        const double l = fmax(fmin(la, lb), 0.0), r = fmax(la + ka, lb + kb);   /* x >= 0 por el recorte */
+        c0[k] = floor(l);
+        nc[k] = (int)ceil(r) - (int)c0[k];
+        K = nc[k] > K ? nc[k] : K;
+        ua[k] = c0[k] - la;            /* v de la arista A en el borde izquierdo de la celda c0 */
+        ub[k] = c0[k] - lb;
+        dq[k] = ov2_q(ua[k], ka, ia) - ov2_q(ub[k], kb, ib);
     }
+    /* las capas son |D(c + 1) - D(c)|, con D = Q_a - Q_b; de 8 en 8 columnas relativas, todas las filas a la vez */
+    for (int j0 = 0; j0 < K; j0 += 8) {
+        const int nj = K - j0 < 8 ? K - j0 : 8;
+        for (int j = 0; j < nj; j++) {
+            const double d = (double)(j0 + j + 1);
+            for (int k = 0; k < n; k++) {
+                double q = ov2_q(ua[k] + d, ka, ia) - ov2_q(ub[k] + d, kb, ib);
+                double v = fabs(q - dq[k]);
+                dq[k] = q;
+                m[j][k] = 1.0 - fmin(v, 1.0);
+            }
+        }
+        for (int k = 0; k < n; k++) {
+            double *restrict pr = P + (size_t)(fr + k) * (size_t)st + (size_t)c0[k] + (size_t)j0;
+            const int hasta = nc[k] - j0 < nj ? nc[k] - j0 : nj;
+            for (int j = 0; j < hasta; j++) pr[j] *= m[j][k];
+        }
+    }
+}
+
+enum { OV2_ACC = 1, OV2_RAMPA = 2 };   /* lo que deja una pareja: algo en acc, algo en las rampas */
+
+/* n filas enteras seguidas (la primera, fila fr de la franja) que el contorno solo cruza con una pareja de aristas
+ * empinadas (|dx/dy| <= 1), con x arriba xa y xb en la primera. Si las dos empiezan cada fila en la misma columna il,
+ * cada una cruza como mucho el borde il + 1. El área de la celda il a la derecha de una arista es
+ * 1 - m + R1, con m su x media relativa a il y R1 = e^2 / 2|dx/dy| lo que pasa a il + 1 (e = lo que la arista
+ * sobrepasa il + 1, con su extremo izquierdo l y |dx/dy| = k, e = l + k - il - 1); las dos van en sentidos opuestos,
+ * así que las capas son |wm + R1a - R1b| en il y |R1a - R1b| en il + 1, con wm la distancia entre sus x medias, que
+ * es lineal en la fila, igual que l. Primero todas las filas (sin ramas, vectorizable), luego las capas; una fila
+ * en la que empiezan en columnas distintas va al acumulador. */
+static int ov2_empinadas(double *restrict P, float *restrict acc, int st, int fr, int n, double xa, double dxa,
+                         double xb, double dxb, double da, double db, double sa, double sb,
+                         int *restrict cmin, int *restrict cmax) {
+    double m[2 * KRIPTA_OV2_FILAS];
+    long col[KRIPTA_OV2_FILAS];
+    const double ka1 = fabs(dxa) - 1.0, kb1 = fabs(dxb) - 1.0, ha = 0.5 * sa, hb = 0.5 * sb;
+    const double la0 = xa + (dxa < 0.0 ? dxa : 0.0), lb0 = xb + (dxb < 0.0 ? dxb : 0.0);
+    const double w0 = (xb + 0.5 * dxb) - (xa + 0.5 * dxa), dw = dxb - dxa;
+    for (int k = 0; k < n; k++) {
+        const double la = la0 + (double)k * dxa, lb = lb0 + (double)k * dxb;
+        const double fa = floor(la), fb = floor(lb);
+        const double ea = fmax(la - fa + ka1, 0.0), eb = fmax(lb - fa + kb1, 0.0);
+        const double r1 = ha * ea * ea - hb * eb * eb;
+        const double c0 = fabs((w0 + (double)k * dw) + r1), c1 = fabs(r1);
+        col[k] = (long)((fa == fb && fa >= 0.0) ? fa : -1.0);
+        m[2 * k] = 1.0 - fmin(c0, 1.0);
+        m[2 * k + 1] = 1.0 - fmin(c1, 1.0);
+    }
+    int hecho = 0;
+    double *restrict pf = P + (size_t)fr * (size_t)st;
+    for (int k = 0; k < n; k++, pf += st) {
+        if (col[k] >= 0) {
+            pf[col[k]] *= m[2 * k];
+            pf[col[k] + 1] *= m[2 * k + 1];
+        } else {
+            double a0 = xa + (double)k * dxa, b0 = xb + (double)k * dxb;
+            ov2_par_fila(acc + (size_t)(fr + k) * (size_t)st, a0, a0 + dxa, b0, b0 + dxb, 1.0, da, db, sa, sb,
+                         fr + k, cmin, cmax);
+            hecho = OV2_ACC;
+        }
+    }
+    return hecho;
 }
 
 /* La pareja (A, B), de sentidos opuestos y con un extremo común: en las filas que recorren las dos, si en una
@@ -672,7 +740,6 @@ static inline void ov2_llanas(double *restrict pr, double xa0, double xa1, doubl
  * Con P (capas), en las filas enteras que el contorno solo cruza con esta pareja (fuera de otras, ver
  * ov2_trozo) la suma por prefijo de cada celda se calcula directamente y su capa se pone al momento, sin pasar
  * por el acumulador. Devuelve OV2_ACC si ha dejado algo en acc y OV2_RAMPA si en las rampas. */
-enum { OV2_ACC = 1, OV2_RAMPA = 2 };
 static int ov2_pareja(float *restrict acc, int st, const ov2_arista *A, const ov2_arista *B, int ys0, int ys1,
                        int *restrict cmin, int *restrict cmax, double *restrict P, uint32_t otras) {
     double c0, c1;
@@ -709,7 +776,18 @@ static int ov2_pareja(float *restrict acc, int st, const ov2_arista *A, const ov
         const int rf = (int)yhi;
         double xa1, xb1;
         const double dxa = A->dxdy, dxb = B->dxdy;
+        const int o0 = (int)(otras >> 16), o1 = (int)(otras & 0xFFFFu);
         for (; ry < rf; ry++, row += st) {
+            if (P && (ry < o0 || ry > o1)) {
+                /* las filas que el contorno solo cruza con esta pareja, de una vez */
+                const int fin = ry < o0 && o0 < rf ? o0 : rf, n = fin - ry;
+                hecho |= ov2_empinadas(P, acc, st, ry - ys0, n, xa0, dxa, xb0, dxb, da, db, sa, sb, cmin, cmax);
+                xa0 += (double)n * dxa;
+                xb0 += (double)n * dxb;
+                ry = fin - 1;
+                row += (size_t)(n - 1) * (size_t)st;
+                continue;
+            }
             xa1 = xa0 + dxa; xb1 = xb0 + dxb;
             double la = xa0 < xa1 ? xa0 : xa1, ra = xa0 < xa1 ? xa1 : xa0;
             double lb = xb0 < xb1 ? xb0 : xb1, rb = xb0 < xb1 ? xb1 : xb0;
@@ -731,14 +809,6 @@ static int ov2_pareja(float *restrict acc, int st, const ov2_arista *A, const ov
                 double qa = ea * sa, qb = eb * sb;
                 float v0 = (float)(da * ((1.0 - qa) * (1.0 - ma) - (1.0 - qb) * (1.0 - mb)));
                 float v2 = (float)(da * 0.5 * (qa * ea - qb * eb));
-                if (P && (ry < (int)(otras >> 16) || ry > (int)(otras & 0xFFFFu))) {
-                    /* solo la pareja: las sumas por prefijo de il, il + 1 e il + 2 son v0, -v2 y 0 */
-                    double *restrict pr = P + (size_t)(ry - ys0) * (size_t)st;
-                    ov2_capa(pr, il, v0);
-                    ov2_capa(pr, il + 1, v2);
-                    xa0 = xa1; xb0 = xb1;
-                    continue;
-                }
                 hecho |= OV2_ACC;
                 row[il] += v0;
                 row[il + 1] -= v0 + v2;
@@ -765,14 +835,21 @@ static int ov2_pareja(float *restrict acc, int st, const ov2_arista *A, const ov
         }
         const int rf = (int)yhi;
         const double dxa = A->dxdy, dxb = B->dxdy;
+        const int o0 = (int)(otras >> 16), o1 = (int)(otras & 0xFFFFu);
         double *restrict drow = (double *)(acc + ov2_od(st)) + (size_t)(ry - ys0) * (size_t)st;
         for (; ry < rf; ry++, row += st, drow += st) {
-            double xa1 = xa0 + dxa, xb1 = xb0 + dxb;
-            if (P && (ry < (int)(otras >> 16) || ry > (int)(otras & 0xFFFFu))) {
-                ov2_llanas(P + (size_t)(ry - ys0) * (size_t)st, xa0, xa1, da, xb0, xb1, db);
-                xa0 = xa1; xb0 = xb1;
+            if (P && (ry < o0 || ry > o1)) {
+                /* las filas que el contorno solo cruza con esta pareja, de una vez */
+                const int fin = ry < o0 && o0 < rf ? o0 : rf, n = fin - ry;
+                ov2_tendidas(P, st, ry - ys0, n, xa0, dxa, xb0, dxb);
+                xa0 += (double)n * dxa;
+                xb0 += (double)n * dxb;
+                ry = fin - 1;
+                row += (size_t)(n - 1) * (size_t)st;
+                drow += (size_t)(n - 1) * (size_t)st;
                 continue;
             }
+            double xa1 = xa0 + dxa, xb1 = xb0 + dxb;
             hecho |= OV2_ACC | OV2_RAMPA;
             int ila, ira, ilb, irb;
             ov2_llana(row, drow, xa0, xa1, da, sa, sa, &ila, &ira);
