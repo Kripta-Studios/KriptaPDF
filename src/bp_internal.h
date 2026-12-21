@@ -544,6 +544,32 @@ static inline bool bp_val_is_name(const bp_val *v, const char *name) {
     return v && v->type == BP_VAL_NAME && strcmp(v->u.str.s, name) == 0;
 }
 
+/* Nombre de recurso leído a mano del contenido (s[0..n), sin la barra), con cada #xx deshecho como lo hace el
+ * intérprete (ISO 32000-1, 7.3.5): /Im#31 es la clave Im1. Devuelve su longitud, o -1 si no cabe en cap - 1
+ * bytes o lleva un byte nulo (la clave no se puede buscar). */
+static inline int bp_nombre_pdf(const uint8_t *s, size_t n, char *dst, size_t cap) {
+    size_t k = 0;
+    for (size_t i = 0; i < n; i++) {
+        uint8_t c = s[i];
+        if (c == '#' && i + 2 < n) {
+            int d[2];
+            for (int j = 0; j < 2; j++) {
+                uint8_t h = s[i + 1 + (size_t)j];
+                d[j] = (h >= '0' && h <= '9') ? h - '0' : (h >= 'a' && h <= 'f') ? h - 'a' + 10
+                     : (h >= 'A' && h <= 'F') ? h - 'A' + 10 : -1;
+            }
+            if (d[0] >= 0 && d[1] >= 0) {
+                c = (uint8_t)((d[0] << 4) | d[1]);
+                i += 2;
+            }
+        }
+        if (c == 0 || k + 1 >= cap) return -1;
+        dst[k++] = (char)c;
+    }
+    dst[k] = '\0';
+    return (int)k;
+}
+
 /* !(x >= lo) es cierto también para un NaN, que sale como `lo`: nunca llega NaN a una conversión a entero.
  * Para cualquier otro x (incluso con lo > hi o -0.0) el resultado es el de x < lo ? lo : (x > hi ? hi : x). */
 static inline float bp_clampf(float x, float lo, float hi) {

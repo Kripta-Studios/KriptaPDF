@@ -3414,12 +3414,9 @@ static bp_tok bp_next_tok(const uint8_t *buf, size_t len, size_t *pos) {
     }
     if (ch == '/') {
         p++;
-        size_t n = 0;
-        while (p < len && !bp_is_ws(buf[p]) && !bp_is_delim(buf[p])) {
-            if (n + 1 < sizeof(t.text)) t.text[n++] = (char)buf[p];
-            p++;
-        }
-        t.text[n] = '\0';
+        size_t s0 = p;
+        while (p < len && !bp_is_ws(buf[p]) && !bp_is_delim(buf[p])) p++;
+        if (bp_nombre_pdf(buf + s0, p - s0, t.text, sizeof(t.text)) < 0) t.text[0] = '\0'; /* no es ninguna clave */
         *pos = p;
         t.kind = BP_TOK_NAME;
         return t;

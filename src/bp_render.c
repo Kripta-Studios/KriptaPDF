@@ -637,6 +637,17 @@ static __thread bp_fj_rec *bp_fj_r;
 /* grabaciones en curso en todo el proceso: los ganchos miran esto (lectura simple) antes que la variable del hilo */
 static int bp_fj_activos;
 #define BP_FJ_HAY() (__atomic_load_n(&bp_fj_activos, __ATOMIC_RELAXED) != 0)
+/* Superficie de una grabación: el tamaño del destino sin sus píxeles. Lo que no se graba no puede pintarse en
+ * ella: bp_fj_sin_pixeles lo detecta, descarta la grabación (el contenido sigue por K0) y el llamador no pinta. */
+static float bp_fj_nada[16];
+static bool bp_fj_sin_pixeles(const bp_surface *surf, bool grabable, int motivo) {
+    if (surf->rgba != bp_fj_nada || grabable) return false;
+    if (bp_fj_r) {
+        bp_fj_r->ok = false;
+        bp_fj_r->motivo = motivo;
+    }
+    return true;
+}
 static void bp_fj_grabar(bp_doc *doc, bp_fj_rec *R, int cw, int ch, float *temp_f32, bool is_premul,
                          uint8_t *cached_u8, bool owns_u8, bool is_identity, bp_mat src_to_dst,
                          const float *eff_lum, float alpha, bp_blend_mode bm, int obj_num);
@@ -706,6 +717,7 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
     if (!form_res || form_res->type != BP_VAL_DICT) form_res = parent_res;
 
 #if defined(KRIPTA_FIJO_FRANJAS)
+    if (bp_fj_sin_pixeles(surf, bp_fj_r && bp_fj_r->depth == depth, 13)) return; /* solo se graba a su profundidad */
     if (BP_FJ_HAY() && bp_fj_r && bp_fj_r->depth == depth && clip_mask) { bp_fj_r->ok = false; bp_fj_r->motivo = 1; return; } /* FRANJAS: con recorte, K0 */
 #endif
     /* Combine smask_lum and clip_mask if clip_mask is active */
@@ -1112,10 +1124,10 @@ static float *bp_render_smask_lum(bp_doc *doc, bp_arena *arena, bp_func_cache *f
                                 p++;
                                 const uint8_t *s0 = p;
                                 while (p < end && *p > 32 && *p != '/' && *p != '[' && *p != ']' && *p != '(' && *p != ')' && *p != '<' && *p != '>' && *p != '%') p++;
-                                size_t nl = (size_t)(p - s0);
-                                if (nl == 0 || nl >= sizeof(sh_name)) { simple_sh = false; break; }
-                                memcpy(sh_name, s0, nl);
-                                sh_name[nl] = '\0';
+                                if (bp_nombre_pdf(s0, (size_t)(p - s0), sh_name, sizeof(sh_name)) <= 0) {
+                                    simple_sh = false;
+                                    break;
+                                }
                             } else if ((*p >= '0' && *p <= '9') || *p == '+' || *p == '-' || *p == '.') {
                                 char nbuf[48];
                                 const uint8_t *s0 = p;
@@ -1355,6 +1367,7 @@ static void bp_render_shading(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
         bp_fj_sombra(doc, arena, bp_fj_r, sh_dict, sh_type, ctm, smask_dict, clip_mask, alpha, bm);
         return;
     }
+    if (bp_fj_sin_pixeles(surf, false, 14)) return;
 #endif
     if (sh_type == 5 && sh_val->type == BP_VAL_STREAM) {
         int obj_num = sh_val->u.stream.obj_num;
@@ -3211,6 +3224,7 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
                     }
                     bp_bg1_vaciar(ld, false);
                 }
+                if (bp_val_is_name(sub, "Image") && bp_fj_sin_pixeles(surf, false, 15)) break;
 #endif
                 if (bp_val_is_name(sub, "Image")) {
                     bp_pintar_imagen(doc, arena, fc, resources, gs, xobj, surf, num_threads, depth);
@@ -3825,6 +3839,14 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
         }
 #endif
 #if defined(KRIPTA_B1) || defined(KRIPTA_GU1)
+        /* En la superficie de una grabación (FIJO_FRANJAS, que BG1 requiere) solo caben los operadores de
+         * bp_fj_solo_ops; con cualquier otro la grabación se descarta y no se sigue leyendo. */
+        if (surf->rgba == bp_fj_nada &&
+            bp_fj_sin_pixeles(surf, op_code == BP_OP1('q') || op_code == BP_OP1('Q') || op_code == BP_OP2('c', 'm') ||
+                                        op_code == BP_OP2('g', 's') || op_code == BP_OP2('D', 'o') ||
+                                        op_code == BP_OP2('s', 'h'), 16)) {
+            break;
+        }
         /* BG1: con el lienzo pendiente, todo operador que no sea diferible lo vacía antes. */
         {
             bp_bg1_lienzo *bg1 = bp_bg1_activo(surf, depth);
@@ -6995,10 +7017,10 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
                     p++;
                     const uint8_t *s0 = p;
                     while (p < end && *p > 32 && *p != '/' && *p != '[' && *p != ']' && *p != '(' && *p != ')' && *p != '<' && *p != '>' && *p != '%') p++;
-                    size_t nl = (size_t)(p - s0);
-                    if (nl == 0 || nl >= sizeof(im_name)) { simple_im = false; break; }
-                    memcpy(im_name, s0, nl);
-                    im_name[nl] = '\0';
+                    if (bp_nombre_pdf(s0, (size_t)(p - s0), im_name, sizeof(im_name)) <= 0) {
+                        simple_im = false;
+                        break;
+                    }
                 } else if ((*p >= '0' && *p <= '9') || *p == '+' || *p == '-' || *p == '.') {
                     char nbuf[48];
                     const uint8_t *s0 = p;

@@ -27,7 +27,6 @@
 #define BP_FJ_FILAS 16
 #endif
 
-static float bp_fj_nada[16];
 static bool bp_fj_solo_ops(bp_doc *doc, bp_arena *arena, const uint8_t *d, size_t n, const bp_val *res, bool sombras);
 
 static bool bp_fj_crecer(void **p, int *cap, int n, size_t tam) {
@@ -260,10 +259,7 @@ static bool bp_fj_solo_ops(bp_doc *doc, bp_arena *arena, const uint8_t *d, size_
         if (c == '/') {
             s0 = ++p;
             while (p < n && d[p] > 32 && !strchr("/[]()<>{}%", d[p])) p++;
-            size_t l = p - s0;
-            if (l == 0 || l >= sizeof(nombre)) return false;
-            memcpy(nombre, d + s0, l);
-            nombre[l] = 0;
+            if (bp_nombre_pdf(d + s0, p - s0, nombre, sizeof(nombre)) <= 0) return false;
             continue;
         }
         if ((c >= '0' && c <= '9') || c == '+' || c == '-' || c == '.') {
