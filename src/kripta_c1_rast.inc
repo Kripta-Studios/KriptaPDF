@@ -172,7 +172,12 @@ typedef struct { bp_c1_lote *l; int part; } c1_arg;
 
 /* ---------------------------------------------------------------- memoria */
 
+/* Aristas de una operación de C1 (las de su banda son a lo sumo puntos + subtrayectos de la ruta). Con más, la
+ * operación va por K0: el trabajo por fila (8 entradas por arista y el doble en intervalos) desbordaría int. */
+#define C1_MAX_ARISTAS (1 << 26)
+
 static bool c1_tmp_asegurar(c1_tmp *t, int act_need, int w) {
+    if (act_need > C1_MAX_ARISTAS) return false;
     if (act_need > t->cap) {
         int nc = t->cap ? t->cap : 256;
         while (nc < act_need) nc *= 2;
@@ -243,6 +248,7 @@ static c1_op *c1_op_nueva(bp_c1_lote *l) {
 }
 
 static bool c1_copiar_ruta(bp_c1_lote *l, c1_op *o, const bp_path *path) {
+    if ((int64_t)path->pt_len + path->sub_len >= C1_MAX_ARISTAS) return false;
     size_t op, os;
     void *p = c1_arena_reservar(l, (size_t)path->pt_len * sizeof(bp_pt), &op);
     if (!p) return false;
