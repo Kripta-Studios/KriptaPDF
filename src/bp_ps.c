@@ -1,4 +1,11 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
+/* GCC, con -march=native en una CPU con FMA, funde a*b + c en una sola instrucción (-ffp-contract=fast es su valor por
+ * omisión) y el resultado cambia en el último bit. En esta unidad eso mueve las coordenadas de los sombreados y, con
+ * ellas, píxeles enteros en las funciones tipo 4 caóticas (un punto del borde de un conjunto escapa o no). Sin fundir,
+ * x86-64 da los mismos bits que arm64, donde clang no funde nada aquí. */
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC optimize("fp-contract=off")
+#endif
 #ifndef _POSIX_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #endif
