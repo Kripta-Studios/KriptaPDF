@@ -342,7 +342,7 @@ typedef struct bp_gstate {
     const bp_val *t3_font;
     const bp_val *t3_res;
     int t3_depth;
-    /* FUENTES: fuente de (font_res_dict, font_name), resuelta al dibujar; NULL = no se dibuja */
+    /* fuente de (font_res_dict, font_name), resuelta al dibujar; NULL = no se dibuja */
     const struct bp_kf_fuente *kf;
     const bp_val *kf_res;
     char kf_nombre[64];
@@ -2632,7 +2632,7 @@ static void bp_apply_pending_clip(bp_gstate *gs, const bp_path *path, int pendin
     }
 }
 
-#include "kripta_fuentes_gs.inc" /* FUENTES (Kripta Studios, 2026-12-20): texto con fuentes incrustadas */
+#include "kripta_fuentes_gs.inc" /* texto con fuentes que no son Type3 */
 
 static inline bool bp_next_op_is_ET(const uint8_t *p, const uint8_t *end) {
     while (p < end && (bp_cc[*p] & BP_CC_WS)) p++;
@@ -4242,7 +4242,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
             gs->tlm = bp_mat_identity();
             break;
         case BP_OP2('E', 'T'):
-            bp_kf_fin_texto(gs, surf); /* FUENTES: recorte de texto pendiente (Tr 4..7) */
+            bp_kf_fin_texto(gs, surf); /* recorte de texto pendiente (Tr 4..7) */
             break;
         case BP_OP2('T', 'd'):
             if (n_ops >= 2) {
@@ -4306,7 +4306,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                     } else if (it->kind == TOK_NUM) {
                         double tx = -(it->u.num / 1000.0) * gs->font_size * (gs->h_scale / 100.0);
                         bp_mat m_adv = {1.0, 0.0, 0.0, 1.0, tx, 0.0};
-                        if (bp_kf_vertical(doc, gs)) { /* FUENTES: en escritura vertical el ajuste va en y */
+                        if (bp_kf_vertical(doc, gs)) { /* en escritura vertical el ajuste va en y */
                             m_adv.e = 0.0;
                             m_adv.f = -(it->u.num / 1000.0) * gs->font_size;
                         }
@@ -4995,7 +4995,7 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
         gs->tlm = bp_mat_identity();
         return;
     case BP_OP2('E', 'T'):
-        bp_kf_fin_texto(gs, ctx->surf); /* FUENTES */
+        bp_kf_fin_texto(gs, ctx->surf);
         return;
     case BP_OP2('T', 'd'):
         if (n_ops >= 2) {
@@ -5051,7 +5051,7 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
                 } else if (it->kind == TOK_NUM) {
                     double tx = -(it->u.num / 1000.0) * gs->font_size * (gs->h_scale / 100.0);
                     bp_mat m_adv = {1.0, 0.0, 0.0, 1.0, tx, 0.0};
-                    if (bp_kf_vertical(ctx->doc, gs)) { /* FUENTES */
+                    if (bp_kf_vertical(ctx->doc, gs)) {
                         m_adv.e = 0.0;
                         m_adv.f = -(it->u.num / 1000.0) * gs->font_size;
                     }
@@ -5776,7 +5776,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                     gs->tlm = tm;
                     bp_draw_text_bytes(ctx->doc, gs, raw + cmd->str_off, cmd->str_len,
                                        ctx->surf, k_et_bytes, k_et_bytes + 2, ctx->depth);
-                    bp_kf_fin_texto(gs, ctx->surf); /* FUENTES: el bloque lleva su ET */
+                    bp_kf_fin_texto(gs, ctx->surf); /* el bloque lleva su ET */
                 }
             }
             continue;
@@ -6237,7 +6237,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
             gs->tlm = bp_mat_identity();
             break;
         case BP_OP2('E', 'T'):
-            bp_kf_fin_texto(gs, ctx->surf); /* FUENTES */
+            bp_kf_fin_texto(gs, ctx->surf);
             break;
         case BP_OP2('T', 'd'):
             if (na >= 2) {

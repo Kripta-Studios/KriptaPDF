@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* FUENTES (Kripta Studios, 2026-12-20): texto con fuentes no Type3, lado del estado gráfico.
+/* Texto con fuentes que no son Type3, lado del estado gráfico. Kripta Studios, 2026-12-20.
  * Se incluye desde bp_render.c, tras bp_apply_pending_clip. El contorno de cada cadena (Tj, o cada cadena
  * de un TJ) sale de bp_kf_trazar en el espacio de usuario y se pinta de una vez con los rasterizadores de
  * cobertura del motor según el modo de texto (ISO 32000-1, 9.3.6):
@@ -37,7 +37,7 @@ static void bp_kf_fin_texto(bp_gstate *gs, bp_surface *surf) {
  * Con el lienzo de BG1 pendiente, el relleno va a su lista de dibujo (bp_ld_texto). */
 static void bp_kf_pintar(const bp_gstate *gs, const bp_path *ruta, bool rellena, bool traza, double grosor,
                          bp_surface *surf, int depth) {
-#ifdef KRIPTA_A70 /* A70 */
+#ifdef KRIPTA_A70
     if (a70_tls) {
         a70_reg *r = a70_tls;
         if (rellena && a70_try_fill(r, gs, ruta, false, surf, 1)) rellena = false;
@@ -52,7 +52,7 @@ static void bp_kf_pintar(const bp_gstate *gs, const bp_path *ruta, bool rellena,
         a70_direct_end(r);
         return;
     }
-#endif /* A70 */
+#endif
     bp_ld_texto(gs, ruta, &rellena, traza, surf, depth);
     if (rellena) {
         bp_rast_fill_path(ruta, gs->ctm, false, gs->fill_rgb[0], gs->fill_rgb[1], gs->fill_rgb[2], gs->fill_alpha,

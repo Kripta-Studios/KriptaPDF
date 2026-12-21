@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* FUENTES (Kripta Studios, 2026-12-20): fuentes de un PDF, incrustadas o servidas por una cara del
- * sistema; ver kripta_fuentes.h.
- * Código propio de Kripta Studios, escrito a partir de ISO 32000-1 (9.6 a 9.8 y 9.7.5/9.7.6 para los
+/* Fuentes de un PDF, incrustadas o servidas por una cara del sistema; ver kripta_fuentes.h.
+ * Código propio de Kripta Studios (2026-12-20), escrito a partir de ISO 32000-1 (9.6 a 9.8 y 9.7.5/9.7.6 para los
  * CMap) y de la nota técnica 5014 de Adobe (formato de los CMap). */
 #include "kripta_fuentes.h"
 #include "kripta_fnt_prog.h"
