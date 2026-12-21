@@ -1,9 +1,10 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* Perfil de compilación de KriptaPDF (Kripta Studios). Obra derivada de Kret-PDF-Engine v0.1.0 (no0bie).
  * Es la única fuente de las macros KRIPTA_*: cada capa se activa aquí, por plataforma, y en ningún otro sitio.
- *   - Mac arm64 (la build de PDF Arena) y Linux x86_64: todas las capas. Los núcleos vectoriales tienen su versión
- *     NEON, la de x86 (SSE4.1 o AVX2, según la capa) o la portable en C; el JIT de R2_JIT solo existe en arm64.
- *   - En las dos, si cmake/kripta_kx.cmake encuentra libdeflate 1.24: índice K3/K7/K20.
+ *   - Mac arm64 (la build de PDF Arena), Linux x86_64 y Linux arm64: todas las capas. Los núcleos vectoriales
+ *     tienen su versión NEON, la de x86 (SSE4.1 o AVX2, según la capa) o la portable en C; el JIT de R2_JIT solo
+ *     existe en arm64 (en Linux, sin MAP_JIT: páginas RW que pasan a RX con mprotect antes de ejecutarse).
+ *   - En las tres, si cmake/kripta_kx.cmake encuentra libdeflate 1.24: índice K3/K7/K20.
  *   - Otras plataformas, o -DKRIPTA_BASELINE: kret-pdf-engine v0.1.0 sin cambios.
  * Lo incluyen bp_internal.h (antes de bp_path) y bp_par_flate.h, así que rige en todas las unidades.
  * Las macros de abajo, y los ajustes internos BP_P6_*, no se pueden fijar con -D. */
@@ -106,7 +107,8 @@
 
 #if defined(KRIPTA_BASELINE)
 /* K0: intervención desactivada. */
-#elif (defined(__APPLE__) && defined(__aarch64__)) || (defined(__linux__) && defined(__x86_64__))
+#elif (defined(__APPLE__) && defined(__aarch64__)) || \
+    (defined(__linux__) && (defined(__x86_64__) || defined(__aarch64__)))
 /* Deflate paralelo: buscador de comienzos de bloque (K8) y CONSUME por filas (K25, cambia la ABI de
  * bp_par_flate_opts) */
 #define KRIPTA_KX 1
