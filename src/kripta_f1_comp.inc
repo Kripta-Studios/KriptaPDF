@@ -697,6 +697,14 @@ static size_t f1_count_items(const ps_ast_node *items, int len, int depth) {
     return n;
 }
 
+/* Reserva el código de prog (vacío) con esa cota más extra; si no se puede, bc_emit crece como siempre. */
+static void f1_reserve_code(bp_ps_prog *prog, const ps_ast_node *items, int len, size_t extra) {
+    size_t cap = f1_count_items(items, len, 0) + extra;
+    if (cap >= (size_t)INT_MAX / 2) return;
+    prog->code = (bc_insn *)malloc(cap * sizeof(bc_insn));
+    if (prog->code) prog->code_cap = (int)cap;
+}
+
 /* ---- Compilación F1 de un programa: NULL si no hay ningún tramo de periodo >= 2 ---- */
 
 static bp_ps_prog *f1_compile(const ps_ast_node *root) {
@@ -779,11 +787,9 @@ static bp_ps_prog *f1_compile(const ps_ast_node *root) {
     if (ok) {
         prog = (bp_ps_prog *)calloc(1, sizeof(bp_ps_prog));
         ok = prog != NULL;
-        if (ok) prog->f1_mode = 1;
-        size_t cap = f1_count_items(items, len, 0) + 2 * (size_t)np + 16;
-        if (ok && cap < (size_t)INT_MAX / 2) {
-            prog->code = (bc_insn *)malloc(cap * sizeof(bc_insn));
-            if (prog->code) prog->code_cap = (int)cap;
+        if (ok) {
+            prog->f1_mode = 1;
+            f1_reserve_code(prog, items, len, 2 * (size_t)np + 16);
         }
     }
     for (int k = 0; ok && k < np;) {

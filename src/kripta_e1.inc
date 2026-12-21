@@ -2132,6 +2132,7 @@ static bp_ps_prog *e1_ps_compile_bytes(const uint8_t *src, size_t len, const bp_
     bp_ps_prog *prog = f1_compile(&root);
     if (!prog) {
         prog = (bp_ps_prog *)calloc(1, sizeof(bp_ps_prog));
+        if (prog) f1_reserve_code(prog, root.u.proc.items, root.u.proc.len, 16);
         if (prog && !compile_proc_items(prog, root.u.proc.items, root.u.proc.len, 0)) {
             ps_prog_free(prog);
             prog = NULL;
