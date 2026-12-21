@@ -84,6 +84,31 @@ static inline void g60_sumar_rgb8(const uint8_t *p, size_t n, uint64_t *s) {
         s[1] += vaddlvq_u32(a1);
         s[2] += vaddlvq_u32(a2);
     }
+#elif G60_X86
+    if (n >= 16) {
+        /* 16 píxeles = 3 vectores; el byte j del vector t es del canal (t + j) % 3. Cada canal se
+         * junta en un vector con máscaras disjuntas y se suma con psadbw (enteros exactos). */
+        const __m128i m0 = _mm_setr_epi8(-1, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1);
+        const __m128i m1 = _mm_slli_si128(m0, 1), m2 = _mm_slli_si128(m0, 2), z = _mm_setzero_si128();
+        __m128i ar = z, ag = z, ab = z;
+        for (; n - i >= 16; i += 16) {
+            const __m128i v0 = _mm_loadu_si128((const __m128i *)(const void *)(p + 3 * i)),
+                          v1 = _mm_loadu_si128((const __m128i *)(const void *)(p + 3 * i + 16)),
+                          v2 = _mm_loadu_si128((const __m128i *)(const void *)(p + 3 * i + 32));
+            const __m128i r =
+                _mm_or_si128(_mm_and_si128(v0, m0), _mm_or_si128(_mm_and_si128(v1, m2), _mm_and_si128(v2, m1)));
+            const __m128i g =
+                _mm_or_si128(_mm_and_si128(v0, m1), _mm_or_si128(_mm_and_si128(v1, m0), _mm_and_si128(v2, m2)));
+            const __m128i b =
+                _mm_or_si128(_mm_and_si128(v0, m2), _mm_or_si128(_mm_and_si128(v1, m1), _mm_and_si128(v2, m0)));
+            ar = _mm_add_epi64(ar, _mm_sad_epu8(r, z));
+            ag = _mm_add_epi64(ag, _mm_sad_epu8(g, z));
+            ab = _mm_add_epi64(ab, _mm_sad_epu8(b, z));
+        }
+        s[0] += (uint64_t)_mm_cvtsi128_si64(ar) + (uint64_t)_mm_cvtsi128_si64(_mm_unpackhi_epi64(ar, ar));
+        s[1] += (uint64_t)_mm_cvtsi128_si64(ag) + (uint64_t)_mm_cvtsi128_si64(_mm_unpackhi_epi64(ag, ag));
+        s[2] += (uint64_t)_mm_cvtsi128_si64(ab) + (uint64_t)_mm_cvtsi128_si64(_mm_unpackhi_epi64(ab, ab));
+    }
 #endif
     uint64_t r = 0, g = 0, b = 0;
     for (; i < n; i++) {
@@ -111,6 +136,14 @@ static inline void g60_sumar_gris8(const uint8_t *p, size_t n, uint64_t *s) {
             a = vpadalq_u16(a, v16);
         }
         s[0] += vaddlvq_u32(a);
+    }
+#elif G60_X86
+    if (n >= 16) {
+        const __m128i z = _mm_setzero_si128();
+        __m128i a = z;
+        for (; n - i >= 16; i += 16)
+            a = _mm_add_epi64(a, _mm_sad_epu8(_mm_loadu_si128((const __m128i *)(const void *)(p + i)), z));
+        s[0] += (uint64_t)_mm_cvtsi128_si64(a) + (uint64_t)_mm_cvtsi128_si64(_mm_unpackhi_epi64(a, a));
     }
 #endif
     uint64_t r = 0;
