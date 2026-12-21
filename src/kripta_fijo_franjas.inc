@@ -429,7 +429,7 @@ static void *bp_fj_tarea(void *arg) {
                         bp_p6_k_lut(&pa, i0, i1);
                     } else
                     for (size_t i = i0; i < i1; i++) {
-                        int idx = (int)(lv[i] * 255.0f + 0.5f);
+                        int idx = (int)(bp_clampf(lv[i], 0.0f, 1.0f) * 255.0f + 0.5f);
                         if (idx < 0) idx = 0;
                         if (idx > 255) idx = 255;
                         lv[i] = L->lut[idx];

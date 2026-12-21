@@ -538,12 +538,14 @@ static inline bool bp_val_is_name(const bp_val *v, const char *name) {
     return v && v->type == BP_VAL_NAME && strcmp(v->u.str.s, name) == 0;
 }
 
+/* !(x >= lo) es cierto también para un NaN, que sale como `lo`: nunca llega NaN a una conversión a entero.
+ * Para cualquier otro x (incluso con lo > hi o -0.0) el resultado es el de x < lo ? lo : (x > hi ? hi : x). */
 static inline float bp_clampf(float x, float lo, float hi) {
-    return x < lo ? lo : (x > hi ? hi : x);
+    return !(x >= lo) ? lo : (x > hi ? hi : x);
 }
 
 static inline double bp_clampd(double x, double lo, double hi) {
-    return x < lo ? lo : (x > hi ? hi : x);
+    return !(x >= lo) ? lo : (x > hi ? hi : x);
 }
 
 static inline int bp_get_num_threads(const bp_doc *doc, const bp_render_opts *opts) {

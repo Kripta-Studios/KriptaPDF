@@ -1310,7 +1310,7 @@ static float *bp_render_smask_lum(bp_doc *doc, bp_arena *arena, bp_func_cache *f
             } else {
 #endif
             for (size_t i = 0; i < npx; i++) {
-                int idx = (int)(lum[i] * 255.0f + 0.5f);
+                int idx = (int)(bp_clampf(lum[i], 0.0f, 1.0f) * 255.0f + 0.5f);
                 if (idx < 0) idx = 0;
                 if (idx > 255) idx = 255;
                 lum[i] = lut[idx];
