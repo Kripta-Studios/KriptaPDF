@@ -2442,10 +2442,19 @@ static inline void bp_ld_texto(const bp_gstate *gs, const bp_path *ruta, bool *r
 /* C1 (Kripta Studios, 2026-12-19): contexto del lote diferido de recortes. */
 #include "kripta_c1.inc"
 #endif
+/* Anidamiento de CharProcs Type3 en este hilo (kripta_t3.inc). Lo que pinta un CharProc gasta de la pintura de
+ * texto de la página como una cadena más: un glifo de cien mil puntos repetido en cada byte de una cadena no
+ * puede rellenarse millones de veces. */
+static _Thread_local int bp_t3_nivel;
+static inline bool bp_t3_gastar(bp_doc *doc, const bp_gstate *gs, const bp_path *path, double margen,
+                                const bp_surface *surf) {
+    return bp_t3_nivel <= 0 || !surf || bp_kf_gastar(doc, bp_kf_coste(gs->ctm, path, margen, surf->w, surf->h));
+}
+
 static void bp_paint_fill(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_func_cache *fc,
                           const bp_val *resources, const bp_gstate *gs, const bp_path *path,
                           bool even_odd, bp_mat base_ctm, bp_surface *surf, int num_threads, int depth) {
-    if (path->pt_len <= 0) return;
+    if (path->pt_len <= 0 || !bp_t3_gastar(doc, gs, path, 0.0, surf)) return;
 #ifdef KRIPTA_A70 /* A70 */
     if (a70_tls) {
         a70_reg *a70r = a70_tls;
@@ -2564,7 +2573,9 @@ static void bp_paint_fill(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_fun
 static void bp_paint_stroke(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
                             const bp_val *resources, const bp_gstate *gs, const bp_path *path,
                             bp_surface *surf, int num_threads, int depth) {
-    if (path->pt_len <= 0) return;
+    if (path->pt_len <= 0 ||
+        !bp_t3_gastar(doc, gs, path, 0.5 * fmin(fabs(gs->line_width) * bp_mat_scale(gs->ctm), 1e6) + 1.0, surf))
+        return;
 #ifdef KRIPTA_A70 /* A70 */
     if (a70_tls) {
         a70_reg *a70r = a70_tls;

@@ -18,10 +18,9 @@
 
 /* Presupuesto de los glifos anidados (texto Type3 dentro de un CharProc, también a través de formularios) de un
  * operador de texto de nivel 0: glifos y bytes de CharProc. Los glifos del nivel 0 no lo gastan (su número
- * es proporcional al contenido). bp_t3_nivel: anidamiento de CharProcs en este hilo. */
+ * es proporcional al contenido); cada glifo gasta además de la pintura de texto de la página (bp_t3_gastar). */
 typedef struct { uint32_t glifos; size_t bytes; } bp_t3_cupo;
 static _Thread_local bp_t3_cupo *bp_t3_presupuesto;
-static _Thread_local int bp_t3_nivel;
 
 static const char bp_t3_name_pool[] =
     ".notdef\0space\0exclam\0quotedbl\0numbersign\0dollar\0percent\0ampersand\0quote"
@@ -270,13 +269,16 @@ static void bp_t3_show(bp_doc *doc, bp_gstate *gs, const uint8_t *bytes, size_t 
         }
         double d_w = -1.0;
         bool anidado = bp_t3_nivel > 0;
-        if (may_paint && (!anidado || budget->glifos > 0) && fs != 0.0 && bp_finito(fs)) {
+        if (may_paint && (!anidado || budget->glifos > 0) && fs != 0.0 && bp_finito(fs) && bp_kf_queda(doc)) {
             bp_val *cp = bp_t3_find_charproc(doc, &arena, charprocs, enc[code]);
             if (!cp) cp = bp_t3_find_charproc(doc, &arena, charprocs, ".notdef");
             if (cp) {
                 size_t clen = 0;
                 uint8_t *cdata = bp_decode_stream(doc, &arena, cp, &clen);
-                if (cdata && clen > 0 && (!anidado || clen <= budget->bytes)) {
+                /* el glifo cuesta lo que se interpreta de su CharProc más el fijo de una cadena; lo que
+                 * rellene o trace, aparte (bp_t3_gastar) */
+                if (cdata && clen > 0 && (!anidado || clen <= budget->bytes) &&
+                    bp_kf_gastar(doc, BP_KF_PINTURA_FIJO + (double)clen)) {
                     if (anidado) {
                         budget->glifos--;
                         budget->bytes -= clen;
