@@ -760,10 +760,10 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
     if ((exceeds_cache_tier && !is_full_identity) ||
         edge_w > (double)max_dim + 1.5 || edge_h > (double)max_dim + 1.5 ||
         tight_crop_to_surf) {
-        int ix0 = (int)floor(sx0) - 1;
-        int iy0 = (int)floor(sy0) - 1;
-        int ix1 = (int)ceil(sx1) + 1;
-        int iy1 = (int)ceil(sy1) + 1;
+        int ix0 = (int)floor(bp_clampd(sx0, -2.0, surf->w + 2.0)) - 1;
+        int iy0 = (int)floor(bp_clampd(sy0, -2.0, surf->h + 2.0)) - 1;
+        int ix1 = (int)ceil(bp_clampd(sx1, -2.0, surf->w + 2.0)) + 1;
+        int iy1 = (int)ceil(bp_clampd(sy1, -2.0, surf->h + 2.0)) + 1;
         if (ix0 < 0) ix0 = 0;
         if (iy0 < 0) iy0 = 0;
         if (ix1 > surf->w) ix1 = surf->w;
