@@ -48,6 +48,13 @@
 #define AO_VENT 16
 #endif
 #define AO_RESTA 2
+/* Trozos reproducidos entre avisos a los productores parados por la ventana: media ventana en Linux, donde cada
+ * despertar cuesta decenas de microsegundos; uno donde es barato (macOS), para que sigan cuanto antes. */
+#if defined(__linux__)
+#define AO_AVISO(W) ((W) / 2u)
+#else
+#define AO_AVISO(W) 1u
+#endif
 #define AO_ZONA ((size_t)1024u * 1024u)
 #define AO_MIN ((size_t)64u * 1024u)
 #if AO_VENT < 2 || AO_VENT > BP_PBIN_MAX_SLOTS
@@ -281,9 +288,9 @@ static int ao_tub_segmento(bp_k5_ctx *k, bp_doc *doc, const bp_cr_seg *sg, int n
         t->listo[r] = 0;
         atomic_store_explicit(&t->sig, j + 1u, memory_order_release);
         if (rc_rep != 0) t->parar = 1;
-        /* Un productor parado por la ventana va W trozos por delante: despertarlo a cada trozo no adelanta nada
-         * y cuesta una llamada al sistema por productor. Se les avisa cada media ventana (y al abandonar). */
-        if (rc_rep != 0 || (t->prod_esperan > 0 && j + 1u - t->aviso >= t->W / 2u)) {
+        /* Un productor parado por la ventana va W trozos por delante: donde despertarlo cuesta una llamada al
+         * sistema cara no se le avisa a cada trozo, sino cada AO_AVISO (y al abandonar). */
+        if (rc_rep != 0 || (t->prod_esperan > 0 && j + 1u - t->aviso >= AO_AVISO(t->W))) {
             t->aviso = j + 1u;
             pthread_cond_broadcast(&t->cv);
         }

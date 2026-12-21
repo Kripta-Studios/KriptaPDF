@@ -12,10 +12,11 @@
  *
  * Exclusión: un único reparto a la vez (trylock). Una llamada anidada (desde una tarea) o
  * concurrente (otro documento en otro hilo) no espera: usa la ruta de K0 tal cual.
- * Arranque y aviso en cadena: el llamador crea un trabajador y despierta a dos como mucho; cada
- * trabajador crea otros dos al arrancar y, al tomar una tarea, despierta a otros dos. Crear o
- * despertar un hilo es una llamada al sistema (decenas de microsegundos en Linux), y hacerlas todas
- * seguidas desde el llamador retrasaba el primer reparto de cada página más que el propio trabajo.
+ * Arranque y aviso en cadena (Linux): el llamador crea un trabajador y despierta a dos como mucho;
+ * cada trabajador crea otros dos al arrancar y, al despertar y tomar una tarea, avisa a otros dos.
+ * Crear o despertar un hilo es allí una llamada al sistema de decenas de microsegundos, y hacerlas
+ * todas seguidas desde el llamador retrasaba el primer reparto de cada página más que el propio
+ * trabajo. Donde son baratas (macOS) las hace todas el llamador, que es lo más rápido.
  * Hilos: separados (detached), con los atributos por defecto de la plataforma (la pila de
  * pthread_create(NULL), la mayor de las dos que usa K0: en macOS coincide con los 512 KiB de
  * bp_pthread_create_small), hasta BP_V4P_MAX. La ruta de reserva también usa los atributos por
@@ -26,6 +27,15 @@
 #include <pthread.h>
 
 #define BP_V4P_MAX 64
+/* A cuántos trabajadores despierta el llamador en cada reparto, y cuántos crea y despierta cada trabajador
+ * (0: sin cadena, el llamador crea y despierta a todos). */
+#if defined(__linux__)
+#define BP_V4P_LLAMADOR 2
+#define BP_V4P_CADENA 2
+#else
+#define BP_V4P_LLAMADOR BP_V4P_MAX
+#define BP_V4P_CADENA 0
+#endif
 
 static pthread_mutex_t bp_v4p_uso = PTHREAD_MUTEX_INITIALIZER; /* un reparto a la vez */
 static pthread_mutex_t bp_v4p_mu = PTHREAD_MUTEX_INITIALIZER;  /* estado de abajo */
@@ -58,19 +68,19 @@ static void bp_v4p_crecer(int tope) {
     }
 }
 
-/* Con bp_v4p_mu tomado: a cuántos dormidos conviene despertar cuando quedan tareas sin tomar. El llamador
- * avisa una vez por reparto y cada trabajador una vez al despertar, a dos como mucho: el aviso se propaga en
- * árbol y nadie paga n despertares seguidos. */
-static int bp_v4p_avisos(void) {
+/* Con bp_v4p_mu tomado: a cuántos dormidos conviene despertar, `tope` como mucho, cuando quedan tareas sin
+ * tomar. El llamador avisa una vez por reparto y, con cadena, cada trabajador una vez al despertar: el aviso
+ * se propaga en árbol y nadie paga n despertares seguidos. */
+static int bp_v4p_avisos(int tope) {
     int libres = bp_v4p_n - bp_v4p_sig;
     int k = libres < bp_v4p_dormidos ? libres : bp_v4p_dormidos;
-    return k > 2 ? 2 : k;
+    return k > tope ? tope : k;
 }
 
 static void *bp_v4p_trabajador(void *arg) {
     (void)arg;
     pthread_mutex_lock(&bp_v4p_mu);
-    bp_v4p_crecer(2);
+    bp_v4p_crecer(BP_V4P_CADENA);
     for (;;) {
         bool despierta = false;
         while (bp_v4p_sig >= bp_v4p_n) {
@@ -82,7 +92,7 @@ static void *bp_v4p_trabajador(void *arg) {
         int i = bp_v4p_sig++;
         void *(*fn)(void *) = bp_v4p_fn;
         void *a = bp_v4p_base + (size_t)i * bp_v4p_tam;
-        int avisos = despierta ? bp_v4p_avisos() : 0;
+        int avisos = despierta ? bp_v4p_avisos(BP_V4P_CADENA) : 0;
         pthread_mutex_unlock(&bp_v4p_mu);
         while (avisos-- > 0) pthread_cond_signal(&bp_v4p_cv_hay);
         fn(a);
@@ -110,13 +120,13 @@ static void bp_v4p_k0(void *(*fn)(void *), char *base, size_t tam, int n) {
     }
 }
 
-/* Con bp_v4p_mu tomado. Pide `quiero` trabajadores y crea el primero que falte; los demás los crean los
- * propios trabajadores al arrancar (dos cada uno), para que el llamador no pague todas las creaciones.
- * Devuelve cuántos hay ya (puede quedarse corto). */
+/* Con bp_v4p_mu tomado. Pide `quiero` trabajadores. Con cadena crea solo el primero que falte y los demás los
+ * crean los propios trabajadores al arrancar, para que el llamador no pague todas las creaciones; sin ella
+ * los crea todos. Devuelve cuántos hay ya (puede quedarse corto). */
 static int bp_v4p_asegurar(int quiero) {
     if (quiero > BP_V4P_MAX - 1) quiero = BP_V4P_MAX - 1;
     if (bp_v4p_quiero < quiero) bp_v4p_quiero = quiero;
-    bp_v4p_crecer(1);
+    bp_v4p_crecer(BP_V4P_CADENA ? 1 : BP_V4P_MAX);
     return bp_v4p_hilos;
 }
 
@@ -148,7 +158,7 @@ void bp_v4_lanzar(void *(*fn)(void *), void *base, size_t tam, int n) {
     int avisos = -1;
     while (bp_v4p_sig < bp_v4p_n) { /* el llamador también toma tareas */
         int i = bp_v4p_sig++;
-        if (avisos < 0) avisos = bp_v4p_avisos();
+        if (avisos < 0) avisos = bp_v4p_avisos(BP_V4P_LLAMADOR);
         pthread_mutex_unlock(&bp_v4p_mu);
         for (; avisos > 0; avisos--) pthread_cond_signal(&bp_v4p_cv_hay);
         fn(b + (size_t)i * tam);

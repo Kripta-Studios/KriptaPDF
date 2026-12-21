@@ -63,7 +63,13 @@
 
 #define A70_BLOCK_BYTES ((size_t)1 << 20)
 #define A70_PUB_OPS     64u   /* operaciones por publicación mientras todos los trabajadores pintan */
-#define A70_PUB_OPS_MAX 4096u /* ... y como mucho, mientras haya que despertar a alguno */
+/* ... y como mucho, mientras haya que despertar a alguno. Solo crece en Linux, donde despertar a un hilo cuesta
+ * decenas de microsegundos; donde es barato (macOS) compensa más que el trabajador empiece cuanto antes. */
+#if defined(__linux__)
+#define A70_PUB_OPS_MAX 4096u
+#else
+#define A70_PUB_OPS_MAX A70_PUB_OPS
+#endif
 #define A70_PUB_OP_LOG2 11    /* la publicación también se cierra a 2 KiB de registro por operación del lote */
 #define A70_PIX_RUN     512u
 #define A70_PUNTOS_RUN  4096u
