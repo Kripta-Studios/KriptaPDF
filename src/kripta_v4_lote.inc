@@ -5,7 +5,7 @@
  *
  * Contrato. Un `S` cuyo trazo acepta bp_rast_v4_preparar (recta sin suavizar, sin máscara de
  * recorte, sin máscara suave, sin recorte pendiente) no se pinta: se guarda en el lote con los
- * valores que K0 habría usado. Antes de cualquier operador que no esté en bp_v4_op_inocuo, y al
+ * valores que K0 habría usado. Antes de cualquier operador que no esté en bp_op_inocuo, y al
  * final del contenido, el lote se pinta entero (bp_rast_v4_pintar) en su orden. Los operadores
  * inocuos no leen ni escriben la superficie: construyen caminos o cambian el estado gráfico, y los
  * trazos del lote ya llevan sus valores copiados (ni punteros a gs ni a máscaras). Si falta
@@ -23,24 +23,6 @@ static inline void bp_v4_lote_init(bp_v4_lote *l) {
     l->t = NULL;
     l->n = 0;
     l->cap = 0;
-}
-
-/* Operadores que pueden ejecutarse con trazos pendientes. */
-static inline bool bp_v4_op_inocuo(uint32_t op) {
-    switch (op) {
-    case BP_OP1('m'): case BP_OP1('l'): case BP_OP1('c'): case BP_OP1('v'): case BP_OP1('y'):
-    case BP_OP1('h'): case BP_OP2('r', 'e'):
-    case BP_OP1('S'): /* lo decide su propio caso */
-    case BP_OP1('q'): case BP_OP1('Q'): case BP_OP2('c', 'm'):
-    case BP_OP1('w'): case BP_OP1('J'): case BP_OP1('j'): case BP_OP1('M'): case BP_OP1('d'):
-    case BP_OP1('i'): case BP_OP2('r', 'i'): case BP_OP2('g', 's'):
-    case BP_OP1('g'): case BP_OP1('G'): case BP_OP2('r', 'g'): case BP_OP2('R', 'G'):
-    case BP_OP1('k'): case BP_OP1('K'): case BP_OP2('c', 's'): case BP_OP2('C', 'S'):
-    case BP_OP2('s', 'c'): case BP_OP2('S', 'C'): case BP_OP3('s', 'c', 'n'): case BP_OP3('S', 'C', 'N'):
-        return true;
-    default:
-        return false;
-    }
 }
 
 static void bp_v4_lote_vaciar(bp_v4_lote *l, bp_surface *surf, int num_threads) {

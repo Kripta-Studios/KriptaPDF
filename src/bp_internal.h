@@ -816,6 +816,28 @@ typedef struct bp_punto_forma {
  * valores no finitos). */
 bool bp_punto_forma_de(bp_mat ctm, double line_width, bp_punto_forma *f);
 
+/* Plano de máscaras de 8 x 8 muestras por píxel de una racha de puntos opacos de la misma pintura, en las filas
+ * [y0, y1) (kripta_puntos.inc): poner hace el OR de las máscaras de un punto y componer pinta la unión una vez y
+ * deja el plano vacío. Las teselas se piden al tocarlas; sin memoria, el punto se compone solo. */
+#define BP_PUNTOS_TESELA 32
+typedef struct bp_puntos_plano {
+    int w, y0, y1;
+    int tw, th, ty0;     /* rejilla de teselas de las filas [y0, y1) */
+    uint64_t **tes;      /* tw * th; NULL: tesela sin tocar */
+    int *usadas, n_usadas;
+    uint64_t **libres;   /* teselas vacías para reutilizar */
+    int n_libres;
+    bp_surface *surf;    /* pintura de la racha abierta */
+    const uint8_t *clip;
+    float r, g, b;
+} bp_puntos_plano;
+void bp_puntos_plano_iniciar(bp_puntos_plano *p, int w, int y0, int y1);
+void bp_puntos_plano_abrir(bp_puntos_plano *p, bp_surface *surf, const uint8_t *clip_mask, float r, float g,
+                           float b);
+void bp_puntos_plano_poner(bp_puntos_plano *p, const bp_punto_forma *f, float fx, float fy);
+void bp_puntos_plano_componer(bp_puntos_plano *p);
+void bp_puntos_plano_liberar(bp_puntos_plano *p);
+
 /* Blending & Surface helpers */
 bp_blend_mode bp_parse_blend_mode(const bp_val *v);
 void bp_blend_rgb(bp_blend_mode bm, float br, float bg, float bb,

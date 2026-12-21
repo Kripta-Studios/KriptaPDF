@@ -2470,6 +2470,8 @@ static inline void bp_ld_texto(const bp_gstate *gs, const bp_path *ruta, bool *r
 /* C1 (Kripta Studios, 2026-12-19): contexto del lote diferido de recortes. */
 #include "kripta_c1.inc"
 #endif
+/* Puntos (Kripta Studios, 2026-12-21): rachas de puntos opacos compuestas como su unión. */
+#include "kripta_puntos_lote.inc"
 /* Anidamiento de CharProcs Type3 en este hilo (kripta_t3.inc). Lo que pinta un CharProc gasta de la pintura de
  * texto de la página como una cadena más: un glifo de cien mil puntos repetido en cada byte de una cadena no
  * puede rellenarse millones de veces. */
@@ -2660,6 +2662,7 @@ static void bp_paint_stroke(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
     if (path->pt_len <= 0 ||
         !bp_t3_gastar(doc, gs, path, 0.5 * fmin(fabs(gs->line_width) * bp_mat_scale(gs->ctm), 1e6) + 1.0, surf))
         return;
+    if (bp_puntos_tls && bp_puntos_tomar(bp_puntos_tls, gs, path, surf)) return;
 #ifdef KRIPTA_A70 /* A70 */
     if (a70_tls) {
         a70_reg *a70r = a70_tls;
@@ -2706,6 +2709,7 @@ static void bp_recortar_mascara(bp_gstate *gs, const bp_path *path, bool even_od
 /* Una ruta vacía (también la de un rectángulo que el intérprete descarta por caer fuera de la página) recorta todo. */
 static void bp_apply_pending_clip(bp_gstate *gs, const bp_path *path, int pending_clip, int w, int h) {
     if (pending_clip == 0) return;
+    if (bp_puntos_tls) bp_puntos_cerrar(bp_puntos_tls); /* la racha se compone con el recorte de antes */
 #ifdef KRIPTA_A70 /* A70 */
     /* Con el lote de C1 abierto A70 no tiene nada encolado y la máscara la escribe C1. Si no, un recorte que no quita
      * ningún píxel vivo deja la máscara como está, sin copiarla para los rellenos encolados; si quita, la copia y,
@@ -3778,6 +3782,10 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
     bp_rect_batch rbatch;
     memset(&rbatch, 0, sizeof(rbatch));
     rbatch.surf_h = surf->h;
+    bp_puntos_lote puntos;
+    bp_puntos_iniciar(&puntos, surf);
+    bp_puntos_lote *puntos_prev = bp_puntos_tls;
+    bp_puntos_tls = &puntos;
     double stag_x[16], stag_y[16];
     int stag_n = 0;
     bool stag_closed = false;
@@ -4015,6 +4023,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
             }
         }
 #endif
+        bp_puntos_antes_op(&puntos, op_code, rbatch.len, gs, gs_top);
 #if defined(KRIPTA_B1) || defined(KRIPTA_GU1)
         /* En la superficie de una grabación (FIJO_FRANJAS, que BG1 requiere) solo caben los operadores de
          * bp_fj_solo_ops; con cualquier otro la grabación se descarta y no se sigue leyendo. */
@@ -4034,7 +4043,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
         /* V4G: los trazos diferidos se pintan antes de cualquier operador no inocuo. */
         /* BG1: `S` con rectángulos en rbatch pinta en su caso (K42) antes de
          * llegar al lote, así que también vacía el lote antes (orden de K0). */
-        if (v4l.n > 0 && (!bp_v4_op_inocuo(op_code) || (op_code == BP_OP1('S') && rbatch.len > 0)))
+        if (v4l.n > 0 && (!bp_op_inocuo(op_code) || (op_code == BP_OP1('S') && rbatch.len > 0)))
             bp_v4_lote_vaciar(&v4l, surf, num_threads);
 #endif
 #if defined(KRIPTA_C1)
@@ -4270,6 +4279,10 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
             }
             bp_rect_batch_flush_trazo(&rbatch, &path, pending_clip != 0);
             BP_FLUSH_STAG();
+            if (puntos.abierta) { /* un trazo que no sigue la racha la cierra antes de ir a V4G o GU1 */
+                bp_punto_forma pf;
+                if (!bp_puntos_apto(&puntos, gs, &path, surf, &pf)) bp_puntos_cerrar(&puntos);
+            }
 #if defined(KRIPTA_GU1)
             if (bp_bg1_activo(surf, depth)) {
                 /* GU1: con el lienzo pendiente, el trazo que V4G aceptaría va al lienzo; si no,
@@ -4550,6 +4563,8 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
     }
 
 #undef BP_FLUSH_STAG
+    bp_puntos_liberar(&puntos); /* compone la racha abierta */
+    bp_puntos_tls = puntos_prev;
 #if defined(KRIPTA_B1) || defined(KRIPTA_GU1)
     /* BG1: final del contenido de la página: fondo, operaciones guardadas y conversión. El de un lienzo hijo
      * sigue pendiente: lo pinta su padre (bp_ld_capturar_grupo). */
@@ -4807,6 +4822,7 @@ typedef struct bp_pbin_ctx {
 #if defined(KRIPTA_C1)
     bp_c1_ctx c1; /* C1: lote diferido de la página */
 #endif
+    bp_puntos_lote puntos; /* racha de puntos (kripta_puntos_lote.inc) */
 } bp_pbin_ctx;
 
 static inline bp_relleno_ctx bp_pbin_relleno(bp_pbin_ctx *ctx) {
@@ -4974,6 +4990,7 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
         }
     }
 #endif
+    bp_puntos_antes_op(&ctx->puntos, op_code, ctx->rbatch.len, gs, ctx->gs_top);
 #if defined(KRIPTA_C1)
     if (ctx->depth == 0 && ctx->c1.lote) {
         bp_c1_antes_op(&ctx->c1, op_code, gs, ctx->stag_n, ctx->stag_x, ctx->stag_y, ctx->path.pt_len,
@@ -5294,6 +5311,8 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
 
 static void bp_pbin_exec_raw_slice(bp_pbin_ctx *ctx, const uint8_t *buf, size_t len) {
     if (!buf || len == 0) return;
+    bp_puntos_lote *puntos_prev = bp_puntos_tls;
+    bp_puntos_tls = &ctx->puntos;
 #if defined(KRIPTA_C1)
     bp_c1_ctx *c1_prev = bp_c1_tls;
     if (ctx->depth == 0) {
@@ -5409,6 +5428,7 @@ static void bp_pbin_exec_raw_slice(bp_pbin_ctx *ctx, const uint8_t *buf, size_t 
 #if defined(KRIPTA_C1)
     bp_c1_tls = c1_prev;
 #endif
+    bp_puntos_tls = puntos_prev;
 }
 
 /* Worker callback: runs IN PARALLEL across 4..12 threads on decoded wave chunks. */
@@ -5939,6 +5959,8 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
     const double *nums = s->nums;
     const uint8_t *raw = s->raw;
     static const uint8_t k_et_bytes[2] = {'E', 'T'};
+    bp_puntos_lote *puntos_prev = bp_puntos_tls;
+    bp_puntos_tls = &ctx->puntos;
 #if defined(KRIPTA_C1)
     bp_c1_ctx *c1_prev = bp_c1_tls;
     if (ctx->depth == 0) {
@@ -5953,6 +5975,15 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
 
     for (size_t ci = 0; ci < n_cmds; ci++) {
         const bp_pbin_cmd *cmd = &cmds[ci];
+        if (ctx->puntos.abierta) {
+            /* Texto y polígonos diminutos pintan; una secuencia cruda decide operador a operador. */
+            if (cmd->kind == BP_PBIN_TEXT_BLOCK || cmd->kind == BP_PBIN_POLY_FILL) {
+                bp_puntos_cerrar(&ctx->puntos);
+            } else if (cmd->kind != BP_PBIN_RAW_SEQ) {
+                bp_puntos_antes_op(&ctx->puntos, cmd->op_code, ctx->rbatch.len, &ctx->gs_stack[ctx->gs_top],
+                                   ctx->gs_top);
+            }
+        }
 #if defined(KRIPTA_C1)
         /* C1: texto, polígono diminuto u operador no diferible vacían antes el lote. */
         if (ctx->depth == 0 && ctx->c1.lote && bp_c1_abierto(ctx->c1.lote, NULL, NULL)) {
@@ -6536,6 +6567,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
 #if defined(KRIPTA_C1)
     bp_c1_tls = c1_prev;
 #endif
+    bp_puntos_tls = puntos_prev;
 }
 
 /* Coordinating-thread wave callback: verifies seams and replays all pre-parsed chunks in order. */
@@ -6650,8 +6682,10 @@ static int bp_try_exec_content_stream_parallel(bp_doc *doc, bp_arena *arena,
     bp_path_init(&ctx->path);
     ctx->rbatch.surf_h = surf->h;
     bp_tok_buf_init(&ctx->tb);
+    bp_puntos_iniciar(&ctx->puntos, surf);
 #ifdef KRIPTA_A70 /* A70 */
     a70_reg *a70r = (depth == 0) ? a70_start(doc, surf, num_threads, (uint64_t)len) : NULL;
+    ctx->puntos.a70 = a70r;
 #endif /* A70 */
 
     bp_par_flate_opts o;
@@ -6676,6 +6710,7 @@ static int bp_try_exec_content_stream_parallel(bp_doc *doc, bp_arena *arena,
         bp_pbin_exec_raw_slice(ctx, ctx->seam_buf, ctx->seam_len);
         ctx->seam_len = 0;
     }
+    bp_puntos_liberar(&ctx->puntos); /* compone la racha abierta */
 #ifdef KRIPTA_A70 /* A70 */
     a70_stop(a70r, -1);
 #endif /* A70 */
@@ -6995,6 +7030,8 @@ static int bp_k5_exec_multi(bp_doc *doc, bp_arena *arena, const bp_val **stms, i
     uint64_t a70_bytes = 0;
     for (int i = 0; i < nseg; i++) a70_bytes += segs[i].len;
     a70_reg *a70r = a70_start(doc, surf, num_threads, a70_bytes);
+    bp_puntos_iniciar(&ctx->puntos, surf);
+    ctx->puntos.a70 = a70r;
 
     for (int i = 0; i < nseg && !k->fatal; i++) {
         const bp_cr_seg *sg = &segs[i];
@@ -7063,6 +7100,7 @@ static int bp_k5_exec_multi(bp_doc *doc, bp_arena *arena, const bp_val **stms, i
         bp_pbin_exec_raw_slice(ctx, ctx->seam_buf, ctx->seam_len);
         ctx->seam_len = 0;
     }
+    bp_puntos_liberar(&ctx->puntos); /* compone la racha abierta */
     a70_stop(a70r, page_idx);
 
     bp_c1_cerrar_ctx(&ctx->c1); /* C1: antes de liberar las máscaras */

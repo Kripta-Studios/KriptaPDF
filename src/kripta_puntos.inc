@@ -105,3 +105,109 @@ static void raster_punto(bp_surface *surf, const uint8_t *clip_mask, double cx, 
         }
     }
 }
+
+/* ---- Plano de máscaras de una racha de puntos (unión) ----
+ * Una racha de puntos opacos con la misma pintura se acumula aquí (OR de las máscaras) y se compone una sola
+ * vez: pintar A y luego B del mismo color opaco es pintar A ∪ B (8.5.3.2 y el modelo de pintura de 11.3), y la
+ * cobertura de cada píxel es la de la unión, sin la saturación de los bordes que da componer cada punto. Las
+ * máscaras van en teselas de BP_PUNTOS_TESELA x BP_PUNTOS_TESELA píxeles que se piden al tocarlas y se reciclan al
+ * componer. El número de teselas de una racha lo acota quien la lleva (kripta_puntos_lote.inc). */
+
+void bp_puntos_plano_iniciar(bp_puntos_plano *p, int w, int y0, int y1) {
+    memset(p, 0, sizeof(*p));
+    p->w = w;
+    p->y0 = y0;
+    p->y1 = y1;
+}
+
+void bp_puntos_plano_abrir(bp_puntos_plano *p, bp_surface *surf, const uint8_t *clip_mask, float r, float g,
+                           float b) {
+    p->surf = surf;
+    p->clip = clip_mask;
+    p->r = r;
+    p->g = g;
+    p->b = b;
+}
+
+/* Directorio de las teselas de las filas [y0, y1), al poner el primer punto. */
+static bool plano_directorio(bp_puntos_plano *p) {
+    if (p->tes) return true;
+    if (p->w <= 0 || p->y0 >= p->y1) return false;
+    p->tw = (p->w - 1) / BP_PUNTOS_TESELA + 1;
+    p->ty0 = p->y0 / BP_PUNTOS_TESELA;
+    p->th = (p->y1 - 1) / BP_PUNTOS_TESELA - p->ty0 + 1;
+    size_t n = (size_t)p->tw * (size_t)p->th;
+    p->tes = (uint64_t **)calloc(n, sizeof(uint64_t *));
+    p->usadas = (int *)malloc(n * sizeof(int));
+    p->libres = (uint64_t **)malloc(n * sizeof(uint64_t *));
+    if (!p->tes || !p->usadas || !p->libres) {
+        free(p->tes);
+        free(p->usadas);
+        free(p->libres);
+        p->tes = NULL;
+        p->usadas = NULL;
+        p->libres = NULL;
+        return false;
+    }
+    return true;
+}
+
+void bp_puntos_plano_poner(bp_puntos_plano *p, const bp_punto_forma *f, float fx, float fy) {
+    if (!punto_cerca(fx, fy, p->w, p->y0, p->y1)) return;
+    punto_mascara pm;
+    if (!punto_mascaras(f, fx, fy, p->w, p->y0, p->y1, &pm)) return;
+    if (!plano_directorio(p)) { /* sin memoria: el punto solo, en su sitio */
+        raster_punto(p->surf, p->clip, fx, fy, f, p->y0, p->y1, p->r, p->g, p->b, 1.0f, BP_BM_NORMAL);
+        return;
+    }
+    for (int fyi = 0; fyi < BP_PUNTO_LADO; fyi++) {
+        for (int fxi = 0; fxi < BP_PUNTO_LADO; fxi++) {
+            uint64_t m = pm.m[fyi][fxi];
+            if (m == 0) continue;
+            int px = pm.x0 + fxi, py = pm.y0 + fyi;
+            int ti = (py / BP_PUNTOS_TESELA - p->ty0) * p->tw + px / BP_PUNTOS_TESELA;
+            uint64_t *t = p->tes[ti];
+            if (!t) {
+                t = p->n_libres > 0 ? p->libres[--p->n_libres]
+                                    : (uint64_t *)calloc(BP_PUNTOS_TESELA * BP_PUNTOS_TESELA, sizeof(uint64_t));
+                if (!t) {
+                    stroke_put_px(p->surf, p->clip, NULL, 0, 0, 0, px, py,
+                                  (float)__builtin_popcountll(m) * (1.0f / 64.0f), p->r, p->g, p->b, 1.0f,
+                                  BP_BM_NORMAL);
+                    continue;
+                }
+                p->tes[ti] = t;
+                p->usadas[p->n_usadas++] = ti;
+            }
+            t[(py % BP_PUNTOS_TESELA) * BP_PUNTOS_TESELA + px % BP_PUNTOS_TESELA] |= m;
+        }
+    }
+}
+
+void bp_puntos_plano_componer(bp_puntos_plano *p) {
+    for (int k = 0; k < p->n_usadas; k++) {
+        int ti = p->usadas[k];
+        uint64_t *t = p->tes[ti];
+        int px0 = (ti % p->tw) * BP_PUNTOS_TESELA;
+        int py0 = (ti / p->tw + p->ty0) * BP_PUNTOS_TESELA;
+        for (int i = 0; i < BP_PUNTOS_TESELA * BP_PUNTOS_TESELA; i++) {
+            uint64_t m = t[i];
+            if (m == 0) continue;
+            t[i] = 0;
+            stroke_put_px(p->surf, p->clip, NULL, 0, 0, 0, px0 + i % BP_PUNTOS_TESELA, py0 + i / BP_PUNTOS_TESELA,
+                          (float)__builtin_popcountll(m) * (1.0f / 64.0f), p->r, p->g, p->b, 1.0f, BP_BM_NORMAL);
+        }
+        p->tes[ti] = NULL;
+        p->libres[p->n_libres++] = t;
+    }
+    p->n_usadas = 0;
+}
+
+void bp_puntos_plano_liberar(bp_puntos_plano *p) {
+    for (int k = 0; k < p->n_usadas; k++) free(p->tes[p->usadas[k]]);
+    for (int k = 0; k < p->n_libres; k++) free(p->libres[k]);
+    free(p->tes);
+    free(p->usadas);
+    free(p->libres);
+    bp_puntos_plano_iniciar(p, p->w, p->y0, p->y1);
+}

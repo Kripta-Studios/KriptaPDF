@@ -1,0 +1,204 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Puntos (Kripta Studios, 2026-12-21): rachas de puntos opacos compuestas como su unión. Obra derivada de
+ * Kret-PDF-Engine v0.1.0 (no0bie). src/bp_render.c lo incluye antes de los intérpretes; el plano de máscaras y la
+ * máscara de cada punto están en kripta_puntos.inc (bp_rast.c).
+ *
+ * Una racha es una serie de trazos `S` hechos solo de puntos (subcaminos degenerados con remate redondo, 8.5.3.2)
+ * de menos de un píxel, sin guiones ni máscara suave, opacos (alfa 1, modo Normal), con la misma pintura (color de
+ * trazo, forma del punto en el dispositivo y recorte) y sin ninguna otra pintura en medio. Pintar dos puntos del
+ * mismo color opaco uno tras otro es pintar su unión, así que la racha se acumula en un plano de máscaras y se
+ * compone una vez al cerrarse. Se cierra ante todo operador que no esté en bp_op_inocuo (o un `S` con el lote de
+ * rectángulos, que pinta en su sitio), ante un trazo que no siga la racha, ante un `Q` que libera un recorte, al
+ * aplicar un recorte pendiente y al acabar el contenido; el mismo criterio en el intérprete general y en la
+ * repetición pbin, para que las rachas, y con ellas los píxeles, sean las mismas por las dos rutas. Con el
+ * registro A70 activo no hay racha (los trabajadores de banda pintan la superficie mientras el coordinador sigue).
+ * Con alfa menor que 1 o otro modo de mezcla no hay unión: cada punto va a K0, que lo compone solo
+ * (raster_punto).
+ * Memoria: la racha se cierra (se compone) y sigue cuando llega a BP_PUNTOS_MAX_TESELAS teselas distintas; las
+ * teselas se cuentan sobre toda la superficie, igual en todas las rutas. */
+
+#define BP_PUNTOS_MAX_TESELAS 2048 /* 2048 teselas de 32 x 32 px: 16 MiB de máscaras por racha */
+
+/* Operadores que no leen ni escriben la superficie ni las máscaras de recorte: con ellos puede seguir pendiente lo
+ * diferido (la racha de puntos, el lote de trazos de V4G). `S` lo decide su propio caso; `Q` libera un recorte
+ * (bp_puntos_antes_op). */
+static inline bool bp_op_inocuo(uint32_t op) {
+    switch (op) {
+    case BP_OP1('m'): case BP_OP1('l'): case BP_OP1('c'): case BP_OP1('v'): case BP_OP1('y'):
+    case BP_OP1('h'): case BP_OP2('r', 'e'):
+    case BP_OP1('S'):
+    case BP_OP1('q'): case BP_OP1('Q'): case BP_OP2('c', 'm'):
+    case BP_OP1('w'): case BP_OP1('J'): case BP_OP1('j'): case BP_OP1('M'): case BP_OP1('d'):
+    case BP_OP1('i'): case BP_OP2('r', 'i'): case BP_OP2('g', 's'):
+    case BP_OP1('g'): case BP_OP1('G'): case BP_OP2('r', 'g'): case BP_OP2('R', 'G'):
+    case BP_OP1('k'): case BP_OP1('K'): case BP_OP2('c', 's'): case BP_OP2('C', 'S'):
+    case BP_OP2('s', 'c'): case BP_OP2('S', 'C'): case BP_OP3('s', 'c', 'n'): case BP_OP3('S', 'C', 'N'):
+        return true;
+    default:
+        return false;
+    }
+}
+
+typedef struct bp_puntos_lote {
+    bp_surface *surf;
+    struct a70_reg *a70;   /* intérprete con registro A70: sin racha */
+    bool abierta;
+    const uint8_t *clip;   /* pintura de la racha */
+    float r, g, b;
+    bp_punto_forma forma;
+    int tw, th;            /* teselas de toda la superficie que toca la racha */
+    uint8_t *marca;
+    int *tocadas, n_tocadas;
+    bp_puntos_plano plano;
+} bp_puntos_lote;
+
+/* La racha del intérprete que se ejecuta en este hilo (cada intérprete fija la suya y repone la anterior). */
+static _Thread_local bp_puntos_lote *bp_puntos_tls;
+
+static void bp_puntos_iniciar(bp_puntos_lote *l, bp_surface *surf) {
+    memset(l, 0, sizeof(*l));
+    l->surf = surf;
+    l->tw = (surf->w - 1) / BP_PUNTOS_TESELA + 1;
+    l->th = (surf->h - 1) / BP_PUNTOS_TESELA + 1;
+    bp_puntos_plano_iniciar(&l->plano, surf->w, 0, surf->h);
+}
+
+/* Compone la racha abierta (o cierra la encolada). */
+static void bp_puntos_cerrar(bp_puntos_lote *l) {
+    if (!l->abierta) return;
+    bp_puntos_plano_componer(&l->plano);
+    for (int k = 0; k < l->n_tocadas; k++) l->marca[l->tocadas[k]] = 0;
+    l->n_tocadas = 0;
+    l->abierta = false;
+}
+
+static void bp_puntos_liberar(bp_puntos_lote *l) {
+    bp_puntos_cerrar(l);
+    bp_puntos_plano_liberar(&l->plano);
+    free(l->marca);
+    free(l->tocadas);
+    l->marca = NULL;
+    l->tocadas = NULL;
+}
+
+/* Antes de ejecutar op (con rb_len rectángulos en el lote y gs el estado actual, en el nivel gs_top). */
+static inline void bp_puntos_antes_op(bp_puntos_lote *l, uint32_t op, int rb_len, const bp_gstate *gs, int gs_top) {
+    if (!l->abierta) return;
+    if (!bp_op_inocuo(op) || (op == BP_OP1('S') && rb_len > 0) ||
+        (op == BP_OP1('Q') && gs_top > 0 && gs->clip_owned && gs->clip_mask)) {
+        bp_puntos_cerrar(l);
+    }
+}
+
+/* ¿Es el trazo de path una pintura de la racha? En f, la forma de sus puntos. */
+static bool bp_puntos_apto(const bp_puntos_lote *l, const bp_gstate *gs, const bp_path *path,
+                           const bp_surface *surf, bp_punto_forma *f) {
+    if (surf != l->surf || l->a70 || gs->line_cap != 1 || gs->dash_len > 0 || gs->smask_dict ||
+        gs->bm != BP_BM_NORMAL || !(gs->stroke_alpha >= 1.0f) || !(gs->line_width > 0.0) ||
+        !(gs->line_width * bp_mat_scale(gs->ctm) < 1.0)) {
+        return false;
+    }
+    bool alguno = false;
+    for (int si = 0; si < path->sub_len; si++) {
+        const bp_subpath *sub = &path->subs[si];
+        if (bp_sub_degenerado(path, sub)) {
+            alguno = true;
+        } else if (BP_SUB_COUNT(sub) > 1 || BP_SUB_CLOSED(sub)) {
+            return false; /* un subcamino con longitud: el trazo va entero a K0 */
+        }
+    }
+    return alguno && bp_punto_forma_de(gs->ctm, gs->line_width, f);
+}
+
+/* Las teselas (de toda la superficie) que toca la caja del punto de centro (fx, fy); false si cae fuera. */
+static bool bp_puntos_teselas(const bp_puntos_lote *l, float fx, float fy, int *tx0, int *ty0, int *tx1, int *ty1) {
+    double x0 = floor((double)fx - l->forma.ex), x1 = floor((double)fx + l->forma.ex);
+    double y0 = floor((double)fy - l->forma.ey), y1 = floor((double)fy + l->forma.ey);
+    if (x0 < 0.0) x0 = 0.0;
+    if (y0 < 0.0) y0 = 0.0;
+    if (x1 > (double)(l->surf->w - 1)) x1 = (double)(l->surf->w - 1);
+    if (y1 > (double)(l->surf->h - 1)) y1 = (double)(l->surf->h - 1);
+    if (x0 > x1 || y0 > y1) return false;
+    *tx0 = (int)x0 / BP_PUNTOS_TESELA;
+    *ty0 = (int)y0 / BP_PUNTOS_TESELA;
+    *tx1 = (int)x1 / BP_PUNTOS_TESELA;
+    *ty1 = (int)y1 / BP_PUNTOS_TESELA;
+    return true;
+}
+
+/* Cuenta las teselas del punto en la racha; si pasaría del tope, antes compone lo que hay y la racha sigue. */
+static void bp_puntos_contar(bp_puntos_lote *l, int tx0, int ty0, int tx1, int ty1) {
+    if (!l->marca) {
+        size_t n = (size_t)l->tw * (size_t)l->th;
+        l->marca = (uint8_t *)calloc(n, 1);
+        l->tocadas = (int *)malloc(n * sizeof(int));
+        if (!l->marca || !l->tocadas) { /* sin memoria para contar: el plano no pasa de la superficie */
+            free(l->marca);
+            free(l->tocadas);
+            l->marca = NULL;
+            l->tocadas = NULL;
+            return;
+        }
+    }
+    int nuevas = 0;
+    for (int ty = ty0; ty <= ty1; ty++) {
+        for (int tx = tx0; tx <= tx1; tx++) nuevas += !l->marca[ty * l->tw + tx];
+    }
+    if (l->n_tocadas + nuevas > BP_PUNTOS_MAX_TESELAS) {
+        bp_puntos_cerrar(l);
+        l->abierta = true;
+    }
+    for (int ty = ty0; ty <= ty1; ty++) {
+        for (int tx = tx0; tx <= tx1; tx++) {
+            int ti = ty * l->tw + tx;
+            if (!l->marca[ti]) {
+                l->marca[ti] = 1;
+                l->tocadas[l->n_tocadas++] = ti;
+            }
+        }
+    }
+}
+
+/* Un punto de centro (cx, cy) en el dispositivo, en la racha abierta. */
+static void bp_puntos_poner(bp_puntos_lote *l, double cx, double cy) {
+    const int w = l->surf->w, h = l->surf->h;
+    if (!(cx > -2.0 && cx < (double)w + 2.0 && cy > -2.0 && cy < (double)h + 2.0)) return; /* también NaN */
+    const float fx = (float)cx, fy = (float)cy;
+    int tx0, ty0, tx1, ty1;
+    if (!bp_puntos_teselas(l, fx, fy, &tx0, &ty0, &tx1, &ty1)) return;
+    bp_puntos_contar(l, tx0, ty0, tx1, ty1);
+    bp_puntos_plano_poner(&l->plano, &l->forma, fx, fy);
+}
+
+/* bp_paint_stroke: true si el trazo ha quedado en la racha. Si no es de la racha, la cierra antes. */
+__attribute__((noinline))
+static bool bp_puntos_tomar(bp_puntos_lote *l, const bp_gstate *gs, const bp_path *path, bp_surface *surf) {
+    bp_punto_forma f;
+    if (!bp_puntos_apto(l, gs, path, surf, &f)) {
+        bp_puntos_cerrar(l);
+        return false;
+    }
+    const float r = gs->stroke_rgb[0], g = gs->stroke_rgb[1], b = gs->stroke_rgb[2];
+    if (l->abierta && (l->clip != gs->clip_mask || l->r != r || l->g != g || l->b != b ||
+                       memcmp(&l->forma, &f, sizeof(f)) != 0)) {
+        bp_puntos_cerrar(l);
+    }
+    if (!l->abierta) {
+        l->abierta = true;
+        l->clip = gs->clip_mask;
+        l->r = r;
+        l->g = g;
+        l->b = b;
+        l->forma = f;
+        bp_puntos_plano_abrir(&l->plano, surf, gs->clip_mask, r, g, b);
+    }
+    for (int si = 0; si < path->sub_len; si++) {
+        const bp_subpath *sub = &path->subs[si];
+        if (!bp_sub_degenerado(path, sub)) continue;
+        double cx, cy;
+        bp_pt c = path->pts[sub->start];
+        bp_mat_apply(gs->ctm, c.x, c.y, &cx, &cy);
+        bp_puntos_poner(l, cx, cy);
+    }
+    return true;
+}
