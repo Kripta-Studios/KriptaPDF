@@ -2748,6 +2748,16 @@ static void bp_apply_pending_clip(bp_gstate *gs, const bp_path *path, int pendin
     }
 }
 
+/* Lo que necesita bp_paint_fill para rellenar el texto con un patrón: el intérprete que lo dibuja. */
+typedef struct bp_relleno_ctx {
+    bp_arena *arena;
+    bp_res_cache *rc;
+    bp_func_cache *fc;
+    const bp_val *resources;
+    bp_mat base_ctm;
+    int num_threads;
+} bp_relleno_ctx;
+
 #include "kripta_fuentes_gs.inc" /* texto con fuentes que no son Type3 */
 
 static inline bool bp_next_op_is_ET(const uint8_t *p, const uint8_t *end) {
@@ -2771,8 +2781,9 @@ static _Thread_local double *bp_t3_ancho;
 static void bp_t3_tf(bp_doc *doc, bp_arena *arena, bp_gstate *gs, const bp_val *fdict,
                      const bp_val *resources, int depth);
 
-static void bp_draw_text_bytes(bp_doc *doc, bp_gstate *gs, const uint8_t *bytes, size_t len,
-                               bp_surface *surf, const uint8_t *p_after, const uint8_t *end_buf, int depth) {
+static void bp_draw_text_bytes(bp_doc *doc, bp_gstate *gs, const bp_relleno_ctx *rel, const uint8_t *bytes,
+                               size_t len, bp_surface *surf, const uint8_t *p_after, const uint8_t *end_buf,
+                               int depth) {
     if (!bytes || len == 0) return;
     if (gs->t3_font) { /* Type3: cada glifo es un flujo de contenido (kripta_t3.inc) */
         bp_t3_show(doc, gs, bytes, len, surf);
@@ -2781,7 +2792,7 @@ static void bp_draw_text_bytes(bp_doc *doc, bp_gstate *gs, const uint8_t *bytes,
     if (p_after && bp_text_is_subpixel(gs) && bp_next_op_is_ET(p_after, end_buf)) {
         return;
     }
-    bp_kf_dibujar(doc, gs, bytes, len, surf, depth);
+    bp_kf_dibujar(doc, gs, rel, bytes, len, surf, depth);
 }
 
 /* ==================== Inline Image Skipping ==================== */
@@ -3103,7 +3114,8 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
         gs->tlm = bp_mat_mul(t, gs->tlm);
         gs->tm = gs->tlm;
         if (n_ops >= 1 && ops[n_ops - 1].kind == TOK_STR) {
-            bp_draw_text_bytes(doc, gs,
+            const bp_relleno_ctx rel = {arena, rc, fc, resources, base_ctm, num_threads};
+            bp_draw_text_bytes(doc, gs, &rel,
                                tb->str_buf + ops[n_ops - 1].u.str.off,
                                ops[n_ops - 1].u.str.len, surf, NULL, NULL, depth);
         }
@@ -3117,7 +3129,8 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
             gs->tlm = bp_mat_mul(t, gs->tlm);
             gs->tm = gs->tlm;
             if (ops[n_ops - 1].kind == TOK_STR) {
-                bp_draw_text_bytes(doc, gs,
+                const bp_relleno_ctx rel = {arena, rc, fc, resources, base_ctm, num_threads};
+                bp_draw_text_bytes(doc, gs, &rel,
                                    tb->str_buf + ops[n_ops - 1].u.str.off,
                                    ops[n_ops - 1].u.str.len, surf, NULL, NULL, depth);
             }
@@ -4466,7 +4479,8 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                 if (bp_text_is_subpixel(gs) && bp_next_op_is_ET(p, end)) {
                     break;
                 }
-                bp_draw_text_bytes(doc, gs,
+                const bp_relleno_ctx rel = {arena, &rc, &fc, resources, base_ctm, num_threads};
+                bp_draw_text_bytes(doc, gs, &rel,
                                    tb.str_buf + ops[n_ops - 1].u.str.off,
                                    ops[n_ops - 1].u.str.len, surf, p, end, depth);
             }
@@ -4478,10 +4492,11 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                 }
                 size_t st = ops[n_ops - 1].u.arr.start;
                 size_t cnt = ops[n_ops - 1].u.arr.count;
+                const bp_relleno_ctx rel = {arena, &rc, &fc, resources, base_ctm, num_threads};
                 for (size_t k = 0; k < cnt; k++) {
                     bp_op_val *it = &tb.arr_buf[st + k];
                     if (it->kind == TOK_STR) {
-                        bp_draw_text_bytes(doc, gs,
+                        bp_draw_text_bytes(doc, gs, &rel,
                                            tb.str_buf + it->u.str.off,
                                            it->u.str.len, surf,
                                            (k + 1 == cnt) ? p : NULL, end, depth);
@@ -4777,6 +4792,10 @@ typedef struct bp_pbin_ctx {
     bp_c1_ctx c1; /* C1: lote diferido de la página */
 #endif
 } bp_pbin_ctx;
+
+static inline bp_relleno_ctx bp_pbin_relleno(bp_pbin_ctx *ctx) {
+    return (bp_relleno_ctx){ctx->arena, &ctx->rc, &ctx->fc, ctx->resources, ctx->base_ctm, ctx->num_threads};
+}
 
 static inline bool bp_pbin_ensure_cmd(bp_pbin_slot *s, size_t need) {
     if (s->cmds_len + need <= s->cmds_cap) return true;
@@ -5207,7 +5226,8 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
         if (n_ops >= 1 && ops[n_ops - 1].kind == TOK_STR) {
             const uint8_t *pa = pp ? *pp : NULL;
             if (pa && bp_text_is_subpixel(gs) && bp_next_op_is_ET(pa, end)) return;
-            bp_draw_text_bytes(ctx->doc, gs, ctx->tb.str_buf + ops[n_ops - 1].u.str.off,
+            const bp_relleno_ctx rel = bp_pbin_relleno(ctx);
+            bp_draw_text_bytes(ctx->doc, gs, &rel, ctx->tb.str_buf + ops[n_ops - 1].u.str.off,
                                ops[n_ops - 1].u.str.len, ctx->surf, pa, end, ctx->depth);
         }
         return;
@@ -5217,10 +5237,11 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
             if (pa && bp_text_is_subpixel(gs) && bp_next_op_is_ET(pa, end)) return;
             size_t st = ops[n_ops - 1].u.arr.start;
             size_t cnt = ops[n_ops - 1].u.arr.count;
+            const bp_relleno_ctx rel = bp_pbin_relleno(ctx);
             for (size_t k = 0; k < cnt; k++) {
                 bp_op_val *it = &ctx->tb.arr_buf[st + k];
                 if (it->kind == TOK_STR) {
-                    bp_draw_text_bytes(ctx->doc, gs, ctx->tb.str_buf + it->u.str.off,
+                    bp_draw_text_bytes(ctx->doc, gs, &rel, ctx->tb.str_buf + it->u.str.off,
                                        it->u.str.len, ctx->surf, (k + 1 == cnt) ? pa : NULL, end, ctx->depth);
                 } else if (it->kind == TOK_NUM) {
                     double tx = -(it->u.num / 1000.0) * gs->font_size * (gs->h_scale / 100.0);
@@ -5948,7 +5969,8 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                 if ((tc * tc + td * td) * (fs * fs) >= 0.25) {
                     gs->tm = tm;
                     gs->tlm = tm;
-                    bp_draw_text_bytes(ctx->doc, gs, raw + cmd->str_off, cmd->str_len,
+                    const bp_relleno_ctx rel = bp_pbin_relleno(ctx);
+                    bp_draw_text_bytes(ctx->doc, gs, &rel, raw + cmd->str_off, cmd->str_len,
                                        ctx->surf, k_et_bytes, k_et_bytes + 2, ctx->depth);
                     bp_kf_fin_texto(gs, ctx->surf); /* el bloque lleva su ET */
                 }
@@ -6441,7 +6463,8 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
             if (cmd->kind == BP_PBIN_STR || cmd->kind == BP_PBIN_STR_ARR) {
                 bool next_et = (ci + 1 < n_cmds && cmds[ci + 1].op_code == BP_OP2('E', 'T'));
                 if (next_et && bp_text_is_subpixel(gs)) break;
-                bp_draw_text_bytes(ctx->doc, gs, raw + cmd->str_off, cmd->str_len, ctx->surf,
+                const bp_relleno_ctx rel = bp_pbin_relleno(ctx);
+                bp_draw_text_bytes(ctx->doc, gs, &rel, raw + cmd->str_off, cmd->str_len, ctx->surf,
                                    next_et ? k_et_bytes : NULL, next_et ? (k_et_bytes + 2) : NULL, ctx->depth);
             }
             break;

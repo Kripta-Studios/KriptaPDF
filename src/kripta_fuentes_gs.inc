@@ -32,9 +32,17 @@ static void bp_kf_fin_texto(bp_gstate *gs, bp_surface *surf) {
 
 /* Pinta el contorno de una cadena (en el espacio de usuario) con el relleno y el trazo del estado. Con A70
  * activo se encola en sus bandas como cualquier trayecto; lo que no quepa se pinta aquí tras vaciar la cola.
- * Con el lienzo de BG1 pendiente, el relleno va a su lista de dibujo (bp_ld_texto). */
-static void bp_kf_pintar(const bp_gstate *gs, const bp_path *ruta, bool rellena, bool traza, double grosor,
-                         bp_surface *surf, int depth) {
+ * Con el lienzo de BG1 pendiente, el relleno va a su lista de dibujo (bp_ld_texto). Un relleno con patrón
+ * (de mosaico o de sombreado) lo pinta bp_paint_fill con el contorno de los glifos como zona, igual que un
+ * trayecto (9.3.6: el texto es un trayecto que se rellena). */
+static void bp_kf_pintar(bp_doc *doc, const bp_gstate *gs, const bp_relleno_ctx *rel, const bp_path *ruta,
+                         bool rellena, bool traza, double grosor, bp_surface *surf, int depth) {
+    if (rellena && gs->fill_cs == BP_CS_PATTERN && gs->fill_pat_name[0]) {
+        bp_paint_fill(doc, rel->arena, rel->rc, rel->fc, rel->resources, gs, ruta, false, rel->base_ctm, surf,
+                      rel->num_threads, depth);
+        rellena = false;
+        if (!traza) return;
+    }
 #ifdef KRIPTA_A70
     if (a70_tls) {
         a70_reg *r = a70_tls;
@@ -46,7 +54,7 @@ static void bp_kf_pintar(const bp_gstate *gs, const bp_path *ruta, bool rellena,
         }
         if (!rellena && !traza) return;
         a70_direct_begin(r, 4);
-        bp_kf_pintar(gs, ruta, rellena, traza, grosor, surf, depth);
+        bp_kf_pintar(doc, gs, rel, ruta, rellena, traza, grosor, surf, depth);
         a70_direct_end(r);
         return;
     }
@@ -81,8 +89,8 @@ static inline bool bp_kf_vertical(bp_doc *doc, bp_gstate *gs) {
 }
 
 /* Dibuja la cadena con la fuente actual (su programa incrustado o una cara del sistema) y avanza Tm. */
-static void bp_kf_dibujar(bp_doc *doc, bp_gstate *gs, const uint8_t *bytes, size_t len, bp_surface *surf,
-                          int depth) {
+static void bp_kf_dibujar(bp_doc *doc, bp_gstate *gs, const bp_relleno_ctx *rel, const uint8_t *bytes,
+                          size_t len, bp_surface *surf, int depth) {
     if (!bp_kf_actual(doc, gs)) return;
 
     int modo = gs->render_mode;
@@ -132,7 +140,7 @@ static void bp_kf_dibujar(bp_doc *doc, bp_gstate *gs, const uint8_t *bytes, size
         bp_path parte = ruta;
         parte.sub_len = bp_kf_gastar_ruta(doc, gs->ctm, &ruta, traza ? e.margen : 0.0, surf->w, surf->h);
         if (parte.sub_len < ruta.sub_len) parte.pt_len = ruta.subs[parte.sub_len].start;
-        if (parte.sub_len > 0) bp_kf_pintar(gs, &parte, rellena, traza, grosor, surf, depth);
+        if (parte.sub_len > 0) bp_kf_pintar(doc, gs, rel, &parte, rellena, traza, grosor, surf, depth);
     }
     if (recorta && lienzo && hubo) {
         bp_kf_recorte *r = &bp_kf_rec_tls;
