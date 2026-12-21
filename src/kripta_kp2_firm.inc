@@ -12,7 +12,7 @@
  *  - El contador sale de las marcas de vuelta, no de un vector.
  *  - Ventana de Brent creciente por carril (KP2_W0, KP2_WS), no fija de 64: ve periodos de cualquier longitud.
  *  - La trampa usa la cota de R2_JIT, solo para descartar; la decisión exacta la toma el intérprete de
- *    F1 (f1_ir_list, con el mismo seno f1_sin_fast que la ruta de referencia).
+ *    F1 (f1_ir_list, con el seno de libm, como el intérprete).
  *  - Al primer uso de cada tramo, autoprueba bit a bit contra el intérprete de F1 vuelta a vuelta (como
  *    r2_jit_probar); si algo no coincide, el tramo sigue por F2.
  * El paso que se reconoce (por la forma del IR, no por constantes ni número de vueltas):

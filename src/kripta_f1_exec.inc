@@ -12,10 +12,10 @@
  *    con igualdad de bits. Si se repite, lo que queda es periódico: se saltan los periodos enteros
  *    que caben y los contadores (huecos que solo suman constantes y nadie lee) avanzan lo medido en
  *    un periodo, solo si todo es entero y cabe en 2^53 (así la suma es exacta); el resto se ejecuta.
- * El IR hace las mismas operaciones que el intérprete (sin FMA, mismas guardas), salvo el seno:
+ * El IR hace las mismas operaciones que el intérprete (sin FMA, mismas guardas; sin y cos de libm con el
+ * mismo argumento en radianes).
  *
  * F1B (2026-12-19):
- *  - sin y cos propios y vectorizables (f1_sin_fast: pocos ULP de libm; no los mismos bits que libm);
  *  - R2 (Kripta Studios, 2026-12-19): Brent compara siempre los bits (antes, F1B_TOL=1e-9 admitía |a - b| <= 1e-9·|a|);
  *  - exactos: cota barata de |sin|,|cos| que descarta antes de calcular «c < sin·sin» (F1B_FILTRO),
  *    ventana de Brent con razón 9/8 (F1B_PWS), contador global de vueltas, instantáneas por
@@ -72,46 +72,18 @@ static double f1_op1(ir_op op, double a, double b) {
     }
 }
 
-/* sin y cos en grados propios, sin llamar a libm, para |x·π/180| <= 1e5.
- * Mismo argumento en radianes que el intérprete (x·π/180 redondeado), reducción de Cody y Waite en
- * tres partes con fma (no se puede reasociar) y los polinomios de fdlibm en |r| <= π/4: error de
- * pocos ULP frente a libm, no los mismos bits. Sin ramas: el compilador lo vectoriza (NEON en
- * arm64, AVX en x86). Fuera de rango, NaN o infinito: libm. */
 #ifndef F1B_PWS
 #define F1B_PWS 3
 #endif
 #ifndef F1B_FILTRO
 #define F1B_FILTRO 1
 #endif
-static inline double f1_sin_fast(double x, int cos_) {
-    double y = x * BP_PS_DEG_TO_RAD;
-    double k = floor(y * 0.63661977236758134308 + 0.5);
-    double r = fma(-k, 1.57079632673412561417e+00, y);
-    r = fma(-k, 6.07710050650619224932e-11, r);
-    r = fma(-k, 2.02226624879595063154e-21, r);
-    int64_t q = ((int64_t)k + cos_) & 3;
-    double z = r * r;
-    double sn = r + r * z * (-1.66666666666666324348e-01 + z * (8.33333333332248946124e-03 + z * (-1.98412698298579493134e-04 +
-                z * (2.75573137070700676789e-06 + z * (-2.50507602534068634195e-08 + z * 1.58969099521155010221e-10)))));
-    double cs = 1.0 - 0.5 * z + z * z * (4.16666666666666019037e-02 + z * (-1.38888888888741095749e-03 + z * (2.48015872894767294178e-05 +
-                z * (-2.75573143513906633035e-07 + z * (2.08757232129817482790e-09 + z * -1.13596475577881948265e-11)))));
-    double v = (q & 1) ? cs : sn;
-    return (q & 2) ? -v : v;
-}
-static inline bool f1_sin_fast_ok(double x) { return fabs(x * BP_PS_DEG_TO_RAD) <= 1e5; }
-
+/* sin y cos en grados, como el intérprete (libm sobre x·π/180 redondeado): los mismos bits. */
 static void f1_trig_all(double *restrict d, const double *x, int n, int cos_) {
-    int bad = 0;
-    for (int l = 0; l < n; l++) {
-        double a = x[l];
-        int ok = f1_sin_fast_ok(a);
-        bad += !ok;
-        d[l] = f1_sin_fast(ok ? a : 0.0, cos_);
-    }
-    if (bad) for (int l = 0; l < n; l++) if (!f1_sin_fast_ok(x[l])) d[l] = cos_ ? cos(x[l] * BP_PS_DEG_TO_RAD) : sin(x[l] * BP_PS_DEG_TO_RAD);
+    if (cos_) for (int l = 0; l < n; l++) d[l] = cos(x[l] * BP_PS_DEG_TO_RAD);
+    else for (int l = 0; l < n; l++) d[l] = sin(x[l] * BP_PS_DEG_TO_RAD);
 }
 static inline double f1_trig1(double a, int cos_) {
-    if (f1_sin_fast_ok(a)) return f1_sin_fast(a, cos_);
     return cos_ ? cos(a * BP_PS_DEG_TO_RAD) : sin(a * BP_PS_DEG_TO_RAD);
 }
 
