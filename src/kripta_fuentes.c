@@ -16,7 +16,6 @@
 #define KF_MAX_TOTAL_BYTES ((size_t)256u << 20)
 #define KF_TOTAL_POR_BYTE 4u
 #define KF_MAX_TOTAL_TOPE ((size_t)2u << 30)
-#define KF_MAX_FUENTES 4096                     /* diccionarios de fuente recordados por documento */
 #define KF_MAX_CACHE_GLIFOS ((size_t)48u << 20) /* contornos guardados por programa */
 #define KF_MAX_CACHE_PLANOS ((size_t)32u << 20) /* contornos aplanados guardados por documento */
 #define KF_MAX_CACHE_DOC ((size_t)512u << 20)   /* contornos guardados por documento */
@@ -140,6 +139,63 @@ struct bp_kf_fuente {
     double dw, dw2_vy, dw2_w1;
 };
 
+/* Índice de dispersión de claves de 64 bits (distintas de 0) a posiciones de una tabla: direccionamiento abierto
+ * con sondeo lineal, a lo sumo medio lleno. Los diccionarios de fuente y los programas de un documento de
+ * decenas de miles de páginas se buscan así en tiempo constante. */
+typedef struct kf_indice {
+    uint64_t *k;
+    int *v;
+    size_t cap; /* potencia de dos, o 0 */
+    size_t n;
+} kf_indice;
+
+static inline size_t kf_indice_hueco(const kf_indice *t, uint64_t k) {
+    size_t i = (size_t)((k * 0x9E3779B97F4A7C15ULL) >> 17) & (t->cap - 1);
+    while (t->k[i] != 0 && t->k[i] != k) i = (i + 1) & (t->cap - 1);
+    return i;
+}
+
+/* La posición guardada para k, o -1. */
+static int kf_indice_buscar(const kf_indice *t, uint64_t k) {
+    if (t->cap == 0) return -1;
+    size_t i = kf_indice_hueco(t, k);
+    return t->k[i] == k ? t->v[i] : -1;
+}
+
+/* Guarda k -> v (k no estaba); false sin memoria. */
+static bool kf_indice_poner(kf_indice *t, uint64_t k, int v) {
+    if (2 * (t->n + 1) > t->cap) {
+        kf_indice nt = {NULL, NULL, t->cap ? 2 * t->cap : 64, 0};
+        nt.k = (uint64_t *)calloc(nt.cap, sizeof(uint64_t));
+        nt.v = (int *)malloc(nt.cap * sizeof(int));
+        if (!nt.k || !nt.v) {
+            free(nt.k);
+            free(nt.v);
+            return false;
+        }
+        for (size_t i = 0; i < t->cap; i++) {
+            if (t->k[i] == 0) continue;
+            size_t j = kf_indice_hueco(&nt, t->k[i]);
+            nt.k[j] = t->k[i];
+            nt.v[j] = t->v[i];
+        }
+        nt.n = t->n;
+        free(t->k);
+        free(t->v);
+        *t = nt;
+    }
+    size_t i = kf_indice_hueco(t, k);
+    t->k[i] = k;
+    t->v[i] = v;
+    t->n++;
+    return true;
+}
+
+static void kf_indice_liberar(kf_indice *t) {
+    free(t->k);
+    free(t->v);
+}
+
 struct bp_kf_cache {
     pthread_mutex_t mu;
     struct {
@@ -147,8 +203,10 @@ struct bp_kf_cache {
         bp_kf_fuente *f;
     } *ent;
     int n, cap;
+    kf_indice ent_ind; /* clave -> posición en ent */
     kf_prog **progs;
     int n_progs, cap_progs;
+    kf_indice prog_ind; /* número de objeto del flujo -> posición en progs */
     size_t bytes;
     _Atomic size_t bytes_planos;
     _Atomic size_t bytes_glifos; /* contornos guardados, de todos los programas (KF_MAX_CACHE_DOC) */
@@ -271,7 +329,7 @@ static kf_prog *kf_prog_abrir(struct bp_kf_cache *c, kf_prog *p, const uint8_t *
 
 /* Hueco nuevo en la lista de programas del documento (obj_num 0: no viene de un flujo). */
 static kf_prog *kf_prog_nuevo(struct bp_kf_cache *c, int obj_num) {
-    if (c->n_progs >= KF_MAX_FUENTES) return NULL;
+    if (c->n_progs >= INT32_MAX / 2) return NULL;
     if (c->n_progs >= c->cap_progs) {
         int nc = c->cap_progs ? c->cap_progs * 2 : 16;
         kf_prog **np = (kf_prog **)realloc(c->progs, (size_t)nc * sizeof(*np));
@@ -283,16 +341,20 @@ static kf_prog *kf_prog_nuevo(struct bp_kf_cache *c, int obj_num) {
     if (!p) return NULL;
     p->obj_num = obj_num;
     p->planos_doc = &c->bytes_planos;
+    if (obj_num > 0 && !kf_indice_poner(&c->prog_ind, (uint64_t)obj_num, c->n_progs)) {
+        free(p);
+        return NULL;
+    }
     pthread_mutex_init(&p->mu, NULL);
+    c->bytes += sizeof(kf_prog);
     c->progs[c->n_progs++] = p;
     return p;
 }
 
 static kf_prog *kf_prog_de(struct bp_kf_cache *c, bp_doc *doc, bp_arena *arena, const bp_val *stm, int pista) {
     int num = stm->u.stream.obj_num;
-    for (int i = 0; i < c->n_progs; i++) {
-        if (c->progs[i]->obj_num == num && num > 0) return c->progs[i]->fp ? c->progs[i] : NULL;
-    }
+    int i = num > 0 ? kf_indice_buscar(&c->prog_ind, (uint64_t)num) : -1;
+    if (i >= 0) return c->progs[i]->fp ? c->progs[i] : NULL;
     kf_prog *p = kf_prog_nuevo(c, num); /* también los fallidos: no se reintenta en cada Tf */
     if (!p) return NULL;
     size_t n = 0;
@@ -1128,8 +1190,8 @@ static bp_kf_fuente *kf_cargar(struct bp_kf_cache *c, bp_doc *doc, bp_arena *are
     kfp_matriz(prog->fp, f->fm);
     if (compuesta) kf_cargar_compuesta(doc, arena, fd, cidf, f, tipo2);
     else kf_cargar_simple(doc, arena, fd, desc, f, es_tt);
-    /* cada diccionario Type0 lee su CMap, su /W y su /W2 aunque los comparta con otros: cuentan en el tope */
-    c->bytes += (size_t)(f->cmap.n + f->unicode.n) * sizeof(kf_rango) + (size_t)f->n_anchos * sizeof(kf_ancho) +
+    /* cada diccionario lee su CMap, su /W y su /W2 aunque los comparta con otros: cuentan en el tope */
+    c->bytes += sizeof(bp_kf_fuente) + (size_t)(f->cmap.n + f->unicode.n) * sizeof(kf_rango) + (size_t)f->n_anchos * sizeof(kf_ancho) +
                 (size_t)f->n_verts * sizeof(kf_vert) + f->n_c2g * sizeof(uint16_t);
     return f;
 }
@@ -1227,16 +1289,11 @@ const bp_kf_fuente *bp_kf_buscar(bp_doc *doc, const bp_val *resources, const cha
             int presu = 4096;
             clave = kf_huella(crudo, 0, 1469598103934665603ULL, &presu) & 0x7FFFFFFFFFFFFFFFULL;
         }
+        if (clave == 0) clave = 1; /* el 0 marca un hueco libre del índice */
         pthread_mutex_lock(&c->mu);
-        bool hallada = false;
-        for (int i = 0; i < c->n; i++) {
-            if (c->ent[i].clave == clave) {
-                f = c->ent[i].f;
-                hallada = true;
-                break;
-            }
-        }
-        if (!hallada && c->n < KF_MAX_FUENTES) {
+        int i = kf_indice_buscar(&c->ent_ind, clave);
+        if (i >= 0) f = c->ent[i].f;
+        else {
             bp_val *fd = bp_resolve(doc, &arena, crudo);
             bool invalida = false;
             f = kf_cargar(c, doc, &arena, fd, dir, &invalida);
@@ -1249,7 +1306,7 @@ const bp_kf_fuente *bp_kf_buscar(bp_doc *doc, const bp_val *resources, const cha
                     c->cap = ncap;
                 }
             }
-            if (c->n < c->cap) {
+            if (c->n < c->cap && kf_indice_poner(&c->ent_ind, clave, c->n)) {
                 c->ent[c->n].clave = clave;
                 c->ent[c->n].f = f; /* también NULL: «no se puede dibujar» se recuerda */
                 c->n++;
@@ -1289,6 +1346,8 @@ void bp_kf_cache_liberar(struct bp_kf_cache *c) {
     }
     kf_fuente_liberar(c->defecto);
     free(c->ent);
+    kf_indice_liberar(&c->ent_ind);
+    kf_indice_liberar(&c->prog_ind);
     for (int i = 0; i < c->n_progs; i++) kf_prog_liberar(c->progs[i]);
     free(c->progs);
     pthread_mutex_destroy(&c->mu);
