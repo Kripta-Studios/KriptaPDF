@@ -1272,6 +1272,18 @@ static void g60_recortar(const g60_tub *t, g60_ranura *r) {
     }
 }
 
+#if G60_X86
+/* Arranque: la zona k del plan (k = 0 es la cabeza, que cose el cosedor) mide (k + 1) / (2 * hilos) de la zona
+ * base, con 64 KiB como mínimo, hasta alcanzarla (o la zona ya ajustada a la razón del flujo). La cabeza sale así
+ * pronto y en partes cortas que se entregan en paralelo, y no en partes de una zona base entera que un solo hilo
+ * entrega en serie mientras el consumidor espera en orden. */
+static int64_t g60_zona_plan(const g60_tub *t, unsigned k) {
+    size_t z = t->zona_base / (2u * (size_t)t->hilos) * ((size_t)k + 1u);
+    if (z < 65536u) z = 65536u;
+    return (int64_t)(z < t->zona ? z : t->zona);
+}
+#endif
+
 static void g60_trabajar(g60_tub *t, int hilo) {
     const g60_cfg *cfg = t->cfg;
     pthread_mutex_lock(&t->m);
@@ -1308,7 +1320,12 @@ static void g60_trabajar(g60_tub *t, int hilo) {
                 r->estado = G60_DECODIFICANDO;
                 r->k = t->plan_fin;
                 r->nominal = t->plan_pos;
+#if G60_X86
+                const int64_t zk = g60_zona_plan(t, r->k + 1u);
+                r->fin_zona = t->plan_pos + zk < cfg->len ? t->plan_pos + zk : cfg->len;
+#else
                 r->fin_zona = t->plan_pos + (int64_t)t->zona < cfg->len ? t->plan_pos + (int64_t)t->zona : cfg->len;
+#endif
                 if (cfg->len - r->fin_zona < 4096) r->fin_zona = cfg->len;
                 t->plan_pos = r->fin_zona;
                 atomic_store(&r->ini, G60_INI_PEND);
@@ -1369,7 +1386,11 @@ static int g60_flujo(const g60_cfg *cfg, uint64_t *total_out) {
     t->nran = 2 * t->hilos + 2 * G60_RESERVA;
     for (int i = t->nran - 1; i >= 0; i--) t->libres[t->nlibres++] = i;
     t->bits = 16;
+#if G60_X86
+    t->plan_pos = 2 + g60_zona_plan(t, 0);
+#else
     t->plan_pos = 2 + (int64_t)t->zona;
+#endif
     t->coser_pend = 1;
     int rc = 0;
     t->zs = (g60_inf *)calloc(1, sizeof(g60_inf));
