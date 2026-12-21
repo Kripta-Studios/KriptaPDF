@@ -63,7 +63,11 @@ typedef struct ao_tub {
     uint64_t listo[AO_VENT];        /* j + 1 del trozo ya tokenizado en la ranura; 0 si no (bajo m) */
     _Atomic uint64_t sig;           /* siguiente trozo que reproduce el coordinador */
     pthread_mutex_t m;
-    pthread_cond_t c;
+    pthread_cond_t c;               /* el coordinador espera su trozo (listo, fin o err) */
+    pthread_cond_t cv;              /* los productores esperan sitio en la ventana (sig o parar) */
+    bool coord_espera;              /* el coordinador está en c (bajo m) */
+    int prod_esperan;               /* productores en cv (bajo m) */
+    uint64_t aviso;                 /* valor de sig en el último aviso a cv (bajo m) */
     int parar;                      /* el coordinador abandona */
     int fin;                        /* el conductor ha terminado */
     int rc;                         /* de g60_flujo */
@@ -78,7 +82,7 @@ static int ao_tokenizar(ao_tub *t, uint64_t j, size_t n) {
     pthread_mutex_lock(&t->m);
     if (e) t->err = 1;
     else t->listo[r] = j + 1u;
-    pthread_cond_broadcast(&t->c);
+    if (t->coord_espera) pthread_cond_signal(&t->c);
     pthread_mutex_unlock(&t->m);
     return e;
 }
@@ -94,8 +98,11 @@ static int ao_mapa8(void *vc, int hilo, uint64_t pos, const uint8_t *p, size_t n
         if (m > n) m = n;
         if (j >= atomic_load_explicit(&t->sig, memory_order_acquire) + t->W) {
             pthread_mutex_lock(&t->m);
-            while (!t->parar && j >= atomic_load_explicit(&t->sig, memory_order_acquire) + t->W)
-                pthread_cond_wait(&t->c, &t->m);
+            while (!t->parar && j >= atomic_load_explicit(&t->sig, memory_order_acquire) + t->W) {
+                t->prod_esperan++;
+                pthread_cond_wait(&t->cv, &t->m);
+                t->prod_esperan--;
+            }
             int sal = t->parar;
             pthread_mutex_unlock(&t->m);
             if (sal) return -1;
@@ -123,7 +130,7 @@ static void *ao_conductor(void *a) {
     t->rc = rc;
     t->total = tot;
     t->fin = 1;
-    pthread_cond_broadcast(&t->c);
+    pthread_cond_signal(&t->c);
     pthread_mutex_unlock(&t->m);
     return NULL;
 }
@@ -213,6 +220,7 @@ static int ao_tub_segmento(bp_k5_ctx *k, bp_doc *doc, const bp_cr_seg *sg, int n
         return 1;
     }
     pthread_cond_init(&t->c, NULL);
+    pthread_cond_init(&t->cv, NULL);
     /* Zonas como las de Galgo para flujos medianos: varias por hilo. Con la zona base de 1 MiB, G60 la acorta a
      * 2 MiB / razón y las partes caben en 4 * zona base, así que g60_recortar no libera las ranuras en cada parte
      * (con 256 KiB y razón 4 las liberaba siempre: 3,4 veces más fallos de página). */
@@ -243,6 +251,7 @@ static int ao_tub_segmento(bp_k5_ctx *k, bp_doc *doc, const bp_cr_seg *sg, int n
     pthread_attr_destroy(&at);
     if (lanz != 0) {
         pthread_cond_destroy(&t->c);
+        pthread_cond_destroy(&t->cv);
         pthread_mutex_destroy(&t->m);
         for (unsigned r = 0; r < t->W; r++) free(t->buf[r]);
         free(t);
@@ -253,7 +262,16 @@ static int ao_tub_segmento(bp_k5_ctx *k, bp_doc *doc, const bp_cr_seg *sg, int n
     for (uint64_t j = 0;; j++) {
         unsigned r = (unsigned)(j % t->W);
         pthread_mutex_lock(&t->m);
-        while (t->listo[r] != j + 1u && !t->fin && !t->err) pthread_cond_wait(&t->c, &t->m);
+        while (t->listo[r] != j + 1u && !t->fin && !t->err) {
+            /* Antes de dormir, que sigan los productores a los que la ventana ya deja pasar. */
+            if (t->prod_esperan > 0 && t->aviso != j) {
+                t->aviso = j;
+                pthread_cond_broadcast(&t->cv);
+            }
+            t->coord_espera = true;
+            pthread_cond_wait(&t->c, &t->m);
+            t->coord_espera = false;
+        }
         bool hay = t->listo[r] == j + 1u;
         pthread_mutex_unlock(&t->m);
         if (!hay) break;
@@ -263,13 +281,18 @@ static int ao_tub_segmento(bp_k5_ctx *k, bp_doc *doc, const bp_cr_seg *sg, int n
         t->listo[r] = 0;
         atomic_store_explicit(&t->sig, j + 1u, memory_order_release);
         if (rc_rep != 0) t->parar = 1;
-        pthread_cond_broadcast(&t->c);
+        /* Un productor parado por la ventana va W trozos por delante: despertarlo a cada trozo no adelanta nada
+         * y cuesta una llamada al sistema por productor. Se les avisa cada media ventana (y al abandonar). */
+        if (rc_rep != 0 || (t->prod_esperan > 0 && j + 1u - t->aviso >= t->W / 2u)) {
+            t->aviso = j + 1u;
+            pthread_cond_broadcast(&t->cv);
+        }
         pthread_mutex_unlock(&t->m);
         if (rc_rep != 0) break;
     }
     pthread_mutex_lock(&t->m);
     t->parar = 1;
-    pthread_cond_broadcast(&t->c);
+    pthread_cond_broadcast(&t->cv);
     pthread_mutex_unlock(&t->m);
     pthread_join(cond, NULL);
 
@@ -279,6 +302,7 @@ static int ao_tub_segmento(bp_k5_ctx *k, bp_doc *doc, const bp_cr_seg *sg, int n
     else if (k->consumed == 0 && t->rc == 1) res = 1;
     else res = 2;
     pthread_cond_destroy(&t->c);
+    pthread_cond_destroy(&t->cv);
     pthread_mutex_destroy(&t->m);
     for (unsigned r = 0; r < t->W; r++) free(t->buf[r]);
     free(t);
