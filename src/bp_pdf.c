@@ -2659,6 +2659,50 @@ bp_doc *bp_open_memory(const uint8_t *data, size_t len, char *err_buf, size_t er
     return open_common(doc, err_buf, err_cap);
 }
 
+/* Lo que se guarda de una página a otra no pasa de 1/16 de la memoria disponible (16 bytes por píxel). */
+static bool bp_lienzo_guardable(const bp_doc *doc, size_t npx) {
+    return doc->mem_budget_bytes == 0 || npx <= doc->mem_budget_bytes / 16u / (4u * sizeof(float));
+}
+
+/* La superficie float de la página queda en el documento para la siguiente: pedir y soltar cientos de MB en cada
+ * página cuesta volver a fallar todas sus páginas de memoria. Quien la toma la tiene en exclusiva (otra página
+ * dibujada a la vez pide la suya) y no puede dar por hecho nada de su contenido. Si se va a guardar, se pide para
+ * el cuadrado del lado mayor (como mucho, el doble de lo necesario): así sirve aunque la página siguiente cambie
+ * de formato u orientación, y lo que sobra no se toca ni ocupa memoria. */
+float *bp_lienzo_tomar(bp_doc *doc, int w, int h, size_t *cap) {
+    size_t npx = (size_t)w * (size_t)h;
+    pthread_mutex_lock(&doc->cache_mu);
+    float *p = doc->lienzo;
+    *cap = doc->lienzo_px;
+    doc->lienzo = NULL;
+    doc->lienzo_px = 0;
+    pthread_mutex_unlock(&doc->cache_mu);
+    if (p && *cap >= npx) return p;
+    free(p);
+    size_t lado = (size_t)(w > h ? w : h);
+    size_t holgado = lado * lado < npx * 2u ? lado * lado : npx * 2u;
+    if (bp_lienzo_guardable(doc, holgado)) {
+        *cap = holgado;
+        p = (float *)malloc(holgado * 4u * sizeof(float));
+        if (p) return p;
+    }
+    *cap = npx;
+    return (float *)malloc(npx * 4u * sizeof(float));
+}
+
+void bp_lienzo_dejar(bp_doc *doc, float *p, size_t cap) {
+    if (bp_lienzo_guardable(doc, cap)) {
+        pthread_mutex_lock(&doc->cache_mu);
+        if (!doc->lienzo) {
+            doc->lienzo = p;
+            doc->lienzo_px = cap;
+            p = NULL;
+        }
+        pthread_mutex_unlock(&doc->cache_mu);
+    }
+    free(p);
+}
+
 void bp_trim_caches(bp_doc *doc) {
     if (!doc) return;
     pthread_mutex_lock(&doc->cache_mu);
@@ -2674,6 +2718,9 @@ void bp_trim_caches(bp_doc *doc) {
         free(doc->sh_cache[i].rgba);
     }
     doc->sh_cache_len = 0;
+    free(doc->lienzo);
+    doc->lienzo = NULL;
+    doc->lienzo_px = 0;
     pthread_mutex_unlock(&doc->cache_mu);
     /* Fuera de cache_mu: cargar una fuente toma el cerrojo de la caché de fuentes y, dentro, cache_mu (al resolver
      * su diccionario o leer su programa); el orden es siempre ese. */
@@ -2709,6 +2756,7 @@ void bp_close(bp_doc *doc) {
         free(doc->sh_cache[i].rgba);
     }
     free(doc->sh_cache);
+    free(doc->lienzo);
 
     free(doc->font_dir);
     bp_kf_cache_liberar(doc->kf);

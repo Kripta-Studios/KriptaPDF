@@ -7542,8 +7542,8 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
     }
 
     int max_band_h = (hpx + n_bands - 1) / n_bands;
-    size_t band_cap_px = (size_t)wpx * (size_t)max_band_h;
-    float *rgba_f = (float *)malloc(band_cap_px * 4u * sizeof(float));
+    size_t rgba_cap = 0;
+    float *rgba_f = bp_lienzo_tomar(doc, wpx, max_band_h, &rgba_cap);
     if (!rgba_f) {
         free(stm_heap);
         bp_arena_free(&arena);
@@ -7591,7 +7591,7 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
         free(stream_data);
         free(stm_heap);
         bp_arena_free(&arena);
-        free(rgba_f);
+        bp_lienzo_dejar(doc, rgba_f, rgba_cap);
         if (doc->mem_budget_bytes > 0 && doc->mem_budget_bytes <= 48u * 1024u * 1024u) {
             bp_trim_caches(doc);
         }
@@ -7683,7 +7683,7 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
     free(bg1ld.it);
     if (bg1ld.sin_memoria) { /* alguna franja no tuvo memoria de trabajo: la página no está entera */
         bp_arena_free(&arena);
-        free(rgba_f);
+        bp_lienzo_dejar(doc, rgba_f, rgba_cap);
         return -1;
     }
     if (bg1ld.convertido) {
@@ -7726,7 +7726,7 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
     }
 
     bp_arena_free(&arena);
-    free(rgba_f);
+    bp_lienzo_dejar(doc, rgba_f, rgba_cap);
     if (doc->mem_budget_bytes > 0 && doc->mem_budget_bytes <= 48u * 1024u * 1024u) {
         bp_trim_caches(doc);
     }

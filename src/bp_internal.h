@@ -479,6 +479,9 @@ struct bp_doc {
     int sh_cache_len;
     int sh_cache_cap;
 
+    float *lienzo;             /* superficie float que dejó la última página (bajo cache_mu), NULL si no hay */
+    size_t lienzo_px;          /* píxeles que caben en lienzo */
+
     char *font_dir;            /* carpeta de fuentes del sistema pedida en bp_render_opts; NULL = la de siempre */
     int num_threads;
     size_t mem_budget_bytes;   /* Effective RAM budget (cgroup memory.max or host MemTotal) */
@@ -634,6 +637,8 @@ bp_val *bp_dict_get_resolved(bp_doc *doc, bp_arena *arena, const bp_val *d, cons
 int bp_resolve_page(bp_doc *doc, bp_arena *arena, int page_idx, bp_page_resolved *out);
 bool bp_read_rect(bp_doc *doc, bp_arena *arena, bp_val *arr, double out[4]);
 bool bp_read_matrix(bp_doc *doc, bp_arena *arena, bp_val *arr, bp_mat *out);
+float *bp_lienzo_tomar(bp_doc *doc, int w, int h, size_t *cap);
+void bp_lienzo_dejar(bp_doc *doc, float *p, size_t cap);
 
 /* kripta_cifra.c: MD5, SHA-256/384/512, RC4 y AES-128/256 en CBC, para el manejador de seguridad estándar */
 typedef struct bp_cf_md5_ctx {
