@@ -2977,7 +2977,7 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
         gs->leading = bp_op_num(ops, n_ops, n_ops - 1, 0.0);
         break;
     case BP_OP2('T', 'r'):
-        gs->render_mode = (int)bp_op_num(ops, n_ops, n_ops - 1, 0.0);
+        gs->render_mode = (int)bp_clampd(bp_op_num(ops, n_ops, n_ops - 1, 0.0), -1.0, 8.0);
         break;
     case BP_OP2('T', 's'):
         gs->text_rise = bp_op_num(ops, n_ops, n_ops - 1, 0.0);
@@ -3009,10 +3009,10 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
         break;
     /* q, Q, cm, w handled in hot switch */
     case BP_OP1('J'):
-        gs->line_cap = (int)bp_op_num(ops, n_ops, n_ops - 1, 0.0);
+        gs->line_cap = (int)bp_clampd(bp_op_num(ops, n_ops, n_ops - 1, 0.0), -1.0, 3.0);
         break;
     case BP_OP1('j'):
-        gs->line_join = (int)bp_op_num(ops, n_ops, n_ops - 1, 0.0);
+        gs->line_join = (int)bp_clampd(bp_op_num(ops, n_ops, n_ops - 1, 0.0), -1.0, 3.0);
         break;
     case BP_OP1('M'):
         gs->miter_limit = bp_op_num(ops, n_ops, n_ops - 1, 10.0);
