@@ -2430,6 +2430,12 @@ static void bp_path_bbox_dev(const bp_path *p, bp_mat ctm, double *ox0, double *
 #if defined(KRIPTA_B1) || defined(KRIPTA_GU1)
 /* BG1 (Kripta Studios, 2026-12-18): lienzo diferido de la página. */
 #include "kripta_bg1.inc"
+#else
+/* Sin lienzo diferido, el texto se pinta siempre en su sitio. */
+static inline void bp_ld_texto(const bp_gstate *gs, const bp_path *ruta, bool *rellena, bool traza, bp_surface *surf,
+                               int depth) {
+    (void)gs; (void)ruta; (void)rellena; (void)traza; (void)surf; (void)depth;
+}
 #endif
 #if defined(KRIPTA_C1)
 /* C1 (Kripta Studios, 2026-12-19): contexto del lote diferido de recortes. */
@@ -2650,7 +2656,7 @@ static void bp_t3_tf(bp_doc *doc, bp_arena *arena, bp_gstate *gs, const bp_val *
                      const bp_val *resources, int depth);
 
 static void bp_draw_text_bytes(bp_doc *doc, bp_gstate *gs, const uint8_t *bytes, size_t len,
-                               bp_surface *surf, const uint8_t *p_after, const uint8_t *end_buf) {
+                               bp_surface *surf, const uint8_t *p_after, const uint8_t *end_buf, int depth) {
     if (!bytes || len == 0) return;
     if (gs->t3_font) { /* Type3: cada glifo es un flujo de contenido (kripta_t3.inc) */
         bp_t3_show(doc, gs, bytes, len, surf);
@@ -2659,7 +2665,7 @@ static void bp_draw_text_bytes(bp_doc *doc, bp_gstate *gs, const uint8_t *bytes,
     if (p_after && bp_text_is_subpixel(gs) && bp_next_op_is_ET(p_after, end_buf)) {
         return;
     }
-    bp_kf_dibujar(doc, gs, bytes, len, surf);
+    bp_kf_dibujar(doc, gs, bytes, len, surf, depth);
 }
 
 /* ==================== Inline Image Skipping ==================== */
@@ -2983,7 +2989,7 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
         if (n_ops >= 1 && ops[n_ops - 1].kind == TOK_STR) {
             bp_draw_text_bytes(doc, gs,
                                tb->str_buf + ops[n_ops - 1].u.str.off,
-                               ops[n_ops - 1].u.str.len, surf, NULL, NULL);
+                               ops[n_ops - 1].u.str.len, surf, NULL, NULL, depth);
         }
         break;
     }
@@ -2997,7 +3003,7 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
             if (ops[n_ops - 1].kind == TOK_STR) {
                 bp_draw_text_bytes(doc, gs,
                                    tb->str_buf + ops[n_ops - 1].u.str.off,
-                                   ops[n_ops - 1].u.str.len, surf, NULL, NULL);
+                                   ops[n_ops - 1].u.str.len, surf, NULL, NULL, depth);
             }
         }
         break;
@@ -3807,7 +3813,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
         /* BG1: con el lienzo pendiente, todo operador que no sea diferible lo vacía antes. */
         {
             bp_bg1_lienzo *bg1 = bp_bg1_activo(surf, depth);
-            if (bg1 && !bp_bg1_diferible(op_code)) bp_bg1_vaciar(bg1, false);
+            if (bg1 && !bp_bg1_diferible(gs, op_code)) bp_bg1_vaciar(bg1, false);
         }
 #endif
 #if defined(KRIPTA_V4G)
@@ -4280,7 +4286,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                 }
                 bp_draw_text_bytes(doc, gs,
                                    tb.str_buf + ops[n_ops - 1].u.str.off,
-                                   ops[n_ops - 1].u.str.len, surf, p, end);
+                                   ops[n_ops - 1].u.str.len, surf, p, end, depth);
             }
             break;
         case BP_OP2('T', 'J'):
@@ -4296,7 +4302,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                         bp_draw_text_bytes(doc, gs,
                                            tb.str_buf + it->u.str.off,
                                            it->u.str.len, surf,
-                                           (k + 1 == cnt) ? p : NULL, end);
+                                           (k + 1 == cnt) ? p : NULL, end, depth);
                     } else if (it->kind == TOK_NUM) {
                         double tx = -(it->u.num / 1000.0) * gs->font_size * (gs->h_scale / 100.0);
                         bp_mat m_adv = {1.0, 0.0, 0.0, 1.0, tx, 0.0};
@@ -5028,7 +5034,7 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
             const uint8_t *pa = pp ? *pp : NULL;
             if (pa && bp_text_is_subpixel(gs) && bp_next_op_is_ET(pa, end)) return;
             bp_draw_text_bytes(ctx->doc, gs, ctx->tb.str_buf + ops[n_ops - 1].u.str.off,
-                               ops[n_ops - 1].u.str.len, ctx->surf, pa, end);
+                               ops[n_ops - 1].u.str.len, ctx->surf, pa, end, ctx->depth);
         }
         return;
     case BP_OP2('T', 'J'):
@@ -5041,7 +5047,7 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
                 bp_op_val *it = &ctx->tb.arr_buf[st + k];
                 if (it->kind == TOK_STR) {
                     bp_draw_text_bytes(ctx->doc, gs, ctx->tb.str_buf + it->u.str.off,
-                                       it->u.str.len, ctx->surf, (k + 1 == cnt) ? pa : NULL, end);
+                                       it->u.str.len, ctx->surf, (k + 1 == cnt) ? pa : NULL, end, ctx->depth);
                 } else if (it->kind == TOK_NUM) {
                     double tx = -(it->u.num / 1000.0) * gs->font_size * (gs->h_scale / 100.0);
                     bp_mat m_adv = {1.0, 0.0, 0.0, 1.0, tx, 0.0};
@@ -5769,7 +5775,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                     gs->tm = tm;
                     gs->tlm = tm;
                     bp_draw_text_bytes(ctx->doc, gs, raw + cmd->str_off, cmd->str_len,
-                                       ctx->surf, k_et_bytes, k_et_bytes + 2);
+                                       ctx->surf, k_et_bytes, k_et_bytes + 2, ctx->depth);
                     bp_kf_fin_texto(gs, ctx->surf); /* FUENTES: el bloque lleva su ET */
                 }
             }
@@ -6271,7 +6277,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                 bool next_et = (ci + 1 < n_cmds && cmds[ci + 1].op_code == BP_OP2('E', 'T'));
                 if (next_et && bp_text_is_subpixel(gs)) break;
                 bp_draw_text_bytes(ctx->doc, gs, raw + cmd->str_off, cmd->str_len, ctx->surf,
-                                   next_et ? k_et_bytes : NULL, next_et ? (k_et_bytes + 2) : NULL);
+                                   next_et ? k_et_bytes : NULL, next_et ? (k_et_bytes + 2) : NULL, ctx->depth);
             }
             break;
         default: {

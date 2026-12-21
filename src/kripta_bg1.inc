@@ -14,6 +14,8 @@
  *   - `f`/`F`/`f*`: el lote de rectángulos, el polígono de un píxel del intérprete, el relleno sólido sin
  *     recorte ni máscara suave que iría por la ruta estándar de bp_rast_fill_path y, con B1, el relleno con
  *     patrón de mosaico (con su máscara de recorte);
+ *   - texto que no es Type3 ni recorta (Tr 0..3): el relleno de cada cadena, como relleno sólido
+ *     (bp_kf_pintar); su trazo vacía antes el lienzo;
  *   - `Do` de un formulario sin recorte ni máscara suave: las composiciones que haría K0 con texturas de la
  *     caché (grabadora de FRANJAS, kripta_fijo_franjas.inc) o, en la ruta ajustada (formulario mayor que la
  *     caché), un lienzo hijo con el contenido del formulario.
@@ -110,8 +112,9 @@ static inline bp_bg1_lienzo *bp_bg1_activo(const bp_surface *surf, int depth) {
 }
 
 /* Operadores que pueden llegar con el lienzo pendiente: los que no leen ni escriben la superficie y los que
- * pintan solo a través de un gancho del lienzo. */
-static inline bool bp_bg1_diferible(uint32_t op) {
+ * pintan solo a través de un gancho del lienzo. Mostrar texto, si no es Type3 (sus CharProcs son contenido
+ * que pinta en su sitio) ni recorta (Tr 4..7: el recorte de ET); el resto del texto solo cambia el estado. */
+static inline bool bp_bg1_diferible(const bp_gstate *gs, uint32_t op) {
     switch (op) {
     case BP_OP1('m'): case BP_OP1('l'): case BP_OP1('c'): case BP_OP1('v'): case BP_OP1('y'):
     case BP_OP1('h'): case BP_OP2('r', 'e'):
@@ -125,6 +128,13 @@ static inline bool bp_bg1_diferible(uint32_t op) {
     case BP_OP2('M', 'P'): case BP_OP2('D', 'P'): case BP_OP2('B', 'X'): case BP_OP2('E', 'X'):
     case BP_OP1('S'): case BP_OP1('f'): case BP_OP1('F'): case BP_OP2('f', '*'): case BP_OP2('D', 'o'):
         return true;
+    case BP_OP2('B', 'T'): case BP_OP2('E', 'T'): case BP_OP2('T', 'f'): case BP_OP2('T', 'd'):
+    case BP_OP2('T', 'D'): case BP_OP2('T', 'm'): case BP_OP2('T', '*'): case BP_OP2('T', 'c'):
+    case BP_OP2('T', 'w'): case BP_OP2('T', 'z'): case BP_OP2('T', 'L'): case BP_OP2('T', 's'):
+    case BP_OP2('T', 'r'):
+        return true;
+    case BP_OP2('T', 'j'): case BP_OP2('T', 'J'): case BP_OP1('\''): case BP_OP1('"'):
+        return !gs->t3_font && !(gs->render_mode >= 4 && gs->render_mode <= 7);
     default:
         return false;
     }
@@ -221,6 +231,17 @@ static bool bp_ld_meter_relleno(bp_bg1_lienzo *ld, const bp_gstate *gs, const bp
     it->x1 = x1;
     ld->n++;
     return true;
+}
+
+/* LD1: una cadena de texto (bp_kf_pintar) con el lienzo pendiente. Su relleno va a la lista como cualquier
+ * relleno sólido, con los argumentos con que bp_kf_pintar llamaría a bp_rast_fill_path (no par, un hilo), y
+ * *rellena queda en false; si no se puede guardar, o si hay trazo, antes se vacía el lienzo. */
+static void bp_ld_texto(const bp_gstate *gs, const bp_path *ruta, bool *rellena, bool traza, bp_surface *surf,
+                        int depth) {
+    bp_bg1_lienzo *ld = bp_bg1_activo(surf, depth);
+    if (!ld) return;
+    if (*rellena && bp_ld_meter_relleno(ld, gs, ruta, false, 1)) *rellena = false;
+    if (*rellena || traza) bp_bg1_vaciar(ld, false);
 }
 
 /* LD1: el polígono de un píxel del intérprete (bp_composite_pixel en idx). */
