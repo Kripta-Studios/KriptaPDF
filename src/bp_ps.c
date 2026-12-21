@@ -407,6 +407,42 @@ static bool ps_try_parse_number(const char *tok, size_t len, double *out) {
     }
     if (*p != '\0') return false;
 
+    /* Redondeo correcto (Clinger) si la mantisa decimal cabe en 2^53 y la potencia de diez es exacta: así
+     * «0.845», «.8450» y «+0.845» dan el mismo double, que es el más cercano. Si no, la conversión rápida. */
+    {
+        static const double p10[23] = {1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11,
+                                       1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22};
+        const char *q = buf;
+        bool neg = (*q == '-');
+        if (*q == '+' || *q == '-') q++;
+        uint64_t m = 0;
+        int e10 = 0;
+        bool cabe = true;
+        for (; *q >= '0' && *q <= '9'; q++) {
+            if (m > (UINT64_C(1) << 53) / 10) cabe = false;
+            else m = m * 10u + (uint64_t)(*q - '0');
+        }
+        if (*q == '.') {
+            for (q++; *q >= '0' && *q <= '9'; q++) {
+                if (m > (UINT64_C(1) << 53) / 10) { cabe = false; break; }
+                m = m * 10u + (uint64_t)(*q - '0');
+                e10--;
+            }
+        }
+        if (cabe && (*q == 'e' || *q == 'E')) {
+            q++;
+            bool eneg = (*q == '-');
+            if (*q == '+' || *q == '-') q++;
+            int ev = 0;
+            for (; *q >= '0' && *q <= '9'; q++) if (ev < 1000) ev = ev * 10 + (*q - '0');
+            e10 += eneg ? -ev : ev;
+        }
+        if (cabe && m <= (UINT64_C(1) << 53) && e10 >= -22 && e10 <= 22) {
+            double v = (e10 >= 0) ? (double)m * p10[e10] : (double)m / p10[-e10];
+            *out = neg ? -v : v;
+            return true;
+        }
+    }
     const char *end = NULL;
     *out = bp_fast_atod(buf, &end);
     return end == buf + len;
