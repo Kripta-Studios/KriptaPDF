@@ -62,8 +62,9 @@
 #endif
 
 #define A70_BLOCK_BYTES ((size_t)1 << 20)
-#define A70_PUB_BYTES   ((size_t)128 << 10)
-#define A70_PUB_OPS     64u
+#define A70_PUB_OPS     64u   /* operaciones por publicación mientras todos los trabajadores pintan */
+#define A70_PUB_OPS_MAX 4096u /* ... y como mucho, mientras haya que despertar a alguno */
+#define A70_PUB_OP_LOG2 11    /* la publicación también se cierra a 2 KiB de registro por operación del lote */
 #define A70_PIX_RUN     512u
 #define A70_PUNTOS_RUN  4096u
 #define A70_MAX_PTS     65536
@@ -159,7 +160,7 @@ struct a70_reg {
     bool puntos_pend;       /* dots queued since the last PUNTOS_FIN */
     uint64_t seq;
     size_t unpub_bytes;
-    uint32_t unpub_ops;
+    uint32_t unpub_ops, pub_ops;
     /* shared, under mu */
     a70_blk *tail_blk;
     size_t tail_off;
@@ -177,7 +178,11 @@ static void a70_blk_free_locked(a70_reg *r, a70_blk *bk) {
     free(bk);
 }
 
-/* Make the log visible to the workers up to the current end. Closes the open pixel run. */
+/* Make the log visible to the workers up to the current end. Closes the open pixel run.
+ * El lote entre publicaciones se adapta a los trabajadores: publicar con alguno dormido obliga
+ * a despertarlo (una llamada al sistema), y un trabajador que duerme va al día con el
+ * coordinador, así que el lote se dobla hasta A70_PUB_OPS_MAX; cuando todos están pintando
+ * publicar no cuesta nada y el lote vuelve a A70_PUB_OPS. */
 static void a70_publish(a70_reg *r) {
     r->run = NULL;
     r->puntos = NULL;
@@ -185,7 +190,12 @@ static void a70_publish(a70_reg *r) {
     r->tail_blk = r->cur;
     r->tail_off = r->cur->used;
     r->tail_seq = r->seq;
-    if (r->n_waiting > 0) pthread_cond_broadcast(&r->cv_work);
+    if (r->n_waiting == 0) {
+        r->pub_ops = A70_PUB_OPS;
+    } else {
+        if (r->pub_ops < A70_PUB_OPS_MAX) r->pub_ops *= 2u;
+        pthread_cond_broadcast(&r->cv_work);
+    }
     pthread_mutex_unlock(&r->mu);
     r->unpub_bytes = 0;
     r->unpub_ops = 0;
@@ -270,7 +280,7 @@ static void a70_commit(a70_reg *r, void *rec) {
     r->seq++;
     r->unpub_bytes += h->size;
     r->unpub_ops++;
-    if (r->unpub_bytes >= A70_PUB_BYTES || r->unpub_ops >= A70_PUB_OPS) a70_publish(r);
+    if (r->unpub_ops >= r->pub_ops || r->unpub_bytes >> A70_PUB_OP_LOG2 >= r->pub_ops) a70_publish(r);
 }
 
 static void a70_direct_begin(a70_reg *r, int why) {
@@ -758,6 +768,7 @@ static a70_reg *a70_start(bp_doc *doc, bp_surface *surf, int num_threads, uint64
     r->surf = surf;
     r->nw = nw;
     r->budget = budget;
+    r->pub_ops = A70_PUB_OPS;
     pthread_mutex_init(&r->mu, NULL);
     pthread_cond_init(&r->cv_work, NULL);
     pthread_cond_init(&r->cv_prog, NULL);
