@@ -67,12 +67,14 @@ Q1T_INLINE bool q1_tex_fila(bp_surface *dst, const bp_surface *src, bp_mat m, co
         const uint32_t ir = a[0] * w00 + b[0] * w10 + c[0] * w01 + d[0] * w11;
         const uint32_t ig = a[1] * w00 + b[1] * w10 + c[1] * w01 + d[1] * w11;
         const uint32_t ib = a[2] * w00 + b[2] * w10 + c[2] * w01 + d[2] * w11;
+        /* Cocientes de enteros con ia > 0: nunca son negativos ni NaN y basta la cota de arriba (fminf es una
+         * instrucción; con bp_clampf, que también lleva el NaN a 0, la fila costaba bastante más). */
         const float inv = 1.0f / (float)ia;
-        const float sr = bp_clampf((float)ir * inv, 0.0f, 1.0f);
-        const float sg = bp_clampf((float)ig * inv, 0.0f, 1.0f);
-        const float sb = bp_clampf((float)ib * inv, 0.0f, 1.0f);
+        const float sr = fminf((float)ir * inv, 1.0f);
+        const float sg = fminf((float)ig * inv, 1.0f);
+        const float sb = fminf((float)ib * inv, 1.0f);
         const size_t di = row_di + (size_t)px;
-        float sa = bp_clampf(pa, 0.0f, 1.0f) * alpha;
+        float sa = fminf(pa, 1.0f) * alpha;
         if (has_smask) sa *= bp_clampf(smask_lum[di], 0.0f, 1.0f);
         if (sa <= 1e-7f) continue;
         if (!dst_premul) {

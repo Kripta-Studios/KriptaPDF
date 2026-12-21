@@ -2091,15 +2091,15 @@ static inline void bp_composite_accum_row(bp_surface *surf, int sy, int dx0, int
         if (surf->rgba8_direct && !surf->rgba) {
             uint8_t *d = surf->rgba8_direct + (size_t)(base + dx) * 4u;
             if (alpha >= 0.9999f && bm == BP_BM_NORMAL) {
-                d[0] = (uint8_t)(bp_clampf(r, 0.0f, 1.0f) * 255.0f + 0.5f);
-                d[1] = (uint8_t)(bp_clampf(g, 0.0f, 1.0f) * 255.0f + 0.5f);
-                d[2] = (uint8_t)(bp_clampf(b, 0.0f, 1.0f) * 255.0f + 0.5f);
+                d[0] = bp_canal8(r);
+                d[1] = bp_canal8(g);
+                d[2] = bp_canal8(b);
                 d[3] = 255u;
             } else {
                 float inv_a = 1.0f - alpha;
-                d[0] = (uint8_t)(bp_clampf(r * alpha + ((float)d[0] / 255.0f) * inv_a, 0.0f, 1.0f) * 255.0f + 0.5f);
-                d[1] = (uint8_t)(bp_clampf(g * alpha + ((float)d[1] / 255.0f) * inv_a, 0.0f, 1.0f) * 255.0f + 0.5f);
-                d[2] = (uint8_t)(bp_clampf(b * alpha + ((float)d[2] / 255.0f) * inv_a, 0.0f, 1.0f) * 255.0f + 0.5f);
+                d[0] = bp_canal8(r * alpha + ((float)d[0] / 255.0f) * inv_a);
+                d[1] = bp_canal8(g * alpha + ((float)d[1] / 255.0f) * inv_a);
+                d[2] = bp_canal8(b * alpha + ((float)d[2] / 255.0f) * inv_a);
                 d[3] = 255u;
             }
         } else {

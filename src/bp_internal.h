@@ -579,6 +579,13 @@ static inline double bp_clampd(double x, double lo, double hi) {
     return !(x >= lo) ? lo : (x > hi ? hi : x);
 }
 
+/* Un canal en [0, 1] a 0..255 redondeado; un NaN sale 0. fmaxf/fminf son una instrucción cada una y el bucle se
+ * vectoriza: con bp_clampf, la conversión a RGBA de una página de 773 x 1000 costaba unos 15 millones de
+ * instrucciones más. Para cualquier x el resultado es el de (uint8_t)(bp_clampf(x, 0, 1) * 255 + 0.5). */
+static inline uint8_t bp_canal8(float x) {
+    return (uint8_t)(fminf(fmaxf(x, 0.0f), 1.0f) * 255.0f + 0.5f);
+}
+
 /* Convierte a int una coordenada de dispositivo ya redondeada. Una matriz, una anchura o un inglete
  * desmesurados dan coordenadas fuera del rango de int (convertirlas es indefinido); se acotan a ±2^30, que el
  * recorte al lienzo deja igual. NaN va al límite inferior. */

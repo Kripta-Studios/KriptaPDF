@@ -4550,10 +4550,10 @@ static void *bp_conv_worker(void *arg) {
     uint8_t *d = j->dst + j->start_px * 4u;
     size_t n = j->end_px - j->start_px;
     for (size_t i = 0; i < n; i++) {
-        d[0] = (uint8_t)(bp_clampf(s[0], 0.0f, 1.0f) * 255.0f + 0.5f);
-        d[1] = (uint8_t)(bp_clampf(s[1], 0.0f, 1.0f) * 255.0f + 0.5f);
-        d[2] = (uint8_t)(bp_clampf(s[2], 0.0f, 1.0f) * 255.0f + 0.5f);
-        d[3] = (uint8_t)(bp_clampf(s[3], 0.0f, 1.0f) * 255.0f + 0.5f);
+        d[0] = bp_canal8(s[0]);
+        d[1] = bp_canal8(s[1]);
+        d[2] = bp_canal8(s[2]);
+        d[3] = bp_canal8(s[3]);
         s += 4;
         d += 4;
     }
@@ -7087,10 +7087,10 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
                     !bp_dict_get_resolved(doc, &arena, xobj->u.stream.dict, "SMask") &&
                     !bp_dict_get_resolved(doc, &arena, xobj->u.stream.dict, "Mask")) {
                     uint8_t bg8[4] = {
-                        (uint8_t)(bp_clampf(bg[0], 0.0f, 1.0f) * 255.0f + 0.5f),
-                        (uint8_t)(bp_clampf(bg[1], 0.0f, 1.0f) * 255.0f + 0.5f),
-                        (uint8_t)(bp_clampf(bg[2], 0.0f, 1.0f) * 255.0f + 0.5f),
-                        (uint8_t)(bp_clampf(bg[3], 0.0f, 1.0f) * 255.0f + 0.5f)
+                        bp_canal8(bg[0]),
+                        bp_canal8(bg[1]),
+                        bp_canal8(bg[2]),
+                        bp_canal8(bg[3])
                     };
                     size_t npx_d = (size_t)wpx * (size_t)hpx;
                     for (size_t i = 0; i < npx_d; i++) {
