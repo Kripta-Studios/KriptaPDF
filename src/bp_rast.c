@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* Contribución de optimización Kripta Studios (2026-12-18), K27:
- * solape lectura/raster de prefijos cerrados de triángulos finos (bp_k27.inc),
- * solo con -DKRIPTA_K27; sin la macro el código es K0. */
+/* Modificado por Kripta Studios (2026-12-21): sin la ruta de triángulos finos de kret 0.1.0 (try_fast_thin_fill,
+ * «Fast Path 2») ni su raster especulativo K27; esos rellenos van por OV2 o K0 (ver kripta_ov2.inc). */
 #ifdef __linux__
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
@@ -84,19 +83,7 @@ void bp_path_init(bp_path *p) {
     memset(p, 0, sizeof(*p));
 }
 
-#ifdef KRIPTA_K27
-struct bp_k27_spec;
-static void k27_release(struct bp_k27_spec *s);
-#endif
-
 void bp_path_reset(bp_path *p) {
-#ifdef KRIPTA_K27
-    if (p->k27) {
-        k27_release(p->k27);
-        p->k27 = NULL;
-    }
-    p->k27_mark = 0;
-#endif
     p->pt_len = 0;
     p->sub_len = 0;
     p->cur_x = 0.0;
@@ -105,12 +92,6 @@ void bp_path_reset(bp_path *p) {
 }
 
 void bp_path_free(bp_path *p) {
-#ifdef KRIPTA_K27
-    if (p->k27) {
-        k27_release(p->k27);
-        p->k27 = NULL;
-    }
-#endif
 #ifdef __linux__
     if (p->pts_mmap_bytes > 0 && p->pts) {
         munmap(p->pts, p->pts_mmap_bytes);
@@ -1027,704 +1008,6 @@ void bp_fijo_comp_surf_filas(bp_surface *dst, const bp_surface *src, const float
  * 3. Analytical AA Fill Rasterizer & Clip
  * ============================================================================ */
 
-/* Fast Path 2: Dense thin multi-subpath polygon fill (e.g. needle meshes) */
-typedef struct thin_tri {
-    float mx, my;
-    float ax, ay;
-    float inv_ax, inv_ay;
-    float s0, s1;
-    float twice_area;
-} thin_tri;
-
-typedef struct thin_extract_task {
-    const bp_path *path;
-    bp_mat ctm;
-    thin_tri *tris;
-    int w, h;
-    int s0, s1;
-} thin_extract_task;
-
-typedef struct thin_fill_shared {
-    const thin_tri *tris;
-    int num_tris;
-    float *area_buf;
-    bp_surface *surf;
-    const uint8_t *clip_mask;
-    float r, g, b, a;
-    bp_blend_mode bm;
-    int num_bands;
-    pthread_mutex_t mu;
-    int next_band;
-} thin_fill_shared;
-
-static inline void build_thin_tri(bp_pt p0, bp_pt p1, bp_pt p2, int w, int h, thin_tri *out) {
-    double d01 = (p1.x - p0.x) * (p1.x - p0.x) + (p1.y - p0.y) * (p1.y - p0.y);
-    double d12 = (p2.x - p1.x) * (p2.x - p1.x) + (p2.y - p1.y) * (p2.y - p1.y);
-    double d20 = (p0.x - p2.x) * (p0.x - p2.x) + (p0.y - p2.y) * (p0.y - p2.y);
-
-    bp_pt b0, b1, tip;
-    if (d01 <= d12 && d01 <= d20) {
-        b0 = p0; b1 = p1; tip = p2;
-    } else if (d12 <= d20) {
-        b0 = p1; b1 = p2; tip = p0;
-    } else {
-        b0 = p2; b1 = p0; tip = p1;
-    }
-
-    double twice_area = fabs((b1.x - b0.x) * (tip.y - b0.y) - (b1.y - b0.y) * (tip.x - b0.x));
-    if (twice_area <= 1e-12) {
-        out->twice_area = 0.0f;
-        return;
-    }
-
-    float mx = (float)(0.5 * (b0.x + b1.x));
-    float my = (float)(0.5 * (b0.y + b1.y));
-    float ax = (float)(tip.x - 0.5 * (b0.x + b1.x));
-    float ay = (float)(tip.y - 0.5 * (b0.y + b1.y));
-    float inv_ax = (fabsf(ax) > 1e-6f) ? (1.0f / ax) : 0.0f;
-    float inv_ay = (fabsf(ay) > 1e-6f) ? (1.0f / ay) : 0.0f;
-
-    float s0 = 0.0f, s1 = 1.0f;
-    float fw = (float)w, fh = (float)h;
-    if (inv_ay != 0.0f) {
-        float ya = (0.0f - my) * inv_ay;
-        float yb = (fh - my) * inv_ay;
-        if (ay < 0.0f) { float tmp = ya; ya = yb; yb = tmp; }
-        if (ya > s0) s0 = ya;
-        if (yb < s1) s1 = yb;
-        if (s0 >= s1) { out->twice_area = 0.0f; return; }
-    } else if (my < 0.0f || my >= fh) {
-        out->twice_area = 0.0f;
-        return;
-    }
-
-    if (inv_ax != 0.0f) {
-        float xa = (0.0f - mx) * inv_ax;
-        float xb = (fw - mx) * inv_ax;
-        if (ax < 0.0f) { float tmp = xa; xa = xb; xb = tmp; }
-        if (xa > s0) s0 = xa;
-        if (xb < s1) s1 = xb;
-        if (s0 >= s1) { out->twice_area = 0.0f; return; }
-    } else if (mx < 0.0f || mx >= fw) {
-        out->twice_area = 0.0f;
-        return;
-    }
-
-    out->mx = mx;
-    out->my = my;
-    out->ax = ax;
-    out->ay = ay;
-    out->inv_ax = inv_ax;
-    out->inv_ay = inv_ay;
-    out->s0 = s0;
-    out->s1 = s1;
-    out->twice_area = (float)twice_area;
-}
-
-static void *thin_extract_worker(void *arg) {
-    thin_extract_task *t = (thin_extract_task *)arg;
-    const bp_path *path = t->path;
-    bp_mat m = t->ctm;
-    thin_tri *tris = t->tris;
-    int w = t->w, h = t->h;
-    for (int si = t->s0; si < t->s1; si++) {
-        const bp_subpath *sub = &path->subs[si];
-        bp_pt sp0 = path->pts[sub->start + 0];
-        bp_pt sp1 = path->pts[sub->start + 1];
-        bp_pt sp2 = path->pts[sub->start + 2];
-        bp_pt p0 = {m.a * sp0.x + m.c * sp0.y + m.e, m.b * sp0.x + m.d * sp0.y + m.f};
-        bp_pt p1 = {m.a * sp1.x + m.c * sp1.y + m.e, m.b * sp1.x + m.d * sp1.y + m.f};
-        bp_pt p2 = {m.a * sp2.x + m.c * sp2.y + m.e, m.b * sp2.x + m.d * sp2.y + m.f};
-        build_thin_tri(p0, p1, p2, w, h, &tris[si]);
-    }
-    return NULL;
-}
-
-static inline void thin_raster_tri(const thin_tri * restrict tri, float * restrict abuf,
-                                   int w, int y0, int y1) {
-    float ta = tri->twice_area;
-    if (ta <= 0.0f) return;
-
-    float my = tri->my;
-    float ay = tri->ay;
-    float inv_ay = tri->inv_ay;
-    float s0 = tri->s0;
-    float s1 = tri->s1;
-    const float fy0 = (float)y0, fy1 = (float)y1;
-    const int band_h = y1 - y0;
-
-    if (inv_ay != 0.0f) {
-        float ya = (fy0 - my) * inv_ay;
-        float yb = (fy1 - my) * inv_ay;
-        if (ay < 0.0f) { float tmp = ya; ya = yb; yb = tmp; }
-        if (ya > s0) s0 = ya;
-        if (yb < s1) s1 = yb;
-        if (s0 >= s1) return;
-    } else if (my < fy0 || my >= fy1) {
-        return;
-    }
-
-    float mx = tri->mx;
-    float ax = tri->ax;
-    float inv_ax = tri->inv_ax;
-
-    if (fabsf(ay) >= fabsf(ax)) {
-        int step_y = (ay >= 0.0f) ? 1 : -1;
-        int iy_a = (int)floorf(my + s0 * ay);
-        int iy_b = (int)floorf(my + s1 * ay);
-        if (iy_a < y0) iy_a = y0; else if (iy_a >= y1) iy_a = y1 - 1;
-        if (iy_b < y0) iy_b = y0; else if (iy_b >= y1) iy_b = y1 - 1;
-        int nrows = (ay >= 0.0f) ? (iy_b - iy_a + 1) : (iy_a - iy_b + 1);
-        float ds_step = fabsf(inv_ay);
-        float s_cur = (ay >= 0.0f) ? (((float)iy_a - my) * inv_ay)
-                                   : (((float)(iy_a + 1) - my) * inv_ay);
-        float dx_step = ax * ds_step;
-        float x_cur = mx + s_cur * ax;
-        float w_full = ta * ds_step * (1.0f - s_cur - 0.5f * ds_step);
-        float dw_full = ta * ds_step * ds_step;
-        ptrdiff_t row_step = (ptrdiff_t)step_y * (ptrdiff_t)w;
-        float * restrict aptr = abuf + (size_t)iy_a * (size_t)w;
-
-        /* Peel first row r = 0 */
-        {
-            float s_nxt = s_cur + ds_step;
-            float x_nxt = x_cur + dx_step;
-            float sa = (s_cur > s0) ? s_cur : s0;
-            float sb = (s_nxt < s1) ? s_nxt : s1;
-            if (sb > sa) {
-                float xa = (sa == s_cur) ? x_cur : (mx + sa * ax);
-                float xb = (sb == s_nxt) ? x_nxt : (mx + sb * ax);
-                int ixa = (int)floorf(xa), ixb = (int)floorf(xb);
-                if (ixa == ixb) {
-                    if ((unsigned)ixa < (unsigned)w)
-                        aptr[ixa] += ta * (sb - sa) * (1.0f - 0.5f * (sa + sb));
-                } else {
-                    float sm = ((float)(ixa > ixb ? ixa : ixb) - mx) * inv_ax;
-                    float wt = ta * (sb - sa) * (1.0f - 0.5f * (sa + sb));
-                    float w1 = ta * (sm - sa) * (1.0f - 0.5f * (sa + sm));
-                    if ((unsigned)ixa < (unsigned)w) aptr[ixa] += w1;
-                    if ((unsigned)ixb < (unsigned)w) aptr[ixb] += (wt - w1);
-                }
-            }
-            if (nrows == 1) return;
-            s_cur = s_nxt;
-            x_cur = x_nxt;
-            w_full -= dw_full;
-            aptr += row_step;
-        }
-
-        /* Interior rows r = 1 .. nrows - 2 */
-        if (nrows > 2) {
-            float x_end = x_cur + (float)(nrows - 2) * dx_step;
-            bool in_x = (x_cur >= 0.0f && x_cur < (float)w && x_end >= 0.0f && x_end < (float)w);
-            int64_t x_fp = (int64_t)(x_cur * 65536.0f);
-            int64_t dx_fp = (int64_t)(dx_step * 65536.0f);
-            int ixa = (int)(x_fp >> 16);
-            if (in_x) {
-                for (int r = 1; r < nrows - 1; r++) {
-                    int64_t x_nxt_fp = x_fp + dx_fp;
-                    int ixb = (int)(x_nxt_fp >> 16);
-                    if (ixa == ixb) {
-                        aptr[ixa] += w_full;
-                    } else {
-                        float xc = (float)x_fp * (1.0f / 65536.0f);
-                        float ds1 = ((float)(ixa > ixb ? ixa : ixb) - xc) * inv_ax;
-                        float w1 = ta * ds1 * (1.0f - s_cur - 0.5f * ds1);
-                        aptr[ixa] += w1;
-                        aptr[ixb] += (w_full - w1);
-                        ixa = ixb;
-                    }
-                    s_cur += ds_step;
-                    x_fp = x_nxt_fp;
-                    w_full -= dw_full;
-                    aptr += row_step;
-                }
-            } else {
-                for (int r = 1; r < nrows - 1; r++) {
-                    int64_t x_nxt_fp = x_fp + dx_fp;
-                    int ixb = (int)(x_nxt_fp >> 16);
-                    if (ixa == ixb) {
-                        if ((unsigned)ixa < (unsigned)w) aptr[ixa] += w_full;
-                    } else {
-                        float xc = (float)x_fp * (1.0f / 65536.0f);
-                        float ds1 = ((float)(ixa > ixb ? ixa : ixb) - xc) * inv_ax;
-                        float w1 = ta * ds1 * (1.0f - s_cur - 0.5f * ds1);
-                        if ((unsigned)ixa < (unsigned)w) aptr[ixa] += w1;
-                        if ((unsigned)ixb < (unsigned)w) aptr[ixb] += (w_full - w1);
-                        ixa = ixb;
-                    }
-                    s_cur += ds_step;
-                    x_fp = x_nxt_fp;
-                    w_full -= dw_full;
-                    aptr += row_step;
-                }
-            }
-            x_cur = (float)x_fp * (1.0f / 65536.0f);
-        }
-
-        /* Peel last row r = nrows - 1 */
-        {
-            float s_nxt = s_cur + ds_step;
-            float x_nxt = x_cur + dx_step;
-            float sa = (s_cur > s0) ? s_cur : s0;
-            float sb = (s_nxt < s1) ? s_nxt : s1;
-            if (sb > sa) {
-                float xa = (sa == s_cur) ? x_cur : (mx + sa * ax);
-                float xb = (sb == s_nxt) ? x_nxt : (mx + sb * ax);
-                int ix0 = (int)floorf(xa), ix1 = (int)floorf(xb);
-                if (ix0 == ix1) {
-                    if ((unsigned)ix0 < (unsigned)w)
-                        aptr[ix0] += ta * (sb - sa) * (1.0f - 0.5f * (sa + sb));
-                } else {
-                    float sm = ((float)(ix0 > ix1 ? ix0 : ix1) - mx) * inv_ax;
-                    float wt = ta * (sb - sa) * (1.0f - 0.5f * (sa + sb));
-                    float w1 = ta * (sm - sa) * (1.0f - 0.5f * (sa + sm));
-                    if ((unsigned)ix0 < (unsigned)w) aptr[ix0] += w1;
-                    if ((unsigned)ix1 < (unsigned)w) aptr[ix1] += (wt - w1);
-                }
-            }
-        }
-    } else {
-        int step_x = (ax >= 0.0f) ? 1 : -1;
-        int ix_a = (int)floorf(mx + s0 * ax);
-        int ix_b = (int)floorf(mx + s1 * ax);
-        if (ix_a < 0) ix_a = 0; else if (ix_a >= w) ix_a = w - 1;
-        if (ix_b < 0) ix_b = 0; else if (ix_b >= w) ix_b = w - 1;
-        int ncols = (ax >= 0.0f) ? (ix_b - ix_a + 1) : (ix_a - ix_b + 1);
-        float ds_step = fabsf(inv_ax);
-        float s_cur = (ax >= 0.0f) ? (((float)ix_a - mx) * inv_ax)
-                                   : (((float)(ix_a + 1) - mx) * inv_ax);
-        float dy_step = ay * ds_step;
-        float y_cur = my + s_cur * ay;
-        float w_full = ta * ds_step * (1.0f - s_cur - 0.5f * ds_step);
-        float dw_full = ta * ds_step * ds_step;
-        int ix = ix_a;
-
-        /* Peel first col c = 0 */
-        {
-            float s_nxt = s_cur + ds_step;
-            float y_nxt = y_cur + dy_step;
-            float sa = (s_cur > s0) ? s_cur : s0;
-            float sb = (s_nxt < s1) ? s_nxt : s1;
-            if (sb > sa) {
-                float ya = (sa == s_cur) ? y_cur : (my + sa * ay);
-                float yb = (sb == s_nxt) ? y_nxt : (my + sb * ay);
-                int iya = (int)floorf(ya), iyb = (int)floorf(yb);
-                if (iya == iyb) {
-                    if ((unsigned)(iya - y0) < (unsigned)band_h)
-                        abuf[(size_t)iya * (size_t)w + (size_t)ix] +=
-                            ta * (sb - sa) * (1.0f - 0.5f * (sa + sb));
-                } else {
-                    float sm = ((float)(iya > iyb ? iya : iyb) - my) * inv_ay;
-                    float wt = ta * (sb - sa) * (1.0f - 0.5f * (sa + sb));
-                    float w1 = ta * (sm - sa) * (1.0f - 0.5f * (sa + sm));
-                    if ((unsigned)(iya - y0) < (unsigned)band_h)
-                        abuf[(size_t)iya * (size_t)w + (size_t)ix] += w1;
-                    if ((unsigned)(iyb - y0) < (unsigned)band_h)
-                        abuf[(size_t)iyb * (size_t)w + (size_t)ix] += (wt - w1);
-                }
-            }
-            if (ncols == 1) return;
-            s_cur = s_nxt;
-            y_cur = y_nxt;
-            w_full -= dw_full;
-            ix += step_x;
-        }
-
-        /* Interior cols c = 1 .. ncols - 2 */
-        if (ncols > 2) {
-            float y_end = y_cur + (float)(ncols - 2) * dy_step;
-            bool in_y = (y_cur >= fy0 && y_cur < fy1 && y_end >= fy0 && y_end < fy1);
-            int64_t y_fp = (int64_t)(y_cur * 65536.0f);
-            int64_t dy_fp = (int64_t)(dy_step * 65536.0f);
-            int iya = (int)(y_fp >> 16);
-            size_t row_off = (size_t)iya * (size_t)w;
-            if (in_y) {
-                for (int c = 1; c < ncols - 1; c++) {
-                    int64_t y_nxt_fp = y_fp + dy_fp;
-                    int iyb = (int)(y_nxt_fp >> 16);
-                    if (iya == iyb) {
-                        abuf[row_off + (size_t)ix] += w_full;
-                    } else {
-                        float yc = (float)y_fp * (1.0f / 65536.0f);
-                        float ds1 = ((float)(iya > iyb ? iya : iyb) - yc) * inv_ay;
-                        float w1 = ta * ds1 * (1.0f - s_cur - 0.5f * ds1);
-                        abuf[row_off + (size_t)ix] += w1;
-                        size_t row_off_b = (size_t)iyb * (size_t)w;
-                        abuf[row_off_b + (size_t)ix] += (w_full - w1);
-                        iya = iyb;
-                        row_off = row_off_b;
-                    }
-                    s_cur += ds_step;
-                    y_fp = y_nxt_fp;
-                    w_full -= dw_full;
-                    ix += step_x;
-                }
-            } else {
-                for (int c = 1; c < ncols - 1; c++) {
-                    int64_t y_nxt_fp = y_fp + dy_fp;
-                    int iyb = (int)(y_nxt_fp >> 16);
-                    if (iya == iyb) {
-                        if ((unsigned)(iya - y0) < (unsigned)band_h)
-                            abuf[row_off + (size_t)ix] += w_full;
-                    } else {
-                        float yc = (float)y_fp * (1.0f / 65536.0f);
-                        float ds1 = ((float)(iya > iyb ? iya : iyb) - yc) * inv_ay;
-                        float w1 = ta * ds1 * (1.0f - s_cur - 0.5f * ds1);
-                        if ((unsigned)(iya - y0) < (unsigned)band_h)
-                            abuf[row_off + (size_t)ix] += w1;
-                        size_t row_off_b = (size_t)iyb * (size_t)w;
-                        if ((unsigned)(iyb - y0) < (unsigned)band_h)
-                            abuf[row_off_b + (size_t)ix] += (w_full - w1);
-                        iya = iyb;
-                        row_off = row_off_b;
-                    }
-                    s_cur += ds_step;
-                    y_fp = y_nxt_fp;
-                    w_full -= dw_full;
-                    ix += step_x;
-                }
-            }
-            y_cur = (float)y_fp * (1.0f / 65536.0f);
-        }
-
-        /* Peel last col c = ncols - 1 */
-        {
-            float s_nxt = s_cur + ds_step;
-            float y_nxt = y_cur + dy_step;
-            float sa = (s_cur > s0) ? s_cur : s0;
-            float sb = (s_nxt < s1) ? s_nxt : s1;
-            if (sb > sa) {
-                float ya = (sa == s_cur) ? y_cur : (my + sa * ay);
-                float yb = (sb == s_nxt) ? y_nxt : (my + sb * ay);
-                int iy0 = (int)floorf(ya), iy1 = (int)floorf(yb);
-                if (iy0 == iy1) {
-                    if ((unsigned)(iy0 - y0) < (unsigned)band_h)
-                        abuf[(size_t)iy0 * (size_t)w + (size_t)ix] +=
-                            ta * (sb - sa) * (1.0f - 0.5f * (sa + sb));
-                } else {
-                    float sm = ((float)(iy0 > iy1 ? iy0 : iy1) - my) * inv_ay;
-                    float wt = ta * (sb - sa) * (1.0f - 0.5f * (sa + sb));
-                    float w1 = ta * (sm - sa) * (1.0f - 0.5f * (sa + sm));
-                    if ((unsigned)(iy0 - y0) < (unsigned)band_h)
-                        abuf[(size_t)iy0 * (size_t)w + (size_t)ix] += w1;
-                    if ((unsigned)(iy1 - y0) < (unsigned)band_h)
-                        abuf[(size_t)iy1 * (size_t)w + (size_t)ix] += (wt - w1);
-                }
-            }
-        }
-    }
-}
-
-static void thin_composite_band(const float * restrict abuf, bp_surface *surf,
-                                const uint8_t *clip_mask, float r, float g, float b, float a,
-                                bp_blend_mode bm, int y0, int y1) {
-    const int w = surf->w;
-    if (!clip_mask && !surf->premul && bm == BP_BM_NORMAL) {
-        float *rgba = surf->rgba;
-        for (int y = y0; y < y1; y++) {
-            size_t row = (size_t)y * (size_t)w;
-            for (int x = 0; x < w; x++) {
-                size_t idx = row + (size_t)x;
-                float area = abuf[idx];
-                if (area <= 1e-6f) continue;
-                float cov = 1.0f - expf(-area);
-                if (cov > 1e-6f) {
-                    composite_straight_px(&rgba[idx * 4], r, g, b, a * cov, BP_BM_NORMAL);
-                }
-            }
-        }
-    } else {
-        for (int y = y0; y < y1; y++) {
-            size_t row = (size_t)y * (size_t)w;
-            for (int x = 0; x < w; x++) {
-                size_t idx = row + (size_t)x;
-                float area = abuf[idx];
-                if (area <= 1e-6f) continue;
-                if (clip_mask && !clip_mask[idx]) continue;
-                float cov = 1.0f - expf(-area);
-                if (cov > 1e-6f) {
-                    if (!surf->premul) {
-                        composite_straight_px(&surf->rgba[idx * 4], r, g, b, a * cov, bm);
-                    } else {
-                        bp_composite_pixel(surf, (int)idx, r, g, b, a * cov, bm);
-                    }
-                }
-            }
-        }
-    }
-}
-
-static void thin_fill_band(const thin_fill_shared *sh, int y0, int y1) {
-    const thin_tri * restrict tris = sh->tris;
-    const int n_tris = sh->num_tris;
-    float * restrict abuf = sh->area_buf;
-    const int w = sh->surf->w;
-
-    for (int ti = 0; ti < n_tris; ti++) {
-        thin_raster_tri(&tris[ti], abuf, w, y0, y1);
-    }
-    thin_composite_band(abuf, sh->surf, sh->clip_mask, sh->r, sh->g, sh->b, sh->a, sh->bm, y0, y1);
-}
-
-static void *thin_fill_worker(void *arg) {
-    thin_fill_shared *sh = (thin_fill_shared *)arg;
-    int h = sh->surf->h;
-    int nb = sh->num_bands;
-    for (;;) {
-        pthread_mutex_lock(&sh->mu);
-        int idx = sh->next_band++;
-        pthread_mutex_unlock(&sh->mu);
-        if (idx >= nb) break;
-        int mid = nb / 2;
-        int b = (idx & 1) ? (mid - 1 - (idx >> 1)) : (mid + (idx >> 1));
-        int y0 = (int)((int64_t)h * b / nb);
-        int y1 = (int)((int64_t)h * (b + 1) / nb);
-        if (y1 > y0) thin_fill_band(sh, y0, y1);
-    }
-    return NULL;
-}
-
-#ifdef KRIPTA_K27
-#include "bp_k27.inc"
-#endif
-
-static bool try_fast_thin_fill(const bp_path *path, bp_mat ctm,
-                               float r, float g, float b, float a, bp_blend_mode bm,
-                               const uint8_t *clip_mask, bp_surface *surf, int num_threads) {
-    if (path->sub_len < 1000) return false;
-
-    int sample_n = path->sub_len < 64 ? path->sub_len : 64;
-    double sum_area = 0.0, sum_perim = 0.0;
-    bp_pt stack_pts[64];
-
-    for (int si = 0; si < sample_n; si++) {
-        const bp_subpath *sub = &path->subs[si];
-        int cnt = BP_SUB_COUNT(sub);
-        if (cnt < 3 || cnt > 64) continue;
-        for (int i = 0; i < cnt; i++) {
-            bp_pt sp = path->pts[sub->start + i];
-            bp_mat_apply(ctm, sp.x, sp.y, &stack_pts[i].x, &stack_pts[i].y);
-        }
-        double a2 = 0.0, perim = 0.0;
-        for (int i = 0; i < cnt; i++) {
-            int j = (i + 1 == cnt) ? 0 : i + 1;
-            a2 += stack_pts[i].x * stack_pts[j].y - stack_pts[j].x * stack_pts[i].y;
-            perim += hypot(stack_pts[j].x - stack_pts[i].x, stack_pts[j].y - stack_pts[i].y);
-        }
-        sum_area += 0.5 * fabs(a2);
-        sum_perim += perim;
-    }
-
-    if (sum_perim <= 1e-9) return false;
-    double avg_thick = 2.0 * sum_area / sum_perim;
-    if (avg_thick >= 0.5) return false;
-
-    int total_tris = 0;
-    bool all_simple_tris = true;
-    for (int si = 0; si < path->sub_len; si++) {
-        int cnt = BP_SUB_COUNT(&path->subs[si]);
-        if (cnt < 3) continue;
-        if (cnt == 3) {
-            total_tris++;
-        } else if (cnt == 4) {
-            const bp_pt *pts = &path->pts[path->subs[si].start];
-            if (fabs(pts[3].x - pts[0].x) < 1e-9 && fabs(pts[3].y - pts[0].y) < 1e-9) {
-                total_tris++;
-            } else {
-                all_simple_tris = false;
-                total_tris += 2;
-            }
-        } else {
-            all_simple_tris = false;
-            total_tris += (cnt - 2);
-        }
-    }
-    if (total_tris == 0) return true;
-    if (total_tris != path->sub_len) all_simple_tris = false;
-
-    int nt = num_threads > 1 ? num_threads : 1;
-    if (nt > 64) nt = 64;
-
-#ifdef KRIPTA_K27
-    /* K0 has now fixed the route for this exact fill. Use the speculative
-     * area buffer only for the multi-threaded all_simple_tris route with the
-     * same ctm/size/thread count; otherwise discard and run K0 untouched. */
-    if (path->k27) {
-        if (all_simple_tris && nt > 1 &&
-            k27_finish(path, ctm, num_threads, r, g, b, a, bm, clip_mask, surf)) {
-            return true;
-        }
-        k27_shutdown(path->k27, K27_WHY_FILL);
-    }
-#endif
-
-    int w = surf->w, h = surf->h;
-    float *area_buf = (float *)calloc((size_t)w * (size_t)h, sizeof(float));
-    if (!area_buf) return false;
-
-    /* Single-threaded / low-RAM streaming path: rasterize each thin triangle
-     * directly into area_buf without allocating a multi-megabyte thin_tri array. */
-    if (nt == 1) {
-        bp_pt *heap_pts = NULL;
-        int heap_cap = 0;
-        for (int si = 0; si < path->sub_len; si++) {
-            const bp_subpath *sub = &path->subs[si];
-            int cnt = BP_SUB_COUNT(sub);
-            if (cnt < 3) continue;
-            if (all_simple_tris || cnt == 3) {
-                bp_pt sp0 = path->pts[sub->start + 0];
-                bp_pt sp1 = path->pts[sub->start + 1];
-                bp_pt sp2 = path->pts[sub->start + 2];
-                bp_pt p0 = {ctm.a * sp0.x + ctm.c * sp0.y + ctm.e, ctm.b * sp0.x + ctm.d * sp0.y + ctm.f};
-                bp_pt p1 = {ctm.a * sp1.x + ctm.c * sp1.y + ctm.e, ctm.b * sp1.x + ctm.d * sp1.y + ctm.f};
-                bp_pt p2 = {ctm.a * sp2.x + ctm.c * sp2.y + ctm.e, ctm.b * sp2.x + ctm.d * sp2.y + ctm.f};
-                thin_tri tr;
-                build_thin_tri(p0, p1, p2, w, h, &tr);
-                thin_raster_tri(&tr, area_buf, w, 0, h);
-            } else {
-                bp_pt *dpts = stack_pts;
-                if (cnt > 64) {
-                    if (cnt > heap_cap) {
-                        free(heap_pts);
-                        heap_pts = (bp_pt *)malloc((size_t)cnt * sizeof(bp_pt));
-                        if (!heap_pts) continue;
-                        heap_cap = cnt;
-                    }
-                    dpts = heap_pts;
-                }
-                for (int i = 0; i < cnt; i++) {
-                    bp_pt sp = path->pts[sub->start + i];
-                    bp_mat_apply(ctm, sp.x, sp.y, &dpts[i].x, &dpts[i].y);
-                }
-                if (cnt == 4 &&
-                    fabs(dpts[3].x - dpts[0].x) < 1e-9 &&
-                    fabs(dpts[3].y - dpts[0].y) < 1e-9) {
-                    cnt = 3;
-                }
-                for (int i = 1; i + 1 < cnt; i++) {
-                    thin_tri tr;
-                    build_thin_tri(dpts[0], dpts[i], dpts[i + 1], w, h, &tr);
-                    thin_raster_tri(&tr, area_buf, w, 0, h);
-                }
-            }
-        }
-        free(heap_pts);
-        thin_composite_band(area_buf, surf, clip_mask, r, g, b, a, bm, 0, h);
-        free(area_buf);
-        return true;
-    }
-
-    thin_tri *tris = (thin_tri *)malloc((size_t)total_tris * sizeof(thin_tri));
-    if (!tris) {
-        free(area_buf);
-        return false;
-    }
-
-    if (all_simple_tris) {
-        if (nt == 1 || path->sub_len < 4096) {
-            thin_extract_task et = {path, ctm, tris, w, h, 0, path->sub_len};
-            thin_extract_worker(&et);
-        } else {
-            pthread_t ethreads[64];
-            bool ethread_ok[64] = {0};
-            thin_extract_task etasks[64];
-            for (int i = 0; i < nt; i++) {
-                int s0 = (int)((int64_t)path->sub_len * i / nt);
-                int s1 = (int)((int64_t)path->sub_len * (i + 1) / nt);
-                etasks[i] = (thin_extract_task){path, ctm, tris, w, h, s0, s1};
-            }
-#if defined(KRIPTA_V4P)
-            /* V4P: mismas tareas y partición, en el grupo persistente. */
-            bp_v4_lanzar(thin_extract_worker, etasks, sizeof(etasks[0]), nt);
-            (void)ethreads;
-            (void)ethread_ok;
-#else
-            for (int i = 1; i < nt; i++) {
-                if (bp_pthread_create_small(&ethreads[i], thin_extract_worker, &etasks[i]) == 0) {
-                    ethread_ok[i] = true;
-                } else {
-                    thin_extract_worker(&etasks[i]);
-                }
-            }
-            thin_extract_worker(&etasks[0]);
-            for (int i = 1; i < nt; i++) {
-                if (ethread_ok[i]) pthread_join(ethreads[i], NULL);
-            }
-#endif
-        }
-    } else {
-        int out_idx = 0;
-        bp_pt *heap_pts = NULL;
-        int heap_cap = 0;
-        for (int si = 0; si < path->sub_len; si++) {
-            const bp_subpath *sub = &path->subs[si];
-            int cnt = BP_SUB_COUNT(sub);
-            if (cnt < 3) continue;
-            bp_pt *dpts = stack_pts;
-            if (cnt > 64) {
-                if (cnt > heap_cap) {
-                    free(heap_pts);
-                    heap_pts = (bp_pt *)malloc((size_t)cnt * sizeof(bp_pt));
-                    if (!heap_pts) continue;
-                    heap_cap = cnt;
-                }
-                dpts = heap_pts;
-            }
-            for (int i = 0; i < cnt; i++) {
-                bp_pt sp = path->pts[sub->start + i];
-                bp_mat_apply(ctm, sp.x, sp.y, &dpts[i].x, &dpts[i].y);
-            }
-            if (cnt == 4 &&
-                fabs(dpts[3].x - dpts[0].x) < 1e-9 &&
-                fabs(dpts[3].y - dpts[0].y) < 1e-9) {
-                cnt = 3;
-            }
-            if (cnt == 3) {
-                build_thin_tri(dpts[0], dpts[1], dpts[2], w, h, &tris[out_idx++]);
-            } else {
-                for (int k = 1; k + 1 < cnt; k++) {
-                    build_thin_tri(dpts[0], dpts[k], dpts[k + 1], w, h, &tris[out_idx++]);
-                }
-            }
-        }
-        free(heap_pts);
-        total_tris = out_idx;
-    }
-
-    if (nt > h) nt = h;
-    int nb = (nt == 1) ? 1 : (nt * 2);
-    if (nb > h / 16) nb = h / 16;
-    if (nb < 1) nb = 1;
-    thin_fill_shared sh = {tris, total_tris, area_buf, surf, clip_mask, r, g, b, a, bm, nb, PTHREAD_MUTEX_INITIALIZER, 0};
-    if (nt == 1) {
-        thin_fill_band(&sh, 0, h);
-    } else {
-        pthread_t threads[64];
-        bool thread_ok[64] = {0};
-#if defined(KRIPTA_V4P)
-        /* V4P: las nt tareas toman franjas de la misma cola que en K0. */
-        bp_v4_lanzar(thin_fill_worker, &sh, 0, nt);
-        (void)threads;
-        (void)thread_ok;
-#else
-        for (int i = 1; i < nt; i++) {
-            if (bp_pthread_create_small(&threads[i], thin_fill_worker, &sh) == 0) {
-                thread_ok[i] = true;
-            }
-        }
-        thin_fill_worker(&sh);
-        for (int i = 1; i < nt; i++) {
-            if (thread_ok[i]) pthread_join(threads[i], NULL);
-        }
-#endif
-    }
-    pthread_mutex_destroy(&sh.mu);
-    free(area_buf);
-    free(tris);
-    return true;
-}
-
 /* Standard Scanline Edge Structure (compact 16B pixel-space float; dir packed in sign of ymax_s) */
 typedef struct bp_edge {
     float ymin;
@@ -2110,6 +1393,9 @@ static inline void barrido_subfila(const bp_act_x *xs, int n_xs, int winding, bo
     *max_tx_io = max_tx;
 }
 
+/* Subfilas que K0 muestrea por fila (sub_off): el paso entre ellas es 1 / BP_K0_SUBFILAS px. */
+#define BP_K0_SUBFILAS 4
+
 static void *scanline_fill_worker(void *arg) {
     scanline_fill_task *t = (scanline_fill_task *)arg;
     int w = t->w;
@@ -2144,7 +1430,7 @@ static void *scanline_fill_worker(void *arg) {
         return NULL;
     }
 
-    static const double sub_off[4] = {0.125, 0.375, 0.625, 0.875};
+    static const double sub_off[BP_K0_SUBFILAS] = {0.125, 0.375, 0.625, 0.875};
 
     for (int y = t->band_y0; y < t->band_y1; y++) {
         /* Add edges starting in [y, y+1) */
@@ -2166,7 +1452,7 @@ static void *scanline_fill_worker(void *arg) {
 
         int min_tx = w, max_tx = -1;
 
-        for (int sub = 0; sub < 4; sub++) {
+        for (int sub = 0; sub < BP_K0_SUBFILAS; sub++) {
             double ys = (double)y + sub_off[sub];
             int winding = lw_row ? lw_row[sub] : 0;
             int n_xs = 0, n_otras = 0;
@@ -2262,6 +1548,59 @@ static void bp_p_scan_trozo(void *ctx, int k) {
 }
 #endif
 
+/* K0: la barrida estándar (BP_K0_SUBFILAS subfilas por fila) de unas aristas ya construidas y ordenadas por fila
+ * (build_clipped_edges_band), en las filas [y0, y1), con las filas repartidas entre hilos. */
+static void k0_barrer(const bp_edge *edges, int ne, const int *left_w, int clip_y0, int y0, int y1, bool even_odd,
+                      float r, float g, float b, float a, bp_blend_mode bm,
+                      const uint8_t *clip_mask, bp_surface *surf, int num_threads) {
+    int bh = y1 - y0;
+    int nt = num_threads > 1 ? num_threads : 1;
+    if (ne <= 256 || bh < 32) nt = 1;
+    if (nt > bh) nt = bh;
+    if (nt > 64) nt = 64;
+
+    if (nt == 1) {
+        scanline_fill_task t = {
+            edges, ne, left_w, clip_y0, even_odd, y0, y1, surf->w,
+            surf, clip_mask, NULL, r, g, b, a, bm
+        };
+        scanline_fill_worker(&t);
+    } else {
+#if defined(KRIPTA_P6)
+        /* Cada trozo siembra sus aristas activas recorriendo las anteriores: con muchas
+         * aristas, como mucho 2 trozos por hilo. */
+        int m = bp_p_trozos(bh, nt);
+        if (ne > 65536 && m > 2 * nt) m = 2 * nt;
+        bp_p_scan c = {{edges, ne, left_w, clip_y0, even_odd, y0, y1, surf->w,
+                        surf, clip_mask, NULL, r, g, b, a, bm}, y0, bh, m};
+        bp_p_repartir(bp_p_scan_trozo, &c, c.m, nt);
+#else
+        pthread_t threads[64];
+        bool thread_ok[64] = {0};
+        scanline_fill_task tasks[64];
+        for (int i = 0; i < nt; i++) {
+            int ty0 = y0 + (int)((int64_t)bh * i / nt);
+            int ty1 = y0 + (int)((int64_t)bh * (i + 1) / nt);
+            tasks[i] = (scanline_fill_task){
+                edges, ne, left_w, clip_y0, even_odd, ty0, ty1, surf->w,
+                surf, clip_mask, NULL, r, g, b, a, bm
+            };
+        }
+        for (int i = 1; i < nt; i++) {
+            if (bp_pthread_create_small(&threads[i], scanline_fill_worker, &tasks[i]) == 0) {
+                thread_ok[i] = true;
+            } else {
+                scanline_fill_worker(&tasks[i]);
+            }
+        }
+        scanline_fill_worker(&tasks[0]);
+        for (int i = 1; i < nt; i++) {
+            if (thread_ok[i]) pthread_join(threads[i], NULL);
+        }
+#endif
+    }
+}
+
 #ifdef KRIPTA_OV2
 #include "kripta_ov2.inc" /* OV2 */
 #endif
@@ -2313,16 +1652,6 @@ void bp_rast_fill_path(const bp_path *path, bp_mat ctm, bool even_odd,
         }
     }
 
-    /* Fast Path 2: dense thin multi-subpath polygon fill */
-    if (try_fast_thin_fill(path, ctm, r, g, b, a, bm, clip_mask, surf, num_threads)) {
-        return;
-    }
-#ifdef KRIPTA_K27
-    /* Not the thin route: stop speculative workers before the standard
-     * rasterizer competes with them for cores. */
-    if (path->k27) k27_shutdown(path->k27, K27_WHY_OTHER_FILL);
-#endif
-
 #ifdef KRIPTA_OV2
     /* OV2: acumulación de área si la barrida sería patológica (solo por coste). */
     if (ov2_rellenar(path, ctm, even_odd, r, g, b, a, bm, clip_mask, surf, num_threads)) {
@@ -2350,53 +1679,7 @@ void bp_rast_fill_path(const bp_path *path, bp_mat ctm, bool even_odd,
             continue;
         }
 
-        int bh = y1 - y0;
-        int nt = num_threads > 1 ? num_threads : 1;
-        if (ne <= 256 || bh < 32) nt = 1;
-        if (nt > bh) nt = bh;
-        if (nt > 64) nt = 64;
-
-        if (nt == 1) {
-            scanline_fill_task t = {
-                edges, ne, left_w, clip_y0, even_odd, y0, y1, surf->w,
-                surf, clip_mask, NULL, r, g, b, a, bm
-            };
-            scanline_fill_worker(&t);
-        } else {
-#if defined(KRIPTA_P6)
-            /* Cada trozo siembra sus aristas activas recorriendo las anteriores: con muchas
-             * aristas, como mucho 2 trozos por hilo. */
-            int m = bp_p_trozos(bh, nt);
-            if (ne > 65536 && m > 2 * nt) m = 2 * nt;
-            bp_p_scan c = {{edges, ne, left_w, clip_y0, even_odd, y0, y1, surf->w,
-                            surf, clip_mask, NULL, r, g, b, a, bm}, y0, bh, m};
-            bp_p_repartir(bp_p_scan_trozo, &c, c.m, nt);
-#else
-            pthread_t threads[64];
-            bool thread_ok[64] = {0};
-            scanline_fill_task tasks[64];
-            for (int i = 0; i < nt; i++) {
-                int ty0 = y0 + (int)((int64_t)bh * i / nt);
-                int ty1 = y0 + (int)((int64_t)bh * (i + 1) / nt);
-                tasks[i] = (scanline_fill_task){
-                    edges, ne, left_w, clip_y0, even_odd, ty0, ty1, surf->w,
-                    surf, clip_mask, NULL, r, g, b, a, bm
-                };
-            }
-            for (int i = 1; i < nt; i++) {
-                if (bp_pthread_create_small(&threads[i], scanline_fill_worker, &tasks[i]) == 0) {
-                    thread_ok[i] = true;
-                } else {
-                    scanline_fill_worker(&tasks[i]);
-                }
-            }
-            scanline_fill_worker(&tasks[0]);
-            for (int i = 1; i < nt; i++) {
-                if (thread_ok[i]) pthread_join(threads[i], NULL);
-            }
-#endif
-        }
-
+        k0_barrer(edges, ne, left_w, clip_y0, y0, y1, even_odd, r, g, b, a, bm, clip_mask, surf, num_threads);
         free(edges);
         free(left_w);
     }
@@ -2406,8 +1689,7 @@ void bp_rast_fill_path(const bp_path *path, bp_mat ctm, bool even_odd,
 /* A70 (Kripta Studios, 2026-12-18, AGPL-3.0-only). Rows [band_y0, band_y1) of the fill
  * that bp_rast_fill_path would paint for the same arguments, under two preconditions
  * that the caller (kripta_a70.inc) checks before queueing:
- *   - path->sub_len < 1000, so try_fast_thin_fill declines at its first test, and the
- *     path has no K27 speculative state;
+ *   - path->sub_len < 1000 (paths with more subpaths always go through bp_rast_fill_path);
  *   - K0 would use one edge band (num_threads > 2, or the path/surface is small).
  * Fast path 1 is a textual copy of K0's (one pixel, row floor(cy)); it composites only
  * when that row is in the band. The standard path builds the edges with the unchanged
@@ -2530,7 +1812,7 @@ bp_ld_relleno *bp_ld_relleno_preparar(const bp_path *path, bp_mat ctm, bool even
         }
         if (maxx - minx <= 1.2 && maxy - miny <= 1.2) return NULL; /* polígono de un píxel */
     }
-    if (path->sub_len >= 1000 || path->k27) return NULL;          /* try_fast_thin_fill, K27 */
+    if (path->sub_len >= 1000) return NULL;                       /* 1000 subpaths o más: bp_rast_fill_path */
     if (h <= 65535 && w <= (1 << 26) && ov2_caro(path, ctm, h)) return NULL; /* OV2 */
     if (path->pt_len >= 200000 && h >= 256 && num_threads <= 2) return NULL;  /* bandas de aristas */
     if (path->pt_len > (1 << 20)) return NULL;

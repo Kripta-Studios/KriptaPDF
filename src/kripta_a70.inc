@@ -25,7 +25,7 @@
  *     with a per-worker coverage plane whose band rows are zeroed after each use.
  * Text outlines are queued as FILL and STROKE like any path.
  * Anything else that reaches the surface (patterns, soft masks, shadings, XObjects,
- * wide strokes, huge paths, K27 paths, other surfaces) takes
+ * wide strokes, huge paths, other surfaces) takes
  * the current route: drain the log (every worker has painted everything queued), clear
  * the thread-local registry, run the K0 call on the coordinator, restore it.
  * Clip masks: the coordinator still builds them (they are state, not surface). A mask
@@ -329,7 +329,6 @@ static bool a70_try_fill(a70_reg *r, const bp_gstate *gs, const bp_path *path, b
     if (surf != r->surf) return false;
     if (gs->fill_cs == BP_CS_PATTERN && gs->fill_pat_name[0]) return false;
     if (gs->smask_dict != NULL) return false;
-    if (path->k27) return false;
     if (path->sub_len >= 1000 || path->pt_len > A70_MAX_PTS) return false;
     if (!(num_threads > 2 || path->pt_len < 200000 || surf->h < 256)) return false;
     if (path->sub_len == 0 || gs->fill_alpha <= 1e-7f) return true;

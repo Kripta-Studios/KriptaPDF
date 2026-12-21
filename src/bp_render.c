@@ -4,8 +4,6 @@
  * Desactivada por defecto; se activa con -DKRIPTA_K5.
  *. Código derivado bajo la misma licencia AGPL-3.0-only. */
 #include "kripta_profile.h" /* KX: perfil por host (Kripta Studios, 2026-12-18) */
-/* Contribución de optimización Kripta Studios (2026-12-18), K27:
- * ganchos de productor tras moveto (BP_K27_NOTE), vacíos sin -DKRIPTA_K27. */
 #define _POSIX_C_SOURCE 200809L
 #include "bp_internal.h"
 #include "kripta_fuentes.h"
@@ -3920,9 +3918,6 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                 if (rbatch.len > 0) bp_rect_batch_flush_to_path(&rbatch, &path);
                 BP_FLUSH_STAG();
                 bp_path_move(&path, x, y);
-#ifdef KRIPTA_K27 /* KX: normalización de BP_K27_NOTE */
-                BP_K27_NOTE(&path, &gs->ctm, surf->w, surf->h, num_threads);
-#endif /* KRIPTA_K27 */
             }
             break;
         case BP_OP1('l'):
@@ -4855,9 +4850,6 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
             if (ctx->rbatch.len > 0) bp_rect_batch_flush_to_path(&ctx->rbatch, &ctx->path);
             bp_pbin_flush_stag(ctx);
             bp_path_move(&ctx->path, x, y);
-#ifdef KRIPTA_K27 /* KX: normalización de BP_K27_NOTE */
-            BP_K27_NOTE(&ctx->path, &gs->ctm, ctx->surf->w, ctx->surf->h, ctx->num_threads);
-#endif /* KRIPTA_K27 */
         }
         return;
     case BP_OP1('l'):
@@ -5974,9 +5966,6 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                 if (ctx->rbatch.len > 0) bp_rect_batch_flush_to_path(&ctx->rbatch, &ctx->path);
                 bp_pbin_flush_stag(ctx);
                 bp_path_move(&ctx->path, x, y);
-#ifdef KRIPTA_K27 /* KX: normalización de BP_K27_NOTE */
-                BP_K27_NOTE(&ctx->path, &gs->ctm, ctx->surf->w, ctx->surf->h, ctx->num_threads);
-#endif /* KRIPTA_K27 */
             }
             break;
         case BP_OP1('l'):

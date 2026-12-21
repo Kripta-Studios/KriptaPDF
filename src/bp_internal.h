@@ -1,7 +1,5 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 #include "kripta_profile.h" /* KX: perfil por host (Kripta Studios, 2026-12-18) */
-/* Contribución de optimización Kripta Studios (2026-12-18), K27:
- * raster especulativo de prefijos cerrados de caminos finos, solo con -DKRIPTA_K27. */
 #ifndef BP_INTERNAL_H
 #define BP_INTERNAL_H
 
@@ -675,13 +673,6 @@ typedef struct bp_path {
     int sub_len, sub_cap;
     double cur_x, cur_y;
     bool has_cur;
-#ifdef KRIPTA_K27
-    /* K27: speculative state owned by this path (NULL when idle) and the
-     * sub_len value above which the producer hook does real work.
-     * Both are zeroed by bp_path_init (memset); reset/free release them. */
-    struct bp_k27_spec *k27;
-    int k27_mark;
-#endif
 } bp_path;
 
 void bp_path_init(bp_path *p);
@@ -690,19 +681,6 @@ void bp_path_free(bp_path *p);
 bool bp_path_grow_pts(bp_path *p, int extra);
 bool bp_path_grow_subs(bp_path *p, int extra);
 void bp_path_cubic(bp_path *p, double x1, double y1, double x2, double y2, double x3, double y3, double flatness);
-
-#ifdef KRIPTA_K27
-/* K27 producer hook: call right after a moveto on a path under construction.
- * Subpaths [0, sub_len-1) are immutable from then on (only reset changes them).
- * The fast check is one compare; the slow part copies whole batches. */
-void bp_k27_note_slow(bp_path *p, const bp_mat *ctm, int w, int h, int num_threads);
-static inline void bp_k27_note(bp_path *p, const bp_mat *ctm, int w, int h, int num_threads) {
-    if (p->sub_len > p->k27_mark) bp_k27_note_slow(p, ctm, w, h, num_threads);
-}
-#define BP_K27_NOTE(p, ctm, w, h, nt) bp_k27_note((p), (ctm), (w), (h), (nt))
-#else
-#define BP_K27_NOTE(p, ctm, w, h, nt) ((void)0)
-#endif
 
 static inline void bp_path_move(bp_path *p, double x, double y) {
     if (p->sub_len > 0) {
@@ -833,7 +811,7 @@ bool bp_a70_stroke_band(const bp_path *path, bp_mat ctm,
  * bp_ld_relleno_preparar decide, sin pintar, lo que haría bp_rast_fill_path con estos argumentos: si
  * iría por la ruta estándar con una banda de aristas, copia el path y devuelve el relleno (y en *x0, *x1
  * las columnas a las que puede llegar); si no pintaría nada, NULL con *nada = true; si iría por otra
- * ruta (polígono de un píxel, relleno fino, K27, OV2, bandas de aristas) o falta memoria, NULL. */
+ * ruta (polígono de un píxel, 1000 subpaths o más, OV2, bandas de aristas) o falta memoria, NULL. */
 typedef struct bp_ld_relleno bp_ld_relleno;
 bp_ld_relleno *bp_ld_relleno_preparar(const bp_path *path, bp_mat ctm, bool even_odd,
                                       float r, float g, float b, float a, bp_blend_mode bm,

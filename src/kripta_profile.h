@@ -6,18 +6,11 @@
  *   - En las dos, si cmake/kripta_kx.cmake encuentra libdeflate 1.24: índice K3/K7/K20.
  *   - Otras plataformas, o -DKRIPTA_BASELINE: kret-pdf-engine v0.1.0 sin cambios.
  * Lo incluyen bp_internal.h (antes de bp_path) y bp_par_flate.h, así que rige en todas las unidades.
- * Las macros de abajo, y los ajustes internos BP_K27_* y BP_P6_*, no se pueden fijar con -D. */
+ * Las macros de abajo, y los ajustes internos BP_P6_*, no se pueden fijar con -D. */
 #ifndef KRIPTA_PROFILE_H
 #define KRIPTA_PROFILE_H
 
-#if defined(BP_K27_BATCH) || \
-    defined(BP_K27_EXT_CHUNK) || \
-    defined(BP_K27_MARK_OFF) || \
-    defined(BP_K27_MAX_ABUF_BYTES) || \
-    defined(BP_K27_NOTE) || \
-    defined(BP_K27_RING) || \
-    defined(BP_K27_START) || \
-    defined(BP_P6_FM_MASCARA) || \
+#if defined(BP_P6_FM_MASCARA) || \
     defined(BP_P6_MIN_PX) || \
     defined(BP_P6_TROZO_PX) || \
     defined(KRIPTA_A2) || \
@@ -64,7 +57,6 @@
     defined(KRIPTA_K18_EXTRA) || \
     defined(KRIPTA_K20) || \
     defined(KRIPTA_K25) || \
-    defined(KRIPTA_K27) || \
     defined(KRIPTA_K28) || \
     defined(KRIPTA_K3) || \
     defined(KRIPTA_K31) || \
@@ -157,11 +149,9 @@
 #define KRIPTA_A70_MAXT 4
 #define KRIPTA_A70_MAX_MIB 96
 #define KRIPTA_A70_MIN_COMP_MIB 16
-/* Rasterizado: prefijos cerrados (K27, cambia la ABI de bp_path), rectángulos por bandas (K42), Bézier rectas
- * (A2), relleno por acumulación de área (OV2), grupo de hilos persistente (V4P) y reparto por trozos (P6),
- * trazos por franjas (V4G, GU1), lienzo diferido con patrones (B1, B2, BZ_TRAMOS), lote de recortes (C1,
- * KP2_CEB), formularios por franjas (FIJO_FRANJAS), texturas (Q1_TEXBIL) */
-#define KRIPTA_K27 1
+/* Rasterizado: rectángulos por bandas (K42), Bézier rectas (A2), relleno por acumulación de área (OV2), grupo de
+ * hilos persistente (V4P) y reparto por trozos (P6), trazos por franjas (V4G, GU1), lienzo diferido con patrones
+ * (B1, B2, BZ_TRAMOS), lote de recortes (C1, KP2_CEB), formularios por franjas (FIJO_FRANJAS), texturas (Q1_TEXBIL) */
 #define KRIPTA_K42 1
 #define KRIPTA_K42_MAXT 6
 #define KRIPTA_K42_MIN_WORK 2000000u

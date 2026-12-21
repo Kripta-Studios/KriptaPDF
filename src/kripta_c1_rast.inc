@@ -1919,9 +1919,8 @@ bool bp_c1_meter_ruta(bp_c1_lote *l, const bp_path *path, bp_mat ctm, bool even_
         if (maxx <= 1.0 || minx >= (double)l->w - 1.0 || maxy <= 1.0 || miny >= (double)l->h - 1.0) return false;
         if (maxx - minx <= 2.0 && maxy - miny <= 2.0) return false;
     }
-    if (path->sub_len >= 1000) return false;                    /* try_fast_thin_fill */
+    if (path->sub_len >= 1000) return false;                    /* 1000 subpaths o más: bp_rast_fill_path */
     if (path->pt_len >= 200000 && l->h >= 256 && l->nt <= 2) return false; /* bandas de aristas */
-    if (path->k27) return false;
     c1_op *o = c1_op_nueva(l);
     if (!o) return false;
     o->tipo = C1_RUTA;

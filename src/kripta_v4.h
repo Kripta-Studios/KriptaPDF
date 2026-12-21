@@ -12,7 +12,7 @@
 #define KRIPTA_V4_H
 
 /* Ejecuta fn(base + i*tam) para i en [0, n) y vuelve cuando han terminado todas. Con tam == 0
- * todas reciben el mismo puntero (repartos con cola compartida, como thin_fill o sh1). Si el
+ * todas reciben el mismo puntero (repartos con cola compartida, como sh1). Si el
  * grupo está ocupado (otra llamada en curso, anidada o de otro hilo) o no se pudo crear, hace
  * exactamente lo de K0: un pthread por tarea 1..n-1 (en línea si falla) y la tarea 0 en el
  * llamador. Las tareas no pueden esperarse entre sí (ninguna de las de K0 lo hace). */
