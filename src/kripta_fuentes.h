@@ -33,8 +33,8 @@ void bp_kf_pagina(bp_doc *doc, int wpx, int hpx);
  * píxeles de su caja en el lienzo, BP_KF_COSTE_ARISTA por cada fila que cruza una de sus aristas y por el
  * logaritmo de los cortes que el barrido ordena en cada fila (los glifos apilados en el mismo sitio son
  * cientos de miles de cortes por fila en una caja diminuta), y BP_KF_PINTURA_FIJO por preparar el relleno.
- * bp_kf_gastar descuenta `unidades` si caben en lo que queda (si no, no descuenta nada y la cadena no se pinta);
- * bp_kf_queda dice si cabe todavía la cadena más barata. */
+ * bp_kf_gastar descuenta `unidades` si caben en lo que queda (si no, no descuenta nada); bp_kf_queda dice si cabe
+ * todavía la cadena más barata. */
 #define BP_KF_PINTURA_FIJO 2000.0
 #define BP_KF_COSTE_ARISTA 2.25
 bool bp_kf_gastar(bp_doc *doc, double unidades);
@@ -42,6 +42,10 @@ bool bp_kf_queda(bp_doc *doc);
 /* Coste de pintar `ruta` (en el espacio de usuario, con la CTM `ctm`) en un lienzo de w x h; `margen` es la
  * mitad del trazo en píxeles (0 para un relleno). */
 double bp_kf_coste(bp_mat ctm, const bp_path *ruta, double margen, int w, int h);
+/* Cobra la pintura de `ruta` y dice cuántos de sus primeros subcaminos se pueden pintar: todos si cabe entera; si
+ * no, los primeros que quepan en lo que queda (sin cobrar el resto), o 0. Una cadena que apila millones de glifos
+ * en el mismo sitio se ve igual con los primeros. */
+int bp_kf_gastar_ruta(bp_doc *doc, bp_mat ctm, const bp_path *ruta, double margen, int w, int h);
 
 /* Libera la caché de fuentes del documento (bp_close) o solo los contornos guardados (bp_trim_caches). */
 void bp_kf_cache_liberar(struct bp_kf_cache *c);

@@ -1302,6 +1302,27 @@ double bp_kf_coste(bp_mat ctm, const bp_path *ruta, double margen, int w, int h)
     return (x1 - x0) * (y1 - y0) + BP_KF_COSTE_ARISTA * filas * log2(2.0 + cortes) + BP_KF_PINTURA_FIJO;
 }
 
+int bp_kf_gastar_ruta(bp_doc *doc, bp_mat ctm, const bp_path *ruta, double margen, int w, int h) {
+    if (bp_kf_gastar(doc, bp_kf_coste(ctm, ruta, margen, w, h))) return ruta->sub_len;
+    struct bp_kf_cache *c = __atomic_load_n(&doc->kf, __ATOMIC_ACQUIRE);
+    if (!c) return 0;
+    double q = (double)__atomic_load_n(&c->pintura, __ATOMIC_RELAXED);
+    bp_path p = *ruta;
+    int bien = 0, mal = ruta->sub_len; /* los primeros `bien` caben; los primeros `mal`, no */
+    for (int k = 1; k < mal; k *= 2) { /* a saltos desde el principio: si no cabe casi nada, cuesta casi nada */
+        p.sub_len = k;
+        if (bp_kf_coste(ctm, &p, margen, w, h) <= q) bien = k;
+        else mal = k;
+    }
+    while (mal - bien > 1) {
+        p.sub_len = bien + (mal - bien) / 2;
+        if (bp_kf_coste(ctm, &p, margen, w, h) <= q) bien = p.sub_len;
+        else mal = p.sub_len;
+    }
+    p.sub_len = bien;
+    return bien > 0 && bp_kf_gastar(doc, bp_kf_coste(ctm, &p, margen, w, h)) ? bien : 0;
+}
+
 bool bp_kf_queda(bp_doc *doc) {
     struct bp_kf_cache *c = __atomic_load_n(&doc->kf, __ATOMIC_ACQUIRE);
     return c && __atomic_load_n(&c->pintura, __ATOMIC_RELAXED) >= (int64_t)BP_KF_PINTURA_FIJO;

@@ -127,10 +127,13 @@ static void bp_kf_dibujar(bp_doc *doc, bp_gstate *gs, const uint8_t *bytes, size
     bool hubo = false;
     bp_kf_trazar(gs->kf, bytes, len, &e, (lienzo && (rellena || traza || recorta)) ? &ruta : NULL, &dx, &dy, &hubo);
 
-    if (ruta.pt_len > 0 && (rellena || traza) &&
-        !bp_kf_gastar(doc, bp_kf_coste(gs->ctm, &ruta, traza ? e.margen : 0.0, surf->w, surf->h)))
-        rellena = traza = false;
-    if (ruta.pt_len > 0 && (rellena || traza)) bp_kf_pintar(gs, &ruta, rellena, traza, grosor, surf, depth);
+    if (ruta.pt_len > 0 && (rellena || traza)) {
+        /* se pintan los subcaminos que caben en la pintura que queda: todos, los primeros o ninguno */
+        bp_path parte = ruta;
+        parte.sub_len = bp_kf_gastar_ruta(doc, gs->ctm, &ruta, traza ? e.margen : 0.0, surf->w, surf->h);
+        if (parte.sub_len < ruta.sub_len) parte.pt_len = ruta.subs[parte.sub_len].start;
+        if (parte.sub_len > 0) bp_kf_pintar(gs, &parte, rellena, traza, grosor, surf, depth);
+    }
     if (recorta && lienzo && hubo) {
         bp_kf_recorte *r = &bp_kf_rec_tls;
         if (!r->activo || r->w != surf->w || r->h != surf->h) {
