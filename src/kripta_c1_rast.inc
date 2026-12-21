@@ -162,6 +162,7 @@ struct bp_c1_lote {
     int nb, bh;        /* franjas */
     int xk0, xk1;      /* operaciones [xk0, xk1) de la tanda que ejecutan las franjas */
     long long seq_cierre; /* materialización al cerrar las filas */
+    int caja[4];       /* con las filas sin preparar, todo píxel vivo de la máscara está en [x0, x1) x [y0, y1) */
     /* cauce: un hilo coordinador ejecuta la tanda anterior mientras se guarda la siguiente */
     pthread_t coord;
     bool coord_ok, trabajo;
@@ -1436,10 +1437,11 @@ static void c1_tarea_franja(bp_c1_lote *l, int part, int bi) {
     if (b0 >= b1) return;
     c1_tmp *t = &l->tmp[part];
     if (!l->filas_listas) {
-        /* Primera tanda del lote: los vanos vivos de cada fila, desde la máscara. */
+        /* Primera tanda del lote: los vanos vivos de cada fila, desde la máscara (fuera de la caja, 0). */
         for (int y = b0; y < b1; y++) {
             const uint8_t *m = l->mask + (size_t)y * (size_t)l->w;
-            int a = 0, z = l->w;
+            int a = l->caja[0], z = l->caja[2];
+            if (y < l->caja[1] || y >= l->caja[3]) z = a;
             while (a < z && !m[a]) a++;
             while (z > a && !m[z - 1]) z--;
             c1_fila *f = &l->F[y];
@@ -1524,6 +1526,36 @@ static void c1_ruta_de(const c1_tanda *t, const c1_op *o, bp_path *p) {
     p->pt_len = p->pt_cap = o->npts;
     p->subs = (bp_subpath *)(t->arena + o->o_subs);
     p->sub_len = p->sub_cap = o->nsubs;
+}
+
+/* Caja de lo vivo con las filas cerradas: fuera del vano de cada fila la máscara es 0. */
+static void c1_caja_filas(bp_c1_lote *l) {
+    int y0 = 0, y1 = l->h;
+    while (y0 < y1 && l->F[y0].lx0 >= l->F[y0].lx1) y0++;
+    while (y1 > y0 && l->F[y1 - 1].lx0 >= l->F[y1 - 1].lx1) y1--;
+    int x0, x1;
+    c1_caja(l, y0, y1, &x0, &x1);
+    if (y0 >= y1) x0 = x1 = 0;
+    l->caja[0] = x0;
+    l->caja[1] = y0;
+    l->caja[2] = x1;
+    l->caja[3] = y1;
+}
+
+/* Con las filas sin preparar y la caja vacía no queda nada vivo: ningún recorte ni relleno cambia la máscara ni la
+ * superficie. */
+static bool c1_nada_vivo(const bp_c1_lote *l) {
+    return !l->filas_listas && (l->caja[0] >= l->caja[2] || l->caja[1] >= l->caja[3]);
+}
+
+/* Recorte o con K0 sobre la máscara, con las filas sin preparar: por bp_rast_clip_caja si aplica (los mismos bytes
+ * que bp_rast_clip_path, solo en la caja de lo vivo, que se estrecha). */
+static void c1_recorte_k0(bp_c1_lote *l, const c1_tanda *t, const c1_op *o) {
+    bp_path p;
+    c1_ruta_de(t, o, &p);
+    if (bp_rast_clip_caja(&p, o->ctm, o->eo, l->mask, l->w, l->h, l->caja, true) < 0) {
+        bp_rast_clip_path(&p, o->ctm, o->eo, l->mask, l->w, l->h);
+    }
 }
 
 /* ¿Deja la ruta (ya aplanada) un solo tramo en cada horizontal? Basta con un subpath cuyas aristas, con la y de
@@ -1677,12 +1709,14 @@ static c1_tanda *c1_siguiente(bp_c1_lote *l) {
  * guardada, va con la primera fase B. */
 static void c1_ejecutar_x(bp_c1_lote *l, bool grupo) {
     c1_tanda *x = &l->x;
+    if (c1_nada_vivo(l)) {
+        c1_tanda_liberar(x);
+        return;
+    }
     if (x->nops == 1 && x->ops[0].tipo == C1_RECORTE && !l->filas_listas) {
         /* Un recorte solo, con las filas sin preparar: C1 daría la máscara de K0 (área >= 0,5 de un solo recorte
          * es su regla) después de preparar todas las filas; K0 la da sin ese coste. */
-        bp_path p;
-        c1_ruta_de(x, &x->ops[0], &p);
-        bp_rast_clip_path(&p, x->ops[0].ctm, x->ops[0].eo, l->mask, l->w, l->h);
+        c1_recorte_k0(l, x, &x->ops[0]);
         c1_tanda_liberar(x);
         return;
     }
@@ -1705,7 +1739,7 @@ static void c1_ejecutar_x(bp_c1_lote *l, bool grupo) {
     }
     /* Las operaciones se ejecutan por franjas hasta cada recorte de varios tramos, que se ejecuta con K0 sobre la
      * máscara una vez cerradas las filas (como si el lote se vaciara antes de él). */
-    for (int k0 = 0; k0 < x->nops;) {
+    for (int k0 = 0; k0 < x->nops && !c1_nada_vivo(l);) {
         int k1 = k0;
         while (k1 < x->nops && !(x->ops[k1].tipo == C1_RECORTE && !x->ops[k1].un_tramo)) k1++;
         if (k1 > k0) {
@@ -1718,11 +1752,11 @@ static void c1_ejecutar_x(bp_c1_lote *l, bool grupo) {
         }
         if (k1 == x->nops) break;
         l->seq_cierre = x->ops[x->nops - 1].seq + 1;
-        if (l->filas_listas) c1_correr(l, c1_tarea_cerrar, l->nb, NULL, grupo);
-        const c1_op *o = &x->ops[k1];
-        bp_path p;
-        c1_ruta_de(x, o, &p);
-        bp_rast_clip_path(&p, o->ctm, o->eo, l->mask, l->w, l->h);
+        if (l->filas_listas) {
+            c1_correr(l, c1_tarea_cerrar, l->nb, NULL, grupo);
+            c1_caja_filas(l);
+        }
+        c1_recorte_k0(l, x, &x->ops[k1]);
         l->filas_listas = false;
         k0 = k1 + 1;
     }
@@ -1869,6 +1903,9 @@ bool bp_c1_abrir(bp_c1_lote *l, const void *dueno, uint8_t *mask, bp_surface *su
     l->nops = 0;
     l->arena_len = 0;
     l->filas_listas = false;
+    l->caja[0] = l->caja[1] = 0;
+    l->caja[2] = l->w;
+    l->caja[3] = l->h;
     l->activo = true;
     return true;
 }
