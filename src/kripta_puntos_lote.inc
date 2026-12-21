@@ -15,7 +15,8 @@
  * (a70_puntos_destino, kripta_a70.inc). Con alfa menor que 1 o otro modo de mezcla no hay unión: cada punto va a
  * K0, que lo compone solo (raster_punto).
  * Memoria: la racha se cierra (se compone) y sigue cuando llega a BP_PUNTOS_MAX_TESELAS teselas distintas; las
- * teselas se cuentan sobre toda la superficie, igual en todas las rutas. */
+ * teselas se cuentan sobre toda la superficie, igual en todas las rutas (con menos teselas que el tope en toda la
+ * superficie no hace falta contarlas). */
 
 #define BP_PUNTOS_MAX_TESELAS 2048 /* 2048 teselas de 32 x 32 px: 16 MiB de máscaras por racha */
 
@@ -52,6 +53,7 @@ struct bp_puntos_lote {
     bool forma_vista, forma_apta;
     bp_punto_forma forma_vista_f;
     int tw, th;            /* teselas de toda la superficie que toca la racha */
+    bool contar;           /* la superficie tiene más teselas que el tope de la racha */
     uint8_t *marca;
     int *tocadas, n_tocadas;
     bp_puntos_plano plano;
@@ -69,6 +71,7 @@ static void bp_puntos_iniciar(bp_puntos_lote *l, bp_surface *surf) {
     l->surf = surf;
     l->tw = (surf->w - 1) / BP_PUNTOS_TESELA + 1;
     l->th = (surf->h - 1) / BP_PUNTOS_TESELA + 1;
+    l->contar = (size_t)l->tw * (size_t)l->th > BP_PUNTOS_MAX_TESELAS;
     bp_puntos_plano_iniciar(&l->plano, surf->w, 0, surf->h);
 }
 
@@ -192,7 +195,7 @@ static void bp_puntos_poner(bp_puntos_lote *l, double cx, double cy) {
     const float fx = (float)cx, fy = (float)cy;
     int tx0, ty0, tx1, ty1;
     if (!bp_puntos_teselas(l, fx, fy, &tx0, &ty0, &tx1, &ty1)) return;
-    bp_puntos_contar(l, tx0, ty0, tx1, ty1);
+    if (l->contar) bp_puntos_contar(l, tx0, ty0, tx1, ty1); /* si no, la racha no puede llegar al tope */
     if (l->a70) l->a70_poner(l->a70, l, fx, fy);
     else bp_puntos_plano_poner(&l->plano, &l->forma, fx, fy);
 }
