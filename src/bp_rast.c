@@ -3404,8 +3404,24 @@ static void *stroke_path_worker(void *arg) {
 
 /* Pasos (trazos y huecos) que da el discontinuo de una ruta. Una ruta con coordenadas enormes (1e30) eran
  * miles de millones de trazos, o un bucle sin fin cuando pos + step ya no cambia pos. 1 << 22 pasos son como
- * mucho 128 MB de segmentos; agotados, el resto de la ruta no se dibuja. */
+ * mucho 128 MB de segmentos; agotados, el resto de la ruta se traza continuo (un segmento por arista), como
+ * cuando el periodo no llega a un cuarto de píxel. */
 #define BP_DASH_MAX_PASOS (1 << 22)
+
+/* Añade a segs el segmento de s0 a s1 (espacio de usuario) llevado al dispositivo; false sin memoria. */
+static bool bp_dash_poner(bp_seg **segs, int *len, int *cap, bp_mat ctm, bp_pt s0, bp_pt s1) {
+    if (*len == *cap) {
+        if (*cap > INT32_MAX / 2) return false;
+        bp_seg *ns = (bp_seg *)realloc(*segs, (size_t)*cap * 2u * sizeof(bp_seg));
+        if (!ns) return false;
+        *segs = ns;
+        *cap *= 2;
+    }
+    bp_mat_apply(ctm, s0.x, s0.y, &(*segs)[*len].p0.x, &(*segs)[*len].p0.y);
+    bp_mat_apply(ctm, s1.x, s1.y, &(*segs)[*len].p1.x, &(*segs)[*len].p1.y);
+    (*len)++;
+    return true;
+}
 
 static bp_seg *expand_dashed_segments(const bp_path *path, bp_mat ctm,
                                       const double *dash_arr, int dash_len,
@@ -3465,7 +3481,13 @@ static bp_seg *expand_dashed_segments(const bp_path *path, bp_mat ctm,
             if (seg_len < 1e-12) continue;
 
             double pos = 0.0;
-            while (pos < seg_len - 1e-12 && pasos < BP_DASH_MAX_PASOS) {
+            while (pos < seg_len - 1e-12) {
+                if (pasos >= BP_DASH_MAX_PASOS) { /* agotados: lo que queda de la arista, continuo */
+                    double t0 = pos / seg_len;
+                    bp_pt s0 = {u0.x + dx * t0, u0.y + dy * t0};
+                    if (!bp_dash_poner(&segs, &len, &cap, ctm, s0, u1)) { free(segs); free(pat); *out_len = 0; return NULL; }
+                    break;
+                }
                 pasos++;
                 double step = d_left < (seg_len - pos) ? d_left : (seg_len - pos);
                 if (d_on && step > 1e-12) {
@@ -3473,15 +3495,7 @@ static bp_seg *expand_dashed_segments(const bp_path *path, bp_mat ctm,
                     double t1 = (pos + step) / seg_len;
                     bp_pt s0 = {u0.x + dx * t0, u0.y + dy * t0};
                     bp_pt s1 = {u0.x + dx * t1, u0.y + dy * t1};
-                    if (len == cap) {
-                        cap *= 2;
-                        bp_seg *ns = (bp_seg *)realloc(segs, (size_t)cap * sizeof(bp_seg));
-                        if (!ns) { free(segs); free(pat); *out_len = 0; return NULL; }
-                        segs = ns;
-                    }
-                    bp_mat_apply(ctm, s0.x, s0.y, &segs[len].p0.x, &segs[len].p0.y);
-                    bp_mat_apply(ctm, s1.x, s1.y, &segs[len].p1.x, &segs[len].p1.y);
-                    len++;
+                    if (!bp_dash_poner(&segs, &len, &cap, ctm, s0, s1)) { free(segs); free(pat); *out_len = 0; return NULL; }
                 }
                 pos += step;
                 d_left -= step;
