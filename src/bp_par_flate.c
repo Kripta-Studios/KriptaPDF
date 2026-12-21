@@ -2519,7 +2519,10 @@ int bp_par_flate_run(const bp_par_flate_opts *opts, uint64_t *total_out_bytes) {
     size_t sub_chunk = use_ws ? ((chunk_comp * 2u) / 3u) : chunk_comp;
     if (sub_chunk < 256u * 1024u) sub_chunk = 256u * 1024u;
     /* Thread 0 runs libz/zlib-ng Z_NO_FLUSH (~1.5x faster than speculative uint16 decode) */
-#if defined(KRIPTA_KX) /* KX */
+    /* KX: con on_wave el hilo 0 toma 3 tramos en arm64. En x86-64, con la zlib de la distribucion, su inflate va casi
+     * al ritmo por hilo de la decodificacion especulativa (en la malla tipo 5, 233 frente a 196 KB/ms de entrada) y
+     * con 3 tramos era el ultimo de cada ola, con los demas parados; toma 2, como sin KX. */
+#if defined(KRIPTA_KX) && !defined(__x86_64__) /* KX */
     size_t t0_chunk = use_ws ? (sub_chunk * (opts->on_wave ? 3u : 2u)) : (sub_chunk + sub_chunk / 2u);
 #else /* KX */
     size_t t0_chunk = use_ws ? (sub_chunk * 2u) : (sub_chunk + sub_chunk / 2u);
