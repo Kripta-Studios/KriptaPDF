@@ -163,8 +163,10 @@ static bool ov2_poner(ov2_trozo *t, double xa, double ya, double xb, double yb, 
     return true;
 }
 
-/* Un segmento en píxeles, recortado de forma exacta a [0, w] x [0, h]. */
+/* Un segmento en píxeles, recortado de forma exacta a [0, w] x [0, h]. Con NaN (una coordenada de usuario
+ * enorme por la matriz, inf - inf) no hay área que dejar: se salta. */
 static bool ov2_segmento(ov2_trozo *t, double x0, double y0, double x1, double y1, int w, int h) {
+    if (isnan(x0) || isnan(y0) || isnan(x1) || isnan(y1)) return true;
     if (y0 == y1) return true;
     const double fh = (double)h, fw = (double)w;
     if ((y0 <= 0.0 && y1 <= 0.0) || (y0 >= fh && y1 >= fh)) return true;
@@ -176,7 +178,7 @@ static bool ov2_segmento(ov2_trozo *t, double x0, double y0, double x1, double y
         else if (y0 > fh) { x0 += (fh - y0) * dxdy; y0 = fh; }
         if (y1 < 0.0) { x1 += (0.0 - y1) * dxdy; y1 = 0.0; }
         else if (y1 > fh) { x1 += (fh - y1) * dxdy; y1 = fh; }
-        if (y0 == y1) return true;
+        if (y0 == y1 || isnan(x0) || isnan(x1)) return true;
         if (x0 >= fw && x1 >= fw) return true;
     }
     if (x0 >= 0.0 && x1 >= 0.0 && x0 <= fw && x1 <= fw) return ov2_poner(t, x0, y0, x1, y1, h);
@@ -289,7 +291,7 @@ static bool ov2_contorno(const ov2_ctx *c, ov2_trozo *t, const bp_pt *p, const i
         }
         t->otras[t->ncont - 1] = npar == 1 ? (u0 << 16) | u1 : 0xFFFFu;
     }
-    if (c->por_sub && area2 != 0.0) {
+    if (c->por_sub && (area2 > 0.0 || area2 < 0.0)) {
         int sg = area2 > 0.0 ? 1 : -1;
         if (t->signo == 0) t->signo = sg;
         else if (t->signo != sg) t->signo = 2;
