@@ -3547,10 +3547,10 @@ int bp_render_image_xobject_fill(bp_doc *doc, bp_arena *arena, const bp_val *img
         if (ys[i] > maxy) maxy = ys[i];
     }
 
-    int dx0 = (int)floor(minx);
-    int dy0 = (int)floor(miny);
-    int dx1 = (int)ceil(maxx);
-    int dy1 = (int)ceil(maxy);
+    int dx0 = bp_ent(floor(minx));
+    int dy0 = bp_ent(floor(miny));
+    int dx1 = bp_ent(ceil(maxx));
+    int dy1 = bp_ent(ceil(maxy));
     if (dx0 < 0) dx0 = 0;
     if (dy0 < 0) dy0 = 0;
     if (dx1 > surf->w) dx1 = surf->w;

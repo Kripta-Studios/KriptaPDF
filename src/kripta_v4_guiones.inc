@@ -105,10 +105,10 @@ static void bp_v4g_segmento(bp_surface *surf, const bp_v4_trazo *t, int Y0, int 
         return;
     }
 
-    int bx0 = (int)floor(bminx);
-    int bx1 = (int)ceil(bmaxx);
-    int by0 = (int)floor(bminy);
-    int by1 = (int)ceil(bmaxy);
+    int bx0 = bp_ent(floor(bminx));
+    int bx1 = bp_ent(ceil(bmaxx));
+    int by0 = bp_ent(floor(bminy));
+    int by1 = bp_ent(ceil(bmaxy));
     if (bx0 < 0) bx0 = 0;
     if (bx1 > surf->w) bx1 = surf->w;
     if (by0 < band_y0) by0 = band_y0;
@@ -159,9 +159,9 @@ static void bp_v4g_segmento(bp_surface *surf, const bp_v4_trazo *t, int Y0, int 
         xn += dxn;
         if (x_lo > x_hi) continue;
         double v0 = x_lo - 0.5;
-        int rx0 = (int)v0;
+        int rx0 = bp_ent(v0);
         if ((double)rx0 < v0) rx0++;
-        int rx1 = (int)(x_hi + 0.5);
+        int rx1 = bp_ent(x_hi + 0.5);
         if (rx0 < bx0) rx0 = bx0;
         if (rx1 > bx1) rx1 = bx1;
         if (rx0 < rx1) {

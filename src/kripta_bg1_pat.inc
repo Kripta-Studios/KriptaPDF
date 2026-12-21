@@ -31,10 +31,10 @@ int bp_bg1_patron_preparar(bp_doc *doc, bp_arena *arena, const bp_val *pat_stm,
     if (rx0 > rx1) { double t = rx0; rx0 = rx1; rx1 = t; }
     if (ry0 > ry1) { double t = ry0; ry0 = ry1; ry1 = t; }
 
-    int ix0 = (int)floor(rx0);
-    int iy0 = (int)floor(ry0);
-    int ix1 = (int)ceil(rx1);
-    int iy1 = (int)ceil(ry1);
+    int ix0 = bp_ent(floor(rx0));
+    int iy0 = bp_ent(floor(ry0));
+    int ix1 = bp_ent(ceil(rx1));
+    int iy1 = bp_ent(ceil(ry1));
     if (ix0 < 0) ix0 = 0;
     if (iy0 < 0) iy0 = 0;
     if (ix1 > surf->w) ix1 = surf->w;

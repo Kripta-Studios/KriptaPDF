@@ -552,6 +552,15 @@ static inline double bp_clampd(double x, double lo, double hi) {
     return !(x >= lo) ? lo : (x > hi ? hi : x);
 }
 
+/* Convierte a int una coordenada de dispositivo ya redondeada. Una matriz, una anchura o un inglete
+ * desmesurados dan coordenadas fuera del rango de int (convertirlas es indefinido); se acotan a ±2^30, que el
+ * recorte al lienzo deja igual. NaN va al límite inferior. */
+static inline int bp_ent(double v) {
+    if (v >= 1073741824.0) return 1073741824;
+    if (v > -1073741824.0) return (int)v;
+    return -1073741824;
+}
+
 static inline int bp_get_num_threads(const bp_doc *doc, const bp_render_opts *opts) {
     if (opts && opts->num_threads > 0) return opts->num_threads;
     if (doc && doc->num_threads > 0) return doc->num_threads;
