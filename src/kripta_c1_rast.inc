@@ -679,13 +679,43 @@ static inline c1_v4 c1_v4_todo(float x) {
 static inline c1_v4 c1_v4_sel(c1_m4 m, c1_v4 a, c1_v4 b) {
     return (c1_v4)((m & (c1_m4)a) | (~m & (c1_m4)b));
 }
-/* Mínimo y máximo de las cuatro (sin NaN). */
+/* Mínimo y máximo de dos valores y de las cuatro subfilas (sin NaN). En x86, donde NaN cuenta, fmin y fmax son
+ * llamadas a libm: minss(x, y) es x < y ? x : y, lo que devuelve la fminf de glibc sin NaN (y lo mismo las demás),
+ * así que el resultado es el de antes bit a bit. */
+#if defined(__SSE2__)
+#include <emmintrin.h>
+static inline float c1_minf(float x, float y) {
+    return _mm_cvtss_f32(_mm_min_ss(_mm_set_ss(x), _mm_set_ss(y)));
+}
+static inline float c1_maxf(float x, float y) {
+    return _mm_cvtss_f32(_mm_max_ss(_mm_set_ss(x), _mm_set_ss(y)));
+}
+static inline double c1_mind(double x, double y) {
+    return _mm_cvtsd_f64(_mm_min_sd(_mm_set_sd(x), _mm_set_sd(y)));
+}
+static inline double c1_maxd(double x, double y) {
+    return _mm_cvtsd_f64(_mm_max_sd(_mm_set_sd(x), _mm_set_sd(y)));
+}
+static inline float c1_v4_min(c1_v4 v) {
+    __m128 p = _mm_min_ps((__m128)v, _mm_shuffle_ps((__m128)v, (__m128)v, _MM_SHUFFLE(3, 3, 1, 1)));
+    return _mm_cvtss_f32(_mm_min_ss(p, _mm_movehl_ps(p, p)));
+}
+static inline float c1_v4_max(c1_v4 v) {
+    __m128 p = _mm_max_ps((__m128)v, _mm_shuffle_ps((__m128)v, (__m128)v, _MM_SHUFFLE(3, 3, 1, 1)));
+    return _mm_cvtss_f32(_mm_max_ss(p, _mm_movehl_ps(p, p)));
+}
+#else
+static inline float c1_minf(float x, float y) { return fminf(x, y); }
+static inline float c1_maxf(float x, float y) { return fmaxf(x, y); }
+static inline double c1_mind(double x, double y) { return fmin(x, y); }
+static inline double c1_maxd(double x, double y) { return fmax(x, y); }
 static inline float c1_v4_min(c1_v4 v) {
     return fminf(fminf(v[0], v[1]), fminf(v[2], v[3]));
 }
 static inline float c1_v4_max(c1_v4 v) {
     return fmaxf(fmaxf(v[0], v[1]), fmaxf(v[2], v[3]));
 }
+#endif
 static inline bool c1_m4_alguno(c1_m4 m) {
     return (m[0] | m[1] | m[2] | m[3]) != 0;
 }

@@ -54,8 +54,8 @@ static bool kp2_cadena_rango(const bp_edge *c, int n, int i, double ys0, double 
         double ye = bp_edge_ymax(e);
         double p = kp2_ex(e, ys0 > e->ymin ? ys0 : e->ymin), q = kp2_ex(e, ys1 < ye ? ys1 : ye);
         if (!(isfinite(p) && isfinite(q))) return false;
-        a = fmin(a, fmin(p, q));
-        b = fmax(b, fmax(p, q));
+        a = c1_mind(a, c1_mind(p, q));
+        b = c1_maxd(b, c1_maxd(p, q));
         if (ys1 < ye) break;
         if (++i >= n || !(c[i].ymin <= ye)) return false;
     }
@@ -83,8 +83,8 @@ static bool kp2_franja_igual(const bp_c1_lote *l, const c1_op *o, const bp_edge 
     for (int y = ya; y < yb; y++) {
         const c1_fila *f = &l->F[y];
         if (f->lx0 >= f->lx1) continue;
-        a = fminf(a, c1_v4_min(c1_v4_de(f->xl)));
-        z = fmaxf(z, c1_v4_max(c1_v4_de(f->xr)));
+        a = c1_minf(a, c1_v4_min(c1_v4_de(f->xl)));
+        z = c1_maxf(z, c1_v4_max(c1_v4_de(f->xr)));
     }
     if (!(a < z)) return true;
     double ia = (double)a - KP2_M, iz = (double)z + KP2_M;
