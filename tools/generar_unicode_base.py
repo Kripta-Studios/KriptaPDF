@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Genera src/kripta_fnt_unicode.h: el Unicode de cada código de las tres codificaciones base (Standard,
+# Genera src/kripta_fnt_unicode.inc: el Unicode de cada código de las tres codificaciones base (Standard,
 # WinAnsi, MacRoman), derivado de las tablas de src/kripta_fnt_datos.h (los nombres de cada codificación y
 # la Adobe Glyph List) con la misma regla que kfp_unicode_de_nombre. Uso: tools/generar_unicode_base.py
 import os, re, sys
@@ -48,17 +48,11 @@ for nombre in ("kfd_standard", "kfd_winansi", "kfd_macroman"):
 
 salida = """/* SPDX-License-Identifier: AGPL-3.0-only */
 /* Kripta Studios, 2026-12-20: Unicode de cada código de las codificaciones base de las fuentes simples
- * (0 Standard, 1 WinAnsi, 2 MacRoman; 0 = .notdef). GENERADO por tools/generar_unicode_base.py a partir de
- * kripta_fnt_datos.h: no editar a mano. Es kfp_unicode_de_nombre de kfd_standard, kfd_winansi y
- * kfd_macroman, en una tabla sin punteros. */
-#ifndef KRIPTA_FNT_UNICODE_H
-#define KRIPTA_FNT_UNICODE_H
-#include <stdint.h>
-
+ * (0 Standard, 1 WinAnsi, 2 MacRoman; 0 = .notdef), incluido en kripta_fnt_prog.c. GENERADO por el guion
+ * generar_unicode_base de tools a partir de kripta_fnt_datos.h: no editar a mano. Es kfp_unicode_de_nombre
+ * de kfd_standard, kfd_winansi y kfd_macroman, en una tabla sin punteros. */
 static const uint16_t kfd_unicode_base[3][256] = {
 %s
 };
-
-#endif
 """ % "\n".join(filas)
-open(os.path.join(raiz, "src", "kripta_fnt_unicode.h"), "w", encoding="utf-8").write(salida)
+open(os.path.join(raiz, "src", "kripta_fnt_unicode.inc"), "w", encoding="utf-8").write(salida)

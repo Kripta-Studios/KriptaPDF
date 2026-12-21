@@ -6,7 +6,7 @@
  * ningún otro lector. */
 #include "kripta_fnt_prog.h"
 #include "kripta_fnt_datos.h"
-#include "kripta_fnt_unicode.h"
+#include "kripta_fnt_unicode.inc"
 
 #include <math.h>
 #include <stdlib.h>

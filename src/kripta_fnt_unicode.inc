@@ -1,12 +1,8 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* Kripta Studios, 2026-12-20: Unicode de cada código de las codificaciones base de las fuentes simples
- * (0 Standard, 1 WinAnsi, 2 MacRoman; 0 = .notdef). GENERADO por tools/generar_unicode_base.py a partir de
- * kripta_fnt_datos.h: no editar a mano. Es kfp_unicode_de_nombre de kfd_standard, kfd_winansi y
- * kfd_macroman, en una tabla sin punteros. */
-#ifndef KRIPTA_FNT_UNICODE_H
-#define KRIPTA_FNT_UNICODE_H
-#include <stdint.h>
-
+ * (0 Standard, 1 WinAnsi, 2 MacRoman; 0 = .notdef), incluido en kripta_fnt_prog.c. GENERADO por el guion
+ * generar_unicode_base de tools a partir de kripta_fnt_datos.h: no editar a mano. Es kfp_unicode_de_nombre
+ * de kfd_standard, kfd_winansi y kfd_macroman, en una tabla sin punteros. */
 static const uint16_t kfd_unicode_base[3][256] = {
     {
         0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
@@ -81,5 +77,3 @@ static const uint16_t kfd_unicode_base[3][256] = {
         0x00B8, 0x02DD, 0x02DB, 0x02C7,
     },
 };
-
-#endif
