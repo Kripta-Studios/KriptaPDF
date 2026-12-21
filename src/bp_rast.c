@@ -1747,12 +1747,34 @@ typedef struct bp_act_x {
     int e; /* índice de la arista: desempata cortes en la misma x */
 } bp_act_x;
 
-static int cmp_edge_ymin(const void *a, const void *b) {
-    const bp_edge *ea = (const bp_edge *)a;
-    const bp_edge *eb = (const bp_edge *)b;
-    if (ea->ymin < eb->ymin) return -1;
-    if (ea->ymin > eb->ymin) return 1;
-    return 0;
+/* Lista de aristas en orden estable por fila (floor de ymin): el barrido solo necesita eso, porque añade
+ * de golpe las que empiezan en cada fila entera, y dentro de la fila quedan en el orden del trayecto (el
+ * índice de cada arista desempata los cortes de igual x). Recuento por filas, O(n + filas); si ya venían
+ * en orden se devuelve la misma lista. NULL sin memoria (la lista recibida sigue siendo del llamador). */
+static bp_edge *ordenar_aristas(bp_edge *a, int n) {
+    int f0 = (int)floorf(a[0].ymin), f1 = f0, fa = f0;
+    bool ordenada = true;
+    for (int i = 1; i < n; i++) {
+        int f = (int)floorf(a[i].ymin);
+        if (f < fa) ordenada = false;
+        fa = f;
+        if (f < f0) f0 = f;
+        if (f > f1) f1 = f;
+    }
+    if (ordenada) return a;
+    int *inicio = (int *)calloc((size_t)(f1 - f0) + 2, sizeof(int));
+    bp_edge *b = (bp_edge *)malloc((size_t)n * sizeof(bp_edge));
+    if (!inicio || !b) {
+        free(inicio);
+        free(b);
+        return NULL;
+    }
+    for (int i = 0; i < n; i++) inicio[(int)floorf(a[i].ymin) - f0 + 1]++;
+    for (int f = 1; f <= f1 - f0; f++) inicio[f] += inicio[f - 1];
+    for (int i = 0; i < n; i++) b[inicio[(int)floorf(a[i].ymin) - f0]++] = a[i];
+    free(inicio);
+    free(a);
+    return b;
 }
 
 /* Los cortes de una subfila se ordenan por (x, arista): un orden total, así que el resultado no depende
@@ -1947,7 +1969,14 @@ static bp_edge *build_clipped_edges_band(const bp_path *path, bp_mat ctm,
     }
 
     if (ne > 1) {
-        qsort(edges, (size_t)ne, sizeof(bp_edge), cmp_edge_ymin);
+        bp_edge *o = ordenar_aristas(edges, ne);
+        if (!o) {
+            free(edges);
+            free(left_diff);
+            *out_len = 0;
+            return NULL;
+        }
+        edges = o;
     } else if (ne == 0) {
         free(edges);
         edges = NULL;
