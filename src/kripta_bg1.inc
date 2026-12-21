@@ -142,8 +142,13 @@ static inline bool bp_bg1_diferible(const bp_gstate *gs, uint32_t op) {
 
 static void bp_bg1_vaciar(bp_bg1_lienzo *ld, bool final);
 
-/* Un hueco para una operación más, a cero; NULL sin memoria. */
+/* Tope de la lista de un lienzo: 512 MiB de operaciones. Lleno, bp_bg1_hueco da NULL y la operación vacía el lienzo
+ * (pinta lo guardado) y sigue la ruta de K0, como sin memoria; la lista vuelve a llenarse desde cero. */
+#define BP_BG1_ITEMS_MAX ((size_t)512u * 1024u * 1024u)
+
+/* Un hueco para una operación más, a cero; NULL sin memoria o con la lista llena. */
 static bp_bg1_item *bp_bg1_hueco(bp_bg1_lienzo *ld) {
+    if ((size_t)ld->n >= BP_BG1_ITEMS_MAX / sizeof(bp_bg1_item)) return NULL;
     if (ld->n == ld->cap) {
         int nc = ld->cap ? ld->cap * 2 : 1024;
         bp_bg1_item *ni = (bp_bg1_item *)realloc(ld->it, (size_t)nc * sizeof(*ni));
