@@ -1592,17 +1592,19 @@ static void e1_run(const e1_prog *P, int32_t *I, double *F, int n, int L) {
 typedef struct e1_ws {
     int32_t *I;
     double *F;
+    uint8_t *malo;              /* puntos que hace K0 (entrada NaN o -0) */
     int lanes;
 } e1_ws;
 
-static void e1_ws_free(e1_ws *w) { free(w->I); free(w->F); w->I = NULL; w->F = NULL; }
+static void e1_ws_free(e1_ws *w) { free(w->I); free(w->F); free(w->malo); w->I = NULL; w->F = NULL; w->malo = NULL; }
 
-static bool e1_ws_init(e1_ws *w, const e1_prog *P) {
-    int L = P->lanes;
+/* Espacio para lotes de L puntos (L múltiplo de E1_CB; en la CPU, P->lanes). */
+static bool e1_ws_init_n(e1_ws *w, const e1_prog *P, int L) {
     w->lanes = L;
     w->I = (int32_t *)malloc((size_t)(P->n_ri > 0 ? P->n_ri : 1) * L * sizeof(int32_t));
     w->F = (double *)malloc((size_t)(P->n_rf > 0 ? P->n_rf : 1) * L * sizeof(double));
-    if (!w->I || !w->F) { e1_ws_free(w); return false; }
+    w->malo = (uint8_t *)malloc((size_t)L);
+    if (!w->I || !w->F || !w->malo) { e1_ws_free(w); return false; }
     for (int c = 0; c < P->n_kf; c++) {
         const e1_kfill *f = &P->kf[c];
         if (f->f64) { double *d = w->F + (size_t)f->reg * L; for (int i = 0; i < L; i++) d[i] = f->v; }
@@ -1611,13 +1613,15 @@ static bool e1_ws_init(e1_ws *w, const e1_prog *P) {
     return true;
 }
 
+static bool e1_ws_init(e1_ws *w, const e1_prog *P) { return e1_ws_init_n(w, P, P->lanes); }
+
 /* n puntos (u[i], v[i]) de una función tipo 4 E1; out[i * n_out + k] (como f1_eval_batch). */
 static void e1_eval_batch(const bp_ps_func *fn, int n, const double *uin, const double *vin,
                           double *out, int n_out, e1_ws *w) {
     const e1_prog *P = fn->u.t4.prog->e1;
     int m = fn->n_in, no = fn->n_out;
     int L = w->lanes;
-    uint8_t malo[E1_L];
+    uint8_t *malo = w->malo;
     for (int c0 = 0; c0 < n; c0 += L) {
         int cn = (n - c0 < L) ? n - c0 : L;
         int np = (cn + E1_CB - 1) & ~(E1_CB - 1);   /* relleno con puntos válidos */
@@ -1900,24 +1904,34 @@ static void kp_ranura_libera(kp_sh1_ranura *s) {
     memset(s, 0, sizeof(*s));
 }
 
-static bool kp_ranura_prepara(kp_sh1_ranura *s, const sh_type1_ctx *ctx) {
-    if (s->lista) return s->lista > 0;
-    size_t cap = KP_TROZO_PX;
-    {   /* trozos lineales (kp_sh1_trozo16): hasta 3 píxeles de cola por cada fila que toque el trozo */
-        int gpf = ctx->surf->w / 4;
-        if (gpf < 1) gpf = 1;
-        cap = KP_TROZO_PX + 3 * ((size_t)KP_TROZO_PX / 4 / (size_t)gpf + 2);
-    }
+/* Puntos como máximo de nt trozos seguidos (kp_sh1_trozo16): KP_TROZO_PX por trozo y hasta 3 píxeles de cola por
+ * cada fila que toquen. */
+static size_t kp_trozos_cap(const sh_type1_ctx *ctx, size_t nt) {
+    int gpf = ctx->surf->w / 4;
+    if (gpf < 1) gpf = 1;
+    return nt * KP_TROZO_PX + 3 * (nt * KP_TROZO_PX / 4 / (size_t)gpf + 2);
+}
+
+/* Memoria para cap puntos; el lote E1 de cada función es de lanes puntos (0: el de su programa). */
+static bool kp_ranura_reserva(kp_sh1_ranura *s, const sh_type1_ctx *ctx, size_t cap, int lanes) {
     s->pts = (f1_pt *)malloc(cap * sizeof(f1_pt));
     s->pu = (double *)malloc(cap * 2 * sizeof(double));
     s->ev = (double *)malloc(cap * 4 * sizeof(double));
     s->tmp = (double *)malloc(cap * sizeof(double));
     bool ok = s->pts && s->pu && s->ev && s->tmp;
-    for (int c = 0; ok && c < ctx->n_funcs; c++) ok = e1_ws_init(&s->ws[c], ctx->funcs[c]->u.t4.prog->e1);
-    if (!ok) { kp_ranura_libera(s); s->lista = -1; return false; }
+    for (int c = 0; ok && c < ctx->n_funcs; c++) {
+        const e1_prog *P = ctx->funcs[c]->u.t4.prog->e1;
+        ok = e1_ws_init_n(&s->ws[c], P, lanes ? lanes : P->lanes);
+    }
+    if (!ok) { kp_ranura_libera(s); return false; }
     s->pv = s->pu + cap;
-    s->lista = 1;
     return true;
+}
+
+static bool kp_ranura_prepara(kp_sh1_ranura *s, const sh_type1_ctx *ctx) {
+    if (s->lista) return s->lista > 0;
+    s->lista = kp_ranura_reserva(s, ctx, kp_trozos_cap(ctx, 1), 0) ? 1 : -1;
+    return s->lista > 0;
 }
 
 /* Fila py, píxeles [x0, x1): x0 múltiplo de 4; x1 múltiplo de 4 o igual a w. Mismo cuerpo que una fila de
@@ -1987,11 +2001,9 @@ static void kp_sh1_junta(const sh_type1_ctx *ctx, kp_sh1_ranura *s, int py, int 
     *pn = n;
 }
 
-/* Evalúa con E1 los n puntos juntados en la ranura y escribe sus píxeles. */
-static void kp_sh1_evalua(const sh_type1_ctx *ctx, kp_sh1_ranura *s, int n) {
-    bp_surface *surf = ctx->surf;
-    bool fast_opaque = (ctx->alpha == 1.0f && ctx->bm == BP_BM_NORMAL);
-    int n_comp = (int)ctx->cs_kind;
+/* Evalúa con E1 los n puntos juntados en la ranura (los de fondo no): ev[k], k = orden entre los que no son de
+ * fondo. */
+static void kp_sh1_calcula(const sh_type1_ctx *ctx, kp_sh1_ranura *s, int n) {
     f1_pt *pts = s->pts;
     double *pu = s->pu, *pv = s->pv, *ev = s->ev, *tmp = s->tmp;
     int ne = 0;
@@ -2003,14 +2015,23 @@ static void kp_sh1_evalua(const sh_type1_ctx *ctx, kp_sh1_ranura *s, int n) {
     }
     if (ctx->n_funcs == 1) {
         e1_eval_batch(ctx->funcs[0], ne, pu, pv, ev, 4, &s->ws[0]);
-    } else {
-        for (int c = 0; c < ctx->n_funcs; c++) {
-            e1_eval_batch(ctx->funcs[c], ne, pu, pv, tmp, 1, &s->ws[c]);
-            for (int i = 0; i < ne; i++) ev[(size_t)i * 4 + c] = tmp[i];
-        }
-        for (int i = 0; i < ne; i++) for (int c = ctx->n_funcs; c < 4; c++) ev[(size_t)i * 4 + c] = 0.0;
+        return;
     }
-    for (int i = 0, k = 0; i < n; i++) {
+    for (int c = 0; c < ctx->n_funcs; c++) {
+        e1_eval_batch(ctx->funcs[c], ne, pu, pv, tmp, 1, &s->ws[c]);
+        for (int i = 0; i < ne; i++) ev[(size_t)i * 4 + c] = tmp[i];
+    }
+    for (int i = 0; i < ne; i++) for (int c = ctx->n_funcs; c < 4; c++) ev[(size_t)i * 4 + c] = 0.0;
+}
+
+/* Escribe los píxeles de los puntos [i0, i1) de la ranura; k: índice en ev del primero que no es de fondo. */
+static void kp_sh1_escribe(const sh_type1_ctx *ctx, const kp_sh1_ranura *s, int i0, int i1, int k) {
+    bp_surface *surf = ctx->surf;
+    bool fast_opaque = (ctx->alpha == 1.0f && ctx->bm == BP_BM_NORMAL);
+    int n_comp = (int)ctx->cs_kind;
+    const f1_pt *pts = s->pts;
+    const double *ev = s->ev;
+    for (int i = i0; i < i1; i++) {
         float sr, sg, sb;
         if (pts[i].bg) {
             sr = ctx->bg_rgb[0]; sg = ctx->bg_rgb[1]; sb = ctx->bg_rgb[2];
@@ -2022,6 +2043,12 @@ static void kp_sh1_evalua(const sh_type1_ctx *ctx, kp_sh1_ranura *s, int n) {
         }
         sh_write_pixel(surf, pts[i].idx, sr, sg, sb, pts[i].mask, fast_opaque, ctx->alpha, ctx->bm);
     }
+}
+
+/* Evalúa con E1 los n puntos juntados en la ranura y escribe sus píxeles. */
+static void kp_sh1_evalua(const sh_type1_ctx *ctx, kp_sh1_ranura *s, int n) {
+    kp_sh1_calcula(ctx, s, n);
+    kp_sh1_escribe(ctx, s, 0, n, 0);
 }
 
 static void kp_sh1_seg(const sh_type1_ctx *ctx, kp_sh1_ranura *s, int py, int x0, int x1) {
@@ -2058,14 +2085,31 @@ static void kp_sh1_trozo(void *arg, int k) {
  * grupos seguidos, aunque crucen de fila: el lote E1 llena bloques enteros del núcleo y no queda un bloque a
  * medias al final de cada fila (1000 = 10 x 96 + 40). Cada píxel se calcula igual que antes; solo cambia con
  * qué otros píxeles comparte lote, y E1 evalúa cada punto por separado. */
-static void kp_sh1_trozo16(void *arg, int k) {
-    kp16_qos_alta();
-    kp_sh1_job *J = (kp_sh1_job *)arg;
-    const sh_type1_ctx *ctx = J->ctx;
+/* Trozo k: con s, junta sus puntos en la ranura (a partir de *pn); sin s, lo dibuja píxel a píxel por la ruta
+ * escalar de siempre. */
+static void kp_sh1_trozo16_junta(const sh_type1_ctx *ctx, kp_sh1_ranura *s, int k, int *pn) {
     const int w = ctx->surf->w, gpf = w / 4;
     const long long tot = (long long)gpf * ctx->surf->h, U = KP_TROZO_PX / 4;
     long long u0 = (long long)k * U, u1 = u0 + U;
     if (u1 > tot) u1 = tot;
+    bool fast_opaque = (ctx->alpha == 1.0f && ctx->bm == BP_BM_NORMAL);
+    for (long long u = u0; u < u1;) {
+        int py = (int)(u / gpf), g0 = (int)(u % gpf);
+        int g1 = (u1 - u < gpf - g0) ? g0 + (int)(u1 - u) : gpf;
+        int x0 = 4 * g0, x1 = (g1 == gpf) ? w : 4 * g1;
+        if (s) kp_sh1_junta(ctx, s, py, x0, x1, pn);
+        else {
+            bool clip_y_ok = (!ctx->clip_mask || py < ctx->clip_h);
+            for (int px = x0; px < x1; px++) render_sh1_scalar_pixel(ctx, py, px, clip_y_ok, fast_opaque, (int)ctx->cs_kind);
+        }
+        u += g1 - g0;
+    }
+}
+
+static void kp_sh1_trozo16(void *arg, int k) {
+    kp16_qos_alta();
+    kp_sh1_job *J = (kp_sh1_job *)arg;
+    const sh_type1_ctx *ctx = J->ctx;
     int i = 0;
     for (;; i = (i + 1) % KP_RANURAS) {
         int libre = 0;
@@ -2073,19 +2117,8 @@ static void kp_sh1_trozo16(void *arg, int k) {
     }
     kp_sh1_ranura *s = &J->r[i];
     bool ok = kp_ranura_prepara(s, ctx);
-    bool fast_opaque = (ctx->alpha == 1.0f && ctx->bm == BP_BM_NORMAL);
     int n = 0;
-    for (long long u = u0; u < u1;) {
-        int py = (int)(u / gpf), g0 = (int)(u % gpf);
-        int g1 = (u1 - u < gpf - g0) ? g0 + (int)(u1 - u) : gpf;
-        int x0 = 4 * g0, x1 = (g1 == gpf) ? w : 4 * g1;
-        if (ok) kp_sh1_junta(ctx, s, py, x0, x1, &n);
-        else {
-            bool clip_y_ok = (!ctx->clip_mask || py < ctx->clip_h);
-            for (int px = x0; px < x1; px++) render_sh1_scalar_pixel(ctx, py, px, clip_y_ok, fast_opaque, (int)ctx->cs_kind);
-        }
-        u += g1 - g0;
-    }
+    kp_sh1_trozo16_junta(ctx, ok ? s : NULL, k, &n);
     if (ok) kp_sh1_evalua(ctx, s, n);
     __atomic_store_n(&J->ocupada[i], 0, __ATOMIC_RELEASE);
 }
