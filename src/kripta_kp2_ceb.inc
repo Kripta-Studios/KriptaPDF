@@ -3,8 +3,8 @@
  * Kret-PDF-Engine v0.1.0 (no0bie). Idea adaptada de kret-pdf-engine, etiqueta arena-5f0974a (commit 5f0974a),
  * src/bp_rast.c (bp_clip_shrink, clip_rows_heavy4_neon, clip_contains_px), (c) no0bie, AGPL-3.0-only:
  *  - con dos aristas de sentido contrario que cubren las cuatro subfilas, si la izquierda queda a la izquierda de
- *    la parte viva y la derecha a la derecha, la fila (o la franja entera) no cambia; si no, el tramo de cada
- *    subfila sale de las dos sin la lista general;
+ *    la parte viva y la derecha a la derecha, la fila no cambia; si no, el tramo de cada subfila sale de las dos
+ *    sin la lista general; lo mismo para la franja entera, con la x extrema de cada cadena en sus subfilas;
  *  - en los rellenos, las aristas que acabaron antes de la franja se saltan con una búsqueda binaria.
  * Diferencias con upstream: va dentro de las franjas de C1 (no un intervalo por fila aparte), sin NEON, compara
  * con la parte viva fraccionaria de cada subfila y toma las dos aristas de las cadenas de subida y de bajada del
