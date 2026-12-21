@@ -806,6 +806,16 @@ static inline bool bp_sub_degenerado(const bp_path *p, const bp_subpath *sub) {
     return true;
 }
 
+/* Un punto (subcamino degenerado con remate redondo) en el dispositivo (kripta_puntos.inc): el círculo de
+ * diámetro igual al grosor llevado por la parte lineal de la CTM es la elipse
+ * qa dx² + 2 qb dx dy + qc dy² <= 1 alrededor del centro, que cabe en |dx| <= ex, |dy| <= ey. */
+typedef struct bp_punto_forma {
+    double qa, qb, qc, ex, ey;
+} bp_punto_forma;
+/* Forma de los puntos de grosor line_width con la CTM ctm; false si no cubren nada (CTM singular, grosor nulo,
+ * valores no finitos). */
+bool bp_punto_forma_de(bp_mat ctm, double line_width, bp_punto_forma *f);
+
 /* Blending & Surface helpers */
 bp_blend_mode bp_parse_blend_mode(const bp_val *v);
 void bp_blend_rgb(bp_blend_mode bm, float br, float bg, float bb,
