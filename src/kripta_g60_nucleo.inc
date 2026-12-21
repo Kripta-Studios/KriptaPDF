@@ -227,12 +227,27 @@ static int G60_N(g60_nucleo)(g60_inf *z, G60_SIM **pout, G60_SIM *lim, const G60
                 e = par[bb & G60_LMASK];
                 if (G60_RARO(dist > (size_t)(out - base))) goto fin;
                 /* G63_NUCLEO: los dos literales entran como una palabra de 64 bits elegida sin salto. */
+#if G60_X86
+                /* En x86 una carga que pisa a medias una escritura aún en vuelo espera a que esta
+                 * llegue a la caché: los literales leen ceros, no lo recién escrito, y su palabra
+                 * entra con un OR en el registro. */
+                const uint8_t *src = eslit ? (const uint8_t *)g60_ceros : (const uint8_t *)(out - dist);
+                const uint64_t lw =
+                    (sizeof(G60_SIM) == 1 ? (lits & 0xFFFFu) : (lits & 0xFFu) | ((lits & 0xFF00u) << 8)) &
+                    (0u - (uint64_t)eslit);
+                for (size_t v = 0; v < G60_ANCHO * sizeof(G60_SIM) / 16; v++) {
+                    __m128i x = _mm_loadu_si128((const __m128i *)(const void *)(src + 16 * v));
+                    if (v == 0) x = _mm_or_si128(x, _mm_cvtsi64_si128((long long)lw));
+                    _mm_storeu_si128((__m128i *)(void *)((uint8_t *)out + 16 * v), x);
+                }
+#else
                 uint64_t t[G60_ANCHO * sizeof(G60_SIM) / 8];
                 memcpy(t, out - dist, sizeof t);
                 const uint64_t w0 = sizeof(G60_SIM) == 1 ? (lits & 0xFFFFu) | (t[0] & ~(uint64_t)0xFFFFu)
                                                          : (lits & 0xFFu) | ((lits & 0xFF00u) << 8) | (t[0] & ~(uint64_t)0xFFFFFFFFu);
                 t[0] = eslit ? w0 : t[0];
                 memcpy(out, t, sizeof t);
+#endif
                 const size_t tope = eslit ? (size_t)G60_ANCHO : (dist < G60_ANCHO ? dist : (size_t)G60_ANCHO);
                 if (G60_PROB(largo <= tope)) {
                     out += largo;

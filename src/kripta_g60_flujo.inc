@@ -64,6 +64,7 @@
 #if defined(__x86_64__)
 #define G60_X86 1
 #include <immintrin.h>
+static const uint64_t g60_ceros[4]; /* fuente de los literales en el bucle Huffman */
 #else
 #define G60_X86 0
 #endif
