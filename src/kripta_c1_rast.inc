@@ -944,7 +944,7 @@ static void c1_fila_ruta(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int y, const 
 /* bp_rect_batch_add_box_cov de K0 (bp_render.c) limitada a la fila py y a las columnas [xa, xb). */
 static inline void c1_rect_fila(uint16_t *cov, int xa, int xb, int w, int h, int py,
                                 float x0, float y0, float x1, float y1, float weight) {
-    if (x1 <= 0.0f || x0 >= (float)w || y1 <= 0.0f || y0 >= (float)h || weight <= 0.0f) return;
+    if (!(x1 > 0.0f) || !(x0 < (float)w) || !(y1 > 0.0f) || !(y0 < (float)h) || !(weight > 0.0f)) return;
     if (x0 < 0.0f) x0 = 0.0f;
     if (x1 > (float)w) x1 = (float)w;
     if (y0 < 0.0f) y0 = 0.0f;
@@ -993,7 +993,7 @@ static inline void c1_rect_fila(uint16_t *cov, int xa, int xb, int w, int h, int
  * Entonces K0 suma 65535 a cada uno (y satura). */
 static inline bool c1_rect_cubre(int w, int h, int y, int yz, int lx0, int lx1,
                                  float x0, float y0, float x1, float y1) {
-    if (x1 <= 0.0f || x0 >= (float)w || y1 <= 0.0f || y0 >= (float)h) return false;
+    if (!(x1 > 0.0f) || !(x0 < (float)w) || !(y1 > 0.0f) || !(y0 < (float)h)) return false;
     if (x0 < 0.0f) x0 = 0.0f;
     if (x1 > (float)w) x1 = (float)w;
     if (y0 < 0.0f) y0 = 0.0f;
@@ -1561,7 +1561,7 @@ static void c1_tarea_aristas(bp_c1_lote *l, int part, int k) {
         int y0 = l->h, y1 = 0;
         for (int i = 0; i < o->nrect; i++) {
             float x0 = R[i * 4], fy0 = R[i * 4 + 1], x1 = R[i * 4 + 2], fy1 = R[i * 4 + 3];
-            if (x1 <= 0.0f || x0 >= (float)l->w || fy1 <= 0.0f || fy0 >= (float)l->h) continue;
+            if (!(x1 > 0.0f) || !(x0 < (float)l->w) || !(fy1 > 0.0f) || !(fy0 < (float)l->h)) continue;
             if (fy0 < 0.0f) fy0 = 0.0f;
             if (fy1 > (float)l->h) fy1 = (float)l->h;
             int iy0 = (int)fy0;

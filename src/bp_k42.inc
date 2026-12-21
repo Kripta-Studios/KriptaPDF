@@ -35,7 +35,7 @@
 /* Same body as bp_rect_batch_add_box_cov, restricted to rows [r0, r1). */
 static inline void bp_k42_add_box_cov(uint16_t *cov, int w, int h, float x0, float y0, float x1, float y1,
                                       float weight, int r0, int r1) {
-    if (x1 <= 0.0f || x0 >= (float)w || y1 <= 0.0f || y0 >= (float)h || weight <= 0.0f) return;
+    if (!(x1 > 0.0f) || !(x0 < (float)w) || !(y1 > 0.0f) || !(y0 < (float)h) || !(weight > 0.0f)) return;
     if (x0 < 0.0f) x0 = 0.0f;
     if (x1 > (float)w) x1 = (float)w;
     if (y0 < 0.0f) y0 = 0.0f;

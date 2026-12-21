@@ -3286,6 +3286,7 @@ static void bp_rect_batch_promote_f32(bp_rect_batch *rb) {
 }
 
 static void bp_rect_batch_push(bp_rect_batch *rb, float x0, float y0, float x1, float y1) {
+    if (isnan(x0) || isnan(y0) || isnan(x1) || isnan(y1)) return; /* no cubre nada (bp_rect_batch_add_box_cov) */
     if (rb->surf_h > 0 && (y1 < -64.0f || y0 > (float)rb->surf_h + 64.0f)) {
         return;
     }
@@ -3348,8 +3349,10 @@ static void bp_rect_batch_flush_to_path(bp_rect_batch *rb, bp_path *path) {
     rb->len = 0;
 }
 
+/* Las comparaciones van negadas para que un NaN en cualquier límite descarte la caja: convertirlo a int es
+ * indefinido. */
 static inline void bp_rect_batch_add_box_cov(uint16_t *cov, int w, int h, float x0, float y0, float x1, float y1, float weight) {
-    if (x1 <= 0.0f || x0 >= (float)w || y1 <= 0.0f || y0 >= (float)h || weight <= 0.0f) return;
+    if (!(x1 > 0.0f) || !(x0 < (float)w) || !(y1 > 0.0f) || !(y0 < (float)h) || !(weight > 0.0f)) return;
     if (x0 < 0.0f) x0 = 0.0f;
     if (x1 > (float)w) x1 = (float)w;
     if (y0 < 0.0f) y0 = 0.0f;
