@@ -33,8 +33,8 @@ static bool q1_psm_entregar(ps_ast_node *out_proc, ps_ast_arena *arena, ps_ast_s
     t->next = arena->head;
     arena->head = t;
     if (count > 0) {
-        out_proc->u.proc.items = t->data;
-        out_proc->u.proc.len = count;
+        out_proc->u.items = t->data;
+        out_proc->len = count;
     }
     q1_psm.trozo = NULL;
     scr->items = NULL;

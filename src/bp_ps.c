@@ -170,17 +170,17 @@ typedef enum ps_ast_kind {
     PS_AST_PROC
 } ps_ast_kind;
 
+/* 16 bytes: la longitud de un procedimiento va junto a kind y no en la unión, que así cabe en 8. Los programas
+ * grandes tienen millones de nodos y cada página nueva de la arena cuesta un fallo de página. */
 typedef struct ps_ast_node ps_ast_node;
 struct ps_ast_node {
     ps_ast_kind kind;
+    int len;                /* PS_AST_PROC: número de items */
     union {
         double num;
         int bval;
         ps_op_id op;
-        struct {
-            ps_ast_node *items;
-            int len;
-        } proc;
+        ps_ast_node *items; /* PS_AST_PROC */
     } u;
 };
 
@@ -538,18 +538,18 @@ static bool ps_peep_if(ps_ast_scratch *scr, int base) {
         scr->len -= np + 2;
         if (!p) return true;
         ps_ast_node q = *p;
-        for (int i = 0; i < q.u.proc.len; i++)
-            if (!ps_scr_push(scr, q.u.proc.items[i]) || !ps_peep_if(scr, base)) return false;
+        for (int i = 0; i < q.len; i++)
+            if (!ps_scr_push(scr, q.u.items[i]) || !ps_peep_if(scr, base)) return false;
         return true;
     }
-    if (ie && t[-2].u.proc.len == 0) {
+    if (ie && t[-2].len == 0) {
         scr->len--;
-        t[-2] = (ps_ast_node){PS_AST_OP, {.op = PS_OP_IF}};
+        t[-2] = (ps_ast_node){PS_AST_OP, 0, {.op = PS_OP_IF}};
         return ps_peep_if(scr, base);
     }
-    if (!ie && t[-2].u.proc.len == 0) {
+    if (!ie && t[-2].len == 0) {
         scr->len--;
-        t[-2] = (ps_ast_node){PS_AST_OP, {.op = PS_OP_POP}};
+        t[-2] = (ps_ast_node){PS_AST_OP, 0, {.op = PS_OP_POP}};
     }
     return true;
 }
@@ -587,8 +587,8 @@ static bool ps_parse_proc(const uint8_t *src, size_t len, size_t *pos, ps_ast_no
                 ps_ast_node *items = ps_ast_arena_alloc(arena, count);
                 if (!items) { scr->len = base; return false; }
                 memcpy(items, scr->items + base, (size_t)count * sizeof(ps_ast_node));
-                out_proc->u.proc.items = items;
-                out_proc->u.proc.len = count;
+                out_proc->u.items = items;
+                out_proc->len = count;
             }
             scr->len = base;
             return true;
@@ -648,6 +648,7 @@ static bool ps_parse_proc(const uint8_t *src, size_t len, size_t *pos, ps_ast_no
         const char *tok = (const char *)(src + start);
 
         ps_ast_node item;
+        item.len = 0;
         double num = 0.0;
         ps_op_id op;
         bool is_bool = false;
@@ -1427,7 +1428,7 @@ static bool sym_exec_items(sym_state *st, const ps_ast_node *items, int len, int
                 if (!sym_ensure(st, 1)) return false;
                 int cond = st->stk[--st->sp];
                 sym_state saved = *st;
-                if (!sym_exec_items(st, it->u.proc.items, it->u.proc.len, depth + 1)) return false;
+                if (!sym_exec_items(st, it->u.items, it->len, depth + 1)) return false;
                 if (st->base_depth > saved.base_depth) {
                     if (!sym_sync_base(&saved, st->base_depth)) return false;
                 }
@@ -1445,8 +1446,8 @@ static bool sym_exec_items(sym_state *st, const ps_ast_node *items, int len, int
                 int cond = st->stk[--st->sp];
                 sym_state t_st = *st;
                 sym_state f_st = *st;
-                if (!sym_exec_items(&t_st, it->u.proc.items, it->u.proc.len, depth + 1)) return false;
-                if (!sym_exec_items(&f_st, items[i + 1].u.proc.items, items[i + 1].u.proc.len, depth + 1)) return false;
+                if (!sym_exec_items(&t_st, it->u.items, it->len, depth + 1)) return false;
+                if (!sym_exec_items(&f_st, items[i + 1].u.items, items[i + 1].len, depth + 1)) return false;
                 int max_base = (t_st.base_depth > f_st.base_depth) ? t_st.base_depth : f_st.base_depth;
                 if (!sym_sync_base(&t_st, max_base)) return false;
                 if (!sym_sync_base(&f_st, max_base)) return false;
@@ -2227,7 +2228,7 @@ static bool emit_single_if(bp_ps_prog *prog, const ps_ast_node *proc, int depth)
     int jz_idx = prog->code_len;
     bc_insn jz = {BC_JZ, {.target = 0}};
     if (!bc_emit(prog, jz)) return false;
-    if (!compile_proc_items(prog, proc->u.proc.items, proc->u.proc.len, depth + 1)) return false;
+    if (!compile_proc_items(prog, proc->u.items, proc->len, depth + 1)) return false;
     prog->code[jz_idx].u.target = prog->code_len;
     return true;
 }
@@ -2236,12 +2237,12 @@ static bool emit_ifelse(bp_ps_prog *prog, const ps_ast_node *tproc, const ps_ast
     int jz_idx = prog->code_len;
     bc_insn jz = {BC_JZ, {.target = 0}};
     if (!bc_emit(prog, jz)) return false;
-    if (!compile_proc_items(prog, tproc->u.proc.items, tproc->u.proc.len, depth + 1)) return false;
+    if (!compile_proc_items(prog, tproc->u.items, tproc->len, depth + 1)) return false;
     int jmp_idx = prog->code_len;
     bc_insn jmp = {BC_JMP, {.target = 0}};
     if (!bc_emit(prog, jmp)) return false;
     prog->code[jz_idx].u.target = prog->code_len;
-    if (!compile_proc_items(prog, fproc->u.proc.items, fproc->u.proc.len, depth + 1)) return false;
+    if (!compile_proc_items(prog, fproc->u.items, fproc->len, depth + 1)) return false;
     prog->code[jmp_idx].u.target = prog->code_len;
     return true;
 }
@@ -2250,7 +2251,7 @@ static bool emit_ifelse(bp_ps_prog *prog, const ps_ast_node *tproc, const ps_ast
 static bool is_empty_branch_ifelse(const ps_ast_node *src, int src_len, int i) {
     return i + 2 < src_len && src[i].kind == PS_AST_PROC && src[i + 1].kind == PS_AST_PROC &&
            src[i + 2].kind == PS_AST_OP && src[i + 2].u.op == PS_OP_IFELSE &&
-           (src[i].u.proc.len == 0 || src[i + 1].u.proc.len == 0);
+           (src[i].len == 0 || src[i + 1].len == 0);
 }
 
 /* Aplana los ifelse con una rama vacía en una copia temporal de los items. Si no hay ninguno,
@@ -2271,11 +2272,11 @@ static bool normalize_proc_items(const ps_ast_node *src, int src_len, ps_ast_nod
             src[i + 1].kind == PS_AST_PROC &&
             src[i + 2].kind == PS_AST_OP &&
             src[i + 2].u.op == PS_OP_IFELSE) {
-            if (src[i].u.proc.len == 0) {
+            if (src[i].len == 0) {
                 /* {} { body } ifelse -> not { body } if */
-                arr[len++] = (ps_ast_node){PS_AST_OP, {.op = PS_OP_NOT}};
+                arr[len++] = (ps_ast_node){PS_AST_OP, 0, {.op = PS_OP_NOT}};
                 arr[len++] = src[i + 1];
-                arr[len++] = (ps_ast_node){PS_AST_OP, {.op = PS_OP_IF}};
+                arr[len++] = (ps_ast_node){PS_AST_OP, 0, {.op = PS_OP_IF}};
                 i += 2;
                 continue;
             }
@@ -2354,7 +2355,7 @@ static uint64_t ast_slice_hash(const ps_ast_node *items, int len) {
         } else if (items[i].kind == PS_AST_OP) {
             v ^= (uint64_t)items[i].u.op * 0x517cc1b727220a95ULL;
         } else {
-            v ^= ast_slice_hash(items[i].u.proc.items, items[i].u.proc.len);
+            v ^= ast_slice_hash(items[i].u.items, items[i].len);
         }
         h = (h ^ v) * 0x9e3779b97f4a7c15ULL;
         h ^= h >> 27;
@@ -2384,8 +2385,8 @@ static bool ast_slice_eq(const ps_ast_node *a, int alen, const ps_ast_node *b, i
                 if (a[i].u.op != b[i].u.op) return false;
                 break;
             case PS_AST_PROC:
-                if (!ast_slice_eq(a[i].u.proc.items, a[i].u.proc.len,
-                                  b[i].u.proc.items, b[i].u.proc.len)) return false;
+                if (!ast_slice_eq(a[i].u.items, a[i].len,
+                                  b[i].u.items, b[i].len)) return false;
                 break;
         }
     }
@@ -2461,7 +2462,7 @@ static bool compile_proc_items(bp_ps_prog *prog, const ps_ast_node *raw_items, i
         dag_init(&dag);
         if_summary sum1;
         if (!try_summarize_if(&dag, items + p0 + 2, p1 - (p0 + 2),
-                              items[p1].u.proc.items, items[p1].u.proc.len, &sum1)) {
+                              items[p1].u.items, items[p1].len, &sum1)) {
             dag_free(&dag);
             for (int k = cur; k < p0; k++) {
                 if (!emit_straight_item(prog, &items[k])) { free(norm); return false; }
@@ -2481,7 +2482,7 @@ static bool compile_proc_items(bp_ps_prog *prog, const ps_ast_node *raw_items, i
             }
             if_summary sum0;
             if (try_summarize_if(&dag, items + c, p0 - c,
-                                 items[p0].u.proc.items, items[p0].u.proc.len, &sum0) &&
+                                 items[p0].u.items, items[p0].len, &sum0) &&
                 summaries_equal(&sum0, &sum1)) {
                 split_c = c;
                 break;
@@ -2525,8 +2526,8 @@ static bool compile_proc_items(bp_ps_prog *prog, const ps_ast_node *raw_items, i
             }
             const ps_ast_node *c_items = items + end_pos;
             int c_len = pm - end_pos;
-            const ps_ast_node *b_items = items[pm].u.proc.items;
-            int b_len = items[pm].u.proc.len;
+            const ps_ast_node *b_items = items[pm].u.items;
+            int b_len = items[pm].len;
 #ifdef KRIPTA_OF1_PS
             /* OF1_PS: el hash de un cuerpo depende solo de sus items; con items compartidos
              * (mismo puntero y longitud) es el mismo valor: se reutiliza el último. */
@@ -2643,7 +2644,7 @@ static bp_ps_prog *ps_compile_bytes(const uint8_t *src, size_t len) {
         return NULL;
     }
 
-    if (!compile_proc_items(prog, root.u.proc.items, root.u.proc.len, 0)) {
+    if (!compile_proc_items(prog, root.u.items, root.len, 0)) {
         ps_ast_arena_free(&arena);
         ps_prog_free(prog);
         return NULL;

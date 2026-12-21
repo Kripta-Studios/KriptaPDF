@@ -331,7 +331,7 @@ static bool e1_sym_region(e1_build *B, int cond, uint8_t pol, const ps_ast_node 
     }
     int r = B->nrg++;
     B->rg[r] = (e1_region){cond, B->n, B->n, pol};
-    bool ok = e1_sym_items(B, proc->u.proc.items, proc->u.proc.len, stk, spp, depth + 1);
+    bool ok = e1_sym_items(B, proc->u.items, proc->len, stk, spp, depth + 1);
     B->rg[r].n1 = B->n;
     return ok;
 }
@@ -340,13 +340,13 @@ static bool e1_sym_region(e1_build *B, int cond, uint8_t pol, const ps_ast_node 
 static bool e1_sym_rama(e1_build *B, const ps_ast_node *t, const ps_ast_node *f, e1_ent *stk, int *spp, int depth) {
     if (depth >= E1_PROF) return false;
     int sp = *spp;
-    if (sp == 0) return e1_sym_items(B, t->u.proc.items, t->u.proc.len, stk, spp, depth + 1);
+    if (sp == 0) return e1_sym_items(B, t->u.items, t->len, stk, spp, depth + 1);
     e1_ent c = stk[--sp];
     *spp = sp;
     const e1_node *xc = &B->nd[c.n];
     if (xc->kind == E1N_K) {
-        if (!(xc->c == 0.0)) return e1_sym_items(B, t->u.proc.items, t->u.proc.len, stk, spp, depth + 1);
-        return f ? e1_sym_items(B, f->u.proc.items, f->u.proc.len, stk, spp, depth + 1) : true;
+        if (!(xc->c == 0.0)) return e1_sym_items(B, t->u.items, t->len, stk, spp, depth + 1);
+        return f ? e1_sym_items(B, f->u.items, f->len, stk, spp, depth + 1) : true;
     }
     e1_ent alt[BP_PS_STACK_MAX];
     memcpy(alt, stk, (size_t)sp * sizeof(e1_ent));
@@ -2067,7 +2067,7 @@ static e1_prog *e1_from_ast(const ps_ast_node *root, const bp_ps_func *fn) {
     e1_ent stk[BP_PS_STACK_MAX];
     int sp = 0;
     e1_prog *P = NULL;
-    if (e1_symexec(&B, root->u.proc.items, root->u.proc.len, fn->n_in, stk, &sp)) {
+    if (e1_symexec(&B, root->u.items, root->len, fn->n_in, stk, &sp)) {
         P = e1_lower(&B, stk, sp, fn->n_in, fn->n_out, fn->domain);
     }
     free(B.nd);
@@ -2132,8 +2132,8 @@ static bp_ps_prog *e1_ps_compile_bytes(const uint8_t *src, size_t len, const bp_
     bp_ps_prog *prog = f1_compile(&root);
     if (!prog) {
         prog = (bp_ps_prog *)calloc(1, sizeof(bp_ps_prog));
-        if (prog) f1_reserve_code(prog, root.u.proc.items, root.u.proc.len, 16);
-        if (prog && !compile_proc_items(prog, root.u.proc.items, root.u.proc.len, 0)) {
+        if (prog) f1_reserve_code(prog, root.u.items, root.len, 16);
+        if (prog && !compile_proc_items(prog, root.u.items, root.len, 0)) {
             ps_prog_free(prog);
             prog = NULL;
         }

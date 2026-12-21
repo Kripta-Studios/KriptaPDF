@@ -357,7 +357,7 @@ static bool plano(bp_ps_prog *p, const ps_ast_node *it, int n) {
         }
         if (i + 1 < n && it[i + 1].kind == PS_AST_OP && it[i + 1].u.op == PS_OP_IF) {
             int jz = p->code_len;
-            if (!bc_emit(p, (bc_insn){BC_JZ, {.target = 0}}) || !plano(p, it[i].u.proc.items, it[i].u.proc.len))
+            if (!bc_emit(p, (bc_insn){BC_JZ, {.target = 0}}) || !plano(p, it[i].u.items, it[i].len))
                 return false;
             p->code[jz].u.target = p->code_len;
             i++;
@@ -365,12 +365,12 @@ static bool plano(bp_ps_prog *p, const ps_ast_node *it, int n) {
         }
         if (i + 2 < n && it[i + 1].kind == PS_AST_PROC && it[i + 2].kind == PS_AST_OP && it[i + 2].u.op == PS_OP_IFELSE) {
             int jz = p->code_len;
-            if (!bc_emit(p, (bc_insn){BC_JZ, {.target = 0}}) || !plano(p, it[i].u.proc.items, it[i].u.proc.len))
+            if (!bc_emit(p, (bc_insn){BC_JZ, {.target = 0}}) || !plano(p, it[i].u.items, it[i].len))
                 return false;
             int jmp = p->code_len;
             if (!bc_emit(p, (bc_insn){BC_JMP, {.target = 0}})) return false;
             p->code[jz].u.target = p->code_len;
-            if (!plano(p, it[i + 1].u.proc.items, it[i + 1].u.proc.len)) return false;
+            if (!plano(p, it[i + 1].u.items, it[i + 1].len)) return false;
             p->code[jmp].u.target = p->code_len;
             i += 2;
             continue;
@@ -493,8 +493,8 @@ static void prueba_programa(int num) {
     bp_ps_prog *ref = (bp_ps_prog *)calloc(1, sizeof(bp_ps_prog));
     bp_ps_prog *k0 = (bp_ps_prog *)calloc(1, sizeof(bp_ps_prog));
     bp_ps_prog *e1p = (bp_ps_prog *)calloc(1, sizeof(bp_ps_prog));
-    if (!fn || !ok_ast || !ref || !k0 || !e1p || !plano(ref, root.u.proc.items, root.u.proc.len) ||
-        !plano(e1p, root.u.proc.items, root.u.proc.len) || !compile_proc_items(k0, root.u.proc.items, root.u.proc.len, 0)) {
+    if (!fn || !ok_ast || !ref || !k0 || !e1p || !plano(ref, root.u.items, root.len) ||
+        !plano(e1p, root.u.items, root.len) || !compile_proc_items(k0, root.u.items, root.len, 0)) {
         printf("programa %d: no compila\n  %s\n", num, f.b);
         fallos_internos++;
         ps_prog_free(ref); ps_prog_free(k0); ps_prog_free(e1p); bp_func_free(fn); ps_ast_arena_free(&ast);

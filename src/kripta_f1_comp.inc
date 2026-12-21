@@ -125,8 +125,8 @@ static bool f1_sim(const ps_ast_node *it, int n, int *h, int *low, int *high, in
             if (*h - 1 < *low) *low = *h - 1;
             (*h)--;
             int ht = *h, hf = *h;
-            if (!f1_sim(x->u.proc.items, x->u.proc.len, &ht, low, high, depth + 1)) return false;
-            if (sino && !f1_sim(it[i + 1].u.proc.items, it[i + 1].u.proc.len, &hf, low, high, depth + 1)) return false;
+            if (!f1_sim(x->u.items, x->len, &ht, low, high, depth + 1)) return false;
+            if (sino && !f1_sim(it[i + 1].u.items, it[i + 1].len, &hf, low, high, depth + 1)) return false;
             if (ht != hf) return false;
             *h = ht;
             i += si ? 1 : 2;
@@ -453,7 +453,7 @@ static bool f1_plain(bp_ps_prog *prog, const ps_ast_node *items, int len, int de
         if (i + 1 < len && items[i + 1].kind == PS_AST_OP && items[i + 1].u.op == PS_OP_IF) {
             int jz = prog->code_len;
             if (!bc_emit(prog, (bc_insn){BC_JZ, {.target = 0}})) return false;
-            if (!f1_plain(prog, it->u.proc.items, it->u.proc.len, depth + 1)) return false;
+            if (!f1_plain(prog, it->u.items, it->len, depth + 1)) return false;
             prog->code[jz].u.target = prog->code_len;
             i += 1;
             continue;
@@ -462,11 +462,11 @@ static bool f1_plain(bp_ps_prog *prog, const ps_ast_node *items, int len, int de
             items[i + 2].kind == PS_AST_OP && items[i + 2].u.op == PS_OP_IFELSE) {
             int jz = prog->code_len;
             if (!bc_emit(prog, (bc_insn){BC_JZ, {.target = 0}})) return false;
-            if (!f1_plain(prog, it->u.proc.items, it->u.proc.len, depth + 1)) return false;
+            if (!f1_plain(prog, it->u.items, it->len, depth + 1)) return false;
             int jmp = prog->code_len;
             if (!bc_emit(prog, (bc_insn){BC_JMP, {.target = 0}})) return false;
             prog->code[jz].u.target = prog->code_len;
-            if (!f1_plain(prog, items[i + 1].u.proc.items, items[i + 1].u.proc.len, depth + 1)) return false;
+            if (!f1_plain(prog, items[i + 1].u.items, items[i + 1].len, depth + 1)) return false;
             prog->code[jmp].u.target = prog->code_len;
             i += 2;
             continue;
@@ -692,7 +692,7 @@ static size_t f1_count_items(const ps_ast_node *items, int len, int depth) {
     size_t n = (size_t)len;
     if (depth > 64) return n;
     for (int i = 0; i < len; i++) {
-        if (items[i].kind == PS_AST_PROC) n += 1 + f1_count_items(items[i].u.proc.items, items[i].u.proc.len, depth + 1);
+        if (items[i].kind == PS_AST_PROC) n += 1 + f1_count_items(items[i].u.items, items[i].len, depth + 1);
     }
     return n;
 }
@@ -708,8 +708,8 @@ static void f1_reserve_code(bp_ps_prog *prog, const ps_ast_node *items, int len,
 /* ---- Compilación F1 de un programa: NULL si no hay ningún tramo de periodo >= 2 ---- */
 
 static bp_ps_prog *f1_compile(const ps_ast_node *root) {
-    const ps_ast_node *items = root->u.proc.items;
-    int len = root->u.proc.len;
+    const ps_ast_node *items = root->u.items;
+    int len = root->len;
     if (len < 2 * 16) return NULL;
     f1_piece *pcs = (f1_piece *)malloc((size_t)(len + 1) * sizeof(f1_piece));
     if (!pcs) return NULL;
