@@ -3,10 +3,10 @@
  * diferido. Obra derivada de Kret-PDF-Engine v0.1.0 (no0bie). src/bp_render.c lo incluye solo con
  * KRIPTA_B1 o KRIPTA_GU1, después de bp_conv_worker.
  *
- * Antes de repartir: las aristas de los rellenos guardados (una vez, en paralelo por rellenos), la geometría
- * y las sumas por fila de los trazos de GU1, y la memoria de trabajo de cada tarea (tesela, planos de
- * cobertura de los lotes de rectángulos y teselas de los grupos), reservada entera: una tarea sin memoria no
- * toma franjas, así que ninguna operación se queda sin pintar a medias.
+ * Antes de repartir: las aristas de los rellenos guardados (una vez, en paralelo por rellenos), y la geometría
+ * y las sumas por fila de los trazos de GU1. Cada tarea reserva al empezar toda su memoria de trabajo (tesela,
+ * planos de cobertura de los lotes de rectángulos y teselas de los grupos): una tarea sin memoria no toma
+ * franjas, así que ninguna operación se queda pintada a medias.
  *
  * Cada franja de KRIPTA_BG1_FILAS filas: (1) el fondo, con el mismo valor en cada píxel que el bucle de
  * bp_render_page; (2) las operaciones guardadas, en su orden, restringidas a sus filas, con las funciones de
@@ -27,11 +27,11 @@ typedef struct bp_bg1_tub {
     bool fondo, final;
     int sig;   /* siguiente franja (atómico) */
     int sig_t; /* siguiente trazo de las sumas previas (atómico) */
+    const struct bp_ld_medidas *md; /* tamaños de la memoria de trabajo de cada tarea */
 } bp_bg1_tub;
 
 /* Memoria de trabajo de una tarea de franjas, por nivel de anidamiento de lienzos (0: el que se vacía). */
 typedef struct bp_ld_memoria {
-    bp_bg1_tub *tb;
     float *tesela;                       /* final: filas x w x 4 */
     uint16_t *cobertura[BP_LD_NIVELES];  /* plano de los lotes de rectángulos del nivel, filas x anchura, a cero */
     float *grupo[BP_LD_NIVELES];         /* tesela del lienzo hijo del nivel, filas x anchura x 4 */
@@ -66,7 +66,6 @@ static void bp_ld_memoria_liberar(bp_ld_memoria *m) {
 
 static bool bp_ld_memoria_reservar(bp_ld_memoria *m, bp_bg1_tub *tb, const bp_ld_medidas *md) {
     memset(m, 0, sizeof(*m));
-    m->tb = tb;
     bool ok = true;
     if (tb->final) {
         m->tesela = (float *)malloc((size_t)tb->filas * (size_t)tb->ld->surf->w * 4u * sizeof(float));
@@ -427,8 +426,9 @@ static bool bp_ld_franja_lisa(bp_bg1_tub *tb, bp_ld_memoria *m, bp_surface *ts, 
 }
 
 static void *bp_bg1_tub_franjas(void *arg) {
-    bp_ld_memoria *m = (bp_ld_memoria *)arg;
-    bp_bg1_tub *tb = m->tb;
+    bp_bg1_tub *tb = (bp_bg1_tub *)arg;
+    bp_ld_memoria memoria, *m = &memoria;
+    if (!bp_ld_memoria_reservar(m, tb, tb->md)) return NULL; /* sin memoria, esta tarea no toma franjas */
     bp_bg1_lienzo *ld = tb->ld;
     bp_surface *surf = ld->surf;
     const int w = surf->w, h = surf->h;
@@ -455,6 +455,7 @@ static void *bp_bg1_tub_franjas(void *arg) {
             bp_conv_worker(&job);
         }
     }
+    bp_ld_memoria_liberar(m);
     return NULL;
 }
 
@@ -510,18 +511,15 @@ static void bp_bg1_vaciar(bp_bg1_lienzo *ld, bool final) {
     bp_ld_medidas md;
     memset(&md, 0, sizeof(md));
     bp_ld_medir(ld, 0, (size_t)filas, &md);
-    bp_ld_memoria mem[64];
-    int nm = 0;
-    while (nm < nt && bp_ld_memoria_reservar(&mem[nm], &tb, &md)) nm++;
-    if (nm > 0) {
-        bp_v4_lanzar(bp_bg1_tub_franjas, mem, sizeof(mem[0]), nm);
-    } else {
-        /* Sin memoria de trabajo: la página fallará (bp_render_page devuelve -1). La superficie queda con
-         * valores definidos para lo que siga. */
+    tb.md = &md;
+    bp_v4_lanzar(bp_bg1_tub_franjas, &tb, 0, nt);
+    /* Si ninguna tarea tuvo memoria de trabajo, ninguna franja se tomó: la página fallará (bp_render_page
+     * devuelve -1), y la superficie queda con valores definidos para lo que siga. */
+    bool pintada = __atomic_load_n(&tb.sig, __ATOMIC_RELAXED) >= tb.nb;
+    if (!pintada) {
         ld->pagina->sin_memoria = true;
         if (tb.fondo) bp_ld_liso(surf->rgba, 0, (size_t)surf->w * (size_t)surf->h, ld->bg);
     }
-    for (int i = 0; i < nm; i++) bp_ld_memoria_liberar(&mem[i]);
 
     free(snaps);
     for (int k = 0; k < ld->n; k++) bp_bg1_item_liberar(ld, &ld->it[k]);
@@ -530,6 +528,6 @@ static void bp_bg1_vaciar(bp_bg1_lienzo *ld, bool final) {
     ld->clip_bytes = 0;
     if (ld->pagina == ld) ld->copias = 0;
     ld->pendiente = false;
-    if (tb.final && nm > 0) ld->convertido = true;
+    if (tb.final && pintada) ld->convertido = true;
 }
 
