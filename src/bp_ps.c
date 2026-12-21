@@ -5280,8 +5280,6 @@ typedef struct sh_type1_ctx {
     bp_ps_func *funcs[4];
     float alpha;
     bp_blend_mode bm;
-    bool has_bg;
-    float bg_rgb[3];
     int next_y;
 #if defined(KRIPTA_F1)
     bool f1;            /* KRIPTA_F1: todas las funciones son programas F1 */
@@ -5344,22 +5342,19 @@ static void render_sh1_scalar_pixel(const sh_type1_ctx *ctx, int py, int px,
         bp_mat_apply(ctx->sh_mat, u, v, &sx, &sy);
         if (sx < ctx->bbox[0] || sx > ctx->bbox[2] || sy < ctx->bbox[1] || sy > ctx->bbox[3]) return;
     }
-    float sr, sg, sb;
-    if (u < ctx->dom[0] || u > ctx->dom[1] || v < ctx->dom[2] || v > ctx->dom[3]) {
-        if (!ctx->has_bg) return;
-        sr = ctx->bg_rgb[0]; sg = ctx->bg_rgb[1]; sb = ctx->bg_rgb[2];
+    /* fuera de /Domain no se pinta: el /Background es del patrón (bp_patron_con_fondo), no del sombreado */
+    if (u < ctx->dom[0] || u > ctx->dom[1] || v < ctx->dom[2] || v > ctx->dom[3]) return;
+    double uv[2] = {u, v};
+    double comp[4] = {0.0, 0.0, 0.0, 0.0};
+    if (ctx->n_funcs == 1) {
+        bp_func_eval(ctx->funcs[0], uv, 2, comp, n_comp);
     } else {
-        double uv[2] = {u, v};
-        double comp[4] = {0.0, 0.0, 0.0, 0.0};
-        if (ctx->n_funcs == 1) {
-            bp_func_eval(ctx->funcs[0], uv, 2, comp, n_comp);
-        } else {
-            for (int c = 0; c < ctx->n_funcs && c < 4; c++) {
-                bp_func_eval(ctx->funcs[c], uv, 2, &comp[c], 1);
-            }
+        for (int c = 0; c < ctx->n_funcs && c < 4; c++) {
+            bp_func_eval(ctx->funcs[c], uv, 2, &comp[c], 1);
         }
-        sh_comp_to_rgb(ctx->cs_kind, comp, n_comp, &sr, &sg, &sb);
     }
+    float sr, sg, sb;
+    sh_comp_to_rgb(ctx->cs_kind, comp, n_comp, &sr, &sg, &sb);
     sh_write_pixel(surf, py * surf->w + px, sr, sg, sb, mask_val, fast_opaque, ctx->alpha, ctx->bm);
 }
 
@@ -5584,17 +5579,6 @@ int bp_render_shading_type1(bp_doc *doc, bp_arena *arena, const bp_val *sh_dict,
             ctx.bbox[3] = bb[1] < bb[3] ? bb[3] : bb[1];
         }
         free(bb);
-    }
-
-    bp_val *bg_val = bp_dict_get_resolved(doc, arena, sh_dict, "Background");
-    if (bg_val) {
-        int bg_len = 0;
-        double *bg = read_num_array(doc, arena, bg_val, &bg_len);
-        if (bg && bg_len >= (int)ctx.cs_kind) {
-            ctx.has_bg = true;
-            sh_comp_to_rgb(ctx.cs_kind, bg, bg_len, &ctx.bg_rgb[0], &ctx.bg_rgb[1], &ctx.bg_rgb[2]);
-        }
-        free(bg);
     }
 
     bp_val *fn_val = bp_dict_get_resolved(doc, arena, sh_dict, "Function");

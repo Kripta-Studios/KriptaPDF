@@ -410,11 +410,9 @@ static void kp_gpu_lotes(kp_gpu_trabajo *T) {
         T->en_vuelo -= t;
         if (!ok) break;
         T->gpu_hechos += t;
-        for (int k = a, e = 0; k < b; k++) {
-            int i0 = off[k - a], i1 = off[k - a + 1];
+        for (int k = a; k < b; k++) {
             unsigned char libre = 0;
-            if (atomic_compare_exchange_strong(&T->tomado[k], &libre, 2)) kp_sh1_escribe(ctx, &R, i0, i1, e);
-            for (int i = i0; i < i1; i++) e += !R.pts[i].bg;
+            if (atomic_compare_exchange_strong(&T->tomado[k], &libre, 2)) kp_sh1_escribe(ctx, &R, off[k - a], off[k - a + 1]);
         }
     }
     pthread_mutex_unlock(&T->mu);

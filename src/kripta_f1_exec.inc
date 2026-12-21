@@ -1477,7 +1477,6 @@ static bool f1_sh1_usable(const sh_type1_ctx *ctx) {
 typedef struct f1_pt {
     int idx;
     uint8_t mask;
-    uint8_t bg;
 } f1_pt;
 
 static void f1_sh1_push(const sh_type1_ctx *ctx, int py, int px, bool clip_y_ok,
@@ -1496,12 +1495,8 @@ static void f1_sh1_push(const sh_type1_ctx *ctx, int py, int px, bool clip_y_ok,
         bp_mat_apply(ctx->sh_mat, u, v, &sx, &sy);
         if (sx < ctx->bbox[0] || sx > ctx->bbox[2] || sy < ctx->bbox[1] || sy > ctx->bbox[3]) return;
     }
-    bool bg = false;
-    if (u < ctx->dom[0] || u > ctx->dom[1] || v < ctx->dom[2] || v > ctx->dom[3]) {
-        if (!ctx->has_bg) return;
-        bg = true;
-    }
-    pts[*n] = (f1_pt){py * ctx->surf->w + px, mask_val, bg ? 1 : 0};
+    if (u < ctx->dom[0] || u > ctx->dom[1] || v < ctx->dom[2] || v > ctx->dom[3]) return;
+    pts[*n] = (f1_pt){py * ctx->surf->w + px, mask_val};
     pu[*n] = u;
     pv[*n] = v;
     (*n)++;
@@ -1563,7 +1558,6 @@ static void f1_sh1_rows_buf(const sh_type1_ctx *ctx, f1_sh1_buf *B, int y0, int 
     f1_pt *pts = B->pts;
     double *pu = B->pu, *ev = B->ev, *tmp = B->tmp;
     double *pv = pu + cap;
-    double *eu = pu, *evv = pv;
 
     for (int gy = y0; gy < y1; gy += F1_ROWS) {
       int gy1 = (gy + F1_ROWS < y1) ? gy + F1_ROWS : y1;
@@ -1612,7 +1606,7 @@ static void f1_sh1_rows_buf(const sh_type1_ctx *ctx, f1_sh1_buf *B, int y0, int 
                 continue;
             }
             for (int l = 0; l < 4; l++) {
-                pts[n] = (f1_pt){py * w + px + l, m4[l], 0};
+                pts[n] = (f1_pt){py * w + px + l, m4[l]};
                 pu[n] = uv4[0][l];
                 pv[n] = uv4[1][l];
                 n++;
@@ -1621,38 +1615,25 @@ static void f1_sh1_rows_buf(const sh_type1_ctx *ctx, f1_sh1_buf *B, int y0, int 
         for (; px < w; px++) f1_sh1_push(ctx, py, px, clip_y_ok, pts, pu, pv, &n);
       }
 
-        /* Compactar los puntos que se evalúan (los de fondo no). */
-        int ne = 0;
-        for (int i = 0; i < n; i++) {
-            if (pts[i].bg) continue;
-            eu[ne] = pu[i];
-            evv[ne] = pv[i];
-            ne++;
-        }
         /* Con los registros ya reservados y n_in, n_out <= 16, f1_eval_batch no puede fallar. */
         if (ctx->n_funcs == 1) {
-            (void)f1_eval_batch(ctx->funcs[0], ne, eu, evv, ev, 4, &B->ws, L);
+            (void)f1_eval_batch(ctx->funcs[0], n, pu, pv, ev, 4, &B->ws, L);
         } else {
             for (int c = 0; c < ctx->n_funcs; c++) {
-                (void)f1_eval_batch(ctx->funcs[c], ne, eu, evv, tmp, 1, &B->ws, L);
-                for (int i = 0; i < ne; i++) ev[(size_t)i * 4 + c] = tmp[i];
+                (void)f1_eval_batch(ctx->funcs[c], n, pu, pv, tmp, 1, &B->ws, L);
+                for (int i = 0; i < n; i++) ev[(size_t)i * 4 + c] = tmp[i];
             }
-            for (int i = 0; i < ne; i++) {
+            for (int i = 0; i < n; i++) {
                 for (int c = ctx->n_funcs; c < 4; c++) ev[(size_t)i * 4 + c] = 0.0;
             }
         }
-        for (int i = 0, k = 0; i < n; i++) {
+        for (int i = 0; i < n; i++) {
             float sr, sg, sb;
-            if (pts[i].bg) {
-                sr = ctx->bg_rgb[0]; sg = ctx->bg_rgb[1]; sb = ctx->bg_rgb[2];
-            } else {
-                double lc[4] = {ev[(size_t)k * 4 + 0], ev[(size_t)k * 4 + 1], ev[(size_t)k * 4 + 2], ev[(size_t)k * 4 + 3]};
-                if (ctx->n_funcs == 1) {
-                    for (int c = n_comp; c < 4; c++) lc[c] = 0.0;
-                }
-                k++;
-                sh_comp_to_rgb(ctx->cs_kind, lc, n_comp, &sr, &sg, &sb);
+            double lc[4] = {ev[(size_t)i * 4 + 0], ev[(size_t)i * 4 + 1], ev[(size_t)i * 4 + 2], ev[(size_t)i * 4 + 3]};
+            if (ctx->n_funcs == 1) {
+                for (int c = n_comp; c < 4; c++) lc[c] = 0.0;
             }
+            sh_comp_to_rgb(ctx->cs_kind, lc, n_comp, &sr, &sg, &sb);
             sh_write_pixel(surf, pts[i].idx, sr, sg, sb, pts[i].mask, fast_opaque, ctx->alpha, ctx->bm);
         }
     }

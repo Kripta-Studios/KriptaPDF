@@ -2479,6 +2479,60 @@ static inline bool bp_t3_gastar(bp_doc *doc, const bp_gstate *gs, const bp_path 
     return bp_t3_nivel <= 0 || !surf || bp_kf_gastar(doc, bp_kf_coste(gs->ctm, path, margen, surf->w, surf->h));
 }
 
+/* Patrón de sombreado cuyo sombreado tiene /Background (ISO 32000-1, 8.7.4.3, tabla 78): el fondo llena lo que el
+ * sombreado no pinta de la zona del relleno, dentro de la /BBox del sombreado si la tiene (como los lectores de
+ * referencia), y el sombreado va encima; el conjunto se compone una sola vez con el recorte `clip`, el alfa, el modo
+ * de fusión y la máscara suave del relleno. Con `sh` el fondo no se pinta (no se llama desde ahí). false si el
+ * sombreado no tiene un /Background utilizable. */
+static bool bp_patron_con_fondo(bp_doc *doc, bp_arena *arena, bp_func_cache *fc, const bp_val *sh_val,
+                                const bp_val *resources, bp_mat sh_ctm, const bp_gstate *gs, const uint8_t *clip,
+                                bp_surface *surf, int num_threads, int depth) {
+    const bp_val *sh_dict = (sh_val && sh_val->type == BP_VAL_STREAM) ? sh_val->u.stream.dict : sh_val;
+    if (!sh_dict || sh_dict->type != BP_VAL_DICT) return false;
+    bp_val *bg = bp_dict_get_resolved(doc, arena, sh_dict, "Background");
+    if (!bg || bg->type != BP_VAL_ARRAY || bg->u.arr.len <= 0) return false;
+    double comps[32];
+    int nc = 0;
+    for (int i = 0; i < bg->u.arr.len && nc < 32; i++) {
+        bp_val *c = bp_resolve(doc, arena, bg->u.arr.items[i]);
+        if (!c || (c->type != BP_VAL_INT && c->type != BP_VAL_REAL)) return false;
+        comps[nc++] = bp_val_num(c, 0.0);
+    }
+    bp_val *cs_obj = NULL;
+    bp_cs_kind cs = bp_classify_cs(doc, arena, bp_dict_get(sh_dict, "ColorSpace"), &cs_obj);
+    if (cs == BP_CS_PATTERN) return false;
+    float rgb[3] = {0.0f, 0.0f, 0.0f};
+    bp_eval_color(doc, arena, fc, cs, cs_obj, comps, nc, rgb);
+
+    size_t npx = (size_t)surf->w * (size_t)surf->h;
+    float *trgba = (float *)calloc(npx * 4u, sizeof(float));
+    if (!trgba) return true;
+    bp_surface ts = {surf->w, surf->h, trgba, false, NULL};
+    double bb[4];
+    if (bp_read_rect(doc, arena, bp_dict_get_resolved(doc, arena, sh_dict, "BBox"), bb)) {
+        bp_path caja;
+        bp_path_init(&caja);
+        bp_path_rect(&caja, bb[0], bb[1], bb[2] - bb[0], bb[3] - bb[1]);
+        bp_rast_fill_path(&caja, sh_ctm, false, rgb[0], rgb[1], rgb[2], 1.0f, BP_BM_NORMAL, NULL, &ts, num_threads);
+        bp_path_free(&caja);
+    } else {
+        for (size_t i = 0; i < npx; i++) {
+            trgba[i * 4u + 0u] = rgb[0];
+            trgba[i * 4u + 1u] = rgb[1];
+            trgba[i * 4u + 2u] = rgb[2];
+            trgba[i * 4u + 3u] = 1.0f;
+        }
+    }
+    bp_render_shading(doc, arena, fc, sh_val, resources, sh_ctm, gs->smask_ctm, NULL, NULL, 1.0f, BP_BM_NORMAL,
+                      &ts, num_threads, depth);
+    float *lum = bp_render_smask_lum(doc, arena, fc, gs->smask_dict, resources, gs->smask_ctm, clip,
+                                     surf->w, surf->h, num_threads, depth);
+    if (lum || !clip) bp_composite_surface(surf, &ts, lum, gs->fill_alpha, gs->bm, num_threads);
+    free(lum);
+    free(trgba);
+    return true;
+}
+
 static void bp_paint_fill(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_func_cache *fc,
                           const bp_val *resources, const bp_gstate *gs, const bp_path *path,
                           bool even_odd, bp_mat base_ctm, bp_surface *surf, int num_threads, int depth) {
@@ -2570,8 +2624,10 @@ static void bp_paint_fill(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_fun
                 bp_val *mval = bp_dict_get_resolved(doc, arena, pat_val, "Matrix");
                 if (mval) bp_read_matrix(doc, arena, mval, &pmat);
                 bp_mat sh_ctm = bp_mat_mul(pmat, base_ctm);
-                bp_render_shading(doc, arena, fc, sh_val, resources, sh_ctm, gs->smask_ctm,
-                                  gs->smask_dict, pat_clip, gs->fill_alpha, gs->bm, surf, num_threads, depth);
+                if (!bp_patron_con_fondo(doc, arena, fc, sh_val, resources, sh_ctm, gs, pat_clip, surf,
+                                         num_threads, depth))
+                    bp_render_shading(doc, arena, fc, sh_val, resources, sh_ctm, gs->smask_ctm,
+                                      gs->smask_dict, pat_clip, gs->fill_alpha, gs->bm, surf, num_threads, depth);
             }
         }
         free(pat_clip);

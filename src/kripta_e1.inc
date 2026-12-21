@@ -1840,7 +1840,7 @@ static bool render_sh1_rows_e1(const sh_type1_ctx *ctx, int y0, int y1) {
                 continue;
             }
             for (int l = 0; l < 4; l++) {
-                pts[n] = (f1_pt){py * w + px + l, m4[l], 0};
+                pts[n] = (f1_pt){py * w + px + l, m4[l]};
                 pu[n] = uv4[0][l];
                 pv[n] = uv4[1][l];
                 n++;
@@ -1848,33 +1848,20 @@ static bool render_sh1_rows_e1(const sh_type1_ctx *ctx, int y0, int y1) {
         }
         for (; px < w; px++) f1_sh1_push(ctx, py, px, clip_y_ok, pts, pu, pv, &n);
     }
-    /* Compactar los puntos que se evalúan (los de fondo no). */
-    int ne = 0;
-    for (int i = 0; i < n; i++) {
-        if (pts[i].bg) continue;
-        pu[ne] = pu[i];
-        pv[ne] = pv[i];
-        ne++;
-    }
     if (ctx->n_funcs == 1) {
-        e1_eval_batch(ctx->funcs[0], ne, pu, pv, ev, 4, &ws[0]);
+        e1_eval_batch(ctx->funcs[0], n, pu, pv, ev, 4, &ws[0]);
     } else {
         for (int c = 0; c < ctx->n_funcs; c++) {
-            e1_eval_batch(ctx->funcs[c], ne, pu, pv, tmp, 1, &ws[c]);
-            for (int i = 0; i < ne; i++) ev[(size_t)i * 4 + c] = tmp[i];
+            e1_eval_batch(ctx->funcs[c], n, pu, pv, tmp, 1, &ws[c]);
+            for (int i = 0; i < n; i++) ev[(size_t)i * 4 + c] = tmp[i];
         }
-        for (int i = 0; i < ne; i++) for (int c = ctx->n_funcs; c < 4; c++) ev[(size_t)i * 4 + c] = 0.0;
+        for (int i = 0; i < n; i++) for (int c = ctx->n_funcs; c < 4; c++) ev[(size_t)i * 4 + c] = 0.0;
     }
-    for (int i = 0, k = 0; i < n; i++) {
+    for (int i = 0; i < n; i++) {
         float sr, sg, sb;
-        if (pts[i].bg) {
-            sr = ctx->bg_rgb[0]; sg = ctx->bg_rgb[1]; sb = ctx->bg_rgb[2];
-        } else {
-            double lc[4] = {ev[(size_t)k * 4 + 0], ev[(size_t)k * 4 + 1], ev[(size_t)k * 4 + 2], ev[(size_t)k * 4 + 3]};
-            if (ctx->n_funcs == 1) for (int c = n_comp; c < 4; c++) lc[c] = 0.0;
-            k++;
-            sh_comp_to_rgb(ctx->cs_kind, lc, n_comp, &sr, &sg, &sb);
-        }
+        double lc[4] = {ev[(size_t)i * 4 + 0], ev[(size_t)i * 4 + 1], ev[(size_t)i * 4 + 2], ev[(size_t)i * 4 + 3]};
+        if (ctx->n_funcs == 1) for (int c = n_comp; c < 4; c++) lc[c] = 0.0;
+        sh_comp_to_rgb(ctx->cs_kind, lc, n_comp, &sr, &sg, &sb);
         sh_write_pixel(surf, pts[i].idx, sr, sg, sb, pts[i].mask, fast_opaque, ctx->alpha, ctx->bm);
     }
     }
@@ -2008,7 +1995,7 @@ static void kp_sh1_junta(const sh_type1_ctx *ctx, kp_sh1_ranura *s, int py, int 
             continue;
         }
         for (int l = 0; l < 4; l++) {
-            pts[n] = (f1_pt){py * w + px + l, m4[l], 0};
+            pts[n] = (f1_pt){py * w + px + l, m4[l]};
             pu[n] = uv4[0][l];
             pv[n] = uv4[1][l];
             n++;
@@ -2018,29 +2005,20 @@ static void kp_sh1_junta(const sh_type1_ctx *ctx, kp_sh1_ranura *s, int py, int 
     *pn = n;
 }
 
-/* Evalúa con E1 los n puntos juntados en la ranura (los de fondo no): ev[k], k = orden entre los que no son de
- * fondo. false solo si la GPU no terminó. */
+/* Evalúa con E1 los n puntos juntados en la ranura: ev[i] es el del punto i. false solo si la GPU no terminó. */
 static bool kp_sh1_calcula(const sh_type1_ctx *ctx, kp_sh1_ranura *s, int n) {
-    f1_pt *pts = s->pts;
     double *pu = s->pu, *pv = s->pv, *ev = s->ev, *tmp = s->tmp;
-    int ne = 0;
-    for (int i = 0; i < n; i++) {
-        if (pts[i].bg) continue;
-        pu[ne] = pu[i];
-        pv[ne] = pv[i];
-        ne++;
-    }
-    if (ctx->n_funcs == 1) return e1_eval_batch(ctx->funcs[0], ne, pu, pv, ev, 4, &s->ws[0]);
+    if (ctx->n_funcs == 1) return e1_eval_batch(ctx->funcs[0], n, pu, pv, ev, 4, &s->ws[0]);
     for (int c = 0; c < ctx->n_funcs; c++) {
-        if (!e1_eval_batch(ctx->funcs[c], ne, pu, pv, tmp, 1, &s->ws[c])) return false;
-        for (int i = 0; i < ne; i++) ev[(size_t)i * 4 + c] = tmp[i];
+        if (!e1_eval_batch(ctx->funcs[c], n, pu, pv, tmp, 1, &s->ws[c])) return false;
+        for (int i = 0; i < n; i++) ev[(size_t)i * 4 + c] = tmp[i];
     }
-    for (int i = 0; i < ne; i++) for (int c = ctx->n_funcs; c < 4; c++) ev[(size_t)i * 4 + c] = 0.0;
+    for (int i = 0; i < n; i++) for (int c = ctx->n_funcs; c < 4; c++) ev[(size_t)i * 4 + c] = 0.0;
     return true;
 }
 
-/* Escribe los píxeles de los puntos [i0, i1) de la ranura; k: índice en ev del primero que no es de fondo. */
-static void kp_sh1_escribe(const sh_type1_ctx *ctx, const kp_sh1_ranura *s, int i0, int i1, int k) {
+/* Escribe los píxeles de los puntos [i0, i1) de la ranura. */
+static void kp_sh1_escribe(const sh_type1_ctx *ctx, const kp_sh1_ranura *s, int i0, int i1) {
     bp_surface *surf = ctx->surf;
     bool fast_opaque = (ctx->alpha == 1.0f && ctx->bm == BP_BM_NORMAL);
     int n_comp = (int)ctx->cs_kind;
@@ -2048,14 +2026,9 @@ static void kp_sh1_escribe(const sh_type1_ctx *ctx, const kp_sh1_ranura *s, int 
     const double *ev = s->ev;
     for (int i = i0; i < i1; i++) {
         float sr, sg, sb;
-        if (pts[i].bg) {
-            sr = ctx->bg_rgb[0]; sg = ctx->bg_rgb[1]; sb = ctx->bg_rgb[2];
-        } else {
-            double lc[4] = {ev[(size_t)k * 4 + 0], ev[(size_t)k * 4 + 1], ev[(size_t)k * 4 + 2], ev[(size_t)k * 4 + 3]};
-            if (ctx->n_funcs == 1) for (int c = n_comp; c < 4; c++) lc[c] = 0.0;
-            k++;
-            sh_comp_to_rgb(ctx->cs_kind, lc, n_comp, &sr, &sg, &sb);
-        }
+        double lc[4] = {ev[(size_t)i * 4 + 0], ev[(size_t)i * 4 + 1], ev[(size_t)i * 4 + 2], ev[(size_t)i * 4 + 3]};
+        if (ctx->n_funcs == 1) for (int c = n_comp; c < 4; c++) lc[c] = 0.0;
+        sh_comp_to_rgb(ctx->cs_kind, lc, n_comp, &sr, &sg, &sb);
         sh_write_pixel(surf, pts[i].idx, sr, sg, sb, pts[i].mask, fast_opaque, ctx->alpha, ctx->bm);
     }
 }
@@ -2063,7 +2036,7 @@ static void kp_sh1_escribe(const sh_type1_ctx *ctx, const kp_sh1_ranura *s, int 
 /* Evalúa con E1 los n puntos juntados en la ranura y escribe sus píxeles. */
 static void kp_sh1_evalua(const sh_type1_ctx *ctx, kp_sh1_ranura *s, int n) {
     kp_sh1_calcula(ctx, s, n);
-    kp_sh1_escribe(ctx, s, 0, n, 0);
+    kp_sh1_escribe(ctx, s, 0, n);
 }
 
 static void kp_sh1_seg(const sh_type1_ctx *ctx, kp_sh1_ranura *s, int py, int x0, int x1) {
