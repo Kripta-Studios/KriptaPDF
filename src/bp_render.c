@@ -8,6 +8,7 @@
  * ganchos de productor tras moveto (BP_K27_NOTE), vacíos sin -DKRIPTA_K27. */
 #define _POSIX_C_SOURCE 200809L
 #include "bp_internal.h"
+#include "kripta_fuentes.h"
 #if defined(KRIPTA_P6)
 #include "kripta_p.h" /* P6 */
 #endif

@@ -5,8 +5,6 @@
  * cobertura del motor según el modo de texto (ISO 32000-1, 9.3.6):
  *   0 relleno · 1 trazo · 2 relleno y trazo · 3 invisible · 4..7 lo mismo y además recorte.
  * Los modos 4..7 acumulan el contorno (ya en píxeles) y lo intersecan con el recorte al llegar ET. */
-#include "kripta_fuentes.h"
-
 typedef struct bp_kf_recorte {
     bp_path ruta; /* en píxeles */
     bool activo;
@@ -120,31 +118,18 @@ static void bp_kf_dibujar(bp_doc *doc, bp_gstate *gs, const uint8_t *bytes, size
         e.margen = (m < 1e6) ? m : 1e6;
     }
 
+    /* agotada la pintura de texto de la página, la cadena solo avanza la pluma (y recorta, si toca) */
+    if ((rellena || traza) && !bp_kf_queda(doc)) rellena = traza = false;
+
     bp_path ruta;
     bp_path_init(&ruta);
     double dx = 0.0, dy = 0.0;
     bool hubo = false;
     bp_kf_trazar(gs->kf, bytes, len, &e, (lienzo && (rellena || traza || recorta)) ? &ruta : NULL, &dx, &dy, &hubo);
 
-    if (ruta.pt_len > 0 && (rellena || traza)) {
-        /* coste: la caja de la cadena en el lienzo, con el margen del trazo (ver bp_kf_gastar) */
-        double x0 = 1e300, y0 = 1e300, x1 = -1e300, y1 = -1e300;
-        for (int i = 0; i < ruta.pt_len; i++) {
-            double px, py;
-            bp_mat_apply(gs->ctm, ruta.pts[i].x, ruta.pts[i].y, &px, &py);
-            x0 = fmin(x0, px);
-            y0 = fmin(y0, py);
-            x1 = fmax(x1, px);
-            y1 = fmax(y1, py);
-        }
-        double m = traza ? e.margen : 0.0;
-        x0 = fmax(x0 - m, 0.0);
-        y0 = fmax(y0 - m, 0.0);
-        x1 = fmin(x1 + m, (double)surf->w);
-        y1 = fmin(y1 + m, (double)surf->h);
-        double area = (x1 > x0 && y1 > y0) ? (x1 - x0) * (y1 - y0) : 0.0;
-        if (!bp_kf_gastar(doc, area)) rellena = traza = false;
-    }
+    if (ruta.pt_len > 0 && (rellena || traza) &&
+        !bp_kf_gastar(doc, bp_kf_coste(gs->ctm, &ruta, traza ? e.margen : 0.0, surf->w, surf->h)))
+        rellena = traza = false;
     if (ruta.pt_len > 0 && (rellena || traza)) bp_kf_pintar(gs, &ruta, rellena, traza, grosor, surf, depth);
     if (recorta && lienzo && hubo) {
         bp_kf_recorte *r = &bp_kf_rec_tls;

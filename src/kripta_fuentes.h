@@ -28,8 +28,20 @@ const bp_kf_fuente *bp_kf_buscar(bp_doc *doc, const bp_val *resources, const cha
 /* Al empezar a dibujar una página de wpx x hpx píxeles: repone los presupuestos de la página (pasos para
  * construir contornos y pintura de texto). */
 void bp_kf_pagina(bp_doc *doc, int wpx, int hpx);
-/* Descuenta `px` píxeles del presupuesto de pintura de texto de la página; false si ya no queda. */
-bool bp_kf_gastar(bp_doc *doc, double px);
+/* Pintura de texto por página, en unidades de trabajo del rasterizador: una unidad es lo que cuesta componer
+ * un píxel de relleno en un hilo (unos 12 ns en un núcleo de eficiencia). Una cadena cuesta los
+ * píxeles de su caja en el lienzo, BP_KF_COSTE_ARISTA por cada fila que cruza una de sus aristas y por el
+ * logaritmo de los cortes que el barrido ordena en cada fila (los glifos apilados en el mismo sitio son
+ * cientos de miles de cortes por fila en una caja diminuta), y BP_KF_PINTURA_FIJO por preparar el relleno.
+ * bp_kf_gastar descuenta `unidades` si caben en lo que queda (si no, no descuenta nada y la cadena no se pinta);
+ * bp_kf_queda dice si cabe todavía la cadena más barata. */
+#define BP_KF_PINTURA_FIJO 2000.0
+#define BP_KF_COSTE_ARISTA 2.25
+bool bp_kf_gastar(bp_doc *doc, double unidades);
+bool bp_kf_queda(bp_doc *doc);
+/* Coste de pintar `ruta` (en el espacio de usuario, con la CTM `ctm`) en un lienzo de w x h; `margen` es la
+ * mitad del trazo en píxeles (0 para un relleno). */
+double bp_kf_coste(bp_mat ctm, const bp_path *ruta, double margen, int w, int h);
 
 /* Libera la caché de fuentes del documento (bp_close) o solo los contornos guardados (bp_trim_caches). */
 void bp_kf_cache_liberar(struct bp_kf_cache *c);

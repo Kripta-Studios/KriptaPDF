@@ -23,14 +23,12 @@
 #define KF_MAX_RANGOS 200000
 #define KF_MAX_ANCHOS 200000
 #define KF_MAX_PASOS 200000000L /* pasos de intérprete para construir glifos, por página (kfp_presupuesto) */
-/* Pintura de texto por página. Cada cadena pintada cuesta los píxeles de su caja en el lienzo más
- * KF_PINTURA_FIJO. Medido en una página Carta a 1000 px de alto: un rótulo de 6 pt (unos 75 px de caja)
- * cuesta unos 20 us, casi todo fijo (encolar y preparar el relleno), y cada píxel más de caja unos 8,5 ns
- * (pendiente entre cadenas de 120 y 240 pt); el fijo vale así unos 2.300 píxeles. El presupuesto, 1,5e9
- * (unos 13 s de relleno) o 64 lienzos, lo que sea más, deja pintar 500.000 rótulos así (1,2e9); millones de
- * cadenas sobre el lienzo (un TJ de 10 MB cuyo ajuste devuelve la pluma al sitio) eran minutos de relleno. */
-#define KF_MAX_PINTURA 1.5e9
-#define KF_PINTURA_FIJO 2300.0
+/* Pintura de texto por página (bp_kf_gastar), en las unidades de kripta_fuentes.h: KF_MAX_PINTURA o
+ * KF_PINTURA_LIENZOS veces los píxeles del lienzo, lo que sea más. 2e9 unidades son unos 6 s de relleno en un
+ * núcleo de rendimiento y alcanzan para unos 800.000 rótulos de 6 pt en una página Carta a 1000 px de alto; un
+ * TJ que apila millones de glifos en el mismo sitio se para antes. */
+#define KF_MAX_PINTURA 2.0e9
+#define KF_PINTURA_LIENZOS 256.0
 
 /* Caras del sistema para las fuentes sin programa incrustado: familia (palo seco, con serifa,
  * monoespaciada) más negrita (+1) y cursiva (+2). Son las que usa PDFium en cada plataforma para las 14
@@ -1230,7 +1228,7 @@ static uint64_t kf_huella(const bp_val *v, int prof, uint64_t h, int *presu) {
 }
 
 static void kf_presupuestos(struct bp_kf_cache *c, int wpx, int hpx) {
-    double lienzos = 64.0 * (double)wpx * (double)hpx;
+    double lienzos = KF_PINTURA_LIENZOS * (double)wpx * (double)hpx;
     __atomic_store_n(&c->pasos, KF_MAX_PASOS, __ATOMIC_RELAXED);
     __atomic_store_n(&c->pintura, (int64_t)(lienzos > KF_MAX_PINTURA ? lienzos : KF_MAX_PINTURA), __ATOMIC_RELAXED);
 }
@@ -1258,10 +1256,55 @@ void bp_kf_pagina(bp_doc *doc, int wpx, int hpx) {
     if (c) kf_presupuestos(c, wpx, hpx);
 }
 
-bool bp_kf_gastar(bp_doc *doc, double px) {
+bool bp_kf_gastar(bp_doc *doc, double unidades) {
     struct bp_kf_cache *c = __atomic_load_n(&doc->kf, __ATOMIC_ACQUIRE);
-    int64_t coste = (int64_t)((px > 0.0 ? (px < KF_MAX_PINTURA ? px : KF_MAX_PINTURA) : 0.0) + KF_PINTURA_FIJO);
-    return c && __atomic_sub_fetch(&c->pintura, coste, __ATOMIC_RELAXED) + coste > 0;
+    if (!c) return false;
+    int64_t coste = (int64_t)(unidades > 0.0 ? fmin(unidades, 1e18) : 0.0);
+    int64_t q = __atomic_load_n(&c->pintura, __ATOMIC_RELAXED);
+    do {
+        if (q < coste) return false; /* no cabe: no se pinta, y las que sí quepan siguen pintándose */
+    } while (!__atomic_compare_exchange_n(&c->pintura, &q, q - coste, true, __ATOMIC_RELAXED, __ATOMIC_RELAXED));
+    return true;
+}
+
+double bp_kf_coste(bp_mat ctm, const bp_path *ruta, double margen, int w, int h) {
+    double x0 = 1e300, y0 = 1e300, x1 = -1e300, y1 = -1e300, filas = 0.0;
+    for (int si = 0; si < ruta->sub_len; si++) {
+        const bp_subpath *sp = &ruta->subs[si];
+        int n = BP_SUB_COUNT(sp);
+        double ya = 0.0, yp = 0.0;
+        for (int k = 0; k <= n; k++) { /* la arista k va del punto k - 1 al k; la n cierra el subcamino */
+            double px, py;
+            if (k < n) {
+                bp_mat_apply(ctm, ruta->pts[sp->start + k].x, ruta->pts[sp->start + k].y, &px, &py);
+                x0 = fmin(x0, px);
+                y0 = fmin(y0, py);
+                x1 = fmax(x1, px);
+                y1 = fmax(y1, py);
+                if (k == 0) ya = py;
+            } else {
+                py = ya;
+            }
+            if (k > 0) { /* filas del lienzo que cruza la arista (un NaN no suma) */
+                double lo = fmax(fmin(yp, py), 0.0), hi = fmin(fmax(yp, py), (double)h);
+                if (hi > lo) filas += hi - lo;
+            }
+            yp = py;
+        }
+    }
+    x0 = fmax(x0 - margen, 0.0);
+    y0 = fmax(y0 - margen, 0.0);
+    x1 = fmin(x1 + margen, (double)w);
+    y1 = fmin(y1 + margen, (double)h);
+    if (!(x1 > x0 && y1 > y0)) return BP_KF_PINTURA_FIJO;
+    if (margen > 0.0) filas *= 2.0; /* el trazo tiene dos bordes por arista */
+    double cortes = filas / (y1 - y0); /* cortes por fila, de media */
+    return (x1 - x0) * (y1 - y0) + BP_KF_COSTE_ARISTA * filas * log2(2.0 + cortes) + BP_KF_PINTURA_FIJO;
+}
+
+bool bp_kf_queda(bp_doc *doc) {
+    struct bp_kf_cache *c = __atomic_load_n(&doc->kf, __ATOMIC_ACQUIRE);
+    return c && __atomic_load_n(&c->pintura, __ATOMIC_RELAXED) >= (int64_t)BP_KF_PINTURA_FIJO;
 }
 
 const bp_kf_fuente *bp_kf_buscar(bp_doc *doc, const bp_val *resources, const char *nombre) {
