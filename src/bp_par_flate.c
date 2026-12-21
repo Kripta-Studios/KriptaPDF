@@ -2066,26 +2066,30 @@ static void pf_consume_one_chunk(pf_pool *pool, int t, int k) {
             uint8_t * restrict dst = (uint8_t *)c->spec_buf;
             size_t n = c->out_len;
             size_t i = 0;
+#if defined(__AVX2__)
+            /* x86: los marcadores caen en pocos bloques del principio del tramo (en una malla tipo 5 de 63 MB, el 2 %
+             * de los bloques de 16 palabras, pero la muestra de 128 apartaba dos tercios de los bytes del camino
+             * vectorial), asi que se mira cada bloque y solo los que tienen alguno van por la tabla. */
+            const __m256i hi_mask = _mm256_set1_epi16((short)0x8000);
+            for (; i + 32u <= n; i += 32u) {
+                __m256i v0 = _mm256_loadu_si256((const __m256i *)(src + i));
+                __m256i v1 = _mm256_loadu_si256((const __m256i *)(src + i + 16u));
+                __m256i vor = _mm256_or_si256(v0, v1);
+                if (PF_LIKELY(_mm256_testz_si256(vor, hi_mask))) {
+                    __m256i p = _mm256_packus_epi16(v0, v1);
+                    p = _mm256_permute4x64_epi64(p, 0xD8);
+                    _mm256_storeu_si256((__m256i *)(dst + i), p);
+                } else {
+                    for (size_t j = 0; j < 32u; j++) dst[i + j] = map[src[i + j]];
+                }
+            }
+#else
             /* Sample head to see if markers are dense (avoid doomed SIMD branch on large streams) */
             uint16_t sample_or = 0;
             size_t sample_n = n < 128u ? n : 128u;
             for (size_t s = 0; s < sample_n; s++) sample_or |= src[s];
             if ((sample_or & 0x8000u) == 0u) {
-#if defined(__AVX2__)
-                const __m256i hi_mask = _mm256_set1_epi16((short)0x8000);
-                for (; i + 32u <= n; i += 32u) {
-                    __m256i v0 = _mm256_loadu_si256((const __m256i *)(src + i));
-                    __m256i v1 = _mm256_loadu_si256((const __m256i *)(src + i + 16u));
-                    __m256i vor = _mm256_or_si256(v0, v1);
-                    if (PF_LIKELY(_mm256_testz_si256(vor, hi_mask))) {
-                        __m256i p = _mm256_packus_epi16(v0, v1);
-                        p = _mm256_permute4x64_epi64(p, 0xD8);
-                        _mm256_storeu_si256((__m256i *)(dst + i), p);
-                    } else {
-                        for (size_t j = 0; j < 32u; j++) dst[i + j] = map[src[i + j]];
-                    }
-                }
-#elif defined(__ARM_NEON) || defined(__aarch64__)
+#if defined(__ARM_NEON) || defined(__aarch64__)
                 const uint16x8_t hi_mask = vdupq_n_u16(0x8000u);
                 for (; i + 16u <= n; i += 16u) {
                     uint16x8_t v0 = vld1q_u16(src + i);
@@ -2100,6 +2104,7 @@ static void pf_consume_one_chunk(pf_pool *pool, int t, int k) {
                 }
 #endif
             }
+#endif
             for (; i + 16u <= n; i += 16u) {
                 uint64_t o0 = (uint64_t)map[src[i + 0u]]
                             | ((uint64_t)map[src[i + 1u]] << 8)
