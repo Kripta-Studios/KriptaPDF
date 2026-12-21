@@ -3402,6 +3402,11 @@ static void *stroke_path_worker(void *arg) {
     return NULL;
 }
 
+/* Pasos (trazos y huecos) que da el discontinuo de una ruta. Una ruta con coordenadas enormes (1e30) eran
+ * miles de millones de trazos, o un bucle sin fin cuando pos + step ya no cambia pos. 1 << 22 pasos son como
+ * mucho 128 MB de segmentos; agotados, el resto de la ruta no se dibuja. */
+#define BP_DASH_MAX_PASOS (1 << 22)
+
 static bp_seg *expand_dashed_segments(const bp_path *path, bp_mat ctm,
                                       const double *dash_arr, int dash_len,
                                       double dash_phase, int *out_len) {
@@ -3426,6 +3431,7 @@ static bp_seg *expand_dashed_segments(const bp_path *path, bp_mat ctm,
 
     int cap = path->pt_len * 2 + 64;
     int len = 0;
+    int pasos = 0;
     bp_seg *segs = (bp_seg *)malloc((size_t)cap * sizeof(bp_seg));
     if (!segs) {
         free(pat);
@@ -3459,7 +3465,8 @@ static bp_seg *expand_dashed_segments(const bp_path *path, bp_mat ctm,
             if (seg_len < 1e-12) continue;
 
             double pos = 0.0;
-            while (pos < seg_len - 1e-12) {
+            while (pos < seg_len - 1e-12 && pasos < BP_DASH_MAX_PASOS) {
+                pasos++;
                 double step = d_left < (seg_len - pos) ? d_left : (seg_len - pos);
                 if (d_on && step > 1e-12) {
                     double t0 = pos / seg_len;
