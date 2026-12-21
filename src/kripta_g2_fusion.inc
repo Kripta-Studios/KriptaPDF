@@ -146,10 +146,10 @@ static inline bool bp_g2_px_max(const bp_g2_tri *t, int64_t X, int64_t Y, uint64
     if ((e0 | e1 | e2) < 0) return false;
     /* G3: si el pixel ya es de un triangulo posterior, este pierde: ni color ni maximo atomico. */
     if ((__atomic_load_n(px, __ATOMIC_RELAXED) >> 33) > orden) return true;
-    float f0 = (float)e0 * t->inv, f1 = (float)e1 * t->inv, f2 = 1.0f - f0 - f1;
-    uint32_t r = bp_g2_canal(bp_clampf(f0 * t->a->r + f1 * t->b->r + f2 * t->c->r, 0.0f, 1.0f));
-    uint32_t g = bp_g2_canal(bp_clampf(f0 * t->a->g + f1 * t->b->g + f2 * t->c->g, 0.0f, 1.0f));
-    uint32_t b = bp_g2_canal(bp_clampf(f0 * t->a->b + f1 * t->b->b + f2 * t->c->b, 0.0f, 1.0f));
+    float f0 = BP_FIJOF((float)e0 * t->inv), f1 = BP_FIJOF((float)e1 * t->inv), f2 = BP_RESTOF(f0, f1);
+    uint32_t r = bp_g2_canal(bp_clampf(BP_SP3F(f0, t->a->r, f1, t->b->r, f2, t->c->r), 0.0f, 1.0f));
+    uint32_t g = bp_g2_canal(bp_clampf(BP_SP3F(f0, t->a->g, f1, t->b->g, f2, t->c->g), 0.0f, 1.0f));
+    uint32_t b = bp_g2_canal(bp_clampf(BP_SP3F(f0, t->a->b, f1, t->b->b, f2, t->c->b), 0.0f, 1.0f));
     bp_g2_max(px, (orden << 33) | ((uint64_t)r << 22) | ((uint64_t)g << 11) | b);
     return true;
 }
@@ -176,10 +176,10 @@ static inline bool bp_g2_px1(const bp_mesh_vert *a, const bp_mesh_vert *b, const
     int64_t e2 = (int64_t)(b->fx - a->fx) * (Y - a->fy) - (int64_t)(b->fy - a->fy) * (X - a->fx);
     if ((e0 | e1 | e2) < 0) return false;
     float inv = 1.0f / (float)area;
-    float f0 = (float)e0 * inv, f1 = (float)e1 * inv, f2 = 1.0f - f0 - f1;
-    uint32_t r = bp_g2_canal(bp_clampf(f0 * a->r + f1 * b->r + f2 * c->r, 0.0f, 1.0f));
-    uint32_t g = bp_g2_canal(bp_clampf(f0 * a->g + f1 * b->g + f2 * c->g, 0.0f, 1.0f));
-    uint32_t bl = bp_g2_canal(bp_clampf(f0 * a->b + f1 * b->b + f2 * c->b, 0.0f, 1.0f));
+    float f0 = BP_FIJOF((float)e0 * inv), f1 = BP_FIJOF((float)e1 * inv), f2 = BP_RESTOF(f0, f1);
+    uint32_t r = bp_g2_canal(bp_clampf(BP_SP3F(f0, a->r, f1, b->r, f2, c->r), 0.0f, 1.0f));
+    uint32_t g = bp_g2_canal(bp_clampf(BP_SP3F(f0, a->g, f1, b->g, f2, c->g), 0.0f, 1.0f));
+    uint32_t bl = bp_g2_canal(bp_clampf(BP_SP3F(f0, a->b, f1, b->b, f2, c->b), 0.0f, 1.0f));
     bp_g2_max(px, (orden << 33) | ((uint64_t)r << 22) | ((uint64_t)g << 11) | bl);
     return true;
 }
@@ -363,6 +363,7 @@ static int bp_g2_franja(bp_g2_fus *f, const bp_g2_trabajo *t) {
     }
     return 0;
 }
+BP_X86_VERSION(int, bp_g2_franja, (bp_g2_fus *f, const bp_g2_trabajo *t), (f, t))
 
 /* G3 (descarte por bloques): n + 1 vertices de dos filas seguidas (los n cuadrilateros de un bloque).
  * true si todos son finitos y su caja queda fuera de la superficie con margen: ningun cuadrilatero del
@@ -404,9 +405,9 @@ static int bp_g2_filas(bp_g2_fus *f, const uint8_t *base, int q0, int nq) {
     bp_mesh_vert *r0 = buf, *r1 = buf + vpr;
     const float fw = (float)f->w, fh = (float)f->h;
     bool probar = true;
-    bp_unpack_mesh_row(&lc, 0, r0);
+    BP_X86_FN(bp_unpack_mesh_row)(&lc, 0, r0);
     for (int k = 0; k < nq; k++) {
-        bp_unpack_mesh_row(&lc, k + 1, r1);
+        BP_X86_FN(bp_unpack_mesh_row)(&lc, k + 1, r1);
         uint64_t o = 2u + 2u * (uint64_t)(q0 + k) * (uint64_t)(vpr - 1);
         /* Descarte perezoso por bloques de BP_G2_BLQ cuadrilateros: la caja del bloque solo se mira
          * despues de un bloque que no ha pintado nada (malla fuera de la pagina, o en parte), asi que
@@ -430,6 +431,7 @@ static int bp_g2_filas(bp_g2_fus *f, const uint8_t *base, int q0, int nq) {
     free(buf);
     return 0;
 }
+BP_X86_VERSION(int, bp_g2_filas, (bp_g2_fus *f, const uint8_t *base, int q0, int nq), (f, base, q0, nq))
 
 static void bp_g2_pool_fase(bp_sh5_pool *pool, const bp_sh5_ctx *ctx, int fase, int n_bg, int nt, bool esperar);
 #include "kripta_g4_oclu.inc"
@@ -580,7 +582,7 @@ static int bp_g2_fus_wave(uint64_t total, bp_sh5_pf_ctx *pc) {
 static void bp_g2_fus_fase(bp_sh5_pool *pool, const bp_sh5_ctx *ctx, int tid) {
     bp_g2_fus *f = (bp_g2_fus *)ctx->g2_fus;
     if (pool->phase == 5) { /* G4: pasada inversa por franjas */
-        bp_g4_fase5(f);
+        BP_X86_FN(bp_g4_fase5)(f);
         return;
     }
     if (pool->phase == 3) {
@@ -613,7 +615,7 @@ static void bp_g2_fus_fase(bp_sh5_pool *pool, const bp_sh5_ctx *ctx, int tid) {
             }
             if (f->g4 && t->tipo == 0) atomic_fetch_add(&f->g4_q3, t->nq);
             if (!atomic_load_explicit(&f->error, memory_order_relaxed) &&
-                (t->tipo == 0 ? bp_g2_filas(f, t->d.bytes, t->q0, t->nq) : bp_g2_franja(f, t)) != 0) {
+                (t->tipo == 0 ? BP_X86_FN(bp_g2_filas)(f, t->d.bytes, t->q0, t->nq) : BP_X86_FN(bp_g2_franja)(f, t)) != 0) {
                 atomic_store_explicit(&f->error, 1, memory_order_relaxed);
             }
             free(t);

@@ -46,7 +46,11 @@ static inline void bp_g2_prep(bp_g2_tri *t, const bp_mesh_vert *a, const bp_mesh
     int64_t area = (int64_t)(b->fx - a->fx) * (int64_t)(c->fy - a->fy) -
                    (int64_t)(b->fy - a->fy) * (int64_t)(c->fx - a->fx);
     if (area == 0) {
+#if defined(BP_X86_ELEGIR)
+        *t = (bp_g2_tri){.ok = 0}; /* GCC no ve en las variantes que sin ok no se mira lo demás, y avisa */
+#else
         t->ok = 0;
+#endif
         return;
     }
     if (area < 0) {
@@ -79,11 +83,11 @@ static inline bool bp_g2_px(const bp_g2_tri *t, int64_t X, int64_t Y,
     int64_t e1 = t->A1 * X + t->B1 * Y + t->C1;
     int64_t e2 = t->A2 * X + t->B2 * Y + t->C2;
     if ((e0 | e1 | e2) < 0) return false;
-    float f0 = (float)e0 * t->inv, f1 = (float)e1 * t->inv, f2 = 1.0f - f0 - f1;
+    float f0 = BP_FIJOF((float)e0 * t->inv), f1 = BP_FIJOF((float)e1 * t->inv), f2 = BP_RESTOF(f0, f1);
     /* Color en float como K0 (solo la cobertura es entera): menos dif, mismo coste. */
-    float r = bp_clampf(f0 * t->a->r + f1 * t->b->r + f2 * t->c->r, 0.0f, 1.0f);
-    float g = bp_clampf(f0 * t->a->g + f1 * t->b->g + f2 * t->c->g, 0.0f, 1.0f);
-    float b = bp_clampf(f0 * t->a->b + f1 * t->b->b + f2 * t->c->b, 0.0f, 1.0f);
+    float r = bp_clampf(BP_SP3F(f0, t->a->r, f1, t->b->r, f2, t->c->r), 0.0f, 1.0f);
+    float g = bp_clampf(BP_SP3F(f0, t->a->g, f1, t->b->g, f2, t->c->g), 0.0f, 1.0f);
+    float b = bp_clampf(BP_SP3F(f0, t->a->b, f1, t->b->b, f2, t->c->b), 0.0f, 1.0f);
     if (out_f) { /* mismas escrituras que bp_sh5_write_px de K0 */
         float *p = out_f + px_idx * 4u;
         p[0] = r; p[1] = g; p[2] = b; p[3] = 1.0f;

@@ -72,9 +72,9 @@ static void bp_g4_especial(bp_g2_fus *f, bp_sh5_ctx *lc, const uint8_t *fila0, i
     const size_t bpv = f->ctx->bytes_per_vert;
     lc->vpr = c1 - c0 + 1;
     lc->stm_data = fila0 + (size_t)c0 * bpv;
-    bp_unpack_mesh_row(lc, 0, r0);
+    BP_X86_FN(bp_unpack_mesh_row)(lc, 0, r0);
     lc->stm_data = fila0 + f->row_bytes + (size_t)c0 * bpv;
-    bp_unpack_mesh_row(lc, 0, r1);
+    BP_X86_FN(bp_unpack_mesh_row)(lc, 0, r1);
     for (int c = 0; c < c1 - c0; c++, o += 2u) bp_g2_cuadro_max(&r0[c], &r0[c + 1], &r1[c], &r1[c + 1], f, o);
 }
 
@@ -227,10 +227,10 @@ static inline bool bp_g4_px(const bp_g2_tri *t, int64_t X, int64_t Y, uint64_t *
     int64_t e2 = t->A2 * X + t->B2 * Y + t->C2;
     if ((e0 | e1 | e2) < 0) return false;
     if ((*px >> 33) > orden) return true;
-    float f0 = (float)e0 * t->inv, f1 = (float)e1 * t->inv, f2 = 1.0f - f0 - f1;
-    uint32_t r = bp_g2_canal(bp_clampf(f0 * t->a->r + f1 * t->b->r + f2 * t->c->r, 0.0f, 1.0f));
-    uint32_t g = bp_g2_canal(bp_clampf(f0 * t->a->g + f1 * t->b->g + f2 * t->c->g, 0.0f, 1.0f));
-    uint32_t b = bp_g2_canal(bp_clampf(f0 * t->a->b + f1 * t->b->b + f2 * t->c->b, 0.0f, 1.0f));
+    float f0 = BP_FIJOF((float)e0 * t->inv), f1 = BP_FIJOF((float)e1 * t->inv), f2 = BP_RESTOF(f0, f1);
+    uint32_t r = bp_g2_canal(bp_clampf(BP_SP3F(f0, t->a->r, f1, t->b->r, f2, t->c->r), 0.0f, 1.0f));
+    uint32_t g = bp_g2_canal(bp_clampf(BP_SP3F(f0, t->a->g, f1, t->b->g, f2, t->c->g), 0.0f, 1.0f));
+    uint32_t b = bp_g2_canal(bp_clampf(BP_SP3F(f0, t->a->b, f1, t->b->b, f2, t->c->b), 0.0f, 1.0f));
     *px = (orden << 33) | ((uint64_t)r << 22) | ((uint64_t)g << 11) | b;
     return true;
 }
@@ -253,10 +253,10 @@ static inline bool bp_g4_px1(const bp_mesh_vert *a, const bp_mesh_vert *b, const
     if ((e0 | e1 | e2) < 0) return false;
     if ((*px >> 33) > orden) return true;
     float inv = 1.0f / (float)area;
-    float f0 = (float)e0 * inv, f1 = (float)e1 * inv, f2 = 1.0f - f0 - f1;
-    uint32_t r = bp_g2_canal(bp_clampf(f0 * a->r + f1 * b->r + f2 * c->r, 0.0f, 1.0f));
-    uint32_t g = bp_g2_canal(bp_clampf(f0 * a->g + f1 * b->g + f2 * c->g, 0.0f, 1.0f));
-    uint32_t bl = bp_g2_canal(bp_clampf(f0 * a->b + f1 * b->b + f2 * c->b, 0.0f, 1.0f));
+    float f0 = BP_FIJOF((float)e0 * inv), f1 = BP_FIJOF((float)e1 * inv), f2 = BP_RESTOF(f0, f1);
+    uint32_t r = bp_g2_canal(bp_clampf(BP_SP3F(f0, a->r, f1, b->r, f2, c->r), 0.0f, 1.0f));
+    uint32_t g = bp_g2_canal(bp_clampf(BP_SP3F(f0, a->g, f1, b->g, f2, c->g), 0.0f, 1.0f));
+    uint32_t bl = bp_g2_canal(bp_clampf(BP_SP3F(f0, a->b, f1, b->b, f2, c->b), 0.0f, 1.0f));
     *px = (orden << 33) | ((uint64_t)r << 22) | ((uint64_t)g << 11) | bl;
     return true;
 }
@@ -386,9 +386,9 @@ static void bp_g4_franja(bp_g2_fus *f, bp_g4_loc *L, int s) {
             const int c0 = b * BP_G4_BLQ, c1 = c0 + BP_G4_BLQ < vpr - 1 ? c0 + BP_G4_BLQ : vpr - 1;
             L->lc.vpr = c1 - c0 + 1;
             L->lc.stm_data = fila0 + (size_t)c0 * bpv;
-            bp_unpack_mesh_row(&L->lc, 0, L->r0);
+            BP_X86_FN(bp_unpack_mesh_row)(&L->lc, 0, L->r0);
             L->lc.stm_data = fila0 + rb + (size_t)c0 * bpv;
-            bp_unpack_mesh_row(&L->lc, 0, L->r1);
+            BP_X86_FN(bp_unpack_mesh_row)(&L->lc, 0, L->r1);
             uint64_t o = 2u + 2u * ((uint64_t)q * (uint64_t)(vpr - 1) + (uint64_t)(c1 - 1));
             for (int cc = c1 - c0 - 1; cc >= 0; cc--, o -= 2u) {
                 bp_g4_cuadro(f, L, &L->r0[cc], &L->r0[cc + 1], &L->r1[cc], &L->r1[cc + 1], o);
@@ -434,6 +434,7 @@ static void bp_g4_fase5(bp_g2_fus *f) {
     free(L->r0);
     free(L);
 }
+BP_X86_VERSION(void, bp_g4_fase5, (bp_g2_fus *f), (f))
 
 
 /* Tras drenar la fase 3: indice fila -> trabajo y fase 5. Devuelve 0, o -1 (caida serie). */

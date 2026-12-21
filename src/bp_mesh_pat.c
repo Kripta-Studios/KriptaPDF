@@ -15,7 +15,7 @@
 #endif
 #include "bp_par_flate.h"
 #include <float.h>
-#ifdef __AVX2__
+#if defined(__x86_64__)
 #include <immintrin.h>
 #elif defined(__ARM_NEON) || defined(__aarch64__)
 #include <arm_neon.h>
@@ -574,6 +574,7 @@ static void *bp_sh23_worker(void *arg) {
     }
     return NULL;
 }
+BP_X86_VERSION(void *, bp_sh23_worker, (void *arg), (arg))
 
 #if defined(KRIPTA_P6)
 /* P6: el trabajo de K0 con las filas del trozo k (cada fila parte de py; nada se acumula
@@ -587,7 +588,7 @@ static void bp_p_sh23_trozo(void *ctx, int k) {
     const bp_p_sh23 *c = (const bp_p_sh23 *)ctx;
     bp_sh23_job j = c->base;
     bp_p_banda(0, c->h, c->m, k, &j.y0, &j.y1);
-    bp_sh23_worker(&j);
+    BP_X86_FN(bp_sh23_worker)(&j);
 }
 #endif
 
@@ -707,7 +708,7 @@ int bp_render_shading_type2_3(bp_doc *doc, bp_arena *arena, const bp_val *sh_dic
     if (nt <= 1) {
         base_job.y0 = 0;
         base_job.y1 = surf->h;
-        bp_sh23_worker(&base_job);
+        BP_X86_FN(bp_sh23_worker)(&base_job);
     } else {
 #if defined(KRIPTA_P6)
         bp_p_sh23 c = {base_job, surf->h, bp_p_trozos(surf->h, nt)};
@@ -723,13 +724,13 @@ int bp_render_shading_type2_3(bp_doc *doc, bp_arena *arena, const bp_val *sh_dic
             jobs[t].y1 = (surf->h * (t + 1)) / nt;
         }
         for (int t = 1; t < nt; t++) {
-            if (pthread_create(&threads[t], NULL, bp_sh23_worker, &jobs[t]) == 0) {
+            if (pthread_create(&threads[t], NULL, BP_X86_FN(bp_sh23_worker), &jobs[t]) == 0) {
                 thread_ok[t] = true;
             } else {
-                bp_sh23_worker(&jobs[t]);
+                BP_X86_FN(bp_sh23_worker)(&jobs[t]);
             }
         }
-        bp_sh23_worker(&jobs[0]);
+        BP_X86_FN(bp_sh23_worker)(&jobs[0]);
         for (int t = 1; t < nt; t++) {
             if (thread_ok[t]) pthread_join(threads[t], NULL);
         }
@@ -856,7 +857,7 @@ void bp_fijo_sh23_filas(const void *pv, bp_surface *surf, int y0, int y1) {
     j.surf = surf;
     j.y0 = y0;
     j.y1 = y1;
-    bp_sh23_worker(&j);
+    BP_X86_FN(bp_sh23_worker)(&j);
 }
 
 void bp_fijo_sh23_liberar(void *pv) {
@@ -1051,8 +1052,8 @@ static void bp_unpack_mesh_row(const bp_sh5_ctx *ctx, int row_idx, bp_mesh_vert 
         for (int c = 0; c < vpr; c++, vp += 7) {
             uint32_t rx = ((uint32_t)vp[0] << 8) | (uint32_t)vp[1];
             uint32_t ry = ((uint32_t)vp[2] << 8) | (uint32_t)vp[3];
-            out[c].dx = (float)(m_ax * (double)rx + m_cx * (double)ry + m_ex);
-            out[c].dy = (float)(m_by * (double)rx + m_dy * (double)ry + m_fy);
+            out[c].dx = (float)BP_AFIN(m_ax, (double)rx, m_cx, (double)ry, m_ex);
+            out[c].dy = (float)BP_AFIN(m_by, (double)rx, m_dy, (double)ry, m_fy);
             out[c].r = lut0[vp[4]];
             out[c].g = lut1[vp[5]];
             out[c].b = lut2[vp[6]];
@@ -1097,8 +1098,8 @@ static void bp_unpack_mesh_row(const bp_sh5_ctx *ctx, int row_idx, bp_mesh_vert 
             }
         }
 
-        float dx = (float)(m_ax * (double)rx + m_cx * (double)ry + m_ex);
-        float dy = (float)(m_by * (double)rx + m_dy * (double)ry + m_fy);
+        float dx = (float)BP_AFIN(m_ax, (double)rx, m_cx, (double)ry, m_ex);
+        float dy = (float)BP_AFIN(m_by, (double)rx, m_dy, (double)ry, m_fy);
 
         float cr, cg, cb_col;
         if (ctx->has_func) {
@@ -1119,6 +1120,7 @@ static void bp_unpack_mesh_row(const bp_sh5_ctx *ctx, int row_idx, bp_mesh_vert 
 #endif /* KRIPTA_G2_FIJO */
     }
 }
+BP_X86_VERSION(void, bp_unpack_mesh_row, (const bp_sh5_ctx *ctx, int row_idx, bp_mesh_vert *out), (ctx, row_idx, out))
 
 static inline int bp_fast_floorf(float x) {
     int i = (int)x;
@@ -1451,6 +1453,42 @@ static inline void bp_quad_raster_band(const bp_mesh_vert * restrict v00,
     bp_rasterize_tri_band(v10, v11, v01, w, band_y0, band_y1, out_y_base, out_rgba, out_rgba8);
 }
 
+#if defined(__x86_64__)
+/* De los ocho cuadriláteros que empiezan en cada columna (dx0, dy0: fila de arriba; dx1, dy1: la de abajo), los que
+ * tocan algún centro de píxel de las filas [y0, y1) y las columnas [0, w), un bit por cuadrilátero; en py0 y py1, si
+ * no son NULL, la primera y la última fila de cada uno. Con AVX2: quien llama mira bp_x86_v3(). */
+__attribute__((target("avx2"))) static unsigned bp_sh5_tocan8(const float *dx0, const float *dx1, const float *dy0,
+                                                             const float *dy1, float y0, float y1, float w,
+                                                             float *py0, float *py1) {
+    const __m256 v_half_hi = _mm256_set1_ps(0.5005f), v_half_lo = _mm256_set1_ps(0.4995f), v_one = _mm256_set1_ps(1.0f);
+    __m256 y00 = _mm256_loadu_ps(dy0), y10 = _mm256_loadu_ps(dy0 + 1);
+    __m256 y01 = _mm256_loadu_ps(dy1), y11 = _mm256_loadu_ps(dy1 + 1);
+    __m256 qymin = _mm256_min_ps(_mm256_min_ps(y00, y10), _mm256_min_ps(y01, y11));
+    __m256 qymax = _mm256_max_ps(_mm256_max_ps(y00, y10), _mm256_max_ps(y01, y11));
+    __m256 miss_y = _mm256_or_ps(_mm256_cmp_ps(qymax, _mm256_set1_ps(y0 + 0.499f), _CMP_LT_OQ),
+                                 _mm256_cmp_ps(qymin, _mm256_set1_ps(y1 - 0.499f), _CMP_GT_OQ));
+    __m256 vy0 = _mm256_add_ps(_mm256_floor_ps(_mm256_sub_ps(qymin, v_half_hi)), v_one);
+    __m256 vy1 = _mm256_floor_ps(_mm256_sub_ps(qymax, v_half_lo));
+    __m256 fuera = _mm256_or_ps(miss_y, _mm256_cmp_ps(vy0, vy1, _CMP_GT_OQ));
+    if (_mm256_movemask_ps(fuera) == 0xFF) return 0u;
+
+    __m256 x00 = _mm256_loadu_ps(dx0), x10 = _mm256_loadu_ps(dx0 + 1);
+    __m256 x01 = _mm256_loadu_ps(dx1), x11 = _mm256_loadu_ps(dx1 + 1);
+    __m256 qxmin = _mm256_min_ps(_mm256_min_ps(x00, x10), _mm256_min_ps(x01, x11));
+    __m256 qxmax = _mm256_max_ps(_mm256_max_ps(x00, x10), _mm256_max_ps(x01, x11));
+    __m256 miss_x = _mm256_or_ps(_mm256_cmp_ps(qxmax, _mm256_set1_ps(0.499f), _CMP_LT_OQ),
+                                 _mm256_cmp_ps(qxmin, _mm256_set1_ps(w - 0.499f), _CMP_GT_OQ));
+    __m256 vx0 = _mm256_add_ps(_mm256_floor_ps(_mm256_sub_ps(qxmin, v_half_hi)), v_one);
+    __m256 vx1 = _mm256_floor_ps(_mm256_sub_ps(qxmax, v_half_lo));
+    fuera = _mm256_or_ps(fuera, _mm256_or_ps(miss_x, _mm256_cmp_ps(vx0, vx1, _CMP_GT_OQ)));
+    if (py0) {
+        _mm256_storeu_ps(py0, vy0);
+        _mm256_storeu_ps(py1, vy1);
+    }
+    return ~(unsigned)_mm256_movemask_ps(fuera) & 0xFFu;
+}
+#endif
+
 static void bp_sh5_raster_band_chunk_verts(const bp_sh5_ctx *ctx, int band_y0, int band_y1,
                                            int out_y_base, float *out_rgba, uint8_t *out_rgba8) {
     const int w = ctx->surf->w;
@@ -1461,15 +1499,7 @@ static void bp_sh5_raster_band_chunk_verts(const bp_sh5_ctx *ctx, int band_y0, i
     const float fw = (float)w;
     const float *row_ymin = ctx->row_ymin;
     const float *row_ymax = ctx->row_ymax;
-#ifdef __AVX2__
-    const __m256 v_y0_lo   = _mm256_set1_ps(f_by0 + 0.499f);
-    const __m256 v_y1_hi   = _mm256_set1_ps(f_by1 - 0.499f);
-    const __m256 v_x0_lo   = _mm256_set1_ps(0.499f);
-    const __m256 v_x1_hi   = _mm256_set1_ps(fw - 0.499f);
-    const __m256 v_half_hi = _mm256_set1_ps(0.5005f);
-    const __m256 v_half_lo = _mm256_set1_ps(0.4995f);
-    const __m256 v_one     = _mm256_set1_ps(1.0f);
-#elif defined(__ARM_NEON) || defined(__aarch64__)
+#if defined(__ARM_NEON) || defined(__aarch64__)
     static const uint32_t s_qbits4[4] = {1u, 2u, 4u, 8u};
     const uint32x4_t v_qbits = vld1q_u32(s_qbits4);
     const float32x4_t v_y0_lo   = vdupq_n_f32(f_by0 + 0.499f);
@@ -1496,7 +1526,7 @@ static void bp_sh5_raster_band_chunk_verts(const bp_sh5_ctx *ctx, int band_y0, i
         const float *bxmax0 = ctx->blk_xmax + (size_t)r * (size_t)n_blks;
         const float *bxmin1 = bxmin0 + (size_t)n_blks;
         const float *bxmax1 = bxmax0 + (size_t)n_blks;
-#if defined(__AVX2__) || defined(__ARM_NEON) || defined(__aarch64__)
+#if defined(__x86_64__) || defined(__ARM_NEON) || defined(__aarch64__)
         const float *dx0 = ctx->chunk_dx ? (ctx->chunk_dx + (size_t)r * (size_t)vpr) : NULL;
         const float *dx1 = dx0 ? (dx0 + (size_t)vpr) : NULL;
         const float *dy0 = ctx->chunk_dy ? (ctx->chunk_dy + (size_t)r * (size_t)vpr) : NULL;
@@ -1517,39 +1547,13 @@ static void bp_sh5_raster_band_chunk_verts(const bp_sh5_ctx *ctx, int band_y0, i
             if (c1 > vpr - 1) c1 = vpr - 1;
 
             int c = c0;
-#ifdef __AVX2__
-            if (dy0 && dx0) {
+#if defined(__x86_64__)
+            if (dy0 && dx0 && bp_x86_v3()) {
                 for (; c + 8 <= c1; c += 8) {
-                    __m256 y00 = _mm256_loadu_ps(dy0 + c);
-                    __m256 y10 = _mm256_loadu_ps(dy0 + c + 1);
-                    __m256 y01 = _mm256_loadu_ps(dy1 + c);
-                    __m256 y11 = _mm256_loadu_ps(dy1 + c + 1);
-                    __m256 qymin = _mm256_min_ps(_mm256_min_ps(y00, y10), _mm256_min_ps(y01, y11));
-                    __m256 qymax = _mm256_max_ps(_mm256_max_ps(y00, y10), _mm256_max_ps(y01, y11));
-                    __m256 miss_y = _mm256_or_ps(_mm256_cmp_ps(qymax, v_y0_lo, _CMP_LT_OQ),
-                                                 _mm256_cmp_ps(qymin, v_y1_hi, _CMP_GT_OQ));
-                    __m256 py0 = _mm256_add_ps(_mm256_floor_ps(_mm256_sub_ps(qymin, v_half_hi)), v_one);
-                    __m256 py1 = _mm256_floor_ps(_mm256_sub_ps(qymax, v_half_lo));
-                    __m256 miss_py = _mm256_cmp_ps(py0, py1, _CMP_GT_OQ);
-                    unsigned hit_mask = (~(unsigned)_mm256_movemask_ps(_mm256_or_ps(miss_y, miss_py))) & 0xFFu;
-                    if (!hit_mask) continue;
-
-                    __m256 x00 = _mm256_loadu_ps(dx0 + c);
-                    __m256 x10 = _mm256_loadu_ps(dx0 + c + 1);
-                    __m256 x01 = _mm256_loadu_ps(dx1 + c);
-                    __m256 x11 = _mm256_loadu_ps(dx1 + c + 1);
-                    __m256 qxmin = _mm256_min_ps(_mm256_min_ps(x00, x10), _mm256_min_ps(x01, x11));
-                    __m256 qxmax = _mm256_max_ps(_mm256_max_ps(x00, x10), _mm256_max_ps(x01, x11));
-                    __m256 miss_x = _mm256_or_ps(_mm256_cmp_ps(qxmax, v_x0_lo, _CMP_LT_OQ),
-                                                 _mm256_cmp_ps(qxmin, v_x1_hi, _CMP_GT_OQ));
-                    __m256 px0 = _mm256_add_ps(_mm256_floor_ps(_mm256_sub_ps(qxmin, v_half_hi)), v_one);
-                    __m256 px1 = _mm256_floor_ps(_mm256_sub_ps(qxmax, v_half_lo));
-                    __m256 miss_px = _mm256_cmp_ps(px0, px1, _CMP_GT_OQ);
-                    hit_mask &= (~(unsigned)_mm256_movemask_ps(_mm256_or_ps(miss_x, miss_px))) & 0xFFu;
+                    unsigned hit_mask = bp_sh5_tocan8(dx0 + c, dx1 + c, dy0 + c, dy1 + c, f_by0, f_by1, fw, NULL, NULL);
                     while (hit_mask) {
-                        int lane = __builtin_ctz(hit_mask);
+                        int qc = c + __builtin_ctz(hit_mask);
                         hit_mask &= hit_mask - 1u;
-                        int qc = c + lane;
                         bp_quad_raster_band(&vrow0[qc], &vrow0[qc + 1], &vrow1[qc], &vrow1[qc + 1],
                                             w, band_y0, band_y1, f_by0, f_by1, fw, out_y_base, out_rgba, out_rgba8);
                     }
@@ -1604,7 +1608,7 @@ static void bp_sh5_unpack_rows_range(const bp_sh5_ctx *ctx, int r0, int r1) {
     const int n_blks = ctx->n_blks;
     for (int r = r0; r < r1; r++) {
         bp_mesh_vert *row = ctx->chunk_verts + (size_t)r * (size_t)vpr;
-        bp_unpack_mesh_row(ctx, r, row);
+        BP_X86_FN(bp_unpack_mesh_row)(ctx, r, row);
         float *dx_row = ctx->chunk_dx ? (ctx->chunk_dx + (size_t)r * (size_t)vpr) : NULL;
         float *dy_row = ctx->chunk_dy ? (ctx->chunk_dy + (size_t)r * (size_t)vpr) : NULL;
         if (dx_row && dy_row) {
@@ -1661,9 +1665,9 @@ static void bp_sh5_raster_band_chunk(const bp_sh5_ctx *ctx, int band_y0, int ban
         if (pair_ymax < f_by0 + 0.499f || pair_ymin > f_by1 - 0.499f) continue;
 
         if (loaded_row0 != r) {
-            bp_unpack_mesh_row(ctx, r, row0);
+            BP_X86_FN(bp_unpack_mesh_row)(ctx, r, row0);
         }
-        bp_unpack_mesh_row(ctx, r + 1, row1);
+        BP_X86_FN(bp_unpack_mesh_row)(ctx, r + 1, row1);
 
         for (int c = 0; c < ctx->vpr - 1; c++) {
             bp_quad_raster_band(&row0[c], &row0[c + 1], &row1[c], &row1[c + 1],
@@ -1881,15 +1885,7 @@ static void bp_sh5_bin_rows_range(bp_sh5_pool *pool, const bp_sh5_ctx *ctx, int 
 
     for (int jb = 0; jb < nj; jb++) my_bins[jb].len = 0;
 
-#ifdef __AVX2__
-    const __m256 v_y0_lo   = _mm256_set1_ps(f_cy0 + 0.499f);
-    const __m256 v_y1_hi   = _mm256_set1_ps(f_cy1 - 0.499f);
-    const __m256 v_x0_lo   = _mm256_set1_ps(0.499f);
-    const __m256 v_x1_hi   = _mm256_set1_ps(fw - 0.499f);
-    const __m256 v_half_hi = _mm256_set1_ps(0.5005f);
-    const __m256 v_half_lo = _mm256_set1_ps(0.4995f);
-    const __m256 v_one     = _mm256_set1_ps(1.0f);
-#elif defined(__ARM_NEON) || defined(__aarch64__)
+#if defined(__ARM_NEON) || defined(__aarch64__)
     static const uint32_t s_qbits4[4] = {1u, 2u, 4u, 8u};
     const uint32x4_t v_qbits = vld1q_u32(s_qbits4);
     const float32x4_t v_y0_lo   = vdupq_n_f32(f_cy0 + 0.499f);
@@ -1936,40 +1932,11 @@ static void bp_sh5_bin_rows_range(bp_sh5_pool *pool, const bp_sh5_ctx *ctx, int 
             if (c1 > vpr - 1) c1 = vpr - 1;
             int c = c0;
 
-#ifdef __AVX2__
-            if (dy0 && dx0) {
+#if defined(__x86_64__)
+            if (dy0 && dx0 && bp_x86_v3()) {
                 for (; c + 8 <= c1; c += 8) {
-                    __m256 y00 = _mm256_loadu_ps(dy0 + c);
-                    __m256 y10 = _mm256_loadu_ps(dy0 + c + 1);
-                    __m256 y01 = _mm256_loadu_ps(dy1 + c);
-                    __m256 y11 = _mm256_loadu_ps(dy1 + c + 1);
-                    __m256 qymin = _mm256_min_ps(_mm256_min_ps(y00, y10), _mm256_min_ps(y01, y11));
-                    __m256 qymax = _mm256_max_ps(_mm256_max_ps(y00, y10), _mm256_max_ps(y01, y11));
-                    __m256 miss_y = _mm256_or_ps(_mm256_cmp_ps(qymax, v_y0_lo, _CMP_LT_OQ),
-                                                 _mm256_cmp_ps(qymin, v_y1_hi, _CMP_GT_OQ));
-                    __m256 py0_v = _mm256_add_ps(_mm256_floor_ps(_mm256_sub_ps(qymin, v_half_hi)), v_one);
-                    __m256 py1_v = _mm256_floor_ps(_mm256_sub_ps(qymax, v_half_lo));
-                    __m256 miss_py = _mm256_cmp_ps(py0_v, py1_v, _CMP_GT_OQ);
-                    unsigned hit_mask = (~(unsigned)_mm256_movemask_ps(_mm256_or_ps(miss_y, miss_py))) & 0xFFu;
-                    if (!hit_mask) continue;
-
-                    __m256 x00 = _mm256_loadu_ps(dx0 + c);
-                    __m256 x10 = _mm256_loadu_ps(dx0 + c + 1);
-                    __m256 x01 = _mm256_loadu_ps(dx1 + c);
-                    __m256 x11 = _mm256_loadu_ps(dx1 + c + 1);
-                    __m256 qxmin = _mm256_min_ps(_mm256_min_ps(x00, x10), _mm256_min_ps(x01, x11));
-                    __m256 qxmax = _mm256_max_ps(_mm256_max_ps(x00, x10), _mm256_max_ps(x01, x11));
-                    __m256 miss_x = _mm256_or_ps(_mm256_cmp_ps(qxmax, v_x0_lo, _CMP_LT_OQ),
-                                                 _mm256_cmp_ps(qxmin, v_x1_hi, _CMP_GT_OQ));
-                    __m256 px0_v = _mm256_add_ps(_mm256_floor_ps(_mm256_sub_ps(qxmin, v_half_hi)), v_one);
-                    __m256 px1_v = _mm256_floor_ps(_mm256_sub_ps(qxmax, v_half_lo));
-                    __m256 miss_px = _mm256_cmp_ps(px0_v, px1_v, _CMP_GT_OQ);
-                    hit_mask &= (~(unsigned)_mm256_movemask_ps(_mm256_or_ps(miss_x, miss_px))) & 0xFFu;
-                    if (!hit_mask) continue;
-
                     float py0_a[8], py1_a[8];
-                    _mm256_storeu_ps(py0_a, py0_v);
-                    _mm256_storeu_ps(py1_a, py1_v);
+                    unsigned hit_mask = bp_sh5_tocan8(dx0 + c, dx1 + c, dy0 + c, dy1 + c, f_cy0, f_cy1, fw, py0_a, py1_a);
                     while (hit_mask) {
                         int lane = __builtin_ctz(hit_mask);
                         hit_mask &= hit_mask - 1u;
@@ -2128,6 +2095,7 @@ static void bp_sh5_run_worker_phase(bp_sh5_pool *pool, const bp_sh5_ctx *ctx, in
         bp_sh5_raster_band_chunk(ctx, by0, by1, out_base, out_rgba, ctx->out_rgba8, pool->row0[tid], pool->row1[tid]);
     }
 }
+BP_X86_VERSION(void, bp_sh5_run_worker_phase, (bp_sh5_pool *pool, const bp_sh5_ctx *ctx, int tid), (pool, ctx, tid))
 
 static void *bp_sh5_pool_worker(void *arg) {
     bp_sh5_pool_slot *slot = (bp_sh5_pool_slot *)arg;
@@ -2148,7 +2116,7 @@ static void *bp_sh5_pool_worker(void *arg) {
         const bp_sh5_ctx *ctx = pool->ctx;
         pthread_mutex_unlock(&pool->mu);
 
-        bp_sh5_run_worker_phase(pool, ctx, tid);
+        BP_X86_FN(bp_sh5_run_worker_phase)(pool, ctx, tid);
 
         pthread_mutex_lock(&pool->mu);
         pool->active--;
@@ -2190,9 +2158,9 @@ static void bp_sh5_process_chunk(bp_sh5_pool *pool, bp_sh5_ctx *ctx,
     pthread_cond_broadcast(&pool->cv_start);
     pthread_mutex_unlock(&pool->mu);
 
-    bp_sh5_run_worker_phase(pool, ctx, 0);
+    BP_X86_FN(bp_sh5_run_worker_phase)(pool, ctx, 0);
     for (int t = 1; t < nt; t++) {
-        if (!pool->thread_ok[t]) bp_sh5_run_worker_phase(pool, ctx, t);
+        if (!pool->thread_ok[t]) BP_X86_FN(bp_sh5_run_worker_phase)(pool, ctx, t);
     }
     pthread_mutex_lock(&pool->mu);
     while (pool->active > 0) {
@@ -2243,9 +2211,9 @@ static void bp_sh5_process_chunk(bp_sh5_pool *pool, bp_sh5_ctx *ctx,
                 pthread_cond_broadcast(&pool->cv_start);
                 pthread_mutex_unlock(&pool->mu);
 
-                bp_sh5_run_worker_phase(pool, ctx, 0);
+                BP_X86_FN(bp_sh5_run_worker_phase)(pool, ctx, 0);
                 for (int t = 1; t < nt; t++) {
-                    if (!pool->thread_ok[t]) bp_sh5_run_worker_phase(pool, ctx, t);
+                    if (!pool->thread_ok[t]) BP_X86_FN(bp_sh5_run_worker_phase)(pool, ctx, t);
                 }
                 pthread_mutex_lock(&pool->mu);
                 while (pool->active > 0) {
@@ -2262,9 +2230,9 @@ static void bp_sh5_process_chunk(bp_sh5_pool *pool, bp_sh5_ctx *ctx,
         pthread_cond_broadcast(&pool->cv_start);
         pthread_mutex_unlock(&pool->mu);
 
-        bp_sh5_run_worker_phase(pool, ctx, 0);
+        BP_X86_FN(bp_sh5_run_worker_phase)(pool, ctx, 0);
         for (int t = 1; t < nt; t++) {
-            if (!pool->thread_ok[t]) bp_sh5_run_worker_phase(pool, ctx, t);
+            if (!pool->thread_ok[t]) BP_X86_FN(bp_sh5_run_worker_phase)(pool, ctx, t);
         }
 
         pthread_mutex_lock(&pool->mu);
