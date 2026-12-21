@@ -3888,7 +3888,9 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                 double y = (ops[n_ops - 3].kind == TOK_NUM) ? ops[n_ops - 3].u.num : 0.0;
                 double w = (ops[n_ops - 2].kind == TOK_NUM) ? ops[n_ops - 2].u.num : 0.0;
                 double h = (ops[n_ops - 1].kind == TOK_NUM) ? ops[n_ops - 1].u.num : 0.0;
-                if (stag_n == 0 && fabs(gs->ctm.b) < 1e-12 && fabs(gs->ctm.c) < 1e-12) {
+                /* dentro de un CharProc no hay lote: cada lote recorre el lienzo entero al pintarse, y un glifo
+                 * repetido miles de veces son miles de lienzos sin pasar por bp_t3_gastar */
+                if (stag_n == 0 && bp_t3_nivel <= 0 && fabs(gs->ctm.b) < 1e-12 && fabs(gs->ctm.c) < 1e-12) {
                     double dx0 = gs->ctm.a * x + gs->ctm.e;
                     double dx1 = gs->ctm.a * (x + w) + gs->ctm.e;
                     double dy0 = gs->ctm.d * y + gs->ctm.f;
@@ -3926,7 +3928,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                 stag_n = 4;
             }
 #endif
-            if (stag_n == 4 && !stag_closed && path.pt_len == 0 &&
+            if (stag_n == 4 && bp_t3_nivel <= 0 && !stag_closed && path.pt_len == 0 &&
                 fabs(gs->ctm.b) < 1e-12 && fabs(gs->ctm.c) < 1e-12) {
                 /* Check if 4 staged vertices form an axis-aligned rectangle */
                 bool e01_h = fabs(stag_y[0] - stag_y[1]) < 1e-9;
