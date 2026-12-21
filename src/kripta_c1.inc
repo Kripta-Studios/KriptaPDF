@@ -19,11 +19,12 @@ static inline bool bp_c1_es_de(const bp_c1_ctx *cx, const bp_gstate *gs) {
     return p >= b && p < b + (uintptr_t)BP_MAX_GSTATE * sizeof(bp_gstate);
 }
 
-/* Lote abierto sobre este estado gráfico y su máscara. Si hay uno abierto de otro, se vacía. */
+/* Lote abierto sobre la máscara de este estado gráfico (suya o compartida tras q). Si hay uno abierto sobre otra,
+ * se vacía. */
 static bp_c1_lote *bp_c1_lote_de(const bp_gstate *gs) {
     bp_c1_ctx *cx = bp_c1_tls;
     if (!cx || !cx->lote || !bp_c1_abierto(cx->lote, NULL, NULL)) return NULL;
-    if (gs->clip_owned && bp_c1_abierto(cx->lote, gs, gs->clip_mask)) return cx->lote;
+    if (gs->clip_mask && bp_c1_abierto(cx->lote, NULL, gs->clip_mask)) return cx->lote;
     bp_c1_vaciar(cx->lote);
     return NULL;
 }
@@ -60,7 +61,7 @@ static bool bp_c1_op_diferible(uint32_t op, const bp_gstate *gs, int stag_n, con
     case BP_OP2('r', 'i'): case BP_OP1('i'): case BP_OP2('c', 'm'): case BP_OP2('g', 's'):
     case BP_OP3('B', 'M', 'C'): case BP_OP3('B', 'D', 'C'): case BP_OP3('E', 'M', 'C'):
     case BP_OP2('M', 'P'): case BP_OP2('D', 'P'): case BP_OP2('B', 'X'): case BP_OP2('E', 'X'):
-    case BP_OP2('f', '*'):
+    case BP_OP2('f', '*'): case BP_OP1('q'):
         return true;
     case BP_OP1('f'):
     case BP_OP1('F'):
@@ -74,14 +75,15 @@ static bool bp_c1_op_diferible(uint32_t op, const bp_gstate *gs, int stag_n, con
     }
 }
 
-/* Antes de un operador: si no es diferible, se vacía el lote. */
+/* Antes de un operador: si no es diferible, se vacía el lote. Q solo lo vacía si quita el estado dueño de la
+ * máscara del lote (la libera); si el lote es de un estado de debajo, sigue. */
 static inline void bp_c1_antes_op(bp_c1_ctx *cx, uint32_t op, const bp_gstate *gs, int stag_n,
                                   const double *stag_x, const double *stag_y, int pt_len, int rb_len,
                                   int pending_clip) {
-    if (cx && cx->lote && bp_c1_abierto(cx->lote, NULL, NULL) &&
-        !bp_c1_op_diferible(op, gs, stag_n, stag_x, stag_y, pt_len, rb_len, pending_clip)) {
-        bp_c1_vaciar(cx->lote);
-    }
+    if (!cx || !cx->lote || !bp_c1_abierto(cx->lote, NULL, NULL)) return;
+    bool sigue = op == BP_OP1('Q') ? !bp_c1_abierto(cx->lote, gs, gs->clip_mask)
+                                   : bp_c1_op_diferible(op, gs, stag_n, stag_x, stag_y, pt_len, rb_len, pending_clip);
+    if (!sigue) bp_c1_vaciar(cx->lote);
 }
 
 static inline void bp_c1_vaciar_ctx(bp_c1_ctx *cx) {

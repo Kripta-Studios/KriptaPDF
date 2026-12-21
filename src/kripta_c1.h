@@ -8,7 +8,8 @@
  * convexos, por ejemplo) deja en cada subfila un tramo vivo con extremos fraccionarios: un píxel a medio
  * cubrir recibe cada relleno en proporción a su área viva, y el último relleno opaco que cubre toda la
  * parte viva de una fila queda pendiente hasta que un recorte quita área (que recibe ese color) o se
- * cierra el lote. Cualquier otro operador cierra el lote antes de
+ * cierra el lote. q no lo cierra (el estado nuevo comparte la máscara: sus rellenos siguen en el lote) y Q
+ * solo si quita el estado dueño de la máscara. Cualquier otro operador cierra el lote antes de
  * ejecutarse; al cerrarlo la máscara queda binaria (viva con área >= 0,5, como la de K0). Definición en
  * kripta_c1_rast.inc (bp_rast.c); enganches en bp_render.c. */
 #ifndef KRIPTA_C1_H
@@ -20,7 +21,7 @@ bp_c1_lote *bp_c1_lote_crear(void);
 void bp_c1_lote_destruir(bp_c1_lote *l);
 /* Abre el lote sobre la máscara (ya propia y ya recortada por K0) del estado gráfico `dueno`. */
 bool bp_c1_abrir(bp_c1_lote *l, const void *dueno, uint8_t *mask, bp_surface *surf, int num_threads);
-/* Abierto y de este dueño (dueno NULL: abierto, de cualquiera). */
+/* Abierto y de este dueño y máscara; sin dueño, abierto sobre esa máscara (mask NULL: sobre cualquiera). */
 bool bp_c1_abierto(const bp_c1_lote *l, const void *dueno, const uint8_t *mask);
 /* Guardan la operación; false: no se puede diferir (quien llama vacía el lote y sigue con K0). */
 bool bp_c1_meter_recorte(bp_c1_lote *l, const bp_path *path, bp_mat ctm, bool even_odd);

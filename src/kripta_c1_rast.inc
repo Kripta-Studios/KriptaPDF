@@ -1875,8 +1875,8 @@ bool bp_c1_abrir(bp_c1_lote *l, const void *dueno, uint8_t *mask, bp_surface *su
 
 bool bp_c1_abierto(const bp_c1_lote *l, const void *dueno, const uint8_t *mask) {
     if (!l || !l->activo) return false;
-    if (!dueno) return true;
-    return l->dueno == dueno && l->mask == mask;
+    if (dueno) return l->dueno == dueno && l->mask == mask;
+    return !mask || l->mask == mask;
 }
 
 static void c1_quizas_ejecutar(bp_c1_lote *l) {
