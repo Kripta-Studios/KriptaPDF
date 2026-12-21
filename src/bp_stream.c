@@ -2729,6 +2729,9 @@ static int bp_render_giant_streaming(bp_doc *doc, const bp_val *img_stm, const b
     size_t off = img_stm->u.stream.data_off;
     size_t src_len = img_stm->u.stream.data_len;
     if (off > doc->data_len || src_len > doc->data_len - off) return -1;
+    /* Deflate no da más de 1032 bytes por byte: si de src_len no puede salir ni una fila entera, no hay nada que
+     * pintar, y no se reservan las tablas por columna y por fila (W y H de hasta 2^24) ni el anillo de filas. */
+    if ((uint64_t)src_len * (info->is_flate ? 1032u : 1u) < (uint64_t)info->img_w * (uint64_t)info->comps) return 0;
 
     if (info->is_flate && info->predictor <= 1 &&
         src_len >= 16u * 1024u * 1024u && num_threads >= 2) {
