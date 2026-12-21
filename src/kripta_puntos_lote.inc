@@ -47,6 +47,10 @@ struct bp_puntos_lote {
     const uint8_t *clip;   /* pintura de la racha */
     float r, g, b;
     bp_punto_forma forma;
+    /* La forma de la última CTM lineal y grosor vistos (comparados bit a bit) y si sus puntos son de racha. */
+    double forma_clave[5];
+    bool forma_vista, forma_apta;
+    bp_punto_forma forma_vista_f;
     int tw, th;            /* teselas de toda la superficie que toca la racha */
     uint8_t *marca;
     int *tocadas, n_tocadas;
@@ -96,14 +100,30 @@ static inline void bp_puntos_antes_op(bp_puntos_lote *l, uint32_t op, int rb_len
     }
 }
 
-/* ¿Es el trazo de path una pintura de la racha? En f, la forma de sus puntos. */
-static bool bp_puntos_apto(const bp_puntos_lote *l, const bp_gstate *gs, const bp_path *path,
-                           const bp_surface *surf, bp_punto_forma *f) {
-    if (surf != l->surf || gs->line_cap != 1 || gs->dash_len > 0 || gs->smask_dict ||
-        gs->bm != BP_BM_NORMAL || !(gs->stroke_alpha >= 1.0f) || !(gs->line_width > 0.0) ||
-        !(gs->line_width * bp_mat_scale(gs->ctm) < 1.0)) {
-        return false;
+/* ¿Son de racha los puntos de grosor y CTM los de gs? En f, su forma. La CTM lineal y el grosor cambian poco: la
+ * forma se recalcula solo cuando cambian. */
+static bool bp_puntos_forma(bp_puntos_lote *l, const bp_gstate *gs, bp_punto_forma *f) {
+    const double clave[5] = {gs->ctm.a, gs->ctm.b, gs->ctm.c, gs->ctm.d, gs->line_width};
+    if (!l->forma_vista || memcmp(clave, l->forma_clave, sizeof(clave)) != 0) {
+        memcpy(l->forma_clave, clave, sizeof(clave));
+        l->forma_vista = true;
+        l->forma_apta = gs->line_width > 0.0 && gs->line_width * bp_mat_scale(gs->ctm) < 1.0 &&
+                        bp_punto_forma_de(gs->ctm, gs->line_width, &l->forma_vista_f);
     }
+    *f = l->forma_vista_f;
+    return l->forma_apta;
+}
+
+/* ¿Pinta gs en surf como la racha (sin contar el camino ni la forma)? */
+static inline bool bp_puntos_pintura(const bp_puntos_lote *l, const bp_gstate *gs, const bp_surface *surf) {
+    return surf == l->surf && gs->line_cap == 1 && gs->dash_len <= 0 && !gs->smask_dict && gs->bm == BP_BM_NORMAL &&
+           gs->stroke_alpha >= 1.0f;
+}
+
+/* ¿Es el trazo de path una pintura de la racha? En f, la forma de sus puntos. */
+static bool bp_puntos_apto(bp_puntos_lote *l, const bp_gstate *gs, const bp_path *path,
+                           const bp_surface *surf, bp_punto_forma *f) {
+    if (!bp_puntos_pintura(l, gs, surf)) return false;
     bool alguno = false;
     for (int si = 0; si < path->sub_len; si++) {
         const bp_subpath *sub = &path->subs[si];
@@ -113,7 +133,7 @@ static bool bp_puntos_apto(const bp_puntos_lote *l, const bp_gstate *gs, const b
             return false; /* un subcamino con longitud: el trazo va entero a K0 */
         }
     }
-    return alguno && bp_punto_forma_de(gs->ctm, gs->line_width, f);
+    return alguno && bp_puntos_forma(l, gs, f);
 }
 
 /* Las teselas (de toda la superficie) que toca la caja del punto de centro (fx, fy); false si cae fuera. */
