@@ -2634,52 +2634,62 @@ static void raster_aa_convex_tri(bp_surface *surf, const uint8_t *clip_mask,
     }
 }
 
-static void raster_line_join(bp_surface *surf, const uint8_t *clip_mask,
-                             float *cov_buf, int cov_x0, int cov_y0, int cov_w,
-                             bp_pt p0, bp_pt p1, bp_pt p2,
-                             double half_w, int line_join, double miter_limit,
-                             int band_y0, int band_y1,
-                             float r, float g, float b, float eff_a, bp_blend_mode bm) {
+/* Unión en p1 de p0→p1 con p1→p2: 0 si no se dibuja (un tramo nulo, o en bisel e inglete los dos tramos
+ * alineados); 1 si es redonda o en bisel, con j0 y j1, los extremos de los dos tramos por fuera del giro; 2 si
+ * además lleva inglete (line_join 0 y cabe en miter_limit), con su punta m, a half_w / sin(φ/2) de p1, siendo φ el
+ * ángulo entre los dos tramos (ISO 32000-1, 8.4.3.5). */
+static int line_join_geom(bp_pt p0, bp_pt p1, bp_pt p2, double half_w, int line_join, double miter_limit,
+                          bp_pt *j0, bp_pt *j1, bp_pt *m) {
     double dx0 = p1.x - p0.x, dy0 = p1.y - p0.y;
     double dx1 = p2.x - p1.x, dy1 = p2.y - p1.y;
     double l0 = hypot(dx0, dy0), l1 = hypot(dx1, dy1);
-    if (l0 < 1e-9 || l1 < 1e-9) return;
+    if (l0 < 1e-9 || l1 < 1e-9) return 0;
+    if (line_join == 1) return 1;
     double u0x = dx0 / l0, u0y = dy0 / l0;
     double u1x = dx1 / l1, u1y = dy1 / l1;
 
-    if (line_join == 1) {
-        raster_aa_disk(surf, clip_mask, cov_buf, cov_x0, cov_y0, cov_w,
-                       p1.x, p1.y, half_w, band_y0, band_y1, r, g, b, eff_a, bm);
-        return;
-    }
-
     double cross = u0x * u1y - u0y * u1x;
-    if (fabs(cross) < 1e-7) return;
+    if (fabs(cross) < 1e-7) return 0;
     double dot = u0x * u1x + u0y * u1y;
     double sgn = (cross > 0.0) ? 1.0 : -1.0;
 
     double n0x = sgn * u0y, n0y = -sgn * u0x;
     double n1x = sgn * u1y, n1y = -sgn * u1x;
 
-    bp_pt j0 = {p1.x + half_w * n0x, p1.y + half_w * n0y};
-    bp_pt j1 = {p1.x + half_w * n1x, p1.y + half_w * n1y};
+    *j0 = (bp_pt){p1.x + half_w * n0x, p1.y + half_w * n0y};
+    *j1 = (bp_pt){p1.x + half_w * n1x, p1.y + half_w * n1y};
+    if (line_join != 0) return 1;
 
+    double sin_half = sqrt(fmax(0.0, 0.5 * (1.0 + dot)));
+    if (!(sin_half > 1e-7 && (1.0 / sin_half) <= miter_limit)) return 1;
+    double denom = 1.0 + dot;
+    if (!(denom > 1e-9)) return 1;
+    *m = (bp_pt){
+        p1.x + half_w * (n0x + n1x) / denom,
+        p1.y + half_w * (n0y + n1y) / denom
+    };
+    return 2;
+}
+
+static void raster_line_join(bp_surface *surf, const uint8_t *clip_mask,
+                             float *cov_buf, int cov_x0, int cov_y0, int cov_w,
+                             bp_pt p0, bp_pt p1, bp_pt p2,
+                             double half_w, int line_join, double miter_limit,
+                             int band_y0, int band_y1,
+                             float r, float g, float b, float eff_a, bp_blend_mode bm) {
+    bp_pt j0, j1, m;
+    int partes = line_join_geom(p0, p1, p2, half_w, line_join, miter_limit, &j0, &j1, &m);
+    if (partes == 0) return;
+    if (line_join == 1) {
+        raster_aa_disk(surf, clip_mask, cov_buf, cov_x0, cov_y0, cov_w,
+                       p1.x, p1.y, half_w, band_y0, band_y1, r, g, b, eff_a, bm);
+        return;
+    }
     raster_aa_convex_tri(surf, clip_mask, cov_buf, cov_x0, cov_y0, cov_w,
                          p1, j0, j1, band_y0, band_y1, r, g, b, eff_a, bm);
-
-    if (line_join == 0) {
-        double sin_half = sqrt(fmax(0.0, 0.5 * (1.0 + dot)));
-        if (sin_half > 1e-7 && (1.0 / sin_half) <= miter_limit) {
-            double denom = 1.0 + dot;
-            if (denom > 1e-9) {
-                bp_pt m = {
-                    p1.x + half_w * (n0x + n1x) / denom,
-                    p1.y + half_w * (n0y + n1y) / denom
-                };
-                raster_aa_convex_tri(surf, clip_mask, cov_buf, cov_x0, cov_y0, cov_w,
-                                     j0, m, j1, band_y0, band_y1, r, g, b, eff_a, bm);
-            }
-        }
+    if (partes == 2) {
+        raster_aa_convex_tri(surf, clip_mask, cov_buf, cov_x0, cov_y0, cov_w,
+                             j0, m, j1, band_y0, band_y1, r, g, b, eff_a, bm);
     }
 }
 
@@ -3061,20 +3071,49 @@ void bp_rast_stroke_path(const bp_path *path, bp_mat ctm,
 
     /* Coverage-union buffer when translucent multi-segment stroke has joins/caps that would double-blend */
     if (!dash_segs && !single_pt && eff_a < 0.999f && path->sub_len < 64 && path->pt_len < 512 && half_w > 0.75) {
+        bp_pt dev[512];
         double minx = 1e300, miny = 1e300, maxx = -1e300, maxy = -1e300;
         for (int i = 0; i < path->pt_len; i++) {
-            double dx, dy;
-            bp_mat_apply(ctm, path->pts[i].x, path->pts[i].y, &dx, &dy);
-            if (dx < minx) minx = dx;
-            if (dx > maxx) maxx = dx;
-            if (dy < miny) miny = dy;
-            if (dy > maxy) maxy = dy;
+            bp_mat_apply(ctm, path->pts[i].x, path->pts[i].y, &dev[i].x, &dev[i].y);
+            if (dev[i].x < minx) minx = dev[i].x;
+            if (dev[i].x > maxx) maxx = dev[i].x;
+            if (dev[i].y < miny) miny = dev[i].y;
+            if (dev[i].y > maxy) maxy = dev[i].y;
         }
+        /* Segmentos, remates, discos y biseles caen a menos de 2·half_w + 2 de algún punto. La punta de un
+         * inglete llega a miter_limit · half_w: la caja se amplía hasta la de su triángulo (j0, m, j1), que
+         * raster_aa_convex_tri recorre con un píxel de margen; los extremos j0 y j1 ya caen dentro. */
         double pad = half_w * 2.0 + 2.0;
-        int bx0 = bp_ent(floor(minx - pad)); if (bx0 < 0) bx0 = 0;
-        int by0 = bp_ent(floor(miny - pad)); if (by0 < 0) by0 = 0;
-        int bx1 = bp_ent(ceil(maxx + pad)); if (bx1 > surf->w) bx1 = surf->w;
-        int by1 = bp_ent(ceil(maxy + pad)); if (by1 > surf->h) by1 = surf->h;
+        int bx0 = bp_ent(floor(minx - pad));
+        int by0 = bp_ent(floor(miny - pad));
+        int bx1 = bp_ent(ceil(maxx + pad));
+        int by1 = bp_ent(ceil(maxy + pad));
+        if (line_join == 0 && half_w > 1.0) {
+            for (int si = 0; si < path->sub_len; si++) {
+                const bp_subpath *sub = &path->subs[si];
+                int cnt = BP_SUB_COUNT(sub);
+                if (cnt < 3) continue;
+                const bp_pt *d = &dev[sub->start];
+                int n_joins = BP_SUB_CLOSED(sub) ? cnt : (cnt - 2);
+                for (int i = 0; i < n_joins; i++) {
+                    bp_pt j0, j1, m;
+                    if (line_join_geom(d[i], d[(i + 1) % cnt], d[(i + 2) % cnt], half_w, 0, miter_limit,
+                                       &j0, &j1, &m) != 2) {
+                        continue;
+                    }
+                    int mx0 = bp_ent(floor(m.x - 1.0)), mx1 = bp_ent(ceil(m.x + 1.0));
+                    int my0 = bp_ent(floor(m.y - 1.0)), my1 = bp_ent(ceil(m.y + 1.0));
+                    if (mx0 < bx0) bx0 = mx0;
+                    if (mx1 > bx1) bx1 = mx1;
+                    if (my0 < by0) by0 = my0;
+                    if (my1 > by1) by1 = my1;
+                }
+            }
+        }
+        if (bx0 < 0) bx0 = 0;
+        if (by0 < 0) by0 = 0;
+        if (bx1 > surf->w) bx1 = surf->w;
+        if (by1 > surf->h) by1 = surf->h;
         int bw = bx1 - bx0, bh = by1 - by0;
         if (bw > 0 && bh > 0 && (size_t)bw * (size_t)bh <= 4 * 1024 * 1024) {
             float *cov_buf = (float *)calloc((size_t)bw * (size_t)bh, sizeof(float));
@@ -3084,11 +3123,7 @@ void bp_rast_stroke_path(const bp_path *path, bp_mat ctm,
                     int cnt = BP_SUB_COUNT(sub);
                     bool closed = BP_SUB_CLOSED(sub);
                     if (cnt <= 0) continue;
-                    bp_pt dpts[512];
-                    for (int i = 0; i < cnt; i++) {
-                        bp_mat_apply(ctm, path->pts[sub->start + i].x,
-                                     path->pts[sub->start + i].y, &dpts[i].x, &dpts[i].y);
-                    }
+                    const bp_pt *dpts = &dev[sub->start];
                     if (bp_sub_degenerado(path, sub)) {
                         if (line_cap == 1) {
                             raster_aa_disk(surf, clip_mask, cov_buf, bx0, by0, bw, dpts[0].x, dpts[0].y, half_w,
