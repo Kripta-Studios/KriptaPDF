@@ -4843,12 +4843,46 @@ typedef struct bp_conv_job {
     size_t end_px;
 } bp_conv_job;
 
-static void *bp_conv_worker(void *arg) {
+/* Los primeros píxeles de una conversión, de 4 en 4, con los mismos bytes que el bucle de bp_conv_worker para
+ * cualquier float que salga de una operación aritmética (con un NaN señalizador, que ninguna produce, aquí sale 0
+ * y en bp_canal8 255); devuelve cuántos hizo (0 donde no hay versión vectorial). No hace falta acotar a [0, 1]: la
+ * conversión a entero sin signo satura (negativos y NaN dan 0) y los estrechamientos dejan en 255 lo que pasa. */
+#if defined(__aarch64__)
+#include <arm_neon.h>
+static inline uint16x8_t bp_conv_2px(const float *s) {
+    const float32x4_t medio = vdupq_n_f32(0.5f), escala = vdupq_n_f32(255.0f);
+    uint32x4_t a = vcvtq_u32_f32(vfmaq_f32(medio, vld1q_f32(s), escala));
+    uint32x4_t b = vcvtq_u32_f32(vfmaq_f32(medio, vld1q_f32(s + 4), escala));
+    return vqmovn_high_u32(vqmovn_u32(a), b);
+}
+
+static size_t bp_conv_bloques(const float *s, uint8_t *d, size_t n) {
+    size_t i = 0;
+    for (; i + 4u <= n; i += 4u) {
+        uint16x8_t a = bp_conv_2px(s + i * 4u), b = bp_conv_2px(s + i * 4u + 8u);
+        vst1q_u8(d + i * 4u, vqmovn_high_u16(vqmovn_u16(a), b));
+    }
+    return i;
+}
+#else
+static size_t bp_conv_bloques(const float *s, uint8_t *d, size_t n) {
+    (void)s;
+    (void)d;
+    (void)n;
+    return 0;
+}
+#endif
+
+/* Fuera de línea: metida en bp_bg1_tub_franjas, sus páginas iban un 3 % más lentas. */
+static __attribute__((noinline)) void *bp_conv_worker(void *arg) {
     bp_conv_job *j = (bp_conv_job *)arg;
     const float *s = j->src + j->start_px * 4u;
     uint8_t *d = j->dst + j->start_px * 4u;
     size_t n = j->end_px - j->start_px;
-    for (size_t i = 0; i < n; i++) {
+    size_t i = bp_conv_bloques(s, d, n);
+    s += i * 4u;
+    d += i * 4u;
+    for (; i < n; i++) {
         d[0] = bp_canal8(s[0]);
         d[1] = bp_canal8(s[1]);
         d[2] = bp_canal8(s[2]);
