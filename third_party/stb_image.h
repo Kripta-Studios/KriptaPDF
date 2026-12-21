@@ -4029,6 +4029,27 @@ static stbi_uc *load_jpeg_image(stbi__jpeg *z, int *out_x, int *out_y, int *comp
                } else {
                   z->YCbCr_to_RGB_kernel(out, y, coutput[1], coutput[2], z->s->img_x, n);
                }
+            } else if (z->s->img_n == 4 && n == 4) {
+               // KriptaPDF: with req_comp 4, the four components as they are, like libjpeg's JCS_CMYK output:
+               // YCCK (Adobe transform other than 0) becomes CMYK, nothing is inverted or converted to RGB.
+               if (z->app14_color_transform > 0) {
+                  z->YCbCr_to_RGB_kernel(out, y, coutput[1], coutput[2], z->s->img_x, n);
+                  for (i=0; i < z->s->img_x; ++i) {
+                     out[0] = 255 - out[0];
+                     out[1] = 255 - out[1];
+                     out[2] = 255 - out[2];
+                     out[3] = coutput[3][i];
+                     out += n;
+                  }
+               } else {
+                  for (i=0; i < z->s->img_x; ++i) {
+                     out[0] = y[i];
+                     out[1] = coutput[1][i];
+                     out[2] = coutput[2][i];
+                     out[3] = coutput[3][i];
+                     out += n;
+                  }
+               }
             } else if (z->s->img_n == 4) {
                if (z->app14_color_transform == 0) { // CMYK
                   for (i=0; i < z->s->img_x; ++i) {
@@ -4096,7 +4117,7 @@ static stbi_uc *load_jpeg_image(stbi__jpeg *z, int *out_x, int *out_y, int *comp
       stbi__cleanup_jpeg(z);
       *out_x = z->s->img_x;
       *out_y = z->s->img_y;
-      if (comp) *comp = z->s->img_n >= 3 ? 3 : 1; // report original components, not output
+      if (comp) *comp = (z->s->img_n == 4 && n == 4) ? 4 : z->s->img_n >= 3 ? 3 : 1; // KriptaPDF: 4 for raw CMYK
       return output;
    }
 }

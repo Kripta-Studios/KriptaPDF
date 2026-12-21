@@ -3649,39 +3649,42 @@ int bp_render_image_xobject_fill(bp_doc *doc, bp_arena *arena, const bp_val *img
 
     if (info.is_dct) {
         int jw = 0, jh = 0, jch = 0;
-        stbi_uc *jpeg_rgb = stbi_load_from_memory(decoded, (int)decoded_len, &jw, &jh, &jch, 3);
+        int jpeg_comps = info.comps; /* los del /ColorSpace del diccionario */
+        /* Un JPEG de cuatro componentes da sus valores tal cual (YCCK pasado a CMYK según el APP14 de Adobe) y se
+         * pinta como cualquier imagen CMYK, con su /Decode: en PDF el decodificador no invierte por su cuenta el
+         * CMYK de Adobe; si hay que invertir, lo dice el /Decode (8.9.5.2). */
+        stbi_uc *jpeg_px = stbi_load_from_memory(decoded, (int)decoded_len, &jw, &jh, &jch, jpeg_comps == 4 ? 4 : 3);
         free(decoded);
-        if (!jpeg_rgb || jw <= 0 || jh <= 0) {
-            if (jpeg_rgb) stbi_image_free(jpeg_rgb);
+        if (!jpeg_px || jw <= 0 || jh <= 0) {
+            if (jpeg_px) stbi_image_free(jpeg_px);
             return -1;
         }
-        int jpeg_comps = info.comps; /* los del /ColorSpace del diccionario */
+        size_t npx = (size_t)jw * (size_t)jh;
         info.img_w = jw;
         info.img_h = jh;
         info.bpc = 8;
-        info.comps = 3;
-        info.cs_type = BP_CS_RGB;
-        double jdmin[3], jdmax[3];
-        bool jdec = false;
-        if (!info.is_default_decode && (jpeg_comps == 1 || jpeg_comps == 3)) {
-            /* /Decode en DCTDecode (8.9.5.2): se aplica a las muestras del JPEG; uno gris vale para R, G y B. */
-            for (int c = 0; c < 3; c++) {
-                jdmin[c] = info.dmin[jpeg_comps == 1 ? 0 : c];
-                jdmax[c] = info.dmax[jpeg_comps == 1 ? 0 : c];
-            }
-            jdec = true;
-        }
-        info.comps = 3;
-        info.cs_type = BP_CS_RGB;
-        for (int c = 0; c < 3; c++) { info.dmin[c] = 0.0; info.dmax[c] = 1.0; }
-        info.is_default_decode = true;
-        if (jdec) {
-            for (int c = 0; c < 3; c++) { info.dmin[c] = jdmin[c]; info.dmax[c] = jdmax[c]; }
-            info.is_default_decode = false;
-        }
-        pixels = jpeg_rgb;
-        pixels_len = (size_t)jw * (size_t)jh * 3u;
+        pixels = jpeg_px;
         free_stbi = true;
+        if (jpeg_comps == 4 && jch == 4) {
+            pixels_len = npx * 4u;
+        } else {
+            if (jpeg_comps == 4) {
+                /* El /ColorSpace dice cuatro y el JPEG trae menos: su RGB, como siempre (sin el alfa de stbi). */
+                for (size_t i = 0; i < npx; i++) memmove(jpeg_px + 3 * i, jpeg_px + 4 * i, 3);
+            }
+            bool jdec = !info.is_default_decode && (jpeg_comps == 1 || jpeg_comps == 3);
+            double jdmin[3], jdmax[3];
+            for (int c = 0; c < 3; c++) {
+                /* /Decode en DCTDecode (8.9.5.2): se aplica a las muestras del JPEG; uno gris vale para R, G y B. */
+                jdmin[c] = jdec ? info.dmin[jpeg_comps == 1 ? 0 : c] : 0.0;
+                jdmax[c] = jdec ? info.dmax[jpeg_comps == 1 ? 0 : c] : 1.0;
+            }
+            info.comps = 3;
+            info.cs_type = BP_CS_RGB;
+            for (int c = 0; c < 3; c++) { info.dmin[c] = jdmin[c]; info.dmax[c] = jdmax[c]; }
+            info.is_default_decode = !jdec;
+            pixels_len = npx * 3u;
+        }
     }
 
     size_t row_bytes = ((size_t)info.img_w * (size_t)info.comps * (size_t)info.bpc + 7u) / 8u;
