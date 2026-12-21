@@ -111,6 +111,8 @@ GNU Affero General Public License v3.0 only (AGPL-3.0-only). El texto completo e
      - Licencia: MIT
      - src/kripta_g4_oclu.inc (KRIPTA_G4_OCLU): idea pública de su autor; con relleno opaco, un bloque de la
        malla cuya caja cae entera en teselas ya cubiertas por triángulos posteriores no se rasteriza.
+     - src/bp_render.c (bp_render_smask_lum y sus llamadores): calcular la máscara suave solo donde se va a
+       componer (en PDFinitivo, por franja), en lugar de en toda la página.
    - Teseo
      - Origen: https://github.com/aintoniodev/teseo (commit 6773e16)
      - Autor: (c) 2026 aintoniodev
@@ -127,6 +129,14 @@ GNU Affero General Public License v3.0 only (AGPL-3.0-only). El texto completo e
        ensanchar hasta un píxel los puntos más finos, y los puntos diminutos se acumulan por submuestras del
        píxel antes de llegar al color. La máscara de 8 x 8 muestras por píxel, el plano de la racha, sus
        cierres y el reparto por bandas son de Kripta Studios.
+     - src/bp_render.c (bp_render_smask_lum y sus llamadores): máscara suave del tamaño de la zona que se
+       compone (en Teseo, la de la franja) en lugar de la de toda la página.
+   - BoquitaPDF 3.1.0
+     - Origen: https://github.com/AlekJulM/BoquitaPDF (commit bf257e6)
+     - Autor: (c) 2026 Alexander (AlekJulM)
+     - Licencia: MIT
+     - src/bp_rast.c (bp_composite_surface_caja, k0_barrer): componer solo en la caja de destino ajustada, y
+       repartir en hilos los rellenos según el trabajo por píxel y no solo por el número de aristas.
    - PDF Arena
      - Origen: https://github.com/devruso-php-caca/pdf-arena (commit 4788d36), medir/referencia.py (ref_ovillo)
      - Autor: (c) 2026 devruso y colaboradores
