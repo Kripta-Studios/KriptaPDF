@@ -60,6 +60,13 @@
 #define G60_NEON 0
 #endif
 #endif
+/* x86-64: SSE2 siempre; lo demás (SSSE3) solo tras __builtin_cpu_supports. */
+#if defined(__x86_64__)
+#define G60_X86 1
+#include <immintrin.h>
+#else
+#define G60_X86 0
+#endif
 
 #if defined(__GNUC__) || defined(__clang__)
 #define G60_PROB(x) __builtin_expect(!!(x), 1)

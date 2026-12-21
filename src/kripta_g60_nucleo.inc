@@ -16,6 +16,7 @@
  * MIT, (c) 2026 Damián Verde; reimplementada). Sin la macro, igual que G61.
  * G64: la copia corta NEON solo toma dist en [1, 15] bytes; dist 0 (hoy
  * inalcanzable) va a la copia de 16 bytes, que siempre avanza, y no al bucle de g63_salto[0] = 0.
+ * En x86-64 las mismas copias cortas: patrón con pshufb si la CPU tiene SSSE3 y 16 bytes por paso.
  *
  * Devuelve siempre en una frontera de símbolo (se puede volver a llamar para seguir):
  *   G60_R_FIN     terminó el bloque final
@@ -25,7 +26,7 @@
  *   G60_R_ERR     datos no válidos (o distancia anterior a base)
  */
 
-#if defined(KRIPTA_G63_NUCLEO) && G60_NEON
+#if defined(KRIPTA_G63_NUCLEO) && (G60_NEON || G60_X86)
 #ifndef G63_PATRON_DEF
 #define G63_PATRON_DEF
 /* G63_NUCLEO: copia solapada a menos de 16 bytes: patrón de 16 bytes por permutación NEON y
@@ -50,6 +51,18 @@ static const uint8_t g63_perm[16][16] = {
     {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 0, 1, 2},
     {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 0, 1},
     {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 0}};
+#if G60_X86
+/* El mismo patrón con pshufb (SSSE3; quien llama lo comprueba con __builtin_cpu_supports). */
+__attribute__((target("ssse3"))) static void g63_patron_ssse3(uint8_t *q, const uint8_t *fin, unsigned db) {
+    const __m128i pat = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(const void *)(q - db)),
+                                         _mm_loadu_si128((const __m128i *)(const void *)g63_perm[db]));
+    const unsigned paso = g63_salto[db];
+    do {
+        _mm_storeu_si128((__m128i *)(void *)q, pat);
+        q += paso;
+    } while (q < fin);
+}
+#endif
 #endif
 #endif
 static inline void G60_N(g60_copia)(G60_SIM *dst, size_t dist, size_t largo) {
@@ -70,6 +83,23 @@ static inline void G60_N(g60_copia)(G60_SIM *dst, size_t dist, size_t largo) {
         /* 16 bytes por paso: cada grupo lee solo lo ya escrito (dist >= 16 bytes). */
         uint8_t *q = (uint8_t *)dst, *fin = (uint8_t *)(dst + largo);
         const size_t db = dist * sizeof(G60_SIM);
+        do {
+            uint8_t tmp[16];
+            memcpy(tmp, q - db, 16);
+            memcpy(q, tmp, 16);
+            q += 16;
+        } while (q < fin);
+        return;
+    }
+#elif defined(KRIPTA_G63_NUCLEO) && G60_X86
+    const size_t db = dist * sizeof(G60_SIM);
+    if (db - 1u < 15u && __builtin_cpu_supports("ssse3")) { /* 1..15 bytes, como en NEON */
+        g63_patron_ssse3((uint8_t *)dst, (const uint8_t *)(dst + largo), (unsigned)db);
+        return;
+    }
+    if (db >= 16u && dist < G60_ANCHO) {
+        /* 16 bytes por paso: cada grupo lee solo lo ya escrito (dist >= 16 bytes). */
+        uint8_t *q = (uint8_t *)dst, *fin = (uint8_t *)(dst + largo);
         do {
             uint8_t tmp[16];
             memcpy(tmp, q - db, 16);
