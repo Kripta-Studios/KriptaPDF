@@ -140,6 +140,7 @@ struct bp_c1_lote {
     void *B_mem;
     int bandas_cap;
     long long seq;     /* número de la última operación guardada */
+    long long hechas;  /* operaciones ejecutadas en todas las aperturas del lote */
     /* grupo de hilos */
     int np;            /* participantes (1 + ayudantes) */
     pthread_t th[C1_MAX_PART];
@@ -1641,8 +1642,9 @@ static void c1_tarea_aristas(bp_c1_lote *l, int part, int k) {
     o->y1 = y1;
 }
 
-/* crear: si aún no hay grupo, se crea (solo para tandas con trabajo suficiente: crear los hilos
- * cuesta más que ejecutar en serie un lote de pocas operaciones). */
+/* crear: si aún no hay grupo, se crea (solo con trabajo suficiente, en esta tanda o en todas las aperturas del lote:
+ * crear los hilos cuesta más que ejecutar en serie un lote de pocas operaciones, pero cada apertura y cada cierre
+ * recorren la página entera). */
 #define C1_MIN_GRUPO 32
 static void c1_preparar_grupo(bp_c1_lote *l, bool crear) {
     if (!l->grupo_ok && crear && l->nt >= 2) {
@@ -1772,7 +1774,8 @@ static void c1_tanda_tomar(bp_c1_lote *l, c1_tanda *t) {
 
 static void c1_ejecutar(bp_c1_lote *l) {
     if (l->nops == 0) return;
-    if (!l->coord_ok) c1_preparar_grupo(l, l->nops >= C1_MIN_GRUPO);
+    l->hechas += l->nops;
+    if (!l->coord_ok) c1_preparar_grupo(l, l->nops >= C1_MIN_GRUPO || l->hechas >= C1_MIN_GRUPO);
     bool grupo = l->grupo_ok;
     if (grupo && !l->coord_ok) {
         pthread_cond_init(&l->cv_trabajo, NULL);
