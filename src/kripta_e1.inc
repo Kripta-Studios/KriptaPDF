@@ -68,6 +68,8 @@
 #define KP_MIN_PASOS 16
 #if defined(__aarch64__)
 #include <arm_neon.h>
+#elif defined(__AVX2__)
+#include <immintrin.h>
 #endif
 #elif defined(__aarch64__)
 #define E1_CB 64            /* puntos de una cadena en registros */
@@ -1660,7 +1662,7 @@ static void kp_cadena_run(const int32_t *E1_R r0, const int32_t *E1_R l0, int32_
 /* KP16: núcleo de 16 bits (ver kp16_prueba). Bloques de KP16_G puntos: KP16_NV vectores de 8 carriles para x
  * (= l) e y (= r), dos rondas por iteración intercambiando los papeles. Relleno: el primer punto del bloque. */
 static inline int32_t kp16_canon(int32_t v, int32_t p) { v %= p; return v < 0 ? v + p : v; }
-#if !defined(__aarch64__)
+#if !defined(__aarch64__) && !defined(__AVX2__)
 static inline int16_t kp16_w(int32_t v) { return (int16_t)(uint16_t)(uint32_t)v; }
 static inline int16_t kp16_sat(int64_t v) { return (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v); }
 static inline int16_t kp16_qrdmulh(int16_t a, int16_t b) { return kp16_sat((2 * (int64_t)a * b + 32768) >> 16); }
@@ -1718,8 +1720,41 @@ static void kp16_run(const int32_t *E1_R r0, const int32_t *E1_R l0, int32_t *E1
             vst1q_s16(a + 8 * j, impar ? Y[j] : X[j]);
             vst1q_s16(b + 8 * j, impar ? X[j] : Y[j]);
         }
+#elif defined(__AVX2__)
+        /* AVX2: las mismas rondas con 16 carriles por registro. vpmulhrsw es sqrdmulh salvo en -2^15 por -2^15,
+         * que kp16_prueba excluye (|y| < 2^15 y M <= 32767), y en el modo 3 c + q' no satura, así que la suma
+         * con vuelta da lo mismo en los dos modos. */
+        _Static_assert(KP16_NV % 2 == 0, "KP16_NV par: dos vectores de 8 carriles por registro de 256 bits");
+        (void)modo;
+        __m256i X[KP16_NV / 2], Y[KP16_NV / 2];
+        for (int j = 0; j < KP16_NV / 2; j++) {
+            X[j] = _mm256_loadu_si256((const __m256i *)(a + 16 * j));
+            Y[j] = _mm256_loadu_si256((const __m256i *)(b + 16 * j));
+        }
+        const __m256i vR = _mm256_set1_epi16(R), vM = _mm256_set1_epi16(nM), vP = _mm256_set1_epi16((int16_t)p);
+#define KP16_RONDA(x, y, c) do { __m256i h_ = _mm256_mulhrs_epi16((y), (y)); \
+        (x) = _mm256_add_epi16((x), _mm256_mullo_epi16((y), (y))); \
+        (x) = _mm256_sub_epi16((x), _mm256_mullo_epi16(h_, vR)); \
+        __m256i t_ = _mm256_add_epi16((c), _mm256_mulhrs_epi16((x), vM)); \
+        (x) = _mm256_add_epi16((x), _mm256_mullo_epi16(t_, vP)); } while (0)
+        int i = 0;
+        for (; i + 1 < np; i += 2) {
+            const __m256i c1 = _mm256_set1_epi16(cs[i]), c2 = _mm256_set1_epi16(cs[i + 1]);
+            for (int j = 0; j < KP16_NV / 2; j++) { KP16_RONDA(X[j], Y[j], c1); KP16_RONDA(Y[j], X[j], c2); }
+        }
+        bool impar = i < np;
+        if (impar) {
+            const __m256i c1 = _mm256_set1_epi16(cs[i]);
+            for (int j = 0; j < KP16_NV / 2; j++) KP16_RONDA(X[j], Y[j], c1);
+        }
+#undef KP16_RONDA
+        /* tras un número impar de rondas, x guarda la r nueva e y la l */
+        for (int j = 0; j < KP16_NV / 2; j++) {
+            _mm256_storeu_si256((__m256i *)(a + 16 * j), impar ? Y[j] : X[j]);
+            _mm256_storeu_si256((__m256i *)(b + 16 * j), impar ? X[j] : Y[j]);
+        }
 #else
-        /* misma aritmética de 16 bits en C, instrucción a instrucción, para probar fuera de arm64 */
+        /* misma aritmética de 16 bits en C, instrucción a instrucción, para las demás arquitecturas */
         for (int i = 0; i < np; i++) {
             for (int j = 0; j < V; j++) {
                 int16_t x = a[j], y = b[j];
