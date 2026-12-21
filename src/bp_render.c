@@ -4279,9 +4279,9 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
             }
             bp_rect_batch_flush_trazo(&rbatch, &path, pending_clip != 0);
             BP_FLUSH_STAG();
-            if (puntos.abierta) { /* un trazo que no sigue la racha la cierra antes de ir a V4G o GU1 */
+            if (puntos.abierta) { /* el criterio de cierre, antes de que V4G o GU1 tomen el trazo */
                 bp_punto_forma pf;
-                if (!bp_puntos_apto(&puntos, gs, &path, surf, &pf)) bp_puntos_cerrar(&puntos);
+                bp_puntos_ante_trazo(&puntos, gs, &path, surf, &pf);
             }
 #if defined(KRIPTA_GU1)
             if (bp_bg1_activo(surf, depth)) {
@@ -6357,7 +6357,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                     if (punto == 1) {
                         bp_puntos_seguir(&ctx->puntos, gs, ctx->surf, &punto_f);
                         bp_puntos_punto(&ctx->puntos, gs->ctm, ctx->stag_x[0], ctx->stag_y[0]);
-                    } else if (gs->stroke_alpha > 1e-7f) {
+                    } else if (gs->stroke_alpha > 1e-7f) { /* el criterio de bp_puntos_ante_trazo */
                         bp_puntos_cerrar(&ctx->puntos);
                     }
                     ctx->stag_n = 0;

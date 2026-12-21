@@ -8,7 +8,8 @@
  * trazo, forma del punto en el dispositivo y recorte) y sin ninguna otra pintura en medio. Pintar dos puntos del
  * mismo color opaco uno tras otro es pintar su unión, así que la racha se acumula en un plano de máscaras y se
  * compone una vez al cerrarse. Se cierra ante todo operador que no esté en bp_op_inocuo (o un `S` con el lote de
- * rectángulos, que pinta en su sitio), ante un trazo que no siga la racha, ante un `Q` que libera un recorte, al
+ * rectángulos, que pinta en su sitio), ante un trazo que pinta algo y no sigue la racha (un `S` sin camino o
+ * transparente no pinta nada y no la toca: bp_puntos_ante_trazo), ante un `Q` que libera un recorte, al
  * aplicar un recorte pendiente y al acabar el contenido; el mismo criterio en el intérprete general y en la
  * repetición pbin, para que las rachas, y con ellas los píxeles, sean las mismas por todas las rutas. Con el
  * registro A70 activo los centros se encolan y cada trabajador de banda compone la racha en sus filas
@@ -94,10 +95,11 @@ static void bp_puntos_liberar(bp_puntos_lote *l) {
     l->tocadas = NULL;
 }
 
-/* Antes de ejecutar op (con rb_len rectángulos en el lote y gs el estado actual, en el nivel gs_top). */
+/* Antes de ejecutar op (con rb_len rectángulos en el lote y gs el estado actual, en el nivel gs_top). Un `S` con
+ * rectángulos en el lote los pinta en su sitio si pinta algo (bp_puntos_ante_trazo). */
 static inline void bp_puntos_antes_op(bp_puntos_lote *l, uint32_t op, int rb_len, const bp_gstate *gs, int gs_top) {
     if (!l->abierta) return;
-    if (!bp_op_inocuo(op) || (op == BP_OP1('S') && rb_len > 0) ||
+    if (!bp_op_inocuo(op) || (op == BP_OP1('S') && rb_len > 0 && gs->stroke_alpha > 1e-7f) ||
         (op == BP_OP1('Q') && gs_top > 0 && gs->clip_owned && gs->clip_mask)) {
         bp_puntos_cerrar(l);
     }
@@ -226,14 +228,22 @@ static inline void bp_puntos_seguir(bp_puntos_lote *l, const bp_gstate *gs, bp_s
     }
 }
 
-/* bp_paint_stroke: true si el trazo ha quedado en la racha. Si no es de la racha, la cierra antes. */
+/* El criterio de cierre de la racha ante un trazo, el mismo en todos los intérpretes: un trazo que pinta algo (con
+ * camino y alfa de trazo > 1e-7, lo que los intérpretes exigen para pintarlo) y no es de la racha la cierra antes
+ * de pintarse; uno que no pinta nada no la toca. true si es de la racha; en f, la forma de sus puntos. */
+static bool bp_puntos_ante_trazo(bp_puntos_lote *l, const bp_gstate *gs, const bp_path *path,
+                                 const bp_surface *surf, bp_punto_forma *f) {
+    if (gs->stroke_alpha <= 1e-7f || path->pt_len <= 0) return false;
+    if (bp_puntos_apto(l, gs, path, surf, f)) return true;
+    bp_puntos_cerrar(l);
+    return false;
+}
+
+/* bp_paint_stroke: true si el trazo ha quedado en la racha. */
 __attribute__((noinline))
 static bool bp_puntos_tomar(bp_puntos_lote *l, const bp_gstate *gs, const bp_path *path, bp_surface *surf) {
     bp_punto_forma f;
-    if (!bp_puntos_apto(l, gs, path, surf, &f)) {
-        bp_puntos_cerrar(l);
-        return false;
-    }
+    if (!bp_puntos_ante_trazo(l, gs, path, surf, &f)) return false;
     bp_puntos_seguir(l, gs, surf, &f);
     for (int si = 0; si < path->sub_len; si++) {
         const bp_subpath *sub = &path->subs[si];
