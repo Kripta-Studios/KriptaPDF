@@ -13,33 +13,50 @@
  * Cuándo. Solo por coste, nunca por la forma: la suma de las alturas de las aristas (recortadas a
  * la superficie) entre la altura de la superficie es la media de aristas activas por fila. Si pasa
  * de KRIPTA_OV2_MIN_ACT (8192), la barrida de K0 haría al menos 4 * 8192 cruces por fila con su
- * ordenación, y se usa la acumulación. No mira número de subpaths, grosor, vértices ni curvas.
+ * ordenación, y el path pasa por aquí (que aún puede dárselo a K0, entero o en parte, si su trabajo cabe: ver
+ * Exactitud y Capas). No mira número de subpaths, grosor, vértices ni curvas.
  *
- * Exactitud. Con regla no nula, la cobertura de un píxel es min(|A|, 1), donde A es el área con
- * signo acumulada: es exacta mientras el path no se solape consigo mismo dentro del píxel (y
- * oscurece donde se solapa, como todo rasterizador por acumulación). Par-impar: |A| plegado a
- * [0, 1] (triángulo de periodo 2). Los tramos que el path recorre en los dos sentidos se anulan:
- * son el mismo segmento con dirección opuesta. Las Bézier rectas ya llegan como una línea
- * (bp_path_cubic las da por planas a la primera). Las aristas se recortan de forma exacta a la
- * superficie: lo que queda a la izquierda de x = 0 pasa a ser vertical en x = 0 (deja la misma
- * cobertura en las columnas visibles) y lo que queda a la derecha de x = w no deja nada.
+ * Exactitud. Sin capas (abajo), la cobertura de un píxel es min(|A|, 1) con regla no nula, donde A es el área con
+ * signo acumulada, y |A| plegado a [0, 1] (triángulo de periodo 2) con par-impar: exacta mientras el path no se
+ * solape consigo mismo dentro del píxel, y oscurece donde se solapa, como todo rasterizador por acumulación. Por
+ * eso, un path sin capas (par-impar, alfa < 1, otro modo de fusión, contornos de signos distintos o ninguno fino) lo
+ * pinta entero K0, que es exacto hasta su muestreo, si su trabajo cabe (ov2_k0_cabe); si no, esa acumulación es una
+ * estimación para lo que el barrido exacto no puede pintar a tiempo. Los tramos que el path recorre en los dos
+ * sentidos se anulan. Las Bézier rectas ya llegan como una línea (bp_path_cubic las da por planas a la primera). Las
+ * aristas se recortan de forma exacta a la superficie: lo que queda a la izquierda de x = 0 pasa a ser vertical en
+ * x = 0 (deja la misma cobertura en las columnas visibles) y lo que queda a la derecha de x = w no deja nada.
  *
- * Determinismo. La superficie se reparte en franjas fijas de KRIPTA_OV2_FILAS filas (no dependen
- * de los hilos). Cada franja la pinta un solo hilo, que recorre las aristas en el orden del path:
- * cada celda recibe las mismas sumas en el mismo orden con cualquier número de hilos.
+ * Determinismo. La superficie se reparte en franjas fijas de KRIPTA_OV2_FILAS filas (no dependen de los hilos).
+ * Cada franja la pinta un solo hilo, que recorre las aristas en el orden del path: cada celda recibe las mismas
+ * sumas en el mismo orden con cualquier número de hilos.
  *
- * Por contornos (OV2_SUB): con regla no nula, alfa 1 y modo normal, cada subpath se parte antes en
- * contornos cerrados (ov2_partir). Si hay más de uno y todos encierran área del mismo signo, cada
- * contorno se resuelve por separado y se combinan como capas del mismo color (1 - prod(1 - c_i)),
- * como pintarlos uno tras otro.
+ * Partición. Un subpath es un recorrido cerrado. Cuando vuelve a un vértice exactamente igual (en espacio de
+ * usuario) a uno que sigue abierto en la pila del recorrido, el tramo entre los dos es un recorrido cerrado y se
+ * separa como contorno. El número de vueltas es aditivo, así que la suma de los de los contornos es la del subpath
+ * en todo punto: vale para cualquier path y las dos reglas. Un contorno de dos vértices (un tramo seguido de su
+ * inverso) no encierra nada y se quita. Así, un mismo dibujo escrito como un subpath por pieza o como piezas unidas
+ * por tramos de ida y vuelta da los mismos contornos. Idea de Teseo (github.com/aintoniodev/teseo, MIT), sin su
+ * código.
  *
- * Partición. Un subpath es un recorrido cerrado. Cuando vuelve a un vértice exactamente igual (en
- * espacio de usuario) a uno que sigue abierto en la pila del recorrido, el tramo entre los dos es un
- * recorrido cerrado y se separa como contorno. El número de vueltas es aditivo, así que la suma de los
- * de los contornos es la del subpath en todo punto: vale para cualquier path y las dos reglas. Un
- * contorno de dos vértices (un tramo seguido de su inverso) no encierra nada y se quita. Así, un mismo
- * dibujo escrito como un subpath por pieza o como piezas unidas por tramos de ida y vuelta da los
- * mismos contornos. Idea de Teseo (github.com/aintoniodev/teseo, MIT), sin su código. */
+ * Capas (OV2_SUB): con regla no nula, alfa 1, modo normal y todos los contornos con área del mismo signo.
+ *  - Gruesos: un contorno que no cabe en una banda de 1 / BP_K0_SUBFILAS px (ov2_contorno) lo resuelve el
+ *    muestreo de K0, así que lo pinta K0 (con todos los gruesos del path, antes que las capas) si el trabajo de
+ *    sus aristas cabe; si no, los gruesos son una sola capa por acumulación, la estimación de arriba.
+ *  - Finos: el muestreo no los resuelve. Cada uno es una capa del mismo color, con la cobertura exacta de su área
+ *    en cada píxel, y las capas se combinan como pintarlas una tras otra, 1 - prod(1 - c_i). Es una hipótesis: que
+ *    los finos que caen en un píxel se solapan al azar. Para capas finas es el modelo 1 - exp(-suma de áreas) de
+ *    ref_ovillo en medir/referencia.py de PDF Arena (github.com/devruso-php-caca/pdf-arena, MIT, (c) 2026 devruso
+ *    y colaboradores), la respuesta que esa referencia da por buena en el ovillo, y ya venía en la base:
+ *    try_fast_thin_fill («Fast Path 2», src/bp_rast.c de kret-pdf-engine v0.1.0, quitada de este motor) pintaba
+ *    1 - expf(-suma de áreas) en los subpaths finos. Lo que añade OV2: los contornos salen de la partición, las
+ *    piezas contiguas se unen y solo van como capas los finos.
+ *  - Piezas contiguas: dos contornos que comparten un lado exactamente igual (en píxeles, también los
+ *    horizontales) recorrido en sentidos opuestos están a los dos lados de él: son piezas de una misma región.
+ *    Cada componente de piezas así unidas es una sola capa, con su área sumada (exacta en una teselación sin
+ *    solapes); si alguna de sus piezas es gruesa, la componente entera es gruesa (ov2_union, ov2_grupos).
+ * Límites: N copias del mismo contorno fino, o finos solapados de forma coherente, dan 1 - (1 - c)^N y no c (ni
+ * min(Nc, 1)); las piezas que se tocan sin un lado común exacto (uniones en T, vértices desplazados) no se unen y
+ * dejan costura; y el régimen cambia con el zoom alrededor de esa banda (un contorno fino ampliado pasa a grueso). */
 #ifndef BP_OV2_INC
 #define BP_OV2_INC
 
@@ -79,8 +96,23 @@ typedef struct ov2_trozo {
     int n, cap;
     int *dif;              /* aristas que empiezan (+1) y acaban (-1) en cada fila: coste de cada franja */
     int signo;             /* con OV2_SUB: signo común del área de sus contornos (0 ninguno, 2 mezcla) */
+    uint8_t *fino;         /* con OV2_SUB, por contorno: cabe en una banda de 1 / BP_K0_SUBFILAS px (ov2_contorno) */
+    int8_t *sg;            /* con OV2_SUB, por contorno: signo de su área (0 si no encierra nada) */
+    int *grupo;            /* con OV2_SUB, por contorno (NULL: todos capa propia): OV2_PROPIA, OV2_K0 o su grupo */
+    int g0;                /* número del primer contorno del trozo entre todos los del path */
+    double alto;           /* suma de las alturas de sus aristas, en filas */
+    struct ov2_lado *cand; /* lados que quizá comparte con otro contorno (ov2_candidatos) */
+    int ncand;             /* -1: sin memoria para ellos o para hz */
+    struct ov2_hz *hz;     /* con huella: lados horizontales de los contornos (no dejan aristas, pero unen piezas) */
+    int nhz, cap_hz;
     bool fallo;
 } ov2_trozo;
+
+typedef struct ov2_lado { int s, i; } ov2_lado;   /* contorno s; arista i, o lado horizontal -1 - i */
+typedef struct ov2_hz { double y, x0, x1; int s; float dir; } ov2_hz;   /* x0 < x1; dir: +1 hacia x creciente */
+
+enum { OV2_PROPIA = -1, OV2_K0 = -2 };   /* contorno que es una capa él solo; contorno que pinta K0 */
+typedef struct ov2_ref { int t, s; } ov2_ref;   /* contorno s del trozo t */
 
 typedef struct ov2_ctx {
     const bp_path *path;
@@ -100,6 +132,12 @@ typedef struct ov2_ctx {
     bool usado[64];        /* el hueco i ya lo usó otra franja (su dueño en cada momento es uno solo) */
     int *orden;            /* franjas de más a menos coste (el orden no cambia el resultado, solo el reparto) */
     atomic_int fallo;
+    atomic_uint_fast64_t *huella;  /* lados de los contornos vistos en cada sentido (ov2_marcar); NULL: sin unir */
+    uint64_t huella_mask;
+    int ngr;               /* grupos: varias piezas que son una sola capa (ov2_grupos) */
+    int *gr_ini;           /* miembros del grupo g: gr_m[gr_ini[g] .. gr_ini[g + 1]) */
+    ov2_ref *gr_m;
+    int *gr_cab;           /* número del primer miembro de cada grupo en el orden del path: ahí se pinta */
 } ov2_ctx;
 
 /* Coste: media de aristas activas por fila >= KRIPTA_OV2_MIN_ACT. Sale en cuanto se alcanza. */
@@ -158,6 +196,7 @@ static bool ov2_poner(ov2_trozo *t, double xa, double ya, double xb, double yb, 
     t->filas[t->n] = ((uint32_t)f0 << 16) | (uint32_t)f1;
     t->dif[f0]++;
     t->dif[f1 + 1]--;
+    t->alto += e->yb - e->yt;
     t->par[t->n] = 0;
     t->n++;
     return true;
@@ -184,7 +223,7 @@ static bool ov2_segmento(ov2_trozo *t, double x0, double y0, double x1, double y
     if (x0 >= 0.0 && x1 >= 0.0 && x0 <= fw && x1 <= fw) return ov2_poner(t, x0, y0, x1, y1, h);
     if (x0 <= 0.0 && x1 <= 0.0) return ov2_poner(t, 0.0, y0, 0.0, y1, h);
     /* cruza x = 0 o x = w: se parte por donde cruza, con los cortes calculados desde el extremo de arriba (un lado
-     * recorrido en un sentido o en el otro da los mismos trozos) y dejados en el sentido del recorrido */
+     * recorrido en un sentido o en el otro da los mismos trozos, ver ov2_union) y dejados en el sentido del recorrido */
     const bool sube = y1 < y0;
     const double ux = sube ? x1 : x0, uy = sube ? y1 : y0, vx = sube ? x0 : x1, vy = sube ? y0 : y1;
     double cortes[4] = {0.0, 1.0, 1.0, 1.0};
@@ -260,11 +299,77 @@ static void ov2_emparejar(ov2_trozo *t, int a, int b) {
 
 static inline bool ov2_menor(const bp_pt *u, const bp_pt *v) { return u->y < v->y || (u->y == v->y && u->x < v->x); }
 
+/* Huella de los lados (para ov2_union): una palabra de 64 bits elegida por una dispersión del lado, y en ella dos
+ * huecos de 2 bits (visto hacia abajo, visto hacia arriba). Un lado cuyos dos huecos no se han visto en el sentido
+ * contrario no lo recorre al revés ningún otro contorno: casi todos se descartan así sin tabla exacta, con un solo
+ * acceso a memoria por lado. Los bits solo se encienden (fetch_or): el estado final no depende de los hilos. */
+static inline double ov2_cero(double v) { return v == 0.0 ? 0.0 : v; }   /* -0 y +0 son la misma coordenada */
+
+static inline uint64_t ov2_clave(const ov2_arista *e) {
+    const double v[4] = {ov2_cero(e->xt), ov2_cero(e->yt), ov2_cero(e->xb), ov2_cero(e->yb)};
+    uint64_t z = 0x9E3779B97F4A7C15ull;
+    for (int k = 0; k < 4; k++) {
+        uint64_t u;
+        memcpy(&u, &v[k], sizeof u);
+        z = (z ^ u) * 0xBF58476D1CE4E5B9ull;
+        z ^= z >> 31;
+    }
+    z *= 0x94D049BB133111EBull;
+    return z ^ (z >> 29);
+}
+
+/* Los lados en x = 0 que deja el recorte de lo que queda a la izquierda no son lados del dibujo: no se unen por
+ * ellos (cualquier pieza que salga por la izquierda los tendría en común con otra). */
+static inline bool ov2_de_corte(const ov2_arista *e) { return e->xt == 0.0 && e->xb == 0.0; }
+
+static inline uint_fast64_t ov2_bits(uint64_t z, float dir) {
+    const unsigned d = dir > 0.0f ? 0u : 1u, b1 = 2u * ((unsigned)(z >> 40) & 31u), b2 = 2u * ((unsigned)(z >> 52) & 31u);
+    return ((uint_fast64_t)1 << (b1 + d)) | ((uint_fast64_t)1 << (b2 + d));
+}
+
+static inline void ov2_marcar(const ov2_ctx *c, const ov2_arista *e) {
+    const uint64_t z = ov2_clave(e);
+    atomic_fetch_or_explicit(&c->huella[z & c->huella_mask], ov2_bits(z, e->dir), memory_order_relaxed);
+}
+
+static inline bool ov2_al_reves(const ov2_ctx *c, const ov2_arista *e) {
+    const uint64_t z = ov2_clave(e);
+    const uint_fast64_t q = ov2_bits(z, -e->dir);
+    return (atomic_load_explicit(&c->huella[z & c->huella_mask], memory_order_relaxed) & q) == q;
+}
+
+/* Lado i de un trozo como arista: la arista i, o el lado horizontal -1 - i (yt = yb). */
+static inline ov2_arista ov2_lado_de(const ov2_trozo *t, int i) {
+    if (i >= 0) return t->e[i];
+    const ov2_hz *z = &t->hz[-1 - i];
+    return (ov2_arista){z->x0, z->y, z->y, 0.0, z->x1, z->dir, 0.0f};
+}
+
+/* Un lado horizontal del contorno en curso, de ax a bx en la fila y, si se ve (dentro de la superficie): no deja
+ * área, pero dos piezas pueden compartirlo. Sin memoria, el trozo queda sin unir (ncand = -1). */
+static void ov2_horizontal(const ov2_ctx *c, ov2_trozo *t, double ax, double bx, double y) {
+    const double x0 = ax < bx ? ax : bx, x1 = ax < bx ? bx : ax;
+    if (t->ncand < 0 || !(y >= 0.0 && y <= (double)c->h && x1 > 0.0 && x0 < (double)c->w) || !isfinite(x1 - x0)) return;
+    if (t->nhz == t->cap_hz) {
+        const int nc = t->cap_hz ? 2 * t->cap_hz : 64;
+        ov2_hz *n = (ov2_hz *)OV2_REALLOC(t->hz, (size_t)nc * sizeof(ov2_hz));
+        if (!n) { t->ncand = -1; return; }
+        t->hz = n;
+        t->cap_hz = nc;
+    }
+    t->hz[t->nhz++] = (ov2_hz){y, x0, x1, t->ncont - 1, bx > ax ? 1.0f : -1.0f};
+}
+
 /* El contorno cerrado p[idx[0]], ..., p[idx[m - 1]] (idx == NULL: p[0], ..., p[m - 1]) como aristas. El orden de las
  * aristas decide las parejas y cuál va primero en cada una, y con él el redondeo, así que se recorre siempre igual:
  * desde su vértice menor (y, luego x) hacia el menor de sus dos vecinos. Si ese no es el sentido del path, cada
  * arista cambia de signo (dir = -dir, exacto) y el área también: un contorno da los mismos píxeles empiece el path
- * por el vértice que empiece y lo recorra en el sentido que lo recorra. */
+ * por el vértice que empiece y lo recorra en el sentido que lo recorra.
+ *
+ * Con capas se anota además el signo de su área y si es fino: si cabe en una banda de 1 / BP_K0_SUBFILAS px de
+ * ancho (el paso entre las subfilas de K0) alrededor de la recta que va del vértice de partida al más lejano de él
+ * (a igual distancia, el menor). Es el ancho en una dirección, así que nunca es menor que el ancho mínimo del
+ * contorno. Con coordenadas no finitas no es fino. */
 static bool ov2_contorno(const ov2_ctx *c, ov2_trozo *t, const bp_pt *p, const int *idx, int m) {
     const bp_mat M = c->ctm;
     const int e_ini = t->n;
@@ -277,7 +382,20 @@ static bool ov2_contorno(const ov2_ctx *c, ov2_trozo *t, const bp_pt *p, const i
     const bp_pt *q = &p[idx ? idx[r] : r];
     const double fx = M.a * q->x + M.c * q->y + M.e;
     const double fy = M.b * q->x + M.d * q->y + M.f;
-    double ax = fx, ay = fy, area2 = 0.0;
+    double gx = fx, gy = fy;
+    if (t->fino) {
+        const bp_pt *gq = q;
+        double l2 = 0.0;
+        for (int i = 0; i < m; i++) {
+            const bp_pt *u = &p[idx ? idx[i] : i];
+            const double ux = M.a * u->x + M.c * u->y + M.e, uy = M.b * u->x + M.d * u->y + M.f;
+            const double d2 = (ux - fx) * (ux - fx) + (uy - fy) * (uy - fy);
+            if (d2 > l2 || (d2 == l2 && ov2_menor(u, gq))) { l2 = d2; gq = u; gx = ux; gy = uy; }
+        }
+    }
+    double ax = fx, ay = fy, area2 = 0.0, cmin = 0.0, cmax = 0.0;
+    bool finito = true;
+    const int h_ini = t->nhz;
     for (int i = 1, j = r; i <= m; i++) {
         double bx, by;
         if (i == m) { bx = fx; by = fy; }
@@ -287,14 +405,35 @@ static bool ov2_contorno(const ov2_ctx *c, ov2_trozo *t, const bp_pt *p, const i
             bx = M.a * q->x + M.c * q->y + M.e;
             by = M.b * q->x + M.d * q->y + M.f;
         }
-        if (c->por_sub) area2 += (ax - fx) * (by - fy) - (bx - fx) * (ay - fy);
+        if (c->por_sub) {
+            area2 += (ax - fx) * (by - fy) - (bx - fx) * (ay - fy);
+            const double cr = (gx - fx) * (by - fy) - (gy - fy) * (bx - fx);
+            finito = finito && isfinite(cr);
+            cmin = cr < cmin ? cr : cmin;
+            cmax = cr > cmax ? cr : cmax;
+        }
         if (!ov2_segmento(t, ax, ay, bx, by, c->w, c->h)) return false;
+        if (c->huella && ay == by && ax != bx) ov2_horizontal(c, t, ax, bx, ay);
         ax = bx;
         ay = by;
     }
     if (paso != 1) {
         for (int i = e_ini; i < t->n; i++) t->e[i].dir = -t->e[i].dir;
+        for (int i = h_ini; i < t->nhz; i++) t->hz[i].dir = -t->hz[i].dir;
         area2 = -area2;
+    }
+    if (t->fino) {
+        const double l2 = (gx - fx) * (gx - fx) + (gy - fy) * (gy - fy), banda = (cmax - cmin) * BP_K0_SUBFILAS;
+        t->fino[t->ncont - 1] = finito && isfinite(l2) && banda * banda <= l2;
+        t->sg[t->ncont - 1] = (int8_t)(area2 > 0.0 ? 1 : (area2 < 0.0 ? -1 : 0));
+    }
+    if (c->huella) {
+        for (int i = e_ini; i < t->n; i++)
+            if (!ov2_de_corte(&t->e[i])) ov2_marcar(c, &t->e[i]);
+        for (int i = h_ini; i < t->nhz; i++) {
+            const ov2_arista v = ov2_lado_de(t, -1 - i);
+            ov2_marcar(c, &v);
+        }
     }
     if (KRIPTA_OV2_PAREJAS) ov2_emparejar(t, e_ini, t->n);
     if (t->otras) {
@@ -323,6 +462,7 @@ static bool ov2_contorno(const ov2_ctx *c, ov2_trozo *t, const bp_pt *p, const i
  * se reconoce y su contorno queda más grande: igual de correcto. Coste lineal en el número de vértices. */
 #define OV2_SONDAS 32
 #define OV2_TABLA_MAX (1 << 22)
+#define OV2_HUELLA_MAX ((uint64_t)1 << 22)   /* palabras de la huella de lados (ov2_marcar): 32 MB */
 typedef struct ov2_abierto { int ip, pos; } ov2_abierto;   /* ip < 0: hueco libre */
 
 typedef struct ov2_part {
@@ -393,25 +533,31 @@ static void ov2_extraer(void *vctx, int k) {
     if (pts > 0 && pts < (1L << 30) && !ov2_crecer(t, (int)(pts + (pts >> 6) + 64))) goto fallo;
     if (c->por_sub) {
         /* cada contorno de la partición gasta al menos 3 lados del subpath; sin partición, uno por subpath */
-        const size_t nsub = (size_t)(t->s1 - t->s0);
+        const size_t nsub = (size_t)(t->s1 - t->s0), ncm = (size_t)pts / 3u + nsub + 1u;
         int nt = 16;
         while (nt < 2L * max_cnt && nt < OV2_TABLA_MAX) nt <<= 1;
-        t->sub_ini = (int *)OV2_MALLOC(((size_t)pts / 3u + nsub + 1u) * sizeof(int));
-        t->otras = (uint32_t *)OV2_MALLOC(((size_t)pts / 3u + nsub + 1u) * sizeof(uint32_t));
+        t->sub_ini = (int *)OV2_MALLOC(ncm * sizeof(int));
+        t->otras = (uint32_t *)OV2_MALLOC(ncm * sizeof(uint32_t));
+        t->fino = (uint8_t *)OV2_MALLOC(ncm * (sizeof(uint8_t) + sizeof(int8_t)));
         P.pila = (int *)OV2_MALLOC(((size_t)max_cnt + 1u) * sizeof(int));
         P.tabla = (ov2_abierto *)OV2_MALLOC((size_t)nt * sizeof(ov2_abierto));
         P.cap_tabla = nt;
-        if (!t->sub_ini || !t->otras || !P.pila || !P.tabla) {
+        if (!t->sub_ini || !t->otras || !t->fino || !P.pila || !P.tabla) {
             /* sin memoria para partir: cada subpath es un contorno */
             free(t->sub_ini);
             free(t->otras);
+            free(t->fino);
             free(P.pila);
             free(P.tabla);
             P.pila = NULL;
             P.tabla = NULL;
             t->sub_ini = (int *)OV2_MALLOC((nsub + 1u) * sizeof(int));
             t->otras = (uint32_t *)OV2_MALLOC((nsub + 1u) * sizeof(uint32_t));
-            if (!t->sub_ini || !t->otras) goto fallo;
+            t->fino = (uint8_t *)OV2_MALLOC((nsub + 1u) * (sizeof(uint8_t) + sizeof(int8_t)));
+            if (!t->sub_ini || !t->otras || !t->fino) goto fallo;
+            t->sg = (int8_t *)(t->fino + nsub + 1u);
+        } else {
+            t->sg = (int8_t *)(t->fino + ncm);
         }
     }
     for (int si = t->s0; si < t->s1; si++) {
@@ -918,6 +1064,23 @@ static int ov2_tomar(ov2_ctx *c) {
     }
 }
 
+/* Lo que deja en las filas [ys0, ys1) el contorno s del trozo t: OV2_ACC si algo en acc, OV2_RAMPA si en las rampas
+ * (lo demás, como capa directa en P). */
+static int ov2_dejar(const ov2_trozo *t, int s, float *restrict acc, int st, int ys0, int ys1, int *restrict cmin,
+                     int *restrict cmax, double *restrict P) {
+    const uint32_t lo = (uint32_t)ys0, hi = (uint32_t)(ys1 - 1);
+    const uint32_t *fil = t->filas;
+    const int8_t *par = t->par;
+    int hecho = 0;
+    for (int i = t->sub_ini[s], i1 = t->sub_ini[s + 1]; i < i1; i++) {
+        uint32_t f = fil[i];
+        if ((f >> 16) > hi || (f & 0xFFFFu) < lo || par[i] < 0) continue;
+        if (par[i] > 0) hecho |= ov2_pareja(acc, st, &t->e[i], &t->e[i + par[i]], ys0, ys1, cmin, cmax, P, t->otras[s]);
+        else if (ov2_depositar(acc, st, &t->e[i], ys0, ys1, cmin, cmax)) hecho |= OV2_ACC;
+    }
+    return hecho;
+}
+
 static void ov2_franja(void *vctx, int kl) {
     ov2_ctx *c = (ov2_ctx *)vctx;
     const int w = c->w, st = w + 2;
@@ -939,7 +1102,6 @@ static void ov2_franja(void *vctx, int kl) {
         for (int i = 0; i < nf; i++) { cmin[i] = st; cmax[i] = -1; }
     }
     const uint32_t lo = (uint32_t)ys0, hi = (uint32_t)(ys1 - 1);
-    bool sucio = false, rampa = false;
     for (int ti = 0; ti < c->ntr; ti++) {
         const ov2_trozo *t = &c->tr[ti];
         const uint32_t *fil = t->filas;
@@ -954,20 +1116,17 @@ static void ov2_franja(void *vctx, int kl) {
             continue;
         }
         for (int s = 0; s < t->ncont; s++) {
-            int i0 = t->sub_ini[s], i1 = t->sub_ini[s + 1];
-            const int8_t *par = t->par;
-            for (int i = i0; i < i1; i++) {
-                uint32_t f = fil[i];
-                if ((f >> 16) > hi || (f & 0xFFFFu) < lo || par[i] < 0) continue;
-                if (par[i] > 0) {
-                    int hecho = ov2_pareja(acc, st, &t->e[i], &t->e[i + par[i]], ys0, ys1, cmin, cmax, P, t->otras[s]);
-                    sucio |= (hecho & OV2_ACC) != 0;
-                    rampa |= (hecho & OV2_RAMPA) != 0;
-                } else {
-                    sucio |= ov2_depositar(acc, st, &t->e[i], ys0, ys1, cmin, cmax);
-                }
+            const int g = t->grupo ? t->grupo[s] : OV2_PROPIA;
+            int hecho = 0;
+            if (g == OV2_PROPIA) {
+                hecho = ov2_dejar(t, s, acc, st, ys0, ys1, cmin, cmax, P);
+            } else if (g >= 0 && t->g0 + s == c->gr_cab[g]) {
+                /* las piezas del grupo, una sola capa: se pinta en el sitio de su primera pieza */
+                for (int j = c->gr_ini[g]; j < c->gr_ini[g + 1]; j++)
+                    hecho |= ov2_dejar(&c->tr[c->gr_m[j].t], c->gr_m[j].s, acc, st, ys0, ys1, cmin, cmax, P);
             }
-            if (!sucio) continue;
+            if (!(hecho & OV2_ACC)) continue;
+            const bool rampa = (hecho & OV2_RAMPA) != 0;
             /* resolver el contorno: capa del mismo color encima de las anteriores */
             for (int fr = 0; fr < nf; fr++) {
                 if (cmax[fr] < 0) continue;
@@ -996,8 +1155,6 @@ static void ov2_franja(void *vctx, int kl) {
                 cmin[fr] = st;
                 cmax[fr] = -1;
             }
-            sucio = false;
-            rampa = false;
         }
     }
     for (int fr = 0; fr < nf; fr++) {
@@ -1031,14 +1188,286 @@ static void ov2_liberar(ov2_ctx *c) {
         free(c->tr[i].dif);
         free(c->tr[i].sub_ini);
         free(c->tr[i].otras);
+        free(c->tr[i].fino);
+        free(c->tr[i].grupo);
+        free(c->tr[i].cand);
+        free(c->tr[i].hz);
     }
     free(c->tr);
+    free(c->huella);
+    free(c->gr_ini);
+    free(c->gr_m);
+    free(c->gr_cab);
 }
 
 typedef void (*ov2_fn)(void *ctx, int k);
 
 static void ov2_repartir(ov2_fn fn, void *ctx, int m, int nt) {
     bp_p_repartir(fn, ctx, m, nt);
+}
+
+/* Trabajo de K0 en la barrida de unas aristas: suma de sus alturas en filas por (2 + log2 de las activas por fila).
+ * La barrida corta cada arista activa BP_K0_SUBFILAS veces por fila y ordena los cortes de cada subfila: lineal si
+ * el orden se mantiene de una subfila a la siguiente, n log n si se cruzan. Con aristas muy cruzadas (rectángulos de
+ * 0,3 x 600 px girados al azar, de 8 000 a 257 000 activas por fila) se midió 1,6 ns por unidad con 12 hilos; con
+ * OV2_K0_TRABAJO, como mucho unos 2 s. */
+#define OV2_K0_TRABAJO 1.0e9
+static bool ov2_k0_cabe(double alto, int h) {
+    const double act = alto / (double)h;
+    return alto * (2.0 + (act > 1.0 ? log2(act) : 0.0)) <= OV2_K0_TRABAJO;
+}
+
+/* Lados de los contornos del trozo k (con área) cuya huella se ha visto en el sentido contrario. */
+static bool ov2_candidato(const ov2_ctx *c, ov2_trozo *t, int s, int i, int *cap) {
+    const ov2_arista e = ov2_lado_de(t, i);
+    if (t->sg[s] == 0 || ov2_de_corte(&e) || !ov2_al_reves(c, &e)) return true;
+    if (t->ncand == *cap) {
+        *cap = *cap ? 2 * *cap : 64;
+        ov2_lado *n = (ov2_lado *)OV2_REALLOC(t->cand, (size_t)*cap * sizeof(ov2_lado));
+        if (!n) { t->ncand = -1; return false; }
+        t->cand = n;
+    }
+    t->cand[t->ncand++] = (ov2_lado){s, i};
+    return true;
+}
+
+static void ov2_candidatos(void *vctx, int k) {
+    const ov2_ctx *c = (const ov2_ctx *)vctx;
+    ov2_trozo *t = &c->tr[k];
+    if (t->ncand < 0) return;
+    int cap = 0;
+    for (int s = 0; s < t->ncont; s++)
+        for (int i = t->sub_ini[s]; i < t->sub_ini[s + 1]; i++)
+            if (!ov2_candidato(c, t, s, i, &cap)) return;
+    for (int i = 0; i < t->nhz; i++)
+        if (!ov2_candidato(c, t, t->hz[i].s, -1 - i, &cap)) return;
+}
+
+static int ov2_raiz(int *padre, int x) {
+    while (padre[x] != x) {
+        padre[x] = padre[padre[x]];
+        x = padre[x];
+    }
+    return x;
+}
+
+static inline bool ov2_mismo_lado(const ov2_arista *a, const ov2_arista *b) {
+    return a->xt == b->xt && a->yt == b->yt && a->xb == b->xb && a->yb == b->yb;
+}
+
+/* Piezas contiguas: dos contornos con área (todos del mismo signo) que tienen un lado exactamente igual recorrido en
+ * sentidos opuestos están a los dos lados de él, así que son piezas de una misma región. Tabla exacta de los lados
+ * candidatos y unión-búsqueda por número de contorno (la raíz es el menor, así que las componentes no dependen del
+ * orden de las uniones). Devuelve padre (nc contornos) o NULL si no hay nada que unir o falta memoria. */
+typedef struct ov2_cand { int t, s, i, sig; } ov2_cand;   /* sig: el siguiente con el mismo lado */
+
+static int *ov2_union(const ov2_ctx *c, int nc) {
+    long k = 0;
+    for (int ti = 0; ti < c->ntr; ti++) {
+        if (c->tr[ti].ncand < 0) return NULL;
+        k += c->tr[ti].ncand;
+    }
+    if (k < 2 || k > (1L << 28)) return NULL;
+    long nt = 16;
+    while (nt < 2 * k) nt <<= 1;
+    const uint64_t mask = (uint64_t)nt - 1u;
+    ov2_cand *L = (ov2_cand *)OV2_MALLOC((size_t)k * sizeof(ov2_cand));
+    int *T = (int *)OV2_MALLOC((size_t)nt * sizeof(int));
+    int *padre = NULL;
+    if (!L || !T) goto fin;
+    memset(T, 0xFF, (size_t)nt * sizeof(int));
+    for (int ti = 0, j = 0; ti < c->ntr; ti++) {
+        const ov2_trozo *t = &c->tr[ti];
+        for (int q = 0; q < t->ncand; q++, j++) {
+            L[j] = (ov2_cand){ti, t->cand[q].s, t->cand[q].i, -1};
+            const ov2_arista e = ov2_lado_de(t, L[j].i);
+            for (uint64_t h = ov2_clave(&e) & mask;; h = (h + 1u) & mask) {
+                if (T[h] < 0) { T[h] = j; break; }
+                const ov2_arista o = ov2_lado_de(&c->tr[L[T[h]].t], L[T[h]].i);
+                if (ov2_mismo_lado(&o, &e)) { L[j].sig = L[T[h]].sig; L[T[h]].sig = j; break; }
+            }
+        }
+    }
+    for (long h = 0; h < nt; h++) {
+        bool mas = false, menos = false;
+        for (int j = T[h]; j >= 0; j = L[j].sig) {
+            const float d = ov2_lado_de(&c->tr[L[j].t], L[j].i).dir;
+            mas |= d > 0.0f;
+            menos |= d < 0.0f;
+        }
+        if (!(mas && menos)) continue;
+        if (!padre) {
+            if (!(padre = (int *)OV2_MALLOC((size_t)nc * sizeof(int)))) goto fin;
+            for (int i = 0; i < nc; i++) padre[i] = i;
+        }
+        int r0 = ov2_raiz(padre, c->tr[L[T[h]].t].g0 + L[T[h]].s);
+        for (int j = L[T[h]].sig; j >= 0; j = L[j].sig) {
+            const int r = ov2_raiz(padre, c->tr[L[j].t].g0 + L[j].s);
+            if (r < r0) { padre[r0] = r; r0 = r; }
+            else if (r > r0) padre[r] = r0;
+        }
+    }
+fin:
+    free(L);
+    free(T);
+    return padre;
+}
+
+/* Orden canónico de las piezas de un grupo: por su lado menor (y, x de arriba; y, x de abajo; sentido) y, a igualdad,
+ * por número de contorno. Así el redondeo de la suma no depende del orden en que el path escribe las piezas. */
+typedef struct ov2_llave { double yt, xt, yb, xb, dir; int gid; ov2_ref r; } ov2_llave;
+
+static int ov2_cmp_llave(const void *pa, const void *pb) {
+    const ov2_llave *a = (const ov2_llave *)pa, *b = (const ov2_llave *)pb;
+    const double va[5] = {a->yt, a->xt, a->yb, a->xb, a->dir}, vb[5] = {b->yt, b->xt, b->yb, b->xb, b->dir};
+    for (int k = 0; k < 5; k++)
+        if (va[k] != vb[k]) return va[k] < vb[k] ? -1 : 1;
+    return (a->gid > b->gid) - (a->gid < b->gid);
+}
+
+static ov2_llave ov2_llave_de(const ov2_ctx *c, ov2_ref r) {
+    const ov2_trozo *t = &c->tr[r.t];
+    ov2_llave m = {INFINITY, INFINITY, INFINITY, INFINITY, INFINITY, t->g0 + r.s, r};
+    for (int i = t->sub_ini[r.s]; i < t->sub_ini[r.s + 1]; i++) {
+        const ov2_arista *e = &t->e[i];
+        ov2_llave v = {e->yt, e->xt, e->yb, e->xb, e->dir, m.gid, r};
+        if (ov2_cmp_llave(&v, &m) < 0) m = v;
+    }
+    return m;
+}
+
+/* Grueso: no es fino o está unido a uno que no lo es (gruesa: por raíz de componente). */
+static inline bool ov2_grueso(const ov2_trozo *t, int s, int *padre, const uint8_t *gruesa) {
+    return !t->fino[s] || (padre && gruesa[ov2_raiz(padre, t->g0 + s)]);
+}
+
+/* Grupos y gruesos (ver la cabecera). padre: piezas contiguas (ov2_union), o NULL. Los gruesos los pinta K0 (*k0,
+ * *nk0: sus aristas, ordenadas por fila) si su trabajo cabe; si no, son un grupo. Las componentes de varias piezas
+ * finas son un grupo cada una; los demás contornos, capa propia. Sin grupos ni gruesos no se reserva nada (t->grupo
+ * NULL). false sin memoria: todos con capa propia. */
+static bool ov2_grupos(ov2_ctx *c, int *padre, int nc, bp_edge **k0, int *nk0) {
+    *k0 = NULL;
+    *nk0 = 0;
+    /* id: tamaño de cada componente en su raíz; luego, número de grupo de las de varias piezas finas, o -1 */
+    int *id = padre ? (int *)OV2_CALLOC((size_t)nc, sizeof(int)) : NULL;
+    uint8_t *gruesa = padre ? (uint8_t *)OV2_CALLOC((size_t)nc, 1) : NULL;
+    ov2_llave *ll = NULL;
+    double alto = 0.0;
+    long ng = 0, neg = 0, nm = 0;
+    int ngf = 0, ngr = 0;
+    bool k0_gruesos = false;
+    if (padre && (!id || !gruesa)) goto sin_memoria;
+    if (padre) {
+        for (int ti = 0; ti < c->ntr; ti++)
+            for (int s = 0; s < c->tr[ti].ncont; s++) {
+                const int r = ov2_raiz(padre, c->tr[ti].g0 + s);
+                id[r]++;
+                if (!c->tr[ti].fino[s]) gruesa[r] = 1;
+            }
+    }
+    for (int ti = 0; ti < c->ntr; ti++) {
+        const ov2_trozo *t = &c->tr[ti];
+        for (int s = 0; s < t->ncont; s++) {
+            const int gid = t->g0 + s, r = padre ? ov2_raiz(padre, gid) : gid;
+            if (ov2_grueso(t, s, padre, gruesa)) {
+                ng++;
+                neg += t->sub_ini[s + 1] - t->sub_ini[s];
+                for (int i = t->sub_ini[s]; i < t->sub_ini[s + 1]; i++) alto += t->e[i].yb - t->e[i].yt;
+            } else if (padre && id[r] >= 2) {
+                nm++;
+                ngf += r == gid;
+            }
+        }
+    }
+    if (ng == 0 && ngf == 0) {
+        free(id);
+        free(gruesa);
+        return true;
+    }
+    if (padre) {
+        int g = 0;
+        for (int i = 0; i < nc; i++)
+            if (padre[i] == i) id[i] = (id[i] >= 2 && !gruesa[i]) ? g++ : -1;
+    }
+    if (ng > 0 && ov2_k0_cabe(alto, c->h) && neg < (1L << 30)) {
+        bp_edge *E = (bp_edge *)OV2_MALLOC((size_t)(neg > 0 ? neg : 1) * sizeof(bp_edge));
+        if (E) {
+            int n = 0;
+            for (int ti = 0; ti < c->ntr; ti++) {
+                const ov2_trozo *t = &c->tr[ti];
+                for (int s = 0; s < t->ncont; s++) {
+                    if (!ov2_grueso(t, s, padre, gruesa)) continue;
+                    for (int i = t->sub_ini[s]; i < t->sub_ini[s + 1]; i++) {
+                        const ov2_arista *e = &t->e[i];
+                        E[n++] = (bp_edge){(float)e->yt, e->dir > 0.0f ? (float)e->yb : -(float)e->yb, (float)e->xt,
+                                           (float)e->dxdy};
+                    }
+                }
+            }
+            bp_edge *o = n > 1 ? ordenar_aristas(E, n) : E;
+            if (o) { *k0 = o; *nk0 = n; }
+            else free(E);
+        }
+        k0_gruesos = *k0 != NULL;
+    }
+    ngr = ngf + (ng > 0 && !k0_gruesos);
+    nm += k0_gruesos ? 0 : ng;
+    for (int ti = 0; ti < c->ntr; ti++)
+        if (!(c->tr[ti].grupo = (int *)OV2_MALLOC(((size_t)c->tr[ti].ncont + 1u) * sizeof(int)))) goto sin_memoria;
+    c->gr_ini = (int *)OV2_CALLOC((size_t)ngr + 1u, sizeof(int));
+    c->gr_cab = (int *)OV2_MALLOC(((size_t)ngr + 1u) * sizeof(int));
+    c->gr_m = (ov2_ref *)OV2_MALLOC(((size_t)nm + 1u) * sizeof(ov2_ref));
+    ll = (ov2_llave *)OV2_MALLOC(((size_t)nm + 1u) * sizeof(ov2_llave));
+    if (!c->gr_ini || !c->gr_cab || !c->gr_m || !ll) goto sin_memoria;
+    /* contorno -> grupo, y cuántos miembros tiene cada grupo (gr_ini[g + 1]) y cuál es el primero */
+    for (int ti = 0; ti < c->ntr; ti++) {
+        ov2_trozo *t = &c->tr[ti];
+        for (int s = 0; s < t->ncont; s++) {
+            int g = OV2_PROPIA;
+            if (ov2_grueso(t, s, padre, gruesa)) g = k0_gruesos ? OV2_K0 : ngf;
+            else if (padre && id[ov2_raiz(padre, t->g0 + s)] >= 0) g = id[ov2_raiz(padre, t->g0 + s)];
+            t->grupo[s] = g;
+            if (g < 0) continue;
+            if (c->gr_ini[g + 1]++ == 0) c->gr_cab[g] = t->g0 + s;
+            t->otras[s] = 0xFFFFu;   /* sin capas directas en P: el grupo es una sola capa */
+        }
+    }
+    for (int g = 0; g < ngr; g++) c->gr_ini[g + 1] += c->gr_ini[g];
+    /* miembros de cada grupo en orden canónico */
+    for (int ti = 0; ti < c->ntr; ti++)
+        for (int s = 0; s < c->tr[ti].ncont; s++) {
+            const int g = c->tr[ti].grupo[s];
+            if (g >= 0) ll[c->gr_ini[g]++] = ov2_llave_de(c, (ov2_ref){ti, s});
+        }
+    for (int g = ngr; g > 0; g--) c->gr_ini[g] = c->gr_ini[g - 1];
+    c->gr_ini[0] = 0;
+    for (int g = 0; g < ngr; g++) {
+        const int a = c->gr_ini[g], b = c->gr_ini[g + 1];
+        qsort(ll + a, (size_t)(b - a), sizeof(ov2_llave), ov2_cmp_llave);
+        for (int j = a; j < b; j++) c->gr_m[j] = ll[j].r;
+    }
+    c->ngr = ngr;
+    free(ll);
+    free(id);
+    free(gruesa);
+    return true;
+sin_memoria:
+    for (int ti = 0; ti < c->ntr; ti++) {
+        free(c->tr[ti].grupo);
+        c->tr[ti].grupo = NULL;
+    }
+    free(c->gr_ini);
+    free(c->gr_cab);
+    free(c->gr_m);
+    c->gr_ini = c->gr_cab = NULL;
+    c->gr_m = NULL;
+    free(*k0);
+    *k0 = NULL;
+    *nk0 = 0;
+    free(ll);
+    free(id);
+    free(gruesa);
+    return false;
 }
 
 /* true: pintado (o nada que pintar). false: no aplica o falta memoria, y la superficie no se ha tocado. */
@@ -1057,6 +1486,13 @@ static bool ov2_rellenar(const bp_path *path, bp_mat ctm, bool even_odd,
     c.clip = clip_mask; c.surf = surf;
     atomic_init(&c.fallo, 0);
     c.por_sub = !even_odd && a >= 1.0f && bm == BP_BM_NORMAL;
+    if (c.por_sub) {
+        /* huella de lados (ov2_marcar): una palabra por cada 4 lados, potencia de 2; sin memoria, sin unir */
+        uint64_t nh = 64;
+        while (4u * nh < (uint64_t)path->pt_len + (uint64_t)path->sub_len && nh < OV2_HUELLA_MAX) nh <<= 1;
+        c.huella = (atomic_uint_fast64_t *)OV2_CALLOC((size_t)nh, sizeof(atomic_uint_fast64_t));
+        c.huella_mask = nh - 1u;
+    }
     /* trozos de subpaths con unos KRIPTA_OV2_TROZO puntos cada uno (no dependen de los hilos) */
     int cap = path->pt_len / KRIPTA_OV2_TROZO + 2;
     if (cap > path->sub_len) cap = path->sub_len;
@@ -1079,18 +1515,34 @@ static bool ov2_rellenar(const bp_path *path, bp_mat ctm, bool even_odd,
     if (nt > 64) nt = 64;
     ov2_repartir(ov2_extraer, &c, c.ntr, nt);
     if (atomic_load(&c.fallo)) { ov2_liberar(&c); return false; }
-    if (c.por_sub) {
-        /* capas solo con más de un contorno y todos del mismo signo */
-        long ncont = 0;
-        for (int i = 0; i < c.ntr; i++) ncont += c.tr[i].ncont;
-        if (ncont < 2) c.por_sub = false;
-        int signo = 0;
-        for (int i = 0; i < c.ntr && c.por_sub; i++) {
-            int sg = c.tr[i].signo;
-            if (sg == 0) continue;
-            if (sg == 2 || (signo != 0 && sg != signo)) c.por_sub = false;
-            else signo = sg;
+    /* capas: todos los contornos con área del mismo signo y alguno fino */
+    double alto = 0.0;
+    long finos = 0;
+    int nc = 0, signo = 0;
+    for (int i = 0; i < c.ntr; i++) {
+        ov2_trozo *t = &c.tr[i];
+        alto += t->alto;
+        if (!c.por_sub) continue;
+        t->g0 = nc;
+        nc += t->ncont;
+        for (int s = 0; s < t->ncont; s++) finos += t->fino[s];
+        if (t->signo == 2 || (t->signo != 0 && signo != 0 && t->signo != signo)) c.por_sub = false;
+        else if (t->signo != 0) signo = t->signo;
+    }
+    bp_edge *k0 = NULL;
+    int nk0 = 0;
+    if (!c.por_sub || finos == 0) {
+        /* sin capas: K0 entero si su trabajo cabe; si no, una sola acumulación */
+        if (ov2_k0_cabe(alto, h)) { ov2_liberar(&c); return false; }
+        c.por_sub = false;
+    } else {
+        int *padre = NULL;
+        if (c.huella) {
+            ov2_repartir(ov2_candidatos, &c, c.ntr, nt);
+            padre = ov2_union(&c, nc);
         }
+        ov2_grupos(&c, padre, nc, &k0, &nk0);
+        free(padre);
     }
     c.nfr = (h + KRIPTA_OV2_FILAS - 1) / KRIPTA_OV2_FILAS;
     /* Un hueco por hilo, todos reservados ANTES de pintar: cada franja toma uno libre y lo devuelve al acabar
@@ -1100,7 +1552,7 @@ static bool ov2_rellenar(const bp_path *path, bp_mat ctm, bool even_odd,
     int nh = nt < c.nfr ? nt : c.nfr;
     while (nh > 0 && !(c.buf = (float *)OV2_CALLOC((size_t)nh * c.hueco, sizeof(float)))) nh /= 2;
     double *cf = (double *)OV2_MALLOC((size_t)c.nfr * (sizeof(double) + sizeof(int)));
-    if (!c.buf || !cf) { free(c.buf); free(cf); ov2_liberar(&c); return false; }
+    if (!c.buf || !cf) { free(c.buf); free(cf); free(k0); ov2_liberar(&c); return false; }
     atomic_init(&c.libres, nh == 64 ? ~(uint_fast64_t)0 : (((uint_fast64_t)1 << nh) - 1u));
     c.orden = (int *)(cf + c.nfr);
     {
@@ -1116,6 +1568,17 @@ static bool ov2_rellenar(const bp_path *path, bp_mat ctm, bool even_odd,
             while (j > 0 && cf[c.orden[j - 1]] < cf[v]) { c.orden[j] = c.orden[j - 1]; j--; }
             c.orden[j] = v;
         }
+    }
+    if (k0) {
+        /* los gruesos, antes que las capas finas */
+        float y0 = (float)h, y1 = 0.0f;
+        for (int i = 0; i < nk0; i++) {
+            y0 = k0[i].ymin < y0 ? k0[i].ymin : y0;
+            y1 = bp_edge_ymax(&k0[i]) > y1 ? bp_edge_ymax(&k0[i]) : y1;
+        }
+        const int ky0 = (int)floorf(y0), ky1 = (int)ceilf(y1);
+        if (ky0 < ky1) k0_barrer(k0, nk0, NULL, 0, ky0, ky1 < h ? ky1 : h, false, r, g, b, a, bm, clip_mask, surf, nt);
+        free(k0);
     }
     ov2_repartir(ov2_franja, &c, c.nfr, nh);
     free(c.buf);

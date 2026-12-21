@@ -119,3 +119,17 @@ GNU Affero General Public License v3.0 only (AGPL-3.0-only). El texto completo e
      - src/kripta_ov2.inc (ov2_partir): un tramo del path seguido de su inverso exacto no cambia el número de
        vueltas y se puede quitar antes de rasterizar. La partición de cada subpath en contornos cerrados por
        sus vértices repetidos, que generaliza esa idea, es de Kripta Studios.
+   - PDF Arena
+     - Origen: https://github.com/devruso-php-caca/pdf-arena (commit 4788d36), medir/referencia.py (ref_ovillo)
+     - Autor: (c) 2026 devruso y colaboradores
+     - Licencia: MIT
+     - src/kripta_ov2.inc: su referencia del ovillo da a cada píxel la cobertura 1 - exp(-área de agujas /
+       área del píxel), como si las agujas se solaparan al azar. Componer los contornos finos de OV2 como
+       capas independientes, 1 - prod(1 - c_i), es para capas finas ese mismo modelo, y es la respuesta que
+       esa referencia da por buena en el ovillo. La idea ya venía en la base: try_fast_thin_fill («Fast Path
+       2», src/bp_rast.c de kret-pdf-engine v0.1.0) pintaba 1 - expf(-suma de áreas) en los subpaths finos;
+       esa ruta se ha quitado del motor. Lo que añade OV2 (Kripta Studios): los contornos salen de la
+       partición por vértices repetidos, las piezas que comparten un lado exacto recorrido al revés se unen
+       en una sola capa con su área sumada, solo van como capas los contornos que caben en una banda de
+       1/4 px (los demás los pinta el barrido exacto K0 si su trabajo cabe) y cada capa lleva la cobertura
+       exacta de su área.
