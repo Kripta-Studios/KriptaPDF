@@ -90,11 +90,20 @@ GNU Affero General Public License v3.0 only (AGPL-3.0-only). El texto completo e
      tools/generar_unicode_base.py a partir de kripta_fnt_datos.h (los mismos datos, con sus mismas
      licencias).
    - Las fuentes sin programa incrustado se dibujan con caras TrueType del sistema (Arial, Times New Roman y
-     Courier New en macOS y Windows; en el resto, Liberation o, si no está, Croscore, URW base35, TeX Gyre,
-     FreeFont o DejaVu), leídas en tiempo de ejecución con el mismo lector propio; el repositorio no incluye
-     ningún fichero de fuente. La elección de esas caras para las 14 estándar sigue
+     Courier New en macOS y Windows; en el resto, Liberation o, si no está, Croscore, URW base35 o TeX Gyre),
+     leídas en tiempo de ejecución con el mismo lector propio. La elección de esas caras para las 14 estándar sigue
      lo que hace PDFium (BSD-3-Clause) en cada plataforma; no se ha copiado su código. Sustituye a la ruta de
      texto de kret-pdf-engine v0.1.0, que usaba stb_truetype (ya no forma parte del motor).
+   - src/kripta_fnt_reserva.inc: las caras de reserva de los Unix que no son macOS, para cuando el sistema no tiene
+     ninguna de las anteriores. Es una versión modificada el 2026-12-21 (un subconjunto de los caracteres, sin
+     indicaciones de ajuste; los contornos y los avances son los originales) de Nimbus Sans, Nimbus Roman y Nimbus
+     Mono PS, de las URW base35 versión 20200910, generada por tools/generar_fuentes_reserva.py.
+     - Origen: https://github.com/ArtifexSoftware/urw-base35-fonts, etiqueta 20200910
+     - Autor: (URW)++, Copyright 2014 by (URW)++ Design & Development
+     - Licencia: GNU Affero General Public License Version 3 (el texto de LICENSE), con esta excepción: «As a special
+       exception, permission is granted to include these font programs in a Postscript or PDF file that consists of a
+       document that contains text to be displayed or printed using this font, regardless of the conditions or license
+       applying to the document itself.»
 
 7. Ideas de otros lectores de PDF Arena (solo ideas: no se ha copiado ni traducido su código)
    - Galgo 0.1.0

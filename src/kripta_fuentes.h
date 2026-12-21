@@ -9,7 +9,8 @@
  *     CIDFontType0C u OpenType): /Encoding Identity-H, Identity-V o un CMap incrustado (codespacerange,
  *     cidrange, cidchar), /W, /DW, /DW2.
  * Las fuentes sin programa incrustado (o con uno ilegible) se dibujan con una cara TrueType del sistema
- * (Arial, Times New Roman o Courier New, o en otros Unix las equivalentes que haya) que se lee con el mismo lector:
+ * (Arial, Times New Roman o Courier New; en otros Unix, las equivalentes que haya o, si no hay ninguna, las de
+ * reserva que lleva el motor, sacadas de las URW base35) que se lee con el mismo lector:
  * código -> nombre de glifo -> Unicode -> glifo en las simples, código -> /ToUnicode -> glifo en las
  * compuestas. Un Tf sin diccionario de fuente válido usa Helvetica (es decir, Arial).
  * Devuelve contornos en el espacio de usuario, listos para los rasterizadores de cobertura del motor; no
@@ -21,8 +22,8 @@
 
 typedef struct bp_kf_fuente bp_kf_fuente;
 
-/* La fuente de /Font /<nombre> en `resources`, o NULL si no se puede dibujar (Type3, o ninguna cara del
- * sistema a mano). El resultado vive hasta bp_close() y es de solo lectura (vale entre hilos). */
+/* La fuente de /Font /<nombre> en `resources`, o NULL si no se puede dibujar (Type3, o ninguna cara a
+ * mano). El resultado vive hasta bp_close() y es de solo lectura (vale entre hilos). */
 const bp_kf_fuente *bp_kf_buscar(bp_doc *doc, const bp_val *resources, const char *nombre);
 
 /* Al empezar a dibujar una página de wpx x hpx píxeles: repone los presupuestos de la página (pasos para

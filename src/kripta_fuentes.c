@@ -50,9 +50,9 @@ static const char *const kf_ficheros[KF_N_CARAS] = {
 #else
 /* En el resto de Unix cada distribución pone las fuentes en su carpeta y no todas traen las mismas familias. Estas
  * son, por orden de preferencia, las que sirven y las carpetas (bajo kf_dir_sistema) en que las instalan los
- * paquetes de Debian, Ubuntu, Fedora, RHEL, Amazon Linux, Arch, openSUSE y Alpine. Primero las que tienen los
- * anchos de Helvetica, Times y Courier: Liberation, Croscore, URW base35, TeX Gyre y las URW antiguas en Type 1
- * (sin 'cmap': no sirven a una fuente compuesta). FreeFont y DejaVu tienen otros anchos: son el último recurso. */
+ * paquetes de Debian, Ubuntu, Fedora, RHEL, Amazon Linux, Arch, openSUSE y Alpine. Solo están las que tienen los
+ * anchos de Helvetica, Times y Courier y un 'cmap' Unicode: a falta de todas ellas, las caras de reserva del motor
+ * se parecen más a lo pedido que FreeFont o DejaVu, que tienen otros anchos. */
 static const char *const kf_dir_sistema = "/usr/share/fonts";
 enum { KF_MAX_CARPETAS = 16 };
 static const struct {
@@ -80,40 +80,12 @@ static const struct {
      {"-regular", "-bold", "-italic", "-bolditalic"},
      ".otf",
      {"../texmf/fonts/opentype/public/tex-gyre", "tex-gyre", "texlive-tex-gyre"}},
-    {{"n0190", "n0210", "n0220"},
-     {"03l", "04l", "23l", "24l"},
-     ".pfb",
-     {"default/Type1", "type1/gsfonts", "Type1"}},
-    {{"FreeSans", NULL, "FreeMono"},
-     {"", "Bold", "Oblique", "BoldOblique"},
-     ".ttf",
-     {"truetype/freefont", "gnu-free", "truetype", "TTF"}},
-    {{NULL, "FreeSerif", NULL},
-     {"", "Bold", "Italic", "BoldItalic"},
-     ".ttf",
-     {"truetype/freefont", "gnu-free", "truetype", "TTF"}},
-    {{"FreeSans", NULL, "FreeMono"},
-     {"", "Bold", "Oblique", "BoldOblique"},
-     ".otf",
-     {"opentype/freefont", "gnu-free", "freefont"}},
-    {{NULL, "FreeSerif", NULL},
-     {"", "Bold", "Italic", "BoldItalic"},
-     ".otf",
-     {"opentype/freefont", "gnu-free", "freefont"}},
-    {{"DejaVuSans", NULL, "DejaVuSansMono"},
-     {"", "-Bold", "-Oblique", "-BoldOblique"},
-     ".ttf",
-     {"truetype/dejavu", "dejavu-sans-fonts", "dejavu-sans-mono-fonts", "dejavu", "TTF", "truetype",
-      "ttf-dejavu"}},
-    {{NULL, "DejaVuSerif", NULL},
-     {"", "-Bold", "-Italic", "-BoldItalic"},
-     ".ttf",
-     {"truetype/dejavu", "dejavu-serif-fonts", "dejavu", "TTF", "truetype", "ttf-dejavu"}},
 };
 enum { KF_N_FAMILIAS = sizeof(kf_familias) / sizeof(kf_familias[0]) };
 /* Dónde empieza la búsqueda de cada cara (familia * KF_MAX_CARPETAS + carpeta): en la que se abrió la última vez
  * en este proceso, o tras la última si no hubo ninguna. Así solo busca el primer documento que la necesita. */
 static _Atomic int kf_desde[KF_N_CARAS];
+#include "kripta_fnt_reserva.inc"
 #endif
 
 /* ----------------------------------------------------------------------------------- estructuras */
@@ -1173,6 +1145,14 @@ static kf_prog *kf_prog_sistema(struct bp_kf_cache *c, const char *dir, int cara
             if (r) break;
         }
         atomic_store_explicit(&kf_desde[cara], q, memory_order_relaxed);
+    }
+    if (!r) { /* el sistema no tiene ninguna: la de reserva, copiada (son unos 50 KB) para soltarla como las demás */
+        size_t n = kf_reserva[cara].n;
+        uint8_t *datos = (uint8_t *)malloc(n);
+        if (datos) memcpy(datos, kf_reserva[cara].datos, n);
+        if (datos && !p) p = kf_prog_nuevo(c, 0);
+        if (p) r = kf_prog_abrir(c, p, datos, n, false, KFP_PISTA_SFNT);
+        else free(datos);
     }
     c->sistema[cara] = r;
     return r;
