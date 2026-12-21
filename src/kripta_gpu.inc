@@ -2,7 +2,7 @@
 /* KP_GPU (Kripta Studios, 2026-12-21). Obra derivada de Kret-PDF-Engine v0.1.0 (no0bie). Solo la incluye
  * src/kripta_e1.inc, en el reparto en trozos del sombreado tipo 1 (kp_sh1_repartir).
  *
- * Las cadenas perezosas de E1 (E1K_CHAINL: rondas (x, y) -> (y, (x + y^2 + k) mod D) con el mismo D) se reparten
+ * Las cadenas perezosas de E1 (E1K_CHAINL: rondas (x, y) -> (y, (a2 y^2 + a1 y + b1 x + k) mod D) con el mismo D) se reparten
  * entre la CPU y la GPU (Metal), con el mismo entero como resultado. Idea de origen: Teseo (© 2026 aintoniodev,
  * MIT) reparte las rondas modulares de las funciones tipo 4 entre la CPU y la GPU con Metal. Este código es propio:
  * de Teseo solo se ha tomado la idea (ver NOTICE).
@@ -39,26 +39,27 @@
 #define KP_GPU_ALIMENTADORES 2      /* hilos que preparan lotes: uno prepara mientras otro espera a la GPU */
 
 /* Núcleos. Cada hilo hace dos puntos, i e i + g (g = (n + 1) / 2), y todas las rondas: io = r[0..n) l[n..2n).
- *  - kp_cadena_f (float): entradas y claves en el representante centrado (|v| <= D/2). Con |x|, |y| <= H, la ronda
- *    t = fma(y, y, x + k) es exacta si H^2 + H + D/2 <= 2^24 (enteros exactos en float). q = rint(t * iD), con iD a
- *    menos de 2^-23 relativo de 1/D, está a menos de 1/2 + 3/D de t/D, así que z = fma(-q, D, t) (exacta: es un
- *    entero pequeño) cumple |z| <= D/2 + 3 = H y z = t (mod D). kp_gpu_float_vale comprueba la cota.
- *  - kp_cadena_i (enteros): entradas y claves en [0, D); q = mulhi(t, floor((2^32 - 1) / D)) es floor(t/D) o uno
- *    menos si t < 2^32, así que r = t - q D queda en [0, 2D) y t <= 4D^2 - D - 1 < 2^32 si D <= 32768.
+ *  - kp_cadena_f (float): entradas y coeficientes (k, a2, a1, b1) en el representante centrado (|v| <= D/2). Con
+ *    |x|, |y| <= H, la ronda t = fma(fma(a2, y, a1), y, fma(b1, x, k)) es exacta si |a2| H^2 + (|a1| + |b1|) H + |k|
+ *    <= 2^24 (enteros exactos en float). q = rint(t * iD), con iD a menos de 2^-23 relativo de 1/D, está a menos de
+ *    1/2 + 3/D de t/D, así que z = fma(-q, D, t) (exacta: es un entero pequeño) cumple |z| <= D/2 + 3 = H y
+ *    z = t (mod D). kp_gpu_cad_de comprueba la cota en cada paso.
+ *  - kp_cadena_i (enteros): entradas y coeficientes en [0, D); q = mulhi(t, floor((2^32 - 1) / D)) es floor(t/D) o
+ *    uno menos si t < 2^32, así que r = t - q D queda en [0, 2D); se exige a2 (2D-1)^2 + (a1 + b1) (2D-1) + k < 2^32.
  * La salida es congruente con la exacta (mod D); la CPU la lleva a [0, D) (kp16_canon). */
 static const char KP_GPU_MSL[] =
     "#include <metal_stdlib>\n"
     "using namespace metal;\n"
     "struct kp_par { uint n, np, D, m; float Df, iD; };\n"
-    "kernel void kp_cadena_f(device int *io [[buffer(0)]], constant float *k [[buffer(1)]],\n"
+    "kernel void kp_cadena_f(device int *io [[buffer(0)]], constant float4 *k [[buffer(1)]],\n"
     "                        constant kp_par &p [[buffer(2)]], uint i [[thread_position_in_grid]]) {\n"
     "    uint g = (p.n + 1) / 2;\n"
     "    if (i >= g) return;\n"
     "    uint j = (i + g < p.n) ? i + g : i;\n"
     "    float x0 = (float)io[p.n + i], y0 = (float)io[i], x1 = (float)io[p.n + j], y1 = (float)io[j];\n"
     "    for (uint s = 0; s < p.np; s++) {\n"
-    "        float c = k[s];\n"
-    "        float t0 = fma(y0, y0, x0 + c), t1 = fma(y1, y1, x1 + c);\n"
+    "        float4 c = k[s];\n"
+    "        float t0 = fma(fma(c.y, y0, c.z), y0, fma(c.w, x0, c.x)), t1 = fma(fma(c.y, y1, c.z), y1, fma(c.w, x1, c.x));\n"
     "        float q0 = rint(t0 * p.iD), q1 = rint(t1 * p.iD);\n"
     "        x0 = y0; x1 = y1;\n"
     "        y0 = fma(-q0, p.Df, t0); y1 = fma(-q1, p.Df, t1);\n"
@@ -66,15 +67,15 @@ static const char KP_GPU_MSL[] =
     "    io[i] = (int)y0; io[p.n + i] = (int)x0;\n"
     "    if (j != i) { io[j] = (int)y1; io[p.n + j] = (int)x1; }\n"
     "}\n"
-    "kernel void kp_cadena_i(device int *io [[buffer(0)]], constant uint *k [[buffer(1)]],\n"
+    "kernel void kp_cadena_i(device int *io [[buffer(0)]], constant uint4 *k [[buffer(1)]],\n"
     "                        constant kp_par &p [[buffer(2)]], uint i [[thread_position_in_grid]]) {\n"
     "    uint g = (p.n + 1) / 2;\n"
     "    if (i >= g) return;\n"
     "    uint j = (i + g < p.n) ? i + g : i;\n"
     "    uint x0 = (uint)io[p.n + i], y0 = (uint)io[i], x1 = (uint)io[p.n + j], y1 = (uint)io[j];\n"
     "    for (uint s = 0; s < p.np; s++) {\n"
-    "        uint c = k[s];\n"
-    "        uint t0 = y0 * y0 + x0 + c, t1 = y1 * y1 + x1 + c;\n"
+    "        uint4 c = k[s];\n"
+    "        uint t0 = (c.y * y0 + c.z) * y0 + c.w * x0 + c.x, t1 = (c.y * y1 + c.z) * y1 + c.w * x1 + c.x;\n"
     "        uint q0 = mulhi(t0, p.m), q1 = mulhi(t1, p.m);\n"
     "        x0 = y0; x1 = y1;\n"
     "        y0 = t0 - q0 * p.D; y1 = t1 - q1 * p.D;\n"
@@ -216,7 +217,7 @@ typedef struct kp_gpu_cad {
     int np, modo;               /* modo: 0 float, 1 enteros */
     uint32_t D;
     float iD;                   /* 1/D en float (modo 0) */
-    int32_t *kc;                /* claves en [0, D): copia propia para la comprobación */
+    int32_t *kc;                /* (k, a2, a1, b1) de cada paso, en [0, D): copia propia para la comprobación */
     kp_id kb;                   /* claves en la GPU */
 } kp_gpu_cad;
 
@@ -239,42 +240,47 @@ static void kp_gpu_suelta(kp_gpu_trabajo *T) {
     atomic_store(&kp_gpu_ocupada, 0);
 }
 
-/* El núcleo float vale para D si iD está a menos de 2^-23 relativo de 1/D y H^2 + H + D/2 <= 2^24 (KP_GPU_MSL). */
-static bool kp_gpu_float_vale(uint32_t D, float iD) {
-    if (D < 2 || D > 65536 || fabs((double)iD * (double)D - 1.0) > 0x1p-23) return false;
-    uint64_t H = D / 2 + 3;
-    return H * H + H + D / 2 <= (1u << 24);
-}
-
 /* La cadena ps de G (la crea la primera vez: lee el programa, así que va con T->mu). Su búfer en la GPU lo crea
- * kp_gpu_envia, sin T->mu. */
+ * kp_gpu_envia, sin T->mu. Núcleo float si iD está a menos de 2^-23 relativo de 1/D y la cota de KP_GPU_MSL se
+ * cumple en todos los pasos; si no, el de enteros si su cota se cumple; si no, nada. */
 static kp_gpu_cad *kp_gpu_cad_de(struct kp_gpu_lote *G, const e1_paso *ps, int np) {
     for (int i = 0; i < G->ncad; i++) if (G->cad[i].ps == ps && G->cad[i].np == np) return &G->cad[i];
     if (G->ncad == KP_GPU_CADENAS || np < 1) return NULL;
     const uint32_t D = ps[0].D;
-    if (D < 2 || (uint64_t)4 * D * D + 3u * D >= (1ull << 32)) return NULL;
-    for (int s = 0; s < np; s++) if (ps[s].D != D) return NULL;
+    if (D < 2 || D > 65536) return NULL;
+    const float iD = (float)(1.0 / (double)D);
+    const double H = (double)(D / 2 + 3), h2 = 2.0 * D - 1.0;
+    double cf = 0.0, ci = 0.0;
+    for (int s = 0; s < np; s++) {
+        if (ps[s].D != D) return NULL;
+        const uint32_t v[4] = {ps[s].k2, ps[s].a2, ps[s].a1, ps[s].b1};
+        double z[4];
+        for (int e = 0; e < 4; e++) z[e] = fabs((double)v[e] > D / 2 ? (double)v[e] - D : (double)v[e]);
+        cf = fmax(cf, z[1] * H * H + (z[2] + z[3]) * H + z[0]);
+        ci = fmax(ci, (double)v[1] * h2 * h2 + ((double)v[2] + v[3]) * h2 + v[0]);
+    }
+    int modo = (fabs((double)iD * (double)D - 1.0) <= 0x1p-23 && cf <= 0x1p24) ? 0 : (ci < 0x1p32) ? 1 : -1;
+    if (modo < 0) return NULL;
     kp_gpu_cad *c = &G->cad[G->ncad];
     memset(c, 0, sizeof(*c));
-    c->kc = (int32_t *)malloc((size_t)np * sizeof(int32_t));
+    c->kc = (int32_t *)malloc((size_t)np * 4 * sizeof(int32_t));
     if (!c->kc) return NULL;
-    c->ps = ps; c->np = np; c->D = D;
-    c->iD = (float)(1.0 / (double)D);
-    c->modo = kp_gpu_float_vale(D, c->iD) ? 0 : 1;
+    c->ps = ps; c->np = np; c->D = D; c->iD = iD; c->modo = modo;
     for (int s = 0; s < np; s++) {
-        int64_t k = (int64_t)(int32_t)ps[s].k2 % (int64_t)D;
-        c->kc[s] = (int32_t)(k < 0 ? k + D : k);
+        c->kc[4 * s] = (int32_t)ps[s].k2; c->kc[4 * s + 1] = (int32_t)ps[s].a2;
+        c->kc[4 * s + 2] = (int32_t)ps[s].a1; c->kc[4 * s + 3] = (int32_t)ps[s].b1;
     }
     G->ncad++;
     return c;
 }
 
-/* La cadena del punto (r, l) en la CPU, con la clave canónica: el resultado exacto en [0, D). */
+/* La cadena del punto (r, l) en la CPU, con los coeficientes en [0, D): el resultado exacto en [0, D). */
 static void kp_gpu_cadena_cpu(const kp_gpu_cad *c, int32_t r0, int32_t l0, int32_t *r, int32_t *l) {
     const int64_t D = c->D;
     int64_t y = kp16_canon(r0, (int32_t)D), x = kp16_canon(l0, (int32_t)D);
     for (int s = 0; s < c->np; s++) {
-        int64_t t = (y * y + x + c->kc[s]) % D;
+        const int32_t *k = c->kc + 4 * s;
+        int64_t t = (k[1] * y * y + k[2] * y + k[3] * x + k[0]) % D;
         x = y;
         y = t;
     }
@@ -287,12 +293,12 @@ static void kp_gpu_cadena_cpu(const kp_gpu_cad *c, int32_t r0, int32_t l0, int32
 static bool kp_gpu_envia(struct kp_gpu_lote *G, kp_gpu_cad *c, int n) {
     kp_gpu_trabajo *T = G->T;
     if (!c->kb) {
-        float *f = (c->modo == 0) ? (float *)malloc((size_t)c->np * sizeof(float)) : NULL;
-        if (f) {    /* modo 0: claves centradas, en float */
+        float *f = (c->modo == 0) ? (float *)malloc((size_t)c->np * 4 * sizeof(float)) : NULL;
+        if (f) {    /* modo 0: coeficientes centrados, en float */
             const int32_t D = (int32_t)c->D;
-            for (int s = 0; s < c->np; s++) f[s] = (float)(c->kc[s] > D / 2 ? c->kc[s] - D : c->kc[s]);
+            for (int s = 0; s < 4 * c->np; s++) f[s] = (float)(c->kc[s] > D / 2 ? c->kc[s] - D : c->kc[s]);
         }
-        if (f || c->modo == 1) c->kb = kp_bufer(f ? (const void *)f : (const void *)c->kc, (size_t)c->np * 4);
+        if (f || c->modo == 1) c->kb = kp_bufer(f ? (const void *)f : (const void *)c->kc, (size_t)c->np * 16);
         free(f);
         if (!c->kb) return false;
     }

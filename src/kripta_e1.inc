@@ -24,14 +24,15 @@
  *     entero de un solo uso fusionado con el mod/idiv siguiente.
  * Los puntos con alguna entrada NaN (el recorte del dominio la deja pasar) se evalúan con K0.
  *
- * KRIPTA_KP_CADENA (Kripta Studios, 2026-12-19; adaptado de kret-pdf-engine arena-5f0974a, ver NOTICE): cadenas largas de LMOD_SC con el mismo
- * divisor D (forma (r, l) -> ((r*r + l + k) mod D, r), detectada en el SSA, no en el PDF) van por un
+ * KRIPTA_KP_CADENA (Kripta Studios, 2026-12-19; adaptado de kret-pdf-engine arena-5f0974a, ver NOTICE): cadenas largas de mods con el
+ * mismo divisor D en que cada paso es un polinomio entero (de grado <= 2 en el último resultado y <= 1 en el de antes),
+ * (r, l) -> ((a2*r*r + a1*r + b1*l + k) mod D, r) (ver kp_cadena; se mira el SSA, no el PDF), van por un
  * núcleo con reducción perezosa: q = vqdmulh(t, floor(2^31/D)) da el cociente o el cociente menos uno,
  * el resto queda en [0, 2D) y solo se corrige al final; 40 carriles en registros y dos rondas por
  * iteración. La reducción perezosa, el bucle de dos rondas, los 40 carriles y la barrera de registros
  * están adaptados de kret-pdf-engine, etiqueta arena-5f0974a (commit 5f0974a), src/bp_int_shade.h y
- * src/bp_int_run.h, © no0bie, AGPL-3.0-only. Las condiciones de validez se toman de los intervalos de
- * E1 (cota exacta del dividendo de cada paso), no de constantes fijas: el resultado es el mismo entero. */
+ * src/bp_int_run.h, © no0bie, AGPL-3.0-only. Las condiciones de validez son cotas de cada paso con su D
+ * (ver kp_cadena), no constantes fijas: el resultado es el mismo entero. */
 
 #if !defined(KRIPTA_F1)
 #error "KRIPTA_E1 va sobre KRIPTA_F1"
@@ -96,8 +97,8 @@ typedef struct e1_ins {
 
 typedef struct e1_kfill { uint16_t reg; uint8_t f64; double v; } e1_kfill;
 
-/* Paso de una cadena (E1K_CHAIN): t = r*r + l + k2; l = r; r = t mod D (recíproco m, sh). */
-typedef struct e1_paso { uint32_t k2, m, D, sh; } e1_paso;
+/* Paso de una cadena (E1K_CHAINL): t = a2*r*r + a1*r + b1*l + k2; l = r; r = t mod D. Coeficientes en [0, D). */
+typedef struct e1_paso { uint32_t k2, a2, a1, b1, D; } e1_paso;
 
 typedef struct e1_prog {
     int n_in, n_out;
@@ -557,8 +558,7 @@ enum {
     E1K_EQ_F, E1K_NE_F, E1K_LT_F, E1K_LE_F, E1K_GT_F, E1K_GE_F,
     E1K_GEN1_F, E1K_GEN2_F,     /* punto a punto con el intérprete de K0 (k = op) */
     E1K_N,
-    E1K_CHAIN,      /* d = r final, b = l final (segundo destino), a = r0, c = l0, k = primer paso, k2 = pasos */
-    E1K_CHAINL,     /* KP: lo mismo, mismo D en todos los pasos, con reducción perezosa */
+    E1K_CHAINL,     /* KP: d = r final, b = l final (segundo destino), a = r0, c = l0, k = primer paso, k2 = pasos */
     E1K_DEAD = 255
 };
 
@@ -759,10 +759,7 @@ static void e1_fuse(e1_low *L, const int *out_v, int n_out) {
     free(nuse);
 }
 
-/* Cadenas de LMOD_SC encadenadas como una recurrencia de dos términos (r, l) -> ((r*r + l + k) mod D, r):
- * paso j lee a = d(j-1) y c = d(j-2) (j = 1: c = a del paso 0). Los valores intermedios que solo usa la
- * cadena no se escriben: el lote recorre los pasos con r y l en registros. */
-static void e1_paso_add(e1_low *L, const e1_vins *q) {
+static void e1_paso_add(e1_low *L, e1_paso s) {
     if (L->nps == L->cps) {
         int nc = L->cps ? L->cps * 2 : 1024;
         e1_paso *p = (e1_paso *)realloc(L->ps, (size_t)nc * sizeof(e1_paso));
@@ -770,65 +767,143 @@ static void e1_paso_add(e1_low *L, const e1_vins *q) {
         L->ps = p;
         L->cps = nc;
     }
-    e1_paso s = {(uint32_t)q->k2, q->m, (uint32_t)q->k, q->sh};
     L->ps[L->nps++] = s;
 }
 
-/* KP: como e1_chain, pero solo rachas de KP_MIN_PASOS o más con el mismo D en todos los pasos y en las
- * que la reducción perezosa es exacta. Rachas más cortas o que no cumplen: se quedan como LMOD_SC.
+/* Forma lineal cy*y + cx*x + ck de un operando de un paso de cadena: y (el resultado del paso anterior), x (el del
+ * de antes), una constante entera, o un MULK_I de y o de x con un solo uso (el paso lo absorbe: *mk). Cuenta en
+ * *ry y *rx las lecturas de y y de x. */
+typedef struct kp_lin { int64_t y, x, k; } kp_lin;
+
+static bool kp_lin_de(const e1_low *L, const int32_t *def, const int32_t *nuse, int v, int y, int x,
+                      kp_lin *f, int *mk, int *ry, int *rx) {
+    int64_t m = 1;
+    if (v >= 0 && def[v] >= 0 && L->v[def[v]].op == E1K_MULK_I && nuse[v] == 1 && *mk < 0) {
+        *mk = def[v];
+        m = L->v[def[v]].k;
+        v = L->v[def[v]].a;
+    }
+    kp_lin z = {0, 0, 0};
+    if (v < 0) return false;
+    if (v == y) { z.y = m; (*ry)++; }
+    else if (v == x) { z.x = m; (*rx)++; }
+    else if (L->vpin[v] == 1 && !L->vf64[v]) z.k = m * (int64_t)L->vk[v];
+    else return false;
+    if (z.y > (1 << 30) || z.y < -(1 << 30) || z.x > (1 << 30) || z.x < -(1 << 30) || z.k > (1 << 30) || z.k < -(1 << 30))
+        return false;
+    *f = z;
+    return true;
+}
+
+/* Dividendo del paso q (LMOD_*) como c[0]*y^2 + c[1]*y + c[2]*x + c[3] con coeficientes enteros. false si no
+ * es de esa forma (términos x^2 o x*y, otro operando, coeficientes de más de 2^30). */
+static bool kp_poli(const e1_low *L, const int32_t *def, const int32_t *nuse, const e1_vins *q, int y, int x,
+                    int64_t c[4], int *mk, int *ry, int *rx) {
+    bool prod = false, suma = false;
+    switch (q->op) {
+        case E1K_LMOD_K: break;
+        case E1K_LMOD_C: suma = true; break;
+        case E1K_LMOD_M: prod = true; break;
+        case E1K_LMOD_MC: case E1K_LMOD_SC: prod = suma = true; break;
+        default: return false;
+    }
+    kp_lin a, b = {0, 0, 1}, s = {0, 0, 0};
+    *mk = -1;
+    *ry = *rx = 0;
+    if (!kp_lin_de(L, def, nuse, q->a, y, x, &a, mk, ry, rx)) return false;
+    if (prod && !kp_lin_de(L, def, nuse, q->b, y, x, &b, mk, ry, rx)) return false;
+    if (suma && !kp_lin_de(L, def, nuse, q->c, y, x, &s, mk, ry, rx)) return false;
+    if (a.x * b.x != 0 || a.x * b.y != 0 || a.y * b.x != 0) return false;
+    c[0] = a.y * b.y;
+    c[1] = a.y * b.k + a.k * b.y + s.y;
+    c[2] = a.x * b.k + a.k * b.x + s.x;
+    c[3] = a.k * b.k + s.k + (int32_t)q->k2;
+    return true;
+}
+
+/* c[0]*h^2 + c[1]*h + c[2]*h + c[3] con |c[i]| (en double: exacto mientras no pase de 2^53, y si pasa, el
+ * redondeo no lo baja de 2^31). */
+static double kp_cota(const int64_t c[4], double h) {
+    return fabs((double)c[0]) * h * h + fabs((double)c[1]) * h + fabs((double)c[2]) * h + fabs((double)c[3]);
+}
+
+/* KP_CADENA: rachas de mods por el mismo D (pasos LMOD_*) en que cada dividendo, a partir del tercero, es un
+ * polinomio entero a2*y^2 + a1*y + b1*x + k del resultado del paso anterior (y) y del de antes (x): una
+ * recurrencia de orden 2 con paso polinómico de grado <= 2 (y^2 + x + k, c*y + x + k, y + x...). Los dos primeros
+ * pasos quedan como estaban; del tercero en adelante (KP_MIN_PASOS o más) va un solo E1K_CHAINL, con r y l en
+ * registros, y los valores intermedios no se escriben. Un MULK_I de y o de x que solo use el paso entra en él.
  *
- * Por qué es exacta. Paso j: t = r*r + l + k, r' = t mod D (MODK_U: el dividendo exacto está en
- * [0, amax_j], amax_j < 2^31, comprobado por los intervalos al elegir el recíproco). En el núcleo,
- * q = floor(t * floor(2^31/D) / 2^31) es floor(t/D) o floor(t/D) - 1 si 0 <= t < 2^31, así que el resto
- * perezoso es r_exacto + e*D con e en {0, 1}. Como (r + D)^2 = r^2 (mod D) y l + D = l (mod D), todos
- * los pasos siguientes son congruentes con los exactos, y la corrección final (x >= D: x -= D) da el
- * mismo entero. El dividendo perezoso, para j >= 1, es el exacto más (2 r e D + e D^2) + e' D <=
- * 3 D^2 - D, y nunca menor que el exacto (r, l >= 0 desde el paso 1; en el paso 0 las entradas son las
- * exactas): basta amax_j + 3 D^2 < 2^31 para que esté en [0, 2^31) y la aritmética int32 de NEON no
- * desborde. */
+ * Por qué es exacta. En el programa exacto, y y x son restos de un mod con dividendo >= 0 (MODK_U): están en
+ * [0, D). Si la cota |a2| (D-1)^2 + |a1| (D-1) + |b1| (D-1) + |k| es < 2^31, el polinomio es el dividendo que
+ * calcula el paso (los dos son iguales módulo 2^32 y están en (-2^31, 2^31)). Así el resto es el de cualquier
+ * dividendo congruente: el núcleo usa los coeficientes reducidos a [0, D) y la reducción perezosa: q =
+ * floor(t * floor(2^31/D) / 2^31) es floor(t/D) o floor(t/D) - 1 si 0 <= t < 2^31, así que el resto perezoso es
+ * congruente con el exacto y está en [0, 2D); con y, x en [0, 2D), t <= a2 (2D-1)^2 + (a1 + b1) (2D-1) + k, que
+ * se exige < 2^31 (aritmética int32 de NEON sin desbordar). Al final, x >= D: x -= D da el mismo entero.
+ * Que nadie más lea un valor intermedio: sus usos (nuse) son las lecturas de los dos pasos siguientes. */
 static void kp_cadena(e1_low *L, const int *out_v, int n_out) {
     int nv = L->nv;
     int32_t *nuse = (int32_t *)calloc((size_t)(nv + 1), sizeof(int32_t));
-    int32_t *run = (int32_t *)malloc(((size_t)L->n + 1) * sizeof(int32_t));
-    if (!nuse || !run) { free(nuse); free(run); return; }
+    int32_t *def = (int32_t *)malloc(((size_t)nv + 1) * sizeof(int32_t));
+    int32_t *run = (int32_t *)malloc(((size_t)L->n + 1) * 3 * sizeof(int32_t));
+    e1_paso *pas = (e1_paso *)malloc(((size_t)L->n + 1) * sizeof(e1_paso));
+    if (!nuse || !def || !run || !pas) { free(nuse); free(def); free(run); free(pas); return; }
+    int32_t *mkr = run + L->n + 1, *ryv = mkr + L->n + 1;   /* por paso: MULK_I absorbido y lecturas de y */
+    for (int v = 0; v < nv; v++) def[v] = -1;
     for (int t = 0; t < L->n; t++) {
         const e1_vins *q = &L->v[t];
         if (q->op == E1K_DEAD) continue;
+        def[q->d] = t;
         if (q->a >= 0) nuse[q->a]++;
         if (q->b >= 0) nuse[q->b]++;
         if (q->c >= 0) nuse[q->c]++;
     }
     for (int o = 0; o < n_out; o++) if (out_v[o] >= 0) nuse[out_v[o]] += 8;
-    int nr = 0;
+    int nr = 0, npend = 0, pend = -1;     /* MULK_I desde el último paso */
     for (int t = 0; t <= L->n && !L->bad; t++) {
         const e1_vins *q = (t < L->n) ? &L->v[t] : NULL;
         if (q && q->op == E1K_DEAD) continue;
-        bool sc = q && q->op == E1K_LMOD_SC && q->k > 1 && q->amax <= 0x7FFFFFFFu;
-        bool ext = false;
-        if (sc && nr > 0) {
-            const e1_vins *p0 = &L->v[run[0]];
-            const e1_vins *p1 = &L->v[run[nr - 1]];
-            int lprev = (nr == 1) ? p0->a : L->v[run[nr - 2]].d;
-            bool interno_ok = (nr == 1) || (nuse[lprev] == 3 && !L->vpin[lprev]);
-            uint64_t D = (uint64_t)(uint32_t)q->k;
-            bool perezosa = q->k == p0->k && (uint64_t)q->amax + 3u * D * D < 0x80000000ull;
-            ext = q->a == p1->d && q->c == lprev && interno_ok && perezosa;
+        if (q && q->op == E1K_MULK_I) { npend++; pend = t; continue; }
+        bool lmod = q && q->op >= E1K_LMOD_K && q->op <= E1K_LMOD_SC && q->k > 1;
+        bool ext = lmod && nr > 0 && q->k == L->v[run[0]].k;
+        if (ext && nr >= 2) {
+            int y = L->v[run[nr - 1]].d, x = L->v[run[nr - 2]].d;
+            int64_t c[4];
+            int mk, ry, rx;
+            ext = kp_poli(L, def, nuse, q, y, x, c, &mk, &ry, &rx) &&
+                  ((npend == 0 && mk < 0) || (npend == 1 && mk == pend)) &&
+                  (nr < 4 || nuse[x] == ryv[nr - 1] + rx);
+            const int64_t D = q->k;
+            if (ext) ext = kp_cota(c, (double)(D - 1)) < 2147483648.0;
+            if (ext) {
+                int64_t r[4];
+                for (int i = 0; i < 4; i++) { r[i] = c[i] % D; if (r[i] < 0) r[i] += D; }
+                ext = kp_cota(r, (double)(2 * D - 1)) < 2147483648.0;
+                pas[nr] = (e1_paso){(uint32_t)r[3], (uint32_t)r[0], (uint32_t)r[1], (uint32_t)r[2], (uint32_t)D};
+                mkr[nr] = mk;
+                ryv[nr] = ry;
+            }
         }
+        npend = 0;
         if (ext) { run[nr++] = t; continue; }
-        if (nr >= KP_MIN_PASOS) {
+        if (nr - 2 >= KP_MIN_PASOS) {
             int first = L->nps;
-            for (int j = 0; j < nr; j++) e1_paso_add(L, &L->v[run[j]]);
+            for (int j = 2; j < nr; j++) {
+                e1_paso_add(L, pas[j]);
+                if (mkr[j] >= 0) L->v[mkr[j]].op = E1K_DEAD;
+            }
             e1_vins *z = &L->v[run[nr - 1]];
-            int r0 = L->v[run[0]].a, l0 = L->v[run[0]].c;
-            int dl = L->v[run[nr - 2]].d;
-            for (int j = 0; j < nr - 1; j++) L->v[run[j]].op = E1K_DEAD;
-            z->op = E1K_CHAINL; z->a = r0; z->c = l0; z->b = dl; z->k = first; z->k2 = nr;
+            int r0 = L->v[run[1]].d, l0 = L->v[run[0]].d, dl = L->v[run[nr - 2]].d;
+            for (int j = 2; j < nr - 1; j++) L->v[run[j]].op = E1K_DEAD;
+            z->op = E1K_CHAINL; z->a = r0; z->c = l0; z->b = dl; z->k = first; z->k2 = nr - 2;
         }
         nr = 0;
-        if (sc) run[nr++] = t;
+        if (lmod) run[nr++] = t;
     }
     free(nuse);
+    free(def);
     free(run);
+    free(pas);
 }
 
 /* KP16 (Kripta Studios, 2026-12-20). Idea de origen: BoquitaPDF 1.5.0 (AlekJulM, MIT) hace las rondas del
@@ -847,11 +922,12 @@ static void kp_cadena(e1_low *L, const int *out_v, int n_out) {
  * [-(p-1)/2, (p-1)/2], y sube B hasta un punto fijo: y' en [-B, B] cuando x, y lo están. Las entradas se
  * reducen antes a [0, p) (congruentes con las exactas: los dividendos de la cadena son enteros exactos) y el
  * resultado se lleva a [0, p) al final. Con sqrdmlah, t sale en una instrucción (c + q' saturado): solo si
- * ningún c + q' satura (modo 3); si no, t = c + q' con suma de vuelta (modo 1). 0: no se cumple, 32 bits. */
+ * ningún c + q' satura (modo 3); si no, t = c + q' con suma de vuelta (modo 1). 0: no se cumple (o algún paso
+ * no es y^2 + x + k), 32 bits. */
 static int kp16_prueba(const e1_paso *ps, int np, int16_t *c_out, uint32_t *par_out) {
     const int64_t p = ps[0].D;
     if (np < 1 || p < 3 || p > 32767 || !(p & 1)) return 0;
-    for (int i = 0; i < np; i++) if ((int64_t)ps[i].D != p) return 0;
+    for (int i = 0; i < np; i++) if ((int64_t)ps[i].D != p || ps[i].a2 != 1 || ps[i].a1 != 0 || ps[i].b1 != 1) return 0;
     uint32_t inv = (uint32_t)p;                         /* p^-1 mod 2^16 (Newton) */
     for (int i = 0; i < 5; i++) inv = (inv * (2u - (uint32_t)p * inv)) & 0xFFFFu;
     if ((((uint32_t)p * inv) & 0xFFFFu) != 1u) return 0;
@@ -1151,7 +1227,7 @@ static e1_prog *e1_lower(e1_build *B, const e1_ent *stk, int sp, int n_in, int n
             const e1_vins *q = &L->v[t];
             if (q->op == E1K_DEAD) continue;
             if (q->a >= 0) last[q->a] = t;
-            if (q->b >= 0 && q->op != E1K_CHAIN && q->op != E1K_CHAINL) last[q->b] = t;
+            if (q->b >= 0 && q->op != E1K_CHAINL) last[q->b] = t;
             if (q->c >= 0) last[q->c] = t;
         }
         for (int o = 0; o < n_out; o++) if (out_v[o] >= 0) last[out_v[o]] = INT32_MAX;
@@ -1168,7 +1244,7 @@ static e1_prog *e1_lower(e1_build *B, const e1_ent *stk, int sp, int n_in, int n
             bool df = L->vf64[q->d];
             int pd = df ? (nff ? frf[--nff] : nrf++) : (nfi ? fri[--nfi] : nri++);
             phys[q->d] = pd;
-            bool cad = (q->op == E1K_CHAIN || q->op == E1K_CHAINL);
+            bool cad = (q->op == E1K_CHAINL);
             int pd2 = 0;
             if (cad) { pd2 = nfi ? fri[--nfi] : nri++; phys[q->b] = pd2; }
             int opv[3] = {q->a, cad ? -1 : q->b, q->c};
@@ -1246,11 +1322,12 @@ fin:
 #endif
 
 /* Núcleo de la cadena perezosa (E1K_CHAINL). Entradas r0 (a) y l0 (c); salidas r final (dr) y l final (dl).
- * Reducción perezosa con vqdmulhq_s32, 40 carriles en registros, dos rondas por iteración (los papeles de
- * x e y se intercambian sin mover registros), barrera de registros y desenrollado completo: adaptados de
- * kret-pdf-engine arena-5f0974a (commit 5f0974a), src/bp_int_shade.h (ps_int_shade_row), © no0bie,
- * AGPL-3.0-only. Aquí la ronda impar también es perezosa y la corrección final es vminq_u32(x, x - D).
- * Validez: kp_cadena (cota de intervalos). Los carriles de relleno repiten el primer punto del bloque. */
+ * Ronda (x, y) -> (y, t mod D) con t = k + b1*x + (a2*y + a1)*y; los cuatro coeficientes del paso van en un
+ * vector y se usan por carril (vmlaq_laneq_s32). Reducción perezosa con vqdmulhq_s32, carriles en registros,
+ * dos rondas por iteración (los papeles de x e y se intercambian sin mover registros), barrera de registros y
+ * desenrollado completo: adaptados de kret-pdf-engine arena-5f0974a (commit 5f0974a), src/bp_int_shade.h
+ * (ps_int_shade_row), © no0bie, AGPL-3.0-only. Aquí la ronda impar también es perezosa y la corrección final es
+ * vminq_u32(x, x - D). Validez: kp_cadena. Los carriles de relleno repiten el primer punto del bloque. */
 static void kp_cadena_run(const int32_t *E1_R r0, const int32_t *E1_R l0, int32_t *E1_R dr, int32_t *E1_R dl,
                           int n, const e1_paso *ps, int np) {
     const uint32_t Du = ps[0].D;
@@ -1269,53 +1346,45 @@ static void kp_cadena_run(const int32_t *E1_R r0, const int32_t *E1_R l0, int32_
         int32x4_t inv = vdupq_n_s32(inv0);
         int32x4_t mod = vdupq_n_s32((int32_t)Du);
         __asm__ volatile("" : "+w"(inv), "+w"(mod));
+        /* (x, y) -> x = t mod D (perezoso), con C = {k, a2, a1, b1} */
+#define KP_RONDA(x, y, C, kk, a1) do { int32x4_t w_ = vmlaq_laneq_s32((kk), (x), (C), 3); \
+        int32x4_t t_ = vmlaq_s32(w_, vmlaq_laneq_s32((a1), (y), (C), 1), (y)); \
+        (x) = vmlsq_s32(t_, vqdmulhq_s32(t_, inv), mod); } while (0)
+#define KP_RONDA_ESC(x, y, p) do { uint32_t t_ = (p)->k2 + (p)->b1 * (x) + ((p)->a2 * (y) + (p)->a1) * (y); \
+        (x) = t_ - (uint32_t)(((uint64_t)t_ * (uint32_t)inv0) >> 31) * Du; } while (0)
         int i = 0;
         for (; i + 1 < np; i += 2) {
-            int32x4_t c1 = vld1q_dup_s32((const int32_t *)&ps[i].k2);
-            int32x4_t c2 = vld1q_dup_s32((const int32_t *)&ps[i + 1].k2);
+            int32x4_t c1 = vld1q_s32((const int32_t *)&ps[i].k2), c2 = vld1q_s32((const int32_t *)&ps[i + 1].k2);
+            int32x4_t k1 = vdupq_laneq_s32(c1, 0), m1 = vdupq_laneq_s32(c1, 2);
+            int32x4_t k2 = vdupq_laneq_s32(c2, 0), m2 = vdupq_laneq_s32(c2, 2);
 #pragma clang loop unroll(full)
-            for (int j = 0; j < KP_NV; j++) {
-                int32x4_t tt = vmlaq_s32(vaddq_s32(ax[j], c1), by[j], by[j]);
-                int32x4_t qq = vqdmulhq_s32(tt, inv);
-                int32x4_t n1 = vmlsq_s32(tt, qq, mod);
-                tt = vmlaq_s32(vaddq_s32(by[j], c2), n1, n1);
-                qq = vqdmulhq_s32(tt, inv);
-                by[j] = vmlsq_s32(tt, qq, mod);
-                ax[j] = n1;
-            }
+            for (int j = 0; j < KP_NV; j++) { KP_RONDA(ax[j], by[j], c1, k1, m1); KP_RONDA(by[j], ax[j], c2, k2, m2); }
 #if KP_ESC > 0
             /* carriles escalares: la misma ronda perezosa en registros enteros (madd, mul, lsr, msub) */
-            {
-                const uint32_t k1 = ps[i].k2, k2 = ps[i + 1].k2;
 #pragma clang loop unroll(full)
-                for (int s = 0; s < KP_ESC; s++) {
-                    uint32_t x = sa[s], y = sb[s];
-                    uint32_t t1 = x + k1 + y * y;
-                    uint32_t m1 = t1 - (uint32_t)(((uint64_t)t1 * (uint32_t)inv0) >> 31) * Du;
-                    uint32_t t2 = y + k2 + m1 * m1;
-                    sb[s] = t2 - (uint32_t)(((uint64_t)t2 * (uint32_t)inv0) >> 31) * Du;
-                    sa[s] = m1;
-                    __asm__ volatile("" : "+r"(sa[s]), "+r"(sb[s]));
-                }
+            for (int s = 0; s < KP_ESC; s++) {
+                KP_RONDA_ESC(sa[s], sb[s], &ps[i]);
+                KP_RONDA_ESC(sb[s], sa[s], &ps[i + 1]);
+                __asm__ volatile("" : "+r"(sa[s]), "+r"(sb[s]));
             }
 #endif
         }
         if (i < np) {
-            int32x4_t c1 = vld1q_dup_s32((const int32_t *)&ps[i].k2);
+            int32x4_t c1 = vld1q_s32((const int32_t *)&ps[i].k2);
+            int32x4_t k1 = vdupq_laneq_s32(c1, 0), m1 = vdupq_laneq_s32(c1, 2);
             for (int j = 0; j < KP_NV; j++) {
-                int32x4_t tt = vmlaq_s32(vaddq_s32(ax[j], c1), by[j], by[j]);
-                int32x4_t n1 = vmlsq_s32(tt, vqdmulhq_s32(tt, inv), mod);
-                ax[j] = by[j];
-                by[j] = n1;
+                KP_RONDA(ax[j], by[j], c1, k1, m1);
+                int32x4_t tmp = ax[j]; ax[j] = by[j]; by[j] = tmp;
             }
 #if KP_ESC > 0
             for (int s = 0; s < KP_ESC; s++) {
-                uint32_t t1 = sa[s] + ps[i].k2 + sb[s] * sb[s];
-                sa[s] = sb[s];
-                sb[s] = t1 - (uint32_t)(((uint64_t)t1 * (uint32_t)inv0) >> 31) * Du;
+                KP_RONDA_ESC(sa[s], sb[s], &ps[i]);
+                uint32_t tmp = sa[s]; sa[s] = sb[s]; sb[s] = tmp;
             }
 #endif
         }
+#undef KP_RONDA
+#undef KP_RONDA_ESC
 #if KP_ESC > 0
         for (int s = 0; s < KP_ESC; s++) {
             a[4 * KP_NV + s] = (int32_t)(sa[s] >= Du ? sa[s] - Du : sa[s]);
@@ -1331,9 +1400,10 @@ static void kp_cadena_run(const int32_t *E1_R r0, const int32_t *E1_R l0, int32_
 #else
         /* misma aritmética en C (sqdmulh sin saturación: (2*t*inv) >> 32), para probar fuera de arm64 */
         for (int i = 0; i < np; i++) {
-            const uint32_t kk = ps[i].k2;
+            const e1_paso *p = &ps[i];
             for (int j = 0; j < KP_G; j++) {
-                int32_t tt = (int32_t)((uint32_t)a[j] + (uint32_t)b[j] * (uint32_t)b[j] + kk);
+                uint32_t x = (uint32_t)a[j], y = (uint32_t)b[j];
+                int32_t tt = (int32_t)(p->k2 + p->b1 * x + (p->a2 * y + p->a1) * y);
                 int32_t qq = (int32_t)(((int64_t)tt * inv0 * 2) >> 32);
                 a[j] = b[j];
                 b[j] = (int32_t)((uint32_t)tt - (uint32_t)qq * Du);
@@ -1506,37 +1576,6 @@ static bool e1_run(const e1_prog *P, int32_t *I, double *F, int n, int L, struct
             case E1K_LMOD_M: LOOP { uint32_t t = U(ai[i]) * U(bi[i]) + k2; di[i] = (int32_t)(t - MAGQ(t) * D); } break;
             case E1K_LMOD_MC: LOOP { uint32_t t = U(ai[i]) * U(bi[i]) + U(ci[i]) + k2; di[i] = (int32_t)(t - MAGQ(t) * D); } break;
             case E1K_LMOD_C: LOOP { uint32_t t = U(ai[i]) + U(ci[i]) + k2; di[i] = (int32_t)(t - MAGQ(t) * D); } break;
-            case E1K_CHAIN: {
-                /* pasos encadenados con r, l en registros; E1_CB lotes independientes dan paralelismo */
-                const e1_paso *ps = P->pasos + q->k;
-                const int np = q->k2;
-                int32_t *E1_R dl = I + (size_t)q->b * L;
-                for (int i0 = 0; i0 < n; i0 += E1_CB) {
-                    uint32_t r[E1_CB], l[E1_CB];
-                    for (int i = 0; i < E1_CB; i++) { r[i] = U(ai[i0 + i]); l[i] = U(ci[i0 + i]); }
-                    for (int j = 0; j < np; j++) {
-                        const uint32_t kk = ps[j].k2, DD = ps[j].D;
-#if defined(__aarch64__)
-                        const uint32_t mm = ps[j].m;
-#else
-                        const uint64_t mm = ps[j].m;
-#endif
-                        const int ss = (int)ps[j].sh;
-                        for (int i = 0; i < E1_CB; i++) {
-                            uint32_t y = r[i], tt = y * y + l[i] + kk;
-#if defined(__aarch64__)
-                            uint32_t qq = ((uint32_t)(((uint64_t)tt * mm) >> 32)) >> ss;
-#else
-                            uint32_t qq = (uint32_t)(((uint64_t)tt * mm) >> (ss + 32));
-#endif
-                            l[i] = y;
-                            r[i] = tt - qq * DD;
-                        }
-                    }
-                    for (int i = 0; i < E1_CB; i++) { di[i0 + i] = (int32_t)r[i]; dl[i0 + i] = (int32_t)l[i]; }
-                }
-                break;
-            }
             case E1K_CHAINL:
                 if (gpu) {
                     if (!kp_gpu_cadena(gpu, P->pasos + q->k, q->k2, ai, ci, di, I + (size_t)q->b * L, n)) return false;
