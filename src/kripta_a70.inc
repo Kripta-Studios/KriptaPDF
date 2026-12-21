@@ -488,6 +488,7 @@ static void a70_clip_cow(a70_reg *r, bp_gstate *gs, int w, int h) {
         return;
     }
     memcpy(nb, gs->clip_mask, n);
+    if (gs->clip_caja_de == gs->clip_mask) gs->clip_caja_de = nb;
     a70_retire(r, gs->clip_mask, n);
     gs->clip_mask = nb;
 }

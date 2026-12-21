@@ -325,6 +325,10 @@ typedef struct bp_gstate {
 
     uint8_t *clip_mask;
     bool clip_owned;
+    /* Caja [x0, y0, x1, y1) con todos los píxeles vivos de la máscara clip_caja_de; vale si es clip_mask. Los
+     * recortes solo quitan píxeles, así que sigue valiendo después de cualquiera. */
+    int clip_caja[4];
+    const uint8_t *clip_caja_de;
 
     /* Text state */
     char font_name[64];
@@ -369,11 +373,17 @@ static bool bp_gstate_ensure_clip_owned(bp_gstate *gs, int w, int h) {
     size_t sz = (size_t)w * (size_t)h;
     uint8_t *buf = (uint8_t *)malloc(sz);
     if (!buf) return false;
+    bool caja = gs->clip_mask && gs->clip_caja_de == gs->clip_mask;
     if (gs->clip_mask) {
         memcpy(buf, gs->clip_mask, sz);
     } else {
         memset(buf, 255, sz);
+        gs->clip_caja[0] = gs->clip_caja[1] = 0;
+        gs->clip_caja[2] = w;
+        gs->clip_caja[3] = h;
+        caja = true;
     }
+    gs->clip_caja_de = caja ? buf : NULL;
     gs->clip_mask = buf;
     gs->clip_owned = true;
     return true;
@@ -2627,10 +2637,27 @@ static void bp_paint_stroke(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
     }
 }
 
+/* Recorte de K0 sobre la máscara propia de gs; con su caja, por bp_rast_clip_caja si aplica (los mismos bytes). */
+static void bp_recortar_mascara(bp_gstate *gs, const bp_path *path, bool even_odd, int w, int h) {
+    if (gs->clip_caja_de == gs->clip_mask &&
+        bp_rast_clip_caja(path, gs->ctm, even_odd, gs->clip_mask, w, h, gs->clip_caja, true) >= 0) {
+        return;
+    }
+    bp_rast_clip_path(path, gs->ctm, even_odd, gs->clip_mask, w, h);
+}
+
 static void bp_apply_pending_clip(bp_gstate *gs, const bp_path *path, int pending_clip, int w, int h) {
     if (pending_clip == 0 || path->pt_len <= 0) return;
 #ifdef KRIPTA_A70 /* A70 */
-    if (a70_tls) a70_clip_cow(a70_tls, gs, w, h);
+    if (a70_tls) {
+        /* Con A70 no hay lote de C1: un recorte que no quita ningún píxel vivo deja la máscara como está, sin
+         * copiarla para los rellenos encolados. */
+        if (gs->clip_mask && gs->clip_caja_de == gs->clip_mask &&
+            bp_rast_clip_caja(path, gs->ctm, pending_clip == 2, gs->clip_mask, w, h, gs->clip_caja, false) == 0) {
+            return;
+        }
+        a70_clip_cow(a70_tls, gs, w, h);
+    }
 #endif /* A70 */
 #if defined(KRIPTA_C1)
     {
@@ -2650,14 +2677,14 @@ static void bp_apply_pending_clip(bp_gstate *gs, const bp_path *path, int pendin
                     return;
                 }
                 if (cx->lote) bp_c1_vaciar(cx->lote);
-                bp_rast_clip_path(path, gs->ctm, pending_clip == 2, gs->clip_mask, w, h);
+                bp_recortar_mascara(gs, path, pending_clip == 2, w, h);
             }
             return;
         }
     }
 #endif
     if (bp_gstate_ensure_clip_owned(gs, w, h)) {
-        bp_rast_clip_path(path, gs->ctm, pending_clip == 2, gs->clip_mask, w, h);
+        bp_recortar_mascara(gs, path, pending_clip == 2, w, h);
     }
 }
 

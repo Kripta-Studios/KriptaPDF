@@ -2035,6 +2035,81 @@ static bool crecer_act(bp_act_x **xs, int **act, int **otras, int *cap, int act_
     return true;
 }
 
+/* Cobertura de una subfila: sus cortes xs, ya en orden (x, arista), con la vuelta winding a la izquierda de x = 0.
+ * Suma a row_cov la parte cubierta de cada píxel de [lo, hi) y amplía [*min_tx, *max_tx] con los tocados. */
+static inline void barrido_subfila(const bp_act_x *xs, int n_xs, int winding, bool even_odd, int w, int lo, int hi,
+                                   float *row_cov, int *min_tx_io, int *max_tx_io) {
+    int min_tx = *min_tx_io, max_tx = *max_tx_io;
+    bool inside = even_odd ? ((winding & 1) != 0) : (winding != 0);
+    if (n_xs == 0) {
+        if (inside) {
+            min_tx = 0;
+            max_tx = w - 1;
+            for (int px = lo; px < hi; px++) row_cov[px] += 1.0f;
+        }
+        *min_tx_io = min_tx;
+        *max_tx_io = max_tx;
+        return;
+    }
+    double span_x0 = 0.0;
+
+    for (int i = 0; i <= n_xs; i++) {
+        if (i == n_xs) {
+            if (!inside) break;
+            double sx0 = span_x0 < 0.0 ? 0.0 : span_x0;
+            double sx1 = (double)w;
+            if (sx1 > sx0) {
+                int ix0 = (int)floor(sx0);
+                if (ix0 < min_tx) min_tx = ix0;
+                max_tx = w - 1;
+                if (ix0 >= lo && ix0 < hi) {
+                    row_cov[ix0] += (float)((double)(ix0 + 1) - sx0);
+                }
+                for (int px = ix0 + 1 > lo ? ix0 + 1 : lo; px < hi; px++) {
+                    row_cov[px] += 1.0f;
+                }
+            }
+            break;
+        }
+        winding += xs[i].dir;
+        bool now_inside = even_odd ? ((winding & 1) != 0) : (winding != 0);
+        if (!inside && now_inside) {
+            span_x0 = xs[i].x;
+            inside = true;
+        } else if (inside && !now_inside) {
+            double sx0 = span_x0 < 0.0 ? 0.0 : span_x0;
+            double sx1 = xs[i].x > (double)w ? (double)w : xs[i].x;
+            if (sx1 > sx0) {
+                int ix0 = (int)floor(sx0);
+                int ix1 = (int)floor(sx1);
+                if (ix0 < min_tx) min_tx = ix0;
+                int clamp_x1 = ix1 < w ? ix1 : (w - 1);
+                if (clamp_x1 > max_tx) max_tx = clamp_x1;
+
+                if (ix0 == ix1) {
+                    if (ix0 >= lo && ix0 < hi) {
+                        row_cov[ix0] += (float)(sx1 - sx0);
+                    }
+                } else {
+                    if (ix0 >= lo && ix0 < hi) {
+                        row_cov[ix0] += (float)((double)(ix0 + 1) - sx0);
+                    }
+                    int end_full = ix1 < hi ? ix1 : hi;
+                    for (int px = ix0 + 1 > lo ? ix0 + 1 : lo; px < end_full; px++) {
+                        row_cov[px] += 1.0f;
+                    }
+                    if (ix1 >= lo && ix1 < hi) {
+                        row_cov[ix1] += (float)(sx1 - (double)ix1);
+                    }
+                }
+            }
+            inside = false;
+        }
+    }
+    *min_tx_io = min_tx;
+    *max_tx_io = max_tx;
+}
+
 static void *scanline_fill_worker(void *arg) {
     scanline_fill_task *t = (scanline_fill_task *)arg;
     int w = t->w;
@@ -2113,75 +2188,12 @@ static void *scanline_fill_worker(void *arg) {
                 otras[n_otras++] = act[i];
             }
 
-            bool inside = t->even_odd ? ((winding & 1) != 0) : (winding != 0);
-            if (n_xs == 0) {
-                if (inside) {
-                    min_tx = 0;
-                    max_tx = w - 1;
-                    for (int px = 0; px < w; px++) row_cov[px] += 1.0f;
-                }
-                continue;
+            if (n_xs > 0) {
+                sort_act_x(xs, n_xs);
+                for (int i = 0; i < n_xs; i++) act[i] = xs[i].e;
+                memcpy(act + n_xs, otras, (size_t)n_otras * sizeof(int));
             }
-
-            sort_act_x(xs, n_xs);
-            for (int i = 0; i < n_xs; i++) act[i] = xs[i].e;
-            memcpy(act + n_xs, otras, (size_t)n_otras * sizeof(int));
-
-            double span_x0 = 0.0;
-
-            for (int i = 0; i <= n_xs; i++) {
-                if (i == n_xs) {
-                    if (!inside) break;
-                    double sx0 = span_x0 < 0.0 ? 0.0 : span_x0;
-                    double sx1 = (double)w;
-                    if (sx1 > sx0) {
-                        int ix0 = (int)floor(sx0);
-                        if (ix0 < min_tx) min_tx = ix0;
-                        max_tx = w - 1;
-                        if (ix0 >= 0 && ix0 < w) {
-                            row_cov[ix0] += (float)((double)(ix0 + 1) - sx0);
-                        }
-                        for (int px = ix0 + 1; px < w; px++) {
-                            row_cov[px] += 1.0f;
-                        }
-                    }
-                    break;
-                }
-                winding += xs[i].dir;
-                bool now_inside = t->even_odd ? ((winding & 1) != 0) : (winding != 0);
-                if (!inside && now_inside) {
-                    span_x0 = xs[i].x;
-                    inside = true;
-                } else if (inside && !now_inside) {
-                    double sx0 = span_x0 < 0.0 ? 0.0 : span_x0;
-                    double sx1 = xs[i].x > (double)w ? (double)w : xs[i].x;
-                    if (sx1 > sx0) {
-                        int ix0 = (int)floor(sx0);
-                        int ix1 = (int)floor(sx1);
-                        if (ix0 < min_tx) min_tx = ix0;
-                        int clamp_x1 = ix1 < w ? ix1 : (w - 1);
-                        if (clamp_x1 > max_tx) max_tx = clamp_x1;
-
-                        if (ix0 == ix1) {
-                            if (ix0 >= 0 && ix0 < w) {
-                                row_cov[ix0] += (float)(sx1 - sx0);
-                            }
-                        } else {
-                            if (ix0 >= 0 && ix0 < w) {
-                                row_cov[ix0] += (float)((double)(ix0 + 1) - sx0);
-                            }
-                            int end_full = ix1 < w ? ix1 : w;
-                            for (int px = ix0 + 1; px < end_full; px++) {
-                                row_cov[px] += 1.0f;
-                            }
-                            if (ix1 >= 0 && ix1 < w) {
-                                row_cov[ix1] += (float)(sx1 - (double)ix1);
-                            }
-                        }
-                    }
-                    inside = false;
-                }
-            }
+            barrido_subfila(xs, n_xs, winding, t->even_odd, w, 0, w, row_cov, &min_tx, &max_tx);
         }
 
         /* Retire edges ending at or before y + 1 */
@@ -2645,6 +2657,146 @@ void bp_rast_clip_path(const bp_path *path, bp_mat ctm, bool even_odd,
     scanline_fill_worker(&t);
     free(edges);
     free(left_w);
+}
+
+/* bp_rast_clip_caja: hasta este número de aristas verticales (un rectángulo de ejes deja dos). */
+#define CAJA_MAX_ARISTAS 8
+
+/* Añade y, llevado a [lo, hi], a la lista f. */
+static void caja_anadir(int *f, int *nf, int y, int lo, int hi) {
+    if (y < lo) y = lo;
+    if (y > hi) y = hi;
+    f[(*nf)++] = y;
+}
+
+static int cmp_int(const void *a, const void *b) {
+    int x = *(const int *)a, y = *(const int *)b;
+    return (x > y) - (x < y);
+}
+
+/* Ver bp_internal.h. Los píxeles fuera de la caja ya son 0, así que basta mirar la caja; dentro, la cobertura de un
+ * rectángulo de ejes solo cambia en unas pocas filas y columnas. */
+int bp_rast_clip_caja(const bp_path *path, bp_mat ctm, bool even_odd, uint8_t *mask, int w, int h, int caja[4],
+                      bool aplicar) {
+    int bx0 = caja[0] > 0 ? caja[0] : 0, by0 = caja[1] > 0 ? caja[1] : 0;
+    int bx1 = caja[2] < w ? caja[2] : w, by1 = caja[3] < h ? caja[3] : h;
+    if (!mask || w <= 0 || h <= 0 || bx0 >= bx1 || by0 >= by1) {
+        caja[0] = caja[1] = caja[2] = caja[3] = 0;
+        return 0;
+    }
+    if (!path || path->sub_len == 0) return -1;
+    int ne = 0, y0 = 0, y1 = 0;
+    int *left_w = NULL;
+    bp_edge *edges = build_clipped_edges(path, ctm, w, h, &ne, &y0, &y1, &left_w);
+    if ((!edges && !left_w) || y0 >= y1) ne = y0 = y1 = 0; /* nada vivo: como bp_rast_clip_path, todo a 0 */
+    bool vale = ne <= CAJA_MAX_ARISTAS;
+    for (int i = 0; vale && i < ne; i++) vale = edges[i].dx_dy == 0.0f;
+    float *row_cov = vale ? (float *)calloc((size_t)w, sizeof(float)) : NULL;
+    /* Filas donde puede cambiar la cobertura: las de la caja y las del recorte, la de ymin y la de ymax de cada
+     * arista (con su siguiente) y las de un cambio de la vuelta a la izquierda. Entre dos seguidas, todas las filas
+     * tienen las mismas subfilas activas y la misma vuelta: la cobertura es la misma. */
+    int nf_max = 4 + 4 * ne + (left_w ? 2 * (by1 - by0) : 0);
+    int *f = vale && row_cov ? (int *)malloc((size_t)nf_max * sizeof(int)) : NULL;
+    if (!f) {
+        free(row_cov);
+        free(edges);
+        free(left_w);
+        return -1;
+    }
+    int nf = 0;
+    caja_anadir(f, &nf, by0, by0, by1);
+    caja_anadir(f, &nf, by1, by0, by1);
+    caja_anadir(f, &nf, y0, by0, by1);
+    caja_anadir(f, &nf, y1, by0, by1);
+    for (int i = 0; i < ne; i++) {
+        int a = (int)floorf(edges[i].ymin), b = (int)floorf(bp_edge_ymax(&edges[i]));
+        caja_anadir(f, &nf, a, by0, by1);
+        caja_anadir(f, &nf, a + 1, by0, by1);
+        caja_anadir(f, &nf, b, by0, by1);
+        caja_anadir(f, &nf, b + 1, by0, by1);
+    }
+    if (left_w) {
+        for (int y = by0 + 1; y < by1; y++) {
+            if (y > y0 && y < y1 && memcmp(&left_w[(y - 1) * 4], &left_w[y * 4], 4 * sizeof(int)) != 0) {
+                caja_anadir(f, &nf, y, by0, by1);
+            }
+        }
+    }
+    qsort(f, (size_t)nf, sizeof(int), cmp_int);
+
+    static const double sub_off[4] = {0.125, 0.375, 0.625, 0.875};
+    bp_act_x xs[4][CAJA_MAX_ARISTAS];
+    int nxs[4], wnd[4];
+    int cx[4 * 2 * CAJA_MAX_ARISTAS + 4];
+    int cambia = 0, kx0 = bx1, kx1 = bx0, ky0 = by1, ky1 = by0;
+    for (int k = 0; k + 1 < nf; k++) {
+        int ra = f[k], rb = f[k + 1];
+        if (ra >= rb) continue;
+        /* Cortes de las cuatro subfilas de la fila ra, como en scanline_fill_worker. */
+        bool viva = ra >= y0 && ra < y1;
+        int nc = 0;
+        cx[nc++] = bx0;
+        cx[nc++] = bx1;
+        for (int sub = 0; viva && sub < 4; sub++) {
+            double ys = (double)ra + sub_off[sub];
+            wnd[sub] = left_w ? left_w[ra * 4 + sub] : 0;
+            nxs[sub] = 0;
+            for (int i = 0; i < ne; i++) {
+                const bp_edge *e = &edges[i];
+                if (!(e->ymin <= ys && ys < bp_edge_ymax(e))) continue;
+                double ex = e->x0; /* dx_dy == 0: el corte de la subfila es x0 */
+                if (ex <= 0.0) {
+                    wnd[sub] += bp_edge_dir(e);
+                } else if (ex < (double)w) {
+                    xs[sub][nxs[sub]++] = (bp_act_x){(float)ex, bp_edge_dir(e), i};
+                    int c = (int)floor((double)(float)ex);
+                    caja_anadir(cx, &nc, c, bx0, bx1);
+                    caja_anadir(cx, &nc, c + 1, bx0, bx1);
+                }
+            }
+            sort_act_x(xs[sub], nxs[sub]);
+        }
+        /* Entre dos cortes seguidos la cobertura es la misma: basta la del primer píxel de cada tramo. Los píxeles
+         * con cobertura < 0,5 mueren en las filas [ra, rb). */
+        qsort(cx, (size_t)nc, sizeof(int), cmp_int);
+        for (int c = 0; c + 1 < nc; c++) {
+            int a = cx[c], b = cx[c + 1];
+            if (a >= b) continue;
+            int mn = w, mx = -1;
+            for (int sub = 0; viva && sub < 4; sub++) {
+                barrido_subfila(xs[sub], nxs[sub], wnd[sub], even_odd, w, a, a + 1, row_cov, &mn, &mx);
+            }
+            bool muere = row_cov[a] * 0.25f < 0.5f;
+            row_cov[a] = 0.0f;
+            if (!muere) {
+                if (a < kx0) kx0 = a;
+                if (b > kx1) kx1 = b;
+                if (ra < ky0) ky0 = ra;
+                if (rb > ky1) ky1 = rb;
+                continue;
+            }
+            for (int y = ra; y < rb && (aplicar || !cambia); y++) {
+                uint8_t *m = mask + (size_t)y * (size_t)w;
+                if (aplicar) {
+                    memset(m + a, 0, (size_t)(b - a));
+                } else {
+                    for (int x = a; x < b && !cambia; x++) cambia = m[x] != 0;
+                }
+            }
+        }
+    }
+    free(f);
+    free(row_cov);
+    free(edges);
+    free(left_w);
+    if (aplicar) cambia = 1;
+    else if (cambia) return 1; /* la caja de lo que queda vivo vale cuando se aplique */
+    if (kx0 >= kx1 || ky0 >= ky1) kx0 = ky0 = kx1 = ky1 = 0;
+    caja[0] = kx0;
+    caja[1] = ky0;
+    caja[2] = kx1;
+    caja[3] = ky1;
+    return cambia;
 }
 
 #if defined(KRIPTA_B2) && defined(KRIPTA_V4P)

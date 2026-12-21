@@ -794,6 +794,12 @@ void bp_rast_fill_path(const bp_path *path, bp_mat ctm, bool even_odd,
                        const uint8_t *clip_mask, bp_surface *surf, int num_threads);
 void bp_rast_clip_path(const bp_path *path, bp_mat ctm, bool even_odd,
                        uint8_t *clip_mask, int w, int h);
+/* El recorte de bp_rast_clip_path (los mismos bytes) cuando todas sus aristas son verticales (rectángulos de los
+ * ejes del dispositivo), sobre una máscara cuyos píxeles vivos están todos en caja [x0, y0, x1, y1): solo trabaja
+ * en la caja, por tramos de filas iguales. -1: no aplica; 0: la máscara no cambia; 1: cambia (con aplicar, ya
+ * escrita). Con 0, o con 1 y aplicar, la caja pasa a ser la de lo que puede quedar vivo. */
+int bp_rast_clip_caja(const bp_path *path, bp_mat ctm, bool even_odd, uint8_t *mask, int w, int h, int caja[4],
+                      bool aplicar);
 #if defined(KRIPTA_B2) && defined(KRIPTA_V4P)
 /* B2: la misma máscara, con las filas en bandas en el grupo de V4P. */
 void bp_b2_clip_path_par(const bp_path *path, bp_mat ctm, bool even_odd,
