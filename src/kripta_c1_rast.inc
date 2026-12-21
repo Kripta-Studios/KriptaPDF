@@ -583,11 +583,31 @@ static void c1_subfilas(const bp_edge *edges, const int *act, int act_len, const
 
 /* ---------------------------------------------------------------- fila: efectos */
 
-static inline void c1_px_opaco(float *d, const float *rgb) {
-    d[0] = rgb[0];
-    d[1] = rgb[1];
-    d[2] = rgb[2];
-    d[3] = 1.0f;
+/* Los píxeles [a, b) de la fila d pasan a ser opacos de color rgb. Va por memcmp y memcpy de tramos enteros:
+ * si ya lo son (repintar del mismo color) solo se leen, y si no, el primero se copia doblando. */
+static void c1_tramo_opaco(float *d, int a, int b, const float *rgb) {
+    if (a >= b) return;
+    const float v[4] = {rgb[0], rgb[1], rgb[2], 1.0f};
+    float *p = d + (size_t)a * 4u;
+    size_t n = (size_t)(b - a);
+    if (memcmp(p, v, sizeof v) == 0 && (n == 1 || memcmp(p, p + 4, (n - 1) * sizeof v) == 0)) return;
+    memcpy(p, v, sizeof v);
+    for (size_t hecho = 1; hecho < n;) {
+        size_t k = hecho < n - hecho ? hecho : n - hecho;
+        memcpy(p + hecho * 4u, p, k * sizeof v);
+        hecho += k;
+    }
+}
+
+/* Los píxeles vivos (m != 0) de [a, b), opacos de color rgb, por tramos seguidos. */
+static void c1_vivos_opacos(float *d, const uint8_t *m, int a, int b, const float *rgb) {
+    while (a < b) {
+        while (a < b && !m[a]) a++;
+        const uint8_t *z = a < b ? memchr(m + a, 0, (size_t)(b - a)) : NULL;
+        int e = z ? (int)(z - m) : b;
+        c1_tramo_opaco(d, a, e, rgb);
+        a = e;
+    }
 }
 
 /* Área viva de [px, px + 1) (0..1): la parte de cada tramo dentro del píxel, sumada en el orden de las
@@ -618,6 +638,14 @@ static inline void c1_llenos(const float *xl, const float *xr, int *fa, int *fb)
         *fa = ca;
         *fb = fl;
     }
+}
+
+/* Píxeles llenos de la fila dentro de su vano [lx0, lx1): [*fa, *fb); sin ninguno, *fa = *fb = lx1. */
+static inline void c1_llenos_vano(const c1_fila *f, int *fa, int *fb) {
+    c1_llenos(f->xl, f->xr, fa, fb);
+    if (*fa < f->lx0) *fa = f->lx0;
+    if (*fb > f->lx1) *fb = f->lx1;
+    if (*fa >= *fb) *fa = *fb = f->lx1;
 }
 
 /* Relleno pendiente de la fila y (NULL: ninguno). */
@@ -719,15 +747,16 @@ static void c1_escribir_vivo(bp_c1_lote *l, int y, const float *rgb) {
     float *d = l->rgba + (size_t)y * (size_t)l->w * 4u;
     c1_v4 dif = c1_dif(rgb, f->m);
     int fa, fb;
-    c1_llenos(f->xl, f->xr, &fa, &fb);
+    c1_llenos_vano(f, &fa, &fb);
     for (int px = f->lx0; px < f->lx1; px++) {
-        if (!m[px]) continue;
-        if (px >= fa && px < fb) {
-            c1_px_opaco(&d[(size_t)px * 4u], rgb);
-        } else {
-            float a = c1_area(f->xl, f->xr, px);
-            if (a > 0.0f) c1_depositar(&d[(size_t)px * 4u], dif, a);
+        if (px == fa) {
+            c1_vivos_opacos(d, m, fa, fb, rgb);
+            px = fb - 1;
+            continue;
         }
+        if (!m[px]) continue;
+        float a = c1_area(f->xl, f->xr, px);
+        if (a > 0.0f) c1_depositar(&d[(size_t)px * 4u], dif, a);
     }
 }
 
@@ -829,15 +858,16 @@ static void c1_unificar(bp_c1_lote *l, int y, const float *rgb, long long seq) {
     const uint8_t *m = l->mask + (size_t)y * (size_t)l->w;
     float *d = l->rgba + (size_t)y * (size_t)l->w * 4u;
     int fa, fb;
-    c1_llenos(f->xl, f->xr, &fa, &fb);
+    c1_llenos_vano(f, &fa, &fb);
     for (int px = f->lx0; px < f->lx1; px++) {
-        if (!m[px]) continue;
-        if (px >= fa && px < fb) {
-            c1_px_opaco(&d[(size_t)px * 4u], rgb);
-        } else {
-            composite_straight_px(&d[(size_t)px * 4u], rgb[0], rgb[1], rgb[2], c1_area(f->xl, f->xr, px),
-                                  BP_BM_NORMAL);
+        if (px == fa) {
+            c1_vivos_opacos(d, m, fa, fb, rgb);
+            px = fb - 1;
+            continue;
         }
+        if (!m[px]) continue;
+        composite_straight_px(&d[(size_t)px * 4u], rgb[0], rgb[1], rgb[2], c1_area(f->xl, f->xr, px),
+                              BP_BM_NORMAL);
     }
     f->m[0] = rgb[0];
     f->m[1] = rgb[1];
