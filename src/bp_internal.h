@@ -790,6 +790,22 @@ static inline void bp_path_rect(bp_path *p, double x, double y, double w, double
     p->has_cur = true;
 }
 
+/* ISO 32000-1, 8.5.3.2 (operador S): un subcamino degenerado, un punto cerrado o dos o más puntos en las
+ * mismas coordenadas, solo se pinta con remate redondo (un círculo de diámetro igual al grosor); con remate
+ * plano o cuadrado no se pinta, porque su orientación no está determinada. «Mismas coordenadas» es igualdad
+ * exacta de los puntos guardados, en el espacio de usuario: dos puntos distintos, por poco que difieran, dan
+ * un segmento con orientación y se trazan como siempre. Un subcamino abierto de un solo punto (un m suelto)
+ * no es degenerado y no pinta. */
+static inline bool bp_sub_degenerado(const bp_path *p, const bp_subpath *sub) {
+    int cnt = BP_SUB_COUNT(sub);
+    if (cnt < 2 && !(cnt == 1 && BP_SUB_CLOSED(sub))) return false;
+    const bp_pt *q = p->pts + sub->start;
+    for (int i = 1; i < cnt; i++) {
+        if (q[i].x != q[0].x || q[i].y != q[0].y) return false;
+    }
+    return true;
+}
+
 /* Blending & Surface helpers */
 bp_blend_mode bp_parse_blend_mode(const bp_val *v);
 void bp_blend_rgb(bp_blend_mode bm, float br, float bg, float bb,

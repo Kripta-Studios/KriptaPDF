@@ -3379,6 +3379,7 @@ typedef struct bp_rect_batch {
     int surf_h;
     int len;
     int cap;
+    int degenerados; /* rectángulos de anchura y altura 0 (bp_rect_batch_push) */
     bp_mat ctm;
     int8_t *sentidos;  /* sentido de recorrido de cada caja en el espacio de usuario: 1 antihorario, -1 horario */
     int sent_cap;
@@ -3406,7 +3407,15 @@ static void bp_rect_batch_promote_f32(bp_rect_batch *rb) {
     rb->use_f32 = true;
 }
 
-static void bp_rect_batch_push(bp_rect_batch *rb, float x0, float y0, float x1, float y1, int sentido) {
+/* ¿Los cuatro vértices de un rectángulo detectado en `m l l l h` son el mismo punto? */
+static inline bool bp_cuatro_iguales(const double *x, const double *y) {
+    return x[1] == x[0] && x[2] == x[0] && x[3] == x[0] && y[1] == y[0] && y[2] == y[0] && y[3] == y[0];
+}
+
+/* degenerado: el subcamino que sustituye tiene sus cuatro puntos en las mismas coordenadas (bp_sub_degenerado).
+ * Pinta como relleno o recorte (área nula), pero no como trazo: con alguno en el lote, el trazo va a K0. */
+static void bp_rect_batch_push(bp_rect_batch *rb, float x0, float y0, float x1, float y1, int sentido,
+                               bool degenerado) {
     if (isnan(x0) || isnan(y0) || isnan(x1) || isnan(y1)) return; /* no cubre nada (bp_rect_batch_add_box_cov) */
     if (rb->len == rb->sent_cap) {
         int ncap = rb->sent_cap ? rb->sent_cap * 2 : 64;
@@ -3447,6 +3456,7 @@ static void bp_rect_batch_push(bp_rect_batch *rb, float x0, float y0, float x1, 
             (uint16_t)((y1 + BP_RB_BIAS) * BP_RB_SCALE + 0.5f)
         };
     }
+    if (degenerado) rb->degenerados++;
 }
 
 static inline void bp_rect_batch_get(const bp_rect_batch *rb, int i,
@@ -3526,6 +3536,7 @@ static void bp_rect_batch_flush_trazo(bp_rect_batch *rb, bp_path *path, bool rec
         }
     }
     rb->len = 0;
+    rb->degenerados = 0;
 }
 
 /* Las comparaciones van negadas para que un NaN en cualquier límite descarte la caja: convertirlo a int es
@@ -3654,6 +3665,7 @@ static bool bp_rect_batch_paint_fill(const bp_rect_batch *rb, const bp_gstate *g
 }
 
 static bool bp_rect_batch_paint_stroke(const bp_rect_batch *rb, const bp_gstate *gs, bp_surface *surf) {
+    if (rb->degenerados > 0) return false; /* 8.5.3.2: K0 decide qué pinta cada subcamino degenerado */
 #ifdef KRIPTA_A70 /* A70 */
     if (a70_tls) return a70_try_rects(a70_tls, rb, gs, surf, true);
 #endif /* A70 */
@@ -4088,7 +4100,8 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                         break;
                     }
                     if (path.pt_len == 0 && bp_rect_batch_admite(&rbatch, &gs->ctm)) {
-                        bp_rect_batch_push(&rbatch, (float)dx0, (float)dy0, (float)dx1, (float)dy1, w * h < 0.0 ? -1 : 1);
+                        bp_rect_batch_push(&rbatch, (float)dx0, (float)dy0, (float)dx1, (float)dy1,
+                                           w * h < 0.0 ? -1 : 1, w == 0.0 && h == 0.0);
                         break;
                     }
                 }
@@ -4140,7 +4153,8 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                         break;
                     }
                     if (bp_rect_batch_admite(&rbatch, &gs->ctm)) {
-                        bp_rect_batch_push(&rbatch, (float)dx0, (float)dy0, (float)dx1, (float)dy1, sentido);
+                        bp_rect_batch_push(&rbatch, (float)dx0, (float)dy0, (float)dx1, (float)dy1,
+                                           sentido, bp_cuatro_iguales(stag_x, stag_y));
                         break;
                     }
                     bp_rect_batch_flush_to_path(&rbatch, &path);
@@ -4168,6 +4182,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                 (gs->fill_alpha <= 1e-7f || bp_rect_batch_paint_fill(&rbatch, gs, surf))) {
 #endif /* K42 */
                 rbatch.len = 0;
+                rbatch.degenerados = 0;
                 break;
             }
             if (stag_n >= 3 && path.pt_len == 0 && rbatch.len == 0 && pending_clip == 0 &&
@@ -4250,6 +4265,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                 (gs->stroke_alpha <= 1e-7f || bp_rect_batch_paint_stroke(&rbatch, gs, surf))) {
 #endif /* K42 */
                 rbatch.len = 0;
+                rbatch.degenerados = 0;
                 break;
             }
             bp_rect_batch_flush_trazo(&rbatch, &path, pending_clip != 0);
@@ -5019,7 +5035,8 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
                     return;
                 }
                 if (ctx->path.pt_len == 0 && bp_rect_batch_admite(&ctx->rbatch, &gs->ctm)) {
-                    bp_rect_batch_push(&ctx->rbatch, (float)dx0, (float)dy0, (float)dx1, (float)dy1, w * h < 0.0 ? -1 : 1);
+                    bp_rect_batch_push(&ctx->rbatch, (float)dx0, (float)dy0, (float)dx1, (float)dy1,
+                                       w * h < 0.0 ? -1 : 1, w == 0.0 && h == 0.0);
                     return;
                 }
             }
@@ -5070,7 +5087,8 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
                     return;
                 }
                 if (bp_rect_batch_admite(&ctx->rbatch, &gs->ctm)) {
-                    bp_rect_batch_push(&ctx->rbatch, (float)dx0, (float)dy0, (float)dx1, (float)dy1, sentido);
+                    bp_rect_batch_push(&ctx->rbatch, (float)dx0, (float)dy0, (float)dx1, (float)dy1,
+                                       sentido, bp_cuatro_iguales(ctx->stag_x, ctx->stag_y));
                     return;
                 }
                 bp_rect_batch_flush_to_path(&ctx->rbatch, &ctx->path);
@@ -5091,6 +5109,7 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
         if (ctx->stag_n == 0 && ctx->rbatch.len > 0 && ctx->path.pt_len == 0 && ctx->pending_clip == 0 && !ctx->rbatch.mixto &&
             (gs->fill_alpha <= 1e-7f || bp_rect_batch_paint_fill(&ctx->rbatch, gs, ctx->surf))) {
             ctx->rbatch.len = 0;
+            ctx->rbatch.degenerados = 0;
             return;
         }
         if (ctx->rbatch.len > 0) bp_rect_batch_flush_to_path(&ctx->rbatch, &ctx->path);
@@ -5109,6 +5128,7 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
         if (ctx->stag_n == 0 && ctx->rbatch.len > 0 && ctx->path.pt_len == 0 && ctx->pending_clip == 0 &&
             (gs->stroke_alpha <= 1e-7f || bp_rect_batch_paint_stroke(&ctx->rbatch, gs, ctx->surf))) {
             ctx->rbatch.len = 0;
+            ctx->rbatch.degenerados = 0;
             return;
         }
         bp_rect_batch_flush_trazo(&ctx->rbatch, &ctx->path, ctx->pending_clip != 0);
@@ -6128,7 +6148,8 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                         break;
                     }
                     if (ctx->path.pt_len == 0 && bp_rect_batch_admite(&ctx->rbatch, &gs->ctm)) {
-                        bp_rect_batch_push(&ctx->rbatch, (float)dx0, (float)dy0, (float)dx1, (float)dy1, w * h < 0.0 ? -1 : 1);
+                        bp_rect_batch_push(&ctx->rbatch, (float)dx0, (float)dy0, (float)dx1, (float)dy1,
+                                           w * h < 0.0 ? -1 : 1, w == 0.0 && h == 0.0);
                         break;
                     }
                 }
@@ -6179,7 +6200,8 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                         break;
                     }
                     if (bp_rect_batch_admite(&ctx->rbatch, &gs->ctm)) {
-                        bp_rect_batch_push(&ctx->rbatch, (float)dx0, (float)dy0, (float)dx1, (float)dy1, sentido);
+                        bp_rect_batch_push(&ctx->rbatch, (float)dx0, (float)dy0, (float)dx1, (float)dy1,
+                                           sentido, bp_cuatro_iguales(ctx->stag_x, ctx->stag_y));
                         break;
                     }
                     bp_rect_batch_flush_to_path(&ctx->rbatch, &ctx->path);
@@ -6200,6 +6222,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
             if (ctx->stag_n == 0 && ctx->rbatch.len > 0 && ctx->path.pt_len == 0 && ctx->pending_clip == 0 && !ctx->rbatch.mixto &&
                 (gs->fill_alpha <= 1e-7f || bp_rect_batch_paint_fill(&ctx->rbatch, gs, ctx->surf))) {
                 ctx->rbatch.len = 0;
+                ctx->rbatch.degenerados = 0;
                 break;
             }
             if (ctx->stag_n >= 3 && ctx->path.pt_len == 0 && ctx->rbatch.len == 0 && ctx->pending_clip == 0 &&
@@ -6273,6 +6296,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
             if (ctx->stag_n == 0 && ctx->rbatch.len > 0 && ctx->path.pt_len == 0 && ctx->pending_clip == 0 &&
                 (gs->stroke_alpha <= 1e-7f || bp_rect_batch_paint_stroke(&ctx->rbatch, gs, ctx->surf))) {
                 ctx->rbatch.len = 0;
+                ctx->rbatch.degenerados = 0;
                 break;
             }
             bp_rect_batch_flush_trazo(&ctx->rbatch, &ctx->path, ctx->pending_clip != 0);

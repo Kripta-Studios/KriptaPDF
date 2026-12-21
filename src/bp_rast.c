@@ -2746,15 +2746,14 @@ static void *stroke_path_worker(void *arg) {
             continue;
         }
 
-        if (cnt == 1) {
-            if (closed && t->line_cap != 0) {
-                raster_aa_segment(t->surf, t->clip_mask, NULL, 0, 0, 0,
-                                  dpts[0], dpts[0], t->half_w, t->line_cap,
-                                  t->band_y0, t->band_y1,
-                                  t->r, t->g, t->b, t->eff_a, t->bm);
+        if (bp_sub_degenerado(path, sub)) { /* 8.5.3.2: solo con remate redondo, un círculo */
+            if (t->line_cap == 1) {
+                raster_aa_disk(t->surf, t->clip_mask, NULL, 0, 0, 0, dpts[0].x, dpts[0].y, t->half_w,
+                               t->band_y0, t->band_y1, t->r, t->g, t->b, t->eff_a, t->bm);
             }
             continue;
         }
+        if (cnt == 1) continue;
 
         int n_segs = closed ? cnt : (cnt - 1);
         /* For closed paths, suppress end caps at vertices; for open paths, apply caps at endpoints */
@@ -3010,6 +3009,12 @@ void bp_rast_stroke_path(const bp_path *path, bp_mat ctm,
         bp_pt p0, p1;
         bp_mat_apply(ctm, sp0.x, sp0.y, &p0.x, &p0.y);
         bp_mat_apply(ctm, sp1.x, sp1.y, &p1.x, &p1.y);
+        if (bp_sub_degenerado(path, &path->subs[0])) {
+            if (line_cap == 1) {
+                raster_aa_disk(surf, clip_mask, NULL, 0, 0, 0, p0.x, p0.y, half_w, 0, surf->h, r, g, b, eff_a, bm);
+            }
+            return;
+        }
         raster_aa_segment(surf, clip_mask, NULL, 0, 0, 0,
                           p0, p1, half_w, line_cap, 0, surf->h,
                           r, g, b, eff_a, bm);
@@ -3048,14 +3053,14 @@ void bp_rast_stroke_path(const bp_path *path, bp_mat ctm,
                         bp_mat_apply(ctm, path->pts[sub->start + i].x,
                                      path->pts[sub->start + i].y, &dpts[i].x, &dpts[i].y);
                     }
-                    if (cnt == 1) {
-                        if (closed && line_cap != 0) {
-                            raster_aa_segment(surf, clip_mask, cov_buf, bx0, by0, bw,
-                                              dpts[0], dpts[0], half_w, line_cap, by0, by1,
-                                              r, g, b, eff_a, bm);
+                    if (bp_sub_degenerado(path, sub)) {
+                        if (line_cap == 1) {
+                            raster_aa_disk(surf, clip_mask, cov_buf, bx0, by0, bw, dpts[0].x, dpts[0].y, half_w,
+                                           by0, by1, r, g, b, eff_a, bm);
                         }
                         continue;
                     }
+                    if (cnt == 1) continue;
                     int n_segs = closed ? cnt : (cnt - 1);
                     for (int i = 0; i < n_segs; i++) {
                         bp_pt p0 = dpts[i];
@@ -3276,6 +3281,13 @@ bool bp_a70_stroke_band(const bp_path *path, bp_mat ctm,
         bp_pt p0, p1;
         bp_mat_apply(ctm, sp0.x, sp0.y, &p0.x, &p0.y);
         bp_mat_apply(ctm, sp1.x, sp1.y, &p1.x, &p1.y);
+        if (bp_sub_degenerado(path, &path->subs[0])) {
+            if (line_cap == 1) {
+                raster_aa_disk(surf, clip_mask, NULL, 0, 0, 0, p0.x, p0.y, half_w, band_y0, band_y1,
+                               r, g, b, eff_a, bm);
+            }
+            return true;
+        }
         raster_aa_segment(surf, clip_mask, NULL, 0, 0, 0,
                           p0, p1, half_w, line_cap, band_y0, band_y1,
                           r, g, b, eff_a, bm);
