@@ -6685,7 +6685,7 @@ static int bp_try_exec_content_stream_parallel(bp_doc *doc, bp_arena *arena,
     bp_puntos_iniciar(&ctx->puntos, surf);
 #ifdef KRIPTA_A70 /* A70 */
     a70_reg *a70r = (depth == 0) ? a70_start(doc, surf, num_threads, (uint64_t)len) : NULL;
-    ctx->puntos.a70 = a70r;
+    a70_puntos_destino(&ctx->puntos, a70r);
 #endif /* A70 */
 
     bp_par_flate_opts o;
@@ -7031,7 +7031,7 @@ static int bp_k5_exec_multi(bp_doc *doc, bp_arena *arena, const bp_val **stms, i
     for (int i = 0; i < nseg; i++) a70_bytes += segs[i].len;
     a70_reg *a70r = a70_start(doc, surf, num_threads, a70_bytes);
     bp_puntos_iniciar(&ctx->puntos, surf);
-    ctx->puntos.a70 = a70r;
+    a70_puntos_destino(&ctx->puntos, a70r);
 
     for (int i = 0; i < nseg && !k->fatal; i++) {
         const bp_cr_seg *sg = &segs[i];

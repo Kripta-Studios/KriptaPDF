@@ -10,10 +10,10 @@
  * compone una vez al cerrarse. Se cierra ante todo operador que no esté en bp_op_inocuo (o un `S` con el lote de
  * rectángulos, que pinta en su sitio), ante un trazo que no siga la racha, ante un `Q` que libera un recorte, al
  * aplicar un recorte pendiente y al acabar el contenido; el mismo criterio en el intérprete general y en la
- * repetición pbin, para que las rachas, y con ellas los píxeles, sean las mismas por las dos rutas. Con el
- * registro A70 activo no hay racha (los trabajadores de banda pintan la superficie mientras el coordinador sigue).
- * Con alfa menor que 1 o otro modo de mezcla no hay unión: cada punto va a K0, que lo compone solo
- * (raster_punto).
+ * repetición pbin, para que las rachas, y con ellas los píxeles, sean las mismas por todas las rutas. Con el
+ * registro A70 activo los centros se encolan y cada trabajador de banda compone la racha en sus filas
+ * (a70_puntos_destino, kripta_a70.inc). Con alfa menor que 1 o otro modo de mezcla no hay unión: cada punto va a
+ * K0, que lo compone solo (raster_punto).
  * Memoria: la racha se cierra (se compone) y sigue cuando llega a BP_PUNTOS_MAX_TESELAS teselas distintas; las
  * teselas se cuentan sobre toda la superficie, igual en todas las rutas. */
 
@@ -39,9 +39,10 @@ static inline bool bp_op_inocuo(uint32_t op) {
     }
 }
 
-typedef struct bp_puntos_lote {
+struct a70_reg;
+typedef struct bp_puntos_lote bp_puntos_lote;
+struct bp_puntos_lote {
     bp_surface *surf;
-    struct a70_reg *a70;   /* intérprete con registro A70: sin racha */
     bool abierta;
     const uint8_t *clip;   /* pintura de la racha */
     float r, g, b;
@@ -50,7 +51,11 @@ typedef struct bp_puntos_lote {
     uint8_t *marca;
     int *tocadas, n_tocadas;
     bp_puntos_plano plano;
-} bp_puntos_lote;
+    /* Con a70, los puntos y el cierre de la racha van a la cola de los trabajadores de banda en vez de al plano. */
+    struct a70_reg *a70;
+    void (*a70_poner)(struct a70_reg *r, bp_puntos_lote *l, float fx, float fy);
+    void (*a70_cerrar)(struct a70_reg *r);
+};
 
 /* La racha del intérprete que se ejecuta en este hilo (cada intérprete fija la suya y repone la anterior). */
 static _Thread_local bp_puntos_lote *bp_puntos_tls;
@@ -66,7 +71,8 @@ static void bp_puntos_iniciar(bp_puntos_lote *l, bp_surface *surf) {
 /* Compone la racha abierta (o cierra la encolada). */
 static void bp_puntos_cerrar(bp_puntos_lote *l) {
     if (!l->abierta) return;
-    bp_puntos_plano_componer(&l->plano);
+    if (l->a70) l->a70_cerrar(l->a70);
+    else bp_puntos_plano_componer(&l->plano);
     for (int k = 0; k < l->n_tocadas; k++) l->marca[l->tocadas[k]] = 0;
     l->n_tocadas = 0;
     l->abierta = false;
@@ -93,7 +99,7 @@ static inline void bp_puntos_antes_op(bp_puntos_lote *l, uint32_t op, int rb_len
 /* ¿Es el trazo de path una pintura de la racha? En f, la forma de sus puntos. */
 static bool bp_puntos_apto(const bp_puntos_lote *l, const bp_gstate *gs, const bp_path *path,
                            const bp_surface *surf, bp_punto_forma *f) {
-    if (surf != l->surf || l->a70 || gs->line_cap != 1 || gs->dash_len > 0 || gs->smask_dict ||
+    if (surf != l->surf || gs->line_cap != 1 || gs->dash_len > 0 || gs->smask_dict ||
         gs->bm != BP_BM_NORMAL || !(gs->stroke_alpha >= 1.0f) || !(gs->line_width > 0.0) ||
         !(gs->line_width * bp_mat_scale(gs->ctm) < 1.0)) {
         return false;
@@ -167,7 +173,8 @@ static void bp_puntos_poner(bp_puntos_lote *l, double cx, double cy) {
     int tx0, ty0, tx1, ty1;
     if (!bp_puntos_teselas(l, fx, fy, &tx0, &ty0, &tx1, &ty1)) return;
     bp_puntos_contar(l, tx0, ty0, tx1, ty1);
-    bp_puntos_plano_poner(&l->plano, &l->forma, fx, fy);
+    if (l->a70) l->a70_poner(l->a70, l, fx, fy);
+    else bp_puntos_plano_poner(&l->plano, &l->forma, fx, fy);
 }
 
 /* bp_paint_stroke: true si el trazo ha quedado en la racha. Si no es de la racha, la cierra antes. */

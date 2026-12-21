@@ -23,6 +23,11 @@
  *     primitive evaluates each pixel from its own row (see bp_a70_stroke_band).
  *   - RECTS: bp_k42_worker (already exact against bp_rect_batch_paint_*) on the band,
  *     with a per-worker coverage plane whose band rows are zeroed after each use.
+ *   - PUNTOS / PUNTOS_FIN: a run of opaque sub-pixel round dots (kripta_puntos_lote.inc) as
+ *     device centres; each worker ORs their masks into the plane of its band
+ *     (bp_puntos_plano, the same per-dot masks as the other routes) and composites it at
+ *     PUNTOS_FIN, which the coordinator queues when the run closes. The run is closed before
+ *     anything else is queued, so FIN always follows the run's dots directly.
  * Text outlines are queued as FILL and STROKE like any path.
  * Anything else that reaches the surface (patterns, soft masks, shadings, XObjects,
  * wide strokes, huge paths, other surfaces) takes
@@ -37,7 +42,9 @@
  * contracted differently, so the byte comparison of the RGB stays the acceptance test.
  *
  * Memory: log blocks of 1 MiB, bounded by KRIPTA_A70_MAX_MIB (backpressure: the
- * coordinator waits for the workers), plus one w*h uint16 coverage plane per worker.
+ * coordinator waits for the workers), plus one w*h uint16 coverage plane per worker and,
+ * from the first dot run on, the dot mask tiles of each band (at most the lote's cap,
+ * BP_PUNTOS_MAX_TESELAS, per worker).
  * Activation (a70_start): pbin page with at least KRIPTA_A70_MIN_COMP_MIB of compressed
  * content, num_threads >= 4, >= 64 rows per band. Never by document name or seed.
  */
@@ -58,12 +65,13 @@
 #define A70_PUB_BYTES   ((size_t)128 << 10)
 #define A70_PUB_OPS     64u
 #define A70_PIX_RUN     512u
+#define A70_PUNTOS_RUN  4096u
 #define A70_MAX_PTS     65536
 #define A70_MIN_ROWS    64
 #define A70_COV_MAX     ((size_t)128 << 20)
 #define A70_AL(n)       (((size_t)(n) + 7u) & ~(size_t)7u)
 
-enum { A70_PIX = 1, A70_FILL, A70_STROKE, A70_RECTS };
+enum { A70_PIX = 1, A70_FILL, A70_STROKE, A70_RECTS, A70_PUNTOS, A70_PUNTOS_FIN };
 enum { A70_WHY_FILL = 0, A70_WHY_STROKE, A70_WHY_RECTS, A70_WHY_COLD, A70_WHY_TEXT,
        A70_WHY_CLIP, A70_WHY_N };
 
@@ -109,6 +117,14 @@ typedef struct a70_op_rects {
     int32_t stroke, use_f32, len; /* followed by bp_dev_rect[len] or bp_dev_rect16[len] */
 } a70_op_rects;
 
+typedef struct a70_op_puntos {
+    a70_hdr h;
+    const uint8_t *clip;
+    bp_punto_forma forma;
+    float r, g, b;
+    uint32_t n;         /* followed by float[2 n]: device centres x, y */
+} a70_op_puntos;
+
 typedef struct a70_blk {
     struct a70_blk *next;
     size_t cap, used, sealed, acct;
@@ -127,6 +143,7 @@ typedef struct a70_worker {
     int y0, y1;
     uint64_t done_seq;
     uint16_t *cov;
+    bp_puntos_plano puntos; /* masks of the open dot run, band rows only */
 } a70_worker;
 
 struct a70_reg {
@@ -138,6 +155,8 @@ struct a70_reg {
     /* coordinator only */
     a70_blk *first, *cur;
     a70_op_pix *run;
+    a70_op_puntos *puntos;  /* unpublished dots record: it may grow in place */
+    bool puntos_pend;       /* dots queued since the last PUNTOS_FIN */
     uint64_t seq;
     size_t unpub_bytes;
     uint32_t unpub_ops;
@@ -161,6 +180,7 @@ static void a70_blk_free_locked(a70_reg *r, a70_blk *bk) {
 /* Make the log visible to the workers up to the current end. Closes the open pixel run. */
 static void a70_publish(a70_reg *r) {
     r->run = NULL;
+    r->puntos = NULL;
     pthread_mutex_lock(&r->mu);
     r->tail_blk = r->cur;
     r->tail_off = r->cur->used;
@@ -231,6 +251,7 @@ static void *a70_begin(a70_reg *r, uint32_t kind, size_t sz, int y0, int y1) {
     sz = A70_AL(sz);
     if (sz > UINT32_MAX) return NULL;
     r->run = NULL;
+    r->puntos = NULL;
     if (!a70_reserve(r, sz)) return NULL;
     a70_hdr *h = (a70_hdr *)(A70_BLK_DATA(r->cur) + r->cur->used);
     h->kind = kind;
@@ -442,6 +463,68 @@ static bool a70_try_rects(a70_reg *r, const struct bp_rect_batch *rb, const bp_g
     return true;
 }
 
+/* Dot runs (kripta_puntos_lote.inc). While dots are pending, the current block keeps room for the
+ * PUNTOS_FIN header, so closing the run never allocates: nothing else is queued (and no block is
+ * sealed by a70_retire, since a Q that frees a clip closes the run first) until FIN. */
+static void a70_puntos_cerrar(a70_reg *r) {
+    if (!r->puntos_pend) return;
+    a70_hdr *h = (a70_hdr *)a70_begin(r, A70_PUNTOS_FIN, sizeof(a70_hdr), 0, r->surf->h);
+    if (!h) return; /* unreachable: the room is kept */
+    a70_commit(r, h);
+    r->puntos_pend = false;
+}
+
+static void a70_puntos_poner(a70_reg *r, bp_puntos_lote *l, float fx, float fy) {
+    const size_t fin = sizeof(a70_hdr), e = 2u * sizeof(float);
+    /* Rows of the dot's box: the lote passes centres less than 2 px off the surface. */
+    int y0 = (int)floor((double)fy - l->forma.ey), y1 = (int)floor((double)fy + l->forma.ey) + 1;
+    if (y0 < 0) y0 = 0;
+    if (y1 > r->surf->h) y1 = r->surf->h;
+    a70_op_puntos *op = r->puntos;
+    if (op && op->n < A70_PUNTOS_RUN && r->cur->used + e + fin <= r->cur->cap) {
+        float *c = (float *)(A70_BLK_DATA(r->cur) + r->cur->used);
+        c[0] = fx;
+        c[1] = fy;
+        op->n++;
+        op->h.size += (uint32_t)e;
+        r->cur->used += e;
+        r->unpub_bytes += e;
+        if (y0 < op->h.y0) op->h.y0 = y0;
+        if (y1 > op->h.y1) op->h.y1 = y1;
+        return;
+    }
+    const size_t sz = sizeof(a70_op_puntos) + e;
+    op = a70_reserve(r, A70_AL(sz) + fin) ? (a70_op_puntos *)a70_begin(r, A70_PUNTOS, sz, y0, y1) : NULL;
+    if (!op) {
+        /* No memory for the log: close the queued run and paint this dot alone, after a drain. */
+        a70_puntos_cerrar(r);
+        a70_direct_begin(r, A70_WHY_STROKE);
+        bp_puntos_plano_poner(&l->plano, &l->forma, fx, fy);
+        bp_puntos_plano_componer(&l->plano);
+        a70_direct_end(r);
+        return;
+    }
+    op->clip = l->clip;
+    op->forma = l->forma;
+    op->r = l->r;
+    op->g = l->g;
+    op->b = l->b;
+    op->n = 1;
+    float *c = (float *)(op + 1);
+    c[0] = fx;
+    c[1] = fy;
+    a70_commit(r, op);
+    r->puntos_pend = true;
+    if (r->unpub_ops != 0) r->puntos = op; /* still unpublished: it may grow in place */
+}
+
+/* The dots of the interpreter with registry r (NULL: none) go to the band workers. */
+static void a70_puntos_destino(bp_puntos_lote *l, a70_reg *r) {
+    l->a70 = r;
+    l->a70_poner = a70_puntos_poner;
+    l->a70_cerrar = a70_puntos_cerrar;
+}
+
 /* Free (or retire, while queued operations may still read it) a clip mask. */
 static void a70_retire(a70_reg *r, void *p, size_t bytes) {
     a70_blk *c = r->cur;
@@ -559,6 +642,16 @@ static void a70_exec(a70_worker *w, const a70_hdr *h) {
                (size_t)(by1 - by0) * (size_t)surf->w * sizeof(uint16_t));
         break;
     }
+    case A70_PUNTOS: {
+        const a70_op_puntos *op = (const a70_op_puntos *)h;
+        const float *c = (const float *)(op + 1);
+        bp_puntos_plano_abrir(&w->puntos, surf, op->clip, op->r, op->g, op->b);
+        for (uint32_t i = 0; i < op->n; i++) bp_puntos_plano_poner(&w->puntos, &op->forma, c[2 * i], c[2 * i + 1]);
+        break;
+    }
+    case A70_PUNTOS_FIN:
+        bp_puntos_plano_componer(&w->puntos);
+        break;
     default:
         break;
     }
@@ -622,7 +715,10 @@ static void *a70_worker_main(void *arg) {
 }
 
 static void a70_destroy(a70_reg *r) {
-    for (int i = 0; i < r->nw; i++) free(r->w[i].cov);
+    for (int i = 0; i < r->nw; i++) {
+        free(r->w[i].cov);
+        bp_puntos_plano_liberar(&r->w[i].puntos);
+    }
     pthread_cond_destroy(&r->cv_work);
     pthread_cond_destroy(&r->cv_prog);
     pthread_mutex_destroy(&r->mu);
@@ -659,6 +755,7 @@ static a70_reg *a70_start(bp_doc *doc, bp_surface *surf, int num_threads, uint64
         r->w[i].reg = r;
         r->w[i].y0 = (int)(((int64_t)surf->h * i) / nw);
         r->w[i].y1 = (int)(((int64_t)surf->h * (i + 1)) / nw);
+        bp_puntos_plano_iniciar(&r->w[i].puntos, surf->w, r->w[i].y0, r->w[i].y1);
         r->w[i].cov = (uint16_t *)calloc(npx, sizeof(uint16_t));
         if (!r->w[i].cov) {
             a70_destroy(r);
