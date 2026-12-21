@@ -647,45 +647,53 @@ static inline void ov2_capa(double *restrict pr, int x, float s) {
  * da R_a(c) + db R_b(c), donde R(c) es el área de la celda a la derecha de la arista, Q(c + 1 - l) - Q(c - l) con l
  * el extremo izquierdo de la arista en la fila, k = |dx/dy| y Q(v) = 0 (v <= 0), v^2 / 2k (0 <= v <= k), v - k/2
  * (v >= k). A la izquierda de las dos y a la derecha de las dos (da + db = 0) no queda nada; como da = -db, la capa
- * de la celda c es |D(c + 1) - D(c)| con D(v) = Q_a(v - l_a) - Q_b(v - l_b). */
-static inline double ov2_q(double v, double k, double i2k) {
-    double u = fmin(fmax(v, 0.0), k);
-    return u * u * i2k + fmax(v - k, 0.0);
+ * de la celda c es |R_a(c) - R_b(c)|.
+ *
+ * R de una celda que empieza a p de l: Q(p + 1) - Q(p) = (u1 - u0)(u1 + u0) / 2k + clamp(p + 1 - k, 0, 1), con
+ * u = clamp(p, 0, k). R solo cambia con p en [-1, k] y lo hace como mucho tanto como p; cada término está en [0, 1]. */
+static inline float ov2_r(float p, float k, float i2k) {
+    const float u0 = fminf(fmaxf(p, 0.0f), k), u1 = fminf(fmaxf(p + 1.0f, 0.0f), k);
+    return (u1 - u0) * (u1 + u0) * i2k + fminf(fmaxf(p + 1.0f - k, 0.0f), 1.0f);
 }
 
+/* Las celdas se calculan en float, cuatro filas por instrucción: p = (j - o) - f, con o la columna de la celda donde
+ * empieza la arista respecto a c0 y f su parte fraccionaria, y j - o un entero exacto (anchos de menos de 2^24 px).
+ * Donde R cambia, |p| <= k + 1, así que el error de p es de 2^-24 (k + 1) como mucho, y el de la capa, de unos
+ * 2^-23 (k + 2) + 4e-7 (el de las operaciones con términos en [0, 1]); P sigue en double. */
 static void ov2_tendidas(double *restrict P, int st, int fr, int n, double xa, double dxa, double xb, double dxb) {
-    double c0[KRIPTA_OV2_FILAS], ua[KRIPTA_OV2_FILAS], ub[KRIPTA_OV2_FILAS], dq[KRIPTA_OV2_FILAS];
-    double m[8][KRIPTA_OV2_FILAS];
-    int nc[KRIPTA_OV2_FILAS];
-    const double ka = fabs(dxa), kb = fabs(dxb), ia = 0.5 / ka, ib = 0.5 / kb;
+    double c0[KRIPTA_OV2_FILAS];
+    float oa[KRIPTA_OV2_FILAS], fa[KRIPTA_OV2_FILAS], ob[KRIPTA_OV2_FILAS], fb[KRIPTA_OV2_FILAS];
+    float m[8][KRIPTA_OV2_FILAS];
+    const double ka = fabs(dxa), kb = fabs(dxb);
+    const float fka = (float)ka, fkb = (float)kb, ia = (float)(0.5 / ka), ib = (float)(0.5 / kb);
     const double la0 = xa + (dxa < 0.0 ? dxa : 0.0), lb0 = xb + (dxb < 0.0 ? dxb : 0.0);
     int K = 0;
     for (int k = 0; k < n; k++) {
-        const double la = la0 + (double)k * dxa, lb = lb0 + (double)k * dxb;
-        const double l = fmax(fmin(la, lb), 0.0), r = fmax(la + ka, lb + kb);   /* x >= 0 por el recorte */
-        c0[k] = floor(l);
-        nc[k] = (int)ceil(r) - (int)c0[k];
-        K = nc[k] > K ? nc[k] : K;
-        ua[k] = c0[k] - la;            /* v de la arista A en el borde izquierdo de la celda c0 */
-        ub[k] = c0[k] - lb;
-        dq[k] = ov2_q(ua[k], ka, ia) - ov2_q(ub[k], kb, ib);
+        const double la = fmax(la0 + (double)k * dxa, 0.0), lb = fmax(lb0 + (double)k * dxb, 0.0);   /* x >= 0 */
+        const double r = fmax(la + ka, lb + kb), ea = floor(la), eb = floor(lb);
+        c0[k] = fmin(ea, eb);
+        const int nc = (int)ceil(r) - (int)c0[k];
+        K = nc > K ? nc : K;
+        oa[k] = (float)(ea - c0[k]);
+        ob[k] = (float)(eb - c0[k]);
+        fa[k] = (float)(la - ea);
+        fb[k] = (float)(lb - eb);
     }
-    /* las capas son |D(c + 1) - D(c)|, con D = Q_a - Q_b; de 8 en 8 columnas relativas, todas las filas a la vez */
+    /* de 8 en 8 columnas relativas, todas las filas a la vez; a la derecha de las dos aristas la capa es 0 (las dos
+     * R valen 1), así que cada fila pone las K celdas (las que caben) */
     for (int j0 = 0; j0 < K; j0 += 8) {
         const int nj = K - j0 < 8 ? K - j0 : 8;
         for (int j = 0; j < nj; j++) {
-            const double d = (double)(j0 + j + 1);
+            const float d = (float)(j0 + j);
             for (int k = 0; k < n; k++) {
-                double q = ov2_q(ua[k] + d, ka, ia) - ov2_q(ub[k] + d, kb, ib);
-                double v = fabs(q - dq[k]);
-                dq[k] = q;
-                m[j][k] = 1.0 - fmin(v, 1.0);
+                float v = fabsf(ov2_r((d - oa[k]) - fa[k], fka, ia) - ov2_r((d - ob[k]) - fb[k], fkb, ib));
+                m[j][k] = 1.0f - fminf(v, 1.0f);
             }
         }
         for (int k = 0; k < n; k++) {
             double *restrict pr = P + (size_t)(fr + k) * (size_t)st + (size_t)c0[k] + (size_t)j0;
-            const int hasta = nc[k] - j0 < nj ? nc[k] - j0 : nj;
-            for (int j = 0; j < hasta; j++) pr[j] *= m[j][k];
+            const int resto = st - (int)c0[k] - j0, hasta = resto < nj ? resto : nj;
+            for (int j = 0; j < hasta; j++) pr[j] *= (double)m[j][k];
         }
     }
 }
