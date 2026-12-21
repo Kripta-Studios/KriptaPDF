@@ -6,12 +6,14 @@
 #include "kripta_fuentes.h"
 #include "kripta_fnt_prog.h"
 
+#include <stdatomic.h>
+
 /* ------------------------------------------------------------------------------------------ topes */
 #define KF_MAX_PROG_BYTES ((size_t)64u << 20)   /* un programa de fuente descomprimido */
 #define KF_MAX_TOTAL_BYTES ((size_t)256u << 20) /* todos los programas de un documento */
 #define KF_MAX_FUENTES 4096                     /* diccionarios de fuente recordados por documento */
 #define KF_MAX_CACHE_GLIFOS ((size_t)48u << 20) /* contornos guardados por programa */
-#define KF_MAX_CACHE_PLANOS ((size_t)16u << 20) /* contornos aplanados guardados por programa */
+#define KF_MAX_CACHE_PLANOS ((size_t)32u << 20) /* contornos aplanados guardados por documento */
 #define KF_MAX_CMAP_BYTES ((size_t)16u << 20)
 #define KF_MAX_RANGOS 200000
 #define KF_MAX_ANCHOS 200000
@@ -74,6 +76,7 @@ typedef struct kf_prog {
     kf_plano **planos; /* tabla abierta de cap_planos huecos (potencia de 2) */
     int n_planos, cap_planos;
     size_t bytes_planos;
+    _Atomic size_t *planos_doc; /* los de todos los programas del documento, para el tope */
 } kf_prog;
 
 typedef struct kf_rango {
@@ -131,6 +134,7 @@ struct bp_kf_cache {
     kf_prog **progs;
     int n_progs, cap_progs;
     size_t bytes;
+    _Atomic size_t bytes_planos;
     kf_prog *sistema[KF_N_CARAS]; /* caras del sistema ya abiertas (también están en progs) */
     bool sistema_probada[KF_N_CARAS];
     bp_kf_fuente *defecto; /* para un Tf sin fuente en los recursos */
@@ -145,6 +149,7 @@ static void kf_soltar(const uint8_t *datos, size_t n, bool proyectado) {
 
 static void kf_planos_vaciar(kf_prog *p) {
     for (int i = 0; i < p->cap_planos; i++) free(p->planos[i]);
+    if (p->planos_doc) atomic_fetch_sub_explicit(p->planos_doc, p->bytes_planos, memory_order_relaxed);
     free(p->planos);
     p->planos = NULL;
     p->n_planos = p->cap_planos = 0;
@@ -248,6 +253,7 @@ static kf_prog *kf_prog_nuevo(struct bp_kf_cache *c, int obj_num) {
     kf_prog *p = (kf_prog *)calloc(1, sizeof(kf_prog));
     if (!p) return NULL;
     p->obj_num = obj_num;
+    p->planos_doc = &c->bytes_planos;
     pthread_mutex_init(&p->mu, NULL);
     c->progs[c->n_progs++] = p;
     return p;
@@ -1291,9 +1297,9 @@ static int kf_plano_hueco(const kf_prog *p, int gid, const double clave[5]) {
     }
 }
 
-/* Guarda e en la tabla de p si cabe en el tope (y entonces es de la tabla); false si no. */
+/* Guarda e en la tabla de p si cabe en el tope del documento (y entonces es de la tabla); false si no. */
 static bool kf_plano_guardar(kf_prog *p, kf_plano *e, size_t bytes) {
-    if (p->bytes_planos + bytes > KF_MAX_CACHE_PLANOS) return false;
+    if (atomic_load_explicit(p->planos_doc, memory_order_relaxed) + bytes > KF_MAX_CACHE_PLANOS) return false;
     if (2 * (p->n_planos + 1) > p->cap_planos) { /* carga <= 1/2 */
         int nc = p->cap_planos ? 2 * p->cap_planos : 256;
         kf_plano **nt = (kf_plano **)calloc((size_t)nc, sizeof(*nt));
@@ -1306,6 +1312,10 @@ static bool kf_plano_guardar(kf_prog *p, kf_plano *e, size_t bytes) {
             if (vieja[i]) p->planos[kf_plano_hueco(p, vieja[i]->gid, vieja[i]->clave)] = vieja[i];
         }
         free(vieja);
+    }
+    if (atomic_fetch_add_explicit(p->planos_doc, bytes, memory_order_relaxed) + bytes > KF_MAX_CACHE_PLANOS) {
+        atomic_fetch_sub_explicit(p->planos_doc, bytes, memory_order_relaxed); /* otro programa se adelantó */
+        return false;
     }
     p->planos[kf_plano_hueco(p, e->gid, e->clave)] = e;
     p->n_planos++;
