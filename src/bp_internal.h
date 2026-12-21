@@ -477,6 +477,7 @@ struct bp_doc {
     int64_t oc_pasos;          /* pasos de evaluación de visibilidad gastados en el documento */
     struct bp_kf_cache *kf;    /* caché de fuentes incrustadas (NULL hasta el primer uso) */
     int64_t inl_pintura;       /* píxeles pintados por imágenes en línea en la página en curso (kripta_inline.inc) */
+    int64_t dec_pagina;        /* bytes que ha dado bp_decode_stream en la página en curso (bp_dec_pagina) */
 };
 
 static inline int bp_pthread_create_small(pthread_t *th, void *(*fn)(void *), void *arg) {
@@ -611,7 +612,8 @@ bool bp_read_matrix(bp_doc *doc, bp_arena *arena, bp_val *arr, bp_mat *out);
 
 /* bp_stream.c */
 uint8_t *bp_decode_stream(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, size_t *out_len);
-int bp_flate_decompress(const uint8_t *src, size_t src_len, uint8_t **dst_out, size_t *dst_len_out);
+int bp_flate_decompress(const uint8_t *src, size_t src_len, uint8_t **dst_out, size_t *dst_len_out, size_t tope);
+void bp_dec_pagina(bp_doc *doc);
 typedef struct bp_flate_stream bp_flate_stream;
 bp_flate_stream *bp_flate_stream_open(bp_doc *doc, size_t off, size_t len);
 int64_t bp_flate_stream_read(bp_flate_stream *fs, uint8_t *dst, size_t dst_cap, bool *eof_out);

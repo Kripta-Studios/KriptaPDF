@@ -3702,9 +3702,13 @@ k20_read:
         sc->zs.avail_in = (uInt)need_io;
         size_t out_pos = 0;
         bool ok = false;
+        /* Un flujo de objetos no se infla más allá de 32 veces lo que ocupa (y al menos 256 MiB): una bomba Flate
+         * no llena la memoria al recorrer el documento. */
+        size_t tope = need_io > ((size_t)256 << 20) / 32u ? need_io * 32u : ((size_t)256 << 20);
 
         for (;;) {
             if (out_pos == sc->dec_cap) {
+                if (sc->dec_cap >= tope) break;
                 size_t nc = sc->dec_cap * 2;
                 uint8_t *nd = (uint8_t *)bp_vm_realloc(sc->dec_buf, sc->dec_cap, nc);
                 if (!nd) break;

@@ -50,7 +50,7 @@ static ssize_t bp_pread_exact(int fd, uint8_t *dst, size_t want, size_t off) {
 /* ==================== Flate Decompression ==================== */
 
 static int bp_flate_run(const uint8_t *src, size_t src_len, int window_bits,
-                        uint8_t **dst_out, size_t *dst_len_out) {
+                        uint8_t **dst_out, size_t *dst_len_out, size_t tope) {
     bp_zstream zs;
     memset(&zs, 0, sizeof(zs));
 
@@ -63,6 +63,7 @@ static int bp_flate_run(const uint8_t *src, size_t src_len, int window_bits,
         cap = est < (16ULL * 1024ULL * 1024ULL) ? est : (16ULL * 1024ULL * 1024ULL);
         if (cap < 4096) cap = 4096;
     }
+    if (cap > tope) cap = tope > 0 ? tope : 1;
 
     uint8_t *dst = (uint8_t *)malloc(cap);
     if (!dst) {
@@ -84,11 +85,11 @@ static int bp_flate_run(const uint8_t *src, size_t src_len, int window_bits,
         }
 
         if (out_pos == cap) {
-            if (cap > SIZE_MAX / 2) {
-                status = -1;
+            if (cap >= tope || cap > SIZE_MAX / 2) { /* más de lo que cabe: el flujo no se usa */
+                status = -3;
                 break;
             }
-            size_t new_cap = cap * 2;
+            size_t new_cap = cap * 2 < tope ? cap * 2 : tope;
             uint8_t *ndst = (uint8_t *)realloc(dst, new_cap);
             if (!ndst) {
                 status = -1;
@@ -144,20 +145,21 @@ static int bp_flate_run(const uint8_t *src, size_t src_len, int window_bits,
 }
 
 #if defined(KRIPTA_OF1_LD) && defined(KRIPTA_K7)
-/* Devuelve 0 con *dst_out y *dst_len_out si libdeflate descomprime el flujo zlib ENTERO; 1 si no
- * aplica o falla (el llamador sigue por la ruta de K0, que no se ha tocado). Misma política que K7
+/* Devuelve 0 con *dst_out y *dst_len_out si libdeflate descomprime el flujo zlib ENTERO; 2 si pasa de tope bytes; 1
+ * si no aplica o falla (el llamador sigue por la ruta de K0, que no se ha tocado). Misma política que K7
  * en bp_pdf.c (indice_k7): cabecera zlib válida, método 8, ventana de 32 KiB (CINFO 7), sin
  * diccionario, Adler-32 comprobado, éxito explícito y nunca salida parcial. Para todo flujo DEFLATE
  * válido, zlib llega a Z_STREAM_END con los mismos bytes (status 0 de bp_flate_run); un flujo
  * inválido que una biblioteca rechace y la otra no daría salidas distintas, como ya ocurre con K7
  *. Bytes tras el final del flujo: los dos los ignoran. */
-static int of1_ld_flate(const uint8_t *src, size_t src_len, uint8_t **dst_out, size_t *dst_len_out) {
+static int of1_ld_flate(const uint8_t *src, size_t src_len, uint8_t **dst_out, size_t *dst_len_out, size_t tope) {
     if (src_len < 6) return 1;
     unsigned cmf = src[0], flg = src[1];
     if ((cmf & 0x0Fu) != 8u || (cmf >> 4) != 7u || ((cmf << 8) | flg) % 31u != 0u || (flg & 0x20u)) return 1;
     size_t cap = src_len <= (SIZE_MAX / 8) ? src_len * 8 : SIZE_MAX;
     if (cap < 65536) cap = 65536;
     if (cap > (64ULL << 20)) cap = (size_t)(64ULL << 20);
+    if (cap > tope) cap = tope;
     struct libdeflate_decompressor *d = libdeflate_alloc_decompressor();
     if (!d) return 1;
     for (int intento = 0; intento < 8; intento++) {
@@ -176,15 +178,20 @@ static int of1_ld_flate(const uint8_t *src, size_t src_len, uint8_t **dst_out, s
             return 0;
         }
         free(dst);
+        if (r == LIBDEFLATE_INSUFFICIENT_SPACE && cap >= tope) { /* pasa de tope: zlib llegaría igual a él */
+            libdeflate_free_decompressor(d);
+            return 2;
+        }
         if (r != LIBDEFLATE_INSUFFICIENT_SPACE || cap > SIZE_MAX / 4) break;
-        cap *= 4;
+        cap = cap * 4 < tope ? cap * 4 : tope;
     }
     libdeflate_free_decompressor(d);
     return 1;
 }
 #endif
 
-int bp_flate_decompress(const uint8_t *src, size_t src_len, uint8_t **dst_out, size_t *dst_len_out) {
+/* Inflado entero de src: 0, -3 si la salida pasa de tope bytes (ya se inflaron tope) o -1 si el flujo no vale. */
+int bp_flate_decompress(const uint8_t *src, size_t src_len, uint8_t **dst_out, size_t *dst_len_out, size_t tope) {
     if (!dst_out || !dst_len_out) return -1;
     *dst_out = NULL;
     *dst_len_out = 0;
@@ -199,13 +206,15 @@ int bp_flate_decompress(const uint8_t *src, size_t src_len, uint8_t **dst_out, s
     }
 
 #if defined(KRIPTA_OF1_LD) && defined(KRIPTA_K7)
-    if (of1_ld_flate(src, src_len, dst_out, dst_len_out) == 0) return 0;
+    int ld = of1_ld_flate(src, src_len, dst_out, dst_len_out, tope);
+    if (ld == 0) return 0;
+    if (ld == 2) return -3;
 #endif
-    int rc = bp_flate_run(src, src_len, 0, dst_out, dst_len_out);
+    int rc = bp_flate_run(src, src_len, 0, dst_out, dst_len_out, tope);
     if (rc == -2) {
-        rc = bp_flate_run(src, src_len, -15, dst_out, dst_len_out);
+        rc = bp_flate_run(src, src_len, -15, dst_out, dst_len_out, tope);
     }
-    return rc == 0 ? 0 : -1;
+    return rc == 0 || rc == -3 ? rc : -1;
 }
 
 /* ==================== Streaming Flate Reader ==================== */
@@ -456,7 +465,7 @@ static uint8_t *bp_decode_ascii85(const uint8_t *src, size_t src_len, size_t *ou
     return dst;
 }
 
-static uint8_t *bp_decode_run_length(const uint8_t *src, size_t src_len, size_t *out_len) {
+static uint8_t *bp_decode_run_length(const uint8_t *src, size_t src_len, size_t *out_len, size_t tope) {
     size_t cap = src_len * 2 + 16;
     if (cap < 256) cap = 256;
     uint8_t *dst = (uint8_t *)malloc(cap);
@@ -470,6 +479,7 @@ static uint8_t *bp_decode_run_length(const uint8_t *src, size_t src_len, size_t 
         if (b < 128) {
             size_t count = (size_t)b + 1;
             if (i + count > src_len) count = src_len - i;
+            if (n + count > tope) { free(dst); return NULL; }
             if (n + count > cap) {
                 size_t ncap = (cap * 2 > n + count) ? cap * 2 : n + count + 256;
                 uint8_t *nd = (uint8_t *)realloc(dst, ncap);
@@ -483,6 +493,7 @@ static uint8_t *bp_decode_run_length(const uint8_t *src, size_t src_len, size_t 
             if (i >= src_len) break;
             uint8_t val = src[i++];
             size_t count = (size_t)(257 - b);
+            if (n + count > tope) { free(dst); return NULL; }
             if (n + count > cap) {
                 size_t ncap = (cap * 2 > n + count) ? cap * 2 : n + count + 256;
                 uint8_t *nd = (uint8_t *)realloc(dst, ncap);
@@ -497,7 +508,7 @@ static uint8_t *bp_decode_run_length(const uint8_t *src, size_t src_len, size_t 
     return dst;
 }
 
-static uint8_t *bp_decode_lzw(const uint8_t *src, size_t src_len, int early_change, size_t *out_len) {
+static uint8_t *bp_decode_lzw(const uint8_t *src, size_t src_len, int early_change, size_t *out_len, size_t tope) {
     size_t cap = src_len * 3 + 256;
     if (cap < 4096) cap = 4096;
     uint8_t *dst = (uint8_t *)malloc(cap);
@@ -544,6 +555,7 @@ static uint8_t *bp_decode_lzw(const uint8_t *src, size_t src_len, int early_chan
 
         if (prev_code < 0) {
             if (code >= 256) break;
+            if (out_pos + 1 > tope) { free(dst); return NULL; }
             if (out_pos + 1 > cap) {
                 size_t ncap = cap * 2;
                 uint8_t *nd = (uint8_t *)realloc(dst, ncap);
@@ -576,6 +588,7 @@ static uint8_t *bp_decode_lzw(const uint8_t *src, size_t src_len, int early_chan
             break;
         }
 
+        if (out_pos + (size_t)sp > tope) { free(dst); return NULL; }
         if (out_pos + (size_t)sp > cap) {
             size_t ncap = cap * 2;
             while (ncap < out_pos + (size_t)sp) ncap *= 2;
@@ -802,9 +815,32 @@ static const bp_val *bp_fax_parms(bp_doc *doc, bp_arena *arena, const bp_val *p)
     return copia;
 }
 
+/* Lo que bp_decode_stream da en una página, sumando todos sus flujos (formularios, CharProcs, máscaras, patrones,
+ * imágenes...): 16 veces el fichero, entre 2 y 8 GiB, unos segundos de inflado; y un flujo solo, a lo sumo 2 GiB.
+ * Agotado, el flujo no se descodifica (como uno roto); el que pasa de lo que queda gasta lo que se infló. Una
+ * bomba Flate de un formulario dibujado mil veces no se infla mil veces, y una de 8 GB no pasa de la memoria de la
+ * arena. */
+#define BP_DEC_POR_BYTE 16u
+#define BP_DEC_MIN ((size_t)2 << 30)
+#define BP_DEC_MAX ((size_t)8 << 30)
+#define BP_DEC_FLUJO ((size_t)2 << 30)
+
+void bp_dec_pagina(bp_doc *doc) {
+    if (doc) __atomic_store_n(&doc->dec_pagina, 0, __ATOMIC_RELAXED);
+}
+
+static size_t bp_dec_tope(const bp_doc *doc) {
+    size_t t = doc->data_len < BP_DEC_MAX / BP_DEC_POR_BYTE ? doc->data_len * BP_DEC_POR_BYTE : BP_DEC_MAX;
+    return t < BP_DEC_MIN ? BP_DEC_MIN : t;
+}
+
 uint8_t *bp_decode_stream(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, size_t *out_len) {
     if (out_len) *out_len = 0;
     if (!doc || !stm_val || stm_val->type != BP_VAL_STREAM) return NULL;
+    int64_t usado = __atomic_load_n(&doc->dec_pagina, __ATOMIC_RELAXED);
+    size_t tope_pag = bp_dec_tope(doc);
+    if (usado < 0 || (size_t)usado >= tope_pag) return NULL;
+    size_t tope = tope_pag - (size_t)usado < BP_DEC_FLUJO ? tope_pag - (size_t)usado : BP_DEC_FLUJO;
 
     size_t off = stm_val->u.stream.data_off;
     size_t len = stm_val->u.stream.data_len;
@@ -868,7 +904,9 @@ uint8_t *bp_decode_stream(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, s
         size_t next_len = 0;
 
         if (bp_name_eq(f, "FlateDecode", "Fl")) {
-            if (bp_flate_decompress(cur, cur_len, &next, &next_len) != 0) {
+            int rf = bp_flate_decompress(cur, cur_len, &next, &next_len, tope);
+            if (rf != 0) {
+                if (rf == -3) __atomic_add_fetch(&doc->dec_pagina, (int64_t)tope, __ATOMIC_RELAXED); /* el trabajo hecho */
                 free(cur);
                 return NULL;
             }
@@ -888,9 +926,12 @@ uint8_t *bp_decode_stream(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, s
             cur = next;
             cur_len = next_len;
         } else if (bp_name_eq(f, "RunLengthDecode", "RL")) {
-            next = bp_decode_run_length(cur, cur_len, &next_len);
+            next = bp_decode_run_length(cur, cur_len, &next_len, tope);
             free(cur);
-            if (!next) return NULL;
+            if (!next) {
+                __atomic_add_fetch(&doc->dec_pagina, (int64_t)tope, __ATOMIC_RELAXED);
+                return NULL;
+            }
             cur = next;
             cur_len = next_len;
         } else if (bp_name_eq(f, "LZWDecode", "LZW")) {
@@ -898,9 +939,12 @@ uint8_t *bp_decode_stream(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, s
             if (p) {
                 early = (int)bp_val_int(bp_dict_get_resolved(doc, arena, p, "EarlyChange"), 1);
             }
-            next = bp_decode_lzw(cur, cur_len, early != 0, &next_len);
+            next = bp_decode_lzw(cur, cur_len, early != 0, &next_len, tope);
             free(cur);
-            if (!next) return NULL;
+            if (!next) {
+                __atomic_add_fetch(&doc->dec_pagina, (int64_t)tope, __ATOMIC_RELAXED);
+                return NULL;
+            }
             cur = bp_apply_predictor(next, &next_len, p, doc, arena);
             cur_len = next_len;
         } else if (bp_name_eq(f, "DCTDecode", "DCT")) {
@@ -928,6 +972,7 @@ uint8_t *bp_decode_stream(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, s
         }
     }
 
+    __atomic_add_fetch(&doc->dec_pagina, (int64_t)cur_len, __ATOMIC_RELAXED);
     if (out_len) *out_len = cur_len;
     return cur;
 }

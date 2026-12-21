@@ -6946,6 +6946,7 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
     if (bp_resolve_page(doc, &arena, page_idx, &page) != 0) {
         bp_arena_free(&arena);
         return -1;
+    bp_dec_pagina(doc);
     }
 
     bp_mat base_ctm = bp_compute_page_ctm(&page, wpx, hpx, opts);
@@ -7618,6 +7619,7 @@ int bp_extract_text(bp_doc *doc, int page_idx, bp_text_span **out_spans, int *ou
         return -1;
     }
 
+    bp_dec_pagina(doc);
     /* Guard against decompressing massive multi-hundred-MB vector-only streams (e.g. CAD/quadtree
      * sheets) into RAM during text extraction: skip if no fonts/XObjects exist or stream > 4 MiB raw. */
     bp_val *contents = bp_dict_get_resolved(doc, &arena, page.page_dict, "Contents");
@@ -7846,6 +7848,7 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
     else
     r = bp_render_page_k0(doc, page_idx, wpx, hpx, opts, rgba_out);
     bp_fijo_explorar_fin(ex);
+        bp_dec_pagina(doc);
     if (valida) bp_arena_free(&fa);
     return r;
 }
