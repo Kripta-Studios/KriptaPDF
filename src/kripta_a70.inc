@@ -641,7 +641,8 @@ static void a70_exec(a70_worker *w, const a70_hdr *h) {
         rb.len = rb.cap = op->len;
         rb.surf_h = surf->h;
         bp_k42_job job = {
-            .rb = &rb, .surf = surf, .clip_mask = op->clip, .cov = w->cov,
+            .rb = &rb, .surf = surf, .clip_mask = op->clip,
+            .cov = w->cov, .paso = (size_t)surf->w, .fila0 = 0, .col0 = 0, .col1 = surf->w,
             .r = op->r, .g = op->g, .b = op->b, .alpha = op->alpha,
             .half_w = op->half_w, .stroke = op->stroke != 0,
             .row0 = by0, .row1 = by1

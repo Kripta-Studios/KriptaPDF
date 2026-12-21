@@ -358,7 +358,7 @@ static void bp_ld_pintar(bp_bg1_lienzo *ld, bp_surface *ts, int Y0, int Y1, int 
             rb.surf_h = ts->h;
             bp_k42_job job = {
                 .rb = &rb, .surf = ts, .clip_mask = NULL,
-                .cov = (uint16_t *)(void *)((uintptr_t)cov - (uintptr_t)((size_t)Y0 * (size_t)w * sizeof(uint16_t))),
+                .cov = cov, .paso = (size_t)w, .fila0 = Y0, .col0 = 0, .col1 = w,
                 .r = it->r, .g = it->g, .b = it->b, .alpha = it->a,
                 .half_w = it->u.rects.half_w, .stroke = it->u.rects.trazo, .row0 = Y0, .row1 = Y1
             };

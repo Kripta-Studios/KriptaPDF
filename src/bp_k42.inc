@@ -32,9 +32,12 @@
 #define BP_K42_RECT_COST 16u
 #define BP_K42_MIN_ROWS 64
 
-/* Same body as bp_rect_batch_add_box_cov, restricted to rows [r0, r1). */
-static inline void bp_k42_add_box_cov(uint16_t *cov, int w, int h, float x0, float y0, float x1, float y1,
-                                      float weight, int r0, int r1) {
+/* Same body as bp_rect_batch_add_box_cov, restricted to rows [r0, r1) and columns [c0, c1). The cell of
+ * pixel (px, py) is cov[(py - f0) * paso + (px - c0)]: the plane holds the rows from f0 and the columns
+ * [c0, c1), the only ones that are composited. Whether the box is a single cell is decided on the full box,
+ * as in K0. */
+static inline void bp_k42_add_box_cov(uint16_t *cov, size_t paso, int f0, int c0, int c1, int w, int h,
+                                      float x0, float y0, float x1, float y1, float weight, int r0, int r1) {
     if (!(x1 > 0.0f) || !(x0 < (float)w) || !(y1 > 0.0f) || !(y0 < (float)h) || !(weight > 0.0f)) return;
     if (x0 < 0.0f) x0 = 0.0f;
     if (x1 > (float)w) x1 = (float)w;
@@ -49,8 +52,8 @@ static inline void bp_k42_add_box_cov(uint16_t *cov, int w, int h, float x0, flo
     if (ix1 > w) ix1 = w;
     if (iy1 > h) iy1 = h;
     if (ix1 == ix0 + 1 && iy1 == iy0 + 1) {
-        if (iy0 < r0 || iy0 >= r1) return;
-        uint16_t *cell = cov + (size_t)iy0 * (size_t)w + (size_t)ix0;
+        if (iy0 < r0 || iy0 >= r1 || ix0 < c0 || ix0 >= c1) return;
+        uint16_t *cell = cov + (size_t)(iy0 - f0) * paso + (size_t)(ix0 - c0);
         if (*cell < 65535u) {
             uint32_t add = (uint32_t)((x1 - x0) * (y1 - y0) * weight * 65535.0f + 0.5f);
             uint32_t sum = (uint32_t)*cell + add;
@@ -60,22 +63,25 @@ static inline void bp_k42_add_box_cov(uint16_t *cov, int w, int h, float x0, flo
     }
     int pa = iy0 > r0 ? iy0 : r0;
     int pb = iy1 < r1 ? iy1 : r1;
+    int qa = ix0 > c0 ? ix0 : c0;
+    int qb = ix1 < c1 ? ix1 : c1;
     for (int py = pa; py < pb; py++) {
         float cy0 = (float)py;
         float cy1 = cy0 + 1.0f;
         float oy = (y1 < cy1 ? y1 : cy1) - (y0 > cy0 ? y0 : cy0);
         if (oy <= 0.0f) continue;
         float wy = oy * weight * 65535.0f;
-        uint16_t *row = cov + (size_t)py * (size_t)w;
-        for (int px = ix0; px < ix1; px++) {
-            if (row[px] == 65535u) continue;
+        uint16_t *row = cov + (size_t)(py - f0) * paso;
+        for (int px = qa; px < qb; px++) {
+            uint16_t *cell = row + (px - c0);
+            if (*cell == 65535u) continue;
             float cx0 = (float)px;
             float cx1 = cx0 + 1.0f;
             float ox = (x1 < cx1 ? x1 : cx1) - (x0 > cx0 ? x0 : cx0);
             if (ox <= 0.0f) continue;
             uint32_t add = (uint32_t)(ox * wy + 0.5f);
-            uint32_t sum = (uint32_t)row[px] + add;
-            row[px] = sum > 65535u ? 65535u : (uint16_t)sum;
+            uint32_t sum = (uint32_t)*cell + add;
+            *cell = sum > 65535u ? 65535u : (uint16_t)sum;
         }
     }
 }
@@ -119,7 +125,9 @@ typedef struct bp_k42_job {
     const bp_rect_batch *rb;
     const bp_surface *surf;
     const uint8_t *clip_mask;
-    uint16_t *cov;
+    uint16_t *cov;       /* coverage plane: rows from fila0, columns [col0, col1), paso cells per row */
+    size_t paso;
+    int fila0, col0, col1;
     float r, g, b, alpha;
     float half_w; /* stroke only */
     bool stroke;
@@ -135,6 +143,8 @@ static void *bp_k42_worker(void *arg) {
     const int r1 = j->row1;
     const float half_w = j->half_w;
     uint16_t *cov = j->cov;
+    const size_t paso = j->paso;
+    const int f0 = j->fila0, c0 = j->col0, c1 = j->col1;
     /* Conservative vertical reject with two rows of slack. It only skips boxes
      * that cannot reach this band, in either orientation. */
     const float lo = (float)r0 - (half_w + 2.0f);
@@ -149,15 +159,15 @@ static void *bp_k42_worker(void *arg) {
         if (yb < lo || ya > hi) continue;
         bp_k42_caja_mas(&caja, x0, y0, x1, y1);
         if (!j->stroke) {
-            bp_k42_add_box_cov(cov, w, h, x0, y0, x1, y1, 1.0f, r0, r1);
+            bp_k42_add_box_cov(cov, paso, f0, c0, c1, w, h, x0, y0, x1, y1, 1.0f, r0, r1);
             continue;
         }
         /* Same four bars, same order and same operands as bp_rect_batch_paint_stroke. */
-        bp_k42_add_box_cov(cov, w, h, x0 - half_w, y0 - half_w, x1 + half_w, y0 + half_w, 1.0f, r0, r1);
-        bp_k42_add_box_cov(cov, w, h, x0 - half_w, y1 - half_w, x1 + half_w, y1 + half_w, 1.0f, r0, r1);
+        bp_k42_add_box_cov(cov, paso, f0, c0, c1, w, h, x0 - half_w, y0 - half_w, x1 + half_w, y0 + half_w, 1.0f, r0, r1);
+        bp_k42_add_box_cov(cov, paso, f0, c0, c1, w, h, x0 - half_w, y1 - half_w, x1 + half_w, y1 + half_w, 1.0f, r0, r1);
         if (y1 - y0 > 2.0f * half_w) {
-            bp_k42_add_box_cov(cov, w, h, x0 - half_w, y0 + half_w, x0 + half_w, y1 - half_w, 1.0f, r0, r1);
-            bp_k42_add_box_cov(cov, w, h, x1 - half_w, y0 + half_w, x1 + half_w, y1 - half_w, 1.0f, r0, r1);
+            bp_k42_add_box_cov(cov, paso, f0, c0, c1, w, h, x0 - half_w, y0 + half_w, x0 + half_w, y1 - half_w, 1.0f, r0, r1);
+            bp_k42_add_box_cov(cov, paso, f0, c0, c1, w, h, x1 - half_w, y0 + half_w, x1 + half_w, y1 - half_w, 1.0f, r0, r1);
         }
     }
     /* Composite the box rows of this band with the unmodified K0 routine, one row view at a time. */
@@ -165,26 +175,28 @@ static void *bp_k42_worker(void *arg) {
     if (!bp_k42_caja_px(&caja, half_w, w, h, &ix0, &iy0, &ix1, &iy1)) return NULL;
     if (iy0 < r0) iy0 = r0;
     if (iy1 > r1) iy1 = r1;
-    for (int y = iy0; y < iy1; y++) {
+    if (ix0 < c0) ix0 = c0;
+    if (ix1 > c1) ix1 = c1;
+    for (int y = iy0; y < iy1 && ix0 < ix1; y++) {
         size_t off = (size_t)y * (size_t)w + (size_t)ix0;
         bp_surface fila = *j->surf;
         fila.w = ix1 - ix0;
         fila.h = 1;
         fila.rgba = j->surf->rgba + off * 4u;
-        bp_rect_batch_composite(&fila, j->clip_mask ? j->clip_mask + off : NULL, cov + off,
-                                j->r, j->g, j->b, j->alpha);
+        bp_rect_batch_composite(&fila, j->clip_mask ? j->clip_mask + off : NULL,
+                                cov + (size_t)(y - f0) * paso + (size_t)(ix0 - c0), j->r, j->g, j->b, j->alpha);
     }
     return NULL;
 }
 
-/* Number of bands for this flush (1: a single band on the caller). */
-static int bp_k42_plan(const bp_rect_batch *rb, const bp_surface *surf, int num_threads) {
-    if (num_threads < 2 || rb->len <= 0 || surf->w <= 0 || surf->h < 2 * BP_K42_MIN_ROWS) return 1;
-    uint64_t npx = (uint64_t)surf->w * (uint64_t)surf->h;
+/* Number of bands for a flush whose coverage box is bw x bh pixels (1: a single band on the caller). */
+static int bp_k42_plan(const bp_rect_batch *rb, int bw, int bh, int num_threads) {
+    if (num_threads < 2 || rb->len <= 0 || bw <= 0 || bh < 2 * BP_K42_MIN_ROWS) return 1;
+    uint64_t npx = (uint64_t)bw * (uint64_t)bh;
     uint64_t work = (uint64_t)rb->len * BP_K42_RECT_COST + npx;
     if (work < (uint64_t)KRIPTA_K42_MIN_WORK) return 1;
     int nt = num_threads < KRIPTA_K42_MAXT ? num_threads : KRIPTA_K42_MAXT;
-    if (nt > surf->h / BP_K42_MIN_ROWS) nt = surf->h / BP_K42_MIN_ROWS;
+    if (nt > bh / BP_K42_MIN_ROWS) nt = bh / BP_K42_MIN_ROWS;
     uint64_t by_work = work / ((uint64_t)KRIPTA_K42_MIN_WORK / 2u);
     if ((uint64_t)nt > by_work) nt = (int)by_work;
     return nt < 2 ? 1 : nt;
@@ -192,7 +204,8 @@ static int bp_k42_plan(const bp_rect_batch *rb, const bp_surface *surf, int num_
 
 /* Returns false only when the coverage plane cannot be allocated, as K0 does. With the deferred canvas of
  * this interpreter pending (BG1), the batch goes to its display list instead; if it cannot, the canvas is
- * painted first. */
+ * painted first. The plane covers only the device box of the batch (bp_k42_caja_px), which holds every cell
+ * the rectangles reach, and the bands split the rows of that box. */
 static bool bp_k42_run(const bp_rect_batch *rb, const bp_surface *surf, const uint8_t *clip_mask,
                        bool stroke, float half_w, float r, float g, float b, float alpha, int num_threads,
                        int depth) {
@@ -203,9 +216,18 @@ static bool bp_k42_run(const bp_rect_batch *rb, const bp_surface *surf, const ui
         bp_bg1_vaciar(ld, false);
     }
 #endif
-    int nt = bp_k42_plan(rb, surf, num_threads);
-    size_t npx = (size_t)surf->w * (size_t)surf->h;
-    uint16_t *cov = (uint16_t *)calloc(npx, sizeof(uint16_t));
+    bp_k42_caja caja;
+    bp_k42_caja_ini(&caja);
+    for (int i = 0; i < rb->len; i++) {
+        float x0, y0, x1, y1;
+        bp_rect_batch_get(rb, i, &x0, &y0, &x1, &y1);
+        bp_k42_caja_mas(&caja, x0, y0, x1, y1);
+    }
+    int bx0, by0, bx1, by1;
+    if (!bp_k42_caja_px(&caja, half_w, surf->w, surf->h, &bx0, &by0, &bx1, &by1)) return true;
+    int bw = bx1 - bx0, bh = by1 - by0;
+    int nt = bp_k42_plan(rb, bw, bh, num_threads);
+    uint16_t *cov = (uint16_t *)calloc((size_t)bw * (size_t)bh, sizeof(uint16_t));
     if (!cov) return false;
     bp_k42_job jobs[KRIPTA_K42_MAXT];
     pthread_t tids[KRIPTA_K42_MAXT];
@@ -213,11 +235,12 @@ static bool bp_k42_run(const bp_rect_batch *rb, const bp_surface *surf, const ui
     if (nt > KRIPTA_K42_MAXT) nt = KRIPTA_K42_MAXT;
     for (int t = 0; t < nt; t++) {
         jobs[t] = (bp_k42_job){
-            .rb = rb, .surf = surf, .clip_mask = clip_mask, .cov = cov,
+            .rb = rb, .surf = surf, .clip_mask = clip_mask,
+            .cov = cov, .paso = (size_t)bw, .fila0 = by0, .col0 = bx0, .col1 = bx1,
             .r = r, .g = g, .b = b, .alpha = alpha,
             .half_w = half_w, .stroke = stroke,
-            .row0 = (int)(((int64_t)surf->h * t) / nt),
-            .row1 = (int)(((int64_t)surf->h * (t + 1)) / nt)
+            .row0 = by0 + (int)(((int64_t)bh * t) / nt),
+            .row1 = by0 + (int)(((int64_t)bh * (t + 1)) / nt)
         };
     }
     for (int t = 1; t < nt; t++) {
