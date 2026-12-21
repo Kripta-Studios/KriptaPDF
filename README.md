@@ -15,6 +15,9 @@ Todas las aportaciones van detrás de macros `KRIPTA_*`. Se activan por platafor
 - rasterizador por acumulación de área para trazados con muchísimos bordes activos, que se activa solo por coste;
 - recorte por franjas, árbol de páginas indexado al abrir, object streams por adelantado y libdeflate 1.24 incluida;
 - comprobaciones de límites en el JIT, los espacios de color indexados y las filas PNG.
+- lista de dibujo por franjas: la página se anota primero y se pinta repartida en franjas pequeñas entre los hilos, con el mismo resultado bit a bit (zoom y desplazamiento mucho más rápidos);
+- fuentes incrustadas con un lector propio de TrueType, CFF/Type 2, Type 1 y Type0/CID (sin FreeType ni stb_truetype), y una sola ruta para todo el texto;
+- más cobertura de ISO 32000: fuentes Type3, imágenes en línea, CCITTFax (Grupos 3 y 4), contenido opcional, sombreados de malla 4, 6 y 7, máscaras de imagen (`/SMask`, `/Mask`), `/Decode` en JPEG y apariencias de anotaciones (`/AP /N`).
 
 Ninguna optimización mira el nombre del fichero, la semilla ni la forma concreta de un documento: se deciden por la geometría o el coste del contenido.
 
@@ -50,5 +53,6 @@ La exactitud y el tiempo se validan con la puerta RGB y las mediciones en frío 
 - kret-pdf-engine, © no0bie, AGPL-3.0-only: la base (v0.1.0) y el código adaptado de la etiqueta `arena-5f0974a`.
 - Quijote 2 v2.0.0, © 2026 Damián Verde (DVerdeV), MIT (`LICENSES/Quijote-MIT.txt`): el Deflate continuo de la imagen gigante (`src/kripta_g60_flujo.inc` y `src/kripta_g60_nucleo.inc`) está adaptado de su código, y otras ideas suyas están reimplementadas (detalle en NOTICE).
 - libdeflate 1.24, © Eric Biggers y colaboradores, MIT (`COPYING.libdeflate`).
+- stb_image, © Sean Barrett, dominio público o MIT (`third_party/README.md`), heredado de kret-pdf-engine.
 - Ideas acreditadas en NOTICE a sus autores.
 - Aportaciones de Kripta Studios, AGPL-3.0-only.
