@@ -673,6 +673,38 @@ static float *bp_fj_mascara_alineada(bp_doc *doc, bp_arena *arena, bp_func_cache
                                      int w, int h, int num_threads, int depth);
 #endif
 
+/* Máscara de composición de un formulario con recorte: smask_lum × clip_mask (o solo el recorte) en
+ * la caja [x0, x1) x [y0, y1) que el compositor recorre; fuera de ella no se escribe ni se lee. */
+static float *bp_form_lum_caja(const float *smask_lum, const uint8_t *clip_mask, int w, int h,
+                               int x0, int y0, int x1, int y1, int num_threads) {
+    float *lum = (float *)malloc((size_t)w * (size_t)h * sizeof(float));
+    if (!lum) return NULL;
+#if defined(KRIPTA_P6_FM)
+    /* Sitio 0 de P6_FM; con su bit de BP_P6_FM_MASCARA a 0, bucle de K0. */
+    if (smask_lum ? BP_P6_FM(0) : 1) {
+        bp_p6_arg pa = {lum, smask_lum, clip_mask, NULL, NULL, {0}};
+        bp_p6_mapa_caja(smask_lum ? bp_p6_k_comb_smask : bp_p6_k_clip, &pa, (size_t)w, x0, y0, x1, y1,
+                        num_threads);
+        return lum;
+    }
+#else
+    (void)num_threads;
+#endif
+    for (int y = y0; y < y1; y++) {
+        size_t i0 = (size_t)y * (size_t)w + (size_t)x0, i1 = (size_t)y * (size_t)w + (size_t)x1;
+        if (smask_lum) {
+            for (size_t i = i0; i < i1; i++) {
+                lum[i] = smask_lum[i] * ((float)clip_mask[i] * (1.0f / 255.0f));
+            }
+        } else {
+            for (size_t i = i0; i < i1; i++) {
+                lum[i] = (float)clip_mask[i] * (1.0f / 255.0f);
+            }
+        }
+    }
+    return lum;
+}
+
 static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val *form_stm,
                                       const bp_val *parent_res, bp_mat ctm,
                                       const float *smask_lum, const uint8_t *clip_mask,
@@ -728,35 +760,9 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
     if (bp_fj_sin_pixeles(surf, bp_fj_r && bp_fj_r->depth == depth, 13)) return; /* solo se graba a su profundidad */
     if (BP_FJ_HAY() && bp_fj_r && bp_fj_r->depth == depth && clip_mask) { bp_fj_r->ok = false; bp_fj_r->motivo = 1; return; } /* FRANJAS: con recorte, K0 */
 #endif
-    /* Combine smask_lum and clip_mask if clip_mask is active */
+    /* Con recorte, la máscara del compositor es smask_lum × clip_mask (bp_form_lum_caja). */
     float *combined_lum = NULL;
     const float *eff_lum = smask_lum;
-    if (clip_mask) {
-        size_t n = (size_t)surf->w * (size_t)surf->h;
-        combined_lum = (float *)malloc(n * sizeof(float));
-        if (combined_lum) {
-#if defined(KRIPTA_P6_FM)
-            /* Ronda 2: sitio de P6_FM; con su bit de BP_P6_FM_MASCARA a 0, bucle de K0. */
-            if (smask_lum ? BP_P6_FM(0) : 1) {
-                bp_p6_arg pa = {combined_lum, smask_lum, clip_mask, NULL, NULL, {0}};
-                bp_p6_mapa(smask_lum ? bp_p6_k_comb_smask : bp_p6_k_clip, &pa, n, num_threads);
-            } else {
-#endif
-            if (smask_lum) {
-                for (size_t i = 0; i < n; i++) {
-                    combined_lum[i] = smask_lum[i] * ((float)clip_mask[i] * (1.0f / 255.0f));
-                }
-            } else {
-                for (size_t i = 0; i < n; i++) {
-                    combined_lum[i] = (float)clip_mask[i] * (1.0f / 255.0f);
-                }
-            }
-#if defined(KRIPTA_P6_FM)
-            }
-#endif
-            eff_lum = combined_lum;
-        }
-    }
 
     int max_dim = surf->w > surf->h ? surf->w : surf->h;
     if (max_dim < 64) max_dim = 64;
@@ -822,6 +828,11 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
                                            sub_ctm, &tmp, num_threads, depth + 1);
                 }
                 free(fdata);
+                if (clip_mask) {
+                    combined_lum = bp_form_lum_caja(smask_lum, clip_mask, surf->w, surf->h, ix0, iy0, ix1, iy1,
+                                                    num_threads);
+                    if (combined_lum) eff_lum = combined_lum;
+                }
                 bp_composite_surface_offset(surf, &tmp, ix0, iy0, eff_lum, alpha, bm, num_threads);
                 free(tmp_rgba);
             }
@@ -972,6 +983,23 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
     }
 #endif
     bp_surface cached_surf = {cw, ch, temp_f32, is_premul, cached_u8};
+    if (clip_mask) {
+        /* bp_composite_surface_affine solo recorre la caja de las esquinas transformadas con un píxel de
+         * margen; aquí, con tres, por si su redondeo difiere del de este cálculo. */
+        int lx0 = 0, ly0 = 0, lx1 = surf->w, ly1 = surf->h;
+        if (!is_identity && sx0 >= -1e9 && sy0 >= -1e9 && sx1 <= 1e9 && sy1 <= 1e9) { /* y no NaN */
+            lx0 = (int)floor(sx0) - 3;
+            ly0 = (int)floor(sy0) - 3;
+            lx1 = (int)ceil(sx1) + 3;
+            ly1 = (int)ceil(sy1) + 3;
+            if (lx0 < 0) lx0 = 0;
+            if (ly0 < 0) ly0 = 0;
+            if (lx1 > surf->w) lx1 = surf->w;
+            if (ly1 > surf->h) ly1 = surf->h;
+        }
+        combined_lum = bp_form_lum_caja(smask_lum, clip_mask, surf->w, surf->h, lx0, ly0, lx1, ly1, num_threads);
+        if (combined_lum) eff_lum = combined_lum;
+    }
     if (is_identity) {
         bp_composite_surface(surf, &cached_surf, eff_lum, alpha, bm, num_threads);
     } else {
