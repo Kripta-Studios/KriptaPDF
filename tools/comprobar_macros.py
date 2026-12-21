@@ -12,7 +12,7 @@
 #  6. Trinquete: el número de condicionales de preprocesador (#if/#ifdef/#ifndef/#elif) en src/ e include/ no sube
 #     de TOPE_CONDICIONALES. Si baja, baja también el tope.
 import glob, os, re, sys
-TOPE_CONDICIONALES = 579
+TOPE_CONDICIONALES = 560
 R = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 PERFIL = os.path.join(R, "src", "kripta_profile.h")
 DOC_PERMITIDOS = {"NOTICE", "README", "LICENSE", "COPYING"}
@@ -61,7 +61,7 @@ for m in sorted(esperada - set(lista)):
 if len(lista) != len(set(lista)): fallos.append("2: la lista #error tiene nombres repetidos")
 # 3
 todo = "\n".join(cod for cod, _ in otros.values())
-for m in sorted(defs_perfil - {"KRIPTA_KX_MAC", "KRIPTA_KX_LINUX"}):
+for m in sorted(defs_perfil):
     if not re.search(r"\b" + m + r"\b", todo): fallos.append(f"3: el perfil define {m} y ningún fichero la usa")
 # 4
 for f, (cod, _) in otros.items():

@@ -3,7 +3,7 @@
  * continua de G60 (src/kripta_g60_flujo.inc) en lugar de bp_par_flate_run, y sus partes se
  * entregan, en cualquier orden y desde cualquier hilo, al mismo bp_xref_par_on_chunk de K0.
  * Obra derivada de Kret-PDF-Engine v0.1.0 (no0bie), AGPL-3.0-only. src/bp_pdf.c lo incluye
- * solo con KRIPTA_I60_XREF (src/kripta_profile.h, rama Mac arm64).
+ * solo con KRIPTA_I60_XREF (src/kripta_profile.h).
  *
  * Procedencia. Kret ya lee la XRef por partes en paralelo (bp_xref_par_*, con cosido de las
  * entradas partidas en bp_xref_par_submit_frag). Lo que se toma de Quijote 2 v2.0.0

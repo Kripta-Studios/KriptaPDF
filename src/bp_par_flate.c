@@ -259,7 +259,7 @@ static inline uint32_t pf_encode_litlen(int sym, int len) {
     if (sym <= 285) {
         int lidx = sym - 257;
         return ((uint32_t)pf_len_base[lidx] << 16) |
-#if defined(KRIPTA_KX_MAC) /* KX */
+#if defined(KRIPTA_KX) /* KX */
                ((uint32_t)pf_len_extra[lidx] << 9) |
                (((uint32_t)len + pf_len_extra[lidx]) << 4) | (uint32_t)len;
 #else /* KX */
@@ -272,7 +272,7 @@ static inline uint32_t pf_encode_litlen(int sym, int len) {
 static inline uint32_t pf_encode_dist(int dsym, int len) {
     if (dsym <= 29) {
         return ((uint32_t)pf_dist_base[dsym] << 16) |
-#if defined(KRIPTA_KX_MAC) /* KX */
+#if defined(KRIPTA_KX) /* KX */
                ((uint32_t)pf_dist_extra[dsym] << 9) |
                (((uint32_t)len + pf_dist_extra[dsym]) << 4) | (uint32_t)len;
 #else /* KX */
@@ -582,7 +582,7 @@ static bool pf_verify_block(const uint8_t *buf, size_t buf_len, size_t pos, size
             } else if (e & PF_ENTRY_EOB) {
                 break;
             } else {
-#if defined(KRIPTA_KX_MAC) /* KX */
+#if defined(KRIPTA_KX) /* KX */
                 uint32_t lex = (e >> 9) & 15u;
 #else /* KX */
                 uint32_t lex = (e >> 8) & 15u;
@@ -608,7 +608,7 @@ static bool pf_verify_block(const uint8_t *buf, size_t buf_len, size_t pos, size
                 uint32_t de = pf_lookup_dist(dh->table, bb);
                 if (de == 0) return false;
                 int dlen = (int)(de & 15u);
-#if defined(KRIPTA_KX_MAC) /* KX */
+#if defined(KRIPTA_KX) /* KX */
                 uint32_t dex = (de >> 9) & 15u;
 #else /* KX */
                 uint32_t dex = (de >> 8) & 15u;
@@ -1462,13 +1462,13 @@ static int pf_spec_and_zng_decode(pf_chunk_state *c,
                         goto block_done;
                     }
                     uint32_t llen = e & 15u;
-#if defined(KRIPTA_KX_MAC) /* KX */
+#if defined(KRIPTA_KX) /* KX */
                     uint32_t lex = (e >> 9) & 15u;
 #else /* KX */
                     uint32_t lex = (e >> 8) & 15u;
 #endif /* KX */
                     uint32_t mlen = (e >> 16) & 511u;
-#if defined(KRIPTA_KX_MAC) /* KX */
+#if defined(KRIPTA_KX) /* KX */
                     /* Extra bits determine the value, not the next code's position. */
                     mlen += (uint32_t)(bb >> llen) & ((1u << lex) - 1u);
                     uint32_t ltot = (e >> 4) & 31u;
@@ -1493,14 +1493,14 @@ static int pf_spec_and_zng_decode(pf_chunk_state *c,
                     }
                     if (PF_UNLIKELY(de == 0)) return -1;
                     uint32_t dlen = de & 15u;
-#if defined(KRIPTA_KX_MAC) /* KX */
+#if defined(KRIPTA_KX) /* KX */
                     uint32_t dex = (de >> 9) & 15u;
 #else /* KX */
                     uint32_t dex = (de >> 8) & 15u;
 #endif /* KX */
                     uint32_t dbase = (de >> 16) & 0x7FFFu;
                     uint32_t dist = dbase + (uint32_t)((bb >> dlen) & ((1ULL << dex) - 1ULL));
-#if defined(KRIPTA_KX_MAC) /* KX */
+#if defined(KRIPTA_KX) /* KX */
                     uint32_t dtot = (de >> 4) & 31u;
 #else /* KX */
                     uint32_t dtot = dlen + dex;
@@ -1578,7 +1578,7 @@ static int pf_spec_and_zng_decode(pf_chunk_state *c,
                 } else if (e & PF_ENTRY_EOB) {
                     break;
                 } else {
-#if defined(KRIPTA_KX_MAC) /* KX */
+#if defined(KRIPTA_KX) /* KX */
                     uint32_t lex = (e >> 9) & 15u;
 #else /* KX */
                     uint32_t lex = (e >> 8) & 15u;
@@ -1606,7 +1606,7 @@ static int pf_spec_and_zng_decode(pf_chunk_state *c,
                     uint32_t de = pf_lookup_dist(dtab, bb);
                     if (PF_UNLIKELY(de == 0)) return -1;
                     int dlen = (int)(de & 15u);
-#if defined(KRIPTA_KX_MAC) /* KX */
+#if defined(KRIPTA_KX) /* KX */
                     uint32_t dex = (de >> 9) & 15u;
 #else /* KX */
                     uint32_t dex = (de >> 8) & 15u;
@@ -1862,7 +1862,7 @@ typedef struct pf_pool {
     uint64_t        bar_gen;
     uint64_t        wave_bar_target;
     int             done_count;
-#if defined(KRIPTA_KX_MAC) /* KX */
+#if defined(KRIPTA_KX) /* KX */
     size_t          k25_row;     /* 0: K25 inactivo para este stream */
     int             k25_ntasks;  /* 0: CONSUME K0 en esta ola */
     pf_k25_task     k25_tasks[PF_K25_MAX_TASKS];
@@ -1872,11 +1872,6 @@ typedef struct pf_pool {
     int             k4_unit_a[PF_MAX_CHUNKS];   /* unidad u: tramo a, y b (-1 si solo) */
     int             k4_unit_b[PF_MAX_CHUNKS];
     _Atomic int     k4_next_unit;
-#elif defined(KRIPTA_KX_LINUX) /* KX */
-    size_t          k25_row;     /* 0: K25 inactivo para este stream */
-    int             k25_ntasks;  /* 0: CONSUME K0 en esta ola */
-    pf_k25_task     k25_tasks[PF_K25_MAX_TASKS];
-    pf_k25_mapkey   k25_map[PF_MAX_THREADS];
 #endif /* KX */
 } pf_pool;
 
@@ -2519,22 +2514,11 @@ int bp_par_flate_run(const bp_par_flate_opts *opts, uint64_t *total_out_bytes) {
     size_t sub_chunk = use_ws ? ((chunk_comp * 2u) / 3u) : chunk_comp;
     if (sub_chunk < 256u * 1024u) sub_chunk = 256u * 1024u;
     /* Thread 0 runs libz/zlib-ng Z_NO_FLUSH (~1.5x faster than speculative uint16 decode) */
-#if defined(KRIPTA_KX_MAC) /* KX */
+#if defined(KRIPTA_KX) /* KX */
     size_t t0_chunk = use_ws ? (sub_chunk * (opts->on_wave ? 3u : 2u)) : (sub_chunk + sub_chunk / 2u);
 #else /* KX */
     size_t t0_chunk = use_ws ? (sub_chunk * 2u) : (sub_chunk + sub_chunk / 2u);
 #endif /* KX */
-#ifdef KRIPTA_FIRST_QUARTERS
-    /* Kripta Studios, 2026-12-18. Fixed first-segment work share for
-     * scheduling diagnostics. Keep the existing zlib path and wave bounds. */
-# if KRIPTA_FIRST_QUARTERS < 4 || KRIPTA_FIRST_QUARTERS > 8
-#  error "Supported multipliers are between one and two"
-# endif
-    if (use_ws && opts->on_wave) {
-        size_t delta = KRIPTA_FIRST_QUARTERS - 4u;
-        t0_chunk = sub_chunk + (sub_chunk / 4u) * delta + ((sub_chunk % 4u) * delta) / 4u;
-    }
-#endif
 #if defined(KRIPTA_K28) && !defined(KRIPTA_K4)
 #error "KRIPTA_K28 requires KRIPTA_K4"
 #endif
@@ -2848,8 +2832,6 @@ int bp_par_flate_run(const bp_par_flate_opts *opts, uint64_t *total_out_bytes) {
 #endif
         atomic_store_explicit(&pool->next_cons, 0, memory_order_relaxed);
         pf_dispatch_phase(pool, PF_PHASE_CONSUME);
-#if defined(KRIPTA_KX_MAC) || defined(KRIPTA_KX_LINUX) /* KX */
-#endif /* KX */
         if (pool->consume_err != 0) {
             final_rc = -1;
             break;

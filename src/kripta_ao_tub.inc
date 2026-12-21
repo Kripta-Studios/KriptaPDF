@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* AO_TUB (Kripta Studios, 2026-12-19). Obra derivada de
- * Kret-PDF-Engine v0.1.0 (no0bie), AGPL-3.0-only. Solo con KRIPTA_AO_TUB (rama Mac del perfil);
+ * Kret-PDF-Engine v0.1.0 (no0bie), AGPL-3.0-only. Solo con KRIPTA_AO_TUB (src/kripta_profile.h);
  * bp_render.c lo incluye justo antes de bp_k5_exec_multi.
  *
  * Qué cambia. En K5, un segmento Flate grande pasa por bp_par_flate_run: olas con barrera

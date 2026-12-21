@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* OV2 (Kripta Studios, 2026-12-19). Obra derivada de
- * Kret-PDF-Engine v0.1.0 (no0bie), AGPL-3.0-only. Solo con KRIPTA_OV2 (rama Mac del perfil);
+ * Kret-PDF-Engine v0.1.0 (no0bie), AGPL-3.0-only. Solo con KRIPTA_OV2 (src/kripta_profile.h);
  * bp_rast.c lo incluye justo antes de bp_rast_fill_path.
  *
  * Qué es. Un relleno general por acumulación de área con signo (el de FreeType, font-rs, vello o

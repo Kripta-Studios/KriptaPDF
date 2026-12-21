@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* G60 (Kripta Studios, 2026-12-18): tubería Deflate continua para la imagen gigante.
  * Obra derivada de Kret-PDF-Engine v0.1.0 (no0bie), AGPL-3.0-only. Solo se compila con
- * KRIPTA_G60 (src/kripta_profile.h, rama Mac arm64); sin la macro bp_stream.c no lo incluye.
+ * KRIPTA_G60 (src/kripta_profile.h); sin la macro bp_stream.c no lo incluye.
  *
  * Procedencia. Adaptado de Quijote 2 v2.0.0 (github.com/DVerdeV/quijote@76eb41b, src/inflar.c e
  * inflar_nucleo.h; licencia MIT, Copyright (c) 2026 Damián Verde (DVerdeV); texto de la licencia en

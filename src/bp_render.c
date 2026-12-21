@@ -1702,16 +1702,6 @@ static inline int bp_hex_val(uint8_t c) {
 #define BP_CR_PROD_SIZE     (1024u * 1024u)
 #define BP_CR_REFILL_THRESH (65536u)
 #define BP_CR_BUF_SIZE      (BP_CR_REFILL_THRESH + BP_CR_PROD_SIZE)
-#ifdef KRIPTA_K18 /* K18 */
-/* Kripta Studios, 2026-12-18, AGPL-3.0-only. Bounded prefetch queue.
- * A buffer is owned by exactly one of the consumer, the producer,
- * the FIFO or the free list. Only the producer advances the decoder. */
-#if KRIPTA_K18_EXTRA < 0 || KRIPTA_K18_EXTRA > 12
-#error "K18 supports 0..12 additional reader buffers"
-#endif
-#define BP_K18_CAP (2 + KRIPTA_K18_EXTRA)
-typedef struct { int idx; size_t len; bool eof; } bp_k18_block;
-#endif /* K18 */
 
 typedef enum bp_cr_mode {
     BP_CR_NONE = 0,
@@ -1734,14 +1724,7 @@ typedef struct bp_content_reader {
     int n_segs;
     int cur_idx;
 
-#ifdef KRIPTA_K18 /* K18 */
-    uint8_t *bufs[BP_K18_CAP];
-    bp_k18_block k18_fifo[BP_K18_CAP];
-    int k18_free[BP_K18_CAP];
-    int k18_available, k18_head, k18_ready, k18_allocated;
-#else /* K18 */
     uint8_t *bufs[2];
-#endif /* K18 */
     int active_idx;
     uint8_t *buf; /* points to bufs[active_idx] */
     size_t cap;
@@ -1769,34 +1752,6 @@ typedef struct bp_content_reader {
     pthread_cond_t cv_cons;
 } bp_content_reader;
 
-#ifdef KRIPTA_K18 /* K18 */
-/* Caller holds cr->mu and has finished consuming the entire front block. */
-static inline void bp_k18_release(bp_content_reader *cr, int released) {
-    cr->k18_head = (cr->k18_head + 1) % BP_K18_CAP;
-    --cr->k18_ready;
-    cr->k18_free[cr->k18_available++] = released;
-    pthread_cond_signal(&cr->cv_prod);
-}
-static void bp_k18_prepare(bp_content_reader *cr) {
-    cr->k18_allocated = 2;
-    cr->k18_free[cr->k18_available++] = 1;
-    if (cr->doc->mem_budget_bytes && cr->doc->mem_budget_bytes < 192u * 1024u * 1024u)
-        return;
-    /* Bound the footprint for tiny content. Saturate the length test. */
-    size_t left = 4u * 1024u * 1024u;
-    for (int i = 0; i < cr->n_segs && left; ++i) {
-        const bp_cr_seg *seg = cr->segs + i;
-        if (seg->mode == BP_CR_FLATE) left = seg->len >= left ? 0 : left - seg->len;
-    }
-    if (left) return;
-    for (int i = 2; i < BP_K18_CAP; ++i) {
-        cr->bufs[i] = (uint8_t *)malloc(cr->cap);
-        if (!cr->bufs[i]) break;  /* All previous slots, including the original two, remain usable. */
-        cr->k18_free[cr->k18_available++] = i;
-        ++cr->k18_allocated;
-    }
-}
-#endif /* K18 */
 
 static void bp_cr_close_cur(bp_content_reader *cr) {
     if (cr->flate) {
@@ -1906,37 +1861,23 @@ static void *bp_cr_producer_worker(void *arg) {
     bp_content_reader *cr = (bp_content_reader *)arg;
     for (;;) {
         pthread_mutex_lock(&cr->mu);
-#ifdef KRIPTA_K18 /* K18 */
-        while (!cr->k18_available && !cr->prod_stop) {
-#else /* K18 */
         while (cr->prod_ready && !cr->prod_stop) {
-#endif /* K18 */
             pthread_cond_wait(&cr->cv_prod, &cr->mu);
         }
         if (cr->prod_stop) {
             pthread_mutex_unlock(&cr->mu);
             break;
         }
-#ifdef KRIPTA_K18 /* K18 */
-        int target_idx = cr->k18_free[--cr->k18_available];
-#else /* K18 */
         int target_idx = cr->prod_idx;
-#endif /* K18 */
         pthread_mutex_unlock(&cr->mu);
 
         bool eof = false;
         size_t got = bp_cr_fill_chunk(cr, cr->bufs[target_idx] + BP_CR_REFILL_THRESH, BP_CR_PROD_SIZE, &eof);
 
         pthread_mutex_lock(&cr->mu);
-#ifdef KRIPTA_K18 /* K18 */
-        int tail = (cr->k18_head + cr->k18_ready) % BP_K18_CAP;
-        cr->k18_fifo[tail] = (bp_k18_block){target_idx, got, eof};
-        ++cr->k18_ready;
-#else /* K18 */
         cr->prod_len = got;
         cr->prod_eof = eof;
         cr->prod_ready = true;
-#endif /* K18 */
         pthread_cond_signal(&cr->cv_cons);
         pthread_mutex_unlock(&cr->mu);
         if (eof) break;
@@ -2034,9 +1975,6 @@ static bool bp_cr_init(bp_content_reader *cr, bp_doc *doc, bp_arena *arena,
         return true;
     }
 
-#ifdef KRIPTA_K18 /* K18 */
-    bp_k18_prepare(cr);
-#endif /* K18 */
     pthread_mutex_init(&cr->mu, NULL);
     pthread_cond_init(&cr->cv_prod, NULL);
     pthread_cond_init(&cr->cv_cons, NULL);
@@ -2069,9 +2007,6 @@ static void bp_cr_destroy(bp_content_reader *cr) {
         free(cr->segs);
         cr->segs = NULL;
     }
-#ifdef KRIPTA_K18 /* K18 */
-    for (int i = 2; i < cr->k18_allocated; ++i) free(cr->bufs[i]);
-#endif /* K18 */
     free(cr->bufs[0]);
     free(cr->bufs[1]);
     cr->bufs[0] = cr->bufs[1] = cr->buf = NULL;
@@ -2083,23 +2018,12 @@ static void bp_cr_refill(bp_content_reader *cr, const uint8_t **pp, const uint8_
 
     if (cr->has_thread) {
         pthread_mutex_lock(&cr->mu);
-#ifdef KRIPTA_K18 /* K18 */
-        while (!cr->k18_ready) {
-#else /* K18 */
         while (!cr->prod_ready) {
-#endif /* K18 */
             pthread_cond_wait(&cr->cv_cons, &cr->mu);
         }
-#ifdef KRIPTA_K18 /* K18 */
-        bp_k18_block *front = &cr->k18_fifo[cr->k18_head];
-        int new_idx = front->idx;
-        size_t got = front->len;
-        bool peof = front->eof;
-#else /* K18 */
         int new_idx = cr->prod_idx;
         size_t got = cr->prod_len;
         bool peof = cr->prod_eof;
-#endif /* K18 */
         int old_idx = cr->active_idx;
 
         if (rem <= BP_CR_REFILL_THRESH) {
@@ -2107,15 +2031,11 @@ static void bp_cr_refill(bp_content_reader *cr, const uint8_t **pp, const uint8_
             if (rem > 0) memcpy(dst_start, *pp, rem);
             cr->active_idx = new_idx;
             cr->buf = cr->bufs[new_idx];
-#ifdef KRIPTA_K18 /* K18 */
-            bp_k18_release(cr, old_idx);
-#else /* K18 */
             if (!peof) {
                 cr->prod_idx = old_idx;
                 cr->prod_ready = false;
                 pthread_cond_signal(&cr->cv_prod);
             }
-#endif /* K18 */
             pthread_mutex_unlock(&cr->mu);
             cr->eof = peof;
             *pp = dst_start;
@@ -2130,20 +2050,11 @@ static void bp_cr_refill(bp_content_reader *cr, const uint8_t **pp, const uint8_
         if (take < got) {
             memmove(cr->bufs[new_idx] + BP_CR_REFILL_THRESH,
                     cr->bufs[new_idx] + BP_CR_REFILL_THRESH + take, got - take);
-#ifdef KRIPTA_K18 /* K18 */
-            front->len = got - take;
-#else /* K18 */
             cr->prod_len = got - take;
-#endif /* K18 */
             peof = false;
-#ifdef KRIPTA_K18 /* K18 */
-        } else {
-            bp_k18_release(cr, new_idx);
-#else /* K18 */
         } else if (!peof) {
             cr->prod_ready = false;
             pthread_cond_signal(&cr->cv_prod);
-#endif /* K18 */
         }
         pthread_mutex_unlock(&cr->mu);
         cr->eof = peof;

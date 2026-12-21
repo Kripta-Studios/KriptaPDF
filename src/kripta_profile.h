@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* Perfil de compilación de KriptaPDF (Kripta Studios). Obra derivada de Kret-PDF-Engine v0.1.0 (no0bie).
  * Es la única fuente de las macros KRIPTA_*: cada capa se activa aquí, por plataforma, y en ningún otro sitio.
- *   - Mac arm64 (la build de PDF Arena): todas las capas.
- *   - Linux x86_64: K8, reparto de la primera ola (FIRST_QUARTERS), K25, R2_BRENT y K18.
+ *   - Mac arm64 (la build de PDF Arena) y Linux x86_64: todas las capas. Los núcleos vectoriales tienen su versión
+ *     NEON, la de x86 (SSE4.1 o AVX2, según la capa) o la portable en C; el JIT de R2_JIT solo existe en arm64.
  *   - En las dos, si cmake/kripta_kx.cmake encuentra libdeflate 1.24: índice K3/K7/K20.
  *   - Otras plataformas, o -DKRIPTA_BASELINE: kret-pdf-engine v0.1.0 sin cambios.
  * Lo incluyen bp_internal.h (antes de bp_path) y bp_par_flate.h, así que rige en todas las unidades.
@@ -32,7 +32,6 @@
     defined(KRIPTA_F2_BLOQUE) || \
     defined(KRIPTA_FIJO_FRANJAS) || \
     defined(KRIPTA_FIJO_OBJSTM) || \
-    defined(KRIPTA_FIRST_QUARTERS) || \
     defined(KRIPTA_G2_FIJO) || \
     defined(KRIPTA_G2_FUSION) || \
     defined(KRIPTA_G2_FUSION_COLA_MIB) || \
@@ -51,8 +50,6 @@
     defined(KRIPTA_H1_IDX) || \
     defined(KRIPTA_HAVE_LIBDEFLATE) || \
     defined(KRIPTA_I60_XREF) || \
-    defined(KRIPTA_K18) || \
-    defined(KRIPTA_K18_EXTRA) || \
     defined(KRIPTA_K20) || \
     defined(KRIPTA_K25) || \
     defined(KRIPTA_K28) || \
@@ -77,8 +74,7 @@
     defined(KRIPTA_KP2_CEB) || \
     defined(KRIPTA_KP2_FIRM) || \
     defined(KRIPTA_KP_CADENA) || \
-    defined(KRIPTA_KX_LINUX) || \
-    defined(KRIPTA_KX_MAC) || \
+    defined(KRIPTA_KX) || \
     defined(KRIPTA_OF1_LD) || \
     defined(KRIPTA_OF1_PS) || \
     defined(KRIPTA_OF1_SH1P) || \
@@ -111,10 +107,10 @@
 
 #if defined(KRIPTA_BASELINE)
 /* K0: intervención desactivada. */
-#elif defined(__APPLE__) && defined(__aarch64__)
-/* Común con Linux: buscador de comienzos de bloque Deflate (K8) y CONSUME por filas (K25, cambia la ABI de
+#elif (defined(__APPLE__) && defined(__aarch64__)) || (defined(__linux__) && defined(__x86_64__))
+/* Deflate paralelo: buscador de comienzos de bloque (K8) y CONSUME por filas (K25, cambia la ABI de
  * bp_par_flate_opts) */
-#define KRIPTA_KX_MAC 1
+#define KRIPTA_KX 1
 #define KRIPTA_K8 1
 #define KRIPTA_K25 1
 /* Apertura y flujos: XRef grande por la tubería de G60 (I60_XREF), árbol de páginas indexado al abrir (H1_IDX),
@@ -207,17 +203,9 @@
 #define KRIPTA_R2_JIT 1
 #define KRIPTA_R2_P1 1
 #define KRIPTA_KP2_FIRM 1
-#elif defined(__linux__) && defined(__x86_64__)
-#define KRIPTA_KX_LINUX 1
-#define KRIPTA_K8 1
-#define KRIPTA_FIRST_QUARTERS 5
-#define KRIPTA_K25 1
-#define KRIPTA_R2_BRENT 1
-#define KRIPTA_K18 1
-#define KRIPTA_K18_EXTRA 12
 #endif
 
-#if (defined(KRIPTA_KX_MAC) || defined(KRIPTA_KX_LINUX)) && defined(KRIPTA_HAVE_LIBDEFLATE) && KRIPTA_HAVE_LIBDEFLATE
+#if defined(KRIPTA_KX) && defined(KRIPTA_HAVE_LIBDEFLATE) && KRIPTA_HAVE_LIBDEFLATE
 /* Índice de objetos al abrir, con libdeflate (K3, K7) y prefijo corto del ObjStm (K20). */
 #define KRIPTA_K3 1
 #define KRIPTA_K7 1
