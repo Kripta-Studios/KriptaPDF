@@ -2421,6 +2421,17 @@ static void bp_detect_hw_limits(int *threads_out, size_t *mem_budget_out) {
         (void)mallopt(M_MMAP_THRESHOLD, 128 * 1024);
         (void)mallopt(M_TRIM_THRESHOLD, 64 * 1024);
     }
+#if defined(KRIPTA_KX)
+    else if (mem_limit >= ((size_t)1 << 30)) {
+        /* Con memoria de sobra, glibc no debe devolver al sistema cada búfer de trabajo en cuanto se libera: el
+         * motor reserva y suelta bloques de cientos de KiB en cada tarea de cada reparto, y por omisión cada uno
+         * es un mmap/munmap (o un brk/mprotect al crecer y recortar la arena) que detiene a todos los hilos del
+         * proceso (cerrojo del mapa de memoria, invalidación de TLB) y obliga a volver a paginar la memoria.
+         * Los bloques de hasta 32 MiB salen de las arenas y la cima libre se conserva hasta 64 MiB. */
+        (void)mallopt(M_MMAP_THRESHOLD, 32 * 1024 * 1024);
+        (void)mallopt(M_TOP_PAD, 64 * 1024 * 1024);
+    }
+#endif
 #endif
 
     /* Cap default threads to avoid wasting stack/scratch RAM on high-core hosts or tiny RAM devices */
