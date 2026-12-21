@@ -481,8 +481,8 @@ static bool kp2_tramo(const f1_seq *s, f1_ws *ws, const int *list, int nlist, co
     double *IX = kp2_tb[0], *IY = kp2_tb[1], *ICU = kp2_tb[2], *ICV = kp2_tb[3], *OX = kp2_tb[4], *OY = kp2_tb[5];
     for (int q = 0; q < nlist; q++) {
         int px = list[q], sp = spv[px];
-        const double *stk = ws->stk + (size_t)px * BP_PS_STACK_MAX;
-        const uint8_t *isb = ws->isb + (size_t)px * BP_PS_STACK_MAX;
+        const double *stk = ws->stk + (size_t)px * ws->paso;
+        const uint8_t *isb = ws->isb + (size_t)px * ws->paso;
         for (int m = 0; m < s->n_mod; m++) if (isb[sp - 1 - s->mod_slots[m]]) return false;
         if (c.p.cnt >= 0) {
             double v = stk[sp - 1 - c.p.cnt];
@@ -508,7 +508,7 @@ static bool kp2_tramo(const f1_seq *s, f1_ws *ws, const int *list, int nlist, co
     kp2_correr(&c, &io);
     for (int q = 0; q < nlist; q++) {
         int px = list[q], sp = spv[px];
-        double *stk = ws->stk + (size_t)px * BP_PS_STACK_MAX;
+        double *stk = ws->stk + (size_t)px * ws->paso;
         stk[sp - 1 - c.p.xs] = OX[q];
         stk[sp - 1 - c.p.ys] = OY[q];
         if (c.p.cnt >= 0 && kp2_tadv[q]) {

@@ -133,9 +133,12 @@ static void f1_ir_list(const ir_insn *ins, int s, int e, double *reg, const int 
 
 typedef struct f1_ws {
     double *reg;                    /* n_regs * F1_L */
-    double *stk;                    /* F1_CHUNK * BP_PS_STACK_MAX */
+    double *stk;                    /* F1_CHUNK * BP_PS_STACK_MAX: la pila de cada punto del lote, a paso huecos */
     uint8_t *isb;
     int cap_regs;
+    int paso;                       /* huecos por punto en stk e isb: F1_PASO o BP_PS_STACK_MAX (ver f1_pila_correr) */
+    double pila[BP_PS_STACK_MAX];   /* pila entera en la que corre f1_exec_core */
+    uint8_t pisb[BP_PS_STACK_MAX];
 } f1_ws;
 
 typedef struct f1_lanes {
@@ -539,8 +542,8 @@ static int f2_cierre(const f1_seq *s, f1_lanes *L, double *reg, int nact, uint64
 }
 
 static void f2_lane_load(const f1_seq *s, f1_lanes *L, f1_ws *ws, int l, int px, const int *spv, const uint64_t *rem) {
-    f1_lane_load(s, L, ws->reg, l, px, ws->stk + (size_t)px * BP_PS_STACK_MAX,
-                 ws->isb + (size_t)px * BP_PS_STACK_MAX, spv[px]);
+    f1_lane_load(s, L, ws->reg, l, px, ws->stk + (size_t)px * ws->paso,
+                 ws->isb + (size_t)px * ws->paso, spv[px]);
     if (rem) L->endg[l] = L->g + rem[px];
 }
 
@@ -1087,6 +1090,8 @@ static bool r2_jit_vueltas(const f1_seq *s, f1_lanes *L, double *reg, int nact, 
 #include "kripta_kp2_firm.inc"
 #endif
 
+static void f1_pila_cargar(f1_ws *ws, int i, int sp);
+
 /* kb vueltas de los nact carriles. En un tramo con guardas, los carriles con algún suceso se rehacen desde los
  * huecos del comienzo de la tanda con el intérprete sobre el código plano de esas vueltas (el de cada bloque tal
  * como está escrito): mismo resultado que sin tramo. */
@@ -1108,9 +1113,12 @@ static void f2_vueltas(const bp_ps_prog *prog, const f1_seq *s, f1_ws *ws, f1_la
     for (uint64_t j = 0; j < kb; j++) f2_vuelta(s, L, reg, nact, fired);
     for (int l = 0; l < nact; l++) {
         if (!L->ev[l]) continue;
+        /* En la pila entera del hilo: la del punto está guardada a ws->paso huecos y el código puede pasar de ahí.
+         * No se guarda de vuelta: los huecos del tramo viven en los carriles y el resto no cambia. */
         int px = L->px[l], sp = spv[px];
-        double *stk = ws->stk + (size_t)px * BP_PS_STACK_MAX;
-        uint8_t *isb = ws->isb + (size_t)px * BP_PS_STACK_MAX;
+        double *stk = ws->pila;
+        uint8_t *isb = ws->pisb;
+        f1_pila_cargar(ws, px, sp);
         for (int j = 0; j < s->R; j++) {
             stk[sp - 1 - j] = L->bak[j][l];
             isb[sp - 1 - j] = L->bakf[j][l];
@@ -1154,8 +1162,8 @@ static void f2_run_seq(const bp_ps_prog *prog, const f1_seq *s, f1_ws *ws, f1_la
             int nf = 0;
             for (int l = 0; l < cn; l++) {
                 int px = L->px[l];
-                f1_lane_store(s, L, reg, l, ws->stk + (size_t)px * BP_PS_STACK_MAX,
-                              ws->isb + (size_t)px * BP_PS_STACK_MAX, spv[px]);
+                f1_lane_store(s, L, reg, l, ws->stk + (size_t)px * ws->paso,
+                              ws->isb + (size_t)px * ws->paso, spv[px]);
                 if (fin[l]) {
                     nf++;
                 } else {
@@ -1192,8 +1200,8 @@ static void f2_run_seq(const bp_ps_prog *prog, const f1_seq *s, f1_ws *ws, f1_la
         for (int l = nact - 1; l >= 0; l--) {
             if (!fin[l]) continue;
             int px = L->px[l];
-            f1_lane_store(s, L, reg, l, ws->stk + (size_t)px * BP_PS_STACK_MAX,
-                          ws->isb + (size_t)px * BP_PS_STACK_MAX, spv[px]);
+            f1_lane_store(s, L, reg, l, ws->stk + (size_t)px * ws->paso,
+                          ws->isb + (size_t)px * ws->paso, spv[px]);
             if (next < nl) {
                 f2_lane_load(s, L, ws, l, lst[next], spv, remp);
                 next++;
@@ -1216,6 +1224,57 @@ static bool f1_ws_regs(f1_ws *ws, int n_regs) {
     return true;
 }
 
+/* Pilas del lote: cada punto guarda sus sp huecos en stk e isb, a ws->paso huecos de distancia, y f1_exec_core corre
+ * en ws->pila, que tiene sitio para la pila entera. Mientras todas caben en F1_PASO huecos, las pilas de un lote de
+ * F1_CHUNK puntos ocupan 576 KiB en vez de 9 MiB, que con muchos hilos no caben en las cachés ni en la TLB; si una no
+ * cabe, el lote pasa a BP_PS_STACK_MAX huecos por punto. */
+#define F1_PASO 16
+
+/* La pila del punto i (sp huecos), de stk e isb a ws->pila y vuelta. Con el paso compacto se copian los F1_PASO
+ * huecos enteros: tamaño fijo, sin llamada a memcpy, y lo que pasa de sp no se lee. */
+static void f1_pila_cargar(f1_ws *ws, int i, int sp) {
+    const double *s = ws->stk + (size_t)i * ws->paso;
+    const uint8_t *b = ws->isb + (size_t)i * ws->paso;
+    if (ws->paso == F1_PASO) {
+        memcpy(ws->pila, s, F1_PASO * sizeof(double));
+        memcpy(ws->pisb, b, F1_PASO);
+        return;
+    }
+    memcpy(ws->pila, s, (size_t)sp * sizeof(double));
+    memcpy(ws->pisb, b, (size_t)sp);
+}
+
+static void f1_pila_guardar(f1_ws *ws, int i, int sp) {
+    double *s = ws->stk + (size_t)i * ws->paso;
+    uint8_t *b = ws->isb + (size_t)i * ws->paso;
+    if (ws->paso == F1_PASO) {
+        memcpy(s, ws->pila, F1_PASO * sizeof(double));
+        memcpy(b, ws->pisb, F1_PASO);
+        return;
+    }
+    memcpy(s, ws->pila, (size_t)sp * sizeof(double));
+    memcpy(b, ws->pisb, (size_t)sp);
+}
+
+/* Corre f1_exec_core (con stop) en ws->pila, que lleva spv[i] huecos, desde pc, y guarda la pila del punto i de un
+ * lote de n puntos. Devuelve lo que f1_exec_core. */
+static int f1_pila_correr(const bp_ps_prog *prog, int pc, f1_ws *ws, int i, int n, int *spv) {
+    int sp = spv[i];
+    int r = f1_exec_core(prog, pc, prog->code_len, ws->pila, ws->pisb, &sp, true);
+    if (sp > ws->paso) {
+        /* De atrás adelante: el destino de cada punto queda por encima de los orígenes de los anteriores. */
+        for (int j = n - 1; j > 0; j--) {
+            memmove(ws->stk + (size_t)j * BP_PS_STACK_MAX, ws->stk + (size_t)j * ws->paso,
+                    (size_t)ws->paso * sizeof(double));
+            memmove(ws->isb + (size_t)j * BP_PS_STACK_MAX, ws->isb + (size_t)j * ws->paso, (size_t)ws->paso);
+        }
+        ws->paso = BP_PS_STACK_MAX;
+    }
+    f1_pila_guardar(ws, i, sp);
+    spv[i] = sp;
+    return r;
+}
+
 /* n puntos (u[i], v[i]) de una función tipo 4 F1 de 2 entradas; out[i * n_out + k]. */
 static bool f1_eval_batch(const bp_ps_func *fn, int n, const double *uin, const double *vin,
                           double *out, int n_out, f1_ws *ws, f1_lanes *L) {
@@ -1228,19 +1287,18 @@ static bool f1_eval_batch(const bp_ps_func *fn, int n, const double *uin, const 
     int pcv[F1_CHUNK], spv[F1_CHUNK], list[F1_CHUNK];
     for (int c0 = 0; c0 < n; c0 += F1_CHUNK) {
         int cn = (n - c0 < F1_CHUNK) ? n - c0 : F1_CHUNK;
+        ws->paso = F1_PASO;
         for (int i = 0; i < cn; i++) {
-            double *stk = ws->stk + (size_t)i * BP_PS_STACK_MAX;
-            uint8_t *isb = ws->isb + (size_t)i * BP_PS_STACK_MAX;
             int sp = 0;
             for (int k = 0; k < m && sp < BP_PS_STACK_MAX; k++) {
                 double v = (k == 0) ? uin[c0 + i] : (k == 1) ? vin[c0 + i] : 0.0;
                 double d0 = fn->domain[2 * k], d1 = fn->domain[2 * k + 1];
-                stk[sp] = (d0 <= d1) ? bp_clampd(v, d0, d1) : bp_clampd(v, d1, d0);
-                isb[sp] = 0;
+                ws->pila[sp] = (d0 <= d1) ? bp_clampd(v, d0, d1) : bp_clampd(v, d1, d0);
+                ws->pisb[sp] = 0;
                 sp++;
             }
-            pcv[i] = f1_exec_core(prog, 0, prog->code_len, stk, isb, &sp, true);
             spv[i] = sp;
+            pcv[i] = f1_pila_correr(prog, 0, ws, i, cn, spv);
         }
         for (;;) {
             int pmin = -1;
@@ -1252,15 +1310,13 @@ static bool f1_eval_batch(const bp_ps_func *fn, int n, const double *uin, const 
             f2_run_seq(prog, s, ws, L, list, k, spv);
             for (int q = 0; q < k; q++) {
                 int i = list[q];
-                int sp = spv[i];
-                pcv[i] = f1_exec_core(prog, s->skip, prog->code_len, ws->stk + (size_t)i * BP_PS_STACK_MAX,
-                                      ws->isb + (size_t)i * BP_PS_STACK_MAX, &sp, true);
-                spv[i] = sp;
+                f1_pila_cargar(ws, i, spv[i]);
+                pcv[i] = f1_pila_correr(prog, s->skip, ws, i, cn, spv);
             }
         }
         for (int i = 0; i < cn; i++) {
             double cout[32];
-            f1_copy_out(ws->stk + (size_t)i * BP_PS_STACK_MAX, spv[i], cout, no);
+            f1_copy_out(ws->stk + (size_t)i * ws->paso, spv[i], cout, no);
             if (fn->range) {
                 for (int j = 0; j < no; j++) {
                     double r0 = fn->range[2 * j], r1 = fn->range[2 * j + 1];
