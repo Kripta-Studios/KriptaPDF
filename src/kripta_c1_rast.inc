@@ -722,15 +722,16 @@ static void c1_matar_fila(bp_c1_lote *l, int y) {
 }
 
 /* Recorte de la fila viva y: la parte viva de cada subfila pasa a ser su intersección con [cl[k], cr[k]).
- * Lo que se pierde recibe el relleno pendiente; los píxeles fuera del nuevo vano quedan a 0 en la máscara. */
-static void c1_fila_recorte(bp_c1_lote *l, int y, const float *cl, const float *cr) {
+ * Lo que se pierde recibe el relleno pendiente; los píxeles fuera del nuevo vano quedan a 0 en la máscara.
+ * false si la fila no cambia. */
+static bool c1_fila_recorte(bp_c1_lote *l, int y, const float *cl, const float *cr) {
     c1_fila *f = &l->F[y];
     const c1_v4 vac = c1_v4_todo(C1_VACIO), xl = c1_v4_de(f->xl), xr = c1_v4_de(f->xr);
     c1_v4 vl = c1_v4_de(cl), vr = c1_v4_de(cr);
     c1_v4 a = c1_v4_sel(xl > vl, xl, vl), b = c1_v4_sel(xr < vr, xr, vr);
     c1_m4 viva = a < b;
     c1_v4 nl = c1_v4_sel(viva, a, vac), nr = c1_v4_sel(viva, b, -vac);
-    if (!c1_m4_alguno((nl != xl) | (nr != xr))) return;
+    if (!c1_m4_alguno((nl != xl) | (nr != xr))) return false;
     uint8_t *m = l->mask + (size_t)y * (size_t)l->w;
     const float *rgb = c1_pend(l, y);
     if (rgb) {
@@ -759,7 +760,7 @@ static void c1_fila_recorte(bp_c1_lote *l, int y, const float *cl, const float *
         while (nb > na && !m[nb - 1]) nb--;
         if (na >= nb) {
             c1_fila_vacia(f);
-            return;
+            return true;
         }
         f->lx0 = na;
         f->lx1 = nb;
@@ -772,6 +773,7 @@ static void c1_fila_recorte(bp_c1_lote *l, int y, const float *cl, const float *
     }
     memcpy(f->xl, &nl, sizeof nl);
     memcpy(f->xr, &nr, sizeof nr);
+    return true;
 }
 
 /* Escribe el pendiente en lo vivo de la fila (seq: operación en curso); m pasa a ser el pendiente. */
@@ -1166,25 +1168,28 @@ static int c1_cadena_fila(const bp_edge *c, int n, int base, int y, int *act, in
  * subfila corta a lo sumo una arista de cada una, así que lo normal es que cada subfila corte una de cada y su tramo
  * salga de las dos x (kp2_tramos, los valores de c1_subfilas). Si no (extremos de la figura, winding a la izquierda,
  * x iguales), la fila va como en el barrido general: sin aristas en la lista activa ni winding a la izquierda muere
- * entera, y si no, c1_subfilas. */
-static void c1_franja_recorte(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int lo, int hi) {
+ * entera, y si no, c1_subfilas. Con probar, antes se mira si la franja entera queda igual (kp2_franja_igual); quien
+ * llama lo pide cuando el recorte anterior no cambió la franja, que es cuando suele acertar. false si ninguna fila
+ * ha cambiado. */
+static bool c1_franja_recorte(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int lo, int hi, bool probar) {
     static const double sub_off[4] = {0.125, 0.375, 0.625, 0.875};
     if (o->vacio) {
         for (int y = lo; y < hi; y++) c1_matar_fila(l, y);
-        return;
+        return true;
     }
-    for (int y = lo; y < hi && y < o->y0; y++) c1_matar_fila(l, y);
-    for (int y = (o->y1 > lo ? o->y1 : lo); y < hi; y++) c1_matar_fila(l, y);
     int ya = lo > o->y0 ? lo : o->y0;
     int yb = hi < o->y1 ? hi : o->y1;
-    if (ya >= yb) return;
-    if (!c1_tmp_asegurar(t, o->ne + 1, l->w)) return;   /* no pasa: c1_ejecutar_x ya lo reservó */
+    bool cambio = ya > lo || yb < hi || ya >= yb;
+    for (int y = lo; y < hi && y < o->y0; y++) c1_matar_fila(l, y);
+    for (int y = (o->y1 > lo ? o->y1 : lo); y < hi; y++) c1_matar_fila(l, y);
+    if (ya >= yb) return cambio;
+    if (!c1_tmp_asegurar(t, o->ne + 1, l->w)) return cambio;   /* no pasa: c1_ejecutar_x ya lo reservó */
     const bp_edge *U = o->edges, *D = o->edges + o->nu;
     int nu = o->nu, nd = o->ne - o->nu;
     int iu = c1_cadena_en(U, nu, (double)ya + sub_off[0]);
     int id = c1_cadena_en(D, nd, (double)ya + sub_off[0]);
     /* KP2_CEB: franja sin cambios (las dos cadenas dejan todo lo vivo dentro). */
-    if (kp2_franja_igual(l, o, U, nu, iu, D, nd, id, ya, yb)) return;
+    if (probar && kp2_franja_igual(l, o, U, nu, iu, D, nd, id, ya, yb)) return cambio;
     for (int y = ya; y < yb; y++) {
         if (l->F[y].lx0 >= l->F[y].lx1) continue;
         const int *lw_row = o->left_w ? &o->left_w[(size_t)y * 4u] : NULL;
@@ -1212,17 +1217,19 @@ static void c1_franja_recorte(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int lo, 
         }
         if (kp == 1) continue;
         if (kp == 2) {
-            c1_fila_recorte(l, y, cl, cr);
+            cambio |= c1_fila_recorte(l, y, cl, cr);
             continue;
         }
         int act_len = c1_cadena_fila(D, nd, nu, y, t->act, c1_cadena_fila(U, nu, 0, y, t->act, 0));
         if (act_len == 0 && !row_has_left) {
             c1_matar_fila(l, y);
+            cambio = true;
         } else {
             c1_subfilas(o->edges, t->act, act_len, lw_row, o->eo, y, l->w, t->xs, cl, cr);
-            c1_fila_recorte(l, y, cl, cr);
+            cambio |= c1_fila_recorte(l, y, cl, cr);
         }
     }
+    return cambio;
 }
 
 /* ¿Cubre alguno de los rectángulos opacos de o por completo los píxeles [bx0, bx1) de las filas [lo, hi)? */
@@ -1324,12 +1331,12 @@ static void c1_tarea_franja(bp_c1_lote *l, int part, int bi) {
         l->B[bi].uni = false;
     }
     int lo, hi, bx0 = 0, bx1 = 0;
-    bool caja = false;
+    bool caja = false, probar = true;
     c1_vivas(l, b0, b1, &lo, &hi);
     for (int k = l->xk0; k < l->xk1 && lo < hi; k++) {
         const c1_op *o = &l->xops[k];
         if (o->tipo == C1_RECORTE) {
-            c1_franja_recorte(l, t, o, lo, hi);
+            probar = !c1_franja_recorte(l, t, o, lo, hi, probar);
             c1_vivas(l, lo, hi, &lo, &hi);
             caja = false;
             continue;
