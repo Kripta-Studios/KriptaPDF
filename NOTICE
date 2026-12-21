@@ -116,3 +116,6 @@ GNU Affero General Public License v3.0 only (AGPL-3.0-only). El texto completo e
        GPU (Metal, cargado con dlopen solo cuando hace falta), con aritmética exacta en las dos para que la
        imagen sea la misma la calcule quien la calcule. Los núcleos en MSL, la carga de Metal sin
        Objective-C, el reparto de trozos con la CPU y las comprobaciones son de Kripta Studios.
+     - src/kripta_ov2.inc (ov2_partir): un tramo del path seguido de su inverso exacto no cambia el número de
+       vueltas y se puede quitar antes de rasterizar. La partición de cada subpath en contornos cerrados por
+       sus vértices repetidos, que generaliza esa idea, es de Kripta Studios.
