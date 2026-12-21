@@ -2428,6 +2428,7 @@ struct bp_rect_batch;
 static bool a70_try_fill(a70_reg *r, const bp_gstate *gs, const bp_path *path, bool even_odd,
                          bp_surface *surf, int num_threads);
 static bool a70_try_stroke(a70_reg *r, const bp_gstate *gs, const bp_path *path, bp_surface *surf);
+static void a70_drain(a70_reg *r);
 static bool a70_try_rects(a70_reg *r, const struct bp_rect_batch *rb, const bp_gstate *gs,
                           bp_surface *surf, bool stroke);
 static void a70_direct_begin(a70_reg *r, int why);
@@ -2464,10 +2465,6 @@ static inline void bp_ld_texto(const bp_gstate *gs, const bp_path *ruta, bool *r
 #if defined(KRIPTA_C1)
 /* C1 (Kripta Studios, 2026-12-19): contexto del lote diferido de recortes. */
 #include "kripta_c1.inc"
-/* La página tiene lote de C1 si no está A70: A70 encola cada relleno con la máscara de recorte del momento, que C1
- * solo escribe al vaciar su lote (el relleno salía sin el recorte pendiente), y C1 pinta la superficie a la vez que
- * las bandas de A70. */
-static inline bool bp_c1_sin_a70(void) { return a70_tls == NULL; } /* C1 solo va con A70 (kripta_profile.h) */
 #endif
 /* Anidamiento de CharProcs Type3 en este hilo (kripta_t3.inc). Lo que pinta un CharProc gasta de la pintura de
  * texto de la página como una cadena más: un glifo de cien mil puntos repetido en cada byte de una cadena no
@@ -2482,19 +2479,9 @@ static void bp_paint_fill(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_fun
                           const bp_val *resources, const bp_gstate *gs, const bp_path *path,
                           bool even_odd, bp_mat base_ctm, bp_surface *surf, int num_threads, int depth) {
     if (path->pt_len <= 0 || !bp_t3_gastar(doc, gs, path, 0.0, surf)) return;
-#ifdef KRIPTA_A70 /* A70 */
-    if (a70_tls) {
-        a70_reg *a70r = a70_tls;
-        if (a70_try_fill(a70r, gs, path, even_odd, surf, num_threads)) return;
-        a70_direct_begin(a70r, 0);
-        bp_paint_fill(doc, arena, rc, fc, resources, gs, path, even_odd, base_ctm, surf, num_threads, depth);
-        a70_direct_end(a70r);
-        return;
-    }
-#endif /* A70 */
-
 #if defined(KRIPTA_C1)
-    /* C1: con el lote abierto, el relleno sólido sin máscara suave se guarda; si no, se vacía. */
+    /* C1: con el lote abierto, el relleno sólido sin máscara suave se guarda; si no, se vacía. Va antes que A70:
+     * con el lote abierto A70 no tiene nada encolado (se vació al abrirlo) y la máscara aún no está escrita. */
     {
         bp_c1_lote *c1 = bp_c1_lote_de(gs);
         if (c1) {
@@ -2507,6 +2494,16 @@ static void bp_paint_fill(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_fun
         }
     }
 #endif
+#ifdef KRIPTA_A70 /* A70 */
+    if (a70_tls) {
+        a70_reg *a70r = a70_tls;
+        if (a70_try_fill(a70r, gs, path, even_odd, surf, num_threads)) return;
+        a70_direct_begin(a70r, 0);
+        bp_paint_fill(doc, arena, rc, fc, resources, gs, path, even_odd, base_ctm, surf, num_threads, depth);
+        a70_direct_end(a70r);
+        return;
+    }
+#endif /* A70 */
 #if defined(KRIPTA_B1) || defined(KRIPTA_GU1)
     /* LD1: con el lienzo pendiente, el relleno sólido va a la lista de dibujo; si no se puede, antes se vacía. */
     if (!(gs->fill_cs == BP_CS_PATTERN && gs->fill_pat_name[0])) {
@@ -2649,14 +2646,16 @@ static void bp_recortar_mascara(bp_gstate *gs, const bp_path *path, bool even_od
 static void bp_apply_pending_clip(bp_gstate *gs, const bp_path *path, int pending_clip, int w, int h) {
     if (pending_clip == 0 || path->pt_len <= 0) return;
 #ifdef KRIPTA_A70 /* A70 */
-    if (a70_tls) {
-        /* Con A70 no hay lote de C1: un recorte que no quita ningún píxel vivo deja la máscara como está, sin
-         * copiarla para los rellenos encolados. */
+    /* Con el lote de C1 abierto A70 no tiene nada encolado y la máscara la escribe C1. Si no, un recorte que no quita
+     * ningún píxel vivo deja la máscara como está, sin copiarla para los rellenos encolados; si quita, la copia y,
+     * como C1 abrirá su lote y pintará la superficie en sus hilos, A70 acaba antes lo encolado. */
+    if (a70_tls && !(bp_c1_tls && bp_c1_abierto(bp_c1_tls->lote, NULL, NULL))) {
         if (gs->clip_mask && gs->clip_caja_de == gs->clip_mask &&
             bp_rast_clip_caja(path, gs->ctm, pending_clip == 2, gs->clip_mask, w, h, gs->clip_caja, false) == 0) {
             return;
         }
         a70_clip_cow(a70_tls, gs, w, h);
+        if (bp_c1_tls) a70_drain(a70_tls);
     }
 #endif /* A70 */
 #if defined(KRIPTA_C1)
@@ -3497,12 +3496,12 @@ static bool bp_c1_rects(const bp_rect_batch *rb, const bp_gstate *gs, bp_surface
 }
 #endif
 static bool bp_rect_batch_paint_fill(const bp_rect_batch *rb, const bp_gstate *gs, bp_surface *surf) {
+#if defined(KRIPTA_C1)
+    if (bp_c1_rects(rb, gs, surf)) return true; /* antes que A70, como en bp_paint_fill */
+#endif
 #ifdef KRIPTA_A70 /* A70 */
     if (a70_tls) return a70_try_rects(a70_tls, rb, gs, surf, false);
 #endif /* A70 */
-#if defined(KRIPTA_C1)
-    if (bp_c1_rects(rb, gs, surf)) return true;
-#endif
     if (rb->len <= 0 || gs->fill_cs == BP_CS_PATTERN || gs->smask_dict != NULL || gs->bm != BP_BM_NORMAL) {
         return false;
     }
@@ -3624,7 +3623,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
     c1x.base = gs_stack;
     c1x.nt = num_threads;
     bp_c1_ctx *c1_prev = bp_c1_tls;
-    bp_c1_tls = (depth == 0 && bp_c1_sin_a70()) ? &c1x : NULL;
+    bp_c1_tls = depth == 0 ? &c1x : NULL;
 #endif
 
     bp_path path;
@@ -5151,7 +5150,7 @@ static void bp_pbin_exec_raw_slice(bp_pbin_ctx *ctx, const uint8_t *buf, size_t 
     if (!buf || len == 0) return;
 #if defined(KRIPTA_C1)
     bp_c1_ctx *c1_prev = bp_c1_tls;
-    if (ctx->depth == 0 && bp_c1_sin_a70()) {
+    if (ctx->depth == 0) {
         ctx->c1.surf = ctx->surf;
         ctx->c1.base = ctx->gs_stack;
         ctx->c1.nt = ctx->num_threads;
@@ -5796,7 +5795,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
     static const uint8_t k_et_bytes[2] = {'E', 'T'};
 #if defined(KRIPTA_C1)
     bp_c1_ctx *c1_prev = bp_c1_tls;
-    if (ctx->depth == 0 && bp_c1_sin_a70()) {
+    if (ctx->depth == 0) {
         ctx->c1.surf = ctx->surf;
         ctx->c1.base = ctx->gs_stack;
         ctx->c1.nt = ctx->num_threads;
