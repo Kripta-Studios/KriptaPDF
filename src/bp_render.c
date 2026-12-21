@@ -3367,7 +3367,9 @@ typedef struct bp_rect_batch {
     int len;
     int cap;
     bp_mat ctm;
-    int sentido;       /* de recorrido en el espacio de usuario, común a todas las cajas: 1 antihorario, -1 horario */
+    int8_t *sentidos;  /* sentido de recorrido de cada caja en el espacio de usuario: 1 antihorario, -1 horario */
+    int sent_cap;
+    bool mixto;        /* hay cajas de los dos sentidos: con la regla no nula, su unión no es el relleno */
 } bp_rect_batch;
 
 static void bp_rect_batch_promote_f32(bp_rect_batch *rb) {
@@ -3391,8 +3393,15 @@ static void bp_rect_batch_promote_f32(bp_rect_batch *rb) {
     rb->use_f32 = true;
 }
 
-static void bp_rect_batch_push(bp_rect_batch *rb, float x0, float y0, float x1, float y1) {
+static void bp_rect_batch_push(bp_rect_batch *rb, float x0, float y0, float x1, float y1, int sentido) {
     if (isnan(x0) || isnan(y0) || isnan(x1) || isnan(y1)) return; /* no cubre nada (bp_rect_batch_add_box_cov) */
+    if (rb->len == rb->sent_cap) {
+        int ncap = rb->sent_cap ? rb->sent_cap * 2 : 64;
+        int8_t *ns = (int8_t *)realloc(rb->sentidos, (size_t)ncap);
+        if (!ns) return;
+        rb->sentidos = ns;
+        rb->sent_cap = ncap;
+    }
     if (rb->surf_h > 0 && (y1 < -64.0f || y0 > (float)rb->surf_h + 64.0f)) {
         return;
     }
@@ -3413,6 +3422,8 @@ static void bp_rect_batch_push(bp_rect_batch *rb, float x0, float y0, float x1, 
         }
         rb->cap = ncap;
     }
+    rb->mixto = rb->len > 0 && (rb->mixto || sentido != rb->sentidos[0]);
+    rb->sentidos[rb->len] = (int8_t)sentido;
     if (rb->use_f32) {
         rb->rects[rb->len++] = (bp_dev_rect){x0, y0, x1, y1};
     } else {
@@ -3453,20 +3464,18 @@ static void bp_path_caja(bp_path *path, double x0, double y0, double x1, double 
     else bp_path_rect(path, x0, y0, x1 - x0, y1 - y0);
 }
 
-/* ¿Puede ir al lote una caja con esta matriz y este sentido? Lo vacío lo admite todo y toma los dos. */
-static inline bool bp_rect_batch_admite(bp_rect_batch *rb, const bp_mat *ctm, int sentido) {
+/* ¿Puede ir al lote una caja con esta matriz? Lo vacío la admite y la toma. */
+static inline bool bp_rect_batch_admite(bp_rect_batch *rb, const bp_mat *ctm) {
     if (rb->len == 0) {
         rb->ctm = *ctm;
-        rb->sentido = sentido;
         return true;
     }
-    return rb->sentido == sentido && memcmp(&rb->ctm, ctm, sizeof(bp_mat)) == 0;
+    return memcmp(&rb->ctm, ctm, sizeof(bp_mat)) == 0;
 }
 
-/* El lote guarda cajas del dispositivo, sin sentido; todas tienen el del lote (bp_rect_batch_admite). Al pasarlas
- * al trayecto, cada una vuelve con ese sentido en el espacio de usuario: con el de la caja del dispositivo, en una
- * página con el eje y invertido salían al revés y, con la regla del número de vueltas, anulaban a los subtrayectos
- * que se les superponen (ISO 32000-1, 8.5.3.3.2). */
+/* Las cajas del lote son del dispositivo; su sentido va aparte. Al pasarlas al trayecto, cada una vuelve con el suyo
+ * en el espacio de usuario: con el de la caja del dispositivo, en una página con el eje y invertido salían al revés y,
+ * con la regla del número de vueltas, anulaban a los subtrayectos que se les superponen (ISO 32000-1, 8.5.3.3.2). */
 static void bp_rect_batch_flush_to_path(bp_rect_batch *rb, bp_path *path) {
     if (rb->len <= 0) return;
     bp_mat inv;
@@ -3477,7 +3486,30 @@ static void bp_rect_batch_flush_to_path(bp_rect_batch *rb, bp_path *path) {
             double ux0, uy0, ux1, uy1;
             bp_mat_apply(inv, (double)rx0, (double)ry0, &ux0, &uy0);
             bp_mat_apply(inv, (double)rx1, (double)ry1, &ux1, &uy1);
-            bp_path_caja(path, fmin(ux0, ux1), fmin(uy0, uy1), fmax(ux0, ux1), fmax(uy0, uy1), rb->sentido);
+            bp_path_caja(path, fmin(ux0, ux1), fmin(uy0, uy1), fmax(ux0, ux1), fmax(uy0, uy1), rb->sentidos[i]);
+        }
+    }
+    rb->len = 0;
+}
+
+/* Antes de trazar. Sin recorte pendiente el sentido no cuenta, pero sí dónde empieza cada caja (el discontinuo): las
+ * cajas vuelven como siempre las ha dado el lote, desde la esquina de arriba a la izquierda del dispositivo. Con
+ * recorte pendiente, como bp_rect_batch_flush_to_path. */
+static void bp_rect_batch_flush_trazo(bp_rect_batch *rb, bp_path *path, bool recorte) {
+    if (rb->len <= 0) return;
+    if (recorte) {
+        bp_rect_batch_flush_to_path(rb, path);
+        return;
+    }
+    bp_mat inv;
+    if (bp_mat_invert(rb->ctm, &inv)) {
+        for (int i = 0; i < rb->len; i++) {
+            float rx0, ry0, rx1, ry1;
+            bp_rect_batch_get(rb, i, &rx0, &ry0, &rx1, &ry1);
+            double ux0, uy0, ux1, uy1;
+            bp_mat_apply(inv, (double)rx0, (double)ry0, &ux0, &uy0);
+            bp_mat_apply(inv, (double)rx1, (double)ry1, &ux1, &uy1);
+            bp_path_rect(path, ux0, uy0, ux1 - ux0, uy1 - uy0);
         }
     }
     rb->len = 0;
@@ -4042,8 +4074,8 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                         dy1 < -pad || dy0 > (double)surf->h + pad) {
                         break;
                     }
-                    if (path.pt_len == 0 && bp_rect_batch_admite(&rbatch, &gs->ctm, w * h < 0.0 ? -1 : 1)) {
-                        bp_rect_batch_push(&rbatch, (float)dx0, (float)dy0, (float)dx1, (float)dy1);
+                    if (path.pt_len == 0 && bp_rect_batch_admite(&rbatch, &gs->ctm)) {
+                        bp_rect_batch_push(&rbatch, (float)dx0, (float)dy0, (float)dx1, (float)dy1, w * h < 0.0 ? -1 : 1);
                         break;
                     }
                 }
@@ -4094,8 +4126,8 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                         dy1 < -pad || dy0 > (double)surf->h + pad) {
                         break;
                     }
-                    if (bp_rect_batch_admite(&rbatch, &gs->ctm, sentido)) {
-                        bp_rect_batch_push(&rbatch, (float)dx0, (float)dy0, (float)dx1, (float)dy1);
+                    if (bp_rect_batch_admite(&rbatch, &gs->ctm)) {
+                        bp_rect_batch_push(&rbatch, (float)dx0, (float)dy0, (float)dx1, (float)dy1, sentido);
                         break;
                     }
                     bp_rect_batch_flush_to_path(&rbatch, &path);
@@ -4115,7 +4147,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
         /* ---- Hot Path Painting ---- */
         case BP_OP1('f'):
         case BP_OP1('F'):
-            if (stag_n == 0 && rbatch.len > 0 && path.pt_len == 0 && pending_clip == 0 &&
+            if (stag_n == 0 && rbatch.len > 0 && path.pt_len == 0 && pending_clip == 0 && !rbatch.mixto &&
 #ifdef KRIPTA_K42 /* K42 */
                 (gs->fill_alpha <= 1e-7f || bp_c1_rects(&rbatch, gs, surf) ||
                  bp_k42_paint_fill(&rbatch, gs, surf, num_threads, depth))) {
@@ -4207,7 +4239,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                 rbatch.len = 0;
                 break;
             }
-            if (rbatch.len > 0) bp_rect_batch_flush_to_path(&rbatch, &path);
+            bp_rect_batch_flush_trazo(&rbatch, &path, pending_clip != 0);
             BP_FLUSH_STAG();
 #if defined(KRIPTA_GU1)
             if (bp_bg1_activo(surf, depth)) {
@@ -4517,6 +4549,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
     bp_func_cache_destroy(&fc);
     free(rbatch.rects);
     free(rbatch.rects16);
+    free(rbatch.sentidos);
     bp_path_free(&path);
     bp_tok_buf_free(&tb);
     return 0;
@@ -4966,8 +4999,8 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
                     dy1 < -pad || dy0 > (double)ctx->surf->h + pad) {
                     return;
                 }
-                if (ctx->path.pt_len == 0 && bp_rect_batch_admite(&ctx->rbatch, &gs->ctm, w * h < 0.0 ? -1 : 1)) {
-                    bp_rect_batch_push(&ctx->rbatch, (float)dx0, (float)dy0, (float)dx1, (float)dy1);
+                if (ctx->path.pt_len == 0 && bp_rect_batch_admite(&ctx->rbatch, &gs->ctm)) {
+                    bp_rect_batch_push(&ctx->rbatch, (float)dx0, (float)dy0, (float)dx1, (float)dy1, w * h < 0.0 ? -1 : 1);
                     return;
                 }
             }
@@ -5017,8 +5050,8 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
                     dy1 < -pad || dy0 > (double)ctx->surf->h + pad) {
                     return;
                 }
-                if (bp_rect_batch_admite(&ctx->rbatch, &gs->ctm, sentido)) {
-                    bp_rect_batch_push(&ctx->rbatch, (float)dx0, (float)dy0, (float)dx1, (float)dy1);
+                if (bp_rect_batch_admite(&ctx->rbatch, &gs->ctm)) {
+                    bp_rect_batch_push(&ctx->rbatch, (float)dx0, (float)dy0, (float)dx1, (float)dy1, sentido);
                     return;
                 }
                 bp_rect_batch_flush_to_path(&ctx->rbatch, &ctx->path);
@@ -5036,7 +5069,7 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
         return;
     case BP_OP1('f'):
     case BP_OP1('F'):
-        if (ctx->stag_n == 0 && ctx->rbatch.len > 0 && ctx->path.pt_len == 0 && ctx->pending_clip == 0 &&
+        if (ctx->stag_n == 0 && ctx->rbatch.len > 0 && ctx->path.pt_len == 0 && ctx->pending_clip == 0 && !ctx->rbatch.mixto &&
             (gs->fill_alpha <= 1e-7f || bp_rect_batch_paint_fill(&ctx->rbatch, gs, ctx->surf))) {
             ctx->rbatch.len = 0;
             return;
@@ -5059,7 +5092,7 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
             ctx->rbatch.len = 0;
             return;
         }
-        if (ctx->rbatch.len > 0) bp_rect_batch_flush_to_path(&ctx->rbatch, &ctx->path);
+        bp_rect_batch_flush_trazo(&ctx->rbatch, &ctx->path, ctx->pending_clip != 0);
         bp_pbin_flush_stag(ctx);
         if (gs->stroke_alpha > 1e-7f) {
             bp_paint_stroke(ctx->doc, ctx->arena, &ctx->fc, ctx->resources, gs,
@@ -6072,8 +6105,8 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                         dy1 < -pad || dy0 > (double)ctx->surf->h + pad) {
                         break;
                     }
-                    if (ctx->path.pt_len == 0 && bp_rect_batch_admite(&ctx->rbatch, &gs->ctm, w * h < 0.0 ? -1 : 1)) {
-                        bp_rect_batch_push(&ctx->rbatch, (float)dx0, (float)dy0, (float)dx1, (float)dy1);
+                    if (ctx->path.pt_len == 0 && bp_rect_batch_admite(&ctx->rbatch, &gs->ctm)) {
+                        bp_rect_batch_push(&ctx->rbatch, (float)dx0, (float)dy0, (float)dx1, (float)dy1, w * h < 0.0 ? -1 : 1);
                         break;
                     }
                 }
@@ -6123,8 +6156,8 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                         dy1 < -pad || dy0 > (double)ctx->surf->h + pad) {
                         break;
                     }
-                    if (bp_rect_batch_admite(&ctx->rbatch, &gs->ctm, sentido)) {
-                        bp_rect_batch_push(&ctx->rbatch, (float)dx0, (float)dy0, (float)dx1, (float)dy1);
+                    if (bp_rect_batch_admite(&ctx->rbatch, &gs->ctm)) {
+                        bp_rect_batch_push(&ctx->rbatch, (float)dx0, (float)dy0, (float)dx1, (float)dy1, sentido);
                         break;
                     }
                     bp_rect_batch_flush_to_path(&ctx->rbatch, &ctx->path);
@@ -6142,7 +6175,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
             break;
         case BP_OP1('f'):
         case BP_OP1('F'):
-            if (ctx->stag_n == 0 && ctx->rbatch.len > 0 && ctx->path.pt_len == 0 && ctx->pending_clip == 0 &&
+            if (ctx->stag_n == 0 && ctx->rbatch.len > 0 && ctx->path.pt_len == 0 && ctx->pending_clip == 0 && !ctx->rbatch.mixto &&
                 (gs->fill_alpha <= 1e-7f || bp_rect_batch_paint_fill(&ctx->rbatch, gs, ctx->surf))) {
                 ctx->rbatch.len = 0;
                 break;
@@ -6220,7 +6253,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                 ctx->rbatch.len = 0;
                 break;
             }
-            if (ctx->rbatch.len > 0) bp_rect_batch_flush_to_path(&ctx->rbatch, &ctx->path);
+            bp_rect_batch_flush_trazo(&ctx->rbatch, &ctx->path, ctx->pending_clip != 0);
             bp_pbin_flush_stag(ctx);
             if (gs->stroke_alpha > 1e-7f) {
                 bp_paint_stroke(ctx->doc, ctx->arena, &ctx->fc, ctx->resources, gs,
@@ -6617,6 +6650,7 @@ static int bp_try_exec_content_stream_parallel(bp_doc *doc, bp_arena *arena,
     bp_func_cache_destroy(&ctx->fc);
     free(ctx->rbatch.rects);
     free(ctx->rbatch.rects16);
+    free(ctx->rbatch.sentidos);
     bp_path_free(&ctx->path);
     bp_tok_buf_free(&ctx->tb);
     free(ctx);
@@ -6999,6 +7033,7 @@ static int bp_k5_exec_multi(bp_doc *doc, bp_arena *arena, const bp_val **stms, i
     bp_func_cache_destroy(&ctx->fc);
     free(ctx->rbatch.rects);
     free(ctx->rbatch.rects16);
+    free(ctx->rbatch.sentidos);
     bp_path_free(&ctx->path);
     bp_tok_buf_free(&ctx->tb);
     free(k);
