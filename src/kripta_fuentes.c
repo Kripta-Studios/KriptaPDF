@@ -1615,8 +1615,7 @@ void bp_kf_trazar(const bp_kf_fuente *f, const uint8_t *bytes, size_t len, const
     double subida = fabs(e->subida) < 1e9 ? e->subida : 0.0;
     bool pinta = ruta && tam != 0.0 && kf_mat_ok(e->tm) && kf_mat_ok(e->ctm) && e->w > 0 && e->h > 0;
     bp_mat fm = {f->fm[0], f->fm[1], f->fm[2], f->fm[3], f->fm[4], f->fm[5]};
-    double esc_ctm = bp_mat_scale(e->ctm);
-    double plano = esc_ctm > 1e-12 ? 0.2 / esc_ctm : 0.2;
+    double plano = bp_aplanado(e->ctm, BP_APLANADO_PX);
     if (pinta) {
         /* texto de menos de un cuarto de píxel de alto: no deja tinta apreciable */
         bp_mat td = bp_mat_mul(e->tm, e->ctm);

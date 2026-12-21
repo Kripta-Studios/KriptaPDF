@@ -274,6 +274,22 @@ static inline double bp_mat_scale(bp_mat m) {
     return 0.5 * (sx + sy);
 }
 
+/* Tolerancia de aplanado de las Bézier (operadores c, v e y y contornos de glifos), en píxeles de dispositivo. Con
+ * la corrección de vértices de bp_path_cubic, la poligonal se aparta de la curva menos de 0,06 px y sin sesgo de
+ * área: bastante menos que la subfila de 1/4 px del barrido. Más fina apenas mejora la cobertura y cada curva
+ * da más aristas, que pagan los recortes y rellenos con decenas de miles de curvas. */
+#define BP_APLANADO_PX 0.06
+
+/* `px` píxeles de dispositivo en unidades de usuario para bp_path_cubic: entre la norma espectral de la parte lineal de
+ * la CTM (su mayor dilatación), así que en ninguna dirección el error pasa de `px` en el dispositivo, también con una
+ * CTM anisótropa. Acotada a [1e-6, 100]. */
+static inline double bp_aplanado(bp_mat m, double px) {
+    double f = m.a * m.a + m.b * m.b + m.c * m.c + m.d * m.d, det = m.a * m.d - m.b * m.c;
+    double s = sqrt(0.5 * (f + sqrt(fmax(f * f - 4.0 * det * det, 0.0))));
+    double r = s > 1e-6 ? px / s : px;
+    return r < 1e-6 ? 1e-6 : (r > 100.0 ? 100.0 : r);
+}
+
 /* ==================== PDF Object Model ==================== */
 
 typedef enum bp_val_type {

@@ -3100,10 +3100,7 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
     switch (op_code) {
     case BP_OP1('c'):
         if (n_ops >= 6) {
-            double sc = bp_mat_scale(gs->ctm);
-            double flat = (sc > 1e-6) ? (0.25 / sc) : 0.25;
-            if (flat < 1e-6) flat = 1e-6;
-            if (flat > 100.0) flat = 100.0;
+            double flat = bp_aplanado(gs->ctm, BP_APLANADO_PX);
             bp_path_cubic(path,
                           bp_op_num(ops, n_ops, n_ops - 6, 0.0),
                           bp_op_num(ops, n_ops, n_ops - 5, 0.0),
@@ -3116,10 +3113,7 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
         break;
     case BP_OP1('v'):
         if (n_ops >= 4) {
-            double sc = bp_mat_scale(gs->ctm);
-            double flat = (sc > 1e-6) ? (0.25 / sc) : 0.25;
-            if (flat < 1e-6) flat = 1e-6;
-            if (flat > 100.0) flat = 100.0;
+            double flat = bp_aplanado(gs->ctm, BP_APLANADO_PX);
             bp_path_cubic(path,
                           path->cur_x, path->cur_y,
                           bp_op_num(ops, n_ops, n_ops - 4, 0.0),
@@ -3131,10 +3125,7 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
         break;
     case BP_OP1('y'):
         if (n_ops >= 4) {
-            double sc = bp_mat_scale(gs->ctm);
-            double flat = (sc > 1e-6) ? (0.25 / sc) : 0.25;
-            if (flat < 1e-6) flat = 1e-6;
-            if (flat > 100.0) flat = 100.0;
+            double flat = bp_aplanado(gs->ctm, BP_APLANADO_PX);
             double x3 = bp_op_num(ops, n_ops, n_ops - 2, 0.0);
             double y3 = bp_op_num(ops, n_ops, n_ops - 1, 0.0);
             bp_path_cubic(path,
