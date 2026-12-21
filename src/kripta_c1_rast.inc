@@ -108,6 +108,15 @@ typedef struct c1_tmp {
     char relleno[128]; /* que dos participantes no compartan línea de caché */
 } c1_tmp;
 
+/* Tanda guardada que espera o se ejecuta: sus operaciones y su arena (las tareas solo leen estas). */
+typedef struct c1_tanda {
+    c1_op *ops;
+    int nops, cap_ops;
+    uint8_t *arena;
+    size_t arena_cap;
+    bool aristas;      /* fase A hecha */
+} c1_tanda;
+
 struct bp_c1_lote {
     bool activo, filas_listas;
     const void *dueno;
@@ -120,11 +129,9 @@ struct bp_c1_lote {
     uint8_t *arena;
     size_t arena_len, arena_cap;
     size_t rect_pend;
-    /* tanda en ejecución (las tareas solo leen estas) */
-    c1_op *xops;
-    int xnops, xcap_ops;
-    uint8_t *xarena;
-    size_t xarena_cap;
+    /* x: tanda en ejecución; y: la siguiente, ya guardada si hay_y (su fase A puede ir en la fase B de x) */
+    c1_tanda x, y;
+    bool hay_y;
     /* estado por fila */
     c1_fila *F;
     void *F_mem;
@@ -148,8 +155,12 @@ struct bp_c1_lote {
     int ntareas;
     int trozo;         /* tareas que toma cada participante de una vez */
     atomic_int sig;
+    c1_tanda *a;       /* fase A de esta tanda detrás de las tareas de fn (NULL: ninguna) */
+    int na, trozo_a;
+    atomic_int sig_a;
     int nb, bh;        /* franjas */
     int xk0, xk1;      /* operaciones [xk0, xk1) de la tanda que ejecutan las franjas */
+    long long seq_cierre; /* materialización al cerrar las filas */
     /* cauce: un hilo coordinador ejecuta la tanda anterior mientras se guarda la siguiente */
     pthread_t coord;
     bool coord_ok, trabajo;
@@ -248,12 +259,21 @@ static bool c1_copiar_ruta(bp_c1_lote *l, c1_op *o, const bp_path *path) {
 
 /* ---------------------------------------------------------------- grupo de hilos */
 
+static void c1_tarea_aristas(bp_c1_lote *l, int part, int k);
+
 static void c1_trabajar(bp_c1_lote *l, int part) {
     for (;;) {
         int i = atomic_fetch_add(&l->sig, l->trozo);
         if (i >= l->ntareas) break;
         int fin = l->ntareas - i > l->trozo ? i + l->trozo : l->ntareas;
         for (; i < fin; i++) l->fn(l, part, i);
+    }
+    /* La fase A de l->a va detrás: la hacen quienes acaban antes sus tareas. */
+    for (;;) {
+        int i = atomic_fetch_add(&l->sig_a, l->trozo_a);
+        if (i >= l->na) break;
+        int fin = l->na - i > l->trozo_a ? i + l->trozo_a : l->na;
+        for (; i < fin; i++) c1_tarea_aristas(l, part, i);
     }
 }
 
@@ -306,7 +326,7 @@ static void c1_grupo_crear(bp_c1_lote *l) {
 static void c1_grupo_destruir(bp_c1_lote *l) {
     if (!l->grupo_ok) return;
     pthread_mutex_lock(&l->mu);
-    while (l->coord_ok && l->trabajo) pthread_cond_wait(&l->cv_hecho, &l->mu);
+    while (l->coord_ok && (l->trabajo || l->hay_y)) pthread_cond_wait(&l->cv_hecho, &l->mu);
     l->salir = true;
     pthread_cond_broadcast(&l->cv_ir);
     if (l->coord_ok) pthread_cond_signal(&l->cv_trabajo);
@@ -328,15 +348,21 @@ static void c1_grupo_destruir(bp_c1_lote *l) {
     l->n_th = 0;
 }
 
-/* Ejecuta fn(l, part, i) para i en [0, n), repartido; vuelve cuando han acabado todas. */
-static void c1_correr(bp_c1_lote *l, void (*fn)(bp_c1_lote *, int, int), int n, bool en_grupo) {
+/* Ejecuta fn(l, part, i) para i en [0, n) y, con a, la fase A de las operaciones de a, repartido; vuelve cuando
+ * han acabado todas. */
+static void c1_correr(bp_c1_lote *l, void (*fn)(bp_c1_lote *, int, int), int n, c1_tanda *a, bool en_grupo) {
     l->fn = fn;
     l->ntareas = n;
+    l->a = a;
+    l->na = a ? a->nops : 0;
     /* Unas ocho tomas por participante: con muchas tareas pequeñas (las aristas de una tanda), una toma por tarea
      * hace que el contador compartido pase de núcleo en núcleo más tiempo del que cuestan las tareas. */
     l->trozo = n / (8 * l->np);
     if (l->trozo < 1) l->trozo = 1;
+    l->trozo_a = l->na / (8 * l->np);
+    if (l->trozo_a < 1) l->trozo_a = 1;
     atomic_store(&l->sig, 0);
+    atomic_store(&l->sig_a, 0);
     if (!en_grupo || !l->grupo_ok || l->n_th == 0) {
         c1_trabajar(l, 0);
         return;
@@ -984,7 +1010,7 @@ static inline bool c1_rect_cubre(int w, int h, int y, int yz, int lx0, int lx1,
 }
 
 static void c1_fila_rects(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int y) {
-    const float *R = (const float *)(l->xarena + o->o_rect);
+    const float *R = (const float *)(l->x.arena + o->o_rect);
     int lx0 = l->F[y].lx0, lx1 = l->F[y].lx1;
     if (o->rect_opaco) {
         for (int i = 0; i < o->nrect; i++) {
@@ -1301,7 +1327,7 @@ static bool c1_franja_recorte(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int lo, 
 /* ¿Cubre alguno de los rectángulos opacos de o por completo los píxeles [bx0, bx1) de las filas [lo, hi)? */
 static bool c1_rects_cubren(const bp_c1_lote *l, const c1_op *o, int lo, int hi, int bx0, int bx1) {
     if (!o->rect_opaco) return false;
-    const float *R = (const float *)(l->xarena + o->o_rect);
+    const float *R = (const float *)(l->x.arena + o->o_rect);
     for (int i = 0; i < o->nrect; i++) {
         if (c1_rect_cubre(l->w, l->h, lo, hi, bx0, bx1, R[i * 4], R[i * 4 + 1], R[i * 4 + 2], R[i * 4 + 3])) return true;
     }
@@ -1400,7 +1426,7 @@ static void c1_tarea_franja(bp_c1_lote *l, int part, int bi) {
     bool caja = false, probar = true;
     c1_vivas(l, b0, b1, &lo, &hi);
     for (int k = l->xk0; k < l->xk1 && lo < hi; k++) {
-        const c1_op *o = &l->xops[k];
+        const c1_op *o = &l->x.ops[k];
         if (o->tipo == C1_RECORTE) {
             probar = !c1_franja_recorte(l, t, o, lo, hi, probar);
             c1_vivas(l, lo, hi, &lo, &hi);
@@ -1451,15 +1477,15 @@ static void c1_tarea_cerrar(bp_c1_lote *l, int part, int bi) {
     int b0 = bi * l->bh;
     int b1 = b0 + l->bh;
     if (b1 > l->h) b1 = l->h;
-    for (int y = b0; y < b1; y++) c1_cerrar_fila(l, y, l->seq + 1);
+    for (int y = b0; y < b1; y++) c1_cerrar_fila(l, y, l->seq_cierre);
 }
 
-/* La ruta guardada de o (en la tanda en ejecución). */
-static void c1_ruta_de(const bp_c1_lote *l, const c1_op *o, bp_path *p) {
+/* La ruta guardada de o (en la tanda t). */
+static void c1_ruta_de(const c1_tanda *t, const c1_op *o, bp_path *p) {
     memset(p, 0, sizeof(*p));
-    p->pts = (bp_pt *)(l->xarena + o->o_pts);
+    p->pts = (bp_pt *)(t->arena + o->o_pts);
     p->pt_len = p->pt_cap = o->npts;
-    p->subs = (bp_subpath *)(l->xarena + o->o_subs);
+    p->subs = (bp_subpath *)(t->arena + o->o_subs);
     p->sub_len = p->sub_cap = o->nsubs;
 }
 
@@ -1529,9 +1555,9 @@ static bool c1_cadenas(bp_edge *e, int n, int *nu) {
  * bp_rast_fill_path con una sola banda) y filas de los rectángulos. */
 static void c1_tarea_aristas(bp_c1_lote *l, int part, int k) {
     (void)part;
-    c1_op *o = &l->xops[k];
+    c1_op *o = &l->a->ops[k];
     if (o->tipo == C1_RECTS) {
-        const float *R = (const float *)(l->xarena + o->o_rect);
+        const float *R = (const float *)(l->a->arena + o->o_rect);
         int y0 = l->h, y1 = 0;
         for (int i = 0; i < o->nrect; i++) {
             float x0 = R[i * 4], fy0 = R[i * 4 + 1], x1 = R[i * 4 + 2], fy1 = R[i * 4 + 3];
@@ -1555,7 +1581,7 @@ static void c1_tarea_aristas(bp_c1_lote *l, int part, int k) {
         return;
     }
     bp_path p;
-    c1_ruta_de(l, o, &p);
+    c1_ruta_de(l->a, o, &p);
     if (o->tipo == C1_RECORTE) o->un_tramo = c1_un_tramo(&p, o->ctm);
     int ne = 0, y0 = 0, y1 = 0;
     int *left_w = NULL;
@@ -1588,19 +1614,38 @@ static void c1_preparar_grupo(bp_c1_lote *l, bool crear) {
         c1_grupo_crear(l);
     }
     if (!l->grupo_ok) l->np = 1;
-    l->bh = KRIPTA_C1_FILAS;
-    l->nb = (l->h + l->bh - 1) / l->bh;
 }
 
-/* Ejecuta la tanda x (fases A y B) con el grupo; part 0 es quien llama. */
+/* Libera las aristas de la tanda t y la deja vacía. */
+static void c1_tanda_liberar(c1_tanda *t) {
+    for (int k = 0; k < t->nops; k++) {
+        free(t->ops[k].edges);
+        free(t->ops[k].left_w);
+    }
+    t->nops = 0;
+    t->aristas = false;
+}
+
+/* Tanda siguiente con la fase A por hacer, si ya está guardada (NULL si no). */
+static c1_tanda *c1_siguiente(bp_c1_lote *l) {
+    if (!l->coord_ok) return NULL;
+    pthread_mutex_lock(&l->mu);
+    c1_tanda *y = l->hay_y && !l->y.aristas ? &l->y : NULL;
+    pthread_mutex_unlock(&l->mu);
+    return y;
+}
+
+/* Ejecuta la tanda x (fases A y B) con el grupo; part 0 es quien llama. La fase A de la siguiente, si ya está
+ * guardada, va con la primera fase B. */
 static void c1_ejecutar_x(bp_c1_lote *l, bool grupo) {
-    if (l->xnops == 1 && l->xops[0].tipo == C1_RECORTE && !l->filas_listas) {
+    c1_tanda *x = &l->x;
+    if (x->nops == 1 && x->ops[0].tipo == C1_RECORTE && !l->filas_listas) {
         /* Un recorte solo, con las filas sin preparar: C1 daría la máscara de K0 (área >= 0,5 de un solo recorte
          * es su regla) después de preparar todas las filas; K0 la da sin ese coste. */
         bp_path p;
-        c1_ruta_de(l, &l->xops[0], &p);
-        bp_rast_clip_path(&p, l->xops[0].ctm, l->xops[0].eo, l->mask, l->w, l->h);
-        l->xnops = 0;
+        c1_ruta_de(x, &x->ops[0], &p);
+        bp_rast_clip_path(&p, x->ops[0].ctm, x->ops[0].eo, l->mask, l->w, l->h);
+        c1_tanda_liberar(x);
         return;
     }
     for (int i = 0; i < l->np; i++) {
@@ -1610,46 +1655,55 @@ static void c1_ejecutar_x(bp_c1_lote *l, bool grupo) {
             break;
         }
     }
-    c1_correr(l, c1_tarea_aristas, l->xnops, grupo && l->xnops >= 8);
-    for (int k = 0; k < l->xnops; k++) {
-        c1_op *o = &l->xops[k];
+    if (!x->aristas) {
+        c1_correr(l, NULL, 0, x, grupo && x->nops >= 8);
+        x->aristas = true;
+    }
+    for (int k = 0; k < x->nops; k++) {
+        c1_op *o = &x->ops[k];
         if (o->ne + 1 > 0) {
             for (int i = 0; i < l->np; i++) c1_tmp_asegurar(&l->tmp[i], o->ne + 1, l->w);
         }
     }
     /* Las operaciones se ejecutan por franjas hasta cada recorte de varios tramos, que se ejecuta con K0 sobre la
      * máscara una vez cerradas las filas (como si el lote se vaciara antes de él). */
-    for (int k0 = 0; k0 < l->xnops;) {
+    for (int k0 = 0; k0 < x->nops;) {
         int k1 = k0;
-        while (k1 < l->xnops && !(l->xops[k1].tipo == C1_RECORTE && !l->xops[k1].un_tramo)) k1++;
+        while (k1 < x->nops && !(x->ops[k1].tipo == C1_RECORTE && !x->ops[k1].un_tramo)) k1++;
         if (k1 > k0) {
             l->xk0 = k0;
             l->xk1 = k1;
-            c1_correr(l, c1_tarea_franja, l->nb, grupo);
+            c1_tanda *y = grupo ? c1_siguiente(l) : NULL;
+            c1_correr(l, c1_tarea_franja, l->nb, y, grupo);
+            if (y) y->aristas = true;
             l->filas_listas = true;
         }
-        if (k1 == l->xnops) break;
-        if (l->filas_listas) c1_correr(l, c1_tarea_cerrar, l->nb, grupo);
-        const c1_op *o = &l->xops[k1];
+        if (k1 == x->nops) break;
+        l->seq_cierre = x->ops[x->nops - 1].seq + 1;
+        if (l->filas_listas) c1_correr(l, c1_tarea_cerrar, l->nb, NULL, grupo);
+        const c1_op *o = &x->ops[k1];
         bp_path p;
-        c1_ruta_de(l, o, &p);
+        c1_ruta_de(x, o, &p);
         bp_rast_clip_path(&p, o->ctm, o->eo, l->mask, l->w, l->h);
         l->filas_listas = false;
         k0 = k1 + 1;
     }
-    for (int k = 0; k < l->xnops; k++) {
-        free(l->xops[k].edges);
-        free(l->xops[k].left_w);
-    }
-    l->xnops = 0;
+    c1_tanda_liberar(x);
 }
 
 static void *c1_coordinador(void *arg) {
     bp_c1_lote *l = (bp_c1_lote *)arg;
     pthread_mutex_lock(&l->mu);
     for (;;) {
-        while (!l->salir && !l->trabajo) pthread_cond_wait(&l->cv_trabajo, &l->mu);
+        while (!l->salir && !l->hay_y) pthread_cond_wait(&l->cv_trabajo, &l->mu);
         if (l->salir) break;
+        /* La siguiente pasa a ejecutarse; sus búferes de antes (los de la tanda ya hecha) quedan libres. */
+        c1_tanda t = l->x;
+        l->x = l->y;
+        l->y = t;
+        l->hay_y = false;
+        l->trabajo = true;
+        pthread_cond_signal(&l->cv_hecho);
         pthread_mutex_unlock(&l->mu);
         c1_ejecutar_x(l, true);
         pthread_mutex_lock(&l->mu);
@@ -1660,31 +1714,35 @@ static void *c1_coordinador(void *arg) {
     return NULL;
 }
 
-/* Espera a que acabe la tanda en ejecución (si la hay). */
+/* Espera a que acaben la tanda en ejecución y la siguiente (si las hay). */
 static void c1_esperar(bp_c1_lote *l) {
     if (!l->coord_ok) return;
     pthread_mutex_lock(&l->mu);
-    while (l->trabajo) pthread_cond_wait(&l->cv_hecho, &l->mu);
+    while (l->trabajo || l->hay_y) pthread_cond_wait(&l->cv_hecho, &l->mu);
     pthread_mutex_unlock(&l->mu);
+}
+
+/* La tanda guardada pasa a t; la siguiente se guarda en los búferes de t. */
+static void c1_tanda_tomar(bp_c1_lote *l, c1_tanda *t) {
+    c1_op *to = l->ops; l->ops = t->ops; t->ops = to;
+    int tc = l->cap_ops; l->cap_ops = t->cap_ops; t->cap_ops = tc;
+    uint8_t *ta = l->arena; l->arena = t->arena; t->arena = ta;
+    size_t tac = l->arena_cap; l->arena_cap = t->arena_cap; t->arena_cap = tac;
+    t->nops = l->nops;
+    t->aristas = false;
+    l->nops = 0;
+    l->arena_len = 0;
 }
 
 static void c1_ejecutar(bp_c1_lote *l) {
     if (l->nops == 0) return;
-    c1_esperar(l);
-    c1_preparar_grupo(l, l->nops >= C1_MIN_GRUPO);
+    if (!l->coord_ok) c1_preparar_grupo(l, l->nops >= C1_MIN_GRUPO);
     bool grupo = l->grupo_ok;
-    /* La tanda guardada pasa a ejecutarse; se guarda la siguiente en los búferes de la anterior. */
-    c1_op *to = l->ops; l->ops = l->xops; l->xops = to;
-    int tc = l->cap_ops; l->cap_ops = l->xcap_ops; l->xcap_ops = tc;
-    uint8_t *ta = l->arena; l->arena = l->xarena; l->xarena = ta;
-    size_t tac = l->arena_cap; l->arena_cap = l->xarena_cap; l->xarena_cap = tac;
-    l->xnops = l->nops;
-    l->nops = 0;
-    l->arena_len = 0;
-    if (grupo && !l->coord_ok && l->grupo_ok) {
+    if (grupo && !l->coord_ok) {
         pthread_cond_init(&l->cv_trabajo, NULL);
         pthread_cond_init(&l->cv_hecho, NULL);
         l->trabajo = false;
+        l->hay_y = false;
         if (bp_pthread_create_small(&l->coord, c1_coordinador, l) == 0) {
             l->coord_ok = true;
         } else {
@@ -1693,11 +1751,15 @@ static void c1_ejecutar(bp_c1_lote *l) {
         }
     }
     if (!l->coord_ok) {
+        c1_tanda_tomar(l, &l->x);
         c1_ejecutar_x(l, grupo);
         return;
     }
+    /* El coordinador ejecuta la tanda anterior; esta espera en y (con su fase A en la cola de aquella). */
     pthread_mutex_lock(&l->mu);
-    l->trabajo = true;
+    while (l->hay_y) pthread_cond_wait(&l->cv_hecho, &l->mu);
+    c1_tanda_tomar(l, &l->y);
+    l->hay_y = true;
     pthread_cond_signal(&l->cv_trabajo);
     pthread_mutex_unlock(&l->mu);
 }
@@ -1716,8 +1778,10 @@ void bp_c1_lote_destruir(bp_c1_lote *l) {
     for (int i = 0; i < C1_MAX_PART; i++) c1_tmp_liberar(&l->tmp[i]);
     free(l->ops);
     free(l->arena);
-    free(l->xops);
-    free(l->xarena);
+    free(l->x.ops);
+    free(l->x.arena);
+    free(l->y.ops);
+    free(l->y.arena);
     free(l->F_mem);
     free(l->B_mem);
     free(l);
@@ -1752,6 +1816,8 @@ bool bp_c1_abrir(bp_c1_lote *l, const void *dueno, uint8_t *mask, bp_surface *su
         l->B = (c1_banda *)(((uintptr_t)l->B_mem + 63u) & ~(uintptr_t)63u);
         l->bandas_cap = nb;
     }
+    l->bh = KRIPTA_C1_FILAS;
+    l->nb = nb;
     l->dueno = dueno;
     l->mask = mask;
     l->rgba = surf->rgba;
@@ -1879,7 +1945,8 @@ void bp_c1_vaciar(bp_c1_lote *l) {
     c1_esperar(l);
     if (l->filas_listas) {
         c1_preparar_grupo(l, false);
-        c1_correr(l, c1_tarea_cerrar, l->nb, l->grupo_ok);
+        l->seq_cierre = l->seq + 1;
+        c1_correr(l, c1_tarea_cerrar, l->nb, NULL, l->grupo_ok);
     }
     l->activo = false;
     l->filas_listas = false;
