@@ -476,6 +476,9 @@ struct bp_doc {
     struct bp_kf_cache *kf;    /* caché de fuentes incrustadas (NULL hasta el primer uso) */
     int64_t inl_pintura;       /* píxeles pintados por imágenes en línea en la página en curso (kripta_inline.inc) */
     int64_t dec_pagina;        /* bytes que ha dado bp_decode_stream en la página en curso (bp_dec_pagina) */
+    /* Cifrado (kripta_cifrado.inc) */
+    size_t cifra_tr;           /* posición + 1 del diccionario del tráiler más nuevo con /Encrypt; 0: no hay */
+    struct bp_cifra *cifra;    /* no NULL: documento descifrado; data es entonces una copia propia en claro */
 };
 
 static inline int bp_pthread_create_small(pthread_t *th, void *(*fn)(void *), void *arg) {
@@ -614,6 +617,34 @@ bp_val *bp_dict_get_resolved(bp_doc *doc, bp_arena *arena, const bp_val *d, cons
 int bp_resolve_page(bp_doc *doc, bp_arena *arena, int page_idx, bp_page_resolved *out);
 bool bp_read_rect(bp_doc *doc, bp_arena *arena, bp_val *arr, double out[4]);
 bool bp_read_matrix(bp_doc *doc, bp_arena *arena, bp_val *arr, bp_mat *out);
+
+/* kripta_cifra.c: MD5, SHA-256/384/512, RC4 y AES-128/256 en CBC, para el manejador de seguridad estándar */
+typedef struct bp_cf_md5_ctx {
+    uint32_t h[4];
+    uint64_t n;
+    uint8_t b[64];
+} bp_cf_md5_ctx;
+void bp_cf_md5_ini(bp_cf_md5_ctx *c);
+void bp_cf_md5_mas(bp_cf_md5_ctx *c, const void *datos, size_t n);
+void bp_cf_md5_fin(bp_cf_md5_ctx *c, uint8_t out[16]);
+void bp_cf_md5(const void *datos, size_t n, uint8_t out[16]);
+void bp_cf_sha256(const void *datos, size_t n, uint8_t out[32]);
+void bp_cf_sha384(const void *datos, size_t n, uint8_t out[48]);
+void bp_cf_sha512(const void *datos, size_t n, uint8_t out[64]);
+/* RC4 en su sitio (cifrar y descifrar son lo mismo) */
+void bp_cf_rc4(const uint8_t *clave, size_t n_clave, uint8_t *datos, size_t n);
+typedef struct bp_cf_aes {
+    uint8_t rk[240];           /* claves de ronda */
+    uint8_t sb[256], isb[256]; /* caja S y su inversa */
+    int rondas;
+} bp_cf_aes;
+/* Prepara la clave (16 o 32 bytes); false con otra longitud. */
+bool bp_cf_aes_clave(bp_cf_aes *a, const uint8_t *clave, size_t n);
+void bp_cf_aes_cifra(const bp_cf_aes *a, const uint8_t in[16], uint8_t out[16]);
+void bp_cf_aes_descifra(const bp_cf_aes *a, const uint8_t in[16], uint8_t out[16]);
+/* CBC en su sitio, sin relleno, sobre los bloques enteros de datos[0..n) */
+void bp_cf_aes_cbc_cifra(const bp_cf_aes *a, const uint8_t iv[16], uint8_t *datos, size_t n);
+void bp_cf_aes_cbc_descifra(const bp_cf_aes *a, const uint8_t iv[16], uint8_t *datos, size_t n);
 
 /* bp_stream.c */
 uint8_t *bp_decode_stream(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, size_t *out_len);

@@ -457,6 +457,9 @@ static bp_val *parse_array(bp_doc *doc, bp_arena *arena, const uint8_t *buf,
 }
 
 static bp_val *load_obj_depth(bp_doc *doc, bp_arena *arena, int obj_num, int depth);
+/* kripta_cifrado.inc */
+static void bp_cifra_largo(const struct bp_cifra *c, size_t data_off, size_t *len);
+static void bp_cifra_cadenas(const struct bp_cifra *c, bp_val *v, int num, int gen);
 
 static bp_val *parse_dict_and_stream(bp_doc *doc, bp_arena *arena, const uint8_t *buf,
                                      size_t len, size_t *pos, int depth, int cur_obj_num) {
@@ -593,6 +596,7 @@ static bp_val *parse_dict_and_stream(bp_doc *doc, bp_arena *arena, const uint8_t
                 if (end_data > eol && buf[end_data - 1] == '\r') end_data--;
                 slen = end_data - eol;
             }
+            if (doc->cifra) bp_cifra_largo(doc->cifra, data_off, &slen);
 
             *pos = eol + slen;
             bp_val *stm = alloc_val(arena, BP_VAL_STREAM);
@@ -967,7 +971,9 @@ static bp_val *load_obj_depth(bp_doc *doc, bp_arena *arena, int obj_num, int dep
             (pos + 6 >= doc->data_len || is_pdf_sep(doc->data[pos + 6]))) {
             return alloc_val(arena, BP_VAL_NULL);
         }
-        return parse_obj_depth(doc, arena, doc->data, doc->data_len, &pos, 0, obj_num);
+        bp_val *v = parse_obj_depth(doc, arena, doc->data, doc->data_len, &pos, 0, obj_num);
+        if (doc->cifra) bp_cifra_cadenas(doc->cifra, v, obj_num, (int)ogen);
+        return v;
     }
 
     if (type == 2) {
@@ -1679,12 +1685,14 @@ static bool parse_classic_xref(bp_doc *doc, xref_state *st, size_t off, int64_t 
 
     bp_arena tmp;
     bp_arena_init(&tmp, 4096);
+    size_t tr_pos = pos;
     bp_val *trailer = bp_parse_obj_at(doc, &tmp, buf, len, &pos);
     if (!trailer || trailer->type != BP_VAL_DICT) {
         bp_arena_free(&tmp);
         set_err(err_buf, err_cap, "Missing or invalid PDF trailer dictionary");
         return false;
     }
+    if (!doc->cifra_tr && bp_dict_get(trailer, "Encrypt")) doc->cifra_tr = tr_pos + 1;
 
     int64_t sz = bp_val_int(bp_dict_get(trailer, "Size"), 0);
     if (sz > 0 && sz <= INT_MAX) {
@@ -1738,6 +1746,7 @@ static bool parse_xref_stream(bp_doc *doc, xref_state *st, size_t off, int64_t *
 
     bp_arena tmp;
     bp_arena_init(&tmp, 8192);
+    size_t tr_pos = pos;
     bp_val *stm = parse_obj_depth(doc, &tmp, buf, len, &pos, 0, (int)onum);
     if (!stm || stm->type != BP_VAL_STREAM) {
         bp_arena_free(&tmp);
@@ -1763,6 +1772,7 @@ static bool parse_xref_stream(bp_doc *doc, xref_state *st, size_t off, int64_t *
     if (doc->root_obj_num <= 0 && root && root->type == BP_VAL_REF) {
         doc->root_obj_num = root->u.ref.num;
     }
+    if (!doc->cifra_tr && bp_dict_get(dict, "Encrypt")) doc->cifra_tr = tr_pos + 1;
 
     bp_val *prev = bp_dict_get(dict, "Prev");
     *prev_out = (prev && prev->type == BP_VAL_INT) ? prev->u.i : -1;
@@ -2446,6 +2456,24 @@ static pthread_mutex_t g_tree_build_mu;
 
 #include "kripta_oc.inc" /* contenido opcional: OCG apagados y visibilidad de OCG/OCMD */
 
+/* Deja de usar el fichero abierto por bp_open_file (proyección y descriptor); doc->data queda colgando. */
+static void bp_soltar_fichero(bp_doc *doc) {
+    if (doc->owns_mmap && doc->data) {
+#ifdef _WIN32
+        UnmapViewOfFile((const void *)doc->data);
+#else
+        munmap((void *)doc->data, doc->data_len);
+#endif
+    }
+    doc->owns_mmap = false;
+    if (doc->fd >= 0) {
+        close(doc->fd);
+    }
+    doc->fd = -1;
+}
+
+#include "kripta_cifrado.inc" /* manejador de seguridad estándar */
+
 static bp_doc *open_common(bp_doc *doc, char *err_buf, size_t err_cap) {
     /* Verify %PDF- header within first 1024 bytes */
     size_t hdr_limit = doc->data_len < 1024 ? doc->data_len : 1024;
@@ -2474,6 +2502,7 @@ static bp_doc *open_common(bp_doc *doc, char *err_buf, size_t err_cap) {
         bp_close(doc);
         return NULL;
     }
+    bp_cifra_abrir(doc);
     if (doc->root_obj_num <= 0) {
         set_err(err_buf, err_cap, "Missing /Root catalog reference");
         bp_close(doc);
@@ -2689,16 +2718,8 @@ void bp_close(bp_doc *doc) {
     free(doc->xref32);
     free(doc->xref32_stms);
 
-    if (doc->owns_mmap && doc->data) {
-#ifdef _WIN32
-        UnmapViewOfFile((const void *)doc->data);
-#else
-        munmap((void *)doc->data, doc->data_len);
-#endif
-    }
-    if (doc->fd >= 0) {
-        close(doc->fd);
-    }
+    bp_soltar_fichero(doc);
+    bp_cifra_liberar(doc->cifra);
     free(doc);
 #if defined(__linux__) && defined(__GLIBC__)
     (void)malloc_trim(0);

@@ -18,6 +18,7 @@ add_library(kret_pdf_engine
     src/bp_fax.c
     src/kripta_fnt_prog.c
     src/kripta_fuentes.c
+    src/kripta_cifra.c
 )
 add_library(kret_pdf_engine::kret_pdf_engine ALIAS kret_pdf_engine)
 
@@ -103,6 +104,10 @@ if(PROJECT_IS_TOP_LEVEL)
     add_executable(kripta_fondo tests/fondo.c)
     target_link_libraries(kripta_fondo PRIVATE kret_pdf_engine::kret_pdf_engine)
     add_test(NAME fondo COMMAND kripta_fondo)
+    add_executable(kripta_cifrado tests/cifrado.c)
+    target_include_directories(kripta_cifrado PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_link_libraries(kripta_cifrado PRIVATE kret_pdf_engine::kret_pdf_engine)
+    add_test(NAME cifrado COMMAND kripta_cifrado)
     find_package(Python3 COMPONENTS Interpreter)
     if(Python3_Interpreter_FOUND)
         add_test(NAME comprobar_macros

@@ -68,6 +68,9 @@ GNU Affero General Public License v3.0 only (AGPL-3.0-only). El texto completo e
    - Código propio, sin portar de ningún motor: src/kripta_inline.inc (imágenes en línea),
      src/kripta_oc.inc (contenido opcional), src/kripta_mallas.inc (sombreados de malla 4, 6 y 7),
      src/kripta_anot.inc (apariencias de anotaciones) y el /Decode de DCTDecode en src/bp_stream.c.
+   - Cifrado: src/kripta_cifra.c (MD5, SHA-256/384/512, RC4 y AES-128/256 en CBC) y src/kripta_cifrado.inc
+     (manejador de seguridad estándar del PDF), escritos a partir de las normas (RFC 1321, FIPS 180-4,
+     FIPS 197, NIST SP 800-38A e ISO 32000-2, 7.6), sin código de ninguna biblioteca ni de otro lector.
 
 6. Fuentes incrustadas (Kripta Studios, 2026)
    - src/kripta_fnt_prog.c/.h: lector propio de programas de fuente (TrueType/glyf, CFF con charstrings
