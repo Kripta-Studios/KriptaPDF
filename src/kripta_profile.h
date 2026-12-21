@@ -22,10 +22,8 @@
     defined(KRIPTA_AO_VENT) || \
     defined(KRIPTA_B1) || \
     defined(KRIPTA_B2) || \
-    defined(KRIPTA_B2_LADO) || \
     defined(KRIPTA_BAO_SLOTS) || \
     defined(KRIPTA_BG1_FILAS) || \
-    defined(KRIPTA_BZ_TRAMOS) || \
     defined(KRIPTA_C1) || \
     defined(KRIPTA_C1_FILAS) || \
     defined(KRIPTA_C1_OPS) || \
@@ -151,7 +149,7 @@
 #define KRIPTA_A70_MIN_COMP_MIB 16
 /* Rasterizado: rectángulos por bandas (K42), Bézier rectas (A2), relleno por acumulación de área (OV2), grupo de
  * hilos persistente (V4P) y reparto por trozos (P6), trazos por franjas (V4G, GU1), lienzo diferido con patrones
- * (B1, B2, BZ_TRAMOS), lote de recortes (C1, KP2_CEB), formularios por franjas (FIJO_FRANJAS), texturas (Q1_TEXBIL) */
+ * (B1, B2), lote de recortes (C1, KP2_CEB), formularios por franjas (FIJO_FRANJAS), texturas (Q1_TEXBIL) */
 #define KRIPTA_K42 1
 #define KRIPTA_K42_MAXT 6
 #define KRIPTA_K42_MIN_WORK 2000000u
@@ -171,9 +169,7 @@
 #define KRIPTA_GU1 1
 #define KRIPTA_B1 1
 #define KRIPTA_B2 1
-#define KRIPTA_B2_LADO 16
 #define KRIPTA_BG1_FILAS 16
-#define KRIPTA_BZ_TRAMOS 1
 #define KRIPTA_C1 1
 #define KRIPTA_C1_OPS 2048
 #define KRIPTA_C1_FILAS 16

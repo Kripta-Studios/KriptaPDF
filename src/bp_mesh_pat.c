@@ -3119,12 +3119,6 @@ typedef struct bp_pat_op {
     double ay0, ay1, inv_alto;
 } bp_pat_op;
 
-typedef struct bp_pat_frect {
-    double x0, y0, x1, y1;
-    float r, g, b;
-    const bp_pat_node *child;
-} bp_pat_frect;
-
 struct bp_pat_node {
     int obj_num;
     double bx0, by0, bx1, by1;
@@ -3134,21 +3128,21 @@ struct bp_pat_node {
     double cutoff_pstep;
     bp_mat matrix;
     bp_mat inv_matrix;
-    double inv_scale;
     bool has_inv;
-    bool is_similarity;
-    bool sim_tree;
     bp_pat_op *ops;
     int n_ops;
     int cap_ops;
-    bp_pat_frect *frects;
-    int n_frects;
     bool all_rects;
     bool ops_within_cell;
     bool has_transparency;
     float mean_rgb[3];
     float mean_a;
     bool computing;
+    /* Media exacta por área (kripta_pat_area.inc): árbol de cortes de la celda y su media premultiplicada. */
+    bool pa_ok;
+    const struct bp_pa_kd *pa;
+    int n_pa;
+    float pa_media[4];
 };
 
 typedef struct bp_pat_cache {
@@ -3973,6 +3967,9 @@ static void bp_pat_compute_mean(bp_pat_node *node) {
     }
 }
 
+/* Partición de la celda para la media exacta por área (kripta_pat_area.inc). */
+static void bp_pa_preparar(bp_pat_node *node, bp_arena *arena);
+
 static bp_pat_node *bp_parse_pattern_node(bp_doc *doc, bp_arena *arena, const bp_val *pat_stm,
                                           bp_pat_cache *cache, int depth) {
     if (depth > 128) return NULL;
@@ -4269,44 +4266,7 @@ static bp_pat_node *bp_parse_pattern_node(bp_doc *doc, bp_arena *arena, const bp
     }
 
     bp_pat_compute_mean(node);
-
-    if (node->has_inv) {
-        bp_mat im = node->inv_matrix;
-        double s1 = im.a * im.a + im.b * im.b;
-        double s2 = im.c * im.c + im.d * im.d;
-        double dot = im.a * im.c + im.b * im.d;
-        if (s1 > 0.0 && fabs(s1 - s2) <= 1e-8 * (s1 + s2) && fabs(dot) <= 1e-8 * (s1 + s2)) {
-            node->is_similarity = true;
-            node->inv_scale = sqrt(s1);
-        }
-    }
-
-    if (node->all_rects && node->ops_within_cell && node->n_ops > 0) {
-        bp_pat_frect *fr = (bp_pat_frect *)bp_arena_alloc(arena, (size_t)node->n_ops * sizeof(bp_pat_frect));
-        if (fr) {
-            bool st = !node->has_transparency;
-            for (int i = 0; i < node->n_ops; i++) {
-                const bp_pat_op *op = &node->ops[i];
-                fr[i].x0 = op->x0; fr[i].y0 = op->y0;
-                fr[i].x1 = op->x1; fr[i].y1 = op->y1;
-                if (op->kind == BP_PAT_OP_RECT_PAT) {
-                    fr[i].child = op->child;
-                    fr[i].r = 0.0f; fr[i].g = 0.0f; fr[i].b = 0.0f;
-                    if (!op->child || !op->child->has_inv || !op->child->is_similarity || !op->child->sim_tree) {
-                        st = false;
-                    }
-                } else {
-                    fr[i].child = NULL;
-                    fr[i].r = op->rgb[0];
-                    fr[i].g = op->rgb[1];
-                    fr[i].b = op->rgb[2];
-                }
-            }
-            node->frects = fr;
-            node->n_frects = node->n_ops;
-            node->sim_tree = st;
-        }
-    }
+    bp_pa_preparar(node, arena);
 
     node->computing = false;
     return node;
@@ -4341,202 +4301,6 @@ static inline bool bp_box_inside_op(const bp_pat_op *op, double bx0, double by0,
         default:
             return false;
     }
-}
-
-static inline bool bp_pat_eval_sim_uniform(const bp_pat_node *p,
-                                           double u, double v,
-                                           double ux, double uy,
-                                           double vx, double vy,
-                                           double pstep,
-                                           double hx, double hy, double rad,
-                                           const bp_pat_node **deep_pat_out,
-                                           double *deep_u, double *deep_v,
-                                           double *deep_ux, double *deep_uy,
-                                           double *deep_vx, double *deep_vy,
-                                           double *deep_pstep,
-                                           float *out_pm_rgb, float *out_a) {
-    for (int depth = 0; depth < 128; depth++) {
-        if (pstep >= p->cutoff_pstep) {
-            out_pm_rgb[0] = p->mean_rgb[0];
-            out_pm_rgb[1] = p->mean_rgb[1];
-            out_pm_rgb[2] = p->mean_rgb[2];
-            *out_a = 1.0f;
-            return true;
-        }
-
-        double wu = bp_wrap_cell(u, p->bx0, p->cell_x1, p->xstep, p->inv_xstep);
-        double wv = bp_wrap_cell(v, p->by0, p->cell_y1, p->ystep, p->inv_ystep);
-
-        double bx = hx < rad ? hx : rad;
-        double by = hy < rad ? hy : rad;
-        double vx0 = wu - bx, vx1 = wu + bx;
-        double vy0 = wv - by, vy1 = wv + by;
-        if (vx0 <= p->bx0 || vx1 >= p->cell_x1 ||
-            vy0 <= p->by0 || vy1 >= p->cell_y1 ||
-            vx1 > p->bx1 || vy1 > p->by1) {
-            *deep_pat_out = p;
-            *deep_u = u; *deep_v = v;
-            *deep_ux = ux; *deep_uy = uy;
-            *deep_vx = vx; *deep_vy = vy;
-            *deep_pstep = pstep;
-            return false;
-        }
-
-        bool descended = false;
-        const bp_pat_frect *rects = p->frects;
-        for (int i = p->n_frects - 1; i >= 0; i--) {
-            const bp_pat_frect *r = &rects[i];
-            if (vx1 < r->x0 || vx0 > r->x1 || vy1 < r->y0 || vy0 > r->y1) continue;
-            if (vx0 >= r->x0 && vx1 <= r->x1 && vy0 >= r->y0 && vy1 <= r->y1) {
-                if (!r->child) {
-                    out_pm_rgb[0] = r->r;
-                    out_pm_rgb[1] = r->g;
-                    out_pm_rgb[2] = r->b;
-                    *out_a = 1.0f;
-                    return true;
-                }
-                const bp_pat_node *ch = r->child;
-                double next_pstep = pstep * ch->inv_scale;
-                if (next_pstep >= ch->cutoff_pstep) {
-                    out_pm_rgb[0] = ch->mean_rgb[0];
-                    out_pm_rgb[1] = ch->mean_rgb[1];
-                    out_pm_rgb[2] = ch->mean_rgb[2];
-                    *out_a = 1.0f;
-                    return true;
-                }
-                bp_mat im = ch->inv_matrix;
-                u = im.a * wu + im.c * wv + im.e;
-                v = im.b * wu + im.d * wv + im.f;
-                double nux = im.a * ux + im.c * uy;
-                double nuy = im.b * ux + im.d * uy;
-                double nvx = im.a * vx + im.c * vy;
-                double nvy = im.b * vx + im.d * vy;
-                ux = nux; uy = nuy; vx = nvx; vy = nvy;
-                double nhx = fabs(im.a) * bx + fabs(im.c) * by;
-                double nhy = fabs(im.b) * bx + fabs(im.d) * by;
-                hx = nhx; hy = nhy;
-                pstep = next_pstep;
-                rad *= ch->inv_scale;
-                p = ch;
-                descended = true;
-                break;
-            }
-            *deep_pat_out = p;
-            *deep_u = wu; *deep_v = wv;
-            *deep_ux = ux; *deep_uy = uy;
-            *deep_vx = vx; *deep_vy = vy;
-            *deep_pstep = pstep;
-            return false;
-        }
-
-        if (!descended) {
-            out_pm_rgb[0] = 0.0f;
-            out_pm_rgb[1] = 0.0f;
-            out_pm_rgb[2] = 0.0f;
-            *out_a = 0.0f;
-            return true;
-        }
-    }
-    *deep_pat_out = p;
-    *deep_u = u; *deep_v = v;
-    *deep_ux = ux; *deep_uy = uy;
-    *deep_vx = vx; *deep_vy = vy;
-    *deep_pstep = pstep;
-    return false;
-}
-
-static inline void bp_pat_eval_sim_rects(const bp_pat_node *p,
-                                         double u, double v, double pstep,
-                                         float *out_pm_rgb, float *out_a) {
-    for (int depth = 0; depth < 128; depth++) {
-        if (pstep >= p->cutoff_pstep) {
-            out_pm_rgb[0] = p->mean_rgb[0];
-            out_pm_rgb[1] = p->mean_rgb[1];
-            out_pm_rgb[2] = p->mean_rgb[2];
-            *out_a = 1.0f;
-            return;
-        }
-
-        double wu = bp_wrap_cell(u, p->bx0, p->cell_x1, p->xstep, p->inv_xstep);
-        double wv = bp_wrap_cell(v, p->by0, p->cell_y1, p->ystep, p->inv_ystep);
-        if (wu > p->bx1 || wv > p->by1) {
-            out_pm_rgb[0] = 0.0f; out_pm_rgb[1] = 0.0f; out_pm_rgb[2] = 0.0f;
-            *out_a = 0.0f;
-            return;
-        }
-
-        bool descended = false;
-        const bp_pat_frect *rects = p->frects;
-        for (int i = p->n_frects - 1; i >= 0; i--) {
-            const bp_pat_frect *r = &rects[i];
-            if (wu < r->x0 || wu > r->x1 || wv < r->y0 || wv > r->y1) continue;
-            if (!r->child) {
-                out_pm_rgb[0] = r->r;
-                out_pm_rgb[1] = r->g;
-                out_pm_rgb[2] = r->b;
-                *out_a = 1.0f;
-                return;
-            }
-            const bp_pat_node *ch = r->child;
-            double next_pstep = pstep * ch->inv_scale;
-            if (next_pstep >= ch->cutoff_pstep) {
-                out_pm_rgb[0] = ch->mean_rgb[0];
-                out_pm_rgb[1] = ch->mean_rgb[1];
-                out_pm_rgb[2] = ch->mean_rgb[2];
-                *out_a = 1.0f;
-                return;
-            }
-            bp_mat im = ch->inv_matrix;
-            u = im.a * wu + im.c * wv + im.e;
-            v = im.b * wu + im.d * wv + im.f;
-            pstep = next_pstep;
-            p = ch;
-            descended = true;
-            break;
-        }
-
-        if (!descended) {
-            out_pm_rgb[0] = 0.0f; out_pm_rgb[1] = 0.0f; out_pm_rgb[2] = 0.0f;
-            *out_a = 0.0f;
-            return;
-        }
-    }
-    out_pm_rgb[0] = 0.0f; out_pm_rgb[1] = 0.0f; out_pm_rgb[2] = 0.0f;
-    *out_a = 0.0f;
-}
-
-static inline void bp_pat_eval_sim_rects_nowrap_act(const bp_pat_node *p,
-                                                    double wu, double wv, double pstep,
-                                                    const bp_pat_frect *const *act, int n_act,
-                                                    float *out_pm_rgb, float *out_a) {
-    for (int i = 0; i < n_act; i++) {
-        const bp_pat_frect *r = act[i];
-        if (wu < r->x0 || wu > r->x1 || wv < r->y0 || wv > r->y1) continue;
-        if (!r->child) {
-            out_pm_rgb[0] = r->r;
-            out_pm_rgb[1] = r->g;
-            out_pm_rgb[2] = r->b;
-            *out_a = 1.0f;
-            return;
-        }
-        const bp_pat_node *ch = r->child;
-        double next_pstep = pstep * ch->inv_scale;
-        if (next_pstep >= ch->cutoff_pstep) {
-            out_pm_rgb[0] = ch->mean_rgb[0];
-            out_pm_rgb[1] = ch->mean_rgb[1];
-            out_pm_rgb[2] = ch->mean_rgb[2];
-            *out_a = 1.0f;
-            return;
-        }
-        bp_mat im = ch->inv_matrix;
-        bp_pat_eval_sim_rects(ch, im.a * wu + im.c * wv + im.e,
-                              im.b * wu + im.d * wv + im.f,
-                              next_pstep, out_pm_rgb, out_a);
-        return;
-    }
-    (void)p;
-    out_pm_rgb[0] = 0.0f; out_pm_rgb[1] = 0.0f; out_pm_rgb[2] = 0.0f;
-    *out_a = 0.0f;
 }
 
 static inline bool bp_pat_eval_uniform_box(const bp_pat_node *p,
@@ -4876,8 +4640,9 @@ static inline void bp_pat_write_px(bp_surface *surf, int idx,
     }
 }
 
+#include "kripta_pat_area.inc" /* media exacta por área de los patrones de rectángulos (Kripta Studios) */
 #if defined(KRIPTA_B2)
-/* B2 (Kripta Studios, 2026-12-19): muestreo por bloques de sim_tree. */
+/* B2 (Kripta Studios, 2026-12-19): periodo del relleno. */
 #include "kripta_b2.inc"
 #endif
 static void *bp_pat_worker(void *arg) {
@@ -4916,201 +4681,22 @@ static void *bp_pat_worker(void *arg) {
         return NULL;
     }
 
+    bp_pa_est pa_raiz;
+    if (j->cur_pat->pa_ok && bp_pa_raiz(j, &pa_raiz)) {
+        int sx0 = 0, sx1 = 0, sy0 = 0, sy1 = 0;
+#if defined(KRIPTA_B2)
+        if (j->b2) bp_b2_copiar(j, &sx0, &sx1, &sy0, &sy1);
+#endif
+        bp_pa_pintar(j, &pa_raiz, sx0, sx1, sy0, sy1);
+        return NULL;
+    }
+
     static const double sub_off[4] = {0.125, 0.375, 0.625, 0.875};
     const double scx = j->scx, scy = j->scy;
     const double wx = j->wx, wy = j->wy;
     const double ux = j->ux, uy = j->uy, vx = j->vx, vy = j->vy;
     const bp_pat_node *cur_pat = j->cur_pat;
     const double root_pstep = 0.5 * (sqrt(ux * ux + uy * uy) + sqrt(vx * vx + vy * vy));
-
-    if (cur_pat->sim_tree) {
-        const double px_hx0 = 0.3751 * (fabs(ux) + fabs(vx));
-        const double px_hy0 = 0.3751 * (fabs(uy) + fabs(vy));
-        const double px_rad = 0.5304 * root_pstep;
-#if defined(KRIPTA_B2)
-        bp_b2_sim(j, root_pstep);
-#endif
-        for (int py = j->y0; py < j->y1; py++) {
-            const double cy_d = (double)py + 0.5 - scy;
-            const double row_u = wx + cy_d * vx;
-            const double row_v = wy + cy_d * vy;
-            const bool y_inside = j->exact_int_rect || ((double)py >= j->ry0 && (double)(py + 1) <= j->ry1);
-            int idx = py * w + j->ix0;
-
-            for (int px = j->ix0; px < j->ix1; px++, idx++) {
-                float ca = j->alpha;
-                if (j->clip_mask) {
-                    uint8_t cm = j->clip_mask[idx];
-                    if (cm == 0) continue;
-                    ca *= (float)cm * (1.0f / 255.0f);
-                }
-
-                const bool px_inside = y_inside && (j->exact_int_rect || ((double)px >= j->rx0 && (double)(px + 1) <= j->rx1));
-#if defined(KRIPTA_B2)
-                if (px_inside) continue; /* ya pintado por bp_b2_sim */
-#endif
-                if (px_inside) {
-                    double cx_d = (double)px + 0.5 - scx;
-                    float pm[3], sa;
-                    const bp_pat_node *dp = cur_pat;
-                    double du, dv, dux, duy, dvx, dvy, dpstep;
-                    if (bp_pat_eval_sim_uniform(cur_pat, row_u + cx_d * ux, row_v + cx_d * uy,
-                                                ux, uy, vx, vy, root_pstep,
-                                                px_hx0, px_hy0, px_rad,
-                                                &dp, &du, &dv, &dux, &duy, &dvx, &dvy, &dpstep,
-                                                pm, &sa)) {
-                        if (sa > 1e-6f) {
-                            bp_pat_write_px(surf, idx, pm[0], pm[1], pm[2], ca * sa, j->bm, fast_norm);
-                        }
-                        continue;
-                    }
-
-                    /* All 16 subsamples (4x4) lie inside dp's cell; prefilter active rects if inside dp cell */
-                    static const double c_rel[2] = {-0.375, 0.375};
-                    static const double s_rel[4] = {-0.375, -0.125, 0.125, 0.375};
-                    double pu_ext = 0.3751 * (fabs(dux) + fabs(dvx));
-                    double pv_ext = 0.3751 * (fabs(duy) + fabs(dvy));
-                    double u0 = du - pu_ext, u1 = du + pu_ext;
-                    double v0 = dv - pv_ext, v1 = dv + pv_ext;
-                    bool dp_nowrap = (u0 >= dp->bx0 && u1 < dp->cell_x1 &&
-                                      v0 >= dp->by0 && v1 < dp->cell_y1 &&
-                                      u1 <= dp->bx1 && v1 <= dp->by1);
-                    const bp_pat_frect *act[16];
-                    int n_act = 0;
-                    bool use_act = false;
-                    if (dp_nowrap) {
-                        use_act = true;
-                        for (int i = dp->n_frects - 1; i >= 0; i--) {
-                            const bp_pat_frect *r = &dp->frects[i];
-                            if (u1 < r->x0 || u0 > r->x1 || v1 < r->y0 || v0 > r->y1) continue;
-                            if (n_act < 16) {
-                                act[n_act++] = r;
-                            } else {
-                                use_act = false;
-                                break;
-                            }
-                            if (u0 >= r->x0 && u1 <= r->x1 && v0 >= r->y0 && v1 <= r->y1) {
-                                /* Completely covered by r (either solid or opaque child) */
-                                break;
-                            }
-                        }
-                    }
-
-                    float c_pm[4][3];
-                    float c_a[4];
-                    int ci = 0;
-                    if (use_act) {
-                        for (int sj = 0; sj < 2; sj++) {
-                            double dy = c_rel[sj];
-                            double base_u = du + dy * dvx;
-                            double base_v = dv + dy * dvy;
-                            for (int si = 0; si < 2; si++, ci++) {
-                                double dx = c_rel[si];
-                                bp_pat_eval_sim_rects_nowrap_act(dp, base_u + dx * dux, base_v + dx * duy,
-                                                                 dpstep, act, n_act, c_pm[ci], &c_a[ci]);
-                            }
-                        }
-                    } else {
-                        for (int sj = 0; sj < 2; sj++) {
-                            double dy = c_rel[sj];
-                            double base_u = du + dy * dvx;
-                            double base_v = dv + dy * dvy;
-                            for (int si = 0; si < 2; si++, ci++) {
-                                double dx = c_rel[si];
-                                bp_pat_eval_sim_rects(dp, base_u + dx * dux, base_v + dx * duy,
-                                                      dpstep, c_pm[ci], &c_a[ci]);
-                            }
-                        }
-                    }
-
-                    bool same = (fabsf(c_a[0] - c_a[1]) < 1e-4f && fabsf(c_a[0] - c_a[2]) < 1e-4f && fabsf(c_a[0] - c_a[3]) < 1e-4f);
-                    if (same) {
-                        for (int k = 0; k < 3; k++) {
-                            if (fabsf(c_pm[0][k] - c_pm[1][k]) > 1e-4f ||
-                                fabsf(c_pm[0][k] - c_pm[2][k]) > 1e-4f ||
-                                fabsf(c_pm[0][k] - c_pm[3][k]) > 1e-4f) {
-                                same = false;
-                                break;
-                            }
-                        }
-                    }
-                    if (same) {
-                        if (c_a[0] > 1e-6f) {
-                            bp_pat_write_px(surf, idx, c_pm[0][0], c_pm[0][1], c_pm[0][2],
-                                            ca * c_a[0], j->bm, fast_norm);
-                        }
-                        continue;
-                    }
-
-                    float sum_r = c_pm[0][0] + c_pm[1][0] + c_pm[2][0] + c_pm[3][0];
-                    float sum_g = c_pm[0][1] + c_pm[1][1] + c_pm[2][1] + c_pm[3][1];
-                    float sum_b = c_pm[0][2] + c_pm[1][2] + c_pm[2][2] + c_pm[3][2];
-                    float sum_a = c_a[0] + c_a[1] + c_a[2] + c_a[3];
-                    for (int sj = 0; sj < 4; sj++) {
-                        double dy = s_rel[sj];
-                        double base_u = du + dy * dvx;
-                        double base_v = dv + dy * dvy;
-                        for (int si = 0; si < 4; si++) {
-                            if ((sj == 0 || sj == 3) && (si == 0 || si == 3)) continue;
-                            double dx = s_rel[si];
-                            float spm[3], ssa;
-                            if (use_act) {
-                                bp_pat_eval_sim_rects_nowrap_act(dp, base_u + dx * dux, base_v + dx * duy,
-                                                                 dpstep, act, n_act, spm, &ssa);
-                            } else {
-                                bp_pat_eval_sim_rects(dp, base_u + dx * dux, base_v + dx * duy,
-                                                      dpstep, spm, &ssa);
-                            }
-                            sum_r += spm[0];
-                            sum_g += spm[1];
-                            sum_b += spm[2];
-                            sum_a += ssa;
-                        }
-                    }
-                    if (sum_a <= 1e-6f) continue;
-                    float cov_a = sum_a * (1.0f / 16.0f);
-                    float inv_sa = 1.0f / sum_a;
-                    bp_pat_write_px(surf, idx,
-                                    bp_clampf(sum_r * inv_sa, 0.0f, 1.0f),
-                                    bp_clampf(sum_g * inv_sa, 0.0f, 1.0f),
-                                    bp_clampf(sum_b * inv_sa, 0.0f, 1.0f),
-                                    ca * cov_a, j->bm, fast_norm);
-                } else {
-                    float sum_r = 0.0f, sum_g = 0.0f, sum_b = 0.0f, sum_a = 0.0f;
-                    int hits = 0;
-                    for (int sj = 0; sj < 4; sj++) {
-                        double sy = (double)py + sub_off[sj];
-                        if (sy < j->ry0 || sy > j->ry1) continue;
-                        double dy = sy - scy;
-                        double base_u = wx + dy * vx;
-                        double base_v = wy + dy * vy;
-                        for (int si = 0; si < 4; si++) {
-                            double sx = (double)px + sub_off[si];
-                            if (sx < j->rx0 || sx > j->rx1) continue;
-                            hits++;
-                            double dx = sx - scx;
-                            float pm[3], sa;
-                            bp_pat_eval_sim_rects(cur_pat, base_u + dx * ux, base_v + dx * uy,
-                                                  root_pstep, pm, &sa);
-                            sum_r += pm[0];
-                            sum_g += pm[1];
-                            sum_b += pm[2];
-                            sum_a += sa;
-                        }
-                    }
-                    if (hits == 0 || sum_a <= 1e-6f) continue;
-                    float cov_a = sum_a * (1.0f / 16.0f);
-                    float inv_sa = 1.0f / sum_a;
-                    bp_pat_write_px(surf, idx,
-                                    bp_clampf(sum_r * inv_sa, 0.0f, 1.0f),
-                                    bp_clampf(sum_g * inv_sa, 0.0f, 1.0f),
-                                    bp_clampf(sum_b * inv_sa, 0.0f, 1.0f),
-                                    ca * cov_a, j->bm, fast_norm);
-                }
-            }
-        }
-        return NULL;
-    }
 
     const double px_hx = 0.3751 * (fabs(ux) + fabs(vx));
     const double px_hy = 0.3751 * (fabs(uy) + fabs(vy));
