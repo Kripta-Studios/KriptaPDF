@@ -122,6 +122,11 @@ GNU Affero General Public License v3.0 only (AGPL-3.0-only). El texto completo e
      - src/kripta_ov2.inc (ov2_partir): un tramo del path seguido de su inverso exacto no cambia el número de
        vueltas y se puede quitar antes de rasterizar. La partición de cada subpath en contornos cerrados por
        sus vértices repetidos, que generaliza esa idea, es de Kripta Studios.
+     - src/kripta_puntos.inc y src/kripta_puntos_lote.inc (commit 5c33a95, PR n.º 37 de PDF Arena): un
+       subcamino de longitud cero con remate redondo se pinta como un disco con su cobertura real, sin
+       ensanchar hasta un píxel los puntos más finos, y los puntos diminutos se acumulan por submuestras del
+       píxel antes de llegar al color. La máscara de 8 x 8 muestras por píxel, el plano de la racha, sus
+       cierres y el reparto por bandas son de Kripta Studios.
    - PDF Arena
      - Origen: https://github.com/devruso-php-caca/pdf-arena (commit 4788d36), medir/referencia.py (ref_ovillo)
      - Autor: (c) 2026 devruso y colaboradores
@@ -136,3 +141,16 @@ GNU Affero General Public License v3.0 only (AGPL-3.0-only). El texto completo e
        en una sola capa con su área sumada, solo van como capas los contornos que caben en una banda de
        1/4 px (los demás los pinta el barrido exacto K0 si su trabajo cabe) y cada capa lleva la cobertura
        exacta de su área.
+   - Centollo PDF 1.0.0
+     - Origen: https://github.com/kudedev/centollo-pdf (commit d673edf, PR n.º 26 de PDF Arena)
+     - Autor: (c) 2026 Mark (kudedev)
+     - Licencia: MIT
+     - src/kripta_puntos.inc: recorrer un disco diminuto solo por las filas de muestras que cruza, con su
+       tramo horizontal, y que un tramo opaco sustituya lo que había en esas muestras.
+   - Ghostscript 10.08.1
+     - Origen: https://github.com/ArtifexSoftware/ghostpdl (etiqueta ghostpdl-10.08.1, commit ac1cf68)
+     - Autor: (c) Artifex Software, Inc.
+     - Licencia: AGPL-3.0
+     - src/kripta_puntos_lote.inc: juntar lo que se solapa en una máscara de submuestras y componerla una
+       sola vez, de modo que los solapes sean una unión. Ghostscript lo hace por operación de trazo; aquí,
+       por racha de puntos opacos de la misma pintura.
