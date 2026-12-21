@@ -757,6 +757,10 @@ void bp_path_free(bp_path *p);
 bool bp_path_grow_pts(bp_path *p, int extra);
 bool bp_path_grow_subs(bp_path *p, int extra);
 void bp_path_cubic(bp_path *p, double x1, double y1, double x2, double y2, double x3, double y3, double flatness);
+/* Como bp_path_cubic, y el polígono conserva el área de la curva también con pocos tramos (contornos de glifos);
+ * con uno solo, devuelve el área con signo entre la curva y la cuerda, que queda por repartir (0 con más). */
+double bp_path_cubic_area(bp_path *p, double x1, double y1, double x2, double y2, double x3, double y3,
+                          double flatness);
 /* Tope de tramos por cúbica en bp_path_cubic. */
 #define BP_CUBICA_MAX_TRAMOS 1024
 

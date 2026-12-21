@@ -1419,11 +1419,60 @@ void bp_kf_cache_liberar(struct bp_kf_cache *c) {
 }
 
 /* ---------------------------------------------------------------------------------------- trazado */
+/* Reparte entre los vértices de los subtrayectos de r desde el punto `desde` el área que les falta (def, por punto
+ * desde `desde`, la de las curvas de un tramo): cada vértice se mueve por la normal de la recta entre sus vecinos lo
+ * que da al polígono esa área, 2 · def / |siguiente − anterior|, si no pasa de dos tolerancias. El contorno se toma
+ * cerrado, y si acaba en su primer punto, los dos son uno. */
+static void kf_devolver_area(bp_path *r, int desde, const double *def, double plano) {
+    for (int s = 0; s < r->sub_len; s++) {
+        int m = BP_SUB_COUNT(&r->subs[s]), ini = r->subs[s].start;
+        if (ini < desde || m < 3) continue;
+        bp_pt *q = r->pts + ini;
+        const double *e = def + (ini - desde);
+        bool unido = q[m - 1].x == q[0].x && q[m - 1].y == q[0].y;
+        int v = unido ? m - 1 : m;
+        if (v < 3) continue;
+        bp_pt ant = q[v - 1], pri = q[0];
+        for (int j = 0; j < v; j++) {
+            bp_pt act = q[j], sig = j + 1 < v ? q[j + 1] : pri;
+            double dj = (j == 0 && unido) ? e[0] + e[m - 1] : e[j];
+            double ux = sig.x - ant.x, uy = sig.y - ant.y, l2 = ux * ux + uy * uy;
+            if (dj != 0.0 && l2 > 0.0) {
+                double k = 2.0 * dj / l2, dx = k * uy, dy = -k * ux;
+                if (dx * dx + dy * dy <= 4.0 * plano * plano) {
+                    q[j].x += dx;
+                    q[j].y += dy;
+                }
+            }
+            ant = act;
+        }
+        if (unido) q[m - 1] = q[0];
+    }
+}
+
+/* Que *def (*cap entradas, ceros) tenga al menos n entradas, las nuevas a cero; false si no hay memoria. */
+static bool kf_def_crecer(double **def, int *cap, int n) {
+    if (n <= *cap) return true;
+    int nc = *cap ? *cap : 256;
+    while (nc < n) nc *= 2;
+    double *nd = (double *)realloc(*def, (size_t)nc * sizeof(double));
+    if (!nd) return false;
+    memset(nd + *cap, 0, (size_t)(nc - *cap) * sizeof(double));
+    *def = nd;
+    *cap = nc;
+    return true;
+}
+
+/* Contorno de g con la matriz m, aplanado con la tolerancia `plano` sin perder el área de las curvas. */
 static void kf_emitir(const kf_glifo *g, bp_mat m, double plano, bp_path *ruta) {
     const float *xy = g->xy;
-    int k = 0;
+    int k = 0, desde = ruta->pt_len, cap = 0;
+    double *def = NULL;
+    bool repartir = true;
     double x, y, x1, y1, x2, y2, cx = 0.0, cy = 0.0;
     for (int i = 0; i < g->n_ops && ruta->pt_len < BP_KF_MAX_PUNTOS; i++) {
+        int antes = ruta->pt_len - 1;
+        double d = 0.0;
         switch (g->ops[i]) {
         case KFP_MOVE:
             bp_mat_apply(m, xy[k], xy[k + 1], &x, &y);
@@ -1443,8 +1492,8 @@ static void kf_emitir(const kf_glifo *g, bp_mat m, double plano, bp_path *ruta) 
             bp_mat_apply(m, xy[k], xy[k + 1], &x1, &y1);
             bp_mat_apply(m, xy[k + 2], xy[k + 3], &x, &y);
             k += 4;
-            bp_path_cubic(ruta, cx + (2.0 / 3.0) * (x1 - cx), cy + (2.0 / 3.0) * (y1 - cy),
-                          x + (2.0 / 3.0) * (x1 - x), y + (2.0 / 3.0) * (y1 - y), x, y, plano);
+            d = bp_path_cubic_area(ruta, cx + (2.0 / 3.0) * (x1 - cx), cy + (2.0 / 3.0) * (y1 - cy),
+                                   x + (2.0 / 3.0) * (x1 - x), y + (2.0 / 3.0) * (y1 - y), x, y, plano);
             cx = x;
             cy = y;
             break;
@@ -1453,7 +1502,7 @@ static void kf_emitir(const kf_glifo *g, bp_mat m, double plano, bp_path *ruta) 
             bp_mat_apply(m, xy[k + 2], xy[k + 3], &x2, &y2);
             bp_mat_apply(m, xy[k + 4], xy[k + 5], &x, &y);
             k += 6;
-            bp_path_cubic(ruta, x1, y1, x2, y2, x, y, plano);
+            d = bp_path_cubic_area(ruta, x1, y1, x2, y2, x, y, plano);
             cx = x;
             cy = y;
             break;
@@ -1463,7 +1512,14 @@ static void kf_emitir(const kf_glifo *g, bp_mat m, double plano, bp_path *ruta) 
         default:
             break;
         }
+        if (d == 0.0 || !repartir || antes < desde || ruta->pt_len - 1 != antes + 1) continue;
+        repartir = kf_def_crecer(&def, &cap, ruta->pt_len - desde);
+        if (!repartir) continue;
+        def[antes - desde] += 0.5 * d;
+        def[antes + 1 - desde] += 0.5 * d;
     }
+    if (def && repartir && kf_def_crecer(&def, &cap, ruta->pt_len - desde)) kf_devolver_area(ruta, desde, def, plano);
+    free(def);
 }
 
 static uint64_t kf_plano_huella(int gid, const double clave[5]) {

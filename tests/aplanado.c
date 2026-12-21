@@ -7,6 +7,12 @@
  *  3. Sentido: la misma curva recorrida al revés da exactamente los mismos puntos en orden inverso.
  *  4. Bézier rectas (controles en los extremos, como c, v e y): un solo tramo, exactamente hasta P3.
  *  5. Coordenadas no finitas: un tramo; curvas enormes: no más de BP_CUBICA_MAX_TRAMOS.
+ *  6. bp_path_cubic_area (contornos de glifos), en curvas de unos píxeles: con un tramo, devuelve exactamente el
+ *     área entre la curva y la cuerda; con más, en arcos de hasta un cuarto de vuelta y en cuadráticas (las de
+ *     TrueType) el polígono encierra con la cuerda el área de la curva: con 2 o 3 tramos, en que bp_path_cubic no
+ *     corrige nada, error de área a lo sumo 1/10 del suyo más f·cuerda/24, y con más, nunca mayor; en toda curva se
+ *     aparta de ella menos de dos tolerancias y da los mismos puntos al revés (y el área devuelta, cambiada de
+ *     signo), y una Bézier recta sigue siendo un tramo, sin área (salvo redondeo).
  * Sale con 0 si todo va bien. */
 #include "bp_internal.h"
 
@@ -17,17 +23,46 @@ static double azar(void) {
     return (double)(semilla >> 11) / 9007199254740992.0;
 }
 
-/* Aplana c[0..7] (P0..P3) con tolerancia f: deja los vértices (P0 incluido) en q y devuelve cuántos tramos. */
-static int aplanar(const double *c, double f, bp_pt *q, int cap) {
+/* Aplana c[0..7] (P0..P3) con tolerancia f (con bp_path_cubic_area si `resto`, que recibe lo que devuelve): deja
+ * los vértices (P0 incluido) en q y devuelve cuántos tramos. */
+static int aplanar_con(const double *c, double f, bp_pt *q, int cap, double *resto) {
     bp_path p;
     bp_path_init(&p);
     bp_path_move(&p, c[0], c[1]);
-    bp_path_cubic(&p, c[2], c[3], c[4], c[5], c[6], c[7], f);
+    if (resto) *resto = bp_path_cubic_area(&p, c[2], c[3], c[4], c[5], c[6], c[7], f);
+    else bp_path_cubic(&p, c[2], c[3], c[4], c[5], c[6], c[7], f);
     int n = p.pt_len - 1;
     if (n >= cap) n = -1;
     else memcpy(q, p.pts, (size_t)p.pt_len * sizeof(bp_pt));
     bp_path_free(&p);
     return n;
+}
+
+static int aplanar(const double *c, double f, bp_pt *q, int cap) { return aplanar_con(c, f, q, cap, NULL); }
+
+/* Área con signo entre la poligonal q[0..n] y la cuerda que la cierra. */
+static double area_poligono(const bp_pt *q, int n) {
+    long double s = 0.0L;
+    for (int i = 0; i <= n; i++) {
+        const bp_pt *u = &q[i], *v = &q[i < n ? i + 1 : 0];
+        s += (long double)u->x * v->y - (long double)v->x * u->y;
+    }
+    return (double)(s / 2.0L);
+}
+
+/* Área con signo entre la curva y su cuerda, con muestreo denso en long double. */
+static double area_curva(const double *c) {
+    long double s = 0.0L, px = c[0], py = c[1];
+    for (int k = 1; k <= 20000; k++) {
+        long double t = k / 20000.0L, u = 1.0L - t;
+        long double x = u * u * u * c[0] + 3 * u * u * t * c[2] + 3 * u * t * t * c[4] + t * t * t * c[6];
+        long double y = u * u * u * c[1] + 3 * u * u * t * c[3] + 3 * u * t * t * c[5] + t * t * t * c[7];
+        s += px * y - x * py;
+        px = x;
+        py = y;
+    }
+    s += px * c[1] - (long double)c[0] * py;
+    return (double)(s / 2.0L);
 }
 
 static double dist_tramo(long double px, long double py, bp_pt a, bp_pt b) {
@@ -161,6 +196,63 @@ int main(void) {
         bool ok = k < 3 ? n == 1 : (n >= 1 && n <= BP_CUBICA_MAX_TRAMOS);
         if (!ok) {
             printf("rara %d: %d tramos\n", k, n);
+            fallos++;
+        }
+    }
+    /* bp_path_cubic_area: curvas de 0,05 a 3 unidades (glifos de unos píxeles) y tolerancia 0,06 */
+    for (int it = 0; it < 4000; it++) {
+        double c[8], r[8], f = 0.06, e = 0.05 + 3.0 * azar();
+        if (it % 3 == 0) { /* arcos de hasta un cuarto de vuelta, como los de las fuentes (puntos en los extremos) */
+            double a0 = 7.0 * azar();
+            arco(10.0 * azar(), 10.0 * azar(), e, a0, a0 + 1.5707963 * (2.0 * azar() - 1.0), c);
+        } else if (it % 3 == 1) { /* cuadrática P0, C, P2 escrita como cúbica */
+            double q[6];
+            for (int i = 0; i < 6; i++) q[i] = e * azar();
+            c[0] = q[0];
+            c[1] = q[1];
+            c[2] = q[0] + (2.0 / 3.0) * (q[2] - q[0]);
+            c[3] = q[1] + (2.0 / 3.0) * (q[3] - q[1]);
+            c[4] = q[4] + (2.0 / 3.0) * (q[2] - q[4]);
+            c[5] = q[5] + (2.0 / 3.0) * (q[3] - q[5]);
+            c[6] = q[4];
+            c[7] = q[5];
+        } else {
+            for (int i = 0; i < 8; i++) c[i] = e * azar();
+        }
+        for (int i = 0; i < 4; i++) {
+            r[2 * i] = c[6 - 2 * i];
+            r[2 * i + 1] = c[7 - 2 * i];
+        }
+        double ra, rb;
+        int na = aplanar_con(c, f, a, CAP, &ra), nb = aplanar_con(r, f, b, CAP, &rb);
+        bool igual = na >= 1 && nb == na && ra == -rb && (na == 1 || ra == 0.0);
+        for (int i = 0; igual && i <= na; i++) igual = a[i].x == b[na - i].x && a[i].y == b[na - i].y;
+        if (!igual) {
+            printf("área %d: al revés no da los mismos puntos\n", it);
+            fallos++;
+            continue;
+        }
+        double ex = area_curva(c), ea = fabs(area_poligono(a, na) + ra - ex);
+        int np = aplanar(c, f, b, CAP);
+        double ep = fabs(area_poligono(b, np) - ex), cu = hypot(c[6] - c[0], c[7] - c[1]);
+        double tope = na == 1 ? 1e-6 * (1.0 + fabs(ex)) : np <= 3 ? 0.1 * ep + f * cu / 24.0 : ep;
+        if ((na == 1 || it % 3 != 2) && ea > tope + 1e-12) {
+            printf("área %d: error de área %.3g (sin corregir, %.3g)\n", it, ea, ep);
+            fallos++;
+        }
+        double d = error_max(c, a, na);
+        if (d > 2.0 * f) {
+            printf("área %d: se aparta %.3g de la curva\n", it, d);
+            fallos++;
+        }
+    }
+    for (int it = 0; it < 200; it++) {
+        double x0 = 10.0 * azar(), y0 = 10.0 * azar(), x3 = 10.0 * azar(), y3 = 10.0 * azar();
+        const double cs[8] = {x0, y0, x0, y0, x3, y3, x3, y3};
+        double ra;
+        int n = aplanar_con(cs, 0.06, a, CAP, &ra);
+        if (n != 1 || a[1].x != x3 || a[1].y != y3 || fabs(ra) > 1e-12) {
+            printf("recta con área %d: %d tramos\n", it, n);
             fallos++;
         }
     }

@@ -177,11 +177,19 @@ static inline bool cubica_al_reves(double x0, double y0, double x1, double y1, d
  * n < 4 no se mueve nada. P0 y P3 no se mueven, así que las uniones con otros tramos no cambian.
  *
  * Exactitud. La misma curva recorrida al revés da los mismos puntos en orden inverso (cubica_al_reves). Cada eje en
- * que el polígono de control es monótono da vértices monótonos (cubica_cota). */
-void bp_path_cubic(bp_path *p, double x1, double y1, double x2, double y2, double x3, double y3, double flatness) {
+ * que el polígono de control es monótono da vértices monótonos (cubica_cota).
+ *
+ * Con `area` (contornos de glifos), el polígono conserva el área también con pocos tramos, donde la poligonal sin
+ * corregir pierde hasta 2/3 de flecha por cuerda: de un trazo más fino que la tolerancia (la letra de un par de
+ * píxeles), casi todo. Con n >= 2 tramos, los n - 1 vértices interiores se mueven n / (n - 1) veces lo de arriba, lo
+ * que compensa el área de las n cuerdas y no solo de n - 1. Con uno, la cuerda sola, y se devuelve el área con signo
+ * entre la curva y la cuerda, (3 a×b + 3 a×c + 6 b×c) / 20 con a, b, c los puntos 1, 2 y 3 menos el 0, para que quien
+ * llama la reparta entre los vértices del contorno (kf_emitir). */
+static double path_cubica(bp_path *p, double x1, double y1, double x2, double y2, double x3, double y3,
+                          double flatness, bool area) {
     if (!p->has_cur || p->sub_len == 0) {
         bp_path_move(p, x3, y3);
-        return;
+        return 0.0;
     }
     if (BP_SUB_CLOSED(&p->subs[p->sub_len - 1])) {
         bp_path_move(p, p->cur_x, p->cur_y);
@@ -210,13 +218,17 @@ void bp_path_cubic(bp_path *p, double x1, double y1, double x2, double y2, doubl
     }
     if (n == 1) {
         bp_path_line(p, ex, ey);
-        return;
+        if (!area) return 0.0;
+        double s = ((x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0)) +
+                   ((x1 - x0) * (y3 - y0) - (y1 - y0) * (x3 - x0)) +
+                   2.0 * ((x2 - x0) * (y3 - y0) - (y2 - y0) * (x3 - x0));
+        return rev ? -0.15 * s : 0.15 * s;
     }
-    if (p->pt_len + n > p->pt_cap && !bp_path_grow_pts(p, n)) return;
+    if (p->pt_len + n > p->pt_cap && !bp_path_grow_pts(p, n)) return 0.0;
 
     double h = 1.0 / n;
     /* V(t) = B(t) − h²/12 · B''(t), con B''(t) = 6((1 − t) a + t b): V(t) = c0 + t (c1 + t (c2 + t c3)) */
-    double k = n >= 4 ? 0.5 * h * h : 0.0;
+    double k = area ? 0.5 * h * h * n / (n - 1) : (n >= 4 ? 0.5 * h * h : 0.0);
     double c0x = x0 - k * ax, c0y = y0 - k * ay;
     double c1x = 3.0 * (x1 - x0) - k * (bx - ax), c1y = 3.0 * (y1 - y0) - k * (by - ay);
     double c2x = 3.0 * ax, c2y = 3.0 * ay;
@@ -235,6 +247,16 @@ void bp_path_cubic(bp_path *p, double x1, double y1, double x2, double y2, doubl
     p->subs[p->sub_len - 1].count_closed += (uint32_t)n;
     p->cur_x = ex;
     p->cur_y = ey;
+    return 0.0;
+}
+
+void bp_path_cubic(bp_path *p, double x1, double y1, double x2, double y2, double x3, double y3, double flatness) {
+    path_cubica(p, x1, y1, x2, y2, x3, y3, flatness, false);
+}
+
+double bp_path_cubic_area(bp_path *p, double x1, double y1, double x2, double y2, double x3, double y3,
+                          double flatness) {
+    return path_cubica(p, x1, y1, x2, y2, x3, y3, flatness, true);
 }
 
 /* ============================================================================
