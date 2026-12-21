@@ -501,6 +501,18 @@ static void bp_g2_encolar(bp_g2_fus *f, bp_g2_trabajo *t, bool esperar) {
     pthread_mutex_unlock(&f->mu);
 }
 
+/* Encola de una vez la lista cab..cola (ya enlazada, nb bytes) con un solo aviso. */
+static void bp_g2_encolar_lista(bp_g2_fus *f, bp_g2_trabajo *cab, bp_g2_trabajo *cola, size_t nb) {
+    if (!cab) return;
+    pthread_mutex_lock(&f->mu);
+    f->pend_bytes += nb;
+    if (f->cola) f->cola->sig = cab;
+    else f->cab = cab;
+    f->cola = cola;
+    pthread_cond_signal(&f->cv);
+    pthread_mutex_unlock(&f->mu);
+}
+
 static int bp_g2_fus_wave(uint64_t total, bp_sh5_pf_ctx *pc) {
     bp_g2_fus *f = pc->g2;
     int n = bp_k31_seal(&pc->k31, total, NULL);
@@ -512,6 +524,10 @@ static int bp_g2_fus_wave(uint64_t total, bp_sh5_pf_ctx *pc) {
     /* [q_sig, q_fin) menos lo que pinto cada on_chunk de esta ola ([rf, re-1) de cada tramo, en orden
      * creciente y disjunto): el resto son costuras, que se copian y se encolan. */
     int64_t q = f->q_sig;
+    /* Las costuras de la ola se encolan juntas al final: un aviso por costura despertaba a un hilo del pool por
+     * cada una, y en una maquina virtual cada despertar cuesta decenas de microsegundos al coordinador. */
+    bp_g2_trabajo *l_cab = NULL, *l_cola = NULL;
+    size_t l_nb = 0;
     for (int i = 0; i <= n; i++) {
         int64_t d0 = q_fin, d1 = q_fin;
         if (i < n) {
@@ -527,16 +543,24 @@ static int bp_g2_fus_wave(uint64_t total, bp_sh5_pf_ctx *pc) {
             size_t nb = (size_t)(nq + 1) * rb;
             size_t nbx = f->g4 ? nb + bp_g4_extra(f, nq) : nb; /* G4: y las cajas de sus bloques */
             bp_g2_trabajo *t = (bp_g2_trabajo *)malloc(offsetof(bp_g2_trabajo, d) + (nbx > sizeof(t->d) ? nbx : sizeof(t->d)));
-            if (!t) return -1;
+            if (!t) {
+                bp_g2_encolar_lista(f, l_cab, l_cola, l_nb);
+                return -1;
+            }
             t->tipo = 0;
             t->q0 = (int)c;
             t->nq = nq;
             t->nb = nb;
+            t->sig = NULL;
             bp_g2_copiar(f, &pc->k31, n, (uint64_t)c * rb, (uint64_t)(c + nq + 1) * rb, t->d.bytes);
-            bp_g2_encolar(f, t, false); /* el coordinador no espera: los on_chunk ya no corren */
+            if (l_cola) l_cola->sig = t;
+            else l_cab = t;
+            l_cola = t;
+            l_nb += nb;
         }
         if (d1 > q) q = d1;
     }
+    bp_g2_encolar_lista(f, l_cab, l_cola, l_nb); /* el coordinador no espera hueco: los on_chunk ya no corren */
     if (q_fin > f->q_sig) f->q_sig = q_fin;
     /* Nueva cola: desde la fila q_sig (la primera de los cuadrilateros pendientes) hasta total. */
     uint64_t nlo = (uint64_t)f->q_sig * rb;
