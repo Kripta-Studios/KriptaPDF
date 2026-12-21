@@ -40,8 +40,6 @@
  * la distancia sale del tramo, last_marker_pos con el mismo valor) y puede
  * entrelazarse con el otro tramo del par. Sin la macro este fichero compila
  * exactamente como G4..
- *   KRIPTA_K35_MIN_OUT=N  out_pos minimo para entrar en el carril con
- *                         seguimiento (el perfil fija 0).
  * Los tramos sueltos van por pf_k4_drive en solitario (K35_SINGLES).
  */
 
@@ -734,7 +732,7 @@ l_gen:
              * el resto del bloque va por el carril con seguimiento. Las
              * comprobaciones de capacidad y de error del generico las repite
              * el kernel en el mismo orden. */
-            if (track_markers && out_pos >= (size_t)(KRIPTA_K35_MIN_OUT) &&
+            if (track_markers &&
                 buf_len >= 16u && in_p <= in_safe_end && c->spec_cap >= 280u) {
                 goto l_tfast_enter;
             }

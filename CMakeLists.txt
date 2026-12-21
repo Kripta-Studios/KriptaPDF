@@ -40,6 +40,9 @@ target_include_directories(kret_pdf_engine
 
 if(APPLE)
     target_compile_definitions(kret_pdf_engine PRIVATE _DARWIN_C_SOURCE)
+elseif(UNIX)
+    # pread y el resto de POSIX.1-2008: con C_EXTENSIONS OFF, glibc solo declara ISO C
+    target_compile_definitions(kret_pdf_engine PRIVATE _POSIX_C_SOURCE=200809L)
 endif()
 
 if(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")

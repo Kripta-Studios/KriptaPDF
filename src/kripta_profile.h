@@ -56,7 +56,6 @@
     defined(KRIPTA_K3) || \
     defined(KRIPTA_K31) || \
     defined(KRIPTA_K35) || \
-    defined(KRIPTA_K35_MIN_OUT) || \
     defined(KRIPTA_K36) || \
     defined(KRIPTA_K36_SLOTS) || \
     defined(KRIPTA_K4) || \
@@ -123,7 +122,6 @@
  * 15/16 (K28) y tubería Deflate continua (G60) con su núcleo NEON (G63_NUCLEO) */
 #define KRIPTA_K4 1
 #define KRIPTA_K35 1
-#define KRIPTA_K35_MIN_OUT 0
 #define KRIPTA_K40 1
 #define KRIPTA_K28 15
 #define KRIPTA_G60 1
