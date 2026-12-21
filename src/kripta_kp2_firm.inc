@@ -10,13 +10,14 @@
  *    ruta lenta, que rehace esa vuelta en escalar con las mismas operaciones IEEE. Así la cadena de cada vuelta es
  *    solo x·y → ·k → +c (upstream mezcla la trampa en el estado con bsl y la mete en la cadena).
  *  - El contador sale de las marcas de vuelta, no de un vector.
- *  - Una marca de vuelta por ranura (la menor de sus carriles), y la ruta lenta rehace solo los carriles con evento
- *    de datos; los demás toman la vuelta rápida.
  *  - Ventana de Brent creciente por carril (KP2_W0, KP2_WS), no fija de 64: ve periodos de cualquier longitud.
  *  - La trampa usa la cota de R2_JIT, solo para descartar; la decisión exacta la toma el intérprete de
  *    F1 (f1_ir_list, con el seno de libm, como el intérprete).
  *  - Al primer uso de cada tramo, autoprueba bit a bit contra el intérprete de F1 vuelta a vuelta (como
  *    r2_jit_probar); si algo no coincide, el tramo sigue por F2.
+ *  - Ranuras de 2 carriles en arm64; en x86-64, de 4 (AVX2) u 8 (AVX-512F) si la CPU los tiene (kp2_correr elige al
+ *    ejecutar) y si no de 2 (SSE2). Cada carril hace las mismas operaciones con cualquier ancho
+ *    (kripta_kp2_nucleo.inc se incluye una vez por ancho). Una marca de vuelta por ranura (la menor de sus carriles).
  * El paso que se reconoce (por la forma del IR, no por constantes ni número de vueltas):
  *   unidad paso:   c = (A·A + B·B) < K;  si c: X ← U + k·(X·Y), Y' ← V + (P·P − Q·Q), contador += d
  *   unidad trampa: c = c0 < sin|cos(a0)·sin|cos(a1), con a_t = hueco·const; si c: hueco ← const
@@ -32,62 +33,22 @@
 #endif
 
 #if KP2F_OK
-#if defined(__aarch64__)
-#include <arm_neon.h>
-#define KP2_BV(v) __asm__("" : "+w"(v))
-#else
-#include <smmintrin.h>
-#define KP2_BV(v) __asm__("" : "+x"(v))
-#endif
-
 #ifndef KP2_W0
 #define KP2_W0 16      /* primera ventana de Brent (vueltas) */
 #endif
 #ifndef KP2_WS
 #define KP2_WS 3       /* crecimiento: w += w >> KP2_WS */
 #endif
-#ifndef KP2_SLOTS
-#define KP2_SLOTS 3
-#endif
-#ifndef KP2_SLOTS_T
-#define KP2_SLOTS_T KP2_SLOTS   /* ranuras de los núcleos con trampa */
-#endif
 #ifndef KP2_PAR
 #define KP2_PAR 0      /* 1: dos vueltas por paso del bucle (igualdad y eventos una vez por par); en el M6 no gana */
 #endif
 #define KP2_N 4096     /* puntos por llamada del núcleo (F1_CHUNK) */
-/* Autoprueba (kp2_probar): puntos y vueltas de la ronda larga. Antes 128 y 1000 (unos 15 ms de intérprete por tramo con
- * la trampa de senos); 32 y 401 cubren lo mismo (puntos fijos, ciclos, -0.0, escapes, periodos largos) por ~1/10. */
-#ifndef KP2_PRUEBA_NP
-#define KP2_PRUEBA_NP 32
-#endif
+/* Autoprueba (kp2_probar): vueltas de la ronda larga. Antes 1000 (con 128 puntos, unos 15 ms de intérprete por tramo
+ * con la trampa de senos); 401 cubre lo mismo (puntos fijos, ciclos, -0.0, escapes, periodos largos). */
 #ifndef KP2_PRUEBA_LARGA
 #define KP2_PRUEBA_LARGA 401
 #endif
 
-typedef double kp2_v __attribute__((vector_size(16)));
-typedef long long kp2_m __attribute__((vector_size(16)));
-
-static inline kp2_v kp2_floor(kp2_v a) {
-#if defined(__aarch64__)
-    float64x2_t r = vrndmq_f64((float64x2_t)a);
-    return (kp2_v)r;
-#else
-    return (kp2_v)_mm_floor_pd((__m128d)a);
-#endif
-}
-/* Redondeo al entero más cercano (los empates no importan: ver KP2_COTA). */
-static inline kp2_v kp2_round(kp2_v a) {
-#if defined(__aarch64__)
-    return (kp2_v)vrndaq_f64((float64x2_t)a);
-#else
-    return (kp2_v)_mm_round_pd((__m128d)a, _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
-#endif
-}
-static inline kp2_v kp2_abs(kp2_v a) {
-    kp2_m m = {0x7FFFFFFFFFFFFFFFLL, 0x7FFFFFFFFFFFFFFFLL};
-    return (kp2_v)((kp2_m)a & m);
-}
 static inline uint64_t kp2_bits(double v) { uint64_t u; memcpy(&u, &v, 8); return u; }
 
 /* ---------------------------------------------------------------- plan */
@@ -293,88 +254,13 @@ static bool kp2_planear(const f1_seq *s, kp2_plan *p) {
     return true;
 }
 
-/* ---------------------------------------------------------------- vuelta escalar (ruta lenta) */
+/* ---------------------------------------------------------------- núcleo */
 
 typedef struct kp2_ctx {
     const f1_seq *s;
     kp2_plan p;
     double *reg;           /* ws->reg: el carril 0 sirve para la trampa exacta */
 } kp2_ctx;
-
-#define KP2_GRAD2 ((3.14159265358979323846 / 180.0) * (3.14159265358979323846 / 180.0))
-#define KP2_CONSTANTES \
-    const kp2_v trk[2] = {{c->p.tr_k[0], c->p.tr_k[0]}, {c->p.tr_k[1], c->p.tr_k[1]}}; \
-    const kp2_v trof9[2] = {{c->p.tr_off[0] - 90.0, c->p.tr_off[0] - 90.0}, {c->p.tr_off[1] - 90.0, c->p.tr_off[1] - 90.0}}; \
-    const kp2_v inv180 = {1.0 / 180.0, 1.0 / 180.0}, c180 = {180.0, 180.0}; \
-    const kp2_v cA = {KP2_GRAD2 * KP2_GRAD2 / 24.0, KP2_GRAD2 * KP2_GRAD2 / 24.0}, cB = {KP2_GRAD2 * 0.5, KP2_GRAD2 * 0.5}; \
-    const kp2_m uno_i = {1, 1}, cero_i = {0, 0}; \
-    const kp2_v one = {1.0, 1.0}, tlim = {c->p.tlim, c->p.tlim}; \
-    (void)trk; (void)trof9; (void)inv180; (void)c180; (void)cA; (void)cB; (void)uno_i; (void)cero_i; (void)one; (void)tlim;
-
-/* Cota de la trampa (la de R2_JIT): máscara de carriles en que la condición puede ser cierta. */
-#define KP2_CVT(v) __builtin_convertvector((v), kp2_m)
-/* X alimenta el factor 0 e Y el 1 (kp2_plan_trampa los ordena); sin barreras: es una cota con margen de 1e-7, y
- * kp2_tramo comprueba antes que |argumento| <= 1e7 en todo el tramo. */
-/* a = k·X + off en grados; |sin a| = |cos r| con r = a - 90 - 180·n, n = round((a - 90)/180), |r| <= 90. Cota de Taylor:
- * |cos r| <= 1 - w·g/2 + (w·g)²/24 con w = r² y g = (π/180)² (cA y cB llevan g). El signo de sin a es (-1)^n salvo en
- * los empates (r = ±90, |sin a| = 0, donde la cota ya es falsa). Con TSGN, el producto debe ser positivo: n0 y n1 de
- * igual paridad. */
-#define KP2_COTA(AMB, X, Y, TSGN) do { \
-    kp2_v a0_ = (X) * trk[0] + trof9[0], a1_ = (Y) * trk[1] + trof9[1]; \
-    kp2_v n0_ = kp2_round(a0_ * inv180), n1_ = kp2_round(a1_ * inv180); \
-    kp2_v r0_ = a0_ - n0_ * c180, r1_ = a1_ - n1_ * c180; \
-    kp2_v w0_ = r0_ * r0_, w1_ = r1_ * r1_; \
-    kp2_v u0_ = one + w0_ * (w0_ * cA - cB), u1_ = one + w1_ * (w1_ * cA - cB); \
-    kp2_m gt_ = (u0_ * u1_) > tlim; \
-    if (TSGN) { kp2_m p_ = (KP2_CVT(n0_) ^ KP2_CVT(n1_)) & uno_i; gt_ &= (p_ == cero_i); } \
-    (AMB) = gt_; \
-} while (0)
-
-/* La cota en un punto: true si la trampa puede cumplirse (hay que decidirla con el intérprete). */
-static inline bool kp2_amb1(const kp2_ctx *c, double x, double y) {
-    KP2_CONSTANTES;
-    kp2_m amb;
-    kp2_v X = {x, x}, Y = {y, y};
-    KP2_COTA(amb, X, Y, c->p.tsgn);
-    return amb[0] != 0;
-}
-
-/* Una vuelta exacta de un punto: devuelve si se cumplió alguna condición; *adv cuenta los pasos. */
-static int kp2_paso(const kp2_ctx *c, double *x, double *y, double cu, double cv, uint64_t *adv) {
-    const kp2_plan *p = &c->p;
-    int fired = 0;
-    if (p->trap && kp2_amb1(c, *x, *y)) {
-        const f1_seq *s = c->s;
-        const f1_unit *u = &s->u[0];
-        c->reg[(size_t)p->xs * F1_L] = *x;
-        c->reg[(size_t)p->ys * F1_L] = *y;
-        int idx[1] = {0};
-        f1_ir_list(s->insns, u->pre0, u->post1, c->reg, idx, 1);
-        if (c->reg[(size_t)u->cond_reg * F1_L] != 0.0) {
-            if (p->tdst) *y = p->tval;
-            else *x = p->tval;
-            fired = 1;
-        }
-    }
-    double xv = *x, yv = *y;
-    double xx = xv * xv; KP2_BV(xx);
-    double yy = yv * yv; KP2_BV(yy);
-    double sum = xx + yy; KP2_BV(sum);
-    if (sum < p->rad) {
-        double pr = xv * yv; KP2_BV(pr);
-        double t = p->k2 * pr; KP2_BV(t);
-        double un = cu + t; KP2_BV(un);
-        double d = p->dyx ? yy - xx : xx - yy; KP2_BV(d);
-        double vn = cv + d; KP2_BV(vn);
-        *x = un;
-        *y = vn;
-        (*adv)++;
-        fired = 1;
-    }
-    return fired;
-}
-
-/* ---------------------------------------------------------------- núcleo */
 
 typedef struct kp2_io {
     const double *IX, *IY, *ICU, *ICV;
@@ -385,306 +271,109 @@ typedef struct kp2_io {
     uint64_t reps;
 } kp2_io;
 
-typedef struct kp2_slot {
-    kp2_v x, y, cu, cv, sx, sy, x2, y2;
-    kp2_m on, tr;          /* tr: carriles con evento de datos en la vuelta que trata kp2_lento */
-    int id[2];
-    int64_t start[2], base[2], snapit[2], snapnext[2], win[2], ev[2];
-    uint64_t snapadv[2];
-    int64_t evmin;         /* la menor ev de los carriles; INT64_MAX si la ranura está vacía */
-} kp2_slot;
+/* Lo que define kripta_kp2_nucleo.inc lleva el sufijo del ancho, KP2_(nombre): así se puede incluir una vez por
+ * ancho y el fichero se lee con los nombres de siempre (una macro no se vuelve a expandir dentro de sí misma). */
+#define kp2_v KP2_(kp2_v)
+#define kp2_m KP2_(kp2_m)
+#define kp2_round KP2_(kp2_round)
+#define kp2_amb1 KP2_(kp2_amb1)
+#define kp2_paso KP2_(kp2_paso)
+#define kp2_slot KP2_(kp2_slot)
+#define kp2_prog KP2_(kp2_prog)
+#define kp2_cargar KP2_(kp2_cargar)
+#define kp2_terminar KP2_(kp2_terminar)
+#define kp2_lento1 KP2_(kp2_lento1)
+#define kp2_lento KP2_(kp2_lento)
+#define kp2_marca1 KP2_(kp2_marca1)
+#define kp2_marca KP2_(kp2_marca)
+#define kp2_evento2 KP2_(kp2_evento2)
+#define kp2_n_p0 KP2_(kp2_n_p0)
+#define kp2_n_p1 KP2_(kp2_n_p1)
+#define kp2_n_t000 KP2_(kp2_n_t000)
+#define kp2_n_t001 KP2_(kp2_n_t001)
+#define kp2_n_t010 KP2_(kp2_n_t010)
+#define kp2_n_t011 KP2_(kp2_n_t011)
+#define kp2_n_t100 KP2_(kp2_n_t100)
+#define kp2_n_t101 KP2_(kp2_n_t101)
+#define kp2_n_t110 KP2_(kp2_n_t110)
+#define kp2_n_t111 KP2_(kp2_n_t111)
+#define kp2_correr KP2_(kp2_correr)
 
-/* Marca de evento del carril: instantánea o fin. Con KP2_PAR las instantáneas caen en vueltas globales pares (al final
- * de un par), y así se toman con el estado del par sin rehacerlo. */
-static inline void kp2_prog(kp2_slot *S, const kp2_io *io, int l) {
-    if (KP2_PAR && ((S->start[l] + S->snapnext[l]) & 1)) S->snapnext[l]++;
-    int64_t e = S->start[l] + S->snapnext[l], f = S->start[l] + (int64_t)io->reps;
-    S->ev[l] = e < f ? e : f;
-}
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#define KP2_BV(v) __asm__("" : "+w"(v))
+#define KP2_PARIDAD(a, b) (__builtin_convertvector((a), kp2_m) ^ __builtin_convertvector((b), kp2_m))
+#define KP2_L 2
+#define KP2_(n) n
+#define KP2_ATR
+#define KP2_DUP(a) {a, a}
+#define KP2_ALGUNO(m) ((m)[0] | (m)[1])
+#define KP2_SLOTS 3
+#define KP2_SLOTS_T KP2_SLOTS   /* ranuras de los núcleos con trampa */
+#define KP2_REJILLA 1
+#define KP2_PRUEBA_NP 32        /* puntos de la autoprueba: 16 por carril */
+#include "kripta_kp2_nucleo.inc"
+#else
+/* x86-64: ranuras de 2 carriles (SSE2, cualquier x86-64), de 4 (AVX2) o de 8 (AVX-512F); kp2_correr elige al
+ * ejecutar. Medido en un Ryzen 9 9955HX: 8 carriles en 2 ranuras y 4 en 3, con las instantáneas en múltiplos de 128
+ * vueltas (con 1, cada marca de carril sale sola de la ranura y con 8 carriles las salidas cuestan más que el bucle).
+ * La barrera admite los 32 registros de AVX-512. */
+#include <immintrin.h>
+#define KP2_BV(v) __asm__("" : "+v"(v))
+/* Paridad de n0 + n1 (la de n0 ^ n1): con 1,5·2^52 sumado, el bit bajo de la mantisa; n0 y n1 son enteros pequeños,
+ * así que la suma es exacta en cualquier orden. */
+#define KP2_PARIDAD(a, b) ((kp2_m)((a) + ((b) + 0x1.8p52)))
+#define KP2_PRUEBA_NP 128       /* puntos de la autoprueba: 16 por carril del núcleo más ancho */
+#define KP2_REJILLA 128
 
-static void kp2_cargar(const kp2_ctx *c, kp2_slot *S, kp2_io *io, int l, int64_t tn) {
-    double *x = (double *)&S->x, *y = (double *)&S->y, *cu = (double *)&S->cu, *cv = (double *)&S->cv;
-    double *sx = (double *)&S->sx, *sy = (double *)&S->sy;
-    long long *on = (long long *)&S->on;
-    if (io->next < io->n) {
-        int id = io->next++;
-        S->id[l] = id;
-        x[l] = io->IX[id];
-        y[l] = io->IY[id];
-        cu[l] = c->p.cu >= 0 ? io->ICU[id] : c->p.cuc;
-        cv[l] = c->p.cv >= 0 ? io->ICV[id] : c->p.cvc;
-        sx[l] = x[l];
-        sy[l] = y[l];
-        on[l] = -1;
-        S->start[l] = S->base[l] = tn;
-        S->snapit[l] = 0;
-        S->snapadv[l] = 0;
-        S->win[l] = KP2_W0;
-        S->snapnext[l] = KP2_W0;
-        kp2_prog(S, io, l);
-    } else {
-        S->id[l] = -1;
-        x[l] = y[l] = cu[l] = cv[l] = 0.0;
-        sx[l] = sy[l] = 1.0;
-        on[l] = 0;
-        S->ev[l] = INT64_MAX;
-    }
-}
+#define KP2_L 2
+#define KP2_(n) n##_2
+#define KP2_ATR
+#define KP2_DUP(a) {a, a}
+#define KP2_ALGUNO(m) _mm_movemask_pd((__m128d)(m))
+#define KP2_SLOTS 3
+#define KP2_SLOTS_T 3
+#include "kripta_kp2_nucleo.inc"
+#undef KP2_L
+#undef KP2_
+#undef KP2_ATR
+#undef KP2_DUP
+#undef KP2_ALGUNO
+#undef KP2_SLOTS
+#undef KP2_SLOTS_T
 
-static void kp2_terminar(kp2_slot *S, kp2_io *io, int l, double xv, double yv, uint64_t adv, int motivo) {
-    int id = S->id[l];
-    io->OX[id] = xv;
-    io->OY[id] = yv;
-    io->OADV[id] = adv;
-    if (io->OFIN) io->OFIN[id] = (uint8_t)motivo;
-}
+#define KP2_L 4
+#define KP2_(n) n##_4
+#define KP2_ATR __attribute__((target("avx2")))
+#define KP2_DUP(a) {a, a, a, a}
+#define KP2_ALGUNO(m) _mm256_movemask_pd((__m256d)(m))
+#define KP2_SLOTS 3
+#define KP2_SLOTS_T 3
+#include "kripta_kp2_nucleo.inc"
+#undef KP2_L
+#undef KP2_
+#undef KP2_ATR
+#undef KP2_DUP
+#undef KP2_ALGUNO
+#undef KP2_SLOTS
+#undef KP2_SLOTS_T
 
-/* Ruta lenta de un carril vivo con evento de datos: rehace en escalar su vuelta tn (desde el estado de antes) y trata
- * los eventos. */
-static void kp2_lento1(const kp2_ctx *c, kp2_slot *S, kp2_io *io, int l, int64_t tn) {
-    double *xa = (double *)&S->x, *ya = (double *)&S->y;
-    double xv = xa[l], yv = ya[l];
-    double cu = ((double *)&S->cu)[l], cv = ((double *)&S->cv)[l];
-    uint64_t adv = (uint64_t)((tn - 1) - S->base[l]);
-    int fired = kp2_paso(c, &xv, &yv, cu, cv, &adv);
-    uint64_t it = (uint64_t)(tn - S->start[l]);
-    if (!fired) { kp2_terminar(S, io, l, xv, yv, adv, 1); kp2_cargar(c, S, io, l, tn); return; }
-    if (it >= io->reps) { kp2_terminar(S, io, l, xv, yv, adv, 2); kp2_cargar(c, S, io, l, tn); return; }
-    double *sx = (double *)&S->sx, *sy = (double *)&S->sy;
-    if (kp2_bits(xv) == kp2_bits(sx[l]) && kp2_bits(yv) == kp2_bits(sy[l])) {
-        /* Ciclo exacto: el estado de la vuelta it es el de snapit. */
-        uint64_t lam = it - (uint64_t)S->snapit[l];
-        uint64_t rem = io->reps - it, q = rem / lam, rr = rem % lam;
-        adv += q * (adv - S->snapadv[l]);
-        for (uint64_t k = 0; k < rr; k++)
-            if (!kp2_paso(c, &xv, &yv, cu, cv, &adv)) break;
-        kp2_terminar(S, io, l, xv, yv, adv, 3);
-        kp2_cargar(c, S, io, l, tn);
-        return;
-    }
-    if ((int64_t)it >= S->snapnext[l]) {
-        sx[l] = xv;
-        sy[l] = yv;
-        S->snapit[l] = (int64_t)it;
-        S->snapadv[l] = adv;
-        S->win[l] += S->win[l] >> KP2_WS;
-        S->snapnext[l] = (int64_t)it + S->win[l];
-    }
-    xa[l] = xv;
-    ya[l] = yv;
-    S->base[l] = tn - (int64_t)adv;
-    kp2_prog(S, io, l);
-}
+#define KP2_L 8
+#define KP2_(n) n##_8
+#define KP2_ATR __attribute__((target("avx512f")))
+#define KP2_DUP(a) {a, a, a, a, a, a, a, a}
+#define KP2_ALGUNO(m) _mm512_test_epi64_mask((__m512i)(m), (__m512i)(m))
+#define KP2_SLOTS 2
+#define KP2_SLOTS_T 2
+#include "kripta_kp2_nucleo.inc"
 
-/* Marca de un carril sin eventos de datos (la vuelta rápida vale): fin por número de vueltas o renovación de la
- * instantánea. */
-static void kp2_marca1(const kp2_ctx *c, kp2_slot *S, kp2_io *io, int l, int64_t tn) {
-    double *xa = (double *)&S->x, *ya = (double *)&S->y;
-    uint64_t it = (uint64_t)(tn - S->start[l]), adv = (uint64_t)(tn - S->base[l]);
-    if (it >= io->reps) { kp2_terminar(S, io, l, xa[l], ya[l], adv, 2); kp2_cargar(c, S, io, l, tn); return; }
-    double *sx = (double *)&S->sx, *sy = (double *)&S->sy;
-    sx[l] = xa[l];
-    sy[l] = ya[l];
-    S->snapit[l] = (int64_t)it;
-    S->snapadv[l] = adv;
-    S->win[l] += S->win[l] >> KP2_WS;
-    S->snapnext[l] = (int64_t)it + S->win[l];
-    kp2_prog(S, io, l);
-}
-
-/* Las dos rutas de la ranura en la vuelta tn. lento: los carriles de tr la rehacen en escalar desde x, y; los demás
- * toman la vuelta rápida (x2, y2), que vale igual (mismas operaciones y sin evento de datos), y su marca si es tn.
- * marca: la vuelta rápida vale en todos (ya en x, y) y se tratan los carriles cuya marca es tn. Las dos dejan en evmin
- * la menor marca, carril a carril (leer las ev recién escritas con un vector obligaría a esperar a que se escriban). */
-__attribute__((noinline))
-static void kp2_lento(const kp2_ctx *c, kp2_slot *S, kp2_io *io, int64_t tn) {
-    const long long *tr = (const long long *)&S->tr;
-    double *xa = (double *)&S->x, *ya = (double *)&S->y, *x2 = (double *)&S->x2, *y2 = (double *)&S->y2;
-    int64_t e = INT64_MAX;
-    for (int l = 0; l < 2; l++) {
-        if (S->id[l] >= 0) {
-            if (tr[l]) {
-                kp2_lento1(c, S, io, l, tn);
-            } else {
-                xa[l] = x2[l];
-                ya[l] = y2[l];
-                if (S->ev[l] == tn) kp2_marca1(c, S, io, l, tn);
-            }
-        }
-        e = S->ev[l] < e ? S->ev[l] : e;
-    }
-    S->evmin = e;
-}
-
-__attribute__((noinline))
-static void kp2_marca(const kp2_ctx *c, kp2_slot *S, kp2_io *io, int64_t tn) {
-    int64_t e = INT64_MAX;
-    for (int l = 0; l < 2; l++) {
-        if (S->id[l] >= 0 && S->ev[l] == tn) kp2_marca1(c, S, io, l, tn);
-        e = S->ev[l] < e ? S->ev[l] : e;
-    }
-    S->evmin = e;
-}
-
-
-/* Una vuelta rápida de una ranura: si nada pasa, el estado avanza sin condiciones; si no, una sola rama. EV es la
- * menor marca de los carriles de la ranura (INT64_MAX si está vacía). */
-#define KP2_UNA(S, X, Y, CU, CV, SX, SY, ON, EV, ACT, TRAP) do { \
-    if (ACT) { \
-        kp2_m amb_ = {0, 0}; \
-        if (TRAP) KP2_COTA(amb_, X, Y, kp2_TSGN); \
-        kp2_v xx_ = (X) * (X); KP2_BV(xx_); \
-        kp2_v yy_ = (Y) * (Y); KP2_BV(yy_); \
-        kp2_v su_ = xx_ + yy_; KP2_BV(su_); \
-        kp2_v pr_ = (X) * (Y); KP2_BV(pr_); \
-        kp2_v t_ = k2v * pr_; KP2_BV(t_); \
-        kp2_v un_ = (CU) + t_; KP2_BV(un_); \
-        kp2_v dd_ = dyx ? yy_ - xx_ : xx_ - yy_; KP2_BV(dd_); \
-        kp2_v vn_ = (CV) + dd_; KP2_BV(vn_); \
-        kp2_m tr_ = (~(su_ < radv)) | ((un_ == (SX)) & (vn_ == (SY))) | amb_; \
-        if (kp2_ONM) tr_ &= (ON); \
-        if (__builtin_expect(((tr_[0] | tr_[1]) != 0) | (tn == (EV)), 0)) { \
-            if ((tr_[0] | tr_[1]) == 0) { (S)->x = un_; (S)->y = vn_; kp2_marca(c, (S), io, tn); } \
-            else { (S)->x = (X); (S)->y = (Y); (S)->x2 = un_; (S)->y2 = vn_; (S)->tr = tr_; kp2_lento(c, (S), io, tn); } \
-            (X) = (S)->x; (Y) = (S)->y; (CU) = (S)->cu; (CV) = (S)->cv; \
-            (SX) = (S)->sx; (SY) = (S)->sy; (ON) = (S)->on; \
-            (EV) = (S)->evmin; \
-            (ACT) = (EV) != INT64_MAX; \
-        } else { \
-            (X) = un_; (Y) = vn_; \
-        } \
-    } \
-} while (0)
-
-/* Par de vueltas tn+1, tn+2 con algún evento: si solo hay marcas en tn+2, vale el estado del par; si no, las dos
- * vueltas se rehacen una a una por la ruta lenta, en todos los carriles. */
-__attribute__((noinline))
-static void kp2_evento2(const kp2_ctx *c, kp2_slot *S, kp2_io *io, int64_t tn, int datos) {
-    int marca1 = 0;
-    for (int l = 0; l < 2; l++) marca1 |= S->ev[l] == tn + 1;
-    if (!datos && !marca1) {
-        S->x = S->x2;
-        S->y = S->y2;
-        kp2_marca(c, S, io, tn + 2);
-        return;
-    }
-    memset(&S->tr, 0xFF, sizeof(S->tr));
-    kp2_lento(c, S, io, tn + 1);
-    kp2_lento(c, S, io, tn + 2);
-}
-
-#define KP2_PASO(X, Y, CU, CV, UN, VN, SU) \
-    kp2_v UN, VN, SU; { \
-        kp2_v xx_ = (X) * (X); KP2_BV(xx_); \
-        kp2_v yy_ = (Y) * (Y); KP2_BV(yy_); \
-        SU = xx_ + yy_; KP2_BV(SU); \
-        kp2_v pr_ = (X) * (Y); KP2_BV(pr_); \
-        kp2_v t_ = k2v * pr_; KP2_BV(t_); \
-        UN = (CU) + t_; KP2_BV(UN); \
-        kp2_v dd_ = dyx ? yy_ - xx_ : xx_ - yy_; KP2_BV(dd_); \
-        VN = (CV) + dd_; KP2_BV(VN); }
-
-/* Dos vueltas de una ranura. Sin trampa, los carriles vacíos (0, 0, c = 0) no disparan nada y no hace falta máscara. */
-#define KP2_DOS(S, X, Y, CU, CV, SX, SY, ON, EV, ACT, TRAP) do { \
-    if (ACT) { \
-        kp2_m amb_ = {0, 0}, amb2_ = {0, 0}; \
-        if (TRAP) KP2_COTA(amb_, X, Y, kp2_TSGN); \
-        KP2_PASO(X, Y, CU, CV, un_, vn_, su_); \
-        if (TRAP) KP2_COTA(amb2_, un_, vn_, kp2_TSGN); \
-        KP2_PASO(un_, vn_, CU, CV, un2_, vn2_, su2_); \
-        kp2_m tr_ = (~(su_ < radv)) | (~(su2_ < radv)) | ((un2_ == (SX)) & (vn2_ == (SY))) | amb_ | amb2_; \
-        if (kp2_ONM) tr_ &= (ON); \
-        if (__builtin_expect(((tr_[0] | tr_[1]) != 0) | ((EV) <= tn + 2), 0)) { \
-            (S)->x = (X); (S)->y = (Y); (S)->x2 = un2_; (S)->y2 = vn2_; \
-            kp2_evento2(c, (S), io, tn, (tr_[0] | tr_[1]) != 0); \
-            (X) = (S)->x; (Y) = (S)->y; (CU) = (S)->cu; (CV) = (S)->cv; \
-            (SX) = (S)->sx; (SY) = (S)->sy; (ON) = (S)->on; \
-            (EV) = (S)->evmin; \
-            (ACT) = (EV) != INT64_MAX; \
-        } else { \
-            (X) = un2_; (Y) = vn2_; \
-        } \
-    } \
-} while (0)
-
-#define KP2_DVC (void)0
-/* Una función por combinación (constantes de compilación): DYX (Y ← V + (Y² − X²) o + (X² − Y²)), TSGN (prueba de
- * signos de la trampa) y ONM (máscara de carriles vivos: hace falta solo si la cota de la trampa puede ser cierta en
- * los carriles vacíos, (0, 0); si no, un carril vacío no dispara nada: no escapa, no cumple la trampa y su
- * instantánea (1, 1) no se repite). Así no se lee el plan en el bucle y hay menos registros vivos. */
-#define KP2_NUCLEO(NOMBRE, TRAP, DYX, TSGN, ONM) \
-static void NOMBRE(const kp2_ctx *c, kp2_io *io) { \
-    const kp2_v radv = {c->p.rad, c->p.rad}, k2v = {c->p.k2, c->p.k2}; \
-    const int dyx = (DYX); \
-    enum { kp2_TSGN = (TSGN), kp2_ONM = (ONM), kp2_NS = (TRAP) ? KP2_SLOTS_T : KP2_SLOTS }; \
-    KP2_CONSTANTES; \
-    kp2_slot SL[4]; \
-    int64_t tn = 0; \
-    for (int k = 0; k < 4; k++) { \
-        int n_ = io->n; \
-        int64_t e_ = INT64_MAX; \
-        if (k >= kp2_NS) io->n = 0; \
-        for (int l = 0; l < 2; l++) { kp2_cargar(c, &SL[k], io, l, 0); e_ = SL[k].ev[l] < e_ ? SL[k].ev[l] : e_; } \
-        io->n = n_; \
-        SL[k].evmin = e_; \
-    } \
-    kp2_v x0 = SL[0].x, y0 = SL[0].y, cu0 = SL[0].cu, cv0 = SL[0].cv, sx0 = SL[0].sx, sy0 = SL[0].sy; kp2_m on0 = SL[0].on; \
-    kp2_v x1 = SL[1].x, y1 = SL[1].y, cu1 = SL[1].cu, cv1 = SL[1].cv, sx1 = SL[1].sx, sy1 = SL[1].sy; kp2_m on1 = SL[1].on; \
-    kp2_v x2 = SL[2].x, y2 = SL[2].y, cu2 = SL[2].cu, cv2 = SL[2].cv, sx2 = SL[2].sx, sy2 = SL[2].sy; kp2_m on2 = SL[2].on; \
-    kp2_v x3 = SL[3].x, y3 = SL[3].y, cu3 = SL[3].cu, cv3 = SL[3].cv, sx3 = SL[3].sx, sy3 = SL[3].sy; kp2_m on3 = SL[3].on; \
-    int64_t e0 = SL[0].evmin, e1 = SL[1].evmin, e2 = SL[2].evmin, e3 = SL[3].evmin; \
-    int a0 = e0 != INT64_MAX; \
-    int a1 = kp2_NS > 1 && e1 != INT64_MAX; \
-    int a2 = kp2_NS > 2 && e2 != INT64_MAX; \
-    int a3 = kp2_NS > 3 && e3 != INT64_MAX; \
-    if (KP2_PAR) { \
-        while (a0 | a1 | a2 | a3) { \
-            KP2_DVC; \
-            KP2_DOS(&SL[0], x0, y0, cu0, cv0, sx0, sy0, on0, e0, a0, TRAP); \
-            if (kp2_NS > 1) KP2_DOS(&SL[1], x1, y1, cu1, cv1, sx1, sy1, on1, e1, a1, TRAP); \
-            if (kp2_NS > 2) KP2_DOS(&SL[2], x2, y2, cu2, cv2, sx2, sy2, on2, e2, a2, TRAP); \
-            if (kp2_NS > 3) KP2_DOS(&SL[3], x3, y3, cu3, cv3, sx3, sy3, on3, e3, a3, TRAP); \
-            tn += 2; \
-        } \
-    } else { \
-        while (a0 | a1 | a2 | a3) { \
-            tn++; \
-            KP2_DVC; \
-            KP2_UNA(&SL[0], x0, y0, cu0, cv0, sx0, sy0, on0, e0, a0, TRAP); \
-            if (kp2_NS > 1) KP2_UNA(&SL[1], x1, y1, cu1, cv1, sx1, sy1, on1, e1, a1, TRAP); \
-            if (kp2_NS > 2) KP2_UNA(&SL[2], x2, y2, cu2, cv2, sx2, sy2, on2, e2, a2, TRAP); \
-            if (kp2_NS > 3) KP2_UNA(&SL[3], x3, y3, cu3, cv3, sx3, sy3, on3, e3, a3, TRAP); \
-        } \
-    } \
-    _Static_assert(KP2_SLOTS >= 1 && kp2_NS <= 4 && KP2_SLOTS_T >= 1 && KP2_SLOTS_T <= 4, "kp2_NS"); \
-    (void)cu1; (void)cv1; (void)sx1; (void)sy1; (void)on1; (void)e1; \
-    (void)cu2; (void)cv2; (void)sx2; (void)sy2; (void)on2; (void)e2; \
-    (void)cu3; (void)cv3; (void)sx3; (void)sy3; (void)on3; (void)e3; \
-}
-KP2_NUCLEO(kp2_n_p0, 0, 0, 0, 0)
-KP2_NUCLEO(kp2_n_p1, 0, 1, 0, 0)
-KP2_NUCLEO(kp2_n_t000, 1, 0, 0, 0)
-KP2_NUCLEO(kp2_n_t001, 1, 0, 0, 1)
-KP2_NUCLEO(kp2_n_t010, 1, 0, 1, 0)
-KP2_NUCLEO(kp2_n_t011, 1, 0, 1, 1)
-KP2_NUCLEO(kp2_n_t100, 1, 1, 0, 0)
-KP2_NUCLEO(kp2_n_t101, 1, 1, 0, 1)
-KP2_NUCLEO(kp2_n_t110, 1, 1, 1, 0)
-KP2_NUCLEO(kp2_n_t111, 1, 1, 1, 1)
-
-static inline bool kp2_amb1(const kp2_ctx *c, double x, double y);
+#undef kp2_correr
 static void kp2_correr(const kp2_ctx *c, kp2_io *io) {
-    io->next = 0;
-    if (!c->p.trap) {
-        if (c->p.dyx) kp2_n_p1(c, io);
-        else kp2_n_p0(c, io);
-        return;
-    }
-    static void (*const tab[8])(const kp2_ctx *, kp2_io *) = {
-        kp2_n_t000, kp2_n_t001, kp2_n_t010, kp2_n_t011, kp2_n_t100, kp2_n_t101, kp2_n_t110, kp2_n_t111};
-    int onm = kp2_amb1(c, 0.0, 0.0);
-    tab[(c->p.dyx ? 4 : 0) + (c->p.tsgn ? 2 : 0) + onm](c, io);
+    if (__builtin_cpu_supports("avx512f")) kp2_correr_8(c, io);
+    else if (__builtin_cpu_supports("avx2")) kp2_correr_4(c, io);
+    else kp2_correr_2(c, io);
 }
+#endif
 
 /* ---------------------------------------------------------------- autoprueba y enganche */
 
@@ -709,8 +398,9 @@ static void kp2_ref(const f1_seq *s, double *reg, int l, uint64_t reps) {
     }
 }
 
-/* Compara el núcleo con la referencia en F1_L puntos de escalas variadas y con varias cuentas de vueltas (incluidas
- * algunas que obligan a saltar ciclos y a rellenar carriles). */
+/* Compara el núcleo con la referencia en KP2_PRUEBA_NP puntos de escalas variadas y con varias cuentas de vueltas
+ * (incluidas algunas que obligan a saltar ciclos y a rellenar carriles). Con 16 puntos por carril, hasta con 4
+ * ranuras cada carril se rellena varias veces y al final se vacía. */
 static bool kp2_probar(const kp2_ctx *c0, f1_ws *ws) {
     const f1_seq *s = c0->s;
     enum { NP = KP2_PRUEBA_NP };
