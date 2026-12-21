@@ -602,6 +602,61 @@ static bool bp_form_bbox_screen_bounds(bp_doc *doc, bp_arena *arena, const bp_va
              sy1 < -1.0 || sy0 > (double)surf_h + 1.0);
 }
 
+/* Pone v en los píxeles RGBA float de los tramos de la caja (bp_caja_tramo) de un vector de n píxeles de ancho w. */
+static void bp_caja_poner(float *rgba, size_t n, int w, const int caja[4], const float v[4]) {
+    if (caja[0] >= caja[2]) return;
+    bool cero = v[0] == 0.0f && v[1] == 0.0f && v[2] == 0.0f && v[3] == 0.0f;
+    for (int y = caja[1]; y < caja[3]; y++) {
+        size_t a, b;
+        bp_caja_tramo(n, w, caja, y, &a, &b);
+        if (a >= b) continue;
+        if (cero) {
+            memset(rgba + a * 4u, 0, (b - a) * 4u * sizeof(float));
+            continue;
+        }
+        for (size_t i = a; i < b; i++) {
+            rgba[i * 4u + 0u] = v[0];
+            rgba[i * 4u + 1u] = v[1];
+            rgba[i * 4u + 2u] = v[2];
+            rgba[i * 4u + 3u] = v[3];
+        }
+    }
+}
+
+/* La caja a está dentro de b; entonces los tramos de a (bp_caja_tramo) también están en los de b. */
+static bool bp_caja_dentro(const int a[4], const int b[4]) {
+    return a[0] >= b[0] && a[1] >= b[1] && a[2] <= b[2] && a[3] <= b[3];
+}
+
+/* Caja [x0, y0, x1, y1) de w × h fuera de la cual bp_render_form_xobject_ex no escribe con esta ctm: la de la /BBox
+ * en el dispositivo, donde compone (con 1 píxel de margen), con un margen de 2 píxeles más 1 por cada 1000 del lado
+ * mayor, que cubre su ruta de identidad (compone toda la superficie cuando la /BBox la cubre con escala 1 ± 1e-4 y
+ * desplazamiento < 0,01). Vacía si no pinta nada; toda la superficie si las esquinas no son finitas. */
+static void bp_caja_formulario(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, bp_mat ctm, int w, int h,
+                               int caja[4]) {
+    double sx0, sy0, sx1, sy1;
+    caja[0] = caja[1] = caja[2] = caja[3] = 0;
+    if (!form_stm || form_stm->type != BP_VAL_STREAM ||
+        !bp_form_bbox_screen_bounds(doc, arena, form_stm->u.stream.dict, ctm, w, h, &sx0, &sy0, &sx1, &sy1)) {
+        return;
+    }
+    if (!isfinite(sx0) || !isfinite(sy0) || !isfinite(sx1) || !isfinite(sy1)) {
+        caja[2] = w;
+        caja[3] = h;
+        return;
+    }
+    int m = 2 + (w > h ? w : h) / 1000;
+    caja[0] = (int)floor(bp_clampd(sx0, -4.0, w + 4.0)) - m;
+    caja[1] = (int)floor(bp_clampd(sy0, -4.0, h + 4.0)) - m;
+    caja[2] = (int)ceil(bp_clampd(sx1, -4.0, w + 4.0)) + m;
+    caja[3] = (int)ceil(bp_clampd(sy1, -4.0, h + 4.0)) + m;
+    if (caja[0] < 0) caja[0] = 0;
+    if (caja[1] < 0) caja[1] = 0;
+    if (caja[2] > w) caja[2] = w;
+    if (caja[3] > h) caja[3] = h;
+    if (caja[0] >= caja[2] || caja[1] >= caja[3]) caja[0] = caja[1] = caja[2] = caja[3] = 0;
+}
+
 #if defined(KRIPTA_FIJO_FRANJAS)
 /* FRANJAS (Kripta Studios, 2026-12-19): textura de formulario por franjas; ver src/kripta_fijo_franjas.inc. Grabación de
  * composiciones: hijos directos del contenido que se graba (profundidad depth) y su máscara suave. */
@@ -674,7 +729,8 @@ static float *bp_fj_mascara_alineada(bp_doc *doc, bp_arena *arena, bp_func_cache
 #endif
 
 /* Máscara de composición de un formulario con recorte: smask_lum × clip_mask (o solo el recorte) en
- * la caja [x0, x1) x [y0, y1) que el compositor recorre; fuera de ella no se escribe ni se lee. */
+ * la caja [x0, x1) x [y0, y1) que el compositor recorre (y en los píxeles que la redondean, bp_caja_tramo);
+ * el resto del búfer no se escribe. */
 static float *bp_form_lum_caja(const float *smask_lum, const uint8_t *clip_mask, int w, int h,
                                int x0, int y0, int x1, int y1, int num_threads) {
     float *lum = (float *)malloc((size_t)w * (size_t)h * sizeof(float));
@@ -683,7 +739,8 @@ static float *bp_form_lum_caja(const float *smask_lum, const uint8_t *clip_mask,
     /* Sitio 0 de P6_FM; con su bit de BP_P6_FM_MASCARA a 0, bucle de K0. */
     if (smask_lum ? BP_P6_FM(0) : 1) {
         bp_p6_arg pa = {lum, smask_lum, clip_mask, NULL, NULL, {0}};
-        bp_p6_mapa_caja(smask_lum ? bp_p6_k_comb_smask : bp_p6_k_clip, &pa, (size_t)w, x0, y0, x1, y1,
+        const int caja[4] = {x0, y0, x1, y1};
+        bp_p6_mapa_caja(smask_lum ? bp_p6_k_comb_smask : bp_p6_k_clip, &pa, (size_t)w * (size_t)h, w, caja,
                         num_threads);
         return lum;
     }
@@ -1020,25 +1077,15 @@ static void bp_render_form_xobject(bp_doc *doc, bp_arena *arena, const bp_val *f
                               smask_lum, clip_mask, alpha, bm, surf, num_threads, depth, true);
 }
 
+/* Luminancia (/Luminosity) o alfa (/Alpha) de la máscara suave smask_dict por el recorte clip_mask, en un vector de
+ * w × h; NULL si no hay ni máscara ni recorte. Solo se calcula en la caja [x0, y0, x1, y1) (y en los píxeles que la
+ * redondean, bp_caja_tramo), con los mismos valores que en toda la superficie: el llamador no lee fuera. */
 static float *bp_render_smask_lum(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
                                   const bp_val *smask_dict, const bp_val *parent_res,
                                   bp_mat smask_ctm, const uint8_t *clip_mask,
-                                  int w, int h, int num_threads, int depth) {
-    if (!smask_dict || smask_dict->type != BP_VAL_DICT) {
-        if (!clip_mask) return NULL;
-        size_t n = (size_t)w * (size_t)h;
-        float *lum = (float *)malloc(n * sizeof(float));
-        if (!lum) return NULL;
-#if defined(KRIPTA_P6)
-        bp_p6_arg pa = {lum, NULL, clip_mask, NULL, NULL, {0}};
-        bp_p6_mapa(bp_p6_k_clip, &pa, n, num_threads);
-#else
-        for (size_t i = 0; i < n; i++) lum[i] = (float)clip_mask[i] * (1.0f / 255.0f);
-#endif
-        return lum;
-    }
-
-    bp_val *g_stm = bp_dict_get_resolved(doc, arena, smask_dict, "G");
+                                  int w, int h, const int caja[4], int num_threads, int depth) {
+    bp_val *g_stm = (smask_dict && smask_dict->type == BP_VAL_DICT) ?
+                    bp_dict_get_resolved(doc, arena, smask_dict, "G") : NULL;
     if (!g_stm || g_stm->type != BP_VAL_STREAM) {
         if (!clip_mask) return NULL;
         size_t n = (size_t)w * (size_t)h;
@@ -1046,9 +1093,14 @@ static float *bp_render_smask_lum(bp_doc *doc, bp_arena *arena, bp_func_cache *f
         if (!lum) return NULL;
 #if defined(KRIPTA_P6)
         bp_p6_arg pa = {lum, NULL, clip_mask, NULL, NULL, {0}};
-        bp_p6_mapa(bp_p6_k_clip, &pa, n, num_threads);
+        bp_p6_mapa_caja(bp_p6_k_clip, &pa, n, w, caja, num_threads);
 #else
-        for (size_t i = 0; i < n; i++) lum[i] = (float)clip_mask[i] * (1.0f / 255.0f);
+        for (int y = caja[1]; y < caja[3]; y++) {
+            for (int x = caja[0]; x < caja[2]; x++) {
+                size_t i = (size_t)y * (size_t)w + (size_t)x;
+                lum[i] = (float)clip_mask[i] * (1.0f / 255.0f);
+            }
+        }
 #endif
         return lum;
     }
@@ -1271,8 +1323,15 @@ static float *bp_render_smask_lum(bp_doc *doc, bp_arena *arena, bp_func_cache *f
         }
     }
 
+    /* Caja donde se calcula: la pedida; con bandas, toda la superficie (sus tramos se alinean desde cada banda). */
+    int cj[4] = {caja[0], caja[1], caja[2], caja[3]};
     if (!lum) {
         int nb = (doc->mem_budget_bytes > 0 && doc->mem_budget_bytes <= 64u * 1024u * 1024u && h >= 256) ? 4 : 1;
+        if (nb > 1) {
+            cj[0] = cj[1] = 0;
+            cj[2] = w;
+            cj[3] = h;
+        }
 #if defined(KRIPTA_FIJO_FRANJAS)
         if (BP_FJ_HAY() && bp_fj_r && bp_fj_r->depth == depth && bp_fj_r->modo == 0) /* FRANJAS: se graba la máscara */
             return bp_fj_mascara(doc, arena, fc, bp_fj_r, smask_dict, g_stm, parent_res, smask_ctm, clip_mask, nb,
@@ -1286,24 +1345,25 @@ static float *bp_render_smask_lum(bp_doc *doc, bp_arena *arena, bp_func_cache *f
             free(lum);
             return NULL;
         }
+        /* Cada banda se pinta entera, pero la superficie de la máscara solo se prepara (el fondo /BC, o transparente)
+         * en la caja pedida y en la del formulario G, donde escribe, y la luminancia solo se calcula en la caja. */
+        const float fondo[4] = {has_bc ? bc_rgb[0] : 0.0f, has_bc ? bc_rgb[1] : 0.0f, has_bc ? bc_rgb[2] : 0.0f,
+                                has_bc ? 1.0f : 0.0f};
         for (int b = 0; b < nb; b++) {
             int by0 = (h * b) / nb;
             int by1 = (h * (b + 1)) / nb;
             int bh = by1 - by0;
             if (bh <= 0) continue;
             size_t bpx = (size_t)w * (size_t)bh;
-            if (has_bc) {
-                for (size_t i = 0; i < bpx; i++) {
-                    mrgba[i * 4u + 0u] = bc_rgb[0];
-                    mrgba[i * 4u + 1u] = bc_rgb[1];
-                    mrgba[i * 4u + 2u] = bc_rgb[2];
-                    mrgba[i * 4u + 3u] = 1.0f;
-                }
-            } else {
-                memset(mrgba, 0, bpx * 4u * sizeof(float));
-            }
+            int cb[4] = {cj[0], (cj[1] > by0 ? cj[1] : by0) - by0, cj[2], (cj[3] < by1 ? cj[3] : by1) - by0};
+            if (cb[1] >= cb[3]) cb[0] = cb[1] = cb[2] = cb[3] = 0;
             bp_mat bctm = smask_ctm;
             bctm.f -= (double)by0;
+            int cg[4];
+            bp_caja_formulario(doc, arena, g_stm, bctm, w, bh, cg);
+            bool cb_en_cg = bp_caja_dentro(cb, cg); /* si una caja contiene a la otra, basta con prepararla */
+            if (!cb_en_cg) bp_caja_poner(mrgba, bpx, w, cb, fondo);
+            if (cb_en_cg || !bp_caja_dentro(cg, cb)) bp_caja_poner(mrgba, bpx, w, cg, fondo);
             bp_surface msurf = {w, bh, mrgba, false, NULL};
             bp_render_form_xobject_ex(doc, arena, g_stm, parent_res, bctm,
                                       NULL, NULL, 1.0f, BP_BM_NORMAL, &msurf, num_threads, depth + 1,
@@ -1313,24 +1373,22 @@ static float *bp_render_smask_lum(bp_doc *doc, bp_arena *arena, bp_func_cache *f
             /* Ronda 2: sitio de P6_FM; con su bit de BP_P6_FM_MASCARA a 0, bucle de K0. */
             if (is_alpha ? BP_P6_FM(6) : has_bc ? BP_P6_FM(7) : BP_P6_FM(8)) {
                 bp_p6_arg pa = {ldst, mrgba, NULL, NULL, NULL, {0}};
-                bp_p6_mapa(is_alpha ? bp_p6_k_f_alpha : has_bc ? bp_p6_k_f_lum_bc : bp_p6_k_f_lum,
-                           &pa, bpx, num_threads);
+                bp_p6_mapa_caja(is_alpha ? bp_p6_k_f_alpha : has_bc ? bp_p6_k_f_lum_bc : bp_p6_k_f_lum,
+                                &pa, bpx, w, cb, num_threads);
             } else {
 #endif
-            if (is_alpha) {
-                for (size_t i = 0; i < bpx; i++) {
-                    ldst[i] = bp_clampf(mrgba[i * 4u + 3u], 0.0f, 1.0f);
-                }
-            } else if (has_bc) {
-                for (size_t i = 0; i < bpx; i++) {
-                    float l = 0.30f * mrgba[i * 4u + 0u] + 0.59f * mrgba[i * 4u + 1u] + 0.11f * mrgba[i * 4u + 2u];
-                    ldst[i] = bp_clampf(l, 0.0f, 1.0f);
-                }
-            } else {
-                for (size_t i = 0; i < bpx; i++) {
-                    float a = mrgba[i * 4u + 3u];
-                    float l = (0.30f * mrgba[i * 4u + 0u] + 0.59f * mrgba[i * 4u + 1u] + 0.11f * mrgba[i * 4u + 2u]) * a;
-                    ldst[i] = bp_clampf(l, 0.0f, 1.0f);
+            for (int y = cb[1]; y < cb[3]; y++) {
+                for (size_t i = (size_t)y * (size_t)w + (size_t)cb[0]; i < (size_t)y * (size_t)w + (size_t)cb[2]; i++) {
+                    if (is_alpha) {
+                        ldst[i] = bp_clampf(mrgba[i * 4u + 3u], 0.0f, 1.0f);
+                    } else if (has_bc) {
+                        float l = 0.30f * mrgba[i * 4u + 0u] + 0.59f * mrgba[i * 4u + 1u] + 0.11f * mrgba[i * 4u + 2u];
+                        ldst[i] = bp_clampf(l, 0.0f, 1.0f);
+                    } else {
+                        float a = mrgba[i * 4u + 3u];
+                        float l = (0.30f * mrgba[i * 4u + 0u] + 0.59f * mrgba[i * 4u + 1u] + 0.11f * mrgba[i * 4u + 2u]) * a;
+                        ldst[i] = bp_clampf(l, 0.0f, 1.0f);
+                    }
                 }
             }
 #if defined(KRIPTA_P6_FM)
@@ -1355,14 +1413,16 @@ static float *bp_render_smask_lum(bp_doc *doc, bp_arena *arena, bp_func_cache *f
             /* Ronda 2: sitio de P6_FM; con su bit de BP_P6_FM_MASCARA a 0, bucle de K0. */
             if (BP_P6_FM(9)) {
                 bp_p6_arg pa = {lum, NULL, NULL, NULL, lut, {0}};
-                bp_p6_mapa(bp_p6_k_lut, &pa, npx, num_threads);
+                bp_p6_mapa_caja(bp_p6_k_lut, &pa, npx, w, cj, num_threads);
             } else {
 #endif
-            for (size_t i = 0; i < npx; i++) {
-                int idx = (int)(bp_clampf(lum[i], 0.0f, 1.0f) * 255.0f + 0.5f);
-                if (idx < 0) idx = 0;
-                if (idx > 255) idx = 255;
-                lum[i] = lut[idx];
+            for (int y = cj[1]; y < cj[3]; y++) {
+                for (size_t i = (size_t)y * (size_t)w + (size_t)cj[0]; i < (size_t)y * (size_t)w + (size_t)cj[2]; i++) {
+                    int idx = (int)(bp_clampf(lum[i], 0.0f, 1.0f) * 255.0f + 0.5f);
+                    if (idx < 0) idx = 0;
+                    if (idx > 255) idx = 255;
+                    lum[i] = lut[idx];
+                }
             }
 #if defined(KRIPTA_P6_FM)
             }
@@ -1375,11 +1435,13 @@ static float *bp_render_smask_lum(bp_doc *doc, bp_arena *arena, bp_func_cache *f
         /* Ronda 2: sitio de P6_FM; con su bit de BP_P6_FM_MASCARA a 0, bucle de K0. */
         if (BP_P6_FM(10)) {
             bp_p6_arg pa = {lum, NULL, clip_mask, NULL, NULL, {0}};
-            bp_p6_mapa(bp_p6_k_mul_clip, &pa, npx, num_threads);
+            bp_p6_mapa_caja(bp_p6_k_mul_clip, &pa, npx, w, cj, num_threads);
         } else {
 #endif
-        for (size_t i = 0; i < npx; i++) {
-            lum[i] *= (float)clip_mask[i] * (1.0f / 255.0f);
+        for (int y = cj[1]; y < cj[3]; y++) {
+            for (size_t i = (size_t)y * (size_t)w + (size_t)cj[0]; i < (size_t)y * (size_t)w + (size_t)cj[2]; i++) {
+                lum[i] *= (float)clip_mask[i] * (1.0f / 255.0f);
+            }
         }
 #if defined(KRIPTA_P6_FM)
         }
@@ -1398,6 +1460,7 @@ static void bp_render_shading(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
     if (!sh_dict || sh_dict->type != BP_VAL_DICT) return;
 
     int sh_type = (int)bp_val_int(bp_dict_get_resolved(doc, arena, sh_dict, "ShadingType"), 0);
+    const int toda[4] = {0, 0, surf->w, surf->h};
 #if defined(KRIPTA_FIJO_FRANJAS)
     if (BP_FJ_HAY() && bp_fj_r && bp_fj_r->modo == 2 && bp_fj_r->depth == depth) { /* FRANJAS: se graba el sombreado */
         bp_fj_sombra(doc, arena, bp_fj_r, sh_dict, sh_type, ctm, smask_dict, clip_mask, alpha, bm);
@@ -1415,7 +1478,7 @@ static void bp_render_shading(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
         }
         /* Evaluate SMask BEFORE allocating shading buffer so mrgba shrinks to lum first */
         float *lum = bp_render_smask_lum(doc, arena, fc, smask_dict, resources,
-                                         smask_ctm, clip_mask, surf->w, surf->h, num_threads, depth);
+                                         smask_ctm, clip_mask, surf->w, surf->h, toda, num_threads, depth);
         if (!cached && tight_mem) {
             size_t npx = (size_t)surf->w * (size_t)surf->h;
             uint8_t *srgba8 = (uint8_t *)calloc(npx * 4u, 1);
@@ -1468,7 +1531,7 @@ static void bp_render_shading(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
             bp_surface ts = {surf->w, surf->h, srgba, false, NULL};
             bp_render_shading_mesh(doc, arena, sh_val, ctm, NULL, 1.0f, BP_BM_NORMAL, &ts);
             float *lum = bp_render_smask_lum(doc, arena, fc, smask_dict, resources,
-                                             smask_ctm, clip_mask, surf->w, surf->h, num_threads, depth);
+                                             smask_ctm, clip_mask, surf->w, surf->h, toda, num_threads, depth);
             bp_composite_surface(surf, &ts, lum, alpha, bm, num_threads);
             free(lum);
             free(srgba);
@@ -1491,7 +1554,7 @@ static void bp_render_shading(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
                                       1.0f, BP_BM_NORMAL, &ts, num_threads);
         }
         float *lum = bp_render_smask_lum(doc, arena, fc, smask_dict, resources,
-                                         smask_ctm, clip_mask, surf->w, surf->h, num_threads, depth);
+                                         smask_ctm, clip_mask, surf->w, surf->h, toda, num_threads, depth);
         bp_composite_surface(surf, &ts, lum, alpha, bm, num_threads);
         free(lum);
         free(srgba);
@@ -2484,6 +2547,42 @@ static void bp_path_bbox_dev(const bp_path *p, bp_mat ctm, double *ox0, double *
     *ox0 = x0; *oy0 = y0; *ox1 = x1; *oy1 = y1;
 }
 
+/* Caja [x0, y0, x1, y1) de w × h fuera de la cual no escribe bp_rast_fill_path con esta ruta y ctm: la de sus puntos
+ * en el dispositivo con 2 píxeles de margen; toda la superficie si algún punto no es finito. */
+static void bp_caja_ruta(const bp_path *p, bp_mat ctm, int w, int h, int caja[4]) {
+    double x0 = 1e30, y0 = 1e30, x1 = -1e30, y1 = -1e30;
+    bool finita = true;
+    for (int i = 0; i < p->pt_len; i++) {
+        double dx, dy;
+        bp_mat_apply(ctm, p->pts[i].x, p->pts[i].y, &dx, &dy);
+        if (!isfinite(dx) || !isfinite(dy)) {
+            finita = false;
+            break;
+        }
+        if (dx < x0) x0 = dx;
+        if (dy < y0) y0 = dy;
+        if (dx > x1) x1 = dx;
+        if (dy > y1) y1 = dy;
+    }
+    caja[0] = caja[1] = 0;
+    caja[2] = w;
+    caja[3] = h;
+    if (!finita) return;
+    if (x0 > x1 || y0 > y1) {
+        caja[2] = caja[3] = 0;
+        return;
+    }
+    int bx0 = (int)floor(bp_clampd(x0, -4.0, w + 4.0)) - 2;
+    int by0 = (int)floor(bp_clampd(y0, -4.0, h + 4.0)) - 2;
+    int bx1 = (int)floor(bp_clampd(x1, -4.0, w + 4.0)) + 3;
+    int by1 = (int)floor(bp_clampd(y1, -4.0, h + 4.0)) + 3;
+    if (bx0 > caja[0]) caja[0] = bx0;
+    if (by0 > caja[1]) caja[1] = by0;
+    if (bx1 < caja[2]) caja[2] = bx1;
+    if (by1 < caja[3]) caja[3] = by1;
+    if (caja[0] >= caja[2] || caja[1] >= caja[3]) caja[0] = caja[1] = caja[2] = caja[3] = 0;
+}
+
 #if defined(KRIPTA_B1) || defined(KRIPTA_GU1)
 /* BG1 (Kripta Studios, 2026-12-18): lienzo diferido de la página. */
 #include "kripta_bg1.inc"
@@ -2555,8 +2654,9 @@ static bool bp_patron_con_fondo(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
     }
     bp_render_shading(doc, arena, fc, sh_val, resources, sh_ctm, gs->smask_ctm, NULL, NULL, 1.0f, BP_BM_NORMAL,
                       &ts, num_threads, depth);
+    const int toda[4] = {0, 0, surf->w, surf->h};
     float *lum = bp_render_smask_lum(doc, arena, fc, gs->smask_dict, resources, gs->smask_ctm, clip,
-                                     surf->w, surf->h, num_threads, depth);
+                                     surf->w, surf->h, toda, num_threads, depth);
     if (lum || !clip) bp_composite_surface(surf, &ts, lum, gs->fill_alpha, gs->bm, num_threads);
     free(lum);
     free(trgba);
@@ -2665,16 +2765,22 @@ static void bp_paint_fill(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_fun
     }
 
     if (gs->smask_dict != NULL) {
+        /* El relleno va a una superficie aparte que se compone con la máscara; las dos, y la composición, solo
+         * en la caja de la ruta, fuera de la cual el relleno no escribe. */
         size_t npx = (size_t)surf->w * (size_t)surf->h;
-        float *srgba = (float *)calloc(npx * 4u, sizeof(float));
+        float *srgba = (float *)malloc(npx * 4u * sizeof(float));
         if (!srgba) return;
+        int caja[4];
+        bp_caja_ruta(path, gs->ctm, surf->w, surf->h, caja);
+        static const float transparente[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+        bp_caja_poner(srgba, npx, surf->w, caja, transparente);
         bp_surface ts = {surf->w, surf->h, srgba, false, NULL};
         bp_rast_fill_path(path, gs->ctm, even_odd,
                           gs->fill_rgb[0], gs->fill_rgb[1], gs->fill_rgb[2], 1.0f,
                           BP_BM_NORMAL, gs->clip_mask, &ts, num_threads);
         float *lum = bp_render_smask_lum(doc, arena, fc, gs->smask_dict, resources,
-                                         gs->smask_ctm, NULL, surf->w, surf->h, num_threads, depth);
-        bp_composite_surface(surf, &ts, lum, gs->fill_alpha, gs->bm, num_threads);
+                                         gs->smask_ctm, NULL, surf->w, surf->h, caja, num_threads, depth);
+        bp_composite_surface_caja(surf, &ts, caja, lum, gs->fill_alpha, gs->bm, num_threads);
         free(lum);
         free(srgba);
     } else {
@@ -2711,8 +2817,9 @@ static void bp_paint_stroke(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
                             gs->dash_arr, gs->dash_len, gs->dash_phase,
                             gs->stroke_rgb[0], gs->stroke_rgb[1], gs->stroke_rgb[2], 1.0f,
                             BP_BM_NORMAL, gs->clip_mask, &ts, num_threads);
+        const int toda[4] = {0, 0, surf->w, surf->h};
         float *lum = bp_render_smask_lum(doc, arena, fc, gs->smask_dict, resources,
-                                         gs->smask_ctm, NULL, surf->w, surf->h, num_threads, depth);
+                                         gs->smask_ctm, NULL, surf->w, surf->h, toda, num_threads, depth);
         bp_composite_surface(surf, &ts, lum, gs->stroke_alpha, gs->bm, num_threads);
         free(lum);
         free(srgba);
@@ -2880,8 +2987,9 @@ static void bp_pintar_imagen(bp_doc *doc, bp_arena *arena, bp_func_cache *fc, co
             bp_surface isurf = {surf->w, surf->h, irgba, false, NULL};
             bp_render_image_xobject_fill(doc, arena, xobj, gs->ctm, 1.0f, BP_BM_NORMAL, &isurf, num_threads,
                                          gs->fill_rgb);
+            const int toda[4] = {0, 0, surf->w, surf->h};
             float *lum = bp_render_smask_lum(doc, arena, fc, gs->smask_dict, resources,
-                                             gs->smask_ctm, gs->clip_mask, surf->w, surf->h,
+                                             gs->smask_ctm, gs->clip_mask, surf->w, surf->h, toda,
                                              num_threads, depth);
             bp_composite_surface(surf, &isurf, lum, gs->fill_alpha, gs->bm, num_threads);
             free(lum);
@@ -3369,8 +3477,10 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
                                                    surf->w, surf->h, NULL, NULL, NULL, NULL)) {
                         float *lum = NULL;
                         if (gs->smask_dict) {
+                            const int toda[4] = {0, 0, surf->w, surf->h};
                             lum = bp_render_smask_lum(doc, arena, fc, gs->smask_dict, resources,
-                                                      gs->smask_ctm, NULL, surf->w, surf->h, num_threads, depth);
+                                                      gs->smask_ctm, NULL, surf->w, surf->h, toda, num_threads,
+                                                      depth);
                         }
                         bp_render_form_xobject(doc, arena, xobj, resources, gs->ctm,
                                                lum, gs->clip_mask, gs->fill_alpha, gs->bm,

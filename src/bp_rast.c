@@ -549,17 +549,9 @@ static void bp_p_comp_surf_trozo(void *ctx, int k) {
 }
 #endif
 
-void bp_composite_surface_offset(bp_surface *dst, const bp_surface *src, int dx0, int dy0,
-                                 const float *smask_lum, float group_alpha,
-                                 bp_blend_mode bm, int num_threads) {
-    if (!dst || !src || !dst->rgba || (!src->rgba && !src->rgba8_direct) || group_alpha <= 1e-7f) return;
-    if (dx0 < 0 || dy0 < 0 || dx0 >= dst->w || dy0 >= dst->h) return;
-    int max_w = dst->w - dx0;
-    int max_h = dst->h - dy0;
-    int w = max_w < src->w ? max_w : src->w;
-    int h = max_h < src->h ? max_h : src->h;
-    if (w <= 0 || h <= 0) return;
-
+/* Las filas [0, h) y columnas [0, w) de src sobre dst desde (dx0, dy0), en hilos por bandas de filas. */
+static void comp_surf_lanzar(bp_surface *dst, const bp_surface *src, int dx0, int dy0, int w, int h,
+                             const float *smask_lum, float group_alpha, bp_blend_mode bm, int num_threads) {
     int nt = num_threads > 1 ? num_threads : 1;
     if (nt > h) nt = h;
     if (h < 64 || (size_t)w * h < 16384) nt = 1;
@@ -604,6 +596,33 @@ void bp_composite_surface_offset(bp_surface *dst, const bp_surface *src, int dx0
         if (thread_ok[i]) pthread_join(threads[i], NULL);
     }
 #endif
+}
+
+void bp_composite_surface_offset(bp_surface *dst, const bp_surface *src, int dx0, int dy0,
+                                 const float *smask_lum, float group_alpha,
+                                 bp_blend_mode bm, int num_threads) {
+    if (!dst || !src || !dst->rgba || (!src->rgba && !src->rgba8_direct) || group_alpha <= 1e-7f) return;
+    if (dx0 < 0 || dy0 < 0 || dx0 >= dst->w || dy0 >= dst->h) return;
+    int max_w = dst->w - dx0;
+    int max_h = dst->h - dy0;
+    int w = max_w < src->w ? max_w : src->w;
+    int h = max_h < src->h ? max_h : src->h;
+    if (w <= 0 || h <= 0) return;
+    comp_surf_lanzar(dst, src, dx0, dy0, w, h, smask_lum, group_alpha, bm, num_threads);
+}
+
+void bp_composite_surface_caja(bp_surface *dst, const bp_surface *src, const int caja[4], const float *smask_lum,
+                               float group_alpha, bp_blend_mode bm, int num_threads) {
+    if (!dst || !src || !dst->rgba || (!src->rgba && !src->rgba8_direct) || group_alpha <= 1e-7f) return;
+    if (src->w != dst->w || src->h != dst->h) return;
+    int x0 = caja[0] > 0 ? caja[0] : 0, y0 = caja[1] > 0 ? caja[1] : 0;
+    int x1 = caja[2] < dst->w ? caja[2] : dst->w, y1 = caja[3] < dst->h ? caja[3] : dst->h;
+    if (x0 >= x1 || y0 >= y1) return;
+    /* src visto desde (x0, y0) con su mismo paso de fila: el trabajador lee src->w como paso. */
+    size_t ini = (size_t)y0 * (size_t)src->w + (size_t)x0;
+    bp_surface vista = {src->w, y1 - y0, src->rgba ? src->rgba + ini * 4u : NULL, src->premul,
+                        src->rgba ? NULL : src->rgba8_direct + ini * 4u};
+    comp_surf_lanzar(dst, &vista, x0, y0, x1 - x0, y1 - y0, smask_lum, group_alpha, bm, num_threads);
 }
 
 void bp_composite_surface(bp_surface *dst, const bp_surface *src, const float *smask_lum,

@@ -243,43 +243,42 @@ static void bp_p6_mapa(bp_p6_nucleo k, const bp_p6_arg *a, size_t n, int num_thr
     bp_p_repartir(bp_p6_trozo, &r, (int)m, nt);
 }
 
-#if defined(KRIPTA_P6_FM)
 typedef struct bp_p6_caja {
     bp_p6_nucleo k;
     const bp_p6_arg *a;
-    size_t paso;
-    int x0, x1, y0, y1, filas;
+    size_t n;
+    int w, filas;
+    const int *caja;
 } bp_p6_caja;
 
 static void bp_p6_caja_trozo(void *ctx, int t) {
     const bp_p6_caja *c = (const bp_p6_caja *)ctx;
-    int y0 = c->y0 + t * c->filas;
-    int y1 = y0 + c->filas < c->y1 ? y0 + c->filas : c->y1;
+    int y0 = c->caja[1] + t * c->filas;
+    int y1 = y0 + c->filas < c->caja[3] ? y0 + c->filas : c->caja[3];
     for (int y = y0; y < y1; y++) {
-        size_t fila = (size_t)y * c->paso;
-        c->k(c->a, fila + (size_t)c->x0, fila + (size_t)c->x1);
+        size_t i0, i1;
+        bp_caja_tramo(c->n, c->w, c->caja, y, &i0, &i1);
+        if (i0 < i1) c->k(c->a, i0, i1);
     }
 }
 
-/* k sobre las filas [y0, y1) de la caja [x0, x1) de una imagen de paso píxeles por fila; mismo
- * umbral que bp_p6_mapa y trozos de filas enteras de la caja. */
-static void bp_p6_mapa_caja(bp_p6_nucleo k, const bp_p6_arg *a, size_t paso, int x0, int y0, int x1, int y1,
+/* k sobre los tramos de la caja [x0, y0, x1, y1) de un vector de n píxeles de ancho w (bp_caja_tramo): da en esos
+ * píxeles lo mismo que bp_p6_mapa(k, a, n, ...). Mismo umbral que bp_p6_mapa y trozos de filas enteras de la caja. */
+static void bp_p6_mapa_caja(bp_p6_nucleo k, const bp_p6_arg *a, size_t n, int w, const int caja[4],
                             int num_threads) {
-    if (x0 >= x1 || y0 >= y1) return;
-    size_t bw = (size_t)(x1 - x0);
+    if (caja[0] >= caja[2] || caja[1] >= caja[3]) return;
+    size_t bw = (size_t)(caja[2] - caja[0]);
     size_t filas = BP_P6_TROZO_PX / bw;
     if (filas < 1u) filas = 1u;
-    bp_p6_caja c = {k, a, paso, x0, x1, y0, y1, (int)filas};
-    size_t n = bw * (size_t)(y1 - y0);
-    if (num_threads < 2 || n < BP_P6_MIN_PX) {
-        c.filas = y1 - y0;
+    bp_p6_caja c = {k, a, n, w, (int)filas, caja};
+    if (num_threads < 2 || bw * (size_t)(caja[3] - caja[1]) < BP_P6_MIN_PX) {
+        c.filas = caja[3] - caja[1];
         bp_p6_caja_trozo(&c, 0);
         return;
     }
-    int m = (int)(((size_t)(y1 - y0) + filas - 1u) / filas);
+    int m = (int)(((size_t)(caja[3] - caja[1]) + filas - 1u) / filas);
     int nt = num_threads > 16 ? 16 : num_threads;
     bp_p_repartir(bp_p6_caja_trozo, &c, m, nt);
 }
-#endif
 
 #endif /* KRIPTA_P6_INC */

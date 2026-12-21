@@ -402,6 +402,23 @@ typedef struct bp_surface {
     uint8_t *rgba8_direct;     /* Optional direct-to-RGBA8888 output (zero float surface for giant images on tiny RAM) */
 } bp_surface;
 
+/* Tramo de la fila y de la caja [x0, y0, x1, y1) en un vector de n píxeles de ancho w: la fila de la caja ampliada a
+ * múltiplos de 64 píxeles desde el índice 0, sin lo que ya cubre el tramo de la fila anterior de la caja: [*a, *b),
+ * vacío si *a >= *b. Las filas de la caja, en orden, dan tramos disjuntos que la cubren; un bucle por píxel hecho
+ * tramo a tramo deja cada píxel en la misma posición respecto a su cuerpo vectorial y a su cola que el bucle sobre
+ * [0, n) partido en trozos múltiplos de 64 (los trozos de P6). */
+static inline void bp_caja_tramo(size_t n, int w, const int caja[4], int y, size_t *a, size_t *b) {
+    size_t f = (size_t)y * (size_t)w;
+    size_t lo = (f + (size_t)caja[0]) & ~(size_t)63;
+    size_t hi = (f + (size_t)caja[2] + 63u) & ~(size_t)63;
+    if (y > caja[1]) {
+        size_t prev = (f - (size_t)w + (size_t)caja[2] + 63u) & ~(size_t)63;
+        if (prev > lo) lo = prev;
+    }
+    *a = lo < n ? lo : n;
+    *b = hi < n ? hi : n;
+}
+
 /* Form XObject render cache entry */
 typedef struct bp_form_cache_entry {
     int obj_num;
@@ -857,6 +874,10 @@ void bp_composite_surface_offset(bp_surface *dst, const bp_surface *src, int dx0
 void bp_composite_surface_affine(bp_surface *dst, const bp_surface *src,
                                  bp_mat src_to_dst, const float *smask_lum,
                                  float alpha, bp_blend_mode bm, int num_threads);
+/* bp_composite_surface (src del tamaño de dst) solo en los píxeles de caja [x0, y0, x1, y1): los demás de dst no
+ * cambian y de src y smask_lum solo se leen los de la caja. */
+void bp_composite_surface_caja(bp_surface *dst, const bp_surface *src, const int caja[4], const float *smask_lum,
+                               float group_alpha, bp_blend_mode bm, int num_threads);
 
 /* Rasterizers */
 void bp_rast_fill_path(const bp_path *path, bp_mat ctm, bool even_odd,
