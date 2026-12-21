@@ -2645,8 +2645,10 @@ void bp_trim_caches(bp_doc *doc) {
         free(doc->sh_cache[i].rgba);
     }
     doc->sh_cache_len = 0;
-    bp_kf_cache_recortar(doc->kf);
     pthread_mutex_unlock(&doc->cache_mu);
+    /* Fuera de cache_mu: cargar una fuente toma el cerrojo de la caché de fuentes y, dentro, cache_mu (al resolver
+     * su diccionario o leer su programa); el orden es siempre ese. */
+    bp_kf_cache_recortar(__atomic_load_n(&doc->kf, __ATOMIC_ACQUIRE));
 #if defined(__linux__) && defined(__GLIBC__)
     (void)malloc_trim(0);
 #endif
