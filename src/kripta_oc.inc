@@ -9,6 +9,11 @@
 
 #define BP_OC_MAX 65536
 #define BP_OC_PROF 16
+/* Pasos de evaluación (nodos de /VE y elementos de /OCGs) de todo el documento. Lo que se evalúa por referencia se
+ * recuerda (doc->oc_memo), así que un documento normal gasta unos pocos por objeto de contenido opcional y uno por
+ * BDC; agotados, lo que quede se da por visible. Sin memoria ni tope, un /VE cuyo nivel repite k veces la
+ * referencia al siguiente costaba k^16. */
+#define BP_OC_PASOS ((int64_t)1 << 26)
 
 static int bp_oc_cmp(const void *a, const void *b) {
     int x = *(const int *)a, y = *(const int *)b;
@@ -68,15 +73,45 @@ static void bp_oc_cargar(bp_doc *doc, bp_val *catalog) {
             doc->oc_off = v;
             doc->oc_n_off = n;
         }
+        uint8_t *m = doc->xref_cap > 0 ? (uint8_t *)bp_arena_alloc(ar, (size_t)doc->xref_cap) : NULL;
+        if (m) {
+            memset(m, 0, (size_t)doc->xref_cap);
+            doc->oc_memo = m;
+            doc->oc_memo_n = doc->xref_cap;
+        }
     }
     free(off);
+}
+
+static bool bp_oc_paso(bp_doc *doc) {
+    return __atomic_add_fetch(&doc->oc_pasos, 1, __ATOMIC_RELAXED) <= BP_OC_PASOS;
+}
+
+/* Lo recordado de la referencia v en el contexto sh (0: bp_oc_vis, 2: bp_oc_ve): 0 nada, 1 visible, 2 oculto (3, dos
+ * evaluaciones distintas por el límite de profundidad: visible). */
+static int bp_oc_memo(const bp_doc *doc, const bp_val *v, int sh) {
+    if (!v || v->type != BP_VAL_REF || v->u.ref.num <= 0 || v->u.ref.num >= doc->oc_memo_n) return 0;
+    return (__atomic_load_n(&doc->oc_memo[v->u.ref.num], __ATOMIC_RELAXED) >> sh) & 3;
+}
+
+static bool bp_oc_recordar(bp_doc *doc, const bp_val *v, int sh, bool vis) {
+    if (v && v->type == BP_VAL_REF && v->u.ref.num > 0 && v->u.ref.num < doc->oc_memo_n)
+        __atomic_or_fetch(&doc->oc_memo[v->u.ref.num], (uint8_t)((vis ? 1 : 2) << sh), __ATOMIC_RELAXED);
+    return vis;
 }
 
 static bool bp_oc_vis(bp_doc *doc, bp_arena *arena, const bp_val *v, int prof);
 
 /* Expresión de visibilidad /VE: [/And e...], [/Or e...], [/Not e]; e es un OCG o otra expresión. */
+static bool bp_oc_ve_eval(bp_doc *doc, bp_arena *arena, bp_val *ve, int prof);
 static bool bp_oc_ve(bp_doc *doc, bp_arena *arena, bp_val *ve, int prof) {
-    if (!ve || prof > BP_OC_PROF) return true;
+    if (!ve || prof > BP_OC_PROF || !bp_oc_paso(doc)) return true;
+    int m = bp_oc_memo(doc, ve, 2);
+    if (m) return m != 2;
+    return bp_oc_recordar(doc, ve, 2, bp_oc_ve_eval(doc, arena, ve, prof));
+}
+
+static bool bp_oc_ve_eval(bp_doc *doc, bp_arena *arena, bp_val *ve, int prof) {
     bp_val *res = bp_resolve(doc, arena, ve);
     if (!res) return true;
     if (res->type != BP_VAL_ARRAY) return bp_oc_vis(doc, arena, ve, prof + 1); /* el OCG, con su número */
@@ -98,8 +133,15 @@ static bool bp_oc_ve(bp_doc *doc, bp_arena *arena, bp_val *ve, int prof) {
     return r;
 }
 
+static bool bp_oc_vis_eval(bp_doc *doc, bp_arena *arena, const bp_val *v, int prof);
 static bool bp_oc_vis(bp_doc *doc, bp_arena *arena, const bp_val *v, int prof) {
-    if (!v || prof > BP_OC_PROF) return true;
+    if (!v || prof > BP_OC_PROF || !bp_oc_paso(doc)) return true;
+    int m = bp_oc_memo(doc, v, 0);
+    if (m) return m != 2;
+    return bp_oc_recordar(doc, v, 0, bp_oc_vis_eval(doc, arena, v, prof));
+}
+
+static bool bp_oc_vis_eval(bp_doc *doc, bp_arena *arena, const bp_val *v, int prof) {
     int num = (v->type == BP_VAL_REF) ? v->u.ref.num : -1;
     bp_val *o = bp_resolve(doc, arena, (bp_val *)v);
     if (!o || o->type != BP_VAL_DICT) return num < 0 || !bp_oc_esta(doc->oc_off, doc->oc_n_off, num);
@@ -116,6 +158,7 @@ static bool bp_oc_vis(bp_doc *doc, bp_arena *arena, const bp_val *v, int prof) {
     int n_on = 0, n_tot = 0;
     if (ocgs_r->type == BP_VAL_ARRAY) {
         for (int i = 0; i < ocgs_r->u.arr.len; i++) {
+            if (!bp_oc_paso(doc)) return true;
             bp_val *e = ocgs_r->u.arr.items[i];
             if (!e || e->type == BP_VAL_NULL) continue;
             n_tot++;

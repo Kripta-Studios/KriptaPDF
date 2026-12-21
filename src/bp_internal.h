@@ -472,6 +472,9 @@ struct bp_doc {
      * omisión (/OCProperties /D), ordenados. oc_n_off == 0: nada que ocultar (lo normal). */
     int *oc_off;
     int oc_n_off;
+    uint8_t *oc_memo;          /* por número de objeto: lo que dio bp_oc_vis (bits 0-1) y bp_oc_ve (bits 2-3) */
+    int oc_memo_n;
+    int64_t oc_pasos;          /* pasos de evaluación de visibilidad gastados en el documento */
     struct bp_kf_cache *kf;    /* caché de fuentes incrustadas (NULL hasta el primer uso) */
     int64_t inl_pintura;       /* píxeles pintados por imágenes en línea en la página en curso (kripta_inline.inc) */
 };
