@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* Prueba de las fuentes estándar sin incrustar (Kripta Studios): Helvetica, Times y Courier en sus cuatro estilos, sin
- * /Widths ni descriptor, salen con sus anchos haya o no fuentes en el sistema. Cada página escribe cuatro M en blanco
- * y una I en negro: el centro de la tinta tiene que caer a cuatro avances de M más medio avance de I (los de las
- * métricas de Adobe). Sale con 0 si todo va bien. */
+/* Prueba de las fuentes estándar sin incrustar (Kripta Studios): Helvetica, Times y Courier en sus cuatro estilos (y,
+ * donde el motor las lleva, Symbol y ZapfDingbats), sin /Widths ni descriptor, salen con sus anchos haya o no fuentes
+ * en el sistema. Cada página escribe cuatro M en blanco y una I en negro: el centro de la tinta tiene que caer a
+ * cuatro avances de M más medio avance de I (los de las métricas de Adobe). Sale con 0 si todo va bien. */
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -21,6 +21,9 @@ static const struct {
     {"Times-Bold", 944, 389},  {"Times-Italic", 833, 333},      {"Times-BoldItalic", 889, 389},
     {"Courier", 600, 600},     {"Courier-Bold", 600, 600},      {"Courier-Oblique", 600, 600},
     {"Courier-BoldOblique", 600, 600},
+#if !defined(_WIN32) && !defined(__APPLE__)
+    {"Symbol", 889, 333},      {"ZapfDingbats", 833, 823}, /* los códigos de M y de I en su codificación */
+#endif
 };
 enum { N_CARAS = sizeof(caras) / sizeof(caras[0]) };
 

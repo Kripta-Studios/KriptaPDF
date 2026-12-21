@@ -12,7 +12,8 @@
  * (Arial, Times New Roman o Courier New; en otros Unix, las equivalentes que haya o, si no hay ninguna, las de
  * reserva que lleva el motor, sacadas de las URW base35) que se lee con el mismo lector:
  * código -> nombre de glifo -> Unicode -> glifo en las simples, código -> /ToUnicode -> glifo en las
- * compuestas. Un Tf sin diccionario de fuente válido usa Helvetica (es decir, Arial).
+ * compuestas. En esos otros Unix, Symbol y ZapfDingbats salen siempre con las suyas de la reserva. Un Tf sin
+ * diccionario de fuente válido usa Helvetica (es decir, Arial).
  * Devuelve contornos en el espacio de usuario, listos para los rasterizadores de cobertura del motor; no
  * pinta nada por sí mismo. */
 #ifndef KRIPTA_FUENTES_H

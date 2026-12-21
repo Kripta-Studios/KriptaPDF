@@ -817,6 +817,9 @@ static void kf_cargar_simple(bp_doc *doc, bp_arena *arena, const bp_val *fd, con
     if (tabla < 0 && es_truetype && enc && enc->type == BP_VAL_DICT && !simbolica) tabla = 0; /* 9.6.6.4 */
     /* la cara sustituta no trae la codificación propia de la fuente: la de las estándar latinas (9.6.6.2) */
     if (tabla < 0 && f->sustituta && !simbolica) tabla = 0;
+#if !defined(_WIN32) && !defined(__APPLE__)
+    if (f->sustituta && f->prog->obj_num < 0) tabla = -1; /* Symbol y ZapfDingbats: la del programa (kf_prog_simbolos) */
+#endif
     if (tabla >= 0) {
         for (int c = 0; c < 256; c++) {
             const char *s = kfp_nombre_base(tabla, c);
@@ -1120,6 +1123,30 @@ static kf_prog *kf_prog_fichero(struct bp_kf_cache *c, kf_prog **p, const char *
     return NULL;
 }
 
+/* Abre en el hueco p una copia de una cara de la reserva (son unos 50 KB): se suelta como las demás. */
+static kf_prog *kf_prog_reserva(struct bp_kf_cache *c, kf_prog *p, const uint8_t *cara, size_t n) {
+    uint8_t *datos = p ? (uint8_t *)malloc(n) : NULL;
+    if (!datos) return NULL;
+    memcpy(datos, cara, n);
+    return kf_prog_abrir(c, p, datos, n, false, KFP_PISTA_AUTO);
+}
+
+/* El programa de Symbol o ZapfDingbats si `fd` es una de las dos (9.6.2.2), o NULL. Sus glifos no están en ninguna
+ * de las doce caras y su codificación es la del propio programa. Su obj_num es negativo. */
+static kf_prog *kf_prog_simbolos(struct bp_kf_cache *c, bp_doc *doc, bp_arena *arena, const bp_val *fd) {
+    bp_val *bf = bp_dict_get_resolved(doc, arena, fd, "BaseFont");
+    const char *nm = (bf && bf->type == BP_VAL_NAME && bf->u.str.s) ? bf->u.str.s : "";
+    if (strlen(nm) > 7 && nm[6] == '+') nm += 7; /* etiqueta de subconjunto */
+    int k = strncmp(nm, "Symbol", 6) == 0 ? 0 : (strncmp(nm, "ZapfDingbats", 12) == 0 ? 1 : -1);
+    if (k < 0) return NULL;
+    const uint64_t clave = ((uint64_t)1 << 32) + (uint64_t)k; /* mayor que cualquier número de objeto */
+    int i = kf_indice_buscar(&c->prog_ind, clave);
+    if (i >= 0) return c->progs[i]->fp ? c->progs[i] : NULL;
+    kf_prog *p = kf_prog_nuevo(c, -1 - k);
+    if (!p || !kf_indice_poner(&c->prog_ind, clave, c->n_progs - 1)) return NULL;
+    return kf_prog_reserva(c, p, kf_simbolos[k].datos, kf_simbolos[k].n);
+}
+
 static kf_prog *kf_prog_sistema(struct bp_kf_cache *c, const char *dir, int cara) {
     if (c->sistema_probada[cara]) return c->sistema[cara];
     c->sistema_probada[cara] = true;
@@ -1146,14 +1173,8 @@ static kf_prog *kf_prog_sistema(struct bp_kf_cache *c, const char *dir, int cara
         }
         atomic_store_explicit(&kf_desde[cara], q, memory_order_relaxed);
     }
-    if (!r) { /* el sistema no tiene ninguna: la de reserva, copiada (son unos 50 KB) para soltarla como las demás */
-        size_t n = kf_reserva[cara].n;
-        uint8_t *datos = (uint8_t *)malloc(n);
-        if (datos) memcpy(datos, kf_reserva[cara].datos, n);
-        if (datos && !p) p = kf_prog_nuevo(c, 0);
-        if (p) r = kf_prog_abrir(c, p, datos, n, false, KFP_PISTA_SFNT);
-        else free(datos);
-    }
+    if (!r) /* el sistema no tiene ninguna */
+        r = kf_prog_reserva(c, p ? p : kf_prog_nuevo(c, 0), kf_reserva[cara].datos, kf_reserva[cara].n);
     c->sistema[cara] = r;
     return r;
 }
@@ -1261,6 +1282,10 @@ static bp_kf_fuente *kf_cargar(struct bp_kf_cache *c, bp_doc *doc, bp_arena *are
     }
     kf_prog *prog = (ff && ff->type == BP_VAL_STREAM) ? kf_prog_de(c, doc, arena, ff, pista) : NULL;
     bool sustituta = !prog;
+#if !defined(_WIN32) && !defined(__APPLE__)
+    if (sustituta && !compuesta) prog = kf_prog_simbolos(c, doc, arena, fd);
+    if (!prog)
+#endif
     if (sustituta) prog = kf_sustituto(c, dir, kf_cara(doc, arena, compuesta ? cidf : fd, desc));
     if (!prog) return NULL;
     bp_kf_fuente *f = (bp_kf_fuente *)calloc(1, sizeof(bp_kf_fuente));

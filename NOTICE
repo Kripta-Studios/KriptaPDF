@@ -97,7 +97,9 @@ GNU Affero General Public License v3.0 only (AGPL-3.0-only). El texto completo e
    - src/kripta_fnt_reserva.inc: las caras de reserva de los Unix que no son macOS, para cuando el sistema no tiene
      ninguna de las anteriores. Es una versión modificada el 2026-12-21 (un subconjunto de los caracteres, sin
      indicaciones de ajuste; los contornos y los avances son los originales) de Nimbus Sans, Nimbus Roman y Nimbus
-     Mono PS, de las URW base35 versión 20200910, generada por tools/generar_fuentes_reserva.py.
+     Mono PS, de las URW base35 versión 20200910, generada por tools/generar_fuentes_reserva.py. Lleva además todos
+     los glifos de Standard Symbols PS y D050000L, de la misma versión, para Symbol y ZapfDingbats (estas dos, haya
+     lo que haya en el sistema).
      - Origen: https://github.com/ArtifexSoftware/urw-base35-fonts, etiqueta 20200910
      - Autor: (URW)++, Copyright 2014 by (URW)++ Design & Development
      - Licencia: GNU Affero General Public License Version 3 (el texto de LICENSE), con esta excepción: «As a special
