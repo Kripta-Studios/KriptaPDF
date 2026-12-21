@@ -1426,7 +1426,13 @@ static void kp16_run(const int32_t *E1_R r0, const int32_t *E1_R l0, int32_t *E1
     }
 }
 
-static void e1_run(const e1_prog *P, int32_t *I, double *F, int n, int L) {
+/* KP_GPU (kripta_gpu.inc): una cadena perezosa de un lote grande, en la GPU. false: no se pudo (el lote se deja). */
+struct kp_gpu_lote;
+static bool kp_gpu_cadena(struct kp_gpu_lote *G, const e1_paso *ps, int np, const int32_t *r0, const int32_t *l0,
+                          int32_t *dr, int32_t *dl, int n);
+
+/* gpu: NULL en la CPU; si no, las cadenas perezosas van a la GPU y false dice que el lote no se terminó. */
+static bool e1_run(const e1_prog *P, int32_t *I, double *F, int n, int L, struct kp_gpu_lote *gpu) {
     const e1_ins *end = P->code + P->n_code;
     for (const e1_ins *q = P->code; q < end; q++) {
         int32_t *E1_R di = I + (size_t)q->d * L;
@@ -1532,6 +1538,10 @@ static void e1_run(const e1_prog *P, int32_t *I, double *F, int n, int L) {
                 break;
             }
             case E1K_CHAINL:
+                if (gpu) {
+                    if (!kp_gpu_cadena(gpu, P->pasos + q->k, q->k2, ai, ci, di, I + (size_t)q->b * L, n)) return false;
+                    break;
+                }
                 if (q->pad) {
                     kp16_run(ai, ci, di, I + (size_t)q->b * L, n, P->pasos + q->k, q->k2, P->kp16c + q->k, q->m, q->pad);
                     break;
@@ -1587,6 +1597,7 @@ static void e1_run(const e1_prog *P, int32_t *I, double *F, int n, int L) {
 #undef U
 #undef MAGQ
     }
+    return true;
 }
 
 typedef struct e1_ws {
@@ -1594,6 +1605,7 @@ typedef struct e1_ws {
     double *F;
     uint8_t *malo;              /* puntos que hace K0 (entrada NaN o -0) */
     int lanes;
+    struct kp_gpu_lote *gpu;    /* NULL: todo en la CPU */
 } e1_ws;
 
 static void e1_ws_free(e1_ws *w) { free(w->I); free(w->F); free(w->malo); w->I = NULL; w->F = NULL; w->malo = NULL; }
@@ -1601,6 +1613,7 @@ static void e1_ws_free(e1_ws *w) { free(w->I); free(w->F); free(w->malo); w->I =
 /* Espacio para lotes de L puntos (L múltiplo de E1_CB; en la CPU, P->lanes). */
 static bool e1_ws_init_n(e1_ws *w, const e1_prog *P, int L) {
     w->lanes = L;
+    w->gpu = NULL;
     w->I = (int32_t *)malloc((size_t)(P->n_ri > 0 ? P->n_ri : 1) * L * sizeof(int32_t));
     w->F = (double *)malloc((size_t)(P->n_rf > 0 ? P->n_rf : 1) * L * sizeof(double));
     w->malo = (uint8_t *)malloc((size_t)L);
@@ -1615,13 +1628,15 @@ static bool e1_ws_init_n(e1_ws *w, const e1_prog *P, int L) {
 
 static bool e1_ws_init(e1_ws *w, const e1_prog *P) { return e1_ws_init_n(w, P, P->lanes); }
 
-/* n puntos (u[i], v[i]) de una función tipo 4 E1; out[i * n_out + k] (como f1_eval_batch). */
-static void e1_eval_batch(const bp_ps_func *fn, int n, const double *uin, const double *vin,
+/* n puntos (u[i], v[i]) de una función tipo 4 E1; out[i * n_out + k] (como f1_eval_batch). false solo con
+ * w->gpu, si la GPU no terminó o si algún punto va por K0, que es trabajo de la CPU (out queda a medias). */
+static bool e1_eval_batch(const bp_ps_func *fn, int n, const double *uin, const double *vin,
                           double *out, int n_out, e1_ws *w) {
     const e1_prog *P = fn->u.t4.prog->e1;
     int m = fn->n_in, no = fn->n_out;
     int L = w->lanes;
     uint8_t *malo = w->malo;
+    bool hay_malo = false;
     for (int c0 = 0; c0 < n; c0 += L) {
         int cn = (n - c0 < L) ? n - c0 : L;
         int np = (cn + E1_CB - 1) & ~(E1_CB - 1);   /* relleno con puntos válidos */
@@ -1636,13 +1651,14 @@ static void e1_eval_batch(const bp_ps_func *fn, int n, const double *uin, const 
                 v = (d0 <= d1) ? bp_clampd(v, d0, d1) : bp_clampd(v, d1, d0);
                 if (v != v || e1_negzero(v)) {
                     /* NaN o -0: los intervalos no los suponen; ese punto lo hace K0 */
-                    if (i < cn) malo[i] = 1;
+                    if (i < cn) malo[i] = 1, hay_malo = true;
                     v = (d0 <= d1) ? d0 : d1;
                 }
                 if (dst) dst[i] = v;
             }
         }
-        e1_run(P, w->I, w->F, np, L);
+        if (w->gpu && hay_malo) return false;
+        if (!e1_run(P, w->I, w->F, np, L, w->gpu)) return false;
         for (int i = 0; i < cn; i++) {
             double cout[16];
             if (malo[i]) {
@@ -1671,6 +1687,7 @@ static void e1_eval_batch(const bp_ps_func *fn, int n, const double *uin, const 
             for (int j = 0; j < n_out; j++) o[j] = (j < no) ? cout[j] : 0.0;
         }
     }
+    return true;
 }
 
 /* ---------------------------------------------------------------- compilación */
@@ -2002,8 +2019,8 @@ static void kp_sh1_junta(const sh_type1_ctx *ctx, kp_sh1_ranura *s, int py, int 
 }
 
 /* Evalúa con E1 los n puntos juntados en la ranura (los de fondo no): ev[k], k = orden entre los que no son de
- * fondo. */
-static void kp_sh1_calcula(const sh_type1_ctx *ctx, kp_sh1_ranura *s, int n) {
+ * fondo. false solo si la GPU no terminó. */
+static bool kp_sh1_calcula(const sh_type1_ctx *ctx, kp_sh1_ranura *s, int n) {
     f1_pt *pts = s->pts;
     double *pu = s->pu, *pv = s->pv, *ev = s->ev, *tmp = s->tmp;
     int ne = 0;
@@ -2013,15 +2030,13 @@ static void kp_sh1_calcula(const sh_type1_ctx *ctx, kp_sh1_ranura *s, int n) {
         pv[ne] = pv[i];
         ne++;
     }
-    if (ctx->n_funcs == 1) {
-        e1_eval_batch(ctx->funcs[0], ne, pu, pv, ev, 4, &s->ws[0]);
-        return;
-    }
+    if (ctx->n_funcs == 1) return e1_eval_batch(ctx->funcs[0], ne, pu, pv, ev, 4, &s->ws[0]);
     for (int c = 0; c < ctx->n_funcs; c++) {
-        e1_eval_batch(ctx->funcs[c], ne, pu, pv, tmp, 1, &s->ws[c]);
+        if (!e1_eval_batch(ctx->funcs[c], ne, pu, pv, tmp, 1, &s->ws[c])) return false;
         for (int i = 0; i < ne; i++) ev[(size_t)i * 4 + c] = tmp[i];
     }
     for (int i = 0; i < ne; i++) for (int c = ctx->n_funcs; c < 4; c++) ev[(size_t)i * 4 + c] = 0.0;
+    return true;
 }
 
 /* Escribe los píxeles de los puntos [i0, i1) de la ranura; k: índice en ev del primero que no es de fondo. */
@@ -2123,6 +2138,8 @@ static void kp_sh1_trozo16(void *arg, int k) {
     __atomic_store_n(&J->ocupada[i], 0, __ATOMIC_RELEASE);
 }
 
+#include "kripta_gpu.inc"
+
 /* Sustituye a bp_p_repartir(of1_sh1_trozo, ...) cuando ctx->e1. */
 static void kp_sh1_repartir(const sh_type1_ctx *ctx, int nt) {
     kp_sh1_job *J = (kp_sh1_job *)calloc(1, sizeof(kp_sh1_job));
@@ -2134,7 +2151,14 @@ static void kp_sh1_repartir(const sh_type1_ctx *ctx, int nt) {
     J->ctx = ctx;
     if (w >= 4) {
         long long tot = (long long)(w / 4) * h, U = KP_TROZO_PX / 4;
-        bp_p_repartir(kp_sh1_trozo16, J, (int)((tot + U - 1) / U), nt);
+        int m = (int)((tot + U - 1) / U);
+        kp_gpu_trabajo *T = kp_gpu_empieza(J, m, nt);
+        if (T) {
+            bp_p_repartir(kp_sh1_trozo16_gpu, T, m, nt);
+            kp_gpu_termina(T);
+        } else {
+            bp_p_repartir(kp_sh1_trozo16, J, m, nt);
+        }
     } else
     {
         J->por_fila = (w + KP_TROZO_PX - 1) / KP_TROZO_PX;
