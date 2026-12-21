@@ -629,9 +629,10 @@ static bool bp_caja_dentro(const int a[4], const int b[4]) {
 }
 
 /* Caja [x0, y0, x1, y1) de w × h fuera de la cual bp_render_form_xobject_ex no escribe con esta ctm: la de la /BBox
- * en el dispositivo, donde compone (con 1 píxel de margen), con un margen de 2 píxeles más 1 por cada 1000 del lado
- * mayor, que cubre su ruta de identidad (compone toda la superficie cuando la /BBox la cubre con escala 1 ± 1e-4 y
- * desplazamiento < 0,01). Vacía si no pinta nada; toda la superficie si las esquinas no son finitas. */
+ * en el dispositivo, donde compone (con 1 píxel de margen; bp_form_lum_caja lee la máscara con 3), con un margen de
+ * 3 píxeles más 1 por cada 1000 del lado mayor, que cubre su ruta de identidad (compone toda la superficie cuando la
+ * /BBox la cubre con escala 1 ± 1e-4 y desplazamiento < 0,01). Vacía si no pinta nada; toda la superficie si las
+ * esquinas no son finitas. */
 static void bp_caja_formulario(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, bp_mat ctm, int w, int h,
                                int caja[4]) {
     double sx0, sy0, sx1, sy1;
@@ -645,7 +646,7 @@ static void bp_caja_formulario(bp_doc *doc, bp_arena *arena, const bp_val *form_
         caja[3] = h;
         return;
     }
-    int m = 2 + (w > h ? w : h) / 1000;
+    int m = 3 + (w > h ? w : h) / 1000;
     caja[0] = (int)floor(bp_clampd(sx0, -4.0, w + 4.0)) - m;
     caja[1] = (int)floor(bp_clampd(sy0, -4.0, h + 4.0)) - m;
     caja[2] = (int)ceil(bp_clampd(sx1, -4.0, w + 4.0)) + m;
@@ -3477,9 +3478,11 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
                                                    surf->w, surf->h, NULL, NULL, NULL, NULL)) {
                         float *lum = NULL;
                         if (gs->smask_dict) {
-                            const int toda[4] = {0, 0, surf->w, surf->h};
+                            /* La composición del formulario solo lee la máscara en su caja. */
+                            int caja[4];
+                            bp_caja_formulario(doc, arena, xobj, gs->ctm, surf->w, surf->h, caja);
                             lum = bp_render_smask_lum(doc, arena, fc, gs->smask_dict, resources,
-                                                      gs->smask_ctm, NULL, surf->w, surf->h, toda, num_threads,
+                                                      gs->smask_ctm, NULL, surf->w, surf->h, caja, num_threads,
                                                       depth);
                         }
                         bp_render_form_xobject(doc, arena, xobj, resources, gs->ctm,
