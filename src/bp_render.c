@@ -2354,7 +2354,13 @@ retry:
                 }
                 q++;
             }
-            if (frac_int != 0) {
+            /* La misma fórmula que las lecturas rápidas de los operandos: un número escrito igual vale
+             * lo mismo esté donde esté del contenido (los vértices repetidos tienen que coincidir). */
+            if (!overflow && digits + frac_digits <= 15) {
+                uint64_t mant = int_part;
+                for (int i = 0; i < frac_digits; i++) mant *= 10u;
+                val = (double)(mant + frac_int) * inv_pow10[frac_digits];
+            } else if (frac_int != 0) {
                 val += (double)frac_int * inv_pow10[frac_digits];
             }
         }
