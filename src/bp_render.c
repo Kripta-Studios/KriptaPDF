@@ -255,7 +255,7 @@ static void bp_eval_color_depth(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
         bp_val *base_obj = NULL;
         bp_cs_kind base_kind = bp_classify_cs(doc, arena, base_val, &base_obj);
         int n_base = (base_kind == BP_CS_CMYK) ? 4 : ((base_kind == BP_CS_GRAY) ? 1 : 3);
-        int idx = (int)(comps[0] + 0.5);
+        int idx = (int)(bp_clampd(comps[0], 0.0, 255.0) + 0.5);
         if (idx < 0) idx = 0;
         if (hival < 0) hival = 0;
         if (hival > 255) hival = 255;

@@ -3072,7 +3072,7 @@ static inline void bp_sample_decoded_pixel(const uint8_t *raw, size_t raw_len, s
             bp_lab_to_rgb((float)vals[0], (float)vals[1], (float)vals[2], out_r, out_g, out_b);
             break;
         case BP_CS_INDEXED: {
-            int idx = (int)floor(vals[0] + 0.5);
+            int idx = (int)floor(bp_clampd(vals[0], 0.0, 255.0) + 0.5);
             if (idx < 0) idx = 0;
             if (idx > info->hival) idx = info->hival;
             const uint8_t *rgb = info->palette + (size_t)idx * 3u;
