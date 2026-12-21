@@ -236,7 +236,10 @@ static bool a70_new_block(a70_reg *r, size_t sz) {
     r->bytes_live += acct;
     r->n_live_blocks++;
     pthread_mutex_unlock(&r->mu);
-    a70_publish(r); /* moves the tail to the new block: the old one can now be left */
+    /* Moves the tail to the new block, as one more step of the sequence: workers that wait at the end of the old
+     * block wake up and leave it, even if nothing is queued before the next block (masks retired by Q alone). */
+    r->seq++;
+    a70_publish(r);
     return true;
 }
 
