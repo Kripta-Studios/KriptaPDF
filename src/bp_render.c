@@ -2647,8 +2647,9 @@ static void bp_recortar_mascara(bp_gstate *gs, const bp_path *path, bool even_od
     bp_rast_clip_path(path, gs->ctm, even_odd, gs->clip_mask, w, h);
 }
 
+/* Una ruta vacía (también la de un rectángulo que el intérprete descarta por caer fuera de la página) recorta todo. */
 static void bp_apply_pending_clip(bp_gstate *gs, const bp_path *path, int pending_clip, int w, int h) {
-    if (pending_clip == 0 || path->pt_len <= 0) return;
+    if (pending_clip == 0) return;
 #ifdef KRIPTA_A70 /* A70 */
     /* Con el lote de C1 abierto A70 no tiene nada encolado y la máscara la escribe C1. Si no, un recorte que no quita
      * ningún píxel vivo deja la máscara como está, sin copiarla para los rellenos encolados; si quita, la copia y,
