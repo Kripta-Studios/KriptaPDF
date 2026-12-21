@@ -9,7 +9,7 @@
  *     CIDFontType0C u OpenType): /Encoding Identity-H, Identity-V o un CMap incrustado (codespacerange,
  *     cidrange, cidchar), /W, /DW, /DW2.
  * Las fuentes sin programa incrustado (o con uno ilegible) se dibujan con una cara TrueType del sistema
- * (Arial, Times New Roman o Courier New, o sus equivalentes Liberation) que se lee con el mismo lector:
+ * (Arial, Times New Roman o Courier New, o en otros Unix las equivalentes que haya) que se lee con el mismo lector:
  * código -> nombre de glifo -> Unicode -> glifo en las simples, código -> /ToUnicode -> glifo en las
  * compuestas. Un Tf sin diccionario de fuente válido usa Helvetica (es decir, Arial).
  * Devuelve contornos en el espacio de usuario, listos para los rasterizadores de cobertura del motor; no

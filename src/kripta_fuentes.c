@@ -48,12 +48,72 @@ static const char *const kf_ficheros[KF_N_CARAS] = {
     "Times New Roman Bold Italic.ttf", "Courier New.ttf", "Courier New Bold.ttf",
     "Courier New Italic.ttf", "Courier New Bold Italic.ttf"};
 #else
-static const char *const kf_dir_sistema = "/usr/share/fonts/liberation";
-static const char *const kf_ficheros[KF_N_CARAS] = {
-    "LiberationSans-Regular.ttf", "LiberationSans-Bold.ttf", "LiberationSans-Italic.ttf",
-    "LiberationSans-BoldItalic.ttf", "LiberationSerif-Regular.ttf", "LiberationSerif-Bold.ttf",
-    "LiberationSerif-Italic.ttf", "LiberationSerif-BoldItalic.ttf", "LiberationMono-Regular.ttf",
-    "LiberationMono-Bold.ttf", "LiberationMono-Italic.ttf", "LiberationMono-BoldItalic.ttf"};
+/* En el resto de Unix cada distribución pone las fuentes en su carpeta y no todas traen las mismas familias. Estas
+ * son, por orden de preferencia, las que sirven y las carpetas (bajo kf_dir_sistema) en que las instalan los
+ * paquetes de Debian, Ubuntu, Fedora, RHEL, Amazon Linux, Arch, openSUSE y Alpine. Primero las que tienen los
+ * anchos de Helvetica, Times y Courier: Liberation, Croscore, URW base35, TeX Gyre y las URW antiguas en Type 1
+ * (sin 'cmap': no sirven a una fuente compuesta). FreeFont y DejaVu tienen otros anchos: son el último recurso. */
+static const char *const kf_dir_sistema = "/usr/share/fonts";
+enum { KF_MAX_CARPETAS = 16 };
+static const struct {
+    const char *nombre[3]; /* palo seco, con serifa y monoespaciada; NULL si va en otra fila */
+    const char *estilo[4]; /* normal, negrita, cursiva y negrita cursiva: se añade al nombre */
+    const char *ext;
+    const char *carpeta[KF_MAX_CARPETAS]; /* hasta el primer NULL */
+} kf_familias[] = {
+    {{"LiberationSans", "LiberationSerif", "LiberationMono"},
+     {"-Regular", "-Bold", "-Italic", "-BoldItalic"},
+     ".ttf",
+     {"liberation", "truetype/liberation", "truetype/liberation2", "liberation-sans", "liberation-serif",
+      "liberation-mono", "liberation-sans-fonts", "liberation-serif-fonts", "liberation-mono-fonts", "truetype",
+      "ttf-liberation"}},
+    {{"Arimo", "Tinos", "Cousine"},
+     {"-Regular", "-Bold", "-Italic", "-BoldItalic"},
+     ".ttf",
+     {"truetype/croscore", "croscore", "google-arimo-fonts", "google-tinos-fonts", "google-cousine-fonts",
+      "truetype", "arimo", "noto", "texlive-arimo", "texlive-tinos"}},
+    {{"NimbusSans", "NimbusRoman", "NimbusMonoPS"},
+     {"-Regular", "-Bold", "-Italic", "-BoldItalic"},
+     ".otf",
+     {"opentype/urw-base35", "urw-base35", "gsfonts", "truetype", "font-urw-base35"}},
+    {{"texgyreheros", "texgyretermes", "texgyrecursor"},
+     {"-regular", "-bold", "-italic", "-bolditalic"},
+     ".otf",
+     {"../texmf/fonts/opentype/public/tex-gyre", "tex-gyre", "texlive-tex-gyre"}},
+    {{"n0190", "n0210", "n0220"},
+     {"03l", "04l", "23l", "24l"},
+     ".pfb",
+     {"default/Type1", "type1/gsfonts", "Type1"}},
+    {{"FreeSans", NULL, "FreeMono"},
+     {"", "Bold", "Oblique", "BoldOblique"},
+     ".ttf",
+     {"truetype/freefont", "gnu-free", "truetype", "TTF"}},
+    {{NULL, "FreeSerif", NULL},
+     {"", "Bold", "Italic", "BoldItalic"},
+     ".ttf",
+     {"truetype/freefont", "gnu-free", "truetype", "TTF"}},
+    {{"FreeSans", NULL, "FreeMono"},
+     {"", "Bold", "Oblique", "BoldOblique"},
+     ".otf",
+     {"opentype/freefont", "gnu-free", "freefont"}},
+    {{NULL, "FreeSerif", NULL},
+     {"", "Bold", "Italic", "BoldItalic"},
+     ".otf",
+     {"opentype/freefont", "gnu-free", "freefont"}},
+    {{"DejaVuSans", NULL, "DejaVuSansMono"},
+     {"", "-Bold", "-Oblique", "-BoldOblique"},
+     ".ttf",
+     {"truetype/dejavu", "dejavu-sans-fonts", "dejavu-sans-mono-fonts", "dejavu", "TTF", "truetype",
+      "ttf-dejavu"}},
+    {{NULL, "DejaVuSerif", NULL},
+     {"", "-Bold", "-Italic", "-BoldItalic"},
+     ".ttf",
+     {"truetype/dejavu", "dejavu-serif-fonts", "dejavu", "TTF", "truetype", "ttf-dejavu"}},
+};
+enum { KF_N_FAMILIAS = sizeof(kf_familias) / sizeof(kf_familias[0]) };
+/* Dónde empieza la búsqueda de cada cara (familia * KF_MAX_CARPETAS + carpeta): en la que se abrió la última vez
+ * en este proceso, o tras la última si no hubo ninguna. Así solo busca el primer documento que la necesita. */
+static _Atomic int kf_desde[KF_N_CARAS];
 #endif
 
 /* ----------------------------------------------------------------------------------- estructuras */
@@ -1060,6 +1120,7 @@ static void kf_cargar_compuesta(bp_doc *doc, bp_arena *arena, const bp_val *fd, 
 }
 
 /* ------------------------------------------------------------------------- fuentes del sistema */
+#if defined(_WIN32) || defined(__APPLE__)
 static kf_prog *kf_prog_sistema(struct bp_kf_cache *c, const char *dir, int cara) {
     if (!c->sistema_probada[cara]) {
         c->sistema_probada[cara] = true;
@@ -1075,6 +1136,48 @@ static kf_prog *kf_prog_sistema(struct bp_kf_cache *c, const char *dir, int cara
     }
     return c->sistema[cara];
 }
+#else
+/* Abre `ruta` como cara del sistema en *p, un hueco de la lista de programas que se pide al hallar el primer
+ * fichero. Proyectado y no leído: de casi 1 MB solo se tocan las tablas y los glifos usados. */
+static kf_prog *kf_prog_fichero(struct bp_kf_cache *c, kf_prog **p, const char *ruta) {
+    size_t n = 0;
+    const uint8_t *datos = bp_proyectar_lectura(ruta, KF_MAX_PROG_BYTES, &n);
+    if (datos && !*p) *p = kf_prog_nuevo(c, 0);
+    if (datos && *p) return kf_prog_abrir(c, *p, datos, n, true, KFP_PISTA_SFNT);
+    kf_soltar(datos, n, true);
+    return NULL;
+}
+
+static kf_prog *kf_prog_sistema(struct bp_kf_cache *c, const char *dir, int cara) {
+    if (c->sistema_probada[cara]) return c->sistema[cara];
+    c->sistema_probada[cara] = true;
+    const int grupo = cara / 4, estilo = cara % 4;
+    char ruta[1024];
+    kf_prog *p = NULL, *r = NULL;
+    /* en la carpeta que pide quien llama las caras están sueltas; si no las tiene, valen las del sistema */
+    for (int i = 0; dir != kf_dir_sistema && i < KF_N_FAMILIAS && !r; i++) {
+        if (!kf_familias[i].nombre[grupo]) continue;
+        int k = snprintf(ruta, sizeof(ruta), "%s/%s%s%s", dir, kf_familias[i].nombre[grupo],
+                         kf_familias[i].estilo[estilo], kf_familias[i].ext);
+        if (k > 0 && (size_t)k < sizeof(ruta)) r = kf_prog_fichero(c, &p, ruta);
+    }
+    if (!r) {
+        int q = atomic_load_explicit(&kf_desde[cara], memory_order_relaxed);
+        for (; q < KF_N_FAMILIAS * KF_MAX_CARPETAS; q++) {
+            int i = q / KF_MAX_CARPETAS;
+            const char *carpeta = kf_familias[i].carpeta[q % KF_MAX_CARPETAS];
+            if (!carpeta || !kf_familias[i].nombre[grupo]) continue;
+            snprintf(ruta, sizeof(ruta), "%s/%s/%s%s%s", kf_dir_sistema, carpeta, kf_familias[i].nombre[grupo],
+                     kf_familias[i].estilo[estilo], kf_familias[i].ext);
+            r = kf_prog_fichero(c, &p, ruta);
+            if (r) break;
+        }
+        atomic_store_explicit(&kf_desde[cara], q, memory_order_relaxed);
+    }
+    c->sistema[cara] = r;
+    return r;
+}
+#endif
 
 /* La cara pedida o, si el sistema no la tiene, la más parecida que haya. */
 static kf_prog *kf_sustituto(struct bp_kf_cache *c, const char *dir, int cara) {
