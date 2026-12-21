@@ -234,7 +234,7 @@ static void bp_malla_parche(bp_malla_ctx *m, const double pts[16][2], bool tenso
         }
     if (maxx < 0.0 || maxy < 0.0 || minx > (double)m->surf->w || miny > (double)m->surf->h) return;
     double ext = fmax(maxx - minx, maxy - miny);
-    int n = (int)ceil(ext / 8.0);
+    int n = ext > 256.0 ? 32 : (int)ceil(ext / 8.0); /* ext puede pasar de INT_MAX o ser infinito */
     if (n < 2) n = 2;
     if (n > 32) n = 32;
     bp_malla_v fila[2][33];
