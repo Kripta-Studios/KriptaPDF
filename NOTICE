@@ -108,3 +108,11 @@ GNU Affero General Public License v3.0 only (AGPL-3.0-only). El texto completo e
      - Licencia: MIT
      - src/kripta_g4_oclu.inc (KRIPTA_G4_OCLU): idea pública de su autor; con relleno opaco, un bloque de la
        malla cuya caja cae entera en teselas ya cubiertas por triángulos posteriores no se rasteriza.
+   - Teseo
+     - Origen: https://github.com/aintoniodev/teseo (commit 6773e16)
+     - Autor: (c) 2026 aintoniodev
+     - Licencia: MIT
+     - src/kripta_gpu.inc (KP_GPU): repartir las rondas modulares de las funciones tipo 4 entre la CPU y la
+       GPU (Metal, cargado con dlopen solo cuando hace falta), con aritmética exacta en las dos para que la
+       imagen sea la misma la calcule quien la calcule. Los núcleos en MSL, la carga de Metal sin
+       Objective-C, el reparto de trozos con la CPU y las comprobaciones son de Kripta Studios.
