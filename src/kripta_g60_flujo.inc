@@ -1041,7 +1041,6 @@ static void g60_aceptar(g60_tub *t, g60_ranura *r) {
         g60_avanzar_ventana(t, tmp, m);
     }
     t->bits = r->fin;
-    if (r->r == G60_R_FIN) t->fin_flujo = 1;
 }
 
 /* El cosedor decodifica él mismo, con la ventana real, hasta la primera frontera >= meta o
@@ -1088,7 +1087,6 @@ static int g60_seguir(g60_tub *t, g60_ranura *s, uint64_t meta) {
     s->r = res;
     t->bits = g60_posicion(z);
     g60_avanzar_ventana(t, s->b8 + G60_VENT, o8);
-    if (res == G60_R_FIN) t->fin_flujo = 1;
     if (res == G60_R_ERR) return 0;
     return o8 || t->bits != antes || res == G60_R_FIN;
 }
@@ -1143,6 +1141,7 @@ static void g60_coser(g60_tub *t) {
                     pthread_mutex_unlock(&t->m);
                     g60_aceptar(t, c);
                     pthread_mutex_lock(&t->m);
+                    if (c->r == G60_R_FIN) t->fin_flujo = 1; /* con el cerrojo: lo leen los demás hilos */
                     t->est.aceptadas++;
                     /* Zonas más cortas si el flujo comprime mucho (memoria por parte). */
                     double ent = (double)(c->fin / 8u) - (double)((uint64_t)ini / 8u);
@@ -1171,6 +1170,7 @@ static void g60_coser(g60_tub *t) {
         pthread_mutex_unlock(&t->m);
         int ok = g60_seguir(t, s, meta);
         pthread_mutex_lock(&t->m);
+        if (ok && s->r == G60_R_FIN) t->fin_flujo = 1;
         t->est.seguidas++;
         g60_entregar(t, s);
         if (!ok) t->error = 1;
