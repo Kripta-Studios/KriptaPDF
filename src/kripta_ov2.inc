@@ -257,20 +257,32 @@ static void ov2_emparejar(ov2_trozo *t, int a, int b) {
     free(mejor);
 }
 
-/* El contorno cerrado p[idx[0]], ..., p[idx[m - 1]] (idx == NULL: p[0], ..., p[m - 1]) como aristas. */
+static inline bool ov2_menor(const bp_pt *u, const bp_pt *v) { return u->y < v->y || (u->y == v->y && u->x < v->x); }
+
+/* El contorno cerrado p[idx[0]], ..., p[idx[m - 1]] (idx == NULL: p[0], ..., p[m - 1]) como aristas. El orden de las
+ * aristas decide las parejas y cuál va primero en cada una, y con él el redondeo, así que se recorre siempre igual:
+ * desde su vértice menor (y, luego x) hacia el menor de sus dos vecinos. Si ese no es el sentido del path, cada
+ * arista cambia de signo (dir = -dir, exacto) y el área también: un contorno da los mismos píxeles empiece el path
+ * por el vértice que empiece y lo recorra en el sentido que lo recorra. */
 static bool ov2_contorno(const ov2_ctx *c, ov2_trozo *t, const bp_pt *p, const int *idx, int m) {
     const bp_mat M = c->ctm;
     const int e_ini = t->n;
     if (t->sub_ini) t->sub_ini[t->ncont++] = e_ini;
-    const bp_pt *q = &p[idx ? idx[0] : 0];
+    int r = 0;
+    for (int i = 1; i < m; i++)
+        if (ov2_menor(&p[idx ? idx[i] : i], &p[idx ? idx[r] : r])) r = i;
+    const int sig = r + 1 < m ? r + 1 : 0, ant = r > 0 ? r - 1 : m - 1;
+    const int paso = ov2_menor(&p[idx ? idx[ant] : ant], &p[idx ? idx[sig] : sig]) ? m - 1 : 1;
+    const bp_pt *q = &p[idx ? idx[r] : r];
     const double fx = M.a * q->x + M.c * q->y + M.e;
     const double fy = M.b * q->x + M.d * q->y + M.f;
     double ax = fx, ay = fy, area2 = 0.0;
-    for (int i = 1; i <= m; i++) {
+    for (int i = 1, j = r; i <= m; i++) {
         double bx, by;
         if (i == m) { bx = fx; by = fy; }
         else {
-            q = &p[idx ? idx[i] : i];
+            j = j + paso < m ? j + paso : j + paso - m;
+            q = &p[idx ? idx[j] : j];
             bx = M.a * q->x + M.c * q->y + M.e;
             by = M.b * q->x + M.d * q->y + M.f;
         }
@@ -278,6 +290,10 @@ static bool ov2_contorno(const ov2_ctx *c, ov2_trozo *t, const bp_pt *p, const i
         if (!ov2_segmento(t, ax, ay, bx, by, c->w, c->h)) return false;
         ax = bx;
         ay = by;
+    }
+    if (paso != 1) {
+        for (int i = e_ini; i < t->n; i++) t->e[i].dir = -t->e[i].dir;
+        area2 = -area2;
     }
     if (KRIPTA_OV2_PAREJAS) ov2_emparejar(t, e_ini, t->n);
     if (t->otras) {

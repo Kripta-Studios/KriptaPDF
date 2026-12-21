@@ -4,11 +4,13 @@
  *  - separado: un subpath por aguja (A B C h);
  *  - unido: las agujas en grupos dentro de un subpath, de la A de una a la A de la siguiente y, al final, de
  *    vuelta por las mismas A (tramos de ida y vuelta, que no cambian el número de vueltas), con algunos lados
- *    escritos como Bézier rectas (c, v e y con los controles en los extremos).
+ *    escritos como Bézier rectas (c, v e y con los controles en los extremos);
+ *  - girado: un subpath por aguja, pero cada una desde otro de sus vértices y en el otro sentido (todas, y el
+ *    triángulo grande también: con la regla no nula pintan lo mismo).
  * Son NAGUJAS triángulos finos que cruzan la página: con LADO px de alto, la media de aristas activas por fila
  * pasa del umbral del relleno por acumulación. Los dos empiezan con un triángulo grande fuera de la página, del
  * mismo sentido, para que el de un subpath por aguja tampoco vaya por la ruta de rellenos finos.
- * Comprueba que las dos páginas salen idénticas byte a byte, con 1 y con 8 hilos, y que pintan algo.
+ * Comprueba que las tres páginas salen idénticas byte a byte, con 1 y con 8 hilos, y que pintan algo.
  * Sale con 0 si todo va bien. */
 #include <math.h>
 #include <stdarg.h>
@@ -68,10 +70,13 @@ static void lado(texto *t, const double p[2], const double q[2], unsigned *azar)
     }
 }
 
-static void contenido(texto *t, int unido) {
+enum { SEPARADO, UNIDO, GIRADO };
+
+static void contenido(texto *t, int forma) {
     double v[3][2];
     aguja(0, v);
     double area = (v[1][0] - v[0][0]) * (v[2][1] - v[0][1]) - (v[2][0] - v[0][0]) * (v[1][1] - v[0][1]);
+    if (forma == GIRADO) area = -area;
     poner(t, "0.1 0.1 0.35 rg\n");
     if (area > 0) poner(t, "10 200 m 90 200 l 50 300 l h\n");
     else poner(t, "50 300 m 90 200 l 10 200 l h\n");
@@ -80,14 +85,20 @@ static void contenido(texto *t, int unido) {
         int fin = g + GRUPO < NAGUJAS ? g + GRUPO : NAGUJAS;
         for (int i = g; i < fin; i++) {
             aguja(i, v);
-            if (!unido) {
+            if (forma == SEPARADO) {
                 poner(t, "%.4f %.4f m %.4f %.4f l %.4f %.4f l h\n", v[0][0], v[0][1], v[1][0], v[1][1], v[2][0], v[2][1]);
+                continue;
+            }
+            if (forma == GIRADO) {
+                const int k = i % 3;
+                poner(t, "%.4f %.4f m %.4f %.4f l %.4f %.4f l h\n", v[k][0], v[k][1], v[(k + 2) % 3][0],
+                      v[(k + 2) % 3][1], v[(k + 1) % 3][0], v[(k + 1) % 3][1]);
                 continue;
             }
             poner(t, "%.4f %.4f %s\n", v[0][0], v[0][1], i == g ? "m" : "l");
             for (int q = 0; q < 3; q++) lado(t, v[q], v[(q + 1) % 3], &azar);
         }
-        if (unido) {
+        if (forma == UNIDO) {
             for (int i = fin - 2; i >= g; i--) {
                 aguja(i, v);
                 poner(t, "%.4f %.4f l\n", v[0][0], v[0][1]);
@@ -98,9 +109,9 @@ static void contenido(texto *t, int unido) {
     poner(t, "f\n");
 }
 
-static texto pdf(int unido) {
+static texto pdf(int forma) {
     texto c = {0}, t = {0};
-    contenido(&c, unido);
+    contenido(&c, forma);
     size_t off[4];
     poner(&t, "%%PDF-1.4\n");
     off[0] = t.n; poner(&t, "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
@@ -133,18 +144,21 @@ static void dibujar(const texto *t, int hilos, uint8_t *px) {
 }
 
 int main(void) {
-    texto sep = pdf(0), uni = pdf(1);
-    static uint8_t a[LADO * LADO * 4], b[LADO * LADO * 4], c[LADO * LADO * 4];
+    texto sep = pdf(SEPARADO), uni = pdf(UNIDO), gir = pdf(GIRADO);
+    static uint8_t a[LADO * LADO * 4], b[LADO * LADO * 4], c[LADO * LADO * 4], d[LADO * LADO * 4];
     dibujar(&sep, 8, a);
     dibujar(&uni, 8, b);
     dibujar(&uni, 1, c);
+    dibujar(&gir, 8, d);
     COMPROBAR(memcmp(a, b, sizeof(a)) == 0, "las agujas unidas por tramos de ida y vuelta no dan lo mismo que separadas");
     COMPROBAR(memcmp(b, c, sizeof(b)) == 0, "las agujas unidas dan otra imagen con 1 y con 8 hilos");
+    COMPROBAR(memcmp(a, d, sizeof(a)) == 0, "las agujas desde otro vértice y en el otro sentido no dan lo mismo");
     int pintados = 0;
     for (size_t i = 0; i < sizeof(a); i += 4) pintados += a[i] < 250;
     COMPROBAR(pintados > LADO * LADO / 8, "casi nada pintado (%d píxeles)", pintados);
     free(sep.b);
     free(uni.b);
+    free(gir.b);
     printf("contornos: %s\n", fallos ? "FALLA" : "ok");
     return fallos ? 1 : 0;
 }
