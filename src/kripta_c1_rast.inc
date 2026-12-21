@@ -13,7 +13,8 @@
  * de la parte de cada tramo dentro del píxel por 1/4: los mismos términos float que K0 suma a row_cov,
  * así que con un solo recorte el área es la cov de K0 bit a bit. Un recorte que corta cada horizontal en
  * un solo tramo (c1_un_tramo: los convexos y cualquier figura monótona en y) deja un solo tramo por subfila
- * (la intersección); con uno que no lo es se cierran las filas y lo ejecuta K0 sobre la máscara
+ * (la intersección), que sale de las dos aristas que cortan la subfila, una de la cadena de subida y otra de la de
+ * bajada (c1_cadenas, c1_franja_recorte); con uno que no lo es se cierran las filas y lo ejecuta K0 sobre la máscara
  * (c1_ejecutar_x). Al cerrar el lote la máscara queda viva donde el área es >= 0,5, la regla de K0.
  *
  * Color de la parte viva. Si la fila es uniforme (uni), toda su parte viva tiene el color m, y la
@@ -58,7 +59,8 @@ typedef struct c1_op {
     int ne, y0, y1;
     bool vacio;
     bool un_tramo;     /* recorte: un solo tramo por subfila (fase A) */
-    float kp2_hmax;    /* KP2_CEB: alto máximo de las aristas (fase A); 0: no se sabe */
+    int nu;            /* recorte de un solo tramo: edges[0, nu) cadena de subida y [nu, ne) de bajada (c1_cadenas) */
+    float kp2_hmax;    /* KP2_CEB, rellenos: alto máximo de las aristas (fase A); 0: no se sabe */
 } c1_op;
 
 typedef struct { int a, b; float v; int sub; } c1_ent; /* b < 0: parcial v en a; si no, 1.0f en [a, b); sub: subfila */
@@ -1045,17 +1047,9 @@ static void c1_vivas(const bp_c1_lote *l, int b0, int b1, int *lo, int *hi) {
 #include "kripta_kp2_ceb.inc"
 #endif
 
-/* Recorte o relleno de ruta sobre las filas vivas [lo, hi) de la franja. */
+/* Relleno de ruta sobre las filas vivas [lo, hi) de la franja. */
 static void c1_franja_barrido(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int lo, int hi) {
-    bool recorte = (o->tipo == C1_RECORTE);
-    if (o->vacio) {
-        if (recorte) for (int y = lo; y < hi; y++) c1_matar_fila(l, y);
-        return;
-    }
-    if (recorte) {
-        for (int y = lo; y < hi && y < o->y0; y++) c1_matar_fila(l, y);
-        for (int y = (o->y1 > lo ? o->y1 : lo); y < hi; y++) c1_matar_fila(l, y);
-    }
+    if (o->vacio) return;
     int ya = lo > o->y0 ? lo : o->y0;
     int yb = hi < o->y1 ? hi : o->y1;
     if (ya >= yb) return;
@@ -1074,9 +1068,6 @@ static void c1_franja_barrido(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int lo, 
         if (bp_edge_ymax(&edges[next_e]) > (double)ya) act[act_len++] = next_e;
         next_e++;
     }
-    /* KP2_CEB: franja sin cambios (dos aristas que dejan todo lo vivo dentro). */
-    if (recorte && act_len == 2 && !(next_e < ne && edges[next_e].ymin < (double)yb) &&
-        kp2_franja_igual(l, o, &edges[act[0]], &edges[act[1]], ya, yb)) return;
     /* Caché: si las aristas activas no cambian, son verticales (dx_dy == 0, así que ex = x0 en
      * todas las subfilas) y cubren las cuatro subfilas de las dos filas, y left_w es igual, las
      * aportaciones de la fila son las mismas que las de la fila guardada. */
@@ -1093,15 +1084,7 @@ static void c1_franja_barrido(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int lo, 
         if (l->F[y].lx0 < l->F[y].lx1) {
             const int *lw_row = o->left_w ? &o->left_w[(size_t)y * 4u] : NULL;
             bool row_has_left = lw_row && (lw_row[0] | lw_row[1] | lw_row[2] | lw_row[3]);
-            if (act_len == 0 && !row_has_left) {
-                if (recorte) c1_matar_fila(l, y);
-            } else if (recorte) {
-                /* KP2_CEB: con dos aristas que cubren la fila, sin cambios o sus tramos sin la lista general. */
-                float cl[4], cr[4];
-                int kp = row_has_left ? 0 : kp2_subfilas(&l->F[y], edges, act, act_len, y, l->w, cl, cr);
-                if (kp == 0) c1_subfilas(edges, act, act_len, lw_row, o->eo, y, l->w, t->xs, cl, cr);
-                if (kp != 1) c1_fila_recorte(l, y, cl, cr);
-            } else {
+            if (act_len > 0 || row_has_left) {
                 bool plena = true;
                 for (int i = 0; i < act_len && plena; i++) {
                     const bp_edge *e = &edges[act[i]];
@@ -1135,6 +1118,104 @@ static void c1_franja_barrido(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int lo, 
         }
         if (keep != act_len) cambio = true;
         act_len = keep;
+    }
+}
+
+/* Primera arista de la cadena c[0, n) que acaba después de ys (n si ninguna): las de una cadena van por y sin
+ * solaparse. */
+static inline int c1_cadena_en(const bp_edge *c, int n, double ys) {
+    int lo = 0, hi = n;
+    while (lo < hi) {
+        int mid = lo + (hi - lo) / 2;
+        if (bp_edge_ymax(&c[mid]) <= ys) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo;
+}
+
+/* x en la subfila ys de la arista de la cadena c[0, n) que la corta (*i avanza hasta ella, con ys creciente), con la
+ * cuenta de c1_cortes; false si ninguna la corta. */
+static inline bool c1_cadena_x(const bp_edge *c, int n, int *i, double ys, double *x) {
+    while (*i < n && bp_edge_ymax(&c[*i]) <= ys) (*i)++;
+    if (*i == n || !(c[*i].ymin <= ys)) return false;
+    const bp_edge *e = &c[*i];
+    *x = e->x0 + (ys - e->ymin) * e->dx_dy;
+    return true;
+}
+
+/* Aristas de la cadena c[0, n) (índices desde base) en la lista activa del barrido en la fila y: ymin < y + 1 y, o
+ * no acabadas en y, o empezadas en la fila. Son seguidas: las dos condiciones crecen a lo largo de la cadena. */
+static int c1_cadena_fila(const bp_edge *c, int n, int base, int y, int *act, int na) {
+    int lo = 0, hi = n;
+    while (lo < hi) {
+        int mid = lo + (hi - lo) / 2;
+        if (bp_edge_ymax(&c[mid]) > (double)y || c[mid].ymin >= (double)y) hi = mid;
+        else lo = mid + 1;
+    }
+    for (int i = lo; i < n && c[i].ymin < (double)(y + 1); i++) act[na++] = base + i;
+    return na;
+}
+
+/* Recorte de un solo tramo sobre las filas vivas [lo, hi) de la franja, con sus dos cadenas (c1_cadenas). Una
+ * subfila corta a lo sumo una arista de cada una, así que lo normal es que cada subfila corte una de cada y su tramo
+ * salga de las dos x (kp2_tramos, los valores de c1_subfilas). Si no (extremos de la figura, winding a la izquierda,
+ * x iguales), la fila va como en el barrido general: sin aristas en la lista activa ni winding a la izquierda muere
+ * entera, y si no, c1_subfilas. */
+static void c1_franja_recorte(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int lo, int hi) {
+    static const double sub_off[4] = {0.125, 0.375, 0.625, 0.875};
+    if (o->vacio) {
+        for (int y = lo; y < hi; y++) c1_matar_fila(l, y);
+        return;
+    }
+    for (int y = lo; y < hi && y < o->y0; y++) c1_matar_fila(l, y);
+    for (int y = (o->y1 > lo ? o->y1 : lo); y < hi; y++) c1_matar_fila(l, y);
+    int ya = lo > o->y0 ? lo : o->y0;
+    int yb = hi < o->y1 ? hi : o->y1;
+    if (ya >= yb) return;
+    if (!c1_tmp_asegurar(t, o->ne + 1, l->w)) return;   /* no pasa: c1_ejecutar_x ya lo reservó */
+    const bp_edge *U = o->edges, *D = o->edges + o->nu;
+    int nu = o->nu, nd = o->ne - o->nu;
+    int iu = c1_cadena_en(U, nu, (double)ya + sub_off[0]);
+    int id = c1_cadena_en(D, nd, (double)ya + sub_off[0]);
+    /* KP2_CEB: franja sin cambios (una arista de cada cadena en toda la franja que deja todo lo vivo dentro). */
+    if (iu < nu && id < nd && kp2_franja_igual(l, o, &U[iu], &D[id], ya, yb)) return;
+    for (int y = ya; y < yb; y++) {
+        if (l->F[y].lx0 >= l->F[y].lx1) continue;
+        const int *lw_row = o->left_w ? &o->left_w[(size_t)y * 4u] : NULL;
+        bool row_has_left = lw_row && (lw_row[0] | lw_row[1] | lw_row[2] | lw_row[3]);
+        float cl[4], cr[4];
+        int kp = 0;
+        if (!row_has_left) {
+            /* KP2_CEB: una arista de cada cadena en toda la fila. */
+            double ys = (double)y + sub_off[0];
+            while (iu < nu && bp_edge_ymax(&U[iu]) <= ys) iu++;
+            while (id < nd && bp_edge_ymax(&D[id]) <= ys) id++;
+            if (iu < nu && id < nd) kp = kp2_fila(&l->F[y], &U[iu], &D[id], y, l->w, cl, cr);
+        }
+        if (kp == 0 && !row_has_left) {
+            double a[4], b[4];
+            bool dos = true;
+            for (int k = 0; k < 4 && dos; k++) {
+                double ys = (double)y + sub_off[k], xu = 0.0, xd = 0.0;
+                dos = c1_cadena_x(U, nu, &iu, ys, &xu) && c1_cadena_x(D, nd, &id, ys, &xd);
+                bool orden = xu < xd;
+                a[k] = orden ? xu : xd;
+                b[k] = orden ? xd : xu;
+            }
+            if (dos && kp2_tramos(a, b, l->w, cl, cr)) kp = 2;
+        }
+        if (kp == 1) continue;
+        if (kp == 2) {
+            c1_fila_recorte(l, y, cl, cr);
+            continue;
+        }
+        int act_len = c1_cadena_fila(D, nd, nu, y, t->act, c1_cadena_fila(U, nu, 0, y, t->act, 0));
+        if (act_len == 0 && !row_has_left) {
+            c1_matar_fila(l, y);
+        } else {
+            c1_subfilas(o->edges, t->act, act_len, lw_row, o->eo, y, l->w, t->xs, cl, cr);
+            c1_fila_recorte(l, y, cl, cr);
+        }
     }
 }
 
@@ -1232,7 +1313,7 @@ static void c1_tarea_franja(bp_c1_lote *l, int part, int bi) {
     for (int k = l->xk0; k < l->xk1 && lo < hi; k++) {
         const c1_op *o = &l->xops[k];
         if (o->tipo == C1_RECORTE) {
-            c1_franja_barrido(l, t, o, lo, hi);
+            c1_franja_recorte(l, t, o, lo, hi);
             c1_vivas(l, lo, hi, &lo, &hi);
             caja = false;
             continue;
@@ -1326,6 +1407,41 @@ static bool c1_un_tramo(const bp_path *path, bp_mat ctm) {
     return cambios <= 2;
 }
 
+/* Recorte de un solo tramo: sus aristas, que build_clipped_edges_band deja en el orden del trayecto, pasan a ser
+ * las de subida por ymin y detrás las de bajada por ymin (*nu de subida). true si cada grupo es una cadena: en el
+ * orden del trayecto (las de bajada al revés) sube con a lo sumo un salto de vuelta y sus aristas no se solapan en y,
+ * así que cada subfila corta a lo sumo una de cada grupo. Si no (solo por redondeo frente a c1_un_tramo), false y
+ * las aristas quedan revueltas. */
+static bool c1_cadenas(bp_edge *e, int n, int *nu) {
+    bp_edge pila[512];
+    bp_edge *tmp = n <= 512 ? pila : (bp_edge *)malloc((size_t)n * sizeof(bp_edge));
+    if (!tmp) return false;
+    int u = 0, d = n;
+    for (int i = 0; i < n; i++) {
+        if (bp_edge_dir(&e[i]) > 0) tmp[u++] = e[i];
+    }
+    for (int i = 0; i < n; i++) {
+        if (bp_edge_dir(&e[i]) < 0) tmp[--d] = e[i];
+    }
+    bool ok = true;
+    const int ini[3] = {0, u, n};
+    for (int g = 0; g < 2 && ok; g++) {
+        int s = ini[g], t = ini[g + 1], salto = s;
+        for (int i = s + 1; i < t && ok; i++) {
+            if (tmp[i].ymin < tmp[i - 1].ymin) {
+                ok = salto == s;
+                salto = i;
+            }
+        }
+        memcpy(e + s, tmp + salto, (size_t)(t - salto) * sizeof(bp_edge));
+        memcpy(e + s + (t - salto), tmp + s, (size_t)(salto - s) * sizeof(bp_edge));
+        for (int i = s + 1; i < t && ok; i++) ok = bp_edge_ymax(&e[i - 1]) <= e[i].ymin;
+    }
+    if (tmp != pila) free(tmp);
+    *nu = u;
+    return ok;
+}
+
 /* Fase A: aristas de K0 (build_clipped_edges, como bp_rast_clip_path y como la ruta estándar de
  * bp_rast_fill_path con una sola banda) y filas de los rectángulos. */
 static void c1_tarea_aristas(bp_c1_lote *l, int part, int k) {
@@ -1360,17 +1476,22 @@ static void c1_tarea_aristas(bp_c1_lote *l, int part, int k) {
     if (o->tipo == C1_RECORTE) o->un_tramo = c1_un_tramo(&p, o->ctm);
     int ne = 0, y0 = 0, y1 = 0;
     int *left_w = NULL;
-    bp_edge *edges = build_clipped_edges(&p, o->ctm, l->w, l->h, &ne, &y0, &y1, &left_w);
+    bool recorte = o->tipo == C1_RECORTE;
+    bp_edge *edges = build_clipped_edges_band(&p, o->ctm, l->w, 0, l->h, &ne, &y0, &y1, &left_w, !recorte);
     if ((!edges && !left_w) || y0 >= y1) {
         free(edges);
         free(left_w);
         o->vacio = true;
         return;
     }
+    if (recorte) {
+        if (o->un_tramo && !c1_cadenas(edges, ne, &o->nu)) o->un_tramo = false;
+    } else {
+        o->kp2_hmax = kp2_hmax(edges, ne);
+    }
     o->edges = edges;
     o->left_w = left_w;
     o->ne = ne;
-    o->kp2_hmax = kp2_hmax(edges, ne);
     o->y0 = y0;
     o->y1 = y1;
 }

@@ -2,16 +2,17 @@
 /* KP2_CEB (Kripta Studios, 2026-12-19): atajos para los recortes de C1. Obra derivada de
  * Kret-PDF-Engine v0.1.0 (no0bie). Idea adaptada de kret-pdf-engine, etiqueta arena-5f0974a (commit 5f0974a),
  * src/bp_rast.c (bp_clip_shrink, clip_rows_heavy4_neon, clip_contains_px), (c) no0bie, AGPL-3.0-only:
- *  - con dos aristas activas de sentido contrario que cubren las cuatro subfilas, si la izquierda queda a la
- *    izquierda de la parte viva y la derecha a la derecha, la fila (o la franja entera) no cambia; si no, el tramo
- *    de cada subfila sale de las dos sin la lista general;
- *  - las aristas que acabaron antes de la franja se saltan con una búsqueda binaria.
- * Diferencias con upstream: va dentro de las franjas de C1 (no un intervalo por fila aparte), sin NEON, y compara
- * con la parte viva fraccionaria de cada subfila; el recorte en sí (área exacta en x) es de C1. Exactitud: las
+ *  - con dos aristas de sentido contrario que cubren las cuatro subfilas, si la izquierda queda a la izquierda de
+ *    la parte viva y la derecha a la derecha, la fila (o la franja entera) no cambia; si no, el tramo de cada
+ *    subfila sale de las dos sin la lista general;
+ *  - en los rellenos, las aristas que acabaron antes de la franja se saltan con una búsqueda binaria.
+ * Diferencias con upstream: va dentro de las franjas de C1 (no un intervalo por fila aparte), sin NEON, compara
+ * con la parte viva fraccionaria de cada subfila y toma las dos aristas de las cadenas de subida y de bajada del
+ * recorte (c1_cadenas); el recorte en sí (área exacta en x) es de C1. Exactitud: las
  * decisiones de fila o franja sin cambios llevan un margen KP2_M (1e-3 px), muy por encima del redondeo de x
  * (double y luego float, < 1e-4 a 1000 px) y de las diferencias de contracción FMA entre esta evaluación y la de
  * los tramos; cualquier caso que no encaje (otro número de aristas, sentidos iguales, winding a la izquierda,
- * aristas que se cruzan, NaN) sigue por c1_subfilas.
+ * aristas que se cruzan, NaN) sigue por la lista general.
  * Solo se incluye desde kripta_c1_rast.inc bajo KRIPTA_KP2_CEB. */
 
 #define KP2_M 1e-3
@@ -64,57 +65,35 @@ static inline bool kp2_tramos(const double *a, const double *b, int w, float *cl
     return true;
 }
 
-/* Recorte de la fila viva y con 2..8 aristas activas y sin left_w, con exactamente dos cortes de sentido contrario
- * en cada subfila. 1: la fila no cambia (dos aristas que cubren las cuatro subfilas, la izquierda a la izquierda de
- * toda la parte viva y la derecha a la derecha, con el margen KP2_M). 2: el tramo de cada subfila en [cl[k], cr[k])
- * (kp2_tramos); el lado que no corta la parte viva no se calcula y queda en 0 o w (no corta). 0: no encaja y la
- * fila va por c1_subfilas. */
-static int kp2_subfilas(const c1_fila *f, const bp_edge *edges, const int *act, int act_len, int y, int w,
-                        float *cl, float *cr) {
+/* Recorte de la fila viva f (fila y) por dos aristas p y q, sin left_w y sin más cortes en sus subfilas. 1: la fila no
+ * cambia (de sentido contrario y cubren las cuatro subfilas, la izquierda a la izquierda de toda la parte viva y la
+ * derecha a la derecha, con el margen KP2_M). 2: el tramo de cada subfila en [cl[k], cr[k]) (kp2_tramos); el lado que
+ * no corta la parte viva no se calcula y queda en 0 o w (no corta). 0: no encaja. */
+static int kp2_fila(const c1_fila *f, const bp_edge *p, const bp_edge *q, int y, int w, float *cl, float *cr) {
     static const double sub_off[4] = {0.125, 0.375, 0.625, 0.875};
-    if (act_len < 2 || act_len > 8) return 0;
     const bp_edge *L, *R;
     double pl, qr, le[2], re[2];
+    if (!kp2_par(p, q, (double)y + 0.125, (double)y + 0.875, &L, &R, &pl, &qr, le, re)) return 0;
+    float hl = c1_v4_min(c1_v4_de(f->xl)), hr = c1_v4_max(c1_v4_de(f->xr));
+    bool izq = pl > (double)hl - KP2_M, der = qr < (double)hr + KP2_M;
+    if (!izq && !der) return 1;
+    /* Las subfilas 0 y 3 ya están en le y re; el lado que no corta queda en 0 o w. */
     double a[4], b[4];
-    if (act_len == 2 &&
-        kp2_par(&edges[act[0]], &edges[act[1]], (double)y + 0.125, (double)y + 0.875, &L, &R, &pl, &qr, le, re)) {
-        float hl = c1_v4_min(c1_v4_de(f->xl)), hr = c1_v4_max(c1_v4_de(f->xr));
-        bool izq = pl > (double)hl - KP2_M, der = qr < (double)hr + KP2_M;
-        if (!izq && !der) return 1;
-        /* Las subfilas 0 y 3 ya están en le y re; el lado que no corta queda en 0 o w. */
-        for (int k = 0; k < 4; k++) {
-            a[k] = 0.0;
-            b[k] = (double)w;
-        }
-        if (izq) {
-            a[0] = le[0];
-            a[1] = kp2_ex(L, (double)y + sub_off[1]);
-            a[2] = kp2_ex(L, (double)y + sub_off[2]);
-            a[3] = le[1];
-        }
-        if (der) {
-            b[0] = re[0];
-            b[1] = kp2_ex(R, (double)y + sub_off[1]);
-            b[2] = kp2_ex(R, (double)y + sub_off[2]);
-            b[3] = re[1];
-        }
-        return kp2_tramos(a, b, w, cl, cr) ? 2 : 0;
-    }
     for (int k = 0; k < 4; k++) {
-        double ys = (double)y + sub_off[k];
-        double x[2];
-        int d[2], n = 0;
-        for (int i = 0; i < act_len; i++) {
-            const bp_edge *e = &edges[act[i]];
-            if (!(e->ymin <= ys && ys < bp_edge_ymax(e))) continue;
-            if (n == 2) return 0;
-            x[n] = kp2_ex(e, ys);
-            d[n++] = bp_edge_dir(e);
-        }
-        if (n != 2 || d[0] == d[1]) return 0;
-        bool orden = x[0] < x[1];
-        a[k] = orden ? x[0] : x[1];
-        b[k] = orden ? x[1] : x[0];   /* iguales o NaN: a[k] < b[k] falla en kp2_tramos */
+        a[k] = 0.0;
+        b[k] = (double)w;
+    }
+    if (izq) {
+        a[0] = le[0];
+        a[1] = kp2_ex(L, (double)y + sub_off[1]);
+        a[2] = kp2_ex(L, (double)y + sub_off[2]);
+        a[3] = le[1];
+    }
+    if (der) {
+        b[0] = re[0];
+        b[1] = kp2_ex(R, (double)y + sub_off[1]);
+        b[2] = kp2_ex(R, (double)y + sub_off[2]);
+        b[3] = re[1];
     }
     return kp2_tramos(a, b, w, cl, cr) ? 2 : 0;
 }

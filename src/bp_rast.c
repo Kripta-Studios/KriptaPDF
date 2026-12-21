@@ -1811,10 +1811,12 @@ static inline void sort_act_x(bp_act_x *arr, int n) {
     }
 }
 
+/* Aristas de path en las filas [clip_y0, clip_y1): por filas (ordenar_aristas) si ordenar; si no, en el orden del
+ * trayecto. */
 static bp_edge *build_clipped_edges_band(const bp_path *path, bp_mat ctm,
                                          int surf_w, int clip_y0, int clip_y1,
                                          int *out_len, int *out_y0, int *out_y1,
-                                         int **out_left_w) {
+                                         int **out_left_w, bool ordenar) {
     if (out_left_w) *out_left_w = NULL;
     int max_edges = path->pt_len + path->sub_len;
     if (max_edges <= 0 || clip_y0 >= clip_y1 || surf_w <= 0) {
@@ -1969,7 +1971,7 @@ static bp_edge *build_clipped_edges_band(const bp_path *path, bp_mat ctm,
     }
 
     if (ne > 1) {
-        bp_edge *o = ordenar_aristas(edges, ne);
+        bp_edge *o = ordenar ? ordenar_aristas(edges, ne) : edges;
         if (!o) {
             free(edges);
             free(left_diff);
@@ -1996,7 +1998,7 @@ static bp_edge *build_clipped_edges_band(const bp_path *path, bp_mat ctm,
 static bp_edge *build_clipped_edges(const bp_path *path, bp_mat ctm, int w, int h,
                                     int *out_len, int *out_y0, int *out_y1,
                                     int **out_left_w) {
-    return build_clipped_edges_band(path, ctm, w, 0, h, out_len, out_y0, out_y1, out_left_w);
+    return build_clipped_edges_band(path, ctm, w, 0, h, out_len, out_y0, out_y1, out_left_w, true);
 }
 
 typedef struct scanline_fill_task {
@@ -2329,7 +2331,7 @@ void bp_rast_fill_path(const bp_path *path, bp_mat ctm, bool even_odd,
         int ne = 0, y0 = 0, y1 = 0;
         int *left_w = NULL;
         bp_edge *edges = build_clipped_edges_band(path, ctm, surf->w, clip_y0, clip_y1,
-                                                  &ne, &y0, &y1, &left_w);
+                                                  &ne, &y0, &y1, &left_w, true);
         if ((!edges && !left_w) || y0 >= y1) {
             free(edges);
             free(left_w);
@@ -2454,7 +2456,7 @@ void bp_a70_fill_band(const bp_path *path, bp_mat ctm, bool even_odd,
     int ne = 0, y0 = 0, y1 = 0;
     int *left_w = NULL;
     bp_edge *edges = build_clipped_edges_band(path, ctm, surf->w, 0, surf->h,
-                                              &ne, &y0, &y1, &left_w);
+                                              &ne, &y0, &y1, &left_w, true);
     if ((!edges && !left_w) || y0 >= y1) {
         free(edges);
         free(left_w);
