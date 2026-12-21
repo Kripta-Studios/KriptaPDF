@@ -112,7 +112,10 @@ static bool bp_puntos_forma(bp_puntos_lote *l, const bp_gstate *gs, bp_punto_for
     if (!l->forma_vista || memcmp(clave, l->forma_clave, sizeof(clave)) != 0) {
         memcpy(l->forma_clave, clave, sizeof(clave));
         l->forma_vista = true;
-        l->forma_apta = gs->line_width > 0.0 && gs->line_width * bp_mat_scale(gs->ctm) < 1.0 &&
+        /* Con alfa 1, el umbral de K0 (alfa por grosor en píxeles <= 1e-6, bp_rast_stroke_path): por debajo el
+         * punto no pinta nada, y va a K0 como cualquier trazo que no es de la racha. */
+        const double lw_px = gs->line_width * bp_mat_scale(gs->ctm);
+        l->forma_apta = gs->line_width > 0.0 && lw_px < 1.0 && (float)lw_px > 1e-6f &&
                         bp_punto_forma_de(gs->ctm, gs->line_width, &l->forma_vista_f);
     }
     *f = l->forma_vista_f;
