@@ -355,6 +355,20 @@ static bool ps_try_parse_number(const char *tok, size_t len, double *out) {
     }
     if (!((c0 >= '0' && c0 <= '9') || c0 == '-' || c0 == '+' || c0 == '.')) return false;
 
+    /* Entero decimal de hasta 18 cifras con signo opcional: el mismo cálculo que hace bp_fast_atod con él
+     * (entero exacto en uint64_t, a double y el signo), sin copiar el token ni recorrerlo tres veces. */
+    size_t d0 = (c0 == '-' || c0 == '+') ? 1u : 0u;
+    if (len > d0 && len - d0 <= 18) {
+        uint64_t iv = 0;
+        size_t k = d0;
+        while (k < len && tok[k] >= '0' && tok[k] <= '9') iv = iv * 10u + (uint64_t)(tok[k++] - '0');
+        if (k == len) {
+            double v = (double)iv;
+            *out = (c0 == '-') ? -v : v;
+            return true;
+        }
+    }
+
     char buf[128];
     memcpy(buf, tok, len);
     buf[len] = '\0';
