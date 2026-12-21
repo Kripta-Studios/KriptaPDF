@@ -73,6 +73,8 @@ typedef struct ov2_trozo {
     uint32_t *filas;       /* (fila mínima << 16) | fila máxima, por arista (de la pareja entera si la encabeza) */
     int8_t *par;           /* KRIPTA_OV2_PAREJAS: > 0 encabeza pareja con la arista i + par; < 0 va en otra pareja */
     int *sub_ini;          /* con OV2_SUB: arista inicial de cada contorno del trozo (ncont + 1) */
+    uint32_t *otras;       /* con OV2_SUB, por contorno de una sola pareja: (fila mínima << 16) | fila máxima de
+                            * sus demás aristas; si no, todas las filas */
     int ncont;
     int n, cap;
     int *dif;              /* aristas que empiezan (+1) y acaban (-1) en cada fila: coste de cada franja */
@@ -276,6 +278,17 @@ static bool ov2_contorno(const ov2_ctx *c, ov2_trozo *t, const bp_pt *p, const i
         ay = by;
     }
     if (KRIPTA_OV2_PAREJAS) ov2_emparejar(t, e_ini, t->n);
+    if (t->otras) {
+        uint32_t u0 = 0xFFFFu, u1 = 0u;
+        int npar = 0;
+        for (int i = e_ini; i < t->n; i++) {
+            if (t->par[i] != 0) { npar += t->par[i] > 0; continue; }
+            uint32_t f = t->filas[i];
+            if ((f >> 16) < u0) u0 = f >> 16;
+            if ((f & 0xFFFFu) > u1) u1 = f & 0xFFFFu;
+        }
+        t->otras[t->ncont - 1] = npar == 1 ? (u0 << 16) | u1 : 0xFFFFu;
+    }
     if (c->por_sub && area2 != 0.0) {
         int sg = area2 > 0.0 ? 1 : -1;
         if (t->signo == 0) t->signo = sg;
@@ -365,18 +378,21 @@ static void ov2_extraer(void *vctx, int k) {
         int nt = 16;
         while (nt < 2L * max_cnt && nt < OV2_TABLA_MAX) nt <<= 1;
         t->sub_ini = (int *)OV2_MALLOC(((size_t)pts / 3u + nsub + 1u) * sizeof(int));
+        t->otras = (uint32_t *)OV2_MALLOC(((size_t)pts / 3u + nsub + 1u) * sizeof(uint32_t));
         P.pila = (int *)OV2_MALLOC(((size_t)max_cnt + 1u) * sizeof(int));
         P.tabla = (ov2_abierto *)OV2_MALLOC((size_t)nt * sizeof(ov2_abierto));
         P.cap_tabla = nt;
-        if (!t->sub_ini || !P.pila || !P.tabla) {
+        if (!t->sub_ini || !t->otras || !P.pila || !P.tabla) {
             /* sin memoria para partir: cada subpath es un contorno */
             free(t->sub_ini);
+            free(t->otras);
             free(P.pila);
             free(P.tabla);
             P.pila = NULL;
             P.tabla = NULL;
             t->sub_ini = (int *)OV2_MALLOC((nsub + 1u) * sizeof(int));
-            if (!t->sub_ini) goto fallo;
+            t->otras = (uint32_t *)OV2_MALLOC((nsub + 1u) * sizeof(uint32_t));
+            if (!t->sub_ini || !t->otras) goto fallo;
         }
     }
     for (int si = t->s0; si < t->s1; si++) {
@@ -439,14 +455,14 @@ static inline int ov2_fila(float *restrict row, double x0, double x1, double dy,
  * Con cmin != NULL, amplía el intervalo de columnas tocadas de cada fila. x >= 0 siempre (recorte).
  * Las filas enteras de una arista empinada (|dx/dy| <= 1) cruzan como mucho un borde de columna: se
  * parten en ese borde y cada trozo deja su área en su columna y la siguiente, sin ramas. */
-static inline void ov2_tramo(float *restrict acc, int st, const ov2_arista *restrict e, double ya, double yz,
+static inline bool ov2_tramo(float *restrict acc, int st, const ov2_arista *restrict e, double ya, double yz,
                              int ys0, int ys1, int *restrict cmin, int *restrict cmax) {
     const double yt = e->yt, yb = e->yb, xt = e->xt, dxdy = e->dxdy;
     double ylo = yt > (double)ys0 ? yt : (double)ys0;
     double yhi = yb < (double)ys1 ? yb : (double)ys1;
     if (ya > ylo) ylo = ya;
     if (yz < yhi) yhi = yz;
-    if (!(ylo < yhi)) return;
+    if (!(ylo < yhi)) return false;
     const float dir = e->dir;
     int ry = (int)ylo;
     const int r1 = (int)ceil(yhi);
@@ -505,11 +521,12 @@ static inline void ov2_tramo(float *restrict acc, int st, const ov2_arista *rest
         t0 = t1;
         x0 = x1;
     }
+    return true;
 }
 
-static inline void ov2_depositar(float *restrict acc, int st, const ov2_arista *restrict e, int ys0, int ys1,
+static inline bool ov2_depositar(float *restrict acc, int st, const ov2_arista *restrict e, int ys0, int ys1,
                                  int *restrict cmin, int *restrict cmax) {
-    ov2_tramo(acc, st, e, e->yt, e->yb, ys0, ys1, cmin, cmax);
+    return ov2_tramo(acc, st, e, e->yt, e->yb, ys0, ys1, cmin, cmax);
 }
 
 static inline double ov2_x(const ov2_arista *e, double y) {
@@ -578,9 +595,10 @@ static inline void ov2_par_fila(float *restrict row, double xa0, double xa1, dou
 }
 
 /* Hueco de una franja: acumulador (float, KRIPTA_OV2_FILAS x st), rampas (double, mismo tamaño, alineadas) y, con
- * OV2_SUB, P (double, KRIPTA_OV2_FILAS x w). Las rampas van en double: cada una deja +d s y -d s en columnas
- * distintas, y en float la suma por prefijo de cientos de miles por fila pierde precisión. P va en double para
- * que 1 - c no pierda las capas muy finas (en float, 1 - 1e-7 ya se redondea a un 20 %). */
+ * OV2_SUB, P (double, KRIPTA_OV2_FILAS x st; las dos columnas de más no se pintan). Las rampas van en double:
+ * cada una deja +d s y -d s en columnas distintas, y en float la suma por prefijo de cientos de miles por fila
+ * pierde precisión. P va en double para que 1 - c no pierda las capas muy finas (en float, 1 - 1e-7 ya se
+ * redondea a un 20 %). */
 static inline size_t ov2_od(int st) { return ((size_t)KRIPTA_OV2_FILAS * (size_t)st + 1u) & ~(size_t)1u; }
 
 /* Fila entera (dy = 1) de una arista tendida (|dx/dy| >= 1), sin ramas: celdas il, il + 1, ir - 1 e ir en row, y
@@ -606,26 +624,69 @@ static inline void ov2_llana(float *restrict row, double *restrict drow, double 
     *pir = ir;
 }
 
+static inline float ov2_cob(float s, bool eo) {
+    float c = fabsf(s);
+    if (eo) {
+        c = fmodf(c, 2.0f);
+        if (c > 1.0f) c = 2.0f - c;
+    } else if (c > 1.0f) {
+        c = 1.0f;
+    }
+    return c;
+}
+
+/* Capa de cobertura min(|s|, 1) en la celda x de la fila pr de P (sin ramas: con s = 0 multiplica por 1). */
+static inline void ov2_capa(double *restrict pr, int x, float s) {
+    pr[x] *= 1.0 - (double)ov2_cob(s, false);
+}
+
+/* Fila entera que el contorno solo cruza con dos aristas tendidas (|dx/dy| >= 1), de x0 a x1 la de dirección da
+ * y de y0 a y1 la de dirección db: la suma por prefijo de la celda c es da R_a(c) + db R_b(c), donde R(c) es el
+ * área de la celda a la derecha de la arista, Q(c + 1 - l) - Q(c - l) con l el extremo izquierdo, k el ancho y
+ * Q(v) = 0 (v <= 0), v^2 / 2k (0 <= v <= k), v - k/2 (v >= k). A la derecha de las dos, da + db = 0. */
+static inline double ov2_q(double v, double k, double i2k) {
+    double u = v < 0.0 ? 0.0 : (v > k ? k : v);
+    return u * u * i2k + (v > k ? v - k : 0.0);
+}
+
+static inline void ov2_llanas(double *restrict pr, double xa0, double xa1, double da, double xb0, double xb1,
+                              double db) {
+    const double la = xa0 < xa1 ? xa0 : xa1, ka = fabs(xa1 - xa0), ia = 0.5 / ka;
+    const double lb = xb0 < xb1 ? xb0 : xb1, kb = fabs(xb1 - xb0), ib = 0.5 / kb;
+    const int c0 = (int)(la < lb ? la : lb);
+    const int c1 = (int)ceil(la + ka > lb + kb ? la + ka : lb + kb);
+    double qa = ov2_q((double)c0 - la, ka, ia), qb = ov2_q((double)c0 - lb, kb, ib);
+    for (int c = c0; c < c1; c++) {
+        double qa1 = ov2_q((double)(c + 1) - la, ka, ia), qb1 = ov2_q((double)(c + 1) - lb, kb, ib);
+        ov2_capa(pr, c, (float)(da * (qa1 - qa) + db * (qb1 - qb)));
+        qa = qa1;
+        qb = qb1;
+    }
+}
+
 /* La pareja (A, B), de sentidos opuestos y con un extremo común: en las filas que recorren las dos, si en una
  * fila las dos tocan las mismas columnas, sus áreas se suman antes de dejarlas (la mitad de escrituras y un
- * solo recorrido); si no, cada una deja la suya. Fuera de esas filas, la que sobresale va sola. Devuelve si
- * ha dejado algo en las rampas. */
-static bool ov2_pareja(float *restrict acc, int st, const ov2_arista *A, const ov2_arista *B, int ys0, int ys1,
-                       int *restrict cmin, int *restrict cmax) {
+ * solo recorrido); si no, cada una deja la suya. Fuera de esas filas, la que sobresale va sola.
+ * Con P (capas), en las filas enteras que el contorno solo cruza con esta pareja (fuera de otras, ver
+ * ov2_trozo) la suma por prefijo de cada celda se calcula directamente y su capa se pone al momento, sin pasar
+ * por el acumulador. Devuelve OV2_ACC si ha dejado algo en acc y OV2_RAMPA si en las rampas. */
+enum { OV2_ACC = 1, OV2_RAMPA = 2 };
+static int ov2_pareja(float *restrict acc, int st, const ov2_arista *A, const ov2_arista *B, int ys0, int ys1,
+                       int *restrict cmin, int *restrict cmax, double *restrict P, uint32_t otras) {
     double c0, c1;
+    int hecho;
     if (A->xb == B->xb && A->yb == B->yb) {
         c0 = A->yt > B->yt ? A->yt : B->yt; c1 = A->yb;
         const ov2_arista *L = A->yt < B->yt ? A : B;
-        ov2_tramo(acc, st, L, L->yt, c0, ys0, ys1, cmin, cmax);
+        hecho = ov2_tramo(acc, st, L, L->yt, c0, ys0, ys1, cmin, cmax) ? OV2_ACC : 0;
     } else {
         c0 = A->yt; c1 = A->yb < B->yb ? A->yb : B->yb;
         const ov2_arista *L = A->yb > B->yb ? A : B;
-        ov2_tramo(acc, st, L, c1, L->yb, ys0, ys1, cmin, cmax);
+        hecho = ov2_tramo(acc, st, L, c1, L->yb, ys0, ys1, cmin, cmax) ? OV2_ACC : 0;
     }
     double ylo = c0 > (double)ys0 ? c0 : (double)ys0;
     double yhi = c1 < (double)ys1 ? c1 : (double)ys1;
-    if (!(ylo < yhi)) return false;
-    bool rampa = false;
+    if (!(ylo < yhi)) return hecho;
     const double da = A->dir, db = B->dir;
     const double sa = A->sinv, sb = B->sinv;
     int ry = (int)ylo;
@@ -640,6 +701,7 @@ static bool ov2_pareja(float *restrict acc, int st, const ov2_arista *A, const o
             double t1 = (double)(ry + 1) < yhi ? (double)(ry + 1) : yhi;
             double xa1 = ov2_x(A, t1), xb1 = ov2_x(B, t1);
             ov2_par_fila(row, xa0, xa1, xb0, xb1, t1 - t0, da, db, sa, sb, ry - ys0, cmin, cmax);
+            hecho |= OV2_ACC;
             ry++; row += st; xa0 = xa1; xb0 = xb1;
         }
         const int rf = (int)yhi;
@@ -652,6 +714,7 @@ static bool ov2_pareja(float *restrict acc, int st, const ov2_arista *A, const o
             int il = (int)la;
             if ((int)lb != il) {
                 ov2_par_fila(row, xa0, xa1, xb0, xb1, 1.0, da, db, sa, sb, ry - ys0, cmin, cmax);
+                hecho |= OV2_ACC;
             } else {
                 /* cada una cruza como mucho el borde il + 1: se parte ahí (alturas 1 - h y h, h = e s). Una
                  * arista deja (1 - h)(1 - m) en il, h e / 2 en il + 2 y el resto de su dirección en il + 1; las
@@ -666,6 +729,15 @@ static bool ov2_pareja(float *restrict acc, int st, const ov2_arista *A, const o
                 double qa = ea * sa, qb = eb * sb;
                 float v0 = (float)(da * ((1.0 - qa) * (1.0 - ma) - (1.0 - qb) * (1.0 - mb)));
                 float v2 = (float)(da * 0.5 * (qa * ea - qb * eb));
+                if (P && (ry < (int)(otras >> 16) || ry > (int)(otras & 0xFFFFu))) {
+                    /* solo la pareja: las sumas por prefijo de il, il + 1 e il + 2 son v0, -v2 y 0 */
+                    double *restrict pr = P + (size_t)(ry - ys0) * (size_t)st;
+                    ov2_capa(pr, il, v0);
+                    ov2_capa(pr, il + 1, v2);
+                    xa0 = xa1; xb0 = xb1;
+                    continue;
+                }
+                hecho |= OV2_ACC;
                 row[il] += v0;
                 row[il + 1] -= v0 + v2;
                 row[il + 2] += v2;
@@ -686,14 +758,20 @@ static bool ov2_pareja(float *restrict acc, int st, const ov2_arista *A, const o
             double t1 = (double)(ry + 1) < yhi ? (double)(ry + 1) : yhi;
             double xa1 = ov2_x(A, t1), xb1 = ov2_x(B, t1);
             ov2_par_fila(row, xa0, xa1, xb0, xb1, t1 - t0, da, db, sa, sb, ry - ys0, cmin, cmax);
+            hecho |= OV2_ACC;
             ry++; row += st; xa0 = xa1; xb0 = xb1;
         }
         const int rf = (int)yhi;
         const double dxa = A->dxdy, dxb = B->dxdy;
         double *restrict drow = (double *)(acc + ov2_od(st)) + (size_t)(ry - ys0) * (size_t)st;
-        rampa = ry < rf;
         for (; ry < rf; ry++, row += st, drow += st) {
             double xa1 = xa0 + dxa, xb1 = xb0 + dxb;
+            if (P && (ry < (int)(otras >> 16) || ry > (int)(otras & 0xFFFFu))) {
+                ov2_llanas(P + (size_t)(ry - ys0) * (size_t)st, xa0, xa1, da, xb0, xb1, db);
+                xa0 = xa1; xb0 = xb1;
+                continue;
+            }
+            hecho |= OV2_ACC | OV2_RAMPA;
             int ila, ira, ilb, irb;
             ov2_llana(row, drow, xa0, xa1, da, sa, sa, &ila, &ira);
             ov2_llana(row, drow, xb0, xb1, db, sb, sb, &ilb, &irb);
@@ -712,20 +790,10 @@ static bool ov2_pareja(float *restrict acc, int st, const ov2_arista *A, const o
         double t1 = (double)(ry + 1) < yhi ? (double)(ry + 1) : yhi;
         double xa1 = ov2_x(A, t1), xb1 = ov2_x(B, t1);
         ov2_par_fila(row, xa0, xa1, xb0, xb1, t1 - t0, da, db, sa, sb, ry - ys0, cmin, cmax);
+        hecho |= OV2_ACC;
         t0 = t1; xa0 = xa1; xb0 = xb1;
     }
-    return rampa;
-}
-
-static inline float ov2_cob(float s, bool eo) {
-    float c = fabsf(s);
-    if (eo) {
-        c = fmodf(c, 2.0f);
-        if (c > 1.0f) c = 2.0f - c;
-    } else if (c > 1.0f) {
-        c = 1.0f;
-    }
-    return c;
+    return hecho;
 }
 
 static inline void ov2_pixel(const ov2_ctx *c, size_t idx, float cov) {
@@ -750,7 +818,7 @@ static void ov2_franja(void *vctx, int kl) {
     if (c->por_sub) {
         /* P: lo que dejan sin cubrir las capas hechas, prod(1 - c_i) */
         P = (double *)(acc + ov2_od(st) + 2 * (size_t)KRIPTA_OV2_FILAS * (size_t)st);
-        for (size_t i = 0; i < (size_t)nf * (size_t)w; i++) P[i] = 1.0;
+        for (size_t i = 0; i < (size_t)nf * (size_t)st; i++) P[i] = 1.0;
         for (int i = 0; i < nf; i++) { cmin[i] = st; cmax[i] = -1; }
     }
     const uint32_t lo = (uint32_t)ys0, hi = (uint32_t)(ys1 - 1);
@@ -763,7 +831,7 @@ static void ov2_franja(void *vctx, int kl) {
             for (int i = 0; i < t->n; i++) {
                 uint32_t f = fil[i];
                 if ((f >> 16) > hi || (f & 0xFFFFu) < lo || par[i] < 0) continue;
-                if (par[i] > 0) ov2_pareja(acc, st, &t->e[i], &t->e[i + par[i]], ys0, ys1, NULL, NULL);
+                if (par[i] > 0) ov2_pareja(acc, st, &t->e[i], &t->e[i + par[i]], ys0, ys1, NULL, NULL, NULL, 0u);
                 else ov2_depositar(acc, st, &t->e[i], ys0, ys1, NULL, NULL);
             }
             continue;
@@ -774,16 +842,20 @@ static void ov2_franja(void *vctx, int kl) {
             for (int i = i0; i < i1; i++) {
                 uint32_t f = fil[i];
                 if ((f >> 16) > hi || (f & 0xFFFFu) < lo || par[i] < 0) continue;
-                if (par[i] > 0) rampa |= ov2_pareja(acc, st, &t->e[i], &t->e[i + par[i]], ys0, ys1, cmin, cmax);
-                else ov2_depositar(acc, st, &t->e[i], ys0, ys1, cmin, cmax);
-                sucio = true;
+                if (par[i] > 0) {
+                    int hecho = ov2_pareja(acc, st, &t->e[i], &t->e[i + par[i]], ys0, ys1, cmin, cmax, P, t->otras[s]);
+                    sucio |= (hecho & OV2_ACC) != 0;
+                    rampa |= (hecho & OV2_RAMPA) != 0;
+                } else {
+                    sucio |= ov2_depositar(acc, st, &t->e[i], ys0, ys1, cmin, cmax);
+                }
             }
             if (!sucio) continue;
             /* resolver el contorno: capa del mismo color encima de las anteriores */
             for (int fr = 0; fr < nf; fr++) {
                 if (cmax[fr] < 0) continue;
                 float *row = acc + (size_t)fr * (size_t)st;
-                double *pr = P + (size_t)fr * (size_t)w;
+                double *pr = P + (size_t)fr * (size_t)st;
                 int x0 = cmin[fr] < 0 ? 0 : cmin[fr], x1 = cmax[fr] + 1;
                 if (x1 > st) x1 = st;
                 float sacc = 0.0f;
@@ -795,15 +867,13 @@ static void ov2_franja(void *vctx, int kl) {
                         drow[x] = 0.0;
                         sacc += row[x] + (float)sd;
                         row[x] = 0.0f;
-                        float cv = ov2_cob(sacc, false);
-                        if (cv > 1e-7f && x < w) pr[x] *= 1.0 - (double)cv;
+                        ov2_capa(pr, x, sacc);
                     }
                 } else {
                     for (int x = x0; x < x1; x++) {
                         sacc += row[x];
                         row[x] = 0.0f;
-                        float cv = ov2_cob(sacc, false);
-                        if (cv > 1e-7f && x < w) pr[x] *= 1.0 - (double)cv;
+                        ov2_capa(pr, x, sacc);
                     }
                 }
                 cmin[fr] = st;
@@ -827,7 +897,7 @@ static void ov2_franja(void *vctx, int kl) {
                 ov2_pixel(c, base + (size_t)x, cv);
             }
         } else {
-            const double *pr = P + (size_t)fr * (size_t)w;
+            const double *pr = P + (size_t)fr * (size_t)st;
             for (int x = 0; x < w; x++) {
                 if (pr[x] < 1.0) ov2_pixel(c, base + (size_t)x, (float)(1.0 - pr[x]));
             }
@@ -842,6 +912,7 @@ static void ov2_liberar(ov2_ctx *c) {
         free(c->tr[i].par);
         free(c->tr[i].dif);
         free(c->tr[i].sub_ini);
+        free(c->tr[i].otras);
     }
     free(c->tr);
 }
@@ -907,7 +978,7 @@ static bool ov2_rellenar(const bp_path *path, bp_mat ctm, bool even_odd,
     /* Huecos de las franjas, todos reservados ANTES de pintar: si no hay memoria ni para uno, se devuelve
      * false con la superficie intacta y sigue la barrida de K0. Lotes de como mucho KRIPTA_OV2_LOTE_MIB;
      * si la reserva falla, lotes más pequeños (hasta uno). Cada lote reutiliza los mismos huecos. */
-    c.hueco = ((ov2_od(w + 2) + 2 * (size_t)KRIPTA_OV2_FILAS * (size_t)(w + 2) + (c.por_sub ? 2 * (size_t)KRIPTA_OV2_FILAS * (size_t)w : 0)) + 1u) & ~(size_t)1u; /* par: cada hueco empieza alineado para las rampas (double) */
+    c.hueco = ((ov2_od(w + 2) + 2 * (size_t)KRIPTA_OV2_FILAS * (size_t)(w + 2) + (c.por_sub ? 2 * (size_t)KRIPTA_OV2_FILAS * (size_t)(w + 2) : 0)) + 1u) & ~(size_t)1u; /* par: cada hueco empieza alineado para las rampas (double) */
     size_t tope = ((size_t)KRIPTA_OV2_LOTE_MIB << 20) / (c.hueco * sizeof(float));
     int lote = c.nfr;
     if ((size_t)lote > tope) lote = tope > (size_t)nt ? (int)tope : nt;
