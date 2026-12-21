@@ -809,7 +809,7 @@ uint8_t *bp_decode_stream(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, s
     size_t off = stm_val->u.stream.data_off;
     size_t len = stm_val->u.stream.data_len;
     const uint8_t *mem = NULL;
-    if (stm_val->u.stream.obj_num == BP_STREAM_MEM) mem = (const uint8_t *)(uintptr_t)off;
+    if (stm_val->u.stream.en_memoria) mem = (const uint8_t *)(uintptr_t)off;
     else if (off > doc->data_len || len > doc->data_len - off) return NULL;
 
     const bp_val *dict = stm_val->u.stream.dict;
@@ -3578,7 +3578,7 @@ int bp_render_image_xobject_fill(bp_doc *doc, bp_arena *arena, const bp_val *img
                     info.pred_colors == info.comps &&
                     info.pred_bpc == 8);
 
-    if ((info.is_flate || info.is_raw) && info.bpc == 8 && img_stm->u.stream.obj_num != BP_STREAM_MEM &&
+    if ((info.is_flate || info.is_raw) && info.bpc == 8 && !img_stm->u.stream.en_memoria &&
         !has_smask && !has_colorkey &&
         !info.is_mask && info.cs_type != BP_CS_LAB && pred_ok &&
         total_bytes > 16ULL * 1024ULL * 1024ULL) {

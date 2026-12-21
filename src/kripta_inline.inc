@@ -13,7 +13,7 @@
  *      a los nombres de un XObject imagen; un /CS con nombre que no sea de dispositivo se busca en
  *      /Resources /ColorSpace.
  *   5. Se pinta como un XObject imagen invocado con Do (bp_pintar_imagen), con un flujo en memoria
- *      (obj_num BP_STREAM_MEM: data_off es la dirección de los datos; ver bp_decode_stream).
+ *      (u.stream.en_memoria: data_off es la dirección de los datos; ver bp_decode_stream).
  * Si algo falla se salta la imagen y el intérprete sigue tras EI. */
 
 #define BP_INL_DICT_MAX  (64u * 1024u)
@@ -366,7 +366,8 @@ static void bp_inline_image_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, b
         stm.u.stream.dict = dict;
         stm.u.stream.data_off = (size_t)(uintptr_t)pb.d;
         stm.u.stream.data_len = pb.n;
-        stm.u.stream.obj_num = BP_STREAM_MEM;
+        stm.u.stream.obj_num = -1;
+        stm.u.stream.en_memoria = true;
 #ifdef KRIPTA_A70
         /* A70: como Do, se pinta en el coordinador tras vaciar el registro. */
         a70_reg *a70r = a70_tls;
