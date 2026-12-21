@@ -95,7 +95,6 @@
     defined(KRIPTA_OV2) || \
     defined(KRIPTA_OV2_EMPINADA) || \
     defined(KRIPTA_OV2_FILAS) || \
-    defined(KRIPTA_OV2_LOTE_MIB) || \
     defined(KRIPTA_OV2_MIN_ACT) || \
     defined(KRIPTA_OV2_PAREJAS) || \
     defined(KRIPTA_OV2_RAMPA) || \
@@ -173,7 +172,6 @@
 #define KRIPTA_OV2_TROZO 65536
 #define KRIPTA_OV2_EMPINADA 1
 #define KRIPTA_OV2_PAREJAS 1
-#define KRIPTA_OV2_LOTE_MIB 64
 #define KRIPTA_OV2_RAMPA 1
 #define KRIPTA_V4P 1
 #define KRIPTA_P6 1

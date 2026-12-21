@@ -55,7 +55,7 @@
 #define OV2_MALLOC_PAR(n) OV2_MALLOC(n) /* parejas: si falla, se pinta sin parejas */
 #endif
 
-#if KRIPTA_OV2_MIN_ACT < 1024 || KRIPTA_OV2_FILAS < 1 || KRIPTA_OV2_FILAS > 1024 || KRIPTA_OV2_TROZO < 1024 || KRIPTA_OV2_LOTE_MIB < 1
+#if KRIPTA_OV2_MIN_ACT < 1024 || KRIPTA_OV2_FILAS < 1 || KRIPTA_OV2_FILAS > 1024 || KRIPTA_OV2_TROZO < 1024
 #error "OV2: parámetros fuera de rango"
 #endif
 
@@ -94,10 +94,10 @@ typedef struct ov2_ctx {
     const uint8_t *clip;
     bp_surface *surf;
     int nfr;
-    int fr0;               /* primera franja del lote en curso */
-    float *buf;            /* un hueco por franja del lote: acumulador (y P con OV2_SUB), reservado antes de pintar */
+    float *buf;            /* huecos (uno por hilo): acumulador, rampas y P con OV2_SUB; reservados antes de pintar */
     size_t hueco;          /* floats por hueco */
-    bool limpiar;          /* los huecos ya se usaron en un lote anterior */
+    atomic_uint_fast64_t libres;   /* bit i: el hueco i está libre */
+    bool usado[64];        /* el hueco i ya lo usó otra franja (su dueño en cada momento es uno solo) */
     int *orden;            /* franjas de más a menos coste (el orden no cambia el resultado, solo el reparto) */
     atomic_int fallo;
 } ov2_ctx;
@@ -882,18 +882,31 @@ static inline void ov2_pixel(const ov2_ctx *c, size_t idx, float cov) {
     else bp_composite_pixel(c->surf, (int)idx, c->r, c->g, c->b, c->a * cov, c->bm);
 }
 
+/* Un hueco libre. Nunca corren a la vez más franjas que huecos (ver ov2_rellenar), así que siempre hay uno. */
+static int ov2_tomar(ov2_ctx *c) {
+    uint_fast64_t m = atomic_load_explicit(&c->libres, memory_order_acquire);
+    for (;;) {
+        int i = __builtin_ctzll((unsigned long long)m);
+        if (atomic_compare_exchange_weak_explicit(&c->libres, &m, m & ~((uint_fast64_t)1 << i), memory_order_acq_rel,
+                                                  memory_order_acquire))
+            return i;
+    }
+}
+
 static void ov2_franja(void *vctx, int kl) {
     ov2_ctx *c = (ov2_ctx *)vctx;
     const int w = c->w, st = w + 2;
-    const int k = c->orden[c->fr0 + kl];
+    const int k = c->orden[kl];
     const int ys0 = k * KRIPTA_OV2_FILAS;
     const int ys1 = (ys0 + KRIPTA_OV2_FILAS < c->h) ? ys0 + KRIPTA_OV2_FILAS : c->h;
     const int nf = ys1 - ys0;
     /* sin reservas aquí: todo lo que usa la franja se reservó antes de pintar nada */
-    float *acc = c->buf + (size_t)kl * c->hueco;
+    const int hu = ov2_tomar(c);
+    float *acc = c->buf + (size_t)hu * c->hueco;
     double *P = NULL;
     int cmin[KRIPTA_OV2_FILAS], cmax[KRIPTA_OV2_FILAS];
-    if (c->limpiar) memset(acc, 0, c->hueco * sizeof(float));
+    if (c->usado[hu]) memset(acc, 0, c->hueco * sizeof(float));
+    c->usado[hu] = true;
     if (c->por_sub) {
         /* P: lo que dejan sin cubrir las capas hechas, prod(1 - c_i) */
         P = (double *)(acc + ov2_od(st) + 2 * (size_t)KRIPTA_OV2_FILAS * (size_t)st);
@@ -982,6 +995,7 @@ static void ov2_franja(void *vctx, int kl) {
             }
         }
     }
+    atomic_fetch_or_explicit(&c->libres, (uint_fast64_t)1 << hu, memory_order_release);
 }
 
 static void ov2_liberar(ov2_ctx *c) {
@@ -1054,40 +1068,31 @@ static bool ov2_rellenar(const bp_path *path, bp_mat ctm, bool even_odd,
         }
     }
     c.nfr = (h + KRIPTA_OV2_FILAS - 1) / KRIPTA_OV2_FILAS;
-    /* Huecos de las franjas, todos reservados ANTES de pintar: si no hay memoria ni para uno, se devuelve
-     * false con la superficie intacta y sigue la barrida de K0. Lotes de como mucho KRIPTA_OV2_LOTE_MIB;
-     * si la reserva falla, lotes más pequeños (hasta uno). Cada lote reutiliza los mismos huecos. */
+    /* Un hueco por hilo, todos reservados ANTES de pintar: cada franja toma uno libre y lo devuelve al acabar
+     * (el contenido no depende de qué hueco sea: se limpia). Si no hay memoria para todos, menos hilos (hasta
+     * uno); si ni para uno, se devuelve false con la superficie intacta y sigue la barrida de K0. */
     c.hueco = ((ov2_od(w + 2) + 2 * (size_t)KRIPTA_OV2_FILAS * (size_t)(w + 2) + (c.por_sub ? 2 * (size_t)KRIPTA_OV2_FILAS * (size_t)(w + 2) : 0)) + 1u) & ~(size_t)1u; /* par: cada hueco empieza alineado para las rampas (double) */
-    size_t tope = ((size_t)KRIPTA_OV2_LOTE_MIB << 20) / (c.hueco * sizeof(float));
-    int lote = c.nfr;
-    if ((size_t)lote > tope) lote = tope > (size_t)nt ? (int)tope : nt;
-    if (lote > c.nfr) lote = c.nfr;
-    while (lote > 0 && !(c.buf = (float *)OV2_CALLOC((size_t)lote * c.hueco, sizeof(float)))) lote /= 2;
+    int nh = nt < c.nfr ? nt : c.nfr;
+    while (nh > 0 && !(c.buf = (float *)OV2_CALLOC((size_t)nh * c.hueco, sizeof(float)))) nh /= 2;
     double *cf = (double *)OV2_MALLOC((size_t)c.nfr * (sizeof(double) + sizeof(int)));
     if (!c.buf || !cf) { free(c.buf); free(cf); ov2_liberar(&c); return false; }
+    atomic_init(&c.libres, nh == 64 ? ~(uint_fast64_t)0 : (((uint_fast64_t)1 << nh) - 1u));
     c.orden = (int *)(cf + c.nfr);
     {
-        /* coste de cada franja: suma de aristas activas en sus filas; dentro de cada lote, de más a menos */
+        /* coste de cada franja: suma de aristas activas en sus filas; de más a menos */
         long act = 0;
         for (int k = 0; k < c.nfr; k++) { cf[k] = 0.0; c.orden[k] = k; }
         for (int y = 0; y < h; y++) {
             for (int i = 0; i < c.ntr; i++) act += c.tr[i].dif[y];
             cf[y / KRIPTA_OV2_FILAS] += (double)act;
         }
-        for (int a0 = 0; a0 < c.nfr; a0 += lote) {
-            int a1 = a0 + lote < c.nfr ? a0 + lote : c.nfr;
-            for (int i = a0 + 1; i < a1; i++) {   /* inserción: pocas franjas */
-                int v = c.orden[i], j = i;
-                while (j > a0 && cf[c.orden[j - 1]] < cf[v]) { c.orden[j] = c.orden[j - 1]; j--; }
-                c.orden[j] = v;
-            }
+        for (int i = 1; i < c.nfr; i++) {   /* inserción: pocas franjas */
+            int v = c.orden[i], j = i;
+            while (j > 0 && cf[c.orden[j - 1]] < cf[v]) { c.orden[j] = c.orden[j - 1]; j--; }
+            c.orden[j] = v;
         }
     }
-    for (c.fr0 = 0; c.fr0 < c.nfr; c.fr0 += lote) {
-        int n = c.nfr - c.fr0 < lote ? c.nfr - c.fr0 : lote;
-        ov2_repartir(ov2_franja, &c, n, nt);
-        c.limpiar = true;
-    }
+    ov2_repartir(ov2_franja, &c, c.nfr, nh);
     free(c.buf);
     free(cf);
     ov2_liberar(&c);
