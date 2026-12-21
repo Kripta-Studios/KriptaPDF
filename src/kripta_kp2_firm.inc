@@ -728,7 +728,7 @@ static _Thread_local uint64_t kp2_tadv[KP2_N];
 
 /* Enganche desde f2_run_seq: el tramo para los puntos de la lista. false si no encaja (no se ha tocado nada). */
 static bool kp2_tramo(const f1_seq *s, f1_ws *ws, const int *list, int nlist, const int *spv, const uint64_t *remp) {
-    if (remp || nlist <= 0 || nlist > KP2_N) return false;
+    if (remp || nlist <= 0 || nlist > KP2_N || s->guardas) return false;
     int estado = __atomic_load_n(&((f1_seq *)s)->kp2_estado, __ATOMIC_ACQUIRE);
     if (estado < 0 || estado == 2) return false;   /* 2: otro hilo hace la autoprueba; mientras, F2 */
     kp2_ctx c;

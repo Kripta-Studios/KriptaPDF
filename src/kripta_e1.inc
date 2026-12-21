@@ -153,7 +153,7 @@ static double e1_fold(int op, const double *v, const uint8_t *isb, int nargs, ui
     tmp.code = &ins;
     tmp.code_len = 1;
     int sp = nargs;
-    (void)f1_exec_core(&tmp, 0, stk, fl, &sp, false);
+    (void)f1_exec_core(&tmp, 0, tmp.code_len, stk, fl, &sp, false);
     if (res_isb) *res_isb = fl[sp - 1];
     return stk[sp - 1];
 }

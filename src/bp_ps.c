@@ -720,6 +720,7 @@ typedef enum dag_op {
     DAG_ATAN,
     DAG_EQ,         /* commutative, is_bool = 1 */
     DAG_LT,         /* is_bool = 1 */
+    DAG_LE,         /* is_bool = 1; solo en modo estricto (F1) */
     DAG_LNOT,       /* is_bool = 1 */
     DAG_LAND,       /* commutative, is_bool = 1 */
     DAG_LOR,        /* commutative, is_bool = 1 */
@@ -743,6 +744,7 @@ typedef struct dag_node {
     uint64_t hash;
 } dag_node;
 
+#define F1_GUARDAS_MAX 16   /* guardas por resumen estricto (F1) */
 typedef struct sym_dag {
     dag_node *nodes;
     int len;
@@ -750,10 +752,13 @@ typedef struct sym_dag {
     int *ht;        /* Open-addressing hash table: stores node_idx + 1 (0 = empty) */
     int ht_cap;     /* Power of 2 */
     int slot_ids[16];
-#if defined(KRIPTA_F1)
-    bool f1_strict;     /* KRIPTA_F1: solo reescrituras exactas (ver f1_strict_*) */
-    bool f1_bad;        /* KRIPTA_F1: se pidió una operación no admitida en modo estricto */
-#endif
+    /* Modo estricto (solo lo activa KRIPTA_F1) */
+    bool f1_strict;     /* solo reescrituras exactas (ver f1_strict_*) */
+    bool f1_bad;        /* se pidió una operación no admitida en modo estricto */
+    bool f1_guardas;    /* admite las reescrituras con guarda (ver f1_strict_*) */
+    int f1_n_nan, f1_n_cero;
+    int f1_nan[F1_GUARDAS_MAX];    /* operandos que no pueden ser NaN */
+    int f1_cero[F1_GUARDAS_MAX];   /* nodos que pueden diferir en el signo de un cero */
 } sym_dag;
 
 static inline uint64_t hash_mix64(uint64_t x) {
@@ -810,11 +815,7 @@ static bool dag_rehash(sym_dag *d, int new_cap) {
 }
 
 static int dag_intern(sym_dag *d, dag_node n) {
-#if defined(KRIPTA_F1)
-    if (n.op == DAG_CONST && n.cval == 0.0 && !d->f1_strict) n.cval = 0.0;   /* F1B: el modo estricto conserva -0 */
-#else
-    if (n.op == DAG_CONST && n.cval == 0.0) n.cval = 0.0;
-#endif
+    if (n.op == DAG_CONST && n.cval == 0.0 && !d->f1_strict) n.cval = 0.0;   /* el modo estricto conserva -0 */
     n.hash = dag_compute_hash(&n);
 
     if (d->ht_cap == 0) {
@@ -869,11 +870,7 @@ static int dag_intern(sym_dag *d, dag_node n) {
 }
 
 static int dag_const(sym_dag *d, double v, bool is_bool) {
-#if defined(KRIPTA_F1)
     dag_node n = {DAG_CONST, is_bool, 0, (v == 0.0 && !d->f1_strict) ? 0.0 : v, 0, 0, 0, 0};
-#else
-    dag_node n = {DAG_CONST, is_bool, 0, (v == 0.0) ? 0.0 : v, 0, 0, 0, 0};
-#endif
     return dag_intern(d, n);
 }
 
@@ -918,11 +915,16 @@ static int dag_make_binary(sym_dag *d, dag_op op, int a, int b);
  * las mismas funciones), se ordenan los operandos de + y * (conmutativas en IEEE-754) y se usan
  * reescrituras exactas que crean un nodo aritmético (bandera de booleano 0, como el intérprete):
  * a+a -> 2*a, x*-1 -> -x, (-x)*(-y) -> x*y, (-x)*c -> x*(-c), -(c*x) -> (-c)*x, x/-1 -> -x,
- * x/2^k -> x*2^-k. Nada que devuelva un operando tal cual (x*1, x+0, --x: la bandera podría no
- * ser la del intérprete) ni que no valga con -0, Inf o NaN (x*0, x+(-x), a==a, ge/le como
- * not lt) ni reasociaciones. Operaciones lógicas o de bits, select (if anidados), exp con algún
- * operando no constante y not de algo que no sea una igualdad marcan f1_bad: el bloque no entra
- * en un tramo. */
+ * x/2^k -> x*2^-k; las comparaciones van a a<b y a<=b (a>b es b<a y a>=b es b<=a, también con
+ * NaN) y not(not(c)) es c. Nada que devuelva un operando tal cual (x*1, x+0, --x: la bandera
+ * podría no ser la del intérprete) ni que no valga con -0, Inf o NaN (x*0, x+(-x), a==a) ni
+ * reasociaciones. Con f1_guardas, dos reescrituras más, exactas salvo en un caso que se apunta como
+ * guarda y que el ejecutor comprueba en cada vuelta (si se da, rehace la vuelta con el intérprete):
+ * not(a<b) -> b<=a y not(a<=b) -> b<a, salvo si a o b es NaN (f1_nan); y -(p + q) -> (-p) + (-q) si
+ * alguno de los dos cambia de signo sin un nodo más, que difiere solo en el signo de un resultado cero (f1_cero;
+ * ver f1_cero_visita).
+ * Operaciones lógicas o de bits, select (if anidados) y exp con algún operando no constante marcan
+ * f1_bad: el bloque no entra en un tramo. */
 static int f1_strict_intern(sym_dag *d, dag_op op, int a, int b, bool is_bool) {
     bool commutative = (op == DAG_ADD || op == DAG_MUL || op == DAG_EQ);
     if (commutative && a > b) {
@@ -932,6 +934,26 @@ static int f1_strict_intern(sym_dag *d, dag_op op, int a, int b, bool is_bool) {
     return dag_intern(d, n);
 }
 
+static int f1_strict_binary(sym_dag *d, dag_op op, int a, int b);
+
+/* Guardas NaN de los dos operandos de una comparación (una constante no la necesita, salvo que sea
+ * NaN: entonces no se reescribe). */
+static bool f1_guarda_nan(sym_dag *d, int x, int y) {
+    const dag_node *nx = &d->nodes[x], *ny = &d->nodes[y];
+    if ((nx->op == DAG_CONST && isnan(nx->cval)) || (ny->op == DAG_CONST && isnan(ny->cval))) return false;
+    if (d->f1_n_nan + 2 > F1_GUARDAS_MAX) return false;
+    if (nx->op != DAG_CONST) d->f1_nan[d->f1_n_nan++] = x;
+    if (ny->op != DAG_CONST) d->f1_nan[d->f1_n_nan++] = y;
+    return true;
+}
+
+/* Cambiar de signo x no crea un nodo de más: x es -y, una constante o un producto por una constante. */
+static bool f1_neg_libre(const sym_dag *d, int x) {
+    const dag_node *n = &d->nodes[x];
+    return n->op == DAG_NEG || n->op == DAG_CONST ||
+           (n->op == DAG_MUL && (d->nodes[n->a].op == DAG_CONST || d->nodes[n->b].op == DAG_CONST));
+}
+
 static int f1_strict_unary(sym_dag *d, dag_op op, int a) {
     const dag_node *na = &d->nodes[a];
     switch (op) {
@@ -939,7 +961,7 @@ static int f1_strict_unary(sym_dag *d, dag_op op, int a) {
         case DAG_LOG: case DAG_FLOOR: case DAG_CEIL: case DAG_ROUND: case DAG_TRUNC: case DAG_CVI:
             break;
         case DAG_LNOT:
-            if (na->op == DAG_EQ || (na->op == DAG_CONST && na->is_bool)) break;
+            if (na->is_bool) break;
             d->f1_bad = true;
             break;
         default:
@@ -973,6 +995,25 @@ static int f1_strict_unary(sym_dag *d, dag_op op, int a) {
             return dag_make_binary(d, DAG_MUL, na->a, dag_const(d, -d->nodes[na->b].cval, false));
         }
     }
+    if (op == DAG_NEG && na->op == DAG_ADD && d->f1_guardas && d->f1_n_cero < F1_GUARDAS_MAX &&
+        (f1_neg_libre(d, na->a) || f1_neg_libre(d, na->b))) {
+        /* -(p + q) -> (-p) + (-q): así -(b - a) y a - b, o -(x + -c·y) y c·y - x, dan el mismo nodo */
+        int p = na->a, q = na->b;
+        int np = (d->nodes[p].op == DAG_NEG) ? d->nodes[p].a : dag_make_unary(d, DAG_NEG, p);
+        int nq = (d->nodes[q].op == DAG_NEG) ? d->nodes[q].a : dag_make_unary(d, DAG_NEG, q);
+        int r = dag_make_binary(d, DAG_ADD, np, nq);
+        if (r >= 0) d->f1_cero[d->f1_n_cero++] = r;
+        return r;
+    }
+    if (op == DAG_LNOT) {
+        /* not de un booleano: el valor 0/1 y la bandera 1 son los del intérprete */
+        if (na->op == DAG_LNOT) return na->a;
+        if ((na->op == DAG_LT || na->op == DAG_LE) && d->f1_guardas) {
+            int x = na->a, y = na->b;
+            dag_op nop = (na->op == DAG_LT) ? DAG_LE : DAG_LT;
+            if (f1_guarda_nan(d, x, y)) return f1_strict_binary(d, nop, y, x);
+        }
+    }
     dag_node n = {op, op == DAG_LNOT, 0, 0.0, a, 0, 0, 0};
     return dag_intern(d, n);
 }
@@ -982,7 +1023,7 @@ static int f1_strict_binary(sym_dag *d, dag_op op, int a, int b) {
     const dag_node *nb = &d->nodes[b];
     switch (op) {
         case DAG_ADD: case DAG_MUL: case DAG_DIV: case DAG_IDIV: case DAG_MOD:
-        case DAG_ATAN: case DAG_EQ: case DAG_LT:
+        case DAG_ATAN: case DAG_EQ: case DAG_LT: case DAG_LE:
             break;
         case DAG_EXP:
             /* DAG_EXP está en la zona de unarias del enum: el IR de K0 pierde su segundo operando
@@ -1005,6 +1046,7 @@ static int f1_strict_binary(sym_dag *d, dag_op op, int a, int b) {
             case DAG_ATAN: return dag_const(d, ps_atan_deg(va, vb), false);
             case DAG_EQ:   return dag_const(d, va == vb ? 1.0 : 0.0, true);
             case DAG_LT:   return dag_const(d, va < vb ? 1.0 : 0.0, true);
+            case DAG_LE:   return dag_const(d, va <= vb ? 1.0 : 0.0, true);
             default: break;
         }
     }
@@ -1038,7 +1080,7 @@ static int f1_strict_binary(sym_dag *d, dag_op op, int a, int b) {
         default:
             break;
     }
-    return f1_strict_intern(d, op, a, b, op == DAG_EQ || op == DAG_LT);
+    return f1_strict_intern(d, op, a, b, op == DAG_EQ || op == DAG_LT || op == DAG_LE);
 }
 
 #endif
@@ -1239,7 +1281,7 @@ static int dag_make_binary(sym_dag *d, dag_op op, int a, int b) {
         int tmp = a; a = b; b = tmp;
     }
 
-    bool is_bool = (op == DAG_EQ || op == DAG_LT || op == DAG_LAND || op == DAG_LOR || op == DAG_LXOR);
+    bool is_bool = (op == DAG_EQ || op == DAG_LT || op == DAG_LE || op == DAG_LAND || op == DAG_LOR || op == DAG_LXOR);
     dag_node n = {op, is_bool, 0, 0.0, a, b, 0, 0};
     return dag_intern(d, n);
 }
@@ -1511,8 +1553,15 @@ static bool sym_exec_items(sym_state *st, const ps_ast_node *items, int len, int
                     case PS_OP_NE:       res = dag_make_unary(st->dag, DAG_LNOT, dag_make_binary(st->dag, DAG_EQ, a, b)); break;
                     case PS_OP_LT:       res = dag_make_binary(st->dag, DAG_LT, a, b); break;
                     case PS_OP_GT:       res = dag_make_binary(st->dag, DAG_LT, b, a); break;
-                    case PS_OP_LE:       res = dag_make_unary(st->dag, DAG_LNOT, dag_make_binary(st->dag, DAG_LT, b, a)); break;
-                    case PS_OP_GE:       res = dag_make_unary(st->dag, DAG_LNOT, dag_make_binary(st->dag, DAG_LT, a, b)); break;
+                    /* modo estricto: a<=b tal cual (not(b<a) no es lo mismo con NaN) */
+                    case PS_OP_LE:
+                        res = st->dag->f1_strict ? dag_make_binary(st->dag, DAG_LE, a, b)
+                                                 : dag_make_unary(st->dag, DAG_LNOT, dag_make_binary(st->dag, DAG_LT, b, a));
+                        break;
+                    case PS_OP_GE:
+                        res = st->dag->f1_strict ? dag_make_binary(st->dag, DAG_LE, b, a)
+                                                 : dag_make_unary(st->dag, DAG_LNOT, dag_make_binary(st->dag, DAG_LT, a, b));
+                        break;
                     case PS_OP_BITSHIFT: res = dag_make_binary(st->dag, DAG_BITSHIFT, a, b); break;
                     case PS_OP_AND:
                         res = dag_make_binary(st->dag, (st->dag->nodes[a].is_bool && st->dag->nodes[b].is_bool) ? DAG_LAND : DAG_BAND, a, b);
@@ -1542,6 +1591,11 @@ typedef struct if_summary {
     int out_exprs[BP_PS_SLOT_MAX];
     int max_slot_read;
     uint64_t fingerprint;
+    /* Guardas del modo estricto (las pone F1; no cuentan para summaries_equal): nodos que no pueden ser
+     * NaN y huecos de salida que no pueden ser cero (ver f1_strict_*). */
+    int n_nan;
+    int nan_nodes[F1_GUARDAS_MAX];
+    uint64_t cero_slots;
 } if_summary;
 
 static bool try_summarize_if(sym_dag *dag,
@@ -1578,6 +1632,8 @@ static bool try_summarize_if(sym_dag *dag,
 
     out->cond_expr = cond_expr;
     out->K = K;
+    out->n_nan = 0;
+    out->cero_slots = 0;
     for (int j = 0; j < K; j++) {
         out->out_exprs[j] = bst.stk[bst.sp - 1 - j];
     }
@@ -1639,7 +1695,7 @@ typedef enum ir_op {
     IR_NEG = 0, IR_ABS, IR_SQRT, IR_SIN, IR_COS, IR_EXP, IR_LN, IR_LOG,
     IR_FLOOR, IR_CEIL, IR_ROUND, IR_TRUNC, IR_CVI,
     IR_ADD, IR_SUB, IR_MUL, IR_DIV, IR_IDIV, IR_MOD, IR_ATAN,
-    IR_EQ, IR_LT, IR_LNOT, IR_LAND, IR_LOR, IR_LXOR,
+    IR_EQ, IR_LT, IR_LE, IR_LNOT, IR_LAND, IR_LOR, IR_LXOR,
     IR_BNOT, IR_BAND, IR_BOR, IR_BXOR, IR_BITSHIFT,
     IR_SELECT, IR_FMA
 } ir_op;
@@ -1950,6 +2006,7 @@ static int ir_emit_node(ir_builder *b, int node_id) {
         case DAG_ATAN:     iop = IR_ATAN; break;
         case DAG_EQ:       iop = IR_EQ; break;
         case DAG_LT:       iop = IR_LT; break;
+        case DAG_LE:       iop = IR_LE; break;
         case DAG_LNOT:     iop = IR_LNOT; break;
         case DAG_LAND:     iop = IR_LAND; break;
         case DAG_LOR:      iop = IR_LOR; break;
@@ -2606,6 +2663,7 @@ static inline void exec_ir_range(const ir_insn *insns, int start, int end, doubl
             case IR_ATAN:     reg[in->dst] = ps_atan_deg(a, b); break;
             case IR_EQ:       reg[in->dst] = (a == b) ? 1.0 : 0.0; break;
             case IR_LT:       reg[in->dst] = (a < b) ? 1.0 : 0.0; break;
+            case IR_LE:       reg[in->dst] = (a <= b) ? 1.0 : 0.0; break;
             case IR_LNOT:     reg[in->dst] = (a == 0.0) ? 1.0 : 0.0; break;
             case IR_LAND:     reg[in->dst] = (a != 0.0 && b != 0.0) ? 1.0 : 0.0; break;
             case IR_LOR:      reg[in->dst] = (a != 0.0 || b != 0.0) ? 1.0 : 0.0; break;
@@ -2728,15 +2786,15 @@ static void exec_repeat_if(const repeat_if_info *ri, double *stack, uint8_t *is_
 
 #if defined(KRIPTA_F1)
 static bool f1_seq_feasible(const bp_ps_prog *prog, int idx, int sp);
-/* KRIPTA_F1: el intérprete de siempre; con stop, se para en un BC_REPEAT_SEQ ejecutable y devuelve
- * su posición (si no, -1 al terminar). Sin stop es ps_prog_exec_from de K0. */
-static int f1_exec_core(const bp_ps_prog *prog, int pc, double *stack, uint8_t *is_bool, int *sp_io, bool stop) {
+/* KRIPTA_F1: el intérprete de siempre, de pc hasta len; con stop, se para en un BC_REPEAT_SEQ ejecutable y
+ * devuelve su posición (si no, -1 al terminar). Sin stop y con len = code_len es ps_prog_exec_from de K0. */
+static int f1_exec_core(const bp_ps_prog *prog, int pc, int len, double *stack, uint8_t *is_bool, int *sp_io, bool stop) {
     int sp = *sp_io;
 #else
 static void ps_prog_exec_from(const bp_ps_prog *prog, int pc, double *stack, uint8_t *is_bool, int sp,
                               double *out, int n_out) {
-#endif
     int len = prog->code_len;
+#endif
     const bc_insn *code = prog->code;
 
     while (pc < len) {
@@ -3059,7 +3117,7 @@ static void f1_copy_out(const double *stack, int sp, double *out, int n_out) {
 
 static void ps_prog_exec_from(const bp_ps_prog *prog, int pc, double *stack, uint8_t *is_bool, int sp,
                               double *out, int n_out) {
-    f1_exec_core(prog, pc, stack, is_bool, &sp, false);
+    f1_exec_core(prog, pc, prog->code_len, stack, is_bool, &sp, false);
     f1_copy_out(stack, sp, out, n_out);
 }
 #endif
@@ -4191,6 +4249,7 @@ static inline void exec_ir4_range(const ir_insn * restrict insns, int start, int
             case IR_DIV:    for (int l = 0; l < 4; l++) reg[in.dst][l] = (b[l] != 0.0) ? (a[l] / b[l]) : 0.0; break;
             case IR_EQ:     for (int l = 0; l < 4; l++) reg[in.dst][l] = (a[l] == b[l]) ? 1.0 : 0.0; break;
             case IR_LT:     for (int l = 0; l < 4; l++) reg[in.dst][l] = (a[l] < b[l]) ? 1.0 : 0.0; break;
+            case IR_LE:     for (int l = 0; l < 4; l++) reg[in.dst][l] = (a[l] <= b[l]) ? 1.0 : 0.0; break;
             case IR_LNOT:   for (int l = 0; l < 4; l++) reg[in.dst][l] = (a[l] == 0.0) ? 1.0 : 0.0; break;
             case IR_LAND:   for (int l = 0; l < 4; l++) reg[in.dst][l] = (a[l] != 0.0 && b[l] != 0.0) ? 1.0 : 0.0; break;
             case IR_LOR:    for (int l = 0; l < 4; l++) reg[in.dst][l] = (a[l] != 0.0 || b[l] != 0.0) ? 1.0 : 0.0; break;

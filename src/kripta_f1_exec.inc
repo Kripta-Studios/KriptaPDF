@@ -66,6 +66,7 @@ static double f1_op1(ir_op op, double a, double b) {
         case IR_ATAN:     return ps_atan_deg(a, b);
         case IR_EQ:       return (a == b) ? 1.0 : 0.0;
         case IR_LT:       return (a < b) ? 1.0 : 0.0;
+        case IR_LE:       return (a <= b) ? 1.0 : 0.0;
         case IR_LNOT:     return (a == 0.0) ? 1.0 : 0.0;
         default:          return 0.0;   /* no se emiten en modo estricto */
     }
@@ -128,6 +129,7 @@ static void f1_ir_all(const ir_insn *ins, int s, int e, double *reg, int n) {
             case IR_NEG: for (int l = 0; l < n; l++) d[l] = -x[l]; break;
             case IR_ABS: for (int l = 0; l < n; l++) d[l] = fabs(x[l]); break;
             case IR_LT:  for (int l = 0; l < n; l++) d[l] = (x[l] < y[l]) ? 1.0 : 0.0; break;
+            case IR_LE:  for (int l = 0; l < n; l++) d[l] = (x[l] <= y[l]) ? 1.0 : 0.0; break;
             case IR_EQ:  for (int l = 0; l < n; l++) d[l] = (x[l] == y[l]) ? 1.0 : 0.0; break;
             case IR_SIN: f1_trig_all(d, x, n, 0); break;
             case IR_COS: f1_trig_all(d, x, n, 1); break;
@@ -149,6 +151,7 @@ static void f1_ir_list(const ir_insn *ins, int s, int e, double *reg, const int 
             case IR_MUL: for (int q = 0; q < k; q++) { int l = idx[q]; d[l] = x[l] * y[l]; } break;
             case IR_NEG: for (int q = 0; q < k; q++) { int l = idx[q]; d[l] = -x[l]; } break;
             case IR_LT:  for (int q = 0; q < k; q++) { int l = idx[q]; d[l] = (x[l] < y[l]) ? 1.0 : 0.0; } break;
+            case IR_LE:  for (int q = 0; q < k; q++) { int l = idx[q]; d[l] = (x[l] <= y[l]) ? 1.0 : 0.0; } break;
             case IR_SIN: for (int q = 0; q < k; q++) { int l = idx[q]; d[l] = f1_trig1(x[l], 0); } break;
             case IR_COS: for (int q = 0; q < k; q++) { int l = idx[q]; d[l] = f1_trig1(x[l], 1); } break;
             default:     for (int q = 0; q < k; q++) { int l = idx[q]; d[l] = f1_op1(in.op, x[l], y[l]); } break;
@@ -176,6 +179,10 @@ typedef struct f1_lanes {
     uint64_t endg[F1_L], snapg[F1_L], nextg[F1_L], pw[F1_L];
     uint8_t brent[F1_L];
     int px[F1_L];
+    /* Tramos con guardas: huecos al empezar la tanda, sucesos de la tanda y carriles rehechos */
+    double bak[BP_PS_SLOT_MAX][F1_L];
+    uint8_t bakf[BP_PS_SLOT_MAX][F1_L];
+    uint8_t ev[F1_L], sus[F1_L];
 } f1_lanes;
 
 static void f1_lane_snap(const f1_seq *s, f1_lanes *L, const double *reg, int l) {
@@ -196,6 +203,7 @@ static void f1_lane_load(const f1_seq *s, f1_lanes *L, double *reg, int l, int p
     L->pw[l] = 1;
     L->nextg[l] = L->g + 1;
     L->brent[l] = 1;
+    L->sus[l] = 0;
     f1_lane_snap(s, L, reg, l);
 }
 
@@ -220,6 +228,7 @@ static void f1_lane_move(const f1_seq *s, f1_lanes *L, double *reg, int dst, int
     L->nextg[dst] = L->nextg[src];
     L->pw[dst] = L->pw[src];
     L->brent[dst] = L->brent[src];
+    L->sus[dst] = L->sus[src];
     L->px[dst] = L->px[src];
 }
 
@@ -290,6 +299,23 @@ static void f2_angulo_keep(uint8_t *restrict keep, const double *restrict x, int
     }
 }
 
+/* Guardas de la unidad (ver f1_strict_*), antes de escribir las salidas: ev[l] = 1 si en el carril algún
+ * registro vigilado es NaN o, con cnd, alguna salida vigilada es cero. Se mira tras la condición (con ella falsa
+ * no hay cuerpo) y tras el cuerpo; los registros que la unidad aún no calculó en un carril tienen valores viejos:
+ * a lo sumo dan un suceso de más, que solo cuesta rehacer la tanda. */
+static void f2_guardas(const f1_unit *u, const double *reg, const uint8_t *cnd, int nact, uint8_t *ev) {
+    for (int g = 0; g < u->n_nan; g++) {
+        const double *x = reg + (size_t)u->nan_reg[g] * F1_L;
+        for (int l = 0; l < nact; l++) ev[l] |= (uint8_t)(x[l] != x[l]);
+    }
+    if (!cnd) return;
+    for (int o = 0; o < u->n_out; o++) {
+        if (!u->out[o].cero) continue;
+        const double *x = reg + (size_t)u->out[o].src * F1_L;
+        for (int l = 0; l < nact; l++) ev[l] |= (uint8_t)(cnd[l] & (x[l] == 0.0));
+    }
+}
+
 static void f2_vuelta(const f1_seq *s, f1_lanes *L, double *reg, int nact, uint8_t *fired) {
     uint8_t cnd[F1_L];
     int idx[F1_L];
@@ -345,10 +371,12 @@ static void f2_vuelta(const f1_seq *s, f1_lanes *L, double *reg, int nact, uint8
                 ntrue += cnd[l];
             }
         }
+        if (s->guardas) f2_guardas(u, reg, NULL, nact, L->ev);
         if (ntrue == 0) continue;
         if (ntrue == nact) {
             /* Todos los carriles: bucles densos. */
             if (u->body1 > u->post1) f1_ir_all(s->insns, u->post1, u->body1, reg, nact);
+            if (s->guardas) f2_guardas(u, reg, cnd, nact, L->ev);
             /* Los movimientos entre huecos (kind 1) pasan por tmp; los registros temporales
              * (kind 0, >= R) no los pisa ninguna escritura de hueco y se copian directos. */
             for (int o = 0; o < u->n_out; o++) {
@@ -384,6 +412,7 @@ static void f2_vuelta(const f1_seq *s, f1_lanes *L, double *reg, int nact, uint8
             if (k * 4 >= nact) f1_ir_all(s->insns, u->post1, u->body1, reg, nact);
             else f1_ir_list(s->insns, u->post1, u->body1, reg, idx, k);
         }
+        if (s->guardas) f2_guardas(u, reg, cnd, nact, L->ev);
         if (k * 4 >= nact) {
             /* F2_MEZCLA: con muchos carriles, salidas y contadores por mezcla con máscara (vectorizable) en vez de
              * listas de índices. Mismos valores: los carriles sin condición conservan los suyos (el contador
@@ -481,15 +510,19 @@ static int f2_cierre(const f1_seq *s, f1_lanes *L, double *reg, int nact, uint64
     uint8_t spc[F1_L], snp[F1_L];
     const uint64_t g = (L->g += kb);
     int nspc = 0, nsnp = 0;
+    /* Un carril rehecho en la tanda (sus) no salta: renueva la instantánea, así el ciclo que se detecte después
+     * es de vueltas sin sucesos, en las que todas las formas de cada unidad dan lo mismo. */
     for (int l = 0; l < nact; l++) {
+        uint8_t eq = (uint8_t)(eqm[l] & (L->sus[l] ^ 1));
         uint8_t fin = (uint8_t)((fired[l] == 0) | (g >= L->endg[l]));
-        uint8_t jmp = (uint8_t)((fin ^ 1) & L->brent[l] & eqm[l]);
-        uint8_t sn = (uint8_t)((fin ^ 1) & L->brent[l] & (eqm[l] ^ 1) & (g >= L->nextg[l]));
+        uint8_t jmp = (uint8_t)((fin ^ 1) & L->brent[l] & eq);
+        uint8_t sn = (uint8_t)((fin ^ 1) & L->brent[l] & (eq ^ 1) & ((g >= L->nextg[l]) | L->sus[l]));
         spc[l] = (uint8_t)(fin | jmp);
         snp[l] = sn;
         nspc += spc[l];
         nsnp += sn;
     }
+    memset(L->sus, 0, (size_t)nact);
     if (nsnp > 0) {
         for (int t = 0; t < s->n_state; t++) {
             const double *a = reg + (size_t)s->state_slots[t] * F1_L;
@@ -587,6 +620,7 @@ static bool r2_es_trampa(const f1_unit *u) {
 /* Unidades admitidas; operandos definidos antes en la misma unidad (o huecos y constantes). */
 static bool r2_jit_apto(const f1_seq *s) {
     const int RC = s->R + s->n_consts;
+    if (s->guardas) return false;
     if (s->n_regs > 63 || s->P > F1_PMAX) return false;
     int def[64];
     for (int r = 0; r < s->P; r++) {
@@ -1081,7 +1115,48 @@ static bool r2_jit_vueltas(const f1_seq *s, f1_lanes *L, double *reg, int nact, 
 #include "kripta_kp2_firm.inc"
 #endif
 
-static void f2_run_seq(const f1_seq *s, f1_ws *ws, f1_lanes *L, const int *list, int nlist, const int *spv) {
+/* kb vueltas de los nact carriles. En un tramo con guardas, los carriles con algún suceso se rehacen desde los
+ * huecos del comienzo de la tanda con el intérprete sobre el código plano de esas vueltas (el de cada bloque tal
+ * como está escrito): mismo resultado que sin tramo. */
+static void f2_vueltas(const bp_ps_prog *prog, const f1_seq *s, f1_ws *ws, f1_lanes *L, int nact, uint64_t kb,
+                       uint8_t *fired, const int *spv) {
+    double *reg = ws->reg;
+    if (!s->guardas) {
+#if defined(KRIPTA_R2_JIT) && BP_PS_HAVE_JIT_A64
+        if (r2_jit_vueltas(s, L, reg, nact, kb, fired)) return;
+#endif
+        for (uint64_t j = 0; j < kb; j++) f2_vuelta(s, L, reg, nact, fired);
+        return;
+    }
+    for (int j = 0; j < s->R; j++) {
+        memcpy(L->bak[j], reg + (size_t)j * F1_L, (size_t)nact * sizeof(double));
+        memcpy(L->bakf[j], L->flg[j], (size_t)nact);
+    }
+    memset(L->ev, 0, (size_t)nact);
+    for (uint64_t j = 0; j < kb; j++) f2_vuelta(s, L, reg, nact, fired);
+    for (int l = 0; l < nact; l++) {
+        if (!L->ev[l]) continue;
+        int px = L->px[l], sp = spv[px];
+        double *stk = ws->stk + (size_t)px * BP_PS_STACK_MAX;
+        uint8_t *isb = ws->isb + (size_t)px * BP_PS_STACK_MAX;
+        for (int j = 0; j < s->R; j++) {
+            stk[sp - 1 - j] = L->bak[j][l];
+            isb[sp - 1 - j] = L->bakf[j][l];
+        }
+        uint64_t v0 = s->reps - (L->endg[l] - L->g);
+        uint64_t v1 = (v0 + kb < s->reps) ? v0 + kb : s->reps;
+        f1_exec_core(prog, s->vpc[v0], s->vpc[v1], stk, isb, &sp, false);
+        for (int j = 0; j < s->R; j++) {
+            reg[(size_t)j * F1_L + l] = stk[sp - 1 - j];
+            L->flg[j][l] = isb[sp - 1 - j];
+        }
+        fired[l] = 1;
+        L->sus[l] = 1;
+    }
+}
+
+static void f2_run_seq(const bp_ps_prog *prog, const f1_seq *s, f1_ws *ws, f1_lanes *L, const int *list, int nlist,
+                       const int *spv) {
     double *reg = ws->reg;
     for (int c = 0; c < s->n_consts; c++) {
         double v = s->consts[c];
@@ -1102,7 +1177,7 @@ static void f2_run_seq(const f1_seq *s, f1_ws *ws, f1_lanes *L, const int *list,
         while (a < nlist) {
             int cn = (nlist - a < F1_L) ? nlist - a : F1_L;
             for (int l = 0; l < cn; l++) f2_lane_load(s, L, ws, l, list[a + l], spv, NULL);
-            f2_vuelta(s, L, reg, cn, fired);
+            f2_vueltas(prog, s, ws, L, cn, 1, fired, spv);
             f2_cierre(s, L, reg, cn, 1, fired, fin);
             int nf = 0;
             for (int l = 0; l < cn; l++) {
@@ -1140,10 +1215,7 @@ static void f2_run_seq(const f1_seq *s, f1_ws *ws, f1_lanes *L, const int *list,
             kb = dl < kb ? dl : kb;
         }
         if (kb == 0) kb = 1;
-#if defined(KRIPTA_R2_JIT) && BP_PS_HAVE_JIT_A64
-        if (!r2_jit_vueltas(s, L, reg, nact, kb, fired))
-#endif
-        for (uint64_t j = 0; j < kb; j++) f2_vuelta(s, L, reg, nact, fired);
+        f2_vueltas(prog, s, ws, L, nact, kb, fired, spv);
         if (f2_cierre(s, L, reg, nact, kb, fired, fin) == 0) continue;
         for (int l = nact - 1; l >= 0; l--) {
             if (!fin[l]) continue;
@@ -1165,6 +1237,8 @@ static bool f1_ws_regs(f1_ws *ws, int n_regs) {
     if (n_regs <= ws->cap_regs) return true;
     double *n = (double *)realloc(ws->reg, (size_t)n_regs * F1_L * sizeof(double));
     if (!n) return false;
+    /* a cero: las guardas pueden leer registros que la unidad no calculó en ese carril (ver f2_guardas) */
+    memset(n + (size_t)ws->cap_regs * F1_L, 0, (size_t)(n_regs - ws->cap_regs) * F1_L * sizeof(double));
     ws->reg = n;
     ws->cap_regs = n_regs;
     return true;
@@ -1193,7 +1267,7 @@ static bool f1_eval_batch(const bp_ps_func *fn, int n, const double *uin, const 
                 isb[sp] = 0;
                 sp++;
             }
-            pcv[i] = f1_exec_core(prog, 0, stk, isb, &sp, true);
+            pcv[i] = f1_exec_core(prog, 0, prog->code_len, stk, isb, &sp, true);
             spv[i] = sp;
         }
         for (;;) {
@@ -1203,11 +1277,11 @@ static bool f1_eval_batch(const bp_ps_func *fn, int n, const double *uin, const 
             int k = 0;
             for (int i = 0; i < cn; i++) if (pcv[i] == pmin) list[k++] = i;
             const f1_seq *s = &prog->f1_seqs[prog->code[pmin].u.repeat_idx];
-            f2_run_seq(s, ws, L, list, k, spv);
+            f2_run_seq(prog, s, ws, L, list, k, spv);
             for (int q = 0; q < k; q++) {
                 int i = list[q];
                 int sp = spv[i];
-                pcv[i] = f1_exec_core(prog, s->skip, ws->stk + (size_t)i * BP_PS_STACK_MAX,
+                pcv[i] = f1_exec_core(prog, s->skip, prog->code_len, ws->stk + (size_t)i * BP_PS_STACK_MAX,
                                       ws->isb + (size_t)i * BP_PS_STACK_MAX, &sp, true);
                 spv[i] = sp;
             }

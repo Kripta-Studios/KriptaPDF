@@ -23,6 +23,7 @@ typedef struct f1_out {
     int16_t src;        /* kind 0: registro con el valor; kind 1: hueco de origen */
     uint8_t kind;
     uint8_t flag;       /* kind 0: bandera de booleano del resultado */
+    uint8_t cero;       /* kind 0: guarda de cero (ver f1_strict_*) */
 } f1_out;
 
 typedef struct f1_unit {
@@ -38,6 +39,8 @@ typedef struct f1_unit {
     uint8_t tr_cos[2];
     int n_out;
     f1_out out[BP_PS_SLOT_MAX];
+    int n_nan;                      /* guardas NaN: registros que no pueden ser NaN */
+    int16_t nan_reg[F1_GUARDAS_MAX];
     uint8_t cnt_on[BP_PS_SLOT_MAX]; /* por contador */
     double cnt_delta[BP_PS_SLOT_MAX];
 } f1_unit;
@@ -57,6 +60,8 @@ typedef struct f1_seq {
     double cnt_step[BP_PS_SLOT_MAX];
     bool cnt_int[BP_PS_SLOT_MAX];
     int skip;
+    bool guardas;                   /* alguna unidad tiene guardas */
+    int *vpc;                       /* código plano: comienzo de cada vuelta (reps + 1) */
     int kp2_estado;                 /* KP2_FIRM: 0 sin probar, 2 en autoprueba, 1 núcleo en flujo verificado, -1 no encaja */
 #if defined(KRIPTA_R2_JIT) && BP_PS_HAVE_JIT_A64
     void *r2_jit;                   /* R2_JIT (kripta_f1_exec.inc): vueltas compiladas, o NULL */
@@ -86,6 +91,7 @@ static void f1_free_seqs(bp_ps_prog *p) {
         free(p->f1_seqs[i].consts);
         free(p->f1_seqs[i].insns);
         free(p->f1_seqs[i].u);
+        free(p->f1_seqs[i].vpc);
     }
     free(p->f1_seqs);
     p->f1_seqs = NULL;
@@ -156,13 +162,77 @@ alto:
     return true;
 }
 
-/* Resumen estricto de un bloque: condición [cs,ce) y cuerpo items[p]. */
+/* Guardas de cero: -(p + -q) y -p + q (el nodo de f1_cero) solo difieren en el signo de un resultado cero.
+ * Esa diferencia sigue siendo solo de signo de cero tras -, +, *, / (numerador), sqrt, sin, floor, ceiling,
+ * truncate y select (valores), y desaparece en abs, cos, round, cvi, idiv, mod, ln, log, / (divisor) y las
+ * comparaciones (+0 = -0; las de PostScript no la ven). Un hueco de salida que la arrastra lleva guarda: si sale
+ * cero, el ejecutor rehace la vuelta. En exp y atan sí se vería (pow(-0, -1) = -inf; atan(0, -0) = 180): no se
+ * admite. Devuelve 1 si el valor de id puede llevar el signo cambiado; *mal si llega a exp o atan. */
+static int f1_cero_visita(const sym_dag *d, int id, uint8_t *est, bool *mal, int prof) {
+    if (id < 0 || *mal) return 0;
+    if (est[id]) return est[id] - 1;
+    if (prof > 4096) { *mal = true; return 0; }
+    const dag_node *n = &d->nodes[id];
+    int t = 0;
+    for (int k = 0; k < d->f1_n_cero; k++) t |= d->f1_cero[k] == id;
+    if (n->op != DAG_CONST && n->op != DAG_SLOT) {
+        int ta = f1_cero_visita(d, n->a, est, mal, prof + 1);
+        int tb = (n->op >= DAG_ADD && n->op <= DAG_SELECT && n->op != DAG_LNOT) ? f1_cero_visita(d, n->b, est, mal, prof + 1) : 0;
+        int tc = (n->op == DAG_SELECT) ? f1_cero_visita(d, n->c, est, mal, prof + 1) : 0;
+        switch (n->op) {
+            case DAG_NEG: case DAG_SQRT: case DAG_SIN: case DAG_FLOOR: case DAG_CEIL: case DAG_TRUNC:
+                t |= ta; break;
+            case DAG_ADD: case DAG_MUL:
+                t |= ta | tb; break;
+            case DAG_DIV:
+                t |= ta; break;
+            case DAG_SELECT:
+                t |= tb | tc; break;
+            case DAG_ABS: case DAG_COS: case DAG_ROUND: case DAG_CVI: case DAG_IDIV: case DAG_MOD:
+            case DAG_LN: case DAG_LOG: case DAG_EQ: case DAG_LT: case DAG_LE: case DAG_LNOT:
+                break;
+            default:
+                if (ta | tb | tc) *mal = true;
+                break;
+        }
+    }
+    est[id] = (uint8_t)(t + 1);
+    return t;
+}
+
+/* Pasa las guardas del DAG al resumen; false si alguna no se puede vigilar (entonces se resume sin guardas). */
+static bool f1_guardas_resumen(const sym_dag *dag, if_summary *sum) {
+    for (int k = 0; k < dag->f1_n_nan; k++) {
+        int x = dag->f1_nan[k], dup = 0;
+        for (int i = 0; i < sum->n_nan; i++) dup |= sum->nan_nodes[i] == x;
+        if (!dup) sum->nan_nodes[sum->n_nan++] = x;
+    }
+    if (dag->f1_n_cero == 0) return true;
+    uint8_t *est = (uint8_t *)calloc((size_t)dag->len, 1);
+    if (!est) return false;
+    bool mal = false;
+    f1_cero_visita(dag, sum->cond_expr, est, &mal, 0);
+    for (int j = 0; j < sum->K; j++) {
+        if (f1_cero_visita(dag, sum->out_exprs[j], est, &mal, 0)) sum->cero_slots |= 1ull << j;
+    }
+    free(est);
+    return !mal;
+}
+
+/* Resumen estricto de un bloque: condición [cs,ce) y cuerpo items[p]. Primero con las reescrituras con guarda
+ * (así las formas equivalentes de un mismo paso dan la misma clase) y, si no se pueden vigilar, sin ellas. */
 static bool f1_summarize(sym_dag *dag, const ps_ast_node *items, int cs, int ce, int p,
                          if_summary *sum, int *low, int *high) {
-    dag->f1_strict = true;
-    dag->f1_bad = false;
-    if (!try_summarize_if(dag, items + cs, ce - cs, items[p].u.proc.items, items[p].u.proc.len, sum)) return false;
-    if (dag->f1_bad) return false;
+    for (int intento = 0; intento < 2; intento++) {
+        dag->f1_strict = true;
+        dag->f1_bad = false;
+        dag->f1_guardas = intento == 0;
+        dag->f1_n_nan = dag->f1_n_cero = 0;
+        if (!try_summarize_if(dag, items + cs, ce - cs, items[p].u.proc.items, items[p].u.proc.len, sum)) return false;
+        if (dag->f1_bad) return false;
+        if (f1_guardas_resumen(dag, sum)) break;
+        if (intento == 1) return false;
+    }
     int h = 0, lo = 0, hi = 0;
     if (!f1_sim(items + cs, ce - cs, &h, &lo, &hi) || h != 1) return false;
     if (h - 1 < lo) lo = h - 1;
@@ -201,9 +271,24 @@ typedef struct f1_cc {
     int memo_cap, memo_n;
 } f1_cc;
 
+/* Clase de un resumen; las guardas de la clase son la unión de las de sus formas. */
 static int f1_class_of(f1_cc *cc, const if_summary *s) {
     for (int i = 0; i < cc->n_cls; i++) {
-        if (summaries_equal(&cc->cls[i], s)) return i;
+        if_summary *c = &cc->cls[i];
+        if (!summaries_equal(c, s)) continue;
+        int nan[F1_GUARDAS_MAX], n = c->n_nan;
+        memcpy(nan, c->nan_nodes, sizeof nan);
+        for (int k = 0; k < s->n_nan; k++) {
+            int dup = 0;
+            for (int q = 0; q < n; q++) dup |= nan[q] == s->nan_nodes[k];
+            if (dup) continue;
+            if (n >= F1_GUARDAS_MAX) return -1;
+            nan[n++] = s->nan_nodes[k];
+        }
+        memcpy(c->nan_nodes, nan, sizeof nan);
+        c->n_nan = n;
+        c->cero_slots |= s->cero_slots;
+        return i;
     }
     if (cc->n_cls >= 4096) return -1;
     if (cc->n_cls >= cc->cap_cls) {
@@ -478,8 +563,22 @@ static int f1_build_seq(f1_cc *cc, bp_ps_prog *prog, const int *cls, int P, uint
                 o.src = (int16_t)rr;
                 o.flag = on->is_bool ? 1 : 0;
             }
+            o.cero = (uint8_t)((T[r]->cero_slots >> j) & 1u);
+            if (o.cero) sq.guardas = true;
             u->out[u->n_out++] = o;
         }
+        /* Un contador no lleva guarda (su salida la calcula el ejecutor, no el IR). */
+        for (int j = 0; ok && j < T[r]->K; j++) if (counter[j] && ((T[r]->cero_slots >> j) & 1u)) ok = false;
+        for (int g = 0; ok && g < T[r]->n_nan; g++) {
+            int rg = b.node_reg[T[r]->nan_nodes[g]];
+            if (rg < 0 || (rg >= R && rg < R + b.n_consts)) continue;   /* no se usa en la unidad, o constante */
+            u->nan_reg[u->n_nan++] = (int16_t)rg;
+            sq.guardas = true;
+        }
+        /* El filtro sc descarta un carril sin calcular la condición si |pn| <= c, pero el otro factor puede ser NaN
+         * (sin de un infinito) y entonces la guarda no se vería: con guardas NaN, la condición se calcula siempre.
+         * Con n_tr no hace falta: el filtro solo descarta ángulos finitos (senos finitos). */
+        if (u->n_nan > 0 && u->sc && !u->n_tr) { u->sc = false; u->pre1 = u->post1; }
         u->body1 = b.n_insns;
         if (b.next_reg >= BP_PS_IR_REGS_MAX) ok = false;
     }
@@ -616,11 +715,18 @@ static bp_ps_prog *f1_compile(const ps_ast_node *root) {
             }
             for (int q = pc->s; ok && q < pc->cs; q++) ok = emit_straight_item(prog, &items[q]);
             int idx = ok ? f1_build_seq(&cc, prog, cl, P, (uint64_t)(n / P), lo, hi) : -1;
-            if (idx >= 0) ok = bc_emit(prog, (bc_insn){BC_REPEAT_SEQ, {.repeat_idx = idx}});
+            int *vpc = NULL;
+            if (idx >= 0) {
+                vpc = (int *)malloc((size_t)(n / P + 1) * sizeof(int));
+                ok = vpc && bc_emit(prog, (bc_insn){BC_REPEAT_SEQ, {.repeat_idx = idx}});
+            }
             for (int q = 0; ok && q < n; q++) {
                 const f1_piece *u = &pcs[k + q];
+                if (vpc && q % P == 0) vpc[q / P] = prog->code_len;
                 ok = f1_plain(prog, items + u->cs, u->e - u->cs, 0);
             }
+            if (vpc) vpc[n / P] = prog->code_len;
+            if (idx >= 0) prog->f1_seqs[idx].vpc = vpc;
             if (ok && idx >= 0) prog->f1_seqs[idx].skip = prog->code_len;
             k += n;
             continue;
