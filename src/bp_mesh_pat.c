@@ -3111,6 +3111,12 @@ typedef struct bp_pat_op {
     bp_pat_subpath *subs;
     int n_subs;
     bool even_odd;
+    /* Relleno de polígono: sus aristas (x0, y0, x1, y1) por franjas horizontales de [ay0, ay1]
+     * (bp_pat_poly_franjas); la franja k tiene las aristas [franja[k], franja[k + 1]). */
+    const double *aristas;
+    const int *franja;
+    int n_franjas;
+    double ay0, ay1, inv_alto;
 } bp_pat_op;
 
 typedef struct bp_pat_frect {
@@ -3482,6 +3488,112 @@ typedef struct bp_pat_operand {
 static bp_pat_node *bp_parse_pattern_node(bp_doc *doc, bp_arena *arena, const bp_val *pat_stm,
                                           bp_pat_cache *cache, int depth);
 
+/* Franja de v en [ay0, ay1] (o una vecina: las aristas se guardan también en las franjas de al lado). */
+static inline int bp_pat_franja_de(const bp_pat_op *op, double v) {
+    if (op->n_franjas == 1) return 0;
+    int k = (int)((v - op->ay0) * op->inv_alto);
+    return k < op->n_franjas - 1 ? k : op->n_franjas - 1;
+}
+
+#define BP_PAT_FRANJAS_MAX 256
+
+/* Franjas [k0, k1] en las que se guarda la arista a-b: las de sus extremos y una más a cada lado, por si
+ * el redondeo de bp_pat_franja_de cae al otro lado de un borde. */
+static inline void bp_pat_arista_franjas(const bp_pat_op *op, bp_pt a, bp_pt b, int *k0, int *k1) {
+    double lo = a.y < b.y ? a.y : b.y, hi = a.y < b.y ? b.y : a.y;
+    if (op->n_franjas > 1 && !(lo >= op->ay0 && hi <= op->ay1)) { /* y NaN: nunca cuenta */
+        *k0 = 0;
+        *k1 = -1;
+        return;
+    }
+    *k0 = bp_pat_franja_de(op, lo) - 1;
+    *k1 = bp_pat_franja_de(op, hi) + 1;
+    if (*k0 < 0) *k0 = 0;
+    if (*k1 > op->n_franjas - 1) *k1 = op->n_franjas - 1;
+}
+
+/* Cuenta en n[k + 1] las aristas de la franja k (n tiene n_franjas + 1 enteros a cero); da el total. */
+static size_t bp_pat_franjas_contar(const bp_pat_op *op, int *n) {
+    size_t total = 0;
+    for (int s = 0; s < op->n_subs; s++) {
+        const bp_pat_subpath sub = op->subs[s];
+        if (sub.count < 3) continue;
+        for (int i = 0; i < sub.count; i++) {
+            int k0, k1;
+            bp_pat_arista_franjas(op, op->pts[sub.start + i], op->pts[sub.start + (i + 1) % sub.count], &k0, &k1);
+            for (int k = k0; k <= k1; k++) n[k + 1]++;
+            total += (size_t)(k1 - k0 + 1);
+        }
+    }
+    return total;
+}
+
+/* Reparte las aristas que cuenta bp_pat_point_in_poly (las de subcaminos de 3 o más puntos, con la de
+ * cierre) en franjas horizontales: una arista solo cambia el número de vueltas en las v de
+ * [min(y0, y1), max(y0, y1)), así que basta mirar las de la franja de v. Si las copias pasan de 16 por
+ * arista, una sola franja. Falso sin memoria. */
+static bool bp_pat_poly_franjas(bp_pat_op *op, bp_arena *arena) {
+    int ne = 0;
+    bool hay = false;
+    double ay0 = 0.0, ay1 = 0.0;
+    for (int s = 0; s < op->n_subs; s++) {
+        const bp_pat_subpath sub = op->subs[s];
+        if (sub.count < 3) continue;
+        ne += sub.count;
+        for (int i = 0; i < sub.count; i++) {
+            double y = op->pts[sub.start + i].y;
+            if (y != y) continue;
+            if (!hay || y < ay0) ay0 = y;
+            if (!hay || y > ay1) ay1 = y;
+            hay = true;
+        }
+    }
+    double alto = ay1 - ay0;
+    double mag = fabs(ay0) > fabs(ay1) ? fabs(ay0) : fabs(ay1);
+    int nf = ne / 2;
+    if (nf > BP_PAT_FRANJAS_MAX) nf = BP_PAT_FRANJAS_MAX;
+    if (nf < 1 || !(alto > 1e-9 * (mag + 1.0))) nf = 1;
+    op->ay0 = ay0;
+    op->ay1 = ay1;
+
+    int *franja = (int *)bp_arena_alloc(arena, (size_t)(nf + 1) * sizeof(int));
+    if (!franja) return false;
+    size_t total;
+    for (;;) {
+        op->n_franjas = nf;
+        op->inv_alto = nf > 1 ? (double)nf / alto : 0.0;
+        memset(franja, 0, (size_t)(nf + 1) * sizeof(int));
+        total = bp_pat_franjas_contar(op, franja);
+        if (nf == 1 || total <= (size_t)ne * 16u) break;
+        nf = 1;
+    }
+    double *aristas = NULL;
+    if (total > 0) {
+        aristas = (double *)bp_arena_alloc(arena, total * 4u * sizeof(double));
+        if (!aristas) return false;
+    }
+    for (int k = 0; k < nf; k++) franja[k + 1] += franja[k];
+    for (int s = 0; s < op->n_subs; s++) {
+        const bp_pat_subpath sub = op->subs[s];
+        if (sub.count < 3) continue;
+        for (int i = 0; i < sub.count; i++) {
+            const bp_pt a = op->pts[sub.start + i], b = op->pts[sub.start + (i + 1) % sub.count];
+            int k0, k1;
+            bp_pat_arista_franjas(op, a, b, &k0, &k1);
+            for (int k = k0; k <= k1; k++) {
+                double *e = aristas + (size_t)franja[k] * 4u;
+                e[0] = a.x; e[1] = a.y; e[2] = b.x; e[3] = b.y;
+                franja[k]++;
+            }
+        }
+    }
+    for (int k = nf; k > 0; k--) franja[k] = franja[k - 1];
+    franja[0] = 0;
+    op->aristas = aristas;
+    op->franja = franja;
+    return true;
+}
+
 static void bp_emit_pat_fill(bp_pat_node *node, bp_arena *arena, const bp_pat_path *path,
                              const bp_pat_gstate *gs, bool even_odd) {
     if (path->sub_len == 0 || path->pt_len == 0) return;
@@ -3562,6 +3674,7 @@ static void bp_emit_pat_fill(bp_pat_node *node, bp_arena *arena, const bp_pat_pa
         if (op.pts[i].y > ymax) ymax = op.pts[i].y;
     }
     op.x0 = xmin; op.y0 = ymin; op.x1 = xmax; op.y1 = ymax;
+    if (!bp_pat_poly_franjas(&op, arena)) return;
 
     if (gs->fill_is_pat && gs->fill_pat) {
         op.kind = BP_PAT_OP_POLY_PAT;
@@ -3644,23 +3757,22 @@ static void bp_emit_pat_stroke(bp_pat_node *node, bp_arena *arena, const bp_pat_
     bp_pat_node_push_op(node, arena, &op);
 }
 
+/* Fuera de [ay0, ay1] ninguna arista cuenta (y con v NaN tampoco). */
 static inline bool bp_pat_point_in_poly(const bp_pat_op *op, double u, double v) {
+    if (!(v >= op->ay0 && v <= op->ay1)) return false;
+    int k = bp_pat_franja_de(op, v);
     int winding = 0;
-    for (int s = 0; s < op->n_subs; s++) {
-        const bp_pat_subpath sub = op->subs[s];
-        if (sub.count < 3) continue;
-        for (int i = 0; i < sub.count; i++) {
-            int j = (i + 1) % sub.count;
-            double x0 = op->pts[sub.start + i].x, y0 = op->pts[sub.start + i].y;
-            double x1 = op->pts[sub.start + j].x, y1 = op->pts[sub.start + j].y;
-            if (y0 <= v) {
-                if (y1 > v) {
-                    if ((x1 - x0) * (v - y0) - (u - x0) * (y1 - y0) > 0.0) winding++;
-                }
-            } else {
-                if (y1 <= v) {
-                    if ((x1 - x0) * (v - y0) - (u - x0) * (y1 - y0) < 0.0) winding--;
-                }
+    for (int e = op->franja[k]; e < op->franja[k + 1]; e++) {
+        const double *a = op->aristas + (size_t)e * 4u;
+        double x0 = a[0], y0 = a[1];
+        double x1 = a[2], y1 = a[3];
+        if (y0 <= v) {
+            if (y1 > v) {
+                if ((x1 - x0) * (v - y0) - (u - x0) * (y1 - y0) > 0.0) winding++;
+            }
+        } else {
+            if (y1 <= v) {
+                if ((x1 - x0) * (v - y0) - (u - x0) * (y1 - y0) < 0.0) winding--;
             }
         }
     }
