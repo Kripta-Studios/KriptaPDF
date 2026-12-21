@@ -2,11 +2,11 @@
 /* kripta_a2.inc (Kripta Studios, 2026-12-19): dos normalizaciones exactas del camino general.
  *
  * 1. Bézier recta. Una cúbica cuyos puntos de control están a menos de A2_TOL (1e-9 por coordenada) de sus
- *    extremos (P1 junto a P0 y P2 junto a P3; en `v` P1 es P0 y en `y` P2 es P3) la aplana bp_path_cubic en la
- *    profundidad 0 con un único bp_path_line(x3, y3): sus dos distancias a la cuerda son < 4e-9 y la planitud
- *    nunca baja de 1e-6 (se acota en [1e-6, 100]). Así que es exactamente `x3 y3 l`, sea cual sea la CTM, y se
+ *    extremos (P1 junto a P0 y P2 junto a P3; en `v` P1 es P0 y en `y` P2 es P3) la aplana bp_path_cubic con un
+ *    único bp_path_line(x3, y3): sus dos distancias a la cuerda son < 4e-9 (cubica_plana) y la planitud nunca baja
+ *    de 1e-6 (se acota en [1e-6, 100]). Así que es exactamente `x3 y3 l`, sea cual sea la CTM, y se
  *    trata como tal (entra en el escalonado, en el polígono diminuto y en POLY_FILL como cualquier `l`).
- *    Coordenadas acotadas (|v| < 1e8) para que el redondeo de pt_to_seg_dist quede muy por debajo de 1e-6.
+ *    Coordenadas acotadas (|v| < 1e8) para que el redondeo de cubica_plana quede muy por debajo de 1e-6.
  * 2. Vértices colineales. En un subpath cerrado de 5 a 16 vértices, un vértice estrictamente entre sus dos
  *    vecinos sobre la misma vertical u horizontal (con la tolerancia de 1e-9 de la detección de rectángulos de K0)
  *    no cambia ni el relleno ni el trazo (une dos tramos de la misma recta, sin giro). Se quitan; si queda un

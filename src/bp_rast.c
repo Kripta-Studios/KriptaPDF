@@ -105,24 +105,80 @@ void bp_path_free(bp_path *p) {
     memset(p, 0, sizeof(*p));
 }
 
-typedef struct bp_cubic_frame {
-    double x0, y0, x1, y1, x2, y2, x3, y3;
-    int depth;
-} bp_cubic_frame;
-
-static double pt_to_seg_dist(double px, double py,
-                             double ax, double ay, double bx, double by,
-                             double ux, double uy, double len) {
-    double vx = px - ax;
-    double vy = py - ay;
-    double proj = vx * ux + vy * uy;
-    if (proj < 0.0) return hypot(vx, vy);
-    if (proj > len) return hypot(px - bx, py - by);
-    return fabs(vx * uy - vy * ux);
+/* ¿Quedan P1 y P2 a no más de f de la cuerda P0-P3 (el segmento)? Entonces toda la curva, que está en la envolvente
+ * convexa de sus puntos de control, también, y basta un tramo. Sin raíces: se comparan cuadrados. */
+static bool cubica_plana(double x0, double y0, double x1, double y1, double x2, double y2, double x3, double y3,
+                         double f) {
+    double dx = x3 - x0, dy = y3 - y0, l2 = dx * dx + dy * dy, f2 = f * f;
+    const double px[2] = {x1, x2}, py[2] = {y1, y2};
+    for (int k = 0; k < 2; k++) {
+        double vx = px[k] - x0, vy = py[k] - y0, pr = vx * dx + vy * dy, d2;
+        if (!(l2 >= 1e-18) || pr <= 0.0) {
+            d2 = vx * vx + vy * vy;
+        } else if (pr >= l2) {
+            double wx = px[k] - x3, wy = py[k] - y3;
+            d2 = wx * wx + wy * wy;
+        } else {
+            double cr = vx * dy - vy * dx;
+            if (!(cr * cr <= f2 * l2)) return false;
+            continue;
+        }
+        if (!(d2 <= f2)) return false;
+    }
+    return true;
 }
 
-void bp_path_cubic(bp_path *p, double x1, double y1, double x2, double y2,
-                   double x3, double y3, double flatness) {
+/* Cotas de un eje para que la poligonal sea monótona donde la curva lo es: si a <= b <= c <= d, la coordenada crece
+ * con t (propiedad de Bernstein) y cada vértice queda entre el anterior y el final; al revés si decrece. */
+typedef struct cubica_cota {
+    double lo, hi;
+    int dir; /* 1 crece, -1 decrece, 0 ninguna de las dos */
+} cubica_cota;
+
+static inline cubica_cota cubica_cota_de(double a, double b, double c, double d) {
+    cubica_cota k = {-INFINITY, INFINITY, 0};
+    if (a <= b && b <= c && c <= d) k = (cubica_cota){a, d, 1};
+    else if (a >= b && b >= c && c >= d) k = (cubica_cota){d, a, -1};
+    return k;
+}
+
+static inline double cubica_acotar(cubica_cota *k, double v) {
+    v = fmin(fmax(v, k->lo), k->hi);
+    if (k->dir > 0) k->lo = v;
+    if (k->dir < 0) k->hi = v;
+    return v;
+}
+
+/* ¿Va la curva al revés de su sentido canónico? Se aplana siempre desde el extremo con (x, y, control vecino) menor
+ * en orden lexicográfico, así que la misma curva recorrida en los dos sentidos hace las mismas cuentas. */
+static inline bool cubica_al_reves(double x0, double y0, double x1, double y1, double x2, double y2, double x3,
+                                   double y3) {
+    if (x3 != x0) return x3 < x0;
+    if (y3 != y0) return y3 < y0;
+    if (x2 != x1) return x2 < x1;
+    return y2 < y1;
+}
+
+/* Cúbica de Bézier del punto actual P0 a P3 en n tramos de igual paso en t.
+ *
+ * Número de tramos. Cota de Wang: la poligonal de los puntos B(i/n) dista de la curva a lo sumo 3·2/8 · M / n², con
+ * M = max(|P0 − 2P1 + P2|, |P1 − 2P2 + P3|), en cualquier cúbica (bucles y cúspides incluidos). Con
+ * n = ceil(sqrt(0,75 M / flatness)) el error no pasa de `flatness` (unidades de la ruta). Si P1 y P2 ya están a no
+ * más de `flatness` de la cuerda (cubica_plana), un solo tramo: así una Bézier recta es exactamente `x3 y3 l` (A2 y
+ * OV2 lo dan por hecho). Tope de BP_CUBICA_MAX_TRAMOS, como la antigua profundidad 10; por encima, el error crece
+ * como M / n² (curvas de cientos de miles de píxeles, casi siempre fuera de la página). Con coordenadas no finitas,
+ * un tramo hasta P3.
+ *
+ * Vértices interiores. La poligonal inscrita queda toda del lado cóncavo y pierde área de forma sistemática. Cada
+ * vértice interior se mueve a B(t) − h²/12 · B''(t) (h = 1/n): con B'' casi constante en un tramo, el área entre la
+ * curva y la poligonal se anula (la flecha de la cuerda es h²|B''|/8 y su segmento mide 2/3 de flecha por cuerda), y
+ * el error máximo baja de h²|B''|/8 a h²|B''|/12. La cota de Wang sigue valiendo: lo que se añade es a lo sumo
+ * (1/12)(6M)h² más el cambio de B'' en un tramo, (1/12)(12M)h³, y 0,5 M h² + M h³ <= 0,75 M h² si n >= 4; con
+ * n < 4 no se mueve nada. P0 y P3 no se mueven, así que las uniones con otros tramos no cambian.
+ *
+ * Exactitud. La misma curva recorrida al revés da los mismos puntos en orden inverso (cubica_al_reves). Cada eje en
+ * que el polígono de control es monótono da vértices monótonos (cubica_cota). */
+void bp_path_cubic(bp_path *p, double x1, double y1, double x2, double y2, double x3, double y3, double flatness) {
     if (!p->has_cur || p->sub_len == 0) {
         bp_path_move(p, x3, y3);
         return;
@@ -130,57 +186,55 @@ void bp_path_cubic(bp_path *p, double x1, double y1, double x2, double y2,
     if (BP_SUB_CLOSED(&p->subs[p->sub_len - 1])) {
         bp_path_move(p, p->cur_x, p->cur_y);
     }
-    if (flatness <= 0.0) flatness = 0.25;
-
-    bp_cubic_frame stack[64];
-    int sp = 0;
-    stack[sp++] = (bp_cubic_frame){p->cur_x, p->cur_y, x1, y1, x2, y2, x3, y3, 0};
-
-    while (sp > 0) {
-        bp_cubic_frame f = stack[--sp];
-        bool flat = (f.depth >= 10);
-        if (!flat) {
-            double dx = f.x3 - f.x0;
-            double dy = f.y3 - f.y0;
-            double d2 = dx * dx + dy * dy;
-            double dist1, dist2;
-            if (d2 < 1e-18) {
-                dist1 = hypot(f.x1 - f.x0, f.y1 - f.y0);
-                dist2 = hypot(f.x2 - f.x0, f.y2 - f.y0);
-            } else {
-                double len = sqrt(d2);
-                double inv_len = 1.0 / len;
-                double ux = dx * inv_len;
-                double uy = dy * inv_len;
-                dist1 = pt_to_seg_dist(f.x1, f.y1, f.x0, f.y0, f.x3, f.y3, ux, uy, len);
-                dist2 = pt_to_seg_dist(f.x2, f.y2, f.x0, f.y0, f.x3, f.y3, ux, uy, len);
-            }
-            if (dist1 <= flatness && dist2 <= flatness) {
-                flat = true;
-            }
-        }
-
-        if (flat || sp + 2 > 64) {
-            bp_path_line(p, f.x3, f.y3);
-        } else {
-            double x01 = 0.5 * (f.x0 + f.x1);
-            double y01 = 0.5 * (f.y0 + f.y1);
-            double x12 = 0.5 * (f.x1 + f.x2);
-            double y12 = 0.5 * (f.y1 + f.y2);
-            double x23 = 0.5 * (f.x2 + f.x3);
-            double y23 = 0.5 * (f.y2 + f.y3);
-            double x012 = 0.5 * (x01 + x12);
-            double y012 = 0.5 * (y01 + y12);
-            double x123 = 0.5 * (x12 + x23);
-            double y123 = 0.5 * (y12 + y23);
-            double xm = 0.5 * (x012 + x123);
-            double ym = 0.5 * (y012 + y123);
-
-            /* Push right half first so left half is popped and emitted first */
-            stack[sp++] = (bp_cubic_frame){xm, ym, x123, y123, x23, y23, f.x3, f.y3, f.depth + 1};
-            stack[sp++] = (bp_cubic_frame){f.x0, f.y0, x01, y01, x012, y012, xm, ym, f.depth + 1};
-        }
+    if (!(flatness > 0.0)) flatness = 0.25;
+    double ex = x3, ey = y3;
+    double x0 = p->cur_x, y0 = p->cur_y;
+    bool rev = cubica_al_reves(x0, y0, x1, y1, x2, y2, x3, y3);
+    if (rev) {
+        double t;
+        t = x0; x0 = x3; x3 = t;
+        t = y0; y0 = y3; y3 = t;
+        t = x1; x1 = x2; x2 = t;
+        t = y1; y1 = y2; y2 = t;
     }
+    double ax = (x0 + x2) - 2.0 * x1, ay = (y0 + y2) - 2.0 * y1;
+    double bx = (x1 + x3) - 2.0 * x2, by = (y1 + y3) - 2.0 * y2;
+    double q = 0.75 * sqrt(fmax(ax * ax + ay * ay, bx * bx + by * by)) / flatness;
+    int n;
+    if (isnan(q) || q <= 1.0 || cubica_plana(x0, y0, x1, y1, x2, y2, x3, y3, flatness)) {
+        n = 1;
+    } else if (q < (double)BP_CUBICA_MAX_TRAMOS * BP_CUBICA_MAX_TRAMOS) {
+        n = (int)ceil(sqrt(q));
+    } else {
+        n = isfinite(q) ? BP_CUBICA_MAX_TRAMOS : 1;
+    }
+    if (n == 1) {
+        bp_path_line(p, ex, ey);
+        return;
+    }
+    if (p->pt_len + n > p->pt_cap && !bp_path_grow_pts(p, n)) return;
+
+    double h = 1.0 / n;
+    /* V(t) = B(t) − h²/12 · B''(t), con B''(t) = 6((1 − t) a + t b): V(t) = c0 + t (c1 + t (c2 + t c3)) */
+    double k = n >= 4 ? 0.5 * h * h : 0.0;
+    double c0x = x0 - k * ax, c0y = y0 - k * ay;
+    double c1x = 3.0 * (x1 - x0) - k * (bx - ax), c1y = 3.0 * (y1 - y0) - k * (by - ay);
+    double c2x = 3.0 * ax, c2y = 3.0 * ay;
+    double c3x = (x3 - x0) + 3.0 * (x1 - x2), c3y = (y3 - y0) + 3.0 * (y1 - y2);
+    cubica_cota kx = cubica_cota_de(x0, x1, x2, x3), ky = cubica_cota_de(y0, y1, y2, y3);
+    bp_pt *d = p->pts + p->pt_len;
+    for (int i = 1; i < n; i++) {
+        double t = i * h;
+        bp_pt *o = &d[rev ? n - 1 - i : i - 1];
+        o->x = cubica_acotar(&kx, c0x + t * (c1x + t * (c2x + t * c3x)));
+        o->y = cubica_acotar(&ky, c0y + t * (c1y + t * (c2y + t * c3y)));
+    }
+    d[n - 1].x = ex;
+    d[n - 1].y = ey;
+    p->pt_len += n;
+    p->subs[p->sub_len - 1].count_closed += (uint32_t)n;
+    p->cur_x = ex;
+    p->cur_y = ey;
 }
 
 /* ============================================================================

@@ -741,6 +741,8 @@ void bp_path_free(bp_path *p);
 bool bp_path_grow_pts(bp_path *p, int extra);
 bool bp_path_grow_subs(bp_path *p, int extra);
 void bp_path_cubic(bp_path *p, double x1, double y1, double x2, double y2, double x3, double y3, double flatness);
+/* Tope de tramos por cúbica en bp_path_cubic. */
+#define BP_CUBICA_MAX_TRAMOS 1024
 
 static inline void bp_path_move(bp_path *p, double x, double y) {
     if (p->sub_len > 0) {
