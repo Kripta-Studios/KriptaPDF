@@ -2246,12 +2246,26 @@ static bool emit_ifelse(bp_ps_prog *prog, const ps_ast_node *tproc, const ps_ast
     return true;
 }
 
-/* Flatten empty-branch ifelse patterns in a temporary item array */
+/* «{} {cuerpo} ifelse» o «{cuerpo} {} ifelse» en items[i..i+2]: lo que reescribe normalize_proc_items. */
+static bool is_empty_branch_ifelse(const ps_ast_node *src, int src_len, int i) {
+    return i + 2 < src_len && src[i].kind == PS_AST_PROC && src[i + 1].kind == PS_AST_PROC &&
+           src[i + 2].kind == PS_AST_OP && src[i + 2].u.op == PS_OP_IFELSE &&
+           (src[i].u.proc.len == 0 || src[i + 1].u.proc.len == 0);
+}
+
+/* Aplana los ifelse con una rama vacía en una copia temporal de los items. Si no hay ninguno,
+ * *out_items queda en NULL y se usan los de origen: la copia solo tocaría memoria nueva. */
 static bool normalize_proc_items(const ps_ast_node *src, int src_len, ps_ast_node **out_items, int *out_len) {
+    *out_items = NULL;
+    *out_len = src_len;
+    int first = 0;
+    while (first < src_len && !is_empty_branch_ifelse(src, src_len, first)) first++;
+    if (first >= src_len) return true;
     ps_ast_node *arr = (ps_ast_node *)malloc((size_t)(src_len * 2 + 1) * sizeof(ps_ast_node));
     if (!arr) return false;
-    int len = 0;
-    for (int i = 0; i < src_len; i++) {
+    memcpy(arr, src, (size_t)first * sizeof(ps_ast_node));
+    int len = first;
+    for (int i = first; i < src_len; i++) {
         if (i + 2 < src_len &&
             src[i].kind == PS_AST_PROC &&
             src[i + 1].kind == PS_AST_PROC &&
@@ -2388,9 +2402,10 @@ typedef struct if_match_memo {
 
 static bool compile_proc_items(bp_ps_prog *prog, const ps_ast_node *raw_items, int raw_len, int depth) {
     if (depth > 64) return false;
-    ps_ast_node *items = NULL;
+    ps_ast_node *norm = NULL;
     int len = 0;
-    if (!normalize_proc_items(raw_items, raw_len, &items, &len)) return false;
+    if (!normalize_proc_items(raw_items, raw_len, &norm, &len)) return false;
+    const ps_ast_node *items = norm ? norm : raw_items;
 
     int cur = 0;
     while (cur < len) {
@@ -2400,7 +2415,7 @@ static bool compile_proc_items(bp_ps_prog *prog, const ps_ast_node *raw_items, i
 
         if (p0 >= len) {
             for (int k = cur; k < len; k++) {
-                if (!emit_straight_item(prog, &items[k])) { free(items); return false; }
+                if (!emit_straight_item(prog, &items[k])) { free(norm); return false; }
             }
             cur = len;
             break;
@@ -2413,16 +2428,16 @@ static bool compile_proc_items(bp_ps_prog *prog, const ps_ast_node *raw_items, i
         if (!is_if0) {
             /* Emit straight-line prefix, then handle ifelse or malformed proc */
             for (int k = cur; k < p0; k++) {
-                if (!emit_straight_item(prog, &items[k])) { free(items); return false; }
+                if (!emit_straight_item(prog, &items[k])) { free(norm); return false; }
             }
             if (p0 + 2 < len && items[p0].kind == PS_AST_PROC &&
                 items[p0 + 1].kind == PS_AST_PROC &&
                 items[p0 + 2].kind == PS_AST_OP && items[p0 + 2].u.op == PS_OP_IFELSE) {
-                if (!emit_ifelse(prog, &items[p0], &items[p0 + 1], depth)) { free(items); return false; }
+                if (!emit_ifelse(prog, &items[p0], &items[p0 + 1], depth)) { free(norm); return false; }
                 cur = p0 + 3;
                 continue;
             }
-            free(items);
+            free(norm);
             return false;
         }
 
@@ -2434,9 +2449,9 @@ static bool compile_proc_items(bp_ps_prog *prog, const ps_ast_node *raw_items, i
 
         if (!is_if1) {
             for (int k = cur; k < p0; k++) {
-                if (!emit_straight_item(prog, &items[k])) { free(items); return false; }
+                if (!emit_straight_item(prog, &items[k])) { free(norm); return false; }
             }
-            if (!emit_single_if(prog, &items[p0], depth)) { free(items); return false; }
+            if (!emit_single_if(prog, &items[p0], depth)) { free(norm); return false; }
             cur = p0 + 2;
             continue;
         }
@@ -2449,9 +2464,9 @@ static bool compile_proc_items(bp_ps_prog *prog, const ps_ast_node *raw_items, i
                               items[p1].u.proc.items, items[p1].u.proc.len, &sum1)) {
             dag_free(&dag);
             for (int k = cur; k < p0; k++) {
-                if (!emit_straight_item(prog, &items[k])) { free(items); return false; }
+                if (!emit_straight_item(prog, &items[k])) { free(norm); return false; }
             }
-            if (!emit_single_if(prog, &items[p0], depth)) { free(items); return false; }
+            if (!emit_single_if(prog, &items[p0], depth)) { free(norm); return false; }
             cur = p0 + 2;
             continue;
         }
@@ -2477,16 +2492,16 @@ static bool compile_proc_items(bp_ps_prog *prog, const ps_ast_node *raw_items, i
             /* if_0 doesn't match if_1; emit if_0 normally and advance to p0+2 so if_1 can match if_2! */
             dag_free(&dag);
             for (int k = cur; k < p0; k++) {
-                if (!emit_straight_item(prog, &items[k])) { free(items); return false; }
+                if (!emit_straight_item(prog, &items[k])) { free(norm); return false; }
             }
-            if (!emit_single_if(prog, &items[p0], depth)) { free(items); return false; }
+            if (!emit_single_if(prog, &items[p0], depth)) { free(norm); return false; }
             cur = p0 + 2;
             continue;
         }
 
         /* Both if_0 and if_1 matched! Emit setup [cur .. split_c - 1] */
         for (int k = cur; k < split_c; k++) {
-            if (!emit_straight_item(prog, &items[k])) { dag_free(&dag); free(items); return false; }
+            if (!emit_straight_item(prog, &items[k])) { dag_free(&dag); free(norm); return false; }
         }
 
         uint64_t rep_count = 2;
@@ -2560,7 +2575,7 @@ static bool compile_proc_items(bp_ps_prog *prog, const ps_ast_node *raw_items, i
                     free(rinfo.consts);
                     free(rinfo.insns);
                     dag_free(&dag);
-                    free(items);
+                    free(norm);
                     return false;
                 }
                 prog->repeats = nr;
@@ -2571,7 +2586,7 @@ static bool compile_proc_items(bp_ps_prog *prog, const ps_ast_node *raw_items, i
             bc_insn rbc = {BC_REPEAT_IF, {.repeat_idx = ridx}};
             dag_free(&dag);
             if (!bc_emit(prog, rbc)) {
-                free(items);
+                free(norm);
                 return false;
             }
             /* Detrás, los mismos bloques en código plano: el resumen supone huecos numéricos a la entrada y, si
@@ -2579,7 +2594,7 @@ static bool compile_proc_items(bp_ps_prog *prog, const ps_ast_node *raw_items, i
             for (int k = split_c; k < end_pos; k++) {
                 bool ok = (items[k].kind == PS_AST_PROC) ? emit_single_if(prog, &items[k++], depth)
                                                           : emit_straight_item(prog, &items[k]);
-                if (!ok) { free(items); return false; }
+                if (!ok) { free(norm); return false; }
             }
             prog->repeats[ridx].fin = prog->code_len;
             cur = end_pos;
@@ -2587,14 +2602,14 @@ static bool compile_proc_items(bp_ps_prog *prog, const ps_ast_node *raw_items, i
             /* Fallback: emit unrolled if register budget exceeded */
             dag_free(&dag);
             for (int k = split_c; k < p0; k++) {
-                if (!emit_straight_item(prog, &items[k])) { free(items); return false; }
+                if (!emit_straight_item(prog, &items[k])) { free(norm); return false; }
             }
-            if (!emit_single_if(prog, &items[p0], depth)) { free(items); return false; }
+            if (!emit_single_if(prog, &items[p0], depth)) { free(norm); return false; }
             cur = p0 + 2;
         }
     }
 
-    free(items);
+    free(norm);
     return true;
 }
 
