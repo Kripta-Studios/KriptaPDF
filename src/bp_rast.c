@@ -1574,7 +1574,10 @@ static void k0_barrer(const bp_edge *edges, int ne, const int *left_w, int clip_
                       const uint8_t *clip_mask, bp_surface *surf, int num_threads) {
     int bh = y1 - y0;
     int nt = num_threads > 1 ? num_threads : 1;
-    if (ne <= 256 || bh < 32) nt = 1;
+    /* Con pocas aristas, un hilo; salvo si la composición de cada píxel pesa (modo de fusión o alfa constante)
+     * y hay muchas filas. Cada fila sale igual con cualquier reparto (ver bp_p_scan). */
+    bool composicion_cara = (bm != BP_BM_NORMAL || a < 0.9999f) && bh >= 256;
+    if ((ne <= 256 && !composicion_cara) || bh < 32) nt = 1;
     if (nt > bh) nt = bh;
     if (nt > 64) nt = 64;
 
