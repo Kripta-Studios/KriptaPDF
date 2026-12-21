@@ -2454,6 +2454,10 @@ static inline void bp_ld_texto(const bp_gstate *gs, const bp_path *ruta, bool *r
 #if defined(KRIPTA_C1)
 /* C1 (Kripta Studios, 2026-12-19): contexto del lote diferido de recortes. */
 #include "kripta_c1.inc"
+/* La página tiene lote de C1 si no está A70: A70 encola cada relleno con la máscara de recorte del momento, que C1
+ * solo escribe al vaciar su lote (el relleno salía sin el recorte pendiente), y C1 pinta la superficie a la vez que
+ * las bandas de A70. */
+static inline bool bp_c1_sin_a70(void) { return a70_tls == NULL; } /* C1 solo va con A70 (kripta_profile.h) */
 #endif
 /* Anidamiento de CharProcs Type3 en este hilo (kripta_t3.inc). Lo que pinta un CharProc gasta de la pintura de
  * texto de la página como una cadena más: un glifo de cien mil puntos repetido en cada byte de una cadena no
@@ -3593,7 +3597,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
     c1x.base = gs_stack;
     c1x.nt = num_threads;
     bp_c1_ctx *c1_prev = bp_c1_tls;
-    bp_c1_tls = (depth == 0) ? &c1x : NULL;
+    bp_c1_tls = (depth == 0 && bp_c1_sin_a70()) ? &c1x : NULL;
 #endif
 
     bp_path path;
@@ -5120,7 +5124,7 @@ static void bp_pbin_exec_raw_slice(bp_pbin_ctx *ctx, const uint8_t *buf, size_t 
     if (!buf || len == 0) return;
 #if defined(KRIPTA_C1)
     bp_c1_ctx *c1_prev = bp_c1_tls;
-    if (ctx->depth == 0) {
+    if (ctx->depth == 0 && bp_c1_sin_a70()) {
         ctx->c1.surf = ctx->surf;
         ctx->c1.base = ctx->gs_stack;
         ctx->c1.nt = ctx->num_threads;
@@ -5765,7 +5769,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
     static const uint8_t k_et_bytes[2] = {'E', 'T'};
 #if defined(KRIPTA_C1)
     bp_c1_ctx *c1_prev = bp_c1_tls;
-    if (ctx->depth == 0) {
+    if (ctx->depth == 0 && bp_c1_sin_a70()) {
         ctx->c1.surf = ctx->surf;
         ctx->c1.base = ctx->gs_stack;
         ctx->c1.nt = ctx->num_threads;
@@ -6936,6 +6940,7 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
     if (page_idx < 0 || page_idx >= doc->page_count) return -1;
     bp_kf_pagina(doc, wpx, hpx);
     bp_inl_pagina(doc);
+    bp_dec_pagina(doc);
 
     bp_pedir_font_dir(doc, opts);
 
@@ -6946,7 +6951,6 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
     if (bp_resolve_page(doc, &arena, page_idx, &page) != 0) {
         bp_arena_free(&arena);
         return -1;
-    bp_dec_pagina(doc);
     }
 
     bp_mat base_ctm = bp_compute_page_ctm(&page, wpx, hpx, opts);
@@ -7609,6 +7613,7 @@ int bp_extract_text(bp_doc *doc, int page_idx, bp_text_span **out_spans, int *ou
     *out_spans = NULL;
     *out_count = 0;
     if (page_idx < 0 || page_idx >= doc->page_count) return -1;
+    bp_dec_pagina(doc);
 
     bp_arena arena;
     bp_arena_init(&arena, 32 * 1024);
@@ -7619,7 +7624,6 @@ int bp_extract_text(bp_doc *doc, int page_idx, bp_text_span **out_spans, int *ou
         return -1;
     }
 
-    bp_dec_pagina(doc);
     /* Guard against decompressing massive multi-hundred-MB vector-only streams (e.g. CAD/quadtree
      * sheets) into RAM during text extraction: skip if no fonts/XObjects exist or stream > 4 MiB raw. */
     bp_val *contents = bp_dict_get_resolved(doc, &arena, page.page_dict, "Contents");
@@ -7838,6 +7842,7 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
     if (valida) {
         bp_kf_pagina(doc, wpx, hpx);
         bp_inl_pagina(doc);
+        bp_dec_pagina(doc);
         bp_arena_init(&fa, 16 * 1024);
         bp_page_resolved pg;
         if (bp_resolve_page(doc, &fa, page_idx, &pg) == 0 && pg.resources && pg.resources->type == BP_VAL_DICT)
@@ -7848,7 +7853,6 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
     else
     r = bp_render_page_k0(doc, page_idx, wpx, hpx, opts, rgba_out);
     bp_fijo_explorar_fin(ex);
-        bp_dec_pagina(doc);
     if (valida) bp_arena_free(&fa);
     return r;
 }
