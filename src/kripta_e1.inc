@@ -1556,10 +1556,14 @@ fin:
 
 /* ---------------------------------------------------------------- ejecución */
 
-#if defined(__GNUC__) || defined(__clang__)
-#define E1_R __restrict__
+#define E1_R restrict
+
+/* Desenrollado completo de los bucles de carriles (de longitud constante, 16 como mucho): cada compilador tiene
+ * su pragma. */
+#if defined(__clang__)
+#define E1_DESENROLLA _Pragma("clang loop unroll(full)")
 #else
-#define E1_R
+#define E1_DESENROLLA _Pragma("GCC unroll 16")
 #endif
 
 /* Núcleo de la cadena perezosa (E1K_CHAINL). Entradas r0 (a) y l0 (c); salidas r final (dr) y l final (dl).
@@ -1598,11 +1602,11 @@ static void kp_cadena_run(const int32_t *E1_R r0, const int32_t *E1_R l0, int32_
             int32x4_t c1 = vld1q_s32((const int32_t *)&ps[i].k2), c2 = vld1q_s32((const int32_t *)&ps[i + 1].k2);
             int32x4_t k1 = vdupq_laneq_s32(c1, 0), m1 = vdupq_laneq_s32(c1, 2);
             int32x4_t k2 = vdupq_laneq_s32(c2, 0), m2 = vdupq_laneq_s32(c2, 2);
-#pragma clang loop unroll(full)
+            E1_DESENROLLA
             for (int j = 0; j < KP_NV; j++) { KP_RONDA(ax[j], by[j], c1, k1, m1); KP_RONDA(by[j], ax[j], c2, k2, m2); }
 #if KP_ESC > 0
             /* carriles escalares: la misma ronda perezosa en registros enteros (madd, mul, lsr, msub) */
-#pragma clang loop unroll(full)
+            E1_DESENROLLA
             for (int s = 0; s < KP_ESC; s++) {
                 KP_RONDA_ESC(sa[s], sb[s], &ps[i]);
                 KP_RONDA_ESC(sb[s], sa[s], &ps[i + 1]);
@@ -1757,13 +1761,13 @@ static void kp16_run(const int32_t *E1_R r0, const int32_t *E1_R l0, int32_t *E1
         if (modo == 3) {
             for (; i + 1 < np; i += 2) {
                 int16x8_t c1 = vld1q_dup_s16(cs + i), c2 = vld1q_dup_s16(cs + i + 1);
-#pragma clang loop unroll(full)
+                E1_DESENROLLA
                 for (int j = 0; j < KP16_NV; j++) { KP16_RONDA(X[j], Y[j], c1); KP16_RONDA(Y[j], X[j], c2); }
             }
         } else {
             for (; i + 1 < np; i += 2) {
                 int16x8_t c1 = vld1q_dup_s16(cs + i), c2 = vld1q_dup_s16(cs + i + 1);
-#pragma clang loop unroll(full)
+                E1_DESENROLLA
                 for (int j = 0; j < KP16_NV; j++) { KP16_RONDA(X[j], Y[j], c1); KP16_RONDA(Y[j], X[j], c2); }
             }
         }
