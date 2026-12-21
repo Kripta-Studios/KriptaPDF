@@ -146,6 +146,7 @@ struct bp_c1_lote {
     bool salir;
     void (*fn)(struct bp_c1_lote *, int part, int tarea);
     int ntareas;
+    int trozo;         /* tareas que toma cada participante de una vez */
     atomic_int sig;
     int nb, bh;        /* franjas */
     int xk0, xk1;      /* operaciones [xk0, xk1) de la tanda que ejecutan las franjas */
@@ -249,9 +250,10 @@ static bool c1_copiar_ruta(bp_c1_lote *l, c1_op *o, const bp_path *path) {
 
 static void c1_trabajar(bp_c1_lote *l, int part) {
     for (;;) {
-        int i = atomic_fetch_add(&l->sig, 1);
+        int i = atomic_fetch_add(&l->sig, l->trozo);
         if (i >= l->ntareas) break;
-        l->fn(l, part, i);
+        int fin = l->ntareas - i > l->trozo ? i + l->trozo : l->ntareas;
+        for (; i < fin; i++) l->fn(l, part, i);
     }
 }
 
@@ -330,6 +332,10 @@ static void c1_grupo_destruir(bp_c1_lote *l) {
 static void c1_correr(bp_c1_lote *l, void (*fn)(bp_c1_lote *, int, int), int n, bool en_grupo) {
     l->fn = fn;
     l->ntareas = n;
+    /* Unas ocho tomas por participante: con muchas tareas pequeñas (las aristas de una tanda), una toma por tarea
+     * hace que el contador compartido pase de núcleo en núcleo más tiempo del que cuestan las tareas. */
+    l->trozo = n / (8 * l->np);
+    if (l->trozo < 1) l->trozo = 1;
     atomic_store(&l->sig, 0);
     if (!en_grupo || !l->grupo_ok || l->n_th == 0) {
         c1_trabajar(l, 0);
