@@ -197,7 +197,7 @@ static void bp_puntos_poner(bp_puntos_lote *l, double cx, double cy) {
     if (!bp_puntos_teselas(l, fx, fy, &tx0, &ty0, &tx1, &ty1)) return;
     if (l->contar) bp_puntos_contar(l, tx0, ty0, tx1, ty1); /* si no, la racha no puede llegar al tope */
     if (l->a70) l->a70_poner(l->a70, l, fx, fy);
-    else bp_puntos_plano_poner(&l->plano, &l->forma, fx, fy);
+    else bp_puntos_plano_poner(&l->plano, &l->forma, (const float[2]){fx, fy}, 1);
 }
 
 /* Un punto (x, y) del espacio de usuario, en la racha abierta. */

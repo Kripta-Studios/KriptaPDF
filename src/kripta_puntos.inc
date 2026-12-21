@@ -8,8 +8,8 @@
  * el alfa multiplicado por el grosor, la compensación de las líneas (área proporcional al grosor), que en un
  * punto (área proporcional al cuadrado del grosor) sobrepinta. Aquí la cobertura de cada píxel es la fracción
  * de sus 8 x 8 muestras regulares, en (i + 1/2) / 8, que caen dentro de la elipse: una máscara de 64 bits por
- * píxel (bit 8 j + i para la muestra de la columna i y la fila j) y cobertura popcount / 64. La máscara de un
- * punto la calcula una sola función (punto_mascaras), con el centro redondeado a float, en todas las rutas: el
+ * píxel (bit 8 j + i para la muestra de la columna i y la fila j) y cobertura popcount / 64. Las muestras de un
+ * punto las calcula una sola función (punto_muestras_de), con el centro redondeado a float, en todas las rutas: el
  * mismo punto da los mismos bits pintado solo, en una racha (bp_puntos_plano) o por bandas. */
 
 /* Lado, en píxeles, de la caja de un punto: la elipse mide menos de 2 px en cada eje (ex, ey < 1). */
@@ -34,29 +34,41 @@ bool bp_punto_forma_de(bp_mat ctm, double line_width, bp_punto_forma *f) {
            f->qc > 0.0 && isfinite(f->ex) && isfinite(f->ey);
 }
 
-/* Máscaras del punto de centro (fx, fy), limitadas a las columnas [0, w) y las filas [y0, y1). El llamador
- * garantiza un centro finito a menos de 2 px de esas columnas y filas. false si no cubre ninguna muestra.
- * Fuera de línea: el mismo código, y así los mismos bits, para todos los llamadores. */
+/* Las muestras de un punto: en la fila de muestras s0 + i (i < n), las columnas [k0[i], k1[i]] (ninguna si
+ * k0[i] > k1[i]). La fila s tiene sus muestras en y = (s + 1/2) / 8, y la columna k en x = (k + 1/2) / 8. */
+typedef struct punto_muestras {
+    int64_t px0, py0; /* píxel de la esquina de la caja */
+    int64_t s0;
+    int n;
+    int64_t k0[8 * BP_PUNTO_LADO], k1[8 * BP_PUNTO_LADO];
+} punto_muestras;
+
+/* Muestras del punto de centro (fx, fy), limitadas a su caja, a las columnas [0, w) y a las filas [y0, y1). El
+ * llamador garantiza un centro finito a menos de 2 px de esas columnas y filas. false si no cubre ninguna.
+ * Fuera de línea: el mismo código, y así las mismas muestras, para todos los llamadores. */
 __attribute__((noinline))
-static bool punto_mascaras(const bp_punto_forma *f, float fx, float fy, int w, int y0, int y1,
-                           punto_mascara *pm) {
+static bool punto_muestras_de(const bp_punto_forma *f, float fx, float fy, int w, int y0, int y1,
+                              punto_muestras *pt) {
     const double cx = fx, cy = fy;
     const int64_t px0 = (int64_t)floor(cx - f->ex);
     const int64_t py0 = (int64_t)floor(cy - f->ey);
-    pm->x0 = (int)px0;
-    pm->y0 = (int)py0;
-    memset(pm->m, 0, sizeof(pm->m));
+    pt->px0 = px0;
+    pt->py0 = py0;
     int64_t s0 = (int64_t)ceil((cy - f->ey) * 8.0 - 0.5);
     int64_t s1 = (int64_t)floor((cy + f->ey) * 8.0 - 0.5);
     if (s0 < py0 * 8) s0 = py0 * 8;
     if (s0 < (int64_t)y0 * 8) s0 = (int64_t)y0 * 8;
     if (s1 > py0 * 8 + 8 * BP_PUNTO_LADO - 1) s1 = py0 * 8 + 8 * BP_PUNTO_LADO - 1;
     if (s1 > (int64_t)y1 * 8 - 1) s1 = (int64_t)y1 * 8 - 1;
+    pt->s0 = s0;
+    pt->n = s1 >= s0 ? (int)(s1 - s0 + 1) : 0;
     const int64_t kmin = px0 * 8 > 0 ? px0 * 8 : 0;
     int64_t kmax = px0 * 8 + 8 * BP_PUNTO_LADO - 1;
     if (kmax > (int64_t)w * 8 - 1) kmax = (int64_t)w * 8 - 1;
     bool algo = false;
     for (int64_t s = s0; s <= s1; s++) {
+        pt->k0[s - s0] = 1;
+        pt->k1[s - s0] = 0;
         /* La fila de muestras y = (s + 1/2) / 8 corta la elipse en [xl, xr]. */
         double dy = ((double)s + 0.5) * 0.125 - cy;
         double bq = f->qb * dy;
@@ -70,21 +82,39 @@ static bool punto_mascaras(const bp_punto_forma *f, float fx, float fy, int w, i
         if (k0 < kmin) k0 = kmin;
         if (k1 > kmax) k1 = kmax;
         if (k0 > k1) continue;
-        uint64_t *fila = pm->m[s / 8 - py0];
-        const int j = (int)(s & 7);
-        for (int64_t c = k0 / 8; c <= k1 / 8; c++) {
-            int lo = (int)((k0 > c * 8 ? k0 : c * 8) - c * 8);
-            int hi = (int)((k1 < c * 8 + 7 ? k1 : c * 8 + 7) - c * 8);
-            uint64_t bits = (uint64_t)((0xFFu >> (7 - hi)) & (0xFFu << lo) & 0xFFu);
-            fila[c - px0] |= bits << (8 * j);
-        }
+        pt->k0[s - s0] = k0;
+        pt->k1[s - s0] = k1;
         algo = true;
     }
     return algo;
 }
 
+/* Bits de las columnas de muestras [k0, k1] que caen en la columna de píxeles c (k0 y k1 la tocan). */
+static inline uint64_t punto_bits(int64_t k0, int64_t k1, int64_t c) {
+    int lo = (int)((k0 > c * 8 ? k0 : c * 8) - c * 8);
+    int hi = (int)((k1 < c * 8 + 7 ? k1 : c * 8 + 7) - c * 8);
+    return (uint64_t)((0xFFu >> (7 - hi)) & (0xFFu << lo) & 0xFFu);
+}
+
+/* Máscaras del punto de centro (fx, fy) (las muestras de punto_muestras_de). false si no cubre ninguna muestra. */
+static bool punto_mascaras(const bp_punto_forma *f, float fx, float fy, int w, int y0, int y1,
+                           punto_mascara *pm) {
+    punto_muestras pt;
+    if (!punto_muestras_de(f, fx, fy, w, y0, y1, &pt)) return false;
+    pm->x0 = (int)pt.px0;
+    pm->y0 = (int)pt.py0;
+    memset(pm->m, 0, sizeof(pm->m));
+    for (int i = 0; i < pt.n; i++) {
+        const int64_t s = pt.s0 + i, k0 = pt.k0[i], k1 = pt.k1[i];
+        if (k0 > k1) continue;
+        uint64_t *fila = pm->m[s / 8 - pt.py0];
+        for (int64_t c = k0 / 8; c <= k1 / 8; c++) fila[c - pt.px0] |= punto_bits(k0, k1, c) << (8 * (s & 7));
+    }
+    return true;
+}
+
 /* ¿Centro (cx, cy) a menos de 2 px de las columnas [0, w) y las filas [y0, y1)? (falso con NaN o infinitos):
- * fuera no cubre nada, y dentro las cuentas de punto_mascaras caben en int64. */
+ * fuera no cubre nada, y dentro las cuentas de punto_muestras_de caben en int64. */
 static inline bool punto_cerca(double cx, double cy, int w, int y0, int y1) {
     return cx > -2.0 && cx < (double)w + 2.0 && cy > (double)y0 - 2.0 && cy < (double)y1 + 2.0;
 }
@@ -152,34 +182,88 @@ static bool plano_directorio(bp_puntos_plano *p) {
     return true;
 }
 
-void bp_puntos_plano_poner(bp_puntos_plano *p, const bp_punto_forma *f, float fx, float fy) {
-    if (!punto_cerca(fx, fy, p->w, p->y0, p->y1)) return;
-    punto_mascara pm;
-    if (!punto_mascaras(f, fx, fy, p->w, p->y0, p->y1, &pm)) return;
-    if (!plano_directorio(p)) { /* sin memoria: el punto solo, en su sitio */
-        raster_punto(p->surf, p->clip, fx, fy, f, p->y0, p->y1, p->r, p->g, p->b, 1.0f, BP_BM_NORMAL);
-        return;
+/* La palabra del píxel (px, py) del plano, con su tesela pedida; NULL sin memoria para ella. */
+static uint64_t *plano_palabra(bp_puntos_plano *p, int px, int py) {
+    int ti = (py / BP_PUNTOS_TESELA - p->ty0) * p->tw + px / BP_PUNTOS_TESELA;
+    uint64_t *t = p->tes[ti];
+    if (!t) {
+        t = p->n_libres > 0 ? p->libres[--p->n_libres]
+                            : (uint64_t *)calloc(BP_PUNTOS_TESELA * BP_PUNTOS_TESELA, sizeof(uint64_t));
+        if (!t) return NULL;
+        p->tes[ti] = t;
+        p->usadas[p->n_usadas++] = ti;
     }
-    for (int fyi = 0; fyi < BP_PUNTO_LADO; fyi++) {
-        for (int fxi = 0; fxi < BP_PUNTO_LADO; fxi++) {
-            uint64_t m = pm.m[fyi][fxi];
-            if (m == 0) continue;
-            int px = pm.x0 + fxi, py = pm.y0 + fyi;
-            int ti = (py / BP_PUNTOS_TESELA - p->ty0) * p->tw + px / BP_PUNTOS_TESELA;
-            uint64_t *t = p->tes[ti];
-            if (!t) {
-                t = p->n_libres > 0 ? p->libres[--p->n_libres]
-                                    : (uint64_t *)calloc(BP_PUNTOS_TESELA * BP_PUNTOS_TESELA, sizeof(uint64_t));
-                if (!t) {
-                    stroke_put_px(p->surf, p->clip, NULL, 0, 0, 0, px, py,
-                                  (float)__builtin_popcountll(m) * (1.0f / 64.0f), p->r, p->g, p->b, 1.0f,
-                                  BP_BM_NORMAL);
-                    continue;
-                }
-                p->tes[ti] = t;
-                p->usadas[p->n_usadas++] = ti;
+    return &t[(py % BP_PUNTOS_TESELA) * BP_PUNTOS_TESELA + px % BP_PUNTOS_TESELA];
+}
+
+/* OR de las muestras [k0, k1] de la fila de muestras s en el plano (sin memoria para una tesela, esas muestras se
+ * componen en su sitio). */
+static void plano_tramo(bp_puntos_plano *p, int64_t s, int64_t k0, int64_t k1) {
+    const int py = (int)(s / 8);
+    for (int64_t c = k0 / 8; c <= k1 / 8; c++) {
+        const uint64_t m = punto_bits(k0, k1, c) << (8 * (s & 7));
+        uint64_t *q = plano_palabra(p, (int)c, py);
+        if (q) {
+            *q |= m;
+        } else {
+            stroke_put_px(p->surf, p->clip, NULL, 0, 0, 0, (int)c, py,
+                          (float)__builtin_popcountll(m) * (1.0f / 64.0f), p->r, p->g, p->b, 1.0f, BP_BM_NORMAL);
+        }
+    }
+}
+
+/* Filas de muestras que junta bp_puntos_plano_poner: la caja de un punto y un píxel más, para los que bajan poco. */
+enum { PLANO_FILAS = 8 * BP_PUNTO_LADO + 8 };
+
+void bp_puntos_plano_poner(bp_puntos_plano *p, const bp_punto_forma *f, const float *c, size_t n) {
+    /* Los puntos seguidos suelen solaparse: en cada fila de muestras, los tramos que se tocan se juntan en uno (su
+     * unión) y van al plano cuando llega uno que no lo toca o las filas se alejan. Unión de tramos = OR de bits. */
+    int64_t base = 0, ta[PLANO_FILAS], tb[PLANO_FILAS];
+    bool hay = false;
+    for (size_t i = 0; i < n; i++) {
+        const float fx = c[2 * i], fy = c[2 * i + 1];
+        if (!punto_cerca(fx, fy, p->w, p->y0, p->y1)) continue;
+        punto_muestras pt;
+        if (!punto_muestras_de(f, fx, fy, p->w, p->y0, p->y1, &pt)) continue;
+        if (!plano_directorio(p)) { /* sin memoria: el punto solo, en su sitio */
+            raster_punto(p->surf, p->clip, fx, fy, f, p->y0, p->y1, p->r, p->g, p->b, 1.0f, BP_BM_NORMAL);
+            continue;
+        }
+        if (hay && (pt.s0 < base || pt.s0 + pt.n > base + PLANO_FILAS)) {
+            for (int r = 0; r < PLANO_FILAS; r++) {
+                if (ta[r] <= tb[r]) plano_tramo(p, base + r, ta[r], tb[r]);
             }
-            t[(py % BP_PUNTOS_TESELA) * BP_PUNTOS_TESELA + px % BP_PUNTOS_TESELA] |= m;
+            hay = false;
+        }
+        if (!hay) {
+            base = pt.s0;
+            for (int r = 0; r < PLANO_FILAS; r++) {
+                ta[r] = 1;
+                tb[r] = 0;
+            }
+            hay = true;
+        }
+        for (int k = 0; k < pt.n; k++) {
+            const int64_t k0 = pt.k0[k], k1 = pt.k1[k];
+            if (k0 > k1) continue;
+            const int r = (int)(pt.s0 + k - base);
+            if (ta[r] <= tb[r] && (k0 > tb[r] + 1 || k1 < ta[r] - 1)) {
+                plano_tramo(p, base + r, ta[r], tb[r]);
+                ta[r] = 1;
+                tb[r] = 0;
+            }
+            if (ta[r] > tb[r]) {
+                ta[r] = k0;
+                tb[r] = k1;
+            } else {
+                if (k0 < ta[r]) ta[r] = k0;
+                if (k1 > tb[r]) tb[r] = k1;
+            }
+        }
+    }
+    if (hay) {
+        for (int r = 0; r < PLANO_FILAS; r++) {
+            if (ta[r] <= tb[r]) plano_tramo(p, base + r, ta[r], tb[r]);
         }
     }
 }

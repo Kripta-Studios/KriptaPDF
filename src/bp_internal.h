@@ -817,8 +817,9 @@ typedef struct bp_punto_forma {
 bool bp_punto_forma_de(bp_mat ctm, double line_width, bp_punto_forma *f);
 
 /* Plano de máscaras de 8 x 8 muestras por píxel de una racha de puntos opacos de la misma pintura, en las filas
- * [y0, y1) (kripta_puntos.inc): poner hace el OR de las máscaras de un punto y componer pinta la unión una vez y
- * deja el plano vacío. Las teselas se piden al tocarlas; sin memoria, el punto se compone solo. */
+ * [y0, y1) (kripta_puntos.inc): poner hace el OR de las máscaras de los n puntos de centros c (pares x, y) y
+ * componer pinta la unión una vez y deja el plano vacío. Las teselas se piden al tocarlas; sin memoria, lo que iba
+ * a una tesela se compone en su sitio. */
 #define BP_PUNTOS_TESELA 32
 typedef struct bp_puntos_plano {
     int w, y0, y1;
@@ -834,7 +835,7 @@ typedef struct bp_puntos_plano {
 void bp_puntos_plano_iniciar(bp_puntos_plano *p, int w, int y0, int y1);
 void bp_puntos_plano_abrir(bp_puntos_plano *p, bp_surface *surf, const uint8_t *clip_mask, float r, float g,
                            float b);
-void bp_puntos_plano_poner(bp_puntos_plano *p, const bp_punto_forma *f, float fx, float fy);
+void bp_puntos_plano_poner(bp_puntos_plano *p, const bp_punto_forma *f, const float *c, size_t n);
 void bp_puntos_plano_componer(bp_puntos_plano *p);
 void bp_puntos_plano_liberar(bp_puntos_plano *p);
 

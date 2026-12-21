@@ -502,7 +502,8 @@ static void a70_puntos_poner(a70_reg *r, bp_puntos_lote *l, float fx, float fy) 
         /* No memory for the log: close the queued run and paint this dot alone, after a drain. */
         a70_puntos_cerrar(r);
         a70_direct_begin(r, A70_WHY_STROKE);
-        bp_puntos_plano_poner(&l->plano, &l->forma, fx, fy);
+        const float c[2] = {fx, fy};
+        bp_puntos_plano_poner(&l->plano, &l->forma, c, 1);
         bp_puntos_plano_componer(&l->plano);
         a70_direct_end(r);
         return;
@@ -649,7 +650,7 @@ static void a70_exec(a70_worker *w, const a70_hdr *h) {
         const a70_op_puntos *op = (const a70_op_puntos *)h;
         const float *c = (const float *)(op + 1);
         bp_puntos_plano_abrir(&w->puntos, surf, op->clip, op->r, op->g, op->b);
-        for (uint32_t i = 0; i < op->n; i++) bp_puntos_plano_poner(&w->puntos, &op->forma, c[2 * i], c[2 * i + 1]);
+        bp_puntos_plano_poner(&w->puntos, &op->forma, c, op->n);
         break;
     }
     case A70_PUNTOS_FIN:
