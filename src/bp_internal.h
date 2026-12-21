@@ -520,6 +520,10 @@ static inline double bp_val_num(const bp_val *v, double def) {
     return def;
 }
 
+/* Anchura o altura máxima de una imagen, en muestras: más allá no hay datos que la llenen y las cuentas de los
+ * muestreadores (pasos de miles de billones de muestras) desbordan int64_t. */
+#define BP_IMG_MAX_LADO ((int64_t)1 << 24)
+
 static inline int64_t bp_val_int(const bp_val *v, int64_t def) {
     if (!v) return def;
     if (v->type == BP_VAL_INT) return v->u.i;

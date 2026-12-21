@@ -1099,7 +1099,9 @@ static bool bp_parse_image_info(bp_doc *doc, bp_arena *arena, const bp_val *img_
 
     info->img_w = bp_val_int(bp_dict_get_resolved(doc, arena, dict, "Width"), 0);
     info->img_h = bp_val_int(bp_dict_get_resolved(doc, arena, dict, "Height"), 0);
-    if (info->img_w <= 0 || info->img_h <= 0) return false;
+    if (info->img_w <= 0 || info->img_h <= 0 || info->img_w > BP_IMG_MAX_LADO || info->img_h > BP_IMG_MAX_LADO) {
+        return false;
+    }
 
     bp_val *im_val = bp_dict_get_resolved(doc, arena, dict, "ImageMask");
     info->is_mask = (im_val && im_val->type == BP_VAL_BOOL && im_val->u.b != 0);

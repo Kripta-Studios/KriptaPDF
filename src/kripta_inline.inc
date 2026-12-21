@@ -261,7 +261,7 @@ static size_t bp_inl_tam_crudo(bp_doc *doc, bp_arena *arena, const bp_val *d) {
     if (f && !(f->type == BP_VAL_ARRAY && f->u.arr.len == 0)) return 0;
     int64_t w = bp_val_int(bp_dict_get_resolved(doc, arena, d, "Width"), 0);
     int64_t h = bp_val_int(bp_dict_get_resolved(doc, arena, d, "Height"), 0);
-    if (w <= 0 || h <= 0 || w > (1 << 24) || h > (1 << 24)) return 0;
+    if (w <= 0 || h <= 0 || w > BP_IMG_MAX_LADO || h > BP_IMG_MAX_LADO) return 0;
     bp_val *im = bp_dict_get_resolved(doc, arena, d, "ImageMask");
     bool mask = im && im->type == BP_VAL_BOOL && im->u.b;
     int64_t bpc = mask ? 1 : bp_val_int(bp_dict_get_resolved(doc, arena, d, "BitsPerComponent"), 8);
