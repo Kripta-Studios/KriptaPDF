@@ -698,7 +698,8 @@ static void g60_resolver(const uint16_t *s, const uint8_t *tabla, uint8_t *d, si
  * una palabra de 64 bits (idea de resolver() de Quijote 2 v2.0.0, src/inflar.c, MIT, (c) 2026
  * Damián Verde; reimplementada). En Gigapíxel el 97 % de los grupos de 8 píxeles tiene marcadores,
  * así que la suma directa de 16 bits de G61 cae casi siempre en el camino escalar; resolver la
- * pieza de 8 KiB (en L1) y sumar en 8 bits con vld3q_u8 es más rápido. Mismos bytes. */
+ * pieza de 8 KiB (en L1) y sumar en 8 bits con vld3q_u8 es más rápido. Mismos bytes. En x86-64,
+ * la misma comprobación con SSE2 y las mismas consultas empaquetadas. */
 static void g63_resolver(const uint16_t *s, const uint8_t *tabla, uint8_t *d, size_t n) {
     size_t k = 0;
 #if G60_NEON
@@ -708,6 +709,30 @@ static void g63_resolver(const uint16_t *s, const uint8_t *tabla, uint8_t *d, si
         if (vmaxvq_u16(vorrq_u16(vorrq_u16(a, b), vorrq_u16(c, e))) < 256u) {
             vst1q_u8(d + k, vcombine_u8(vmovn_u16(a), vmovn_u16(b)));
             vst1q_u8(d + k + 16, vcombine_u8(vmovn_u16(c), vmovn_u16(e)));
+            continue;
+        }
+        for (size_t j = k; j < k + 32; j += 8) {
+            uint64_t x, y;
+            memcpy(&x, s + j, 8);
+            memcpy(&y, s + j + 4, 8);
+            const uint64_t v = (uint64_t)tabla[x & 0xFFFFu] | (uint64_t)tabla[(x >> 16) & 0xFFFFu] << 8 |
+                               (uint64_t)tabla[(x >> 32) & 0xFFFFu] << 16 | (uint64_t)tabla[x >> 48] << 24 |
+                               (uint64_t)tabla[y & 0xFFFFu] << 32 | (uint64_t)tabla[(y >> 16) & 0xFFFFu] << 40 |
+                               (uint64_t)tabla[(y >> 32) & 0xFFFFu] << 48 | (uint64_t)tabla[y >> 48] << 56;
+            memcpy(d + j, &v, 8);
+        }
+    }
+#elif G60_X86
+    const __m128i alto = _mm_set1_epi16((short)0xFF00);
+    for (; k + 32 <= n; k += 32) {
+        const __m128i a = _mm_loadu_si128((const __m128i *)(const void *)(s + k)),
+                      b = _mm_loadu_si128((const __m128i *)(const void *)(s + k + 8)),
+                      c = _mm_loadu_si128((const __m128i *)(const void *)(s + k + 16)),
+                      e = _mm_loadu_si128((const __m128i *)(const void *)(s + k + 24));
+        const __m128i o = _mm_and_si128(_mm_or_si128(_mm_or_si128(a, b), _mm_or_si128(c, e)), alto);
+        if (_mm_movemask_epi8(_mm_cmpeq_epi16(o, _mm_setzero_si128())) == 0xFFFF) {
+            _mm_storeu_si128((__m128i *)(void *)(d + k), _mm_packus_epi16(a, b));
+            _mm_storeu_si128((__m128i *)(void *)(d + k + 16), _mm_packus_epi16(c, e));
             continue;
         }
         for (size_t j = k; j < k + 32; j += 8) {
