@@ -123,20 +123,42 @@ static float kp2_hmax(const bp_edge *edges, int ne) {
     return h;
 }
 
-/* Franja entera [ya, yb) de un recorte con exactamente dos aristas activas (act) y ninguna que entre en la
- * franja: si la izquierda queda a la izquierda de la parte viva de todas las filas y la derecha a la derecha,
- * ninguna fila cambia. */
-static bool kp2_franja_igual(const bp_c1_lote *l, const c1_op *o, const bp_edge *p, const bp_edge *q,
-                             int ya, int yb) {
+/* x mínima y máxima de la cadena c[0, n) (c1_cadenas) en las subfilas [ys0, ys1], desde la arista i (la primera que
+ * acaba después de ys0): kp2_ex es monótona en ys, así que basta con los extremos de cada arista dentro del tramo.
+ * false si alguna subfila del tramo queda sin arista o alguna x no es finita. */
+static bool kp2_cadena_rango(const bp_edge *c, int n, int i, double ys0, double ys1, double *mn, double *mx) {
+    if (i >= n || !(c[i].ymin <= ys0)) return false;
+    double a = DBL_MAX, b = -DBL_MAX;
+    for (;;) {
+        const bp_edge *e = &c[i];
+        double ye = bp_edge_ymax(e);
+        double p = kp2_ex(e, ys0 > e->ymin ? ys0 : e->ymin), q = kp2_ex(e, ys1 < ye ? ys1 : ye);
+        if (!(isfinite(p) && isfinite(q))) return false;
+        a = fmin(a, fmin(p, q));
+        b = fmax(b, fmax(p, q));
+        if (ys1 < ye) break;
+        if (++i >= n || !(c[i].ymin <= ye)) return false;
+    }
+    *mn = a;
+    *mx = b;
+    return true;
+}
+
+/* Franja entera [ya, yb) de un recorte con sus cadenas U y D desde las aristas iu e id (las primeras que acaban
+ * después de la primera subfila): si una cadena queda a la izquierda de la parte viva de todas las filas y la otra a
+ * la derecha, con el margen KP2_M, ninguna fila cambia. */
+static bool kp2_franja_igual(const bp_c1_lote *l, const c1_op *o, const bp_edge *U, int nu, int iu, const bp_edge *D,
+                             int nd, int id, int ya, int yb) {
     if (o->left_w) {
         for (int y = ya; y < yb; y++) {
             const int *lw = &o->left_w[(size_t)y * 4u];
             if (lw[0] | lw[1] | lw[2] | lw[3]) return false;
         }
     }
-    const bp_edge *L, *R;
-    double pl, qr, le[2], re[2];
-    if (!kp2_par(p, q, (double)ya + 0.125, (double)(yb - 1) + 0.875, &L, &R, &pl, &qr, le, re)) return false;
+    double ys0 = (double)ya + 0.125, ys1 = (double)(yb - 1) + 0.875, umn, umx, dmn, dmx;
+    if (!kp2_cadena_rango(U, nu, iu, ys0, ys1, &umn, &umx) || !kp2_cadena_rango(D, nd, id, ys0, ys1, &dmn, &dmx)) {
+        return false;
+    }
     float a = C1_VACIO, z = -C1_VACIO;
     for (int y = ya; y < yb; y++) {
         const c1_fila *f = &l->F[y];
@@ -145,5 +167,6 @@ static bool kp2_franja_igual(const bp_c1_lote *l, const c1_op *o, const bp_edge 
         z = fmaxf(z, c1_v4_max(c1_v4_de(f->xr)));
     }
     if (!(a < z)) return true;
-    return pl <= (double)a - KP2_M && qr >= (double)z + KP2_M;
+    double ia = (double)a - KP2_M, iz = (double)z + KP2_M;
+    return (umx <= ia && dmn >= iz) || (dmx <= ia && umn >= iz);
 }

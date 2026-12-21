@@ -1177,8 +1177,8 @@ static void c1_franja_recorte(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int lo, 
     int nu = o->nu, nd = o->ne - o->nu;
     int iu = c1_cadena_en(U, nu, (double)ya + sub_off[0]);
     int id = c1_cadena_en(D, nd, (double)ya + sub_off[0]);
-    /* KP2_CEB: franja sin cambios (una arista de cada cadena en toda la franja que deja todo lo vivo dentro). */
-    if (iu < nu && id < nd && kp2_franja_igual(l, o, &U[iu], &D[id], ya, yb)) return;
+    /* KP2_CEB: franja sin cambios (las dos cadenas dejan todo lo vivo dentro). */
+    if (kp2_franja_igual(l, o, U, nu, iu, D, nd, id, ya, yb)) return;
     for (int y = ya; y < yb; y++) {
         if (l->F[y].lx0 >= l->F[y].lx1) continue;
         const int *lw_row = o->left_w ? &o->left_w[(size_t)y * 4u] : NULL;
