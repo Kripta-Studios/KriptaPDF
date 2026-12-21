@@ -174,7 +174,7 @@ typedef struct e1_build {
     int n, cap;
     /* constantes únicas: tabla abierta por (bits, bandera) */
     int32_t *kh;
-    int kcap;
+    int kcap, nk;
     bool bad;
 } e1_build;
 
@@ -212,9 +212,7 @@ static int e1_const(e1_build *B, double v, uint8_t isb) {
     int id = e1_push_node(B, x);
     if (B->bad) return 0;
     /* insertar (y crecer la tabla al 50 %) */
-    int nk = 0;
-    for (int i = 0; i < B->kcap; i++) nk += (B->kh[i] >= 0);
-    if (2 * (nk + 1) > B->kcap) {
+    if (2 * (B->nk + 1) > B->kcap) {
         int ncap = B->kcap * 2;
         int32_t *t = (int32_t *)malloc((size_t)ncap * sizeof(int32_t));
         if (!t) { B->bad = true; return 0; }
@@ -236,6 +234,7 @@ static int e1_const(e1_build *B, double v, uint8_t isb) {
     size_t j = h & (size_t)(B->kcap - 1);
     while (B->kh[j] >= 0) j = (j + 1) & (size_t)(B->kcap - 1);
     B->kh[j] = id;
+    B->nk++;
     return id;
 }
 
