@@ -200,17 +200,19 @@ static void bp_puntos_poner(bp_puntos_lote *l, double cx, double cy) {
     else bp_puntos_plano_poner(&l->plano, &l->forma, fx, fy);
 }
 
-/* bp_paint_stroke: true si el trazo ha quedado en la racha. Si no es de la racha, la cierra antes. */
-__attribute__((noinline))
-static bool bp_puntos_tomar(bp_puntos_lote *l, const bp_gstate *gs, const bp_path *path, bp_surface *surf) {
-    bp_punto_forma f;
-    if (!bp_puntos_apto(l, gs, path, surf, &f)) {
-        bp_puntos_cerrar(l);
-        return false;
-    }
+/* Un punto (x, y) del espacio de usuario, en la racha abierta. */
+static inline void bp_puntos_punto(bp_puntos_lote *l, bp_mat ctm, double x, double y) {
+    double cx, cy;
+    bp_mat_apply(ctm, x, y, &cx, &cy);
+    bp_puntos_poner(l, cx, cy);
+}
+
+/* Deja abierta la racha de la pintura de gs con puntos de forma f: si la abierta es de otra, la cierra antes. */
+static inline void bp_puntos_seguir(bp_puntos_lote *l, const bp_gstate *gs, bp_surface *surf,
+                                    const bp_punto_forma *f) {
     const float r = gs->stroke_rgb[0], g = gs->stroke_rgb[1], b = gs->stroke_rgb[2];
     if (l->abierta && (l->clip != gs->clip_mask || l->r != r || l->g != g || l->b != b ||
-                       memcmp(&l->forma, &f, sizeof(f)) != 0)) {
+                       memcmp(&l->forma, f, sizeof(*f)) != 0)) {
         bp_puntos_cerrar(l);
     }
     if (!l->abierta) {
@@ -219,16 +221,25 @@ static bool bp_puntos_tomar(bp_puntos_lote *l, const bp_gstate *gs, const bp_pat
         l->r = r;
         l->g = g;
         l->b = b;
-        l->forma = f;
+        l->forma = *f;
         bp_puntos_plano_abrir(&l->plano, surf, gs->clip_mask, r, g, b);
     }
+}
+
+/* bp_paint_stroke: true si el trazo ha quedado en la racha. Si no es de la racha, la cierra antes. */
+__attribute__((noinline))
+static bool bp_puntos_tomar(bp_puntos_lote *l, const bp_gstate *gs, const bp_path *path, bp_surface *surf) {
+    bp_punto_forma f;
+    if (!bp_puntos_apto(l, gs, path, surf, &f)) {
+        bp_puntos_cerrar(l);
+        return false;
+    }
+    bp_puntos_seguir(l, gs, surf, &f);
     for (int si = 0; si < path->sub_len; si++) {
         const bp_subpath *sub = &path->subs[si];
-        if (!bp_sub_degenerado(path, sub)) continue;
-        double cx, cy;
-        bp_pt c = path->pts[sub->start];
-        bp_mat_apply(gs->ctm, c.x, c.y, &cx, &cy);
-        bp_puntos_poner(l, cx, cy);
+        if (bp_sub_degenerado(path, sub)) {
+            bp_puntos_punto(l, gs->ctm, path->pts[sub->start].x, path->pts[sub->start].y);
+        }
     }
     return true;
 }

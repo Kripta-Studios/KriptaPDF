@@ -5952,6 +5952,17 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
     return 0;
 }
 
+/* ¿Son c[0], c[1] y c[2] `x y m`, `x y l` con los mismos números y `S`? (un trazo de longitud cero) */
+static inline bool bp_pbin_es_punto(const bp_pbin_cmd *c, const double *nums) {
+    if (c[0].op_code != BP_OP1('m') || c[0].kind != BP_PBIN_NUMS || c[0].n_args != 2 ||
+        c[1].op_code != BP_OP1('l') || c[1].kind != BP_PBIN_NUMS || c[1].n_args != 2 ||
+        c[2].op_code != BP_OP1('S') || c[2].kind != BP_PBIN_NUMS || c[2].n_args != 0) {
+        return false;
+    }
+    const double *p = nums + c[0].arg_off, *q = nums + c[1].arg_off;
+    return p[0] == q[0] && p[1] == q[1];
+}
+
 /* Replay pre-parsed binary commands on main thread (zero ASCII / zero float parsing). */
 static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
     const bp_pbin_cmd *cmds = s->cmds;
@@ -5973,6 +5984,8 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
     }
 #endif
 
+    /* Lo que pinta un CharProc de Type 3 gasta de su presupuesto (bp_t3_gastar); el nivel no cambia aquí. */
+    const bool t3 = bp_t3_nivel > 0;
     for (size_t ci = 0; ci < n_cmds; ci++) {
         const bp_pbin_cmd *cmd = &cmds[ci];
         if (ctx->puntos.abierta) {
@@ -6324,6 +6337,39 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
             bp_path_reset(&ctx->path);
             break;
         case BP_OP1('S'):
+            /* Un punto (`x y m x y l S`: m y l lo han dejado en la ruta escalonada) sin nada más pendiente y fuera
+             * de un CharProc de Type 3: S (bp_paint_stroke) lo daría a la racha o, con remate plano o cuadrado y
+             * sin guiones (8.5.3.2), no pintaría nada y solo cerraría la racha. Aquí va derecho a eso, sin montar
+             * el camino. Tras él nada ha cambiado el estado: los puntos que le siguen hacen lo mismo, y los
+             * enganches de sus operadores (la racha no se cierra ante m, l ni S, y el lote C1 lo ha vaciado este
+             * S) no tienen nada que hacer. */
+            if (ctx->stag_n == 2 && !ctx->stag_closed && ctx->stag_x[0] == ctx->stag_x[1] &&
+                ctx->stag_y[0] == ctx->stag_y[1] && ctx->path.pt_len == 0 && ctx->rbatch.len == 0 &&
+                ctx->pending_clip == 0 && !t3) {
+                bp_punto_forma punto_f;
+                int punto = 0; /* 1: a la racha; 2: no pinta nada */
+                if (bp_puntos_pintura(&ctx->puntos, gs, ctx->surf) && bp_puntos_forma(&ctx->puntos, gs, &punto_f)) {
+                    punto = 1;
+                } else if (gs->line_cap != 1 && gs->dash_len <= 0 && !gs->smask_dict) {
+                    punto = 2;
+                }
+                if (punto != 0) {
+                    if (punto == 1) {
+                        bp_puntos_seguir(&ctx->puntos, gs, ctx->surf, &punto_f);
+                        bp_puntos_punto(&ctx->puntos, gs->ctm, ctx->stag_x[0], ctx->stag_y[0]);
+                    } else if (gs->stroke_alpha > 1e-7f) {
+                        bp_puntos_cerrar(&ctx->puntos);
+                    }
+                    ctx->stag_n = 0;
+                    for (; ci + 3 < n_cmds && bp_pbin_es_punto(cmds + ci + 1, nums); ci += 3) {
+                        if (punto == 1) {
+                            const double *v = nums + cmds[ci + 1].arg_off;
+                            bp_puntos_punto(&ctx->puntos, gs->ctm, v[0], v[1]);
+                        }
+                    }
+                    break;
+                }
+            }
             if (ctx->stag_n == 0 && ctx->rbatch.len > 0 && ctx->path.pt_len == 0 && ctx->pending_clip == 0 &&
                 (gs->stroke_alpha <= 1e-7f || bp_rect_batch_paint_stroke(&ctx->rbatch, gs, ctx->surf))) {
                 ctx->rbatch.len = 0;
