@@ -819,11 +819,134 @@ static inline float ov2_r(float p, float k, float i2k) {
     return (u1 - u0) * (u1 + u0) * i2k + fminf(fmaxf(p + 1.0f - k, 0.0f), 1.0f);
 }
 
+#if defined(__x86_64__) && defined(__GNUC__)
+/* x86-64. GCC llama a libm por cada fminf y fmaxf (sin -ffinite-math-only) y con esas llamadas no vectoriza nada de lo
+ * de abajo; además, con -ffast-math reasocia y funde de otra manera que clang, y salían píxeles distintos de los de
+ * arm64. Aquí van las cuentas de clang, en su orden y con sus dos sumas fundidas (OV2_ORDEN impide que GCC las cambie;
+ * clang llega a ellas solo): el dibujo es el de arm64 con cualquier -march. Las variantes _v3, para CPU con AVX2 y
+ * FMA, se eligen al ejecutar. */
+#include <immintrin.h>
+#if defined(__clang__)
+#define OV2_ORDEN
+#else
+#define OV2_ORDEN __attribute__((optimize("no-associative-math", "fp-contract=off")))
+#endif
+#define OV2_ORDEN_V3 OV2_ORDEN __attribute__((target("avx2,fma")))
+
+/* a * b + c con un solo redondeo a float: el producto de dos float es exacto en double. */
+static inline OV2_ORDEN float ov2_masf(float a, float b, float c) { return (float)((double)a * (double)b + (double)c); }
+
+static inline OV2_ORDEN float ov2_dif(float d, float oa, float fa, float ka, float ia, float ob, float fb, float kb,
+                                      float ib) {
+    const float pa = d - (oa + fa), qa = pa + 1.0f, ta = qa - ka, pb = d - (ob + fb), qb = pb + 1.0f, tb = qb - kb;
+    float a0 = pa > 0.0f ? pa : 0.0f, a1 = qa > 0.0f ? qa : 0.0f, am = ta > 0.0f ? ta : 0.0f;
+    float b0 = pb > 0.0f ? pb : 0.0f, b1 = qb > 0.0f ? qb : 0.0f, bm = tb > 0.0f ? tb : 0.0f;
+    a0 = a0 < ka ? a0 : ka; a1 = a1 < ka ? a1 : ka; am = am < 1.0f ? am : 1.0f;
+    b0 = b0 < kb ? b0 : kb; b1 = b1 < kb ? b1 : kb; bm = bm < 1.0f ? bm : 1.0f;
+    return fabsf(ov2_masf(-(b1 + b0) * ib, b1 - b0, ov2_masf((a1 + a0) * ia, a1 - a0, am) - bm));
+}
+
+/* ov2_dif en ocho columnas; oa y ob ya llevan sumada la parte fraccionaria. */
+OV2_ORDEN_V3 static inline __m256 ov2_dif_v3(__m256 d, __m256 oa, __m256 ka, __m256 ia, __m256 ob, __m256 kb,
+                                              __m256 ib) {
+    const __m256 cero = _mm256_setzero_ps(), uno = _mm256_set1_ps(1.0f), signo = _mm256_set1_ps(-0.0f);
+    __m256 pa = _mm256_sub_ps(d, oa), qa = _mm256_add_ps(pa, uno), pb = _mm256_sub_ps(d, ob), qb = _mm256_add_ps(pb, uno);
+    __m256 a0 = _mm256_min_ps(_mm256_max_ps(pa, cero), ka), a1 = _mm256_min_ps(_mm256_max_ps(qa, cero), ka);
+    __m256 b0 = _mm256_min_ps(_mm256_max_ps(pb, cero), kb), b1 = _mm256_min_ps(_mm256_max_ps(qb, cero), kb);
+    __m256 am = _mm256_min_ps(_mm256_max_ps(_mm256_sub_ps(qa, ka), cero), uno);
+    __m256 bm = _mm256_min_ps(_mm256_max_ps(_mm256_sub_ps(qb, kb), cero), uno);
+    __m256 v = _mm256_fmadd_ps(_mm256_mul_ps(_mm256_add_ps(a1, a0), ia), _mm256_sub_ps(a1, a0), am);
+    v = _mm256_fnmadd_ps(_mm256_mul_ps(_mm256_add_ps(b1, b0), ib), _mm256_sub_ps(b1, b0), _mm256_sub_ps(v, bm));
+    return _mm256_andnot_ps(signo, v);
+}
+
+/* ov2_tendidas por filas: ocho columnas por instrucción. */
+OV2_ORDEN_V3 static void ov2_tendidas_v3(double *restrict P, int st, int fr, int n, double xa, double dxa, double xb,
+                                         double dxb) {
+    const double ka = fabs(dxa), kb = fabs(dxb);
+    const __m256 vka = _mm256_set1_ps((float)ka), vkb = _mm256_set1_ps((float)kb), uno = _mm256_set1_ps(1.0f);
+    const __m256 via = _mm256_set1_ps((float)(0.5 / ka)), vib = _mm256_set1_ps((float)(0.5 / kb));
+    const __m256 ocho = _mm256_set1_ps(8.0f), d0 = _mm256_setr_ps(0.0f, 1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f, 7.0f);
+    const __m256d cero = _mm256_setzero_pd(), vka2 = _mm256_set1_pd(ka), vkb2 = _mm256_set1_pd(kb);
+    const __m256d vdxa = _mm256_set1_pd(dxa), vdxb = _mm256_set1_pd(dxb);
+    const __m256d la0 = _mm256_set1_pd(xa + (dxa < 0.0 ? dxa : 0.0)), lb0 = _mm256_set1_pd(xb + (dxb < 0.0 ? dxb : 0.0));
+    double *restrict pf = P + (size_t)fr * (size_t)st;
+    for (int k0 = 0; k0 < n; k0 += 4) {
+        const __m256d k = _mm256_cvtepi32_pd(_mm_add_epi32(_mm_set1_epi32(k0), _mm_setr_epi32(0, 1, 2, 3)));
+        const __m256d la = _mm256_max_pd(_mm256_fmadd_pd(k, vdxa, la0), cero);
+        const __m256d lb = _mm256_max_pd(_mm256_fmadd_pd(k, vdxb, lb0), cero);
+        const __m256d r = _mm256_max_pd(_mm256_add_pd(la, vka2), _mm256_add_pd(lb, vkb2));
+        const __m256d ea = _mm256_floor_pd(la), eb = _mm256_floor_pd(lb), c = _mm256_min_pd(ea, eb);
+        int c0[4], c1[4];
+        float oa[4], ob[4];
+        _mm_storeu_si128((__m128i *)c0, _mm256_cvttpd_epi32(c));
+        _mm_storeu_si128((__m128i *)c1, _mm256_cvttpd_epi32(_mm256_ceil_pd(r)));
+        _mm_storeu_ps(oa, _mm_add_ps(_mm256_cvtpd_ps(_mm256_sub_pd(ea, c)), _mm256_cvtpd_ps(_mm256_sub_pd(la, ea))));
+        _mm_storeu_ps(ob, _mm_add_ps(_mm256_cvtpd_ps(_mm256_sub_pd(eb, c)), _mm256_cvtpd_ps(_mm256_sub_pd(lb, eb))));
+        for (int i = 0; i < 4 && k0 + i < n; i++, pf += st) {
+            const __m256 voa = _mm256_set1_ps(oa[i]), vob = _mm256_set1_ps(ob[i]);
+            const int fin = c1[i] < st ? c1[i] : st;
+            __m256 d = d0;
+            for (int x = c0[i]; x < fin; x += 8, d = _mm256_add_ps(d, ocho)) {
+                __m256 m = _mm256_sub_ps(uno, _mm256_min_ps(ov2_dif_v3(d, voa, vka, via, vob, vkb, vib), uno));
+                if (x + 8 <= st) {
+                    /* a la derecha de las dos aristas m = 1: no cambia nada */
+                    _mm256_storeu_pd(pf + x, _mm256_mul_pd(_mm256_loadu_pd(pf + x),
+                                                           _mm256_cvtps_pd(_mm256_castps256_ps128(m))));
+                    _mm256_storeu_pd(pf + x + 4, _mm256_mul_pd(_mm256_loadu_pd(pf + x + 4),
+                                                               _mm256_cvtps_pd(_mm256_extractf128_ps(m, 1))));
+                } else {
+                    float v[8];
+                    _mm256_storeu_ps(v, m);
+                    for (int j = 0; x + j < fin; j++) pf[x + j] *= (double)v[j];
+                }
+            }
+        }
+    }
+}
+
+/* ov2_emp_capas de cuatro en cuatro filas. */
+OV2_ORDEN_V3 static void ov2_emp_capas_v3(double *restrict m, long *restrict col, int n, double xa, double dxa, double xb,
+                                          double dxb, double sa, double sb) {
+    const __m256d cero = _mm256_setzero_pd(), uno = _mm256_set1_pd(1.0), signo = _mm256_set1_pd(-0.0);
+    const __m256d ka1 = _mm256_set1_pd(fabs(dxa) - 1.0), kb1 = _mm256_set1_pd(fabs(dxb) - 1.0);
+    const __m256d ha = _mm256_set1_pd(0.5 * sa), hb = _mm256_set1_pd(0.5 * sb);
+    const __m256d vdxa = _mm256_set1_pd(dxa), vdxb = _mm256_set1_pd(dxb), dw = _mm256_set1_pd(dxb - dxa);
+    const __m256d la0 = _mm256_set1_pd(xa + (dxa < 0.0 ? dxa : 0.0)), lb0 = _mm256_set1_pd(xb + (dxb < 0.0 ? dxb : 0.0));
+    const __m256d w0 = _mm256_set1_pd((xb - xa) + 0.5 * (dxb - dxa));
+    for (int k0 = 0; k0 < n; k0 += 4) {
+        const __m256d k = _mm256_cvtepi32_pd(_mm_add_epi32(_mm_set1_epi32(k0), _mm_setr_epi32(0, 1, 2, 3)));
+        const __m256d la = _mm256_fmadd_pd(k, vdxa, la0), lb = _mm256_fmadd_pd(k, vdxb, lb0);
+        const __m256d fa = _mm256_floor_pd(la), fb = _mm256_floor_pd(lb);
+        const __m256d ea = _mm256_max_pd(_mm256_sub_pd(_mm256_add_pd(la, ka1), fa), cero);
+        const __m256d eb = _mm256_max_pd(_mm256_sub_pd(_mm256_add_pd(lb, kb1), fa), cero);
+        const __m256d r1 = _mm256_fmsub_pd(_mm256_mul_pd(ea, ea), ha, _mm256_mul_pd(_mm256_mul_pd(eb, eb), hb));
+        const __m256d c0 = _mm256_andnot_pd(signo, _mm256_add_pd(_mm256_fmadd_pd(k, dw, w0), r1));
+        const __m256d m0 = _mm256_sub_pd(uno, _mm256_min_pd(c0, uno));
+        const __m256d m1 = _mm256_sub_pd(uno, _mm256_min_pd(_mm256_andnot_pd(signo, r1), uno));
+        const __m256d v = _mm256_and_pd(_mm256_cmp_pd(fa, fb, _CMP_EQ_OQ), _mm256_cmp_pd(fa, cero, _CMP_GE_OQ));
+        const __m256d a = _mm256_unpacklo_pd(m0, m1), b = _mm256_unpackhi_pd(m0, m1);
+        _mm256_storeu_pd(m + 2 * k0, _mm256_permute2f128_pd(a, b, 0x20));
+        _mm256_storeu_pd(m + 2 * k0 + 4, _mm256_permute2f128_pd(a, b, 0x31));
+        const __m128i c = _mm256_cvttpd_epi32(_mm256_blendv_pd(_mm256_set1_pd(-1.0), fa, v));
+        _mm256_storeu_si256((__m256i *)(col + k0), _mm256_cvtepi32_epi64(c));
+    }
+}
+_Static_assert(KRIPTA_OV2_FILAS % 4 == 0, "ov2_emp_capas_v3 escribe filas de cuatro en cuatro");
+#define OV2_FN(f) (bp_x86_v3() ? f##_v3 : f)
+#else
+#define OV2_FN(f) f
+#define OV2_ORDEN
+static inline float ov2_dif(float d, float oa, float fa, float ka, float ia, float ob, float fb, float kb, float ib) {
+    return fabsf(ov2_r((d - oa) - fa, ka, ia) - ov2_r((d - ob) - fb, kb, ib));
+}
+#endif
+
 /* Las celdas se calculan en float, cuatro filas por instrucción: p = (j - o) - f, con o la columna de la celda donde
  * empieza la arista respecto a c0 y f su parte fraccionaria, y j - o un entero exacto (anchos de menos de 2^24 px).
  * Donde R cambia, |p| <= k + 1, así que el error de p es de 2^-24 (k + 1) como mucho, y el de la capa, de unos
  * 2^-23 (k + 2) + 4e-7 (el de las operaciones con términos en [0, 1]); P sigue en double. */
-static void ov2_tendidas(double *restrict P, int st, int fr, int n, double xa, double dxa, double xb, double dxb) {
+static OV2_ORDEN void ov2_tendidas(double *restrict P, int st, int fr, int n, double xa, double dxa, double xb, double dxb) {
     double c0[KRIPTA_OV2_FILAS];
     float oa[KRIPTA_OV2_FILAS], fa[KRIPTA_OV2_FILAS], ob[KRIPTA_OV2_FILAS], fb[KRIPTA_OV2_FILAS];
     float m[8][KRIPTA_OV2_FILAS];
@@ -849,7 +972,7 @@ static void ov2_tendidas(double *restrict P, int st, int fr, int n, double xa, d
         for (int j = 0; j < nj; j++) {
             const float d = (float)(j0 + j);
             for (int k = 0; k < n; k++) {
-                float v = fabsf(ov2_r((d - oa[k]) - fa[k], fka, ia) - ov2_r((d - ob[k]) - fb[k], fkb, ib));
+                float v = ov2_dif(d, oa[k], fa[k], fka, ia, ob[k], fb[k], fkb, ib);
                 m[j][k] = 1.0f - fminf(v, 1.0f);
             }
         }
@@ -862,6 +985,25 @@ static void ov2_tendidas(double *restrict P, int st, int fr, int n, double xa, d
 }
 
 enum { OV2_ACC = 1, OV2_RAMPA = 2 };   /* lo que deja una pareja: algo en acc, algo en las rampas */
+
+/* Las capas de n filas de ov2_empinadas (dos por fila, en m) y su columna il en col (-1 si las dos aristas empiezan en
+ * columnas distintas). */
+static inline void ov2_emp_capas(double *restrict m, long *restrict col, int n, double xa, double dxa, double xb,
+                                 double dxb, double sa, double sb) {
+    const double ka1 = fabs(dxa) - 1.0, kb1 = fabs(dxb) - 1.0, ha = 0.5 * sa, hb = 0.5 * sb;
+    const double la0 = xa + (dxa < 0.0 ? dxa : 0.0), lb0 = xb + (dxb < 0.0 ? dxb : 0.0);
+    const double w0 = (xb + 0.5 * dxb) - (xa + 0.5 * dxa), dw = dxb - dxa;
+    for (int k = 0; k < n; k++) {
+        const double la = la0 + (double)k * dxa, lb = lb0 + (double)k * dxb;
+        const double fa = floor(la), fb = floor(lb);
+        const double ea = fmax(la - fa + ka1, 0.0), eb = fmax(lb - fa + kb1, 0.0);
+        const double r1 = ha * ea * ea - hb * eb * eb;
+        const double c0 = fabs((w0 + (double)k * dw) + r1), c1 = fabs(r1);
+        col[k] = (long)((fa == fb && fa >= 0.0) ? fa : -1.0);
+        m[2 * k] = 1.0 - fmin(c0, 1.0);
+        m[2 * k + 1] = 1.0 - fmin(c1, 1.0);
+    }
+}
 
 /* n filas enteras seguidas (la primera, fila fr de la franja) que el contorno solo cruza con una pareja de aristas
  * empinadas (|dx/dy| <= 1), con x arriba xa y xb en la primera. Si las dos empiezan cada fila en la misma columna il,
@@ -876,19 +1018,7 @@ static int ov2_empinadas(double *restrict P, float *restrict acc, int st, int fr
                          int *restrict cmin, int *restrict cmax) {
     double m[2 * KRIPTA_OV2_FILAS];
     long col[KRIPTA_OV2_FILAS];
-    const double ka1 = fabs(dxa) - 1.0, kb1 = fabs(dxb) - 1.0, ha = 0.5 * sa, hb = 0.5 * sb;
-    const double la0 = xa + (dxa < 0.0 ? dxa : 0.0), lb0 = xb + (dxb < 0.0 ? dxb : 0.0);
-    const double w0 = (xb + 0.5 * dxb) - (xa + 0.5 * dxa), dw = dxb - dxa;
-    for (int k = 0; k < n; k++) {
-        const double la = la0 + (double)k * dxa, lb = lb0 + (double)k * dxb;
-        const double fa = floor(la), fb = floor(lb);
-        const double ea = fmax(la - fa + ka1, 0.0), eb = fmax(lb - fa + kb1, 0.0);
-        const double r1 = ha * ea * ea - hb * eb * eb;
-        const double c0 = fabs((w0 + (double)k * dw) + r1), c1 = fabs(r1);
-        col[k] = (long)((fa == fb && fa >= 0.0) ? fa : -1.0);
-        m[2 * k] = 1.0 - fmin(c0, 1.0);
-        m[2 * k + 1] = 1.0 - fmin(c1, 1.0);
-    }
+    OV2_FN(ov2_emp_capas)(m, col, n, xa, dxa, xb, dxb, sa, sb);
     int hecho = 0;
     double *restrict pf = P + (size_t)fr * (size_t)st;
     for (int k = 0; k < n; k++, pf += st) {
@@ -1014,7 +1144,7 @@ static int ov2_pareja(float *restrict acc, int st, const ov2_arista *A, const ov
             if (P && (ry < o0 || ry > o1)) {
                 /* las filas que el contorno solo cruza con esta pareja, de una vez */
                 const int fin = ry < o0 && o0 < rf ? o0 : rf, n = fin - ry;
-                ov2_tendidas(P, st, ry - ys0, n, xa0, dxa, xb0, dxb);
+                OV2_FN(ov2_tendidas)(P, st, ry - ys0, n, xa0, dxa, xb0, dxb);
                 xa0 += (double)n * dxa;
                 xb0 += (double)n * dxb;
                 ry = fin - 1;

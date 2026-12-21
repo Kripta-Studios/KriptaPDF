@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 #include "kripta_profile.h" /* KX: perfil por host (Kripta Studios, 2026-12-18) */
+#include "kripta_x86.h" /* variantes y suma fundida de x86-64 */
 #ifndef BP_INTERNAL_H
 #define BP_INTERNAL_H
 
