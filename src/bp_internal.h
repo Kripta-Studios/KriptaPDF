@@ -257,7 +257,7 @@ static inline void bp_mat_apply(bp_mat m, double x, double y, double *ox, double
 
 static inline bool bp_mat_invert(bp_mat m, bp_mat *inv) {
     double det = m.a * m.d - m.b * m.c;
-    if (fabs(det) < 1e-300) return false;
+    if (!(fabs(det) >= 1e-300)) return false; /* singular, o NaN (inf - inf con coeficientes enormes) */
     double id = 1.0 / det;
     inv->a =  m.d * id;
     inv->b = -m.b * id;
@@ -265,7 +265,9 @@ static inline bool bp_mat_invert(bp_mat m, bp_mat *inv) {
     inv->d =  m.a * id;
     inv->e = -(inv->a * m.e + inv->c * m.f);
     inv->f = -(inv->b * m.e + inv->d * m.f);
-    return true;
+    /* con una matriz infinita, o casi singular, la inversa no es finita: tampoco hay inversa útil */
+    return isfinite(inv->a) && isfinite(inv->b) && isfinite(inv->c) && isfinite(inv->d) && isfinite(inv->e) &&
+           isfinite(inv->f);
 }
 
 static inline double bp_mat_scale(bp_mat m) {

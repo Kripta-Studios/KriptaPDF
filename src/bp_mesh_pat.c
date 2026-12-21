@@ -356,8 +356,8 @@ typedef struct bp_sh23_job {
 static inline void bp_sh23_lut_sample(const float (*lut)[3], double sv,
                                       float *cr, float *cg, float *cb) {
     float f = (float)(sv * (double)(BP_SH23_LUT_N - 1));
-    int k = (int)f;
-    if (k < 0) k = 0;
+    if (isnan(f)) f = 0.0f; /* una matriz infinita da NaN en el parámetro */
+    int k = f >= (float)(BP_SH23_LUT_N - 1) ? BP_SH23_LUT_N - 1 : (f > 0.0f ? (int)f : 0);
     if (k >= BP_SH23_LUT_N - 1) {
         *cr = lut[BP_SH23_LUT_N - 1][0];
         *cg = lut[BP_SH23_LUT_N - 1][1];
