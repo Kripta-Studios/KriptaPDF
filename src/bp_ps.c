@@ -1875,15 +1875,22 @@ static void ps_prog_free(bp_ps_prog *p) {
     free(p);
 }
 
-static bool bc_emit(bp_ps_prog *p, bc_insn insn) {
+/* Hueco para una instrucción más al final del código (crece por duplicación); NULL si no hay memoria. */
+static bc_insn *bc_slot(bp_ps_prog *p) {
     if (p->code_len >= p->code_cap) {
         int ncap = p->code_cap ? p->code_cap * 2 : 64;
         bc_insn *nc = (bc_insn *)realloc(p->code, (size_t)ncap * sizeof(bc_insn));
-        if (!nc) return false;
+        if (!nc) return NULL;
         p->code = nc;
         p->code_cap = ncap;
     }
-    p->code[p->code_len++] = insn;
+    return &p->code[p->code_len++];
+}
+
+static bool bc_emit(bp_ps_prog *p, bc_insn insn) {
+    bc_insn *d = bc_slot(p);
+    if (!d) return false;
+    *d = insn;
     return true;
 }
 
@@ -2203,25 +2210,24 @@ static bool build_repeat_if_info(const sym_dag *dag, const if_summary *sum, uint
 
 static bool compile_proc_items(bp_ps_prog *prog, const ps_ast_node *items, int len, int depth);
 
+/* La instrucción se escribe en su hueco. Armarla en la pila y copiarla después costaba la mitad de la emisión:
+ * dos escrituras estrechas seguidas de una lectura de 16 bytes no se pueden reenviar y la lectura espera. */
 static bool emit_straight_item(bp_ps_prog *prog, const ps_ast_node *it) {
-    bc_insn bi;
-    memset(&bi, 0, sizeof(bi));
+    if (it->kind == PS_AST_PROC) return false;
+    bc_insn *bi = bc_slot(prog);
+    if (!bi) return false;
+    memset(bi, 0, sizeof(*bi));
     if (it->kind == PS_AST_NUM) {
-        bi.kind = BC_PUSH_NUM;
-        bi.u.num = it->u.num;
-        return bc_emit(prog, bi);
+        bi->kind = BC_PUSH_NUM;
+        bi->u.num = it->u.num;
+    } else if (it->kind == PS_AST_BOOL) {
+        bi->kind = BC_PUSH_BOOL;
+        bi->u.bval = it->u.bval;
+    } else {
+        bi->kind = BC_OP;
+        bi->u.op = it->u.op;
     }
-    if (it->kind == PS_AST_BOOL) {
-        bi.kind = BC_PUSH_BOOL;
-        bi.u.bval = it->u.bval;
-        return bc_emit(prog, bi);
-    }
-    if (it->kind == PS_AST_OP) {
-        bi.kind = BC_OP;
-        bi.u.op = it->u.op;
-        return bc_emit(prog, bi);
-    }
-    return false;
+    return true;
 }
 
 static bool emit_single_if(bp_ps_prog *prog, const ps_ast_node *proc, int depth) {
