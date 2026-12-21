@@ -165,7 +165,7 @@ static void bp_v4g_segmento(bp_surface *surf, const bp_v4_trazo *t, int Y0, int 
         if (rx0 < bx0) rx0 = bx0;
         if (rx1 > bx1) rx1 = bx1;
         if (rx0 < rx1) {
-            stroke_span_solid(surf, clip_mask, cov_buf, cov_x0, cov_y0, cov_w,
+            BP_X86_FN(stroke_span_solid)(surf, clip_mask, cov_buf, cov_x0, cov_y0, cov_w,
                               py, rx0, rx1, r, g, b, eff_a, bm);
         }
     }

@@ -27,7 +27,8 @@ static inline int bp_x86_v3(void) { return __builtin_cpu_supports("avx2") && __b
 #define BP_X86_LLAMAR(f, args) do { if (bp_x86_v3()) f##_v3 args; else f args; } while (0)
 #endif
 /* El valor ya redondeado: el compilador no puede reasociarlo ni fundirlo con lo que sigue. */
-static inline float bp_fijo_f(float x) { __asm__("" : "+x"(x)); return x; }
+#define BP_FIJARF(x) __asm__("" : "+x"(x))
+static inline float bp_fijo_f(float x) { BP_FIJARF(x); return x; }
 #define BP_FIJOF(x) bp_fijo_f(x)
 #define BP_MASF(a, b, c) __builtin_fmaf((a), (b), (c))
 #define BP_MAS(a, b, c) __builtin_fma((a), (b), (c))
@@ -50,6 +51,7 @@ static inline float bp_fijo_f(float x) { __asm__("" : "+x"(x)); return x; }
 #define BP_X86_VERSION(tipo, f, params, args)
 #define BP_X86_FN(f) f
 #define BP_X86_LLAMAR(f, args) f args
+#define BP_FIJARF(x) ((void)0)
 #define BP_FIJOF(x) (x)
 #define BP_MASF(a, b, c) ((a) * (b) + (c))
 #define BP_MAS(a, b, c) ((a) * (b) + (c))

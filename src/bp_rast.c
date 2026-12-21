@@ -483,7 +483,7 @@ bp_blend_mode bp_parse_blend_mode(const bp_val *v) {
 }
 
 static inline float blend_lum(const float c[3]) {
-    return 0.30f * c[0] + 0.59f * c[1] + 0.11f * c[2];
+    return BP_LUMF(c[0], c[1], c[2]);
 }
 
 static inline void blend_clip_color(float c[3]) {
@@ -493,9 +493,9 @@ static inline void blend_clip_color(float c[3]) {
     if (n < 0.0f) {
         float d = l - n;
         if (d > 1e-7f) {
-            c[0] = l + (((c[0] - l) * l) / d);
-            c[1] = l + (((c[1] - l) * l) / d);
-            c[2] = l + (((c[2] - l) * l) / d);
+            c[0] = BP_SUMA_COCF(l, (c[0] - l) * l, d);
+            c[1] = BP_SUMA_COCF(l, (c[1] - l) * l, d);
+            c[2] = BP_SUMA_COCF(l, (c[2] - l) * l, d);
         } else {
             c[0] = c[1] = c[2] = l;
         }
@@ -503,9 +503,9 @@ static inline void blend_clip_color(float c[3]) {
     if (x > 1.0f) {
         float d = x - l;
         if (d > 1e-7f) {
-            c[0] = l + (((c[0] - l) * (1.0f - l)) / d);
-            c[1] = l + (((c[1] - l) * (1.0f - l)) / d);
-            c[2] = l + (((c[2] - l) * (1.0f - l)) / d);
+            c[0] = BP_SUMA_COCF(l, (c[0] - l) * (1.0f - l), d);
+            c[1] = BP_SUMA_COCF(l, (c[1] - l) * (1.0f - l), d);
+            c[2] = BP_SUMA_COCF(l, (c[2] - l) * (1.0f - l), d);
         } else {
             c[0] = c[1] = c[2] = l;
         }
@@ -545,9 +545,9 @@ static inline float blend_sep_chan(bp_blend_mode bm, float cb, float cs) {
     case BP_BM_MULTIPLY:
         return cb * cs;
     case BP_BM_SCREEN:
-        return cb + cs - cb * cs;
+        return BP_RESTAF(cb + cs, cb, cs);
     case BP_BM_OVERLAY:
-        return (cb <= 0.5f) ? (2.0f * cb * cs) : (1.0f - 2.0f * (1.0f - cb) * (1.0f - cs));
+        return (cb <= 0.5f) ? (2.0f * cb * cs) : BP_RESTAF(1.0f, 2.0f * (1.0f - cb), 1.0f - cs);
     case BP_BM_DARKEN:
         return fminf(cb, cs);
     case BP_BM_LIGHTEN:
@@ -561,7 +561,7 @@ static inline float blend_sep_chan(bp_blend_mode bm, float cb, float cs) {
         if (cs <= 0.0f) return 0.0f;
         return 1.0f - fminf(1.0f, (1.0f - cb) / cs);
     case BP_BM_HARD_LIGHT:
-        return (cs <= 0.5f) ? (2.0f * cb * cs) : (1.0f - 2.0f * (1.0f - cb) * (1.0f - cs));
+        return (cs <= 0.5f) ? (2.0f * cb * cs) : BP_RESTAF(1.0f, 2.0f * (1.0f - cb), 1.0f - cs);
     case BP_BM_SOFT_LIGHT:
         if (cs <= 0.5f) {
             return cb - (1.0f - 2.0f * cs) * cb * (1.0f - cb);
@@ -572,7 +572,7 @@ static inline float blend_sep_chan(bp_blend_mode bm, float cb, float cs) {
     case BP_BM_DIFFERENCE:
         return fabsf(cb - cs);
     case BP_BM_EXCLUSION:
-        return cb + cs - 2.0f * cb * cs;
+        return BP_RESTAF(cb + cs, 2.0f * cb, cs);
     default:
         return cs;
     }
@@ -632,15 +632,23 @@ static inline void blend_rgb_inline(bp_blend_mode bm, float br, float bg, float 
     *ob = bp_clampf(out[2], 0.0f, 1.0f);
 }
 
+BP_X86_VERSION(void, blend_rgb_inline, (bp_blend_mode bm, float br, float bg, float bb, float sr, float sg, float sb,
+                                        float *or_, float *og, float *ob), (bm, br, bg, bb, sr, sg, sb, or_, og, ob))
+
 void bp_blend_rgb(bp_blend_mode bm, float br, float bg, float bb,
                   float sr, float sg, float sb, float *or_, float *og, float *ob) {
-    blend_rgb_inline(bm, br, bg, bb, sr, sg, sb, or_, og, ob);
+    BP_X86_LLAMAR(blend_rgb_inline, (bm, br, bg, bb, sr, sg, sb, or_, og, ob));
 }
 
-static inline void composite_straight_px(float *dst, float sr, float sg, float sb,
-                                         float sa, bp_blend_mode bm) {
+static inline void composite_recto_px(float *dst, float sr, float sg, float sb,
+                                      float sa, bp_blend_mode bm) {
     if (sa <= 1e-7f) return;
     if (sa > 1.0f) sa = 1.0f;
+    /* ya redondeados: integrada en quien la llama, GCC reasociaría con las cuentas de fuera */
+    BP_FIJARF(sr);
+    BP_FIJARF(sg);
+    BP_FIJARF(sb);
+    BP_FIJARF(sa);
 
     if (bm == BP_BM_NORMAL) {
         if (sa >= 0.9999f) {
@@ -660,19 +668,19 @@ static inline void composite_straight_px(float *dst, float sr, float sg, float s
         }
         if (ba >= 0.9999f) {
             float inv_sa = 1.0f - sa;
-            dst[0] = dst[0] * inv_sa + sr * sa;
-            dst[1] = dst[1] * inv_sa + sg * sa;
-            dst[2] = dst[2] * inv_sa + sb * sa;
+            dst[0] = BP_MEZCLAF(dst[0], inv_sa, sr, sa);
+            dst[1] = BP_MEZCLAF(dst[1], inv_sa, sg, sa);
+            dst[2] = BP_MEZCLAF(dst[2], inv_sa, sb, sa);
             dst[3] = 1.0f;
             return;
         }
-        float ar = sa + ba * (1.0f - sa);
+        float ar = BP_SUMAF(sa, ba, 1.0f - sa);
         if (ar > 1e-7f) {
-            float inv_ar = 1.0f / ar;
+            float inv_ar = BP_FIJOF(1.0f / ar);
             float bw = ba * (1.0f - sa);
-            dst[0] = (dst[0] * bw + sr * sa) * inv_ar;
-            dst[1] = (dst[1] * bw + sg * sa) * inv_ar;
-            dst[2] = (dst[2] * bw + sb * sa) * inv_ar;
+            dst[0] = BP_SP2F(dst[0], bw, sr, sa) * inv_ar;
+            dst[1] = BP_SP2F(dst[1], bw, sg, sa) * inv_ar;
+            dst[2] = BP_SP2F(dst[2], bw, sb, sa) * inv_ar;
             dst[3] = ar;
         }
         return;
@@ -686,19 +694,25 @@ static inline void composite_straight_px(float *dst, float sr, float sg, float s
         dst[3] = sa;
         return;
     }
-    float ar = sa + ba * (1.0f - sa);
+    float ar = BP_SUMAF(sa, ba, 1.0f - sa);
     if (ar > 1e-7f) {
         float bl_r, bl_g, bl_b;
         blend_rgb_inline(bm, dst[0], dst[1], dst[2], sr, sg, sb, &bl_r, &bl_g, &bl_b);
         float wb = (1.0f - sa) * ba;
         float ws = (1.0f - ba) * sa;
         float wbl = sa * ba;
-        float inv_ar = 1.0f / ar;
-        dst[0] = (wb * dst[0] + ws * sr + wbl * bl_r) * inv_ar;
-        dst[1] = (wb * dst[1] + ws * sg + wbl * bl_g) * inv_ar;
-        dst[2] = (wb * dst[2] + ws * sb + wbl * bl_b) * inv_ar;
+        float inv_ar = BP_FIJOF(1.0f / ar);
+        dst[0] = BP_SP3F(wb, dst[0], ws, sr, wbl, bl_r) * inv_ar;
+        dst[1] = BP_SP3F(wb, dst[1], ws, sg, wbl, bl_g) * inv_ar;
+        dst[2] = BP_SP3F(wb, dst[2], ws, sb, wbl, bl_b) * inv_ar;
         dst[3] = ar;
     }
+}
+BP_X86_VERSION(void, composite_recto_px, (float *dst, float sr, float sg, float sb, float sa, bp_blend_mode bm),
+               (dst, sr, sg, sb, sa, bm))
+static inline void composite_straight_px(float *dst, float sr, float sg, float sb,
+                                         float sa, bp_blend_mode bm) {
+    BP_X86_LLAMAR(composite_recto_px, (dst, sr, sg, sb, sa, bm));
 }
 
 void bp_composite_pixel(bp_surface *surf, int idx, float sr, float sg, float sb,
@@ -765,7 +779,8 @@ static void *comp_surf_worker(void *arg) {
             }
             float sr, sg, sb;
             if (src_premul) {
-                float inv = 1.0f / sa;
+                BP_FIJARF(sa); /* si no, GCC hace de 1 / (u * inv255) otra cosa */
+                float inv = BP_FIJOF(1.0f / sa);
                 sr = bp_clampf(sp0 * inv, 0.0f, 1.0f);
                 sg = bp_clampf(sp1 * inv, 0.0f, 1.0f);
                 sb = bp_clampf(sp2 * inv, 0.0f, 1.0f);
@@ -788,6 +803,7 @@ static void *comp_surf_worker(void *arg) {
     }
     return NULL;
 }
+BP_X86_VERSION(void *, comp_surf_worker, (void *arg), (arg))
 
 #if defined(KRIPTA_P6)
 /* P6: la misma tarea de K0 con las filas del trozo k. */
@@ -800,7 +816,7 @@ static void bp_p_comp_surf_trozo(void *ctx, int k) {
     const bp_p_comp_surf *c = (const bp_p_comp_surf *)ctx;
     comp_surf_task t = c->base;
     bp_p_banda(0, c->h, c->m, k, &t.y0, &t.y1);
-    comp_surf_worker(&t);
+    BP_X86_FN(comp_surf_worker)(&t);
 }
 #endif
 
@@ -813,7 +829,7 @@ static void comp_surf_lanzar(bp_surface *dst, const bp_surface *src, int dx0, in
 
     if (nt == 1) {
         comp_surf_task t = {dst, src, smask_lum, group_alpha, bm, dx0, dy0, w, 0, h};
-        comp_surf_worker(&t);
+        BP_X86_FN(comp_surf_worker)(&t);
         return;
     }
 
@@ -835,18 +851,18 @@ static void comp_surf_lanzar(bp_surface *dst, const bp_surface *src, int dx0, in
     }
 #if defined(KRIPTA_V4P)
     /* V4P: mismas tareas y partición, en el grupo persistente. */
-    bp_v4_lanzar(comp_surf_worker, tasks, sizeof(tasks[0]), nt);
+    bp_v4_lanzar(BP_X86_FN(comp_surf_worker), tasks, sizeof(tasks[0]), nt);
     (void)threads;
     (void)thread_ok;
 #else
     for (int i = 1; i < nt; i++) {
-        if (bp_pthread_create_small(&threads[i], comp_surf_worker, &tasks[i]) == 0) {
+        if (bp_pthread_create_small(&threads[i], BP_X86_FN(comp_surf_worker), &tasks[i]) == 0) {
             thread_ok[i] = true;
         } else {
-            comp_surf_worker(&tasks[i]);
+            BP_X86_FN(comp_surf_worker)(&tasks[i]);
         }
     }
-    comp_surf_worker(&tasks[0]);
+    BP_X86_FN(comp_surf_worker)(&tasks[0]);
     for (int i = 1; i < nt; i++) {
         if (thread_ok[i]) pthread_join(threads[i], NULL);
     }
@@ -998,26 +1014,26 @@ static inline void comp_affine_row_spec(bp_surface *dst, const bp_surface *src,
                 const uint8_t *u01 = u00 + (size_t)sw * 4;
                 const uint8_t *u11 = u01 + 4;
                 if ((u00[3] | u10[3] | u01[3] | u11[3]) == 0) continue;
-                pr = ((float)u00[0] * w00 + (float)u10[0] * w10 + (float)u01[0] * w01 + (float)u11[0] * w11) * inv255;
-                pg = ((float)u00[1] * w00 + (float)u10[1] * w10 + (float)u01[1] * w01 + (float)u11[1] * w11) * inv255;
-                pb = ((float)u00[2] * w00 + (float)u10[2] * w10 + (float)u01[2] * w01 + (float)u11[2] * w11) * inv255;
-                pa = ((float)u00[3] * w00 + (float)u10[3] * w10 + (float)u01[3] * w01 + (float)u11[3] * w11) * inv255;
+                pr = BP_SP4F((float)u00[0], w00, (float)u10[0], w10, (float)u01[0], w01, (float)u11[0], w11) * inv255;
+                pg = BP_SP4F((float)u00[1], w00, (float)u10[1], w10, (float)u01[1], w01, (float)u11[1], w11) * inv255;
+                pb = BP_SP4F((float)u00[2], w00, (float)u10[2], w10, (float)u01[2], w01, (float)u11[2], w11) * inv255;
+                pa = BP_SP4F((float)u00[3], w00, (float)u10[3], w10, (float)u01[3], w01, (float)u11[3], w11) * inv255;
             } else {
             const float *p00 = src_rgba + ((size_t)iy0 * (size_t)sw + (size_t)ix0) * 4;
             const float *p10 = p00 + 4;
             const float *p01 = p00 + (size_t)sw * 4;
             const float *p11 = p01 + 4;
             if (src_premul) {
-                pr = p00[0] * w00 + p10[0] * w10 + p01[0] * w01 + p11[0] * w11;
-                pg = p00[1] * w00 + p10[1] * w10 + p01[1] * w01 + p11[1] * w11;
-                pb = p00[2] * w00 + p10[2] * w10 + p01[2] * w01 + p11[2] * w11;
-                pa = p00[3] * w00 + p10[3] * w10 + p01[3] * w01 + p11[3] * w11;
+                pr = BP_SP4F(p00[0], w00, p10[0], w10, p01[0], w01, p11[0], w11);
+                pg = BP_SP4F(p00[1], w00, p10[1], w10, p01[1], w01, p11[1], w11);
+                pb = BP_SP4F(p00[2], w00, p10[2], w10, p01[2], w01, p11[2], w11);
+                pa = BP_SP4F(p00[3], w00, p10[3], w10, p01[3], w01, p11[3], w11);
             } else {
                 float a00 = p00[3], a10 = p10[3], a01 = p01[3], a11 = p11[3];
                 if (a00 >= 0.999999f && a10 >= 0.999999f && a01 >= 0.999999f && a11 >= 0.999999f) {
-                    float sr = bp_clampf(p00[0] * w00 + p10[0] * w10 + p01[0] * w01 + p11[0] * w11, 0.0f, 1.0f);
-                    float sg = bp_clampf(p00[1] * w00 + p10[1] * w10 + p01[1] * w01 + p11[1] * w11, 0.0f, 1.0f);
-                    float sb = bp_clampf(p00[2] * w00 + p10[2] * w10 + p01[2] * w01 + p11[2] * w11, 0.0f, 1.0f);
+                    float sr = bp_clampf(BP_SP4F(p00[0], w00, p10[0], w10, p01[0], w01, p11[0], w11), 0.0f, 1.0f);
+                    float sg = bp_clampf(BP_SP4F(p00[1], w00, p10[1], w10, p01[1], w01, p11[1], w11), 0.0f, 1.0f);
+                    float sb = bp_clampf(BP_SP4F(p00[2], w00, p10[2], w10, p01[2], w01, p11[2], w11), 0.0f, 1.0f);
                     size_t di = row_di + (size_t)px;
                     float sa = alpha;
                     if (has_smask) {
@@ -1031,9 +1047,9 @@ static inline void comp_affine_row_spec(bp_surface *dst, const bp_surface *src,
                     }
                     continue;
                 }
-                pr = p00[0] * (a00 * w00) + p10[0] * (a10 * w10) + p01[0] * (a01 * w01) + p11[0] * (a11 * w11);
-                pg = p00[1] * (a00 * w00) + p10[1] * (a10 * w10) + p01[1] * (a01 * w01) + p11[1] * (a11 * w11);
-                pb = p00[2] * (a00 * w00) + p10[2] * (a10 * w10) + p01[2] * (a01 * w01) + p11[2] * (a11 * w11);
+                pr = BP_SP4F(p00[0], (a00 * w00), p10[0], (a10 * w10), p01[0], (a01 * w01), p11[0], (a11 * w11));
+                pg = BP_SP4F(p00[1], (a00 * w00), p10[1], (a10 * w10), p01[1], (a01 * w01), p11[1], (a11 * w11));
+                pb = BP_SP4F(p00[2], (a00 * w00), p10[2], (a10 * w10), p01[2], (a01 * w01), p11[2], (a11 * w11));
                 pa = a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11;
             }
             }
@@ -1047,14 +1063,15 @@ static inline void comp_affine_row_spec(bp_surface *dst, const bp_surface *src,
             fetch_premul_tap(src, cx1, cy0, p10);
             fetch_premul_tap(src, cx0, cy1, p01);
             fetch_premul_tap(src, cx1, cy1, p11);
-            pr = p00[0] * w00 + p10[0] * w10 + p01[0] * w01 + p11[0] * w11;
-            pg = p00[1] * w00 + p10[1] * w10 + p01[1] * w01 + p11[1] * w11;
-            pb = p00[2] * w00 + p10[2] * w10 + p01[2] * w01 + p11[2] * w11;
-            pa = p00[3] * w00 + p10[3] * w10 + p01[3] * w01 + p11[3] * w11;
+            pr = BP_SP4F(p00[0], w00, p10[0], w10, p01[0], w01, p11[0], w11);
+            pg = BP_SP4F(p00[1], w00, p10[1], w10, p01[1], w01, p11[1], w11);
+            pb = BP_SP4F(p00[2], w00, p10[2], w10, p01[2], w01, p11[2], w11);
+            pa = BP_SP4F(p00[3], w00, p10[3], w10, p01[3], w01, p11[3], w11);
         }
         if (pa <= 1e-7f) continue;
 
-        float inv_a = 1.0f / pa;
+        BP_FIJARF(pa);
+        float inv_a = BP_FIJOF(1.0f / pa);
         float sr = bp_clampf(pr * inv_a, 0.0f, 1.0f);
         float sg = bp_clampf(pg * inv_a, 0.0f, 1.0f);
         float sb = bp_clampf(pb * inv_a, 0.0f, 1.0f);
@@ -1073,6 +1090,10 @@ static inline void comp_affine_row_spec(bp_surface *dst, const bp_surface *src,
         }
     }
 }
+BP_X86_VERSION(void, comp_affine_row_spec, (bp_surface *dst, const bp_surface *src, bp_mat m, const float *smask_lum, float alpha,
+                                            bp_blend_mode bm, int py, int x0, int x1, bool src_premul, bool dst_premul,
+                                            bool has_smask),
+               (dst, src, m, smask_lum, alpha, bm, py, x0, x1, src_premul, dst_premul, has_smask))
 
 static void comp_affine_loop(bp_surface *dst, const bp_surface *src,
                              bp_mat m, const float *smask_lum,
@@ -1080,7 +1101,7 @@ static void comp_affine_loop(bp_surface *dst, const bp_surface *src,
                              int x0, int x1, int y0, int y1,
                              bool src_premul, bool dst_premul, bool has_smask) {
     for (int py = y0; py < y1; py++) {
-        comp_affine_row_spec(dst, src, m, smask_lum, alpha, bm, py, x0, x1,
+        BP_X86_FN(comp_affine_row_spec)(dst, src, m, smask_lum, alpha, bm, py, x0, x1,
                              src_premul, dst_premul, has_smask);
     }
 }
@@ -1274,7 +1295,7 @@ void bp_fijo_comp_surf_filas(bp_surface *dst, const bp_surface *src, const float
     int y1 = r1 < h ? r1 : h;
     if (y0 >= y1) return;
     comp_surf_task t = {dst, src, smask_lum, group_alpha, bm, 0, 0, w, y0, y1};
-    comp_surf_worker(&t);
+    BP_X86_FN(comp_surf_worker)(&t);
 }
 #endif
 
@@ -2185,7 +2206,7 @@ void bp_ld_componer_filas(bp_surface *dst, const bp_surface *src, int dx0, int d
     bp_surface vista = *src;
     vista.rgba = src->rgba + (size_t)c0 * 4u;
     comp_surf_task t = {dst, &vista, NULL, alpha, bm, dx0 + c0, dy0, c1 - c0, y0, y1};
-    comp_surf_worker(&t);
+    BP_X86_FN(comp_surf_worker)(&t);
 }
 #endif /* A70 */
 void bp_rast_clip_path(const bp_path *path, bp_mat ctm, bool even_odd,
@@ -2520,9 +2541,9 @@ static inline void stroke_span_solid(bp_surface *surf, const uint8_t *clip_mask,
                     if (dst[3] >= 0.9999f && dst[7] >= 0.9999f &&
                         dst[11] >= 0.9999f && dst[15] >= 0.9999f) {
                         for (int k = 0; k < 4; k++) {
-                            dst[k * 4 + 0] = dst[k * 4 + 0] * inv_sa + sr_a;
-                            dst[k * 4 + 1] = dst[k * 4 + 1] * inv_sa + sg_a;
-                            dst[k * 4 + 2] = dst[k * 4 + 2] * inv_sa + sb_a;
+                            dst[k * 4 + 0] = BP_MASF(dst[k * 4 + 0], inv_sa, sr_a);
+                            dst[k * 4 + 1] = BP_MASF(dst[k * 4 + 1], inv_sa, sg_a);
+                            dst[k * 4 + 2] = BP_MASF(dst[k * 4 + 2], inv_sa, sb_a);
                         }
                         dst += 16;
                         continue;
@@ -2530,9 +2551,9 @@ static inline void stroke_span_solid(bp_surface *surf, const uint8_t *clip_mask,
                     for (int k = 0; k < 4; k++) {
                         float ba = dst[3];
                         if (ba >= 0.9999f) {
-                            dst[0] = dst[0] * inv_sa + sr_a;
-                            dst[1] = dst[1] * inv_sa + sg_a;
-                            dst[2] = dst[2] * inv_sa + sb_a;
+                            dst[0] = BP_MASF(dst[0], inv_sa, sr_a);
+                            dst[1] = BP_MASF(dst[1], inv_sa, sg_a);
+                            dst[2] = BP_MASF(dst[2], inv_sa, sb_a);
                         } else if (ba <= 1e-7f) {
                             dst[0] = r;
                             dst[1] = g;
@@ -2541,10 +2562,10 @@ static inline void stroke_span_solid(bp_surface *surf, const uint8_t *clip_mask,
                         } else {
                             float bw = ba * inv_sa;
                             float ar = eff_a + bw;
-                            float inv_ar = 1.0f / ar;
-                            dst[0] = (dst[0] * bw + sr_a) * inv_ar;
-                            dst[1] = (dst[1] * bw + sg_a) * inv_ar;
-                            dst[2] = (dst[2] * bw + sb_a) * inv_ar;
+                            float inv_ar = BP_FIJOF(1.0f / ar);
+                            dst[0] = BP_MASF(dst[0], bw, sr_a) * inv_ar;
+                            dst[1] = BP_MASF(dst[1], bw, sg_a) * inv_ar;
+                            dst[2] = BP_MASF(dst[2], bw, sb_a) * inv_ar;
                             dst[3] = ar;
                         }
                         dst += 4;
@@ -2554,9 +2575,9 @@ static inline void stroke_span_solid(bp_surface *surf, const uint8_t *clip_mask,
             for (; i < n; i++) {
                 float ba = dst[3];
                 if (ba >= 0.9999f) {
-                    dst[0] = dst[0] * inv_sa + sr_a;
-                    dst[1] = dst[1] * inv_sa + sg_a;
-                    dst[2] = dst[2] * inv_sa + sb_a;
+                    dst[0] = BP_MASF(dst[0], inv_sa, sr_a);
+                    dst[1] = BP_MASF(dst[1], inv_sa, sg_a);
+                    dst[2] = BP_MASF(dst[2], inv_sa, sb_a);
                 } else if (ba <= 1e-7f) {
                     dst[0] = r;
                     dst[1] = g;
@@ -2565,10 +2586,10 @@ static inline void stroke_span_solid(bp_surface *surf, const uint8_t *clip_mask,
                 } else {
                     float bw = ba * inv_sa;
                     float ar = eff_a + bw;
-                    float inv_ar = 1.0f / ar;
-                    dst[0] = (dst[0] * bw + sr_a) * inv_ar;
-                    dst[1] = (dst[1] * bw + sg_a) * inv_ar;
-                    dst[2] = (dst[2] * bw + sb_a) * inv_ar;
+                    float inv_ar = BP_FIJOF(1.0f / ar);
+                    dst[0] = BP_MASF(dst[0], bw, sr_a) * inv_ar;
+                    dst[1] = BP_MASF(dst[1], bw, sg_a) * inv_ar;
+                    dst[2] = BP_MASF(dst[2], bw, sb_a) * inv_ar;
                     dst[3] = ar;
                 }
                 dst += 4;
@@ -2582,6 +2603,10 @@ static inline void stroke_span_solid(bp_surface *surf, const uint8_t *clip_mask,
                       px, py, 1.0f, r, g, b, eff_a, bm);
     }
 }
+BP_X86_VERSION(void, stroke_span_solid, (bp_surface *surf, const uint8_t *clip_mask, float *cov_buf, int cov_x0, int cov_y0,
+                                         int cov_w, int py, int rx0, int rx1, float r, float g, float b, float eff_a,
+                                         bp_blend_mode bm),
+               (surf, clip_mask, cov_buf, cov_x0, cov_y0, cov_w, py, rx0, rx1, r, g, b, eff_a, bm))
 
 static void raster_solid_rect(bp_surface *surf, const uint8_t *clip_mask,
                               float *cov_buf, int cov_x0, int cov_y0, int cov_w,
@@ -2603,7 +2628,7 @@ static void raster_solid_rect(bp_surface *surf, const uint8_t *clip_mask,
     if (bx0 >= bx1 || by0 >= by1) return;
 
     for (int py = by0; py < by1; py++) {
-        stroke_span_solid(surf, clip_mask, cov_buf, cov_x0, cov_y0, cov_w,
+        BP_X86_FN(stroke_span_solid)(surf, clip_mask, cov_buf, cov_x0, cov_y0, cov_w,
                           py, bx0, bx1, r, g, b, eff_a, bm);
     }
 }
@@ -2751,7 +2776,7 @@ static void raster_aa_segment(bp_surface *surf, const uint8_t *clip_mask,
                 if (rx0 < bx0) rx0 = bx0;
                 if (rx1 > bx1) rx1 = bx1;
                 if (rx0 < rx1) {
-                    stroke_span_solid(surf, clip_mask, cov_buf, cov_x0, cov_y0, cov_w,
+                    BP_X86_FN(stroke_span_solid)(surf, clip_mask, cov_buf, cov_x0, cov_y0, cov_w,
                                       py, rx0, rx1, r, g, b, eff_a, bm);
                 }
             }
@@ -2789,7 +2814,7 @@ static void raster_aa_segment(bp_surface *surf, const uint8_t *clip_mask,
                 if (rx0 < bx0) rx0 = bx0;
                 if (rx1 > bx1) rx1 = bx1;
                 if (rx0 < rx1) {
-                    stroke_span_solid(surf, clip_mask, cov_buf, cov_x0, cov_y0, cov_w,
+                    BP_X86_FN(stroke_span_solid)(surf, clip_mask, cov_buf, cov_x0, cov_y0, cov_w,
                                       py, rx0, rx1, r, g, b, eff_a, bm);
                 }
             }

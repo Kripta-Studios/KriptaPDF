@@ -32,10 +32,15 @@
  * 7 bandas /Luminosity con /BC, 8 bandas /Luminosity, 9 LUT de /TR, 10 lum × clip.
  * El perfil la fija a 0x7DF: todos los sitios salvo el 5. */
 #if defined(KRIPTA_P6_FM)
+#if defined(__x86_64__)
+/* Las sumas de tres productos van fundidas a mano (BP_LUMF): salen iguales en el núcleo y en el bucle de K0. */
+#define BP_P6_FM(k) 1u
+#else
 #define BP_P6_FM(k) ((((unsigned)(BP_P6_FM_MASCARA)) >> (k)) & 1u)
 #endif
+#endif
 
-#if defined(__GNUC__) || defined(__clang__)
+#if (defined(__GNUC__) || defined(__clang__)) && !defined(BP_X86_ELEGIR) /* BP_X86_VERSION copia el cuerpo */
 #define BP_P6_NOINLINE __attribute__((noinline))
 #else
 #define BP_P6_NOINLINE
@@ -97,6 +102,7 @@ static BP_P6_NOINLINE void bp_p6_k_u8(const bp_p6_arg *p, size_t i0, size_t i1) 
         u8[i * 4u + 3u] = (uint8_t)(a  * 255.0f + 0.5f);
     }
 }
+BP_X86_VERSION(void, bp_p6_k_u8, (const bp_p6_arg *p, size_t i0, size_t i1), (p, i0, i1))
 
 
 /* Premultiplicación en sitio (formulario sin caché, no identidad) */
@@ -126,12 +132,11 @@ static BP_P6_NOINLINE void bp_p6_k_cache_lum(const bp_p6_arg *p, size_t i0, size
     const uint8_t *cached = p->ua;
     const float inv255 = 1.0f / 255.0f;
     for (size_t i = i0; i < i1; i++) {
-        float l = (0.30f * (float)cached[i * 4u + 0u] +
-                   0.59f * (float)cached[i * 4u + 1u] +
-                   0.11f * (float)cached[i * 4u + 2u]) * inv255;
+        float l = BP_LUMF((float)cached[i * 4u + 0u], (float)cached[i * 4u + 1u], (float)cached[i * 4u + 2u]) * inv255;
         lum[i] = bp_clampf(l, 0.0f, 1.0f);
     }
 }
+BP_X86_VERSION(void, bp_p6_k_cache_lum, (const bp_p6_arg *p, size_t i0, size_t i1), (p, i0, i1))
 
 /* bp_render_smask_lum, desde la superficie float: /Alpha (dos sitios, misma expresión) */
 static BP_P6_NOINLINE void bp_p6_k_f_alpha(const bp_p6_arg *p, size_t i0, size_t i1) {
@@ -146,10 +151,11 @@ static BP_P6_NOINLINE void bp_p6_k_f_lum(const bp_p6_arg *p, size_t i0, size_t i
     const float *mrgba = p->fa;
     for (size_t i = i0; i < i1; i++) {
         float a = mrgba[i * 4u + 3u];
-        float l = (0.30f * mrgba[i * 4u + 0u] + 0.59f * mrgba[i * 4u + 1u] + 0.11f * mrgba[i * 4u + 2u]) * a;
+        float l = BP_LUMF(mrgba[i * 4u + 0u], mrgba[i * 4u + 1u], mrgba[i * 4u + 2u]) * a;
         lum[i] = bp_clampf(l, 0.0f, 1.0f);
     }
 }
+BP_X86_VERSION(void, bp_p6_k_f_lum, (const bp_p6_arg *p, size_t i0, size_t i1), (p, i0, i1))
 
 /* Ronda 2: /Luminosity sin /BC desde la superficie float de vista completa
  * (sitio 5). Es el único sitio de P6_FM que dio otro RGB en el PC: gcc 15 (-O3 -ffast-math,
@@ -158,7 +164,7 @@ static BP_P6_NOINLINE void bp_p6_k_f_lum(const bp_p6_arg *p, size_t i0, size_t i
  * reasocia la suma a (0.11 b + 0.59 g) + 0.30 r. Aquí: la misma expresión, elemento a elemento, sin
  * vectorizar y sin reasociar; la contracción a FMA se deja como en K0 (mismas opciones). En gcc,
  * atributo optimize; en clang, los pragmas equivalentes. */
-#if defined(__clang__)
+#if defined(__clang__) || defined(__x86_64__)
 #define BP_P6_ORDEN_FUENTE
 #elif defined(__GNUC__)
 #define BP_P6_ORDEN_FUENTE __attribute__((optimize("no-tree-vectorize", "no-associative-math")))
@@ -176,20 +182,22 @@ static BP_P6_NOINLINE BP_P6_ORDEN_FUENTE void bp_p6_k_f_lum_sup(const bp_p6_arg 
 #endif
     for (size_t i = i0; i < i1; i++) {
         float a = mrgba[i * 4u + 3u];
-        float l = (0.30f * mrgba[i * 4u + 0u] + 0.59f * mrgba[i * 4u + 1u] + 0.11f * mrgba[i * 4u + 2u]) * a;
+        float l = BP_LUMF(mrgba[i * 4u + 0u], mrgba[i * 4u + 1u], mrgba[i * 4u + 2u]) * a;
         lum[i] = bp_clampf(l, 0.0f, 1.0f);
     }
 }
+BP_X86_VERSION(void, bp_p6_k_f_lum_sup, (const bp_p6_arg *p, size_t i0, size_t i1), (p, i0, i1))
 
 /* bp_render_smask_lum por bandas: /Luminosity con /BC */
 static BP_P6_NOINLINE void bp_p6_k_f_lum_bc(const bp_p6_arg *p, size_t i0, size_t i1) {
     float *ldst = p->f;
     const float *mrgba = p->fa;
     for (size_t i = i0; i < i1; i++) {
-        float l = 0.30f * mrgba[i * 4u + 0u] + 0.59f * mrgba[i * 4u + 1u] + 0.11f * mrgba[i * 4u + 2u];
+        float l = BP_LUMF(mrgba[i * 4u + 0u], mrgba[i * 4u + 1u], mrgba[i * 4u + 2u]);
         ldst[i] = bp_clampf(l, 0.0f, 1.0f);
     }
 }
+BP_X86_VERSION(void, bp_p6_k_f_lum_bc, (const bp_p6_arg *p, size_t i0, size_t i1), (p, i0, i1))
 
 /* /TR: LUT de 256 */
 static BP_P6_NOINLINE void bp_p6_k_lut(const bp_p6_arg *p, size_t i0, size_t i1) {

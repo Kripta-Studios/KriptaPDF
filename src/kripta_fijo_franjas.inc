@@ -374,14 +374,14 @@ static void *bp_fj_tarea(void *arg) {
                     const float *mrgba = mv.rgba;
                     if (L->is_alpha ? BP_P6_FM(4) : BP_P6_FM(5)) {
                         bp_p6_arg pa = {lv, mrgba, NULL, NULL, NULL, {0}};
-                        (L->is_alpha ? bp_p6_k_f_alpha : bp_p6_k_f_lum_sup)(&pa, i0, i1);
+                        (L->is_alpha ? bp_p6_k_f_alpha : BP_X86_FN(bp_p6_k_f_lum_sup))(&pa, i0, i1);
                     } else
                     if (L->is_alpha) {
                         for (size_t i = i0; i < i1; i++) lv[i] = bp_clampf(mrgba[i * 4u + 3u], 0.0f, 1.0f);
                     } else {
                         for (size_t i = i0; i < i1; i++) {
                             float a = mrgba[i * 4u + 3u];
-                            float l = (0.30f * mrgba[i * 4u + 0u] + 0.59f * mrgba[i * 4u + 1u] + 0.11f * mrgba[i * 4u + 2u]) * a;
+                            float l = BP_LUMF(mrgba[i * 4u + 0u], mrgba[i * 4u + 1u], mrgba[i * 4u + 2u]) * a;
                             lv[i] = bp_clampf(l, 0.0f, 1.0f);
                         }
                     }
@@ -402,19 +402,19 @@ static void *bp_fj_tarea(void *arg) {
                 const float *mrgba = mv.rgba;
                 if (L->is_alpha ? BP_P6_FM(6) : L->has_bc ? BP_P6_FM(7) : BP_P6_FM(8)) {
                     bp_p6_arg pa = {lv, mrgba, NULL, NULL, NULL, {0}};
-                    (L->is_alpha ? bp_p6_k_f_alpha : L->has_bc ? bp_p6_k_f_lum_bc : bp_p6_k_f_lum)(&pa, i0, i1);
+                    (L->is_alpha ? bp_p6_k_f_alpha : L->has_bc ? BP_X86_FN(bp_p6_k_f_lum_bc) : BP_X86_FN(bp_p6_k_f_lum))(&pa, i0, i1);
                 } else
                 if (L->is_alpha) {
                     for (size_t i = i0; i < i1; i++) lv[i] = bp_clampf(mrgba[i * 4u + 3u], 0.0f, 1.0f);
                 } else if (L->has_bc) {
                     for (size_t i = i0; i < i1; i++) {
-                        float l = 0.30f * mrgba[i * 4u + 0u] + 0.59f * mrgba[i * 4u + 1u] + 0.11f * mrgba[i * 4u + 2u];
+                        float l = BP_LUMF(mrgba[i * 4u + 0u], mrgba[i * 4u + 1u], mrgba[i * 4u + 2u]);
                         lv[i] = bp_clampf(l, 0.0f, 1.0f);
                     }
                 } else {
                     for (size_t i = i0; i < i1; i++) {
                         float a = mrgba[i * 4u + 3u];
-                        float l = (0.30f * mrgba[i * 4u + 0u] + 0.59f * mrgba[i * 4u + 1u] + 0.11f * mrgba[i * 4u + 2u]) * a;
+                        float l = BP_LUMF(mrgba[i * 4u + 0u], mrgba[i * 4u + 1u], mrgba[i * 4u + 2u]) * a;
                         lv[i] = bp_clampf(l, 0.0f, 1.0f);
                     }
                 }
@@ -444,7 +444,7 @@ static void *bp_fj_tarea(void *arg) {
         uint8_t *u8 = tb->u8;
         if (BP_P6_FM(1)) {
             bp_p6_arg pa = {NULL, frgba, NULL, u8, NULL, {0}};
-            bp_p6_k_u8(&pa, i0, i1);
+            BP_X86_FN(bp_p6_k_u8)(&pa, i0, i1);
         } else
         for (size_t i = i0; i < i1; i++) {
             float a = bp_clampf(frgba[i * 4u + 3u], 0.0f, 1.0f);

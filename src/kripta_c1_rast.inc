@@ -723,6 +723,15 @@ static inline bool c1_m4_todos(c1_m4 m) {
     return (m[0] & m[1] & m[2] & m[3]) != 0;
 }
 
+/* v + dif * k */
+static inline c1_v4 c1_v4_sumar(c1_v4 v, c1_v4 dif, float k) {
+#if defined(__x86_64__)
+    return (c1_v4){BP_SUMAF(v[0], dif[0], k), BP_SUMAF(v[1], dif[1], k), BP_SUMAF(v[2], dif[2], k), v[3]};
+#else
+    return v + dif * k;
+#endif
+}
+
 /* Diferencia rgb - m (alfa 0) para c1_depositar. */
 static inline c1_v4 c1_dif(const float *rgb, const float *m) {
     c1_v4 v = {rgb[0] - m[0], rgb[1] - m[1], rgb[2] - m[2], 0.0f};
@@ -735,7 +744,7 @@ static inline void c1_depositar(float *d, c1_v4 dif, float da) {
     c1_v4 v = c1_v4_de(d);
     float k = da;
     if (__builtin_expect(v[3] < 0.9999f, 0)) k = da / v[3];   /* casi nunca: la página suele ser opaca */
-    v += dif * k;
+    v = c1_v4_sumar(v, dif, k);
     memcpy(d, &v, sizeof v);
 }
 
@@ -1540,6 +1549,7 @@ static void c1_tarea_franja(bp_c1_lote *l, int part, int bi) {
         }
     }
 }
+BP_X86_VERSION(void, c1_tarea_franja, (bp_c1_lote *l, int part, int k), (l, part, k))
 
 static void c1_tarea_cerrar(bp_c1_lote *l, int part, int bi) {
     (void)part;
@@ -1548,6 +1558,7 @@ static void c1_tarea_cerrar(bp_c1_lote *l, int part, int bi) {
     if (b1 > l->h) b1 = l->h;
     for (int y = b0; y < b1; y++) c1_cerrar_fila(l, y, l->seq_cierre);
 }
+BP_X86_VERSION(void, c1_tarea_cerrar, (bp_c1_lote *l, int part, int k), (l, part, k))
 
 /* La ruta guardada de o (en la tanda t). */
 static void c1_ruta_de(const c1_tanda *t, const c1_op *o, bp_path *p) {
@@ -1776,14 +1787,14 @@ static void c1_ejecutar_x(bp_c1_lote *l, bool grupo) {
             l->xk0 = k0;
             l->xk1 = k1;
             c1_tanda *y = grupo ? c1_siguiente(l) : NULL;
-            c1_correr(l, c1_tarea_franja, l->nb, y, grupo);
+            c1_correr(l, BP_X86_FN(c1_tarea_franja), l->nb, y, grupo);
             if (y) y->aristas = true;
             l->filas_listas = true;
         }
         if (k1 == x->nops) break;
         l->seq_cierre = x->ops[x->nops - 1].seq + 1;
         if (l->filas_listas) {
-            c1_correr(l, c1_tarea_cerrar, l->nb, NULL, grupo);
+            c1_correr(l, BP_X86_FN(c1_tarea_cerrar), l->nb, NULL, grupo);
             c1_caja_filas(l);
         }
         c1_recorte_k0(l, x, &x->ops[k1]);
@@ -2052,7 +2063,7 @@ void bp_c1_vaciar(bp_c1_lote *l) {
     if (l->filas_listas) {
         c1_preparar_grupo(l, false);
         l->seq_cierre = l->seq + 1;
-        c1_correr(l, c1_tarea_cerrar, l->nb, NULL, l->grupo_ok);
+        c1_correr(l, BP_X86_FN(c1_tarea_cerrar), l->nb, NULL, l->grupo_ok);
     }
     l->activo = false;
     l->filas_listas = false;

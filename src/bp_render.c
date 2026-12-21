@@ -991,7 +991,7 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
                 /* Ronda 2: sitio de P6_FM; con su bit de BP_P6_FM_MASCARA a 0, bucle de K0. */
                 if (BP_P6_FM(1)) {
                     bp_p6_arg pa = {NULL, frgba, NULL, u8, NULL, {0}};
-                    bp_p6_mapa(bp_p6_k_u8, &pa, fpx, num_threads);
+                    bp_p6_mapa(BP_X86_FN(bp_p6_k_u8), &pa, fpx, num_threads);
                 } else {
 #endif
                 for (size_t i = 0; i < fpx; i++) {
@@ -1077,6 +1077,17 @@ static void bp_render_form_xobject(bp_doc *doc, bp_arena *arena, const bp_val *f
     bp_render_form_xobject_ex(doc, arena, form_stm, parent_res, ctm,
                               smask_lum, clip_mask, alpha, bm, surf, num_threads, depth, true);
 }
+
+/* Luminancia por alfa de una superficie RGBA de 8 bits. */
+static inline __attribute__((always_inline)) void bp_lum_rgba8(float *restrict lum, const uint8_t *restrict mrgba8, size_t npx) {
+    const float inv255 = 1.0f / 255.0f;
+    for (size_t i = 0; i < npx; i++) {
+        float a = (float)mrgba8[i * 4u + 3u] * inv255;
+        float l = BP_LUMF((float)mrgba8[i * 4u + 0u], (float)mrgba8[i * 4u + 1u], (float)mrgba8[i * 4u + 2u]) * inv255 * a;
+        lum[i] = bp_clampf(l, 0.0f, 1.0f);
+    }
+}
+BP_X86_VERSION(void, bp_lum_rgba8, (float *restrict lum, const uint8_t *restrict mrgba8, size_t npx), (lum, mrgba8, npx))
 
 /* Luminancia (/Luminosity) o alfa (/Alpha) de la máscara suave smask_dict por el recorte clip_mask, en un vector de
  * w × h; NULL si no hay ni máscara ni recorte. Solo se calcula en la caja [x0, y0, x1, y1) (y en los píxeles que la
@@ -1169,7 +1180,7 @@ static float *bp_render_smask_lum(bp_doc *doc, bp_arena *arena, bp_func_cache *f
                     /* Ronda 2: sitio de P6_FM; con su bit de BP_P6_FM_MASCARA a 0, bucle de K0. */
                     if (is_alpha ? BP_P6_FM(2) : BP_P6_FM(3)) {
                         bp_p6_arg pa = {lum, NULL, cached, NULL, NULL, {0}};
-                        bp_p6_mapa(is_alpha ? bp_p6_k_cache_alpha : bp_p6_k_cache_lum, &pa, npx, num_threads);
+                        bp_p6_mapa(is_alpha ? bp_p6_k_cache_alpha : BP_X86_FN(bp_p6_k_cache_lum), &pa, npx, num_threads);
                     } else {
 #endif
                     const float inv255 = 1.0f / 255.0f;
@@ -1179,9 +1190,7 @@ static float *bp_render_smask_lum(bp_doc *doc, bp_arena *arena, bp_func_cache *f
                         }
                     } else {
                         for (size_t i = 0; i < npx; i++) {
-                            float l = (0.30f * (float)cached[i * 4u + 0u] +
-                                       0.59f * (float)cached[i * 4u + 1u] +
-                                       0.11f * (float)cached[i * 4u + 2u]) * inv255;
+                            float l = BP_LUMF((float)cached[i * 4u + 0u], (float)cached[i * 4u + 1u], (float)cached[i * 4u + 2u]) * inv255;
                             lum[i] = bp_clampf(l, 0.0f, 1.0f);
                         }
                     }
@@ -1262,13 +1271,7 @@ static float *bp_render_smask_lum(bp_doc *doc, bp_arena *arena, bp_func_cache *f
                                         if (is_alpha) {
                                             for (size_t i = 0; i < npx; i++) lum[i] = (float)mrgba8[i * 4u + 3u] * inv255;
                                         } else {
-                                            for (size_t i = 0; i < npx; i++) {
-                                                float a = (float)mrgba8[i * 4u + 3u] * inv255;
-                                                float l = (0.30f * (float)mrgba8[i * 4u + 0u] +
-                                                           0.59f * (float)mrgba8[i * 4u + 1u] +
-                                                           0.11f * (float)mrgba8[i * 4u + 2u]) * inv255 * a;
-                                                lum[i] = bp_clampf(l, 0.0f, 1.0f);
-                                            }
+                                            BP_X86_FN(bp_lum_rgba8)(lum, mrgba8, npx);
                                         }
                                     }
                                     free(mrgba8);
@@ -1300,7 +1303,7 @@ static float *bp_render_smask_lum(bp_doc *doc, bp_arena *arena, bp_func_cache *f
                             /* Ronda 2: sitio de P6_FM; con su bit de BP_P6_FM_MASCARA a 0, bucle de K0. */
                             if (is_alpha ? BP_P6_FM(4) : BP_P6_FM(5)) {
                                 bp_p6_arg pa = {lum, mrgba, NULL, NULL, NULL, {0}};
-                                bp_p6_mapa(is_alpha ? bp_p6_k_f_alpha : bp_p6_k_f_lum_sup, &pa, npx, num_threads);
+                                bp_p6_mapa(is_alpha ? bp_p6_k_f_alpha : BP_X86_FN(bp_p6_k_f_lum_sup), &pa, npx, num_threads);
                             } else {
 #endif
                             if (is_alpha) {
@@ -1308,7 +1311,7 @@ static float *bp_render_smask_lum(bp_doc *doc, bp_arena *arena, bp_func_cache *f
                             } else {
                                 for (size_t i = 0; i < npx; i++) {
                                     float a = mrgba[i * 4u + 3u];
-                                    float l = (0.30f * mrgba[i * 4u + 0u] + 0.59f * mrgba[i * 4u + 1u] + 0.11f * mrgba[i * 4u + 2u]) * a;
+                                    float l = BP_LUMF(mrgba[i * 4u + 0u], mrgba[i * 4u + 1u], mrgba[i * 4u + 2u]) * a;
                                     lum[i] = bp_clampf(l, 0.0f, 1.0f);
                                 }
                             }
@@ -1374,7 +1377,7 @@ static float *bp_render_smask_lum(bp_doc *doc, bp_arena *arena, bp_func_cache *f
             /* Ronda 2: sitio de P6_FM; con su bit de BP_P6_FM_MASCARA a 0, bucle de K0. */
             if (is_alpha ? BP_P6_FM(6) : has_bc ? BP_P6_FM(7) : BP_P6_FM(8)) {
                 bp_p6_arg pa = {ldst, mrgba, NULL, NULL, NULL, {0}};
-                bp_p6_mapa_caja(is_alpha ? bp_p6_k_f_alpha : has_bc ? bp_p6_k_f_lum_bc : bp_p6_k_f_lum,
+                bp_p6_mapa_caja(is_alpha ? bp_p6_k_f_alpha : has_bc ? BP_X86_FN(bp_p6_k_f_lum_bc) : BP_X86_FN(bp_p6_k_f_lum),
                                 &pa, bpx, w, cb, num_threads);
             } else {
 #endif
@@ -1383,11 +1386,11 @@ static float *bp_render_smask_lum(bp_doc *doc, bp_arena *arena, bp_func_cache *f
                     if (is_alpha) {
                         ldst[i] = bp_clampf(mrgba[i * 4u + 3u], 0.0f, 1.0f);
                     } else if (has_bc) {
-                        float l = 0.30f * mrgba[i * 4u + 0u] + 0.59f * mrgba[i * 4u + 1u] + 0.11f * mrgba[i * 4u + 2u];
+                        float l = BP_LUMF(mrgba[i * 4u + 0u], mrgba[i * 4u + 1u], mrgba[i * 4u + 2u]);
                         ldst[i] = bp_clampf(l, 0.0f, 1.0f);
                     } else {
                         float a = mrgba[i * 4u + 3u];
-                        float l = (0.30f * mrgba[i * 4u + 0u] + 0.59f * mrgba[i * 4u + 1u] + 0.11f * mrgba[i * 4u + 2u]) * a;
+                        float l = BP_LUMF(mrgba[i * 4u + 0u], mrgba[i * 4u + 1u], mrgba[i * 4u + 2u]) * a;
                         ldst[i] = bp_clampf(l, 0.0f, 1.0f);
                     }
                 }
@@ -3666,15 +3669,17 @@ static void bp_rect_batch_composite(bp_surface *surf, const uint8_t *clip_mask,
             float inv = 1.0f - sa;
             float oa = sa + da * inv;
             if (oa > 1e-7f) {
-                float inv_oa = 1.0f / oa;
-                d[0] = (r * sa + d[0] * da * inv) * inv_oa;
-                d[1] = (g * sa + d[1] * da * inv) * inv_oa;
-                d[2] = (b * sa + d[2] * da * inv) * inv_oa;
+                float inv_oa = BP_FIJOF(1.0f / oa);
+                d[0] = BP_SP23F(r, sa, d[0], da, inv) * inv_oa;
+                d[1] = BP_SP23F(g, sa, d[1], da, inv) * inv_oa;
+                d[2] = BP_SP23F(b, sa, d[2], da, inv) * inv_oa;
                 d[3] = oa;
             }
         }
     }
 }
+BP_X86_VERSION(void, bp_rect_batch_composite, (bp_surface *surf, const uint8_t *clip_mask, const uint16_t *cov, float r,
+                                               float g, float b, float alpha), (surf, clip_mask, cov, r, g, b, alpha))
 
 #if defined(KRIPTA_C1)
 /* C1: relleno del lote de rectángulos al lote diferido (mismas condiciones que
@@ -3717,7 +3722,7 @@ static bool bp_rect_batch_paint_fill(const bp_rect_batch *rb, const bp_gstate *g
         bp_rect_batch_get(rb, i, &x0, &y0, &x1, &y1);
         bp_rect_batch_add_box_cov(cov, surf->w, surf->h, x0, y0, x1, y1, 1.0f);
     }
-    bp_rect_batch_composite(surf, gs->clip_mask, cov, gs->fill_rgb[0], gs->fill_rgb[1], gs->fill_rgb[2], gs->fill_alpha);
+    BP_X86_FN(bp_rect_batch_composite)(surf, gs->clip_mask, cov, gs->fill_rgb[0], gs->fill_rgb[1], gs->fill_rgb[2], gs->fill_alpha);
     free(cov);
     return true;
 }
@@ -3756,7 +3761,7 @@ static bool bp_rect_batch_paint_stroke(const bp_rect_batch *rb, const bp_gstate 
             bp_rect_batch_add_box_cov(cov, surf->w, surf->h, x1 - half_w, y0 + half_w, x1 + half_w, y1 - half_w, 1.0f);
         }
     }
-    bp_rect_batch_composite(surf, gs->clip_mask, cov, gs->stroke_rgb[0], gs->stroke_rgb[1], gs->stroke_rgb[2], eff_alpha);
+    BP_X86_FN(bp_rect_batch_composite)(surf, gs->clip_mask, cov, gs->stroke_rgb[0], gs->stroke_rgb[1], gs->stroke_rgb[2], eff_alpha);
     free(cov);
     return true;
 }
@@ -4259,8 +4264,8 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                 double minx = 1e300, miny = 1e300, maxx = -1e300, maxy = -1e300;
                 bp_mat cm = gs->ctm;
                 for (int k = 0; k < stag_n; k++) {
-                    double px = cm.a * stag_x[k] + cm.c * stag_y[k] + cm.e;
-                    double py = cm.b * stag_x[k] + cm.d * stag_y[k] + cm.f;
+                    double px = BP_AFIN(cm.a, stag_x[k], cm.c, stag_y[k], cm.e);
+                    double py = BP_AFIN(cm.b, stag_x[k], cm.d, stag_y[k], cm.f);
                     dx[k] = px;
                     dy[k] = py;
                     if (px < minx) minx = px;
@@ -4805,6 +4810,7 @@ static __attribute__((noinline)) void *bp_conv_worker(void *arg) {
     }
     return NULL;
 }
+BP_X86_VERSION(void *, bp_conv_worker, (void *arg), (arg))
 
 #if defined(KRIPTA_B1) || defined(KRIPTA_GU1)
 /* BG1 (Kripta Studios, 2026-12-18): lo que graba la lista de dibujo (LD1) y la tubería por franjas del lienzo. */
@@ -4828,7 +4834,7 @@ static void bp_p_conv_trozo(void *ctx, int k) {
     if (st >= c->npx) return;
     size_t en = st + trozo > c->npx ? c->npx : st + trozo;
     bp_conv_job j = {c->src, c->dst, st, en};
-    bp_conv_worker(&j);
+    BP_X86_FN(bp_conv_worker)(&j);
 }
 #endif
 
@@ -6141,8 +6147,8 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                 bp_mat cm = gs->ctm;
                 if (cm.b == 0.0 && cm.c == 0.0) {
                     for (int k = 0; k < nv; k++) {
-                        double px = cm.a * v[k * 2] + cm.e;
-                        double py = cm.d * v[k * 2 + 1] + cm.f;
+                        double px = BP_MAS(cm.a, v[k * 2], cm.e);
+                        double py = BP_MAS(cm.d, v[k * 2 + 1], cm.f);
                         dx[k] = px; dy[k] = py;
                         if (px < minx) minx = px;
                         if (px > maxx) maxx = px;
@@ -6151,8 +6157,8 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                     }
                 } else {
                     for (int k = 0; k < nv; k++) {
-                        double px = cm.a * v[k * 2] + cm.c * v[k * 2 + 1] + cm.e;
-                        double py = cm.b * v[k * 2] + cm.d * v[k * 2 + 1] + cm.f;
+                        double px = BP_AFIN(cm.a, v[k * 2], cm.c, v[k * 2 + 1], cm.e);
+                        double py = BP_AFIN(cm.b, v[k * 2], cm.d, v[k * 2 + 1], cm.f);
                         dx[k] = px; dy[k] = py;
                         if (px < minx) minx = px;
                         if (px > maxx) maxx = px;
@@ -6368,8 +6374,8 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                 double minx = 1e300, miny = 1e300, maxx = -1e300, maxy = -1e300;
                 bp_mat cm = gs->ctm;
                 for (int k = 0; k < ctx->stag_n; k++) {
-                    double px = cm.a * ctx->stag_x[k] + cm.c * ctx->stag_y[k] + cm.e;
-                    double py = cm.b * ctx->stag_x[k] + cm.d * ctx->stag_y[k] + cm.f;
+                    double px = BP_AFIN(cm.a, ctx->stag_x[k], cm.c, ctx->stag_y[k], cm.e);
+                    double py = BP_AFIN(cm.b, ctx->stag_x[k], cm.d, ctx->stag_y[k], cm.f);
                     dx[k] = px; dy[k] = py;
                     if (px < minx) minx = px;
                     if (px > maxx) maxx = px;
@@ -7499,7 +7505,7 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
                 bp_exec_content_stream_impl(doc, &band_arena, NULL, an_data, an_len, an_res, band_ctm, &bsurf, num_threads, 0);
             bp_arena_free(&band_arena);
             bp_conv_job job = {rgba_f, rgba_out + (size_t)y0 * (size_t)wpx * 4u, 0, bpx};
-            bp_conv_worker(&job);
+            BP_X86_FN(bp_conv_worker)(&job);
         }
         free(stream_data);
         free(stm_heap);
@@ -7622,20 +7628,20 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
             jobs[n_jobs++] = (bp_conv_job){rgba_f, rgba_out, st, en};
         }
         for (int t = 1; t < n_jobs; t++) {
-            if (bp_pthread_create_small(&tids[t], bp_conv_worker, &jobs[t]) == 0) {
+            if (bp_pthread_create_small(&tids[t], BP_X86_FN(bp_conv_worker), &jobs[t]) == 0) {
                 tok[t] = true;
             } else {
-                bp_conv_worker(&jobs[t]);
+                BP_X86_FN(bp_conv_worker)(&jobs[t]);
             }
         }
-        if (n_jobs > 0) bp_conv_worker(&jobs[0]);
+        if (n_jobs > 0) BP_X86_FN(bp_conv_worker)(&jobs[0]);
         for (int t = 1; t < n_jobs; t++) {
             if (tok[t]) pthread_join(tids[t], NULL);
         }
 #endif
     } else {
         bp_conv_job job = {rgba_f, rgba_out, 0, npx};
-        bp_conv_worker(&job);
+        BP_X86_FN(bp_conv_worker)(&job);
     }
 
     bp_arena_free(&arena);
@@ -8096,7 +8102,7 @@ void bp_free_search_hits(bp_search_hit *hits) {
 #undef bp_render_page
 static void bp_fj_conv_filas(const float *src, uint8_t *dst, size_t i0, size_t i1) {
     bp_conv_job j = {src, dst, i0, i1};
-    bp_conv_worker(&j);
+    BP_X86_FN(bp_conv_worker)(&j);
 }
 
 /* FRANJAS de página. Si el contenido de la página (hasta 4 KiB comprimidos) es solo q Q cm gs y Do de formularios, y el dibujo iría

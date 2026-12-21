@@ -34,8 +34,8 @@ static bool bp_c1_poli_pequeno(bp_mat cm, const double *xs, const double *ys, in
     double minx = 1e300, miny = 1e300, maxx = -1e300, maxy = -1e300;
     for (int k = 0; k < n; k++) {
         double x = xs[k * paso], y = ys[k * paso];
-        double px = cm.a * x + cm.c * y + cm.e;
-        double py = cm.b * x + cm.d * y + cm.f;
+        double px = BP_AFIN(cm.a, x, cm.c, y, cm.e);
+        double py = BP_AFIN(cm.b, x, cm.d, y, cm.f);
         if (px < minx) minx = px;
         if (px > maxx) maxx = px;
         if (py < miny) miny = py;
