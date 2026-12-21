@@ -183,34 +183,35 @@ static bool ov2_segmento(ov2_trozo *t, double x0, double y0, double x1, double y
     }
     if (x0 >= 0.0 && x1 >= 0.0 && x0 <= fw && x1 <= fw) return ov2_poner(t, x0, y0, x1, y1, h);
     if (x0 <= 0.0 && x1 <= 0.0) return ov2_poner(t, 0.0, y0, 0.0, y1, h);
-    /* cruza x = 0 o x = w: se parte por donde cruza (en y), de izquierda a derecha del trozo */
+    /* cruza x = 0 o x = w: se parte por donde cruza, con los cortes calculados desde el extremo de arriba (un lado
+     * recorrido en un sentido o en el otro da los mismos trozos) y dejados en el sentido del recorrido */
+    const bool sube = y1 < y0;
+    const double ux = sube ? x1 : x0, uy = sube ? y1 : y0, vx = sube ? x0 : x1, vy = sube ? y0 : y1;
     double cortes[4] = {0.0, 1.0, 1.0, 1.0};
     int nc = 1;
-    double dx = x1 - x0;
-    double ta = (0.0 - x0) / dx, tb = (fw - x0) / dx;
+    double dx = vx - ux;
+    double ta = (0.0 - ux) / dx, tb = (fw - ux) / dx;
     if (ta > 0.0 && ta < 1.0) cortes[nc++] = ta;
     if (tb > 0.0 && tb < 1.0) cortes[nc++] = tb;
     if (nc == 3 && cortes[1] > cortes[2]) { double q = cortes[1]; cortes[1] = cortes[2]; cortes[2] = q; }
     cortes[nc++] = 1.0;
-    double px = x0, py = y0;
-    for (int k = 1; k < nc; k++) {
-        double t1 = cortes[k];
-        double qx = (k == nc - 1) ? x1 : x0 + dx * t1;
-        double qy = (k == nc - 1) ? y1 : y0 + (y1 - y0) * t1;
-        double mx = 0.5 * (px + qx);
-        if (py != qy) {
-            if (mx >= fw) {
-                /* a la derecha: nada */
-            } else if (mx <= 0.0) {
-                if (!ov2_poner(t, 0.0, py, 0.0, qy, h)) return false;
-            } else {
-                double ax = px < 0.0 ? 0.0 : (px > fw ? fw : px);
-                double bx = qx < 0.0 ? 0.0 : (qx > fw ? fw : qx);
-                if (!ov2_poner(t, ax, py, bx, qy, h)) return false;
-            }
+    double qx[4], qy[4];
+    for (int k = 0; k < nc; k++) {
+        qx[k] = k == 0 ? ux : (k == nc - 1 ? vx : ux + dx * cortes[k]);
+        qy[k] = k == 0 ? uy : (k == nc - 1 ? vy : uy + (vy - uy) * cortes[k]);
+    }
+    for (int j = 1; j < nc; j++) {
+        const int k = sube ? nc - j : j, a = sube ? k : k - 1, b = sube ? k - 1 : k;
+        if (qy[a] == qy[b]) continue;
+        double mx = 0.5 * (qx[a] + qx[b]);
+        if (mx >= fw) continue;   /* a la derecha: nada */
+        if (mx <= 0.0) {
+            if (!ov2_poner(t, 0.0, qy[a], 0.0, qy[b], h)) return false;
+        } else {
+            double ax = qx[a] < 0.0 ? 0.0 : (qx[a] > fw ? fw : qx[a]);
+            double bx = qx[b] < 0.0 ? 0.0 : (qx[b] > fw ? fw : qx[b]);
+            if (!ov2_poner(t, ax, qy[a], bx, qy[b], h)) return false;
         }
-        px = qx;
-        py = qy;
     }
     return true;
 }
