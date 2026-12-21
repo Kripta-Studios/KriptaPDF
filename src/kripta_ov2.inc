@@ -28,9 +28,18 @@
  * de los hilos). Cada franja la pinta un solo hilo, que recorre las aristas en el orden del path:
  * cada celda recibe las mismas sumas en el mismo orden con cualquier número de hilos.
  *
- * Por subpaths (OV2_SUB): si todos los subpaths encierran área del mismo signo, la
- * regla es no nula, el alfa es 1 y el modo normal, cada subpath se resuelve por separado y se
- * combinan como capas del mismo color (1 - prod(1 - c_i)), como pintarlos uno tras otro. */
+ * Por contornos (OV2_SUB): con regla no nula, alfa 1 y modo normal, cada subpath se parte antes en
+ * contornos cerrados (ov2_partir). Si hay más de uno y todos encierran área del mismo signo, cada
+ * contorno se resuelve por separado y se combinan como capas del mismo color (1 - prod(1 - c_i)),
+ * como pintarlos uno tras otro.
+ *
+ * Partición. Un subpath es un recorrido cerrado. Cuando vuelve a un vértice exactamente igual (en
+ * espacio de usuario) a uno que sigue abierto en la pila del recorrido, el tramo entre los dos es un
+ * recorrido cerrado y se separa como contorno. El número de vueltas es aditivo, así que la suma de los
+ * de los contornos es la del subpath en todo punto: vale para cualquier path y las dos reglas. Un
+ * contorno de dos vértices (un tramo seguido de su inverso) no encierra nada y se quita. Así, un mismo
+ * dibujo escrito como un subpath por pieza o como piezas unidas por tramos de ida y vuelta da los
+ * mismos contornos. Idea de Teseo (github.com/aintoniodev/teseo, MIT), sin su código. */
 #ifndef BP_OV2_INC
 #define BP_OV2_INC
 
@@ -63,10 +72,11 @@ typedef struct ov2_trozo {
     ov2_arista *e;         /* aristas, en el orden del path */
     uint32_t *filas;       /* (fila mínima << 16) | fila máxima, por arista (de la pareja entera si la encabeza) */
     int8_t *par;           /* KRIPTA_OV2_PAREJAS: > 0 encabeza pareja con la arista i + par; < 0 va en otra pareja */
-    int *sub_ini;          /* con OV2_SUB: arista inicial de cada subpath del trozo (s1 - s0 + 1) */
+    int *sub_ini;          /* con OV2_SUB: arista inicial de cada contorno del trozo (ncont + 1) */
+    int ncont;
     int n, cap;
     int *dif;              /* aristas que empiezan (+1) y acaban (-1) en cada fila: coste de cada franja */
-    int signo;             /* con OV2_SUB: signo común del área de sus subpaths (0 ninguno, 2 mezcla) */
+    int signo;             /* con OV2_SUB: signo común del área de sus contornos (0 ninguno, 2 mezcla) */
     bool fallo;
 } ov2_trozo;
 
@@ -243,56 +253,148 @@ static void ov2_emparejar(ov2_trozo *t, int a, int b) {
     free(mejor);
 }
 
+/* El contorno cerrado p[idx[0]], ..., p[idx[m - 1]] (idx == NULL: p[0], ..., p[m - 1]) como aristas. */
+static bool ov2_contorno(const ov2_ctx *c, ov2_trozo *t, const bp_pt *p, const int *idx, int m) {
+    const bp_mat M = c->ctm;
+    const int e_ini = t->n;
+    if (t->sub_ini) t->sub_ini[t->ncont++] = e_ini;
+    const bp_pt *q = &p[idx ? idx[0] : 0];
+    const double fx = M.a * q->x + M.c * q->y + M.e;
+    const double fy = M.b * q->x + M.d * q->y + M.f;
+    double ax = fx, ay = fy, area2 = 0.0;
+    for (int i = 1; i <= m; i++) {
+        double bx, by;
+        if (i == m) { bx = fx; by = fy; }
+        else {
+            q = &p[idx ? idx[i] : i];
+            bx = M.a * q->x + M.c * q->y + M.e;
+            by = M.b * q->x + M.d * q->y + M.f;
+        }
+        if (c->por_sub) area2 += (ax - fx) * (by - fy) - (bx - fx) * (ay - fy);
+        if (!ov2_segmento(t, ax, ay, bx, by, c->w, c->h)) return false;
+        ax = bx;
+        ay = by;
+    }
+    if (KRIPTA_OV2_PAREJAS) ov2_emparejar(t, e_ini, t->n);
+    if (c->por_sub && area2 != 0.0) {
+        int sg = area2 > 0.0 ? 1 : -1;
+        if (t->signo == 0) t->signo = sg;
+        else if (t->signo != sg) t->signo = 2;
+    }
+    return true;
+}
+
+/* Partición de un subpath en contornos (ver la cabecera). Pila de vértices abiertos y tabla de dispersión con
+ * sondeo lineal acotado: punto -> posición en la pila. No se borra nada de la tabla: una entrada vale si su
+ * posición sigue en la pila con el mismo punto. Cada vértice entra una vez, así que con el doble de huecos que
+ * vértices la carga no pasa de 1/2. Si el sondeo se agota (tabla llena o claves que chocan), el vértice no
+ * se reconoce y su contorno queda más grande: igual de correcto. Coste lineal en el número de vértices. */
+#define OV2_SONDAS 32
+#define OV2_TABLA_MAX (1 << 22)
+typedef struct ov2_abierto { int ip, pos; } ov2_abierto;   /* ip < 0: hueco libre */
+
+typedef struct ov2_part {
+    int *pila;
+    ov2_abierto *tabla;
+    int cap_tabla;         /* potencia de 2 */
+} ov2_part;
+
+static inline bool ov2_igual(const bp_pt *a, const bp_pt *b) { return a->x == b->x && a->y == b->y; }
+
+static inline uint32_t ov2_disp(const bp_pt *p) {
+    double x = p->x == 0.0 ? 0.0 : p->x, y = p->y == 0.0 ? 0.0 : p->y;   /* -0 y +0 son el mismo punto */
+    uint64_t a, b;
+    memcpy(&a, &x, sizeof a);
+    memcpy(&b, &y, sizeof b);
+    uint64_t z = a * 0x9E3779B97F4A7C15ull ^ (b + 0x632BE59BD9B4E019ull) * 0xC2B2AE3D27D4EB4Full;
+    z ^= z >> 31;
+    z *= 0xBF58476D1CE4E5B9ull;
+    z ^= z >> 29;
+    return (uint32_t)z;
+}
+
+static bool ov2_partir(const ov2_ctx *c, ov2_trozo *t, const bp_pt *p, int cnt, ov2_part *P) {
+    int nt = 16;
+    while (nt < 2L * cnt && nt < P->cap_tabla) nt <<= 1;
+    const uint32_t mask = (uint32_t)nt - 1u;
+    ov2_abierto *T = P->tabla;
+    memset(T, 0xFF, (size_t)nt * sizeof(ov2_abierto));
+    int *S = P->pila, top = 0;
+    S[0] = 0;
+    T[ov2_disp(&p[0]) & mask] = (ov2_abierto){0, 0};
+    for (int i = 1; i < cnt; i++) {
+        if (ov2_igual(&p[i], &p[S[top]])) continue;            /* tramo de longitud 0 */
+        uint32_t hs = ov2_disp(&p[i]) & mask;
+        ov2_abierto *e = NULL;
+        for (int s = 0; s < OV2_SONDAS; s++, hs = (hs + 1u) & mask) {
+            if (T[hs].ip < 0 || ov2_igual(&p[T[hs].ip], &p[i])) { e = &T[hs]; break; }
+        }
+        if (e && e->ip >= 0 && e->pos <= top && S[e->pos] == e->ip) {
+            /* vuelve a un vértice abierto: S[j..top] es un recorrido cerrado */
+            const int j = e->pos;
+            if (top - j >= 2 && !ov2_contorno(c, t, p, S + j, top - j + 1)) return false;
+            top = j;
+            continue;
+        }
+        S[++top] = i;
+        if (e) *e = (ov2_abierto){i, top};
+    }
+    /* lo que queda se cierra con el lado final del subpath, hacia S[0] = p[0] */
+    return top < 2 || ov2_contorno(c, t, p, S, top + 1);
+}
+
 static void ov2_extraer(void *vctx, int k) {
     ov2_ctx *c = (ov2_ctx *)vctx;
     ov2_trozo *t = &c->tr[k];
     const bp_path *path = c->path;
-    const bp_mat m = c->ctm;
-    const int w = c->w, h = c->h;
-    t->dif = (int *)OV2_CALLOC((size_t)h + 1, sizeof(int));
-    if (!t->dif) { t->fallo = true; atomic_store(&c->fallo, 1); return; }
-    {
-        /* casi siempre una arista por punto: se reserva de una vez (sin la holgura de ir doblando) */
-        long pts = 0;
-        for (int si = t->s0; si < t->s1; si++) pts += BP_SUB_COUNT(&path->subs[si]);
-        if (pts > 0 && pts < (1L << 30) && !ov2_crecer(t, (int)(pts + (pts >> 6) + 64))) {
-            t->fallo = true; atomic_store(&c->fallo, 1); return;
+    ov2_part P = {NULL, NULL, 0};
+    t->dif = (int *)OV2_CALLOC((size_t)c->h + 1, sizeof(int));
+    if (!t->dif) goto fallo;
+    long pts = 0;
+    int max_cnt = 0;
+    for (int si = t->s0; si < t->s1; si++) {
+        int cnt = BP_SUB_COUNT(&path->subs[si]);
+        pts += cnt;
+        if (cnt > max_cnt) max_cnt = cnt;
+    }
+    /* casi siempre una arista por punto: se reserva de una vez (sin la holgura de ir doblando) */
+    if (pts > 0 && pts < (1L << 30) && !ov2_crecer(t, (int)(pts + (pts >> 6) + 64))) goto fallo;
+    if (c->por_sub) {
+        /* cada contorno de la partición gasta al menos 3 lados del subpath; sin partición, uno por subpath */
+        const size_t nsub = (size_t)(t->s1 - t->s0);
+        int nt = 16;
+        while (nt < 2L * max_cnt && nt < OV2_TABLA_MAX) nt <<= 1;
+        t->sub_ini = (int *)OV2_MALLOC(((size_t)pts / 3u + nsub + 1u) * sizeof(int));
+        P.pila = (int *)OV2_MALLOC(((size_t)max_cnt + 1u) * sizeof(int));
+        P.tabla = (ov2_abierto *)OV2_MALLOC((size_t)nt * sizeof(ov2_abierto));
+        P.cap_tabla = nt;
+        if (!t->sub_ini || !P.pila || !P.tabla) {
+            /* sin memoria para partir: cada subpath es un contorno */
+            free(t->sub_ini);
+            free(P.pila);
+            free(P.tabla);
+            P.pila = NULL;
+            P.tabla = NULL;
+            t->sub_ini = (int *)OV2_MALLOC((nsub + 1u) * sizeof(int));
+            if (!t->sub_ini) goto fallo;
         }
     }
-    if (c->por_sub) {
-        t->sub_ini = (int *)OV2_MALLOC((size_t)(t->s1 - t->s0 + 1) * sizeof(int));
-        if (!t->sub_ini) { t->fallo = true; atomic_store(&c->fallo, 1); return; }
-    }
     for (int si = t->s0; si < t->s1; si++) {
-        if (t->sub_ini) t->sub_ini[si - t->s0] = t->n;
-        const int e_ini = t->n;
         const bp_subpath *sub = &path->subs[si];
         int cnt = BP_SUB_COUNT(sub);
         if (cnt < 2) continue;
         const bp_pt *p = &path->pts[sub->start];
-        double fx = m.a * p[0].x + m.c * p[0].y + m.e;
-        double fy = m.b * p[0].x + m.d * p[0].y + m.f;
-        double ax = fx, ay = fy, area2 = 0.0;
-        for (int i = 1; i <= cnt; i++) {
-            double bx, by;
-            if (i == cnt) { bx = fx; by = fy; }
-            else {
-                bx = m.a * p[i].x + m.c * p[i].y + m.e;
-                by = m.b * p[i].x + m.d * p[i].y + m.f;
-            }
-            if (c->por_sub) area2 += (ax - fx) * (by - fy) - (bx - fx) * (ay - fy);
-            if (!ov2_segmento(t, ax, ay, bx, by, w, h)) { t->fallo = true; atomic_store(&c->fallo, 1); return; }
-            ax = bx;
-            ay = by;
-        }
-        if (KRIPTA_OV2_PAREJAS) ov2_emparejar(t, e_ini, t->n);
-        if (c->por_sub && area2 != 0.0) {
-            int sg = area2 > 0.0 ? 1 : -1;
-            if (t->signo == 0) t->signo = sg;
-            else if (t->signo != sg) t->signo = 2;
-        }
+        if (!(P.pila ? ov2_partir(c, t, p, cnt, &P) : ov2_contorno(c, t, p, NULL, cnt))) goto fallo;
     }
-    if (t->sub_ini) t->sub_ini[t->s1 - t->s0] = t->n;
+    if (t->sub_ini) t->sub_ini[t->ncont] = t->n;
+    free(P.pila);
+    free(P.tabla);
+    return;
+fallo:
+    free(P.pila);
+    free(P.tabla);
+    t->fallo = true;
+    atomic_store(&c->fallo, 1);
 }
 
 /* Una fila (o parte de fila, de altura dy) de la arista, de x0 a x1: la acumulación de font-rs (la suma
@@ -659,7 +761,7 @@ static void ov2_franja(void *vctx, int kl) {
             }
             continue;
         }
-        for (int s = 0; s < t->s1 - t->s0; s++) {
+        for (int s = 0; s < t->ncont; s++) {
             int i0 = t->sub_ini[s], i1 = t->sub_ini[s + 1];
             const int8_t *par = t->par;
             for (int i = i0; i < i1; i++) {
@@ -751,7 +853,7 @@ static bool ov2_rellenar(const bp_path *path, bp_mat ctm, bool even_odd,
     c.r = r; c.g = g; c.b = b; c.a = a; c.bm = bm;
     c.clip = clip_mask; c.surf = surf;
     atomic_init(&c.fallo, 0);
-    c.por_sub = !even_odd && a >= 1.0f && bm == BP_BM_NORMAL && path->sub_len > 1;
+    c.por_sub = !even_odd && a >= 1.0f && bm == BP_BM_NORMAL;
     /* trozos de subpaths con unos KRIPTA_OV2_TROZO puntos cada uno (no dependen de los hilos) */
     int cap = path->pt_len / KRIPTA_OV2_TROZO + 2;
     if (cap > path->sub_len) cap = path->sub_len;
@@ -775,6 +877,10 @@ static bool ov2_rellenar(const bp_path *path, bp_mat ctm, bool even_odd,
     ov2_repartir(ov2_extraer, &c, c.ntr, nt);
     if (atomic_load(&c.fallo)) { ov2_liberar(&c); return false; }
     if (c.por_sub) {
+        /* capas solo con más de un contorno y todos del mismo signo */
+        long ncont = 0;
+        for (int i = 0; i < c.ntr; i++) ncont += c.tr[i].ncont;
+        if (ncont < 2) c.por_sub = false;
         int signo = 0;
         for (int i = 0; i < c.ntr && c.por_sub; i++) {
             int sg = c.tr[i].signo;
