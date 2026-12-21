@@ -46,43 +46,39 @@
  *    z = t (mod D). kp_gpu_cad_de comprueba la cota en cada paso.
  *  - kp_cadena_i (enteros): entradas y coeficientes en [0, D); q = mulhi(t, floor((2^32 - 1) / D)) es floor(t/D) o
  *    uno menos si t < 2^32, así que r = t - q D queda en [0, 2D); se exige a2 (2D-1)^2 + (a1 + b1) (2D-1) + k < 2^32.
+ *  - kp_cuad_f, kp_cuad_i: los mismos con todos los pasos y^2 + x + k (a2 = b1 = 1, a1 = 0), que solo leen k: la
+ *    misma cuenta con dos operaciones menos por ronda (t = fma(y, y, x + k), exacta con la misma cota).
  * La salida es congruente con la exacta (mod D); la CPU la lleva a [0, D) (kp16_canon). */
 static const char KP_GPU_MSL[] =
     "#include <metal_stdlib>\n"
     "using namespace metal;\n"
     "struct kp_par { uint n, np, D, m; float Df, iD; };\n"
-    "kernel void kp_cadena_f(device int *io [[buffer(0)]], constant float4 *k [[buffer(1)]],\n"
-    "                        constant kp_par &p [[buffer(2)]], uint i [[thread_position_in_grid]]) {\n"
-    "    uint g = (p.n + 1) / 2;\n"
-    "    if (i >= g) return;\n"
-    "    uint j = (i + g < p.n) ? i + g : i;\n"
-    "    float x0 = (float)io[p.n + i], y0 = (float)io[i], x1 = (float)io[p.n + j], y1 = (float)io[j];\n"
-    "    for (uint s = 0; s < p.np; s++) {\n"
-    "        float4 c = k[s];\n"
-    "        float t0 = fma(fma(c.y, y0, c.z), y0, fma(c.w, x0, c.x)), t1 = fma(fma(c.y, y1, c.z), y1, fma(c.w, x1, c.x));\n"
-    "        float q0 = rint(t0 * p.iD), q1 = rint(t1 * p.iD);\n"
-    "        x0 = y0; x1 = y1;\n"
-    "        y0 = fma(-q0, p.Df, t0); y1 = fma(-q1, p.Df, t1);\n"
-    "    }\n"
-    "    io[i] = (int)y0; io[p.n + i] = (int)x0;\n"
-    "    if (j != i) { io[j] = (int)y1; io[p.n + j] = (int)x1; }\n"
+    "#define KP_NUCLEO(NOMBRE, T, TK, PASO, RESTO) \\\n"
+    "kernel void NOMBRE(device int *io [[buffer(0)]], constant TK *k [[buffer(1)]], \\\n"
+    "                   constant kp_par &p [[buffer(2)]], uint i [[thread_position_in_grid]]) { \\\n"
+    "    uint g = (p.n + 1) / 2; \\\n"
+    "    if (i >= g) return; \\\n"
+    "    uint j = (i + g < p.n) ? i + g : i; \\\n"
+    "    T x0 = (T)io[p.n + i], y0 = (T)io[i], x1 = (T)io[p.n + j], y1 = (T)io[j]; \\\n"
+    "    for (uint s = 0; s < p.np; s++) { \\\n"
+    "        TK c = k[s]; \\\n"
+    "        T t0 = PASO(c, y0, x0), t1 = PASO(c, y1, x1); \\\n"
+    "        x0 = y0; x1 = y1; \\\n"
+    "        y0 = RESTO(t0); y1 = RESTO(t1); \\\n"
+    "    } \\\n"
+    "    io[i] = (int)y0; io[p.n + i] = (int)x0; \\\n"
+    "    if (j != i) { io[j] = (int)y1; io[p.n + j] = (int)x1; } \\\n"
     "}\n"
-    "kernel void kp_cadena_i(device int *io [[buffer(0)]], constant uint4 *k [[buffer(1)]],\n"
-    "                        constant kp_par &p [[buffer(2)]], uint i [[thread_position_in_grid]]) {\n"
-    "    uint g = (p.n + 1) / 2;\n"
-    "    if (i >= g) return;\n"
-    "    uint j = (i + g < p.n) ? i + g : i;\n"
-    "    uint x0 = (uint)io[p.n + i], y0 = (uint)io[i], x1 = (uint)io[p.n + j], y1 = (uint)io[j];\n"
-    "    for (uint s = 0; s < p.np; s++) {\n"
-    "        uint4 c = k[s];\n"
-    "        uint t0 = (c.y * y0 + c.z) * y0 + c.w * x0 + c.x, t1 = (c.y * y1 + c.z) * y1 + c.w * x1 + c.x;\n"
-    "        uint q0 = mulhi(t0, p.m), q1 = mulhi(t1, p.m);\n"
-    "        x0 = y0; x1 = y1;\n"
-    "        y0 = t0 - q0 * p.D; y1 = t1 - q1 * p.D;\n"
-    "    }\n"
-    "    io[i] = (int)y0; io[p.n + i] = (int)x0;\n"
-    "    if (j != i) { io[j] = (int)y1; io[p.n + j] = (int)x1; }\n"
-    "}\n";
+    "#define KP_POLI_F(C, Y, X) fma(fma(C.y, Y, C.z), Y, fma(C.w, X, C.x))\n"
+    "#define KP_CUAD_F(C, Y, X) fma(Y, Y, X + C)\n"
+    "#define KP_RESTO_F(T) fma(-rint(T * p.iD), p.Df, T)\n"
+    "#define KP_POLI_I(C, Y, X) ((C.y * Y + C.z) * Y + C.w * X + C.x)\n"
+    "#define KP_CUAD_I(C, Y, X) (Y * Y + X + C)\n"
+    "#define KP_RESTO_I(T) (T - mulhi(T, p.m) * p.D)\n"
+    "KP_NUCLEO(kp_cadena_f, float, float4, KP_POLI_F, KP_RESTO_F)\n"
+    "KP_NUCLEO(kp_cadena_i, uint, uint4, KP_POLI_I, KP_RESTO_I)\n"
+    "KP_NUCLEO(kp_cuad_f, float, float, KP_CUAD_F, KP_RESTO_F)\n"
+    "KP_NUCLEO(kp_cuad_i, uint, uint, KP_CUAD_I, KP_RESTO_I)\n";
 
 typedef struct kp_gpu_par { uint32_t n, np, D, m; float Df, iD; } kp_gpu_par;   /* kp_par del núcleo */
 
@@ -98,8 +94,8 @@ static struct {
     void *msg;                  /* objc_msgSend: cada llamada lo convierte al prototipo del método */
     void *(*pool_push)(void);
     void (*pool_pop)(void *);
-    kp_id dev, cola, pso[2];    /* núcleos: 0 float, 1 enteros */
-    unsigned long grupo[2];     /* hilos por grupo */
+    kp_id dev, cola, pso[4];    /* núcleos: 0 float, 1 enteros; 2 y 3 los mismos con pasos y^2 + x + k */
+    unsigned long grupo[4];     /* hilos por grupo */
 } kp_mtl;
 
 enum { KP_GPU_NADA = 0, KP_GPU_ARRANCA, KP_GPU_LISTA, KP_GPU_NO };
@@ -158,8 +154,8 @@ static bool kp_gpu_carga(void) {
         lib = ((kp_id (*)(kp_id, void *, kp_id, kp_id, kp_id *))kp_mtl.msg)(
             kp_mtl.dev, kp_mtl.sel("newLibraryWithSource:options:error:"), fuente, opc, &err);
     }
-    static const char *const nombre[2] = {"kp_cadena_f", "kp_cadena_i"};
-    for (int i = 0; lib && i < 2; i++) {
+    static const char *const nombre[4] = {"kp_cadena_f", "kp_cadena_i", "kp_cuad_f", "kp_cuad_i"};
+    for (int i = 0; lib && i < 4; i++) {
         kp_id nom = kp_ns(nombre[i]);
         kp_id fn = nom ? kp_m1(lib, "newFunctionWithName:", nom) : NULL;
         if (fn) kp_mtl.pso[i] = ((kp_id (*)(kp_id, void *, kp_id, kp_id *))kp_mtl.msg)(
@@ -174,10 +170,12 @@ static bool kp_gpu_carga(void) {
     }
     kp_suelta(lib);
     kp_suelta(opc);
-    if (kp_mtl.pso[0] && kp_mtl.pso[1] && kp_mtl.grupo[0] && kp_mtl.grupo[1]) kp_mtl.cola = kp_m(kp_mtl.dev, "newCommandQueue");
+    bool nucleos = true;
+    for (int i = 0; i < 4; i++) nucleos = nucleos && kp_mtl.pso[i] && kp_mtl.grupo[i];
+    if (nucleos) kp_mtl.cola = kp_m(kp_mtl.dev, "newCommandQueue");
     bool ok = kp_mtl.cola != NULL;
     if (!ok) {
-        for (int i = 0; i < 2; i++) { kp_suelta(kp_mtl.pso[i]); kp_mtl.pso[i] = NULL; }
+        for (int i = 0; i < 4; i++) { kp_suelta(kp_mtl.pso[i]); kp_mtl.pso[i] = NULL; }
         kp_suelta(kp_mtl.dev);
         kp_mtl.dev = NULL;
     }
@@ -215,6 +213,7 @@ typedef struct kp_gpu_trabajo {
 typedef struct kp_gpu_cad {
     const e1_paso *ps;          /* la cadena (el programa vive mientras dura el reparto) */
     int np, modo;               /* modo: 0 float, 1 enteros */
+    bool cuad;                  /* todos los pasos y^2 + x + k: núcleo kp_cuad_*, que solo lee k */
     uint32_t D;
     float iD;                   /* 1/D en float (modo 0) */
     int32_t *kc;                /* (k, a2, a1, b1) de cada paso, en [0, D): copia propia para la comprobación */
@@ -251,8 +250,10 @@ static kp_gpu_cad *kp_gpu_cad_de(struct kp_gpu_lote *G, const e1_paso *ps, int n
     const float iD = (float)(1.0 / (double)D);
     const double H = (double)(D / 2 + 3), h2 = 2.0 * D - 1.0;
     double cf = 0.0, ci = 0.0;
+    bool cuad = true;
     for (int s = 0; s < np; s++) {
         if (ps[s].D != D) return NULL;
+        cuad = cuad && ps[s].a2 == 1 && ps[s].a1 == 0 && ps[s].b1 == 1;
         const uint32_t v[4] = {ps[s].k2, ps[s].a2, ps[s].a1, ps[s].b1};
         double z[4];
         for (int e = 0; e < 4; e++) z[e] = fabs((double)v[e] > D / 2 ? (double)v[e] - D : (double)v[e]);
@@ -265,7 +266,7 @@ static kp_gpu_cad *kp_gpu_cad_de(struct kp_gpu_lote *G, const e1_paso *ps, int n
     memset(c, 0, sizeof(*c));
     c->kc = (int32_t *)malloc((size_t)np * 4 * sizeof(int32_t));
     if (!c->kc) return NULL;
-    c->ps = ps; c->np = np; c->D = D; c->iD = iD; c->modo = modo;
+    c->ps = ps; c->np = np; c->D = D; c->iD = iD; c->modo = modo; c->cuad = cuad;
     for (int s = 0; s < np; s++) {
         c->kc[4 * s] = (int32_t)ps[s].k2; c->kc[4 * s + 1] = (int32_t)ps[s].a2;
         c->kc[4 * s + 2] = (int32_t)ps[s].a1; c->kc[4 * s + 3] = (int32_t)ps[s].b1;
@@ -292,25 +293,36 @@ static void kp_gpu_cadena_cpu(const kp_gpu_cad *c, int32_t r0, int32_t l0, int32
  * acabada bien. Se deja si la CPU toma el último trozo del lote, si el reparto termina o si pasa el plazo. */
 static bool kp_gpu_envia(struct kp_gpu_lote *G, kp_gpu_cad *c, int n) {
     kp_gpu_trabajo *T = G->T;
+    const int nuc = c->modo + (c->cuad ? 2 : 0), ncoef = c->cuad ? 1 : 4;
     if (!c->kb) {
-        float *f = (c->modo == 0) ? (float *)malloc((size_t)c->np * 4 * sizeof(float)) : NULL;
-        if (f) {    /* modo 0: coeficientes centrados, en float */
-            const int32_t D = (int32_t)c->D;
-            for (int s = 0; s < 4 * c->np; s++) f[s] = (float)(c->kc[s] > D / 2 ? c->kc[s] - D : c->kc[s]);
+        /* modo 0: coeficientes centrados, en float; modo 1: en [0, D). Con cuad, solo k. */
+        int32_t *v = (int32_t *)malloc((size_t)c->np * ncoef * sizeof(int32_t));
+        if (!v) return false;
+        const int32_t D = (int32_t)c->D;
+        for (int s = 0; s < c->np; s++) {
+            for (int e = 0; e < ncoef; e++) {
+                const int32_t k = c->kc[4 * s + e];
+                if (c->modo == 0) {
+                    const float f = (float)(k > D / 2 ? k - D : k);
+                    memcpy(&v[s * ncoef + e], &f, sizeof(f));
+                } else {
+                    v[s * ncoef + e] = k;
+                }
+            }
         }
-        if (f || c->modo == 1) c->kb = kp_bufer(f ? (const void *)f : (const void *)c->kc, (size_t)c->np * 16);
-        free(f);
+        c->kb = kp_bufer(v, (size_t)c->np * ncoef * sizeof(int32_t));
+        free(v);
         if (!c->kb) return false;
     }
     kp_gpu_par par = {(uint32_t)n, (uint32_t)c->np, c->D, 0xFFFFFFFFu / c->D, (float)c->D, c->iD};
-    unsigned long hilos = ((unsigned long)n + 1) / 2, grupo = kp_mtl.grupo[c->modo];
+    unsigned long hilos = ((unsigned long)n + 1) / 2, grupo = kp_mtl.grupo[nuc];
     kp_mtl_tam tg = {grupo, 1, 1}, ng = {(hilos + grupo - 1) / grupo, 1, 1};
     void *pool = kp_mtl.pool_push();
     kp_id cb = kp_m(kp_mtl.cola, "commandBuffer");
     kp_id enc = cb ? kp_m(cb, "computeCommandEncoder") : NULL;
     if (enc) {
         kp_m(cb, "retain");
-        ((void (*)(kp_id, void *, kp_id))kp_mtl.msg)(enc, kp_mtl.sel("setComputePipelineState:"), kp_mtl.pso[c->modo]);
+        ((void (*)(kp_id, void *, kp_id))kp_mtl.msg)(enc, kp_mtl.sel("setComputePipelineState:"), kp_mtl.pso[nuc]);
         void (*pon)(kp_id, void *, kp_id, unsigned long, unsigned long) =
             (void (*)(kp_id, void *, kp_id, unsigned long, unsigned long))kp_mtl.msg;
         pon(enc, kp_mtl.sel("setBuffer:offset:atIndex:"), G->io, 0ul, 0ul);
