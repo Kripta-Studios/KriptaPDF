@@ -1219,6 +1219,16 @@ static void c1_franja_recorte(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int lo, 
     }
 }
 
+/* ¿Cubre alguno de los rectángulos opacos de o por completo los píxeles [bx0, bx1) de las filas [lo, hi)? */
+static bool c1_rects_cubren(const bp_c1_lote *l, const c1_op *o, int lo, int hi, int bx0, int bx1) {
+    if (!o->rect_opaco) return false;
+    const float *R = (const float *)(l->xarena + o->o_rect);
+    for (int i = 0; i < o->nrect; i++) {
+        if (c1_rect_cubre(l->w, l->h, lo, hi, bx0, bx1, R[i * 4], R[i * 4 + 1], R[i * 4 + 2], R[i * 4 + 3])) return true;
+    }
+    return false;
+}
+
 /* Columnas [*bx0, *bx1) que abarcan los vanos vivos de las filas [lo, hi). */
 static void c1_caja(const bp_c1_lote *l, int lo, int hi, int *bx0, int *bx1) {
     int a = l->w, z = 0;
@@ -1319,20 +1329,14 @@ static void c1_tarea_franja(bp_c1_lote *l, int part, int bi) {
             continue;
         }
         if (o->tipo == C1_RECTS ? (o->y1 <= lo || o->y0 >= hi) : (o->vacio || o->y1 <= lo || o->y0 >= hi)) continue;
-        if (!caja) {
-            c1_caja(l, lo, hi, &bx0, &bx1);
-            caja = true;
-        }
-        bool toda = false;
-        if (o->tipo == C1_RECTS) {
-            if (o->rect_opaco) {
-                const float *R = (const float *)(l->xarena + o->o_rect);
-                for (int i = 0; i < o->nrect && !toda; i++) {
-                    toda = c1_rect_cubre(l->w, l->h, lo, hi, bx0, bx1, R[i * 4], R[i * 4 + 1], R[i * 4 + 2], R[i * 4 + 3]);
-                }
+        /* Un rectángulo que cubre las filas [lo, hi) enteras cubre su caja viva: no hace falta calcularla. */
+        bool toda = o->tipo == C1_RECTS && c1_rects_cubren(l, o, lo, hi, 0, l->w);
+        if (!toda && (o->tipo != C1_RECTS || o->rect_opaco)) {
+            if (!caja) {
+                c1_caja(l, lo, hi, &bx0, &bx1);
+                caja = true;
             }
-        } else {
-            toda = c1_ruta_caja(l, t, o, lo, hi, bx0, bx1);
+            toda = o->tipo == C1_RECTS ? c1_rects_cubren(l, o, lo, hi, bx0, bx1) : c1_ruta_caja(l, t, o, lo, hi, bx0, bx1);
         }
         if (toda) {
             /* K0 sobrescribe con el mismo color todos los píxeles vivos de la franja: queda pendiente en la
