@@ -3433,6 +3433,11 @@ static bp_tok bp_next_tok(const uint8_t *buf, size_t len, size_t *pos) {
     size_t start = p;
     while (p < len && !bp_is_ws(buf[p]) && !bp_is_delim(buf[p])) p++;
     size_t tok_len = p - start;
+    if (tok_len == 0) { /* un ')' suelto: se salta, o el que llama no avanzaría nunca */
+        *pos = p + 1;
+        t.kind = BP_TOK_OTHER;
+        return t;
+    }
     *pos = p;
 
     char tmp[128];
