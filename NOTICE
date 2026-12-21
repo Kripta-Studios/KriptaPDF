@@ -13,11 +13,11 @@ GNU Affero General Public License v3.0 only (AGPL-3.0-only). El texto completo e
    - Origen: kret-pdf-engine, etiqueta arena-5f0974a (commit 5f0974a)
    - Autor: (c) no0bie
    - Licencia: AGPL-3.0-only
-   - src/kripta_kp2_ceb.inc (KRIPTA_KP2_CEB, cebolla): atajos del recorte (fila o franja que no cambia, salto
-     de las aristas ya acabadas), adaptados de src/bp_rast.c (bp_clip_shrink, clip_rows_heavy4_neon,
+   - src/kripta_kp2_ceb.inc (KRIPTA_KP2_CEB, cebolla): atajos del recorte (franja que no cambia, salto de las
+     aristas ya acabadas), adaptados de src/bp_rast.c (bp_clip_shrink, clip_rows_heavy4_neon,
      clip_contains_px, clip_row_fastgen). Cambios: va dentro de las franjas de C1, sin NEON, comparando con la
-     parte viva fraccionaria de cada subfila, con las dos aristas tomadas de las cadenas de subida y de bajada
-     del recorte, y vuelta a la ruta general ante la duda; el recorte con cobertura de área es propio de C1.
+     parte viva fraccionaria de cada subfila, con las cadenas de subida y de bajada del recorte, y vuelta a la
+     ruta general ante la duda; el recorte con cobertura de área y la prueba de fila sin cambios son de C1.
    - src/kripta_kp2_firm.inc (KRIPTA_KP2_FIRM, firmamento y oráculo): núcleo en flujo, adaptado de
      src/bp_ps_fast.h (PSF_P_ONE, psf_p_slow, psf_p_step) y src/bp_ps.c (pair_quadratic, pair_sine_gt).
      Cambios: igualdad de bits (sin tolerancia), ventana de Brent creciente por carril, trampa dudosa decidida

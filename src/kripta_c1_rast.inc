@@ -600,6 +600,9 @@ static inline const float *c1_pend(const bp_c1_lote *l, int y) {
 /* Las cuatro subfilas de una fila, o los cuatro canales de un píxel, a la vez. */
 typedef float c1_v4 __attribute__((vector_size(16)));
 typedef int32_t c1_m4 __attribute__((vector_size(16)));
+/* Dos subfilas en double. */
+typedef double c1_d2 __attribute__((vector_size(16)));
+typedef int64_t c1_l2 __attribute__((vector_size(16)));
 
 static inline c1_v4 c1_v4_de(const float *p) {
     c1_v4 v;
@@ -721,13 +724,12 @@ static void c1_matar_fila(bp_c1_lote *l, int y) {
     c1_fila_vacia(f);
 }
 
-/* Recorte de la fila viva y: la parte viva de cada subfila pasa a ser su intersección con [cl[k], cr[k]).
+/* Recorte de la fila viva y: la parte viva de cada subfila pasa a ser su intersección con [vl[k], vr[k]).
  * Lo que se pierde recibe el relleno pendiente; los píxeles fuera del nuevo vano quedan a 0 en la máscara.
  * false si la fila no cambia. */
-static bool c1_fila_recorte(bp_c1_lote *l, int y, const float *cl, const float *cr) {
+static bool c1_fila_recorte(bp_c1_lote *l, int y, c1_v4 vl, c1_v4 vr) {
     c1_fila *f = &l->F[y];
     const c1_v4 vac = c1_v4_todo(C1_VACIO), xl = c1_v4_de(f->xl), xr = c1_v4_de(f->xr);
-    c1_v4 vl = c1_v4_de(cl), vr = c1_v4_de(cr);
     c1_v4 a = c1_v4_sel(xl > vl, xl, vl), b = c1_v4_sel(xr < vr, xr, vr);
     c1_m4 viva = a < b;
     c1_v4 nl = c1_v4_sel(viva, a, vac), nr = c1_v4_sel(viva, b, -vac);
@@ -1151,6 +1153,64 @@ static inline bool c1_cadena_x(const bp_edge *c, int n, int *i, double ys, doubl
     return true;
 }
 
+/* m ? a : b por subfila, con dos subfilas en cada vector (m: 0 o -1). */
+static inline c1_d2 c1_d2_sel(c1_l2 m, c1_d2 a, c1_d2 b) {
+    return (c1_d2)((m & (c1_l2)a) | (~m & (c1_l2)b));
+}
+
+/* Fila viva y con la x de una cadena (x01: subfilas 0 y 1, x23: 2 y 3) y la de la otra (z01, z23) en cada subfila: el
+ * tramo va de la menor a la mayor, en float, con los valores de c1_subfilas (0 si queda a la izquierda de 0, w si queda
+ * a la derecha de w, vacío si no queda nada), y recorta la fila. false (sin tocar la fila) si en alguna subfila no es
+ * una menor que otra. */
+static inline bool c1_fila_par(bp_c1_lote *l, int y, c1_d2 x01, c1_d2 x23, c1_d2 z01, c1_d2 z23, bool *cambio) {
+    c1_l2 m01 = x01 < z01, m23 = x23 < z23;
+    c1_d2 a01 = c1_d2_sel(m01, x01, z01), b01 = c1_d2_sel(m01, z01, x01);
+    c1_d2 a23 = c1_d2_sel(m23, x23, z23), b23 = c1_d2_sel(m23, z23, x23);
+    c1_l2 orden = (a01 < b01) & (a23 < b23);
+    if (!(orden[0] & orden[1])) return false;
+    const c1_v4 cero = c1_v4_todo(0.0f), vw = c1_v4_todo((float)l->w), vac = c1_v4_todo(C1_VACIO);
+    c1_v4 fa = {(float)a01[0], (float)a01[1], (float)a23[0], (float)a23[1]};
+    c1_v4 fb = {(float)b01[0], (float)b01[1], (float)b23[0], (float)b23[1]};
+    /* Comparar ya en float da lo mismo que en double: el redondeo es monótono y 0 y w son exactos. */
+    fa = c1_v4_sel(fa <= cero, cero, fa);
+    fb = c1_v4_sel(fb < vw, fb, vw);
+    c1_m4 v = fb > fa;
+    *cambio |= c1_fila_recorte(l, y, c1_v4_sel(v, fa, vac), c1_v4_sel(v, fb, -vac));
+    return true;
+}
+
+/* Primera fila desde y en que la arista e ya no corta las cuatro subfilas (la última, y + 0.875, queda en ymax o
+ * más allá); e corta la primera subfila de y. */
+static inline int c1_fin_arista(const bp_edge *e) {
+    return (int)ceil((double)bp_edge_ymax(e) - 0.875);
+}
+
+/* Filas [y, yz) con la arista u de una cadena y la d de la otra cortando sus cuatro subfilas, sin winding a la
+ * izquierda: las x salen como en c1_cadena_x (la misma cuenta, dos subfilas a la vez) y la fila en que cada subfila viva
+ * queda dentro del tramo no cambia (en double: el float de la x menor no pasa de xl ni el de la mayor baja de xr), sin
+ * más cuentas. Devuelve la primera fila que c1_fila_par no puede hacer (yz si ninguna). */
+static int c1_filas_par(bp_c1_lote *l, const bp_edge *u, const bp_edge *d, int y, int yz, bool *cambio) {
+    const c1_d2 o01 = {0.125, 0.375}, o23 = {0.625, 0.875};
+    const double um = u->ymin, ux = u->x0, ud = u->dx_dy, dm = d->ymin, dx = d->x0, dd = d->dx_dy;
+    for (; y < yz; y++) {
+        const c1_fila *f = &l->F[y];
+        if (f->lx0 >= f->lx1) continue;
+        double yd = (double)y;
+        c1_d2 s01 = yd + o01, s23 = yd + o23;
+        c1_d2 u01 = ux + (s01 - um) * ud, u23 = ux + (s23 - um) * ud;
+        c1_d2 d01 = dx + (s01 - dm) * dd, d23 = dx + (s23 - dm) * dd;
+        c1_l2 m01 = u01 < d01, m23 = u23 < d23;
+        c1_d2 a01 = c1_d2_sel(m01, u01, d01), b01 = c1_d2_sel(m01, d01, u01);
+        c1_d2 a23 = c1_d2_sel(m23, u23, d23), b23 = c1_d2_sel(m23, d23, u23);
+        c1_d2 l01 = {f->xl[0], f->xl[1]}, l23 = {f->xl[2], f->xl[3]};
+        c1_d2 r01 = {f->xr[0], f->xr[1]}, r23 = {f->xr[2], f->xr[3]};
+        c1_l2 ok = (a01 < b01) & (a01 <= l01) & (b01 >= r01) & (a23 < b23) & (a23 <= l23) & (b23 >= r23);
+        if (ok[0] & ok[1]) continue;
+        if (!c1_fila_par(l, y, u01, u23, d01, d23, cambio)) return y;
+    }
+    return yz;
+}
+
 /* Aristas de la cadena c[0, n) (índices desde base) en la lista activa del barrido en la fila y: ymin < y + 1 y, o
  * no acabadas en y, o empezadas en la fila. Son seguidas: las dos condiciones crecen a lo largo de la cadena. */
 static int c1_cadena_fila(const bp_edge *c, int n, int base, int y, int *act, int na) {
@@ -1166,11 +1226,11 @@ static int c1_cadena_fila(const bp_edge *c, int n, int base, int y, int *act, in
 
 /* Recorte de un solo tramo sobre las filas vivas [lo, hi) de la franja, con sus dos cadenas (c1_cadenas). Una
  * subfila corta a lo sumo una arista de cada una, así que lo normal es que cada subfila corte una de cada y su tramo
- * salga de las dos x (kp2_tramos, los valores de c1_subfilas). Si no (extremos de la figura, winding a la izquierda,
- * x iguales), la fila va como en el barrido general: sin aristas en la lista activa ni winding a la izquierda muere
- * entera, y si no, c1_subfilas. Con probar, antes se mira si la franja entera queda igual (kp2_franja_igual); quien
- * llama lo pide cuando el recorte anterior no cambió la franja, que es cuando suele acertar. false si ninguna fila
- * ha cambiado. */
+ * salga de las dos x (c1_fila_par, los valores de c1_subfilas); las filas seguidas con las mismas dos aristas van de
+ * una vez (c1_filas_par). Si no (extremos de la figura, winding a la izquierda, x iguales), la fila va como en el
+ * barrido general: sin aristas en la lista activa ni winding a la izquierda muere entera, y si no, c1_subfilas. Con
+ * probar, antes se mira si la franja entera queda igual (kp2_franja_igual); quien llama lo pide cuando el recorte
+ * anterior no cambió la franja, que es cuando suele acertar. false si ninguna fila ha cambiado. */
 static bool c1_franja_recorte(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int lo, int hi, bool probar) {
     static const double sub_off[4] = {0.125, 0.375, 0.625, 0.875};
     if (o->vacio) {
@@ -1195,30 +1255,36 @@ static bool c1_franja_recorte(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int lo, 
         const int *lw_row = o->left_w ? &o->left_w[(size_t)y * 4u] : NULL;
         bool row_has_left = lw_row && (lw_row[0] | lw_row[1] | lw_row[2] | lw_row[3]);
         float cl[4], cr[4];
-        int kp = 0;
         if (!row_has_left) {
-            /* KP2_CEB: una arista de cada cadena en toda la fila. */
-            double ys = (double)y + sub_off[0];
-            while (iu < nu && bp_edge_ymax(&U[iu]) <= ys) iu++;
-            while (id < nd && bp_edge_ymax(&D[id]) <= ys) id++;
-            if (iu < nu && id < nd) kp = kp2_fila(&l->F[y], &U[iu], &D[id], y, l->w, cl, cr);
-        }
-        if (kp == 0 && !row_has_left) {
-            double a[4], b[4];
-            bool dos = true;
-            for (int k = 0; k < 4 && dos; k++) {
-                double ys = (double)y + sub_off[k], xu = 0.0, xd = 0.0;
-                dos = c1_cadena_x(U, nu, &iu, ys, &xu) && c1_cadena_x(D, nd, &id, ys, &xd);
-                bool orden = xu < xd;
-                a[k] = orden ? xu : xd;
-                b[k] = orden ? xd : xu;
+            /* Una arista de cada cadena en cada subfila: el tramo va de la x menor a la mayor. Si las mismas dos
+             * cortan las cuatro subfilas de varias filas seguidas, van todas de una vez. */
+            double ys0 = (double)y + sub_off[0], ys3 = (double)y + sub_off[3];
+            while (iu < nu && bp_edge_ymax(&U[iu]) <= ys0) iu++;
+            while (id < nd && bp_edge_ymax(&D[id]) <= ys0) id++;
+            if (iu < nu && id < nd && U[iu].ymin <= ys0 && ys3 < bp_edge_ymax(&U[iu]) && D[id].ymin <= ys0 &&
+                ys3 < bp_edge_ymax(&D[id])) {
+                int yz = c1_fin_arista(&U[iu]), zd = c1_fin_arista(&D[id]);
+                if (zd < yz) yz = zd;
+                if (yz > yb) yz = yb;
+                if (o->left_w) yz = y + 1;
+                int yf = c1_filas_par(l, &U[iu], &D[id], y, yz, &cambio);
+                if (yf == yz) {
+                    y = yz - 1;
+                    continue;
+                }
+                y = yf;
+            } else {
+                double xu[4], xd[4];
+                bool dos = true;
+                for (int k = 0; k < 4 && dos; k++) {
+                    double ys = (double)y + sub_off[k];
+                    dos = c1_cadena_x(U, nu, &iu, ys, &xu[k]) && c1_cadena_x(D, nd, &id, ys, &xd[k]);
+                }
+                if (dos && c1_fila_par(l, y, (c1_d2){xu[0], xu[1]}, (c1_d2){xu[2], xu[3]}, (c1_d2){xd[0], xd[1]},
+                                       (c1_d2){xd[2], xd[3]}, &cambio)) {
+                    continue;
+                }
             }
-            if (dos && kp2_tramos(a, b, l->w, cl, cr)) kp = 2;
-        }
-        if (kp == 1) continue;
-        if (kp == 2) {
-            cambio |= c1_fila_recorte(l, y, cl, cr);
-            continue;
         }
         int act_len = c1_cadena_fila(D, nd, nu, y, t->act, c1_cadena_fila(U, nu, 0, y, t->act, 0));
         if (act_len == 0 && !row_has_left) {
@@ -1226,7 +1292,7 @@ static bool c1_franja_recorte(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int lo, 
             cambio = true;
         } else {
             c1_subfilas(o->edges, t->act, act_len, lw_row, o->eo, y, l->w, t->xs, cl, cr);
-            cambio |= c1_fila_recorte(l, y, cl, cr);
+            cambio |= c1_fila_recorte(l, y, c1_v4_de(cl), c1_v4_de(cr));
         }
     }
     return cambio;
