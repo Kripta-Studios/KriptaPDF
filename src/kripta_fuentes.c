@@ -9,8 +9,13 @@
 
 /* ------------------------------------------------------------------------------------------ topes */
 #define KF_MAX_PROG_BYTES ((size_t)64u << 20)   /* un programa de fuente descomprimido */
-#define KF_MAX_TOTAL_BYTES ((size_t)256u << 20) /* lo descodificado (programas, CMap, CIDToGIDMap, aunque no
-                                                 * sirvan) y las tablas de /W y CMap, por documento */
+/* Lo descodificado (programas, CMap, CIDToGIDMap, aunque no sirvan) y las tablas de /W y CMap, por documento:
+ * KF_MAX_TOTAL_BYTES o KF_TOTAL_POR_BYTE veces el tamaño del fichero, lo que sea más, sin pasar de
+ * KF_MAX_TOTAL_TOPE (kf_tope_total). Un documento de miles de páginas con un subconjunto de fuente por página
+ * descomprime unas pocas veces lo que sus fuentes ocupan en el fichero; una bomba de Flate, miles de veces. */
+#define KF_MAX_TOTAL_BYTES ((size_t)256u << 20)
+#define KF_TOTAL_POR_BYTE 4u
+#define KF_MAX_TOTAL_TOPE ((size_t)2u << 30)
 #define KF_MAX_FUENTES 4096                     /* diccionarios de fuente recordados por documento */
 #define KF_MAX_CACHE_GLIFOS ((size_t)48u << 20) /* contornos guardados por programa */
 #define KF_MAX_CACHE_PLANOS ((size_t)32u << 20) /* contornos aplanados guardados por documento */
@@ -183,12 +188,18 @@ static void kf_prog_liberar(kf_prog *p) {
     free(p);
 }
 
-/* Descodifica el flujo del programa con tope de tamaño. Lo descodificado se cuenta en KF_MAX_TOTAL_BYTES
+/* Descodifica el flujo del programa con tope de tamaño. Lo descodificado se cuenta en kf_tope_total
  * aunque luego no sirva: miles de flujos distintos que inflan hasta el tope y no son fuentes no pueden
  * descodificarse uno tras otro. */
+static size_t kf_tope_total(const bp_doc *doc) {
+    size_t t = doc->data_len < KF_MAX_TOTAL_TOPE / KF_TOTAL_POR_BYTE ? doc->data_len * KF_TOTAL_POR_BYTE
+                                                                       : KF_MAX_TOTAL_TOPE;
+    return t > KF_MAX_TOTAL_BYTES ? t : KF_MAX_TOTAL_BYTES;
+}
+
 static uint8_t *kf_leer_flujo(bp_doc *doc, bp_arena *arena, const bp_val *stm, size_t tope, size_t *n_out) {
     *n_out = 0;
-    if (!stm || stm->type != BP_VAL_STREAM || doc->kf->bytes >= KF_MAX_TOTAL_BYTES) return NULL;
+    if (!stm || stm->type != BP_VAL_STREAM || doc->kf->bytes >= kf_tope_total(doc)) return NULL;
     size_t off = stm->u.stream.data_off, len = stm->u.stream.data_len;
     if (off > doc->data_len || len > doc->data_len - off) return NULL;
     const bp_val *d = stm->u.stream.dict;
@@ -1073,7 +1084,7 @@ static bp_kf_fuente *kf_defecto(struct bp_kf_cache *c, bp_doc *doc, bp_arena *ar
 static bp_kf_fuente *kf_cargar(struct bp_kf_cache *c, bp_doc *doc, bp_arena *arena, const bp_val *fd,
                                const char *dir, bool *invalida) {
     *invalida = true;
-    if (!fd || fd->type != BP_VAL_DICT || c->bytes >= KF_MAX_TOTAL_BYTES) return NULL;
+    if (!fd || fd->type != BP_VAL_DICT || c->bytes >= kf_tope_total(doc)) return NULL;
     bp_val *st = bp_dict_get_resolved(doc, arena, fd, "Subtype");
     const char *sub = (st && st->type == BP_VAL_NAME && st->u.str.s) ? st->u.str.s : "Type1";
     const bp_val *cidf = NULL;
