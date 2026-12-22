@@ -738,8 +738,8 @@ void bp_composite_pixel(bp_surface *surf, int idx, float sr, float sg, float sb,
     dst[3] = tmp[3];
 }
 
-#if defined(KRIPTA_Q1_TEXBIL) && defined(__aarch64__)
-#include "kripta_comp4.inc"
+#if defined(KRIPTA_Q1_TEXBIL) && (defined(__aarch64__) || (defined(__x86_64__) && defined(__GNUC__)))
+#include "kripta_comp4.inc" /* define KRIPTA_COMP4 */
 #endif
 
 typedef struct comp_surf_task {
@@ -764,7 +764,7 @@ static void *comp_surf_worker(void *arg) {
     for (int y = t->y0; y < t->y1; y++) {
         size_t row_off = (size_t)(dy0 + y) * (size_t)t->dst->w + (size_t)dx0;
         size_t src_row_off = (size_t)y * (size_t)t->src->w;
-#if defined(KRIPTA_Q1_TEXBIL) && defined(__aarch64__)
+#if defined(KRIPTA_COMP4)
         if (t->src->rgba && !src_premul && !dst_premul && comp4_admite(t->bm)) {
             const float32x4_t eps = vdupq_n_f32(1e-7f), cero = vdupq_n_f32(0.0f);
             const float *lum = t->smask_lum ? t->smask_lum + row_off : NULL;
@@ -1070,7 +1070,7 @@ void bp_tex_piramide(uint8_t *tex, int w, int h) {
             const uint8_t *f1 = (2 * y + 1 < h) ? f0 + (size_t)w * 4u : NULL;
             uint8_t *o = d + (size_t)y * (size_t)w2 * 4u;
             int x = 0;
-#if defined(KRIPTA_Q1_TEXBIL) && defined(__aarch64__)
+#if defined(KRIPTA_COMP4)
             for (; f1 && 2 * x + 8 <= w; x += 4) { /* de cuatro en cuatro */
                 const uint32x4x2_t a = vld2q_u32((const uint32_t *)(const void *)(f0 + 8 * x));
                 const uint32x4x2_t b = vld2q_u32((const uint32_t *)(const void *)(f1 + 8 * x));

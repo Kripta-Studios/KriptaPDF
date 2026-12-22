@@ -10,7 +10,7 @@
  * la posición (error <= 1/512 de texel por el peso de 8 bits, más la deriva del paso: < 0,13 texel
  * en 16 384 píxeles) y de los pesos. Se aplica siempre que la fuente sea u8 premultiplicada, sin
  * mirar la vista. Con una reducción (bp_reduccion), cada píxel suma sus nx × ny muestras del nivel de la
- * pirámide. En arm64 los píxeles van de cuatro en cuatro (COMP4). Devuelve false (y K0
+ * pirámide. En arm64 y x86-64 los píxeles van de cuatro en cuatro (COMP4). Devuelve false (y K0
  * hace la fila) si la textura o la matriz no caben en la coma fija. */
 #ifndef KRIPTA_Q1_TEX_INC
 #define KRIPTA_Q1_TEX_INC
@@ -21,7 +21,7 @@ typedef struct q1_tex {
     int64_t uw, vh;   /* tamaño de la textura en 16.16 de texel del nivel */
 } q1_tex;
 
-#if defined(__aarch64__)
+#if defined(KRIPTA_COMP4)
 COMP4_INLINE uint32x4_t q1t_pesar(uint8x8_t f0, uint8x8_t f1, int64_t fu, int64_t fv) {
     const uint8x8_t tx = vdup_n_u8((uint8_t)(fu >> 8));
     const uint16_t ty = (uint16_t)((fv >> 8) & 255);
@@ -106,7 +106,7 @@ static bool q1_tex_fila(bp_surface *dst, const bp_surface *src, bp_mat m, const 
     }
     const float *lum = smask_lum ? smask_lum + (size_t)py * (size_t)dst->w : NULL;
     const float norma = 1.0f / ((float)nt * 255.0f * 65536.0f);
-#if defined(__aarch64__)
+#if defined(KRIPTA_COMP4)
     float *fila = dst->rgba + (size_t)py * (size_t)dst->w * 4u;
     const bool de_cuatro = !dst->premul && comp4_admite(bm);
     for (int px = rx0; px < rx1; px += 4) {
@@ -120,15 +120,15 @@ static bool q1_tex_fila(bp_surface *dst, const bp_surface *src, bp_mat m, const 
         }
         const uint32x4x2_t a = vtrnq_u32(p[0], p[1]), b = vtrnq_u32(p[2], p[3]);
         const uint32x4_t ia = vcombine_u32(vget_high_u32(a.val[1]), vget_high_u32(b.val[1]));
-        if (!vmaxvq_u32(ia)) continue;
+        if (!C4_ALGUNO(ia)) continue;
         /* Cocientes de enteros: nunca son negativos y basta la cota de arriba; con ia = 0, el alfa es 0 y el píxel no
          * cambia. */
-        const float32x4_t uno = vdupq_n_f32(1.0f), fa = vcvtq_f32_u32(ia), inv = 1.0f / fa;
+        const float32x4_t uno = vdupq_n_f32(1.0f), fa = vcvtq_f32_u32(ia), inv = C4_FIJO(1.0f / fa);
         const float32x4_t s[3] = {
             vminq_f32(vcvtq_f32_u32(vcombine_u32(vget_low_u32(a.val[0]), vget_low_u32(b.val[0]))) * inv, uno),
             vminq_f32(vcvtq_f32_u32(vcombine_u32(vget_low_u32(a.val[1]), vget_low_u32(b.val[1]))) * inv, uno),
             vminq_f32(vcvtq_f32_u32(vcombine_u32(vget_high_u32(a.val[0]), vget_high_u32(b.val[0]))) * inv, uno)};
-        float32x4_t sa = vminq_f32(fa * norma, uno) * alpha;
+        float32x4_t sa = C4_FIJO(vminq_f32(fa * norma, uno) * alpha);
         if (lum) sa = sa * comp4_01(comp4_leer(lum + px, n));
         if (de_cuatro) {
             comp4_px_n(fila + (size_t)px * 4u, n, s, sa, bm);

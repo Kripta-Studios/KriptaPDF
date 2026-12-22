@@ -1,15 +1,15 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* Prueba de la composición de cuatro píxeles (src/kripta_comp4.inc) y del muestreo en coma fija de las texturas
  * (src/kripta_q1_tex.inc). Incluye bp_rast.c. Sale con 0 si todo va bien.
- *  1. comp4_px deja los mismos bits que composite_straight_px en cada modo de fusión que admite (en Luminosity, a
- *     menos de 1e-4), con colores, alfas y fondos al azar y en los bordes de cada rama.
+ *  1. comp4_px deja los mismos bits que composite_straight_px en cada modo de fusión que admite (en Luminosity en
+ *     arm64, a menos de 1e-4), con colores, alfas y fondos al azar y en los bordes de cada rama.
  *  2. bp_tex_piramide: cada texel es la media redondeada de los 2 x 2 del nivel anterior (los de fuera, cero).
  *  3. q1t_muestra: la suma de los cuatro vecinos por sus pesos de 8 bits, dentro, en los bordes y fuera. */
 #include "bp_rast.c"
 
 #include <stdio.h>
 
-#if defined(KRIPTA_Q1_TEXBIL) && defined(__aarch64__)
+#if defined(KRIPTA_COMP4)
 static uint32_t semilla = 2463534242u;
 
 static uint32_t azar(void) {
@@ -49,6 +49,7 @@ static int probar_modo(bp_blend_mode bm) {
     }
     return malos;
 }
+BP_X86_VERSION(int, probar_modo, (bp_blend_mode bm), (bm))
 
 enum { LADO = 37, ALTO = 21 };
 
@@ -102,10 +103,10 @@ static int probar_muestras(const uint8_t *t) {
 
 int main(void) {
     int fallos = 0;
-#if defined(KRIPTA_Q1_TEXBIL) && defined(__aarch64__)
+#if defined(KRIPTA_COMP4)
     for (int bm = 0; bm < 32; bm++) {
         if (!comp4_admite((bp_blend_mode)bm)) continue;
-        int malos = probar_modo((bp_blend_mode)bm);
+        int malos = BP_X86_FN(probar_modo)((bp_blend_mode)bm);
         printf("modo %d: %d de 200000 bloques distintos\n", bm, malos);
         fallos += malos;
     }

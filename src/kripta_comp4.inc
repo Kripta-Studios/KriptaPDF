@@ -1,13 +1,44 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* COMP4 (Kripta Studios, 2026-12-22). Obra derivada de Kret-PDF-Engine v0.1.0 (no0bie). src/bp_rast.c lo incluye solo
- * con KRIPTA_Q1_TEXBIL en arm64.
+ * con KRIPTA_Q1_TEXBIL en arm64 y x86-64.
  *
  * composite_straight_px sobre cuatro píxeles seguidos con NEON: las mismas operaciones con cada rama hecha máscara.
- * tests/composicion.c compara los dos caminos: los mismos bits, salvo en Luminosity, cuyas sumas ordena el compilador
- * a su manera en el camino de un píxel (unidades del último bit del float). */
+ * tests/composicion.c compara los dos caminos: los mismos bits, salvo en Luminosity en arm64, cuyas sumas ordena el
+ * compilador a su manera en el camino de un píxel (unidades del último bit del float).
+ *
+ * x86-64 compila este mismo texto con las operaciones de NEON escritas con SSE2 (kripta_neon_x86.h). Las macros C4_*
+ * son las expresiones de siempre en arm64; en x86-64, las mismas sumas fundidas y valores fijados que las de
+ * kripta_x86.h en composite_recto_px. */
 #ifndef KRIPTA_COMP4_INC
 #define KRIPTA_COMP4_INC
+#define KRIPTA_COMP4 1
+#if defined(__aarch64__)
 #include <arm_neon.h>
+#define C4_FIJO(v) (v)
+#define C4_ALGUNO(m) vmaxvq_u32(m)
+#define C4_TODOS(m) vminvq_u32(m)
+/* c + a * b, c - a * b, c + n / d, a0 * b0 + a1 * b1 (la segunda, fundida) y d * inv_a + s * a (la primera) */
+#define C4_SUMA(c, a, b) ((c) + (a) * (b))
+#define C4_RESTA(c, a, b) ((c) - (a) * (b))
+#define C4_SUMA_COC(c, n, d) ((c) + ((n) / (d)))
+#define C4_SP2(a0, b0, a1, b1) ((a0) * (b0) + (a1) * (b1))
+#define C4_MEZCLA(d, inv_a, s, a) ((d) * (inv_a) + (s) * (a))
+/* a0 * b0 + a1 * b1 + a2 * b2; en arm64, desde a1 * b1 */
+#define C4_SP3(a0, b0, a1, b1, a2, b2) vfmaq_f32(vfmaq_f32((a1) * (b1), a0, b0), a2, b2)
+#define C4_LUM(r, g, b) (0.30f * (r) + 0.59f * (g) + 0.11f * (b))
+#else
+#include "kripta_neon_x86.h"
+#define C4_FIJO(v) nx_fijo(v)
+#define C4_ALGUNO(m) nx_alguno(m)
+#define C4_TODOS(m) nx_todos(m)
+#define C4_SUMA(c, a, b) vfmaq_f32((c), (a), (b))
+#define C4_RESTA(c, a, b) vfmaq_f32((c), -(a), (b))
+#define C4_SUMA_COC(c, n, d) vfmaq_f32((c), (n), nx_fijo(1.0f / (d)))
+#define C4_SP2(a0, b0, a1, b1) vfmaq_f32((a0) * (b0), (a1), (b1))
+#define C4_MEZCLA(d, inv_a, s, a) vfmaq_f32((s) * (a), (d), (inv_a))
+#define C4_SP3(a0, b0, a1, b1, a2, b2) vfmaq_f32(C4_SP2(a0, b0, a1, b1), (a2), (b2))
+#define C4_LUM(r, g, b) C4_SP3(vdupq_n_f32(0.30f), r, vdupq_n_f32(0.59f), g, vdupq_n_f32(0.11f), b)
+#endif
 
 #define COMP4_INLINE static inline __attribute__((always_inline))
 
@@ -23,7 +54,7 @@ COMP4_INLINE float32x4_t comp4_01(float32x4_t v) {
 }
 
 COMP4_INLINE float32x4_t comp4_lum(const float32x4_t c[3]) {
-    return 0.30f * c[0] + 0.59f * c[1] + 0.11f * c[2];
+    return C4_LUM(c[0], c[1], c[2]);
 }
 
 /* blend_set_lum y blend_clip_color */
@@ -34,19 +65,19 @@ COMP4_INLINE void comp4_set_lum(float32x4_t c[3], float32x4_t l0) {
     const float32x4_t l = comp4_lum(c);
     const float32x4_t n = vminq_f32(c[0], vminq_f32(c[1], c[2])), x = vmaxq_f32(c[0], vmaxq_f32(c[1], c[2]));
     const uint32x4_t bajo = vcltq_f32(n, cero), alto = vcgtq_f32(x, uno);
-    if (vmaxvq_u32(bajo)) {
+    if (C4_ALGUNO(bajo)) {
         const float32x4_t dn = l - n;
         const uint32x4_t hay = vcgtq_f32(dn, eps);
         for (int k = 0; k < 3; k++) {
-            const float32x4_t v = l + (((c[k] - l) * l) / dn);
+            const float32x4_t v = C4_SUMA_COC(l, (c[k] - l) * l, dn);
             c[k] = vbslq_f32(bajo, vbslq_f32(hay, v, l), c[k]);
         }
     }
-    if (vmaxvq_u32(alto)) {
+    if (C4_ALGUNO(alto)) {
         const float32x4_t dx = x - l;
         const uint32x4_t hay = vcgtq_f32(dx, eps);
         for (int k = 0; k < 3; k++) {
-            const float32x4_t v = l + (((c[k] - l) * (1.0f - l)) / dx);
+            const float32x4_t v = C4_SUMA_COC(l, (c[k] - l) * (1.0f - l), dx);
             c[k] = vbslq_f32(alto, vbslq_f32(hay, v, l), c[k]);
         }
     }
@@ -65,7 +96,7 @@ COMP4_INLINE void comp4_fundir(bp_blend_mode bm, const float32x4_t d[3], const f
     for (int k = 0; k < 3; k++) {
         switch (bm) {
         case BP_BM_MULTIPLY:   o[k] = b[k] * s[k]; break;
-        case BP_BM_SCREEN:     o[k] = b[k] + s[k] - b[k] * s[k]; break;
+        case BP_BM_SCREEN:     o[k] = C4_RESTA(b[k] + s[k], b[k], s[k]); break;
         case BP_BM_DARKEN:     o[k] = vminq_f32(b[k], s[k]); break;
         case BP_BM_LIGHTEN:    o[k] = vmaxq_f32(b[k], s[k]); break;
         default:               o[k] = vabsq_f32(b[k] - s[k]); break; /* Difference */
@@ -86,19 +117,19 @@ COMP4_INLINE float32x4_t comp4_leer(const float *p, int n) {
 COMP4_INLINE void comp4_px(float *px, const float32x4_t s[3], float32x4_t sa, bp_blend_mode bm) {
     const float32x4_t eps = vdupq_n_f32(1e-7f), uno = vdupq_n_f32(1.0f), casi = vdupq_n_f32(0.9999f);
     const uint32x4_t pinta = vcgtq_f32(sa, eps);
-    if (!vmaxvq_u32(pinta)) return;
+    if (!C4_ALGUNO(pinta)) return;
     sa = vminq_f32(sa, uno);
     float32x4x4_t d = vld4q_f32(px), r = d;
     const float32x4_t ba = d.val[3];
     const uint32x4_t vacio = vcleq_f32(ba, eps); /* fondo transparente: el color y el alfa de la fuente */
-    if (!vminvq_u32(vacio)) {
-        const float32x4_t ar = sa + ba * (1.0f - sa), inv_ar = 1.0f / ar;
+    if (!C4_TODOS(vacio)) {
+        const float32x4_t ar = C4_SUMA(sa, ba, 1.0f - sa), inv_ar = C4_FIJO(1.0f / ar);
         if (bm == BP_BM_NORMAL) {
             const uint32x4_t opaco = vcgeq_f32(ba, casi);
             const float32x4_t inv_sa = 1.0f - sa, bw = ba * (1.0f - sa);
             for (int k = 0; k < 3; k++) {
-                const float32x4_t v1 = d.val[k] * inv_sa + s[k] * sa;
-                const float32x4_t v2 = (d.val[k] * bw + s[k] * sa) * inv_ar;
+                const float32x4_t v1 = C4_MEZCLA(d.val[k], inv_sa, s[k], sa);
+                const float32x4_t v2 = C4_SP2(d.val[k], bw, s[k], sa) * inv_ar;
                 r.val[k] = vbslq_f32(opaco, v1, v2);
             }
             r.val[3] = vbslq_f32(opaco, uno, ar);
@@ -107,7 +138,7 @@ COMP4_INLINE void comp4_px(float *px, const float32x4_t s[3], float32x4_t sa, bp
             comp4_fundir(bm, d.val, s, f);
             const float32x4_t wb = (1.0f - sa) * ba, ws = (1.0f - ba) * sa, wbl = sa * ba;
             for (int k = 0; k < 3; k++) {
-                r.val[k] = vfmaq_f32(vfmaq_f32(ws * s[k], d.val[k], wb), wbl, f[k]) * inv_ar;
+                r.val[k] = C4_SP3(d.val[k], wb, ws, s[k], wbl, f[k]) * inv_ar;
             }
             r.val[3] = ar;
         }
