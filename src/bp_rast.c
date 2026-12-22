@@ -1837,9 +1837,14 @@ static inline void sort_act_x_aux(bp_act_x *arr, int n, bp_act_x *aux, int *cub)
 
 static inline void sort_act_x(bp_act_x *arr, int n) { sort_act_x_aux(arr, n, NULL, NULL); }
 
-/* Aristas de path en las filas [clip_y0, clip_y1): por filas (ordenar_aristas) si ordenar; si no, en el orden del
- * trayecto. Cada arista se recorta a la superficie (surf_w x surf_h) y no a esas filas: así es la misma, bit a bit, con
- * cualquier reparto en bandas, y también lo son sus cortes. */
+/* La primera subfila en y o por debajo: la s está en y = (s + 0,5) / 4, y una arista corta las que caen en
+ * [ymin, ymax). */
+static inline double arista_subfila(float y) { return ceil(4.0 * (double)y - 0.5); }
+
+/* Aristas de path en las filas [clip_y0, clip_y1): por filas (ordenar_aristas) y sin las que no cortan ninguna subfila,
+ * que no cuentan en el barrido, si ordenar; si no, todas y en el orden del trayecto. Cada arista se recorta a la
+ * superficie (surf_w x surf_h) y no a esas filas: así es la misma, bit a bit, con cualquier reparto en bandas, y también
+ * lo son sus cortes. */
 static bp_edge *build_clipped_edges_band(const bp_path *path, bp_mat ctm,
                                          int surf_w, int surf_h, int clip_y0, int clip_y1,
                                          int *out_len, int *out_y0, int *out_y1,
@@ -1881,7 +1886,7 @@ static bp_edge *build_clipped_edges_band(const bp_path *path, bp_mat ctm,
         bp_pt sp0 = path->pts[sub->start];
         double first_x = ctm.a * sp0.x + ctm.c * sp0.y + ctm.e;
         double first_y = ctm.b * sp0.x + ctm.d * sp0.y + ctm.f;
-        double p0x = first_x, p0y = first_y;
+        double p0x = first_x, p0y = first_y, s0y = arista_subfila((float)first_y);
 
         for (int i = 0; i < cnt; i++) {
             double p1x, p1y;
@@ -1893,7 +1898,10 @@ static bp_edge *build_clipped_edges_band(const bp_path *path, bp_mat ctm,
                 p1x = ctm.a * sp1.x + ctm.c * sp1.y + ctm.e;
                 p1y = ctm.b * sp1.x + ctm.d * sp1.y + ctm.f;
             }
-            if (fabs(p0y - p1y) >= 1e-12) {
+            const double s1y = arista_subfila((float)p1y);
+            /* Con x <= 0 o y < 0 puede ir a left_diff, que redondea de otra manera: esas siguen. */
+            const bool sin_cortes = ordenar && s0y == s1y && p0x > 0.0 && p1x > 0.0 && p0y >= 0.0 && p1y >= 0.0;
+            if (!sin_cortes && fabs(p0y - p1y) >= 1e-12) {
                 double ymin, ymax, x0, x1;
                 int8_t dir;
                 if (p0y < p1y) {
@@ -1958,6 +1966,7 @@ static bp_edge *build_clipped_edges_band(const bp_path *path, bp_mat ctm,
             }
             p0x = p1x;
             p0y = p1y;
+            s0y = s1y;
         }
     }
 
@@ -2723,9 +2732,8 @@ bool bp_rast_recorte_caja(const bp_path *path, bp_mat ctm, int w, int h, int caj
     double x0 = left_w ? 0.0 : (double)w, x1 = 0.0;
     for (int i = 0; vale && i < ne; i++) {
         const bp_edge *e = &edges[i];
-        /* La subfila s está en y = (s + 0,5) / 4 y la arista corta las que caen en [ymin, ymax). */
-        int s0 = (int)ceil(4.0 * (double)e->ymin - 0.5) - y0 * BP_K0_SUBFILAS;
-        int s1 = (int)ceil(4.0 * (double)bp_edge_ymax(e) - 0.5) - y0 * BP_K0_SUBFILAS;
+        int s0 = (int)arista_subfila(e->ymin) - y0 * BP_K0_SUBFILAS;
+        int s1 = (int)arista_subfila(bp_edge_ymax(e)) - y0 * BP_K0_SUBFILAS;
         if (s0 < 0) s0 = 0;
         if (s1 > ns) s1 = ns;
         if (s0 >= s1) continue;
