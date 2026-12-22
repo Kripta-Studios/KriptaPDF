@@ -8,8 +8,8 @@
  *     que la caché, y una máscara suave que se usa a sí misma: terminan (sin texturas serían 6^20 dibujos).
  *  5. Un grupo que funde dos veces las mismas rayas de medio píxel con Difference: se funden y después se promedian.
  *  6. Un formulario con un giro casi nulo se pinta entero.
- *  7. Un formulario sin /Resources, que toma los de cada página, y otros en sitios casi iguales: cada página sale igual
- *     sola que después de las demás, en cualquier orden.
+ *  7. Un formulario sin /Resources, que toma los de cada página: cada página sale igual sola que después de las demás,
+ *     en cualquier orden.
  * Todas, iguales con 1 y con 8 hilos. Sale con 0 si todo va bien. */
 #include <math.h>
 
@@ -40,11 +40,11 @@ static void probar(pdf *p, uint8_t *a, const char *que) {
     COMPROBAR(memcmp(a, b, sizeof(b)) == 0, "%s: distinto con 1 y con 8 hilos", que);
 }
 
-/* Un documento con el formulario 3, colocado en cada página por paginas[i] y con recursos[i]: cada una, sola y tras las
- * demás, da lo mismo; y son distintas entre sí. */
+/* Un documento con el formulario 3 en todas las páginas, cada una con recursos[i]: cada una, sola y tras las demás, da lo
+ * mismo; y son distintas entre sí. */
 #define PAGINAS 4
 static void probar_orden(const char *formulario, const char *contenido, const char *const recursos[PAGINAS],
-                         const char *const paginas[PAGINAS], const char *que) {
+                         const char *que) {
     static uint8_t sola[PAGINAS][LADO * LADO * 4], a[LADO * LADO * 4];
     pdf p = {0};
     pdf_arbol(&p, PAGINAS, 4, 2);
@@ -52,7 +52,7 @@ static void probar_orden(const char *formulario, const char *contenido, const ch
     for (int i = 0; i < PAGINAS; i++) {
         pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] /Contents %d 0 R /Resources"
                    " << /XObject << /F 3 0 R >> %s >> >>", LADO, LADO, 5 + 2 * i, recursos[i]);
-        flujo(&p, "", paginas[i]);
+        flujo(&p, "", "/F Do");
     }
     pdf_acabar(&p);
     for (int i = 0; i < PAGINAS; i++) {
@@ -65,7 +65,8 @@ static void probar_orden(const char *formulario, const char *contenido, const ch
         for (int j = 0; j < PAGINAS; j++) {
             const int i = reves ? PAGINAS - 1 - j : j;
             dibujar(d, i, LADO, LADO, 0, a);
-            COMPROBAR(memcmp(a, sola[i], sizeof(a)) == 0, "%s: la página %d cambia %s", que, i + 1, reves ? "del revés" : "del derecho");
+            COMPROBAR(memcmp(a, sola[i], sizeof(a)) == 0, "%s: la página %d cambia %s", que, i + 1,
+                      reves ? "del revés" : "del derecho");
         }
         bp_close(d);
     }
@@ -179,8 +180,7 @@ int main(void) {
     }
     static const char *const alfas[PAGINAS] = {"/ExtGState << /G << /ca 1 >> >>", "/ExtGState << /G << /ca 0.25 >> >>",
                                                "/ExtGState << /G << /ca 0.5 >> >>", "/ExtGState << /G << /ca 0.75 >> >>"};
-    static const char *const mismo[PAGINAS] = {"/F Do", "/F Do", "/F Do", "/F Do"};
-    probar_orden(FORMULARIO "/BBox [0 0 96 96]", "/G gs 0 0 1 rg 0 0 96 96 re f", alfas, mismo, "recursos de la página");
+    probar_orden(FORMULARIO "/BBox [0 0 96 96]", "/G gs 0 0 1 rg 0 0 96 96 re f", alfas, "recursos de la página");
     pdf_liberar(&p);
     return resultado("formularios");
 }

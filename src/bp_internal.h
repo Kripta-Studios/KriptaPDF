@@ -272,7 +272,7 @@ struct bp_val {
         double r;
         struct { const char *s; size_t len; } str;
         struct { bp_val **items; int len; int cap; } arr;
-        struct { bp_dict_kv *kvs; int len; int cap; int obj_num; } dict; /* obj_num: el objeto del fichero en que está, o 0 */
+        struct { bp_dict_kv *kvs; int len; int cap; int obj_num; } dict; /* obj_num: el objeto en que está, o 0 */
         struct { int num; int gen; } ref;
         struct {
             bp_val *dict;
@@ -394,8 +394,8 @@ static inline void bp_caja_tramo(size_t n, int w, const int caja[4], int y, size
     *b = hi < n ? hi : n;
 }
 
-/* Recorte de una superficie a un paralelogramo (la /BBox de un formulario): sus cuatro lados, con la
- * distancia con signo n·p + d positiva hacia dentro, en píxeles. */
+/* Recorte de una superficie a un paralelogramo (la /BBox de un formulario): sus cuatro lados, con la distancia con signo
+ * n·p + d positiva hacia dentro, en píxeles. */
 typedef struct bp_recorte {
     double nx[4], ny[4], d[4];
 } bp_recorte;
