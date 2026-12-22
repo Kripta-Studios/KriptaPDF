@@ -96,6 +96,7 @@ void bp_path_reset(bp_path *p) {
     p->cur_x = 0.0;
     p->cur_y = 0.0;
     p->has_cur = false;
+    p->por_aplanar = false;
     if (p->curvas) p->curvas->n = 0;
 }
 
@@ -334,6 +335,7 @@ static void cubica_vista_fin(cubica_vista *g, bp_pt *d, int *m, double dx, doubl
  * calculan (cubica_vista_bloque), salvo el último. */
 static double path_cubica(bp_path *p, double x1, double y1, double x2, double y2, double x3, double y3,
                           double flatness, bool area, const bp_vista *vista) {
+    bp_path_asentar(p);
     if (!p->has_cur || p->sub_len == 0) {
         bp_path_move(p, x3, y3);
         return 0.0;
@@ -432,6 +434,26 @@ static double path_cubica(bp_path *p, double x1, double y1, double x2, double y2
 void bp_path_cubic(bp_path *p, double x1, double y1, double x2, double y2, double x3, double y3, double flatness,
                    const bp_vista *vista) {
     path_cubica(p, x1, y1, x2, y2, x3, y3, flatness, false, vista);
+}
+
+/* Las curvas pendientes de p (bp_curvas), en orden y con sus parámetros: los vértices que habría dado bp_path_cubic al
+ * leer cada una. El cierre y el punto actual, que ya son los de la ruta entera, no cambian. */
+void bp_path_aplanar_curvas(bp_path *p) {
+    bp_curvas *q = p->curvas;
+    double x = p->cur_x, y = p->cur_y;
+    uint32_t cierre = p->subs[0].count_closed & BP_SUB_CLOSED_BIT;
+    p->por_aplanar = false;
+    p->subs[0].count_closed &= ~BP_SUB_CLOSED_BIT;
+    p->cur_x = q->p[0].x;
+    p->cur_y = q->p[0].y;
+    for (int i = 0; i < q->n; i++) {
+        const bp_pt *c = &q->p[3 * i + 1];
+        bp_path_cubic(p, c[0].x, c[0].y, c[1].x, c[1].y, c[2].x, c[2].y, q->tol, q->con_vista ? &q->vista : NULL);
+    }
+    p->subs[0].count_closed |= cierre;
+    p->cur_x = x;
+    p->cur_y = y;
+    q->pt_len = p->pt_len;
 }
 
 double bp_path_cubic_area(bp_path *p, double x1, double y1, double x2, double y2, double x3, double y3,

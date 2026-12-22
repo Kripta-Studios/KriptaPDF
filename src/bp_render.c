@@ -2861,8 +2861,9 @@ static void bp_patron_general(bp_doc *doc, bp_arena *arena, bp_func_cache *fc, c
                               const int caja[4], bp_surface *surf, int num_threads, int depth); /* kripta_patron.inc */
 
 static void bp_paint_fill(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_func_cache *fc,
-                          const bp_val *resources, const bp_gstate *gs, const bp_path *path,
+                          const bp_val *resources, const bp_gstate *gs, bp_path *path,
                           bool even_odd, bp_mat base_ctm, bp_surface *surf, int num_threads, int depth) {
+    bp_path_asentar(path);
     if (path->pt_len <= 0 || !bp_t3_gastar(doc, gs, path, 0.0, surf)) return;
 #if defined(KRIPTA_C1)
     /* C1: con el lote abierto, el relleno sólido sin máscara suave se guarda; si no, se vacía. Va antes que A70:
@@ -2992,8 +2993,9 @@ static void bp_paint_fill(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_fun
 }
 
 static void bp_paint_stroke(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
-                            const bp_val *resources, const bp_gstate *gs, const bp_path *path,
+                            const bp_val *resources, const bp_gstate *gs, bp_path *path,
                             bp_surface *surf, int num_threads, int depth) {
+    bp_path_asentar(path);
     if (path->pt_len <= 0 ||
         !bp_t3_gastar(doc, gs, path, 0.5 * fmin(fabs(gs->line_width) * bp_mat_scale(gs->ctm), 1e6) + 1.0, surf))
         return;
@@ -3035,13 +3037,16 @@ static void bp_paint_stroke(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
 
 /* Como bp_gstate_ensure_clip_owned, para recortar a continuación con path: si el recorte solo puede dejar viva una
  * caja pequeña, la máscara sale del grupo del hilo con esa caja copiada y el resto, que el recorte mataría, ya a 0. */
-static bool bp_gstate_clip_para(bp_gstate *gs, const bp_path *path, int w, int h) {
+static bool bp_gstate_clip_para(bp_gstate *gs, bp_path *path, int w, int h) {
     if (gs->clip_owned && gs->clip_mask) return true;
     int c[4];
     bp_mascara *m = NULL;
-    if (bp_mascaras_sirven(w, h) && bp_rast_recorte_caja(path, gs->ctm, w, h, c) &&
-        (size_t)(c[2] - c[0]) * (size_t)(c[3] - c[1]) <= (size_t)w * (size_t)h / 4u) {
-        m = bp_mascara_tomar(c);
+    if (bp_mascaras_sirven(w, h)) {
+        bp_path_asentar(path);
+        if (bp_rast_recorte_caja(path, gs->ctm, w, h, c) &&
+            (size_t)(c[2] - c[0]) * (size_t)(c[3] - c[1]) <= (size_t)w * (size_t)h / 4u) {
+            m = bp_mascara_tomar(c);
+        }
     }
     if (!m) return bp_gstate_ensure_clip_owned(gs, w, h);
     for (int y = c[1]; y < c[3]; y++) {
@@ -3058,7 +3063,8 @@ static bool bp_gstate_clip_para(bp_gstate *gs, const bp_path *path, int w, int h
 }
 
 /* Recorte de K0 sobre la máscara propia de gs; con su caja, por bp_rast_clip_caja si aplica (los mismos bytes). */
-static void bp_recortar_mascara(bp_gstate *gs, const bp_path *path, bool even_odd, int w, int h) {
+static void bp_recortar_mascara(bp_gstate *gs, bp_path *path, bool even_odd, int w, int h) {
+    bp_path_asentar(path);
     if (gs->clip_caja_de == gs->clip_mask &&
         bp_rast_clip_caja(path, gs->ctm, even_odd, gs->clip_mask, w, h, gs->clip_caja, true) >= 0) {
         return;
@@ -3069,7 +3075,7 @@ static void bp_recortar_mascara(bp_gstate *gs, const bp_path *path, bool even_od
 }
 
 /* Una ruta vacía (también la de un rectángulo que el intérprete descarta por caer fuera de la página) recorta todo. */
-static void bp_apply_pending_clip(bp_gstate *gs, const bp_path *path, int pending_clip, int w, int h) {
+static void bp_apply_pending_clip(bp_gstate *gs, bp_path *path, int pending_clip, int w, int h) {
     if (pending_clip == 0) return;
     if (bp_puntos_tls) bp_puntos_ante_recorte(bp_puntos_tls, gs); /* la racha se compone con el recorte de antes */
 #ifdef KRIPTA_A70 /* A70 */
@@ -3077,6 +3083,7 @@ static void bp_apply_pending_clip(bp_gstate *gs, const bp_path *path, int pendin
      * ningún píxel vivo deja la máscara como está, sin copiarla para los rellenos encolados; si quita, la copia y,
      * como C1 abrirá su lote y pintará la superficie en sus hilos, A70 acaba antes lo encolado. */
     if (a70_tls && !(bp_c1_tls && bp_c1_abierto(bp_c1_tls->lote, NULL, NULL))) {
+        bp_path_asentar(path);
         if (gs->clip_mask && gs->clip_caja_de == gs->clip_mask &&
             bp_rast_clip_caja(path, gs->ctm, pending_clip == 2, gs->clip_mask, w, h, gs->clip_caja, false) == 0) {
             return;
@@ -3309,43 +3316,59 @@ static void bp_oc_marca(bp_doc *doc, bp_arena *arena, const bp_val *resources, b
     bp_mc.mc--;
 }
 
-/* Anota en path->curvas la curva que se va a añadir (bp_curvas). false si la ruta lleva algo más o ya hay demasiadas. */
-static bool bp_curvas_anotar(bp_path *path, double x1, double y1, double x2, double y2, double x3, double y3) {
-    bp_curvas *q = path->curvas;
-    if (!q) return false;
-    bool primera = path->sub_len == 1 && path->pt_len == 1;
-    if (!(primera || (bp_path_curvas(path) && q->n < BP_CURVAS_MAX)) || BP_SUB_CLOSED(&path->subs[0])) {
-        q->n = 0;
-        return false;
+/* Tolerancia (BP_APLANADO_PX) y vista de las curvas del contenido con el estado gs en la superficie surf: la de surf
+ * ampliada 2 px por el antialias más lo que el trazo puede sobresalir de la ruta (media anchura por el límite de
+ * inglete, o 1,5 por las puntas cuadradas). Con guiones no hay vista: la longitud de lo que cae fuera mueve los guiones
+ * de dentro. */
+static double bp_curva_parametros(const bp_gstate *gs, const bp_surface *surf, double px, bool *con_vista, bp_vista *v) {
+    *con_vista = surf && gs->dash_len <= 0;
+    if (*con_vista) {
+        double m = 2.0 + 0.5 * fabs(gs->line_width) * bp_mat_norma(gs->ctm) * fmax(gs->miter_limit, 1.5);
+        *v = (bp_vista){gs->ctm, -m, -m, (double)surf->w + m, (double)surf->h + m};
     }
-    if (primera) {
+    return bp_aplanado(gs->ctm, px);
+}
+
+/* Anota en path->curvas la curva que sigue al punto actual, sin aplanarla. false si la ruta no es solo un `m` y curvas
+ * por aplanar, si ya hay BP_CURVAS_MAX o si el estado ha cambiado desde la primera: va como siempre. */
+static bool bp_curva_anotar(bp_path *path, const bp_gstate *gs, const bp_surface *surf, double x1, double y1, double x2,
+                            double y2, double x3, double y3) {
+    bp_curvas *q = path->curvas;
+    if (!q || path->sub_len != 1 || path->pt_len != 1 || BP_SUB_CLOSED(&path->subs[0])) return false;
+    if (!path->por_aplanar) {
         q->n = 0;
+        q->pt_len = 1;
         q->p[0] = path->pts[0];
+        q->tol = bp_curva_parametros(gs, surf, BP_APLANADO_PX, &q->con_vista, &q->vista);
+        q->ctm = gs->ctm;
+        q->grosor = gs->line_width;
+        q->inglete = gs->miter_limit;
+        q->guiones = gs->dash_len;
+        path->por_aplanar = true;
+    } else if (q->n == BP_CURVAS_MAX || q->grosor != gs->line_width || q->inglete != gs->miter_limit ||
+               q->guiones != gs->dash_len || memcmp(&q->ctm, &gs->ctm, sizeof(bp_mat)) != 0) {
+        return false;
     }
     bp_pt *d = &q->p[3 * q->n + 1];
     d[0] = (bp_pt){x1, y1};
     d[1] = (bp_pt){x2, y2};
     d[2] = (bp_pt){x3, y3};
     q->n++;
+    path->cur_x = x3;
+    path->cur_y = y3;
     return true;
 }
 
 /* Bézier del contenido (c, v, y) en la ruta, con la CTM de gs y para la superficie surf: tolerancia BP_APLANADO_PX,
- * o BP_APLANADO_PX_HOLGADO si la ruta ya tiene BP_RUTA_PUNTOS_FINOS puntos, y la vista de surf ampliada 2 px por el
- * antialias más lo que el trazo puede sobresalir de la ruta (media anchura por el límite de inglete, o 1,5 por las
- * puntas cuadradas). Con guiones no hay vista: la longitud de lo que cae fuera mueve los guiones de dentro. */
+ * o BP_APLANADO_PX_HOLGADO si la ruta ya tiene BP_RUTA_PUNTOS_FINOS puntos. */
 static void bp_contenido_cubica(bp_path *path, const bp_gstate *gs, const bp_surface *surf, double x1, double y1,
                                 double x2, double y2, double x3, double y3) {
-    double flat = bp_aplanado(gs->ctm, path->pt_len < BP_RUTA_PUNTOS_FINOS ? BP_APLANADO_PX : BP_APLANADO_PX_HOLGADO);
-    bp_vista v, *vista = NULL;
-    if (surf && gs->dash_len <= 0) {
-        double m = 2.0 + 0.5 * fabs(gs->line_width) * bp_mat_norma(gs->ctm) * fmax(gs->miter_limit, 1.5);
-        v = (bp_vista){gs->ctm, -m, -m, (double)surf->w + m, (double)surf->h + m};
-        vista = &v;
-    }
-    bool anotada = bp_curvas_anotar(path, x1, y1, x2, y2, x3, y3);
-    bp_path_cubic(path, x1, y1, x2, y2, x3, y3, flat, vista);
-    if (anotada) path->curvas->pt_len = path->pt_len;
+    if (bp_curva_anotar(path, gs, surf, x1, y1, x2, y2, x3, y3)) return;
+    bool con_vista;
+    bp_vista v;
+    double px = path->pt_len < BP_RUTA_PUNTOS_FINOS ? BP_APLANADO_PX : BP_APLANADO_PX_HOLGADO;
+    double tol = bp_curva_parametros(gs, surf, px, &con_vista, &v);
+    bp_path_cubic(path, x1, y1, x2, y2, x3, y3, tol, con_vista ? &v : NULL);
 }
 
 /* /D de un ExtGState: [[guiones] fase], lo mismo que `d` (ISO 32000-1, tabla 58). */
@@ -4761,6 +4784,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                 break;
             }
             bp_rect_batch_flush_trazo(&rbatch, &path, pending_clip != 0);
+            bp_path_asentar(&path);
             BP_FLUSH_STAG();
             if (puntos.abierta) { /* el criterio de cierre, antes de que V4G o GU1 tomen el trazo */
                 bp_punto_forma pf;

@@ -25,7 +25,7 @@ bool bp_c1_abrir(bp_c1_lote *l, const void *dueno, uint8_t *mask, const int caja
 /* Abierto y de este dueño y máscara; sin dueño, abierto sobre esa máscara (mask NULL: sobre cualquiera). */
 bool bp_c1_abierto(const bp_c1_lote *l, const void *dueno, const uint8_t *mask);
 /* Guardan la operación; false: no se puede diferir (quien llama vacía el lote y sigue con K0). */
-bool bp_c1_meter_recorte(bp_c1_lote *l, const bp_path *path, bp_mat ctm, bool even_odd);
+bool bp_c1_meter_recorte(bp_c1_lote *l, bp_path *path, bp_mat ctm, bool even_odd);
 bool bp_c1_meter_ruta(bp_c1_lote *l, const bp_path *path, bp_mat ctm, bool even_odd,
                       float r, float g, float b, float a, bp_blend_mode bm);
 float *bp_c1_rects_reservar(bp_c1_lote *l, int n);

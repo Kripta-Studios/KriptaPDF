@@ -12,7 +12,7 @@ typedef struct bp_kf_recorte {
 } bp_kf_recorte;
 static _Thread_local bp_kf_recorte bp_kf_rec_tls;
 
-static void bp_apply_pending_clip(bp_gstate *gs, const bp_path *path, int pending_clip, int w, int h);
+static void bp_apply_pending_clip(bp_gstate *gs, bp_path *path, int pending_clip, int w, int h);
 
 /* ET: aplica el recorte de texto que haya quedado pendiente. */
 static void bp_kf_fin_texto(bp_gstate *gs, bp_surface *surf) {
@@ -35,7 +35,7 @@ static void bp_kf_fin_texto(bp_gstate *gs, bp_surface *surf) {
  * Con el lienzo de BG1 pendiente, el relleno va a su lista de dibujo (bp_ld_texto). Un relleno con patrón
  * (de mosaico o de sombreado) lo pinta bp_paint_fill con el contorno de los glifos como zona, igual que un
  * trayecto (9.3.6: el texto es un trayecto que se rellena). */
-static void bp_kf_pintar(bp_doc *doc, const bp_gstate *gs, const bp_relleno_ctx *rel, const bp_path *ruta,
+static void bp_kf_pintar(bp_doc *doc, const bp_gstate *gs, const bp_relleno_ctx *rel, bp_path *ruta,
                          bool rellena, bool traza, double grosor, bp_surface *surf, int depth) {
     if (rellena && gs->fill_cs == BP_CS_PATTERN && gs->fill_pat_name[0]) {
         bp_paint_fill(doc, rel->arena, rel->rc, rel->fc, rel->resources, gs, ruta, false, rel->base_ctm, surf,

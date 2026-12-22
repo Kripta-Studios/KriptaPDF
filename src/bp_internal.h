@@ -723,14 +723,7 @@ typedef struct bp_subpath {
 #define BP_SUB_COUNT(s)   ((int)((s)->count_closed & 0x7FFFFFFFu))
 #define BP_SUB_CLOSED(s)  (((s)->count_closed & BP_SUB_CLOSED_BIT) != 0u)
 
-/* Puntos de control de una ruta del contenido que es solo `m` y hasta BP_CURVAS_MAX Bézier seguidas: P0 y tres por
- * curva, en unidades de usuario. Valen mientras la ruta tenga pt_len puntos y un subtrayecto (bp_path_curvas). */
-#define BP_CURVAS_MAX 16
-typedef struct bp_curvas {
-    int n;      /* curvas */
-    int pt_len; /* puntos de la ruta tras aplanar la última */
-    bp_pt p[3 * BP_CURVAS_MAX + 1];
-} bp_curvas;
+typedef struct bp_curvas bp_curvas; /* más abajo */
 
 typedef struct bp_path {
     bp_pt *pts;
@@ -740,6 +733,7 @@ typedef struct bp_path {
     int sub_len, sub_cap;
     double cur_x, cur_y;
     bool has_cur;
+    bool por_aplanar;  /* de sus curvas (curvas) solo está el punto de partida: bp_path_asentar */
     bp_curvas *curvas; /* dónde las anota el intérprete (NULL: no se anotan) */
 } bp_path;
 
@@ -751,17 +745,38 @@ void bp_path_free(bp_path *p);
 #define BP_RUTA_MAX_PUNTOS (1 << 29)
 bool bp_path_grow_pts(bp_path *p, int extra);
 bool bp_path_grow_subs(bp_path *p, int extra);
-/* Las curvas de la ruta entera, o NULL si no se anotan o si lleva algo más. */
-static inline const bp_curvas *bp_path_curvas(const bp_path *p) {
-    const bp_curvas *q = p->curvas;
-    return q && q->n > 0 && p->sub_len == 1 && q->pt_len == p->pt_len ? q : NULL;
-}
 /* Dónde puede verse una ruta: la matriz de sus coordenadas al dispositivo y la caja del dispositivo [x0, x1] x [y0, y1]
  * fuera de la cual nada suyo deja huella (la superficie ampliada por el antialias y lo que el trazo sobresale). */
 typedef struct bp_vista {
     bp_mat ctm;
     double x0, y0, x1, y1;
 } bp_vista;
+/* Puntos de control de una ruta del contenido que es solo `m` y hasta BP_CURVAS_MAX Bézier seguidas: P0 y tres por
+ * curva, en unidades de usuario. El intérprete no las aplana hasta que alguien necesita los vértices: un recorte que
+ * C1 hace con la curva no los necesita. Con la ruta por aplanar, pts tiene solo P0; cur_x y cur_y, los de la ruta
+ * entera. Valen mientras la ruta tenga pt_len puntos y un subtrayecto (bp_path_curvas). */
+#define BP_CURVAS_MAX 16
+struct bp_curvas {
+    int n;           /* curvas */
+    int pt_len;      /* puntos de la ruta */
+    double tol;      /* bp_path_cubic: tolerancia y vista de todas, y de dónde salen (bp_curva_anotar) */
+    bool con_vista;
+    bp_vista vista;
+    bp_mat ctm;
+    double grosor, inglete;
+    int guiones;
+    bp_pt p[3 * BP_CURVAS_MAX + 1];
+};
+/* Las curvas de la ruta entera, o NULL si no se anotan o si lleva algo más. */
+static inline const bp_curvas *bp_path_curvas(const bp_path *p) {
+    const bp_curvas *q = p->curvas;
+    return q && q->n > 0 && p->sub_len == 1 && q->pt_len == p->pt_len ? q : NULL;
+}
+void bp_path_aplanar_curvas(bp_path *p);
+/* Antes de leer los vértices de una ruta del intérprete o de añadirle algo: aplana sus curvas si están pendientes. */
+static inline void bp_path_asentar(bp_path *p) {
+    if (p->por_aplanar) bp_path_aplanar_curvas(p);
+}
 /* Aplana la cúbica del punto actual a P3 con tolerancia `flatness`. Con `vista`, los tramos que caen fuera de la caja
  * se resumen en cuerdas que tampoco entran en ella (el relleno, el recorte y el trazo dentro de la caja no cambian). */
 void bp_path_cubic(bp_path *p, double x1, double y1, double x2, double y2, double x3, double y3, double flatness,
@@ -774,6 +789,7 @@ double bp_path_cubic_area(bp_path *p, double x1, double y1, double x2, double y2
 #define BP_CUBICA_MAX_TRAMOS 1024
 
 static inline void bp_path_move(bp_path *p, double x, double y) {
+    bp_path_asentar(p);
     if (p->sub_len > 0) {
         bp_subpath *last = &p->subs[p->sub_len - 1];
         if (last->count_closed == 1u) {
@@ -799,6 +815,7 @@ static inline void bp_path_move(bp_path *p, double x, double y) {
 }
 
 static inline void bp_path_line(bp_path *p, double x, double y) {
+    bp_path_asentar(p);
     if (!p->has_cur || p->sub_len == 0) {
         bp_path_move(p, x, y);
         return;
@@ -827,6 +844,7 @@ static inline void bp_path_close(bp_path *p) {
 }
 
 static inline void bp_path_rect(bp_path *p, double x, double y, double w, double h) {
+    bp_path_asentar(p);
     if (p->pt_len + 4 > p->pt_cap && !bp_path_grow_pts(p, 4)) return;
     if (p->sub_len + 1 > p->sub_cap && !bp_path_grow_subs(p, 1)) return;
     bp_subpath *sub = &p->subs[p->sub_len++];

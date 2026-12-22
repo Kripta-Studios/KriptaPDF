@@ -2041,7 +2041,7 @@ static void c1_quizas_ejecutar(bp_c1_lote *l) {
     if (l->nops >= KRIPTA_C1_OPS || l->arena_len >= C1_ARENA_MAX) c1_ejecutar(l);
 }
 
-bool bp_c1_meter_recorte(bp_c1_lote *l, const bp_path *path, bp_mat ctm, bool even_odd) {
+bool bp_c1_meter_recorte(bp_c1_lote *l, bp_path *path, bp_mat ctm, bool even_odd) {
     if (!l || !l->activo || !path) return false;
     c1_op *o = c1_op_nueva(l);
     if (!o) return false;
@@ -2053,7 +2053,10 @@ bool bp_c1_meter_recorte(bp_c1_lote *l, const bp_path *path, bp_mat ctm, bool ev
      * ir por K0 (c1_ejecutar_x). */
     const bp_curvas *q = l->recortado ? bp_path_curvas(path) : NULL;
     o->circulo = q && c1_circulo(q, ctm, &o->cx, &o->cy, &o->radio);
-    if (path->sub_len > 0 && !(o->circulo && l->nops > 0) && !c1_copiar_ruta(l, o, path)) return false;
+    if (!(o->circulo && l->nops > 0)) {
+        bp_path_asentar(path);
+        if (path->sub_len > 0 && !c1_copiar_ruta(l, o, path)) return false;
+    }
     l->recortado = true;
     l->nops++;
     l->seq = o->seq;
