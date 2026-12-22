@@ -806,6 +806,11 @@ static _Thread_local int bp_form_n_directos;
 #define BP_FORM_REPETICIONES 256
 static _Thread_local int bp_form_n_repetidos;
 
+/* Los recursos de la página en curso son de un nodo del árbol de páginas, no suyos: sus formularios (un marco, un
+ * membrete) los dibujan más páginas, y los de tamaño de página sí pasan por la caché, que los guarda para la
+ * siguiente. */
+static _Thread_local bool bp_form_de_varias;
+
 static bool bp_form_ya_directo(int obj_num) {
     for (int i = 0; i < bp_form_n_directos; i++) {
         if (bp_form_directos[i] == obj_num) return true;
@@ -909,7 +914,7 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
     /* La textura lleva al menos BP_FORM_MUESTRAS muestras por píxel de la página en cada eje: sobre la página se
      * sobremuestrea; sobre la textura de otro formulario, que ya las tiene, basta un texel por píxel suyo. Si así no
      * cabe en el tramo de la caché, se dibuja directo, a la densidad de la superficie y sin remuestrear; también si es
-     * del tamaño de la página, que una textura de 8 bits redondearía dos veces. Eso, la primera vez en la página: las
+     * del tamaño de la página y solo suyo, que una textura de 8 bits redondearía dos veces. Eso, la primera vez en la página: las
      * siguientes, por una textura con las muestras que quepan (en una cadena de formularios así, cada nivel puede
      * dibujar varias veces el siguiente, y sin textura el trabajo crece en exponencial). */
     const int obj_num = form_stm->u.stream.obj_num;
@@ -918,7 +923,8 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
     const double sobre = dens < BP_FORM_MUESTRAS && !del_tamano ? BP_FORM_MUESTRAS / dens : 1.0;
     const double mayor = fmax(edge_w, edge_h);
     const bool is_full_identity = del_tamano && (size_t)surf->w * (size_t)surf->h <= 512u * 512u;
-    const bool conviene_directo = mayor * sobre > cache_tier_max || (del_tamano && !(surf->muestras > 0.0f));
+    const bool conviene_directo = mayor * sobre > cache_tier_max ||
+                                  (del_tamano && !(surf->muestras > 0.0f) && !bp_form_de_varias);
     const bool sin_textura = (mayor > cache_tier_max && !is_full_identity) || mayor > (double)max_dim + 1.5 ||
                              tight_crop_to_surf;
     const bool acotada = sin_textura && bp_form_n_repetidos >= BP_FORM_REPETICIONES;
@@ -7432,6 +7438,7 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
         bp_arena_free(&arena);
         return -1;
     }
+    bp_form_de_varias = !bp_dict_get(page.page_dict, "Resources");
 
     bp_mat base_ctm = bp_compute_page_ctm(&page, wpx, hpx, opts);
 
@@ -8252,6 +8259,7 @@ static int bp_fj_pagina(bp_doc *doc, int page_idx, int wpx, int hpx, const bp_re
         bp_arena_free(&arena);
         return 1;
     }
+    bp_form_de_varias = !bp_dict_get(page.page_dict, "Resources");
     {   /* con apariencias de anotaciones que dibujar, K0 */
         const bp_val *ar = NULL;
         size_t al = 0;
