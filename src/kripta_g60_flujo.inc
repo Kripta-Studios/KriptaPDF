@@ -53,13 +53,11 @@
 #include <stdlib.h>
 #include <string.h>
 
-#ifndef G60_NEON
 #if defined(__aarch64__) && !defined(__AVX2__)
 #define G60_NEON 1
 #include <arm_neon.h>
 #else
 #define G60_NEON 0
-#endif
 #endif
 /* x86-64: SSE2 siempre; lo demás (SSSE3) solo tras __builtin_cpu_supports. */
 #if defined(__x86_64__)
@@ -70,24 +68,11 @@ static const uint64_t g60_ceros[4]; /* fuente de los literales en el bucle Huffm
 #define G60_X86 0
 #endif
 
-#if defined(__GNUC__) || defined(__clang__)
+/* La capa solo existe en Mac arm64 y Linux: siempre hay GCC o clang. */
 #define G60_PROB(x) __builtin_expect(!!(x), 1)
 #define G60_RARO(x) __builtin_expect(!!(x), 0)
-#define G60_CTZ64(x) ((unsigned)__builtin_ctzll(x))
-#else
-#define G60_PROB(x) (x)
-#define G60_RARO(x) (x)
-static inline unsigned G60_CTZ64(uint64_t x) { unsigned n = 0; while (!(x & 1u)) { x >>= 1; n++; } return n; }
-#endif
 
-/* Tamaño de zona: solo kripta_profile.h puede fijar KRIPTA_G60_ZONA_KIB (aquí no se define
- * ninguna macro KRIPTA_*, para que el -dM de la unidad sea el del perfil). */
-#if defined(KRIPTA_G60_ZONA_KIB)
-#define G60_ZONA_KIB KRIPTA_G60_ZONA_KIB
-#else
-#define G60_ZONA_KIB 256
-#endif
-#if G60_ZONA_KIB < 64 || G60_ZONA_KIB > 4096
+#if KRIPTA_G60_ZONA_KIB < 64 || KRIPTA_G60_ZONA_KIB > 4096
 #error "KRIPTA_G60_ZONA_KIB fuera de [64, 4096]"
 #endif
 
@@ -299,9 +284,7 @@ static int g60_tabla(uint32_t *tab, int raiz, int cap, const uint8_t *lens, int 
 #endif
 
 /* Mismo resultado que g60_tabla. Además deja en rev[] el código invertido de cada símbolo. */
-#if defined(__GNUC__) || defined(__clang__)
 __attribute__((always_inline))
-#endif
 static inline int g63_tabla(uint32_t *tab, int raiz, int cap, const uint8_t *lens, int n, int clase, uint16_t *rev) {
     int cuenta[16] = {0};
     for (int i = 0; i < n; i++) {
@@ -647,7 +630,7 @@ static int64_t g60_buscar(const uint8_t *buf, int64_t pos0, int64_t desde, int64
         /* bit b: BFINAL = 0 (b), BTYPE = 2 (b+1 = 0, b+2 = 1) */
         uint64_t cand = ~x & ~((x >> 1) | (y << 63)) & ((x >> 2) | (y << 62));
         while (cand) {
-            unsigned b = G60_CTZ64(cand);
+            unsigned b = (unsigned)__builtin_ctzll(cand);
             cand &= cand - 1u;
             int64_t bit = byte * 8 + (int64_t)b;
             if (bit < desde || bit >= hasta) continue;
@@ -759,7 +742,7 @@ typedef struct g60_cfg {
     const uint8_t *src;
     int64_t pos, len;      /* flujo zlib: [pos, pos + len) del fichero o de src */
     int hilos;             /* 2..G60_MAX_HILOS */
-    size_t zona;           /* bytes de entrada por zona (0: G60_ZONA_KIB KiB) */
+    size_t zona;           /* bytes de entrada por zona (0: KRIPTA_G60_ZONA_KIB KiB) */
     size_t zona_ini;       /* zona hasta que la primera aceptada dice la razón del flujo; como mucho zona (0: zona) */
     uint64_t parar;        /* parar al coser este número de bytes (0: todo el flujo) */
     int (*mapa8)(void *ctx, int hilo, uint64_t pos, const uint8_t *p, size_t n);
@@ -1378,7 +1361,7 @@ static int g60_flujo(const g60_cfg *cfg, uint64_t *total_out) {
     t->cfg = cfg;
     t->hilos = cfg->hilos < G60_MAX_HILOS ? cfg->hilos : G60_MAX_HILOS;
     if (t->hilos > (G60_RANURAS - 2 * G60_RESERVA) / 2) t->hilos = (G60_RANURAS - 2 * G60_RESERVA) / 2;
-    t->zona = t->zona_base = cfg->zona ? cfg->zona : (size_t)G60_ZONA_KIB * 1024u;
+    t->zona = t->zona_base = cfg->zona ? cfg->zona : (size_t)KRIPTA_G60_ZONA_KIB * 1024u;
     if (cfg->zona_ini) t->zona = cfg->zona_ini;
     t->especular = (int64_t)t->zona * 2 <= cfg->len;
     t->cap_ent = t->zona_base + G60_MARGEN;

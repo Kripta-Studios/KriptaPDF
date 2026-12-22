@@ -139,12 +139,7 @@ static int G60_N(g60_nucleo)(g60_inf *z, G60_SIM **pout, G60_SIM *lim, const G60
     const uint32_t *lit = z->lit;
     const uint32_t *dis = z->dis;
     const uint64_t *par = z->par;
-#if defined(KRIPTA_G63_NUCLEO)
     const uint8_t *const lim_in = z->lim_in; /* no cambia dentro del bucle (g60_situar lo fija) */
-#define G63_LIM_IN lim_in
-#else
-#define G63_LIM_IN z->lim_in
-#endif
 
     for (;;) {
         if (z->fase == G60_F_CAB) {
@@ -158,7 +153,7 @@ static int G60_N(g60_nucleo)(g60_inf *z, G60_SIM **pout, G60_SIM *lim, const G60
                 r = G60_R_BLOQUE;
                 break;
             }
-            if (in > G63_LIM_IN) {
+            if (in > lim_in) {
                 r = z->parcial ? G60_R_ENT : G60_R_ERR;
                 break;
             }
@@ -206,7 +201,7 @@ static int G60_N(g60_nucleo)(g60_inf *z, G60_SIM **pout, G60_SIM *lim, const G60
                 r = G60_R_LLENO;
                 goto fin;
             }
-            if (G60_RARO(in > G63_LIM_IN)) {
+            if (G60_RARO(in > lim_in)) {
                 r = z->parcial ? G60_R_ENT : G60_R_ERR;
                 goto fin;
             }
@@ -298,7 +293,6 @@ static int G60_N(g60_nucleo)(g60_inf *z, G60_SIM **pout, G60_SIM *lim, const G60
         }
     }
 fin:
-#undef G63_LIM_IN
     z->in = in;
     z->bb = bb;
     z->bc = bc;
