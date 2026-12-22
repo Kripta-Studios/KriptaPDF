@@ -9,8 +9,10 @@
  *     65 536 es 0 en 16 bits).
  *  7. 65 536 vueltas con los cortes repartidos dentro de un píxel: las celdas caben, su suma no.
  *  8. 65 536 vueltas que llegan de la izquierda de la página y se deshacen dentro de ella.
- *  9 y 10. Un triángulo y una estrella (no nula) repetidos miles de veces: como dibujados una vez (K0), con la
- *     diferencia que admite la rejilla.
+ *  9 a 12. Un path repetido miles de veces: como dibujado una vez (K0), con la diferencia que admite la rejilla. Un
+ *     triángulo que se sale de la página, una estrella (no nula), la estrella par-impar con alfa, modo Multiply y
+ *     recorte, y un triángulo con un vértice a 10^6 px. También en una superficie ancha y otra alta.
+ *  13. Una coordenada enorme, que la rejilla no admite: la pinta K0.
  * Cada página, igual con 1, 2, 3 y 8 hilos. Sale con 0 si todo va bien. */
 #include <stdarg.h>
 #include <stdbool.h>
@@ -21,7 +23,8 @@
 
 #include "kret_pdf_engine.h"
 
-enum { LADO = 100, NPAG = 12 };   /* 1 px = 1 unidad; las dos últimas páginas son la 9 y la 10 dibujadas una vez */
+/* 1 px = 1 unidad. Las páginas UNA... son las VARIAS..., REPES en total, con el path dibujado una vez. */
+enum { LADO = 100, VARIAS = 8, REPES = 5, UNA = VARIAS + REPES, NPAG = UNA + REPES };
 #define FONDO "1 0 0 rg 0 0 100 100 re f 0 1 0 rg\n"
 
 typedef struct texto { char *b; size_t n, cap; } texto;
@@ -48,9 +51,16 @@ static void agujas(texto *t) {
     for (int i = 0; i < 7494; i++) cuadro(t, 20 + i * 0.008, 20.05 + i * 0.008);
 }
 
+/* Los paths de las páginas VARIAS...: lo que va antes, el path, el operador y cuántas veces (impar) se repite. */
+static const struct { const char *antes, *path, *op; int veces; } repes[REPES] = {
+    {"", "-30 -20 m 130 40 l 20 125 l h\n", "f", 12001},
+    {"", "50 95 m 22 9 l 95 62 l 5 62 l 78 9 l h\n", "f", 9001},
+    {"/M gs 25 10 50 80 re W n\n", "50 95 m 22 9 l 95 62 l 5 62 l 78 9 l h\n", "f*", 9001},
+    {"", "10 10 m 1000000 40000 l 30 90 l h\n", "f", 9001},
+    {"", "20 -20 m 80 -20 l 50 100000000000000000000 l h\n", "f", 9001},
+};
+
 static void contenido(texto *t, int pagina) {
-    const char *triangulo = "-30 -20 m 130 40 l 20 125 l h\n";
-    const char *estrella = "50 95 m 22 9 l 95 62 l 5 62 l 78 9 l h\n";
     poner(t, FONDO);
     switch (pagina) {
     case 0: agujas(t); poner(t, "f"); break;
@@ -69,10 +79,12 @@ static void contenido(texto *t, int pagina) {
     case 5: for (int i = 0; i < 65536; i++) cuadro(t, 20, 80); poner(t, "f"); break;
     case 6: for (int i = 0; i < 65536; i++) cuadro(t, 20 + (i % 1000) * 0.0009, 80 + (i % 1000) * 0.0009); poner(t, "f"); break;
     case 7: for (int i = 0; i < 65536; i++) cuadro(t, -20, 80); poner(t, "f"); break;
-    case 8: for (int i = 0; i < 12001; i++) poner(t, "%s", triangulo); poner(t, "f"); break;
-    case 9: for (int i = 0; i < 9001; i++) poner(t, "%s", estrella); poner(t, "f"); break;
-    case 10: poner(t, "%s f", triangulo); break;
-    default: poner(t, "%s f", estrella); break;
+    default: {
+        const int k = (pagina - VARIAS) % REPES, veces = pagina < UNA ? repes[k].veces : 1;
+        poner(t, "%s", repes[k].antes);
+        for (int i = 0; i < veces; i++) poner(t, "%s", repes[k].path);
+        poner(t, "%s", repes[k].op);
+    }
     }
 }
 
@@ -91,7 +103,7 @@ static void pdf_de_prueba(texto *t) {
         contenido(&c, i);
         off[k++] = t->n;
         poner(t, "%d 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /ExtGState << /G"
-                 " << /ca 0.5 >> >> >> /Contents %d 0 R >>\nendobj\n", 3 + 2 * i, 4 + 2 * i);
+                 " << /ca 0.5 >> /M << /ca 0.5 /BM /Multiply >> >> >> /Contents %d 0 R >>\nendobj\n", 3 + 2 * i, 4 + 2 * i);
         off[k++] = t->n;
         poner(t, "%d 0 obj\n<< /Length %zu >>\nstream\n", 4 + 2 * i, c.n);
         for (size_t j = 0; j < c.n; j += 256) poner(t, "%.*s", (int)(c.n - j < 256 ? c.n - j : 256), c.b + j);
@@ -107,11 +119,11 @@ static void pdf_de_prueba(texto *t) {
 static int fallos = 0;
 #define COMPROBAR(c, ...) do { if (!(c)) { fprintf(stderr, "FALLO: " __VA_ARGS__); fputc('\n', stderr); fallos++; } } while (0)
 
-static void dibujar(bp_doc *d, int pagina, int hilos, uint8_t *px) {
+static void dibujar(bp_doc *d, int pagina, int ancho, int alto, int hilos, uint8_t *px) {
     bp_render_opts o;
     memset(&o, 0, sizeof(o));
     o.num_threads = hilos;
-    COMPROBAR(bp_render_page(d, pagina, LADO, LADO, &o, px) == 0, "bp_render_page(página %d, %d hilos)", pagina + 1, hilos);
+    COMPROBAR(bp_render_page(d, pagina, ancho, alto, &o, px) == 0, "bp_render_page(página %d, %d hilos)", pagina + 1, hilos);
 }
 
 /* Verde esperado (0..1) en la columna x; -1: borde, no se mira. */
@@ -139,9 +151,9 @@ int main(void) {
     }
     static const int hilos[] = {2, 3, 8};
     for (int p = 0; p < NPAG; p++) {
-        dibujar(d, p, 1, px[p]);
-        for (int h = 0; h < 3; h++) {
-            dibujar(d, p, hilos[h], otro);
+        dibujar(d, p, LADO, LADO, 1, px[p]);
+        for (int h = 0; p < UNA && h < 3; h++) {
+            dibujar(d, p, LADO, LADO, hilos[h], otro);
             COMPROBAR(memcmp(px[p], otro, sizeof(otro)) == 0, "página %d: distinta con %d hilos", p + 1, hilos[h]);
         }
         int malos = 0;
@@ -155,14 +167,20 @@ int main(void) {
     }
     /* repetido y una vez: en cada subfila, cada extremo de tramo se mueve menos de media subcolumna (1/128 de píxel);
      * en un píxel de la estrella caben pocos, y 6 niveles sobran */
-    for (int p = 8; p < 10; p++) {
-        int peor = 0;
-        for (int i = 0; i < LADO * LADO * 4; i++) {
-            const int v = abs(px[p][i] - px[p + 2][i]);
-            if (v > peor) peor = v;
+    static const int sup[][2] = {{LADO, LADO}, {1000, 10}, {8, 1250}};
+    static uint8_t una[LADO * LADO * 4];
+    for (int k = 0; k < REPES; k++)
+        for (int f = 0; f < 3; f++) {
+            dibujar(d, VARIAS + k, sup[f][0], sup[f][1], 3, otro);
+            dibujar(d, UNA + k, sup[f][0], sup[f][1], 3, una);
+            int peor = 0;
+            for (int i = 0; i < sup[f][0] * sup[f][1] * 4; i++) {
+                const int v = abs(otro[i] - una[i]);
+                if (v > peor) peor = v;
+            }
+            COMPROBAR(peor <= 6, "página %d a %d x %d: se aparta %d niveles del path dibujado una vez", VARIAS + k + 1,
+                      sup[f][0], sup[f][1], peor);
         }
-        COMPROBAR(peor <= 6, "página %d: se aparta %d niveles del path dibujado una vez", p + 1, peor);
-    }
     bp_close(d);
     free(t.b);
     if (fallos == 0) printf("relleno_caro: bien\n");

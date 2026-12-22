@@ -203,24 +203,44 @@ static inline void kr_cero_neon(int16_t *d) {
     for (int i = 0; i < 8; i++) vst1q_s16(d + 8 * i, vdupq_n_s16(0));
 }
 
-/* Traspone 8 x 8: r[i] queda con la celda i de cada uno de los 8 grupos de 8. */
-static inline void kr_trasponer_neon(const int16_t *d, int16x8_t r[8]) {
-    int32x4_t a[8];
-    int64x2_t b[8];
-    for (int i = 0; i < 8; i += 2) {
-        const int16x8_t u = vld1q_s16(d + 8 * i), v = vld1q_s16(d + 8 * i + 8);
-        a[i] = vreinterpretq_s32_s16(vtrn1q_s16(u, v));
-        a[i + 1] = vreinterpretq_s32_s16(vtrn2q_s16(u, v));
+/* Celdas sin signo: con GCC, sumar vectores con signo es el operador + y desbordar sería indefinido. */
+static inline uint16x8_t kr_leer_neon(const int16_t *d) { return vreinterpretq_u16_s16(vld1q_s16(d)); }
+
+/* Vueltas (módulo 2^16) de un bloque de 64 celdas, con ac = las que llegan en todos los carriles; devuelve cuántas
+ * subcolumnas quedan a cero, por carriles, sumadas a fuera, y deja en ac las que salen.
+ * Subiendo, cada nivel suma parejas y guarda la segunda de cada una; arriba quedan 8 totales de 8 celdas, cuyo prefijo
+ * cuesta tres sumas. Bajando, el prefijo de una pareja menos su segunda celda es el prefijo de la primera. Son 47
+ * operaciones por bloque: ni trasponer 8 x 8 (58) ni el prefijo dentro de cada registro (~80) bajan de ahí. */
+static inline uint16x8_t kr_bloque_neon(const int16_t *d, uint16x8_t *ac, uint16x8_t fuera) {
+    const uint16x8_t cero = vdupq_n_u16(0);
+    uint16x8_t s1[4], o1[4], s2[2], o2[2], v2[2];
+    for (int i = 0; i < 4; i++) {
+        const uint16x8_t a = kr_leer_neon(d + 16 * i), b = kr_leer_neon(d + 16 * i + 8);
+        s1[i] = vpaddq_u16(a, b);
+        o1[i] = vuzp2q_u16(a, b);
     }
-    for (int i = 0; i < 8; i += 4)
-        for (int k = 0; k < 2; k++) {
-            b[i + k] = vreinterpretq_s64_s32(vtrn1q_s32(a[i + k], a[i + k + 2]));
-            b[i + k + 2] = vreinterpretq_s64_s32(vtrn2q_s32(a[i + k], a[i + k + 2]));
-        }
-    for (int k = 0; k < 4; k++) {
-        r[k] = vreinterpretq_s16_s64(vtrn1q_s64(b[k], b[k + 4]));
-        r[k + 4] = vreinterpretq_s16_s64(vtrn2q_s64(b[k], b[k + 4]));
+    for (int i = 0; i < 2; i++) {
+        s2[i] = vpaddq_u16(s1[2 * i], s1[2 * i + 1]);
+        o2[i] = vuzp2q_u16(s1[2 * i], s1[2 * i + 1]);
     }
+    const uint16x8_t o3 = vuzp2q_u16(s2[0], s2[1]);
+    uint16x8_t p = vpaddq_u16(s2[0], s2[1]);
+    p = vaddq_u16(p, vextq_u16(cero, p, 7));
+    p = vaddq_u16(p, vextq_u16(cero, p, 6));
+    p = vaddq_u16(p, vextq_u16(cero, p, 4));
+    p = vaddq_u16(p, *ac);
+    *ac = vdupq_laneq_u16(p, 7);
+    const uint16x8_t p0 = vsubq_u16(p, o3);
+    v2[0] = vzip1q_u16(p0, p);
+    v2[1] = vzip2q_u16(p0, p);
+    for (int i = 0; i < 2; i++) {
+        const uint16x8_t q = vsubq_u16(v2[i], o2[i]);
+        const uint16x8_t a = vzip1q_u16(q, v2[i]), b = vzip2q_u16(q, v2[i]);
+        /* Último nivel: la primera de la pareja es cero si el prefijo es igual a la segunda celda. */
+        fuera = vsubq_u16(vsubq_u16(fuera, vceqzq_u16(a)), vceqq_u16(a, o1[2 * i]));
+        fuera = vsubq_u16(vsubq_u16(fuera, vceqzq_u16(b)), vceqq_u16(b, o1[2 * i + 1]));
+    }
+    return fuera;
 }
 
 static uint32_t kr_tramo_neon(int16_t *d, int np, int ls, uint32_t wnd, bool par_impar, uint16_t *cnt) {
@@ -239,30 +259,14 @@ static uint32_t kr_tramo_neon(int16_t *d, int np, int ls, uint32_t wnd, bool par
         }
         return (uint32_t)(par & 1u);
     }
-    const int16x8_t cero = vdupq_n_s16(0);
     for (int px = 0; px < np; px++) {
-        const uint32_t obj = 0u - wnd;
-        int16x8_t t = vdupq_n_s16((int16_t)obj), ac = cero;
-        uint16x8_t fuera = vdupq_n_u16(0);
+        uint16x8_t ac = vdupq_n_u16((uint16_t)wnd), fuera = vdupq_n_u16(0);
         for (int b = 0; b < nb; b++, d += 64) {
-            /* Traspuesto, el prefijo de los 8 grupos es una suma en vertical; la última fila trae sus totales. */
-            int16x8_t r[8];
-            kr_trasponer_neon(d, r);
+            fuera = kr_bloque_neon(d, &ac, fuera);
             kr_cero_neon(d);
-            for (int i = 1; i < 8; i++) r[i] = vaddq_s16(r[i], r[i - 1]);
-            int16x8_t p = r[7];
-            p = vaddq_s16(p, vextq_s16(cero, p, 7));
-            p = vaddq_s16(p, vextq_s16(cero, p, 6));
-            p = vaddq_s16(p, vextq_s16(cero, p, 4));
-            /* Cada grupo se compara con el objetivo menos lo que suman los anteriores. */
-            const int16x8_t tg = vsubq_s16(t, vextq_s16(cero, p, 7));
-            for (int i = 0; i < 8; i++) fuera = vsubq_u16(fuera, vceqq_s16(r[i], tg));
-            p = vdupq_laneq_s16(p, 7);
-            t = vsubq_s16(t, p);
-            ac = vaddq_s16(ac, p);
         }
-        cnt[px] = (uint16_t)(cnt[px] + (1u << ls) - (kr_cabe16(obj) ? vaddvq_u16(fuera) : 0u));
-        wnd += (uint32_t)(int32_t)vgetq_lane_s16(ac, 0);
+        cnt[px] = (uint16_t)(cnt[px] + (1u << ls) - (kr_cabe16(0u - wnd) ? vaddvq_u16(fuera) : 0u));
+        wnd += (uint32_t)(int32_t)(int16_t)(uint16_t)(vgetq_lane_u16(ac, 0) - wnd);
     }
     return wnd;
 }
@@ -290,7 +294,7 @@ static inline void kr_llenar(uint16_t *cnt, int a, int b, int ls, uint32_t wnd, 
         for (int px = a; px < b; px++) cnt[px] = (uint16_t)(cnt[px] + (1u << ls));
 }
 
-static inline void kr_resolver16_con(kr_tramo_fn tramo, int16_t *d, uint32_t *n, int w, int ls, int32_t wnd0,
+static inline uint32_t kr_resolver16_con(kr_tramo_fn tramo, int16_t *d, uint32_t *n, int w, int ls, int32_t wnd0,
                                      bool par_impar, uint16_t *cnt) {
     uint32_t wnd = (uint32_t)wnd0;
     for (int px = 0; px < w;) {
@@ -301,14 +305,16 @@ static inline void kr_resolver16_con(kr_tramo_fn tramo, int16_t *d, uint32_t *n,
         if (b > a) wnd = tramo(d + ((size_t)a << ls), b - a, ls, wnd, par_impar, cnt + a);
         px = b;
     }
+    return wnd;
 }
 
 /* Una subfila: suma a cnt[px] cuántas de las S = 1 << ls subcolumnas del píxel px quedan dentro según la regla.
  * d: w << ls celdas (suma de sentidos de los cortes de cada subcolumna); n[px]: cortes del píxel (0: no se lee d y
  * el píxel entero vale la regla de las vueltas que llegan; <= 32767); wnd: vueltas a la izquierda de x = 0.
- * Deja a cero d y n en los píxeles tocados. Con ls < 6 va por el núcleo escalar. */
-static void kr_resolver16(int16_t *d, uint32_t *n, int w, int ls, int32_t wnd, bool par_impar, uint16_t *cnt) {
-    kr_resolver16_con(ls >= 6 ? kr_tramo_elegir() : kr_tramo_esc, d, n, w, ls, wnd, par_impar, cnt);
+ * Deja a cero d y n en los píxeles tocados y devuelve las vueltas que siguen a la derecha (en par-impar solo es
+ * válido el bit bajo). Con ls < 6 va por el núcleo escalar. */
+static uint32_t kr_resolver16(int16_t *d, uint32_t *n, int w, int ls, int32_t wnd, bool par_impar, uint16_t *cnt) {
+    return kr_resolver16_con(ls >= 6 ? kr_tramo_elegir() : kr_tramo_esc, d, n, w, ls, wnd, par_impar, cnt);
 }
 
 /* Lo mismo con celdas de 32 bits, sin tope de cortes por píxel (filas con algún n[px] > 32767: raras, escalar). */
