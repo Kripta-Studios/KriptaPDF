@@ -500,13 +500,11 @@ static uint8_t *bp_decode_lzw(const uint8_t *src, size_t src_len, int early_chan
 
     int16_t prefix[4096];
     uint8_t suffix[4096];
-    uint16_t length[4096];
     uint8_t stack[4096];
 
     for (int i = 0; i < 256; i++) {
         prefix[i] = -1;
         suffix[i] = (uint8_t)i;
-        length[i] = 1;
     }
 
     int next_code = 258;
@@ -587,7 +585,6 @@ static uint8_t *bp_decode_lzw(const uint8_t *src, size_t src_len, int early_chan
         if (next_code < 4096) {
             prefix[next_code] = (int16_t)prev_code;
             suffix[next_code] = first_char;
-            length[next_code] = (uint16_t)(length[prev_code] + 1);
             next_code++;
             int thresh = (1 << code_bits) - (early_change ? 1 : 0);
             if (next_code >= thresh && code_bits < 12) {
