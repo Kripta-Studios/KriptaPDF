@@ -22,16 +22,11 @@
 #ifndef BP_V4G_INC
 #define BP_V4G_INC
 
-#if defined(__GNUC__) || defined(__clang__)
+/* Deja x tal cual, pero el compilador no sabe qué vale: no puede reasociar ni vectorizar las sumas. */
 #if defined(__aarch64__)
 #define BP_V4G_OPACO(x) __asm__ __volatile__("" : "+w"(x))
-#elif defined(__x86_64__) || defined(__i386__)
+#else
 #define BP_V4G_OPACO(x) __asm__ __volatile__("" : "+x"(x))
-#else
-#define BP_V4G_OPACO(x) __asm__ __volatile__("" : "+m"(x))
-#endif
-#else
-#define BP_V4G_OPACO(x) do { volatile double bp_v4g_v = (x); (x) = bp_v4g_v; } while (0)
 #endif
 
 #define BP_V4G_MIN_LOTE 32   /* por debajo, en serie (la ruta de K0) */

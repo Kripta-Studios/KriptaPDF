@@ -35,11 +35,8 @@
 #define C1_ARENA_MAX ((size_t)8u << 20)
 #define C1_MAX_PART 16
 
-#if defined(__GNUC__) || defined(__clang__)
+/* v pasa por memoria: el compilador no reasocia ni funde las sumas que lo usan. */
 #define C1_OPACO(v) __asm__ volatile("" : "+m"(v))
-#else
-#define C1_OPACO(v) ((void)0)
-#endif
 
 enum { C1_RECORTE = 0, C1_RUTA = 1, C1_RECTS = 2 };
 
