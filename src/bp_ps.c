@@ -1773,6 +1773,7 @@ typedef struct repeat_if_info {
     int n_nc;
     int nc_slots[BP_PS_SLOT_MAX];
     int total_regs;
+    int fin;            /* pc tras el código plano de los mismos bloques, que va detrás de BC_REPEAT_IF */
 #if defined(__GNUC__) || defined(__clang__)
 #if BP_PS_HAVE_JIT_A64
     bp_jit_repeat2_fn jit_fn;
@@ -2553,12 +2554,19 @@ static bool compile_proc_items(bp_ps_prog *prog, const ps_ast_node *raw_items, i
             int ridx = prog->repeats_len++;
             prog->repeats[ridx] = rinfo;
             bc_insn rbc = {BC_REPEAT_IF, {.repeat_idx = ridx}};
+            dag_free(&dag);
             if (!bc_emit(prog, rbc)) {
-                dag_free(&dag);
                 free(items);
                 return false;
             }
-            dag_free(&dag);
+            /* Detrás, los mismos bloques en código plano: el resumen supone huecos numéricos a la entrada y, si
+             * la pila no lo cumple (un booleano, menos huecos), se ejecutan estos (ver repeat_if_apto). */
+            for (int k = split_c; k < end_pos; k++) {
+                bool ok = (items[k].kind == PS_AST_PROC) ? emit_single_if(prog, &items[k++], depth)
+                                                          : emit_straight_item(prog, &items[k]);
+                if (!ok) { free(items); return false; }
+            }
+            prog->repeats[ridx].fin = prog->code_len;
             cur = end_pos;
         } else {
             /* Fallback: emit unrolled if register budget exceeded */
@@ -2662,8 +2670,17 @@ static inline void exec_ir_range(const ir_insn *insns, int start, int end, doubl
     }
 }
 
+/* El resumen de los bloques repetidos supone R huecos a la entrada y todos numéricos (DAG_SLOT tiene bandera 0):
+ * not, and, or y xor eligen entre lógico y de bits por esa bandera. Si no, va el código plano que sigue. */
+static bool repeat_if_apto(const repeat_if_info *ri, const uint8_t *is_bool, int sp) {
+    if (sp < ri->R) return false;
+    for (int j = 0; j < ri->R; j++) {
+        if (is_bool[sp - 1 - j]) return false;
+    }
+    return true;
+}
+
 static void exec_repeat_if(const repeat_if_info *ri, double *stack, uint8_t *is_bool, int sp) {
-    if (sp < ri->R) return;
     int base = sp - 1;
     double reg[BP_PS_IR_REGS_MAX];
     for (int j = 0; j < ri->R; j++) {
@@ -2806,9 +2823,14 @@ static void ps_prog_exec_from(const bp_ps_prog *prog, int pc, double *stack, uin
             case BC_JMP:
                 pc = bi->u.target;
                 break;
-            case BC_REPEAT_IF:
-                exec_repeat_if(&prog->repeats[bi->u.repeat_idx], stack, is_bool, sp);
+            case BC_REPEAT_IF: {
+                const repeat_if_info *ri = &prog->repeats[bi->u.repeat_idx];
+                if (repeat_if_apto(ri, is_bool, sp)) {
+                    exec_repeat_if(ri, stack, is_bool, sp);
+                    pc = ri->fin;
+                }
                 break;
+            }
 #if defined(KRIPTA_F1)
             case BC_REPEAT_SEQ:
                 if (stop && f1_seq_feasible(prog, bi->u.repeat_idx, sp)) {
@@ -4231,7 +4253,6 @@ static inline void exec_ir4_range(const ir_insn * restrict insns, int start, int
 }
 
 static void exec_repeat_if4(const repeat_if_info *ri, v4d *stack4, uint8_t (*is_bool4)[4], int sp) {
-    if (sp < ri->R) return;
     int base = sp - 1;
     if (ri->total_regs > 64) {
         for (int l = 0; l < 4; l++) {
@@ -4492,9 +4513,19 @@ static void ps_prog_exec4(const bp_ps_prog *prog, const double in4[][4], int n_i
             case BC_JMP:
                 pc = bi->u.target;
                 break;
-            case BC_REPEAT_IF:
-                exec_repeat_if4(&prog->repeats[bi->u.repeat_idx], stack4, is_bool4, sp);
+            case BC_REPEAT_IF: {
+                const repeat_if_info *ri = &prog->repeats[bi->u.repeat_idx];
+                bool apto = sp >= ri->R;   /* repeat_if_apto en los 4 carriles */
+                for (int j = 0; apto && j < ri->R; j++) {
+                    const uint8_t *b = is_bool4[sp - 1 - j];
+                    apto = !(b[0] | b[1] | b[2] | b[3]);
+                }
+                if (apto) {
+                    exec_repeat_if4(ri, stack4, is_bool4, sp);
+                    pc = ri->fin;
+                }
                 break;
+            }
 #if defined(KRIPTA_F1)
             case BC_REPEAT_SEQ:
                 break;

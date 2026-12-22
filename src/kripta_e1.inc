@@ -2029,9 +2029,18 @@ static bool e1_cf_compensa(const bp_ps_prog *prog) {
         plano = prog->f1_plano;
         total = prog->f1_bloques;
     } else {
-        for (int i = 0; i < prog->code_len; i++) plano += prog->code[i].kind == BC_JZ;
-        total = plano;
-        for (int r = 0; r < prog->repeats_len; r++) total += (long)prog->repeats[r].repeat_count;
+        for (int i = 0; i < prog->code_len; i++) {
+            const bc_insn *c = &prog->code[i];
+            if (c->kind == BC_REPEAT_IF) {
+                /* el código plano que sigue a los bloques repetidos es solo para cuando no se pueden usar */
+                const repeat_if_info *ri = &prog->repeats[c->u.repeat_idx];
+                total += (long)ri->repeat_count;
+                i = ri->fin - 1;
+            } else {
+                plano += c->kind == BC_JZ;
+            }
+        }
+        total += plano;
     }
     return total == 0 || plano * 50 > total;
 }
