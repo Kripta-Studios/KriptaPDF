@@ -183,7 +183,7 @@ static bool bp_t3_font_usable(bp_doc *doc, bp_arena *arena, bp_val *fdict) {
     return cp && cp->type == BP_VAL_DICT && cp->u.dict.len > 0;
 }
 
-/* Tf: con una fuente Type3 con CharProcs, se dibuja con sus procedimientos; con cualquier otra, como antes. */
+/* Tf: con una fuente Type3 con CharProcs, se dibuja con sus procedimientos; con cualquier otra, t3_font queda a NULL. */
 static void bp_t3_tf(bp_doc *doc, bp_arena *arena, bp_gstate *gs, const bp_val *fdict,
                      const bp_val *resources, int depth) {
     gs->t3_font = NULL;

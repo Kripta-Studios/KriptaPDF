@@ -4,7 +4,8 @@
  * Kret-PDF-Engine v0.1.0 (no0bie). src/bp_render.c lo incluye justo antes de kripta_bg1_tub.inc.
  *
  * Cada operación guarda los argumentos con los que K0 la pintaría en ese momento (copias de los rectángulos;
- * texturas de la caché en uso, que nadie expulsa hasta pintarlas). kripta_bg1_tub.inc las pinta con las mismas funciones de fila que K0. */
+ * texturas de la caché en uso, que nadie expulsa hasta pintarlas). kripta_bg1_tub.inc las pinta con las mismas
+ * funciones de fila que K0. */
 static void bp_bg1_item_liberar(bp_bg1_lienzo *ld, bp_bg1_item *it);
 
 /* El fondo de una página de lado no entero: el rectángulo opaco (x0, y0, x1, y1), la primera operación sobre el fondo
@@ -111,10 +112,10 @@ static void bp_bg1_item_liberar(bp_bg1_lienzo *ld, bp_bg1_item *it) {
     it->tipo = 0;
 }
 
-/* R->capturar: desde la ruta ajustada de bp_render_form_xobject_ex, cuando la grabadora R graba un Do para
- * el lienzo R->lienzo: en lugar de pintar el formulario en una superficie float de tw x th y componerla en (ix0, iy0)
- * con alpha y bm, su contenido llena un lienzo hijo, recortado a su /BBox (caja). La superficie se reserva como en K0 (sin tocarla: solo
- * se escribe si el hijo se vacía). false: sin memoria o demasiados niveles (K0). */
+/* R->capturar: desde la ruta ajustada de bp_render_form_xobject_ex, cuando la grabadora R graba un Do para el lienzo
+ * R->lienzo: en lugar de pintar el formulario en una superficie float de tw x th y componerla en (ix0, iy0) con alpha
+ * y bm, su contenido llena un lienzo hijo, recortado a su /BBox (caja). La superficie se reserva como en K0 (sin
+ * tocarla: solo se escribe si el hijo se vacía). false: sin memoria o demasiados niveles (K0). */
 static bool bp_ld_capturar_grupo(bp_fj_rec *R, bp_doc *doc, bp_arena *arena, const bp_val *form_stm,
                                  const bp_val *form_res, bp_mat form_ctm, const double caja[4], int ix0, int iy0,
                                  int tw, int th, float alpha, bp_blend_mode bm, int num_threads, int depth) {
@@ -181,8 +182,8 @@ static bool bp_ld_capturar_grupo(bp_fj_rec *R, bp_doc *doc, bp_arena *arena, con
 
 /* Do de un formulario con el lienzo pendiente (bp_exec_cold_op). Se graba con FRANJAS lo que haría K0: si son
  * composiciones de texturas, con su máscara suave o sin ella, van a la lista (con sus texturas en uso); si el
- * formulario va por la ruta ajustada, bp_ld_capturar_grupo lo ha convertido en un lienzo hijo (solo sin máscara). true si ha quedado guardado o K0
- * no pintaría nada; false: el llamador vacía el lienzo y sigue la ruta de K0. */
+ * formulario va por la ruta ajustada, bp_ld_capturar_grupo lo ha convertido en un lienzo hijo (solo sin máscara). true
+ * si ha quedado guardado o K0 no pintaría nada; false: el llamador vacía el lienzo y sigue la ruta de K0. */
 static bool bp_ld_meter_formulario(bp_bg1_lienzo *ld, bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
                                    const bp_val *xobj, const bp_val *resources, bp_mat base_ctm, const bp_gstate *gs,
                                    int num_threads, int depth) {

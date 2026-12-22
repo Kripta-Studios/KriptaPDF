@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* kripta_a2.inc (Kripta Studios, 2026-12-19): dos normalizaciones exactas del camino general.
+/* A2 (Kripta Studios, 2026-12-19): dos normalizaciones exactas del camino general, válidas en cualquier PDF.
  *
  * 1. Bézier recta. Una cúbica cuyos puntos de control están a menos de A2_TOL (1e-9 por coordenada) de sus
  *    extremos (P1 junto a P0 y P2 junto a P3; en `v` P1 es P0 y en `y` P2 es P3) la aplana bp_path_cubic con un
@@ -11,8 +11,7 @@
  *    vecinos sobre la misma vertical u horizontal (con la tolerancia de 1e-9 de la detección de rectángulos de K0)
  *    no cambia ni el relleno ni el trazo (une dos tramos de la misma recta, sin giro). Se quitan; si queda un
  *    rectángulo de ejes según la prueba de K0, se trata como el rectángulo de 4 vértices de K0 (lote de
- *    rectángulos). Si no queda un rectángulo, no se toca nada.
- * No reconoce ningún documento: son reglas sobre el path, válidas en cualquier PDF. */
+ *    rectángulos). Si no queda un rectángulo, no se toca nada. */
 
 #define A2_TOL 1e-9
 #define A2_MAX 1e8

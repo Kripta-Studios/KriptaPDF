@@ -5,8 +5,8 @@
  *
  * K0 dibuja la textura de un formulario cacheable (cw × ch) en una superficie float de cw × ch × 16 bytes, la
  * cuantiza a u8 y la mete en la caché; si el contenido usa una máscara suave, la calcula en otra superficie
- * float de cw × ch × 16 más una luminancia de cw × ch × 4. Son memoria nueva que se toca una vez: fallos de
- * página que con 12 hilos se atienden casi en serie.
+ * float de cw × ch × 16 más una luminancia de cw × ch × 4. Es memoria nueva que se toca una vez, y sus fallos
+ * de página se atienden casi en serie aunque haya muchos hilos.
  *
  * Aquí, si el contenido del formulario es solo q, Q, cm, gs y Do de formularios:
  *  1. Grabación: el intérprete de K0 ejecuta el contenido sobre una superficie que no se toca. Cada Do de un
@@ -18,8 +18,7 @@
  *     calculada solo para esas filas) y la cuantización a u8 de esas filas.
  * Cada píxel recibe las mismas operaciones, con los mismos argumentos y las mismas funciones de fila de K0
  * (comp_affine_worker, comp_surf_worker, núcleos de P6): el resultado u8 es el de K0 bit a bit. Si algo no
- * encaja (recorte, ruta ajustada, imagen, máscara de otra ruta), se descarta lo
- * grabado y sigue la ruta de K0. Nada mira el fichero: solo la forma del contenido. */
+ * encaja (recorte, ruta ajustada, imagen, máscara de otra ruta), se descarta lo grabado y sigue la ruta de K0. */
 
 static bool bp_fj_crecer(void **p, int *cap, int n, size_t tam) {
     if (n < *cap) return true;

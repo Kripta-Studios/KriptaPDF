@@ -170,10 +170,10 @@ static void bp_b2_conv8(const float *src, uint8_t *dst, size_t npx) {
     bp_conv_worker(&job);
 }
 
-/* B2 (Kripta Studios, 2026-12-19): franja directa. Si la última operación que toca la franja es un
- * relleno con periodo que escribe todos sus píxeles opacos (bp_b2_patron_opaco), lo anterior (fondo y
- * operaciones) queda tapado y cada píxel termina en bp_conv_worker(r, g, b, 1) de su fase: se copian
- * las filas del periodo ya convertido a la salida, sin pasar por float. Mismos bytes. */
+/* B2: franja directa. Si la última operación que toca la franja es un relleno con periodo que escribe todos sus
+ * píxeles opacos (bp_b2_patron_opaco), lo anterior (fondo y operaciones) queda tapado y cada píxel termina en
+ * bp_conv_worker(r, g, b, 1) de su fase: se copian las filas del periodo ya convertido a la salida, sin pasar por
+ * float. Mismos bytes. */
 static bool bp_b2_franja_directa(bp_bg1_tub *tb, int Y0, int Y1) {
     bp_bg1_lienzo *ld = tb->ld;
     const bp_surface *surf = ld->surf;
@@ -445,9 +445,9 @@ static void *bp_bg1_tub_franjas(void *arg) {
     bp_surface *surf = ld->surf;
     const int w = surf->w, h = surf->h;
     /* Al final del contenido nadie más va a leer la superficie de la página: cada tarea pinta sus franjas
-     * en su tesela de filas x w píxeles (en la caché), y la superficie de la página (16 MiB a 1000 px) no se
-     * llega a tocar, ni a fallar sus páginas de memoria. Si el lienzo se volvió a abrir, la superficie tiene lo ya
-     * pintado, y se sigue en ella. */
+     * en su tesela de filas x w píxeles (en la caché), y la superficie de la página no se llega a tocar, ni a
+     * fallar sus páginas de memoria. Si el lienzo se volvió a abrir, la superficie tiene lo ya pintado, y se
+     * sigue en ella. */
     for (;;) {
         int b = __atomic_fetch_add(&tb->sig, 1, __ATOMIC_RELAXED);
         if (b >= tb->nb) break;

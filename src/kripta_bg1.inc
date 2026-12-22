@@ -306,9 +306,9 @@ static bool bp_ld_meter_contorno(bp_bg1_lienzo *ld, const bp_gstate *gs, const b
  * franjas a las que llega. */
 #define BP_LD_REABRIR_PTS 2048
 
-/* LD1: una cadena de texto (bp_kf_pintar) con el lienzo pendiente, o que lo vuelve a abrir. Su relleno va a la lista como cualquier
- * relleno sólido, con los argumentos con que bp_kf_pintar llamaría a bp_rast_fill_path (no par, un hilo), y su
- * trazo, detrás; lo guardado queda en false. Si algo no se puede guardar, antes se vacía el lienzo. */
+/* LD1: una cadena de texto (bp_kf_pintar) con el lienzo pendiente, o que lo vuelve a abrir. Su relleno va a la lista
+ * como cualquier relleno sólido, con los argumentos con que bp_kf_pintar llamaría a bp_rast_fill_path (no par, un
+ * hilo), y su trazo, detrás; lo guardado queda en false. Si algo no se puede guardar, antes se vacía el lienzo. */
 static void bp_ld_texto(const bp_gstate *gs, const bp_path *ruta, bool *rellena, bool *traza, double grosor,
                         bp_surface *surf, int depth) {
     bp_bg1_lienzo *ld = bp_bg1_ld;

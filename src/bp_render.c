@@ -822,8 +822,8 @@ static void bp_caja_formulario(bp_doc *doc, bp_arena *arena, const bp_val *form_
 }
 
 #if defined(KRIPTA_FIJO_FRANJAS)
-/* FRANJAS (Kripta Studios, 2026-12-19): textura de formulario por franjas; ver src/kripta_fijo_franjas.inc. Grabación de
- * composiciones: hijos directos del contenido que se graba (profundidad depth) y su máscara suave. */
+/* FRANJAS: textura de formulario por franjas; ver src/kripta_fijo_franjas.inc. Grabación de composiciones: hijos
+ * directos del contenido que se graba (profundidad depth) y su máscara suave. */
 #define BP_FJ_FILAS 16
 #define BP_FJ_TAREAS 16
 /* Lo grabado se queda con sus texturas hasta componerlas; pasado este tope se descarta y cada una se compone y se libera
@@ -3978,7 +3978,7 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
 }
 
 #if defined(KRIPTA_FIJO_FRANJAS)
-#include "kripta_fijo_franjas.inc" /* FRANJAS (Kripta Studios, 2026-12-19) */
+#include "kripta_fijo_franjas.inc"
 #endif
 
 /* ==================== Compact Axis-Aligned Rectangle Batch ==================== */
@@ -6155,7 +6155,7 @@ static void bp_pbin_exec_raw_slice(bp_pbin_ctx *ctx, const uint8_t *buf, size_t 
     int n_ops = 0;
     char op[32];
 #if defined(KRIPTA_K5) && defined(KRIPTA_K5C) /* K5c */
-    /* Kripta Studios, 2026-12-18. Scalar fast number conversion for raw slices. Use the
+    /* Scalar fast number conversion for raw slices. Use the
      * existing slow parser at the last 64 bytes, for nonnumeric tokens and whenever the
      * original fast path declines. */
     const uint8_t *fast_end = len > 64u ? end - 64u : buf;
@@ -7443,7 +7443,7 @@ typedef struct bp_k5_ctx {
 
 
 #if defined(KRIPTA_K5_TOPE)
-/* K5_TOPE (Kripta Studios, 2026-12-19): una costura sin punto seguro de más de 1 MiB (flujo corrupto)
+/* K5_TOPE: una costura sin punto seguro de más de 1 MiB (flujo corrupto)
  * no se vuelve a explorar en cada ola hasta que doble, como en bp_k5_drain; mientras, la ranura entera va a la
  * costura (mismos bytes y orden: misma secuencia de operadores, ejecutada en serie). */
 static inline bool bp_k5_tope_salta(const bp_k5_ctx *k) {
