@@ -7,34 +7,39 @@
  * compilador a su manera en el camino de un píxel (unidades del último bit del float).
  *
  * x86-64 compila este mismo texto con las operaciones de NEON escritas con SSE2 (kripta_neon_x86.h). Las macros C4_*
- * son las expresiones de siempre en arm64; en x86-64, las mismas sumas fundidas y valores fijados que las de
+ * son las expresiones de siempre con clang en arm64; con GCC y en x86-64, sus sumas fundidas escritas a mano, como las de
  * kripta_x86.h en composite_recto_px. */
 #ifndef KRIPTA_COMP4_INC
 #define KRIPTA_COMP4_INC
 #define KRIPTA_COMP4 1
 #if defined(__aarch64__)
 #include <arm_neon.h>
-#define C4_FIJO(v) (v)
 #define C4_ALGUNO(m) vmaxvq_u32(m)
 #define C4_TODOS(m) vminvq_u32(m)
-/* c + a * b, c - a * b, c + n / d, d * wd + s * ws y el alfa sa + ba * (1 - sa) */
+static inline float32x4_t c4_fijo(float32x4_t v) { __asm__("" : "+w"(v)); return v; }
+#else
+#include "kripta_neon_x86.h"
+#define C4_ALGUNO(m) nx_alguno(m)
+#define C4_TODOS(m) nx_todos(m)
+#define c4_fijo nx_fijo
+#endif
+/* c + a * b, c - a * b, d * wd + s * ws, el alfa sa + ba * (1 - sa), la luminosidad y c + n / d */
+#if defined(__aarch64__) && defined(__clang__)
+#define C4_FIJO(v) (v)
 #define C4_SUMA(c, a, b) ((c) + (a) * (b))
 #define C4_RESTA(c, a, b) ((c) - (a) * (b))
-#define C4_SUMA_COC(c, n, d) ((c) + ((n) / (d)))
 #define C4_MEZCLA(d, wd, s, ws) ((d) * (wd) + (s) * (ws))
 #define C4_ALFA(sa, ba) ((sa) + (ba) * (1.0f - (sa)))
 #define C4_LUM(r, g, b) (0.30f * (r) + 0.59f * (g) + 0.11f * (b))
+#define C4_SUMA_COC(c, n, d) ((c) + ((n) / (d)))
 #else
-#include "kripta_neon_x86.h"
-#define C4_FIJO(v) nx_fijo(v)
-#define C4_ALGUNO(m) nx_alguno(m)
-#define C4_TODOS(m) nx_todos(m)
+#define C4_FIJO(v) c4_fijo(v)
 #define C4_SUMA(c, a, b) vfmaq_f32((c), (a), (b))
 #define C4_RESTA(c, a, b) vfmaq_f32((c), -(a), (b))
-#define C4_SUMA_COC(c, n, d) vfmaq_f32((c), (n), nx_fijo(1.0f / (d)))
 #define C4_MEZCLA(d, wd, s, ws) vfmaq_f32((s) * (ws), (d), (wd))
-#define C4_ALFA(sa, ba) nx_fijo((sa) + nx_fijo((ba) * (1.0f - (sa))))
+#define C4_ALFA(sa, ba) c4_fijo((sa) + c4_fijo((ba) * (1.0f - (sa))))
 #define C4_LUM(r, g, b) C4_SUMA(C4_SUMA(0.30f * (r), vdupq_n_f32(0.59f), g), vdupq_n_f32(0.11f), b)
+#define C4_SUMA_COC(c, n, d) vfmaq_f32((c), (n), c4_fijo(1.0f / (d)))
 #endif
 /* a0 * b0 + a1 * b1 + a2 * b2, desde a1 * b1 */
 #define C4_SP3(a0, b0, a1, b1, a2, b2) vfmaq_f32(vfmaq_f32((a1) * (b1), a0, b0), a2, b2)
