@@ -1242,8 +1242,8 @@ static int g60_mapear(g60_tub *t, g60_ranura *r, int hilo) {
     return e;
 }
 
-/* Zonas base que puede retener cada búfer de una ranura. kripta_contenido_tuberia.inc pide más: con contenido de razón ~4 las
- * partes de la primera tanda de zonas pasan de 4 * zona_base y cada una volvería a pedir su memoria. */
+/* Zonas base que puede retener cada búfer de una ranura. kripta_contenido_tuberia.inc pide más: con contenido de razón
+ * ~4 las partes de la primera tanda de zonas pasan de 4 * zona_base y cada una volvería a pedir su memoria. */
 #if defined(AO_G60_RETENER)
 #define G60_RETENER ((size_t)AO_G60_RETENER)
 #else

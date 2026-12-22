@@ -5,9 +5,10 @@
  *
  * K0 crea y une un pthread por tarea en cada reparto por filas (composición de grupos, conversión
  * a u8, rellenos por bandas, sombreados, patrones...), y una página puede tener cientos. Aquí los
- * hilos se crean una vez por proceso, la primera vez que hacen falta, y se reutilizan. Las tareas son las mismas estructuras que arma K0, con la misma partición: solo cambia
- * qué hilo del sistema ejecuta cada una. Como K0 ya las ejecuta concurrentes y en cualquier orden
- * (y en línea cuando falla pthread_create), cualquier resultado de V4P es uno que K0 puede dar.
+ * hilos se crean una vez por proceso, la primera vez que hacen falta, y se reutilizan. Las tareas son las mismas
+ * estructuras que arma K0, con la misma partición: solo cambia qué hilo del sistema ejecuta cada una. Como K0 ya las
+ * ejecuta concurrentes y en cualquier orden (y en línea cuando falla pthread_create), cualquier resultado de V4P es uno
+ * que K0 puede dar.
  *
  * Exclusión: un único reparto a la vez (trylock). Una llamada anidada (desde una tarea) o
  * concurrente (otro documento en otro hilo) no espera: usa la ruta de K0 tal cual.

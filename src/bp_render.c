@@ -2868,8 +2868,8 @@ BP_X86_VERSION(void, bp_poli_px, (const bp_mat *m, const double *xs, const doubl
 struct bp_rect_batch;
 static inline int bp_rect_batch_sin_puntos(const struct bp_rect_batch *rb);
 #include "kripta_puntos_racha.inc"
-/* Anidamiento de CharProcs Type3 en este hilo (kripta_fuente_type3.inc). Lo que pinta un CharProc gasta de la pintura de
- * texto de la página como una cadena más: un glifo de cien mil puntos repetido en cada byte de una cadena no
+/* Anidamiento de CharProcs Type3 en este hilo (kripta_fuente_type3.inc). Lo que pinta un CharProc gasta de la pintura
+ * de texto de la página como una cadena más: un glifo de cien mil puntos repetido en cada byte de una cadena no
  * puede rellenarse millones de veces. */
 static _Thread_local int bp_t3_nivel;
 static inline bool bp_t3_gastar(bp_doc *doc, const bp_gstate *gs, const bp_path *path, double margen,
@@ -3321,8 +3321,8 @@ static void bp_pintar_imagen(bp_doc *doc, bp_arena *arena, bp_func_cache *fc, co
 #include "kripta_imagen_inline.inc" /* imágenes en línea BI/ID/EI */
 #include "kripta_herencia.inc" /* lo que un formulario hereda de quien lo pinta */
 
-/* Contenido opcional (kripta_contenido_opcional.inc): con algún OCG apagado en el documento, BMC/BDC/EMC llevan la cuenta
- * del contenido marcado de este intérprete (bp_mc, por hilo; cada intérprete guarda y repone la del que lo
+/* Contenido opcional (kripta_contenido_opcional.inc): con algún OCG apagado en el documento, BMC/BDC/EMC llevan la
+ * cuenta del contenido marcado de este intérprete (bp_mc, por hilo; cada intérprete guarda y repone la del que lo
  * llamó). /OC /nombre BDC con una capa no visible abre un nivel de estado gráfico con el recorte vacío, así
  * que nada de lo que siga pinta, pero los operadores de estado se ejecutan (8.11.3.2). Su EMC cierra el nivel
  * y conserva el estado que se cambió dentro, salvo el recorte. Sin OCG apagados, estos operadores no hacen
@@ -4172,7 +4172,8 @@ static inline __attribute__((always_inline)) void bp_rect_batch_al_trayecto(bp_r
 
 /* Las cajas del lote son del dispositivo; su sentido va aparte. Al pasarlas al trayecto, cada una vuelve con el suyo
  * en el espacio de usuario: con el de la caja del dispositivo, en una página con el eje y invertido saldrían al revés
- * y, con la regla del número de vueltas, anularían a los subtrayectos que se les superponen (ISO 32000-1, 8.5.3.3.2). */
+ * y, con la regla del número de vueltas, anularían a los subtrayectos que se les superponen (ISO 32000-1,
+ * 8.5.3.3.2). */
 static void bp_rect_batch_flush_to_path(bp_rect_batch *rb, bp_path *path) {
     bp_rect_batch_al_trayecto(rb, path, true);
 }

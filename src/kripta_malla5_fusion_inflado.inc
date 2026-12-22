@@ -20,8 +20,8 @@
  *     escribiría K0, sea cual sea el orden de los hilos. El color va en 3 x 11 bits (bp_g2_canal).
  *   - La cobertura es la entera de G2_FIJO. Un cuadrilátero finito fuera del rango fijo (|d| >= 2^21 px) cuya
  *     caja toca la superficie se pinta con la prueba en float de K0 (bp_g2_tri_k0_max).
- *   - Con G4 (kripta_malla5_oclusion_inversa.inc) la fase 3 no pinta los trabajos de filas: los guarda con las cajas de sus
- *     bloques, y la fase 5 los recorre de atrás hacia delante con oclusión por teselas. Sin G4 (/BBox o
+ *   - Con G4 (kripta_malla5_oclusion_inversa.inc) la fase 3 no pinta los trabajos de filas: los guarda con las cajas de
+ *     sus bloques, y la fase 5 los recorre de atrás hacia delante con oclusión por teselas. Sin G4 (/BBox o
  *     /Background en el sombreado), o pasado su tope de memoria, los pinta la fase 3 (bp_g2_filas). El
  *     resultado es el mismo bit a bit.
  *   - En la fase 3, los cuadriláteros de más de KRIPTA_G2_FUSION_GRANDE_PX píxeles de caja y los de fuera del

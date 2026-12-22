@@ -538,7 +538,8 @@ static void f2_lane_load(const f1_seq *s, f1_lanes *L, f1_ws *ws, int l, int px,
  * Salidas a temporales o constantes con bandera 0; las banderas de los huecos no se tocan: el JIT solo corre si las de
  * los huecos modificados son 0 en todos los carriles activos (si no, f2_vuelta).
  * Al compilar se compara con el intérprete (f1_ir_list carril a carril, sin cota) en todos los carriles (F1_L) y 9
- * vueltas; si algo no coincide bit a bit, no se usa. Memoria MAP_JIT en macOS (W^X por hilo); mmap + mprotect en Linux. */
+ * vueltas; si algo no coincide bit a bit, no se usa. Memoria MAP_JIT en macOS (W^X por hilo); mmap + mprotect en
+ * Linux. */
 static bool r2_jit_op_ok(ir_op op) {
     switch (op) {
         case IR_ADD: case IR_SUB: case IR_MUL: case IR_NEG: case IR_ABS: case IR_LT: case IR_EQ: return true;

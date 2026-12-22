@@ -1438,7 +1438,8 @@ static void *comp_affine_worker(void *arg) {
 
     bp_reduccion q = bp_tex_reduccion(dst, src, m);
 #ifdef KRIPTA_Q1_TEXBIL
-    /* Q1_TEXBIL: texturas u8 con coma fija y pesos de 8 bits (kripta_textura_bilineal.inc); las filas que no caben, por K0. */
+    /* Q1_TEXBIL: texturas u8 con coma fija y pesos de 8 bits (kripta_textura_bilineal.inc); las filas que no caben, por
+     * K0. */
     if (!src->rgba && src_premul) {
         for (int py = t->y0; py < t->y1; py++) {
             int rx0, rx1;

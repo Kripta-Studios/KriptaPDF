@@ -17,7 +17,8 @@
  *    r2_jit_probar); si algo no coincide, el tramo sigue por F2.
  *  - Ranuras de 2 carriles en arm64; en x86-64, de 4 (AVX2) u 8 (AVX-512F) si la CPU los tiene (kp2_correr elige al
  *    ejecutar) y si no de 2 (SSE2). Cada carril hace las mismas operaciones con cualquier ancho
- *    (kripta_ps_cuadratica_nucleo.inc se incluye una vez por ancho). Una marca de vuelta por ranura (la menor de sus carriles).
+ *    (kripta_ps_cuadratica_nucleo.inc se incluye una vez por ancho). Una marca de vuelta por ranura (la menor de sus
+ *    carriles).
  * El paso que se reconoce (por la forma del IR, no por constantes ni número de vueltas):
  *   unidad paso:   c = (A·A + B·B) < K;  si c: X ← U + k·(X·Y), Y' ← V + (P·P − Q·Q), contador += d
  *   unidad trampa: c = c0 < sin|cos(a0)·sin|cos(a1), con a_t = hueco·const; si c: hueco ← const
@@ -287,8 +288,8 @@ typedef struct kp2_io {
 
 #include "kripta_ps_cuadratica_certificado.inc"
 
-/* Lo que define kripta_ps_cuadratica_nucleo.inc lleva el sufijo del ancho, KP2_(nombre): así se puede incluir una vez por
- * ancho y el fichero se lee con los nombres sin sufijo (una macro no se vuelve a expandir dentro de sí misma). */
+/* Lo que define kripta_ps_cuadratica_nucleo.inc lleva el sufijo del ancho, KP2_(nombre): así se puede incluir una vez
+ * por ancho y el fichero se lee con los nombres sin sufijo (una macro no se vuelve a expandir dentro de sí misma). */
 #define kp2_v KP2_(kp2_v)
 #define kp2_m KP2_(kp2_m)
 #define kp2_round KP2_(kp2_round)

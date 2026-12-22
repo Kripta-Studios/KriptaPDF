@@ -7,8 +7,8 @@
  * número de vueltas en el centro de cada subcolumna, y la regla de relleno se aplica muestra a muestra. La cobertura
  * es la fracción de muestras de dentro: como la de K0, con los extremos de cada tramo redondeados a 1/S de píxel.
  *
- * Cuándo. Solo por coste (bp_path_caro: KRIPTA_KR_MIN_ACT aristas activas de media por fila), con cualquier regla, alfa y
- * modo de fusión. Los demás paths los pinta K0.
+ * Cuándo. Solo por coste (bp_path_caro: KRIPTA_KR_MIN_ACT aristas activas de media por fila), con cualquier regla, alfa
+ * y modo de fusión. Los demás paths los pinta K0.
  *
  * Recortes. kr_recortar hace lo mismo sobre una máscara: el píxel vive si tiene dentro la mitad de sus muestras o más,
  * la regla de K0 con esta cobertura, y con más subcolumnas (KR_LS_RECORTE). Junto a la mitad justa pueden decidir

@@ -12,8 +12,8 @@
  * a ser órdenes sueltas: los lee seguidos bp_pbin_leer_puntos.
  *
  * Transformar esos centros y sacar las muestras que cubren solo depende de sus coordenadas y de la vista (CTM y forma),
- * que casi nunca cambia: en la tubería (kripta_contenido_tuberia.inc) lo adelanta el hilo que lee el trozo con la vista que supone
- * (ao_adelantar), y la repetición lo usa si la vista es esa. */
+ * que casi nunca cambia: en la tubería (kripta_contenido_tuberia.inc) lo adelanta el hilo que lee el trozo con la vista
+ * que supone (ao_adelantar), y la repetición lo usa si la vista es esa. */
 
 /* Orden BP_PBIN_PUNTOS: op_code `S`; str_off, cuántos centros (pares en nums desde arg_off); n_args, estas marcas;
  * str_len, 0 o uno más que los elementos adelantados (ao_adelantar): en tramos desde arg_off / 2 o en centros desde

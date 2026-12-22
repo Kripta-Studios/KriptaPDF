@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* Prueba del relleno de paths caros (Kripta Studios): los de miles de aristas activas por fila, que pinta la rejilla
- * de vueltas (src/kripta_relleno_rejilla.inc). Cada página pinta un fondo rojo y encima, en verde, un path de respuesta conocida:
+ * de vueltas (src/kripta_relleno_rejilla.inc). Cada página pinta un fondo rojo y encima, en verde, un path de respuesta
+ * conocida:
  *  1. Un cuadro macizo hecho de miles de agujas solapadas: cobertura 1 dentro y 0 fuera.
  *  2 y 3. Regla par-impar con el mismo cuadro un número impar (dentro) y par (fuera) de veces.
  *  4. Alfa 0,5 sobre el macizo de agujas.

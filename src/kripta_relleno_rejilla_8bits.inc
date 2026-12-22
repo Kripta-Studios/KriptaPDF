@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* KR, la fila con celdas de 8 bits (Kripta Studios, 2026-12-22). kripta_relleno_rejilla.inc lo incluye detrás de sus núcleos de
- * cortes.
+/* KR, la fila con celdas de 8 bits (Kripta Studios, 2026-12-22). kripta_relleno_rejilla.inc lo incluye detrás de sus
+ * núcleos de cortes.
  *
  * Qué es. La rejilla en anillo de KR, con un octeto por celda. Una celda sin cortes vale 128, y así la suma de 1 que no
  * cabe se ve en el acarreo (bit 8 del resultado).
@@ -248,8 +248,9 @@ static kr8_tramo_fn kr8_tramo_elegir(void) { return kr8_tramo_neon; }
 /* ------------------------------------------------------------------------------------------- índices */
 
 /* Las celdas (módulo masc + 1) de los dos lados de las parejas de b en las subfilas t, t + 1..., con todas activas y
- * dentro de la superficie. En x86 y con SVE, el núcleo de cortes, que deja solo las que no se anulan. Con NEON separarlas
- * cuesta más que sembrarlas (suman y restan en la misma celda): salen las KR_BLQ, y el compilador lo hace vectorial. */
+ * dentro de la superficie. En x86 y con SVE, el núcleo de cortes, que deja solo las que no se anulan. Con NEON
+ * separarlas cuesta más que sembrarlas (suman y restan en la misma celda): salen las KR_BLQ, y el compilador lo hace
+ * vectorial. */
 static inline void kr8_celdas(kr_cortes_fn cortes, const kr_bloque *restrict b, float t, float ws, uint32_t masc, uint8_t (*lut)[16],
                               kr_corte *restrict o) {
 #if defined(__aarch64__)

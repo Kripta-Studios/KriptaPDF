@@ -2,8 +2,8 @@
 /* KP2_FIRM (Kripta Studios, 2026-12-21): núcleo en flujo con ranuras de KP2_L carriles float64. Obra derivada de
  * Kret-PDF-Engine v0.1.0 (no0bie); esquema adaptado de kret-pdf-engine arena-5f0974a, src/bp_ps_fast.h (ver la
  * cabecera de kripta_ps_cuadratica.inc), (c) no0bie, AGPL-3.0-only.
- * kripta_ps_cuadratica.inc lo incluye una vez por ancho con KP2_L (carriles), KP2_DUP (inicializador con el mismo valor en
- * cada carril), KP2_ALGUNO (algún carril de una máscara), KP2_ATR (atributo de las funciones), KP2_SLOTS
+ * kripta_ps_cuadratica.inc lo incluye una vez por ancho con KP2_L (carriles), KP2_DUP (inicializador con el mismo valor
+ * en cada carril), KP2_ALGUNO (algún carril de una máscara), KP2_ATR (atributo de las funciones), KP2_SLOTS
  * (ranuras, 2 o 3), KP2_REJILLA (ver KP2_HUECO) y KP2_ (sufijo de los nombres de este ancho). Cada carril hace
  * las mismas operaciones IEEE con cualquier ancho. */
 
@@ -40,10 +40,10 @@ KP2_ATR static inline kp2_v kp2_round(kp2_v a) {
 /* Cota de la trampa (la de R2_JIT): máscara de carriles en que la condición puede ser cierta. X alimenta el factor 0 e
  * Y el 1 (kp2_plan_trampa los ordena). Sin barreras: es una cota con margen de 1e-7, y kp2_tramo comprueba antes que
  * |argumento| <= 1e7 en todo el tramo.
- * a = k·X + off en grados; |sin a| = |cos r| con r = a - 90 - 180·n, n = round((a - 90)/180), |r| <= 90. Cota de Taylor:
- * |cos r| <= 1 - w·g/2 + (w·g)²/24 con w = r² y g = (π/180)² (cA y cB llevan g). El signo de sin a es (-1)^n salvo en
- * los empates (r = ±90, |sin a| = 0, donde la cota ya es falsa). Con TSGN, el producto debe ser positivo: n0 y n1 de
- * igual paridad. */
+ * a = k·X + off en grados; |sin a| = |cos r| con r = a - 90 - 180·n, n = round((a - 90)/180), |r| <= 90. Cota de
+ * Taylor: |cos r| <= 1 - w·g/2 + (w·g)²/24 con w = r² y g = (π/180)² (cA y cB llevan g). El signo de sin a es (-1)^n
+ * salvo en los empates (r = ±90, |sin a| = 0, donde la cota ya es falsa). Con TSGN, el producto debe ser positivo: n0 y
+ * n1 de igual paridad. */
 #define KP2_COTA(AMB, X, Y, TSGN) do { \
     kp2_v a0_ = (X) * trk[0] + trof9[0], a1_ = (Y) * trk[1] + trof9[1]; \
     kp2_v n0_ = kp2_round(a0_ * inv180), n1_ = kp2_round(a1_ * inv180); \

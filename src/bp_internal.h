@@ -706,7 +706,8 @@ int bp_render_shading_mesh(bp_doc *doc, bp_arena *arena, const bp_val *sh_stm, b
 int bp_render_shading_type5_rgba8(bp_doc *doc, bp_arena *arena, const bp_val *sh_stm,
                                   bp_mat ctm, int w, int h, uint8_t *out_rgba8, int num_threads);
 /* Relleno con el patrón de mosaico pat_stm, con el árbol de sus celdas; color es el de un patrón incoloro. 0 si pintó
- * (o no hay nada que pintar), 1 si el árbol no puede representar la celda (kripta_patron_mosaico.inc) y -1 si el patrón no vale. */
+ * (o no hay nada que pintar), 1 si el árbol no puede representar la celda (kripta_patron_mosaico.inc) y -1 si el patrón
+ * no vale. */
 int bp_render_tiling_pattern_fill(bp_doc *doc, bp_arena *arena, const bp_val *pat_stm, const float color[3],
                                   bp_mat page_ctm, bp_mat fill_ctm,
                                   double rx0, double ry0, double rx1, double ry1,
@@ -883,8 +884,8 @@ static inline bool bp_sub_degenerado(const bp_path *p, const bp_subpath *sub) {
 
 /* Con remate redondo la orientación no cuenta: un subcamino cuyos puntos distan del primero menos de
  * BP_PUNTO_TOL_PX píxeles pinta el mismo círculo, desplazado a lo sumo eso (el orden del redondeo a float de los
- * centros, kripta_trazo_puntos.inc). Con uniones (más de un segmento, o cerrado) hace falta además que sean redondas: el
- * pico de un inglete o el corte de un bisel dependen de la orientación. */
+ * centros, kripta_trazo_puntos.inc). Con uniones (más de un segmento, o cerrado) hace falta además que sean redondas:
+ * el pico de un inglete o el corte de un bisel dependen de la orientación. */
 #define BP_PUNTO_TOL_PX (1.0 / 16384.0)
 static inline bool bp_punto_casi_igual(bp_mat m, double dx, double dy) {
     return fabs(m.a * dx + m.c * dy) <= BP_PUNTO_TOL_PX && fabs(m.b * dx + m.d * dy) <= BP_PUNTO_TOL_PX;
@@ -930,9 +931,9 @@ typedef struct bp_puntos_vista {
 size_t bp_puntos_tramos(const bp_punto_forma *f, const float *c, size_t n, int w, int h, bp_punto_tramo *v);
 
 /* Plano de máscaras de 8 x 8 muestras por píxel de una racha de puntos opacos de la misma pintura, en las filas
- * [y0, y1) (kripta_trazo_puntos.inc): poner hace el OR de las máscaras de los n puntos de centros c (pares x, y), sumar el de
- * n tramos ya calculados, y componer pinta la unión una vez y deja el plano vacío. Las teselas se piden al tocarlas; sin
- * memoria, lo que iba a una tesela se compone en su sitio. */
+ * [y0, y1) (kripta_trazo_puntos.inc): poner hace el OR de las máscaras de los n puntos de centros c (pares x, y), sumar
+ * el de n tramos ya calculados, y componer pinta la unión una vez y deja el plano vacío. Las teselas se piden al
+ * tocarlas; sin memoria, lo que iba a una tesela se compone en su sitio. */
 #define BP_PUNTOS_TESELA 32
 typedef struct bp_puntos_plano {
     int w, y0, y1;

@@ -20,8 +20,8 @@
  *     copia, y al volver con `Q` los puntos siguen en la racha.
  * El criterio es el mismo en el intérprete general y en la repetición pbin, para que las rachas, y con ellas los
  * píxeles, sean las mismas por todas las rutas. Con el registro A70 activo los centros se encolan y cada trabajador de
- * banda compone la racha en sus filas (a70_puntos_destino, kripta_pagina_franjas.inc). Con alfa menor que 1 o con otro modo de
- * mezcla no hay unión: cada punto va a K0, que lo compone solo (raster_punto).
+ * banda compone la racha en sus filas (a70_puntos_destino, kripta_pagina_franjas.inc). Con alfa menor que 1 o con otro
+ * modo de mezcla no hay unión: cada punto va a K0, que lo compone solo (raster_punto).
  * Memoria: la racha se cierra (se compone) y sigue cuando llega a BP_PUNTOS_MAX_TESELAS teselas distintas; las
  * teselas se cuentan sobre toda la superficie, igual en todas las rutas (con menos teselas que el tope en toda la
  * superficie no hace falta contarlas).

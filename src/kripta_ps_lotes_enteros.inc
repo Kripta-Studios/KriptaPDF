@@ -33,9 +33,9 @@
  * Los puntos con alguna entrada NaN (el recorte del dominio la deja pasar) o -0 se evalúan con el intérprete.
  *
  * KRIPTA_KP_CADENA (Kripta Studios, 2026-12-19; adaptado de kret-pdf-engine arena-5f0974a, ver NOTICE): cadenas
- * largas de mods con el mismo divisor D en que cada paso es un polinomio entero (de grado <= 2 en el último resultado y <= 1 en el de antes),
- * (r, l) -> ((a2*r*r + a1*r + b1*l + k) mod D, r) (ver kp_cadena; se mira el SSA, no el PDF), van por un
- * núcleo con reducción perezosa: q = vqdmulh(t, floor(2^31/D)) da el cociente o el cociente menos uno,
+ * largas de mods con el mismo divisor D en que cada paso es un polinomio entero (de grado <= 2 en el último resultado y
+ * <= 1 en el de antes), (r, l) -> ((a2*r*r + a1*r + b1*l + k) mod D, r) (ver kp_cadena; se mira el SSA, no el PDF), van
+ * por un núcleo con reducción perezosa: q = vqdmulh(t, floor(2^31/D)) da el cociente o el cociente menos uno,
  * el resto queda en [0, 2D) y solo se corrige al final; KP_G carriles en registros y dos rondas por
  * iteración. La reducción perezosa, el bucle de dos rondas, los carriles en registros y la barrera de registros
  * están adaptados de kret-pdf-engine, etiqueta arena-5f0974a (commit 5f0974a), src/bp_int_shade.h y
@@ -1396,11 +1396,11 @@ static void e1_vivos(const e1_build *B, const int *out_node, int n_out, uint8_t 
 }
 
 /* Resto escrito con idiv: a - (a idiv K)*K (o a - K*(a idiv K)) es a mod K. Con a entero, |a| < 2^53, y K entero
- * constante, 1 <= |K| < 2^31, el intérprete calcula q = a / K y r = a % K con la división entera de C, y a = q*K + r sea cual sea
- * el signo de a y de K. |q*K| <= |a|, así que en double el producto y la resta son exactos y dan r. Un r nulo sale +0
- * de las dos formas: x - x = +0 si x no es 0, y si a = +0, +0 - (+-0) = +0 (a no puede ser -0). La bandera de booleano
- * es 0 en las dos. El nodo pasa a ser el mod, que tiene la cota |r| < |K|; por intervalos, la resta solo tendría
- * |r| <= 2|a|, que crece en cada vuelta de una cadena. Quien más lea el idiv o el producto los sigue teniendo.
+ * constante, 1 <= |K| < 2^31, el intérprete calcula q = a / K y r = a % K con la división entera de C, y a = q*K + r
+ * sea cual sea el signo de a y de K. |q*K| <= |a|, así que en double el producto y la resta son exactos y dan r. Un r
+ * nulo sale +0 de las dos formas: x - x = +0 si x no es 0, y si a = +0, +0 - (+-0) = +0 (a no puede ser -0). La bandera
+ * de booleano es 0 en las dos. El nodo pasa a ser el mod, que tiene la cota |r| < |K|; por intervalos, la resta solo
+ * tendría |r| <= 2|a|, que crece en cada vuelta de una cadena. Quien más lea el idiv o el producto los sigue teniendo.
  * true: lo ha cambiado. */
 static bool e1_resto(const e1_build *B, const e1_rng *R, e1_node *x) {
     if (x->op != PS_OP_SUB || B->nd[x->b].kind != E1N_OP || B->nd[x->b].op != PS_OP_MUL) return false;
@@ -2215,7 +2215,8 @@ static void kp16m_run(const int32_t *E1_R r0, const int32_t *E1_R l0, int32_t *E
     }
 }
 
-/* KP_GPU (kripta_ps_gpu_metal.inc): una cadena perezosa de un lote grande, en la GPU. false: no se pudo (el lote se deja). */
+/* KP_GPU (kripta_ps_gpu_metal.inc): una cadena perezosa de un lote grande, en la GPU. false: no se pudo (el lote se
+ * deja). */
 struct kp_gpu_lote;
 static bool kp_gpu_cadena(struct kp_gpu_lote *G, const e1_paso *ps, int np, const int32_t *r0, const int32_t *l0,
                           int32_t *dr, int32_t *dl, int n);
@@ -2500,9 +2501,9 @@ static e1_prog *e1_from_ast(const ps_ast_node *root, const bp_ps_func *fn) {
     return P;
 }
 
-/* Con if/ifelse, E1 hace todos los bloques en cada punto; F1 y los bloques repetidos de bp_ps.c hacen los tramos periódicos con salto de Brent,
- * pero los bloques fuera de tramo van punto a punto por el intérprete. E1 compensa si no hay bloques o si más de 1
- * de cada 50 queda fuera. */
+/* Con if/ifelse, E1 hace todos los bloques en cada punto; F1 y los bloques repetidos de bp_ps.c hacen los tramos
+ * periódicos con salto de Brent, pero los bloques fuera de tramo van punto a punto por el intérprete. E1 compensa si no
+ * hay bloques o si más de 1 de cada 50 queda fuera. */
 static bool e1_cf_compensa(const bp_ps_prog *prog) {
     long plano = 0, total = 0;
     if (prog->f1_mode) {
@@ -2526,7 +2527,8 @@ static bool e1_cf_compensa(const bp_ps_prog *prog) {
 }
 
 /* KP16: clase QoS «interactiva» (macOS) para el hilo que compila una función grande y para los que hacen
- * trozos, una vez por hilo. Sin ella el planificador da a estos hilos menos núcleos rápidos. Solo cambia dónde corren los hilos, no qué calculan. */
+ * trozos, una vez por hilo. Sin ella el planificador da a estos hilos menos núcleos rápidos. Solo cambia dónde corren
+ * los hilos, no qué calculan. */
 #if defined(__APPLE__)
 #include <pthread/qos.h>
 static void kp16_qos_alta(void) {

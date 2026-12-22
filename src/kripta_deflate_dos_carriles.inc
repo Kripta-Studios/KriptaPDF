@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* K4: dos tramos especulativos de DEFLATE a la vez en el mismo hilo, en dos carriles entrelazados. Kripta Studios, 2026.
- * Obra derivada de Kret-PDF-Engine v0.1.0 (5b32cff), de no0bie, AGPL-3.0-only. Solo lo incluye src/bp_par_flate.c,
- * detrás de pf_decode_one_spec_chunk.
+/* K4: dos tramos especulativos de DEFLATE a la vez en el mismo hilo, en dos carriles entrelazados. Kripta Studios,
+ * 2026. Obra derivada de Kret-PDF-Engine v0.1.0 (5b32cff), de no0bie, AGPL-3.0-only. Solo lo incluye
+ * src/bp_par_flate.c, detrás de pf_decode_one_spec_chunk.
  *
  * Invariante: para cada tramo, spec_buf[0..out_len), end_bit, out_len, spec_prefix_len, used_zng, hit_stream_end y err
  * son idénticos a los de pf_spec_and_zng_decode. pf_k4_drive es una transcripción reanudable de esa función (mismas

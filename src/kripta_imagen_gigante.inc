@@ -4,8 +4,9 @@
  * bp_stream.c lo incluye solo con KRIPTA_G60, justo antes de bp_render_giant_par_flate, que lo
  * llama en lugar de bp_par_flate_run cuando aplica (y si no, devuelve 1 sin haber tocado nada).
  *
- * Decodifica con kripta_deflate_tuberia.inc y suma por cajas con kripta_imagen_gigante_caja.inc lo que va llegando. Las columnas y las filas se reparten entre las celdas con el mismo bp_reparto que bp_par_process_row y la
- * celda se compone con el mismo bp_composite_accum_row. */
+ * Decodifica con kripta_deflate_tuberia.inc y suma por cajas con kripta_imagen_gigante_caja.inc lo que va llegando. Las
+ * columnas y las filas se reparten entre las celdas con el mismo bp_reparto que bp_par_process_row y la celda se
+ * compone con el mismo bp_composite_accum_row. */
 #ifndef BP_G60_MOTOR_INC
 #define BP_G60_MOTOR_INC
 

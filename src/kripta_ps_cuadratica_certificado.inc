@@ -2,9 +2,9 @@
 /* Certificado de órbita interior para los tramos de KP2_FIRM (Kripta Studios, 2026-12-22): si la órbita ha entrado en
  * una cadena de discos que la vuelta lleva dentro de sí misma, se cumplirá el paso en todas las vueltas que quedan y el
  * contador se sabe sin darlas. Solo vale si X e Y ya no influyen en ninguna salida (kp2_muertos).
- * Con X e Y muertos valen también los tramos con guardas (kripta_ps_tramos_compila.inc): partiendo de números finitos, una vuelta
- * de este paso no da ningún NaN, y las formas que la guarda de cero junta en una clase solo difieren en el signo de
- * algún cero de X o de Y, que ni la condición ni la trampa ven y que no llega a ninguna salida.
+ * Con X e Y muertos valen también los tramos con guardas (kripta_ps_tramos_compila.inc): partiendo de números finitos,
+ * una vuelta de este paso no da ningún NaN, y las formas que la guarda de cero junta en una clase solo difieren en el
+ * signo de algún cero de X o de Y, que ni la condición ni la trampa ven y que no llega a ninguna salida.
  *
  * La vuelta exacta es F(X, Y) = (U + k·X·Y, V ± (Y² − X²)). Con |k| = 2 es z² + c salvo un giro o una simetría fijos, y
  *     |F(z) − F(p)| = |z − p|·|z + p| <= r·(2|p| + r)   para todo z del disco D(p, r).

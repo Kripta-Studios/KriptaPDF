@@ -2,8 +2,8 @@
 /* BG1 (Kripta Studios, 2026-12-18): lienzo diferido de la página, que con LD1 (2026-12-20) es una lista de
  * dibujo. Obra derivada de Kret-PDF-Engine v0.1.0 (no0bie). src/bp_render.c lo incluye solo con KRIPTA_B1 o
  * KRIPTA_GU1, antes de bp_paint_fill; la grabación de lotes de rectángulos y formularios está en
- * kripta_lienzo_grabar.inc y la tubería por franjas en kripta_lienzo_franjas.inc (los dos después de bp_conv_worker, que la
- * tubería usa tal cual).
+ * kripta_lienzo_grabar.inc y la tubería por franjas en kripta_lienzo_franjas.inc (los dos después de bp_conv_worker,
+ * que la tubería usa tal cual).
  *
  * Contrato (ver kripta_lienzo.h). bp_render_page abre el lienzo en lugar de escribir el fondo, y solo para el
  * intérprete de la página (profundidad 0, sobre esa superficie). Mientras el lienzo está pendiente, la

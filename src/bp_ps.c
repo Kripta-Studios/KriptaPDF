@@ -1727,8 +1727,9 @@ static double r2_cnt_suma(double x, uint64_t n, double d) {
     return acc;
 }
 #define R2_CNT(x, n, d) r2_cnt_suma((x), (uint64_t)(n), (d))
-/* R2_BRENT: tras el salto, las vueltas de fase van desde la instrucción 0, con las de la condición: el cuerpo puede leer
- * temporales que calcula ella (subexpresiones comunes). La condición es cierta en todo el ciclo, así que no se mira. */
+/* R2_BRENT: tras el salto, las vueltas de fase van desde la instrucción 0, con las de la condición: el cuerpo puede
+ * leer temporales que calcula ella (subexpresiones comunes). La condición es cierta en todo el ciclo, así que no se
+ * mira. */
 #define R2_FASE0(ri) 0
 #else
 #define R2_CNT(x, n, d) ((x) + (double)(n) * (d))
@@ -2197,8 +2198,8 @@ static bool build_repeat_if_info(const sym_dag *dag, const if_summary *sum, uint
 
 static bool compile_proc_items(bp_ps_prog *prog, const ps_ast_node *items, int len, int depth);
 
-/* La instrucción se escribe en su hueco, no en la pila para copiarla: dos escrituras estrechas seguidas de una lectura de
- * 16 bytes no se reenvían dentro de la CPU y la lectura tendría que esperar. */
+/* La instrucción se escribe en su hueco, no en la pila para copiarla: dos escrituras estrechas seguidas de una lectura
+ * de 16 bytes no se reenvían dentro de la CPU y la lectura tendría que esperar. */
 static bool emit_straight_item(bp_ps_prog *prog, const ps_ast_node *it) {
     if (it->kind == PS_AST_PROC) return false;
     bc_insn *bi = bc_slot(prog);

@@ -3303,7 +3303,8 @@ static inline void bp_media(int cnt, float sr, float sg, float sb, float sa, flo
     }
 }
 
-/* Muestras que promedia un píxel de una imagen reducida: [x0, x1) x [y0, y1), a saltos que dejan 15 por eje como mucho. */
+/* Muestras que promedia un píxel de una imagen reducida: [x0, x1) x [y0, y1), a saltos que dejan 15 por eje como
+ * mucho. */
 typedef struct bp_caja_muestras {
     int64_t x0, x1, y0, y1, paso_x, paso_y;
 } bp_caja_muestras;

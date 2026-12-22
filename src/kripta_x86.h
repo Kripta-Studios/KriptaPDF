@@ -10,8 +10,8 @@
  * 2. Sumas fundidas escritas a mano. Con -ffast-math, clang y GCC funden a * b + c en una sola instrucción si la CPU
  *    de destino tiene FMA, cada uno a su manera, y el resultado cambia en el último bit según la CPU y el compilador.
  *    En las cuentas donde ese bit llega al píxel, x86-64 y arm64 con GCC funden siempre y en el orden de clang en
- *    arm64. Con clang en arm64 y en otras arquitecturas, las macros son la expresión corriente y decide el compilador. Sin FMA en la CPU, GCC llama
- *    a libm en x86-64: más lento, pero con el mismo resultado; arm64 siempre tiene FMA. */
+ *    arm64. Con clang en arm64 y en otras arquitecturas, las macros son la expresión corriente y decide el compilador.
+ *    Sin FMA en la CPU, GCC llama a libm en x86-64: más lento, pero con el mismo resultado; arm64 siempre tiene FMA. */
 #ifndef KRIPTA_X86_H
 #define KRIPTA_X86_H
 

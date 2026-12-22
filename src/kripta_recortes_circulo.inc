@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* C1 (Kripta Studios, 2026-12-22): recortes que son un círculo y descarte de operaciones por franja. Solo se incluye
- * desde kripta_recortes_lote_franjas.inc. Ideas de Teseo (render/fast/shrink: el recorte que contiene la caja de lo vivo no cambia
- * nada; un círculo escrito con Bézier da el tramo de cada subfila con una raíz); el código y la demostración de que la
- * curva es un círculo son propios. */
+ * desde kripta_recortes_lote_franjas.inc. Ideas de Teseo (render/fast/shrink: el recorte que contiene la caja de lo
+ * vivo no cambia nada; un círculo escrito con Bézier da el tramo de cada subfila con una raíz); el código y la
+ * demostración de que la curva es un círculo son propios. */
 
 /* Lo que la curva puede apartarse del círculo, en píxeles. */
 #define C1_CIRC_TOL 0.005

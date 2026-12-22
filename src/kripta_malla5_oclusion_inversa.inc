@@ -6,8 +6,8 @@
  * teselas, un bloque cuya caja cae entera en teselas ya cubiertas del todo no se rasteriza. No se copia
  * código.
  *
- * Da la misma salida bit a bit que la pasada directa de kripta_malla5_fusion_inflado.inc (bp_g2_filas), en la que gana el
- * máximo del orden:
+ * Da la misma salida bit a bit que la pasada directa de kripta_malla5_fusion_inflado.inc (bp_g2_filas), en la que gana
+ * el máximo del orden:
  *   - Fase 3 (durante el inflado): los trabajos de filas no se pintan. De cada bloque de BP_G4_BLQ
  *     cuadriláteros se calcula la caja de píxeles a partir de las coordenadas crudas (mínimo y máximo enteros
  *     de los vértices del bloque, llevados por la matriz afín: la caja de las cuatro esquinas contiene la de

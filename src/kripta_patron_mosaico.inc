@@ -17,8 +17,9 @@
 #define BP_PATRON_TESELAS  64         /* celdas por eje que se pueden pintar una a una */
 #define BP_PATRON_LADO     16384.0
 
-/* Presupuesto de pintura por página, en píxeles, como el de las imágenes en línea (kripta_imagen_inline.inc): cada celda pintada
- * cuenta su superficie, un mínimo y lo que se interpreta. Patrones dentro de patrones multiplican las celdas. */
+/* Presupuesto de pintura por página, en píxeles, como el de las imágenes en línea (kripta_imagen_inline.inc): cada
+ * celda pintada cuenta su superficie, un mínimo y lo que se interpreta. Patrones dentro de patrones multiplican las
+ * celdas. */
 #define BP_PATRON_MAX_PINTURA 1073741824.0
 #define BP_PATRON_PINTURA_MIN 16384.0
 

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* Prueba de los rellenos con muchísimos contornos (Kripta Studios). Todos los paths, salvo los pequeños del punto 4,
- * pasan del umbral de coste de kripta_relleno_rejilla.inc: con LADO px de alto, la media de aristas activas por fila pasa de 8192.
+ * pasan del umbral de coste de kripta_relleno_rejilla.inc: con LADO px de alto, la media de aristas activas por fila
+ * pasa de 8192.
  *
  * 1. El mismo dibujo escrito de formas equivalentes según ISO 32000 (8.5.3.3, regla no nula) tiene que dar los
  *    mismos píxeles. Son NAGUJAS triángulos finos que cruzan la página, detrás de un triángulo grueso fuera de
