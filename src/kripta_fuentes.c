@@ -276,15 +276,16 @@ static void kf_prog_liberar(kf_prog *p) {
     free(p);
 }
 
-/* Descodifica el flujo del programa con tope de tamaño. Lo descodificado se cuenta en kf_tope_total
- * aunque luego no sirva: miles de flujos distintos que inflan hasta el tope y no son fuentes no pueden
- * descodificarse uno tras otro. */
+/* Lo que se puede descodificar en total para las fuentes del documento (ver KF_MAX_TOTAL_BYTES). */
 static size_t kf_tope_total(const bp_doc *doc) {
     size_t t = doc->data_len < KF_MAX_TOTAL_TOPE / KF_TOTAL_POR_BYTE ? doc->data_len * KF_TOTAL_POR_BYTE
                                                                        : KF_MAX_TOTAL_TOPE;
     return t > KF_MAX_TOTAL_BYTES ? t : KF_MAX_TOTAL_BYTES;
 }
 
+/* Descodifica un flujo (programa, CMap, CIDToGIDMap) de hasta `tope` bytes. Lo descodificado cuenta para
+ * kf_tope_total aunque luego no sirva: miles de flujos distintos que inflan hasta el tope y no son fuentes no
+ * pueden descodificarse uno tras otro. */
 static uint8_t *kf_leer_flujo(bp_doc *doc, bp_arena *arena, const bp_val *stm, size_t tope, size_t *n_out) {
     *n_out = 0;
     if (!stm || stm->type != BP_VAL_STREAM || doc->kf->bytes >= kf_tope_total(doc)) return NULL;

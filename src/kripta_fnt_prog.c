@@ -205,7 +205,7 @@ struct kfp_fuente {
     bool t1_cod_std;
 
     /* Índices de nombres (kfp_indice_de): se hacen la primera vez que hace falta buscar por nombre más de
-     * KFP_LINEALES veces; antes se recorre la tabla. La mayoría de las fuentes no busca ningún nombre. */
+     * KFP_LINEALES veces; hasta entonces se recorre la tabla. La mayoría de las fuentes no busca ningún nombre. */
     struct kfp_indice *ind;
     int consultas;
 };
@@ -265,10 +265,10 @@ uint32_t kfp_unicode_base(int tabla, int codigo) {
 
 /* ================================================================================ índices de nombres */
 /* Buscar un glifo por su nombre recorre la tabla entera, y una fuente simple puede hacer 256 búsquedas (más las de
- * seac): miles de diccionarios de fuente sobre un programa de 65.535 glifos eran minutos. Pasadas KFP_LINEALES
+ * seac): miles de diccionarios de fuente sobre un programa de 65.535 glifos tardarían minutos. Pasadas KFP_LINEALES
  * búsquedas en una fuente, se ordenan una vez los nombres (GID de cada CharString de Type 1, SID de cada cadena
  * estándar y propia de CFF, índice de cada nombre de 'post') y los GID por SID o por índice de nombre, y las
- * búsquedas son binarias. Hacerlo al abrir costaba en cada fuente del sistema, que casi nunca busca por nombre.
+ * búsquedas son binarias. No se hace al abrir porque las fuentes del sistema casi nunca buscan por nombre.
  * A igual nombre gana el valor menor, que es el que da el recorrido. */
 enum { KFP_LINEALES = 8 };
 

@@ -49,7 +49,7 @@ int kfp_n_glifos(const kfp_fuente *f);
 void kfp_matriz(const kfp_fuente *f, double m[6]); /* espacio de glifo -> espacio de texto (em = 1) */
 bool kfp_es_cid(const kfp_fuente *f);        /* CFF con operador ROS (charset = CID) */
 
-/* Presupuesto de pasos de intérprete compartido (por documento): cada contorno construido descuenta lo que
+/* Presupuesto de pasos de intérprete, que varias fuentes pueden compartir: cada contorno construido descuenta lo que
  * costó (pasos de charstring, puntos y componentes TrueType) y, agotado, kfp_contorno da glifos vacíos. Así
  * un programa con miles de glifos que agotan cada uno su tope no puede tardar minutos. NULL = sin tope. */
 void kfp_presupuesto(kfp_fuente *f, long *pasos);
