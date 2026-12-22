@@ -67,7 +67,7 @@ static void contenido(texto *t, int pagina) {
         contenido(&c, p);
         const size_t antes = strlen(FONDO), n = c.n - antes - (p == 1 || p == 2 ? 2 : 1);   /* sin el fondo ni el operador */
         poner(t, FONDO "%s", k < NREC ? "" : FRANJA);
-        for (size_t j = 0; j < n; j += 256) poner(t, "%.*s", (int)(n - j < 256 ? n - j : 256), c.b + antes + j);
+        anadir(t, c.b + antes, n);
         poner(t, "%s n 0 0 100 100 re f", p == 1 || p == 2 ? "W*" : "W");
         free(c.b);
         return;
