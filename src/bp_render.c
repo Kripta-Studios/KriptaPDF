@@ -665,6 +665,8 @@ static void bp_caja_formulario(bp_doc *doc, bp_arena *arena, const bp_val *form_
 /* FRANJAS (Kripta Studios, 2026-12-19): textura de formulario por franjas; ver src/kripta_fijo_franjas.inc. Grabación de
  * composiciones: hijos directos del contenido que se graba (profundidad depth) y su máscara suave. */
 #define BP_FJ_FILAS 16
+#define BP_FJ_TAREAS 16
+#define BP_FJ_FLOATS 9u /* por píxel de una tesela: su superficie, la de la máscara y la luminancia */
 typedef struct bp_fj_op {
     bp_surface tex;
     bool own_f, own_u8, ident, c_check;

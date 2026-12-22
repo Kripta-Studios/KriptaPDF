@@ -23,10 +23,6 @@
 #ifndef BP_FIJO_FRANJAS_INC
 #define BP_FIJO_FRANJAS_INC
 
-#ifndef BP_FJ_FILAS
-#define BP_FJ_FILAS 16
-#endif
-
 static bool bp_fj_solo_ops(bp_doc *doc, bp_arena *arena, const uint8_t *d, size_t n, const bp_val *res, bool sombras);
 
 static bool bp_fj_crecer(void **p, int *cap, int n, size_t tam) {
@@ -326,9 +322,9 @@ typedef struct bp_fj_tub {
     const bp_fj_rec *R;
     int cw, ch, nb, sig; /* sig: siguiente franja (atómico) */
     float muestras;      /* las de la superficie (bp_surface) */
+    float *mem;          /* memoria de trabajo: una tesela de BP_FJ_FLOATS por píxel para cada tarea */
+    int tareas;          /* siguiente tesela (atómico) */
     uint8_t *u8;         /* textura: la cuantización de la caché */
-    bool con_mascara;
-    int fallo;           /* atómico: alguna tesela sin memoria */
     /* página (u8 == NULL): las filas empiezan con el fondo y acaban en bp_conv_worker sobre la salida */
     float bg[4];
     uint8_t *salida;
@@ -436,14 +432,8 @@ static void *bp_fj_tarea(void *arg) {
     const bp_fj_rec *R = tb->R;
     int cw = tb->cw, ch = tb->ch;
     size_t fpx = (size_t)cw * BP_FJ_FILAS;
-    float *ft = (float *)malloc(fpx * 16u);
-    float *mt = tb->con_mascara ? (float *)malloc(fpx * 16u) : NULL;
-    float *lt = tb->con_mascara ? (float *)malloc(fpx * 4u) : NULL;
-    if (!ft || (tb->con_mascara && (!mt || !lt))) {
-        __atomic_store_n(&tb->fallo, 1, __ATOMIC_RELAXED);
-        free(ft); free(mt); free(lt);
-        return NULL;
-    }
+    float *ft = tb->mem + (size_t)__atomic_fetch_add(&tb->tareas, 1, __ATOMIC_RELAXED) * fpx * BP_FJ_FLOATS;
+    float *mt = ft + fpx * 4u, *lt = mt + fpx * 4u;
     for (;;) {
         int b = __atomic_fetch_add(&tb->sig, 1, __ATOMIC_RELAXED);
         if (b >= tb->nb) break;
@@ -484,55 +474,45 @@ static void *bp_fj_tarea(void *arg) {
             u8[i * 4u + 3u] = (uint8_t)(a  * 255.0f + 0.5f);
         }
     }
-    free(ft);
-    free(mt);
-    free(lt);
     return NULL;
 }
 
-/* Comprueba que las texturas leídas de la caché siguen en ella; devuelve si alguna composición lleva máscara. */
-static bool bp_fj_verificar(bp_doc *doc, bp_fj_rec *R) {
-    bool mask = false;
+/* Descarta la grabación (R->ok) si alguna textura leída de la caché ya no está en ella. */
+static void bp_fj_verificar(bp_doc *doc, bp_fj_rec *R) {
     for (int i = 0; R->ok && i < R->nops; i++) {
         if (!bp_fj_en_cache(doc, &R->ops[i])) { R->ok = false; R->motivo = 7; }
-        if (R->ops[i].lum >= 0) mask = true;
     }
     for (int i = 0; R->ok && i < R->nlum; i++) {
         if (R->lums[i].has_mask_op && !bp_fj_en_cache(doc, &R->lums[i].mask)) { R->ok = false; R->motivo = 8; }
     }
-    return mask;
 }
 
-/* Franjas en el grupo de V4P, una tesela por hilo. false si no se pudieron hacer todas. */
+/* Franjas en el grupo de V4P, una tesela por tarea. false sin memoria. */
 static bool bp_fj_tubo(bp_fj_tub *tb, int num_threads) {
     tb->nb = (tb->ch + BP_FJ_FILAS - 1) / BP_FJ_FILAS;
-    tb->sig = 0;
-    int nt = num_threads > 16 ? 16 : num_threads;
+    int nt = num_threads > BP_FJ_TAREAS ? BP_FJ_TAREAS : num_threads;
     if (nt > tb->nb) nt = tb->nb;
     if (nt < 1) nt = 1;
-    bp_fj_tub *tareas[16];
+    tb->mem = (float *)malloc((size_t)nt * (size_t)tb->cw * BP_FJ_FILAS * BP_FJ_FLOATS * sizeof(float));
+    if (!tb->mem) return false;
+    bp_fj_tub *tareas[BP_FJ_TAREAS];
     for (int i = 0; i < nt; i++) tareas[i] = tb;
     bp_v4_lanzar(bp_fj_tarea, tareas, sizeof(tareas[0]), nt);
-    /* Una franja solo la toma una tarea con tesela. Si ninguna tuvo memoria, lo intenta este hilo. */
-    if (tb->sig < tb->nb) {
-        bp_fj_tub *yo = tb;
-        bp_fj_tarea(&yo);
-    }
-    return tb->sig >= tb->nb;
+    free(tb->mem);
+    return true;
 }
 
 /* Página entera por franjas, ya grabada (R, profundidad 0): fondo, composiciones y conversión a la salida, sin
  * superficie float de página. false: no se hizo (K0). */
 static bool bp_fj_pagina_franjas(bp_doc *doc, bp_fj_rec *R, int wpx, int hpx, int num_threads, const float bg[4],
                                  uint8_t *rgba_out, bp_fj_conv_fn conv) {
-    bool mask = bp_fj_verificar(doc, R);
+    bp_fj_verificar(doc, R);
     if (!R->ok) return false;
     bp_fj_tub tb;
     memset(&tb, 0, sizeof(tb));
     tb.R = R;
     tb.cw = wpx;
     tb.ch = hpx;
-    tb.con_mascara = mask;
     memcpy(tb.bg, bg, sizeof(tb.bg));
     tb.salida = rgba_out;
     tb.conv = conv;
@@ -561,7 +541,7 @@ static uint8_t *bp_fj_franjas(bp_doc *doc, bp_arena *arena, const bp_val *form_s
     bp_fj_r = prev;
     __atomic_sub_fetch(&bp_fj_activos, 1, __ATOMIC_RELAXED);
     free(fdata);
-    bool mask = bp_fj_verificar(doc, &R);
+    bp_fj_verificar(doc, &R);
     uint8_t *u8 = R.ok ? (uint8_t *)malloc(bp_tex_bytes(cw, ch, piramide)) : NULL;
     if (u8) {
         bp_fj_tub tb;
@@ -571,7 +551,6 @@ static uint8_t *bp_fj_franjas(bp_doc *doc, bp_arena *arena, const bp_val *form_s
         tb.ch = ch;
         tb.u8 = u8;
         tb.muestras = muestras;
-        tb.con_mascara = mask;
         if (!bp_fj_tubo(&tb, num_threads)) {
             free(u8);
             u8 = NULL;
