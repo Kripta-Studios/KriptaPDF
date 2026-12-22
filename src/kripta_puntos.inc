@@ -270,6 +270,19 @@ static size_t puntos_reducir(const bp_punto_forma *f, const float *c, size_t n, 
     return nv;
 }
 
+size_t bp_puntos_tramos(const bp_punto_forma *f, const float *c, size_t n, int w, int h, bp_punto_tramo *v) {
+    bp_punto_tramo t[TRAMOS_MAX];
+    size_t nv = 0;
+    for (size_t i = 0, k; i < n;) {
+        const size_t nt = puntos_reducir(f, c + 2 * i, n - i, w, 0, h, t, &k);
+        i += k;
+        if (nv + nt > i) return 0;
+        memcpy(v + nv, t, nt * sizeof(*t));
+        nv += nt;
+    }
+    return nv;
+}
+
 void bp_puntos_plano_poner(bp_puntos_plano *p, const bp_punto_forma *f, const float *c, size_t n) {
     bp_punto_tramo t[TRAMOS_MAX];
     for (size_t i = 0, k; i < n; i += k) {

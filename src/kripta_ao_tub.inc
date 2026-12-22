@@ -15,6 +15,9 @@
  *     (la misma función de K5, ranura = j % AO_VENT);
  *   - el coordinador (este hilo, con los ganchos de A70) reproduce los trozos en orden con el
  *     mismo cuerpo que bp_k5_on_wave aplica a cada ranura, mientras la tubería sigue.
+ * Ejecución especulativa: el hilo que tokeniza un trozo adelanta lo que pintan sus puntos (ao_adelantar) suponiendo
+ * que se verán (CTM y forma) como los últimos del último trozo reproducido, si los del anterior ya se veían así. El
+ * coordinador lo comprueba al reproducirlo; el dibujo no depende de si se acierta.
  * Los cortes no dependen de hilos ni de tiempos (siempre j * AO_TROZO): el resultado es
  * determinista. El contenido que se ejecuta y su orden son los de K5.
  *
@@ -83,12 +86,49 @@ typedef struct ao_tub {
     int rc;                         /* de g60_flujo */
     int err;                        /* fallo al tokenizar (memoria) */
     uint64_t total;
+    bool adelantar;                 /* los puntos van a las bandas: compensa adelantarlos */
+    bp_puntos_vista vista;          /* las del intérprete al acabar el último trozo reproducido (bajo m) */
+    bool vista_firme;
     g60_cfg cfg;
 } ao_tub;
 
+/* Ejecución especulativa: en el hilo que ha leído el trozo de s, lo que pintan sus puntos si al repetirlo se ven como
+ * dice v: los tramos de cada orden o, si serían más que puntos, sus centros en el dispositivo. bp_pbin_puntos los usa
+ * solo si se ven así, bit a bit; si no, parte de los pares originales, que siguen en nums. */
+static void ao_adelantar(bp_pbin_slot *s, const bp_puntos_vista *v, const bp_surface *surf) {
+    if (!s->ok || !s->con_puntos) return;
+    if (s->adelanto_cap < s->nums_cap) {
+        free(s->centros);
+        free(s->tramos);
+        s->centros = (float *)malloc(s->nums_cap * sizeof(float));
+        s->tramos = (bp_punto_tramo *)malloc((s->nums_cap / 2 + 1) * sizeof(bp_punto_tramo));
+        s->adelanto_cap = s->centros && s->tramos ? s->nums_cap : 0;
+        if (s->adelanto_cap == 0) return;
+    }
+    s->vista = *v;
+    for (size_t i = 0; i < s->cmds_len; i++) {
+        bp_pbin_cmd *cmd = &s->cmds[i];
+        if (cmd->kind != BP_PBIN_PUNTOS || cmd->str_off >= UINT16_MAX) continue;
+        float *c = s->centros + cmd->arg_off;
+        const uint32_t nc = bp_puntos_centros(&v->ctm, s->nums + cmd->arg_off, cmd->str_off, surf, c);
+        bp_punto_tramo *tr = s->tramos + cmd->arg_off / 2;
+        const size_t nt = nc < BP_PBIN_TRAMOS_MIN ? 0 : bp_puntos_tramos(&v->forma, c, nc, surf->w, surf->h, tr);
+        if (nt > 0) cmd->n_args |= BP_PBIN_PUNTOS_TRAMOS;
+        cmd->str_len = (uint16_t)(1u + (nt > 0 ? nt : nc));
+    }
+}
+
 static int ao_tokenizar(ao_tub *t, uint64_t j, size_t n) {
     unsigned r = (unsigned)(j % t->W);
-    int e = bp_pbin_on_chunk((int)r, j * (uint64_t)t->T, t->buf[r], n, &t->k->base);
+    bp_pbin_ctx *ctx = &t->k->base;
+    int e = bp_pbin_on_chunk((int)r, j * (uint64_t)t->T, t->buf[r], n, ctx);
+    if (!e && t->adelantar) {
+        pthread_mutex_lock(&t->m);
+        const bp_puntos_vista vista = t->vista;
+        const bool firme = t->vista_firme;
+        pthread_mutex_unlock(&t->m);
+        if (firme) ao_adelantar(&ctx->slots[r], &vista, ctx->surf);
+    }
     pthread_mutex_lock(&t->m);
     if (e) t->err = 1;
     else t->listo[r] = j + 1u;
@@ -245,6 +285,9 @@ static int ao_tub_segmento(bp_k5_ctx *k, bp_doc *doc, const bp_cr_seg *sg, int n
     bp_pbin_ctx *ctx = &k->base;
     for (int q = 0; q < BP_PBIN_MAX_SLOTS; q++) ctx->slots[q].active = false;
     k->consumed = 0;
+    t->adelantar = ctx->puntos.a70 && !ctx->puntos.contar;
+    t->vista = ctx->vista;
+    t->vista_firme = ctx->vista_firme;
 
     pthread_t cond;
     pthread_attr_t at;
@@ -278,10 +321,15 @@ static int ao_tub_segmento(bp_k5_ctx *k, bp_doc *doc, const bp_cr_seg *sg, int n
         bool hay = t->listo[r] == j + 1u;
         pthread_mutex_unlock(&t->m);
         if (!hay) break;
+        ctx->hay_vista = false;
         rc_rep = ao_un_trozo(k, &ctx->slots[r]);
+        /* Solo este hilo escribe t->vista: aquí la lee sin m. */
+        ctx->vista_firme = ctx->hay_vista && memcmp(&t->vista, &ctx->vista, sizeof(t->vista)) == 0;
         atomic_store_explicit(&t->lleno[r], 0, memory_order_relaxed);
         pthread_mutex_lock(&t->m);
         t->listo[r] = 0;
+        t->vista = ctx->vista;
+        t->vista_firme = ctx->vista_firme;
         atomic_store_explicit(&t->sig, j + 1u, memory_order_release);
         if (rc_rep != 0) t->parar = 1;
         /* Un productor parado por la ventana va W trozos por delante: donde despertarlo cuesta una llamada al

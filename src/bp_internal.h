@@ -882,7 +882,15 @@ static inline bool bp_punto_cerca(double cx, double cy, int w, int y0, int y1) {
 typedef struct bp_punto_tramo {
     int32_t s, k0, k1;
 } bp_punto_tramo;
+/* Cómo se ven unos puntos: con el tamaño de la superficie y sus coordenadas, todo lo que decide sus tramos. */
+typedef struct bp_puntos_vista {
+    bp_mat ctm;
+    bp_punto_forma forma;
+} bp_puntos_vista;
 #define BP_PUNTOS_LADO_MAX (INT32_MAX / 8) /* lado, en píxeles, de una superficie cuyas muestras caben en un tramo */
+/* En v, los tramos de los n puntos de forma f y centros c (pares x, y) en una superficie de w x h. Devuelve cuántos; 0 si
+ * serían más que puntos. */
+size_t bp_puntos_tramos(const bp_punto_forma *f, const float *c, size_t n, int w, int h, bp_punto_tramo *v);
 
 /* Plano de máscaras de 8 x 8 muestras por píxel de una racha de puntos opacos de la misma pintura, en las filas
  * [y0, y1) (kripta_puntos.inc): poner hace el OR de las máscaras de los n puntos de centros c (pares x, y), sumar el de

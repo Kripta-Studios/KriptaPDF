@@ -26,8 +26,9 @@
  *   - PUNTOS / PUNTOS_FIN: a run of opaque sub-pixel round dots (kripta_puntos_lote.inc) as
  *     device centres; each worker ORs their masks into the plane of its band
  *     (bp_puntos_plano, the same per-dot masks as the other routes) and composites it at
- *     PUNTOS_FIN, which the coordinator queues when the run closes. The run is closed before
- *     any other paint is queued, so FIN always follows the run's dots directly.
+ *     PUNTOS_FIN, which the coordinator queues when the run closes. TRAMOS: the same for
+ *     dots whose covered samples a reader thread has already worked out, as spans. The run
+ *     is closed before any other paint is queued, so FIN always follows its dots directly.
  * Text outlines are queued as FILL and STROKE like any path.
  * Anything else that reaches the surface (patterns, soft masks, shadings, XObjects,
  * wide strokes, huge paths, other surfaces) takes
@@ -81,7 +82,7 @@
 #define A70_COV_MAX     ((size_t)128 << 20)
 #define A70_AL(n)       (((size_t)(n) + 7u) & ~(size_t)7u)
 
-enum { A70_PIX = 1, A70_FILL, A70_STROKE, A70_RECTS, A70_PUNTOS, A70_PUNTOS_FIN };
+enum { A70_PIX = 1, A70_FILL, A70_STROKE, A70_RECTS, A70_PUNTOS, A70_TRAMOS, A70_PUNTOS_FIN };
 enum { A70_WHY_FILL = 0, A70_WHY_STROKE, A70_WHY_RECTS, A70_WHY_COLD, A70_WHY_TEXT,
        A70_WHY_CLIP, A70_WHY_N };
 
@@ -135,6 +136,13 @@ typedef struct a70_op_puntos {
     float r, g, b;
     uint32_t n;         /* followed by float[2 n]: device centres x, y */
 } a70_op_puntos;
+
+typedef struct a70_op_tramos {
+    a70_hdr h;
+    const uint8_t *clip;
+    float r, g, b;
+    uint32_t n;         /* followed by bp_punto_tramo[n] */
+} a70_op_tramos;
 
 typedef struct a70_blk {
     struct a70_blk *next;
@@ -556,10 +564,41 @@ static void a70_puntos_poner(a70_reg *r, bp_puntos_lote *l, const float *c, uint
     }
 }
 
+/* Dots of the open run whose sample spans are already known (ao_adelantar). */
+static void a70_puntos_sumar(a70_reg *r, bp_puntos_lote *l, const bp_punto_tramo *v, uint32_t n) {
+    for (uint32_t k; n > 0; v += k, n -= k) {
+        k = n < A70_PUNTOS_RUN ? n : A70_PUNTOS_RUN;
+        int32_t s0 = v[0].s, s1 = v[0].s;
+        for (uint32_t i = 1; i < k; i++) {
+            if (v[i].s < s0) s0 = v[i].s;
+            if (v[i].s > s1) s1 = v[i].s;
+        }
+        const size_t e = k * sizeof(*v);
+        a70_op_tramos *op = (a70_op_tramos *)a70_begin(r, A70_TRAMOS, sizeof(a70_op_tramos) + e, s0 / 8, s1 / 8 + 1);
+        if (!op) { /* no memory for the log: as in a70_puntos_registro */
+            a70_puntos_cerrar(r);
+            a70_direct_begin(r, A70_WHY_STROKE);
+            bp_puntos_plano_sumar(&l->plano, v, k);
+            bp_puntos_plano_componer(&l->plano);
+            a70_direct_end(r);
+            continue;
+        }
+        op->clip = l->clip;
+        op->r = l->r;
+        op->g = l->g;
+        op->b = l->b;
+        op->n = k;
+        memcpy(op + 1, v, e);
+        a70_commit(r, op);
+        r->puntos_pend = true;
+    }
+}
+
 /* The dots of the interpreter with registry r (NULL: none) go to the band workers. */
 static void a70_puntos_destino(bp_puntos_lote *l, a70_reg *r) {
     l->a70 = r;
     l->a70_poner = a70_puntos_poner;
+    l->a70_sumar = a70_puntos_sumar;
     l->a70_cerrar = a70_puntos_cerrar;
 }
 
@@ -687,6 +726,12 @@ static void a70_exec(a70_worker *w, const a70_hdr *h) {
         const float *c = (const float *)(op + 1);
         bp_puntos_plano_abrir(&w->puntos, surf, op->clip, op->r, op->g, op->b);
         bp_puntos_plano_poner(&w->puntos, &op->forma, c, op->n);
+        break;
+    }
+    case A70_TRAMOS: {
+        const a70_op_tramos *op = (const a70_op_tramos *)h;
+        bp_puntos_plano_abrir(&w->puntos, surf, op->clip, op->r, op->g, op->b);
+        bp_puntos_plano_sumar(&w->puntos, (const bp_punto_tramo *)(op + 1), op->n);
         break;
     }
     case A70_PUNTOS_FIN:

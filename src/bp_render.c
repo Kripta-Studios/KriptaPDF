@@ -5314,6 +5314,12 @@ typedef struct bp_pbin_slot {
     uint64_t global_off;
     bool active;
     bool ok;
+    bool con_puntos;     /* hay órdenes BP_PBIN_PUNTOS */
+    /* Lo que pintan los puntos vistos así (ao_adelantar) */
+    float *centros;
+    bp_punto_tramo *tramos;
+    size_t adelanto_cap;
+    bp_puntos_vista vista;
 } bp_pbin_slot;
 
 typedef struct bp_pbin_ctx {
@@ -5349,6 +5355,9 @@ typedef struct bp_pbin_ctx {
 #endif
     bp_puntos_lote puntos; /* racha de puntos (kripta_puntos_lote.inc) */
     bp_mascaras mascaras;  /* máscaras de recorte reutilizables (kripta_mascaras.inc) */
+    bp_puntos_vista vista; /* cómo se veían los últimos que ha llevado a la racha bp_pbin_puntos */
+    bool hay_vista;        /* la ha puesto el trozo que se reproduce */
+    bool vista_firme;      /* AO_TUB: dos trozos seguidos han dejado la misma */
 } bp_pbin_ctx;
 
 static inline bp_relleno_ctx bp_pbin_relleno(bp_pbin_ctx *ctx) {
@@ -7512,6 +7521,8 @@ static int bp_k5_exec_contenido(bp_doc *doc, bp_arena *arena, const bp_val **stm
     for (int t = 0; t < BP_PBIN_MAX_SLOTS; t++) {
         free(ctx->slots[t].cmds);
         free(ctx->slots[t].nums);
+        free(ctx->slots[t].centros);
+        free(ctx->slots[t].tramos);
     }
     free(ctx->seam_buf);
     while (ctx->gs_top >= 0) {

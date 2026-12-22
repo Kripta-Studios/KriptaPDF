@@ -57,6 +57,7 @@ struct bp_puntos_lote {
     /* Con a70, los puntos y el cierre de la racha van a la cola de los trabajadores de banda en vez de al plano. */
     struct a70_reg *a70;
     void (*a70_poner)(struct a70_reg *r, bp_puntos_lote *l, const float *c, uint32_t n);
+    void (*a70_sumar)(struct a70_reg *r, bp_puntos_lote *l, const bp_punto_tramo *v, uint32_t n);
     void (*a70_cerrar)(struct a70_reg *r);
     size_t n_buf;          /* sin a70: centros de forma `forma` que aún no están en el plano */
     float buf[2 * BP_PUNTOS_BUFER];
@@ -236,7 +237,7 @@ static void bp_puntos_contar(bp_puntos_lote *l, float fx, float fy) {
 
 /* Los centros en el dispositivo de los n puntos de v (pares x, y del espacio de usuario) con la matriz ctm: en c, en
  * orden y sin los que caen lejos de surf. Devuelve cuántos. Fuera de línea: el mismo código, y así los mismos centros,
- * en todas las rutas. */
+ * en todas las rutas y en los hilos que los adelantan (kripta_puntos_pbin.inc). */
 __attribute__((noinline))
 static uint32_t bp_puntos_centros(const bp_mat *ctm, const double *v, uint32_t n, const bp_surface *surf, float *c) {
     const bp_mat m = *ctm;

@@ -8,10 +8,23 @@
  * llevando de cada subcamino solo lo que decide si es degenerado (bp_sub_degenerado). Si lo son todos, el trayecto y su
  * trazo se cambian por una orden BP_PBIN_PUNTOS con los centros; en cuanto un vértice se aparta, el trayecto se queda
  * como está. La repetición (bp_pbin_puntos) lleva los centros a la racha si el estado gráfico lo permite, y si no monta
- * el camino degenerado y lo traza como siempre. */
+ * el camino degenerado y lo traza como siempre.
+ *
+ * Transformar esos centros y sacar las muestras que cubren solo depende de sus coordenadas y de la vista (CTM y forma),
+ * que casi nunca cambia: en la tubería (kripta_ao_tub.inc) lo adelanta el hilo que lee el trozo con la vista que supone
+ * (ao_adelantar), y la repetición lo usa si la vista es esa. */
 
-/* Orden BP_PBIN_PUNTOS: op_code `S`; str_off, cuántos centros (pares en nums desde arg_off); n_args, 1 si cada uno es un
- * trazo y 0 si son todos el mismo. */
+/* Orden BP_PBIN_PUNTOS: op_code `S`; str_off, cuántos centros (pares en nums desde arg_off); n_args, estas marcas;
+ * str_len, 0 o uno más que los elementos adelantados (ao_adelantar): en tramos desde arg_off / 2 o en centros desde
+ * arg_off. */
+enum {
+    BP_PBIN_PUNTOS_SUELTOS = 1, /* cada punto es un trazo; si no, son todos el mismo */
+    BP_PBIN_PUNTOS_TRAMOS = 2   /* lo adelantado son tramos */
+};
+enum {
+    BP_PBIN_PUNTOS_SERIE = 4096, /* trazos de un punto que se juntan en una orden */
+    BP_PBIN_TRAMOS_MIN = 64      /* con menos puntos los tramos no compensan su registro en la cola de las bandas */
+};
 
 /* El trayecto que empieza en cmds[i], si acaba en S, s o n y todos sus subcaminos son degenerados o un m suelto: el
  * índice de detrás de ese operador, en nc los puntos que pinta (0 con n) y en ultimo el último. 0 si no es así. Con c,
@@ -108,6 +121,7 @@ static void bp_pbin_juntar_puntos(bp_pbin_slot *s, bool marcas) {
     bp_pbin_cmd *serie = NULL; /* la última orden escrita, si es de trazos de un punto */
     bool limpio = true;        /* no hay trayecto empezado en este trozo */
     bool fin_visto = false;    /* ni puede quedar uno abierto de antes del trozo */
+    s->con_puntos = false;
     for (size_t i = 0; i < n;) {
         const uint32_t op = cmds[i].op_code;
         switch (op) {
@@ -119,6 +133,7 @@ static void bp_pbin_juntar_puntos(bp_pbin_slot *s, bool marcas) {
                 if (fin != 0 && (nc > 0 || fin_visto)) {
                     if (nc > 0) {
                         const bool uno = nc == 1;
+                        if (serie && serie->str_off == BP_PBIN_PUNTOS_SERIE) serie = NULL;
                         const uint32_t off = uno && serie ? serie->arg_off + 2 * serie->str_off : cmds[i].arg_off;
                         if (uno) {
                             s->nums[off] = p[0];
@@ -130,10 +145,12 @@ static void bp_pbin_juntar_puntos(bp_pbin_slot *s, bool marcas) {
                             serie->str_off++;
                         } else {
                             cmds[w] = (bp_pbin_cmd){.op_code = BP_OP1('S'), .arg_off = off, .str_off = nc,
-                                                    .n_args = uno, .kind = BP_PBIN_PUNTOS};
+                                                    .n_args = uno ? BP_PBIN_PUNTOS_SUELTOS : 0,
+                                                    .kind = BP_PBIN_PUNTOS};
                             serie = uno ? &cmds[w] : NULL;
                             w++;
                         }
+                        s->con_puntos = true;
                     }
                     fin_visto = true;
                     i = fin;
@@ -168,16 +185,17 @@ static void bp_pbin_juntar_puntos(bp_pbin_slot *s, bool marcas) {
 /* Los trazos de una orden BP_PBIN_PUNTOS que no van a la racha: el camino degenerado, por el camino de siempre. */
 static void bp_pbin_trazar_puntos(bp_pbin_ctx *ctx, const bp_pbin_cmd *cmd, const double *nums) {
     const double *c = nums + cmd->arg_off;
+    const bool sueltos = (cmd->n_args & BP_PBIN_PUNTOS_SUELTOS) != 0;
     for (uint32_t k = 0; k < cmd->str_off; k++) {
-        if (k == 0 || cmd->n_args) {
+        if (k == 0 || sueltos) {
             bp_rect_batch_flush_trazo(&ctx->rbatch, &ctx->path, ctx->pending_clip != 0);
             bp_pbin_flush_stag(ctx);
         }
         bp_path_move(&ctx->path, c[2 * k], c[2 * k + 1]);
         bp_path_line(&ctx->path, c[2 * k], c[2 * k + 1]);
-        if (cmd->n_args) bp_pbin_trazar(ctx);
+        if (sueltos) bp_pbin_trazar(ctx);
     }
-    if (!cmd->n_args) bp_pbin_trazar(ctx);
+    if (!sueltos) bp_pbin_trazar(ctx);
 }
 
 enum {
@@ -199,12 +217,16 @@ static size_t bp_pbin_puntos(bp_pbin_ctx *ctx, const bp_pbin_slot *s, size_t ci)
     bp_punto_forma f;
     const bool racha = bp_puntos_pintura(l, gs, ctx->surf) && bp_puntos_forma(l, gs, &f);
     if (!racha && gs->line_cap == 1 && gs->stroke_alpha > 1e-7f) return ci;
+    /* ¿Se ven los puntos como supuso ao_adelantar? */
+    const bool acierto = racha && memcmp(&gs->ctm, &s->vista.ctm, sizeof(bp_mat)) == 0 &&
+                         memcmp(&f, &s->vista.forma, sizeof(f)) == 0;
     float pend[2 * BP_PBIN_PUNTOS_MAX]; /* centros por poner: los n_firme de los q ... Q ya cerrados y los del abierto */
     uint32_t n_pend = 0, n_firme = 0;
     bool hay_pend = false; /* el q ... Q abierto pinta puntos, aunque ninguno caiga en la superficie */
     bp_mat m = gs->ctm, pila[BP_PBIN_PUNTOS_NIVELES];
     int nivel = 0;
     bool sigue = false; /* la racha es ya la de gs */
+    bool directos = false; /* ha habido puntos fuera de q ... Q */
     size_t hecho = ci;
     for (size_t i = ci; i < s->cmds_len; i++) {
         const bp_pbin_cmd *cmd = &s->cmds[i];
@@ -215,12 +237,18 @@ static size_t bp_pbin_puntos(bp_pbin_ctx *ctx, const bp_pbin_slot *s, size_t ci)
                 /* no pinta */
             } else if (nivel == 0) {
                 if (!sigue) bp_puntos_seguir(l, gs, ctx->surf, &f);
-                sigue = true;
+                sigue = directos = true;
                 if (n_firme > 0) bp_puntos_poner(l, pend, n_firme);
                 n_pend = n_firme = 0;
-                for (uint32_t k = 0; k < n; k += BP_PBIN_PUNTOS_MAX) {
-                    const uint32_t nk = n - k < BP_PBIN_PUNTOS_MAX ? n - k : BP_PBIN_PUNTOS_MAX;
-                    bp_puntos_poner(l, pend, bp_puntos_centros(&m, v + 2 * k, nk, ctx->surf, pend));
+                if (acierto && cmd->str_len > 0) {
+                    const uint32_t na = cmd->str_len - 1u;
+                    if (cmd->n_args & BP_PBIN_PUNTOS_TRAMOS) l->a70_sumar(l->a70, l, s->tramos + cmd->arg_off / 2, na);
+                    else bp_puntos_poner(l, s->centros + cmd->arg_off, na);
+                } else {
+                    for (uint32_t k = 0; k < n; k += BP_PBIN_PUNTOS_MAX) {
+                        const uint32_t nk = n - k < BP_PBIN_PUNTOS_MAX ? n - k : BP_PBIN_PUNTOS_MAX;
+                        bp_puntos_poner(l, pend, bp_puntos_centros(&m, v + 2 * k, nk, ctx->surf, pend));
+                    }
                 }
             } else {
                 /* La forma de los puntos es la de la parte lineal de gs->ctm. */
@@ -258,5 +286,9 @@ static size_t bp_pbin_puntos(bp_pbin_ctx *ctx, const bp_pbin_slot *s, size_t ci)
     }
     bp_puntos_poner(l, pend, n_firme);
     if (hecho > ci) l->vigila = true;
+    if (directos) {
+        ctx->vista = (bp_puntos_vista){gs->ctm, f};
+        ctx->hay_vista = true;
+    }
     return hecho;
 }
