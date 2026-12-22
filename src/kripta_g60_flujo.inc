@@ -984,13 +984,13 @@ static void g60_decodificar(g60_tub *t, g60_ranura *r) {
                 }
                 if (!mas) break;
             }
-            if (!r->cambio && o16 >= G60_VENT && g60_sin_marcas(r->b16 + G60_VENT + o16 - G60_VENT, G60_VENT)) {
+            if (!r->cambio && o16 >= G60_VENT && g60_sin_marcas(r->b16 + o16, G60_VENT)) {
                 /* La ventana propia ya no tiene marcadores: seguir en bytes. */
                 if (!g60_crecer8(r, 3 * t->zona_base)) {
                     res = G60_R_ERR;
                     break;
                 }
-                const uint16_t *w = r->b16 + G60_VENT + o16 - G60_VENT;
+                const uint16_t *w = r->b16 + o16;
                 for (unsigned k = 0; k < G60_VENT; k++) r->b8[k] = (uint8_t)w[k];
                 r->cambio = 1;
             }
