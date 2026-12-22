@@ -1,8 +1,12 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-#include "kripta_profile.h" /* KX: perfil por host (Kripta Studios, 2026-12-18) */
-/* Kripta Studios, 2026-12-18: optimization contribution K20 (opt-in,
- * -DKRIPTA_K20, see kripta_k20.inc) on top of K3+K7. Derived work of
- * Kret-PDF-Engine v0.1.0 (5b32cff, no0bie), AGPL-3.0-only. */
+/* Lectura del PDF: objetos, XRef (tablas y flujos), object streams, apertura del documento, árbol de páginas, esquema
+ * y anotaciones. Obra derivada de Kret-PDF-Engine v0.1.0 (5b32cff, no0bie), AGPL-3.0-only, modificada por Kripta
+ * Studios en 2026.
+ *
+ * El fichero puede ser hostil: todo desplazamiento, longitud y recuento que sale de él se comprueba antes de usarlo, y
+ * la recursión tiene tope. Los objetos leídos viven en el bp_arena que pasa el llamador. La caché de object streams la
+ * protege doc->cache_mu; la construcción del índice de páginas, g_tree_build_mu. */
+#include "kripta_profile.h"
 #ifdef __APPLE__
 #ifndef _DARWIN_C_SOURCE
 #define _DARWIN_C_SOURCE
@@ -911,7 +915,8 @@ static bool decode_objstm(bp_doc *doc, int stm_num, int depth, bp_objstm_slot *o
 
 /* Mete *nuevo en la caché, en la ranura libre o en la menos usada, o lo suelta si otro hilo ya ha metido ese object
  * stream. Con poca memoria se usan menos ranuras. Devuelve la ranura; se llama con cache_mu. */
-static inline __attribute__((always_inline)) bp_objstm_slot *objstm_guardar(bp_doc *doc, int stm_num, bp_objstm_slot *nuevo) {
+static inline __attribute__((always_inline)) bp_objstm_slot *objstm_guardar(bp_doc *doc, int stm_num,
+                                                                            bp_objstm_slot *nuevo) {
     int max_slots = BP_OBJSTM_CACHE_SLOTS;
     if (doc->mem_budget_bytes > 0) {
         if (doc->mem_budget_bytes <= 48u * 1024u * 1024u) max_slots = 2;
@@ -1277,8 +1282,9 @@ static inline void xref_mark_seen(xref_state *st, int obj_num) {
 
 /* Guarda una entrada salvo que otra sección más nueva ya la haya dado; con allow_override_free, también encima de una
  * libre. false: sin memoria. */
-static inline __attribute__((always_inline)) bool xref_guardar_entrada(bp_doc *doc, xref_state *st, int obj_num, uint64_t type, uint64_t f2,
-                                        uint64_t f3, bool allow_override_free) {
+static inline __attribute__((always_inline)) bool xref_guardar_entrada(bp_doc *doc, xref_state *st, int obj_num,
+                                                                       uint64_t type, uint64_t f2, uint64_t f3,
+                                                                       bool allow_override_free) {
     if (!xref_is_seen(st, obj_num) || (allow_override_free && bp_xref_get(doc, obj_num) == 0)) {
         xref_mark_seen(st, obj_num);
         if (!bp_xref_set(doc, st, obj_num, type, f2, f3)) return false;
@@ -1639,8 +1645,6 @@ static int bp_xref_par_on_chunk(int tid, uint64_t global_off,
 }
 
 #if defined(KRIPTA_I60_XREF)
-/* Kripta Studios I60_XREF (2026-12-18): tubería continua de G60 para el
- * stream XRef grande, en src/kripta_i60_xref.inc. */
 #include "kripta_i60_xref.inc"
 #endif
 
@@ -1709,7 +1713,7 @@ static bool parse_classic_xref(bp_doc *doc, xref_state *st, size_t off, int64_t 
             set_err(err_buf, err_cap, "Invalid classic xref subsection count");
             return false;
         }
-        if (start_obj > INT_MAX || count > INT_MAX - start_obj) { /* sin sumar: start_obj + count podía desbordar */
+        if (start_obj > INT_MAX || count > INT_MAX - start_obj) { /* sin sumar: start_obj + count puede desbordar */
             set_err(err_buf, err_cap, "XRef object count overflow");
             return false;
         }
@@ -1896,7 +1900,7 @@ static bool parse_xref_stream(bp_doc *doc, xref_state *st, size_t off, int64_t *
     int valid_pairs = 0;
     for (int p = 0; p < n_pairs; p++) {
         if (pairs[p].first < 0 || pairs[p].cnt < 0 || pairs[p].first > INT_MAX ||
-            pairs[p].cnt > INT_MAX - pairs[p].first) break; /* sin sumar: first + cnt podía desbordar */
+            pairs[p].cnt > INT_MAX - pairs[p].first) break; /* sin sumar: first + cnt puede desbordar */
         if ((int)(pairs[p].first + pairs[p].cnt) > max_needed) {
             max_needed = (int)(pairs[p].first + pairs[p].cnt);
         }
@@ -2043,7 +2047,7 @@ static bool parse_xref_stream(bp_doc *doc, xref_state *st, size_t off, int64_t *
 
                 uint64_t pf_tot = 0;
 #if defined(KRIPTA_I60_XREF)
-                /* I60_XREF: 1 = no aplica, sin haber llamado a on_chunk: ruta original. */
+                /* 1: no aplica y no se ha llamado a on_chunk. */
                 int prc = bp_i60_xref_flujo(&pfo, &xc, &pf_tot);
                 if (prc == 1) prc = bp_par_flate_run(&pfo, &pf_tot);
 #else
@@ -2369,7 +2373,7 @@ static bool load_xref(bp_doc *doc, char *err_buf, size_t err_cap) {
 }
 
 #if defined(KRIPTA_FIJO_OBJSTM)
-#include "kripta_fijo.inc" /* FIJO (Kripta Studios, 2026-12-19) */
+#include "kripta_fijo.inc"
 #endif
 
 /* ==================== Cgroup & Affinity Hardware Detection ==================== */
@@ -2624,11 +2628,8 @@ static bp_doc *open_common(bp_doc *doc, char *err_buf, size_t err_cap) {
     }
     doc->page_count = (int)cnt;
 #if defined(KRIPTA_H1_IDX)
-    /* H1_IDX (Kripta Studios, 2026-12-19): con más de 4096 páginas (el mismo umbral
-     * a partir del cual bp_resolve_page lo construye cuando encuentra un árbol degenerado), el
-     * índice de páginas se construye al abrir, como hace un visor: «Abrir» termina cuando el
-     * documento está listo para ir a cualquier página. Es la misma función que el camino perezoso
-     * (que ya no se activa porque tree_idx.built queda puesto); si falla, todo sigue como sin H1_IDX. */
+    /* Con más de 4096 páginas, el índice se construye al abrir, y el documento queda listo para ir a cualquier
+     * página. Es la misma función que llama bp_resolve_page ante un árbol degenerado; si falla, queda ese camino. */
     if (doc->page_count > 4096) {
         pthread_mutex_lock(&g_tree_build_mu);
         (void)bp_build_page_tree_index(doc);
@@ -3126,8 +3127,7 @@ static bool worker_grow_kids_pool(pt_worker_out *w, int32_t needed_extra) {
 }
 
 #ifdef KRIPTA_K3
-/* SPDX-License-Identifier: AGPL-3.0-only
- * K3: parallel validation of page ranks on trees with a single trailing
+/* K3: parallel validation of page ranks on trees with a single trailing
  * subtree. The scanner has already checked each object's live XRef entry.
  * /Count is a hint only. The proof uses the root, actual children and the
  * transition to the next subtree. A failed trial never changes ctx->nodes.
@@ -3653,9 +3653,8 @@ static bool parse_direct_uint_not_ref(const uint8_t *buf, size_t len, size_t *po
     return true;
 }
 
-/* SPDX-License-Identifier: AGPL-3.0-only
- * Kripta Studios, 2026-12-18. Optional zlib decoder for validated ObjStm
- * dictionaries in the existing pread path. Does not alter XRef or painting. */
+/* K7: libdeflate decoder for the ObjStm pread path, once its dictionary is
+ * validated. false means zlib has to decode the stream. */
 #ifdef KRIPTA_K7
 static bool kripta_k7_try(pt_worker_scratch *sc, size_t budget,
                           const uint8_t *input, size_t len,
@@ -3690,9 +3689,8 @@ static bool kripta_k7_try(pt_worker_scratch *sc, size_t budget,
 }
 #endif
 
-/* Kripta Studios, 2026-12-18. K20 (-DKRIPTA_K20): right-sized first ObjStm
- * read, see kripta_k20.inc. Without the macro K20_HDR_FAIL() is exactly
- * "return false" and the function is unchanged. */
+/* K20: right-sized first ObjStm read. K20_HDR_FAIL() is a header that does not
+ * parse: with K20 it may retry with the full prefix; otherwise, return false. */
 #ifdef KRIPTA_K20
 #include "kripta_k20.inc"
 #else
@@ -3721,7 +3719,7 @@ static bool worker_scan_objstm_pread(pt_scan_ctx *ctx, int tid, pt_worker_out *w
         sc->io_cap = nc;
     }
 #ifdef KRIPTA_K20
-    /* K20: learned short prefix; any header doubt rereads the original
+    /* K20: learned short prefix; any header doubt rereads the
      * full prefix (k20_read) before decoding or publishing anything. */
     const size_t k20_full_read = init_read;
     init_read = kripta_k20_first_read(sc, k20_full_read);
@@ -4461,7 +4459,7 @@ static bool k3_index(pt_scan_ctx *ctx, int *pages, bp_page_tree_index *idx,
     for (int t = 0; t < nt; t++) if (!ranges[t].ok) return false;
 
     /* With no siblings after a subtree, inherited attributes live to the
-     * end of the document. Preserve even K0's end-of-document sentinels. */
+     * end of the document. The end-of-document sentinels are kept too. */
     bp_page_tree_index out;
     memset(&out, 0, sizeof(out));
     int cm = nm + 1, cr = nr + 1, cs = ns + 1;

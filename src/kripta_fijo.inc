@@ -1,15 +1,14 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* FIJO (Kripta Studios, 2026-12-19): object streams por adelantado (KRIPTA_FIJO_OBJSTM).
- * Obra derivada de Kret-PDF-Engine v0.1.0 (no0bie). src/bp_pdf.c lo incluye solo con KRIPTA_FIJO_OBJSTM.
- * La otra pieza de la capa, KRIPTA_FIJO_FRANJAS, va en kripta_fijo_franjas.inc.
- * Nada de esto mira el contenido del PDF. */
-
-/* KRIPTA_FIJO_OBJSTM (Kripta Studios, 2026-12-19): al empezar a dibujar una página, un hilo explorador recorre el grafo de
- * objetos alcanzable desde su /Resources (diccionarios y matrices, sin /Parent) por oleadas, y en cada oleada infla en
- * paralelo los object streams que hacen falta y no están en la caché (BP_OBJSTM_CACHE_SLOTS pasa a 32). El hilo que
- * dibuja hace lo mismo que en K0: si su object stream ya está en la caché, lo usa; si no, lo infla él. La caché solo
- * cambia cuándo se infla cada flujo, no lo que se lee de él: mismos objetos y mismos píxeles. bp_render_page espera al
- * explorador antes de volver (y le pide que pare). Nada mira el contenido de la página: solo sus referencias. */
+/* Object streams por adelantado (KRIPTA_FIJO_OBJSTM). Kripta Studios, 2026. Obra derivada de Kret-PDF-Engine v0.1.0
+ * (no0bie). Solo lo incluye src/bp_pdf.c.
+ *
+ * Al empezar a dibujar una página, un hilo explorador recorre el grafo de objetos alcanzable desde su /Resources
+ * (diccionarios y matrices, sin /Parent) por oleadas, y en cada oleada infla en paralelo los object streams que hacen
+ * falta y no están en la caché. El hilo que dibuja no depende de él: si su object stream ya está en la caché, lo usa;
+ * si no, lo infla él. Solo cambia cuándo se infla cada flujo, no lo que se lee de él.
+ *
+ * bp_fijo_explorar_ini devuelve NULL si no hay nada que adelantar; lo que devuelva hay que cerrarlo con
+ * bp_fijo_explorar_fin, que pide al explorador que pare y lo espera. resources tiene que seguir vivo hasta entonces. */
 #define BP_FIJO_EXP_MAXOBJ 4096
 #define BP_FIJO_EXP_HASH 16384
 #define BP_FIJO_EXP_MAXSTM 32

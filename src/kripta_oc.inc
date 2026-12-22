@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* Contenido opcional (ISO 32000-1, 8.11). Kripta Studios, 2026-12-20. Incluido por bp_pdf.c.
+/* Contenido opcional (ISO 32000-1, 8.11). Kripta Studios, 2026. Solo lo incluye src/bp_pdf.c.
  *
  * Al abrir: de /OCProperties /D se sacan los OCG apagados (BaseState /OFF apaga todos los de /OCGs salvo los
  * de /ON; si no, los de /OFF) y se guardan ordenados en doc->oc_off. Si no hay ninguno, nada cambia en el
@@ -12,7 +12,7 @@
 /* Pasos de evaluación (nodos de /VE y elementos de /OCGs) de todo el documento. Lo que se evalúa por referencia se
  * recuerda (doc->oc_memo), así que un documento normal gasta unos pocos por objeto de contenido opcional y uno por
  * BDC; agotados, lo que quede se da por visible. Sin memoria ni tope, un /VE cuyo nivel repite k veces la
- * referencia al siguiente costaba k^16. */
+ * referencia al siguiente costaría k^16. */
 #define BP_OC_PASOS ((int64_t)1 << 26)
 
 static int bp_oc_cmp(const void *a, const void *b) {

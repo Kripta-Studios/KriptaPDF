@@ -178,7 +178,7 @@ static void bp_cifra_alg2(const uint8_t pw[32], const uint8_t o[32], uint32_t p,
     memcpy(clave, h, (size_t)n);
 }
 
-/* RC4 de 32 bytes con la clave dada (/R 2) o con las 20 variantes clave XOR i (/R 3 y 4), en orden creciente o
+/* RC4 de x[0..nx) con la clave dada (/R 2) o con las 20 variantes clave XOR i (/R 3 y 4), en orden creciente o
  * decreciente de i (algoritmos 5 y 7). */
 static void bp_cifra_rc4_veces(const uint8_t *clave, int n, int r, bool decreciente, uint8_t *x, size_t nx) {
     if (r == 2) {
