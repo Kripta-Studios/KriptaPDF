@@ -423,18 +423,10 @@ static void bp_fj_componer(bp_surface *dst, const bp_fj_op *o, const float *lum,
  * bucles que bp_render_smask_lum en cada una de sus ramas. */
 static void bp_fj_lum_tramo(const bp_fj_lum *L, const float *mrgba, float *lv, size_t i0, size_t i1) {
     const bool alineada = L->tipo == 1;
-    if (L->is_alpha ? (alineada ? BP_P6_FM(4) : BP_P6_FM(6))
-                    : (alineada ? BP_P6_FM(5) : L->has_bc ? BP_P6_FM(7) : BP_P6_FM(8))) {
+    if (L->is_alpha || !alineada || BP_P6_LUM_SUP) {
         bp_p6_arg pa = {lv, mrgba, NULL, NULL, NULL, {0}};
         (L->is_alpha ? bp_p6_k_f_alpha : alineada ? BP_X86_FN(bp_p6_k_f_lum_sup)
          : L->has_bc ? BP_X86_FN(bp_p6_k_f_lum_bc) : BP_X86_FN(bp_p6_k_f_lum))(&pa, i0, i1);
-    } else if (L->is_alpha) {
-        for (size_t i = i0; i < i1; i++) lv[i] = bp_clampf(mrgba[i * 4u + 3u], 0.0f, 1.0f);
-    } else if (!alineada && L->has_bc) {
-        for (size_t i = i0; i < i1; i++) {
-            float l = BP_LUMF(mrgba[i * 4u + 0u], mrgba[i * 4u + 1u], mrgba[i * 4u + 2u]);
-            lv[i] = bp_clampf(l, 0.0f, 1.0f);
-        }
     } else {
         for (size_t i = i0; i < i1; i++) {
             float a = mrgba[i * 4u + 3u];
@@ -443,17 +435,8 @@ static void bp_fj_lum_tramo(const bp_fj_lum *L, const float *mrgba, float *lv, s
         }
     }
     if (!L->has_lut) return;
-    if (BP_P6_FM(9)) {
-        bp_p6_arg pa = {lv, NULL, NULL, NULL, L->lut, {0}};
-        bp_p6_k_lut(&pa, i0, i1);
-        return;
-    }
-    for (size_t i = i0; i < i1; i++) {
-        int idx = (int)(bp_clampf(lv[i], 0.0f, 1.0f) * 255.0f + 0.5f);
-        if (idx < 0) idx = 0;
-        if (idx > 255) idx = 255;
-        lv[i] = L->lut[idx];
-    }
+    bp_p6_arg pa = {lv, NULL, NULL, NULL, L->lut, {0}};
+    bp_p6_k_lut(&pa, i0, i1);
 }
 
 /* La máscara grabada L en las filas [y0, y1) de dst, en las columnas de la composición o (en todas si es de un
@@ -563,20 +546,8 @@ static void *bp_fj_tarea(void *arg) {
         }
         /* cuantización de la caché (bp_render_form_xobject_ex, will_try_cache) */
         uint8_t *u8 = tb->u8;
-        if (BP_P6_FM(1)) {
-            bp_p6_arg pa = {NULL, frgba, NULL, u8, NULL, {0}};
-            BP_X86_FN(bp_p6_k_u8)(&pa, i0, i1);
-        } else
-        for (size_t i = i0; i < i1; i++) {
-            float a = bp_clampf(frgba[i * 4u + 3u], 0.0f, 1.0f);
-            float pr = bp_clampf(frgba[i * 4u + 0u] * a, 0.0f, 1.0f);
-            float pg = bp_clampf(frgba[i * 4u + 1u] * a, 0.0f, 1.0f);
-            float pb = bp_clampf(frgba[i * 4u + 2u] * a, 0.0f, 1.0f);
-            u8[i * 4u + 0u] = (uint8_t)(pr * 255.0f + 0.5f);
-            u8[i * 4u + 1u] = (uint8_t)(pg * 255.0f + 0.5f);
-            u8[i * 4u + 2u] = (uint8_t)(pb * 255.0f + 0.5f);
-            u8[i * 4u + 3u] = (uint8_t)(a  * 255.0f + 0.5f);
-        }
+        bp_p6_arg pa = {NULL, frgba, NULL, u8, NULL, {0}};
+        BP_X86_FN(bp_p6_k_u8)(&pa, i0, i1);
     }
     return NULL;
 }

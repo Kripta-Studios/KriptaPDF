@@ -924,17 +924,12 @@ static float *bp_form_lum_caja(const float *smask_lum, const uint8_t *clip_mask,
     float *lum = (float *)malloc((size_t)w * (size_t)h * sizeof(float));
     if (!lum) return NULL;
 #if defined(KRIPTA_P6_FM)
-    /* Sitio 0 de P6_FM; con su bit de BP_P6_FM_MASCARA a 0, bucle de K0. */
-    if (smask_lum ? BP_P6_FM(0) : 1) {
-        bp_p6_arg pa = {lum, smask_lum, clip_mask, NULL, NULL, {0}};
-        const int caja[4] = {x0, y0, x1, y1};
-        bp_p6_mapa_caja(smask_lum ? bp_p6_k_comb_smask : bp_p6_k_clip, &pa, (size_t)w * (size_t)h, w, caja,
-                        num_threads);
-        return lum;
-    }
+    bp_p6_arg pa = {lum, smask_lum, clip_mask, NULL, NULL, {0}};
+    const int caja[4] = {x0, y0, x1, y1};
+    bp_p6_mapa_caja(smask_lum ? bp_p6_k_comb_smask : bp_p6_k_clip, &pa, (size_t)w * (size_t)h, w, caja,
+                    num_threads);
 #else
     (void)num_threads;
-#endif
     for (int y = y0; y < y1; y++) {
         size_t i0 = (size_t)y * (size_t)w + (size_t)x0, i1 = (size_t)y * (size_t)w + (size_t)x1;
         if (smask_lum) {
@@ -947,6 +942,7 @@ static float *bp_form_lum_caja(const float *smask_lum, const uint8_t *clip_mask,
             }
         }
     }
+#endif
     return lum;
 }
 
@@ -1332,12 +1328,9 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
             uint8_t *u8 = (uint8_t *)malloc(bp_tex_bytes(cw, ch));
             if (u8) {
 #if defined(KRIPTA_P6_FM)
-                /* Ronda 2: sitio de P6_FM; con su bit de BP_P6_FM_MASCARA a 0, bucle de K0. */
-                if (BP_P6_FM(1)) {
-                    bp_p6_arg pa = {NULL, frgba, NULL, u8, NULL, {0}};
-                    bp_p6_mapa(BP_X86_FN(bp_p6_k_u8), &pa, fpx, num_threads);
-                } else {
-#endif
+                bp_p6_arg pa = {NULL, frgba, NULL, u8, NULL, {0}};
+                bp_p6_mapa(BP_X86_FN(bp_p6_k_u8), &pa, fpx, num_threads);
+#else
                 for (size_t i = 0; i < fpx; i++) {
                     float a = bp_clampf(frgba[i * 4u + 3u], 0.0f, 1.0f);
                     float pr = bp_clampf(frgba[i * 4u + 0u] * a, 0.0f, 1.0f);
@@ -1347,8 +1340,6 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
                     u8[i * 4u + 1u] = (uint8_t)(pg * 255.0f + 0.5f);
                     u8[i * 4u + 2u] = (uint8_t)(pb * 255.0f + 0.5f);
                     u8[i * 4u + 3u] = (uint8_t)(a  * 255.0f + 0.5f);
-                }
-#if defined(KRIPTA_P6_FM)
                 }
 #endif
                 free(frgba);
@@ -1524,12 +1515,9 @@ static float *bp_render_smask_lum_g(bp_doc *doc, bp_arena *arena, bp_func_cache 
                         return NULL;
                     }
 #if defined(KRIPTA_P6_FM)
-                    /* Ronda 2: sitio de P6_FM; con su bit de BP_P6_FM_MASCARA a 0, bucle de K0. */
-                    if (is_alpha ? BP_P6_FM(2) : BP_P6_FM(3)) {
-                        bp_p6_arg pa = {lum, NULL, cached, NULL, NULL, {0}};
-                        bp_p6_mapa(is_alpha ? bp_p6_k_cache_alpha : BP_X86_FN(bp_p6_k_cache_lum), &pa, npx, num_threads);
-                    } else {
-#endif
+                    bp_p6_arg pa = {lum, NULL, cached, NULL, NULL, {0}};
+                    bp_p6_mapa(is_alpha ? bp_p6_k_cache_alpha : BP_X86_FN(bp_p6_k_cache_lum), &pa, npx, num_threads);
+#else
                     const float inv255 = 1.0f / 255.0f;
                     if (is_alpha) {
                         for (size_t i = 0; i < npx; i++) {
@@ -1540,8 +1528,6 @@ static float *bp_render_smask_lum_g(bp_doc *doc, bp_arena *arena, bp_func_cache 
                             float l = BP_LUMF((float)cached[i * 4u + 0u], (float)cached[i * 4u + 1u], (float)cached[i * 4u + 2u]) * inv255;
                             lum[i] = bp_clampf(l, 0.0f, 1.0f);
                         }
-                    }
-#if defined(KRIPTA_P6_FM)
                     }
 #endif
                     bp_form_cache_soltar(doc, cached);
@@ -1648,11 +1634,10 @@ static float *bp_render_smask_lum_g(bp_doc *doc, bp_arena *arena, bp_func_cache 
                         lum = (float *)malloc(npx * sizeof(float));
                         if (lum) {
 #if defined(KRIPTA_P6_FM)
-                            /* Ronda 2: sitio de P6_FM; con su bit de BP_P6_FM_MASCARA a 0, bucle de K0. */
-                            if (is_alpha ? BP_P6_FM(4) : BP_P6_FM(5)) {
+                            if (is_alpha || BP_P6_LUM_SUP) {
                                 bp_p6_arg pa = {lum, mrgba, NULL, NULL, NULL, {0}};
                                 bp_p6_mapa(is_alpha ? bp_p6_k_f_alpha : BP_X86_FN(bp_p6_k_f_lum_sup), &pa, npx, num_threads);
-                            } else {
+                            } else
 #endif
                             if (is_alpha) {
                                 for (size_t i = 0; i < npx; i++) lum[i] = bp_clampf(mrgba[i * 4u + 3u], 0.0f, 1.0f);
@@ -1663,9 +1648,6 @@ static float *bp_render_smask_lum_g(bp_doc *doc, bp_arena *arena, bp_func_cache 
                                     lum[i] = bp_clampf(l, 0.0f, 1.0f);
                                 }
                             }
-#if defined(KRIPTA_P6_FM)
-                            }
-#endif
                         }
                         free(mrgba);
                     }
@@ -1743,13 +1725,10 @@ static float *bp_render_smask_lum_g(bp_doc *doc, bp_arena *arena, bp_func_cache 
                                       bpx <= 256u * 256u);
             float *ldst = lum + (size_t)by0 * (size_t)w;
 #if defined(KRIPTA_P6_FM)
-            /* Ronda 2: sitio de P6_FM; con su bit de BP_P6_FM_MASCARA a 0, bucle de K0. */
-            if (is_alpha ? BP_P6_FM(6) : has_bc ? BP_P6_FM(7) : BP_P6_FM(8)) {
-                bp_p6_arg pa = {ldst, mrgba, NULL, NULL, NULL, {0}};
-                bp_p6_mapa_caja(is_alpha ? bp_p6_k_f_alpha : has_bc ? BP_X86_FN(bp_p6_k_f_lum_bc) : BP_X86_FN(bp_p6_k_f_lum),
-                                &pa, bpx, w, cb, num_threads);
-            } else {
-#endif
+            bp_p6_arg pa = {ldst, mrgba, NULL, NULL, NULL, {0}};
+            bp_p6_mapa_caja(is_alpha ? bp_p6_k_f_alpha : has_bc ? BP_X86_FN(bp_p6_k_f_lum_bc) : BP_X86_FN(bp_p6_k_f_lum),
+                            &pa, bpx, w, cb, num_threads);
+#else
             for (int y = cb[1]; y < cb[3]; y++) {
                 for (size_t i = (size_t)y * (size_t)w + (size_t)cb[0]; i < (size_t)y * (size_t)w + (size_t)cb[2]; i++) {
                     if (is_alpha) {
@@ -1763,8 +1742,6 @@ static float *bp_render_smask_lum_g(bp_doc *doc, bp_arena *arena, bp_func_cache 
                         ldst[i] = bp_clampf(l, 0.0f, 1.0f);
                     }
                 }
-            }
-#if defined(KRIPTA_P6_FM)
             }
 #endif
         }
@@ -1783,12 +1760,9 @@ static float *bp_render_smask_lum_g(bp_doc *doc, bp_arena *arena, bp_func_cache 
                 lut[k] = bp_clampf((float)out, 0.0f, 1.0f);
             }
 #if defined(KRIPTA_P6_FM)
-            /* Ronda 2: sitio de P6_FM; con su bit de BP_P6_FM_MASCARA a 0, bucle de K0. */
-            if (BP_P6_FM(9)) {
-                bp_p6_arg pa = {lum, NULL, NULL, NULL, lut, {0}};
-                bp_p6_mapa_caja(bp_p6_k_lut, &pa, npx, w, cj, num_threads);
-            } else {
-#endif
+            bp_p6_arg pa = {lum, NULL, NULL, NULL, lut, {0}};
+            bp_p6_mapa_caja(bp_p6_k_lut, &pa, npx, w, cj, num_threads);
+#else
             for (int y = cj[1]; y < cj[3]; y++) {
                 for (size_t i = (size_t)y * (size_t)w + (size_t)cj[0]; i < (size_t)y * (size_t)w + (size_t)cj[2]; i++) {
                     int idx = (int)(bp_clampf(lum[i], 0.0f, 1.0f) * 255.0f + 0.5f);
@@ -1797,26 +1771,19 @@ static float *bp_render_smask_lum_g(bp_doc *doc, bp_arena *arena, bp_func_cache 
                     lum[i] = lut[idx];
                 }
             }
-#if defined(KRIPTA_P6_FM)
-            }
 #endif
         }
     }
 
     if (clip_mask) {
 #if defined(KRIPTA_P6_FM)
-        /* Ronda 2: sitio de P6_FM; con su bit de BP_P6_FM_MASCARA a 0, bucle de K0. */
-        if (BP_P6_FM(10)) {
-            bp_p6_arg pa = {lum, NULL, clip_mask, NULL, NULL, {0}};
-            bp_p6_mapa_caja(bp_p6_k_mul_clip, &pa, npx, w, cj, num_threads);
-        } else {
-#endif
+        bp_p6_arg pa = {lum, NULL, clip_mask, NULL, NULL, {0}};
+        bp_p6_mapa_caja(bp_p6_k_mul_clip, &pa, npx, w, cj, num_threads);
+#else
         for (int y = cj[1]; y < cj[3]; y++) {
             for (size_t i = (size_t)y * (size_t)w + (size_t)cj[0]; i < (size_t)y * (size_t)w + (size_t)cj[2]; i++) {
                 lum[i] *= (float)clip_mask[i] * (1.0f / 255.0f);
             }
-        }
-#if defined(KRIPTA_P6_FM)
         }
 #endif
     }

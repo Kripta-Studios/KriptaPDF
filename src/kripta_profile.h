@@ -12,8 +12,7 @@
 #ifndef KRIPTA_PROFILE_H
 #define KRIPTA_PROFILE_H
 
-#if defined(BP_P6_FM_MASCARA) || \
-    defined(BP_P6_MIN_PX) || \
+#if defined(BP_P6_MIN_PX) || \
     defined(BP_P6_TROZO_PX) || \
     defined(KRIPTA_A2) || \
     defined(KRIPTA_A70) || \
@@ -172,7 +171,6 @@
 #define KRIPTA_V4P 1
 #define KRIPTA_P6 1
 #define KRIPTA_P6_FM 1
-#define BP_P6_FM_MASCARA 0x7DFu
 #define KRIPTA_V4G 1
 #define KRIPTA_GU1 1
 #define KRIPTA_B1 1

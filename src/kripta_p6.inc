@@ -25,18 +25,14 @@
 #error "KRIPTA_P6_FM exige KRIPTA_P6"
 #endif
 
-/* Sitios de P6_FM (Kripta Studios, 2026-12-18). El bit k de
- * BP_P6_FM_MASCARA decide si el sitio k usa su núcleo; con el bit a 0 ese sitio ejecuta el bucle
- * de K0 en su sitio, como sin P6_FM. 0 comb (smask × clip), 1 caché u8, 2 caché /Alpha,
- * 3 caché /Luminosity, 4 superficie /Alpha, 5 superficie /Luminosity, 6 bandas /Alpha,
- * 7 bandas /Luminosity con /BC, 8 bandas /Luminosity, 9 LUT de /TR, 10 lum × clip.
- * El perfil la fija a 0x7DF: todos los sitios salvo el 5. */
+/* Con P6_FM, las pasadas por píxel de las máscaras y de la caché de formularios van por los núcleos bp_p6_k_*. La
+ * luminosidad de una máscara alineada con la página, solo en x86-64: allí las sumas de tres productos van fundidas a
+ * mano (BP_LUMF) y salen iguales en el núcleo y en el bucle; en arm64 se queda el bucle. */
 #if defined(KRIPTA_P6_FM)
 #if defined(__x86_64__)
-/* Las sumas de tres productos van fundidas a mano (BP_LUMF): salen iguales en el núcleo y en el bucle de K0. */
-#define BP_P6_FM(k) 1u
+#define BP_P6_LUM_SUP 1
 #else
-#define BP_P6_FM(k) ((((unsigned)(BP_P6_FM_MASCARA)) >> (k)) & 1u)
+#define BP_P6_LUM_SUP 0
 #endif
 #endif
 
