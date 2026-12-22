@@ -67,29 +67,10 @@ typedef struct g60_caja {
 
 /* Suma n píxeles RGB de 8 bits (n >= 0). */
 static inline void g60_sumar_rgb8(const uint8_t *p, size_t n, uint64_t *s) {
-    size_t i = 0;
-#if G60_NEON
-    while (n - i >= 16) {
-        uint32x4_t a0 = vdupq_n_u32(0), a1 = vdupq_n_u32(0), a2 = vdupq_n_u32(0);
-        size_t tope = n - i;
-        if (tope > ((size_t)1 << 20)) tope = (size_t)1 << 20; /* carriles de 32 bits: sin desborde */
-        tope = i + (tope & ~(size_t)15);
-        while (i < tope) {
-            size_t fin = tope - i > 16u * 128u ? i + 16u * 128u : tope; /* <= 128 pasos en 16 bits */
-            uint16x8_t r = vdupq_n_u16(0), g = vdupq_n_u16(0), b = vdupq_n_u16(0);
-            for (; i < fin; i += 16) {
-                uint8x16x3_t v = vld3q_u8(p + 3 * i);
-                r = vpadalq_u8(r, v.val[0]);
-                g = vpadalq_u8(g, v.val[1]);
-                b = vpadalq_u8(b, v.val[2]);
-            }
-            a0 = vpadalq_u16(a0, r);
-            a1 = vpadalq_u16(a1, g);
-            a2 = vpadalq_u16(a2, b);
-        }
-        s[0] += vaddlvq_u32(a0);
-        s[1] += vaddlvq_u32(a1);
-        s[2] += vaddlvq_u32(a2);
+#if defined(BP_K40_NEON)
+    if (n >= 16) {
+        bp_k40_sum_rgb_neon(p, (int)n, &s[0], &s[1], &s[2]);
+        return;
     }
 #elif G60_X86
     if (n >= 16) {
@@ -118,7 +99,7 @@ static inline void g60_sumar_rgb8(const uint8_t *p, size_t n, uint64_t *s) {
     }
 #endif
     uint64_t r = 0, g = 0, b = 0;
-    for (; i < n; i++) {
+    for (size_t i = 0; i < n; i++) {
         r += p[3 * i];
         g += p[3 * i + 1];
         b += p[3 * i + 2];
@@ -161,14 +142,17 @@ static inline void g60_sumar_gris8(const uint8_t *p, size_t n, uint64_t *s) {
 /* G61: los mismos núcleos sobre símbolos de 16 bits sin resolver (tabla[s] = byte real;
  * s < 256 es el propio byte). Los grupos sin marcadores se suman directamente. */
 static inline void g60_sumar_rgb16(const uint16_t *p, size_t n, uint64_t *s, const uint8_t *tabla) {
+    uint64_t r = 0, g = 0, b = 0;
     size_t i = 0;
 #if G60_NEON
-    while (n - i >= 8) {
+    /* sin_sumar + m: solo los m últimos carriles */
+    static const uint16_t sin_sumar[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF};
+    const size_t enteros = n & ~(size_t)7;
+    while (n >= 8 && i < n) {
         uint32x4_t a0 = vdupq_n_u32(0), a1 = vdupq_n_u32(0), a2 = vdupq_n_u32(0);
-        size_t tope = n - i;
-        if (tope > ((size_t)1 << 20)) tope = (size_t)1 << 20;
-        tope = i + (tope & ~(size_t)7);
-        uint64_t r = 0, g = 0, b = 0;
+        size_t tope = enteros - i;
+        if (tope > ((size_t)1 << 20)) tope = (size_t)1 << 20; /* carriles de 32 bits: sin desborde */
+        tope += i;
         for (; i < tope; i += 8) {
             uint16x8x3_t v = vld3q_u16(p + 3 * i);
             uint16x8_t o = vorrq_u16(vorrq_u16(v.val[0], v.val[1]), v.val[2]);
@@ -184,12 +168,25 @@ static inline void g60_sumar_rgb16(const uint16_t *p, size_t n, uint64_t *s, con
                 }
             }
         }
-        s[0] += vaddlvq_u32(a0) + r;
-        s[1] += vaddlvq_u32(a1) + g;
-        s[2] += vaddlvq_u32(a2) + b;
+        if (i == enteros && i < n) {
+            /* Los n - i del final, con los 8 últimos y los ya sumados a cero. */
+            const uint16x8_t m = vld1q_u16(sin_sumar + (n - i));
+            uint16x8x3_t v = vld3q_u16(p + 3 * (n - 8));
+            for (int k = 0; k < 3; k++) v.val[k] = vandq_u16(v.val[k], m);
+            uint16x8_t o = vorrq_u16(vorrq_u16(v.val[0], v.val[1]), v.val[2]);
+            if (G60_PROB(vmaxvq_u16(o) < 256u)) {
+                a0 = vpadalq_u16(a0, v.val[0]);
+                a1 = vpadalq_u16(a1, v.val[1]);
+                a2 = vpadalq_u16(a2, v.val[2]);
+                i = n;
+            }
+        }
+        s[0] += vaddlvq_u32(a0);
+        s[1] += vaddlvq_u32(a1);
+        s[2] += vaddlvq_u32(a2);
+        if (i == enteros) break;
     }
 #endif
-    uint64_t r = 0, g = 0, b = 0;
     for (; i < n; i++) {
         r += tabla[p[3 * i]];
         g += tabla[p[3 * i + 1]];
