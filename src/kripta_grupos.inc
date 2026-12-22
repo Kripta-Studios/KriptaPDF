@@ -210,8 +210,8 @@ static bool bp_ko_componer(bp_ko *ko, bp_gstate *gs, bp_func_cache *fc, const bp
     float *lum = NULL;
     if (ko->smask) {
         const int toda[4] = {0, 0, grupo->w, grupo->h};
-        lum = bp_render_smask_lum(ko->doc, ko->arena, fc, ko->smask, res, gs->smask_ctm, NULL, grupo->w, grupo->h,
-                                  toda, num_threads, depth);
+        lum = bp_render_smask_lum(ko->doc, ko->arena, fc, ko->smask, res, gs->smask_ctm, NULL, grupo, toda,
+                                  num_threads, depth);
     }
     float *e = ko->elem.rgba, *r = grupo->rgba;
     for (size_t i = 0; i < n; i++, e += 4, r += 4) {
