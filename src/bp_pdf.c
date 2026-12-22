@@ -592,6 +592,7 @@ static bp_val *parse_dict_and_stream(bp_doc *doc, bp_arena *arena, const uint8_t
     if (dict_val) {
         dict_val->u.dict.len = count;
         dict_val->u.dict.cap = count;
+        dict_val->u.dict.obj_num = cur_obj_num > 0 ? cur_obj_num : 0;
         if (count > 0) {
             dict_val->u.dict.kvs = (bp_dict_kv *)bp_arena_alloc(arena, (size_t)count * sizeof(bp_dict_kv));
             if (dict_val->u.dict.kvs) {
@@ -926,7 +927,7 @@ static bp_val *load_from_objstm(bp_doc *doc, bp_arena *arena, int stm_num, uint3
         }
         size_t pos = hit->first_off + hit->obj_offs[idx];
         bp_val *res = (pos < hit->buf_len)
-            ? parse_obj_depth(doc, arena, hit->buf, hit->buf_len, &pos, 0, -1)
+            ? parse_obj_depth(doc, arena, hit->buf, hit->buf_len, &pos, 0, hit->obj_nums[idx])
             : NULL;
         pthread_mutex_unlock(&doc->cache_mu);
         return res;
@@ -978,7 +979,7 @@ static bp_val *load_from_objstm(bp_doc *doc, bp_arena *arena, int stm_num, uint3
     }
     size_t pos = hit->first_off + hit->obj_offs[idx];
     bp_val *res = (pos < hit->buf_len)
-        ? parse_obj_depth(doc, arena, hit->buf, hit->buf_len, &pos, 0, -1)
+        ? parse_obj_depth(doc, arena, hit->buf, hit->buf_len, &pos, 0, hit->obj_nums[idx])
         : NULL;
     pthread_mutex_unlock(&doc->cache_mu);
     return res;

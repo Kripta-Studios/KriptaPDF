@@ -8,6 +8,8 @@
  *     que la caché, y una máscara suave que se usa a sí misma: terminan (sin texturas serían 6^20 dibujos).
  *  5. Un grupo que funde dos veces las mismas rayas de medio píxel con Difference: se funden y después se promedian.
  *  6. Un formulario con un giro casi nulo se pinta entero.
+ *  7. Un formulario sin /Resources, que toma los de cada página, y otros en sitios casi iguales: cada página sale igual
+ *     sola que después de las demás, en cualquier orden.
  * Todas, iguales con 1 y con 8 hilos. Sale con 0 si todo va bien. */
 #include <math.h>
 #include <stdarg.h>
@@ -67,16 +69,61 @@ static void dibujar(pdf *p, int hilos, uint8_t *px, const char *que) {
     bp_close(d);
 }
 
-/* Cierra el PDF y lo dibuja en a, con 1 y con 8 hilos. */
-static void probar(pdf *p, uint8_t *a, const char *que) {
-    static uint8_t b[LADO * LADO * 4];
+static void cerrar(pdf *p) {
     size_t xref = p->n;
     pon(p, "xref\n0 %d\n0000000000 65535 f \n", p->k + 1);
     for (int i = 0; i < p->k; i++) pon(p, "%010zu 00000 n \n", p->off[i]);
     pon(p, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%zu\n%%%%EOF\n", p->k + 1, xref);
+}
+
+/* Cierra el PDF y lo dibuja en a, con 1 y con 8 hilos. */
+static void probar(pdf *p, uint8_t *a, const char *que) {
+    static uint8_t b[LADO * LADO * 4];
+    cerrar(p);
     dibujar(p, 1, a, que);
     dibujar(p, 8, b, que);
     COMPROBAR(memcmp(a, b, sizeof(b)) == 0, "%s: distinto con 1 y con 8 hilos", que);
+}
+
+/* Un documento con el formulario 3, colocado en cada página por paginas[i] y con recursos[i]: cada una, sola y tras las
+ * demás, da lo mismo; y son distintas entre sí. */
+#define PAGINAS 4
+static void probar_orden(const char *formulario, const char *contenido, const char *const recursos[PAGINAS],
+                         const char *const paginas[PAGINAS], const char *que) {
+    static pdf p;
+    static uint8_t sola[PAGINAS][LADO * LADO * 4], a[LADO * LADO * 4];
+    memset(&p, 0, sizeof(p));
+    pon(&p, "%%PDF-1.7\n");
+    p.off[p.k++] = p.n;
+    pon(&p, "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+    p.off[p.k++] = p.n;
+    pon(&p, "2 0 obj\n<< /Type /Pages /Count %d /Kids [4 0 R 6 0 R 8 0 R 10 0 R] >>\nendobj\n", PAGINAS);
+    flujo(&p, formulario, contenido);
+    for (int i = 0; i < PAGINAS; i++) {
+        p.off[p.k++] = p.n;
+        pon(&p, "%d 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] /Contents %d 0 R /Resources << /XObject << /F 3 0 R >>"
+                " %s >> >>\nendobj\n", p.k, LADO, LADO, p.k + 1, recursos[i]);
+        flujo(&p, "", paginas[i]);
+    }
+    cerrar(&p);
+    bp_render_opts o;
+    memset(&o, 0, sizeof(o));
+    for (int orden = 0; orden < 3; orden++) { /* solas, del derecho y del revés */
+        bp_doc *d = NULL;
+        for (int j = 0; j < PAGINAS; j++) {
+            const int i = orden == 2 ? PAGINAS - 1 - j : j;
+            if (!d) d = bp_open_memory((const uint8_t *)p.b, p.n, NULL, 0);
+            COMPROBAR(d != NULL, "%s: bp_open_memory", que);
+            if (!d) return;
+            COMPROBAR(bp_render_page(d, i, LADO, LADO, &o, orden ? a : sola[i]) == 0, "%s: página %d", que, i);
+            if (orden) COMPROBAR(memcmp(a, sola[i], sizeof(a)) == 0, "%s: la página %d cambia en el orden %d", que, i, orden);
+            if (orden == 0 || j == PAGINAS - 1) {
+                bp_close(d);
+                d = NULL;
+            }
+        }
+    }
+    for (int i = 1; i < PAGINAS; i++) COMPROBAR(memcmp(sola[0], sola[i], sizeof(a)) != 0, "%s: la página %d no cambia", que, i);
 }
 
 #define FORMULARIO "/Type /XObject /Subtype /Form "
@@ -183,6 +230,10 @@ int main(void) {
         }
         probar(&p, a, "cadena");
     }
+    static const char *const alfas[PAGINAS] = {"/ExtGState << /G << /ca 1 >> >>", "/ExtGState << /G << /ca 0.25 >> >>",
+                                               "/ExtGState << /G << /ca 0.5 >> >>", "/ExtGState << /G << /ca 0.75 >> >>"};
+    static const char *const mismo[PAGINAS] = {"/F Do", "/F Do", "/F Do", "/F Do"};
+    probar_orden(FORMULARIO "/BBox [0 0 96 96]", "/G gs 0 0 1 rg 0 0 96 96 re f", alfas, mismo, "recursos de la página");
     printf("formularios: %s\n", fallos ? "FALLA" : "ok");
     return fallos ? 1 : 0;
 }

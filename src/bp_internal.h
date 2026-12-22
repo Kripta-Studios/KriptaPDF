@@ -272,7 +272,7 @@ struct bp_val {
         double r;
         struct { const char *s; size_t len; } str;
         struct { bp_val **items; int len; int cap; } arr;
-        struct { bp_dict_kv *kvs; int len; int cap; } dict;
+        struct { bp_dict_kv *kvs; int len; int cap; int obj_num; } dict; /* obj_num: el objeto del fichero en que está, o 0 */
         struct { int num; int gen; } ref;
         struct {
             bp_val *dict;
@@ -412,8 +412,11 @@ size_t bp_tex_bytes(int w, int h);
 void bp_tex_piramide(uint8_t *tex, int w, int h);
 
 /* Form XObject render cache entry */
+#define BP_FORM_AJENOS INT_MIN
 typedef struct bp_form_cache_entry {
     int obj_num;
+    int recursos;              /* el objeto de los /Resources que toma del contenido que lo llama; 0: no depende de ellos;
+                                * BP_FORM_AJENOS: no se sabe de cuáles, no se guarda */
     int w, h;
     float muestras;            /* las de la superficie del formulario (parte de la clave: lo que ven sus hijos) */
     int usos;                  /* quién la está leyendo (bp_form_cache_soltar); con alguno no se expulsa */

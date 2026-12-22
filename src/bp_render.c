@@ -465,16 +465,24 @@ static bool bp_form_misma_region(const double a[4], const double b[4]) {
     return fabs(a[0] - b[0]) <= tx && fabs(a[2] - b[2]) <= tx && fabs(a[1] - b[1]) <= ty && fabs(a[3] - b[3]) <= ty;
 }
 
-/* La textura guardada de w × h del formulario obj_num que abarca bbox (en su espacio), en uso hasta
+/* De qué /Resources depende un formulario que dibuja con res (bp_form_cache_entry.recursos): de ninguno de fuera si trae
+ * los suyos; si no, de los del contenido que lo llama, parent_res, donde los mismos nombres pueden ser otra cosa en cada
+ * página. */
+static int bp_form_recursos(const bp_val *res, const bp_val *parent_res) {
+    if (res != parent_res) return 0;
+    return res && res->type == BP_VAL_DICT && res->u.dict.obj_num != 0 ? res->u.dict.obj_num : BP_FORM_AJENOS;
+}
+
+/* La textura guardada de w × h del formulario obj_num, con esos recursos, que abarca bbox (en su espacio), en uso hasta
  * bp_form_cache_soltar, o NULL. */
-static uint8_t *bp_form_cache_lookup(bp_doc *doc, int obj_num, int cw, int ch, float muestras,
+static uint8_t *bp_form_cache_lookup(bp_doc *doc, int obj_num, int recursos, int cw, int ch, float muestras,
                                      const double bbox[4]) {
     if (obj_num <= 0) return NULL;
     pthread_mutex_lock(&doc->cache_mu);
     for (int i = 0; i < doc->form_cache_len; i++) {
         bp_form_cache_entry *e = &doc->form_cache[i];
         if (e->obj_num == obj_num && e->w == cw && e->h == ch && e->muestras == muestras &&
-            bp_form_misma_region(e->bbox, bbox)) {
+            (e->recursos == 0 || e->recursos == recursos) && bp_form_misma_region(e->bbox, bbox)) {
             e->usos++;
             uint8_t *rgba = e->rgba;
             pthread_mutex_unlock(&doc->cache_mu);
@@ -514,10 +522,10 @@ static void bp_form_cache_soltar(bp_doc *doc, const uint8_t *rgba) {
 
 /* Guarda rgba (de bp_tex_bytes(cw, ch)) y la devuelve en uso, como bp_form_cache_lookup (o la que otro hilo guardó
  * antes); si no se guarda, con *owns_out a true: es del llamador. */
-static uint8_t *bp_form_cache_insert(bp_doc *doc, int obj_num, int cw, int ch, float muestras,
+static uint8_t *bp_form_cache_insert(bp_doc *doc, int obj_num, int recursos, int cw, int ch, float muestras,
                                      const double bbox[4], uint8_t *rgba, bool *owns_out) {
     if (owns_out) *owns_out = false;
-    if (obj_num <= 0) {
+    if (obj_num <= 0 || recursos == BP_FORM_AJENOS) {
         if (owns_out) *owns_out = true;
         return rgba;
     }
@@ -531,7 +539,7 @@ static uint8_t *bp_form_cache_insert(bp_doc *doc, int obj_num, int cw, int ch, f
     for (int i = 0; i < doc->form_cache_len; i++) {
         bp_form_cache_entry *e = &doc->form_cache[i];
         if (e->obj_num == obj_num && e->w == cw && e->h == ch && e->muestras == muestras &&
-            bp_form_misma_region(e->bbox, bbox)) {
+            (e->recursos == 0 || e->recursos == recursos) && bp_form_misma_region(e->bbox, bbox)) {
             uint8_t *existing = e->rgba;
             e->usos++;
             pthread_mutex_unlock(&doc->cache_mu);
@@ -596,6 +604,7 @@ static uint8_t *bp_form_cache_insert(bp_doc *doc, int obj_num, int cw, int ch, f
     }
     bp_form_cache_entry *e = &doc->form_cache[doc->form_cache_len++];
     e->obj_num = obj_num;
+    e->recursos = recursos;
     e->w = cw;
     e->h = ch;
     e->muestras = muestras;
@@ -1171,7 +1180,8 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
 
     /* Lo que ven los hijos (y la clave de la caché): con BP_FORM_MUESTRAS o más, ya no se sobremuestrea. */
     const float muestras = mtex >= BP_FORM_MUESTRAS ? (float)BP_FORM_MUESTRAS : (float)mtex;
-    uint8_t *cached_u8 = bp_form_cache_lookup(doc, obj_num, cw, ch, muestras, region);
+    int recursos = bp_form_recursos(form_res, parent_res);
+    uint8_t *cached_u8 = bp_form_cache_lookup(doc, obj_num, recursos, cw, ch, muestras, region);
     float *temp_f32 = NULL;
     bool owns_u8 = false;
     bool is_premul = true;
@@ -1189,7 +1199,7 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
         uint8_t *fj_u8 = bp_fj_franjas(doc, arena, form_stm, form_res, fj_base, cw, ch, muestras,
                                        num_threads, depth + 1);
         if (fj_u8) {
-            cached_u8 = bp_form_cache_insert(doc, obj_num, cw, ch, muestras, region, fj_u8, &owns_u8);
+            cached_u8 = bp_form_cache_insert(doc, obj_num, recursos, cw, ch, muestras, region, fj_u8, &owns_u8);
         }
     }
 #endif
@@ -1211,6 +1221,7 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
         if (fdata && flen > 0) {
             bp_exec_content_stream(doc, arena, fdata, flen, form_res,
                                    f_base, &fsurf, num_threads, depth + 1);
+            if (!memchr(fdata, '/', flen)) recursos = 0; /* no nombra ninguno: vale para todas las páginas */
         }
         free(fdata);
 
@@ -1241,7 +1252,7 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
 #endif
                 free(frgba);
                 if (bp_tex_con_piramide(cw, ch)) bp_tex_piramide(u8, cw, ch);
-                cached_u8 = bp_form_cache_insert(doc, obj_num, cw, ch, muestras, region, u8, &owns_u8);
+                cached_u8 = bp_form_cache_insert(doc, obj_num, recursos, cw, ch, muestras, region, u8, &owns_u8);
             } else {
                 temp_f32 = frgba;
                 is_premul = false;
@@ -1401,7 +1412,10 @@ static float *bp_render_smask_lum_g(bp_doc *doc, bp_arena *arena, bp_func_cache 
             double region[4];
             int tw, th;
             if (bp_form_llena_lienzo(caja_form, form_ctm, w, h, region, &tw, &th) == BP_FORM_IGUAL) {
-                uint8_t *cached = bp_form_cache_lookup(doc, g_stm->u.stream.obj_num, w, h, surf->muestras, region);
+                const bp_val *fres = bp_dict_get_resolved(doc, arena, fdict, "Resources");
+                if (!fres || fres->type != BP_VAL_DICT) fres = parent_res;
+                uint8_t *cached = bp_form_cache_lookup(doc, g_stm->u.stream.obj_num, bp_form_recursos(fres, parent_res), w, h,
+                                                       surf->muestras, region);
                 if (cached) {
                     lum = (float *)malloc(npx * sizeof(float));
                     if (!lum) {
@@ -1433,8 +1447,6 @@ static float *bp_render_smask_lum_g(bp_doc *doc, bp_arena *arena, bp_func_cache 
                 } else if (npx > 256u * 256u || surf->muestras > 0.0f) {
                     /* En la página y pequeña, por la caché de formularios: el siguiente objeto con la misma máscara
                      * la reutiliza. La textura de un formulario se dibuja una vez: directa, sin cuantizar a u8. */
-                    const bp_val *fres = bp_dict_get_resolved(doc, arena, fdict, "Resources");
-                    if (!fres || fres->type != BP_VAL_DICT) fres = parent_res;
                     size_t flen = 0;
                     uint8_t *fdata = bp_decode_stream(doc, arena, g_stm, &flen);
                     bool tight_sm = (doc->mem_budget_bytes > 0 && doc->mem_budget_bytes <= 64u * 1024u * 1024u);

@@ -121,6 +121,7 @@ static uint8_t *bp_anot_preparar(bp_doc *doc, bp_arena *arena, const bp_page_res
     rd->u.dict.kvs = rkv;
     rd->u.dict.len = nr;
     rd->u.dict.cap = np + 1;
+    rd->u.dict.obj_num = -page->page_obj_num; /* no son los de la página */
     *res_out = rd;
     *len_out = len;
     return (uint8_t *)txt;
