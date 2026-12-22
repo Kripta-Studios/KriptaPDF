@@ -2636,24 +2636,26 @@ void bp_ld_componer_filas(bp_surface *dst, const bp_surface *src, int dx0, int d
 #endif /* A70 */
 void bp_rast_clip_path(const bp_path *path, bp_mat ctm, bool even_odd,
                        uint8_t *clip_mask, int w, int h) {
-    if (!clip_mask || w <= 0 || h <= 0) return;
-    if (!path || path->sub_len == 0) {
-        memset(clip_mask, 0, (size_t)w * (size_t)h);
-        return;
-    }
+    bp_rast_clip_filas(path, ctm, even_odd, clip_mask, w, h, 0, h);
+}
 
+void bp_rast_clip_filas(const bp_path *path, bp_mat ctm, bool even_odd, uint8_t *clip_mask, int w, int h, int f0,
+                        int f1) {
+    if (!clip_mask || w <= 0 || h <= 0 || f0 >= f1) return;
     int ne = 0, y0 = 0, y1 = 0;
     int *left_w = NULL;
-    bp_edge *edges = build_clipped_edges(path, ctm, w, h, &ne, &y0, &y1, &left_w);
+    bp_edge *edges = path && path->sub_len > 0 ? build_clipped_edges(path, ctm, w, h, &ne, &y0, &y1, &left_w) : NULL;
+    if (y0 < f0) y0 = f0;
+    if (y1 > f1) y1 = f1;
     if ((!edges && !left_w) || y0 >= y1) {
         free(edges);
         free(left_w);
-        memset(clip_mask, 0, (size_t)w * (size_t)h);
+        memset(&clip_mask[(size_t)f0 * (size_t)w], 0, (size_t)(f1 - f0) * (size_t)w);
         return;
     }
 
-    if (y0 > 0) memset(clip_mask, 0, (size_t)y0 * (size_t)w);
-    if (y1 < h) memset(&clip_mask[(size_t)y1 * (size_t)w], 0, (size_t)(h - y1) * (size_t)w);
+    memset(&clip_mask[(size_t)f0 * (size_t)w], 0, (size_t)(y0 - f0) * (size_t)w);
+    memset(&clip_mask[(size_t)y1 * (size_t)w], 0, (size_t)(f1 - y1) * (size_t)w);
 
     scanline_fill_task t = {
         edges, ne, left_w, 0, even_odd, y0, y1, w,

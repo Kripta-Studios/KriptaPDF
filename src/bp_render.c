@@ -3028,7 +3028,9 @@ static void bp_recortar_mascara(bp_gstate *gs, const bp_path *path, bool even_od
         bp_rast_clip_caja(path, gs->ctm, even_odd, gs->clip_mask, w, h, gs->clip_caja, true) >= 0) {
         return;
     }
-    bp_rast_clip_path(path, gs->ctm, even_odd, gs->clip_mask, w, h);
+    bool caja = gs->clip_caja_de == gs->clip_mask;
+    bp_rast_clip_filas(path, gs->ctm, even_odd, gs->clip_mask, w, h, caja ? gs->clip_caja[1] : 0,
+                       caja ? gs->clip_caja[3] : h);
 }
 
 /* Una ruta vacía (también la de un rectángulo que el intérprete descarta por caer fuera de la página) recorta todo. */
@@ -3061,7 +3063,8 @@ static void bp_apply_pending_clip(bp_gstate *gs, const bp_path *path, int pendin
             }
             if (bp_gstate_ensure_clip_owned(gs, w, h)) {
                 if (!cx->lote) cx->lote = bp_c1_lote_crear();
-                if (cx->lote && bp_c1_abrir(cx->lote, gs, gs->clip_mask, cx->surf, cx->nt) &&
+                const int *caja = gs->clip_caja_de == gs->clip_mask ? gs->clip_caja : NULL;
+                if (cx->lote && bp_c1_abrir(cx->lote, gs, gs->clip_mask, caja, cx->surf, cx->nt) &&
                     bp_c1_meter_recorte(cx->lote, path, gs->ctm, pending_clip == 2)) {
                     return;
                 }

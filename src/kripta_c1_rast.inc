@@ -1595,7 +1595,7 @@ static void c1_recorte_k0(bp_c1_lote *l, const c1_tanda *t, const c1_op *o) {
     bp_path p;
     c1_ruta_de(t, o, &p);
     if (bp_rast_clip_caja(&p, o->ctm, o->eo, l->mask, l->w, l->h, l->caja, true) < 0) {
-        bp_rast_clip_path(&p, o->ctm, o->eo, l->mask, l->w, l->h);
+        bp_rast_clip_filas(&p, o->ctm, o->eo, l->mask, l->w, l->h, l->caja[1], l->caja[3]);
     }
 }
 
@@ -1901,7 +1901,7 @@ void bp_c1_lote_destruir(bp_c1_lote *l) {
     free(l);
 }
 
-bool bp_c1_abrir(bp_c1_lote *l, const void *dueno, uint8_t *mask, bp_surface *surf, int num_threads) {
+bool bp_c1_abrir(bp_c1_lote *l, const void *dueno, uint8_t *mask, const int caja[4], bp_surface *surf, int num_threads) {
     if (!l || !mask || !surf || !surf->rgba || surf->premul || surf->w <= 0 || surf->h <= 0) return false;
     if (l->activo) bp_c1_vaciar(l);
     if (l->tmp[0].rc && l->w != surf->w) {
@@ -1944,9 +1944,8 @@ bool bp_c1_abrir(bp_c1_lote *l, const void *dueno, uint8_t *mask, bp_surface *su
     l->nops = 0;
     l->arena_len = 0;
     l->filas_listas = false;
-    l->caja[0] = l->caja[1] = 0;
-    l->caja[2] = l->w;
-    l->caja[3] = l->h;
+    const int toda[4] = {0, 0, l->w, l->h};
+    memcpy(l->caja, caja ? caja : toda, sizeof(l->caja));
     l->activo = true;
     return true;
 }
