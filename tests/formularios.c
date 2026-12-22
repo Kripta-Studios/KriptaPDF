@@ -6,7 +6,9 @@
  *  3. Formularios de unos pocos píxeles, con fusión y máscara suave, dentro de otro grande.
  *  4. Cadenas de 20 formularios donde cada uno dibuja seis veces el siguiente, a su tamaño, algo menor, girado o mayor
  *     que la caché, y una máscara suave que se usa a sí misma: terminan (sin texturas serían 6^20 dibujos).
+ *  5. Un grupo que funde dos veces las mismas rayas de medio píxel con Difference: se funden y después se promedian.
  * Todas, iguales con 1 y con 8 hilos. Sale con 0 si todo va bien. */
+#include <math.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -112,6 +114,29 @@ int main(void) {
           "q /G0 gs 0.03 0 0 0.03 100 100 cm /H Do Q q /G1 gs 0.05 0.01 -0.01 0.05 200 300 cm /H Do Q"
           " q /G2 gs 0.021 0 0 0.033 400 300 cm /H Do Q q /G2 gs 0.7 0 0 0.7 100 100 cm /H Do Q");
     probar(&p, a, "hojas pequeñas");
+
+    /* Rayas rojas de medio píxel, dos veces en el mismo sitio con Difference: negro donde hay raya, así que cada píxel es
+     * gris medio (promediar antes de fundir da rojo: 191, 64, 64; la textura de las rayas las suaviza algo). */
+    static char rayas[8192];
+    size_t nr = (size_t)snprintf(rayas, sizeof(rayas), "1 0 0 rg ");
+    for (int i = 0; i < 200; i++) nr += (size_t)snprintf(rayas + nr, sizeof(rayas) - nr, "%d 0 0.5 200 re ", i);
+    snprintf(rayas + nr, sizeof(rayas) - nr, "f");
+    for (int giro = 0; giro < 2; giro++) {
+        empezar(&p, "/XObject << /F 6 0 R >>", giro ? "0.8 0.6 -0.6 0.8 300 200 cm /F Do" : "1 0 0 1 100 100 cm /F Do");
+        flujo(&p, GRUPO "/BBox [0 0 200 200] /Resources << >>", rayas);
+        flujo(&p, GRUPO "/BBox [0 0 200 200] /Resources << /XObject << /H 5 0 R >> /ExtGState << /D << /BM /Difference >>"
+              " >> >>", "/H Do /D gs /H Do");
+        probar(&p, a, "rayas fundidas");
+        const int cx = giro ? 320 : 200, cy = giro ? 700 - 340 : 500; /* el centro del grupo */
+        double m[3] = {0.0, 0.0, 0.0};
+        for (int y = cy - 20; y < cy + 20; y++) {
+            for (int x = cx - 20; x < cx + 20; x++) {
+                for (int c = 0; c < 3; c++) m[c] += a[(y * LADO + x) * 4 + c] / 1600.0;
+            }
+        }
+        COMPROBAR(fabs((m[0] + m[1]) / 2.0 - 127.5) < 4.0 && m[0] - m[1] < 64.0 && m[1] == m[2],
+                  "rayas fundidas (giro %d): %.1f %.1f %.1f en lugar de gris medio", giro, m[0], m[1], m[2]);
+    }
 
     static const char *const pasos[] = {"1 0 0 1 0 0", "0.98 0 0 0.98 3 3", "0.97 0.1 -0.1 0.97 9 5", "1 0 0 1 0 0"};
     static const char *const primero[] = {"1 0 0 1 0 0", "0.99 0 0 0.99 1 1", "0.99 0 0 0.99 1 1", "1.6 0 0 1.6 -99 -99"};

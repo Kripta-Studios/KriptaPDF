@@ -847,13 +847,16 @@ void *bp_fijo_sh23_preparar(bp_doc *doc, bp_arena *arena, const bp_val *sh_dict,
     return p;
 }
 
-void bp_fijo_sh23_filas(const void *pv, bp_surface *surf, int y0, int y1) {
+/* surf empieza en la columna x0 de la superficie para la que se preparó pv. */
+void bp_fijo_sh23_filas(const void *pv, bp_surface *surf, int x0, int y0, int y1) {
     const bp_fijo_sh23 *p = (const bp_fijo_sh23 *)pv;
     if (!p || p->nada || !surf || !surf->rgba || surf->w <= 0 || surf->h <= 0) return;
     if (y0 < 0) y0 = 0;
     if (y1 > surf->h) y1 = surf->h;
     if (y0 >= y1) return;
     bp_sh23_job j = p->job;
+    j.inv_ctm.e += j.inv_ctm.a * (double)x0;
+    j.inv_ctm.f += j.inv_ctm.b * (double)x0;
     j.surf = surf;
     j.y0 = y0;
     j.y1 = y1;

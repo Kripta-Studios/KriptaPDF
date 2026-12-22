@@ -181,22 +181,11 @@ static bool bp_ld_meter_formulario(bp_bg1_lienzo *ld, bp_doc *doc, bp_arena *are
     bp_bg1_ld = ld_antes;
     bool hecho = R->capturado;
     if (!hecho && R->ok && R->nsh == 0) {
-        size_t propias = 0; /* texturas que K0 liberaría al componer */
-        for (int i = 0; i < R->nlum; i++) {
-            const bp_fj_op *m = &R->lums[i].mask;
-            if (m->own_f) propias += (size_t)m->tex.w * (size_t)m->tex.h * 4u * sizeof(float);
-            if (m->own_u8) propias += (size_t)m->tex.w * (size_t)m->tex.h * 4u;
-        }
-        for (int i = 0; i < R->nops; i++) {
-            size_t npx = (size_t)R->ops[i].tex.w * (size_t)R->ops[i].tex.h;
-            if (R->ops[i].own_f) propias += npx * 4u * sizeof(float);
-            if (R->ops[i].own_u8) propias += npx * 4u;
-        }
         if (R->nops == 0) {
             hecho = true; /* K0 no compone nada */
         } else {
             bp_bg1_item *it = bp_bg1_hueco(ld);
-            if (it && bp_ld_cabe(ld, propias)) {
+            if (it && bp_ld_cabe(ld, bp_fj_rec_propias(R)) /* las que K0 liberaría al componer */) {
                 it->tipo = BP_LD_FORMULARIO;
                 it->u.formulario = R;
                 it->y0 = INT_MAX;

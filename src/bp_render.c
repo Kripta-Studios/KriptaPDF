@@ -395,8 +395,8 @@ static bool bp_gstate_ensure_clip_owned(bp_gstate *gs, int w, int h) {
 static int bp_tex_lado(double dim, int tope) {
     if (tope < 64) tope = 64;
     int b = 64;
-    for (int k = 1; (double)b + 0.5 < dim && b < 1024; k++) b = (int)ceil(64.0 * pow(2.0, (double)k / 4.0));
-    if (dim > 1024.5) b = dim < (double)tope ? (int)ceil(dim) : tope;
+    for (int k = 1; (double)b + 0.5 < dim && b < 2048; k++) b = (int)ceil(64.0 * pow(2.0, (double)k / 4.0));
+    if (dim > 2048.5) b = dim < (double)tope ? (int)ceil(dim) : tope;
     return b > tope ? tope : b;
 }
 
@@ -418,11 +418,21 @@ static uint8_t *bp_form_cache_lookup(bp_doc *doc, int obj_num, int cw, int ch, f
     return NULL;
 }
 
-#define BP_FORM_CACHE_MAX_ENTRY_BYTES (4u * 1024u * 1024u)
+#define BP_FORM_CACHE_MAX_ENTRY_BYTES (16u * 1024u * 1024u)
 #define BP_FORM_CACHE_MAX_TOTAL_BYTES (32u * 1024u * 1024u)
 #define BP_FORM_CACHE_ENTRADAS 512 /* se busca una a una */
 /* Muestras por píxel de la página, en cada eje, con que se dibuja la textura de un formulario. */
 #define BP_FORM_MUESTRAS 2.0
+/* Los grupos cuyo contenido funde otros formularios, colocados sobre la página, se componen a BP_FORM_SOBRE muestras por
+ * píxel en cada eje y después se promedian (bp_fj_sobremuestrear): las fusiones no son lineales, así que fundir las medias
+ * de cada píxel no da la media de lo fundido. Las texturas que se colocan ahí llevan BP_FORM_HOLGURA texels por muestra
+ * (con uno justo, la muestra bilineal de una copia girada suaviza), hasta BP_FORM_SOBRE_LADO de lado. */
+#define BP_FORM_SOBRE 4
+#define BP_FORM_HOLGURA 1.25
+#define BP_FORM_SOBRE_LADO 2048.0
+/* Trabajo de los grupos sobremuestreados de una página (sus muestras y las que componen sus copias); el que lo pase, y
+ * los siguientes, se dibujan sin sobremuestrear. */
+#define BP_FORM_SOBRE_PAGINA (128.0 * 1024.0 * 1024.0)
 
 static void bp_form_cache_soltar(bp_doc *doc, const uint8_t *rgba) {
     pthread_mutex_lock(&doc->cache_mu);
@@ -689,7 +699,9 @@ static void bp_caja_formulario(bp_doc *doc, bp_arena *arena, const bp_val *form_
  * composiciones: hijos directos del contenido que se graba (profundidad depth) y su máscara suave. */
 #define BP_FJ_FILAS 16
 #define BP_FJ_TAREAS 16
-#define BP_FJ_FLOATS 9u /* por píxel de una tesela: su superficie, la de la máscara y la luminancia */
+/* Lo grabado se queda con sus texturas hasta componerlas; pasado este tope se descarta y cada una se compone y se libera
+ * antes de dibujar la siguiente. */
+#define BP_FJ_PROPIAS_MAX ((size_t)256u * 1024u * 1024u)
 typedef struct bp_fj_op {
     bp_surface tex;
     bool own_f, own_u8, ident; /* own_u8 false: tex.rgba8_direct es de la caché, en uso hasta bp_fj_op_liberar */
@@ -698,6 +710,7 @@ typedef struct bp_fj_op {
     bp_blend_mode bm;
     int lum;
     int x0, y0, x1, y1; /* píxeles a los que llega (bp_fj_op_caja) */
+    struct bp_fj_sobre *sobre; /* en lugar de tex: el contenido de un formulario, sobremuestreado, o NULL */
 } bp_fj_op;
 typedef struct bp_fj_lum {
     void *token;
@@ -708,6 +721,8 @@ typedef struct bp_fj_lum {
     bool has_mask_op, is_alpha, has_bc, has_lut;
     float bc[3];
     float lut[256];
+    bool recortado;     /* 1: recorte a la /BBox del formulario, si no es la superficie */
+    bp_recorte recorte;
 } bp_fj_lum;
 typedef struct bp_fj_rec {
     int depth, modo, motivo; /* modo 1: máscara (una sola composición); motivo: por qué se descarta */
@@ -716,6 +731,9 @@ typedef struct bp_fj_rec {
     bp_fj_op *ops;
     bp_fj_lum *lums;
     void **sh;       /* modo 2: sombreados preparados (bp_fijo_sh23_preparar) */
+    size_t propias;  /* bytes de las texturas que no son de la caché, hasta BP_FJ_PROPIAS_MAX */
+    double area, area_max; /* píxeles que componen ops sobre ancho × alto: si area_max > 0, hasta area_max */
+    int ancho, alto;
     /* LD1: grabación de un Do para la lista de dibujo de BG1 (bp_ld_meter_formulario). En la ruta ajustada,
      * capturar convierte el formulario en un lienzo hijo de lienzo (bp_ld_capturar_grupo); capturado: hecho. */
     struct bp_bg1_lienzo *lienzo;
@@ -724,6 +742,13 @@ typedef struct bp_fj_rec {
                      float alpha, bp_blend_mode bm, int num_threads, int depth);
     bool capturado;
 } bp_fj_rec;
+/* Un formulario colocado sobre la página cuyo contenido son composiciones de otros (bp_fj_sobremuestrear): su caja
+ * x0, y0, w, h en píxeles del destino, y su contenido grabado para una superficie de w·s × h·s muestras. */
+typedef struct bp_fj_sobre {
+    bp_fj_rec R;
+    int s, x0, y0, w, h;
+    bp_recorte recorte; /* la /BBox, en muestras */
+} bp_fj_sobre;
 static __thread bp_fj_rec *bp_fj_r;
 /* grabaciones en curso en todo el proceso: los ganchos miran esto (lectura simple) antes que la variable del hilo */
 static int bp_fj_activos;
@@ -748,12 +773,20 @@ static float *bp_fj_mascara(bp_doc *doc, bp_arena *arena, bp_func_cache *fc, bp_
                             const float bc_rgb[3], const bp_surface *surf, int num_threads, int depth);
 static uint8_t *bp_fj_franjas(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, const bp_val *form_res,
                               bp_mat f_base, int cw, int ch, float muestras, int num_threads, int depth);
+static bool bp_fj_sobremuestrear(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, const bp_val *form_res,
+                                 bp_mat form_ctm, const double caja[4], const int px[4], int num_threads, int depth,
+                                 bp_fj_op *o);
+static void bp_fj_op_meter(bp_doc *doc, bp_fj_rec *R, bp_fj_op o, const float *eff_lum);
+static void bp_fj_op_pintar(bp_surface *surf, bp_fj_op *o, const float *lum, int num_threads);
+static void bp_fj_op_liberar(bp_doc *doc, bp_fj_op *o);
 static void bp_fj_sombra(bp_doc *doc, bp_arena *arena, bp_fj_rec *R, const bp_val *sh_dict, int sh_type, bp_mat ctm,
                          const bp_val *smask_dict, const uint8_t *clip_mask, float alpha, bp_blend_mode bm);
 static float *bp_fj_mascara_alineada(bp_doc *doc, bp_arena *arena, bp_func_cache *fc, bp_fj_rec *R,
                                      const bp_val *smask_dict, const uint8_t *fdata, size_t flen,
-                                     const bp_val *fres, bp_mat form_ctm, const uint8_t *clip_mask, bool is_alpha,
+                                     const bp_val *fres, bp_mat form_ctm, const bp_recorte *recorte,
+                                     const uint8_t *clip_mask, bool is_alpha,
                                      const bp_surface *surf, int num_threads, int depth);
+static int bp_fj_solo_ops(bp_doc *doc, bp_arena *arena, const uint8_t *d, size_t n, const bp_val *res, bool sombras);
 #endif
 
 /* Máscara de composición de un formulario con recorte: smask_lum × clip_mask (o solo el recorte) en
@@ -805,6 +838,7 @@ static _Thread_local int bp_form_n_directos;
  * página; después, por la textura más grande que quepa. */
 #define BP_FORM_REPETICIONES 256
 static _Thread_local int bp_form_n_repetidos;
+static _Thread_local double bp_form_trabajo; /* de los grupos sobremuestreados de la página (BP_FORM_SOBRE_PAGINA) */
 
 /* Los recursos de la página en curso son de un nodo del árbol de páginas, no suyos: sus formularios (un marco, un
  * membrete) los dibujan más páginas, y los de tamaño de página sí pasan por la caché, que los guarda para la
@@ -877,6 +911,7 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
 
 #if defined(KRIPTA_FIJO_FRANJAS)
     if (bp_fj_sin_pixeles(surf, bp_fj_r && bp_fj_r->depth == depth, 13)) return; /* solo se graba a su profundidad */
+    if (BP_FJ_HAY() && bp_fj_r && bp_fj_r->depth == depth && !bp_fj_r->ok) return; /* ya descartada */
     if (BP_FJ_HAY() && bp_fj_r && bp_fj_r->depth == depth && (clip_mask || grupo)) { bp_fj_r->ok = false; bp_fj_r->motivo = 1; return; } /* FRANJAS: con recorte o con un grupo no aislado o knockout, K0 */
 #endif
     /* Con recorte, la máscara del compositor es smask_lum × clip_mask (bp_form_lum_caja). */
@@ -916,18 +951,52 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
      * cabe en el tramo de la caché, se dibuja directo, a la densidad de la superficie y sin remuestrear; también si es
      * del tamaño de la página y solo suyo, que una textura de 8 bits redondearía dos veces. Eso, la primera vez en la página: las
      * siguientes, por una textura con las muestras que quepan (en una cadena de formularios así, cada nivel puede
-     * dibujar varias veces el siguiente, y sin textura el trabajo crece en exponencial). */
+     * dibujar varias veces el siguiente, y sin textura el trabajo crece en exponencial).
+     * Antes que nada, si funde otros formularios, sobremuestreado (en_sobre: esto es uno de esos otros). */
     const int obj_num = form_stm->u.stream.obj_num;
-    const bool del_tamano = fabs(edge_w - (double)surf->w) <= 1.5 && fabs(edge_h - (double)surf->h) <= 1.5;
     const double dens = surf->muestras > 0.0f ? (double)surf->muestras : 1.0;
-    const double sobre = dens < BP_FORM_MUESTRAS && !del_tamano ? BP_FORM_MUESTRAS / dens : 1.0;
+    const bool en_sobre = dens > BP_FORM_MUESTRAS;
+    /* La textura de uno de esos otros, si pasa del tope de las demás, lleva más de 2 · BP_FORM_MUESTRAS por píxel: lo que
+     * se coloca en ella tiene las que hacen falta con el tope de siempre. */
+    const bool en_grande = surf->muestras > 0.0f && !en_sobre && max_dim > 1024;
+    const bool del_tamano = !en_sobre && !en_grande && fabs(edge_w - (double)surf->w) <= 1.5 && fabs(edge_h - (double)surf->h) <= 1.5;
+    if (en_sobre) cache_tier_max = BP_FORM_SOBRE_LADO + 0.5;
+    const double sobre = en_sobre ? BP_FORM_HOLGURA
+                         : dens < BP_FORM_MUESTRAS && !del_tamano ? BP_FORM_MUESTRAS / dens : 1.0;
     const double mayor = fmax(edge_w, edge_h);
+    const double minimo = en_sobre ? 1.0 : sobre; /* la holgura, si cabe */
     const bool is_full_identity = del_tamano && (size_t)surf->w * (size_t)surf->h <= 512u * 512u;
-    const bool conviene_directo = mayor * sobre > cache_tier_max ||
+    const bool conviene_directo = (mayor * minimo > cache_tier_max && !en_grande) ||
                                   (del_tamano && !(surf->muestras > 0.0f) && !bp_form_de_varias);
-    const bool sin_textura = (mayor > cache_tier_max && !is_full_identity) || mayor > (double)max_dim + 1.5 ||
-                             tight_crop_to_surf;
-    const bool acotada = sin_textura && bp_form_n_repetidos >= BP_FORM_REPETICIONES;
+#if defined(KRIPTA_FIJO_FRANJAS)
+    if (!(surf->muestras > 0.0f) && allow_cache && obj_num > 0 && !bp_form_ya_directo(obj_num)) {
+        const double caja[4] = {bx0, by0, bx1, by1};
+        const int px[4] = {(int)floor(bp_clampd(sx0, 0.0, surf->w)), (int)floor(bp_clampd(sy0, 0.0, surf->h)),
+                           (int)ceil(bp_clampd(sx1, 0.0, surf->w)), (int)ceil(bp_clampd(sy1, 0.0, surf->h))};
+        bp_fj_op o;
+        if (bp_fj_sobremuestrear(doc, arena, form_stm, form_res, form_ctm, caja, px, num_threads, depth, &o)) {
+            o.alpha = alpha;
+            o.bm = bm;
+            if (BP_FJ_HAY() && bp_fj_r && bp_fj_r->depth == depth) {
+                bp_fj_op_meter(doc, bp_fj_r, o, eff_lum);
+                return;
+            }
+            if (clip_mask) {
+                combined_lum = bp_form_lum_caja(smask_lum, clip_mask, surf->w, surf->h, px[0], px[1], px[2], px[3],
+                                                num_threads);
+                if (combined_lum) eff_lum = combined_lum;
+            }
+            bp_fj_op_pintar(surf, &o, eff_lum, num_threads);
+            bp_fj_op_liberar(doc, &o);
+            free(combined_lum);
+            return;
+        }
+        if (!conviene_directo) bp_form_marcar_directo(obj_num); /* irá siempre por su textura: no se vuelve a intentar */
+    }
+#endif
+    const bool sin_textura = (mayor > cache_tier_max && !is_full_identity && !en_grande) ||
+                             mayor > (double)max_dim + 1.5 || tight_crop_to_surf;
+    const bool acotada = sin_textura && !en_sobre && bp_form_n_repetidos >= BP_FORM_REPETICIONES;
     if ((sin_textura && !acotada) || (conviene_directo && !bp_form_ya_directo(obj_num))) {
         int ix0 = (int)floor(bp_clampd(sx0, -2.0, surf->w + 2.0)) - 1;
         int iy0 = (int)floor(bp_clampd(sy0, -2.0, surf->h + 2.0)) - 1;
@@ -999,9 +1068,9 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
             B = (int)ceil(major);
             if (B > max_dim) B = max_dim;
         } else {
-            B = bp_tex_lado(major * sobre, sobre > 1.0 || acotada ? (int)cache_tier_max : max_dim);
+            B = bp_tex_lado(major * sobre, sobre > 1.0 || en_grande || acotada ? (int)cache_tier_max : max_dim);
         }
-        mtex = dens * (double)B / major;
+        mtex = en_grande ? dens : dens * (double)B / major;
         if (edge_w >= edge_h) {
             cw = B;
             ch = (int)(B * (edge_h / edge_w) + 0.5);
@@ -1382,7 +1451,7 @@ static float *bp_render_smask_lum_g(bp_doc *doc, bp_arena *arena, bp_func_cache 
                     if (!lum && !tight_sm && BP_FJ_HAY() && bp_fj_r && bp_fj_r->depth == depth && bp_fj_r->modo == 0) {
                         /* FRANJAS: se graba la máscara alineada (sus sombreados) */
                         float *fj_l = bp_fj_mascara_alineada(doc, arena, fc, bp_fj_r, smask_dict, fdata, flen, fres, form_ctm,
-                                                             clip_mask, is_alpha, surf, num_threads, depth);
+                                                             NULL, clip_mask, is_alpha, surf, num_threads, depth);
                         free(fdata);
                         return fj_l;
                     }
@@ -1422,6 +1491,27 @@ static float *bp_render_smask_lum_g(bp_doc *doc, bp_arena *arena, bp_func_cache 
                     free(fdata);
                 }
             }
+#if defined(KRIPTA_FIJO_FRANJAS)
+            else if (surf->muestras > BP_FORM_MUESTRAS && BP_FJ_HAY() && bp_fj_r && bp_fj_r->depth == depth &&
+                     bp_fj_r->modo == 0 && g_stm->u.stream.data_len <= 4096u) {
+                /* FRANJAS: en una superficie sobremuestreada, una máscara hecha solo de sombreados se graba igual que
+                 * la alineada con cualquier matriz, recortada a su /BBox: no hay textura que remuestrear. */
+                const bp_val *fres = bp_dict_get_resolved(doc, arena, fdict, "Resources");
+                if (!fres || fres->type != BP_VAL_DICT) fres = parent_res;
+                size_t flen = 0;
+                uint8_t *fdata = bp_decode_stream(doc, arena, g_stm, &flen);
+                const double cb[4] = {bx0, by0, bx1, by1};
+                bp_recorte rec;
+                if (fdata && flen > 0 && bp_fj_solo_ops(doc, arena, fdata, flen, fres, true) > 0 &&
+                    bp_recorte_de(cb, form_ctm, &rec)) {
+                    lum = bp_fj_mascara_alineada(doc, arena, fc, bp_fj_r, smask_dict, fdata, flen, fres, form_ctm, &rec,
+                                                 clip_mask, is_alpha, surf, num_threads, depth);
+                    free(fdata);
+                    return lum;
+                }
+                free(fdata);
+            }
+#endif
         }
     }
 
@@ -3974,7 +4064,10 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
     if (!doc || !surf || !surf->rgba) return -1;
     if (depth >= 48) return 0;
     if (!cr && (!stream_data || stream_len == 0)) return 0;
-    if (depth == 0) bp_form_n_directos = bp_form_n_repetidos = 0;
+    if (depth == 0) {
+        bp_form_n_directos = bp_form_n_repetidos = 0;
+        bp_form_trabajo = 0.0;
+    }
 
     bp_gstate gs_stack[BP_MAX_GSTATE];
     int gs_top = 0;

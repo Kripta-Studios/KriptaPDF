@@ -452,6 +452,7 @@ static inline void bp_caja_tramo(size_t n, int w, const int caja[4], int y, size
 typedef struct bp_recorte {
     double nx[4], ny[4], d[4];
 } bp_recorte;
+bool bp_recorte_de(const double caja[4], bp_mat m, bp_recorte *r);
 bool bp_recorte_de_caja(const double caja[4], bp_mat m, bp_recorte *r);
 void bp_recorte_columnas(const bp_recorte *r, int y0, int y1, int *x0, int *x1);
 void bp_recorte_filas(bp_surface *s, const bp_recorte *r, int x0, int x1, int y0, int y1);
@@ -1021,10 +1022,12 @@ int bp_exec_content_stream(bp_doc *doc, bp_arena *arena,
 #endif
 #if defined(KRIPTA_FIJO_FRANJAS) /* FRANJAS: filas de las composiciones de K0; ver src/bp_rast.c */
 void *bp_fijo_sh23_preparar(bp_doc *doc, bp_arena *arena, const bp_val *sh_dict, bp_mat ctm, float alpha, bp_blend_mode bm);
-void bp_fijo_sh23_filas(const void *p, bp_surface *surf, int y0, int y1);
+void bp_fijo_sh23_filas(const void *p, bp_surface *surf, int x0, int y0, int y1);
 void bp_fijo_sh23_liberar(void *p);
 void bp_fijo_comp_affine_filas(bp_surface *dst, const bp_surface *src, bp_mat src_to_dst,
                                const float *smask_lum, float alpha, bp_blend_mode bm, int r0, int r1);
+void bp_componer_media(bp_surface *dst, const float *src, int sw, int s, int dx0, int y, int x0, int x1,
+                       const float *smask_lum, float alpha, bp_blend_mode bm);
 void bp_fijo_comp_surf_filas(bp_surface *dst, const bp_surface *src, const float *smask_lum,
                              float group_alpha, bp_blend_mode bm, int r0, int r1);
 #endif

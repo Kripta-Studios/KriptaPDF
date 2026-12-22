@@ -922,11 +922,8 @@ void bp_composite_surface(bp_surface *dst, const bp_surface *src, const float *s
     bp_composite_surface_offset(dst, src, 0, 0, smask_lum, group_alpha, bm, num_threads);
 }
 
-/* El recorte a caja (x0, y0, x1, y1) por la matriz m. false si m deja la caja con los ejes de la superficie (la recorta
- * quien elige sus píxeles) o la degenera. */
-bool bp_recorte_de_caja(const double caja[4], bp_mat m, bp_recorte *r) {
-    const double eps = 1e-9 * (fabs(m.a) + fabs(m.b) + fabs(m.c) + fabs(m.d));
-    if ((fabs(m.b) <= eps && fabs(m.c) <= eps) || (fabs(m.a) <= eps && fabs(m.d) <= eps)) return false;
+/* El recorte a caja (x0, y0, x1, y1) por la matriz m. false si m la degenera. */
+bool bp_recorte_de(const double caja[4], bp_mat m, bp_recorte *r) {
     bp_mat inv;
     if (!bp_mat_invert(m, &inv)) return false;
     /* En la caja, x = inv.a·X + inv.c·Y + inv.e e y = inv.b·X + inv.d·Y + inv.f; x - x0 entre el módulo de su
@@ -941,6 +938,13 @@ bool bp_recorte_de_caja(const double caja[4], bp_mat m, bp_recorte *r) {
         r->d[i] = l * ((en_x ? inv.e : inv.f) - caja[i]);
     }
     return true;
+}
+
+/* Lo mismo, y false también si m deja la caja con los ejes de la superficie: la recorta quien elige sus píxeles. */
+bool bp_recorte_de_caja(const double caja[4], bp_mat m, bp_recorte *r) {
+    const double eps = 1e-9 * (fabs(m.a) + fabs(m.b) + fabs(m.c) + fabs(m.d));
+    if ((fabs(m.b) <= eps && fabs(m.c) <= eps) || (fabs(m.a) <= eps && fabs(m.d) <= eps)) return false;
+    return bp_recorte_de(caja, m, r);
 }
 
 /* Columnas [*a, *b) de la fila y cuyo centro queda a más de dist píxeles hacia dentro de los cuatro lados de r;
@@ -1119,11 +1123,12 @@ static int bp_tex_muestras(double r) {
  * Cada nivel de la pirámide promedia 2 × 2 texels y su bilineal ensancha el filtro un texel del nivel: solo se sube
  * de nivel mientras la huella mide 4 texels o más, y queda entre 2 y 4 (de 2 a 4 muestras por eje). Solo dentro de
  * una textura sobremuestreada (dst->muestras > 1): sobre la página, la muestra única de siempre, que no suma otro
- * filtro al de la textura. */
+ * filtro al de la textura. En un grupo que se va a promediar (más de 2 muestras por píxel, bp_componer_media) también
+ * basta la única mientras la huella mide menos de 2 texels: la media de sus muestras ya cubre los texels de en medio. */
 static bp_reduccion bp_tex_reduccion(const bp_surface *dst, const bp_surface *src, bp_mat m) {
     bp_reduccion q = {0, 1, 1};
     double rx = hypot(m.a, m.b), ry = hypot(m.c, m.d);
-    if (!(dst->muestras > 1.0f)) return q;
+    if (!(dst->muestras > 1.0f) || (dst->muestras > 2.0f && rx < 2.0 && ry < 2.0)) return q;
     if (!(rx > 1.0 || ry > 1.0) || !(rx < 1e9 && ry < 1e9)) return q;
     if (!src->rgba && src->premul && bp_tex_con_piramide(src->w, src->h)) {
         int w = src->w, h = src->h;
@@ -1590,6 +1595,60 @@ void bp_fijo_comp_affine_filas(bp_surface *dst, const bp_surface *src, bp_mat sr
     if (y0 >= y1) return;
     comp_affine_task t = {dst, src, dst_to_src, smask_lum, alpha, bm, x0, x1, y0, y1};
     comp_affine_worker(&t);
+}
+
+/* La fila y de dst: el píxel dx0 + x (x en [x0, x1)) se compone con la media, ponderada por el alfa, de las s × s
+ * muestras (x·s + i, j) de src, que tiene s filas de sw muestras RGBA sin premultiplicar. */
+void bp_componer_media(bp_surface *dst, const float *src, int sw, int s, int dx0, int y, int x0, int x1,
+                       const float *smask_lum, float alpha, bp_blend_mode bm) {
+    const float norma = 1.0f / (float)(s * s);
+    const size_t fila = (size_t)y * (size_t)dst->w + (size_t)dx0;
+    int x = x0;
+#if defined(KRIPTA_Q1_TEXBIL) && defined(__aarch64__)
+    if (s == 4 && !dst->premul && comp4_admite(bm)) {
+        const float32x4_t uno = vdupq_n_f32(1.0f);
+        for (; x < x1; x += 4) {
+            const int n = x1 - x < 4 ? x1 - x : 4;
+            float32x4_t m[4][4]; /* m[canal][píxel]: la suma por columnas de sus cuatro filas */
+            for (int k = 0; k < 4; k++) {
+                for (int c = 0; c < 4; c++) m[c][k] = vdupq_n_f32(0.0f);
+                for (int j = 0; k < n && j < 4; j++) {
+                    const float32x4x4_t p = vld4q_f32(src + ((size_t)j * (size_t)sw + (size_t)(x + k) * 4u) * 4u);
+                    for (int c = 0; c < 3; c++) m[c][k] = vfmaq_f32(m[c][k], p.val[c], p.val[3]);
+                    m[3][k] = m[3][k] + p.val[3];
+                }
+            }
+            float32x4_t t[4];
+            for (int c = 0; c < 4; c++) t[c] = vpaddq_f32(vpaddq_f32(m[c][0], m[c][1]), vpaddq_f32(m[c][2], m[c][3]));
+            const uint32x4_t hay = vcgtq_f32(t[3], vdupq_n_f32(1e-7f));
+            if (!vmaxvq_u32(hay)) continue;
+            const float32x4_t inv = 1.0f / vbslq_f32(hay, t[3], uno);
+            const float32x4_t col[3] = {comp4_01(t[0] * inv), comp4_01(t[1] * inv), comp4_01(t[2] * inv)};
+            float32x4_t sa = vminq_f32(vbslq_f32(hay, t[3], vdupq_n_f32(0.0f)) * norma, uno) * alpha;
+            if (smask_lum) sa = sa * comp4_01(comp4_leer(smask_lum + fila + (size_t)x, n));
+            comp4_px_n(&dst->rgba[(fila + (size_t)x) * 4u], n, col, sa, bm);
+        }
+        return;
+    }
+#endif
+    for (; x < x1; x++) {
+        float c[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+        for (int j = 0; j < s; j++) {
+            const float *p = src + ((size_t)j * (size_t)sw + (size_t)x * (size_t)s) * 4u;
+            for (int i = 0; i < s; i++, p += 4) {
+                c[0] += p[0] * p[3];
+                c[1] += p[1] * p[3];
+                c[2] += p[2] * p[3];
+                c[3] += p[3];
+            }
+        }
+        if (c[3] <= 1e-7f) continue;
+        const float inv = 1.0f / c[3];
+        float sa = c[3] * norma * alpha;
+        if (smask_lum) sa *= bp_clampf(smask_lum[fila + (size_t)x], 0.0f, 1.0f);
+        bp_composite_pixel(dst, (int)(fila + (size_t)x), bp_clampf(c[0] * inv, 0.0f, 1.0f),
+                           bp_clampf(c[1] * inv, 0.0f, 1.0f), bp_clampf(c[2] * inv, 0.0f, 1.0f), sa, bm);
+    }
 }
 
 void bp_fijo_comp_surf_filas(bp_surface *dst, const bp_surface *src, const float *smask_lum,

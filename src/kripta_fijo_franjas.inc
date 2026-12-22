@@ -23,7 +23,7 @@
 #ifndef BP_FIJO_FRANJAS_INC
 #define BP_FIJO_FRANJAS_INC
 
-static bool bp_fj_solo_ops(bp_doc *doc, bp_arena *arena, const uint8_t *d, size_t n, const bp_val *res, bool sombras);
+static int bp_fj_solo_ops(bp_doc *doc, bp_arena *arena, const uint8_t *d, size_t n, const bp_val *res, bool sombras);
 
 static bool bp_fj_crecer(void **p, int *cap, int n, size_t tam) {
     if (n < *cap) return true;
@@ -35,7 +35,15 @@ static bool bp_fj_crecer(void **p, int *cap, int n, size_t tam) {
     return true;
 }
 
+static void bp_fj_rec_liberar(bp_doc *doc, bp_fj_rec *R);
+
 static void bp_fj_op_liberar(bp_doc *doc, bp_fj_op *o) {
+    if (o->sobre) {
+        bp_fj_rec_liberar(doc, &o->sobre->R);
+        free(o->sobre);
+        o->sobre = NULL;
+        return;
+    }
     if (o->own_f) free(o->tex.rgba);
     if (o->own_u8) free(o->tex.rgba8_direct);
     else if (o->tex.rgba8_direct) bp_form_cache_soltar(doc, o->tex.rgba8_direct);
@@ -77,6 +85,20 @@ static void bp_fj_op_caja(bp_fj_op *o) {
     }
 }
 
+/* Bytes de las texturas propias (no de la caché) de lo grabado en R. */
+static size_t bp_fj_rec_propias(const bp_fj_rec *R);
+static size_t bp_fj_op_propias(const bp_fj_op *o) {
+    if (o->sobre) return bp_fj_rec_propias(&o->sobre->R);
+    const size_t npx = (size_t)o->tex.w * (size_t)o->tex.h;
+    return (o->own_f ? npx * 4u * sizeof(float) : 0u) + (o->own_u8 ? npx * 4u : 0u);
+}
+static size_t bp_fj_rec_propias(const bp_fj_rec *R) {
+    size_t n = 0;
+    for (int i = 0; i < R->nops; i++) n += bp_fj_op_propias(&R->ops[i]);
+    for (int i = 0; i < R->nlum; i++) n += bp_fj_op_propias(&R->lums[i].mask);
+    return n;
+}
+
 /* Desde bp_render_form_xobject_ex, en lugar de componer (hijo directo del contenido que se graba). */
 static void bp_fj_grabar(bp_doc *doc, bp_fj_rec *R, int cw, int ch, float *temp_f32, bool is_premul,
                          uint8_t *cached_u8, bool owns_u8, bool is_identity, bp_mat src_to_dst,
@@ -90,13 +112,30 @@ static void bp_fj_grabar(bp_doc *doc, bp_fj_rec *R, int cw, int ch, float *temp_
     o.s2d = src_to_dst;
     o.alpha = alpha;
     o.bm = bm;
-    o.lum = -1;
     bp_fj_op_caja(&o);
+    bp_fj_op_meter(doc, R, o, eff_lum);
+}
+
+/* Añade a R la composición o (que pasa a ser suya) con la máscara de ficha eff_lum. */
+static void bp_fj_op_meter(bp_doc *doc, bp_fj_rec *R, bp_fj_op o, const float *eff_lum) {
+    o.lum = -1;
     if (eff_lum) {
         for (int i = R->nlum - 1; i >= 0; i--) {
             if (R->lums[i].token == (const void *)eff_lum) { o.lum = i; break; }
         }
         if (o.lum < 0) { R->ok = false; R->motivo = 3; } /* luminancia de otra ruta */
+    }
+    R->propias += bp_fj_op_propias(&o);
+    if (R->propias > BP_FJ_PROPIAS_MAX) { R->ok = false; R->motivo = 14; }
+    if (R->area_max > 0.0) {
+        /* lo que cubre la textura y, si lleva una máscara de la rama general, las filas enteras de esta */
+        R->area += fabs(o.s2d.a * o.s2d.d - o.s2d.b * o.s2d.c) * (double)o.tex.w * (double)o.tex.h;
+        if (o.lum >= 0) {
+            const bp_fj_lum *L = &R->lums[o.lum];
+            const int y0 = o.y0 > 0 ? o.y0 : 0, y1 = o.y1 < R->alto ? o.y1 : R->alto;
+            if (y1 > y0) R->area += (double)(y1 - y0) * (double)R->ancho * (double)(L->tipo == 1 ? L->nsh : 1);
+        }
+        if (!(R->area <= R->area_max)) { R->ok = false; R->motivo = 15; }
     }
     if (R->modo == 1 && (R->nops >= 1 || eff_lum)) { R->ok = false; R->motivo = 4; }
     if (!bp_fj_crecer((void **)&R->ops, &R->cap_ops, R->nops, sizeof(bp_fj_op))) {
@@ -194,7 +233,8 @@ static void bp_fj_sombra(bp_doc *doc, bp_arena *arena, bp_fj_rec *R, const bp_va
  * contenido (solo q Q cm sh) se graba como sombreados preparados; la luminancia se hará por filas. */
 static float *bp_fj_mascara_alineada(bp_doc *doc, bp_arena *arena, bp_func_cache *fc, bp_fj_rec *R,
                                      const bp_val *smask_dict, const uint8_t *fdata, size_t flen,
-                                     const bp_val *fres, bp_mat form_ctm, const uint8_t *clip_mask, bool is_alpha,
+                                     const bp_val *fres, bp_mat form_ctm, const bp_recorte *recorte,
+                                     const uint8_t *clip_mask, bool is_alpha,
                                      const bp_surface *surf, int num_threads, int depth) {
     if (clip_mask || !fdata || flen == 0 || !bp_fj_solo_ops(doc, arena, fdata, flen, fres, true) ||
         !bp_fj_crecer((void **)&R->lums, &R->cap_lum, R->nlum, sizeof(bp_fj_lum))) {
@@ -229,6 +269,8 @@ static float *bp_fj_mascara_alineada(bp_doc *doc, bp_arena *arena, bp_func_cache
     R3.nsh = 0;
     bp_fj_rec_liberar(doc, &R3);
     L->is_alpha = is_alpha;
+    L->recortado = recorte != NULL;
+    if (recorte) L->recorte = *recorte;
     bp_val *tr_val = bp_dict_get_resolved(doc, arena, smask_dict, "TR");
     if (tr_val && !bp_val_is_name(tr_val, "Identity")) {
         bp_ps_func *tfn = bp_func_cache_get(fc, doc, arena, tr_val);
@@ -255,8 +297,8 @@ static float *bp_fj_mascara_alineada(bp_doc *doc, bp_arena *arena, bp_func_cache
 }
 
 /* Contenido hecho solo de nombres, números y los operadores q Q cm, más gs y Do de formularios (sombras = false) o
- * sh (sombras = true). */
-static bool bp_fj_solo_ops(bp_doc *doc, bp_arena *arena, const uint8_t *d, size_t n, const bp_val *res, bool sombras) {
+ * sh (sombras = true): cuántos de estos, o 0 si hay algo más. */
+static int bp_fj_solo_ops(bp_doc *doc, bp_arena *arena, const uint8_t *d, size_t n, const bp_val *res, bool sombras) {
     bp_val *xd = (!sombras && res && res->type == BP_VAL_DICT) ? bp_dict_get_resolved(doc, arena, res, "XObject") : NULL;
     size_t p = 0;
     char nombre[128];
@@ -270,15 +312,15 @@ static bool bp_fj_solo_ops(bp_doc *doc, bp_arena *arena, const uint8_t *d, size_
         if (c == '/') {
             s0 = ++p;
             while (p < n && d[p] > 32 && !strchr("/[]()<>{}%", d[p])) p++;
-            if (bp_nombre_pdf(d + s0, p - s0, nombre, sizeof(nombre)) <= 0) return false;
+            if (bp_nombre_pdf(d + s0, p - s0, nombre, sizeof(nombre)) <= 0) return 0;
             continue;
         }
         if ((c >= '0' && c <= '9') || c == '+' || c == '-' || c == '.') {
             while (p < n && ((d[p] >= '0' && d[p] <= '9') || d[p] == '+' || d[p] == '-' || d[p] == '.')) p++;
-            if (p < n && d[p] > 32 && !strchr("/[]()<>{}%", d[p])) return false;
+            if (p < n && d[p] > 32 && !strchr("/[]()<>{}%", d[p])) return 0;
             continue;
         }
-        if (strchr("[]()<>{}", c)) return false;
+        if (strchr("[]()<>{}", c)) return 0;
         s0 = p;
         while (p < n && d[p] > 32 && !strchr("/[]()<>{}%", d[p])) p++;
         size_t l = p - s0;
@@ -286,19 +328,19 @@ static bool bp_fj_solo_ops(bp_doc *doc, bp_arena *arena, const uint8_t *d, size_
         if (l == 2 && d[s0] == 'c' && d[s0 + 1] == 'm') continue;
         if (sombras) {
             if (l == 2 && d[s0] == 's' && d[s0 + 1] == 'h' && nombre[0] && ++n_do <= 64) continue;
-            return false;
+            return 0;
         }
         if (l == 2 && d[s0] == 'g' && d[s0 + 1] == 's') continue;
         if (l == 2 && d[s0] == 'D' && d[s0 + 1] == 'o') {
-            if (!xd || xd->type != BP_VAL_DICT || !nombre[0] || ++n_do > 4096) return false;
+            if (!xd || xd->type != BP_VAL_DICT || !nombre[0] || ++n_do > 4096) return 0;
             bp_val *xo = bp_dict_get_resolved(doc, arena, xd, nombre);
             if (!xo || xo->type != BP_VAL_STREAM ||
-                !bp_val_is_name(bp_dict_get_resolved(doc, arena, xo->u.stream.dict, "Subtype"), "Form")) return false;
+                !bp_val_is_name(bp_dict_get_resolved(doc, arena, xo->u.stream.dict, "Subtype"), "Form")) return 0;
             continue;
         }
-        return false;
+        return 0;
     }
-    return n_do > 0;
+    return n_do;
 }
 
 typedef void (*bp_fj_conv_fn)(const float *src, uint8_t *dst, size_t i0, size_t i1);
@@ -307,7 +349,10 @@ typedef struct bp_fj_tub {
     const bp_fj_rec *R;
     int cw, ch, nb, sig; /* sig: siguiente franja (atómico) */
     float muestras;      /* las de la superficie (bp_surface) */
-    float *mem;          /* memoria de trabajo: una tesela de BP_FJ_FLOATS por píxel para cada tarea */
+    float *mem;          /* memoria de trabajo: por_tarea floats para cada una */
+    size_t por_tarea;
+    bp_surface *dst;     /* superficie sobre la que se compone la única de R, con la máscara lum; o NULL */
+    const float *lum;
     int tareas;          /* siguiente tesela (atómico) */
     uint8_t *u8;         /* textura: la cuantización de la caché */
     /* página (u8 == NULL): las filas empiezan con el fondo y acaban en bp_conv_worker sobre la salida */
@@ -321,8 +366,56 @@ static inline void *bp_fj_virtual(void *t, int y0, int cw, size_t bpp) {
     return (void *)((uintptr_t)t - (uintptr_t)y0 * (uintptr_t)cw * (uintptr_t)bpp);
 }
 
-static void bp_fj_componer(bp_surface *dst, const bp_fj_op *o, const float *lum, int y0, int y1) {
-    if (o->ident) bp_fijo_comp_surf_filas(dst, &o->tex, lum, o->alpha, o->bm, y0, y1);
+static void bp_fj_componer_ops(const bp_fj_rec *R, bp_surface *dst, float *mem, int y0, int y1);
+
+/* Floats de trabajo de bp_fj_componer y de bp_fj_componer_ops (franjas de hasta filas filas de w columnas). */
+static size_t bp_fj_op_floats(const bp_fj_op *o);
+static size_t bp_fj_rec_floats(const bp_fj_rec *R, int w, int filas) {
+    size_t m = 0;
+    for (int i = 0; i < R->nops; i++) {
+        size_t n = bp_fj_op_floats(&R->ops[i]);
+        if (n > m) m = n;
+    }
+    for (int i = 0; i < R->nlum; i++) {
+        size_t n = R->lums[i].has_mask_op ? bp_fj_op_floats(&R->lums[i].mask) : 0u;
+        if (n > m) m = n;
+    }
+    return m + (R->nlum > 0 ? (size_t)w * (size_t)filas * 5u : 0u);
+}
+static size_t bp_fj_op_floats(const bp_fj_op *o) {
+    if (!o->sobre) return 0;
+    const bp_fj_sobre *b = o->sobre;
+    return (size_t)(b->w * b->s) * (size_t)b->s * 4u + bp_fj_rec_floats(&b->R, b->w * b->s, b->s);
+}
+
+/* Las filas [y0, y1) de dst de una composición sobremuestreada: para cada una, sus s filas de muestras (a cero, las
+ * composiciones de su contenido y el recorte a la /BBox) y la media de cada s × s, que es lo que se compone. */
+static void bp_fj_componer_sobre(bp_surface *dst, const bp_fj_op *o, const float *lum, float *mem, int y0, int y1) {
+    const bp_fj_sobre *b = o->sobre;
+    const int s = b->s, ws = b->w * s;
+    const size_t fila = (size_t)ws * 4u;
+    if (y0 < b->y0) y0 = b->y0;
+    if (y1 > b->y0 + b->h) y1 = b->y0 + b->h;
+    for (int y = y0; y < y1; y++) {
+        const int ys = (y - b->y0) * s;
+        int x0 = 0, x1 = ws;
+        bp_recorte_columnas(&b->recorte, ys, ys + s, &x0, &x1);
+        x0 /= s;
+        x1 = (x1 + s - 1) / s;
+        if (x0 >= x1) continue;
+        for (int j = 0; j < s; j++) {
+            memset(mem + (size_t)j * fila + (size_t)(x0 * s) * 4u, 0, (size_t)((x1 - x0) * s) * 4u * sizeof(float));
+        }
+        bp_surface t = {ws, b->h * s, (float *)bp_fj_virtual(mem, ys, ws, 16u), false, NULL, (float)s};
+        bp_fj_componer_ops(&b->R, &t, mem + fila * (size_t)s, ys, ys + s);
+        bp_recorte_filas(&t, &b->recorte, x0 * s, x1 * s, ys, ys + s);
+        bp_componer_media(dst, mem, ws, s, b->x0, y, x0, x1, lum, o->alpha, o->bm);
+    }
+}
+
+static void bp_fj_componer(bp_surface *dst, const bp_fj_op *o, const float *lum, float *mem, int y0, int y1) {
+    if (o->sobre) bp_fj_componer_sobre(dst, o, lum, mem, y0, y1);
+    else if (o->ident) bp_fijo_comp_surf_filas(dst, &o->tex, lum, o->alpha, o->bm, y0, y1);
     else bp_fijo_comp_affine_filas(dst, &o->tex, o->s2d, lum, o->alpha, o->bm, y0, y1);
 }
 
@@ -363,19 +456,40 @@ static void bp_fj_lum_tramo(const bp_fj_lum *L, const float *mrgba, float *lv, s
     }
 }
 
-/* La máscara grabada L en las filas [y0, y1) de dst y, si es de un formulario y o ocupa menos de media anchura, solo
- * en las columnas de o: en la tesela lt (un float por píxel), con mt (cuatro) para la superficie de la máscara.
- * Devuelve la vista de lt con las coordenadas de dst. */
-static const float *bp_fj_lum_filas(const bp_fj_lum *L, const bp_fj_op *o, const bp_surface *dst, float *mt, float *lt,
-                                    int y0, int y1) {
+/* La máscara grabada L en las filas [y0, y1) de dst, en las columnas de la composición o (en todas si es de un
+ * formulario y o ocupa más de media anchura). En mem: la superficie de la máscara, la luminancia (de la que devuelve la
+ * vista con las coordenadas de dst) y la memoria de bp_fj_componer. */
+static const float *bp_fj_lum_filas(const bp_fj_lum *L, const bp_fj_op *o, const bp_surface *dst, float *mem, int y0,
+                                    int y1) {
     const int cw = dst->w;
-    bp_surface mv = {cw, dst->h, (float *)bp_fj_virtual(mt, y0, cw, 16u), false, NULL, dst->muestras};
+    float *lt = mem + (size_t)(y1 - y0) * (size_t)cw * 4u, *resto = lt + (size_t)(y1 - y0) * (size_t)cw;
     float *lv = (float *)bp_fj_virtual(lt, y0, cw, 4u);
     int x0 = o->x0 > 0 ? o->x0 : 0, x1 = o->x1 < cw ? o->x1 : cw, tramos = y1 - y0;
-    size_t paso = (size_t)cw, n;
-    if (L->tipo == 1 || x1 - x0 > cw / 2) { /* todas las filas de una vez */
+    if (L->tipo == 1) { /* sus sombreados, en una superficie que solo tiene esas columnas */
+        const double caja[4] = {0.0, 0.0, (double)o->tex.w, (double)o->tex.h};
+        bp_recorte r;
+        if (!o->sobre && !o->ident && bp_recorte_de(caja, o->s2d, &r)) bp_recorte_columnas(&r, y0, y1, &x0, &x1);
+        const int nc = x1 - x0;
+        if (nc <= 0) return lv;
+        memset(mem, 0, (size_t)tramos * (size_t)nc * 4u * sizeof(float));
+        bp_surface mv = {nc, dst->h, (float *)bp_fj_virtual(mem, y0, nc, 16u), false, NULL, dst->muestras};
+        for (int k = 0; k < L->nsh; k++) bp_fijo_sh23_filas(L->sh[k], &mv, x0, y0, y1);
+        if (L->recortado) {
+            r = L->recorte;
+            for (int k = 0; k < 4; k++) r.d[k] += r.nx[k] * (double)x0;
+            bp_recorte_filas(&mv, &r, 0, nc, y0, y1);
+        }
+        for (int y = y0; y < y1; y++) {
+            bp_fj_lum_tramo(L, mv.rgba + (size_t)y * (size_t)nc * 4u, lv + (size_t)y * (size_t)cw + (size_t)x0, 0,
+                            (size_t)nc);
+        }
+        return lv;
+    }
+    bp_surface mv = {cw, dst->h, (float *)bp_fj_virtual(mem, y0, cw, 16u), false, NULL, dst->muestras};
+    const size_t paso = (size_t)cw;
+    size_t n;
+    if (x1 - x0 > cw / 2) { /* todas las filas de una vez */
         x0 = 0;
-        x1 = cw;
         n = (size_t)tramos * paso;
         tramos = 1;
     } else {
@@ -384,7 +498,7 @@ static const float *bp_fj_lum_filas(const bp_fj_lum *L, const bp_fj_op *o, const
     const size_t ini = (size_t)y0 * paso + (size_t)x0;
     for (int t = 0; t < tramos; t++) {
         float *f = mv.rgba + (ini + (size_t)t * paso) * 4u;
-        if (L->tipo == 1 || !L->has_bc) {
+        if (!L->has_bc) {
             memset(f, 0, n * 4u * sizeof(float));
             continue;
         }
@@ -395,8 +509,7 @@ static const float *bp_fj_lum_filas(const bp_fj_lum *L, const bp_fj_op *o, const
             f[i * 4u + 3u] = 1.0f;
         }
     }
-    for (int k = 0; k < L->nsh; k++) bp_fijo_sh23_filas(L->sh[k], &mv, y0, y1);
-    if (L->has_mask_op) bp_fj_componer(&mv, &L->mask, NULL, y0, y1);
+    if (L->has_mask_op) bp_fj_componer(&mv, &L->mask, NULL, resto, y0, y1);
     for (int t = 0; t < tramos; t++) {
         const size_t i0 = ini + (size_t)t * paso;
         bp_fj_lum_tramo(L, mv.rgba, lv, i0, i0 + n);
@@ -404,14 +517,14 @@ static const float *bp_fj_lum_filas(const bp_fj_lum *L, const bp_fj_op *o, const
     return lv;
 }
 
-/* Las composiciones grabadas en R, en su orden, en las filas [y0, y1) de dst (mt y lt: las teselas de
- * bp_fj_lum_filas, solo si alguna lleva máscara). */
-static void bp_fj_componer_ops(const bp_fj_rec *R, bp_surface *dst, float *mt, float *lt, int y0, int y1) {
+/* Las composiciones grabadas en R, en su orden, en las filas [y0, y1) de dst, con mem de bp_fj_rec_floats. */
+static void bp_fj_componer_ops(const bp_fj_rec *R, bp_surface *dst, float *mem, int y0, int y1) {
+    float *resto = R->nlum > 0 ? mem + (size_t)(y1 - y0) * (size_t)dst->w * 5u : mem;
     for (int k = 0; k < R->nops; k++) {
         const bp_fj_op *o = &R->ops[k];
         if (y1 <= o->y0 || y0 >= o->y1) continue;
-        const float *lum = o->lum >= 0 ? bp_fj_lum_filas(&R->lums[o->lum], o, dst, mt, lt, y0, y1) : NULL;
-        bp_fj_componer(dst, o, lum, y0, y1);
+        const float *lum = o->lum >= 0 ? bp_fj_lum_filas(&R->lums[o->lum], o, dst, mem, y0, y1) : NULL;
+        bp_fj_componer(dst, o, lum, resto, y0, y1);
     }
 }
 
@@ -420,13 +533,16 @@ static void *bp_fj_tarea(void *arg) {
     const bp_fj_rec *R = tb->R;
     int cw = tb->cw, ch = tb->ch;
     size_t fpx = (size_t)cw * BP_FJ_FILAS;
-    float *ft = tb->mem + (size_t)__atomic_fetch_add(&tb->tareas, 1, __ATOMIC_RELAXED) * fpx * BP_FJ_FLOATS;
-    float *mt = ft + fpx * 4u, *lt = mt + fpx * 4u;
+    float *ft = tb->mem + (size_t)__atomic_fetch_add(&tb->tareas, 1, __ATOMIC_RELAXED) * tb->por_tarea;
     for (;;) {
         int b = __atomic_fetch_add(&tb->sig, 1, __ATOMIC_RELAXED);
         if (b >= tb->nb) break;
         int y0 = b * BP_FJ_FILAS;
         int y1 = y0 + BP_FJ_FILAS < ch ? y0 + BP_FJ_FILAS : ch;
+        if (tb->dst) {
+            bp_fj_componer(tb->dst, &R->ops[0], tb->lum, ft, y0, y1);
+            continue;
+        }
         size_t i0 = (size_t)y0 * cw, i1 = (size_t)y1 * cw, n = i1 - i0;
         if (tb->u8) {
             memset(ft, 0, n * 16u); /* el calloc de frgba de K0 */
@@ -439,7 +555,7 @@ static void *bp_fj_tarea(void *arg) {
             }
         }
         bp_surface fv = {cw, ch, (float *)bp_fj_virtual(ft, y0, cw, 16u), false, NULL, tb->muestras};
-        bp_fj_componer_ops(R, &fv, mt, lt, y0, y1);
+        bp_fj_componer_ops(R, &fv, ft + fpx * 4u, y0, y1);
         const float *frgba = fv.rgba;
         if (!tb->u8) {
             tb->conv(frgba, tb->salida, i0, i1); /* bp_conv_worker de K0 */
@@ -471,7 +587,8 @@ static bool bp_fj_tubo(bp_fj_tub *tb, int num_threads) {
     int nt = num_threads > BP_FJ_TAREAS ? BP_FJ_TAREAS : num_threads;
     if (nt > tb->nb) nt = tb->nb;
     if (nt < 1) nt = 1;
-    tb->mem = (float *)malloc((size_t)nt * (size_t)tb->cw * BP_FJ_FILAS * BP_FJ_FLOATS * sizeof(float));
+    tb->por_tarea = (size_t)tb->cw * BP_FJ_FILAS * 4u + bp_fj_rec_floats(tb->R, tb->cw, BP_FJ_FILAS);
+    tb->mem = (float *)malloc((size_t)nt * tb->por_tarea * sizeof(float));
     if (!tb->mem) return false;
     bp_fj_tub *tareas[BP_FJ_TAREAS];
     for (int i = 0; i < nt; i++) tareas[i] = tb;
@@ -536,6 +653,97 @@ static uint8_t *bp_fj_franjas(bp_doc *doc, bp_arena *arena, const bp_val *form_s
     /* Las fichas de máscara ya las liberó el operador Do (free(lum)). */
     bp_fj_rec_liberar(doc, &R);
     return u8;
+}
+
+/* Si los recursos res tienen un estado gráfico con máscara suave o con un modo de fusión que no es Normal. */
+static bool bp_fj_fusiona(bp_doc *doc, bp_arena *arena, const bp_val *res) {
+    const bp_val *gd = res && res->type == BP_VAL_DICT ? bp_dict_get_resolved(doc, arena, res, "ExtGState") : NULL;
+    if (!gd || gd->type != BP_VAL_DICT) return false;
+    for (int i = 0; i < gd->u.dict.len && i < 256; i++) {
+        const bp_val *g = bp_resolve(doc, arena, gd->u.dict.kvs[i].val);
+        if (!g || g->type != BP_VAL_DICT) continue;
+        const bp_val *sm = bp_dict_get_resolved(doc, arena, g, "SMask"), *bm = bp_dict_get_resolved(doc, arena, g, "BM");
+        if (sm && sm->type == BP_VAL_DICT) return true;
+        if (bm && !bp_val_is_name(bm, "Normal") && !bp_val_is_name(bm, "Compatible")) return true;
+    }
+    return false;
+}
+
+/* Desde bp_render_form_xobject_ex, un formulario colocado sobre la página. Si su contenido son al menos dos Do de
+ * formularios (y q Q cm gs) con fusiones, se graba en o (con alfa y modo de fusión por poner) para componerlo a
+ * BP_FORM_SOBRE muestras por píxel; caja es su /BBox y px, los píxeles a los que llega. false, sin nada en o: el
+ * contenido es otro, no cabe en los topes, o algún hijo no lleva un texel por muestra. */
+static bool bp_fj_sobremuestrear(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, const bp_val *form_res,
+                                 bp_mat form_ctm, const double caja[4], const int px[4], int num_threads, int depth,
+                                 bp_fj_op *o) {
+    const int w = px[2] - px[0], h = px[3] - px[1];
+    if (w <= 0 || h <= 0 || depth + 1 >= 48 || form_stm->u.stream.data_len > 4096u ||
+        !(doc->mem_budget_bytes == 0 || doc->mem_budget_bytes >= 192u * 1024u * 1024u)) return false;
+    const int s = BP_FORM_SOBRE;
+    const double muestras = (double)w * s * h * s, resto = BP_FORM_SOBRE_PAGINA - bp_form_trabajo - muestras;
+    if (!(resto > 0.0) || !bp_fj_fusiona(doc, arena, form_res)) return false;
+    size_t flen = 0;
+    uint8_t *fdata = bp_decode_stream(doc, arena, form_stm, &flen);
+    bp_fj_sobre *b = NULL;
+    if (fdata && flen > 0 && bp_fj_solo_ops(doc, arena, fdata, flen, form_res, false) >= 2) {
+        b = (bp_fj_sobre *)calloc(1, sizeof(*b));
+    }
+    if (!b) {
+        free(fdata);
+        return false;
+    }
+    b->s = s;
+    b->x0 = px[0];
+    b->y0 = px[1];
+    b->w = w;
+    b->h = h;
+    b->R.depth = depth + 1;
+    b->R.area_max = resto;
+    b->R.ancho = w * s;
+    b->R.alto = h * s;
+    const bp_mat m = {form_ctm.a * s, form_ctm.b * s, form_ctm.c * s, form_ctm.d * s,
+                      (form_ctm.e - px[0]) * s, (form_ctm.f - px[1]) * s};
+    b->R.ok = bp_recorte_de(caja, m, &b->recorte);
+    bp_fj_rec *prev = bp_fj_r;
+    bp_fj_r = &b->R;
+    __atomic_add_fetch(&bp_fj_activos, 1, __ATOMIC_RELAXED);
+    bp_surface fs = {w * s, h * s, bp_fj_nada, false, NULL, (float)s};
+    if (b->R.ok) bp_exec_content_stream(doc, arena, fdata, flen, form_res, m, &fs, num_threads, depth + 1);
+    bp_fj_r = prev;
+    __atomic_sub_fetch(&bp_fj_activos, 1, __ATOMIC_RELAXED);
+    free(fdata);
+    bp_form_trabajo += b->R.area; /* también si no vale: los hijos ya se han dibujado */
+    if (!b->R.ok) {
+        bp_fj_rec_liberar(doc, &b->R);
+        free(b);
+        return false;
+    }
+    bp_form_marcar_directo(form_stm->u.stream.obj_num);
+    bp_form_trabajo += muestras;
+    memset(o, 0, sizeof(*o));
+    o->sobre = b;
+    o->lum = -1;
+    o->x0 = px[0];
+    o->y0 = px[1];
+    o->x1 = px[2];
+    o->y1 = px[3];
+    return true;
+}
+
+/* Compone o sobre surf, por franjas (sin memoria, no se pinta, como cualquier formulario). */
+static void bp_fj_op_pintar(bp_surface *surf, bp_fj_op *o, const float *lum, int num_threads) {
+    bp_fj_rec R;
+    memset(&R, 0, sizeof(R));
+    R.ops = o;
+    R.nops = 1;
+    bp_fj_tub tb;
+    memset(&tb, 0, sizeof(tb));
+    tb.R = &R;
+    tb.cw = surf->w;
+    tb.ch = surf->h;
+    tb.dst = surf;
+    tb.lum = lum;
+    bp_fj_tubo(&tb, num_threads);
 }
 
 #endif /* BP_FIJO_FRANJAS_INC */
