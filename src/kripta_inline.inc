@@ -371,7 +371,7 @@ static void bp_inline_image_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, b
 #ifdef KRIPTA_A70
         /* A70: como Do, se pinta en el coordinador tras vaciar el registro. */
         a70_reg *a70r = a70_tls;
-        if (a70r) a70_direct_begin(a70r, 3);
+        if (a70r) a70_direct_begin(a70r);
 #endif
         bp_pintar_imagen(doc, arena, fc, resources, gs, &stm, surf, num_threads, depth);
 #ifdef KRIPTA_A70

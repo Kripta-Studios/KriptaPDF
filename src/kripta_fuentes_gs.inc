@@ -53,7 +53,7 @@ static void bp_kf_pintar(bp_doc *doc, const bp_gstate *gs, const bp_relleno_ctx 
             if (a70_try_stroke(r, &g, ruta, surf)) traza = false;
         }
         if (!rellena && !traza) return;
-        a70_direct_begin(r, 4);
+        a70_direct_begin(r);
         bp_kf_pintar(doc, gs, rel, ruta, rellena, traza, grosor, surf, depth);
         a70_direct_end(r);
         return;

@@ -252,7 +252,7 @@ static void bp_t3_show(bp_doc *doc, bp_gstate *gs, const uint8_t *bytes, size_t 
 #ifdef KRIPTA_A70
     /* A70: como sh y Do, los glifos Type3 se pintan en el coordinador tras vaciar el registro. */
     a70_reg *a70r = may_paint ? a70_tls : NULL;
-    if (a70r) a70_direct_begin(a70r, 3);
+    if (a70r) a70_direct_begin(a70r);
 #endif
 
     const double fs = gs->font_size;

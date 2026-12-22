@@ -2794,7 +2794,7 @@ static bool a70_try_stroke(a70_reg *r, const bp_gstate *gs, const bp_path *path,
 static void a70_drain(a70_reg *r);
 static bool a70_try_rects(a70_reg *r, const struct bp_rect_batch *rb, const bp_gstate *gs,
                           bp_surface *surf, bool stroke);
-static void a70_direct_begin(a70_reg *r, int why);
+static void a70_direct_begin(a70_reg *r);
 static void a70_direct_end(a70_reg *r);
 static void a70_clip_cow(a70_reg *r, bp_gstate *gs, int w, int h);
 static void a70_pix(a70_reg *r, int idx, float cr, float cg, float cb, float ca, bp_blend_mode bm);
@@ -2997,7 +2997,7 @@ static void bp_paint_fill(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_fun
     if (a70_tls) {
         a70_reg *a70r = a70_tls;
         if (a70_try_fill(a70r, gs, path, even_odd, surf, num_threads)) return;
-        a70_direct_begin(a70r, 0);
+        a70_direct_begin(a70r);
         bp_paint_fill(doc, arena, rc, fc, resources, gs, path, even_odd, base_ctm, surf, num_threads, depth);
         a70_direct_end(a70r);
         return;
@@ -3116,7 +3116,7 @@ static void bp_paint_stroke(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
     if (a70_tls) {
         a70_reg *a70r = a70_tls;
         if (a70_try_stroke(a70r, gs, path, surf)) return;
-        a70_direct_begin(a70r, 1);
+        a70_direct_begin(a70r);
         bp_paint_stroke(doc, arena, fc, resources, gs, path, surf, num_threads, depth);
         a70_direct_end(a70r);
         return;
@@ -3615,7 +3615,7 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
      * text painting: run them on the coordinator after a drain, with the registry cleared. */
     if (a70_tls && (op_code == BP_OP2('s', 'h') || op_code == BP_OP2('D', 'o'))) {
         a70_reg *a70r = a70_tls;
-        a70_direct_begin(a70r, 3);
+        a70_direct_begin(a70r);
         bp_exec_cold_op(doc, arena, rc, fc, resources, base_ctm, surf, num_threads, depth,
                         gs_stack, gs_top_io, path, pending_clip_io, ops, n_ops, tb, op_code);
         a70_direct_end(a70r);
@@ -5548,11 +5548,11 @@ static void bp_p_conv_trozo(void *ctx, int k) {
 
 /* ==================== Parallel Content Stream Engine (Large FlateDecode) ==================== */
 
-#define BP_PBIN_MAX_SLOTS 16
 #if defined(KRIPTA_BAO_SLOTS)
 /* AO_VENT64 (Kripta Studios, 2026-12-19): más ranuras para la ventana de AO_TUB (KRIPTA_AO_VENT). */
-#undef BP_PBIN_MAX_SLOTS
 #define BP_PBIN_MAX_SLOTS KRIPTA_BAO_SLOTS
+#else
+#define BP_PBIN_MAX_SLOTS 16
 #endif
 
 enum {

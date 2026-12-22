@@ -83,8 +83,6 @@
 #define A70_AL(n)       (((size_t)(n) + 7u) & ~(size_t)7u)
 
 enum { A70_PIX = 1, A70_FILL, A70_STROKE, A70_RECTS, A70_PUNTOS, A70_TRAMOS, A70_PUNTOS_FIN };
-enum { A70_WHY_FILL = 0, A70_WHY_STROKE, A70_WHY_RECTS, A70_WHY_COLD, A70_WHY_TEXT,
-       A70_WHY_CLIP, A70_WHY_N };
 
 typedef struct a70_hdr {
     uint32_t kind;
@@ -301,8 +299,7 @@ static void a70_commit(a70_reg *r, void *rec) {
     if (r->unpub_ops >= r->pub_ops || r->unpub_bytes >> A70_PUB_OP_LOG2 >= r->pub_ops) a70_publish(r);
 }
 
-static void a70_direct_begin(a70_reg *r, int why) {
-    (void)why;
+static void a70_direct_begin(a70_reg *r) {
     a70_drain(r);
     a70_tls = NULL;
 }
@@ -330,7 +327,7 @@ static void a70_pix(a70_reg *r, int idx, float cr, float cg, float cb, float ca,
     a70_op_pix *op = (a70_op_pix *)a70_begin(r, A70_PIX, sizeof(a70_op_pix) + sizeof(a70_px), row, row + 1);
     if (!op) {
         /* No memory for the log: same composite on the coordinator, after a drain. */
-        a70_direct_begin(r, A70_WHY_FILL);
+        a70_direct_begin(r);
         bp_composite_pixel(r->surf, idx, cr, cg, cb, ca, bm);
         a70_direct_end(r);
         return;
@@ -476,7 +473,7 @@ static bool a70_try_rects(a70_reg *r, const struct bp_rect_batch *rb, const bp_g
         op = (a70_op_rects *)a70_begin(r, A70_RECTS, A70_AL(sizeof(a70_op_rects)) + bytes, 0, surf->h);
     }
     if (!op) {
-        a70_direct_begin(r, A70_WHY_RECTS);
+        a70_direct_begin(r);
         bool ok = stroke ? bp_rect_batch_paint_stroke(rb, gs, surf) : bp_rect_batch_paint_fill(rb, gs, surf);
         a70_direct_end(r);
         return ok;
@@ -538,7 +535,7 @@ static void a70_puntos_registro(a70_reg *r, bp_puntos_lote *l, const float *c, u
     if (!op) {
         /* No memory for the log: close the queued run and paint these dots alone, after a drain. */
         a70_puntos_cerrar(r);
-        a70_direct_begin(r, A70_WHY_STROKE);
+        a70_direct_begin(r);
         bp_puntos_plano_poner(&l->plano, &l->forma, c, n);
         bp_puntos_plano_componer(&l->plano);
         a70_direct_end(r);
@@ -577,7 +574,7 @@ static void a70_puntos_sumar(a70_reg *r, bp_puntos_lote *l, const bp_punto_tramo
         a70_op_tramos *op = (a70_op_tramos *)a70_begin(r, A70_TRAMOS, sizeof(a70_op_tramos) + e, s0 / 8, s1 / 8 + 1);
         if (!op) { /* no memory for the log: as in a70_puntos_registro */
             a70_puntos_cerrar(r);
-            a70_direct_begin(r, A70_WHY_STROKE);
+            a70_direct_begin(r);
             bp_puntos_plano_sumar(&l->plano, v, k);
             bp_puntos_plano_componer(&l->plano);
             a70_direct_end(r);
