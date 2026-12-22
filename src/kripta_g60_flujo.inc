@@ -1215,40 +1215,35 @@ static void g60_coser(g60_tub *t) {
 }
 
 /* En paralelo: entrega una parte cosida. */
-static int g60_mapear_parte(g60_tub *t, g60_ranura *r, int hilo);
-static int g60_mapear(g60_tub *t, g60_ranura *r, int hilo) {
-    int e = g60_mapear_parte(t, r, hilo);
-    if (t->cfg->fin_parte) t->cfg->fin_parte(t->cfg->ctx, hilo);
-    return e;
-}
 static int g60_mapear_parte(g60_tub *t, g60_ranura *r, int hilo) {
     const g60_cfg *cfg = t->cfg;
     size_t n16 = r->n16;
     if (n16) {
-        if (0) {
-            if (cfg->mapa16(cfg->ctx, hilo, r->pos, r->b16 + G60_VENT, n16, r->tabla)) return -1;
-        } else {
-            /* Los últimos G60_VENT símbolos de 16 bits ya están en b8[0, VENT) si hubo cambio. */
-            size_t hasta = r->cambio ? n16 - G60_VENT : n16;
-            for (size_t k = 0, m; k < hasta; k += m) {
-                m = hasta - k;
-                if (cfg->hueco) {
-                    uint8_t *d = cfg->hueco(cfg->ctx, r->pos + k, &m);
-                    if (!d) return -1;
-                    g63_resolver(r->b16 + G60_VENT + k, r->tabla, d, m);
-                    if (cfg->puesto(cfg->ctx, r->pos + k, m)) return -1;
-                    continue;
-                }
-                if (m > G60_PIEZA) m = G60_PIEZA;
-                g63_resolver(r->b16 + G60_VENT + k, r->tabla, t->pieza[hilo], m);
-                if (cfg->mapa8(cfg->ctx, hilo, r->pos + k, t->pieza[hilo], m)) return -1;
+        /* Los últimos G60_VENT símbolos de 16 bits ya están en b8[0, VENT) si hubo cambio. */
+        size_t hasta = r->cambio ? n16 - G60_VENT : n16;
+        for (size_t k = 0, m; k < hasta; k += m) {
+            m = hasta - k;
+            if (cfg->hueco) {
+                uint8_t *d = cfg->hueco(cfg->ctx, r->pos + k, &m);
+                if (!d) return -1;
+                g63_resolver(r->b16 + G60_VENT + k, r->tabla, d, m);
+                if (cfg->puesto(cfg->ctx, r->pos + k, m)) return -1;
+                continue;
             }
-            if (r->cambio && cfg->mapa8(cfg->ctx, hilo, r->pos + hasta, r->b8, G60_VENT + r->n8)) return -1;
-            return 0;
+            if (m > G60_PIEZA) m = G60_PIEZA;
+            g63_resolver(r->b16 + G60_VENT + k, r->tabla, t->pieza[hilo], m);
+            if (cfg->mapa8(cfg->ctx, hilo, r->pos + k, t->pieza[hilo], m)) return -1;
         }
+        if (r->cambio && cfg->mapa8(cfg->ctx, hilo, r->pos + hasta, r->b8, G60_VENT + r->n8)) return -1;
+        return 0;
     }
-    if (r->n8 && cfg->mapa8(cfg->ctx, hilo, r->pos + n16, r->b8 + G60_VENT, r->n8)) return -1;
+    if (r->n8 && cfg->mapa8(cfg->ctx, hilo, r->pos, r->b8 + G60_VENT, r->n8)) return -1;
     return 0;
+}
+static int g60_mapear(g60_tub *t, g60_ranura *r, int hilo) {
+    int e = g60_mapear_parte(t, r, hilo);
+    if (t->cfg->fin_parte) t->cfg->fin_parte(t->cfg->ctx, hilo);
+    return e;
 }
 
 /* Tras entregar una parte: una ranura que creció mucho (parte del cosedor de hasta
