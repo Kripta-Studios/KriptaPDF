@@ -1689,6 +1689,10 @@ static bool c1_un_tramo(const bp_path *path, bp_mat ctm) {
  * así que cada subfila corta a lo sumo una de cada grupo. Si no (solo por redondeo frente a c1_un_tramo), false y
  * las aristas quedan revueltas. */
 static bool c1_cadenas(bp_edge *e, int n, int *nu) {
+    if (n <= 0) { /* sin aristas e puede ser NULL, que memcpy no admite ni con 0 bytes */
+        *nu = 0;
+        return true;
+    }
     bp_edge pila[512];
     bp_edge *tmp = n <= 512 ? pila : (bp_edge *)malloc((size_t)n * sizeof(bp_edge));
     if (!tmp) return false;
