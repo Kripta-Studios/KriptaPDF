@@ -135,7 +135,7 @@ GNU Affero General Public License v3.0 only (AGPL-3.0-only). El texto completo e
        GPU (Metal, cargado con dlopen solo cuando hace falta), con aritmética exacta en las dos para que la
        imagen sea la misma la calcule quien la calcule. Los núcleos en MSL, la carga de Metal sin
        Objective-C, el reparto de trozos con la CPU y las comprobaciones son de Kripta Studios.
-     - src/kripta_ov2.inc (ov2_partir), hasta la versión 1.1.1 (retirado después): un tramo del path seguido de su inverso exacto no cambia el número de
+     - src/kripta_ov2.inc (ov2_partir), en versiones anteriores (retirado en «The Fellowship of the Ring»): un tramo del path seguido de su inverso exacto no cambia el número de
        vueltas y se puede quitar antes de rasterizar. La partición de cada subpath en contornos cerrados por
        sus vértices repetidos, que generaliza esa idea, es de Kripta Studios.
      - src/kripta_trazo_puntos.inc y src/kripta_puntos_racha.inc (commit 5c33a95, PR n.º 37 de PDF Arena): un
@@ -168,7 +168,7 @@ GNU Affero General Public License v3.0 only (AGPL-3.0-only). El texto completo e
      - Origen: https://github.com/devruso-php-caca/pdf-arena (commit 4788d36), medir/referencia.py (ref_ovillo)
      - Autor: (c) 2026 devruso y colaboradores
      - Licencia: MIT
-     - src/kripta_ov2.inc, hasta la versión 1.1.1 (retirado después): su referencia del ovillo da a cada píxel la cobertura 1 - exp(-área de agujas /
+     - src/kripta_ov2.inc, en versiones anteriores (retirado en «The Fellowship of the Ring»): su referencia del ovillo da a cada píxel la cobertura 1 - exp(-área de agujas /
        área del píxel), como si las agujas se solaparan al azar. Componer los contornos finos de OV2 como
        capas independientes, 1 - prod(1 - c_i), es para capas finas ese mismo modelo, y es la respuesta que
        esa referencia da por buena en el ovillo. La idea ya venía en la base: try_fast_thin_fill («Fast Path
