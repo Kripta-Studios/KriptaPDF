@@ -8,7 +8,8 @@
  * llevando de cada subcamino solo lo que decide si es degenerado (bp_sub_degenerado). Si lo son todos, el trayecto y su
  * trazo se cambian por una orden BP_PBIN_PUNTOS con los centros; en cuanto un vértice se aparta, el trayecto se queda
  * como está. La repetición (bp_pbin_puntos) lleva los centros a la racha si el estado gráfico lo permite, y si no monta
- * el camino degenerado y lo traza como siempre.
+ * el camino degenerado y lo traza como siempre. Los trazos de un solo punto que siguen a otro (`x y m x y l S`) no llegan
+ * a ser órdenes sueltas: los lee seguidos bp_pbin_leer_puntos.
  *
  * Transformar esos centros y sacar las muestras que cubren solo depende de sus coordenadas y de la vista (CTM y forma),
  * que casi nunca cambia: en la tubería (kripta_ao_tub.inc) lo adelanta el hilo que lee el trozo con la vista que supone
@@ -104,15 +105,193 @@ static size_t bp_pbin_trayecto_puntos(const bp_pbin_cmd *cmds, size_t i, size_t 
     return 0;
 }
 
+/* Cómo se escribe un número sencillo: con menos de 8 cifras a cada lado del punto y un blanco detrás. */
+typedef struct bp_num_forma {
+    size_t largo, signo, ne, nd; /* caracteres en total y de signo; cifras enteras y decimales */
+    bool punto;
+} bp_num_forma;
+
+/* Las cifras de un número sencillo, cada grupo con ceros por delante hasta 8. */
+typedef struct bp_num_cifras {
+    uint64_t ent, dec;
+    bool neg;
+} bp_num_cifras;
+
+/* La forma del número que empieza en p; false si no es sencillo. */
+static bool bp_num_forma_de(const uint8_t *p, bp_num_forma *f) {
+    const uint8_t *q = p;
+    f->signo = *q == '-' || *q == '+';
+    q += f->signo;
+    for (f->ne = 0; f->ne < 8 && (bp_cc[*q] & BP_CC_DIGIT); q++) f->ne++;
+    f->punto = *q == '.';
+    q += f->punto;
+    for (f->nd = 0; f->punto && f->nd < 8 && (bp_cc[*q] & BP_CC_DIGIT); q++) f->nd++;
+    f->largo = (size_t)(q - p);
+    return f->ne < 8 && f->nd < 8 && f->ne + f->nd > 0 && (bp_cc[*q] & BP_CC_WS);
+}
+
+/* Los n < 8 caracteres desde q, con las cifras en su valor. */
+static inline uint64_t bp_num_grupo(const uint8_t *q, size_t n) {
+    uint64_t w;
+    memcpy(&w, q, 8);
+    return ((w ^ 0x3030303030303030u) << 8) << (56u - 8u * n);
+}
+
+/* Las cifras del número que empieza en p si se escribe con la forma f, sin mirar qué le sigue; false si no. Así dónde
+ * acaba no sale de contar sus cifras, y el siguiente se puede ir leyendo a la vez. */
+static inline bool bp_num_leer(const uint8_t *p, const bp_num_forma *f, bp_num_cifras *c) {
+    const uint8_t *const q = p + f->signo;
+    const uint64_t e = bp_num_grupo(q, f->ne), d = bp_num_grupo(q + f->ne + 1, f->nd);
+    c->ent = e;
+    c->dec = d;
+    c->neg = *p == '-';
+    return ((((e + 0x0606060606060606u) | e) | ((d + 0x0606060606060606u) | d)) & 0xF0F0F0F0F0F0F0F0u) == 0 &&
+           (!f->punto || q[f->ne] == '.') && (f->signo == 0 || c->neg || *p == '+');
+}
+
+/* El valor de las 8 cifras de w. */
+static inline double bp_num_entero(uint64_t w) {
+    w = w * 10u + (w >> 8);
+    return (double)(uint32_t)(((w & 0x000000FF000000FFu) * 0x000F424000000064u +
+                               ((w >> 16) & 0x000000FF000000FFu) * 0x0000271000000001u) >> 32);
+}
+
+/* El número de cifras c y forma f, con el valor que le da bp_pbin_on_chunk. */
+static inline double bp_num_valor(const bp_num_cifras *c, const bp_num_forma *f) {
+    static const double p10[8] = {1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7};
+    double v = bp_num_entero(c->ent);
+    /* El numerador y el denominador son exactos: el cociente es el double más cercano. */
+    if (c->dec != 0) v = (v * p10[f->nd] + bp_num_entero(c->dec)) / p10[f->nd];
+    return c->neg ? -v : v;
+}
+
+/* ¿Son iguales los n primeros caracteres de a y de b? Lee hasta 7 más. */
+static inline bool bp_mismo_texto(const uint8_t *a, const uint8_t *b, size_t n) {
+    uint64_t x, y;
+    for (; n > 8; n -= 8, a += 8, b += 8) {
+        memcpy(&x, a, 8);
+        memcpy(&y, b, 8);
+        if (x != y) return false;
+    }
+    memcpy(&x, a, 8);
+    memcpy(&y, b, 8);
+    return n == 0 || (x ^ y) << (64u - 8u * n) == 0;
+}
+
+/* Lo que sigue a los blancos que empiezan en p (al menos uno); NULL si no los hay o llegan a fin. */
+static inline const uint8_t *bp_pbin_blancos(const uint8_t *p, const uint8_t *fin) {
+    if (!(bp_cc[*p] & BP_CC_WS)) return NULL;
+    p++;
+    while (bp_cc[*p] & BP_CC_WS) {
+        if (++p >= fin) return NULL;
+    }
+    return p;
+}
+
+/* ¿Acaban las órdenes de s en el trazo de un punto, m l S? */
+static inline bool bp_pbin_acaba_en_punto(const bp_pbin_slot *s) {
+    if (s->cmds_len < 3) return false;
+    const bp_pbin_cmd *m = &s->cmds[s->cmds_len - 3], *l = m + 1;
+    if (m->op_code != BP_OP1('m') || m->kind != BP_PBIN_NUMS || m->n_args != 2 || l->op_code != BP_OP1('l') ||
+        l->kind != BP_PBIN_NUMS || l->n_args != 2) {
+        return false;
+    }
+    const double *a = s->nums + m->arg_off, *b = s->nums + l->arg_off;
+    return a[0] == b[0] && a[1] == b[1];
+}
+
+/* Un trazo `x y m x y l S` y los blancos que le siguen: dónde empieza cada número desde el primero, sus formas y el largo
+ * de todo (0: ninguno). */
+typedef struct bp_trazo_visto {
+    const uint8_t *p;
+    size_t en[4], largo;
+    bp_num_forma f[4];
+    double x, y;
+} bp_trazo_visto;
+
+/* Lee en t el trazo de un punto que empieza en p, de números sencillos; false si no es eso o no acaba antes de fin. */
+__attribute__((noinline))
+static bool bp_pbin_leer_punto(const uint8_t *p, const uint8_t *fin, bp_trazo_visto *t) {
+    static const char op[4] = {0, 'm', 0, 'l'}; /* detrás de cada número */
+    const uint8_t *q = p;
+    double v[4];
+    for (int k = 0; k < 4; k++) {
+        bp_num_cifras c;
+        t->en[k] = (size_t)(q - p);
+        if (!bp_num_forma_de(q, &t->f[k]) || !bp_num_leer(q, &t->f[k], &c)) return false;
+        v[k] = bp_num_valor(&c, &t->f[k]);
+        if (!(q = bp_pbin_blancos(q + t->f[k].largo, fin))) return false;
+        if (op[k] && (*q != op[k] || !(q = bp_pbin_blancos(q + 1, fin)))) return false;
+    }
+    if (*q != 'S' || !(q = bp_pbin_blancos(q + 1, fin)) || v[0] != v[2] || v[1] != v[3]) return false;
+    t->p = p;
+    t->largo = (size_t)(q - p);
+    t->x = v[0];
+    t->y = v[1];
+    return true;
+}
+
+/* Lo mismo si el trazo que empieza en p se escribe como el de t, con la misma y: solo hay que leer las x. */
+static inline bool bp_pbin_repetir_punto(const uint8_t *p, bp_trazo_visto *t) {
+    const uint8_t *const p2 = p + t->en[2];
+    const size_t n0 = t->f[0].largo, n2 = t->en[2] + t->f[2].largo;
+    bp_num_cifras a, b;
+    if (!bp_num_leer(p, &t->f[0], &a) || !bp_num_leer(p2, &t->f[2], &b) ||
+        !bp_mismo_texto(p + n0, t->p + n0, t->en[2] - n0) || !bp_mismo_texto(p + n2, t->p + n2, t->largo - n2)) {
+        return false;
+    }
+    const double x = bp_num_valor(&a, &t->f[0]);
+    if ((a.ent != b.ent || (a.dec | b.dec) != 0 || a.neg != b.neg) && x != bp_num_valor(&b, &t->f[2])) return false;
+    t->p = p;
+    t->x = x;
+    return true;
+}
+
+/* Detrás del trazo de un punto suelen venir más. Los `x y m x y l S` seguidos desde p van directos a órdenes
+ * BP_PBIN_PUNTOS, sin pasar por las de cada operador; con otra cosa, o con un número que no sea sencillo, se para delante
+ * de ese trazo y sigue el que llama. Hay 64 bytes legibles desde fin. Devuelve hasta dónde ha leído. */
+__attribute__((noinline))
+static const uint8_t *bp_pbin_leer_puntos(bp_pbin_slot *s, const uint8_t *p, const uint8_t *fin) {
+    enum { TRAZO = 96 }; /* más de lo que ocupan cuatro números sencillos y tres operadores con un blanco detrás */
+    const uint8_t *q = p;
+    if (fin - p <= TRAZO) return p;
+    fin -= TRAZO;
+    while (bp_cc[*q] & BP_CC_WS) {
+        if (++q >= fin) return p;
+    }
+    bp_pbin_cmd *serie = NULL;
+    bp_trazo_visto t = {.largo = 0};
+    while (q < fin) {
+        if ((t.largo == 0 || t.largo > TRAZO || !bp_pbin_repetir_punto(q, &t)) && !bp_pbin_leer_punto(q, fin, &t)) break;
+        if (!serie || serie->str_off == BP_PBIN_PUNTOS_SERIE) {
+            if (!bp_pbin_ensure_cmd(s, 1) || !bp_pbin_ensure_num(s, 2 * BP_PBIN_PUNTOS_SERIE)) break;
+            serie = &s->cmds[s->cmds_len++];
+            *serie = (bp_pbin_cmd){.op_code = BP_OP1('S'), .arg_off = (uint32_t)s->nums_len,
+                                   .n_args = BP_PBIN_PUNTOS_SUELTOS, .kind = BP_PBIN_PUNTOS};
+        }
+        s->nums[s->nums_len] = t.x;
+        s->nums[s->nums_len + 1] = t.y;
+        s->nums_len += 2;
+        serie->str_off++;
+        p = q += t.largo;
+    }
+    return p;
+}
+
+/* Detrás de un S: si era el trazo de un punto, lee los que le siguen. Devuelve hasta dónde ha leído. */
+static inline const uint8_t *bp_pbin_tras_trazo(bp_pbin_slot *s, const uint8_t *p, const uint8_t *fin) {
+    return bp_pbin_acaba_en_punto(s) ? bp_pbin_leer_puntos(s, p, fin) : p;
+}
+
 /* Contenido marcado: sin capas apagadas no hace nada. */
 static inline bool bp_op_marca(uint32_t op) {
     return op == BP_OP3('B', 'M', 'C') || op == BP_OP3('B', 'D', 'C') || op == BP_OP3('E', 'M', 'C') ||
            op == BP_OP2('M', 'P') || op == BP_OP2('D', 'P');
 }
 
-/* Junta en órdenes BP_PBIN_PUNTOS los trayectos de puntos de las órdenes de s, y los trazos seguidos de un punto en una
- * sola. Entre ellos quita lo que no hace nada: los trayectos sin puntos y, con marcas, el contenido marcado. Los centros
- * se escriben sobre los números que sustituyen (cada punto traía dos o más). */
+/* Junta en órdenes BP_PBIN_PUNTOS los trayectos de puntos de las órdenes de s (los de bp_pbin_leer_puntos ya lo están), y
+ * los trazos seguidos de un punto en una sola. Entre ellos quita lo que no hace nada: los trayectos sin puntos y, con
+ * marcas, el contenido marcado. Los centros se escriben sobre los números que sustituyen (cada punto traía dos o más). */
 __attribute__((noinline))
 static void bp_pbin_juntar_puntos(bp_pbin_slot *s, bool marcas) {
     bp_pbin_cmd *cmds = s->cmds;
@@ -124,6 +303,12 @@ static void bp_pbin_juntar_puntos(bp_pbin_slot *s, bool marcas) {
     s->con_puntos = false;
     for (size_t i = 0; i < n;) {
         const uint32_t op = cmds[i].op_code;
+        if (cmds[i].kind == BP_PBIN_PUNTOS) { /* detrás del trazo de un punto: no hay trayecto */
+            cmds[w] = cmds[i++];
+            serie = &cmds[w++];
+            s->con_puntos = true;
+            continue;
+        }
         switch (op) {
         case BP_OP1('m'): case BP_OP2('r', 'e'):
             if (limpio) {

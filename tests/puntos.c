@@ -91,12 +91,36 @@ static void poner(texto *t, const char *s) {
     t->n += k;
 }
 
+/* Un trazo `x y m x y l S`: k elige cómo se escriben sus números y sus blancos, casi siempre como en el anterior. Alguno
+ * no es un punto: su segundo vértice o su operador son otros. */
+static size_t trazo_escrito(char *b, unsigned k, double x, double y) {
+    static const char *const escrituras[] = {
+        "%.2f %.2f m\n%.2f %.2f l\nS\n", "%.3f %.2f m %.2f %.4f l S\n", "+%.2f %.2f m +%.3f %.2f l S ",
+        "%.2f\r\n%.2f  m\t%.2f %.2f\r\nl  S\r\n", "%09.2f %.2f m %.2f %.2f l S\n", "%.9f %.2f m %.2f %.2f l S\n",
+        "%.2f %.7f m %.2f %012.2f l S\n", "%.2f %.2f m%% x\n%.2f %.2f l S%% y\n", "%.2f %.2f m %.2f %.2f l/P MP S\n",
+    };
+    static const char *const otros[] = {
+        "%.2f %.2f m %.2f 1%.2f l S\n", "%.2f %.2f m 1%.2f %.2f l S\n", "%.2f %.2f m -%.2f %.2f l S\n",
+        "%.2f %.2f m %.2f %.2f l s\n",  "%.2f %.2f m %.2f %.2f l n\n", "%.2f %.2f m %.2f %.2f m S\n",
+        "%.2f %.2f m %.2f %.2f l\n",    "9 %.2f %.2f m %.2f %.2f l S\n", "9 9 m 9 9 l %.2f %.2f m %.2f %.2f l S\n",
+    };
+    const char *f = k % 2111 == 2110 ? otros[k / 2111 % N_DE(otros)] : escrituras[k / 400 % N_DE(escrituras)];
+    if (k % 17 == 16) f = escrituras[k / 17 % N_DE(escrituras)];
+    return (size_t)sprintf(b, f, x, y, x, y);
+}
+
 /* Puntos en líneas horizontales por toda la página hasta que el texto mide hasta; k numera los puntos. Cada uno es un
- * trazo, y sigue al anterior o (DISPERSOS) cae lejos de él; o son un solo trayecto; o cada uno va en su q ... Q. */
-typedef enum { SEGUIDOS, DISPERSOS, UN_TRAYECTO, CON_Q } modo;
+ * trazo, y sigue al anterior o (DISPERSOS) cae lejos de él; o son un solo trayecto; o cada uno va en su q ... Q; o los
+ * escribe trazo_escrito. */
+typedef enum { SEGUIDOS, DISPERSOS, UN_TRAYECTO, CON_Q, ESCRITOS } modo;
 static void puntos_hasta(texto *t, size_t hasta, unsigned *k, modo m) {
     while (t->n < hasta) {
         const unsigned i = m == DISPERSOS ? *k * 7919u : *k;
+        if (m == ESCRITOS) {
+            t->n += trazo_escrito(t->b + t->n, i, 0.7 * (i % 129), 5.0 + 0.21 * (i / 129 % 430));
+            (*k)++;
+            continue;
+        }
         t->n += (size_t)sprintf(t->b + t->n, "%s%.2f %.2f %s\n", m == CON_Q ? "q 1 0 0 1 " : "",
                                 5.0 + 0.03 * (i % 3000), 5.0 + 0.21 * (i / 3000 % 430),
                                 m == CON_Q ? "cm 0 0 m h S Q" : m == UN_TRAYECTO ? "m h" : "m h S");
@@ -118,6 +142,7 @@ static void ctm_no_finita(texto *t) {
 static const char *const vistas[] = {
     "fija", "CTM distinta en cada trozo", "q y Q anidados", "dos grosores", "CTM degenerada y no finita",
     "puntos dispersos", "un solo trayecto", "fuera de la página", "cada punto en su q ... Q",
+    "escritos de muchas maneras",
 };
 
 static void contenido_vistas(texto *t, size_t v) {
@@ -145,9 +170,9 @@ static void contenido_vistas(texto *t, size_t v) {
         default: break;
         }
         /* Con dos vistas, cada una dura varios trozos: se aciertan, se fallan y se vuelven a acertar. */
-        const size_t largo = v == 0 || v == 5 ? (size_t)RELLENO : v == 1 ? (size_t)SALTO : v == 6 ? 50000u : 3u * SALTO;
+        const size_t largo = v == 0 || v == 5 || v == 9 ? (size_t)RELLENO : v == 1 ? (size_t)SALTO : v == 6 ? 50000u : 3u * SALTO;
         puntos_hasta(t, t->n + largo < (size_t)RELLENO ? t->n + largo : (size_t)RELLENO, &k,
-                     v == 5 ? DISPERSOS : v == 6 ? UN_TRAYECTO : v == 8 ? CON_Q : SEGUIDOS);
+                     v == 5 ? DISPERSOS : v == 6 ? UN_TRAYECTO : v == 8 ? CON_Q : v == 9 ? ESCRITOS : SEGUIDOS);
     }
 }
 

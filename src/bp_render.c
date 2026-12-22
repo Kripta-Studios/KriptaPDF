@@ -6196,6 +6196,11 @@ static bool bp_pbin_fundir_texto(bp_pbin_slot *s, uint32_t tf_off, uint16_t tf_l
 
 #if defined(KRIPTA_PUNTOS)
 #include "kripta_puntos_pbin.inc" /* trayectos hechos solo de puntos en la ruta pbin */
+#else
+static inline const uint8_t *bp_pbin_tras_trazo(const bp_pbin_slot *s, const uint8_t *p, const uint8_t *fin) {
+    (void)s, (void)fin;
+    return p;
+}
 #endif
 
 /* Worker callback: runs IN PARALLEL across 4..12 threads on decoded wave chunks. */
@@ -6495,6 +6500,7 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
             tmp_str_len = 0;
             tmp_kind = BP_PBIN_NUMS;
             tmp_complex = false;
+            if (op_code == BP_OP1('S')) p = bp_pbin_tras_trazo(s, p, fast_end);
             last_good_end = (size_t)(p - data);
             op_start = p;
             continue;
