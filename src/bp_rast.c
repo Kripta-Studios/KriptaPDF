@@ -27,12 +27,17 @@
  * 1. Path Builder
  * ============================================================================ */
 
+/* Capacidad para extra puntos más; false si no hay memoria o la ruta pasaría de BP_RUTA_MAX_PUNTOS. Las cuentas van
+ * en 64 bits: con int, una ruta de más de ~1 700 M de puntos desbordaba la capacidad siguiente. */
 bool bp_path_grow_pts(bp_path *p, int extra) {
-    if (p->pt_len + extra <= p->pt_cap) return true;
-    int ncap = p->pt_cap ? (p->pt_cap >= 262144 ? p->pt_cap + (p->pt_cap >> 2) : p->pt_cap * 2) : 64;
-    while (ncap < p->pt_len + extra) {
+    int64_t need = (int64_t)p->pt_len + extra;
+    if (need <= p->pt_cap) return true;
+    if (extra < 0 || need > BP_RUTA_MAX_PUNTOS) return false;
+    int64_t ncap = p->pt_cap ? (p->pt_cap >= 262144 ? p->pt_cap + (p->pt_cap >> 2) : (int64_t)p->pt_cap * 2) : 64;
+    while (ncap < need) {
         ncap = (ncap >= 262144) ? (ncap + (ncap >> 2)) : (ncap * 2);
     }
+    if (ncap > BP_RUTA_MAX_PUNTOS) ncap = BP_RUTA_MAX_PUNTOS;
     size_t new_bytes = (size_t)ncap * sizeof(bp_pt);
 #ifdef __linux__
     /* Above 256 KiB, use mmap + mremap so growing million-point paths never
@@ -64,7 +69,7 @@ bool bp_path_grow_pts(bp_path *p, int extra) {
     bp_pt *np = (bp_pt *)realloc(p->pts, new_bytes);
     if (!np) return false;
     p->pts = np;
-    p->pt_cap = ncap;
+    p->pt_cap = (int)ncap;
     return true;
 }
 

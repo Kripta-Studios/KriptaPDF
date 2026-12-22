@@ -18,6 +18,8 @@
  *     en el mismo orden, y el número de vueltas del polígono cerrado con la cuerda es el mismo en una rejilla de
  *     puntos de la caja; al revés, los mismos puntos; y una curva con controles a un millón de unidades que solo
  *     cruza la caja no pasa de 16 tramos.
+ *  8. bp_path_grow_pts: una ruta que ya pasa del tope de puntos (aquí, sin memoria detrás) no crece, sin desbordar
+ *     la capacidad en int.
  * Sale con 0 si todo va bien. */
 #include "bp_internal.h"
 
@@ -347,6 +349,16 @@ int main(void) {
         int n = aplanar(c, bp_aplanado(m, 0.06), a, CAP), nv = aplanar_vista(c, bp_aplanado(m, 0.06), &v, b, CAP);
         if (n != BP_CUBICA_MAX_TRAMOS || nv < 1 || nv > 16) {
             printf("vista gigante: %d tramos sin vista, %d con ella\n", n, nv);
+            fallos++;
+        }
+    }
+    {
+        bp_path p;
+        bp_path_init(&p);
+        p.pt_cap = 1800000000;
+        p.pt_len = p.pt_cap;
+        if (bp_path_grow_pts(&p, 1) || p.pt_cap != 1800000000 || p.pts) {
+            printf("ruta enorme: creció a %d\n", p.pt_cap);
             fallos++;
         }
     }

@@ -764,6 +764,9 @@ typedef struct bp_path {
 void bp_path_init(bp_path *p);
 void bp_path_reset(bp_path *p);
 void bp_path_free(bp_path *p);
+/* Tope de puntos de una ruta (8 GiB de puntos): el doble cabe en int (los guiones reservan 2 · pt_len + 64 tramos),
+ * y la cuenta de un subtrayecto en sus 31 bits. */
+#define BP_RUTA_MAX_PUNTOS (1 << 29)
 bool bp_path_grow_pts(bp_path *p, int extra);
 bool bp_path_grow_subs(bp_path *p, int extra);
 /* Dónde puede verse una ruta: la matriz de sus coordenadas al dispositivo y la caja del dispositivo [x0, x1] x [y0, y1]
