@@ -863,13 +863,14 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
     /* La textura lleva al menos BP_FORM_MUESTRAS muestras por píxel de la página en cada eje: sobre la página se
      * sobremuestrea; sobre la textura de otro formulario, que ya las tiene, basta un texel por píxel suyo. Si así no
      * cabe en el tramo de la caché, se dibuja directo, a la densidad de la superficie y sin remuestrear. Un
-     * formulario del tamaño de la superficie se guarda a su tamaño, sin remuestreo que pedir. */
+     * formulario del tamaño de la superficie se guarda a su tamaño, sin remuestreo que pedir; si la superficie es la
+     * página, se dibuja directo: una textura de 8 bits la redondearía dos veces. */
     const bool del_tamano = fabs(edge_w - (double)surf->w) <= 1.5 && fabs(edge_h - (double)surf->h) <= 1.5;
     const double dens = surf->muestras > 0.0f ? (double)surf->muestras : 1.0;
     const double sobre = dens < BP_FORM_MUESTRAS && !del_tamano ? BP_FORM_MUESTRAS / dens : 1.0;
     bool exceeds_cache_tier = (edge_w * sobre > cache_tier_max || edge_h * sobre > cache_tier_max);
     bool is_full_identity = del_tamano && (size_t)surf->w * (size_t)surf->h <= 512u * 512u;
-    if ((exceeds_cache_tier && !is_full_identity) ||
+    if ((exceeds_cache_tier && !is_full_identity) || (del_tamano && !(surf->muestras > 0.0f)) ||
         edge_w > (double)max_dim + 1.5 || edge_h > (double)max_dim + 1.5 ||
         tight_crop_to_surf) {
         int ix0 = (int)floor(bp_clampd(sx0, -2.0, surf->w + 2.0)) - 1;
