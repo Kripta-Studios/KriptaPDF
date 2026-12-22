@@ -801,6 +801,10 @@ static bool bp_grupo_pintar(bp_doc *doc, bp_arena *arena, const bp_val *form_stm
 #define BP_FORM_DIRECTOS 256
 static _Thread_local int bp_form_directos[BP_FORM_DIRECTOS];
 static _Thread_local int bp_form_n_directos;
+/* Los que no caben en la caché ni a su tamaño se dibujan directos siempre, hasta este número de repeticiones en la
+ * página; después, por la textura más grande que quepa. */
+#define BP_FORM_REPETICIONES 256
+static _Thread_local int bp_form_n_repetidos;
 
 static bool bp_form_ya_directo(int obj_num) {
     for (int i = 0; i < bp_form_n_directos; i++) {
@@ -810,7 +814,8 @@ static bool bp_form_ya_directo(int obj_num) {
 }
 
 static void bp_form_marcar_directo(int obj_num) {
-    if (!bp_form_ya_directo(obj_num)) bp_form_directos[bp_form_n_directos++] = obj_num;
+    if (bp_form_ya_directo(obj_num)) bp_form_n_repetidos++;
+    else bp_form_directos[bp_form_n_directos++] = obj_num;
 }
 
 static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val *form_stm,
@@ -914,9 +919,10 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
     const double mayor = fmax(edge_w, edge_h);
     const bool is_full_identity = del_tamano && (size_t)surf->w * (size_t)surf->h <= 512u * 512u;
     const bool conviene_directo = mayor * sobre > cache_tier_max || (del_tamano && !(surf->muestras > 0.0f));
-    if ((mayor > cache_tier_max && !is_full_identity) || (conviene_directo && !bp_form_ya_directo(obj_num)) ||
-        edge_w > (double)max_dim + 1.5 || edge_h > (double)max_dim + 1.5 ||
-        tight_crop_to_surf) {
+    const bool sin_textura = (mayor > cache_tier_max && !is_full_identity) || mayor > (double)max_dim + 1.5 ||
+                             tight_crop_to_surf;
+    const bool acotada = sin_textura && bp_form_n_repetidos >= BP_FORM_REPETICIONES;
+    if ((sin_textura && !acotada) || (conviene_directo && !bp_form_ya_directo(obj_num))) {
         int ix0 = (int)floor(bp_clampd(sx0, -2.0, surf->w + 2.0)) - 1;
         int iy0 = (int)floor(bp_clampd(sy0, -2.0, surf->h + 2.0)) - 1;
         int ix1 = (int)ceil(bp_clampd(sx1, -2.0, surf->w + 2.0)) + 1;
@@ -977,7 +983,7 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
     /* Quantize cache size (cw, ch) preserving aspect ratio, >= 64 on major axis (con el sobremuestreo de arriba). */
     double mtex = dens;
     int cw, ch;
-    if (del_tamano) {
+    if (del_tamano && !acotada) {
         cw = surf->w;
         ch = surf->h;
     } else {
@@ -987,7 +993,7 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
             B = (int)ceil(major);
             if (B > max_dim) B = max_dim;
         } else {
-            B = bp_tex_lado(major * sobre, sobre > 1.0 ? (int)cache_tier_max : max_dim);
+            B = bp_tex_lado(major * sobre, sobre > 1.0 || acotada ? (int)cache_tier_max : max_dim);
         }
         mtex = dens * (double)B / major;
         if (edge_w >= edge_h) {
@@ -3962,7 +3968,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
     if (!doc || !surf || !surf->rgba) return -1;
     if (depth >= 48) return 0;
     if (!cr && (!stream_data || stream_len == 0)) return 0;
-    if (depth == 0) bp_form_n_directos = 0;
+    if (depth == 0) bp_form_n_directos = bp_form_n_repetidos = 0;
 
     bp_gstate gs_stack[BP_MAX_GSTATE];
     int gs_top = 0;

@@ -4,8 +4,8 @@
  *  1. Un contenido envuelto en un formulario del tamaño de la página da los mismos bytes que sin envolver.
  *  2. Un formulario grande y girado se recorta a su /BBox, no a la caja que la rodea.
  *  3. Formularios de unos pocos píxeles, con fusión y máscara suave, dentro de otro grande.
- *  4. Cadenas de 20 formularios donde cada uno dibuja seis veces el siguiente, a su tamaño, algo menor o girado, y una
- *     máscara suave que se usa a sí misma: terminan (sin guardar las texturas serían 6^20 dibujos).
+ *  4. Cadenas de 20 formularios donde cada uno dibuja seis veces el siguiente, a su tamaño, algo menor, girado o mayor
+ *     que la caché, y una máscara suave que se usa a sí misma: terminan (sin texturas serían 6^20 dibujos).
  * Todas, iguales con 1 y con 8 hilos. Sale con 0 si todo va bien. */
 #include <stdarg.h>
 #include <stdint.h>
@@ -113,14 +113,16 @@ int main(void) {
           " q /G2 gs 0.021 0 0 0.033 400 300 cm /H Do Q q /G2 gs 0.7 0 0 0.7 100 100 cm /H Do Q");
     probar(&p, a, "hojas pequeñas");
 
-    static const char *const pasos[] = {"1 0 0 1 0 0", "0.98 0 0 0.98 3 3", "0.97 0.1 -0.1 0.97 9 5"};
-    for (int i = 0; i < 3; i++) {
-        char res[512], cont[512] = "";
+    static const char *const pasos[] = {"1 0 0 1 0 0", "0.98 0 0 0.98 3 3", "0.97 0.1 -0.1 0.97 9 5", "1 0 0 1 0 0"};
+    static const char *const primero[] = {"1 0 0 1 0 0", "0.99 0 0 0.99 1 1", "0.99 0 0 0.99 1 1", "1.6 0 0 1.6 -99 -99"};
+    for (int i = 0; i < 4; i++) {
+        char res[512], cont[512] = "", pagina[128];
         for (int j = 0; j < 6; j++) {
             size_t n = strlen(cont);
             snprintf(cont + n, sizeof(cont) - n, "q /G%d gs %s cm /F Do Q ", j % 3, pasos[i]);
         }
-        empezar(&p, "/XObject << /F 26 0 R >>", "0 0 1 rg 5 5 9 9 re f 0.99 0 0 0.99 1 1 cm /F Do");
+        snprintf(pagina, sizeof(pagina), "0 0 1 rg 5 5 9 9 re f %s cm /F Do", primero[i]);
+        empezar(&p, "/XObject << /F 26 0 R >>", pagina);
         flujo(&p, GRUPO "/BBox [0 0 700 700] /Resources << >>", "0.2 0.6 0.3 rg 90 80 500 400 re f");
         /* la máscara de /G2 se dibuja con /G2 */
         flujo(&p, GRUPO "/BBox [0 0 700 700] /Resources << /XObject << /H 5 0 R >> " ESTADOS ">>", "/G2 gs /H Do 0.7 g /H Do");
