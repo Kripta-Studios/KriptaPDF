@@ -86,9 +86,11 @@
 #if defined(__clang__)
 #define E1_DESENROLLA _Pragma("clang loop unroll(full)")
 #define E1_DESENROLLA_4 _Pragma("clang loop unroll_count(4)")
+#define E1_DESENROLLA_2 _Pragma("clang loop unroll_count(2)")
 #else
 #define E1_DESENROLLA _Pragma("GCC unroll 16")
 #define E1_DESENROLLA_4 _Pragma("GCC unroll 4")
+#define E1_DESENROLLA_2 _Pragma("GCC unroll 2")
 #endif
 
 /* ---------------------------------------------------------------- nodos */
@@ -2070,7 +2072,8 @@ KP16_X86(kp16_run_avx512, "avx512bw", __m512i, 32, KP16_OP512, _mm512_loadu_si51
 /* KP16M en x86: las rondas de kp16m_paso y el bucle por pareja de tipos de kp16m_bloque, con CARR carriles por registro
  * (8 con SSSE3, 16 con AVX2, 32 con AVX-512BW). rdmulh es vpmulhrsw: solo difieren en -2^15 por -2^15, y el plan no deja
  * que se dé (en y << s por sí mismo, |y << s| < 2^15; los otros factores son -m, con |m| < 2^15). rdmla es la suma con
- * vuelta: el plan acota c + rdmulh(a, b) a int16, así que la que satura da lo mismo. */
+ * vuelta: el plan acota c + rdmulh(a, b) a int16, así que la que satura da lo mismo. Los 64 bucles se desenrollan solo
+ * de dos en dos: enteros (12 vueltas con AVX-512) no caben en la caché de instrucciones. */
 #define KP16M_X86_PASO(OP, x, y, k_, c_, f_, T) do { \
         __typeof__(x) a_ = (y), v_ = (c_), q_; \
         if (!((T) & KP16M_LINEAL)) { a_ = OP(sll_epi16)((y), vS); a_ = OP(mulhrs_epi16)(a_, a_); v_ = (y); } \
@@ -2082,6 +2085,7 @@ KP16_X86(kp16_run_avx512, "avx512bw", __m512i, 32, KP16_OP512, _mm512_loadu_si51
 #define KP16M_X86_CTE(OP, s, r) \
         const __typeof__(vP) k##s = OP(set1_epi16)((r)->k), c##s = OP(set1_epi16)((r)->c), f##s = OP(set1_epi16)((r)->f)
 #define KP16M_X86_CASO(OP, SI, CARR, A, B) case (A) | ((B) << 3): \
+        E1_DESENROLLA_2 \
         for (int j = 0; j < n; j += (CARR)) { \
             __typeof__(vP) X = OP(load_##SI)((const void *)(x + j)), Y = OP(load_##SI)((const void *)(y + j)); \
             KP16M_X86_PASO(OP, X, Y, k1, c1, f1, A); \
