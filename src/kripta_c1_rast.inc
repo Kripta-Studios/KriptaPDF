@@ -1698,7 +1698,7 @@ static void c1_tarea_aristas(bp_c1_lote *l, int part, int k) {
     int ne = 0, y0 = 0, y1 = 0;
     int *left_w = NULL;
     bool recorte = o->tipo == C1_RECORTE;
-    bp_edge *edges = build_clipped_edges_band(&p, o->ctm, l->w, 0, l->h, &ne, &y0, &y1, &left_w, !recorte);
+    bp_edge *edges = build_clipped_edges_band(&p, o->ctm, l->w, l->h, 0, l->h, &ne, &y0, &y1, &left_w, !recorte);
     if ((!edges && !left_w) || y0 >= y1) {
         free(edges);
         free(left_w);
