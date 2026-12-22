@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* Prueba de los contornos del relleno por acumulación (Kripta Studios). Todos los paths pasan del umbral del
- * relleno por acumulación: con LADO px de alto, la media de aristas activas por fila pasa de 8192.
+/* Prueba de los rellenos con muchísimos contornos (Kripta Studios). Todos los paths, salvo los pequeños del punto 4,
+ * pasan del umbral de coste de kripta_ov2.inc: con LADO px de alto, la media de aristas activas por fila pasa de 8192.
  *
  * 1. El mismo dibujo escrito de formas equivalentes según ISO 32000 (8.5.3.3, regla no nula) tiene que dar los
  *    mismos píxeles. Son NAGUJAS triángulos finos que cruzan la página, detrás de un triángulo grueso fuera de
@@ -17,6 +17,11 @@
  *    orden o en el contrario (byte a byte), con 1 y con 8 hilos.
  * 3. Gruesos: NRECT copias del mismo polígono de 32,5 px de ancho dejan la columna 32 a medio cubrir, como una
  *    sola (como capas independientes saldría opaca).
+ * 4. Finos que no se solapan al azar: la cobertura es la del path entero, no la de sus contornos como capas
+ *    independientes. Cada dibujo, con MUCHOS contornos y con POCOS (por debajo del umbral), y con 1 y 8 hilos:
+ *     - tiras inclinadas de 1,3 veces su paso, que se solapan un poco sin lados comunes: macizo (como capas, 73 %);
+ *     - la misma tira fina repetida: lo que cubre una (como capas, opaca);
+ *     - un abanico de agujas que ocupan 0,7 de su paso, sin tocarse: 70 % (como capas, 50 %).
  * Sale con 0 si todo va bien. */
 #include <math.h>
 #include <stdarg.h>
@@ -28,7 +33,7 @@
 
 #include "kret_pdf_engine.h"
 
-enum { LADO = 64, NAGUJAS = 12000, GRUPO = 700, NABANICO = 20000, NRECT = 4200 };
+enum { LADO = 64, NAGUJAS = 12000, GRUPO = 700, NABANICO = 20000, NRECT = 4200, MUCHOS = 6000, POCOS = 60 };
 
 typedef struct texto { char *b; size_t n, cap; } texto;
 
@@ -136,6 +141,37 @@ static void gruesos(texto *t) {
     poner(t, "f\n");
 }
 
+/* n tiras de lado a lado de la página que avanzan 5 px de abajo arriba, cada una de 1,3 veces el paso: cubren entera la
+ * banda de ANCHO_TIRAS px que empieza en x = 4 (abajo). */
+enum { ANCHO_TIRAS = 48 };
+static void tiras(texto *t, int n) {
+    const double paso = (double)ANCHO_TIRAS / n;
+    poner(t, "0 g\n");
+    for (int i = 0; i < n; i++) {
+        const double x = 4.0 + i * paso;
+        poner(t, "%.5f -1 m %.5f -1 l %.5f 65 l %.5f 65 l h\n", x, x + 1.3 * paso, x + 5.0 + 1.3 * paso, x + 5.0);
+    }
+    poner(t, "f\n");
+}
+
+/* n veces la misma tira de 0,1 px de ancho dentro de la columna 20 (con una punta fuera de la página, para que no sea un
+ * rectángulo). */
+static void copias(texto *t, int n) {
+    poner(t, "0 g\n");
+    for (int i = 0; i < n; i++) poner(t, "20.3 -1 m 20.35 -2 l 20.4 -1 l 20.4 65 l 20.3 65 l h\n");
+    poner(t, "f\n");
+}
+
+/* n agujas desde (32, -40), 40 px por debajo de la página, hasta y = 66, entre x = 0 y x = 64 a esa altura; cada una ocupa
+ * 0,7 de su paso. */
+static void rayos(texto *t, int n) {
+    const double paso = 64.0 / n;
+    poner(t, "0 g\n");
+    for (int i = 0; i < n; i++)
+        poner(t, "32 -40 m %.5f 66 l %.5f 66 l h\n", (i + 0.7) * paso, i * paso);
+    poner(t, "f\n");
+}
+
 /* El PDF de una página de lado_pt x lado_pt con el contenido c. */
 static texto pdf(const texto *c, int lado_pt) {
     texto t = {0};
@@ -178,7 +214,47 @@ static void dibujar(const texto *t, int hilos, uint8_t *px) {
     bp_close(d);
 }
 
+/* Cobertura (0 a 1) del píxel (x, y), con y desde arriba, de un dibujo negro sobre blanco. */
+static double cobertura(const uint8_t *px, int x, int y) { return 1.0 - px[(y * LADO + x) * 4] / 255.0; }
+
+static void ordenados(int n) {
+    static uint8_t a[LADO * LADO * 4], b[LADO * LADO * 4];
+    void (*const dibujo[3])(texto *, int) = {tiras, copias, rayos};
+    for (int k = 0; k < 3; k++) {
+        texto c = {0};
+        dibujo[k](&c, n);
+        texto t = pdf(&c, LADO);
+        dibujar(&t, 8, a);
+        dibujar(&t, 1, b);
+        COMPROBAR(memcmp(a, b, sizeof(a)) == 0, "%d finos ordenados, dibujo %d: otra imagen con 1 y con 8 hilos", n, k);
+        free(c.b);
+        free(t.b);
+        double suma = 0.0, menor = 1.0, mayor = 0.0;
+        int cuenta = 0;
+        for (int y = 0; y < LADO; y++) {
+            /* columnas de dentro: la banda de las tiras, la columna 20, o el abanico (con 2 px de margen) */
+            const double alto = LADO - y - 0.5, medio = 32.0 * (alto + 40.0) / 106.0;
+            int x0 = 20, x1 = 21;
+            if (dibujo[k] == tiras) { x0 = 11; x1 = ANCHO_TIRAS + 3; }
+            if (dibujo[k] == rayos) { x0 = (int)(34.0 - medio); x1 = (int)(30.0 + medio); }
+            for (int x = x0; x < x1; x++, cuenta++) {
+                const double v = cobertura(a, x, y);
+                suma += v;
+                menor = v < menor ? v : menor;
+                mayor = v > mayor ? v : mayor;
+            }
+        }
+        const double media = suma / cuenta;
+        if (dibujo[k] == tiras) COMPROBAR(menor >= 0.98, "%d tiras que se solapan no salen macizas (%.3f)", n, menor);
+        if (dibujo[k] == copias)
+            COMPROBAR(menor >= 0.09 && mayor <= 0.11, "%d copias no cubren como una, 0,1 (%.3f a %.3f)", n, menor, mayor);
+        if (dibujo[k] == rayos) COMPROBAR(fabs(media - 0.7) <= 0.02, "%d agujas sin solape no cubren 0,7 (%.3f)", n, media);
+    }
+}
+
 int main(void) {
+    ordenados(MUCHOS);
+    ordenados(POCOS);
     texto sep = pdf_agujas(SEPARADO), uni = pdf_agujas(UNIDO), gir = pdf_agujas(GIRADO);
     static uint8_t a[LADO * LADO * 4], b[LADO * LADO * 4], c[LADO * LADO * 4], d[LADO * LADO * 4];
     dibujar(&sep, 8, a);
