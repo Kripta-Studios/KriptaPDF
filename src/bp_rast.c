@@ -2666,6 +2666,70 @@ void bp_rast_clip_filas(const bp_path *path, bp_mat ctm, bool even_odd, uint8_t 
     free(left_w);
 }
 
+/* bp_rast_recorte_caja: con más puntos, recorrer la ruta una vez más ya no es despreciable frente a la página. */
+#define RECORTE_CAJA_MAX_PTS 1024
+
+/* Ver bp_internal.h. Los cortes salen de las aristas de K0 con su misma cuenta: en una arista la x es monótona en la
+ * subfila, así que basta mirar la primera y la última que corta. A la derecha del corte mayor la vuelta es la suma de
+ * todas las aristas de la subfila y de left_w; donde no es 0 (aristas que K0 descarta a la derecha de la página, o
+ * vértices que el redondeo separa) lo vivo puede llegar hasta w. */
+bool bp_rast_recorte_caja(const bp_path *path, bp_mat ctm, int w, int h, int caja[4]) {
+    caja[0] = caja[1] = caja[2] = caja[3] = 0;
+    if (w <= 0 || h <= 0) return false;
+    if (!path || path->sub_len == 0) return true;
+    if (path->pt_len > RECORTE_CAJA_MAX_PTS) return false;
+    int ne = 0, y0 = 0, y1 = 0;
+    int *left_w = NULL;
+    bp_edge *edges = build_clipped_edges_band(path, ctm, w, 0, h, &ne, &y0, &y1, &left_w, false);
+    if ((!edges && !left_w) || y0 >= y1) {
+        free(edges);
+        free(left_w);
+        return true;
+    }
+    const int ns = (y1 - y0) * BP_K0_SUBFILAS;
+    int *vuelta = (int *)calloc((size_t)ns + 1u, sizeof(int)); /* incrementos de la vuelta total por subfila */
+    bool vale = vuelta != NULL;
+    double x0 = left_w ? 0.0 : (double)w, x1 = 0.0;
+    for (int i = 0; vale && i < ne; i++) {
+        const bp_edge *e = &edges[i];
+        /* La subfila s está en y = (s + 0,5) / 4 y la arista corta las que caen en [ymin, ymax). */
+        int s0 = (int)ceil(4.0 * (double)e->ymin - 0.5) - y0 * BP_K0_SUBFILAS;
+        int s1 = (int)ceil(4.0 * (double)bp_edge_ymax(e) - 0.5) - y0 * BP_K0_SUBFILAS;
+        if (s0 < 0) s0 = 0;
+        if (s1 > ns) s1 = ns;
+        if (s0 >= s1) continue;
+        /* Con pendientes o coordenadas enormes la x no es fiable al píxel. */
+        vale = bp_finito(e->x0) && bp_finito(e->dx_dy) && fabsf(e->x0) < 1e6f && fabsf(e->dx_dy) < 1e6f;
+        if (!vale) break;
+        double ya = (double)y0 + (s0 + 0.5) * 0.25, yb = (double)y0 + (s1 - 0.5) * 0.25;
+        double xa = e->x0 + (ya - e->ymin) * e->dx_dy, xb = e->x0 + (yb - e->ymin) * e->dx_dy;
+        x0 = fmin(x0, fmin(xa, xb));
+        x1 = fmax(x1, fmax(xa, xb));
+        vuelta[s0] += bp_edge_dir(e);
+        vuelta[s1] -= bp_edge_dir(e);
+    }
+    for (int s = 0, v = 0; vale && s < ns; s++) {
+        v += vuelta[s];
+        if (v + (left_w ? left_w[y0 * BP_K0_SUBFILAS + s] : 0) != 0) {
+            x1 = (double)w;
+            break;
+        }
+    }
+    free(vuelta);
+    free(edges);
+    free(left_w);
+    if (!vale) return false;
+    /* Un píxel de margen a cada lado para el redondeo. */
+    x0 = fmax(floor(x0) - 1.0, 0.0);
+    x1 = fmin(floor(x1) + 2.0, (double)w);
+    if (x0 >= x1) return true;
+    caja[0] = (int)x0;
+    caja[1] = y0;
+    caja[2] = (int)x1;
+    caja[3] = y1;
+    return true;
+}
+
 /* bp_rast_clip_caja: hasta este número de aristas verticales (un rectángulo de ejes deja dos). */
 #define CAJA_MAX_ARISTAS 8
 

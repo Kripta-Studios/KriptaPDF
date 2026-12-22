@@ -576,13 +576,14 @@ static void a70_retire(a70_reg *r, void *p, size_t bytes) {
     }
 }
 
-static void a70_free_clip(uint8_t *m) {
+/* Suelta la máscara propia de gs, si tiene. Con A70 nunca es del grupo (kripta_mascaras.inc). */
+static void a70_clip_soltar(bp_gstate *gs) {
     a70_reg *r = a70_tls;
     if (!r) {
-        free(m);
+        bp_gstate_clip_soltar(gs);
         return;
     }
-    a70_retire(r, m, (size_t)r->surf->w * (size_t)r->surf->h);
+    if (gs->clip_owned && gs->clip_mask) a70_retire(r, gs->clip_mask, (size_t)r->surf->w * (size_t)r->surf->h);
 }
 
 /* Before a clip is intersected into an owned mask: give the gstate a private copy. */

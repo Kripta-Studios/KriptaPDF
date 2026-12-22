@@ -305,6 +305,8 @@ static void bp_eval_color_incoloro(bp_doc *doc, bp_arena *arena, bp_func_cache *
 #define BP_MAX_GSTATE 64
 #define BP_MAX_OPS    64
 
+#include "kripta_mascaras.inc" /* máscaras de recorte reutilizables */
+
 typedef struct bp_gstate {
     bp_mat ctm;
     float fill_rgb[3];
@@ -332,6 +334,7 @@ typedef struct bp_gstate {
 
     uint8_t *clip_mask;
     bool clip_owned;
+    bp_mascara *clip_grupo; /* si clip_owned: la máscara del grupo que es clip_mask; NULL: es de malloc */
     /* Caja [x0, y0, x1, y1) con todos los píxeles vivos de la máscara clip_caja_de; vale si es clip_mask. Los
      * recortes solo quitan píxeles, así que sigue valiendo después de cualquiera. */
     int clip_caja[4];
@@ -393,7 +396,15 @@ static bool bp_gstate_ensure_clip_owned(bp_gstate *gs, int w, int h) {
     gs->clip_caja_de = caja ? buf : NULL;
     gs->clip_mask = buf;
     gs->clip_owned = true;
+    gs->clip_grupo = NULL;
     return true;
+}
+
+/* Suelta la máscara propia de gs, si tiene. */
+static void bp_gstate_clip_soltar(bp_gstate *gs) {
+    if (!gs->clip_owned || !gs->clip_mask) return;
+    if (gs->clip_grupo) bp_mascara_soltar(gs->clip_grupo);
+    else free(gs->clip_mask);
 }
 
 /* ==================== Form & Shading Helpers ==================== */
@@ -2674,7 +2685,6 @@ static bool a70_try_rects(a70_reg *r, const struct bp_rect_batch *rb, const bp_g
 static void a70_direct_begin(a70_reg *r, int why);
 static void a70_direct_end(a70_reg *r);
 static void a70_clip_cow(a70_reg *r, bp_gstate *gs, int w, int h);
-static void a70_free_clip(uint8_t *m);
 static void a70_pix(a70_reg *r, int idx, float cr, float cg, float cb, float ca, bp_blend_mode bm);
 #endif /* A70 */
 /* ==================== Path & Paint Helpers ==================== */
@@ -3022,6 +3032,30 @@ static void bp_paint_stroke(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
     }
 }
 
+/* Como bp_gstate_ensure_clip_owned, para recortar a continuación con path: si el recorte solo puede dejar viva una
+ * caja pequeña, la máscara sale del grupo del hilo con esa caja copiada y el resto, que el recorte mataría, ya a 0. */
+static bool bp_gstate_clip_para(bp_gstate *gs, const bp_path *path, int w, int h) {
+    if (gs->clip_owned && gs->clip_mask) return true;
+    int c[4];
+    bp_mascara *m = NULL;
+    if (bp_mascaras_sirven(w, h) && bp_rast_recorte_caja(path, gs->ctm, w, h, c) &&
+        (size_t)(c[2] - c[0]) * (size_t)(c[3] - c[1]) <= (size_t)w * (size_t)h / 4u) {
+        m = bp_mascara_tomar(c);
+    }
+    if (!m) return bp_gstate_ensure_clip_owned(gs, w, h);
+    for (int y = c[1]; y < c[3]; y++) {
+        size_t i = (size_t)y * (size_t)w + (size_t)c[0], n = (size_t)(c[2] - c[0]);
+        if (gs->clip_mask) memcpy(m->px + i, gs->clip_mask + i, n);
+        else memset(m->px + i, 255, n);
+    }
+    memcpy(gs->clip_caja, c, sizeof(c));
+    gs->clip_caja_de = m->px;
+    gs->clip_mask = m->px;
+    gs->clip_owned = true;
+    gs->clip_grupo = m;
+    return true;
+}
+
 /* Recorte de K0 sobre la máscara propia de gs; con su caja, por bp_rast_clip_caja si aplica (los mismos bytes). */
 static void bp_recortar_mascara(bp_gstate *gs, const bp_path *path, bool even_odd, int w, int h) {
     if (gs->clip_caja_de == gs->clip_mask &&
@@ -3061,7 +3095,7 @@ static void bp_apply_pending_clip(bp_gstate *gs, const bp_path *path, int pendin
                 }
                 bp_c1_vaciar(cx->lote);
             }
-            if (bp_gstate_ensure_clip_owned(gs, w, h)) {
+            if (bp_gstate_clip_para(gs, path, w, h)) {
                 if (!cx->lote) cx->lote = bp_c1_lote_crear();
                 const int *caja = gs->clip_caja_de == gs->clip_mask ? gs->clip_caja : NULL;
                 if (cx->lote && bp_c1_abrir(cx->lote, gs, gs->clip_mask, caja, cx->surf, cx->nt) &&
@@ -3075,7 +3109,7 @@ static void bp_apply_pending_clip(bp_gstate *gs, const bp_path *path, int pendin
         }
     }
 #endif
-    if (bp_gstate_ensure_clip_owned(gs, w, h)) {
+    if (bp_gstate_clip_para(gs, path, w, h)) {
         bp_recortar_mascara(gs, path, pending_clip == 2, w, h);
     }
 }
@@ -3248,13 +3282,16 @@ static void bp_oc_marca(bp_doc *doc, bp_arena *arena, const bp_val *resources, b
 #endif
             bp_gstate dentro = gs_stack[lvl];
             for (; gs_top >= lvl; gs_top--) {
-                if (gs_stack[gs_top].clip_owned && gs_stack[gs_top].clip_mask) free(gs_stack[gs_top].clip_mask);
+                bp_gstate_clip_soltar(&gs_stack[gs_top]);
             }
-            uint8_t *cm = gs_stack[lvl - 1].clip_mask;
-            bool co = gs_stack[lvl - 1].clip_owned;
-            gs_stack[lvl - 1] = dentro;
-            gs_stack[lvl - 1].clip_mask = cm;
-            gs_stack[lvl - 1].clip_owned = co;
+            const bp_gstate fuera = gs_stack[lvl - 1];
+            bp_gstate *g = &gs_stack[lvl - 1];
+            *g = dentro;
+            g->clip_mask = fuera.clip_mask;
+            g->clip_owned = fuera.clip_owned;
+            g->clip_grupo = fuera.clip_grupo;
+            memcpy(g->clip_caja, fuera.clip_caja, sizeof(g->clip_caja));
+            g->clip_caja_de = fuera.clip_caja_de;
             *gs_top_io = gs_top;
         }
         bp_mc.oc_mc = 0;
@@ -4157,6 +4194,12 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
     bp_puntos_iniciar(&puntos, surf);
     bp_puntos_lote *puntos_prev = bp_puntos_tls;
     bp_puntos_tls = &puntos;
+    bp_mascaras mascaras; /* sin uso si el hilo ya tiene grupo */
+    bp_mascaras *mascaras_prev = bp_mascaras_tls;
+    if (!mascaras_prev) {
+        bp_mascaras_iniciar(&mascaras, surf);
+        bp_mascaras_tls = &mascaras;
+    }
     double stag_x[16], stag_y[16];
     int stag_n = 0;
     bool stag_closed = false;
@@ -4694,9 +4737,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
             break;
         case BP_OP1('Q'):
             if (gs_top > 0) {
-                if (gs->clip_owned && gs->clip_mask) {
-                    free(gs->clip_mask);
-                }
+                bp_gstate_clip_soltar(gs);
                 gs_top--;
             }
             break;
@@ -4958,11 +4999,11 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
     bp_c1_tls = c1_prev;
 #endif
     while (gs_top >= 0) {
-        if (gs_stack[gs_top].clip_owned && gs_stack[gs_top].clip_mask) {
-            free(gs_stack[gs_top].clip_mask);
-        }
+        bp_gstate_clip_soltar(&gs_stack[gs_top]);
         gs_top--;
     }
+    if (!mascaras_prev) bp_mascaras_liberar(&mascaras);
+    bp_mascaras_tls = mascaras_prev;
 
     if (doc->oc_n_off > 0) bp_mc = mc_prev;
 
@@ -5259,6 +5300,7 @@ typedef struct bp_pbin_ctx {
     bp_c1_ctx c1; /* C1: lote diferido de la página */
 #endif
     bp_puntos_lote puntos; /* racha de puntos (kripta_puntos_lote.inc) */
+    bp_mascaras mascaras;  /* máscaras de recorte reutilizables (kripta_mascaras.inc) */
 } bp_pbin_ctx;
 
 static inline bp_relleno_ctx bp_pbin_relleno(bp_pbin_ctx *ctx) {
@@ -5606,9 +5648,9 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
     case BP_OP1('Q'):
         if (ctx->gs_top > 0) {
 #ifdef KRIPTA_A70 /* A70 */
-            if (gs->clip_owned && gs->clip_mask) a70_free_clip(gs->clip_mask);
+            a70_clip_soltar(gs);
 #else /* A70 */
-            if (gs->clip_owned && gs->clip_mask) free(gs->clip_mask);
+            bp_gstate_clip_soltar(gs);
 #endif /* A70 */
             ctx->gs_top--;
         }
@@ -5749,6 +5791,8 @@ static void bp_pbin_exec_raw_slice(bp_pbin_ctx *ctx, const uint8_t *buf, size_t 
     if (!buf || len == 0) return;
     bp_puntos_lote *puntos_prev = bp_puntos_tls;
     bp_puntos_tls = &ctx->puntos;
+    bp_mascaras *mascaras_prev = bp_mascaras_tls;
+    bp_mascaras_tls = &ctx->mascaras;
 #if defined(KRIPTA_C1)
     bp_c1_ctx *c1_prev = bp_c1_tls;
     if (ctx->depth == 0) {
@@ -5864,6 +5908,7 @@ static void bp_pbin_exec_raw_slice(bp_pbin_ctx *ctx, const uint8_t *buf, size_t 
     bp_c1_tls = c1_prev;
 #endif
     bp_puntos_tls = puntos_prev;
+    bp_mascaras_tls = mascaras_prev;
 }
 
 /* Worker callback: runs IN PARALLEL across 4..12 threads on decoded wave chunks. */
@@ -6410,6 +6455,8 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
     static const uint8_t k_et_bytes[2] = {'E', 'T'};
     bp_puntos_lote *puntos_prev = bp_puntos_tls;
     bp_puntos_tls = &ctx->puntos;
+    bp_mascaras *mascaras_prev = bp_mascaras_tls;
+    bp_mascaras_tls = &ctx->mascaras;
 #if defined(KRIPTA_C1)
     bp_c1_ctx *c1_prev = bp_c1_tls;
     if (ctx->depth == 0) {
@@ -6806,9 +6853,9 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
         case BP_OP1('Q'):
             if (ctx->gs_top > 0) {
 #ifdef KRIPTA_A70 /* A70 */
-                if (gs->clip_owned && gs->clip_mask) a70_free_clip(gs->clip_mask);
+                a70_clip_soltar(gs);
 #else /* A70 */
-                if (gs->clip_owned && gs->clip_mask) free(gs->clip_mask);
+                bp_gstate_clip_soltar(gs);
 #endif /* A70 */
                 ctx->gs_top--;
             }
@@ -7023,6 +7070,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
     bp_c1_tls = c1_prev;
 #endif
     bp_puntos_tls = puntos_prev;
+    bp_mascaras_tls = mascaras_prev;
 }
 
 /* Coordinating-thread wave callback: verifies seams and replays all pre-parsed chunks in order. */
@@ -7138,9 +7186,11 @@ static int bp_try_exec_content_stream_parallel(bp_doc *doc, bp_arena *arena,
     ctx->rbatch.surf_h = surf->h;
     bp_tok_buf_init(&ctx->tb);
     bp_puntos_iniciar(&ctx->puntos, surf);
+    bp_mascaras_iniciar(&ctx->mascaras, surf);
 #ifdef KRIPTA_A70 /* A70 */
     a70_reg *a70r = (depth == 0) ? a70_start(doc, surf, num_threads, (uint64_t)len) : NULL;
     a70_puntos_destino(&ctx->puntos, a70r);
+    if (a70r) bp_mascaras_liberar(&ctx->mascaras); /* lo encolado puede leer una máscara después de su Q */
 #endif /* A70 */
 
     bp_par_flate_opts o;
@@ -7179,11 +7229,10 @@ static int bp_try_exec_content_stream_parallel(bp_doc *doc, bp_arena *arena,
     }
     free(ctx->seam_buf);
     while (ctx->gs_top >= 0) {
-        if (ctx->gs_stack[ctx->gs_top].clip_owned && ctx->gs_stack[ctx->gs_top].clip_mask) {
-            free(ctx->gs_stack[ctx->gs_top].clip_mask);
-        }
+        bp_gstate_clip_soltar(&ctx->gs_stack[ctx->gs_top]);
         ctx->gs_top--;
     }
+    bp_mascaras_liberar(&ctx->mascaras);
     bp_func_cache_destroy(&ctx->fc);
     free(ctx->rbatch.rects);
     free(ctx->rbatch.rects16);
@@ -7486,7 +7535,9 @@ static int bp_k5_exec_multi(bp_doc *doc, bp_arena *arena, const bp_val **stms, i
     for (int i = 0; i < nseg; i++) a70_bytes += segs[i].len;
     a70_reg *a70r = a70_start(doc, surf, num_threads, a70_bytes);
     bp_puntos_iniciar(&ctx->puntos, surf);
+    bp_mascaras_iniciar(&ctx->mascaras, surf);
     a70_puntos_destino(&ctx->puntos, a70r);
+    if (a70r) bp_mascaras_liberar(&ctx->mascaras); /* lo encolado puede leer una máscara después de su Q */
 
     for (int i = 0; i < nseg && !k->fatal; i++) {
         const bp_cr_seg *sg = &segs[i];
@@ -7565,11 +7616,10 @@ static int bp_k5_exec_multi(bp_doc *doc, bp_arena *arena, const bp_val **stms, i
     }
     free(ctx->seam_buf);
     while (ctx->gs_top >= 0) {
-        if (ctx->gs_stack[ctx->gs_top].clip_owned && ctx->gs_stack[ctx->gs_top].clip_mask) {
-            free(ctx->gs_stack[ctx->gs_top].clip_mask);
-        }
+        bp_gstate_clip_soltar(&ctx->gs_stack[ctx->gs_top]);
         ctx->gs_top--;
     }
+    bp_mascaras_liberar(&ctx->mascaras);
     bp_func_cache_destroy(&ctx->fc);
     free(ctx->rbatch.rects);
     free(ctx->rbatch.rects16);

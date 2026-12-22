@@ -909,6 +909,9 @@ void bp_rast_clip_path(const bp_path *path, bp_mat ctm, bool even_odd,
 /* bp_rast_clip_path en las filas [f0, f1); las demás, que ya están a 0, no se tocan. */
 void bp_rast_clip_filas(const bp_path *path, bp_mat ctm, bool even_odd, uint8_t *clip_mask, int w, int h, int f0,
                         int f1);
+/* Caja [x0, y0, x1, y1) fuera de la cual bp_rast_clip_path con esta ruta deja la máscara a 0 (vacía si la mata toda);
+ * false si no se sabe sin barrerla. */
+bool bp_rast_recorte_caja(const bp_path *path, bp_mat ctm, int w, int h, int caja[4]);
 /* El recorte de bp_rast_clip_path (los mismos bytes) cuando todas sus aristas son verticales (rectángulos de los
  * ejes del dispositivo), sobre una máscara cuyos píxeles vivos están todos en caja [x0, y0, x1, y1): solo trabaja
  * en la caja, por tramos de filas iguales. -1: no aplica; 0: la máscara no cambia; 1: cambia (con aplicar, ya
