@@ -5049,7 +5049,11 @@ static void *bp_pat_worker(void *arg) {
 }
 
 #if defined(KRIPTA_P6)
-/* P6: el trabajo de K0 con las filas del trozo k (cada fila parte de py). */
+/* P6: el trabajo de K0 con las filas del trozo k (cada fila parte de py). Los trozos son de BP_PAT_FILAS filas y los
+ * toma el primer hilo libre: lo que cuesta un píxel cambia de una parte a otra del patrón, y con una banda por hilo
+ * se espera a la más cara o al núcleo más lento. */
+#define BP_PAT_FILAS 8
+
 typedef struct bp_p_pat {
     bp_pat_job base;
     int y0, h, m;
@@ -5226,7 +5230,7 @@ int bp_render_tiling_pattern_fill(bp_doc *doc, bp_arena *arena, const bp_val *pa
         bp_pat_worker(&base_job);
     } else {
 #if defined(KRIPTA_P6)
-        bp_p_pat c = {base_job, iy0, span_h, bp_p_trozos(span_h, nt)};
+        bp_p_pat c = {base_job, iy0, span_h, (span_h + BP_PAT_FILAS - 1) / BP_PAT_FILAS};
         bp_p_repartir(bp_p_pat_trozo, &c, c.m, nt);
 #else
         bp_pat_job jobs[64];
