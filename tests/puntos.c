@@ -1,0 +1,126 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Prueba de los puntos (Kripta Studios): el mismo dibujo de puntos de menos de un píxel (trazos de longitud cero con
+ * remate redondo, ISO 32000-1, 8.5.3.2) que se solapan, de un color y de varios, escrito con todos los subcaminos
+ * degenerados equivalentes y con operadores que no pintan nada entre punto y punto. Todos deben dar los mismos píxeles,
+ * con un contenido corto (intérprete general) y con uno de más de 16 MiB (las rutas de los contenidos grandes, con los
+ * puntos repartidos por sus trozos), con 1 y con 8 hilos. Sin KRIPTA_PUNTOS no se prueban los que dependen de la unión
+ * (dos puntos iguales en un trazo) ni el que mide casi cero. Sale con 0 si todo va bien. */
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "kret_pdf_engine.h"
+#include "kripta_profile.h"
+
+enum { LADO = 200, PUNTOS = 420, RELLENO = 17 << 20 };
+
+/* Un punto: P, sus coordenadas. */
+static const char *const formas[] = {
+    "P m P l S", "P m h S", "P m s", "P m P l h S", "P m P l s", "P m P l P l S", "P m P l P l P l h S",
+    "P 0 0 re S", "P m P P P c S", "P m P P v S", "P m h h S", "P m P m P l S",
+    "q P m P l S Q", "q 1 0 0 1 P cm 0 0 m h S Q", "q 2 0 0 2 P cm 0.2 w 0 0 m h S Q", "q q P 0 0 re S Q Q",
+#if defined(KRIPTA_PUNTOS)
+    "P m P0000001 l S", "P m h P l S",
+#endif
+};
+
+/* Detrás de cada punto. */
+static const char *const neutros[] = {
+    "", "/P BMC EMC", "/Span << /Lang (es) >> BDC EMC", "/P MP", "0 0 m n", "0 0 5 5 re n", "100 Tz", "q Q", "BT ET",
+    "BT 9 9 Td ET", "BX EX", "f", "0 0 m S", "0 J 9 9 m 9 9 l S 1 J", "7 w 0.4 w", "/N gs", "1 0 0 1 0 0 cm",
+    "q 9 9 5 5 re W n Q", "/Z gs 0 0 90 90 re f 5 5 m 60 60 l S /N gs", "/Perceptual ri 0 i",
+};
+#define N_DE(t) (sizeof(t) / sizeof((t)[0]))
+
+static int fallos = 0;
+#define COMPROBAR(c, ...) do { if (!(c)) { fprintf(stderr, "FALLO: " __VA_ARGS__); fputc('\n', stderr); fallos++; } } while (0)
+
+/* El contenido: tres zonas de puntos seguidos y solapados (un color; dos colores alternos; dentro de un recorte), y en
+ * medio puntos con remate cuadrado, que no pintan. Con grande, órdenes sin efecto entre los puntos hasta RELLENO. */
+static size_t contenido(char *b, const char *forma, const char *neutro, bool grande) {
+    size_t n = (size_t)sprintf(b, "1 J 1 j 0.4 w 0.2 0.4 0.1 RG\n");
+    for (int k = 0; k < PUNTOS; k++) {
+        const int zona = k * 3 / PUNTOS;
+        if (k == PUNTOS / 3) n += (size_t)sprintf(b + n, "2 J 50 50 m 50 50 l S 60 60 0 0 re S 1 J\n");
+        if (k == PUNTOS * 2 / 3) n += (size_t)sprintf(b + n, "q 10 60 40 30 re W n 0.7 0 0 RG\n");
+        if (zona == 1) n += (size_t)sprintf(b + n, "%s RG\n", k & 1 ? "0 0 1" : "0.9 0.6 0");
+        char punto[32];
+        sprintf(punto, "%.2f %.2f", 9.0 + 0.13 * (k % 20) + 20.0 * zona, 10.0 + 25.0 * zona + 0.17 * (k / 20 % 7));
+        for (const char *p = forma; *p; p++) {
+            if (*p == 'P') n += (size_t)sprintf(b + n, "%s", punto);
+            else b[n++] = *p;
+        }
+        n += (size_t)sprintf(b + n, " %s\n", neutro);
+        while (grande && n < (size_t)RELLENO / PUNTOS * (size_t)(k + 1)) {
+            memcpy(b + n, "0 0 m n\n", 8);
+            n += 8;
+        }
+    }
+    return n + (size_t)sprintf(b + n, "Q\n");
+}
+
+static size_t pdf_de_prueba(char *b, const char *forma, const char *neutro, bool grande) {
+    size_t off[5], n = (size_t)sprintf(b, "%%PDF-1.4\n");
+    off[1] = n;
+    n += (size_t)sprintf(b + n, "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+    off[2] = n;
+    n += (size_t)sprintf(b + n, "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n");
+    off[3] = n;
+    n += (size_t)sprintf(b + n, "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Resources"
+                                " << /ExtGState << /N << /CA 1 /ca 1 >> /Z << /CA 0 /ca 0 >> >> >> >>\nendobj\n");
+    off[4] = n;
+    n += (size_t)sprintf(b + n, "4 0 obj\n<< /Length ");
+    char *largo = b + n;
+    n += (size_t)sprintf(b + n, "%010d >>\nstream\n", 0);
+    const size_t c = contenido(b + n, forma, neutro, grande);
+    char cifras[16];
+    sprintf(cifras, "%010zu", c);
+    memcpy(largo, cifras, 10);
+    n += c;
+    n += (size_t)sprintf(b + n, "\nendstream\nendobj\n");
+    const size_t xref = n;
+    n += (size_t)sprintf(b + n, "xref\n0 5\n0000000000 65535 f \n");
+    for (int i = 1; i < 5; i++) n += (size_t)sprintf(b + n, "%010zu 00000 n \n", off[i]);
+    return n + (size_t)sprintf(b + n, "trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n%zu\n%%%%EOF\n", xref);
+}
+
+static void dibujar(char *b, const char *forma, const char *neutro, bool grande, int hilos, uint8_t *px) {
+    char err[256] = "";
+    const size_t n = pdf_de_prueba(b, forma, neutro, grande);
+    memset(px, 0, LADO * LADO * 4);
+    bp_doc *d = bp_open_memory((const uint8_t *)b, n, err, sizeof(err));
+    COMPROBAR(d, "bp_open_memory: %s", err);
+    if (!d) return;
+    bp_render_opts o;
+    memset(&o, 0, sizeof(o));
+    o.num_threads = hilos;
+    COMPROBAR(bp_render_page(d, 0, LADO, LADO, &o, px) == 0, "bp_render_page");
+    bp_close(d);
+}
+
+int main(void) {
+    static uint8_t ref[LADO * LADO * 4], px[LADO * LADO * 4];
+    char *b = (char *)malloc(RELLENO + (1u << 20));
+    if (!b) return 1;
+    dibujar(b, formas[0], "", false, 1, ref);
+    size_t tinta = 0;
+    for (size_t i = 0; i < sizeof(ref); i += 4) tinta += ref[i] < 200 || ref[i + 1] < 200 || ref[i + 2] < 200;
+    COMPROBAR(tinta > 40, "el dibujo de referencia solo tiene %zu píxeles con tinta", tinta);
+    for (size_t f = 0; f < N_DE(formas); f++) {
+        for (size_t k = 0; k < N_DE(neutros); k++) {
+            if (f != 0 && k != 0 && k != 1 + f % (N_DE(neutros) - 1)) continue;
+            for (int r = 0; r < 3; r++) { /* corto; grande con 1 y con 8 hilos */
+                dibujar(b, formas[f], neutros[k], r > 0, r == 1 ? 1 : 8, px);
+                size_t dif = 0;
+                for (size_t i = 0; i < sizeof(ref); i++) dif += ref[i] != px[i];
+                COMPROBAR(dif == 0, "«%s» con «%s», %s: %zu bytes distintos", formas[f], neutros[k],
+                          r == 0 ? "corto" : r == 1 ? "grande, 1 hilo" : "grande, 8 hilos", dif);
+            }
+        }
+    }
+    free(b);
+    printf("puntos: %s\n", fallos ? "FALLA" : "ok");
+    return fallos ? 1 : 0;
+}
