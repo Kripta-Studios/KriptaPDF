@@ -14,12 +14,8 @@
  *     estado gráfico toma una máscara de su caja (kripta_mascaras.inc), que sale de los vértices de la ruta.
  * Cada página, igual con 1 y con 8 hilos. Sale con 0 si todo va bien. */
 #include <math.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
 
-#include "kret_pdf_engine.h"
+#include "prueba.h"
 
 enum { LADO = 200, MAX_CURVAS = 20, TRAMOS = 800 };
 
@@ -34,9 +30,6 @@ typedef struct {
     int vueltas;               /* a la figura: con 2, W* no deja nada */
     const char *antes;         /* contenido que la precede */
 } caso;
-
-static int fallos = 0;
-#define COMPROBAR(c, ...) do { if (!(c)) { fprintf(stderr, "FALLO: " __VA_ARGS__); fputc('\n', stderr); fallos++; } } while (0)
 
 /* Arco de n curvas (n_total de ellas dan `vueltas` vueltas) de semiejes a, b desde la unión ini. */
 static caso arcos(const char *que, int n, int n_total, double cx, double cy, double a, double b, int ini, int sentido) {
@@ -78,54 +71,36 @@ static void tramo(const caso *c, double y, double *l, double *r) {
     *r = b;
 }
 
-static size_t pdf_de(const caso *c, char *b, size_t cap) {
-    char cont[8192];
-    int m = snprintf(cont, sizeof cont, "%s %.9f %.9f m\n", c->antes, c->p[0].x, c->p[0].y);
+static pdf pdf_de(const caso *c) {
+    texto cont = {0};
+    poner(&cont, "%s %.9f %.9f m\n", c->antes, c->p[0].x, c->p[0].y);
     for (int k = 0; k < c->n; k++) {
-        const pt *p = &c->p[3 * k + 1];
-        m += snprintf(cont + m, sizeof cont - (size_t)m, "%.9f %.9f %.9f %.9f %.9f %.9f c\n", p[0].x, p[0].y, p[1].x,
-                      p[1].y, p[2].x, p[2].y);
+        const pt *q = &c->p[3 * k + 1];
+        poner(&cont, "%.9f %.9f %.9f %.9f %.9f %.9f c\n", q[0].x, q[0].y, q[1].x, q[1].y, q[2].x, q[2].y);
     }
-    m += snprintf(cont + m, sizeof cont - (size_t)m, "%s n 0 g %s\n", c->par_impar ? "W*" : "W",
-                  c->relleno);
-    size_t off[4], n = (size_t)snprintf(b, cap, "%%PDF-1.4\n");
-    off[0] = n;
-    n += (size_t)snprintf(b + n, cap - n, "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
-    off[1] = n;
-    n += (size_t)snprintf(b + n, cap - n, "2 0 obj\n<< /Type /Pages /Count 1 /Kids [3 0 R] >>\nendobj\n");
-    off[2] = n;
-    n += (size_t)snprintf(b + n, cap - n,
-                          "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R >>\nendobj\n");
-    off[3] = n;
-    n += (size_t)snprintf(b + n, cap - n, "4 0 obj\n<< /Length %d >>\nstream\n%s\nendstream\nendobj\n", m, cont);
-    size_t xref = n;
-    n += (size_t)snprintf(b + n, cap - n, "xref\n0 5\n0000000000 65535 f \n");
-    for (int i = 0; i < 4; i++) n += (size_t)snprintf(b + n, cap - n, "%010zu 00000 n \n", off[i]);
-    n += (size_t)snprintf(b + n, cap - n, "trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n%zu\n%%%%EOF\n", xref);
-    return n;
+    poner(&cont, "%s n 0 g %s\n", c->par_impar ? "W*" : "W", c->relleno);
+    pdf p = {0};
+    pdf_arbol(&p, 1, 3, 1);
+    pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R >>");
+    pdf_contenido(&p, cont.b);
+    pdf_acabar(&p);
+    free(cont.b);
+    return p;
 }
 
 static uint8_t px[2][LADO * LADO * 4]; /* con 1 y con 8 hilos */
 
-static void dibujar(const caso *c) {
-    static char pdf[16384];
-    char err[256] = "";
-    size_t n = pdf_de(c, pdf, sizeof pdf);
-    bp_doc *d = bp_open_memory((const uint8_t *)pdf, n, err, sizeof err);
-    COMPROBAR(d, "%s: bp_open_memory: %s", c->que, err);
-    if (!d) return;
-    for (int h = 0; h < 2; h++) {
-        bp_render_opts o;
-        memset(&o, 0, sizeof o);
-        o.num_threads = h ? 8 : 1;
-        COMPROBAR(bp_render_page(d, 0, LADO, LADO, &o, px[h]) == 0, "%s: bp_render_page", c->que);
-    }
+static void dibujar_caso(const caso *c) {
+    pdf p = pdf_de(c);
+    bp_doc *d = pdf_abrir(&p);
+    for (int h = 0; h < 2; h++) dibujar(d, 0, LADO, LADO, h ? 8 : 1, px[h]);
     bp_close(d);
+    pdf_liberar(&p);
     COMPROBAR(memcmp(px[0], px[1], sizeof px[0]) == 0, "%s: distinto con 1 y con 8 hilos", c->que);
 }
 
 static void probar(const caso *c) {
-    dibujar(c);
+    dibujar_caso(c);
     int nada = c->par_impar && c->vueltas == 2, malos = 0;
     double peor = 0.0;
     for (int y = 0; y < LADO; y++) {
@@ -175,7 +150,7 @@ int main(void) {
     }
     caso c = arcos("cuatro vértices en aspa", 8, 8, 50.0, 50.0, 41.0, 41.0, 0, 1);
     c.relleno = "0 0 m 100 100 l 100 0 l 0 100 l h f";
-    dibujar(&c);
+    dibujar_caso(&c);
     COMPROBAR(px[0][4 * (40 * LADO + 100)] == 255 && px[0][4 * (160 * LADO + 100)] == 255 &&
               px[0][4 * (100 * LADO + 40)] == 0 && px[0][4 * (100 * LADO + 160)] == 0, "%s: huecos o lados mal", c.que);
     c = arcos("círculo que se sale de la página", 8, 8, 20.0, 85.0, 47.0, 47.0, 1, 1);
@@ -210,6 +185,5 @@ int main(void) {
     c.que = "círculo pequeño dentro de un q";
     c.antes = "-10 -10 120 120 re W n q";
     probar(&c);
-    if (fallos == 0) printf("recortes_curvos: todo bien\n");
-    return fallos ? 1 : 0;
+    return resultado("recortes_curvos");
 }

@@ -4,11 +4,8 @@
  * en el sistema. Cada página escribe cuatro M en blanco y una I en negro: el centro de la tinta tiene que caer a
  * cuatro avances de M más medio avance de I (los de las métricas de Adobe). Sale con 0 si todo va bien. */
 #include <math.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <string.h>
 
-#include "kret_pdf_engine.h"
+#include "prueba.h"
 
 enum { LADO = 200, CUERPO = 40 };
 
@@ -27,58 +24,39 @@ static const struct {
 };
 enum { N_CARAS = sizeof(caras) / sizeof(caras[0]) };
 
-static size_t pdf_de_prueba(char *b, size_t cap, const char *fuente) {
-    char cont[128], obj[5][256];
-    int k = snprintf(cont, sizeof(cont), "BT /F1 %d Tf 1 g 10 80 Td (MMMM) Tj 0 g (I) Tj ET", CUERPO);
-    snprintf(obj[0], sizeof(obj[0]), "<< /Type /Catalog /Pages 2 0 R >>");
-    snprintf(obj[1], sizeof(obj[1]), "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
-    snprintf(obj[2], sizeof(obj[2]), "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] /Contents 4 0 R"
-             " /Resources << /Font << /F1 5 0 R >> >> >>", LADO, LADO);
-    snprintf(obj[3], sizeof(obj[3]), "<< /Length %d >>\nstream\n%s\nendstream", k, cont);
-    snprintf(obj[4], sizeof(obj[4]), "<< /Type /Font /Subtype /Type1 /BaseFont /%s >>", fuente);
-    size_t off[5], n = (size_t)snprintf(b, cap, "%%PDF-1.4\n");
-    for (int i = 0; i < 5; i++) {
-        off[i] = n;
-        n += (size_t)snprintf(b + n, cap - n, "%d 0 obj\n%s\nendobj\n", i + 1, obj[i]);
-    }
-    size_t xref = n;
-    n += (size_t)snprintf(b + n, cap - n, "xref\n0 6\n0000000000 65535 f \n");
-    for (int i = 0; i < 5; i++) n += (size_t)snprintf(b + n, cap - n, "%010zu 00000 n \n", off[i]);
-    n += (size_t)snprintf(b + n, cap - n, "trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n%zu\n%%%%EOF\n", xref);
-    return n;
+static pdf pdf_de_prueba(const char *fuente) {
+    char cont[128];
+    snprintf(cont, sizeof(cont), "BT /F1 %d Tf 1 g 10 80 Td (MMMM) Tj 0 g (I) Tj ET", CUERPO);
+    pdf p = {0};
+    pdf_arbol(&p, 1, 3, 1);
+    pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] /Contents 4 0 R"
+                   " /Resources << /Font << /F1 5 0 R >> >> >>", LADO, LADO);
+    pdf_contenido(&p, cont);
+    pdf_objeto(&p, "<< /Type /Font /Subtype /Type1 /BaseFont /%s >>", fuente);
+    pdf_acabar(&p);
+    return p;
 }
 
 int main(void) {
     static uint8_t px[LADO * LADO * 4];
-    int fallos = 0;
     for (int c = 0; c < N_CARAS; c++) {
-        char pdf[2048], err[256] = "";
-        size_t n = pdf_de_prueba(pdf, sizeof(pdf), caras[c].nombre);
-        bp_doc *d = bp_open_memory((const uint8_t *)pdf, n, err, sizeof(err));
-        bp_render_opts o;
-        memset(&o, 0, sizeof(o));
-        o.num_threads = 1;
-        if (!d || bp_render_page(d, 0, LADO, LADO, &o, px) != 0) {
-            fprintf(stderr, "FALLO: %s: no se dibuja la página (%s)\n", caras[c].nombre, err);
-            fallos++;
-        } else {
-            double tinta = 0.0, suma = 0.0;
-            for (int i = 0; i < LADO * LADO; i++) {
-                double t = 255.0 - px[4 * i];
-                tinta += t;
-                suma += t * (i % LADO + 0.5);
-            }
-            double x = tinta > 0.0 ? suma / tinta : -1.0;
-            double quiere = 10.0 + CUERPO * (4.0 * caras[c].m + 0.5 * caras[c].i) / 1000.0;
-            /* la inclinación de las cursivas corre el centro de la I hacia la derecha */
-            double tol = strstr(caras[c].nombre, "Oblique") || strstr(caras[c].nombre, "Italic") ? 0.12 : 0.02;
-            if (!(fabs(x - quiere) <= tol * CUERPO)) {
-                fprintf(stderr, "FALLO: %s: el centro de la I está en %.2f, se esperaba %.2f\n", caras[c].nombre, x, quiere);
-                fallos++;
-            }
+        pdf p = pdf_de_prueba(caras[c].nombre);
+        bp_doc *d = pdf_abrir(&p);
+        dibujar(d, 0, LADO, LADO, 1, px);
+        bp_close(d);
+        pdf_liberar(&p);
+        double tinta = 0.0, suma = 0.0;
+        for (int i = 0; i < LADO * LADO; i++) {
+            double t = 255.0 - px[4 * i];
+            tinta += t;
+            suma += t * (i % LADO + 0.5);
         }
-        if (d) bp_close(d);
+        double x = tinta > 0.0 ? suma / tinta : -1.0;
+        double quiere = 10.0 + CUERPO * (4.0 * caras[c].m + 0.5 * caras[c].i) / 1000.0;
+        /* la inclinación de las cursivas corre el centro de la I hacia la derecha */
+        double tol = strstr(caras[c].nombre, "Oblique") || strstr(caras[c].nombre, "Italic") ? 0.12 : 0.02;
+        COMPROBAR(fabs(x - quiere) <= tol * CUERPO, "%s: el centro de la I está en %.2f, se esperaba %.2f", caras[c].nombre, x,
+                  quiere);
     }
-    printf("estandar: %s\n", fallos ? "FALLA" : "ok");
-    return fallos ? 1 : 0;
+    return resultado("estandar");
 }

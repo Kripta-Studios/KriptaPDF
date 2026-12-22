@@ -24,40 +24,10 @@
  *     - un abanico de agujas que ocupan 0,7 de su paso, sin tocarse: 70 % (como capas, 50 %).
  * Sale con 0 si todo va bien. */
 #include <math.h>
-#include <stdarg.h>
-#include <stdbool.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
 
-#include "kret_pdf_engine.h"
+#include "prueba.h"
 
 enum { LADO = 64, NAGUJAS = 12000, GRUPO = 700, NABANICO = 20000, NRECT = 4200, MUCHOS = 6000, POCOS = 60 };
-
-typedef struct texto { char *b; size_t n, cap; } texto;
-
-static void anadir(texto *t, const char *s, size_t k) {
-    if (t->n + k + 1 > t->cap) {
-        size_t nc = (t->cap + k + 1) * 2;
-        char *nb = (char *)realloc(t->b, nc);
-        if (!nb) { fprintf(stderr, "FALLO: sin memoria\n"); exit(1); }
-        t->b = nb;
-        t->cap = nc;
-    }
-    memcpy(t->b + t->n, s, k);
-    t->n += k;
-    t->b[t->n] = '\0';
-}
-
-static void poner(texto *t, const char *fmt, ...) {
-    va_list ap;
-    va_start(ap, fmt);
-    char tmp[256];
-    int k = vsnprintf(tmp, sizeof(tmp), fmt, ap);
-    va_end(ap);
-    if (k > 0) anadir(t, tmp, (size_t)k < sizeof(tmp) ? (size_t)k : sizeof(tmp) - 1);
-}
 
 /* Vértices de la aguja i: base A y C junto al ángulo t del círculo, punta B en el ángulo 7t. */
 static void aguja(int i, double v[3][2]) {
@@ -173,44 +143,26 @@ static void rayos(texto *t, int n) {
 }
 
 /* El PDF de una página de lado_pt x lado_pt con el contenido c. */
-static texto pdf(const texto *c, int lado_pt) {
-    texto t = {0};
-    size_t off[4];
-    poner(&t, "%%PDF-1.4\n");
-    off[0] = t.n; poner(&t, "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
-    off[1] = t.n; poner(&t, "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n");
-    off[2] = t.n;
-    poner(&t, "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] /Contents 4 0 R >>\nendobj\n", lado_pt, lado_pt);
-    off[3] = t.n; poner(&t, "4 0 obj\n<< /Length %zu >>\nstream\n", c->n);
-    anadir(&t, c->b, c->n);
-    poner(&t, "\nendstream\nendobj\n");
-    size_t xref = t.n;
-    poner(&t, "xref\n0 5\n0000000000 65535 f \n");
-    for (int i = 0; i < 4; i++) poner(&t, "%010zu 00000 n \n", off[i]);
-    poner(&t, "trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n%zu\n%%%%EOF\n", xref);
-    return t;
+static pdf pdf_de(const texto *c, int lado_pt) {
+    pdf p = {0};
+    pdf_arbol(&p, 1, 3, 1);
+    pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] /Contents 4 0 R >>", lado_pt, lado_pt);
+    pdf_contenido(&p, c->b);
+    pdf_acabar(&p);
+    return p;
 }
 
-static texto pdf_agujas(int forma) {
+static pdf pdf_agujas(int forma) {
     texto c = {0};
     contenido(&c, forma);
-    texto t = pdf(&c, 100);
+    pdf p = pdf_de(&c, 100);
     free(c.b);
-    return t;
+    return p;
 }
 
-static int fallos = 0;
-#define COMPROBAR(c, ...) do { if (!(c)) { fprintf(stderr, "FALLO: " __VA_ARGS__); fputc('\n', stderr); fallos++; } } while (0)
-
-static void dibujar(const texto *t, int hilos, uint8_t *px) {
-    char err[256] = "";
-    bp_doc *d = bp_open_memory((const uint8_t *)t->b, t->n, err, sizeof(err));
-    COMPROBAR(d != NULL, "bp_open_memory: %s", err);
-    if (!d) return;
-    bp_render_opts o;
-    memset(&o, 0, sizeof(o));
-    o.num_threads = hilos;
-    COMPROBAR(bp_render_page(d, 0, LADO, LADO, &o, px) == 0, "bp_render_page (%d hilos)", hilos);
+static void pintar(const pdf *p, int hilos, uint8_t *px) {
+    bp_doc *d = pdf_abrir(p);
+    dibujar(d, 0, LADO, LADO, hilos, px);
     bp_close(d);
 }
 
@@ -223,12 +175,12 @@ static void ordenados(int n) {
     for (int k = 0; k < 3; k++) {
         texto c = {0};
         dibujo[k](&c, n);
-        texto t = pdf(&c, LADO);
-        dibujar(&t, 8, a);
-        dibujar(&t, 1, b);
+        pdf t = pdf_de(&c, LADO);
+        pintar(&t, 8, a);
+        pintar(&t, 1, b);
         COMPROBAR(memcmp(a, b, sizeof(a)) == 0, "%d finos ordenados, dibujo %d: otra imagen con 1 y con 8 hilos", n, k);
         free(c.b);
-        free(t.b);
+        pdf_liberar(&t);
         double suma = 0.0, menor = 1.0, mayor = 0.0;
         int cuenta = 0;
         for (int y = 0; y < LADO; y++) {
@@ -255,30 +207,30 @@ static void ordenados(int n) {
 int main(void) {
     ordenados(MUCHOS);
     ordenados(POCOS);
-    texto sep = pdf_agujas(SEPARADO), uni = pdf_agujas(UNIDO), gir = pdf_agujas(GIRADO);
+    pdf sep = pdf_agujas(SEPARADO), uni = pdf_agujas(UNIDO), gir = pdf_agujas(GIRADO);
     static uint8_t a[LADO * LADO * 4], b[LADO * LADO * 4], c[LADO * LADO * 4], d[LADO * LADO * 4];
-    dibujar(&sep, 8, a);
-    dibujar(&uni, 8, b);
-    dibujar(&uni, 1, c);
-    dibujar(&gir, 8, d);
+    pintar(&sep, 8, a);
+    pintar(&uni, 8, b);
+    pintar(&uni, 1, c);
+    pintar(&gir, 8, d);
     COMPROBAR(memcmp(a, b, sizeof(a)) == 0, "las agujas unidas por tramos de ida y vuelta no dan lo mismo que separadas");
     COMPROBAR(memcmp(b, c, sizeof(b)) == 0, "las agujas unidas dan otra imagen con 1 y con 8 hilos");
     COMPROBAR(memcmp(a, d, sizeof(a)) == 0, "las agujas desde otro vértice y en el otro sentido no dan lo mismo");
     int pintados = 0;
     for (size_t i = 0; i < sizeof(a); i += 4) pintados += a[i] < 250;
     COMPROBAR(pintados > LADO * LADO / 8, "casi nada pintado (%d píxeles)", pintados);
-    free(sep.b);
-    free(uni.b);
-    free(gir.b);
+    pdf_liberar(&sep);
+    pdf_liberar(&uni);
+    pdf_liberar(&gir);
 
     texto ca = {0}, cr = {0}, cg = {0};
     abanico(&ca, false);
     abanico(&cr, true);
     gruesos(&cg);
-    texto ab = pdf(&ca, LADO), ar = pdf(&cr, LADO), gr = pdf(&cg, LADO);
-    dibujar(&ab, 8, a);
-    dibujar(&ab, 1, b);
-    dibujar(&ar, 8, c);
+    pdf ab = pdf_de(&ca, LADO), ar = pdf_de(&cr, LADO), gr = pdf_de(&cg, LADO);
+    pintar(&ab, 8, a);
+    pintar(&ab, 1, b);
+    pintar(&ar, 8, c);
     COMPROBAR(memcmp(a, b, sizeof(a)) == 0, "el abanico da otra imagen con 1 y con 8 hilos");
     COMPROBAR(memcmp(a, c, sizeof(a)) == 0, "el abanico escrito al revés no da lo mismo");
     int claros = 0;
@@ -286,7 +238,7 @@ int main(void) {
         for (int x = 0; x < LADO; x++)
             if (hypot(x + 0.5 - 32.3, y + 0.5 - (LADO - 31.7)) < 28.0) claros += a[(y * LADO + x) * 4] > 1;
     COMPROBAR(claros == 0, "el abanico no sale opaco por dentro (%d píxeles claros)", claros);
-    dibujar(&gr, 8, d);
+    pintar(&gr, 8, d);
     int medio = 0;
     for (int y = 0; y < LADO; y++) {
         const uint8_t *f = d + (size_t)y * LADO * 4;
@@ -296,9 +248,8 @@ int main(void) {
     free(ca.b);
     free(cr.b);
     free(cg.b);
-    free(ab.b);
-    free(ar.b);
-    free(gr.b);
-    printf("contornos: %s\n", fallos ? "FALLA" : "ok");
-    return fallos ? 1 : 0;
+    pdf_liberar(&ab);
+    pdf_liberar(&ar);
+    pdf_liberar(&gr);
+    return resultado("contornos");
 }

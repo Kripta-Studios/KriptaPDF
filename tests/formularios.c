@@ -12,76 +12,31 @@
  *     sola que después de las demás, en cualquier orden.
  * Todas, iguales con 1 y con 8 hilos. Sale con 0 si todo va bien. */
 #include <math.h>
-#include <stdarg.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
 
-#include "kret_pdf_engine.h"
+#include "prueba.h"
 
-enum { LADO = 700, OBJETOS = 64, NIVELES = 20 };
-
-typedef struct pdf {
-    char b[65536];
-    size_t n, off[OBJETOS];
-    int k; /* objetos escritos: el siguiente es el k + 1 */
-} pdf;
-
-static int fallos = 0;
-#define COMPROBAR(c, ...) do { if (!(c)) { fprintf(stderr, "FALLO: " __VA_ARGS__); fputc('\n', stderr); fallos++; } } while (0)
-
-static void pon(pdf *p, const char *fmt, ...) {
-    va_list ap;
-    va_start(ap, fmt);
-    p->n += (size_t)vsnprintf(p->b + p->n, sizeof(p->b) - p->n, fmt, ap);
-    va_end(ap);
-}
+enum { LADO = 700, NIVELES = 20 };
 
 static void flujo(pdf *p, const char *dic, const char *contenido) {
-    p->off[p->k++] = p->n;
-    pon(p, "%d 0 obj\n<< %s /Length %zu >>\nstream\n%s\nendstream\nendobj\n", p->k, dic, strlen(contenido), contenido);
+    pdf_flujo(p, contenido, strlen(contenido), "%s", dic);
 }
 
 /* Catálogo, páginas y página (1 a 3) y su contenido (4); los formularios van detrás, desde el 5. */
 static void empezar(pdf *p, const char *recursos, const char *contenido) {
-    memset(p, 0, sizeof(*p));
-    pon(p, "%%PDF-1.4\n");
-    p->off[p->k++] = p->n;
-    pon(p, "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
-    p->off[p->k++] = p->n;
-    pon(p, "2 0 obj\n<< /Type /Pages /Count 1 /Kids [3 0 R] >>\nendobj\n");
-    p->off[p->k++] = p->n;
-    pon(p, "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] /Resources << %s >> /Contents 4 0 R >>\nendobj\n",
-        LADO, LADO, recursos);
+    pdf_liberar(p);
+    pdf_arbol(p, 1, 3, 1);
+    pdf_objeto(p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] /Resources << %s >> /Contents 4 0 R >>", LADO, LADO,
+               recursos);
     flujo(p, "", contenido);
 }
 
-static void dibujar(pdf *p, int hilos, uint8_t *px, const char *que) {
-    char err[256] = "";
-    bp_doc *d = bp_open_memory((const uint8_t *)p->b, p->n, err, sizeof(err));
-    COMPROBAR(d != NULL, "%s: bp_open_memory: %s", que, err);
-    if (!d) return;
-    bp_render_opts o;
-    memset(&o, 0, sizeof(o));
-    o.num_threads = hilos;
-    COMPROBAR(bp_render_page(d, 0, LADO, LADO, &o, px) == 0, "%s: bp_render_page con %d hilos", que, hilos);
-    bp_close(d);
-}
-
-static void cerrar(pdf *p) {
-    size_t xref = p->n;
-    pon(p, "xref\n0 %d\n0000000000 65535 f \n", p->k + 1);
-    for (int i = 0; i < p->k; i++) pon(p, "%010zu 00000 n \n", p->off[i]);
-    pon(p, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%zu\n%%%%EOF\n", p->k + 1, xref);
-}
-
-/* Cierra el PDF y lo dibuja en a, con 1 y con 8 hilos. */
 static void probar(pdf *p, uint8_t *a, const char *que) {
     static uint8_t b[LADO * LADO * 4];
-    cerrar(p);
-    dibujar(p, 1, a, que);
-    dibujar(p, 8, b, que);
+    pdf_acabar(p);
+    bp_doc *d = pdf_abrir(p);
+    dibujar(d, 0, LADO, LADO, 1, a);
+    dibujar(d, 0, LADO, LADO, 8, b);
+    bp_close(d);
     COMPROBAR(memcmp(a, b, sizeof(b)) == 0, "%s: distinto con 1 y con 8 hilos", que);
 }
 
@@ -90,39 +45,31 @@ static void probar(pdf *p, uint8_t *a, const char *que) {
 #define PAGINAS 4
 static void probar_orden(const char *formulario, const char *contenido, const char *const recursos[PAGINAS],
                          const char *const paginas[PAGINAS], const char *que) {
-    static pdf p;
     static uint8_t sola[PAGINAS][LADO * LADO * 4], a[LADO * LADO * 4];
-    memset(&p, 0, sizeof(p));
-    pon(&p, "%%PDF-1.7\n");
-    p.off[p.k++] = p.n;
-    pon(&p, "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
-    p.off[p.k++] = p.n;
-    pon(&p, "2 0 obj\n<< /Type /Pages /Count %d /Kids [4 0 R 6 0 R 8 0 R 10 0 R] >>\nendobj\n", PAGINAS);
+    pdf p = {0};
+    pdf_arbol(&p, PAGINAS, 4, 2);
     flujo(&p, formulario, contenido);
     for (int i = 0; i < PAGINAS; i++) {
-        p.off[p.k++] = p.n;
-        pon(&p, "%d 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] /Contents %d 0 R /Resources << /XObject << /F 3 0 R >>"
-                " %s >> >>\nendobj\n", p.k, LADO, LADO, p.k + 1, recursos[i]);
+        pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] /Contents %d 0 R /Resources"
+                   " << /XObject << /F 3 0 R >> %s >> >>", LADO, LADO, 5 + 2 * i, recursos[i]);
         flujo(&p, "", paginas[i]);
     }
-    cerrar(&p);
-    bp_render_opts o;
-    memset(&o, 0, sizeof(o));
-    for (int orden = 0; orden < 3; orden++) { /* solas, del derecho y del revés */
-        bp_doc *d = NULL;
-        for (int j = 0; j < PAGINAS; j++) {
-            const int i = orden == 2 ? PAGINAS - 1 - j : j;
-            if (!d) d = bp_open_memory((const uint8_t *)p.b, p.n, NULL, 0);
-            COMPROBAR(d != NULL, "%s: bp_open_memory", que);
-            if (!d) return;
-            COMPROBAR(bp_render_page(d, i, LADO, LADO, &o, orden ? a : sola[i]) == 0, "%s: página %d", que, i);
-            if (orden) COMPROBAR(memcmp(a, sola[i], sizeof(a)) == 0, "%s: la página %d cambia en el orden %d", que, i, orden);
-            if (orden == 0 || j == PAGINAS - 1) {
-                bp_close(d);
-                d = NULL;
-            }
-        }
+    pdf_acabar(&p);
+    for (int i = 0; i < PAGINAS; i++) {
+        bp_doc *d = pdf_abrir(&p);
+        dibujar(d, i, LADO, LADO, 0, sola[i]);
+        bp_close(d);
     }
+    for (int reves = 0; reves < 2; reves++) {
+        bp_doc *d = pdf_abrir(&p);
+        for (int j = 0; j < PAGINAS; j++) {
+            const int i = reves ? PAGINAS - 1 - j : j;
+            dibujar(d, i, LADO, LADO, 0, a);
+            COMPROBAR(memcmp(a, sola[i], sizeof(a)) == 0, "%s: la página %d cambia %s", que, i + 1, reves ? "del revés" : "del derecho");
+        }
+        bp_close(d);
+    }
+    pdf_liberar(&p);
     for (int i = 1; i < PAGINAS; i++) COMPROBAR(memcmp(sola[0], sola[i], sizeof(a)) != 0, "%s: la página %d no cambia", que, i);
 }
 
@@ -132,7 +79,7 @@ static void probar_orden(const char *formulario, const char *contenido, const ch
                 " /SMask << /S /Luminosity /G 6 0 R >> >> >> "
 
 int main(void) {
-    static pdf p;
+    pdf p = {0};
     static uint8_t a[LADO * LADO * 4], b[LADO * LADO * 4];
 
     static const char dibujo[] = "0.13 0.57 0.91 rg 40 40 500 300 re f 0.3 w [7 3] 0 d 0.7 0.1 0.33 RG 0 0 m 700 611 l S"
@@ -234,6 +181,6 @@ int main(void) {
                                                "/ExtGState << /G << /ca 0.5 >> >>", "/ExtGState << /G << /ca 0.75 >> >>"};
     static const char *const mismo[PAGINAS] = {"/F Do", "/F Do", "/F Do", "/F Do"};
     probar_orden(FORMULARIO "/BBox [0 0 96 96]", "/G gs 0 0 1 rg 0 0 96 96 re f", alfas, mismo, "recursos de la página");
-    printf("formularios: %s\n", fallos ? "FALLA" : "ok");
-    return fallos ? 1 : 0;
+    pdf_liberar(&p);
+    return resultado("formularios");
 }

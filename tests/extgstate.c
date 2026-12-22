@@ -48,7 +48,7 @@ static const par pares[] = {
 };
 
 int main(void) {
-    int fallos = pares_correr("extgstate",
+    pares_correr("extgstate",
                               ESTADOS FUENTES "/XObject << /X0 3 0 R /X1 4 0 R >> /Pattern << /P0 9 0 R /P1 10 0 R >>",
                               objetos, sizeof(objetos) / sizeof(objetos[0]), pares, sizeof(pares) / sizeof(pares[0]));
     const char *fin_a = "[9 4] 2 d " TRAZO "/G 18 Tf BT 5 70 Td (Uno) Tj ET /F 18 Tf BT 5 10 Td (Dos) Tj ET "
@@ -57,7 +57,7 @@ int main(void) {
                         "BT /G 18 Tf 5 40 Td (Tres) Tj ET";
     char *a = pares_largo("0 0 1 rg 5 5 9 9 re f 0 g\n", fin_a), *b = pares_largo("0 0 1 rg 5 5 9 9 re f 0 g\n", fin_b);
     const par grande = {"contenido largo", a, b, 200, 0};
-    fallos += pares_correr("extgstate (largo)", ESTADOS FUENTES, objetos, sizeof(objetos) / sizeof(objetos[0]), &grande, 1);
+    pares_correr("extgstate (largo)", ESTADOS FUENTES, objetos, sizeof(objetos) / sizeof(objetos[0]), &grande, 1);
     free(a);
     free(b);
     return fallos != 0;

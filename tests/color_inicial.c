@@ -39,5 +39,6 @@ int main(void) {
         {"en un formulario", "/A Do", "/B Do", 200, 0},
         {"en la celda de un mosaico", "/Pattern cs /P scn 0 0 100 100 re f", "/Pattern cs /Q scn 0 0 100 100 re f", 200, 0},
     };
-    return pares_correr("color_inicial", recursos, objetos, (int)(sizeof(objetos) / sizeof(objetos[0])), pares, (int)(sizeof(pares) / sizeof(pares[0]))) ? 1 : 0;
+    pares_correr("color_inicial", recursos, objetos, (int)(sizeof(objetos) / sizeof(objetos[0])), pares, (int)(sizeof(pares) / sizeof(pares[0])));
+    return fallos != 0;
 }

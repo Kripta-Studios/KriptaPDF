@@ -4,14 +4,10 @@
  * el trazo se pinta como un tono, y con guiones de longitud 0, que son puntos o cuadrados según el remate y nada sin
  * él. Cada línea va en su página, que sale idéntica byte a byte con 1 y con 8 hilos. Sale con 0 si todo va bien. */
 #include <math.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
 
-#include "kret_pdf_engine.h"
+#include "prueba.h"
 
-enum { LADO = 200, MAX_CASOS = 24 };
+enum { LADO = 200 };
 #define PI 3.14159265358979323846
 
 typedef struct caso {
@@ -44,62 +40,31 @@ static const caso casos[] = {
     {"1 J 0.5 w [0 4] 0 d 20 100 m 180 100 l S", 41 * PI * 0.0625, 0.05}, /* 8 × 8 muestras por píxel */
 };
 enum { N_CASOS = sizeof(casos) / sizeof(casos[0]) };
-_Static_assert(N_CASOS <= MAX_CASOS, "caben en el PDF de prueba");
 
-static size_t pdf_de_prueba(char *b, size_t cap) {
-    size_t off[2 + 2 * MAX_CASOS], n = (size_t)snprintf(b, cap, "%%PDF-1.4\n");
-    int k = 0;
-    off[k++] = n;
-    n += (size_t)snprintf(b + n, cap - n, "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
-    off[k++] = n;
-    n += (size_t)snprintf(b + n, cap - n, "2 0 obj\n<< /Type /Pages /Count %d /Kids [", (int)N_CASOS);
-    for (int i = 0; i < N_CASOS; i++) n += (size_t)snprintf(b + n, cap - n, "%d 0 R ", 3 + 2 * i);
-    n += (size_t)snprintf(b + n, cap - n, "] >>\nendobj\n");
+static pdf pdf_de_prueba(void) {
+    pdf p = {0};
+    pdf_arbol(&p, N_CASOS, 3, 2);
     for (int i = 0; i < N_CASOS; i++) {
-        off[k++] = n;
-        n += (size_t)snprintf(b + n, cap - n, "%d 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d]"
-                              " /Contents %d 0 R /Resources << >> >>\nendobj\n", 3 + 2 * i, LADO, LADO, 4 + 2 * i);
-        off[k++] = n;
-        n += (size_t)snprintf(b + n, cap - n, "%d 0 obj\n<< /Length %zu >>\nstream\n%s\nendstream\nendobj\n", 4 + 2 * i,
-                              strlen(casos[i].trazo), casos[i].trazo);
+        pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] /Contents %d 0 R /Resources << >> >>", LADO, LADO,
+                   4 + 2 * i);
+        pdf_contenido(&p, casos[i].trazo);
     }
-    size_t xref = n;
-    n += (size_t)snprintf(b + n, cap - n, "xref\n0 %d\n0000000000 65535 f \n", k + 1);
-    for (int i = 0; i < k; i++) n += (size_t)snprintf(b + n, cap - n, "%010zu 00000 n \n", off[i]);
-    n += (size_t)snprintf(b + n, cap - n, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%zu\n%%%%EOF\n", k + 1, xref);
-    return n;
-}
-
-static int fallos = 0;
-#define COMPROBAR(c, ...) do { if (!(c)) { fprintf(stderr, "FALLO: " __VA_ARGS__); fputc('\n', stderr); fallos++; } } while (0)
-
-static void dibujar(bp_doc *d, int pagina, int hilos, uint8_t *px) {
-    bp_render_opts o;
-    memset(&o, 0, sizeof(o));
-    o.num_threads = hilos;
-    COMPROBAR(bp_render_page(d, pagina, LADO, LADO, &o, px) == 0, "bp_render_page(página %d, %d hilos)", pagina + 1, hilos);
+    pdf_acabar(&p);
+    return p;
 }
 
 int main(void) {
-    static char pdf[32768];
-    char err[256] = "";
-    size_t n = pdf_de_prueba(pdf, sizeof(pdf));
-    bp_doc *d = bp_open_memory((const uint8_t *)pdf, n, err, sizeof(err));
-    if (!d) {
-        fprintf(stderr, "FALLO: bp_open_memory: %s\n", err);
-        return 1;
-    }
-    static uint8_t px[LADO * LADO * 4], otra[LADO * LADO * 4];
+    pdf doc = pdf_de_prueba();
+    bp_doc *d = pdf_abrir(&doc);
+    static uint8_t px[LADO * LADO * 4];
     for (int i = 0; i < N_CASOS; i++) {
-        dibujar(d, i, 1, px);
-        dibujar(d, i, 8, otra);
-        COMPROBAR(memcmp(px, otra, sizeof(px)) == 0, "distinta con 1 y con 8 hilos: %s", casos[i].trazo);
+        dibujar_igual(d, i, LADO, px);
         double tinta = 0.0;
         for (size_t p = 0; p < (size_t)LADO * LADO; p++) tinta += (255 - px[p * 4]) / 255.0;
         COMPROBAR(fabs(tinta - casos[i].tinta) <= casos[i].margen * casos[i].tinta, "%.2f px² de tinta y no %.2f: %s",
                   tinta, casos[i].tinta, casos[i].trazo);
     }
     bp_close(d);
-    if (fallos == 0) printf("guiones: %d casos bien\n", (int)N_CASOS);
-    return fallos != 0;
+    pdf_liberar(&doc);
+    return resultado("guiones");
 }

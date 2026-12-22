@@ -7,13 +7,7 @@
  * todas salen del mismo color salvo la invertida sin /Decode, que sale invertida. El color esperado es el CMYK
  * pasado a RGB como lo hace el motor ((1 - c)(1 - k), ...); los JPEG se escribieron con el codificador de
  * conforme.py de PDF Arena. Cada página, igual con 1 y con 8 hilos. Sale con 0 si todo va bien. */
-#include <stdarg.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-
-#include "kret_pdf_engine.h"
+#include "prueba.h"
 
 enum { LADO = 100 };
 
@@ -70,98 +64,30 @@ static const caso casos[] = {
 };
 enum { NPAG = sizeof(casos) / sizeof(casos[0]) };
 
-static int fallos = 0;
-#define COMPROBAR(c, ...) do { if (!(c)) { fprintf(stderr, "FALLO: " __VA_ARGS__); fputc('\n', stderr); fallos++; } } while (0)
-
-typedef struct buf {
-    uint8_t *b;
-    size_t n, cap;
-} buf;
-
-static void poner(buf *o, const void *d, size_t n) {
-    if (o->n + n > o->cap) {
-        o->cap = 2 * (o->n + n);
-        o->b = (uint8_t *)realloc(o->b, o->cap);
-        if (!o->b) exit(2);
-    }
-    memcpy(o->b + o->n, d, n);
-    o->n += n;
-}
-
-static void ponerf(buf *o, const char *fmt, ...) {
-    char t[512];
-    va_list ap;
-    va_start(ap, fmt);
-    int n = vsnprintf(t, sizeof(t), fmt, ap);
-    va_end(ap);
-    if (n > 0) poner(o, t, (size_t)n < sizeof(t) ? (size_t)n : sizeof(t) - 1);
-}
-
-static size_t de_hex(const char *h, uint8_t *out, size_t cap) {
-    size_t n = 0;
-    for (; h[0] && h[1] && n < cap; h += 2) {
-        unsigned v;
-        if (sscanf(h, "%2x", &v) != 1) break;
-        out[n++] = (uint8_t)v;
-    }
-    return n;
-}
-
 /* Objetos: 1 catálogo, 2 páginas, y por página i: 3 + 3i la página, 4 + 3i el contenido, 5 + 3i la imagen. */
-static buf pdf_de_prueba(void) {
-    buf o = {0};
-    size_t off[2 + 3 * NPAG];
-    int k = 0;
-    ponerf(&o, "%%PDF-1.4\n");
-    off[k++] = o.n;
-    ponerf(&o, "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
-    off[k++] = o.n;
-    ponerf(&o, "2 0 obj\n<< /Type /Pages /Count %d /Kids [", NPAG);
-    for (int i = 0; i < NPAG; i++) ponerf(&o, " %d 0 R", 3 + 3 * i);
-    ponerf(&o, " ] >>\nendobj\n");
-    const char *cont = "q 100 0 0 100 0 0 cm /I Do Q";
+static pdf pdf_de_prueba(void) {
+    static const char cont[] = "q 100 0 0 100 0 0 cm /I Do Q";
+    pdf p = {0};
+    pdf_arbol(&p, NPAG, 3, 3);
     for (int i = 0; i < NPAG; i++) {
-        off[k++] = o.n;
-        ponerf(&o, "%d 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /XObject << /I %d 0 R"
-                   " >> >> /Contents %d 0 R >>\nendobj\n", 3 + 3 * i, 5 + 3 * i, 4 + 3 * i);
-        off[k++] = o.n;
-        ponerf(&o, "%d 0 obj\n<< /Length %zu >>\nstream\n%s\nendstream\nendobj\n", 4 + 3 * i, strlen(cont), cont);
+        pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /XObject << /I %d 0 R >> >>"
+                       " /Contents %d 0 R >>", 5 + 3 * i, 4 + 3 * i);
+        pdf_contenido(&p, cont);
         uint8_t jpg[512];
-        size_t nj = de_hex(casos[i].hex, jpg, sizeof(jpg));
-        off[k++] = o.n;
-        ponerf(&o, "%d 0 obj\n<< /Type /XObject /Subtype /Image /Width 16 /Height 16 /BitsPerComponent 8 /ColorSpace"
-                   " /DeviceCMYK /Filter /DCTDecode %s /Length %zu >>\nstream\n",
-               5 + 3 * i, casos[i].decode ? casos[i].decode : "", nj);
-        poner(&o, jpg, nj);
-        ponerf(&o, "\nendstream\nendobj\n");
+        const size_t nj = de_hex(casos[i].hex, jpg, sizeof(jpg));
+        pdf_flujo(&p, jpg, nj, "/Type /XObject /Subtype /Image /Width 16 /Height 16 /BitsPerComponent 8 /ColorSpace"
+                               " /DeviceCMYK /Filter /DCTDecode %s", casos[i].decode ? casos[i].decode : "");
     }
-    size_t xref = o.n;
-    ponerf(&o, "xref\n0 %d\n0000000000 65535 f \n", k + 1);
-    for (int i = 0; i < k; i++) ponerf(&o, "%010zu 00000 n \n", off[i]);
-    ponerf(&o, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%zu\n%%%%EOF\n", k + 1, xref);
-    return o;
-}
-
-static void dibujar(bp_doc *d, int pagina, int hilos, uint8_t *px) {
-    bp_render_opts o;
-    memset(&o, 0, sizeof(o));
-    o.num_threads = hilos;
-    COMPROBAR(bp_render_page(d, pagina, LADO, LADO, &o, px) == 0, "bp_render_page(página %d, %d hilos)", pagina + 1, hilos);
+    pdf_acabar(&p);
+    return p;
 }
 
 int main(void) {
-    buf pdf = pdf_de_prueba();
-    char err[256] = "";
-    bp_doc *d = bp_open_memory(pdf.b, pdf.n, err, sizeof(err));
-    if (!d) {
-        fprintf(stderr, "FALLO: bp_open_memory: %s\n", err);
-        return 1;
-    }
-    static uint8_t a[LADO * LADO * 4], b[LADO * LADO * 4];
+    pdf doc = pdf_de_prueba();
+    bp_doc *d = pdf_abrir(&doc);
+    static uint8_t a[LADO * LADO * 4];
     for (int p = 0; p < NPAG; p++) {
-        dibujar(d, p, 1, a);
-        dibujar(d, p, 8, b);
-        COMPROBAR(memcmp(a, b, sizeof(a)) == 0, "%s: distinta con 1 y con 8 hilos", casos[p].nombre);
+        dibujar_igual(d, p, LADO, a);
         const uint8_t *c = a + ((size_t)(LADO / 2) * LADO + LADO / 2) * 4u;
         int ok = 1;
         for (int j = 0; j < 3; j++) ok &= abs((int)c[j] - (int)casos[p].rgb[j]) <= 3;
@@ -169,7 +95,6 @@ int main(void) {
                   casos[p].rgb[1], casos[p].rgb[2]);
     }
     bp_close(d);
-    free(pdf.b);
-    printf("jpeg_cmyk: %s\n", fallos ? "FALLA" : "ok");
-    return fallos ? 1 : 0;
+    pdf_liberar(&doc);
+    return resultado("jpeg_cmyk");
 }

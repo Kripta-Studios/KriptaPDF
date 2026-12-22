@@ -8,13 +8,7 @@
  * Además, puntos seguidos en contenidos igual de grandes, en los que los hilos que leen adelantan lo que pintan suponiendo
  * cómo se verán: con vistas (CTM, grosor) que cambian donde y como sea, el dibujo con 4 y con 8 hilos es el de
  * 1 hilo, que no adelanta nada. Sale con 0 si todo va bien. */
-#include <stdbool.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-
-#include "kret_pdf_engine.h"
+#include "prueba.h"
 #include "kripta_profile.h"
 
 enum { LADO = 200, PUNTOS = 420, RELLENO = 17 << 20 };
@@ -38,46 +32,30 @@ static const char *const neutros[] = {
 };
 #define N_DE(t) (sizeof(t) / sizeof((t)[0]))
 
-static int fallos = 0;
-#define COMPROBAR(c, ...) do { if (!(c)) { fprintf(stderr, "FALLO: " __VA_ARGS__); fputc('\n', stderr); fallos++; } } while (0)
-
-typedef struct { char *b; size_t n; } texto;
-
 /* El contenido: tres zonas de puntos seguidos y solapados (un color; dos colores alternos; dentro de un recorte), y en
  * medio puntos con remate cuadrado, que no pintan. Con grande, órdenes sin efecto entre los puntos hasta RELLENO. */
 static void contenido(texto *t, const char *forma, const char *neutro, bool grande) {
-    char *b = t->b;
-    size_t n = (size_t)sprintf(b, "1 J 1 j 0.4 w 0.2 0.4 0.1 RG\n");
+    t->n = 0;
+    poner(t, "1 J 1 j 0.4 w 0.2 0.4 0.1 RG\n");
     for (int k = 0; k < PUNTOS; k++) {
         const int zona = k * 3 / PUNTOS;
-        if (k == PUNTOS / 3) n += (size_t)sprintf(b + n, "2 J 50 50 m 50 50 l S 60 60 0 0 re S 1 J\n");
-        if (k == PUNTOS * 2 / 3) n += (size_t)sprintf(b + n, "q 10 60 40 30 re W n 0.7 0 0 RG\n");
-        if (zona == 1) n += (size_t)sprintf(b + n, "%s RG\n", k & 1 ? "0 0 1" : "0.9 0.6 0");
-        char punto[32];
-        sprintf(punto, "%.2f %.2f", 9.0 + 0.13 * (k % 20) + 20.0 * zona, 10.0 + 25.0 * zona + 0.17 * (k / 20 % 7));
+        if (k == PUNTOS / 3) poner(t, "2 J 50 50 m 50 50 l S 60 60 0 0 re S 1 J\n");
+        if (k == PUNTOS * 2 / 3) poner(t, "q 10 60 40 30 re W n 0.7 0 0 RG\n");
+        if (zona == 1) poner(t, "%s RG\n", k & 1 ? "0 0 1" : "0.9 0.6 0");
         for (const char *p = forma; *p; p++) {
-            if (*p == 'P') n += (size_t)sprintf(b + n, "%s", punto);
-            else b[n++] = *p;
+            if (*p != 'P') anadir(t, p, 1);
+            else poner(t, "%.2f %.2f", 9.0 + 0.13 * (k % 20) + 20.0 * zona, 10.0 + 25.0 * zona + 0.17 * (k / 20 % 7));
         }
-        n += (size_t)sprintf(b + n, " %s\n", neutro);
-        while (grande && n < (size_t)RELLENO / PUNTOS * (size_t)(k + 1)) {
-            memcpy(b + n, "0 0 m n\n", 8);
-            n += 8;
-        }
+        poner(t, " %s\n", neutro);
+        while (grande && t->n < (size_t)RELLENO / PUNTOS * (size_t)(k + 1)) anadir(t, "0 0 m n\n", 8);
     }
-    t->n = n + (size_t)sprintf(b + n, "Q\n");
+    poner(t, "Q\n");
 }
 
-static void dibujar_pdf(const char *b, size_t n, int hilos, uint8_t *px) {
-    char err[256] = "";
+static void pintar(const pdf *p, int hilos, uint8_t *px) {
     memset(px, 0, LADO * LADO * 4);
-    bp_doc *d = bp_open_memory((const uint8_t *)b, n, err, sizeof(err));
-    COMPROBAR(d, "bp_open_memory: %s", err);
-    if (!d) return;
-    bp_render_opts o;
-    memset(&o, 0, sizeof(o));
-    o.num_threads = hilos;
-    COMPROBAR(bp_render_page(d, 0, LADO, LADO, &o, px) == 0, "bp_render_page");
+    bp_doc *d = pdf_abrir(p);
+    dibujar(d, 0, LADO, LADO, hilos, px);
     bp_close(d);
 }
 
@@ -85,15 +63,9 @@ static void dibujar_pdf(const char *b, size_t n, int hilos, uint8_t *px) {
 
 enum { SALTO = 700001 }; /* los hilos leen el contenido por trozos de 1 MiB: los cambios de vista caen dentro */
 
-static void poner(texto *t, const char *s) {
-    const size_t k = strlen(s);
-    memcpy(t->b + t->n, s, k);
-    t->n += k;
-}
-
 /* Un trazo `x y m x y l S`: k elige cómo se escriben sus números y sus blancos, casi siempre como en el anterior. Alguno
  * no es un punto: su segundo vértice o su operador son otros. */
-static size_t trazo_escrito(char *b, unsigned k, double x, double y) {
+static size_t trazo_escrito(char b[128], unsigned k, double x, double y) {
     static const char *const escrituras[] = {
         "%.2f %.2f m\n%.2f %.2f l\nS\n", "%.3f %.2f m %.2f %.4f l S\n", "+%.2f %.2f m +%.3f %.2f l S ",
         "%.2f\r\n%.2f  m\t%.2f %.2f\r\nl  S\r\n", "%09.2f %.2f m %.2f %.2f l S\n", "%.9f %.2f m %.2f %.2f l S\n",
@@ -106,7 +78,7 @@ static size_t trazo_escrito(char *b, unsigned k, double x, double y) {
     };
     const char *f = k % 2111 == 2110 ? otros[k / 2111 % N_DE(otros)] : escrituras[k / 400 % N_DE(escrituras)];
     if (k % 17 == 16) f = escrituras[k / 17 % N_DE(escrituras)];
-    return (size_t)sprintf(b, f, x, y, x, y);
+    return (size_t)snprintf(b, 128, f, x, y, x, y);
 }
 
 /* Puntos en líneas horizontales por toda la página hasta que el texto mide hasta; k numera los puntos. Cada uno es un
@@ -117,13 +89,13 @@ static void puntos_hasta(texto *t, size_t hasta, unsigned *k, modo m) {
     while (t->n < hasta) {
         const unsigned i = m == DISPERSOS ? *k * 7919u : *k;
         if (m == ESCRITOS) {
-            t->n += trazo_escrito(t->b + t->n, i, 0.7 * (i % 129), 5.0 + 0.21 * (i / 129 % 430));
+            char trazo[128];
+            anadir(t, trazo, trazo_escrito(trazo, i, 0.7 * (i % 129), 5.0 + 0.21 * (i / 129 % 430)));
             (*k)++;
             continue;
         }
-        t->n += (size_t)sprintf(t->b + t->n, "%s%.2f %.2f %s\n", m == CON_Q ? "q 1 0 0 1 " : "",
-                                5.0 + 0.03 * (i % 3000), 5.0 + 0.21 * (i / 3000 % 430),
-                                m == CON_Q ? "cm 0 0 m h S Q" : m == UN_TRAYECTO ? "m h" : "m h S");
+        poner(t, "%s%.2f %.2f %s\n", m == CON_Q ? "q 1 0 0 1 " : "", 5.0 + 0.03 * (i % 3000), 5.0 + 0.21 * (i / 3000 % 430),
+              m == CON_Q ? "cm 0 0 m h S Q" : m == UN_TRAYECTO ? "m h" : "m h S");
         (*k)++;
     }
     if (m == UN_TRAYECTO) poner(t, "S\n");
@@ -176,83 +148,42 @@ static void contenido_vistas(texto *t, size_t v) {
     }
 }
 
-/* c en un flujo zlib de bloques sin comprimir. */
-static size_t zlib_literal(char *b, const char *c, size_t n) {
-    size_t w = 0;
-    uint32_t s1 = 1, s2 = 0;
-    b[w++] = 0x78;
-    b[w++] = 0x01;
-    for (size_t i = 0; i < n;) {
-        const size_t k = n - i < 65535u ? n - i : 65535u;
-        b[w++] = i + k == n;
-        b[w++] = (char)(k & 255u);
-        b[w++] = (char)(k >> 8);
-        b[w++] = (char)(~k & 255u);
-        b[w++] = (char)(~k >> 8 & 255u);
-        memcpy(b + w, c + i, k);
-        w += k;
-        for (const size_t fin = i + k; i < fin; i++) {
-            s1 = (s1 + (uint8_t)c[i]) % 65521u;
-            s2 = (s2 + s1) % 65521u;
-        }
-    }
-    b[w++] = (char)(s2 >> 8);
-    b[w++] = (char)s2;
-    b[w++] = (char)(s1 >> 8);
-    b[w++] = (char)s1;
-    return w;
-}
-
-/* Una página con el contenido t en dos flujos Flate, partido entre dos palabras. */
-static size_t pdf_de_prueba(char *b, const texto *t) {
+/* El contenido, en dos flujos Flate partidos por un blanco. */
+static pdf pdf_de_prueba(const texto *t) {
     size_t corte = t->n / 4 * 3;
     while (t->b[corte] != ' ') corte++;
-    size_t off[6], n = (size_t)sprintf(b, "%%PDF-1.4\n");
-    off[1] = n;
-    n += (size_t)sprintf(b + n, "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
-    off[2] = n;
-    n += (size_t)sprintf(b + n, "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n");
-    off[3] = n;
-    n += (size_t)sprintf(b + n, "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents [4 0 R 5 0 R]"
-                                " /Resources << /ExtGState << /N << /CA 1 /ca 1 >> /Z << /CA 0 /ca 0 >> >> >> >>\nendobj\n");
-    for (int i = 4; i < 6; i++) {
-        off[i] = n;
-        n += (size_t)sprintf(b + n, "%d 0 obj\n<< /Filter /FlateDecode /Length ", i);
-        char *largo = b + n;
-        n += (size_t)sprintf(b + n, "%010d >>\nstream\n", 0);
-        const size_t c = i == 4 ? zlib_literal(b + n, t->b, corte) : zlib_literal(b + n, t->b + corte, t->n - corte);
-        char cifras[16];
-        sprintf(cifras, "%010zu", c);
-        memcpy(largo, cifras, 10);
-        n += c;
-        n += (size_t)sprintf(b + n, "\nendstream\nendobj\n");
+    pdf p = {0};
+    pdf_arbol(&p, 1, 3, 1);
+    pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents [4 0 R 5 0 R]"
+                   " /Resources << /ExtGState << /N << /CA 1 /ca 1 >> /Z << /CA 0 /ca 0 >> >> >> >>");
+    for (int i = 0; i < 2; i++) {
+        texto z = i == 0 ? zlib_sin_comprimir(t->b, corte) : zlib_sin_comprimir(t->b + corte, t->n - corte);
+        pdf_flujo(&p, z.b, z.n, "/Filter /FlateDecode");
+        free(z.b);
     }
-    const size_t xref = n;
-    n += (size_t)sprintf(b + n, "xref\n0 6\n0000000000 65535 f \n");
-    for (int i = 1; i < 6; i++) n += (size_t)sprintf(b + n, "%010zu 00000 n \n", off[i]);
-    return n + (size_t)sprintf(b + n, "trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n%zu\n%%%%EOF\n", xref);
+    pdf_acabar(&p);
+    return p;
 }
 
 int main(void) {
     static uint8_t ref[LADO * LADO * 4], px[LADO * LADO * 4];
-    char *b = (char *)malloc(RELLENO + (1u << 20));
-    texto t = {(char *)malloc(RELLENO + (1u << 20)), 0};
-    if (!b || !t.b) return 1;
+    texto t = {0};
     contenido(&t, formas[0], "", false);
-    dibujar_pdf(b, pdf_de_prueba(b, &t), 1, ref);
+    pdf doc = pdf_de_prueba(&t);
+    pintar(&doc, 1, ref);
     size_t tinta = 0;
     for (size_t i = 0; i < sizeof(ref); i += 4) tinta += ref[i] < 200 || ref[i + 1] < 200 || ref[i + 2] < 200;
     COMPROBAR(tinta > 40, "el dibujo de referencia solo tiene %zu píxeles con tinta", tinta);
     for (size_t f = 0; f < N_DE(formas); f++) {
         for (size_t k = 0; k < N_DE(neutros); k++) {
             if (f != 0 && k != 0 && k != 1 + f % (N_DE(neutros) - 1)) continue;
-            size_t n = 0;
             for (int r = 0; r < 3; r++) { /* corto; grande con 1 y con 8 hilos */
                 if (r < 2) {
                     contenido(&t, formas[f], neutros[k], r > 0);
-                    n = pdf_de_prueba(b, &t);
+                    pdf_liberar(&doc);
+                    doc = pdf_de_prueba(&t);
                 }
-                dibujar_pdf(b, n, r == 1 ? 1 : 8, px);
+                pintar(&doc, r == 1 ? 1 : 8, px);
                 size_t dif = 0;
                 for (size_t i = 0; i < sizeof(ref); i++) dif += ref[i] != px[i];
                 COMPROBAR(dif == 0, "«%s» con «%s», %s: %zu bytes distintos", formas[f], neutros[k],
@@ -262,20 +193,20 @@ int main(void) {
     }
     for (size_t v = 0; v < N_DE(vistas); v++) {
         contenido_vistas(&t, v);
-        const size_t n = pdf_de_prueba(b, &t);
-        dibujar_pdf(b, n, 1, ref);
+        pdf_liberar(&doc);
+        doc = pdf_de_prueba(&t);
+        pintar(&doc, 1, ref);
         tinta = 0;
         for (size_t i = 0; i < sizeof(ref); i += 4) tinta += ref[i] < 200;
         COMPROBAR(tinta > 1000, "%s: solo %zu píxeles con tinta", vistas[v], tinta);
         for (int hilos = 4; hilos <= 8; hilos += 4) {
-            dibujar_pdf(b, n, hilos, px);
+            pintar(&doc, hilos, px);
             size_t dif = 0;
             for (size_t i = 0; i < sizeof(ref); i++) dif += ref[i] != px[i];
             COMPROBAR(dif == 0, "%s, %d hilos: %zu bytes distintos", vistas[v], hilos, dif);
         }
     }
     free(t.b);
-    free(b);
-    printf("puntos: %s\n", fallos ? "FALLA" : "ok");
-    return fallos ? 1 : 0;
+    pdf_liberar(&doc);
+    return resultado("puntos");
 }

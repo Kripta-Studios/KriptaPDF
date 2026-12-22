@@ -70,7 +70,8 @@ static const par pares[] = {
 };
 
 int main(void) {
-    return pares_correr("patrones", RES "/Pattern << /LW 6 0 R /LJ 7 0 R /D 8 0 R /PUNTAS 9 0 R /CLIP 10 0 R /CLIPTRI 11 0 R"
+    pares_correr("patrones", RES "/Pattern << /LW 6 0 R /LJ 7 0 R /D 8 0 R /PUNTAS 9 0 R /CLIP 10 0 R /CLIPTRI 11 0 R"
                         " /SH 12 0 R /CA 13 0 R /INL 14 0 R /T3 15 0 R /ICC 16 0 R /INC 17 0 R /DO 18 0 R /YO 19 0 R >>",
-                        objetos, sizeof(objetos) / sizeof(objetos[0]), pares, sizeof(pares) / sizeof(pares[0])) != 0;
+                        objetos, sizeof(objetos) / sizeof(objetos[0]), pares, sizeof(pares) / sizeof(pares[0]));
+    return fallos != 0;
 }

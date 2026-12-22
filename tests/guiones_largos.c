@@ -15,12 +15,12 @@
 
 /* n longitudes de l en un `d`, y `trazos` líneas con él. */
 static char *muchos(int n, const char *l, const char *antes, int trazos) {
-    pares_buf o = {0};
-    pares_poner(&o, "%s [", antes);
-    for (int i = 0; i < n; i++) pares_poner(&o, "%s ", l);
-    if (n > 16) pares_poner(&o, "0.5 0.7");
-    pares_poner(&o, "] 0 d\n");
-    for (int i = 0; i < trazos; i++) pares_poner(&o, "0 %g m 100 %g l S\n", 100.0 * i / trazos, 100.0 * (i + 0.5) / trazos);
+    texto o = {0};
+    poner(&o, "%s [", antes);
+    for (int i = 0; i < n; i++) poner(&o, "%s ", l);
+    if (n > 16) poner(&o, "0.5 0.7");
+    poner(&o, "] 0 d\n");
+    for (int i = 0; i < trazos; i++) poner(&o, "0 %g m 100 %g l S\n", 100.0 * i / trazos, 100.0 * (i + 0.5) / trazos);
     return o.b;
 }
 
@@ -33,9 +33,9 @@ int main(void) {
     char *fino_a = muchos(20000, "0.01", "0 0 9 9 re f 8 w", 12), *fino_b = muchos(2, "0.01", "0 0 9 9 re f 8 w", 12);
     char *mudo_a = muchos(20000, "0.01 0.03", "0 0 9 9 re f 8 w", 12), *mudo_b = muchos(1, "0.01 0.03", "0 0 9 9 re f 8 w", 12);
     char *curvo_a = muchos(20000, "0.05", "0 0 9 9 re f 3 w", 0), *curvo_b = muchos(1, "0.05", "0 0 9 9 re f 3 w", 0);
-    pares_buf ca = {0}, cb = {0};
-    pares_poner(&ca, "%s 95 5 m 100 60 60 40 20 95 c S", curvo_a);
-    pares_poner(&cb, "%s 95 5 m 100 60 60 40 20 95 c S", curvo_b);
+    texto ca = {0}, cb = {0};
+    poner(&ca, "%s 95 5 m 100 60 60 40 20 95 c S", curvo_a);
+    poner(&cb, "%s 95 5 m 100 60 60 40 20 95 c S", curvo_b);
     const par pares[] = {
         {"uno corto repetido", "3 w [7 3] 2 d " CURVA, "3 w [" DIEZ("7 3 ") "] 2 d " CURVA, 200, 0},
         {"uno corto impar repetido", "3 w [7 3 4] 2 d " CURVA, "3 w [" DIEZ("7 3 4 ") "7 3 4] 2 d " CURVA, 200, 0},
@@ -60,16 +60,16 @@ int main(void) {
         {"tono de guiones diminutos en una curva", ca.b, cb.b, 200, 20},
         {"tono de un cuarto", mudo_a, mudo_b, 200, 8},
     };
-    int fallos = pares_correr("guiones_largos", recursos, objetos, 2, pares, (int)(sizeof(pares) / sizeof(pares[0])));
+    pares_correr("guiones_largos", recursos, objetos, 2, pares, (int)(sizeof(pares) / sizeof(pares[0])));
     free(fino_a); free(fino_b); free(mudo_a); free(mudo_b); free(curvo_a); free(curvo_b); free(ca.b); free(cb.b);
 
     /* 3.000 trazos con 200.000 longitudes: recorrer el patrón en cada uno serían 600 millones de tramos. */
     char *c = muchos(200000, "0.0001", "1 J 2 w", 3000);
     const par p = {"hostil", c, c, 200, 0};
     const clock_t t0 = clock();
-    fallos += pares_correr("guiones_largos, hostil", recursos, objetos, 2, &p, 1);
+    pares_correr("guiones_largos, hostil", recursos, objetos, 2, &p, 1);
     const double t = (double)(clock() - t0) / CLOCKS_PER_SEC;
     fprintf(stderr, "hostil: %.2f s de CPU en cuatro dibujos\n", t);
     free(c);
-    return fallos ? 1 : 0;
+    return fallos != 0;
 }

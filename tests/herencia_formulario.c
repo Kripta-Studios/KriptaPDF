@@ -21,7 +21,7 @@
 
 /* Una página que anida más formularios de los que se dibujan (48), todos con estado heredado, no deja nada a la
  * siguiente. */
-static int probar_tope(void) {
+static void probar_tope(void) {
     enum { NIVELES = 60 };
     static char dic[NIVELES][128];
     par_objeto objetos[NIVELES];
@@ -36,7 +36,7 @@ static int probar_tope(void) {
         {"a detrás de b", CUADRO " " LINEAS, "9 w /F Do 1 w " LINEAS, 200, 1},
         {"otra página detrás de b", LINEAS, "1 w " LINEAS, 200, 0},
     };
-    return pares_correr("herencia_formulario, 60 niveles", "/XObject << /F 3 0 R >>", objetos, NIVELES, pares, 2);
+    pares_correr("herencia_formulario, 60 niveles", "/XObject << /F 3 0 R >>", objetos, NIVELES, pares, 2);
 }
 
 int main(void) {
@@ -122,6 +122,7 @@ int main(void) {
          CUARTO("0", "50", "0 0 1 rg /V") CUARTO("0", "0", "1 0 0 rg /V") CUARTO("50", "50", "0 g /V") CUARTO("50", "0", "0 .6 0 rg /V"), 200, 0},
         {"opacidad", "0 0 30 100 re f /A gs /R1 Do", "0 0 30 100 re f " COLOR "6 w /A gs /R Do", 200, 0},
     };
-    const int fallos = pares_correr("herencia_formulario", recursos, objetos, (int)(sizeof(objetos) / sizeof(objetos[0])), pares, (int)(sizeof(pares) / sizeof(pares[0])));
-    return fallos + probar_tope() ? 1 : 0;
+    pares_correr("herencia_formulario", recursos, objetos, (int)(sizeof(objetos) / sizeof(objetos[0])), pares, (int)(sizeof(pares) / sizeof(pares[0])));
+    probar_tope();
+    return fallos != 0;
 }

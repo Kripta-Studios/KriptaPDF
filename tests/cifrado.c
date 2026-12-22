@@ -13,28 +13,11 @@
  * Por último, variantes rotas de esos PDFs, del mismo tamaño (revisión desconocida, /O ausente, flujo AES sin
  * vector inicial completo, relleno inválido, /Length que se sale del flujo): se abren y se dibujan sin colgarse ni
  * leer fuera. Cada página, igual con 1 y con 8 hilos. Sale con 0 si todo va bien. */
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
 
 #include "bp_internal.h"
-#include "kret_pdf_engine.h"
+#include "prueba.h"
 
 enum { LADO = 100 };
-
-static int fallos = 0;
-#define COMPROBAR(c, ...) do { if (!(c)) { fprintf(stderr, "FALLO: " __VA_ARGS__); fputc('\n', stderr); fallos++; } } while (0)
-
-static size_t de_hex(const char *h, uint8_t *out, size_t cap) {
-    size_t n = 0;
-    for (; h[0] && h[1] && n < cap; h += 2) {
-        unsigned v;
-        if (sscanf(h, "%2x", &v) != 1) break;
-        out[n++] = (uint8_t)v;
-    }
-    return n;
-}
 
 static void igual_hex(const char *que, const uint8_t *b, size_t n, const char *hex) {
     uint8_t e[64];
@@ -370,7 +353,7 @@ static const caso casos[] = {
 enum { NCASOS = sizeof(casos) / sizeof(casos[0]) };
 
 /* Abre y dibuja la página 1 con 1 y con 8 hilos; devuelve false si no se pudo abrir o dibujar. */
-static bool dibujar(const char *nombre, const uint8_t *pdf, size_t n, uint8_t *a, uint8_t *b) {
+static bool abrir_y_dibujar(const char *nombre, const uint8_t *pdf, size_t n, uint8_t *a, uint8_t *b) {
     char err[256] = "";
     bp_doc *d = bp_open_memory(pdf, n, err, sizeof(err));
     if (!d) return false;
@@ -409,7 +392,7 @@ int main(void) {
     static uint8_t pdf[4096], a[LADO * LADO * 4], b[LADO * LADO * 4];
     for (int i = 0; i < NCASOS; i++) {
         size_t n = de_hex(casos[i].hex, pdf, sizeof(pdf));
-        if (!dibujar(casos[i].nombre, pdf, n, a, b)) {
+        if (!abrir_y_dibujar(casos[i].nombre, pdf, n, a, b)) {
             COMPROBAR(0, "%s: no se abre o no se dibuja", casos[i].nombre);
             continue;
         }
@@ -440,7 +423,7 @@ int main(void) {
         if (!k) continue;
         size_t n = de_hex(k->hex, pdf, sizeof(pdf));
         COMPROBAR(cambiar(pdf, n, rotos[i].de, rotos[i].a), "%s: no aparece «%s»", k->nombre, rotos[i].de);
-        (void)dibujar(k->nombre, pdf, n, a, b);
+        (void)abrir_y_dibujar(k->nombre, pdf, n, a, b);
     }
     /* Relleno inválido: el último byte del flujo AES del contenido cambiado. */
     const caso *k = buscar("aes128");
@@ -452,9 +435,8 @@ int main(void) {
                 break;
             }
         }
-        (void)dibujar("aes128 con relleno inválido", pdf, n, a, b);
+        (void)abrir_y_dibujar("aes128 con relleno inválido", pdf, n, a, b);
     }
 
-    printf("cifrado: %s\n", fallos ? "FALLA" : "ok");
-    return fallos ? 1 : 0;
+    return resultado("cifrado");
 }

@@ -9,13 +9,7 @@
  *  3. TJ de cuerpo 20 en (40, 40) con el mosaico: azul dentro de la caja (50, 50) y blanco fuera (10, 10).
  *  4. Como 3 con el modo 2 (relleno y trazo verde de 2): el trazo sigue con su color (36, 50) y dentro, el patrón.
  * Cada página, igual con 1 y con 8 hilos. Sale con 0 si todo va bien. */
-#include <stdarg.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-
-#include "kret_pdf_engine.h"
+#include "prueba.h"
 
 enum { LADO = 100 };
 
@@ -49,118 +43,44 @@ static const pagina paginas[] = {
 };
 enum { NPAG = sizeof(paginas) / sizeof(paginas[0]) };
 
-static int fallos = 0;
-#define COMPROBAR(c, ...) do { if (!(c)) { fprintf(stderr, "FALLO: " __VA_ARGS__); fputc('\n', stderr); fallos++; } } while (0)
-
-typedef struct buf {
-    uint8_t *b;
-    size_t n, cap;
-} buf;
-
-static void poner(buf *o, const void *d, size_t n) {
-    if (o->n + n > o->cap) {
-        o->cap = 2 * (o->n + n);
-        o->b = (uint8_t *)realloc(o->b, o->cap);
-        if (!o->b) exit(2);
-    }
-    memcpy(o->b + o->n, d, n);
-    o->n += n;
-}
-
-static void ponerf(buf *o, const char *fmt, ...) {
-    char t[1024];
-    va_list ap;
-    va_start(ap, fmt);
-    int n = vsnprintf(t, sizeof(t), fmt, ap);
-    va_end(ap);
-    if (n > 0) poner(o, t, (size_t)n < sizeof(t) ? (size_t)n : sizeof(t) - 1);
-}
-
 /* Objetos: 1 catálogo, 2 páginas, 3 + 2i la página i y 4 + 2i su contenido; luego la fuente (F), su descriptor
  * (F + 1), el programa (F + 2) y el patrón de mosaico (F + 3). */
 enum { F = 3 + 2 * NPAG };
 _Static_assert(F + 3 == 14, "MOSAICO cita el patrón como 14 0 R");
 
-static buf pdf_de_prueba(void) {
-    buf o = {0};
-    size_t off[F + 3];
-    int k = 0;
-    ponerf(&o, "%%PDF-1.4\n");
-    off[k++] = o.n;
-    ponerf(&o, "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
-    off[k++] = o.n;
-    ponerf(&o, "2 0 obj\n<< /Type /Pages /Count %d /Kids [", NPAG);
-    for (int i = 0; i < NPAG; i++) ponerf(&o, " %d 0 R", 3 + 2 * i);
-    ponerf(&o, " ] >>\nendobj\n");
+static pdf pdf_de_prueba(void) {
+    static const char celda[] = "0 0 1 rg 0 0 20 20 re f 1 1 0 rg 0 0 10 10 re 10 10 10 10 re f";
+    pdf p = {0};
+    pdf_arbol(&p, NPAG, 3, 2);
     for (int i = 0; i < NPAG; i++) {
-        off[k++] = o.n;
-        ponerf(&o, "%d 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /Font << /F1 %d 0 R >>"
-                   " /Pattern << %s >> >> /Contents %d 0 R >>\nendobj\n", 3 + 2 * i, F, paginas[i].patron, 4 + 2 * i);
-        off[k++] = o.n;
-        ponerf(&o, "%d 0 obj\n<< /Length %zu >>\nstream\n%s\nendstream\nendobj\n", 4 + 2 * i,
-               strlen(paginas[i].contenido), paginas[i].contenido);
+        pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /Font << /F1 %d 0 R >>"
+                       " /Pattern << %s >> >> /Contents %d 0 R >>", F, paginas[i].patron, 4 + 2 * i);
+        pdf_contenido(&p, paginas[i].contenido);
     }
-    off[k++] = o.n;
-    ponerf(&o, "%d 0 obj\n<< /Type /Font /Subtype /TrueType /BaseFont /Caja /FirstChar 65 /LastChar 65 /Widths [1000]"
-               " /FontDescriptor %d 0 R /Encoding /WinAnsiEncoding >>\nendobj\n", F, F + 1);
-    off[k++] = o.n;
-    ponerf(&o, "%d 0 obj\n<< /Type /FontDescriptor /FontName /Caja /Flags 32 /FontBBox [-200 -300 1200 1200]"
-               " /ItalicAngle 0 /Ascent 1200 /Descent -300 /CapHeight 1000 /StemV 80 /FontFile2 %d 0 R >>\nendobj\n",
-           F + 1, F + 2);
+    pdf_objeto(&p, "<< /Type /Font /Subtype /TrueType /BaseFont /Caja /FirstChar 65 /LastChar 65 /Widths [1000]"
+                   " /FontDescriptor %d 0 R /Encoding /WinAnsiEncoding >>", F + 1);
+    pdf_objeto(&p, "<< /Type /FontDescriptor /FontName /Caja /Flags 32 /FontBBox [-200 -300 1200 1200]"
+                   " /ItalicAngle 0 /Ascent 1200 /Descent -300 /CapHeight 1000 /StemV 80 /FontFile2 %d 0 R >>", F + 2);
     uint8_t ttf[1024];
-    size_t nt = 0;
-    for (const char *h = ttf_hex; h[0] && h[1] && nt < sizeof(ttf); h += 2) {
-        unsigned v;
-        if (sscanf(h, "%2x", &v) != 1) break;
-        ttf[nt++] = (uint8_t)v;
-    }
-    off[k++] = o.n;
-    ponerf(&o, "%d 0 obj\n<< /Length %zu /Length1 %zu >>\nstream\n", F + 2, nt, nt);
-    poner(&o, ttf, nt);
-    ponerf(&o, "\nendstream\nendobj\n");
-    const char *celda = "0 0 1 rg 0 0 20 20 re f 1 1 0 rg 0 0 10 10 re 10 10 10 10 re f";
-    off[k++] = o.n;
-    ponerf(&o, "%d 0 obj\n<< /Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 20 20] /XStep 20"
-               " /YStep 20 /Resources << >> /Length %zu >>\nstream\n%s\nendstream\nendobj\n", F + 3, strlen(celda), celda);
-    size_t xref = o.n;
-    ponerf(&o, "xref\n0 %d\n0000000000 65535 f \n", k + 1);
-    for (int i = 0; i < k; i++) ponerf(&o, "%010zu 00000 n \n", off[i]);
-    ponerf(&o, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%zu\n%%%%EOF\n", k + 1, xref);
-    return o;
-}
-
-static void dibujar(bp_doc *d, int pagina, int hilos, uint8_t *px) {
-    bp_render_opts o;
-    memset(&o, 0, sizeof(o));
-    o.num_threads = hilos;
-    COMPROBAR(bp_render_page(d, pagina, LADO, LADO, &o, px) == 0, "bp_render_page(página %d, %d hilos)", pagina + 1, hilos);
+    const size_t nt = de_hex(ttf_hex, ttf, sizeof(ttf));
+    pdf_flujo(&p, ttf, nt, "/Length1 %zu", nt);
+    pdf_flujo(&p, celda, strlen(celda), "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 20 20]"
+                                        " /XStep 20 /YStep 20 /Resources << >>");
+    pdf_acabar(&p);
+    return p;
 }
 
 int main(void) {
-    buf pdf = pdf_de_prueba();
-    char err[256] = "";
-    bp_doc *d = bp_open_memory(pdf.b, pdf.n, err, sizeof(err));
-    if (!d) {
-        fprintf(stderr, "FALLO: bp_open_memory: %s\n", err);
-        return 1;
-    }
-    static uint8_t a[LADO * LADO * 4], b[LADO * LADO * 4];
+    pdf doc = pdf_de_prueba();
+    bp_doc *d = pdf_abrir(&doc);
+    static uint8_t a[LADO * LADO * 4];
     for (int p = 0; p < NPAG; p++) {
-        dibujar(d, p, 1, a);
-        dibujar(d, p, 8, b);
-        COMPROBAR(memcmp(a, b, sizeof(a)) == 0, "página %d distinta con 1 y con 8 hilos", p + 1);
+        dibujar_igual(d, p, LADO, a);
         for (int k = 0; k < 2; k++) {
-            /* el píxel cuyo centro es el punto (x + 0.5, y - 0.5) de la página: 1 px = 1 pt */
-            const uint8_t *c = a + ((size_t)(LADO - paginas[p].y[k]) * LADO + (size_t)paginas[p].x[k]) * 4u;
-            const uint8_t *e = paginas[p].rgb[k];
-            int ok = 1;
-            for (int j = 0; j < 3; j++) ok &= abs((int)c[j] - (int)e[j]) <= 3;
-            COMPROBAR(ok, "página %d, punto (%d, %d) = (%d, %d, %d), se esperaba (%d, %d, %d)", p + 1, paginas[p].x[k],
-                      paginas[p].y[k], c[0], c[1], c[2], e[0], e[1], e[2]);
+            comprobar_punto(a, LADO, p, paginas[p].x[k], paginas[p].y[k], paginas[p].rgb[k], 3);
         }
     }
     bp_close(d);
-    free(pdf.b);
-    printf("texto_patron: %s\n", fallos ? "FALLA" : "ok");
-    return fallos ? 1 : 0;
+    pdf_liberar(&doc);
+    return resultado("texto_patron");
 }

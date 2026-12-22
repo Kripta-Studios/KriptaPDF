@@ -19,33 +19,13 @@
  * mismo que el relleno, también dentro de otro recorte que solo deja vivas las filas de en medio.
  * Cada página, igual con 1, 2, 3 y 8 hilos. Sale con 0 si todo va bien. */
 #include <math.h>
-#include <stdarg.h>
-#include <stdbool.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
 
-#include "kret_pdf_engine.h"
+#include "prueba.h"
 
 /* 1 px = 1 unidad. Las páginas UNA... son las VARIAS..., REPES en total, con el path dibujado una vez. */
 enum { LADO = 100, VARIAS = 10, REPES = 5, UNA = VARIAS + REPES, RECORTES = UNA + REPES, NREC = 7,
        NPAG = RECORTES + 2 * NREC, GRANDE = 1000 };
 #define FONDO "1 0 0 rg 0 0 100 100 re f 0 1 0 rg\n"
-
-typedef struct texto { char *b; size_t n, cap; } texto;
-
-static void poner(texto *t, const char *f, ...) {
-    if (t->cap - t->n < 512) {
-        t->cap = t->cap * 2 + 4096;
-        t->b = (char *)realloc(t->b, t->cap);
-        if (!t->b) { fprintf(stderr, "FALLO: sin memoria\n"); exit(1); }
-    }
-    va_list a;
-    va_start(a, f);
-    t->n += (size_t)vsnprintf(t->b + t->n, t->cap - t->n, f, a);
-    va_end(a);
-}
 
 /* Un cuadro de lado a lado de la página, de x0 a x1, algo inclinado: los rectángulos rectos van por otra ruta. */
 static void cuadro(texto *t, double x0, double x1) {
@@ -121,42 +101,19 @@ static void contenido(texto *t, int pagina) {
     }
 }
 
-static void pdf_de_prueba(texto *t) {
-    size_t off[3 + 2 * NPAG];
-    int k = 0;
-    poner(t, "%%PDF-1.4\n");
-    off[k++] = t->n;
-    poner(t, "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
-    off[k++] = t->n;
-    poner(t, "2 0 obj\n<< /Type /Pages /Count %d /Kids [", NPAG);
-    for (int i = 0; i < NPAG; i++) poner(t, " %d 0 R", 3 + 2 * i);
-    poner(t, " ] >>\nendobj\n");
+static pdf pdf_de_prueba(void) {
+    pdf p = {0};
+    pdf_arbol(&p, NPAG, 3, 2);
     for (int i = 0; i < NPAG; i++) {
         texto c = {0};
         contenido(&c, i);
-        off[k++] = t->n;
-        poner(t, "%d 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /ExtGState << /G"
-                 " << /ca 0.5 >> /M << /ca 0.5 /BM /Multiply >> >> >> /Contents %d 0 R >>\nendobj\n", 3 + 2 * i, 4 + 2 * i);
-        off[k++] = t->n;
-        poner(t, "%d 0 obj\n<< /Length %zu >>\nstream\n", 4 + 2 * i, c.n);
-        for (size_t j = 0; j < c.n; j += 256) poner(t, "%.*s", (int)(c.n - j < 256 ? c.n - j : 256), c.b + j);
-        poner(t, "\nendstream\nendobj\n");
+        pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /ExtGState << /G << /ca 0.5 >>"
+                       " /M << /ca 0.5 /BM /Multiply >> >> >> /Contents %d 0 R >>", 4 + 2 * i);
+        pdf_contenido(&p, c.b);
         free(c.b);
     }
-    const size_t xref = t->n;
-    poner(t, "xref\n0 %d\n0000000000 65535 f \n", k + 1);
-    for (int i = 0; i < k; i++) poner(t, "%010zu 00000 n \n", off[i]);
-    poner(t, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%zu\n%%%%EOF\n", k + 1, xref);
-}
-
-static int fallos = 0;
-#define COMPROBAR(c, ...) do { if (!(c)) { fprintf(stderr, "FALLO: " __VA_ARGS__); fputc('\n', stderr); fallos++; } } while (0)
-
-static void dibujar(bp_doc *d, int pagina, int ancho, int alto, int hilos, uint8_t *px) {
-    bp_render_opts o;
-    memset(&o, 0, sizeof(o));
-    o.num_threads = hilos;
-    COMPROBAR(bp_render_page(d, pagina, ancho, alto, &o, px) == 0, "bp_render_page(página %d, %d hilos)", pagina + 1, hilos);
+    pdf_acabar(&p);
+    return p;
 }
 
 /* Verde esperado (0..1) en el píxel (x, y); -1: borde, no se mira. */
@@ -183,14 +140,8 @@ static double esperado(int pagina, int x, int y) {
 
 int main(void) {
     static uint8_t px[NPAG][LADO * LADO * 4], otro[LADO * LADO * 4];
-    texto t = {0};
-    char err[256] = "";
-    pdf_de_prueba(&t);
-    bp_doc *d = bp_open_memory((const uint8_t *)t.b, t.n, err, sizeof(err));
-    if (!d) {
-        fprintf(stderr, "FALLO: bp_open_memory: %s\n", err);
-        return 1;
-    }
+    pdf doc = pdf_de_prueba();
+    bp_doc *d = pdf_abrir(&doc);
     static const int hilos[] = {2, 3, 8};
     for (int p = 0; p < NPAG; p++) {
         dibujar(d, p, LADO, LADO, 1, px[p]);
@@ -237,7 +188,6 @@ int main(void) {
                       sup[f][0], sup[f][1], peor);
         }
     bp_close(d);
-    free(t.b);
-    if (fallos == 0) printf("relleno_caro: bien\n");
-    return fallos ? 1 : 0;
+    pdf_liberar(&doc);
+    return resultado("relleno_caro");
 }

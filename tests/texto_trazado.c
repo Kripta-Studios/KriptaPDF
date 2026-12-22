@@ -27,8 +27,9 @@ static const par pares[] = {
 };
 
 int main(void) {
-    return pares_correr("texto_trazado",
+    pares_correr("texto_trazado",
                         "/Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >>"
                         " /ExtGState << /G << /CA 0.5 /ca 0.7 >> >>",
-                        NULL, 0, pares, sizeof(pares) / sizeof(pares[0])) != 0;
+                        NULL, 0, pares, sizeof(pares) / sizeof(pares[0]));
+    return fallos != 0;
 }
