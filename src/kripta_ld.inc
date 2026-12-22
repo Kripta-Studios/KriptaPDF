@@ -5,10 +5,48 @@
  *
  * Cada operación guarda los argumentos con los que K0 la pintaría en ese momento (copias de los rectángulos;
  * texturas de la caché en uso, que nadie expulsa hasta pintarlas). kripta_bg1_tub.inc las pinta con las mismas funciones de fila que K0. */
+static bool bp_ld_meter_rects(bp_bg1_lienzo *ld, const bp_rect_batch *rb, const uint8_t *clip_mask, bool trazo,
+                              float half_w, float r, float g, float b, float alpha);
+static void bp_bg1_item_liberar(bp_bg1_lienzo *ld, bp_bg1_item *it);
+
+/* El fondo de una página de lado no entero: el rectángulo opaco (x0, y0, x1, y1), la primera operación sobre el fondo
+ * liso, tapa la página salvo una fracción de la última columna. Se guarda como un rectángulo que la tapa entera, y así
+ * nada lee el fondo (cubre), y la última columna con su mezcla. false: no es eso, o no hay memoria. */
+static bool bp_ld_meter_fondo(bp_bg1_lienzo *ld, float x0, float y0, float x1, float y1, float r, float g, float b,
+                              float alpha) {
+    const float w = (float)ld->surf->w, *f = ld->bg;
+    if (ld->n != 0 || ld->hijo || alpha < 0.9999f || f[3] != 1.0f || x0 > 0.0f || y0 > 0.0f ||
+        y1 < (float)ld->surf->h || !(x1 > w - 1.0f && x1 < w)) {
+        return false;
+    }
+    const float c = (x1 - (w - 1.0f)) * alpha;
+    bp_dev_rect todo = {x0, y0, w, y1}, columna = {w - 1.0f, y0, w, y1};
+    bp_rect_batch rb;
+    memset(&rb, 0, sizeof(rb));
+    rb.use_f32 = true;
+    rb.len = rb.cap = 1;
+    rb.surf_h = ld->surf->h;
+    rb.rects = &todo;
+    if (!bp_ld_meter_rects(ld, &rb, NULL, false, 0.0f, r, g, b, 1.0f)) return false;
+    rb.rects = &columna;
+    if (bp_ld_meter_rects(ld, &rb, NULL, false, 0.0f, f[0] + (r - f[0]) * c, f[1] + (g - f[1]) * c,
+                          f[2] + (b - f[2]) * c, 1.0f)) {
+        return true;
+    }
+    bp_bg1_item_liberar(ld, &ld->it[0]);
+    ld->n = ld->cubiertas = 0;
+    return false;
+}
+
 /* El lote de rectángulos que bp_k42_run pintaría con estos argumentos (relleno o trazo, sin recorte). */
 static bool bp_ld_meter_rects(bp_bg1_lienzo *ld, const bp_rect_batch *rb, const uint8_t *clip_mask, bool trazo,
                               float half_w, float r, float g, float b, float alpha) {
     if (clip_mask) return false;
+    if (!trazo && rb->len == 1) {
+        float x0, y0, x1, y1;
+        bp_rect_batch_get(rb, 0, &x0, &y0, &x1, &y1);
+        if (bp_ld_meter_fondo(ld, x0, y0, x1, y1, r, g, b, alpha)) return true;
+    }
     size_t tam = rb->use_f32 ? sizeof(bp_dev_rect) : sizeof(bp_dev_rect16);
     size_t bytes = (size_t)rb->len * tam;
     bp_bg1_item *it = bp_bg1_hueco(ld);
@@ -47,8 +85,6 @@ static bool bp_ld_meter_rects(bp_bg1_lienzo *ld, const bp_rect_batch *rb, const 
     ld->n++;
     return true;
 }
-
-static void bp_bg1_item_liberar(bp_bg1_lienzo *ld, bp_bg1_item *it);
 
 static void bp_ld_hijo_liberar(bp_bg1_lienzo *c) {
     for (int k = 0; k < c->n; k++) bp_bg1_item_liberar(c, &c->it[k]);
