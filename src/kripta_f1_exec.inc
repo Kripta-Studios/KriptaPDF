@@ -1031,7 +1031,7 @@ static bool r2_jit_probar(f1_seq *s, int W) {
             /* escalas variadas: dentro, cerca del borde y fuera (escape); enteros; y unos pocos especiales */
             static const double esc[8] = {0.5, 1.0, 1.5, 2.5, 8.0, 100.0, 1e6, 1e9};
             v *= esc[(l + q) & 7];
-            if ((l & 15) == 3) v = (double)(int)(v * 8.0);
+            if ((l & 15) == 3) v = trunc(v * 8.0);
             if (l == 5 && q == 0) v = -0.0;
             if (l == 6 && q == 1) v = 0.0;
             reg[(size_t)q * F1_L + l] = ref[(size_t)q * F1_L + l] = v;
