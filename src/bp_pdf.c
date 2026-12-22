@@ -2770,6 +2770,7 @@ void bp_close(bp_doc *doc) {
     free(doc->lienzo);
 
     free(doc->font_dir);
+    free(doc->grupo_memo);
     bp_kf_cache_liberar(doc->kf);
 
     bp_arena_free(&doc->meta_arena);

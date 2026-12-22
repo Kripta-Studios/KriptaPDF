@@ -522,6 +522,9 @@ struct bp_doc {
     int64_t oc_pasos;          /* pasos de evaluación de visibilidad gastados en el documento */
     struct bp_kf_cache *kf;    /* caché de fuentes incrustadas (NULL hasta el primer uso) */
     int64_t inl_pintura;       /* píxeles pintados por imágenes en línea en la página en curso (kripta_inline.inc) */
+    int64_t grupos_pintura;    /* píxeles de trabajo de los grupos no aislados y knockout en la página (kripta_grupos.inc) */
+    uint8_t *grupo_memo;       /* por número de objeto de un formulario: 1 si su contenido no funde, 2 si sí (kripta_grupos.inc) */
+    int grupo_memo_n;
     int64_t dec_pagina;        /* bytes que ha dado bp_decode_stream en la página en curso (bp_dec_pagina) */
     /* Cifrado (kripta_cifrado.inc) */
     size_t cifra_tr;           /* posición + 1 del diccionario del tráiler más nuevo con /Encrypt; 0: no hay */

@@ -1,0 +1,323 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Grupos de transparencia no aislados y knockout (ISO 32000-1, 11.4). Kripta Studios, 2026-12-22.
+ * Incluido por bp_render.c antes del intérprete de contenido; bp_render_form_xobject_ex llama a bp_grupo_modo y,
+ * si el grupo lo pide, a bp_grupo_pintar en lugar de su camino de siempre (que trata todo formulario como un grupo
+ * aislado y sin knockout).
+ *
+ * No aislado (/I false, el valor por omisión). El grupo empieza con el fondo que tiene debajo (11.4.5): sus
+ * objetos se funden con él. Al acabar se quita la contribución del fondo (11.4.8):
+ *     C = Cn + (Cn - C0) * (a0 / ag - a0),   alfa = ag,
+ * con (C0, a0) el fondo, Cn el color al final y ag la unión de los alfas de los objetos, que es el alfa que daría
+ * el mismo contenido pintado aislado: los modos de fusión no cambian el alfa. El resultado se compone después
+ * como siempre (con el alfa, la máscara y el modo de fusión del Do). Si ningún objeto del grupo usa un modo de
+ * fusión que no sea Normal, aislado y no aislado dan lo mismo (la composición Normal es asociativa): esos grupos,
+ * casi todos los de los documentos corrientes, siguen por el camino de siempre (bp_grupo_funde lo decide mirando
+ * los /BM de los recursos).
+ *
+ * Knockout (/K true, 11.4.6). Cada objeto se compone contra el fondo inicial del grupo, no contra los anteriores,
+ * y sustituye a lo que había en proporción a su forma fs:
+ *     R = (1 - fs) * R + fs * K,   K = el objeto, con su opacidad q y su modo de fusión, sobre el fondo inicial
+ * (en premultiplicado), y alfa del grupo ag = (1 - fs) * ag + fs * q. El intérprete (bp_exec_content_stream_impl)
+ * pinta cada objeto en una superficie aparte con alfa 1, Normal y sin máscara suave: su alfa es la forma (la
+ * cobertura con el recorte) y su color el del objeto; q es la opacidad constante (/ca o /CA) por la máscara suave
+ * del estado gráfico. El alfa propio de imágenes, patrones y grupos anidados cuenta como forma; en B (relleno y
+ * trazo, un solo objeto) y en el texto se toma la opacidad del relleno, salvo en los modos de solo trazo.
+ *
+ * Coste: estos grupos se dibujan a la resolución del destino, sin caché, y el knockout recorre el grupo una vez
+ * por objeto. Todo se descuenta de un presupuesto por página (BP_GRUPO_MAX_PINTURA píxeles); si se acaba, el grupo
+ * sigue por el camino de siempre. */
+
+#define BP_GRUPO_MAX_PINTURA (1LL << 28)
+#define BP_GRUPO_MAX_RECURSOS 4096
+#define BP_GRUPO_MAX_PROF 16
+
+static void bp_grupos_pagina(bp_doc *doc) {
+    __atomic_store_n(&doc->grupos_pintura, 0, __ATOMIC_RELAXED);
+}
+
+/* Descuenta n píxeles de trabajo de la página; false si ya no quedan. */
+static bool bp_grupos_cobrar(bp_doc *doc, size_t n) {
+    return __atomic_add_fetch(&doc->grupos_pintura, (int64_t)n, __ATOMIC_RELAXED) <= BP_GRUPO_MAX_PINTURA;
+}
+
+/* ¿Pide /BM un modo de fusión que no sea Normal? Con una lista, cualquier entrada que no sea Normal o Compatible
+ * cuenta (sin resolverla). */
+static bool bp_grupo_bm_funde(const bp_val *bm) {
+    if (!bm) return false;
+    if (bm->type == BP_VAL_NAME) return bp_parse_blend_mode(bm) != BP_BM_NORMAL;
+    if (bm->type != BP_VAL_ARRAY) return false;
+    for (int i = 0; i < bm->u.arr.len; i++) {
+        const bp_val *it = bm->u.arr.items[i];
+        if (!it || !(bp_val_is_name(it, "Normal") || bp_val_is_name(it, "Compatible"))) return true;
+    }
+    return false;
+}
+
+/* ¿Puede algún objeto pintado con los recursos res fundirse con un modo que no sea Normal? Mira los /BM de sus
+ * ExtGState y, por debajo, los recursos de los formularios, los patrones y las fuentes Type3. Si se acaban la
+ * profundidad o el presupuesto de objetos, responde que sí: el camino de los grupos no aislados vale siempre. */
+static bool bp_grupo_funde(bp_doc *doc, bp_arena *arena, const bp_val *res, int *presupuesto, int prof) {
+    if (!res || res->type != BP_VAL_DICT) return false;
+    if (prof > BP_GRUPO_MAX_PROF) return true;
+    static const char *const claves[] = {"ExtGState", "XObject", "Pattern", "Font"};
+    for (int c = 0; c < 4; c++) {
+        bp_val *d = bp_dict_get_resolved(doc, arena, res, claves[c]);
+        if (!d || d->type != BP_VAL_DICT) continue;
+        for (int i = 0; i < d->u.dict.len; i++) {
+            if (--*presupuesto < 0) return true;
+            bp_val *o = bp_resolve(doc, arena, d->u.dict.kvs[i].val);
+            if (!o) continue;
+            const bp_val *od = o->type == BP_VAL_STREAM ? o->u.stream.dict : o;
+            if (!od || od->type != BP_VAL_DICT) continue;
+            const bp_val *sub = NULL;
+            switch (c) {
+            case 0:
+                if (bp_grupo_bm_funde(bp_dict_get_resolved(doc, arena, od, "BM"))) return true;
+                break;
+            case 1:
+                if (!bp_val_is_name(bp_dict_get_resolved(doc, arena, od, "Subtype"), "Form")) break;
+                sub = bp_dict_get_resolved(doc, arena, od, "Resources");
+                break;
+            case 2: { /* de mosaico: sus recursos; de sombreado: su /ExtGState */
+                bp_val *g = bp_dict_get_resolved(doc, arena, od, "ExtGState");
+                if (g && g->type == BP_VAL_DICT && bp_grupo_bm_funde(bp_dict_get_resolved(doc, arena, g, "BM")))
+                    return true;
+                sub = bp_dict_get_resolved(doc, arena, od, "Resources");
+                break;
+            }
+            default:
+                if (!bp_val_is_name(bp_dict_get_resolved(doc, arena, od, "Subtype"), "Type3")) break;
+                sub = bp_dict_get_resolved(doc, arena, od, "Resources");
+                break;
+            }
+            if (sub && sub != res && bp_grupo_funde(doc, arena, sub, presupuesto, prof + 1)) return true;
+        }
+    }
+    return false;
+}
+
+enum { BP_GRUPO_NO_AISLADO = 1, BP_GRUPO_KNOCKOUT = 2 };
+
+/* La tabla de bp_grupo_funde por formulario (doc->grupo_memo), creada la primera vez; NULL sin memoria. */
+static uint8_t *bp_grupo_memo(bp_doc *doc) {
+    uint8_t *m = __atomic_load_n(&doc->grupo_memo, __ATOMIC_ACQUIRE);
+    if (m || doc->xref_cap <= 0) return m;
+    pthread_mutex_lock(&doc->cache_mu);
+    m = doc->grupo_memo;
+    if (!m) {
+        m = (uint8_t *)calloc((size_t)doc->xref_cap, 1);
+        doc->grupo_memo_n = m ? doc->xref_cap : 0;
+        __atomic_store_n(&doc->grupo_memo, m, __ATOMIC_RELEASE);
+    }
+    pthread_mutex_unlock(&doc->cache_mu);
+    return m;
+}
+
+/* Qué pide el /Group del formulario form_stm: 0 (el camino de siempre) o BP_GRUPO_NO_AISLADO | BP_GRUPO_KNOCKOUT.
+ * Lo que dice bp_grupo_funde se recuerda por formulario si tiene sus propios recursos (si los hereda, depende de
+ * quién lo dibuja). */
+static int bp_grupo_modo(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, const bp_val *form_res) {
+    const bp_val *fdict = form_stm->u.stream.dict;
+    bp_val *g = bp_dict_get_resolved(doc, arena, fdict, "Group");
+    if (!g || g->type != BP_VAL_DICT || !bp_val_is_name(bp_dict_get_resolved(doc, arena, g, "S"), "Transparency"))
+        return 0;
+    bp_val *vi = bp_dict_get_resolved(doc, arena, g, "I");
+    bp_val *vk = bp_dict_get_resolved(doc, arena, g, "K");
+    bool aislado = vi && vi->type == BP_VAL_BOOL && vi->u.b;
+    bool knockout = vk && vk->type == BP_VAL_BOOL && vk->u.b;
+    bool funde = false;
+    if (!aislado) {
+        int num = form_stm->u.stream.obj_num;
+        uint8_t *memo = num > 0 && bp_dict_get(fdict, "Resources") ? bp_grupo_memo(doc) : NULL;
+        if (num >= doc->grupo_memo_n) memo = NULL;
+        int visto = memo ? __atomic_load_n(&memo[num], __ATOMIC_RELAXED) : 0;
+        if (visto) {
+            funde = visto == 2;
+        } else {
+            int presupuesto = BP_GRUPO_MAX_RECURSOS;
+            funde = bp_grupo_funde(doc, arena, form_res, &presupuesto, 0);
+            if (memo) __atomic_store_n(&memo[num], (uint8_t)(funde ? 2 : 1), __ATOMIC_RELAXED);
+        }
+    }
+    return (funde ? BP_GRUPO_NO_AISLADO : 0) | (knockout ? BP_GRUPO_KNOCKOUT : 0);
+}
+
+/* Estado de un grupo knockout mientras el intérprete ejecuta su contenido. */
+typedef struct bp_ko {
+    bp_doc *doc;
+    bp_arena *arena;
+    bp_surface elem;     /* el objeto en curso, pintado con forma; fuera de él, ceros */
+    const float *fondo;  /* fondo inicial del grupo (RGBA recto); NULL: transparente (grupo aislado) */
+    float *alfa_g;       /* alfa del grupo sin el fondo, si hay fondo */
+    bool agotado;        /* se acabó el presupuesto: el grupo se rehace por el camino de siempre */
+    float ca, CA, q;     /* lo que bp_ko_forma quita del estado gráfico */
+    bp_blend_mode bm;
+    bp_val *smask;
+} bp_ko;
+
+/* El bp_ko del siguiente bp_exec_content_stream (lo recoge y lo borra el intérprete, como bp_t3_semilla). */
+static __thread bp_ko *bp_ko_semilla;
+
+/* Operadores que pintan un objeto. */
+static inline bool bp_ko_pinta(uint32_t op) {
+    switch (op) {
+    case BP_OP1('f'): case BP_OP1('F'): case BP_OP2('f', '*'): case BP_OP1('S'): case BP_OP1('s'):
+    case BP_OP1('B'): case BP_OP2('B', '*'): case BP_OP1('b'): case BP_OP2('b', '*'):
+    case BP_OP2('s', 'h'): case BP_OP2('D', 'o'): case BP_OP2('B', 'I'):
+    case BP_OP2('T', 'j'): case BP_OP2('T', 'J'): case BP_OP1('\''): case BP_OP1('"'):
+        return true;
+    default:
+        return false;
+    }
+}
+
+/* Antes de pintar el objeto op: alfa 1, Normal y sin máscara suave, para que su alfa sea su forma. */
+static void bp_ko_forma(bp_ko *ko, bp_gstate *gs, uint32_t op) {
+    ko->ca = gs->fill_alpha;
+    ko->CA = gs->stroke_alpha;
+    ko->bm = gs->bm;
+    ko->smask = gs->smask_dict;
+    bool trazo = op == BP_OP1('S') || op == BP_OP1('s');
+    if (op == BP_OP2('T', 'j') || op == BP_OP2('T', 'J') || op == BP_OP1('\'') || op == BP_OP1('"'))
+        trazo = gs->render_mode == 1 || gs->render_mode == 5;
+    ko->q = trazo ? ko->CA : ko->ca;
+    gs->fill_alpha = 1.0f;
+    gs->stroke_alpha = 1.0f;
+    gs->bm = BP_BM_NORMAL;
+    gs->smask_dict = NULL;
+}
+
+/* Después: devuelve el estado gráfico y compone el objeto (ko->elem) en el grupo, que deja limpio para el
+ * siguiente. false si se acabó el presupuesto (ko->agotado). */
+static bool bp_ko_componer(bp_ko *ko, bp_gstate *gs, bp_func_cache *fc, const bp_val *res, bp_surface *grupo,
+                           int num_threads, int depth) {
+    gs->fill_alpha = ko->ca;
+    gs->stroke_alpha = ko->CA;
+    gs->bm = ko->bm;
+    gs->smask_dict = ko->smask;
+    size_t n = (size_t)grupo->w * (size_t)grupo->h;
+    if (!bp_grupos_cobrar(ko->doc, n)) {
+        ko->agotado = true;
+        return false;
+    }
+    float *lum = NULL;
+    if (ko->smask) {
+        const int toda[4] = {0, 0, grupo->w, grupo->h};
+        lum = bp_render_smask_lum(ko->doc, ko->arena, fc, ko->smask, res, gs->smask_ctm, NULL, grupo->w, grupo->h,
+                                  toda, num_threads, depth);
+    }
+    float *e = ko->elem.rgba, *r = grupo->rgba;
+    for (size_t i = 0; i < n; i++, e += 4, r += 4) {
+        float fs = e[3];
+        if (fs <= 0.0f) continue;
+        if (fs > 1.0f) fs = 1.0f;
+        float q = lum ? ko->q * lum[i] : ko->q;
+        float k[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+        if (ko->fondo) memcpy(k, ko->fondo + i * 4u, sizeof(k));
+        bp_surface kp = {1, 1, k, false, NULL};
+        bp_composite_pixel(&kp, 0, e[0], e[1], e[2], q, ko->bm);
+        float ra = r[3] * (1.0f - fs) + k[3] * fs;
+        if (ra > 1e-7f) {
+            float wr = r[3] * (1.0f - fs) / ra, wk = k[3] * fs / ra;
+            r[0] = r[0] * wr + k[0] * wk;
+            r[1] = r[1] * wr + k[1] * wk;
+            r[2] = r[2] * wr + k[2] * wk;
+        } else {
+            r[0] = r[1] = r[2] = 0.0f;
+            ra = 0.0f;
+        }
+        r[3] = ra;
+        if (ko->alfa_g) ko->alfa_g[i] = ko->alfa_g[i] * (1.0f - fs) + q * fs;
+        e[0] = e[1] = e[2] = e[3] = 0.0f;
+    }
+    free(lum);
+    return true;
+}
+
+/* Quita del grupo no aislado g la contribución de su fondo (11.4.8). ag: alfa del grupo sin el fondo, con
+ * paso paso_ag entre píxeles. */
+static void bp_grupo_quitar_fondo(float *g, const float *fondo, const float *ag, size_t paso_ag, size_t n) {
+    for (size_t i = 0; i < n; i++, g += 4, fondo += 4) {
+        float a = ag[i * paso_ag];
+        if (a <= 1e-7f) {
+            g[0] = g[1] = g[2] = g[3] = 0.0f;
+            continue;
+        }
+        if (a > 1.0f) a = 1.0f;
+        float k = fondo[3] / a - fondo[3];
+        for (int c = 0; c < 3; c++) g[c] = bp_clampf(g[c] + (g[c] - fondo[c]) * k, 0.0f, 1.0f);
+        g[3] = a;
+    }
+}
+
+/* Dibuja el formulario form_stm como grupo no aislado o knockout (modo de bp_grupo_modo) y lo compone en surf con
+ * eff_lum, alpha y bm. Se dibuja en el rectángulo de surf que cubre su /BBox (sx0..sy1), como la ruta ajustada
+ * de bp_render_form_xobject_ex. false si no se ha hecho nada (sin presupuesto o sin memoria): el llamador sigue por
+ * el camino de siempre. */
+static bool bp_grupo_pintar(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, const bp_val *form_res,
+                            bp_mat form_ctm, double sx0, double sy0, double sx1, double sy1, const float *eff_lum,
+                            float alpha, bp_blend_mode bm, bp_surface *surf, int num_threads, int depth, int modo) {
+    if (!surf->rgba || surf->premul) return false;
+    int ix0 = (int)floor(bp_clampd(sx0, -2.0, surf->w + 2.0)) - 1;
+    int iy0 = (int)floor(bp_clampd(sy0, -2.0, surf->h + 2.0)) - 1;
+    int ix1 = (int)ceil(bp_clampd(sx1, -2.0, surf->w + 2.0)) + 1;
+    int iy1 = (int)ceil(bp_clampd(sy1, -2.0, surf->h + 2.0)) + 1;
+    if (ix0 < 0) ix0 = 0;
+    if (iy0 < 0) iy0 = 0;
+    if (ix1 > surf->w) ix1 = surf->w;
+    if (iy1 > surf->h) iy1 = surf->h;
+    int tw = ix1 - ix0, th = iy1 - iy0;
+    if (tw <= 0 || th <= 0) return true;
+    bool no_aislado = (modo & BP_GRUPO_NO_AISLADO) != 0, knockout = (modo & BP_GRUPO_KNOCKOUT) != 0;
+    size_t n = (size_t)tw * (size_t)th;
+    if (!bp_grupos_cobrar(doc, no_aislado && !knockout ? 2u * n : n)) return false;
+
+    float *g = (float *)calloc(n * 4u, sizeof(float));
+    float *fondo = no_aislado ? (float *)malloc(n * 4u * sizeof(float)) : NULL;
+    float *elem = knockout ? (float *)calloc(n * 4u, sizeof(float)) : NULL;
+    float *alfa_g = no_aislado && knockout ? (float *)calloc(n, sizeof(float)) : NULL;
+    float *iso = no_aislado && !knockout ? (float *)calloc(n * 4u, sizeof(float)) : NULL;
+    bool hecho = g && (!no_aislado || (fondo && (knockout ? alfa_g != NULL : iso != NULL))) && (!knockout || elem);
+    if (hecho && no_aislado) {
+        for (int y = 0; y < th; y++) {
+            memcpy(fondo + (size_t)y * (size_t)tw * 4u,
+                   surf->rgba + ((size_t)(iy0 + y) * (size_t)surf->w + (size_t)ix0) * 4u,
+                   (size_t)tw * 4u * sizeof(float));
+        }
+        memcpy(g, fondo, n * 4u * sizeof(float));
+    }
+    bp_surface gs_surf = {tw, th, g, false, NULL};
+    if (hecho) {
+        size_t flen = 0;
+        uint8_t *fdata = bp_decode_stream(doc, arena, form_stm, &flen);
+        bp_mat sub_ctm = form_ctm;
+        sub_ctm.e -= (double)ix0;
+        sub_ctm.f -= (double)iy0;
+        bp_ko ko = {doc, arena, {tw, th, elem, false, NULL}, fondo, alfa_g, false, 1.0f, 1.0f, 1.0f, BP_BM_NORMAL,
+                    NULL};
+        if (fdata && flen > 0) {
+            bp_ko_semilla = knockout ? &ko : NULL;
+            bp_exec_content_stream(doc, arena, fdata, flen, form_res, sub_ctm, &gs_surf, num_threads, depth + 1);
+            bp_ko_semilla = NULL;
+            if (iso && !ko.agotado) { /* el mismo contenido aislado: su alfa es el del grupo sin el fondo */
+                bp_surface iso_surf = {tw, th, iso, false, NULL};
+                bp_exec_content_stream(doc, arena, fdata, flen, form_res, sub_ctm, &iso_surf, num_threads, depth + 1);
+            }
+        }
+        free(fdata);
+        hecho = !ko.agotado;
+    }
+    if (hecho) {
+        if (no_aislado) {
+            if (knockout) bp_grupo_quitar_fondo(g, fondo, alfa_g, 1, n);
+            else bp_grupo_quitar_fondo(g, fondo, iso + 3, 4, n);
+        }
+        bp_composite_surface_offset(surf, &gs_surf, ix0, iy0, eff_lum, alpha, bm, num_threads);
+    }
+    free(g);
+    free(fondo);
+    free(elem);
+    free(alfa_g);
+    free(iso);
+    return hecho;
+}

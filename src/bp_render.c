@@ -763,6 +763,12 @@ static float *bp_form_lum_caja(const float *smask_lum, const uint8_t *clip_mask,
     return lum;
 }
 
+/* Grupos de transparencia no aislados y knockout (kripta_grupos.inc). */
+static int bp_grupo_modo(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, const bp_val *form_res);
+static bool bp_grupo_pintar(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, const bp_val *form_res,
+                            bp_mat form_ctm, double sx0, double sy0, double sx1, double sy1, const float *eff_lum,
+                            float alpha, bp_blend_mode bm, bp_surface *surf, int num_threads, int depth, int modo);
+
 static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val *form_stm,
                                       const bp_val *parent_res, bp_mat ctm,
                                       const float *smask_lum, const uint8_t *clip_mask,
@@ -813,14 +819,26 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
 
     const bp_val *form_res = bp_dict_get_resolved(doc, arena, fdict, "Resources");
     if (!form_res || form_res->type != BP_VAL_DICT) form_res = parent_res;
+    int grupo = bp_grupo_modo(doc, arena, form_stm, form_res);
 
 #if defined(KRIPTA_FIJO_FRANJAS)
     if (bp_fj_sin_pixeles(surf, bp_fj_r && bp_fj_r->depth == depth, 13)) return; /* solo se graba a su profundidad */
-    if (BP_FJ_HAY() && bp_fj_r && bp_fj_r->depth == depth && clip_mask) { bp_fj_r->ok = false; bp_fj_r->motivo = 1; return; } /* FRANJAS: con recorte, K0 */
+    if (BP_FJ_HAY() && bp_fj_r && bp_fj_r->depth == depth && (clip_mask || grupo)) { bp_fj_r->ok = false; bp_fj_r->motivo = 1; return; } /* FRANJAS: con recorte o con un grupo no aislado o knockout, K0 */
 #endif
     /* Con recorte, la máscara del compositor es smask_lum × clip_mask (bp_form_lum_caja). */
     float *combined_lum = NULL;
     const float *eff_lum = smask_lum;
+
+    if (grupo) {
+        /* El grupo se compone en toda su caja: con recorte, la máscara combinada de la superficie entera. */
+        float *lum_grupo = clip_mask ? bp_form_lum_caja(smask_lum, clip_mask, surf->w, surf->h, 0, 0, surf->w, surf->h,
+                                                        num_threads)
+                                     : NULL;
+        bool hecho = bp_grupo_pintar(doc, arena, form_stm, form_res, form_ctm, sx0, sy0, sx1, sy1,
+                                     lum_grupo ? lum_grupo : eff_lum, alpha, bm, surf, num_threads, depth, grupo);
+        free(lum_grupo);
+        if (hecho) return;
+    }
 
     int max_dim = surf->w > surf->h ? surf->w : surf->h;
     if (max_dim < 64) max_dim = 64;
@@ -3840,6 +3858,7 @@ static inline uint32_t bp_swar_val_4_digits(uint32_t sub) {
 /* A2_PLUMA (Kripta Studios, 2026-12-19): Bézier rectas y vértices colineales. */
 #include "kripta_a2.inc"
 #endif
+#include "kripta_grupos.inc" /* grupos de transparencia no aislados y knockout */
 
 static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                                        bp_content_reader *cr,
@@ -3857,6 +3876,8 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
         gs_stack[0] = *bp_t3_semilla;
         bp_t3_semilla = NULL;
     }
+    bp_ko *ko = bp_ko_semilla; /* contenido de un grupo knockout (kripta_grupos.inc) */
+    bp_ko_semilla = NULL;
     bp_mc_estado mc_prev = {0, 0, 0}; /* contenido marcado del intérprete que llama (bp_oc_marca) */
     if (doc->oc_n_off > 0) {
         mc_prev = bp_mc;
@@ -4146,6 +4167,13 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
         /* C1: todo operador que no sea diferible vacía antes el lote. */
         if (c1x.lote) bp_c1_antes_op(&c1x, op_code, gs, stag_n, stag_x, stag_y, path.pt_len, rbatch.len, pending_clip);
 #endif
+        /* Grupo knockout: cada objeto se pinta solo, con forma, en ko->elem, y luego se compone en el grupo. */
+        bp_surface *ko_grupo = NULL;
+        if (ko && bp_ko_pinta(op_code)) {
+            ko_grupo = surf;
+            surf = &ko->elem;
+            bp_ko_forma(ko, gs, op_code);
+        }
 
         switch (op_code) {
         /* ---- Path Construction (hottest ops first) ---- */
@@ -4385,7 +4413,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
 #if defined(KRIPTA_V4G)
             if (gs->stroke_alpha > 1e-7f) {
                 /* V4G: recta sin suavizar y sin recortes al lote; si no, K0 tras vaciarlo. */
-                if (!(pending_clip == 0 && !gs->smask_dict && path.pt_len > 0 &&
+                if (!(!ko && pending_clip == 0 && !gs->smask_dict && path.pt_len > 0 &&
                       bp_v4_lote_meter(&v4l, gs, &path, surf))) {
                     bp_v4_lote_vaciar(&v4l, surf, num_threads);
                     bp_paint_stroke(doc, arena, &fc, resources, gs, &path, surf, num_threads, depth);
@@ -4642,6 +4670,10 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                             num_threads, depth, gs_stack, &gs_top,
                             &path, &pending_clip, ops, n_ops, &tb, op_code);
             break;
+        }
+        if (ko_grupo) {
+            surf = ko_grupo;
+            if (!bp_ko_componer(ko, &gs_stack[gs_top], &fc, resources, surf, num_threads, depth)) break;
         }
 
         n_ops = 0;
@@ -7286,6 +7318,7 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
     if (page_idx < 0 || page_idx >= doc->page_count) return -1;
     bp_kf_pagina(doc, wpx, hpx);
     bp_inl_pagina(doc);
+    bp_grupos_pagina(doc);
     bp_dec_pagina(doc);
 
     bp_pedir_font_dir(doc, opts);
@@ -8188,6 +8221,7 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
     if (valida) {
         bp_kf_pagina(doc, wpx, hpx);
         bp_inl_pagina(doc);
+        bp_grupos_pagina(doc);
         bp_dec_pagina(doc);
         bp_arena_init(&fa, 16 * 1024);
         bp_page_resolved pg;
