@@ -4,6 +4,8 @@
  * 1. Variantes elegidas al ejecutar. BP_X86_VERSION(tipo, f, (parámetros), (argumentos)), detrás de la función
  *    estática f, compila otra copia de f, con todo lo que llama, para AVX2 y FMA; BP_X86_FN(f) es la que conviene a la
  *    CPU y BP_X86_LLAMAR(f, (argumentos)) la llama (el compilador puede integrarla). Si el build ya es para AVX2 y FMA, o no es x86-64, no hay copia y BP_X86_FN(f) es f.
+ *    BP_X86_INTEGRAR, delante de una función a la que f llama a través de otra: clang solo integra en la copia las
+ *    llamadas directas de f, y las demás quedarían sin FMA.
  * 2. Sumas fundidas escritas a mano. Con -ffast-math, clang y GCC funden a * b + c en una sola instrucción si la CPU
  *    de destino tiene FMA, cada uno a su manera, y el resultado cambia en el último bit: un build x86-64 genérico, uno
  *    nativo, el de arm64 con GCC y el de arm64 con clang daban píxeles distintos. En las cuentas donde ese bit llega
@@ -18,6 +20,7 @@
 static inline int bp_x86_v3(void) { return 1; }
 #define BP_X86_VERSION(tipo, f, params, args)
 #define BP_X86_FN(f) f
+#define BP_X86_INTEGRAR
 #define BP_X86_LLAMAR(f, args) f args
 #else
 #define BP_X86_ELEGIR 1
@@ -25,11 +28,13 @@ static inline int bp_x86_v3(void) { return __builtin_cpu_supports("avx2") && __b
 #define BP_X86_VERSION(tipo, f, params, args) \
     __attribute__((target("avx2,fma"), flatten)) static tipo f##_v3 params { return f args; }
 #define BP_X86_FN(f) (bp_x86_v3() ? f##_v3 : f)
+#define BP_X86_INTEGRAR __attribute__((always_inline))
 #define BP_X86_LLAMAR(f, args) do { if (bp_x86_v3()) f##_v3 args; else f args; } while (0)
 #endif
 #else
 #define BP_X86_VERSION(tipo, f, params, args)
 #define BP_X86_FN(f) f
+#define BP_X86_INTEGRAR
 #define BP_X86_LLAMAR(f, args) f args
 #endif
 

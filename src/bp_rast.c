@@ -482,11 +482,11 @@ bp_blend_mode bp_parse_blend_mode(const bp_val *v) {
     return BP_BM_NORMAL;
 }
 
-static inline float blend_lum(const float c[3]) {
+BP_X86_INTEGRAR static inline float blend_lum(const float c[3]) {
     return BP_LUMF(c[0], c[1], c[2]);
 }
 
-static inline void blend_clip_color(float c[3]) {
+BP_X86_INTEGRAR static inline void blend_clip_color(float c[3]) {
     float l = blend_lum(c);
     float n = fminf(c[0], fminf(c[1], c[2]));
     float x = fmaxf(c[0], fmaxf(c[1], c[2]));
@@ -512,7 +512,7 @@ static inline void blend_clip_color(float c[3]) {
     }
 }
 
-static inline void blend_set_lum(float c[3], float l) {
+BP_X86_INTEGRAR static inline void blend_set_lum(float c[3], float l) {
     float d = l - blend_lum(c);
     c[0] += d;
     c[1] += d;
@@ -540,7 +540,7 @@ static inline void blend_set_sat(float c[3], float s) {
     c[imin] = 0.0f;
 }
 
-static inline float blend_sep_chan(bp_blend_mode bm, float cb, float cs) {
+BP_X86_INTEGRAR static inline float blend_sep_chan(bp_blend_mode bm, float cb, float cs) {
     switch (bm) {
     case BP_BM_MULTIPLY:
         return cb * cs;
@@ -578,9 +578,9 @@ static inline float blend_sep_chan(bp_blend_mode bm, float cb, float cs) {
     }
 }
 
-static inline void blend_rgb_inline(bp_blend_mode bm, float br, float bg, float bb,
-                                    float sr, float sg, float sb,
-                                    float *or_, float *og, float *ob) {
+BP_X86_INTEGRAR static inline void blend_rgb_inline(bp_blend_mode bm, float br, float bg, float bb,
+                                                    float sr, float sg, float sb,
+                                                    float *or_, float *og, float *ob) {
     if (bm == BP_BM_NORMAL) {
         *or_ = sr; *og = sg; *ob = sb;
         return;
