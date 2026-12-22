@@ -3458,6 +3458,12 @@ static bool jit_compile_repeat4(repeat_if_info *ri) {
         }
     }
     if (ri->cond_reg >= 0 && ri->n_cond_insns - 1 > last_use[ri->cond_reg]) last_use[ri->cond_reg] = ri->n_cond_insns - 1;
+    /* Las salidas se copian al estado después de la última instrucción: hasta entonces su registro no se
+     * puede dar a otro temporal (si no, un temporal posterior, como la condición de un if anidado, las pisa). */
+    for (int k = 0; k < ri->n_nc; k++) {
+        int r = ri->out_regs[ri->nc_slots[k]];
+        if (r >= ri->R + ri->n_consts) last_use[r] = ri->n_insns;
+    }
 
     int next_ymm = 0;
     for (int r = 0; r < ri->R + ri->n_consts && next_ymm < 12; r++) if (live_loop[r]) loc[r] = next_ymm++;
@@ -3979,6 +3985,12 @@ static bool jit_compile_repeat2_a64(repeat_if_info *ri) {
         }
     }
     if (ri->cond_reg >= 0 && ri->n_cond_insns - 1 > last_use[ri->cond_reg]) last_use[ri->cond_reg] = ri->n_cond_insns - 1;
+    /* Las salidas se copian al estado después de la última instrucción: hasta entonces su registro no se
+     * puede dar a otro temporal (si no, un temporal posterior, como la condición de un if anidado, las pisa). */
+    for (int k = 0; k < ri->n_nc; k++) {
+        int r = ri->out_regs[ri->nc_slots[k]];
+        if (r >= ri->R + ri->n_consts) last_use[r] = ri->n_insns;
+    }
 
     /* v0..v24 available for IR regs + Brent snapshots (v25={1,2}, v26=0, v27=1, v28=1e-13, v29..v31 scratch) */
     bool use_brent = (ri->n_cnt > 0 && ri->repeat_count >= 64);
