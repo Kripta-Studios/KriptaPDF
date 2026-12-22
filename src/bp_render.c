@@ -5386,6 +5386,11 @@ static size_t bp_pbin_scan_seam(const uint8_t *buf, size_t len, bool *ended_clea
             if (p >= len) { clean = false; break; }
             continue;
         }
+        if (c == ')' || c == '{' || c == '}' || (c == ']' && arr_depth == 0) ||
+            (c == '>' && !(dict_depth > 0 && p + 1 < len && buf[p + 1] == '>'))) {
+            p++; /* un cierre suelto no es nada, como en bp_next_token_cr */
+            continue;
+        }
         saw_tok = true;
         if (c == '(') {
             p++;
@@ -5416,22 +5421,15 @@ static size_t bp_pbin_scan_seam(const uint8_t *buf, size_t len, bool *ended_clea
                 last_was_op = false;
             }
         } else if (c == '>') {
-            if (p + 1 < len && buf[p + 1] == '>') {
-                dict_depth--;
-                if (dict_depth < 0) { clean = false; break; }
-                p += 2;
-                last_was_op = false;
-            } else {
-                clean = false;
-                break;
-            }
+            dict_depth--;
+            p += 2;
+            last_was_op = false;
         } else if (c == '[') {
             arr_depth++;
             p++;
             last_was_op = false;
         } else if (c == ']') {
             arr_depth--;
-            if (arr_depth < 0) { clean = false; break; }
             p++;
             last_was_op = false;
         } else if (c == '/') {
