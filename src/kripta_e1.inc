@@ -1242,6 +1242,9 @@ static inline kp16_v kp16_v_mla(kp16_v c, kp16_v a, kp16_v b) { return kp16_w(c 
 static inline kp16_v kp16_v_izq(kp16_v a, kp16_v s) { return kp16_w((int32_t)a * (1 << s)); }
 static inline kp16_v kp16_v_rdmulh(kp16_v a, kp16_v b) { return kp16_qrdmulh(a, b); }
 static inline kp16_v kp16_v_rdmla(kp16_v c, kp16_v a, kp16_v b) { return kp16_qrdmlah(c, a, b); }
+/* De carril en carril no se usa (ver KP16M_CARR en e1_lower): que ocupe poco. */
+__attribute__((cold)) static void kp16m_bloque(int16_t *restrict x, int16_t *restrict y, int n, const kp16m_ronda *u, int np,
+                                               int32_t p);
 #endif
 
 /* KP16M (Kripta Studios, 2026-12-22): cadenas que mezclan rondas y^2 + a*y + x + k y c*y + x + k (mod p), p = D impar de 15
