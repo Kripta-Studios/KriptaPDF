@@ -11,10 +11,16 @@
 #  5. Los comentarios no citan documentos ni guiones internos que no están en el repositorio.
 #  6. Trinquete: el número de condicionales de preprocesador (#if/#ifdef/#ifndef/#elif) en src/ e include/ no sube
 #     de TOPE_CONDICIONALES. Si baja, baja también el tope.
+#  7. Los archivos .c, .h, .inc y .cmake que citan los comentarios existen (o están en AJENOS).
+#  8. Ningún comentario manda activar una capa con -DKRIPTA_*, salvo KRIPTA_BASELINE: las activa el perfil.
 import glob, os, re, sys
-TOPE_CONDICIONALES = 626
+TOPE_CONDICIONALES = 531
 R = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 PERFIL = os.path.join(R, "src", "kripta_profile.h")
+# Los que citan los comentarios sin estar aquí: el que genera CMake, uno del compilador y, como origen de lo adaptado (ver
+# NOTICE), los de Quijote 2 y los de kret-pdf-engine arena-5f0974a.
+AJENOS = {"kripta_kx_build.h", "arm_neon.h", "imagen.c", "inflar.c", "inflar_nucleo.h", "fichero.c", "compone.c",
+          "bp_ps_fast.h", "bp_int_shade.h", "bp_int_run.h"}
 DOC_PERMITIDOS = {"NOTICE", "README", "LICENSE", "COPYING"}
 
 def partir(t):
@@ -82,6 +88,15 @@ for f, (_, coms) in src.items():
 cond = sum(len(re.findall(r"(?m)^[ \t]*#[ \t]*(?:if|ifdef|ifndef|elif)\b", cod)) for cod, _ in src.values())
 if cond > TOPE_CONDICIONALES:
     fallos.append(f"6: {cond} condicionales de preprocesador; el tope es {TOPE_CONDICIONALES}")
+# 7 y 8
+existen = AJENOS | {f for d in ("src", "include", "tests", "tools", "cmake", "third_party") for _, _, fs in os.walk(os.path.join(R, d))
+                    for f in fs}
+for f, (_, coms) in src.items():
+    for c in coms:
+        for a in re.findall(r"(?<![\w<])([A-Za-z]\w{3,}\.(?:inc|cmake|c|h))\b(?!>)", c):
+            if a not in existen: fallos.append(f"7: {rel(f)}: el comentario cita {a}, que no existe")
+        for m in re.findall(r"-D(KRIPTA_\w+)", c):
+            if m != "KRIPTA_BASELINE": fallos.append(f"8: {rel(f)}: el comentario activa {m} con -D; lo decide kripta_profile.h")
 for x in fallos: print(x)
 print(f"comprobar_macros: {len(fallos)} fallos; {len(defs_perfil)} macros en el perfil, {len(lista)} en la lista #error, "
       f"{cond} condicionales (tope {TOPE_CONDICIONALES})")
