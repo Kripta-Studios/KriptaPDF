@@ -81,6 +81,24 @@ typedef struct pf_k4_lane {
         P##cnt |= 56;                                   \
     } while (0)
 
+/* Los campos del carril L en variables locales con prefijo P, y de vuelta. */
+#define PF_K4_CARGA(P, L)                                                         \
+    const uint32_t *P##lt = (L)->lh->table;                                       \
+    const pf_dist_huff *P##dh = (L)->dh;                                          \
+    const uint8_t *P##in = (L)->in_p;                                             \
+    const uint8_t *P##insafe = (L)->in_safe_end;                                  \
+    uint64_t P##bb = (L)->bb;                                                     \
+    int P##cnt = (L)->cnt;                                                        \
+    uint16_t *P##out = (L)->out_p
+#define PF_K4_GUARDA(P, L)                                                        \
+    do {                                                                          \
+        (L)->in_p = P##in;                                                        \
+        (L)->bb = P##bb;                                                          \
+        (L)->cnt = P##cnt;                                                        \
+        (L)->out_p = P##out;                                                      \
+        (L)->e = P##e;                                                            \
+    } while (0)
+
 /* Trozos de un símbolo que comparten PF_K4_STEP y PF_K35_STEP. ENTRADA resuelve la subtabla y los casos de literal,
  * error y fin de bloque; PAREJA saca longitud y distancia sin consumir nada todavía (b_: los bits tras la longitud);
  * LITERAL escribe un literal y es el final del símbolo. */
@@ -160,23 +178,11 @@ typedef struct pf_k4_lane {
  * PF_K4_REFILL lee 8 bytes dentro de wave_buf y que la copia cabe en los 280
  * elementos de margen. */
 static PF_K4_NOINLINE int pf_k4_dual_run(pf_k4_lane *A, pf_k4_lane *B) {
-    const uint32_t *alt = A->lh->table;
-    const pf_dist_huff *adh = A->dh;
-    const uint8_t *ain = A->in_p;
-    const uint8_t *ainsafe = A->in_safe_end;
-    uint64_t abb = A->bb;
-    int acnt = A->cnt;
-    uint16_t *aout = A->out_p;
+    PF_K4_CARGA(a, A);
     uint16_t *aoutsafe = A->out_safe_end;
     uint32_t ae = A->e;
 
-    const uint32_t *blt = B->lh->table;
-    const pf_dist_huff *bdh = B->dh;
-    const uint8_t *bin = B->in_p;
-    const uint8_t *binsafe = B->in_safe_end;
-    uint64_t bbb = B->bb;
-    int bcnt = B->cnt;
-    uint16_t *bout = B->out_p;
+    PF_K4_CARGA(b, B);
     uint16_t *boutsafe = B->out_safe_end;
     uint32_t be = B->e;
 
@@ -194,8 +200,8 @@ a_err: rc = PF_K4_ERR; goto save;
 b_eob: rc = PF_K4_EOB | PF_K4_LANE_B; goto save;
 b_err: rc = PF_K4_ERR | PF_K4_LANE_B; goto save;
 save:
-    A->in_p = ain; A->bb = abb; A->cnt = acnt; A->out_p = aout; A->e = ae;
-    B->in_p = bin; B->bb = bbb; B->cnt = bcnt; B->out_p = bout; B->e = be;
+    PF_K4_GUARDA(a, A);
+    PF_K4_GUARDA(b, B);
     return rc;
 }
 
@@ -272,26 +278,14 @@ save:
  * mismas garantias: el carril que sale queda en frontera de simbolo (EOB ya
  * consumido; error, cola y capacidad sin consumir). */
 static PF_K4_NOINLINE int pf_k35_dual_run(pf_k4_lane *A, pf_k4_lane *B) {
-    const uint32_t *alt = A->lh->table;
-    const pf_dist_huff *adh = A->dh;
-    const uint8_t *ain = A->in_p;
-    const uint8_t *ainsafe = A->in_safe_end;
-    uint64_t abb = A->bb;
-    int acnt = A->cnt;
-    uint16_t *aout = A->out_p;
+    PF_K4_CARGA(a, A);
     uint16_t *aoutlim = PF_K35_OUTLIM(A);
     uint16_t *abase = A->base;
     int64_t almp = A->lmp;
     const int atrk = A->trk;
     uint32_t ae = A->e;
 
-    const uint32_t *blt = B->lh->table;
-    const pf_dist_huff *bdh = B->dh;
-    const uint8_t *bin = B->in_p;
-    const uint8_t *binsafe = B->in_safe_end;
-    uint64_t bbb = B->bb;
-    int bcnt = B->cnt;
-    uint16_t *bout = B->out_p;
+    PF_K4_CARGA(b, B);
     uint16_t *boutlim = PF_K35_OUTLIM(B);
     uint16_t *bbase = B->base;
     int64_t blmp = B->lmp;
@@ -312,20 +306,14 @@ a_err: rc = PF_K4_ERR; goto save;
 b_eob: rc = PF_K4_EOB | PF_K4_LANE_B; goto save;
 b_err: rc = PF_K4_ERR | PF_K4_LANE_B; goto save;
 save:
-    A->in_p = ain; A->bb = abb; A->cnt = acnt; A->out_p = aout; A->e = ae; A->lmp = almp;
-    B->in_p = bin; B->bb = bbb; B->cnt = bcnt; B->out_p = bout; B->e = be; B->lmp = blmp;
+    PF_K4_GUARDA(a, A); A->lmp = almp;
+    PF_K4_GUARDA(b, B); B->lmp = blmp;
     return rc;
 }
 
 /* Un solo carril (tramo suelto o superviviente de un par roto). */
 static PF_K4_NOINLINE int pf_k35_solo_run(pf_k4_lane *A) {
-    const uint32_t *alt = A->lh->table;
-    const pf_dist_huff *adh = A->dh;
-    const uint8_t *ain = A->in_p;
-    const uint8_t *ainsafe = A->in_safe_end;
-    uint64_t abb = A->bb;
-    int acnt = A->cnt;
-    uint16_t *aout = A->out_p;
+    PF_K4_CARGA(a, A);
     uint16_t *aoutlim = PF_K35_OUTLIM(A);
     uint16_t *abase = A->base;
     int64_t almp = A->lmp;
@@ -341,7 +329,7 @@ static PF_K4_NOINLINE int pf_k35_solo_run(pf_k4_lane *A) {
 a_eob: rc = PF_K4_EOB; goto save;
 a_err: rc = PF_K4_ERR; goto save;
 save:
-    A->in_p = ain; A->bb = abb; A->cnt = acnt; A->out_p = aout; A->e = ae; A->lmp = almp;
+    PF_K4_GUARDA(a, A); A->lmp = almp;
     return rc;
 }
 
