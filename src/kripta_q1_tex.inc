@@ -22,6 +22,7 @@ typedef struct q1_tex {
 } q1_tex;
 
 #if defined(KRIPTA_COMP4)
+#if defined(__aarch64__)
 COMP4_INLINE uint32x4_t q1t_pesar(uint8x8_t f0, uint8x8_t f1, int64_t fu, int64_t fv) {
     const uint8x8_t tx = vdup_n_u8((uint8_t)(fu >> 8));
     const uint16_t ty = (uint16_t)((fv >> 8) & 255);
@@ -31,6 +32,9 @@ COMP4_INLINE uint32x4_t q1t_pesar(uint8x8_t f0, uint8x8_t f1, int64_t fu, int64_
     const uint16x4_t h1 = vadd_u16(vget_low_u16(a1), vget_high_u16(vmull_u8(f1, tx)));
     return vmlal_n_u16(vmull_n_u16(h0, (uint16_t)(256 - ty)), h1, ty);
 }
+#else
+#define q1t_pesar nx_bilineal
+#endif
 
 /* RGBA premultiplicado por 65536 de la muestra bilineal en (u, v), 16.16; cero fuera de [0, uw) × [0, vh). Con dentro,
  * el llamador sabe que los cuatro vecinos están en la textura. */

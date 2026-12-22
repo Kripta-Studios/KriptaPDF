@@ -140,4 +140,17 @@ NX_INLINE uint8x16_t vcombine_u8(uint8x8_t a, uint8x8_t b) { return (uint8x16_t)
 NX_INLINE void vst1q_u8(uint8_t *p, uint8x16_t v) { _mm_storeu_si128((__m128i *)(void *)p, (__m128i)v); }
 #define vreinterpretq_u8_u32(v) ((uint8x16_t)(v))
 
+/* q1t_pesar (kripta_q1_tex.inc) con menos productos: a · 256 + (b - a) · tx en las dos filas a la vez, módulo 2^16, y
+ * las dos filas por sus pesos con pmaddwd, que pide valores con signo: restar 2^15 a cada una quita 2^15 · 256. */
+NX_INLINE uint32x4_t nx_bilineal(uint8x8_t f0, uint8x8_t f1, int64_t fu, int64_t fv) {
+    const __m128i r0 = (__m128i)nx_ancho(f0), r1 = (__m128i)nx_ancho(f1);
+    const __m128i a = _mm_unpacklo_epi64(r0, r1), b = _mm_unpackhi_epi64(r0, r1);
+    const __m128i tx = _mm_set1_epi16((short)((fu >> 8) & 255));
+    const int ty = (int)((fv >> 8) & 255);
+    __m128i h = _mm_add_epi16(_mm_slli_epi16(a, 8), _mm_mullo_epi16(_mm_sub_epi16(b, a), tx));
+    h = _mm_xor_si128(h, _mm_set1_epi16(-32768));
+    h = _mm_madd_epi16(_mm_unpacklo_epi16(h, _mm_unpackhi_epi64(h, h)), _mm_set1_epi32(ty << 16 | (256 - ty)));
+    return (uint32x4_t)_mm_add_epi32(h, _mm_set1_epi32(1 << 23));
+}
+
 #endif /* KRIPTA_NEON_X86_H */
