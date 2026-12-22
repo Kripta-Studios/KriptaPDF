@@ -2566,12 +2566,9 @@ static int bp_render_shading_type5_impl(bp_doc *doc, bp_arena *arena, const bp_v
             chunk_rows = (int)(max_chunk_bytes / row_bytes);
             if (chunk_rows < 8) chunk_rows = 8;
         }
-#ifdef KRIPTA_G2_FIJO
-        /* G2_FIJO: el vértice crece, pero el reparto en tramos sigue siendo el de K0. */
+        /* Lo que ocupan dx, dy, r, g, b y las copias de dx y dy, sin los campos de G2_FIJO: el reparto en tramos no
+         * depende de ellos. */
         size_t vert_stride = 5u * sizeof(float) + 2u * sizeof(float);
-#else
-        size_t vert_stride = sizeof(bp_mesh_vert) + 2u * sizeof(float);
-#endif /* KRIPTA_G2_FIJO */
         if ((size_t)chunk_rows * (size_t)vpr * vert_stride > max_verts_bytes) {
             int max_r = (int)(max_verts_bytes / ((size_t)vpr * vert_stride));
             if (max_r < chunk_rows) chunk_rows = max_r;
