@@ -4498,9 +4498,16 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
         p = stream_data;
         end = stream_data + stream_len;
     }
-    const uint8_t *safe_end = (cr && !cr->eof && (size_t)(end - p) > BP_CR_REFILL_THRESH)
-                              ? (end - BP_CR_REFILL_THRESH) : end;
-    const uint8_t *fast_end = ((size_t)(safe_end - p) > 64u) ? (safe_end - 64u) : p;
+    /* Hasta fast_end se lee sin mirar el final: quedan más de 64 bytes, y más de BP_CR_REFILL_THRESH si aún hay que
+     * rellenar el búfer. Se recalcula cada vez que otro mueve p o end. */
+#define BP_TOPES()                                                                                       \
+    do {                                                                                                 \
+        const uint8_t *safe_end = (cr && !cr->eof && (size_t)(end - p) > BP_CR_REFILL_THRESH)            \
+                                  ? (end - BP_CR_REFILL_THRESH) : end;                                   \
+        fast_end = ((size_t)(safe_end - p) > 64u) ? (safe_end - 64u) : p;                                \
+    } while (0)
+    const uint8_t *fast_end;
+    BP_TOPES();
     char op[32];
 
     for (;;) {
@@ -4669,9 +4676,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
 
     slow_tok:;
         bp_op_val tok = bp_next_token_cr(&p, &end, cr, &tb, op);
-        safe_end = (cr && !cr->eof && (size_t)(end - p) > BP_CR_REFILL_THRESH)
-                   ? (end - BP_CR_REFILL_THRESH) : end;
-        fast_end = ((size_t)(safe_end - p) > 64u) ? (safe_end - 64u) : p;
+        BP_TOPES();
         if (tok.kind == TOK_NONE) break;
         if (tok.kind != TOK_OP) {
             if (n_ops < BP_MAX_OPS) {
@@ -5184,9 +5189,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
         case BP_OP2('T', 'J'):
             if (bp_text_is_subpixel(gs)) {
                 bool sigue_et = bp_next_op_is_ET_cr(&p, &end, cr);
-                safe_end = (cr && !cr->eof && (size_t)(end - p) > BP_CR_REFILL_THRESH)
-                           ? (end - BP_CR_REFILL_THRESH) : end;
-                fast_end = ((size_t)(safe_end - p) > 64u) ? (safe_end - 64u) : p;
+                BP_TOPES();
                 if (sigue_et) break;
             }
             if (op_code == BP_OP2('T', 'j') && n_ops >= 1 && ops[n_ops - 1].kind == TOK_STR) {
@@ -5220,9 +5223,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
             if (rbatch.len > 0) bp_rect_batch_flush_to_path(&rbatch, &path);
             BP_FLUSH_STAG();
             bp_inline_image_op(doc, arena, &rc, &fc, resources, gs, surf, num_threads, depth, &p, &end, cr);
-            safe_end = (cr && !cr->eof && (size_t)(end - p) > BP_CR_REFILL_THRESH)
-                       ? (end - BP_CR_REFILL_THRESH) : end;
-            fast_end = ((size_t)(safe_end - p) > 64u) ? (safe_end - 64u) : p;
+            BP_TOPES();
             break;
         default:
             if (rbatch.len > 0) bp_rect_batch_flush_to_path(&rbatch, &path);
