@@ -1249,7 +1249,6 @@ typedef struct bp_row_ring {
     int64_t head;
     int64_t tail;
     bool producer_done;
-    bool abort_flag;
     int error;
     pthread_mutex_t mu;
     pthread_cond_t can_push;
@@ -1514,14 +1513,12 @@ static void bp_pin_fill(bp_producer_input *pin, bp_zstream *zs) {
     pin->pos += chunk;
 }
 
+/* Espera a que haya un hueco libre. No hay aviso de abandono: el consumidor vacía el anillo hasta que el productor
+ * acaba, así que siempre lo habrá. */
 static bp_chunk_slot *bp_ring_acquire_slot(bp_row_ring *ring) {
     pthread_mutex_lock(&ring->mu);
-    while ((ring->head - ring->tail) >= ring->num_slots && !ring->abort_flag) {
+    while ((ring->head - ring->tail) >= ring->num_slots) {
         pthread_cond_wait(&ring->can_push, &ring->mu);
-    }
-    if (ring->abort_flag) {
-        pthread_mutex_unlock(&ring->mu);
-        return NULL;
     }
     bp_chunk_slot *slot = &ring->slots[ring->head % ring->num_slots];
     pthread_mutex_unlock(&ring->mu);
@@ -1563,10 +1560,6 @@ static void *bp_stream_producer_thread(void *arg) {
                 return NULL;
             }
             bp_chunk_slot *slot = bp_ring_acquire_slot(ring);
-            if (!slot) {
-                bp_ring_finish_producer(ring, -1);
-                return NULL;
-            }
             if (p->use_pread) {
                 if (bp_pread_fd(p->fd, slot->data, need, p->file_off + pos) != (int64_t)need) {
                     bp_ring_finish_producer(ring, -1);
@@ -1663,7 +1656,6 @@ retry_raw:
                 size_t pos = 0;
                 while (avail_rows > 0) {
                     bp_chunk_slot *pslot = bp_ring_acquire_slot(ring);
-                    if (!pslot) { err = -1; break; }
                     int64_t batch = avail_rows < ring->chunk_rows ? avail_rows : ring->chunk_rows;
                     for (int64_t i = 0; i < batch; i++) {
                         const uint8_t *prev = (i > 0)
@@ -1681,7 +1673,6 @@ retry_raw:
                     rows_done += batch;
                     avail_rows -= batch;
                 }
-                if (err != 0) break;
                 if (pos > 0) {
                     size_t rem = stage_len - pos;
                     if (rem > 0) memmove(stage_buf, stage_buf + pos, rem);
@@ -1704,7 +1695,6 @@ retry_raw:
             } else {
                 if (!slot) {
                     slot = bp_ring_acquire_slot(ring);
-                    if (!slot) { err = -1; break; }
                     int64_t rem_rows = ring->total_rows - rows_done;
                     int64_t want_rows = rem_rows < ring->chunk_rows ? rem_rows : ring->chunk_rows;
                     slot_cap_bytes = (size_t)want_rows * row_bytes;
