@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* KP3_TEXTO (Kripta Studios, 2026-12-22): compilación F1 de una función tipo 4 larga hecha de pocos trozos de texto
  * distintos que se repiten miles de veces. Obra derivada de Kret-PDF-Engine v0.1.0 (no0bie). Solo se incluye desde
- * src/bp_ps.c detrás de kripta_f1_comp.inc.
+ * src/bp_ps.c detrás de kripta_ps_tramos_compila.inc.
  * El programa se corta en trozos que acaban en un if o ifelse de primer nivel. Un trozo con los mismos bytes que otro
  * anterior da los mismos items: el analizador no guarda más estado que la pila de items, y las reescrituras de
  * ps_peep_if no pasan de un trozo al siguiente, porque el anterior acaba en un operador. Así cada texto distinto se analiza

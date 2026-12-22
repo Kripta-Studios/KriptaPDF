@@ -8,13 +8,13 @@
 #include "bp_internal.h"
 #include "kripta_fuentes.h"
 #if defined(KRIPTA_P6)
-#include "kripta_p.h"
+#include "kripta_hilos_trozos.h"
 #endif
 #include "bp_par_flate.h"
 #include <ctype.h>
 #include <limits.h>
 #if defined(KRIPTA_P6)
-#include "kripta_p6.inc"
+#include "kripta_bucles_pixel.inc"
 #endif
 
 /* ==================== Color Space Helpers ==================== */
@@ -332,7 +332,7 @@ static void bp_eval_color_incoloro(bp_doc *doc, bp_arena *arena, bp_func_cache *
 #define BP_MAX_GSTATE 64
 #define BP_MAX_OPS    64
 
-#include "kripta_mascaras.inc" /* máscaras de recorte reutilizables */
+#include "kripta_mascaras_recorte.inc" /* máscaras de recorte reutilizables */
 
 typedef struct bp_gstate {
     bp_mat ctm;
@@ -384,7 +384,7 @@ typedef struct bp_gstate {
     double h_scale;
     double text_rise;
     int render_mode;
-    /* Fuente Type3 elegida con Tf (kripta_t3.inc): diccionario, recursos donde se eligió,
+    /* Fuente Type3 elegida con Tf (kripta_fuente_type3.inc): diccionario, recursos donde se eligió,
      * y profundidad del intérprete. NULL con cualquier otra fuente. */
     const bp_val *t3_font;
     const bp_val *t3_res;
@@ -822,7 +822,7 @@ static void bp_caja_formulario(bp_doc *doc, bp_arena *arena, const bp_val *form_
 }
 
 #if defined(KRIPTA_FIJO_FRANJAS)
-/* FRANJAS: textura de formulario por franjas; ver src/kripta_fijo_franjas.inc. Grabación de composiciones: hijos
+/* FRANJAS: textura de formulario por franjas; ver src/kripta_formulario_franjas.inc. Grabación de composiciones: hijos
  * directos del contenido que se graba (profundidad depth) y su máscara suave. */
 #define BP_FJ_FILAS 16
 #define BP_FJ_TAREAS 16
@@ -1891,7 +1891,7 @@ static void bp_render_shading(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
     }
 
     if ((sh_type == 4 || sh_type == 6 || sh_type == 7) && sh_val->type == BP_VAL_STREAM) {
-        /* Mallas de triángulos y de parches (kripta_mallas.inc). */
+        /* Mallas de triángulos y de parches (kripta_mallas_4_6_7.inc). */
         if (smask_dict != NULL) {
             size_t npx = (size_t)surf->w * (size_t)surf->h;
             float *srgba = (float *)calloc(npx * 4u, sizeof(float));
@@ -2749,7 +2749,7 @@ static inline double bp_op_num(const bp_op_val *ops, int n_ops, int idx, double 
 
 #ifdef KRIPTA_A70 /* A70 */
 /* A70 (Kripta Studios, 2026-12-18): row-band painting of the pbin replay. Definitions in
- * kripta_a70.inc, included after bp_k42.inc. a70_tls is non-NULL only on the coordinating
+ * kripta_pagina_franjas.inc, included after kripta_rects_franjas.inc. a70_tls is non-NULL only on the coordinating
  * thread while a registry is active and outside its direct (drained) sections. */
 typedef struct a70_reg a70_reg;
 static _Thread_local a70_reg *a70_tls;
@@ -2817,7 +2817,7 @@ static void bp_caja_ruta(const bp_path *p, bp_mat ctm, int w, int h, int caja[4]
 
 #if defined(KRIPTA_B1) || defined(KRIPTA_GU1)
 /* BG1: lienzo diferido de la página. */
-#include "kripta_bg1.inc"
+#include "kripta_lienzo.inc"
 #else
 /* Sin lienzo diferido, el texto se pinta siempre en su sitio. */
 static inline void bp_ld_texto(const bp_gstate *gs, const bp_path *ruta, bool *rellena, bool *traza, double grosor,
@@ -2864,13 +2864,13 @@ BP_X86_VERSION(void, bp_poli_px, (const bp_mat *m, const double *xs, const doubl
 
 #if defined(KRIPTA_C1)
 /* C1: contexto del lote diferido de recortes. */
-#include "kripta_c1.inc"
+#include "kripta_recortes_lote.inc"
 #endif
 /* Puntos: rachas de puntos opacos compuestas como su unión. */
 struct bp_rect_batch;
 static inline int bp_rect_batch_sin_puntos(const struct bp_rect_batch *rb);
-#include "kripta_puntos_lote.inc"
-/* Anidamiento de CharProcs Type3 en este hilo (kripta_t3.inc). Lo que pinta un CharProc gasta de la pintura de
+#include "kripta_puntos_racha.inc"
+/* Anidamiento de CharProcs Type3 en este hilo (kripta_fuente_type3.inc). Lo que pinta un CharProc gasta de la pintura de
  * texto de la página como una cadena más: un glifo de cien mil puntos repetido en cada byte de una cadena no
  * puede rellenarse millones de veces. */
 static _Thread_local int bp_t3_nivel;
@@ -2936,7 +2936,7 @@ static bool bp_patron_con_fondo(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
 
 static void bp_patron_general(bp_doc *doc, bp_arena *arena, bp_func_cache *fc, const bp_val *pat_stm,
                               const bp_val *resources, bp_mat base_ctm, const bp_gstate *gs, const uint8_t *clip,
-                              const int caja[4], bp_surface *surf, int num_threads, int depth); /* kripta_patron.inc */
+                              const int caja[4], bp_surface *surf, int num_threads, int depth); /* kripta_patron_mosaico.inc */
 
 static void bp_paint_fill(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_func_cache *fc,
                           const bp_val *resources, const bp_gstate *gs, bp_path *path,
@@ -3209,7 +3209,7 @@ typedef struct bp_relleno_ctx {
     int num_threads;
 } bp_relleno_ctx;
 
-#include "kripta_fuentes_gs.inc" /* texto con fuentes que no son Type3 */
+#include "kripta_texto.inc" /* texto con fuentes que no son Type3 */
 
 /* El texto de menos de medio píxel (bp_text_is_subpixel) no se dibuja si lo siguiente es ET: nada usa ya la
  * posición en que lo dejaría. */
@@ -3238,7 +3238,7 @@ static inline bool bp_text_is_subpixel(const bp_gstate *gs) {
 
 static void bp_t3_show(bp_doc *doc, bp_gstate *gs, const uint8_t *bytes, size_t len, bp_surface *surf);
 /* Estado con que arranca el próximo intérprete (lo consume y lo borra), y anchura d0/d1 del CharProc en curso. */
-static _Thread_local const bp_gstate *bp_t3_semilla; /* también una celda de patrón (kripta_patron.inc) */
+static _Thread_local const bp_gstate *bp_t3_semilla; /* también una celda de patrón (kripta_patron_mosaico.inc) */
 static _Thread_local double *bp_t3_ancho;
 static void bp_t3_tf(bp_doc *doc, bp_arena *arena, bp_gstate *gs, const bp_val *fdict,
                      const bp_val *resources, int depth);
@@ -3246,7 +3246,7 @@ static void bp_t3_tf(bp_doc *doc, bp_arena *arena, bp_gstate *gs, const bp_val *
 static void bp_draw_text_bytes(bp_doc *doc, bp_gstate *gs, const bp_relleno_ctx *rel, const uint8_t *bytes,
                                size_t len, bp_surface *surf, int depth) {
     if (!bytes || len == 0) return;
-    if (gs->t3_font) { /* Type3: cada glifo es un flujo de contenido (kripta_t3.inc) */
+    if (gs->t3_font) { /* Type3: cada glifo es un flujo de contenido (kripta_fuente_type3.inc) */
         bp_t3_show(doc, gs, bytes, len, surf);
         return;
     }
@@ -3320,10 +3320,10 @@ static void bp_pintar_imagen(bp_doc *doc, bp_arena *arena, bp_func_cache *fc, co
     }
 }
 
-#include "kripta_inline.inc" /* imágenes en línea BI/ID/EI */
+#include "kripta_imagen_inline.inc" /* imágenes en línea BI/ID/EI */
 #include "kripta_herencia.inc" /* lo que un formulario hereda de quien lo pinta */
 
-/* Contenido opcional (kripta_oc.inc): con algún OCG apagado en el documento, BMC/BDC/EMC llevan la cuenta
+/* Contenido opcional (kripta_contenido_opcional.inc): con algún OCG apagado en el documento, BMC/BDC/EMC llevan la cuenta
  * del contenido marcado de este intérprete (bp_mc, por hilo; cada intérprete guarda y repone la del que lo
  * llamó). /OC /nombre BDC con una capa no visible abre un nivel de estado gráfico con el recorte vacío, así
  * que nada de lo que siga pinta, pero los operadores de estado se ejecutan (8.11.3.2). Su EMC cierra el nivel
@@ -3978,7 +3978,7 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
 }
 
 #if defined(KRIPTA_FIJO_FRANJAS)
-#include "kripta_fijo_franjas.inc"
+#include "kripta_formulario_franjas.inc"
 #endif
 
 /* ==================== Compact Axis-Aligned Rectangle Batch ==================== */
@@ -4360,11 +4360,11 @@ static bool bp_rect_batch_paint_stroke(const bp_rect_batch *rb, const bp_gstate 
 }
 #ifdef KRIPTA_K42 /* K42 */
 /* Row-band flush of the rectangle batch for the serial interpreter. */
-#include "bp_k42.inc"
+#include "kripta_rects_franjas.inc"
 #endif /* K42 */
 #ifdef KRIPTA_A70 /* A70 */
 /* Row-band painting of the pbin replay. */
-#include "kripta_a70.inc"
+#include "kripta_pagina_franjas.inc"
 #endif /* A70 */
 
 /* ==================== Content Stream Interpreter ==================== */
@@ -4388,11 +4388,11 @@ static inline uint32_t bp_swar_val_4_digits(uint32_t sub) {
 
 #if defined(KRIPTA_V4G)
 /* V4G: lote de trazos diferidos. */
-#include "kripta_v4_lote.inc"
+#include "kripta_trazos_lote.inc"
 #endif
 #if defined(KRIPTA_A2)
 /* A2: Bézier rectas y vértices colineales. */
-#include "kripta_a2.inc"
+#include "kripta_path_normalizar.inc"
 #endif
 #include "kripta_grupos.inc" /* grupos de transparencia no aislados y knockout */
 
@@ -4415,7 +4415,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
     bp_gstate gs_stack[BP_MAX_GSTATE];
     int gs_top = 0;
     bp_gstate_init_default(&gs_stack[0], base_ctm);
-    if (bp_t3_semilla) { /* CharProc de Type3: hereda el estado del texto (kripta_t3.inc) */
+    if (bp_t3_semilla) { /* CharProc de Type3: hereda el estado del texto (kripta_fuente_type3.inc) */
         gs_stack[0] = *bp_t3_semilla;
         bp_t3_semilla = NULL;
     }
@@ -4688,7 +4688,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
     dispatch_op:;
         bp_gstate *gs = &gs_stack[gs_top];
 #if defined(KRIPTA_A2)
-        /* A2 (kripta_a2.inc): una Bézier recta es exactamente `x3 y3 l`. */
+        /* A2 (kripta_path_normalizar.inc): una Bézier recta es exactamente `x3 y3 l`. */
         if (a2_es_curva(op_code)) {
             double a2x, a2y;
             if (a2_punto_actual(stag_n, stag_closed, stag_x, stag_y, rbatch.len, &path, &a2x, &a2y) &&
@@ -5281,9 +5281,9 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
     return 0;
 }
 
-#include "kripta_t3.inc" /* Type3 (procedencia: kret-pdf-engine arena-5f0974a) */
-#include "kripta_patron.inc" /* celdas de patrón de mosaico que el árbol de bp_mesh_pat.c no representa */
-#include "kripta_anot.inc" /* apariencias de anotaciones */
+#include "kripta_fuente_type3.inc" /* Type3 (procedencia: kret-pdf-engine arena-5f0974a) */
+#include "kripta_patron_mosaico.inc" /* celdas de patrón de mosaico que el árbol de bp_mesh_pat.c no representa */
+#include "kripta_anotaciones.inc" /* apariencias de anotaciones */
 
 int bp_exec_content_stream(bp_doc *doc, bp_arena *arena,
                            const uint8_t *stream_data, size_t stream_len,
@@ -5462,8 +5462,8 @@ BP_X86_VERSION(void *, bp_conv_worker, (void *arg), (arg))
 
 #if defined(KRIPTA_B1) || defined(KRIPTA_GU1)
 /* BG1: lo que graba la lista de dibujo (LD1) y la tubería por franjas del lienzo. */
-#include "kripta_ld.inc"
-#include "kripta_bg1_tub.inc"
+#include "kripta_lienzo_grabar.inc"
+#include "kripta_lienzo_franjas.inc"
 #endif
 
 #if defined(KRIPTA_P6)
@@ -5505,7 +5505,7 @@ enum {
     BP_PBIN_TEXT_BLOCK = 6,
     BP_PBIN_CAJA       = 7, /* m l.. l h que es una caja de ejes: en nums, sus n_args vértices y, desde arg_off, la
                              * caja (x0 y0 x1 y1); en str_len, BP_CAJA_* */
-    BP_PBIN_PUNTOS     = 8  /* kripta_puntos_pbin.inc */
+    BP_PBIN_PUNTOS     = 8  /* kripta_puntos_paralelo.inc */
 };
 #define BP_CAJA_HORARIA    1u /* recorrida en sentido horario en el espacio de usuario */
 #define BP_CAJA_DEGENERADA 2u /* sus cuatro esquinas son el mismo punto */
@@ -5573,8 +5573,8 @@ typedef struct bp_pbin_ctx {
 #if defined(KRIPTA_C1)
     bp_c1_ctx c1; /* C1: lote diferido de la página */
 #endif
-    bp_puntos_lote puntos; /* racha de puntos (kripta_puntos_lote.inc) */
-    bp_mascaras mascaras;  /* máscaras de recorte reutilizables (kripta_mascaras.inc) */
+    bp_puntos_lote puntos; /* racha de puntos (kripta_puntos_racha.inc) */
+    bp_mascaras mascaras;  /* máscaras de recorte reutilizables (kripta_mascaras_recorte.inc) */
     bp_puntos_vista vista; /* cómo se veían los últimos que ha llevado a la racha bp_pbin_puntos */
     bool hay_vista;        /* la ha puesto el trozo que se reproduce */
     bool vista_firme;      /* AO_TUB: dos trozos seguidos han dejado la misma */
@@ -5904,7 +5904,7 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
                                 const uint8_t **pp, const uint8_t *end, const uint8_t *vista) {
     bp_gstate *gs = &ctx->gs_stack[ctx->gs_top];
 #if defined(KRIPTA_A2)
-    /* A2 (kripta_a2.inc): una Bézier recta es exactamente `x3 y3 l`. */
+    /* A2 (kripta_path_normalizar.inc): una Bézier recta es exactamente `x3 y3 l`. */
     if (a2_es_curva(op_code)) {
         double a2x, a2y;
         if (a2_punto_actual(ctx->stag_n, ctx->stag_closed, ctx->stag_x, ctx->stag_y, ctx->rbatch.len, &ctx->path, &a2x, &a2y) &&
@@ -6377,7 +6377,7 @@ static bool bp_pbin_fundir_texto(bp_pbin_slot *s, uint32_t tf_off, uint16_t tf_l
 }
 
 #if defined(KRIPTA_PUNTOS)
-#include "kripta_puntos_pbin.inc" /* trayectos hechos solo de puntos en la ruta pbin */
+#include "kripta_puntos_paralelo.inc" /* trayectos hechos solo de puntos en la ruta pbin */
 #else
 static inline const uint8_t *bp_pbin_tras_trazo(const bp_pbin_slot *s, const uint8_t *p, const uint8_t *fin) {
     (void)s, (void)fin;
@@ -6635,7 +6635,7 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
             case BP_OP1('c'):
             case BP_OP1('v'):
             case BP_OP1('y'):
-                /* A2 (kripta_a2.inc): una Bézier recta tras m/l se guarda como `x3 y3 l`. */
+                /* A2 (kripta_path_normalizar.inc): una Bézier recta tras m/l se guarda como `x3 y3 l`. */
                 if (tmp_kind == BP_PBIN_NUMS && s->cmds_len > 0) {
                     const bp_pbin_cmd *a2p = &s->cmds[s->cmds_len - 1];
                     if ((a2p->op_code == BP_OP1('m') || a2p->op_code == BP_OP1('l')) &&
@@ -6963,7 +6963,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
         int na = cmd->n_args;
 
 #if defined(KRIPTA_A2)
-        /* A2: una Bézier recta es exactamente `x3 y3 l` (kripta_a2.inc). */
+        /* A2: una Bézier recta es exactamente `x3 y3 l` (kripta_path_normalizar.inc). */
         uint32_t a2_op = cmd->op_code;
         if (a2_es_curva(a2_op) && cmd->kind == BP_PBIN_NUMS) {
             double a2x, a2y;
@@ -7599,7 +7599,7 @@ static bool bp_k5_seq_segment(bp_k5_ctx *k, const bp_cr_seg *seg, uint8_t *blk,
 
 #if defined(KRIPTA_AO_TUB)
 /* AO_TUB: tubería G60 + trozos fijos + reproducción solapada. */
-#include "kripta_ao_tub.inc"
+#include "kripta_contenido_tuberia.inc"
 #endif
 /* Returns 1 if declined before drawing anything (caller runs the original path),
  * 0 once it has taken ownership of the page content (success or conservative stop). */

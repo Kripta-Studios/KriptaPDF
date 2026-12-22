@@ -5,11 +5,11 @@
  *   - K31: descompresión paralela con work_steal; cada tramo toma un ticket atómico y on_wave los ordena por
  *     global_off y comprueba que no falte ninguno.
  *   - K36: la descompresión se solapa con el rasterizado por una cola acotada en los slots de ring_mem
- *     (kripta_k36.inc). Solo cuando no arranca G2_FUSION (kripta_g2_fusion.inc).
+ *     (kripta_malla5_cola_solape.inc). Solo cuando no arranca G2_FUSION (kripta_malla5_fusion_inflado.inc).
  * Las activa kripta_profile.h; sin ellas la malla va por el código original. */
 #include "bp_internal.h"
 #if defined(KRIPTA_P6)
-#include "kripta_p.h" /* P6 */
+#include "kripta_hilos_trozos.h" /* P6 */
 #endif
 #include "bp_par_flate.h"
 #include <float.h>
@@ -879,7 +879,7 @@ typedef struct bp_mesh_vert {
     int32_t fx, fy;     /* G2_FIJO: posición en 1/256 px */
     uint8_t c8[4];      /* G2_FIJO: c8[3] = 1 si va por el camino de K0; los demás no se usan */
 } bp_mesh_vert;
-#include "kripta_g2_fijo.inc"
+#include "kripta_malla5_punto_fijo.inc"
 #else
 typedef struct bp_mesh_vert {
     float dx, dy;
@@ -1409,7 +1409,7 @@ static inline void bp_quad_raster_band(const bp_mesh_vert * restrict v00,
                                        float f_by0, float f_by1, float fw,
                                        int out_y_base, float * restrict out_rgba, uint8_t * restrict out_rgba8) {
 #ifdef KRIPTA_G2_FIJO
-    /* G2_FIJO: camino entero (kripta_g2_fijo.inc); false = fuera de rango, sigue K0. */
+    /* G2_FIJO: camino entero (kripta_malla5_punto_fijo.inc); false = fuera de rango, sigue K0. */
     if (bp_g2_cuadro(v00, v10, v01, v11, w, band_y0, band_y1, out_y_base, out_rgba, out_rgba8)) return;
 #endif /* KRIPTA_G2_FIJO */
     float qymin = fminf(fminf(v00->dy, v10->dy), fminf(v01->dy, v11->dy));
@@ -2336,13 +2336,13 @@ typedef struct bp_sh5_pf_ctx {
     bool k31_on;            /* los tramos llegan por ticket (pfo.work_steal) */
     bp_k31_set k31;
     struct bp_k36_q *k36;   /* != NULL: los flush ceden el tramo a la cola */
-    struct bp_g2_fus *g2;   /* G2_FUSION: != NULL, on_chunk/on_wave pintan (kripta_g2_fusion.inc) */
+    struct bp_g2_fus *g2;   /* G2_FUSION: != NULL, on_chunk/on_wave pintan (kripta_malla5_fusion_inflado.inc) */
 #endif
 } bp_sh5_pf_ctx;
 
 #ifdef KRIPTA_K31 /* el perfil activa K31, K36 y G2_FUSION a la vez */
-#include "kripta_k36.inc"
-#include "kripta_g2_fusion.inc"
+#include "kripta_malla5_cola_solape.inc"
+#include "kripta_malla5_fusion_inflado.inc"
 #endif
 
 static int bp_sh5_pf_on_chunk(int tid, uint64_t global_off,
@@ -3064,7 +3064,7 @@ struct bp_pat_node {
     float mean_rgb[3];
     float mean_a;
     bool computing;
-    /* Media exacta por área (kripta_pat_area.inc): árbol de cortes de la celda y su media premultiplicada. */
+    /* Media exacta por área (kripta_patron_media_area.inc): árbol de cortes de la celda y su media premultiplicada. */
     bool pa_ok;
     const struct bp_pa_kd *pa;
     int n_pa;
@@ -3081,7 +3081,7 @@ typedef struct bp_pat_cache {
     int len;
     int cap;
     int formularios;  /* formularios leídos dentro de las celdas */
-    bool rechazado;   /* alguna celda pinta algo que el árbol no representa: el patrón va por kripta_patron.inc */
+    bool rechazado;   /* alguna celda pinta algo que el árbol no representa: el patrón va por kripta_patron_mosaico.inc */
 } bp_pat_cache;
 
 static bp_pat_node *bp_pat_cache_find(const bp_pat_cache *c, int obj_num, const float color[3]) {
@@ -3962,7 +3962,7 @@ static void bp_pat_compute_mean(bp_pat_node *node) {
     }
 }
 
-/* Partición de la celda para la media exacta por área (kripta_pat_area.inc). */
+/* Partición de la celda para la media exacta por área (kripta_patron_media_area.inc). */
 static void bp_pa_preparar(bp_pat_node *node, bp_arena *arena);
 
 /* Lectura de una celda: el nodo que se llena y lo que comparten sus formularios. */
@@ -4802,9 +4802,9 @@ typedef struct bp_pat_job {
     float alpha;
     bp_blend_mode bm;
     bp_surface *surf;
-    struct bp_pa_plan *pa; /* media por área (kripta_pat_area.inc), o NULL */
+    struct bp_pa_plan *pa; /* media por área (kripta_patron_media_area.inc), o NULL */
 #if defined(KRIPTA_B2)
-    /* B2: periodo del relleno (kripta_b2.inc), compartido por los trabajos, o NULL. */
+    /* B2: periodo del relleno (kripta_patron_periodo.inc), compartido por los trabajos, o NULL. */
     struct bp_b2_per *b2;
 #endif
 } bp_pat_job;
@@ -4836,10 +4836,10 @@ static void bp_pat_dentro(const bp_pat_job *j, int y0, int y1, int *ax0, int *ax
     }
 }
 
-#include "kripta_pat_area.inc" /* media exacta por área de los patrones de rectángulos (Kripta Studios) */
+#include "kripta_patron_media_area.inc" /* media exacta por área de los patrones de rectángulos (Kripta Studios) */
 #if defined(KRIPTA_B2)
 /* B2 (Kripta Studios, 2026-12-19): periodo del relleno. */
-#include "kripta_b2.inc"
+#include "kripta_patron_periodo.inc"
 #endif
 
 static void *bp_pat_worker(void *arg) {
@@ -5252,7 +5252,7 @@ int bp_render_tiling_pattern_fill(bp_doc *doc, bp_arena *arena, const bp_val *pa
 
 #if defined(KRIPTA_B1)
 /* B1 (Kripta Studios, 2026-12-18): relleno con patrón por franjas. */
-#include "kripta_bg1_pat.inc"
+#include "kripta_patron_franjas.inc"
 #endif
 
-#include "kripta_mallas.inc" /* sombreados de malla 4, 6 y 7 (Kripta Studios) */
+#include "kripta_mallas_4_6_7.inc" /* sombreados de malla 4, 6 y 7 (Kripta Studios) */

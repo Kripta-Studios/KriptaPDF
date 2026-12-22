@@ -2671,7 +2671,7 @@ static int bp_par_on_wave(uint64_t total_out_so_far, void *user_ctx) {
 }
 
 #if defined(KRIPTA_G60)
-#include "kripta_g60_motor.inc"
+#include "kripta_imagen_gigante.inc"
 #endif
 
 static int bp_render_giant_par_flate(bp_doc *doc, size_t off, size_t src_len,

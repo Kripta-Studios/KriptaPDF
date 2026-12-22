@@ -15,19 +15,19 @@ GNU Affero General Public License v3.0 only (AGPL-3.0-only). El texto completo e
    - Origen: kret-pdf-engine, etiqueta arena-5f0974a (commit 5f0974a)
    - Autor: (c) no0bie
    - Licencia: AGPL-3.0-only
-   - src/kripta_kp2_ceb.inc (KRIPTA_KP2_CEB, cebolla): atajos del recorte (franja que no cambia, salto de las
+   - src/kripta_recortes_atajos.inc (KRIPTA_KP2_CEB, cebolla): atajos del recorte (franja que no cambia, salto de las
      aristas ya acabadas), adaptados de src/bp_rast.c (bp_clip_shrink, clip_rows_heavy4_neon,
      clip_contains_px, clip_row_fastgen). Cambios: va dentro de las franjas de C1, sin NEON, comparando con la
      parte viva fraccionaria de cada subfila, con las cadenas de subida y de bajada del recorte, y vuelta a la
      ruta general ante la duda; el recorte con cobertura de área y la prueba de fila sin cambios son de C1.
-   - src/kripta_kp2_firm.inc (KRIPTA_KP2_FIRM, firmamento y oráculo): núcleo en flujo, adaptado de
+   - src/kripta_ps_cuadratica.inc (KRIPTA_KP2_FIRM, firmamento y oráculo): núcleo en flujo, adaptado de
      src/bp_ps_fast.h (PSF_P_ONE, psf_p_slow, psf_p_step) y src/bp_ps.c (pair_quadratic, pair_sine_gt).
      Cambios: igualdad de bits (sin tolerancia), ventana de Brent creciente por carril, trampa dudosa decidida
      por el intérprete, autoprueba bit a bit contra el intérprete y núcleos especializados por constantes.
-   - src/kripta_e1.inc (KRIPTA_KP_CADENA, enigma): reducción perezosa de src/bp_int_shade.h y src/bp_int_run.h;
+   - src/kripta_ps_lotes_enteros.inc (KRIPTA_KP_CADENA, enigma): reducción perezosa de src/bp_int_shade.h y src/bp_int_run.h;
      src/bp_ps.c, src/bp_render.c y src/bp_stream.c: comprobaciones de límites del JIT, del espacio de color
      indexado y de las filas PNG solapadas.
-   - src/kripta_t3.inc (fuentes Type3): tablas de codificación bp_t3_name_pool y bp_t3_enc_* (según kret, de las
+   - src/kripta_fuente_type3.inc (fuentes Type3): tablas de codificación bp_t3_name_pool y bp_t3_enc_* (según kret, de las
      tablas _fontdata_enc_* de ReportLab), bp_t3_build_encoding, bp_t3_find_charproc, bp_t3_font_usable y
      bp_show_type3 (aquí bp_t3_show), de src/bp_render.c. Cambios: el estado del CharProc entra al intérprete
      por una semilla de hilo, d0/d1 por el operador frío, presupuesto de glifos y bytes y nivel de anidamiento
@@ -46,18 +46,18 @@ GNU Affero General Public License v3.0 only (AGPL-3.0-only). El texto completo e
      16 bits cuando el módulo es impar y menor que 2^15, con reducción perezosa, la clave plegada en una
      multiplicación-acumulación y una prueba exhaustiva previa de que ningún valor intermedio desborda (si no,
      la ruta de 32 bits). No se ha leído, copiado ni traducido código de BoquitaPDF: la prueba de cotas
-     (kp16_prueba), el núcleo (kp16_run) y los trozos lineales (kp_sh1_trozo16), en src/kripta_e1.inc, son
+     (kp16_prueba), el núcleo (kp16_run) y los trozos lineales (kp_sh1_trozo16), en src/kripta_ps_lotes_enteros.inc, son
      de Kripta Studios, AGPL-3.0-only.
 
 3. Código adaptado de Quijote 2
    - Origen: https://github.com/DVerdeV/quijote, etiqueta v2.0.0 (commit 76eb41b)
    - Autor: (c) 2026 Damián Verde (DVerdeV)
    - Licencia: MIT (texto íntegro en LICENSES/Quijote-MIT.txt)
-   - src/kripta_g60_flujo.inc y src/kripta_g60_nucleo.inc (KRIPTA_G60, Deflate continuo de la imagen gigante):
+   - src/kripta_deflate_tuberia.inc y src/kripta_deflate_tuberia_nucleo.inc (KRIPTA_G60, Deflate continuo de la imagen gigante):
      adaptados de src/inflar.c y src/inflar_nucleo.h; partes del código siguen de cerca el original.
-   - Ideas de Quijote 2 reimplementadas, sin su código: la caja de reducción de imágenes (src/kripta_g60_caja.inc,
-     de src/imagen.c), los bloques de babel (src/kripta_b2.inc), el índice de la xref en flujo
-     (src/kripta_i60_xref.inc, de src/fichero.c) y la política de texturas (src/kripta_q1_tex.inc, de compone.c).
+   - Ideas de Quijote 2 reimplementadas, sin su código: la caja de reducción de imágenes (src/kripta_imagen_gigante_caja.inc,
+     de src/imagen.c), los bloques de babel (src/kripta_patron_periodo.inc), el índice de la xref en flujo
+     (src/kripta_xref_tuberia.inc, de src/fichero.c) y la política de texturas (src/kripta_textura_bilineal.inc, de compone.c).
 
 4. libdeflate 1.24
    - Origen: https://github.com/ebiggers/libdeflate (release v1.24), copia en third_party/libdeflate
@@ -67,16 +67,16 @@ GNU Affero General Public License v3.0 only (AGPL-3.0-only). El texto completo e
 5. Contribuciones de Kripta Studios
    - Todos los cambios sobre kret-pdf-engine v0.1.0 marcados con macros KRIPTA_* (ver src/kripta_profile.h),
      también bajo AGPL-3.0-only.
-   - Código propio, sin portar de ningún motor: src/kripta_inline.inc (imágenes en línea),
-     src/kripta_oc.inc (contenido opcional), src/kripta_mallas.inc (sombreados de malla 4, 6 y 7),
-     src/kripta_anot.inc (apariencias de anotaciones) y el /Decode de DCTDecode en src/bp_stream.c.
+   - Código propio, sin portar de ningún motor: src/kripta_imagen_inline.inc (imágenes en línea),
+     src/kripta_contenido_opcional.inc (contenido opcional), src/kripta_mallas_4_6_7.inc (sombreados de malla 4, 6 y 7),
+     src/kripta_anotaciones.inc (apariencias de anotaciones) y el /Decode de DCTDecode en src/bp_stream.c.
    - Cifrado: src/kripta_cifra.c (MD5, SHA-256/384/512, RC4 y AES-128/256 en CBC) y src/kripta_cifrado.inc
      (manejador de seguridad estándar del PDF), escritos a partir de las normas (RFC 1321, FIPS 180-4,
      FIPS 197, NIST SP 800-38A e ISO 32000-2, 7.6), sin código de ninguna biblioteca ni de otro lector.
 
 6. Fuentes incrustadas (Kripta Studios, 2026)
    - src/kripta_fnt_prog.c/.h: lector propio de programas de fuente (TrueType/glyf, CFF con charstrings
-     Type 2 y Type 1 con eexec), y src/kripta_fuentes.c/.h y src/kripta_fuentes_gs.inc: fuentes simples y
+     Type 2 y Type 1 con eexec), y src/kripta_fuentes.c/.h y src/kripta_texto.inc: fuentes simples y
      Type0 de PDF, codificaciones, CMap, anchos y modos de texto. Código escrito por Kripta Studios a partir
      de las especificaciones públicas (ISO 32000-1; Apple/Microsoft TrueType y OpenType; notas técnicas de
      Adobe 5176 «The Compact Font Format», 5177 «The Type 2 Charstring Format», 5014 «CMap and CIDFont
@@ -114,16 +114,16 @@ GNU Affero General Public License v3.0 only (AGPL-3.0-only). El texto completo e
      - Origen: https://github.com/s-counago/galgo (etiqueta v0.1.0)
      - Autor: (c) 2026 s-counago
      - Licencia: MIT
-     - src/kripta_g2_fijo.inc (KRIPTA_G2_FIJO): coordenadas en punto fijo de 8 bits y color de Gouraud en
+     - src/kripta_malla5_punto_fijo.inc (KRIPTA_G2_FIJO): coordenadas en punto fijo de 8 bits y color de Gouraud en
        RGB8 con un camino entero por cuadrilátero.
-     - src/kripta_g2_fusion.inc (KRIPTA_G2_FUSION): pintar la malla según se descomprime y resolver el orden
+     - src/kripta_malla5_fusion_inflado.inc (KRIPTA_G2_FUSION): pintar la malla según se descomprime y resolver el orden
        con un máximo atómico por píxel.
-     - src/kripta_ao_tub.inc (KRIPTA_AO_TUB): varias zonas de descompresión por hilo para los flujos medianos.
+     - src/kripta_contenido_tuberia.inc (KRIPTA_AO_TUB): varias zonas de descompresión por hilo para los flujos medianos.
    - PDFinitivo
      - Origen: https://github.com/WinixRunFun/PDFinitivo (PDF Arena fija la etiqueta v0.1.4)
      - Autor: (c) 2026 WinixRunFun
      - Licencia: MIT
-     - src/kripta_g4_oclu.inc (KRIPTA_G4_OCLU): idea pública de su autor; con relleno opaco, un bloque de la
+     - src/kripta_malla5_oclusion_inversa.inc (KRIPTA_G4_OCLU): idea pública de su autor; con relleno opaco, un bloque de la
        malla cuya caja cae entera en teselas ya cubiertas por triángulos posteriores no se rasteriza.
      - src/bp_render.c (bp_render_smask_lum y sus llamadores): calcular la máscara suave solo donde se va a
        componer (en PDFinitivo, por franja), en lugar de en toda la página.
@@ -131,21 +131,21 @@ GNU Affero General Public License v3.0 only (AGPL-3.0-only). El texto completo e
      - Origen: https://github.com/aintoniodev/teseo (commit 6773e16)
      - Autor: (c) 2026 aintoniodev
      - Licencia: MIT
-     - src/kripta_gpu.inc (KP_GPU): repartir las rondas modulares de las funciones tipo 4 entre la CPU y la
+     - src/kripta_ps_gpu_metal.inc (KP_GPU): repartir las rondas modulares de las funciones tipo 4 entre la CPU y la
        GPU (Metal, cargado con dlopen solo cuando hace falta), con aritmética exacta en las dos para que la
        imagen sea la misma la calcule quien la calcule. Los núcleos en MSL, la carga de Metal sin
        Objective-C, el reparto de trozos con la CPU y las comprobaciones son de Kripta Studios.
      - src/kripta_ov2.inc (ov2_partir), hasta la versión 1.1.1 (retirado después): un tramo del path seguido de su inverso exacto no cambia el número de
        vueltas y se puede quitar antes de rasterizar. La partición de cada subpath en contornos cerrados por
        sus vértices repetidos, que generaliza esa idea, es de Kripta Studios.
-     - src/kripta_puntos.inc y src/kripta_puntos_lote.inc (commit 5c33a95, PR n.º 37 de PDF Arena): un
+     - src/kripta_trazo_puntos.inc y src/kripta_puntos_racha.inc (commit 5c33a95, PR n.º 37 de PDF Arena): un
        subcamino de longitud cero con remate redondo se pinta como un disco con su cobertura real, sin
        ensanchar hasta un píxel los puntos más finos, y los puntos diminutos se acumulan por submuestras del
        píxel antes de llegar al color. La máscara de 8 x 8 muestras por píxel, el plano de la racha, sus
        cierres y el reparto por bandas son de Kripta Studios.
      - src/bp_render.c (bp_render_smask_lum y sus llamadores): máscara suave del tamaño de la zona que se
        compone (en Teseo, la de la franja) en lugar de la de toda la página.
-     - src/kripta_kp2_ciclo.inc (commit fcff923): si los discos alrededor de un ciclo atractor de z² + c se
+     - src/kripta_ps_cuadratica_certificado.inc (commit fcff923): si los discos alrededor de un ciclo atractor de z² + c se
        aplican dentro de sí mismos, con la trampa decidida en cada uno, la órbita no escapa y el contador se
        sabe sin dar las vueltas. Tomar como centros la propia órbita (sin buscar el ciclo), la cota de los
        redondeos, el análisis de que el estado final no llega a las salidas y el paso entre tramos son de
@@ -154,7 +154,7 @@ GNU Affero General Public License v3.0 only (AGPL-3.0-only). El texto completo e
        cardioide y del disco de periodo 2. Solo la idea: la demostración para la órbita redondeada, sus límites, la
        decisión de la trampa, la segunda pasada y la compilación por trozos de texto (src/kripta_kp3_texto.inc) son
        de Kripta Studios.
-     - src/kripta_c1_circ.inc (commit fcff923): el recorte que contiene la caja de lo vivo no cambia nada, y el
+     - src/kripta_recortes_circulo.inc (commit fcff923): el recorte que contiene la caja de lo vivo no cambia nada, y el
        tramo de cada subfila en un círculo escrito con Bézier sale de una raíz. La cota que demuestra que la curva
        es un círculo (coeficientes de Bernstein; en Teseo, muestras), la elipse inscrita en los demás recortes y el
        encaje en C1 son de Kripta Studios.
@@ -182,12 +182,12 @@ GNU Affero General Public License v3.0 only (AGPL-3.0-only). El texto completo e
      - Origen: https://github.com/kudedev/centollo-pdf (commit d673edf, PR n.º 26 de PDF Arena)
      - Autor: (c) 2026 Mark (kudedev)
      - Licencia: MIT
-     - src/kripta_puntos.inc: recorrer un disco diminuto solo por las filas de muestras que cruza, con su
+     - src/kripta_trazo_puntos.inc: recorrer un disco diminuto solo por las filas de muestras que cruza, con su
        tramo horizontal, y que un tramo opaco sustituya lo que había en esas muestras.
    - Ghostscript 10.08.1
      - Origen: https://github.com/ArtifexSoftware/ghostpdl (etiqueta ghostpdl-10.08.1, commit ac1cf68)
      - Autor: (c) Artifex Software, Inc.
      - Licencia: AGPL-3.0
-     - src/kripta_puntos_lote.inc: juntar lo que se solapa en una máscara de submuestras y componerla una
+     - src/kripta_puntos_racha.inc: juntar lo que se solapa en una máscara de submuestras y componerla una
        sola vez, de modo que los solapes sean una unión. Ghostscript lo hace por operación de trazo; aquí,
        por racha de puntos opacos de la misma pintura.

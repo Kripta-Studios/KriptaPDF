@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* Prueba de las cadenas modulares mixtas en carriles de 16 bits (KP16M, kripta_e1.inc) (Kripta Studios).
+/* Prueba de las cadenas modulares mixtas en carriles de 16 bits (KP16M, kripta_ps_lotes_enteros.inc) (Kripta Studios).
  *  1. Plan: por cada ronda de un plan aceptado se recorren TODOS los valores que admiten sus cotas y se comprueba, en
  *     enteros de 64 bits, que ninguna operación satura, que el resultado cabe en int16 y que es congruente con el exacto.
  *  2. Núcleo: cadenas al azar (semilla fija) con divisores impares primos y compuestos, claves y coeficientes extremos y

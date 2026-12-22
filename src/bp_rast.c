@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* Modificado por Kripta Studios (2026-12-21): sin la ruta de triángulos finos de kret 0.1.0 (try_fast_thin_fill,
- * «Fast Path 2») ni su raster especulativo K27; esos rellenos van por KR (kripta_kr.inc) o K0. */
+ * «Fast Path 2») ni su raster especulativo K27; esos rellenos van por KR (kripta_relleno_rejilla.inc) o K0. */
 #ifdef __linux__
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
@@ -14,14 +14,14 @@
 
 #include "bp_internal.h"
 #if defined(KRIPTA_P6)
-#include "kripta_p.h"
+#include "kripta_hilos_trozos.h"
 #endif
 #if defined(KRIPTA_V4P)
 /* V4P (Kripta Studios, 2026-12-18): grupo de hilos persistente. */
-#include "kripta_v4_pool.inc"
+#include "kripta_hilos_grupo.inc"
 #endif
 #if defined(KRIPTA_P6)
-#include "kripta_p_hilos.inc"
+#include "kripta_hilos_trozos.inc"
 #endif
 
 /* ============================================================================
@@ -760,10 +760,10 @@ void bp_composite_pixel(bp_surface *surf, int idx, float sr, float sg, float sb,
 }
 
 #if defined(KRIPTA_Q1_TEXBIL)
-#include "kripta_comp4.inc" /* define KRIPTA_COMP4 */
+#include "kripta_componer_4px.inc" /* define KRIPTA_COMP4 */
 #endif
 #if defined(KRIPTA_Q1_TEXBIL) && defined(__aarch64__)
-#include "kripta_tramo4.inc"
+#include "kripta_trazo_tramo_corto.inc"
 #define BP_TRAMO4(...) tramo4(__VA_ARGS__)
 #else
 #define BP_TRAMO4(...) false
@@ -1202,7 +1202,7 @@ static inline bool comp_affine_rango(bp_mat m, int sw, int sh, int py, int x0, i
 static inline int bp_tex_lim(int v, int n) { return v < 0 ? 0 : (v >= n ? n - 1 : v); }
 
 #ifdef KRIPTA_Q1_TEXBIL
-#include "kripta_q1_tex.inc"
+#include "kripta_textura_bilineal.inc"
 #endif
 
 /* Una muestra bilineal premultiplicada en (u, v), en texels del nivel (lw × lh) que empieza en t8 (u8) o de la
@@ -1438,7 +1438,7 @@ static void *comp_affine_worker(void *arg) {
 
     bp_reduccion q = bp_tex_reduccion(dst, src, m);
 #ifdef KRIPTA_Q1_TEXBIL
-    /* Q1_TEXBIL: texturas u8 con coma fija y pesos de 8 bits (kripta_q1_tex.inc); las filas que no caben, por K0. */
+    /* Q1_TEXBIL: texturas u8 con coma fija y pesos de 8 bits (kripta_textura_bilineal.inc); las filas que no caben, por K0. */
     if (!src->rgba && src_premul) {
         for (int py = t->y0; py < t->y1; py++) {
             int rx0, rx1;
@@ -2346,7 +2346,7 @@ static void k0_barrer(const scanline_fill_task *t, int num_threads) {
 }
 
 #ifdef KRIPTA_KR_LS
-#include "kripta_kr.inc"
+#include "kripta_relleno_rejilla.inc"
 #endif
 void bp_rast_fill_path(const bp_path *path, bp_mat ctm, bool even_odd,
                        float r, float g, float b, float a, bp_blend_mode bm,
@@ -2433,7 +2433,7 @@ void bp_rast_fill_path(const bp_path *path, bp_mat ctm, bool even_odd,
 #ifdef KRIPTA_A70
 /* A70 (Kripta Studios, 2026-12-18, AGPL-3.0-only). Rows [band_y0, band_y1) of the fill
  * that bp_rast_fill_path would paint for the same arguments, under two preconditions
- * that the caller (kripta_a70.inc) checks before queueing:
+ * that the caller (kripta_pagina_franjas.inc) checks before queueing:
  *   - path->sub_len < 1000 (paths with more subpaths always go through bp_rast_fill_path);
  *   - K0 would use one edge band (num_threads > 2, or the path/surface is small).
  * Fast path 1 is a textual copy of K0's (one pixel, row floor(cy)); it composites only
@@ -2515,7 +2515,7 @@ void bp_a70_fill_band(const bp_path *path, bp_mat ctm, bool even_odd,
 }
 
 /* LD1 (Kripta Studios, 2026-12-20): el relleno de bp_rast_fill_path partido para la lista de dibujo
- * (kripta_bg1.h). bp_ld_relleno_preparar repite, sin pintar, las decisiones de ruta de bp_rast_fill_path
+ * (kripta_lienzo.h). bp_ld_relleno_preparar repite, sin pintar, las decisiones de ruta de bp_rast_fill_path
  * y copia el path; bp_ld_relleno_aristas construye las aristas como la ruta estándar con una banda de
  * aristas (build_clipped_edges_band sobre [0, h)); bp_ld_relleno_filas pinta unas filas con
  * scanline_fill_worker, como cuando K0 reparte esas filas entre hilos. */
@@ -2970,7 +2970,7 @@ static void raster_aa_disk(bp_surface *surf, const uint8_t *clip_mask,
 
 /* Puntos (Kripta Studios, 2026-12-21): cobertura real de los puntos de menos de un píxel. */
 #if defined(KRIPTA_PUNTOS)
-#include "kripta_puntos.inc"
+#include "kripta_trazo_puntos.inc"
 #endif
 
 static void raster_aa_box(bp_surface *surf, const uint8_t *clip_mask,
@@ -3457,11 +3457,11 @@ static int bp_guion_efectivo(const double *dash_arr, int dash_len, double scale,
 
 #if defined(KRIPTA_V4G)
 /* V4G (Kripta Studios, 2026-12-18): trazos rectos por franjas. */
-#include "kripta_v4_guiones.inc"
+#include "kripta_trazo_guiones_franjas.inc"
 #endif
 #if defined(KRIPTA_GU1)
 /* GU1 (Kripta Studios, 2026-12-18): trazos de V4G por franjas del lienzo diferido. */
-#include "kripta_bg1_rast.inc"
+#include "kripta_trazo_rectas_diferidas.inc"
 #endif
 
 static inline double edge_signed_dist(double px, double py, bp_pt a, bp_pt b) {
@@ -4472,5 +4472,5 @@ bool bp_a70_stroke_band(const bp_path *path, bp_mat ctm,
 #endif /* KRIPTA_A70 */
 #if defined(KRIPTA_C1)
 /* C1 (Kripta Studios, 2026-12-19): lote diferido de recortes y rellenos. */
-#include "kripta_c1_rast.inc"
+#include "kripta_recortes_lote_franjas.inc"
 #endif

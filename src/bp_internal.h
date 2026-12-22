@@ -279,7 +279,7 @@ struct bp_val {
             size_t data_off;   /* Offset into doc->data */
             size_t data_len;   /* Compressed/raw length in bytes */
             int obj_num;
-            bool en_memoria;   /* imagen en línea (kripta_inline.inc): data_off es la dirección de los datos */
+            bool en_memoria;   /* imagen en línea (kripta_imagen_inline.inc): data_off es la dirección de los datos */
         } stream;
     } u;
 };
@@ -481,7 +481,7 @@ struct bp_doc {
     int num_threads;
     size_t mem_budget_bytes;   /* Effective RAM budget (cgroup memory.max or host MemTotal) */
 
-    /* Contenido opcional (kripta_oc.inc): números de objeto de los OCG apagados en la configuración por
+    /* Contenido opcional (kripta_contenido_opcional.inc): números de objeto de los OCG apagados en la configuración por
      * omisión (/OCProperties /D), ordenados. oc_n_off == 0: nada que ocultar (lo normal). */
     int *oc_off;
     int oc_n_off;
@@ -489,12 +489,12 @@ struct bp_doc {
     int oc_memo_n;
     int64_t oc_pasos;          /* pasos de evaluación de visibilidad gastados en el documento */
     struct bp_kf_cache *kf;    /* caché de fuentes incrustadas (NULL hasta el primer uso) */
-    int64_t inl_pintura;       /* píxeles pintados por imágenes en línea en la página en curso (kripta_inline.inc) */
+    int64_t inl_pintura;       /* píxeles pintados por imágenes en línea en la página en curso (kripta_imagen_inline.inc) */
     int64_t grupos_pintura;    /* píxeles de trabajo de los grupos no aislados y knockout en la página (kripta_grupos.inc) */
     int64_t grupos_tope;       /* su tope en la página en curso */
     uint8_t *grupo_memo;       /* por número de objeto de un formulario: 1 si su contenido no funde, 2 si sí (kripta_grupos.inc) */
     int grupo_memo_n;
-    int64_t pat_pintura;       /* píxeles pintados por las celdas de kripta_patron.inc en la página en curso */
+    int64_t pat_pintura;       /* píxeles pintados por las celdas de kripta_patron_mosaico.inc en la página en curso */
     int64_t dec_pagina;        /* bytes que ha dado bp_decode_stream en la página en curso (bp_dec_pagina) */
     /* Cifrado (kripta_cifrado.inc) */
     size_t cifra_tr;           /* posición + 1 del diccionario del tráiler más nuevo con /Encrypt; 0: no hay */
@@ -630,7 +630,7 @@ static inline int bp_get_num_threads(const bp_doc *doc, const bp_render_opts *op
 bp_val *bp_parse_obj_at(bp_doc *doc, bp_arena *arena, const uint8_t *buf, size_t len, size_t *pos);
 bp_val *bp_load_obj(bp_doc *doc, bp_arena *arena, int obj_num);
 bp_val *bp_resolve(bp_doc *doc, bp_arena *arena, bp_val *v);
-/* Contenido opcional (kripta_oc.inc): ¿es visible el OCG u OCMD v (sin resolver: una referencia o un
+/* Contenido opcional (kripta_contenido_opcional.inc): ¿es visible el OCG u OCMD v (sin resolver: una referencia o un
  * diccionario)? Siempre true si el documento no apaga ningún OCG. */
 bool bp_oc_visible(bp_doc *doc, bp_arena *arena, const bp_val *v);
 bp_val *bp_dict_get_resolved(bp_doc *doc, bp_arena *arena, const bp_val *d, const char *key);
@@ -700,13 +700,13 @@ int bp_render_shading_type2_3(bp_doc *doc, bp_arena *arena, const bp_val *sh_dic
 int bp_render_shading_type5(bp_doc *doc, bp_arena *arena, const bp_val *sh_stm,
                             bp_mat ctm, const uint8_t *clip_mask,
                             float alpha, bp_blend_mode bm, bp_surface *surf, int num_threads);
-/* Sombreados de malla tipo 4, 6 y 7 (kripta_mallas.inc); 0 si dibujó, -1 si no. */
+/* Sombreados de malla tipo 4, 6 y 7 (kripta_mallas_4_6_7.inc); 0 si dibujó, -1 si no. */
 int bp_render_shading_mesh(bp_doc *doc, bp_arena *arena, const bp_val *sh_stm, bp_mat ctm,
                            const uint8_t *clip_mask, float alpha, bp_blend_mode bm, bp_surface *surf);
 int bp_render_shading_type5_rgba8(bp_doc *doc, bp_arena *arena, const bp_val *sh_stm,
                                   bp_mat ctm, int w, int h, uint8_t *out_rgba8, int num_threads);
 /* Relleno con el patrón de mosaico pat_stm, con el árbol de sus celdas; color es el de un patrón incoloro. 0 si pintó
- * (o no hay nada que pintar), 1 si el árbol no puede representar la celda (kripta_patron.inc) y -1 si el patrón no vale. */
+ * (o no hay nada que pintar), 1 si el árbol no puede representar la celda (kripta_patron_mosaico.inc) y -1 si el patrón no vale. */
 int bp_render_tiling_pattern_fill(bp_doc *doc, bp_arena *arena, const bp_val *pat_stm, const float color[3],
                                   bp_mat page_ctm, bp_mat fill_ctm,
                                   double rx0, double ry0, double rx1, double ry1,
@@ -883,7 +883,7 @@ static inline bool bp_sub_degenerado(const bp_path *p, const bp_subpath *sub) {
 
 /* Con remate redondo la orientación no cuenta: un subcamino cuyos puntos distan del primero menos de
  * BP_PUNTO_TOL_PX píxeles pinta el mismo círculo, desplazado a lo sumo eso (el orden del redondeo a float de los
- * centros, kripta_puntos.inc). Con uniones (más de un segmento, o cerrado) hace falta además que sean redondas: el
+ * centros, kripta_trazo_puntos.inc). Con uniones (más de un segmento, o cerrado) hace falta además que sean redondas: el
  * pico de un inglete o el corte de un bisel dependen de la orientación. */
 #define BP_PUNTO_TOL_PX (1.0 / 16384.0)
 static inline bool bp_punto_casi_igual(bp_mat m, double dx, double dy) {
@@ -899,7 +899,7 @@ static inline bool bp_sub_casi_punto(const bp_path *p, const bp_subpath *sub, bp
     return true;
 }
 
-/* Un punto (subcamino degenerado con remate redondo) en el dispositivo (kripta_puntos.inc): el círculo de
+/* Un punto (subcamino degenerado con remate redondo) en el dispositivo (kripta_trazo_puntos.inc): el círculo de
  * diámetro igual al grosor llevado por la parte lineal de la CTM es la elipse
  * qa dx² + 2 qb dx dy + qc dy² <= 1 alrededor del centro, que cabe en |dx| <= ex, |dy| <= ey. */
 typedef struct bp_punto_forma {
@@ -909,13 +909,13 @@ typedef struct bp_punto_forma {
  * valores no finitos). */
 bool bp_punto_forma_de(bp_mat ctm, double line_width, bp_punto_forma *f);
 /* ¿Centro (cx, cy) a menos de 2 px de las columnas [0, w) y las filas [y0, y1)? (falso con NaN o infinitos):
- * fuera un punto no cubre nada, y dentro las cuentas de sus muestras (kripta_puntos.inc) caben en int64. */
+ * fuera un punto no cubre nada, y dentro las cuentas de sus muestras (kripta_trazo_puntos.inc) caben en int64. */
 static inline bool bp_punto_cerca(double cx, double cy, int w, int y0, int y1) {
     return cx > -2.0 && cx < (double)w + 2.0 && cy > (double)y0 - 2.0 && cy < (double)y1 + 2.0;
 }
 
 /* Las muestras [k0, k1] de la fila de muestras s (8 por píxel en cada eje): lo que cubren unos puntos es una lista de
- * tramos (kripta_puntos.inc), función pura de su forma, sus centros y el tamaño de la superficie. */
+ * tramos (kripta_trazo_puntos.inc), función pura de su forma, sus centros y el tamaño de la superficie. */
 typedef struct bp_punto_tramo {
     int32_t s, k0, k1;
 } bp_punto_tramo;
@@ -930,7 +930,7 @@ typedef struct bp_puntos_vista {
 size_t bp_puntos_tramos(const bp_punto_forma *f, const float *c, size_t n, int w, int h, bp_punto_tramo *v);
 
 /* Plano de máscaras de 8 x 8 muestras por píxel de una racha de puntos opacos de la misma pintura, en las filas
- * [y0, y1) (kripta_puntos.inc): poner hace el OR de las máscaras de los n puntos de centros c (pares x, y), sumar el de
+ * [y0, y1) (kripta_trazo_puntos.inc): poner hace el OR de las máscaras de los n puntos de centros c (pares x, y), sumar el de
  * n tramos ya calculados, y componer pinta la unión una vez y deja el plano vacío. Las teselas se piden al tocarlas; sin
  * memoria, lo que iba a una tesela se compone en su sitio. */
 #define BP_PUNTOS_TESELA 32
@@ -990,7 +990,7 @@ bool bp_rast_recorte_caja(const bp_path *path, bp_mat ctm, int w, int h, int caj
 int bp_rast_clip_caja(const bp_path *path, bp_mat ctm, bool even_odd, uint8_t *mask, int w, int h, int caja[4],
                       bool aplicar);
 #if defined(KRIPTA_C1)
-#include "kripta_c1.h" /* lote de recortes y rellenos */
+#include "kripta_recortes_lote.h" /* lote de recortes y rellenos */
 #endif
 /* Patrón de guiones de más de BP_GUIONES_CORTO longitudes. Va con dash_len > BP_GUIONES_CORTO (y sin dash_arr). El tramo i,
  * guion si es par, ocupa [suma[i], suma[i + 1]); con un número impar de longitudes hay dos vueltas seguidas. tinta[i]: lo
@@ -1008,7 +1008,7 @@ void bp_rast_stroke_path(const bp_path *path, bp_mat ctm,
                          const uint8_t *clip_mask, bp_surface *surf, int num_threads);
 
 #ifdef KRIPTA_A70
-/* A70: row-band painting of the pbin replay (kripta_a70.inc).
+/* A70: row-band painting of the pbin replay (kripta_pagina_franjas.inc).
  * Band entry points of the K0 rasterizers. Each one paints, of the operation the
  * coordinator would have painted, only the rows [band_y0, band_y1), with the same
  * per-pixel arithmetic and order. Callers guarantee the preconditions documented in
@@ -1022,7 +1022,7 @@ bool bp_a70_stroke_band(const bp_path *path, bp_mat ctm,
                         float r, float g, float b, float a, bp_blend_mode bm,
                         const uint8_t *clip_mask, bp_surface *surf, int band_y0, int band_y1,
                         bool check_only, double *half_w_out);
-/* LD1: piezas por franjas de la lista de dibujo de BG1 (kripta_bg1.inc).
+/* LD1: piezas por franjas de la lista de dibujo de BG1 (kripta_lienzo.inc).
  * bp_ld_relleno_preparar decide, sin pintar, lo que haría bp_rast_fill_path con estos argumentos: si
  * iría por la ruta estándar con una banda de aristas, copia el path y devuelve el relleno (y en *x0, *x1
  * las columnas a las que puede llegar); si no pintaría nada, NULL con *nada = true; si iría por otra
@@ -1046,10 +1046,10 @@ int bp_exec_content_stream(bp_doc *doc, bp_arena *arena,
                            bp_surface *surf, int num_threads, int depth);
 
 #if defined(KRIPTA_V4P) || defined(KRIPTA_V4G)
-#include "kripta_v4.h" /* grupo de hilos y lote de trazos */
+#include "kripta_hilos.h" /* grupo de hilos y lote de trazos */
 #endif
 #if defined(KRIPTA_B1) || defined(KRIPTA_GU1)
-#include "kripta_bg1.h" /* lienzo diferido */
+#include "kripta_lienzo.h" /* lienzo diferido */
 #endif
 #if defined(KRIPTA_FIJO_FRANJAS) /* FRANJAS: filas de las composiciones de K0; ver src/bp_rast.c */
 void *bp_fijo_sh23_preparar(bp_doc *doc, bp_arena *arena, const bp_val *sh_dict, bp_mat ctm, float alpha, bp_blend_mode bm);
@@ -1062,7 +1062,7 @@ void bp_componer_media(bp_surface *dst, const float *src, int sw, int s, int dx0
 void bp_fijo_comp_surf_filas(bp_surface *dst, const bp_surface *src, const float *smask_lum,
                              float group_alpha, bp_blend_mode bm, int r0, int r1);
 #endif
-#if defined(KRIPTA_FIJO_OBJSTM) /* FIJO: explorador de object streams; ver src/kripta_fijo.inc */
+#if defined(KRIPTA_FIJO_OBJSTM) /* FIJO: explorador de object streams; ver src/kripta_objstm_adelantado.inc */
 void *bp_fijo_explorar_ini(bp_doc *doc, const bp_val *resources, int num_threads);
 void bp_fijo_explorar_fin(void *ex);
 #endif

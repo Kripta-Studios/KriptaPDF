@@ -16,7 +16,7 @@
 #if defined(KRIPTA_OF1_SH1P)
 /* OF1_SH1P (Kripta Studios, 2026-12-18): el sombreado tipo 1 se reparte con bp_p_repartir (grupo persistente de
  * hilos). */
-#include "kripta_p.h"
+#include "kripta_hilos_trozos.h"
 #endif
 
 #include <ctype.h>
@@ -512,7 +512,7 @@ static uint64_t of1_ps_hash(const uint8_t *p, size_t n, int depth) {
 #endif
 
 #if defined(KRIPTA_Q1_PSMEM)
-#include "kripta_q1_ps.inc"
+#include "kripta_ps_memoria_ast.inc"
 #endif
 
 /* Formas equivalentes de if/ifelse, al leer (las ven todas las rutas): «true {A} if» y «true {A} {B} ifelse» son
@@ -573,7 +573,7 @@ static bool ps_parse_proc(const uint8_t *src, size_t len, size_t *pos, ps_ast_no
         if (c == '}') {
             (*pos)++;
 #ifdef KRIPTA_Q1_PSMEM
-            /* Q1_PSMEM: el trozo de scr pasa a la arena como nodos del raíz (kripta_q1_ps.inc). */
+            /* Q1_PSMEM: el trozo de scr pasa a la arena como nodos del raíz (kripta_ps_memoria_ast.inc). */
             if (depth == 0 && base == 0 && q1_psm_entregar(out_proc, arena, scr)) return true;
 #endif
             int count = scr->len - base;
@@ -2606,7 +2606,7 @@ static bool compile_proc_items(bp_ps_prog *prog, const ps_ast_node *raw_items, i
 }
 
 #if defined(KRIPTA_F1)
-#include "kripta_f1_comp.inc"
+#include "kripta_ps_tramos_compila.inc"
 #include "kripta_kp3_texto.inc"
 
 #endif
@@ -5473,8 +5473,8 @@ static void render_sh1_scalar_pixel(const sh_type1_ctx *ctx, int py, int px,
 }
 
 #if defined(KRIPTA_F1)
-#include "kripta_f1_exec.inc"
-#include "kripta_e1.inc"
+#include "kripta_ps_tramos_ejecuta.inc"
+#include "kripta_ps_lotes_enteros.inc"
 #endif
 
 static void render_sh1_rows(const sh_type1_ctx *ctx, int y0, int y1) {

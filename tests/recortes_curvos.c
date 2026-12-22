@@ -11,7 +11,7 @@
  *  4. La página pintada con cuatro vértices, uno más allá de cada esquina, empezando por cualquiera, en los dos sentidos
  *     y con los lados torcidos; con las esquinas en aspa no la cubre, y los huecos quedan blancos.
  *  5. El círculo pequeño como primer recorte de la página, y dentro de un q con otro recorte fuera: el primero de cada
- *     estado gráfico toma una máscara de su caja (kripta_mascaras.inc), que sale de los vértices de la ruta.
+ *     estado gráfico toma una máscara de su caja (kripta_mascaras_recorte.inc), que sale de los vértices de la ruta.
  * Cada página, igual con 1 y con 8 hilos. Sale con 0 si todo va bien. */
 #include <math.h>
 
@@ -173,7 +173,7 @@ int main(void) {
     c.tol = aplanado;
     probar(&c);
     c = arcos("dos vueltas, W", 8, 16, 50.0, 50.0, 41.0, 41.0, 0, 1);
-    c.tol = 0.6; /* más de un tramo por subfila: la máscara es binaria (kripta_c1_rast.inc) */
+    c.tol = 0.6; /* más de un tramo por subfila: la máscara es binaria (kripta_recortes_lote_franjas.inc) */
     probar(&c);
     c.que = "dos vueltas, W*";
     c.par_impar = 1;

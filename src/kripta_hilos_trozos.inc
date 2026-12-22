@@ -1,0 +1,55 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* P6: reparto por trozos con contador atómico sobre el grupo de hilos persistente de V4P
+ * (Kripta Studios, 2026-12-18). Obra derivada de Kret-PDF-Engine v0.1.0 (no0bie). Lo incluye
+ * src/bp_rast.c, solo con KRIPTA_P6; la declaración está en src/kripta_hilos_trozos.h.
+ *
+ * Exactitud: cada trozo se ejecuta una sola vez y por una sola llamada a fn; qué hilo lo hace y
+ * en qué orden no está fijado, igual que en K0 (que ya ejecuta sus bandas concurrentes y, si
+ * falla pthread_create, en línea). Los sitios solo reparten trabajo cuyas escrituras son
+ * disjuntas entre trozos (filas o píxeles distintos) y cuyos valores no dependen del trozo. */
+#ifndef KRIPTA_P_HILOS_INC
+#define KRIPTA_P_HILOS_INC
+
+#include <pthread.h>
+#include <stdatomic.h>
+
+#define BP_P_GRUPO_MAX 64
+
+typedef struct bp_p_trabajo {
+    bp_p_trozo_fn fn;
+    void *ctx;
+    int m;
+    atomic_int sig;
+} bp_p_trabajo;
+
+static void bp_p_correr(bp_p_trabajo *j) {
+    for (;;) {
+        int k = atomic_fetch_add_explicit(&j->sig, 1, memory_order_relaxed);
+        if (k >= j->m) break;
+        j->fn(j->ctx, k);
+    }
+}
+
+static void *bp_p_hilo_llamada(void *arg) {
+    bp_p_correr((bp_p_trabajo *)arg);
+    return NULL;
+}
+
+void bp_p_repartir(bp_p_trozo_fn fn, void *ctx, int m, int nt) {
+    if (m <= 0) return;
+    if (nt > m) nt = m;
+    if (nt > BP_P_GRUPO_MAX) nt = BP_P_GRUPO_MAX;
+    bp_p_trabajo j;
+    j.fn = fn;
+    j.ctx = ctx;
+    j.m = m;
+    atomic_init(&j.sig, 0);
+    if (nt <= 1) {
+        bp_p_correr(&j);
+        return;
+    }
+    /* tam = 0: las nt tareas reciben el mismo trabajo y toman trozos del mismo contador. */
+    bp_v4_lanzar(bp_p_hilo_llamada, &j, 0, nt);
+}
+
+#endif /* KRIPTA_P_HILOS_INC */

@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* Prueba de la media por área de los patrones de mosaico (src/kripta_pat_area.inc y kripta_pat_lados.inc; Kripta
+/* Prueba de la media por área de los patrones de mosaico (src/kripta_patron_media_area.inc y kripta_patron_integral_lados.inc; Kripta
  * Studios). Incluye bp_mesh_pat.c. Con patrones de rectángulos al azar, anidados hasta cuatro niveles, el color que da
  * la ruta rápida (bloques de píxeles y tablas) es bit a bit el de bajar con cada píxel por los árboles de cortes
  * (bp_pa_exacta), salvo lo que no se distingue de cero. Hay celdas con huecos, no cuadradas y con BBox menor que el

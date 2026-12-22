@@ -10,7 +10,7 @@
  *            le da su ventana de 32 KiB. Luego los hilos cambian los marcadores por sus bytes y llaman a on_chunk.
  *
  * Capas de kripta_profile.h: K8, buscador de comienzos por bloques de 64 posiciones; K4 y K35, dos tramos a la vez en
- * un hilo (kripta_k4.inc); K25, CONSUME repartido por filas; K28, dieciseisavos del volumen de ola que se usan con K4. */
+ * un hilo (kripta_deflate_dos_carriles.inc); K25, CONSUME repartido por filas; K28, dieciseisavos del volumen de ola que se usan con K4. */
 #include "kripta_profile.h"
 #ifndef _POSIX_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
@@ -1825,7 +1825,7 @@ static void pf_decode_one_spec_chunk(pf_pool *pool, int k, const size_t *local_s
 }
 
 #ifdef KRIPTA_K4
-#include "kripta_k4.inc"
+#include "kripta_deflate_dos_carriles.inc"
 #endif
 
 static void pf_run_decode_task(pf_pool *pool, int t) {

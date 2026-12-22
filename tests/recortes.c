@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* Prueba de los recortes de caja pequeña (Kripta Studios; ISO 32000-1, 8.5.4). Un recorte pequeño usa una máscara del
- * grupo del intérprete (kripta_mascaras.inc); una ruta de más de 1024 puntos, una máscara nueva de página entera. Cada
+ * grupo del intérprete (kripta_mascaras_recorte.inc); una ruta de más de 1024 puntos, una máscara nueva de página entera. Cada
  * página se dibuja dos veces: con sus recortes tal cual y con el primer vértice de cada recorte repetido 1100 veces,
  * que es la misma figura. Las dos imágenes tienen que ser iguales byte a byte, con 1 y con 8 hilos, y no estar
  * vacías. Sale con 0 si todo va bien. */

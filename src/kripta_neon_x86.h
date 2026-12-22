@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* Las operaciones de arm_neon.h que usan COMP4 y las texturas (kripta_comp4.inc, kripta_q1_tex.inc, bp_rast.c), con
+/* Las operaciones de arm_neon.h que usan COMP4 y las texturas (kripta_componer_4px.inc, kripta_textura_bilineal.inc, bp_rast.c), con
  * SSE2, para que x86-64 compile el mismo texto (Kripta Studios). Mismo resultado que en arm64, salvo lo que se dice en
  * cada una. Las sumas fundidas (vfmaq_f32) usan FMA donde lo haya: ver kripta_x86.h. Los vectores de 64 bits ocupan la
  * mitad baja de un registro. */
@@ -140,7 +140,7 @@ NX_INLINE uint8x16_t vcombine_u8(uint8x8_t a, uint8x8_t b) { return (uint8x16_t)
 NX_INLINE void vst1q_u8(uint8_t *p, uint8x16_t v) { _mm_storeu_si128((__m128i *)(void *)p, (__m128i)v); }
 #define vreinterpretq_u8_u32(v) ((uint8x16_t)(v))
 
-/* q1t_pesar (kripta_q1_tex.inc) con menos productos: a · 256 + (b - a) · tx en las dos filas a la vez, módulo 2^16, y
+/* q1t_pesar (kripta_textura_bilineal.inc) con menos productos: a · 256 + (b - a) · tx en las dos filas a la vez, módulo 2^16, y
  * las dos filas por sus pesos con pmaddwd, que pide valores con signo: restar 2^15 a cada una quita 2^15 · 256. */
 NX_INLINE uint32x4_t nx_bilineal(uint8x8_t f0, uint8x8_t f1, int64_t fu, int64_t fv) {
     const __m128i r0 = (__m128i)nx_ancho(f0), r1 = (__m128i)nx_ancho(f1);

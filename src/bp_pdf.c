@@ -1645,7 +1645,7 @@ static int bp_xref_par_on_chunk(int tid, uint64_t global_off,
 }
 
 #if defined(KRIPTA_I60_XREF)
-#include "kripta_i60_xref.inc"
+#include "kripta_xref_tuberia.inc"
 #endif
 
 typedef struct xref_pipe_ctx {
@@ -2373,7 +2373,7 @@ static bool load_xref(bp_doc *doc, char *err_buf, size_t err_cap) {
 }
 
 #if defined(KRIPTA_FIJO_OBJSTM)
-#include "kripta_fijo.inc"
+#include "kripta_objstm_adelantado.inc"
 #endif
 
 /* ==================== Cgroup & Affinity Hardware Detection ==================== */
@@ -2530,7 +2530,7 @@ static bool bp_build_page_tree_index(bp_doc *doc);
 #endif
 static pthread_mutex_t g_tree_build_mu = PTHREAD_MUTEX_INITIALIZER; /* protege la construcción de doc->tree_idx */
 
-#include "kripta_oc.inc" /* contenido opcional: OCG apagados y visibilidad de OCG/OCMD */
+#include "kripta_contenido_opcional.inc" /* contenido opcional: OCG apagados y visibilidad de OCG/OCMD */
 
 /* Deja de usar el fichero abierto por bp_open_file (proyección y descriptor); doc->data queda colgando. */
 static void bp_soltar_fichero(bp_doc *doc) {
@@ -3692,7 +3692,7 @@ static bool kripta_k7_try(pt_worker_scratch *sc, size_t budget,
 /* K20: right-sized first ObjStm read. K20_HDR_FAIL() is a header that does not
  * parse: with K20 it may retry with the full prefix; otherwise, return false. */
 #ifdef KRIPTA_K20
-#include "kripta_k20.inc"
+#include "kripta_objstm_lectura.inc"
 #else
 #define K20_HDR_FAIL() return false
 #endif

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* Prueba de la composición de cuatro píxeles (src/kripta_comp4.inc) y del muestreo en coma fija de las texturas
- * (src/kripta_q1_tex.inc). Incluye bp_rast.c. Sale con 0 si todo va bien.
+/* Prueba de la composición de cuatro píxeles (src/kripta_componer_4px.inc) y del muestreo en coma fija de las texturas
+ * (src/kripta_textura_bilineal.inc). Incluye bp_rast.c. Sale con 0 si todo va bien.
  *  1. comp4_px deja los mismos bits que composite_straight_px en cada modo de fusión que admite (en Luminosity en
  *     arm64, a menos de 1e-4), con colores, alfas y fondos al azar y en los bordes de cada rama.
  *     En arm64, tramo4 deja los mismos bits que el camino de un píxel de raster_aa_segment, que con un búfer de

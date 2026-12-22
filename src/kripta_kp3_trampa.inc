@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* Decisión por intervalos de trampas tras una iteración cuadrática (Kripta Studios). Incluido desde
- * kripta_kp2_nucleo.inc una vez por ancho de carril. */
+ * kripta_ps_cuadratica_nucleo.inc una vez por ancho de carril. */
 
 /* g(z)=z²+c, z=sY+iX, c=sV+iU, s=±1 y k=2s. Solo desde el punto crítico 0. Si hay un fijo atractivo alfa
  * con l=|2 alfa|<=60/61, esta cota encierra la órbita REDONDEADA en todas las vueltas desde la n. Demostración:
