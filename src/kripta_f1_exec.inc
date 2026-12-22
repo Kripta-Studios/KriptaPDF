@@ -57,12 +57,8 @@ static double f1_op1(ir_op op, double a, double b) {
         case IR_SUB:      return a - b;
         case IR_MUL:      return a * b;
         case IR_DIV:      return ps_div(a, b);
-        /* Divisor -1: el intérprete solo llega aquí si se cumple la condición (y con INT64_MIN cae,
-         * fallo de K0); el ejecutor por carriles también calcula carriles cuyo bloque no se cumple
-         * y descarta el valor, así que no puede caer. Mismo resultado en todo lo demás. */
-        case IR_IDIV:     return ((int64_t)b != 0) ? ((int64_t)b == -1 ? (double)(int64_t)(0 - (uint64_t)(int64_t)a)
-                                                                         : (double)((int64_t)a / (int64_t)b)) : 0.0;
-        case IR_MOD:      return ((int64_t)b != 0) ? ((int64_t)b == -1 ? 0.0 : (double)((int64_t)a % (int64_t)b)) : 0.0;
+        case IR_IDIV:     return ps_idiv(a, b);
+        case IR_MOD:      return ps_mod(a, b);
         case IR_ATAN:     return ps_atan_deg(a, b);
         case IR_EQ:       return (a == b) ? 1.0 : 0.0;
         case IR_LT:       return (a < b) ? 1.0 : 0.0;

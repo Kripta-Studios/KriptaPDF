@@ -126,6 +126,19 @@ struct bp_ps_func {
     } u;
 };
 
+/* idiv y mod: 0 con divisor 0. El divisor -1 va aparte porque INT64_MIN / -1 se sale de int64_t y en x86 para el
+ * proceso; da la vuelta, como en ARM. */
+static inline double ps_idiv(double a, double b) {
+    const int64_t ia = (int64_t)a, ib = (int64_t)b;
+    if (ib == 0) return 0.0;
+    return ib == -1 ? (double)(int64_t)(0 - (uint64_t)ia) : (double)(ia / ib);
+}
+
+static inline double ps_mod(double a, double b) {
+    const int64_t ia = (int64_t)a, ib = (int64_t)b;
+    return ib == 0 || ib == -1 ? 0.0 : (double)(ia % ib);
+}
+
 /* =========================================================================
  * Type 4 PostScript AST
  * ========================================================================= */
@@ -1111,8 +1124,8 @@ static int f1_strict_binary(sym_dag *d, dag_op op, int a, int b) {
             case DAG_ADD:  return dag_const(d, va + vb, false);
             case DAG_MUL:  return dag_const(d, va * vb, false);
             case DAG_DIV:  return dag_const(d, ps_div(va, vb), false);
-            case DAG_IDIV: return dag_const(d, (int64_t)vb != 0 ? (double)((int64_t)va / (int64_t)vb) : 0.0, false);
-            case DAG_MOD:  return dag_const(d, (int64_t)vb != 0 ? (double)((int64_t)va % (int64_t)vb) : 0.0, false);
+            case DAG_IDIV: return dag_const(d, ps_idiv(va, vb), false);
+            case DAG_MOD:  return dag_const(d, ps_mod(va, vb), false);
             case DAG_EXP:  return dag_const(d, pow(va, vb), false);
             case DAG_ATAN: return dag_const(d, ps_atan_deg(va, vb), false);
             case DAG_EQ:   return dag_const(d, va == vb ? 1.0 : 0.0, true);
@@ -1238,8 +1251,8 @@ static int dag_make_binary(sym_dag *d, dag_op op, int a, int b) {
             case DAG_ADD:      return dag_const(d, va + vb, false);
             case DAG_MUL:      return dag_const(d, va * vb, false);
             case DAG_DIV:      return dag_const(d, ps_div(va, vb), false);
-            case DAG_IDIV:     return dag_const(d, (int64_t)vb != 0 ? (double)((int64_t)va / (int64_t)vb) : 0.0, false);
-            case DAG_MOD:      return dag_const(d, (int64_t)vb != 0 ? (double)((int64_t)va % (int64_t)vb) : 0.0, false);
+            case DAG_IDIV:     return dag_const(d, ps_idiv(va, vb), false);
+            case DAG_MOD:      return dag_const(d, ps_mod(va, vb), false);
             case DAG_EXP:      return dag_const(d, pow(va, vb), false);
             case DAG_ATAN:     return dag_const(d, ps_atan_deg(va, vb), false);
             case DAG_EQ:       return dag_const(d, va == vb ? 1.0 : 0.0, true);
@@ -2673,8 +2686,8 @@ static inline void exec_ir_range(const ir_insn *insns, int start, int end, doubl
             case IR_SUB:      reg[in->dst] = a - b; break;
             case IR_MUL:      reg[in->dst] = a * b; break;
             case IR_DIV:      reg[in->dst] = ps_div(a, b); break;
-            case IR_IDIV:     reg[in->dst] = ((int64_t)b != 0) ? (double)((int64_t)a / (int64_t)b) : 0.0; break;
-            case IR_MOD:      reg[in->dst] = ((int64_t)b != 0) ? (double)((int64_t)a % (int64_t)b) : 0.0; break;
+            case IR_IDIV:     reg[in->dst] = ps_idiv(a, b); break;
+            case IR_MOD:      reg[in->dst] = ps_mod(a, b); break;
             case IR_ATAN:     reg[in->dst] = ps_atan_deg(a, b); break;
             case IR_EQ:       reg[in->dst] = (a == b) ? 1.0 : 0.0; break;
             case IR_LT:       reg[in->dst] = (a < b) ? 1.0 : 0.0; break;
@@ -2908,8 +2921,7 @@ static void ps_prog_exec_from(const bp_ps_prog *prog, int pc, double *stack, uin
                         break;
                     case PS_OP_IDIV:
                         if (sp >= 2) {
-                            int64_t d = (int64_t)stack[sp - 1];
-                            stack[sp - 2] = (d != 0) ? (double)((int64_t)stack[sp - 2] / d) : 0.0;
+                            stack[sp - 2] = ps_idiv(stack[sp - 2], stack[sp - 1]);
                             is_bool[sp - 2] = 0;
                             sp--;
                         }
@@ -2930,8 +2942,7 @@ static void ps_prog_exec_from(const bp_ps_prog *prog, int pc, double *stack, uin
                         break;
                     case PS_OP_MOD:
                         if (sp >= 2) {
-                            int64_t d = (int64_t)stack[sp - 1];
-                            stack[sp - 2] = (d != 0) ? (double)((int64_t)stack[sp - 2] % d) : 0.0;
+                            stack[sp - 2] = ps_mod(stack[sp - 2], stack[sp - 1]);
                             is_bool[sp - 2] = 0;
                             sp--;
                         }
@@ -4231,8 +4242,8 @@ static v4d exec_ir4_slow_val(ir_op op, v4d a, v4d b) {
         case IR_ROUND:    for (int l = 0; l < 4; l++) d[l] = ps_round_val(a[l]); break;
         case IR_TRUNC:    for (int l = 0; l < 4; l++) d[l] = trunc(a[l]); break;
         case IR_CVI:      for (int l = 0; l < 4; l++) d[l] = (double)(int64_t)a[l]; break;
-        case IR_IDIV:     for (int l = 0; l < 4; l++) { int64_t d0 = (int64_t)b[l]; d[l] = d0 ? (double)((int64_t)a[l] / d0) : 0.0; } break;
-        case IR_MOD:      for (int l = 0; l < 4; l++) { int64_t d0 = (int64_t)b[l]; d[l] = d0 ? (double)((int64_t)a[l] % d0) : 0.0; } break;
+        case IR_IDIV:     for (int l = 0; l < 4; l++) d[l] = ps_idiv(a[l], b[l]); break;
+        case IR_MOD:      for (int l = 0; l < 4; l++) d[l] = ps_mod(a[l], b[l]); break;
         case IR_ATAN:     for (int l = 0; l < 4; l++) d[l] = ps_atan_deg(a[l], b[l]); break;
         case IR_BNOT:     for (int l = 0; l < 4; l++) d[l] = (double)(~(int32_t)a[l]); break;
         case IR_BAND:     for (int l = 0; l < 4; l++) d[l] = (double)((int32_t)a[l] & (int32_t)b[l]); break;
@@ -4605,8 +4616,7 @@ static void ps_prog_exec4(const bp_ps_prog *prog, const double in4[][4], int n_i
                     case PS_OP_IDIV:
                         if (sp >= 2) {
                             for (int l = 0; l < 4; l++) {
-                                int64_t d = (int64_t)stack4[sp - 1][l];
-                                stack4[sp - 2][l] = d ? (double)((int64_t)stack4[sp - 2][l] / d) : 0.0;
+                                stack4[sp - 2][l] = ps_idiv(stack4[sp - 2][l], stack4[sp - 1][l]);
                                 is_bool4[sp - 2][l] = 0;
                             }
                             sp--;
@@ -4621,8 +4631,7 @@ static void ps_prog_exec4(const bp_ps_prog *prog, const double in4[][4], int n_i
                     case PS_OP_MOD:
                         if (sp >= 2) {
                             for (int l = 0; l < 4; l++) {
-                                int64_t d = (int64_t)stack4[sp - 1][l];
-                                stack4[sp - 2][l] = d ? (double)((int64_t)stack4[sp - 2][l] % d) : 0.0;
+                                stack4[sp - 2][l] = ps_mod(stack4[sp - 2][l], stack4[sp - 1][l]);
                                 is_bool4[sp - 2][l] = 0;
                             }
                             sp--;
