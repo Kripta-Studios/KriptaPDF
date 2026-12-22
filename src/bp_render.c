@@ -2789,6 +2789,8 @@ BP_X86_VERSION(void, bp_poli_px, (const bp_mat *m, const double *xs, const doubl
 #include "kripta_c1.inc"
 #endif
 /* Puntos (Kripta Studios, 2026-12-21): rachas de puntos opacos compuestas como su unión. */
+struct bp_rect_batch;
+static inline int bp_rect_batch_sin_puntos(const struct bp_rect_batch *rb);
 #include "kripta_puntos_lote.inc"
 /* Anidamiento de CharProcs Type3 en este hilo (kripta_t3.inc). Lo que pinta un CharProc gasta de la pintura de
  * texto de la página como una cadena más: un glifo de cien mil puntos repetido en cada byte de una cadena no
@@ -3069,7 +3071,7 @@ static void bp_recortar_mascara(bp_gstate *gs, const bp_path *path, bool even_od
 /* Una ruta vacía (también la de un rectángulo que el intérprete descarta por caer fuera de la página) recorta todo. */
 static void bp_apply_pending_clip(bp_gstate *gs, const bp_path *path, int pending_clip, int w, int h) {
     if (pending_clip == 0) return;
-    if (bp_puntos_tls) bp_puntos_cerrar(bp_puntos_tls); /* la racha se compone con el recorte de antes */
+    if (bp_puntos_tls) bp_puntos_ante_recorte(bp_puntos_tls, gs); /* la racha se compone con el recorte de antes */
 #ifdef KRIPTA_A70 /* A70 */
     /* Con el lote de C1 abierto A70 no tiene nada encolado y la máscara la escribe C1. Si no, un recorte que no quita
      * ningún píxel vivo deja la máscara como está, sin copiarla para los rellenos encolados; si quita, la copia y,
@@ -3286,6 +3288,7 @@ static void bp_oc_marca(bp_doc *doc, bp_arena *arena, const bp_val *resources, b
 #if defined(KRIPTA_C1)
             bp_c1_vaciar_ctx(bp_c1_tls); /* el lote puede apuntar a las máscaras que se liberan */
 #endif
+            if (bp_puntos_tls) bp_puntos_cerrar(bp_puntos_tls); /* y la racha */
             bp_gstate dentro = gs_stack[lvl];
             for (; gs_top >= lvl; gs_top--) {
                 bp_gstate_clip_soltar(&gs_stack[gs_top]);
@@ -3800,6 +3803,11 @@ typedef struct bp_rect_batch {
     bool mixto;        /* hay cajas de los dos sentidos: con la regla no nula, su unión no es el relleno */
 } bp_rect_batch;
 
+/* Los rectángulos del lote si ninguno es degenerado; 0 si hay alguno, porque entonces el trazo va a K0. */
+static inline int bp_rect_batch_sin_puntos(const bp_rect_batch *rb) {
+    return rb->degenerados > 0 ? 0 : rb->len;
+}
+
 static void bp_rect_batch_promote_f32(bp_rect_batch *rb) {
     if (rb->use_f32) return;
     int cap = rb->cap > 0 ? rb->cap : 64;
@@ -4108,7 +4116,7 @@ static bool bp_rect_batch_paint_fill(const bp_rect_batch *rb, const bp_gstate *g
 }
 
 static bool bp_rect_batch_paint_stroke(const bp_rect_batch *rb, const bp_gstate *gs, bp_surface *surf) {
-    if (rb->degenerados > 0) return false; /* 8.5.3.2: K0 decide qué pinta cada subcamino degenerado */
+    if (bp_rect_batch_sin_puntos(rb) <= 0) return false; /* 8.5.3.2: K0 decide qué pinta cada subcamino degenerado */
 #ifdef KRIPTA_A70 /* A70 */
     if (a70_tls) return a70_try_rects(a70_tls, rb, gs, surf, true);
 #endif /* A70 */
@@ -4474,7 +4482,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
             }
         }
 #endif
-        bp_puntos_antes_op(&puntos, op_code, rbatch.len, gs, gs_top);
+        bp_puntos_antes_op(&puntos, op_code, &rbatch, rbatch.len == 0 && stag_n == 0 && path.pt_len == 0, gs, gs_top);
 #if defined(KRIPTA_B1) || defined(KRIPTA_GU1)
         /* En la superficie de una grabación (FIJO_FRANJAS, que BG1 requiere) solo caben los operadores de
          * bp_fj_solo_ops; con cualquier otro la grabación se descarta y no se sigue leyendo. */
@@ -5496,6 +5504,10 @@ static inline void bp_pbin_flush_stag(bp_pbin_ctx *ctx) {
     }
 }
 
+static inline bool bp_pbin_sin_trayecto(const bp_pbin_ctx *ctx) {
+    return ctx->rbatch.len == 0 && ctx->stag_n == 0 && ctx->path.pt_len == 0;
+}
+
 /* m, l, h y f del contenido por trozos, con los mismos pasos que el intérprete en serie. */
 static inline void bp_pbin_m(bp_pbin_ctx *ctx, const bp_gstate *gs, double x, double y) {
     if (ctx->path.pt_len == 0 && ctx->stag_n == 0 &&
@@ -5639,6 +5651,22 @@ static void bp_pbin_f(bp_pbin_ctx *ctx, bp_gstate *gs) {
     bp_path_reset(&ctx->path);
 }
 
+/* `S`, fuera del lote de rectángulos: traza lo construido y aplica el recorte pendiente. */
+static void bp_pbin_trazar(bp_pbin_ctx *ctx) {
+    bp_gstate *gs = &ctx->gs_stack[ctx->gs_top];
+    bp_rect_batch_flush_trazo(&ctx->rbatch, &ctx->path, ctx->pending_clip != 0);
+    bp_pbin_flush_stag(ctx);
+    if (gs->stroke_alpha > 1e-7f) {
+        bp_paint_stroke(ctx->doc, ctx->arena, &ctx->fc, ctx->resources, gs,
+                        &ctx->path, ctx->surf, ctx->num_threads, ctx->depth);
+    }
+    if (ctx->pending_clip != 0) {
+        bp_apply_pending_clip(gs, &ctx->path, ctx->pending_clip, ctx->surf->w, ctx->surf->h);
+        ctx->pending_clip = 0;
+    }
+    bp_path_reset(&ctx->path);
+}
+
 /* Execute a single parsed operator (used for seams and fallback/raw slices). The bytes up to vista tell what follows
  * it; they may go past end, where the slice stops. */
 static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
@@ -5655,7 +5683,7 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
         }
     }
 #endif
-    bp_puntos_antes_op(&ctx->puntos, op_code, ctx->rbatch.len, gs, ctx->gs_top);
+    bp_puntos_antes_op(&ctx->puntos, op_code, &ctx->rbatch, bp_pbin_sin_trayecto(ctx), gs, ctx->gs_top);
 #if defined(KRIPTA_C1)
     if (ctx->depth == 0 && ctx->c1.lote) {
         bp_c1_antes_op(&ctx->c1, op_code, gs, ctx->stag_n, ctx->stag_x, ctx->stag_y, ctx->path.pt_len,
@@ -5716,17 +5744,7 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
             ctx->rbatch.degenerados = 0;
             return;
         }
-        bp_rect_batch_flush_trazo(&ctx->rbatch, &ctx->path, ctx->pending_clip != 0);
-        bp_pbin_flush_stag(ctx);
-        if (gs->stroke_alpha > 1e-7f) {
-            bp_paint_stroke(ctx->doc, ctx->arena, &ctx->fc, ctx->resources, gs,
-                            &ctx->path, ctx->surf, ctx->num_threads, ctx->depth);
-        }
-        if (ctx->pending_clip != 0) {
-            bp_apply_pending_clip(gs, &ctx->path, ctx->pending_clip, ctx->surf->w, ctx->surf->h);
-            ctx->pending_clip = 0;
-        }
-        bp_path_reset(&ctx->path);
+        bp_pbin_trazar(ctx);
         return;
     case BP_OP1('q'):
         if (ctx->gs_top + 1 < BP_MAX_GSTATE) {
@@ -6530,17 +6548,6 @@ fin_trozo:
     return 0;
 }
 
-/* ¿Son c[0], c[1] y c[2] `x y m`, `x y l` con los mismos números y `S`? (un trazo de longitud cero) */
-static inline bool bp_pbin_es_punto(const bp_pbin_cmd *c, const double *nums) {
-    if (c[0].op_code != BP_OP1('m') || c[0].kind != BP_PBIN_NUMS || c[0].n_args != 2 ||
-        c[1].op_code != BP_OP1('l') || c[1].kind != BP_PBIN_NUMS || c[1].n_args != 2 ||
-        c[2].op_code != BP_OP1('S') || c[2].kind != BP_PBIN_NUMS || c[2].n_args != 0) {
-        return false;
-    }
-    const double *p = nums + c[0].arg_off, *q = nums + c[1].arg_off;
-    return p[0] == q[0] && p[1] == q[1];
-}
-
 /* Replay pre-parsed binary commands on main thread (zero ASCII / zero float parsing). */
 static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
     const bp_pbin_cmd *cmds = s->cmds;
@@ -6563,8 +6570,6 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
     }
 #endif
 
-    /* Lo que pinta un CharProc de Type 3 gasta de su presupuesto (bp_t3_gastar); el nivel no cambia aquí. */
-    const bool t3 = bp_t3_nivel > 0;
     for (size_t ci = 0; ci < n_cmds; ci++) {
         const bp_pbin_cmd *cmd = &cmds[ci];
         if (ctx->puntos.abierta) {
@@ -6572,8 +6577,8 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
             if (cmd->kind == BP_PBIN_TEXT_BLOCK || cmd->kind == BP_PBIN_POLY_FILL) {
                 bp_puntos_cerrar(&ctx->puntos);
             } else if (cmd->kind != BP_PBIN_RAW_SEQ) {
-                bp_puntos_antes_op(&ctx->puntos, cmd->op_code, ctx->rbatch.len, &ctx->gs_stack[ctx->gs_top],
-                                   ctx->gs_top);
+                bp_puntos_antes_op(&ctx->puntos, cmd->op_code, &ctx->rbatch, bp_pbin_sin_trayecto(ctx),
+                                   &ctx->gs_stack[ctx->gs_top], ctx->gs_top);
             }
         }
 #if defined(KRIPTA_C1)
@@ -6746,56 +6751,13 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
             bp_pbin_f(ctx, gs);
             break;
         case BP_OP1('S'):
-            /* Un punto (`x y m x y l S`: m y l lo han dejado en la ruta escalonada) sin nada más pendiente y fuera
-             * de un CharProc de Type 3: S (bp_paint_stroke) lo daría a la racha o, con remate plano o cuadrado y
-             * sin guiones (8.5.3.2), no pintaría nada y solo cerraría la racha. Aquí va derecho a eso, sin montar
-             * el camino. Tras él nada ha cambiado el estado: los puntos que le siguen hacen lo mismo, y los
-             * enganches de sus operadores (la racha no se cierra ante m, l ni S, y el lote C1 lo ha vaciado este
-             * S) no tienen nada que hacer. */
-            if (ctx->stag_n == 2 && !ctx->stag_closed && ctx->stag_x[0] == ctx->stag_x[1] &&
-                ctx->stag_y[0] == ctx->stag_y[1] && ctx->path.pt_len == 0 && ctx->rbatch.len == 0 &&
-                ctx->pending_clip == 0 && !t3) {
-                bp_punto_forma punto_f;
-                int punto = 0; /* 1: a la racha; 2: no pinta nada */
-                if (bp_puntos_pintura(&ctx->puntos, gs, ctx->surf) && bp_puntos_forma(&ctx->puntos, gs, &punto_f)) {
-                    punto = 1;
-                } else if (gs->line_cap != 1 && gs->dash_len <= 0 && !gs->smask_dict) {
-                    punto = 2;
-                }
-                if (punto != 0) {
-                    if (punto == 1) {
-                        bp_puntos_seguir(&ctx->puntos, gs, ctx->surf, &punto_f);
-                        bp_puntos_punto(&ctx->puntos, gs->ctm, ctx->stag_x[0], ctx->stag_y[0]);
-                    } else if (gs->stroke_alpha > 1e-7f) { /* el criterio de bp_puntos_ante_trazo */
-                        bp_puntos_cerrar(&ctx->puntos);
-                    }
-                    ctx->stag_n = 0;
-                    for (; ci + 3 < n_cmds && bp_pbin_es_punto(cmds + ci + 1, nums); ci += 3) {
-                        if (punto == 1) {
-                            const double *v = nums + cmds[ci + 1].arg_off;
-                            bp_puntos_punto(&ctx->puntos, gs->ctm, v[0], v[1]);
-                        }
-                    }
-                    break;
-                }
-            }
             if (ctx->stag_n == 0 && ctx->rbatch.len > 0 && ctx->path.pt_len == 0 && ctx->pending_clip == 0 &&
                 (gs->stroke_alpha <= 1e-7f || bp_rect_batch_paint_stroke(&ctx->rbatch, gs, ctx->surf))) {
                 ctx->rbatch.len = 0;
                 ctx->rbatch.degenerados = 0;
                 break;
             }
-            bp_rect_batch_flush_trazo(&ctx->rbatch, &ctx->path, ctx->pending_clip != 0);
-            bp_pbin_flush_stag(ctx);
-            if (gs->stroke_alpha > 1e-7f) {
-                bp_paint_stroke(ctx->doc, ctx->arena, &ctx->fc, ctx->resources, gs,
-                                &ctx->path, ctx->surf, ctx->num_threads, ctx->depth);
-            }
-            if (ctx->pending_clip != 0) {
-                bp_apply_pending_clip(gs, &ctx->path, ctx->pending_clip, ctx->surf->w, ctx->surf->h);
-                ctx->pending_clip = 0;
-            }
-            bp_path_reset(&ctx->path);
+            bp_pbin_trazar(ctx);
             break;
         case BP_OP1('q'):
             if (ctx->gs_top + 1 < BP_MAX_GSTATE) {

@@ -27,7 +27,7 @@
  *     device centres; each worker ORs their masks into the plane of its band
  *     (bp_puntos_plano, the same per-dot masks as the other routes) and composites it at
  *     PUNTOS_FIN, which the coordinator queues when the run closes. The run is closed before
- *     anything else is queued, so FIN always follows the run's dots directly.
+ *     any other paint is queued, so FIN always follows the run's dots directly.
  * Text outlines are queued as FILL and STROKE like any path.
  * Anything else that reaches the surface (patterns, soft masks, shadings, XObjects,
  * wide strokes, huge paths, other surfaces) takes
@@ -50,6 +50,9 @@
  */
 #ifndef KRIPTA_K42
 #error "A70 reuses the K42 band kernel: KRIPTA_A70 requires KRIPTA_K42"
+#endif
+#ifndef KRIPTA_PUNTOS
+#error "A70 queues the dot runs of KRIPTA_PUNTOS: KRIPTA_A70 requires KRIPTA_PUNTOS"
 #endif
 #if KRIPTA_A70_MAXT < 2 || KRIPTA_A70_MAXT > 16
 #error "A70 supports 2..16 band workers"
@@ -128,6 +131,7 @@ typedef struct a70_op_puntos {
     a70_hdr h;
     const uint8_t *clip;
     bp_punto_forma forma;
+    uint32_t forma_id;  /* that of the lote: a record holds dots of one shape */
     float r, g, b;
     uint32_t n;         /* followed by float[2 n]: device centres x, y */
 } a70_op_puntos;
@@ -482,30 +486,32 @@ static bool a70_try_rects(a70_reg *r, const struct bp_rect_batch *rb, const bp_g
     return true;
 }
 
-/* Dot runs (kripta_puntos_lote.inc). While dots are pending, the current block keeps room for the
- * PUNTOS_FIN header, so closing the run never allocates: nothing else is queued (and no block is
- * sealed by a70_retire, since a Q that frees a clip closes the run first) until FIN. */
+/* Dot runs (kripta_puntos_lote.inc). Between the dots of a run and its PUNTOS_FIN nothing else is queued, but masks
+ * other than the run's may be retired. */
 static void a70_puntos_cerrar(a70_reg *r) {
     if (!r->puntos_pend) return;
     a70_hdr *h = (a70_hdr *)a70_begin(r, A70_PUNTOS_FIN, sizeof(a70_hdr), 0, r->surf->h);
-    /* Unreachable: a70_begin fails only when it needs a new block, and the current one has the room. Every
-     * A70_PUNTOS record reserves the FIN header behind it (a70_puntos_poner grows it in place only while that
-     * room stays), sizeof(a70_hdr) is already a multiple of 8, and nothing else is queued while dots are pending:
-     * whatever would queue closes the run first (bp_puntos_antes_op, bp_puntos_ante_trazo, the pending clip,
-     * the end of the content). */
-    if (!h) return;
-    a70_commit(r, h);
+    if (h) {
+        a70_commit(r, h);
+    } else { /* no memory for a new block: with the workers idle, their planes are composited here */
+        a70_drain(r);
+        for (int i = 0; i < r->nw; i++) bp_puntos_plano_componer(&r->w[i].puntos);
+    }
     r->puntos_pend = false;
+#if defined(KRIPTA_C1)
+    /* An open C1 batch paints the surface from its own threads: nothing may be left queued. */
+    if (bp_c1_tls && bp_c1_abierto(bp_c1_tls->lote, NULL, NULL)) a70_drain(r);
+#endif
 }
 
 static void a70_puntos_poner(a70_reg *r, bp_puntos_lote *l, float fx, float fy) {
-    const size_t fin = sizeof(a70_hdr), e = 2u * sizeof(float);
+    const size_t e = 2u * sizeof(float);
     /* Rows of the dot's box: the lote passes centres less than 2 px off the surface. */
     int y0 = (int)floor((double)fy - l->forma.ey), y1 = (int)floor((double)fy + l->forma.ey) + 1;
     if (y0 < 0) y0 = 0;
     if (y1 > r->surf->h) y1 = r->surf->h;
     a70_op_puntos *op = r->puntos;
-    if (op && op->n < A70_PUNTOS_RUN && r->cur->used + e + fin <= r->cur->cap) {
+    if (op && op->n < A70_PUNTOS_RUN && op->forma_id == l->forma_id && r->cur->used + e <= r->cur->cap) {
         float *c = (float *)(A70_BLK_DATA(r->cur) + r->cur->used);
         c[0] = fx;
         c[1] = fy;
@@ -517,8 +523,7 @@ static void a70_puntos_poner(a70_reg *r, bp_puntos_lote *l, float fx, float fy) 
         if (y1 > op->h.y1) op->h.y1 = y1;
         return;
     }
-    const size_t sz = sizeof(a70_op_puntos) + e;
-    op = a70_reserve(r, A70_AL(sz) + fin) ? (a70_op_puntos *)a70_begin(r, A70_PUNTOS, sz, y0, y1) : NULL;
+    op = (a70_op_puntos *)a70_begin(r, A70_PUNTOS, sizeof(a70_op_puntos) + e, y0, y1);
     if (!op) {
         /* No memory for the log: close the queued run and paint this dot alone, after a drain. */
         a70_puntos_cerrar(r);
@@ -531,6 +536,7 @@ static void a70_puntos_poner(a70_reg *r, bp_puntos_lote *l, float fx, float fy) 
     }
     op->clip = l->clip;
     op->forma = l->forma;
+    op->forma_id = l->forma_id;
     op->r = l->r;
     op->g = l->g;
     op->b = l->b;

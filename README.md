@@ -8,7 +8,7 @@ El README original de kret-pdf-engine, con la arquitectura del motor y la API en
 
 ## Qué añade
 
-Todas las aportaciones van detrás de macros `KRIPTA_*`. Se activan por plataforma en un único sitio, [`src/kripta_profile.h`](src/kripta_profile.h), que también resume qué hace cada una: en Mac arm64 (la build de Arena) y en Linux x86_64 y arm64, todas; en el resto, ninguna. Con `-DKRIPTA_BASELINE` se compila el comportamiento de kret-pdf-engine v0.1.0. Entre ellas:
+Todas las aportaciones van detrás de macros `KRIPTA_*`. Se activan por plataforma en un único sitio, [`src/kripta_profile.h`](src/kripta_profile.h), que también resume qué hace cada una: en Mac arm64 (la build de Arena) y en Linux x86_64 y arm64, todas; en el resto, ninguna de esas. Los puntos de menos de un píxel (PUNTOS) van en todas. Con `-DKRIPTA_BASELINE` se compila el comportamiento de kret-pdf-engine v0.1.0. Entre ellas:
 
 - detección de ciclos exacta, por igualdad de bits, en las funciones PostScript tipo 4, sin tolerancias;
 - núcleos NEON con reducción perezosa para recurrencias modulares con clave;

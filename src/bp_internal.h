@@ -844,6 +844,24 @@ static inline bool bp_sub_degenerado(const bp_path *p, const bp_subpath *sub) {
     return true;
 }
 
+/* Con remate redondo la orientación no cuenta: un subcamino cuyos puntos distan del primero menos de
+ * BP_PUNTO_TOL_PX píxeles pinta el mismo círculo, desplazado a lo sumo eso (el orden del redondeo a float de los
+ * centros, kripta_puntos.inc). Con uniones (más de un segmento, o cerrado) hace falta además que sean redondas: el
+ * pico de un inglete o el corte de un bisel dependen de la orientación. */
+#define BP_PUNTO_TOL_PX (1.0 / 16384.0)
+static inline bool bp_punto_casi_igual(bp_mat m, double dx, double dy) {
+    return fabs(m.a * dx + m.c * dy) <= BP_PUNTO_TOL_PX && fabs(m.b * dx + m.d * dy) <= BP_PUNTO_TOL_PX;
+}
+static inline bool bp_sub_casi_punto(const bp_path *p, const bp_subpath *sub, bp_mat ctm, int line_join) {
+    int cnt = BP_SUB_COUNT(sub);
+    if (cnt < 2 || (line_join != 1 && (cnt > 2 || BP_SUB_CLOSED(sub)))) return false;
+    const bp_pt *q = p->pts + sub->start;
+    for (int i = 1; i < cnt; i++) {
+        if (!bp_punto_casi_igual(ctm, q[i].x - q[0].x, q[i].y - q[0].y)) return false;
+    }
+    return true;
+}
+
 /* Un punto (subcamino degenerado con remate redondo) en el dispositivo (kripta_puntos.inc): el círculo de
  * diámetro igual al grosor llevado por la parte lineal de la CTM es la elipse
  * qa dx² + 2 qb dx dy + qc dy² <= 1 alrededor del centro, que cabe en |dx| <= ex, |dy| <= ey. */

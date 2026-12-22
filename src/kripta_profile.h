@@ -5,7 +5,8 @@
  *     tienen su versión NEON, la de x86 (SSE4.1 o AVX2, según la capa) o la portable en C; el JIT de R2_JIT solo
  *     existe en arm64 (en Linux, sin MAP_JIT: páginas RW que pasan a RX con mprotect antes de ejecutarse).
  *   - En las tres, si cmake/kripta_kx.cmake encuentra libdeflate 1.24: índice K3/K7/K20.
- *   - Otras plataformas, o -DKRIPTA_BASELINE: kret-pdf-engine v0.1.0 sin cambios.
+ *   - Otras plataformas: solo PUNTOS, que está en todas.
+ *   - -DKRIPTA_BASELINE: kret-pdf-engine v0.1.0 sin cambios.
  * Lo incluyen bp_internal.h (antes de bp_path) y bp_par_flate.h, así que rige en todas las unidades.
  * Las macros de abajo, y los ajustes internos BP_P6_*, no se pueden fijar con -D. */
 #ifndef KRIPTA_PROFILE_H
@@ -88,6 +89,7 @@
     defined(KRIPTA_OV2_TROZO) || \
     defined(KRIPTA_P6) || \
     defined(KRIPTA_P6_FM) || \
+    defined(KRIPTA_PUNTOS) || \
     defined(KRIPTA_Q1_PSMEM) || \
     defined(KRIPTA_Q1_TEXBIL) || \
     defined(KRIPTA_R2_BRENT) || \
@@ -104,6 +106,12 @@
 #if __has_include(<kripta_kx_build.h>)
 #include <kripta_kx_build.h>
 #endif
+#endif
+
+#if !defined(KRIPTA_BASELINE)
+/* Puntos (trazos de longitud cero con remate redondo) de menos de un píxel, en todas las plataformas: su cobertura
+ * real y no un disco de un píxel atenuado, y los seguidos de la misma pintura opaca compuestos como su unión. */
+#define KRIPTA_PUNTOS 1
 #endif
 
 #if defined(KRIPTA_BASELINE)

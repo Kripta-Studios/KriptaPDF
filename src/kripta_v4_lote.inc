@@ -14,6 +14,25 @@
 #ifndef BP_V4L_INC
 #define BP_V4L_INC
 
+/* Operadores que no leen ni escriben la superficie: con ellos puede seguir pendiente el lote. `S` lo decide su
+ * propio caso. */
+static inline bool bp_op_inocuo(uint32_t op) {
+    switch (op) {
+    case BP_OP1('m'): case BP_OP1('l'): case BP_OP1('c'): case BP_OP1('v'): case BP_OP1('y'):
+    case BP_OP1('h'): case BP_OP2('r', 'e'):
+    case BP_OP1('S'):
+    case BP_OP1('q'): case BP_OP1('Q'): case BP_OP2('c', 'm'):
+    case BP_OP1('w'): case BP_OP1('J'): case BP_OP1('j'): case BP_OP1('M'): case BP_OP1('d'):
+    case BP_OP1('i'): case BP_OP2('r', 'i'): case BP_OP2('g', 's'):
+    case BP_OP1('g'): case BP_OP1('G'): case BP_OP2('r', 'g'): case BP_OP2('R', 'G'):
+    case BP_OP1('k'): case BP_OP1('K'): case BP_OP2('c', 's'): case BP_OP2('C', 'S'):
+    case BP_OP2('s', 'c'): case BP_OP2('S', 'C'): case BP_OP3('s', 'c', 'n'): case BP_OP3('S', 'C', 'N'):
+        return true;
+    default:
+        return false;
+    }
+}
+
 typedef struct bp_v4_lote {
     bp_v4_trazo *t;
     int n, cap;

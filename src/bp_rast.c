@@ -2978,7 +2978,9 @@ static void raster_aa_disk(bp_surface *surf, const uint8_t *clip_mask,
 }
 
 /* Puntos (Kripta Studios, 2026-12-21): cobertura real de los puntos de menos de un píxel. */
+#if defined(KRIPTA_PUNTOS)
 #include "kripta_puntos.inc"
+#endif
 
 static void raster_aa_box(bp_surface *surf, const uint8_t *clip_mask,
                           float *cov_buf, int cov_x0, int cov_y0, int cov_w,
@@ -3543,27 +3545,45 @@ typedef struct stroke_puntos {
     bool vacio; /* la forma no cubre nada (bp_punto_forma_de) */
     float a;
     bp_punto_forma f;
+    bp_mat ctm;
+    int line_join;
 } stroke_puntos;
 
 static void stroke_puntos_de(stroke_puntos *pt, bp_mat ctm, double line_width, double lw_px, int line_cap,
-                             float a) {
+                             int line_join, float a) {
     pt->forma = NULL;
     pt->vacio = false;
     pt->a = a;
+    pt->ctm = ctm;
+    pt->line_join = line_join;
+#if defined(KRIPTA_PUNTOS)
     if (line_cap == 1 && lw_px < 1.0) {
         pt->forma = &pt->f;
         pt->vacio = !bp_punto_forma_de(ctm, line_width, &pt->f);
     }
+#else
+    (void)line_width, (void)lw_px, (void)line_cap;
+#endif
+}
+
+/* ¿Es sub un punto? El degenerado (8.5.3.2) y, si los puntos van con su cobertura real, el que casi lo es. */
+static bool stroke_es_punto(const stroke_puntos *pt, const bp_path *path, const bp_subpath *sub) {
+    return bp_sub_degenerado(path, sub) ||
+           (pt->forma && !pt->vacio && bp_sub_casi_punto(path, sub, pt->ctm, pt->line_join));
 }
 
 /* Un punto (subcamino degenerado con remate redondo) de centro c en el dispositivo, en las filas [y0, y1). */
 static void stroke_punto(const stroke_puntos *pt, bp_surface *surf, const uint8_t *clip_mask, bp_pt c,
                          double half_w, int y0, int y1, float r, float g, float b, float eff_a, bp_blend_mode bm) {
-    if (!pt->forma) {
-        raster_aa_disk(surf, clip_mask, NULL, 0, 0, 0, c.x, c.y, half_w, y0, y1, r, g, b, eff_a, bm);
-    } else if (!pt->vacio) {
-        raster_punto(surf, clip_mask, c.x, c.y, pt->forma, y0, y1, r, g, b, pt->a, bm);
+#if defined(KRIPTA_PUNTOS)
+    if (pt->forma) {
+        if (!pt->vacio) raster_punto(surf, clip_mask, c.x, c.y, pt->forma, y0, y1, r, g, b, pt->a, bm);
+        return;
     }
+#else
+    (void)pt;
+#endif
+    raster_aa_disk(surf, clip_mask, NULL, 0, 0, 0, c.x, c.y, half_w, y0, y1, r, g, b, eff_a, bm);
 }
 
 typedef struct stroke_path_task {
@@ -3640,7 +3660,7 @@ static void *stroke_path_worker(void *arg) {
             continue;
         }
 
-        if (bp_sub_degenerado(path, sub)) { /* 8.5.3.2: solo con remate redondo, un círculo */
+        if (stroke_es_punto(t->pt, path, sub)) { /* 8.5.3.2: solo con remate redondo, un círculo */
             if (t->line_cap == 1) {
                 stroke_punto(t->pt, t->surf, t->clip_mask, dpts[0], t->half_w, t->band_y0, t->band_y1,
                              t->r, t->g, t->b, t->eff_a, t->bm);
@@ -3899,7 +3919,7 @@ void bp_rast_stroke_path(const bp_path *path, bp_mat ctm,
     punto_a *= (float)tono;
     if (eff_a <= 1e-6f) return;
     stroke_puntos pt;
-    stroke_puntos_de(&pt, ctm, line_width, lw_px, line_cap, punto_a);
+    stroke_puntos_de(&pt, ctm, line_width, lw_px, line_cap, line_join, punto_a);
 
     bp_seg *dash_segs = NULL;
     int num_dash_segs = 0;
@@ -3918,7 +3938,7 @@ void bp_rast_stroke_path(const bp_path *path, bp_mat ctm,
         bp_pt p0, p1;
         bp_mat_apply(ctm, sp0.x, sp0.y, &p0.x, &p0.y);
         bp_mat_apply(ctm, sp1.x, sp1.y, &p1.x, &p1.y);
-        if (bp_sub_degenerado(path, &path->subs[0])) {
+        if (stroke_es_punto(&pt, path, &path->subs[0])) {
             if (line_cap == 1) stroke_punto(&pt, surf, clip_mask, p0, half_w, 0, surf->h, r, g, b, eff_a, bm);
             return;
         }
@@ -4175,7 +4195,7 @@ bool bp_a70_stroke_band(const bp_path *path, bp_mat ctm,
     if (band_y1 > surf->h) band_y1 = surf->h;
     if (band_y0 >= band_y1) return true;
     stroke_puntos pt;
-    stroke_puntos_de(&pt, ctm, line_width, lw_px, line_cap, punto_a);
+    stroke_puntos_de(&pt, ctm, line_width, lw_px, line_cap, line_join, punto_a);
 
     bp_seg *dash_segs = NULL;
     int num_dash_segs = 0;
@@ -4193,7 +4213,7 @@ bool bp_a70_stroke_band(const bp_path *path, bp_mat ctm,
         bp_pt p0, p1;
         bp_mat_apply(ctm, sp0.x, sp0.y, &p0.x, &p0.y);
         bp_mat_apply(ctm, sp1.x, sp1.y, &p1.x, &p1.y);
-        if (bp_sub_degenerado(path, &path->subs[0])) {
+        if (stroke_es_punto(&pt, path, &path->subs[0])) {
             if (line_cap == 1) {
                 stroke_punto(&pt, surf, clip_mask, p0, half_w, band_y0, band_y1, r, g, b, eff_a, bm);
             }
