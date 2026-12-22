@@ -56,7 +56,6 @@
     defined(KRIPTA_K28) || \
     defined(KRIPTA_K3) || \
     defined(KRIPTA_K31) || \
-    defined(KRIPTA_K35) || \
     defined(KRIPTA_K36) || \
     defined(KRIPTA_K36_SLOTS) || \
     defined(KRIPTA_K4) || \
@@ -122,10 +121,9 @@
 #define KRIPTA_H1_IDX 1
 #define KRIPTA_FIJO_OBJSTM 1
 #define KRIPTA_OF1_LD 1
-/* Imagen gigante (gigapíxel): carriles dobles (K4) con prólogo de marcadores (K35), suma NEON (K40), ola de
+/* Imagen gigante (gigapíxel): carriles dobles (K4) con prólogo de marcadores, suma NEON (K40), ola de
  * 15/16 (K28) y tubería Deflate continua (G60) con su núcleo NEON (G63_NUCLEO) */
 #define KRIPTA_K4 1
-#define KRIPTA_K35 1
 #define KRIPTA_K40 1
 #define KRIPTA_K28 15
 #define KRIPTA_G60 1

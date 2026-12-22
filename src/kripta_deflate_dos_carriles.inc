@@ -322,11 +322,7 @@ enum {
                          * pf_k35_dual_run / pf_k35_solo_run (L.trk == 1) */
 };
 
-#ifdef KRIPTA_K35
 #define PF_K4_ST_IS_LANE(s) ((s) == PF_K4_ST_FAST || (s) == PF_K4_ST_TFAST)
-#else
-#define PF_K4_ST_IS_LANE(s) ((s) == PF_K4_ST_FAST)
-#endif
 
 /* Locales de pf_spec_and_zng_decode hechos persistentes. Los campos de L solo
  * son significativos en los estados FAST, GEN y BLKEND. */
