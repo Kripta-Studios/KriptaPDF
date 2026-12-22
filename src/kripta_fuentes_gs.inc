@@ -12,8 +12,6 @@ typedef struct bp_kf_recorte {
 } bp_kf_recorte;
 static _Thread_local bp_kf_recorte bp_kf_rec_tls;
 
-static void bp_apply_pending_clip(bp_gstate *gs, bp_path *path, int pending_clip, int w, int h, int num_threads);
-
 /* ET: aplica el recorte de texto que haya quedado pendiente. */
 static void bp_kf_fin_texto(bp_gstate *gs, bp_surface *surf, int num_threads) {
     bp_kf_recorte *r = &bp_kf_rec_tls;

@@ -21,8 +21,6 @@
  * encaja (recorte, ruta ajustada, imagen, máscara de otra ruta), se descarta lo
  * grabado y sigue la ruta de K0. Nada mira el fichero: solo la forma del contenido. */
 
-static int bp_fj_solo_ops(bp_doc *doc, bp_arena *arena, const uint8_t *d, size_t n, const bp_val *res, bool sombras);
-
 static bool bp_fj_crecer(void **p, int *cap, int n, size_t tam) {
     if (n < *cap) return true;
     int nc = *cap ? *cap * 2 : 16;

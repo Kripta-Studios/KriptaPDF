@@ -288,10 +288,6 @@ static size_t bp_inl_tam_crudo(bp_doc *doc, bp_arena *arena, const bp_val *d) {
     return total <= BP_INL_DATOS_MAX ? (size_t)total : 0;
 }
 
-static void bp_pintar_imagen(bp_doc *doc, bp_arena *arena, bp_func_cache *fc, const bp_val *resources,
-                             const bp_gstate *gs, const bp_val *xobj, bp_surface *surf, int num_threads,
-                             int depth);
-
 /* Pintura de imágenes en línea por página, en píxeles de su caja en el lienzo: 2^30 (unos 1.000 lienzos de
  * 1000 x 1000) o 64 lienzos, lo que sea más. Con máscara suave cuenta el lienzo entero (la máscara se
  * dibuja a tamaño de página para cada imagen) y cada imagen cuenta al menos BP_INL_PINTURA_MIN. Decenas de

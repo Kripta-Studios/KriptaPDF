@@ -563,14 +563,14 @@ static void bp_form_cache_soltar(bp_doc *doc, const uint8_t *rgba) {
 static uint8_t *bp_form_cache_insert(bp_doc *doc, int obj_num, int recursos, int cw, int ch, float muestras,
                                      const double bbox[4], const uint8_t *clave, int n_clave, uint8_t *rgba,
                                      bool *owns_out) {
-    if (owns_out) *owns_out = false;
+    *owns_out = false;
     if (obj_num <= 0 || recursos == BP_FORM_AJENOS) {
-        if (owns_out) *owns_out = true;
+        *owns_out = true;
         return rgba;
     }
     size_t bytes = bp_tex_bytes(cw, ch);
     if ((size_t)cw * (size_t)ch * 4u > BP_FORM_CACHE_MAX_ENTRY_BYTES) {
-        if (owns_out) *owns_out = true;
+        *owns_out = true;
         return rgba;
     }
     pthread_mutex_lock(&doc->cache_mu);
@@ -599,7 +599,7 @@ static uint8_t *bp_form_cache_insert(bp_doc *doc, int obj_num, int recursos, int
     }
     if (bytes > max_total) {
         pthread_mutex_unlock(&doc->cache_mu);
-        if (owns_out) *owns_out = true;
+        *owns_out = true;
         return rgba;
     }
     /* Se expulsan las más antiguas que nadie está leyendo; si aun así no cabe, la textura es de quien la pidió. */
@@ -615,7 +615,7 @@ static uint8_t *bp_form_cache_insert(bp_doc *doc, int obj_num, int recursos, int
         }
         if (n_libres < sobran || doc->form_cache_bytes - libres + bytes > max_total) {
             pthread_mutex_unlock(&doc->cache_mu);
-            if (owns_out) *owns_out = true;
+            *owns_out = true;
             return rgba;
         }
         for (int i = 0; i < doc->form_cache_len; i++) {
@@ -637,7 +637,7 @@ static uint8_t *bp_form_cache_insert(bp_doc *doc, int obj_num, int recursos, int
             doc->form_cache, (size_t)new_cap * sizeof(bp_form_cache_entry));
         if (!na) {
             pthread_mutex_unlock(&doc->cache_mu);
-            if (owns_out) *owns_out = true;
+            *owns_out = true;
             return rgba;
         }
         doc->form_cache = na;
@@ -2506,14 +2506,6 @@ static void bp_saltar_dict_cr(const uint8_t **pp, const uint8_t **pend, bp_conte
 #define BP_CONTENT_ARRAY_MAX_DEPTH 32
 
 static bp_op_val bp_next_token_cr_n(const uint8_t **pp, const uint8_t **pend,
-                                    bp_content_reader *cr, bp_tok_buf *tb, char op_out[32], int nivel);
-
-static bp_op_val bp_next_token_cr(const uint8_t **pp, const uint8_t **pend,
-                                    bp_content_reader *cr, bp_tok_buf *tb, char op_out[32]) {
-    return bp_next_token_cr_n(pp, pend, cr, tb, op_out, 0);
-}
-
-static bp_op_val bp_next_token_cr_n(const uint8_t **pp, const uint8_t **pend,
                                     bp_content_reader *cr, bp_tok_buf *tb, char op_out[32], int nivel) {
     bp_op_val tok;
     tok.kind = TOK_NONE;
@@ -2742,6 +2734,11 @@ retry:
     return tok;
 }
 
+static bp_op_val bp_next_token_cr(const uint8_t **pp, const uint8_t **pend,
+                                    bp_content_reader *cr, bp_tok_buf *tb, char op_out[32]) {
+    return bp_next_token_cr_n(pp, pend, cr, tb, op_out, 0);
+}
+
 static inline double bp_op_num(const bp_op_val *ops, int n_ops, int idx, double def) {
     if (idx < 0 || idx >= n_ops) return def;
     return ops[idx].kind == TOK_NUM ? ops[idx].u.num : def;
@@ -2763,7 +2760,6 @@ static bool a70_try_rects(a70_reg *r, const struct bp_rect_batch *rb, const bp_g
 static void a70_direct_begin(a70_reg *r);
 static void a70_direct_end(a70_reg *r);
 static void a70_clip_cow(a70_reg *r, bp_gstate *gs, int w, int h);
-static void a70_pix(a70_reg *r, int idx, float cr, float cg, float cb, float ca, bp_blend_mode bm);
 #endif /* A70 */
 /* ==================== Path & Paint Helpers ==================== */
 
