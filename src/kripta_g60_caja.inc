@@ -67,6 +67,7 @@ typedef struct g60_caja {
 
 /* Suma n píxeles RGB de 8 bits (n >= 0). */
 static inline void g60_sumar_rgb8(const uint8_t *p, size_t n, uint64_t *s) {
+    size_t i = 0;
 #if defined(BP_K40_NEON)
     if (n >= 16) {
         bp_k40_sum_rgb_neon(p, (int)n, &s[0], &s[1], &s[2]);
@@ -99,7 +100,7 @@ static inline void g60_sumar_rgb8(const uint8_t *p, size_t n, uint64_t *s) {
     }
 #endif
     uint64_t r = 0, g = 0, b = 0;
-    for (size_t i = 0; i < n; i++) {
+    for (; i < n; i++) {
         r += p[3 * i];
         g += p[3 * i + 1];
         b += p[3 * i + 2];
