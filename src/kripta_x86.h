@@ -3,14 +3,14 @@
  *
  * 1. Variantes elegidas al ejecutar. BP_X86_VERSION(tipo, f, (parámetros), (argumentos)), detrás de la función
  *    estática f, compila otra copia de f, con todo lo que llama, para AVX2 y FMA; BP_X86_FN(f) es la que conviene a la
- *    CPU y BP_X86_LLAMAR(f, (argumentos)) la llama (el compilador puede integrarla). Si el build ya es para AVX2 y FMA, o no es x86-64, no hay copia y BP_X86_FN(f) es f.
+ *    CPU y BP_X86_LLAMAR(f, (argumentos)) la llama (el compilador puede integrarla). Si el build ya es para AVX2 y
+ *    FMA, o no es x86-64, no hay copia y BP_X86_FN(f) es f.
  *    BP_X86_INTEGRAR, delante de una función a la que f llama a través de otra: clang solo integra en la copia las
  *    llamadas directas de f, y las demás quedarían sin FMA.
  * 2. Sumas fundidas escritas a mano. Con -ffast-math, clang y GCC funden a * b + c en una sola instrucción si la CPU
- *    de destino tiene FMA, cada uno a su manera, y el resultado cambia en el último bit: un build x86-64 genérico, uno
- *    nativo, el de arm64 con GCC y el de arm64 con clang daban píxeles distintos. En las cuentas donde ese bit llega
- *    al píxel, x86-64 y arm64 con GCC funden siempre y en el orden de clang en arm64. En lo demás (clang en arm64,
- *    otras arquitecturas), las macros son la expresión de siempre y decide el compilador. Sin FMA en la CPU, GCC llama
+ *    de destino tiene FMA, cada uno a su manera, y el resultado cambia en el último bit según la CPU y el compilador.
+ *    En las cuentas donde ese bit llega al píxel, x86-64 y arm64 con GCC funden siempre y en el orden de clang en
+ *    arm64. Con clang en arm64 y en otras arquitecturas, las macros son la expresión corriente y decide el compilador. Sin FMA en la CPU, GCC llama
  *    a libm en x86-64: más lento, pero con el mismo resultado; arm64 siempre tiene FMA. */
 #ifndef KRIPTA_X86_H
 #define KRIPTA_X86_H

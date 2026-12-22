@@ -12,20 +12,10 @@
  * que no, o el final del contenido, las pinta franja a franja (fondo, operaciones en su orden y, si es el
  * final del contenido, conversión a RGBA8 de esa franja), en el grupo persistente de V4P y con reparto
  * dinámico de franjas. Cada píxel recibe los mismos valores, las mismas composiciones en el mismo orden
- * y la misma conversión que en K0; las franjas solo reparten filas. */
+ * y la misma conversión que en K0; las franjas solo reparten filas. Cada una tiene KRIPTA_BG1_FILAS filas:
+ * con 16, y 1000 px de ancho, son 256 KiB en float RGBA. */
 #ifndef KRIPTA_BG1_H
 #define KRIPTA_BG1_H
-
-/* La lista de dibujo pinta con las funciones de fila de V4P, V4G, A70, K42 y FRANJAS. */
-#if !(defined(KRIPTA_V4P) && defined(KRIPTA_V4G) && defined(KRIPTA_A70) && defined(KRIPTA_K42) && \
-      defined(KRIPTA_FIJO_FRANJAS))
-#error "KRIPTA_B1 y KRIPTA_GU1 requieren KRIPTA_V4P, KRIPTA_V4G, KRIPTA_A70, KRIPTA_K42 y KRIPTA_FIJO_FRANJAS"
-#endif
-
-/* Filas por franja del lienzo diferido: 16 filas de 1000 px en float RGBA son 256 KiB. */
-#if KRIPTA_BG1_FILAS < 1 || KRIPTA_BG1_FILAS > 4096
-#error "KRIPTA_BG1_FILAS fuera de [1, 4096]"
-#endif
 
 /* Geometría de un trazo de V4G para pintarlo por franjas (bp_rast.c). tipo 0: K0 no pinta nada;
  * 1: recta horizontal o vertical (raster_solid_rect); 2: oblicua sin suavizar. Para el tipo 2, snap
@@ -65,7 +55,11 @@ void bp_bg1_patron_franja(bp_bg1_patron *pj, bp_surface *surf, int Y0, int Y1);
 /* Lo que ocupan las tablas del relleno (kripta_pat_area.inc) hasta que se libera. */
 size_t bp_bg1_patron_bytes(const bp_bg1_patron *pj);
 void bp_bg1_patron_liberar(bp_bg1_patron *pj);
+/* B2: prepara el periodo del relleno, si lo tiene; sus trozos se calculan al pintar las franjas. conv8 es la
+ * conversión a RGBA8 de la página. */
 void bp_b2_patron_periodo(bp_bg1_patron *pj, void (*conv8)(const float *, uint8_t *, size_t));
+/* El periodo en RGBA8 (P x Q, con fase px0, py0) si el relleno tapa con él todos los píxeles de las filas [Y0, Y1),
+ * sea lo que sea lo de debajo; si no, NULL. */
 const uint8_t *bp_b2_patron_opaco(bp_bg1_patron *pj, const bp_surface *surf, int Y0, int Y1,
                                   int *px0, int *py0, int *P, int *Q);
 

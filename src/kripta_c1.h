@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* C1 (Kripta Studios, 2026-12-19): lote diferido de recortes y rellenos
- * sólidos sobre la máscara de recorte de la página, solo con -DKRIPTA_C1 (lo fija kripta_profile.h).
+ * sólidos sobre la máscara de recorte de la página, solo con KRIPTA_C1 (kripta_profile.h).
  *
  * El lote se abre con el primer recorte (W n, W* n) de la página. Mientras está abierto, los recortes y
  * los rellenos sólidos (re f, f, F, f*) de la página se guardan en orden y se ejecutan por franjas de
