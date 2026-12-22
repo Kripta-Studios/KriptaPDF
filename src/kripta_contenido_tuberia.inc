@@ -39,7 +39,7 @@
 
 #define AO_TROZO ((size_t)1024u * 1024u)
 #define AO_VENT KRIPTA_AO_VENT
-#define AO_RESTA 2
+#define AO_RESTA 2 /* sin A70, hilos que no leen */
 /* Trozos reproducidos entre avisos a los productores parados por la ventana: media ventana en Linux, donde cada
  * despertar cuesta decenas de microsegundos; uno donde es barato (macOS), para que sigan cuanto antes. */
 #if defined(__linux__)
@@ -199,7 +199,10 @@ static int ao_un_trozo(bp_k5_ctx *k, bp_pbin_slot *s) {
 static int ao_tub_segmento(bp_k5_ctx *k, bp_doc *doc, const bp_cr_seg *sg, int num_threads) {
     if (sg->mode != BP_CR_FLATE || sg->len < AO_MIN) return 1;
     if (doc->mem_budget_bytes != 0 && doc->mem_budget_bytes < AO_MEM_MIN) return 1;
-    int h = num_threads - AO_RESTA;
+    /* Con A70 leen tantos hilos como tiene la página: leer es casi todo el trabajo (descomprimir, tokenizar y adelantar
+     * los puntos), y el coordinador y las bandas pasan dormidos la mayor parte del tiempo. Restarlos dejaba núcleos
+     * parados: con 4 hilos, dos de cuatro. Si pintar cuesta más que leer, la ventana frena a los que leen. */
+    int h = k->base.puntos.a70 ? num_threads : num_threads - AO_RESTA;
     if (h < 2) h = 2;
     if (h > G60_MAX_HILOS) h = G60_MAX_HILOS;
     ao_tub *t = (ao_tub *)calloc(1, sizeof(ao_tub));
