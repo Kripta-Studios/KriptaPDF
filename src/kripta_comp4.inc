@@ -17,14 +17,12 @@
 #define C4_FIJO(v) (v)
 #define C4_ALGUNO(m) vmaxvq_u32(m)
 #define C4_TODOS(m) vminvq_u32(m)
-/* c + a * b, c - a * b, c + n / d, a0 * b0 + a1 * b1 (la segunda, fundida) y d * inv_a + s * a (la primera) */
+/* c + a * b, c - a * b, c + n / d, d * wd + s * ws y el alfa sa + ba * (1 - sa) */
 #define C4_SUMA(c, a, b) ((c) + (a) * (b))
 #define C4_RESTA(c, a, b) ((c) - (a) * (b))
 #define C4_SUMA_COC(c, n, d) ((c) + ((n) / (d)))
-#define C4_SP2(a0, b0, a1, b1) ((a0) * (b0) + (a1) * (b1))
-#define C4_MEZCLA(d, inv_a, s, a) ((d) * (inv_a) + (s) * (a))
-/* a0 * b0 + a1 * b1 + a2 * b2; en arm64, desde a1 * b1 */
-#define C4_SP3(a0, b0, a1, b1, a2, b2) vfmaq_f32(vfmaq_f32((a1) * (b1), a0, b0), a2, b2)
+#define C4_MEZCLA(d, wd, s, ws) ((d) * (wd) + (s) * (ws))
+#define C4_ALFA(sa, ba) ((sa) + (ba) * (1.0f - (sa)))
 #define C4_LUM(r, g, b) (0.30f * (r) + 0.59f * (g) + 0.11f * (b))
 #else
 #include "kripta_neon_x86.h"
@@ -34,11 +32,12 @@
 #define C4_SUMA(c, a, b) vfmaq_f32((c), (a), (b))
 #define C4_RESTA(c, a, b) vfmaq_f32((c), -(a), (b))
 #define C4_SUMA_COC(c, n, d) vfmaq_f32((c), (n), nx_fijo(1.0f / (d)))
-#define C4_SP2(a0, b0, a1, b1) vfmaq_f32((a0) * (b0), (a1), (b1))
-#define C4_MEZCLA(d, inv_a, s, a) vfmaq_f32((s) * (a), (d), (inv_a))
-#define C4_SP3(a0, b0, a1, b1, a2, b2) vfmaq_f32(C4_SP2(a0, b0, a1, b1), (a2), (b2))
-#define C4_LUM(r, g, b) C4_SP3(vdupq_n_f32(0.30f), r, vdupq_n_f32(0.59f), g, vdupq_n_f32(0.11f), b)
+#define C4_MEZCLA(d, wd, s, ws) vfmaq_f32((s) * (ws), (d), (wd))
+#define C4_ALFA(sa, ba) nx_fijo((sa) + nx_fijo((ba) * (1.0f - (sa))))
+#define C4_LUM(r, g, b) C4_SUMA(C4_SUMA(0.30f * (r), vdupq_n_f32(0.59f), g), vdupq_n_f32(0.11f), b)
 #endif
+/* a0 * b0 + a1 * b1 + a2 * b2, desde a1 * b1 */
+#define C4_SP3(a0, b0, a1, b1, a2, b2) vfmaq_f32(vfmaq_f32((a1) * (b1), a0, b0), a2, b2)
 
 #define COMP4_INLINE static inline __attribute__((always_inline))
 
@@ -123,13 +122,13 @@ COMP4_INLINE void comp4_px(float *px, const float32x4_t s[3], float32x4_t sa, bp
     const float32x4_t ba = d.val[3];
     const uint32x4_t vacio = vcleq_f32(ba, eps); /* fondo transparente: el color y el alfa de la fuente */
     if (!C4_TODOS(vacio)) {
-        const float32x4_t ar = C4_SUMA(sa, ba, 1.0f - sa), inv_ar = C4_FIJO(1.0f / ar);
+        const float32x4_t ar = C4_ALFA(sa, ba), inv_ar = C4_FIJO(1.0f / ar);
         if (bm == BP_BM_NORMAL) {
             const uint32x4_t opaco = vcgeq_f32(ba, casi);
             const float32x4_t inv_sa = 1.0f - sa, bw = ba * (1.0f - sa);
             for (int k = 0; k < 3; k++) {
                 const float32x4_t v1 = C4_MEZCLA(d.val[k], inv_sa, s[k], sa);
-                const float32x4_t v2 = C4_SP2(d.val[k], bw, s[k], sa) * inv_ar;
+                const float32x4_t v2 = C4_MEZCLA(d.val[k], bw, s[k], sa) * inv_ar;
                 r.val[k] = vbslq_f32(opaco, v1, v2);
             }
             r.val[3] = vbslq_f32(opaco, uno, ar);

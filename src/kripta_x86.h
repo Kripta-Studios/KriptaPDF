@@ -42,8 +42,13 @@ static inline int bp_x86_v3(void) { return __builtin_cpu_supports("avx2") && __b
 /* El valor ya redondeado: el compilador no puede reasociarlo ni fundirlo con lo que sigue. */
 #if defined(__x86_64__)
 #define BP_FIJARF(x) __asm__("" : "+x"(x))
+/* El orden de clang en arm64: el producto de BP_ALFAF, que quien llama usa otra vez, sin fundir */
+#define BP_ALFAF(sa, ba) bp_fijo_f((sa) + bp_fijo_f((ba) * (1.0f - (sa))))
+#define BP_SOBREF(d, wd, s, ws) __builtin_fmaf((d), (wd), (s) * (ws))
 #else
 #define BP_FIJARF(x) __asm__("" : "+w"(x))
+#define BP_ALFAF(sa, ba) BP_SUMAF(sa, ba, 1.0f - (sa))
+#define BP_SOBREF(d, wd, s, ws) BP_SP2F(d, wd, s, ws)
 #endif
 static inline float bp_fijo_f(float x) { BP_FIJARF(x); return x; }
 #define BP_FIJOF(x) bp_fijo_f(x)
@@ -64,6 +69,7 @@ static inline float bp_fijo_f(float x) { BP_FIJARF(x); return x; }
 #define BP_SP23F(a, b, c, d, e) BP_SUMAF((a) * (b), (d) * (e), c)
 /* d * inv_a + s * a, con inv_a = 1 - a */
 #define BP_MEZCLAF(d, inv_a, s, a) BP_MASF(d, inv_a, (s) * (a))
+/* Composición sobre un fondo no opaco: BP_ALFAF, el alfa sa + ba * (1 - sa); BP_SOBREF, d * wd + s * ws */
 #else
 #define BP_FIJARF(x) ((void)0)
 #define BP_FIJOF(x) (x)
@@ -77,6 +83,8 @@ static inline float bp_fijo_f(float x) { BP_FIJARF(x); return x; }
 #define BP_AFIN(a, x, b, y, c) ((a) * (x) + (b) * (y) + (c))
 #define BP_SP23F(a, b, c, d, e) ((a) * (b) + (c) * (d) * (e))
 #define BP_MEZCLAF(d, inv_a, s, a) ((d) * (inv_a) + (s) * (a))
+#define BP_ALFAF(sa, ba) ((sa) + (ba) * (1.0f - (sa)))
+#define BP_SOBREF(d, wd, s, ws) ((d) * (wd) + (s) * (ws))
 #endif
 /* a0 * b0 + a1 * b1 (+ a2 * b2 (+ a3 * b3)) */
 #define BP_SP2F(a0, b0, a1, b1) BP_SUMAF((a0) * (b0), a1, b1)

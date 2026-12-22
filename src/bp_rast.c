@@ -674,13 +674,13 @@ static inline void composite_recto_px(float *dst, float sr, float sg, float sb,
             dst[3] = 1.0f;
             return;
         }
-        float ar = BP_SUMAF(sa, ba, 1.0f - sa);
+        float ar = BP_ALFAF(sa, ba);
         if (ar > 1e-7f) {
             float inv_ar = BP_FIJOF(1.0f / ar);
             float bw = ba * (1.0f - sa);
-            dst[0] = BP_SP2F(dst[0], bw, sr, sa) * inv_ar;
-            dst[1] = BP_SP2F(dst[1], bw, sg, sa) * inv_ar;
-            dst[2] = BP_SP2F(dst[2], bw, sb, sa) * inv_ar;
+            dst[0] = BP_SOBREF(dst[0], bw, sr, sa) * inv_ar;
+            dst[1] = BP_SOBREF(dst[1], bw, sg, sa) * inv_ar;
+            dst[2] = BP_SOBREF(dst[2], bw, sb, sa) * inv_ar;
             dst[3] = ar;
         }
         return;
@@ -694,7 +694,7 @@ static inline void composite_recto_px(float *dst, float sr, float sg, float sb,
         dst[3] = sa;
         return;
     }
-    float ar = BP_SUMAF(sa, ba, 1.0f - sa);
+    float ar = BP_ALFAF(sa, ba);
     if (ar > 1e-7f) {
         float bl_r, bl_g, bl_b;
         blend_rgb_inline(bm, dst[0], dst[1], dst[2], sr, sg, sb, &bl_r, &bl_g, &bl_b);
@@ -702,9 +702,9 @@ static inline void composite_recto_px(float *dst, float sr, float sg, float sb,
         float ws = (1.0f - ba) * sa;
         float wbl = sa * ba;
         float inv_ar = BP_FIJOF(1.0f / ar);
-        dst[0] = BP_SP3F(wb, dst[0], ws, sr, wbl, bl_r) * inv_ar;
-        dst[1] = BP_SP3F(wb, dst[1], ws, sg, wbl, bl_g) * inv_ar;
-        dst[2] = BP_SP3F(wb, dst[2], ws, sb, wbl, bl_b) * inv_ar;
+        dst[0] = BP_SUMAF(BP_SOBREF(wb, dst[0], ws, sr), wbl, bl_r) * inv_ar;
+        dst[1] = BP_SUMAF(BP_SOBREF(wb, dst[1], ws, sg), wbl, bl_g) * inv_ar;
+        dst[2] = BP_SUMAF(BP_SOBREF(wb, dst[2], ws, sb), wbl, bl_b) * inv_ar;
         dst[3] = ar;
     }
 }
