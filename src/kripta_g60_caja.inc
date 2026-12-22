@@ -147,7 +147,7 @@ static inline void g60_sumar_gris8(const uint8_t *p, size_t n, uint64_t *s) {
         __m128i a = z;
         for (; n - i >= 16; i += 16)
             a = _mm_add_epi64(a, _mm_sad_epu8(_mm_loadu_si128((const __m128i *)(const void *)(p + i)), z));
-        s[0] += (uint64_t)_mm_cvtsi128_si64(a) + (uint64_t)_mm_cvtsi128_si64(_mm_unpackhi_epi64(a, a));
+        s[0] += g60_x86_total(a);
     }
 #endif
     uint64_t r = 0;

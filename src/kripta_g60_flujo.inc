@@ -678,6 +678,18 @@ static void g60_resolver(const uint16_t *s, const uint8_t *tabla, uint8_t *d, si
     for (; k < n; k++) d[k] = tabla[s[k]];
 }
 
+/* Ocho consultas empaquetadas en una palabra. */
+static inline void g63_resolver8(const uint16_t *s, const uint8_t *tabla, uint8_t *d) {
+    uint64_t x, y;
+    memcpy(&x, s, 8);
+    memcpy(&y, s + 4, 8);
+    const uint64_t v = (uint64_t)tabla[x & 0xFFFFu] | (uint64_t)tabla[(x >> 16) & 0xFFFFu] << 8 |
+                       (uint64_t)tabla[(x >> 32) & 0xFFFFu] << 16 | (uint64_t)tabla[x >> 48] << 24 |
+                       (uint64_t)tabla[y & 0xFFFFu] << 32 | (uint64_t)tabla[(y >> 16) & 0xFFFFu] << 40 |
+                       (uint64_t)tabla[(y >> 32) & 0xFFFFu] << 48 | (uint64_t)tabla[y >> 48] << 56;
+    memcpy(d, &v, 8);
+}
+
 /* G63_MAPA (Kripta Studios, 2026-12-18): resolución por piezas con ocho consultas empaquetadas en
  * una palabra de 64 bits (idea de resolver() de Quijote 2 v2.0.0, src/inflar.c, MIT, (c) 2026
  * Damián Verde; reimplementada). En Gigapíxel el 97 % de los grupos de 8 píxeles tiene marcadores,
@@ -695,16 +707,7 @@ static void g63_resolver(const uint16_t *s, const uint8_t *tabla, uint8_t *d, si
             vst1q_u8(d + k + 16, vcombine_u8(vmovn_u16(c), vmovn_u16(e)));
             continue;
         }
-        for (size_t j = k; j < k + 32; j += 8) {
-            uint64_t x, y;
-            memcpy(&x, s + j, 8);
-            memcpy(&y, s + j + 4, 8);
-            const uint64_t v = (uint64_t)tabla[x & 0xFFFFu] | (uint64_t)tabla[(x >> 16) & 0xFFFFu] << 8 |
-                               (uint64_t)tabla[(x >> 32) & 0xFFFFu] << 16 | (uint64_t)tabla[x >> 48] << 24 |
-                               (uint64_t)tabla[y & 0xFFFFu] << 32 | (uint64_t)tabla[(y >> 16) & 0xFFFFu] << 40 |
-                               (uint64_t)tabla[(y >> 32) & 0xFFFFu] << 48 | (uint64_t)tabla[y >> 48] << 56;
-            memcpy(d + j, &v, 8);
-        }
+        for (size_t j = k; j < k + 32; j += 8) g63_resolver8(s + j, tabla, d + j);
     }
 #elif G60_X86
     const __m128i alto = _mm_set1_epi16((short)0xFF00);
@@ -719,16 +722,7 @@ static void g63_resolver(const uint16_t *s, const uint8_t *tabla, uint8_t *d, si
             _mm_storeu_si128((__m128i *)(void *)(d + k + 16), _mm_packus_epi16(c, e));
             continue;
         }
-        for (size_t j = k; j < k + 32; j += 8) {
-            uint64_t x, y;
-            memcpy(&x, s + j, 8);
-            memcpy(&y, s + j + 4, 8);
-            const uint64_t v = (uint64_t)tabla[x & 0xFFFFu] | (uint64_t)tabla[(x >> 16) & 0xFFFFu] << 8 |
-                               (uint64_t)tabla[(x >> 32) & 0xFFFFu] << 16 | (uint64_t)tabla[x >> 48] << 24 |
-                               (uint64_t)tabla[y & 0xFFFFu] << 32 | (uint64_t)tabla[(y >> 16) & 0xFFFFu] << 40 |
-                               (uint64_t)tabla[(y >> 32) & 0xFFFFu] << 48 | (uint64_t)tabla[y >> 48] << 56;
-            memcpy(d + j, &v, 8);
-        }
+        for (size_t j = k; j < k + 32; j += 8) g63_resolver8(s + j, tabla, d + j);
     }
 #endif
     for (; k < n; k++) d[k] = tabla[s[k]];
