@@ -1073,7 +1073,6 @@ typedef struct pf_chunk_state {
 
     uint8_t   prev_win_copy[PF_WIN_SIZE];
     size_t    prev_win_copy_len;
-    uint8_t  *resolve_map;
     uint64_t  global_off;
 } pf_chunk_state;
 

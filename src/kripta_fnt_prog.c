@@ -195,7 +195,6 @@ struct kfp_fuente {
     size_t t1_claro_n;
     bool t1_claro_propio;
     uint8_t *t1_priv; /* parte privada descifrada (propia) */
-    size_t t1_priv_n;
     t1_cs *t1_cs;
     t1_sub *t1_subrs;
     int t1_n_subrs;
@@ -1782,7 +1781,6 @@ static bool t1_abrir(kfp_fuente *f) {
     }
     t1_descifrar(priv, pn, 55665u);
     f->t1_priv = priv;
-    f->t1_priv_n = pn;
     if (pn < 8) return false;
     const uint8_t *q0 = priv + 4, *qe = priv + pn; /* los 4 primeros bytes son relleno aleatorio */
 

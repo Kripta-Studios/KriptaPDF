@@ -661,7 +661,6 @@ static uint8_t *bp_form_cache_insert(bp_doc *doc, int obj_num, int recursos, int
     e->usos = 1;
     memcpy(e->bbox, bbox, 4 * sizeof(double));
     e->rgba = rgba;
-    e->has_alpha = true;
     doc->form_cache_bytes += bytes;
     pthread_mutex_unlock(&doc->cache_mu);
     return rgba;

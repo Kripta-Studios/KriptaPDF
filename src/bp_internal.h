@@ -424,7 +424,6 @@ typedef struct bp_form_cache_entry {
     uint8_t *clave;            /* lo que heredó el formulario al dibujarse (kripta_herencia.inc); n_clave 0 si nada */
     int n_clave;
     uint8_t *rgba;             /* Premultiplied RGBA8 [0..255] (4x smaller than float32), con su pirámide */
-    bool has_alpha;
 } bp_form_cache_entry;
 
 /* Shading render cache entry (e.g. reused Type 5 mesh in SMask) */
