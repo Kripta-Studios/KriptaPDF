@@ -69,28 +69,7 @@ static void bp_fijo_meter(bp_doc *doc, int stm) {
     bp_objstm_slot ns;
     if (!decode_objstm(doc, stm, 0, &ns)) return;
     pthread_mutex_lock(&doc->cache_mu);
-    int max_slots = BP_OBJSTM_CACHE_SLOTS;
-    if (doc->mem_budget_bytes > 0) {
-        if (doc->mem_budget_bytes <= 48u * 1024u * 1024u) max_slots = 2;
-        else if (doc->mem_budget_bytes <= 128u * 1024u * 1024u) max_slots = 4;
-    }
-    bp_objstm_slot *hit = NULL;
-    for (int i = 0; i < max_slots; i++)
-        if (doc->objstm_cache[i].stm_obj_num == stm) { hit = &doc->objstm_cache[i]; break; }
-    if (hit) {
-        free_objstm_slot(&ns);
-    } else {
-        int evict = 0;
-        uint64_t best = UINT64_MAX;
-        for (int i = 0; i < max_slots; i++) {
-            if (doc->objstm_cache[i].stm_obj_num < 0) { evict = i; break; }
-            if (doc->objstm_cache[i].lru_tick < best) { best = doc->objstm_cache[i].lru_tick; evict = i; }
-        }
-        free_objstm_slot(&doc->objstm_cache[evict]);
-        doc->objstm_cache[evict] = ns;
-        hit = &doc->objstm_cache[evict];
-    }
-    hit->lru_tick = ++doc->objstm_tick;
+    (void)objstm_guardar(doc, stm, &ns);
     pthread_mutex_unlock(&doc->cache_mu);
 }
 static void *bp_fijo_ayudante(void *arg) {

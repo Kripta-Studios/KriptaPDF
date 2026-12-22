@@ -909,6 +909,44 @@ static bool decode_objstm(bp_doc *doc, int stm_num, int depth, bp_objstm_slot *o
     return true;
 }
 
+/* Mete *nuevo en la caché, en la ranura libre o en la menos usada, o lo suelta si otro hilo ya ha metido ese object
+ * stream. Con poca memoria se usan menos ranuras. Devuelve la ranura; se llama con cache_mu. */
+static inline __attribute__((always_inline)) bp_objstm_slot *objstm_guardar(bp_doc *doc, int stm_num, bp_objstm_slot *nuevo) {
+    int max_slots = BP_OBJSTM_CACHE_SLOTS;
+    if (doc->mem_budget_bytes > 0) {
+        if (doc->mem_budget_bytes <= 48u * 1024u * 1024u) max_slots = 2;
+        else if (doc->mem_budget_bytes <= 128u * 1024u * 1024u) max_slots = 4;
+    }
+    bp_objstm_slot *hit = NULL;
+    for (int i = 0; i < max_slots; i++) {
+        if (doc->objstm_cache[i].stm_obj_num == stm_num) {
+            hit = &doc->objstm_cache[i];
+            break;
+        }
+    }
+    if (hit) {
+        free_objstm_slot(nuevo);
+    } else {
+        int evict = 0;
+        uint64_t best_tick = UINT64_MAX;
+        for (int i = 0; i < max_slots; i++) {
+            if (doc->objstm_cache[i].stm_obj_num < 0) {
+                evict = i;
+                break;
+            }
+            if (doc->objstm_cache[i].lru_tick < best_tick) {
+                best_tick = doc->objstm_cache[i].lru_tick;
+                evict = i;
+            }
+        }
+        free_objstm_slot(&doc->objstm_cache[evict]);
+        doc->objstm_cache[evict] = *nuevo;
+        hit = &doc->objstm_cache[evict];
+    }
+    hit->lru_tick = ++doc->objstm_tick;
+    return hit;
+}
+
 static bp_val *load_from_objstm(bp_doc *doc, bp_arena *arena, int stm_num, uint32_t idx, int depth) {
     pthread_mutex_lock(&doc->cache_mu);
     bp_objstm_slot *hit = NULL;
@@ -940,39 +978,7 @@ static bp_val *load_from_objstm(bp_doc *doc, bp_arena *arena, int stm_num, uint3
     }
 
     pthread_mutex_lock(&doc->cache_mu);
-    int max_slots = BP_OBJSTM_CACHE_SLOTS;
-    if (doc->mem_budget_bytes > 0) {
-        if (doc->mem_budget_bytes <= 48u * 1024u * 1024u) max_slots = 2;
-        else if (doc->mem_budget_bytes <= 128u * 1024u * 1024u) max_slots = 4;
-    }
-    /* Re-check in case another thread inserted while unlocked */
-    for (int i = 0; i < max_slots; i++) {
-        if (doc->objstm_cache[i].stm_obj_num == stm_num) {
-            hit = &doc->objstm_cache[i];
-            break;
-        }
-    }
-    if (hit) {
-        free_objstm_slot(&new_slot);
-    } else {
-        int evict = 0;
-        uint64_t best_tick = UINT64_MAX;
-        for (int i = 0; i < max_slots; i++) {
-            if (doc->objstm_cache[i].stm_obj_num < 0) {
-                evict = i;
-                break;
-            }
-            if (doc->objstm_cache[i].lru_tick < best_tick) {
-                best_tick = doc->objstm_cache[i].lru_tick;
-                evict = i;
-            }
-        }
-        free_objstm_slot(&doc->objstm_cache[evict]);
-        doc->objstm_cache[evict] = new_slot;
-        hit = &doc->objstm_cache[evict];
-    }
-
-    hit->lru_tick = ++doc->objstm_tick;
+    hit = objstm_guardar(doc, stm_num, &new_slot);
     if (idx >= (uint32_t)hit->n_objs) {
         pthread_mutex_unlock(&doc->cache_mu);
         return NULL;
@@ -1267,6 +1273,17 @@ static inline bool xref_is_seen(const xref_state *st, int obj_num) {
 
 static inline void xref_mark_seen(xref_state *st, int obj_num) {
     st->seen[obj_num >> 3] |= (uint8_t)(1u << (obj_num & 7));
+}
+
+/* Guarda una entrada salvo que otra sección más nueva ya la haya dado; con allow_override_free, también encima de una
+ * libre. false: sin memoria. */
+static inline __attribute__((always_inline)) bool xref_guardar_entrada(bp_doc *doc, xref_state *st, int obj_num, uint64_t type, uint64_t f2,
+                                        uint64_t f3, bool allow_override_free) {
+    if (!xref_is_seen(st, obj_num) || (allow_override_free && bp_xref_get(doc, obj_num) == 0)) {
+        xref_mark_seen(st, obj_num);
+        if (!bp_xref_set(doc, st, obj_num, type, f2, f3)) return false;
+    }
+    return true;
 }
 
 static void xref_mark_range_seen(xref_state *st, int first, int count) {
@@ -1973,12 +1990,9 @@ static bool parse_xref_stream(bp_doc *doc, xref_state *st, size_t off, int64_t *
                             uint64_t type = (w1 == 0) ? 1 : read_be_uint(ep, w1);
                             uint64_t f2 = (w2 == 0) ? 0 : read_be_uint(ep + w1, w2);
                             uint64_t f3 = (w3 == 0) ? 0 : read_be_uint(ep + w1 + w2, w3);
-                            if (!xref_is_seen(st, obj_num) || (allow_override_free && bp_xref_get(doc, obj_num) == 0)) {
-                                xref_mark_seen(st, obj_num);
-                                if (!bp_xref_set(doc, st, obj_num, type, f2, f3)) {
-                                    stream_ok = false;
-                                    break;
-                                }
+                            if (!xref_guardar_entrada(doc, st, obj_num, type, f2, f3, allow_override_free)) {
+                                stream_ok = false;
+                                break;
                             }
                         }
                     }
@@ -2173,12 +2187,9 @@ static bool parse_xref_stream(bp_doc *doc, xref_state *st, size_t off, int64_t *
                                     uint64_t type = (w1 == 0) ? 1 : read_be_uint(ep, w1);
                                     uint64_t f2 = (w2 == 0) ? 0 : read_be_uint(ep + w1, w2);
                                     uint64_t f3 = (w3 == 0) ? 0 : read_be_uint(ep + w1 + w2, w3);
-                                    if (!xref_is_seen(st, obj_num) || (allow_override_free && bp_xref_get(doc, obj_num) == 0)) {
-                                        xref_mark_seen(st, obj_num);
-                                        if (!bp_xref_set(doc, st, obj_num, type, f2, f3)) {
-                                            stream_ok = false;
-                                            break;
-                                        }
+                                    if (!xref_guardar_entrada(doc, st, obj_num, type, f2, f3, allow_override_free)) {
+                                        stream_ok = false;
+                                        break;
                                     }
                                 }
                             }
@@ -2280,15 +2291,12 @@ static bool parse_xref_stream(bp_doc *doc, xref_state *st, size_t off, int64_t *
             dpos += stride;
 
             int obj_num = (int)(first + i);
-            if (!xref_is_seen(st, obj_num) || (allow_override_free && bp_xref_get(doc, obj_num) == 0)) {
-                xref_mark_seen(st, obj_num);
-                if (!bp_xref_set(doc, st, obj_num, type, f2, f3)) {
-                    free(dec);
-                    if (pairs_heap) free(pairs);
-                    bp_arena_free(&tmp);
-                    set_err(err_buf, err_cap, "Out of memory");
-                    return false;
-                }
+            if (!xref_guardar_entrada(doc, st, obj_num, type, f2, f3, allow_override_free)) {
+                free(dec);
+                if (pairs_heap) free(pairs);
+                bp_arena_free(&tmp);
+                set_err(err_buf, err_cap, "Out of memory");
+                return false;
             }
         }
     }
