@@ -665,7 +665,6 @@ static void bp_caja_formulario(bp_doc *doc, bp_arena *arena, const bp_val *form_
 /* FRANJAS (Kripta Studios, 2026-12-19): textura de formulario por franjas; ver src/kripta_fijo_franjas.inc. Grabación de
  * composiciones: hijos directos del contenido que se graba (profundidad depth) y su máscara suave. */
 #define BP_FJ_FILAS 16
-#define BP_FJ_MIN_PX 262144u
 typedef struct bp_fj_op {
     bp_surface tex;
     bool own_f, own_u8, ident, c_check;
@@ -981,9 +980,8 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
 #if defined(KRIPTA_FIJO_FRANJAS)
     /* FRANJAS: la misma textura u8 que el bloque de abajo, por franjas y sin superficie float completa;
      * NULL si el contenido no es solo q Q cm gs Do de formularios o algo no encaja: entonces, K0. */
-    if (!cached_u8 && allow_cache && obj_num > 0 && num_threads >= 2 &&
-        (size_t)cw * (size_t)ch * 4u <= BP_FORM_CACHE_MAX_ENTRY_BYTES &&
-        (size_t)cw * (size_t)ch >= (size_t)BP_FJ_MIN_PX) {
+    if (!cached_u8 && allow_cache && obj_num > 0 &&
+        (size_t)cw * (size_t)ch * 4u <= BP_FORM_CACHE_MAX_ENTRY_BYTES) {
         bp_mat fj_base = {
             (double)cw / bw, 0.0,
             0.0, -(double)ch / bh,
@@ -1235,7 +1233,9 @@ static float *bp_render_smask_lum_g(bp_doc *doc, bp_arena *arena, bp_func_cache 
 #if defined(KRIPTA_P6_FM)
                     }
 #endif
-                } else if (npx > 256u * 256u) {
+                } else if (npx > 256u * 256u || surf->muestras > 0.0f) {
+                    /* En la página y pequeña, por la caché de formularios: el siguiente objeto con la misma máscara
+                     * la reutiliza. La textura de un formulario se dibuja una vez: directa, sin cuantizar a u8. */
                     const bp_val *fres = bp_dict_get_resolved(doc, arena, fdict, "Resources");
                     if (!fres || fres->type != BP_VAL_DICT) fres = parent_res;
                     size_t flen = 0;
