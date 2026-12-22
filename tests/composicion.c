@@ -3,6 +3,8 @@
  * (src/kripta_q1_tex.inc). Incluye bp_rast.c. Sale con 0 si todo va bien.
  *  1. comp4_px deja los mismos bits que composite_straight_px en cada modo de fusión que admite (en Luminosity en
  *     arm64, a menos de 1e-4), con colores, alfas y fondos al azar y en los bordes de cada rama.
+ *     En arm64, tramo4 deja los mismos bits que el camino de un píxel de raster_aa_segment, que con un búfer de
+ *     cobertura da la del tramo: tramos cortos al azar, con recorte y sin él, dentro y en los bordes de la superficie.
  *  2. bp_tex_piramide: cada texel es la media redondeada de los 2 x 2 del nivel anterior (los de fuera, cero).
  *  3. q1t_muestra: la suma de los cuatro vecinos por sus pesos de 8 bits, dentro, en los bordes y fuera. */
 #include "bp_rast.c"
@@ -50,6 +52,42 @@ static int probar_modo(bp_blend_mode bm) {
     return malos;
 }
 BP_X86_VERSION(int, probar_modo, (bp_blend_mode bm), (bm))
+
+#if defined(__aarch64__) /* tramo4 */
+enum { TW = 19, TH = 13 };
+
+static double azar_d(double a, double b) { return a + (b - a) * (double)azar() / 4294967296.0; }
+
+/* Devuelve los tramos que tramo4 pinta distinto; en *pintados, los que ha aceptado. */
+static int probar_tramos(int *pintados) {
+    static float a[TW * TH * 4], b[TW * TH * 4], cob[TW * TH];
+    static uint8_t rec[TW * TH];
+    bp_surface sa = {TW, TH, a, false, NULL, 0.0f}, sb = {TW, TH, b, false, NULL, 0.0f};
+    int malos = 0;
+    for (int n = 0; n < 300000; n++) {
+        for (int i = 0; i < TW * TH; i++) rec[i] = (azar() & 7u) != 0;
+        for (int i = 0; i < TW * TH * 4; i++) a[i] = (i & 3) == 3 && (n & 1) ? 1.0f : valor();
+        memcpy(b, a, sizeof(a));
+        memset(cob, 0, sizeof(cob));
+        const bp_pt p0 = {azar_d(-1.0, TW + 1.0), azar_d(-1.0, TH + 1.0)};
+        const bp_pt p1 = {p0.x + azar_d(-1.5, 1.5), p0.y + azar_d(-4.0, 4.0) * azar_d(0.0, 1.0)};
+        const double dx = p1.x - p0.x, dy = p1.y - p0.y, len2 = dx * dx + dy * dy, medio = azar_d(0.5, 1.0);
+        if (fabs(dx) < 1e-6 || fabs(dy) < 1e-6) continue;
+        const double len = sqrt(len2), inv = 1.0 / len;
+        const float r = valor(), g = valor(), bl = valor(), alfa = valor();
+        const uint8_t *m = n & 2 ? rec : NULL;
+        const int y0 = n & 4 ? 5 : 0, y1 = n & 8 ? 9 : TH;
+        if (!tramo4(&sa, m, p0, p1, dx * inv, dy * inv, len, medio, y0, y1, r, g, bl, alfa)) continue;
+        ++*pintados;
+        raster_aa_segment(&sb, m, cob, 0, 0, TW, p0, p1, medio, false, 0, y0, y1, r, g, bl, alfa, BP_BM_NORMAL);
+        for (int i = 0; i < TW * TH; i++) {
+            if (cob[i] > 0.0f) composite_straight_px(&b[4 * i], r, g, bl, alfa * cob[i], BP_BM_NORMAL);
+        }
+        malos += memcmp(a, b, sizeof(a)) != 0;
+    }
+    return malos;
+}
+#endif /* tramo4 */
 
 enum { LADO = 37, ALTO = 21 };
 
@@ -110,6 +148,12 @@ int main(void) {
         printf("modo %d: %d de 200000 bloques distintos\n", bm, malos);
         fallos += malos;
     }
+#if defined(__aarch64__) /* tramo4 */
+    int pintados = 0;
+    const int tramos = probar_tramos(&pintados);
+    printf("tramos: %d distintos de %d\n", tramos, pintados);
+    fallos += tramos + (pintados < 100000);
+#endif /* tramo4 */
     static uint8_t t[LADO * ALTO * 8];
     for (int i = 0; i < LADO * ALTO * 4; i++) t[i] = (uint8_t)azar();
     const int piramide = probar_piramide(t), muestras = probar_muestras(t);

@@ -126,10 +126,13 @@ COMP4_INLINE void comp4_px(float *px, const float32x4_t s[3], float32x4_t sa, bp
     float32x4x4_t d = vld4q_f32(px), r = d;
     const float32x4_t ba = d.val[3];
     const uint32x4_t vacio = vcleq_f32(ba, eps); /* fondo transparente: el color y el alfa de la fuente */
-    if (!C4_TODOS(vacio)) {
+    const uint32x4_t opaco = vcgeq_f32(ba, casi);
+    if (bm == BP_BM_NORMAL && C4_TODOS(opaco)) { /* lo corriente en una página: sin la división */
+        for (int k = 0; k < 3; k++) r.val[k] = vfmaq_f32(s[k] * sa, d.val[k], 1.0f - sa);
+        r.val[3] = uno;
+    } else if (!C4_TODOS(vacio)) {
         const float32x4_t ar = C4_ALFA(sa, ba), inv_ar = C4_FIJO(1.0f / ar);
         if (bm == BP_BM_NORMAL) {
-            const uint32x4_t opaco = vcgeq_f32(ba, casi);
             const float32x4_t inv_sa = 1.0f - sa, bw = ba * (1.0f - sa);
             for (int k = 0; k < 3; k++) {
                 const float32x4_t v1 = C4_MEZCLA(d.val[k], inv_sa, s[k], sa);

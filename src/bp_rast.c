@@ -764,6 +764,12 @@ void bp_composite_pixel(bp_surface *surf, int idx, float sr, float sg, float sb,
 #if defined(KRIPTA_Q1_TEXBIL) && (defined(__aarch64__) || (defined(__x86_64__) && defined(__GNUC__)))
 #include "kripta_comp4.inc" /* define KRIPTA_COMP4 */
 #endif
+#if defined(KRIPTA_Q1_TEXBIL) && defined(__aarch64__)
+#include "kripta_tramo4.inc"
+#define BP_TRAMO4(...) tramo4(__VA_ARGS__)
+#else
+#define BP_TRAMO4(...) false
+#endif
 
 typedef struct comp_surf_task {
     bp_surface *dst;
@@ -3351,6 +3357,12 @@ static void raster_aa_segment(bp_surface *surf, const uint8_t *clip_mask,
                 }
             }
         }
+        return;
+    }
+
+    /* El tramo corto de un contorno: las mismas cuentas, de cuatro en cuatro píxeles. */
+    if (line_cap == 0 && !fino && !cov_buf && !surf->premul && bm == BP_BM_NORMAL &&
+        BP_TRAMO4(surf, clip_mask, p0, p1, ux, uy, len, half_w, band_y0, band_y1, r, g, b, eff_a)) {
         return;
     }
 
