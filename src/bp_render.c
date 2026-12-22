@@ -400,15 +400,15 @@ static int bp_tex_lado(double dim, int tope) {
     return b > tope ? tope : b;
 }
 
-static uint8_t *bp_form_cache_lookup(bp_doc *doc, int obj_num, int cw, int ch, float muestras,
-                                     double bbox_out[4], bool *piramide) {
+/* La textura guardada, en uso hasta bp_form_cache_soltar, o NULL. */
+static uint8_t *bp_form_cache_lookup(bp_doc *doc, int obj_num, int cw, int ch, float muestras, double bbox_out[4]) {
     if (obj_num <= 0) return NULL;
     pthread_mutex_lock(&doc->cache_mu);
     for (int i = 0; i < doc->form_cache_len; i++) {
         bp_form_cache_entry *e = &doc->form_cache[i];
         if (e->obj_num == obj_num && e->w == cw && e->h == ch && e->muestras == muestras) {
             memcpy(bbox_out, e->bbox, 4 * sizeof(double));
-            if (piramide) *piramide = e->piramide;
+            e->usos++;
             uint8_t *rgba = e->rgba;
             pthread_mutex_unlock(&doc->cache_mu);
             return rgba;
@@ -420,18 +420,31 @@ static uint8_t *bp_form_cache_lookup(bp_doc *doc, int obj_num, int cw, int ch, f
 
 #define BP_FORM_CACHE_MAX_ENTRY_BYTES (4u * 1024u * 1024u)
 #define BP_FORM_CACHE_MAX_TOTAL_BYTES (32u * 1024u * 1024u)
+#define BP_FORM_CACHE_ENTRADAS 512 /* se busca una a una */
 /* Muestras por píxel de la página, en cada eje, con que se dibuja la textura de un formulario. */
 #define BP_FORM_MUESTRAS 2.0
 
-/* rgba: textura de bp_tex_bytes(cw, ch, piramide). */
-static uint8_t *bp_form_cache_insert(bp_doc *doc, int obj_num, int cw, int ch, float muestras, bool piramide,
+static void bp_form_cache_soltar(bp_doc *doc, const uint8_t *rgba) {
+    pthread_mutex_lock(&doc->cache_mu);
+    for (int i = doc->form_cache_len - 1; i >= 0; i--) {
+        if (doc->form_cache[i].rgba == rgba) {
+            doc->form_cache[i].usos--;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&doc->cache_mu);
+}
+
+/* Guarda rgba (de bp_tex_bytes(cw, ch)) y la devuelve en uso, como bp_form_cache_lookup (o la que otro hilo guardó
+ * antes); si no se guarda, con *owns_out a true: es del llamador. */
+static uint8_t *bp_form_cache_insert(bp_doc *doc, int obj_num, int cw, int ch, float muestras,
                                      const double bbox[4], uint8_t *rgba, bool *owns_out) {
     if (owns_out) *owns_out = false;
     if (obj_num <= 0) {
         if (owns_out) *owns_out = true;
         return rgba;
     }
-    size_t bytes = bp_tex_bytes(cw, ch, piramide);
+    size_t bytes = bp_tex_bytes(cw, ch);
     if ((size_t)cw * (size_t)ch * 4u > BP_FORM_CACHE_MAX_ENTRY_BYTES) {
         if (owns_out) *owns_out = true;
         return rgba;
@@ -442,6 +455,7 @@ static uint8_t *bp_form_cache_insert(bp_doc *doc, int obj_num, int cw, int ch, f
         bp_form_cache_entry *e = &doc->form_cache[i];
         if (e->obj_num == obj_num && e->w == cw && e->h == ch && e->muestras == muestras) {
             uint8_t *existing = e->rgba;
+            e->usos++;
             pthread_mutex_unlock(&doc->cache_mu);
             free(rgba);
             return existing;
@@ -462,24 +476,33 @@ static uint8_t *bp_form_cache_insert(bp_doc *doc, int obj_num, int cw, int ch, f
         if (owns_out) *owns_out = true;
         return rgba;
     }
-#if defined(KRIPTA_B1) || defined(KRIPTA_GU1)
-    /* LD1: mientras la lista de dibujo guarda composiciones que leen texturas de la caché, nada se expulsa: la
-     * textura nueva se queda fuera de la caché (de quien la pidió, como si no cupiera). */
-    if (doc->form_cache_len > 0 && doc->form_cache_bytes + bytes > max_total &&
-        __atomic_load_n(&doc->form_cache_pins, __ATOMIC_RELAXED) != 0) {
-        pthread_mutex_unlock(&doc->cache_mu);
-        if (owns_out) *owns_out = true;
-        return rgba;
-    }
-#endif
-    /* FIFO eviction so form cache stays strictly within budget */
-    while (doc->form_cache_len > 0 && doc->form_cache_bytes + bytes > max_total) {
-        size_t ev_b = bp_tex_bytes(doc->form_cache[0].w, doc->form_cache[0].h, doc->form_cache[0].piramide);
-        free(doc->form_cache[0].rgba);
-        doc->form_cache_bytes = (doc->form_cache_bytes > ev_b) ? (doc->form_cache_bytes - ev_b) : 0u;
-        memmove(&doc->form_cache[0], &doc->form_cache[1],
-                (size_t)(doc->form_cache_len - 1) * sizeof(bp_form_cache_entry));
-        doc->form_cache_len--;
+    /* Se expulsan las más antiguas que nadie está leyendo; si aun así no cabe, la textura es de quien la pidió. */
+    int sobran = doc->form_cache_len + 1 - BP_FORM_CACHE_ENTRADAS;
+    if (sobran > 0 || doc->form_cache_bytes + bytes > max_total) {
+        size_t libres = 0;
+        int n_libres = 0, quedan = 0;
+        for (int i = 0; i < doc->form_cache_len; i++) {
+            const bp_form_cache_entry *e = &doc->form_cache[i];
+            if (e->usos > 0) continue;
+            libres += bp_tex_bytes(e->w, e->h);
+            n_libres++;
+        }
+        if (n_libres < sobran || doc->form_cache_bytes - libres + bytes > max_total) {
+            pthread_mutex_unlock(&doc->cache_mu);
+            if (owns_out) *owns_out = true;
+            return rgba;
+        }
+        for (int i = 0; i < doc->form_cache_len; i++) {
+            bp_form_cache_entry *e = &doc->form_cache[i];
+            if (e->usos == 0 && (sobran > 0 || doc->form_cache_bytes + bytes > max_total)) {
+                doc->form_cache_bytes -= bp_tex_bytes(e->w, e->h);
+                free(e->rgba);
+                sobran--;
+            } else {
+                doc->form_cache[quedan++] = *e;
+            }
+        }
+        doc->form_cache_len = quedan;
     }
     if (doc->form_cache_len >= doc->form_cache_cap) {
         int new_cap = doc->form_cache_cap ? doc->form_cache_cap * 2 : 64;
@@ -498,7 +521,7 @@ static uint8_t *bp_form_cache_insert(bp_doc *doc, int obj_num, int cw, int ch, f
     e->w = cw;
     e->h = ch;
     e->muestras = muestras;
-    e->piramide = piramide;
+    e->usos = 1;
     memcpy(e->bbox, bbox, 4 * sizeof(double));
     e->rgba = rgba;
     e->has_alpha = true;
@@ -669,8 +692,7 @@ static void bp_caja_formulario(bp_doc *doc, bp_arena *arena, const bp_val *form_
 #define BP_FJ_FLOATS 9u /* por píxel de una tesela: su superficie, la de la máscara y la luminancia */
 typedef struct bp_fj_op {
     bp_surface tex;
-    bool own_f, own_u8, ident, c_check;
-    int c_obj;
+    bool own_f, own_u8, ident; /* own_u8 false: tex.rgba8_direct es de la caché, en uso hasta bp_fj_op_liberar */
     bp_mat s2d;
     float alpha;
     bp_blend_mode bm;
@@ -718,15 +740,14 @@ static bool bp_fj_sin_pixeles(const bp_surface *surf, bool grabable, int motivo)
     return true;
 }
 static void bp_fj_grabar(bp_doc *doc, bp_fj_rec *R, int cw, int ch, float *temp_f32, bool is_premul,
-                         uint8_t *cached_u8, bool owns_u8, bool piramide, bool is_identity, bp_mat src_to_dst,
-                         const float *eff_lum, float alpha, bp_blend_mode bm, int obj_num);
+                         uint8_t *cached_u8, bool owns_u8, bool is_identity, bp_mat src_to_dst,
+                         const float *eff_lum, float alpha, bp_blend_mode bm);
 static float *bp_fj_mascara(bp_doc *doc, bp_arena *arena, bp_func_cache *fc, bp_fj_rec *R,
                             const bp_val *smask_dict, const bp_val *g_stm, const bp_val *parent_res,
                             bp_mat smask_ctm, const uint8_t *clip_mask, int nb, bool is_alpha, bool has_bc,
                             const float bc_rgb[3], const bp_surface *surf, int num_threads, int depth);
 static uint8_t *bp_fj_franjas(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, const bp_val *form_res,
-                              bp_mat f_base, int cw, int ch, float muestras, bool piramide, int num_threads,
-                              int depth);
+                              bp_mat f_base, int cw, int ch, float muestras, int num_threads, int depth);
 static void bp_fj_sombra(bp_doc *doc, bp_arena *arena, bp_fj_rec *R, const bp_val *sh_dict, int sh_type, bp_mat ctm,
                          const bp_val *smask_dict, const uint8_t *clip_mask, float alpha, bp_blend_mode bm);
 static float *bp_fj_mascara_alineada(bp_doc *doc, bp_arena *arena, bp_func_cache *fc, bp_fj_rec *R,
@@ -774,6 +795,23 @@ static int bp_grupo_modo(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, c
 static bool bp_grupo_pintar(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, const bp_val *form_res,
                             bp_mat form_ctm, const double caja[4], double sx0, double sy0, double sx1, double sy1,
                             const float *eff_lum, float alpha, bp_blend_mode bm, bp_surface *surf, int num_threads, int depth, int modo);
+
+/* Formularios dibujados directos por el intérprete de este hilo en la página en curso (los vacía el contenido de
+ * profundidad 0). Lleno, los nuevos cuentan como dibujados. */
+#define BP_FORM_DIRECTOS 256
+static _Thread_local int bp_form_directos[BP_FORM_DIRECTOS];
+static _Thread_local int bp_form_n_directos;
+
+static bool bp_form_ya_directo(int obj_num) {
+    for (int i = 0; i < bp_form_n_directos; i++) {
+        if (bp_form_directos[i] == obj_num) return true;
+    }
+    return bp_form_n_directos == BP_FORM_DIRECTOS;
+}
+
+static void bp_form_marcar_directo(int obj_num) {
+    if (!bp_form_ya_directo(obj_num)) bp_form_directos[bp_form_n_directos++] = obj_num;
+}
 
 static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val *form_stm,
                                       const bp_val *parent_res, bp_mat ctm,
@@ -865,15 +903,18 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
     }
     /* La textura lleva al menos BP_FORM_MUESTRAS muestras por píxel de la página en cada eje: sobre la página se
      * sobremuestrea; sobre la textura de otro formulario, que ya las tiene, basta un texel por píxel suyo. Si así no
-     * cabe en el tramo de la caché, se dibuja directo, a la densidad de la superficie y sin remuestrear. Un
-     * formulario del tamaño de la superficie se guarda a su tamaño, sin remuestreo que pedir; si la superficie es la
-     * página, se dibuja directo: una textura de 8 bits la redondearía dos veces. */
+     * cabe en el tramo de la caché, se dibuja directo, a la densidad de la superficie y sin remuestrear; también si es
+     * del tamaño de la página, que una textura de 8 bits redondearía dos veces. Eso, la primera vez en la página: las
+     * siguientes, por una textura con las muestras que quepan (en una cadena de formularios así, cada nivel puede
+     * dibujar varias veces el siguiente, y sin textura el trabajo crece en exponencial). */
+    const int obj_num = form_stm->u.stream.obj_num;
     const bool del_tamano = fabs(edge_w - (double)surf->w) <= 1.5 && fabs(edge_h - (double)surf->h) <= 1.5;
     const double dens = surf->muestras > 0.0f ? (double)surf->muestras : 1.0;
     const double sobre = dens < BP_FORM_MUESTRAS && !del_tamano ? BP_FORM_MUESTRAS / dens : 1.0;
-    bool exceeds_cache_tier = (edge_w * sobre > cache_tier_max || edge_h * sobre > cache_tier_max);
-    bool is_full_identity = del_tamano && (size_t)surf->w * (size_t)surf->h <= 512u * 512u;
-    if ((exceeds_cache_tier && !is_full_identity) || (del_tamano && !(surf->muestras > 0.0f)) ||
+    const double mayor = fmax(edge_w, edge_h);
+    const bool is_full_identity = del_tamano && (size_t)surf->w * (size_t)surf->h <= 512u * 512u;
+    const bool conviene_directo = mayor * sobre > cache_tier_max || (del_tamano && !(surf->muestras > 0.0f));
+    if ((mayor > cache_tier_max && !is_full_identity) || (conviene_directo && !bp_form_ya_directo(obj_num)) ||
         edge_w > (double)max_dim + 1.5 || edge_h > (double)max_dim + 1.5 ||
         tight_crop_to_surf) {
         int ix0 = (int)floor(bp_clampd(sx0, -2.0, surf->w + 2.0)) - 1;
@@ -906,13 +947,14 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
             size_t sz = (size_t)tw * (size_t)th * 4u;
             float *tmp_rgba = (float *)calloc(sz, sizeof(float));
             if (tmp_rgba) {
-                bp_surface tmp = {tw, th, tmp_rgba, false, NULL, false, surf->muestras};
+                bp_surface tmp = {tw, th, tmp_rgba, false, NULL, surf->muestras};
                 bp_mat sub_ctm = form_ctm;
                 sub_ctm.e -= (double)ix0;
                 sub_ctm.f -= (double)iy0;
                 size_t flen = 0;
                 uint8_t *fdata = bp_decode_stream(doc, arena, form_stm, &flen);
                 if (fdata && flen > 0) {
+                    bp_form_marcar_directo(obj_num);
                     bp_exec_content_stream(doc, arena, fdata, flen, form_res,
                                            sub_ctm, &tmp, num_threads, depth + 1);
                 }
@@ -972,12 +1014,8 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
 
     /* Lo que ven los hijos (y la clave de la caché): con BP_FORM_MUESTRAS o más, ya no se sobremuestrea. */
     const float muestras = mtex >= BP_FORM_MUESTRAS ? (float)BP_FORM_MUESTRAS : (float)mtex;
-    /* La pirámide, si esta colocación la pide (huella de 4 texels o más, bp_tex_reduccion) o si la textura es
-     * pequeña: cuesta poco, y la caché sirve las de 64 a formas de cualquier tamaño por debajo. */
-    bool piramide = fmax((double)cw / edge_w, (double)ch / edge_h) >= 4.0 || (size_t)cw * (size_t)ch <= 128u * 128u;
-    int obj_num = form_stm->u.stream.obj_num;
     double cached_bbox[4] = {bx0, by0, bx1, by1};
-    uint8_t *cached_u8 = bp_form_cache_lookup(doc, obj_num, cw, ch, muestras, cached_bbox, &piramide);
+    uint8_t *cached_u8 = bp_form_cache_lookup(doc, obj_num, cw, ch, muestras, cached_bbox);
     float *temp_f32 = NULL;
     bool owns_u8 = false;
     bool is_premul = true;
@@ -992,11 +1030,11 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
             0.0, -(double)ch / bh,
             -bx0 * (double)cw / bw, by1 * (double)ch / bh
         };
-        uint8_t *fj_u8 = bp_fj_franjas(doc, arena, form_stm, form_res, fj_base, cw, ch, muestras, piramide,
+        uint8_t *fj_u8 = bp_fj_franjas(doc, arena, form_stm, form_res, fj_base, cw, ch, muestras,
                                        num_threads, depth + 1);
         if (fj_u8) {
             double fj_bbox[4] = {bx0, by0, bx1, by1};
-            cached_u8 = bp_form_cache_insert(doc, obj_num, cw, ch, muestras, piramide, fj_bbox, fj_u8, &owns_u8);
+            cached_u8 = bp_form_cache_insert(doc, obj_num, cw, ch, muestras, fj_bbox, fj_u8, &owns_u8);
         }
     }
 #endif
@@ -1007,7 +1045,7 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
             free(combined_lum);
             return;
         }
-        bp_surface fsurf = {cw, ch, frgba, false, NULL, false, muestras};
+        bp_surface fsurf = {cw, ch, frgba, false, NULL, muestras};
         bp_mat f_base = {
             (double)cw / bw, 0.0,
             0.0, -(double)ch / bh,
@@ -1025,7 +1063,7 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
         size_t u8_bytes = fpx * 4u;
         bool will_try_cache = (allow_cache && obj_num > 0 && u8_bytes <= BP_FORM_CACHE_MAX_ENTRY_BYTES);
         if (will_try_cache) {
-            uint8_t *u8 = (uint8_t *)malloc(bp_tex_bytes(cw, ch, piramide));
+            uint8_t *u8 = (uint8_t *)malloc(bp_tex_bytes(cw, ch));
             if (u8) {
 #if defined(KRIPTA_P6_FM)
                 /* Ronda 2: sitio de P6_FM; con su bit de BP_P6_FM_MASCARA a 0, bucle de K0. */
@@ -1048,8 +1086,8 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
                 }
 #endif
                 free(frgba);
-                if (piramide) bp_tex_piramide(u8, cw, ch);
-                cached_u8 = bp_form_cache_insert(doc, obj_num, cw, ch, muestras, piramide, bbox_arr, u8, &owns_u8);
+                if (bp_tex_con_piramide(cw, ch)) bp_tex_piramide(u8, cw, ch);
+                cached_u8 = bp_form_cache_insert(doc, obj_num, cw, ch, muestras, bbox_arr, u8, &owns_u8);
             } else {
                 temp_f32 = frgba;
                 is_premul = false;
@@ -1075,13 +1113,13 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
 
 #if defined(KRIPTA_FIJO_FRANJAS)
     if (BP_FJ_HAY() && bp_fj_r && bp_fj_r->depth == depth) { /* FRANJAS: se graba la composición (y se queda la textura) */
-        bp_fj_grabar(doc, bp_fj_r, cw, ch, temp_f32, is_premul, cached_u8, owns_u8, cached_u8 && piramide,
-                     is_identity, src_to_dst, eff_lum, alpha, bm, obj_num);
+        bp_fj_grabar(doc, bp_fj_r, cw, ch, temp_f32, is_premul, cached_u8, owns_u8, is_identity, src_to_dst,
+                     eff_lum, alpha, bm);
         free(combined_lum);
         return;
     }
 #endif
-    bp_surface cached_surf = {cw, ch, temp_f32, is_premul, cached_u8, cached_u8 && piramide, 0.0f};
+    bp_surface cached_surf = {cw, ch, temp_f32, is_premul, cached_u8, 0.0f};
     if (clip_mask) {
         /* bp_composite_surface_affine solo recorre la caja de las esquinas transformadas con un píxel de
          * margen; aquí, con tres, por si su redondeo difiere del de este cálculo. */
@@ -1106,6 +1144,7 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
     }
 
     if (owns_u8) free(cached_u8);
+    else if (cached_u8) bp_form_cache_soltar(doc, cached_u8);
     free(temp_f32);
     free(combined_lum);
 }
@@ -1213,10 +1252,13 @@ static float *bp_render_smask_lum_g(bp_doc *doc, bp_arena *arena, bp_func_cache 
                 fabs(s2d.b) < 1e-4 && fabs(s2d.c) < 1e-4 &&
                 fabs(s2d.e) < 1e-2 && fabs(s2d.f) < 1e-2) {
                 double cb[4];
-                uint8_t *cached = bp_form_cache_lookup(doc, g_stm->u.stream.obj_num, w, h, surf->muestras, cb, NULL);
+                uint8_t *cached = bp_form_cache_lookup(doc, g_stm->u.stream.obj_num, w, h, surf->muestras, cb);
                 if (cached) {
                     lum = (float *)malloc(npx * sizeof(float));
-                    if (!lum) return NULL;
+                    if (!lum) {
+                        bp_form_cache_soltar(doc, cached);
+                        return NULL;
+                    }
 #if defined(KRIPTA_P6_FM)
                     /* Ronda 2: sitio de P6_FM; con su bit de BP_P6_FM_MASCARA a 0, bucle de K0. */
                     if (is_alpha ? BP_P6_FM(2) : BP_P6_FM(3)) {
@@ -1238,6 +1280,7 @@ static float *bp_render_smask_lum_g(bp_doc *doc, bp_arena *arena, bp_func_cache 
 #if defined(KRIPTA_P6_FM)
                     }
 #endif
+                    bp_form_cache_soltar(doc, cached);
                 } else if (npx > 256u * 256u || surf->muestras > 0.0f) {
                     /* En la página y pequeña, por la caché de formularios: el siguiente objeto con la misma máscara
                      * la reutiliza. La textura de un formulario se dibuja una vez: directa, sin cuantizar a u8. */
@@ -1335,7 +1378,7 @@ static float *bp_render_smask_lum_g(bp_doc *doc, bp_arena *arena, bp_func_cache 
                     if (!lum && !tight_sm) {
                         float *mrgba = (float *)calloc(npx * 4u, sizeof(float));
                         if (!mrgba) { free(fdata); return NULL; }
-                        bp_surface msurf = {w, h, mrgba, false, NULL, false, surf->muestras};
+                        bp_surface msurf = {w, h, mrgba, false, NULL, surf->muestras};
                         if (fdata && flen > 0) {
                             bp_exec_content_stream(doc, arena, fdata, flen, fres,
                                                    form_ctm, &msurf, num_threads, depth + 2);
@@ -1411,7 +1454,7 @@ static float *bp_render_smask_lum_g(bp_doc *doc, bp_arena *arena, bp_func_cache 
             bool cb_en_cg = bp_caja_dentro(cb, cg); /* si una caja contiene a la otra, basta con prepararla */
             if (!cb_en_cg) bp_caja_poner(mrgba, bpx, w, cb, fondo);
             if (cb_en_cg || !bp_caja_dentro(cg, cb)) bp_caja_poner(mrgba, bpx, w, cg, fondo);
-            bp_surface msurf = {w, bh, mrgba, false, NULL, false, surf->muestras};
+            bp_surface msurf = {w, bh, mrgba, false, NULL, surf->muestras};
             bp_render_form_xobject_ex(doc, arena, g_stm, parent_res, bctm,
                                       NULL, NULL, 1.0f, BP_BM_NORMAL, &msurf, num_threads, depth + 1,
                                       bpx <= 256u * 256u);
@@ -1579,7 +1622,7 @@ static void bp_render_shading(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
             size_t npx = (size_t)surf->w * (size_t)surf->h;
             float *srgba = (float *)calloc(npx * 4u, sizeof(float));
             if (!srgba) { free(lum); return; }
-            bp_surface ts = {surf->w, surf->h, srgba, false, NULL, false, surf->muestras};
+            bp_surface ts = {surf->w, surf->h, srgba, false, NULL, surf->muestras};
             bp_render_shading_type5(doc, arena, sh_val, ctm, NULL, 1.0f, BP_BM_NORMAL, &ts, num_threads);
             if (obj_num > 0 && !tight_mem) {
                 cached = bp_sh_cache_insert(doc, obj_num, surf->w, surf->h, ctm, srgba);
@@ -1588,7 +1631,7 @@ static void bp_render_shading(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
                 owns = true;
             }
         }
-        bp_surface ts = {surf->w, surf->h, cached, false, NULL, false, surf->muestras};
+        bp_surface ts = {surf->w, surf->h, cached, false, NULL, surf->muestras};
         bp_composite_surface(surf, &ts, lum, alpha, bm, num_threads);
         free(lum);
         if (owns) free(cached);
@@ -1601,7 +1644,7 @@ static void bp_render_shading(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
             size_t npx = (size_t)surf->w * (size_t)surf->h;
             float *srgba = (float *)calloc(npx * 4u, sizeof(float));
             if (!srgba) return;
-            bp_surface ts = {surf->w, surf->h, srgba, false, NULL, false, surf->muestras};
+            bp_surface ts = {surf->w, surf->h, srgba, false, NULL, surf->muestras};
             bp_render_shading_mesh(doc, arena, sh_val, ctm, NULL, 1.0f, BP_BM_NORMAL, &ts);
             float *lum = bp_render_smask_lum(doc, arena, fc, smask_dict, resources,
                                              smask_ctm, clip_mask, surf, toda, num_threads, depth);
@@ -1618,7 +1661,7 @@ static void bp_render_shading(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
         size_t npx = (size_t)surf->w * (size_t)surf->h;
         float *srgba = (float *)calloc(npx * 4u, sizeof(float));
         if (!srgba) return;
-        bp_surface ts = {surf->w, surf->h, srgba, false, NULL, false, surf->muestras};
+        bp_surface ts = {surf->w, surf->h, srgba, false, NULL, surf->muestras};
         if (sh_type == 1) {
             bp_render_shading_type1(doc, arena, sh_dict, ctm, NULL, surf->w, surf->h,
                                     1.0f, BP_BM_NORMAL, &ts, num_threads);
@@ -2657,7 +2700,7 @@ static bool bp_patron_con_fondo(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
     size_t npx = (size_t)surf->w * (size_t)surf->h;
     float *trgba = (float *)calloc(npx * 4u, sizeof(float));
     if (!trgba) return true;
-    bp_surface ts = {surf->w, surf->h, trgba, false, NULL, false, surf->muestras};
+    bp_surface ts = {surf->w, surf->h, trgba, false, NULL, surf->muestras};
     double bb[4];
     if (bp_read_rect(doc, arena, bp_dict_get_resolved(doc, arena, sh_dict, "BBox"), bb)) {
         bp_path caja;
@@ -2795,7 +2838,7 @@ static void bp_paint_fill(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_fun
         bp_caja_ruta(path, gs->ctm, surf->w, surf->h, caja);
         static const float transparente[4] = {0.0f, 0.0f, 0.0f, 0.0f};
         bp_caja_poner(srgba, npx, surf->w, caja, transparente);
-        bp_surface ts = {surf->w, surf->h, srgba, false, NULL, false, surf->muestras};
+        bp_surface ts = {surf->w, surf->h, srgba, false, NULL, surf->muestras};
         bp_rast_fill_path(path, gs->ctm, even_odd,
                           gs->fill_rgb[0], gs->fill_rgb[1], gs->fill_rgb[2], 1.0f,
                           BP_BM_NORMAL, gs->clip_mask, &ts, num_threads);
@@ -2832,7 +2875,7 @@ static void bp_paint_stroke(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
         size_t npx = (size_t)surf->w * (size_t)surf->h;
         float *srgba = (float *)calloc(npx * 4u, sizeof(float));
         if (!srgba) return;
-        bp_surface ts = {surf->w, surf->h, srgba, false, NULL, false, surf->muestras};
+        bp_surface ts = {surf->w, surf->h, srgba, false, NULL, surf->muestras};
         bp_rast_stroke_path(path, gs->ctm,
                             gs->line_width, gs->line_cap, gs->line_join, gs->miter_limit,
                             gs->dash_arr, gs->dash_len, gs->dash_phase,
@@ -3005,7 +3048,7 @@ static void bp_pintar_imagen(bp_doc *doc, bp_arena *arena, bp_func_cache *fc, co
         size_t npx = (size_t)surf->w * (size_t)surf->h;
         float *irgba = (float *)calloc(npx * 4u, sizeof(float));
         if (irgba) {
-            bp_surface isurf = {surf->w, surf->h, irgba, false, NULL, false, surf->muestras};
+            bp_surface isurf = {surf->w, surf->h, irgba, false, NULL, surf->muestras};
             bp_render_image_xobject_fill(doc, arena, xobj, gs->ctm, 1.0f, BP_BM_NORMAL, &isurf, num_threads,
                                          gs->fill_rgb);
             const int toda[4] = {0, 0, surf->w, surf->h};
@@ -3919,6 +3962,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
     if (!doc || !surf || !surf->rgba) return -1;
     if (depth >= 48) return 0;
     if (!cr && (!stream_data || stream_len == 0)) return 0;
+    if (depth == 0) bp_form_n_directos = 0;
 
     bp_gstate gs_stack[BP_MAX_GSTATE];
     int gs_top = 0;
@@ -7507,7 +7551,7 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
                         rgba_out[i * 4u + 2u] = bg8[2];
                         rgba_out[i * 4u + 3u] = bg8[3];
                     }
-                    bp_surface dsurf = {wpx, hpx, NULL, false, rgba_out, false, 0.0f};
+                    bp_surface dsurf = {wpx, hpx, NULL, false, rgba_out, 0.0f};
                     if (bp_render_image_xobject(doc, &arena, xobj, im_ctm, 1.0f, BP_BM_NORMAL, &dsurf, num_threads) == 0) {
                         free(sdata);
                         free(stm_heap);
@@ -7568,7 +7612,7 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
             }
             bp_mat band_ctm = base_ctm;
             band_ctm.f -= (double)y0;
-            bp_surface bsurf = {wpx, bh, rgba_f, false, NULL, false, 0.0f};
+            bp_surface bsurf = {wpx, bh, rgba_f, false, NULL, 0.0f};
             bp_arena band_arena;
             bp_arena_init(&band_arena, 16 * 1024);
             if (use_stream_cr) {
@@ -7629,7 +7673,7 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
     }
 #endif
 
-    bp_surface surf = {wpx, hpx, rgba_f, false, NULL, false, 0.0f};
+    bp_surface surf = {wpx, hpx, rgba_f, false, NULL, 0.0f};
 #if defined(KRIPTA_B1) || defined(KRIPTA_GU1)
     bg1ld.surf = &surf;
     bp_bg1_ld = bg1_on ? &bg1ld : NULL;
@@ -8253,13 +8297,13 @@ static int bp_fj_pagina(bp_doc *doc, int page_idx, int wpx, int hpx, const bp_re
     bp_fj_rec *prev = bp_fj_r;
     bp_fj_r = &R;
     __atomic_add_fetch(&bp_fj_activos, 1, __ATOMIC_RELAXED);
-    bp_surface fs = {wpx, hpx, bp_fj_nada, false, NULL, false, 0.0f};
+    bp_surface fs = {wpx, hpx, bp_fj_nada, false, NULL, 0.0f};
     bp_exec_content_stream_impl(doc, &arena, NULL, data, len, page.resources, base_ctm, &fs, num_threads, 0);
     bp_fj_r = prev;
     __atomic_sub_fetch(&bp_fj_activos, 1, __ATOMIC_RELAXED);
     free(data);
-    bool hecho = R.ok && bp_fj_pagina_franjas(doc, &R, wpx, hpx, num_threads, bg, rgba_out, bp_fj_conv_filas);
-    bp_fj_rec_liberar(&R);
+    bool hecho = R.ok && bp_fj_pagina_franjas(&R, wpx, hpx, num_threads, bg, rgba_out, bp_fj_conv_filas);
+    bp_fj_rec_liberar(doc, &R);
     bp_arena_free(&arena);
     return hecho ? 0 : 1;
 }

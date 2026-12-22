@@ -427,7 +427,6 @@ typedef struct bp_surface {
     float *rgba;               /* Straight RGBA float [0..1], 4 floats per pixel (or premultiplied during group compositing) */
     bool premul;
     uint8_t *rgba8_direct;     /* Optional direct-to-RGBA8888 output (zero float surface for giant images on tiny RAM) */
-    bool piramide;             /* textura u8: rgba8_direct lleva detrás su pirámide de reducción (bp_tex_piramide) */
     float muestras;            /* muestras por píxel de la página en cada eje (0 equivale a 1) */
 } bp_surface;
 
@@ -457,9 +456,11 @@ bool bp_recorte_de_caja(const double caja[4], bp_mat m, bp_recorte *r);
 void bp_recorte_columnas(const bp_recorte *r, int y0, int y1, int *x0, int *x1);
 void bp_recorte_filas(bp_surface *s, const bp_recorte *r, int x0, int x1, int y0, int y1);
 
-/* Texturas u8 premultiplicadas con pirámide de reducción: el nivel l + 1 mide ceil(w_l / 2) × ceil(h_l / 2) y
- * cada texel es la media de los 2 × 2 del nivel l que cubre (los de fuera de la textura, transparentes). */
-size_t bp_tex_bytes(int w, int h, bool piramide);
+/* Las texturas u8 premultiplicadas de los formularios (bp_surface sin rgba y con premul) llevan detrás, si son pequeñas
+ * (bp_tex_con_piramide), su pirámide de reducción: el nivel l + 1 mide ceil(w_l / 2) × ceil(h_l / 2) y cada texel es la
+ * media de los 2 × 2 del nivel l que cubre (los de fuera de la textura, transparentes). */
+static inline bool bp_tex_con_piramide(int w, int h) { return (size_t)w * (size_t)h <= 128u * 128u; }
+size_t bp_tex_bytes(int w, int h);
 void bp_tex_piramide(uint8_t *tex, int w, int h);
 
 /* Form XObject render cache entry */
@@ -467,7 +468,7 @@ typedef struct bp_form_cache_entry {
     int obj_num;
     int w, h;
     float muestras;            /* las de la superficie del formulario (parte de la clave: lo que ven sus hijos) */
-    bool piramide;             /* rgba lleva detrás su pirámide (bp_tex_piramide) */
+    int usos;                  /* quién la está leyendo (bp_form_cache_soltar); con alguno no se expulsa */
     double bbox[4];
     uint8_t *rgba;             /* Premultiplied RGBA8 [0..255] (4x smaller than float32), con su pirámide */
     bool has_alpha;
@@ -516,9 +517,6 @@ struct bp_doc {
     int form_cache_len;
     int form_cache_cap;
     size_t form_cache_bytes;
-#if defined(KRIPTA_B1) || defined(KRIPTA_GU1)
-    int form_cache_pins;       /* LD1 (atómico): composiciones guardadas que leen texturas de la caché */
-#endif
 
     bp_shading_cache_entry *sh_cache;
     int sh_cache_len;

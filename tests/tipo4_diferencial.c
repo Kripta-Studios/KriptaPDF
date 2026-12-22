@@ -573,7 +573,7 @@ static void prueba_programa(int num) {
         bp_mat ctm = {1.0, 0.0, 0.0, -1.0, 0.0, (double)LADO};
         if (s_ref && s_mot && sh) {
             for (int i = 0; i < LADO * LADO * 4; i++) s_ref[i] = 1.0f;
-            bp_surface sr = {LADO, LADO, s_ref, false, NULL, false, 0.0f};
+            bp_surface sr = {LADO, LADO, s_ref, false, NULL, 0.0f};
             sh_type1_ctx c;
             memset(&c, 0, sizeof(c));
             c.surf = &sr;
@@ -589,7 +589,7 @@ static void prueba_programa(int num) {
                 for (int px = 0; px < LADO; px++) render_sh1_scalar_pixel(&c, py, px, true, true, NSAL);
             for (int hilos = 1; hilos <= 4; hilos += 3) {
                 for (int i = 0; i < LADO * LADO * 4; i++) s_mot[i] = 1.0f;
-                bp_surface sm = {LADO, LADO, s_mot, false, NULL, false, 0.0f};
+                bp_surface sm = {LADO, LADO, s_mot, false, NULL, 0.0f};
                 int rc = bp_render_shading_type1(doc, &ar, sh, ctm, NULL, 0, 0, 1.0f, BP_BM_NORMAL, &sm, hilos);
                 int ruta = hilos == 1 ? R_PINTA1 : R_PINTA4;
                 probados[ruta]++;

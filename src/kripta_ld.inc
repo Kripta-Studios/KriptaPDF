@@ -4,8 +4,7 @@
  * Kret-PDF-Engine v0.1.0 (no0bie). src/bp_render.c lo incluye justo antes de kripta_bg1_tub.inc.
  *
  * Cada operación guarda los argumentos con los que K0 la pintaría en ese momento (copias de los rectángulos;
- * texturas de la caché fijadas con doc->form_cache_pins para que nada las expulse hasta
- * pintarlas). kripta_bg1_tub.inc las pinta con las mismas funciones de fila que K0. */
+ * texturas de la caché en uso, que nadie expulsa hasta pintarlas). kripta_bg1_tub.inc las pinta con las mismas funciones de fila que K0. */
 /* El lote de rectángulos que bp_k42_run pintaría con estos argumentos (relleno o trazo, sin recorte). */
 static bool bp_ld_meter_rects(bp_bg1_lienzo *ld, const bp_rect_batch *rb, const uint8_t *clip_mask, bool trazo,
                               float half_w, float r, float g, float b, float alpha) {
@@ -67,9 +66,8 @@ static void bp_bg1_item_liberar(bp_bg1_lienzo *ld, bp_bg1_item *it) {
     case BP_LD_RELLENO: bp_ld_relleno_liberar(it->u.relleno); break;
     case BP_LD_RECTS: free(it->u.rects.rects); break;
     case BP_LD_FORMULARIO:
-        bp_fj_rec_liberar(it->u.formulario);
+        bp_fj_rec_liberar(ld->doc, it->u.formulario);
         free(it->u.formulario);
-        __atomic_sub_fetch(&ld->doc->form_cache_pins, 1, __ATOMIC_RELAXED);
         break;
     case BP_LD_GRUPO: bp_ld_hijo_liberar(it->u.grupo.hijo); break;
     case BP_LD_SUPERFICIE: free(it->u.superficie.rgba); break;
@@ -97,7 +95,7 @@ static bool bp_ld_capturar_grupo(bp_fj_rec *R, bp_doc *doc, bp_arena *arena, con
         free(c);
         return false;
     }
-    c->superficie_hijo = (bp_surface){tw, th, rgba, false, NULL, false, padre->surf->muestras};
+    c->superficie_hijo = (bp_surface){tw, th, rgba, false, NULL, padre->surf->muestras};
     c->surf = &c->superficie_hijo;
     c->num_threads = num_threads;
     c->pendiente = true;
@@ -111,6 +109,7 @@ static bool bp_ld_capturar_grupo(bp_fj_rec *R, bp_doc *doc, bp_arena *arena, con
     size_t flen = 0;
     uint8_t *fdata = bp_decode_stream(doc, arena, form_stm, &flen);
     if (fdata && flen > 0) {
+        bp_form_marcar_directo(form_stm->u.stream.obj_num);
         bp_bg1_lienzo *ld_antes = bp_bg1_ld;
         bp_bg1_ld = c;
         bp_exec_content_stream(doc, arena, fdata, flen, form_res, sub_ctm, c->surf, num_threads, depth + 1);
@@ -146,7 +145,7 @@ static bool bp_ld_capturar_grupo(bp_fj_rec *R, bp_doc *doc, bp_arena *arena, con
 }
 
 /* Do de un formulario con el lienzo pendiente (bp_exec_cold_op). Se graba con FRANJAS lo que haría K0: si son
- * composiciones de texturas, con su máscara suave o sin ella, van a la lista (con sus texturas fijadas); si el
+ * composiciones de texturas, con su máscara suave o sin ella, van a la lista (con sus texturas en uso); si el
  * formulario va por la ruta ajustada, bp_ld_capturar_grupo lo ha convertido en un lienzo hijo (solo sin máscara). true si ha quedado guardado o K0
  * no pintaría nada; false: el llamador vacía el lienzo y sigue la ruta de K0. */
 static bool bp_ld_meter_formulario(bp_bg1_lienzo *ld, bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
@@ -164,8 +163,7 @@ static bool bp_ld_meter_formulario(bp_bg1_lienzo *ld, bp_doc *doc, bp_arena *are
     bp_fj_r = R;
     bp_bg1_ld = NULL;
     __atomic_add_fetch(&bp_fj_activos, 1, __ATOMIC_RELAXED);
-    __atomic_add_fetch(&doc->form_cache_pins, 1, __ATOMIC_RELAXED); /* nada se expulsa mientras se graba */
-    bp_surface fs = {ld->surf->w, ld->surf->h, bp_fj_nada, false, NULL, false, ld->surf->muestras};
+    bp_surface fs = {ld->surf->w, ld->surf->h, bp_fj_nada, false, NULL, ld->surf->muestras};
     float *lum = NULL; /* la ficha de la máscara grabada (bp_fj_mascara) */
     if (gs->smask_dict) {
         const int toda[4] = {0, 0, fs.w, fs.h};
@@ -199,7 +197,7 @@ static bool bp_ld_meter_formulario(bp_bg1_lienzo *ld, bp_doc *doc, bp_arena *are
         } else {
             bp_bg1_item *it = bp_bg1_hueco(ld);
             if (it && bp_ld_cabe(ld, propias)) {
-                it->tipo = BP_LD_FORMULARIO; /* se queda la fijación */
+                it->tipo = BP_LD_FORMULARIO;
                 it->u.formulario = R;
                 it->y0 = INT_MAX;
                 it->y1 = 0;
@@ -212,8 +210,7 @@ static bool bp_ld_meter_formulario(bp_bg1_lienzo *ld, bp_doc *doc, bp_arena *are
             }
         }
     }
-    __atomic_sub_fetch(&doc->form_cache_pins, 1, __ATOMIC_RELAXED);
-    bp_fj_rec_liberar(R);
+    bp_fj_rec_liberar(doc, R);
     free(R);
     return hecho;
 }

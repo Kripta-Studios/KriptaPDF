@@ -1,0 +1,136 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Prueba de los Form XObject y los grupos de transparencia (Kripta Studios; ISO 32000-1, 8.10 y 11.6.6). Páginas de
+ * 700 x 700 puntos dibujadas a 700 píxeles:
+ *  1. Un contenido envuelto en un formulario del tamaño de la página da los mismos bytes que sin envolver.
+ *  2. Un formulario grande y girado se recorta a su /BBox, no a la caja que la rodea.
+ *  3. Formularios de unos pocos píxeles, con fusión y máscara suave, dentro de otro grande.
+ *  4. Cadenas de 20 formularios donde cada uno dibuja seis veces el siguiente, a su tamaño, algo menor o girado, y una
+ *     máscara suave que se usa a sí misma: terminan (sin guardar las texturas serían 6^20 dibujos).
+ * Todas, iguales con 1 y con 8 hilos. Sale con 0 si todo va bien. */
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "kret_pdf_engine.h"
+
+enum { LADO = 700, OBJETOS = 64, NIVELES = 20 };
+
+typedef struct pdf {
+    char b[65536];
+    size_t n, off[OBJETOS];
+    int k; /* objetos escritos: el siguiente es el k + 1 */
+} pdf;
+
+static int fallos = 0;
+#define COMPROBAR(c, ...) do { if (!(c)) { fprintf(stderr, "FALLO: " __VA_ARGS__); fputc('\n', stderr); fallos++; } } while (0)
+
+static void pon(pdf *p, const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    p->n += (size_t)vsnprintf(p->b + p->n, sizeof(p->b) - p->n, fmt, ap);
+    va_end(ap);
+}
+
+static void flujo(pdf *p, const char *dic, const char *contenido) {
+    p->off[p->k++] = p->n;
+    pon(p, "%d 0 obj\n<< %s /Length %zu >>\nstream\n%s\nendstream\nendobj\n", p->k, dic, strlen(contenido), contenido);
+}
+
+/* Catálogo, páginas y página (1 a 3) y su contenido (4); los formularios van detrás, desde el 5. */
+static void empezar(pdf *p, const char *recursos, const char *contenido) {
+    memset(p, 0, sizeof(*p));
+    pon(p, "%%PDF-1.4\n");
+    p->off[p->k++] = p->n;
+    pon(p, "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+    p->off[p->k++] = p->n;
+    pon(p, "2 0 obj\n<< /Type /Pages /Count 1 /Kids [3 0 R] >>\nendobj\n");
+    p->off[p->k++] = p->n;
+    pon(p, "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] /Resources << %s >> /Contents 4 0 R >>\nendobj\n",
+        LADO, LADO, recursos);
+    flujo(p, "", contenido);
+}
+
+static void dibujar(pdf *p, int hilos, uint8_t *px, const char *que) {
+    char err[256] = "";
+    bp_doc *d = bp_open_memory((const uint8_t *)p->b, p->n, err, sizeof(err));
+    COMPROBAR(d != NULL, "%s: bp_open_memory: %s", que, err);
+    if (!d) return;
+    bp_render_opts o;
+    memset(&o, 0, sizeof(o));
+    o.num_threads = hilos;
+    COMPROBAR(bp_render_page(d, 0, LADO, LADO, &o, px) == 0, "%s: bp_render_page con %d hilos", que, hilos);
+    bp_close(d);
+}
+
+/* Cierra el PDF y lo dibuja en a, con 1 y con 8 hilos. */
+static void probar(pdf *p, uint8_t *a, const char *que) {
+    static uint8_t b[LADO * LADO * 4];
+    size_t xref = p->n;
+    pon(p, "xref\n0 %d\n0000000000 65535 f \n", p->k + 1);
+    for (int i = 0; i < p->k; i++) pon(p, "%010zu 00000 n \n", p->off[i]);
+    pon(p, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%zu\n%%%%EOF\n", p->k + 1, xref);
+    dibujar(p, 1, a, que);
+    dibujar(p, 8, b, que);
+    COMPROBAR(memcmp(a, b, sizeof(b)) == 0, "%s: distinto con 1 y con 8 hilos", que);
+}
+
+#define FORMULARIO "/Type /XObject /Subtype /Form "
+#define GRUPO FORMULARIO "/Group << /S /Transparency >> "
+#define ESTADOS "/ExtGState << /G0 << /ca 0.75 /BM /Multiply >> /G1 << /ca 0.8 /BM /Luminosity >> /G2 << /BM /Difference" \
+                " /SMask << /S /Luminosity /G 6 0 R >> >> >> "
+
+int main(void) {
+    static pdf p;
+    static uint8_t a[LADO * LADO * 4], b[LADO * LADO * 4];
+
+    static const char dibujo[] = "0.13 0.57 0.91 rg 40 40 500 300 re f 0.3 w [7 3] 0 d 0.7 0.1 0.33 RG 0 0 m 700 611 l S"
+                                 " 0.4 0.2 0.6 rg 100 200 m 650 340 l 300 690 l f";
+    empezar(&p, "", dibujo);
+    probar(&p, a, "contenido suelto");
+    empezar(&p, "/XObject << /F 5 0 R >>", "/F Do");
+    flujo(&p, FORMULARIO "/BBox [0 0 700 700]", dibujo);
+    probar(&p, b, "contenido envuelto");
+    COMPROBAR(memcmp(a, b, sizeof(a)) == 0, "envuelto en un formulario, el dibujo cambia");
+
+    /* El cuadrado de lado 450 girado 45 grados: su centro es rojo; la esquina de la caja que lo rodea, blanca. */
+    empezar(&p, "/XObject << /F 5 0 R >>", "0.70711 0.70711 -0.70711 0.70711 350 32 cm /F Do");
+    flujo(&p, GRUPO "/BBox [0 0 450 450] /Resources << >>", "1 0 0 rg -900 -900 2700 2700 re f");
+    probar(&p, a, "girado");
+    const uint8_t *dentro = a + (350 * LADO + 350) * 4, *fuera = a + (60 * LADO + 60) * 4;
+    COMPROBAR(dentro[0] == 255 && dentro[1] == 0 && dentro[2] == 0, "girado: falta el dibujo");
+    COMPROBAR(fuera[0] == 255 && fuera[1] == 255 && fuera[2] == 255, "girado: pinta fuera de su /BBox");
+
+    empezar(&p, "/XObject << /F 7 0 R >>", "q 0.6 0 0 0.6 20 30 cm /F Do Q 0.2 0.05 -0.05 0.2 480 480 cm /F Do");
+    flujo(&p, GRUPO "/BBox [0 0 700 700] /Resources << >>",
+          "0 0.5 0 rg 90 80 500 400 re f 0.4 w 1 0 0 RG 0 0 m 700 700 l 100 690 l S");
+    flujo(&p, GRUPO "/BBox [0 0 700 700] /Resources << /Shading << /S << /ShadingType 3 /ColorSpace /DeviceGray"
+          " /Coords [350 350 0 350 350 360] /Extend [true true] /Function << /FunctionType 2 /Domain [0 1] /C0 [1] /C1 [0]"
+          " /N 1.5 >> >> >> >>", "/S sh");
+    flujo(&p, GRUPO "/BBox [0 0 700 700] /Resources << /XObject << /H 5 0 R >> " ESTADOS ">>",
+          "q /G0 gs 0.03 0 0 0.03 100 100 cm /H Do Q q /G1 gs 0.05 0.01 -0.01 0.05 200 300 cm /H Do Q"
+          " q /G2 gs 0.021 0 0 0.033 400 300 cm /H Do Q q /G2 gs 0.7 0 0 0.7 100 100 cm /H Do Q");
+    probar(&p, a, "hojas pequeñas");
+
+    static const char *const pasos[] = {"1 0 0 1 0 0", "0.98 0 0 0.98 3 3", "0.97 0.1 -0.1 0.97 9 5"};
+    for (int i = 0; i < 3; i++) {
+        char res[512], cont[512] = "";
+        for (int j = 0; j < 6; j++) {
+            size_t n = strlen(cont);
+            snprintf(cont + n, sizeof(cont) - n, "q /G%d gs %s cm /F Do Q ", j % 3, pasos[i]);
+        }
+        empezar(&p, "/XObject << /F 26 0 R >>", "0 0 1 rg 5 5 9 9 re f 0.99 0 0 0.99 1 1 cm /F Do");
+        flujo(&p, GRUPO "/BBox [0 0 700 700] /Resources << >>", "0.2 0.6 0.3 rg 90 80 500 400 re f");
+        /* la máscara de /G2 se dibuja con /G2 */
+        flujo(&p, GRUPO "/BBox [0 0 700 700] /Resources << /XObject << /H 5 0 R >> " ESTADOS ">>", "/G2 gs /H Do 0.7 g /H Do");
+        for (int k = 0; k < NIVELES; k++) {
+            snprintf(res, sizeof(res), GRUPO "/BBox [0 0 700 700] /Resources << /XObject << /F %d 0 R >> " ESTADOS ">>",
+                     k ? 6 + k : 5);
+            flujo(&p, res, cont);
+        }
+        probar(&p, a, "cadena");
+    }
+    printf("formularios: %s\n", fallos ? "FALLA" : "ok");
+    return fallos ? 1 : 0;
+}

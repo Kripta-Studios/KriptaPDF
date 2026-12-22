@@ -913,7 +913,7 @@ void bp_composite_surface_caja(bp_surface *dst, const bp_surface *src, const int
     /* src visto desde (x0, y0) con su mismo paso de fila: el trabajador lee src->w como paso. */
     size_t ini = (size_t)y0 * (size_t)src->w + (size_t)x0;
     bp_surface vista = {src->w, y1 - y0, src->rgba ? src->rgba + ini * 4u : NULL, src->premul,
-                        src->rgba ? NULL : src->rgba8_direct + ini * 4u, false, 0.0f};
+                        src->rgba ? NULL : src->rgba8_direct + ini * 4u, 0.0f};
     comp_surf_lanzar(dst, &vista, x0, y0, x1 - x0, y1 - y0, smask_lum, group_alpha, bm, num_threads);
 }
 
@@ -1042,10 +1042,11 @@ static inline void fetch_premul_tap(const bp_surface *src, int x, int y, float o
 /* ---- Texturas que llegan reducidas ----
  * Si a un píxel del destino le corresponde más de un texel, una sola muestra bilineal pierde lo que cae entre una
  * muestra y la siguiente. Entonces el píxel promedia nx × ny muestras bilineales repartidas por su huella, leídas
- * en la textura o, si la huella pasa de 4 texels y la textura la lleva, en un nivel de su pirámide. */
+ * en la textura o, si la huella pasa de 4 texels, en un nivel de su pirámide. Solo la llevan las pequeñas: las demás
+ * se eligen con menos de 4 texels por píxel (bp_tex_lado). */
 
-size_t bp_tex_bytes(int w, int h, bool piramide) {
-    if (!piramide) return (size_t)w * (size_t)h * 4u;
+size_t bp_tex_bytes(int w, int h) {
+    if (!bp_tex_con_piramide(w, h)) return (size_t)w * (size_t)h * 4u;
     size_t n = 0;
     for (;;) {
         n += (size_t)w * (size_t)h * 4u;
@@ -1111,7 +1112,7 @@ static bp_reduccion bp_tex_reduccion(const bp_surface *dst, const bp_surface *sr
     double rx = hypot(m.a, m.b), ry = hypot(m.c, m.d);
     if (!(dst->muestras > 1.0f)) return q;
     if (!(rx > 1.0 || ry > 1.0) || !(rx < 1e9 && ry < 1e9)) return q;
-    if (src->piramide && !src->rgba && src->rgba8_direct && src->premul) {
+    if (!src->rgba && src->premul && bp_tex_con_piramide(src->w, src->h)) {
         int w = src->w, h = src->h;
         while ((w > 1 || h > 1) && fmax(rx, ry) >= 4.0) {
             w = (w + 1) / 2;
