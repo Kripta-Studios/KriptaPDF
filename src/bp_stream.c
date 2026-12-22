@@ -1,11 +1,11 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 #include "kripta_profile.h" /* KX: perfil por host (Kripta Studios, 2026-12-18) */
-/* Contribucion de optimizacion de Kripta Studios, 2026-12-18 (K25): con -DKRIPTA_K25
- * la imagen gigante single_row_accum autoriza subtramos de CONSUME alineados a fila. */
-/* Contribucion de optimizacion de Kripta Studios, 2026-12-18 (K40): con -DKRIPTA_K40,
- * en AArch64 la suma RGB de intervalos n>=16 acumula en u16 (UADALP) y cierra el
- * resto con un ultimo bloque solapado y enmascarado, sin cola escalar. Suma entera
- * exacta: bits de salida identicos. Sin la macro, codigo stock. */
+/* Filtros de los flujos (Flate, LZW, ASCII85, ASCIIHex, RunLength, CCITTFax y predictores) y pintado de los XObject
+ * de imagen. Lo que se lee es hostil: toda salida lleva un tope y un flujo roto da lo que se haya podido decodificar
+ * o nada. Una imagen gigante sin máscara se decodifica y se suma por filas sin guardarla entera
+ * (bp_render_giant_streaming y bp_render_giant_par_flate); las demás se decodifican enteras y se muestrean por
+ * franjas en hilos.
+ * Contribución de optimización de Kripta Studios, 2026-12-18: OF1_LD, K25, K40 y G60 (kripta_profile.h). */
 #ifndef _POSIX_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #endif
@@ -35,9 +35,7 @@ typedef z_stream bp_zstream;
 #define STBI_NO_STDIO
 #include "../third_party/stb_image.h"
 #if defined(KRIPTA_OF1_LD) && defined(KRIPTA_K7)
-/* OF1_LD (Kripta Studios, 2026-12-18): FlateDecode de una
- * pasada con la libdeflate que ya usa K7 (misma biblioteca y versión del perfil KX). */
-#include <libdeflate.h>
+#include <libdeflate.h> /* OF1_LD: FlateDecode de una pasada */
 #endif
 
 static ssize_t bp_pread_exact(int fd, uint8_t *dst, size_t want, size_t off) {
@@ -143,12 +141,9 @@ static int bp_flate_run(const uint8_t *src, size_t src_len, int window_bits,
 
 #if defined(KRIPTA_OF1_LD) && defined(KRIPTA_K7)
 /* Devuelve 0 con *dst_out y *dst_len_out si libdeflate descomprime el flujo zlib ENTERO; 2 si pasa de tope bytes; 1
- * si no aplica o falla (el llamador sigue por la ruta de K0, que no se ha tocado). Misma política que K7
- * en bp_pdf.c (indice_k7): cabecera zlib válida, método 8, ventana de 32 KiB (CINFO 7), sin
- * diccionario, Adler-32 comprobado, éxito explícito y nunca salida parcial. Para todo flujo DEFLATE
- * válido, zlib llega a Z_STREAM_END con los mismos bytes (status 0 de bp_flate_run); un flujo
- * inválido que una biblioteca rechace y la otra no daría salidas distintas, como ya ocurre con K7
- *. Bytes tras el final del flujo: los dos los ignoran. */
+ * si no aplica o falla (el llamador sigue con zlib desde el primer byte). Solo cabecera zlib válida, método 8,
+ * ventana de 32 KiB (CINFO 7) y sin diccionario; el Adler-32 se comprueba y nunca hay salida parcial. En un flujo
+ * válido zlib da los mismos bytes; los dos ignoran lo que siga al final del flujo. */
 static int of1_ld_flate(const uint8_t *src, size_t src_len, uint8_t **dst_out, size_t *dst_len_out, size_t tope) {
     if (src_len < 6) return 1;
     unsigned cmf = src[0], flg = src[1];
@@ -166,7 +161,7 @@ static int of1_ld_flate(const uint8_t *src, size_t src_len, uint8_t **dst_out, s
         enum libdeflate_result r = libdeflate_zlib_decompress_ex(d, src, src_len, dst, cap, &usado_in, &usado_out);
         if (r == LIBDEFLATE_SUCCESS) {
             libdeflate_free_decompressor(d);
-            if (usado_out == 0) { /* K0 devuelve su búfer de 4096 B vacío: se le deja a K0 */
+            if (usado_out == 0) { /* salida vacía: la da zlib, con su búfer de 4096 B */
                 free(dst);
                 return 1;
             }
@@ -1872,8 +1867,7 @@ static void bp_compute_axis_spans(int64_t img_len, double scale, double trans,
 
 #if defined(KRIPTA_K40) && defined(__aarch64__) && !defined(__AVX2__)
 #define BP_K40_NEON 1
-/* K40 (Kripta Studios, 2026-12-18). Suma exacta de los canales de n>=16 pixeles
- * RGB8 contiguos en p[0 .. 3n).
+/* K40: suma exacta de los canales de n>=16 pixeles RGB8 contiguos en p[0 .. 3n).
  *  - Cada bloque de 16 px: LD3 + un UADALP por canal (u8 -> pares en u16); cada
  *    carril u16 recibe <= 2*255 = 510 por bloque.
  *  - Resto r = n & 15 (si r>0): se recarga el bloque [n-16, n) (siempre dentro del
@@ -2677,8 +2671,6 @@ static int bp_par_on_wave(uint64_t total_out_so_far, void *user_ctx) {
 }
 
 #if defined(KRIPTA_G60)
-/* Kripta Studios G60/G61 (2026-12-18): tubería Deflate continua
- * y suma por cajas para la imagen gigante, en src/kripta_g60_motor.inc. */
 #include "kripta_g60_motor.inc"
 #endif
 
@@ -2808,16 +2800,16 @@ static int bp_render_giant_par_flate(bp_doc *doc, size_t off, size_t src_len,
         .on_wave = (single_row_accum || upscaled_axis) ? bp_par_on_wave : NULL,
         .ctx = &ctx,
 #ifdef KRIPTA_K25
-        /* Kripta Studios K25 (2026-12-18): solo la ruta single_row_accum admite subtramos
-         * alineados a fila global (acumulacion entera uint64 por dy, conmutativa; filas
-         * completas sin fragmentos nuevos; thread_row_acc se vacia al final de cada llamada). */
+        /* K25: solo la ruta single_row_accum admite subtramos alineados a fila global (acumulacion entera uint64
+         * por dy, conmutativa; filas completas sin fragmentos nuevos; thread_row_acc se vacia al final de cada
+         * llamada). */
         .split_row_bytes = single_row_accum ? row_bytes : 0u,
 #endif
     };
 
     uint64_t total_out = 0;
 #if defined(KRIPTA_G60)
-    /* G60: devuelve 1 si no aplica, sin haber leído ni compuesto nada: ruta original. */
+    /* Devuelve 1 si no aplica, sin haber leído ni compuesto nada: entonces decodifica bp_par_flate_run. */
     int rc = bp_g60_intentar(&ctx, doc, off, src_len, use_pread, nthreads);
     if (rc == 1) rc = bp_par_flate_run(&pf_opts, &total_out);
 #else
@@ -2894,7 +2886,7 @@ static int bp_render_giant_streaming(bp_doc *doc, const bp_val *img_stm, const b
                                             surf, dx0, dy0, dx1, dy1, num_threads);
         if (prc == 0) return 0;
         if (prc < 0) return -1;
-        /* prc == 1: unsupported stream variant -> clean fallback to single-thread zng_inflate */
+        /* prc == 1: unsupported stream variant -> clean fallback to the single producer thread below */
     }
 
     int dst_w = dx1 - dx0;
@@ -3434,8 +3426,8 @@ static void *bp_render_normal_worker(void *arg) {
  * bp_free_image_mask, bp_load_image_mask, bp_smask_alpha, bp_colorkey_masked y el bucle de
  * bp_render_normal_worker con máscara (aquí bp_render_masked_worker). Adaptación de Kripta Studios
  * (2026-12-20): sin JPX ni ICC ni rejilla reducida (la rejilla de muestras es la decodificada); la máscara
- * suave sin /ColorSpace se lee como DeviceGray de una componente; las imágenes sin máscara siguen por
- * bp_render_normal_worker sin cambios. */
+ * suave sin /ColorSpace se lee como DeviceGray de una componente; las imágenes sin máscara van por
+ * bp_render_normal_worker. */
 
 typedef struct bp_image_mask {
     uint8_t *raw;
@@ -3965,7 +3957,7 @@ int bp_render_image_xobject_fill(bp_doc *doc, bp_arena *arena, const bp_val *img
             pixels_len = npx * 4u;
         } else {
             if (jpeg_comps == 4) {
-                /* El /ColorSpace dice cuatro y el JPEG trae menos: su RGB, como siempre (sin el alfa de stbi). */
+                /* El /ColorSpace dice cuatro y el JPEG trae menos: su RGB (sin el alfa de stbi). */
                 for (size_t i = 0; i < npx; i++) memmove(jpeg_px + 3 * i, jpeg_px + 4 * i, 3);
             }
             bool jdec = !info.is_default_decode && (jpeg_comps == 1 || jpeg_comps == 3);
