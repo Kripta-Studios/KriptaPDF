@@ -27,7 +27,7 @@
 #include "kret_pdf_engine.h"
 
 /* 1 px = 1 unidad. Las páginas UNA... son las VARIAS..., REPES en total, con el path dibujado una vez. */
-enum { LADO = 100, VARIAS = 10, REPES = 5, UNA = VARIAS + REPES, NPAG = UNA + REPES };
+enum { LADO = 100, VARIAS = 10, REPES = 5, UNA = VARIAS + REPES, NPAG = UNA + REPES, GRANDE = 1000 };
 #define FONDO "1 0 0 rg 0 0 100 100 re f 0 1 0 rg\n"
 
 typedef struct texto { char *b; size_t n, cap; } texto;
@@ -183,6 +183,19 @@ int main(void) {
         }
         COMPROBAR(malos == 0, "página %d: %d píxeles distintos de lo esperado", p + 1, malos);
     }
+    /* los abanicos, a 10 px por unidad: con la x en float sobre más subcolumnas salen las costuras que a 1 px no */
+    uint8_t *g = (uint8_t *)malloc((size_t)GRANDE * GRANDE * 4);
+    for (int p = 8; g && p < 10; p++) {
+        dibujar(d, p, GRANDE, GRANDE, 3, g);
+        int malos = 0;
+        for (int i = 0; i < GRANDE * GRANDE; i++) {
+            const double v = esperado(p, i % GRANDE / 10, i / GRANDE / 10);
+            if (v >= 0.0) malos += g[i * 4] != (v > 0.5 ? 0 : 255) || g[i * 4 + 1] != (v > 0.5 ? 255 : 0);
+        }
+        COMPROBAR(malos == 0, "página %d a %d px: %d píxeles distintos de lo esperado", p + 1, GRANDE, malos);
+    }
+    COMPROBAR(g != NULL, "sin memoria");
+    free(g);
     /* repetido y una vez: en cada subfila, cada extremo de tramo se mueve menos de media subcolumna (1/128 de píxel);
      * en un píxel de la estrella caben pocos, y 6 niveles sobran */
     static const int sup[][2] = {{LADO, LADO}, {1000, 10}, {8, 1250}};
