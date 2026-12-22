@@ -9,8 +9,8 @@
  * punto (área proporcional al cuadrado del grosor) sobrepinta. Aquí la cobertura de cada píxel es la fracción
  * de sus 8 x 8 muestras regulares, en (i + 1/2) / 8, que caen dentro de la elipse: una máscara de 64 bits por
  * píxel (bit 8 j + i para la muestra de la columna i y la fila j) y cobertura popcount / 64. Las muestras de un
- * punto las calcula una sola función (punto_muestras_de), con el centro redondeado a float, en todas las rutas: el
- * mismo punto da los mismos bits pintado solo, en una racha (bp_puntos_plano) o por bandas. */
+ * punto las calculan las mismas funciones (punto_filas_de y punto_corte), con el centro redondeado a float, en todas
+ * las rutas: el mismo punto da los mismos bits pintado solo, en una racha (bp_puntos_plano) o por bandas. */
 
 /* Lado, en píxeles, de la caja de un punto: la elipse mide menos de 2 px en cada eje (ex, ey < 1). */
 #define BP_PUNTO_LADO 3
@@ -34,59 +34,71 @@ bool bp_punto_forma_de(bp_mat ctm, double line_width, bp_punto_forma *f) {
            f->qc > 0.0 && isfinite(f->ex) && isfinite(f->ey);
 }
 
-/* Las muestras de un punto: en la fila de muestras s0 + i (i < n), las columnas [k0[i], k1[i]] (ninguna si
- * k0[i] > k1[i]). La fila s tiene sus muestras en y = (s + 1/2) / 8, y la columna k en x = (k + 1/2) / 8. */
-typedef struct punto_muestras {
-    int64_t px0, py0; /* píxel de la esquina de la caja */
+/* Las filas de muestras [s0, s0 + n) que toca un punto con el centro a la altura cy: la s, con sus muestras en
+ * y = (s + 1/2) / 8, corta la elipse en [cx + a, cx + b] (a > b si no la toca). Solo depende de la forma y de cy. */
+typedef struct punto_filas {
     int64_t s0;
     int n;
-    int64_t k0[8 * BP_PUNTO_LADO], k1[8 * BP_PUNTO_LADO];
-} punto_muestras;
+    double a[8 * BP_PUNTO_LADO], b[8 * BP_PUNTO_LADO];
+    double ancho; /* el mayor b - a, si la caja de un punto no recorta sus cortes: ninguno pasa de ex más 1/32, y ex <= 1.
+                   * Si no, 0 */
+} punto_filas;
 
-/* Muestras del punto de centro (fx, fy), limitadas a su caja, a las columnas [0, w) y a las filas [y0, y1). El
- * llamador garantiza un centro finito a menos de 2 px de esas columnas y filas. false si no cubre ninguna.
- * Fuera de línea: el mismo código, y así las mismas muestras, para todos los llamadores. */
+/* Las filas de los puntos de forma f a la altura fy, limitadas a su caja y a las filas [y0, y1). El llamador garantiza
+ * una altura finita a menos de 2 px de ellas. Fuera de línea: el mismo código, y así las mismas muestras, para todos los
+ * llamadores (lo que queda por punto, punto_corte, no tiene productos inexactos que el compilador pueda fundir). */
 __attribute__((noinline))
-static bool punto_muestras_de(const bp_punto_forma *f, float fx, float fy, int w, int y0, int y1,
-                              punto_muestras *pt) {
-    const double cx = fx, cy = fy;
-    const int64_t px0 = (int64_t)floor(cx - f->ex);
+static void punto_filas_de(const bp_punto_forma *f, float fy, int y0, int y1, punto_filas *pf) {
+    const double cy = fy;
     const int64_t py0 = (int64_t)floor(cy - f->ey);
-    pt->px0 = px0;
-    pt->py0 = py0;
     int64_t s0 = (int64_t)ceil((cy - f->ey) * 8.0 - 0.5);
     int64_t s1 = (int64_t)floor((cy + f->ey) * 8.0 - 0.5);
     if (s0 < py0 * 8) s0 = py0 * 8;
     if (s0 < (int64_t)y0 * 8) s0 = (int64_t)y0 * 8;
     if (s1 > py0 * 8 + 8 * BP_PUNTO_LADO - 1) s1 = py0 * 8 + 8 * BP_PUNTO_LADO - 1;
     if (s1 > (int64_t)y1 * 8 - 1) s1 = (int64_t)y1 * 8 - 1;
-    pt->s0 = s0;
-    pt->n = s1 >= s0 ? (int)(s1 - s0 + 1) : 0;
-    const int64_t kmin = px0 * 8 > 0 ? px0 * 8 : 0;
-    int64_t kmax = px0 * 8 + 8 * BP_PUNTO_LADO - 1;
-    if (kmax > (int64_t)w * 8 - 1) kmax = (int64_t)w * 8 - 1;
-    bool algo = false;
-    for (int64_t s = s0; s <= s1; s++) {
-        pt->k0[s - s0] = 1;
-        pt->k1[s - s0] = 0;
-        /* La fila de muestras y = (s + 1/2) / 8 corta la elipse en [xl, xr]. */
-        double dy = ((double)s + 0.5) * 0.125 - cy;
+    pf->s0 = s0;
+    pf->n = s1 >= s0 ? (int)(s1 - s0 + 1) : 0;
+    double ancho = 0.0;
+    bool dentro = f->ex <= 1.0;
+    for (int i = 0; i < pf->n; i++) {
+        pf->a[i] = 1.0;
+        pf->b[i] = 0.0;
+        double dy = ((double)(s0 + i) + 0.5) * 0.125 - cy;
         double bq = f->qb * dy;
         double disc = bq * bq - f->qa * (f->qc * dy * dy - 1.0);
         if (!(disc >= 0.0)) continue;
         double sq = sqrt(disc);
-        double xl = cx + (-bq - sq) / f->qa;
-        double xr = cx + (-bq + sq) / f->qa;
-        int64_t k0 = (int64_t)ceil(xl * 8.0 - 0.5);
-        int64_t k1 = (int64_t)floor(xr * 8.0 - 0.5);
-        if (k0 < kmin) k0 = kmin;
-        if (k1 > kmax) k1 = kmax;
-        if (k0 > k1) continue;
-        pt->k0[s - s0] = k0;
-        pt->k1[s - s0] = k1;
-        algo = true;
+        const double a = (-bq - sq) / f->qa, b = (-bq + sq) / f->qa;
+        pf->a[i] = a;
+        pf->b[i] = b;
+        if (b - a > ancho) ancho = b - a;
+        dentro = dentro && a >= -f->ex - 0.03125 && b <= f->ex + 0.03125;
     }
-    return algo;
+    pf->ancho = dentro ? ancho : 0.0;
+}
+
+/* Las muestras [k0, k1] del corte [xa + a, xb + b] que caen en [kmin, kmax]; ninguna si k0 > k1. */
+static inline void punto_corte(double xa, double a, double xb, double b, int64_t kmin, int64_t kmax, int64_t *k0,
+                               int64_t *k1) {
+    const double xl = xa + a, xr = xb + b;
+    *k0 = (int64_t)ceil(xl * 8.0 - 0.5);
+    *k1 = (int64_t)floor(xr * 8.0 - 0.5);
+    if (*k0 < kmin) *k0 = kmin;
+    if (*k1 > kmax) *k1 = kmax;
+}
+
+/* Las del punto de centro fx, limitadas a su caja y a las columnas [0, w), de las que está a menos de 2 px. */
+static inline void punto_corte_suyo(const bp_punto_forma *f, float fx, double a, double b, int w, int64_t *k0,
+                                  int64_t *k1) {
+    *k0 = 1;
+    *k1 = 0;
+    if (a > b) return;
+    const int64_t px0 = (int64_t)floor(fx - f->ex);
+    const int64_t kmin = px0 * 8 > 0 ? px0 * 8 : 0;
+    int64_t kmax = px0 * 8 + 8 * BP_PUNTO_LADO - 1;
+    if (kmax > (int64_t)w * 8 - 1) kmax = (int64_t)w * 8 - 1;
+    punto_corte(fx, a, fx, b, kmin, kmax, k0, k1);
 }
 
 /* Bits de las columnas de muestras [k0, k1] que caen en la columna de píxeles c (k0 y k1 la tocan). */
@@ -96,21 +108,26 @@ static inline uint64_t punto_bits(int64_t k0, int64_t k1, int64_t c) {
     return (uint64_t)((0xFFu >> (7 - hi)) & (0xFFu << lo) & 0xFFu);
 }
 
-/* Máscaras del punto de centro (fx, fy) (las muestras de punto_muestras_de). false si no cubre ninguna muestra. */
+/* Máscaras del punto de centro (fx, fy), a menos de 2 px de las columnas [0, w) y las filas [y0, y1), en ellas. false si
+ * no cubre ninguna muestra. */
 static bool punto_mascaras(const bp_punto_forma *f, float fx, float fy, int w, int y0, int y1,
                            punto_mascara *pm) {
-    punto_muestras pt;
-    if (!punto_muestras_de(f, fx, fy, w, y0, y1, &pt)) return false;
-    pm->x0 = (int)pt.px0;
-    pm->y0 = (int)pt.py0;
+    punto_filas pf;
+    punto_filas_de(f, fy, y0, y1, &pf);
+    pm->x0 = (int)floor(fx - f->ex);
+    pm->y0 = (int)floor(fy - f->ey);
     memset(pm->m, 0, sizeof(pm->m));
-    for (int i = 0; i < pt.n; i++) {
-        const int64_t s = pt.s0 + i, k0 = pt.k0[i], k1 = pt.k1[i];
+    bool algo = false;
+    for (int i = 0; i < pf.n; i++) {
+        const int64_t s = pf.s0 + i;
+        int64_t k0, k1;
+        punto_corte_suyo(f, fx, pf.a[i], pf.b[i], w, &k0, &k1);
         if (k0 > k1) continue;
-        uint64_t *fila = pm->m[s / 8 - pt.py0];
-        for (int64_t c = k0 / 8; c <= k1 / 8; c++) fila[c - pt.px0] |= punto_bits(k0, k1, c) << (8 * (s & 7));
+        uint64_t *fila = pm->m[s / 8 - pm->y0];
+        for (int64_t c = k0 / 8; c <= k1 / 8; c++) fila[c - pm->x0] |= punto_bits(k0, k1, c) << (8 * (s & 7));
+        algo = true;
     }
-    return true;
+    return algo;
 }
 
 /* Un punto suelto, compuesto con su cobertura en las filas [band_y0, band_y1). */
@@ -211,8 +228,57 @@ void bp_puntos_plano_sumar(bp_puntos_plano *p, const bp_punto_tramo *v, size_t n
 
 enum {
     TRAMOS_FILAS = 8 * BP_PUNTO_LADO + 8, /* filas de muestras abiertas: la caja de un punto y un píxel más */
+    TRAMOS_SERIE = 32,                    /* puntos seguidos a la misma altura que se miran de una vez */
     TRAMOS_MAX = 1024                     /* tramos que salen de una vez */
 };
+
+/* Los tramos que salen (v, nv) y, en cada fila de muestras desde base, el que sigue abierto (ninguno si ta > tb). */
+typedef struct tramos_abiertos {
+    bp_punto_tramo *v;
+    size_t nv;
+    int64_t base, ta[TRAMOS_FILAS], tb[TRAMOS_FILAS];
+    bool hay;
+} tramos_abiertos;
+
+static void tramos_soltar(tramos_abiertos *t) {
+    if (!t->hay) return;
+    for (int r = 0; r < TRAMOS_FILAS; r++) {
+        if (t->ta[r] <= t->tb[r]) {
+            t->v[t->nv++] = (bp_punto_tramo){(int32_t)(t->base + r), (int32_t)t->ta[r], (int32_t)t->tb[r]};
+        }
+    }
+    t->hay = false;
+}
+
+/* Las filas de muestras [s0, s0 + n), n <= 8 * BP_PUNTO_LADO, pasan a estar entre las abiertas. */
+static void tramos_situar(tramos_abiertos *t, int64_t s0, int n) {
+    if (t->hay && (s0 < t->base || s0 + n > t->base + TRAMOS_FILAS)) tramos_soltar(t);
+    if (t->hay) return;
+    t->base = s0;
+    for (int r = 0; r < TRAMOS_FILAS; r++) {
+        t->ta[r] = 1;
+        t->tb[r] = 0;
+    }
+    t->hay = true;
+}
+
+/* Las muestras [k0, k1] (ninguna si k0 > k1) de la fila s, que está entre las abiertas. */
+static inline void tramos_unir(tramos_abiertos *t, int64_t s, int64_t k0, int64_t k1) {
+    if (k0 > k1) return;
+    int64_t *ta = &t->ta[s - t->base], *tb = &t->tb[s - t->base];
+    if (*ta <= *tb && (k0 > *tb + 1 || k1 < *ta - 1)) {
+        t->v[t->nv++] = (bp_punto_tramo){(int32_t)s, (int32_t)*ta, (int32_t)*tb};
+        *ta = 1;
+        *tb = 0;
+    }
+    if (*ta > *tb) {
+        *ta = k0;
+        *tb = k1;
+    } else {
+        if (k0 < *ta) *ta = k0;
+        if (k1 > *tb) *tb = k1;
+    }
+}
 
 /* En v[TRAMOS_MAX], los tramos en las columnas [0, w) y las filas [y0, y1) de los primeros de los n puntos de centros c;
  * en hechos, cuántos puntos son (todos, si caben). Los puntos seguidos suelen solaparse: en cada fila de muestras, los
@@ -220,54 +286,56 @@ enum {
 __attribute__((noinline))
 static size_t puntos_reducir(const bp_punto_forma *f, const float *c, size_t n, int w, int y0, int y1,
                              bp_punto_tramo *v, size_t *hechos) {
-    int64_t base = 0, ta[TRAMOS_FILAS], tb[TRAMOS_FILAS];
-    bool hay = false;
-    size_t nv = 0, i = 0;
-    /* Un punto saca a lo sumo los tramos abiertos y uno por fila de su caja, y al final salen los abiertos. */
-    for (; i < n && nv + 2 * TRAMOS_FILAS + 8 * BP_PUNTO_LADO <= TRAMOS_MAX; i++) {
-        const float fx = c[2 * i], fy = c[2 * i + 1];
-        if (!bp_punto_cerca(fx, fy, w, y0, y1)) continue;
-        punto_muestras pt;
-        if (!punto_muestras_de(f, fx, fy, w, y0, y1, &pt)) continue;
-        if (hay && (pt.s0 < base || pt.s0 + pt.n > base + TRAMOS_FILAS)) {
-            for (int r = 0; r < TRAMOS_FILAS; r++) {
-                if (ta[r] <= tb[r]) v[nv++] = (bp_punto_tramo){(int32_t)(base + r), (int32_t)ta[r], (int32_t)tb[r]};
-            }
-            hay = false;
+    tramos_abiertos t = {.v = v};
+    punto_filas pf;
+    float fy_filas = NAN; /* la altura de pf */
+    size_t i = 0;
+    /* Una serie saca a lo sumo los tramos abiertos y uno por punto y fila de su caja, y al final salen los abiertos. */
+    while (i < n && t.nv + 2 * TRAMOS_FILAS + 8 * BP_PUNTO_LADO * TRAMOS_SERIE <= TRAMOS_MAX) {
+        const float *s = c + 2 * i;
+        const float fy = s[1];
+        if (!bp_punto_cerca(s[0], fy, w, y0, y1)) {
+            i++;
+            continue;
         }
-        if (!hay) {
-            base = pt.s0;
-            for (int r = 0; r < TRAMOS_FILAS; r++) {
-                ta[r] = 1;
-                tb[r] = 0;
-            }
-            hay = true;
+        if (fy != fy_filas) {
+            punto_filas_de(f, fy, y0, y1, &pf);
+            fy_filas = fy;
         }
-        for (int k = 0; k < pt.n; k++) {
-            const int64_t k0 = pt.k0[k], k1 = pt.k1[k];
-            if (k0 > k1) continue;
-            const int r = (int)(pt.s0 + k - base);
-            if (ta[r] <= tb[r] && (k0 > tb[r] + 1 || k1 < ta[r] - 1)) {
-                v[nv++] = (bp_punto_tramo){(int32_t)(base + r), (int32_t)ta[r], (int32_t)tb[r]};
-                ta[r] = 1;
-                tb[r] = 0;
+        /* La serie: puntos a la misma altura, cada uno a menos de pf.ancho del anterior. */
+        const size_t tope = n - i < TRAMOS_SERIE ? n - i : TRAMOS_SERIE;
+        size_t m = 1;
+        double cmin = s[0], cmax = s[0], paso = 0.0;
+        for (; m < tope && s[2 * m + 1] == fy; m++) {
+            const double cx = s[2 * m], d = fabs(cx - s[2 * m - 2]);
+            if (!(d < pf.ancho)) break;
+            if (d > paso) paso = d;
+            if (cx < cmin) cmin = cx;
+            if (cx > cmax) cmax = cx;
+        }
+        i += m;
+        if (pf.n == 0) continue;
+        tramos_situar(&t, pf.s0, pf.n);
+        for (int k = 0; k < pf.n; k++) {
+            const double a = pf.a[k], b = pf.b[k];
+            int64_t k0, k1;
+            if (a > b) continue;
+            if (m > 1 && paso < b - a) {
+                /* Cada corte [cx + a, cx + b] toca al del punto anterior (y redondear no cambia el orden): su unión va del
+                 * primero por la izquierda al último por la derecha. Las cajas no los recortan (pf.ancho > 0). */
+                punto_corte(cmin, a, cmax, b, 0, (int64_t)w * 8 - 1, &k0, &k1);
+                tramos_unir(&t, pf.s0 + k, k0, k1);
+                continue;
             }
-            if (ta[r] > tb[r]) {
-                ta[r] = k0;
-                tb[r] = k1;
-            } else {
-                if (k0 < ta[r]) ta[r] = k0;
-                if (k1 > tb[r]) tb[r] = k1;
+            for (size_t j = 0; j < m; j++) {
+                punto_corte_suyo(f, s[2 * j], a, b, w, &k0, &k1);
+                tramos_unir(&t, pf.s0 + k, k0, k1);
             }
         }
     }
-    if (hay) {
-        for (int r = 0; r < TRAMOS_FILAS; r++) {
-            if (ta[r] <= tb[r]) v[nv++] = (bp_punto_tramo){(int32_t)(base + r), (int32_t)ta[r], (int32_t)tb[r]};
-        }
-    }
+    tramos_soltar(&t);
     *hechos = i;
-    return nv;
+    return t.nv;
 }
 
 size_t bp_puntos_tramos(const bp_punto_forma *f, const float *c, size_t n, int w, int h, bp_punto_tramo *v) {
