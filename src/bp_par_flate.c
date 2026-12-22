@@ -626,16 +626,7 @@ static bool pf_verify_block(const uint8_t *buf, size_t buf_len, size_t pos, size
     return true;
 }
 
-#ifdef KRIPTA_K8
-/* K8: el buscador original se conserva intacto como referencia
- * (pf_find_deflate_block_ref); el punto de llamada usa pf_find_deflate_block_k8. */
-#if defined(__GNUC__) || defined(__clang__)
-#define PF_K8_UNUSED __attribute__((unused))
-#else
-#define PF_K8_UNUSED
-#endif
-#define pf_find_deflate_block PF_K8_UNUSED pf_find_deflate_block_ref
-#endif
+#ifndef KRIPTA_K8
 static bool pf_find_deflate_block(const uint8_t *buf, size_t buf_len,
                                   size_t b_start, size_t b_end, size_t *found_bit,
                                   pf_lit_huff *lit_h, pf_dist_huff *dist_h) {
@@ -752,8 +743,7 @@ next_bit_fast: ;
     return false;
 }
 
-#ifdef KRIPTA_K8
-#undef pf_find_deflate_block
+#else
 /* ==================== K8: buscador acelerado (Kripta Studios, 2026-12-18) ====
  * Mismo primer bit aceptado y misma secuencia observable que el original:
  *  1) Bloques de 64 posiciones alineadas a byte: máscaras SWAR de candidatos
@@ -871,7 +861,7 @@ static bool pf_k8_dyn_may_verify(const uint8_t *buf, size_t buf_len,
     return true;
 }
 
-static bool pf_find_deflate_block_k8(const uint8_t *buf, size_t buf_len,
+static bool pf_find_deflate_block(const uint8_t *buf, size_t buf_len,
                                      size_t b_start, size_t b_end, size_t *found_bit,
                                      pf_lit_huff *lit_h, pf_dist_huff *dist_h) {
     static const uint8_t pf_kraft7[8] = { 0, 64, 32, 16, 8, 4, 2, 1 };
@@ -1053,7 +1043,6 @@ static bool pf_find_deflate_block_k8(const uint8_t *buf, size_t buf_len,
     return false;
 }
 
-#define pf_find_deflate_block pf_find_deflate_block_k8
 #endif /* KRIPTA_K8 */
 
 /* ==================== Chunk Buffers & Worker State ==================== */
