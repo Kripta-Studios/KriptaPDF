@@ -45,6 +45,41 @@ static bool bp_bandas_separadas(const bp_rect_batch *rb, bool columnas) {
     return true;
 }
 
+/* Si las cajas llegan desordenadas, un bit por píxel basta para
+ * descartar un solape. No se repasa un píxel ya marcado: en cuanto
+ * aparece una duda se pasa al barrido. Usar el mapa solo si cabe en
+ * el espacio que ocuparían los cuatro eventos por caja. */
+static bool bp_tiras_aparte(const bp_rect_batch *rb, int w, int h) {
+    size_t paso = ((size_t)w + 63) / 64;
+    if (!paso || h <= 0 || (size_t)h > (size_t)rb->len * 4 * sizeof(bp_cambio) / sizeof(uint64_t) / paso) return false;
+    uint64_t *mapa = calloc(paso * (size_t)h, sizeof(*mapa));
+    if (!mapa) return false;
+    bool aparte = true;
+    for (int i = 0; i < rb->len; i++) {
+        float a, b, c, d;
+        bp_rect_batch_get(rb, i, &a, &b, &c, &d);
+        if (!(a < c && b < d && a < (float)w && b < (float)h && c > 0 && d > 0)) continue;
+        int x0 = a > 0 ? (int)a : 0, x1 = c < (float)w ? (int)ceilf(c) : w;
+        int y0 = b > 0 ? (int)b : 0, y1 = d < (float)h ? (int)ceilf(d) : h;
+        int izq = x0 / 64, der = (x1 - 1) / 64;
+        for (int k = izq; k <= der; k++) {
+            uint64_t m = k == izq ? UINT64_MAX << (x0 % 64) : UINT64_MAX;
+            if (k == der) m &= UINT64_MAX >> (63 - (x1 - 1) % 64);
+            for (int y = y0; y < y1; y++) {
+                uint64_t *p = mapa + (size_t)y * paso + k;
+                if (*p & m) {
+                    aparte = false;
+                    goto fin;
+                }
+                *p |= m;
+            }
+        }
+    }
+fin:
+    free(mapa);
+    return aparte;
+}
+
 /* Juntar las vueltas en la misma x antes de aplicar la regla de relleno. */
 static int bp_actualizar_frente(const bp_frente *a, int na, const bp_cambio *e, int ne, bp_frente *b) {
     int i = 0, j = 0, n = 0;
@@ -61,10 +96,11 @@ static int bp_actualizar_frente(const bp_frente *a, int na, const bp_cambio *e, 
 /* Cada intervalo horizontal continúa hacia abajo mientras no cambien sus
  * extremos. prev y sig son índices en salida, en orden creciente de x.
  * Si la descomposición cuesta demasiado volvemos al lote original intacto. */
-static bp_dev_rect *bp_union_cajas(const bp_rect_batch *rb, int *cuenta) {
+static bp_dev_rect *bp_union_cajas(const bp_rect_batch *rb, const bp_surface *surf, int *cuenta) {
     int n = rb->len, cap = n;
     if (n > (int)((16u << 20) / (4 * sizeof(bp_cambio) + 4 * sizeof(bp_frente) + 2 * sizeof(int)))) return NULL;
     if (bp_bandas_separadas(rb, false) || bp_bandas_separadas(rb, true)) return NULL;
+    if (bp_tiras_aparte(rb, surf->w, surf->h)) return NULL;
     bp_dev_rect *salida = malloc((size_t)n * sizeof(*salida));
     bp_cambio *ev = malloc(4 * (size_t)n * sizeof(*ev));
     bp_frente *bordes = malloc(4 * (size_t)n * sizeof(*bordes));
@@ -152,7 +188,7 @@ static bool bp_rellenar_cajas(const bp_rect_batch *rb, const bp_gstate *gs, bp_s
     bp_rect_batch lote;
     bp_dev_rect *piezas = NULL;
     int n;
-    if (rb->len > 1 && (piezas = bp_union_cajas(rb, &n)) != NULL) {
+    if (rb->len > 1 && (piezas = bp_union_cajas(rb, surf, &n)) != NULL) {
         lote = *rb;
         lote.use_f32 = true;
         lote.rects = piezas;
