@@ -1346,6 +1346,40 @@ static void kp16m_bloque(int16_t *restrict x, int16_t *restrict y, int n, const 
 #undef KP16M_CASO
 #undef KP16M_CASOS
 
+/* live[i] = 1 en los nodos de los que depende alguna salida, y 0 en los demás. */
+static void e1_vivos(const e1_build *B, const int *out_node, int n_out, uint8_t *live) {
+    memset(live, 0, (size_t)B->n);
+    for (int i = 0; i < n_out; i++) if (out_node[i] >= 0) live[out_node[i]] = 1;
+    for (int i = B->n - 1; i >= 0; i--) {
+        if (!live[i] || B->nd[i].kind != E1N_OP) continue;
+        live[B->nd[i].a] = 1;
+        if (B->nd[i].b >= 0) live[B->nd[i].b] = 1;
+        if (B->nd[i].op == E1_SEL) live[B->nd[i].s] = 1;
+    }
+}
+
+/* Resto escrito con idiv: a - (a idiv K)*K (o a - K*(a idiv K)) es a mod K. Con a entero, |a| < 2^53, y K entero
+ * constante, 1 <= |K| < 2^31, K0 calcula q = a / K y r = a % K con la división entera de C, y a = q*K + r sea cual sea
+ * el signo de a y de K. |q*K| <= |a|, así que en double el producto y la resta son exactos y dan r. Un r nulo sale +0
+ * de las dos formas: x - x = +0 si x no es 0, y si a = +0, +0 - (+-0) = +0 (a no puede ser -0). La bandera de booleano
+ * es 0 en las dos. El nodo pasa a ser el mod, que tiene la cota |r| < |K|; por intervalos, la resta solo tendría
+ * |r| <= 2|a|, que crece en cada vuelta de una cadena. Quien más lea el idiv o el producto los sigue teniendo.
+ * true: lo ha cambiado. */
+static bool e1_resto(const e1_build *B, const e1_rng *R, e1_node *x) {
+    if (x->op != PS_OP_SUB || B->nd[x->b].kind != E1N_OP || B->nd[x->b].op != PS_OP_MUL) return false;
+    const e1_node *m = &B->nd[x->b];
+    const int q = (B->nd[m->a].kind == E1N_K) ? m->b : m->a, k = (q == m->a) ? m->b : m->a;
+    const e1_node *d = &B->nd[q];
+    if (d->kind != E1N_OP || d->op != PS_OP_IDIV || d->a != x->a || d->b != k || B->nd[k].kind != E1N_K) return false;
+    const double K = B->nd[k].c, tope = 9007199254740992.0;     /* 2^53 */
+    const e1_rng *a = &R[x->a];
+    if (trunc(K) != K || !(fabs(K) >= 1.0) || !(fabs(K) < 2147483648.0)) return false;
+    if (!a->integ || a->nan || a->mz || !(a->lo > -tope) || !(a->hi < tope)) return false;
+    x->op = PS_OP_MOD;
+    x->b = k;
+    return true;
+}
+
 /* Compila el programa a e1_prog. Devuelve NULL si no entra. */
 static e1_prog *e1_lower(e1_build *B, const e1_ent *stk, int sp, int n_in, int n_out, const double *domain) {
     int N = B->n;
@@ -1367,14 +1401,9 @@ static e1_prog *e1_lower(e1_build *B, const e1_ent *stk, int sp, int n_in, int n
     e1_prog *P = NULL;
     int32_t *last = NULL, *phys = NULL, *fri = NULL, *frf = NULL;
     int in_v[16], out_v[16];
+    bool restos = false;
     if (!live || !R || !L->vi || !L->vfreg || !L->vt) goto fin;
-    for (int i = 0; i < n_out; i++) if (out_node[i] >= 0) live[out_node[i]] = 1;
-    for (int i = N - 1; i >= 0; i--) {
-        if (!live[i] || B->nd[i].kind != E1N_OP) continue;
-        live[B->nd[i].a] = 1;
-        if (B->nd[i].b >= 0) live[B->nd[i].b] = 1;
-        if (B->nd[i].op == E1_SEL) live[B->nd[i].s] = 1;
-    }
+    e1_vivos(B, out_node, n_out, live);
     for (int i = 0; i < N; i++) {
         const e1_node *x = &B->nd[i];
         if (!live[i]) continue;
@@ -1400,9 +1429,11 @@ static e1_prog *e1_lower(e1_build *B, const e1_ent *stk, int sp, int n_in, int n
             R[i].mz = t->mz || f->mz;
             R[i].nan = t->nan || f->nan;
         } else {
+            restos |= e1_resto(B, R, &B->nd[i]);
             if (!e1_range(x->op, x->bl, &R[x->a], x->b >= 0 ? &R[x->b] : &R[x->a], &R[i])) goto fin;
         }
     }
+    if (restos) e1_vivos(B, out_node, n_out, live);     /* los idiv y los productos que ya nadie lee */
 
     P = (e1_prog *)calloc(1, sizeof(e1_prog));
     if (!P) goto fin;
