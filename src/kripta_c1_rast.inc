@@ -72,6 +72,7 @@ typedef struct c1_op {
 enum { C1_BR_OTRA = 0, C1_BR_DENTRO = 1, C1_BR_PAGINA = 2 };
 typedef struct c1_breve {
     int clase;
+    bool circulo; /* c1_op.circulo */
     float cx, cy, ix, iy;
 } c1_breve;
 
@@ -833,21 +834,24 @@ static inline void c1_desunificar(bp_c1_lote *l, int y) {
     l->B[y / KRIPTA_C1_FILAS].uni = false;
 }
 
-/* El recorte mata la fila entera: lo vivo recibe antes el relleno pendiente. */
-static void c1_matar_fila(bp_c1_lote *l, int y) {
+/* El recorte mata la fila entera: lo vivo recibe antes el relleno pendiente rgb (NULL: ninguno). */
+static void c1_matar_fila_de(bp_c1_lote *l, int y, const float *rgb) {
     c1_fila *f = &l->F[y];
     if (f->lx0 >= f->lx1) return;
     uint8_t *m = l->mask + (size_t)y * (size_t)l->w;
-    const float *rgb = c1_pend(l, y);
     if (rgb) c1_escribir_vivo(l, y, rgb);
     memset(m + f->lx0, 0, (size_t)(f->lx1 - f->lx0));
     c1_fila_vacia(f);
 }
 
+static void c1_matar_fila(bp_c1_lote *l, int y) {
+    c1_matar_fila_de(l, y, c1_pend(l, y));
+}
+
 /* Recorte de la fila viva y: la parte viva de cada subfila pasa a ser su intersección con [vl[k], vr[k]).
- * Lo que se pierde recibe el relleno pendiente; los píxeles fuera del nuevo vano quedan a 0 en la máscara.
- * false si la fila no cambia. */
-static bool c1_fila_recorte(bp_c1_lote *l, int y, c1_v4 vl, c1_v4 vr) {
+ * Lo que se pierde recibe el relleno pendiente rgb (NULL: ninguno); los píxeles fuera del nuevo vano quedan a 0 en la
+ * máscara. false si la fila no cambia. */
+static inline bool c1_fila_recorte_de(bp_c1_lote *l, int y, c1_v4 vl, c1_v4 vr, const float *rgb) {
     c1_fila *f = &l->F[y];
     const c1_v4 vac = c1_v4_todo(C1_VACIO), xl = c1_v4_de(f->xl), xr = c1_v4_de(f->xr);
     c1_v4 a = c1_v4_sel(xl > vl, xl, vl), b = c1_v4_sel(xr < vr, xr, vr);
@@ -855,7 +859,6 @@ static bool c1_fila_recorte(bp_c1_lote *l, int y, c1_v4 vl, c1_v4 vr) {
     c1_v4 nl = c1_v4_sel(viva, a, vac), nr = c1_v4_sel(viva, b, -vac);
     if (!c1_m4_alguno((nl != xl) | (nr != xr))) return false;
     uint8_t *m = l->mask + (size_t)y * (size_t)l->w;
-    const float *rgb = c1_pend(l, y);
     if (rgb) {
         /* Lo que muere: [xl, nl) a la izquierda y [nr, xr) a la derecha de cada subfila que sigue viva, [xl, xr) de
          * la que se vacía. */
@@ -896,6 +899,10 @@ static bool c1_fila_recorte(bp_c1_lote *l, int y, c1_v4 vl, c1_v4 vr) {
     memcpy(f->xl, &nl, sizeof nl);
     memcpy(f->xr, &nr, sizeof nr);
     return true;
+}
+
+static bool c1_fila_recorte(bp_c1_lote *l, int y, c1_v4 vl, c1_v4 vr) {
+    return c1_fila_recorte_de(l, y, vl, vr, c1_pend(l, y));
 }
 
 /* Escribe el pendiente en lo vivo de la fila (seq: operación en curso); m pasa a ser el pendiente. */
@@ -1531,6 +1538,14 @@ static void c1_tarea_franja(bp_c1_lote *l, int part, int bi) {
     for (int k = l->xk0; k < l->xk1 && lo < hi; k++) {
         const c1_breve *br = &l->x.br[k];
         if (br->clase == C1_BR_DENTRO && c1_breve_contiene(br, viva)) continue;
+        if (br->circulo) {
+            if (c1_franja_circulos(l, &k, bd->uni ? &pagina : NULL, viva, lo, hi)) {
+                c1_vivas(l, lo, hi, &lo, &hi);
+                c1_caja_viva(l, lo, hi, viva);
+                caja = false;
+            }
+            continue;
+        }
         if (br->clase == C1_BR_PAGINA && bd->uni) {
             pagina = k;
             continue;
@@ -1539,7 +1554,7 @@ static void c1_tarea_franja(bp_c1_lote *l, int part, int bi) {
         pagina = -1;
         const c1_op *o = &l->x.ops[k];
         if (o->tipo == C1_RECORTE) {
-            bool cambio = o->circulo ? c1_franja_circulo(l, o, br, lo, hi) : c1_franja_recorte(l, t, o, lo, hi, probar);
+            bool cambio = c1_franja_recorte(l, t, o, lo, hi, probar);
             probar = !cambio;
             if (cambio) {
                 c1_vivas(l, lo, hi, &lo, &hi);
@@ -1705,6 +1720,7 @@ static void c1_tarea_aristas(bp_c1_lote *l, int part, int k) {
     c1_op *o = &l->a->ops[k];
     c1_breve *br = &l->a->br[k];
     br->clase = C1_BR_OTRA;
+    br->circulo = o->circulo;
     if (o->circulo) {
         o->un_tramo = true;
         c1_breve_elipse(br, l, o->cx, o->cy, o->radio, o->radio);

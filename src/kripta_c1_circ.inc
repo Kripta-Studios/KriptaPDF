@@ -74,7 +74,7 @@ static bool c1_circulo(const bp_curvas *q, bp_mat m, double *pcx, double *pcy, d
     return true;
 }
 
-/* La elipse de semiejes a y b, encogida KP2_M y el redondeo de c1_breve_contiene y c1_franja_circulo en float. Con
+/* La elipse de semiejes a y b, encogida KP2_M y el redondeo de c1_breve_contiene y c1_fila_circulos en float. Con
  * semiejes muy distintos encoger los dos lo mismo no basta, y no se usa. */
 static void c1_breve_elipse(c1_breve *br, const bp_c1_lote *l, double cx, double cy, double a, double b) {
     double m = KP2_M + 5e-7 * (fabs(cx) + fabs(cy) + a + b + (double)l->w + (double)l->h);
@@ -148,44 +148,94 @@ static inline bool c1_breve_contiene(const c1_breve *br, const float c[4]) {
     return dx * dx + dy * dy <= 1.0f;
 }
 
-/* Recorte por el círculo de o en las filas vivas [lo, hi). La subfila de altura ys corta el círculo en cx ± h, con
- * h² = r² - (ys - cy)²: el tramo que quedaría de sus dos aristas. Las filas cuyas cuatro subfilas están enteras en la
- * elipse de br (br->clase: C1_BR_DENTRO) no cambian. false si ninguna fila ha cambiado. */
-static bool c1_franja_circulo(bp_c1_lote *l, const c1_op *o, const c1_breve *br, int lo, int hi) {
+/* Un círculo de una racha y el color de la página que se pintó antes de él. */
+typedef struct c1_aro {
+    double cx, cy, r2;
+    float ex, ey, ix, iy; /* la elipse de c1_breve; ix = 0: no la hay */
+    float rgb[3];
+    bool pintada; /* rgb vale; si no, el pendiente es el que tenía cada fila antes de la racha */
+} c1_aro;
+enum { C1_AROS = 64 };
+
+/* Recorte de la fila viva y por los n círculos de A, uno tras otro. La subfila de altura ys corta el círculo en cx ± h,
+ * con h² = r² - (ys - cy)²: el tramo que quedaría de sus dos aristas. Un círculo cuya elipse contiene las cuatro subfilas
+ * no cambia nada. false si la fila no ha cambiado. */
+static bool c1_fila_circulos(bp_c1_lote *l, int y, const c1_aro *A, int n) {
     const c1_v4 off = {0.125f, 0.375f, 0.625f, 0.875f}, uno = c1_v4_todo(1.0f), cero = c1_v4_todo(0.0f);
     const c1_v4 vw = c1_v4_todo((float)l->w), vac = c1_v4_todo(C1_VACIO);
-    const c1_v4 ix = c1_v4_todo(br->ix), bx = c1_v4_todo(br->cx);
     const c1_d2 o01 = {0.125, 0.375}, o23 = {0.625, 0.875};
-    const double cx = o->cx, cy = o->cy, r2 = o->radio * o->radio;
-    bool cambio = false, prueba = br->clase == C1_BR_DENTRO;
-    for (int y = lo; y < hi; y++) {
-        const c1_fila *f = &l->F[y];
-        if (f->lx0 >= f->lx1) continue;
-        if (prueba) {
+    const float *antes = c1_pend(l, y);
+    c1_fila *f = &l->F[y];
+    bool cambio = false;
+    for (int i = 0; i < n; i++) {
+        const c1_aro *o = &A[i];
+        if (o->ix != 0.0f) {
             c1_v4 xl = c1_v4_de(f->xl), xr = c1_v4_de(f->xr);
-            c1_v4 dy = (((float)y - br->cy) + off) * br->iy, izq = (xl - bx) * ix, der = (xr - bx) * ix;
+            c1_v4 dy = (((float)y - o->ey) + off) * o->iy, izq = (xl - o->ex) * o->ix, der = (xr - o->ex) * o->ix;
             c1_v4 q = uno - dy * dy;
             if (c1_m4_todos(((izq * izq <= q) & (der * der <= q)) | ~(xl < xr))) continue;
         }
-        double yd = (double)y - cy;
+        double yd = (double)y - o->cy;
         c1_d2 d01 = yd + o01, d23 = yd + o23;
-        double q[4] = {BP_SUMA(r2, -d01[0], d01[0]), BP_SUMA(r2, -d01[1], d01[1]), BP_SUMA(r2, -d23[0], d23[0]),
-                       BP_SUMA(r2, -d23[1], d23[1])};
+        double q[4] = {BP_SUMA(o->r2, -d01[0], d01[0]), BP_SUMA(o->r2, -d01[1], d01[1]),
+                       BP_SUMA(o->r2, -d23[0], d23[0]), BP_SUMA(o->r2, -d23[1], d23[1])};
         c1_v4 a, b;
         for (int k = 0; k < 4; k++) {
             double h = sqrt(c1_maxd(q[k], 0.0));
-            a[k] = (float)(cx - h);
-            b[k] = (float)(cx + h);
+            a[k] = (float)(o->cx - h);
+            b[k] = (float)(o->cx + h);
         }
         a = c1_v4_sel(a <= cero, cero, a);
         b = c1_v4_sel(b < vw, b, vw);
         c1_m4 v = b > a;
+        const float *rgb = o->pintada ? o->rgb : antes;
         if (!c1_m4_alguno(v)) {
-            c1_matar_fila(l, y);
-            cambio = true;
-        } else {
-            cambio |= c1_fila_recorte(l, y, c1_v4_sel(v, a, vac), c1_v4_sel(v, b, -vac));
+            c1_matar_fila_de(l, y, rgb);
+            return true;
         }
+        cambio |= c1_fila_recorte_de(l, y, c1_v4_sel(v, a, vac), c1_v4_sel(v, b, -vac), rgb);
+        if (f->lx0 >= f->lx1) return true;
+    }
+    return cambio;
+}
+
+/* Racha de recortes circulares y rellenos de la página entera desde la operación *k, que es un círculo, sobre las filas
+ * vivas [lo, hi) de una franja: hasta C1_AROS círculos que no contengan la caja viva (la de antes de la racha). Cada
+ * fila los pasa todos antes que la siguiente: ninguna lee de otra, así que da lo mismo que ir operación a operación.
+ * *pagina es el último relleno de la página sin apuntar en la franja, antes y después (NULL: la franja no es uniforme, y
+ * la racha acaba en el primero). Deja en *k la última operación hecha. false si ninguna fila ha cambiado. */
+static bool c1_franja_circulos(bp_c1_lote *l, int *k, int *pagina, const float viva[4], int lo, int hi) {
+    c1_aro A[C1_AROS];
+    int n = 0, i = *k, pag = pagina ? *pagina : -1;
+    for (; i < l->xk1 && n < C1_AROS; i++) {
+        const c1_breve *br = &l->x.br[i];
+        if (br->clase == C1_BR_PAGINA && pagina) {
+            pag = i;
+            continue;
+        }
+        if (br->clase == C1_BR_DENTRO && c1_breve_contiene(br, viva)) continue;
+        if (!br->circulo) break;
+        const c1_op *o = &l->x.ops[i];
+        c1_aro *a = &A[n++];
+        *a = (c1_aro){.cx = o->cx, .cy = o->cy, .r2 = o->radio * o->radio, .pintada = pag >= 0};
+        if (br->clase == C1_BR_DENTRO) {
+            a->ex = br->cx;
+            a->ey = br->cy;
+            a->ix = br->ix;
+            a->iy = br->iy;
+        }
+        if (pag >= 0) {
+            const c1_op *p = &l->x.ops[pag];
+            a->rgb[0] = p->r;
+            a->rgb[1] = p->g;
+            a->rgb[2] = p->b;
+        }
+    }
+    *k = i - 1;
+    if (pagina) *pagina = pag;
+    bool cambio = false;
+    for (int y = lo; y < hi; y++) {
+        if (l->F[y].lx0 < l->F[y].lx1) cambio |= c1_fila_circulos(l, y, A, n);
     }
     return cambio;
 }
