@@ -7277,6 +7277,23 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
     bp_mascaras_tls = mascaras_prev;
 }
 
+/* Lo que ctx tiene en memoria, salvo sus ranuras y él mismo. */
+static inline __attribute__((always_inline)) void bp_pbin_soltar(bp_pbin_ctx *ctx) {
+    free(ctx->seam_buf);
+    while (ctx->gs_top >= 0) {
+        bp_gstate_clip_soltar(&ctx->gs_stack[ctx->gs_top]);
+        ctx->gs_top--;
+    }
+    bp_mascaras_liberar(&ctx->mascaras);
+    bp_func_cache_destroy(&ctx->fc);
+    free(ctx->rbatch.rects);
+    free(ctx->rbatch.rects16);
+    free(ctx->rbatch.sentidos);
+    free(ctx->rbatch.deg);
+    bp_path_free(&ctx->path);
+    bp_tok_buf_free(&ctx->tb);
+}
+
 #ifndef KRIPTA_K5
 /* Coordinating-thread wave callback: verifies seams and replays all pre-parsed chunks in order. */
 static int bp_pbin_on_wave(uint64_t total_out_so_far, void *vctx) {
@@ -7411,19 +7428,7 @@ static int bp_try_exec_content_stream_parallel(bp_doc *doc, bp_arena *arena,
         free(ctx->slots[t].cmds);
         free(ctx->slots[t].nums);
     }
-    free(ctx->seam_buf);
-    while (ctx->gs_top >= 0) {
-        bp_gstate_clip_soltar(&ctx->gs_stack[ctx->gs_top]);
-        ctx->gs_top--;
-    }
-    bp_mascaras_liberar(&ctx->mascaras);
-    bp_func_cache_destroy(&ctx->fc);
-    free(ctx->rbatch.rects);
-    free(ctx->rbatch.rects16);
-    free(ctx->rbatch.sentidos);
-    free(ctx->rbatch.deg);
-    bp_path_free(&ctx->path);
-    bp_tok_buf_free(&ctx->tb);
+    bp_pbin_soltar(ctx);
     free(ctx);
     return rc;
 }
@@ -7784,19 +7789,7 @@ static int bp_k5_exec_contenido(bp_doc *doc, bp_arena *arena, const bp_val **stm
         free(ctx->slots[t].centros);
         free(ctx->slots[t].tramos);
     }
-    free(ctx->seam_buf);
-    while (ctx->gs_top >= 0) {
-        bp_gstate_clip_soltar(&ctx->gs_stack[ctx->gs_top]);
-        ctx->gs_top--;
-    }
-    bp_mascaras_liberar(&ctx->mascaras);
-    bp_func_cache_destroy(&ctx->fc);
-    free(ctx->rbatch.rects);
-    free(ctx->rbatch.rects16);
-    free(ctx->rbatch.sentidos);
-    free(ctx->rbatch.deg);
-    bp_path_free(&ctx->path);
-    bp_tok_buf_free(&ctx->tb);
+    bp_pbin_soltar(ctx);
     free(k);
     free(blk);
     free(segs);
