@@ -4240,7 +4240,7 @@ static void bp_rect_batch_composite(bp_surface *surf, const uint8_t *clip_mask,
     for (size_t i = 0; i < npx; i++) {
         uint16_t cv = cov[i];
         if (cv == 0u) continue;
-        float c = (float)cv * inv65535;
+        float c = BP_FIJOF((float)cv * inv65535); /* si no, GCC multiplica antes inv65535 por alpha */
         if (clip_mask) {
             uint8_t cm = clip_mask[i];
             if (cm == 0) continue;
