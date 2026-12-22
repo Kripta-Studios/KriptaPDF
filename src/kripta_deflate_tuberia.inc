@@ -782,10 +782,6 @@ typedef struct g60_cfg {
     void *ctx;
 } g60_cfg;
 
-typedef struct g60_estad {
-    uint64_t partes, aceptadas, descartadas, seguidas, bytes16, bytes8, reintentos;
-} g60_estad;
-
 enum { G60_LIBRE, G60_DECODIFICANDO, G60_DECODIFICADA, G60_COSIDA, G60_MAPEANDO };
 #define G60_INI_PEND INT64_MIN
 #define G60_INI_NADA ((int64_t)-1)
@@ -825,14 +821,13 @@ typedef struct g60_tub {
     int cosidas[G60_RANURAS];
     unsigned seq_mapa, seq_fin;
     int cosiendo, coser_pend;
-    unsigned fallidas;
+    unsigned fallidas, aceptadas; /* zonas especuladas */
     g60_inf *zs;              /* estado del cosedor (siempre en frontera de bloque) */
     uint8_t vent[G60_VENT];   /* ventana real: los hist últimos bytes válidos al final */
     size_t hist;
     uint64_t bits, salida;
     int fin_flujo;
     int activos, error, fin;
-    g60_estad est;
     uint8_t *pieza[G60_MAX_HILOS];
 } g60_tub;
 
@@ -1056,9 +1051,6 @@ static void g60_decodificar(g60_tub *t, g60_ranura *r) {
         r->cambio = 0;
         r->r = G60_R_ERR;
         atomic_store(&r->ini, ini < 0 ? G60_INI_NADA : ini);
-        pthread_mutex_lock(&t->m);
-        t->est.reintentos++;
-        pthread_mutex_unlock(&t->m);
     }
 }
 
@@ -1153,9 +1145,6 @@ static void g60_entregar(g60_tub *t, g60_ranura *r) {
     t->salida += n;
     r->estado = G60_COSIDA;
     t->cosidas[t->seq_fin++ % G60_RANURAS] = (int)(r - t->ran);
-    t->est.partes++;
-    t->est.bytes16 += r->n16;
-    t->est.bytes8 += r->n8;
     pthread_cond_broadcast(&t->c); /* despierta a quien vaya a mapearla */
     if (t->cfg->parar && t->salida >= t->cfg->parar) t->fin_flujo = 1; /* parada limpia */
 }
@@ -1170,10 +1159,9 @@ static void g60_coser(g60_tub *t) {
             if (c->estado == G60_DECODIFICADA) {
                 if (ini < 0 || (uint64_t)ini < t->bits || c->r == G60_R_ERR) {
                     t->plan_ini++;
-                    if (ini >= 0) t->est.descartadas++;
                     /* Sin ninguna zona aceptada tras 4*hilos intentos (flujo sin bloques
                      * dinámicos localizables): se deja de especular y sigue el cosedor solo. */
-                    if (++t->fallidas >= 4u * (unsigned)t->hilos && t->est.aceptadas == 0) t->especular = 0;
+                    if (++t->fallidas >= 4u * (unsigned)t->hilos && t->aceptadas == 0) t->especular = 0;
                     g60_soltar(t, c);
                     continue;
                 }
@@ -1188,7 +1176,7 @@ static void g60_coser(g60_tub *t) {
                     g60_aceptar(t, c);
                     pthread_mutex_lock(&t->m);
                     if (c->r == G60_R_FIN) t->fin_flujo = 1; /* con el cerrojo: lo leen los demás hilos */
-                    t->est.aceptadas++;
+                    t->aceptadas++;
                     /* Zonas más cortas si el flujo comprime mucho (memoria por parte). */
                     double ent = (double)(c->fin / 8u) - (double)((uint64_t)ini / 8u);
                     double sal = (double)(c->n16 + c->n8);
@@ -1217,7 +1205,6 @@ static void g60_coser(g60_tub *t) {
         int ok = g60_seguir(t, s, meta);
         pthread_mutex_lock(&t->m);
         if (ok && s->r == G60_R_FIN) t->fin_flujo = 1;
-        t->est.seguidas++;
         g60_entregar(t, s);
         if (!ok) t->error = 1;
     }
