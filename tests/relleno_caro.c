@@ -9,11 +9,14 @@
  *     65 536 es 0 en 16 bits).
  *  7. 65 536 vueltas con los cortes repartidos dentro de un píxel: las celdas caben, su suma no.
  *  8. 65 536 vueltas que llegan de la izquierda de la página y se deshacen dentro de ella.
- *  9 a 12. Un path repetido miles de veces: como dibujado una vez (K0), con la diferencia que admite la rejilla. Un
+ *  9 y 10. Un abanico de triángulos con lados comunes y sentidos alternos: macizo, sin costuras. Y con el mismo al
+ *     revés: 0 vueltas en todas partes, ni una mancha.
+ *  11 a 14. Un path repetido miles de veces: como dibujado una vez (K0), con la diferencia que admite la rejilla. Un
  *     triángulo que se sale de la página, una estrella (no nula), la estrella par-impar con alfa, modo Multiply y
  *     recorte, y un triángulo con un vértice a 10^6 px. También en una superficie ancha y otra alta.
- *  13. Una coordenada enorme, que la rejilla no admite: la pinta K0.
+ *  15. Una coordenada enorme, que la rejilla no admite: la pinta K0.
  * Cada página, igual con 1, 2, 3 y 8 hilos. Sale con 0 si todo va bien. */
+#include <math.h>
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -24,7 +27,7 @@
 #include "kret_pdf_engine.h"
 
 /* 1 px = 1 unidad. Las páginas UNA... son las VARIAS..., REPES en total, con el path dibujado una vez. */
-enum { LADO = 100, VARIAS = 8, REPES = 5, UNA = VARIAS + REPES, NPAG = UNA + REPES };
+enum { LADO = 100, VARIAS = 10, REPES = 5, UNA = VARIAS + REPES, NPAG = UNA + REPES };
 #define FONDO "1 0 0 rg 0 0 100 100 re f 0 1 0 rg\n"
 
 typedef struct texto { char *b; size_t n, cap; } texto;
@@ -44,6 +47,16 @@ static void poner(texto *t, const char *f, ...) {
 /* Un cuadro de lado a lado de la página, de x0 a x1, algo inclinado: los rectángulos rectos van por otra ruta. */
 static void cuadro(texto *t, double x0, double x1) {
     poner(t, "%.4f 0 m %.4f 100 l %.4f 100 l %.4f 0 l h\n", x0, x0 + 0.01, x1 + 0.01, x1);
+}
+
+/* 20 000 triángulos con centro en (50, 50) y radio 45; seguidos, comparten un radio. */
+static void abanico(texto *t, bool al_reves) {
+    const int n = 20000;
+    for (int i = 0; i < n; i++) {
+        const bool cambia = (i & 1) != al_reves;
+        const double a = (i + cambia) * 6.283185307179586 / n, b = (i + !cambia) * 6.283185307179586 / n;
+        poner(t, "50 50 m %.6f %.6f l %.6f %.6f l h\n", 50 + 45 * cos(a), 50 + 45 * sin(a), 50 + 45 * cos(b), 50 + 45 * sin(b));
+    }
 }
 
 /* Agujas de 0,05 de ancho y paso 0,008: cubren [20, 80] x [0, 100]. */
@@ -79,6 +92,8 @@ static void contenido(texto *t, int pagina) {
     case 5: for (int i = 0; i < 65536; i++) cuadro(t, 20, 80); poner(t, "f"); break;
     case 6: for (int i = 0; i < 65536; i++) cuadro(t, 20 + (i % 1000) * 0.0009, 80 + (i % 1000) * 0.0009); poner(t, "f"); break;
     case 7: for (int i = 0; i < 65536; i++) cuadro(t, -20, 80); poner(t, "f"); break;
+    case 8: abanico(t, false); poner(t, "f"); break;
+    case 9: abanico(t, false); abanico(t, true); poner(t, "f"); break;
     default: {
         const int k = (pagina - VARIAS) % REPES, veces = pagina < UNA ? repes[k].veces : 1;
         poner(t, "%s", repes[k].antes);
@@ -126,8 +141,9 @@ static void dibujar(bp_doc *d, int pagina, int ancho, int alto, int hilos, uint8
     COMPROBAR(bp_render_page(d, pagina, ancho, alto, &o, px) == 0, "bp_render_page(página %d, %d hilos)", pagina + 1, hilos);
 }
 
-/* Verde esperado (0..1) en la columna x; -1: borde, no se mira. */
-static double esperado(int pagina, int x) {
+/* Verde esperado (0..1) en el píxel (x, y); -1: borde, no se mira. */
+static double esperado(int pagina, int x, int y) {
+    const double dx = x - 49.5, dy = y - 49.5, r2 = dx * dx + dy * dy;
     const bool dentro = x > 20 && x < 79, fuera = x < 19 || x > 81;
     switch (pagina) {
     case 0: case 1: case 5: case 6: return dentro ? 1.0 : (fuera ? 0.0 : -1.0);
@@ -135,6 +151,8 @@ static double esperado(int pagina, int x) {
     case 3: return dentro ? 0.5 : (fuera ? 0.0 : -1.0);
     case 4: return 1.0;
     case 7: return x < 79 ? 1.0 : (x > 80 ? 0.0 : -1.0);
+    case 8: return r2 < 44.0 * 44.0 ? 1.0 : (r2 > 46.0 * 46.0 ? 0.0 : -1.0);
+    case 9: return 0.0;
     default: return -1.0;
     }
 }
@@ -158,10 +176,10 @@ int main(void) {
         }
         int malos = 0;
         for (int i = 0; i < LADO * LADO; i++) {
-            const double v = esperado(p, i % LADO);
+            const double v = esperado(p, i % LADO, i / LADO);
             if (v < 0.0) continue;
             const double r = px[p][i * 4] - 255.0 * (1.0 - v), g = px[p][i * 4 + 1] - 255.0 * v;
-            malos += r > 1.0 || r < -1.0 || g > 1.0 || g < -1.0;
+            malos += r > 0.6 || r < -0.6 || g > 0.6 || g < -0.6;
         }
         COMPROBAR(malos == 0, "página %d: %d píxeles distintos de lo esperado", p + 1, malos);
     }

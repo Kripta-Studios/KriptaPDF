@@ -126,40 +126,38 @@ static void kr_izquierda(const kr_ctx *c, kr_trozo *t, int dir, int u, int v) {
     t->izq[v] -= dir;
 }
 
-/* La pareja de e y f (NULL: e va suelta) en [u, v). */
-static inline void kr_poner(const kr_ctx *c, kr_trozo *t, const kr_arista *e, const kr_arista *f, int u, int v) {
-    if (u >= v) return;
+/* La pareja de e y f (NULL: e va suelta), que cortan las mismas subfilas. */
+static inline void kr_poner(const kr_ctx *c, kr_trozo *t, const kr_arista *e, const kr_arista *f) {
     const double S = (double)(1 << c->ls);
     const kr_arista *a = f && e->dir < 0 ? f : e, *b = a == e ? f : e;
     kr_par *p = &t->p[t->n++];
-    p->xa = (float)(kr_fijo(kr_x(a, u) * S) + 0.5);
+    p->xa = (float)(kr_fijo(kr_x(a, a->u) * S) + 0.5);
     p->da = (float)kr_fijo(a->dx * (0.25 * S));
-    p->xb = b ? (float)(kr_fijo(kr_x(b, u) * S) + 0.5) : (float)c->ws;
+    p->xb = b ? (float)(kr_fijo(kr_x(b, a->u) * S) + 0.5) : (float)c->ws;
     p->db = b ? (float)kr_fijo(b->dx * (0.25 * S)) : 0.0f;
-    p->ta = (float)u;
-    p->tb = (float)v;
+    p->ta = (float)a->u;
+    p->tb = (float)a->v;
     p->tipo = b ? KR_DOS : (a->dir > 0 ? KR_SUMA : KR_RESTA);
 }
 
-/* Cada dos aristas dejan como mucho tres parejas: la común y un resto por cada extremo. */
+/* Dos aristas van en pareja solo si cortan las mismas subfilas: así la x de cada una se cuenta siempre desde su propio
+ * comienzo, y dos aristas iguales dan los mismos cortes vayan con quien vayan (piezas que comparten un lado no dejan
+ * costura ni mancha). */
 static inline void kr_emparejar(const kr_ctx *c, kr_trozo *t, const kr_arista *e) {
-    if (!t->hay) { t->pend = *e; t->hay = true; return; }
     const kr_arista *p = &t->pend;
-    const int lp = p->v - p->u, le = e->v - e->u;
-    if (le <= 2 && lp > 2) { kr_poner(c, t, e, NULL, e->u, e->v); return; }   /* la base de una aguja: p sigue esperando */
-    const int u = p->u > e->u ? p->u : e->u, v = p->v < e->v ? p->v : e->v;
-    if (p->dir != e->dir && v > u && (int64_t)(v - u) * 4 >= (int64_t)(lp > le ? lp : le) * 3 &&
-        fabs(kr_x(p, (u + v) / 2) - kr_x(e, (u + v) / 2)) <= 1.0) {
-        kr_poner(c, t, p, NULL, p->u, u);
-        kr_poner(c, t, e, NULL, e->u, u);
-        kr_poner(c, t, p, NULL, v, p->v);
-        kr_poner(c, t, e, NULL, v, e->v);
-        kr_poner(c, t, p, e, u, v);
+    if (t->hay && e->v - e->u <= 2 && p->v - p->u > 2) {     /* la base de una aguja: p sigue esperando */
+        kr_poner(c, t, e, NULL);
+        return;
+    }
+    if (t->hay && p->dir != e->dir && p->u == e->u && p->v == e->v &&
+        fabs(kr_x(p, (p->u + p->v) / 2) - kr_x(e, (p->u + p->v) / 2)) <= 1.0) {
+        kr_poner(c, t, p, e);
         t->hay = false;
         return;
     }
-    kr_poner(c, t, p, NULL, p->u, p->v);
+    if (t->hay) kr_poner(c, t, p, NULL);
     t->pend = *e;
+    t->hay = true;
 }
 
 static inline int kr_acotar(double x, int lo, int hi) { return x <= (double)lo ? lo : (x >= (double)hi ? hi : (int)x); }
@@ -263,7 +261,7 @@ static inline void kr_extraer_(kr_ctx *c, int k) {
             y0 = y1;
         }
     }
-    if (t->hay) kr_poner(c, t, &t->pend, NULL, t->pend.u, t->pend.v);
+    if (t->hay) kr_poner(c, t, &t->pend, NULL);
     if (t->fallo) atomic_store(&c->fallo, 1);
     int *cub = c->cubos + (size_t)k * (size_t)c->ncub;
     for (int j = 0; j < t->n; j++) cub[kr_cubo(c, &t->p[j])]++;
@@ -743,7 +741,7 @@ static bool kr_trocear(kr_ctx *c, int64_t total, kr_par **parejas) {
     const bp_path *path = c->path;
     const int64_t n = total / KR_TROZOS_MAX > KR_TROZO ? total / KR_TROZOS_MAX : KR_TROZO;
     c->tr = (kr_trozo *)calloc((size_t)(total / n) + 1, sizeof(kr_trozo));
-    *parejas = (kr_par *)malloc((size_t)(total + total / 2 + 2 * (total / n + 1)) * sizeof(kr_par));
+    *parejas = (kr_par *)malloc((size_t)total * sizeof(kr_par));
     if (!c->tr || !*parejas) return false;
     int64_t hechos = 0;
     kr_par *p = *parejas;
@@ -756,7 +754,7 @@ static bool kr_trocear(kr_ctx *c, int64_t total, kr_par **parejas) {
             t->i = (int)(k - hechos);
             t->n_tramos = (int)(total - k < n ? total - k : n);
             t->p = p;
-            p += t->n_tramos + t->n_tramos / 2 + 2;
+            p += t->n_tramos;             /* cada tramo deja una pareja como mucho */
         }
         hechos += cnt;
     }
