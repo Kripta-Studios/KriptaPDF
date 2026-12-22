@@ -81,53 +81,17 @@ typedef struct pf_k4_lane {
         P##cnt |= 56;                                   \
     } while (0)
 
-/* Copia de coincidencia: mismo cuerpo que el bucle rapido de Kret. */
-#define PF_K4_COPY(O, DIST, MLEN)                                                 \
-    do {                                                                          \
-        const uint16_t *src_p = (O) - (DIST);                                     \
-        if (PF_LIKELY((DIST) >= 8u)) {                                            \
-            memcpy((O), src_p, 16u);                                              \
-            if (PF_UNLIKELY((MLEN) > 8u)) {                                       \
-                uint32_t k = 8u;                                                  \
-                do {                                                              \
-                    memcpy((O) + k, src_p + k, 16u);                              \
-                    k += 8u;                                                      \
-                } while (k < (MLEN));                                             \
-            }                                                                     \
-        } else if ((DIST) == 3u) {                                                \
-            uint16_t v0 = src_p[0], v1 = src_p[1], v2 = src_p[2];                 \
-            uint32_t k = 0;                                                       \
-            do {                                                                  \
-                (O)[k] = v0; (O)[k + 1u] = v1; (O)[k + 2u] = v2;                  \
-                k += 3u;                                                          \
-            } while (k < (MLEN));                                                 \
-        } else if ((DIST) == 1u) {                                                \
-            uint16_t v0 = src_p[0];                                               \
-            uint64_t v4 = (uint64_t)v0 | ((uint64_t)v0 << 16)                     \
-                        | ((uint64_t)v0 << 32) | ((uint64_t)v0 << 48);            \
-            uint32_t k = 0;                                                       \
-            for (; k + 4u <= (MLEN); k += 4u) memcpy((O) + k, &v4, 8u);           \
-            for (; k < (MLEN); k++) (O)[k] = v0;                                  \
-        } else if ((DIST) >= 4u) {                                                \
-            uint32_t k = 0;                                                       \
-            do { memcpy((O) + k, src_p + k, 8u); k += 4u; } while (k < (MLEN));   \
-        } else {                                                                  \
-            for (uint32_t k = 0; k < (MLEN); k++) (O)[k] = src_p[k];              \
-        }                                                                         \
-    } while (0)
-
-/* Un simbolo del carril P. Invariante de entrada y salida: P##e =
- * ltab[P##bb & mask], P##cnt >= 56. Toda salida (EOB ya consumido; error sin
- * consumir) deja el carril en frontera de simbolo. */
-#define PF_K4_STEP(P, XEOB, XERR)                                                 \
-    do {                                                                          \
+/* Trozos de un símbolo que comparten PF_K4_STEP y PF_K35_STEP. ENTRADA resuelve la subtabla y los casos de literal,
+ * error y fin de bloque; PAREJA saca longitud y distancia sin consumir nada todavía (b_: los bits tras la longitud);
+ * LITERAL escribe un literal y es el final del símbolo. */
+#define PF_K4_ENTRADA(P, XEOB, XERR)                                              \
         uint32_t e_ = P##e;                                                       \
         if ((int32_t)e_ < 0) goto P##_lit;                                        \
         if (PF_UNLIKELY((uint32_t)(e_ - 1u) >= (PF_ENTRY_EOB - 1u))) {            \
             if (e_ & PF_ENTRY_SUB) {                                              \
                 uint32_t sb_ = e_ & 15u;                                          \
                 uint32_t soff_ = (e_ >> 16) & 0x3FFFu;                            \
-                e_ = P##lt[soff_ + ((P##bb >> PF_LIT_BITS) & ((1u << sb_) - 1u))]; \
+                e_ = P##lt[soff_ + ((P##bb >> PF_LIT_BITS) & ((1u << sb_) - 1u))];\
                 if ((int32_t)e_ < 0) goto P##_lit;                                \
             }                                                                     \
             if (PF_UNLIKELY(e_ == 0)) goto XERR;                                  \
@@ -136,34 +100,28 @@ typedef struct pf_k4_lane {
                 P##cnt -= (int)(e_ & 15u);                                        \
                 goto XEOB;                                                        \
             }                                                                     \
+        }
+#define PF_K4_PAREJA(P, XERR)                                                     \
+        uint32_t llen_ = e_ & 15u;                                                \
+        uint32_t lex_ = (e_ >> PF_EXTRA_SHIFT) & 15u;                             \
+        uint32_t mlen_ = ((e_ >> 16) & 511u)                                      \
+            + ((uint32_t)(P##bb >> llen_) & ((1u << lex_) - 1u));                 \
+        uint32_t ltot_ = (e_ >> 4) & 31u;                                         \
+        uint64_t b_ = P##bb >> ltot_;                                             \
+        if (PF_UNLIKELY(P##dh->non_zero == 0)) goto XERR;                         \
+        uint32_t de_ = P##dh->table[b_ & PF_DIST_MASK];                           \
+        if (PF_UNLIKELY(de_ & PF_ENTRY_LIT)) {                                    \
+            uint32_t sb_ = de_ & 15u;                                             \
+            uint32_t soff_ = (de_ >> 16) & 0x3FFFu;                               \
+            de_ = P##dh->table[soff_ + ((b_ >> PF_DIST_BITS) & ((1u << sb_) - 1u))];\
         }                                                                         \
-        {                                                                         \
-            uint32_t llen_ = e_ & 15u;                                            \
-            uint32_t lex_ = (e_ >> PF_EXTRA_SHIFT) & 15u;                         \
-            uint32_t mlen_ = ((e_ >> 16) & 511u)                                  \
-                + ((uint32_t)(P##bb >> llen_) & ((1u << lex_) - 1u));             \
-            uint32_t ltot_ = (e_ >> 4) & 31u;   /* GABC: llen + lex */            \
-            uint64_t b_ = P##bb >> ltot_;                                         \
-            if (PF_UNLIKELY(P##dh->non_zero == 0)) goto XERR;                     \
-            uint32_t de_ = P##dh->table[b_ & PF_DIST_MASK];                       \
-            if (PF_UNLIKELY(de_ & PF_ENTRY_LIT)) {                                \
-                uint32_t sb_ = de_ & 15u;                                         \
-                uint32_t soff_ = (de_ >> 16) & 0x3FFFu;                           \
-                de_ = P##dh->table[soff_ + ((b_ >> PF_DIST_BITS) & ((1u << sb_) - 1u))]; \
-            }                                                                     \
-            if (PF_UNLIKELY(de_ == 0)) goto XERR;                                 \
-            uint32_t dlen_ = de_ & 15u;                                           \
-            uint32_t dex_ = (de_ >> PF_EXTRA_SHIFT) & 15u;                        \
-            uint32_t dist_ = ((de_ >> 16) & 0x7FFFu)                              \
-                + (uint32_t)((b_ >> dlen_) & ((1ULL << dex_) - 1ULL));            \
-            uint32_t dtot_ = (de_ >> 4) & 31u;  /* GABC: dlen + dex */            \
-            P##bb = b_ >> dtot_;                                                  \
-            P##cnt -= (int)(ltot_ + dtot_);                                       \
-            PF_K4_REFILL(P);                                                      \
-            P##e = P##lt[P##bb & PF_LIT_MASK];                                    \
-            PF_K4_COPY(P##out, dist_, mlen_);                                     \
-            P##out += mlen_;                                                      \
-        }                                                                         \
+        if (PF_UNLIKELY(de_ == 0)) goto XERR;                                     \
+        uint32_t dlen_ = de_ & 15u;                                               \
+        uint32_t dex_ = (de_ >> PF_EXTRA_SHIFT) & 15u;                            \
+        uint32_t dist_ = ((de_ >> 16) & 0x7FFFu)                                  \
+            + (uint32_t)((b_ >> dlen_) & ((1ULL << dex_) - 1ULL));                \
+        uint32_t dtot_ = (de_ >> 4) & 31u;
+#define PF_K4_LITERAL(P)                                                          \
         goto P##_end;                                                             \
     P##_lit:                                                                      \
         {                                                                         \
@@ -174,7 +132,24 @@ typedef struct pf_k4_lane {
             PF_K4_REFILL(P);                                                      \
             P##e = P##lt[P##bb & PF_LIT_MASK];                                    \
         }                                                                         \
-    P##_end: ;                                                                    \
+    P##_end: ;
+
+/* Un simbolo del carril P. Invariante de entrada y salida: P##e =
+ * ltab[P##bb & mask], P##cnt >= 56. Toda salida (EOB ya consumido; error sin
+ * consumir) deja el carril en frontera de simbolo. */
+#define PF_K4_STEP(P, XEOB, XERR)                                                 \
+    do {                                                                          \
+        PF_K4_ENTRADA(P, XEOB, XERR)                                              \
+        {                                                                         \
+            PF_K4_PAREJA(P, XERR)                                                 \
+            P##bb = b_ >> dtot_;                                                  \
+            P##cnt -= (int)(ltot_ + dtot_);                                       \
+            PF_K4_REFILL(P);                                                      \
+            P##e = P##lt[P##bb & PF_LIT_MASK];                                    \
+            PF_COPIA(P##out, dist_, mlen_);                                       \
+            P##out += mlen_;                                                      \
+        }                                                                         \
+        PF_K4_LITERAL(P)                                                          \
     } while (0)
 
 /* Avanza A y B alternando un simbolo de cada uno hasta que UNO necesite
@@ -242,42 +217,9 @@ save:
  * que quedan mas alla de mlen se enmascaran y no influyen. */
 #define PF_K35_STEP(P, XEOB, XERR)                                                \
     do {                                                                          \
-        uint32_t e_ = P##e;                                                       \
-        if ((int32_t)e_ < 0) goto P##_lit;                                        \
-        if (PF_UNLIKELY((uint32_t)(e_ - 1u) >= (PF_ENTRY_EOB - 1u))) {            \
-            if (e_ & PF_ENTRY_SUB) {                                              \
-                uint32_t sb_ = e_ & 15u;                                          \
-                uint32_t soff_ = (e_ >> 16) & 0x3FFFu;                            \
-                e_ = P##lt[soff_ + ((P##bb >> PF_LIT_BITS) & ((1u << sb_) - 1u))]; \
-                if ((int32_t)e_ < 0) goto P##_lit;                                \
-            }                                                                     \
-            if (PF_UNLIKELY(e_ == 0)) goto XERR;                                  \
-            if (PF_UNLIKELY(e_ & PF_ENTRY_EOB)) {                                 \
-                P##bb >>= (e_ & 15u);                                             \
-                P##cnt -= (int)(e_ & 15u);                                        \
-                goto XEOB;                                                        \
-            }                                                                     \
-        }                                                                         \
+        PF_K4_ENTRADA(P, XEOB, XERR)                                              \
         {                                                                         \
-            uint32_t llen_ = e_ & 15u;                                            \
-            uint32_t lex_ = (e_ >> PF_EXTRA_SHIFT) & 15u;                         \
-            uint32_t mlen_ = ((e_ >> 16) & 511u)                                  \
-                + ((uint32_t)(P##bb >> llen_) & ((1u << lex_) - 1u));             \
-            uint32_t ltot_ = (e_ >> 4) & 31u;                                     \
-            uint64_t b_ = P##bb >> ltot_;                                         \
-            if (PF_UNLIKELY(P##dh->non_zero == 0)) goto XERR;                     \
-            uint32_t de_ = P##dh->table[b_ & PF_DIST_MASK];                       \
-            if (PF_UNLIKELY(de_ & PF_ENTRY_LIT)) {                                \
-                uint32_t sb_ = de_ & 15u;                                         \
-                uint32_t soff_ = (de_ >> 16) & 0x3FFFu;                           \
-                de_ = P##dh->table[soff_ + ((b_ >> PF_DIST_BITS) & ((1u << sb_) - 1u))]; \
-            }                                                                     \
-            if (PF_UNLIKELY(de_ == 0)) goto XERR;                                 \
-            uint32_t dlen_ = de_ & 15u;                                           \
-            uint32_t dex_ = (de_ >> PF_EXTRA_SHIFT) & 15u;                        \
-            uint32_t dist_ = ((de_ >> 16) & 0x7FFFu)                              \
-                + (uint32_t)((b_ >> dlen_) & ((1ULL << dex_) - 1ULL));            \
-            uint32_t dtot_ = (de_ >> 4) & 31u;                                    \
+            PF_K4_PAREJA(P, XERR)                                                 \
             size_t opos_ = (size_t)(P##out - P##base);                            \
             if (PF_UNLIKELY(P##trk && (size_t)dist_ > opos_ + PF_WIN_SIZE)) goto XERR; \
             P##bb = b_ >> dtot_;                                                  \
@@ -299,7 +241,7 @@ save:
                     P##out[k_] = v_;                                              \
                 }                                                                 \
             } else {                                                              \
-                PF_K4_COPY(P##out, dist_, mlen_);                                 \
+                PF_COPIA(P##out, dist_, mlen_);                                   \
                 if (P##trk) {                                                     \
                     uint16_t t_[8];                                               \
                     uint32_t acc_ = 0;                                            \
@@ -317,17 +259,7 @@ save:
             }                                                                     \
             P##out += mlen_;                                                      \
         }                                                                         \
-        goto P##_end;                                                             \
-    P##_lit:                                                                      \
-        {                                                                         \
-            uint32_t n_ = e_ & 15u;                                               \
-            P##bb >>= n_;                                                         \
-            P##cnt -= (int)n_;                                                    \
-            *P##out++ = (uint8_t)(e_ >> 8);                                       \
-            PF_K4_REFILL(P);                                                      \
-            P##e = P##lt[P##bb & PF_LIT_MASK];                                    \
-        }                                                                         \
-    P##_end: ;                                                                    \
+        PF_K4_LITERAL(P)                                                          \
     } while (0)
 
 /* Limite de capacidad del carril: sin seguimiento, el del bucle rapido
@@ -710,7 +642,7 @@ l_fast:
             }
             e = ltab[bb & PF_LIT_MASK];
 
-            PF_K4_COPY(out_p, dist, mlen);
+            PF_COPIA(out_p, dist, mlen);
             out_p += mlen;
         }
         out_pos = (size_t)(out_p - spec);

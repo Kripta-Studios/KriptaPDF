@@ -89,9 +89,11 @@ typedef z_stream bp_pf_zstream;
 #if defined(__GNUC__) || defined(__clang__)
 #define PF_LIKELY(x)   __builtin_expect(!!(x), 1)
 #define PF_UNLIKELY(x) __builtin_expect(!!(x), 0)
+#define PF_INLINE      static inline __attribute__((always_inline))
 #else
 #define PF_LIKELY(x)   (x)
 #define PF_UNLIKELY(x) (x)
+#define PF_INLINE      static inline
 #endif
 
 /* ==================== RFC 1951 Tables ==================== */
@@ -197,6 +199,12 @@ static inline uint32_t pf_read_bits(const uint8_t *buf, size_t buf_len,
 
 /* ==================== Packed 2-Level Huffman Tables ==================== */
 
+static inline uint32_t pf_bitrev(uint32_t c, int len) {
+    uint32_t rev = 0;
+    for (int k = 0; k < len; k++) rev = (rev << 1) | ((c >> k) & 1u);
+    return rev;
+}
+
 typedef struct pf_cl_huff {
     uint16_t table[128];
 } pf_cl_huff;
@@ -226,9 +234,7 @@ static int pf_cl_huff_build(pf_cl_huff *h, const uint8_t lens[19]) {
     for (int sym = 0; sym < 19; sym++) {
         int len = lens[sym];
         if (len == 0) continue;
-        uint32_t c = nc[len]++;
-        uint32_t rev = 0;
-        for (int k = 0; k < len; k++) rev = (rev << 1) | ((c >> k) & 1u);
+        uint32_t rev = pf_bitrev(nc[len]++, len);
         uint16_t entry = (uint16_t)(((uint32_t)sym << 4) | (uint32_t)len);
         uint32_t step = 1u << len;
         for (uint32_t idx = rev; idx < 128u; idx += step) {
@@ -247,12 +253,6 @@ typedef struct pf_dist_huff {
     uint32_t table[PF_DIST_MAX];
     int      non_zero;
 } pf_dist_huff;
-
-static inline uint32_t pf_bitrev(uint32_t c, int len) {
-    uint32_t rev = 0;
-    for (int k = 0; k < len; k++) rev = (rev << 1) | ((c >> k) & 1u);
-    return rev;
-}
 
 static inline uint32_t pf_encode_litlen(int sym, int len) {
     if (sym < 256) {
@@ -617,6 +617,21 @@ static bool pf_verify_block(const uint8_t *buf, size_t buf_len, size_t pos, size
     return true;
 }
 
+/* ¿Empieza en b un bloque sin comprimir creíble? w son los bits desde b (cabecera 000): relleno a cero hasta el byte
+ * siguiente, LEN == ~NLEN, al menos 128 bytes, y detrás otro bloque que se deja decodificar. */
+PF_INLINE bool pf_bloque_sin_comprimir(const uint8_t *buf, size_t buf_len, size_t b, uint64_t w, size_t bit_limit,
+                                       pf_lit_huff *lit_h, pf_dist_huff *dist_h) {
+    size_t byte_p = (b + 10u) >> 3;
+    unsigned pad_bits = (unsigned)(byte_p * 8u - (b + 3u));
+    if (((w >> 3) & ((1ULL << pad_bits) - 1ULL)) != 0) return false;
+    if (byte_p + 4u > buf_len) return false;
+    uint16_t slen  = (uint16_t)(buf[byte_p] | ((uint16_t)buf[byte_p + 1] << 8));
+    uint16_t snlen = (uint16_t)(buf[byte_p + 2] | ((uint16_t)buf[byte_p + 3] << 8));
+    return slen == (uint16_t)(~snlen) && slen >= 128u &&
+           byte_p + 4u + (size_t)slen + 4u <= buf_len &&
+           pf_verify_block(buf, buf_len, (byte_p + 4u + (size_t)slen) * 8u, bit_limit, 4096u, lit_h, dist_h);
+}
+
 #ifndef KRIPTA_K8
 static bool pf_find_deflate_block(const uint8_t *buf, size_t buf_len,
                                   size_t b_start, size_t b_end, size_t *found_bit,
@@ -669,19 +684,9 @@ static bool pf_find_deflate_block(const uint8_t *buf, size_t buf_len,
                         return true;
                     }
                 } else if (hdr == 0u) {
-                    size_t byte_p = (b + 10u) >> 3;
-                    unsigned pad_bits = (unsigned)(byte_p * 8u - (b + 3u));
-                    if (((w >> 3) & ((1ULL << pad_bits) - 1ULL)) != 0) continue;
-                    if (byte_p + 4u > buf_len) continue;
-                    uint16_t slen  = (uint16_t)(buf[byte_p] | ((uint16_t)buf[byte_p + 1] << 8));
-                    uint16_t snlen = (uint16_t)(buf[byte_p + 2] | ((uint16_t)buf[byte_p + 3] << 8));
-                    if (slen == (uint16_t)(~snlen) && slen >= 128u &&
-                        byte_p + 4u + (size_t)slen + 4u <= buf_len) {
-                        if (pf_verify_block(buf, buf_len, (byte_p + 4u + (size_t)slen) * 8u,
-                                            bit_limit, 4096u, lit_h, dist_h)) {
-                            *found_bit = b;
-                            return true;
-                        }
+                    if (pf_bloque_sin_comprimir(buf, buf_len, b, w, bit_limit, lit_h, dist_h)) {
+                        *found_bit = b;
+                        return true;
                     }
                 }
 next_bit_fast: ;
@@ -714,19 +719,9 @@ next_bit_fast: ;
                 }
             }
         } else if (hdr == 0u) {
-            size_t byte_p = (b + 10u) >> 3;
-            unsigned pad_bits = (unsigned)(byte_p * 8u - (b + 3u));
-            if (((w >> 3) & ((1ULL << pad_bits) - 1ULL)) == 0 && byte_p + 4u <= buf_len) {
-                uint16_t slen  = (uint16_t)(buf[byte_p] | ((uint16_t)buf[byte_p + 1] << 8));
-                uint16_t snlen = (uint16_t)(buf[byte_p + 2] | ((uint16_t)buf[byte_p + 3] << 8));
-                if (slen == (uint16_t)(~snlen) && slen >= 128u &&
-                    byte_p + 4u + (size_t)slen + 4u <= buf_len) {
-                    if (pf_verify_block(buf, buf_len, (byte_p + 4u + (size_t)slen) * 8u,
-                                        bit_limit, 4096u, lit_h, dist_h)) {
-                        *found_bit = b;
-                        return true;
-                    }
-                }
+            if (pf_bloque_sin_comprimir(buf, buf_len, b, w, bit_limit, lit_h, dist_h)) {
+                *found_bit = b;
+                return true;
             }
         }
         b++;
@@ -925,19 +920,9 @@ static bool pf_find_deflate_block(const uint8_t *buf, size_t buf_len,
                     /* Predicado almacenado original completo (re-evaluado). */
                     uint64_t w = pf_load_le64(p + (sh >> 3)) >> (sh & 7u);
                     if ((w & 7u) != 0u) continue;
-                    size_t byte_p = (bc + 10u) >> 3;
-                    unsigned pad_bits = (unsigned)(byte_p * 8u - (bc + 3u));
-                    if (((w >> 3) & ((1ULL << pad_bits) - 1ULL)) != 0) continue;
-                    if (byte_p + 4u > buf_len) continue;
-                    uint16_t slen  = (uint16_t)(buf[byte_p] | ((uint16_t)buf[byte_p + 1] << 8));
-                    uint16_t snlen = (uint16_t)(buf[byte_p + 2] | ((uint16_t)buf[byte_p + 3] << 8));
-                    if (slen == (uint16_t)(~snlen) && slen >= 128u &&
-                        byte_p + 4u + (size_t)slen + 4u <= buf_len) {
-                        if (pf_verify_block(buf, buf_len, (byte_p + 4u + (size_t)slen) * 8u,
-                                            bit_limit, 4096u, lit_h, dist_h)) {
-                            *found_bit = bc;
-                            return true;
-                        }
+                    if (pf_bloque_sin_comprimir(buf, buf_len, bc, w, bit_limit, lit_h, dist_h)) {
+                        *found_bit = bc;
+                        return true;
                     }
                 }
             }
@@ -969,19 +954,9 @@ static bool pf_find_deflate_block(const uint8_t *buf, size_t buf_len,
                         return true;
                     }
                 } else if (hdr == 0u) {
-                    size_t byte_p = (b + 10u) >> 3;
-                    unsigned pad_bits = (unsigned)(byte_p * 8u - (b + 3u));
-                    if (((w >> 3) & ((1ULL << pad_bits) - 1ULL)) != 0) continue;
-                    if (byte_p + 4u > buf_len) continue;
-                    uint16_t slen  = (uint16_t)(buf[byte_p] | ((uint16_t)buf[byte_p + 1] << 8));
-                    uint16_t snlen = (uint16_t)(buf[byte_p + 2] | ((uint16_t)buf[byte_p + 3] << 8));
-                    if (slen == (uint16_t)(~snlen) && slen >= 128u &&
-                        byte_p + 4u + (size_t)slen + 4u <= buf_len) {
-                        if (pf_verify_block(buf, buf_len, (byte_p + 4u + (size_t)slen) * 8u,
-                                            bit_limit, 4096u, lit_h, dist_h)) {
-                            *found_bit = b;
-                            return true;
-                        }
+                    if (pf_bloque_sin_comprimir(buf, buf_len, b, w, bit_limit, lit_h, dist_h)) {
+                        *found_bit = b;
+                        return true;
                     }
                 }
             }
@@ -1014,19 +989,9 @@ static bool pf_find_deflate_block(const uint8_t *buf, size_t buf_len,
                 }
             }
         } else if (hdr == 0u) {
-            size_t byte_p = (b + 10u) >> 3;
-            unsigned pad_bits = (unsigned)(byte_p * 8u - (b + 3u));
-            if (((w >> 3) & ((1ULL << pad_bits) - 1ULL)) == 0 && byte_p + 4u <= buf_len) {
-                uint16_t slen  = (uint16_t)(buf[byte_p] | ((uint16_t)buf[byte_p + 1] << 8));
-                uint16_t snlen = (uint16_t)(buf[byte_p + 2] | ((uint16_t)buf[byte_p + 3] << 8));
-                if (slen == (uint16_t)(~snlen) && slen >= 128u &&
-                    byte_p + 4u + (size_t)slen + 4u <= buf_len) {
-                    if (pf_verify_block(buf, buf_len, (byte_p + 4u + (size_t)slen) * 8u,
-                                        bit_limit, 4096u, lit_h, dist_h)) {
-                        *found_bit = b;
-                        return true;
-                    }
-                }
+            if (pf_bloque_sin_comprimir(buf, buf_len, b, w, bit_limit, lit_h, dist_h)) {
+                *found_bit = b;
+                return true;
             }
         }
         b++;
@@ -1294,6 +1259,41 @@ static int pf_zng_decode_from(pf_chunk_state *c,
     return 0;
 }
 
+/* Copia de coincidencia: MLEN elementos desde DIST atrás. Puede escribir hasta 7 elementos de más. */
+#define PF_COPIA(O, DIST, MLEN)                                                   \
+    do {                                                                          \
+        const uint16_t *src_p = (O) - (DIST);                                     \
+        if (PF_LIKELY((DIST) >= 8u)) {                                            \
+            memcpy((O), src_p, 16u);                                              \
+            if (PF_UNLIKELY((MLEN) > 8u)) {                                       \
+                uint32_t k = 8u;                                                  \
+                do {                                                              \
+                    memcpy((O) + k, src_p + k, 16u);                              \
+                    k += 8u;                                                      \
+                } while (k < (MLEN));                                             \
+            }                                                                     \
+        } else if ((DIST) == 3u) {                                                \
+            uint16_t v0 = src_p[0], v1 = src_p[1], v2 = src_p[2];                 \
+            uint32_t k = 0;                                                       \
+            do {                                                                  \
+                (O)[k] = v0; (O)[k + 1u] = v1; (O)[k + 2u] = v2;                  \
+                k += 3u;                                                          \
+            } while (k < (MLEN));                                                 \
+        } else if ((DIST) == 1u) {                                                \
+            uint16_t v0 = src_p[0];                                               \
+            uint64_t v4 = (uint64_t)v0 | ((uint64_t)v0 << 16)                     \
+                        | ((uint64_t)v0 << 32) | ((uint64_t)v0 << 48);            \
+            uint32_t k = 0;                                                       \
+            for (; k + 4u <= (MLEN); k += 4u) memcpy((O) + k, &v4, 8u);           \
+            for (; k < (MLEN); k++) (O)[k] = v0;                                  \
+        } else if ((DIST) >= 4u) {                                                \
+            uint32_t k = 0;                                                       \
+            do { memcpy((O) + k, src_p + k, 8u); k += 4u; } while (k < (MLEN));   \
+        } else {                                                                  \
+            for (uint32_t k = 0; k < (MLEN); k++) (O)[k] = src_p[k];              \
+        }                                                                         \
+    } while (0)
+
 /* ==================== Blazing-Fast Speculative Inflate ==================== */
 
 static int pf_spec_and_zng_decode(pf_chunk_state *c,
@@ -1487,36 +1487,7 @@ static int pf_spec_and_zng_decode(pf_chunk_state *c,
                     }
                     e = ltab[bb & PF_LIT_MASK];
 
-                    const uint16_t *src_p = out_p - dist;
-                    if (PF_LIKELY(dist >= 8u)) {
-                        memcpy(out_p, src_p, 16u);
-                        if (PF_UNLIKELY(mlen > 8u)) {
-                            uint32_t k = 8u;
-                            do {
-                                memcpy(out_p + k, src_p + k, 16u);
-                                k += 8u;
-                            } while (k < mlen);
-                        }
-                    } else if (dist == 3u) {
-                        uint16_t v0 = src_p[0], v1 = src_p[1], v2 = src_p[2];
-                        uint32_t k = 0;
-                        do {
-                            out_p[k] = v0; out_p[k + 1u] = v1; out_p[k + 2u] = v2;
-                            k += 3u;
-                        } while (k < mlen);
-                    } else if (dist == 1u) {
-                        uint16_t v0 = src_p[0];
-                        uint64_t v4 = (uint64_t)v0 | ((uint64_t)v0 << 16)
-                                    | ((uint64_t)v0 << 32) | ((uint64_t)v0 << 48);
-                        uint32_t k = 0;
-                        for (; k + 4u <= mlen; k += 4u) memcpy(out_p + k, &v4, 8u);
-                        for (; k < mlen; k++) out_p[k] = v0;
-                    } else if (dist >= 4u) {
-                        uint32_t k = 0;
-                        do { memcpy(out_p + k, src_p + k, 8u); k += 4u; } while (k < mlen);
-                    } else {
-                        for (uint32_t k = 0; k < mlen; k++) out_p[k] = src_p[k];
-                    }
+                    PF_COPIA(out_p, dist, mlen);
                     out_p += mlen;
                 }
                 out_pos = (size_t)(out_p - spec);
@@ -1759,6 +1730,20 @@ static ssize_t pf_reader_wait(pf_async_reader *r, size_t *off_out) {
     return err ? -1 : (ssize_t)rlen;
 }
 
+/* Para el hilo lector, lo espera y suelta sus búferes. */
+PF_INLINE void pf_reader_cerrar(pf_async_reader *r) {
+    pthread_mutex_lock(&r->mu);
+    r->stop = true;
+    pthread_cond_signal(&r->cond_req);
+    pthread_mutex_unlock(&r->mu);
+    pthread_join(r->tid, NULL);
+    free(r->bufs[0]);
+    free(r->bufs[1]);
+    pthread_mutex_destroy(&r->mu);
+    pthread_cond_destroy(&r->cond_req);
+    pthread_cond_destroy(&r->cond_done);
+}
+
 /* ==================== Thread Pool & Wave Coordinator ==================== */
 
 typedef enum pf_phase {
@@ -1875,8 +1860,8 @@ static void pf_t0_wait_stops(void *ctx, size_t *stops_out, int *stop_idx_out, bo
     *is_last_out = (first_stop_idx >= pool->k_act);
 }
 
-static void pf_find_one_chunk(pf_pool *pool, int k) {
-    pf_chunk_state *c = &pool->chunks[k];
+/* Resultado vacío, antes de decodificar el tramo en una ola nueva. */
+PF_INLINE void pf_chunk_reiniciar(pf_chunk_state *c) {
     c->absorbed = false;
     c->hit_stream_end = false;
     c->used_zng = false;
@@ -1884,6 +1869,11 @@ static void pf_find_one_chunk(pf_pool *pool, int k) {
     c->end_bit = 0;
     c->spec_prefix_len = 0;
     c->out_len = 0;
+}
+
+static void pf_find_one_chunk(pf_pool *pool, int k) {
+    pf_chunk_state *c = &pool->chunks[k];
+    pf_chunk_reiniciar(c);
     size_t b_start = c->target_bit;
     size_t b_end = b_start + PF_SEARCH_BITS;
     size_t max_b = (k + 1 < pool->k_act) ? pool->chunks[k + 1].target_bit : pool->wave_target_bit;
@@ -1916,13 +1906,7 @@ static void pf_decode_one_spec_chunk(pf_pool *pool, int k, const size_t *local_s
 static void pf_run_decode_task(pf_pool *pool, int t) {
     if (t == 0) {
         pf_chunk_state *c = &pool->chunks[0];
-        c->absorbed = false;
-        c->hit_stream_end = false;
-        c->used_zng = false;
-        c->err = 0;
-        c->end_bit = 0;
-        c->spec_prefix_len = 0;
-        c->out_len = 0;
+        pf_chunk_reiniciar(c);
         if (pool->k_act == 1) {
             size_t dummy_stops[1] = { c->cand_bit };
             c->err = pf_zng_decode_from(c, pool->wave_buf, pool->wave_buf_len,
@@ -1999,6 +1983,27 @@ static inline uint8_t pf_resolve_elem(uint16_t v, const uint8_t *win, size_t win
     return win[widx - win_valid_start];
 }
 
+/* Ocho elementos resueltos con la tabla, en una palabra de 64 bits (orden de bytes de la memoria: little-endian). */
+PF_INLINE uint64_t pf_map8(const uint8_t *map, const uint16_t *src) {
+    return (uint64_t)map[src[0]]
+         | ((uint64_t)map[src[1]] << 8)
+         | ((uint64_t)map[src[2]] << 16)
+         | ((uint64_t)map[src[3]] << 24)
+         | ((uint64_t)map[src[4]] << 32)
+         | ((uint64_t)map[src[5]] << 40)
+         | ((uint64_t)map[src[6]] << 48)
+         | ((uint64_t)map[src[7]] << 56);
+}
+
+/* Pone la ventana anterior al tramo en la mitad alta de la tabla de marcadores (0 donde aún no hay ventana). */
+PF_INLINE void pf_cargar_ventana(uint8_t *map, const pf_chunk_state *c) {
+    size_t wvs = PF_WIN_SIZE - c->prev_win_copy_len;
+    if (wvs > 0) memset(map + 0x8000u, 0, wvs);
+    if (c->prev_win_copy_len > 0) {
+        memcpy(map + 0x8000u + wvs, c->prev_win_copy, c->prev_win_copy_len);
+    }
+}
+
 static void pf_consume_one_chunk(pf_pool *pool, int t, int k) {
     pf_chunk_state *c = &pool->chunks[k];
     if (c->absorbed || c->out_len == 0) return;
@@ -2008,13 +2013,7 @@ static void pf_consume_one_chunk(pf_pool *pool, int t, int k) {
         final_ptr = c->out_buf;
     } else {
         uint8_t *map = pool->worker_rmap[t];
-        size_t win_valid_start = PF_WIN_SIZE - c->prev_win_copy_len;
-        if (win_valid_start > 0) {
-            memset(map + 0x8000u, 0, win_valid_start);
-        }
-        if (c->prev_win_copy_len > 0) {
-            memcpy(map + 0x8000u + win_valid_start, c->prev_win_copy, c->prev_win_copy_len);
-        }
+        pf_cargar_ventana(map, c);
 
         if (c->used_zng) {
             const uint16_t *src = c->spec_buf;
@@ -2141,22 +2140,8 @@ static void pf_k25_resolve(const uint16_t *src, uint8_t *dst, size_t n, const ui
 #endif
     }
     for (; i + 16u <= n; i += 16u) {
-        uint64_t o0 = (uint64_t)map[src[i + 0u]]
-                    | ((uint64_t)map[src[i + 1u]] << 8)
-                    | ((uint64_t)map[src[i + 2u]] << 16)
-                    | ((uint64_t)map[src[i + 3u]] << 24)
-                    | ((uint64_t)map[src[i + 4u]] << 32)
-                    | ((uint64_t)map[src[i + 5u]] << 40)
-                    | ((uint64_t)map[src[i + 6u]] << 48)
-                    | ((uint64_t)map[src[i + 7u]] << 56);
-        uint64_t o1 = (uint64_t)map[src[i + 8u]]
-                    | ((uint64_t)map[src[i + 9u]] << 8)
-                    | ((uint64_t)map[src[i + 10u]] << 16)
-                    | ((uint64_t)map[src[i + 11u]] << 24)
-                    | ((uint64_t)map[src[i + 12u]] << 32)
-                    | ((uint64_t)map[src[i + 13u]] << 40)
-                    | ((uint64_t)map[src[i + 14u]] << 48)
-                    | ((uint64_t)map[src[i + 15u]] << 56);
+        uint64_t o0 = pf_map8(map, src + i);
+        uint64_t o1 = pf_map8(map, src + i + 8u);
         memcpy(dst + i, &o0, 8u);
         memcpy(dst + i + 8u, &o1, 8u);
     }
@@ -2277,11 +2262,7 @@ static void pf_k25_consume_sub(pf_pool *pool, int t, const pf_k25_task *tk) {
     uint8_t *map = pool->worker_rmap[t];
     if (pool->k25_map[t].k != tk->k) {
         /* La ventana es inmutable durante la fase: se carga una vez por (worker, chunk). */
-        size_t wvs = PF_WIN_SIZE - c->prev_win_copy_len;
-        if (wvs > 0) memset(map + 0x8000u, 0, wvs);
-        if (c->prev_win_copy_len > 0) {
-            memcpy(map + 0x8000u + wvs, c->prev_win_copy, c->prev_win_copy_len);
-        }
+        pf_cargar_ventana(map, c);
         pool->k25_map[t].k = tk->k;
     }
     const uint16_t *src = c->spec_buf + tk->off;
@@ -2564,18 +2545,7 @@ int bp_par_flate_run(const bp_par_flate_opts *opts, uint64_t *total_out_bytes) {
         pthread_cond_broadcast(&pool->cond_work);
         pthread_mutex_unlock(&pool->mu);
         for (int t = 1; t <= spawned; t++) pthread_join(pool->tids[t], NULL);
-        if (use_async_reader) {
-            pthread_mutex_lock(&reader.mu);
-            reader.stop = true;
-            pthread_cond_signal(&reader.cond_req);
-            pthread_mutex_unlock(&reader.mu);
-            pthread_join(reader.tid, NULL);
-            free(reader.bufs[0]);
-            free(reader.bufs[1]);
-            pthread_mutex_destroy(&reader.mu);
-            pthread_cond_destroy(&reader.cond_req);
-            pthread_cond_destroy(&reader.cond_done);
-        }
+        if (use_async_reader) pf_reader_cerrar(&reader);
         free(pread_fallback);
         for (int t = 0; t < nthreads; t++) free(pool->worker_rmap[t]);
         pthread_mutex_destroy(&pool->mu);
@@ -2727,11 +2697,7 @@ int bp_par_flate_run(const bp_par_flate_opts *opts, uint64_t *total_out_bytes) {
                     memcpy(pool->prev_win, c->out_buf + tail_off, PF_WIN_SIZE);
                 } else {
                     uint8_t *rmap = pool->worker_rmap[0];
-                    size_t wvs = PF_WIN_SIZE - c->prev_win_copy_len;
-                    if (wvs > 0) memset(rmap + 0x8000u, 0, wvs);
-                    if (c->prev_win_copy_len > 0) {
-                        memcpy(rmap + 0x8000u + wvs, c->prev_win_copy, c->prev_win_copy_len);
-                    }
+                    pf_cargar_ventana(rmap, c);
                     if (c->used_zng) {
                         for (size_t i = 0; i < PF_WIN_SIZE; i++) {
                             size_t idx = tail_off + i;
@@ -2741,14 +2707,7 @@ int bp_par_flate_run(const bp_par_flate_opts *opts, uint64_t *total_out_bytes) {
                         const uint16_t *tp = c->spec_buf + tail_off;
                         uint8_t *pw = pool->prev_win;
                         for (size_t i = 0; i < PF_WIN_SIZE; i += 8u) {
-                            uint64_t o = (uint64_t)rmap[tp[i + 0u]]
-                                       | ((uint64_t)rmap[tp[i + 1u]] << 8)
-                                       | ((uint64_t)rmap[tp[i + 2u]] << 16)
-                                       | ((uint64_t)rmap[tp[i + 3u]] << 24)
-                                       | ((uint64_t)rmap[tp[i + 4u]] << 32)
-                                       | ((uint64_t)rmap[tp[i + 5u]] << 40)
-                                       | ((uint64_t)rmap[tp[i + 6u]] << 48)
-                                       | ((uint64_t)rmap[tp[i + 7u]] << 56);
+                            uint64_t o = pf_map8(rmap, tp + i);
                             memcpy(pw + i, &o, 8u);
                         }
                     }
@@ -2835,16 +2794,7 @@ int bp_par_flate_run(const bp_par_flate_opts *opts, uint64_t *total_out_bytes) {
         if (busy && final_rc == 0) {
             (void)pf_reader_wait(&reader, &dummy_off);
         }
-        pthread_mutex_lock(&reader.mu);
-        reader.stop = true;
-        pthread_cond_signal(&reader.cond_req);
-        pthread_mutex_unlock(&reader.mu);
-        pthread_join(reader.tid, NULL);
-        free(reader.bufs[0]);
-        free(reader.bufs[1]);
-        pthread_mutex_destroy(&reader.mu);
-        pthread_cond_destroy(&reader.cond_req);
-        pthread_cond_destroy(&reader.cond_done);
+        pf_reader_cerrar(&reader);
     }
     free(pread_fallback);
 
