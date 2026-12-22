@@ -15,6 +15,8 @@
  *     triángulo que se sale de la página, una estrella (no nula), la estrella par-impar con alfa, modo Multiply y
  *     recorte, y un triángulo con un vértice a 10^6 px. También en una superficie ancha y otra alta.
  *  15. Una coordenada enorme, que la rejilla no admite: la pinta K0.
+ * Los de las páginas 1, 2, 3, 5, 8, 9 y 10, también como recorte (W, W*) de un cuadro verde que llena la página: deja lo
+ * mismo que el relleno, también dentro de otro recorte que solo deja vivas las filas de en medio.
  * Cada página, igual con 1, 2, 3 y 8 hilos. Sale con 0 si todo va bien. */
 #include <math.h>
 #include <stdarg.h>
@@ -27,7 +29,8 @@
 #include "kret_pdf_engine.h"
 
 /* 1 px = 1 unidad. Las páginas UNA... son las VARIAS..., REPES en total, con el path dibujado una vez. */
-enum { LADO = 100, VARIAS = 10, REPES = 5, UNA = VARIAS + REPES, NPAG = UNA + REPES, GRANDE = 1000 };
+enum { LADO = 100, VARIAS = 10, REPES = 5, UNA = VARIAS + REPES, RECORTES = UNA + REPES, NREC = 7,
+       NPAG = RECORTES + 2 * NREC, GRANDE = 1000 };
 #define FONDO "1 0 0 rg 0 0 100 100 re f 0 1 0 rg\n"
 
 typedef struct texto { char *b; size_t n, cap; } texto;
@@ -73,7 +76,22 @@ static const struct { const char *antes, *path, *op; int veces; } repes[REPES] =
     {"", "20 -20 m 80 -20 l 50 100000000000000000000 l h\n", "f", 9001},
 };
 
+/* Las páginas RECORTES... recortan con el path de estas; desde RECORTES + NREC, dentro de FRANJA. */
+static const int de_relleno[NREC] = {0, 1, 2, 4, 7, 8, 9};
+#define FRANJA "0 30 m 100 30 l 100 70 l 0.5 70 l h W n\n"
+
 static void contenido(texto *t, int pagina) {
+    if (pagina >= RECORTES) {
+        const int k = pagina - RECORTES, p = de_relleno[k % NREC];
+        texto c = {0};
+        contenido(&c, p);
+        const size_t antes = strlen(FONDO), n = c.n - antes - (p == 1 || p == 2 ? 2 : 1);   /* sin el fondo ni el operador */
+        poner(t, FONDO "%s", k < NREC ? "" : FRANJA);
+        for (size_t j = 0; j < n; j += 256) poner(t, "%.*s", (int)(n - j < 256 ? n - j : 256), c.b + antes + j);
+        poner(t, "%s n 0 0 100 100 re f", p == 1 || p == 2 ? "W*" : "W");
+        free(c.b);
+        return;
+    }
     poner(t, FONDO);
     switch (pagina) {
     case 0: agujas(t); poner(t, "f"); break;
@@ -143,6 +161,12 @@ static void dibujar(bp_doc *d, int pagina, int ancho, int alto, int hilos, uint8
 
 /* Verde esperado (0..1) en el píxel (x, y); -1: borde, no se mira. */
 static double esperado(int pagina, int x, int y) {
+    if (pagina >= RECORTES) {
+        const int k = pagina - RECORTES;
+        if (k >= NREC && (y < 29 || y > 70)) return 0.0;
+        if (k >= NREC && (y < 31 || y > 68 || x < 1)) return -1.0;
+        return esperado(de_relleno[k % NREC], x, y);
+    }
     const double dx = x - 49.5, dy = y - 49.5, r2 = dx * dx + dy * dy;
     const bool dentro = x > 20 && x < 79, fuera = x < 19 || x > 81;
     switch (pagina) {
@@ -170,7 +194,7 @@ int main(void) {
     static const int hilos[] = {2, 3, 8};
     for (int p = 0; p < NPAG; p++) {
         dibujar(d, p, LADO, LADO, 1, px[p]);
-        for (int h = 0; p < UNA && h < 3; h++) {
+        for (int h = 0; (p < UNA || p >= RECORTES) && h < 3; h++) {
             dibujar(d, p, LADO, LADO, hilos[h], otro);
             COMPROBAR(memcmp(px[p], otro, sizeof(otro)) == 0, "página %d: distinta con %d hilos", p + 1, hilos[h]);
         }

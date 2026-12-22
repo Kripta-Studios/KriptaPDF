@@ -10,6 +10,10 @@
  * Cuándo. Solo por coste (ov2_caro: KRIPTA_OV2_MIN_ACT aristas activas de media por fila), con cualquier regla, alfa y
  * modo de fusión. Los demás paths los pinta K0.
  *
+ * Recortes. kr_recortar hace lo mismo sobre una máscara: el píxel vive si tiene dentro la mitad de sus muestras o más,
+ * la regla de K0 con esta cobertura, y con más subcolumnas (KR_LS_RECORTE). Junto a la mitad justa pueden decidir
+ * distinto.
+ *
  * Exactitud. El número de vueltas de cada muestra es exacto. Las celdas son de 8 bits; donde no caben, la tesela se
  * resuelve con celdas de 32 (kripta_kr_octetos.inc).
  *
@@ -41,6 +45,7 @@
 #define KR_CASILLAS_LOG2 6        /* tope de la cuadrícula de cada cubo: 64 x 64 casillas */
 #define KR_NSUB BP_K0_SUBFILAS
 #define KR_LS_MIN 6               /* lo que piden los núcleos vectoriales del resolver */
+#define KR_LS_RECORTE 10          /* un recorte decide el píxel entero: más subcolumnas para fallar menos junto a la mitad */
 #define KR_CELDAS_MAX (1 << 20)   /* (ancho + 2) << ls: ver «Precisión» */
 #if KRIPTA_KR_LS < KR_LS_MIN || KRIPTA_KR_LS > 10
 #error "KR: KRIPTA_KR_LS fuera de rango"
@@ -91,11 +96,12 @@ typedef struct kr_ctx {
     int nblq, fin[KR_TIPOS];      /* fin: primer bloque tras los de cada tipo */
     int npar[KR_TIPOS];
     int *izq;                     /* vueltas a la izquierda, por subfila */
-    int y1;
+    int y0, y1;                   /* filas que toca el path */
     char *mem;                    /* un puesto de tam bytes por hilo */
     size_t tam;
     uint8_t (*lut)[16];
     bool par_impar;
+    uint8_t *mascara;             /* recorte: la máscara en la que apaga píxeles; NULL: pinta surf */
     bp_surface *surf;
     const uint8_t *clip;
     float r, g, b, a;
@@ -540,8 +546,14 @@ typedef struct kr_sitio { int j, px, fin; bool dentro; } kr_sitio;
 static void kr_fila(const kr_ctx *c, kr8_puesto *p, int y) {
     const int w = c->w;
     kr8_fila(c, p, y);
-    const float inv = 1.0f / (float)(KR_NSUB << c->ls);
     const size_t fila = (size_t)y * (size_t)w;
+    if (c->mascara) {
+        uint8_t *m = c->mascara + fila;
+        const int mitad = KR_NSUB << c->ls >> 1;
+        for (int px = 0; px < w; px++) m[px] = p->cnt[px] < mitad ? 0 : m[px];
+        return;
+    }
+    const float inv = 1.0f / (float)(KR_NSUB << c->ls);
     for (int px = 0; px < w; px++) {
         const size_t idx = fila + (size_t)px;
         if (p->cnt[px] == 0 || (c->clip && !c->clip[idx])) continue;
@@ -642,17 +654,17 @@ static bool kr_ordenar(kr_ctx *c, int nt, void **mem_blq) {
         if (t < lo) lo = t;
         if (t >= hi) hi = t + 1;
     }
-    atomic_init(&c->fila, lo / KR_NSUB);
+    c->y0 = lo / KR_NSUB;
     c->y1 = (hi + KR_NSUB - 1) / KR_NSUB;
     return true;
 }
 
-/* true si lo ha pintado; false (path barato, coordenadas enormes o sin memoria): lo pinta K0. */
-static bool kr_rellenar(const bp_path *path, bp_mat ctm, bool even_odd, float r, float g, float b, float a,
-                        bp_blend_mode bm, const uint8_t *clip_mask, bp_surface *surf, int num_threads) {
-    const int w = surf->w, h = surf->h;
+/* Barre las filas [f0, f1) del path: pinta c.surf o recorta c.mascara, de w x h, y c no trae nada más. false (path barato,
+ * coordenadas enormes o sin memoria) sin haber tocado nada: lo hace K0. */
+static bool kr_barrer(kr_ctx c, const bp_path *path, bp_mat ctm, bool even_odd, int w, int h, int f0, int f1,
+                      int num_threads) {
     if (h > 65535 || w + 2 > KR_CELDAS_MAX >> KR_LS_MIN || !ov2_caro(path, ctm, h)) return false;
-    int ls = KRIPTA_KR_LS;
+    int ls = c.mascara ? KR_LS_RECORTE : KRIPTA_KR_LS;
     while (w + 2 > KR_CELDAS_MAX >> ls) ls--;
     int64_t total = 0;
     for (int si = 0; si < path->sub_len; si++) {
@@ -661,12 +673,9 @@ static bool kr_rellenar(const bp_path *path, bp_mat ctm, bool even_odd, float r,
     }
     if (total == 0 || total > (1 << 30)) return false;
 
-    kr_ctx c;
-    memset(&c, 0, sizeof(c));
     c.path = path; c.ctm = ctm; c.w = w; c.T = h * KR_NSUB; c.ls = ls; c.ws = w << ls;
     c.por_ws = 1.0f / (float)c.ws;
-    c.par_impar = even_odd; c.surf = surf; c.clip = clip_mask;
-    c.r = r; c.g = g; c.b = b; c.a = a; c.bm = bm;
+    c.par_impar = even_odd;
     atomic_init(&c.fallo, 0);
     while (c.T >> c.smin > 512) c.smin++;
     for (int s = c.smin; s < KR_CLASES; s++) { c.base[s] = c.ncub; c.ncub += (c.T >> s) + 1; }
@@ -691,7 +700,11 @@ static bool kr_rellenar(const bp_path *path, bp_mat ctm, bool even_odd, float r,
         ok = !atomic_load(&c.fallo) && kr_ordenar(&c, nt, &mem_blq);
     }
     if (ok) {
-        const int filas = c.y1 - atomic_load(&c.fila);
+        c.y0 = c.y0 > f0 ? c.y0 : f0;
+        c.y1 = c.y1 < f1 ? c.y1 : f1;
+        if (c.y0 >= c.y1) c.y0 = c.y1 = f0;
+        atomic_init(&c.fila, c.y0);
+        const int filas = c.y1 - c.y0;
         if (nt > filas) nt = filas > 0 ? filas : 1;
         kr8_puesto p = {0};
         c.tam = kr8_puesto_de(&c, NULL, &p);
@@ -700,6 +713,10 @@ static bool kr_rellenar(const bp_path *path, bp_mat ctm, bool even_odd, float r,
         if (ok) {
             c.mem = (char *)(((uintptr_t)mem + 63u) & ~(uintptr_t)63u);
             bp_p_repartir(kr_obrero, &c, nt, nt);
+            if (c.mascara) {      /* las filas que el path no toca */
+                memset(c.mascara + (size_t)f0 * (size_t)w, 0, (size_t)(c.y0 - f0) * (size_t)w);
+                memset(c.mascara + (size_t)c.y1 * (size_t)w, 0, (size_t)(f1 - c.y1) * (size_t)w);
+            }
         }
     }
     for (int k = 0; c.tr && k < c.ntr; k++) free(c.tr[k].izq);
@@ -713,5 +730,18 @@ static bool kr_rellenar(const bp_path *path, bp_mat ctm, bool even_odd, float r,
     free(c.tr);
     free(parejas);
     return ok;
+}
+
+static bool kr_rellenar(const bp_path *path, bp_mat ctm, bool even_odd, float r, float g, float b, float a,
+                        bp_blend_mode bm, const uint8_t *clip_mask, bp_surface *surf, int num_threads) {
+    const kr_ctx c = {.surf = surf, .clip = clip_mask, .r = r, .g = g, .b = b, .a = a, .bm = bm};
+    return kr_barrer(c, path, ctm, even_odd, surf->w, surf->h, 0, surf->h, num_threads);
+}
+
+/* El recorte de bp_rast_clip_filas. */
+static bool kr_recortar(const bp_path *path, bp_mat ctm, bool even_odd, uint8_t *mascara, int w, int h, int f0, int f1,
+                        int num_threads) {
+    const kr_ctx c = {.mascara = mascara};
+    return kr_barrer(c, path, ctm, even_odd, w, h, f0, f1, num_threads);
 }
 #endif /* BP_KR_INC */

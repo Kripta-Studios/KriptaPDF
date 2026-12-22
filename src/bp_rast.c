@@ -2685,6 +2685,9 @@ void bp_rast_clip_filas(const bp_path *path, bp_mat ctm, bool even_odd, uint8_t 
     int *left_w = NULL;
     bp_edge *edges = NULL;
     if (path && path->sub_len > 0) {
+#ifdef KRIPTA_OV2
+        if (kr_recortar(path, ctm, even_odd, clip_mask, w, h, f0, f1, num_threads)) return;
+#endif
         edges = build_clipped_edges(path, ctm, w, h, &ne, &y0, &y1, &left_w);
     }
     if (y0 < f0) y0 = f0;
