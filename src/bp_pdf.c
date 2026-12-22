@@ -1959,6 +1959,7 @@ static bool parse_xref_stream(bp_doc *doc, xref_state *st, size_t off, int64_t *
         int64_t pair_i = 0;
         int64_t single_pair_decoded = 0;
         bool stream_ok = false;
+        bool sin_memoria = false;
 
         if (is_uncompressed) {
             size_t in_pos = 0;
@@ -2183,7 +2184,7 @@ static bool parse_xref_stream(bp_doc *doc, xref_state *st, size_t off, int64_t *
 
                             if (fast_unseen) {
                                 if (!xref_decode_fast_chunk32(doc, st, ep, take, obj_num, w1, w2, w3)) {
-                                    stream_ok = false;
+                                    sin_memoria = true;
                                     break;
                                 }
                             } else {
@@ -2192,10 +2193,11 @@ static bool parse_xref_stream(bp_doc *doc, xref_state *st, size_t off, int64_t *
                                     uint64_t f2 = (w2 == 0) ? 0 : read_be_uint(ep + w1, w2);
                                     uint64_t f3 = (w3 == 0) ? 0 : read_be_uint(ep + w1 + w2, w3);
                                     if (!xref_guardar_entrada(doc, st, obj_num, type, f2, f3, allow_override_free)) {
-                                        stream_ok = false;
+                                        sin_memoria = true;
                                         break;
                                     }
                                 }
+                                if (sin_memoria) break;
                             }
                             ent_idx += take;
                             pair_i += (int64_t)take;
@@ -2206,6 +2208,10 @@ static bool parse_xref_stream(bp_doc *doc, xref_state *st, size_t off, int64_t *
                         if (carry > 0) memmove(out_buf, out_buf + consumed, carry);
                     }
 
+                    if (sin_memoria) {
+                        stream_ok = false;
+                        break;
+                    }
                     if (iret == Z_STREAM_END || cur_pair >= valid_pairs) {
                         stream_ok = true;
                         break;
@@ -2219,7 +2225,7 @@ static bool parse_xref_stream(bp_doc *doc, xref_state *st, size_t off, int64_t *
                         retry_raw = true;
                         break;
                     }
-                    stream_ok = (total_out > 0);
+                    stream_ok = (total_out > 0 && iret != Z_MEM_ERROR);
                     break;
                 }
                 if (pipe_started) {
