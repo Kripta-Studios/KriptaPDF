@@ -51,6 +51,15 @@ static const uint8_t g63_perm[16][16] = {
     {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 0, 1, 2},
     {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 0, 1},
     {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 0}};
+/* 16 bytes por paso desde db bytes atrás: con db >= 16 cada grupo lee solo lo ya escrito. */
+static inline void g60_copia_16(uint8_t *q, const uint8_t *fin, size_t db) {
+    do {
+        uint8_t tmp[16];
+        memcpy(tmp, q - db, 16);
+        memcpy(q, tmp, 16);
+        q += 16;
+    } while (q < fin);
+}
 #if G60_X86
 /* El mismo patrón con pshufb (SSSE3; quien llama lo comprueba con __builtin_cpu_supports). */
 __attribute__((target("ssse3"))) static void g63_patron_ssse3(uint8_t *q, const uint8_t *fin, unsigned db) {
@@ -80,15 +89,7 @@ static inline void G60_N(g60_copia)(G60_SIM *dst, size_t dist, size_t largo) {
         return;
     }
     if (dist < G60_ANCHO) {
-        /* 16 bytes por paso: cada grupo lee solo lo ya escrito (dist >= 16 bytes). */
-        uint8_t *q = (uint8_t *)dst, *fin = (uint8_t *)(dst + largo);
-        const size_t db = dist * sizeof(G60_SIM);
-        do {
-            uint8_t tmp[16];
-            memcpy(tmp, q - db, 16);
-            memcpy(q, tmp, 16);
-            q += 16;
-        } while (q < fin);
+        g60_copia_16((uint8_t *)dst, (const uint8_t *)(dst + largo), dist * sizeof(G60_SIM));
         return;
     }
 #elif defined(KRIPTA_G63_NUCLEO) && G60_X86
@@ -98,14 +99,7 @@ static inline void G60_N(g60_copia)(G60_SIM *dst, size_t dist, size_t largo) {
         return;
     }
     if (db >= 16u && dist < G60_ANCHO) {
-        /* 16 bytes por paso: cada grupo lee solo lo ya escrito (dist >= 16 bytes). */
-        uint8_t *q = (uint8_t *)dst, *fin = (uint8_t *)(dst + largo);
-        do {
-            uint8_t tmp[16];
-            memcpy(tmp, q - db, 16);
-            memcpy(q, tmp, 16);
-            q += 16;
-        } while (q < fin);
+        g60_copia_16((uint8_t *)dst, (const uint8_t *)(dst + largo), db);
         return;
     }
 #endif
