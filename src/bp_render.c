@@ -6146,15 +6146,10 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
     }
 }
 
-/* Ejecuta buf[0, len). buf se puede leer hasta vista (>= buf + len) para saber qué sigue al último operador. */
-static void bp_pbin_exec_raw_slice(bp_pbin_ctx *ctx, const uint8_t *buf, size_t len, const uint8_t *vista) {
-    if (!buf || len == 0) return;
-    bp_puntos_lote *puntos_prev = bp_puntos_tls;
-    bp_puntos_tls = &ctx->puntos;
-    bp_mascaras *mascaras_prev = bp_mascaras_tls;
-    bp_mascaras_tls = &ctx->mascaras;
 #if defined(KRIPTA_C1)
-    bp_c1_ctx *c1_prev = bp_c1_tls;
+/* C1 solo trabaja con el contenido de la página (profundidad 0). Devuelve el contexto anterior del hilo. */
+static inline bp_c1_ctx *bp_pbin_c1_poner(bp_pbin_ctx *ctx) {
+    bp_c1_ctx *previo = bp_c1_tls;
     if (ctx->depth == 0) {
         ctx->c1.surf = ctx->surf;
         ctx->c1.base = ctx->gs_stack;
@@ -6163,6 +6158,19 @@ static void bp_pbin_exec_raw_slice(bp_pbin_ctx *ctx, const uint8_t *buf, size_t 
     } else {
         bp_c1_tls = NULL;
     }
+    return previo;
+}
+#endif
+
+/* Ejecuta buf[0, len). buf se puede leer hasta vista (>= buf + len) para saber qué sigue al último operador. */
+static void bp_pbin_exec_raw_slice(bp_pbin_ctx *ctx, const uint8_t *buf, size_t len, const uint8_t *vista) {
+    if (!buf || len == 0) return;
+    bp_puntos_lote *puntos_prev = bp_puntos_tls;
+    bp_puntos_tls = &ctx->puntos;
+    bp_mascaras *mascaras_prev = bp_mascaras_tls;
+    bp_mascaras_tls = &ctx->mascaras;
+#if defined(KRIPTA_C1)
+    bp_c1_ctx *c1_prev = bp_pbin_c1_poner(ctx);
 #endif
     const uint8_t *p = buf;
     const uint8_t *end = buf + len;
@@ -6830,15 +6838,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
     bp_mascaras *mascaras_prev = bp_mascaras_tls;
     bp_mascaras_tls = &ctx->mascaras;
 #if defined(KRIPTA_C1)
-    bp_c1_ctx *c1_prev = bp_c1_tls;
-    if (ctx->depth == 0) {
-        ctx->c1.surf = ctx->surf;
-        ctx->c1.base = ctx->gs_stack;
-        ctx->c1.nt = ctx->num_threads;
-        bp_c1_tls = &ctx->c1;
-    } else {
-        bp_c1_tls = NULL;
-    }
+    bp_c1_ctx *c1_prev = bp_pbin_c1_poner(ctx);
 #endif
 
     for (size_t ci = 0; ci < n_cmds; ci++) {
