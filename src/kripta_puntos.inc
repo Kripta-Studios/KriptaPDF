@@ -178,6 +178,7 @@ static bool plano_directorio(bp_puntos_plano *p) {
 
 /* La palabra del píxel (px, py) del plano, con su tesela pedida; NULL sin memoria para ella. */
 static uint64_t *plano_palabra(bp_puntos_plano *p, int px, int py) {
+    if (!plano_directorio(p)) return NULL;
     int ti = (py / BP_PUNTOS_TESELA - p->ty0) * p->tw + px / BP_PUNTOS_TESELA;
     uint64_t *t = p->tes[ti];
     if (!t) {
@@ -190,48 +191,53 @@ static uint64_t *plano_palabra(bp_puntos_plano *p, int px, int py) {
     return &t[(py % BP_PUNTOS_TESELA) * BP_PUNTOS_TESELA + px % BP_PUNTOS_TESELA];
 }
 
-/* OR de las muestras [k0, k1] de la fila de muestras s en el plano (sin memoria para una tesela, esas muestras se
- * componen en su sitio). */
-static void plano_tramo(bp_puntos_plano *p, int64_t s, int64_t k0, int64_t k1) {
-    const int py = (int)(s / 8);
-    for (int64_t c = k0 / 8; c <= k1 / 8; c++) {
-        const uint64_t m = punto_bits(k0, k1, c) << (8 * (s & 7));
-        uint64_t *q = plano_palabra(p, (int)c, py);
-        if (q) {
-            *q |= m;
-        } else {
-            stroke_put_px(p->surf, p->clip, NULL, 0, 0, 0, (int)c, py,
-                          (float)__builtin_popcountll(m) * (1.0f / 64.0f), p->r, p->g, p->b, 1.0f, BP_BM_NORMAL);
+/* OR de n tramos en el plano, los de sus filas (sin memoria para una tesela, esas muestras se componen en su sitio). */
+void bp_puntos_plano_sumar(bp_puntos_plano *p, const bp_punto_tramo *v, size_t n) {
+    for (; n > 0; v++, n--) {
+        const int py = v->s / 8;
+        if (py < p->y0 || py >= p->y1) continue;
+        for (int c = v->k0 / 8; c <= v->k1 / 8; c++) {
+            const uint64_t m = punto_bits(v->k0, v->k1, c) << (8 * (v->s & 7));
+            uint64_t *q = plano_palabra(p, c, py);
+            if (q) {
+                *q |= m;
+            } else {
+                stroke_put_px(p->surf, p->clip, NULL, 0, 0, 0, c, py, (float)__builtin_popcountll(m) * (1.0f / 64.0f),
+                              p->r, p->g, p->b, 1.0f, BP_BM_NORMAL);
+            }
         }
     }
 }
 
-/* Filas de muestras que junta bp_puntos_plano_poner: la caja de un punto y un píxel más, para los que bajan poco. */
-enum { PLANO_FILAS = 8 * BP_PUNTO_LADO + 8 };
+enum {
+    TRAMOS_FILAS = 8 * BP_PUNTO_LADO + 8, /* filas de muestras abiertas: la caja de un punto y un píxel más */
+    TRAMOS_MAX = 1024                     /* tramos que salen de una vez */
+};
 
-void bp_puntos_plano_poner(bp_puntos_plano *p, const bp_punto_forma *f, const float *c, size_t n) {
-    /* Los puntos seguidos suelen solaparse: en cada fila de muestras, los tramos que se tocan se juntan en uno (su
-     * unión) y van al plano cuando llega uno que no lo toca o las filas se alejan. Unión de tramos = OR de bits. */
-    int64_t base = 0, ta[PLANO_FILAS], tb[PLANO_FILAS];
+/* En v[TRAMOS_MAX], los tramos en las columnas [0, w) y las filas [y0, y1) de los primeros de los n puntos de centros c;
+ * en hechos, cuántos puntos son (todos, si caben). Los puntos seguidos suelen solaparse: en cada fila de muestras, los
+ * tramos que se tocan se juntan en uno (su unión), que sale cuando llega uno que no lo toca o las filas se alejan. */
+__attribute__((noinline))
+static size_t puntos_reducir(const bp_punto_forma *f, const float *c, size_t n, int w, int y0, int y1,
+                             bp_punto_tramo *v, size_t *hechos) {
+    int64_t base = 0, ta[TRAMOS_FILAS], tb[TRAMOS_FILAS];
     bool hay = false;
-    for (size_t i = 0; i < n; i++) {
+    size_t nv = 0, i = 0;
+    /* Un punto saca a lo sumo los tramos abiertos y uno por fila de su caja, y al final salen los abiertos. */
+    for (; i < n && nv + 2 * TRAMOS_FILAS + 8 * BP_PUNTO_LADO <= TRAMOS_MAX; i++) {
         const float fx = c[2 * i], fy = c[2 * i + 1];
-        if (!bp_punto_cerca(fx, fy, p->w, p->y0, p->y1)) continue;
+        if (!bp_punto_cerca(fx, fy, w, y0, y1)) continue;
         punto_muestras pt;
-        if (!punto_muestras_de(f, fx, fy, p->w, p->y0, p->y1, &pt)) continue;
-        if (!plano_directorio(p)) { /* sin memoria: el punto solo, en su sitio */
-            raster_punto(p->surf, p->clip, fx, fy, f, p->y0, p->y1, p->r, p->g, p->b, 1.0f, BP_BM_NORMAL);
-            continue;
-        }
-        if (hay && (pt.s0 < base || pt.s0 + pt.n > base + PLANO_FILAS)) {
-            for (int r = 0; r < PLANO_FILAS; r++) {
-                if (ta[r] <= tb[r]) plano_tramo(p, base + r, ta[r], tb[r]);
+        if (!punto_muestras_de(f, fx, fy, w, y0, y1, &pt)) continue;
+        if (hay && (pt.s0 < base || pt.s0 + pt.n > base + TRAMOS_FILAS)) {
+            for (int r = 0; r < TRAMOS_FILAS; r++) {
+                if (ta[r] <= tb[r]) v[nv++] = (bp_punto_tramo){(int32_t)(base + r), (int32_t)ta[r], (int32_t)tb[r]};
             }
             hay = false;
         }
         if (!hay) {
             base = pt.s0;
-            for (int r = 0; r < PLANO_FILAS; r++) {
+            for (int r = 0; r < TRAMOS_FILAS; r++) {
                 ta[r] = 1;
                 tb[r] = 0;
             }
@@ -242,7 +248,7 @@ void bp_puntos_plano_poner(bp_puntos_plano *p, const bp_punto_forma *f, const fl
             if (k0 > k1) continue;
             const int r = (int)(pt.s0 + k - base);
             if (ta[r] <= tb[r] && (k0 > tb[r] + 1 || k1 < ta[r] - 1)) {
-                plano_tramo(p, base + r, ta[r], tb[r]);
+                v[nv++] = (bp_punto_tramo){(int32_t)(base + r), (int32_t)ta[r], (int32_t)tb[r]};
                 ta[r] = 1;
                 tb[r] = 0;
             }
@@ -256,9 +262,18 @@ void bp_puntos_plano_poner(bp_puntos_plano *p, const bp_punto_forma *f, const fl
         }
     }
     if (hay) {
-        for (int r = 0; r < PLANO_FILAS; r++) {
-            if (ta[r] <= tb[r]) plano_tramo(p, base + r, ta[r], tb[r]);
+        for (int r = 0; r < TRAMOS_FILAS; r++) {
+            if (ta[r] <= tb[r]) v[nv++] = (bp_punto_tramo){(int32_t)(base + r), (int32_t)ta[r], (int32_t)tb[r]};
         }
+    }
+    *hechos = i;
+    return nv;
+}
+
+void bp_puntos_plano_poner(bp_puntos_plano *p, const bp_punto_forma *f, const float *c, size_t n) {
+    bp_punto_tramo t[TRAMOS_MAX];
+    for (size_t i = 0, k; i < n; i += k) {
+        bp_puntos_plano_sumar(p, t, puntos_reducir(f, c + 2 * i, n - i, p->w, p->y0, p->y1, t, &k));
     }
 }
 

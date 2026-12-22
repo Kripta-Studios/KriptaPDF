@@ -6582,7 +6582,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
         const bp_pbin_cmd *cmd = &cmds[ci];
 #if defined(KRIPTA_PUNTOS)
         if (ctx->puntos.vigila && cmd->op_code == BP_OP1('q')) {
-            const size_t sig = bp_pbin_puntos(ctx, cmds, ci, n_cmds, nums);
+            const size_t sig = bp_pbin_puntos(ctx, s, ci);
             if (sig > ci) {
                 ci = sig - 1;
                 continue;
@@ -6706,7 +6706,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
         }
 #if defined(KRIPTA_PUNTOS)
         if (cmd->kind == BP_PBIN_PUNTOS) {
-            const size_t sig = bp_pbin_puntos(ctx, cmds, ci, n_cmds, nums);
+            const size_t sig = bp_pbin_puntos(ctx, s, ci);
             if (sig > ci) ci = sig - 1;
             else bp_pbin_trazar_puntos(ctx, cmd, nums);
             continue;

@@ -56,7 +56,7 @@ struct bp_puntos_lote {
     bp_puntos_plano plano;
     /* Con a70, los puntos y el cierre de la racha van a la cola de los trabajadores de banda en vez de al plano. */
     struct a70_reg *a70;
-    void (*a70_poner)(struct a70_reg *r, bp_puntos_lote *l, float fx, float fy);
+    void (*a70_poner)(struct a70_reg *r, bp_puntos_lote *l, const float *c, uint32_t n);
     void (*a70_cerrar)(struct a70_reg *r);
     size_t n_buf;          /* sin a70: centros de forma `forma` que aún no están en el plano */
     float buf[2 * BP_PUNTOS_BUFER];
@@ -158,7 +158,7 @@ static bool bp_puntos_forma(bp_puntos_lote *l, const bp_gstate *gs, bp_punto_for
 /* ¿Pinta gs en surf como la racha (sin contar el camino ni la forma)? */
 static inline bool bp_puntos_pintura(const bp_puntos_lote *l, const bp_gstate *gs, const bp_surface *surf) {
     return surf == l->surf && gs->line_cap == 1 && gs->dash_len <= 0 && !gs->smask_dict && gs->bm == BP_BM_NORMAL &&
-           gs->stroke_alpha >= 1.0f;
+           gs->stroke_alpha >= 1.0f && surf->w <= BP_PUNTOS_LADO_MAX && surf->h <= BP_PUNTOS_LADO_MAX;
 }
 
 /* Qué es el trazo de path con gs: nada (no pinta), puntos de la racha (en f, su forma) u otro trazo. */
@@ -234,27 +234,50 @@ static void bp_puntos_contar(bp_puntos_lote *l, float fx, float fy) {
     }
 }
 
-/* Un punto de centro (cx, cy) en el dispositivo, en la racha abierta. */
-static inline void bp_puntos_poner(bp_puntos_lote *l, double cx, double cy) {
-    const int w = l->surf->w, h = l->surf->h;
-    if (!bp_punto_cerca(cx, cy, w, 0, h)) return;
-    const float fx = (float)cx, fy = (float)cy;
-    if (l->contar) bp_puntos_contar(l, fx, fy); /* si no, la racha no puede llegar al tope */
-    if (l->a70) {
-        l->a70_poner(l->a70, l, fx, fy);
-        return;
+/* Los centros en el dispositivo de los n puntos de v (pares x, y del espacio de usuario) con la matriz ctm: en c, en
+ * orden y sin los que caen lejos de surf. Devuelve cuántos. Fuera de línea: el mismo código, y así los mismos centros,
+ * en todas las rutas. */
+__attribute__((noinline))
+static uint32_t bp_puntos_centros(const bp_mat *ctm, const double *v, uint32_t n, const bp_surface *surf, float *c) {
+    const bp_mat m = *ctm;
+    const int w = surf->w, h = surf->h;
+    uint32_t nc = 0;
+    for (uint32_t k = 0; k < n; k++) {
+        double cx, cy;
+        bp_mat_apply(m, v[2 * k], v[2 * k + 1], &cx, &cy);
+        if (!bp_punto_cerca(cx, cy, w, 0, h)) continue;
+        c[2 * nc] = (float)cx;
+        c[2 * nc + 1] = (float)cy;
+        nc++;
     }
-    if (l->n_buf == BP_PUNTOS_BUFER) bp_puntos_volcar(l);
-    l->buf[2 * l->n_buf] = fx;
-    l->buf[2 * l->n_buf + 1] = fy;
-    l->n_buf++;
+    return nc;
 }
 
-/* Un punto (x, y) del espacio de usuario, en la racha abierta. */
-static inline void bp_puntos_punto(bp_puntos_lote *l, bp_mat ctm, double x, double y) {
-    double cx, cy;
-    bp_mat_apply(ctm, x, y, &cx, &cy);
-    bp_puntos_poner(l, cx, cy);
+/* n centros a las bandas o al plano; si son pocos, por el búfer. */
+static void bp_puntos_encolar(bp_puntos_lote *l, const float *c, uint32_t n) {
+    if (l->a70) {
+        l->a70_poner(l->a70, l, c, n);
+        return;
+    }
+    if (l->n_buf + n > BP_PUNTOS_BUFER) bp_puntos_volcar(l);
+    if (n > BP_PUNTOS_BUFER) {
+        bp_puntos_plano_poner(&l->plano, &l->forma, c, n);
+        return;
+    }
+    for (uint32_t k = 0; k < 2 * n; k++) l->buf[2 * l->n_buf + k] = c[k];
+    l->n_buf += n;
+}
+
+/* Los puntos de los n centros c (bp_puntos_centros), en la racha abierta. */
+static void bp_puntos_poner(bp_puntos_lote *l, const float *c, uint32_t n) {
+    if (l->contar) { /* si no, la racha no puede llegar al tope; si sí, puede cerrarse entre dos puntos */
+        for (uint32_t k = 0; k < n; k++, c += 2) {
+            bp_puntos_contar(l, c[0], c[1]);
+            bp_puntos_encolar(l, c, 1);
+        }
+    } else {
+        bp_puntos_encolar(l, c, n);
+    }
 }
 
 /* Deja abierta la racha de la pintura de gs, con puntos de forma f: si la abierta es de otra pintura, la cierra. */
@@ -299,7 +322,9 @@ static bool bp_puntos_tomar(bp_puntos_lote *l, const bp_gstate *gs, const bp_pat
     for (int si = 0; si < path->sub_len; si++) {
         const bp_subpath *sub = &path->subs[si];
         if (BP_SUB_COUNT(sub) > 1 || BP_SUB_CLOSED(sub)) {
-            bp_puntos_punto(l, gs->ctm, path->pts[sub->start].x, path->pts[sub->start].y);
+            const double v[2] = {path->pts[sub->start].x, path->pts[sub->start].y};
+            float c[2];
+            bp_puntos_poner(l, c, bp_puntos_centros(&gs->ctm, v, 1, surf, c));
         }
     }
     return true;

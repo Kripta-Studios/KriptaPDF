@@ -185,12 +185,11 @@ enum {
     BP_PBIN_PUNTOS_NIVELES = 8
 };
 
-/* Las órdenes de puntos seguidas que empiezan en cmds[ci] (una de ellas, o un q), con el estado actual: van a la racha,
+/* Las órdenes de puntos seguidas que empiezan en la ci de s (una de ellas, o un q), con el estado actual: van a la racha,
  * o no pintan (remate que no es redondo, alfa 0). Vale también un `q ... Q` que solo mueva el origen: se lee entero
  * antes de pintar nada, sin copiar el estado gráfico. Devuelve el índice de lo que sigue; ci si no se ha hecho nada. */
 __attribute__((noinline))
-static size_t bp_pbin_puntos(bp_pbin_ctx *ctx, const bp_pbin_cmd *cmds, size_t ci, size_t n_cmds,
-                             const double *nums) {
+static size_t bp_pbin_puntos(bp_pbin_ctx *ctx, const bp_pbin_slot *s, size_t ci) {
     if (!bp_pbin_sin_trayecto(ctx) || ctx->pending_clip != 0 || bp_t3_nivel > 0) return ci;
 #if defined(KRIPTA_C1)
     if (ctx->c1.lote && bp_c1_abierto(ctx->c1.lote, NULL, NULL)) return ci; /* lo vacía el trazo, en su caso */
@@ -200,15 +199,16 @@ static size_t bp_pbin_puntos(bp_pbin_ctx *ctx, const bp_pbin_cmd *cmds, size_t c
     bp_punto_forma f;
     const bool racha = bp_puntos_pintura(l, gs, ctx->surf) && bp_puntos_forma(l, gs, &f);
     if (!racha && gs->line_cap == 1 && gs->stroke_alpha > 1e-7f) return ci;
-    double pend[2 * BP_PBIN_PUNTOS_MAX]; /* centros del q ... Q abierto, en el dispositivo */
-    uint32_t n_pend = 0;
+    float pend[2 * BP_PBIN_PUNTOS_MAX]; /* centros por poner: los n_firme de los q ... Q ya cerrados y los del abierto */
+    uint32_t n_pend = 0, n_firme = 0;
+    bool hay_pend = false; /* el q ... Q abierto pinta puntos, aunque ninguno caiga en la superficie */
     bp_mat m = gs->ctm, pila[BP_PBIN_PUNTOS_NIVELES];
     int nivel = 0;
     bool sigue = false; /* la racha es ya la de gs */
     size_t hecho = ci;
-    for (size_t i = ci; i < n_cmds; i++) {
-        const bp_pbin_cmd *cmd = &cmds[i];
-        const double *v = nums + cmd->arg_off;
+    for (size_t i = ci; i < s->cmds_len; i++) {
+        const bp_pbin_cmd *cmd = &s->cmds[i];
+        const double *v = s->nums + cmd->arg_off;
         if (cmd->kind == BP_PBIN_PUNTOS) {
             const uint32_t n = cmd->str_off;
             if (!racha) {
@@ -216,14 +216,24 @@ static size_t bp_pbin_puntos(bp_pbin_ctx *ctx, const bp_pbin_cmd *cmds, size_t c
             } else if (nivel == 0) {
                 if (!sigue) bp_puntos_seguir(l, gs, ctx->surf, &f);
                 sigue = true;
-                for (uint32_t k = 0; k < n; k++) bp_puntos_punto(l, m, v[2 * k], v[2 * k + 1]);
+                if (n_firme > 0) bp_puntos_poner(l, pend, n_firme);
+                n_pend = n_firme = 0;
+                for (uint32_t k = 0; k < n; k += BP_PBIN_PUNTOS_MAX) {
+                    const uint32_t nk = n - k < BP_PBIN_PUNTOS_MAX ? n - k : BP_PBIN_PUNTOS_MAX;
+                    bp_puntos_poner(l, pend, bp_puntos_centros(&m, v + 2 * k, nk, ctx->surf, pend));
+                }
             } else {
                 /* La forma de los puntos es la de la parte lineal de gs->ctm. */
                 if (m.a != gs->ctm.a || m.b != gs->ctm.b || m.c != gs->ctm.c || m.d != gs->ctm.d) break;
-                if (n > BP_PBIN_PUNTOS_MAX - n_pend) break;
-                for (uint32_t k = 0; k < n; k++, n_pend++) {
-                    bp_mat_apply(m, v[2 * k], v[2 * k + 1], &pend[2 * n_pend], &pend[2 * n_pend + 1]);
+                if (n > BP_PBIN_PUNTOS_MAX - n_pend) {
+                    bp_puntos_poner(l, pend, n_firme);
+                    n_pend -= n_firme;
+                    memmove(pend, pend + 2 * n_firme, 2 * n_pend * sizeof(float));
+                    n_firme = 0;
+                    if (n > BP_PBIN_PUNTOS_MAX - n_pend) break;
                 }
+                n_pend += bp_puntos_centros(&m, v, n, ctx->surf, pend + 2 * n_pend);
+                hay_pend = true;
             }
         } else if (cmd->op_code == BP_OP1('q')) {
             if (nivel == BP_PBIN_PUNTOS_NIVELES || ctx->gs_top + nivel + 1 >= BP_MAX_GSTATE) break;
@@ -237,15 +247,16 @@ static size_t bp_pbin_puntos(bp_pbin_ctx *ctx, const bp_pbin_cmd *cmds, size_t c
             break;
         }
         if (nivel == 0) {
-            if (n_pend > 0) {
+            if (hay_pend) {
                 if (!sigue) bp_puntos_seguir(l, gs, ctx->surf, &f);
                 sigue = true;
-                for (uint32_t k = 0; k < n_pend; k++) bp_puntos_poner(l, pend[2 * k], pend[2 * k + 1]);
-                n_pend = 0;
+                n_firme = n_pend;
+                hay_pend = false;
             }
             hecho = i + 1;
         }
     }
+    bp_puntos_poner(l, pend, n_firme);
     if (hecho > ci) l->vigila = true;
     return hecho;
 }

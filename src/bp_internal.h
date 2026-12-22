@@ -877,10 +877,17 @@ static inline bool bp_punto_cerca(double cx, double cy, int w, int y0, int y1) {
     return cx > -2.0 && cx < (double)w + 2.0 && cy > (double)y0 - 2.0 && cy < (double)y1 + 2.0;
 }
 
+/* Las muestras [k0, k1] de la fila de muestras s (8 por píxel en cada eje): lo que cubren unos puntos es una lista de
+ * tramos (kripta_puntos.inc), función pura de su forma, sus centros y el tamaño de la superficie. */
+typedef struct bp_punto_tramo {
+    int32_t s, k0, k1;
+} bp_punto_tramo;
+#define BP_PUNTOS_LADO_MAX (INT32_MAX / 8) /* lado, en píxeles, de una superficie cuyas muestras caben en un tramo */
+
 /* Plano de máscaras de 8 x 8 muestras por píxel de una racha de puntos opacos de la misma pintura, en las filas
- * [y0, y1) (kripta_puntos.inc): poner hace el OR de las máscaras de los n puntos de centros c (pares x, y) y
- * componer pinta la unión una vez y deja el plano vacío. Las teselas se piden al tocarlas; sin memoria, lo que iba
- * a una tesela se compone en su sitio. */
+ * [y0, y1) (kripta_puntos.inc): poner hace el OR de las máscaras de los n puntos de centros c (pares x, y), sumar el de
+ * n tramos ya calculados, y componer pinta la unión una vez y deja el plano vacío. Las teselas se piden al tocarlas; sin
+ * memoria, lo que iba a una tesela se compone en su sitio. */
 #define BP_PUNTOS_TESELA 32
 typedef struct bp_puntos_plano {
     int w, y0, y1;
@@ -897,6 +904,7 @@ void bp_puntos_plano_iniciar(bp_puntos_plano *p, int w, int y0, int y1);
 void bp_puntos_plano_abrir(bp_puntos_plano *p, bp_surface *surf, const uint8_t *clip_mask, float r, float g,
                            float b);
 void bp_puntos_plano_poner(bp_puntos_plano *p, const bp_punto_forma *f, const float *c, size_t n);
+void bp_puntos_plano_sumar(bp_puntos_plano *p, const bp_punto_tramo *v, size_t n);
 void bp_puntos_plano_componer(bp_puntos_plano *p);
 void bp_puntos_plano_liberar(bp_puntos_plano *p);
 

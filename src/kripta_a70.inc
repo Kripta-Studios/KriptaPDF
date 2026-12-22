@@ -504,18 +504,21 @@ static void a70_puntos_cerrar(a70_reg *r) {
 #endif
 }
 
-static void a70_puntos_poner(a70_reg *r, bp_puntos_lote *l, float fx, float fy) {
-    const size_t e = 2u * sizeof(float);
-    /* Rows of the dot's box: the lote passes centres less than 2 px off the surface. */
-    int y0 = (int)floor((double)fy - l->forma.ey), y1 = (int)floor((double)fy + l->forma.ey) + 1;
+static void a70_puntos_registro(a70_reg *r, bp_puntos_lote *l, const float *c, uint32_t n) {
+    const size_t e = 2u * sizeof(float) * n;
+    /* Rows of the dots' boxes: the lote passes centres less than 2 px off the surface. */
+    float fy0 = c[1], fy1 = c[1];
+    for (uint32_t k = 1; k < n; k++) {
+        if (c[2 * k + 1] < fy0) fy0 = c[2 * k + 1];
+        if (c[2 * k + 1] > fy1) fy1 = c[2 * k + 1];
+    }
+    int y0 = (int)floor((double)fy0 - l->forma.ey), y1 = (int)floor((double)fy1 + l->forma.ey) + 1;
     if (y0 < 0) y0 = 0;
     if (y1 > r->surf->h) y1 = r->surf->h;
     a70_op_puntos *op = r->puntos;
-    if (op && op->n < A70_PUNTOS_RUN && op->forma_id == l->forma_id && r->cur->used + e <= r->cur->cap) {
-        float *c = (float *)(A70_BLK_DATA(r->cur) + r->cur->used);
-        c[0] = fx;
-        c[1] = fy;
-        op->n++;
+    if (op && op->n + n <= A70_PUNTOS_RUN && op->forma_id == l->forma_id && r->cur->used + e <= r->cur->cap) {
+        memcpy(A70_BLK_DATA(r->cur) + r->cur->used, c, e);
+        op->n += n;
         op->h.size += (uint32_t)e;
         r->cur->used += e;
         r->unpub_bytes += e;
@@ -525,11 +528,10 @@ static void a70_puntos_poner(a70_reg *r, bp_puntos_lote *l, float fx, float fy) 
     }
     op = (a70_op_puntos *)a70_begin(r, A70_PUNTOS, sizeof(a70_op_puntos) + e, y0, y1);
     if (!op) {
-        /* No memory for the log: close the queued run and paint this dot alone, after a drain. */
+        /* No memory for the log: close the queued run and paint these dots alone, after a drain. */
         a70_puntos_cerrar(r);
         a70_direct_begin(r, A70_WHY_STROKE);
-        const float c[2] = {fx, fy};
-        bp_puntos_plano_poner(&l->plano, &l->forma, c, 1);
+        bp_puntos_plano_poner(&l->plano, &l->forma, c, n);
         bp_puntos_plano_componer(&l->plano);
         a70_direct_end(r);
         return;
@@ -540,13 +542,18 @@ static void a70_puntos_poner(a70_reg *r, bp_puntos_lote *l, float fx, float fy) 
     op->r = l->r;
     op->g = l->g;
     op->b = l->b;
-    op->n = 1;
-    float *c = (float *)(op + 1);
-    c[0] = fx;
-    c[1] = fy;
+    op->n = n;
+    memcpy(op + 1, c, e);
     a70_commit(r, op);
     r->puntos_pend = true;
     if (r->unpub_ops != 0) r->puntos = op; /* still unpublished: it may grow in place */
+}
+
+static void a70_puntos_poner(a70_reg *r, bp_puntos_lote *l, const float *c, uint32_t n) {
+    for (uint32_t k; n > 0; c += 2 * k, n -= k) {
+        k = n < A70_PUNTOS_RUN ? n : A70_PUNTOS_RUN;
+        a70_puntos_registro(r, l, c, k);
+    }
 }
 
 /* The dots of the interpreter with registry r (NULL: none) go to the band workers. */
