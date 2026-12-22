@@ -2310,45 +2310,37 @@ static void bp_p_scan_trozo(void *ctx, int k) {
 #endif
 
 /* K0: la barrida estándar (BP_K0_SUBFILAS subfilas por fila) de unas aristas ya construidas y ordenadas por fila
- * (build_clipped_edges_band), en las filas [y0, y1), con las filas repartidas entre hilos. */
-static void k0_barrer(const bp_edge *edges, int ne, const int *left_w, int clip_y0, int y0, int y1, bool even_odd,
-                      float r, float g, float b, float a, bp_blend_mode bm,
-                      const uint8_t *clip_mask, bp_surface *surf, int num_threads) {
-    int bh = y1 - y0;
+ * (build_clipped_edges_band), con las filas de t repartidas entre hilos. */
+static void k0_barrer(const scanline_fill_task *t, int num_threads) {
+    const int ne = t->num_edges, y0 = t->band_y0, bh = t->band_y1 - y0;
     int nt = num_threads > 1 ? num_threads : 1;
-    /* Con pocas aristas, un hilo; salvo si la composición de cada píxel pesa (modo de fusión o alfa constante)
-     * y hay muchas filas. Cada fila sale igual con cualquier reparto (ver bp_p_scan). */
-    bool composicion_cara = (bm != BP_BM_NORMAL || a < 0.9999f) && bh >= 256;
-    if ((ne <= 256 && !composicion_cara) || bh < 32) nt = 1;
+    /* Con pocas aristas, un hilo; salvo si cada fila pesa por sus píxeles (relleno con modo de fusión o alfa constante,
+     * recorte de una página grande) y hay muchas. Cada fila sale igual con cualquier reparto (ver bp_p_scan). */
+    const bool filas_caras = t->clip_mask_out ? (size_t)bh * (size_t)t->w >= 262144u
+                                              : (t->bm != BP_BM_NORMAL || t->a < 0.9999f) && bh >= 256;
+    if ((ne <= 256 && !filas_caras) || bh < 32) nt = 1;
     if (nt > bh) nt = bh;
     if (nt > 64) nt = 64;
 
     if (nt == 1) {
-        scanline_fill_task t = {
-            edges, ne, left_w, clip_y0, even_odd, y0, y1, surf->w,
-            surf, clip_mask, NULL, r, g, b, a, bm
-        };
-        scanline_fill_worker(&t);
+        scanline_fill_task sola = *t;
+        scanline_fill_worker(&sola);
     } else {
 #if defined(KRIPTA_P6)
         /* Cada trozo siembra sus aristas activas recorriendo las anteriores: con muchas
          * aristas, como mucho 2 trozos por hilo. */
         int m = bp_p_trozos(bh, nt);
         if (ne > 65536 && m > 2 * nt) m = 2 * nt;
-        bp_p_scan c = {{edges, ne, left_w, clip_y0, even_odd, y0, y1, surf->w,
-                        surf, clip_mask, NULL, r, g, b, a, bm}, y0, bh, m};
+        bp_p_scan c = {*t, y0, bh, m};
         bp_p_repartir(bp_p_scan_trozo, &c, c.m, nt);
 #else
         pthread_t threads[64];
         bool thread_ok[64] = {0};
         scanline_fill_task tasks[64];
         for (int i = 0; i < nt; i++) {
-            int ty0 = y0 + (int)((int64_t)bh * i / nt);
-            int ty1 = y0 + (int)((int64_t)bh * (i + 1) / nt);
-            tasks[i] = (scanline_fill_task){
-                edges, ne, left_w, clip_y0, even_odd, ty0, ty1, surf->w,
-                surf, clip_mask, NULL, r, g, b, a, bm
-            };
+            tasks[i] = *t;
+            tasks[i].band_y0 = y0 + (int)((int64_t)bh * i / nt);
+            tasks[i].band_y1 = y0 + (int)((int64_t)bh * (i + 1) / nt);
         }
         for (int i = 1; i < nt; i++) {
             if (bp_pthread_create_small(&threads[i], scanline_fill_worker, &tasks[i]) == 0) {
@@ -2448,7 +2440,8 @@ void bp_rast_fill_path(const bp_path *path, bp_mat ctm, bool even_odd,
             continue;
         }
 
-        k0_barrer(edges, ne, left_w, clip_y0, y0, y1, even_odd, r, g, b, a, bm, clip_mask, surf, num_threads);
+        k0_barrer(&(scanline_fill_task){edges, ne, left_w, clip_y0, even_odd, y0, y1, surf->w,
+                                        surf, clip_mask, NULL, r, g, b, a, bm}, num_threads);
         free(edges);
         free(left_w);
     }
@@ -2681,16 +2674,19 @@ void bp_ld_componer_filas(bp_surface *dst, const bp_surface *src, int dx0, int d
 }
 #endif /* A70 */
 void bp_rast_clip_path(const bp_path *path, bp_mat ctm, bool even_odd,
-                       uint8_t *clip_mask, int w, int h) {
-    bp_rast_clip_filas(path, ctm, even_odd, clip_mask, w, h, 0, h);
+                       uint8_t *clip_mask, int w, int h, int num_threads) {
+    bp_rast_clip_filas(path, ctm, even_odd, clip_mask, w, h, 0, h, num_threads);
 }
 
 void bp_rast_clip_filas(const bp_path *path, bp_mat ctm, bool even_odd, uint8_t *clip_mask, int w, int h, int f0,
-                        int f1) {
+                        int f1, int num_threads) {
     if (!clip_mask || w <= 0 || h <= 0 || f0 >= f1) return;
     int ne = 0, y0 = 0, y1 = 0;
     int *left_w = NULL;
-    bp_edge *edges = path && path->sub_len > 0 ? build_clipped_edges(path, ctm, w, h, &ne, &y0, &y1, &left_w) : NULL;
+    bp_edge *edges = NULL;
+    if (path && path->sub_len > 0) {
+        edges = build_clipped_edges(path, ctm, w, h, &ne, &y0, &y1, &left_w);
+    }
     if (y0 < f0) y0 = f0;
     if (y1 > f1) y1 = f1;
     if ((!edges && !left_w) || y0 >= y1) {
@@ -2702,12 +2698,8 @@ void bp_rast_clip_filas(const bp_path *path, bp_mat ctm, bool even_odd, uint8_t 
 
     memset(&clip_mask[(size_t)f0 * (size_t)w], 0, (size_t)(y0 - f0) * (size_t)w);
     memset(&clip_mask[(size_t)y1 * (size_t)w], 0, (size_t)(f1 - y1) * (size_t)w);
-
-    scanline_fill_task t = {
-        edges, ne, left_w, 0, even_odd, y0, y1, w,
-        NULL, NULL, clip_mask, 0, 0, 0, 0, BP_BM_NORMAL
-    };
-    scanline_fill_worker(&t);
+    k0_barrer(&(scanline_fill_task){edges, ne, left_w, 0, even_odd, y0, y1, w,
+                                    NULL, NULL, clip_mask, 0, 0, 0, 0, BP_BM_NORMAL}, num_threads);
     free(edges);
     free(left_w);
 }
@@ -2914,50 +2906,6 @@ int bp_rast_clip_caja(const bp_path *path, bp_mat ctm, bool even_odd, uint8_t *m
     caja[3] = ky1;
     return cambia;
 }
-
-#if defined(KRIPTA_B2) && defined(KRIPTA_V4P)
-/* B2 (Kripta Studios, 2026-12-19): bp_rast_clip_path con las filas repartidas en
- * bandas en el grupo de V4P. scanline_fill_worker ya admite bandas (siembra las aristas activas que
- * cruzan band_y0 y calcula cada fila desde las aristas, como en el relleno por bandas de K0), y las
- * bandas escriben filas disjuntas de la máscara: los mismos bytes que bp_rast_clip_path. */
-void bp_b2_clip_path_par(const bp_path *path, bp_mat ctm, bool even_odd,
-                         uint8_t *clip_mask, int w, int h, int num_threads) {
-    if (!clip_mask || w <= 0 || h <= 0) return;
-    if (!path || path->sub_len == 0) {
-        memset(clip_mask, 0, (size_t)w * (size_t)h);
-        return;
-    }
-    int ne = 0, y0 = 0, y1 = 0;
-    int *left_w = NULL;
-    bp_edge *edges = build_clipped_edges(path, ctm, w, h, &ne, &y0, &y1, &left_w);
-    if ((!edges && !left_w) || y0 >= y1) {
-        free(edges);
-        free(left_w);
-        memset(clip_mask, 0, (size_t)w * (size_t)h);
-        return;
-    }
-    if (y0 > 0) memset(clip_mask, 0, (size_t)y0 * (size_t)w);
-    if (y1 < h) memset(&clip_mask[(size_t)y1 * (size_t)w], 0, (size_t)(h - y1) * (size_t)w);
-    const int bh = y1 - y0;
-    int nt = num_threads > 1 ? num_threads : 1;
-    if ((size_t)bh * (size_t)w < 262144u) nt = 1;
-    if (nt > bh / 16) nt = bh / 16;
-    if (nt > 64) nt = 64;
-    if (nt < 1) nt = 1;
-    scanline_fill_task tasks[64];
-    for (int i = 0; i < nt; i++) {
-        int ty0 = y0 + (int)((int64_t)bh * i / nt);
-        int ty1 = y0 + (int)((int64_t)bh * (i + 1) / nt);
-        tasks[i] = (scanline_fill_task){
-            edges, ne, left_w, 0, even_odd, ty0, ty1, w,
-            NULL, NULL, clip_mask, 0, 0, 0, 0, BP_BM_NORMAL
-        };
-    }
-    bp_v4_lanzar(scanline_fill_worker, tasks, sizeof(tasks[0]), nt);
-    free(edges);
-    free(left_w);
-}
-#endif
 
 /* ============================================================================
  * 4. Analytical AA Stroke Rasterizer

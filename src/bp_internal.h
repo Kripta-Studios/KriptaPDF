@@ -972,10 +972,10 @@ void bp_rast_fill_path(const bp_path *path, bp_mat ctm, bool even_odd,
                        float r, float g, float b, float a, bp_blend_mode bm,
                        const uint8_t *clip_mask, bp_surface *surf, int num_threads);
 void bp_rast_clip_path(const bp_path *path, bp_mat ctm, bool even_odd,
-                       uint8_t *clip_mask, int w, int h);
+                       uint8_t *clip_mask, int w, int h, int num_threads);
 /* bp_rast_clip_path en las filas [f0, f1); las demás, que ya están a 0, no se tocan. */
 void bp_rast_clip_filas(const bp_path *path, bp_mat ctm, bool even_odd, uint8_t *clip_mask, int w, int h, int f0,
-                        int f1);
+                        int f1, int num_threads);
 /* Caja [x0, y0, x1, y1) fuera de la cual bp_rast_clip_path con esta ruta deja la máscara a 0 (vacía si la mata toda);
  * false si no se sabe sin barrerla. */
 bool bp_rast_recorte_caja(const bp_path *path, bp_mat ctm, int w, int h, int caja[4]);
@@ -985,11 +985,6 @@ bool bp_rast_recorte_caja(const bp_path *path, bp_mat ctm, int w, int h, int caj
  * escrita). Con 0, o con 1 y aplicar, la caja pasa a ser la de lo que puede quedar vivo. */
 int bp_rast_clip_caja(const bp_path *path, bp_mat ctm, bool even_odd, uint8_t *mask, int w, int h, int caja[4],
                       bool aplicar);
-#if defined(KRIPTA_B2) && defined(KRIPTA_V4P)
-/* B2: la misma máscara, con las filas en bandas en el grupo de V4P. */
-void bp_b2_clip_path_par(const bp_path *path, bp_mat ctm, bool even_odd,
-                         uint8_t *clip_mask, int w, int h, int num_threads);
-#endif
 #if defined(KRIPTA_C1)
 #include "kripta_c1.h" /* C1 (Kripta Studios, 2026-12-19) */
 #endif

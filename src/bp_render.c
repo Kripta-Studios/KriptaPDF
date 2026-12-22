@@ -2916,12 +2916,7 @@ static void bp_paint_fill(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_fun
         if (!pat_clip) return;
         if (gs->clip_mask) memcpy(pat_clip, gs->clip_mask, npx);
         else memset(pat_clip, 255, npx);
-#if defined(KRIPTA_B2) && defined(KRIPTA_V4P)
-        /* B2: la misma máscara, por bandas en paralelo. */
-        bp_b2_clip_path_par(path, gs->ctm, even_odd, pat_clip, surf->w, surf->h, num_threads);
-#else
-        bp_rast_clip_path(path, gs->ctm, even_odd, pat_clip, surf->w, surf->h);
-#endif
+        bp_rast_clip_path(path, gs->ctm, even_odd, pat_clip, surf->w, surf->h, num_threads);
 
 #if defined(KRIPTA_B1)
         /* B1: con el lienzo pendiente, el relleno con patrón de mosaico se prepara y se guarda; si no se puede, y
@@ -3063,7 +3058,7 @@ static bool bp_gstate_clip_para(bp_gstate *gs, bp_path *path, int w, int h) {
 }
 
 /* Recorte de K0 sobre la máscara propia de gs; con su caja, por bp_rast_clip_caja si aplica (los mismos bytes). */
-static void bp_recortar_mascara(bp_gstate *gs, bp_path *path, bool even_odd, int w, int h) {
+static void bp_recortar_mascara(bp_gstate *gs, bp_path *path, bool even_odd, int w, int h, int num_threads) {
     bp_path_asentar(path);
     if (gs->clip_caja_de == gs->clip_mask &&
         bp_rast_clip_caja(path, gs->ctm, even_odd, gs->clip_mask, w, h, gs->clip_caja, true) >= 0) {
@@ -3071,11 +3066,11 @@ static void bp_recortar_mascara(bp_gstate *gs, bp_path *path, bool even_odd, int
     }
     bool caja = gs->clip_caja_de == gs->clip_mask;
     bp_rast_clip_filas(path, gs->ctm, even_odd, gs->clip_mask, w, h, caja ? gs->clip_caja[1] : 0,
-                       caja ? gs->clip_caja[3] : h);
+                       caja ? gs->clip_caja[3] : h, num_threads);
 }
 
 /* Una ruta vacía (también la de un rectángulo que el intérprete descarta por caer fuera de la página) recorta todo. */
-static void bp_apply_pending_clip(bp_gstate *gs, bp_path *path, int pending_clip, int w, int h) {
+static void bp_apply_pending_clip(bp_gstate *gs, bp_path *path, int pending_clip, int w, int h, int num_threads) {
     if (pending_clip == 0) return;
     if (bp_puntos_tls) bp_puntos_ante_recorte(bp_puntos_tls, gs); /* la racha se compone con el recorte de antes */
 #ifdef KRIPTA_A70 /* A70 */
@@ -3111,14 +3106,14 @@ static void bp_apply_pending_clip(bp_gstate *gs, bp_path *path, int pending_clip
                     return;
                 }
                 if (cx->lote) bp_c1_vaciar(cx->lote);
-                bp_recortar_mascara(gs, path, pending_clip == 2, w, h);
+                bp_recortar_mascara(gs, path, pending_clip == 2, w, h, num_threads);
             }
             return;
         }
     }
 #endif
     if (bp_gstate_clip_para(gs, path, w, h)) {
-        bp_recortar_mascara(gs, path, pending_clip == 2, w, h);
+        bp_recortar_mascara(gs, path, pending_clip == 2, w, h, num_threads);
     }
 }
 
@@ -3456,7 +3451,7 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
             bp_paint_fill(doc, arena, rc, fc, resources, gs, path, true, base_ctm, surf, num_threads, depth);
         }
         if (*pending_clip_io != 0) {
-            bp_apply_pending_clip(gs, path, *pending_clip_io, surf->w, surf->h);
+            bp_apply_pending_clip(gs, path, *pending_clip_io, surf->w, surf->h, num_threads);
             *pending_clip_io = 0;
         }
         bp_path_reset(path);
@@ -3467,7 +3462,7 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
             bp_paint_stroke(doc, arena, fc, resources, gs, path, surf, num_threads, depth);
         }
         if (*pending_clip_io != 0) {
-            bp_apply_pending_clip(gs, path, *pending_clip_io, surf->w, surf->h);
+            bp_apply_pending_clip(gs, path, *pending_clip_io, surf->w, surf->h, num_threads);
             *pending_clip_io = 0;
         }
         bp_path_reset(path);
@@ -3476,7 +3471,7 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
         bp_paint_fill(doc, arena, rc, fc, resources, gs, path, false, base_ctm, surf, num_threads, depth);
         bp_paint_stroke(doc, arena, fc, resources, gs, path, surf, num_threads, depth);
         if (*pending_clip_io != 0) {
-            bp_apply_pending_clip(gs, path, *pending_clip_io, surf->w, surf->h);
+            bp_apply_pending_clip(gs, path, *pending_clip_io, surf->w, surf->h, num_threads);
             *pending_clip_io = 0;
         }
         bp_path_reset(path);
@@ -3485,7 +3480,7 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
         bp_paint_fill(doc, arena, rc, fc, resources, gs, path, true, base_ctm, surf, num_threads, depth);
         bp_paint_stroke(doc, arena, fc, resources, gs, path, surf, num_threads, depth);
         if (*pending_clip_io != 0) {
-            bp_apply_pending_clip(gs, path, *pending_clip_io, surf->w, surf->h);
+            bp_apply_pending_clip(gs, path, *pending_clip_io, surf->w, surf->h, num_threads);
             *pending_clip_io = 0;
         }
         bp_path_reset(path);
@@ -3495,7 +3490,7 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
         bp_paint_fill(doc, arena, rc, fc, resources, gs, path, false, base_ctm, surf, num_threads, depth);
         bp_paint_stroke(doc, arena, fc, resources, gs, path, surf, num_threads, depth);
         if (*pending_clip_io != 0) {
-            bp_apply_pending_clip(gs, path, *pending_clip_io, surf->w, surf->h);
+            bp_apply_pending_clip(gs, path, *pending_clip_io, surf->w, surf->h, num_threads);
             *pending_clip_io = 0;
         }
         bp_path_reset(path);
@@ -3505,14 +3500,14 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
         bp_paint_fill(doc, arena, rc, fc, resources, gs, path, true, base_ctm, surf, num_threads, depth);
         bp_paint_stroke(doc, arena, fc, resources, gs, path, surf, num_threads, depth);
         if (*pending_clip_io != 0) {
-            bp_apply_pending_clip(gs, path, *pending_clip_io, surf->w, surf->h);
+            bp_apply_pending_clip(gs, path, *pending_clip_io, surf->w, surf->h, num_threads);
             *pending_clip_io = 0;
         }
         bp_path_reset(path);
         break;
     case BP_OP1('n'):
         if (*pending_clip_io != 0) {
-            bp_apply_pending_clip(gs, path, *pending_clip_io, surf->w, surf->h);
+            bp_apply_pending_clip(gs, path, *pending_clip_io, surf->w, surf->h, num_threads);
             *pending_clip_io = 0;
         }
         bp_path_reset(path);
@@ -4767,7 +4762,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                 bp_paint_fill(doc, arena, &rc, &fc, resources, gs, &path, false, base_ctm, surf, num_threads, depth);
             }
             if (pending_clip != 0) {
-                bp_apply_pending_clip(gs, &path, pending_clip, surf->w, surf->h);
+                bp_apply_pending_clip(gs, &path, pending_clip, surf->w, surf->h, num_threads);
                 pending_clip = 0;
             }
             bp_path_reset(&path);
@@ -4818,7 +4813,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
             }
 #endif
             if (pending_clip != 0) {
-                bp_apply_pending_clip(gs, &path, pending_clip, surf->w, surf->h);
+                bp_apply_pending_clip(gs, &path, pending_clip, surf->w, surf->h, num_threads);
                 pending_clip = 0;
             }
             bp_path_reset(&path);
@@ -4974,7 +4969,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
             gs->tlm = bp_mat_identity();
             break;
         case BP_OP2('E', 'T'):
-            bp_kf_fin_texto(gs, surf); /* recorte de texto pendiente (Tr 4..7) */
+            bp_kf_fin_texto(gs, surf, num_threads); /* recorte de texto pendiente (Tr 4..7) */
             break;
         case BP_OP2('T', 'd'):
             if (n_ops >= 2) {
@@ -5706,7 +5701,7 @@ static void bp_pbin_f(bp_pbin_ctx *ctx, bp_gstate *gs) {
                       &ctx->path, false, ctx->base_ctm, ctx->surf, ctx->num_threads, ctx->depth);
     }
     if (ctx->pending_clip != 0) {
-        bp_apply_pending_clip(gs, &ctx->path, ctx->pending_clip, ctx->surf->w, ctx->surf->h);
+        bp_apply_pending_clip(gs, &ctx->path, ctx->pending_clip, ctx->surf->w, ctx->surf->h, ctx->num_threads);
         ctx->pending_clip = 0;
     }
     bp_path_reset(&ctx->path);
@@ -5722,7 +5717,7 @@ static void bp_pbin_trazar(bp_pbin_ctx *ctx) {
                         &ctx->path, ctx->surf, ctx->num_threads, ctx->depth);
     }
     if (ctx->pending_clip != 0) {
-        bp_apply_pending_clip(gs, &ctx->path, ctx->pending_clip, ctx->surf->w, ctx->surf->h);
+        bp_apply_pending_clip(gs, &ctx->path, ctx->pending_clip, ctx->surf->w, ctx->surf->h, ctx->num_threads);
         ctx->pending_clip = 0;
     }
     bp_path_reset(&ctx->path);
@@ -5872,7 +5867,7 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
         gs->tlm = bp_mat_identity();
         return;
     case BP_OP2('E', 'T'):
-        bp_kf_fin_texto(gs, ctx->surf);
+        bp_kf_fin_texto(gs, ctx->surf, ctx->num_threads);
         return;
     case BP_OP2('T', 'd'):
         if (n_ops >= 2) {
@@ -6690,7 +6685,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                 const bp_relleno_ctx rel = bp_pbin_relleno(ctx);
                 bp_draw_text_bytes(ctx->doc, gs, &rel, raw + cmd->str_off, cmd->str_len, ctx->surf, ctx->depth);
             }
-            bp_kf_fin_texto(gs, ctx->surf); /* el bloque lleva su ET */
+            bp_kf_fin_texto(gs, ctx->surf, ctx->num_threads); /* el bloque lleva su ET */
             continue;
         }
         if (cmd->kind == BP_PBIN_CAJA) {
@@ -6760,7 +6755,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                               &ctx->path, false, ctx->base_ctm, ctx->surf, ctx->num_threads, ctx->depth);
             }
             if (ctx->pending_clip != 0) {
-                bp_apply_pending_clip(gs, &ctx->path, ctx->pending_clip, ctx->surf->w, ctx->surf->h);
+                bp_apply_pending_clip(gs, &ctx->path, ctx->pending_clip, ctx->surf->w, ctx->surf->h, ctx->num_threads);
                 ctx->pending_clip = 0;
             }
             bp_path_reset(&ctx->path);
@@ -6984,7 +6979,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
             gs->tlm = bp_mat_identity();
             break;
         case BP_OP2('E', 'T'):
-            bp_kf_fin_texto(gs, ctx->surf);
+            bp_kf_fin_texto(gs, ctx->surf, ctx->num_threads);
             break;
         case BP_OP2('T', 'd'):
             if (na >= 2) {

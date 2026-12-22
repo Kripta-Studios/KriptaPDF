@@ -102,7 +102,7 @@ static void bp_patron_pintar(bp_doc *doc, bp_arena *arena, const bp_patron_celda
                 mascara = (uint8_t *)malloc(npx);
                 if (!mascara) goto fin;
                 memset(mascara, 255, npx);
-                bp_rast_clip_path(&borde, gs.ctm, false, mascara, s->w, s->h);
+                bp_rast_clip_path(&borde, gs.ctm, false, mascara, s->w, s->h, num_threads);
                 gs.clip_mask = mascara;
             }
             bp_t3_semilla = &gs;

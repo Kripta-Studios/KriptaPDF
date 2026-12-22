@@ -1678,7 +1678,8 @@ static bool ov2_rellenar(const bp_path *path, bp_mat ctm, bool even_odd,
             y1 = bp_edge_ymax(&k0[i]) > y1 ? bp_edge_ymax(&k0[i]) : y1;
         }
         const int ky0 = (int)floorf(y0), ky1 = (int)ceilf(y1);
-        if (ky0 < ky1) k0_barrer(k0, nk0, NULL, 0, ky0, ky1 < h ? ky1 : h, false, r, g, b, a, bm, clip_mask, surf, nt);
+        if (ky0 < ky1) k0_barrer(&(scanline_fill_task){k0, nk0, NULL, 0, false, ky0, ky1 < h ? ky1 : h, w,
+                                                       surf, clip_mask, NULL, r, g, b, a, bm}, nt);
         free(k0);
     }
     ov2_repartir(ov2_franja, &c, c.nfr, nh);

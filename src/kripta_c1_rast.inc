@@ -1631,7 +1631,7 @@ static void c1_recorte_k0(bp_c1_lote *l, const c1_tanda *t, const c1_op *o) {
     bp_path p;
     c1_ruta_de(t, o, &p);
     if (bp_rast_clip_caja(&p, o->ctm, o->eo, l->mask, l->w, l->h, l->caja, true) < 0) {
-        bp_rast_clip_filas(&p, o->ctm, o->eo, l->mask, l->w, l->h, l->caja[1], l->caja[3]);
+        bp_rast_clip_filas(&p, o->ctm, o->eo, l->mask, l->w, l->h, l->caja[1], l->caja[3], l->nt);
     }
 }
 
