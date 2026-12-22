@@ -6,9 +6,10 @@
  *    CPU y BP_X86_LLAMAR(f, (argumentos)) la llama (el compilador puede integrarla). Si el build ya es para AVX2 y FMA, o no es x86-64, no hay copia y BP_X86_FN(f) es f.
  * 2. Sumas fundidas escritas a mano. Con -ffast-math, clang y GCC funden a * b + c en una sola instrucción si la CPU
  *    de destino tiene FMA, cada uno a su manera, y el resultado cambia en el último bit: un build x86-64 genérico, uno
- *    nativo y el de arm64 (clang) daban píxeles distintos. En las cuentas donde ese bit llega al píxel, x86-64 funde
- *    siempre y en el orden de clang en arm64. Fuera de x86-64, las macros son la expresión de siempre y decide el
- *    compilador. Sin FMA en la CPU, GCC llama a libm: más lento, pero con el mismo resultado. */
+ *    nativo, el de arm64 con GCC y el de arm64 con clang daban píxeles distintos. En las cuentas donde ese bit llega
+ *    al píxel, x86-64 y arm64 con GCC funden siempre y en el orden de clang en arm64. En lo demás (clang en arm64,
+ *    otras arquitecturas), las macros son la expresión de siempre y decide el compilador. Sin FMA en la CPU, GCC llama
+ *    a libm en x86-64: más lento, pero con el mismo resultado; arm64 siempre tiene FMA. */
 #ifndef KRIPTA_X86_H
 #define KRIPTA_X86_H
 
@@ -26,8 +27,19 @@ static inline int bp_x86_v3(void) { return __builtin_cpu_supports("avx2") && __b
 #define BP_X86_FN(f) (bp_x86_v3() ? f##_v3 : f)
 #define BP_X86_LLAMAR(f, args) do { if (bp_x86_v3()) f##_v3 args; else f args; } while (0)
 #endif
+#else
+#define BP_X86_VERSION(tipo, f, params, args)
+#define BP_X86_FN(f) f
+#define BP_X86_LLAMAR(f, args) f args
+#endif
+
+#if (defined(__x86_64__) && defined(__GNUC__)) || (defined(__aarch64__) && defined(__GNUC__) && !defined(__clang__))
 /* El valor ya redondeado: el compilador no puede reasociarlo ni fundirlo con lo que sigue. */
+#if defined(__x86_64__)
 #define BP_FIJARF(x) __asm__("" : "+x"(x))
+#else
+#define BP_FIJARF(x) __asm__("" : "+w"(x))
+#endif
 static inline float bp_fijo_f(float x) { BP_FIJARF(x); return x; }
 #define BP_FIJOF(x) bp_fijo_f(x)
 #define BP_MASF(a, b, c) __builtin_fmaf((a), (b), (c))
@@ -48,9 +60,6 @@ static inline float bp_fijo_f(float x) { BP_FIJARF(x); return x; }
 /* d * inv_a + s * a, con inv_a = 1 - a */
 #define BP_MEZCLAF(d, inv_a, s, a) BP_MASF(d, inv_a, (s) * (a))
 #else
-#define BP_X86_VERSION(tipo, f, params, args)
-#define BP_X86_FN(f) f
-#define BP_X86_LLAMAR(f, args) f args
 #define BP_FIJARF(x) ((void)0)
 #define BP_FIJOF(x) (x)
 #define BP_MASF(a, b, c) ((a) * (b) + (c))
