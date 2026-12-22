@@ -1246,32 +1246,24 @@ static int g60_mapear(g60_tub *t, g60_ranura *r, int hilo) {
     return e;
 }
 
+/* Zonas base que puede retener cada búfer de una ranura. kripta_ao_tub.inc pide más: con contenido de razón ~4 las
+ * partes de la primera tanda de zonas pasan de 4 * zona_base y cada una volvería a pedir su memoria. */
+#if defined(AO_G60_RETENER)
+#define G60_RETENER ((size_t)AO_G60_RETENER)
+#else
+#define G60_RETENER ((size_t)4)
+#endif
+
 /* Tras entregar una parte: una ranura que creció mucho (parte del cosedor de hasta
  * G60_SAL_TOPE símbolos, flujo muy comprimible) vuelve a su tamaño inicial, para que las ranuras
  * que se van turnando no retengan cada una su máximo. */
 static void g60_recortar(const g60_tub *t, g60_ranura *r) {
-#if defined(AO_G60_RETENER)
-    /* AO_TUB: solo en la copia que incluye kripta_ao_tub.inc (bp_render.c), que define
-     * AO_G60_RETENER; bp_stream.c no la define y preprocesa igual. Con contenido de razón ~4 las partes de la
-     * primera tanda de zonas pasan de 4 * zona_base y se liberaban en cada parte (fallos de página). */
-    if (r->cap8 > (size_t)AO_G60_RETENER * t->zona_base) {
+    if (r->cap8 > G60_RETENER * t->zona_base) {
         free(r->b8);
         r->b8 = NULL;
         r->cap8 = 0;
     }
-    if (r->cap16 > (size_t)AO_G60_RETENER * t->zona_base) {
-        free(r->b16);
-        r->b16 = NULL;
-        r->cap16 = 0;
-    }
-    return;
-#endif
-    if (r->cap8 > 4 * t->zona_base) {
-        free(r->b8);
-        r->b8 = NULL;
-        r->cap8 = 0;
-    }
-    if (r->cap16 > 4 * t->zona_base) {
+    if (r->cap16 > G60_RETENER * t->zona_base) {
         free(r->b16);
         r->b16 = NULL;
         r->cap16 = 0;
