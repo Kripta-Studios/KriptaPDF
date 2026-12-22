@@ -1271,6 +1271,11 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
     bp_mat src_to_dst = bp_mat_mul(px_to_bbox, form_ctm);
 
     /* Lo que ven los hijos (y la clave de la caché): con BP_FORM_MUESTRAS o más, ya no se sobremuestrea. */
+    /* Dentro de otra textura, dos copias con el mismo tamaño entero y la misma región pueden diferir
+     * en la última cifra de la escala por el redondeo de sus matrices. Al llegar al tope de muestras
+     * se usa la tolerancia de bp_form_misma_region. Se normaliza antes de dibujar a los hijos, para
+     * que el contenido de la textura tampoco dependa de qué copia se encuentre primero. */
+    if (surf->muestras > 0.0f && mtex >= BP_FORM_MUESTRAS * (1.0 - 1e-6)) mtex = BP_FORM_MUESTRAS;
     const float muestras = mtex >= BP_FORM_MUESTRAS ? (float)BP_FORM_MUESTRAS : (float)mtex;
     int recursos = bp_form_recursos(form_res, parent_res);
     uint8_t *cached_u8 = bp_form_cache_lookup(doc, num_cache, recursos, cw, ch, muestras, region, clave, n_clave);
