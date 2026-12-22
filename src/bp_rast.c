@@ -885,12 +885,9 @@ static void comp_surf_lanzar(bp_surface *dst, const bp_surface *src, int dx0, in
 
     if (nt > 64) nt = 64;
 #if defined(KRIPTA_P6)
-    {
-        bp_p_comp_surf c = {{dst, src, smask_lum, group_alpha, bm, dx0, dy0, w, 0, h}, h, bp_p_trozos(h, nt)};
-        bp_p_repartir(bp_p_comp_surf_trozo, &c, c.m, nt);
-        return;
-    }
-#endif
+    bp_p_comp_surf c = {{dst, src, smask_lum, group_alpha, bm, dx0, dy0, w, 0, h}, h, bp_p_trozos(h, nt)};
+    bp_p_repartir(bp_p_comp_surf_trozo, &c, c.m, nt);
+#else
     pthread_t threads[64];
     bool thread_ok[64] = {0};
     comp_surf_task tasks[64];
@@ -899,12 +896,6 @@ static void comp_surf_lanzar(bp_surface *dst, const bp_surface *src, int dx0, in
         int y1 = (int)((int64_t)h * (i + 1) / nt);
         tasks[i] = (comp_surf_task){dst, src, smask_lum, group_alpha, bm, dx0, dy0, w, y0, y1};
     }
-#if defined(KRIPTA_V4P)
-    /* V4P: mismas tareas y partición, en el grupo persistente. */
-    bp_v4_lanzar(BP_X86_FN(comp_surf_worker), tasks, sizeof(tasks[0]), nt);
-    (void)threads;
-    (void)thread_ok;
-#else
     for (int i = 1; i < nt; i++) {
         if (bp_pthread_create_small(&threads[i], BP_X86_FN(comp_surf_worker), &tasks[i]) == 0) {
             thread_ok[i] = true;
@@ -1559,12 +1550,9 @@ void bp_composite_surface_affine(bp_surface *dst, const bp_surface *src,
 
     if (nt > 64) nt = 64;
 #if defined(KRIPTA_P6)
-    {
-        bp_p_comp_aff c = {{dst, src, dst_to_src, smask_lum, alpha, bm, x0, x1, y0, y1}, y0, bh, bp_p_trozos(bh, nt)};
-        bp_p_repartir(bp_p_comp_aff_trozo, &c, c.m, nt);
-        return;
-    }
-#endif
+    bp_p_comp_aff c = {{dst, src, dst_to_src, smask_lum, alpha, bm, x0, x1, y0, y1}, y0, bh, bp_p_trozos(bh, nt)};
+    bp_p_repartir(bp_p_comp_aff_trozo, &c, c.m, nt);
+#else
     pthread_t threads[64];
     bool thread_ok[64] = {0};
     comp_affine_task tasks[64];
@@ -1573,12 +1561,6 @@ void bp_composite_surface_affine(bp_surface *dst, const bp_surface *src,
         int ty1 = y0 + (int)((int64_t)bh * (i + 1) / nt);
         tasks[i] = (comp_affine_task){dst, src, dst_to_src, smask_lum, alpha, bm, x0, x1, ty0, ty1};
     }
-#if defined(KRIPTA_V4P)
-    /* V4P: mismas tareas y partición, en el grupo persistente. */
-    bp_v4_lanzar(comp_affine_worker, tasks, sizeof(tasks[0]), nt);
-    (void)threads;
-    (void)thread_ok;
-#else
     for (int i = 1; i < nt; i++) {
         if (bp_pthread_create_small(&threads[i], comp_affine_worker, &tasks[i]) == 0) {
             thread_ok[i] = true;
