@@ -3788,7 +3788,12 @@ typedef struct bp_rect_batch {
     int surf_h;
     int len;
     int cap;
-    int degenerados; /* rectángulos de anchura y altura 0 (bp_rect_batch_push) */
+    /* Rectángulos de anchura y altura 0 (bp_rect_batch_push), en su orden: índice en el lote y punto exacto. */
+    struct bp_rect_deg {
+        int i;
+        double x, y;
+    } *deg;
+    int degenerados, deg_cap;
     bp_mat ctm;
     int8_t *sentidos;  /* sentido de recorrido de cada caja en el espacio de usuario: 1 antihorario, -1 horario */
     int sent_cap;
@@ -3829,10 +3834,11 @@ static inline bool bp_cuatro_de_ejes(const double *x, const double *y) {
     return fabs(x[0] - x[1]) < 1e-9 && fabs(y[1] - y[2]) < 1e-9 && fabs(x[2] - x[3]) < 1e-9 && fabs(y[3] - y[0]) < 1e-9;
 }
 
-/* degenerado: el subcamino que sustituye tiene sus cuatro puntos en las mismas coordenadas (bp_sub_degenerado).
- * Pinta como relleno o recorte (área nula), pero no como trazo: con alguno en el lote, el trazo va a K0. */
+/* punto: si no es NULL, el subcamino que sustituye tiene sus cuatro puntos en esas coordenadas del espacio de usuario
+ * (bp_sub_degenerado). Pinta como relleno o recorte (área nula), pero no como trazo: con alguno en el lote, el trazo
+ * va a K0, con las coordenadas exactas y no las redondeadas de la caja. */
 static void bp_rect_batch_push(bp_rect_batch *rb, float x0, float y0, float x1, float y1, int sentido,
-                               bool degenerado) {
+                               const double *punto) {
     if (isnan(x0) || isnan(y0) || isnan(x1) || isnan(y1)) return; /* no cubre nada (bp_rect_batch_add_box_cov) */
     if (rb->len == rb->sent_cap) {
         int ncap = rb->sent_cap ? rb->sent_cap * 2 : 64;
@@ -3843,6 +3849,13 @@ static void bp_rect_batch_push(bp_rect_batch *rb, float x0, float y0, float x1, 
     }
     if (rb->surf_h > 0 && (y1 < -64.0f || y0 > (float)rb->surf_h + 64.0f)) {
         return;
+    }
+    if (punto && rb->degenerados == rb->deg_cap) {
+        int ncap = rb->deg_cap ? rb->deg_cap * 2 : 64;
+        struct bp_rect_deg *nd = (struct bp_rect_deg *)realloc(rb->deg, (size_t)ncap * sizeof(*nd));
+        if (!nd) return;
+        rb->deg = nd;
+        rb->deg_cap = ncap;
     }
     if (!rb->use_f32 &&
         (x0 < -63.0f || y0 < -63.0f || x1 > 4030.0f || y1 > 4030.0f)) {
@@ -3873,7 +3886,7 @@ static void bp_rect_batch_push(bp_rect_batch *rb, float x0, float y0, float x1, 
             (uint16_t)((y1 + BP_RB_BIAS) * BP_RB_SCALE + 0.5f)
         };
     }
-    if (degenerado) rb->degenerados++;
+    if (punto) rb->deg[rb->degenerados++] = (struct bp_rect_deg){rb->len - 1, punto[0], punto[1]};
 }
 
 static inline void bp_rect_batch_get(const bp_rect_batch *rb, int i,
@@ -3920,7 +3933,12 @@ static void bp_rect_batch_flush_to_path(bp_rect_batch *rb, bp_path *path) {
     if (rb->len <= 0) return;
     bp_mat inv;
     if (bp_mat_invert(rb->ctm, &inv)) {
-        for (int i = 0; i < rb->len; i++) {
+        for (int i = 0, k = 0; i < rb->len; i++) {
+            if (k < rb->degenerados && rb->deg[k].i == i) {
+                bp_path_rect(path, rb->deg[k].x, rb->deg[k].y, 0.0, 0.0);
+                k++;
+                continue;
+            }
             float rx0, ry0, rx1, ry1;
             bp_rect_batch_get(rb, i, &rx0, &ry0, &rx1, &ry1);
             double ux0, uy0, ux1, uy1;
@@ -3930,6 +3948,7 @@ static void bp_rect_batch_flush_to_path(bp_rect_batch *rb, bp_path *path) {
         }
     }
     rb->len = 0;
+    rb->degenerados = 0;
 }
 
 /* Antes de trazar. Sin recorte pendiente el sentido no cuenta, pero sí dónde empieza cada caja (el discontinuo): las
@@ -3943,7 +3962,12 @@ static void bp_rect_batch_flush_trazo(bp_rect_batch *rb, bp_path *path, bool rec
     }
     bp_mat inv;
     if (bp_mat_invert(rb->ctm, &inv)) {
-        for (int i = 0; i < rb->len; i++) {
+        for (int i = 0, k = 0; i < rb->len; i++) {
+            if (k < rb->degenerados && rb->deg[k].i == i) {
+                bp_path_rect(path, rb->deg[k].x, rb->deg[k].y, 0.0, 0.0);
+                k++;
+                continue;
+            }
             float rx0, ry0, rx1, ry1;
             bp_rect_batch_get(rb, i, &rx0, &ry0, &rx1, &ry1);
             double ux0, uy0, ux1, uy1;
@@ -4544,7 +4568,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                     }
                     if (path.pt_len == 0 && bp_rect_batch_admite(&rbatch, &gs->ctm)) {
                         bp_rect_batch_push(&rbatch, (float)dx0, (float)dy0, (float)dx1, (float)dy1,
-                                           w * h < 0.0 ? -1 : 1, w == 0.0 && h == 0.0);
+                                           w * h < 0.0 ? -1 : 1, w == 0.0 && h == 0.0 ? (const double[2]){x, y} : NULL);
                         break;
                     }
                 }
@@ -4597,7 +4621,8 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                     }
                     if (bp_rect_batch_admite(&rbatch, &gs->ctm)) {
                         bp_rect_batch_push(&rbatch, (float)dx0, (float)dy0, (float)dx1, (float)dy1,
-                                           sentido, bp_cuatro_iguales(stag_x, stag_y));
+                                           sentido,
+                                           bp_cuatro_iguales(stag_x, stag_y) ? (const double[2]){ux0, uy0} : NULL);
                         break;
                     }
                     bp_rect_batch_flush_to_path(&rbatch, &path);
@@ -5023,6 +5048,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
     free(rbatch.rects);
     free(rbatch.rects16);
     free(rbatch.sentidos);
+    free(rbatch.deg);
     bp_path_free(&path);
     bp_tok_buf_free(&tb);
     return 0;
@@ -5516,7 +5542,8 @@ static inline void bp_pbin_caja(bp_pbin_ctx *ctx, const bp_gstate *gs, double ux
         return;
     }
     if (admitida || bp_rect_batch_admite(&ctx->rbatch, &gs->ctm)) {
-        bp_rect_batch_push(&ctx->rbatch, (float)dx0, (float)dy0, (float)dx1, (float)dy1, sentido, degenerada);
+        bp_rect_batch_push(&ctx->rbatch, (float)dx0, (float)dy0, (float)dx1, (float)dy1, sentido,
+                           degenerada ? (const double[2]){ux0, uy0} : NULL);
         return;
     }
     bp_rect_batch_flush_to_path(&ctx->rbatch, &ctx->path);
@@ -5666,7 +5693,7 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
                 }
                 if (ctx->path.pt_len == 0 && bp_rect_batch_admite(&ctx->rbatch, &gs->ctm)) {
                     bp_rect_batch_push(&ctx->rbatch, (float)dx0, (float)dy0, (float)dx1, (float)dy1,
-                                       w * h < 0.0 ? -1 : 1, w == 0.0 && h == 0.0);
+                                       w * h < 0.0 ? -1 : 1, w == 0.0 && h == 0.0 ? (const double[2]){x, y} : NULL);
                     return;
                 }
             }
@@ -6702,7 +6729,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                     }
                     if (ctx->path.pt_len == 0 && bp_rect_batch_admite(&ctx->rbatch, &gs->ctm)) {
                         bp_rect_batch_push(&ctx->rbatch, (float)dx0, (float)dy0, (float)dx1, (float)dy1,
-                                           w * h < 0.0 ? -1 : 1, w == 0.0 && h == 0.0);
+                                           w * h < 0.0 ? -1 : 1, w == 0.0 && h == 0.0 ? (const double[2]){x, y} : NULL);
                         break;
                     }
                 }
@@ -7141,6 +7168,7 @@ static int bp_try_exec_content_stream_parallel(bp_doc *doc, bp_arena *arena,
     free(ctx->rbatch.rects);
     free(ctx->rbatch.rects16);
     free(ctx->rbatch.sentidos);
+    free(ctx->rbatch.deg);
     bp_path_free(&ctx->path);
     bp_tok_buf_free(&ctx->tb);
     free(ctx);
@@ -7508,6 +7536,7 @@ static int bp_k5_exec_contenido(bp_doc *doc, bp_arena *arena, const bp_val **stm
     free(ctx->rbatch.rects);
     free(ctx->rbatch.rects16);
     free(ctx->rbatch.sentidos);
+    free(ctx->rbatch.deg);
     bp_path_free(&ctx->path);
     bp_tok_buf_free(&ctx->tb);
     free(k);
