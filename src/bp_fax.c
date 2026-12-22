@@ -76,14 +76,10 @@ static int fax_get_bit(fax_bits *b) {
     return v;
 }
 
-static uint32_t fax_peek_at(const fax_bits *b, size_t pos, int count) {
+static uint32_t fax_peek12(const fax_bits *b, size_t pos) {
     uint32_t v = 0;
-    for (int i = 0; i < count; i++) v = (v << 1) | (uint32_t)fax_bit_at(b, pos + (size_t)i);
+    for (int i = 0; i < 12; i++) v = (v << 1) | (uint32_t)fax_bit_at(b, pos + (size_t)i);
     return v;
-}
-
-static uint32_t fax_peek12(const fax_bits *b) {
-    return fax_peek_at(b, b->pos, 12);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -321,7 +317,7 @@ static int fax_decode_2d(fax_bits *b, int columns, const int32_t *ref, int ref_n
 static int fax_at_eol_or_after_fill(const fax_bits *b) {
     size_t p = b->pos;
     while (b->nbits - p >= 12) {
-        uint32_t w = fax_peek_at(b, p, 12);
+        uint32_t w = fax_peek12(b, p);
         if (w == 1) return 1;
         if (w != 0) return 0;
         p++;
@@ -336,7 +332,7 @@ static int fax_at_eol_or_after_fill(const fax_bits *b) {
 static int fax_find_eol(fax_bits *b, int required, int *found) {
     *found = 0;
     while (b->nbits - b->pos >= 12) {
-        uint32_t w = fax_peek12(b);
+        uint32_t w = fax_peek12(b, b->pos);
         if (w == 1) {
             b->pos += 12;
             *found = 1;
@@ -416,7 +412,7 @@ uint8_t *bp_fax_decode(const uint8_t *data, size_t len, int width, int height,
     int64_t k_val, columns_val, rows_val;
     int k, columns, decode_rows;
     int black1, byte_align, eol_required, eob;
-    int row = 0, ref_n = 0, cur_n = 0, failed = 0, early_eob = 0;
+    int row = 0, ref_n = 0, cur_n = 0, failed = 0;
     int32_t *tmp;
     size_t row_bytes, total, cap, nbits;
     fax_bits bits;
@@ -482,10 +478,7 @@ uint8_t *bp_fax_decode(const uint8_t *data, size_t len, int width, int height,
             /* Group 4: no per-line EOL. Two EOLs at a row boundary are the
              * end-of-facsimile-block marker (possibly RTC); an earlier row
              * start can never begin with the EOL pattern. */
-            if (eob && fax_at_eol_or_after_fill(&bits)) {
-                early_eob = 1;
-                break;
-            }
+            if (eob && fax_at_eol_or_after_fill(&bits)) break;
             dim_2d = 1;
         } else {
             /* Group 3: an EOL may precede each line. When EndOfLine is set
@@ -508,12 +501,9 @@ uint8_t *bp_fax_decode(const uint8_t *data, size_t len, int width, int height,
                 }
                 dim_2d = (tag == 0);
             }
-            if (eob && found && fax_at_eol_or_after_fill(&bits)) {
-                /* Another EOL right after this one is T.4 return-to-control;
-                 * only possible here if it follows the optional EOL. */
-                early_eob = 1;
-                break;
-            }
+            /* Another EOL right after this one is T.4 return-to-control;
+             * only possible here if it follows the optional EOL. */
+            if (eob && found && fax_at_eol_or_after_fill(&bits)) break;
         }
 
         if (dim_2d) rc = fax_decode_2d(&bits, columns, ref, ref_n, cur, cap, &cur_n);
@@ -543,7 +533,6 @@ uint8_t *bp_fax_decode(const uint8_t *data, size_t len, int width, int height,
         for (int y = 0; y < height; y++) out[(size_t)y * row_bytes + row_bytes - 1] &= mask;
     }
 
-    (void)early_eob;
     free(ref);
     free(cur);
     return out;
