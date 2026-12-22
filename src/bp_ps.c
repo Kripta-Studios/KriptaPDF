@@ -14,8 +14,8 @@
 #endif
 #include "bp_internal.h"
 #if defined(KRIPTA_OF1_SH1P)
-/* OF1_SH1P (Kripta Studios, 2026-12-18): el sombreado tipo 1 reparte sus
- * pares de filas con bp_p_repartir (grupo persistente de P6) en lugar de crear nt-1 hilos. */
+/* OF1_SH1P (Kripta Studios, 2026-12-18): el sombreado tipo 1 se reparte con bp_p_repartir (grupo persistente de
+ * hilos). */
 #include "kripta_p.h"
 #endif
 
@@ -461,14 +461,12 @@ static inline void ps_skip_ws_comments(const uint8_t *src, size_t len, size_t *p
 }
 
 #ifdef KRIPTA_OF1_PS
-/* OF1_PS (Kripta Studios, 2026-12-18). Memoria de
- * procedimientos { ... } con el MISMO texto: el analizador de K0 solo depende de los bytes del
- * procedimiento y de su profundidad, así que dos procedimientos con bytes idénticos a la misma
- * profundidad dan el mismo AST (mismos nodos, mismos valores) y el mismo éxito. Si un tramo ya
- * se analizó con éxito, se reutiliza su nodo (los items se comparten: nadie escribe en el AST
- * después de analizarlo). El fin del tramo se busca con las reglas de K0: '{' y '}' son
- * delimitadores y solo los oculta un comentario '%' (hasta '\n' o '\r'). Solo para programas
- * de al menos OF1_PS_MIN_PROG bytes y tramos de al menos OF1_PS_MIN_TRAMO. */
+/* OF1_PS (Kripta Studios, 2026-12-18). Memoria de procedimientos { ... } con el mismo texto: el análisis solo depende
+ * de los bytes del procedimiento y de su profundidad, así que dos con los mismos bytes a la misma profundidad dan el
+ * mismo AST y el mismo éxito. Si un tramo ya se analizó con éxito, se reutiliza su nodo (los items se comparten: nadie
+ * escribe en el AST después de analizarlo). El fin del tramo se busca con las reglas del analizador: '{' y '}' son
+ * delimitadores y solo los oculta un comentario '%' (hasta '\n' o '\r'). Solo para programas de al menos
+ * OF1_PS_MIN_PROG bytes y tramos de al menos OF1_PS_MIN_TRAMO. */
 #define OF1_PS_MIN_PROG 4096u
 #define OF1_PS_MIN_TRAMO 32u
 #define OF1_PS_HUECOS 1024u
@@ -685,7 +683,7 @@ static bool ps_parse_program(const uint8_t *src, size_t len, ps_ast_node *root,
     if (pos >= len || src[pos] != '{') return false;
     pos++;
 #ifdef KRIPTA_Q1_PSMEM
-    /* Q1_PSMEM: scr reservada una vez como trozo de la arena; se vuelve a entrar aquí (activo). */
+    /* Q1_PSMEM: scr es un trozo de la arena reservado de una vez. La llamada de dentro no vuelve a entrar (activo). */
     if (len >= Q1_PSM_MIN_PROG && len <= Q1_PSM_MAX_PROG && !q1_psm.activo && !scr->items && scr->cap == 0 &&
         scr->len == 0) {
         ps_ast_chunk *q1_c = (ps_ast_chunk *)malloc(sizeof(ps_ast_chunk) + (len + 2u) * sizeof(ps_ast_node));
@@ -698,7 +696,7 @@ static bool ps_parse_program(const uint8_t *src, size_t len, ps_ast_node *root,
             scr->items = q1_c->data;
             scr->cap = (int)(len + 2u);
             bool q1_ok = ps_parse_program(src, len, root, arena, scr);
-            if (q1_psm.trozo) {   /* no se entregó (fallo): ruta de K0 para scr y fuera el trozo */
+            if (q1_psm.trozo) {   /* no se entregó (fallo): scr vacía y fuera el trozo */
                 scr->items = NULL;
                 scr->len = 0;
                 scr->cap = 0;
@@ -784,8 +782,8 @@ typedef struct sym_dag {
     int *ht;        /* Open-addressing hash table: stores node_idx + 1 (0 = empty) */
     int ht_cap;     /* Power of 2 */
     int slot_ids[16];
-    /* Modo estricto (solo lo activa KRIPTA_F1) */
-    bool f1_strict;     /* solo reescrituras exactas (ver f1_strict_*) */
+    /* Modo estricto de F1 */
+    bool f1_strict;     /* resumen válido para un tramo (ver f1_strict_*) */
     bool f1_bad;        /* se pidió una operación no admitida en modo estricto */
     bool f1_guardas;    /* admite las reescrituras con guarda (ver f1_strict_*) */
     bool f1_sel;        /* admite DAG_SELECT (if/ifelse de un tramo, ver f1_resumen_tramo) */
@@ -955,7 +953,7 @@ static bool dag_cero_neg(double v) {
 }
 
 #if defined(KRIPTA_F1)
-/* KRIPTA_F1: constructores del DAG en modo estricto. Dos bloques con el mismo resumen estricto
+/* F1: constructores del DAG en modo estricto. Dos bloques con el mismo resumen estricto
  * dan los mismos bits que el intérprete para cualquier entrada: solo se pliegan constantes (con
  * las mismas funciones), se ordenan los operandos de + y * (conmutativas en IEEE-754) y se usan
  * reescrituras exactas que crean un nodo aritmético (bandera de booleano 0, como el intérprete):
@@ -1178,8 +1176,8 @@ static int f1_strict_binary(sym_dag *d, dag_op op, int a, int b) {
     }
     return f1_strict_intern(d, op, a, b, op == DAG_EQ || op == DAG_LT || op == DAG_LE);
 }
-
 #endif
+
 static int dag_make_unary(sym_dag *d, dag_op op, int a) {
     if (a < 0) return -1;
 #if defined(KRIPTA_F1)
@@ -1267,7 +1265,7 @@ static int dag_make_binary(sym_dag *d, dag_op op, int a, int b) {
     }
 
     /* Solo reescrituras exactas en IEEE-754 (también con -0, Inf y NaN) y con la bandera de booleano del
-     * intérprete: los bloques repetidos de K0 tienen que dar los mismos bits que el código plano. */
+     * intérprete: los bloques repetidos tienen que dar los mismos bits que el código plano. */
     switch (op) {
         case DAG_ADD:
             if (na->op == DAG_CONST && dag_cero_neg(na->cval) && !nb->is_bool) return b;
@@ -1652,7 +1650,6 @@ static bool try_summarize_if(sym_dag *dag,
                              const ps_ast_node *body_items, int body_len,
                              if_summary *out) {
     if (cond_len <= 0) return false;
-    /* 1. Symbolically execute cond_items */
     sym_state cst;
     sym_init(&cst, dag, 8);
     if (!sym_exec_items(&cst, cond_items, cond_len, 0)) return false;
@@ -1664,7 +1661,6 @@ static bool try_summarize_if(sym_dag *dag,
     }
     int cond_expr = cst.stk[cst.sp - 1];
 
-    /* 2. Symbolically execute body_items */
     sym_state bst;
     sym_init(&bst, dag, 8);
     if (!sym_exec_items(&bst, body_items, body_len, 0)) return false;
@@ -1731,9 +1727,8 @@ static double r2_cnt_suma(double x, uint64_t n, double d) {
     return acc;
 }
 #define R2_CNT(x, n, d) r2_cnt_suma((x), (uint64_t)(n), (d))
-/* R2_BRENT: tras el salto, las vueltas de fase van desde la instrucción 0. K0 se saltaba las de la condición, pero
- * el cuerpo puede leer temporales que calcula la condición (subexpresiones comunes): con ellas viejas, el
- * resultado no era el de la ejecución seguida. La condición es cierta en todo el ciclo, así que no se mira. */
+/* R2_BRENT: tras el salto, las vueltas de fase van desde la instrucción 0, con las de la condición: el cuerpo puede leer
+ * temporales que calcula ella (subexpresiones comunes). La condición es cierta en todo el ciclo, así que no se mira. */
 #define R2_FASE0(ri) 0
 #else
 #define R2_CNT(x, n, d) ((x) + (double)(n) * (d))
@@ -1803,7 +1798,7 @@ typedef enum bc_op {
     BC_JMP,
     BC_REPEAT_IF
 #if defined(KRIPTA_F1)
-    , BC_REPEAT_SEQ   /* KRIPTA_F1: tramo; los intérpretes de siempre siguen por el código plano */
+    , BC_REPEAT_SEQ   /* tramo F1: f1_eval_batch lo ejecuta por lotes; los demás intérpretes siguen por el código plano */
 #endif
 } bc_op;
 
@@ -1834,7 +1829,7 @@ struct bp_ps_prog {
     uint8_t *f1_texto;  /* con f1_sin_plano: el texto, por si hay que compilarlo entero (suyo) */
     size_t f1_texto_n;
     int f1_bloques, f1_plano;   /* bloques if/ifelse de primer nivel y cuántos quedan fuera de los tramos */
-    struct e1_prog *e1; /* KRIPTA_E1: el mismo programa, por lotes y con enteros (NULL si no entra) */
+    struct e1_prog *e1; /* E1: el mismo programa, por lotes y con enteros (NULL si no entra) */
 #endif
 };
 
@@ -2202,8 +2197,8 @@ static bool build_repeat_if_info(const sym_dag *dag, const if_summary *sum, uint
 
 static bool compile_proc_items(bp_ps_prog *prog, const ps_ast_node *items, int len, int depth);
 
-/* La instrucción se escribe en su hueco. Armarla en la pila y copiarla después costaba la mitad de la emisión:
- * dos escrituras estrechas seguidas de una lectura de 16 bytes no se pueden reenviar y la lectura espera. */
+/* La instrucción se escribe en su hueco, no en la pila para copiarla: dos escrituras estrechas seguidas de una lectura de
+ * 16 bytes no se reenvían dentro de la CPU y la lectura tendría que esperar. */
 static bool emit_straight_item(bp_ps_prog *prog, const ps_ast_node *it) {
     if (it->kind == PS_AST_PROC) return false;
     bc_insn *bi = bc_slot(prog);
@@ -2331,7 +2326,6 @@ static bool estimate_straight_delta(const ps_ast_node *items, int len, int *out_
             case PS_OP_TRUNCATE: case PS_OP_NOT:
                 break;
             default:
-                /* Binary */
                 sp--;
                 break;
         }
@@ -2364,7 +2358,7 @@ static uint64_t ast_slice_hash(const ps_ast_node *items, int len) {
 static bool ast_slice_eq(const ps_ast_node *a, int alen, const ps_ast_node *b, int blen) {
     if (alen != blen) return false;
 #ifdef KRIPTA_OF1_PS
-    if (a == b) return true; /* OF1_PS: items compartidos por la memoria del analizador */
+    if (a == b) return true; /* items compartidos por OF1_PS */
 #endif
     for (int i = 0; i < alen; i++) {
         if (a[i].kind != b[i].kind) return false;
@@ -2527,8 +2521,7 @@ static bool compile_proc_items(bp_ps_prog *prog, const ps_ast_node *raw_items, i
             const ps_ast_node *b_items = items[pm].u.items;
             int b_len = items[pm].len;
 #ifdef KRIPTA_OF1_PS
-            /* OF1_PS: el hash de un cuerpo depende solo de sus items; con items compartidos
-             * (mismo puntero y longitud) es el mismo valor: se reutiliza el último. */
+            /* Con OF1_PS los bloques seguidos suelen compartir los items del cuerpo: vale el último hash. */
             uint64_t of1_bh;
             if (b_items == of1_ult_b && b_len == of1_ult_bl) {
                 of1_bh = of1_ult_bh;
@@ -2762,7 +2755,6 @@ static void exec_repeat_if(const repeat_if_info *ri, double *stack, uint8_t *is_
                 for (int j = 0; j < ri->n_nc; j++) {
                     int s = ri->nc_slots[j];
 #if defined(KRIPTA_R2_BRENT)
-                    /* R2_BRENT: igualdad de bits, sin la tolerancia 1e-13 de K0. */
                     if (memcmp(&reg[s], &snap[s], sizeof(double)) != 0) {
 #else
                     if (fabs(reg[s] - snap[s]) > 1e-13) {
@@ -2810,8 +2802,8 @@ static void exec_repeat_if(const repeat_if_info *ri, double *stack, uint8_t *is_
 
 #if defined(KRIPTA_F1)
 static bool f1_seq_feasible(const bp_ps_prog *prog, int idx, int sp);
-/* KRIPTA_F1: el intérprete de siempre, de pc hasta len; con stop, se para en un BC_REPEAT_SEQ ejecutable y
- * devuelve su posición (si no, -1 al terminar). Sin stop y con len = code_len es ps_prog_exec_from de K0. */
+/* El intérprete, de pc hasta len; con stop, se para en un BC_REPEAT_SEQ ejecutable y devuelve su posición (si no, -1 al
+ * terminar). */
 static int f1_exec_core(const bp_ps_prog *prog, int pc, int len, double *stack, uint8_t *is_bool, int *sp_io, bool stop) {
     int sp = *sp_io;
 #else
@@ -3139,8 +3131,8 @@ static void f1_copy_out(const double *stack, int sp, double *out, int n_out) {
         out[i] = (base + i < avail) ? stack[base + i] : 0.0;
     }
 }
-#if defined(KRIPTA_F1)
 
+#if defined(KRIPTA_F1)
 static void ps_prog_exec_from(const bp_ps_prog *prog, int pc, double *stack, uint8_t *is_bool, int sp,
                               double *out, int n_out) {
     f1_exec_core(prog, pc, prog->code_len, stack, is_bool, &sp, false);
@@ -3232,7 +3224,7 @@ static void jb_patch32(jit_buf *j, size_t at, int64_t v) {
     int32_t v32 = (int32_t)v;
     memcpy(j->buf + at, &v32, 4);
 }
-/* salto corto: mismo byte que antes si cabe; si no, error (upstream pasa a rel32) */
+/* Salto corto (rel8); si no cabe, error y no hay JIT. */
 static void jb_patch8(jit_buf *j, size_t at, int64_t v) {
     if (j->err || at >= j->cap || v < -128 || v > 127) { j->err = true; return; }
     j->buf[at] = (uint8_t)(int8_t)v;
@@ -3538,7 +3530,7 @@ static bool jit_compile_repeat4(repeat_if_info *ri) {
         for (int k = 0; k < ri->n_nc; k++) {
             int s = ri->nc_slots[k];
             int ys = jit_load_reg(j, loc, s, 13);
-            /* R2_BRENT: VPCMPEQQ (igualdad de los 64 bits) en lugar de |a - b| <= 1e-13. */
+            /* VPCMPEQQ: igualdad de los 64 bits */
             if (snap_ymm[k] >= 0) vex_rr(j, 13, ys, snap_ymm[k], 2, 1, 0, 0x29);
             else vex_rsp_disp32(j, 13, ys, snap_off + k * 32, 2, 1, 0, 0x29);
             emit_vmovmskpd(j, 13);
@@ -4082,7 +4074,7 @@ static bool jit_compile_repeat2_a64(repeat_if_info *ri) {
             int vsnap = snap_v[k];
             if (vsnap < 0) { a64_ldr_q(j, 31, 31, snap_off + k * 16); vsnap = 31; }
 #if defined(KRIPTA_R2_BRENT)
-            /* R2_BRENT: CMEQ .2D (igualdad de los 64 bits) en lugar de |a - b| <= 1e-13. */
+            /* CMEQ .2D: igualdad de los 64 bits */
             a64_emit(j, 0x6EE08C00u | ((uint32_t)vsnap << 16) | ((uint32_t)vs << 5) | 29u);
 #else
             a64_fsub(j, 29, vs, vsnap);
@@ -4214,7 +4206,7 @@ static bool jit_compile_repeat2_a64(repeat_if_info *ri) {
     ri->jit_size = cap;
     return true;
 }
-#endif /* BP_PS_HAVE_JIT */
+#endif /* BP_PS_HAVE_JIT_X64, BP_PS_HAVE_JIT_A64 */
 
 __attribute__((noinline))
 static v4d exec_ir4_slow_val(ir_op op, v4d a, v4d b) {
@@ -5410,8 +5402,8 @@ typedef struct sh_type1_ctx {
     bp_blend_mode bm;
     int next_y;
 #if defined(KRIPTA_F1)
-    bool f1;            /* KRIPTA_F1: todas las funciones son programas F1 */
-    bool e1;            /* KRIPTA_E1: todas las funciones tienen programa E1 */
+    bool f1;            /* todas las funciones son programas F1 */
+    bool e1;            /* todas las funciones tienen programa E1 */
 #endif
 } sh_type1_ctx;
 
@@ -5589,8 +5581,7 @@ static void *sh1_worker(void *arg) {
     return NULL;
 }
 #else
-/* OF1_SH1P: el trozo k son las filas [2k, 2k+2) (las mismas parejas que toma sh1_worker de K0
- * con su contador atómico). Cada píxel se calcula igual; solo cambia qué hilo lo hace. */
+/* El trozo k de bp_p_repartir son las filas [2k, 2k+2). */
 static void of1_sh1_trozo(void *arg, int k) {
     sh_type1_ctx *ctx = (sh_type1_ctx *)arg;
     int h = ctx->surf->h;
