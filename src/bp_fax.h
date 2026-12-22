@@ -6,10 +6,6 @@
 
 #include "bp_internal.h"
 
-#ifdef __cplusplus
-extern "C" {
-#endif
-
 /* Bounded, self-contained CCITTFaxDecode filter (ITU-T T.4 Group 3 and
  * T.6 Group 4) for PDF image streams. No external library is required.
  *
@@ -69,29 +65,25 @@ extern "C" {
  *             If true, EOL-based end-of-block markers (T.6 EOFB / T.4 RTC)
  *             are recognised and end decoding before Rows if they appear
  *             first; the remaining image rows are white. If false, the
- *             decoder requires Rows (capped at height) coded lines and an
- *             explicit end-of-block marker is not accepted in place of the
- *             missing rows.
- *   DamagedRowsBeforeError is accepted but not applied: a damaged row fails
+ *             markers are not looked for: the decoder reads Rows (capped at
+ *             height) coded lines, and one that cannot be read is damaged.
+ *   DamagedRowsBeforeError is accepted but not applied: a damaged row ends
  *             decoding instead of being replaced.
  *
  * On success returns a malloc'd buffer of ceil(width / 8) * height bytes,
  * row-major and row-aligned, which the caller releases with free(). Each row
  * holds width samples, most significant bit first; unused bits at the end of
  * a row are zero. Rows that are not decoded because Rows is smaller than
- * height, or because an end-of-block marker ends the data early, are white in
- * the selected polarity.
+ * height, because an end-of-block marker ends the data early, or because the
+ * data is damaged or truncated after at least one good row, are white in the
+ * selected polarity.
  *
  * Returns NULL on invalid arguments (NULL data, non-positive or oversized
  * dimensions, Columns above BP_FAX_MAX_COLUMNS, len overflow), allocator
- * failure, or malformed or truncated input that ends before the requested
- * rows or an end-of-block marker. A stream with trailing bytes after the
- * requested rows is accepted; the trailing bytes are ignored. */
+ * failure, or malformed or truncated input without a single good row. A
+ * stream with trailing bytes after the requested rows is accepted; the
+ * trailing bytes are ignored. */
 uint8_t *bp_fax_decode(const uint8_t *data, size_t len, int width, int height,
                        const bp_val *params);
-
-#ifdef __cplusplus
-}
-#endif
 
 #endif /* BP_FAX_H */
