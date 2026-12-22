@@ -1599,8 +1599,8 @@ void bp_fijo_comp_affine_filas(bp_surface *dst, const bp_surface *src, bp_mat sr
 
 /* La fila y de dst: el píxel dx0 + x (x en [x0, x1)) se compone con la media, ponderada por el alfa, de las s × s
  * muestras (x·s + i, j) de src, que tiene s filas de sw muestras RGBA sin premultiplicar. */
-void bp_componer_media(bp_surface *dst, const float *src, int sw, int s, int dx0, int y, int x0, int x1,
-                       const float *smask_lum, float alpha, bp_blend_mode bm) {
+static void componer_media(bp_surface *dst, const float *src, int sw, int s, int dx0, int y, int x0, int x1,
+                           const float *smask_lum, float alpha, bp_blend_mode bm) {
     const float norma = 1.0f / (float)(s * s);
     const size_t fila = (size_t)y * (size_t)dst->w + (size_t)dx0;
     int x = x0;
@@ -1636,19 +1636,28 @@ void bp_componer_media(bp_surface *dst, const float *src, int sw, int s, int dx0
         for (int j = 0; j < s; j++) {
             const float *p = src + ((size_t)j * (size_t)sw + (size_t)x * (size_t)s) * 4u;
             for (int i = 0; i < s; i++, p += 4) {
-                c[0] += p[0] * p[3];
-                c[1] += p[1] * p[3];
-                c[2] += p[2] * p[3];
+                c[0] = BP_SUMAF(c[0], p[0], p[3]);
+                c[1] = BP_SUMAF(c[1], p[1], p[3]);
+                c[2] = BP_SUMAF(c[2], p[2], p[3]);
                 c[3] += p[3];
+                BP_FIJARF(c[3]); /* en este orden, vectorice o no el compilador */
             }
         }
         if (c[3] <= 1e-7f) continue;
-        const float inv = 1.0f / c[3];
-        float sa = c[3] * norma * alpha;
+        const float inv = BP_FIJOF(1.0f / c[3]);
+        float sa = BP_FIJOF(c[3] * norma) * alpha;
         if (smask_lum) sa *= bp_clampf(smask_lum[fila + (size_t)x], 0.0f, 1.0f);
         bp_composite_pixel(dst, (int)(fila + (size_t)x), bp_clampf(c[0] * inv, 0.0f, 1.0f),
                            bp_clampf(c[1] * inv, 0.0f, 1.0f), bp_clampf(c[2] * inv, 0.0f, 1.0f), sa, bm);
     }
+}
+BP_X86_VERSION(void, componer_media, (bp_surface *dst, const float *src, int sw, int s, int dx0, int y, int x0, int x1,
+                                      const float *smask_lum, float alpha, bp_blend_mode bm),
+               (dst, src, sw, s, dx0, y, x0, x1, smask_lum, alpha, bm))
+
+void bp_componer_media(bp_surface *dst, const float *src, int sw, int s, int dx0, int y, int x0, int x1,
+                       const float *smask_lum, float alpha, bp_blend_mode bm) {
+    BP_X86_LLAMAR(componer_media, (dst, src, sw, s, dx0, y, x0, x1, smask_lum, alpha, bm));
 }
 
 void bp_fijo_comp_surf_filas(bp_surface *dst, const bp_surface *src, const float *smask_lum,
