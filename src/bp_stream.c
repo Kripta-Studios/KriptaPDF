@@ -3552,12 +3552,7 @@ typedef struct bp_mask_worker_args {
     int64_t native_w, native_h;
     const bp_image_mask *smask;
     const double *colorkey;
-    const uint8_t *ck_raw;
-    size_t ck_raw_len;
-    size_t ck_row_bytes;
-    const bp_image_info *ck_info;
     float *tabla; /* bp_mask_muestra de cada muestra de la imagen (RGBA, por filas), o NULL */
-    float stencil_fill[3];
     bp_mat inv_ctm;
     float alpha;
     bp_blend_mode bm;
@@ -3578,7 +3573,7 @@ static inline void bp_mask_muestra(const bp_mask_worker_args *w, int64_t ix, int
                                    float *r, float *g, float *b, float *a) {
     bp_mask_sample(w, ix, iy, r, g, b, a);
     if (w->smask && w->smask->raw) *a *= bp_smask_alpha(w->smask, w->native_w, w->native_h, ix, iy);
-    if (w->colorkey && bp_colorkey_masked(w->ck_raw, w->ck_raw_len, w->ck_row_bytes, w->ck_info, w->colorkey, ix, iy))
+    if (w->colorkey && bp_colorkey_masked(w->raw, w->raw_len, w->row_bytes, w->info, w->colorkey, ix, iy))
         *a = 0.0f;
 }
 
@@ -3606,11 +3601,12 @@ static void *bp_mask_tabla_worker(void *arg) {
     return NULL;
 }
 
+/* Imágenes con /SMask, plantilla o clave de color; nunca una ImageMask, a la que quien llama no se las lee. */
 static void *bp_render_masked_worker(void *arg) {
     bp_mask_worker_args *w = (bp_mask_worker_args *)arg;
     const bp_image_info *info = w->info;
     bp_mat inv = w->inv_ctm;
-    bool use_nearest = (info->is_mask || info->cs_type == BP_CS_INDEXED);
+    bool use_nearest = info->cs_type == BP_CS_INDEXED;
     bool downsample = (w->step_x > 1.5 || w->step_y > 1.5);
 
     for (int dy = w->y_start; dy < w->y_end; dy++) {
@@ -3634,8 +3630,7 @@ static void *bp_render_masked_worker(void *arg) {
                         float pr = 0.0f, pg = 0.0f, pb = 0.0f, pa = 0.0f;
                         bp_mask_sample(w, ix, iy, &pr, &pg, &pb, &pa);
                         float ma = bp_smask_alpha(w->smask, w->native_w, w->native_h, ix, iy);
-                        if (w->colorkey && bp_colorkey_masked(w->ck_raw, w->ck_raw_len,
-                                                              w->ck_row_bytes, w->ck_info,
+                        if (w->colorkey && bp_colorkey_masked(w->raw, w->raw_len, w->row_bytes, info,
                                                               w->colorkey, ix, iy)) ma = 0.0f;
                         sr += pr * pa * ma;
                         sg += pg * pa * ma;
@@ -3653,8 +3648,7 @@ static void *bp_render_masked_worker(void *arg) {
                 } else {
                     bp_mask_sample(w, ix, iy, &r, &g, &b, &a);
                     a *= bp_smask_alpha(w->smask, w->native_w, w->native_h, ix, iy);
-                    if (w->colorkey && bp_colorkey_masked(w->ck_raw, w->ck_raw_len,
-                                                          w->ck_row_bytes, w->ck_info,
+                    if (w->colorkey && bp_colorkey_masked(w->raw, w->raw_len, w->row_bytes, info,
                                                           w->colorkey, ix, iy)) a = 0.0f;
                 }
             } else if (w->tabla) {
@@ -3701,10 +3695,10 @@ static void *bp_render_masked_worker(void *arg) {
                     a11 *= bp_smask_alpha(w->smask, w->native_w, w->native_h, x0 + 1, y0 + 1);
                 }
                 if (w->colorkey) {
-                    if (bp_colorkey_masked(w->ck_raw, w->ck_raw_len, w->ck_row_bytes, w->ck_info, w->colorkey, x0,     y0))     a00 = 0.0f;
-                    if (bp_colorkey_masked(w->ck_raw, w->ck_raw_len, w->ck_row_bytes, w->ck_info, w->colorkey, x0 + 1, y0))     a10 = 0.0f;
-                    if (bp_colorkey_masked(w->ck_raw, w->ck_raw_len, w->ck_row_bytes, w->ck_info, w->colorkey, x0,     y0 + 1)) a01 = 0.0f;
-                    if (bp_colorkey_masked(w->ck_raw, w->ck_raw_len, w->ck_row_bytes, w->ck_info, w->colorkey, x0 + 1, y0 + 1)) a11 = 0.0f;
+                    if (bp_colorkey_masked(w->raw, w->raw_len, w->row_bytes, info, w->colorkey, x0,     y0))     a00 = 0.0f;
+                    if (bp_colorkey_masked(w->raw, w->raw_len, w->row_bytes, info, w->colorkey, x0 + 1, y0))     a10 = 0.0f;
+                    if (bp_colorkey_masked(w->raw, w->raw_len, w->row_bytes, info, w->colorkey, x0,     y0 + 1)) a01 = 0.0f;
+                    if (bp_colorkey_masked(w->raw, w->raw_len, w->row_bytes, info, w->colorkey, x0 + 1, y0 + 1)) a11 = 0.0f;
                 }
 
                 float w00 = (1.0f - tx) * (1.0f - ty);
@@ -3717,12 +3711,6 @@ static void *bp_render_masked_worker(void *arg) {
                 a = a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11;
             }
 
-            if (info->is_mask) {
-                /* Stencil /ImageMask XObjects paint with the current fill colour. */
-                r = w->stencil_fill[0];
-                g = w->stencil_fill[1];
-                b = w->stencil_fill[2];
-            }
             float sa = a * w->alpha;
             if (sa > 0.0f) {
                 bp_composite_pixel(w->surf, dy * w->surf->w + dx, r, g, b, sa, w->bm);
@@ -3954,8 +3942,6 @@ int bp_render_image_xobject_fill(bp_doc *doc, bp_arena *arena, const bp_val *img
             .raw = pixels, .raw_len = pixels_len, .row_bytes = row_bytes, .info = &info,
             .native_w = info.img_w, .native_h = info.img_h,
             .smask = smask_on ? &smask : NULL, .colorkey = has_colorkey ? colorkey_vals : NULL,
-            .ck_raw = pixels, .ck_raw_len = pixels_len, .ck_row_bytes = row_bytes, .ck_info = &info,
-            .stencil_fill = {info.mask_rgb[0], info.mask_rgb[1], info.mask_rgb[2]},
             .inv_ctm = inv_ctm, .alpha = alpha, .bm = bm, .surf = surf, .dx0 = dx0, .dx1 = dx1,
             .step_x = step_x, .step_y = step_y
         };
