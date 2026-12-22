@@ -1065,7 +1065,20 @@ void bp_tex_piramide(uint8_t *tex, int w, int h) {
             const uint8_t *f0 = s + (size_t)(2 * y) * (size_t)w * 4u;
             const uint8_t *f1 = (2 * y + 1 < h) ? f0 + (size_t)w * 4u : NULL;
             uint8_t *o = d + (size_t)y * (size_t)w2 * 4u;
-            for (int x = 0; x < w2; x++) {
+            int x = 0;
+#if defined(KRIPTA_Q1_TEXBIL) && defined(__aarch64__)
+            for (; f1 && 2 * x + 8 <= w; x += 4) { /* de cuatro en cuatro */
+                const uint32x4x2_t a = vld2q_u32((const uint32_t *)(const void *)(f0 + 8 * x));
+                const uint32x4x2_t b = vld2q_u32((const uint32_t *)(const void *)(f1 + 8 * x));
+                const uint8x16_t a0 = vreinterpretq_u8_u32(a.val[0]), a1 = vreinterpretq_u8_u32(a.val[1]);
+                const uint8x16_t b0 = vreinterpretq_u8_u32(b.val[0]), b1 = vreinterpretq_u8_u32(b.val[1]);
+                const uint16x8_t lo = vaddl_u8(vget_low_u8(a0), vget_low_u8(a1)) +
+                                      vaddl_u8(vget_low_u8(b0), vget_low_u8(b1));
+                const uint16x8_t hi = vaddl_high_u8(a0, a1) + vaddl_high_u8(b0, b1);
+                vst1q_u8(o + 4 * x, vcombine_u8(vrshrn_n_u16(lo, 2), vrshrn_n_u16(hi, 2)));
+            }
+#endif
+            for (; x < w2; x++) {
                 bool dos = 2 * x + 1 < w;
                 for (int c = 0; c < 4; c++) {
                     unsigned t = f0[8 * x + c] + (dos ? f0[8 * x + 4 + c] : 0u);

@@ -2,7 +2,9 @@
 /* Prueba de la composición de cuatro píxeles (src/kripta_comp4.inc) y del muestreo en coma fija de las texturas
  * (src/kripta_q1_tex.inc). Incluye bp_rast.c. Sale con 0 si todo va bien.
  *  1. comp4_px deja los mismos bits que composite_straight_px en cada modo de fusión que admite (en Luminosity, a
- *     menos de 1e-4), con colores, alfas y fondos al azar y en los bordes de cada rama. */
+ *     menos de 1e-4), con colores, alfas y fondos al azar y en los bordes de cada rama.
+ *  2. bp_tex_piramide: cada texel es la media redondeada de los 2 x 2 del nivel anterior (los de fuera, cero).
+ *  3. q1t_muestra: la suma de los cuatro vecinos por sus pesos de 8 bits, dentro, en los bordes y fuera. */
 #include "bp_rast.c"
 
 #include <stdio.h>
@@ -47,6 +49,55 @@ static int probar_modo(bp_blend_mode bm) {
     }
     return malos;
 }
+
+enum { LADO = 37, ALTO = 21 };
+
+static uint32_t texel(const uint8_t *t, int w, int h, int x, int y, int c) {
+    return x < w && y < h ? t[(y * w + x) * 4 + c] : 0u;
+}
+
+static int probar_piramide(uint8_t *t) {
+    int malos = 0, w = LADO, h = ALTO;
+    bp_tex_piramide(t, w, h);
+    while (w > 1 || h > 1) {
+        const uint8_t *s = t;
+        t += w * h * 4;
+        const int w2 = (w + 1) / 2, h2 = (h + 1) / 2;
+        for (int i = 0; i < w2 * h2 * 4; i++) {
+            const int c = i & 3, x = 2 * (i / 4 % w2), y = 2 * (i / 4 / w2);
+            const uint32_t v = texel(s, w, h, x, y, c) + texel(s, w, h, x + 1, y, c) + texel(s, w, h, x, y + 1, c) +
+                               texel(s, w, h, x + 1, y + 1, c);
+            malos += t[i] != (v + 2u) / 4u;
+        }
+        w = w2;
+        h = h2;
+    }
+    return malos;
+}
+
+static int probar_muestras(const uint8_t *t) {
+    const q1_tex q = {t, LADO, ALTO, (int64_t)LADO << 16, (int64_t)ALTO << 16};
+    int malos = 0;
+    for (int n = 0; n < 200000; n++) {
+        const int64_t u = (int64_t)(azar() % ((LADO + 2u) << 16)) - 65536;
+        const int64_t v = (int64_t)(azar() % ((ALTO + 2u) << 16)) - 65536;
+        const uint32x4_t r = q1t_muestra(&q, u, v, q1t_interior(&q, u, v));
+        const bool fuera = u < 0 || v < 0 || u >= q.uw || v >= q.vh;
+        const int64_t fu = u - 32768, fv = v - 32768;
+        const int x = (int)(fu >> 16), y = (int)(fv >> 16);
+        const uint32_t tx = (uint32_t)(fu >> 8) & 255u, ty = (uint32_t)(fv >> 8) & 255u;
+        const int xs[2] = {bp_tex_lim(x, LADO), bp_tex_lim(x + 1, LADO)};
+        const int ys[2] = {bp_tex_lim(y, ALTO), bp_tex_lim(y + 1, ALTO)};
+        for (int c = 0; c < 4; c++) {
+            const uint32_t e = texel(t, LADO, ALTO, xs[0], ys[0], c) * (256u - tx) * (256u - ty) +
+                               texel(t, LADO, ALTO, xs[1], ys[0], c) * tx * (256u - ty) +
+                               texel(t, LADO, ALTO, xs[0], ys[1], c) * (256u - tx) * ty +
+                               texel(t, LADO, ALTO, xs[1], ys[1], c) * tx * ty;
+            malos += r[c] != (fuera ? 0u : e);
+        }
+    }
+    return malos;
+}
 #endif
 
 int main(void) {
@@ -58,6 +109,11 @@ int main(void) {
         printf("modo %d: %d de 200000 bloques distintos\n", bm, malos);
         fallos += malos;
     }
+    static uint8_t t[LADO * ALTO * 8];
+    for (int i = 0; i < LADO * ALTO * 4; i++) t[i] = (uint8_t)azar();
+    const int piramide = probar_piramide(t), muestras = probar_muestras(t);
+    printf("pirámide: %d valores distintos; muestras: %d\n", piramide, muestras);
+    fallos += piramide + muestras;
 #endif
     return fallos != 0;
 }
