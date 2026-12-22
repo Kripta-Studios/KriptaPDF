@@ -122,6 +122,16 @@ if(PROJECT_IS_TOP_LEVEL)
     target_link_libraries(kripta_reduccion PRIVATE ZLIB::ZLIB)
     set_tests_properties(formularios PROPERTIES TIMEOUT 300)
 
+    # El motor sin las capas de kripta_profile.h, como en las plataformas que no las tienen, también compila.
+    if(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
+        add_test(NAME sin_capas
+                 COMMAND ${CMAKE_C_COMPILER} -std=c11 -fsyntax-only -Wall -Wextra -DKRIPTA_BASELINE
+                         "-D$<JOIN:$<TARGET_PROPERTY:kret_pdf_engine,COMPILE_DEFINITIONS>,;-D>"
+                         "-I$<JOIN:$<TARGET_PROPERTY:kret_pdf_engine,INCLUDE_DIRECTORIES>,;-I>"
+                         $<TARGET_PROPERTY:kret_pdf_engine,SOURCES>
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+                 COMMAND_EXPAND_LISTS)
+    endif()
     find_package(Python3 COMPONENTS Interpreter)
     if(Python3_Interpreter_FOUND)
         add_test(NAME comprobar_macros
