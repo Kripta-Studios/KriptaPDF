@@ -3124,6 +3124,29 @@ static void raster_solid_rect(bp_surface *surf, const uint8_t *clip_mask,
     }
 }
 
+/* Columnas [*rx0, *rx1) de una fila de un trazo oblicuo sin suavizar: los centros entre los dos extremos (xt, de ancho
+ * xt_w) y los dos lados (xn, de ancho xn_w), dentro de [min_cx, max_cx]. false: ninguna. */
+static inline __attribute__((always_inline)) bool oblicua_columnas(double xt, double xn, double xt_w, double xn_w,
+                                                                   double min_cx, double max_cx, int bx0, int bx1,
+                                                                   int *rx0_out, int *rx1_out) {
+    double x_lo = xt > xn ? xt : xn;
+    if (min_cx > x_lo) x_lo = min_cx;
+    double xt_hi = xt + xt_w;
+    double xn_hi = xn + xn_w;
+    double x_hi = xt_hi < xn_hi ? xt_hi : xn_hi;
+    if (max_cx < x_hi) x_hi = max_cx;
+    if (x_lo > x_hi) return false;
+    double v0 = x_lo - 0.5;
+    int rx0 = bp_ent(v0);
+    if ((double)rx0 < v0) rx0++;
+    int rx1 = bp_ent(x_hi + 0.5);
+    if (rx0 < bx0) rx0 = bx0;
+    if (rx1 > bx1) rx1 = bx1;
+    *rx0_out = rx0;
+    *rx1_out = rx1;
+    return rx0 < rx1;
+}
+
 static void raster_aa_segment(bp_surface *surf, const uint8_t *clip_mask,
                               float *cov_buf, int cov_x0, int cov_y0, int cov_w,
                               bp_pt p0, bp_pt p1, double half_w, bool fino, int line_cap,
@@ -3251,22 +3274,11 @@ static void raster_aa_segment(bp_surface *surf, const uint8_t *clip_mask,
             double xn_w = fabs(2.0 * half_w * inv_nx);
 
             for (int py = by0; py < by1; py++) {
-                double x_lo = xt > xn ? xt : xn;
-                if (min_cx > x_lo) x_lo = min_cx;
-                double xt_hi = xt + xt_w;
-                double xn_hi = xn + xn_w;
-                double x_hi = xt_hi < xn_hi ? xt_hi : xn_hi;
-                if (max_cx < x_hi) x_hi = max_cx;
+                int rx0, rx1;
+                bool hay = oblicua_columnas(xt, xn, xt_w, xn_w, min_cx, max_cx, bx0, bx1, &rx0, &rx1);
                 xt += dxt;
                 xn += dxn;
-                if (x_lo > x_hi) continue;
-                double v0 = x_lo - 0.5;
-                int rx0 = bp_ent(v0);
-                if ((double)rx0 < v0) rx0++;
-                int rx1 = bp_ent(x_hi + 0.5);
-                if (rx0 < bx0) rx0 = bx0;
-                if (rx1 > bx1) rx1 = bx1;
-                if (rx0 < rx1) {
+                if (hay) {
                     BP_X86_FN(stroke_span_solid)(surf, clip_mask, cov_buf, cov_x0, cov_y0, cov_w,
                                       py, rx0, rx1, r, g, b, eff_a, bm);
                 }

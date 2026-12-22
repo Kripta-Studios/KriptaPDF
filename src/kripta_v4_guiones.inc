@@ -144,25 +144,14 @@ static void bp_v4g_segmento(bp_surface *surf, const bp_v4_trazo *t, int Y0, int 
         BP_V4G_OPACO(xn);
     }
     for (; py < y_fin; py++) { /* cuerpo de K0 */
-        double x_lo = xt > xn ? xt : xn;
-        if (min_cx > x_lo) x_lo = min_cx;
-        double xt_hi = xt + xt_w;
-        double xn_hi = xn + xn_w;
-        double x_hi = xt_hi < xn_hi ? xt_hi : xn_hi;
-        if (max_cx < x_hi) x_hi = max_cx;
+        const double xt_y = xt, xn_y = xn;
         xt += dxt;
         xn += dxn;
-        if (x_lo > x_hi) continue;
-        double v0 = x_lo - 0.5;
-        int rx0 = bp_ent(v0);
-        if ((double)rx0 < v0) rx0++;
-        int rx1 = bp_ent(x_hi + 0.5);
-        if (rx0 < bx0) rx0 = bx0;
-        if (rx1 > bx1) rx1 = bx1;
-        if (rx0 < rx1) {
-            BP_X86_FN(stroke_span_solid)(surf, clip_mask, cov_buf, cov_x0, cov_y0, cov_w,
-                              py, rx0, rx1, r, g, b, eff_a, bm);
-        }
+        int rx0, rx1;
+        bool hay = oblicua_columnas(xt_y, xn_y, xt_w, xn_w, min_cx, max_cx, bx0, bx1, &rx0, &rx1);
+        if (!hay) continue;
+        BP_X86_FN(stroke_span_solid)(surf, clip_mask, cov_buf, cov_x0, cov_y0, cov_w,
+                          py, rx0, rx1, r, g, b, eff_a, bm);
     }
 }
 
