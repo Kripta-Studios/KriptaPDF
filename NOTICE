@@ -143,6 +143,11 @@ GNU Affero General Public License v3.0 only (AGPL-3.0-only). El texto completo e
        cierres y el reparto por bandas son de Kripta Studios.
      - src/bp_render.c (bp_render_smask_lum y sus llamadores): máscara suave del tamaño de la zona que se
        compone (en Teseo, la de la franja) en lugar de la de toda la página.
+     - src/kripta_kp2_ciclo.inc (commit fcff923): si los discos alrededor de un ciclo atractor de z² + c se
+       aplican dentro de sí mismos, con la trampa decidida en cada uno, la órbita no escapa y el contador se
+       sabe sin dar las vueltas. Tomar como centros la propia órbita (sin buscar el ciclo), la cota de los
+       redondeos, el análisis de que el estado final no llega a las salidas y el paso entre tramos son de
+       Kripta Studios.
    - BoquitaPDF 3.1.0
      - Origen: https://github.com/AlekJulM/BoquitaPDF (commit bf257e6)
      - Autor: (c) 2026 Alexander (AlekJulM)

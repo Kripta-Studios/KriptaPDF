@@ -79,18 +79,7 @@ KP2_ATR static int kp2_paso(const kp2_ctx *c, double *x, double *y, double cu, d
             fired = 1;
         }
     }
-    double xv = *x, yv = *y;
-    double xx = xv * xv; KP2_BV(xx);
-    double yy = yv * yv; KP2_BV(yy);
-    double sum = xx + yy; KP2_BV(sum);
-    if (sum < p->rad) {
-        double pr = xv * yv; KP2_BV(pr);
-        double t = p->k2 * pr; KP2_BV(t);
-        double un = cu + t; KP2_BV(un);
-        double d = p->dyx ? yy - xx : xx - yy; KP2_BV(d);
-        double vn = cv + d; KP2_BV(vn);
-        *x = un;
-        *y = vn;
+    if (kp2_vuelta(p, x, y, cu, cv)) {
         (*adv)++;
         fired = 1;
     }
@@ -119,10 +108,28 @@ KP2_ATR static inline void kp2_prog(kp2_slot *S, const kp2_io *io, int l) {
     S->ev[l] = e < f ? e : f;
 }
 
+KP2_ATR static void kp2_terminar(kp2_slot *S, kp2_io *io, int l, double xv, double yv, uint64_t adv, int motivo) {
+    int id = S->id[l];
+    io->OX[id] = xv;
+    io->OY[id] = yv;
+    io->OADV[id] = adv;
+    if (io->OFIN) io->OFIN[id] = (uint8_t)motivo;
+}
+
 KP2_ATR static void kp2_cargar(const kp2_ctx *c, kp2_slot *S, kp2_io *io, int l, int64_t tn) {
     double *x = (double *)&S->x, *y = (double *)&S->y, *cu = (double *)&S->cu, *cv = (double *)&S->cv;
     double *sx = (double *)&S->sx, *sy = (double *)&S->sy;
     long long *on = (long long *)&S->on;
+    /* Con trampa la vuelta es cara y el estado suele venir de un tramo sin ella: se prueba el certificado al entrar. */
+    while (c->cert && c->p.trap && io->next < io->n) {
+        int id = io->next;
+        double xv = io->IX[id], yv = io->IY[id];
+        if (!kp2_certificado(c, &xv, &yv, c->p.cu >= 0 ? io->ICU[id] : c->p.cuc,
+                             c->p.cv >= 0 ? io->ICV[id] : c->p.cvc, io->reps)) break;
+        S->id[l] = id;
+        kp2_terminar(S, io, l, xv, yv, io->reps, 4);
+        io->next++;
+    }
     if (io->next < io->n) {
         int id = io->next++;
         S->id[l] = id;
@@ -148,12 +155,26 @@ KP2_ATR static void kp2_cargar(const kp2_ctx *c, kp2_slot *S, kp2_io *io, int l,
     }
 }
 
-KP2_ATR static void kp2_terminar(kp2_slot *S, kp2_io *io, int l, double xv, double yv, uint64_t adv, int motivo) {
-    int id = S->id[l];
-    io->OX[id] = xv;
-    io->OY[id] = yv;
-    io->OADV[id] = adv;
-    if (io->OFIN) io->OFIN[id] = (uint8_t)motivo;
+/* Marca del carril tras it vueltas, con el estado (xv, yv) y adv pasos: o el certificado dice cómo acaba, o se renueva la
+ * instantánea. true si el carril acabó (y ya lleva otro punto). */
+KP2_ATR static bool kp2_foto(const kp2_ctx *c, kp2_slot *S, kp2_io *io, int l, int64_t tn, uint64_t it, double xv, double yv,
+                             uint64_t adv) {
+    if (c->cert) {
+        double xc = xv, yc = yv;
+        uint64_t quedan = io->reps - it;
+        if (kp2_certificado(c, &xc, &yc, ((double *)&S->cu)[l], ((double *)&S->cv)[l], quedan)) {
+            kp2_terminar(S, io, l, xc, yc, adv + quedan, 4);
+            kp2_cargar(c, S, io, l, tn);
+            return true;
+        }
+    }
+    ((double *)&S->sx)[l] = xv;
+    ((double *)&S->sy)[l] = yv;
+    S->snapit[l] = (int64_t)it;
+    S->snapadv[l] = adv;
+    S->win[l] += S->win[l] >> KP2_WS;
+    S->snapnext[l] = (int64_t)it + S->win[l] + KP2_HUECO(tn + S->win[l]);
+    return false;
 }
 
 /* Ruta lenta de un carril vivo con evento de datos: rehace en escalar su vuelta tn (desde el estado de antes) y trata
@@ -179,34 +200,19 @@ KP2_ATR static void kp2_lento1(const kp2_ctx *c, kp2_slot *S, kp2_io *io, int l,
         kp2_cargar(c, S, io, l, tn);
         return;
     }
-    if ((int64_t)it >= S->snapnext[l]) {
-        sx[l] = xv;
-        sy[l] = yv;
-        S->snapit[l] = (int64_t)it;
-        S->snapadv[l] = adv;
-        S->win[l] += S->win[l] >> KP2_WS;
-        S->snapnext[l] = (int64_t)it + S->win[l] + KP2_HUECO(tn + S->win[l]);
-    }
+    if ((int64_t)it >= S->snapnext[l] && kp2_foto(c, S, io, l, tn, it, xv, yv, adv)) return;
     xa[l] = xv;
     ya[l] = yv;
     S->base[l] = tn - (int64_t)adv;
     kp2_prog(S, io, l);
 }
 
-/* Marca de un carril sin eventos de datos (la vuelta rápida vale): fin por número de vueltas o renovación de la
- * instantánea. */
+/* Marca de un carril sin eventos de datos (la vuelta rápida vale): fin por número de vueltas o kp2_foto. */
 KP2_ATR static void kp2_marca1(const kp2_ctx *c, kp2_slot *S, kp2_io *io, int l, int64_t tn) {
     double *xa = (double *)&S->x, *ya = (double *)&S->y;
     uint64_t it = (uint64_t)(tn - S->start[l]), adv = (uint64_t)(tn - S->base[l]);
     if (it >= io->reps) { kp2_terminar(S, io, l, xa[l], ya[l], adv, 2); kp2_cargar(c, S, io, l, tn); return; }
-    double *sx = (double *)&S->sx, *sy = (double *)&S->sy;
-    sx[l] = xa[l];
-    sy[l] = ya[l];
-    S->snapit[l] = (int64_t)it;
-    S->snapadv[l] = adv;
-    S->win[l] += S->win[l] >> KP2_WS;
-    S->snapnext[l] = (int64_t)it + S->win[l] + KP2_HUECO(tn + S->win[l]);
-    kp2_prog(S, io, l);
+    if (!kp2_foto(c, S, io, l, tn, it, xa[l], ya[l], adv)) kp2_prog(S, io, l);
 }
 
 /* Las dos rutas de la ranura en la vuelta tn. lento: los carriles de tr la rehacen en escalar desde x, y; los demás

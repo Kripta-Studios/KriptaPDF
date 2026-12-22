@@ -1145,7 +1145,7 @@ static void f2_run_seq(const bp_ps_prog *prog, const f1_seq *s, f1_ws *ws, f1_la
     }
     uint8_t fired[F1_L], fin[F1_L];
     /* KP2_FIRM: núcleo en flujo si el tramo encaja (si no, devuelve false sin tocar nada); antes de la sonda. */
-    if (kp2_tramo(s, ws, list, nlist, spv, NULL)) return;
+    if (kp2_tramo(prog, s, ws, list, nlist, spv, NULL)) return;
     L->g = 0;
     const int *lst = list;
     int nl = nlist;
