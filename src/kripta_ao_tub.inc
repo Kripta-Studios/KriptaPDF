@@ -3,18 +3,16 @@
  * Kret-PDF-Engine v0.1.0 (no0bie), AGPL-3.0-only. Solo con KRIPTA_AO_TUB (src/kripta_profile.h);
  * bp_render.c lo incluye justo antes de bp_k5_exec_contenido.
  *
- * Qué cambia. En K5, un segmento Flate grande pasa por bp_par_flate_run: olas con barrera
- * (DECODE, cosido, CONSUME) y, al final de cada ola, la reproducción en serie en el coordinador
- * mientras los demás hilos esperan. Con núcleos desiguales (M6: 2 Super + 4 P + 6 E) cada ola
- * dura lo que el tramo más lento, y reproducir y descomprimir nunca van a la vez.
- * AO_TUB cambia solo el transporte:
+ * Un segmento Flate grande, sin barreras entre descomprimir, tokenizar y reproducir. En las olas de K5
+ * (bp_par_flate_run) la reproducción en serie espera a que acabe la ola, y los demás hilos, a la
+ * reproducción; con núcleos desiguales, además, cada ola dura lo que su tramo más lento. Aquí:
  *   - la tubería continua de G60 (kripta_g60_flujo.inc: zonas repartidas sin barreras, cosedor en
  *     serie, entrega en paralelo) descomprime el segmento con su propio hilo conductor;
  *   - lo decodificado se escribe en trozos FIJOS de AO_TROZO bytes del flujo (j * AO_TROZO), en un
  *     anillo de AO_VENT ranuras; el hilo que completa un trozo lo tokeniza con bp_pbin_on_chunk
  *     (la misma función de K5, ranura = j % AO_VENT);
- *   - el coordinador (este hilo, con los ganchos de A70) reproduce los trozos en orden con el
- *     mismo cuerpo que bp_k5_on_wave aplica a cada ranura, mientras la tubería sigue.
+ *   - el coordinador (este hilo, con los ganchos de A70) reproduce los trozos en orden, cada uno como
+ *     una ranura de K5 (bp_k5_absorbe), mientras la tubería sigue.
  * Ejecución especulativa: el hilo que tokeniza un trozo adelanta lo que pintan sus puntos (ao_adelantar) suponiendo
  * que se verán (CTM y forma) como los últimos del último trozo reproducido, si los del anterior ya se veían así. El
  * coordinador lo comprueba al reproducirlo; el dibujo no depende de si se acierta.
@@ -187,12 +185,10 @@ static void *ao_conductor(void *a) {
     return NULL;
 }
 
-/* Cuerpo de bp_k5_on_wave para una ranura (mismas operaciones y en el mismo orden). */
+/* Una ranura: como en bp_k5_on_wave, salvo que head/tail solo se exigen si el trozo se tokenizó (s->ok). Uno que no
+ * (imagen en línea, binario) puede quedar con head_off > tail_off = 0 y va entero a la costura. */
 static int ao_un_trozo(bp_k5_ctx *k, bp_pbin_slot *s) {
     s->active = false;
-    /* Como bp_k5_on_wave, salvo que head/tail solo se exigen si el trozo se tokenizó (s->ok): uno que no (imagen en
-     * línea, binario) puede quedar con head_off > tail_off = 0 y va entero a la costura; K5 lo tomaba por
-     * discontinuidad y seguía en serie el resto del segmento. */
     if (s->global_off != k->consumed ||
         (s->ok && (s->head_off > s->raw_len || s->tail_off > s->raw_len || s->head_off > s->tail_off))) {
         return -1;
@@ -227,9 +223,9 @@ static int ao_tub_segmento(bp_k5_ctx *k, bp_doc *doc, const bp_cr_seg *sg, int n
     }
     pthread_cond_init(&t->c, NULL);
     pthread_cond_init(&t->cv, NULL);
-    /* Zonas como las de Galgo para flujos medianos: varias por hilo. Con la zona base de 1 MiB, G60 la acorta a
-     * 2 MiB / razón y las partes caben en 4 * zona base, así que g60_recortar no libera las ranuras en cada parte
-     * (con 256 KiB y razón 4 las liberaba siempre: 3,4 veces más fallos de página). */
+    /* Varias zonas por hilo. Con la zona base de 1 MiB, G60 la acorta a 2 MiB / razón y las partes caben en
+     * 4 * zona base, así que g60_recortar no libera las ranuras en cada parte (con una zona base menor lo haría, y
+     * cada parte volvería a fallar sus páginas de memoria). */
     size_t zona = sg->len / ((size_t)h * 4u);
     if (zona > AO_ZONA) zona = AO_ZONA;
     if (zona < 64u * 1024u) zona = 64u * 1024u;

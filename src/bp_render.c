@@ -1,19 +1,20 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* Contribución de optimización de Kripta Studios (2026-12-18), K5: generalización
- * de la ruta pbin + Flate paralelo a /Contents con uno o varios streams.
- * Código derivado bajo la misma licencia AGPL-3.0-only. */
-#include "kripta_profile.h" /* KX: perfil por host (Kripta Studios, 2026-12-18) */
+/* Pintado de páginas: estado gráfico, formularios y máscaras suaves, intérprete de contenido (en serie y por trozos,
+ * pbin), conversión a RGBA8, y texto y búsqueda. Las capas KRIPTA_* están en los .inc que incluye.
+ * K5, la ruta pbin con Flate paralelo para un /Contents de uno o varios streams es contribución de
+ * Kripta Studios (2026-12-18), bajo la misma licencia AGPL-3.0-only. */
+#include "kripta_profile.h" /* perfil por host; siempre lo primero */
 #define _POSIX_C_SOURCE 200809L
 #include "bp_internal.h"
 #include "kripta_fuentes.h"
 #if defined(KRIPTA_P6)
-#include "kripta_p.h" /* P6 */
+#include "kripta_p.h"
 #endif
 #include "bp_par_flate.h"
 #include <ctype.h>
 #include <limits.h>
 #if defined(KRIPTA_P6)
-#include "kripta_p6.inc" /* P6 (Kripta Studios, 2026-12-18) */
+#include "kripta_p6.inc"
 #endif
 
 /* ==================== Color Space Helpers ==================== */
@@ -1111,9 +1112,9 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
     /* La textura lleva al menos BP_FORM_MUESTRAS muestras por píxel de la página en cada eje: sobre la página se
      * sobremuestrea; sobre la textura de otro formulario, que ya las tiene, basta un texel por píxel suyo. Si así no
      * cabe en el tramo de la caché, se dibuja directo, a la densidad de la superficie y sin remuestrear; también si es
-     * del tamaño de la página y solo suyo, que una textura de 8 bits redondearía dos veces. Eso, la primera vez en la página: las
-     * siguientes, por una textura con las muestras que quepan (en una cadena de formularios así, cada nivel puede
-     * dibujar varias veces el siguiente, y sin textura el trabajo crece en exponencial).
+     * del tamaño de la página y solo suyo, que una textura de 8 bits redondearía dos veces. Eso, la primera vez en la
+     * página: las siguientes, por una textura con las muestras que quepan (en una cadena de formularios así, cada nivel
+     * puede dibujar varias veces el siguiente, y sin textura el trabajo crece en exponencial).
      * Antes que nada, si funde otros formularios, sobremuestreado (en_sobre: esto es uno de esos otros). */
     const int obj_num = form_stm->u.stream.obj_num;
     const double dens = surf->muestras > 0.0f ? (double)surf->muestras : 1.0;
@@ -2504,7 +2505,7 @@ static void bp_saltar_dict_cr(const uint8_t **pp, const uint8_t **pend, bp_conte
 
 /* Arrays anidados en un flujo de contenido: los operandos de PDF anidan como mucho un nivel ([..] TJ, [..] d), y
  * los arrays interiores no se guardan. Pasado este nivel, un '[' se salta y su contenido se aplana, sin recursión:
- * un PDF con cientos de miles de '[' seguidos desbordaba la pila. */
+ * cientos de miles de '[' seguidos desbordarían la pila. */
 #define BP_CONTENT_ARRAY_MAX_DEPTH 32
 
 static bp_op_val bp_next_token_cr_n(const uint8_t **pp, const uint8_t **pend,
@@ -2815,7 +2816,7 @@ static void bp_caja_ruta(const bp_path *p, bp_mat ctm, int w, int h, int caja[4]
 }
 
 #if defined(KRIPTA_B1) || defined(KRIPTA_GU1)
-/* BG1 (Kripta Studios, 2026-12-18): lienzo diferido de la página. */
+/* BG1: lienzo diferido de la página. */
 #include "kripta_bg1.inc"
 #else
 /* Sin lienzo diferido, el texto se pinta siempre en su sitio. */
@@ -2862,10 +2863,10 @@ BP_X86_VERSION(void, bp_poli_px, (const bp_mat *m, const double *xs, const doubl
                (m, xs, ys, paso, n, ejes, dx, dy, x0, y0, x1, y1))
 
 #if defined(KRIPTA_C1)
-/* C1 (Kripta Studios, 2026-12-19): contexto del lote diferido de recortes. */
+/* C1: contexto del lote diferido de recortes. */
 #include "kripta_c1.inc"
 #endif
-/* Puntos (Kripta Studios, 2026-12-21): rachas de puntos opacos compuestas como su unión. */
+/* Puntos: rachas de puntos opacos compuestas como su unión. */
 struct bp_rect_batch;
 static inline int bp_rect_batch_sin_puntos(const struct bp_rect_batch *rb);
 #include "kripta_puntos_lote.inc"
@@ -3327,7 +3328,7 @@ static void bp_pintar_imagen(bp_doc *doc, bp_arena *arena, bp_func_cache *fc, co
  * llamó). /OC /nombre BDC con una capa no visible abre un nivel de estado gráfico con el recorte vacío, así
  * que nada de lo que siga pinta, pero los operadores de estado se ejecutan (8.11.3.2). Su EMC cierra el nivel
  * y conserva el estado que se cambió dentro, salvo el recorte. Sin OCG apagados, estos operadores no hacen
- * nada, como antes. */
+ * nada. */
 typedef struct bp_mc_estado {
     int mc;       /* secuencias de contenido marcado abiertas */
     int oc_mc;    /* 0, o la profundidad de la secuencia que oculta */
@@ -4172,8 +4173,8 @@ static inline __attribute__((always_inline)) void bp_rect_batch_al_trayecto(bp_r
 }
 
 /* Las cajas del lote son del dispositivo; su sentido va aparte. Al pasarlas al trayecto, cada una vuelve con el suyo
- * en el espacio de usuario: con el de la caja del dispositivo, en una página con el eje y invertido salían al revés y,
- * con la regla del número de vueltas, anulaban a los subtrayectos que se les superponen (ISO 32000-1, 8.5.3.3.2). */
+ * en el espacio de usuario: con el de la caja del dispositivo, en una página con el eje y invertido saldrían al revés
+ * y, con la regla del número de vueltas, anularían a los subtrayectos que se les superponen (ISO 32000-1, 8.5.3.3.2). */
 static void bp_rect_batch_flush_to_path(bp_rect_batch *rb, bp_path *path) {
     bp_rect_batch_al_trayecto(rb, path, true);
 }
@@ -4358,13 +4359,11 @@ static bool bp_rect_batch_paint_stroke(const bp_rect_batch *rb, const bp_gstate 
     return true;
 }
 #ifdef KRIPTA_K42 /* K42 */
-/* Kripta Studios, 2026-12-18, AGPL-3.0-only. Row-band flush of the rectangle
- * batch for the serial interpreter. Each band owns its rows of the coverage
- * plane and of the surface, and all threads are joined before returning. */
+/* Row-band flush of the rectangle batch for the serial interpreter. */
 #include "bp_k42.inc"
 #endif /* K42 */
 #ifdef KRIPTA_A70 /* A70 */
-/* Kripta Studios, 2026-12-18, AGPL-3.0-only. Row-band painting of the pbin replay. */
+/* Row-band painting of the pbin replay. */
 #include "kripta_a70.inc"
 #endif /* A70 */
 
@@ -4388,11 +4387,11 @@ static inline uint32_t bp_swar_val_4_digits(uint32_t sub) {
 #endif
 
 #if defined(KRIPTA_V4G)
-/* V4G (Kripta Studios, 2026-12-18): lote de trazos diferidos. */
+/* V4G: lote de trazos diferidos. */
 #include "kripta_v4_lote.inc"
 #endif
 #if defined(KRIPTA_A2)
-/* A2_PLUMA (Kripta Studios, 2026-12-19): Bézier rectas y vértices colineales. */
+/* A2: Bézier rectas y vértices colineales. */
 #include "kripta_a2.inc"
 #endif
 #include "kripta_grupos.inc" /* grupos de transparencia no aislados y knockout */
@@ -5440,7 +5439,7 @@ static size_t bp_conv_bloques(const float *s, uint8_t *d, size_t n) {
 }
 #endif
 
-/* Fuera de línea: metida en bp_bg1_tub_franjas, sus páginas iban un 3 % más lentas. */
+/* Fuera de línea: integrada en bp_bg1_tub_franjas, la frena. */
 static __attribute__((noinline)) void *bp_conv_worker(void *arg) {
     bp_conv_job *j = (bp_conv_job *)arg;
     const float *s = j->src + j->start_px * 4u;
@@ -5462,7 +5461,7 @@ static __attribute__((noinline)) void *bp_conv_worker(void *arg) {
 BP_X86_VERSION(void *, bp_conv_worker, (void *arg), (arg))
 
 #if defined(KRIPTA_B1) || defined(KRIPTA_GU1)
-/* BG1 (Kripta Studios, 2026-12-18): lo que graba la lista de dibujo (LD1) y la tubería por franjas del lienzo. */
+/* BG1: lo que graba la lista de dibujo (LD1) y la tubería por franjas del lienzo. */
 #include "kripta_ld.inc"
 #include "kripta_bg1_tub.inc"
 #endif
@@ -5490,7 +5489,7 @@ static void bp_p_conv_trozo(void *ctx, int k) {
 /* ==================== Parallel Content Stream Engine (Large FlateDecode) ==================== */
 
 #if defined(KRIPTA_BAO_SLOTS)
-/* AO_VENT64 (Kripta Studios, 2026-12-19): más ranuras para la ventana de AO_TUB (KRIPTA_AO_VENT). */
+/* las que pide la ventana de AO_TUB (KRIPTA_AO_VENT) */
 #define BP_PBIN_MAX_SLOTS KRIPTA_BAO_SLOTS
 #else
 #define BP_PBIN_MAX_SLOTS 16
@@ -7598,12 +7597,12 @@ static bool bp_k5_seq_segment(bp_k5_ctx *k, const bp_cr_seg *seg, uint8_t *blk,
     return true;
 }
 
-/* Returns 1 if declined before drawing anything (caller runs the original path),
- * 0 once it has taken ownership of the page content (success or conservative stop). */
 #if defined(KRIPTA_AO_TUB)
-/* AO_TUB (Kripta Studios, 2026-12-19): tubería G60 + trozos fijos + reproducción solapada. */
+/* AO_TUB: tubería G60 + trozos fijos + reproducción solapada. */
 #include "kripta_ao_tub.inc"
 #endif
+/* Returns 1 if declined before drawing anything (caller runs the original path),
+ * 0 once it has taken ownership of the page content (success or conservative stop). */
 static int bp_k5_exec_contenido(bp_doc *doc, bp_arena *arena, const bp_val **stms, int n_stms,
                                 const bp_val *resources, bp_mat base_ctm, bp_surface *surf,
                                 int num_threads) {
@@ -7785,7 +7784,7 @@ static void bp_pedir_font_dir(bp_doc *doc, const bp_render_opts *opts) {
     pthread_mutex_unlock(&doc->cache_mu);
 }
 
-#if defined(KRIPTA_FIJO_OBJSTM) || defined(KRIPTA_FIJO_FRANJAS) /* FIJO: la de K0 pasa a bp_render_page_k0; la envoltura va al final */
+#if defined(KRIPTA_FIJO_OBJSTM) || defined(KRIPTA_FIJO_FRANJAS) /* La envoltura, con el bp_render_page de verdad, va al final. */
 #define bp_render_page bp_render_page_k0
 int bp_render_page_k0(bp_doc *doc, int page_idx, int wpx, int hpx,
                       const bp_render_opts *opts, uint8_t *rgba_out);
@@ -8031,7 +8030,8 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
 #if defined(KRIPTA_B1) || defined(KRIPTA_GU1)
     /* BG1: lienzo diferido (sin fondo todavía) si la página va entera por el intérprete general:
      * contenido de menos de 4 MiB (no entra en las rutas paralelas), presupuesto de memoria como el
-     * de esas rutas (nulo o de 192 MiB o más) y con hilos. Si no, el relleno de siempre. */
+     * de esas rutas (nulo o de 192 MiB o más), con hilos y 2^18 píxeles o más. Si no, el fondo
+     * se escribe ahora. */
     bp_bg1_lienzo bg1ld;
     memset(&bg1ld, 0, sizeof(bg1ld));
     bool bg1_on = (n_stms > 0 && !an_data && total_raw < 4u * 1024u * 1024u && num_threads >= 2 &&
@@ -8047,7 +8047,7 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
     } else
 #endif
 #if defined(KRIPTA_V4P)
-    /* V4P: el mismo relleno, por tramos en el grupo persistente. */
+    /* V4P: el fondo, por tramos en el grupo persistente. */
     bp_v4_rellenar_fondo(rgba_f, npx, bg, num_threads);
 #else
     for (size_t i = 0; i < npx; i++) {
@@ -8608,10 +8608,11 @@ static void bp_fj_conv_filas(const float *src, uint8_t *dst, size_t i0, size_t i
     BP_X86_FN(bp_conv_worker)(&j);
 }
 
-/* FRANJAS de página. Si el contenido de la página (hasta 4 KiB comprimidos) es solo q Q cm gs y Do de formularios, y el dibujo iría
- * por la ruta general de K0 (con hilos, sin presupuesto de memoria ajustado), se graba como un formulario más (texturas
- * hechas por K0 o por FRANJAS, composiciones guardadas) y cada franja hace fondo, composiciones y bp_conv_worker sobre
- * sus filas de la salida: sin la superficie float de la página. Devuelve 0 si dibujó; 1 si no (entonces, K0). */
+/* FRANJAS de página. Si el contenido de la página (hasta 4 KiB comprimidos) es solo q Q cm gs y Do de formularios, y
+ * el dibujo iría por la ruta general de K0 (con hilos, sin presupuesto de memoria ajustado), se graba como un
+ * formulario más (texturas hechas por K0 o por FRANJAS, composiciones guardadas) y cada franja hace fondo,
+ * composiciones y bp_conv_worker sobre sus filas de la salida: sin la superficie float de la página. Devuelve 0 si
+ * dibujó; 1 si no (entonces, K0). */
 static int bp_fj_pagina(bp_doc *doc, int page_idx, int wpx, int hpx, const bp_render_opts *opts, uint8_t *rgba_out) {
     int num_threads = bp_get_num_threads(doc, opts);
     size_t npx = (size_t)wpx * (size_t)hpx;

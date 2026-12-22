@@ -2,7 +2,7 @@
 /* Kripta Studios, 2026-12-18. Contribution to the Kret 0.1.0 derivative (no0bie, 5b32cff).
  *
  * K42. Row-band execution of the axis-aligned rectangle batch flush.
- * Included by bp_render.c only under -DKRIPTA_K42, right after
+ * Included by bp_render.c only with KRIPTA_K42, right after
  * bp_rect_batch_paint_stroke. Nothing here touches the content reader.
  *
  * Exactness argument. Every coverage cell and every surface pixel belongs to
@@ -12,13 +12,13 @@
  * is decided on the full box, before the row limits. Each cell therefore sees
  * the same sequence of saturating additions as in K0, with no reliance on
  * commutativity. The composite step reuses bp_rect_batch_composite, one row at
- * a time, on the columns and rows of the band that the batch can reach (R1, below):
- * outside that box every coverage cell is 0 and the K0 routine skips the pixel.
- * Bands write disjoint rows, so there is no shared write.
+ * a time, on the columns and rows of the band that the batch can reach
+ * (bp_k42_caja_px): outside that box every coverage cell is 0 and the K0
+ * routine skips the pixel. Bands write disjoint rows, so there is no shared write.
  *
- * The kernel below is a textual copy of the K0 kernel plus the row limits.
- * Under -ffast-math a copy may in principle be contracted differently, so the
- * byte comparison of the RGB output remains the acceptance test.
+ * bp_k42_add_box_cov is a textual copy of the K0 kernel plus the row limits.
+ * Under -ffast-math a copy may in principle be contracted differently, so a
+ * change here must be checked by comparing the RGB output byte by byte.
  *
  * Threads are created per qualifying flush and joined before returning, as
  * the final float to RGBA conversion already does. No spinning, no queue.
@@ -86,7 +86,7 @@ static inline void bp_k42_add_box_cov(uint16_t *cov, size_t paso, int f0, int c0
     }
 }
 
-/* R1 (Kripta Studios, 2026-12-20): device box of the rectangles of a batch. */
+/* Device box of the rectangles of a batch. */
 typedef struct bp_k42_caja {
     float x0, y0, x1, y1;
 } bp_k42_caja;

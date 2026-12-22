@@ -1,17 +1,17 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* Kripta Studios, 2026-12-18. Contribution to the Kret 0.1.0 derivative (no0bie).
  *
- * A70. Row-band painting of the pbin replay (Abismo-like pages).
- * Included by bp_render.c only under -DKRIPTA_A70 (set by kripta_profile.h), right after
- * bp_k42.inc. Forward declarations live before bp_paint_fill.
+ * A70. Row-band painting of the pbin replay, for pages with a lot of content.
+ * Included by bp_render.c only with KRIPTA_A70, right after bp_k42.inc. Forward
+ * declarations live before bp_paint_fill.
  *
- * What changes. While a registry is active, the coordinating thread (the one that replays
- * pbin chunks) no longer touches the page surface. Every paint operation that reaches the
- * surface is appended, already resolved, to a display log: single-pixel composites, path
- * fills, thin strokes and rectangle batches, each with its colour,
- * alpha, blend mode and the clip mask pointer in force. N band workers own disjoint row
- * bands [h*i/N, h*(i+1)/N) and walk the same log in the same order, painting only their
- * rows with the K0 routines (or their band entry points in bp_rast.c).
+ * While a registry is active, the coordinating thread (the one that replays pbin chunks)
+ * does not touch the page surface. Every paint operation that reaches the surface is
+ * appended, already resolved, to a display log: single-pixel composites, path fills, thin
+ * strokes, rectangle batches and dot runs, each with its colour, alpha, blend mode and the
+ * clip mask pointer in force. N band workers own disjoint row bands [h*i/N, h*(i+1)/N) and
+ * walk the same log in the same order, painting only their rows with the K0 routines (or
+ * their band entry points in bp_rast.c).
  *
  * Why the RGB is K0's. A pixel belongs to exactly one band. Its owner applies to it the
  * operations of the log in log order, which is K0's order, through the same arithmetic:
@@ -30,25 +30,24 @@
  *     dots whose covered samples a reader thread has already worked out, as spans. The run
  *     is closed before any other paint is queued, so FIN always follows its dots directly.
  * Text outlines are queued as FILL and STROKE like any path.
- * Anything else that reaches the surface (patterns, soft masks, shadings, XObjects,
- * wide strokes, huge paths, other surfaces) takes
- * the current route: drain the log (every worker has painted everything queued), clear
- * the thread-local registry, run the K0 call on the coordinator, restore it.
+ * Anything else that reaches the surface (patterns, soft masks, shadings, XObjects, wide
+ * strokes, huge paths, other surfaces) takes the direct route: drain the log (every worker
+ * has painted everything queued), clear the thread-local registry, run the K0 call on the
+ * coordinator, restore it.
  * Clip masks: the coordinator still builds them (they are state, not surface). A mask
  * referenced by queued operations is never written or freed in place: a new clip on an
  * owned mask is applied to a copy (copy-on-write), and masks released by Q are retired
  * to the current log block and freed when every worker has left that block.
- * Floating point: the copied fragments (fast path 1, stroke preamble, rect
- * stroke preamble) are textual copies; under -ffast-math a copy may in principle be
- * contracted differently, so the byte comparison of the RGB stays the acceptance test.
+ * Floating point: the copied fragments (fast path 1, stroke preamble) are textual copies;
+ * under -ffast-math a copy may in principle be contracted differently, so a change to them
+ * must be checked by comparing the RGB byte by byte.
  *
  * Memory: log blocks of 1 MiB, bounded by KRIPTA_A70_MAX_MIB (backpressure: the
  * coordinator waits for the workers), plus one w*h uint16 coverage plane per worker and,
  * from the first dot run on, the dot mask tiles of each band (at most the lote's cap,
  * BP_PUNTOS_MAX_TESELAS, per worker).
  * Activation (a70_start): pbin page with at least KRIPTA_A70_MIN_COMP_MIB of compressed
- * content, num_threads >= 4, >= 64 rows per band. Never by document name or seed.
- */
+ * content, num_threads >= 4, enough rows per band (A70_MIN_ROWS). */
 #ifndef KRIPTA_K42
 #error "A70 reuses the K42 band kernel: KRIPTA_A70 requires KRIPTA_K42"
 #endif

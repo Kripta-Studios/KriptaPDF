@@ -2,22 +2,18 @@
 /* P6 (Kripta Studios, 2026-12-18). Obra derivada de Kret-PDF-Engine
  * v0.1.0 (no0bie). Lo incluye src/bp_render.c, solo con KRIPTA_P6.
  *
- * Bucles por píxel que K0 hace en serie en formularios, máscaras suaves y fondo de página. Cada
- * núcleo es el cuerpo del bucle de K0 copiado sin cambiar ni una operación, en una función
- * noinline sobre [i0, i1): todos los trozos (y la llamada en serie cuando no compensa repartir)
- * ejecutan el mismo código máquina, sea cual sea el corte. No hay pragmas de coma flotante: el
- * núcleo se compila en la misma unidad y con las mismas opciones que el bucle de K0 (con
- * -ffast-math, -ffp-contract=fast en los dos), y no hay reducciones entre píxeles, así que la
- * única libertad del compilador (contraer a*b+c en FMA) se aplica a la misma expresión.
+ * Bucles por píxel de formularios y máscaras suaves, repartidos entre hilos. Cada núcleo es el cuerpo
+ * del bucle de K0 sin cambiar ni una operación, en una función noinline sobre [i0, i1): todos los
+ * trozos (y la llamada en serie cuando no compensa repartir) ejecutan el mismo código máquina, sea
+ * cual sea el corte, y no hay reducciones entre píxeles.
  * Dos grupos:
- *  - KRIPTA_P6: núcleos con una sola operación redondeada por valor de salida (copia, un producto,
- *    un clamp): clip, premul, fondo. Ni -ffast-math (reasociación) ni la contracción FMA pueden
- *    darles otro resultado, así que son iguales a K0 por construcción.
- *  - KRIPTA_P6_FM (exige P6): núcleos con dos o más operaciones (a*(b*c), sumas de tres
- *    productos, x*255+0.5): con -ffast-math el compilador puede reasociar o contraer distinto en
- *    la copia noinline que en el bucle de K0 en línea (gcc lo hace con el núcleo 0
- *    y -march=native). Su igualdad no se demuestra leyendo: la decide la puerta RGB del Mac.
- * La puerta RGB de Arena comprueba el resultado frente a K0. */
+ *  - KRIPTA_P6: núcleos con una sola operación redondeada por valor de salida (clip, premul). Ni
+ *    -ffast-math (reasociación) ni la contracción FMA pueden darles otro resultado: son iguales a K0
+ *    por construcción.
+ *  - KRIPTA_P6_FM (exige P6): sitios cuyos núcleos tienen dos o más operaciones (a*(b*c), sumas de tres
+ *    productos, x*255+0.5): con -ffast-math el compilador puede reasociar o contraer distinto en la
+ *    copia noinline que en el bucle de K0 en línea. Su igualdad no se demuestra leyendo: un cambio aquí
+ *    se comprueba comparando el RGB byte a byte. */
 
 /* Con P6_FM, las pasadas por píxel de las máscaras y de la caché de formularios van por los núcleos bp_p6_k_*. La
  * luminosidad de una máscara alineada con la página, solo en x86-64: allí las sumas de tres productos van fundidas a
@@ -51,7 +47,7 @@ typedef struct bp_p6_arg {
 
 typedef void (*bp_p6_nucleo)(const bp_p6_arg *a, size_t i0, size_t i1);
 
-/* bp_render_form_xobject_ex: combined_lum = smask_lum × clip */
+/* bp_form_lum_caja: smask_lum × clip */
 static BP_P6_NOINLINE void bp_p6_k_comb_smask(const bp_p6_arg *p, size_t i0, size_t i1) {
     float *combined_lum = p->f;
     const float *smask_lum = p->fa;
@@ -62,7 +58,7 @@ static BP_P6_NOINLINE void bp_p6_k_comb_smask(const bp_p6_arg *p, size_t i0, siz
 }
 
 
-/* combined_lum = clip (y los dos lum = clip de bp_render_smask_lum) */
+/* El recorte solo: bp_form_lum_caja y bp_render_smask_lum_g, sin máscara suave */
 static BP_P6_NOINLINE void bp_p6_k_clip(const bp_p6_arg *p, size_t i0, size_t i1) {
     float *combined_lum = p->f;
     const uint8_t *clip_mask = p->ua;
@@ -141,13 +137,10 @@ static BP_P6_NOINLINE void bp_p6_k_f_lum(const bp_p6_arg *p, size_t i0, size_t i
 }
 BP_X86_VERSION(void, bp_p6_k_f_lum, (const bp_p6_arg *p, size_t i0, size_t i1), (p, i0, i1))
 
-/* Ronda 2: /Luminosity sin /BC desde la superficie float de vista completa
- * (sitio 5). Es el único sitio de P6_FM que dio otro RGB en el PC: gcc 15 (-O3 -ffast-math,
- * x86-64-v2) deja ese bucle de K0 escalar y en el orden del código, ((0.30 r + 0.59 g) + 0.11 b) × a,
- * mientras que bp_p6_k_f_lum (como el bucle de bandas del sitio 8, que sí coincide) se vectoriza y
- * reasocia la suma a (0.11 b + 0.59 g) + 0.30 r. Aquí: la misma expresión, elemento a elemento, sin
- * vectorizar y sin reasociar; la contracción a FMA se deja como en K0 (mismas opciones). En gcc,
- * atributo optimize; en clang, los pragmas equivalentes. */
+/* /Luminosity sin /BC de una máscara alineada con la página: elemento a elemento y en el orden del código, sin
+ * vectorizar ni reasociar. bp_p6_k_f_lum, como el bucle por bandas, sí puede reasociar la suma, y no siempre
+ * redondea igual. En clang lo fijan los pragmas; en gcc, el atributo optimize, que en x86-64 no hace falta porque
+ * BP_LUMF ya fija el orden. */
 #if defined(__clang__) || defined(__x86_64__)
 #define BP_P6_ORDEN_FUENTE
 #elif defined(__GNUC__)
