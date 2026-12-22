@@ -190,7 +190,7 @@ static void bp_b2_conv8(const float *src, uint8_t *dst, size_t npx);
 /* 1: guardado (el lienzo se queda clip); 0: K0 no pintaría nada (clip sigue siendo del llamador);
  * -1: no se ha podido guardar (el llamador vacía el lienzo y sigue la ruta de K0). */
 static int bp_bg1_meter_patron(bp_bg1_lienzo *ld, bp_doc *doc, bp_arena *arena, const bp_val *pat_stm,
-                               bp_mat page_ctm, bp_mat fill_ctm,
+                               const float color[3], bp_mat page_ctm, bp_mat fill_ctm,
                                double rx0, double ry0, double rx1, double ry1,
                                uint8_t *clip, float alpha, bp_blend_mode bm, bp_surface *surf) {
     size_t npx = (size_t)surf->w * (size_t)surf->h;
@@ -199,7 +199,7 @@ static int bp_bg1_meter_patron(bp_bg1_lienzo *ld, bp_doc *doc, bp_arena *arena, 
     if (!it) return -1;
     bp_bg1_patron *pj = NULL;
     int y0 = 0, y1 = 0;
-    int r = bp_bg1_patron_preparar(doc, arena, pat_stm, page_ctm, fill_ctm, rx0, ry0, rx1, ry1,
+    int r = bp_bg1_patron_preparar(doc, arena, pat_stm, color, page_ctm, fill_ctm, rx0, ry0, rx1, ry1,
                                    clip, alpha, bm, surf, &pj, &y0, &y1);
     if (r <= 0) return r;
     bp_b2_patron_periodo(pj, bp_b2_conv8);

@@ -52,9 +52,9 @@ void bp_rast_bg1_franja(bp_surface *surf, const bp_v4_trazo *t, const bp_bg1_geo
 typedef struct bp_bg1_patron bp_bg1_patron;
 /* Hace lo mismo que bp_render_tiling_pattern_fill hasta el reparto de filas, sin tocar la
  * superficie. Devuelve 1 y *out si hay que pintar (las filas de la página a las que llega van en
- * y0 e y1), 0 si K0 no pintaría nada (devuelve antes de repartir) o -1 sin memoria (el llamador
- * sigue la ruta de K0). */
-int bp_bg1_patron_preparar(bp_doc *doc, bp_arena *arena, const bp_val *pat_stm,
+ * y0 e y1), 0 si K0 no pintaría nada (devuelve antes de repartir) o -1 sin memoria o si el patrón no va por
+ * el árbol de celdas (el llamador sigue la ruta de K0). */
+int bp_bg1_patron_preparar(bp_doc *doc, bp_arena *arena, const bp_val *pat_stm, const float color[3],
                            bp_mat page_ctm, bp_mat fill_ctm,
                            double rx0, double ry0, double rx1, double ry1,
                            const uint8_t *clip_mask, float alpha, bp_blend_mode bm,

@@ -291,6 +291,15 @@ static void bp_eval_color(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
     bp_eval_color_depth(doc, arena, fc, cs, cs_obj, comps, n_comps, out_rgb, 0);
 }
 
+/* Color de `c1 … cn /P scn` para un patrón incoloro (ISO 32000-1, 8.7.3.3): el del espacio de base de [/Pattern base]. */
+static void bp_eval_color_incoloro(bp_doc *doc, bp_arena *arena, bp_func_cache *fc, bp_cs_kind cs, const bp_val *cs_obj,
+                                   const double *comps, int n_comps, float out_rgb[3]) {
+    if (cs != BP_CS_PATTERN || n_comps <= 0 || !cs_obj || cs_obj->type != BP_VAL_ARRAY || cs_obj->u.arr.len < 2) return;
+    bp_val *base_obj = NULL;
+    bp_cs_kind base = bp_classify_cs(doc, arena, cs_obj->u.arr.items[1], &base_obj);
+    bp_eval_color(doc, arena, fc, base, base_obj, comps, n_comps, out_rgb);
+}
+
 /* ==================== Graphics State ==================== */
 
 #define BP_MAX_GSTATE 64
@@ -2878,6 +2887,10 @@ static bool bp_patron_con_fondo(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
     return true;
 }
 
+static void bp_patron_general(bp_doc *doc, bp_arena *arena, bp_func_cache *fc, const bp_val *pat_stm,
+                              const bp_val *resources, bp_mat base_ctm, const bp_gstate *gs, const uint8_t *clip,
+                              const int caja[4], bp_surface *surf, int num_threads, int depth); /* kripta_patron.inc */
+
 static void bp_paint_fill(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_func_cache *fc,
                           const bp_val *resources, const bp_gstate *gs, const bp_path *path,
                           bool even_odd, bp_mat base_ctm, bp_surface *surf, int num_threads, int depth) {
@@ -2946,7 +2959,7 @@ static void bp_paint_fill(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_fun
         bp_bg1_lienzo *bg1 = bp_bg1_activo(surf, depth);
         if (bg1) {
             int bg1r = pat_val->type != BP_VAL_STREAM ? -1 :
-                       bp_bg1_meter_patron(bg1, doc, arena, pat_val, base_ctm, gs->ctm,
+                       bp_bg1_meter_patron(bg1, doc, arena, pat_val, gs->fill_rgb, base_ctm, gs->ctm,
                                            rx0, ry0, rx1, ry1, pat_clip,
                                            gs->fill_alpha, gs->bm, surf);
             if (bg1r > 0) return; /* pat_clip es ahora del lienzo */
@@ -2958,9 +2971,13 @@ static void bp_paint_fill(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_fun
         }
 #endif
         if (pat_val->type == BP_VAL_STREAM) {
-            bp_render_tiling_pattern_fill(doc, arena, pat_val, base_ctm, gs->ctm,
-                                          rx0, ry0, rx1, ry1, pat_clip,
-                                          gs->fill_alpha, gs->bm, surf, num_threads);
+            if (bp_render_tiling_pattern_fill(doc, arena, pat_val, gs->fill_rgb, base_ctm, gs->ctm,
+                                              rx0, ry0, rx1, ry1, pat_clip,
+                                              gs->fill_alpha, gs->bm, surf, num_threads) > 0) {
+                const int caja[4] = {(int)floor(rx0), (int)floor(ry0), (int)ceil(rx1), (int)ceil(ry1)};
+                bp_patron_general(doc, arena, fc, pat_val, resources, base_ctm, gs, pat_clip, caja, surf,
+                                  num_threads, depth);
+            }
         } else if (pat_val->type == BP_VAL_DICT) {
             int ptype = (int)bp_val_int(bp_dict_get_resolved(doc, arena, pat_val, "PatternType"), 0);
             if (ptype == 2) {
@@ -3130,7 +3147,7 @@ static inline bool bp_text_is_subpixel(const bp_gstate *gs) {
 
 static void bp_t3_show(bp_doc *doc, bp_gstate *gs, const uint8_t *bytes, size_t len, bp_surface *surf);
 /* Estado con que arranca el próximo intérprete (lo consume y lo borra), y anchura d0/d1 del CharProc en curso. */
-static _Thread_local const bp_gstate *bp_t3_semilla;
+static _Thread_local const bp_gstate *bp_t3_semilla; /* también una celda de patrón (kripta_patron.inc) */
 static _Thread_local double *bp_t3_ancho;
 static void bp_t3_tf(bp_doc *doc, bp_arena *arena, bp_gstate *gs, const bp_val *fdict,
                      const bp_val *resources, int depth);
@@ -3618,6 +3635,9 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
     case BP_OP3('s', 'c', 'n'):
         if (n_ops >= 1 && ops[n_ops - 1].kind == TOK_NAME) {
             snprintf(gs->fill_pat_name, sizeof(gs->fill_pat_name), "%s", bp_op_name(tb, &ops[n_ops - 1]));
+            double comps[BP_MAX_OPS];
+            for (int k = 0; k < n_ops - 1; k++) comps[k] = bp_op_num(ops, n_ops, k, 0.0);
+            bp_eval_color_incoloro(doc, arena, fc, gs->fill_cs, gs->fill_cs_obj, comps, n_ops - 1, gs->fill_rgb);
         } else {
             double comps[16];
             int nc = 0;
@@ -4793,6 +4813,9 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                 gs->fill_rgb[0] = gs->fill_rgb[1] = gs->fill_rgb[2] = gv;
             } else if (n_ops >= 1 && ops[n_ops - 1].kind == TOK_NAME) {
                 snprintf(gs->fill_pat_name, sizeof(gs->fill_pat_name), "%s", bp_op_name(&tb, &ops[n_ops - 1]));
+                double comps[BP_MAX_OPS];
+                for (int k = 0; k < n_ops - 1; k++) comps[k] = bp_op_num(ops, n_ops, k, 0.0);
+                bp_eval_color_incoloro(doc, arena, &fc, gs->fill_cs, gs->fill_cs_obj, comps, n_ops - 1, gs->fill_rgb);
             } else {
                 double comps[16];
                 int nc = 0;
@@ -4969,6 +4992,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
 }
 
 #include "kripta_t3.inc" /* Type3 (procedencia: kret-pdf-engine arena-5f0974a) */
+#include "kripta_patron.inc" /* celdas de patrón de mosaico que el árbol de bp_mesh_pat.c no representa */
 #include "kripta_anot.inc" /* apariencias de anotaciones */
 
 int bp_exec_content_stream(bp_doc *doc, bp_arena *arena,
@@ -6890,6 +6914,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                 size_t cp = cmd->str_len < sizeof(gs->fill_pat_name) - 1 ? cmd->str_len : sizeof(gs->fill_pat_name) - 1;
                 memcpy(gs->fill_pat_name, raw + cmd->str_off, cp);
                 gs->fill_pat_name[cp] = '\0';
+                bp_eval_color_incoloro(ctx->doc, ctx->arena, &ctx->fc, gs->fill_cs, gs->fill_cs_obj, a, na, gs->fill_rgb);
             } else if (gs->fill_cs == BP_CS_RGB && na >= 3) {
                 gs->fill_rgb[0] = bp_clampf((float)a[na - 3], 0.0f, 1.0f);
                 gs->fill_rgb[1] = bp_clampf((float)a[na - 2], 0.0f, 1.0f);
@@ -7594,6 +7619,7 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
     bp_kf_pagina(doc, wpx, hpx);
     bp_inl_pagina(doc);
     bp_grupos_pagina(doc, wpx, hpx);
+    bp_patron_pagina(doc);
     bp_dec_pagina(doc);
 
     bp_pedir_font_dir(doc, opts);
@@ -8499,6 +8525,7 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
         bp_kf_pagina(doc, wpx, hpx);
         bp_inl_pagina(doc);
         bp_grupos_pagina(doc, wpx, hpx);
+        bp_patron_pagina(doc);
         bp_dec_pagina(doc);
         bp_arena_init(&fa, 16 * 1024);
         bp_page_resolved pg;

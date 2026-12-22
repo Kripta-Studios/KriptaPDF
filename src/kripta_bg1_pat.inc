@@ -17,7 +17,7 @@ struct bp_bg1_patron {
     int iy0, iy1;
 };
 
-int bp_bg1_patron_preparar(bp_doc *doc, bp_arena *arena, const bp_val *pat_stm,
+int bp_bg1_patron_preparar(bp_doc *doc, bp_arena *arena, const bp_val *pat_stm, const float color[3],
                            bp_mat page_ctm, bp_mat fill_ctm,
                            double rx0, double ry0, double rx1, double ry1,
                            const uint8_t *clip_mask, float alpha, bp_blend_mode bm,
@@ -43,7 +43,8 @@ int bp_bg1_patron_preparar(bp_doc *doc, bp_arena *arena, const bp_val *pat_stm,
 
     bp_pat_cache cache;
     memset(&cache, 0, sizeof(cache));
-    bp_pat_node *root = bp_parse_pattern_node(doc, arena, pat_stm, &cache, 0);
+    bp_pat_node *root = bp_parse_pattern_node(doc, arena, pat_stm, color, &cache, 0);
+    if (cache.rechazado) return -1;
     if (!root || !root->has_inv) return 0;
 
     bp_mat inv_page;

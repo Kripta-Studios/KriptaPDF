@@ -543,6 +543,7 @@ struct bp_doc {
     int64_t grupos_tope;       /* su tope en la página en curso */
     uint8_t *grupo_memo;       /* por número de objeto de un formulario: 1 si su contenido no funde, 2 si sí (kripta_grupos.inc) */
     int grupo_memo_n;
+    int64_t pat_pintura;       /* píxeles pintados por las celdas de kripta_patron.inc en la página en curso */
     int64_t dec_pagina;        /* bytes que ha dado bp_decode_stream en la página en curso (bp_dec_pagina) */
     /* Cifrado (kripta_cifrado.inc) */
     size_t cifra_tr;           /* posición + 1 del diccionario del tráiler más nuevo con /Encrypt; 0: no hay */
@@ -753,7 +754,9 @@ int bp_render_shading_mesh(bp_doc *doc, bp_arena *arena, const bp_val *sh_stm, b
                            const uint8_t *clip_mask, float alpha, bp_blend_mode bm, bp_surface *surf);
 int bp_render_shading_type5_rgba8(bp_doc *doc, bp_arena *arena, const bp_val *sh_stm,
                                   bp_mat ctm, int w, int h, uint8_t *out_rgba8, int num_threads);
-int bp_render_tiling_pattern_fill(bp_doc *doc, bp_arena *arena, const bp_val *pat_stm,
+/* Relleno con el patrón de mosaico pat_stm, con el árbol de sus celdas; color es el de un patrón incoloro. 0 si pintó
+ * (o no hay nada que pintar), 1 si el árbol no puede representar la celda (kripta_patron.inc) y -1 si el patrón no vale. */
+int bp_render_tiling_pattern_fill(bp_doc *doc, bp_arena *arena, const bp_val *pat_stm, const float color[3],
                                   bp_mat page_ctm, bp_mat fill_ctm,
                                   double rx0, double ry0, double rx1, double ry1,
                                   const uint8_t *clip_mask, float alpha, bp_blend_mode bm,

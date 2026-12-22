@@ -3114,18 +3114,23 @@ struct bp_pat_node {
     const struct bp_pa_kd *pa;
     int n_pa;
     float pa_media[4];
+    bool incoloro;             /* PaintType 2: la celda se pinta con color[] */
+    float color[3];
 };
 
 typedef struct bp_pat_cache {
     bp_pat_node **nodes;
     int len;
     int cap;
+    int formularios;  /* formularios leídos dentro de las celdas */
+    bool rechazado;   /* alguna celda pinta algo que el árbol no representa: el patrón va por kripta_patron.inc */
 } bp_pat_cache;
 
-static bp_pat_node *bp_pat_cache_find(const bp_pat_cache *c, int obj_num) {
+static bp_pat_node *bp_pat_cache_find(const bp_pat_cache *c, int obj_num, const float color[3]) {
     if (obj_num <= 0) return NULL;
     for (int i = 0; i < c->len; i++) {
-        if (c->nodes[i]->obj_num == obj_num) return c->nodes[i];
+        const bp_pat_node *n = c->nodes[i];
+        if (n->obj_num == obj_num && (!n->incoloro || memcmp(n->color, color, sizeof(n->color)) == 0)) return c->nodes[i];
     }
     return NULL;
 }
@@ -3249,6 +3254,20 @@ static void bp_pp_close(bp_pat_path *p) {
         p->cur_x = p->pts[s->start].x;
         p->cur_y = p->pts[s->start].y;
     }
+}
+
+/* x y w h re */
+static void bp_pp_rect(bp_pat_path *p, bp_mat ctm, double x, double y, double w, double h) {
+    double px, py;
+    bp_mat_apply(ctm, x, y, &px, &py);
+    bp_pp_move(p, px, py);
+    bp_mat_apply(ctm, x + w, y, &px, &py);
+    bp_pp_line(p, px, py);
+    bp_mat_apply(ctm, x + w, y + h, &px, &py);
+    bp_pp_line(p, px, py);
+    bp_mat_apply(ctm, x, y + h, &px, &py);
+    bp_pp_line(p, px, py);
+    bp_pp_close(p);
 }
 
 static bool bp_detect_axis_rect(const bp_pt *pts, int count, bool closed,
@@ -3440,7 +3459,11 @@ typedef struct bp_pat_gstate {
     bool fill_is_pat;
     bool stroke_is_pat;
     double line_width;
-    int fill_cs;   /* 0=gray, 1=rgb, 2=cmyk */
+    int line_cap, line_join;
+    double miter_limit;
+    bool guiones;
+    double clip[4]; /* recorte [x0, y0, x1, y1], en el espacio de la celda */
+    int fill_cs;   /* 0=gray, 1=rgb, 2=cmyk, 3=otro */
     int stroke_cs;
 } bp_pat_gstate;
 
@@ -3451,7 +3474,7 @@ typedef struct bp_pat_operand {
 } bp_pat_operand;
 
 static bp_pat_node *bp_parse_pattern_node(bp_doc *doc, bp_arena *arena, const bp_val *pat_stm,
-                                          bp_pat_cache *cache, int depth);
+                                          const float color[3], bp_pat_cache *cache, int depth);
 
 /* Franja de v en [ay0, ay1] (o una vecina: las aristas se guardan también en las franjas de al lado). */
 static inline int bp_pat_franja_de(const bp_pat_op *op, double v) {
@@ -3559,9 +3582,27 @@ static bool bp_pat_poly_franjas(bp_pat_op *op, bp_arena *arena) {
     return true;
 }
 
-static void bp_emit_pat_fill(bp_pat_node *node, bp_arena *arena, const bp_pat_path *path,
+/* Añade un rectángulo relleno, cortado por el recorte: lo que queda es otro rectángulo. */
+static void bp_pat_emitir_rect(bp_pat_node *node, bp_arena *arena, const bp_pat_gstate *gs, bp_pat_op *op) {
+    if (op->x0 < gs->clip[0]) op->x0 = gs->clip[0];
+    if (op->y0 < gs->clip[1]) op->y0 = gs->clip[1];
+    if (op->x1 > gs->clip[2]) op->x1 = gs->clip[2];
+    if (op->y1 > gs->clip[3]) op->y1 = gs->clip[3];
+    if (op->x0 >= op->x1 || op->y0 >= op->y1) return;
+    bp_pat_node_push_op(node, arena, op);
+}
+
+/* ¿Está la caja de op dentro del recorte? Lo que no es un rectángulo no se puede cortar. */
+static bool bp_pat_sin_cortar(const bp_pat_gstate *gs, const bp_pat_op *op) {
+    double tol = 1e-9 * (fabs(op->x0) + fabs(op->y0) + fabs(op->x1) + fabs(op->y1));
+    return op->x0 >= gs->clip[0] - tol && op->y0 >= gs->clip[1] - tol &&
+           op->x1 <= gs->clip[2] + tol && op->y1 <= gs->clip[3] + tol;
+}
+
+/* Las dos bp_emit_pat_* dan false si el árbol no puede representar lo que pintan. */
+static bool bp_emit_pat_fill(bp_pat_node *node, bp_arena *arena, const bp_pat_path *path,
                              const bp_pat_gstate *gs, bool even_odd) {
-    if (path->sub_len == 0 || path->pt_len == 0) return;
+    if (path->sub_len == 0 || path->pt_len == 0) return true;
 
     if (path->sub_len == 1) {
         double rx0, ry0, rx1, ry1;
@@ -3577,8 +3618,8 @@ static void bp_emit_pat_fill(bp_pat_node *node, bp_arena *arena, const bp_pat_pa
                 op.kind = BP_PAT_OP_RECT_FILL;
                 memcpy(op.rgb, gs->fill_rgb, sizeof(op.rgb));
             }
-            bp_pat_node_push_op(node, arena, &op);
-            return;
+            bp_pat_emitir_rect(node, arena, gs, &op);
+            return true;
         }
     } else if (path->sub_len <= 64) {
         double rbox[64][4];
@@ -3612,9 +3653,9 @@ static void bp_emit_pat_fill(bp_pat_node *node, bp_arena *arena, const bp_pat_pa
                     op.kind = BP_PAT_OP_RECT_FILL;
                     memcpy(op.rgb, gs->fill_rgb, sizeof(op.rgb));
                 }
-                bp_pat_node_push_op(node, arena, &op);
+                bp_pat_emitir_rect(node, arena, gs, &op);
             }
-            return;
+            return true;
         }
     }
 
@@ -3626,7 +3667,7 @@ static void bp_emit_pat_fill(bp_pat_node *node, bp_arena *arena, const bp_pat_pa
     op.n_subs = path->sub_len;
     op.pts = (bp_pt *)bp_arena_alloc(arena, (size_t)path->pt_len * sizeof(bp_pt));
     op.subs = (bp_pat_subpath *)bp_arena_alloc(arena, (size_t)path->sub_len * sizeof(bp_pat_subpath));
-    if (!op.pts || !op.subs) return;
+    if (!op.pts || !op.subs) return false;
     memcpy(op.pts, path->pts, (size_t)path->pt_len * sizeof(bp_pt));
     memcpy(op.subs, path->subs, (size_t)path->sub_len * sizeof(bp_pat_subpath));
 
@@ -3639,7 +3680,7 @@ static void bp_emit_pat_fill(bp_pat_node *node, bp_arena *arena, const bp_pat_pa
         if (op.pts[i].y > ymax) ymax = op.pts[i].y;
     }
     op.x0 = xmin; op.y0 = ymin; op.x1 = xmax; op.y1 = ymax;
-    if (!bp_pat_poly_franjas(&op, arena)) return;
+    if (!bp_pat_sin_cortar(gs, &op) || !bp_pat_poly_franjas(&op, arena)) return false;
 
     if (gs->fill_is_pat && gs->fill_pat) {
         op.kind = BP_PAT_OP_POLY_PAT;
@@ -3649,15 +3690,21 @@ static void bp_emit_pat_fill(bp_pat_node *node, bp_arena *arena, const bp_pat_pa
         memcpy(op.rgb, gs->fill_rgb, sizeof(op.rgb));
     }
     bp_pat_node_push_op(node, arena, &op);
+    return true;
 }
 
-static void bp_emit_pat_stroke(bp_pat_node *node, bp_arena *arena, const bp_pat_path *path,
+/* Un trazo se representa como cuatro bandas (un rectángulo con esquinas de inglete) o como los puntos a menos de medio
+ * grosor de la ruta (puntas y uniones redondas); en los dos casos, con el mismo grosor en todas las direcciones. */
+static bool bp_emit_pat_stroke(bp_pat_node *node, bp_arena *arena, const bp_pat_path *path,
                                const bp_pat_gstate *gs) {
-    if (path->sub_len == 0 || path->pt_len == 0) return;
+    if (path->sub_len == 0 || path->pt_len == 0) return true;
     double hw = 0.5 * gs->line_width * bp_mat_scale(gs->ctm);
-    if (hw <= 0.0) return;
+    if (!(hw > 0.0) || gs->guiones || gs->stroke_is_pat) return false;
+    const bp_mat m = gs->ctm;
+    double s1 = m.a * m.a + m.b * m.b, s2 = m.c * m.c + m.d * m.d;
+    if (fabs(s1 - s2) > 1e-9 * (s1 + s2) || fabs(m.a * m.c + m.b * m.d) > 1e-9 * (s1 + s2)) return false;
 
-    if (path->sub_len == 1 && !gs->stroke_is_pat) {
+    if (path->sub_len == 1 && gs->line_join == 0 && gs->miter_limit >= 1.4142135623730951) {
         double rx0, ry0, rx1, ry1;
         if (bp_detect_axis_rect(path->pts + path->subs[0].start,
                                 path->subs[0].count, path->subs[0].closed,
@@ -3672,7 +3719,7 @@ static void bp_emit_pat_stroke(bp_pat_node *node, bp_arena *arena, const bp_pat_
                 op.kind = BP_PAT_OP_RECT_FILL;
                 op.x0 = ox0; op.y0 = oy0; op.x1 = ox1; op.y1 = oy1;
                 memcpy(op.rgb, gs->stroke_rgb, sizeof(op.rgb));
-                bp_pat_node_push_op(node, arena, &op);
+                bp_pat_emitir_rect(node, arena, gs, &op);
             } else {
                 /* Split stroked rect into 4 disjoint filled border strips */
                 double strips[4][4] = {
@@ -3688,11 +3735,16 @@ static void bp_emit_pat_stroke(bp_pat_node *node, bp_arena *arena, const bp_pat_
                     op.x0 = strips[k][0]; op.y0 = strips[k][1];
                     op.x1 = strips[k][2]; op.y1 = strips[k][3];
                     memcpy(op.rgb, gs->stroke_rgb, sizeof(op.rgb));
-                    bp_pat_node_push_op(node, arena, &op);
+                    bp_pat_emitir_rect(node, arena, gs, &op);
                 }
             }
-            return;
+            return true;
         }
+    }
+
+    if (gs->line_join != 1) return false;
+    for (int s = 0; s < path->sub_len && gs->line_cap != 1; s++) {
+        if (!path->subs[s].closed) return false;
     }
 
     node->all_rects = false;
@@ -3704,7 +3756,7 @@ static void bp_emit_pat_stroke(bp_pat_node *node, bp_arena *arena, const bp_pat_
     op.n_subs = path->sub_len;
     op.pts = (bp_pt *)bp_arena_alloc(arena, (size_t)path->pt_len * sizeof(bp_pt));
     op.subs = (bp_pat_subpath *)bp_arena_alloc(arena, (size_t)path->sub_len * sizeof(bp_pat_subpath));
-    if (!op.pts || !op.subs) return;
+    if (!op.pts || !op.subs) return false;
     memcpy(op.pts, path->pts, (size_t)path->pt_len * sizeof(bp_pt));
     memcpy(op.subs, path->subs, (size_t)path->sub_len * sizeof(bp_pat_subpath));
 
@@ -3718,8 +3770,10 @@ static void bp_emit_pat_stroke(bp_pat_node *node, bp_arena *arena, const bp_pat_
     }
     op.x0 = xmin - hw; op.y0 = ymin - hw;
     op.x1 = xmax + hw; op.y1 = ymax + hw;
+    if (!bp_pat_sin_cortar(gs, &op)) return false;
     memcpy(op.rgb, gs->stroke_rgb, sizeof(op.rgb));
     bp_pat_node_push_op(node, arena, &op);
+    return true;
 }
 
 /* Fuera de [ay0, ay1] ninguna arista cuenta (y con v NaN tampoco). */
@@ -3940,15 +3994,392 @@ static void bp_pat_compute_mean(bp_pat_node *node) {
 
 /* Partición de la celda para la media exacta por área (kripta_pat_area.inc). */
 static void bp_pa_preparar(bp_pat_node *node, bp_arena *arena);
+/* Lectura de una celda: el nodo que se llena y lo que comparten sus formularios. */
+typedef struct bp_pat_lector {
+    bp_doc *doc;
+    bp_arena *arena;
+    bp_pat_cache *cache;
+    bp_pat_node *node;
+    int depth;
+} bp_pat_lector;
+
+#define BP_PAT_FORM_NIVEL 8
+#define BP_PAT_FORM_MAX 4096
+
+static inline int bp_pat_ent(double v) {
+    return (int)bp_clampd(v, -1.0, 3.0);
+}
+
+/* Tras cerrar un subtrayecto, l, c, v e y empiezan otro (ISO 32000-1, 8.5.2.1), que bp_pat_path no abre. */
+static inline bool bp_pat_abierta(const bp_pat_path *p) {
+    return p->sub_len == 0 || !p->subs[p->sub_len - 1].closed;
+}
+
+/* Operadores que acaban la ruta. */
+static bool bp_pat_pinta(const char *kw, bool *rellena, bool *par, bool *traza, bool *cierra) {
+    static const struct { char op[3]; bool rellena, par, traza, cierra; } t[] = {
+        {"f", true, false, false, false}, {"F", true, false, false, false}, {"f*", true, true, false, false},
+        {"S", false, false, true, false}, {"s", false, false, true, true},
+        {"B", true, false, true, false},  {"B*", true, true, true, false},
+        {"b", true, false, true, true},   {"b*", true, true, true, true},
+        {"n", false, false, false, false},
+    };
+    for (size_t i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
+        if (strcmp(kw, t[i].op) != 0) continue;
+        *rellena = t[i].rellena;
+        *par = t[i].par;
+        *traza = t[i].traza;
+        *cierra = t[i].cierra;
+        return true;
+    }
+    return false;
+}
+
+/* Operadores que no pintan ni cambian nada de lo que el árbol guarda: los de estado del texto (sin los que lo
+ * muestran), contenido marcado (si el documento no oculta capas), compatibilidad, planitud y propósito. */
+static bool bp_pat_sin_efecto(const bp_doc *doc, const char *kw) {
+    static const char ops[][4] = {"BT", "ET", "Tf", "Td", "TD", "Tm", "T*", "Tc", "Tw", "Tz", "TL", "Ts", "Tr",
+                                  "MP", "DP", "BX", "EX", "i", "ri"};
+    static const char marcas[][4] = {"BMC", "BDC", "EMC"};
+    for (size_t i = 0; i < sizeof(ops) / sizeof(ops[0]); i++) {
+        if (strcmp(kw, ops[i]) == 0) return true;
+    }
+    for (size_t i = 0; i < sizeof(marcas) / sizeof(marcas[0]); i++) {
+        if (strcmp(kw, marcas[i]) == 0) return doc->oc_n_off <= 0;
+    }
+    return false;
+}
+
+/* Corta el recorte con la ruta: solo si es un rectángulo de los ejes. */
+static bool bp_pat_recortar(const bp_pat_path *path, bp_pat_gstate *gs) {
+    double r[4];
+    if (path->sub_len != 1 || !bp_detect_axis_rect(path->pts, path->pt_len, true, &r[0], &r[1], &r[2], &r[3])) return false;
+    gs->clip[0] = fmax(gs->clip[0], r[0]);
+    gs->clip[1] = fmax(gs->clip[1], r[1]);
+    gs->clip[2] = fmin(gs->clip[2], r[2]);
+    gs->clip[3] = fmin(gs->clip[3], r[3]);
+    return true;
+}
+
+/* gs: los parámetros del trazo (ISO 32000-1, tabla 58) pasan al estado; false si algo cambia cómo se compone. */
+static bool bp_pat_extgstate(const bp_pat_lector *L, bp_val *res, const char *nombre, bp_pat_gstate *gs) {
+    bp_val *egs = res ? bp_dict_get_resolved(L->doc, L->arena, res, "ExtGState") : NULL;
+    bp_val *d = egs ? bp_dict_get_resolved(L->doc, L->arena, egs, nombre) : NULL;
+    if (!d || d->type != BP_VAL_DICT) return true; /* no hay nada que aplicar */
+    bp_val *v;
+    if ((v = bp_dict_get_resolved(L->doc, L->arena, d, "ca")) != NULL && bp_val_num(v, 1.0) < 1.0) return false;
+    if ((v = bp_dict_get_resolved(L->doc, L->arena, d, "CA")) != NULL && bp_val_num(v, 1.0) < 1.0) return false;
+    if ((v = bp_dict_get_resolved(L->doc, L->arena, d, "BM")) != NULL && !bp_val_is_name(v, "Normal") &&
+        !bp_val_is_name(v, "Compatible")) return false;
+    if ((v = bp_dict_get_resolved(L->doc, L->arena, d, "SMask")) != NULL && !bp_val_is_name(v, "None")) return false;
+    if ((v = bp_dict_get_resolved(L->doc, L->arena, d, "LW")) != NULL) gs->line_width = bp_val_num(v, gs->line_width);
+    if ((v = bp_dict_get_resolved(L->doc, L->arena, d, "LC")) != NULL) gs->line_cap = bp_pat_ent(bp_val_num(v, gs->line_cap));
+    if ((v = bp_dict_get_resolved(L->doc, L->arena, d, "LJ")) != NULL) gs->line_join = bp_pat_ent(bp_val_num(v, gs->line_join));
+    if ((v = bp_dict_get_resolved(L->doc, L->arena, d, "ML")) != NULL) gs->miter_limit = bp_val_num(v, gs->miter_limit);
+    if ((v = bp_dict_get_resolved(L->doc, L->arena, d, "D")) != NULL && v->type == BP_VAL_ARRAY && v->u.arr.len >= 1) {
+        const bp_val *g = bp_resolve(L->doc, L->arena, v->u.arr.items[0]);
+        gs->guiones = g && g->type == BP_VAL_ARRAY && g->u.arr.len > 0;
+    }
+    return true;
+}
+
+/* scn y SCN con un nombre: el nodo del patrón hijo. Lo que no sea un patrón de mosaico, o lleve además un color (para
+ * un patrón incoloro), rechaza la celda. */
+static const bp_pat_node *bp_pat_hijo(bp_pat_lector *L, bp_val *res, const bp_pat_operand *ops, int n_ops,
+                                      const float rgb[3]) {
+    bp_val *pat_res = res ? bp_dict_get_resolved(L->doc, L->arena, res, "Pattern") : NULL;
+    bp_val *hijo = pat_res ? bp_dict_get_resolved(L->doc, L->arena, pat_res, ops[n_ops - 1].name) : NULL;
+    if (!hijo || hijo->type != BP_VAL_STREAM || n_ops > 1) {
+        L->cache->rechazado = true;
+        return NULL;
+    }
+    return bp_parse_pattern_node(L->doc, L->arena, hijo, rgb, L->cache, L->depth + 1);
+}
+
+static bool bp_pat_contenido(bp_pat_lector *L, const uint8_t *stm_data, size_t stm_len, bp_val *res,
+                             const bp_pat_gstate *ini, int nivel);
+
+/* Do de un formulario: su contenido, con el estado de la celda, es parte de la celda (ISO 32000-1, 8.10.1). Como el
+ * árbol solo guarda pintura opaca en modo normal, dibujarlo como grupo da lo mismo. */
+static bool bp_pat_formulario(bp_pat_lector *L, bp_val *res, const char *nombre, const bp_pat_gstate *gs, int nivel) {
+    bp_doc *doc = L->doc;
+    bp_arena *arena = L->arena;
+    bp_val *xres = res ? bp_dict_get_resolved(doc, arena, res, "XObject") : NULL;
+    bp_val *x = xres ? bp_dict_get_resolved(doc, arena, xres, nombre) : NULL;
+    if (!x || x->type != BP_VAL_STREAM || nivel >= BP_PAT_FORM_NIVEL || L->cache->formularios >= BP_PAT_FORM_MAX) return false;
+    bp_val *d = x->u.stream.dict;
+    double b[4];
+    if (!bp_val_is_name(bp_dict_get_resolved(doc, arena, d, "Subtype"), "Form") ||
+        !bp_oc_visible(doc, arena, bp_dict_get(d, "OC")) ||
+        !bp_read_rect(doc, arena, bp_dict_get_resolved(doc, arena, d, "BBox"), b)) {
+        return false;
+    }
+    L->cache->formularios++;
+    bp_pat_gstate dentro = *gs;
+    bp_mat m;
+    bp_val *mv = bp_dict_get_resolved(doc, arena, d, "Matrix");
+    if (mv && bp_read_matrix(doc, arena, mv, &m)) dentro.ctm = bp_mat_mul(m, gs->ctm);
+
+    bp_pat_path caja;
+    memset(&caja, 0, sizeof(caja));
+    bp_pp_rect(&caja, dentro.ctm, b[0], b[1], b[2] - b[0], b[3] - b[1]);
+    bool bien = bp_pat_recortar(&caja, &dentro);
+    bp_pp_free(&caja);
+    if (!bien) return false;
+
+    bp_val *fres = bp_dict_get_resolved(doc, arena, d, "Resources");
+    size_t n = 0;
+    uint8_t *datos = bp_decode_stream(doc, arena, x, &n);
+    if (datos) bien = bp_pat_contenido(L, datos, n, fres && fres->type == BP_VAL_DICT ? fres : res, &dentro, nivel + 1);
+    free(datos);
+    return bien;
+}
+
+/* Lee el contenido de una celda, o de un formulario suyo, en L->node a partir del estado ini. false si pinta algo que
+ * el árbol no representa exactamente. */
+static bool bp_pat_contenido(bp_pat_lector *L, const uint8_t *stm_data, size_t stm_len, bp_val *res,
+                             const bp_pat_gstate *ini, int nivel) {
+    bp_doc *doc = L->doc;
+    bp_arena *arena = L->arena;
+    /* en el montón: los patrones y formularios anidados llegan a mil niveles */
+    struct { bp_pat_gstate gs[64]; bp_pat_operand ops[64]; } *pila = malloc(sizeof(*pila));
+    if (!pila) return false;
+    bp_pat_gstate *gs_stack = pila->gs;
+    int gs_top = 0;
+    gs_stack[0] = *ini;
+
+    bp_pat_operand *ops = pila->ops;
+    int n_ops = 0;
+    bool in_array = false;
+    int arr_start = 0;
+    int arr_n = 0;          /* elementos del último array */
+    bool recorte = false;   /* W o W* pendiente del operador que acaba la ruta */
+    bool bien = true;
+
+    bp_pat_path path;
+    memset(&path, 0, sizeof(path));
+
+    size_t pos = 0;
+    while (bien) {
+        bp_tok tok = bp_next_tok(stm_data, stm_len, &pos);
+        if (tok.kind == BP_TOK_EOF) break;
+        if (tok.kind == BP_TOK_NUM) {
+            if (n_ops < 64) {
+                ops[n_ops].is_name = false;
+                ops[n_ops].num = tok.num;
+                n_ops++;
+            }
+            continue;
+        }
+        if (tok.kind == BP_TOK_NAME) {
+            if (n_ops < 64) {
+                ops[n_ops].is_name = true;
+                memcpy(ops[n_ops].name, tok.text, sizeof(ops[n_ops].name));
+                n_ops++;
+            }
+            continue;
+        }
+        if (tok.kind == BP_TOK_ARRAY_START) {
+            in_array = true;
+            arr_start = n_ops;
+            continue;
+        }
+        if (tok.kind == BP_TOK_ARRAY_END) {
+            arr_n = in_array ? n_ops - arr_start : 0;
+            if (arr_n > 0) {
+                /* Keep only the base name if [/Pattern /DeviceRGB] */
+                n_ops = arr_start + 1;
+            }
+            in_array = false;
+            continue;
+        }
+        if (tok.kind != BP_TOK_OP) continue;
+
+        bp_pat_gstate *gs = &gs_stack[gs_top];
+        const char *kw = tok.text;
+        bool rellena, par, traza, cierra;
+
+        if (strcmp(kw, "q") == 0) {
+            if (gs_top < 63) {
+                gs_stack[gs_top + 1] = gs_stack[gs_top];
+                gs_top++;
+            } else {
+                bien = false;
+            }
+        } else if (strcmp(kw, "Q") == 0) {
+            if (gs_top > 0) gs_top--;
+        } else if (strcmp(kw, "cm") == 0 && n_ops >= 6) {
+            bp_mat m = {
+                ops[n_ops - 6].num, ops[n_ops - 5].num,
+                ops[n_ops - 4].num, ops[n_ops - 3].num,
+                ops[n_ops - 2].num, ops[n_ops - 1].num
+            };
+            gs->ctm = bp_mat_mul(m, gs->ctm);
+        } else if (strcmp(kw, "w") == 0 && n_ops >= 1) {
+            gs->line_width = ops[n_ops - 1].num;
+        } else if (strcmp(kw, "J") == 0 && n_ops >= 1) {
+            gs->line_cap = bp_pat_ent(ops[n_ops - 1].num);
+        } else if (strcmp(kw, "j") == 0 && n_ops >= 1) {
+            gs->line_join = bp_pat_ent(ops[n_ops - 1].num);
+        } else if (strcmp(kw, "M") == 0 && n_ops >= 1) {
+            gs->miter_limit = ops[n_ops - 1].num;
+        } else if (strcmp(kw, "d") == 0 && n_ops >= 1) {
+            gs->guiones = arr_n > 0;
+        } else if (strcmp(kw, "gs") == 0 && n_ops >= 1 && ops[n_ops - 1].is_name) {
+            bien = bp_pat_extgstate(L, res, ops[n_ops - 1].name, gs);
+        } else if (strcmp(kw, "Do") == 0 && n_ops >= 1 && ops[n_ops - 1].is_name) {
+            bien = bp_pat_formulario(L, res, ops[n_ops - 1].name, gs, nivel);
+        } else if (strcmp(kw, "rg") == 0 && n_ops >= 3) {
+            gs->fill_rgb[0] = bp_clampf((float)ops[n_ops - 3].num, 0.0f, 1.0f);
+            gs->fill_rgb[1] = bp_clampf((float)ops[n_ops - 2].num, 0.0f, 1.0f);
+            gs->fill_rgb[2] = bp_clampf((float)ops[n_ops - 1].num, 0.0f, 1.0f);
+            gs->fill_is_pat = false;
+            gs->fill_cs = 1;
+        } else if (strcmp(kw, "RG") == 0 && n_ops >= 3) {
+            gs->stroke_rgb[0] = bp_clampf((float)ops[n_ops - 3].num, 0.0f, 1.0f);
+            gs->stroke_rgb[1] = bp_clampf((float)ops[n_ops - 2].num, 0.0f, 1.0f);
+            gs->stroke_rgb[2] = bp_clampf((float)ops[n_ops - 1].num, 0.0f, 1.0f);
+            gs->stroke_is_pat = false;
+            gs->stroke_cs = 1;
+        } else if (strcmp(kw, "g") == 0 && n_ops >= 1) {
+            float v = bp_clampf((float)ops[n_ops - 1].num, 0.0f, 1.0f);
+            gs->fill_rgb[0] = v; gs->fill_rgb[1] = v; gs->fill_rgb[2] = v;
+            gs->fill_is_pat = false;
+            gs->fill_cs = 0;
+        } else if (strcmp(kw, "G") == 0 && n_ops >= 1) {
+            float v = bp_clampf((float)ops[n_ops - 1].num, 0.0f, 1.0f);
+            gs->stroke_rgb[0] = v; gs->stroke_rgb[1] = v; gs->stroke_rgb[2] = v;
+            gs->stroke_is_pat = false;
+            gs->stroke_cs = 0;
+        } else if (strcmp(kw, "k") == 0 && n_ops >= 4) {
+            double c[4] = {ops[n_ops-4].num, ops[n_ops-3].num, ops[n_ops-2].num, ops[n_ops-1].num};
+            bp_basic_to_rgb(BP_CS_CMYK, c, &gs->fill_rgb[0], &gs->fill_rgb[1], &gs->fill_rgb[2]);
+            gs->fill_is_pat = false;
+            gs->fill_cs = 2;
+        } else if (strcmp(kw, "K") == 0 && n_ops >= 4) {
+            double c[4] = {ops[n_ops-4].num, ops[n_ops-3].num, ops[n_ops-2].num, ops[n_ops-1].num};
+            bp_basic_to_rgb(BP_CS_CMYK, c, &gs->stroke_rgb[0], &gs->stroke_rgb[1], &gs->stroke_rgb[2]);
+            gs->stroke_is_pat = false;
+            gs->stroke_cs = 2;
+        } else if (strcmp(kw, "cs") == 0 && n_ops >= 1 && ops[n_ops - 1].is_name) {
+            const char *nm = ops[n_ops - 1].name;
+            if (strcmp(nm, "DeviceGray") == 0) gs->fill_cs = 0;
+            else if (strcmp(nm, "DeviceRGB") == 0) gs->fill_cs = 1;
+            else if (strcmp(nm, "DeviceCMYK") == 0) gs->fill_cs = 2;
+            else gs->fill_cs = 3;
+        } else if (strcmp(kw, "CS") == 0 && n_ops >= 1 && ops[n_ops - 1].is_name) {
+            const char *nm = ops[n_ops - 1].name;
+            if (strcmp(nm, "DeviceGray") == 0) gs->stroke_cs = 0;
+            else if (strcmp(nm, "DeviceRGB") == 0) gs->stroke_cs = 1;
+            else if (strcmp(nm, "DeviceCMYK") == 0) gs->stroke_cs = 2;
+            else gs->stroke_cs = 3;
+        } else if ((strcmp(kw, "scn") == 0 || strcmp(kw, "sc") == 0) && n_ops >= 1) {
+            if (ops[n_ops - 1].is_name) {
+                gs->fill_pat = bp_pat_hijo(L, res, ops, n_ops, gs->fill_rgb);
+                gs->fill_is_pat = (gs->fill_pat != NULL);
+                bien = !L->cache->rechazado;
+            } else if (gs->fill_cs == 3 || n_ops < (gs->fill_cs == 2 ? 4 : gs->fill_cs == 1 ? 3 : 1)) {
+                bien = false;
+            } else {
+                if (n_ops >= 4 && gs->fill_cs == 2) {
+                    double c[4] = {ops[n_ops-4].num, ops[n_ops-3].num, ops[n_ops-2].num, ops[n_ops-1].num};
+                    bp_basic_to_rgb(BP_CS_CMYK, c, &gs->fill_rgb[0], &gs->fill_rgb[1], &gs->fill_rgb[2]);
+                } else if (n_ops >= 3 && gs->fill_cs == 1) {
+                    gs->fill_rgb[0] = bp_clampf((float)ops[n_ops - 3].num, 0.0f, 1.0f);
+                    gs->fill_rgb[1] = bp_clampf((float)ops[n_ops - 2].num, 0.0f, 1.0f);
+                    gs->fill_rgb[2] = bp_clampf((float)ops[n_ops - 1].num, 0.0f, 1.0f);
+                } else {
+                    float v = bp_clampf((float)ops[n_ops - 1].num, 0.0f, 1.0f);
+                    gs->fill_rgb[0] = v; gs->fill_rgb[1] = v; gs->fill_rgb[2] = v;
+                }
+                gs->fill_is_pat = false;
+            }
+        } else if ((strcmp(kw, "SCN") == 0 || strcmp(kw, "SC") == 0) && n_ops >= 1) {
+            if (ops[n_ops - 1].is_name) {
+                gs->stroke_pat = bp_pat_hijo(L, res, ops, n_ops, gs->stroke_rgb);
+                gs->stroke_is_pat = (gs->stroke_pat != NULL);
+                bien = !L->cache->rechazado;
+            } else if (gs->stroke_cs == 3 || n_ops < (gs->stroke_cs == 2 ? 4 : gs->stroke_cs == 1 ? 3 : 1)) {
+                bien = false;
+            } else {
+                if (n_ops >= 4 && gs->stroke_cs == 2) {
+                    double c[4] = {ops[n_ops-4].num, ops[n_ops-3].num, ops[n_ops-2].num, ops[n_ops-1].num};
+                    bp_basic_to_rgb(BP_CS_CMYK, c, &gs->stroke_rgb[0], &gs->stroke_rgb[1], &gs->stroke_rgb[2]);
+                } else if (n_ops >= 3 && gs->stroke_cs == 1) {
+                    gs->stroke_rgb[0] = bp_clampf((float)ops[n_ops - 3].num, 0.0f, 1.0f);
+                    gs->stroke_rgb[1] = bp_clampf((float)ops[n_ops - 2].num, 0.0f, 1.0f);
+                    gs->stroke_rgb[2] = bp_clampf((float)ops[n_ops - 1].num, 0.0f, 1.0f);
+                } else {
+                    float v = bp_clampf((float)ops[n_ops - 1].num, 0.0f, 1.0f);
+                    gs->stroke_rgb[0] = v; gs->stroke_rgb[1] = v; gs->stroke_rgb[2] = v;
+                }
+                gs->stroke_is_pat = false;
+            }
+        } else if (strcmp(kw, "m") == 0 && n_ops >= 2) {
+            double x, y;
+            bp_mat_apply(gs->ctm, ops[n_ops - 2].num, ops[n_ops - 1].num, &x, &y);
+            bp_pp_move(&path, x, y);
+        } else if (strcmp(kw, "l") == 0 && n_ops >= 2) {
+            double x, y;
+            bp_mat_apply(gs->ctm, ops[n_ops - 2].num, ops[n_ops - 1].num, &x, &y);
+            bien = bp_pat_abierta(&path);
+            bp_pp_line(&path, x, y);
+        } else if (strcmp(kw, "c") == 0 && n_ops >= 6 && path.has_cur) {
+            bien = bp_pat_abierta(&path);
+            double x1, y1, x2, y2, x3, y3;
+            bp_mat_apply(gs->ctm, ops[n_ops - 6].num, ops[n_ops - 5].num, &x1, &y1);
+            bp_mat_apply(gs->ctm, ops[n_ops - 4].num, ops[n_ops - 3].num, &x2, &y2);
+            bp_mat_apply(gs->ctm, ops[n_ops - 2].num, ops[n_ops - 1].num, &x3, &y3);
+            double tol = 1e-3 * fmax(L->node->xstep, L->node->ystep);
+            bp_pp_cubic_rec(&path, path.cur_x, path.cur_y, x1, y1, x2, y2, x3, y3, tol * tol, 0);
+        } else if (strcmp(kw, "v") == 0 && n_ops >= 4 && path.has_cur) {
+            bien = bp_pat_abierta(&path);
+            double x2, y2, x3, y3;
+            bp_mat_apply(gs->ctm, ops[n_ops - 4].num, ops[n_ops - 3].num, &x2, &y2);
+            bp_mat_apply(gs->ctm, ops[n_ops - 2].num, ops[n_ops - 1].num, &x3, &y3);
+            double tol = 1e-3 * fmax(L->node->xstep, L->node->ystep);
+            bp_pp_cubic_rec(&path, path.cur_x, path.cur_y, path.cur_x, path.cur_y, x2, y2, x3, y3, tol * tol, 0);
+        } else if (strcmp(kw, "y") == 0 && n_ops >= 4 && path.has_cur) {
+            bien = bp_pat_abierta(&path);
+            double x1, y1, x3, y3;
+            bp_mat_apply(gs->ctm, ops[n_ops - 4].num, ops[n_ops - 3].num, &x1, &y1);
+            bp_mat_apply(gs->ctm, ops[n_ops - 2].num, ops[n_ops - 1].num, &x3, &y3);
+            double tol = 1e-3 * fmax(L->node->xstep, L->node->ystep);
+            bp_pp_cubic_rec(&path, path.cur_x, path.cur_y, x1, y1, x3, y3, x3, y3, tol * tol, 0);
+        } else if (strcmp(kw, "h") == 0) {
+            bp_pp_close(&path);
+        } else if (strcmp(kw, "re") == 0 && n_ops >= 4) {
+            bp_pp_rect(&path, gs->ctm, ops[n_ops - 4].num, ops[n_ops - 3].num, ops[n_ops - 2].num, ops[n_ops - 1].num);
+        } else if (strcmp(kw, "W") == 0 || strcmp(kw, "W*") == 0) {
+            recorte = true; /* en un rectángulo las dos reglas dan lo mismo */
+        } else if (bp_pat_pinta(kw, &rellena, &par, &traza, &cierra)) {
+            if (cierra) bp_pp_close(&path);
+            if (rellena) bien = bp_emit_pat_fill(L->node, arena, &path, gs, par);
+            if (bien && traza) bien = bp_emit_pat_stroke(L->node, arena, &path, gs);
+            if (bien && recorte) bien = bp_pat_recortar(&path, gs);
+            recorte = false;
+            bp_pp_reset(&path);
+        } else {
+            bien = bp_pat_sin_efecto(doc, kw);
+        }
+
+        n_ops = 0;
+        arr_n = 0;
+    }
+
+    bp_pp_free(&path);
+    free(pila);
+    return bien;
+}
 
 static bp_pat_node *bp_parse_pattern_node(bp_doc *doc, bp_arena *arena, const bp_val *pat_stm,
-                                          bp_pat_cache *cache, int depth) {
-    if (depth > 128) return NULL;
+                                          const float color[3], bp_pat_cache *cache, int depth) {
+    if (depth > 128 || cache->rechazado) return NULL;
     bp_val *resolved = bp_resolve(doc, arena, (bp_val *)pat_stm);
     if (!resolved || resolved->type != BP_VAL_STREAM) return NULL;
 
     int obj_num = resolved->u.stream.obj_num;
-    bp_pat_node *cached = bp_pat_cache_find(cache, obj_num);
+    bp_pat_node *cached = bp_pat_cache_find(cache, obj_num, color);
     if (cached) {
         if (cached->computing) return NULL;
         return cached;
@@ -3996,230 +4427,31 @@ static bp_pat_node *bp_parse_pattern_node(bp_doc *doc, bp_arena *arena, const bp
     node->all_rects = true;
     node->ops_within_cell = true;
     node->computing = true;
+    node->incoloro = bp_val_int(bp_dict_get_resolved(doc, arena, dict, "PaintType"), 1) == 2;
+    memcpy(node->color, color, sizeof(node->color));
 
     bp_pat_cache_add(cache, arena, node);
 
     bp_val *res = bp_dict_get_resolved(doc, arena, dict, "Resources");
-    bp_val *pat_res = res ? bp_dict_get_resolved(doc, arena, res, "Pattern") : NULL;
 
     size_t stm_len = 0;
     uint8_t *stm_data = bp_decode_stream(doc, arena, resolved, &stm_len);
     if (stm_data) {
-        bp_pat_gstate gs_stack[64];
-        int gs_top = 0;
-        memset(&gs_stack[0], 0, sizeof(gs_stack[0]));
-        gs_stack[0].ctm = bp_mat_identity();
-        gs_stack[0].line_width = 1.0;
-
-        bp_pat_operand ops[64];
-        int n_ops = 0;
-        bool in_array = false;
-        int arr_start = 0;
-
-        bp_pat_path path;
-        memset(&path, 0, sizeof(path));
-
-        size_t pos = 0;
-        for (;;) {
-            bp_tok tok = bp_next_tok(stm_data, stm_len, &pos);
-            if (tok.kind == BP_TOK_EOF) break;
-            if (tok.kind == BP_TOK_NUM) {
-                if (n_ops < 64) {
-                    ops[n_ops].is_name = false;
-                    ops[n_ops].num = tok.num;
-                    n_ops++;
-                }
-                continue;
-            }
-            if (tok.kind == BP_TOK_NAME) {
-                if (n_ops < 64) {
-                    ops[n_ops].is_name = true;
-                    memcpy(ops[n_ops].name, tok.text, sizeof(ops[n_ops].name));
-                    n_ops++;
-                }
-                continue;
-            }
-            if (tok.kind == BP_TOK_ARRAY_START) {
-                in_array = true;
-                arr_start = n_ops;
-                continue;
-            }
-            if (tok.kind == BP_TOK_ARRAY_END) {
-                if (in_array && arr_start < n_ops) {
-                    /* Keep only the base name if [/Pattern /DeviceRGB] */
-                    ops[arr_start] = ops[arr_start];
-                    n_ops = arr_start + 1;
-                }
-                in_array = false;
-                continue;
-            }
-            if (tok.kind != BP_TOK_OP) continue;
-
-            bp_pat_gstate *gs = &gs_stack[gs_top];
-            const char *kw = tok.text;
-
-            if (strcmp(kw, "q") == 0) {
-                if (gs_top < 63) {
-                    gs_stack[gs_top + 1] = gs_stack[gs_top];
-                    gs_top++;
-                }
-            } else if (strcmp(kw, "Q") == 0) {
-                if (gs_top > 0) gs_top--;
-            } else if (strcmp(kw, "cm") == 0 && n_ops >= 6) {
-                bp_mat m = {
-                    ops[n_ops - 6].num, ops[n_ops - 5].num,
-                    ops[n_ops - 4].num, ops[n_ops - 3].num,
-                    ops[n_ops - 2].num, ops[n_ops - 1].num
-                };
-                gs->ctm = bp_mat_mul(m, gs->ctm);
-            } else if (strcmp(kw, "w") == 0 && n_ops >= 1) {
-                gs->line_width = ops[n_ops - 1].num;
-            } else if (strcmp(kw, "rg") == 0 && n_ops >= 3) {
-                gs->fill_rgb[0] = bp_clampf((float)ops[n_ops - 3].num, 0.0f, 1.0f);
-                gs->fill_rgb[1] = bp_clampf((float)ops[n_ops - 2].num, 0.0f, 1.0f);
-                gs->fill_rgb[2] = bp_clampf((float)ops[n_ops - 1].num, 0.0f, 1.0f);
-                gs->fill_is_pat = false;
-                gs->fill_cs = 1;
-            } else if (strcmp(kw, "RG") == 0 && n_ops >= 3) {
-                gs->stroke_rgb[0] = bp_clampf((float)ops[n_ops - 3].num, 0.0f, 1.0f);
-                gs->stroke_rgb[1] = bp_clampf((float)ops[n_ops - 2].num, 0.0f, 1.0f);
-                gs->stroke_rgb[2] = bp_clampf((float)ops[n_ops - 1].num, 0.0f, 1.0f);
-                gs->stroke_is_pat = false;
-                gs->stroke_cs = 1;
-            } else if (strcmp(kw, "g") == 0 && n_ops >= 1) {
-                float v = bp_clampf((float)ops[n_ops - 1].num, 0.0f, 1.0f);
-                gs->fill_rgb[0] = v; gs->fill_rgb[1] = v; gs->fill_rgb[2] = v;
-                gs->fill_is_pat = false;
-                gs->fill_cs = 0;
-            } else if (strcmp(kw, "G") == 0 && n_ops >= 1) {
-                float v = bp_clampf((float)ops[n_ops - 1].num, 0.0f, 1.0f);
-                gs->stroke_rgb[0] = v; gs->stroke_rgb[1] = v; gs->stroke_rgb[2] = v;
-                gs->stroke_is_pat = false;
-                gs->stroke_cs = 0;
-            } else if (strcmp(kw, "k") == 0 && n_ops >= 4) {
-                double c[4] = {ops[n_ops-4].num, ops[n_ops-3].num, ops[n_ops-2].num, ops[n_ops-1].num};
-                bp_basic_to_rgb(BP_CS_CMYK, c, &gs->fill_rgb[0], &gs->fill_rgb[1], &gs->fill_rgb[2]);
-                gs->fill_is_pat = false;
-                gs->fill_cs = 2;
-            } else if (strcmp(kw, "K") == 0 && n_ops >= 4) {
-                double c[4] = {ops[n_ops-4].num, ops[n_ops-3].num, ops[n_ops-2].num, ops[n_ops-1].num};
-                bp_basic_to_rgb(BP_CS_CMYK, c, &gs->stroke_rgb[0], &gs->stroke_rgb[1], &gs->stroke_rgb[2]);
-                gs->stroke_is_pat = false;
-                gs->stroke_cs = 2;
-            } else if (strcmp(kw, "cs") == 0 && n_ops >= 1 && ops[n_ops - 1].is_name) {
-                const char *nm = ops[n_ops - 1].name;
-                if (strcmp(nm, "DeviceGray") == 0) gs->fill_cs = 0;
-                else if (strcmp(nm, "DeviceRGB") == 0) gs->fill_cs = 1;
-                else if (strcmp(nm, "DeviceCMYK") == 0) gs->fill_cs = 2;
-            } else if (strcmp(kw, "CS") == 0 && n_ops >= 1 && ops[n_ops - 1].is_name) {
-                const char *nm = ops[n_ops - 1].name;
-                if (strcmp(nm, "DeviceGray") == 0) gs->stroke_cs = 0;
-                else if (strcmp(nm, "DeviceRGB") == 0) gs->stroke_cs = 1;
-                else if (strcmp(nm, "DeviceCMYK") == 0) gs->stroke_cs = 2;
-            } else if ((strcmp(kw, "scn") == 0 || strcmp(kw, "sc") == 0) && n_ops >= 1) {
-                if (ops[n_ops - 1].is_name && pat_res) {
-                    bp_val *child_stm = bp_dict_get_resolved(doc, arena, pat_res, ops[n_ops - 1].name);
-                    gs->fill_pat = child_stm ? bp_parse_pattern_node(doc, arena, child_stm, cache, depth + 1) : NULL;
-                    gs->fill_is_pat = (gs->fill_pat != NULL);
-                } else {
-                    if (n_ops >= 4 && gs->fill_cs == 2) {
-                        double c[4] = {ops[n_ops-4].num, ops[n_ops-3].num, ops[n_ops-2].num, ops[n_ops-1].num};
-                        bp_basic_to_rgb(BP_CS_CMYK, c, &gs->fill_rgb[0], &gs->fill_rgb[1], &gs->fill_rgb[2]);
-                    } else if (n_ops >= 3 && gs->fill_cs == 1) {
-                        gs->fill_rgb[0] = bp_clampf((float)ops[n_ops - 3].num, 0.0f, 1.0f);
-                        gs->fill_rgb[1] = bp_clampf((float)ops[n_ops - 2].num, 0.0f, 1.0f);
-                        gs->fill_rgb[2] = bp_clampf((float)ops[n_ops - 1].num, 0.0f, 1.0f);
-                    } else {
-                        float v = bp_clampf((float)ops[n_ops - 1].num, 0.0f, 1.0f);
-                        gs->fill_rgb[0] = v; gs->fill_rgb[1] = v; gs->fill_rgb[2] = v;
-                    }
-                    gs->fill_is_pat = false;
-                }
-            } else if ((strcmp(kw, "SCN") == 0 || strcmp(kw, "SC") == 0) && n_ops >= 1) {
-                if (ops[n_ops - 1].is_name && pat_res) {
-                    bp_val *child_stm = bp_dict_get_resolved(doc, arena, pat_res, ops[n_ops - 1].name);
-                    gs->stroke_pat = child_stm ? bp_parse_pattern_node(doc, arena, child_stm, cache, depth + 1) : NULL;
-                    gs->stroke_is_pat = (gs->stroke_pat != NULL);
-                } else {
-                    if (n_ops >= 4 && gs->stroke_cs == 2) {
-                        double c[4] = {ops[n_ops-4].num, ops[n_ops-3].num, ops[n_ops-2].num, ops[n_ops-1].num};
-                        bp_basic_to_rgb(BP_CS_CMYK, c, &gs->stroke_rgb[0], &gs->stroke_rgb[1], &gs->stroke_rgb[2]);
-                    } else if (n_ops >= 3 && gs->stroke_cs == 1) {
-                        gs->stroke_rgb[0] = bp_clampf((float)ops[n_ops - 3].num, 0.0f, 1.0f);
-                        gs->stroke_rgb[1] = bp_clampf((float)ops[n_ops - 2].num, 0.0f, 1.0f);
-                        gs->stroke_rgb[2] = bp_clampf((float)ops[n_ops - 1].num, 0.0f, 1.0f);
-                    } else {
-                        float v = bp_clampf((float)ops[n_ops - 1].num, 0.0f, 1.0f);
-                        gs->stroke_rgb[0] = v; gs->stroke_rgb[1] = v; gs->stroke_rgb[2] = v;
-                    }
-                    gs->stroke_is_pat = false;
-                }
-            } else if (strcmp(kw, "m") == 0 && n_ops >= 2) {
-                double x, y;
-                bp_mat_apply(gs->ctm, ops[n_ops - 2].num, ops[n_ops - 1].num, &x, &y);
-                bp_pp_move(&path, x, y);
-            } else if (strcmp(kw, "l") == 0 && n_ops >= 2) {
-                double x, y;
-                bp_mat_apply(gs->ctm, ops[n_ops - 2].num, ops[n_ops - 1].num, &x, &y);
-                bp_pp_line(&path, x, y);
-            } else if (strcmp(kw, "c") == 0 && n_ops >= 6 && path.has_cur) {
-                double x1, y1, x2, y2, x3, y3;
-                bp_mat_apply(gs->ctm, ops[n_ops - 6].num, ops[n_ops - 5].num, &x1, &y1);
-                bp_mat_apply(gs->ctm, ops[n_ops - 4].num, ops[n_ops - 3].num, &x2, &y2);
-                bp_mat_apply(gs->ctm, ops[n_ops - 2].num, ops[n_ops - 1].num, &x3, &y3);
-                double tol = 1e-3 * fmax(xstep, ystep);
-                bp_pp_cubic_rec(&path, path.cur_x, path.cur_y, x1, y1, x2, y2, x3, y3, tol * tol, 0);
-            } else if (strcmp(kw, "v") == 0 && n_ops >= 4 && path.has_cur) {
-                double x2, y2, x3, y3;
-                bp_mat_apply(gs->ctm, ops[n_ops - 4].num, ops[n_ops - 3].num, &x2, &y2);
-                bp_mat_apply(gs->ctm, ops[n_ops - 2].num, ops[n_ops - 1].num, &x3, &y3);
-                double tol = 1e-3 * fmax(xstep, ystep);
-                bp_pp_cubic_rec(&path, path.cur_x, path.cur_y, path.cur_x, path.cur_y, x2, y2, x3, y3, tol * tol, 0);
-            } else if (strcmp(kw, "y") == 0 && n_ops >= 4 && path.has_cur) {
-                double x1, y1, x3, y3;
-                bp_mat_apply(gs->ctm, ops[n_ops - 4].num, ops[n_ops - 3].num, &x1, &y1);
-                bp_mat_apply(gs->ctm, ops[n_ops - 2].num, ops[n_ops - 1].num, &x3, &y3);
-                double tol = 1e-3 * fmax(xstep, ystep);
-                bp_pp_cubic_rec(&path, path.cur_x, path.cur_y, x1, y1, x3, y3, x3, y3, tol * tol, 0);
-            } else if (strcmp(kw, "h") == 0) {
-                bp_pp_close(&path);
-            } else if (strcmp(kw, "re") == 0 && n_ops >= 4) {
-                double x = ops[n_ops - 4].num, y = ops[n_ops - 3].num;
-                double rw = ops[n_ops - 2].num, rh = ops[n_ops - 1].num;
-                double px, py;
-                bp_mat_apply(gs->ctm, x, y, &px, &py); bp_pp_move(&path, px, py);
-                bp_mat_apply(gs->ctm, x + rw, y, &px, &py); bp_pp_line(&path, px, py);
-                bp_mat_apply(gs->ctm, x + rw, y + rh, &px, &py); bp_pp_line(&path, px, py);
-                bp_mat_apply(gs->ctm, x, y + rh, &px, &py); bp_pp_line(&path, px, py);
-                bp_pp_close(&path);
-            } else if (strcmp(kw, "f") == 0 || strcmp(kw, "F") == 0 || strcmp(kw, "f*") == 0) {
-                bp_emit_pat_fill(node, arena, &path, gs, kw[1] == '*');
-                bp_pp_reset(&path);
-            } else if (strcmp(kw, "S") == 0) {
-                bp_emit_pat_stroke(node, arena, &path, gs);
-                bp_pp_reset(&path);
-            } else if (strcmp(kw, "s") == 0) {
-                bp_pp_close(&path);
-                bp_emit_pat_stroke(node, arena, &path, gs);
-                bp_pp_reset(&path);
-            } else if (strcmp(kw, "B") == 0 || strcmp(kw, "B*") == 0) {
-                bp_emit_pat_fill(node, arena, &path, gs, kw[1] == '*');
-                bp_emit_pat_stroke(node, arena, &path, gs);
-                bp_pp_reset(&path);
-            } else if (strcmp(kw, "b") == 0 || strcmp(kw, "b*") == 0) {
-                bp_pp_close(&path);
-                bp_emit_pat_fill(node, arena, &path, gs, kw[1] == '*');
-                bp_emit_pat_stroke(node, arena, &path, gs);
-                bp_pp_reset(&path);
-            } else if (strcmp(kw, "n") == 0) {
-                bp_pp_reset(&path);
-            }
-
-            n_ops = 0;
+        bp_pat_gstate ini;
+        memset(&ini, 0, sizeof(ini));
+        ini.ctm = bp_mat_identity();
+        ini.line_width = 1.0;
+        ini.miter_limit = 10.0;
+        ini.clip[0] = ini.clip[1] = -1e300;
+        ini.clip[2] = ini.clip[3] = 1e300;
+        if (node->incoloro) {
+            memcpy(ini.fill_rgb, color, sizeof(ini.fill_rgb));
+            memcpy(ini.stroke_rgb, color, sizeof(ini.stroke_rgb));
         }
-
-        bp_pp_free(&path);
+        bp_pat_lector L = {doc, arena, cache, node, depth};
+        if (!bp_pat_contenido(&L, stm_data, stm_len, res, &ini, 0)) cache->rechazado = true;
         free(stm_data);
+        if (cache->rechazado) return NULL;
     }
 
     if (node->bx1 > node->bx0 + node->xstep + 1e-6 ||
@@ -4819,7 +5051,7 @@ static void bp_p_pat_trozo(void *ctx, int k) {
 }
 #endif
 
-int bp_render_tiling_pattern_fill(bp_doc *doc, bp_arena *arena, const bp_val *pat_stm,
+int bp_render_tiling_pattern_fill(bp_doc *doc, bp_arena *arena, const bp_val *pat_stm, const float color[3],
                                   bp_mat page_ctm, bp_mat fill_ctm,
                                   double rx0, double ry0, double rx1, double ry1,
                                   const uint8_t *clip_mask, float alpha, bp_blend_mode bm,
@@ -4844,7 +5076,8 @@ int bp_render_tiling_pattern_fill(bp_doc *doc, bp_arena *arena, const bp_val *pa
 
     bp_pat_cache cache;
     memset(&cache, 0, sizeof(cache));
-    bp_pat_node *root = bp_parse_pattern_node(doc, arena, pat_stm, &cache, 0);
+    bp_pat_node *root = bp_parse_pattern_node(doc, arena, pat_stm, color, &cache, 0);
+    if (cache.rechazado) return 1;
     if (!root || !root->has_inv) return -1;
 
     bp_mat inv_page;
