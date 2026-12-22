@@ -190,9 +190,11 @@ static bool c1_franja_circulo(bp_c1_lote *l, const c1_op *o, const c1_breve *br,
     return cambio;
 }
 
-/* ¿Es la ruta del relleno opaco o un rectángulo de lados paralelos a los ejes del dispositivo (cuatro vértices, y
- * quizá el primero repetido) que cubre la página? Tiene una vuelta en todas partes y K0 sobrescribe todos los píxeles:
- * a la cobertura le puede faltar lo que C1_PAG_M, y sigue por encima de 0,9999. */
+/* ¿Cubre la página la ruta del relleno opaco o, con cuatro vértices (y quizá el primero repetido), uno más allá de cada
+ * esquina y en orden? Cada lado tiene entonces sus dos vértices al otro lado del mismo borde: el contorno no entra en la
+ * página y le da una vuelta. No hace falta que los lados sean paralelos a los ejes, así que da igual cómo haya redondeado
+ * el compilador cada vértice. K0 sobrescribe todos los píxeles: a la cobertura le puede faltar lo que C1_PAG_M, y sigue
+ * por encima de 0,9999. */
 #define C1_PAG_M 1e-6
 static bool c1_ruta_pagina(const bp_c1_lote *l, const c1_op *o, const bp_path *path) {
     if (o->bm != BP_BM_NORMAL || !(o->a >= 0.99995f) || path->sub_len != 1) return false;
@@ -200,15 +202,17 @@ static bool c1_ruta_pagina(const bp_c1_lote *l, const c1_op *o, const bp_path *p
     int n = BP_SUB_COUNT(&path->subs[0]);
     if (n == 5 && p[4].x == p[0].x && p[4].y == p[0].y) n = 4;
     if (n != 4) return false;
-    double x[4], y[4];
+    int esq[4]; /* bit 0: a la derecha de la página (si no, a la izquierda); bit 1: por debajo (si no, por encima) */
     for (int i = 0; i < 4; i++) {
-        x[i] = BP_AFIN(o->ctm.a, p[i].x, o->ctm.c, p[i].y, o->ctm.e);
-        y[i] = BP_AFIN(o->ctm.b, p[i].x, o->ctm.d, p[i].y, o->ctm.f);
+        double x = BP_AFIN(o->ctm.a, p[i].x, o->ctm.c, p[i].y, o->ctm.e);
+        double y = BP_AFIN(o->ctm.b, p[i].x, o->ctm.d, p[i].y, o->ctm.f);
+        bool der = x >= (double)l->w - C1_PAG_M, aba = y >= (double)l->h - C1_PAG_M;
+        if (!(der || x <= C1_PAG_M) || !(aba || y <= C1_PAG_M)) return false;
+        esq[i] = (der ? 1 : 0) | (aba ? 2 : 0);
     }
-    bool hv = y[0] == y[1] && x[1] == x[2] && y[2] == y[3] && x[3] == x[0];
-    bool vh = x[0] == x[1] && y[1] == y[2] && x[2] == x[3] && y[3] == y[0];
-    return (hv || vh) && c1_mind(x[0], x[2]) <= C1_PAG_M && c1_maxd(x[0], x[2]) >= (double)l->w - C1_PAG_M &&
-           c1_mind(y[0], y[2]) <= C1_PAG_M && c1_maxd(y[0], y[2]) >= (double)l->h - C1_PAG_M;
+    /* Esquinas seguidas: cambia un solo bit, y no el mismo dos veces. */
+    int d = esq[0] ^ esq[1];
+    return (d == 1 || d == 2) && (esq[1] ^ esq[2]) == 3 - d && (esq[2] ^ esq[3]) == d;
 }
 
 /* El relleno o, que cubre todo lo vivo de la franja uniforme b, queda pendiente en ella. */

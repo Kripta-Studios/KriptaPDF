@@ -8,7 +8,9 @@
  *  2. Lo que casi es un círculo (una elipse, un control movido, un óvalo de dos arcos, un círculo de tres arcos grande,
  *     cuya Bézier se aparta de él) sigue su propia curva, a la tolerancia de aplanado (BP_APLANADO_PX).
  *  3. Dos vueltas al mismo círculo (número de vueltas 2): con W recorta como una; con W*, no deja nada.
- *  4. El círculo pequeño como primer recorte de la página, y dentro de un q con otro recorte fuera: el primero de cada
+ *  4. La página pintada con cuatro vértices, uno más allá de cada esquina, empezando por cualquiera, en los dos sentidos
+ *     y con los lados torcidos; con las esquinas en aspa no la cubre, y los huecos quedan blancos.
+ *  5. El círculo pequeño como primer recorte de la página, y dentro de un q con otro recorte fuera: el primero de cada
  *     estado gráfico toma una máscara de su caja (kripta_mascaras.inc), que sale de los vértices de la ruta.
  * Cada página, igual con 1 y con 8 hilos. Sale con 0 si todo va bien. */
 #include <math.h>
@@ -26,7 +28,8 @@ typedef struct {
     const char *que;
     int n;                     /* curvas */
     pt p[3 * MAX_CURVAS + 1];
-    int par_impar, con_lineas; /* W*; la página pintada con m l l l h */
+    int par_impar;             /* W* */
+    const char *relleno;       /* lo que pinta la página */
     double tol;                /* px que puede apartarse el borde */
     int vueltas;               /* a la figura: con 2, W* no deja nada */
     const char *antes;         /* contenido que la precede */
@@ -39,7 +42,7 @@ static int fallos = 0;
 static caso arcos(const char *que, int n, int n_total, double cx, double cy, double a, double b, int ini, int sentido) {
     const double pi = 3.14159265358979323846;
     double paso = 2.0 * pi / n * sentido, k = 4.0 / 3.0 * tan(paso / 4.0);
-    caso c = {que, n_total, {{0.0, 0.0}}, 0, 0, 0.005, n_total / n, "-10 -10 120 120 re W n"};
+    caso c = {que, n_total, {{0.0, 0.0}}, 0, "0 0 100 100 re f", 0.005, n_total / n, "-10 -10 120 120 re W n"};
     for (int i = 0; i <= n_total; i++) {
         double t = (ini + (i % n) * sentido) * (2.0 * pi / n), co = cos(t), se = sin(t);
         pt q = {cx + a * co, cy + b * se}, d = {-a * se * k, b * co * k};
@@ -84,7 +87,7 @@ static size_t pdf_de(const caso *c, char *b, size_t cap) {
                       p[1].y, p[2].x, p[2].y);
     }
     m += snprintf(cont + m, sizeof cont - (size_t)m, "%s n 0 g %s\n", c->par_impar ? "W*" : "W",
-                  c->con_lineas ? "0 0 m 100 0 l 100 100 l 0 100 l h f" : "0 0 100 100 re f");
+                  c->relleno);
     size_t off[4], n = (size_t)snprintf(b, cap, "%%PDF-1.4\n");
     off[0] = n;
     n += (size_t)snprintf(b + n, cap - n, "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
@@ -102,9 +105,10 @@ static size_t pdf_de(const caso *c, char *b, size_t cap) {
     return n;
 }
 
-static void probar(const caso *c) {
+static uint8_t px[2][LADO * LADO * 4]; /* con 1 y con 8 hilos */
+
+static void dibujar(const caso *c) {
     static char pdf[16384];
-    static uint8_t px[2][LADO * LADO * 4];
     char err[256] = "";
     size_t n = pdf_de(c, pdf, sizeof pdf);
     bp_doc *d = bp_open_memory((const uint8_t *)pdf, n, err, sizeof err);
@@ -118,6 +122,10 @@ static void probar(const caso *c) {
     }
     bp_close(d);
     COMPROBAR(memcmp(px[0], px[1], sizeof px[0]) == 0, "%s: distinto con 1 y con 8 hilos", c->que);
+}
+
+static void probar(const caso *c) {
+    dibujar(c);
     int nada = c->par_impar && c->vueltas == 2, malos = 0;
     double peor = 0.0;
     for (int y = 0; y < LADO; y++) {
@@ -152,11 +160,25 @@ int main(void) {
         for (int s = -1; s <= 1; s += 2) {
             caso c = arcos("círculo de ocho arcos", 8, 8, 50.3, 49.6, 41.7, 41.7, ini, s);
             c.par_impar = s < 0;
-            c.con_lineas = ini == 3;
+            if (ini == 3) c.relleno = "0 0 m 100 0 l 100 100 l 0 100 l h f";
             probar(&c);
         }
     }
-    caso c = arcos("círculo que se sale de la página", 8, 8, 20.0, 85.0, 47.0, 47.0, 1, 1);
+    static const char *const paginas[] = {
+        "0 100 m 100 100 l 100 0 l 0 0 l f", "100 0 m 0 0 l 0 100 l 100 100 l 100 0 l h f*",
+        "-5 -3 m 104 -7 l 108 103 l -2 110 l f", "100 100 m 100 0 l 0 0 l 0 100 l h f", "-0.8 -0.8 101.6 101.6 re f",
+    };
+    for (int i = 0; i < 5; i++) {
+        caso c = arcos("página pintada con cuatro vértices", 8, 8, 50.3, 49.6, 41.7, 41.7, 0, 1);
+        c.relleno = paginas[i];
+        probar(&c);
+    }
+    caso c = arcos("cuatro vértices en aspa", 8, 8, 50.0, 50.0, 41.0, 41.0, 0, 1);
+    c.relleno = "0 0 m 100 100 l 100 0 l 0 100 l h f";
+    dibujar(&c);
+    COMPROBAR(px[0][4 * (40 * LADO + 100)] == 255 && px[0][4 * (160 * LADO + 100)] == 255 &&
+              px[0][4 * (100 * LADO + 40)] == 0 && px[0][4 * (100 * LADO + 160)] == 0, "%s: huecos o lados mal", c.que);
+    c = arcos("círculo que se sale de la página", 8, 8, 20.0, 85.0, 47.0, 47.0, 1, 1);
     probar(&c);
     c = arcos("círculo pequeño de cuatro arcos", 4, 4, 50.0, 50.0, 8.0, 8.0, 0, 1);
     probar(&c);

@@ -1100,8 +1100,9 @@ static inline bool c1_rect_cubre(int w, int h, int y, int yz, int lx0, int lx1,
     if (iy1 > h) iy1 = h;
     if (ix1 == ix0 + 1 && iy1 == iy0 + 1) return false;
     if (y < iy0 || yz > iy1 || lx0 < ix0 || lx1 > ix1) return false;
-    if (!(y0 <= (float)y && (float)yz <= y1)) return false;
-    return x0 <= (float)lx0 && (float)lx1 <= x1;
+    /* En la primera fila y en la primera columna basta con que la parte cubierta, en float como en c1_rect_fila, sea 1. */
+    if (!((float)(y + 1) - y0 >= 1.0f && (float)yz <= y1)) return false;
+    return (float)(lx0 + 1) - x0 >= 1.0f && (float)lx1 <= x1;
 }
 
 static void c1_fila_rects(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int y) {
