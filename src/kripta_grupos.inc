@@ -24,20 +24,27 @@
  * trazo, un solo objeto) y en el texto se toma la opacidad del relleno, salvo en los modos de solo trazo.
  *
  * Coste: estos grupos se dibujan a la resolución del destino, sin caché, y el knockout recorre el grupo una vez
- * por objeto. Todo se descuenta de un presupuesto por página (BP_GRUPO_MAX_PINTURA píxeles); si se acaba, el grupo
- * sigue por el camino de siempre. */
+ * por objeto. Cada pasada por el contenido (sus píxeles más sus bytes) y cada objeto del knockout (sus píxeles) se
+ * descuentan de un presupuesto por página (bp_grupos_pagina); si se acaba, o si sus superficies pasan de la
+ * cuarta parte de la memoria del documento, el grupo sigue por el camino de siempre. */
 
-#define BP_GRUPO_MAX_PINTURA (1LL << 28)
+#define BP_GRUPO_PINTURA_PAGINA 16
+#define BP_GRUPO_PINTURA_MIN (1LL << 22)
 #define BP_GRUPO_MAX_RECURSOS 4096
 #define BP_GRUPO_MAX_PROF 16
 
-static void bp_grupos_pagina(bp_doc *doc) {
+/* Presupuesto de la página de wpx x hpx píxeles: BP_GRUPO_PINTURA_PAGINA veces sus píxeles, al menos
+ * BP_GRUPO_PINTURA_MIN. */
+static void bp_grupos_pagina(bp_doc *doc, int wpx, int hpx) {
+    int64_t tope = (int64_t)wpx * (int64_t)hpx * BP_GRUPO_PINTURA_PAGINA;
+    __atomic_store_n(&doc->grupos_tope, tope > BP_GRUPO_PINTURA_MIN ? tope : BP_GRUPO_PINTURA_MIN, __ATOMIC_RELAXED);
     __atomic_store_n(&doc->grupos_pintura, 0, __ATOMIC_RELAXED);
 }
 
-/* Descuenta n píxeles de trabajo de la página; false si ya no quedan. */
+/* Descuenta n unidades de trabajo de la página; false si ya no quedan. */
 static bool bp_grupos_cobrar(bp_doc *doc, size_t n) {
-    return __atomic_add_fetch(&doc->grupos_pintura, (int64_t)n, __ATOMIC_RELAXED) <= BP_GRUPO_MAX_PINTURA;
+    return __atomic_add_fetch(&doc->grupos_pintura, (int64_t)n, __ATOMIC_RELAXED) <=
+           __atomic_load_n(&doc->grupos_tope, __ATOMIC_RELAXED);
 }
 
 /* ¿Pide /BM un modo de fusión que no sea Normal? Con una lista, cualquier entrada que no sea Normal o Compatible
@@ -270,7 +277,21 @@ static bool bp_grupo_pintar(bp_doc *doc, bp_arena *arena, const bp_val *form_stm
     if (tw <= 0 || th <= 0) return true;
     bool no_aislado = (modo & BP_GRUPO_NO_AISLADO) != 0, knockout = (modo & BP_GRUPO_KNOCKOUT) != 0;
     size_t n = (size_t)tw * (size_t)th;
-    if (!bp_grupos_cobrar(doc, no_aislado && !knockout ? 2u * n : n)) return false;
+    /* Superficies RGBA de n píxeles: el grupo y el fondo con la pasada aislada o el objeto del knockout. */
+    size_t capas = no_aislado ? 3u : 2u;
+    if (doc->mem_budget_bytes > 0 && capas * n * 4u * sizeof(float) > doc->mem_budget_bytes / 4u) return false;
+    size_t pasadas = no_aislado && !knockout ? 2u : 1u;
+    if (!bp_grupos_cobrar(doc, pasadas * n)) return false;
+    size_t flen = 0;
+    uint8_t *fdata = bp_decode_stream(doc, arena, form_stm, &flen);
+    if (!fdata || flen == 0) { /* sin contenido el grupo es transparente */
+        free(fdata);
+        return true;
+    }
+    if (!bp_grupos_cobrar(doc, pasadas * flen)) {
+        free(fdata);
+        return false;
+    }
 
     float *g = (float *)calloc(n * 4u, sizeof(float));
     float *fondo = no_aislado ? (float *)malloc(n * 4u * sizeof(float)) : NULL;
@@ -278,33 +299,28 @@ static bool bp_grupo_pintar(bp_doc *doc, bp_arena *arena, const bp_val *form_stm
     float *alfa_g = no_aislado && knockout ? (float *)calloc(n, sizeof(float)) : NULL;
     float *iso = no_aislado && !knockout ? (float *)calloc(n * 4u, sizeof(float)) : NULL;
     bool hecho = g && (!no_aislado || (fondo && (knockout ? alfa_g != NULL : iso != NULL))) && (!knockout || elem);
-    if (hecho && no_aislado) {
-        for (int y = 0; y < th; y++) {
-            memcpy(fondo + (size_t)y * (size_t)tw * 4u,
-                   surf->rgba + ((size_t)(iy0 + y) * (size_t)surf->w + (size_t)ix0) * 4u,
-                   (size_t)tw * 4u * sizeof(float));
-        }
-        memcpy(g, fondo, n * 4u * sizeof(float));
-    }
     bp_surface gs_surf = {tw, th, g, false, NULL};
     if (hecho) {
-        size_t flen = 0;
-        uint8_t *fdata = bp_decode_stream(doc, arena, form_stm, &flen);
+        if (no_aislado) {
+            for (int y = 0; y < th; y++) {
+                memcpy(fondo + (size_t)y * (size_t)tw * 4u,
+                       surf->rgba + ((size_t)(iy0 + y) * (size_t)surf->w + (size_t)ix0) * 4u,
+                       (size_t)tw * 4u * sizeof(float));
+            }
+            memcpy(g, fondo, n * 4u * sizeof(float));
+        }
         bp_mat sub_ctm = form_ctm;
         sub_ctm.e -= (double)ix0;
         sub_ctm.f -= (double)iy0;
         bp_ko ko = {doc, arena, {tw, th, elem, false, NULL}, fondo, alfa_g, false, 1.0f, 1.0f, 1.0f, BP_BM_NORMAL,
                     NULL};
-        if (fdata && flen > 0) {
-            bp_ko_semilla = knockout ? &ko : NULL;
-            bp_exec_content_stream(doc, arena, fdata, flen, form_res, sub_ctm, &gs_surf, num_threads, depth + 1);
-            bp_ko_semilla = NULL;
-            if (iso && !ko.agotado) { /* el mismo contenido aislado: su alfa es el del grupo sin el fondo */
-                bp_surface iso_surf = {tw, th, iso, false, NULL};
-                bp_exec_content_stream(doc, arena, fdata, flen, form_res, sub_ctm, &iso_surf, num_threads, depth + 1);
-            }
+        bp_ko_semilla = knockout ? &ko : NULL;
+        bp_exec_content_stream(doc, arena, fdata, flen, form_res, sub_ctm, &gs_surf, num_threads, depth + 1);
+        bp_ko_semilla = NULL;
+        if (iso && !ko.agotado) { /* el mismo contenido aislado: su alfa es el del grupo sin el fondo */
+            bp_surface iso_surf = {tw, th, iso, false, NULL};
+            bp_exec_content_stream(doc, arena, fdata, flen, form_res, sub_ctm, &iso_surf, num_threads, depth + 1);
         }
-        free(fdata);
         hecho = !ko.agotado;
     }
     if (hecho) {
@@ -314,6 +330,7 @@ static bool bp_grupo_pintar(bp_doc *doc, bp_arena *arena, const bp_val *form_stm
         }
         bp_composite_surface_offset(surf, &gs_surf, ix0, iy0, eff_lum, alpha, bm, num_threads);
     }
+    free(fdata);
     free(g);
     free(fondo);
     free(elem);

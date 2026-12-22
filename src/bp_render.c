@@ -7318,7 +7318,7 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
     if (page_idx < 0 || page_idx >= doc->page_count) return -1;
     bp_kf_pagina(doc, wpx, hpx);
     bp_inl_pagina(doc);
-    bp_grupos_pagina(doc);
+    bp_grupos_pagina(doc, wpx, hpx);
     bp_dec_pagina(doc);
 
     bp_pedir_font_dir(doc, opts);
@@ -8221,7 +8221,7 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
     if (valida) {
         bp_kf_pagina(doc, wpx, hpx);
         bp_inl_pagina(doc);
-        bp_grupos_pagina(doc);
+        bp_grupos_pagina(doc, wpx, hpx);
         bp_dec_pagina(doc);
         bp_arena_init(&fa, 16 * 1024);
         bp_page_resolved pg;
