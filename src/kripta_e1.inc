@@ -4,12 +4,12 @@
  *
  * Funciones tipo 4, por lotes y con enteros cuando es exacto. Genérico: no reconoce ninguna prueba.
  *
- *  1. Ejecución simbólica con la semántica de K0 (todo double y bandera de booleano por hueco,
+ *  1. Ejecución simbólica con la semántica del intérprete (todo double y bandera de booleano por hueco,
  *     mismas guardas de pila): dup, exch, pop, index, copy y roll desaparecen; cada operación
- *     aritmética es un nodo SSA. Las constantes se pliegan ejecutando el propio intérprete de K0
+ *     aritmética es un nodo SSA. Las constantes se pliegan ejecutando el propio intérprete
  *     sobre la operación (mismos bits). index, copy y roll con operandos no constantes: no entra.
  *     Identidades exactas en IEEE que devuelven un operando (ver e1_mk): x*1, x/1, x-0 y x+(-0),
- *     con x no booleano (el resultado de K0 lleva bandera 0).
+ *     con x no booleano (el resultado del intérprete lleva bandera 0).
  *     if e ifelse (E1CF, Kripta Studios, 2026-12-22): las dos ramas se ejecutan simbólicamente sobre
  *     copias de la pila; si acaban con la misma altura y las mismas banderas, cada hueco que difiere
  *     pasa a ser un nodo de selección (c != 0 ? rama cierta : rama falsa, la prueba de BC_JZ). Los
@@ -19,25 +19,25 @@
  *     que ninguna conversión queda indefinida. Ramas de distinta altura o bandera: no entra.
  *  2. Intervalos con el dominio de la función: cada nodo lleva [lo, hi], si es entero, si puede
  *     ser -0 y si puede ser NaN, de forma segura para double IEEE. Un nodo va en int32 si es
- *     entero, sin -0, sin NaN y cabe en int32: entonces las operaciones de K0 en double dan
+ *     entero, sin -0, sin NaN y cabe en int32: entonces las operaciones en double dan
  *     exactamente el entero (sin redondeo) y se hacen en int32. mod e idiv por una constante,
  *     con multiplicación por el recíproco (Granlund-Montgomery, condición comprobada con la cota
- *     del dividendo). Lo demás va en double con la misma expresión que K0, o, si no hay núcleo
- *     propio, punto a punto con el intérprete de K0. Conversiones a entero que en C no estarían
+ *     del dividendo). Lo demás va en double con la misma expresión que el intérprete, o, si no hay
+ *     núcleo propio, punto a punto con él. Conversiones a entero que en C no estarían
  *     definidas (cvi, idiv, mod, and/or/xor/not de enteros, bitshift fuera de rango o NaN): no
- *     entra, y lo hace K0 como siempre.
+ *     entra, y lo hacen F1 o el intérprete.
  *  3. Asignación de registros (lineal) y ejecución por lotes de hasta E1_L puntos: cada
- *     instrucción recorre los puntos (bucles que el compilador vectoriza: NEON en arm64, AVX2
- *     en x86). Superinstrucciones exactas: operando constante inmediato, y la suma/producto
- *     entero de un solo uso fusionado con el mod/idiv siguiente.
- * Los puntos con alguna entrada NaN (el recorte del dominio la deja pasar) se evalúan con K0.
+ *     instrucción recorre los puntos (bucles que el compilador vectoriza). Superinstrucciones exactas:
+ *     operando constante inmediato, y la suma/producto entero de un solo uso fusionado con el mod/idiv
+ *     siguiente.
+ * Los puntos con alguna entrada NaN (el recorte del dominio la deja pasar) o -0 se evalúan con el intérprete.
  *
- * KRIPTA_KP_CADENA (Kripta Studios, 2026-12-19; adaptado de kret-pdf-engine arena-5f0974a, ver NOTICE): cadenas largas de mods con el
- * mismo divisor D en que cada paso es un polinomio entero (de grado <= 2 en el último resultado y <= 1 en el de antes),
+ * KRIPTA_KP_CADENA (Kripta Studios, 2026-12-19; adaptado de kret-pdf-engine arena-5f0974a, ver NOTICE): cadenas
+ * largas de mods con el mismo divisor D en que cada paso es un polinomio entero (de grado <= 2 en el último resultado y <= 1 en el de antes),
  * (r, l) -> ((a2*r*r + a1*r + b1*l + k) mod D, r) (ver kp_cadena; se mira el SSA, no el PDF), van por un
  * núcleo con reducción perezosa: q = vqdmulh(t, floor(2^31/D)) da el cociente o el cociente menos uno,
- * el resto queda en [0, 2D) y solo se corrige al final; 40 carriles en registros y dos rondas por
- * iteración. La reducción perezosa, el bucle de dos rondas, los 40 carriles y la barrera de registros
+ * el resto queda en [0, 2D) y solo se corrige al final; KP_G carriles en registros y dos rondas por
+ * iteración. La reducción perezosa, el bucle de dos rondas, los carriles en registros y la barrera de registros
  * están adaptados de kret-pdf-engine, etiqueta arena-5f0974a (commit 5f0974a), src/bp_int_shade.h y
  * src/bp_int_run.h, © no0bie, AGPL-3.0-only. Las condiciones de validez son cotas de cada paso con su D
  * (ver kp_cadena), no constantes fijas: el resultado es el mismo entero. Si el divisor cabe en 15 bits, la cadena va en
@@ -49,15 +49,14 @@
 
 #define E1_L 1024           /* puntos por lote como máximo */
 #define E1_CB 8             /* los lotes se rellenan hasta un múltiplo de 8 puntos */
-#define KP_NV 13            /* vectores de 4 carriles (kret usa 10). En el M6, con 4 carriles escalares, 13 es el
-                               mejor del barrido 10-14 del arnés: 5,27 us/punto frente a 6,24 con 10 (-16 %) */
+#define KP_NV 13            /* vectores de 4 carriles (kret usa 10). En un Apple M6 y con KP_ESC 4, el mejor de 10 a 14:
+                               5,27 us/punto frente a 6,24 con 10 */
 #define KP_ESC 4            /* carriles escalares (registros enteros) junto a los vectoriales; múltiplo de 4 */
 #define KP_G (4 * KP_NV + KP_ESC)    /* carriles del núcleo perezoso por bloque */
 /* KP16: carriles de 16 bits para las cadenas cuyo módulo cabe en 15 bits (ver kp16_prueba y kp16_run). */
 #define KP16_NV 12          /* vectores de 8 carriles de 16 bits (el mejor de 10 a 14) */
 #define KP16_G (8 * KP16_NV)
-#define KP_GA KP16_G        /* bloque que fija lotes y trozos */
-#define KP_GL ((KP_GA % 8) ? 2 * KP_GA : KP_GA)   /* múltiplo común del bloque y de E1_CB (8) */
+#define KP_GL KP16_G        /* bloque que fija lotes y trozos; múltiplo de E1_CB */
 #define KP_MIN_PASOS 16
 #if defined(__aarch64__)
 #include <arm_neon.h>
@@ -69,7 +68,7 @@
 #define E1_MAX_REGS 60000
 
 /* Desenrollado de los bucles de carriles, con el pragma de cada compilador: completo (longitud constante, 16 como
- * mucho) y de 4 en 4. */
+ * mucho), de 4 en 4 y de 2 en 2. */
 #if defined(__clang__)
 #define E1_DESENROLLA _Pragma("clang loop unroll(full)")
 #define E1_DESENROLLA_4 _Pragma("clang loop unroll_count(4)")
@@ -131,7 +130,7 @@ typedef struct e1_prog {
     int16_t in_reg[16];     /* registro double de cada entrada (-1 si no se usa) */
     int32_t out_reg[16];    /* registro de la salida; out_f64: tipo */
     uint8_t out_f64[16];
-    uint8_t out_zero[16];   /* salida que K0 rellena con 0.0 (pila corta) */
+    uint8_t out_zero[16];   /* salida que el intérprete rellena con 0.0 (pila corta) */
     int lanes;              /* puntos por lote */
     e1_paso *pasos;         /* pasos de las cadenas */
     int n_pasos;
@@ -158,14 +157,14 @@ static bool e1_negzero(double v) {
     return u == 0x8000000000000000ull;
 }
 
-/* idiv/mod de K0 con INT64_MIN / -1: el intérprete de K0 muere (SIGFPE). No se pliega. */
+/* idiv/mod con INT64_MIN / -1: en x86 la división del intérprete muere (SIGFPE). No se pliega. */
 static bool e1_fold_trap(int op, const double *v) {
     if (op != PS_OP_IDIV && op != PS_OP_MOD) return false;
-    int64_t a = (int64_t)v[0], d = (int64_t)v[1];   /* las mismas conversiones que K0 */
+    int64_t a = (int64_t)v[0], d = (int64_t)v[1];   /* las conversiones del intérprete */
     return d == -1 && a == INT64_MIN;
 }
 
-/* Una operación de K0 sobre valores concretos, con el intérprete de K0 (mismos bits). */
+/* Una operación sobre valores concretos, con el intérprete (mismos bits). */
 static double e1_fold(int op, const double *v, const uint8_t *isb, int nargs, uint8_t *res_isb) {
     double stk[4];
     uint8_t fl[4];
@@ -286,7 +285,7 @@ static e1_ent e1_mk(e1_build *B, int op, const e1_ent *e, int nargs) {
         return out;
     }
     /* x*1, 1*x, x/1, x-(+0), x+(-0) y (-0)+x dan x con todos sus bits (también -0, infinitos y NaN); la bandera
-     * del resultado de K0 es 0. */
+     * del resultado del intérprete es 0. */
     if (nargs == 2) {
         for (int s = 0; s < 2; s++) {
             const e1_node *k = &B->nd[e[1 - s].n];
@@ -316,7 +315,7 @@ static bool e1_kint(const e1_build *B, e1_ent e, int *out) {
     if (x->kind != E1N_K) return false;
     double v = x->c;
     if (!(v > -2147483649.0 && v < 2147483648.0)) return false;
-    *out = (int)v;  /* la misma conversión que K0 */
+    *out = (int)v;  /* la conversión del intérprete */
     return true;
 }
 
@@ -471,7 +470,7 @@ static bool e1_sym_items(e1_build *B, const ps_ast_node *items, int len, e1_ent 
                 }
                 break;
             default:
-                break;  /* K0 no hace nada */
+                break;  /* el intérprete no hace nada */
         }
     }
     *spp = sp;
@@ -585,7 +584,7 @@ static bool e1_range(int op, uint8_t bl, const e1_rng *a, const e1_rng *b, e1_rn
         case PS_OP_CVI:
             if (!e1_safe_i64(a)) return false;
             /* Con -ffast-math (sin ceros con signo) el compilador puede convertir el
-             * (double)(int64_t)x de K0 en trunc(x), que da -0 en (-1, 0): se admite. */
+             * (double)(int64_t)x del intérprete en trunc(x), que da -0 en (-1, 0): se admite. */
             r->lo = trunc(a->lo); r->hi = trunc(a->hi); r->integ = true; r->nan = false;
             r->mz = a->mz || (a->lo < 0.0 && a->hi > -1.0);
             return true;
@@ -661,8 +660,8 @@ enum {
     E1K_ADD_F, E1K_SUB_F, E1K_MUL_F, E1K_DIV_F, E1K_NEG_F, E1K_ABS_F,
     E1K_FLOOR_F, E1K_CEIL_F, E1K_TRUNC_F, E1K_ROUND_F, E1K_CVI_F,
     E1K_EQ_F, E1K_NE_F, E1K_LT_F, E1K_LE_F, E1K_GT_F, E1K_GE_F,
-    E1K_GEN1_F, E1K_GEN2_F,     /* punto a punto con el intérprete de K0 (k = op) */
-    E1K_SIN_F, E1K_COS_F,       /* como K0, con memoria por carril de los dos últimos argumentos (bits) */
+    E1K_GEN1_F, E1K_GEN2_F,     /* punto a punto con el intérprete (k = op) */
+    E1K_SIN_F, E1K_COS_F,       /* sin y cos de libm, con memoria por carril de los dos últimos argumentos (bits) */
     E1K_NZ_F,                   /* d = a != 0 en el sentido de BC_JZ: !(a == 0.0) */
     E1K_SEL_I, E1K_SEL_F,       /* d = c ? a : b (c int32) */
     E1K_SKIP,                   /* región: si ningún carril (k = 1) o todos (k = 0) tienen a != 0, salta a k2 */
@@ -1397,7 +1396,7 @@ static void e1_vivos(const e1_build *B, const int *out_node, int n_out, uint8_t 
 }
 
 /* Resto escrito con idiv: a - (a idiv K)*K (o a - K*(a idiv K)) es a mod K. Con a entero, |a| < 2^53, y K entero
- * constante, 1 <= |K| < 2^31, K0 calcula q = a / K y r = a % K con la división entera de C, y a = q*K + r sea cual sea
+ * constante, 1 <= |K| < 2^31, el intérprete calcula q = a / K y r = a % K con la división entera de C, y a = q*K + r sea cual sea
  * el signo de a y de K. |q*K| <= |a|, así que en double el producto y la resta son exactos y dan r. Un r nulo sale +0
  * de las dos formas: x - x = +0 si x no es 0, y si a = +0, +0 - (+-0) = +0 (a no puede ser -0). La bandera de booleano
  * es 0 en las dos. El nodo pasa a ser el mod, que tiene la cota |r| < |K|; por intervalos, la resta solo tendría
@@ -1457,7 +1456,7 @@ static e1_prog *e1_lower(e1_build *B, const e1_ent *stk, int sp, int n_in, int n
             double d0 = domain[2 * j], d1 = domain[2 * j + 1];
             double lo = (d0 <= d1) ? d0 : d1, hi = (d0 <= d1) ? d1 : d0;
             if (lo != lo || hi != hi) goto fin;
-            /* NaN y -0 en la entrada: ese punto lo evalúa K0 (e1_eval_batch) */
+            /* NaN y -0 en la entrada: ese punto lo evalúa el intérprete (e1_eval_batch) */
             R[i].lo = lo; R[i].hi = hi; R[i].integ = false; R[i].nan = false; R[i].mz = false;
         } else if (x->op == E1_SEL) {
             const e1_rng *t = &R[x->b], *f = &R[x->s];
@@ -1796,7 +1795,7 @@ static e1_prog *e1_lower(e1_build *B, const e1_ent *stk, int sp, int n_in, int n
         size_t lanes = por_punto ? (size_t)(192 * 1024) / por_punto : E1_L;
         if (lanes > E1_L) lanes = E1_L;
         if (lanes < 64) lanes = 64;
-        /* con una cadena perezosa, lotes múltiplos de KP_G y de E1_CB, para no dejar bloques a medias */
+        /* con una cadena perezosa, lotes múltiplos de KP_GL, para no dejar bloques de KP16 a medias */
         bool kp_hay = false;
         for (int c = 0; c < P->n_code; c++) if (P->code[c].op == E1K_CHAINL) kp_hay = true;
         if (kp_hay && lanes >= KP_GL) lanes -= lanes % KP_GL;
@@ -1969,8 +1968,8 @@ static void kp_cadena_run(const int32_t *E1_R r0, const int32_t *E1_R l0, int32_
             vst1q_s32(b + j * 4, vreinterpretq_s32_u32(vminq_u32(y, vsubq_u32(y, m))));
         }
 #else
-        /* misma aritmética en C (sqdmulh sin saturación: (2*t*inv) >> 32), para probar fuera de arm64 y para las CPU
-         * x86-64 sin AVX2 */
+        /* misma aritmética en C (sqdmulh sin saturación: (2*t*inv) >> 32), para las CPU x86-64 sin
+         * AVX2 */
         for (int i = 0; i < np; i++) {
             const e1_paso *p = &ps[i];
             for (int j = 0; j < KP_G; j++) {
@@ -2177,7 +2176,7 @@ static void kp16_run(const int32_t *E1_R r0, const int32_t *E1_R l0, int32_t *E1
             vst1q_s16(b + 8 * j, impar ? X[j] : Y[j]);
         }
 #else
-        /* misma aritmética de 16 bits en C, instrucción a instrucción, para las demás arquitecturas */
+        /* misma aritmética de 16 bits en C, instrucción a instrucción, para las CPU x86-64 sin AVX2 */
         for (int i = 0; i < np; i++) {
             for (int j = 0; j < V; j++) {
                 int16_t x = a[j], y = b[j];
@@ -2330,7 +2329,7 @@ static bool e1_run(const e1_prog *P, int32_t *I, double *F, int n, int L, struct
             case E1K_CVI_F: {
                 LOOP df[i] = (double)(int64_t)af[i];
                 /* signo del cero: con -ffast-math el compilador puede convertir con trunc (que da -0) o no según la
-                 * copia; los ceros se rehacen con el intérprete de K0 */
+                 * copia; los ceros se rehacen con el intérprete */
                 LOOP if (df[i] == 0.0) { uint8_t f1 = 0; df[i] = e1_fold(PS_OP_CVI, af + i, &f1, 1, NULL); }
                 break;
             }
@@ -2390,7 +2389,7 @@ static bool e1_run(const e1_prog *P, int32_t *I, double *F, int n, int L, struct
 typedef struct e1_ws {
     int32_t *I;
     double *F;
-    uint8_t *malo;              /* puntos que hace K0 (entrada NaN o -0) */
+    uint8_t *malo;              /* puntos que hace el intérprete (entrada NaN o -0) */
     int lanes;
     struct kp_gpu_lote *gpu;    /* NULL: todo en la CPU */
 } e1_ws;
@@ -2422,7 +2421,7 @@ static bool e1_ws_init_n(e1_ws *w, const e1_prog *P, int L) {
 static bool e1_ws_init(e1_ws *w, const e1_prog *P) { return e1_ws_init_n(w, P, P->lanes); }
 
 /* n puntos (u[i], v[i]) de una función tipo 4 E1; out[i * n_out + k] (como f1_eval_batch). false solo con
- * w->gpu, si la GPU no terminó o si algún punto va por K0, que es trabajo de la CPU (out queda a medias). */
+ * w->gpu, si la GPU no terminó o si algún punto va por el intérprete, que es trabajo de la CPU (out queda a medias). */
 static bool e1_eval_batch(const bp_ps_func *fn, int n, const double *uin, const double *vin,
                           double *out, int n_out, e1_ws *w) {
     const e1_prog *P = fn->u.t4.prog->e1;
@@ -2443,7 +2442,7 @@ static bool e1_eval_batch(const bp_ps_func *fn, int n, const double *uin, const 
                 double v = (k == 0) ? uin[c0 + s] : (k == 1) ? vin[c0 + s] : 0.0;
                 v = (d0 <= d1) ? bp_clampd(v, d0, d1) : bp_clampd(v, d1, d0);
                 if (v != v || e1_negzero(v)) {
-                    /* NaN o -0: los intervalos no los suponen; ese punto lo hace K0 */
+                    /* NaN o -0: los intervalos no los suponen; ese punto lo hace el intérprete */
                     if (i < cn) malo[i] = 1, hay_malo = true;
                     v = (d0 <= d1) ? d0 : d1;
                 }
@@ -2501,7 +2500,7 @@ static e1_prog *e1_from_ast(const ps_ast_node *root, const bp_ps_func *fn) {
     return P;
 }
 
-/* Con if/ifelse, E1 hace todos los bloques en cada punto; F1 y K0 hacen los tramos periódicos con salto de Brent,
+/* Con if/ifelse, E1 hace todos los bloques en cada punto; F1 y los bloques repetidos de bp_ps.c hacen los tramos periódicos con salto de Brent,
  * pero los bloques fuera de tramo van punto a punto por el intérprete. E1 compensa si no hay bloques o si más de 1
  * de cada 50 queda fuera. */
 static bool e1_cf_compensa(const bp_ps_prog *prog) {
@@ -2527,8 +2526,7 @@ static bool e1_cf_compensa(const bp_ps_prog *prog) {
 }
 
 /* KP16: clase QoS «interactiva» (macOS) para el hilo que compila una función grande y para los que hacen
- * trozos, una vez por hilo. Sin ella el planificador del M6 da a estos hilos menos núcleos rápidos: en el
- * enigma, 27 ms más. Solo cambia dónde corren los hilos, no qué calculan. */
+ * trozos, una vez por hilo. Sin ella el planificador da a estos hilos menos núcleos rápidos. Solo cambia dónde corren los hilos, no qué calculan. */
 #if defined(__APPLE__)
 #include <pthread/qos.h>
 static void kp16_qos_alta(void) {
@@ -2539,10 +2537,10 @@ static void kp16_qos_alta(void) {
 static void kp16_qos_alta(void) {}
 #endif
 
-#define KP16_GRANDE (256u * 1024u)   /* función "grande" (el enigma: 4,7 MB): su compilación va con QoS alta */
+#define KP16_GRANDE (256u * 1024u)   /* bytes de programa desde los que se compila con QoS alta */
 
-/* ps_compile_bytes con E1: un solo análisis sintáctico; el programa de K0/F1 se compila igual. */
-/* directo: el programa es para KP3_DIRECTO y puede salir sin código plano (prog->f1_sin_plano). */
+/* Compila el programa para F1 (o, si no hay tramos, para el intérprete) y, si compensa, también para E1, con un solo
+ * análisis sintáctico. directo: el programa es para KP3_DIRECTO y puede salir sin código plano (prog->f1_sin_plano). */
 static bp_ps_prog *e1_ps_compile_bytes(const uint8_t *src, size_t len, const bp_ps_func *fn, bool directo) {
     if (directo) {
         if (len >= KP16_GRANDE) kp16_qos_alta();
@@ -2613,7 +2611,7 @@ static bool render_sh1_rows_e1(const sh_type1_ctx *ctx, int y0, int y1) {
     bool ok = pts && pu && ev && tmp;
     for (int c = 0; ok && c < ctx->n_funcs; c++) ok = e1_ws_init(&ws[c], ctx->funcs[c]->u.t4.prog->e1);
     if (!ok) {
-        /* Nada dibujado todavía: lo hace la ruta de siempre. */
+        /* Nada dibujado todavía: lo hacen render_sh1_rows_f1 o render_sh1_rows. */
         free(pts); free(pu); free(ev); free(tmp);
         for (int c = 0; c < 4; c++) e1_ws_free(&ws[c]);
         return false;
@@ -2697,18 +2695,18 @@ static bool render_sh1_rows_e1(const sh_type1_ctx *ctx, int y0, int y1) {
 }
 
 /* ---------------------------------------------------------------- KP_TROZOS (Kripta Studios, 2026-12-19)
- * Reparto del sombreado tipo 1 con E1 en trozos de KP_TROZO_PX píxeles de una fila (múltiplo de 4, desde
- * el inicio de la fila) con el contador atómico de bp_p_repartir, en vez de pares de filas: el último
- * trozo de un núcleo lento deja menos cola. Cada píxel se calcula exactamente igual que en
- * render_sh1_rows_e1: los grupos de 4 siguen alineados con el inicio de la fila y la cola de la fila
- * (w no múltiplo de 4) va por f1_sh1_push igual que allí. La memoria de trabajo (lote E1 y búferes)
- * sale de un pequeño fondo por ranura, tomada y devuelta con CAS, para no pedir memoria por trozo. */
+ * Reparto del sombreado tipo 1 con E1 en trozos de KP_TROZO_PX píxeles con bp_p_repartir: son más pequeños que un par
+ * de filas y el último trozo de un núcleo lento deja menos cola. Los trozos siguen la imagen como una tira, cruzando
+ * filas (kp_sh1_trozo16); si la superficie mide menos de 4 píxeles de ancho, van fila a fila (kp_sh1_trozo). Cada píxel
+ * se calcula igual que en render_sh1_rows_e1: los grupos de 4 empiezan con la fila y la cola (w no múltiplo de 4) va
+ * por f1_sh1_push. La memoria de trabajo (lote E1 y búferes) sale de un fondo de KP_RANURAS ranuras, tomadas y
+ * devueltas con CAS, para no pedir memoria por trozo. */
 #if defined(__x86_64__)
 #define KP_TROZO_OBJ 384    /* el lote entero de kp16m_run: con registros anchos pesa el salto de cada dos rondas */
 #else
 #define KP_TROZO_OBJ 200
 #endif
-#define KP_TROZO_PX (KP_GL * ((KP_TROZO_OBJ + KP_GL / 2) / KP_GL > 0 ? (KP_TROZO_OBJ + KP_GL / 2) / KP_GL : 1))  /* bloques enteros */
+#define KP_TROZO_PX (KP_GL * ((KP_TROZO_OBJ + KP_GL / 2) / KP_GL))  /* bloques enteros: el múltiplo más cercano */
 #define KP_RANURAS 64
 static void of1_sh1_trozo(void *arg, int k);
 
@@ -2762,9 +2760,8 @@ static bool kp_ranura_prepara(kp_sh1_ranura *s, const sh_type1_ctx *ctx) {
     return s->lista > 0;
 }
 
-/* Fila py, píxeles [x0, x1): x0 múltiplo de 4; x1 múltiplo de 4 o igual a w. Mismo cuerpo que una fila de
- * render_sh1_rows_e1. */
-/* Junta en el lote de la ranura (a partir de *pn) los puntos de la fila py, píxeles [x0, x1). */
+/* Junta en el lote de la ranura (a partir de *pn) los puntos de la fila py, píxeles [x0, x1), como
+ * render_sh1_rows_e1. x0 es múltiplo de 4; x1, múltiplo de 4 o igual a w. */
 static void kp_sh1_junta(const sh_type1_ctx *ctx, kp_sh1_ranura *s, int py, int x0, int x1, int *pn) {
     bp_surface *surf = ctx->surf;
     int w = surf->w;
@@ -2869,6 +2866,7 @@ static void kp_sh1_seg(const sh_type1_ctx *ctx, kp_sh1_ranura *s, int py, int x0
     kp_sh1_evalua(ctx, s, n);
 }
 
+/* Trozo k de una superficie de menos de 4 píxeles de ancho (w <= KP_TROZO_PX: una fila). */
 static void kp_sh1_trozo(void *arg, int k) {
     kp_sh1_job *J = (kp_sh1_job *)arg;
     const sh_type1_ctx *ctx = J->ctx;
@@ -2884,7 +2882,7 @@ static void kp_sh1_trozo(void *arg, int k) {
     if (kp_ranura_prepara(s, ctx)) {
         kp_sh1_seg(ctx, s, py, x0, x1);
     } else {
-        /* sin memoria: el mismo segmento, píxel a píxel por la ruta escalar de siempre */
+        /* sin memoria: el mismo segmento, píxel a píxel por la ruta escalar */
         bool fast_opaque = (ctx->alpha == 1.0f && ctx->bm == BP_BM_NORMAL);
         bool clip_y_ok = (!ctx->clip_mask || py < ctx->clip_h);
         for (int px = x0; px < x1; px++) render_sh1_scalar_pixel(ctx, py, px, clip_y_ok, fast_opaque, (int)ctx->cs_kind);
@@ -2895,10 +2893,10 @@ static void kp_sh1_trozo(void *arg, int k) {
 /* KP16: trozos lineales. La imagen se recorre como una sola tira de grupos de 4 píxeles (gpf = w/4 por fila; la
  * cola de la fila, w % 4, va con su último grupo, como en render_sh1_rows_e1) y cada trozo son KP_TROZO_PX/4
  * grupos seguidos, aunque crucen de fila: el lote E1 llena bloques enteros del núcleo y no queda un bloque a
- * medias al final de cada fila (1000 = 10 x 96 + 40). Cada píxel se calcula igual que antes; solo cambia con
- * qué otros píxeles comparte lote, y E1 evalúa cada punto por separado. */
-/* Trozo k: con s, junta sus puntos en la ranura (a partir de *pn); sin s, lo dibuja píxel a píxel por la ruta
- * escalar de siempre. */
+ * medias al final de cada fila. El resultado no depende de con qué otros píxeles comparte lote: E1 evalúa cada punto
+ * por separado.
+ * Trozo k: con s, junta sus puntos en la ranura (a partir de *pn); sin s, lo dibuja píxel a píxel por la ruta
+ * escalar. */
 static void kp_sh1_trozo16_junta(const sh_type1_ctx *ctx, kp_sh1_ranura *s, int k, int *pn) {
     const int w = ctx->surf->w, gpf = w / 4;
     const long long tot = (long long)gpf * ctx->surf->h, U = KP_TROZO_PX / 4;
@@ -2956,8 +2954,7 @@ static void kp_sh1_repartir(const sh_type1_ctx *ctx, int nt) {
         } else {
             bp_p_repartir(kp_sh1_trozo16, J, m, nt);
         }
-    } else
-    {
+    } else {
         J->por_fila = (w + KP_TROZO_PX - 1) / KP_TROZO_PX;
         bp_p_repartir(kp_sh1_trozo, J, J->por_fila * h, nt);
     }
