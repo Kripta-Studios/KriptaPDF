@@ -1611,12 +1611,14 @@ static void componer_media(bp_surface *dst, const float *src, int sw, int s, int
             const int n = x1 - x < 4 ? x1 - x : 4;
             float32x4_t m[4][4]; /* m[canal][píxel]: la suma por columnas de sus cuatro filas */
             for (int k = 0; k < 4; k++) {
-                for (int c = 0; c < 4; c++) m[c][k] = vdupq_n_f32(0.0f);
+                float32x4_t a[4]; /* el alfa de cada fila; se suman por pares, sin dejar el orden al compilador */
+                for (int c = 0; c < 4; c++) m[c][k] = a[c] = vdupq_n_f32(0.0f);
                 for (int j = 0; k < n && j < 4; j++) {
                     const float32x4x4_t p = vld4q_f32(src + ((size_t)j * (size_t)sw + (size_t)(x + k) * 4u) * 4u);
                     for (int c = 0; c < 3; c++) m[c][k] = vfmaq_f32(m[c][k], p.val[c], p.val[3]);
-                    m[3][k] = C4_FIJO(m[3][k] + p.val[3]);
+                    a[j] = p.val[3];
                 }
+                m[3][k] = c4_fijo(c4_fijo(a[0] + a[1]) + c4_fijo(a[2] + a[3]));
             }
             float32x4_t t[4];
             for (int c = 0; c < 4; c++) t[c] = vpaddq_f32(vpaddq_f32(m[c][0], m[c][1]), vpaddq_f32(m[c][2], m[c][3]));
