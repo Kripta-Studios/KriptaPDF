@@ -4371,6 +4371,8 @@ static bool bp_rect_batch_paint_stroke(const bp_rect_batch *rb, const bp_gstate 
 #include "kripta_pagina_franjas.inc"
 #endif /* A70 */
 
+#include "kripta_tiras.inc"
+
 /* ==================== Content Stream Interpreter ==================== */
 
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
@@ -4870,12 +4872,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
         case BP_OP1('f'):
         case BP_OP1('F'):
             if (stag_n == 0 && rbatch.len > 0 && path.pt_len == 0 && pending_clip == 0 && !rbatch.mixto &&
-#ifdef KRIPTA_K42 /* K42 */
-                (gs->fill_alpha <= 1e-7f || bp_c1_rects(&rbatch, gs) ||
-                 bp_k42_paint_fill(&rbatch, gs, surf, num_threads, depth))) {
-#else /* K42 */
-                (gs->fill_alpha <= 1e-7f || bp_rect_batch_paint_fill(&rbatch, gs, surf))) {
-#endif /* K42 */
+                (gs->fill_alpha <= 1e-7f || bp_rellenar_cajas(&rbatch, gs, surf, num_threads, depth))) {
                 rbatch.len = 0;
                 rbatch.degenerados = 0;
                 break;
@@ -5821,7 +5818,7 @@ static void bp_pbin_h(bp_pbin_ctx *ctx, const bp_gstate *gs) {
 
 static void bp_pbin_f(bp_pbin_ctx *ctx, bp_gstate *gs) {
     if (ctx->stag_n == 0 && ctx->rbatch.len > 0 && ctx->path.pt_len == 0 && ctx->pending_clip == 0 && !ctx->rbatch.mixto &&
-        (gs->fill_alpha <= 1e-7f || bp_rect_batch_paint_fill(&ctx->rbatch, gs, ctx->surf))) {
+        (gs->fill_alpha <= 1e-7f || bp_rellenar_cajas(&ctx->rbatch, gs, ctx->surf, 0, ctx->depth))) {
         ctx->rbatch.len = 0;
         ctx->rbatch.degenerados = 0;
         return;

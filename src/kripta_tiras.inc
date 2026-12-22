@@ -1,0 +1,173 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Kripta Studios. Antes de sumar coberturas, convertir un solo relleno
+ * en cajas disjuntas. Las fronteras interiores no son bordes de tinta. */
+typedef struct {
+    float x, y;
+    int d;
+} bp_cambio;
+
+typedef struct {
+    float x;
+    int d;
+} bp_frente;
+
+static int bp_orden_cambio(const void *p, const void *q) {
+    const bp_cambio *a = p, *b = q;
+    if (a->y != b->y) return a->y < b->y ? -1 : 1;
+    return (a->x > b->x) - (a->x < b->x);
+}
+
+/* En una tabla ordenada por filas o por columnas, basta comprobar
+ * las bandas ya visitadas y las dos puntas de la banda actual. */
+static bool bp_bandas_separadas(const bp_rect_batch *rb, bool columnas) {
+    float izq, der, bajo, alto;
+    if (columnas) bp_rect_batch_get(rb, 0, &bajo, &izq, &alto, &der);
+    else bp_rect_batch_get(rb, 0, &izq, &bajo, &der, &alto);
+    float y0 = bajo, y1 = alto;
+    for (int i = 1; i < rb->len; i++) {
+        float a, b, c, d;
+        if (columnas) bp_rect_batch_get(rb, i, &b, &a, &d, &c);
+        else bp_rect_batch_get(rb, i, &a, &b, &c, &d);
+        if (b == y0 && d == y1) {
+            if (a >= der) der = c;
+            else if (c <= izq) izq = a;
+            else return false;
+        } else {
+            if (b >= alto) alto = d;
+            else if (d <= bajo) bajo = b;
+            else return false;
+            y0 = b;
+            y1 = d;
+            izq = a;
+            der = c;
+        }
+    }
+    return true;
+}
+
+/* Juntar las vueltas en la misma x antes de aplicar la regla de relleno. */
+static int bp_actualizar_frente(const bp_frente *a, int na, const bp_cambio *e, int ne, bp_frente *b) {
+    int i = 0, j = 0, n = 0;
+    while (i < na || j < ne) {
+        float x = j == ne || (i < na && a[i].x < e[j].x) ? a[i].x : e[j].x;
+        int d = 0;
+        if (i < na && a[i].x == x) d = a[i++].d;
+        while (j < ne && e[j].x == x) d += e[j++].d;
+        if (d) b[n++] = (bp_frente){x, d};
+    }
+    return n;
+}
+
+/* Cada intervalo horizontal continúa hacia abajo mientras no cambien sus
+ * extremos. prev y sig son índices en salida, en orden creciente de x.
+ * Si la descomposición cuesta demasiado volvemos al lote original intacto. */
+static bp_dev_rect *bp_union_cajas(const bp_rect_batch *rb, int *cuenta) {
+    int n = rb->len, cap = n;
+    if (n > (int)((16u << 20) / (4 * sizeof(bp_cambio) + 4 * sizeof(bp_frente) + 2 * sizeof(int)))) return NULL;
+    if (bp_bandas_separadas(rb, false) || bp_bandas_separadas(rb, true)) return NULL;
+    bp_dev_rect *salida = malloc((size_t)n * sizeof(*salida));
+    bp_cambio *ev = malloc(4 * (size_t)n * sizeof(*ev));
+    bp_frente *bordes = malloc(4 * (size_t)n * sizeof(*bordes));
+    int *v = malloc(2 * (size_t)n * sizeof(*v));
+    bool solape = false;
+    if (!salida || !ev || !bordes || !v) goto fallo;
+    int ne = 0;
+    for (int i = 0; i < n; i++) {
+        bp_dev_rect c;
+        bp_rect_batch_get(rb, i, &c.x0, &c.y0, &c.x1, &c.y1);
+        if (c.x1 <= c.x0 || c.y1 <= c.y0) continue;
+        ev[ne++] = (bp_cambio){c.x0, c.y0, 1};
+        ev[ne++] = (bp_cambio){c.x1, c.y0, -1};
+        ev[ne++] = (bp_cambio){c.x0, c.y1, -1};
+        ev[ne++] = (bp_cambio){c.x1, c.y1, 1};
+    }
+    qsort(ev, (size_t)ne, sizeof(*ev), bp_orden_cambio);
+    bp_frente *a = bordes, *b = bordes + 2 * n;
+    int *prev = v, *sig = v + n;
+    int na = 0, np = 0, ns = 0;
+    int64_t visitas = 0;
+    for (int i = 0; i < ne;) {
+        int k = i;
+        float y = ev[i].y;
+        do i++; while (i < ne && ev[i].y == y);
+        if (i == ne) break;
+        visitas += na + (i - k);
+        if (visitas > BP_RUTA_MAX_PUNTOS) goto fallo;
+        na = bp_actualizar_frente(a, na, ev + k, i - k, b);
+        bp_frente *f = a;
+        a = b;
+        b = f;
+        float z = ev[i].y, x = 0.0f;
+        int vueltas = 0, p = 0, m = 0;
+        bool dentro = false;
+        for (int t = 0; t < na; t++) {
+            vueltas += a[t].d;
+            if (vueltas > 1) solape = true;
+            bool sigue = vueltas != 0;
+            if (dentro == sigue) continue;
+            dentro = sigue;
+            if (sigue) {
+                x = a[t].x;
+                continue;
+            }
+            float u = a[t].x;
+            while (p < np && salida[prev[p]].x0 < x) p++;
+            if (p < np && salida[prev[p]].x0 == x && salida[prev[p]].x1 == u) {
+                salida[prev[p]].y1 = z;
+                sig[m++] = prev[p++];
+            } else {
+                if (ns == cap) {
+                    const int max = (int)((16u << 20) / sizeof(*salida));
+                    if (cap >= max) goto fallo;
+                    cap = cap < max / 2 ? 2 * cap : max;
+                    bp_dev_rect *q = realloc(salida, (size_t)cap * sizeof(*q));
+                    if (!q) goto fallo;
+                    salida = q;
+                }
+                salida[ns] = (bp_dev_rect){x, y, u, z};
+                sig[m++] = ns++;
+            }
+        }
+        int *ant = prev;
+        prev = sig;
+        sig = ant;
+        np = m;
+    }
+    if (!solape) goto fallo;
+    *cuenta = ns;
+    goto fin;
+fallo:
+    free(salida);
+    salida = NULL;
+fin:
+    free(v);
+    free(bordes);
+    free(ev);
+    return salida;
+}
+
+/* f y F, solo para lotes de un mismo sentido y sin recorte pendiente.
+ * Los consumidores copian el lote si el dibujo queda aplazado. */
+static bool bp_rellenar_cajas(const bp_rect_batch *rb, const bp_gstate *gs, bp_surface *surf, int nt, int depth) {
+    bp_rect_batch lote;
+    bp_dev_rect *piezas = NULL;
+    int n;
+    if (rb->len > 1 && (piezas = bp_union_cajas(rb, &n)) != NULL) {
+        lote = *rb;
+        lote.use_f32 = true;
+        lote.rects = piezas;
+        lote.len = n;
+        rb = &lote;
+    }
+    bool ok;
+#ifdef KRIPTA_K42
+    if (nt) ok = bp_c1_rects(rb, gs) || bp_k42_paint_fill(rb, gs, surf, nt, depth);
+    else ok = bp_rect_batch_paint_fill(rb, gs, surf);
+#else
+    (void)nt;
+    (void)depth;
+    ok = bp_rect_batch_paint_fill(rb, gs, surf);
+#endif
+    if (piezas) free(piezas);
+    return ok;
+}

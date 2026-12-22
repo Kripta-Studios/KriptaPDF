@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* Prueba de los rellenos con muchísimos contornos (Kripta Studios). Todos los paths, salvo los pequeños del punto 4,
+/* Prueba de los rellenos con muchísimos contornos (Kripta Studios). Todos los paths, salvo los pequeños de 4 y 5,
  * pasan del umbral de coste de kripta_relleno_rejilla.inc: con LADO px de alto, la media de aristas activas por fila
  * pasa de 8192.
  *
@@ -23,6 +23,7 @@
  *     - tiras inclinadas de 1,3 veces su paso, que se solapan un poco sin lados comunes: macizo (como capas, 73 %);
  *     - la misma tira fina repetida: lo que cubre una (como capas, opaca);
  *     - un abanico de agujas que ocupan 0,7 de su paso, sin tocarse: 70 % (como capas, 50 %).
+ * 5. Tiras paralelas a los ejes repetidas y parcialmente superpuestas.
  * Sale con 0 si todo va bien. */
 #include <math.h>
 
@@ -205,7 +206,38 @@ static void ordenados(int n) {
     }
 }
 
+/* Mismo alcance en un eje. Las copias no contiguas y el solape parcial
+ * deben dar el mismo gris que una tira de la anchura de la unión. */
+static void tiras_de_ejes(void) {
+    texto t = {0};
+    poner(&t, "0 g 2 3 60 .5 re 2 8 60 .375 re 2 3 60 .5 re 2 8.25 60 .25 re f\n");
+    poner(&t, "4 12 m 4.5 12 l 4.5 62 l 4 62 l h 4 12 m 4.5 12 l 4.5 62 l 4 62 l h F\n");
+    poner(&t, "7 12 .5 50 re 7 12 .5 50 re f*\n");
+    poner(&t, "11 12 .5 50 re 11.5 12 -.5 50 re f\n");
+    poner(&t, "15 12 .5 50 re 12 16 24 .5 re 15 14 .5 12 re f\n");
+    pdf p = pdf_de(&t, LADO);
+    uint8_t a[LADO * LADO * 4], b[LADO * LADO * 4];
+    pintar(&p, 1, a);
+    pintar(&p, 8, b);
+    COMPROBAR(memcmp(a, b, sizeof(a)) == 0, "las tiras de ejes cambian al repartir las filas");
+    for (int y = 0; y < LADO; y++) {
+        for (int x = 0; x < LADO; x++) {
+            bool cubre = ((y == 3 || y == 8) && x >= 2 && x < 62) || (x == 4 && y >= 12 && y < 62);
+            cubre = cubre || (x == 15 && y >= 12 && y < 62) || (y == 16 && x >= 12 && x < 36);
+            int gris = a[4 * ((LADO - 1 - y) * LADO + x)];
+            if (x == 15 && y == 16) {
+                COMPROBAR(gris == 64, "tiras cruzadas: gris %d en vez de 64", gris);
+                continue;
+            }
+            COMPROBAR(cubre ? (gris == 127 || gris == 128) : gris == 255, "tiras (%d, %d): gris %d", x, y, gris);
+        }
+    }
+    free(t.b);
+    pdf_liberar(&p);
+}
+
 int main(void) {
+    tiras_de_ejes();
     ordenados(MUCHOS);
     ordenados(POCOS);
     pdf sep = pdf_agujas(SEPARADO), uni = pdf_agujas(UNIDO), gir = pdf_agujas(GIRADO);
