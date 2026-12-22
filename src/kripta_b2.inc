@@ -71,7 +71,7 @@ static void bp_b2_dentro(const bp_pat_job *j, int y0, int y1, int *ax0, int *ax1
  * hilo que lo necesita (estado 0 -> 1 con CAS); los que lo necesitan mientras tanto esperan a que ese
  * hilo, que está calculando, lo marque hecho. Así el periodo se reparte entre los hilos que pintan,
  * sin un reparto aparte. */
-#define BP_B2_TROZO 8
+#define BP_B2_TROZO 2
 
 typedef struct bp_b2_per bp_b2_per;
 struct bp_b2_per {

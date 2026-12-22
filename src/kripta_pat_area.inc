@@ -27,7 +27,7 @@
 #define BP_PA_TRABAJO 256       /* celdas, cortes y hojas por píxel */
 #define BP_PA_MAX_OPS 200       /* figuras de una celda */
 #define BP_PA_MAX_REJILLA 4096  /* rectángulos elementales de la partición */
-#define BP_PA_KD_PROF 12        /* profundidad del árbol de cortes */
+#define BP_PA_KD_PROF 48        /* profundidad del árbol de cortes */
 
 /* Nodo del árbol de cortes de una celda. Interno (eje 0: corte en x; 1: en y): bajo y alto son los índices de
  * las dos mitades. Hoja (eje -1): lo que se ve (un color o el patrón hijo). pm (color premultiplicado) y a
@@ -36,6 +36,7 @@ struct bp_pa_kd {
     double corte;
     int eje;
     int bajo, alto;
+    int nodos;          /* nodos del subárbol, con él */
     float pm[3];
     float a;
     const bp_pat_node *hijo;
@@ -86,6 +87,7 @@ static int bp_pa_kd_hacer(bp_pa_arbol *A, int i0, int i1, int j0, int j1, int pr
     if (uno) {
         nd->eje = -1;
         if (d0 >= 0 && A->node->ops[d0].kind == BP_PAT_OP_RECT_PAT) nd->hijo = A->node->ops[d0].child;
+        nd->nodos = 1;
         return k;
     }
     if (prof >= BP_PA_KD_PROF) return -1;
@@ -121,6 +123,7 @@ static int bp_pa_kd_hacer(bp_pa_arbol *A, int i0, int i1, int j0, int j1, int pr
     if (alto < 0) return -1;
     A->kd[k].bajo = bajo;
     A->kd[k].alto = alto;
+    A->kd[k].nodos = 1 + A->kd[bajo].nodos + A->kd[alto].nodos;
     return k;
 }
 
@@ -251,7 +254,9 @@ static inline void bp_pa_sumar(bp_pa_acum *ac, const float *pm, float a, double 
 
 /* ¿La celda de p, con D (del espacio de p al dispositivo), vale ya su media? */
 static inline bool bp_pa_menuda(const bp_pat_node *p, const double D[4]) {
-    return p->xstep * hypot(D[0], D[2]) <= BP_PA_CELDA && p->ystep * hypot(D[1], D[3]) <= BP_PA_CELDA;
+    const double t2 = BP_PA_CELDA * BP_PA_CELDA;
+    return p->xstep * p->xstep * (D[0] * D[0] + D[2] * D[2]) <= t2 &&
+           p->ystep * p->ystep * (D[1] * D[1] + D[3] * D[3]) <= t2;
 }
 
 static void bp_pa_nodo(const bp_pat_node *p, const bp_pa_pol *q, const double D[4], int prof, bp_pa_acum *ac);
@@ -260,7 +265,7 @@ static void bp_pa_nodo(const bp_pat_node *p, const bp_pa_pol *q, const double D[
  * llama, que no la vuelve a usar: aquí se parte y, en una hoja con patrón hijo, se lleva a su espacio. */
 static void bp_pa_kd(const bp_pat_node *p, int k, bp_pa_pol *q, const double D[4], double jac, int prof,
                      bp_pa_acum *ac) {
-    bp_pa_pol buf[2];
+    bp_pa_pol buf[3];
     double c[4];
     bp_pa_caja(q, c);
     const struct bp_pa_kd *nd = &p->pa[k];
@@ -272,21 +277,26 @@ static void bp_pa_kd(const bp_pat_node *p, int k, bp_pa_pol *q, const double D[4
             bp_pa_sumar(ac, nd->pm, nd->a, fabs(bp_pa_area(q)) * jac);
             return;
         }
-        /* lo y hi en los dos búferes que no son q */
-        bp_pa_pol *lo = q == &buf[0] ? &buf[1] : &buf[0];
-        bp_pa_pol *hi = q == &buf[0] || q == &buf[1] ? q : &buf[1];
-        bp_pa_pol tmp;
-        if (hi == q) {
-            bp_pa_partir(q, e == 1, nd->corte, lo, &tmp);
-            bp_pa_copiar(hi, &tmp, 0.0, 0.0);
+        /* lo y hi en los búferes que no son q (q puede ser del que llama) */
+        const int iq = q == &buf[0] ? 0 : q == &buf[1] ? 1 : q == &buf[2] ? 2 : -1;
+        bp_pa_pol *lo = &buf[iq == 0 ? 1 : 0];
+        bp_pa_pol *hi = &buf[iq == 2 ? 1 : 2];
+        bp_pa_partir(q, e == 1, nd->corte, lo, hi);
+        /* La llamada recursiva va al subárbol más pequeño y el bucle sigue por el otro: la pila crece a lo sumo
+         * log2(nodos), sea cual sea la profundidad del árbol. */
+        if (p->pa[nd->bajo].nodos <= p->pa[nd->alto].nodos) {
+            if (lo->n >= 3) bp_pa_kd(p, nd->bajo, lo, D, jac, prof, ac);
+            if (hi->n < 3) return;
+            q = hi;
+            c[e] = nd->corte;
+            nd = &p->pa[nd->alto];
         } else {
-            bp_pa_partir(q, e == 1, nd->corte, lo, hi);
+            if (hi->n >= 3) bp_pa_kd(p, nd->alto, hi, D, jac, prof, ac);
+            if (lo->n < 3) return;
+            q = lo;
+            c[e + 2] = nd->corte;
+            nd = &p->pa[nd->bajo];
         }
-        if (lo->n >= 3) bp_pa_kd(p, nd->bajo, lo, D, jac, prof, ac);
-        if (hi->n < 3) return;
-        q = hi;
-        c[e] = nd->corte;
-        nd = &p->pa[nd->alto];
     }
     ac->trabajo++;
     if (!nd->hijo && nd->a <= 0.0f) return;
