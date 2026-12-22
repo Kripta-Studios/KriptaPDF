@@ -110,11 +110,26 @@ static bool f1_int_lit(const ps_ast_node *x, int lo, int hi, int *v) {
     return true;
 }
 
-static bool f1_sim(const ps_ast_node *it, int n, int *h, int *low, int *high) {
+static bool f1_sim(const ps_ast_node *it, int n, int *h, int *low, int *high, int depth) {
+    if (depth > 32) return false;
     for (int i = 0; i < n; i++) {
         const ps_ast_node *x = &it[i];
         if (x->kind == PS_AST_NUM || x->kind == PS_AST_BOOL) {
             (*h)++;
+        } else if (x->kind == PS_AST_PROC) {
+            /* {t} if o {t} {f} ifelse: saca la condición; las dos ramas tienen que acabar a la misma altura */
+            bool si = i + 1 < n && it[i + 1].kind == PS_AST_OP && it[i + 1].u.op == PS_OP_IF;
+            bool sino = !si && i + 2 < n && it[i + 1].kind == PS_AST_PROC && it[i + 2].kind == PS_AST_OP &&
+                        it[i + 2].u.op == PS_OP_IFELSE;
+            if (!si && !sino) return false;
+            if (*h - 1 < *low) *low = *h - 1;
+            (*h)--;
+            int ht = *h, hf = *h;
+            if (!f1_sim(x->u.proc.items, x->u.proc.len, &ht, low, high, depth + 1)) return false;
+            if (sino && !f1_sim(it[i + 1].u.proc.items, it[i + 1].u.proc.len, &hf, low, high, depth + 1)) return false;
+            if (ht != hf) return false;
+            *h = ht;
+            i += si ? 1 : 2;
         } else if (x->kind == PS_AST_OP) {
             int need = 0, d = 0, k = 0, k2 = 0;
             switch (x->u.op) {
@@ -219,45 +234,100 @@ static bool f1_guardas_resumen(const sym_dag *dag, if_summary *sum) {
     return !mal;
 }
 
-/* Resumen estricto de un bloque: condición [cs,ce) y cuerpo items[p]. Primero con las reescrituras con guarda
- * (así las formas equivalentes de un mismo paso dan la misma clase) y, si no se pueden vigilar, sin ellas. */
-static bool f1_summarize(sym_dag *dag, const ps_ast_node *items, int cs, int ce, int p,
-                         if_summary *sum, int *low, int *high) {
+/* Resumen de un trozo de programa [items, items + len) que acaba en if o ifelse, por su efecto y no por cómo está
+ * escrito: se ejecuta simbólicamente entero (DAG estricto, con DAG_SELECT para los if/ifelse) y es un bloque si deja
+ * la pila a la misma altura y cada hueco que cambia es select(c, x, hueco) con la misma condición c (o todos
+ * select(c, hueco, x), y entonces la condición es not c, con c booleana). Así {A} if, {A} {} ifelse, c not {} {A}
+ * ifelse o {A true {B} if} if dan el mismo bloque. Devuelve 1 si es un bloque, 2 si no cambia ningún hueco (un
+ * trozo neutro, como true {} if) y 0 si no es ni lo uno ni lo otro. */
+static int f1_resumen_tramo(sym_dag *dag, const ps_ast_node *items, int len, if_summary *out) {
+    sym_state st;
+    sym_init(&st, dag, 8);
+    if (!sym_exec_items(&st, items, len, 0) || st.sp != st.base_depth) return 0;
+    int cond = -1, K = 0;
+    bool neg = false;
+    for (int j = 0; j < st.base_depth; j++) {
+        int x = st.stk[st.sp - 1 - j], h = dag_slot(dag, j);
+        if (x == h) continue;
+        const dag_node *n = &dag->nodes[x];
+        if (n->op != DAG_SELECT || j >= BP_PS_SLOT_MAX || (n->b != h && n->c != h)) return 0;
+        bool ng = n->b == h;
+        if (cond < 0) {
+            cond = n->a;
+            neg = ng;
+        } else if (cond != n->a || neg != ng) {
+            return 0;
+        }
+        K = j + 1;
+    }
+    if (cond < 0) return 2;
+    for (int j = 0; j < K; j++) {
+        int x = st.stk[st.sp - 1 - j], h = dag_slot(dag, j);
+        out->out_exprs[j] = (x == h) ? h : neg ? dag->nodes[x].c : dag->nodes[x].b;
+        if (dag->nodes[out->out_exprs[j]].tiene_sel) return 0;
+    }
+    if (neg) {
+        if (!dag->nodes[cond].is_bool) return 0;
+        cond = dag_make_unary(dag, DAG_LNOT, cond);
+        if (cond < 0) return 0;
+    }
+    if (dag->nodes[cond].tiene_sel) return 0;
+    out->cond_expr = cond;
+    out->K = K;
+    out->n_nan = 0;
+    out->cero_slots = 0;
+    int max_slot = K;
+    if ((int)dag->nodes[cond].max_slot > max_slot) max_slot = dag->nodes[cond].max_slot;
+    for (int j = 0; j < K; j++) {
+        if ((int)dag->nodes[out->out_exprs[j]].max_slot > max_slot) max_slot = dag->nodes[out->out_exprs[j]].max_slot;
+    }
+    if (max_slot > BP_PS_SLOT_MAX) return 0;
+    out->max_slot_read = max_slot;
+    uint64_t fp = hash_mix64((uint64_t)K * 0x9e3779b97f4a7c15ULL ^ (uint64_t)(uint32_t)cond);
+    for (int j = 0; j < K; j++) fp = hash_mix64(fp ^ (uint64_t)(uint32_t)out->out_exprs[j]);
+    out->fingerprint = fp;
+    return 1;
+}
+
+/* Resumen estricto del trozo [cs,e). Primero con las reescrituras con guarda (así las formas equivalentes de un
+ * mismo paso dan la misma clase) y, si no se pueden vigilar, sin ellas. 1 bloque, 2 neutro, 0 ninguno. */
+static int f1_summarize(sym_dag *dag, const ps_ast_node *items, int cs, int e, if_summary *sum, int *low, int *high) {
+    int r = 0;
     for (int intento = 0; intento < 2; intento++) {
         dag->f1_strict = true;
+        dag->f1_sel = true;
         dag->f1_bad = false;
         dag->f1_guardas = intento == 0;
         dag->f1_n_nan = dag->f1_n_cero = 0;
-        if (!try_summarize_if(dag, items + cs, ce - cs, items[p].u.proc.items, items[p].u.proc.len, sum)) return false;
-        if (dag->f1_bad) return false;
-        if (f1_guardas_resumen(dag, sum)) break;
-        if (intento == 1) return false;
+        r = f1_resumen_tramo(dag, items + cs, e - cs, sum);
+        if (r == 0 || dag->f1_bad) return 0;
+        if (r == 2 || f1_guardas_resumen(dag, sum)) break;
+        if (intento == 1) return 0;
     }
     int h = 0, lo = 0, hi = 0;
-    if (!f1_sim(items + cs, ce - cs, &h, &lo, &hi) || h != 1) return false;
-    if (h - 1 < lo) lo = h - 1;
-    h = 0;
-    if (!f1_sim(items[p].u.proc.items, items[p].u.proc.len, &h, &lo, &hi) || h != 0) return false;
-    if (sum->max_slot_read > BP_PS_SLOT_MAX || sum->K > BP_PS_SLOT_MAX) return false;
+    if (!f1_sim(items + cs, e - cs, &h, &lo, &hi, 0) || h != 0) return 0;
+    if (r == 1 && (sum->max_slot_read > BP_PS_SLOT_MAX || sum->K > BP_PS_SLOT_MAX)) return 0;
     *low = lo;
     *high = hi;
-    return true;
+    return r;
 }
 
 /* ---- Bloques de una lista de items, con su clase ---- */
 
+/* Trozo que acaba en if o ifelse: prefijo plano [s,cs) y bloque [cs,e), con el procedimiento del if o el primero
+ * del ifelse en p; otro: [s,e) con p = -1. */
 typedef struct f1_piece {
-    int s, cs, p, e;    /* unidad: prefijo plano [s,cs), condición [cs,p), cuerpo items[p], fin e = p+2; otra: [s,e) con p = -1 */
-    int cls;            /* clase del bloque o -1 */
+    int s, cs, p, e;
+    int cls;            /* clase del bloque, -1 o F1_NEUTRO */
     int low, high;
 } f1_piece;
 
+#define F1_NEUTRO (-2)  /* trozo que no cambia la pila (ver f1_resumen_tramo) */
+
 typedef struct f1_memo {
     uint64_t h;
-    const ps_ast_node *c;
+    const ps_ast_node *c;   /* el trozo [s,e) */
     int clen;
-    const ps_ast_node *b;
-    int blen;
     int split;          /* desde p hacia atrás: cs = p - split */
     int cls, low, high;
     bool used;
@@ -322,15 +392,13 @@ static void f1_classify(f1_cc *cc, const ps_ast_node *items, f1_piece *pc) {
     pc->cls = -1;
     pc->cs = pc->s;
     const ps_ast_node *c = items + pc->s;
-    int clen = pc->p - pc->s;
-    const ps_ast_node *b = items[pc->p].u.proc.items;
-    int blen = items[pc->p].u.proc.len;
-    uint64_t h = ast_slice_hash(c, clen) ^ (ast_slice_hash(b, blen) * 0xbf58476d1ce4e5b9ULL);
+    int clen = pc->e - pc->s, pre = pc->p - pc->s;
+    uint64_t h = ast_slice_hash(c, clen);
     if ((cc->memo_n + 1) * 2 > cc->memo_cap && !f1_memo_grow(cc)) return;
     int k = (int)(h & (uint64_t)(cc->memo_cap - 1));
     while (cc->memo[k].used) {
         f1_memo *m = &cc->memo[k];
-        if (m->h == h && ast_slice_eq(m->c, m->clen, c, clen) && ast_slice_eq(m->b, m->blen, b, blen)) {
+        if (m->h == h && ast_slice_eq(m->c, m->clen, c, clen)) {
             pc->cls = m->cls;
             pc->cs = pc->p - m->split;
             pc->low = m->low;
@@ -339,21 +407,22 @@ static void f1_classify(f1_cc *cc, const ps_ast_node *items, f1_piece *pc) {
         }
         k = (k + 1) & (cc->memo_cap - 1);
     }
-    f1_memo nm = {h, c, clen, b, blen, 0, -1, 0, 0, true};
+    f1_memo nm = {h, c, clen, 0, -1, 0, 0, true};
     if_summary sum;
     int lo = 0, hi = 0;
     int dl = 0;
-    bool est = estimate_straight_delta(c, clen, &dl);
-    if (clen > 0 && (!est || dl == 1) && f1_summarize(&cc->dag, items, pc->s, pc->p, pc->p, &sum, &lo, &hi)) {
-        nm.split = clen;
-        nm.cls = f1_class_of(cc, &sum);
-    } else if (clen > 1 && est && dl != 1) {
-        /* Prefijo con preparación: la condición es el sufijo más corto que da un bloque. */
-        int cmin = (clen > F1_SPLIT_MAX) ? pc->p - F1_SPLIT_MAX : pc->s + 1;
+    bool est = estimate_straight_delta(c, pre, &dl);
+    int r = (!est || dl == 1) ? f1_summarize(&cc->dag, items, pc->s, pc->e, &sum, &lo, &hi) : 0;
+    if (r != 0) {
+        nm.split = pre;
+        nm.cls = (r == 1) ? f1_class_of(cc, &sum) : F1_NEUTRO;
+    } else if (pre > 1 && est && dl != 1) {
+        /* Prefijo con preparación: el bloque es el sufijo más corto que lo es. */
+        int cmin = (pre > F1_SPLIT_MAX) ? pc->p - F1_SPLIT_MAX : pc->s + 1;
         for (int cs = pc->p - 1; cs >= cmin; cs--) {
             int d2 = 0;
             if (!estimate_straight_delta(items + cs, pc->p - cs, &d2) || d2 != 1) continue;
-            if (f1_summarize(&cc->dag, items, cs, pc->p, pc->p, &sum, &lo, &hi)) {
+            if (f1_summarize(&cc->dag, items, cs, pc->e, &sum, &lo, &hi) == 1) {
                 nm.split = pc->p - cs;
                 nm.cls = f1_class_of(cc, &sum);
                 break;
@@ -365,7 +434,7 @@ static void f1_classify(f1_cc *cc, const ps_ast_node *items, f1_piece *pc) {
     cc->memo[k] = nm;
     cc->memo_n++;
     pc->cls = nm.cls;
-    pc->cs = (nm.cls >= 0) ? pc->p - nm.split : pc->s;
+    pc->cs = (nm.cls >= 0 || nm.cls == F1_NEUTRO) ? pc->p - nm.split : pc->s;
     pc->low = lo;
     pc->high = hi;
 }
@@ -641,19 +710,19 @@ static bp_ps_prog *f1_compile(const ps_ast_node *root) {
     for (int i = 0; i < len;) {
         int j = i;
         while (j < len && is_straight_line_item(&items[j])) j++;
-        if (j + 1 < len && items[j].kind == PS_AST_PROC && items[j + 1].kind == PS_AST_OP &&
-            items[j + 1].u.op == PS_OP_IF) {
-            pcs[np++] = (f1_piece){i, i, j, j + 2, -1, 0, 0};
-            i = j + 2;
+        int e = -1;
+        if (j + 1 < len && items[j].kind == PS_AST_PROC && items[j + 1].kind == PS_AST_OP && items[j + 1].u.op == PS_OP_IF) {
+            e = j + 2;
+        } else if (j + 2 < len && items[j].kind == PS_AST_PROC && items[j + 1].kind == PS_AST_PROC &&
+                   items[j + 2].kind == PS_AST_OP && items[j + 2].u.op == PS_OP_IFELSE) {
+            e = j + 3;
+        }
+        if (e >= 0) {
+            pcs[np++] = (f1_piece){i, i, j, e, -1, 0, 0};
+            i = e;
             continue;
         }
-        int e = j;
-        if (j + 2 < len && items[j].kind == PS_AST_PROC && items[j + 1].kind == PS_AST_PROC &&
-            items[j + 2].kind == PS_AST_OP && items[j + 2].u.op == PS_OP_IFELSE) {
-            e = j + 3;
-        } else if (j < len) {
-            e = j + 1;   /* procedimiento suelto u operador if/ifelse sin procedimientos: lo decide f1_plain */
-        }
+        e = (j < len) ? j + 1 : j;   /* procedimiento suelto u operador if/ifelse sin procedimientos: lo decide f1_plain */
         pcs[np++] = (f1_piece){i, i, -1, e, -1, 0, 0};
         i = e;
     }
@@ -665,10 +734,26 @@ static bp_ps_prog *f1_compile(const ps_ast_node *root) {
     for (int k = 0; k < np; k++) {
         if (pcs[k].p >= 0) f1_classify(&cc, items, &pcs[k]);
     }
+    /* Un trozo neutro (true {} if, false {pop} if...) va con el siguiente: el resumen de los dos es el del siguiente. */
+    int nq = 0;
+    for (int k = 0; k < np; k++) {
+        f1_piece pc = pcs[k];
+        while (pc.cls == F1_NEUTRO && k + 1 < np && pcs[k + 1].p >= 0) {
+            f1_piece m = {pc.s, pc.s, pcs[k + 1].p, pcs[k + 1].e, -1, 0, 0};
+            f1_classify(&cc, items, &m);
+            if (m.cls == -1) break;
+            pc = m;
+            k++;
+        }
+        if (pc.cls == F1_NEUTRO) pc.cls = -1;
+        pcs[nq++] = pc;
+    }
+    np = nq;
 
     /* Tramos: el de más bloques en cada punto (periodo menor si empatan). */
     int *seq_P = (int *)calloc((size_t)np + 1, sizeof(int));
     int *seq_n = (int *)calloc((size_t)np + 1, sizeof(int));
+    uint8_t *en_tramo = (uint8_t *)calloc((size_t)np + 1, 1);
     bool any2 = false;
     for (int k = 0; seq_P && seq_n && k < np;) {
         if (pcs[k].p < 0 || pcs[k].cls < 0) { k++; continue; }
@@ -691,7 +776,7 @@ static bp_ps_prog *f1_compile(const ps_ast_node *root) {
     }
 
     bp_ps_prog *prog = NULL;
-    bool ok = any2;
+    bool ok = any2 && en_tramo;
     if (ok) {
         prog = (bp_ps_prog *)calloc(1, sizeof(bp_ps_prog));
         ok = prog != NULL;
@@ -713,7 +798,7 @@ static bp_ps_prog *f1_compile(const ps_ast_node *root) {
                 if (pcs[k + q].low < lo) lo = pcs[k + q].low;
                 if (pcs[k + q].high > hi) hi = pcs[k + q].high;
             }
-            for (int q = pc->s; ok && q < pc->cs; q++) ok = emit_straight_item(prog, &items[q]);
+            ok = f1_plain(prog, items + pc->s, pc->cs - pc->s, 0);
             int idx = ok ? f1_build_seq(&cc, prog, cl, P, (uint64_t)(n / P), lo, hi) : -1;
             int *vpc = NULL;
             if (idx >= 0) {
@@ -728,11 +813,18 @@ static bp_ps_prog *f1_compile(const ps_ast_node *root) {
             if (vpc) vpc[n / P] = prog->code_len;
             if (idx >= 0) prog->f1_seqs[idx].vpc = vpc;
             if (ok && idx >= 0) prog->f1_seqs[idx].skip = prog->code_len;
+            for (int q = 0; idx >= 0 && q < n; q++) en_tramo[k + q] = 1;
             k += n;
             continue;
         }
         ok = f1_plain(prog, items + pc->s, pc->e - pc->s, 0);
         k++;
+    }
+    if (prog) {
+        for (int k = 0; k < np; k++) {
+            prog->f1_bloques += pcs[k].p >= 0;
+            prog->f1_plano += pcs[k].p >= 0 && !en_tramo[k];
+        }
     }
     bool has2 = false;
     for (int i = 0; prog && i < prog->f1_n; i++) if (prog->f1_seqs[i].P >= R2_PMIN) has2 = true;
@@ -742,6 +834,7 @@ static bp_ps_prog *f1_compile(const ps_ast_node *root) {
     }
     free(seq_P);
     free(seq_n);
+    free(en_tramo);
     free(pcs);
     free(cc.cls);
     free(cc.memo);
