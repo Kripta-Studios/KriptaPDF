@@ -1,15 +1,12 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* P6: reparto por trozos con contador atómico sobre el grupo de hilos persistente de V4P
- * (Kripta Studios, 2026-12-18). Obra derivada de Kret-PDF-Engine
- * v0.1.0 (no0bie). Lo incluye src/bp_rast.c, solo con KRIPTA_P6; la declaración
- * está en src/kripta_p.h.
+ * (Kripta Studios, 2026-12-18). Obra derivada de Kret-PDF-Engine v0.1.0 (no0bie). Lo incluye
+ * src/bp_rast.c, solo con KRIPTA_P6; la declaración está en src/kripta_p.h.
  *
  * Exactitud: cada trozo se ejecuta una sola vez y por una sola llamada a fn; qué hilo lo hace y
  * en qué orden no está fijado, igual que en K0 (que ya ejecuta sus bandas concurrentes y, si
  * falla pthread_create, en línea). Los sitios solo reparten trabajo cuyas escrituras son
- * disjuntas entre trozos (filas o píxeles distintos) y cuyos valores no dependen del trozo.
- *
- * Las nt tareas de bp_v4_lanzar reciben el mismo trabajo y toman trozos del mismo contador. */
+ * disjuntas entre trozos (filas o píxeles distintos) y cuyos valores no dependen del trozo. */
 #ifndef KRIPTA_P_HILOS_INC
 #define KRIPTA_P_HILOS_INC
 
@@ -51,9 +48,7 @@ void bp_p_repartir(bp_p_trozo_fn fn, void *ctx, int m, int nt) {
         bp_p_correr(&j);
         return;
     }
-    /* Grupo persistente de V4P: las nt tareas reciben el mismo trabajo (tam = 0) y toman trozos del mismo
-     * contador atómico: cada trozo una sola vez, como arriba. Si el grupo está ocupado (llamada anidada u otro
-     * hilo), bp_v4_lanzar hace la ruta de K0 (un hilo por tarea). */
+    /* tam = 0: las nt tareas reciben el mismo trabajo y toman trozos del mismo contador. */
     bp_v4_lanzar(bp_p_hilo_llamada, &j, 0, nt);
 }
 

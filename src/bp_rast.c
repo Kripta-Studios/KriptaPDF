@@ -14,15 +14,14 @@
 
 #include "bp_internal.h"
 #if defined(KRIPTA_P6)
-#include "kripta_p.h" /* P6 */
+#include "kripta_p.h"
 #endif
 #if defined(KRIPTA_V4P)
 /* V4P (Kripta Studios, 2026-12-18): grupo de hilos persistente. */
 #include "kripta_v4_pool.inc"
 #endif
-
 #if defined(KRIPTA_P6)
-#include "kripta_p_hilos.inc" /* P6 */
+#include "kripta_p_hilos.inc"
 #endif
 
 /* ============================================================================
@@ -30,7 +29,7 @@
  * ============================================================================ */
 
 /* Capacidad para extra puntos más; false si no hay memoria o la ruta pasaría de BP_RUTA_MAX_PUNTOS. Las cuentas van
- * en 64 bits: con int, una ruta de más de ~1 700 M de puntos desbordaba la capacidad siguiente. */
+ * en 64 bits: con int, la capacidad siguiente de una ruta de más de ~1 700 M de puntos se desborda. */
 bool bp_path_grow_pts(bp_path *p, int extra) {
     int64_t need = (int64_t)p->pt_len + extra;
     if (need <= p->pt_cap) return true;
@@ -308,9 +307,8 @@ static void cubica_vista_fin(cubica_vista *g, bp_pt *d, int *m, double dx, doubl
  * M = max(|P0 − 2P1 + P2|, |P1 − 2P2 + P3|), en cualquier cúbica (bucles y cúspides incluidos). Con
  * n = ceil(sqrt(0,75 M / flatness)) el error no pasa de `flatness` (unidades de la ruta). Si P1 y P2 ya están a no
  * más de `flatness` de la cuerda (cubica_plana), un solo tramo: así una Bézier recta es exactamente `x3 y3 l` (A2 lo
- * da por hecho). Tope de BP_CUBICA_MAX_TRAMOS, como la antigua profundidad 10; por encima, el error crece
- * como M / n² (curvas de cientos de miles de píxeles, casi siempre fuera de la página). Con coordenadas no finitas,
- * un tramo hasta P3.
+ * da por hecho). Tope de BP_CUBICA_MAX_TRAMOS; por encima, el error crece como M / n² (curvas de cientos de miles
+ * de píxeles, casi siempre fuera de la página). Con coordenadas no finitas, un tramo hasta P3.
  *
  * Vértices interiores. La poligonal inscrita queda toda del lado cóncavo y pierde área de forma sistemática. Cada
  * vértice interior se mueve a B(t) − h²/12 · B''(t) (h = 1/n): con B'' casi constante en un tramo, el área entre la
@@ -1151,7 +1149,7 @@ static int bp_tex_muestras(double r) {
 /* Con m de destino a textura: el lado de la huella de un píxel en cada eje del destino es |m·(1,0)| y |m·(0,1)|.
  * Cada nivel de la pirámide promedia 2 × 2 texels y su bilineal ensancha el filtro un texel del nivel: solo se sube
  * de nivel mientras la huella mide 4 texels o más, y queda entre 2 y 4 (de 2 a 4 muestras por eje). Solo dentro de
- * una textura sobremuestreada (dst->muestras > 1): sobre la página, la muestra única de siempre, que no suma otro
+ * una textura sobremuestreada (dst->muestras > 1): sobre la página, la muestra única, que no suma otro
  * filtro al de la textura. En un grupo que se va a promediar (más de 2 muestras por píxel, bp_componer_media) también
  * basta la única mientras la huella mide menos de 2 texels: la media de sus muestras ya cubre los texels de en medio. */
 static bp_reduccion bp_tex_reduccion(const bp_surface *dst, const bp_surface *src, bp_mat m) {
@@ -1339,39 +1337,39 @@ static inline void comp_affine_row_spec(bp_surface *dst, const bp_surface *src,
                 pb = BP_SP4F((float)u00[2], w00, (float)u10[2], w10, (float)u01[2], w01, (float)u11[2], w11) * inv255;
                 pa = BP_SP4F((float)u00[3], w00, (float)u10[3], w10, (float)u01[3], w01, (float)u11[3], w11) * inv255;
             } else {
-            const float *p00 = src_rgba + ((size_t)iy0 * (size_t)sw + (size_t)ix0) * 4;
-            const float *p10 = p00 + 4;
-            const float *p01 = p00 + (size_t)sw * 4;
-            const float *p11 = p01 + 4;
-            if (src_premul) {
-                pr = BP_SP4F(p00[0], w00, p10[0], w10, p01[0], w01, p11[0], w11);
-                pg = BP_SP4F(p00[1], w00, p10[1], w10, p01[1], w01, p11[1], w11);
-                pb = BP_SP4F(p00[2], w00, p10[2], w10, p01[2], w01, p11[2], w11);
-                pa = BP_SP4F(p00[3], w00, p10[3], w10, p01[3], w01, p11[3], w11);
-            } else {
-                float a00 = p00[3], a10 = p10[3], a01 = p01[3], a11 = p11[3];
-                if (a00 >= 0.999999f && a10 >= 0.999999f && a01 >= 0.999999f && a11 >= 0.999999f) {
-                    float sr = bp_clampf(BP_SP4F(p00[0], w00, p10[0], w10, p01[0], w01, p11[0], w11), 0.0f, 1.0f);
-                    float sg = bp_clampf(BP_SP4F(p00[1], w00, p10[1], w10, p01[1], w01, p11[1], w11), 0.0f, 1.0f);
-                    float sb = bp_clampf(BP_SP4F(p00[2], w00, p10[2], w10, p01[2], w01, p11[2], w11), 0.0f, 1.0f);
-                    size_t di = row_di + (size_t)px;
-                    float sa = alpha;
-                    if (has_smask) {
-                        sa *= bp_clampf(smask_lum[di], 0.0f, 1.0f);
-                        if (sa <= 1e-7f) continue;
+                const float *p00 = src_rgba + ((size_t)iy0 * (size_t)sw + (size_t)ix0) * 4;
+                const float *p10 = p00 + 4;
+                const float *p01 = p00 + (size_t)sw * 4;
+                const float *p11 = p01 + 4;
+                if (src_premul) {
+                    pr = BP_SP4F(p00[0], w00, p10[0], w10, p01[0], w01, p11[0], w11);
+                    pg = BP_SP4F(p00[1], w00, p10[1], w10, p01[1], w01, p11[1], w11);
+                    pb = BP_SP4F(p00[2], w00, p10[2], w10, p01[2], w01, p11[2], w11);
+                    pa = BP_SP4F(p00[3], w00, p10[3], w10, p01[3], w01, p11[3], w11);
+                } else {
+                    float a00 = p00[3], a10 = p10[3], a01 = p01[3], a11 = p11[3];
+                    if (a00 >= 0.999999f && a10 >= 0.999999f && a01 >= 0.999999f && a11 >= 0.999999f) {
+                        float sr = bp_clampf(BP_SP4F(p00[0], w00, p10[0], w10, p01[0], w01, p11[0], w11), 0.0f, 1.0f);
+                        float sg = bp_clampf(BP_SP4F(p00[1], w00, p10[1], w10, p01[1], w01, p11[1], w11), 0.0f, 1.0f);
+                        float sb = bp_clampf(BP_SP4F(p00[2], w00, p10[2], w10, p01[2], w01, p11[2], w11), 0.0f, 1.0f);
+                        size_t di = row_di + (size_t)px;
+                        float sa = alpha;
+                        if (has_smask) {
+                            sa *= bp_clampf(smask_lum[di], 0.0f, 1.0f);
+                            if (sa <= 1e-7f) continue;
+                        }
+                        if (!dst_premul) {
+                            composite_straight_px(&dst_rgba[di * 4], sr, sg, sb, sa, bm);
+                        } else {
+                            bp_composite_pixel(dst, (int)di, sr, sg, sb, sa, bm);
+                        }
+                        continue;
                     }
-                    if (!dst_premul) {
-                        composite_straight_px(&dst_rgba[di * 4], sr, sg, sb, sa, bm);
-                    } else {
-                        bp_composite_pixel(dst, (int)di, sr, sg, sb, sa, bm);
-                    }
-                    continue;
+                    pr = BP_SP4F(p00[0], (a00 * w00), p10[0], (a10 * w10), p01[0], (a01 * w01), p11[0], (a11 * w11));
+                    pg = BP_SP4F(p00[1], (a00 * w00), p10[1], (a10 * w10), p01[1], (a01 * w01), p11[1], (a11 * w11));
+                    pb = BP_SP4F(p00[2], (a00 * w00), p10[2], (a10 * w10), p01[2], (a01 * w01), p11[2], (a11 * w11));
+                    pa = a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11;
                 }
-                pr = BP_SP4F(p00[0], (a00 * w00), p10[0], (a10 * w10), p01[0], (a01 * w01), p11[0], (a11 * w11));
-                pg = BP_SP4F(p00[1], (a00 * w00), p10[1], (a10 * w10), p01[1], (a01 * w01), p11[1], (a11 * w11));
-                pb = BP_SP4F(p00[2], (a00 * w00), p10[2], (a10 * w10), p01[2], (a01 * w01), p11[2], (a11 * w11));
-                pa = a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11;
-            }
             }
         } else {
             int cx0 = ix0 < 0 ? 0 : (ix0 >= sw ? sw - 1 : ix0);
@@ -2317,8 +2315,8 @@ static void k0_barrer(const scanline_fill_task *t, int num_threads) {
         scanline_fill_worker(&sola);
     } else {
 #if defined(KRIPTA_P6)
-        /* Cada trozo siembra sus aristas activas recorriendo las anteriores: con muchas
-         * aristas, como mucho 2 trozos por hilo. */
+        /* Un trozo por hilo: cada uno siembra sus aristas activas recorriendo las anteriores. Con bp_p_trozos,
+         * m no pasa de nt y el tope de 2 nt no llega a actuar. */
         int m = bp_p_trozos(bh, nt);
         if (ne > 65536 && m > 2 * nt) m = 2 * nt;
         bp_p_scan c = {*t, y0, bh, m};
@@ -2432,7 +2430,7 @@ void bp_rast_fill_path(const bp_path *path, bp_mat ctm, bool even_odd,
     }
 }
 
-#ifdef KRIPTA_A70 /* A70 */
+#ifdef KRIPTA_A70
 /* A70 (Kripta Studios, 2026-12-18, AGPL-3.0-only). Rows [band_y0, band_y1) of the fill
  * that bp_rast_fill_path would paint for the same arguments, under two preconditions
  * that the caller (kripta_a70.inc) checks before queueing:
@@ -2657,7 +2655,8 @@ void bp_ld_componer_filas(bp_surface *dst, const bp_surface *src, int dx0, int d
     comp_surf_task t = {dst, &vista, NULL, alpha, bm, dx0 + c0, dy0, c1 - c0, y0, y1};
     BP_X86_FN(comp_surf_worker)(&t);
 }
-#endif /* A70 */
+#endif /* KRIPTA_A70 */
+
 void bp_rast_clip_path(const bp_path *path, bp_mat ctm, bool even_odd,
                        uint8_t *clip_mask, int w, int h, int num_threads) {
     bp_rast_clip_filas(path, ctm, even_odd, clip_mask, w, h, 0, h, num_threads);
@@ -3234,7 +3233,7 @@ static void raster_aa_segment(bp_surface *surf, const uint8_t *clip_mask,
         return;
     }
     /* Coordenadas infinitas o enormes (una cm hostil): recortar antes de convertir a int, que fuera de rango es UB.
-     * Con valores normales da los mismos bx0..by1 que antes (se recortaban después). */
+     * bx0..by1 salen iguales que recortando después. */
     if (bminx < 0.0) bminx = 0.0;
     if (bmaxx > (double)surf->w) bmaxx = (double)surf->w;
     if (bminy < (double)band_y0) bminy = (double)band_y0;
@@ -3375,7 +3374,7 @@ static void raster_aa_segment(bp_surface *surf, const uint8_t *clip_mask,
                 /* Trazo fino (de menos de un píxel, pintado a uno con su alfa por su grosor): la tinta se suma
                  * segmento a segmento, así que cada uno deja su largo por su grosor, como raster_aa_box en los ejes
                  * del segmento, también los de menos de un píxel (las curvas aplanadas). Solo en las texturas
-                 * sobremuestreadas, que luego se reducen promediando; en la página, el trazo fino de siempre. */
+                 * sobremuestreadas, que luego se reducen promediando; en la página, `fino` es false. */
                 double d_perp = fabs(xoff * nx + yoff * ny);
                 double ext = (line_cap == 2) ? half_w : 0.0;
                 double c_along = fmin(t + 0.5, len + ext) - fmax(t - 0.5, -ext);
@@ -3459,12 +3458,12 @@ static int bp_guion_efectivo(const double *dash_arr, int dash_len, double scale,
 #if defined(KRIPTA_V4G)
 /* V4G (Kripta Studios, 2026-12-18): trazos rectos por franjas. */
 #include "kripta_v4_guiones.inc"
-
 #endif
 #if defined(KRIPTA_GU1)
-/* GU1 (Kripta Studios, 2026-12-18): trazos de V4G por franjas. */
+/* GU1 (Kripta Studios, 2026-12-18): trazos de V4G por franjas del lienzo diferido. */
 #include "kripta_bg1_rast.inc"
 #endif
+
 static inline double edge_signed_dist(double px, double py, bp_pt a, bp_pt b) {
     double dx = b.x - a.x;
     double dy = b.y - a.y;
@@ -3771,7 +3770,7 @@ static void *stroke_path_worker(void *arg) {
     return NULL;
 }
 
-/* Pasos (trazos y huecos) que da el discontinuo de una ruta. Una ruta con coordenadas enormes (1e30) eran
+/* Pasos (trazos y huecos) que da el discontinuo de una ruta. Una ruta con coordenadas enormes (1e30) daría
  * miles de millones de trazos, o un bucle sin fin cuando pos + step ya no cambia pos. 1 << 22 pasos son como
  * mucho 128 MB de segmentos; agotados, el resto de la ruta se traza continuo (un segmento por arista), como
  * cuando el periodo no llega a un cuarto de píxel. */
@@ -4373,7 +4372,7 @@ void bp_rast_stroke_path(const bp_path *path, bp_mat ctm,
     free(dash_segs);
 }
 
-#ifdef KRIPTA_A70 /* A70 */
+#ifdef KRIPTA_A70
 /* A70 (Kripta Studios, 2026-12-18, AGPL-3.0-only). Rows [band_y0, band_y1) of the stroke
  * that bp_rast_stroke_path would paint, restricted to the routes whose per-pixel result
  * does not depend on where a row band starts:
@@ -4470,7 +4469,7 @@ bool bp_a70_stroke_band(const bp_path *path, bp_mat ctm,
     free(dash_segs);
     return true;
 }
-#endif /* A70 */
+#endif /* KRIPTA_A70 */
 #if defined(KRIPTA_C1)
 /* C1 (Kripta Studios, 2026-12-19): lote diferido de recortes y rellenos. */
 #include "kripta_c1_rast.inc"

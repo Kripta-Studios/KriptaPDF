@@ -2,7 +2,7 @@
 /* V4G (Kripta Studios, 2026-12-18): trazos rectos sin suavizar pintados por
  * franjas de filas en paralelo, con la aritmética de K0 bit a bit. Obra derivada de
  * Kret-PDF-Engine v0.1.0 (no0bie). src/bp_rast.c lo incluye solo con KRIPTA_V4G, justo después de
- * raster_aa_segment (usa raster_solid_rect y stroke_span_solid, que van antes).
+ * bp_guion_efectivo (usa raster_aa_segment, raster_solid_rect, oblicua_columnas y stroke_span_solid).
  *
  * Qué reproduce. Para cada trazo, K0 (ruta rápida de bp_rast_stroke_path) llama a
  * raster_aa_segment(surf, NULL, NULL, 0, 0, 0, p0, p1, half_w, false, cap, 0, surf->h, ...). V4G solo

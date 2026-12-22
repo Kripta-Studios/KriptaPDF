@@ -10,8 +10,8 @@
  * la posición (error <= 1/512 de texel por el peso de 8 bits, más la deriva del paso: < 0,13 texel
  * en 16 384 píxeles) y de los pesos. Se aplica siempre que la fuente sea u8 premultiplicada, sin
  * mirar la vista. Con una reducción (bp_reduccion), cada píxel suma sus nx × ny muestras del nivel de la
- * pirámide. En arm64 y x86-64 los píxeles van de cuatro en cuatro (COMP4). Devuelve false (y K0
- * hace la fila) si la textura o la matriz no caben en la coma fija. */
+ * pirámide. Los píxeles van de cuatro en cuatro (COMP4). Devuelve false, sin pintar nada, si la textura o la
+ * matriz no caben en la coma fija: la fila la hace comp_affine_fila_reducida. */
 #ifndef KRIPTA_Q1_TEX_INC
 #define KRIPTA_Q1_TEX_INC
 

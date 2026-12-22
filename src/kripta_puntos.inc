@@ -4,7 +4,7 @@
  *
  * ISO 32000-1, 8.5.3.2: un subcamino degenerado con remate redondo se pinta como un círculo de diámetro igual
  * al grosor (en el espacio de usuario; en el dispositivo, una elipse si la CTM no es una semejanza). Para
- * grosores de un píxel o más, K0 lo pinta con raster_aa_disk. Por debajo, K0 pintaba un disco de un píxel con
+ * grosores de un píxel o más, K0 lo pinta con raster_aa_disk. Por debajo, K0 pinta un disco de un píxel con
  * el alfa multiplicado por el grosor, la compensación de las líneas (área proporcional al grosor), que en un
  * punto (área proporcional al cuadrado del grosor) sobrepinta. Aquí la cobertura de cada píxel es la fracción
  * de sus 8 x 8 muestras regulares, en (i + 1/2) / 8, que caen dentro de la elipse: una máscara de 64 bits por

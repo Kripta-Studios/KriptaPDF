@@ -1,16 +1,18 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* KR, la fila con celdas de 8 bits (Kripta Studios, 2026-12-22). kripta_kr.inc lo incluye detrás de sus núcleos de cortes.
+/* KR, la fila con celdas de 8 bits (Kripta Studios, 2026-12-22). kripta_kr.inc lo incluye detrás de sus núcleos de
+ * cortes.
  *
- * Qué es. La rejilla en anillo de KR, con un octeto por celda. Una celda sin cortes vale 128, y así la suma de 1 que no cabe se ve en el acarreo (bit 8 del resultado).
+ * Qué es. La rejilla en anillo de KR, con un octeto por celda. Una celda sin cortes vale 128, y así la suma de 1 que no
+ * cabe se ve en el acarreo (bit 8 del resultado).
  *
- * Exactitud. El número de vueltas es exacto. Al sembrar se vigila cada suma: el lote que desborda
- * alguna celda se deshace (las sumas módulo 256 son reversibles) y sus cortes van a la lista de su tesela, que se resuelve
- * con celdas de 32 bits si tampoco así caben. Al resolver, por bloques de 64 celdas: si la suma de |celda| del bloque no
+ * Exactitud. El número de vueltas es exacto. Al sembrar se vigila cada suma: el lote que desborda alguna celda se
+ * deshace (las sumas módulo 256 son reversibles) y sus cortes van a la lista de su tesela, que se resuelve con celdas
+ * de 32 bits si tampoco así caben. Al resolver, por bloques de 64 celdas: si la suma de |celda| del bloque no
  * pasa de 127, su prefijo cabe en 8 bits y una subcolumna está fuera solo si vale -vueltas; si pasa, celda a celda.
  *
- * Anillo y teselas. Se siembran los bloques que empiezan en una tesela de KR8_TESELA píxeles y se resuelve la tesela. Los
- * bloques más anchos que el anillo van antes, a las listas. Si faltara memoria para una lista, la fila se hace sin ellas,
- * despacio (kr8_fila_lenta): una vez empezado a pintar no hay vuelta atrás a K0. */
+ * Anillo y teselas. Se siembran los bloques que empiezan en una tesela (1 << KR8_TESELA_LOG2 píxeles) y se resuelve la
+ * tesela. Los bloques más anchos que el anillo van antes, a las listas. Si faltara memoria para una lista, la fila se
+ * hace sin ellas, despacio (kr8_fila_lenta): una vez empezado a pintar no hay vuelta atrás a K0. */
 
 #define KR8_ANILLO (1 << 17)      /* celdas del anillo, por subfila (potencia de dos): 4 subfilas en media L2 de 1 MB */
 #define KR8_TESELA_LOG2 4         /* píxeles que se resuelven de una vez */

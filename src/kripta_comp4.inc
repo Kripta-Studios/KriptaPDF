@@ -7,8 +7,8 @@
  * compilador a su manera en el camino de un píxel (unidades del último bit del float).
  *
  * x86-64 compila este mismo texto con las operaciones de NEON escritas con SSE2 (kripta_neon_x86.h). Las macros C4_*
- * son las expresiones de siempre con clang en arm64; con GCC y en x86-64, sus sumas fundidas escritas a mano, como las de
- * kripta_x86.h en composite_recto_px. */
+ * son las expresiones corrientes con clang en arm64; con GCC y en x86-64, sus sumas fundidas escritas a mano, como las
+ * de kripta_x86.h en composite_recto_px. */
 #ifndef KRIPTA_COMP4_INC
 #define KRIPTA_COMP4_INC
 #define KRIPTA_COMP4 1

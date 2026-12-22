@@ -4,9 +4,8 @@
  * KRIPTA_V4P; las demás unidades lo usan a través de src/kripta_v4.h.
  *
  * K0 crea y une un pthread por tarea en cada reparto por filas (composición de grupos, conversión
- * a u8, rellenos por bandas, sombreados, patrones...): K50 P2 contó 210 creaciones por página en
- * Fractal. Aquí los hilos se crean una vez por proceso, la primera vez que hacen falta, y se
- * reutilizan. Las tareas son las mismas estructuras que arma K0, con la misma partición: solo cambia
+ * a u8, rellenos por bandas, sombreados, patrones...), y una página puede tener cientos. Aquí los
+ * hilos se crean una vez por proceso, la primera vez que hacen falta, y se reutilizan. Las tareas son las mismas estructuras que arma K0, con la misma partición: solo cambia
  * qué hilo del sistema ejecuta cada una. Como K0 ya las ejecuta concurrentes y en cualquier orden
  * (y en línea cuando falla pthread_create), cualquier resultado de V4P es uno que K0 puede dar.
  *
@@ -14,9 +13,9 @@
  * concurrente (otro documento en otro hilo) no espera: usa la ruta de K0 tal cual.
  * Arranque y aviso en cadena (Linux): el llamador crea un trabajador y despierta a dos como mucho;
  * cada trabajador crea otros dos al arrancar y, al despertar y tomar una tarea, avisa a otros dos.
- * Crear o despertar un hilo es allí una llamada al sistema de decenas de microsegundos, y hacerlas
- * todas seguidas desde el llamador retrasaba el primer reparto de cada página más que el propio
- * trabajo. Donde son baratas (macOS) las hace todas el llamador, que es lo más rápido.
+ * Crear o despertar un hilo es allí una llamada al sistema de decenas de microsegundos, y todas
+ * seguidas desde el llamador pueden costar más que el propio trabajo. Donde son baratas (macOS)
+ * las hace todas el llamador, que es lo más rápido.
  * Hilos: separados (detached), con los atributos por defecto de la plataforma (la pila de
  * pthread_create(NULL), la mayor de las dos que usa K0: en macOS coincide con los 512 KiB de
  * bp_pthread_create_small), hasta BP_V4P_MAX. La ruta de reserva también usa los atributos por

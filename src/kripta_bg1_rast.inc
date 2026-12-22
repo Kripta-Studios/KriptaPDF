@@ -2,11 +2,11 @@
 /* GU1 (Kripta Studios, 2026-12-18): trazos de V4G por franjas del
  * lienzo diferido. Obra derivada de Kret-PDF-Engine v0.1.0 (no0bie). src/bp_rast.c lo incluye solo
  * con KRIPTA_GU1, justo después de kripta_v4_guiones.inc (usa bp_v4g_segmento, BP_V4G_OPACO,
- * raster_solid_rect y stroke_span_solid).
+ * oblicua_columnas y stroke_span_solid).
  *
  * V4G pinta cada trazo oblicuo en una franja repitiendo, sin pintar, las sumas xt += dxt, xn += dxn
- * de K0 desde la primera fila del trazo hasta la de la franja: con 16 franjas cuesta poco, con 63
- * (franjas de 16 filas) se comería la ganancia. GU1 hace esas sumas una sola vez por trazo
+ * de K0 desde la primera fila del trazo hasta la de la franja. Con BP_V4G_MAX_FRANJAS cuesta poco; las
+ * del lienzo diferido, de KRIPTA_BG1_FILAS filas, son muchas más. GU1 hace esas sumas una sola vez por trazo
  * (bp_rast_bg1_snap, en paralelo por trazos) y guarda el par (xt, xn) que K0 tiene en la primera
  * fila de cada franja; cada franja arranca de su par. Son las mismas sumas, en el mismo orden y con
  * la misma barrera contra la reasociación, así que el par es el de K0 bit a bit, y desde ahí el

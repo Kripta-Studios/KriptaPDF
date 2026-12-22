@@ -698,7 +698,7 @@ static inline c1_v4 c1_v4_sel(c1_m4 m, c1_v4 a, c1_v4 b) {
 }
 /* Mínimo y máximo de dos valores y de las cuatro subfilas (sin NaN). En x86, donde NaN cuenta, fmin y fmax son
  * llamadas a libm: minss(x, y) es x < y ? x : y, lo que devuelve la fminf de glibc sin NaN (y lo mismo las demás),
- * así que el resultado es el de antes bit a bit. Las máscaras valen 0 o ~0 en cada subfila. */
+ * bit a bit. Las máscaras valen 0 o ~0 en cada subfila. */
 #if defined(__SSE2__)
 #include <emmintrin.h>
 static inline float c1_minf(float x, float y) {
@@ -1196,7 +1196,7 @@ static void c1_franja_barrido(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int lo, 
     const bp_edge *edges = o->edges;
     int ne = o->ne;
     if (!c1_tmp_asegurar(t, ne + 1, l->w)) {
-        /* Sin memoria: no puede pasar con ne + 1 <= cap ya reservado; se marca la franja entera. */
+        /* Solo si a c1_ejecutar_x, que ya lo reserva, le faltó memoria: la franja se queda sin este relleno. */
         return;
     }
     int *act = t->act;
@@ -1372,7 +1372,7 @@ static bool c1_franja_recorte(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int lo, 
     for (int y = lo; y < hi && y < o->y0; y++) c1_matar_fila(l, y);
     for (int y = (o->y1 > lo ? o->y1 : lo); y < hi; y++) c1_matar_fila(l, y);
     if (ya >= yb) return cambio;
-    if (!c1_tmp_asegurar(t, o->ne + 1, l->w)) return cambio;   /* no pasa: c1_ejecutar_x ya lo reservó */
+    if (!c1_tmp_asegurar(t, o->ne + 1, l->w)) return cambio;   /* como en c1_franja_barrido */
     const bp_edge *U = o->edges, *D = o->edges + o->nu;
     int nu = o->nu, nd = o->ne - o->nu;
     int iu = c1_cadena_en(U, nu, (double)ya + c1_sub[0]);
@@ -1828,7 +1828,7 @@ static void c1_ejecutar_x(bp_c1_lote *l, bool grupo) {
     }
     for (int i = 0; i < l->np; i++) {
         if (!c1_tmp_asegurar(&l->tmp[i], 256, l->w)) {
-            /* Sin memoria para el trabajo por fila: las operaciones se ejecutan con K0. */
+            /* Sin memoria para el trabajo por fila de este participante: siguen los anteriores. */
             l->np = i;
             break;
         }
@@ -1879,7 +1879,7 @@ static void *c1_coordinador(void *arg) {
     for (;;) {
         while (!l->salir && !l->hay_y) pthread_cond_wait(&l->cv_trabajo, &l->mu);
         if (l->salir) break;
-        /* La siguiente pasa a ejecutarse; sus búferes de antes (los de la tanda ya hecha) quedan libres. */
+        /* La siguiente pasa a ejecutarse y los búferes de la tanda ya hecha quedan libres para otra. */
         c1_tanda t = l->x;
         l->x = l->y;
         l->y = t;
