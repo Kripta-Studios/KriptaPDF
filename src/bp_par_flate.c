@@ -1,21 +1,17 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-#include "kripta_profile.h" /* KX: perfil por host (Kripta Studios, 2026-12-18) */
-/* Contribucion de optimizacion de Kripta Studios, 2026-12-18 (K25): con -DKRIPTA_K25
- * la fase CONSUME reparte los chunks especulativos (uint16) en subtareas alineadas a
- * fila global mediante cola estatica por ola; sin la macro el codigo es el original. */
-/* Contribución de optimización K8 (búsqueda de comienzos de bloque DEFLATE,
- * activable con -DKRIPTA_K8): Kripta Studios, 2026-12-18. Sin la macro el
- * código compilado es el original. */
-/* Contribucion de optimizacion de Kripta Studios, 2026-12-18 (K4): con
- * -DKRIPTA_K4, decodificacion especulativa de dos tramos en dos carriles del
- * mismo nucleo para la via imagen (work_steal && on_wave); ver
- * src/kripta_k4.inc. Sin la macro el codigo es el original. */
-/* Contribucion de optimizacion de Kripta Studios, 2026-12-18 (K25): con -DKRIPTA_K25
- * la fase CONSUME reparte los chunks especulativos (uint16) en subtareas alineadas a
- * fila global mediante cola estatica por ola; sin la macro el codigo es el original. */
-/* Contribucion de optimizacion de Kripta Studios, 2026-12-18 (K28 sobre G25, RAM):
- * con KRIPTA_K28=15 la ola de la via imagen K4 usa 15/16 del volumen (G2515).
- * Sin la macro el codigo es el original. */
+/* Descompresor DEFLATE (RFC 1951) en paralelo, por olas. El contrato está en bp_par_flate.h. Obra derivada de
+ * Kret-PDF-Engine v0.1.0 (5b32cff, no0bie), AGPL-3.0-only, modificada por Kripta Studios en 2026.
+ *
+ * Cada ola parte un trozo de la entrada en tramos y pasa por dos fases:
+ *   DECODE   El tramo 0 empieza en una posición conocida y va con zlib. Los demás buscan cerca de su corte un comienzo
+ *            de bloque (pf_find_deflate_block) y decodifican a uint16_t: lo que copian de antes del tramo queda como
+ *            marcador (PF_MARKER_BIT | posición en la ventana). El tramo que no encuentra comienzo lo hace el anterior.
+ *   CONSUME  Entre las dos fases, el coordinador comprueba en orden que cada tramo empieza donde acaba el anterior y
+ *            le da su ventana de 32 KiB. Luego los hilos cambian los marcadores por sus bytes y llaman a on_chunk.
+ *
+ * Capas de kripta_profile.h: K8, buscador de comienzos por bloques de 64 posiciones; K4 y K35, dos tramos a la vez en
+ * un hilo (kripta_k4.inc); K25, CONSUME repartido por filas; K28, dieciseisavos del volumen de ola que se usan con K4. */
+#include "kripta_profile.h"
 #ifndef _POSIX_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #endif
@@ -633,12 +629,11 @@ PF_INLINE bool pf_bloque_sin_comprimir(const uint8_t *buf, size_t buf_len, size_
 }
 
 #ifdef KRIPTA_K8
-/* ==================== K8: buscador acelerado (Kripta Studios, 2026-12-18) ====
- * Mismo primer bit aceptado y misma secuencia observable que el original:
+/* K8: acelera pf_find_deflate_block sin cambiar el comienzo que encuentra ni lo que deja en lit_h/dist_h:
  *  1) Bloques de 64 posiciones alineadas a byte: máscaras SWAR de candidatos
  *     (cabecera 100b + HLIT/HDIST <= 29; cabecera 000b + relleno nulo +
- *     LEN == ~NLEN por byte). Son superconjuntos de lo que el original deja
- *     pasar; cada candidato se re-evalúa con el predicado exacto original.
+ *     LEN == ~NLEN por byte). Son superconjuntos de lo que acepta el recorrido
+ *     bit a bit; cada candidato se vuelve a evaluar con el predicado exacto.
  *  2) Kraft de las HCLEN longitudes CL sin ramas (5 consultas a pf_kraft4
  *     sobre bits enmascarados a 3*HCLEN).
  *  3) Antes de pf_verify_block en candidatos dinámicos, réplica exacta del
@@ -646,7 +641,7 @@ PF_INLINE bool pf_bloque_sin_comprimir(const uint8_t *buf, size_t buf_len, size_
  *     lit/len supera 1: sólo descarta casos en que pf_verify_block devolvería
  *     false SIN escribir lit_h/dist_h (falla antes de pf_huff_build_common o en
  *     su validación previa a la escritura).
- *  Fuera de los bloques se usa el recorrido original byte/bit. */
+ *  Lo que no llena un bloque va por el recorrido byte a byte y bit a bit. */
 
 static inline unsigned pf_k8_ctz64(uint64_t x) {
 #if defined(__GNUC__) || defined(__clang__)
@@ -768,7 +763,7 @@ static bool pf_find_deflate_block(const uint8_t *buf, size_t buf_len,
 #ifdef KRIPTA_K8
         /* Bloque de 64 posiciones: lecturas máximas en [byte_idx, byte_idx+18),
          * exigimos byte_idx + 24 <= buf_len (cada byte del bloque cumple la
-         * condición de vía rápida original). */
+         * condición de la vía rápida de abajo). */
         if ((b & 7u) == 0 && byte_idx + 24u <= buf_len && b_end - b >= 64u) {
             const uint8_t *p = buf + byte_idx;
             uint64_t lo = pf_load_le64(p);
@@ -823,7 +818,7 @@ static bool pf_find_deflate_block(const uint8_t *buf, size_t buf_len,
                         }
                     }
                 } else {
-                    /* Predicado almacenado original completo (re-evaluado). */
+                    /* La máscara acepta de más: aquí se comprueba todo. */
                     uint64_t w = pf_load_le64(p + (sh >> 3)) >> (sh & 7u);
                     if ((w & 7u) != 0u) continue;
                     if (pf_bloque_sin_comprimir(buf, buf_len, bc, w, bit_limit, lit_h, dist_h)) {
@@ -1684,8 +1679,8 @@ typedef enum pf_phase {
 } pf_phase;
 
 #ifdef KRIPTA_K25
-/* K25: cola estatica de tareas del CONSUME (construida por el coordinador tras la
- * verificacion secuencial de la ola, solo lectura durante la fase). */
+/* K25: cola estática de tareas del CONSUME. La construye el coordinador tras comprobar la ola; durante la fase solo se
+ * lee. */
 #define PF_K25_MAX_TASKS        256
 #define PF_K25_TASKS_PER_THREAD 4u
 #define PF_K25_MIN_TASK_BYTES   (256u * 1024u)
@@ -1693,7 +1688,7 @@ typedef enum pf_phase {
 
 typedef struct pf_k25_task {
     int    k;      /* indice de chunk */
-    int    whole;  /* 1: chunk entero por la ruta K0 (zng puro o mixto) */
+    int    whole;  /* 1: chunk entero, con pf_consume_one_chunk (zlib puro o mixto) */
     size_t off;    /* offset en elementos/bytes de salida dentro del chunk */
     size_t len;    /* longitud de salida de la tarea (> 0) */
 } pf_k25_task;
@@ -1741,8 +1736,8 @@ typedef struct pf_pool {
     uint64_t        wave_bar_target;
     int             done_count;
 #if defined(KRIPTA_KX)
-    size_t          k25_row;     /* 0: K25 inactivo para este stream */
-    int             k25_ntasks;  /* 0: CONSUME K0 en esta ola */
+    size_t          k25_row;     /* 0: este stream no se reparte por filas */
+    int             k25_ntasks;  /* 0: en esta ola, un chunk por tarea */
     pf_k25_task     k25_tasks[PF_K25_MAX_TASKS];
     pf_k25_mapkey   k25_map[PF_MAX_THREADS];
     bool            k4_on;                      /* via imagen: work_steal && on_wave */
@@ -1957,9 +1952,8 @@ static void pf_consume_one_chunk(pf_pool *pool, int t, int k) {
             size_t n = c->out_len;
             size_t i = 0;
 #if defined(__AVX2__)
-            /* x86: los marcadores caen en pocos bloques del principio del tramo (en una malla tipo 5 de 63 MB, el 2 %
-             * de los bloques de 16 palabras, pero la muestra de 128 apartaba dos tercios de los bytes del camino
-             * vectorial), asi que se mira cada bloque y solo los que tienen alguno van por la tabla. */
+            /* Los marcadores caen en pocos bloques del principio del tramo. Se mira cada bloque, y solo los que tienen
+             * alguno van por la tabla: una muestra del principio apartaría tramos enteros del camino vectorial. */
             const __m256i hi_mask = _mm256_set1_epi16((short)0x8000);
             for (; i + 32u <= n; i += 32u) {
                 __m256i v0 = _mm256_loadu_si256((const __m256i *)(src + i));
@@ -2030,10 +2024,9 @@ static void pf_consume_one_chunk(pf_pool *pool, int t, int k) {
 }
 
 #ifdef KRIPTA_K25
-/* Resolucion uint16 -> uint8 in situ de una region [src, src+n). dst apunta al
- * comienzo de ESA MISMA region: en cada paso las lecturas (2*i..) preceden o
- * superan a las escrituras (i..), igual que la ruta K0, sin calificar con restrict
- * punteros que se solapan. Mismo valor por elemento que K0: map[src[i]]. */
+/* Resolución uint16 -> uint8 en el sitio de [src, src+n): dst[i] = map[src[i]]. dst apunta al comienzo de ESA MISMA
+ * región: cada paso escribe en i.., y lo que queda por leer empieza en 2*i, así que nunca se pisa. Sin restrict, porque
+ * los punteros se solapan. */
 static void pf_k25_resolve(const uint16_t *src, uint8_t *dst, size_t n, const uint8_t *map) {
     size_t i = 0;
     uint16_t sample_or = 0;
@@ -2107,9 +2100,8 @@ static int pf_k25_verify_tasks(const pf_pool *pool, int n) {
     return 0;
 }
 
-/* Construye la cola de la ola (hilo coordinador, tras la verificacion secuencial y
- * antes de despachar CONSUME). Ante cualquier condicion no prevista deja
- * k25_ntasks = 0 y la ola se consume con la ruta K0 intacta. */
+/* Construye la cola de la ola (hilo coordinador, tras comprobar la ola y antes de despachar CONSUME). Si no hay nada
+ * que partir o algo no cuadra, deja k25_ntasks = 0 y la ola se consume con un chunk por tarea. */
 static void pf_k25_build_tasks(pf_pool *pool) {
     pool->k25_ntasks = 0;
     if (pool->k25_row == 0 || !pool->work_steal || pool->t_act < 2) return;
@@ -2127,7 +2119,7 @@ static void pf_k25_build_tasks(pf_pool *pool) {
             spec_total += (uint64_t)c->out_len;
         }
     }
-    if (n_spec == 0) return; /* nada que partir: K0 es identico */
+    if (n_spec == 0) return; /* nada que partir */
 
     uint64_t target = spec_total / ((uint64_t)pool->t_act * PF_K25_TASKS_PER_THREAD);
     if (target < PF_K25_MIN_TASK_BYTES) target = PF_K25_MIN_TASK_BYTES;
@@ -2142,7 +2134,7 @@ static void pf_k25_build_tasks(pf_pool *pool) {
     const uint64_t step = rows * R;
 
     int n = 0;
-    /* Tareas enteras (zng puro / mixto) primero: suelen ser las mas largas. */
+    /* Las tareas enteras primero: suelen ser las más largas. */
     for (int k = 0; k < pool->k_act; k++) {
         const pf_chunk_state *c = &pool->chunks[k];
         if (c->absorbed || c->out_len == 0 || !c->used_zng) continue;
@@ -2154,7 +2146,7 @@ static void pf_k25_build_tasks(pf_pool *pool) {
         n++;
     }
     /* Chunks especulativos: cortes interiores solo en filas globales; los extremos
-     * del chunk (posiblemente no alineados) quedan en las fronteras originales. */
+     * del chunk (posiblemente no alineados) quedan donde estaban. */
     for (int k = 0; k < pool->k_act; k++) {
         const pf_chunk_state *c = &pool->chunks[k];
         if (c->absorbed || c->out_len == 0 || c->used_zng) continue;
@@ -2214,7 +2206,7 @@ static void pf_k25_run_consume(pf_pool *pool, int t) {
         const pf_k25_task *tk = &pool->k25_tasks[i];
         if (tk->whole) {
             pf_consume_one_chunk(pool, t, tk->k);
-            pool->k25_map[t].k = -1; /* la ruta K0 puede haber reescrito el mapa */
+            pool->k25_map[t].k = -1; /* pf_consume_one_chunk puede haber reescrito el mapa */
         } else {
             pf_k25_consume_sub(pool, t, tk);
         }
@@ -2345,7 +2337,7 @@ int bp_par_flate_run(const bp_par_flate_opts *opts, uint64_t *total_out_bytes) {
     int n_chunks = use_ws ? (nthreads + nthreads / 2) : nthreads;
     if (n_chunks > PF_MAX_CHUNKS) n_chunks = PF_MAX_CHUNKS;
 #ifdef KRIPTA_K4
-    /* Solo la via imagen (work_steal && on_wave, con use_ws). */
+    /* Solo la vía imagen: on_wave y reparto entre hilos. */
     const bool k4_on = use_ws && (opts->on_wave != NULL);
 #endif
 
@@ -2388,19 +2380,17 @@ int bp_par_flate_run(const bp_par_flate_opts *opts, uint64_t *total_out_bytes) {
 
     size_t sub_chunk = use_ws ? ((chunk_comp * 2u) / 3u) : chunk_comp;
     if (sub_chunk < 256u * 1024u) sub_chunk = 256u * 1024u;
-    /* Thread 0 runs libz/zlib-ng Z_NO_FLUSH (~1.5x faster than speculative uint16 decode) */
-    /* KX: con on_wave el hilo 0 toma 3 tramos en arm64. En x86-64, con la zlib de la distribucion, su inflate va casi
-     * al ritmo por hilo de la decodificacion especulativa (en la malla tipo 5, 233 frente a 196 KB/ms de entrada) y
-     * con 3 tramos era el ultimo de cada ola, con los demas parados; toma 2, como sin KX. */
+    /* El hilo 0 va con zlib, más rápida que la decodificación especulativa, y por eso toma un tramo más largo: con
+     * on_wave, el triple. En x86-64 la zlib de la distribución va casi al mismo ritmo que la especulativa y con el
+     * triple acabaría el último de cada ola, con los demás parados: toma el doble. */
 #if defined(KRIPTA_KX) && !defined(__x86_64__)
     size_t t0_chunk = use_ws ? (sub_chunk * (opts->on_wave ? 3u : 2u)) : (sub_chunk + sub_chunk / 2u);
 #else
     size_t t0_chunk = use_ws ? (sub_chunk * 2u) : (sub_chunk + sub_chunk / 2u);
 #endif
 #ifdef KRIPTA_K28
-    /* Kripta Studios, 2026-12-18. Limitar volumen de ola sin cambiar
-     * el numero de trabajadores o tramos. Cociente y resto evitan
-     * desbordar size_t, incluso para tamanos no divisibles por 16. */
+    /* Menos volumen por ola, para gastar menos memoria, con los mismos hilos y tramos. Cociente y resto por separado
+     * para no desbordar size_t. */
     if (k4_on) {
         const size_t k28_sub = (sub_chunk / 16u) * KRIPTA_K28 +
                                ((sub_chunk % 16u) * KRIPTA_K28) / 16u;

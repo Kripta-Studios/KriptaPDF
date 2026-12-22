@@ -1,44 +1,21 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/*
- * kripta_k4.inc - K4: dos carriles DEFLATE especulativos en el mismo nucleo.
+/* K4: dos tramos especulativos de DEFLATE a la vez en el mismo hilo, en dos carriles entrelazados. Kripta Studios, 2026.
+ * Obra derivada de Kret-PDF-Engine v0.1.0 (5b32cff), de no0bie, AGPL-3.0-only. Solo lo incluye src/bp_par_flate.c,
+ * detrás de pf_decode_one_spec_chunk.
  *
- * Obra derivada de Kret-PDF-Engine v0.1.0 (5b32cff), de no0bie, AGPL-3.0-only.
- * Contribucion de optimizacion de Kripta Studios, 2026-12-18.
- * El kernel de dos carriles (PF_K4_REFILL, PF_K4_COPY, PF_K4_STEP,
- * pf_k4_dual_run) se traslada sin cambios de forma desde micro_k4.c
- * (Kripta Studios, 2026-12-18, AGPL-3.0-only, derivado de Kret), donde se
- * midio REF/DUAL ~1,60x con control A/A ~1,00x.
+ * Invariante: para cada tramo, spec_buf[0..out_len), end_bit, out_len, spec_prefix_len, used_zng, hit_stream_end y err
+ * son idénticos a los de pf_spec_and_zng_decode. pf_k4_drive es una transcripción reanudable de esa función (mismas
+ * comprobaciones, mismo orden): si cambia una, hay que cambiar la otra. Los dos carriles solo comparten datos de solo
+ * lectura (wave_buf, local_stops, pf_fixed_*).
  *
- * Formato GABC/GABC8 (Kripta Studios, 2026-12-18): este fichero exige
- * bp_par_flate.c con pf_encode_litlen/pf_encode_dist de gabc8.patch. Entradas
- * de longitud y distancia: [3:0] longitud del codigo, [8:4] total = longitud +
- * extra, [12:9] extra, [x:16] base. Literales ([15:8] simbolo), EOB, subtablas
- * ([3:0] sb, [29:16] desplazamiento) y flags no cambian. Bucles rapidos (dos
- * carriles y un carril): un unico desplazamiento por el total; bucle generico:
- * desplazamientos separados con sus comprobaciones de cnt, como gabc.patch.
+ * K35: el tramo que todavía sigue marcadores (track_markers) no va símbolo a símbolo por el bucle genérico, sino por un
+ * carril "con seguimiento" (PF_K35_STEP) que reproduce lo que hace el genérico (marcadores nuevos si la distancia sale
+ * del tramo, last_marker_pos con el mismo valor) y puede entrelazarse con el otro tramo del par. Los tramos sueltos van
+ * por pf_k4_drive en solitario.
  *
- * Cabecera PRIVADA de src/bp_par_flate.c: solo se incluye alli, con
- * -DKRIPTA_K4, despues de pf_decode_one_spec_chunk. No es una API.
- *
- * Invariante: para cada tramo, spec_buf[0..out_len), end_bit, out_len,
- * spec_prefix_len, used_zng, hit_stream_end y err son identicos a los de
- * pf_spec_and_zng_decode. pf_k4_drive es una transcripcion reanudable de esa
- * funcion (mismas comprobaciones, mismo orden); los dos carriles solo
- * comparten datos de solo lectura (wave_buf, local_stops, pf_fixed_*).
- *
- * Macros:
- *   KRIPTA_K4            activa todo esto (sin ella el fichero no se incluye).
- *
- * K35 (Kripta Studios, 2026-12-18, AGPL-3.0-only; opcional, -DKRIPTA_K35
- * junto a -DKRIPTA_K4): prologo con marcadores dentro de los carriles. El
- * tramo que aun sigue marcadores (track_markers) deja de pasar simbolo a
- * simbolo por el bucle generico: entra en un carril rapido "con seguimiento"
- * (PF_K35_STEP) que reproduce la semantica del generico (marcadores nuevos si
- * la distancia sale del tramo, last_marker_pos con el mismo valor) y puede
- * entrelazarse con el otro tramo del par. Sin la macro este fichero compila
- * exactamente como G4..
- * Los tramos sueltos van por pf_k4_drive en solitario (K35_SINGLES).
- */
+ * Entradas de longitud y distancia (pf_encode_litlen, pf_encode_dist): [3:0] longitud del código, [8:4] total =
+ * longitud + bits extra, [12:9] bits extra, [x:16] base. Los bucles rápidos avanzan de una vez por el total; el
+ * genérico, en dos pasos, porque comprueba cnt en cada uno. */
 
 #if defined(__GNUC__) || defined(__clang__)
 #define PF_K4_NOINLINE __attribute__((noinline))
@@ -48,7 +25,6 @@
 
 /* ============================ estado de carril ============================ */
 
-/* Mismo contenido que mk4_lane de micro_k4.c. */
 typedef struct pf_k4_lane {
     const uint8_t      *in_p;
     const uint8_t      *in_safe_end;
@@ -66,13 +42,13 @@ typedef struct pf_k4_lane {
 
 #define PF_K4_EOB    1
 #define PF_K4_ERR    2
-#define PF_K4_TAIL   3     /* in_p > in_safe_end: el original pasa al bucle generico */
-#define PF_K4_CAP    4     /* out_p >= out_safe_end: el original hace realloc */
+#define PF_K4_TAIL   3     /* in_p > in_safe_end: sigue el bucle generico */
+#define PF_K4_CAP    4     /* out_p >= out_safe_end: hay que agrandar spec_buf */
 #define PF_K4_LANE_B 0x100
 
-/* ============================ kernel de dos carriles (de micro_k4.c) ============================ */
+/* ============================ kernel de dos carriles ============================ */
 
-/* Recarga sin rama. Equivale a la condicional de Kret: con cnt >= 56 no cambia
+/* Recarga sin rama. Equivale a la condicional: con cnt >= 56 no cambia
  * (in, cnt) y solo anade a bb bits verdaderos del flujo por encima de cnt. */
 #define PF_K4_REFILL(P)                                 \
     do {                                                \
@@ -173,7 +149,7 @@ typedef struct pf_k4_lane {
 /* Avanza A y B alternando un simbolo de cada uno hasta que UNO necesite
  * atencion. Devuelve codigo | (PF_K4_LANE_B si es B). El otro carril queda en
  * frontera de simbolo, reanudable por este kernel o por la ruta de un carril.
- * Las comprobaciones de cabeza son las del while del original, en su orden
+ * Las comprobaciones de cabeza son las del while de un carril, en su orden
  * (in_p <= in_safe_end, luego out_p < out_safe_end); garantizan que cada
  * PF_K4_REFILL lee 8 bytes dentro de wave_buf y que la copia cabe en los 280
  * elementos de margen. */
@@ -208,12 +184,12 @@ save:
 /* ============================ K35: carril con seguimiento de marcadores ============================ */
 
 /* Un simbolo del carril P, como PF_K4_STEP, mas la semantica del bucle
- * generico cuando P##trk != 0 (track_markers == true en el original):
+ * generico cuando P##trk != 0 (track_markers == true):
  *  - dist > out_pos (sidx < 0): copia elemento a elemento creando marcadores
  *    PF_MARKER_BIT | (PF_WIN_SIZE + sidx) y fijando lmp en cada marcador
  *    escrito o copiado, igual que el generico; dist > out_pos + PF_WIN_SIZE es
  *    error (mismo `return -1`), detectado antes de consumir.
- *  - sidx >= 0: PF_K4_COPY y despues lmp = out_pos + mlen - 1 si alguno de los
+ *  - sidx >= 0: PF_COPIA y despues lmp = out_pos + mlen - 1 si alguno de los
  *    mlen elementos escritos lleva PF_MARKER_BIT. El generico solo examina la
  *    copia si sidx <= lmp; como todo marcador del tramo esta en un indice
  *    <= lmp, con sidx > lmp el examen no encuentra nada y lmp no cambia: el
@@ -340,8 +316,8 @@ enum {
     PF_K4_ST_FAST,      /* suspendido a la entrada (o dentro) del bucle rapido */
     PF_K4_ST_GEN,       /* dentro de un bloque, en el bucle generico */
     PF_K4_ST_BLKEND,    /* EOB consumido; falta calcular pos y las paradas */
-    PF_K4_ST_DONE       /* terminado; rc = valor de retorno del original */
-    , PF_K4_ST_TFAST    /* K35: suspendido en frontera de simbolo, dentro de un
+    PF_K4_ST_DONE       /* terminado; rc = lo que devolveria pf_spec_and_zng_decode */
+    , PF_K4_ST_TFAST    /* suspendido en frontera de simbolo, dentro de un
                          * bloque, con track_markers == true; L listo para
                          * pf_k35_dual_run / pf_k35_solo_run (L.trk == 1) */
 };
@@ -410,7 +386,7 @@ static void pf_k4_dec_init(pf_k4_dec *d, pf_pool *pool, int k, const size_t *loc
  * solo == false: se suspende en ST_FAST al llegar a la entrada del bucle
  *                rapido (tras la recarga inicial y la carga de e), para que el
  *                conductor de pares lo avance con el kernel dual.
- * solo == true : ejecuta el bucle rapido original de un carril, hasta DONE.
+ * solo == true : ejecuta el bucle rapido de un carril, hasta DONE.
  * Nunca relee entrada: reanuda exactamente desde (in_p, bb, cnt, e, out_p). */
 static PF_K4_NOINLINE void pf_k4_drive(pf_k4_dec *d, bool solo) {
     if (d->st == PF_K4_ST_DONE) return;
@@ -516,7 +492,7 @@ l_hdr:
 
         if (track_markers || out_pos < PF_WIN_SIZE) goto l_gen;
 
-        /* Entrada del bucle rapido (original :1047-1055). */
+        /* Entrada del bucle rapido. */
         out_p = c->spec_buf + out_pos;
         out_safe_end = c->spec_buf + ((c->spec_cap >= 280u) ? (c->spec_cap - 280u) : 0u);
         if (in_p <= in_safe_end && cnt < 56) {
@@ -533,7 +509,7 @@ l_hdr:
 
 l_fast:
     {
-        /* Bucle rapido original de un carril (:1056-1182), sin cambios salvo
+        /* Bucle rapido de un carril, el de pf_spec_and_zng_decode con
          * return -1 -> l_fail y goto block_done -> l_blkend. */
         uint16_t *spec = c->spec_buf;
         const uint32_t * restrict ltab = lh->table;
@@ -600,8 +576,8 @@ l_fast:
             uint32_t llen = e & 15u;
             uint32_t lex = (e >> PF_EXTRA_SHIFT) & 15u;
             uint32_t mlen = (e >> 16) & 511u;
-            /* GABC (Kripta Studios, 2026-12-18): un solo desplazamiento por el
-             * total [8:4]; los extra solo aportan valor, no posicion. */
+            /* Un solo desplazamiento por el total [8:4]; los extra solo
+             * aportan valor, no posicion. */
             mlen += (uint32_t)(bb >> llen) & ((1u << lex) - 1u);
             uint32_t ltot = (e >> 4) & 31u;
             bb >>= ltot;
@@ -638,7 +614,7 @@ l_fast:
 
 l_gen:
     {
-        /* Bucle generico original (:1185-1285). */
+        /* Bucle generico. */
         const uint32_t * restrict ltab = lh->table;
         const uint32_t * restrict dtab = dh->table;
         for (;;) {
@@ -772,7 +748,7 @@ l_tfast_enter:
 l_tfast:
     {
         /* Carril con seguimiento en solitario, hasta que el bloque acabe, la
-         * entrada se agote (-> generico, como antes) o haya error. */
+         * entrada se agote (-> generico) o haya error. */
         pf_k4_lane T;
         memset(&T, 0, sizeof(T));
         T.lh = lh;
@@ -813,7 +789,7 @@ l_blkend:
     pos = (size_t)(in_p - buf) * 8u - (size_t)cnt;
 
 l_post:
-    /* Paradas y fin (:1290-1339), identicas. */
+    /* Paradas y fin. */
     if (bfinal) {
         c->hit_stream_end = true;
         pf_fin_especulativo(c, pos, out_pos);
@@ -892,7 +868,7 @@ l_save:
 }
 
 /* Tras una salida del kernel dual por el carril d: el carril esta en frontera
- * de simbolo; se resuelve con el codigo original y vuelve a FAST (siguiente
+ * de simbolo; se resuelve con pf_k4_drive y vuelve a FAST (siguiente
  * bloque) o termina. El otro carril no se toca. */
 static void pf_k4_after_kernel(pf_k4_dec *d, int code) {
     pf_chunk_state *c = d->c;
@@ -911,7 +887,7 @@ static void pf_k4_after_kernel(pf_k4_dec *d, int code) {
         pf_k4_drive(d, false);
         break;
     case PF_K4_CAP: {
-        /* Identico al realloc de :1057-1063; despues el carril sigue en FAST. */
+        /* El realloc del bucle rapido; despues el carril sigue donde estaba. */
         size_t op = (size_t)(d->L.out_p - c->spec_buf);
         if (pf_ensure_spec_cap(c, op + 65536u) != 0) {
             d->rc = -1;
@@ -935,7 +911,7 @@ static void pf_k4_decode_pair(pf_pool *pool, int ka, int kb, const size_t *local
     pf_chunk_state *ca = &pool->chunks[ka];
     pf_chunk_state *cb = &pool->chunks[kb];
     if (!ca->cand_found || !cb->cand_found) {
-        /* Degradacion: el que tenga candidato va por la ruta original. */
+        /* Degradacion: el que tenga candidato va por el decodificador normal. */
         pf_decode_one_spec_chunk(pool, ka, local_stops);
         pf_decode_one_spec_chunk(pool, kb, local_stops);
         return;
@@ -950,14 +926,14 @@ static void pf_k4_decode_pair(pf_pool *pool, int ka, int kb, const size_t *local
     pf_k4_drive(&B, false);
 
     while (PF_K4_ST_IS_LANE(A.st) && PF_K4_ST_IS_LANE(B.st)) {
-        /* Los dos sin seguimiento: kernel K4 intacto. Si alguno sigue
+        /* Los dos sin seguimiento: kernel K4. Si alguno sigue
          * marcadores: kernel K35 (el otro carril se comporta como en K4). */
         const bool k35_trk = (A.st == PF_K4_ST_TFAST) || (B.st == PF_K4_ST_TFAST);
         int rc = k35_trk ? pf_k35_dual_run(&A.L, &B.L) : pf_k4_dual_run(&A.L, &B.L);
         pf_k4_after_kernel((rc & PF_K4_LANE_B) ? &B : &A, rc & 0xFF);
     }
 
-    /* Par roto: el superviviente sigue solo con el bucle original, sin releer. */
+    /* Par roto: el superviviente sigue solo con el bucle de un carril, sin releer. */
     pf_k4_drive(&A, true);
     pf_k4_drive(&B, true);
     ca->err = A.rc;
@@ -968,7 +944,7 @@ static void pf_k4_decode_pair(pf_pool *pool, int ka, int kb, const size_t *local
  * transcripcion que ya usa el superviviente de un par), para que su prologo
  * tambien use el carril con seguimiento. Mismo contrato que
  * pf_decode_one_spec_chunk: sin candidato no toca el tramo; c->err recibe el
- * valor de retorno del original. */
+ * valor que devolveria pf_spec_and_zng_decode. */
 static void pf_k35_decode_single(pf_pool *pool, int k, const size_t *local_stops) {
     pf_chunk_state *c = &pool->chunks[k];
     if (!c->cand_found) return;
@@ -983,7 +959,7 @@ static void pf_k35_decode_single(pf_pool *pool, int k, const size_t *local_stops
 /* Plan por ola (hilo coordinador, antes de pf_dispatch_phase; inmutable
  * durante DECODE). R tramos especulativos (1..k_act-1), W = t_act-1
  * trabajadores. Se emparejan P = clamp(R - W, 0, R/2) tramos: el minimo que
- * deja una sola ronda si R <= 2W; con R <= W no hay pares (ruta original).
+ * deja una sola ronda si R <= 2W; con R <= W no hay pares.
  * Pares primero (unidades mas largas antes). */
 static void pf_k4_plan(pf_pool *pool) {
     int R = pool->k_act - 1;
@@ -1011,7 +987,7 @@ static void pf_k4_plan(pf_pool *pool) {
 
 /* Sustituye al bucle `next_dec` de t1..n y de t0 cuando se une. Cada unidad se
  * reclama con un fetch_add: sin carreras ni duplicados; ningun hilo espera a
- * otro fuera de las barreras originales. */
+ * otro fuera de la barrera de la fase. */
 static void pf_k4_claim_loop(pf_pool *pool, const size_t *local_stops) {
     for (;;) {
         int u = atomic_fetch_add_explicit(&pool->k4_next_unit, 1, memory_order_relaxed);
