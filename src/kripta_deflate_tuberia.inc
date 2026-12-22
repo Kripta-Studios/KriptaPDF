@@ -34,7 +34,7 @@
  *        no se ha llamado a ningún callback.
  *   mapa8 se llama en paralelo, sin orden, desde cualquier hilo (hilo = 0..hilos-1) con trozos del
  *   flujo decodificado: (pos, datos, n). Los marcadores llegan ya resueltos y los datos solo valen
- *   durante la llamada. mapa16 no se llama.
+ *   durante la llamada.
  *   Con hueco, los marcadores se resuelven directamente donde diga el llamador: hueco(pos, &n) da
  *   sitio para los n bytes desde pos (puede bajar n; NULL para abandonar) y puesto(pos, n) avisa de
  *   que ya están escritos. */
@@ -776,7 +776,6 @@ typedef struct g60_cfg {
     size_t zona_ini;       /* zona hasta que la primera aceptada dice la razón del flujo; como mucho zona (0: zona) */
     uint64_t parar;        /* parar al coser este número de bytes (0: todo el flujo) */
     int (*mapa8)(void *ctx, int hilo, uint64_t pos, const uint8_t *p, size_t n);
-    int (*mapa16)(void *ctx, int hilo, uint64_t pos, const uint16_t *s, size_t n, const uint8_t *tabla);
     uint8_t *(*hueco)(void *ctx, uint64_t pos, size_t *n); /* opcional, con puesto */
     int (*puesto)(void *ctx, uint64_t pos, size_t n);
     void (*fin_parte)(void *ctx, int hilo); /* opcional: tras cada parte, en el mismo hilo */

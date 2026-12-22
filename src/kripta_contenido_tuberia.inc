@@ -238,7 +238,6 @@ static int ao_tub_segmento(bp_k5_ctx *k, bp_doc *doc, const bp_cr_seg *sg, int n
     t->cfg.zona_ini = zona < AO_ZONA_INI ? zona : AO_ZONA_INI;
     t->cfg.parar = 0;
     t->cfg.mapa8 = ao_mapa8;
-    t->cfg.mapa16 = NULL;
     t->cfg.hueco = ao_hueco;
     t->cfg.puesto = ao_puesto;
     t->cfg.fin_parte = NULL;

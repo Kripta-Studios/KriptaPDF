@@ -71,13 +71,13 @@ static inline __m128i g60_x86_lee(const void *p, int t) { return _mm_loadu_si128
 static inline uint64_t g60_x86_total(__m128i a) {
     return (uint64_t)_mm_cvtsi128_si64(a) + (uint64_t)_mm_cvtsi128_si64(_mm_unpackhi_epi64(a, a));
 }
-/* Suma en a[k] el canal k de tres vectores seguidos de muestras entrelazadas menores que 256. m[r]: las posiciones j con
- * j % 3 = r; las del canal k en el vector t son las de r = (k + paso * t) % 3 (paso 2 si las muestras son bytes, y 1 si
- * son de 16 bits). Cada canal se junta en un vector con máscaras disjuntas y psadbw lo suma (enteros exactos). */
-#define G60_X86_CANAL(k, paso) a[k] = _mm_add_epi64(a[k], _mm_sad_epu8(_mm_or_si128(_mm_or_si128( \
-        _mm_and_si128(v0, m[k]), _mm_and_si128(v1, m[((k) + (paso)) % 3])), \
-        _mm_and_si128(v2, m[((k) + 2 * (paso)) % 3])), _mm_setzero_si128()))
-#define G60_X86_CANALES(paso) do { G60_X86_CANAL(0, paso); G60_X86_CANAL(1, paso); G60_X86_CANAL(2, paso); } while (0)
+/* Suma en a[k] el canal k de tres vectores seguidos de muestras de 8 bits entrelazadas. m[r]: las posiciones j con
+ * j % 3 = r; las del canal k en el vector t son las de r = (k + 2 * t) % 3. Cada canal se junta en un vector con
+ * máscaras disjuntas y psadbw lo suma (enteros exactos). */
+#define G60_X86_CANAL(k) a[k] = _mm_add_epi64(a[k], _mm_sad_epu8(_mm_or_si128(_mm_or_si128( \
+        _mm_and_si128(v0, m[k]), _mm_and_si128(v1, m[((k) + 2) % 3])), \
+        _mm_and_si128(v2, m[((k) + 4) % 3])), _mm_setzero_si128()))
+#define G60_X86_CANALES do { G60_X86_CANAL(0); G60_X86_CANAL(1); G60_X86_CANAL(2); } while (0)
 #endif
 
 /* Suma n píxeles RGB de 8 bits (n >= 0). */
@@ -102,14 +102,14 @@ static inline void g60_sumar_rgb8(const uint8_t *p, size_t n, uint64_t *s) {
         for (; n - i >= 16; i += 16) {
             const uint8_t *q = p + 3 * i;
             const __m128i v0 = g60_x86_lee(q, 0), v1 = g60_x86_lee(q, 1), v2 = g60_x86_lee(q, 2);
-            G60_X86_CANALES(2);
+            G60_X86_CANALES;
         }
         if (i < n) {
             const uint8_t *q = p + 3 * (n - 16), *t = sin_sumar + 3 * (n - i);
             const __m128i v0 = _mm_and_si128(g60_x86_lee(q, 0), g60_x86_lee(t, 0)),
                           v1 = _mm_and_si128(g60_x86_lee(q, 1), g60_x86_lee(t, 1)),
                           v2 = _mm_and_si128(g60_x86_lee(q, 2), g60_x86_lee(t, 2));
-            G60_X86_CANALES(2);
+            G60_X86_CANALES;
         }
         for (int k = 0; k < 3; k++) s[k] += g60_x86_total(a[k]);
         return;
@@ -153,118 +153,6 @@ static inline void g60_sumar_gris8(const uint8_t *p, size_t n, uint64_t *s) {
 #endif
     uint64_t r = 0;
     for (; i < n; i++) r += p[i];
-    s[0] += r;
-}
-
-/* Los mismos núcleos sobre símbolos de 16 bits sin resolver (tabla[s] = byte real;
- * s < 256 es el propio byte). Los grupos sin marcadores se suman directamente. */
-static inline void g60_sumar_rgb16(const uint16_t *p, size_t n, uint64_t *s, const uint8_t *tabla) {
-    uint64_t r = 0, g = 0, b = 0;
-    size_t i = 0;
-#if G60_NEON
-    /* sin_sumar + m: solo los m últimos carriles */
-    static const uint16_t sin_sumar[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF};
-    const size_t enteros = n & ~(size_t)7;
-    while (n >= 8 && i < n) {
-        uint32x4_t a0 = vdupq_n_u32(0), a1 = vdupq_n_u32(0), a2 = vdupq_n_u32(0);
-        size_t tope = enteros - i;
-        if (tope > ((size_t)1 << 20)) tope = (size_t)1 << 20; /* carriles de 32 bits: sin desborde */
-        tope += i;
-        for (; i < tope; i += 8) {
-            uint16x8x3_t v = vld3q_u16(p + 3 * i);
-            uint16x8_t o = vorrq_u16(vorrq_u16(v.val[0], v.val[1]), v.val[2]);
-            if (G60_PROB(vmaxvq_u16(o) < 256u)) {
-                a0 = vpadalq_u16(a0, v.val[0]);
-                a1 = vpadalq_u16(a1, v.val[1]);
-                a2 = vpadalq_u16(a2, v.val[2]);
-            } else {
-                for (size_t k = i; k < i + 8; k++) {
-                    r += tabla[p[3 * k]];
-                    g += tabla[p[3 * k + 1]];
-                    b += tabla[p[3 * k + 2]];
-                }
-            }
-        }
-        if (i == enteros && i < n) {
-            /* Los n - i del final, con los 8 últimos y los ya sumados a cero. */
-            const uint16x8_t m = vld1q_u16(sin_sumar + (n - i));
-            uint16x8x3_t v = vld3q_u16(p + 3 * (n - 8));
-            for (int k = 0; k < 3; k++) v.val[k] = vandq_u16(v.val[k], m);
-            uint16x8_t o = vorrq_u16(vorrq_u16(v.val[0], v.val[1]), v.val[2]);
-            if (G60_PROB(vmaxvq_u16(o) < 256u)) {
-                a0 = vpadalq_u16(a0, v.val[0]);
-                a1 = vpadalq_u16(a1, v.val[1]);
-                a2 = vpadalq_u16(a2, v.val[2]);
-                i = n;
-            }
-        }
-        s[0] += vaddlvq_u32(a0);
-        s[1] += vaddlvq_u32(a1);
-        s[2] += vaddlvq_u32(a2);
-        if (i == enteros) break;
-    }
-#elif G60_X86
-    if (n >= 8) {
-        /* 8 píxeles son 3 vectores de muestras de 16 bits; el resto, como en g60_sumar_rgb8. */
-        static const uint16_t sin_sumar[48] = {
-            [24] = 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535,
-            65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535, 65535};
-        const __m128i m0 = _mm_setr_epi16(-1, 0, 0, -1, 0, 0, -1, 0), z = _mm_setzero_si128();
-        const __m128i m[3] = {m0, _mm_slli_si128(m0, 2), _mm_slli_si128(m0, 4)};
-        __m128i a[3] = {z, z, z};
-        while (i < n) {
-            const size_t q = n - i >= 8 ? i : n - 8, fin = q + 8;       /* se suman los píxeles [i, fin) */
-            const uint16_t *t = sin_sumar + 3 * (fin - i);
-            const __m128i v0 = _mm_and_si128(g60_x86_lee(p + 3 * q, 0), g60_x86_lee(t, 0)),
-                          v1 = _mm_and_si128(g60_x86_lee(p + 3 * q, 1), g60_x86_lee(t, 1)),
-                          v2 = _mm_and_si128(g60_x86_lee(p + 3 * q, 2), g60_x86_lee(t, 2));
-            const __m128i alto = _mm_srli_epi16(_mm_or_si128(_mm_or_si128(v0, v1), v2), 8);
-            if (G60_PROB(_mm_movemask_epi8(_mm_cmpeq_epi16(alto, z)) == 0xFFFF)) {
-                G60_X86_CANALES(1);
-                i = fin;
-            } else {
-                for (; i < fin; i++) {
-                    r += tabla[p[3 * i]];
-                    g += tabla[p[3 * i + 1]];
-                    b += tabla[p[3 * i + 2]];
-                }
-            }
-        }
-        for (int k = 0; k < 3; k++) s[k] += g60_x86_total(a[k]);
-    }
-#endif
-    for (; i < n; i++) {
-        r += tabla[p[3 * i]];
-        g += tabla[p[3 * i + 1]];
-        b += tabla[p[3 * i + 2]];
-    }
-    s[0] += r;
-    s[1] += g;
-    s[2] += b;
-}
-
-static inline void g60_sumar_gris16(const uint16_t *p, size_t n, uint64_t *s, const uint8_t *tabla) {
-    size_t i = 0;
-#if G60_NEON
-    while (n - i >= 8) {
-        uint32x4_t a = vdupq_n_u32(0);
-        size_t tope = n - i;
-        if (tope > ((size_t)1 << 20)) tope = (size_t)1 << 20;
-        tope = i + (tope & ~(size_t)7);
-        uint64_t r = 0;
-        for (; i < tope; i += 8) {
-            uint16x8_t v = vld1q_u16(p + i);
-            if (G60_PROB(vmaxvq_u16(v) < 256u)) {
-                a = vpadalq_u16(a, v);
-            } else {
-                for (size_t k = i; k < i + 8; k++) r += tabla[p[k]];
-            }
-        }
-        s[0] += vaddlvq_u32(a) + r;
-    }
-#endif
-    uint64_t r = 0;
-    for (; i < n; i++) r += tabla[p[i]];
     s[0] += r;
 }
 
@@ -387,10 +275,10 @@ static inline void g60_caja_byte(const g60_caja *c, g60_priv *v, int64_t col, in
     }
 }
 
-/* Píxeles enteros [c0, c1) de la fila, con p el byte de la columna c0 (8 o 16 bits). comps llega como constante para
+/* Píxeles enteros [c0, c1) de la fila, con p el byte de la columna c0. comps llega como constante para
  * que cada formato tenga su bucle. */
 static inline void g60_caja_pixeles(const g60_caja *c, g60_priv *v, const int comps, int64_t c0, int64_t c1,
-                                    const uint8_t *p8, const uint16_t *p16, const uint8_t *tabla) {
+                                    const uint8_t *p) {
     int lo = v->lo, hi = v->hi;
     int64_t col = c0;
     while (col < c1) {
@@ -403,8 +291,7 @@ static inline void g60_caja_pixeles(const g60_caja *c, g60_priv *v, const int co
         uint64_t pasa[3] = {0, 0, 0};
         if (sig) {
             const size_t u = (size_t)(fin - 1 - c0) * (size_t)comps;
-            for (int k = 0; k < comps; k++)
-                pasa[k] = (uint64_t)(p16 ? tabla[p16[u + (size_t)k]] : p8[u + (size_t)k]) * sig;
+            for (int k = 0; k < comps; k++) pasa[k] = (uint64_t)p[u + (size_t)k] * sig;
             const int b2 = b + c->paso;
             if (g60_caja_celda_util(c, b2)) {
                 uint64_t *h = v->h + (size_t)b2 * 3u;
@@ -415,13 +302,8 @@ static inline void g60_caja_pixeles(const g60_caja *c, g60_priv *v, const int co
         }
         if (g60_caja_celda_util(c, b)) {
             uint64_t s[3] = {0, 0, 0};
-            if (comps == 3) {
-                if (p16) g60_sumar_rgb16(p16 + off, n, s, tabla);
-                else g60_sumar_rgb8(p8 + off, n, s);
-            } else {
-                if (p16) g60_sumar_gris16(p16 + off, n, s, tabla);
-                else g60_sumar_gris8(p8 + off, n, s);
-            }
+            if (comps == 3) g60_sumar_rgb8(p + off, n, s);
+            else g60_sumar_gris8(p + off, n, s);
             uint64_t *h = v->h + (size_t)b * 3u;
             for (int k = 0; k < comps; k++) h[k] += (s[k] << c->bits) - pasa[k];
             if (b < lo) lo = b;
@@ -433,9 +315,9 @@ static inline void g60_caja_pixeles(const g60_caja *c, g60_priv *v, const int co
     v->hi = hi;
 }
 
-/* Bytes [pos, pos + n) del flujo decodificado (p8 o p16 + tabla). */
-static int g60_caja_tramo(g60_caja *c, int hilo, uint64_t pos, const uint8_t *p8, const uint16_t *p16,
-                          const uint8_t *tabla, size_t n) {
+/* Suma los bytes [pos, pos + n) del flujo decodificado. */
+static int g60_caja_mapa8(void *ctx, int hilo, uint64_t pos, const uint8_t *p, size_t n) {
+    g60_caja *c = (g60_caja *)ctx;
     g60_priv *v = &c->priv[hilo];
     const size_t rb = c->row_bytes;
     const int comps = c->comps;
@@ -448,35 +330,23 @@ static int g60_caja_tramo(g60_caja *c, int hilo, uint64_t pos, const uint8_t *p8
             size_t i = 0;
             int64_t col = (int64_t)(o / (size_t)comps);
             /* bytes sueltos del píxel partido al principio */
-            for (int k = (int)(o % (size_t)comps); k && k < comps && i < m; k++, i++)
-                g60_caja_byte(c, v, col, k, p16 ? tabla[p16[i]] : p8[i]);
+            for (int k = (int)(o % (size_t)comps); k && k < comps && i < m; k++, i++) g60_caja_byte(c, v, col, k, p[i]);
             if (o % (size_t)comps) col++;
             size_t enteros = (m - i) / (size_t)comps;
             const int64_t hasta = col + (int64_t)enteros;
-            const uint8_t *q8 = p8 ? p8 + i : NULL;
-            const uint16_t *q16 = p16 ? p16 + i : NULL;
-            if (comps == 3) g60_caja_pixeles(c, v, 3, col, hasta, q8, q16, tabla);
-            else g60_caja_pixeles(c, v, 1, col, hasta, q8, q16, tabla);
+            if (comps == 3) g60_caja_pixeles(c, v, 3, col, hasta, p + i);
+            else g60_caja_pixeles(c, v, 1, col, hasta, p + i);
             i += enteros * (size_t)comps;
             col += (int64_t)enteros;
             /* bytes sueltos del píxel partido al final */
-            for (int k = 0; i < m; k++, i++) g60_caja_byte(c, v, col, k, p16 ? tabla[p16[i]] : p8[i]);
+            for (int k = 0; i < m; k++, i++) g60_caja_byte(c, v, col, k, p[i]);
             g60_caja_repartir(c, v, r, m);
         }
         pos += m;
         n -= m;
-        if (p8) p8 += m;
-        else p16 += m;
+        p += m;
     }
     return atomic_load(&c->error) ? -1 : 0;
-}
-
-static int g60_caja_mapa8(void *ctx, int hilo, uint64_t pos, const uint8_t *p, size_t n) {
-    return g60_caja_tramo((g60_caja *)ctx, hilo, pos, p, NULL, NULL, n);
-}
-
-static int g60_caja_mapa16(void *ctx, int hilo, uint64_t pos, const uint16_t *s, size_t n, const uint8_t *tabla) {
-    return g60_caja_tramo((g60_caja *)ctx, hilo, pos, NULL, s, tabla, n);
 }
 
 static void g60_caja_fin_parte(void *ctx, int hilo) {
