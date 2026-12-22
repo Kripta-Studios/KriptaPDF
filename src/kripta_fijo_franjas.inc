@@ -20,8 +20,6 @@
  * (comp_affine_worker, comp_surf_worker, núcleos de P6): el resultado u8 es el de K0 bit a bit. Si algo no
  * encaja (recorte, ruta ajustada, imagen, máscara de otra ruta), se descarta lo
  * grabado y sigue la ruta de K0. Nada mira el fichero: solo la forma del contenido. */
-#ifndef BP_FIJO_FRANJAS_INC
-#define BP_FIJO_FRANJAS_INC
 
 static int bp_fj_solo_ops(bp_doc *doc, bp_arena *arena, const uint8_t *d, size_t n, const bp_val *res, bool sombras);
 
@@ -716,5 +714,3 @@ static void bp_fj_op_pintar(bp_surface *surf, bp_fj_op *o, const float *lum, int
     tb.lum = lum;
     bp_fj_tubo(&tb, num_threads);
 }
-
-#endif /* BP_FIJO_FRANJAS_INC */

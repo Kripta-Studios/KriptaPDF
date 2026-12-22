@@ -13,8 +13,6 @@
  *    rectángulo de ejes según la prueba de K0, se trata como el rectángulo de 4 vértices de K0 (lote de
  *    rectángulos). Si no queda un rectángulo, no se toca nada.
  * No reconoce ningún documento: son reglas sobre el path, válidas en cualquier PDF. */
-#ifndef KRIPTA_A2_INC
-#define KRIPTA_A2_INC
 
 #define A2_TOL 1e-9
 #define A2_MAX 1e8
@@ -118,5 +116,3 @@ static bool a2_rect_colineal(const double *xs, const double *ys, int n, double *
     for (int i = 0; i < 4; i++) { ox[i] = x[i]; oy[i] = y[i]; }
     return true;
 }
-
-#endif /* KRIPTA_A2_INC */

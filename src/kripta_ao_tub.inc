@@ -30,26 +30,17 @@
  * Resultado de ao_tub_segmento: 0 segmento completo; 1 no aplicable y nada consumido (sigue la
  * ruta original); 2 parcial: k->consumed es exacto y el llamador reanuda en serie desde ahí, como
  * la reanudación de K5 tras un fallo de bp_par_flate_run. */
-#ifndef BP_AO_TUB_INC
-#define BP_AO_TUB_INC
 
 #if !defined(KRIPTA_K5) || !defined(KRIPTA_G60)
 #error "KRIPTA_AO_TUB requiere KRIPTA_K5 y KRIPTA_G60"
 #endif
 
-#ifndef BP_G60_FLUJO_INC
 #define G60_PREAD(fd, dst, n, off) bp_pread_fd((fd), (dst), (n), (off))
 #define AO_G60_RETENER 8u /* g60_recortar: ranuras retenidas hasta 8 * zona_base */
 #include "kripta_g60_flujo.inc"
-#endif
 
-/* Parámetros: solo kripta_profile.h define KRIPTA_*; aquí, nombres propios. */
 #define AO_TROZO ((size_t)1024u * 1024u)
-#if defined(KRIPTA_AO_VENT)
 #define AO_VENT KRIPTA_AO_VENT
-#else
-#define AO_VENT 16
-#endif
 #define AO_RESTA 2
 /* Trozos reproducidos entre avisos a los productores parados por la ventana: media ventana en Linux, donde cada
  * despertar cuesta decenas de microsegundos; uno donde es barato (macOS), para que sigan cuanto antes. */
@@ -373,5 +364,3 @@ static int ao_tub_segmento(bp_k5_ctx *k, bp_doc *doc, const bp_cr_seg *sg, int n
     free(t);
     return res;
 }
-
-#endif /* BP_AO_TUB_INC */

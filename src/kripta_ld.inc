@@ -5,8 +5,6 @@
  *
  * Cada operación guarda los argumentos con los que K0 la pintaría en ese momento (copias de los rectángulos;
  * texturas de la caché en uso, que nadie expulsa hasta pintarlas). kripta_bg1_tub.inc las pinta con las mismas funciones de fila que K0. */
-static bool bp_ld_meter_rects(bp_bg1_lienzo *ld, const bp_rect_batch *rb, const uint8_t *clip_mask, bool trazo,
-                              float half_w, float r, float g, float b, float alpha);
 static void bp_bg1_item_liberar(bp_bg1_lienzo *ld, bp_bg1_item *it);
 
 /* El fondo de una página de lado no entero: el rectángulo opaco (x0, y0, x1, y1), la primera operación sobre el fondo

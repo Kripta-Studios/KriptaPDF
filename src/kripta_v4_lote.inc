@@ -11,8 +11,6 @@
  * trazos del lote ya llevan sus valores copiados (ni punteros a gs ni a máscaras). Si falta
  * memoria para el lote, se vacía y se pinta como K0. Así cada píxel ve las mismas composiciones,
  * en el mismo orden, que en K0. */
-#ifndef BP_V4L_INC
-#define BP_V4L_INC
 
 /* Operadores que no leen ni escriben la superficie: con ellos puede seguir pendiente el lote. `S` lo decide su
  * propio caso. */
@@ -74,5 +72,3 @@ static void bp_v4_lote_liberar(bp_v4_lote *l) {
     free(l->t);
     bp_v4_lote_init(l);
 }
-
-#endif /* BP_V4L_INC */

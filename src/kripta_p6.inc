@@ -18,22 +18,14 @@
  *    la copia noinline que en el bucle de K0 en línea (gcc lo hace con el núcleo 0
  *    y -march=native). Su igualdad no se demuestra leyendo: la decide la puerta RGB del Mac.
  * La puerta RGB de Arena comprueba el resultado frente a K0. */
-#ifndef KRIPTA_P6_INC
-#define KRIPTA_P6_INC
-
-#if defined(KRIPTA_P6_FM) && !defined(KRIPTA_P6)
-#error "KRIPTA_P6_FM exige KRIPTA_P6"
-#endif
 
 /* Con P6_FM, las pasadas por píxel de las máscaras y de la caché de formularios van por los núcleos bp_p6_k_*. La
  * luminosidad de una máscara alineada con la página, solo en x86-64: allí las sumas de tres productos van fundidas a
  * mano (BP_LUMF) y salen iguales en el núcleo y en el bucle; en arm64 se queda el bucle. */
-#if defined(KRIPTA_P6_FM)
 #if defined(__x86_64__)
 #define BP_P6_LUM_SUP 1
 #else
 #define BP_P6_LUM_SUP 0
-#endif
 #endif
 
 #if (defined(__GNUC__) || defined(__clang__)) && !defined(BP_X86_ELEGIR) /* BP_X86_VERSION copia el cuerpo */
@@ -42,12 +34,8 @@
 #define BP_P6_NOINLINE
 #endif
 
-#ifndef BP_P6_MIN_PX
 #define BP_P6_MIN_PX 131072u   /* por debajo, en serie (misma función) */
-#endif
-#ifndef BP_P6_TROZO_PX
 #define BP_P6_TROZO_PX 16384u
-#endif
 #if (BP_P6_TROZO_PX % 64u) != 0
 #error "BP_P6_TROZO_PX debe ser múltiplo de 64"
 #endif
@@ -284,5 +272,3 @@ static void bp_p6_mapa_caja(bp_p6_nucleo k, const bp_p6_arg *a, size_t n, int w,
     int nt = num_threads > 16 ? 16 : num_threads;
     bp_p_repartir(bp_p6_caja_trozo, &c, m, nt);
 }
-
-#endif /* KRIPTA_P6_INC */
