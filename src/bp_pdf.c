@@ -5348,17 +5348,23 @@ int bp_get_outlines(bp_doc *doc, bp_outline_item **out_items, int *out_count, in
         bp_val *child_ref = bp_dict_get(item, "First");
         if (next_ref && next_ref->type == BP_VAL_REF && next_ref->u.ref.num != cur.obj_num) {
             if (sp == stack_cap) {
-                stack_cap *= 2;
-                outline_stack_item *ns = (outline_stack_item *)realloc(stack, (size_t)stack_cap * sizeof(outline_stack_item));
-                if (ns) stack = ns;
+                int nc = stack_cap * 2;
+                outline_stack_item *ns = (outline_stack_item *)realloc(stack, (size_t)nc * sizeof(outline_stack_item));
+                if (ns) {
+                    stack = ns;
+                    stack_cap = nc;
+                }
             }
             if (sp < stack_cap) stack[sp++] = (outline_stack_item){next_ref->u.ref.num, cur.level};
         }
         if (child_ref && child_ref->type == BP_VAL_REF && child_ref->u.ref.num != cur.obj_num) {
             if (sp == stack_cap) {
-                stack_cap *= 2;
-                outline_stack_item *ns = (outline_stack_item *)realloc(stack, (size_t)stack_cap * sizeof(outline_stack_item));
-                if (ns) stack = ns;
+                int nc = stack_cap * 2;
+                outline_stack_item *ns = (outline_stack_item *)realloc(stack, (size_t)nc * sizeof(outline_stack_item));
+                if (ns) {
+                    stack = ns;
+                    stack_cap = nc;
+                }
             }
             if (sp < stack_cap) stack[sp++] = (outline_stack_item){child_ref->u.ref.num, cur.level + 1};
         }
