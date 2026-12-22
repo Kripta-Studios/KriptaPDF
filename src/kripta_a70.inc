@@ -451,19 +451,9 @@ static bool a70_try_rects(a70_reg *r, const struct bp_rect_batch *rb, const bp_g
         if (rb->len <= 0 || gs->dash_len > 0 || gs->smask_dict != NULL || gs->bm != BP_BM_NORMAL) {
             return false;
         }
-        /* Same preamble as bp_rect_batch_paint_stroke. */
-        double scale = bp_mat_scale(gs->ctm);
-        double lw_px = gs->line_width * scale;
-        if (lw_px <= 0.0) lw_px = 0.5;
-        float eff_alpha = gs->stroke_alpha;
-        half_w = (float)(lw_px * 0.5);
-        if (half_w < 0.25f) {
-            eff_alpha *= (float)(lw_px / 0.5);
-            half_w = 0.25f;
-        }
-        if (eff_alpha <= 1e-6f) return true;
+        bp_trazo_grosor(gs, &half_w, &alpha);
+        if (alpha <= 1e-6f) return true;
         cr = gs->stroke_rgb[0]; cg = gs->stroke_rgb[1]; cb = gs->stroke_rgb[2];
-        alpha = eff_alpha;
     }
     size_t esz = rb->use_f32 ? sizeof(bp_dev_rect) : sizeof(bp_dev_rect16);
     size_t bytes = (size_t)rb->len * esz;

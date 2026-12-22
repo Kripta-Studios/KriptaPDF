@@ -273,16 +273,8 @@ static bool bp_k42_paint_stroke(const bp_rect_batch *rb, const bp_gstate *gs, bp
     if (rb->len <= 0 || rb->degenerados > 0 || gs->dash_len > 0 || gs->smask_dict != NULL || gs->bm != BP_BM_NORMAL) {
         return bp_rect_batch_paint_stroke(rb, gs, surf);
     }
-    /* Same preamble as bp_rect_batch_paint_stroke. */
-    double scale = bp_mat_scale(gs->ctm);
-    double lw_px = gs->line_width * scale;
-    if (lw_px <= 0.0) lw_px = 0.5;
-    float eff_alpha = gs->stroke_alpha;
-    float half_w = (float)(lw_px * 0.5);
-    if (half_w < 0.25f) {
-        eff_alpha *= (float)(lw_px / 0.5);
-        half_w = 0.25f;
-    }
+    float half_w, eff_alpha;
+    bp_trazo_grosor(gs, &half_w, &eff_alpha);
     if (eff_alpha <= 1e-6f) return true;
     return bp_k42_run(rb, surf, gs->clip_mask, true, half_w,
                       gs->stroke_rgb[0], gs->stroke_rgb[1], gs->stroke_rgb[2], eff_alpha, num_threads, depth);
