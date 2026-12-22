@@ -163,25 +163,81 @@ static void set_err(char *err_buf, size_t err_cap, const char *msg) {
     err_buf[n] = '\0';
 }
 
-/* Safe double parser that never reads past buf + len */
-static double safe_parse_double(const uint8_t *buf, size_t len, size_t *pos) {
-    size_t p = *pos;
-    if (len - p >= 64) {
-        const char *end = NULL;
-        double v = bp_fast_atod((const char *)(buf + p), &end);
-        size_t adv = (size_t)(end - (const char *)(buf + p));
-        if (p + adv > len) adv = len - p;
-        *pos = p + adv;
-        return v;
+/* m / 10^k (k <= 27) con redondeo correcto: 64 bits del cociente de m entre 5^k, uno a uno, y en el último si sobra algo. */
+static double bp_dividir_pot10(uint64_t m, int k) {
+    uint64_t d = 1, q = 0;
+    for (int i = 0; i < k; i++) d *= 5u;
+    int e = -63 - k;
+    while (!(m >> 63)) { m <<= 1; e--; }
+    while (!(d >> 63)) { d <<= 1; e++; }
+    bool acarreo = false;
+    for (int i = 0; i < 64; i++) {
+        q <<= 1;
+        if (acarreo || m >= d) { m -= d; q |= 1u; }
+        acarreo = (m >> 63) != 0;
+        m <<= 1;
     }
-    char tmp[64];
-    size_t n = len - p;
-    if (n > 63) n = 63;
-    memcpy(tmp, buf + p, n);
-    tmp[n] = '\0';
-    const char *end = NULL;
-    double v = bp_fast_atod(tmp, &end);
-    *pos = p + (size_t)(end - tmp);
+    if (m != 0 || acarreo) q |= 1u;
+    return ldexp((double)q, e);
+}
+
+const uint8_t *bp_leer_numero(const uint8_t *p, const uint8_t *end, double *v, bool *cifras) {
+    static const double p10[23] = {1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11,
+                                   1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22};
+    const bool neg = p < end && *p == '-';
+    if (p < end && (*p == '-' || *p == '+')) p++;
+    /* m * 10^e con las 19 primeras cifras significativas (caben en 64 bits); las demás se truncan */
+    uint64_t m = 0;
+    int64_t e = 0;
+    int sig = 0;
+    bool alguna = false, decimales = false;
+    for (; p < end; p++) {
+        const unsigned c = (unsigned)*p - '0';
+        if (c < 10u) {
+            alguna = true;
+            if (sig < 19) {
+                m = m * 10u + c;
+                sig += m != 0;
+                e -= decimales;
+            } else {
+                e += !decimales;
+            }
+        } else if (*p == '.' && !decimales) {
+            decimales = true;
+        } else {
+            break;
+        }
+    }
+    if (alguna && p < end && (*p == 'e' || *p == 'E')) {
+        const uint8_t *q = p + 1;
+        const bool eneg = q < end && *q == '-';
+        if (q < end && (*q == '-' || *q == '+')) q++;
+        if (q < end && (unsigned)*q - '0' < 10u) {
+            int x = 0;
+            for (; q < end && (unsigned)*q - '0' < 10u; q++)
+                if (x < 400) x = x * 10 + (*q - '0');
+            e += eneg ? -x : x;
+            p = q;
+        }
+    }
+    while (m != 0 && m % 10u == 0) { m /= 10u; e++; } /* así m y e no dependen de cómo se escriba el número */
+
+    double r;
+    if (m == 0) r = 0.0;
+    else if (m <= (UINT64_C(1) << 53) && e >= -22 && e <= 22) r = e < 0 ? (double)m / p10[-e] : (double)m * p10[e];
+    else if (e < 0 && e >= -27) r = bp_dividir_pot10(m, (int)-e);
+    else {
+        for (; e > 0 && m <= UINT64_MAX / 10u; e--) m *= 10u;
+        r = (double)m * pow(10.0, (double)e);
+    }
+    *v = neg ? -r : r;
+    if (cifras) *cifras = alguna;
+    return p;
+}
+
+static double safe_parse_double(const uint8_t *buf, size_t len, size_t *pos) {
+    double v;
+    *pos = (size_t)(bp_leer_numero(buf + *pos, buf + len, &v, NULL) - buf);
     return v;
 }
 

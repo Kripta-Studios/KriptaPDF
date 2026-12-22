@@ -2612,77 +2612,13 @@ retry:
 
     /* Single-pass Number: starts with +, -, ., or digit */
     if (bp_cc[c] & BP_CC_NUM0) {
-        static const double inv_pow10[19] = {
-            1.0, 1e-1, 1e-2, 1e-3, 1e-4, 1e-5, 1e-6, 1e-7, 1e-8, 1e-9,
-            1e-10, 1e-11, 1e-12, 1e-13, 1e-14, 1e-15, 1e-16, 1e-17, 1e-18
-        };
-        const uint8_t *q = p;
-        int neg = 0;
-        if (*q == '-') { neg = 1; q++; }
-        else if (*q == '+') { q++; }
-
-        uint64_t int_part = 0;
-        int digits = 0;
-        double val = 0.0;
-        int overflow = 0;
-        bool has_digit = false;
-
-        while (q < end && (unsigned)(*q - '0') < 10u) {
-            has_digit = true;
-            if (digits < 18) {
-                int_part = int_part * 10u + (uint64_t)(*q - '0');
-                digits++;
-            } else {
-                if (!overflow) { val = (double)int_part; overflow = 1; }
-                val = val * 10.0 + (double)(*q - '0');
-            }
-            q++;
-        }
-        if (!overflow) val = (double)int_part;
-
-        if (q < end && *q == '.') {
-            q++;
-            uint64_t frac_int = 0;
-            int frac_digits = 0;
-            while (q < end && (unsigned)(*q - '0') < 10u) {
-                has_digit = true;
-                if (frac_digits < 18) {
-                    frac_int = frac_int * 10u + (uint64_t)(*q - '0');
-                    frac_digits++;
-                }
-                q++;
-            }
-            /* La misma fórmula que las lecturas rápidas de los operandos: un número escrito igual vale
-             * lo mismo esté donde esté del contenido (los vértices repetidos tienen que coincidir). */
-            if (!overflow && digits + frac_digits <= 15) {
-                uint64_t mant = int_part;
-                for (int i = 0; i < frac_digits; i++) mant *= 10u;
-                val = (double)(mant + frac_int) * inv_pow10[frac_digits];
-            } else if (frac_int != 0) {
-                val += (double)frac_int * inv_pow10[frac_digits];
-            }
-        }
-
+        double val;
+        bool has_digit;
+        const uint8_t *q = bp_leer_numero(p, end, &val, &has_digit);
         if (has_digit) {
-            if (q < end && (*q == 'e' || *q == 'E')) {
-                const uint8_t *ep = q + 1;
-                int eneg = 0;
-                if (ep < end && *ep == '-') { eneg = 1; ep++; }
-                else if (ep < end && *ep == '+') { ep++; }
-                if (ep < end && (unsigned)(*ep - '0') < 10u) {
-                    int expv = 0;
-                    while (ep < end && (unsigned)(*ep - '0') < 10u) {
-                        if (expv < 400) expv = expv * 10 + (*ep - '0');
-                        ep++;
-                    }
-                    q = ep;
-                    if (eneg) expv = -expv;
-                    val *= pow(10.0, (double)expv);
-                }
-            }
             if (q == end || (bp_cc[*q] & BP_CC_STOP)) {
                 tok.kind = TOK_NUM;
-                tok.u.num = neg ? -val : val;
+                tok.u.num = val;
                 *pp = q;
                 *pend = end;
                 return tok;
@@ -4271,9 +4207,8 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
         if (p < fast_end) {
             uint8_t c = *p;
             if (bp_cc[c] & BP_CC_NUM0) {
-                static const double inv_pow10[19] = {
-                    1.0, 1e-1, 1e-2, 1e-3, 1e-4, 1e-5, 1e-6, 1e-7, 1e-8, 1e-9,
-                    1e-10, 1e-11, 1e-12, 1e-13, 1e-14, 1e-15, 1e-16, 1e-17, 1e-18
+                static const double p10[16] = {
+                    1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15
                 };
                 static const uint64_t pow10_u64[16] = {
                     1ULL, 10ULL, 100ULL, 1000ULL, 10000ULL, 100000ULL, 1000000ULL, 10000000ULL,
@@ -4322,9 +4257,9 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                         if (fdig > 18u) goto slow_tok;
                         if (idig + fdig <= 15u) {
                             uint64_t mant = int_part * pow10_u64[fdig] + frac_int;
-                            val = (double)mant * inv_pow10[fdig];
+                            val = (double)mant / p10[fdig]; /* las dos exactas: el más cercano */
                         } else {
-                            val = (double)int_part + (double)frac_int * inv_pow10[fdig];
+                            bp_leer_numero(istart, q, &val, NULL);
                         }
                     } else {
                         val = (double)int_part;
@@ -5841,9 +5776,8 @@ static void bp_pbin_exec_raw_slice(bp_pbin_ctx *ctx, const uint8_t *buf, size_t 
         if (p < fast_end) {
             uint8_t c = *p;
             if (bp_cc[c] & BP_CC_NUM0) {
-                static const double inv_pow10[19] = {
-                    1.0, 1e-1, 1e-2, 1e-3, 1e-4, 1e-5, 1e-6, 1e-7, 1e-8, 1e-9,
-                    1e-10, 1e-11, 1e-12, 1e-13, 1e-14, 1e-15, 1e-16, 1e-17, 1e-18
+                static const double p10[16] = {
+                    1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15
                 };
                 static const uint64_t pow10_u64[16] = {
                     1ULL, 10ULL, 100ULL, 1000ULL, 10000ULL, 100000ULL, 1000000ULL, 10000000ULL,
@@ -5892,9 +5826,9 @@ static void bp_pbin_exec_raw_slice(bp_pbin_ctx *ctx, const uint8_t *buf, size_t 
                         if (fdig > 18u) goto slow_tok;
                         if (idig + fdig <= 15u) {
                             uint64_t mant = int_part * pow10_u64[fdig] + frac_int;
-                            val = (double)mant * inv_pow10[fdig];
+                            val = (double)mant / p10[fdig]; /* las dos exactas: el más cercano */
                         } else {
-                            val = (double)int_part + (double)frac_int * inv_pow10[fdig];
+                            bp_leer_numero(istart, q, &val, NULL);
                         }
                     } else {
                         val = (double)int_part;
@@ -5947,9 +5881,8 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
 
     if (len < 128u) return 0;
 
-    static const double inv_pow10[19] = {
-        1.0, 1e-1, 1e-2, 1e-3, 1e-4, 1e-5, 1e-6, 1e-7, 1e-8, 1e-9,
-        1e-10, 1e-11, 1e-12, 1e-13, 1e-14, 1e-15, 1e-16, 1e-17, 1e-18
+    static const double p10[16] = {
+        1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15
     };
     static const uint64_t pow10_u64[16] = {
         1ULL, 10ULL, 100ULL, 1000ULL, 10000ULL, 100000ULL, 1000000ULL, 10000000ULL,
@@ -6089,9 +6022,9 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
                     if (fdig > 18u) { tmp_complex = true; goto skip_complex_tok; }
                     if (idig + fdig <= 15u) {
                         uint64_t mant = int_part * pow10_u64[fdig] + frac_int;
-                        val = (double)mant * inv_pow10[fdig];
+                        val = (double)mant / p10[fdig]; /* las dos exactas: el más cercano */
                     } else {
-                        val = (double)int_part + (double)frac_int * inv_pow10[fdig];
+                        bp_leer_numero(istart, q, &val, NULL);
                     }
                 } else {
                     val = (double)int_part;

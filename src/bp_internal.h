@@ -162,69 +162,11 @@ static inline void bp_arena_free(bp_arena *a) {
     a->head = NULL;
 }
 
-/* ==================== Fast Inline Number Parsing ==================== */
+/* ==================== Números ==================== */
 
-static inline double bp_fast_atod(const char *s, const char **end_out) {
-    const char *p = s;
-    int neg = 0;
-    if (*p == '-') { neg = 1; p++; }
-    else if (*p == '+') { p++; }
-
-    uint64_t int_part = 0;
-    int digits = 0;
-    double val = 0.0;
-    int overflow = 0;
-    while (*p >= '0' && *p <= '9') {
-        if (digits < 18) {
-            int_part = int_part * 10u + (uint64_t)(*p - '0');
-            digits++;
-        } else {
-            if (!overflow) { val = (double)int_part; overflow = 1; }
-            val = val * 10.0 + (double)(*p - '0');
-        }
-        p++;
-    }
-    if (!overflow) val = (double)int_part;
-
-    if (*p == '.') {
-        p++;
-        uint64_t frac_int = 0;
-        int frac_digits = 0;
-        static const double inv_pow10[19] = {
-            1.0, 1e-1, 1e-2, 1e-3, 1e-4, 1e-5, 1e-6, 1e-7, 1e-8, 1e-9,
-            1e-10, 1e-11, 1e-12, 1e-13, 1e-14, 1e-15, 1e-16, 1e-17, 1e-18
-        };
-        while (*p >= '0' && *p <= '9') {
-            if (frac_digits < 18) {
-                frac_int = frac_int * 10u + (uint64_t)(*p - '0');
-                frac_digits++;
-            }
-            p++;
-        }
-        if (frac_digits > 0) {
-            val += (double)frac_int * inv_pow10[frac_digits];
-        }
-    }
-
-    if (*p == 'e' || *p == 'E') {
-        const char *ep = p + 1;
-        int eneg = 0;
-        if (*ep == '-') { eneg = 1; ep++; }
-        else if (*ep == '+') { ep++; }
-        if (*ep >= '0' && *ep <= '9') {
-            int expv = 0;
-            while (*ep >= '0' && *ep <= '9') {
-                if (expv < 400) expv = expv * 10 + (*ep - '0');
-                ep++;
-            }
-            p = ep;
-            if (eneg) expv = -expv;
-            val *= pow(10.0, (double)expv);
-        }
-    }
-    if (end_out) *end_out = p;
-    return neg ? -val : val;
-}
+/* Lee en p[0..end-p) un número `[+-]cifras[.cifras][e[+-]cifras]` y deja en *v el double más cercano: `12.34`, `+12.3400` y
+ * `012.34` dan el mismo. Devuelve dónde acaba; *cifras (si no es NULL) dice si tenía alguna (sin ellas *v es 0). */
+const uint8_t *bp_leer_numero(const uint8_t *p, const uint8_t *end, double *v, bool *cifras);
 
 /* ==================== 2D Double-Precision Affine Matrix ==================== */
 /* PDF matrix [a b c d e f]: x' = a*x + c*y + e, y' = b*x + d*y + f */

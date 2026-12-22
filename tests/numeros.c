@@ -4,7 +4,8 @@
  * `x y m x y l S` sale idéntica byte a byte con cualquier número de espacios, o un comentario de cualquier longitud,
  * al final: así el borde entre las dos rutas pasa por cada byte del contenido, también entre la `m` y la `l` de cada
  * punto, y un subcamino solo es degenerado (un punto) si sus dos puntos guardados son iguales. Los literales tienen
- * de 1 a 22 cifras, con y sin parte entera o decimal, y con signo. Sale con 0 si todo va bien. */
+ * de 1 a 22 cifras, con y sin parte entera o decimal, y con signo. Y el mismo número escrito de otra forma (ceros de más
+ * por delante o por detrás, un `+`) también da el mismo double. Sale con 0 si todo va bien. */
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -45,6 +46,13 @@ static void literal(char *s, size_t cap) {
     case 7: snprintf(s, cap, "%s%u", sg, e); break;
     default: snprintf(s, cap, "%s%u.%02u", sg, e, f); break;
     }
+}
+
+/* El literal s escrito de otra forma: con `+` si no lleva signo, ceros delante y hasta 20 detrás de los decimales. */
+static void otra_forma(char *o, size_t cap, const char *s) {
+    const char *cifras = s + (*s == '-' || *s == '+');
+    snprintf(o, cap, "%c%.*s%s%s%.*s", *s == '-' ? '-' : '+', (int)siguiente(4), "000", cifras, strchr(s, '.') ? "" : ".",
+             (int)siguiente(21), "00000000000000000000");
 }
 
 /* PDF de una página de 100 x 100 con el contenido c (len bytes) seguido de rel bytes de relleno (espacios, o un
@@ -112,6 +120,27 @@ int main(void) {
                           ronda, rel, coment ? "comentario" : "espacios");
             }
         }
+    }
+    /* cada punto, con el segundo extremo escrito igual (ref) o de otra forma (img) */
+    for (int ronda = 0; ronda < 200; ronda++) {
+        static char c2[CAP];
+        size_t len = 0, len2 = 0;
+        pon(c, sizeof(c), &len, "1 0 0 1 50 50 cm 1 J 0 0 0 RG 0.4 w\n");
+        memcpy(c2, c, len2 = len);
+        for (int i = 0; i < PUNTOS; i++) {
+            char x[48], y[48], xo[96], yo[96];
+            literal(x, sizeof(x));
+            literal(y, sizeof(y));
+            otra_forma(xo, sizeof(xo), x);
+            otra_forma(yo, sizeof(yo), y);
+            pon(c, sizeof(c), &len, "%s %s m %s %s l S\n", x, y, x, y);
+            pon(c2, sizeof(c2), &len2, "%s %s m %s %s l S\n", x, y, xo, yo);
+        }
+        size_t n = pdf_de(pdf, sizeof(pdf), c, len, 0, 0);
+        COMPROBAR(n > 0 && dibujar(pdf, n, ref) == 0, "formas %d: no se pinta", ronda);
+        n = pdf_de(pdf, sizeof(pdf), c2, len2, 0, 0);
+        COMPROBAR(n > 0 && dibujar(pdf, n, img) == 0, "formas %d: no se pinta escrita de otra forma", ronda);
+        COMPROBAR(memcmp(ref, img, sizeof(ref)) == 0, "formas %d: escrita de otra forma, otra imagen", ronda);
     }
     printf("numeros: %s\n", fallos ? "FALLA" : "ok");
     return fallos ? 1 : 0;
