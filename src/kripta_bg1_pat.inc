@@ -3,12 +3,13 @@
  * por franjas del lienzo diferido. Obra derivada de Kret-PDF-Engine v0.1.0 (no0bie).
  * src/bp_mesh_pat.c lo incluye solo con KRIPTA_B1, después de bp_render_tiling_pattern_fill.
  *
- * bp_bg1_patron_preparar es el cuerpo de bp_render_tiling_pattern_fill hasta el reparto de filas,
- * copiado sin cambios (análisis del árbol de patrones, descenso de la vista y trabajo base). K0
- * reparte después las filas [iy0, iy1) en nt bandas estáticas y cada banda llama a bp_pat_worker; el
- * valor de cada píxel solo depende del trabajo base y de (px, py), no de la banda (bp_pat_worker no
- * guarda nada entre filas). bp_bg1_patron_franja llama al mismo bp_pat_worker con las filas de una
- * franja, así que cada píxel recibe la misma escritura que en K0. */
+ * bp_bg1_patron_preparar repite el cuerpo de bp_render_tiling_pattern_fill hasta el reparto de filas (análisis
+ * del árbol de patrones, descenso de la vista y trabajo base): lo que cambie en uno va también en el otro. Se
+ * diferencian en que aquí los límites del relleno se convierten con bp_ent, que los acota, y en lo que
+ * devuelven (kripta_bg1.h).
+ * bp_bg1_patron_franja pinta las filas de una franja con el mismo bp_pat_worker. El valor de cada píxel solo
+ * depende del trabajo base y de (px, py), no de qué filas se piden juntas, así que cada píxel recibe la misma
+ * escritura que con el relleno pintado de una vez. */
 #ifndef BP_BG1_PAT_INC
 #define BP_BG1_PAT_INC
 
@@ -188,7 +189,7 @@ void bp_bg1_patron_franja(bp_bg1_patron *pj, bp_surface *surf, int Y0, int Y1) {
 
 /* B2 (Kripta Studios, 2026-12-19): periodo del relleno (kripta_b2.inc). Se
  * prepara al guardar el relleno y se calcula por trozos al pintar las franjas. conv8 es la conversión
- * de la página (bp_conv_worker), para tener también el periodo opaco en RGBA8. */
+ * de la página, para tener también el periodo opaco en RGBA8. */
 void bp_b2_patron_periodo(bp_bg1_patron *pj, void (*conv8)(const float *, uint8_t *, size_t)) {
     bp_b2_periodo(&pj->base_job, pj->iy0, pj->iy1);
     if (pj->base_job.b2) pj->base_job.b2->conv8 = conv8;

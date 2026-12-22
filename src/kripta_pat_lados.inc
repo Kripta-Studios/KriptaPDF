@@ -18,9 +18,6 @@ typedef struct bp_pl_termino {
     double f[4], F[4], G[4]; /* r, g, b premultiplicados y cobertura */
 } bp_pl_termino;
 
-/* Los ejes 0 (x) y 1 (y) van con índice. t[e] tiene una fila por franja del otro eje, con n[e] + 1 términos: el
- * último es el total de la celda. salto[e] es cada fila menos la anterior (la primera, menos la última: las celdas se
- * repiten), lo que cambia al cruzar la raya entre las dos. */
 /* En un nudo (i, j) de la rejilla, cuántos rectángulos elementales anteriores empiezan una hoja: de los de columna < i
  * y fila < j, los que son su esquina; de los de la fila j, los que son su borde izquierdo; de los de la columna i, los
  * que son su borde de abajo. */
@@ -28,6 +25,9 @@ typedef struct bp_pl_cuenta {
     int esquina, izquierda, abajo;
 } bp_pl_cuenta;
 
+/* Los ejes 0 (x) y 1 (y) van con índice. t[e] tiene una fila por franja del otro eje, con n[e] + 1 términos: el
+ * último es el total de la celda. salto[e] es cada fila menos la anterior (la primera, menos la última: las celdas se
+ * repiten), lo que cambia al cruzar la raya entre las dos. */
 typedef struct bp_pl_tabla {
     int n[2];
     double paso[2], inv[2], cubos[2];
@@ -70,7 +70,7 @@ static inline void bp_pl_sumar(const bp_pl_tabla *T, int e, const bp_pl_termino 
     }
 }
 
-/* out += s por la integral de F dy (eje e = 0) o de H dx (e = 1) en el lado de a a b; la y la lb son los lugares de
+/* out += s por la integral de F dy (eje e = 0) o de H dx (e = 1) en el lado de a a b; la y lb son los lugares de
  * sus extremos en cada eje. */
 static inline void bp_pl_lado(const bp_pl_tabla *T, int e, const double a[2], const double b[2],
                               const bp_pl_lugar la[2], const bp_pl_lugar lb[2], double s, double out[4]) {

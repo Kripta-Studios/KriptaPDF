@@ -33,7 +33,7 @@ struct bp_b2_per {
     int P, Q, px0, py0;
     int ax0, ax1, ay0, ay1; /* píxeles enteros dentro del relleno */
     int ntrozos;
-    void (*conv8)(const float *src, uint8_t *dst, size_t npx); /* bp_conv_worker, desde bp_render.c */
+    void (*conv8)(const float *src, uint8_t *dst, size_t npx); /* bp_b2_conv8 (kripta_bg1_tub.inc), o NULL */
 };
 
 static void bp_b2_trozo(const bp_pat_job *j, bp_b2_per *pr, int t) {
@@ -98,7 +98,8 @@ static void bp_b2_copiar(const bp_pat_job *j, int ax0, int ax1, int ay0, int ay1
     }
 }
 
-/* Periodo: la traslación del dispositivo que lleva el vector (dx, dy) del patrón, si es entera. */
+/* true, con el entero en *n, si v lo es salvo una deriva que, sumada en todas las copias del periodo, no pasa de
+ * BP_B2_PER_DERIVA. */
 static bool bp_b2_entero(double v, double copias, int *n) {
     const double r = floor(v + 0.5);
     if (fabs(v - r) * copias > BP_B2_PER_DERIVA) return false;
