@@ -75,17 +75,11 @@
     defined(KRIPTA_KP2_FIRM) || \
     defined(KRIPTA_KP_CADENA) || \
     defined(KRIPTA_KR_LS) || \
+    defined(KRIPTA_KR_MIN_ACT) || \
     defined(KRIPTA_KX) || \
     defined(KRIPTA_OF1_LD) || \
     defined(KRIPTA_OF1_PS) || \
     defined(KRIPTA_OF1_SH1P) || \
-    defined(KRIPTA_OV2) || \
-    defined(KRIPTA_OV2_EMPINADA) || \
-    defined(KRIPTA_OV2_FILAS) || \
-    defined(KRIPTA_OV2_MIN_ACT) || \
-    defined(KRIPTA_OV2_PAREJAS) || \
-    defined(KRIPTA_OV2_RAMPA) || \
-    defined(KRIPTA_OV2_TROZO) || \
     defined(KRIPTA_P6) || \
     defined(KRIPTA_P6_FM) || \
     defined(KRIPTA_PUNTOS) || \
@@ -151,22 +145,16 @@
 #define KRIPTA_A70_MAXT 4
 #define KRIPTA_A70_MAX_MIB 96
 #define KRIPTA_A70_MIN_COMP_MIB 16
-/* Rasterizado: rectángulos por bandas (K42), Bézier rectas (A2), coste de los rellenos y relleno por capas (OV2; las
- * capas están apagadas: su hipótesis de solape al azar no se cumple ni en los dibujos de agujas que la motivaron, ver
- * kripta_ov2.inc), relleno de los paths caros por rejilla de vueltas (KR_LS: log2 de sus subcolumnas por píxel), grupo
- * de hilos persistente (V4P) y reparto por trozos (P6), trazos por franjas (V4G, GU1), lienzo diferido con patrones
- * (B1, B2), lote de recortes (C1, KP2_CEB), formularios por franjas (FIJO_FRANJAS), texturas (Q1_TEXBIL) */
+/* Rasterizado: rectángulos por bandas (K42), Bézier rectas (A2), relleno de los paths caros por rejilla de vueltas
+ * (KR_MIN_ACT: aristas activas de media por fila desde las que un path es caro; KR_LS: log2 de las subcolumnas por
+ * píxel), grupo de hilos persistente (V4P) y reparto por trozos (P6), trazos por franjas (V4G, GU1), lienzo diferido
+ * con patrones (B1, B2), lote de recortes (C1, KP2_CEB), formularios por franjas (FIJO_FRANJAS), texturas
+ * (Q1_TEXBIL) */
 #define KRIPTA_K42 1
 #define KRIPTA_K42_MAXT 6
 #define KRIPTA_K42_MIN_WORK 2000000u
 #define KRIPTA_A2 1
-#define KRIPTA_OV2 1
-#define KRIPTA_OV2_MIN_ACT 8192
-#define KRIPTA_OV2_FILAS 32
-#define KRIPTA_OV2_TROZO 65536
-#define KRIPTA_OV2_EMPINADA 1
-#define KRIPTA_OV2_PAREJAS 1
-#define KRIPTA_OV2_RAMPA 1
+#define KRIPTA_KR_MIN_ACT 8192
 #define KRIPTA_KR_LS 8
 #define KRIPTA_V4P 1
 #define KRIPTA_P6 1

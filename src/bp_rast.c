@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* Modificado por Kripta Studios (2026-12-21): sin la ruta de triángulos finos de kret 0.1.0 (try_fast_thin_fill,
- * «Fast Path 2») ni su raster especulativo K27; esos rellenos van por OV2 o K0 (ver kripta_ov2.inc). */
+ * «Fast Path 2») ni su raster especulativo K27; esos rellenos van por KR (kripta_kr.inc) o K0. */
 #ifdef __linux__
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
@@ -307,8 +307,8 @@ static void cubica_vista_fin(cubica_vista *g, bp_pt *d, int *m, double dx, doubl
  * Número de tramos. Cota de Wang: la poligonal de los puntos B(i/n) dista de la curva a lo sumo 3·2/8 · M / n², con
  * M = max(|P0 − 2P1 + P2|, |P1 − 2P2 + P3|), en cualquier cúbica (bucles y cúspides incluidos). Con
  * n = ceil(sqrt(0,75 M / flatness)) el error no pasa de `flatness` (unidades de la ruta). Si P1 y P2 ya están a no
- * más de `flatness` de la cuerda (cubica_plana), un solo tramo: así una Bézier recta es exactamente `x3 y3 l` (A2 y
- * OV2 lo dan por hecho). Tope de BP_CUBICA_MAX_TRAMOS, como la antigua profundidad 10; por encima, el error crece
+ * más de `flatness` de la cuerda (cubica_plana), un solo tramo: así una Bézier recta es exactamente `x3 y3 l` (A2 lo
+ * da por hecho). Tope de BP_CUBICA_MAX_TRAMOS, como la antigua profundidad 10; por encima, el error crece
  * como M / n² (curvas de cientos de miles de píxeles, casi siempre fuera de la página). Con coordenadas no finitas,
  * un tramo hasta P3.
  *
@@ -2366,9 +2366,8 @@ static void k0_barrer(const scanline_fill_task *t, int num_threads) {
     }
 }
 
-#ifdef KRIPTA_OV2
-#include "kripta_ov2.inc" /* OV2 */
-#include "kripta_kr.inc"  /* KR */
+#ifdef KRIPTA_KR_LS
+#include "kripta_kr.inc"
 #endif
 void bp_rast_fill_path(const bp_path *path, bp_mat ctm, bool even_odd,
                        float r, float g, float b, float a, bp_blend_mode bm,
@@ -2418,12 +2417,8 @@ void bp_rast_fill_path(const bp_path *path, bp_mat ctm, bool even_odd,
         }
     }
 
-#ifdef KRIPTA_OV2
-    /* Los paths caros (solo por coste): OV2, el relleno por capas, apagado, siempre false (ver kripta_ov2.inc); KR, la
-     * barrida de K0 sin ordenar los cortes (kripta_kr.inc). */
-    if (ov2_rellenar(path, ctm, even_odd, r, g, b, a, bm, clip_mask, surf, num_threads)) {
-        return;
-    }
+#ifdef KRIPTA_KR_LS
+    /* Los paths caros: KR, la barrida de K0 sin ordenar los cortes. */
     if (kr_rellenar(path, ctm, even_odd, r, g, b, a, bm, clip_mask, surf, num_threads)) {
         return;
     }
@@ -2584,7 +2579,7 @@ bp_ld_relleno *bp_ld_relleno_preparar(const bp_path *path, bp_mat ctm, bool even
         if (maxx - minx <= 1.2 && maxy - miny <= 1.2) return NULL; /* polígono de un píxel */
     }
     if (path->sub_len >= 1000) return NULL;                       /* 1000 subpaths o más: bp_rast_fill_path */
-    if (h <= 65535 && w <= (1 << 26) && ov2_caro(path, ctm, h)) return NULL; /* OV2 */
+    if (h <= 65535 && w <= (1 << 26) && bp_path_caro(path, ctm, h)) return NULL; /* lo pinta KR */
     if (path->pt_len >= 200000 && h >= 256 && num_threads <= 2) return NULL;  /* bandas de aristas */
     if (path->pt_len > (1 << 20)) return NULL;
     bp_ld_relleno *f = (bp_ld_relleno *)calloc(1, sizeof(*f));
@@ -2694,7 +2689,7 @@ void bp_rast_clip_filas(const bp_path *path, bp_mat ctm, bool even_odd, uint8_t 
     int *left_w = NULL;
     bp_edge *edges = NULL;
     if (path && path->sub_len > 0) {
-#ifdef KRIPTA_OV2
+#ifdef KRIPTA_KR_LS
         if (kr_recortar(path, ctm, even_odd, clip_mask, w, h, f0, f1, num_threads)) return;
 #endif
         edges = build_clipped_edges(path, ctm, w, h, &ne, &y0, &y1, &left_w);

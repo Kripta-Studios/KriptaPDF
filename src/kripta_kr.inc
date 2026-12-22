@@ -7,7 +7,7 @@
  * número de vueltas en el centro de cada subcolumna, y la regla de relleno se aplica muestra a muestra. La cobertura
  * es la fracción de muestras de dentro: como la de K0, con los extremos de cada tramo redondeados a 1/S de píxel.
  *
- * Cuándo. Solo por coste (ov2_caro: KRIPTA_OV2_MIN_ACT aristas activas de media por fila), con cualquier regla, alfa y
+ * Cuándo. Solo por coste (bp_path_caro: KRIPTA_KR_MIN_ACT aristas activas de media por fila), con cualquier regla, alfa y
  * modo de fusión. Los demás paths los pinta K0.
  *
  * Recortes. kr_recortar hace lo mismo sobre una máscara: el píxel vive si tiene dentro la mitad de sus muestras o más,
@@ -37,6 +37,9 @@
 #define BP_KR_INC
 
 #include <stdatomic.h>
+#if defined(__x86_64__) && defined(__GNUC__)
+#include <immintrin.h>
+#endif
 
 #define KR_BLQ 256                /* parejas por bloque (múltiplo de 16) */
 #define KR_TROZO 32768            /* tramos del path por trozo (más si pasaran de KR_TROZOS_MAX trozos) */
@@ -50,6 +53,31 @@
 #if KRIPTA_KR_LS < KR_LS_MIN || KRIPTA_KR_LS > 10
 #error "KR: KRIPTA_KR_LS fuera de rango"
 #endif
+
+/* Path caro para K0: la suma de las alturas de sus aristas, recortadas a las h filas, da una media de al menos
+ * KRIPTA_KR_MIN_ACT aristas activas por fila. Solo mira el coste, nunca la forma. Sale en cuanto lo alcanza. */
+static bool bp_path_caro(const bp_path *path, bp_mat m, int h) {
+    if (h <= 0 || path->pt_len < KRIPTA_KR_MIN_ACT) return false;
+    const double lim = (double)KRIPTA_KR_MIN_ACT * (double)h, fh = (double)h;
+    double suma = 0.0;
+    for (int si = 0; si < path->sub_len; si++) {
+        const bp_subpath *sub = &path->subs[si];
+        int cnt = BP_SUB_COUNT(sub);
+        if (cnt < 2) continue;
+        const bp_pt *p = &path->pts[sub->start];
+        double y0 = m.b * p[0].x + m.d * p[0].y + m.f;
+        double yp = y0 < 0.0 ? 0.0 : (y0 > fh ? fh : y0), yf = yp;
+        for (int i = 1; i < cnt; i++) {
+            double y = m.b * p[i].x + m.d * p[i].y + m.f;
+            y = y < 0.0 ? 0.0 : (y > fh ? fh : y);
+            suma += fabs(y - yp);
+            yp = y;
+        }
+        suma += fabs(yf - yp);
+        if (suma >= lim) return true;
+    }
+    return false;
+}
 
 /* De qué son los lados a y b: dos aristas de sentidos opuestos (a suma y b resta) o una suelta (a), que suma o resta. */
 enum { KR_DOS, KR_SUMA, KR_RESTA, KR_TIPOS };
@@ -663,7 +691,7 @@ static bool kr_ordenar(kr_ctx *c, int nt, void **mem_blq) {
  * coordenadas enormes o sin memoria) sin haber tocado nada: lo hace K0. */
 static bool kr_barrer(kr_ctx c, const bp_path *path, bp_mat ctm, bool even_odd, int w, int h, int f0, int f1,
                       int num_threads) {
-    if (h > 65535 || w + 2 > KR_CELDAS_MAX >> KR_LS_MIN || !ov2_caro(path, ctm, h)) return false;
+    if (h > 65535 || w + 2 > KR_CELDAS_MAX >> KR_LS_MIN || !bp_path_caro(path, ctm, h)) return false;
     int ls = c.mascara ? KR_LS_RECORTE : KRIPTA_KR_LS;
     while (w + 2 > KR_CELDAS_MAX >> ls) ls--;
     int64_t total = 0;

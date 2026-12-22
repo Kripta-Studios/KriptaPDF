@@ -1026,7 +1026,7 @@ bool bp_a70_stroke_band(const bp_path *path, bp_mat ctm,
  * bp_ld_relleno_preparar decide, sin pintar, lo que haría bp_rast_fill_path con estos argumentos: si
  * iría por la ruta estándar con una banda de aristas, copia el path y devuelve el relleno (y en *x0, *x1
  * las columnas a las que puede llegar); si no pintaría nada, NULL con *nada = true; si iría por otra
- * ruta (polígono de un píxel, 1000 subpaths o más, OV2, bandas de aristas) o falta memoria, NULL. */
+ * ruta (polígono de un píxel, 1000 subpaths o más, path caro (KR), bandas de aristas) o falta memoria, NULL. */
 typedef struct bp_ld_relleno bp_ld_relleno;
 bp_ld_relleno *bp_ld_relleno_preparar(const bp_path *path, bp_mat ctm, bool even_odd,
                                       float r, float g, float b, float a, bp_blend_mode bm,
