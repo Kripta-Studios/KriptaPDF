@@ -4468,14 +4468,12 @@ static void ps_prog_finish_lanes(const bp_ps_prog *prog, const int pc_lane[4],
         double ls[BP_PS_STACK_MAX];
         uint8_t lb[BP_PS_STACK_MAX];
         double lout[32];
-        double *optr = (n_out <= 32) ? lout : (double *)calloc((size_t)n_out, sizeof(double));
         for (int k = 0; k < sp; k++) {
             ls[k] = stack4[k][l];
             lb[k] = is_bool4[k][l];
         }
-        ps_prog_exec_from(prog, pc_lane[l], ls, lb, sp, optr, n_out);
-        for (int i = 0; i < n_out; i++) out4[i][l] = optr[i];
-        if (optr != lout) free(optr);
+        ps_prog_exec_from(prog, pc_lane[l], ls, lb, sp, lout, n_out);
+        for (int i = 0; i < n_out; i++) out4[i][l] = lout[i];
     }
 }
 
