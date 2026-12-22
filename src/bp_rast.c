@@ -2327,6 +2327,7 @@ static void k0_barrer(const bp_edge *edges, int ne, const int *left_w, int clip_
 
 #ifdef KRIPTA_OV2
 #include "kripta_ov2.inc" /* OV2 */
+#include "kripta_kr.inc"  /* KR */
 #endif
 void bp_rast_fill_path(const bp_path *path, bp_mat ctm, bool even_odd,
                        float r, float g, float b, float a, bp_blend_mode bm,
@@ -2377,8 +2378,12 @@ void bp_rast_fill_path(const bp_path *path, bp_mat ctm, bool even_odd,
     }
 
 #ifdef KRIPTA_OV2
-    /* OV2: relleno por capas de los paths caros; apagado, siempre false (ver kripta_ov2.inc). */
+    /* Los paths caros (solo por coste): OV2, el relleno por capas, apagado, siempre false (ver kripta_ov2.inc); KR, la
+     * barrida de K0 sin ordenar los cortes (kripta_kr.inc). */
     if (ov2_rellenar(path, ctm, even_odd, r, g, b, a, bm, clip_mask, surf, num_threads)) {
+        return;
+    }
+    if (kr_rellenar(path, ctm, even_odd, r, g, b, a, bm, clip_mask, surf, num_threads)) {
         return;
     }
 #endif

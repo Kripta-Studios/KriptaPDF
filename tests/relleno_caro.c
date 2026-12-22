@@ -1,0 +1,170 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Prueba del relleno de paths caros (Kripta Studios): los de miles de aristas activas por fila, que pinta la rejilla
+ * de vueltas (src/kripta_kr.inc). Cada página pinta un fondo rojo y encima, en verde, un path de respuesta conocida:
+ *  1. Un cuadro macizo hecho de miles de agujas solapadas: cobertura 1 dentro y 0 fuera.
+ *  2 y 3. Regla par-impar con el mismo cuadro un número impar (dentro) y par (fuera) de veces.
+ *  4. Alfa 0,5 sobre el macizo de agujas.
+ *  5. Paralelogramos que entran por la izquierda y salen por la derecha y cubren la página.
+ *  6. 65 536 vueltas con todos los cortes en la misma x: ni la celda ni el número de vueltas caben en 16 bits (y
+ *     65 536 es 0 en 16 bits).
+ *  7. 65 536 vueltas con los cortes repartidos dentro de un píxel: las celdas caben, su suma no.
+ *  8. 65 536 vueltas que llegan de la izquierda de la página y se deshacen dentro de ella.
+ *  9 y 10. Un triángulo y una estrella (no nula) repetidos miles de veces: como dibujados una vez (K0), con la
+ *     diferencia que admite la rejilla.
+ * Cada página, igual con 1, 2, 3 y 8 hilos. Sale con 0 si todo va bien. */
+#include <stdarg.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "kret_pdf_engine.h"
+
+enum { LADO = 100, NPAG = 12 };   /* 1 px = 1 unidad; las dos últimas páginas son la 9 y la 10 dibujadas una vez */
+#define FONDO "1 0 0 rg 0 0 100 100 re f 0 1 0 rg\n"
+
+typedef struct texto { char *b; size_t n, cap; } texto;
+
+static void poner(texto *t, const char *f, ...) {
+    if (t->cap - t->n < 512) {
+        t->cap = t->cap * 2 + 4096;
+        t->b = (char *)realloc(t->b, t->cap);
+        if (!t->b) { fprintf(stderr, "FALLO: sin memoria\n"); exit(1); }
+    }
+    va_list a;
+    va_start(a, f);
+    t->n += (size_t)vsnprintf(t->b + t->n, t->cap - t->n, f, a);
+    va_end(a);
+}
+
+/* Un cuadro de lado a lado de la página, de x0 a x1, algo inclinado: los rectángulos rectos van por otra ruta. */
+static void cuadro(texto *t, double x0, double x1) {
+    poner(t, "%.4f 0 m %.4f 100 l %.4f 100 l %.4f 0 l h\n", x0, x0 + 0.01, x1 + 0.01, x1);
+}
+
+/* Agujas de 0,05 de ancho y paso 0,008: cubren [20, 80] x [0, 100]. */
+static void agujas(texto *t) {
+    for (int i = 0; i < 7494; i++) cuadro(t, 20 + i * 0.008, 20.05 + i * 0.008);
+}
+
+static void contenido(texto *t, int pagina) {
+    const char *triangulo = "-30 -20 m 130 40 l 20 125 l h\n";
+    const char *estrella = "50 95 m 22 9 l 95 62 l 5 62 l 78 9 l h\n";
+    poner(t, FONDO);
+    switch (pagina) {
+    case 0: agujas(t); poner(t, "f"); break;
+    case 1: case 2:
+        for (int i = 0; i < 9000 + pagina; i++) cuadro(t, 20, 80);
+        poner(t, "f*");
+        break;
+    case 3: poner(t, "/G gs\n"); agujas(t); poner(t, "f"); break;
+    case 4:
+        for (int i = 0; i < 9000; i++) {
+            const double x = -160 + i * 0.03;
+            poner(t, "%.3f 0 m %.3f 100 l %.3f 100 l %.3f 0 l h\n", x, x + 150, x + 150.5, x + 0.5);
+        }
+        poner(t, "f");
+        break;
+    case 5: for (int i = 0; i < 65536; i++) cuadro(t, 20, 80); poner(t, "f"); break;
+    case 6: for (int i = 0; i < 65536; i++) cuadro(t, 20 + (i % 1000) * 0.0009, 80 + (i % 1000) * 0.0009); poner(t, "f"); break;
+    case 7: for (int i = 0; i < 65536; i++) cuadro(t, -20, 80); poner(t, "f"); break;
+    case 8: for (int i = 0; i < 12001; i++) poner(t, "%s", triangulo); poner(t, "f"); break;
+    case 9: for (int i = 0; i < 9001; i++) poner(t, "%s", estrella); poner(t, "f"); break;
+    case 10: poner(t, "%s f", triangulo); break;
+    default: poner(t, "%s f", estrella); break;
+    }
+}
+
+static void pdf_de_prueba(texto *t) {
+    size_t off[3 + 2 * NPAG];
+    int k = 0;
+    poner(t, "%%PDF-1.4\n");
+    off[k++] = t->n;
+    poner(t, "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+    off[k++] = t->n;
+    poner(t, "2 0 obj\n<< /Type /Pages /Count %d /Kids [", NPAG);
+    for (int i = 0; i < NPAG; i++) poner(t, " %d 0 R", 3 + 2 * i);
+    poner(t, " ] >>\nendobj\n");
+    for (int i = 0; i < NPAG; i++) {
+        texto c = {0};
+        contenido(&c, i);
+        off[k++] = t->n;
+        poner(t, "%d 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /ExtGState << /G"
+                 " << /ca 0.5 >> >> >> /Contents %d 0 R >>\nendobj\n", 3 + 2 * i, 4 + 2 * i);
+        off[k++] = t->n;
+        poner(t, "%d 0 obj\n<< /Length %zu >>\nstream\n", 4 + 2 * i, c.n);
+        for (size_t j = 0; j < c.n; j += 256) poner(t, "%.*s", (int)(c.n - j < 256 ? c.n - j : 256), c.b + j);
+        poner(t, "\nendstream\nendobj\n");
+        free(c.b);
+    }
+    const size_t xref = t->n;
+    poner(t, "xref\n0 %d\n0000000000 65535 f \n", k + 1);
+    for (int i = 0; i < k; i++) poner(t, "%010zu 00000 n \n", off[i]);
+    poner(t, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%zu\n%%%%EOF\n", k + 1, xref);
+}
+
+static int fallos = 0;
+#define COMPROBAR(c, ...) do { if (!(c)) { fprintf(stderr, "FALLO: " __VA_ARGS__); fputc('\n', stderr); fallos++; } } while (0)
+
+static void dibujar(bp_doc *d, int pagina, int hilos, uint8_t *px) {
+    bp_render_opts o;
+    memset(&o, 0, sizeof(o));
+    o.num_threads = hilos;
+    COMPROBAR(bp_render_page(d, pagina, LADO, LADO, &o, px) == 0, "bp_render_page(página %d, %d hilos)", pagina + 1, hilos);
+}
+
+/* Verde esperado (0..1) en la columna x; -1: borde, no se mira. */
+static double esperado(int pagina, int x) {
+    const bool dentro = x > 20 && x < 79, fuera = x < 19 || x > 81;
+    switch (pagina) {
+    case 0: case 1: case 5: case 6: return dentro ? 1.0 : (fuera ? 0.0 : -1.0);
+    case 2: return 0.0;
+    case 3: return dentro ? 0.5 : (fuera ? 0.0 : -1.0);
+    case 4: return 1.0;
+    case 7: return x < 79 ? 1.0 : (x > 80 ? 0.0 : -1.0);
+    default: return -1.0;
+    }
+}
+
+int main(void) {
+    static uint8_t px[NPAG][LADO * LADO * 4], otro[LADO * LADO * 4];
+    texto t = {0};
+    char err[256] = "";
+    pdf_de_prueba(&t);
+    bp_doc *d = bp_open_memory((const uint8_t *)t.b, t.n, err, sizeof(err));
+    if (!d) {
+        fprintf(stderr, "FALLO: bp_open_memory: %s\n", err);
+        return 1;
+    }
+    static const int hilos[] = {2, 3, 8};
+    for (int p = 0; p < NPAG; p++) {
+        dibujar(d, p, 1, px[p]);
+        for (int h = 0; h < 3; h++) {
+            dibujar(d, p, hilos[h], otro);
+            COMPROBAR(memcmp(px[p], otro, sizeof(otro)) == 0, "página %d: distinta con %d hilos", p + 1, hilos[h]);
+        }
+        int malos = 0;
+        for (int i = 0; i < LADO * LADO; i++) {
+            const double v = esperado(p, i % LADO);
+            if (v < 0.0) continue;
+            const double r = px[p][i * 4] - 255.0 * (1.0 - v), g = px[p][i * 4 + 1] - 255.0 * v;
+            malos += r > 1.0 || r < -1.0 || g > 1.0 || g < -1.0;
+        }
+        COMPROBAR(malos == 0, "página %d: %d píxeles distintos de lo esperado", p + 1, malos);
+    }
+    /* repetido y una vez: en cada subfila, cada extremo de tramo se mueve menos de media subcolumna (1/128 de píxel);
+     * en un píxel de la estrella caben pocos, y 6 niveles sobran */
+    for (int p = 8; p < 10; p++) {
+        int peor = 0;
+        for (int i = 0; i < LADO * LADO * 4; i++) {
+            const int v = abs(px[p][i] - px[p + 2][i]);
+            if (v > peor) peor = v;
+        }
+        COMPROBAR(peor <= 6, "página %d: se aparta %d niveles del path dibujado una vez", p + 1, peor);
+    }
+    bp_close(d);
+    free(t.b);
+    if (fallos == 0) printf("relleno_caro: bien\n");
+    return fallos ? 1 : 0;
+}
