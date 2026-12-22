@@ -1740,7 +1740,7 @@ static void c1_tarea_aristas(bp_c1_lote *l, int part, int k) {
         br->clase = C1_BR_PAGINA; /* no se le hacen aristas */
         return;
     }
-    if (o->tipo == C1_RECORTE) o->un_tramo = c1_un_tramo(&p, o->ctm);
+    if (o->tipo == C1_RECORTE && !(o->un_tramo = c1_un_tramo(&p, o->ctm))) return; /* K0, que hace sus aristas (c1_recorte_k0) */
     int ne = 0, y0 = 0, y1 = 0;
     int *left_w = NULL;
     bool recorte = o->tipo == C1_RECORTE;
@@ -1752,7 +1752,7 @@ static void c1_tarea_aristas(bp_c1_lote *l, int part, int k) {
         return;
     }
     if (recorte) {
-        if (o->un_tramo && !c1_cadenas(edges, ne, &o->nu)) o->un_tramo = false;
+        if (!c1_cadenas(edges, ne, &o->nu)) o->un_tramo = false;
         if (o->un_tramo) c1_breve_poligono(br, l, &p, o->ctm);
     } else {
         o->kp2_hmax = kp2_hmax(edges, ne);

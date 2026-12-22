@@ -2785,6 +2785,24 @@ static int cmp_int(const void *a, const void *b) {
     return (x > y) - (x < y);
 }
 
+/* ¿Tiene path, entre los primeros, un tramo oblicuo que corta la superficie? Con él bp_rast_clip_caja no aplica, y no hace
+ * falta construir todas las aristas para saberlo. */
+static bool caja_oblicua(const bp_path *path, bp_mat m, int w, int h) {
+    const int cnt = BP_SUB_COUNT(&path->subs[0]), n = cnt < 16 ? cnt : 16;
+    const bp_pt *p = &path->pts[path->subs[0].start];
+    double xa = -1.0, ya = 0.0;
+    for (int i = 0; i < n; i++) {
+        double x, y;
+        bp_mat_apply(m, p[i].x, p[i].y, &x, &y);
+        const double alto = fmin(fmax(y, ya), (double)h) - fmax(fmin(y, ya), 0.0);
+        if (x > 0.0 && x < (double)w && xa > 0.0 && xa < (double)w && fabs(x - xa) >= 1.0 && alto >= 1.0 && fabs(y - ya) < 1e6)
+            return true;
+        xa = x;
+        ya = y;
+    }
+    return false;
+}
+
 /* Ver bp_internal.h. Los píxeles fuera de la caja ya son 0, así que basta mirar la caja; dentro, la cobertura de un
  * rectángulo de ejes solo cambia en unas pocas filas y columnas. */
 int bp_rast_clip_caja(const bp_path *path, bp_mat ctm, bool even_odd, uint8_t *mask, int w, int h, int caja[4],
@@ -2795,7 +2813,7 @@ int bp_rast_clip_caja(const bp_path *path, bp_mat ctm, bool even_odd, uint8_t *m
         caja[0] = caja[1] = caja[2] = caja[3] = 0;
         return 0;
     }
-    if (!path || path->sub_len == 0) return -1;
+    if (!path || path->sub_len == 0 || caja_oblicua(path, ctm, w, h)) return -1;
     int ne = 0, y0 = 0, y1 = 0;
     int *left_w = NULL;
     bp_edge *edges = build_clipped_edges(path, ctm, w, h, &ne, &y0, &y1, &left_w);
