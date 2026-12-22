@@ -96,6 +96,7 @@ void bp_path_reset(bp_path *p) {
     p->cur_x = 0.0;
     p->cur_y = 0.0;
     p->has_cur = false;
+    if (p->curvas) p->curvas->n = 0;
 }
 
 void bp_path_free(bp_path *p) {

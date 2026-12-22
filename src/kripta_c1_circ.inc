@@ -1,0 +1,199 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* C1 (Kripta Studios, 2026-12-22): recortes que son un círculo y descarte de operaciones por franja. Solo se incluye
+ * desde kripta_c1_rast.inc. Ideas de Teseo (render/fast/shrink: el recorte que contiene la caja de lo vivo no cambia
+ * nada; un círculo escrito con Bézier da el tramo de cada subfila con una raíz); el código y la demostración de que la
+ * curva es un círculo son propios. */
+
+/* Lo que la curva puede apartarse del círculo, en píxeles. */
+#define C1_CIRC_TOL 0.005
+
+/* ¿Es la ruta de curvas q, con la matriz m, un círculo a menos de C1_CIRC_TOL px al que da una sola vuelta?
+ * Centro: el de la circunferencia que pasa por tres uniones. De ahí en adelante es una cota, no un muestreo:
+ *  - |B(t) - c|² es un polinomio de grado 6 y queda entre el menor y el mayor de sus coeficientes de Bernstein (los de
+ *    las dos mitades de cada curva, que ajustan más); r es el centro del intervalo de radios;
+ *  - la curva entera queda en ese anillo, así que todo punto de dentro tiene el mismo número de vueltas que el centro:
+ *    si los puntos de control de cada curva están en un semiplano que no toca c, es el del polígono de las uniones, y
+ *    se cuenta con los cortes de un rayo. Con una vuelta, dentro y fuera son los del círculo con las dos reglas. */
+static bool c1_circulo(const bp_curvas *q, bp_mat m, double *pcx, double *pcy, double *pr) {
+    int n = q->n;
+    if (n < 3) return false;
+    double x[3 * BP_CURVAS_MAX + 1], y[3 * BP_CURVAS_MAX + 1];
+    for (int i = 0; i <= 3 * n; i++) {
+        x[i] = BP_AFIN(m.a, q->p[i].x, m.c, q->p[i].y, m.e);
+        y[i] = BP_AFIN(m.b, q->p[i].x, m.d, q->p[i].y, m.f);
+    }
+    int i1 = 3 * (n / 3), i2 = 3 * (2 * n / 3);
+    double ux = x[i1] - x[0], uy = y[i1] - y[0], vx = x[i2] - x[0], vy = y[i2] - y[0];
+    double det = 2.0 * (ux * vy - uy * vx), uu = ux * ux + uy * uy, vv = vx * vx + vy * vy;
+    if (!(fabs(det) > 1e-9)) return false;
+    double cx = x[0] + (vy * uu - uy * vv) / det, cy = y[0] + (ux * vv - vx * uu) / det;
+    for (int i = 0; i <= 3 * n; i++) {
+        x[i] -= cx;
+        y[i] -= cy;
+    }
+    double lo = DBL_MAX, hi = 0.0;
+    int vueltas = 0;
+    for (int k = 0; k < n; k++) {
+        const double *a = &x[3 * k], *b = &y[3 * k];
+        double sx = a[0] + a[3], sy = b[0] + b[3];
+        double c[7] = {
+            a[0] * a[0] + b[0] * b[0],
+            a[0] * a[1] + b[0] * b[1],
+            (2.0 * (a[0] * a[2] + b[0] * b[2]) + 3.0 * (a[1] * a[1] + b[1] * b[1])) / 5.0,
+            ((a[0] * a[3] + b[0] * b[3]) + 9.0 * (a[1] * a[2] + b[1] * b[2])) / 10.0,
+            (2.0 * (a[1] * a[3] + b[1] * b[3]) + 3.0 * (a[2] * a[2] + b[2] * b[2])) / 5.0,
+            a[2] * a[3] + b[2] * b[3],
+            a[3] * a[3] + b[3] * b[3],
+        };
+        bool delante = true;
+        for (int i = 0; i < 4; i++) delante &= a[i] * sx + b[i] * sy > 0.0;
+        if (!delante) return false;
+        /* De Casteljau en t = 1/2: c[0] de cada paso son los coeficientes de la primera mitad, y su último valor vivo,
+         * los de la segunda. */
+        for (int g = 6; g >= 0; g--) {
+            lo = c1_mind(lo, c1_mind(c[0], c[g]));
+            hi = c1_maxd(hi, c1_maxd(c[0], c[g]));
+            for (int i = 0; i < g; i++) c[i] = 0.5 * (c[i] + c[i + 1]);
+        }
+        double giro = a[0] * b[3] - b[0] * a[3];
+        if (b[0] <= 0.0 && b[3] > 0.0) vueltas += giro > 0.0;
+        if (b[0] > 0.0 && b[3] <= 0.0) vueltas -= giro < 0.0;
+    }
+    /* El cierre recto de la última unión a la primera: como mucho C1_CIRC_TOL, y no baja del radio en más de la mitad. */
+    double hx = x[0] - x[3 * n], hy = y[0] - y[3 * n], h2 = hx * hx + hy * hy;
+    if (!(h2 <= C1_CIRC_TOL * C1_CIRC_TOL)) return false;
+    double giro = x[3 * n] * y[0] - y[3 * n] * x[0];
+    if (y[3 * n] <= 0.0 && y[0] > 0.0) vueltas += giro > 0.0;
+    if (y[3 * n] > 0.0 && y[0] <= 0.0) vueltas -= giro < 0.0;
+    if (vueltas != 1 && vueltas != -1) return false;
+    double r0 = sqrt(lo) - 0.5 * sqrt(h2), r1 = sqrt(hi);
+    if (!(r0 > 0.0 && r1 - r0 <= 2.0 * C1_CIRC_TOL)) return false;
+    *pcx = cx;
+    *pcy = cy;
+    *pr = 0.5 * (r0 + r1);
+    return true;
+}
+
+/* La elipse de semiejes a y b, encogida KP2_M y el redondeo de c1_breve_contiene y c1_franja_circulo en float. Con
+ * semiejes muy distintos encoger los dos lo mismo no basta, y no se usa. */
+static void c1_breve_elipse(c1_breve *br, const bp_c1_lote *l, double cx, double cy, double a, double b) {
+    double m = KP2_M + 5e-7 * (fabs(cx) + fabs(cy) + a + b + (double)l->w + (double)l->h);
+    if (!(a > 2.0 * m && b > 2.0 * m && a > 0.05 * b && b > 0.05 * a)) return;
+    br->clase = C1_BR_DENTRO;
+    br->cx = (float)cx;
+    br->cy = (float)cy;
+    br->ix = (float)(1.0 / (a - m));
+    br->iy = (float)(1.0 / (b - m));
+}
+
+/* Polígono de un solo tramo por subfila (c1_un_tramo): la elipse centrada en su caja, con la proporción de la caja, que
+ * no corta ninguna de sus aristas (la recta de cada una queda fuera). Si todas dejan el centro al mismo lado, el
+ * polígono le da la vuelta y lo que hay entre el centro y ellas está dentro. */
+static void c1_breve_poligono(c1_breve *br, const bp_c1_lote *l, const bp_path *path, bp_mat ctm) {
+    if (path->sub_len != 1) return;
+    int cnt = BP_SUB_COUNT(&path->subs[0]);
+    const bp_pt *p = path->pts + path->subs[0].start;
+    double x0 = DBL_MAX, y0 = DBL_MAX, x1 = -DBL_MAX, y1 = -DBL_MAX;
+    for (int i = 0; i < cnt; i++) {
+        double x = BP_AFIN(ctm.a, p[i].x, ctm.c, p[i].y, ctm.e), y = BP_AFIN(ctm.b, p[i].x, ctm.d, p[i].y, ctm.f);
+        x0 = c1_mind(x0, x);
+        x1 = c1_maxd(x1, x);
+        y0 = c1_mind(y0, y);
+        y1 = c1_maxd(y1, y);
+    }
+    double a = 0.5 * (x1 - x0), b = 0.5 * (y1 - y0), cx = x0 + a, cy = y0 + b;
+    if (!(a > 0.0 && b > 0.0 && a < 1e9 && b < 1e9 && fabs(cx) < 1e9 && fabs(cy) < 1e9)) return;
+    /* En la escala en que la caja es [-1, 1]²: la menor distancia² del centro a la recta de una arista, num / den. */
+    double num = 1.0, den = 1.0, ux = 0.0, uy = 0.0;
+    int lado = 0;
+    for (int i = 0; i <= cnt; i++) {
+        const bp_pt *s = &p[i < cnt ? i : 0];
+        double vx = (BP_AFIN(ctm.a, s->x, ctm.c, s->y, ctm.e) - cx) / a;
+        double vy = (BP_AFIN(ctm.b, s->x, ctm.d, s->y, ctm.f) - cy) / b;
+        double dx = vx - ux, dy = vy - uy, d2 = dx * dx + dy * dy, z = ux * vy - uy * vx;
+        ux = vx;
+        uy = vy;
+        if (i == 0 || d2 == 0.0) continue;
+        int de = z > 0.0 ? 1 : -1;
+        if (z == 0.0 || (lado != 0 && de != lado)) return;
+        lado = de;
+        if (z * z * den < num * d2) {
+            num = z * z;
+            den = d2;
+        }
+    }
+    double k = lado != 0 ? sqrt(num / den) : 0.0;
+    c1_breve_elipse(br, l, cx, cy, k * a, k * b);
+}
+
+/* Caja de lo vivo en las filas [lo, hi): c[0], c[1] las x extremas de las subfilas; c[2], c[3], sus y. */
+static void c1_caja_viva(const bp_c1_lote *l, int lo, int hi, float c[4]) {
+    c1_v4 a = c1_v4_todo(C1_VACIO), b = -a;
+    for (int y = lo; y < hi; y++) {
+        const c1_fila *f = &l->F[y];
+        if (f->lx0 >= f->lx1) continue;
+        c1_v4 xl = c1_v4_de(f->xl), xr = c1_v4_de(f->xr);
+        a = c1_v4_sel(xl < a, xl, a);
+        b = c1_v4_sel(xr > b, xr, b);
+    }
+    c[0] = c1_v4_min(a);
+    c[1] = c1_v4_max(b);
+    c[2] = (float)lo + 0.125f;
+    c[3] = (float)hi - 0.125f;
+}
+
+/* ¿Está la caja c (c1_caja_viva) en la elipse de br? Basta con la esquina más lejana. */
+static inline bool c1_breve_contiene(const c1_breve *br, const float c[4]) {
+    float dx = c1_maxf(br->cx - c[0], c[1] - br->cx) * br->ix, dy = c1_maxf(br->cy - c[2], c[3] - br->cy) * br->iy;
+    return dx * dx + dy * dy <= 1.0f;
+}
+
+/* Recorte por el círculo de o en las filas vivas [lo, hi). La subfila de altura ys corta el círculo en cx ± h, con
+ * h² = r² - (ys - cy)²: el tramo que quedaría de sus dos aristas. Las filas cuyas cuatro subfilas están enteras en la
+ * elipse de br (br->clase: C1_BR_DENTRO) no cambian. false si ninguna fila ha cambiado. */
+static bool c1_franja_circulo(bp_c1_lote *l, const c1_op *o, const c1_breve *br, int lo, int hi) {
+    const c1_v4 off = {0.125f, 0.375f, 0.625f, 0.875f}, uno = c1_v4_todo(1.0f), cero = c1_v4_todo(0.0f);
+    const c1_v4 vw = c1_v4_todo((float)l->w), vac = c1_v4_todo(C1_VACIO);
+    const c1_v4 ix = c1_v4_todo(br->ix), bx = c1_v4_todo(br->cx);
+    const c1_d2 o01 = {0.125, 0.375}, o23 = {0.625, 0.875};
+    const double cx = o->cx, cy = o->cy, r2 = o->radio * o->radio;
+    bool cambio = false, prueba = br->clase == C1_BR_DENTRO;
+    for (int y = lo; y < hi; y++) {
+        const c1_fila *f = &l->F[y];
+        if (f->lx0 >= f->lx1) continue;
+        if (prueba) {
+            c1_v4 xl = c1_v4_de(f->xl), xr = c1_v4_de(f->xr);
+            c1_v4 dy = (((float)y - br->cy) + off) * br->iy, izq = (xl - bx) * ix, der = (xr - bx) * ix;
+            c1_v4 q = uno - dy * dy;
+            if (c1_m4_todos(((izq * izq <= q) & (der * der <= q)) | ~(xl < xr))) continue;
+        }
+        double yd = (double)y - cy;
+        c1_d2 d01 = yd + o01, d23 = yd + o23;
+        double q[4] = {BP_SUMA(r2, -d01[0], d01[0]), BP_SUMA(r2, -d01[1], d01[1]), BP_SUMA(r2, -d23[0], d23[0]),
+                       BP_SUMA(r2, -d23[1], d23[1])};
+        c1_v4 a, b;
+        for (int k = 0; k < 4; k++) {
+            double h = sqrt(c1_maxd(q[k], 0.0));
+            a[k] = (float)(cx - h);
+            b[k] = (float)(cx + h);
+        }
+        a = c1_v4_sel(a <= cero, cero, a);
+        b = c1_v4_sel(b < vw, b, vw);
+        c1_m4 v = b > a;
+        if (!c1_m4_alguno(v)) {
+            c1_matar_fila(l, y);
+            cambio = true;
+        } else {
+            cambio |= c1_fila_recorte(l, y, c1_v4_sel(v, a, vac), c1_v4_sel(v, b, -vac));
+        }
+    }
+    return cambio;
+}
+
+/* El relleno o, que cubre todo lo vivo de la franja uniforme b, queda pendiente en ella. */
+static inline void c1_banda_pendiente(c1_banda *b, const c1_op *o) {
+    b->rgb[0] = o->r;
+    b->rgb[1] = o->g;
+    b->rgb[2] = o->b;
+    b->bseq = o->seq;
+}

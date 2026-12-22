@@ -3309,6 +3309,27 @@ static void bp_oc_marca(bp_doc *doc, bp_arena *arena, const bp_val *resources, b
     bp_mc.mc--;
 }
 
+/* Anota en path->curvas la curva que se va a añadir (bp_curvas). false si la ruta lleva algo más o ya hay demasiadas. */
+static bool bp_curvas_anotar(bp_path *path, double x1, double y1, double x2, double y2, double x3, double y3) {
+    bp_curvas *q = path->curvas;
+    if (!q) return false;
+    bool primera = path->sub_len == 1 && path->pt_len == 1;
+    if (!(primera || (bp_path_curvas(path) && q->n < BP_CURVAS_MAX)) || BP_SUB_CLOSED(&path->subs[0])) {
+        q->n = 0;
+        return false;
+    }
+    if (primera) {
+        q->n = 0;
+        q->p[0] = path->pts[0];
+    }
+    bp_pt *d = &q->p[3 * q->n + 1];
+    d[0] = (bp_pt){x1, y1};
+    d[1] = (bp_pt){x2, y2};
+    d[2] = (bp_pt){x3, y3};
+    q->n++;
+    return true;
+}
+
 /* Bézier del contenido (c, v, y) en la ruta, con la CTM de gs y para la superficie surf: tolerancia BP_APLANADO_PX,
  * o BP_APLANADO_PX_HOLGADO si la ruta ya tiene BP_RUTA_PUNTOS_FINOS puntos, y la vista de surf ampliada 2 px por el
  * antialias más lo que el trazo puede sobresalir de la ruta (media anchura por el límite de inglete, o 1,5 por las
@@ -3322,7 +3343,9 @@ static void bp_contenido_cubica(bp_path *path, const bp_gstate *gs, const bp_sur
         v = (bp_vista){gs->ctm, -m, -m, (double)surf->w + m, (double)surf->h + m};
         vista = &v;
     }
+    bool anotada = bp_curvas_anotar(path, x1, y1, x2, y2, x3, y3);
     bp_path_cubic(path, x1, y1, x2, y2, x3, y3, flat, vista);
+    if (anotada) path->curvas->pt_len = path->pt_len;
 }
 
 /* /D de un ExtGState: [[guiones] fase], lo mismo que `d` (ISO 32000-1, tabla 58). */
@@ -4232,7 +4255,10 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
 #endif
 
     bp_path path;
+    bp_curvas curvas; /* C1 las usa en los recortes de la página */
+    curvas.n = 0;
     bp_path_init(&path);
+    if (depth == 0) path.curvas = &curvas;
     bp_rect_batch rbatch;
     memset(&rbatch, 0, sizeof(rbatch));
     rbatch.surf_h = surf->h;
@@ -5334,6 +5360,7 @@ typedef struct bp_pbin_ctx {
     bp_gstate gs_stack[BP_MAX_GSTATE];
     int gs_top;
     bp_path path;
+    bp_curvas curvas; /* de path */
     bp_rect_batch rbatch;
     double stag_x[16], stag_y[16];
     int stag_n;
@@ -7126,6 +7153,7 @@ static int bp_try_exec_content_stream_parallel(bp_doc *doc, bp_arena *arena,
     ctx->n_slots = nt;
     bp_gstate_init_default(&ctx->gs_stack[0], base_ctm);
     bp_path_init(&ctx->path);
+    ctx->path.curvas = &ctx->curvas;
     ctx->rbatch.surf_h = surf->h;
     bp_tok_buf_init(&ctx->tb);
     bp_puntos_iniciar(&ctx->puntos, surf);
@@ -7442,6 +7470,7 @@ static int bp_k5_exec_contenido(bp_doc *doc, bp_arena *arena, const bp_val **stm
     ctx->n_slots = nt;
     bp_gstate_init_default(&ctx->gs_stack[0], base_ctm);
     bp_path_init(&ctx->path);
+    ctx->path.curvas = &ctx->curvas;
     ctx->rbatch.surf_h = surf->h;
     bp_tok_buf_init(&ctx->tb);
     uint64_t a70_bytes = 0;

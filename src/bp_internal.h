@@ -723,6 +723,15 @@ typedef struct bp_subpath {
 #define BP_SUB_COUNT(s)   ((int)((s)->count_closed & 0x7FFFFFFFu))
 #define BP_SUB_CLOSED(s)  (((s)->count_closed & BP_SUB_CLOSED_BIT) != 0u)
 
+/* Puntos de control de una ruta del contenido que es solo `m` y hasta BP_CURVAS_MAX Bézier seguidas: P0 y tres por
+ * curva, en unidades de usuario. Valen mientras la ruta tenga pt_len puntos y un subtrayecto (bp_path_curvas). */
+#define BP_CURVAS_MAX 16
+typedef struct bp_curvas {
+    int n;      /* curvas */
+    int pt_len; /* puntos de la ruta tras aplanar la última */
+    bp_pt p[3 * BP_CURVAS_MAX + 1];
+} bp_curvas;
+
 typedef struct bp_path {
     bp_pt *pts;
     int pt_len, pt_cap;
@@ -731,6 +740,7 @@ typedef struct bp_path {
     int sub_len, sub_cap;
     double cur_x, cur_y;
     bool has_cur;
+    bp_curvas *curvas; /* dónde las anota el intérprete (NULL: no se anotan) */
 } bp_path;
 
 void bp_path_init(bp_path *p);
@@ -741,6 +751,11 @@ void bp_path_free(bp_path *p);
 #define BP_RUTA_MAX_PUNTOS (1 << 29)
 bool bp_path_grow_pts(bp_path *p, int extra);
 bool bp_path_grow_subs(bp_path *p, int extra);
+/* Las curvas de la ruta entera, o NULL si no se anotan o si lleva algo más. */
+static inline const bp_curvas *bp_path_curvas(const bp_path *p) {
+    const bp_curvas *q = p->curvas;
+    return q && q->n > 0 && p->sub_len == 1 && q->pt_len == p->pt_len ? q : NULL;
+}
 /* Dónde puede verse una ruta: la matriz de sus coordenadas al dispositivo y la caja del dispositivo [x0, x1] x [y0, y1]
  * fuera de la cual nada suyo deja huella (la superficie ampliada por el antialias y lo que el trazo sobresale). */
 typedef struct bp_vista {
