@@ -18,11 +18,6 @@
  * inside it. Any failure goes back to the ORIGINAL full-length read and
  * parse before anything is decoded or published (K20_HDR_FAIL).
  */
-#ifndef KRIPTA_K20_INC
-#define KRIPTA_K20_INC
-
-#include <stdio.h>
-#include <stdlib.h>
 
 #define K20_HEAD_MIN 16384u /* floor of the first read */
 #define K20_SLACK     4096u /* margin over the last observed size */
@@ -58,5 +53,3 @@ static inline void kripta_k20_learn(pt_worker_scratch *sc, size_t used, size_t c
         }                                                        \
         return false;                                            \
     } while (0)
-
-#endif /* KRIPTA_K20_INC */

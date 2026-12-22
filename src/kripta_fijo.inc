@@ -3,8 +3,6 @@
  * Obra derivada de Kret-PDF-Engine v0.1.0 (no0bie). src/bp_pdf.c lo incluye solo con KRIPTA_FIJO_OBJSTM.
  * La otra pieza de la capa, KRIPTA_FIJO_FRANJAS, va en kripta_fijo_franjas.inc.
  * Nada de esto mira el contenido del PDF. */
-#ifndef KRIPTA_FIJO_INC
-#define KRIPTA_FIJO_INC
 
 /* KRIPTA_FIJO_OBJSTM (Kripta Studios, 2026-12-19): al empezar a dibujar una página, un hilo explorador recorre el grafo de
  * objetos alcanzable desde su /Resources (diccionarios y matrices, sin /Parent) por oleadas, y en cada oleada infla en
@@ -189,5 +187,3 @@ void bp_fijo_explorar_fin(void *p) {
     pthread_join(x->th, NULL);
     free(x->vis); free(x->fr); free(x->sig); free(x);
 }
-
-#endif /* KRIPTA_FIJO_INC */

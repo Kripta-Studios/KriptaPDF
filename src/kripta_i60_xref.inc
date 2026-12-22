@@ -19,12 +19,8 @@
  *   0  flujo completo hasta el bloque final; total_out = bytes descomprimidos;
  *  -1  datos no válidos o una entrada rechazada por on_chunk: el llamador sigue por la ruta
  *      en serie de K0, igual que cuando bp_par_flate_run devuelve -1. */
-#ifndef BP_I60_XREF_INC
-#define BP_I60_XREF_INC
 
-#ifndef G60_PREAD
 #define G60_PREAD(fd, dst, n, off) bp_pread_fd((fd), (dst), (n), (off))
-#endif
 #include "kripta_g60_flujo.inc"
 
 static int bp_i60_xref_mapa(void *ctx, int hilo, uint64_t pos, const uint8_t *p, size_t n) {
@@ -48,5 +44,3 @@ static int bp_i60_xref_flujo(const bp_par_flate_opts *o, bp_xref_par_ctx *xc, ui
     cfg.ctx = xc;
     return g60_flujo(&cfg, total_out);
 }
-
-#endif /* BP_I60_XREF_INC */
