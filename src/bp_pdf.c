@@ -1453,8 +1453,6 @@ typedef struct bp_xref_par_ctx {
     int cap_frags;
 } bp_xref_par_ctx;
 
-#define BP_XREF_PAR_ABORT(xc) ((xc)->aborted_promote = true)
-
 
 static bool bp_xref_par_decode_span32(bp_xref_par_ctx *xc, int tid, const uint8_t *ep, size_t take, int obj_num) {
     bp_doc *doc = xc->doc;
