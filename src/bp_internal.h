@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-#include "kripta_profile.h" /* KX: perfil por host (Kripta Studios, 2026-12-18) */
+#include "kripta_profile.h" /* las macros KRIPTA_*, antes que nada */
 #include "kripta_x86.h" /* variantes y suma fundida de x86-64 */
 #ifndef BP_INTERNAL_H
 #define BP_INTERNAL_H
@@ -223,8 +223,8 @@ static inline double bp_mat_scale(bp_mat m) {
  * da más aristas, que pagan los recortes y rellenos con decenas de miles de curvas. */
 #define BP_APLANADO_PX 0.06
 
-/* Tolerancia de las Bézier del contenido en una ruta que ya tiene BP_RUTA_PUNTOS_FINOS puntos: la de antes de
- * BP_APLANADO_PX. Así una ruta enorme no crece más que antes (memoria y aristas), sin dejar de dibujar nada. */
+/* Tolerancia de las Bézier del contenido en una ruta que ya tiene BP_RUTA_PUNTOS_FINOS puntos: más holgada, para
+ * acotar la memoria y las aristas de una ruta enorme sin dejar de dibujar nada. */
 #define BP_APLANADO_PX_HOLGADO 0.25
 #define BP_RUTA_PUNTOS_FINOS (1 << 22)
 
@@ -990,7 +990,7 @@ bool bp_rast_recorte_caja(const bp_path *path, bp_mat ctm, int w, int h, int caj
 int bp_rast_clip_caja(const bp_path *path, bp_mat ctm, bool even_odd, uint8_t *mask, int w, int h, int caja[4],
                       bool aplicar);
 #if defined(KRIPTA_C1)
-#include "kripta_c1.h" /* C1 (Kripta Studios, 2026-12-19) */
+#include "kripta_c1.h" /* lote de recortes y rellenos */
 #endif
 /* Patrón de guiones de más de BP_GUIONES_CORTO longitudes. Va con dash_len > BP_GUIONES_CORTO (y sin dash_arr). El tramo i,
  * guion si es par, ocupa [suma[i], suma[i + 1]); con un número impar de longitudes hay dos vueltas seguidas. tinta[i]: lo
@@ -1007,8 +1007,8 @@ void bp_rast_stroke_path(const bp_path *path, bp_mat ctm,
                          float r, float g, float b, float a, bp_blend_mode bm,
                          const uint8_t *clip_mask, bp_surface *surf, int num_threads);
 
-#ifdef KRIPTA_A70 /* A70 */
-/* A70 (Kripta Studios, 2026-12-18, AGPL-3.0-only): row-band painting of the pbin replay.
+#ifdef KRIPTA_A70
+/* A70: row-band painting of the pbin replay (kripta_a70.inc).
  * Band entry points of the K0 rasterizers. Each one paints, of the operation the
  * coordinator would have painted, only the rows [band_y0, band_y1), with the same
  * per-pixel arithmetic and order. Callers guarantee the preconditions documented in
@@ -1022,7 +1022,7 @@ bool bp_a70_stroke_band(const bp_path *path, bp_mat ctm,
                         float r, float g, float b, float a, bp_blend_mode bm,
                         const uint8_t *clip_mask, bp_surface *surf, int band_y0, int band_y1,
                         bool check_only, double *half_w_out);
-/* LD1 (Kripta Studios, 2026-12-20): piezas por franjas de la lista de dibujo de BG1 (kripta_bg1.inc).
+/* LD1: piezas por franjas de la lista de dibujo de BG1 (kripta_bg1.inc).
  * bp_ld_relleno_preparar decide, sin pintar, lo que haría bp_rast_fill_path con estos argumentos: si
  * iría por la ruta estándar con una banda de aristas, copia el path y devuelve el relleno (y en *x0, *x1
  * las columnas a las que puede llegar); si no pintaría nada, NULL con *nada = true; si iría por otra
@@ -1046,10 +1046,10 @@ int bp_exec_content_stream(bp_doc *doc, bp_arena *arena,
                            bp_surface *surf, int num_threads, int depth);
 
 #if defined(KRIPTA_V4P) || defined(KRIPTA_V4G)
-#include "kripta_v4.h" /* V4 (Kripta Studios, 2026-12-18) */
+#include "kripta_v4.h" /* grupo de hilos y lote de trazos */
 #endif
 #if defined(KRIPTA_B1) || defined(KRIPTA_GU1)
-#include "kripta_bg1.h" /* BG1 (Kripta Studios, 2026-12-18) */
+#include "kripta_bg1.h" /* lienzo diferido */
 #endif
 #if defined(KRIPTA_FIJO_FRANJAS) /* FRANJAS: filas de las composiciones de K0; ver src/bp_rast.c */
 void *bp_fijo_sh23_preparar(bp_doc *doc, bp_arena *arena, const bp_val *sh_dict, bp_mat ctm, float alpha, bp_blend_mode bm);
