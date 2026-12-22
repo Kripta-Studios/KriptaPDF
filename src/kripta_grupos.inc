@@ -260,12 +260,12 @@ static void bp_grupo_quitar_fondo(float *g, const float *fondo, const float *ag,
 }
 
 /* Dibuja el formulario form_stm como grupo no aislado o knockout (modo de bp_grupo_modo) y lo compone en surf con
- * eff_lum, alpha y bm. Se dibuja en el rectángulo de surf que cubre su /BBox (sx0..sy1), como la ruta ajustada
- * de bp_render_form_xobject_ex. false si no se ha hecho nada (sin presupuesto o sin memoria): el llamador sigue por
+ * eff_lum, alpha y bm. Se dibuja en el rectángulo de surf que cubre su /BBox (caja; en surf, sx0..sy1) y, girado o
+ * sesgado, se recorta a ella, como la ruta ajustada de bp_render_form_xobject_ex. false si no se ha hecho nada (sin presupuesto o sin memoria): el llamador sigue por
  * el camino de siempre. */
 static bool bp_grupo_pintar(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, const bp_val *form_res,
-                            bp_mat form_ctm, double sx0, double sy0, double sx1, double sy1, const float *eff_lum,
-                            float alpha, bp_blend_mode bm, bp_surface *surf, int num_threads, int depth, int modo) {
+                            bp_mat form_ctm, const double caja[4], double sx0, double sy0, double sx1, double sy1,
+                            const float *eff_lum, float alpha, bp_blend_mode bm, bp_surface *surf, int num_threads, int depth, int modo) {
     if (!surf->rgba || surf->premul) return false;
     int ix0 = (int)floor(bp_clampd(sx0, -2.0, surf->w + 2.0)) - 1;
     int iy0 = (int)floor(bp_clampd(sy0, -2.0, surf->h + 2.0)) - 1;
@@ -305,6 +305,9 @@ static bool bp_grupo_pintar(bp_doc *doc, bp_arena *arena, const bp_val *form_stm
     gs_surf.w = tw;
     gs_surf.h = th;
     gs_surf.rgba = g;
+    bp_mat sub_ctm = form_ctm;
+    sub_ctm.e -= (double)ix0;
+    sub_ctm.f -= (double)iy0;
     if (hecho) {
         if (no_aislado) {
             for (int y = 0; y < th; y++) {
@@ -314,9 +317,6 @@ static bool bp_grupo_pintar(bp_doc *doc, bp_arena *arena, const bp_val *form_stm
             }
             memcpy(g, fondo, n * 4u * sizeof(float));
         }
-        bp_mat sub_ctm = form_ctm;
-        sub_ctm.e -= (double)ix0;
-        sub_ctm.f -= (double)iy0;
         bp_ko ko = {doc, arena, gs_surf, fondo, alfa_g, false, 1.0f, 1.0f, 1.0f, BP_BM_NORMAL, NULL};
         ko.elem.rgba = elem;
         bp_ko_semilla = knockout ? &ko : NULL;
@@ -334,6 +334,8 @@ static bool bp_grupo_pintar(bp_doc *doc, bp_arena *arena, const bp_val *form_stm
             if (knockout) bp_grupo_quitar_fondo(g, fondo, alfa_g, 1, n);
             else bp_grupo_quitar_fondo(g, fondo, iso + 3, 4, n);
         }
+        bp_recorte rec;
+        if (bp_recorte_de_caja(caja, sub_ctm, &rec)) bp_recorte_filas(&gs_surf, &rec, 0, tw, 0, th);
         bp_composite_surface_offset(surf, &gs_surf, ix0, iy0, eff_lum, alpha, bm, num_threads);
     }
     free(fdata);

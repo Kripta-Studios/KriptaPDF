@@ -922,6 +922,80 @@ void bp_composite_surface(bp_surface *dst, const bp_surface *src, const float *s
     bp_composite_surface_offset(dst, src, 0, 0, smask_lum, group_alpha, bm, num_threads);
 }
 
+/* El recorte a caja (x0, y0, x1, y1) por la matriz m. false si m deja la caja con los ejes de la superficie (la recorta
+ * quien elige sus píxeles) o la degenera. */
+bool bp_recorte_de_caja(const double caja[4], bp_mat m, bp_recorte *r) {
+    const double eps = 1e-9 * (fabs(m.a) + fabs(m.b) + fabs(m.c) + fabs(m.d));
+    if ((fabs(m.b) <= eps && fabs(m.c) <= eps) || (fabs(m.a) <= eps && fabs(m.d) <= eps)) return false;
+    bp_mat inv;
+    if (!bp_mat_invert(m, &inv)) return false;
+    /* En la caja, x = inv.a·X + inv.c·Y + inv.e e y = inv.b·X + inv.d·Y + inv.f; x - x0 entre el módulo de su
+     * gradiente es la distancia en píxeles al lado x = x0. */
+    const double lx = hypot(inv.a, inv.c), ly = hypot(inv.b, inv.d);
+    if (!(lx > 0.0 && ly > 0.0) || !isfinite(lx) || !isfinite(ly)) return false;
+    for (int i = 0; i < 4; i++) {
+        const bool en_x = (i & 1) == 0;
+        const double sg = i < 2 ? 1.0 : -1.0, l = sg / (en_x ? lx : ly);
+        r->nx[i] = l * (en_x ? inv.a : inv.b);
+        r->ny[i] = l * (en_x ? inv.c : inv.d);
+        r->d[i] = l * ((en_x ? inv.e : inv.f) - caja[i]);
+    }
+    return true;
+}
+
+/* Columnas [*a, *b) de la fila y cuyo centro queda a más de dist píxeles hacia dentro de los cuatro lados de r;
+ * k: la distancia a cada lado en la columna -0,5. Vacío si *a >= *b. */
+static void bp_recorte_tramo(const bp_recorte *r, int y, double dist, double k[4], double *a, double *b) {
+    *a = -1e9;
+    *b = 1e9;
+    for (int i = 0; i < 4; i++) {
+        k[i] = r->ny[i] * ((double)y + 0.5) + r->d[i];
+        const double n = r->nx[i], corte = (dist - k[i]) / n - 0.5;
+        if (n > 0.0) *a = fmax(*a, ceil(corte));
+        else if (n < 0.0) *b = fmin(*b, floor(corte) + 1.0);
+        else if (k[i] < dist) *b = -1e9;
+    }
+}
+
+/* Reduce [*x0, *x1) a las columnas a las que llega r en las filas [y0, y1). */
+void bp_recorte_columnas(const bp_recorte *r, int y0, int y1, int *x0, int *x1) {
+    double k[4], a = 1e9, b = -1e9;
+    for (int y = y0; y < y1; y++) {
+        double fa, fb;
+        bp_recorte_tramo(r, y, -0.5, k, &fa, &fb);
+        if (fa < fb) {
+            a = fmin(a, fa);
+            b = fmax(b, fb);
+        }
+    }
+    *x0 = (int)bp_clampd(a, (double)*x0, (double)*x1);
+    *x1 = (int)bp_clampd(b, (double)*x0, (double)*x1);
+}
+
+/* Multiplica el alfa de los píxeles [x0, x1) × [y0, y1) de s (float, sin premultiplicar) por lo que r cubre de cada
+ * uno: el producto de sus cuatro lados, cada uno por la distancia del centro. */
+void bp_recorte_filas(bp_surface *s, const bp_recorte *r, int x0, int x1, int y0, int y1) {
+    for (int y = y0; y < y1; y++) {
+        float *fila = s->rgba + (size_t)y * (size_t)s->w * 4u;
+        double k[4], a, b, fa, fb;
+        bp_recorte_tramo(r, y, 0.5, k, &a, &b);    /* los de dentro no cambian */
+        bp_recorte_tramo(r, y, -0.5, k, &fa, &fb); /* los de fuera quedan transparentes */
+        const int f0 = fa < fb ? (int)bp_clampd(fa, (double)x0, (double)x1) : x1;
+        const int f1 = fa < fb ? (int)bp_clampd(fb, (double)f0, (double)x1) : x1;
+        const int d0 = a < b ? (int)bp_clampd(a, (double)f0, (double)f1) : f1;
+        const int d1 = a < b ? (int)bp_clampd(b, (double)d0, (double)f1) : f1;
+        for (int x = x0; x < f0; x++) fila[(size_t)x * 4u + 3u] = 0.0f;
+        for (int x = f1; x < x1; x++) fila[(size_t)x * 4u + 3u] = 0.0f;
+        for (int x = f0; x < f1; x++) {
+            if (x == d0) x = d1;
+            if (x >= f1) break;
+            double cob = 1.0;
+            for (int i = 0; i < 4; i++) cob *= bp_clampd(r->nx[i] * ((double)x + 0.5) + k[i] + 0.5, 0.0, 1.0);
+            fila[(size_t)x * 4u + 3u] *= (float)cob;
+        }
+    }
+}
+
 typedef struct comp_affine_task {
     bp_surface *dst;
     const bp_surface *src;

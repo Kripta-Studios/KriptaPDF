@@ -80,11 +80,11 @@ static void bp_bg1_item_liberar(bp_bg1_lienzo *ld, bp_bg1_item *it) {
 
 /* R->capturar: desde la ruta ajustada de bp_render_form_xobject_ex, cuando la grabadora R graba un Do para
  * el lienzo R->lienzo: en lugar de pintar el formulario en una superficie float de tw x th y componerla en (ix0, iy0)
- * con alpha y bm, su contenido llena un lienzo hijo. La superficie se reserva como en K0 (sin tocarla: solo
+ * con alpha y bm, su contenido llena un lienzo hijo, recortado a su /BBox (caja). La superficie se reserva como en K0 (sin tocarla: solo
  * se escribe si el hijo se vacía). false: sin memoria o demasiados niveles (K0). */
 static bool bp_ld_capturar_grupo(bp_fj_rec *R, bp_doc *doc, bp_arena *arena, const bp_val *form_stm,
-                                 const bp_val *form_res, bp_mat form_ctm, int ix0, int iy0, int tw, int th,
-                                 float alpha, bp_blend_mode bm, int num_threads, int depth) {
+                                 const bp_val *form_res, bp_mat form_ctm, const double caja[4], int ix0, int iy0,
+                                 int tw, int th, float alpha, bp_blend_mode bm, int num_threads, int depth) {
     bp_bg1_lienzo *padre = R->lienzo;
     if (depth + 1 >= BP_LD_NIVELES || !bp_bg1_hueco(padre) ||
         !bp_ld_cabe(padre, (size_t)tw * (size_t)th * 4u * sizeof(float))) {
@@ -117,6 +117,7 @@ static bool bp_ld_capturar_grupo(bp_fj_rec *R, bp_doc *doc, bp_arena *arena, con
         bp_bg1_ld = ld_antes;
     }
     free(fdata);
+    c->recortado = bp_recorte_de_caja(caja, sub_ctm, &c->recorte);
     /* El hueco de padre se reservó antes: el contenido del hijo no añade nada a padre. */
     bp_bg1_item *it = &padre->it[padre->n];
     memset(it, 0, sizeof(*it));
@@ -130,6 +131,7 @@ static bool bp_ld_capturar_grupo(bp_fj_rec *R, bp_doc *doc, bp_arena *arena, con
         it->u.grupo.dx0 = ix0;
         it->u.grupo.dy0 = iy0;
     } else { /* el hijo se vació: su superficie ya está pintada, como la de K0 */
+        if (c->recortado) bp_recorte_filas(c->surf, &c->recorte, 0, tw, 0, th);
         it->tipo = BP_LD_SUPERFICIE;
         it->u.superficie.rgba = rgba;
         it->u.superficie.w = tw;

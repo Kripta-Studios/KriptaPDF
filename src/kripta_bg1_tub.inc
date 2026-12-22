@@ -316,6 +316,7 @@ static void bp_ld_pintar_grupo(const bp_bg1_item *it, bp_surface *ts, int Y0, in
         s.n = 1;
         s.t[0][0] = 0;
         s.t[0][1] = cw;
+        if (c->recortado) bp_recorte_columnas(&c->recorte, cy0, cy1, &s.t[0][0], &s.t[0][1]);
     }
     if (s.n == 0) return;
     bp_surface cs = *c->surf;
@@ -334,6 +335,7 @@ static void bp_ld_pintar_grupo(const bp_bg1_item *it, bp_surface *ts, int Y0, in
     }
     bp_ld_pintar(c, &cs, cy0, cy1, filas, m, nivel + 1, kc + 1);
     for (int i = 0; i < s.n; i++) {
+        if (c->recortado) bp_recorte_filas(&cs, &c->recorte, s.t[i][0], s.t[i][1], cy0, cy1);
         bp_ld_componer_filas(ts, &cs, it->u.grupo.dx0, it->u.grupo.dy0, it->a, it->bm, Y0, Y1, s.t[i][0], s.t[i][1]);
     }
 }

@@ -448,6 +448,15 @@ static inline void bp_caja_tramo(size_t n, int w, const int caja[4], int y, size
     *b = hi < n ? hi : n;
 }
 
+/* Recorte de una superficie a un paralelogramo (la /BBox de un formulario girado o sesgado): sus cuatro lados, con la
+ * distancia con signo n·p + d positiva hacia dentro, en píxeles. */
+typedef struct bp_recorte {
+    double nx[4], ny[4], d[4];
+} bp_recorte;
+bool bp_recorte_de_caja(const double caja[4], bp_mat m, bp_recorte *r);
+void bp_recorte_columnas(const bp_recorte *r, int y0, int y1, int *x0, int *x1);
+void bp_recorte_filas(bp_surface *s, const bp_recorte *r, int x0, int x1, int y0, int y1);
+
 /* Texturas u8 premultiplicadas con pirámide de reducción: el nivel l + 1 mide ceil(w_l / 2) × ceil(h_l / 2) y
  * cada texel es la media de los 2 × 2 del nivel l que cubre (los de fuera de la textura, transparentes). */
 size_t bp_tex_bytes(int w, int h, bool piramide);

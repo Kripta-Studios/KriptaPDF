@@ -696,7 +696,7 @@ typedef struct bp_fj_rec {
      * capturar convierte el formulario en un lienzo hijo de lienzo (bp_ld_capturar_grupo); capturado: hecho. */
     struct bp_bg1_lienzo *lienzo;
     bool (*capturar)(struct bp_fj_rec *R, bp_doc *doc, bp_arena *arena, const bp_val *form_stm,
-                     const bp_val *form_res, bp_mat form_ctm, int ix0, int iy0, int tw, int th,
+                     const bp_val *form_res, bp_mat form_ctm, const double caja[4], int ix0, int iy0, int tw, int th,
                      float alpha, bp_blend_mode bm, int num_threads, int depth);
     bool capturado;
 } bp_fj_rec;
@@ -770,8 +770,8 @@ static float *bp_form_lum_caja(const float *smask_lum, const uint8_t *clip_mask,
 /* Grupos de transparencia no aislados y knockout (kripta_grupos.inc). */
 static int bp_grupo_modo(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, const bp_val *form_res);
 static bool bp_grupo_pintar(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, const bp_val *form_res,
-                            bp_mat form_ctm, double sx0, double sy0, double sx1, double sy1, const float *eff_lum,
-                            float alpha, bp_blend_mode bm, bp_surface *surf, int num_threads, int depth, int modo);
+                            bp_mat form_ctm, const double caja[4], double sx0, double sy0, double sx1, double sy1,
+                            const float *eff_lum, float alpha, bp_blend_mode bm, bp_surface *surf, int num_threads, int depth, int modo);
 
 static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val *form_stm,
                                       const bp_val *parent_res, bp_mat ctm,
@@ -833,12 +833,13 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
     float *combined_lum = NULL;
     const float *eff_lum = smask_lum;
 
+    const double caja[4] = {bx0, by0, bx1, by1};
     if (grupo) {
         /* El grupo se compone en toda su caja: con recorte, la máscara combinada de la superficie entera. */
         float *lum_grupo = clip_mask ? bp_form_lum_caja(smask_lum, clip_mask, surf->w, surf->h, 0, 0, surf->w, surf->h,
                                                         num_threads)
                                      : NULL;
-        bool hecho = bp_grupo_pintar(doc, arena, form_stm, form_res, form_ctm, sx0, sy0, sx1, sy1,
+        bool hecho = bp_grupo_pintar(doc, arena, form_stm, form_res, form_ctm, caja, sx0, sy0, sx1, sy1,
                                      lum_grupo ? lum_grupo : eff_lum, alpha, bm, surf, num_threads, depth, grupo);
         free(lum_grupo);
         if (hecho) return;
@@ -892,7 +893,7 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
             R->motivo = 2;
             if (R->capturar && !eff_lum) {
                 R->capturado = tw <= 0 || th <= 0 ||
-                               R->capturar(R, doc, arena, form_stm, form_res, form_ctm, ix0, iy0, tw, th, alpha, bm,
+                               R->capturar(R, doc, arena, form_stm, form_res, form_ctm, caja, ix0, iy0, tw, th, alpha, bm,
                                            num_threads, depth);
             }
             free(combined_lum);
@@ -914,6 +915,8 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
                                            sub_ctm, &tmp, num_threads, depth + 1);
                 }
                 free(fdata);
+                bp_recorte rec;
+                if (bp_recorte_de_caja(caja, sub_ctm, &rec)) bp_recorte_filas(&tmp, &rec, 0, tw, 0, th);
                 if (clip_mask) {
                     combined_lum = bp_form_lum_caja(smask_lum, clip_mask, surf->w, surf->h, ix0, iy0, ix1, iy1,
                                                     num_threads);

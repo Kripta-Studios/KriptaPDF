@@ -79,6 +79,8 @@ typedef struct bp_bg1_lienzo {
     int prof;          /* profundidad del intérprete que lo llena */
     bool hijo;         /* lienzo de un formulario (BP_LD_GRUPO) */
     bp_surface superficie_hijo;
+    bool recortado;    /* hijo: recorte a la /BBox, si no tiene los ejes de la superficie */
+    bp_recorte recorte;
     struct bp_bg1_lienzo *pagina; /* el lienzo de la página (él mismo, si lo es) */
     size_t copias;     /* página: bytes de lo que guardan sus listas (y las de sus hijos) desde que se vació */
     bool sin_memoria;  /* página: una franja no tuvo memoria de trabajo y no se pintó */
