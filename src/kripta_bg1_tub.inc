@@ -72,7 +72,7 @@ static void bp_ld_memoria_liberar(bp_ld_memoria *m) {
 static bool bp_ld_memoria_reservar(bp_ld_memoria *m, bp_bg1_tub *tb, const bp_ld_medidas *md) {
     memset(m, 0, sizeof(*m));
     bool ok = true;
-    if (tb->final) {
+    if (tb->final && tb->fondo) {
         m->tesela = (float *)malloc((size_t)tb->filas * (size_t)tb->ld->surf->w * 4u * sizeof(float));
         ok = m->tesela != NULL;
     }
@@ -446,7 +446,8 @@ static void *bp_bg1_tub_franjas(void *arg) {
     const int w = surf->w, h = surf->h;
     /* Al final del contenido nadie más va a leer la superficie de la página: cada tarea pinta sus franjas
      * en su tesela de filas x w píxeles (en la caché), y la superficie de la página (16 MiB a 1000 px) no se
-     * llega a tocar, ni a fallar sus páginas de memoria. */
+     * llega a tocar, ni a fallar sus páginas de memoria. Si el lienzo se volvió a abrir, la superficie tiene lo ya
+     * pintado, y se sigue en ella. */
     for (;;) {
         int b = __atomic_fetch_add(&tb->sig, 1, __ATOMIC_RELAXED);
         if (b >= tb->nb) break;
@@ -454,7 +455,7 @@ static void *bp_bg1_tub_franjas(void *arg) {
         int Y1 = Y0 + tb->filas < h ? Y0 + tb->filas : h;
         if (tb->final && bp_b2_franja_directa(tb, Y0, Y1)) continue;
         bp_surface ts = *surf;
-        if (tb->final) ts.rgba = bp_ld_vista(m->tesela, Y0, w);
+        if (tb->final && tb->fondo) ts.rgba = bp_ld_vista(m->tesela, Y0, w);
         int kc = bp_ld_cubierta(ld, Y0, Y1);
         float col[4];
         if (kc >= 0) bp_ld_color_cubierta(&ld->it[kc], col);
@@ -479,7 +480,7 @@ static void bp_bg1_vaciar(bp_bg1_lienzo *ld, bool final) {
     tb.ld = ld;
     tb.filas = filas;
     tb.nb = (surf->h + filas - 1) / filas;
-    tb.fondo = ld->pendiente && !ld->hijo; /* la superficie de un hijo ya está a cero, como en K0 */
+    tb.fondo = ld->fondo; /* la superficie de un hijo ya está a cero, como en K0 */
     tb.final = final && ld->rgba_out != NULL;
     int nt = ld->num_threads;
     if (nt > 64) nt = 64; /* el tope de bp_v4_lanzar */
@@ -524,6 +525,17 @@ static void bp_bg1_vaciar(bp_bg1_lienzo *ld, bool final) {
     memset(&md, 0, sizeof(md));
     bp_ld_medir(ld, 0, (size_t)filas, &md);
     tb.md = &md;
+    if (!tb.fondo && !tb.final) { /* solo las franjas con alguna operación */
+        int f0 = surf->h, f1 = 0;
+        for (int k = 0; k < ld->n; k++) {
+            if (ld->it[k].y0 >= ld->it[k].y1) continue;
+            if (ld->it[k].y0 < f0) f0 = ld->it[k].y0;
+            if (ld->it[k].y1 > f1) f1 = ld->it[k].y1;
+        }
+        tb.nb = (f1 + filas - 1) / filas;
+        tb.sig = f0 / filas < tb.nb ? f0 / filas : tb.nb;
+        if (nt > tb.nb - tb.sig) nt = tb.nb - tb.sig;
+    }
     bp_v4_lanzar(bp_bg1_tub_franjas, &tb, 0, nt);
     /* Si ninguna tarea tuvo memoria de trabajo, ninguna franja se tomó: la página fallará (bp_render_page
      * devuelve -1), y la superficie queda con valores definidos para lo que siga. */
@@ -539,7 +551,7 @@ static void bp_bg1_vaciar(bp_bg1_lienzo *ld, bool final) {
     ld->cubiertas = 0;
     ld->clip_bytes = 0;
     if (ld->pagina == ld) ld->copias = 0;
-    ld->pendiente = false;
+    ld->pendiente = ld->fondo = false;
     if (tb.final && pintada) ld->convertido = true;
 }
 

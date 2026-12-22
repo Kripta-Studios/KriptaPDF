@@ -7862,7 +7862,7 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
                    npx >= 262144u &&
                    (doc->mem_budget_bytes == 0 || doc->mem_budget_bytes >= 192u * 1024u * 1024u));
     if (bg1_on) {
-        bg1ld.pendiente = true;
+        bg1ld.pendiente = bg1ld.fondo = true;
         memcpy(bg1ld.bg, bg, sizeof(bg1ld.bg));
         bg1ld.rgba_out = rgba_out;
         bg1ld.num_threads = num_threads;

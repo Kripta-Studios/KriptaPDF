@@ -20,7 +20,8 @@
  *     suave (grabadora de FRANJAS, kripta_fijo_franjas.inc) o, en la ruta ajustada (formulario mayor que la
  *     caché), un lienzo hijo con el contenido del formulario.
  * Cualquier otro operador vacía antes el lienzo (bp_bg1_vaciar(ld, false)): fondo y operaciones guardadas por
- * franjas, y desde ahí todo sigue como sin BG1. El final del contenido lo vacía con conversión
+ * franjas, y desde ahí todo sigue como sin BG1, hasta que una cadena de texto larga vuelve a abrirlo (bp_ld_texto) sobre
+ * lo ya pintado, sin fondo. El final del contenido lo vacía con conversión
  * (bp_bg1_vaciar(ld, true)): cada franja, además, pasa a RGBA8 con bp_conv_worker, y bp_render_page no vuelve a
  * convertir. Entre el final del contenido y la conversión de K0 nadie toca la superficie.
  *
@@ -81,7 +82,8 @@ typedef struct bp_bg1_lienzo {
     float bg[4];
     uint8_t *rgba_out;
     int num_threads;
-    bool pendiente;  /* el fondo aún no está escrito */
+    bool pendiente;  /* abierto: la superficie no vale hasta vaciarlo */
+    bool fondo;      /* página: el fondo aún no está escrito */
     bool convertido; /* rgba_out ya tiene la página */
     bp_bg1_item *it;
     int n, cap;
@@ -300,13 +302,21 @@ static bool bp_ld_meter_contorno(bp_bg1_lienzo *ld, const bp_gstate *gs, const b
     return true;
 }
 
-/* LD1: una cadena de texto (bp_kf_pintar) con el lienzo pendiente. Su relleno va a la lista como cualquier
+/* Puntos del contorno de una cadena para volver a abrir el lienzo: pintarla en un hilo cuesta más que repartir las
+ * franjas a las que llega. */
+#define BP_LD_REABRIR_PTS 2048
+
+/* LD1: una cadena de texto (bp_kf_pintar) con el lienzo pendiente, o que lo vuelve a abrir. Su relleno va a la lista como cualquier
  * relleno sólido, con los argumentos con que bp_kf_pintar llamaría a bp_rast_fill_path (no par, un hilo), y su
  * trazo, detrás; lo guardado queda en false. Si algo no se puede guardar, antes se vacía el lienzo. */
 static void bp_ld_texto(const bp_gstate *gs, const bp_path *ruta, bool *rellena, bool *traza, double grosor,
                         bp_surface *surf, int depth) {
-    bp_bg1_lienzo *ld = bp_bg1_activo(surf, depth);
-    if (!ld) return;
+    bp_bg1_lienzo *ld = bp_bg1_ld;
+    if (!ld || depth != ld->prof || surf != ld->surf) return;
+    if (!ld->pendiente) {
+        if (ld->hijo || gs->clip_mask || gs->smask_dict || ruta->pt_len < BP_LD_REABRIR_PTS) return;
+        ld->pendiente = true;
+    }
     if (*rellena && bp_ld_meter_relleno(ld, gs, ruta, false, 1)) *rellena = false;
     if (*traza && !*rellena && bp_ld_meter_contorno(ld, gs, ruta, grosor)) *traza = false;
     if (*rellena || *traza) bp_bg1_vaciar(ld, false);

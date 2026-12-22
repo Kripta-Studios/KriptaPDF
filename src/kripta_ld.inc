@@ -15,7 +15,7 @@ static void bp_bg1_item_liberar(bp_bg1_lienzo *ld, bp_bg1_item *it);
 static bool bp_ld_meter_fondo(bp_bg1_lienzo *ld, float x0, float y0, float x1, float y1, float r, float g, float b,
                               float alpha) {
     const float w = (float)ld->surf->w, *f = ld->bg;
-    if (ld->n != 0 || ld->hijo || alpha < 0.9999f || f[3] != 1.0f || x0 > 0.0f || y0 > 0.0f ||
+    if (ld->n != 0 || !ld->fondo || alpha < 0.9999f || f[3] != 1.0f || x0 > 0.0f || y0 > 0.0f ||
         y1 < (float)ld->surf->h || !(x1 > w - 1.0f && x1 < w)) {
         return false;
     }
