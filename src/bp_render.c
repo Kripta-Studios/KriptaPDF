@@ -7631,7 +7631,7 @@ static int bp_k5_exec_contenido(bp_doc *doc, bp_arena *arena, const bp_val **stm
     if (!segs) return 1;
     int nseg = 0;
     size_t par_bytes = 0;
-    const char *why = NULL;
+    bool vale = true;
     /* Preflight: mirror of bp_cr_init's segment classification, without decoding. */
     for (int i = 0; i < n_stms; i++) {
         const bp_val *stm = stms[i];
@@ -7665,16 +7665,14 @@ static int bp_k5_exec_contenido(bp_doc *doc, bp_arena *arena, const bp_val **stm
             int pred = (int)bp_val_int(bp_dict_get_resolved(doc, arena, dp_val, "Predictor"), 1);
             if (pred > 1) is_flate = false;
         }
-        if (!is_raw && !is_flate) { why = "filter"; break; }
+        if (!is_raw && !is_flate) { vale = false; break; }
         segs[nseg].mode = is_raw ? BP_CR_RAW : BP_CR_FLATE;
         segs[nseg].off = off;
         segs[nseg].len = len;
         nseg++;
         if (is_flate && len >= 2u * chunk) par_bytes += len;
     }
-    if (!why && nseg == 0) why = "empty";
-    if (!why && par_bytes < 2u * 1024u * 1024u) why = "small";
-    if (why) {
+    if (!vale || nseg == 0 || par_bytes < 2u * 1024u * 1024u) {
         free(segs);
         return 1;
     }
@@ -7743,9 +7741,7 @@ static int bp_k5_exec_contenido(bp_doc *doc, bp_arena *arena, const bp_val **stm
             }
             o.src_len = sg->len;
             o.num_threads = nt;
-            o.chunk_comp_bytes = chunk;
-            if (o.chunk_comp_bytes > KRIPTA_K5B_CHUNK_KIB * 1024u)
-                o.chunk_comp_bytes = KRIPTA_K5B_CHUNK_KIB * 1024u;
+            o.chunk_comp_bytes = KRIPTA_K5B_CHUNK_KIB * 1024u; /* menos que chunk */
             o.on_chunk = bp_pbin_on_chunk;
             o.on_wave = bp_k5_on_wave;
             o.ctx = ctx;
