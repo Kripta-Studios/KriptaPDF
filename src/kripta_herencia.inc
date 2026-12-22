@@ -6,7 +6,7 @@
  *
  * La opacidad, la fusión y la máscara suave no van aquí: se aplican al componer el formulario. El recorte, tampoco.
  *
- * Solo se hereda lo que el formulario usa sin haberlo puesto antes (bp_her_usa lee su contenido una vez por página) y que
+ * Solo se hereda lo que el formulario usa sin haberlo puesto antes (bp_her_usa lee su contenido una vez por documento) y que
  * no vale lo mismo que al empezar una página. Si no queda nada, el formulario se dibuja y se guarda en la caché como
  * siempre; si queda algo, sus valores exactos son parte de la clave de su textura. */
 
@@ -20,33 +20,45 @@ enum {
     /* un glifo Type3 puede rellenar y trazar */
     BP_HER_TEXTO = BP_HER_TRAZO | BP_HER_REL | BP_HER_FUENTE | BP_HER_TC | BP_HER_TW | BP_HER_TZ | BP_HER_TS | BP_HER_TR
 };
-/* Lo que se lee de un formulario para saber qué usa, y lo que se lee en una página: pasado, se supone que lo usa todo. */
+/* Lo que se lee de un formulario para saber qué usa, los niveles que se bajan y lo que se lee en total, en trozos de 4 KB,
+ * contando cada formulario de dentro tantas veces como se llama. Un formulario que no cabe en los dos topes se supone que lo
+ * usa todo, él y no solo la parte que sobra. Así lo que se sabe de un formulario solo depende de él, y la página lo recibe
+ * igual, y le cuesta igual, se haya leído ya o no. */
 #define BP_HER_LEER (64u * 1024u)
-#define BP_HER_LEER_PAGINA (16.0 * 1024.0 * 1024.0)
-#define BP_HER_NIVELES 8
-#define BP_HER_VISTOS 256
+enum { BP_HER_NIVELES = 8, BP_HER_LEER_TOTAL = 4095, BP_HER_NO_CABE = 15 };
 typedef struct bp_her_visto { int num; unsigned usa; } bp_her_visto;
-static _Thread_local bp_her_visto bp_her_vistos[BP_HER_VISTOS];
-static _Thread_local double bp_her_leido;
+static _Thread_local bp_her_visto bp_her_vistos[BP_HER_VISTOS]; /* los que ya ha contado esta página */
+static _Thread_local int bp_her_leido;                          /* y lo que suman */
 
 static void bp_her_pagina_nueva(void) {
     memset(bp_her_vistos, 0, sizeof(bp_her_vistos));
-    bp_her_leido = bp_her_trabajo = 0.0;
+    bp_her_leido = 0;
+    bp_her_trabajo = 0.0;
 }
 
-static unsigned bp_her_usa(bp_doc *doc, bp_arena *arena, const bp_val *stm, int nivel);
+/* Una lectura en marcha. */
+typedef struct bp_her_lectura {
+    int coste;  /* trozos leídos */
+    int alto;   /* niveles del último formulario leído */
+    bool cabe;
+} bp_her_lectura;
+
+static unsigned bp_her_usa(bp_doc *doc, bp_arena *arena, const bp_val *stm, int nivel, bp_her_lectura *l);
 
 /* Lo que usa el XObject `nombre` de los recursos res. */
-static unsigned bp_her_usa_do(bp_doc *doc, bp_arena *arena, const bp_val *res, const char *nombre, int nivel) {
+static unsigned bp_her_usa_do(bp_doc *doc, bp_arena *arena, const bp_val *res, const char *nombre, int nivel,
+                              bp_her_lectura *l) {
     const bp_val *xd = bp_dict_get_resolved(doc, arena, res, "XObject");
     const bp_val *x = xd && xd->type == BP_VAL_DICT ? bp_dict_get_resolved(doc, arena, xd, nombre) : NULL;
     if (!x || x->type != BP_VAL_STREAM) return 0;
     const bp_val *sub = bp_dict_get_resolved(doc, arena, x->u.stream.dict, "Subtype");
-    if (bp_val_is_name(sub, "Form")) return bp_her_usa(doc, arena, x, nivel + 1);
+    if (bp_val_is_name(sub, "Form")) return bp_her_usa(doc, arena, x, nivel + 1, l);
     return BP_HER_REL; /* una plantilla (/ImageMask) */
 }
 
-static unsigned bp_her_leer(bp_doc *doc, bp_arena *arena, const uint8_t *d, size_t n, const bp_val *res, int nivel) {
+static unsigned bp_her_leer(bp_doc *doc, bp_arena *arena, const uint8_t *d, size_t n, const bp_val *res, int nivel,
+                            bp_her_lectura *lec) {
+    int alto = 0;
     unsigned pila[BP_MAX_GSTATE], usa = 0, propio = 0; /* propio: lo que ya ha puesto el formulario */
     int tope = 0, n_ops = 0;
     bp_op_val ops[BP_MAX_OPS];
@@ -98,34 +110,70 @@ static unsigned bp_her_leer(bp_doc *doc, bp_arena *arena, const uint8_t *d, size
         case BP_OP2('B', 'I'): lee = BP_HER_REL; bp_skip_inline_image(&p, &fin, NULL); break;
         case BP_OP2('D', 'o'):
             if (n_ops >= 1 && ops[n_ops - 1].kind == TOK_NAME)
-                lee = res ? bp_her_usa_do(doc, arena, res, bp_op_name(&tb, &ops[n_ops - 1]), nivel) : BP_HER_TODO;
+                lee = res ? bp_her_usa_do(doc, arena, res, bp_op_name(&tb, &ops[n_ops - 1]), nivel, lec) : BP_HER_TODO;
+            if (lec->alto > alto) alto = lec->alto;
             break;
         default: break;
         }
         usa |= lee & ~propio;
         propio |= pone;
-        if (usa == BP_HER_TODO) break;
+        if (usa == BP_HER_TODO || !lec->cabe) break;
         n_ops = 0;
         bp_tok_buf_reset(&tb);
     }
     bp_tok_buf_free(&tb);
     if (n > BP_HER_LEER) usa |= BP_HER_TODO & ~(tope > 0 ? pila[0] & propio : propio); /* lo que no se ha leído */
+    lec->alto = alto;
     return usa;
 }
 
 /* Lo que usa el formulario stm sin haberlo puesto antes (de más, si no se puede saber). */
-static unsigned bp_her_usa(bp_doc *doc, bp_arena *arena, const bp_val *stm, int nivel) {
+static unsigned bp_her_usa(bp_doc *doc, bp_arena *arena, const bp_val *stm, int nivel, bp_her_lectura *l) {
+    const int num = stm->u.stream.obj_num;
+    uint64_t *v = num > 0 ? &doc->her_usa[((uint32_t)num * 2654435769u) >> 24] : NULL;
+    const uint64_t u = v ? __atomic_load_n(v, __ATOMIC_RELAXED) : 0;
+    unsigned usa = BP_HER_TODO;
+    if (u && u >> 32 == (uint64_t)num) {
+        usa = (unsigned)(u >> 16) & BP_HER_TODO;
+        l->alto = (int)(u >> 12 & 15);
+        l->coste += (int)(u & 4095);
+    } else if (nivel >= BP_HER_NIVELES) {
+        l->cabe = false;
+    } else if (stm->u.stream.data_len > BP_HER_LEER) {
+        l->alto = 1;
+        l->coste++;
+    } else {
+        const int antes = l->coste;
+        const bp_val *res = bp_dict_get_resolved(doc, arena, stm->u.stream.dict, "Resources");
+        if (res && res->type != BP_VAL_DICT) res = NULL; /* los de quien lo llama, que no son siempre los mismos */
+        size_t n = 0;
+        uint8_t *d = bp_decode_stream(doc, arena, stm, &n);
+        l->coste += 1 + (int)(n / 4096 < BP_HER_LEER_TOTAL ? n / 4096 : BP_HER_LEER_TOTAL);
+        l->alto = 0;
+        l->cabe = l->cabe && l->coste <= BP_HER_LEER_TOTAL;
+        if (l->cabe) usa = d ? bp_her_leer(doc, arena, d, n, res, nivel, l) : 0;
+        free(d);
+        l->alto++;
+        if (v && l->cabe)
+            __atomic_store_n(v, (uint64_t)num << 32 | (uint64_t)usa << 16 | (uint64_t)l->alto << 12 | (uint64_t)(l->coste - antes),
+                             __ATOMIC_RELAXED);
+    }
+    if (nivel + l->alto > BP_HER_NIVELES || l->coste > BP_HER_LEER_TOTAL) l->cabe = false;
+    if (l->cabe) return usa;
+    if (v && nivel == 0 && !(u && u >> 32 == (uint64_t)num)) /* ni él ni quien lo incluya caben */
+        __atomic_store_n(v, (uint64_t)num << 32 | (uint64_t)BP_HER_TODO << 16 | BP_HER_NO_CABE << 12, __ATOMIC_RELAXED);
+    return BP_HER_TODO;
+}
+
+/* Lo que usa el formulario stm, que pinta la página. Pasado BP_HER_LEER_TOTAL entre todos, los demás lo usan todo. */
+static unsigned bp_her_usa_pagina(bp_doc *doc, bp_arena *arena, const bp_val *stm) {
     const int num = stm->u.stream.obj_num;
     bp_her_visto *v = num > 0 ? &bp_her_vistos[((uint32_t)num * 2654435769u) >> 24] : NULL;
     if (v && v->num == num) return v->usa;
-    if (nivel >= BP_HER_NIVELES || stm->u.stream.data_len > BP_HER_LEER || !(bp_her_leido < BP_HER_LEER_PAGINA)) return BP_HER_TODO;
-    const bp_val *res = bp_dict_get_resolved(doc, arena, stm->u.stream.dict, "Resources");
-    if (res && res->type != BP_VAL_DICT) res = NULL; /* los de quien lo llama, que no son siempre los mismos */
-    size_t n = 0;
-    uint8_t *d = bp_decode_stream(doc, arena, stm, &n);
-    const unsigned usa = d ? bp_her_leer(doc, arena, d, n, res, nivel) : 0;
-    free(d);
-    bp_her_leido += 256.0 + (double)n;
+    if (bp_her_leido >= BP_HER_LEER_TOTAL) return BP_HER_TODO;
+    bp_her_lectura l = {0, 0, true};
+    const unsigned usa = bp_her_usa(doc, arena, stm, 0, &l);
+    bp_her_leido += l.cabe ? l.coste : BP_HER_LEER_TOTAL / 4 + 1; /* uno que no cabe se lee una vez */
     if (v) *v = (bp_her_visto){num, usa};
     return usa;
 }
@@ -179,7 +227,7 @@ static const bp_herencia *bp_heredar(bp_doc *doc, bp_arena *arena, const bp_val 
     const bp_gstate *g = q->gs;
     unsigned e = bp_her_distinto(g);
     if (!e || !(bp_her_trabajo < BP_HER_TRABAJO)) return NULL;
-    e &= bp_her_usa(doc, arena, stm, 0);
+    e &= bp_her_usa_pagina(doc, arena, stm);
     if (!e) return NULL;
     bp_gstate_init_default(&h->gs, bp_mat_identity());
     h->patron = bp_mat_identity();

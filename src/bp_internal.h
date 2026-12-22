@@ -413,6 +413,8 @@ void bp_tex_piramide(uint8_t *tex, int w, int h);
 
 /* Form XObject render cache entry */
 #define BP_FORM_AJENOS INT_MIN
+enum { BP_HER_VISTOS = 256 }; /* formularios de los que se recuerda qué usan (potencia de 2) */
+
 typedef struct bp_form_cache_entry {
     int obj_num;
     int recursos;              /* el objeto de los /Resources que toma del contenido que lo llama; 0: no depende de ellos;
@@ -473,6 +475,10 @@ struct bp_doc {
     bp_shading_cache_entry *sh_cache;
     int sh_cache_len;
     int sh_cache_cap;
+
+    /* Lo que usa cada formulario ya leído (bp_her_usa), con __atomic y sin cache_mu: número de objeto (32 bits), lo que usa
+     * (16), niveles (4) y lo que cuesta leerlo (12). 0 si no hay. */
+    uint64_t her_usa[BP_HER_VISTOS];
 
     float *lienzo;             /* superficie float que dejó la última página (bajo cache_mu), NULL si no hay */
     size_t lienzo_px;          /* píxeles que caben en lienzo */
