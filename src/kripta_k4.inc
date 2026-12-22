@@ -1,7 +1,4 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-#if !defined(KRIPTA_K4_EXTRA_SHIFT) || KRIPTA_K4_EXTRA_SHIFT != 9
-#error "K4 Huffman table format mismatch"
-#endif
 /*
  * kripta_k4.inc - K4: dos carriles DEFLATE especulativos en el mismo nucleo.
  *
@@ -42,9 +39,6 @@
  * exactamente como G4..
  * Los tramos sueltos van por pf_k4_drive en solitario (K35_SINGLES).
  */
-
-#ifdef KRIPTA_K35
-#endif
 
 #if defined(__GNUC__) || defined(__clang__)
 #define PF_K4_NOINLINE __attribute__((noinline))
@@ -145,7 +139,7 @@ typedef struct pf_k4_lane {
         }                                                                         \
         {                                                                         \
             uint32_t llen_ = e_ & 15u;                                            \
-            uint32_t lex_ = (e_ >> 9) & 15u;                                      \
+            uint32_t lex_ = (e_ >> PF_EXTRA_SHIFT) & 15u;                         \
             uint32_t mlen_ = ((e_ >> 16) & 511u)                                  \
                 + ((uint32_t)(P##bb >> llen_) & ((1u << lex_) - 1u));             \
             uint32_t ltot_ = (e_ >> 4) & 31u;   /* GABC: llen + lex */            \
@@ -159,7 +153,7 @@ typedef struct pf_k4_lane {
             }                                                                     \
             if (PF_UNLIKELY(de_ == 0)) goto XERR;                                 \
             uint32_t dlen_ = de_ & 15u;                                           \
-            uint32_t dex_ = (de_ >> 9) & 15u;                                     \
+            uint32_t dex_ = (de_ >> PF_EXTRA_SHIFT) & 15u;                        \
             uint32_t dist_ = ((de_ >> 16) & 0x7FFFu)                              \
                 + (uint32_t)((b_ >> dlen_) & ((1ULL << dex_) - 1ULL));            \
             uint32_t dtot_ = (de_ >> 4) & 31u;  /* GABC: dlen + dex */            \
@@ -266,7 +260,7 @@ save:
         }                                                                         \
         {                                                                         \
             uint32_t llen_ = e_ & 15u;                                            \
-            uint32_t lex_ = (e_ >> 9) & 15u;                                      \
+            uint32_t lex_ = (e_ >> PF_EXTRA_SHIFT) & 15u;                         \
             uint32_t mlen_ = ((e_ >> 16) & 511u)                                  \
                 + ((uint32_t)(P##bb >> llen_) & ((1u << lex_) - 1u));             \
             uint32_t ltot_ = (e_ >> 4) & 31u;                                     \
@@ -280,7 +274,7 @@ save:
             }                                                                     \
             if (PF_UNLIKELY(de_ == 0)) goto XERR;                                 \
             uint32_t dlen_ = de_ & 15u;                                           \
-            uint32_t dex_ = (de_ >> 9) & 15u;                                     \
+            uint32_t dex_ = (de_ >> PF_EXTRA_SHIFT) & 15u;                        \
             uint32_t dist_ = ((de_ >> 16) & 0x7FFFu)                              \
                 + (uint32_t)((b_ >> dlen_) & ((1ULL << dex_) - 1ULL));            \
             uint32_t dtot_ = (de_ >> 4) & 31u;                                    \
@@ -684,7 +678,7 @@ l_fast:
                 goto l_blkend;
             }
             uint32_t llen = e & 15u;
-            uint32_t lex = (e >> 9) & 15u;
+            uint32_t lex = (e >> PF_EXTRA_SHIFT) & 15u;
             uint32_t mlen = (e >> 16) & 511u;
             /* GABC (Kripta Studios, 2026-12-18): un solo desplazamiento por el
              * total [8:4]; los extra solo aportan valor, no posicion. */
@@ -702,7 +696,7 @@ l_fast:
             }
             if (PF_UNLIKELY(de == 0)) goto l_fail;
             uint32_t dlen = de & 15u;
-            uint32_t dex = (de >> 9) & 15u;
+            uint32_t dex = (de >> PF_EXTRA_SHIFT) & 15u;
             uint32_t dbase = (de >> 16) & 0x7FFFu;
             uint32_t dist = dbase + (uint32_t)((bb >> dlen) & ((1ULL << dex) - 1ULL));
             uint32_t dtot = (de >> 4) & 31u;
@@ -762,7 +756,7 @@ l_gen:
             } else if (ge & PF_ENTRY_EOB) {
                 goto l_blkend;
             } else {
-                uint32_t lex = (ge >> 9) & 15u;   /* GABC: extra en [12:9] */
+                uint32_t lex = (ge >> PF_EXTRA_SHIFT) & 15u;
                 uint32_t lbase = (ge >> 16) & 511u;
                 if (PF_UNLIKELY(cnt < (int)lex)) goto l_fail;
                 uint32_t ex = (uint32_t)(bb & ((1ULL << lex) - 1ULL));
@@ -786,7 +780,7 @@ l_gen:
                 uint32_t de = pf_lookup_dist(dtab, bb);
                 if (PF_UNLIKELY(de == 0)) goto l_fail;
                 int dlen = (int)(de & 15u);
-                uint32_t dex = (de >> 9) & 15u;   /* GABC: extra en [12:9] */
+                uint32_t dex = (de >> PF_EXTRA_SHIFT) & 15u;
                 uint32_t dbase = (de >> 16) & 0x7FFFu;
                 if (PF_UNLIKELY(cnt < dlen + (int)dex)) goto l_fail;
                 bb >>= dlen;

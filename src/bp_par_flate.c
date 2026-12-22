@@ -80,6 +80,11 @@ typedef z_stream bp_pf_zstream;
 #define PF_ENTRY_LIT          0x80000000u
 #define PF_ENTRY_SUB          0x40000000u
 #define PF_ENTRY_EOB          0x20000000u
+#if defined(KRIPTA_KX)
+#define PF_EXTRA_SHIFT        9
+#else
+#define PF_EXTRA_SHIFT        8
+#endif
 
 #if defined(__GNUC__) || defined(__clang__)
 #define PF_LIKELY(x)   __builtin_expect(!!(x), 1)
@@ -259,12 +264,11 @@ static inline uint32_t pf_encode_litlen(int sym, int len) {
     if (sym <= 285) {
         int lidx = sym - 257;
         return ((uint32_t)pf_len_base[lidx] << 16) |
-#if defined(KRIPTA_KX) /* KX */
-               ((uint32_t)pf_len_extra[lidx] << 9) |
-               (((uint32_t)len + pf_len_extra[lidx]) << 4) | (uint32_t)len;
-#else /* KX */
-               ((uint32_t)pf_len_extra[lidx] << 8) | (uint32_t)len;
-#endif /* KX */
+               ((uint32_t)pf_len_extra[lidx] << PF_EXTRA_SHIFT) |
+#if defined(KRIPTA_KX)
+               (((uint32_t)len + pf_len_extra[lidx]) << 4) |
+#endif
+               (uint32_t)len;
     }
     return 0u;
 }
@@ -272,12 +276,11 @@ static inline uint32_t pf_encode_litlen(int sym, int len) {
 static inline uint32_t pf_encode_dist(int dsym, int len) {
     if (dsym <= 29) {
         return ((uint32_t)pf_dist_base[dsym] << 16) |
-#if defined(KRIPTA_KX) /* KX */
-               ((uint32_t)pf_dist_extra[dsym] << 9) |
-               (((uint32_t)len + pf_dist_extra[dsym]) << 4) | (uint32_t)len;
-#else /* KX */
-               ((uint32_t)pf_dist_extra[dsym] << 8) | (uint32_t)len;
-#endif /* KX */
+               ((uint32_t)pf_dist_extra[dsym] << PF_EXTRA_SHIFT) |
+#if defined(KRIPTA_KX)
+               (((uint32_t)len + pf_dist_extra[dsym]) << 4) |
+#endif
+               (uint32_t)len;
     }
     return 0u;
 }
@@ -582,11 +585,7 @@ static bool pf_verify_block(const uint8_t *buf, size_t buf_len, size_t pos, size
             } else if (e & PF_ENTRY_EOB) {
                 break;
             } else {
-#if defined(KRIPTA_KX) /* KX */
-                uint32_t lex = (e >> 9) & 15u;
-#else /* KX */
-                uint32_t lex = (e >> 8) & 15u;
-#endif /* KX */
+                uint32_t lex = (e >> PF_EXTRA_SHIFT) & 15u;
                 uint32_t lbase = (e >> 16) & 511u;
                 if (cnt < (int)lex) return false;
                 uint32_t ex = (uint32_t)(bb & ((1ULL << lex) - 1ULL));
@@ -608,11 +607,7 @@ static bool pf_verify_block(const uint8_t *buf, size_t buf_len, size_t pos, size
                 uint32_t de = pf_lookup_dist(dh->table, bb);
                 if (de == 0) return false;
                 int dlen = (int)(de & 15u);
-#if defined(KRIPTA_KX) /* KX */
-                uint32_t dex = (de >> 9) & 15u;
-#else /* KX */
-                uint32_t dex = (de >> 8) & 15u;
-#endif /* KX */
+                uint32_t dex = (de >> PF_EXTRA_SHIFT) & 15u;
                 if (cnt < dlen + (int)dex) return false;
                 bb >>= dlen + (int)dex;
                 cnt -= dlen + (int)dex;
@@ -1450,19 +1445,15 @@ static int pf_spec_and_zng_decode(pf_chunk_state *c,
                         goto block_done;
                     }
                     uint32_t llen = e & 15u;
-#if defined(KRIPTA_KX) /* KX */
-                    uint32_t lex = (e >> 9) & 15u;
-#else /* KX */
-                    uint32_t lex = (e >> 8) & 15u;
-#endif /* KX */
+                    uint32_t lex = (e >> PF_EXTRA_SHIFT) & 15u;
                     uint32_t mlen = (e >> 16) & 511u;
-#if defined(KRIPTA_KX) /* KX */
+#if defined(KRIPTA_KX)
                     /* Extra bits determine the value, not the next code's position. */
                     mlen += (uint32_t)(bb >> llen) & ((1u << lex) - 1u);
                     uint32_t ltot = (e >> 4) & 31u;
                     bb >>= ltot;
                     cnt -= (int)ltot;
-#else /* KX */
+#else
                     bb >>= llen;
                     cnt -= (int)llen;
                     if (PF_UNLIKELY(lex != 0u)) {
@@ -1470,7 +1461,7 @@ static int pf_spec_and_zng_decode(pf_chunk_state *c,
                         bb >>= lex;
                         cnt -= (int)lex;
                     }
-#endif /* KX */
+#endif
 
                     if (PF_UNLIKELY(dh->non_zero == 0)) return -1;
                     uint32_t de = dtab[bb & PF_DIST_MASK];
@@ -1481,18 +1472,14 @@ static int pf_spec_and_zng_decode(pf_chunk_state *c,
                     }
                     if (PF_UNLIKELY(de == 0)) return -1;
                     uint32_t dlen = de & 15u;
-#if defined(KRIPTA_KX) /* KX */
-                    uint32_t dex = (de >> 9) & 15u;
-#else /* KX */
-                    uint32_t dex = (de >> 8) & 15u;
-#endif /* KX */
+                    uint32_t dex = (de >> PF_EXTRA_SHIFT) & 15u;
                     uint32_t dbase = (de >> 16) & 0x7FFFu;
                     uint32_t dist = dbase + (uint32_t)((bb >> dlen) & ((1ULL << dex) - 1ULL));
-#if defined(KRIPTA_KX) /* KX */
+#if defined(KRIPTA_KX)
                     uint32_t dtot = (de >> 4) & 31u;
-#else /* KX */
+#else
                     uint32_t dtot = dlen + dex;
-#endif /* KX */
+#endif
                     bb >>= dtot;
                     cnt -= (int)dtot;
 
@@ -1566,11 +1553,7 @@ static int pf_spec_and_zng_decode(pf_chunk_state *c,
                 } else if (e & PF_ENTRY_EOB) {
                     break;
                 } else {
-#if defined(KRIPTA_KX) /* KX */
-                    uint32_t lex = (e >> 9) & 15u;
-#else /* KX */
-                    uint32_t lex = (e >> 8) & 15u;
-#endif /* KX */
+                    uint32_t lex = (e >> PF_EXTRA_SHIFT) & 15u;
                     uint32_t lbase = (e >> 16) & 511u;
                     if (PF_UNLIKELY(cnt < (int)lex)) return -1;
                     uint32_t ex = (uint32_t)(bb & ((1ULL << lex) - 1ULL));
@@ -1594,11 +1577,7 @@ static int pf_spec_and_zng_decode(pf_chunk_state *c,
                     uint32_t de = pf_lookup_dist(dtab, bb);
                     if (PF_UNLIKELY(de == 0)) return -1;
                     int dlen = (int)(de & 15u);
-#if defined(KRIPTA_KX) /* KX */
-                    uint32_t dex = (de >> 9) & 15u;
-#else /* KX */
-                    uint32_t dex = (de >> 8) & 15u;
-#endif /* KX */
+                    uint32_t dex = (de >> PF_EXTRA_SHIFT) & 15u;
                     uint32_t dbase = (de >> 16) & 0x7FFFu;
                     if (PF_UNLIKELY(cnt < dlen + (int)dex)) return -1;
                     bb >>= dlen;
@@ -1850,7 +1829,7 @@ typedef struct pf_pool {
     uint64_t        bar_gen;
     uint64_t        wave_bar_target;
     int             done_count;
-#if defined(KRIPTA_KX) /* KX */
+#if defined(KRIPTA_KX)
     size_t          k25_row;     /* 0: K25 inactivo para este stream */
     int             k25_ntasks;  /* 0: CONSUME K0 en esta ola */
     pf_k25_task     k25_tasks[PF_K25_MAX_TASKS];
@@ -1860,7 +1839,7 @@ typedef struct pf_pool {
     int             k4_unit_a[PF_MAX_CHUNKS];   /* unidad u: tramo a, y b (-1 si solo) */
     int             k4_unit_b[PF_MAX_CHUNKS];
     _Atomic int     k4_next_unit;
-#endif /* KX */
+#endif
 } pf_pool;
 
 static void pf_workers_barrier_wait(pf_pool *pool) {
@@ -1935,9 +1914,7 @@ static void pf_decode_one_spec_chunk(pf_pool *pool, int k, const size_t *local_s
 }
 
 #ifdef KRIPTA_K4
-#define KRIPTA_K4_EXTRA_SHIFT 9
 #include "kripta_k4.inc"
-#undef KRIPTA_K4_EXTRA_SHIFT
 #endif
 
 static void pf_run_decode_task(pf_pool *pool, int t) {
@@ -2510,11 +2487,11 @@ int bp_par_flate_run(const bp_par_flate_opts *opts, uint64_t *total_out_bytes) {
     /* KX: con on_wave el hilo 0 toma 3 tramos en arm64. En x86-64, con la zlib de la distribucion, su inflate va casi
      * al ritmo por hilo de la decodificacion especulativa (en la malla tipo 5, 233 frente a 196 KB/ms de entrada) y
      * con 3 tramos era el ultimo de cada ola, con los demas parados; toma 2, como sin KX. */
-#if defined(KRIPTA_KX) && !defined(__x86_64__) /* KX */
+#if defined(KRIPTA_KX) && !defined(__x86_64__)
     size_t t0_chunk = use_ws ? (sub_chunk * (opts->on_wave ? 3u : 2u)) : (sub_chunk + sub_chunk / 2u);
-#else /* KX */
+#else
     size_t t0_chunk = use_ws ? (sub_chunk * 2u) : (sub_chunk + sub_chunk / 2u);
-#endif /* KX */
+#endif
 #if defined(KRIPTA_K28) && !defined(KRIPTA_K4)
 #error "KRIPTA_K28 requires KRIPTA_K4"
 #endif
