@@ -33,9 +33,6 @@
 #ifndef KP2_WS
 #define KP2_WS 3       /* crecimiento: w += w >> KP2_WS */
 #endif
-#ifndef KP2_PAR
-#define KP2_PAR 0      /* 1: dos vueltas por paso del bucle (igualdad y eventos una vez por par); en el M6 no gana */
-#endif
 #define KP2_N 4096     /* puntos por llamada del núcleo (F1_CHUNK) */
 /* Autoprueba (kp2_probar): vueltas de la ronda larga. Antes 1000 (con 128 puntos, unos 15 ms de intérprete por tramo
  * con la trampa de senos); 401 cubre lo mismo (puntos fijos, ciclos, -0.0, escapes, periodos largos). */
@@ -312,7 +309,6 @@ typedef struct kp2_io {
 #define kp2_foto KP2_(kp2_foto)
 #define kp2_marca1 KP2_(kp2_marca1)
 #define kp2_marca KP2_(kp2_marca)
-#define kp2_evento2 KP2_(kp2_evento2)
 #define kp2_n_p0 KP2_(kp2_n_p0)
 #define kp2_n_p1 KP2_(kp2_n_p1)
 #define kp2_n_t000 KP2_(kp2_n_t000)
@@ -339,7 +335,6 @@ typedef struct kp2_io {
 #define KP2_ALGUNO(m) ((m)[0] | (m)[1])
 #define KP2_SLOTS 3
 #define KP3_GRUPO 4     /* vectores por grupo de kp3_escapar */
-#define KP2_SLOTS_T KP2_SLOTS   /* ranuras de los núcleos con trampa */
 #define KP2_REJILLA 1
 #define KP2_PRUEBA_NP 32        /* puntos de la autoprueba: 16 por carril */
 #define KP3_RAIZ(a) ((kp2_v)vsqrtq_f64((float64x2_t)(a)))
@@ -361,7 +356,6 @@ typedef struct kp2_io {
 #define KP2_ALGUNO(m) _mm_movemask_pd((__m128d)(m))
 #define KP2_SLOTS 3
 #define KP3_GRUPO 4     /* vectores por grupo de kp3_escapar */
-#define KP2_SLOTS_T 3
 #define KP3_RAIZ(a) ((kp2_v)_mm_sqrt_pd((__m128d)(a)))
 #include "kripta_kp2_nucleo.inc"
 #undef KP2_L
@@ -371,7 +365,6 @@ typedef struct kp2_io {
 #undef KP2_ALGUNO
 #undef KP2_SLOTS
 #undef KP3_GRUPO
-#undef KP2_SLOTS_T
 
 #define KP2_L 4
 #define KP2_(n) n##_4
@@ -380,7 +373,6 @@ typedef struct kp2_io {
 #define KP2_ALGUNO(m) _mm256_movemask_pd((__m256d)(m))
 #define KP2_SLOTS 3
 #define KP3_GRUPO 4     /* vectores por grupo de kp3_escapar */
-#define KP2_SLOTS_T 3
 #define KP3_RAIZ(a) ((kp2_v)_mm256_sqrt_pd((__m256d)(a)))
 #include "kripta_kp2_nucleo.inc"
 #undef KP2_L
@@ -390,7 +382,6 @@ typedef struct kp2_io {
 #undef KP2_ALGUNO
 #undef KP2_SLOTS
 #undef KP3_GRUPO
-#undef KP2_SLOTS_T
 
 #define KP2_L 8
 #define KP2_(n) n##_8
@@ -399,7 +390,6 @@ typedef struct kp2_io {
 #define KP2_ALGUNO(m) _mm512_test_epi64_mask((__m512i)(m), (__m512i)(m))
 #define KP2_SLOTS 2
 #define KP3_GRUPO 4
-#define KP2_SLOTS_T 2
 #define KP3_RAIZ(a) ((kp2_v)_mm512_sqrt_pd((__m512d)(a)))
 #include "kripta_kp2_nucleo.inc"
 

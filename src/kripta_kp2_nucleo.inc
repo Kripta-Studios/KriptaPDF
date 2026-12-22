@@ -3,8 +3,8 @@
  * Kret-PDF-Engine v0.1.0 (no0bie); esquema adaptado de kret-pdf-engine arena-5f0974a, src/bp_ps_fast.h (ver la
  * cabecera de kripta_kp2_firm.inc), (c) no0bie, AGPL-3.0-only.
  * kripta_kp2_firm.inc lo incluye una vez por ancho con KP2_L (carriles), KP2_DUP (inicializador con el mismo valor en
- * cada carril), KP2_ALGUNO (algún carril de una máscara), KP2_ATR (atributo de las funciones), KP2_SLOTS y
- * KP2_SLOTS_T (ranuras), KP2_REJILLA (ver KP2_HUECO) y KP2_ (sufijo de los nombres de este ancho). Cada carril hace
+ * cada carril), KP2_ALGUNO (algún carril de una máscara), KP2_ATR (atributo de las funciones), KP2_SLOTS
+ * (ranuras, 2 o 3), KP2_REJILLA (ver KP2_HUECO) y KP2_ (sufijo de los nombres de este ancho). Cada carril hace
  * las mismas operaciones IEEE con cualquier ancho. */
 
 typedef double kp2_v __attribute__((vector_size(8 * KP2_L)));
@@ -102,10 +102,8 @@ typedef struct kp2_slot {
     int64_t evmin;         /* la menor ev de los carriles; INT64_MAX si la ranura está vacía */
 } kp2_slot;
 
-/* Marca de evento del carril: instantánea o fin. Con KP2_PAR las instantáneas caen en vueltas globales pares (al final
- * de un par), y así se toman con el estado del par sin rehacerlo. */
+/* Marca de evento del carril: instantánea o fin. */
 KP2_ATR static inline void kp2_prog(kp2_slot *S, const kp2_io *io, int l) {
-    if (KP2_PAR && ((S->start[l] + S->snapnext[l]) & 1)) S->snapnext[l]++;
     int64_t e = S->start[l] + S->snapnext[l], f = S->start[l] + (int64_t)io->reps;
     S->ev[l] = e < f ? e : f;
 }
@@ -254,6 +252,17 @@ KP2_ATR static void kp2_marca(const kp2_ctx *c, kp2_slot *S, kp2_io *io, int64_t
     S->evmin = e;
 }
 
+/* Una vuelta de (X, Y): UN y VN son el punto siguiente y SU, X² + Y². */
+#define KP2_PASO(X, Y, CU, CV, UN, VN, SU) \
+    kp2_v UN, VN, SU; { \
+        kp2_v xx_ = (X) * (X); KP2_BV(xx_); \
+        kp2_v yy_ = (Y) * (Y); KP2_BV(yy_); \
+        SU = xx_ + yy_; KP2_BV(SU); \
+        kp2_v pr_ = (X) * (Y); KP2_BV(pr_); \
+        kp2_v t_ = k2v * pr_; KP2_BV(t_); \
+        UN = (CU) + t_; KP2_BV(UN); \
+        kp2_v dd_ = dyx ? yy_ - xx_ : xx_ - yy_; KP2_BV(dd_); \
+        VN = (CV) + dd_; KP2_BV(VN); }
 
 /* Una vuelta rápida de una ranura: si nada pasa, el estado avanza sin condiciones; si no, una sola rama. EV es la
  * menor marca de los carriles de la ranura (INT64_MAX si está vacía). */
@@ -284,58 +293,6 @@ KP2_ATR static void kp2_marca(const kp2_ctx *c, kp2_slot *S, kp2_io *io, int64_t
     } \
 } while (0)
 
-/* Par de vueltas tn+1, tn+2 con algún evento: si solo hay marcas en tn+2, vale el estado del par; si no, las dos
- * vueltas se rehacen una a una por la ruta lenta, en todos los carriles. */
-__attribute__((noinline))
-KP2_ATR static void kp2_evento2(const kp2_ctx *c, kp2_slot *S, kp2_io *io, int64_t tn, int datos) {
-    int marca1 = 0;
-    for (int l = 0; l < KP2_L; l++) marca1 |= S->ev[l] == tn + 1;
-    if (!datos && !marca1) {
-        S->x = S->x2;
-        S->y = S->y2;
-        kp2_marca(c, S, io, tn + 2);
-        return;
-    }
-    memset(&S->tr, 0xFF, sizeof(S->tr));
-    kp2_lento(c, S, io, tn + 1);
-    kp2_lento(c, S, io, tn + 2);
-}
-
-#define KP2_PASO(X, Y, CU, CV, UN, VN, SU) \
-    kp2_v UN, VN, SU; { \
-        kp2_v xx_ = (X) * (X); KP2_BV(xx_); \
-        kp2_v yy_ = (Y) * (Y); KP2_BV(yy_); \
-        SU = xx_ + yy_; KP2_BV(SU); \
-        kp2_v pr_ = (X) * (Y); KP2_BV(pr_); \
-        kp2_v t_ = k2v * pr_; KP2_BV(t_); \
-        UN = (CU) + t_; KP2_BV(UN); \
-        kp2_v dd_ = dyx ? yy_ - xx_ : xx_ - yy_; KP2_BV(dd_); \
-        VN = (CV) + dd_; KP2_BV(VN); }
-
-/* Dos vueltas de una ranura. Sin trampa, los carriles vacíos (0, 0, c = 0) no disparan nada y no hace falta máscara. */
-#define KP2_DOS(S, X, Y, CU, CV, SX, SY, ON, EV, ACT, TRAP) do { \
-    if (ACT) { \
-        kp2_m amb_ = KP2_DUP(0), amb2_ = KP2_DUP(0); \
-        if (TRAP) KP2_COTA(amb_, X, Y, kp2_TSGN); \
-        KP2_PASO(X, Y, CU, CV, un_, vn_, su_); \
-        if (TRAP) KP2_COTA(amb2_, un_, vn_, kp2_TSGN); \
-        KP2_PASO(un_, vn_, CU, CV, un2_, vn2_, su2_); \
-        kp2_m tr_ = (~(su_ < radv)) | (~(su2_ < radv)) | ((un2_ == (SX)) & (vn2_ == (SY))) | amb_ | amb2_; \
-        if (kp2_ONM) tr_ &= (ON); \
-        if (__builtin_expect((KP2_ALGUNO(tr_) != 0) | ((EV) <= tn + 2), 0)) { \
-            (S)->x = (X); (S)->y = (Y); (S)->x2 = un2_; (S)->y2 = vn2_; \
-            kp2_evento2(c, (S), io, tn, KP2_ALGUNO(tr_) != 0); \
-            (X) = (S)->x; (Y) = (S)->y; (CU) = (S)->cu; (CV) = (S)->cv; \
-            (SX) = (S)->sx; (SY) = (S)->sy; (ON) = (S)->on; \
-            (EV) = (S)->evmin; \
-            (ACT) = (EV) != INT64_MAX; \
-        } else { \
-            (X) = un2_; (Y) = vn2_; \
-        } \
-    } \
-} while (0)
-
-#define KP2_DVC (void)0
 /* Una función por combinación (constantes de compilación): DYX (Y ← V + (Y² − X²) o + (X² − Y²)), TSGN (prueba de
  * signos de la trampa) y ONM (máscara de carriles vivos: hace falta solo si la cota de la trampa puede ser cierta en
  * los carriles vacíos, (0, 0); si no, un carril vacío no dispara nada: no escapa, no cumple la trampa y su
@@ -344,14 +301,14 @@ KP2_ATR static void kp2_evento2(const kp2_ctx *c, kp2_slot *S, kp2_io *io, int64
 KP2_ATR static void NOMBRE(const kp2_ctx *c, kp2_io *io) { \
     const kp2_v radv = KP2_DUP(c->p.rad), k2v = KP2_DUP(c->p.k2); \
     const int dyx = (DYX); \
-    enum { kp2_TSGN = (TSGN), kp2_ONM = (ONM), kp2_NS = (TRAP) ? KP2_SLOTS_T : KP2_SLOTS }; \
+    enum { kp2_TSGN = (TSGN), kp2_ONM = (ONM) }; \
     KP2_CONSTANTES; \
     kp2_slot SL[4]; \
     int64_t tn = 0; \
     for (int k = 0; k < 4; k++) { \
         int n_ = io->n; \
         int64_t e_ = INT64_MAX; \
-        if (k >= kp2_NS) io->n = 0; \
+        if (k >= KP2_SLOTS) io->n = 0; \
         for (int l = 0; l < KP2_L; l++) { kp2_cargar(c, &SL[k], io, l, 0); e_ = SL[k].ev[l] < e_ ? SL[k].ev[l] : e_; } \
         io->n = n_; \
         SL[k].evmin = e_; \
@@ -362,29 +319,17 @@ KP2_ATR static void NOMBRE(const kp2_ctx *c, kp2_io *io) { \
     kp2_v x3 = SL[3].x, y3 = SL[3].y, cu3 = SL[3].cu, cv3 = SL[3].cv, sx3 = SL[3].sx, sy3 = SL[3].sy; kp2_m on3 = SL[3].on; \
     int64_t e0 = SL[0].evmin, e1 = SL[1].evmin, e2 = SL[2].evmin, e3 = SL[3].evmin; \
     int a0 = e0 != INT64_MAX; \
-    int a1 = kp2_NS > 1 && e1 != INT64_MAX; \
-    int a2 = kp2_NS > 2 && e2 != INT64_MAX; \
-    int a3 = kp2_NS > 3 && e3 != INT64_MAX; \
-    if (KP2_PAR) { \
-        while (a0 | a1 | a2 | a3) { \
-            KP2_DVC; \
-            KP2_DOS(&SL[0], x0, y0, cu0, cv0, sx0, sy0, on0, e0, a0, TRAP); \
-            if (kp2_NS > 1) KP2_DOS(&SL[1], x1, y1, cu1, cv1, sx1, sy1, on1, e1, a1, TRAP); \
-            if (kp2_NS > 2) KP2_DOS(&SL[2], x2, y2, cu2, cv2, sx2, sy2, on2, e2, a2, TRAP); \
-            if (kp2_NS > 3) KP2_DOS(&SL[3], x3, y3, cu3, cv3, sx3, sy3, on3, e3, a3, TRAP); \
-            tn += 2; \
-        } \
-    } else { \
-        while (a0 | a1 | a2 | a3) { \
-            tn++; \
-            KP2_DVC; \
-            KP2_UNA(&SL[0], x0, y0, cu0, cv0, sx0, sy0, on0, e0, a0, TRAP); \
-            if (kp2_NS > 1) KP2_UNA(&SL[1], x1, y1, cu1, cv1, sx1, sy1, on1, e1, a1, TRAP); \
-            if (kp2_NS > 2) KP2_UNA(&SL[2], x2, y2, cu2, cv2, sx2, sy2, on2, e2, a2, TRAP); \
-            if (kp2_NS > 3) KP2_UNA(&SL[3], x3, y3, cu3, cv3, sx3, sy3, on3, e3, a3, TRAP); \
-        } \
+    int a1 = KP2_SLOTS > 1 && e1 != INT64_MAX; \
+    int a2 = KP2_SLOTS > 2 && e2 != INT64_MAX; \
+    int a3 = KP2_SLOTS > 3 && e3 != INT64_MAX; \
+    while (a0 | a1 | a2 | a3) { \
+        tn++; \
+        KP2_UNA(&SL[0], x0, y0, cu0, cv0, sx0, sy0, on0, e0, a0, TRAP); \
+        if (KP2_SLOTS > 1) KP2_UNA(&SL[1], x1, y1, cu1, cv1, sx1, sy1, on1, e1, a1, TRAP); \
+        if (KP2_SLOTS > 2) KP2_UNA(&SL[2], x2, y2, cu2, cv2, sx2, sy2, on2, e2, a2, TRAP); \
+        if (KP2_SLOTS > 3) KP2_UNA(&SL[3], x3, y3, cu3, cv3, sx3, sy3, on3, e3, a3, TRAP); \
     } \
-    _Static_assert(KP2_SLOTS >= 1 && kp2_NS <= 4 && KP2_SLOTS_T >= 1 && KP2_SLOTS_T <= 4, "kp2_NS"); \
+    _Static_assert(KP2_SLOTS >= 1 && KP2_SLOTS <= 4, "KP2_SLOTS"); \
     (void)cu1; (void)cv1; (void)sx1; (void)sy1; (void)on1; (void)e1; \
     (void)cu2; (void)cv2; (void)sx2; (void)sy2; (void)on2; (void)e2; \
     (void)cu3; (void)cv3; (void)sx3; (void)sy3; (void)on3; (void)e3; \
