@@ -324,11 +324,7 @@ static uint8_t *kf_leer_flujo(bp_doc *doc, bp_arena *arena, const bp_val *stm, s
                 cap = nc;
             }
             int64_t r = bp_flate_stream_read(fs, buf + n, cap - n, &eof);
-            if (r < 0) {
-                /* flujo truncado o corrupto: se usa lo que haya salido */
-                break;
-            }
-            if (r == 0 && !eof) break;
+            if (r < 0 || (r == 0 && !eof)) break; /* flujo truncado o corrupto: se usa lo que haya salido */
             n += (size_t)r;
         }
         bp_flate_stream_close(fs);
@@ -354,9 +350,6 @@ static uint8_t *kf_leer_flujo(bp_doc *doc, bp_arena *arena, const bp_val *stm, s
     return buf;
 }
 
-static kf_prog *kf_prog_abrir(struct bp_kf_cache *c, kf_prog *p, const uint8_t *datos, size_t n, bool proyectado,
-                              int pista);
-
 /* Hueco nuevo en la lista de programas del documento (obj_num 0: no viene de un flujo). */
 static kf_prog *kf_prog_nuevo(struct bp_kf_cache *c, int obj_num) {
     if (c->n_progs >= INT32_MAX / 2) return NULL;
@@ -379,17 +372,6 @@ static kf_prog *kf_prog_nuevo(struct bp_kf_cache *c, int obj_num) {
     c->bytes += sizeof(kf_prog);
     c->progs[c->n_progs++] = p;
     return p;
-}
-
-static kf_prog *kf_prog_de(struct bp_kf_cache *c, bp_doc *doc, bp_arena *arena, const bp_val *stm, int pista) {
-    int num = stm->u.stream.obj_num;
-    int i = num > 0 ? kf_indice_buscar(&c->prog_ind, (uint64_t)num) : -1;
-    if (i >= 0) return c->progs[i]->fp ? c->progs[i] : NULL;
-    kf_prog *p = kf_prog_nuevo(c, num); /* también los fallidos: no se reintenta en cada Tf */
-    if (!p) return NULL;
-    size_t n = 0;
-    uint8_t *datos = kf_leer_flujo(doc, arena, stm, KF_MAX_PROG_BYTES, &n);
-    return kf_prog_abrir(c, p, datos, n, false, pista);
 }
 
 /* Abre el programa (se queda con `datos`). NULL si no se reconoce. */
@@ -416,6 +398,17 @@ static kf_prog *kf_prog_abrir(struct bp_kf_cache *c, kf_prog *p, const uint8_t *
     p->fp = fp;
     p->n_glifos = ng;
     return p;
+}
+
+static kf_prog *kf_prog_de(struct bp_kf_cache *c, bp_doc *doc, bp_arena *arena, const bp_val *stm, int pista) {
+    int num = stm->u.stream.obj_num;
+    int i = num > 0 ? kf_indice_buscar(&c->prog_ind, (uint64_t)num) : -1;
+    if (i >= 0) return c->progs[i]->fp ? c->progs[i] : NULL;
+    kf_prog *p = kf_prog_nuevo(c, num); /* también los fallidos: no se reintenta en cada Tf */
+    if (!p) return NULL;
+    size_t n = 0;
+    uint8_t *datos = kf_leer_flujo(doc, arena, stm, KF_MAX_PROG_BYTES, &n);
+    return kf_prog_abrir(c, p, datos, n, false, pista);
 }
 
 /* El glifo `gid` ya construido, con p->mu tomado. Si la caché del programa está llena devuelve uno temporal
@@ -948,15 +941,13 @@ static void kf_cargar_compuesta(bp_doc *doc, bp_arena *arena, const bp_val *fd, 
                 leido = true;
             }
         }
-        if (leido) {
-            if (f->cmap.n > 0) {
-                f->cmap_identidad = false;
-                if (f->n_esp == 0) {
-                    f->esp[0].lo = 0;
-                    f->esp[0].hi = 0xFFFF;
-                    f->esp[0].nbytes = 2;
-                    f->n_esp = 1;
-                }
+        if (leido && f->cmap.n > 0) {
+            f->cmap_identidad = false;
+            if (f->n_esp == 0) {
+                f->esp[0].lo = 0;
+                f->esp[0].hi = 0xFFFF;
+                f->esp[0].nbytes = 2;
+                f->n_esp = 1;
             }
         }
     }
