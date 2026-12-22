@@ -94,12 +94,6 @@ static bool bp_ld_memoria_reservar(bp_ld_memoria *m, bp_bg1_tub *tb, const bp_ld
     return ok;
 }
 
-/* Vista con las coordenadas de una superficie de w columnas cuyas filas [y0, ...) viven en la tesela t
- * (aritmética de enteros: el motor solo indexa las filas de la franja). */
-static inline float *bp_ld_vista(float *t, int y0, int w) {
-    return (float *)(void *)((uintptr_t)t - (uintptr_t)((size_t)y0 * (size_t)w * 4u * sizeof(float)));
-}
-
 /* Los rellenos guardados de ld y de sus lienzos hijos, en v (si cabe) y su número. */
 static int bp_ld_rellenos(bp_bg1_lienzo *ld, bp_bg1_item **v, int n) {
     for (int k = 0; k < ld->n; k++) {
@@ -320,7 +314,7 @@ static void bp_ld_pintar_grupo(const bp_bg1_item *it, bp_surface *ts, int Y0, in
     }
     if (s.n == 0) return;
     bp_surface cs = *c->surf;
-    cs.rgba = bp_ld_vista(m->grupo[nivel + 1], cy0, cw);
+    cs.rgba = (float *)bp_fj_virtual(m->grupo[nivel + 1], cy0, cw, 16u);
     if (kc >= 0) {
         float col[4];
         bp_ld_color_cubierta(&c->it[kc], col);
@@ -455,7 +449,7 @@ static void *bp_bg1_tub_franjas(void *arg) {
         int Y1 = Y0 + tb->filas < h ? Y0 + tb->filas : h;
         if (tb->final && bp_b2_franja_directa(tb, Y0, Y1)) continue;
         bp_surface ts = *surf;
-        if (tb->final && tb->fondo) ts.rgba = bp_ld_vista(m->tesela, Y0, w);
+        if (tb->final && tb->fondo) ts.rgba = (float *)bp_fj_virtual(m->tesela, Y0, w, 16u);
         int kc = bp_ld_cubierta(ld, Y0, Y1);
         float col[4];
         if (kc >= 0) bp_ld_color_cubierta(&ld->it[kc], col);
