@@ -2062,15 +2062,20 @@ static inline void bp_accum_span_rgb(const uint8_t * restrict row_ptr, int sx0, 
     dst_acc[3] += (uint64_t)n;
 }
 
+/* Compone una fila de celdas {r, g, b, peso}: el color es la suma entre el peso. Con cob > 0, el peso por cob es la
+ * parte del píxel que cubre la imagen (menos de 1 en sus bordes) y multiplica al alfa; con 0, el píxel es entero. */
 static inline void bp_composite_accum_row(bp_surface *surf, int sy, int dx0, int dst_w,
                                           const uint64_t * restrict row_acc,
                                           const bp_image_info *info, float alpha,
-                                          bp_blend_mode bm, bool apply_decode) {
+                                          bp_blend_mode bm, bool apply_decode, double cob) {
     int base = sy * surf->w + dx0;
     for (int dx = 0; dx < dst_w; dx++) {
         const uint64_t *cell = row_acc + (size_t)dx * 4u;
         uint64_t cnt = cell[3];
         if (cnt == 0) continue;
+        /* Los pesos van redondeados: a menos de un cuarto de nivel de 8 bits del píxel entero, es entero. */
+        float cubierto = (float)((double)cnt * cob);
+        float a = (cob > 0.0 && cubierto < 0.999f) ? alpha * cubierto : alpha;
 
         float inv = 1.0f / ((float)cnt * 255.0f);
         float r = (float)cell[0] * inv;
@@ -2090,22 +2095,171 @@ static inline void bp_composite_accum_row(bp_surface *surf, int sy, int dx0, int
 
         if (surf->rgba8_direct && !surf->rgba) {
             uint8_t *d = surf->rgba8_direct + (size_t)(base + dx) * 4u;
-            if (alpha >= 0.9999f && bm == BP_BM_NORMAL) {
+            if (a >= 0.9999f && bm == BP_BM_NORMAL) {
                 d[0] = bp_canal8(r);
                 d[1] = bp_canal8(g);
                 d[2] = bp_canal8(b);
                 d[3] = 255u;
             } else {
-                float inv_a = 1.0f - alpha;
-                d[0] = bp_canal8(r * alpha + ((float)d[0] / 255.0f) * inv_a);
-                d[1] = bp_canal8(g * alpha + ((float)d[1] / 255.0f) * inv_a);
-                d[2] = bp_canal8(b * alpha + ((float)d[2] / 255.0f) * inv_a);
+                float inv_a = 1.0f - a;
+                d[0] = bp_canal8(r * a + ((float)d[0] / 255.0f) * inv_a);
+                d[1] = bp_canal8(g * a + ((float)d[1] / 255.0f) * inv_a);
+                d[2] = bp_canal8(b * a + ((float)d[2] / 255.0f) * inv_a);
                 d[3] = 255u;
             }
         } else {
-            bp_composite_pixel(surf, base + dx, r, g, b, alpha, bm);
+            bp_composite_pixel(surf, base + dx, r, g, b, a, bm);
         }
     }
+}
+
+/* ==================== Reparto por área ==================== */
+
+/* Bits del peso de una fila o columna entera de la imagen en la media por área (menos si las sumas no cabrían). */
+#define BP_REPARTO_BITS 15
+
+/* Lo que cae en una columna de celdas: las columnas enteras [s, e) de la imagen y las partidas con la celda anterior
+ * y con la siguiente (-1 si no hay), cada una con la parte de su peso que toca aquí. */
+typedef struct bp_reparto_col {
+    int s, e;
+    int izq, der;
+    uint32_t peso_izq, peso_der;
+} bp_reparto_col;
+
+/* Cómo se reparte una imagen alineada con los ejes entre los píxeles (celdas). Si está reducida en los dos ejes, cada
+ * fila y cada columna pesa 1 << bits y se divide entre las dos celdas que pisa según lo que cae en cada una: la celda
+ * recibe la media por área exacta. Si no, bits = 0 y cada una va entera a la celda de su centro. */
+typedef struct bp_reparto {
+    int bits;
+    double cob;              /* píxeles que cubre una unidad de peso; 0 con bits = 0 */
+    bp_mat ctm;
+    int64_t img_h;
+    int dy0;
+    bp_reparto_col *cols;    /* una por celda */
+} bp_reparto;
+
+/* Celda en la que empieza la muestra i de n, que ocupa de trans + escala * i / n a trans + escala * (i + 1) / n (a lo
+ * sumo un píxel), y en *sig la parte de su peso `uno` que cae en la celda siguiente. */
+static inline int bp_reparto_muestra(double escala, double trans, int64_t n, int64_t i, uint32_t uno, uint32_t *sig) {
+    double a = escala * ((double)i / (double)n) + trans;
+    double b = escala * ((double)(i + 1) / (double)n) + trans;
+    if (a > b) {
+        double t = a;
+        a = b;
+        b = t;
+    }
+    double c = floor(a), corte = c + 1.0;
+    *sig = 0;
+    if (b > corte) {
+        uint32_t p = (uint32_t)((b - corte) / (b - a) * (double)uno + 0.5);
+        if (p >= uno) return bp_ent(corte);
+        *sig = p;
+    }
+    return bp_ent(c);
+}
+
+/* Celda (relativa a dy0) de la fila r y, en *sig, el peso que va a la siguiente. Fuera de línea: todas las rutas y
+ * todos los hilos reparten cada fila con las mismas operaciones. */
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#endif
+static int bp_reparto_fila(const bp_reparto *rp, int64_t r, uint32_t *sig) {
+    const bp_mat *m = &rp->ctm;
+    if (rp->bits > 0) return bp_reparto_muestra(-m->d, m->d + m->f, rp->img_h, r, 1u << rp->bits, sig) - rp->dy0;
+    double v = 1.0 - ((double)r + 0.5) / (double)rp->img_h;
+    *sig = 0;
+    return bp_ent(floor(m->d * v + m->f)) - rp->dy0;
+}
+
+/* Prepara el reparto de la imagen (alineada con los ejes) entre dst_w celdas desde (dx0, dy0). false: sin memoria. */
+static bool bp_reparto_iniciar(bp_reparto *rp, const bp_image_info *info, bp_mat ctm, int dx0, int dy0, int dst_w) {
+    const int64_t w = info->img_w, h = info->img_h;
+    memset(rp, 0, sizeof(*rp));
+    rp->ctm = ctm;
+    rp->img_h = h;
+    rp->dy0 = dy0;
+    rp->cols = (bp_reparto_col *)malloc((size_t)dst_w * sizeof(bp_reparto_col));
+    if (!rp->cols) return false;
+    for (int dx = 0; dx < dst_w; dx++) rp->cols[dx] = (bp_reparto_col){0, 0, -1, -1, 0, 0};
+
+    if (fabs(ctm.a) <= (double)w && fabs(ctm.d) <= (double)h) {
+        /* La suma de una celda, a lo sumo 255 por sus muestras por 4^bits, cabe en 64 bits. */
+        double nx = fmin((double)w, (double)w / fabs(ctm.a) + 2.0), ny = fmin((double)h, (double)h / fabs(ctm.d) + 2.0);
+        rp->bits = BP_REPARTO_BITS;
+        while (rp->bits > 1 && 255.0 * nx * ny * ldexp(1.0, 2 * rp->bits) >= 9e18) rp->bits--;
+        const uint32_t uno = 1u << rp->bits;
+        rp->cob = fabs(ctm.a) / (double)w * (fabs(ctm.d) / (double)h) / ((double)uno * (double)uno);
+        for (int64_t col = 0; col < w; col++) {
+            uint32_t sig;
+            int dx = bp_reparto_muestra(ctm.a, ctm.e, w, col, uno, &sig) - dx0;
+            if (sig) {
+                if (dx >= 0 && dx < dst_w) {
+                    rp->cols[dx].der = (int)col;
+                    rp->cols[dx].peso_der = uno - sig;
+                }
+                if (dx + 1 >= 0 && dx + 1 < dst_w) {
+                    rp->cols[dx + 1].izq = (int)col;
+                    rp->cols[dx + 1].peso_izq = sig;
+                }
+            } else if (dx >= 0 && dx < dst_w) {
+                if (rp->cols[dx].s >= rp->cols[dx].e) rp->cols[dx].s = (int)col;
+                rp->cols[dx].e = (int)col + 1;
+            }
+        }
+        return true;
+    }
+
+    int *s = (int *)malloc((size_t)dst_w * 2u * sizeof(int));
+    if (!s) return false;
+    bp_compute_axis_spans(w, ctm.a, ctm.e, dx0, dst_w, s, s + dst_w);
+    for (int dx = 0; dx < dst_w; dx++) {
+        rp->cols[dx].s = s[dx];
+        rp->cols[dx].e = s[dst_w + dx];
+    }
+    free(s);
+    return true;
+}
+
+/* Suma la fila de la imagen en sus celdas {r, g, b, peso}, con el peso horizontal de cada columna. */
+static void bp_reparto_sumar(const bp_reparto *rp, const uint8_t *fila, int dst_w, const bp_image_info *info,
+                             uint64_t * restrict celdas) {
+    for (int dx = 0; dx < dst_w; dx++) {
+        const bp_reparto_col *c = &rp->cols[dx];
+        uint64_t t[4] = {0, 0, 0, 0}, borde[4] = {0, 0, 0, 0}, *d = celdas + (size_t)dx * 4u;
+        if (c->s < c->e) bp_accum_span_rgb(fila, c->s, c->e, t, info->cs_type, info->palette);
+        for (int k = 0; k < 4; k++) t[k] <<= rp->bits;
+        if (c->izq >= 0) {
+            bp_accum_span_rgb(fila, c->izq, c->izq + 1, borde, info->cs_type, info->palette);
+            for (int k = 0; k < 4; k++) t[k] += borde[k] * c->peso_izq;
+        }
+        if (c->der >= 0) {
+            memset(borde, 0, sizeof(borde));
+            bp_accum_span_rgb(fila, c->der, c->der + 1, borde, info->cs_type, info->palette);
+            for (int k = 0; k < 4; k++) t[k] += borde[k] * c->peso_der;
+        }
+        for (int k = 0; k < 4; k++) d[k] += t[k];
+    }
+}
+
+/* Las celdas de salida (visibles) de la fila r en el orden en que las recorre la imagen, con su peso; devuelve cuántas
+ * (0, 1 o 2). Así una fila de salida no se vuelve a tocar después de pasar a otra. */
+static int bp_reparto_filas(const bp_reparto *rp, int64_t r, int dst_h, int dy[2], uint32_t peso[2]) {
+    uint32_t sig;
+    const int c = bp_reparto_fila(rp, r, &sig);
+    const int primera = rp->ctm.d > 0.0;   /* la imagen baja: antes la celda siguiente */
+    int n = 0;
+    for (int k = 0; k < 2; k++) {
+        const int siguiente = k ^ primera;
+        const uint32_t p = siguiente ? sig : (1u << rp->bits) - sig;
+        if (p == 0 || c + siguiente < 0 || c + siguiente >= dst_h) continue;
+        dy[n] = c + siguiente;
+        peso[n++] = p;
+    }
+    return n;
+}
+
+static void bp_reparto_acumular(uint64_t * restrict acc, const uint64_t * restrict fila, size_t n, uint32_t peso) {
+    for (size_t i = 0; i < n; i++) acc[i] += fila[i] * peso;
 }
 
 /* ==================== Parallel Flate Giant-Image Fast Path ==================== */
@@ -2136,6 +2290,7 @@ typedef struct bp_par_render_ctx {
     uint64_t      stop_out_bytes;
     const int    *span_s;
     const int    *span_e;
+    bp_reparto    reparto;   /* single_row_accum */
 
     /* single_row_accum streaming row table (low memory) */
     uint64_t    **dy_rows;
@@ -2144,7 +2299,7 @@ typedef struct bp_par_render_ctx {
     int           free_cap;
     int           composited_lo;
     int           composited_hi;
-    uint64_t     *thread_row_acc[32];
+    uint64_t     *thread_row_acc[32];   /* fila de salida en curso y, con single_row_accum, detrás la de la imagen */
     pthread_mutex_t acc_mu;
 
     /* Non-single_row_accum fallback */
@@ -2186,7 +2341,7 @@ static void bp_par_release_dy_row(bp_par_render_ctx *c, int dy) {
     if (!row_acc) return;
     c->dy_rows[dy] = NULL;
     bp_composite_accum_row(c->surf, c->dy0 + dy, c->dx0, c->dst_w, row_acc,
-                           c->info, c->alpha, c->bm, c->apply_decode);
+                           c->info, c->alpha, c->bm, c->apply_decode, c->reparto.cob);
     if (c->free_count >= c->free_cap) {
         int ncap = c->free_cap ? c->free_cap * 2 : 32;
         uint64_t **nf = (uint64_t **)realloc(c->free_rows, (size_t)ncap * sizeof(uint64_t *));
@@ -2206,26 +2361,24 @@ static void bp_par_process_row(bp_par_render_ctx *c, int64_t r, const uint8_t *r
     int dst_h = c->dst_h;
 
     if (c->single_row_accum) {
-        double py = c->ctm.d * v + c->ctm.f;
-        int dy = (int)floor(py) - c->dy0;
-        if (dy != *cur_dy) {
-            if (*cur_dy >= 0 && *row_has_data) {
-                bp_par_flush_local_row(c, *cur_dy, local_row_acc);
-                memset(local_row_acc, 0, (size_t)dst_w * 4u * sizeof(uint64_t));
-                *row_has_data = false;
-            }
-            *cur_dy = (dy >= 0 && dy < dst_h) ? dy : -1;
-        }
-        if (*cur_dy >= 0) {
-            *row_has_data = true;
-            for (int dx = 0; dx < dst_w; dx++) {
-                int sx0 = c->span_s[dx];
-                int sx1 = c->span_e[dx];
-                if (sx0 < sx1) {
-                    bp_accum_span_rgb(row_ptr, sx0, sx1, local_row_acc + (size_t)dx * 4u,
-                                      c->info->cs_type, c->info->palette);
+        const size_t n_u64 = (size_t)dst_w * 4u;
+        uint64_t *fila = local_row_acc + n_u64;
+        int dy[2];
+        uint32_t peso[2];
+        const int n = bp_reparto_filas(&c->reparto, r, dst_h, dy, peso);
+        if (n == 0) return;
+        memset(fila, 0, n_u64 * sizeof(uint64_t));
+        bp_reparto_sumar(&c->reparto, row_ptr, dst_w, c->info, fila);
+        for (int k = 0; k < n; k++) {
+            if (dy[k] != *cur_dy) {
+                if (*cur_dy >= 0 && *row_has_data) {
+                    bp_par_flush_local_row(c, *cur_dy, local_row_acc);
+                    memset(local_row_acc, 0, n_u64 * sizeof(uint64_t));
                 }
+                *cur_dy = dy[k];
             }
+            *row_has_data = true;
+            bp_reparto_acumular(local_row_acc, fila, n_u64, peso[k]);
         }
         return;
     }
@@ -2267,7 +2420,7 @@ static void bp_par_process_row(bp_par_render_ctx *c, int64_t r, const uint8_t *r
             if (owner >= c->info->img_h) owner = c->info->img_h - 1;
             if (owner == r) {
                 bp_composite_accum_row(c->surf, c->dy0 + ey, c->dx0, dst_w, local_row_acc,
-                                       c->info, c->alpha, c->bm, c->apply_decode);
+                                       c->info, c->alpha, c->bm, c->apply_decode, 0.0);
             }
         }
         memset(local_row_acc, 0, (size_t)dst_w * 4u * sizeof(uint64_t));
@@ -2497,8 +2650,9 @@ static int bp_par_on_wave(uint64_t total_out_so_far, void *user_ctx) {
     if (c->single_row_accum && total_out_so_far < c->total_img_bytes) {
         int64_t next_full_row = (int64_t)(total_out_so_far / (uint64_t)c->row_bytes);
         if (next_full_row > 0 && next_full_row < c->info->img_h) {
-            double v = 1.0 - ((double)next_full_row + 0.5) / (double)c->info->img_h;
-            int dy_bound = (int)floor(c->ctm.d * v + c->ctm.f) - c->dy0;
+            /* Las filas que faltan solo tocan de esta celda (y la siguiente, si está partida) en adelante. */
+            uint32_t sig;
+            int dy_bound = bp_reparto_fila(&c->reparto, next_full_row, &sig);
 
             if (c->ctm.d < 0.0) {
                 int lim = dy_bound;
@@ -2509,7 +2663,7 @@ static int bp_par_on_wave(uint64_t total_out_so_far, void *user_ctx) {
                 }
                 if (lim > c->composited_lo) c->composited_lo = lim;
             } else {
-                int lim = dy_bound;
+                int lim = dy_bound + (sig > 0);
                 if (lim >= c->dst_h) lim = c->dst_h - 1;
                 if (lim < -1) lim = -1;
                 for (int dy = c->composited_hi; dy > lim; dy--) {
@@ -2603,7 +2757,9 @@ static int bp_render_giant_par_flate(bp_doc *doc, size_t off, size_t src_len,
     for (int i = 0; i < 64; i++) pthread_mutex_init(&ctx.row_mu[i], NULL);
 
     int *span_s = NULL, *span_e = NULL;
-    if (axis_aligned) {
+    if (single_row_accum) {
+        if (!bp_reparto_iniciar(&ctx.reparto, info, ctm, dx0, dy0, dst_w)) goto oom;
+    } else if (axis_aligned) {
         span_s = (int *)malloc((size_t)dst_w * sizeof(int));
         span_e = (int *)malloc((size_t)dst_w * sizeof(int));
         if (!span_s || !span_e) goto oom;
@@ -2626,7 +2782,7 @@ static int bp_render_giant_par_flate(bp_doc *doc, size_t off, size_t src_len,
     }
 
     for (int t = 0; t < nthreads; t++) {
-        ctx.thread_row_acc[t] = (uint64_t *)calloc((size_t)dst_w * 4u, sizeof(uint64_t));
+        ctx.thread_row_acc[t] = (uint64_t *)calloc((size_t)dst_w * (single_row_accum ? 8u : 4u), sizeof(uint64_t));
         if (!ctx.thread_row_acc[t]) goto oom;
     }
 
@@ -2686,7 +2842,7 @@ static int bp_render_giant_par_flate(bp_doc *doc, size_t off, size_t src_len,
             for (int dy = 0; dy < dst_h; dy++) {
                 bp_composite_accum_row(surf, dy0 + dy, dx0, dst_w,
                                        ctx.accum + (size_t)dy * (size_t)dst_w * 4u,
-                                       info, alpha, bm, ctx.apply_decode);
+                                       info, alpha, bm, ctx.apply_decode, 0.0);
             }
         }
     }
@@ -2703,6 +2859,7 @@ static int bp_render_giant_par_flate(bp_doc *doc, size_t off, size_t src_len,
     free(ctx.frags);
     for (int i = 0; i < ctx.frag_free_count; i++) free(ctx.frag_free[i]);
     free(ctx.frag_free);
+    free(ctx.reparto.cols);
     free(span_s);
     free(span_e);
     pthread_mutex_destroy(&ctx.acc_mu);
@@ -2714,6 +2871,7 @@ oom:
     for (int t = 0; t < nthreads; t++) free(ctx.thread_row_acc[t]);
     free(ctx.dy_rows);
     free(ctx.accum);
+    free(ctx.reparto.cols);
     free(span_s);
     free(span_e);
     pthread_mutex_destroy(&ctx.acc_mu);
@@ -2755,9 +2913,15 @@ static int bp_render_giant_streaming(bp_doc *doc, const bp_val *img_stm, const b
 
     uint64_t *accum = NULL;
     uint64_t *row_acc_buf = NULL;
+    bp_reparto reparto = {0};
     if (single_row_accum) {
-        row_acc_buf = (uint64_t *)calloc((size_t)dst_w * 4u, sizeof(uint64_t));
-        if (!row_acc_buf) return -1;
+        /* La fila de salida en curso y, detrás, la de la imagen. */
+        row_acc_buf = (uint64_t *)calloc((size_t)dst_w * 8u, sizeof(uint64_t));
+        if (!row_acc_buf || !bp_reparto_iniciar(&reparto, info, ctm, dx0, dy0, dst_w)) {
+            free(reparto.cols);
+            free(row_acc_buf);
+            return -1;
+        }
     } else {
         size_t accum_pixels = (size_t)dst_w * (size_t)dst_h;
         accum = (uint64_t *)calloc(accum_pixels * 4u, sizeof(uint64_t));
@@ -2792,7 +2956,7 @@ static int bp_render_giant_streaming(bp_doc *doc, const bp_val *img_stm, const b
 
     uint8_t *ring_mem = (uint8_t *)malloc((size_t)num_slots * slot_bytes);
     if (!ring_mem) {
-        free(accum); free(row_acc_buf);
+        free(accum); free(row_acc_buf); free(reparto.cols);
         pthread_mutex_destroy(&ring.mu);
         pthread_cond_destroy(&ring.can_push);
         pthread_cond_destroy(&ring.can_pop);
@@ -2803,11 +2967,11 @@ static int bp_render_giant_streaming(bp_doc *doc, const bp_val *img_stm, const b
     }
 
     int *span_s = NULL, *span_e = NULL;
-    if (axis_aligned) {
+    if (axis_aligned && !single_row_accum) {
         span_s = (int *)malloc((size_t)dst_w * sizeof(int));
         span_e = (int *)malloc((size_t)dst_w * sizeof(int));
         if (!span_s || !span_e) {
-            free(span_s); free(span_e); free(ring_mem); free(accum); free(row_acc_buf);
+            free(span_s); free(span_e); free(ring_mem); free(accum); free(row_acc_buf); free(reparto.cols);
             pthread_mutex_destroy(&ring.mu);
             pthread_cond_destroy(&ring.can_push);
             pthread_cond_destroy(&ring.can_pop);
@@ -2818,7 +2982,7 @@ static int bp_render_giant_streaming(bp_doc *doc, const bp_val *img_stm, const b
         span_s = (int *)malloc((size_t)dst_h * sizeof(int));
         span_e = (int *)malloc((size_t)dst_h * sizeof(int));
         if (!span_s || !span_e) {
-            free(span_s); free(span_e); free(ring_mem); free(accum); free(row_acc_buf);
+            free(span_s); free(span_e); free(ring_mem); free(accum); free(row_acc_buf); free(reparto.cols);
             pthread_mutex_destroy(&ring.mu);
             pthread_cond_destroy(&ring.can_push);
             pthread_cond_destroy(&ring.can_pop);
@@ -2848,7 +3012,7 @@ static int bp_render_giant_streaming(bp_doc *doc, const bp_val *img_stm, const b
 
     pthread_t prod_tid;
     if (pthread_create(&prod_tid, NULL, bp_stream_producer_thread, &pargs) != 0) {
-        free(span_s); free(span_e); free(ring_mem); free(accum); free(row_acc_buf);
+        free(span_s); free(span_e); free(ring_mem); free(accum); free(row_acc_buf); free(reparto.cols);
         pthread_mutex_destroy(&ring.mu);
         pthread_cond_destroy(&ring.can_push);
         pthread_cond_destroy(&ring.can_pop);
@@ -2858,7 +3022,6 @@ static int bp_render_giant_streaming(bp_doc *doc, const bp_val *img_stm, const b
     bool apply_decode = (!info->is_default_decode &&
                          (info->cs_type == BP_CS_RGB || info->cs_type == BP_CS_GRAY));
     int cur_dy = -1;
-    bool row_has_data = false;
     int64_t r = 0;
 
     /* Consumer loop on calling thread */
@@ -2886,27 +3049,23 @@ static int bp_render_giant_streaming(bp_doc *doc, const bp_val *img_stm, const b
                 double v = 1.0 - ((double)r + 0.5) / (double)info->img_h;
 
                 if (single_row_accum) {
-                    double py = ctm.d * v + ctm.f;
-                    int dy = (int)floor(py) - dy0;
-                    if (dy != cur_dy) {
-                        if (cur_dy >= 0 && row_has_data) {
-                            bp_composite_accum_row(surf, dy0 + cur_dy, dx0, dst_w, row_acc_buf,
-                                                   info, alpha, bm, apply_decode);
-                            memset(row_acc_buf, 0, (size_t)dst_w * 4u * sizeof(uint64_t));
-                            row_has_data = false;
-                        }
-                        cur_dy = (dy >= 0 && dy < dst_h) ? dy : -1;
-                    }
-                    if (cur_dy >= 0) {
-                        row_has_data = true;
-                        for (int dx = 0; dx < dst_w; dx++) {
-                            int sx0 = span_s[dx];
-                            int sx1 = span_e[dx];
-                            if (sx0 < sx1) {
-                                bp_accum_span_rgb(row_ptr, sx0, sx1, row_acc_buf + (size_t)dx * 4u,
-                                                  info->cs_type, info->palette);
+                    const size_t n_u64 = (size_t)dst_w * 4u;
+                    int dy[2];
+                    uint32_t peso[2];
+                    const int n = bp_reparto_filas(&reparto, r, dst_h, dy, peso);
+                    if (n == 0) continue;
+                    memset(row_acc_buf + n_u64, 0, n_u64 * sizeof(uint64_t));
+                    bp_reparto_sumar(&reparto, row_ptr, dst_w, info, row_acc_buf + n_u64);
+                    for (int k = 0; k < n; k++) {
+                        if (dy[k] != cur_dy) {
+                            if (cur_dy >= 0) {
+                                bp_composite_accum_row(surf, dy0 + cur_dy, dx0, dst_w, row_acc_buf,
+                                                       info, alpha, bm, apply_decode, reparto.cob);
+                                memset(row_acc_buf, 0, n_u64 * sizeof(uint64_t));
                             }
+                            cur_dy = dy[k];
                         }
+                        bp_reparto_acumular(row_acc_buf, row_acc_buf + n_u64, n_u64, peso[k]);
                     }
                 } else if (axis_aligned) {
                     double py = ctm.d * v + ctm.f;
@@ -3008,6 +3167,7 @@ static int bp_render_giant_streaming(bp_doc *doc, const bp_val *img_stm, const b
     pthread_join(prod_tid, NULL);
     int prod_err = ring.error;
 
+    free(reparto.cols);
     free(span_s);
     free(span_e);
     free(ring_mem);
@@ -3022,16 +3182,16 @@ static int bp_render_giant_streaming(bp_doc *doc, const bp_val *img_stm, const b
     }
 
     if (single_row_accum) {
-        if (cur_dy >= 0 && row_has_data) {
+        if (cur_dy >= 0) {
             bp_composite_accum_row(surf, dy0 + cur_dy, dx0, dst_w, row_acc_buf,
-                                   info, alpha, bm, apply_decode);
+                                   info, alpha, bm, apply_decode, reparto.cob);
         }
         free(row_acc_buf);
     } else {
         for (int dy = 0; dy < dst_h; dy++) {
             bp_composite_accum_row(surf, dy0 + dy, dx0, dst_w,
                                    accum + (size_t)dy * (size_t)dst_w * 4u,
-                                   info, alpha, bm, apply_decode);
+                                   info, alpha, bm, apply_decode, 0.0);
         }
         free(accum);
     }

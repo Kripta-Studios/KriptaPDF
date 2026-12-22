@@ -8,10 +8,9 @@
  * github.com/DVerdeV/quijote@76eb41b). Sin código copiado: aquí las fronteras de caja, la
  * correspondencia fila -> fila de salida y el redondeo los decide el llamador (los de Kret).
  *
- * Cada columna pertenece a lo sumo a una caja (box_of) y cada fila a lo
- * sumo a una fila de salida (dyt). Se suman enteros sin signo de 64 bits: el resultado no
- * depende del orden ni del reparto en piezas. Al cerrar una fila de salida el número de
- * muestras de la celda es filas(dy) * ancho(caja), lo mismo que cuenta bp_accum_span_rgb.
+ * Cada columna y cada fila pesan 1 << bits y son de una celda (col, dyt) o se parten entre esa y la siguiente (sig:
+ * lo que va a la siguiente; en las columnas, la siguiente en el orden de lectura). Se suman enteros sin signo de 64 bits: el resultado no depende del orden ni del reparto
+ * en piezas. Al cerrar una fila de salida el peso de la celda es alto(dy) * ancho(celda).
  *
  * Cada hilo tiene dos ranuras privadas de fila de salida. Se vuelcan al cambiar de fila, al acabar cada parte de la tubería y
  * al final. Al volcar se resta del contador de bytes pendientes de la fila; a cero, la fila
@@ -33,18 +32,26 @@ typedef struct g60_priv {
     int turno;
 } g60_priv;
 
+typedef struct g60_columna {
+    int32_t celda;   /* celda de la columna, o la primera que se lee si está partida; puede no estar en [0, dst_w) */
+    int32_t fin;     /* fin del tramo de columnas de la misma celda; solo la última puede estar partida */
+    uint32_t sig;    /* peso que va a celda + paso; 0: columna entera */
+} g60_columna;
+
 typedef struct g60_caja {
     int comps, hilos;
+    int bits;                /* peso de una fila o columna entera: 1 << bits */
     size_t row_bytes;
     int64_t img_w, img_h;
     int dst_w, dst_h;
-    const int32_t *box_of;   /* por columna: celda (puede estar fuera de [0, dst_w)) o -1 */
-    const int32_t *run_end;  /* por columna: fin del tramo de columnas enteras de la misma celda */
-    const int32_t *dyt;      /* por fila: fila de salida (puede estar fuera de [0, dst_h)) */
-    const uint32_t *ancho;   /* muestras por fila en cada celda */
+    const g60_columna *col;
+    int paso;                /* 1, o -1 si la imagen se dibuja de derecha a izquierda */
+    const int32_t *dyt;      /* por fila: fila de salida, o la primera de dos (puede estar fuera de [0, dst_h)) */
+    const uint32_t *sig;     /* por fila: peso que va a la fila de salida siguiente */
+    const uint64_t *ancho;   /* peso de las columnas de cada celda */
     int64_t filas_lim;       /* filas >= filas_lim no cuentan (parada anticipada) */
     uint64_t *faltan;        /* por fila de salida */
-    uint32_t *nfilas;        /* filas fuente por fila de salida */
+    uint64_t *alto;          /* peso de las filas fuente de cada fila de salida */
     uint64_t **acc;          /* por fila de salida: dst_w * 4 compartidas */
     uint8_t *cerrada;
     pthread_mutex_t mu[64];
@@ -222,11 +229,11 @@ static inline void g60_sumar_gris16(const uint16_t *p, size_t n, uint64_t *s, co
 
 static void g60_caja_cerrar(g60_caja *c, int dy, uint64_t *celdas) {
     const int w = c->dst_w;
-    const uint64_t nf = c->nfilas[dy];
+    const uint64_t alto = c->alto[dy];
     for (int dx = 0; dx < w; dx++) {
         uint64_t *e = celdas + (size_t)dx * 4u;
         if (c->comps == 1) e[1] = e[2] = e[0];
-        e[3] = nf * (uint64_t)c->ancho[dx];
+        e[3] = alto * c->ancho[dx];
     }
     pthread_mutex_lock(&c->comp_mu);
     c->componer(c->ctx, dy, celdas);
@@ -283,17 +290,28 @@ static g60_ranura_fila *g60_caja_ranura(g60_caja *c, g60_priv *v, int dy, int ot
     return &v->f[i];
 }
 
+/* Suma la parte `peso` del segmento en la fila de salida dy; `otra` es la otra fila de salida de esta fila fuente. */
+static void g60_caja_llevar(g60_caja *c, g60_priv *v, int dy, int otra, uint32_t peso, size_t bytes) {
+    if (peso == 0 || dy < 0 || dy >= c->dst_h) return;
+    g60_ranura_fila *f = g60_caja_ranura(c, v, dy, otra);
+    if (v->lo < f->lo) f->lo = v->lo;
+    if (v->hi > f->hi) f->hi = v->hi;
+    uint64_t *d = f->s, *h = v->h;
+    const size_t k0 = (size_t)v->lo * 3u, k1 = (size_t)v->hi * 3u;
+    if (peso == 1u << c->bits) {
+        for (size_t k = k0; k < k1; k++) d[k] += h[k] << c->bits;
+    } else {
+        for (size_t k = k0; k < k1; k++) d[k] += h[k] * peso;
+    }
+    f->bytes += bytes;
+}
+
 /* Lleva la suma horizontal del segmento a sus filas de salida. */
 static void g60_caja_repartir(g60_caja *c, g60_priv *v, int64_t r, size_t bytes) {
     const int dy = c->dyt[r];
-    if (dy >= 0 && dy < c->dst_h) {
-        g60_ranura_fila *f = g60_caja_ranura(c, v, dy, -2);
-        if (v->lo < f->lo) f->lo = v->lo;
-        if (v->hi > f->hi) f->hi = v->hi;
-        uint64_t *d = f->s, *h = v->h;
-        for (size_t k = (size_t)v->lo * 3u; k < (size_t)v->hi * 3u; k++) d[k] += h[k];
-        f->bytes += bytes;
-    }
+    const uint32_t sig = c->sig[r];
+    g60_caja_llevar(c, v, dy, sig ? dy + 1 : -2, (1u << c->bits) - sig, bytes);
+    g60_caja_llevar(c, v, dy + 1, dy, sig, bytes);
     if (v->lo < v->hi) memset(v->h + (size_t)v->lo * 3u, 0, (size_t)(v->hi - v->lo) * 3u * sizeof(uint64_t));
     v->lo = c->dst_w;
     v->hi = 0;
@@ -302,7 +320,7 @@ static void g60_caja_repartir(g60_caja *c, g60_priv *v, int64_t r, size_t bytes)
 static inline int g60_caja_fila_util(const g60_caja *c, int64_t r) {
     if (r >= c->filas_lim) return 0;
     const int dy = c->dyt[r];
-    return dy >= 0 && dy < c->dst_h;
+    return (dy >= 0 && dy < c->dst_h) || (c->sig[r] && dy + 1 >= 0 && dy + 1 < c->dst_h);
 }
 
 static inline void g60_caja_tocar(g60_priv *v, int dx) {
@@ -310,28 +328,50 @@ static inline void g60_caja_tocar(g60_priv *v, int dx) {
     if (dx + 1 > v->hi) v->hi = dx + 1;
 }
 
+static inline int g60_caja_celda_util(const g60_caja *c, int dx) { return dx >= 0 && dx < c->dst_w; }
+
 /* Un byte suelto (canal k de la columna col). */
 static inline void g60_caja_byte(const g60_caja *c, g60_priv *v, int64_t col, int k, uint64_t x) {
-    const int b = c->box_of[col];
-    if (b < 0) return;
-    v->h[(size_t)b * 3u + (size_t)k] += x;
-    g60_caja_tocar(v, b);
+    const g60_columna *q = &c->col[col];
+    const int b = q->celda, b2 = b + c->paso;
+    if (g60_caja_celda_util(c, b)) {
+        v->h[(size_t)b * 3u + (size_t)k] += x * ((1u << c->bits) - q->sig);
+        g60_caja_tocar(v, b);
+    }
+    if (q->sig && g60_caja_celda_util(c, b2)) {
+        v->h[(size_t)b2 * 3u + (size_t)k] += x * q->sig;
+        g60_caja_tocar(v, b2);
+    }
 }
 
-/* Píxeles enteros [c0, c1) de la fila, con p el byte de la columna c0 (8 o 16 bits). */
-static void g60_caja_pixeles(const g60_caja *c, g60_priv *v, int64_t c0, int64_t c1, const uint8_t *p8,
-                             const uint16_t *p16, const uint8_t *tabla) {
-    const int comps = c->comps;
+/* Píxeles enteros [c0, c1) de la fila, con p el byte de la columna c0 (8 o 16 bits). comps llega como constante para
+ * que cada formato tenga su bucle. */
+static inline void g60_caja_pixeles(const g60_caja *c, g60_priv *v, const int comps, int64_t c0, int64_t c1,
+                                    const uint8_t *p8, const uint16_t *p16, const uint8_t *tabla) {
+    int lo = v->lo, hi = v->hi;
     int64_t col = c0;
     while (col < c1) {
-        const int b = c->box_of[col];
-        int64_t fin = c->run_end[col];
+        const int b = c->col[col].celda;
+        int64_t fin = c->col[col].fin;
         if (fin > c1) fin = c1;
-        if (fin <= col) fin = col + 1;
-        const size_t off = (size_t)(col - c0) * (size_t)comps;
-        if (b >= 0 && b < c->dst_w) {
+        const size_t off = (size_t)(col - c0) * (size_t)comps, n = (size_t)(fin - col);
+        /* Lo que la última columna, si está partida, pasa de esta celda a la siguiente. */
+        const uint32_t sig = c->col[fin - 1].sig;
+        uint64_t pasa[3] = {0, 0, 0};
+        if (sig) {
+            const size_t u = (size_t)(fin - 1 - c0) * (size_t)comps;
+            for (int k = 0; k < comps; k++)
+                pasa[k] = (uint64_t)(p16 ? tabla[p16[u + (size_t)k]] : p8[u + (size_t)k]) * sig;
+            const int b2 = b + c->paso;
+            if (g60_caja_celda_util(c, b2)) {
+                uint64_t *h = v->h + (size_t)b2 * 3u;
+                for (int k = 0; k < comps; k++) h[k] += pasa[k];
+                if (b2 < lo) lo = b2;
+                if (b2 >= hi) hi = b2 + 1;
+            }
+        }
+        if (g60_caja_celda_util(c, b)) {
             uint64_t s[3] = {0, 0, 0};
-            const size_t n = (size_t)(fin - col);
             if (comps == 3) {
                 if (p16) g60_sumar_rgb16(p16 + off, n, s, tabla);
                 else g60_sumar_rgb8(p8 + off, n, s);
@@ -340,11 +380,14 @@ static void g60_caja_pixeles(const g60_caja *c, g60_priv *v, int64_t c0, int64_t
                 else g60_sumar_gris8(p8 + off, n, s);
             }
             uint64_t *h = v->h + (size_t)b * 3u;
-            for (int k = 0; k < comps; k++) h[k] += s[k];
-            g60_caja_tocar(v, b);
+            for (int k = 0; k < comps; k++) h[k] += (s[k] << c->bits) - pasa[k];
+            if (b < lo) lo = b;
+            if (b >= hi) hi = b + 1;
         }
         col = fin;
     }
+    v->lo = lo;
+    v->hi = hi;
 }
 
 /* Bytes [pos, pos + n) del flujo decodificado (p8 o p16 + tabla). */
@@ -366,8 +409,11 @@ static int g60_caja_tramo(g60_caja *c, int hilo, uint64_t pos, const uint8_t *p8
                 g60_caja_byte(c, v, col, k, p16 ? tabla[p16[i]] : p8[i]);
             if (o % (size_t)comps) col++;
             size_t enteros = (m - i) / (size_t)comps;
-            if (enteros)
-                g60_caja_pixeles(c, v, col, col + (int64_t)enteros, p8 ? p8 + i : NULL, p16 ? p16 + i : NULL, tabla);
+            const int64_t hasta = col + (int64_t)enteros;
+            const uint8_t *q8 = p8 ? p8 + i : NULL;
+            const uint16_t *q16 = p16 ? p16 + i : NULL;
+            if (comps == 3) g60_caja_pixeles(c, v, 3, col, hasta, q8, q16, tabla);
+            else g60_caja_pixeles(c, v, 1, col, hasta, q8, q16, tabla);
             i += enteros * (size_t)comps;
             col += (int64_t)enteros;
             /* bytes sueltos del píxel partido al final */
@@ -405,16 +451,20 @@ static int g60_caja_iniciar(g60_caja *c) {
     c->listo = 1;
     atomic_store(&c->error, 0);
     c->faltan = (uint64_t *)calloc((size_t)h, sizeof(uint64_t));
-    c->nfilas = (uint32_t *)calloc((size_t)h, sizeof(uint32_t));
+    c->alto = (uint64_t *)calloc((size_t)h, sizeof(uint64_t));
     c->acc = (uint64_t **)calloc((size_t)h, sizeof(uint64_t *));
     c->cerrada = (uint8_t *)calloc((size_t)h, 1);
-    if (!c->faltan || !c->nfilas || !c->acc || !c->cerrada) return -1;
+    if (!c->faltan || !c->alto || !c->acc || !c->cerrada) return -1;
     const int64_t lim = c->filas_lim < c->img_h ? c->filas_lim : c->img_h;
     for (int64_t r = 0; r < lim; r++) {
         const int dy = c->dyt[r];
         if (dy >= 0 && dy < h) {
             c->faltan[dy] += c->row_bytes;
-            c->nfilas[dy]++;
+            c->alto[dy] += (1u << c->bits) - c->sig[r];
+        }
+        if (c->sig[r] && dy + 1 >= 0 && dy + 1 < h) {
+            c->faltan[dy + 1] += c->row_bytes;
+            c->alto[dy + 1] += c->sig[r];
         }
     }
     for (int t = 0; t < c->hilos; t++) {
@@ -435,22 +485,25 @@ static int g60_caja_iniciar(g60_caja *c) {
 }
 
 /* Tras g60_flujo: vuelca lo que quede y, si el flujo acabó antes de tiempo, compone las filas
- * incompletas con lo recibido (como K0 compone las filas de salida con datos). Devuelve las
- * filas que quedaron incompletas. */
-static int g60_caja_terminar(g60_caja *c, int componer_incompletas) {
+ * incompletas con lo recibido, `filas` filas enteras de la imagen (como K0 compone las filas de
+ * salida con datos). Devuelve las filas que quedaron incompletas. */
+static int g60_caja_terminar(g60_caja *c, int componer_incompletas, int64_t filas) {
     for (int t = 0; t < c->hilos; t++)
         if (c->priv[t].h) g60_caja_fin_parte(c, t);
+    /* Las filas que no llegaron no pesan. */
+    const int64_t lim = c->filas_lim < c->img_h ? c->filas_lim : c->img_h;
+    for (int64_t r = filas; componer_incompletas && r < lim; r++) {
+        const int dy = c->dyt[r];
+        if (dy >= 0 && dy < c->dst_h) c->alto[dy] -= (1u << c->bits) - c->sig[r];
+        if (c->sig[r] && dy + 1 >= 0 && dy + 1 < c->dst_h) c->alto[dy + 1] -= c->sig[r];
+    }
     int incompletas = 0;
     for (int dy = 0; dy < c->dst_h; dy++) {
         uint64_t *a = c->acc[dy];
         if (!a) continue;
         incompletas++;
         c->acc[dy] = NULL;
-        if (componer_incompletas) {
-            const uint64_t falta_filas = (c->faltan[dy] + c->row_bytes - 1) / c->row_bytes;
-            c->nfilas[dy] = c->nfilas[dy] > falta_filas ? c->nfilas[dy] - (uint32_t)falta_filas : 0;
-            if (c->nfilas[dy]) g60_caja_cerrar(c, dy, a);
-        }
+        if (componer_incompletas && c->alto[dy]) g60_caja_cerrar(c, dy, a);
         free(a);
     }
     return incompletas;
@@ -465,36 +518,13 @@ static void g60_caja_liberar(g60_caja *c) {
         free(c->priv[t].f[1].s);
     }
     free(c->faltan);
-    free(c->nfilas);
+    free(c->alto);
     free(c->acc);
     free(c->cerrada);
     if (c->listo) {
         for (int i = 0; i < 64; i++) pthread_mutex_destroy(&c->mu[i]);
         pthread_mutex_destroy(&c->comp_mu);
     }
-}
-
-/* ---------------------------------------------------------------- geometría */
-
-/* KRET: tablas de columnas a partir de los tramos [span_s, span_e) de cada celda. 0 si dos
- * tramos se solapan (ampliación horizontal): el llamador usa la ruta original. */
-static int g60_caja_columnas_kret(int64_t img_w, int dst_w, const int *span_s, const int *span_e, int32_t *box_of,
-                                  int32_t *run_end, uint32_t *ancho) {
-    for (int64_t col = 0; col < img_w; col++) box_of[col] = -1;
-    for (int dx = 0; dx < dst_w; dx++) {
-        int s = span_s[dx], e = span_e[dx];
-        ancho[dx] = 0;
-        if (s < 0 || e > img_w) return 0;
-        if (s >= e) continue;
-        ancho[dx] = (uint32_t)(e - s);
-        for (int col = s; col < e; col++) {
-            if (box_of[col] != -1) return 0;
-            box_of[col] = dx;
-        }
-    }
-    for (int64_t col = img_w - 1; col >= 0; col--)
-        run_end[col] = (col + 1 < img_w && box_of[col + 1] == box_of[col]) ? run_end[col + 1] : (int32_t)(col + 1);
-    return 1;
 }
 
 #endif /* BP_G60_CAJA_INC */

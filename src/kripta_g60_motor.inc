@@ -6,9 +6,8 @@
  *
  * G60: decodifica con kripta_g60_flujo.inc y suma por cajas en piezas de 8 KiB resueltas.
  * G61: igual, pero suma directamente los símbolos de 16 bits con la tabla de la ventana.
- * Las cajas de G60/G61 son los tramos [span_s, span_e) que ya calculó bp_compute_axis_spans
- * para este ctx, y la fila de salida de cada fila fuente se calcula con la misma expresión
- * que bp_par_process_row; la celda se compone con el mismo bp_composite_accum_row. */
+ * Las columnas y las filas se reparten entre las celdas con el mismo bp_reparto que bp_par_process_row y la
+ * celda se compone con el mismo bp_composite_accum_row. */
 #ifndef BP_G60_MOTOR_INC
 #define BP_G60_MOTOR_INC
 
@@ -20,26 +19,37 @@
 static void bp_g60_componer(void *user, int dy, const uint64_t *celdas) {
     bp_par_render_ctx *c = (bp_par_render_ctx *)user;
     bp_composite_accum_row(c->surf, c->dy0 + dy, c->dx0, c->dst_w, celdas, c->info, c->alpha, c->bm,
-                           c->apply_decode);
+                           c->apply_decode, c->reparto.cob);
 }
 
-/* Misma expresión, mismos operandos y mismos tipos que bp_par_process_row (single_row_accum),
- * fila a fila y fuera de línea para que el compilador no la reescriba dentro de un bucle. */
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
-static int bp_g60_dy_fila(const bp_par_render_ctx *c, int64_t r) {
-    double v = 1.0 - ((double)r + 0.5) / (double)c->info->img_h;
-    double py = c->ctm.d * v + c->ctm.f;
-    int dy = (int)floor(py) - c->dy0;
-    return (dy >= 0 && dy < c->dst_h) ? dy : -1;
+/* Las tablas de columnas de la caja a partir de las celdas del reparto. 0 si alguna columna entera cae en más de una
+ * celda (ampliación horizontal): el llamador usa la ruta original. */
+static int bp_g60_columnas(const bp_reparto *rp, int64_t img_w, int dst_w, g60_columna *col, uint64_t *ancho) {
+    const bool al_reves = rp->ctm.a < 0.0;   /* de una columna partida se lee antes la celda de la derecha */
+    const uint32_t uno = 1u << rp->bits;
+    for (int64_t i = 0; i < img_w; i++) col[i] = (g60_columna){-1, 0, 0};
+    for (int dx = 0; dx < dst_w; dx++) {
+        const bp_reparto_col *c = &rp->cols[dx];
+        ancho[dx] = (c->s < c->e ? (uint64_t)(c->e - c->s) << rp->bits : 0) + c->peso_izq + c->peso_der;
+        for (int i = c->s; i < c->e; i++) {
+            if (col[i].celda != -1) return 0;
+            col[i].celda = dx;
+        }
+        if (c->izq >= 0) col[c->izq] = (g60_columna){al_reves ? dx : dx - 1, 0, al_reves ? uno - c->peso_izq : c->peso_izq};
+        if (c->der >= 0) col[c->der] = (g60_columna){al_reves ? dx + 1 : dx, 0, al_reves ? c->peso_der : uno - c->peso_der};
+    }
+    for (int64_t i = img_w - 1; i >= 0; i--) {
+        const bool sigue = i + 1 < img_w && !col[i].sig && col[i + 1].celda == col[i].celda;
+        col[i].fin = sigue ? col[i + 1].fin : (int32_t)(i + 1);
+    }
+    return 1;
 }
 
 /* 0 hecho, -1 error, 1 no aplica (no se ha leído ni compuesto nada). */
 static int bp_g60_intentar(bp_par_render_ctx *ctx, bp_doc *doc, size_t off, size_t src_len, bool use_pread,
                            int nthreads) {
     const bp_image_info *info = ctx->info;
-    if (!ctx->single_row_accum || !ctx->span_s || !ctx->span_e) return 1;
+    if (!ctx->single_row_accum) return 1;
     if (info->bpc != 8) return 1;
     if (!((info->cs_type == BP_CS_RGB && info->comps == 3) || (info->cs_type == BP_CS_GRAY && info->comps == 1)))
         return 1;
@@ -58,26 +68,28 @@ static int bp_g60_intentar(bp_par_render_ctx *ctx, bp_doc *doc, size_t off, size
     caja.dst_w = ctx->dst_w;
     caja.dst_h = ctx->dst_h;
     caja.componer = bp_g60_componer;
+    caja.bits = ctx->reparto.bits;
     caja.ctx = ctx;
 
-    int32_t *box_of = (int32_t *)malloc((size_t)W * sizeof(int32_t));
-    int32_t *run_end = (int32_t *)malloc((size_t)W * sizeof(int32_t));
+    g60_columna *col = (g60_columna *)malloc((size_t)W * sizeof(g60_columna));
     int32_t *dyt = (int32_t *)malloc((size_t)H * sizeof(int32_t));
-    uint32_t *ancho = (uint32_t *)malloc((size_t)ctx->dst_w * sizeof(uint32_t));
+    uint32_t *sig = (uint32_t *)calloc((size_t)H, sizeof(uint32_t));
+    uint64_t *ancho = (uint64_t *)malloc((size_t)ctx->dst_w * sizeof(uint64_t));
     int rc = 1;
     uint64_t parar = ctx->stop_out_bytes;
     int64_t filas_lim = ctx->r_vis_max;
-    if (!box_of || !run_end || !dyt || !ancho) {
+    if (!col || !dyt || !sig || !ancho) {
         rc = -1;
         goto fin;
     }
 
-    if (!g60_caja_columnas_kret(W, ctx->dst_w, ctx->span_s, ctx->span_e, box_of, run_end, ancho)) goto fin;
-    for (int64_t r = 0; r < H; r++) dyt[r] = r < filas_lim ? bp_g60_dy_fila(ctx, r) : -1;
+    if (!bp_g60_columnas(&ctx->reparto, W, ctx->dst_w, col, ancho)) goto fin;
+    for (int64_t r = 0; r < H; r++) dyt[r] = r < filas_lim ? bp_reparto_fila(&ctx->reparto, r, &sig[r]) : -1;
     caja.ancho = ancho;
-    caja.box_of = box_of;
-    caja.run_end = run_end;
+    caja.col = col;
+    caja.paso = ctx->ctm.a < 0.0 ? -1 : 1;
     caja.dyt = dyt;
+    caja.sig = sig;
     caja.filas_lim = filas_lim;
     caja.hilos = nthreads;
     if (g60_caja_iniciar(&caja) != 0) {
@@ -102,16 +114,16 @@ static int bp_g60_intentar(bp_par_render_ctx *ctx, bp_doc *doc, size_t off, size
     if (rc == 0) {
         /* Un flujo válido más corto que la imagen deja filas de salida incompletas: se componen
          * con lo recibido (K0 compone también las suyas, diferencia conocida). */
-        (void)g60_caja_terminar(&caja, 1);
+        (void)g60_caja_terminar(&caja, 1, (int64_t)(total / ctx->row_bytes));
         if (atomic_load(&caja.error)) rc = -1;
     } else if (rc < 0) {
-        (void)g60_caja_terminar(&caja, 0);
+        (void)g60_caja_terminar(&caja, 0, 0);
     }
 fin:
     g60_caja_liberar(&caja);
-    free(box_of);
-    free(run_end);
+    free(col);
     free(dyt);
+    free(sig);
     free(ancho);
     return rc;
 }
