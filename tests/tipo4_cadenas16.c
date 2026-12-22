@@ -4,7 +4,8 @@
  *     enteros de 64 bits, que ninguna operación satura, que el resultado cabe en int16 y que es congruente con el exacto.
  *  2. Núcleo: cadenas al azar (semilla fija) con divisores impares primos y compuestos, claves y coeficientes extremos y
  *     de 1 a 200 rondas (solo lineales, solo cuadráticas, alternadas, mezcladas y con y^2 + a*y), sobre lotes de
- *     cualquier tamaño: el mismo entero que la cuenta directa con % y que el núcleo de 32 bits.
+ *     cualquier tamaño: el mismo entero que la cuenta directa con % y que el núcleo de 32 bits. En x86-64, con cada
+ *     núcleo que admita la CPU (SSSE3, AVX2 y AVX-512BW), no solo con el que elige kp16m_run.
  *  3. Rechazos: divisor par, menor que 3, de más de 15 bits o que cambia, b1 distinto de 1 y a2 mayor que 1.
  *  4. Función: programas PostScript con esas cadenas, E1 frente al intérprete escalar, bit a bit; los sumandos, en
  *     cualquier orden, y el resto, escrito con mod y como a - (a idiv K)*K.
@@ -113,6 +114,23 @@ static bool cabe_en_32(const e1_paso *ps, int np) {
     return true;
 }
 
+typedef void (*nucleo16)(const int32_t *, const int32_t *, int32_t *, int32_t *, int, const kp16m_ronda *, kp16m_despl, int, int32_t);
+static struct { const char *nombre; nucleo16 f; } nucleos[4] = {{"kp16m_run", kp16m_run}};
+static int n_nucleos = 1;
+static bool hay_carriles = KP16M_CARR > 1;      /* si no, las cadenas mixtas se quedan en 32 bits */
+
+static void lista_nucleos(void) {
+#if defined(__x86_64__)
+    hay_carriles = __builtin_cpu_supports("ssse3");
+    if (hay_carriles) { nucleos[n_nucleos].nombre = "SSSE3"; nucleos[n_nucleos++].f = kp16m_run_ssse3; }
+    if (__builtin_cpu_supports("avx2")) { nucleos[n_nucleos].nombre = "AVX2"; nucleos[n_nucleos++].f = kp16m_run_avx2; }
+    if (__builtin_cpu_supports("avx512bw")) { nucleos[n_nucleos].nombre = "AVX-512BW"; nucleos[n_nucleos++].f = kp16m_run_avx512; }
+#endif
+    printf("núcleos:");
+    for (int i = 0; i < n_nucleos; i++) printf(" %s", nucleos[i].nombre);
+    printf("\n");
+}
+
 static bool prueba_nucleo(const e1_paso *ps, int np, int n) {
     static kp16m_ronda u[MAX_RONDAS];
     static int32_t r0[MAX_PUNTOS], l0[MAX_PUNTOS], r[2][MAX_PUNTOS + 1], l[2][MAX_PUNTOS + 1];
@@ -120,13 +138,18 @@ static bool prueba_nucleo(const e1_paso *ps, int np, int n) {
     kp16m_despl z;
     if (!kp16m_plan(ps, np, u, &z)) return false;
     for (int j = 0; j < n; j++) { r0[j] = (int32_t)extremo((uint32_t)D); l0[j] = (int32_t)extremo((uint32_t)D); }
-    r[0][n] = l[0][n] = -7;
-    kp16m_run(r0, l0, r[0], l[0], n, u, z, np, (int32_t)D);
-    if (r[0][n] != -7 || l[0][n] != -7) falla("D=%lld n=%d: escribe fuera del lote", (long long)D, n);
     for (int j = 0; j < n; j++) {
         int64_t y = r0[j], x = l0[j];
         for (int i = 0; i < np; i++) { int64_t t = (ps[i].a2 * y * y + ps[i].a1 * y + x + ps[i].k2) % D; x = y; y = t; }
-        if (r[0][j] != y || l[0][j] != x) { falla("D=%lld np=%d n=%d punto %d: no es el resto exacto", (long long)D, np, n, j); break; }
+        r[1][j] = (int32_t)y;
+        l[1][j] = (int32_t)x;
+    }
+    for (int i = 0; i < n_nucleos; i++) {
+        r[0][n] = l[0][n] = -7;
+        nucleos[i].f(r0, l0, r[0], l[0], n, u, z, np, (int32_t)D);
+        if (r[0][n] != -7 || l[0][n] != -7) falla("%s, D=%lld n=%d: escribe fuera del lote", nucleos[i].nombre, (long long)D, n);
+        if (memcmp(r[0], r[1], (size_t)n * sizeof(int32_t)) || memcmp(l[0], l[1], (size_t)n * sizeof(int32_t)))
+            falla("%s, D=%lld np=%d n=%d: no es el resto exacto", nucleos[i].nombre, (long long)D, np, n);
     }
     if (cabe_en_32(ps, np)) {
         kp_cadena_run(r0, l0, r[1], l[1], n, ps, np);
@@ -305,7 +328,7 @@ static void prueba_programas(void) {
             snprintf(src + t, sizeof(src) - t, " }");
             const bool usa = prueba_programa(src, 0, 40).kp16m;
             if (usa && !(D & 1)) falla("KP16M con D=%u par", D);
-            if (!usa && (D & 1) && D > 50 && KP16M_CARR > 1) falla("D=%u, np=%d, resto %d: la cadena no va por KP16M", D, np, r);
+            if (!usa && (D & 1) && D > 50 && hay_carriles) falla("D=%u, np=%d, resto %d: la cadena no va por KP16M", D, np, r);
             con += usa;
             total++;
         }
@@ -346,6 +369,7 @@ static void prueba_restos(void) {
 }
 
 int main(void) {
+    lista_nucleos();
     prueba_cadenas();
     prueba_rechazos();
     prueba_programas();
