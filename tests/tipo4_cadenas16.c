@@ -6,8 +6,8 @@
  *     de 1 a 200 rondas (solo lineales, solo cuadráticas, alternadas y mezcladas), sobre lotes de cualquier tamaño: el
  *     mismo entero que la cuenta directa con % y que el núcleo de 32 bits.
  *  3. Rechazos: divisor par, menor que 3, de más de 15 bits o que cambia, b1 distinto de 1, a2 mayor que 1, y^2 con c*y.
- *  4. Función: programas PostScript con esas cadenas, E1 frente al intérprete escalar, bit a bit; el resto, escrito
- *     con mod y como a - (a idiv K)*K.
+ *  4. Función: programas PostScript con esas cadenas, E1 frente al intérprete escalar, bit a bit; los sumandos, en
+ *     cualquier orden, y el resto, escrito con mod y como a - (a idiv K)*K.
  *  5. Ese resto suelto: a y K de los dos signos, con otros lectores del cociente, y lo que no se debe cambiar.
  * Uso: kripta_tipo4_cadenas16; sale con 0 si todo coincide. */
 #include "bp_ps.c"
@@ -252,7 +252,28 @@ static usados prueba_programa(const char *src, double lo, double hi) {
     return s;
 }
 
-/* Cadenas con el resto escrito de tres formas. */
+/* Dividendo de un paso, con x e y en la pila (y en la cima) y e valores más encima: los tres sumandos (y^2 o c*y, x y
+ * la clave) en cualquier orden, sumados de izquierda a derecha o de derecha a izquierda, y c a los dos lados. */
+static size_t dividendo(char *s, size_t cabe, const e1_paso *q) {
+    static const uint8_t ORDEN[6][3] = {{0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}};
+    const uint8_t *orden = ORDEN[azar() % 6];
+    const bool derecha = azar() & 1;
+    size_t t = 0;
+    int e = 0;
+    for (int i = 0; i < 3; i++) {
+        if (orden[i] == 1) t += (size_t)snprintf(s + t, cabe - t, " %d index", e + 1);
+        else if (orden[i] == 2) t += (size_t)snprintf(s + t, cabe - t, " %u", q->k2);
+        else if (q->a2) t += (size_t)snprintf(s + t, cabe - t, " %d index dup mul", e);
+        else if (azar() & 1) t += (size_t)snprintf(s + t, cabe - t, " %d index %u mul", e, q->a1);
+        else t += (size_t)snprintf(s + t, cabe - t, " %u %d index mul", q->a1, e + 1);
+        e++;
+        if (i > 0 && !derecha) { t += (size_t)snprintf(s + t, cabe - t, " add"); e--; }
+    }
+    if (derecha) t += (size_t)snprintf(s + t, cabe - t, " add add");
+    return t;
+}
+
+/* Cadenas con el dividendo en cualquier orden y el resto escrito de tres formas. */
 static void prueba_programas(void) {
     static const char *const RESTO[3] = {" %u mod", " dup %u idiv %u mul sub", " dup %u idiv %u exch mul sub"};
     static char src[MAX_RONDAS * 100 + 200];
@@ -261,13 +282,10 @@ static void prueba_programas(void) {
     for (uint32_t D = 3; D < 4200; D += (D < 60) ? 1 : 37) {
         const int np = entre(20, MAX_RONDAS), a = entre(1, 40), b = entre(1, 40);
         cadena(ps, np, D, entre(0, 1) ? MEZCLA : ALTERNA);
-        for (int i = 0; i < np; i++) if (!ps[i].a2 && ps[i].a1 < 2) ps[i].a1 = 2 % D;     /* con 0 y 1 la ronda es otra */
         for (int r = 0; r < 3; r++) {
             size_t t = (size_t)snprintf(src, sizeof(src), "{ cvi %d mul exch cvi %d mul exch", a, b);
             for (int i = 0; i < np; i++) {
-                t += (size_t)(ps[i].a2 ? snprintf(src + t, sizeof(src) - t, " dup dup mul")
-                                       : snprintf(src + t, sizeof(src) - t, " dup %u mul", ps[i].a1));
-                t += (size_t)snprintf(src + t, sizeof(src) - t, " %u add 2 index add", ps[i].k2);
+                t += dividendo(src + t, sizeof(src) - t, &ps[i]);
                 t += (size_t)(r ? snprintf(src + t, sizeof(src) - t, RESTO[r], D, D) : snprintf(src + t, sizeof(src) - t, RESTO[r], D));
                 t += (size_t)snprintf(src + t, sizeof(src) - t, " 3 -1 roll pop");
             }
