@@ -2813,6 +2813,9 @@ void bp_close(bp_doc *doc) {
     free(doc->tree_idx.res_pages);
     free(doc->tree_idx.res_objs);
     free(doc->tree_idx.res_node_objs);
+    free(doc->tree_idx.crop_pages);
+    free(doc->tree_idx.crop_ind);
+    free(doc->tree_idx.crop_rects);
 
     for (int i = 0; i < doc->form_cache_len; i++) {
         free(doc->form_cache[i].rgba);
@@ -2876,11 +2879,25 @@ typedef struct pt_worker_out {
 
     res_rec *ress;
     int res_len, res_cap;
+
+    int32_t *crops; /* nodos /Pages con /CropBox */
+    int crop_len, crop_cap;
 #ifdef KRIPTA_K3
     bool k3_reject;
     int k3_starts;
 #endif
 } pt_worker_out;
+
+static void pt_apuntar_crop(pt_worker_out *w, int32_t obj) {
+    if (w->crop_len == w->crop_cap) {
+        const int cap = w->crop_cap ? w->crop_cap * 2 : 64;
+        int32_t *p = (int32_t *)realloc(w->crops, (size_t)cap * sizeof(*p));
+        if (!p) return;
+        w->crops = p;
+        w->crop_cap = cap;
+    }
+    w->crops[w->crop_len++] = obj;
+}
 
 #define PT_F_INLINE2 (1ULL << 63)
 #define PT_F_POOL    (1ULL << 62)
@@ -3167,6 +3184,7 @@ static void scan_page_or_pages_dict(pt_scan_ctx *ctx, int tid, pt_worker_out *w,
     int k3_count = -1;
 #endif
     size_t mb_pos = 0, rot_pos = 0, res_pos = 0;
+    bool con_crop = false;
     char key_buf[64];
     char val_buf[64];
 
@@ -3315,6 +3333,11 @@ static void scan_page_or_pages_dict(pt_scan_ctx *ctx, int tid, pt_worker_out *w,
             size_t before = pos;
             scan_skip_val(buf, len, &pos);
             if (pos == before) pos++;
+        } else if (klen == 7 && memcmp(kptr, "CropBox", 7) == 0) {
+            con_crop = true;
+            size_t before = pos;
+            scan_skip_val(buf, len, &pos);
+            if (pos == before) pos++;
         } else if (klen == 6 && memcmp(kptr, "Rotate", 6) == 0) {
             rot_pos = pos;
             size_t before = pos;
@@ -3337,6 +3360,7 @@ static void scan_page_or_pages_dict(pt_scan_ctx *ctx, int tid, pt_worker_out *w,
     }
 
     if (kind == 1) {
+        if (con_crop) pt_apuntar_crop(w, obj_num);
         bool has_mb = false;
         double mb[4] = {0, 0, 0, 0};
         if (mb_pos > 0 && mb_pos < len && buf[mb_pos] == '[') {
@@ -4087,6 +4111,83 @@ typedef struct res_stack_entry {
     int node_obj;
 } res_stack_entry;
 
+typedef struct crop_marco {
+    int32_t nodo, hijo;
+    int ind; /* el /CropBox que heredan los hijos, o -1 */
+} crop_marco;
+
+/* Índice de los /CropBox heredados, con los nodos /Pages que apuntaron los lectores. Son raros: si no hay ninguno, no
+ * cuesta nada; si los hay, recorre el árbol ya leído, en el mismo orden en que se numeraron las páginas. */
+static void pt_indice_crop(pt_scan_ctx *ctx, bp_page_tree_index *idx) {
+    bp_doc *doc = ctx->doc;
+    int n = 0, cap = 0;
+    for (int t = 0; t < ctx->num_workers; t++) cap += ctx->workers[t].crop_len;
+    if (cap == 0) return;
+    mb_rec *crops = (mb_rec *)malloc((size_t)cap * sizeof(*crops));
+    int marcos_cap = 256, sp = 0, cambios_cap = 0, pag = 0, visitas = 0;
+    crop_marco *pila = (crop_marco *)malloc((size_t)marcos_cap * sizeof(*pila));
+    if (!crops || !pila) goto fin;
+    for (int t = 0; t < ctx->num_workers; t++) {
+        for (int i = 0; i < ctx->workers[t].crop_len; i++) {
+            bp_arena tmp;
+            bp_arena_init(&tmp, 4096);
+            const int32_t obj = ctx->workers[t].crops[i];
+            bp_val *d = bp_load_obj(doc, &tmp, obj);
+            if (d && d->type == BP_VAL_DICT && bp_read_rect(doc, &tmp, bp_dict_get(d, "CropBox"), crops[n].rect))
+                crops[n++].obj_num = obj;
+            bp_arena_free(&tmp);
+        }
+    }
+    if (n == 0) goto fin;
+    qsort(crops, (size_t)n, sizeof(*crops), cmp_mb_rec);
+    idx->crop_rects = (double (*)[4])malloc((size_t)n * sizeof(*idx->crop_rects));
+    if (!idx->crop_rects) goto fin;
+    for (int i = 0; i < n; i++) memcpy(idx->crop_rects[i], crops[i].rect, sizeof(crops[i].rect));
+
+    const mb_rec *raiz = find_mb_rec(crops, n, doc->pages_root_obj_num);
+    pila[sp++] = (crop_marco){doc->pages_root_obj_num, 0, raiz ? (int)(raiz - crops) : -1};
+    int ultimo = -1;
+    while (sp > 0 && pag < idx->count) {
+        crop_marco *f = &pila[sp - 1];
+        const uint64_t nodo = ctx->nodes[f->nodo];
+        if (f->hijo >= pt_node_klen(nodo)) { sp--; continue; }
+        const int32_t h = pt_node_kid(ctx, nodo, f->hijo++);
+        if (h <= 0 || h >= doc->xref_cap) continue;
+        const uint8_t tipo = pt_node_kind(ctx->nodes[h]);
+        const int ind = f->ind;
+        if (tipo == 2) {
+            if (ind != ultimo) {
+                if (idx->crop_count == cambios_cap) {
+                    cambios_cap = cambios_cap ? cambios_cap * 2 : 64;
+                    int *p = (int *)realloc(idx->crop_pages, (size_t)cambios_cap * sizeof(int));
+                    if (p) idx->crop_pages = p;
+                    int *q = (int *)realloc(idx->crop_ind, (size_t)cambios_cap * sizeof(int));
+                    if (q) idx->crop_ind = q;
+                    if (!p || !q) goto fin;
+                }
+                idx->crop_pages[idx->crop_count] = pag;
+                idx->crop_ind[idx->crop_count++] = ind;
+                ultimo = ind;
+            }
+            pag++;
+        } else if (tipo == 1) {
+            if (++visitas > doc->xref_cap) break;
+            const mb_rec *c = find_mb_rec(crops, n, h);
+            if (f->hijo >= pt_node_klen(nodo)) sp--; /* el último hijo no necesita volver: las cadenas no apilan */
+            if (sp == marcos_cap) {
+                crop_marco *p = (crop_marco *)realloc(pila, (size_t)marcos_cap * 2 * sizeof(*pila));
+                if (!p) goto fin;
+                pila = p;
+                marcos_cap *= 2;
+            }
+            pila[sp++] = (crop_marco){h, 0, c ? (int)(c - crops) : ind};
+        }
+    }
+fin:
+    free(crops);
+    free(pila);
+}
+
 static void record_mb_override(bp_page_tree_index *idx, int *cap, int page_idx, const double r[4]) {
     if (idx->mb_count > 0 && idx->mb_pages[idx->mb_count - 1] == page_idx) {
         memcpy(idx->mb_rects[idx->mb_count - 1], r, 4 * sizeof(double));
@@ -4239,6 +4340,7 @@ static bool resolve_unscanned_tree_node(bp_doc *doc, pt_scan_ctx *ctx, int node,
         info->res_obj = (resv->type == BP_VAL_REF) ? resv->u.ref.num : -1;
         attr |= PT_ATTR_RES;
     }
+    if (bp_dict_get(nd, "CropBox")) pt_apuntar_crop(&ctx->workers[0], node);
 
     int32_t kcnt = 0;
     int32_t first2[2] = {0, 0};
@@ -4822,7 +4924,10 @@ static bool bp_build_page_tree_index(bp_doc *doc) {
 #ifdef KRIPTA_K3
 k3_complete:
 #endif
+    tidx.count = out_count;
+    pt_indice_crop(&ctx, &tidx);
     for (int t = 0; t < num_workers; t++) {
+        free(ctx.workers[t].crops);
         bp_vm_free(ctx.workers[t].kids_pool, (size_t)ctx.workers[t].kids_cap * sizeof(int32_t));
     }
     free(ctx.workers);
@@ -4836,7 +4941,6 @@ k3_complete:
     free(res_stack);
 
     tidx.page_objs = page_objs;
-    tidx.count = out_count;
     tidx.built = (out_count > 0);
     doc->tree_idx = tidx;
     return tidx.built;
@@ -4871,7 +4975,10 @@ static int resolve_page_from_index(bp_doc *doc, bp_arena *arena, int page_idx, b
     if (bp_read_rect(doc, arena, bp_dict_get(pdict, "CropBox"), out->crop_box)) {
         out->has_crop_box = true;
     } else {
-        out->has_crop_box = false;
+        int k = upper_bound_le(doc->tree_idx.crop_pages, doc->tree_idx.crop_count, page_idx);
+        out->has_crop_box = k >= 0 && doc->tree_idx.crop_ind[k] >= 0;
+        if (out->has_crop_box)
+            memcpy(out->crop_box, doc->tree_idx.crop_rects[doc->tree_idx.crop_ind[k]], sizeof(out->crop_box));
     }
 
     /* Rotate */
@@ -4912,6 +5019,8 @@ int bp_resolve_page(bp_doc *doc, bp_arena *arena, int page_idx, bp_page_resolved
 
     double inh_mb[4] = {0.0, 0.0, 612.0, 792.0};
     bool has_inh_mb = false;
+    double inh_crop[4] = {0.0, 0.0, 0.0, 0.0};
+    bool has_inh_crop = false;
     int inh_rot = 0;
     bp_val *inh_res = NULL;
 
@@ -4938,6 +5047,10 @@ int bp_resolve_page(bp_doc *doc, bp_arena *arena, int page_idx, bp_page_resolved
             memcpy(inh_mb, tmp_mb, sizeof(inh_mb));
             has_inh_mb = true;
         }
+        if (bp_read_rect(doc, arena, bp_dict_get(node, "CropBox"), tmp_mb)) {
+            memcpy(inh_crop, tmp_mb, sizeof(inh_crop));
+            has_inh_crop = true;
+        }
         bp_val *rv = bp_dict_get_resolved(doc, arena, node, "Rotate");
         if (rv) inh_rot = (int)bp_val_int(rv, 0);
         bp_val *resv = bp_dict_get_resolved(doc, arena, node, "Resources");
@@ -4956,7 +5069,8 @@ int bp_resolve_page(bp_doc *doc, bp_arena *arena, int page_idx, bp_page_resolved
                 out->media_box[0] = 0.0; out->media_box[1] = 0.0;
                 out->media_box[2] = 612.0; out->media_box[3] = 792.0;
             }
-            out->has_crop_box = bp_read_rect(doc, arena, bp_dict_get(node, "CropBox"), out->crop_box);
+            memcpy(out->crop_box, inh_crop, sizeof(inh_crop));
+            out->has_crop_box = has_inh_crop;
             out->user_unit = bp_val_num(bp_dict_get_resolved(doc, arena, node, "UserUnit"), 1.0);
             out->rotate = ((inh_rot % 360) + 360) % 360;
             return 0;
@@ -4990,6 +5104,10 @@ int bp_resolve_page(bp_doc *doc, bp_arena *arena, int page_idx, bp_page_resolved
                         memcpy(out->media_box, inh_mb, sizeof(inh_mb));
                     }
                     out->has_crop_box = bp_read_rect(doc, arena, bp_dict_get(kdict, "CropBox"), out->crop_box);
+                    if (!out->has_crop_box) {
+                        memcpy(out->crop_box, inh_crop, sizeof(inh_crop));
+                        out->has_crop_box = has_inh_crop;
+                    }
                     out->user_unit = bp_val_num(bp_dict_get_resolved(doc, arena, kdict, "UserUnit"), 1.0);
                     bp_val *prv = bp_dict_get_resolved(doc, arena, kdict, "Rotate");
                     int rot = prv ? (int)bp_val_int(prv, 0) : inh_rot;

@@ -329,6 +329,11 @@ typedef struct bp_page_tree_index {
     int *res_objs;             /* -1 if inline dict on pages node (use res_node_objs) */
     int *res_node_objs;
     int res_count;
+    /* /CropBox heredado: desde la página crop_pages[k], el de crop_rects[crop_ind[k]], o ninguno si crop_ind[k] < 0 */
+    int *crop_pages;
+    int *crop_ind;
+    double (*crop_rects)[4];
+    int crop_count;
 } bp_page_tree_index;
 
 /* Resolved page handle */
