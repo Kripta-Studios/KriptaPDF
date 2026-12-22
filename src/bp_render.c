@@ -6599,11 +6599,13 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
         }
 #endif
         if (ctx->puntos.abierta) {
-            /* Texto y polígonos diminutos pintan; una secuencia cruda decide operador a operador. */
-            if (cmd->kind == BP_PBIN_TEXT_BLOCK || cmd->kind == BP_PBIN_POLY_FILL) {
+            /* El texto pinta; un polígono diminuto es un f con su trayecto; una secuencia cruda decide operador a
+             * operador. */
+            if (cmd->kind == BP_PBIN_TEXT_BLOCK) {
                 bp_puntos_cerrar(&ctx->puntos);
             } else if (cmd->kind != BP_PBIN_RAW_SEQ) {
-                bp_puntos_antes_op(&ctx->puntos, cmd->op_code, &ctx->rbatch, bp_pbin_sin_trayecto(ctx),
+                bp_puntos_antes_op(&ctx->puntos, cmd->op_code, &ctx->rbatch,
+                                   cmd->kind != BP_PBIN_POLY_FILL && bp_pbin_sin_trayecto(ctx),
                                    &ctx->gs_stack[ctx->gs_top], ctx->gs_top);
             }
         }
