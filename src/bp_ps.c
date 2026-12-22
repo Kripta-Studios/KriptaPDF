@@ -521,6 +521,39 @@ static uint64_t of1_ps_hash(const uint8_t *p, size_t n, int depth) {
 #include "kripta_q1_ps.inc"
 #endif
 
+/* Formas equivalentes de if/ifelse, al leer (las ven todas las rutas): «true {A} if» y «true {A} {B} ifelse» son
+ * A; «false {A} if» no es nada; «false {A} {B} ifelse» es B; «{A} {} ifelse» es «{A} if»; «{} if» es «pop». Los
+ * items de A o B se copian (no se escriben). El número de items no pasa del de símbolos del texto. */
+static bool ps_peep_if(ps_ast_scratch *scr, int base) {
+    ps_ast_node *t = scr->items + scr->len;
+    int n = scr->len - base;
+    if (n < 2 || t[-1].kind != PS_AST_OP || (t[-1].u.op != PS_OP_IF && t[-1].u.op != PS_OP_IFELSE)) return true;
+    bool ie = (t[-1].u.op == PS_OP_IFELSE);
+    int np = ie ? 2 : 1;
+    if (n < np + 1 || t[-2].kind != PS_AST_PROC || (ie && t[-3].kind != PS_AST_PROC)) return true;
+    if (n >= np + 2 && t[-np - 2].kind == PS_AST_BOOL) {
+        const ps_ast_node *p = &t[-np - 1];
+        bool vale = t[-np - 2].u.bval != 0;
+        if (!vale) p = ie ? &t[-2] : NULL;
+        scr->len -= np + 2;
+        if (!p) return true;
+        ps_ast_node q = *p;
+        for (int i = 0; i < q.u.proc.len; i++)
+            if (!ps_scr_push(scr, q.u.proc.items[i]) || !ps_peep_if(scr, base)) return false;
+        return true;
+    }
+    if (ie && t[-2].u.proc.len == 0) {
+        scr->len--;
+        t[-2] = (ps_ast_node){PS_AST_OP, {.op = PS_OP_IF}};
+        return ps_peep_if(scr, base);
+    }
+    if (!ie && t[-2].u.proc.len == 0) {
+        scr->len--;
+        t[-2] = (ps_ast_node){PS_AST_OP, {.op = PS_OP_POP}};
+    }
+    return true;
+}
+
 static bool ps_parse_proc(const uint8_t *src, size_t len, size_t *pos, ps_ast_node *out_proc,
                           ps_ast_arena *arena, ps_ast_scratch *scr, int depth) {
     if (depth > 64) return false;
@@ -638,7 +671,7 @@ static bool ps_parse_proc(const uint8_t *src, size_t len, size_t *pos, ps_ast_no
             scr->len = base;
             return false;
         }
-        if (!ps_scr_push(scr, item)) {
+        if (!ps_scr_push(scr, item) || !ps_peep_if(scr, base)) {
             scr->len = base;
             return false;
         }
@@ -2311,13 +2344,6 @@ static bool normalize_proc_items(const ps_ast_node *src, int src_len, ps_ast_nod
                 /* {} { body } ifelse -> not { body } if */
                 arr[len++] = (ps_ast_node){PS_AST_OP, {.op = PS_OP_NOT}};
                 arr[len++] = src[i + 1];
-                arr[len++] = (ps_ast_node){PS_AST_OP, {.op = PS_OP_IF}};
-                i += 2;
-                continue;
-            }
-            if (src[i + 1].u.proc.len == 0) {
-                /* { body } {} ifelse -> { body } if */
-                arr[len++] = src[i];
                 arr[len++] = (ps_ast_node){PS_AST_OP, {.op = PS_OP_IF}};
                 i += 2;
                 continue;
