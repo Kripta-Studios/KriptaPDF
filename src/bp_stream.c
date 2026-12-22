@@ -38,10 +38,6 @@ typedef z_stream bp_zstream;
 #include <libdeflate.h> /* OF1_LD: FlateDecode de una pasada */
 #endif
 
-static ssize_t bp_pread_exact(int fd, uint8_t *dst, size_t want, size_t off) {
-    return (ssize_t)bp_pread_fd(fd, dst, want, (uint64_t)off);
-}
-
 /* ==================== Flate Decompression ==================== */
 
 static int bp_flate_run(const uint8_t *src, size_t src_len, int window_bits,
@@ -234,8 +230,8 @@ int64_t bp_doc_read_bytes(bp_doc *doc, uint8_t *dst, size_t want, size_t off) {
     if (want > avail) want = avail;
     if (want == 0) return 0;
     if (doc->owns_mmap && doc->fd >= 0) {
-        ssize_t r = bp_pread_exact(doc->fd, dst, want, off);
-        return (r < 0) ? -1 : (int64_t)r;
+        int64_t r = bp_pread_fd(doc->fd, dst, want, off);
+        return r < 0 ? -1 : r;
     }
     memcpy(dst, doc->data + off, want);
     return (int64_t)want;
@@ -284,7 +280,7 @@ int64_t bp_flate_stream_read(bp_flate_stream *fs, uint8_t *dst, size_t dst_cap, 
             size_t rem = fs->len - fs->in_pos;
             if (fs->use_pread) {
                 size_t chunk = rem > BP_FLATE_IN_CHUNK ? BP_FLATE_IN_CHUNK : rem;
-                ssize_t r = bp_pread_exact(fs->doc->fd, fs->in_buf, chunk, fs->off + fs->in_pos);
+                int64_t r = bp_pread_fd(fs->doc->fd, fs->in_buf, chunk, fs->off + fs->in_pos);
                 if (r <= 0) {
                     fs->eof = true;
                     break;
@@ -875,7 +871,7 @@ uint8_t *bp_decode_stream(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, s
         memcpy(cur, mem, len);
     } else if (len > 0) {
         if (doc->owns_mmap && doc->fd >= 0 && len > 1024u * 1024u) {
-            if (bp_pread_exact(doc->fd, cur, len, off) != (ssize_t)len) {
+            if (bp_pread_fd(doc->fd, cur, len, off) != (int64_t)len) {
                 free(cur);
                 return NULL;
             }
@@ -1306,7 +1302,7 @@ static void *bp_reader_thread(void *arg) {
         pthread_mutex_unlock(&r->mu);
 
         size_t want = rem > BP_READ_BUF_SZ ? BP_READ_BUF_SZ : rem;
-        ssize_t got = bp_pread_exact(r->fd, r->bufs[idx], want, cur_off);
+        int64_t got = bp_pread_fd(r->fd, r->bufs[idx], want, cur_off);
         if (got <= 0) {
             pthread_mutex_lock(&r->mu);
             r->error = (got < 0) ? -1 : 0;
@@ -1495,7 +1491,7 @@ static void bp_pin_fill(bp_producer_input *pin, bp_zstream *zs) {
     if (pin->use_pread) {
         size_t rem = pin->total_len - pin->pos;
         size_t want = rem > pin->sync_cap ? pin->sync_cap : rem;
-        ssize_t got = bp_pread_exact(pin->fd, pin->sync_buf, want, pin->file_off + pin->pos);
+        int64_t got = bp_pread_fd(pin->fd, pin->sync_buf, want, pin->file_off + pin->pos);
         if (got < 0) {
             pin->err = -1;
             pin->eof = true;
@@ -1572,7 +1568,7 @@ static void *bp_stream_producer_thread(void *arg) {
                 return NULL;
             }
             if (p->use_pread) {
-                if (bp_pread_exact(p->fd, slot->data, need, p->file_off + pos) != (ssize_t)need) {
+                if (bp_pread_fd(p->fd, slot->data, need, p->file_off + pos) != (int64_t)need) {
                     bp_ring_finish_producer(ring, -1);
                     return NULL;
                 }
