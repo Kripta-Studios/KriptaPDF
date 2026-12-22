@@ -159,7 +159,7 @@ struct bp_c1_lote {
     c1_tanda *a;       /* fase A de esta tanda detrás de las tareas de fn (NULL: ninguna) */
     int na, trozo_a;
     atomic_int sig_a;
-    int nb, bh;        /* franjas */
+    int b0, nb, bh;    /* franjas [b0, b0 + nb): con las filas preparadas, las que tocan la caja; fuera, todo es 0 */
     int xk0, xk1;      /* operaciones [xk0, xk1) de la tanda que ejecutan las franjas */
     long long seq_cierre; /* materialización al cerrar las filas */
     int caja[4];       /* con las filas sin preparar, todo píxel vivo de la máscara está en [x0, x1) x [y0, y1) */
@@ -1470,6 +1470,7 @@ static bool c1_ruta_caja(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int lo, int h
 }
 
 static void c1_tarea_franja(bp_c1_lote *l, int part, int bi) {
+    bi += l->b0;
     int b0 = bi * l->bh;
     int b1 = b0 + l->bh;
     if (b1 > l->h) b1 = l->h;
@@ -1553,7 +1554,7 @@ BP_X86_VERSION(void, c1_tarea_franja, (bp_c1_lote *l, int part, int k), (l, part
 
 static void c1_tarea_cerrar(bp_c1_lote *l, int part, int bi) {
     (void)part;
-    int b0 = bi * l->bh;
+    int b0 = (l->b0 + bi) * l->bh;
     int b1 = b0 + l->bh;
     if (b1 > l->h) b1 = l->h;
     for (int y = b0; y < b1; y++) c1_cerrar_fila(l, y, l->seq_cierre);
@@ -1571,7 +1572,8 @@ static void c1_ruta_de(const c1_tanda *t, const c1_op *o, bp_path *p) {
 
 /* Caja de lo vivo con las filas cerradas: fuera del vano de cada fila la máscara es 0. */
 static void c1_caja_filas(bp_c1_lote *l) {
-    int y0 = 0, y1 = l->h;
+    int y0 = l->b0 * l->bh, y1 = (l->b0 + l->nb) * l->bh;
+    if (y1 > l->h) y1 = l->h;
     while (y0 < y1 && l->F[y0].lx0 >= l->F[y0].lx1) y0++;
     while (y1 > y0 && l->F[y1 - 1].lx0 >= l->F[y1 - 1].lx1) y1--;
     int x0, x1;
@@ -1719,6 +1721,8 @@ static void c1_tarea_aristas(bp_c1_lote *l, int part, int k) {
  * crear los hilos cuesta más que ejecutar en serie un lote de pocas operaciones, pero cada apertura y cada cierre
  * recorren la página entera). */
 #define C1_MIN_GRUPO 32
+/* Al vaciar el lote, cerrar las filas de tan pocas franjas cuesta menos que despertar al grupo. */
+#define C1_FRANJAS_SERIE 4
 static void c1_preparar_grupo(bp_c1_lote *l, bool crear) {
     if (!l->grupo_ok && crear && l->nt >= 2) {
         l->np = l->nt > C1_MAX_PART ? C1_MAX_PART : l->nt;
@@ -1786,6 +1790,10 @@ static void c1_ejecutar_x(bp_c1_lote *l, bool grupo) {
         if (k1 > k0) {
             l->xk0 = k0;
             l->xk1 = k1;
+            if (!l->filas_listas) {
+                l->b0 = l->caja[1] / l->bh;
+                l->nb = (l->caja[3] - 1) / l->bh + 1 - l->b0;
+            }
             c1_tanda *y = grupo ? c1_siguiente(l) : NULL;
             c1_correr(l, BP_X86_FN(c1_tarea_franja), l->nb, y, grupo);
             if (y) y->aristas = true;
@@ -1847,8 +1855,28 @@ static void c1_tanda_tomar(bp_c1_lote *l, c1_tanda *t) {
     l->arena_len = 0;
 }
 
+/* ¿Cuesta menos ejecutar la tanda guardada en el hilo que llama que repartirla? Pocas operaciones sobre pocos píxeles
+ * vivos, sin nada en ejecución ni en espera (si no, el estado del lote es del coordinador). */
+#define C1_PX_SERIE 16384
+static bool c1_en_serie(bp_c1_lote *l) {
+    if (l->nops >= C1_MIN_GRUPO) return false;
+    if (l->coord_ok) {
+        pthread_mutex_lock(&l->mu);
+        bool ocupado = l->trabajo || l->hay_y;
+        pthread_mutex_unlock(&l->mu);
+        if (ocupado) return false;
+    }
+    return !l->filas_listas && (int64_t)(l->caja[2] - l->caja[0]) * (l->caja[3] - l->caja[1]) <= C1_PX_SERIE;
+}
+
 static void c1_ejecutar(bp_c1_lote *l) {
     if (l->nops == 0) return;
+    if (c1_en_serie(l)) {
+        c1_preparar_grupo(l, false);
+        c1_tanda_tomar(l, &l->x);
+        c1_ejecutar_x(l, false);
+        return;
+    }
     l->hechas += l->nops;
     if (!l->coord_ok) c1_preparar_grupo(l, l->nops >= C1_MIN_GRUPO || l->hechas >= C1_MIN_GRUPO);
     bool grupo = l->grupo_ok;
@@ -1931,6 +1959,7 @@ bool bp_c1_abrir(bp_c1_lote *l, const void *dueno, uint8_t *mask, const int caja
         l->bandas_cap = nb;
     }
     l->bh = KRIPTA_C1_FILAS;
+    l->b0 = 0;
     l->nb = nb;
     l->dueno = dueno;
     l->mask = mask;
@@ -2062,7 +2091,7 @@ void bp_c1_vaciar(bp_c1_lote *l) {
     if (l->filas_listas) {
         c1_preparar_grupo(l, false);
         l->seq_cierre = l->seq + 1;
-        c1_correr(l, BP_X86_FN(c1_tarea_cerrar), l->nb, NULL, l->grupo_ok);
+        c1_correr(l, BP_X86_FN(c1_tarea_cerrar), l->nb, NULL, l->grupo_ok && l->nb > C1_FRANJAS_SERIE);
     }
     l->activo = false;
     l->filas_listas = false;
