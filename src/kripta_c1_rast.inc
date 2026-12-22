@@ -1547,10 +1547,11 @@ static void c1_tarea_franja(bp_c1_lote *l, int part, int bi) {
             }
             continue;
         }
-        if (o->tipo == C1_RECTS ? (o->y1 <= lo || o->y0 >= hi) : (o->vacio || o->y1 <= lo || o->y0 >= hi)) continue;
+        bool toda = br->clase == C1_BR_PAGINA;
+        if (!toda && (o->vacio || o->y1 <= lo || o->y0 >= hi)) continue;
         const float *R = (const float *)(l->x.arena + o->o_rect);
         /* Un rectángulo que cubre las filas [lo, hi) enteras cubre su caja viva: no hace falta calcularla. */
-        bool toda = o->tipo == C1_RECTS && c1_rects_cubren(l, o, R, lo, hi, 0, l->w);
+        toda = toda || (o->tipo == C1_RECTS && c1_rects_cubren(l, o, R, lo, hi, 0, l->w));
         if (!toda && (o->tipo != C1_RECTS || o->rect_opaco)) {
             if (!caja) {
                 c1_caja(l, lo, hi, &bx0, &bx1);
@@ -1699,6 +1700,7 @@ static bool c1_cadenas(bp_edge *e, int n, int *nu) {
 /* Fase A: aristas de K0 (build_clipped_edges, como bp_rast_clip_path y como la ruta estándar de
  * bp_rast_fill_path con una sola banda) y filas de los rectángulos. */
 static void c1_tarea_aristas(bp_c1_lote *l, int part, int k) {
+    (void)part;
     c1_op *o = &l->a->ops[k];
     c1_breve *br = &l->a->br[k];
     br->clase = C1_BR_OTRA;
@@ -1734,6 +1736,10 @@ static void c1_tarea_aristas(bp_c1_lote *l, int part, int k) {
     }
     bp_path p;
     c1_ruta_de(l->a, o, &p);
+    if (o->tipo == C1_RUTA && c1_ruta_pagina(l, o, &p)) {
+        br->clase = C1_BR_PAGINA; /* no se le hacen aristas */
+        return;
+    }
     if (o->tipo == C1_RECORTE) o->un_tramo = c1_un_tramo(&p, o->ctm);
     int ne = 0, y0 = 0, y1 = 0;
     int *left_w = NULL;
@@ -1756,8 +1762,6 @@ static void c1_tarea_aristas(bp_c1_lote *l, int part, int k) {
     o->ne = ne;
     o->y0 = y0;
     o->y1 = y1;
-    /* 256: lo que c1_ejecutar_x reserva a cada participante antes de la fase A. */
-    if (!recorte && ne < 256 && c1_ruta_caja(l, &l->tmp[part], o, 0, l->h, 0, l->w)) br->clase = C1_BR_PAGINA;
 }
 
 /* crear: si aún no hay grupo, se crea (solo con trabajo suficiente, en esta tanda o en todas las aperturas del lote:
