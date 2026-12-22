@@ -6,9 +6,6 @@
  * Studios, 2026-12-18. Solapa la descompresion PF de la malla tipo 5 con el
  * rasterizado via cola acotada en los slots existentes de ring_mem (ver
  * kripta_k36.inc). Sin la macro el codigo es el de K31. */
-#if defined(KRIPTA_K36) && !defined(KRIPTA_K31)
-#error "KRIPTA_K36 requiere KRIPTA_K31 (es la configuracion medida)"
-#endif
 #include "bp_internal.h"
 #if defined(KRIPTA_P6)
 #include "kripta_p.h" /* P6 */
@@ -2034,7 +2031,7 @@ static void bp_sh5_bin_rows_range(bp_sh5_pool *pool, const bp_sh5_ctx *ctx, int 
 
 #ifdef KRIPTA_G2_FUSION
 static void bp_g2_fus_fase(bp_sh5_pool *pool, const bp_sh5_ctx *ctx, int tid);
-#endif /* KRIPTA_G2_FUSION */
+#endif
 static void bp_sh5_run_worker_phase(bp_sh5_pool *pool, const bp_sh5_ctx *ctx, int tid) {
 #ifdef KRIPTA_G2_FUSION
     if (pool->phase >= 3) { /* G2_FUSION: costuras (3) y volcado (4) */
@@ -2345,30 +2342,22 @@ typedef struct bp_sh5_pf_ctx {
 #ifdef KRIPTA_K31
     bool k31_on;            /* true solo si pfo.work_steal se activo con K31 */
     bp_k31_set k31;
-#endif
-#ifdef KRIPTA_K36
     struct bp_k36_q *k36;   /* != NULL: los flush ceden a la cola (solape) */
-#endif
-#ifdef KRIPTA_G2_FUSION
     struct bp_g2_fus *g2;   /* G2_FUSION: != NULL, on_chunk/on_wave pintan (kripta_g2_fusion.inc) */
-#endif /* KRIPTA_G2_FUSION */
+#endif
 } bp_sh5_pf_ctx;
 
-#ifdef KRIPTA_K36
+#ifdef KRIPTA_K31 /* el perfil activa K31, K36 y G2_FUSION a la vez */
 #include "kripta_k36.inc"
+#include "kripta_g2_fusion.inc"
 #endif
 
-#ifdef KRIPTA_G2_FUSION
-#include "kripta_g2_fusion.inc"
-#endif /* KRIPTA_G2_FUSION */
 static int bp_sh5_pf_on_chunk(int tid, uint64_t global_off,
                               const uint8_t *data, size_t len, void *vctx) {
     (void)global_off;
     bp_sh5_pf_ctx *pc = (bp_sh5_pf_ctx *)vctx;
-#ifdef KRIPTA_G2_FUSION
-    if (pc->g2) return bp_g2_fus_chunk(tid, global_off, data, len, pc);
-#endif /* KRIPTA_G2_FUSION */
 #ifdef KRIPTA_K31
+    if (pc->g2) return bp_g2_fus_chunk(tid, global_off, data, len, pc);
     if (pc->k31_on) return bp_k31_put(&pc->k31, global_off, data, len);
 #endif
     if (tid < 0 || tid >= 32) return -1;
@@ -2444,10 +2433,8 @@ static int bp_sh5_k31_on_wave(uint64_t total_out_so_far, bp_sh5_pf_ctx *pc) {
 #endif /* KRIPTA_K31 */
 
 static int bp_sh5_pf_on_wave(uint64_t total_out_so_far, void *vctx) {
-#ifdef KRIPTA_G2_FUSION
-    if (((bp_sh5_pf_ctx *)vctx)->g2) return bp_g2_fus_wave(total_out_so_far, (bp_sh5_pf_ctx *)vctx);
-#endif /* KRIPTA_G2_FUSION */
 #ifdef KRIPTA_K31
+    if (((bp_sh5_pf_ctx *)vctx)->g2) return bp_g2_fus_wave(total_out_so_far, (bp_sh5_pf_ctx *)vctx);
     if (((bp_sh5_pf_ctx *)vctx)->k31_on) {
         return bp_sh5_k31_on_wave(total_out_so_far, (bp_sh5_pf_ctx *)vctx);
     }
@@ -2720,17 +2707,13 @@ static int bp_render_shading_type5_impl(bp_doc *doc, bp_arena *arena, const bp_v
                     bp_k31_init(&pc.k31);
                     pc.k31_on = true;
                     pfo.work_steal = true;
-#endif
 
                     uint64_t pf_tot = 0;
-#ifdef KRIPTA_G2_FUSION
                     /* G2_FUSION: si arranca, los tramos se pintan en on_chunk/on_wave y K36 no se usa. */
                     bp_g2_fus g2fus;
                     ctx.g4_veto = bp_dict_get_resolved(doc, arena, dict, "BBox") != NULL ||
                                   bp_dict_get_resolved(doc, arena, dict, "Background") != NULL;
                     if (bp_g2_fus_abrir(&g2fus, &pool, &ctx, n_bg_total, nt, row_bytes)) pc.g2 = &g2fus;
-#endif /* KRIPTA_G2_FUSION */
-#ifdef KRIPTA_K36
                     /* Consumidor = coordinador del pool raster (tid 0); este
                      * hilo queda como productor (on_wave). Si no se puede
                      * crear, pc.k36 queda NULL y todo sigue sincrono (K31). */
@@ -2740,8 +2723,7 @@ static int bp_render_shading_type5_impl(bp_doc *doc, bp_arena *arena, const bp_v
                                      &pool, &ctx, n_bg_total, nt)) {
                         pc.k36 = &k36q;
                     }
-#endif
-#ifdef KRIPTA_K31
+
                     int k31_rc = bp_par_flate_run(&pfo, &pf_tot);
                     if (pc.g2) { /* drena las costuras y, si rc == 0, vuelca el búfer a la superficie */
                         k31_rc = bp_g2_fus_cerrar(pc.g2, k31_rc);
@@ -2763,6 +2745,7 @@ static int bp_render_shading_type5_impl(bp_doc *doc, bp_arena *arena, const bp_v
                         pc.k36 = NULL;
                     }
 #else
+                    uint64_t pf_tot = 0;
                     if (bp_par_flate_run(&pfo, &pf_tot) == 0) {
                         if (pc.stage_got >= row_bytes) bp_sh5_pf_flush_stage(&pc);
                         done_pf = true;

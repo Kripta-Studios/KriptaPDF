@@ -46,9 +46,6 @@
  * (kripta_g4_oclu.inc). Misma salida bit a bit. Sin la macro, este fichero es el de G3. */
 #ifndef KRIPTA_G2_FUSION_INC
 #define KRIPTA_G2_FUSION_INC
-#if !defined(KRIPTA_G2_FIJO) || !defined(KRIPTA_K31)
-#error "KRIPTA_G2_FUSION requiere KRIPTA_G2_FIJO y KRIPTA_K31"
-#endif
 
 #define BP_G2_ORDEN_MAX ((1ull << 31) - 1ull) /* G3: 31 bits de orden y 33 de color (G2: 34 y 30) */
 #define BP_G2_BLQ 64 /* cuadrilateros por bloque del descarte por caja (G3) */
