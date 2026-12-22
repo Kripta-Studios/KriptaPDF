@@ -43,23 +43,15 @@
  * (ver kp_cadena), no constantes fijas: el resultado es el mismo entero. Si el divisor cabe en 15 bits, la cadena va en
  * carriles de 16 bits: KP16 (todas las rondas y^2 + x + k) o KP16M (mezcladas con c*y + x + k). */
 
-#if !defined(KRIPTA_F1)
-#error "KRIPTA_E1 va sobre KRIPTA_F1"
+#if !defined(KRIPTA_F1) || !defined(KRIPTA_KP_CADENA) || !defined(KRIPTA_OF1_SH1P)
+#error "KRIPTA_E1 va con KRIPTA_F1, KRIPTA_KP_CADENA y KRIPTA_OF1_SH1P"
 #endif
 
 #define E1_L 1024           /* puntos por lote como máximo */
-#if defined(KRIPTA_KP_CADENA)
-#define E1_CB 8             /* KP: relleno del lote a múltiplo de 8 (el núcleo perezoso va de 40 en 40) */
-#if !defined(KP_NV)
+#define E1_CB 8             /* los lotes se rellenan hasta un múltiplo de 8 puntos */
 #define KP_NV 13            /* vectores de 4 carriles (kret usa 10). En el M6, con 4 carriles escalares, 13 es el
                                mejor del barrido 10-14 del arnés: 5,27 us/punto frente a 6,24 con 10 (-16 %) */
-#endif
-#if !defined(KP_ESC)
-#define KP_ESC 4            /* carriles escalares (registros enteros) junto a los vectoriales: 0, 4 u 8 */
-#endif
-#if (KP_ESC % 4) != 0
-#error "KP_ESC tiene que ser múltiplo de 4"
-#endif
+#define KP_ESC 4            /* carriles escalares (registros enteros) junto a los vectoriales; múltiplo de 4 */
 #define KP_G (4 * KP_NV + KP_ESC)    /* carriles del núcleo perezoso por bloque */
 /* KP16: carriles de 16 bits para las cadenas cuyo módulo cabe en 15 bits (ver kp16_prueba y kp16_run). */
 #define KP16_NV 12          /* vectores de 8 carriles de 16 bits (el mejor de 10 a 14) */
@@ -71,11 +63,6 @@
 #include <arm_neon.h>
 #elif defined(__x86_64__)
 #include <immintrin.h>
-#endif
-#elif defined(__aarch64__)
-#define E1_CB 64            /* puntos de una cadena en registros */
-#else
-#define E1_CB 128
 #endif
 #define E1_MAX_NODES (1 << 23)
 #define E1_LCF 128          /* puntos por lote con regiones */
@@ -1931,10 +1918,8 @@ static void kp_cadena_run(const int32_t *E1_R r0, const int32_t *E1_R l0, int32_
 #if defined(__aarch64__)
         int32x4_t ax[KP_NV], by[KP_NV];
         for (int j = 0; j < KP_NV; j++) { ax[j] = vld1q_s32(a + j * 4); by[j] = vld1q_s32(b + j * 4); }
-#if KP_ESC > 0
         uint32_t sa[KP_ESC], sb[KP_ESC];
         for (int s = 0; s < KP_ESC; s++) { sa[s] = (uint32_t)a[4 * KP_NV + s]; sb[s] = (uint32_t)b[4 * KP_NV + s]; }
-#endif
         int32x4_t inv = vdupq_n_s32(inv0);
         int32x4_t mod = vdupq_n_s32((int32_t)Du);
         __asm__ volatile("" : "+w"(inv), "+w"(mod));
@@ -1951,7 +1936,6 @@ static void kp_cadena_run(const int32_t *E1_R r0, const int32_t *E1_R l0, int32_
             int32x4_t k2 = vdupq_laneq_s32(c2, 0), m2 = vdupq_laneq_s32(c2, 2);
             E1_DESENROLLA
             for (int j = 0; j < KP_NV; j++) { KP_RONDA(ax[j], by[j], c1, k1, m1); KP_RONDA(by[j], ax[j], c2, k2, m2); }
-#if KP_ESC > 0
             /* carriles escalares: la misma ronda perezosa en registros enteros (madd, mul, lsr, msub) */
             E1_DESENROLLA
             for (int s = 0; s < KP_ESC; s++) {
@@ -1959,7 +1943,6 @@ static void kp_cadena_run(const int32_t *E1_R r0, const int32_t *E1_R l0, int32_
                 KP_RONDA_ESC(sb[s], sa[s], &ps[i + 1]);
                 __asm__ volatile("" : "+r"(sa[s]), "+r"(sb[s]));
             }
-#endif
         }
         if (i < np) {
             int32x4_t c1 = vld1q_s32((const int32_t *)&ps[i].k2);
@@ -1968,21 +1951,17 @@ static void kp_cadena_run(const int32_t *E1_R r0, const int32_t *E1_R l0, int32_
                 KP_RONDA(ax[j], by[j], c1, k1, m1);
                 int32x4_t tmp = ax[j]; ax[j] = by[j]; by[j] = tmp;
             }
-#if KP_ESC > 0
             for (int s = 0; s < KP_ESC; s++) {
                 KP_RONDA_ESC(sa[s], sb[s], &ps[i]);
                 uint32_t tmp = sa[s]; sa[s] = sb[s]; sb[s] = tmp;
             }
-#endif
         }
 #undef KP_RONDA
 #undef KP_RONDA_ESC
-#if KP_ESC > 0
         for (int s = 0; s < KP_ESC; s++) {
             a[4 * KP_NV + s] = (int32_t)(sa[s] >= Du ? sa[s] - Du : sa[s]);
             b[4 * KP_NV + s] = (int32_t)(sb[s] >= Du ? sb[s] - Du : sb[s]);
         }
-#endif
         for (int j = 0; j < KP_NV; j++) {
             uint32x4_t x = vreinterpretq_u32_s32(ax[j]), y = vreinterpretq_u32_s32(by[j]);
             uint32x4_t m = vreinterpretq_u32_s32(mod);
@@ -2565,7 +2544,6 @@ static void kp16_qos_alta(void) {}
 /* ps_compile_bytes con E1: un solo análisis sintáctico; el programa de K0/F1 se compila igual. */
 /* directo: el programa es para KP3_DIRECTO y puede salir sin código plano (prog->f1_sin_plano). */
 static bp_ps_prog *e1_ps_compile_bytes(const uint8_t *src, size_t len, const bp_ps_func *fn, bool directo) {
-    (void)ps_compile_bytes;     /* lo sustituye esta función (analiza una vez para E1 y para F1/K0) */
     if (directo) {
         if (len >= KP16_GRANDE) kp16_qos_alta();
         bp_ps_prog *p = kp3_compilar_texto(src, len);
@@ -2725,19 +2703,12 @@ static bool render_sh1_rows_e1(const sh_type1_ctx *ctx, int y0, int y1) {
  * render_sh1_rows_e1: los grupos de 4 siguen alineados con el inicio de la fila y la cola de la fila
  * (w no múltiplo de 4) va por f1_sh1_push igual que allí. La memoria de trabajo (lote E1 y búferes)
  * sale de un pequeño fondo por ranura, tomada y devuelta con CAS, para no pedir memoria por trozo. */
-#if !defined(KRIPTA_OF1_SH1P)
-#error "el reparto en trozos de kripta_e1.inc requiere KRIPTA_OF1_SH1P"
-#endif
-#if defined(KP_G)
 #if defined(__x86_64__)
 #define KP_TROZO_OBJ 384    /* el lote entero de kp16m_run: con registros anchos pesa el salto de cada dos rondas */
 #else
 #define KP_TROZO_OBJ 200
 #endif
 #define KP_TROZO_PX (KP_GL * ((KP_TROZO_OBJ + KP_GL / 2) / KP_GL > 0 ? (KP_TROZO_OBJ + KP_GL / 2) / KP_GL : 1))  /* bloques enteros */
-#else
-#define KP_TROZO_PX 200
-#endif
 #define KP_RANURAS 64
 static void of1_sh1_trozo(void *arg, int k);
 

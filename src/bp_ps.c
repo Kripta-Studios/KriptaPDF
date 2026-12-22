@@ -2597,6 +2597,8 @@ static bool compile_proc_items(bp_ps_prog *prog, const ps_ast_node *raw_items, i
 #include "kripta_kp3_texto.inc"
 
 #endif
+
+#if !defined(KRIPTA_E1)   /* con E1 lo hace e1_ps_compile_bytes */
 static bp_ps_prog *ps_compile_bytes(const uint8_t *src, size_t len) {
     ps_ast_node root;
     ps_ast_arena arena = {0};
@@ -2608,15 +2610,6 @@ static bp_ps_prog *ps_compile_bytes(const uint8_t *src, size_t len) {
     }
     free(scr.items);
 
-#if defined(KRIPTA_F1)
-    {
-        bp_ps_prog *f1p = f1_compile(&root);
-        if (f1p) {
-            ps_ast_arena_free(&arena);
-            return f1p;
-        }
-    }
-#endif
     bp_ps_prog *prog = (bp_ps_prog *)calloc(1, sizeof(bp_ps_prog));
     if (!prog) {
         ps_ast_arena_free(&arena);
@@ -2632,6 +2625,7 @@ static bp_ps_prog *ps_compile_bytes(const uint8_t *src, size_t len) {
     ps_ast_arena_free(&arena);
     return prog;
 }
+#endif
 
 /* =========================================================================
  * Type 4 Runtime: Bytecode VM + Register-IR + Early Exit + Brent Detection
