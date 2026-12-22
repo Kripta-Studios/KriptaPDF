@@ -1,16 +1,13 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* G60/G61 (Kripta Studios, 2026-12-18): enganche de la tubería continua en la ruta de la
+/* G60 (Kripta Studios, 2026-12-18): enganche de la tubería continua en la ruta de la
  * imagen gigante de bp_stream.c. Obra derivada de Kret-PDF-Engine v0.1.0 (no0bie).
  * bp_stream.c lo incluye solo con KRIPTA_G60, justo antes de bp_render_giant_par_flate, que lo
  * llama en lugar de bp_par_flate_run cuando aplica (y si no, devuelve 1 sin haber tocado nada).
  *
- * G60: decodifica con kripta_g60_flujo.inc y suma por cajas en piezas de 8 KiB resueltas.
- * G61: igual, pero suma directamente los símbolos de 16 bits con la tabla de la ventana.
- * Las columnas y las filas se reparten entre las celdas con el mismo bp_reparto que bp_par_process_row y la
+ * Decodifica con kripta_g60_flujo.inc y suma por cajas con kripta_g60_caja.inc lo que va llegando. Las columnas y las filas se reparten entre las celdas con el mismo bp_reparto que bp_par_process_row y la
  * celda se compone con el mismo bp_composite_accum_row. */
 #ifndef BP_G60_MOTOR_INC
 #define BP_G60_MOTOR_INC
-
 
 #define G60_PREAD(fd, dst, n, off) bp_pread_fd((fd), (dst), (n), (off))
 #include "kripta_g60_flujo.inc"
@@ -113,7 +110,7 @@ static int bp_g60_intentar(bp_par_render_ctx *ctx, bp_doc *doc, size_t off, size
     rc = g60_flujo(&cfg, &total);
     if (rc == 0) {
         /* Un flujo válido más corto que la imagen deja filas de salida incompletas: se componen
-         * con lo recibido (K0 compone también las suyas, diferencia conocida). */
+         * con lo recibido. */
         (void)g60_caja_terminar(&caja, 1, (int64_t)(total / ctx->row_bytes));
         if (atomic_load(&caja.error)) rc = -1;
     } else if (rc < 0) {

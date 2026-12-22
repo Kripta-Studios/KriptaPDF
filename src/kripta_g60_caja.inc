@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* G60/G61 (Kripta Studios, 2026-12-18): suma por cajas sobre las piezas de la tubería G60.
+/* G60 (Kripta Studios, 2026-12-18): suma por cajas sobre las piezas de la tubería continua.
  * Obra derivada de Kret-PDF-Engine v0.1.0 (no0bie), AGPL-3.0-only. Solo con KRIPTA_G60.
  *
  * Idea (sumas privadas por hilo de la fila de salida en curso, volcado con contador de bytes
@@ -9,12 +9,13 @@
  * correspondencia fila -> fila de salida y el redondeo los decide el llamador (los de Kret).
  *
  * Cada columna y cada fila pesan 1 << bits y son de una celda (col, dyt) o se parten entre esa y la siguiente (sig:
- * lo que va a la siguiente; en las columnas, la siguiente en el orden de lectura). Se suman enteros sin signo de 64 bits: el resultado no depende del orden ni del reparto
- * en piezas. Al cerrar una fila de salida el peso de la celda es alto(dy) * ancho(celda).
+ * lo que va a la siguiente; en las columnas, la siguiente en el orden de lectura). Se suman enteros sin signo de 64
+ * bits: el resultado no depende del orden ni del reparto en piezas. Al cerrar una fila de salida el peso de la celda
+ * es alto(dy) * ancho(celda).
  *
- * Cada hilo tiene dos ranuras privadas de fila de salida. Se vuelcan al cambiar de fila, al acabar cada parte de la tubería y
- * al final. Al volcar se resta del contador de bytes pendientes de la fila; a cero, la fila
- * está completa y se compone (una sola vez) con el callback componer. */
+ * Cada hilo tiene dos ranuras privadas de fila de salida. Se vuelcan al cambiar de fila, al acabar cada parte de la
+ * tubería y al final. Al volcar se resta del contador de bytes pendientes de la fila; a cero, la fila está completa y
+ * se compone (una sola vez) con el callback componer. */
 #ifndef BP_G60_CAJA_INC
 #define BP_G60_CAJA_INC
 
@@ -155,7 +156,7 @@ static inline void g60_sumar_gris8(const uint8_t *p, size_t n, uint64_t *s) {
     s[0] += r;
 }
 
-/* G61: los mismos núcleos sobre símbolos de 16 bits sin resolver (tabla[s] = byte real;
+/* Los mismos núcleos sobre símbolos de 16 bits sin resolver (tabla[s] = byte real;
  * s < 256 es el propio byte). Los grupos sin marcadores se suman directamente. */
 static inline void g60_sumar_rgb16(const uint16_t *p, size_t n, uint64_t *s, const uint8_t *tabla) {
     uint64_t r = 0, g = 0, b = 0;
@@ -527,8 +528,8 @@ static int g60_caja_iniciar(g60_caja *c) {
 }
 
 /* Tras g60_flujo: vuelca lo que quede y, si el flujo acabó antes de tiempo, compone las filas
- * incompletas con lo recibido, `filas` filas enteras de la imagen (como K0 compone las filas de
- * salida con datos). Devuelve las filas que quedaron incompletas. */
+ * incompletas con lo recibido, `filas` filas enteras de la imagen. Devuelve las filas que quedaron
+ * incompletas. */
 static int g60_caja_terminar(g60_caja *c, int componer_incompletas, int64_t filas) {
     for (int t = 0; t < c->hilos; t++)
         if (c->priv[t].h) g60_caja_fin_parte(c, t);

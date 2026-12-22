@@ -1,7 +1,9 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* G60 (Kripta Studios, 2026-12-18): tubería Deflate continua para la imagen gigante.
- * Obra derivada de Kret-PDF-Engine v0.1.0 (no0bie), AGPL-3.0-only. Solo se compila con
- * KRIPTA_G60 (src/kripta_profile.h); sin la macro bp_stream.c no lo incluye.
+/* G60 (Kripta Studios, 2026-12-18): tubería Deflate continua. Decodifica un flujo zlib grande con varios hilos y
+ * lo entrega por partes, sin esperar a tenerlo entero.
+ * Obra derivada de Kret-PDF-Engine v0.1.0 (no0bie), AGPL-3.0-only. Solo con KRIPTA_G60 (src/kripta_profile.h).
+ * La usan la imagen gigante (kripta_g60_motor.inc), el XRef (kripta_i60_xref.inc) y el contenido de la página
+ * (kripta_ao_tub.inc).
  *
  * Procedencia. Adaptado de Quijote 2 v2.0.0 (github.com/DVerdeV/quijote@76eb41b, src/inflar.c e
  * inflar_nucleo.h; licencia MIT, Copyright (c) 2026 Damián Verde (DVerdeV); texto de la licencia en
@@ -18,29 +20,24 @@
  * Son de Kripta Studios la integración en el motor, la política de memoria (búferes que crecen,
  * recarga deslizante de la entrada, tope blando por parte) y la interfaz.
  *
- * G63 (Kripta Studios, 2026-12-18), sobre G61:
- *   G63_CAB   construcción rápida de las tablas de cada bloque (mismas tablas);
- *   G63_MAPA  resolución por piezas con consultas empaquetadas y suma en 8 bits;
- *   G63_NUCLEO (kripta_g60_nucleo.inc, KRIPTA_G63_NUCLEO) literales sin salto y copias cortas NEON.
- *
- * G64 (Kripta Studios, 2026-12-18), sobre G63:
- *   mismo resultado que K0/zlib con flujos hostiles o dañados, fuera del bucle interno:
- *     M1  el cosedor solo acepta una zona especulada con la ventana real completa
- *         (t->hist == G60_VENT); si no, cose él mismo y una distancia anterior al comienzo del
- *         flujo falla como en zlib («invalid distance too far back»);
- *     M2  una parte que acaba más allá de los 8 * len bits del flujo (ha leído el relleno de
- *         ceros) es un error y no se entrega, como el truncado de K0 (Z_BUF_ERROR).
+ * Flujos hostiles o dañados (el Adler-32 del final no se comprueba):
+ *   - El cosedor solo acepta una zona especulada con la ventana real completa (t->hist == G60_VENT);
+ *     si no, cose él mismo y una distancia anterior al comienzo del flujo falla como en zlib
+ *     («invalid distance too far back»).
+ *   - Una parte que acaba más allá de los 8 * len bits del flujo (ha leído el relleno de ceros) es
+ *     un error y no se entrega, como el flujo truncado de zlib (Z_BUF_ERROR).
  *
  * Interfaz (todo static; el incluidor define G60_PREAD(fd, dst, n, off) -> int64_t):
  *   int g60_flujo(const g60_cfg *cfg, uint64_t *total_out)
  *     0  flujo completo (o parada limpia en cfg->parar), -1 datos no válidos o callback != 0,
  *     1  no aplicable (cabecera zlib, tamaño): el llamador usa su ruta original; en ese caso
  *        no se ha llamado a ningún callback.
- *   mapa8 / mapa16 se llaman en paralelo, sin orden, desde cualquier hilo (hilo = 0..hilos-1)
- *   con partes consecutivas del flujo decodificado: (pos, datos, n). Los datos solo valen
- *   durante la llamada. Con hueco, lo que hay que resolver se escribe directamente donde diga: hueco(pos, &n) da sitio
- *   para los n bytes desde pos (puede bajar n; NULL para abandonar) y puesto(pos, n) avisa de que ya están. Con mapa16 != NULL la parte de 16 bits llega sin resolver junto con la
- *   tabla de 65536 entradas (0..255 identidad, 32768+k la ventana real); si no, resuelta. */
+ *   mapa8 se llama en paralelo, sin orden, desde cualquier hilo (hilo = 0..hilos-1) con trozos del
+ *   flujo decodificado: (pos, datos, n). Los marcadores llegan ya resueltos y los datos solo valen
+ *   durante la llamada. mapa16 no se llama.
+ *   Con hueco, los marcadores se resuelven directamente donde diga el llamador: hueco(pos, &n) da
+ *   sitio para los n bytes desde pos (puede bajar n; NULL para abandonar) y puesto(pos, n) avisa de
+ *   que ya están escritos. */
 #ifndef BP_G60_FLUJO_INC
 #define BP_G60_FLUJO_INC
 
@@ -268,21 +265,18 @@ static int g60_tabla(uint32_t *tab, const uint8_t *lens) {
     return 1;
 }
 
-/* G63_CAB (Kripta Studios, 2026-12-18): construcción rápida de las
- * mismas tablas. En Gigapíxel hay ~82 000 cabeceras dinámicas y cada una costaba 5 us en caliente
- * (~10 us de media en la tubería, ~14 % del núcleo). Cambios, sin cambiar ninguna entrada:
- *   - códigos cortos por longitudes crecientes con duplicación de la tabla (memcpy) en lugar de
- *     rellenar cada código a saltos; inversión de bits con RBIT;
- *   - tabla par recorrida por primer símbolo (bucles regulares, sin la consulta ni los saltos por
- *     entrada); subtablas, rechazos y orden de reserva de subtablas idénticos a g60_tabla.
- * Contenido comprobado entrada a entrada frente a g60_tabla / g60_construir_par (banco G63). */
+/* Tablas de literales y de distancias. Una imagen gigante trae decenas de miles de cabeceras dinámicas y construir
+ * sus tablas pesa en el total:
+ *   - los códigos cortos van por longitudes crecientes y la tabla se duplica (memcpy) en lugar de
+ *     rellenar cada código a saltos; los bits se invierten con RBIT;
+ *   - la tabla par se recorre por primer símbolo (bucles regulares, sin consulta ni saltos por entrada). */
 #if defined(__clang__)
 #define G63_INVERTIR(c, l) (__builtin_bitreverse32((unsigned)(c)) >> (32 - (l)))
 #else
 #define G63_INVERTIR(c, l) g60_invertir((c), (l))
 #endif
 
-/* Mismo resultado que g60_tabla. Además deja en rev[] el código invertido de cada símbolo. */
+/* Como g60_tabla, para cualquier clase, y deja en rev[] el código invertido de cada símbolo. */
 __attribute__((always_inline))
 static inline int g63_tabla(uint32_t *tab, int raiz, int cap, const uint8_t *lens, int n, int clase, uint16_t *rev) {
     int cuenta[16] = {0};
@@ -370,7 +364,7 @@ static inline int g63_tabla(uint32_t *tab, int raiz, int cap, const uint8_t *len
     return 1;
 }
 
-/* La tabla par de g60_construir_par, recorrida por primer símbolo: el código corto s1 (c1 bits,
+/* La tabla par, recorrida por primer símbolo: el código corto s1 (c1 bits,
  * invertido r1) ocupa los índices i = r1 + (j << c1), y lo que le sigue es lit[j] o dis[j >> extra]. */
 static void g63_construir_par(g60_inf *z, const uint8_t *lens, int nlit, const uint16_t *rev) {
     const uint32_t *lit = z->lit, *dis = z->dis;
@@ -736,12 +730,9 @@ static inline void g63_resolver8(const uint16_t *s, const uint8_t *tabla, uint8_
     memcpy(d, &v, 8);
 }
 
-/* G63_MAPA (Kripta Studios, 2026-12-18): resolución por piezas con ocho consultas empaquetadas en
- * una palabra de 64 bits (idea de resolver() de Quijote 2 v2.0.0, src/inflar.c, MIT, (c) 2026
- * Damián Verde; reimplementada). En Gigapíxel el 97 % de los grupos de 8 píxeles tiene marcadores,
- * así que la suma directa de 16 bits de G61 cae casi siempre en el camino escalar; resolver la
- * pieza de 8 KiB (en L1) y sumar en 8 bits con vld3q_u8 es más rápido. Mismos bytes. En x86-64,
- * la misma comprobación con SSE2 y las mismas consultas empaquetadas. */
+/* Los mismos bytes que g60_resolver, con ocho consultas empaquetadas en una palabra de 64 bits (idea
+ * de resolver() de Quijote 2 v2.0.0, src/inflar.c, MIT, (c) 2026 Damián Verde; reimplementada).
+ * Los grupos de 32 símbolos sin marcadores se estrechan directamente. */
 static void g63_resolver(const uint16_t *s, const uint8_t *tabla, uint8_t *d, size_t n) {
     size_t k = 0;
 #if G60_NEON
@@ -911,8 +902,8 @@ static int g60_crecer8(g60_ranura *r, size_t need) {
     return 1;
 }
 
-/* Memoria (RSS). Todo escala con zona_base (KRIPTA_G60_ZONA_KIB; G63 y G64
- * usan 1024 KiB, G61 256). Por ranura, con zona_base = 1 MiB:
+/* Memoria. Todo escala con zona_base (KRIPTA_G60_ZONA_KIB, o cfg->zona). Por ranura, con zona_base = 1 MiB y
+ * G60_RETENER = 4:
  *   ent   zona_base + G60_MARGEN + G60_RELLENO            ~1,13 MiB, siempre (g60_cargar);
  *   b8    cosedor: 3 * zona_base + VENT + HOLGURA        ~3,03 MiB de entrada (g60_memoria);
  *         especulada: lo mismo al pasar a 8 bits; crece x1,5 y g60_recortar solo lo devuelve
@@ -920,15 +911,12 @@ static int g60_crecer8(g60_ranura *r, size_t need) {
  *   b16   zona_base / 2 símbolos de 2 bytes + VENT         ~1,06 MiB de entrada; retiene hasta
  *         4 * zona_base símbolos = ~8 MiB;
  *   tabla 64 KiB y g60_inf ~43 KiB (solo especuladas).
- * Peor retenido por ranura ~13 MiB, con 2 * hilos + 4 ranuras (28 con 12 hilos: cota ~370 MiB,
- * no alcanzada en la práctica). Medido con el asignador con guarda (pico de memoria viva):
- * 7,5 MB comprimidos y 8 hilos 106 MiB (G61 35); 25,6 MB y 12 hilos 180-226 MiB (G61 59-65);
- * en el M6, Gigapíxel 248 MiB de RSS máximo frente a 153 de G61. Con entrada hostil cada parte
- * sigue acotada por G60_SAL_TOPE (8 Mi símbolos, ~24 MiB por ranura activa) como en G61. Si hiciera
- * falta bajarlo: desacoplar de zona_base la preasignación y el umbral de g60_recortar. */
+ * Peor retenido por ranura ~13 MiB, con 2 * hilos + 4 ranuras (28 con 12 hilos: cota ~370 MiB).
+ * Con entrada hostil cada parte está acotada por G60_SAL_TOPE (8 Mi símbolos, ~24 MiB por ranura
+ * activa). Para bajarlo: desacoplar de zona_base la preasignación y el umbral de g60_recortar. */
 static int g60_memoria(const g60_tub *t, g60_ranura *r, int especulada) {
-    /* Capacidades iniciales; crecen bajo demanda (x1,5) y no se reducen. b16 solo guarda lo
-     * decodificado antes de pasar a 8 bits; en una zona especulada b8 se reserva al pasar. */
+    /* Capacidades iniciales: crecen bajo demanda (x1,5) y g60_recortar suelta los búferes que crecen de más. b16
+     * solo guarda lo decodificado antes de pasar a 8 bits; en una zona especulada b8 se reserva al pasar. */
     if (!especulada) return g60_crecer8(r, 3 * t->zona_base);
     if (!r->z && !(r->z = (g60_inf *)malloc(sizeof(g60_inf)))) return 0;
     if (!r->b16) {
@@ -1041,7 +1029,7 @@ static void g60_decodificar(g60_tub *t, g60_ranura *r) {
                 r->cambio = 1;
             }
         }
-        /* G64 (M2): pasado el final del flujo solo hay relleno de ceros: la parte no vale. */
+        /* Pasado el final del flujo solo hay relleno de ceros: la parte no vale. */
         if (G60_RARO(g60_posicion(z) > (uint64_t)t->cfg->len * 8u)) res = G60_R_ERR;
         r->n16 = o16;
         r->n8 = o8;
@@ -1136,8 +1124,8 @@ static int g60_seguir(g60_tub *t, g60_ranura *s, uint64_t meta) {
         }
         break;
     }
-    /* G64 (M2): si el lector ha pasado de los 8 * len bits del flujo, lo decodificado incluye
-     * símbolos del relleno de ceros: error (truncado, como K0) y no se entrega nada de la parte. */
+    /* Si el lector ha pasado de los 8 * len bits del flujo, lo decodificado incluye símbolos del
+     * relleno de ceros: error (truncado, como en zlib) y no se entrega nada de la parte. */
     if (G60_RARO(g60_posicion(z) > (uint64_t)t->cfg->len * 8u)) {
         res = G60_R_ERR;
         o8 = 0;
@@ -1191,9 +1179,9 @@ static void g60_coser(g60_tub *t) {
                     continue;
                 }
                 /* Solo en frontera de bloque: a mitad de bloque, un candidato falso en el mismo
-                 * bit no debe tomarse por cabecera. */
-                /* G64 (M1): con menos de G60_VENT bytes de historia, los marcadores anteriores al
-                 * comienzo del flujo se resolverían con ceros; entonces cose el cosedor, que
+                 * bit no debe tomarse por cabecera.
+                 * Con menos de G60_VENT bytes de historia, los marcadores anteriores al comienzo
+                 * del flujo se resolverían con ceros; entonces cose el cosedor, que
                  * comprueba dist > out - base como zlib. */
                 if ((uint64_t)ini == t->bits && t->zs->fase == G60_F_CAB && t->hist == G60_VENT) {
                     t->plan_ini++;

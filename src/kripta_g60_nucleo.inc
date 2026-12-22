@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* G60 (Kripta Studios, 2026-12-18): bucle Huffman de la tubería continua de Gigapíxel.
+/* G60 (Kripta Studios, 2026-12-18): bucle Huffman de la tubería Deflate continua.
  * Obra derivada de Kret-PDF-Engine v0.1.0 (no0bie). kripta_g60_flujo.inc lo incluye dos veces:
  *   G60_SIM = uint8_t  (ventana real conocida: bytes)
  *   G60_SIM = uint16_t (ventana desconocida: las referencias anteriores al tramo son marcadores
@@ -10,13 +10,11 @@
  * LICENSES/Quijote-MIT.txt). Este bucle está adaptado del de Quijote 2 y sigue de cerca su
  * estructura; se usa bajo los términos de esa licencia.
  *
- * G63 (Kripta Studios, 2026-12-18): con KRIPTA_G63_NUCLEO, los dos literales de la tabla par se
- * escriben como una palabra elegida sin salto, lim_in va en un registro y las copias solapadas a
- * menos de 16 bytes usan un patrón NEON (idea de COPIA_CORTA de Quijote 2 v2.0.0, src/inflar.c,
- * MIT, (c) 2026 Damián Verde; reimplementada). Sin la macro, igual que G61.
- * G64: la copia corta NEON solo toma dist en [1, 15] bytes; dist 0 (hoy
- * inalcanzable) va a la copia de 16 bytes, que siempre avanza, y no al bucle de g63_salto[0] = 0.
- * En x86-64 las mismas copias cortas: patrón con pshufb si la CPU tiene SSSE3 y 16 bytes por paso.
+ * Los dos literales de la tabla par se escriben como una palabra elegida sin salto y las copias
+ * solapadas a menos de 16 bytes usan un patrón (idea de COPIA_CORTA de Quijote 2 v2.0.0,
+ * src/inflar.c, MIT, (c) 2026 Damián Verde; reimplementada): con NEON, o con pshufb en x86-64 si la
+ * CPU tiene SSSE3. El patrón solo toma distancias de 1 a 15 bytes: con 0 (que ninguna tabla da) su
+ * paso, g63_salto[0], sería 0 y no acabaría.
  *
  * Devuelve siempre en una frontera de símbolo (se puede volver a llamar para seguir):
  *   G60_R_FIN     terminó el bloque final
@@ -167,7 +165,7 @@ static int G60_N(g60_nucleo)(g60_inf *z, G60_SIM **pout, G60_SIM *lim, const G60
                 const uint64_t lits = e >> 48;
                 e = par[bb & G60_LMASK];
                 if (G60_RARO(dist > (size_t)(out - base))) goto fin;
-                /* G63_NUCLEO: los dos literales entran como una palabra de 64 bits elegida sin salto. */
+                /* Los dos literales entran como una palabra de 64 bits elegida sin salto. */
 #if G60_X86
                 /* En x86 una carga que pisa a medias una escritura aún en vuelo espera a que esta
                  * llegue a la caché: los literales leen ceros, no lo recién escrito, y su palabra
