@@ -189,7 +189,6 @@ static void *ao_conductor(void *a) {
 
 /* Cuerpo de bp_k5_on_wave para una ranura (mismas operaciones y en el mismo orden). */
 static int ao_un_trozo(bp_k5_ctx *k, bp_pbin_slot *s) {
-    bp_pbin_ctx *ctx = &k->base;
     s->active = false;
     /* Como bp_k5_on_wave, salvo que head/tail solo se exigen si el trozo se tokenizó (s->ok): uno que no (imagen en
      * línea, binario) puede quedar con head_off > tail_off = 0 y va entero a la costura; K5 lo tomaba por
@@ -198,45 +197,7 @@ static int ao_un_trozo(bp_k5_ctx *k, bp_pbin_slot *s) {
         (s->ok && (s->head_off > s->raw_len || s->tail_off > s->raw_len || s->head_off > s->tail_off))) {
         return -1;
     }
-    size_t need = ctx->seam_len + s->raw_len;
-    if (need < ctx->seam_len || !bp_pbin_seam_reserve(ctx, need)) {
-        k->fatal = true;
-        return -1;
-    }
-    bool tope = bp_k5_tope_salta(k); /* K5_TOPE */
-    if (s->ok && !tope) {
-        if (s->head_off > 0) {
-            memcpy(ctx->seam_buf + ctx->seam_len, s->raw, s->head_off);
-            ctx->seam_len += s->head_off;
-        }
-        bool seam_clean = false;
-        bp_pbin_scan_seam(ctx->seam_buf, ctx->seam_len, &seam_clean);
-        if (seam_clean) {
-            bp_pbin_exec_seam(ctx, ctx->seam_len);
-            bp_pbin_replay_slot(ctx, s);
-            size_t tlen = s->raw_len - s->tail_off;
-            if (tlen > 0) memcpy(ctx->seam_buf, s->raw + s->tail_off, tlen);
-            ctx->seam_len = tlen;
-            k->consumed += s->raw_len;
-            return 0;
-        }
-        size_t rem_len = s->raw_len - s->head_off;
-        if (rem_len > 0) {
-            memcpy(ctx->seam_buf + ctx->seam_len, s->raw + s->head_off, rem_len);
-            ctx->seam_len += rem_len;
-        }
-    } else {
-        if (s->raw_len > 0) {
-            memcpy(ctx->seam_buf + ctx->seam_len, s->raw, s->raw_len);
-            ctx->seam_len += s->raw_len;
-        }
-    }
-    bool dummy_clean = false;
-    size_t safe_end = tope ? 0 : bp_pbin_scan_seam(ctx->seam_buf, ctx->seam_len, &dummy_clean);
-    bp_pbin_exec_seam(ctx, safe_end);
-    if (!tope) bp_k5_tope_fija(k); /* K5_TOPE */
-    k->consumed += s->raw_len;
-    return 0;
+    return bp_k5_absorbe(k, s);
 }
 
 static int ao_tub_segmento(bp_k5_ctx *k, bp_doc *doc, const bp_cr_seg *sg, int num_threads) {

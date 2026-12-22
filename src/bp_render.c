@@ -7475,6 +7475,51 @@ static inline void bp_k5_tope_fija(bp_k5_ctx *k) {
 #define bp_k5_tope_salta(k) false
 #define bp_k5_tope_fija(k) ((void)0)
 #endif /* KRIPTA_K5_TOPE */
+/* Absorbe una ranura contigua a lo consumido: costura, y sus órdenes si la costura queda cerrada. -1: sin memoria
+ * (k->fatal). La costura se reserva entera antes de ejecutar nada. */
+static inline __attribute__((always_inline)) int bp_k5_absorbe(bp_k5_ctx *k, const bp_pbin_slot *s) {
+    bp_pbin_ctx *ctx = &k->base;
+    size_t need = ctx->seam_len + s->raw_len;
+    if (need < ctx->seam_len || !bp_pbin_seam_reserve(ctx, need)) {
+        k->fatal = true;
+        return -1;
+    }
+    bool tope = bp_k5_tope_salta(k); /* K5_TOPE */
+    if (s->ok && !tope) {
+        if (s->head_off > 0) {
+            memcpy(ctx->seam_buf + ctx->seam_len, s->raw, s->head_off);
+            ctx->seam_len += s->head_off;
+        }
+        bool seam_clean = false;
+        bp_pbin_scan_seam(ctx->seam_buf, ctx->seam_len, &seam_clean);
+        if (seam_clean) {
+            bp_pbin_exec_seam(ctx, ctx->seam_len);
+            bp_pbin_replay_slot(ctx, s);
+            size_t tlen = s->raw_len - s->tail_off;
+            if (tlen > 0) memcpy(ctx->seam_buf, s->raw + s->tail_off, tlen);
+            ctx->seam_len = tlen;
+            k->consumed += s->raw_len;
+            return 0;
+        }
+        size_t rem_len = s->raw_len - s->head_off;
+        if (rem_len > 0) {
+            memcpy(ctx->seam_buf + ctx->seam_len, s->raw + s->head_off, rem_len);
+            ctx->seam_len += rem_len;
+        }
+    } else {
+        if (s->raw_len > 0) {
+            memcpy(ctx->seam_buf + ctx->seam_len, s->raw, s->raw_len);
+            ctx->seam_len += s->raw_len;
+        }
+    }
+    bool dummy_clean = false;
+    size_t safe_end = tope ? 0 : bp_pbin_scan_seam(ctx->seam_buf, ctx->seam_len, &dummy_clean);
+    bp_pbin_exec_seam(ctx, safe_end);
+    if (!tope) bp_k5_tope_fija(k); /* K5_TOPE */
+    k->consumed += s->raw_len;
+    return 0;
+}
+
 /* Same algorithm as bp_pbin_on_wave, plus: contiguity check, worst-case seam reservation
  * before any execution of a slot, and exact accounting of absorbed bytes for resume. */
 static int bp_k5_on_wave(uint64_t total_out_so_far, void *vctx) {
@@ -7492,45 +7537,7 @@ static int bp_k5_on_wave(uint64_t total_out_so_far, void *vctx) {
             rc = -1;
             continue;
         }
-        size_t need = ctx->seam_len + s->raw_len;
-        if (need < ctx->seam_len || !bp_pbin_seam_reserve(ctx, need)) {
-            k->fatal = true;
-            rc = -1;
-            continue;
-        }
-        bool tope = bp_k5_tope_salta(k); /* K5_TOPE */
-        if (s->ok && !tope) {
-            if (s->head_off > 0) {
-                memcpy(ctx->seam_buf + ctx->seam_len, s->raw, s->head_off);
-                ctx->seam_len += s->head_off;
-            }
-            bool seam_clean = false;
-            bp_pbin_scan_seam(ctx->seam_buf, ctx->seam_len, &seam_clean);
-            if (seam_clean) {
-                bp_pbin_exec_seam(ctx, ctx->seam_len);
-                bp_pbin_replay_slot(ctx, s);
-                size_t tlen = s->raw_len - s->tail_off;
-                if (tlen > 0) memcpy(ctx->seam_buf, s->raw + s->tail_off, tlen);
-                ctx->seam_len = tlen;
-                k->consumed += s->raw_len;
-                continue;
-            }
-            size_t rem_len = s->raw_len - s->head_off;
-            if (rem_len > 0) {
-                memcpy(ctx->seam_buf + ctx->seam_len, s->raw + s->head_off, rem_len);
-                ctx->seam_len += rem_len;
-            }
-        } else {
-            if (s->raw_len > 0) {
-                memcpy(ctx->seam_buf + ctx->seam_len, s->raw, s->raw_len);
-                ctx->seam_len += s->raw_len;
-            }
-        }
-        bool dummy_clean = false;
-        size_t safe_end = tope ? 0 : bp_pbin_scan_seam(ctx->seam_buf, ctx->seam_len, &dummy_clean);
-        bp_pbin_exec_seam(ctx, safe_end);
-        if (!tope) bp_k5_tope_fija(k); /* K5_TOPE */
-        k->consumed += s->raw_len;
+        rc = bp_k5_absorbe(k, s);
     }
     return rc;
 }
