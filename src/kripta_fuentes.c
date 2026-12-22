@@ -1375,30 +1375,30 @@ bool bp_kf_gastar(bp_doc *doc, double unidades) {
     return true;
 }
 
+#define KF_COSTE_BLOQUE 64
 double bp_kf_coste(bp_mat ctm, const bp_path *ruta, double margen, int w, int h) {
     double x0 = 1e300, y0 = 1e300, x1 = -1e300, y1 = -1e300, filas = 0.0;
+    const double alto = (double)h;
     for (int si = 0; si < ruta->sub_len; si++) {
-        const bp_subpath *sp = &ruta->subs[si];
-        int n = BP_SUB_COUNT(sp);
-        double ya = 0.0, yp = 0.0;
-        for (int k = 0; k <= n; k++) { /* la arista k va del punto k - 1 al k; la n cierra el subcamino */
-            double px, py;
-            if (k < n) {
-                bp_mat_apply(ctm, ruta->pts[sp->start + k].x, ruta->pts[sp->start + k].y, &px, &py);
+        const int n = BP_SUB_COUNT(&ruta->subs[si]);
+        const bp_pt *q = ruta->pts + ruta->subs[si].start;
+        double yc[1 + KF_COSTE_BLOQUE], ya = 0.0; /* y de los puntos, llevada a [0, h] (un NaN, a 0) */
+        for (int k = 0; k < n; k += KF_COSTE_BLOQUE) { /* por bloques, para que el compilador lo vectorice */
+            const int m = n - k < KF_COSTE_BLOQUE ? n - k : KF_COSTE_BLOQUE;
+            for (int i = 0; i < m; i++) {
+                double px, py;
+                bp_mat_apply(ctm, q[k + i].x, q[k + i].y, &px, &py);
                 x0 = fmin(x0, px);
                 y0 = fmin(y0, py);
                 x1 = fmax(x1, px);
                 y1 = fmax(y1, py);
-                if (k == 0) ya = py;
-            } else {
-                py = ya;
+                yc[1 + i] = fmin(fmax(py, 0.0), alto);
             }
-            if (k > 0) { /* filas del lienzo que cruza la arista (un NaN no suma) */
-                double lo = fmax(fmin(yp, py), 0.0), hi = fmin(fmax(yp, py), (double)h);
-                if (hi > lo) filas += hi - lo;
-            }
-            yp = py;
+            if (k == 0) yc[0] = ya = yc[1];
+            for (int i = 0; i < m; i++) filas += fabs(yc[1 + i] - yc[i]); /* filas del lienzo que cruza la arista */
+            yc[0] = yc[m];
         }
+        if (n > 0) filas += fabs(ya - yc[0]); /* la que cierra el subcamino */
     }
     x0 = fmax(x0 - margen, 0.0);
     y0 = fmax(y0 - margen, 0.0);
