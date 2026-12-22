@@ -1,71 +1,57 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* Contribucion de optimizacion (G2_FUSION, -DKRIPTA_G2_FUSION sobre G2_FIJO y K31): Kripta Studios,
- * 2026-12-19 . Obra derivada de Kret-PDF-Engine v0.1.0 (no0bie).
- * Ideas estudiadas en Galgo 0.1.0 (MIT): pintar la malla segun se descomprime y resolver el orden
- * con un maximo atomico por pixel (orden en los bits altos, color en los bajos). No se copia codigo.
+/* Contribución de optimización (G2_FUSION, sobre G2_FIJO y K31): Kripta Studios, 2026-12-19.
+ * Obra derivada de Kret-PDF-Engine v0.1.0 (no0bie).
+ * Ideas estudiadas en Galgo 0.1.0 (MIT): pintar la malla según se descomprime y resolver el orden
+ * con un máximo atómico por píxel (orden en los bits altos, color en los bajos). No se copia código.
  *
- * Malla tipo 5 por la via paralela de bp_par_flate (work_steal), superficie directa:
- *   - on_chunk (hilos de inflado, en paralelo y en cualquier orden): las filas enteras del tramo se
- *     copian a un trabajo y se encolan; los hilos del pool del raster (fase 3) los pintan en cuanto
- *     llegan, en paralelo con el inflado y sin bins ni barreras por tramo, con el raster entero de
- *     G2_FIJO sobre un bufer de uint64 por pixel mediante max atomico de (orden << 33) | color, con
- *     el color en 3 x 11 bits (ver bp_g2_canal: los 8 bits exactos de K0 y 3 bits de fraccion).
- *     orden = 1 + 2*(q*(vpr-1)+c) + t (t = 1 para el segundo triangulo) es el orden del pintor de K0:
- *     el maximo es el ultimo que escribiria K0, sea cual sea el orden de los hilos (determinista).
- *     (Pintar dentro de on_chunk alarga cada ola y la barrera de fin de ola espera al tramo mas lento:
- *     en el PC con 10 nucleos era mas lento que G2_FIJO; con la cola es mas rapido.)
- *   - on_wave (coordinador): sella los tramos como K31 (orden y continuidad) y encola tambien las
- *     costuras (cuadrilateros con filas en dos tramos u olas), copiadas de los tramos y de la cola
- *     de bytes que se guarda entre olas.
- *   - los trabajos se trocean en ~KRIPTA_G2_FUSION_TRABAJO_KIB (un tramo grande lo pintan varios hilos);
- *   - la cola se limita a KRIPTA_G2_FUSION_COLA_MIB: si se llena, on_chunk espera (el pool siempre
- *     avanza; sin hilos de pool la fusion no arranca).
- *   - al final: se drenan los trabajos y una fase 4 vuelca el bufer a la superficie (solo los pixeles
- *     tocados).
- * Si bp_par_flate falla, no se ha tocado la superficie: se descarta el bufer y sigue la caida serie de
- * K0. Cambia pixeles (la cobertura de G2_FIJO y el color a 1/8 de nivel antes de componer). Solo desde
- * bp_mesh_pat.c. Orden de 31 bits: si una malla tiene mas de 2^30 triangulos se cae a la via serie.
- *
- * G3:
- *   - un cuadrilatero finito fuera del rango fijo (|d| >= 2^21 px) cuya caja toca la superficie ya no
- *     aborta la fusion (G2 la abortaba y la malla entera se repintaba por la via serie de K0: +70 ms en
- *     una malla fuera de la pagina): se pinta con la prueba en float de K0 (bp_g2_tri_k0_max), tras una
- *     prueba exacta de separacion en double. Con NaN o infinito se cae a la via serie, como en G2;
- *   - descarte perezoso por bloques de BP_G2_BLQ cuadrilateros con su caja envolvente (bp_g2_bloque_fuera),
- *     que solo se evalua despues de un bloque que no ha pintado nada: una malla en la pagina no lo paga;
- *   - los cuadrilateros de mas de KRIPTA_G2_FUSION_GRANDE_PX pixeles de caja (y los de fuera del rango
- *     fijo) se reparten por franjas de filas entre los hilos del pool (bp_g2_partir): G2 los pintaba
- *     enteros en el hilo de su trabajo;
- *   - color en 3 x 11 bits con los 8 bits de K0 exactos (G2: 3 x 10 bits con doble redondeo);
- *   - antes de interpolar el color se mira si el pixel ya es de un triangulo posterior (no se calcula ni
- *     se intenta el maximo atomico de un triangulo que pierde); camino de un solo centro de pixel sin
- *     coeficientes ni division salvo si acierta (bp_g2_px1); trabajos de 512 KiB (G2: 256);
- *
- * G4 (KRIPTA_G4_OCLU): los trabajos de filas no se pintan en la fase 3; se guardan con
- * las cajas de sus bloques y una fase 5 los recorre de atras hacia delante con oclusion por teselas
- * (kripta_g4_oclu.inc). Misma salida bit a bit. Sin la macro, este fichero es el de G3. */
+ * Malla tipo 5 por la vía paralela de bp_par_flate (work_steal), con superficie directa. Solo se incluye
+ * desde bp_mesh_pat.c.
+ *   - on_chunk (hilos de inflado, en paralelo y en cualquier orden): copia las filas enteras del tramo en
+ *     trabajos de unos KRIPTA_G2_FUSION_TRABAJO_KIB, para que un tramo grande se reparta, y los encola para
+ *     los hilos del pool del ráster (fase 3). Pintar dentro de on_chunk alargaría la ola, cuya barrera espera
+ *     al tramo más lento.
+ *   - on_wave (coordinador): sella los tramos como K31 (orden y continuidad) y encola las costuras
+ *     (cuadriláteros con filas en dos tramos u olas), copiadas de los tramos y de los bytes que se guardan
+ *     entre olas (cola_buf).
+ *   - La cola se limita a KRIPTA_G2_FUSION_COLA_MIB: si se llena, on_chunk espera. El pool siempre avanza: sin
+ *     hilos de pool la fusión no arranca.
+ *   - Un píxel es un uint64, (orden << 33) | color, que se resuelve con un máximo atómico. El orden,
+ *     1 + 2*(q*(vpr-1)+c) + t (t = 1 para el segundo triángulo), es el del pintor de K0: gana el último que
+ *     escribiría K0, sea cual sea el orden de los hilos. El color va en 3 x 11 bits (bp_g2_canal).
+ *   - La cobertura es la entera de G2_FIJO. Un cuadrilátero finito fuera del rango fijo (|d| >= 2^21 px) cuya
+ *     caja toca la superficie se pinta con la prueba en float de K0 (bp_g2_tri_k0_max).
+ *   - Con G4 (kripta_g4_oclu.inc) la fase 3 no pinta los trabajos de filas: los guarda con las cajas de sus
+ *     bloques, y la fase 5 los recorre de atrás hacia delante con oclusión por teselas. Sin G4 (/BBox o
+ *     /Background en el sombreado), o pasado su tope de memoria, los pinta la fase 3 (bp_g2_filas). El
+ *     resultado es el mismo bit a bit.
+ *   - En la fase 3, los cuadriláteros de más de KRIPTA_G2_FUSION_GRANDE_PX píxeles de caja y los de fuera del
+ *     rango fijo se reparten por franjas de filas entre los hilos (bp_g2_partir).
+ *   - La fase 4 vuelca a la superficie los píxeles tocados.
+ * Hasta la fase 4 no se toca la superficie: si bp_par_flate falla, falta memoria, un vértice es NaN o infinito
+ * o el orden no cabe en 31 bits (unos 2^30 cuadriláteros), se descarta el búfer y la malla va por la vía serie
+ * de K0. */
 #ifndef KRIPTA_G2_FUSION_INC
 #define KRIPTA_G2_FUSION_INC
 
-#define BP_G2_ORDEN_MAX ((1ull << 31) - 1ull) /* G3: 31 bits de orden y 33 de color (G2: 34 y 30) */
-#define BP_G2_BLQ 64 /* cuadrilateros por bloque del descarte por caja (G3) */
+#define BP_G2_ORDEN_MAX ((1ull << 31) - 1ull) /* 31 bits de orden y 33 de color */
+#define BP_G2_BLQ 64 /* cuadrilateros por bloque del descarte por caja (bp_g2_filas) */
 
 typedef struct bp_g2_trabajo {
     struct bp_g2_trabajo *sig;
     size_t nb;       /* bytes del trabajo (para el limite de la cola) */
     int q0;          /* primer cuadrilatero (fila de malla) */
     int nq;          /* filas de cuadrilateros; los bytes son nq + 1 filas desde q0 */
-    int tipo;        /* G3: 0 = filas de la malla; 1 = franja de un cuadrilatero grande (entero);
+    int tipo;        /* 0 = filas de la malla; 1 = franja de un cuadrilatero grande (entero);
                       * 2 = franja de un cuadrilatero fuera del rango fijo (float de K0) */
-    int y0, y1;      /* G3 (tipos 1 y 2): filas de pixeles [y0, y1] */
-    uint64_t orden2; /* G3 (tipos 1 y 2): orden del segundo triangulo */
+    int y0, y1;      /* tipos 1 y 2: filas de pixeles [y0, y1] */
+    uint64_t orden2; /* tipos 1 y 2: orden del segundo triangulo */
     union {
-        bp_mesh_vert v[4]; /* G3 (tipos 1 y 2): v00, v10, v01, v11 */
+        bp_mesh_vert v[4]; /* tipos 1 y 2: v00, v10, v01, v11 */
         uint8_t bytes[1];  /* tipo 0: (nq + 1) * row_bytes (el trabajo se reserva con ese tamano) */
     } d;
 } bp_g2_trabajo;
 
-#define BP_G2_FRANJA_PX 16384u /* G3: pixeles de caja por franja (aprox.) */
+#define BP_G2_FRANJA_PX 16384u /* pixeles de caja por franja (aprox.) */
 
 typedef struct bp_g2_fus {
     uint64_t *px;            /* w * h, 0 = sin tocar */
@@ -74,7 +60,7 @@ typedef struct bp_g2_fus {
     const bp_sh5_ctx *ctx;
     bp_sh5_pool *pool;
     int n_bg, nt;
-    /* cola de trabajos de costura */
+    /* cola de trabajos */
     pthread_mutex_t mu;
     pthread_cond_t cv;
     pthread_cond_t cv_hueco;
@@ -106,15 +92,13 @@ static inline int bp_g2_trozo(const bp_g2_fus *f) {
     return q < 1u ? 1 : (q > 1048576u ? 1048576 : (int)q);
 }
 
-/* G3: canal de color en 11 bits: u = floor(v*2040) = floor(8*v*255), los octavos de nivel truncados.
- * El byte que escribe la conversion final de K0 (bp_render: (uint8)(clamp(v)*255+0,5)) sale exacto de u:
- * floor(v*255 + 0,5) = (u + 4) >> 3, porque sumar la fraccion de 8*v*255 a un entero no cruza un
- * multiplo de 8 (salvo empates del redondeo float en x + 0,5, de medida nula). Al volcar se escribe el
- * centro del octavo, (u + 0,5)/2040, que la conversion final lleva al mismo byte (margen 1/16 de nivel) y
- * que para componer encima tiene un error <= 1/16 de nivel (G2: <= 1/8). Con salida RGBA8, (u+4) >> 3.
- * G2 guardaba round(v*1023): el doble redondeo 1023 -> 255 cambiaba +-1 los pixeles que no se componen
- * despues, y un degradado casi plano que K0 no deja de un solo color podia quedar de un solo color.
- * Mismo coste que G2: una multiplicacion y una conversion por canal. */
+/* Canal de color en 11 bits: u = floor(v*2040) = floor(8*v*255), los octavos de nivel truncados.
+ * El byte que escribe la conversión final de K0 (bp_render: (uint8)(clamp(v)*255+0,5)) sale exacto de u:
+ * floor(v*255 + 0,5) = (u + 4) >> 3, porque sumar la fracción de 8*v*255 a un entero no cruza un
+ * múltiplo de 8 (salvo empates del redondeo float en x + 0,5, de medida nula). Al volcar se escribe el
+ * centro del octavo, (u + 0,5)/2040, que la conversión final lleva al mismo byte (margen 1/16 de nivel) y
+ * que para componer encima tiene un error <= 1/16 de nivel. Con salida RGBA8, (u+4) >> 3. Con 1023 niveles
+ * habría doble redondeo: +-1 en algunos píxeles. */
 static inline uint32_t bp_g2_canal(float v) {
     /* v ya pinzado a [0, 1]: trunca = suelo, 0..2040. La mascara solo protege el orden si v fuese NaN. */
     return (uint32_t)(v * 2040.0f) & 2047u;
@@ -141,7 +125,7 @@ static inline bool bp_g2_px_max(const bp_g2_tri *t, int64_t X, int64_t Y, uint64
     int64_t e1 = t->A1 * X + t->B1 * Y + t->C1;
     int64_t e2 = t->A2 * X + t->B2 * Y + t->C2;
     if ((e0 | e1 | e2) < 0) return false;
-    /* G3: si el pixel ya es de un triangulo posterior, este pierde: ni color ni maximo atomico. */
+    /* Si el pixel ya es de un triangulo posterior, este pierde: ni color ni maximo atomico. */
     if ((__atomic_load_n(px, __ATOMIC_RELAXED) >> 33) > orden) return true;
     float f0 = BP_FIJOF((float)e0 * t->inv), f1 = BP_FIJOF((float)e1 * t->inv), f2 = BP_RESTOF(f0, f1);
     uint32_t r = bp_g2_canal(bp_clampf(BP_SP3F(f0, t->a->r, f1, t->b->r, f2, t->c->r), 0.0f, 1.0f));
@@ -151,12 +135,11 @@ static inline bool bp_g2_px_max(const bp_g2_tri *t, int64_t X, int64_t Y, uint64
     return true;
 }
 
-/* G3: un solo centro de pixel (X, Y): las mismas funciones de arista enteras que bp_g2_prep + bp_g2_px_max
+/* Un solo centro de pixel (X, Y): las mismas funciones de arista enteras que bp_g2_prep + bp_g2_px_max
  * (e0 = A0*X + B0*Y + C0 = (c-b) x (P-b), etc.: mismos enteros, misma cobertura), pero sin los
  * coeficientes C ni la division salvo si el centro esta dentro. Es el caso comun de una malla densa
- * (cuadrilateros de menos de un pixel). El color es la misma formula; con -ffast-math el compilador puede
- * reordenarla de otra forma aqui que en bp_g2_px_max (en el PC, 332 pixeles de Malla a +-1 octavo de
- * nivel frente a la version anterior); sigue siendo determinista. */
+ * (cuadrilateros de menos de un pixel). El color es la misma formula, pero con -ffast-math puede salir a
+ * +-1 octavo de nivel del de bp_g2_px_max: que camino se toma no puede depender de los hilos. */
 static inline bool bp_g2_px1(const bp_mesh_vert *a, const bp_mesh_vert *b, const bp_mesh_vert *c, int64_t X,
                              int64_t Y, uint64_t *px, uint64_t orden) {
     int64_t area = (int64_t)(b->fx - a->fx) * (int64_t)(c->fy - a->fy) -
@@ -181,12 +164,11 @@ static inline bool bp_g2_px1(const bp_mesh_vert *a, const bp_mesh_vert *b, const
     return true;
 }
 
-/* G3: triangulo finito con algun vertice fuera del rango fijo (|d| >= 2^21 px) cuya caja toca la
- * superficie. G2 abortaba la fusion entera (y se repintaba por la via serie de K0); ahora se pinta aqui
- * con la misma prueba en float de K0 (centro de pixel, margen -1e-4, color baricentrico pinzado) sobre
- * el bufer de maximos, con su orden. Antes, una prueba exacta en double: si el rectangulo de la
- * superficie ampliado 2 px queda entero al otro lado de una arista, el triangulo no toca ningun centro
- * (a mas de 2,5 px) y se salta sin recorrer su caja. Es determinista (no depende de hilos ni bandas). */
+/* Triangulo finito con algun vertice fuera del rango fijo (|d| >= 2^21 px) cuya caja toca la superficie:
+ * se pinta con la prueba en float de K0 (centro de pixel, margen -1e-4, color baricentrico pinzado) sobre
+ * el bufer de maximos, con su orden, en las filas [ylo, yhi] (0 <= ylo, yhi < h). Primero, una prueba de
+ * separacion en double: si el rectangulo de la superficie ampliado 2 px queda entero al otro lado de una
+ * arista, el triangulo no toca ningun centro (a mas de 2,5 px) y se salta sin recorrer su caja. */
 static void bp_g2_tri_k0_max(const bp_mesh_vert *pa, const bp_mesh_vert *pb, const bp_mesh_vert *pc,
                              bp_g2_fus *f, uint64_t orden, int ylo, int yhi) {
     float area2 = (pb->dx - pa->dx) * (pc->dy - pa->dy) - (pb->dy - pa->dy) * (pc->dx - pa->dx);
@@ -226,7 +208,7 @@ static void bp_g2_tri_k0_max(const bp_mesh_vert *pa, const bp_mesh_vert *pb, con
     int iy0 = bp_fast_floorf(cymin - 0.5005f) + 1, iy1 = bp_fast_floorf(cymax - 0.4995f);
     if (ix0 < 0) ix0 = 0;
     if (ix1 >= w) ix1 = w - 1;
-    if (iy0 < ylo) iy0 = ylo; /* G3: franja [ylo, yhi] (0 <= ylo, yhi < h) */
+    if (iy0 < ylo) iy0 = ylo;
     if (iy1 > yhi) iy1 = yhi;
     if (ix0 > ix1 || iy0 > iy1) return;
     const float a0_dx = -(c.dy - b.dy), a0_dy = (c.dx - b.dx);
@@ -256,12 +238,12 @@ static void bp_g2_tri_k0_max(const bp_mesh_vert *pa, const bp_mesh_vert *pb, con
     }
 }
 
-/* Un cuadrilatero (dos triangulos de K0) sobre toda la superficie. orden2 = orden del segundo.
- * Devuelve 0 si su caja no tiene ningun centro de pixel de la superficie (no pinta nada). */
 static void bp_g2_partir(bp_g2_fus *f, const bp_mesh_vert *v00, const bp_mesh_vert *v10, const bp_mesh_vert *v01,
                          const bp_mesh_vert *v11, uint64_t orden2, int tipo, int y0, int y1);
 
-/* ylo..yhi: filas de pixeles a pintar (toda la superficie, o una franja de un trabajo de tipo 1 o 2).
+/* Un cuadrilatero (dos triangulos de K0); orden2 = orden del segundo. Devuelve 0 si su caja no tiene ningun
+ * centro de pixel en esas filas (no pinta nada).
+ * ylo..yhi: filas de pixeles a pintar (toda la superficie, o una franja de un trabajo de tipo 1 o 2).
  * partir: true desde las filas de la malla; los cuadrilateros grandes se reparten por franjas. */
 static int bp_g2_cuadro_max_y(const bp_mesh_vert *v00, const bp_mesh_vert *v10, const bp_mesh_vert *v01,
                               const bp_mesh_vert *v11, bp_g2_fus *f, uint64_t orden2, int ylo, int yhi,
@@ -270,9 +252,8 @@ static int bp_g2_cuadro_max_y(const bp_mesh_vert *v00, const bp_mesh_vert *v10, 
     int k = bp_g2_caja(v00, v10, v01, v11, 0, f->w - 1, ylo, yhi, false, q);
     if (k == 0) return 0;
     if (k < 0) {
-        /* Fuera del rango fijo y quiza en la superficie. G3: si los cuatro vertices son finitos, los dos
-         * triangulos se pintan con la prueba en float de K0 (bp_g2_tri_k0_max). Con NaN o infinito se
-         * marca error y se cae a la via serie de K0, como en G2. */
+        /* Fuera del rango fijo y quiza en la superficie: con los cuatro vertices finitos, los dos triangulos
+         * se pintan con la prueba en float de K0; con NaN o infinito, error, y la malla va por la via serie. */
         if (!(isfinite(v00->dx) && isfinite(v00->dy) && isfinite(v10->dx) && isfinite(v10->dy) &&
               isfinite(v01->dx) && isfinite(v01->dy) && isfinite(v11->dx) && isfinite(v11->dy))) {
             atomic_store_explicit(&f->error, 1, memory_order_relaxed);
@@ -297,8 +278,8 @@ static int bp_g2_cuadro_max_y(const bp_mesh_vert *v00, const bp_mesh_vert *v10, 
         return 1;
     }
     if (partir && (uint64_t)(px1 - px0 + 1) * (uint64_t)(py1 - py0 + 1) > (uint64_t)KRIPTA_G2_FUSION_GRANDE_PX) {
-        /* G3: un cuadrilatero grande lo pintaba entero el hilo de su trabajo; se reparte por franjas de
-         * filas entre los hilos del pool (tipo 1). Cada pixel se resuelve igual (maximo atomico). */
+        /* Un cuadrilatero grande se reparte por franjas de filas entre los hilos del pool (tipo 1). Cada pixel se
+         * resuelve igual (maximo atomico). */
         bp_g2_partir(f, v00, v10, v01, v11, orden2, 1, py0, py1);
         return 1;
     }
@@ -322,7 +303,7 @@ static inline int bp_g2_cuadro_max(const bp_mesh_vert *v00, const bp_mesh_vert *
     return bp_g2_cuadro_max_y(v00, v10, v01, v11, f, orden2, 0, f->h - 1, true);
 }
 
-/* G3: encola un cuadrilatero por franjas de ~BP_G2_FRANJA_PX pixeles (filas y0..y1). Solo desde la fase 3
+/* Encola un cuadrilatero por franjas de ~BP_G2_FRANJA_PX pixeles (filas y0..y1). Solo desde la fase 3
  * (hilos del pool o el llamador en bp_g2_fus_cerrar): no espera hueco en la cola (si esperase, todos los
  * hilos que pintan podrian quedarse esperando). Si falta memoria, error: caida serie de K0. */
 static void bp_g2_partir(bp_g2_fus *f, const bp_mesh_vert *v00, const bp_mesh_vert *v10, const bp_mesh_vert *v01,
@@ -362,7 +343,7 @@ static int bp_g2_franja(bp_g2_fus *f, const bp_g2_trabajo *t) {
 }
 BP_X86_VERSION(int, bp_g2_franja, (bp_g2_fus *f, const bp_g2_trabajo *t), (f, t))
 
-/* G3 (descarte por bloques): n + 1 vertices de dos filas seguidas (los n cuadrilateros de un bloque).
+/* n + 1 vertices de dos filas seguidas (los n cuadrilateros de un bloque).
  * true si todos son finitos y su caja queda fuera de la superficie con margen: ningun cuadrilatero del
  * bloque tiene un centro de pixel dentro, ni por el camino entero (|redondeo| <= 1/512 px < 0,01 px)
  * ni por el de K0 (margen 0,499), asi que saltarlo no cambia nada (ni el error de fuera de rango). */
@@ -522,8 +503,8 @@ static int bp_g2_fus_wave(uint64_t total, bp_sh5_pf_ctx *pc) {
     /* [q_sig, q_fin) menos lo que pinto cada on_chunk de esta ola ([rf, re-1) de cada tramo, en orden
      * creciente y disjunto): el resto son costuras, que se copian y se encolan. */
     int64_t q = f->q_sig;
-    /* Las costuras de la ola se encolan juntas al final: un aviso por costura despertaba a un hilo del pool por
-     * cada una, y en una maquina virtual cada despertar cuesta decenas de microsegundos al coordinador. */
+    /* Las costuras de la ola se encolan juntas al final, con un solo aviso: despertar a un hilo por cada una le
+     * cuesta tiempo al coordinador, sobre todo en una maquina virtual. */
     bp_g2_trabajo *l_cab = NULL, *l_cola = NULL;
     size_t l_nb = 0;
     for (int i = 0; i <= n; i++) {
@@ -573,11 +554,12 @@ static int bp_g2_fus_wave(uint64_t total, bp_sh5_pf_ctx *pc) {
     return 0;
 }
 
-/* Fase 3 (pool): pinta trabajos de costura hasta que la cola se cierra y queda vacia.
- * Fase 4 (pool): vuelca el bufer a la superficie por franjas de filas. */
+/* Fase 3 (pool): toma trabajos hasta que la cola se cierra y queda vacia; los pinta o, con G4, guarda los de filas.
+ * Fase 4 (pool): vuelca el bufer a la superficie por franjas de filas.
+ * Fase 5 (pool, entre las dos): pasada inversa de G4 (bp_g4_fase5). */
 static void bp_g2_fus_fase(bp_sh5_pool *pool, const bp_sh5_ctx *ctx, int tid) {
     bp_g2_fus *f = (bp_g2_fus *)ctx->g2_fus;
-    if (pool->phase == 5) { /* G4: pasada inversa por franjas */
+    if (pool->phase == 5) {
         BP_X86_FN(bp_g4_fase5)(f);
         return;
     }
@@ -595,7 +577,7 @@ static void bp_g2_fus_fase(bp_sh5_pool *pool, const bp_sh5_ctx *ctx, int tid) {
             pthread_mutex_unlock(&f->mu);
             if (!t) return;
             /* G4: un trabajo de filas se guarda con las cajas de sus bloques (salvo pasado el tope de memoria:
-             * entonces se pinta ya, como G3; el maximo no depende del orden). */
+             * entonces se pinta ya; el maximo no depende del orden). */
             if (f->g4 && t->tipo == 0 && !atomic_load_explicit(&f->error, memory_order_relaxed) &&
                 atomic_fetch_add(&f->g4_bytes, t->nb) + t->nb <= ((size_t)KRIPTA_G4_OCLU_MAX_MIB << 20)) {
                 if (bp_g4_preparar(f, t) != 0) {

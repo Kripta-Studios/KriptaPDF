@@ -1,34 +1,35 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* Contribucion de optimizacion (G4_OCLU, -DKRIPTA_G4_OCLU sobre G2_FUSION): Kripta Studios, 2026-12-19
- * . Obra derivada de Kret-PDF-Engine v0.1.0 (no0bie).
- * Idea publica (autor de PDFinitivo): con relleno opaco el color de una muestra lo pone el ultimo
- * triangulo que la cubre; recorriendo los bloques de atras hacia delante con un mapa de cobertura por
+/* Contribución de optimización (G4_OCLU, sobre G2_FUSION): Kripta Studios, 2026-12-19.
+ * Obra derivada de Kret-PDF-Engine v0.1.0 (no0bie).
+ * Idea pública (autor de PDFinitivo): con relleno opaco el color de una muestra lo pone el último
+ * triángulo que la cubre; recorriendo los bloques de atrás hacia delante con un mapa de cobertura por
  * teselas, un bloque cuya caja cae entera en teselas ya cubiertas del todo no se rasteriza. No se copia
- * codigo.
+ * código.
  *
- * Sobre la fusion de G3 (kripta_g2_fusion.inc), misma salida bit a bit ("ultimo gana" = maximo del orden):
- *   - fase 3 (durante el inflado): cada trabajo de filas NO se pinta. Se calcula la caja de pixeles de cada
- *     bloque de BP_G4_BLQ cuadrilateros a partir de las coordenadas crudas (minimo y maximo enteros de los
- *     vertices del bloque, llevados por la matriz afin: la caja de las cuatro esquinas contiene la de todos
- *     los vertices; margen de 1 px, mas que el redondeo del float y del punto fijo) y el trabajo se guarda
- *     (sus bytes) hasta el final. Sin desempaquetar ni color: lo hace la pasada inversa solo si hace falta.
- *     Un bloque "especial" (alguna esquina no finita o a 2^20 px o mas) se pinta ahi mismo como en G3
- *     (maximo atomico, mismo error y misma caida serie con NaN/infinito) y no entra en la pasada inversa;
- *     Un bloque cuya caja (finita, < 1e38) cae entera fuera de la superficie con 1 px de margen no pinta nada
- *     ni da error en G3: se salta (sea especial o no);
- *   - fase 5 (tras el inflado): franjas de 2^KRIPTA_G4_OCLU_FRANJA_LOG2 filas (teselas de
- *     2^KRIPTA_G4_OCLU_TESELA_LOG2 px) repartidas entre los hilos del pool por un contador; cada hilo recorre los bloques de su franja del ultimo al primero (y dentro de cada bloque, los
- *     cuadrilateros del ultimo al primero, el segundo triangulo antes que el primero). Un pixel "visto" (lo
- *     cubre ya un triangulo posterior no especial) es definitivo y no se vuelve a probar; las teselas
- *     cuentan sus pixeles vistos. Un bloque (o un cuadrilatero) cuya caja cae en teselas llenas se salta
- *     sin desempaquetar; cuando todas las teselas de la franja estan llenas, la franja acaba. Cada pixel es
- *     de un solo hilo: sin atomicos. Se escribe si el pixel no tiene ya un orden mayor (de un bloque
- *     especial): el resultado es el maximo de G3 con la misma prueba de cobertura (camino de un pixel con
- *     la caja entera, franjas de los cuadrilateros grandes como G3) y el mismo color;
- *   - si falta memoria o hay error, se cae a la via serie de K0 como en G3 (la superficie no se ha tocado).
- * Solo se activa con la fusion (superficie directa: relleno opaco, sin alfa, modo normal, sin mascara) y
- * si la shading no tiene /BBox ni /Background (K0 no los aplica en el tipo 5; por prudencia). Generico:
- * nada depende del PDF. Solo desde kripta_g2_fusion.inc. */
+ * Da la misma salida bit a bit que la pasada directa de kripta_g2_fusion.inc (bp_g2_filas), en la que gana el
+ * máximo del orden:
+ *   - Fase 3 (durante el inflado): los trabajos de filas no se pintan. De cada bloque de BP_G4_BLQ
+ *     cuadriláteros se calcula la caja de píxeles a partir de las coordenadas crudas (mínimo y máximo enteros
+ *     de los vértices del bloque, llevados por la matriz afín: la caja de las cuatro esquinas contiene la de
+ *     todos los vértices; margen de 1 px, más que el redondeo del float y del punto fijo) y el trabajo se
+ *     guarda, con sus bytes, hasta el final. Los vértices los desempaqueta la pasada inversa, solo si hacen
+ *     falta. Un bloque cuya caja (finita, < 1e38) cae entera fuera de la superficie con 1 px de margen no
+ *     pinta nada ni da error en la pasada directa: se salta. Si no, un bloque «especial» (alguna esquina no
+ *     finita o a 2^20 px o más) se pinta ya con la pasada directa (máximo atómico y la misma caída a la vía
+ *     serie con NaN o infinito) y no entra en la inversa.
+ *   - Fase 5 (tras el inflado): franjas de 2^KRIPTA_G4_OCLU_FRANJA_LOG2 filas (teselas de
+ *     2^KRIPTA_G4_OCLU_TESELA_LOG2 px) repartidas entre los hilos del pool por un contador. Cada hilo recorre
+ *     los bloques de su franja del último al primero (y dentro de cada bloque, los cuadriláteros del último al
+ *     primero, el segundo triángulo antes que el primero). Un píxel «visto» (lo cubre ya un triángulo posterior
+ *     no especial) es definitivo y no se vuelve a probar; las teselas cuentan sus píxeles vistos. Un bloque (o
+ *     un cuadrilátero) cuya caja cae en teselas llenas se salta, el bloque sin desempaquetarlo; con todas las
+ *     teselas de la franja llenas, la franja acaba. Cada píxel es de un solo hilo: sin atómicos. Se escribe si
+ *     no tiene ya un orden mayor (de un bloque especial): el resultado es el máximo de la pasada directa, con
+ *     la misma prueba de cobertura (camino de un píxel con la caja entera, franjas de los cuadriláteros
+ *     grandes) y el mismo color.
+ *   - Si falta memoria o hay error, la malla va por la vía serie de K0 (la superficie no se ha tocado).
+ * Solo con relleno opaco (sin alfa, modo normal, sin máscara) y si el sombreado no tiene /BBox ni /Background
+ * (K0 no los aplica en el tipo 5; por prudencia). Solo se incluye desde kripta_g2_fusion.inc. */
 #ifndef KRIPTA_G4_OCLU_INC
 #define KRIPTA_G4_OCLU_INC
 
@@ -66,7 +67,7 @@ static inline uint32_t bp_g4_coord(const uint8_t *vp, int bpc, int idx) {
     }
 }
 
-/* Pinta un bloque especial como G3 (desempaqueta las columnas c0..c1 de las filas k y k+1). */
+/* Pinta un bloque especial con la pasada directa (desempaqueta las columnas c0..c1 de las filas k y k+1). */
 static void bp_g4_especial(bp_g2_fus *f, bp_sh5_ctx *lc, const uint8_t *fila0, int c0, int c1, uint64_t o,
                            bp_mesh_vert *r0, bp_mesh_vert *r1) {
     const size_t bpv = f->ctx->bytes_per_vert;
@@ -138,9 +139,9 @@ static int bp_g4_preparar(bp_g2_fus *f, bp_g2_trabajo *t) {
             q->y1 = 0;
             if (dxn > -1e38 && dxx < 1e38 && dyn > -1e38 && dyx < 1e38 &&
                 (dxx < -1.0 || dxn > (double)w + 1.0 || dyx < -1.0 || dyn > (double)h + 1.0))
-                continue; /* fuera de la superficie (vertices finitos en float): G3 no pinta ni da error */
+                continue; /* fuera de la superficie (vertices finitos en float): ni pinta ni da error */
             if (!(dxn > -BP_G4_LIM && dxx < BP_G4_LIM && dyn > -BP_G4_LIM && dyx < BP_G4_LIM)) {
-                /* Especial (o NaN): se pinta ya, como G3. */
+                /* Especial (o NaN): se pinta ya. */
                 if (!lc) {
                     lc = (bp_sh5_ctx *)malloc(sizeof(bp_sh5_ctx));
                     buf = (bp_mesh_vert *)malloc(2u * (BP_G4_BLQ + 1u) * sizeof(bp_mesh_vert));
@@ -183,7 +184,6 @@ fin:
     free(buf);
     return rc;
 }
-
 
 /* Estado de un hilo en la fase 5 (una franja cada vez). */
 typedef struct bp_g4_loc {
@@ -261,7 +261,7 @@ static inline bool bp_g4_px1(const bp_mesh_vert *a, const bp_mesh_vert *b, const
     return true;
 }
 
-/* Un pixel (caja de un solo pixel): como el camino de un pixel de G3. */
+/* Un pixel (caja de un solo pixel): como el camino de un pixel de bp_g2_cuadro_max_y. */
 static inline void bp_g4_uno(bp_g2_fus *f, bp_g4_loc *L, const bp_mesh_vert *v00, const bp_mesh_vert *v10,
                              const bp_mesh_vert *v01, const bp_mesh_vert *v11, uint64_t orden2, int px0, int py0) {
     uint8_t *v = L->vis + (size_t)(py0 - L->sy0) * (size_t)L->w + (size_t)px0;
@@ -314,8 +314,8 @@ static void bp_g4_cuadro(bp_g2_fus *f, bp_g4_loc *L, const bp_mesh_vert *v00, co
     L->n_cuad++;
     bp_g2_tri t2, t1;
     if ((uint64_t)(px1 - px0 + 1) * (uint64_t)(py1 - py0 + 1) > (uint64_t)KRIPTA_G2_FUSION_GRANDE_PX) {
-        /* G3 lo reparte en franjas de filas desde py0 (bp_g2_partir) y cada franja recorta su caja: se
-         * reproducen esas franjas (el camino de un pixel puede salir en una franja de una fila). */
+        /* La pasada directa lo reparte en franjas de filas desde py0 (bp_g2_partir) y cada franja recorta su
+         * caja: se reproducen esas franjas (el camino de un pixel puede salir en una franja de una fila). */
         int filas = (int)(BP_G2_FRANJA_PX / (unsigned)f->w);
         if (filas < 1) filas = 1;
         bool prep = false;
@@ -435,7 +435,6 @@ static void bp_g4_fase5(bp_g2_fus *f) {
     free(L);
 }
 BP_X86_VERSION(void, bp_g4_fase5, (bp_g2_fus *f), (f))
-
 
 /* Tras drenar la fase 3: indice fila -> trabajo y fase 5. Devuelve 0, o -1 (caida serie). */
 static int bp_g4_cerrar(bp_g2_fus *f) {
