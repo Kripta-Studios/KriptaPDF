@@ -1,10 +1,9 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* KR, la fila con celdas de 8 bits (Kripta Studios, 2026-12-22). kripta_kr.inc lo incluye detrás de sus núcleos de cortes.
  *
- * Qué es. La rejilla en anillo de KR con un octeto por celda: la mitad de memoria y el doble de celdas por registro al
- * resolver. Una celda sin cortes vale 128, y así la suma de 1 que no cabe se ve en el acarreo (bit 8 del resultado).
+ * Qué es. La rejilla en anillo de KR, con un octeto por celda. Una celda sin cortes vale 128, y así la suma de 1 que no cabe se ve en el acarreo (bit 8 del resultado).
  *
- * Exactitud. El número de vueltas es exacto sin rehacer filas. Al sembrar se vigila cada suma: el lote que desborda
+ * Exactitud. El número de vueltas es exacto. Al sembrar se vigila cada suma: el lote que desborda
  * alguna celda se deshace (las sumas módulo 256 son reversibles) y sus cortes van a la lista de su tesela, que se resuelve
  * con celdas de 32 bits si tampoco así caben. Al resolver, por bloques de 64 celdas: si la suma de |celda| del bloque no
  * pasa de 127, su prefijo cabe en 8 bits y una subcolumna está fuera solo si vale -vueltas; si pasa, celda a celda.
@@ -12,12 +11,6 @@
  * Anillo y teselas. Se siembran los bloques que empiezan en una tesela de KR8_TESELA píxeles y se resuelve la tesela. Los
  * bloques más anchos que el anillo van antes, a las listas. Si faltara memoria para una lista, la fila se hace sin ellas,
  * despacio (kr8_fila_lenta): una vez empezado a pintar no hay vuelta atrás a K0. */
-#include <stdlib.h>
-#if defined(__x86_64__) && defined(__GNUC__)
-#include <immintrin.h>
-#elif defined(__aarch64__)
-#include <arm_neon.h>
-#endif
 
 #define KR8_ANILLO (1 << 17)      /* celdas del anillo, por subfila (potencia de dos): 4 subfilas en media L2 de 1 MB */
 #define KR8_TESELA_LOG2 4         /* píxeles que se resuelven de una vez */
@@ -48,7 +41,7 @@ static uint32_t kr8_tramo_esc(uint8_t *c, int np, int ls, uint32_t wnd, bool par
     return wnd;
 }
 
-#if defined(__x86_64__) && defined(__GNUC__)
+#if defined(__x86_64__)
 #define KR8_V4 __attribute__((target("avx512f,avx512bw,popcnt")))
 #define KR8_V3 __attribute__((target("avx2,popcnt")))
 
@@ -78,19 +71,17 @@ KR8_V4 static uint32_t kr8_tramo_avx512(uint8_t *c, int np, int ls, uint32_t wnd
             const uint32_t po = (uint32_t)pn, ne = (uint32_t)(pn >> 32) - po, obj = 0u - wnd;
             if (po + ne > 127u) wnd = kr8_lento(c, 64, wnd, false, &k);
             else {
-                {
-                    x = _mm512_add_epi8(x, _mm512_bslli_epi128(x, 1));
-                    x = _mm512_add_epi8(x, _mm512_bslli_epi128(x, 2));
-                    x = _mm512_add_epi8(x, _mm512_bslli_epi128(x, 4));
-                    x = _mm512_add_epi8(x, _mm512_bslli_epi128(x, 8));
-                    __m512i a = _mm512_shuffle_epi8(x, ult);
-                    a = _mm512_alignr_epi64(a, cero, 6);        /* un carril de 128 hacia arriba */
-                    a = _mm512_add_epi8(a, _mm512_alignr_epi64(a, cero, 6));
-                    a = _mm512_add_epi8(a, _mm512_alignr_epi64(a, cero, 4));
-                    x = _mm512_add_epi8(x, a);
-                    const uint32_t f = (uint32_t)_mm_popcnt_u64(_mm512_cmpeq_epi8_mask(x, _mm512_set1_epi8((char)obj)));
-                    k += 64u - (obj + ne > po + ne ? 0u : f);   /* -vueltas fuera de [-ne, po]: ninguna queda a cero */
-                }
+                x = _mm512_add_epi8(x, _mm512_bslli_epi128(x, 1));
+                x = _mm512_add_epi8(x, _mm512_bslli_epi128(x, 2));
+                x = _mm512_add_epi8(x, _mm512_bslli_epi128(x, 4));
+                x = _mm512_add_epi8(x, _mm512_bslli_epi128(x, 8));
+                __m512i a = _mm512_shuffle_epi8(x, ult);
+                a = _mm512_alignr_epi64(a, cero, 6);        /* un carril de 128 hacia arriba */
+                a = _mm512_add_epi8(a, _mm512_alignr_epi64(a, cero, 6));
+                a = _mm512_add_epi8(a, _mm512_alignr_epi64(a, cero, 4));
+                x = _mm512_add_epi8(x, a);
+                const uint32_t f = (uint32_t)_mm_popcnt_u64(_mm512_cmpeq_epi8_mask(x, _mm512_set1_epi8((char)obj)));
+                k += 64u - (obj + ne > po + ne ? 0u : f);   /* -vueltas fuera de [-ne, po]: ninguna queda a cero */
                 wnd += po - ne;
             }
             _mm512_storeu_si512(c, sesgo);
@@ -134,15 +125,13 @@ KR8_V3 static uint32_t kr8_tramo_avx2(uint8_t *c, int np, int ls, uint32_t wnd, 
             const uint32_t po = (uint32_t)pn, ne = (uint32_t)(pn >> 32) - po, obj = 0u - wnd;
             if (po + ne > 127u) wnd = kr8_lento(c, 64, wnd, false, &k);
             else {
-                {
-                    x = kr8_pref_avx2(x);
-                    y = kr8_pref_avx2(y);
-                    y = _mm256_add_epi8(y, _mm256_permute4x64_epi64(_mm256_shuffle_epi8(x, _mm256_set1_epi8(15)), 0xFF));
-                    const __m256i t = _mm256_set1_epi8((char)obj);
-                    const uint32_t f = (uint32_t)_mm_popcnt_u64((uint64_t)(uint32_t)_mm256_movemask_epi8(_mm256_cmpeq_epi8(y, t)) << 32 |
-                                                                (uint32_t)_mm256_movemask_epi8(_mm256_cmpeq_epi8(x, t)));
-                    k += 64u - (obj + ne > po + ne ? 0u : f);
-                }
+                x = kr8_pref_avx2(x);
+                y = kr8_pref_avx2(y);
+                y = _mm256_add_epi8(y, _mm256_permute4x64_epi64(_mm256_shuffle_epi8(x, _mm256_set1_epi8(15)), 0xFF));
+                const __m256i t = _mm256_set1_epi8((char)obj);
+                const uint32_t f = (uint32_t)_mm_popcnt_u64((uint64_t)(uint32_t)_mm256_movemask_epi8(_mm256_cmpeq_epi8(y, t)) << 32 |
+                                                            (uint32_t)_mm256_movemask_epi8(_mm256_cmpeq_epi8(x, t)));
+                k += 64u - (obj + ne > po + ne ? 0u : f);
                 wnd += po - ne;
             }
             _mm256_storeu_si256(q, sesgo); _mm256_storeu_si256(q + 1, sesgo);
@@ -156,8 +145,7 @@ static kr8_tramo_fn kr8_tramo_elegir(void) {
     if (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("popcnt")) return kr8_tramo_avx2;
     return kr8_tramo_esc;
 }
-#elif defined(__aarch64__)
-/* Como kr_bloque_neon (sumar por parejas subiendo y restar bajando), con 16 celdas por registro. */
+#else
 /* Un píxel entero sin salir de los registros vectoriales: las vueltas también en 8 bits. false (y nada tocado) si
  * podrían no caber: las que llegan a algún bloque de 64, o la suma de |celda| de alguno (acotada por carriles). */
 static inline bool kr8_pixel_neon(uint8_t *c, int nb, uint32_t *wnd, uint32_t *fuera) {
@@ -197,6 +185,8 @@ static inline bool kr8_pixel_neon(uint8_t *c, int nb, uint32_t *wnd, uint32_t *f
     return true;
 }
 
+/* El prefijo de un bloque: suma las celdas por parejas y las parejas por parejas, hace el prefijo de esas 16 sumas y
+ * vuelve a las celdas restando las impares. */
 static uint32_t kr8_tramo_neon(uint8_t *c, int np, int ls, uint32_t wnd, bool par_impar, uint16_t *cnt) {
     static const uint8_t pesos[16] = {1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128};
     const uint8x16_t cero = vdupq_n_u8(0), sesgo = vdupq_n_u8(128);
@@ -236,13 +226,11 @@ static uint32_t kr8_tramo_neon(uint8_t *c, int np, int ls, uint32_t wnd, bool pa
                     p = vaddq_u8(p, vextq_u8(cero, p, 14));
                     p = vaddq_u8(p, vextq_u8(cero, p, 12));
                     p = vaddq_u8(p, vextq_u8(cero, p, 8));
-                    {
-                        const uint8x16_t t = vdupq_n_u8((uint8_t)obj), q = vsubq_u8(p, o2);
-                        const uint8x16_t a = vzip1q_u8(q, p), d = vzip2q_u8(q, p);     /* prefijo en las celdas impares */
-                        uint8x16_t f = vaddq_u8(vceqq_u8(a, t), vceqq_u8(vsubq_u8(a, o1[0]), t));
-                        f = vaddq_u8(f, vaddq_u8(vceqq_u8(d, t), vceqq_u8(vsubq_u8(d, o1[1]), t)));
-                        k += 64u - (obj + mod > 2u * mod ? 0u : (uint32_t)vaddvq_u8(vsubq_u8(cero, f)));   /* -vueltas fuera de [-mod, mod]: ninguna */
-                    }
+                    const uint8x16_t t = vdupq_n_u8((uint8_t)obj), q = vsubq_u8(p, o2);
+                    const uint8x16_t a = vzip1q_u8(q, p), d = vzip2q_u8(q, p);     /* prefijo en las celdas impares */
+                    uint8x16_t f = vaddq_u8(vceqq_u8(a, t), vceqq_u8(vsubq_u8(a, o1[0]), t));
+                    f = vaddq_u8(f, vaddq_u8(vceqq_u8(d, t), vceqq_u8(vsubq_u8(d, o1[1]), t)));
+                    k += 64u - (obj + mod > 2u * mod ? 0u : (uint32_t)vaddvq_u8(vsubq_u8(cero, f)));   /* -vueltas fuera de [-mod, mod]: ninguna */
                     wnd += (uint32_t)(int32_t)vgetq_lane_s8(vreinterpretq_s8_u8(p), 15);
                 }
             }
@@ -258,8 +246,8 @@ static kr8_tramo_fn kr8_tramo_elegir(void) { return kr8_tramo_neon; }
 /* ------------------------------------------------------------------------------------------- índices */
 
 /* Las celdas (módulo masc + 1) de los dos lados de las parejas de b en las subfilas t, t + 1..., con todas activas y
- * dentro de la superficie. En x86 y con SVE, el núcleo de siempre, que deja solo las que no se anulan. Con NEON separarlas cuesta
- * más que sembrarlas (suman y restan en la misma celda): salen las KR_BLQ, y el compilador lo hace vectorial. */
+ * dentro de la superficie. En x86 y con SVE, el núcleo de cortes, que deja solo las que no se anulan. Con NEON separarlas
+ * cuesta más que sembrarlas (suman y restan en la misma celda): salen las KR_BLQ, y el compilador lo hace vectorial. */
 static inline void kr8_celdas(kr_cortes_fn cortes, const kr_bloque *restrict b, float t, float ws, uint32_t masc, uint8_t (*lut)[16],
                               kr_corte *restrict o) {
 #if defined(__aarch64__)
@@ -284,7 +272,7 @@ static inline void kr8_celdas(kr_cortes_fn cortes, const kr_bloque *restrict b, 
 
 /* Suma o resta 1 a una celda y anota en acc si se ha salido de [0, 255] (KR8_FUERA). En x86, con el acarreo de la propia
  * suma en memoria: mirarlo en el resultado cuesta el doble. */
-#if defined(__x86_64__) && defined(__GNUC__)
+#if defined(__x86_64__)
 #define KR8_MAS(acc, celda) __asm__("addb $1,%1\n\tadcl $0,%0" : "+r"(acc), "+m"(celda) : : "cc")
 #define KR8_MENOS(acc, celda) __asm__("subb $1,%1\n\tadcl $0,%0" : "+r"(acc), "+m"(celda) : : "cc")
 #define KR8_FUERA(acc) ((acc) != 0)

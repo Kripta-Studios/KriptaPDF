@@ -37,8 +37,10 @@
 #define BP_KR_INC
 
 #include <stdatomic.h>
-#if defined(__x86_64__) && defined(__GNUC__)
+#if defined(__x86_64__)
 #include <immintrin.h>
+#else
+#include <arm_neon.h>
 #endif
 
 #define KR_BLQ 256                /* parejas por bloque (múltiplo de 16) */
@@ -401,7 +403,7 @@ ATR static void NOMBRE(KR_PARAMS) { \
     else NOMBRE##_(b, t, ws, masc, false, false, lut, o); \
 }
 
-#if defined(__x86_64__) && defined(__GNUC__)
+#if defined(__x86_64__)
 #define KR_V4 __attribute__((target("avx512f,popcnt")))
 #define KR_V3 __attribute__((target("avx2,fma,popcnt")))
 
@@ -465,7 +467,7 @@ KR_V3 static inline __attribute__((always_inline)) void kr_cortes_avx2_(KR_PARAM
 }
 KR_NUCLEO(KR_V3, kr_cortes_avx2)
 
-#elif defined(__aarch64__)
+#else
 static inline __attribute__((always_inline)) void kr_cortes_neon_(KR_PARAMS) {
     static const uint32_t pesos[4] = {1, 2, 4, 8};
     const float32x4_t vt = vdupq_n_f32(t), vw = vdupq_n_f32(ws), cero = vdupq_n_f32(0.0f);
@@ -554,10 +556,10 @@ static void kr_tabla(uint8_t (*lut)[16]) {
 }
 
 static kr_cortes_fn kr_cortes_elegir(void) {
-#if defined(__x86_64__) && defined(__GNUC__)
+#if defined(__x86_64__)
     if (__builtin_cpu_supports("avx512f")) return kr_cortes_avx512;
     if (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma")) return kr_cortes_avx2;
-#elif defined(__aarch64__)
+#else
 #if defined(KR_SVE)
     if (getauxval(AT_HWCAP) & HWCAP_SVE) return kr_cortes_sve;
 #endif
