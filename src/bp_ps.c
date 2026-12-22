@@ -729,6 +729,7 @@ static bool ps_parse_program(const uint8_t *src, size_t len, ps_ast_node *root,
  * Canonical Symbolic Expression DAG (Hash-Consed)
  * ========================================================================= */
 
+/* Las unarias usan a; de DAG_ADD a DAG_SELECT, a y b (y DAG_SELECT, también c). */
 typedef enum dag_op {
     DAG_CONST = 0,
     DAG_SLOT,       /* a = slot index from entry top-of-stack (0 = top) */
@@ -737,7 +738,6 @@ typedef enum dag_op {
     DAG_SQRT,
     DAG_SIN,
     DAG_COS,
-    DAG_EXP,
     DAG_LN,
     DAG_LOG,
     DAG_FLOOR,
@@ -745,20 +745,21 @@ typedef enum dag_op {
     DAG_ROUND,
     DAG_TRUNC,
     DAG_CVI,
+    DAG_LNOT,       /* is_bool = 1 */
+    DAG_BNOT,
     DAG_ADD,        /* commutative */
     DAG_MUL,        /* commutative */
     DAG_DIV,
     DAG_IDIV,
     DAG_MOD,
+    DAG_EXP,
     DAG_ATAN,
     DAG_EQ,         /* commutative, is_bool = 1 */
     DAG_LT,         /* is_bool = 1 */
-    DAG_LE,         /* is_bool = 1; solo en modo estricto (F1) */
-    DAG_LNOT,       /* is_bool = 1 */
+    DAG_LE,         /* is_bool = 1 */
     DAG_LAND,       /* commutative, is_bool = 1 */
     DAG_LOR,        /* commutative, is_bool = 1 */
     DAG_LXOR,       /* commutative, is_bool = 1 */
-    DAG_BNOT,
     DAG_BAND,       /* commutative */
     DAG_BOR,        /* commutative */
     DAG_BXOR,       /* commutative */
@@ -897,7 +898,7 @@ static int dag_intern(sym_dag *d, dag_node n) {
             ms = d->nodes[n.c].max_slot;
         }
         n.max_slot = ms;
-        bool bin = n.op >= DAG_ADD && n.op != DAG_LNOT && n.op != DAG_BNOT;
+        bool bin = n.op >= DAG_ADD;
         n.tiene_sel = n.op == DAG_SELECT || (n.a >= 0 && d->nodes[n.a].tiene_sel) ||
                       (bin && n.b >= 0 && d->nodes[n.b].tiene_sel) || (n.op == DAG_SELECT && n.c >= 0 && d->nodes[n.c].tiene_sel);
     }
@@ -1102,8 +1103,7 @@ static int f1_strict_binary(sym_dag *d, dag_op op, int a, int b) {
             return v ? dag_const(d, 1.0, true) : x;
         }
         case DAG_EXP:
-            /* DAG_EXP está en la zona de unarias del enum: el IR de K0 pierde su segundo operando
-             * (usa el registro 0). Solo se admite plegado entre constantes. */
+            /* solo se admite plegado entre constantes */
             if (na->op != DAG_CONST || nb->op != DAG_CONST) d->f1_bad = true;
             break;
         default:

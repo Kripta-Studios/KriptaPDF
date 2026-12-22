@@ -192,7 +192,7 @@ static int f1_cero_visita(const sym_dag *d, int id, uint8_t *est, bool *mal, int
     for (int k = 0; k < d->f1_n_cero; k++) t |= d->f1_cero[k] == id;
     if (n->op != DAG_CONST && n->op != DAG_SLOT) {
         int ta = f1_cero_visita(d, n->a, est, mal, prof + 1);
-        int tb = (n->op >= DAG_ADD && n->op <= DAG_SELECT && n->op != DAG_LNOT) ? f1_cero_visita(d, n->b, est, mal, prof + 1) : 0;
+        int tb = (n->op >= DAG_ADD && n->op <= DAG_SELECT) ? f1_cero_visita(d, n->b, est, mal, prof + 1) : 0;
         int tc = (n->op == DAG_SELECT) ? f1_cero_visita(d, n->c, est, mal, prof + 1) : 0;
         switch (n->op) {
             case DAG_NEG: case DAG_SQRT: case DAG_SIN: case DAG_FLOOR: case DAG_CEIL: case DAG_TRUNC:
