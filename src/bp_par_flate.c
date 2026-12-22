@@ -632,104 +632,7 @@ PF_INLINE bool pf_bloque_sin_comprimir(const uint8_t *buf, size_t buf_len, size_
            pf_verify_block(buf, buf_len, (byte_p + 4u + (size_t)slen) * 8u, bit_limit, 4096u, lit_h, dist_h);
 }
 
-#ifndef KRIPTA_K8
-static bool pf_find_deflate_block(const uint8_t *buf, size_t buf_len,
-                                  size_t b_start, size_t b_end, size_t *found_bit,
-                                  pf_lit_huff *lit_h, pf_dist_huff *dist_h) {
-    static const uint8_t pf_kraft7[8] = { 0, 64, 32, 16, 8, 4, 2, 1 };
-    size_t bit_limit = buf_len * 8u;
-    if (b_end > bit_limit) b_end = bit_limit;
-    if (b_start >= b_end) return false;
-
-    size_t b = b_start;
-    size_t safe_byte_lim = (buf_len >= 16u) ? (buf_len - 16u) : 0u;
-    while (b < b_end) {
-        size_t byte_idx = b >> 3;
-        if (PF_LIKELY(byte_idx < safe_byte_lim && (b & 7u) == 0 && b + 8u <= b_end)) {
-            uint64_t w0 = pf_load_le64(buf + byte_idx);
-            uint64_t w1 = pf_load_le64(buf + byte_idx + 8u);
-            for (unsigned sh = 0; sh < 8u; sh++, b++) {
-                uint64_t w = w0 >> sh;
-                uint32_t hdr = (uint32_t)(w & 7u);
-                if (hdr == 4u) {
-                    uint32_t hlit_raw  = (uint32_t)((w >> 3) & 31u);
-                    uint32_t hdist_raw = (uint32_t)((w >> 8) & 31u);
-                    if (hlit_raw > 29u || hdist_raw > 29u) continue;
-                    unsigned hclen = 4u + (unsigned)((w >> 13) & 15u);
-                    uint64_t cl_bits = (w0 >> (sh + 17u)) | (w1 << (47u - sh));
-                    /* Fast 4-symbol-at-a-time Kraft sum via 4 KiB L1 lookup table */
-                    uint32_t acc = pf_kraft4[cl_bits & 4095u];
-                    unsigned kraft = acc & 1023u;
-                    unsigned nz = acc >> 10;
-                    if (kraft > 128u) continue;
-                    unsigned i = 4u;
-                    cl_bits >>= 12;
-                    while (i + 4u <= hclen) {
-                        uint32_t a2 = pf_kraft4[cl_bits & 4095u];
-                        kraft += a2 & 1023u;
-                        nz += a2 >> 10;
-                        if (kraft > 128u) goto next_bit_fast;
-                        cl_bits >>= 12;
-                        i += 4u;
-                    }
-                    while (i < hclen) {
-                        unsigned l = (unsigned)(cl_bits & 7u);
-                        if (l) { nz++; kraft += pf_kraft7[l]; }
-                        cl_bits >>= 3;
-                        i++;
-                    }
-                    if (kraft != 128u && !(kraft == 64u && nz == 1u)) continue;
-                    if (pf_verify_block(buf, buf_len, b, bit_limit, 16384u, lit_h, dist_h)) {
-                        *found_bit = b;
-                        return true;
-                    }
-                } else if (hdr == 0u) {
-                    if (pf_bloque_sin_comprimir(buf, buf_len, b, w, bit_limit, lit_h, dist_h)) {
-                        *found_bit = b;
-                        return true;
-                    }
-                }
-next_bit_fast: ;
-            }
-            continue;
-        }
-        uint64_t w = pf_peek57(buf, buf_len, b);
-        uint32_t hdr = (uint32_t)(w & 7u);
-        if (hdr == 4u) {
-            uint32_t hlit_raw  = (uint32_t)((w >> 3) & 31u);
-            uint32_t hdist_raw = (uint32_t)((w >> 8) & 31u);
-            if (hlit_raw <= 29u && hdist_raw <= 29u && b + 17u < bit_limit) {
-                unsigned hclen = 4u + (unsigned)((w >> 13) & 15u);
-                if (b + 17u + (size_t)hclen * 3u <= bit_limit) {
-                    uint64_t cl_bits = pf_peek57(buf, buf_len, b + 17u);
-                    unsigned kraft = 0, nz = 0;
-                    for (unsigned i = 0; i < hclen; i++) {
-                        unsigned l = (unsigned)((cl_bits >> (i * 3u)) & 7u);
-                        if (l) {
-                            nz++;
-                            kraft += pf_kraft7[l];
-                            if (kraft > 128u) break;
-                        }
-                    }
-                    if ((kraft == 128u || (kraft == 64u && nz == 1u)) &&
-                        pf_verify_block(buf, buf_len, b, bit_limit, 16384u, lit_h, dist_h)) {
-                        *found_bit = b;
-                        return true;
-                    }
-                }
-            }
-        } else if (hdr == 0u) {
-            if (pf_bloque_sin_comprimir(buf, buf_len, b, w, bit_limit, lit_h, dist_h)) {
-                *found_bit = b;
-                return true;
-            }
-        }
-        b++;
-    }
-    return false;
-}
-
-#else
+#ifdef KRIPTA_K8
 /* ==================== K8: buscador acelerado (Kripta Studios, 2026-12-18) ====
  * Mismo primer bit aceptado y misma secuencia observable que el original:
  *  1) Bloques de 64 posiciones alineadas a byte: máscaras SWAR de candidatos
@@ -846,12 +749,14 @@ static bool pf_k8_dyn_may_verify(const uint8_t *buf, size_t buf_len,
     if (!(ksum == 32768u || (lit_nz == 1u && ksum == 16384u))) return false;
     return true;
 }
+#else
+#define pf_k8_dyn_may_verify(buf, buf_len, b, bit_limit) true
+#endif
 
 static bool pf_find_deflate_block(const uint8_t *buf, size_t buf_len,
                                      size_t b_start, size_t b_end, size_t *found_bit,
                                      pf_lit_huff *lit_h, pf_dist_huff *dist_h) {
     static const uint8_t pf_kraft7[8] = { 0, 64, 32, 16, 8, 4, 2, 1 };
-    const uint64_t L01 = 0x0101010101010101ULL;
     size_t bit_limit = buf_len * 8u;
     if (b_end > bit_limit) b_end = bit_limit;
     if (b_start >= b_end) return false;
@@ -860,6 +765,7 @@ static bool pf_find_deflate_block(const uint8_t *buf, size_t buf_len,
     size_t safe_byte_lim = (buf_len >= 16u) ? (buf_len - 16u) : 0u;
     while (b < b_end) {
         size_t byte_idx = b >> 3;
+#ifdef KRIPTA_K8
         /* Bloque de 64 posiciones: lecturas máximas en [byte_idx, byte_idx+18),
          * exigimos byte_idx + 24 <= buf_len (cada byte del bloque cumple la
          * condición de vía rápida original). */
@@ -881,7 +787,7 @@ static bool pf_find_deflate_block(const uint8_t *buf, size_t buf_len,
             x |= (x >> 2) & 0x3F3F3F3F3F3F3F3FULL;
             x |= (x >> 4) & 0x0F0F0F0F0F0F0F0FULL;
             uint64_t tz = ~x;                      /* bits p..fin de su byte nulos */
-            uint64_t nextz = ((tz & L01) >> 8) | ((uint64_t)(p[8] == 0u) << 56);
+            uint64_t nextz = ((tz & 0x0101010101010101ULL) >> 8) | ((uint64_t)(p[8] == 0u) << 56);
             /* LEN == ~NLEN en byte q = byte_idx+1+j (f1) y byte_idx+2+j (f2). */
             uint64_t z1 = pf_k8_zbytes(~(pf_load_le64(p + 1u) ^ pf_load_le64(p + 3u)));
             uint64_t z2 = pf_k8_zbytes(~(pf_load_le64(p + 2u) ^ pf_load_le64(p + 4u)));
@@ -929,7 +835,7 @@ static bool pf_find_deflate_block(const uint8_t *buf, size_t buf_len,
             b += 64u;
             continue;
         }
-        /* ---- Resto: recorrido original (vía rápida por byte y vía lenta). ---- */
+#endif
         if (PF_LIKELY(byte_idx < safe_byte_lim && (b & 7u) == 0 && b + 8u <= b_end)) {
             uint64_t w0 = pf_load_le64(buf + byte_idx);
             uint64_t w1 = pf_load_le64(buf + byte_idx + 8u);
@@ -942,11 +848,35 @@ static bool pf_find_deflate_block(const uint8_t *buf, size_t buf_len,
                     if (hlit_raw > 29u || hdist_raw > 29u) continue;
                     unsigned hclen = 4u + (unsigned)((w >> 13) & 15u);
                     uint64_t cl_bits = (w0 >> (sh + 17u)) | (w1 << (47u - sh));
+#ifdef KRIPTA_K8
                     unsigned kraft = 0, nz = 0;
                     for (unsigned i = 0; i < hclen; i++) {
                         unsigned l = (unsigned)((cl_bits >> (i * 3u)) & 7u);
                         if (l) { nz++; kraft += pf_kraft7[l]; }
                     }
+#else
+                    /* Fast 4-symbol-at-a-time Kraft sum via 4 KiB L1 lookup table */
+                    uint32_t acc = pf_kraft4[cl_bits & 4095u];
+                    unsigned kraft = acc & 1023u;
+                    unsigned nz = acc >> 10;
+                    if (kraft > 128u) continue;
+                    unsigned i = 4u;
+                    cl_bits >>= 12;
+                    while (i + 4u <= hclen) {
+                        uint32_t a2 = pf_kraft4[cl_bits & 4095u];
+                        kraft += a2 & 1023u;
+                        nz += a2 >> 10;
+                        if (kraft > 128u) goto next_bit_fast;
+                        cl_bits >>= 12;
+                        i += 4u;
+                    }
+                    while (i < hclen) {
+                        unsigned l = (unsigned)(cl_bits & 7u);
+                        if (l) { nz++; kraft += pf_kraft7[l]; }
+                        cl_bits >>= 3;
+                        i++;
+                    }
+#endif
                     if (kraft != 128u && !(kraft == 64u && nz == 1u)) continue;
                     if (pf_k8_dyn_may_verify(buf, buf_len, b, bit_limit) &&
                         pf_verify_block(buf, buf_len, b, bit_limit, 16384u, lit_h, dist_h)) {
@@ -959,6 +889,9 @@ static bool pf_find_deflate_block(const uint8_t *buf, size_t buf_len,
                         return true;
                     }
                 }
+#ifndef KRIPTA_K8
+next_bit_fast: ;
+#endif
             }
             continue;
         }
@@ -998,8 +931,6 @@ static bool pf_find_deflate_block(const uint8_t *buf, size_t buf_len,
     }
     return false;
 }
-
-#endif /* KRIPTA_K8 */
 
 /* ==================== Chunk Buffers & Worker State ==================== */
 
@@ -1295,6 +1226,14 @@ static int pf_zng_decode_from(pf_chunk_state *c,
     } while (0)
 
 /* ==================== Blazing-Fast Speculative Inflate ==================== */
+
+/* El tramo acaba en pos sin haber pasado a zlib: todo lo escrito sigue en spec_buf. */
+PF_INLINE void pf_fin_especulativo(pf_chunk_state *c, size_t pos, size_t out_pos) {
+    c->end_bit = pos;
+    c->used_zng = false;
+    c->spec_prefix_len = out_pos;
+    c->out_len = out_pos;
+}
 
 static int pf_spec_and_zng_decode(pf_chunk_state *c,
                                   const uint8_t *buf, size_t buf_len,
@@ -1600,10 +1539,7 @@ block_done:
 
         if (bfinal) {
             c->hit_stream_end = true;
-            c->end_bit = pos;
-            c->used_zng = false;
-            c->spec_prefix_len = out_pos;
-            c->out_len = out_pos;
+            pf_fin_especulativo(c, pos, out_pos);
             return 0;
         }
 
@@ -1614,18 +1550,12 @@ block_done:
             }
             if ((stop_idx < n_stops && pos == stop_bits[stop_idx]) ||
                 (stop_idx >= n_stops && pos >= wave_target_bit)) {
-                c->end_bit = pos;
-                c->used_zng = false;
-                c->spec_prefix_len = out_pos;
-                c->out_len = out_pos;
+                pf_fin_especulativo(c, pos, out_pos);
                 return 0;
             }
         } else {
             if (pos >= wave_target_bit) {
-                c->end_bit = pos;
-                c->used_zng = false;
-                c->spec_prefix_len = out_pos;
-                c->out_len = out_pos;
+                pf_fin_especulativo(c, pos, out_pos);
                 return 0;
             }
         }

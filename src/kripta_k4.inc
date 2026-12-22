@@ -828,10 +828,7 @@ l_post:
     /* Paradas y fin (:1290-1339), identicas. */
     if (bfinal) {
         c->hit_stream_end = true;
-        c->end_bit = pos;
-        c->used_zng = false;
-        c->spec_prefix_len = out_pos;
-        c->out_len = out_pos;
+        pf_fin_especulativo(c, pos, out_pos);
         d->rc = 0;
         st = PF_K4_ST_DONE;
         goto l_save;
@@ -844,20 +841,14 @@ l_post:
         }
         if ((stop_idx < n_stops && pos == stop_bits[stop_idx]) ||
             (stop_idx >= n_stops && pos >= wave_target_bit)) {
-            c->end_bit = pos;
-            c->used_zng = false;
-            c->spec_prefix_len = out_pos;
-            c->out_len = out_pos;
+            pf_fin_especulativo(c, pos, out_pos);
             d->rc = 0;
             st = PF_K4_ST_DONE;
             goto l_save;
         }
     } else {
         if (pos >= wave_target_bit) {
-            c->end_bit = pos;
-            c->used_zng = false;
-            c->spec_prefix_len = out_pos;
-            c->out_len = out_pos;
+            pf_fin_especulativo(c, pos, out_pos);
             d->rc = 0;
             st = PF_K4_ST_DONE;
             goto l_save;
