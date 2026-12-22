@@ -3661,7 +3661,7 @@ static bool kripta_k7_try(pt_worker_scratch *sc, size_t budget,
                           uint64_t first, uint64_t count, size_t *written) {
     /* Only the common zlib wrapper with 32 KiB windows and no dictionary.
      * Keep all other cases, including small document budgets and larger
-     * dimensions than the zlib path supports, on the original implementation. */
+     * dimensions than this path supports, on zlib. */
     if ((budget && budget < 256u * 1024u * 1024u) ||
         len < 8 || len > UINT_MAX || sc->dec_cap > UINT_MAX ||
         !sc->dec_buf || first >= sc->dec_cap || !count || count > first / 3 ||
