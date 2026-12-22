@@ -38,7 +38,8 @@
  * por tramos de ida y vuelta da los mismos contornos. Idea de Teseo (github.com/aintoniodev/teseo, MIT), sin su
  * código.
  *
- * Capas (OV2_SUB): con regla no nula, alfa 1, modo normal y todos los contornos con área del mismo signo.
+ * Capas (OV2_SUB): con regla no nula, alfa 1, modo normal y todos los contornos con área del mismo signo (salvo un área
+ * despreciable, OV2_AREA_SUELTA).
  *  - Gruesos: un contorno que no cabe en una banda de 1 / BP_K0_SUBFILAS px (ov2_contorno) lo resuelve el
  *    muestreo de K0, así que lo pinta K0 (con todos los gruesos del path, antes que las capas) si el trabajo de
  *    sus aristas cabe; si no, los gruesos son una sola capa por acumulación, la estimación de arriba.
@@ -95,7 +96,7 @@ typedef struct ov2_trozo {
     int ncont;
     int n, cap;
     int *dif;              /* aristas que empiezan (+1) y acaban (-1) en cada fila: coste de cada franja */
-    int signo;             /* con OV2_SUB: signo común del área de sus contornos (0 ninguno, 2 mezcla) */
+    double area[2];        /* con OV2_SUB: suma de las áreas (px^2) de sus contornos de área positiva y negativa */
     uint8_t *fino;         /* con OV2_SUB, por contorno: cabe en una banda de 1 / BP_K0_SUBFILAS px (ov2_contorno) */
     int8_t *sg;            /* con OV2_SUB, por contorno: signo de su área (0 si no encierra nada) */
     int *grupo;            /* con OV2_SUB, por contorno (NULL: todos capa propia): OV2_PROPIA, OV2_K0 o su grupo */
@@ -117,6 +118,13 @@ typedef struct ov2_hz { double y, x0, x1; int s; float dir; } ov2_hz;   /* x0 < 
  * hilos), así que dos lados iguales caen en el mismo cubo. */
 #define OV2_CUBOS_BITS 8
 #define OV2_CUBOS (1 << OV2_CUBOS_BITS)
+
+/* Área total (px^2) de los contornos de signo contrario al de la mayoría que el modo de capas admite: los pinta como
+ * capas de su cobertura, y quitarlos o ponerlos cambia cada píxel en menos de su área (en la regla no nula y en las
+ * capas), así que con 1/1024 el error no llega a medio nivel de 8 bits (1/510). Son los contornos degenerados, como
+ * un triángulo de vértices alineados en el PDF: su área es 0, o casi 0 tras redondear, y en coma flotante sale con
+ * un signo cualquiera, que dependería de la escala. */
+#define OV2_AREA_SUELTA (1.0 / 1024.0)
 
 enum { OV2_PROPIA = -1, OV2_K0 = -2 };   /* contorno que es una capa él solo; contorno que pinta K0 */
 typedef struct ov2_ref { int t, s; } ov2_ref;   /* contorno s del trozo t */
@@ -445,11 +453,7 @@ static bool ov2_contorno(const ov2_ctx *c, ov2_trozo *t, const bp_pt *p, const i
         }
         t->otras[t->ncont - 1] = npar == 1 ? (u0 << 16) | u1 : 0xFFFFu;
     }
-    if (c->por_sub && (area2 > 0.0 || area2 < 0.0)) {
-        int sg = area2 > 0.0 ? 1 : -1;
-        if (t->signo == 0) t->signo = sg;
-        else if (t->signo != sg) t->signo = 2;
-    }
+    if (c->por_sub && (area2 > 0.0 || area2 < 0.0)) t->area[area2 < 0.0] += 0.5 * fabs(area2);
     return true;
 }
 
@@ -1541,10 +1545,11 @@ static bool ov2_rellenar(const bp_path *path, bp_mat ctm, bool even_odd,
     if (nt > 64) nt = 64;
     ov2_repartir(ov2_extraer, &c, c.ntr, nt);
     if (atomic_load(&c.fallo)) { ov2_liberar(&c); return false; }
-    /* capas: todos los contornos con área del mismo signo y alguno fino */
+    /* capas: todos los contornos con área del mismo signo, salvo una área suelta, y alguno fino */
     double alto = 0.0;
     long finos = 0;
-    int nc = 0, signo = 0;
+    int nc = 0;
+    double area[2] = {0.0, 0.0};
     for (int i = 0; i < c.ntr; i++) {
         ov2_trozo *t = &c.tr[i];
         alto += t->alto;
@@ -1552,9 +1557,10 @@ static bool ov2_rellenar(const bp_path *path, bp_mat ctm, bool even_odd,
         t->g0 = nc;
         nc += t->ncont;
         for (int s = 0; s < t->ncont; s++) finos += t->fino[s];
-        if (t->signo == 2 || (t->signo != 0 && signo != 0 && t->signo != signo)) c.por_sub = false;
-        else if (t->signo != 0) signo = t->signo;
+        area[0] += t->area[0];
+        area[1] += t->area[1];
     }
+    if ((area[0] < area[1] ? area[0] : area[1]) > OV2_AREA_SUELTA) c.por_sub = false;
     bp_edge *k0 = NULL;
     int nk0 = 0;
     if (!c.por_sub || finos == 0) {
