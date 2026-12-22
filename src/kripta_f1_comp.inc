@@ -322,6 +322,7 @@ typedef struct f1_piece {
     int s, cs, p, e;
     int cls;            /* clase del bloque, -1 o F1_NEUTRO */
     int low, high;
+    int igual;          /* trozo anterior con los mismos items (KP3_TEXTO), o -1 */
 } f1_piece;
 
 #define F1_NEUTRO (-2)  /* trozo que no cambia la pila (ver f1_resumen_tramo) */
@@ -707,16 +708,10 @@ static void f1_reserve_code(bp_ps_prog *prog, const ps_ast_node *items, int len,
     if (prog->code) prog->code_cap = (int)cap;
 }
 
-/* ---- Compilación F1 de un programa: NULL si no hay ningún tramo de periodo >= 2 ---- */
-
-static bp_ps_prog *f1_compile(const ps_ast_node *root) {
-    const ps_ast_node *items = root->u.items;
-    int len = root->len;
-    if (len < 2 * 16) return NULL;
-    f1_piece *pcs = (f1_piece *)malloc((size_t)(len + 1) * sizeof(f1_piece));
-    if (!pcs) return NULL;
+/* Corta los items [i, len) en trozos; devuelve cuántos (como mucho cap). */
+static int f1_trocear(const ps_ast_node *items, int i, int len, f1_piece *pcs, int cap) {
     int np = 0;
-    for (int i = 0; i < len;) {
+    while (i < len && np < cap) {
         int j = i;
         while (j < len && is_straight_line_item(&items[j])) j++;
         int e = -1;
@@ -727,28 +722,37 @@ static bp_ps_prog *f1_compile(const ps_ast_node *root) {
             e = j + 3;
         }
         if (e >= 0) {
-            pcs[np++] = (f1_piece){i, i, j, e, -1, 0, 0};
+            pcs[np++] = (f1_piece){i, i, j, e, -1, 0, 0, -1};
             i = e;
             continue;
         }
         e = (j < len) ? j + 1 : j;   /* procedimiento suelto u operador if/ifelse sin procedimientos: lo decide f1_plain */
-        pcs[np++] = (f1_piece){i, i, -1, e, -1, 0, 0};
+        pcs[np++] = (f1_piece){i, i, -1, e, -1, 0, 0, -1};
         i = e;
     }
+    return np;
+}
 
+/* ---- Compilación F1 de un programa: NULL si no hay ningún tramo de periodo >= 2 ---- */
+
+/* Los np trozos de pcs, en orden (los cambia). Sin plano no escribe el código plano de los tramos (f1_sin_plano). */
+static bp_ps_prog *f1_compile_trozos(const ps_ast_node *items, int len, f1_piece *pcs, int np, bool plano) {
     f1_cc cc;
     memset(&cc, 0, sizeof(cc));
     dag_init(&cc.dag);
     cc.dag.f1_strict = true;
+    bool neutro = false;
     for (int k = 0; k < np; k++) {
-        if (pcs[k].p >= 0) f1_classify(&cc, items, &pcs[k]);
+        if (pcs[k].igual >= 0) pcs[k] = pcs[pcs[k].igual];
+        else if (pcs[k].p >= 0) f1_classify(&cc, items, &pcs[k]);
+        neutro |= pcs[k].cls == F1_NEUTRO;
     }
     /* Un trozo neutro (true {} if, false {pop} if...) va con el siguiente: el resumen de los dos es el del siguiente. */
     int nq = 0;
     for (int k = 0; k < np; k++) {
         f1_piece pc = pcs[k];
         while (pc.cls == F1_NEUTRO && k + 1 < np && pcs[k + 1].p >= 0) {
-            f1_piece m = {pc.s, pc.s, pcs[k + 1].p, pcs[k + 1].e, -1, 0, 0};
+            f1_piece m = {pc.s, pc.s, pcs[k + 1].p, pcs[k + 1].e, -1, 0, 0, -1};
             f1_classify(&cc, items, &m);
             if (m.cls == -1) break;
             pc = m;
@@ -785,13 +789,15 @@ static bp_ps_prog *f1_compile(const ps_ast_node *root) {
     }
 
     bp_ps_prog *prog = NULL;
-    bool ok = any2 && en_tramo;
+    /* Juntar un trozo neutro con el siguiente pide items seguidos, y con trozos repetidos no lo son. */
+    bool ok = any2 && en_tramo && (plano || !neutro);
     if (ok) {
         prog = (bp_ps_prog *)calloc(1, sizeof(bp_ps_prog));
         ok = prog != NULL;
         if (ok) {
             prog->f1_mode = 1;
-            f1_reserve_code(prog, items, len, 2 * (size_t)np + 16);
+            prog->f1_sin_plano = !plano;
+            if (plano) f1_reserve_code(prog, items, len, 2 * (size_t)np + 16);
         }
     }
     for (int k = 0; ok && k < np;) {
@@ -809,10 +815,11 @@ static bp_ps_prog *f1_compile(const ps_ast_node *root) {
             int idx = ok ? f1_build_seq(&cc, prog, cl, P, (uint64_t)(n / P), lo, hi) : -1;
             int *vpc = NULL;
             if (idx >= 0) {
-                vpc = (int *)malloc((size_t)(n / P + 1) * sizeof(int));
-                ok = vpc && bc_emit(prog, (bc_insn){BC_REPEAT_SEQ, {.repeat_idx = idx}});
+                if (plano) vpc = (int *)malloc((size_t)(n / P + 1) * sizeof(int));
+                ok = (vpc || !plano) && bc_emit(prog, (bc_insn){BC_REPEAT_SEQ, {.repeat_idx = idx}});
             }
-            for (int q = 0; ok && q < n; q++) {
+            ok = ok && (plano || idx >= 0);
+            for (int q = 0; ok && plano && q < n; q++) {
                 const f1_piece *u = &pcs[k + q];
                 if (vpc && q % P == 0) vpc[q / P] = prog->code_len;
                 ok = f1_plain(prog, items + u->cs, u->e - u->cs, 0);
@@ -842,9 +849,18 @@ static bp_ps_prog *f1_compile(const ps_ast_node *root) {
     free(seq_P);
     free(seq_n);
     free(en_tramo);
-    free(pcs);
     free(cc.cls);
     free(cc.memo);
     dag_free(&cc.dag);
+    return prog;
+}
+
+static bp_ps_prog *f1_compile(const ps_ast_node *root) {
+    if (root->len < 2 * 16) return NULL;
+    f1_piece *pcs = (f1_piece *)malloc((size_t)(root->len + 1) * sizeof(f1_piece));
+    if (!pcs) return NULL;
+    int np = f1_trocear(root->u.items, 0, root->len, pcs, root->len + 1);
+    bp_ps_prog *prog = f1_compile_trozos(root->u.items, root->len, pcs, np, true);
+    free(pcs);
     return prog;
 }

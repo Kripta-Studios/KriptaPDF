@@ -1434,17 +1434,70 @@ static f1_sh1_buf *f1_sh1_buf_new(const sh_type1_ctx *ctx) {
     return b;
 }
 
+/* Puntos de los píxeles [px0, px1) de la fila py que se pintan (px0, múltiplo de 4): se añaden a pts, pu y pv. */
+static void f1_sh1_fila(const sh_type1_ctx *ctx, int py, int px0, int px1, f1_pt *pts, double *pu, double *pv, int *np) {
+    const uint8_t *cm = ctx->clip_mask;
+    int w = ctx->surf->w, cw = ctx->clip_w, ch = ctx->clip_h;
+    double du = ctx->inv.a, dv = ctx->inv.b;
+    double y_center = (double)py + 0.5;
+    bool clip_y_ok = (!cm || py < ch);
+    int px = px0;
+    for (; px + 4 <= px1; px += 4) {
+        uint8_t m4[4] = {255, 255, 255, 255};
+        if (cm) {
+            if (!clip_y_ok || px + 3 >= cw) {
+                for (int l = 0; l < 4; l++) f1_sh1_push(ctx, py, px + l, clip_y_ok, pts, pu, pv, np);
+                continue;
+            }
+            const uint8_t *mp = &cm[py * cw + px];
+            m4[0] = mp[0]; m4[1] = mp[1]; m4[2] = mp[2]; m4[3] = mp[3];
+            if ((m4[0] | m4[1] | m4[2] | m4[3]) == 0) continue;
+            if (m4[0] == 0 || m4[1] == 0 || m4[2] == 0 || m4[3] == 0) {
+                for (int l = 0; l < 4; l++) f1_sh1_push(ctx, py, px + l, clip_y_ok, pts, pu, pv, np);
+                continue;
+            }
+        }
+        double u0, v0;
+        bp_mat_apply(ctx->inv, (double)px + 0.5, y_center, &u0, &v0);
+        double uv4[2][4] = {
+            {u0, u0 + du, u0 + 2.0 * du, u0 + 3.0 * du},
+            {v0, v0 + dv, v0 + 2.0 * dv, v0 + 3.0 * dv}
+        };
+        bool all_ok = true;
+        for (int l = 0; l < 4; l++) {
+            double u = uv4[0][l], v = uv4[1][l];
+            if (ctx->has_bbox) {
+                double sx, sy;
+                bp_mat_apply(ctx->sh_mat, u, v, &sx, &sy);
+                if (sx < ctx->bbox[0] || sx > ctx->bbox[2] || sy < ctx->bbox[1] || sy > ctx->bbox[3]) {
+                    all_ok = false; break;
+                }
+            }
+            if (u < ctx->dom[0] || u > ctx->dom[1] || v < ctx->dom[2] || v > ctx->dom[3]) {
+                all_ok = false; break;
+            }
+        }
+        if (!all_ok) {
+            for (int l = 0; l < 4; l++) f1_sh1_push(ctx, py, px + l, clip_y_ok, pts, pu, pv, np);
+            continue;
+        }
+        int n = *np;
+        for (int l = 0; l < 4; l++) {
+            pts[n] = (f1_pt){py * w + px + l, m4[l]};
+            pu[n] = uv4[0][l];
+            pv[n] = uv4[1][l];
+            n++;
+        }
+        *np = n;
+    }
+    for (; px < px1; px++) f1_sh1_push(ctx, py, px, clip_y_ok, pts, pu, pv, np);
+}
+
 static void f1_sh1_rows_buf(const sh_type1_ctx *ctx, f1_sh1_buf *B, int y0, int y1) {
     bp_surface *surf = ctx->surf;
     int w = surf->w;
-    const uint8_t *cm = ctx->clip_mask;
-    int cw = ctx->clip_w;
-    int ch = ctx->clip_h;
     bool fast_opaque = (ctx->alpha == 1.0f && ctx->bm == BP_BM_NORMAL);
     int n_comp = (int)ctx->cs_kind;
-    double du = ctx->inv.a;
-    double dv = ctx->inv.b;
-
     f1_lanes *L = B->L;
     size_t cap = (size_t)w * F1_ROWS;
     f1_pt *pts = B->pts;
@@ -1455,56 +1508,7 @@ static void f1_sh1_rows_buf(const sh_type1_ctx *ctx, f1_sh1_buf *B, int y0, int 
       int gy1 = (gy + F1_ROWS < y1) ? gy + F1_ROWS : y1;
       int n = 0;
       for (int py = gy; py < gy1; py++) {
-        double y_center = (double)py + 0.5;
-        bool clip_y_ok = (!cm || py < ch);
-        int px = 0;
-        for (; px + 4 <= w; px += 4) {
-            uint8_t m4[4] = {255, 255, 255, 255};
-            if (cm) {
-                if (!clip_y_ok || px + 3 >= cw) {
-                    for (int l = 0; l < 4; l++) f1_sh1_push(ctx, py, px + l, clip_y_ok, pts, pu, pv, &n);
-                    continue;
-                }
-                const uint8_t *mp = &cm[py * cw + px];
-                m4[0] = mp[0]; m4[1] = mp[1]; m4[2] = mp[2]; m4[3] = mp[3];
-                if ((m4[0] | m4[1] | m4[2] | m4[3]) == 0) continue;
-                if (m4[0] == 0 || m4[1] == 0 || m4[2] == 0 || m4[3] == 0) {
-                    for (int l = 0; l < 4; l++) f1_sh1_push(ctx, py, px + l, clip_y_ok, pts, pu, pv, &n);
-                    continue;
-                }
-            }
-            double u0, v0;
-            bp_mat_apply(ctx->inv, (double)px + 0.5, y_center, &u0, &v0);
-            double uv4[2][4] = {
-                {u0, u0 + du, u0 + 2.0 * du, u0 + 3.0 * du},
-                {v0, v0 + dv, v0 + 2.0 * dv, v0 + 3.0 * dv}
-            };
-            bool all_ok = true;
-            for (int l = 0; l < 4; l++) {
-                double u = uv4[0][l], v = uv4[1][l];
-                if (ctx->has_bbox) {
-                    double sx, sy;
-                    bp_mat_apply(ctx->sh_mat, u, v, &sx, &sy);
-                    if (sx < ctx->bbox[0] || sx > ctx->bbox[2] || sy < ctx->bbox[1] || sy > ctx->bbox[3]) {
-                        all_ok = false; break;
-                    }
-                }
-                if (u < ctx->dom[0] || u > ctx->dom[1] || v < ctx->dom[2] || v > ctx->dom[3]) {
-                    all_ok = false; break;
-                }
-            }
-            if (!all_ok) {
-                for (int l = 0; l < 4; l++) f1_sh1_push(ctx, py, px + l, clip_y_ok, pts, pu, pv, &n);
-                continue;
-            }
-            for (int l = 0; l < 4; l++) {
-                pts[n] = (f1_pt){py * w + px + l, m4[l]};
-                pu[n] = uv4[0][l];
-                pv[n] = uv4[1][l];
-                n++;
-            }
-        }
-        for (; px < w; px++) f1_sh1_push(ctx, py, px, clip_y_ok, pts, pu, pv, &n);
+        f1_sh1_fila(ctx, py, 0, w, pts, pu, pv, &n);
       }
 
         /* Con los registros ya reservados y n_in, n_out <= 16, f1_eval_batch no puede fallar. */
@@ -1530,6 +1534,10 @@ static void f1_sh1_rows_buf(const sh_type1_ctx *ctx, f1_sh1_buf *B, int y0, int 
         }
     }
 }
+
+#if KP2F_OK
+#include "kripta_kp3_directo.inc"
+#endif
 
 static bool render_sh1_rows_f1(const sh_type1_ctx *ctx, int y0, int y1) {
     f1_sh1_buf *b = f1_sh1_buf_new(ctx);

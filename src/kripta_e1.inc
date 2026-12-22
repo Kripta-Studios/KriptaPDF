@@ -2563,8 +2563,15 @@ static void kp16_qos_alta(void) {}
 #define KP16_GRANDE (256u * 1024u)   /* función "grande" (el enigma: 4,7 MB): su compilación va con QoS alta */
 
 /* ps_compile_bytes con E1: un solo análisis sintáctico; el programa de K0/F1 se compila igual. */
-static bp_ps_prog *e1_ps_compile_bytes(const uint8_t *src, size_t len, const bp_ps_func *fn) {
+/* directo: el programa es para KP3_DIRECTO y puede salir sin código plano (prog->f1_sin_plano). */
+static bp_ps_prog *e1_ps_compile_bytes(const uint8_t *src, size_t len, const bp_ps_func *fn, bool directo) {
     (void)ps_compile_bytes;     /* lo sustituye esta función (analiza una vez para E1 y para F1/K0) */
+    if (directo) {
+        if (len >= KP16_GRANDE) kp16_qos_alta();
+        bp_ps_prog *p = kp3_compilar_texto(src, len);
+        if (p && !e1_cf_compensa(p)) return p;
+        ps_prog_free(p);
+    }
     ps_ast_node root;
     ps_ast_arena arena = {0};
     ps_ast_scratch scr = {0};

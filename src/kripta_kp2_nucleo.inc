@@ -25,6 +25,8 @@ KP2_ATR static inline kp2_v kp2_round(kp2_v a) {
 }
 #endif
 
+#include "kripta_kp3_trampa.inc"
+
 #define KP2_GRAD2 ((3.14159265358979323846 / 180.0) * (3.14159265358979323846 / 180.0))
 #define KP2_CONSTANTES \
     const kp2_v trk[2] = {KP2_DUP(c->p.tr_k[0]), KP2_DUP(c->p.tr_k[1])}; \
@@ -96,7 +98,7 @@ typedef struct kp2_slot {
     kp2_m on, tr;          /* tr: carriles con evento de datos en la vuelta que trata kp2_lento */
     int id[KP2_L];
     int64_t start[KP2_L], base[KP2_L], snapit[KP2_L], snapnext[KP2_L], win[KP2_L], ev[KP2_L];
-    uint64_t snapadv[KP2_L];
+    uint64_t snapadv[KP2_L], cert[KP2_L];   /* cert: vuelta desde la que toca otro intento de certificado */
     int64_t evmin;         /* la menor ev de los carriles; INT64_MAX si la ranura está vacía */
 } kp2_slot;
 
@@ -125,7 +127,7 @@ KP2_ATR static void kp2_cargar(const kp2_ctx *c, kp2_slot *S, kp2_io *io, int l,
         int id = io->next;
         double xv = io->IX[id], yv = io->IY[id];
         if (!kp2_certificado(c, &xv, &yv, c->p.cu >= 0 ? io->ICU[id] : c->p.cuc,
-                             c->p.cv >= 0 ? io->ICV[id] : c->p.cvc, io->reps)) break;
+                             c->p.cv >= 0 ? io->ICV[id] : c->p.cvc, io->reps, KP2_QMIN)) break;
         S->id[l] = id;
         kp2_terminar(S, io, l, xv, yv, io->reps, 4);
         io->next++;
@@ -143,6 +145,7 @@ KP2_ATR static void kp2_cargar(const kp2_ctx *c, kp2_slot *S, kp2_io *io, int l,
         S->start[l] = S->base[l] = tn;
         S->snapit[l] = 0;
         S->snapadv[l] = 0;
+        S->cert[l] = io->antes >> 1;
         S->win[l] = KP2_W0;
         S->snapnext[l] = KP2_W0 + KP2_HUECO(tn + KP2_W0);
         kp2_prog(S, io, l);
@@ -159,10 +162,12 @@ KP2_ATR static void kp2_cargar(const kp2_ctx *c, kp2_slot *S, kp2_io *io, int l,
  * instantánea. true si el carril acabó (y ya lleva otro punto). */
 KP2_ATR static bool kp2_foto(const kp2_ctx *c, kp2_slot *S, kp2_io *io, int l, int64_t tn, uint64_t it, double xv, double yv,
                              uint64_t adv) {
-    if (c->cert) {
+    if (c->cert && it >= S->cert[l]) {
+        S->cert[l] = it + ((it + io->antes) >> 1);
         double xc = xv, yc = yv;
         uint64_t quedan = io->reps - it;
-        if (kp2_certificado(c, &xc, &yc, ((double *)&S->cu)[l], ((double *)&S->cv)[l], quedan)) {
+        if (kp2_certificado(c, &xc, &yc, ((double *)&S->cu)[l], ((double *)&S->cv)[l], quedan,
+                            kp2_periodos((it + io->antes) / 64))) {
             kp2_terminar(S, io, l, xc, yc, adv + quedan, 4);
             kp2_cargar(c, S, io, l, tn);
             return true;
@@ -394,6 +399,127 @@ KP2_NUCLEO(kp2_n_t100, 1, 1, 0, 0)
 KP2_NUCLEO(kp2_n_t101, 1, 1, 0, 1)
 KP2_NUCLEO(kp2_n_t110, 1, 1, 1, 0)
 KP2_NUCLEO(kp2_n_t111, 1, 1, 1, 1)
+
+/* KP3_DIRECTO: hasta K vueltas del paso, sin trampa, de n puntos con estado X, Y. En grupos de carriles que no
+ * se rellenan: los puntos seguidos son píxeles vecinos y acaban casi a la vez. Deja el estado en X, Y y las vueltas
+ * cumplidas en adv. */
+KP2_ATR static void kp3_escapar(const kp2_plan *p, int K, int n, double *X, double *Y, const double *CU, const double *CV,
+                                uint64_t *adv) {
+    enum { G = KP3_GRUPO, C = KP3_GRUPO * KP2_L };
+    const kp2_v radv = KP2_DUP(p->rad), k2v = KP2_DUP(p->k2);
+    for (int i = 0; i < n; i += C) {
+        kp2_v x[G], y[G], cu[G], cv[G];
+        kp2_m viva[G], cuenta[G];
+        int m = n - i < C ? n - i : C;
+        if (m == C) {
+            memcpy(x, X + i, sizeof(x));
+            memcpy(y, Y + i, sizeof(y));
+            memcpy(cu, CU + i, sizeof(cu));
+            memcpy(cv, CV + i, sizeof(cv));
+        } else {
+            /* Los carriles de más no dan ninguna vuelta: |z|² no es menor que rad. */
+            for (int g = 0; g < G; g++) x[g] = y[g] = radv + (kp2_v)KP2_DUP(1.0);
+            memset(cu, 0, sizeof(cu));
+            memset(cv, 0, sizeof(cv));
+            memcpy(x, X + i, (size_t)m * sizeof(double));
+            memcpy(y, Y + i, (size_t)m * sizeof(double));
+            memcpy(cu, CU + i, (size_t)m * sizeof(double));
+            memcpy(cv, CV + i, (size_t)m * sizeof(double));
+        }
+        for (int g = 0; g < G; g++) {
+            viva[g] = (kp2_m)KP2_DUP(-1);
+            cuenta[g] = (kp2_m)KP2_DUP(0);
+        }
+        const int dyx = p->dyx;
+        /* Los carriles que escapan siguen dando vueltas sin contar: su estado ya no se usa (puede llegar a infinito o a NaN,
+         * y ninguno es menor que rad). Si quedan vivos se mira cada dos vueltas. */
+        for (int k = 0; k < K; k++) {
+            kp2_m alguna = KP2_DUP(0);
+            for (int g = 0; g < G; g++) {
+                KP2_PASO(x[g], y[g], cu[g], cv[g], un_, vn_, su_);
+                viva[g] &= su_ < radv;
+                cuenta[g] -= viva[g];
+                x[g] = un_;
+                y[g] = vn_;
+                alguna |= viva[g];
+            }
+            if ((k & 1) && KP2_ALGUNO(alguna) == 0) break;
+        }
+        if (m == C) {
+            memcpy(X + i, x, sizeof(x));
+            memcpy(Y + i, y, sizeof(y));
+            memcpy(adv + i, cuenta, sizeof(cuenta));
+        } else {
+            memcpy(X + i, x, (size_t)m * sizeof(double));
+            memcpy(Y + i, y, (size_t)m * sizeof(double));
+            memcpy(adv + i, cuenta, (size_t)m * sizeof(uint64_t));
+        }
+    }
+}
+
+/* si[i] = 1 si merece la pena probar kp2_certificado desde el estado i: alguna de sus qmax vueltas siguientes vuelve cerca y
+ * el ciclo contrae. Es algo más estricto que las comprobaciones de kp2_certificado ((1 - t)/2 <= 1 - sqrt(t)); solo ahorra
+ * intentos, porque sin certificado la órbita sigue dando vueltas. Los que no llenan un grupo van todos a 1. */
+KP2_ATR static void kp3_cerca(const kp2_plan *p, double d2max, int qmax, int n, const double *X, const double *Y,
+                              const double *CU, const double *CV, uint8_t *si) {
+    enum { G = KP3_GRUPO, C = KP3_GRUPO * KP2_L };
+    const kp2_v k2v = KP2_DUP(p->k2), lim = KP2_DUP(d2max);
+    const int dyx = p->dyx;
+    int i = 0;
+    for (; i + C <= n; i += C) {
+        kp2_v x[G], y[G], cu[G], cv[G], x0[G], y0[G], t[G];
+        kp2_m f[G];
+        memcpy(x, X + i, sizeof(x));
+        memcpy(y, Y + i, sizeof(y));
+        memcpy(cu, CU + i, sizeof(cu));
+        memcpy(cv, CV + i, sizeof(cv));
+        for (int g = 0; g < G; g++) {
+            x0[g] = x[g];
+            y0[g] = y[g];
+            t[g] = (kp2_v)KP2_DUP(1.0);
+            f[g] = (kp2_m)KP2_DUP(0);
+        }
+        for (int q = 0; q < qmax; q++) {
+            for (int g = 0; g < G; g++) {
+                KP2_PASO(x[g], y[g], cu[g], cv[g], un_, vn_, su_);
+                t[g] *= 4.0 * su_;
+                x[g] = un_;
+                y[g] = vn_;
+                kp2_v dx = un_ - x0[g], dy = vn_ - y0[g], u = 0.5 * (1.0 - t[g]), d2 = dx * dx + dy * dy, uu = u * u;
+                f[g] |= (t[g] < 1.0) & (d2 < uu * lim) & (d2 < KP2_CIERRE * uu * uu);
+            }
+        }
+        for (int g = 0; g < G; g++) for (int l = 0; l < KP2_L; l++) si[i + g * KP2_L + l] = f[g][l] != 0;
+    }
+    for (; i < n; i++) si[i] = 1;
+}
+
+/* si[i] = 1 certifica que z² + c, c = (s·CV, CU), tiene un punto fijo con |λ| <= 1 - 2^-13 o un ciclo de periodo 2 con
+ * |λ| <= 1 - 2^-12. Los límites de la cuenta, |λ|² <= L1 y |λ|² <= L2, son algo menores: el redondeo los puede cruzar. Con
+ * a + bi = 1 - 4c y m = |1 - 4c|, |λ|² = 1 + m - sqrt(2(m + a)), y |λ|² <= L equivale a W <= 0 o W² <= 4L²m², con
+ * W = m² - 2a + (1 - L)². Fuera de 1e-4 <= m² <= 16,5 no se decide: dentro, el redondeo mueve |λ|² menos de 1e-8. Con
+ * periodo 2, λ = 4(c + 1). */
+KP2_ATR static void kp3_dentro(double s, double L1, double L2, int n, const double *CU, const double *CV, uint8_t *si) {
+    const double h = (1.0 - L1) * (1.0 - L1), l4 = 4.0 * L1 * L1, l16 = L2 * (1.0 / 16.0);
+    for (int i = 0; i < n; i += KP2_L) {
+        int m = n - i < KP2_L ? n - i : KP2_L;
+        kp2_v u = KP2_DUP(0.0), v = KP2_DUP(0.0);
+        if (m == KP2_L) {
+            memcpy(&u, CU + i, sizeof(u));
+            memcpy(&v, CV + i, sizeof(v));
+        } else {
+            memcpy(&u, CU + i, (size_t)m * sizeof(double));
+            memcpy(&v, CV + i, (size_t)m * sizeof(double));
+        }
+        v *= s;
+        kp2_v a = 1.0 - 4.0 * v, b = 4.0 * u, m2 = a * a + b * b, w = m2 - 2.0 * a + h, d = v + 1.0;
+        kp2_m si_ = ((m2 >= 1e-4) & (m2 <= 16.5) & ((w <= 0.0) | (w * w <= l4 * m2))) | (d * d + u * u <= l16);
+        typedef uint8_t kp3_oct __attribute__((vector_size(KP2_L)));
+        kp3_oct r = __builtin_convertvector(si_ & 1LL, kp3_oct);
+        if (m == KP2_L) memcpy(si + i, &r, sizeof(r));
+        else memcpy(si + i, &r, (size_t)m);
+    }
+}
 
 KP2_ATR static void kp2_correr(const kp2_ctx *c, kp2_io *io) {
     io->next = 0;

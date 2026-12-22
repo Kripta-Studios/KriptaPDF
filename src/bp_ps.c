@@ -1835,6 +1835,9 @@ struct bp_ps_prog {
     int f1_n;
     int f1_cap;
     int f1_mode;        /* 1: compilado por f1_compile (tramos exactos) */
+    bool f1_sin_plano;  /* los tramos no llevan detrás su código plano: solo vale para KP3_DIRECTO */
+    uint8_t *f1_texto;  /* con f1_sin_plano: el texto, por si hay que compilarlo entero (suyo) */
+    size_t f1_texto_n;
     int f1_bloques, f1_plano;   /* bloques if/ifelse de primer nivel y cuántos quedan fuera de los tramos */
 #endif
 #if defined(KRIPTA_E1)
@@ -1842,37 +1845,7 @@ struct bp_ps_prog {
 #endif
 };
 
-#if defined(KRIPTA_F1)
-static void f1_free_seqs(bp_ps_prog *p);
-#endif
-#if defined(KRIPTA_E1)
-static void e1_free(struct e1_prog *e);
-#endif
-static void ps_prog_free(bp_ps_prog *p) {
-    if (!p) return;
-#if defined(KRIPTA_F1)
-    f1_free_seqs(p);
-#endif
-#if defined(KRIPTA_E1)
-    e1_free(p->e1);
-#endif
-    free(p->code);
-    for (int i = 0; i < p->repeats_len; i++) {
-        free(p->repeats[i].consts);
-        free(p->repeats[i].insns);
-#if BP_PS_HAVE_JIT
-        if (p->repeats[i].jit_mem) {
-#ifdef _WIN32
-            VirtualFree(p->repeats[i].jit_mem, 0, MEM_RELEASE);
-#else
-            munmap(p->repeats[i].jit_mem, p->repeats[i].jit_size);
-#endif
-        }
-#endif
-    }
-    free(p->repeats);
-    free(p);
-}
+static void ps_prog_free(bp_ps_prog *p);
 
 /* Hueco para una instrucción más al final del código (crece por duplicación); NULL si no hay memoria. */
 static bc_insn *bc_slot(bp_ps_prog *p) {
@@ -2621,6 +2594,7 @@ static bool compile_proc_items(bp_ps_prog *prog, const ps_ast_node *raw_items, i
 
 #if defined(KRIPTA_F1)
 #include "kripta_f1_comp.inc"
+#include "kripta_kp3_texto.inc"
 
 #endif
 static bp_ps_prog *ps_compile_bytes(const uint8_t *src, size_t len) {
@@ -4901,9 +4875,10 @@ static inline double lerp_domain(double x, double d0, double d1, double e0, doub
 }
 
 #if defined(KRIPTA_E1)
-static bp_ps_prog *e1_ps_compile_bytes(const uint8_t *src, size_t len, const bp_ps_func *fn);
+static bp_ps_prog *e1_ps_compile_bytes(const uint8_t *src, size_t len, const bp_ps_func *fn, bool directo);
 #endif
-static bp_ps_func *func_compile_internal(bp_doc *doc, bp_arena *arena, bp_val *func_val, int depth) {
+static bp_ps_func *func_compile_internal(bp_doc *doc, bp_arena *arena, bp_val *func_val, int depth, bool directo) {
+    (void)directo;     /* sin E1 no hay KP3_DIRECTO */
     if (!func_val || depth > 16) return NULL;
     func_val = bp_resolve(doc, arena, func_val);
     if (!func_val) return NULL;
@@ -5005,7 +4980,7 @@ static bp_ps_func *func_compile_internal(bp_doc *doc, bp_arena *arena, bp_val *f
             return NULL;
         }
         for (int i = 0; i < k; i++) {
-            fn->u.t3.funcs[i] = func_compile_internal(doc, arena, funcs_arr->u.arr.items[i], depth + 1);
+            fn->u.t3.funcs[i] = func_compile_internal(doc, arena, funcs_arr->u.arr.items[i], depth + 1, false);
             if (!fn->u.t3.funcs[i]) {
                 bp_func_free(fn);
                 return NULL;
@@ -5116,7 +5091,12 @@ static bp_ps_func *func_compile_internal(bp_doc *doc, bp_arena *arena, bp_val *f
             return NULL;
         }
 #if defined(KRIPTA_E1)
-        fn->u.t4.prog = e1_ps_compile_bytes(raw, raw_len, fn);
+        fn->u.t4.prog = e1_ps_compile_bytes(raw, raw_len, fn, directo);
+        if (fn->u.t4.prog && fn->u.t4.prog->f1_sin_plano) {
+            fn->u.t4.prog->f1_texto = raw;
+            fn->u.t4.prog->f1_texto_n = raw_len;
+            raw = NULL;
+        }
 #else
         fn->u.t4.prog = ps_compile_bytes(raw, raw_len);
 #endif
@@ -5132,18 +5112,23 @@ static bp_ps_func *func_compile_internal(bp_doc *doc, bp_arena *arena, bp_val *f
     return NULL;
 }
 
-bp_ps_func *bp_func_compile(bp_doc *doc, bp_arena *arena, bp_val *func_val) {
+/* directo: ver e1_ps_compile_bytes. */
+static bp_ps_func *func_compile_modo(bp_doc *doc, bp_arena *arena, bp_val *func_val, bool directo) {
     bp_arena local_arena;
     bp_arena *use_arena = arena;
     if (!use_arena) {
         bp_arena_init(&local_arena, 64 * 1024);
         use_arena = &local_arena;
     }
-    bp_ps_func *fn = func_compile_internal(doc, use_arena, func_val, 0);
+    bp_ps_func *fn = func_compile_internal(doc, use_arena, func_val, 0, directo);
     if (!arena) {
         bp_arena_free(&local_arena);
     }
     return fn;
+}
+
+bp_ps_func *bp_func_compile(bp_doc *doc, bp_arena *arena, bp_val *func_val) {
+    return func_compile_modo(doc, arena, func_val, false);
 }
 
 void bp_func_free(bp_ps_func *fn) {
@@ -5496,6 +5481,34 @@ static void render_sh1_scalar_pixel(const sh_type1_ctx *ctx, int py, int px,
 #if defined(KRIPTA_E1)
 #include "kripta_e1.inc"
 #endif
+
+static void ps_prog_free(bp_ps_prog *p) {
+    if (!p) return;
+#if defined(KRIPTA_F1)
+    f1_free_seqs(p);
+    free(p->f1_texto);
+#endif
+#if defined(KRIPTA_E1)
+    e1_free(p->e1);
+#endif
+    free(p->code);
+    for (int i = 0; i < p->repeats_len; i++) {
+        free(p->repeats[i].consts);
+        free(p->repeats[i].insns);
+#if BP_PS_HAVE_JIT
+        if (p->repeats[i].jit_mem) {
+#ifdef _WIN32
+            VirtualFree(p->repeats[i].jit_mem, 0, MEM_RELEASE);
+#else
+            munmap(p->repeats[i].jit_mem, p->repeats[i].jit_size);
+#endif
+        }
+#endif
+    }
+    free(p->repeats);
+    free(p);
+}
+
 static void render_sh1_rows(const sh_type1_ctx *ctx, int y0, int y1) {
 #if defined(KRIPTA_E1)
     if (ctx->e1 && render_sh1_rows_e1(ctx, y0, y1)) return;
@@ -5727,21 +5740,42 @@ int bp_render_shading_type1(bp_doc *doc, bp_arena *arena, const bp_val *sh_dict,
         }
     } else {
         ctx.n_funcs = 1;
-        ctx.funcs[0] = bp_func_compile(doc, arena, fn_val);
+        ctx.funcs[0] = func_compile_modo(doc, arena, fn_val, true);
         if (!ctx.funcs[0]) return -1;
     }
 
 #if defined(KRIPTA_F1)
     ctx.f1 = f1_sh1_usable(&ctx);
 #endif
-#if defined(KRIPTA_E1)
-    ctx.e1 = e1_sh1_usable(&ctx);
-#endif
     int nt = (num_threads > 0) ? num_threads : 1;
     if (nt > surf->h) nt = surf->h;
     if (nt > 64) nt = 64;
 
-    if (nt <= 1 || surf->h < 32) {
+    bool hecho = false;
+#if defined(KRIPTA_E1)
+    ctx.e1 = e1_sh1_usable(&ctx);
+#if defined(KRIPTA_KP2_FIRM) && defined(KRIPTA_OF1_SH1P) && KP2F_OK
+    kp3_plan *kp3 = ctx.e1 ? NULL : kp3_nuevo(&ctx);
+    if (kp3) {
+        kp3_pagina(kp3, nt);
+        kp3_liberar(kp3);
+        hecho = true;
+    }
+#endif
+    if (!hecho && ctx.funcs[0]->kind == BP_FUNC_TYPE4 && ctx.funcs[0]->u.t4.prog->f1_sin_plano) {
+        /* No encaja en KP3_DIRECTO: hace falta el programa entero. Se compila del mismo texto, ya descomprimido. */
+        bp_ps_func *fn = ctx.funcs[0];
+        bp_ps_prog *corto = fn->u.t4.prog;
+        fn->u.t4.prog = e1_ps_compile_bytes(corto->f1_texto, corto->f1_texto_n, fn, false);
+        ps_prog_free(corto);
+        if (!fn->u.t4.prog) { bp_func_free(fn); return -1; }
+        ctx.f1 = f1_sh1_usable(&ctx);
+        ctx.e1 = e1_sh1_usable(&ctx);
+    }
+#endif
+    if (hecho) {
+        /* KP3_DIRECTO la ha pintado entera */
+    } else if (nt <= 1 || surf->h < 32) {
         render_sh1_rows(&ctx, 0, surf->h);
     } else {
 #ifdef KRIPTA_OF1_SH1P

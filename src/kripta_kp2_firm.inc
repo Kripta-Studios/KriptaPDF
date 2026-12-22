@@ -292,6 +292,7 @@ typedef struct kp2_io {
     uint8_t *OFIN;         /* para el censo y las pruebas: 1 fin por no cumplir, 2 por vueltas, 3 por ciclo, 4 por certificado */
     int n, next;
     uint64_t reps;
+    uint64_t antes;        /* vueltas que ya ha dado la órbita: solo decide cuándo se prueba el certificado */
 } kp2_io;
 
 #include "kripta_kp2_ciclo.inc"
@@ -324,6 +325,11 @@ typedef struct kp2_io {
 #define kp2_n_t110 KP2_(kp2_n_t110)
 #define kp2_n_t111 KP2_(kp2_n_t111)
 #define kp2_correr KP2_(kp2_correr)
+#define kp3_escapar KP2_(kp3_escapar)
+#define kp3_cerca KP2_(kp3_cerca)
+#define kp3_dentro KP2_(kp3_dentro)
+#define kp3_decidir KP2_(kp3_decidir)
+#define kp3_factor KP2_(kp3_factor)
 
 #if defined(__aarch64__)
 #define KP2_PARIDAD(a, b) (__builtin_convertvector((a), kp2_m) ^ __builtin_convertvector((b), kp2_m))
@@ -333,9 +339,11 @@ typedef struct kp2_io {
 #define KP2_DUP(a) {a, a}
 #define KP2_ALGUNO(m) ((m)[0] | (m)[1])
 #define KP2_SLOTS 3
+#define KP3_GRUPO 4     /* vectores por grupo de kp3_escapar */
 #define KP2_SLOTS_T KP2_SLOTS   /* ranuras de los núcleos con trampa */
 #define KP2_REJILLA 1
 #define KP2_PRUEBA_NP 32        /* puntos de la autoprueba: 16 por carril */
+#define KP3_RAIZ(a) ((kp2_v)vsqrtq_f64((float64x2_t)(a)))
 #include "kripta_kp2_nucleo.inc"
 #else
 /* x86-64: ranuras de 2 carriles (SSE2, cualquier x86-64), de 4 (AVX2) o de 8 (AVX-512F); kp2_correr elige al
@@ -353,7 +361,9 @@ typedef struct kp2_io {
 #define KP2_DUP(a) {a, a}
 #define KP2_ALGUNO(m) _mm_movemask_pd((__m128d)(m))
 #define KP2_SLOTS 3
+#define KP3_GRUPO 4     /* vectores por grupo de kp3_escapar */
 #define KP2_SLOTS_T 3
+#define KP3_RAIZ(a) ((kp2_v)_mm_sqrt_pd((__m128d)(a)))
 #include "kripta_kp2_nucleo.inc"
 #undef KP2_L
 #undef KP2_
@@ -361,6 +371,7 @@ typedef struct kp2_io {
 #undef KP2_DUP
 #undef KP2_ALGUNO
 #undef KP2_SLOTS
+#undef KP3_GRUPO
 #undef KP2_SLOTS_T
 
 #define KP2_L 4
@@ -369,7 +380,9 @@ typedef struct kp2_io {
 #define KP2_DUP(a) {a, a, a, a}
 #define KP2_ALGUNO(m) _mm256_movemask_pd((__m256d)(m))
 #define KP2_SLOTS 3
+#define KP3_GRUPO 4     /* vectores por grupo de kp3_escapar */
 #define KP2_SLOTS_T 3
+#define KP3_RAIZ(a) ((kp2_v)_mm256_sqrt_pd((__m256d)(a)))
 #include "kripta_kp2_nucleo.inc"
 #undef KP2_L
 #undef KP2_
@@ -377,6 +390,7 @@ typedef struct kp2_io {
 #undef KP2_DUP
 #undef KP2_ALGUNO
 #undef KP2_SLOTS
+#undef KP3_GRUPO
 #undef KP2_SLOTS_T
 
 #define KP2_L 8
@@ -385,9 +399,45 @@ typedef struct kp2_io {
 #define KP2_DUP(a) {a, a, a, a, a, a, a, a}
 #define KP2_ALGUNO(m) _mm512_test_epi64_mask((__m512i)(m), (__m512i)(m))
 #define KP2_SLOTS 2
+#define KP3_GRUPO 4
 #define KP2_SLOTS_T 2
+#define KP3_RAIZ(a) ((kp2_v)_mm512_sqrt_pd((__m512d)(a)))
 #include "kripta_kp2_nucleo.inc"
 
+#undef kp3_dentro
+static void kp3_dentro(double s, double L1, double L2, int n, const double *CU, const double *CV, uint8_t *si) {
+    if (__builtin_cpu_supports("avx512f")) kp3_dentro_8(s, L1, L2, n, CU, CV, si);
+    else if (__builtin_cpu_supports("avx2")) kp3_dentro_4(s, L1, L2, n, CU, CV, si);
+    else kp3_dentro_2(s, L1, L2, n, CU, CV, si);
+}
+#undef kp3_cerca
+static void kp3_cerca(const kp2_plan *p, double d2max, int qmax, int n, const double *X, const double *Y,
+                      const double *CU, const double *CV, uint8_t *si) {
+    if (__builtin_cpu_supports("avx512f")) kp3_cerca_8(p, d2max, qmax, n, X, Y, CU, CV, si);
+    else if (__builtin_cpu_supports("avx2")) kp3_cerca_4(p, d2max, qmax, n, X, Y, CU, CV, si);
+    else kp3_cerca_2(p, d2max, qmax, n, X, Y, CU, CV, si);
+}
+static void kp3_revisar(const kp2_plan *p, const kp2_plan *tr, uint64_t n, int m, const double *cu, const double *cv,
+                        const double *ix, const double *iy, int8_t *dec) {
+    if (__builtin_cpu_supports("avx512f")) kp3_revisar_8(p, tr, n, m, cu, cv, ix, iy, dec);
+    else if (__builtin_cpu_supports("avx2")) kp3_revisar_4(p, tr, n, m, cu, cv, ix, iy, dec);
+    else kp3_revisar_2(p, tr, n, m, cu, cv, ix, iy, dec);
+}
+
+#undef kp3_decidir
+static void kp3_decidir(const kp2_plan *p, const kp2_plan *tr, uint64_t n, int m, const double *cu, const double *cv,
+                        int8_t *dec) {
+    if (__builtin_cpu_supports("avx512f")) kp3_decidir_8(p, tr, n, m, cu, cv, dec);
+    else if (__builtin_cpu_supports("avx2")) kp3_decidir_4(p, tr, n, m, cu, cv, dec);
+    else kp3_decidir_2(p, tr, n, m, cu, cv, dec);
+}
+#undef kp3_escapar
+static void kp3_escapar(const kp2_plan *p, int K, int n, double *X, double *Y, const double *CU, const double *CV,
+                        uint64_t *adv) {
+    if (__builtin_cpu_supports("avx512f")) kp3_escapar_8(p, K, n, X, Y, CU, CV, adv);
+    else if (__builtin_cpu_supports("avx2")) kp3_escapar_4(p, K, n, X, Y, CU, CV, adv);
+    else kp3_escapar_2(p, K, n, X, Y, CU, CV, adv);
+}
 #undef kp2_correr
 static void kp2_correr(const kp2_ctx *c, kp2_io *io) {
     if (__builtin_cpu_supports("avx512f")) kp2_correr_8(c, io);
@@ -398,24 +448,33 @@ static void kp2_correr(const kp2_ctx *c, kp2_io *io) {
 
 /* ---------------------------------------------------------------- autoprueba y enganche */
 
-/* Referencia: vueltas una a una con el intérprete de F1 (f1_ir_list) en el carril l, como F1 sin Brent. */
-static void kp2_ref(const f1_seq *s, double *reg, int l, uint64_t reps) {
-    double tmp[BP_PS_SLOT_MAX];
-    int idx[1] = {l};
-    for (uint64_t it = 0; it < reps; it++) {
-        int fired = 0;
+/* Referencia: vueltas una a una con el intérprete de F1 (f1_ir_list) en los carriles 0..n-1, como F1 sin Brent. */
+static void kp2_ref(const f1_seq *s, double *reg, int n, uint64_t reps) {
+    double tmp[BP_PS_SLOT_MAX][F1_L];
+    int viva[F1_L], nv = n;
+    for (int l = 0; l < n; l++) viva[l] = l;
+    for (uint64_t it = 0; it < reps && nv > 0; it++) {
+        uint8_t fired[F1_L] = {0};
         for (int q = 0; q < s->P; q++) {
             const f1_unit *u = &s->u[q];
-            f1_ir_list(s->insns, u->pre0, u->post1, reg, idx, 1);
-            if (!(reg[(size_t)u->cond_reg * F1_L + l] != 0.0)) continue;
-            f1_ir_list(s->insns, u->post1, u->body1, reg, idx, 1);
-            for (int o = 0; o < u->n_out; o++) tmp[o] = reg[(size_t)u->out[o].src * F1_L + l];
-            for (int o = 0; o < u->n_out; o++) reg[(size_t)u->out[o].slot * F1_L + l] = tmp[o];
-            for (int k = 0; k < s->n_cnt; k++)
-                if (u->cnt_on[k]) { double *x = &reg[(size_t)s->cnt_slots[k] * F1_L + l]; *x = *x + u->cnt_delta[k]; }
-            fired = 1;
+            const double *cond = reg + (size_t)u->cond_reg * F1_L;
+            int si[F1_L], k = 0;
+            f1_ir_list(s->insns, u->pre0, u->post1, reg, viva, nv);
+            for (int i = 0; i < nv; i++) if (cond[viva[i]] != 0.0) si[k++] = viva[i];
+            f1_ir_list(s->insns, u->post1, u->body1, reg, si, k);
+            for (int o = 0; o < u->n_out; o++)
+                for (int i = 0; i < k; i++) tmp[o][si[i]] = reg[(size_t)u->out[o].src * F1_L + si[i]];
+            for (int o = 0; o < u->n_out; o++)
+                for (int i = 0; i < k; i++) reg[(size_t)u->out[o].slot * F1_L + si[i]] = tmp[o][si[i]];
+            for (int c = 0; c < s->n_cnt; c++) {
+                double *x = reg + (size_t)s->cnt_slots[c] * F1_L;
+                if (u->cnt_on[c]) for (int i = 0; i < k; i++) x[si[i]] += u->cnt_delta[c];
+            }
+            for (int i = 0; i < k; i++) fired[si[i]] = 1;
         }
-        if (!fired) break;
+        int m = 0;
+        for (int i = 0; i < nv; i++) if (fired[viva[i]]) viva[m++] = viva[i];
+        nv = m;
     }
 }
 
@@ -425,6 +484,7 @@ static void kp2_ref(const f1_seq *s, double *reg, int l, uint64_t reps) {
 static bool kp2_probar(const kp2_ctx *c0, f1_ws *ws) {
     const f1_seq *s = c0->s;
     enum { NP = KP2_PRUEBA_NP };
+    _Static_assert(KP2_PRUEBA_NP <= F1_L, "KP2_PRUEBA_NP");
     double *ref = (double *)calloc((size_t)s->n_regs * F1_L, sizeof(double));
     double *buf = (double *)malloc((size_t)NP * 8 * sizeof(double));
     uint64_t *adv = (uint64_t *)malloc((size_t)NP * sizeof(uint64_t));
@@ -448,20 +508,22 @@ static bool kp2_probar(const kp2_ctx *c0, f1_ws *ws) {
             if (i % 9 == 7) { ICU[i] = -0.1; ICV[i] = 0.65; }
             if (i == 5) IX[i] = -0.0;
         }
-        kp2_io io = {IX, IY, ICU, ICV, OX, OY, adv, NULL, NP, 0, reps};
+        kp2_io io = {IX, IY, ICU, ICV, OX, OY, adv, NULL, NP, 0, reps, 0};
         kp2_correr(c0, &io);
-        for (int i = 0; ok && i < NP; i++) {
-            for (int k = 0; k < s->n_regs; k++) ref[(size_t)k * F1_L] = 0.0;
-            for (int k = 0; k < s->n_consts; k++) ref[(size_t)(s->R + k) * F1_L] = s->consts[k];
-            ref[(size_t)c0->p.xs * F1_L] = IX[i];
-            ref[(size_t)c0->p.ys * F1_L] = IY[i];
-            if (c0->p.cu >= 0) ref[(size_t)c0->p.cu * F1_L] = ICU[i];
-            if (c0->p.cv >= 0) ref[(size_t)c0->p.cv * F1_L] = ICV[i];
-            if (c0->p.cnt >= 0) ref[(size_t)c0->p.cnt * F1_L] = 0.0;
-            kp2_ref(s, ref, 0, reps);
-            if (kp2_bits(ref[(size_t)c0->p.xs * F1_L]) != kp2_bits(OX[i]) ||
-                kp2_bits(ref[(size_t)c0->p.ys * F1_L]) != kp2_bits(OY[i])) ok = false;
-            if (c0->p.cnt >= 0 && ref[(size_t)c0->p.cnt * F1_L] != (double)adv[i] * c0->p.d) ok = false;
+        memset(ref, 0, (size_t)s->n_regs * F1_L * sizeof(double));
+        double *RX = ref + (size_t)c0->p.xs * F1_L, *RY = ref + (size_t)c0->p.ys * F1_L;
+        for (int k = 0; k < s->n_consts; k++)
+            for (int i = 0; i < NP; i++) ref[(size_t)(s->R + k) * F1_L + i] = s->consts[k];
+        for (int i = 0; i < NP; i++) {
+            RX[i] = IX[i];
+            RY[i] = IY[i];
+            if (c0->p.cu >= 0) ref[(size_t)c0->p.cu * F1_L + i] = ICU[i];
+            if (c0->p.cv >= 0) ref[(size_t)c0->p.cv * F1_L + i] = ICV[i];
+        }
+        kp2_ref(s, ref, NP, reps);
+        for (int i = 0; i < NP; i++) {
+            if (kp2_bits(RX[i]) != kp2_bits(OX[i]) || kp2_bits(RY[i]) != kp2_bits(OY[i])) ok = false;
+            if (c0->p.cnt >= 0 && ref[(size_t)c0->p.cnt * F1_L + i] != (double)adv[i] * c0->p.d) ok = false;
         }
     }
     free(ref); free(buf); free(adv);
@@ -543,7 +605,7 @@ static bool kp2_tramo(const bp_ps_prog *prog, const f1_seq *s, f1_ws *ws, const 
         }
         if (!(B * km + 360.0 <= 1e7)) return false;
     }
-    kp2_io io = {IX, IY, ICU, ICV, OX, OY, kp2_tadv, NULL, nlist, 0, s->reps};
+    kp2_io io = {IX, IY, ICU, ICV, OX, OY, kp2_tadv, NULL, nlist, 0, s->reps, 0};
     kp2_correr(&c, &io);
     for (int q = 0; q < nlist; q++) {
         int px = list[q], sp = spv[px];

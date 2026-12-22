@@ -150,6 +150,10 @@ GNU Affero General Public License v3.0 only (AGPL-3.0-only). El texto completo e
        sabe sin dar las vueltas. Tomar como centros la propia órbita (sin buscar el ciclo), la cota de los
        redondeos, el análisis de que el estado final no llega a las salidas y el paso entre tramos son de
        Kripta Studios.
+     - src/kripta_kp3_directo.inc y src/kripta_kp3_trampa.inc (commit fcff923): cerrar sin iterar los puntos del
+       cardioide y del disco de periodo 2. Solo la idea: la demostración para la órbita redondeada, sus límites, la
+       decisión de la trampa, la segunda pasada y la compilación por trozos de texto (src/kripta_kp3_texto.inc) son
+       de Kripta Studios.
      - src/kripta_c1_circ.inc (commit fcff923): el recorte que contiene la caja de lo vivo no cambia nada, y el
        tramo de cada subfila en un círculo escrito con Bézier sale de una raíz. La cota que demuestra que la curva
        es un círculo (coeficientes de Bernstein; en Teseo, muestras), la elipse inscrita en los demás recortes y el

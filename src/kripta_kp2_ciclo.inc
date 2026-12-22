@@ -16,7 +16,8 @@
  * paso se cumple siempre.
  * La idea del certificado por discos es de Teseo (ver NOTICE). Solo se incluye desde kripta_kp2_firm.inc. */
 
-#define KP2_QMAX 8                       /* periodo más largo que se prueba */
+#define KP2_QMAX 64                      /* periodo más largo que se prueba */
+#define KP2_QMIN 8                       /* y el que se prueba siempre */
 #define KP2_ERR(rad) (0x1p-49 * ((rad) + 1.0))
 #define KP2_HOLGURA (1.0 + 0x1p-40)      /* cubre el redondeo de las cuentas del propio certificado */
 #define KP2_MUERTOS_MAX 4096             /* instrucciones que recorre kp2_muertos como mucho */
@@ -216,16 +217,23 @@ static double kp2_d2max(const kp2_plan *p, const kp2_plan *sig) {
     return d * d;
 }
 
+/* Con periodo 1 el disco cierra si |p1 - p0| <= u²/4, u = 1 - derivada; con otros, más o menos. Más lejos no se intenta. */
+#define KP2_CIERRE 0.0625
+
+/* Periodos que se prueban cuando compensa gastar hasta q vueltas. */
+static inline int kp2_periodos(uint64_t q) { return q < KP2_QMIN ? KP2_QMIN : q > KP2_QMAX ? KP2_QMAX : (int)q; }
+
 /* Desde el estado (*x, *y), con quedan vueltas por dar: true si se sabe que el paso se cumple en todas. Deja en (*x, *y)
  * el centro del disco en que acabará la órbita: un tramo siguiente que dé la misma vuelta cuenta lo mismo desde él. */
-static bool kp2_certificado(const kp2_ctx *c, double *x, double *y, double cu, double cv, uint64_t quedan) {
+static bool kp2_certificado(const kp2_ctx *c, double *x, double *y, double cu, double cv, uint64_t quedan, int qmax) {
     const kp2_plan *p = &c->p;
     const double e2 = 2.0 * KP2_ERR(p->rad);
     double px[KP2_QMAX + 1], py[KP2_QMAX + 1], m[KP2_QMAX], R[KP2_QMAX];
     double prod2 = 1.0;    /* cuadrado de la derivada del ciclo */
+    int gasto = 0;
     px[0] = *x;
     py[0] = *y;
-    for (int q = 1; q <= KP2_QMAX; q++) {
+    for (int q = 1; q <= qmax; q++) {
         double xv = px[q - 1], yv = py[q - 1];
         prod2 *= 4.0 * (xv * xv + yv * yv);
         if (!kp2_vuelta(p, &xv, &yv, cu, cv)) return false;
@@ -234,7 +242,8 @@ static bool kp2_certificado(const kp2_ctx *c, double *x, double *y, double cu, d
         double dx = xv - px[0], dy = yv - py[0], d2 = dx * dx + dy * dy;
         if (!(prod2 < 1.0) || !(d2 < c->d2max)) continue;
         double u = 1.0 - sqrt(prod2);
-        if (!(d2 < u * u * c->d2max)) continue;
+        if (!(d2 < u * u * c->d2max && d2 < KP2_CIERRE * (u * u) * (u * u))) continue;
+        if ((gasto += q) > 2 * qmax) return false;     /* cada disco que no cierra cuesta q */
         double ec = 0.0;   /* error acumulado en el ciclo */
         for (int i = 0; i < q; i++) {
             m[i] = sqrt(px[i] * px[i] + py[i] * py[i]) * KP2_HOLGURA;
@@ -249,8 +258,11 @@ static bool kp2_certificado(const kp2_ctx *c, double *x, double *y, double cu, d
             r = (r * (2.0 * m[i] + r) + e2) * KP2_HOLGURA;
         }
         ok = ok && (r + d) * KP2_HOLGURA <= r0;
+        bool cierra = ok;
         for (int i = 0; ok && i < q; i++)
             ok = !(p->trap && !kp2_nunca(p, px[i], py[i], R[i])) && !(c->sig && !kp2_nunca(c->sig, px[i], py[i], R[i]));
+        /* Con los múltiplos de q los discos miden lo mismo: si la trampa no se decide aquí, tampoco con ellos. */
+        if (cierra && !ok) return false;
         if (!ok) continue;
         *x = px[quedan % (uint64_t)q];
         *y = py[quedan % (uint64_t)q];
