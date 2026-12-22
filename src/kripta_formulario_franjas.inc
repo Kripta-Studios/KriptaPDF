@@ -577,7 +577,7 @@ static bool bp_fj_pagina_franjas(bp_fj_rec *R, int wpx, int hpx, int num_threads
 static uint8_t *bp_fj_franjas(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, const bp_val *form_res,
                               bp_mat f_base, int cw, int ch, float muestras, int num_threads, int depth) {
     size_t flen = 0;
-    uint8_t *fdata = bp_decode_stream(doc, arena, form_stm, &flen);
+    uint8_t *fdata = bp_her_contenido(doc, arena, form_stm, &flen);
     if (!fdata || flen == 0 || !bp_fj_solo_ops(doc, arena, fdata, flen, form_res, false)) {
         free(fdata);
         return NULL;
@@ -643,7 +643,7 @@ static bool bp_fj_sobremuestrear(bp_doc *doc, bp_arena *arena, const bp_val *for
     const double muestras = (double)w * s * h * s, resto = BP_FORM_SOBRE_PAGINA - bp_form_trabajo - muestras;
     if (!(resto > 0.0) || !bp_fj_fusiona(doc, arena, form_res)) return false;
     size_t flen = 0;
-    uint8_t *fdata = bp_decode_stream(doc, arena, form_stm, &flen);
+    uint8_t *fdata = bp_her_contenido(doc, arena, form_stm, &flen);
     bp_fj_sobre *b = NULL;
     if (fdata && flen > 0 && bp_fj_solo_ops(doc, arena, fdata, flen, form_res, false) >= 2) {
         b = (bp_fj_sobre *)calloc(1, sizeof(*b));

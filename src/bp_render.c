@@ -1044,6 +1044,22 @@ static _Thread_local const bp_herencia *bp_her_semilla;
 static _Thread_local double bp_her_trabajo;
 static const bp_herencia *bp_heredar(bp_doc *doc, bp_arena *arena, const bp_val *stm, bp_mat form_ctm,
                                      const bp_her_quien *q, bp_herencia *h);
+/* El contenido que bp_heredar acaba de descomprimir, para no volver a hacerlo al dibujar ese formulario: es de quien lo
+ * toma con bp_her_contenido, y bp_render_form_xobject libera el que no ha tomado nadie. */
+static _Thread_local struct { const bp_doc *doc; int num; uint8_t *d; size_t n; } bp_her_abierto;
+
+static void bp_her_soltar(void) {
+    free(bp_her_abierto.d);
+    bp_her_abierto.d = NULL;
+}
+
+static uint8_t *bp_her_contenido(bp_doc *doc, bp_arena *arena, const bp_val *stm, size_t *n) {
+    uint8_t *d = bp_her_abierto.d;
+    if (!d || bp_her_abierto.doc != doc || bp_her_abierto.num != stm->u.stream.obj_num) return bp_decode_stream(doc, arena, stm, n);
+    bp_her_abierto.d = NULL;
+    *n = bp_her_abierto.n;
+    return d;
+}
 
 static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val *form_stm,
                                       const bp_val *parent_res, bp_mat ctm,
@@ -1235,7 +1251,7 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
                 sub_ctm.e -= (double)ix0;
                 sub_ctm.f -= (double)iy0;
                 size_t flen = 0;
-                uint8_t *fdata = bp_decode_stream(doc, arena, form_stm, &flen);
+                uint8_t *fdata = bp_her_contenido(doc, arena, form_stm, &flen);
                 if (fdata && flen > 0) {
                     bp_form_marcar_directo(obj_num);
                     if (her) bp_her_trabajo += BP_HER_COSTE(flen, (size_t)tw * (size_t)th);
@@ -1354,7 +1370,7 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
             -region[0] * (double)cw / bw, region[3] * (double)ch / bh
         };
         size_t flen = 0;
-        uint8_t *fdata = bp_decode_stream(doc, arena, form_stm, &flen);
+        uint8_t *fdata = bp_her_contenido(doc, arena, form_stm, &flen);
         if (fdata && flen > 0) {
             if (her) bp_her_trabajo += BP_HER_COSTE(flen, 0);
             bp_her_semilla = her;
@@ -1456,6 +1472,7 @@ static void bp_render_form_xobject(bp_doc *doc, bp_arena *arena, const bp_val *f
                                    bp_surface *surf, int num_threads, int depth) {
     bp_render_form_xobject_ex(doc, arena, form_stm, parent_res, ctm,
                               smask_lum, clip_mask, alpha, bm, surf, num_threads, depth, true);
+    bp_her_soltar();
 }
 
 /* Luminancia por alfa de una superficie RGBA de 8 bits. */

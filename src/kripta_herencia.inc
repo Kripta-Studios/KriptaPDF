@@ -182,7 +182,15 @@ static unsigned bp_her_usa(bp_doc *doc, bp_arena *arena, const bp_val *stm, int 
         l->alto = 0;
         l->cabe = l->cabe && l->coste <= BP_HER_LEER_TOTAL;
         if (l->cabe) usa = d ? bp_her_leer(doc, arena, d, n, res, nivel, l) : 0;
-        free(d);
+        if (nivel == 0 && num > 0 && d) {
+            bp_her_soltar();
+            bp_her_abierto.doc = doc;
+            bp_her_abierto.num = num;
+            bp_her_abierto.d = d;
+            bp_her_abierto.n = n;
+        } else {
+            free(d);
+        }
         l->alto++;
         if (v && l->cabe)
             __atomic_store_n(v, (uint64_t)num << 32 | (uint64_t)usa << 16 | (uint64_t)l->alto << 12 | (uint64_t)(l->coste - antes),

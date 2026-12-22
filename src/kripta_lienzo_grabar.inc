@@ -143,7 +143,7 @@ static bool bp_ld_capturar_grupo(bp_fj_rec *R, bp_doc *doc, bp_arena *arena, con
     sub_ctm.e -= (double)ix0;
     sub_ctm.f -= (double)iy0;
     size_t flen = 0;
-    uint8_t *fdata = bp_decode_stream(doc, arena, form_stm, &flen);
+    uint8_t *fdata = bp_her_contenido(doc, arena, form_stm, &flen);
     if (fdata && flen > 0) {
         bp_form_marcar_directo(form_stm->u.stream.obj_num);
         bp_bg1_lienzo *ld_antes = bp_bg1_ld;

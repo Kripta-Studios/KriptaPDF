@@ -309,7 +309,7 @@ static bool bp_grupo_pintar(bp_doc *doc, bp_arena *arena, const bp_val *form_stm
     size_t pasadas = no_aislado && !knockout ? 2u : 1u;
     if (!bp_grupos_cobrar(doc, pasadas * n)) return false;
     size_t flen = 0;
-    uint8_t *fdata = bp_decode_stream(doc, arena, form_stm, &flen);
+    uint8_t *fdata = bp_her_contenido(doc, arena, form_stm, &flen);
     if (!fdata || flen == 0) { /* sin contenido el grupo es transparente */
         free(fdata);
         return true;
