@@ -5601,21 +5601,6 @@ static void render_sh1_rows(const sh_type1_ctx *ctx, int y0, int y1) {
 static void *sh1_worker(void *arg) {
     sh_type1_ctx *ctx = ((sh_type1_job *)arg)->ctx;
     int h = ctx->surf->h;
-#if defined(KRIPTA_F1)
-    /* KRIPTA_F1: memoria de trabajo una vez por hilo y lotes de F1_ROWS filas. */
-    f1_sh1_buf *f1b = ctx->f1 ? f1_sh1_buf_new(ctx) : NULL;
-    if (f1b) {
-        for (;;) {
-            int y0 = __atomic_fetch_add(&ctx->next_y, F1_ROWS, __ATOMIC_RELAXED);
-            if (y0 >= h) break;
-            int y1 = y0 + F1_ROWS;
-            if (y1 > h) y1 = h;
-            f1_sh1_rows_buf(ctx, f1b, y0, y1);
-        }
-        f1_sh1_buf_free(f1b);
-        return NULL;
-    }
-#endif
     for (;;) {
         int y0 = __atomic_fetch_add(&ctx->next_y, 2, __ATOMIC_RELAXED);
         if (y0 >= h) break;

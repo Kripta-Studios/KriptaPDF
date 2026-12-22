@@ -26,8 +26,7 @@
  * operaciones IEEE sin contraer (barreras de compilador), y cualquier vuelta con un evento se rehace en escalar.
  * Solo se incluye desde kripta_f1_exec.inc bajo KRIPTA_KP2_FIRM. */
 
-#if (defined(__GNUC__) || defined(__clang__)) && (defined(__aarch64__) || defined(__x86_64__))
-#define KP2F_OK 1
+#define KP2F_OK 1      /* lo mira tests/tipo4_diferencial.c */
 #ifndef KP2_W0
 #define KP2_W0 16      /* primera ventana de Brent (vueltas) */
 #endif
@@ -624,13 +623,3 @@ static bool kp2_tramo(const bp_ps_prog *prog, const f1_seq *s, f1_ws *ws, const 
 static int kp2_solo_contador(const f1_seq *s) {
     return __atomic_load_n(&((f1_seq *)s)->kp2_estado, __ATOMIC_ACQUIRE) == 1 ? s->kp2_solo - 1 : -1;
 }
-
-#else
-#define KP2F_OK 0
-static bool kp2_tramo(const bp_ps_prog *prog, const f1_seq *s, f1_ws *ws, const int *list, int nlist, const int *spv,
-                      const uint64_t *remp) {
-    (void)prog; (void)s; (void)ws; (void)list; (void)nlist; (void)spv; (void)remp;
-    return false;
-}
-static int kp2_solo_contador(const f1_seq *s) { (void)s; return -1; }
-#endif
