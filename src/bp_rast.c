@@ -2376,7 +2376,7 @@ void bp_rast_fill_path(const bp_path *path, bp_mat ctm, bool even_odd,
     }
 
 #ifdef KRIPTA_OV2
-    /* OV2: acumulación de área si la barrida sería patológica (solo por coste). */
+    /* OV2: relleno por capas de los paths caros; apagado, siempre false (ver kripta_ov2.inc). */
     if (ov2_rellenar(path, ctm, even_odd, r, g, b, a, bm, clip_mask, surf, num_threads)) {
         return;
     }

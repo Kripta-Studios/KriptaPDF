@@ -3,6 +3,16 @@
  * Kret-PDF-Engine v0.1.0 (no0bie), AGPL-3.0-only. Solo con KRIPTA_OV2 (src/kripta_profile.h);
  * bp_rast.c lo incluye justo antes de bp_rast_fill_path.
  *
+ * Estado: apagado (OV2_CAPAS 0). ov2_rellenar devuelve siempre false y todos los paths los pinta K0; de este fichero
+ * solo se usa ov2_caro, con la que la lista de dibujo y el lote de recortes dejan los paths caros a bp_rast_fill_path.
+ * El motivo es la hipótesis de las capas (abajo, «Finos»): que los finos que caen en un píxel se solapan al azar.
+ * Comparada con K0 por teselas de 16 px en seis dibujos de un tercio de millón de agujas que cruzan la página (el
+ * caso para el que se hizo), la cobertura media se aparta más de 0,02 en el 42-50 % de las teselas y hasta 0,27-0,29
+ * donde las agujas van casi paralelas; en una banda de finos que se solapan un poco y la cubren entera, 0,27. No hay,
+ * pues, una tolerancia que separe los casos buenos de los malos. K0 se aparta como mucho 0,015 por tesela de sí mismo
+ * con cuatro veces más subfilas (medido en dos de los seis dibujos). Lo que sigue describe el código tal como
+ * funciona si se enciende.
+ *
  * Qué es. Un relleno general por acumulación de área con signo (el de FreeType, font-rs, vello o
  * stb_truetype) para los paths cuyo coste en la barrida estándar de K0 es patológico. K0 recorre
  * 4 subscanlines por fila con la lista de aristas activas entera y la ordena en cada una: con

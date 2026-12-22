@@ -143,9 +143,11 @@
 #define KRIPTA_A70_MAXT 4
 #define KRIPTA_A70_MAX_MIB 96
 #define KRIPTA_A70_MIN_COMP_MIB 16
-/* Rasterizado: rectángulos por bandas (K42), Bézier rectas (A2), relleno por acumulación de área (OV2), grupo de
- * hilos persistente (V4P) y reparto por trozos (P6), trazos por franjas (V4G, GU1), lienzo diferido con patrones
- * (B1, B2), lote de recortes (C1, KP2_CEB), formularios por franjas (FIJO_FRANJAS), texturas (Q1_TEXBIL) */
+/* Rasterizado: rectángulos por bandas (K42), Bézier rectas (A2), coste de los rellenos y relleno por capas (OV2; las
+ * capas están apagadas: su hipótesis de solape al azar no se cumple ni en los dibujos de agujas que la motivaron, ver
+ * kripta_ov2.inc, y esos rellenos los pinta la barrida general), grupo de hilos persistente (V4P) y reparto por
+ * trozos (P6), trazos por franjas (V4G, GU1), lienzo diferido con patrones (B1, B2), lote de recortes (C1, KP2_CEB),
+ * formularios por franjas (FIJO_FRANJAS), texturas (Q1_TEXBIL) */
 #define KRIPTA_K42 1
 #define KRIPTA_K42_MAXT 6
 #define KRIPTA_K42_MIN_WORK 2000000u
