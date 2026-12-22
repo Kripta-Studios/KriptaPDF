@@ -2288,17 +2288,13 @@ static int bp_k31_put(bp_k31_set *ks, uint64_t off, const uint8_t *data, size_t 
 
 /* Coordinador, tras la barrera de la ola. Ordena por off (insercion, n<=128)
  * y exige continuidad estricta [consumed, total) sin huecos ni duplicados.
- * Devuelve n de slots listos o -1. *n_inv: inversiones adyacentes en orden de
- * ticket (diagnostico). Reinicia el ticket para la ola siguiente. */
-static int bp_k31_seal(bp_k31_set *ks, uint64_t total, int *n_inv) {
+ * Devuelve n de slots listos o -1. Reinicia el ticket para la ola siguiente. */
+static int bp_k31_seal(bp_k31_set *ks, uint64_t total) {
     int n = atomic_load_explicit(&ks->ticket, memory_order_relaxed);
     atomic_store_explicit(&ks->ticket, 0, memory_order_relaxed);
-    if (n_inv) *n_inv = 0;
     if (n < 0 || n > BP_K31_MAX_SLOTS) return -1;
-    int inv = 0;
     for (int i = 1; i < n; i++) {
         bp_k31_slot key = ks->s[i];
-        if (key.off < ks->s[i - 1].off) inv++;
         int j = i - 1;
         while (j >= 0 && ks->s[j].off > key.off) {
             ks->s[j + 1] = ks->s[j];
@@ -2306,7 +2302,6 @@ static int bp_k31_seal(bp_k31_set *ks, uint64_t total, int *n_inv) {
         }
         ks->s[j + 1] = key;
     }
-    if (n_inv) *n_inv = inv;
     uint64_t expect = ks->consumed;
     for (int i = 0; i < n; i++) {
         if (ks->s[i].off != expect) return -1;                 /* hueco/duplicado */
@@ -2357,7 +2352,7 @@ static int bp_sh5_pf_on_chunk(int tid, uint64_t global_off,
     (void)global_off;
     bp_sh5_pf_ctx *pc = (bp_sh5_pf_ctx *)vctx;
 #ifdef KRIPTA_K31
-    if (pc->g2) return bp_g2_fus_chunk(tid, global_off, data, len, pc);
+    if (pc->g2) return bp_g2_fus_chunk(global_off, data, len, pc);
     if (pc->k31_on) return bp_k31_put(&pc->k31, global_off, data, len);
 #endif
     if (tid < 0 || tid >= 32) return -1;
@@ -2405,11 +2400,8 @@ static void bp_sh5_pf_flush_stage(bp_sh5_pf_ctx *pc) {
  * intactos); solo cambia de donde salen los tramos: slots sellados y en orden
  * de global_off en lugar de slots[tid]. */
 static int bp_sh5_k31_on_wave(uint64_t total_out_so_far, bp_sh5_pf_ctx *pc) {
-    int inv = 0;
-    int n = bp_k31_seal(&pc->k31, total_out_so_far, &inv);
-    if (n < 0) {
-        return -1;
-    }
+    int n = bp_k31_seal(&pc->k31, total_out_so_far);
+    if (n < 0) return -1;
     for (int t = 0; t < n; t++) {
         const uint8_t *src = pc->k31.s[t].data;
         size_t rem = pc->k31.s[t].len;

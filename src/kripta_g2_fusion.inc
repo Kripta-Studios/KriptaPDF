@@ -439,8 +439,7 @@ static inline void bp_g2_rango(uint64_t off, size_t len, size_t rb, int64_t *rf,
     *re = (int64_t)((off + len) / rb);
 }
 
-static int bp_g2_fus_chunk(int tid, uint64_t off, const uint8_t *data, size_t len, bp_sh5_pf_ctx *pc) {
-    (void)tid;
+static int bp_g2_fus_chunk(uint64_t off, const uint8_t *data, size_t len, bp_sh5_pf_ctx *pc) {
     bp_g2_fus *f = pc->g2;
     if (bp_k31_put(&pc->k31, off, data, len) != 0) return -1;
     if (len == 0) return 0;
@@ -514,7 +513,7 @@ static void bp_g2_encolar_lista(bp_g2_fus *f, bp_g2_trabajo *cab, bp_g2_trabajo 
 
 static int bp_g2_fus_wave(uint64_t total, bp_sh5_pf_ctx *pc) {
     bp_g2_fus *f = pc->g2;
-    int n = bp_k31_seal(&pc->k31, total, NULL);
+    int n = bp_k31_seal(&pc->k31, total);
     if (n < 0 || atomic_load_explicit(&f->error, memory_order_relaxed)) return -1;
     const size_t rb = f->row_bytes;
     const int64_t R = (int64_t)(total / rb); /* filas enteras disponibles */
