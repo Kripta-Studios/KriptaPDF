@@ -4932,13 +4932,19 @@ int bp_exec_content_stream(bp_doc *doc, bp_arena *arena,
 
 /* ==================== Page Geometry & Contents Loader ==================== */
 
-static bp_mat bp_compute_page_ctm(const bp_page_resolved *page, int wpx, int hpx,
-                                  const bp_render_opts *opts) {
+/* La caja visible de la página, en puntos y sin girar. */
+static void bp_caja_visible(const bp_page_resolved *page, double *x0, double *y0, double *x1, double *y1) {
     const double *box = page->has_crop_box ? page->crop_box : page->media_box;
-    double x0 = box[0] < box[2] ? box[0] : box[2];
-    double x1 = box[0] > box[2] ? box[0] : box[2];
-    double y0 = box[1] < box[3] ? box[1] : box[3];
-    double y1 = box[1] > box[3] ? box[1] : box[3];
+    *x0 = box[0] < box[2] ? box[0] : box[2];
+    *y0 = box[1] < box[3] ? box[1] : box[3];
+    *x1 = box[0] > box[2] ? box[0] : box[2];
+    *y1 = box[1] > box[3] ? box[1] : box[3];
+}
+
+/* Matriz de los puntos de la página a un lienzo donde la página girada ocupa wpx × hpx (con ventana, la parte pedida). */
+static bp_mat bp_page_ctm_medidas(const bp_page_resolved *page, double wpx, double hpx, const bp_render_opts *opts) {
+    double x0, y0, x1, y1;
+    bp_caja_visible(page, &x0, &y0, &x1, &y1);
     double bw = x1 - x0;
     double bh = y1 - y0;
     if (bw <= 1e-9) bw = 612.0;
@@ -4966,11 +4972,31 @@ static bp_mat bp_compute_page_ctm(const bp_page_resolved *page, int wpx, int hpx
     double vw = vx1 - vx0;
     double vh = vy1 - vy0;
     bp_mat norm_to_px = {
-        (double)wpx / vw, 0.0,
-        0.0, (double)hpx / vh,
-        -vx0 * (double)wpx / vw, -vy0 * (double)hpx / vh
+        wpx / vw, 0.0,
+        0.0, hpx / vh,
+        -vx0 * wpx / vw, -vy0 * hpx / vh
     };
     return bp_mat_mul(pdf_to_norm, norm_to_px);
+}
+
+/* Matriz de los puntos de la página a una imagen de wpx × hpx píxeles. Si la imagen tiene la proporción de la página
+ * salvo el redondeo a píxeles enteros (el lado menor, a menos de un píxel del que toca con la escala del mayor), la
+ * escala es la misma en los dos ejes: la del lado mayor, y la página acaba a una fracción de píxel del borde derecho o
+ * inferior. Estirarla para llenar esa fracción correría hasta medio píxel lo que está lejos del origen. Con otra
+ * proporción, o con ventana, la página se ajusta a la imagen en cada eje, como se pide. */
+static bp_mat bp_compute_page_ctm(const bp_page_resolved *page, int wpx, int hpx, const bp_render_opts *opts) {
+    double x0, y0, x1, y1, mw = wpx, mh = hpx;
+    bp_caja_visible(page, &x0, &y0, &x1, &y1);
+    bool tumbada = page->rotate % 180 != 0;
+    double pw = tumbada ? y1 - y0 : x1 - x0;
+    double ph = tumbada ? x1 - x0 : y1 - y0;
+    if (!(opts && opts->use_viewport) && pw > 1e-9 && ph > 1e-9) {
+        double *menor = pw >= ph ? &mh : &mw;
+        double justo = pw >= ph ? mw * ph / pw : mh * pw / ph;
+        double resto = fabs(justo - *menor);
+        if (resto > 1e-9 * *menor && resto < 1.0) *menor = justo;
+    }
+    return bp_page_ctm_medidas(page, mw, mh, opts);
 }
 
 static uint8_t *bp_load_page_contents(bp_doc *doc, bp_arena *arena, const bp_val *page_dict, size_t *out_len) {
@@ -8230,7 +8256,7 @@ int bp_extract_text(bp_doc *doc, int page_idx, bp_text_span **out_spans, int *ou
         return 0;
     }
 
-    bp_mat norm_ctm = bp_compute_page_ctm(&page, 1, 1, NULL);
+    bp_mat norm_ctm = bp_page_ctm_medidas(&page, 1.0, 1.0, NULL);
     size_t slen = 0;
     uint8_t *sdata = bp_load_page_contents(doc, &arena, page.page_dict, &slen);
 
