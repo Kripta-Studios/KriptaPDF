@@ -201,9 +201,9 @@ typedef struct pf_cl_huff {
     uint16_t table[128];
 } pf_cl_huff;
 
-static int pf_cl_huff_build(pf_cl_huff *h, const uint8_t *lens, int num_syms) {
+static int pf_cl_huff_build(pf_cl_huff *h, const uint8_t lens[19]) {
     uint16_t bl_count[8] = {0};
-    for (int i = 0; i < num_syms; i++) {
+    for (int i = 0; i < 19; i++) {
         if (lens[i] > 7u) return -1;
         bl_count[lens[i]]++;
     }
@@ -223,7 +223,7 @@ static int pf_cl_huff_build(pf_cl_huff *h, const uint8_t *lens, int num_syms) {
         nc[b] = code;
     }
     memset(h->table, 0, sizeof(h->table));
-    for (int sym = 0; sym < num_syms; sym++) {
+    for (int sym = 0; sym < 19; sym++) {
         int len = lens[sym];
         if (len == 0) continue;
         uint32_t c = nc[len]++;
@@ -305,11 +305,7 @@ static int pf_huff_build_common(uint32_t *table, size_t max_entries, int fast_bi
     }
 
     if (mode == 1) {
-        if (non_zero == 0) {
-        } else if (non_zero == 1 && max_len == 1) {
-        } else if (left != 0) {
-            return -1;
-        }
+        if (non_zero != 0 && !(non_zero == 1 && max_len == 1) && left != 0) return -1;
     } else {
         if (non_zero == 0) return -1;
         if (!(left == 0 || (non_zero == 1 && max_len == 1))) return -1;
@@ -433,7 +429,7 @@ static int pf_parse_dynamic_trees(const uint8_t *buf, size_t buf_len,
     }
 
     pf_cl_huff cl_h;
-    if (pf_cl_huff_build(&cl_h, cl_lens, 19) != 0) return -1;
+    if (pf_cl_huff_build(&cl_h, cl_lens) != 0) return -1;
 
     uint8_t lens[286 + 30];
     int total = hlit + hdist;
@@ -504,11 +500,11 @@ static inline uint32_t pf_lookup_dist(const uint32_t *tab, uint64_t bb) {
 }
 
 static bool pf_verify_block(const uint8_t *buf, size_t buf_len, size_t pos, size_t bit_limit,
-                            int max_blocks, size_t max_verify_bytes,
+                            size_t max_verify_bytes,
                             pf_lit_huff *lit_h, pf_dist_huff *dist_h) {
     size_t out_bytes = 0;
 
-    for (int blk = 0; blk < max_blocks; blk++) {
+    for (int blk = 0; blk < 2; blk++) {
         if (pos + 3u > bit_limit) return blk > 0;
         uint32_t hdr = pf_read_bits(buf, buf_len, &pos, bit_limit, 3);
         if (hdr == UINT32_MAX) return false;
@@ -668,7 +664,7 @@ static bool pf_find_deflate_block(const uint8_t *buf, size_t buf_len,
                         i++;
                     }
                     if (kraft != 128u && !(kraft == 64u && nz == 1u)) continue;
-                    if (pf_verify_block(buf, buf_len, b, bit_limit, 2, 16384u, lit_h, dist_h)) {
+                    if (pf_verify_block(buf, buf_len, b, bit_limit, 16384u, lit_h, dist_h)) {
                         *found_bit = b;
                         return true;
                     }
@@ -682,7 +678,7 @@ static bool pf_find_deflate_block(const uint8_t *buf, size_t buf_len,
                     if (slen == (uint16_t)(~snlen) && slen >= 128u &&
                         byte_p + 4u + (size_t)slen + 4u <= buf_len) {
                         if (pf_verify_block(buf, buf_len, (byte_p + 4u + (size_t)slen) * 8u,
-                                            bit_limit, 2, 4096u, lit_h, dist_h)) {
+                                            bit_limit, 4096u, lit_h, dist_h)) {
                             *found_bit = b;
                             return true;
                         }
@@ -711,7 +707,7 @@ next_bit_fast: ;
                         }
                     }
                     if ((kraft == 128u || (kraft == 64u && nz == 1u)) &&
-                        pf_verify_block(buf, buf_len, b, bit_limit, 2, 16384u, lit_h, dist_h)) {
+                        pf_verify_block(buf, buf_len, b, bit_limit, 16384u, lit_h, dist_h)) {
                         *found_bit = b;
                         return true;
                     }
@@ -726,7 +722,7 @@ next_bit_fast: ;
                 if (slen == (uint16_t)(~snlen) && slen >= 128u &&
                     byte_p + 4u + (size_t)slen + 4u <= buf_len) {
                     if (pf_verify_block(buf, buf_len, (byte_p + 4u + (size_t)slen) * 8u,
-                                        bit_limit, 2, 4096u, lit_h, dist_h)) {
+                                        bit_limit, 4096u, lit_h, dist_h)) {
                         *found_bit = b;
                         return true;
                     }
@@ -796,7 +792,7 @@ static bool pf_k8_dyn_may_verify(const uint8_t *buf, size_t buf_len,
         cl_lens[pf_cl_order[i]] = (uint8_t)((cl_bits >> (i * 3)) & 7u);
     }
     pf_cl_huff cl_h;
-    if (pf_cl_huff_build(&cl_h, cl_lens, 19) != 0) return false;
+    if (pf_cl_huff_build(&cl_h, cl_lens) != 0) return false;
 
     int total = hlit + hdist;
     int idx = 0;
@@ -920,7 +916,7 @@ static bool pf_find_deflate_block(const uint8_t *buf, size_t buf_len,
                     unsigned nz = (e0 >> 10) + (e1 >> 10) + (e2 >> 10) + (e3 >> 10) + (e4 >> 10);
                     if (PF_UNLIKELY(kraft == 128u || (kraft == 64u && nz == 1u))) {
                         if (pf_k8_dyn_may_verify(buf, buf_len, bc, bit_limit) &&
-                            pf_verify_block(buf, buf_len, bc, bit_limit, 2, 16384u, lit_h, dist_h)) {
+                            pf_verify_block(buf, buf_len, bc, bit_limit, 16384u, lit_h, dist_h)) {
                             *found_bit = bc;
                             return true;
                         }
@@ -938,7 +934,7 @@ static bool pf_find_deflate_block(const uint8_t *buf, size_t buf_len,
                     if (slen == (uint16_t)(~snlen) && slen >= 128u &&
                         byte_p + 4u + (size_t)slen + 4u <= buf_len) {
                         if (pf_verify_block(buf, buf_len, (byte_p + 4u + (size_t)slen) * 8u,
-                                            bit_limit, 2, 4096u, lit_h, dist_h)) {
+                                            bit_limit, 4096u, lit_h, dist_h)) {
                             *found_bit = bc;
                             return true;
                         }
@@ -968,7 +964,7 @@ static bool pf_find_deflate_block(const uint8_t *buf, size_t buf_len,
                     }
                     if (kraft != 128u && !(kraft == 64u && nz == 1u)) continue;
                     if (pf_k8_dyn_may_verify(buf, buf_len, b, bit_limit) &&
-                        pf_verify_block(buf, buf_len, b, bit_limit, 2, 16384u, lit_h, dist_h)) {
+                        pf_verify_block(buf, buf_len, b, bit_limit, 16384u, lit_h, dist_h)) {
                         *found_bit = b;
                         return true;
                     }
@@ -982,7 +978,7 @@ static bool pf_find_deflate_block(const uint8_t *buf, size_t buf_len,
                     if (slen == (uint16_t)(~snlen) && slen >= 128u &&
                         byte_p + 4u + (size_t)slen + 4u <= buf_len) {
                         if (pf_verify_block(buf, buf_len, (byte_p + 4u + (size_t)slen) * 8u,
-                                            bit_limit, 2, 4096u, lit_h, dist_h)) {
+                                            bit_limit, 4096u, lit_h, dist_h)) {
                             *found_bit = b;
                             return true;
                         }
@@ -1011,7 +1007,7 @@ static bool pf_find_deflate_block(const uint8_t *buf, size_t buf_len,
                     }
                     if ((kraft == 128u || (kraft == 64u && nz == 1u)) &&
                         pf_k8_dyn_may_verify(buf, buf_len, b, bit_limit) &&
-                        pf_verify_block(buf, buf_len, b, bit_limit, 2, 16384u, lit_h, dist_h)) {
+                        pf_verify_block(buf, buf_len, b, bit_limit, 16384u, lit_h, dist_h)) {
                         *found_bit = b;
                         return true;
                     }
@@ -1026,7 +1022,7 @@ static bool pf_find_deflate_block(const uint8_t *buf, size_t buf_len,
                 if (slen == (uint16_t)(~snlen) && slen >= 128u &&
                     byte_p + 4u + (size_t)slen + 4u <= buf_len) {
                     if (pf_verify_block(buf, buf_len, (byte_p + 4u + (size_t)slen) * 8u,
-                                        bit_limit, 2, 4096u, lit_h, dist_h)) {
+                                        bit_limit, 4096u, lit_h, dist_h)) {
                         *found_bit = b;
                         return true;
                     }
@@ -2440,8 +2436,6 @@ int bp_par_flate_run(const bp_par_flate_opts *opts, uint64_t *total_out_bytes) {
 #ifdef KRIPTA_K4
     /* Solo la via imagen (work_steal && on_wave, con use_ws). */
     const bool k4_on = use_ws && (opts->on_wave != NULL);
-    const int k4_base_chunks = n_chunks;
-    (void)k4_base_chunks;
 #endif
 
     pool->num_threads = nthreads;
@@ -2492,18 +2486,11 @@ int bp_par_flate_run(const bp_par_flate_opts *opts, uint64_t *total_out_bytes) {
 #else
     size_t t0_chunk = use_ws ? (sub_chunk * 2u) : (sub_chunk + sub_chunk / 2u);
 #endif
-#if defined(KRIPTA_K28) && !defined(KRIPTA_K4)
-#error "KRIPTA_K28 requires KRIPTA_K4"
-#endif
 #ifdef KRIPTA_K28
-#if KRIPTA_K28 != 12 && KRIPTA_K28 != 14 && KRIPTA_K28 != 15
-#error "KRIPTA_K28 must be 12, 14 or 15 sixteenths"
-#endif
     /* Kripta Studios, 2026-12-18. Limitar volumen de ola sin cambiar
      * el numero de trabajadores o tramos. Cociente y resto evitan
      * desbordar size_t, incluso para tamanos no divisibles por 16. */
-    if (k4_on
-    ) {
+    if (k4_on) {
         const size_t k28_sub = (sub_chunk / 16u) * KRIPTA_K28 +
                                ((sub_chunk % 16u) * KRIPTA_K28) / 16u;
         const size_t k28_t0 = (t0_chunk / 16u) * KRIPTA_K28 +
@@ -2669,9 +2656,7 @@ int bp_par_flate_run(const bp_par_flate_opts *opts, uint64_t *total_out_bytes) {
 
         size_t start_rel_bit = (size_t)(global_bit & 7ULL);
         int k_act = 1;
-        if (rem_bytes <= t0_chunk + 256u * 1024u) {
-            k_act = 1;
-        } else {
+        if (rem_bytes > t0_chunk + 256u * 1024u) {
             for (int k = 1; k < n_chunks; k++) {
                 size_t cand_off = t0_chunk + (size_t)(k - 1) * sub_chunk;
                 if (cand_off + 256u * 1024u < rem_bytes) {
@@ -2812,10 +2797,7 @@ int bp_par_flate_run(const bp_par_flate_opts *opts, uint64_t *total_out_bytes) {
 
         if (opts->on_wave) {
             int wrc = opts->on_wave(global_out, opts->ctx);
-            if (wrc == 2) {
-                final_rc = 0;
-                break;
-            }
+            if (wrc == 2) break;
             if (wrc != 0) {
                 final_rc = -1;
                 break;
