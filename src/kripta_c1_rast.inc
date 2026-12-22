@@ -38,6 +38,9 @@
 /* v pasa por memoria: el compilador no reasocia ni funde las sumas que lo usan. */
 #define C1_OPACO(v) __asm__ volatile("" : "+m"(v))
 
+/* Altura en la fila de las cuatro subfilas de K0. */
+static const double c1_sub[BP_K0_SUBFILAS] = {0.125, 0.375, 0.625, 0.875};
+
 enum { C1_RECORTE = 0, C1_RUTA = 1, C1_RECTS = 2 };
 
 typedef struct c1_op {
@@ -431,11 +434,10 @@ static inline int c1_cortes(const bp_edge *edges, const int *act, int act_len, d
 /* Las aportaciones de la fila y a row_cov, en el orden de scanline_fill_worker. */
 static int c1_tramos(const bp_edge *edges, const int *act, int act_len, const int *lw_row, bool eo,
                      int y, int w, bp_act_x *xs, c1_ent *E, int *min_tx, int *max_tx) {
-    static const double sub_off[4] = {0.125, 0.375, 0.625, 0.875};
     int n = 0, mn = w, mx = -1;
     for (int sub = 0; sub < 4; sub++) {
         int winding = lw_row ? lw_row[sub] : 0;
-        int n_xs = c1_cortes(edges, act, act_len, (double)y + sub_off[sub], w, xs, &winding);
+        int n_xs = c1_cortes(edges, act, act_len, (double)y + c1_sub[sub], w, xs, &winding);
         bool inside = eo ? ((winding & 1) != 0) : (winding != 0);
         if (n_xs == 0) {
             if (inside) {
@@ -566,10 +568,9 @@ static int c1_segmentos(const c1_ent *E, int n, int lx0, int lx1, int *bp, c1_se
  * juntan. */
 static void c1_subfilas(const bp_edge *edges, const int *act, int act_len, const int *lw_row, bool eo,
                         int y, int w, bp_act_x *xs, float *cl, float *cr) {
-    static const double sub_off[4] = {0.125, 0.375, 0.625, 0.875};
     for (int sub = 0; sub < 4; sub++) {
         int winding = lw_row ? lw_row[sub] : 0;
-        int n_xs = c1_cortes(edges, act, act_len, (double)y + sub_off[sub], w, xs, &winding);
+        int n_xs = c1_cortes(edges, act, act_len, (double)y + c1_sub[sub], w, xs, &winding);
         double a = C1_VACIO, b = -C1_VACIO, span_x0 = 0.0;
         bool inside = eo ? ((winding & 1) != 0) : (winding != 0);
         for (int i = 0; i <= n_xs; i++) {
@@ -1361,7 +1362,6 @@ static int c1_cadena_fila(const bp_edge *c, int n, int base, int y, int *act, in
  * probar, antes se mira si la franja entera queda igual (kp2_franja_igual); quien llama lo pide cuando el recorte
  * anterior no cambió la franja, que es cuando suele acertar. false si ninguna fila ha cambiado. */
 static bool c1_franja_recorte(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int lo, int hi, bool probar) {
-    static const double sub_off[4] = {0.125, 0.375, 0.625, 0.875};
     if (o->vacio) {
         for (int y = lo; y < hi; y++) c1_matar_fila(l, y);
         return true;
@@ -1375,8 +1375,8 @@ static bool c1_franja_recorte(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int lo, 
     if (!c1_tmp_asegurar(t, o->ne + 1, l->w)) return cambio;   /* no pasa: c1_ejecutar_x ya lo reservó */
     const bp_edge *U = o->edges, *D = o->edges + o->nu;
     int nu = o->nu, nd = o->ne - o->nu;
-    int iu = c1_cadena_en(U, nu, (double)ya + sub_off[0]);
-    int id = c1_cadena_en(D, nd, (double)ya + sub_off[0]);
+    int iu = c1_cadena_en(U, nu, (double)ya + c1_sub[0]);
+    int id = c1_cadena_en(D, nd, (double)ya + c1_sub[0]);
     /* KP2_CEB: franja sin cambios (las dos cadenas dejan todo lo vivo dentro). */
     if (probar && kp2_franja_igual(l, o, U, nu, iu, D, nd, id, ya, yb)) return cambio;
     for (int y = ya; y < yb; y++) {
@@ -1387,7 +1387,7 @@ static bool c1_franja_recorte(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int lo, 
         if (!row_has_left) {
             /* Una arista de cada cadena en cada subfila: el tramo va de la x menor a la mayor. Si las mismas dos
              * cortan las cuatro subfilas de varias filas seguidas, van todas de una vez. */
-            double ys0 = (double)y + sub_off[0], ys3 = (double)y + sub_off[3];
+            double ys0 = (double)y + c1_sub[0], ys3 = (double)y + c1_sub[3];
             while (iu < nu && bp_edge_ymax(&U[iu]) <= ys0) iu++;
             while (id < nd && bp_edge_ymax(&D[id]) <= ys0) id++;
             if (iu < nu && id < nd && U[iu].ymin <= ys0 && ys3 < bp_edge_ymax(&U[iu]) && D[id].ymin <= ys0 &&
@@ -1406,7 +1406,7 @@ static bool c1_franja_recorte(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int lo, 
                 double xu[4], xd[4];
                 bool dos = true;
                 for (int k = 0; k < 4 && dos; k++) {
-                    double ys = (double)y + sub_off[k];
+                    double ys = (double)y + c1_sub[k];
                     dos = c1_cadena_x(U, nu, &iu, ys, &xu[k]) && c1_cadena_x(D, nd, &id, ys, &xd[k]);
                 }
                 if (dos && c1_fila_par(l, y, (c1_d2){xu[0], xu[1]}, (c1_d2){xu[2], xu[3]}, (c1_d2){xd[0], xd[1]},

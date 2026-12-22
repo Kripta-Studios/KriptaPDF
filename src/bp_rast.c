@@ -2145,8 +2145,9 @@ static inline void barrido_subfila(const bp_act_x *xs, int n_xs, int winding, bo
     *max_tx_io = max_tx;
 }
 
-/* Subfilas que K0 muestrea por fila (sub_off): el paso entre ellas es 1 / BP_K0_SUBFILAS px. */
+/* Subfilas que K0 muestrea por fila y su altura en ella: el paso es 1 / BP_K0_SUBFILAS px. */
 #define BP_K0_SUBFILAS 4
+static const double k0_sub[BP_K0_SUBFILAS] = {0.125, 0.375, 0.625, 0.875};
 
 static void *scanline_fill_worker(void *arg) {
     scanline_fill_task *t = (scanline_fill_task *)arg;
@@ -2182,8 +2183,6 @@ static void *scanline_fill_worker(void *arg) {
         return NULL;
     }
 
-    static const double sub_off[BP_K0_SUBFILAS] = {0.125, 0.375, 0.625, 0.875};
-
     for (int y = t->band_y0; y < t->band_y1; y++) {
         /* Add edges starting in [y, y+1) */
         while (next_e < ne && edges[next_e].ymin < (double)(y + 1)) {
@@ -2205,7 +2204,7 @@ static void *scanline_fill_worker(void *arg) {
         int min_tx = w, max_tx = -1;
 
         for (int sub = 0; sub < BP_K0_SUBFILAS; sub++) {
-            double ys = (double)y + sub_off[sub];
+            double ys = (double)y + k0_sub[sub];
             int winding = lw_row ? lw_row[sub] : 0;
             int n_xs = 0, n_otras = 0;
             for (int i = 0; i < act_len; i++) {
@@ -2839,7 +2838,6 @@ int bp_rast_clip_caja(const bp_path *path, bp_mat ctm, bool even_odd, uint8_t *m
     }
     qsort(f, (size_t)nf, sizeof(int), cmp_int);
 
-    static const double sub_off[4] = {0.125, 0.375, 0.625, 0.875};
     bp_act_x xs[4][CAJA_MAX_ARISTAS];
     int nxs[4], wnd[4];
     int cx[4 * 2 * CAJA_MAX_ARISTAS + 4];
@@ -2853,7 +2851,7 @@ int bp_rast_clip_caja(const bp_path *path, bp_mat ctm, bool even_odd, uint8_t *m
         cx[nc++] = bx0;
         cx[nc++] = bx1;
         for (int sub = 0; viva && sub < 4; sub++) {
-            double ys = (double)ra + sub_off[sub];
+            double ys = (double)ra + k0_sub[sub];
             wnd[sub] = left_w ? left_w[ra * 4 + sub] : 0;
             nxs[sub] = 0;
             for (int i = 0; i < ne; i++) {
