@@ -4162,10 +4162,8 @@ static inline bool bp_rect_batch_admite(bp_rect_batch *rb, const bp_mat *ctm) {
     return memcmp(&rb->ctm, ctm, sizeof(bp_mat)) == 0;
 }
 
-/* Las cajas del lote son del dispositivo; su sentido va aparte. Al pasarlas al trayecto, cada una vuelve con el suyo
- * en el espacio de usuario: con el de la caja del dispositivo, en una página con el eje y invertido salían al revés y,
- * con la regla del número de vueltas, anulaban a los subtrayectos que se les superponen (ISO 32000-1, 8.5.3.3.2). */
-static void bp_rect_batch_flush_to_path(bp_rect_batch *rb, bp_path *path) {
+/* Pasa el lote al trayecto en el espacio de usuario y lo vacía. */
+static inline __attribute__((always_inline)) void bp_rect_batch_al_trayecto(bp_rect_batch *rb, bp_path *path, bool con_sentido) {
     if (rb->len <= 0) return;
     bp_mat inv;
     if (bp_mat_invert(rb->ctm, &inv)) {
@@ -4180,11 +4178,22 @@ static void bp_rect_batch_flush_to_path(bp_rect_batch *rb, bp_path *path) {
             double ux0, uy0, ux1, uy1;
             bp_mat_apply(inv, (double)rx0, (double)ry0, &ux0, &uy0);
             bp_mat_apply(inv, (double)rx1, (double)ry1, &ux1, &uy1);
-            bp_path_caja(path, fmin(ux0, ux1), fmin(uy0, uy1), fmax(ux0, ux1), fmax(uy0, uy1), rb->sentidos[i]);
+            if (con_sentido) {
+                bp_path_caja(path, fmin(ux0, ux1), fmin(uy0, uy1), fmax(ux0, ux1), fmax(uy0, uy1), rb->sentidos[i]);
+            } else {
+                bp_path_rect(path, ux0, uy0, ux1 - ux0, uy1 - uy0);
+            }
         }
     }
     rb->len = 0;
     rb->degenerados = 0;
+}
+
+/* Las cajas del lote son del dispositivo; su sentido va aparte. Al pasarlas al trayecto, cada una vuelve con el suyo
+ * en el espacio de usuario: con el de la caja del dispositivo, en una página con el eje y invertido salían al revés y,
+ * con la regla del número de vueltas, anulaban a los subtrayectos que se les superponen (ISO 32000-1, 8.5.3.3.2). */
+static void bp_rect_batch_flush_to_path(bp_rect_batch *rb, bp_path *path) {
+    bp_rect_batch_al_trayecto(rb, path, true);
 }
 
 /* Antes de trazar. Sin recorte pendiente el sentido no cuenta, pero sí dónde empieza cada caja (el discontinuo): las
@@ -4192,28 +4201,8 @@ static void bp_rect_batch_flush_to_path(bp_rect_batch *rb, bp_path *path) {
  * recorte pendiente, como bp_rect_batch_flush_to_path. */
 static void bp_rect_batch_flush_trazo(bp_rect_batch *rb, bp_path *path, bool recorte) {
     if (rb->len <= 0) return;
-    if (recorte) {
-        bp_rect_batch_flush_to_path(rb, path);
-        return;
-    }
-    bp_mat inv;
-    if (bp_mat_invert(rb->ctm, &inv)) {
-        for (int i = 0, k = 0; i < rb->len; i++) {
-            if (k < rb->degenerados && rb->deg[k].i == i) {
-                bp_path_rect(path, rb->deg[k].x, rb->deg[k].y, 0.0, 0.0);
-                k++;
-                continue;
-            }
-            float rx0, ry0, rx1, ry1;
-            bp_rect_batch_get(rb, i, &rx0, &ry0, &rx1, &ry1);
-            double ux0, uy0, ux1, uy1;
-            bp_mat_apply(inv, (double)rx0, (double)ry0, &ux0, &uy0);
-            bp_mat_apply(inv, (double)rx1, (double)ry1, &ux1, &uy1);
-            bp_path_rect(path, ux0, uy0, ux1 - ux0, uy1 - uy0);
-        }
-    }
-    rb->len = 0;
-    rb->degenerados = 0;
+    if (recorte) bp_rect_batch_flush_to_path(rb, path);
+    else bp_rect_batch_al_trayecto(rb, path, false);
 }
 
 /* Las comparaciones van negadas para que un NaN en cualquier límite descarte la caja: convertirlo a int es
