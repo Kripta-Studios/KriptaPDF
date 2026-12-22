@@ -1594,10 +1594,10 @@ static void t2_glifo(const kfp_fuente *f, int gid, kfp_xf t, kfp_contorno_t *o, 
     if (fdi >= f->n_fd) fdi = 0;
     s->fd = &f->fds[fdi];
     s->seac = seac;
-    s->pasos = pasos ? *pasos : 0;
+    s->pasos = *pasos;
     t2_correr(s, cs, 0);
     t2_cerrar(s);
-    if (pasos) *pasos = s->pasos;
+    *pasos = s->pasos;
     if (s->mal) o->err = true;
     if (ancho && s->hay_w && fabs(s->ancho) < KFP_MAX_COORD) *ancho = s->ancho;
     free(s);
@@ -1951,7 +1951,7 @@ typedef struct t1_est {
 } t1_est;
 
 static void t1_glifo(const kfp_fuente *f, int gid, kfp_xf t, double ox, double oy, kfp_contorno_t *o,
-                     double *ancho, double *sbx, int seac, long *pasos);
+                     double *ancho, int seac, long *pasos);
 
 static void t1_correr(t1_est *s, const uint8_t *p, size_t n, int prof) {
     if (prof > KFP_MAX_SUBR) {
@@ -2114,8 +2114,8 @@ static void t1_correr(t1_est *s, const uint8_t *p, size_t n, int prof) {
                     double asb = st[0], adx = st[1], ady = st[2];
                     int bc = (int)fmin(fmax(st[3], 0.0), 255.0), ac = (int)fmin(fmax(st[4], 0.0), 255.0);
                     int gb = kfp_gid_nombre(s->f, kfd_standard[bc]), ga = kfp_gid_nombre(s->f, kfd_standard[ac]);
-                    if (gb >= 0) t1_glifo(s->f, gb, s->t, s->ox, s->oy, s->o, NULL, NULL, 1, &s->pasos);
-                    if (ga >= 0) t1_glifo(s->f, ga, s->t, s->ox + s->sbx + adx - asb, s->oy + ady, s->o, NULL, NULL, 1, &s->pasos);
+                    if (gb >= 0) t1_glifo(s->f, gb, s->t, s->ox, s->oy, s->o, NULL, 1, &s->pasos);
+                    if (ga >= 0) t1_glifo(s->f, ga, s->t, s->ox + s->sbx + adx - asb, s->oy + ady, s->o, NULL, 1, &s->pasos);
                 }
                 s->sp = 0;
                 s->fin = true;
@@ -2204,7 +2204,7 @@ static void t1_correr(t1_est *s, const uint8_t *p, size_t n, int prof) {
 }
 
 static void t1_glifo(const kfp_fuente *f, int gid, kfp_xf t, double ox, double oy, kfp_contorno_t *o,
-                     double *ancho, double *sbx, int seac, long *pasos) {
+                     double *ancho, int seac, long *pasos) {
     if (ancho) *ancho = -1.0;
     if (gid < 0 || gid >= f->n_glifos) return;
     const t1_cs *c = &f->t1_cs[gid];
@@ -2221,12 +2221,11 @@ static void t1_glifo(const kfp_fuente *f, int gid, kfp_xf t, double ox, double o
     s->x = ox;
     s->y = oy;
     s->seac = seac;
-    s->pasos = pasos ? *pasos : 0;
+    s->pasos = *pasos;
     t1_correr(s, f->t1_priv + c->off, c->len, 0);
-    if (pasos) *pasos = s->pasos;
+    *pasos = s->pasos;
     if (s->mal) o->err = true;
     if (ancho && s->hay_w && fabs(s->ancho) < KFP_MAX_COORD) *ancho = s->ancho;
-    if (sbx) *sbx = s->sbx;
     free(s);
 }
 
@@ -2313,7 +2312,7 @@ bool kfp_contorno(const kfp_fuente *f, int gid, kfp_contorno_t *c, double *avanc
     } else if (f->clase == KFP_CFF) {
         t2_glifo(f, gid, KFP_XF_ID, c, &a, 0, &pasos);
     } else if (f->clase == KFP_TYPE1) {
-        t1_glifo(f, gid, KFP_XF_ID, 0.0, 0.0, c, &a, NULL, 0, &pasos);
+        t1_glifo(f, gid, KFP_XF_ID, 0.0, 0.0, c, &a, 0, &pasos);
     }
     if (f->presupuesto) __atomic_sub_fetch(f->presupuesto, pasos, __ATOMIC_RELAXED);
     if (avance) *avance = a;
