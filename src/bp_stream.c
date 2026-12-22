@@ -2405,26 +2405,7 @@ static void bp_par_process_row(bp_par_render_ctx *c, int64_t r, const uint8_t *r
         return;
     }
 
-    if (c->axis_aligned) {
-        double py = c->ctm.d * v + c->ctm.f;
-        int dy = (int)floor(py) - c->dy0;
-        if (dy >= 0 && dy < dst_h) {
-            for (int dx = 0; dx < dst_w; dx++) {
-                int sx0 = c->span_s[dx];
-                int sx1 = c->span_e[dx];
-                if (sx0 < sx1) {
-                    bp_accum_span_rgb(row_ptr, sx0, sx1, local_row_acc + (size_t)dx * 4u,
-                                      c->info->cs_type, c->info->palette);
-                }
-            }
-            pthread_mutex_lock(&c->row_mu[dy & 63]);
-            uint64_t *row_acc = c->accum + (size_t)dy * (size_t)dst_w * 4u;
-            size_t n_u64 = (size_t)dst_w * 4u;
-            for (size_t i = 0; i < n_u64; i++) row_acc[i] += local_row_acc[i];
-            pthread_mutex_unlock(&c->row_mu[dy & 63]);
-            memset(local_row_acc, 0, n_u64 * sizeof(uint64_t));
-        }
-    } else if (c->transposed) {
+    if (c->transposed) {
         double px = c->ctm.c * v + c->ctm.e;
         int dx = (int)floor(px) - c->dx0;
         if (dx >= 0 && dx < dst_w) {
@@ -3052,26 +3033,24 @@ static int bp_render_giant_streaming(bp_doc *doc, const bp_val *img_stm, const b
                                                   info->cs_type, info->palette);
                             }
                         }
-                        /* Handle Y upscaling if single source row spans multiple dest rows */
-                        if (fabs(ctm.d) > (double)info->img_h) {
-                            double v_top = 1.0 - (double)r / (double)info->img_h;
-                            double v_bot = 1.0 - (double)(r + 1) / (double)info->img_h;
-                            double y_a = ctm.d * v_top + ctm.f;
-                            double y_b = ctm.d * v_bot + ctm.f;
-                            int y_lo = (int)floor(y_a < y_b ? y_a : y_b) - dy0;
-                            int y_hi = (int)ceil(y_a > y_b ? y_a : y_b) - dy0;
-                            if (y_lo < 0) y_lo = 0;
-                            if (y_hi > dst_h) y_hi = dst_h;
-                            for (int ey = y_lo; ey < y_hi; ey++) {
-                                if (ey == dy) continue;
-                                uint64_t *erow = accum + (size_t)ey * (size_t)dst_w * 4u;
-                                for (int dx = 0; dx < dst_w; dx++) {
-                                    if (erow[(size_t)dx * 4u + 3u] == 0 && row_acc[(size_t)dx * 4u + 3u] > 0) {
-                                        erow[(size_t)dx * 4u + 0] = row_acc[(size_t)dx * 4u + 0];
-                                        erow[(size_t)dx * 4u + 1] = row_acc[(size_t)dx * 4u + 1];
-                                        erow[(size_t)dx * 4u + 2] = row_acc[(size_t)dx * 4u + 2];
-                                        erow[(size_t)dx * 4u + 3] = row_acc[(size_t)dx * 4u + 3];
-                                    }
+                        /* |d| > img_h: la fila de la imagen puede cubrir varias de salida. */
+                        double v_top = 1.0 - (double)r / (double)info->img_h;
+                        double v_bot = 1.0 - (double)(r + 1) / (double)info->img_h;
+                        double y_a = ctm.d * v_top + ctm.f;
+                        double y_b = ctm.d * v_bot + ctm.f;
+                        int y_lo = (int)floor(y_a < y_b ? y_a : y_b) - dy0;
+                        int y_hi = (int)ceil(y_a > y_b ? y_a : y_b) - dy0;
+                        if (y_lo < 0) y_lo = 0;
+                        if (y_hi > dst_h) y_hi = dst_h;
+                        for (int ey = y_lo; ey < y_hi; ey++) {
+                            if (ey == dy) continue;
+                            uint64_t *erow = accum + (size_t)ey * (size_t)dst_w * 4u;
+                            for (int dx = 0; dx < dst_w; dx++) {
+                                if (erow[(size_t)dx * 4u + 3u] == 0 && row_acc[(size_t)dx * 4u + 3u] > 0) {
+                                    erow[(size_t)dx * 4u + 0] = row_acc[(size_t)dx * 4u + 0];
+                                    erow[(size_t)dx * 4u + 1] = row_acc[(size_t)dx * 4u + 1];
+                                    erow[(size_t)dx * 4u + 2] = row_acc[(size_t)dx * 4u + 2];
+                                    erow[(size_t)dx * 4u + 3] = row_acc[(size_t)dx * 4u + 3];
                                 }
                             }
                         }
