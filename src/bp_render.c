@@ -3071,6 +3071,22 @@ static void bp_oc_marca(bp_doc *doc, bp_arena *arena, const bp_val *resources, b
     bp_mc.mc--;
 }
 
+/* Bézier del contenido (c, v, y) en la ruta, con la CTM de gs y para la superficie surf: tolerancia BP_APLANADO_PX,
+ * o BP_APLANADO_PX_HOLGADO si la ruta ya tiene BP_RUTA_PUNTOS_FINOS puntos, y la vista de surf ampliada 2 px por el
+ * antialias más lo que el trazo puede sobresalir de la ruta (media anchura por el límite de inglete, o 1,5 por las
+ * puntas cuadradas). Con guiones no hay vista: la longitud de lo que cae fuera mueve los guiones de dentro. */
+static void bp_contenido_cubica(bp_path *path, const bp_gstate *gs, const bp_surface *surf, double x1, double y1,
+                                double x2, double y2, double x3, double y3) {
+    double flat = bp_aplanado(gs->ctm, path->pt_len < BP_RUTA_PUNTOS_FINOS ? BP_APLANADO_PX : BP_APLANADO_PX_HOLGADO);
+    bp_vista v, *vista = NULL;
+    if (surf && gs->dash_len <= 0) {
+        double m = 2.0 + 0.5 * fabs(gs->line_width) * bp_mat_norma(gs->ctm) * fmax(gs->miter_limit, 1.5);
+        v = (bp_vista){gs->ctm, -m, -m, (double)surf->w + m, (double)surf->h + m};
+        vista = &v;
+    }
+    bp_path_cubic(path, x1, y1, x2, y2, x3, y3, flat, vista);
+}
+
 /* Cold operator handler (kept out-of-line so hot interpreter loop keeps locals in registers) */
 #if defined(__clang__) || defined(__GNUC__)
 __attribute__((noinline))
@@ -3100,38 +3116,33 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
     switch (op_code) {
     case BP_OP1('c'):
         if (n_ops >= 6) {
-            double flat = bp_aplanado(gs->ctm, BP_APLANADO_PX);
-            bp_path_cubic(path,
-                          bp_op_num(ops, n_ops, n_ops - 6, 0.0),
-                          bp_op_num(ops, n_ops, n_ops - 5, 0.0),
-                          bp_op_num(ops, n_ops, n_ops - 4, 0.0),
-                          bp_op_num(ops, n_ops, n_ops - 3, 0.0),
-                          bp_op_num(ops, n_ops, n_ops - 2, 0.0),
-                          bp_op_num(ops, n_ops, n_ops - 1, 0.0),
-                          flat);
+            bp_contenido_cubica(path, gs, surf,
+                                bp_op_num(ops, n_ops, n_ops - 6, 0.0),
+                                bp_op_num(ops, n_ops, n_ops - 5, 0.0),
+                                bp_op_num(ops, n_ops, n_ops - 4, 0.0),
+                                bp_op_num(ops, n_ops, n_ops - 3, 0.0),
+                                bp_op_num(ops, n_ops, n_ops - 2, 0.0),
+                                bp_op_num(ops, n_ops, n_ops - 1, 0.0));
         }
         break;
     case BP_OP1('v'):
         if (n_ops >= 4) {
-            double flat = bp_aplanado(gs->ctm, BP_APLANADO_PX);
-            bp_path_cubic(path,
-                          path->cur_x, path->cur_y,
-                          bp_op_num(ops, n_ops, n_ops - 4, 0.0),
-                          bp_op_num(ops, n_ops, n_ops - 3, 0.0),
-                          bp_op_num(ops, n_ops, n_ops - 2, 0.0),
-                          bp_op_num(ops, n_ops, n_ops - 1, 0.0),
-                          flat);
+            bp_contenido_cubica(path, gs, surf,
+                                path->cur_x, path->cur_y,
+                                bp_op_num(ops, n_ops, n_ops - 4, 0.0),
+                                bp_op_num(ops, n_ops, n_ops - 3, 0.0),
+                                bp_op_num(ops, n_ops, n_ops - 2, 0.0),
+                                bp_op_num(ops, n_ops, n_ops - 1, 0.0));
         }
         break;
     case BP_OP1('y'):
         if (n_ops >= 4) {
-            double flat = bp_aplanado(gs->ctm, BP_APLANADO_PX);
             double x3 = bp_op_num(ops, n_ops, n_ops - 2, 0.0);
             double y3 = bp_op_num(ops, n_ops, n_ops - 1, 0.0);
-            bp_path_cubic(path,
-                          bp_op_num(ops, n_ops, n_ops - 4, 0.0),
-                          bp_op_num(ops, n_ops, n_ops - 3, 0.0),
-                          x3, y3, x3, y3, flat);
+            bp_contenido_cubica(path, gs, surf,
+                                bp_op_num(ops, n_ops, n_ops - 4, 0.0),
+                                bp_op_num(ops, n_ops, n_ops - 3, 0.0),
+                                x3, y3, x3, y3);
         }
         break;
     case BP_OP2('f', '*'):

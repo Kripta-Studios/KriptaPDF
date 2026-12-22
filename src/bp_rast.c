@@ -159,6 +159,75 @@ static inline bool cubica_al_reves(double x0, double y0, double x1, double y1, d
     return y2 < y1;
 }
 
+/* Vértices de una cúbica que asoma fuera de la vista (bp_vista), en orden: se guarda cada uno salvo los de una racha
+ * que, con el último guardado y el siguiente que se guarde, cabe en una caja (de dispositivo) que no toca la de la
+ * vista. Esa racha y la cuerda que la sustituye están en esa caja, que es convexa: el número de vueltas de la ruta en
+ * cualquier punto de la vista no cambia, y el trazo de las dos queda a más de lo que sobresale de la vista. */
+typedef struct cubica_vista {
+    const bp_vista *v;
+    double r[4];     /* caja de dispositivo del último guardado y lo pendiente */
+    double lx, ly;   /* último vértice pendiente */
+    double ldx, ldy; /* y su punto de dispositivo */
+    bool pend;
+} cubica_vista;
+
+static inline bool cubica_vista_fuera(const bp_vista *v, const double r[4]) {
+    return r[2] < v->x0 || r[0] > v->x1 || r[3] < v->y0 || r[1] > v->y1;
+}
+
+/* ¿Están los cuatro puntos de control dentro de la caja de la vista? Entonces la curva entera también. */
+static bool cubica_en_vista(const bp_vista *v, double x0, double y0, double x1, double y1, double x2, double y2,
+                            double x3, double y3) {
+    const double px[4] = {x0, x1, x2, x3}, py[4] = {y0, y1, y2, y3};
+    for (int k = 0; k < 4; k++) {
+        double dx, dy;
+        bp_mat_apply(v->ctm, px[k], py[k], &dx, &dy);
+        if (!(dx >= v->x0 && dx <= v->x1 && dy >= v->y0 && dy <= v->y1)) return false;
+    }
+    return true;
+}
+
+static inline void cubica_vista_caja(double r[4], double dx, double dy) {
+    r[0] = r[2] = dx;
+    r[1] = r[3] = dy;
+}
+
+/* ¿Sigue fuera de la vista la caja r ampliada con (dx, dy)? Entonces queda ampliada. */
+static inline bool cubica_vista_sumar(cubica_vista *g, double dx, double dy) {
+    double q[4] = {fmin(g->r[0], dx), fmin(g->r[1], dy), fmax(g->r[2], dx), fmax(g->r[3], dy)};
+    if (!cubica_vista_fuera(g->v, q)) return false;
+    memcpy(g->r, q, sizeof(q));
+    return true;
+}
+
+/* El vértice (x, y): pendiente si cabe en la racha, o guardado en d[*m] (antes, el pendiente si lo hay). */
+static void cubica_vista_paso(cubica_vista *g, bp_pt *d, int *m, double x, double y) {
+    double dx, dy;
+    bp_mat_apply(g->v->ctm, x, y, &dx, &dy);
+    bool cabe = cubica_vista_sumar(g, dx, dy);
+    if (!cabe && g->pend) {
+        d[(*m)++] = (bp_pt){g->lx, g->ly};
+        cubica_vista_caja(g->r, g->ldx, g->ldy);
+        g->pend = false;
+        cabe = cubica_vista_sumar(g, dx, dy);
+    }
+    if (!cabe) {
+        d[(*m)++] = (bp_pt){x, y};
+        cubica_vista_caja(g->r, dx, dy);
+        return;
+    }
+    g->lx = x;
+    g->ly = y;
+    g->ldx = dx;
+    g->ldy = dy;
+    g->pend = true;
+}
+
+/* Al llegar a P3 (de dispositivo (dx, dy)): el pendiente se guarda si la racha con P3 ya toca la vista. */
+static void cubica_vista_fin(cubica_vista *g, bp_pt *d, int *m, double dx, double dy) {
+    if (g->pend && !cubica_vista_sumar(g, dx, dy)) d[(*m)++] = (bp_pt){g->lx, g->ly};
+}
+
 /* Cúbica de Bézier del punto actual P0 a P3 en n tramos de igual paso en t.
  *
  * Número de tramos. Cota de Wang: la poligonal de los puntos B(i/n) dista de la curva a lo sumo 3·2/8 · M / n², con
@@ -184,9 +253,13 @@ static inline bool cubica_al_reves(double x0, double y0, double x1, double y1, d
  * píxeles), casi todo. Con n >= 2 tramos, los n - 1 vértices interiores se mueven n / (n - 1) veces lo de arriba, lo
  * que compensa el área de las n cuerdas y no solo de n - 1. Con uno, la cuerda sola, y se devuelve el área con signo
  * entre la curva y la cuerda, (3 a×b + 3 a×c + 6 b×c) / 20 con a, b, c los puntos 1, 2 y 3 menos el 0, para que quien
- * llama la reparta entre los vértices del contorno (kf_emitir). */
+ * llama la reparta entre los vértices del contorno (kf_emitir).
+ *
+ * Con `vista`, si algún punto de control cae fuera de su caja, los vértices fuera de ella se resumen (cubica_vista):
+ * los que quedan son los mismos, con las mismas cuentas, y una curva gigante que apenas cruza la página da unos pocos
+ * tramos en vez de BP_CUBICA_MAX_TRAMOS. */
 static double path_cubica(bp_path *p, double x1, double y1, double x2, double y2, double x3, double y3,
-                          double flatness, bool area) {
+                          double flatness, bool area, const bp_vista *vista) {
     if (!p->has_cur || p->sub_len == 0) {
         bp_path_move(p, x3, y3);
         return 0.0;
@@ -235,28 +308,51 @@ static double path_cubica(bp_path *p, double x1, double y1, double x2, double y2
     double c3x = (x3 - x0) + 3.0 * (x1 - x2), c3y = (y3 - y0) + 3.0 * (y1 - y2);
     cubica_cota kx = cubica_cota_de(x0, x1, x2, x3), ky = cubica_cota_de(y0, y1, y2, y3);
     bp_pt *d = p->pts + p->pt_len;
+    cubica_vista g = {vista, {0.0, 0.0, 0.0, 0.0}, 0.0, 0.0, 0.0, 0.0, false};
+    bool ver = vista && !cubica_en_vista(vista, x0, y0, x1, y1, x2, y2, x3, y3);
+    if (ver) {
+        double dx, dy;
+        bp_mat_apply(vista->ctm, x0, y0, &dx, &dy);
+        cubica_vista_caja(g.r, dx, dy);
+    }
+    int m = ver ? 0 : n - 1;
     for (int i = 1; i < n; i++) {
         double t = i * h;
-        bp_pt *o = &d[rev ? n - 1 - i : i - 1];
-        o->x = cubica_acotar(&kx, c0x + t * (c1x + t * (c2x + t * c3x)));
-        o->y = cubica_acotar(&ky, c0y + t * (c1y + t * (c2y + t * c3y)));
+        double vx = cubica_acotar(&kx, c0x + t * (c1x + t * (c2x + t * c3x)));
+        double vy = cubica_acotar(&ky, c0y + t * (c1y + t * (c2y + t * c3y)));
+        if (ver) {
+            cubica_vista_paso(&g, d, &m, vx, vy);
+        } else {
+            d[rev ? n - 1 - i : i - 1] = (bp_pt){vx, vy};
+        }
     }
-    d[n - 1].x = ex;
-    d[n - 1].y = ey;
-    p->pt_len += n;
-    p->subs[p->sub_len - 1].count_closed += (uint32_t)n;
+    if (ver) {
+        double dx, dy;
+        bp_mat_apply(vista->ctm, x3, y3, &dx, &dy);
+        cubica_vista_fin(&g, d, &m, dx, dy);
+        for (int i = 0; rev && i < m / 2; i++) {
+            bp_pt t = d[i];
+            d[i] = d[m - 1 - i];
+            d[m - 1 - i] = t;
+        }
+    }
+    d[m].x = ex;
+    d[m].y = ey;
+    p->pt_len += m + 1;
+    p->subs[p->sub_len - 1].count_closed += (uint32_t)(m + 1);
     p->cur_x = ex;
     p->cur_y = ey;
     return 0.0;
 }
 
-void bp_path_cubic(bp_path *p, double x1, double y1, double x2, double y2, double x3, double y3, double flatness) {
-    path_cubica(p, x1, y1, x2, y2, x3, y3, flatness, false);
+void bp_path_cubic(bp_path *p, double x1, double y1, double x2, double y2, double x3, double y3, double flatness,
+                   const bp_vista *vista) {
+    path_cubica(p, x1, y1, x2, y2, x3, y3, flatness, false, vista);
 }
 
 double bp_path_cubic_area(bp_path *p, double x1, double y1, double x2, double y2, double x3, double y3,
                           double flatness) {
-    return path_cubica(p, x1, y1, x2, y2, x3, y3, flatness, true);
+    return path_cubica(p, x1, y1, x2, y2, x3, y3, flatness, true, NULL);
 }
 
 /* ============================================================================

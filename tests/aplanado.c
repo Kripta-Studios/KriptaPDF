@@ -13,6 +13,11 @@
  *     corrige nada, error de área a lo sumo 1/10 del suyo más f·cuerda/24, y con más, nunca mayor; en toda curva se
  *     aparta de ella menos de dos tolerancias y da los mismos puntos al revés (y el área devuelta, cambiada de
  *     signo), y una Bézier recta sigue siendo un tramo, sin área (salvo redondeo).
+ *  7. Vista (bp_vista): con los puntos de control dentro de su caja, los mismos vértices que sin ella; en curvas al
+ *     azar que salen de la caja (con CTM giradas y escaladas), los vértices son un subconjunto de los de sin vista,
+ *     en el mismo orden, y el número de vueltas del polígono cerrado con la cuerda es el mismo en una rejilla de
+ *     puntos de la caja; al revés, los mismos puntos; y una curva con controles a un millón de unidades que solo
+ *     cruza la caja no pasa de 16 tramos.
  * Sale con 0 si todo va bien. */
 #include "bp_internal.h"
 
@@ -30,7 +35,7 @@ static int aplanar_con(const double *c, double f, bp_pt *q, int cap, double *res
     bp_path_init(&p);
     bp_path_move(&p, c[0], c[1]);
     if (resto) *resto = bp_path_cubic_area(&p, c[2], c[3], c[4], c[5], c[6], c[7], f);
-    else bp_path_cubic(&p, c[2], c[3], c[4], c[5], c[6], c[7], f);
+    else bp_path_cubic(&p, c[2], c[3], c[4], c[5], c[6], c[7], f, NULL);
     int n = p.pt_len - 1;
     if (n >= cap) n = -1;
     else memcpy(q, p.pts, (size_t)p.pt_len * sizeof(bp_pt));
@@ -39,6 +44,33 @@ static int aplanar_con(const double *c, double f, bp_pt *q, int cap, double *res
 }
 
 static int aplanar(const double *c, double f, bp_pt *q, int cap) { return aplanar_con(c, f, q, cap, NULL); }
+
+/* Como aplanar, con la vista v. */
+static int aplanar_vista(const double *c, double f, const bp_vista *v, bp_pt *q, int cap) {
+    bp_path p;
+    bp_path_init(&p);
+    bp_path_move(&p, c[0], c[1]);
+    bp_path_cubic(&p, c[2], c[3], c[4], c[5], c[6], c[7], f, v);
+    int n = p.pt_len - 1;
+    if (n >= cap) n = -1;
+    else memcpy(q, p.pts, (size_t)p.pt_len * sizeof(bp_pt));
+    bp_path_free(&p);
+    return n;
+}
+
+/* Número de vueltas del polígono cerrado q[0..n] (con la matriz m) alrededor de (x, y) del dispositivo. */
+static int vueltas(const bp_pt *q, int n, bp_mat m, double x, double y) {
+    int w = 0;
+    for (int i = 0; i <= n; i++) {
+        double ax, ay, bx, by;
+        bp_mat_apply(m, q[i].x, q[i].y, &ax, &ay);
+        bp_mat_apply(m, q[i < n ? i + 1 : 0].x, q[i < n ? i + 1 : 0].y, &bx, &by);
+        double cr = (bx - ax) * (y - ay) - (by - ay) * (x - ax);
+        if (ay <= y && by > y && cr > 0) w++;
+        if (ay > y && by <= y && cr < 0) w--;
+    }
+    return w;
+}
 
 /* Área con signo entre la poligonal q[0..n] y la cuerda que la cierra. */
 static double area_poligono(const bp_pt *q, int n) {
@@ -253,6 +285,68 @@ int main(void) {
         int n = aplanar_con(cs, 0.06, a, CAP, &ra);
         if (n != 1 || a[1].x != x3 || a[1].y != y3 || fabs(ra) > 1e-12) {
             printf("recta con área %d: %d tramos\n", it, n);
+            fallos++;
+        }
+    }
+    /* vista: caja de dispositivo [0, 100] x [0, 80] ampliada 2, con CTM de giro y escala al azar */
+    for (int it = 0; it < 3000; it++) {
+        double ang = 6.2831853 * azar(), esc = 0.2 + 5.0 * azar();
+        bp_mat m = {esc * cos(ang), esc * sin(ang), -esc * sin(ang), esc * cos(ang), 50.0, 40.0};
+        bp_vista v = {m, -2.0, -2.0, 102.0, 82.0};
+        double c[8], r[8], e = it % 4 == 0 ? 1e6 : 10.0 + 400.0 * azar();
+        for (int i = 0; i < 8; i++) c[i] = (2.0 * azar() - 1.0) * (i == 0 || i == 1 || i == 6 || i == 7 ? 30.0 : e) / esc;
+        for (int i = 0; i < 4; i++) {
+            r[2 * i] = c[6 - 2 * i];
+            r[2 * i + 1] = c[7 - 2 * i];
+        }
+        double f = bp_aplanado(m, 0.06);
+        int n = aplanar(c, f, a, CAP), nv = aplanar_vista(c, f, &v, b, CAP);
+        int j = 0;
+        for (int i = 0; i <= nv && n >= 1; i++) {
+            while (j <= n && (a[j].x != b[i].x || a[j].y != b[i].y)) j++;
+            if (j > n) break;
+        }
+        if (n < 1 || nv < 1 || j > n || b[nv].x != a[n].x || b[nv].y != a[n].y) {
+            printf("vista %d: %d tramos sin vista, %d con ella, no es un subconjunto\n", it, n, nv);
+            fallos++;
+            continue;
+        }
+        bool dentro = true;
+        for (int k = 0; k < 4; k++) {
+            double dx, dy;
+            bp_mat_apply(m, c[2 * k], c[2 * k + 1], &dx, &dy);
+            dentro = dentro && dx >= v.x0 && dx <= v.x1 && dy >= v.y0 && dy <= v.y1;
+        }
+        if (dentro && nv != n) {
+            printf("vista %d: dentro de la caja y %d tramos en vez de %d\n", it, nv, n);
+            fallos++;
+        }
+        for (int gy = 0; gy <= 40; gy++) {
+            for (int gx = 0; gx <= 50; gx++) {
+                double x = 2.0 * gx + 0.013, y = 2.0 * gy + 0.017;
+                if (vueltas(a, n, m, x, y) != vueltas(b, nv, m, x, y)) {
+                    printf("vista %d: otro número de vueltas en (%g, %g)\n", it, x, y);
+                    fallos++;
+                    gy = 41;
+                    break;
+                }
+            }
+        }
+        int nr = aplanar_vista(r, f, &v, a, CAP);
+        bool igual = nr == nv;
+        for (int i = 0; igual && i <= nv; i++) igual = a[i].x == b[nv - i].x && a[i].y == b[nv - i].y;
+        if (!igual) {
+            printf("vista %d: al revés no da los mismos puntos\n", it);
+            fallos++;
+        }
+    }
+    {
+        bp_mat m = {5.0, 0.0, 0.0, -5.0, 0.0, 1000.0};
+        bp_vista v = {m, -2.0, -2.0, 1002.0, 1002.0};
+        const double c[8] = {10.0, 10.0, 1e6, 50.0, -1e6, 120.0, 150.0, 170.0};
+        int n = aplanar(c, bp_aplanado(m, 0.06), a, CAP), nv = aplanar_vista(c, bp_aplanado(m, 0.06), &v, b, CAP);
+        if (n != BP_CUBICA_MAX_TRAMOS || nv < 1 || nv > 16) {
+            printf("vista gigante: %d tramos sin vista, %d con ella\n", n, nv);
             fallos++;
         }
     }

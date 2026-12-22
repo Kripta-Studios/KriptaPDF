@@ -280,12 +280,22 @@ static inline double bp_mat_scale(bp_mat m) {
  * da más aristas, que pagan los recortes y rellenos con decenas de miles de curvas. */
 #define BP_APLANADO_PX 0.06
 
-/* `px` píxeles de dispositivo en unidades de usuario para bp_path_cubic: entre la norma espectral de la parte lineal de
- * la CTM (su mayor dilatación), así que en ninguna dirección el error pasa de `px` en el dispositivo, también con una
- * CTM anisótropa. Acotada a [1e-6, 100]. */
-static inline double bp_aplanado(bp_mat m, double px) {
+/* Tolerancia de las Bézier del contenido en una ruta que ya tiene BP_RUTA_PUNTOS_FINOS puntos: la de antes de
+ * BP_APLANADO_PX. Así una ruta enorme no crece más que antes (memoria y aristas), sin dejar de dibujar nada. */
+#define BP_APLANADO_PX_HOLGADO 0.25
+#define BP_RUTA_PUNTOS_FINOS (1 << 22)
+
+/* Norma espectral de la parte lineal de m: su mayor dilatación. */
+static inline double bp_mat_norma(bp_mat m) {
     double f = m.a * m.a + m.b * m.b + m.c * m.c + m.d * m.d, det = m.a * m.d - m.b * m.c;
-    double s = sqrt(0.5 * (f + sqrt(fmax(f * f - 4.0 * det * det, 0.0))));
+    return sqrt(0.5 * (f + sqrt(fmax(f * f - 4.0 * det * det, 0.0))));
+}
+
+/* `px` píxeles de dispositivo en unidades de usuario para bp_path_cubic: entre la norma espectral de la parte lineal de
+ * la CTM, así que en ninguna dirección el error pasa de `px` en el dispositivo, también con una CTM anisótropa.
+ * Acotada a [1e-6, 100]. */
+static inline double bp_aplanado(bp_mat m, double px) {
+    double s = bp_mat_norma(m);
     double r = s > 1e-6 ? px / s : px;
     return r < 1e-6 ? 1e-6 : (r > 100.0 ? 100.0 : r);
 }
@@ -756,7 +766,16 @@ void bp_path_reset(bp_path *p);
 void bp_path_free(bp_path *p);
 bool bp_path_grow_pts(bp_path *p, int extra);
 bool bp_path_grow_subs(bp_path *p, int extra);
-void bp_path_cubic(bp_path *p, double x1, double y1, double x2, double y2, double x3, double y3, double flatness);
+/* Dónde puede verse una ruta: la matriz de sus coordenadas al dispositivo y la caja del dispositivo [x0, x1] x [y0, y1]
+ * fuera de la cual nada suyo deja huella (la superficie ampliada por el antialias y lo que el trazo sobresale). */
+typedef struct bp_vista {
+    bp_mat ctm;
+    double x0, y0, x1, y1;
+} bp_vista;
+/* Aplana la cúbica del punto actual a P3 con tolerancia `flatness`. Con `vista`, los tramos que caen fuera de la caja
+ * se resumen en cuerdas que tampoco entran en ella (el relleno, el recorte y el trazo dentro de la caja no cambian). */
+void bp_path_cubic(bp_path *p, double x1, double y1, double x2, double y2, double x3, double y3, double flatness,
+                   const bp_vista *vista);
 /* Como bp_path_cubic, y el polígono conserva el área de la curva también con pocos tramos (contornos de glifos);
  * con uno solo, devuelve el área con signo entre la curva y la cuerda, que queda por repartir (0 con más). */
 double bp_path_cubic_area(bp_path *p, double x1, double y1, double x2, double y2, double x3, double y3,
