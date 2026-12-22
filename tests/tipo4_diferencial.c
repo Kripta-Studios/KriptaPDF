@@ -3,14 +3,16 @@
  * PostScript válidos: estado de 3 a 6 números, bloques «c {A} if» y «c {A} {B} ifelse» repetidos (de 2 a
  * cientos de veces, con periodo 1 a 3), cuerpos con if/ifelse anidados, comparaciones, and/or/xor/not, roll,
  * index, copy, exch, dup, aritmética, trigonometría, idiv/mod/bitshift sobre enteros acotados, ramas que dejan
- * la pila con alturas distintas (siempre legales), iteraciones tipo Mandelbrot con contador y trampa de senos y
- * cadenas de mod. Cada programa se evalúa:
+ * la pila con alturas distintas (siempre legales), iteraciones tipo Mandelbrot con contador y trampa de senos,
+ * órbitas interiores largas en los límites del certificado de KP2_FIRM y cadenas de mod. Cada programa se evalúa:
  *  - con la referencia: el intérprete escalar más simple del motor (código de bytes plano, sin bloques
  *    repetidos, sin tramos, sin E1 ni JIT), que esta prueba compila a mano;
  *  - por cada ruta forzada: K0 (bloques repetidos, escalar y de 4 carriles con su JIT), F1 (tramos, Brent,
  *    R2_JIT, KP2_FIRM) y E1 (E1CF, KP_CADENA, KP16), y la función tal como la compila el motor;
  *  - y por el motor completo (bp_render_shading_type1 con 1 y con 4 hilos) frente a los mismos píxeles pintados
  *    uno a uno con la referencia.
+ * Aparte, prueba_ciclos llama al certificado de órbita interior con estados al azar y comprueba, dando las vueltas,
+ * todo lo que afirma.
  * Las salidas deben ser idénticas bit a bit (dos NaN cuentan como iguales). Uso: kripta_tipo4_diferencial
  * [PROGRAMAS [SEMILLA [-v]]]; sale con 0 si no hay ninguna diferencia. */
 #include "bp_ps.c"
@@ -239,15 +241,106 @@ static void sentencias(gen *g, int d, int n) {
     for (int i = 0; i < n; i++) sentencia(g, d);
 }
 
-/* Un paso de z -> z^2 + c sobre el estado cx cy n x y (S = 5), escrito de una de varias formas exactas. */
-static void paso_mandel(gen *g, const int forma[3], bool anidado, bool trampa) {
-    static const char *const C[] = {"2 copy dup mul exch dup mul add 4 lt", "2 copy dup mul exch dup mul add 4 ge not",
-                                    "2 copy dup mul exch dup mul exch add 4.0 lt"};
+/* Un paso de z -> z^2 + c sobre el estado cx cy n x y (S = 5), escrito de una de varias formas exactas, mientras
+ * |z|^2 < rad, y detrás la trampa (o ""). */
+static void paso_mandel(gen *g, const int forma[3], bool anidado, double rad, const char *trampa) {
+    static const char *const C[] = {"%.17g lt", "%.17g ge not", "%.17g exch gt"};
     static const char *const A[] = {"2 copy mul 2 mul 3 1 roll", "2 copy mul dup add 3 1 roll"};
     static const char *const B[] = {"dup mul exch dup mul exch sub 4 index add exch 3 index add 3 2 roll 1 add 3 1 roll",
-                                    "dup mul exch dup mul exch neg add 4 index add exch 3 index add 3 2 roll 1 add 3 1 roll"};
-    pon(g->t, " %s { %s%s %s } if", C[forma[0]], A[forma[1]], anidado ? " dup 1000 gt { pop 1000 } if" : "", B[forma[2]]);
-    if (trampa) pon(g->t, " 2 copy 37 mul sin exch 41 mul sin mul 0.97 gt { exch pop 100 exch } if");
+                                    "dup mul exch dup mul exch neg add 4 index add exch 3 index add 3 2 roll 1 add 3 1 roll",
+                                    "dup mul exch dup mul sub neg 4 index add exch 3 index add 3 2 roll -1 sub 3 1 roll"};
+    pon(g->t, " 2 copy dup mul exch dup mul add ");
+    pon(g->t, C[forma[0]], rad);
+    pon(g->t, " { %s%s %s } if%s", A[forma[1]], anidado ? " dup 1000 gt { pop 1000 } if" : "", B[forma[2]], trampa);
+}
+
+/* ---- órbitas interiores ---- */
+
+static double real(double a, double b) { return a + (b - a) * (azar() / 4294967296.0); }
+/* 10^-a .. 10^-b, con signo al azar */
+static double chico(int a, int b) { return (moneda(50) ? 1.0 : -1.0) * pow(10.0, -real(a, b)); }
+
+typedef struct orbita {
+    double cx, cy;         /* c */
+    double kx, ky, u;      /* trampa: sen(kx·x)·sen(ky·y) > u */
+    double rad;            /* el paso se da mientras |z|^2 < rad */
+} orbita;
+
+/* c en la frontera (o cerca, por dentro y por fuera) de la cardioide, del disco de periodo 2 o de una componente de
+ * periodo 3 a 8, y una trampa y un radio a poca distancia de lo que alcanza el ciclo atractor. */
+static orbita orbita_al_azar(void) {
+    static const double CENTRO[][2] = {{-0.12256116687665362, 0.74486176661974424}, {-1.7548776662466927, 0},
+                                       {0.28227139076691388, 0.53006061757852530},  {-1.3107026413368329, 0},
+                                       {-0.15652016683375509, 1.0322471089228319},  {-0.50434017544624, 0.56276576145298},
+                                       {0.37951358801592, 0.33493230559750},        {-1.3815474844320617, 0}};
+    orbita o;
+    double a = real(0.0, 6.283185307179586), m = moneda(30) ? real(0.0, 1.0) : 1.0 + chico(1, 12);
+    double x = m * cos(a), y = m * sin(a);
+    int q = entre(0, 2);
+    if (q == 0) {          /* mu/2 - mu^2/4 */
+        o.cx = 0.5 * x - 0.25 * (x * x - y * y);
+        o.cy = 0.5 * y - 0.5 * x * y;
+    } else if (q == 1) {
+        o.cx = -1.0 + 0.25 * x;
+        o.cy = 0.25 * y;
+    } else {
+        int k = entre(0, (int)(sizeof(CENTRO) / sizeof(*CENTRO)) - 1);
+        double e = fabs(chico(1, 6));
+        o.cx = CENTRO[k][0] + e * x;
+        o.cy = CENTRO[k][1] + e * y;
+    }
+    if (moneda(15)) o.cy = 0.0;      /* Y vale siempre 0, con un signo o con el otro */
+    static const int GRADOS[] = {37, 90, 180, 360, 1000, 4096, 15778, 16593};
+    o.kx = GRADOS[entre(0, 7)] * (moneda(20) ? -1.0 : 1.0);
+    o.ky = moneda(50) ? o.kx : GRADOS[entre(0, 7)];
+    double zx = o.cx, zy = o.cy, prod = -1.0, r2 = 0.0;
+    for (int i = 0; i < 2008 && zx * zx + zy * zy < 4.0; i++) {
+        if (i >= 2000) {
+            const double g = 3.14159265358979323846 / 180.0;
+            prod = fmax(prod, sin(zx * o.kx * g) * sin(zy * o.ky * g));
+            r2 = fmax(r2, zx * zx + zy * zy);
+        }
+        double t = zx * zx - zy * zy + o.cx;
+        zy = 2.0 * zx * zy + o.cy;
+        zx = t;
+    }
+    o.u = moneda(75) ? prod + chico(1, 12) : real(-0.1, 1.0);
+    if (!(o.u > -1.0 && o.u < 1.0)) o.u = 0.86;
+    o.rad = moneda(75) || r2 == 0.0 ? 4.0 : r2 + fabs(chico(0, 12));
+    return o;
+}
+
+/* Programa de una órbita: el dominio es una ventana alrededor de c, las primeras vueltas van sin trampa y al final X e Y
+ * se tiran o llegan de alguna forma a las salidas. */
+static void programa_orbita(gen *g) {
+    /* final, con la pila en cx cy n x y; deja tres números */
+    static const char *const FIN[] = {
+        "pop pop 3 1 roll pop pop dup dup mul 1 index sqrt",
+        "pop pop 3 -2 roll pop pop dup 100 ge { pop 0 0 0 } { sqrt dup 1 add exch dup 2 add exch 3 add } ifelse",
+        "2 copy mul 0.5 gt { exch pop 100 exch } if pop pop 3 1 roll pop pop dup dup",       /* muertos tras una rama */
+        "pop pop 2 index 3 mul add 3 1 roll pop pop dup dup",                                /* también sale c */
+        "0 gt { exch 1 add exch } if pop 3 1 roll pop pop dup dup",                          /* Y decide si n sube */
+        "3 index lt { 0.5 } { 0.5 } ifelse 4 1 roll pop pop pop dup 1 add exch 2 index add", /* ramas que dan lo mismo */
+        "add 0 mul add 3 1 roll pop pop dup dup",
+        "5 2 roll pop pop"};                                                                 /* X e Y son salidas */
+    orbita o = orbita_al_azar();
+    double w = moneda(20) ? 0.0 : fabs(chico(1, 14));
+    pon(g->t, " exch %d sub %.17g mul %.17g add exch %d sub %.17g mul %.17g add", LADO / 2, w, o.cx, LADO / 2, w, o.cy);
+    if (moneda(60)) pon(g->t, " 0 0 0");
+    else if (moneda(50)) pon(g->t, " 0 2 index 2 index");
+    else pon(g->t, " 0 %.17g %.17g", real(-1.5, 1.5), real(-1.5, 1.5));
+    g->S = 5;
+    char trampa[256];
+    snprintf(trampa, sizeof(trampa), " 2 copy %.17g mul %s exch %.17g mul %s mul %.17g gt { exch pop %s exch } if", o.ky,
+             moneda(80) ? "sin" : "cos", o.kx, moneda(80) ? "sin" : "cos", o.u, moneda(80) ? "100" : "0.25");
+    int puras = moneda(80) ? entre(0, 400) : 0, con = moneda(70) ? entre(1, 500) : 0;
+    int forma[3] = {entre(0, 2), entre(0, 1), entre(0, 2)};
+    bool mezcla = moneda(40);      /* cada vuelta, de una forma */
+    for (int i = 0; i < puras + con; i++) {
+        if (mezcla) forma[2] = entre(0, 2);
+        paso_mandel(g, forma, false, o.rad, i >= puras ? trampa : "");
+    }
+    pon(g->t, " %s", FIN[moneda(60) ? entre(0, 3) : entre(4, 7)]);
 }
 
 /* Bloque genérico de nivel superior sobre el estado */
@@ -269,7 +362,7 @@ static void bloque(gen *g) {
 /* Un programa: texto PostScript de una función de 2 entradas en [0, LADO]^2 y NSAL salidas en [0, 1). */
 static void programa(texto *t) {
     gen g = {.t = t};
-    int tipo = entre(0, 9);
+    int tipo = entre(0, 10);
     pon(t, "{");
     if (tipo <= 2) {
         /* Mandelbrot: cx cy n x y */
@@ -280,7 +373,8 @@ static void programa(texto *t) {
         int k0 = tr ? nb / 2 : nb, forma[3] = {entre(0, 2), entre(0, 1), entre(0, 1)};
         for (int i = 0; i < nb; i++) {
             if (mezcla) forma[entre(0, 2)] = entre(0, 1);
-            paso_mandel(&g, forma, anid, tr && i >= k0);
+            paso_mandel(&g, forma, anid, 4.0,
+                        tr && i >= k0 ? " 2 copy 37 mul sin exch 41 mul sin mul 0.97 gt { exch pop 100 exch } if" : "");
             if (moneda(mezcla ? 4 : 0)) sentencia(&g, 1);
         }
         pon(t, " pop pop 3 1 roll pop pop %d div dup dup mul 1 index sqrt", nb);
@@ -300,6 +394,8 @@ static void programa(texto *t) {
             pon(t, " %d add %d mod 3 -1 roll pop", k, D);
         }
         pon(t, " 2 copy add %d div", D);
+    } else if (tipo == 10) {
+        programa_orbita(&g);
     } else {
         /* estado genérico de S huecos y bloques repetidos con periodo 1 a 3 */
         int S = entre(3, 6);
@@ -446,9 +542,11 @@ static void puntos(double *u, double *v) {
 static int fallos_internos = 0;
 
 /* Cobertura: programas en que se ha usado cada pieza (se mira en las estructuras compiladas). */
-enum { C_K0_REP, C_K0_JIT, C_F1_BRENT, C_R2_JIT, C_KP2, C_E1CF, C_CADENA, C_KP16, N_COB };
+enum { C_K0_REP, C_K0_JIT, C_F1_BRENT, C_R2_JIT, C_KP2, C_CERT, C_SOLO, C_GUARDAS, C_E1CF, C_CADENA, C_KP16, N_COB };
 static const char *const COB[N_COB] = {"K0 bloques repetidos", "K0 con JIT", "F1 con Brent", "F1 con R2_JIT",
-                                       "F1 con KP2_FIRM", "E1 con if (E1CF)", "E1 con KP_CADENA", "E1 con KP16"};
+                                       "F1 con KP2_FIRM", "KP2_FIRM con certificado", "KP2_FIRM, solo contador",
+                                       "KP2_FIRM con guardas",
+                                       "E1 con if (E1CF)", "E1 con KP_CADENA", "E1 con KP16"};
 static long cobertura[N_COB];
 
 static void cubre(const bp_ps_prog *k0, const bp_ps_prog *f1, const bp_ps_prog *e1p) {
@@ -464,6 +562,9 @@ static void cubre(const bp_ps_prog *k0, const bp_ps_prog *f1, const bp_ps_prog *
         c[C_R2_JIT] |= q->r2_jit != NULL;
 #endif
         c[C_KP2] |= q->kp2_estado == 1;
+        c[C_CERT] |= q->kp2_sp > 0;
+        c[C_SOLO] |= q->kp2_solo > 0;
+        c[C_GUARDAS] |= q->kp2_estado == 1 && q->guardas;
     }
     if (e1p->e1) {
         c[C_E1CF] = e1p->e1->cf;
@@ -617,6 +718,54 @@ static void prueba_programa(int num) {
     free(f.b);
 }
 
+/* El certificado de órbita interior por separado: donde dice que sí, se dan muchas más vueltas desde el estado y desde el
+ * centro que devuelve, y ni se deja de cumplir el paso ni salta la trampa (con los senos del intérprete). */
+static void prueba_ciclos(int n) {
+#if KP2F_OK
+    long dados = 0, con_trampa = 0, malos = 0;
+    for (int i = 0; i < n; i++) {
+        orbita o = orbita_al_azar();
+        kp2_ctx c;
+        memset(&c, 0, sizeof(c));
+        c.cert = true;
+        c.p.trap = moneda(70);
+        c.p.dyx = 1;
+        c.p.cu = c.p.cv = -1;
+        c.p.rad = o.rad;
+        c.p.k2 = 2.0;
+        c.p.tr_k[0] = o.ky;
+        c.p.tr_k[1] = o.kx;
+        c.p.tlim = o.u - 1e-7;
+        c.p.tsgn = c.p.tlim > 0.0;
+        if (o.u < 0.0) c.p.trap = 0;   /* los tramos con trampa solo admiten umbrales >= 0 */
+        c.d2max = kp2_d2max(&c.p, NULL);
+        /* X es la parte imaginaria e Y la real */
+        double x = moneda(50) ? 0.0 : real(-1.5, 1.5), y = moneda(50) ? 0.0 : real(-1.5, 1.5);
+        bool vivo = true;
+        for (int k = entre(0, 1500); vivo && k > 0; k--) vivo = kp2_vuelta(&c.p, &x, &y, o.cy, o.cx);
+        double xc = x, yc = y;
+        if (!vivo || !kp2_certificado(&c, &xc, &yc, o.cy, o.cx, azar())) continue;
+        dados++;
+        con_trampa += c.p.trap;
+        double z[2][2] = {{x, y}, {xc, yc}};
+        bool ok = true;
+        for (int k = 0; ok && k < 3000; k++) {
+            for (int j = 0; j < 2; j++) {
+                ok = ok && !(c.p.trap && sin(z[j][0] * o.ky * BP_PS_DEG_TO_RAD) * sin(z[j][1] * o.kx * BP_PS_DEG_TO_RAD) > o.u) &&
+                     kp2_vuelta(&c.p, &z[j][0], &z[j][1], o.cy, o.cx);
+            }
+        }
+        malos += !ok;
+        if (!ok && verboso) printf("FALLO certificado: c (%.17g, %.17g) z (%.17g, %.17g) trampa %d %g %g %.17g rad %.17g\n",
+                                   o.cx, o.cy, y, x, c.p.trap, o.kx, o.ky, o.u, o.rad);
+    }
+    printf("certificado de órbita: %d estados, %ld certificados (%ld con trampa), %ld falsos\n", n, dados, con_trampa, malos);
+    if (malos || dados == 0) fallos_internos++;
+#else
+    (void)n;
+#endif
+}
+
 int main(int argc, char **argv) {
     int n = argc > 1 ? atoi(argv[1]) : 3000;
     g_azar = argc > 2 ? strtoull(argv[2], NULL, 10) : 20261222u;
@@ -631,6 +780,7 @@ int main(int argc, char **argv) {
             progs_probados[r] += probado_aqui[r];
         }
     }
+    prueba_ciclos(10 * n);
     long total = 0;
     for (int r = 0; r < N_RUTAS; r++) {
         printf("%-20s %5ld programas, %7ld comparaciones: %6ld distintas en %ld programas\n", RUTA[r],
