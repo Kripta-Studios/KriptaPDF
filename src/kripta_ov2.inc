@@ -59,6 +59,12 @@
 
 #include <stdatomic.h>
 
+/* El modo de capas está apagado: su hipótesis (los contornos finos que caen en un píxel se solapan al azar) no se
+ * comprueba, y donde no se cumple el dibujo sale mal: finos que se solapan de forma ordenada, sin lados comunes,
+ * hasta cubrir una zona entera dan 1 - prod(1 - c_i) (0,73 con una suma de áreas de 1,25) donde la cobertura es 1.
+ * Mientras no haya una comprobación, todos los paths los pinta K0, el camino general. */
+#define OV2_CAPAS 0
+
 /* Reservas: una prueba de fallo de memoria puede sustituirlas definiendo OV2_MALLOC antes. */
 #ifndef OV2_MALLOC
 #define OV2_MALLOC(n) malloc(n)
@@ -1580,6 +1586,7 @@ static bool ov2_rellenar(const bp_path *path, bp_mat ctm, bool even_odd,
     if (w <= 0 || h <= 0 || h > 65535 || w > (1 << 26)) return false;
     /* capas: regla no nula, alfa 1 y modo normal */
     if (even_odd || a < 1.0f || bm != BP_BM_NORMAL || !ov2_caro(path, ctm, h)) return false;
+    if (!OV2_CAPAS) return false;
 
     ov2_ctx c;
     memset(&c, 0, sizeof(c));
