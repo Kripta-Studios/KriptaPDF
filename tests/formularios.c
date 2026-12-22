@@ -7,6 +7,7 @@
  *  4. Cadenas de 20 formularios donde cada uno dibuja seis veces el siguiente, a su tamaño, algo menor, girado o mayor
  *     que la caché, y una máscara suave que se usa a sí misma: terminan (sin texturas serían 6^20 dibujos).
  *  5. Un grupo que funde dos veces las mismas rayas de medio píxel con Difference: se funden y después se promedian.
+ *  6. Un formulario con un giro casi nulo se pinta entero.
  * Todas, iguales con 1 y con 8 hilos. Sale con 0 si todo va bien. */
 #include <math.h>
 #include <stdarg.h>
@@ -103,6 +104,18 @@ int main(void) {
     const uint8_t *dentro = a + (350 * LADO + 350) * 4, *fuera = a + (60 * LADO + 60) * 4;
     COMPROBAR(dentro[0] == 255 && dentro[1] == 0 && dentro[2] == 0, "girado: falta el dibujo");
     COMPROBAR(fuera[0] == 255 && fuera[1] == 255 && fuera[2] == 255, "girado: pinta fuera de su /BBox");
+
+    static const char *const giros[] = {"0.000000000002", "0.000000001", "0.00000001"};
+    for (int i = 0; i < 3; i++) {
+        char pagina[96];
+        snprintf(pagina, sizeof(pagina), "1 %s -%s 1 250 250 cm /F Do", giros[i], giros[i]);
+        empezar(&p, "/XObject << /F 5 0 R >>", pagina);
+        flujo(&p, FORMULARIO "/BBox [0 0 200 200] /Resources << >>", "1 0 0 rg 0 0 200 200 re f");
+        probar(&p, a, "giro casi nulo");
+        int rojos = 0;
+        for (int k = 0; k < LADO * LADO; k++) rojos += a[k * 4 + 1] < 128;
+        COMPROBAR(rojos == 40000, "giro %s: %d píxeles pintados en lugar de 40000", giros[i], rojos);
+    }
 
     empezar(&p, "/XObject << /F 7 0 R >>", "q 0.6 0 0 0.6 20 30 cm /F Do Q 0.2 0.05 -0.05 0.2 480 480 cm /F Do");
     flujo(&p, GRUPO "/BBox [0 0 700 700] /Resources << >>",

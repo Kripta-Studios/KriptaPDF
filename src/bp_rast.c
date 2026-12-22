@@ -1181,16 +1181,16 @@ static inline bool comp_affine_rango(bp_mat m, int sw, int sh, int py, int x0, i
     double sy_row = m.d * cy + m.f;
     int rx0 = x0, rx1 = x1;
     if (fabs(m.a) > 1e-12) {
-        double xa = (-sx_row) / m.a - 0.5;
-        double xb = ((double)sw - sx_row) / m.a - 0.5;
+        double xa = bp_clampd((-sx_row) / m.a - 0.5, -1e9, 1e9);
+        double xb = bp_clampd(((double)sw - sx_row) / m.a - 0.5, -1e9, 1e9);
         int r0 = (m.a > 0.0) ? ((int)floor(xa) - 1) : ((int)floor(xb) - 1);
         int r1 = (m.a > 0.0) ? ((int)ceil(xb) + 1) : ((int)ceil(xa) + 1);
         if (r0 > rx0) rx0 = r0;
         if (r1 < rx1) rx1 = r1;
     }
     if (fabs(m.b) > 1e-12) {
-        double ya = (-sy_row) / m.b - 0.5;
-        double yb = ((double)sh - sy_row) / m.b - 0.5;
+        double ya = bp_clampd((-sy_row) / m.b - 0.5, -1e9, 1e9); /* un giro casi nulo pasa de lo que cabe en un int */
+        double yb = bp_clampd(((double)sh - sy_row) / m.b - 0.5, -1e9, 1e9);
         int r0 = (m.b > 0.0) ? ((int)floor(ya) - 1) : ((int)floor(yb) - 1);
         int r1 = (m.b > 0.0) ? ((int)ceil(yb) + 1) : ((int)ceil(ya) + 1);
         if (r0 > rx0) rx0 = r0;
