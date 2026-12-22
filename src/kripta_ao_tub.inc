@@ -59,6 +59,7 @@
 #define AO_AVISO(W) 1u
 #endif
 #define AO_ZONA ((size_t)1024u * 1024u)
+#define AO_ZONA_INI ((size_t)256u * 1024u) /* 2 MiB decodificados, la medida de una parte, con razón 8 */
 #define AO_MIN ((size_t)64u * 1024u)
 /* Con la ventana llena, la tubería y las bandas ocupan unos 750 MiB, sea cual sea el tamaño del contenido. Con menos
  * memoria que esto (un contenedor), el segmento va por las olas de K5, que se quedan en unos 200. */
@@ -286,6 +287,7 @@ static int ao_tub_segmento(bp_k5_ctx *k, bp_doc *doc, const bp_cr_seg *sg, int n
     t->cfg.len = (int64_t)sg->len;
     t->cfg.hilos = h;
     t->cfg.zona = zona;
+    t->cfg.zona_ini = zona < AO_ZONA_INI ? zona : AO_ZONA_INI;
     t->cfg.parar = 0;
     t->cfg.mapa8 = ao_mapa8;
     t->cfg.mapa16 = NULL;

@@ -760,6 +760,7 @@ typedef struct g60_cfg {
     int64_t pos, len;      /* flujo zlib: [pos, pos + len) del fichero o de src */
     int hilos;             /* 2..G60_MAX_HILOS */
     size_t zona;           /* bytes de entrada por zona (0: G60_ZONA_KIB KiB) */
+    size_t zona_ini;       /* zona hasta que la primera aceptada dice la razón del flujo; como mucho zona (0: zona) */
     uint64_t parar;        /* parar al coser este número de bytes (0: todo el flujo) */
     int (*mapa8)(void *ctx, int hilo, uint64_t pos, const uint8_t *p, size_t n);
     int (*mapa16)(void *ctx, int hilo, uint64_t pos, const uint16_t *s, size_t n, const uint8_t *tabla);
@@ -1391,6 +1392,7 @@ static int g60_flujo(const g60_cfg *cfg, uint64_t *total_out) {
     t->hilos = cfg->hilos < G60_MAX_HILOS ? cfg->hilos : G60_MAX_HILOS;
     if (t->hilos > (G60_RANURAS - 2 * G60_RESERVA) / 2) t->hilos = (G60_RANURAS - 2 * G60_RESERVA) / 2;
     t->zona = t->zona_base = cfg->zona ? cfg->zona : (size_t)G60_ZONA_KIB * 1024u;
+    if (cfg->zona_ini) t->zona = cfg->zona_ini;
     t->especular = (int64_t)t->zona * 2 <= cfg->len;
     t->cap_ent = t->zona_base + G60_MARGEN;
     t->nran = 2 * t->hilos + 2 * G60_RESERVA;
