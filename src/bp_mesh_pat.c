@@ -1,11 +1,12 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* Contribucion de optimizacion (K31, activable con -DKRIPTA_K31): Kripta Studios, 2026-12-18. Descompresion de la
- * malla tipo 5 con work_steal (tickets atomicos por ola, orden por global_off
- * verificado en on_wave). Sin la macro el codigo es el original. */
-/* Contribucion de optimizacion (K36, -DKRIPTA_K36 sobre -DKRIPTA_K31): Kripta
- * Studios, 2026-12-18. Solapa la descompresion PF de la malla tipo 5 con el
- * rasterizado via cola acotada en los slots existentes de ring_mem (ver
- * kripta_k36.inc). Sin la macro el codigo es el de K31. */
+/* Sombreados axial, radial y de malla (ISO 32000-1, 8.7.4.5.3 a 8.7.4.5.8) y patrones de mosaico (8.7.3).
+ *
+ * Contribuciones de optimización de Kripta Studios, 2026-12-18, a la malla tipo 5:
+ *   - K31: descompresión paralela con work_steal; cada tramo toma un ticket atómico y on_wave los ordena por
+ *     global_off y comprueba que no falte ninguno.
+ *   - K36: la descompresión se solapa con el rasterizado por una cola acotada en los slots de ring_mem
+ *     (kripta_k36.inc). Solo cuando no arranca G2_FUSION (kripta_g2_fusion.inc).
+ * Las activa kripta_profile.h; sin ellas la malla va por el código original. */
 #include "bp_internal.h"
 #if defined(KRIPTA_P6)
 #include "kripta_p.h" /* P6 */
@@ -876,7 +877,7 @@ typedef struct bp_mesh_vert {
     float dx, dy;
     float r, g, b;
     int32_t fx, fy;     /* G2_FIJO: posición en 1/256 px */
-    uint8_t c8[4];      /* G2_FIJO: color RGB8; c8[3] = 1 si va por el camino de K0 */
+    uint8_t c8[4];      /* G2_FIJO: c8[3] = 1 si va por el camino de K0; los demás no se usan */
 } bp_mesh_vert;
 #include "kripta_g2_fijo.inc"
 #else
@@ -925,7 +926,7 @@ typedef struct bp_sh5_ctx {
     float alpha;
     bp_blend_mode bm;
 #ifdef KRIPTA_G2_FUSION
-    void *g2_fus;           /* G2_FUSION: bp_g2_fus activo (fases 3 y 4 del pool) */
+    void *g2_fus;           /* G2_FUSION: bp_g2_fus activo (fases 3 a 5 del pool) */
 #endif /* KRIPTA_G2_FUSION */
 #ifdef KRIPTA_G4_OCLU
     bool g4_veto;           /* G4_OCLU: la shading tiene /BBox o /Background: sin oclusión inversa */
@@ -1836,7 +1837,7 @@ typedef struct bp_sh5_pool {
     pthread_cond_t cv_done;
     int gen;
     int active;
-    int phase; /* 0 = unpack + bounds, 1 = raster jobs, 2 = single-pass quad binning */
+    int phase; /* 0 = unpack + bounds, 1 = raster jobs, 2 = single-pass quad binning, 3 a 5: G2_FUSION */
     bool stop;
     int n_workers;
     const bp_sh5_ctx *ctx;
@@ -2032,7 +2033,7 @@ static void bp_g2_fus_fase(bp_sh5_pool *pool, const bp_sh5_ctx *ctx, int tid);
 #endif
 static void bp_sh5_run_worker_phase(bp_sh5_pool *pool, const bp_sh5_ctx *ctx, int tid) {
 #ifdef KRIPTA_G2_FUSION
-    if (pool->phase >= 3) { /* G2_FUSION: costuras (3) y volcado (4) */
+    if (pool->phase >= 3) { /* G2_FUSION: trabajos (3), volcado (4) y pasada inversa (5) */
         bp_g2_fus_fase(pool, ctx, tid);
         return;
     }
@@ -2242,17 +2243,16 @@ static void bp_sh5_process_chunk(bp_sh5_pool *pool, bp_sh5_ctx *ctx,
 }
 
 #ifdef KRIPTA_K31
-/* K31: con work_steal un hilo puede consumir varios tramos por ola, asi que
- * el slot ya no se indexa por tid. Cada on_chunk no vacio toma un ticket
- * atomico unico (relaxed: solo da unicidad; la visibilidad de los slots hacia
+/* K31: con work_steal un hilo puede consumir varios tramos por ola, así que los
+ * slots van por ticket y no por tid. Cada on_chunk no vacío toma un ticket
+ * atómico único (relaxed: solo da unicidad; la visibilidad de los slots hacia
  * el coordinador la da el mutex de fin de fase de bp_par_flate). Los punteros
- * apuntan a buffers POR TRAMO (out_buf/spec_buf de chunks[k]) que no se tocan
- * hasta despues de on_wave (el realloc de recorte va tras on_wave). */
+ * son de búferes por tramo (out_buf/spec_buf de chunks[k]), que no se tocan
+ * hasta después de on_wave. */
 #include <stdatomic.h>
 
-/* PF_MAX_CHUNKS (bp_par_flate.c) = 64 tramos por ola como maximo, incluida
- * la densidad K4. Margen x2; un exceso aborta la ola (on_chunk != 0) antes de
- * pintar nada de esa ola. */
+/* El doble de los tramos que puede tener una ola (PF_MAX_CHUNKS, en
+ * bp_par_flate.c); un exceso la aborta (on_chunk != 0). */
 #define BP_K31_MAX_SLOTS 128
 
 typedef struct bp_k31_slot {
@@ -2333,9 +2333,9 @@ typedef struct bp_sh5_pf_ctx {
     bool has_prev;
     bp_sh5_pf_slot slots[32];
 #ifdef KRIPTA_K31
-    bool k31_on;            /* true solo si pfo.work_steal se activo con K31 */
+    bool k31_on;            /* los tramos llegan por ticket (pfo.work_steal) */
     bp_k31_set k31;
-    struct bp_k36_q *k36;   /* != NULL: los flush ceden a la cola (solape) */
+    struct bp_k36_q *k36;   /* != NULL: los flush ceden el tramo a la cola */
     struct bp_g2_fus *g2;   /* G2_FUSION: != NULL, on_chunk/on_wave pintan (kripta_g2_fusion.inc) */
 #endif
 } bp_sh5_pf_ctx;
@@ -2407,9 +2407,8 @@ static inline void bp_sh5_pf_juntar(bp_sh5_pf_ctx *pc, const uint8_t *src, size_
 }
 
 #ifdef KRIPTA_K31
-/* Mismo bucle de copia a stage y mismos flush que K0 (chunk_bytes y row_bytes
- * intactos); solo cambia de donde salen los tramos: slots sellados y en orden
- * de global_off en lugar de slots[tid]. */
+/* Como el resto de bp_sh5_pf_on_wave, con los tramos sellados y en orden de
+ * global_off en vez de slots[tid]. */
 static int bp_sh5_k31_on_wave(uint64_t total_out_so_far, bp_sh5_pf_ctx *pc) {
     int n = bp_k31_seal(&pc->k31, total_out_so_far);
     if (n < 0) return -1;
@@ -2675,11 +2674,10 @@ static int bp_render_shading_type5_impl(bp_doc *doc, bp_arena *arena, const bp_v
                     pfo.on_wave = bp_sh5_pf_on_wave;
                     pfo.ctx = &pc;
 #ifdef KRIPTA_K31
-                    /* Varios tramos por hilo y ola: slots por ticket, no por
-                     * tid. Con on_wave != NULL esto habilita tambien K4/t0x3
-                     * si se compila con KRIPTA_K4. Si bp_par_flate decide no
-                     * usar work_steal (nthreads<4) los tickets siguen siendo
-                     * validos (un tramo por hilo). */
+                    /* Varios tramos por hilo y ola. Con on_wave, work_steal
+                     * habilita también los carriles dobles de K4. Si
+                     * bp_par_flate decide no usarlo (menos de 4 hilos), los
+                     * tickets valen igual, con un tramo por hilo. */
                     bp_k31_init(&pc.k31);
                     pc.k31_on = true;
                     pfo.work_steal = true;
@@ -2690,9 +2688,10 @@ static int bp_render_shading_type5_impl(bp_doc *doc, bp_arena *arena, const bp_v
                     ctx.g4_veto = bp_dict_get_resolved(doc, arena, dict, "BBox") != NULL ||
                                   bp_dict_get_resolved(doc, arena, dict, "Background") != NULL;
                     if (bp_g2_fus_abrir(&g2fus, &pool, &ctx, n_bg_total, nt, row_bytes)) pc.g2 = &g2fus;
-                    /* Consumidor = coordinador del pool raster (tid 0); este
-                     * hilo queda como productor (on_wave). Si no se puede
-                     * crear, pc.k36 queda NULL y todo sigue sincrono (K31). */
+                    /* K36: el consumidor es un hilo nuevo, que coordina el
+                     * pool del ráster (tid 0); este queda como productor
+                     * (on_wave). Si no se puede crear, pc.k36 queda NULL y
+                     * cada tramo se pinta en on_wave. */
                     bp_k36_q k36q;
                     pthread_t k36_th;
                     if (!pc.g2 && bp_k36_start(&k36q, &k36_th, ring_mem, buf_bytes, ring_slots,
@@ -2701,21 +2700,18 @@ static int bp_render_shading_type5_impl(bp_doc *doc, bp_arena *arena, const bp_v
                     }
 
                     int k31_rc = bp_par_flate_run(&pfo, &pf_tot);
-                    if (pc.g2) { /* drena las costuras y, si rc == 0, vuelca el búfer a la superficie */
+                    if (pc.g2) { /* drena los trabajos y, si todo ha ido bien, vuelca el búfer a la superficie */
                         k31_rc = bp_g2_fus_cerrar(pc.g2, k31_rc);
                         pc.g2 = NULL;
                     }
-                    /* Mismo criterio que K0 (rc == 0). La continuidad ya se
-                     * exigio ola a ola en on_wave; aqui no se reintroduce
-                     * una caida tardia (repintado) que K0 no tiene. */
+                    /* on_wave ya ha comprobado en cada ola que no falta ningún tramo. */
                     if (k31_rc == 0) {
                         if (pc.stage_got >= row_bytes) bp_sh5_pf_flush_stage(&pc);
                         done_pf = true;
                     }
-                    /* Drena siempre (rc 0 o no): los tramos cedidos son los
-                     * mismos que K31 ya habria pintado. Tras el join, pool,
-                     * ctx y ring_mem vuelven a ser exclusivos de este hilo
-                     * (la caida serie !done_pf los reutiliza). */
+                    /* Se drena siempre, también si ha fallado: tras el join,
+                     * pool, ctx y ring_mem vuelven a ser exclusivos de este
+                     * hilo, y la vía serie (!done_pf) los reutiliza. */
                     if (pc.k36) {
                         bp_k36_finish(&k36q, k36_th);
                         pc.k36 = NULL;
@@ -3968,6 +3964,7 @@ static void bp_pat_compute_mean(bp_pat_node *node) {
 
 /* Partición de la celda para la media exacta por área (kripta_pat_area.inc). */
 static void bp_pa_preparar(bp_pat_node *node, bp_arena *arena);
+
 /* Lectura de una celda: el nodo que se llena y lo que comparten sus formularios. */
 typedef struct bp_pat_lector {
     bp_doc *doc;
@@ -4844,6 +4841,7 @@ static void bp_pat_dentro(const bp_pat_job *j, int y0, int y1, int *ax0, int *ax
 /* B2 (Kripta Studios, 2026-12-19): periodo del relleno. */
 #include "kripta_b2.inc"
 #endif
+
 static void *bp_pat_worker(void *arg) {
     const bp_pat_job *j = (const bp_pat_job *)arg;
     bp_surface *surf = j->surf;
@@ -5251,6 +5249,7 @@ int bp_render_tiling_pattern_fill(bp_doc *doc, bp_arena *arena, const bp_val *pa
     bp_pa_plan_liberar(base_job.pa);
     return 0;
 }
+
 #if defined(KRIPTA_B1)
 /* B1 (Kripta Studios, 2026-12-18): relleno con patrón por franjas. */
 #include "kripta_bg1_pat.inc"

@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* Contribucion de optimizacion (K36, activable con -DKRIPTA_K36 junto a
- * -DKRIPTA_K31): Kripta Studios, 2026-12-18. Solape de la descompresion PF de
- * la malla tipo 5 con su rasterizado mediante una cola acotada sobre los
- * slots ya reservados de ring_mem. Solo se incluye desde bp_mesh_pat.c. */
+/* Contribución de optimización (K36): Kripta Studios, 2026-12-18. Solape de la
+ * descompresión de bp_par_flate de la malla tipo 5 con su rasterizado mediante
+ * una cola acotada sobre los slots ya reservados de ring_mem. Solo se incluye
+ * desde bp_mesh_pat.c, que la usa cuando no arranca G2_FUSION. */
 #ifndef KRIPTA_K36_INC
 #define KRIPTA_K36_INC
 
@@ -55,7 +55,7 @@ static void *bp_k36_consumer(void *arg) {
         int rows = q->rows[h];
         pthread_mutex_unlock(&q->mu);
 
-        /* Mismo orden FIFO y mismos (buf, rows) que la llamada sincrona K31. */
+        /* En orden de llegada, con los mismos (buf, rows) que la llamada síncrona. */
         bp_sh5_process_chunk(q->pool, q->ctx, buf, rows, q->n_bg, q->nt);
 
         pthread_mutex_lock(&q->mu);
@@ -119,7 +119,7 @@ static void bp_k36_flush_stage(bp_sh5_pf_ctx *pc, bp_k36_q *q) {
 }
 
 /* Arranque: devuelve true si la cola y el consumidor quedaron activos. Con
- * false no queda nada creado y el llamador sigue en modo sincrono (K31). */
+ * false no queda nada creado y el llamador sigue en modo sincrono. */
 static bool bp_k36_start(bp_k36_q *q, pthread_t *th, uint8_t *ring_mem, size_t buf_bytes,
                          int ring_slots, bp_sh5_pool *pool, bp_sh5_ctx *ctx, int n_bg, int nt) {
     memset(q, 0, sizeof(*q));
@@ -151,8 +151,7 @@ static bool bp_k36_start(bp_k36_q *q, pthread_t *th, uint8_t *ring_mem, size_t b
     return true;
 }
 
-/* Cierre con drenaje completo: todo tramo cedido se rasteriza (igual que en
- * K31, donde cada tramo cedido ya se habia pintado al ceder). Tras el join el
+/* Cierre con drenaje completo: todo tramo cedido se rasteriza. Tras el join, el
  * pool, ctx y todos los slots vuelven a ser exclusivos del llamador. */
 static void bp_k36_finish(bp_k36_q *q, pthread_t th) {
     pthread_mutex_lock(&q->mu);

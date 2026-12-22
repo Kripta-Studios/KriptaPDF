@@ -1,21 +1,18 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* Contribucion de optimizacion (G2_FIJO, -DKRIPTA_G2_FIJO): Kripta Studios, 2026-12-19
-
+/* Contribución de optimización (G2_FIJO): Kripta Studios, 2026-12-19.
  * Obra derivada de Kret-PDF-Engine v0.1.0 (no0bie).
  * Idea estudiada en Galgo 0.1.0 (MIT): coordenadas en punto fijo de 8 bits y color de Gouraud en
- * RGB8 con un camino entero por cuadrilatero. No se copia codigo.
+ * RGB8 con un camino entero por cuadrilátero. No se copia código.
  *
- * Raster de un cuadrilatero de la malla tipo 5 (los dos triangulos de K0, v00-v10-v01 y
- * v10-v11-v01, con el segundo por encima del primero) en aritmetica entera exacta:
- *   - vertices en 1/256 de pixel (redondeo al mas cercano), funciones de arista en int64;
- *   - un centro de pixel cuenta si las tres funciones son >= 0 (el borde cuenta; K0 usa un margen
- *     de -1e-4 en float): solo cambian los pixeles cuyo centro cae a menos de 1/512 px de una arista;
- *   - color interpolado con los pesos baricentricos y redondeado a 8 bits por canal (K0 guarda el
- *     float en superficies float y trunca r*255+0.5 en RGBA8).
- * Cambia pixeles (se mide con el dif de la Arena). Las filas extremas se ajustan a las de K0 cuando
- * hace falta (ver bp_g2_caja: determinismo entre numeros de hilos). Si algun vertice esta fuera de |d| < 2^21 px o
- * no es finito, el cuadrilatero va por el camino de K0 sin cambios (bp_g2_cuadro devuelve false).
- * Solo se incluye desde bp_mesh_pat.c. */
+ * Ráster de un cuadrilátero de la malla tipo 5 (los dos triángulos de K0, v00-v10-v01 y
+ * v10-v11-v01, con el segundo por encima del primero), con la cobertura en aritmética entera exacta:
+ *   - vértices en 1/256 de píxel (redondeo al más cercano), funciones de arista en int64;
+ *   - un centro de píxel cuenta si las tres funciones son >= 0 (el borde cuenta; K0 usa un margen
+ *     de -1e-4 en float): solo cambian los píxeles cuyo centro cae a menos de 1/512 px de una arista.
+ * El color es el de K0: interpolado en float con los pesos baricéntricos y escrito como bp_sh5_write_px.
+ * Las filas extremas se ajustan a las de K0 cuando hace falta, para que el resultado no dependa del número
+ * de hilos (bp_g2_caja). Si algún vértice está a 2^21 px o más, o no es finito, el cuadrilátero va por el
+ * camino de K0 (bp_g2_cuadro devuelve false). Solo se incluye desde bp_mesh_pat.c. */
 #ifndef KRIPTA_G2_FIJO_INC
 #define KRIPTA_G2_FIJO_INC
 
@@ -84,7 +81,6 @@ static inline bool bp_g2_px(const bp_g2_tri *t, int64_t X, int64_t Y,
     int64_t e2 = t->A2 * X + t->B2 * Y + t->C2;
     if ((e0 | e1 | e2) < 0) return false;
     float f0 = BP_FIJOF((float)e0 * t->inv), f1 = BP_FIJOF((float)e1 * t->inv), f2 = BP_RESTOF(f0, f1);
-    /* Color en float como K0 (solo la cobertura es entera): menos dif, mismo coste. */
     float r = bp_clampf(BP_SP3F(f0, t->a->r, f1, t->b->r, f2, t->c->r), 0.0f, 1.0f);
     float g = bp_clampf(BP_SP3F(f0, t->a->g, f1, t->b->g, f2, t->c->g), 0.0f, 1.0f);
     float b = bp_clampf(BP_SP3F(f0, t->a->b, f1, t->b->b, f2, t->c->b), 0.0f, 1.0f);
