@@ -4969,6 +4969,10 @@ static bp_ps_func *func_compile_internal(bp_doc *doc, bp_arena *arena, bp_val *f
         else if (c1_len > 0) n_out = c1_len;
         else if (rng_len > 0) n_out = rng_len / 2;
         fn->n_out = n_out;
+        if (range && rng_len < 2 * n_out) { /* bp_func_eval lee un par por salida */
+            free(range);
+            fn->range = NULL;
+        }
 
         fn->u.t2.c0 = (double *)calloc((size_t)n_out, sizeof(double));
         fn->u.t2.c1 = (double *)calloc((size_t)n_out, sizeof(double));

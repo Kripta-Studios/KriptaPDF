@@ -3,6 +3,7 @@
  * 64 x 64 es un sombreado que sale de un solo color:
  *  - tipo 4 con idiv y mod de -2^63 entre -1, que no cabe en 64 bits: ni para el proceso ni cambia con los hilos. Con las
  *    constantes escritas (se pliegan al compilar) y con el dividendo calculado en cada punto.
+ *  - tipo 2 con más salidas en /C0 y /C1 que pares en /Range: el /Range no vale y no se lee fuera de él (lo ve ASan).
  * Cada página, igual con 1 y con 8 hilos. Sale con 0 si todo va bien. */
 #include "prueba.h"
 
@@ -22,6 +23,8 @@ static const pagina paginas[] = {
     {T4, "{ pop pop 0 -9223372036854775808 -1 mod 0 eq { 1 } { 0 } ifelse 0 }", {0, 255, 0}},
     {T4, "{ pop 0 mul 9223372036854775808 sub -1 idiv 0 lt { 1 } { 0 } ifelse 0 0 }", {255, 0, 0}},
     {T4, "{ pop 0 mul 9223372036854775808 sub -1 mod 0 eq { 0 1 } { 0 0 } ifelse 0 }", {0, 255, 0}},
+    {"/ShadingType 2 /Coords [0 0 64 0] /Extend [true true] /Function << /FunctionType 2 /Domain [0 1] /N 1"
+     " /C0 [0 0.6 1] /C1 [0 0.6 1] /Range [0 1] >>", NULL, {0, 153, 255}},
 };
 enum { NPAG = sizeof(paginas) / sizeof(paginas[0]) };
 
