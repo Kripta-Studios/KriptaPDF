@@ -1363,6 +1363,17 @@ typedef struct bp_producer_input {
     int err;
 } bp_producer_input;
 
+static inline void bp_pin_free_reader(bp_producer_input *pin) {
+    for (int i = 0; i < BP_READ_SLOTS; i++) {
+        free(pin->reader.bufs[i]);
+        pin->reader.bufs[i] = NULL;
+    }
+    pthread_mutex_destroy(&pin->reader.mu);
+    pthread_cond_destroy(&pin->reader.can_push);
+    pthread_cond_destroy(&pin->reader.can_pop);
+    pin->reader_inited = false;
+}
+
 static void bp_pin_stop_reader(bp_producer_input *pin) {
     if (!pin->reader_started) return;
     pthread_mutex_lock(&pin->reader.mu);
@@ -1405,14 +1416,7 @@ static int bp_pin_init(bp_producer_input *pin, const bp_producer_args *p) {
             return 0;
         }
         /* Fallback to synchronous pread if thread/buffer creation fails */
-        for (int i = 0; i < BP_READ_SLOTS; i++) {
-            free(pin->reader.bufs[i]);
-            pin->reader.bufs[i] = NULL;
-        }
-        pthread_mutex_destroy(&pin->reader.mu);
-        pthread_cond_destroy(&pin->reader.can_push);
-        pthread_cond_destroy(&pin->reader.can_pop);
-        pin->reader_inited = false;
+        bp_pin_free_reader(pin);
     }
 
     pin->sync_cap = p->src_len < BP_READ_BUF_SZ ? (p->src_len ? p->src_len : 1u) : BP_READ_BUF_SZ;
