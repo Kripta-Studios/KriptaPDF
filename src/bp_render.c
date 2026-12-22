@@ -879,6 +879,8 @@ static __thread bp_fj_rec *bp_fj_r;
 /* grabaciones en curso en todo el proceso: los ganchos miran esto (lectura simple) antes que la variable del hilo */
 static int bp_fj_activos;
 #define BP_FJ_HAY() (__atomic_load_n(&bp_fj_activos, __ATOMIC_RELAXED) != 0)
+/* Este hilo está grabando y prof es la profundidad del contenido que graba. */
+#define BP_FJ_GRABA(prof) (BP_FJ_HAY() && bp_fj_r && bp_fj_r->depth == (prof))
 /* Superficie de una grabación: el tamaño del destino sin sus píxeles. Lo que no se graba no puede pintarse en
  * ella: bp_fj_sin_pixeles lo detecta, descarta la grabación (el contenido sigue por K0) y el llamador no pinta. */
 static float bp_fj_nada[16];
@@ -1069,8 +1071,8 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
 
 #if defined(KRIPTA_FIJO_FRANJAS)
     if (bp_fj_sin_pixeles(surf, bp_fj_r && bp_fj_r->depth == depth, 13)) return; /* solo se graba a su profundidad */
-    if (BP_FJ_HAY() && bp_fj_r && bp_fj_r->depth == depth && !bp_fj_r->ok) return; /* ya descartada */
-    if (BP_FJ_HAY() && bp_fj_r && bp_fj_r->depth == depth && (clip_mask || grupo)) { bp_fj_r->ok = false; bp_fj_r->motivo = 1; return; } /* FRANJAS: con recorte o con un grupo no aislado o knockout, K0 */
+    if (BP_FJ_GRABA(depth) && !bp_fj_r->ok) return; /* ya descartada */
+    if (BP_FJ_GRABA(depth) && (clip_mask || grupo)) { bp_fj_r->ok = false; bp_fj_r->motivo = 1; return; } /* FRANJAS: con recorte o con un grupo no aislado o knockout, K0 */
 #endif
     /* Con recorte, la máscara del compositor es smask_lum × clip_mask (bp_form_lum_caja). */
     float *combined_lum = NULL;
@@ -1141,7 +1143,7 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
         if (sobremuestreado) {
             o.alpha = alpha;
             o.bm = bm;
-            if (BP_FJ_HAY() && bp_fj_r && bp_fj_r->depth == depth) {
+            if (BP_FJ_GRABA(depth)) {
                 bp_fj_op_meter(doc, bp_fj_r, o, eff_lum);
                 return;
             }
@@ -1173,7 +1175,7 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
         int tw = ix1 - ix0;
         int th = iy1 - iy0;
 #if defined(KRIPTA_FIJO_FRANJAS)
-        if (BP_FJ_HAY() && bp_fj_r && bp_fj_r->depth == depth) {
+        if (BP_FJ_GRABA(depth)) {
             /* FRANJAS: ruta ajustada, K0. Si el Do es para la lista de dibujo (LD1), el formulario pasa a ser un
              * lienzo hijo (sin superficie que componer, K0 no pinta nada). */
             bp_fj_rec *R = bp_fj_r;
@@ -1368,7 +1370,7 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
     }
 
 #if defined(KRIPTA_FIJO_FRANJAS)
-    if (BP_FJ_HAY() && bp_fj_r && bp_fj_r->depth == depth) { /* FRANJAS: se graba la composición (y se queda la textura) */
+    if (BP_FJ_GRABA(depth)) { /* FRANJAS: se graba la composición (y se queda la textura) */
         bp_fj_grabar(doc, bp_fj_r, cw, ch, temp_f32, is_premul, cached_u8, owns_u8, is_identity, src_to_dst,
                      eff_lum, alpha, bm);
         free(combined_lum);
@@ -1614,7 +1616,7 @@ static float *bp_render_smask_lum_g(bp_doc *doc, bp_arena *arena, bp_func_cache 
                     }
 
 #if defined(KRIPTA_FIJO_FRANJAS)
-                    if (!lum && !tight_sm && BP_FJ_HAY() && bp_fj_r && bp_fj_r->depth == depth && bp_fj_r->modo == 0) {
+                    if (!lum && !tight_sm && BP_FJ_GRABA(depth) && bp_fj_r->modo == 0) {
                         /* FRANJAS: se graba la máscara alineada (sus sombreados) */
                         float *fj_l = bp_fj_mascara_alineada(doc, arena, fc, bp_fj_r, smask_dict, fdata, flen, fres, form_ctm,
                                                              NULL, clip_mask, is_alpha, surf, num_threads, depth);
@@ -1654,7 +1656,7 @@ static float *bp_render_smask_lum_g(bp_doc *doc, bp_arena *arena, bp_func_cache 
                 }
             }
 #if defined(KRIPTA_FIJO_FRANJAS)
-            else if (surf->muestras > BP_FORM_MUESTRAS && BP_FJ_HAY() && bp_fj_r && bp_fj_r->depth == depth &&
+            else if (surf->muestras > BP_FORM_MUESTRAS && BP_FJ_GRABA(depth) &&
                      bp_fj_r->modo == 0 && g_stm->u.stream.data_len <= 4096u) {
                 /* FRANJAS: en una superficie sobremuestreada, una máscara hecha solo de sombreados se graba igual que
                  * la alineada con cualquier matriz, recortada a su /BBox: no hay textura que remuestrear. */
@@ -1687,7 +1689,7 @@ static float *bp_render_smask_lum_g(bp_doc *doc, bp_arena *arena, bp_func_cache 
             cj[3] = h;
         }
 #if defined(KRIPTA_FIJO_FRANJAS)
-        if (BP_FJ_HAY() && bp_fj_r && bp_fj_r->depth == depth && bp_fj_r->modo == 0) /* FRANJAS: se graba la máscara */
+        if (BP_FJ_GRABA(depth) && bp_fj_r->modo == 0) /* FRANJAS: se graba la máscara */
             return bp_fj_mascara(doc, arena, fc, bp_fj_r, smask_dict, g_stm, parent_res, smask_ctm, clip_mask, nb,
                                  is_alpha, has_bc, bc_rgb, surf, num_threads, depth);
 #endif
