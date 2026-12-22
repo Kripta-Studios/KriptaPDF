@@ -2,8 +2,8 @@
 /* KP_GPU (Kripta Studios, 2026-12-21). Obra derivada de Kret-PDF-Engine v0.1.0 (no0bie). Solo la incluye
  * src/kripta_e1.inc, en el reparto en trozos del sombreado tipo 1 (kp_sh1_repartir).
  *
- * Las cadenas perezosas de E1 (E1K_CHAINL: rondas (x, y) -> (y, (a2 y^2 + a1 y + b1 x + k) mod D) con el mismo D) se reparten
- * entre la CPU y la GPU (Metal), con el mismo entero como resultado. Idea de origen: Teseo (© 2026 aintoniodev,
+ * Las cadenas perezosas de E1 (E1K_CHAINL: rondas (x, y) -> (y, (a2 y^2 + a1 y + b1 x + k) mod D) con el mismo D) se
+ * reparten entre la CPU y la GPU (Metal), con el mismo entero como resultado. Idea de origen: Teseo (© 2026 aintoniodev,
  * MIT) reparte las rondas modulares de las funciones tipo 4 entre la CPU y la GPU con Metal. Este código es propio:
  * de Teseo solo se ha tomado la idea (ver NOTICE).
  *
@@ -16,7 +16,7 @@
  * de sobra (puntos x rondas >= KP_GPU_MIN_TRABAJO), mientras la CPU ya calcula; queda listo para todo el proceso.
  * Memoria. El alimentador solo toca el contexto del sombreado con T->mu tomada, y nunca llama a Metal con ella:
  * kp_gpu_termina la toma tras el reparto y después nadie toca el contexto. La espera es corta: lo que el alimentador
- * hace en la CPU por lote está acotado (KP_GPU_OTRAS), y un lote con puntos que irían por K0 (entrada NaN o -0,
+ * hace en la CPU por lote está acotado (KP_GPU_OTRAS), y un lote con puntos que irían por el intérprete (entrada NaN o -0,
  * evaluación escalar del programa entero) no se hace con GPU. Cada alimentador suelta sus objetos de Metal al
  * acabar; un búfer de órdenes abandonado retiene sus búferes hasta que la GPU termina con él.
  * Exactitud: ver KP_GPU_MSL. Además, en cada lote se rehace en la CPU la cadena del primer punto y se compara. */

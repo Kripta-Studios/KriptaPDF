@@ -30,8 +30,8 @@
 #define KP2_W0 16      /* primera ventana de Brent (vueltas) */
 #define KP2_WS 3       /* crecimiento: w += w >> KP2_WS */
 #define KP2_N 4096     /* puntos por llamada del núcleo (F1_CHUNK) */
-/* Autoprueba (kp2_probar): vueltas de la ronda larga. Antes 1000 (con 128 puntos, unos 15 ms de intérprete por tramo
- * con la trampa de senos); 401 cubre lo mismo (puntos fijos, ciclos, -0.0, escapes, periodos largos). */
+/* Autoprueba (kp2_probar): vueltas de la ronda larga. Bastan para puntos fijos, ciclos, escapes y periodos largos; con
+ * más, el intérprete tarda demasiado en los tramos con trampa de senos. */
 #define KP2_PRUEBA_LARGA 401
 
 #if defined(__aarch64__)
@@ -279,7 +279,7 @@ typedef struct kp2_io {
     const double *IX, *IY, *ICU, *ICV;
     double *OX, *OY;
     uint64_t *OADV;
-    uint8_t *OFIN;         /* para el censo y las pruebas: 1 fin por no cumplir, 2 por vueltas, 3 por ciclo, 4 por certificado */
+    uint8_t *OFIN;         /* motivo del fin, o NULL: 1 no se cumple, 2 vueltas, 3 ciclo, 4 certificado */
     int n, next;
     uint64_t reps;
     uint64_t antes;        /* vueltas que ya ha dado la órbita: solo decide cuándo se prueba el certificado */
@@ -288,7 +288,7 @@ typedef struct kp2_io {
 #include "kripta_kp2_ciclo.inc"
 
 /* Lo que define kripta_kp2_nucleo.inc lleva el sufijo del ancho, KP2_(nombre): así se puede incluir una vez por
- * ancho y el fichero se lee con los nombres de siempre (una macro no se vuelve a expandir dentro de sí misma). */
+ * ancho y el fichero se lee con los nombres sin sufijo (una macro no se vuelve a expandir dentro de sí misma). */
 #define kp2_v KP2_(kp2_v)
 #define kp2_m KP2_(kp2_m)
 #define kp2_round KP2_(kp2_round)
@@ -462,8 +462,8 @@ static void kp2_ref(const f1_seq *s, double *reg, int n, uint64_t reps) {
 }
 
 /* Compara el núcleo con la referencia en KP2_PRUEBA_NP puntos de escalas variadas y con varias cuentas de vueltas
- * (incluidas algunas que obligan a saltar ciclos y a rellenar carriles). Con 16 puntos por carril, hasta con 4
- * ranuras cada carril se rellena varias veces y al final se vacía. */
+ * (incluidas algunas que obligan a saltar ciclos y a rellenar carriles). Con 16 puntos por carril de una
+ * ranura y 2 o 3 ranuras, cada carril se rellena varias veces y al final se vacía. */
 static bool kp2_probar(const kp2_ctx *c0) {
     const f1_seq *s = c0->s;
     enum { NP = KP2_PRUEBA_NP };
@@ -513,7 +513,7 @@ static bool kp2_probar(const kp2_ctx *c0) {
     return ok;
 }
 
-/* Hilo: memoria de trabajo de los arrays de entrada y salida. */
+/* Entradas y salidas del núcleo, por hilo. */
 static _Thread_local double kp2_tb[8][KP2_N];
 static _Thread_local uint64_t kp2_tadv[KP2_N];
 
@@ -534,8 +534,7 @@ static bool kp2_tramo(const bp_ps_prog *prog, const f1_seq *s, f1_ws *ws, const 
     /* constantes en el carril 0 (para la trampa exacta) */
     for (int k = 0; k < s->n_consts; k++) ws->reg[(size_t)(s->R + k) * F1_L] = s->consts[k];
     if (estado == 0) {
-        /* Solo un hilo hace la autoprueba (antes la hacían todos a la vez al empezar la página: con 12 hilos eso
-         * era trabajo repetido en cada hilo y no escalaba). Los demás siguen por F2 hasta que acabe. */
+        /* La autoprueba la hace un solo hilo; los demás siguen por F2 hasta que acabe. */
         int cero = 0;
         if (!__atomic_compare_exchange_n(&((f1_seq *)s)->kp2_estado, &cero, 2, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
             return false;

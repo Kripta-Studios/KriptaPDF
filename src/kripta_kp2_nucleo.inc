@@ -37,10 +37,10 @@ KP2_ATR static inline kp2_v kp2_round(kp2_v a) {
     const kp2_v one = KP2_DUP(1.0), tlim = KP2_DUP(c->p.tlim); \
     (void)trk; (void)trof9; (void)inv180; (void)c180; (void)cA; (void)cB; (void)uno_i; (void)cero_i; (void)one; (void)tlim;
 
-/* Cota de la trampa (la de R2_JIT): máscara de carriles en que la condición puede ser cierta. */
-/* X alimenta el factor 0 e Y el 1 (kp2_plan_trampa los ordena); sin barreras: es una cota con margen de 1e-7, y
- * kp2_tramo comprueba antes que |argumento| <= 1e7 en todo el tramo. */
-/* a = k·X + off en grados; |sin a| = |cos r| con r = a - 90 - 180·n, n = round((a - 90)/180), |r| <= 90. Cota de Taylor:
+/* Cota de la trampa (la de R2_JIT): máscara de carriles en que la condición puede ser cierta. X alimenta el factor 0 e
+ * Y el 1 (kp2_plan_trampa los ordena). Sin barreras: es una cota con margen de 1e-7, y kp2_tramo comprueba antes que
+ * |argumento| <= 1e7 en todo el tramo.
+ * a = k·X + off en grados; |sin a| = |cos r| con r = a - 90 - 180·n, n = round((a - 90)/180), |r| <= 90. Cota de Taylor:
  * |cos r| <= 1 - w·g/2 + (w·g)²/24 con w = r² y g = (π/180)² (cA y cB llevan g). El signo de sin a es (-1)^n salvo en
  * los empates (r = ±90, |sin a| = 0, donde la cota ya es falsa). Con TSGN, el producto debe ser positivo: n0 y n1 de
  * igual paridad. */
