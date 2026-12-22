@@ -47,7 +47,8 @@ GNU Affero General Public License v3.0 only (AGPL-3.0-only). El texto completo e
      multiplicación-acumulación y una prueba exhaustiva previa de que ningún valor intermedio desborda (si no,
      la ruta de 32 bits). No se ha leído, copiado ni traducido código de BoquitaPDF: la prueba de cotas
      (kp16_prueba), el núcleo (kp16_run) y los trozos lineales (kp_sh1_trozo16), en src/kripta_ps_lotes_enteros.inc, son
-     de Kripta Studios, AGPL-3.0-only.
+     de Kripta Studios, AGPL-3.0-only. También usa esos carriles la forma canónica de las cadenas de módulo primo
+     (src/kripta_ps_cadena_canonica.inc), de Kripta Studios.
 
 3. Código adaptado de Quijote 2
    - Origen: https://github.com/DVerdeV/quijote, etiqueta v2.0.0 (commit 76eb41b)

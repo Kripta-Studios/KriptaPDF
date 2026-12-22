@@ -13,7 +13,8 @@
  * los trozos del lote que nadie ha tomado. Si la CPU llega a un lote reservado, lo hace ella y el alimentador lo
  * deja: la página nunca espera a la GPU, y si la GPU no existe, falla o tarda, la CPU lo hace todo, como sin GPU.
  * Arranque. Metal se carga con dlopen (no se enlaza nada) en otro hilo, la primera vez que un sombreado tiene trabajo
- * de sobra (puntos x rondas >= KP_GPU_MIN_TRABAJO), mientras la CPU ya calcula; queda listo para todo el proceso.
+ * de sobra (puntos x rondas >= KP_GPU_MIN_TRABAJO), mientras la CPU ya calcula, o antes, al compilar un programa con
+ * muchos mod (KP_GPU_MODS); queda listo para todo el proceso.
  * Memoria. El alimentador solo toca el contexto del sombreado con T->mu tomada, y nunca llama a Metal con ella:
  * kp_gpu_termina la toma tras el reparto y después nadie toca el contexto. La espera es corta: lo que el alimentador
  * hace en la CPU por lote está acotado (KP_GPU_OTRAS), y un lote con puntos que irían por el intérprete (entrada NaN o
@@ -75,6 +76,34 @@ static const char KP_GPU_MSL[] =
     "#define KP_POLI_I(C, Y, X) ((C.y * Y + C.z) * Y + C.w * X + C.x)\n"
     "#define KP_CUAD_I(C, Y, X) (Y * Y + X + C)\n"
     "#define KP_RESTO_I(T) (T - mulhi(T, p.m) * p.D)\n"
+    "#define KP_CANON2(C, V, U, W, Z) V = fma(U, U, fma(C.y, V, C.x)); W = fma(Z, Z, fma(C.y, W, C.x)); \\\n"
+    "    V = KP_RESTO_F(V); W = KP_RESTO_F(W)\n"
+    "kernel void kp_canon_f(device int *io [[buffer(0)]], constant float2 *k [[buffer(1)]], \n"
+    "                       constant kp_par &p [[buffer(2)]], uint i [[thread_position_in_grid]]) { \n"
+    "    uint g = (p.n + 1) / 2; \n"
+    "    if (i >= g) return; \n"
+    "    uint j = (i + g < p.n) ? i + g : i; \n"
+    "    float x0 = io[p.n + i], y0 = io[i], x1 = io[p.n + j], y1 = io[j]; \n"
+    "    for (uint t = 0, s = p.m;; t++) { \n"
+    "        uint f = as_type<uint2>(k[t]).x; \n"
+    "        for (; s + 4 <= f; s += 4) { \n"
+    "            float2 a = k[s], b = k[s + 1], c = k[s + 2], d = k[s + 3]; \n"
+    "            KP_CANON2(a, x0, y0, x1, y1); KP_CANON2(b, y0, x0, y1, x1); \n"
+    "            KP_CANON2(c, x0, y0, x1, y1); KP_CANON2(d, y0, x0, y1, x1); \n"
+    "        } \n"
+    "        for (; s < f; s++) { \n"
+    "            float2 c = k[s]; float a = y0, b = y1; \n"
+    "            KP_CANON2(c, x0, y0, x1, y1); \n"
+    "            y0 = x0; y1 = x1; x0 = a; x1 = b; \n"
+    "        } \n"
+    "        if (t + 1 == p.m) break; \n"
+    "        float a = x0 + k[t].y, b = x1 + k[t].y; \n"
+    "        x0 = y0; x1 = y1; \n"
+    "        y0 = KP_RESTO_F(a); y1 = KP_RESTO_F(b); \n"
+    "    } \n"
+    "    io[i] = (int)y0; io[p.n + i] = (int)x0; \n"
+    "    if (j != i) { io[j] = (int)y1; io[p.n + j] = (int)x1; } \n"
+    "}\n"
     "KP_NUCLEO(kp_cadena_f, float, float4, KP_POLI_F, KP_RESTO_F)\n"
     "KP_NUCLEO(kp_cadena_i, uint, uint4, KP_POLI_I, KP_RESTO_I)\n"
     "KP_NUCLEO(kp_cuad_f, float, float, KP_CUAD_F, KP_RESTO_F)\n"
@@ -94,8 +123,8 @@ static struct {
     void *msg;                  /* objc_msgSend: cada llamada lo convierte al prototipo del método */
     void *(*pool_push)(void);
     void (*pool_pop)(void *);
-    kp_id dev, cola, pso[4];    /* núcleos: 0 float, 1 enteros; 2 y 3 los mismos con pasos y^2 + x + k */
-    unsigned long grupo[4];     /* hilos por grupo */
+    kp_id dev, cola, pso[5];    /* núcleos: 0 float, 1 enteros; 2 y 3 los mismos con pasos y^2 + x + k; 4 canónica */
+    unsigned long grupo[5];     /* hilos por grupo */
 } kp_mtl;
 
 enum { KP_GPU_NADA = 0, KP_GPU_ARRANCA, KP_GPU_LISTA, KP_GPU_NO };
@@ -154,8 +183,8 @@ static bool kp_gpu_carga(void) {
         lib = ((kp_id (*)(kp_id, void *, kp_id, kp_id, kp_id *))kp_mtl.msg)(
             kp_mtl.dev, kp_mtl.sel("newLibraryWithSource:options:error:"), fuente, opc, &err);
     }
-    static const char *const nombre[4] = {"kp_cadena_f", "kp_cadena_i", "kp_cuad_f", "kp_cuad_i"};
-    for (int i = 0; lib && i < 4; i++) {
+    static const char *const nombre[5] = {"kp_cadena_f", "kp_cadena_i", "kp_cuad_f", "kp_cuad_i", "kp_canon_f"};
+    for (int i = 0; lib && i < 5; i++) {
         kp_id nom = kp_ns(nombre[i]);
         kp_id fn = nom ? kp_m1(lib, "newFunctionWithName:", nom) : NULL;
         if (fn) kp_mtl.pso[i] = ((kp_id (*)(kp_id, void *, kp_id, kp_id *))kp_mtl.msg)(
@@ -171,11 +200,11 @@ static bool kp_gpu_carga(void) {
     kp_suelta(lib);
     kp_suelta(opc);
     bool nucleos = true;
-    for (int i = 0; i < 4; i++) nucleos = nucleos && kp_mtl.pso[i] && kp_mtl.grupo[i];
+    for (int i = 0; i < 5; i++) nucleos = nucleos && kp_mtl.pso[i] && kp_mtl.grupo[i];
     if (nucleos) kp_mtl.cola = kp_m(kp_mtl.dev, "newCommandQueue");
     bool ok = kp_mtl.cola != NULL;
     if (!ok) {
-        for (int i = 0; i < 4; i++) { kp_suelta(kp_mtl.pso[i]); kp_mtl.pso[i] = NULL; }
+        for (int i = 0; i < 5; i++) { kp_suelta(kp_mtl.pso[i]); kp_mtl.pso[i] = NULL; }
         kp_suelta(kp_mtl.dev);
         kp_mtl.dev = NULL;
     }
@@ -214,9 +243,11 @@ typedef struct kp_gpu_cad {
     const e1_paso *ps;          /* la cadena (el programa vive mientras dura el reparto) */
     int np, modo;               /* modo: 0 float, 1 enteros */
     bool cuad;                  /* todos los pasos y^2 + x + k: núcleo kp_cuad_*, que solo lee k */
+    const kp_canon_mapa *mapa;  /* cadena canónica: núcleo kp_canon_f, que lee (k, d) */
     uint32_t D;
     float iD;                   /* 1/D en float (modo 0) */
     int32_t *kc;                /* (k, a2, a1, b1) de cada paso, en [0, D): copia propia para la comprobación */
+    uint32_t tramos;            /* mapa: tramos entre intercambios, los de delante en kb */
     kp_id kb;                   /* claves en la GPU */
 } kp_gpu_cad;
 
@@ -242,7 +273,7 @@ static void kp_gpu_suelta(kp_gpu_trabajo *T) {
 /* La cadena ps de G (la crea la primera vez: lee el programa, así que va con T->mu). Su búfer en la GPU lo crea
  * kp_gpu_envia, sin T->mu. Núcleo float si iD está a menos de 2^-23 relativo de 1/D y la cota de KP_GPU_MSL se
  * cumple en todos los pasos; si no, el de enteros si su cota se cumple; si no, nada. */
-static kp_gpu_cad *kp_gpu_cad_de(struct kp_gpu_lote *G, const e1_paso *ps, int np) {
+static kp_gpu_cad *kp_gpu_cad_de(struct kp_gpu_lote *G, const e1_paso *ps, int np, const kp_canon_mapa *mapa) {
     for (int i = 0; i < G->ncad; i++) if (G->cad[i].ps == ps && G->cad[i].np == np) return &G->cad[i];
     if (G->ncad == KP_GPU_CADENAS || np < 1) return NULL;
     const uint32_t D = ps[0].D;
@@ -261,12 +292,12 @@ static kp_gpu_cad *kp_gpu_cad_de(struct kp_gpu_lote *G, const e1_paso *ps, int n
         ci = fmax(ci, (double)v[1] * h2 * h2 + ((double)v[2] + v[3]) * h2 + v[0]);
     }
     int modo = (fabs((double)iD * (double)D - 1.0) <= 0x1p-23 && cf <= 0x1p24) ? 0 : (ci < 0x1p32) ? 1 : -1;
-    if (modo < 0) return NULL;
+    if (modo < 0 || (mapa && modo != 0)) return NULL;
     kp_gpu_cad *c = &G->cad[G->ncad];
     memset(c, 0, sizeof(*c));
     c->kc = (int32_t *)malloc((size_t)np * 4 * sizeof(int32_t));
     if (!c->kc) return NULL;
-    c->ps = ps; c->np = np; c->D = D; c->iD = iD; c->modo = modo; c->cuad = cuad;
+    c->ps = ps; c->np = np; c->D = D; c->iD = iD; c->modo = modo; c->cuad = cuad && !mapa; c->mapa = mapa;
     for (int s = 0; s < np; s++) {
         c->kc[4 * s] = (int32_t)ps[s].k2; c->kc[4 * s + 1] = (int32_t)ps[s].a2;
         c->kc[4 * s + 2] = (int32_t)ps[s].a1; c->kc[4 * s + 3] = (int32_t)ps[s].b1;
@@ -293,7 +324,27 @@ static void kp_gpu_cadena_cpu(const kp_gpu_cad *c, int32_t r0, int32_t l0, int32
  * acabada bien. Se deja si la CPU toma el último trozo del lote, si el reparto termina o si pasa el plazo. */
 static bool kp_gpu_envia(struct kp_gpu_lote *G, kp_gpu_cad *c, int n) {
     kp_gpu_trabajo *T = G->T;
-    const int nuc = c->modo + (c->cuad ? 2 : 0), ncoef = c->cuad ? 1 : 4;
+    const int nuc = c->mapa ? 4 : c->modo + (c->cuad ? 2 : 0), ncoef = c->cuad ? 1 : 4;
+    if (!c->kb && c->mapa) {
+        /* kp_canon_f: por tramo entre intercambios, (dónde acaba, k del intercambio); detrás, (k, d) de cada ronda. */
+        const int32_t D = (int32_t)c->D;
+        int tramos = 1, t = 0;
+        for (int s = 0; s < c->np; s++) tramos += c->kc[4 * s + 1] == 0;
+        float *v = (float *)malloc((size_t)(c->np + 1) * 2 * sizeof(float));
+        if (!v) return false;
+        uint32_t w = (uint32_t)tramos;
+        for (int s = 0; s <= c->np; s++) {
+            const bool fin = s == c->np;
+            const int32_t k = fin ? 0 : c->kc[4 * s], d = fin ? 0 : c->kc[4 * s + 3];
+            const float kf = (float)(k > D / 2 ? k - D : k), df = (float)(d > D / 2 ? d - D : d);
+            if (fin || c->kc[4 * s + 1] == 0) { memcpy(&v[2 * t], &w, sizeof(w)); v[2 * t + 1] = kf; t++; }
+            else { v[2 * w] = kf; v[2 * w + 1] = df; w++; }
+        }
+        c->tramos = (uint32_t)tramos;
+        c->kb = kp_bufer(v, (size_t)w * 2 * sizeof(float));
+        free(v);
+        if (!c->kb) return false;
+    }
     if (!c->kb) {
         /* modo 0: coeficientes centrados, en float; modo 1: en [0, D). Con cuad, solo k. */
         int32_t *v = (int32_t *)malloc((size_t)c->np * ncoef * sizeof(int32_t));
@@ -314,7 +365,7 @@ static bool kp_gpu_envia(struct kp_gpu_lote *G, kp_gpu_cad *c, int n) {
         free(v);
         if (!c->kb) return false;
     }
-    kp_gpu_par par = {(uint32_t)n, (uint32_t)c->np, c->D, 0xFFFFFFFFu / c->D, (float)c->D, c->iD};
+    kp_gpu_par par = {(uint32_t)n, (uint32_t)c->np, c->D, c->mapa ? c->tramos : 0xFFFFFFFFu / c->D, (float)c->D, c->iD};
     unsigned long hilos = ((unsigned long)n + 1) / 2, grupo = kp_mtl.grupo[nuc];
     kp_mtl_tam tg = {grupo, 1, 1}, ng = {(hilos + grupo - 1) / grupo, 1, 1};
     void *pool = kp_mtl.pool_push();
@@ -357,30 +408,34 @@ static bool kp_gpu_envia(struct kp_gpu_lote *G, kp_gpu_cad *c, int n) {
 
 /* Ver la declaración en kripta_ps_lotes_enteros.inc. Se llama con T->mu tomada y vuelve con ella tomada; la suelta
  * mientras habla con la GPU. */
-static bool kp_gpu_cadena(struct kp_gpu_lote *G, const e1_paso *ps, int np, const int32_t *r0, const int32_t *l0,
-                          int32_t *dr, int32_t *dl, int n) {
+static bool kp_gpu_cadena(struct kp_gpu_lote *G, const e1_paso *ps, int np, const kp_canon_mapa *mapa, const int32_t *r0,
+                          const int32_t *l0, int32_t *dr, int32_t *dl, int n) {
     kp_gpu_trabajo *T = G->T;
-    kp_gpu_cad *c = kp_gpu_cad_de(G, ps, np);
+    kp_gpu_cad *c = kp_gpu_cad_de(G, ps, np, mapa);
     if (!c || n < 1 || (size_t)n > G->io_cap) return false;
     const int32_t D = (int32_t)c->D;
     int32_t *io = G->io_p;
     for (int i = 0; i < n; i++) {
-        int32_t r = kp16_canon(r0[i], D), l = kp16_canon(l0[i], D);
+        int32_t r, l;
+        if (mapa) kp_canon_entra(mapa, D, l0[i], r0[i], &l, &r);
+        else { r = kp16_canon(r0[i], D); l = kp16_canon(l0[i], D); }
         if (c->modo == 0) { if (r > D / 2) r -= D; if (l > D / 2) l -= D; }
         io[i] = r;
         io[n + i] = l;
     }
-    int32_t r_cpu, l_cpu;
+    int32_t r_cpu, l_cpu, r1 = io[0], l1 = io[n];
     pthread_mutex_unlock(&T->mu);
     bool ok = kp_gpu_envia(G, c, n);
-    if (ok) kp_gpu_cadena_cpu(c, r0[0], l0[0], &r_cpu, &l_cpu);    /* comprobación: el primer punto */
+    if (ok) kp_gpu_cadena_cpu(c, r1, l1, &r_cpu, &l_cpu);    /* comprobación: el primer punto */
     pthread_mutex_lock(&T->mu);
     if (!ok || atomic_load(&T->terminado)) return false;
+    const bool bien = kp16_canon(io[0], D) == r_cpu && kp16_canon(io[n], D) == l_cpu;
     for (int i = 0; i < n; i++) {
+        if (mapa) { kp_canon_sale(mapa, D, io[n + i], io[i], &dl[i], &dr[i]); continue; }
         dr[i] = kp16_canon(io[i], D);
         dl[i] = kp16_canon(io[n + i], D);
     }
-    if (dr[0] != r_cpu || dl[0] != l_cpu) { atomic_store(&kp_gpu_estado, KP_GPU_NO); return false; }
+    if (!bien) { atomic_store(&kp_gpu_estado, KP_GPU_NO); return false; }
     return true;
 }
 
@@ -480,6 +535,13 @@ static bool kp_gpu_hilo(void *(*fn)(void *), void *arg) {
     return true;
 }
 
+/* Arranca Metal si nadie lo ha hecho. */
+static void kp_gpu_prepara(void) {
+    int nada = KP_GPU_NADA;
+    if (atomic_compare_exchange_strong(&kp_gpu_estado, &nada, KP_GPU_ARRANCA) && !kp_gpu_hilo(kp_gpu_arranca, NULL))
+        atomic_store(&kp_gpu_estado, KP_GPU_NO);
+}
+
 /* El reparto de los m trozos de J, con GPU si el trabajo lo justifica y hay (o puede haber) GPU; NULL: sin GPU. */
 static kp_gpu_trabajo *kp_gpu_empieza(kp_sh1_job *J, int m, int nt) {
     const sh_type1_ctx *ctx = J->ctx;
@@ -513,9 +575,7 @@ static kp_gpu_trabajo *kp_gpu_empieza(kp_sh1_job *J, int m, int nt) {
     atomic_init(&T->frente, -1);
     atomic_init(&T->terminado, 0);
     atomic_init(&T->refs, 1);
-    int nada = KP_GPU_NADA;
-    if (atomic_compare_exchange_strong(&kp_gpu_estado, &nada, KP_GPU_ARRANCA) && !kp_gpu_hilo(kp_gpu_arranca, NULL))
-        atomic_store(&kp_gpu_estado, KP_GPU_NO);
+    kp_gpu_prepara();
     for (int i = 0; i < KP_GPU_ALIMENTADORES; i++) {
         atomic_fetch_add(&T->refs, 1);
         if (!kp_gpu_hilo(kp_gpu_alimenta, T)) atomic_fetch_sub(&T->refs, 1);

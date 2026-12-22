@@ -136,6 +136,8 @@ typedef struct e1_prog {
     int n_pasos;
     int16_t *kp16c;         /* KP16: clave de cada paso multiplicada por D^-1 mod 2^16 (ver kp16_prueba) */
     kp16m_ronda *kp16m;     /* KP16M: rondas de las cadenas mixtas, una por paso (ver kp16m_plan) */
+    struct kp_canon_ronda *canon;       /* KP_CANON: rondas de las cadenas canónicas, una por paso */
+    struct kp_canon_mapa *mapas;        /* KP_CANON: el cambio de coordenadas de cada cadena canónica (e1_ins.m) */
     int memo_reg;           /* E1K_SIN_F/E1K_COS_F: 8 registros double de memoria por carril (-1 si no hay) */
     bool cf;                /* tiene regiones (if/ifelse) */
 } e1_prog;
@@ -147,6 +149,8 @@ static void e1_free(struct e1_prog *e) {
     free(e->pasos);
     free(e->kp16c);
     free(e->kp16m);
+    free(e->canon);
+    free(e->mapas);
     free(e);
 }
 
@@ -1383,6 +1387,8 @@ static void kp16m_bloque(int16_t *restrict x, int16_t *restrict y, int n, const 
 #undef KP16M_CASO
 #undef KP16M_CASOS
 
+#include "kripta_ps_cadena_canonica.inc"
+
 /* live[i] = 1 en los nodos de los que depende alguna salida, y 0 en los demás. */
 static void e1_vivos(const e1_build *B, const int *out_node, int n_out, uint8_t *live) {
     memset(live, 0, (size_t)B->n);
@@ -1783,6 +1789,7 @@ static e1_prog *e1_lower(e1_build *B, const e1_ent *stk, int sp, int n_in, int n
 #else
             if (KP16M_CARR == 1) continue;      /* sin carriles vectoriales, el núcleo de 32 bits es más rápido */
 #endif
+            if (kp_canon_cadena(P, z, c)) continue;
             if (!P->kp16m && !(P->kp16m = (kp16m_ronda *)calloc((size_t)P->n_pasos, sizeof(kp16m_ronda)))) continue;
             kp16m_despl des;
             if (kp16m_plan(P->pasos + z->k, z->k2, P->kp16m + z->k, &des)) {
@@ -2124,6 +2131,15 @@ static void NOMBRE(const int32_t *E1_R r0, const int32_t *E1_R l0, int32_t *E1_R
 KP16M_X86(kp16m_run_ssse3, "ssse3", __m128i, 8, KP16_OP128, si128)
 KP16M_X86(kp16m_run_avx2, "avx2", __m256i, 16, KP16_OP256, si256)
 KP16M_X86(kp16m_run_avx512, "avx512bw", __m512i, 32, KP16_OP512, si512)
+KP_CANON_TODOS_X86
+/* Con la CPU de ahora; sin SSSE3 no hay cadenas canónicas (ver e1_lower). */
+static bool kp_canon_bloque(int16_t *restrict a, int16_t *restrict b, int n, const kp_canon_ronda *t, int np, int32_t p) {
+    if (__builtin_cpu_supports("avx512bw")) return kp_canon_bloque512(a, b, n, t, np, p);
+    if (__builtin_cpu_supports("avx2")) return kp_canon_bloque256(a, b, n, t, np, p);
+    return kp_canon_bloque128(a, b, n, t, np, p);
+}
+#else
+KP_CANON_KP16_V
 #endif
 static void kp16_run(const int32_t *E1_R r0, const int32_t *E1_R l0, int32_t *E1_R dr, int32_t *E1_R dl,
                      int n, const e1_paso *ps, int np, const int16_t *cs, uint32_t par, int modo) {
@@ -2218,8 +2234,8 @@ static void kp16m_run(const int32_t *E1_R r0, const int32_t *E1_R l0, int32_t *E
 /* KP_GPU (kripta_ps_gpu_metal.inc): una cadena perezosa de un lote grande, en la GPU. false: no se pudo (el lote se
  * deja). */
 struct kp_gpu_lote;
-static bool kp_gpu_cadena(struct kp_gpu_lote *G, const e1_paso *ps, int np, const int32_t *r0, const int32_t *l0,
-                          int32_t *dr, int32_t *dl, int n);
+static bool kp_gpu_cadena(struct kp_gpu_lote *G, const e1_paso *ps, int np, const kp_canon_mapa *mapa, const int32_t *r0,
+                          const int32_t *l0, int32_t *dr, int32_t *dl, int n);
 
 /* gpu: NULL en la CPU; si no, las cadenas perezosas van a la GPU y false dice que el lote no se terminó. */
 static bool e1_run(const e1_prog *P, int32_t *I, double *F, int n, int L, struct kp_gpu_lote *gpu) {
@@ -2298,7 +2314,12 @@ static bool e1_run(const e1_prog *P, int32_t *I, double *F, int n, int L, struct
             case E1K_LMOD_C: LOOP { uint32_t t = U(ai[i]) + U(ci[i]) + k2; di[i] = (int32_t)(t - MAGQ(t) * D); } break;
             case E1K_CHAINL:
                 if (gpu) {
-                    if (!kp_gpu_cadena(gpu, P->pasos + q->k, q->k2, ai, ci, di, I + (size_t)q->b * L, n)) return false;
+                    if (!kp_gpu_cadena(gpu, P->pasos + q->k, q->k2, q->pad == KP_CANON_PAD ? P->mapas + q->m : NULL, ai, ci, di,
+                                       I + (size_t)q->b * L, n)) return false;
+                    break;
+                }
+                if (q->pad == KP_CANON_PAD) {
+                    kp_canon_run(ai, ci, di, I + (size_t)q->b * L, n, P->canon + q->k, P->mapas + q->m, q->k2, (int32_t)P->pasos[q->k].D);
                     break;
                 }
                 if (q->pad == KP16M_PAD) {
@@ -2541,9 +2562,25 @@ static void kp16_qos_alta(void) {}
 
 #define KP16_GRANDE (256u * 1024u)   /* bytes de programa desde los que se compila con QoS alta */
 
+/* Un programa sin procedimientos ni if: f1_compile no tendría nada que hacer y compile_proc_items solo copiaría los items.
+ * Esa copia (el código de K0) va en otro hilo mientras este hace E1, que solo lee el mismo árbol. */
+typedef struct e1_recto { bp_ps_prog *prog; const ps_ast_node *root; bool ok; } e1_recto;
+static void *e1_recto_copia(void *arg) {
+    e1_recto *r = (e1_recto *)arg;
+    kp16_qos_alta();
+    f1_reserve_code(r->prog, r->root->u.items, r->root->len, 16);
+    r->ok = true;
+    for (int i = 0; r->ok && i < r->root->len; i++) r->ok = emit_straight_item(r->prog, &r->root->u.items[i]);
+    return NULL;
+}
+
+static void kp_gpu_prepara(void);
+#define KP_GPU_MODS 8192    /* mods del programa para preparar la GPU al compilarlo: con 2^20 puntos, KP_GPU_MIN_TRABAJO */
+
 /* Compila el programa para F1 (o, si no hay tramos, para el intérprete) y, si compensa, también para E1, con un solo
- * análisis sintáctico. directo: el programa es para KP3_DIRECTO y puede salir sin código plano (prog->f1_sin_plano). */
-static bp_ps_prog *e1_ps_compile_bytes(const uint8_t *src, size_t len, const bp_ps_func *fn, bool directo) {
+ * análisis sintáctico. directo: 0, o los hilos de un sombreado tipo 1 que va a usar el programa. Entonces es para
+ * KP3_DIRECTO y puede salir sin código plano (prog->f1_sin_plano). */
+static bp_ps_prog *e1_ps_compile_bytes(const uint8_t *src, size_t len, const bp_ps_func *fn, int directo) {
     if (directo) {
         if (len >= KP16_GRANDE) kp16_qos_alta();
         bp_ps_prog *p = kp3_compilar_texto(src, len);
@@ -2559,7 +2596,27 @@ static bp_ps_prog *e1_ps_compile_bytes(const uint8_t *src, size_t len, const bp_
         return NULL;
     }
     free(scr.items);
-    if (len >= KP16_GRANDE) kp16_qos_alta();
+    if (len >= KP16_GRANDE) {
+        kp16_qos_alta();
+        int mods = 0;
+        bool recto = directo > 1;
+        for (int i = 0; recto && i < root.len; i++) {
+            recto = is_straight_line_item(&root.u.items[i]);
+            mods += root.u.items[i].kind == PS_AST_OP && root.u.items[i].u.op == PS_OP_MOD;
+        }
+        e1_recto r = {recto ? (bp_ps_prog *)calloc(1, sizeof(bp_ps_prog)) : NULL, &root, false};
+        if (r.prog) {
+            if (mods >= KP_GPU_MODS) kp_gpu_prepara();
+            pthread_t h;
+            const bool hilo = pthread_create(&h, NULL, e1_recto_copia, &r) == 0;
+            if (!hilo) e1_recto_copia(&r);
+            r.prog->e1 = e1_from_ast(&root, fn);
+            if (hilo) pthread_join(h, NULL);
+            ps_ast_arena_free(&arena);
+            if (!r.ok) { ps_prog_free(r.prog); return NULL; }
+            return r.prog;
+        }
+    }
     bp_ps_prog *prog = f1_compile(&root);
     if (!prog) {
         prog = (bp_ps_prog *)calloc(1, sizeof(bp_ps_prog));

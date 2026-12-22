@@ -4880,9 +4880,9 @@ static inline double lerp_domain(double x, double d0, double d1, double e0, doub
 }
 
 #if defined(KRIPTA_E1)
-static bp_ps_prog *e1_ps_compile_bytes(const uint8_t *src, size_t len, const bp_ps_func *fn, bool directo);
+static bp_ps_prog *e1_ps_compile_bytes(const uint8_t *src, size_t len, const bp_ps_func *fn, int directo);
 #endif
-static bp_ps_func *func_compile_internal(bp_doc *doc, bp_arena *arena, bp_val *func_val, int depth, bool directo) {
+static bp_ps_func *func_compile_internal(bp_doc *doc, bp_arena *arena, bp_val *func_val, int depth, int directo) {
     (void)directo;     /* sin E1 no hay KP3_DIRECTO */
     if (!func_val || depth > 16) return NULL;
     func_val = bp_resolve(doc, arena, func_val);
@@ -4985,7 +4985,7 @@ static bp_ps_func *func_compile_internal(bp_doc *doc, bp_arena *arena, bp_val *f
             return NULL;
         }
         for (int i = 0; i < k; i++) {
-            fn->u.t3.funcs[i] = func_compile_internal(doc, arena, funcs_arr->u.arr.items[i], depth + 1, false);
+            fn->u.t3.funcs[i] = func_compile_internal(doc, arena, funcs_arr->u.arr.items[i], depth + 1, 0);
             if (!fn->u.t3.funcs[i]) {
                 bp_func_free(fn);
                 return NULL;
@@ -5118,7 +5118,7 @@ static bp_ps_func *func_compile_internal(bp_doc *doc, bp_arena *arena, bp_val *f
 }
 
 /* directo: ver e1_ps_compile_bytes. */
-static bp_ps_func *func_compile_modo(bp_doc *doc, bp_arena *arena, bp_val *func_val, bool directo) {
+static bp_ps_func *func_compile_modo(bp_doc *doc, bp_arena *arena, bp_val *func_val, int directo) {
     bp_arena local_arena;
     bp_arena *use_arena = arena;
     if (!use_arena) {
@@ -5133,7 +5133,7 @@ static bp_ps_func *func_compile_modo(bp_doc *doc, bp_arena *arena, bp_val *func_
 }
 
 bp_ps_func *bp_func_compile(bp_doc *doc, bp_arena *arena, bp_val *func_val) {
-    return func_compile_modo(doc, arena, func_val, false);
+    return func_compile_modo(doc, arena, func_val, 0);
 }
 
 void bp_func_free(bp_ps_func *fn) {
@@ -5693,7 +5693,7 @@ int bp_render_shading_type1(bp_doc *doc, bp_arena *arena, const bp_val *sh_dict,
         }
     } else {
         ctx.n_funcs = 1;
-        ctx.funcs[0] = func_compile_modo(doc, arena, fn_val, true);
+        ctx.funcs[0] = func_compile_modo(doc, arena, fn_val, num_threads > 1 ? num_threads : 1);
         if (!ctx.funcs[0]) return -1;
     }
 
@@ -5719,7 +5719,7 @@ int bp_render_shading_type1(bp_doc *doc, bp_arena *arena, const bp_val *sh_dict,
         /* No encaja en KP3_DIRECTO: hace falta el programa entero. Se compila del mismo texto, ya descomprimido. */
         bp_ps_func *fn = ctx.funcs[0];
         bp_ps_prog *corto = fn->u.t4.prog;
-        fn->u.t4.prog = e1_ps_compile_bytes(corto->f1_texto, corto->f1_texto_n, fn, false);
+        fn->u.t4.prog = e1_ps_compile_bytes(corto->f1_texto, corto->f1_texto_n, fn, 0);
         ps_prog_free(corto);
         if (!fn->u.t4.prog) { bp_func_free(fn); return -1; }
         ctx.f1 = f1_sh1_usable(&ctx);

@@ -10,6 +10,8 @@
  *  4. Función: programas PostScript con esas cadenas, E1 frente al intérprete escalar, bit a bit; los sumandos, en
  *     cualquier orden, y el resto, escrito con mod y como a - (a idiv K)*K.
  *  5. Ese resto suelto: a y K de los dos signos, con otros lectores del cociente, y lo que no se debe cambiar.
+ *  6. Forma canónica: funciones con cambios de origen e intercambios, y una cadena por cada primo impar de 15 bits.
+ *     Frente a los polinomios originales en enteros de 64 bits, también en los núcleos x86 de cada ancho disponible.
  * Uso: kripta_tipo4_cadenas16; sale con 0 si todo coincide. */
 #include "bp_ps.c"
 
@@ -223,16 +225,117 @@ static void prueba_rechazos(void) {
     if (kp16m_plan(&uno, 0, &u, &z)) falla("plan aceptado sin rondas");
 }
 
+/* ---- Forma canónica. La referencia aplica los polinomios originales en enteros de 64 bits. ---- */
+
+static void cadena_escalar(const e1_paso *ps, int np, int32_t *l, int32_t *r) {
+    const int64_t p = ps[0].D;
+    int64_t x = (*l % p + p) % p, y = (*r % p + p) % p;
+    for (int i = 0; i < np; i++) {
+        const int64_t z = ((ps[i].a2 * y + ps[i].a1) * y + ps[i].b1 * x + ps[i].k2) % p;
+        x = y;
+        y = z;
+    }
+    *l = (int32_t)x;
+    *r = (int32_t)y;
+}
+
+#if defined(__x86_64__)
+/* El despachador elige el núcleo más ancho. Aquí se fuerzan también los demás, con 32 puntos. */
+static void canon_x86(const kp_canon_ronda *t, const kp_canon_mapa *Z, int np, int p, const int32_t *l, const int32_t *r,
+                      const int32_t *lx, const int32_t *rx) {
+    typedef bool (*bloque)(int16_t *, int16_t *, int, const kp_canon_ronda *, int, int32_t);
+    const bloque f[] = {kp_canon_bloque128, kp_canon_bloque256, kp_canon_bloque512};
+    const int hay[] = {__builtin_cpu_supports("ssse3"), __builtin_cpu_supports("avx2"), __builtin_cpu_supports("avx512bw")};
+    for (int h = 0; h < 3; h++) {
+        if (!hay[h]) continue;
+        _Alignas(64) int16_t x[32], y[32];
+        for (int j = 0; j < 32; j++) {
+            int32_t v, u;
+            kp_canon_entra(Z, p, l[j], r[j], &v, &u);
+            x[j] = (int16_t)v;
+            y[j] = (int16_t)u;
+        }
+        const bool cambia = f[h](x, y, 32, t, np, p);
+        for (int j = 0; j < 32; j++) {
+            int32_t a, b;
+            kp_canon_sale(Z, p, cambia ? y[j] : x[j], cambia ? x[j] : y[j], &a, &b);
+            if (a != lx[j] || b != rx[j]) falla("canónica %d bits: p=%d np=%d punto %d", 128 << h, p, np, j);
+        }
+    }
+}
+#endif
+
+static void prueba_canon(void) {
+    enum { LARGA = 4097 };
+    static e1_paso ps[LARGA], orig[LARGA];
+    static kp_canon_ronda t[LARGA];
+    static int32_t l[MAX_PUNTOS], r[MAX_PUNTOS], lx[MAX_PUNTOS], rx[MAX_PUNTOS], a[MAX_PUNTOS], b[MAX_PUNTOS];
+    int casos = 0, reformadas = 0, planes = 0, cambios = 0;
+    static bool compuesto[32768];
+    for (uint32_t d = 2; d * d < 32768; d++)
+        if (!compuesto[d]) for (uint32_t m = d * d; m < 32768; m += d) compuesto[m] = true;
+    for (uint32_t p = 3; p <= 32767; p += 2) {
+        if (kp_primo(p) == compuesto[p]) falla("p=%u: primalidad incorrecta", p);
+        if (compuesto[p]) continue;
+        const int caso = casos++;
+        const int np = (p == 101 || p == 1009) ? LARGA : 1 + caso % MAX_RONDAS;
+        /* Mezcla, rachas lineales y pares de cuadrática e intercambio, también al final. */
+        for (int i = 0; i < np; i++) {
+            const bool par = (i & 1) == 0;
+            const bool cuad = caso % 3 == 0 ? par : caso % 3 == 1 ? i == np / 2 : (azar() & 1) != 0;
+            orig[i] = (e1_paso){extremo(p), cuad ? 1 + azar() % (p - 1) : 0, !cuad && caso % 3 == 0 ? 0 : extremo(p),
+                                1 + azar() % (p - 1), p};
+        }
+        memcpy(ps, orig, (size_t)np * sizeof(*ps));
+        kp_canon_mapa Z;
+        const int m = kp_canon(ps, np, &Z);
+        if (!m) {
+            if (memcmp(ps, orig, (size_t)np * sizeof(*ps))) falla("p=%u: cambió la cadena sin plan", p);
+            continue;
+        }
+        reformadas++;
+        for (int i = 0; i < m; i++) {
+            if (ps[i].a1 || ps[i].a2 > 1 || (!ps[i].a2 && ps[i].b1 != 1)) falla("p=%u: ronda %d no canónica", p, i);
+            cambios += ps[i].a2 == 0;
+        }
+        const int n = caso % 41 == 0 ? entre(383, 385) : entre(32, 54);
+        for (int j = 0; j < n; j++) {
+            l[j] = j == 0 ? INT32_MIN : (int32_t)azar();
+            r[j] = j == 0 ? INT32_MAX : (int32_t)azar();
+            lx[j] = l[j];
+            rx[j] = r[j];
+            cadena_escalar(orig, np, &lx[j], &rx[j]);
+            int32_t v, u;
+            kp_canon_entra(&Z, (int32_t)p, l[j], r[j], &v, &u);
+            cadena_escalar(ps, m, &v, &u);
+            kp_canon_sale(&Z, (int32_t)p, v, u, &a[j], &b[j]);
+            if (a[j] != lx[j] || b[j] != rx[j]) falla("forma canónica: p=%u np=%d punto %d", p, np, j);
+            a[j] = b[j] = -1;
+        }
+        if (!kp_canon_plan(ps, m, t)) continue;
+        planes++;
+        if (!hay_carriles) continue;
+        kp_canon_run(r, l, b, a, n, t, &Z, m, (int32_t)p);
+        if (memcmp(a, lx, (size_t)n * sizeof(*a)) || memcmp(b, rx, (size_t)n * sizeof(*b)))
+            falla("canónica 16 bits: p=%u np=%d n=%d", p, np, n);
+#if defined(__x86_64__)
+        canon_x86(t, &Z, m, (int)p, l, r, lx, rx);
+#endif
+    }
+    if (!planes || !cambios) falla("forma canónica sin planes o sin intercambios");
+    printf("canónica: %d cadenas, %d reescritas, %d intercambios, %d planes de 16 bits\n", casos, reformadas, cambios, planes);
+}
+
 /* ---- 4 y 5: programas PostScript ---- */
 
 /* Qué núcleos usa el programa E1. */
-typedef struct usados { bool kp16m, mod, idiv; } usados;
+typedef struct usados { bool kp16m, mod, idiv, canon; } usados;
 
 /* E1 frente al intérprete, bit a bit, en una rejilla de [lo, hi]^2. */
 static usados prueba_programa(const char *src, double lo, double hi) {
     enum { LADO = 40, NP = LADO * LADO };
     static double u[NP], v[NP], got[NP * 2];
-    usados s = {false, false, false};
+    usados s = {0};
     ps_ast_node root;
     ps_ast_arena ast = {0};
     ps_ast_scratch scr = {0};
@@ -264,6 +367,7 @@ static usados prueba_programa(const char *src, double lo, double hi) {
         }
         for (int i = 0; i < prog->e1->n_code; i++) {
             const e1_ins *q = &prog->e1->code[i];
+            s.canon |= q->op == E1K_CHAINL && q->pad == KP_CANON_PAD;
             s.kp16m |= q->op == E1K_CHAINL && q->pad == KP16M_PAD;
             s.mod |= q->op == E1K_MODK_U || q->op == E1K_MODK_S || (q->op >= E1K_LMOD_K && q->op <= E1K_LMOD_SC) ||
                      (q->op == E1K_GEN2_F && q->k == PS_OP_MOD);
@@ -314,7 +418,7 @@ static void prueba_programas(void) {
     static const char *const RESTO[3] = {" %u mod", " dup %u idiv %u mul sub", " dup %u idiv %u exch mul sub"};
     static char src[MAX_RONDAS * 120 + 200];
     static e1_paso ps[MAX_RONDAS];
-    int con = 0, total = 0;
+    int con = 0, canon = 0, total = 0;
     for (uint32_t D = 3; D < 4200; D += (D < 60) ? 1 : 37) {
         const int np = entre(20, MAX_RONDAS), a = entre(1, 40), b = entre(1, 40);
         cadena(ps, np, D, (int[3]){MEZCLA, ALTERNA, CON_LINEAL}[azar() % 3]);
@@ -326,14 +430,39 @@ static void prueba_programas(void) {
                 t += (size_t)snprintf(src + t, sizeof(src) - t, " 3 -1 roll pop");
             }
             snprintf(src + t, sizeof(src) - t, " }");
-            const bool usa = prueba_programa(src, 0, 40).kp16m;
-            if (usa && !(D & 1)) falla("KP16M con D=%u par", D);
-            if (!usa && (D & 1) && D > 50 && hay_carriles) falla("D=%u, np=%d, resto %d: la cadena no va por KP16M", D, np, r);
-            con += usa;
+            const usados s = prueba_programa(src, 0, 40);
+            const bool usa = s.kp16m || s.canon;
+            if (usa && !(D & 1)) falla("plan de 16 bits con D=%u par", D);
+            if (!usa && (D & 1) && D > 50 && hay_carriles) falla("D=%u, np=%d, resto %d: la cadena no usa 16 bits", D, np, r);
+            con += s.kp16m;
+            canon += s.canon;
             total++;
         }
     }
-    printf("programas: %d comparados con el intérprete, %d por KP16M\n", total, con);
+    printf("programas: %d comparados con el intérprete, %d por KP16M, %d por KP_CANON\n", total, con, canon);
+}
+
+/* Funciones con a2 y b1 distintos de 1. Los dos primeros restos pertenecen al prólogo de E1.
+ * Hay cambios de origen en el primer paso y en el último, y pares de cuadrática e intercambio (D=0). */
+static void programas_canon(void) {
+    char src[16000];
+    int con = 0;
+    for (int caso = 0; caso < 6; caso++) {
+        const int p = (int[]){101, 257, 1009}[caso / 2], np = 52 + (caso & 1);
+        size_t t = (size_t)snprintf(src, sizeof(src), "{ cvi exch cvi exch");
+        for (int i = 0; i < np; i++) {
+            const bool cuadrado = i % 2 == 0;
+            const int a1 = !cuadrado && (i % 8 >= 3 || i == np - 1) ? p : 2 + i;
+            t += (size_t)snprintf(src + t, sizeof(src) - t, " 1 index %d mul", 2 + i % 7);
+            if (cuadrado) t += (size_t)snprintf(src + t, sizeof(src) - t, " 1 index dup mul %d mul add", 2 + i % 5);
+            t += (size_t)snprintf(src + t, sizeof(src) - t, " 1 index %d mul add %d add %d mod 3 -1 roll pop", a1, 1 + i, p);
+        }
+        snprintf(src + t, sizeof(src) - t, " }");
+        const usados s = prueba_programa(src, 0, p - 1);
+        if (hay_carriles && !s.canon) falla("D=%d, np=%d: sin cadena canónica", p, np);
+        con += s.canon;
+    }
+    printf("programas con cambios de origen: 6 comparados con el intérprete, %d por KP_CANON\n", con);
 }
 
 /* a - (a idiv K)*K suelto: con a y K de los dos signos, con otros lectores y cuando no es un resto. */
@@ -374,6 +503,8 @@ int main(void) {
     prueba_rechazos();
     prueba_programas();
     prueba_restos();
+    programas_canon();
+    prueba_canon();
     printf("tipo4_cadenas16: %s\n", fallos ? "FALLA" : "ok");
     return fallos ? 1 : 0;
 }
