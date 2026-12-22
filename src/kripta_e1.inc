@@ -2715,7 +2715,12 @@ static bool render_sh1_rows_e1(const sh_type1_ctx *ctx, int y0, int y1) {
 #error "el reparto en trozos de kripta_e1.inc requiere KRIPTA_OF1_SH1P"
 #endif
 #if defined(KP_G)
-#define KP_TROZO_PX (KP_GL * ((200 + KP_GL / 2) / KP_GL > 0 ? (200 + KP_GL / 2) / KP_GL : 1))  /* ~200 px, bloques enteros */
+#if defined(__x86_64__)
+#define KP_TROZO_OBJ 384    /* el lote entero de kp16m_run: con registros anchos pesa el salto de cada dos rondas */
+#else
+#define KP_TROZO_OBJ 200
+#endif
+#define KP_TROZO_PX (KP_GL * ((KP_TROZO_OBJ + KP_GL / 2) / KP_GL > 0 ? (KP_TROZO_OBJ + KP_GL / 2) / KP_GL : 1))  /* bloques enteros */
 #else
 #define KP_TROZO_PX 200
 #endif
