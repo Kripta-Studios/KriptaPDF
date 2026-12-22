@@ -13,7 +13,9 @@
  *     patrón hijo (baja al hijo con la pieza llevada a su espacio por la inversa de su /Matrix) o nada.
  * Una celda cuyos dos lados miden en el dispositivo menos de BP_PA_CELDA px vale su media (que ya pondera lo
  * que se ve de cada hijo): solo cambia lo que cae en las celdas que corta un borde de la pieza, con errores de
- * signo cualquiera que casi se anulan. Los topes (profundidad, vértices de una pieza y trabajo por píxel: celdas,
+ * signo cualquiera que casi se anulan. Una pieza de menos de BP_PA_PIEZA px² que cae en un patrón hijo vale la
+ * media del hijo: su error es a lo sumo BP_PA_PIEZA por el rango de color del hijo (1/16 de ese rango en un
+ * píxel). Los topes (profundidad, vértices de una pieza y trabajo por píxel: celdas,
  * cortes y hojas) hacen lo mismo con lo que quede, con la media de la celda o del subárbol de cortes en el que
  * esté la pieza, así que el coste por píxel y la pila están acotados.
  *
@@ -28,6 +30,7 @@
 #define BP_PA_MAX_OPS 200       /* figuras de una celda */
 #define BP_PA_MAX_REJILLA 4096  /* rectángulos elementales de la partición */
 #define BP_PA_KD_PROF 48        /* profundidad del árbol de cortes */
+#define BP_PA_PIEZA (1.0 / 16.0) /* pieza (px²) por debajo de la cual un patrón hijo vale su media */
 
 /* Nodo del árbol de cortes de una celda. Interno (eje 0: corte en x; 1: en y): bajo y alto son los índices de
  * las dos mitades. Hoja (eje -1): lo que se ve (un color o el patrón hijo). pm (color premultiplicado) y a
@@ -311,7 +314,7 @@ static void bp_pa_kd(const bp_pat_node *p, int k, bp_pa_pol *q, const double D[4
     const bp_mat im = ch->inv_matrix, mm = ch->matrix;
     const double Dh[4] = {D[0] * mm.a + D[1] * mm.b, D[0] * mm.c + D[1] * mm.d,
                           D[2] * mm.a + D[3] * mm.b, D[2] * mm.c + D[3] * mm.d};
-    if (bp_pa_menuda(ch, Dh)) {
+    if (bp_pa_menuda(ch, Dh) || area * jac <= BP_PA_PIEZA) {
         bp_pa_sumar(ac, nd->pm, nd->a, area * jac);
         return;
     }
