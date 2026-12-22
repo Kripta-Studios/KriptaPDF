@@ -2395,6 +2395,19 @@ static void bp_sh5_pf_flush_stage(bp_sh5_pf_ctx *pc) {
     pc->stage_got = rem;
 }
 
+/* Añade un tramo del flujo a stage_buf; cada vez que se llenan chunk_bytes, se pintan. */
+static inline void bp_sh5_pf_juntar(bp_sh5_pf_ctx *pc, const uint8_t *src, size_t rem) {
+    while (rem > 0) {
+        size_t space = pc->chunk_bytes - pc->stage_got;
+        size_t take = rem < space ? rem : space;
+        memcpy(pc->stage_buf + pc->row_bytes + pc->stage_got, src, take);
+        pc->stage_got += take;
+        src += take;
+        rem -= take;
+        if (pc->stage_got == pc->chunk_bytes) bp_sh5_pf_flush_stage(pc);
+    }
+}
+
 #ifdef KRIPTA_K31
 /* Mismo bucle de copia a stage y mismos flush que K0 (chunk_bytes y row_bytes
  * intactos); solo cambia de donde salen los tramos: slots sellados y en orden
@@ -2403,19 +2416,7 @@ static int bp_sh5_k31_on_wave(uint64_t total_out_so_far, bp_sh5_pf_ctx *pc) {
     int n = bp_k31_seal(&pc->k31, total_out_so_far);
     if (n < 0) return -1;
     for (int t = 0; t < n; t++) {
-        const uint8_t *src = pc->k31.s[t].data;
-        size_t rem = pc->k31.s[t].len;
-        while (rem > 0) {
-            size_t space = pc->chunk_bytes - pc->stage_got;
-            size_t take = rem < space ? rem : space;
-            memcpy(pc->stage_buf + pc->row_bytes + pc->stage_got, src, take);
-            pc->stage_got += take;
-            src += take;
-            rem -= take;
-            if (pc->stage_got == pc->chunk_bytes) {
-                bp_sh5_pf_flush_stage(pc);
-            }
-        }
+        bp_sh5_pf_juntar(pc, pc->k31.s[t].data, pc->k31.s[t].len);
     }
     if (pc->stage_got >= pc->row_bytes) {
         bp_sh5_pf_flush_stage(pc);
@@ -2436,19 +2437,7 @@ static int bp_sh5_pf_on_wave(uint64_t total_out_so_far, void *vctx) {
     for (int t = 0; t < pc->n_slots; t++) {
         if (!pc->slots[t].active) continue;
         pc->slots[t].active = false;
-        const uint8_t *src = pc->slots[t].data;
-        size_t rem = pc->slots[t].len;
-        while (rem > 0) {
-            size_t space = pc->chunk_bytes - pc->stage_got;
-            size_t take = rem < space ? rem : space;
-            memcpy(pc->stage_buf + pc->row_bytes + pc->stage_got, src, take);
-            pc->stage_got += take;
-            src += take;
-            rem -= take;
-            if (pc->stage_got == pc->chunk_bytes) {
-                bp_sh5_pf_flush_stage(pc);
-            }
-        }
+        bp_sh5_pf_juntar(pc, pc->slots[t].data, pc->slots[t].len);
     }
     if (pc->stage_got >= pc->row_bytes) {
         bp_sh5_pf_flush_stage(pc);
