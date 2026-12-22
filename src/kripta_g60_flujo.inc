@@ -201,10 +201,10 @@ static inline uint32_t g60_entrada(int clase, int s, int l) {
     return ((uint32_t)s << 16) | ((uint32_t)l << 5) | (uint32_t)l;
 }
 
-/* Tabla canónica (códigos leídos desde el bit menos significativo). Devuelve 0 si el código
- * está sobreasignado, si es incompleto (salvo un único código de 1 bit o ninguno, como zlib;
- * el precódigo debe ser completo) o si las subtablas no caben. */
-static int g60_tabla(uint32_t *tab, int raiz, int cap, const uint8_t *lens, int n, int clase) {
+/* Tabla canónica del precódigo (códigos leídos desde el bit menos significativo; tab: cap entradas, lens: n
+ * longitudes). Devuelve 0 si el código está sobreasignado, si es incompleto o si las subtablas no caben. */
+static int g60_tabla(uint32_t *tab, const uint8_t *lens) {
+    enum { raiz = 7, cap = 128, n = 19 };
     int cuenta[16] = {0};
     for (int i = 0; i < n; i++) {
         if (lens[i] > 15) return 0;
@@ -218,7 +218,7 @@ static int g60_tabla(uint32_t *tab, int raiz, int cap, const uint8_t *lens, int 
         if (cuenta[l]) maxl = l;
         usados += cuenta[l];
     }
-    if (usados && sobra > 0 && (clase == 2 || maxl > 1)) return 0;
+    if (usados && sobra > 0) return 0;
     const int prim = 1 << raiz;
     for (int i = 0; i < prim; i++) tab[i] = G60_E_MAL;
     if (!usados) return 1;
@@ -236,7 +236,7 @@ static int g60_tabla(uint32_t *tab, int raiz, int cap, const uint8_t *lens, int 
     for (int s = 0; s < n; s++) {
         int l = lens[s];
         if (!l || l > raiz) continue;
-        uint32_t e = g60_entrada(clase, s, l);
+        uint32_t e = g60_entrada(2, s, l);
         for (int i = rev[s]; i < prim; i += 1 << l) tab[i] = e;
     }
     if (maxl <= raiz) return 1;
@@ -262,12 +262,11 @@ static int g60_tabla(uint32_t *tab, int raiz, int cap, const uint8_t *lens, int 
         int p = rev[s] & (prim - 1);
         uint32_t ini = tab[p] >> 16;
         int sb = (int)((tab[p] >> 5) & 15u);
-        uint32_t e = g60_entrada(clase, s, l);
+        uint32_t e = g60_entrada(2, s, l);
         for (int i = rev[s] >> raiz; i < (1 << sb); i += 1 << (l - raiz)) tab[ini + (uint32_t)i] = e;
     }
     return 1;
 }
-
 
 /* G63_CAB (Kripta Studios, 2026-12-18): construcción rápida de las
  * mismas tablas. En Gigapíxel hay ~82 000 cabeceras dinámicas y cada una costaba 5 us en caliente
@@ -462,7 +461,7 @@ static int g60_cabecera(g60_inf *z) {
         cl[g60_orden_cl[i]] = (uint8_t)g60_tomar(z, 3);
     }
     uint32_t pre[128];
-    if (!g60_tabla(pre, 7, 128, cl, 19, 2)) return 0;
+    if (!g60_tabla(pre, cl)) return 0;
     int total = nlit + ndis, i = 0;
     while (i < total) {
         if (z->bc < 16) g60_recargar(z);
@@ -570,7 +569,7 @@ static int g60_plausible(const uint8_t *q, int k) {
         bc -= 3;
     }
     uint32_t pre[128];
-    if (!g60_tabla(pre, 7, 128, cl, 19, 2)) return 0;
+    if (!g60_tabla(pre, cl)) return 0;
     uint32_t kraft[2] = {0, 0};
     int total = nlit + ndis, i = 0, previo = 0, ndist = 0, uno = 0;
     while (i < total) {
