@@ -4958,10 +4958,10 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                 bp_puntos_ante_trazo(&puntos, gs, &path, surf, &pf);
             }
 #if defined(KRIPTA_GU1)
-            if (bp_bg1_activo(surf, depth)) {
+            bp_bg1_lienzo *bg1 = bp_bg1_activo(surf, depth);
+            if (bg1) {
                 /* GU1: con el lienzo pendiente, el trazo que V4G aceptaría va al lienzo; si no,
                  * se vacía el lienzo y K0 (el lote de V4G está vacío mientras el lienzo espera). */
-                bp_bg1_lienzo *bg1 = bp_bg1_activo(surf, depth);
                 if (gs->stroke_alpha > 1e-7f &&
                     !(pending_clip == 0 && !gs->smask_dict && path.pt_len > 0 &&
                       bp_bg1_meter_trazo(bg1, gs, &path, surf))) {
