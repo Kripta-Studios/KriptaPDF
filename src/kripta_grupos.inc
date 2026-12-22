@@ -319,12 +319,14 @@ static bool bp_grupo_pintar(bp_doc *doc, bp_arena *arena, const bp_val *form_stm
         }
         bp_ko ko = {doc, arena, gs_surf, fondo, alfa_g, false, 1.0f, 1.0f, 1.0f, BP_BM_NORMAL, NULL};
         ko.elem.rgba = elem;
+        const bp_herencia *her = bp_her_semilla; /* lo recoge cada pasada */
         bp_ko_semilla = knockout ? &ko : NULL;
         bp_exec_content_stream(doc, arena, fdata, flen, form_res, sub_ctm, &gs_surf, num_threads, depth + 1);
         bp_ko_semilla = NULL;
         if (iso && !ko.agotado) { /* el mismo contenido aislado: su alfa es el del grupo sin el fondo */
             bp_surface iso_surf = gs_surf;
             iso_surf.rgba = iso;
+            bp_her_semilla = her;
             bp_exec_content_stream(doc, arena, fdata, flen, form_res, sub_ctm, &iso_surf, num_threads, depth + 1);
         }
         hecho = !ko.agotado;

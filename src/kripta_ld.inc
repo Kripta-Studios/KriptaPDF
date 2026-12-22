@@ -186,8 +186,8 @@ static bool bp_ld_capturar_grupo(bp_fj_rec *R, bp_doc *doc, bp_arena *arena, con
  * formulario va por la ruta ajustada, bp_ld_capturar_grupo lo ha convertido en un lienzo hijo (solo sin máscara). true si ha quedado guardado o K0
  * no pintaría nada; false: el llamador vacía el lienzo y sigue la ruta de K0. */
 static bool bp_ld_meter_formulario(bp_bg1_lienzo *ld, bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
-                                   const bp_val *xobj, const bp_val *resources, const bp_gstate *gs, int num_threads,
-                                   int depth) {
+                                   const bp_val *xobj, const bp_val *resources, bp_mat base_ctm, const bp_gstate *gs,
+                                   int num_threads, int depth) {
     if (gs->clip_mask) return false;
     bp_fj_rec *R = (bp_fj_rec *)calloc(1, sizeof(*R));
     if (!R) return false;
@@ -209,6 +209,8 @@ static bool bp_ld_meter_formulario(bp_bg1_lienzo *ld, bp_doc *doc, bp_arena *are
         if (!lum && R->nlum == 0) R->ok = false;
     }
     if (R->ok) {
+        const bp_her_quien quien = {gs, resources, base_ctm};
+        bp_her_do = &quien;
         bp_render_form_xobject(doc, arena, xobj, resources, gs->ctm, lum, NULL, gs->fill_alpha, gs->bm,
                                &fs, num_threads, depth);
     }

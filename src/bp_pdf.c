@@ -2779,6 +2779,7 @@ void bp_trim_caches(bp_doc *doc) {
     }
     for (int i = 0; i < doc->form_cache_len; i++) {
         free(doc->form_cache[i].rgba);
+        free(doc->form_cache[i].clave);
     }
     doc->form_cache_len = 0;
     doc->form_cache_bytes = 0;
@@ -2820,6 +2821,7 @@ void bp_close(bp_doc *doc) {
 
     for (int i = 0; i < doc->form_cache_len; i++) {
         free(doc->form_cache[i].rgba);
+        free(doc->form_cache[i].clave);
     }
     free(doc->form_cache);
 

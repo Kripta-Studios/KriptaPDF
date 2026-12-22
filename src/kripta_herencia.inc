@@ -1,0 +1,251 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Lo que un Form XObject hereda del contenido que lo pinta (Kripta Studios; ISO 32000-1, 8.10.1: Do guarda el estado
+ * gráfico, aplica /Matrix y /BBox y ejecuta el contenido, que empieza por tanto con el color, el trazo y el texto de quien
+ * lo llama). Incluido por bp_render.c antes de bp_exec_cold_op;
+ * bp_her_quien y bp_herencia se declaran delante de bp_render_form_xobject_ex.
+ *
+ * La opacidad, la fusión y la máscara suave no van aquí: se aplican al componer el formulario. El recorte, tampoco.
+ *
+ * Solo se hereda lo que el formulario usa sin haberlo puesto antes (bp_her_usa lee su contenido una vez por página) y que
+ * no vale lo mismo que al empezar una página. Si no queda nada, el formulario se dibuja y se guarda en la caché como
+ * siempre; si queda algo, sus valores exactos son parte de la clave de su textura. */
+
+enum {
+    BP_HER_REL_CS = 1u << 0, BP_HER_REL = 1u << 1, BP_HER_TRZ_CS = 1u << 2, BP_HER_TRZ = 1u << 3,
+    BP_HER_GROSOR = 1u << 4, BP_HER_REMATE = 1u << 5, BP_HER_UNION = 1u << 6, BP_HER_INGLETE = 1u << 7,
+    BP_HER_GUIONES = 1u << 8, BP_HER_FUENTE = 1u << 9, BP_HER_TC = 1u << 10, BP_HER_TW = 1u << 11, BP_HER_TZ = 1u << 12,
+    BP_HER_TL = 1u << 13, BP_HER_TS = 1u << 14, BP_HER_TR = 1u << 15,
+    BP_HER_TODO = (1u << 16) - 1u,
+    BP_HER_TRAZO = BP_HER_TRZ | BP_HER_GROSOR | BP_HER_REMATE | BP_HER_UNION | BP_HER_INGLETE | BP_HER_GUIONES,
+    /* un glifo Type3 puede rellenar y trazar */
+    BP_HER_TEXTO = BP_HER_TRAZO | BP_HER_REL | BP_HER_FUENTE | BP_HER_TC | BP_HER_TW | BP_HER_TZ | BP_HER_TS | BP_HER_TR
+};
+/* Lo que se lee de un formulario para saber qué usa, y lo que se lee en una página: pasado, se supone que lo usa todo. */
+#define BP_HER_LEER (64u * 1024u)
+#define BP_HER_LEER_PAGINA (16.0 * 1024.0 * 1024.0)
+#define BP_HER_NIVELES 8
+#define BP_HER_VISTOS 256
+typedef struct bp_her_visto { int num; unsigned usa; } bp_her_visto;
+static _Thread_local bp_her_visto bp_her_vistos[BP_HER_VISTOS];
+static _Thread_local double bp_her_leido;
+
+static void bp_her_pagina_nueva(void) {
+    memset(bp_her_vistos, 0, sizeof(bp_her_vistos));
+    bp_her_leido = bp_her_trabajo = 0.0;
+}
+
+static unsigned bp_her_usa(bp_doc *doc, bp_arena *arena, const bp_val *stm, int nivel);
+
+/* Lo que usa el XObject `nombre` de los recursos res. */
+static unsigned bp_her_usa_do(bp_doc *doc, bp_arena *arena, const bp_val *res, const char *nombre, int nivel) {
+    const bp_val *xd = bp_dict_get_resolved(doc, arena, res, "XObject");
+    const bp_val *x = xd && xd->type == BP_VAL_DICT ? bp_dict_get_resolved(doc, arena, xd, nombre) : NULL;
+    if (!x || x->type != BP_VAL_STREAM) return 0;
+    const bp_val *sub = bp_dict_get_resolved(doc, arena, x->u.stream.dict, "Subtype");
+    if (bp_val_is_name(sub, "Form")) return bp_her_usa(doc, arena, x, nivel + 1);
+    return BP_HER_REL; /* una plantilla (/ImageMask) */
+}
+
+static unsigned bp_her_leer(bp_doc *doc, bp_arena *arena, const uint8_t *d, size_t n, const bp_val *res, int nivel) {
+    unsigned pila[BP_MAX_GSTATE], usa = 0, propio = 0; /* propio: lo que ya ha puesto el formulario */
+    int tope = 0, n_ops = 0;
+    bp_op_val ops[BP_MAX_OPS];
+    bp_tok_buf tb;
+    bp_tok_buf_init(&tb);
+    const uint8_t *p = d, *fin = d + (n < BP_HER_LEER ? n : BP_HER_LEER);
+    char op[32];
+    for (;;) {
+        const bp_op_val tok = bp_next_token_cr(&p, &fin, NULL, &tb, op);
+        if (tok.kind == TOK_NONE) break;
+        if (tok.kind != TOK_OP) {
+            if (n_ops < BP_MAX_OPS) ops[n_ops++] = tok;
+            continue;
+        }
+        unsigned lee = 0, pone = 0;
+        const size_t l = strlen(op);
+        switch (l > 3 ? 0 : (uint32_t)(uint8_t)op[0] | (l > 1 ? (uint32_t)(uint8_t)op[1] << 8 : 0) |
+                                (l > 2 ? (uint32_t)(uint8_t)op[2] << 16 : 0)) {
+        case BP_OP1('q'): if (tope + 1 < BP_MAX_GSTATE) pila[tope++] = propio; break;
+        case BP_OP1('Q'): if (tope > 0) propio = pila[--tope]; break;
+        case BP_OP1('w'): pone = BP_HER_GROSOR; break;
+        case BP_OP1('J'): pone = BP_HER_REMATE; break;
+        case BP_OP1('j'): pone = BP_HER_UNION; break;
+        case BP_OP1('M'): pone = BP_HER_INGLETE; break;
+        case BP_OP1('d'): if (n_ops >= 2 && ops[n_ops - 2].kind == TOK_ARRAY) pone = BP_HER_GUIONES; break;
+        case BP_OP1('g'): pone = BP_HER_REL_CS | BP_HER_REL; break;
+        case BP_OP1('G'): pone = BP_HER_TRZ_CS | BP_HER_TRZ; break;
+        case BP_OP2('r', 'g'): if (n_ops >= 3) pone = BP_HER_REL_CS | BP_HER_REL; break;
+        case BP_OP2('R', 'G'): if (n_ops >= 3) pone = BP_HER_TRZ_CS | BP_HER_TRZ; break;
+        case BP_OP1('k'): if (n_ops >= 4) pone = BP_HER_REL_CS | BP_HER_REL; break;
+        case BP_OP1('K'): if (n_ops >= 4) pone = BP_HER_TRZ_CS | BP_HER_TRZ; break;
+        case BP_OP2('c', 's'): if (n_ops >= 1 && ops[n_ops - 1].kind == TOK_NAME) pone = BP_HER_REL_CS; break;
+        case BP_OP2('C', 'S'): if (n_ops >= 1 && ops[n_ops - 1].kind == TOK_NAME) pone = BP_HER_TRZ_CS; break;
+        case BP_OP2('s', 'c'): case BP_OP3('s', 'c', 'n'): lee = BP_HER_REL_CS; if (n_ops >= 1) pone = BP_HER_REL; break;
+        case BP_OP2('S', 'C'): case BP_OP3('S', 'C', 'N'): lee = BP_HER_TRZ_CS; if (n_ops >= 1) pone = BP_HER_TRZ; break;
+        case BP_OP1('f'): case BP_OP1('F'): case BP_OP2('f', '*'): lee = BP_HER_REL; break;
+        case BP_OP1('S'): case BP_OP1('s'): lee = BP_HER_TRAZO; break;
+        case BP_OP1('B'): case BP_OP1('b'): case BP_OP2('B', '*'): case BP_OP2('b', '*'): lee = BP_HER_REL | BP_HER_TRAZO; break;
+        case BP_OP2('T', 'f'): if (n_ops >= 2 && ops[n_ops - 2].kind == TOK_NAME) pone = BP_HER_FUENTE; break;
+        case BP_OP2('T', 'c'): pone = BP_HER_TC; break;
+        case BP_OP2('T', 'w'): pone = BP_HER_TW; break;
+        case BP_OP2('T', 'z'): pone = BP_HER_TZ; break;
+        case BP_OP2('T', 'L'): case BP_OP2('T', 'D'): pone = BP_HER_TL; break;
+        case BP_OP2('T', 's'): pone = BP_HER_TS; break;
+        case BP_OP2('T', 'r'): pone = BP_HER_TR; break;
+        case BP_OP2('T', '*'): lee = BP_HER_TL; break;
+        case BP_OP2('T', 'j'): case BP_OP2('T', 'J'): lee = BP_HER_TEXTO; break;
+        case BP_OP1('\''): case BP_OP1('"'): lee = BP_HER_TEXTO | BP_HER_TL; break;
+        case BP_OP2('B', 'I'): lee = BP_HER_REL; bp_skip_inline_image(&p, &fin, NULL); break;
+        case BP_OP2('D', 'o'):
+            if (n_ops >= 1 && ops[n_ops - 1].kind == TOK_NAME)
+                lee = res ? bp_her_usa_do(doc, arena, res, bp_op_name(&tb, &ops[n_ops - 1]), nivel) : BP_HER_TODO;
+            break;
+        default: break;
+        }
+        usa |= lee & ~propio;
+        propio |= pone;
+        if (usa == BP_HER_TODO) break;
+        n_ops = 0;
+        bp_tok_buf_reset(&tb);
+    }
+    bp_tok_buf_free(&tb);
+    if (n > BP_HER_LEER) usa |= BP_HER_TODO & ~(tope > 0 ? pila[0] & propio : propio); /* lo que no se ha leído */
+    return usa;
+}
+
+/* Lo que usa el formulario stm sin haberlo puesto antes (de más, si no se puede saber). */
+static unsigned bp_her_usa(bp_doc *doc, bp_arena *arena, const bp_val *stm, int nivel) {
+    const int num = stm->u.stream.obj_num;
+    bp_her_visto *v = num > 0 ? &bp_her_vistos[((uint32_t)num * 2654435769u) >> 24] : NULL;
+    if (v && v->num == num) return v->usa;
+    if (nivel >= BP_HER_NIVELES || stm->u.stream.data_len > BP_HER_LEER || !(bp_her_leido < BP_HER_LEER_PAGINA)) return BP_HER_TODO;
+    const bp_val *res = bp_dict_get_resolved(doc, arena, stm->u.stream.dict, "Resources");
+    if (res && res->type != BP_VAL_DICT) res = NULL; /* los de quien lo llama, que no son siempre los mismos */
+    size_t n = 0;
+    uint8_t *d = bp_decode_stream(doc, arena, stm, &n);
+    const unsigned usa = d ? bp_her_leer(doc, arena, d, n, res, nivel) : 0;
+    free(d);
+    bp_her_leido += 256.0 + (double)n;
+    if (v) *v = (bp_her_visto){num, usa};
+    return usa;
+}
+
+/* Lo que en g no vale lo mismo que al empezar una página. */
+static unsigned bp_her_distinto(const bp_gstate *g) {
+    unsigned d = 0;
+    if (g->fill_cs != BP_CS_GRAY) d |= BP_HER_REL_CS;
+    if (g->stroke_cs != BP_CS_GRAY) d |= BP_HER_TRZ_CS;
+    if (g->fill_rgb[0] != 0.0f || g->fill_rgb[1] != 0.0f || g->fill_rgb[2] != 0.0f || g->fill_cs == BP_CS_PATTERN) d |= BP_HER_REL;
+    if (g->stroke_rgb[0] != 0.0f || g->stroke_rgb[1] != 0.0f || g->stroke_rgb[2] != 0.0f) d |= BP_HER_TRZ;
+    if (g->line_width != 1.0) d |= BP_HER_GROSOR;
+    if (g->line_cap != 0) d |= BP_HER_REMATE;
+    if (g->line_join != 0) d |= BP_HER_UNION;
+    if (g->miter_limit != 10.0) d |= BP_HER_INGLETE;
+    if (g->dash_len > 0) d |= BP_HER_GUIONES;
+    if (g->font_res_dict || g->t3_font || g->font_size != 0.0) d |= BP_HER_FUENTE;
+    if (g->char_space != 0.0) d |= BP_HER_TC;
+    if (g->word_space != 0.0) d |= BP_HER_TW;
+    if (g->h_scale != 100.0) d |= BP_HER_TZ;
+    if (g->leading != 0.0) d |= BP_HER_TL;
+    if (g->text_rise != 0.0) d |= BP_HER_TS;
+    if (g->render_mode != 0) d |= BP_HER_TR;
+    return d;
+}
+
+static void bp_her_clave(bp_herencia *h, const void *p, size_t n) {
+    if (h->n + (int)n > BP_HER_CLAVE) {
+        h->guardable = false;
+        return;
+    }
+    memcpy(h->clave + h->n, p, n);
+    h->n += (int)n;
+}
+
+/* Lo que nombra `nombre` en la categoría de los recursos res, para la clave: el objeto al que apunta. */
+static void bp_her_clave_recurso(bp_herencia *h, bp_doc *doc, bp_arena *arena, const bp_val *res, const char *categoria,
+                                 const char *nombre) {
+    const bp_val *c = res && res->type == BP_VAL_DICT ? bp_dict_get_resolved(doc, arena, res, categoria) : NULL;
+    const bp_val *v = c && c->type == BP_VAL_DICT ? bp_dict_get(c, nombre) : NULL;
+    if (!v || v->type != BP_VAL_REF) h->guardable = false;
+    else bp_her_clave(h, &v->u.ref.num, sizeof(v->u.ref.num));
+}
+
+#define BP_HER_COPIA(campo) do { memcpy(&h->gs.campo, &g->campo, sizeof(g->campo)); bp_her_clave(h, &g->campo, sizeof(g->campo)); } while (0)
+
+/* Lo que hereda de q el formulario stm, colocado con form_ctm, en *h; NULL si nada, o si q es NULL. */
+static const bp_herencia *bp_heredar(bp_doc *doc, bp_arena *arena, const bp_val *stm, bp_mat form_ctm,
+                                     const bp_her_quien *q, bp_herencia *h) {
+    if (!q) return NULL;
+    const bp_gstate *g = q->gs;
+    unsigned e = bp_her_distinto(g);
+    if (!e || !(bp_her_trabajo < BP_HER_TRABAJO)) return NULL;
+    e &= bp_her_usa(doc, arena, stm, 0);
+    if (!e) return NULL;
+    bp_gstate_init_default(&h->gs, bp_mat_identity());
+    h->patron = bp_mat_identity();
+    h->n = 0;
+    h->guardable = true;
+    bp_her_clave(h, &e, sizeof(e));
+    const bool patron = (e & (BP_HER_REL | BP_HER_REL_CS)) && g->fill_cs == BP_CS_PATTERN;
+    if (patron) {
+        bp_mat inv;
+        if (!bp_mat_invert(form_ctm, &inv)) return NULL;
+        h->patron = bp_mat_mul(g->pat_res ? g->pat_ctm : q->base_ctm, inv);
+        h->gs.pat_res = g->pat_res ? g->pat_res : q->resources;
+        h->gs.fill_cs = BP_CS_PATTERN;
+        h->gs.fill_cs_obj = g->fill_cs_obj;
+        memcpy(h->gs.fill_pat_name, g->fill_pat_name, sizeof(h->gs.fill_pat_name));
+        BP_HER_COPIA(fill_rgb);
+        bp_her_clave(h, &h->patron, sizeof(h->patron));
+        if (g->fill_cs_obj) h->guardable = false;
+        if (g->fill_pat_name[0]) bp_her_clave_recurso(h, doc, arena, h->gs.pat_res, "Pattern", g->fill_pat_name);
+    } else {
+        if (e & BP_HER_REL_CS) {
+            h->gs.fill_cs_obj = g->fill_cs_obj;
+            if (g->fill_cs_obj) h->guardable = false;
+            BP_HER_COPIA(fill_cs);
+        }
+        if (e & BP_HER_REL) BP_HER_COPIA(fill_rgb);
+    }
+    if (e & BP_HER_TRZ_CS) {
+        h->gs.stroke_cs_obj = g->stroke_cs_obj;
+        if (g->stroke_cs_obj) h->guardable = false;
+        BP_HER_COPIA(stroke_cs);
+    }
+    if (e & BP_HER_TRZ) BP_HER_COPIA(stroke_rgb);
+    if (e & BP_HER_GROSOR) BP_HER_COPIA(line_width);
+    if (e & BP_HER_REMATE) BP_HER_COPIA(line_cap);
+    if (e & BP_HER_UNION) BP_HER_COPIA(line_join);
+    if (e & BP_HER_INGLETE) BP_HER_COPIA(miter_limit);
+    if (e & BP_HER_GUIONES) {
+        BP_HER_COPIA(dash_len);
+        BP_HER_COPIA(dash_phase);
+        memcpy(h->gs.dash_arr, g->dash_arr, sizeof(h->gs.dash_arr));
+        bp_her_clave(h, g->dash_arr, (size_t)g->dash_len * sizeof(g->dash_arr[0]));
+    }
+    if (e & BP_HER_FUENTE) {
+        memcpy(h->gs.font_name, g->font_name, sizeof(h->gs.font_name));
+        h->gs.font_res_dict = g->font_res_dict;
+        h->gs.t3_font = g->t3_font;
+        h->gs.t3_res = g->t3_res;
+        BP_HER_COPIA(font_size);
+        bp_her_clave_recurso(h, doc, arena, g->font_res_dict, "Font", g->font_name);
+        if (g->t3_font) h->guardable = false; /* sin /Resources propios, depende de los de la página */
+    }
+    if (e & BP_HER_TC) BP_HER_COPIA(char_space);
+    if (e & BP_HER_TW) BP_HER_COPIA(word_space);
+    if (e & BP_HER_TZ) BP_HER_COPIA(h_scale);
+    if (e & BP_HER_TL) BP_HER_COPIA(leading);
+    if (e & BP_HER_TS) BP_HER_COPIA(text_rise);
+    if (e & BP_HER_TR) BP_HER_COPIA(render_mode);
+    return h;
+}
+#undef BP_HER_COPIA
+
+/* El estado con que empieza el intérprete de profundidad depth cuyo espacio va a la superficie con base_ctm. */
+static void bp_her_empezar(bp_gstate *gs, const bp_herencia *h, bp_mat base_ctm, int depth) {
+    *gs = h->gs;
+    gs->ctm = base_ctm;
+    if (gs->pat_res) gs->pat_ctm = bp_mat_mul(h->patron, base_ctm);
+    if (gs->t3_font) gs->t3_depth = depth;
+}

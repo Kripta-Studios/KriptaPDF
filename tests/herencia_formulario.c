@@ -1,0 +1,106 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Prueba de lo que hereda un Form XObject (Kripta Studios; ISO 32000-1, 8.10.1): su contenido empieza con el estado
+ * gráfico de quien ejecuta Do, así que da lo mismo que escrito en su sitio. Cada formulario se llama también varias veces
+ * con estados distintos, para que ninguna textura guardada sirva a otro. */
+#include "pares.h"
+
+#define CUADRO "10 10 40 40 re f"
+#define LINEAS "8 60 m 60 90 l 92 60 l S"
+#define TEXTO "BT 10 70 Td (Hola) Tj T* (que tal) Tj ET"
+#define PROPIO "0 0.5 0 rg 5 5 20 20 re f q 1 0 1 rg 40 5 20 20 re f Q 70 5 20 20 re f"
+#define PATRON "0 0 100 100 re f"
+
+#define COLOR "0.8 0.1 0 rg 0 0.2 0.7 RG "
+#define TRAZO COLOR "6 w 1 J 1 j [14 11] 4 d "
+#define LETRA COLOR "/F 22 Tf 2 Tc 5 Tw 80 Tz 24 TL 3 Ts "
+
+/* Un árbol: la rama llama dos veces a la hoja, con q/Q anidados, y la hoja trae sus propios recursos. */
+#define HOJA(rg, RG, c) rg RG "q /E gs " LINEAS " q 0 .4 0 rg Q " c " Do Q 60 60 20 20 re f"
+#define RAMA(a, b) "q q 0 0 1 RG q " a " Do Q Q 0.5 0 0 0.5 50 0 cm " b " Do Q 5 85 10 10 re f"
+#define CUARTO(x, y, dentro) "q .5 0 0 .5 " x " " y " cm " dentro " Do Q "
+
+int main(void) {
+    static const char recursos[] = "/XObject << /C 3 0 R /L 4 0 R /T 5 0 R /P 6 0 R /N 7 0 R /R 8 0 R /K 9 0 R /M 10 0 R"
+        " /U 11 0 R /G 12 0 R /S 16 0 R"
+        " /C1 19 0 R /C2 20 0 R /C3 21 0 R /N1 22 0 R /R1 23 0 R /U1 24 0 R /CT 26 0 R /LT 27 0 R /V 29 0 R /V1 38 0 R /V2 39 0 R /V3 40 0 R /V4 41 0 R >> /Font << /F 13 0 R /G 18 0 R >> /Pattern << /P 14 0 R /Q 15 0 R >>"
+        " /ColorSpace << /X [/Indexed /DeviceRGB 1 <FF000000A000>] >>"
+        " /ExtGState << /E << /LW 7 /LC 1 /D [[9 12] 3] >> /A << /ca 0.5 /CA 0.5 >> >>";
+#define FORM "/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << "
+    static const par_objeto objetos[] = {
+        /*  3 C */ {FORM ">>", CUADRO},
+        /*  4 L */ {FORM ">>", LINEAS},
+        /*  5 T */ {FORM ">>", TEXTO},
+        /*  6 P */ {FORM ">>", PROPIO},
+        /*  7 N */ {FORM "/XObject << /C 3 0 R /L 4 0 R >> >>", "q 0 0 1 rg /C Do Q 0.5 0 0 0.5 50 50 cm /C Do /L Do"},
+        /*  8 R */ {"/Type /XObject /Subtype /Form /BBox [0 0 100 100]", CUADRO " " LINEAS}, /* sin /Resources */
+        /*  9 K */ {FORM "/XObject << /M 10 0 R >> >>", "q 60 0 0 60 20 20 cm /M Do Q"},
+        /* 10 M */ {"/Type /XObject /Subtype /Image /Width 2 /Height 2 /ImageMask true /BitsPerComponent 1", "\x40\x80"},
+        /* 11 U */ {FORM ">>", PATRON},
+        /* 12 G */ {FORM ">> /Group << /S /Transparency /K true >>", CUADRO " " LINEAS},
+        /* 13 F */ {"/Type /Font /Subtype /Type1 /BaseFont /Helvetica", NULL},
+        /* 14 P */ {"/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 16 16] /XStep 16 /YStep 16"
+                    " /Resources << >>", "1 0 0 rg 0 0 8 8 re f 0 0 1 rg 8 8 8 8 re f"},
+        /* 15 Q */ {"/PatternType 2 /Shading << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [10 0 90 0] /Extend [true true]"
+                    " /Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >> >>", NULL},
+        /* 16 S */ {FORM ">>", "1 sc " CUADRO},
+        /* 17 */ {"", "500 0 d0 0 0 400 400 re f 60 w 0 500 m 400 700 l S"},
+        /* 18 G */ {"/Type /Font /Subtype /Type3 /FontBBox [0 0 500 700] /FontMatrix [0.001 0 0 0.001 0 0] /FirstChar 72"
+                    " /LastChar 72 /Widths [500] /Encoding << /Differences [72 /H] >> /CharProcs << /H 17 0 R >>"
+                    " /Resources << >>", NULL},
+        /* Los mismos formularios con el estado escrito dentro. */
+        /* 19 */ {FORM ">>", "1 0 0 rg " CUADRO},
+        /* 20 */ {FORM ">>", "0 .6 0 rg " CUADRO},
+        /* 21 */ {FORM ">>", "0 0 1 rg " CUADRO},
+        /* 22 */ {FORM "/XObject << /B 21 0 R /C 26 0 R /L 27 0 R >> >>", "q /B Do Q 0.5 0 0 0.5 50 50 cm /C Do /L Do"},
+        /* 23 */ {FORM ">>", COLOR "6 w " CUADRO " " LINEAS},
+        /* 24 */ {FORM "/Pattern << /P 25 0 R >> >>", "/Pattern cs /P scn " PATRON},
+        /* 25 */ {"/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 16 16] /XStep 16 /YStep 16"
+                  " /Matrix [2 0 0 2 -40 -60] /Resources << >>", "1 0 0 rg 0 0 8 8 re f 0 0 1 rg 8 8 8 8 re f"},
+        /* 26 */ {FORM ">>", TRAZO CUADRO},
+        /* 27 */ {FORM ">>", TRAZO LINEAS},
+        /* 28 */ {FORM "/ExtGState << /E << /LW 3 >> >> /XObject << /C 3 0 R /C1 19 0 R /C2 20 0 R /C3 21 0 R >> >>", HOJA("", "", "/C")},
+        /* 29 V */ {FORM "/XObject << /H 28 0 R >> >>", RAMA("/H", "/H")},
+        /* 30 */ {FORM "/ExtGState << /E << /LW 3 >> >> /XObject << /C 3 0 R /C1 19 0 R /C2 20 0 R /C3 21 0 R >> >>", HOJA("1 0 0 rg ", "0 0 1 RG ", "/C1")},
+        /* 31 */ {FORM "/ExtGState << /E << /LW 3 >> >> /XObject << /C 3 0 R /C1 19 0 R /C2 20 0 R /C3 21 0 R >> >>", HOJA("1 0 0 rg ", "0 G ", "/C1")},
+        /* 32 */ {FORM "/ExtGState << /E << /LW 3 >> >> /XObject << /C 3 0 R /C1 19 0 R /C2 20 0 R /C3 21 0 R >> >>", HOJA("0 .6 0 rg ", "0 0 1 RG ", "/C2")},
+        /* 33 */ {FORM "/ExtGState << /E << /LW 3 >> >> /XObject << /C 3 0 R /C1 19 0 R /C2 20 0 R /C3 21 0 R >> >>", HOJA("0 .6 0 rg ", "0 G ", "/C2")},
+        /* 34 */ {FORM "/ExtGState << /E << /LW 3 >> >> /XObject << /C 3 0 R /C1 19 0 R /C2 20 0 R /C3 21 0 R >> >>", HOJA("0 0 1 rg ", "0 0 1 RG ", "/C3")},
+        /* 35 */ {FORM "/ExtGState << /E << /LW 3 >> >> /XObject << /C 3 0 R /C1 19 0 R /C2 20 0 R /C3 21 0 R >> >>", HOJA("0 0 1 rg ", "0 G ", "/C3")},
+        /* 36 */ {FORM "/ExtGState << /E << /LW 3 >> >> /XObject << /C 3 0 R /C1 19 0 R /C2 20 0 R /C3 21 0 R >> >>", HOJA("0 g ", "0 0 1 RG ", "/C")},
+        /* 37 */ {FORM "/ExtGState << /E << /LW 3 >> >> /XObject << /C 3 0 R /C1 19 0 R /C2 20 0 R /C3 21 0 R >> >>", HOJA("0 g ", "0 G ", "/C")},
+        /* 38 */ {FORM "/XObject << /H 30 0 R /I 31 0 R >> >>", "1 0 0 rg " RAMA("/H", "/I")},
+        /* 39 */ {FORM "/XObject << /H 32 0 R /I 33 0 R >> >>", "0 .6 0 rg " RAMA("/H", "/I")},
+        /* 40 */ {FORM "/XObject << /H 34 0 R /I 35 0 R >> >>", "0 0 1 rg " RAMA("/H", "/I")},
+        /* 41 */ {FORM "/XObject << /H 36 0 R /I 37 0 R >> >>", "0 g " RAMA("/H", "/I")},
+    };
+    static const par pares[] = {
+        {"color de relleno", COLOR CUADRO, COLOR "/C Do", 200, 1},
+        {"trazo entero", TRAZO LINEAS, TRAZO "/L Do", 200, 1},
+        {"inglete", COLOR "9 w 1.2 M " LINEAS, COLOR "9 w 1.2 M /L Do", 200, 1},
+        {"ExtGState", COLOR "/E gs " LINEAS, COLOR "/E gs /L Do", 200, 1},
+        {"texto", LETRA TEXTO, LETRA "/T Do", 200, 1},
+        {"texto trazado", LETRA "1 Tr 1.5 w " TEXTO, LETRA "1 Tr 1.5 w /T Do", 200, 1},
+        {"texto Type3", COLOR "/G 40 Tf BT 10 40 Td (HH) Tj ET", COLOR "/G 40 Tf /T Do 1 g 0 60 100 40 re f 0 0 100 38 re f", 200, 255},
+        {"lo que pone el formulario manda", TRAZO PROPIO, TRAZO "/P Do", 200, 1},
+        {"el estado de fuera no cambia", COLOR PROPIO " 0.8 0.1 0 rg 60 60 30 30 re f", COLOR "/P Do 60 60 30 30 re f", 200, 1},
+        {"formularios anidados", "/N1 Do", TRAZO "/N Do", 200, 0},
+        {"sin /Resources", TRAZO CUADRO " " LINEAS, TRAZO "/R Do", 200, 1},
+        {"plantilla", COLOR "q 60 0 0 60 20 20 cm /M Do Q", COLOR "/K Do", 200, 1},
+        {"grupo knockout", TRAZO CUADRO " " LINEAS, TRAZO "/G Do", 200, 1},
+        {"patrón de mosaico", "/Pattern cs /P scn 0 0 100 100 re f", "/Pattern cs /P scn /U Do", 200, 1},
+        {"patrón de mosaico, formulario movido", "q 0.5 0 0 0.5 20 30 cm /U1 Do Q",
+         "/Pattern cs /P scn q 0.5 0 0 0.5 20 30 cm /U Do Q", 200, 1},
+        {"patrón de sombreado", "/Pattern cs /Q scn 20 30 50 50 re f", "/Pattern cs /Q scn q 0.5 0 0 0.5 20 30 cm /U Do Q", 200, 1},
+        {"espacio de color", "/X cs 0 sc 1 sc " CUADRO, "/X cs 0 sc /S Do", 200, 1},
+        {"cuatro colores", "q .3 0 0 .3 0 0 cm /C1 Do Q q .3 0 0 .3 50 0 cm /C2 Do Q q .3 0 0 .3 0 50 cm /C3 Do Q"
+         " q .3 0 0 .3 50 50 cm /C Do Q",
+         "q .3 0 0 .3 0 0 cm 1 0 0 rg /C Do Q q .3 0 0 .3 50 0 cm 0 .6 0 rg /C Do Q q .3 0 0 .3 0 50 cm 0 0 1 rg /C Do Q"
+         " q .3 0 0 .3 50 50 cm /C Do Q", 200, 0},
+        {"árbol, cuatro apariciones", CUARTO("0", "0", "/V1") CUARTO("50", "0", "/V2") CUARTO("0", "50", "/V3") CUARTO("50", "50", "/V4"),
+         CUARTO("0", "0", "1 0 0 rg /V") CUARTO("50", "0", "0 .6 0 rg /V") CUARTO("0", "50", "0 0 1 rg /V") CUARTO("50", "50", "0 g /V"), 200, 0},
+        {"árbol, en otro orden", CUARTO("0", "50", "/V3") CUARTO("0", "0", "/V1") CUARTO("50", "50", "/V4") CUARTO("50", "0", "/V2"),
+         CUARTO("0", "50", "0 0 1 rg /V") CUARTO("0", "0", "1 0 0 rg /V") CUARTO("50", "50", "0 g /V") CUARTO("50", "0", "0 .6 0 rg /V"), 200, 0},
+        {"opacidad", "0 0 30 100 re f /A gs /R1 Do", "0 0 30 100 re f " COLOR "6 w /A gs /R Do", 200, 0},
+    };
+    return pares_correr("herencia_formulario", recursos, objetos, (int)(sizeof(objetos) / sizeof(objetos[0])), pares, (int)(sizeof(pares) / sizeof(pares[0]))) ? 1 : 0;
+}

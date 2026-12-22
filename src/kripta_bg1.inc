@@ -342,6 +342,6 @@ static bool bp_ld_meter_pixel(bp_bg1_lienzo *ld, int idx, float r, float g, floa
 static bool bp_ld_meter_rects(bp_bg1_lienzo *ld, const struct bp_rect_batch *rb, const uint8_t *clip_mask, bool trazo,
                               float half_w, float r, float g, float b, float alpha);
 static bool bp_ld_meter_formulario(bp_bg1_lienzo *ld, bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
-                                   const bp_val *xobj, const bp_val *resources, const bp_gstate *gs, int num_threads,
+                                   const bp_val *xobj, const bp_val *resources, bp_mat base_ctm, const bp_gstate *gs, int num_threads,
                                    int depth);
 

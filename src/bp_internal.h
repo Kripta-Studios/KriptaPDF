@@ -421,6 +421,8 @@ typedef struct bp_form_cache_entry {
     float muestras;            /* las de la superficie del formulario (parte de la clave: lo que ven sus hijos) */
     int usos;                  /* quién la está leyendo (bp_form_cache_soltar); con alguno no se expulsa */
     double bbox[4];
+    uint8_t *clave;            /* lo que heredó el formulario al dibujarse (kripta_herencia.inc); n_clave 0 si nada */
+    int n_clave;
     uint8_t *rgba;             /* Premultiplied RGBA8 [0..255] (4x smaller than float32), con su pirámide */
     bool has_alpha;
 } bp_form_cache_entry;

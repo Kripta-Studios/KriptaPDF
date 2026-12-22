@@ -316,6 +316,10 @@ typedef struct bp_gstate {
     bp_val *stroke_cs_obj;
     char fill_pat_name[64];
     char stroke_pat_name[64];
+    /* Patrón de relleno heredado del contenido que pinta este formulario: los recursos donde está y su espacio base en la
+     * superficie. pat_res NULL: es de este contenido (kripta_herencia.inc). */
+    const bp_val *pat_res;
+    bp_mat pat_ctm;
 
     float fill_alpha;
     float stroke_alpha;
@@ -473,16 +477,22 @@ static int bp_form_recursos(const bp_val *res, const bp_val *parent_res) {
     return res && res->type == BP_VAL_DICT && res->u.dict.obj_num != 0 ? res->u.dict.obj_num : BP_FORM_AJENOS;
 }
 
-/* La textura guardada de w × h del formulario obj_num, con esos recursos, que abarca bbox (en su espacio), en uso hasta
+/* clave: lo que el formulario heredó al dibujarse (bp_herencia), vacía si nada. */
+static bool bp_form_misma_clave(const bp_form_cache_entry *e, const uint8_t *clave, int n_clave) {
+    return e->n_clave == n_clave && (n_clave == 0 || memcmp(e->clave, clave, (size_t)n_clave) == 0);
+}
+
+/* La textura guardada de w × h del formulario obj_num, con esos recursos y esa clave, que abarca bbox (en su espacio), en uso hasta
  * bp_form_cache_soltar, o NULL. */
 static uint8_t *bp_form_cache_lookup(bp_doc *doc, int obj_num, int recursos, int cw, int ch, float muestras,
-                                     const double bbox[4]) {
+                                     const double bbox[4], const uint8_t *clave, int n_clave) {
     if (obj_num <= 0) return NULL;
     pthread_mutex_lock(&doc->cache_mu);
     for (int i = 0; i < doc->form_cache_len; i++) {
         bp_form_cache_entry *e = &doc->form_cache[i];
         if (e->obj_num == obj_num && e->w == cw && e->h == ch && e->muestras == muestras &&
-            (e->recursos == 0 || e->recursos == recursos) && bp_form_misma_region(e->bbox, bbox)) {
+            (e->recursos == 0 || e->recursos == recursos) && bp_form_misma_region(e->bbox, bbox) &&
+            bp_form_misma_clave(e, clave, n_clave)) {
             e->usos++;
             uint8_t *rgba = e->rgba;
             pthread_mutex_unlock(&doc->cache_mu);
@@ -523,7 +533,8 @@ static void bp_form_cache_soltar(bp_doc *doc, const uint8_t *rgba) {
 /* Guarda rgba (de bp_tex_bytes(cw, ch)) y la devuelve en uso, como bp_form_cache_lookup (o la que otro hilo guardó
  * antes); si no se guarda, con *owns_out a true: es del llamador. */
 static uint8_t *bp_form_cache_insert(bp_doc *doc, int obj_num, int recursos, int cw, int ch, float muestras,
-                                     const double bbox[4], uint8_t *rgba, bool *owns_out) {
+                                     const double bbox[4], const uint8_t *clave, int n_clave, uint8_t *rgba,
+                                     bool *owns_out) {
     if (owns_out) *owns_out = false;
     if (obj_num <= 0 || recursos == BP_FORM_AJENOS) {
         if (owns_out) *owns_out = true;
@@ -539,7 +550,8 @@ static uint8_t *bp_form_cache_insert(bp_doc *doc, int obj_num, int recursos, int
     for (int i = 0; i < doc->form_cache_len; i++) {
         bp_form_cache_entry *e = &doc->form_cache[i];
         if (e->obj_num == obj_num && e->w == cw && e->h == ch && e->muestras == muestras &&
-            (e->recursos == 0 || e->recursos == recursos) && bp_form_misma_region(e->bbox, bbox)) {
+            (e->recursos == 0 || e->recursos == recursos) && bp_form_misma_region(e->bbox, bbox) &&
+            bp_form_misma_clave(e, clave, n_clave)) {
             uint8_t *existing = e->rgba;
             e->usos++;
             pthread_mutex_unlock(&doc->cache_mu);
@@ -583,6 +595,7 @@ static uint8_t *bp_form_cache_insert(bp_doc *doc, int obj_num, int recursos, int
             if (e->usos == 0 && (sobran > 0 || doc->form_cache_bytes + bytes > max_total)) {
                 doc->form_cache_bytes -= bp_tex_bytes(e->w, e->h);
                 free(e->rgba);
+                free(e->clave);
                 sobran--;
             } else {
                 doc->form_cache[quedan++] = *e;
@@ -602,7 +615,16 @@ static uint8_t *bp_form_cache_insert(bp_doc *doc, int obj_num, int recursos, int
         doc->form_cache = na;
         doc->form_cache_cap = new_cap;
     }
+    uint8_t *copia = n_clave > 0 ? (uint8_t *)malloc((size_t)n_clave) : NULL;
+    if (n_clave > 0 && !copia) {
+        pthread_mutex_unlock(&doc->cache_mu);
+        if (owns_out) *owns_out = true;
+        return rgba;
+    }
+    if (copia) memcpy(copia, clave, (size_t)n_clave);
     bp_form_cache_entry *e = &doc->form_cache[doc->form_cache_len++];
+    e->clave = copia;
+    e->n_clave = n_clave;
     e->obj_num = obj_num;
     e->recursos = recursos;
     e->w = cw;
@@ -934,12 +956,43 @@ static void bp_form_marcar_directo(int obj_num) {
     else bp_form_directos[bp_form_n_directos++] = obj_num;
 }
 
+/* Herencia del estado gráfico en los formularios (kripta_herencia.inc). */
+enum { BP_HER_CLAVE = 512 };
+/* Quién ejecuta el Do. */
+typedef struct bp_her_quien {
+    const bp_gstate *gs;
+    const bp_val *resources;
+    bp_mat base_ctm; /* la de sus patrones */
+} bp_her_quien;
+
+typedef struct bp_herencia {
+    bp_gstate gs;    /* el estado con que empieza el formulario, sin la matriz */
+    bp_mat patron;   /* si se rellena con un patrón heredado, del espacio base de ese patrón al del formulario */
+    int n;           /* bytes de la clave */
+    bool guardable;  /* la clave lo describe entero: la textura se puede guardar */
+    uint8_t clave[BP_HER_CLAVE];
+} bp_herencia;
+
+/* El Do que va a dibujar un formulario; lo recoge y lo borra el que lo dibuja. */
+static _Thread_local const bp_her_quien *bp_her_do;
+/* El estado del siguiente bp_exec_content_stream; lo recoge y lo borra el intérprete, como bp_t3_semilla. */
+static _Thread_local const bp_herencia *bp_her_semilla;
+/* Lo que cuestan los formularios de una página dibujados con estado heredado, en ns aproximados: uno cualquiera, por byte
+ * de contenido y por píxel. Pasado el tope se dibujan sin heredar, que no depende de quién los llama y vuelve a salir de la caché. */
+#define BP_HER_COSTE(bytes, px) (5e4 + 64.0 * (double)(bytes) + 16.0 * (double)(px))
+#define BP_HER_TRABAJO 1e9
+static _Thread_local double bp_her_trabajo;
+static const bp_herencia *bp_heredar(bp_doc *doc, bp_arena *arena, const bp_val *stm, bp_mat form_ctm,
+                                     const bp_her_quien *q, bp_herencia *h);
+
 static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val *form_stm,
                                       const bp_val *parent_res, bp_mat ctm,
                                       const float *smask_lum, const uint8_t *clip_mask,
                                       float alpha, bp_blend_mode bm,
                                       bp_surface *surf, int num_threads, int depth,
                                       bool allow_cache) {
+    const bp_her_quien *quien = bp_her_do;
+    bp_her_do = NULL;
     if (!form_stm || form_stm->type != BP_VAL_STREAM || depth >= 48) return;
     bp_val *fdict = form_stm->u.stream.dict;
 
@@ -985,6 +1038,11 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
     const bp_val *form_res = bp_dict_get_resolved(doc, arena, fdict, "Resources");
     if (!form_res || form_res->type != BP_VAL_DICT) form_res = parent_res;
     int grupo = bp_grupo_modo(doc, arena, form_stm, form_res);
+    bp_herencia her_datos;
+    const bp_herencia *her = bp_heredar(doc, arena, form_stm, form_ctm, quien, &her_datos);
+    const int num_cache = her && !her->guardable ? 0 : form_stm->u.stream.obj_num;
+    const uint8_t *clave = her ? her->clave : NULL;
+    const int n_clave = her ? her->n : 0;
 
 #if defined(KRIPTA_FIJO_FRANJAS)
     if (bp_fj_sin_pixeles(surf, bp_fj_r && bp_fj_r->depth == depth, 13)) return; /* solo se graba a su profundidad */
@@ -1001,8 +1059,10 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
         float *lum_grupo = clip_mask ? bp_form_lum_caja(smask_lum, clip_mask, surf->w, surf->h, 0, 0, surf->w, surf->h,
                                                         num_threads)
                                      : NULL;
+        bp_her_semilla = her;
         bool hecho = bp_grupo_pintar(doc, arena, form_stm, form_res, form_ctm, caja, sx0, sy0, sx1, sy1,
                                      lum_grupo ? lum_grupo : eff_lum, alpha, bm, surf, num_threads, depth, grupo);
+        bp_her_semilla = NULL;
         free(lum_grupo);
         if (hecho) return;
     }
@@ -1051,7 +1111,11 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
         const int px[4] = {(int)floor(bp_clampd(sx0, 0.0, surf->w)), (int)floor(bp_clampd(sy0, 0.0, surf->h)),
                            (int)ceil(bp_clampd(sx1, 0.0, surf->w)), (int)ceil(bp_clampd(sy1, 0.0, surf->h))};
         bp_fj_op o;
-        if (bp_fj_sobremuestrear(doc, arena, form_stm, form_res, form_ctm, caja, px, num_threads, depth, &o)) {
+        bp_her_semilla = her;
+        const bool sobremuestreado = bp_fj_sobremuestrear(doc, arena, form_stm, form_res, form_ctm, caja, px, num_threads,
+                                                          depth, &o);
+        bp_her_semilla = NULL;
+        if (sobremuestreado) {
             o.alpha = alpha;
             o.bm = bm;
             if (BP_FJ_HAY() && bp_fj_r && bp_fj_r->depth == depth) {
@@ -1093,9 +1157,11 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
             R->ok = false;
             R->motivo = 2;
             if (R->capturar && !eff_lum) {
+                bp_her_semilla = her;
                 R->capturado = tw <= 0 || th <= 0 ||
                                R->capturar(R, doc, arena, form_stm, form_res, form_ctm, caja, ix0, iy0, tw, th, alpha, bm,
                                            num_threads, depth);
+                bp_her_semilla = NULL;
             }
             free(combined_lum);
             return;
@@ -1113,6 +1179,8 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
                 uint8_t *fdata = bp_decode_stream(doc, arena, form_stm, &flen);
                 if (fdata && flen > 0) {
                     bp_form_marcar_directo(obj_num);
+                    if (her) bp_her_trabajo += BP_HER_COSTE(flen, (size_t)tw * (size_t)th);
+                    bp_her_semilla = her;
                     bp_exec_content_stream(doc, arena, fdata, flen, form_res,
                                            sub_ctm, &tmp, num_threads, depth + 1);
                 }
@@ -1181,7 +1249,7 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
     /* Lo que ven los hijos (y la clave de la caché): con BP_FORM_MUESTRAS o más, ya no se sobremuestrea. */
     const float muestras = mtex >= BP_FORM_MUESTRAS ? (float)BP_FORM_MUESTRAS : (float)mtex;
     int recursos = bp_form_recursos(form_res, parent_res);
-    uint8_t *cached_u8 = bp_form_cache_lookup(doc, obj_num, recursos, cw, ch, muestras, region);
+    uint8_t *cached_u8 = bp_form_cache_lookup(doc, num_cache, recursos, cw, ch, muestras, region, clave, n_clave);
     float *temp_f32 = NULL;
     bool owns_u8 = false;
     bool is_premul = true;
@@ -1189,22 +1257,25 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
 #if defined(KRIPTA_FIJO_FRANJAS)
     /* FRANJAS: la misma textura u8 que el bloque de abajo, por franjas y sin superficie float completa;
      * NULL si el contenido no es solo q Q cm gs Do de formularios o algo no encaja: entonces, K0. */
-    if (!cached_u8 && allow_cache && obj_num > 0 &&
+    if (!cached_u8 && allow_cache && num_cache > 0 &&
         (size_t)cw * (size_t)ch * 4u <= BP_FORM_CACHE_MAX_ENTRY_BYTES) {
         bp_mat fj_base = {
             (double)cw / bw, 0.0,
             0.0, -(double)ch / bh,
             -region[0] * (double)cw / bw, region[3] * (double)ch / bh
         };
+        bp_her_semilla = her;
         uint8_t *fj_u8 = bp_fj_franjas(doc, arena, form_stm, form_res, fj_base, cw, ch, muestras,
                                        num_threads, depth + 1);
+        bp_her_semilla = NULL;
         if (fj_u8) {
-            cached_u8 = bp_form_cache_insert(doc, obj_num, recursos, cw, ch, muestras, region, fj_u8, &owns_u8);
+            cached_u8 = bp_form_cache_insert(doc, num_cache, recursos, cw, ch, muestras, region, clave, n_clave, fj_u8, &owns_u8);
         }
     }
 #endif
     if (!cached_u8) {
         size_t fpx = (size_t)cw * (size_t)ch;
+        if (her) bp_her_trabajo += BP_HER_COSTE(0, fpx);
         float *frgba = (float *)calloc(fpx * 4u, sizeof(float));
         if (!frgba) {
             free(combined_lum);
@@ -1219,6 +1290,8 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
         size_t flen = 0;
         uint8_t *fdata = bp_decode_stream(doc, arena, form_stm, &flen);
         if (fdata && flen > 0) {
+            if (her) bp_her_trabajo += BP_HER_COSTE(flen, 0);
+            bp_her_semilla = her;
             bp_exec_content_stream(doc, arena, fdata, flen, form_res,
                                    f_base, &fsurf, num_threads, depth + 1);
             if (!memchr(fdata, '/', flen)) recursos = 0; /* no nombra ninguno: vale para todas las páginas */
@@ -1226,7 +1299,7 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
         free(fdata);
 
         size_t u8_bytes = fpx * 4u;
-        bool will_try_cache = (allow_cache && obj_num > 0 && u8_bytes <= BP_FORM_CACHE_MAX_ENTRY_BYTES);
+        bool will_try_cache = (allow_cache && num_cache > 0 && u8_bytes <= BP_FORM_CACHE_MAX_ENTRY_BYTES);
         if (will_try_cache) {
             uint8_t *u8 = (uint8_t *)malloc(bp_tex_bytes(cw, ch));
             if (u8) {
@@ -1252,7 +1325,7 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
 #endif
                 free(frgba);
                 if (bp_tex_con_piramide(cw, ch)) bp_tex_piramide(u8, cw, ch);
-                cached_u8 = bp_form_cache_insert(doc, obj_num, recursos, cw, ch, muestras, region, u8, &owns_u8);
+                cached_u8 = bp_form_cache_insert(doc, num_cache, recursos, cw, ch, muestras, region, clave, n_clave, u8, &owns_u8);
             } else {
                 temp_f32 = frgba;
                 is_premul = false;
@@ -1415,7 +1488,7 @@ static float *bp_render_smask_lum_g(bp_doc *doc, bp_arena *arena, bp_func_cache 
                 const bp_val *fres = bp_dict_get_resolved(doc, arena, fdict, "Resources");
                 if (!fres || fres->type != BP_VAL_DICT) fres = parent_res;
                 uint8_t *cached = bp_form_cache_lookup(doc, g_stm->u.stream.obj_num, bp_form_recursos(fres, parent_res), w, h,
-                                                       surf->muestras, region);
+                                                       surf->muestras, region, NULL, 0);
                 if (cached) {
                     lum = (float *)malloc(npx * sizeof(float));
                     if (!lum) {
@@ -2913,6 +2986,10 @@ static void bp_paint_fill(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_fun
     }
 #endif
     if (gs->fill_cs == BP_CS_PATTERN && gs->fill_pat_name[0]) {
+        if (gs->pat_res) { /* heredado de quien pinta este formulario */
+            resources = gs->pat_res;
+            base_ctm = gs->pat_ctm;
+        }
         bp_val *pat_val = bp_res_lookup(rc, doc, arena, resources, "Pattern", gs->fill_pat_name);
         if (!pat_val) return;
         double rx0, ry0, rx1, ry1;
@@ -3251,6 +3328,7 @@ static void bp_pintar_imagen(bp_doc *doc, bp_arena *arena, bp_func_cache *fc, co
 }
 
 #include "kripta_inline.inc" /* imágenes en línea BI/ID/EI */
+#include "kripta_herencia.inc" /* lo que un formulario hereda de quien lo pinta */
 
 /* Contenido opcional (kripta_oc.inc): con algún OCG apagado en el documento, BMC/BDC/EMC llevan la cuenta
  * del contenido marcado de este intérprete (bp_mc, por hilo; cada intérprete guarda y repone la del que lo
@@ -3719,6 +3797,7 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
     case BP_OP3('s', 'c', 'n'):
         if (n_ops >= 1 && ops[n_ops - 1].kind == TOK_NAME) {
             snprintf(gs->fill_pat_name, sizeof(gs->fill_pat_name), "%s", bp_op_name(tb, &ops[n_ops - 1]));
+            gs->pat_res = NULL;
             double comps[BP_MAX_OPS];
             for (int k = 0; k < n_ops - 1; k++) comps[k] = bp_op_num(ops, n_ops, k, 0.0);
             bp_eval_color_incoloro(doc, arena, fc, gs->fill_cs, gs->fill_cs_obj, comps, n_ops - 1, gs->fill_rgb);
@@ -3784,7 +3863,7 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
                     if (bp_val_is_name(sub, "Form") &&
                         (!bp_form_bbox_screen_bounds(doc, arena, xobj->u.stream.dict, gs->ctm, surf->w, surf->h,
                                                      NULL, NULL, NULL, NULL) ||
-                         bp_ld_meter_formulario(ld, doc, arena, fc, xobj, resources, gs, num_threads, depth))) {
+                         bp_ld_meter_formulario(ld, doc, arena, fc, xobj, resources, base_ctm, gs, num_threads, depth))) {
                         break;
                     }
                     bp_bg1_vaciar(ld, false);
@@ -3805,6 +3884,8 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
                                                       gs->smask_ctm, NULL, surf, caja, num_threads,
                                                       depth);
                         }
+                        const bp_her_quien quien = {gs, resources, base_ctm};
+                        bp_her_do = &quien;
                         bp_render_form_xobject(doc, arena, xobj, resources, gs->ctm,
                                                lum, gs->clip_mask, gs->fill_alpha, gs->bm,
                                                surf, num_threads, depth);
@@ -4257,6 +4338,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
     if (depth == 0) {
         bp_form_n_directos = bp_form_n_repetidos = 0;
         bp_form_trabajo = 0.0;
+        bp_her_pagina_nueva();
     }
 
     bp_gstate gs_stack[BP_MAX_GSTATE];
@@ -4266,6 +4348,8 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
         gs_stack[0] = *bp_t3_semilla;
         bp_t3_semilla = NULL;
     }
+    if (bp_her_semilla) bp_her_empezar(&gs_stack[0], bp_her_semilla, base_ctm, depth);
+    bp_her_semilla = NULL;
     bp_ko *ko = bp_ko_semilla; /* contenido de un grupo knockout (kripta_grupos.inc) */
     bp_ko_semilla = NULL;
     bp_mc_estado mc_prev = {0, 0, 0}; /* contenido marcado del intérprete que llama (bp_oc_marca) */
@@ -4942,6 +5026,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                 gs->fill_rgb[0] = gs->fill_rgb[1] = gs->fill_rgb[2] = gv;
             } else if (n_ops >= 1 && ops[n_ops - 1].kind == TOK_NAME) {
                 snprintf(gs->fill_pat_name, sizeof(gs->fill_pat_name), "%s", bp_op_name(&tb, &ops[n_ops - 1]));
+                gs->pat_res = NULL;
                 double comps[BP_MAX_OPS];
                 for (int k = 0; k < n_ops - 1; k++) comps[k] = bp_op_num(ops, n_ops, k, 0.0);
                 bp_eval_color_incoloro(doc, arena, &fc, gs->fill_cs, gs->fill_cs_obj, comps, n_ops - 1, gs->fill_rgb);
