@@ -2,13 +2,21 @@
 /* KRIPTA_E1 (Kripta Studios, 2026-12-19). Obra derivada de Kret-PDF-Engine v0.1.0 (no0bie).
  * Solo se incluye desde src/bp_ps.c bajo #if defined(KRIPTA_E1), que exige KRIPTA_F1.
  *
- * Funciones tipo 4 sin control de flujo (sin procedimientos, if ni ifelse), por lotes y con
- * enteros cuando es exacto. Genérico: no reconoce ninguna prueba.
+ * Funciones tipo 4, por lotes y con enteros cuando es exacto. Genérico: no reconoce ninguna prueba.
  *
  *  1. Ejecución simbólica con la semántica de K0 (todo double y bandera de booleano por hueco,
  *     mismas guardas de pila): dup, exch, pop, index, copy y roll desaparecen; cada operación
  *     aritmética es un nodo SSA. Las constantes se pliegan ejecutando el propio intérprete de K0
  *     sobre la operación (mismos bits). index, copy y roll con operandos no constantes: no entra.
+ *     Identidades exactas en IEEE que devuelven un operando (ver e1_mk): x*1, x/1, x-0 y x+(-0),
+ *     con x no booleano (el resultado de K0 lleva bandera 0).
+ *     if e ifelse (E1CF, Kripta Studios, 2026-12-22): las dos ramas se ejecutan simbólicamente sobre
+ *     copias de la pila; si acaban con la misma altura y las mismas banderas, cada hueco que difiere
+ *     pasa a ser un nodo de selección (c != 0 ? rama cierta : rama falsa, la prueba de BC_JZ). Los
+ *     nodos de cada rama forman un tramo contiguo (región); al ejecutar, una región cuyos puntos del
+ *     lote van todos por la otra rama se salta (E1K_SKIP). Lo que se calcula en los carriles que no
+ *     toman la rama se descarta en la selección; los intervalos valen para todos los carriles, así
+ *     que ninguna conversión queda indefinida. Ramas de distinta altura o bandera: no entra.
  *  2. Intervalos con el dominio de la función: cada nodo lleva [lo, hi], si es entero, si puede
  *     ser -0 y si puede ser NaN, de forma segura para double IEEE. Un nodo va en int32 si es
  *     entero, sin -0, sin NaN y cabe en int32: entonces las operaciones de K0 en double dan
@@ -67,20 +75,28 @@
 #define E1_CB 128
 #endif
 #define E1_MAX_NODES (1 << 23)
+#define E1_LCF 128          /* puntos por lote con regiones */
 #define E1_MAX_REGS 60000
 
 /* ---------------------------------------------------------------- nodos */
 
 enum { E1N_IN = 0, E1N_K, E1N_OP };
 
+/* Selección de if/ifelse: op E1_SEL, a = condición, b = rama cierta, s = rama falsa. */
+#define E1_SEL PS_OP_IFELSE
+
 typedef struct e1_node {
     uint8_t kind;
-    uint8_t op;     /* ps_op_id */
+    uint8_t op;     /* ps_op_id o E1_SEL */
     uint8_t bl;     /* and/or/xor/not: 1 si los operandos son booleanos */
     uint8_t pad;
     int32_t a, b;
+    int32_t s;      /* E1_SEL: rama falsa */
     double c;       /* E1N_K: valor; E1N_IN: índice de la entrada */
 } e1_node;
+
+/* Región: nodos [n0, n1) de una rama, que se saltan si en todo el lote la condición vale !pol (pol 1: rama cierta). */
+typedef struct e1_region { int32_t cond, n0, n1; uint8_t pol; } e1_region;
 
 typedef struct e1_ent { int32_t n; uint8_t isb; } e1_ent;
 
@@ -115,6 +131,8 @@ typedef struct e1_prog {
     e1_paso *pasos;         /* pasos de las cadenas */
     int n_pasos;
     int16_t *kp16c;         /* KP16: clave de cada paso multiplicada por D^-1 mod 2^16 (ver kp16_prueba) */
+    int memo_reg;           /* E1K_SIN_F/E1K_COS_F: 8 registros double de memoria por carril (-1 si no hay) */
+    bool cf;                /* tiene regiones (if/ifelse) */
 } e1_prog;
 
 static void e1_free(struct e1_prog *e) {
@@ -176,6 +194,8 @@ typedef struct e1_build {
     /* constantes únicas: tabla abierta por (bits, bandera) */
     int32_t *kh;
     int kcap, nk;
+    e1_region *rg;          /* regiones, por orden de n0 */
+    int nrg, crg;
     bool bad;
 } e1_build;
 
@@ -209,7 +229,7 @@ static int e1_const(e1_build *B, double v, uint8_t isb) {
         memcpy(&b2, &B->nd[id].c, 8);
         if (b2 == bits && B->nd[id].bl == isb) return id;
     }
-    e1_node x = {E1N_K, 0, isb, 0, -1, -1, v};
+    e1_node x = {E1N_K, 0, isb, 0, -1, -1, -1, v};
     int id = e1_push_node(B, x);
     if (B->bad) return 0;
     /* insertar (y crecer la tabla al 50 %) */
@@ -258,6 +278,20 @@ static e1_ent e1_mk(e1_build *B, int op, const e1_ent *e, int nargs) {
         e1_ent out = {e1_const(B, r, risb), risb};
         return out;
     }
+    /* x*1, 1*x, x/1, x-(+0), x+(-0) y (-0)+x dan x con todos sus bits (también -0, infinitos y NaN); la bandera
+     * del resultado de K0 es 0. */
+    if (nargs == 2) {
+        for (int s = 0; s < 2; s++) {
+            const e1_node *k = &B->nd[e[1 - s].n];
+            if (k->kind != E1N_K) continue;
+            bool uno = k->c == 1.0, cero_p = k->c == 0.0 && !e1_negzero(k->c), cero_n = e1_negzero(k->c);
+            if ((op == PS_OP_MUL && uno) || (op == PS_OP_ADD && cero_n) ||
+                (s == 0 && ((op == PS_OP_DIV && uno) || (op == PS_OP_SUB && cero_p)))) {
+                e1_ent out = {e[s].n, 0};
+                return out;
+            }
+        }
+    }
     switch (op) {
         case PS_OP_EQ: case PS_OP_NE: case PS_OP_LT: case PS_OP_LE: case PS_OP_GT: case PS_OP_GE:
             risb = 1; break;
@@ -265,7 +299,7 @@ static e1_ent e1_mk(e1_build *B, int op, const e1_ent *e, int nargs) {
             risb = bl; break;
         default: risb = 0; break;
     }
-    e1_node x = {E1N_OP, (uint8_t)op, bl, 0, e[0].n, nargs > 1 ? e[1].n : -1, 0.0};
+    e1_node x = {E1N_OP, (uint8_t)op, bl, 0, e[0].n, nargs > 1 ? e[1].n : -1, -1, 0.0};
     e1_ent out = {e1_push_node(B, x), risb};
     return out;
 }
@@ -279,15 +313,70 @@ static bool e1_kint(const e1_build *B, e1_ent e, int *out) {
     return true;
 }
 
-/* Ejecución simbólica de items (todo el programa). Devuelve false si no es un programa E1. */
+#define E1_PROF 32          /* if/ifelse anidados como mucho */
+
+static bool e1_sym_items(e1_build *B, const ps_ast_node *items, int len, e1_ent *stk, int *spp, int depth);
+
+/* Rama de if/ifelse en una región nueva (pol 1: rama cierta). */
+static bool e1_sym_region(e1_build *B, int cond, uint8_t pol, const ps_ast_node *proc, e1_ent *stk, int *spp,
+                          int depth) {
+    if (B->nrg == B->crg) {
+        int nc = B->crg ? B->crg * 2 : 256;
+        e1_region *p = (e1_region *)realloc(B->rg, (size_t)nc * sizeof(e1_region));
+        if (!p) return false;
+        B->rg = p;
+        B->crg = nc;
+    }
+    int r = B->nrg++;
+    B->rg[r] = (e1_region){cond, B->n, B->n, pol};
+    bool ok = e1_sym_items(B, proc->u.proc.items, proc->u.proc.len, stk, spp, depth + 1);
+    B->rg[r].n1 = B->n;
+    return ok;
+}
+
+/* {t} if (f NULL) o {t} {f} ifelse, como BC_JZ: sin pila no salta; si no, saca c y va por t si c != 0. */
+static bool e1_sym_rama(e1_build *B, const ps_ast_node *t, const ps_ast_node *f, e1_ent *stk, int *spp, int depth) {
+    if (depth >= E1_PROF) return false;
+    int sp = *spp;
+    if (sp == 0) return e1_sym_items(B, t->u.proc.items, t->u.proc.len, stk, spp, depth + 1);
+    e1_ent c = stk[--sp];
+    *spp = sp;
+    const e1_node *xc = &B->nd[c.n];
+    if (xc->kind == E1N_K) {
+        if (!(xc->c == 0.0)) return e1_sym_items(B, t->u.proc.items, t->u.proc.len, stk, spp, depth + 1);
+        return f ? e1_sym_items(B, f->u.proc.items, f->u.proc.len, stk, spp, depth + 1) : true;
+    }
+    e1_ent alt[BP_PS_STACK_MAX];
+    memcpy(alt, stk, (size_t)sp * sizeof(e1_ent));
+    int spt = sp, spf = sp;
+    if (!e1_sym_region(B, c.n, 1, t, stk, &spt, depth)) return false;
+    if (f && !e1_sym_region(B, c.n, 0, f, alt, &spf, depth)) return false;
+    if (spt != spf || B->bad) return false;
+    for (int k = 0; k < spt; k++) {
+        if (stk[k].n == alt[k].n) continue;
+        if (stk[k].isb != alt[k].isb) return false;     /* bandera que depende del punto */
+        e1_node x = {E1N_OP, E1_SEL, 0, 0, c.n, stk[k].n, alt[k].n, 0.0};
+        stk[k].n = e1_push_node(B, x);
+    }
+    *spp = spt;
+    return !B->bad;
+}
+
+/* Ejecución simbólica de todo el programa. Devuelve false si no es un programa E1. */
 static bool e1_symexec(e1_build *B, const ps_ast_node *items, int len, int n_in, e1_ent *stk, int *sp_out) {
     int sp = 0;
     for (int i = 0; i < n_in && sp < BP_PS_STACK_MAX; i++) {
-        e1_node x = {E1N_IN, 0, 0, 0, -1, -1, (double)i};
+        e1_node x = {E1N_IN, 0, 0, 0, -1, -1, -1, (double)i};
         stk[sp].n = e1_push_node(B, x);
         stk[sp].isb = 0;
         sp++;
     }
+    *sp_out = sp;
+    return e1_sym_items(B, items, len, stk, sp_out, 0);
+}
+
+static bool e1_sym_items(e1_build *B, const ps_ast_node *items, int len, e1_ent *stk, int *spp, int depth) {
+    int sp = *spp;
     for (int it = 0; it < len && !B->bad; it++) {
         const ps_ast_node *a = &items[it];
         if (a->kind == PS_AST_NUM) {
@@ -298,7 +387,16 @@ static bool e1_symexec(e1_build *B, const ps_ast_node *items, int len, int n_in,
             if (sp < BP_PS_STACK_MAX) { stk[sp].n = e1_const(B, a->u.bval ? 1.0 : 0.0, 1); stk[sp].isb = 1; sp++; }
             continue;
         }
-        if (a->kind != PS_AST_OP) return false;     /* procedimiento */
+        if (a->kind == PS_AST_PROC) {
+            bool si = it + 1 < len && items[it + 1].kind == PS_AST_OP && items[it + 1].u.op == PS_OP_IF;
+            bool sino = !si && it + 2 < len && items[it + 1].kind == PS_AST_PROC &&
+                        items[it + 2].kind == PS_AST_OP && items[it + 2].u.op == PS_OP_IFELSE;
+            if (!si && !sino) return false;     /* procedimiento suelto */
+            if (!e1_sym_rama(B, a, sino ? &items[it + 1] : NULL, stk, &sp, depth)) return false;
+            it += si ? 1 : 2;
+            continue;
+        }
+        if (a->kind != PS_AST_OP) return false;
         int op = a->u.op;
         switch (op) {
             case PS_OP_IF: case PS_OP_IFELSE:
@@ -369,7 +467,7 @@ static bool e1_symexec(e1_build *B, const ps_ast_node *items, int len, int n_in,
                 break;  /* K0 no hace nada */
         }
     }
-    *sp_out = sp;
+    *spp = sp;
     return !B->bad;
 }
 
@@ -557,6 +655,11 @@ enum {
     E1K_FLOOR_F, E1K_CEIL_F, E1K_TRUNC_F, E1K_ROUND_F, E1K_CVI_F,
     E1K_EQ_F, E1K_NE_F, E1K_LT_F, E1K_LE_F, E1K_GT_F, E1K_GE_F,
     E1K_GEN1_F, E1K_GEN2_F,     /* punto a punto con el intérprete de K0 (k = op) */
+    E1K_SIN_F, E1K_COS_F,       /* como K0, con memoria por carril de los dos últimos argumentos (bits) */
+    E1K_NZ_F,                   /* d = a != 0 en el sentido de BC_JZ: !(a == 0.0) */
+    E1K_SEL_I, E1K_SEL_F,       /* d = c ? a : b (c int32) */
+    E1K_SKIP,                   /* región: si ningún carril (k = 1) o todos (k = 0) tienen a != 0, salta a k2 */
+    E1K_FIN,                    /* fin de región */
     E1K_N,
     E1K_CHAINL,     /* KP: d = r final, b = l final (segundo destino), a = r0, c = l0, k = primer paso, k2 = pasos */
     E1K_DEAD = 255
@@ -597,8 +700,16 @@ typedef struct e1_low {
     uint8_t *vpin;          /* 1 constante, 2 entrada: registro fijo */
     double *vk;             /* valor de la constante */
     int32_t *vi, *vfreg;    /* por nodo: virtual int32 y double (-1) */
+    int32_t *vt;            /* por nodo: virtual int32 c != 0 de una condición que no es int32 (-1) */
     e1_paso *ps;            /* pasos de las cadenas */
     int nps, cps;
+    /* Regiones abiertas. Una conversión (vfreg, vt) de un nodo de fuera hecha dentro de una región no vale
+     * después: si la región se salta, no se calculó. Se apunta (nodo * 2 + cuál) y se olvida al cerrarla. */
+    struct { int r, skip, mark; } abiertas[E1_PROF + 2];
+    int nab, sig;           /* abiertas y siguiente región por abrir */
+    int32_t *apunte;
+    int nap, cap_ap;
+    bool trig;              /* hay E1K_SIN_F o E1K_COS_F */
     bool bad;
 } e1_low;
 
@@ -640,6 +751,18 @@ static int e1_vI(e1_low *L, int i) {
     return L->vi[i];
 }
 
+static void e1_apunta(e1_low *L, int i, int cual) {
+    if (L->nab == 0) return;
+    if (L->nap == L->cap_ap) {
+        int nc = L->cap_ap ? L->cap_ap * 2 : 1024;
+        int32_t *p = (int32_t *)realloc(L->apunte, (size_t)nc * sizeof(int32_t));
+        if (!p) { L->bad = true; return; }
+        L->apunte = p;
+        L->cap_ap = nc;
+    }
+    L->apunte[L->nap++] = i * 2 + cual;
+}
+
 /* Virtual double del nodo i (con conversión exacta si solo existe en int32). */
 static int e1_vF(e1_low *L, int i) {
     if (L->vfreg[i] >= 0) return L->vfreg[i];
@@ -651,6 +774,7 @@ static int e1_vF(e1_low *L, int i) {
     int d = e1_newv(L, true, 0, 0.0);
     e1_emit(L, E1K_I2F, d, L->vi[i], -1, 0);
     L->vfreg[i] = d;
+    e1_apunta(L, i, 0);
     return d;
 }
 
@@ -667,6 +791,51 @@ static void e1_toI(e1_low *L, int i, int fd) {
     L->vi[i] = di;
 }
 
+/* Virtual int32 que es distinto de 0 si la condición c se cumple (BC_JZ salta con c == 0.0). */
+static int e1_vT(e1_low *L, int c) {
+    if (e1_hasI(L, c)) return e1_vI(L, c);
+    if (L->vt[c] >= 0) return L->vt[c];
+    int f = e1_vF(L, c);
+    int d = e1_newv(L, false, 0, 0.0);
+    e1_emit(L, E1K_NZ_F, d, f, -1, 0);
+    L->vt[c] = d;
+    e1_apunta(L, c, 1);
+    return d;
+}
+
+static void e1_reg_cierra(e1_low *L) {
+    L->nab--;
+    const e1_region *rg = &L->B->rg[L->abiertas[L->nab].r];
+    int skip = L->abiertas[L->nab].skip, mark = L->abiertas[L->nab].mark;
+    if (L->n == skip + 1) L->v[skip].op = E1K_DEAD;     /* región vacía */
+    else e1_emit(L, E1K_FIN, -1, -1, -1, 0);
+    for (int e = mark; e < L->nap; e++) {
+        int nd = L->apunte[e] >> 1;
+        if (nd >= rg->n0 && nd < rg->n1) continue;
+        if (L->apunte[e] & 1) L->vt[nd] = -1;
+        else L->vfreg[nd] = -1;
+    }
+    L->nap = mark;
+}
+
+/* Antes de bajar el nodo i: cierra las regiones que acaban antes de i y abre las que lo contienen. */
+static void e1_reg_sync(e1_low *L, int i) {
+    while (L->nab > 0 && L->B->rg[L->abiertas[L->nab - 1].r].n1 <= i) e1_reg_cierra(L);
+    while (L->sig < L->B->nrg && L->B->rg[L->sig].n0 <= i && !L->bad) {
+        int r = L->sig++;
+        const e1_region *rg = &L->B->rg[r];
+        if (rg->n1 <= i) continue;
+        if (L->nab >= E1_PROF + 2) { L->bad = true; return; }
+        int t = e1_vT(L, rg->cond);
+        int skip = L->n;
+        e1_emit(L, E1K_SKIP, -1, t, -1, rg->pol);
+        L->abiertas[L->nab].r = r;
+        L->abiertas[L->nab].skip = skip;
+        L->abiertas[L->nab].mark = L->nap;
+        L->nab++;
+    }
+}
+
 /* Fusión de formas lineales enteras y de su mod / idiv por constante (lista virtual). */
 static void e1_fuse(e1_low *L, const int *out_v, int n_out) {
     int nv = L->nv;
@@ -676,7 +845,7 @@ static void e1_fuse(e1_low *L, const int *out_v, int n_out) {
     for (int v = 0; v < nv; v++) def[v] = -1;
     for (int t = 0; t < L->n; t++) {
         const e1_vins *q = &L->v[t];
-        def[q->d] = t;
+        if (q->d >= 0) def[q->d] = t;
         if (q->a >= 0) nuse[q->a]++;
         if (q->b >= 0) nuse[q->b]++;
         if (q->c >= 0) nuse[q->c]++;
@@ -736,16 +905,16 @@ static void e1_fuse(e1_low *L, const int *out_v, int n_out) {
                     case E1K_ADDK_I: nop = md ? E1K_LMOD_K : E1K_LDIV_K; break;
                     case E1K_LIN_M: nop = md ? E1K_LMOD_M : E1K_LDIV_M; break;
                     case E1K_LIN_MC: nop = md ? E1K_LMOD_MC : E1K_LDIV_MC; break;
-                    case E1K_LIN_C: nop = md ? E1K_LMOD_C : E1K_LDIV_C; break;
+                    case E1K_LIN_C: case E1K_ADD_I: nop = md ? E1K_LMOD_C : E1K_LDIV_C; break;
                     default: break;
                 }
                 if (nop < 0) break;
-                bool addk = (p->op == E1K_ADDK_I);
+                bool addk = (p->op == E1K_ADDK_I), add = (p->op == E1K_ADD_I);
                 q->op = (uint8_t)nop;
-                q->k2 = addk ? p->k : p->k2;
+                q->k2 = addk ? p->k : add ? 0 : p->k2;
                 q->a = p->a;
-                q->b = addk ? -1 : p->b;
-                q->c = addk ? -1 : p->c;
+                q->b = (addk || add) ? -1 : p->b;
+                q->c = addk ? -1 : add ? p->b : p->c;
                 if (q->op == E1K_LMOD_MC && q->a == q->b) q->op = E1K_LMOD_SC;
                 p->op = E1K_DEAD;
                 break;
@@ -853,7 +1022,7 @@ static void kp_cadena(e1_low *L, const int *out_v, int n_out) {
     for (int t = 0; t < L->n; t++) {
         const e1_vins *q = &L->v[t];
         if (q->op == E1K_DEAD) continue;
-        def[q->d] = t;
+        if (q->d >= 0) def[q->d] = t;
         if (q->a >= 0) nuse[q->a]++;
         if (q->b >= 0) nuse[q->b]++;
         if (q->c >= 0) nuse[q->c]++;
@@ -1000,15 +1169,17 @@ static e1_prog *e1_lower(e1_build *B, const e1_ent *stk, int sp, int n_in, int n
     L->R = R;
     L->vi = (int32_t *)malloc(((size_t)N + 1) * sizeof(int32_t));
     L->vfreg = (int32_t *)malloc(((size_t)N + 1) * sizeof(int32_t));
+    L->vt = (int32_t *)malloc(((size_t)N + 1) * sizeof(int32_t));
     e1_prog *P = NULL;
     int32_t *last = NULL, *phys = NULL, *fri = NULL, *frf = NULL;
     int in_v[16], out_v[16];
-    if (!live || !R || !L->vi || !L->vfreg) goto fin;
+    if (!live || !R || !L->vi || !L->vfreg || !L->vt) goto fin;
     for (int i = 0; i < n_out; i++) if (out_node[i] >= 0) live[out_node[i]] = 1;
     for (int i = N - 1; i >= 0; i--) {
         if (!live[i] || B->nd[i].kind != E1N_OP) continue;
         live[B->nd[i].a] = 1;
         if (B->nd[i].b >= 0) live[B->nd[i].b] = 1;
+        if (B->nd[i].op == E1_SEL) live[B->nd[i].s] = 1;
     }
     for (int i = 0; i < N; i++) {
         const e1_node *x = &B->nd[i];
@@ -1027,6 +1198,13 @@ static e1_prog *e1_lower(e1_build *B, const e1_ent *stk, int sp, int n_in, int n
             if (lo != lo || hi != hi) goto fin;
             /* NaN y -0 en la entrada: ese punto lo evalúa K0 (e1_eval_batch) */
             R[i].lo = lo; R[i].hi = hi; R[i].integ = false; R[i].nan = false; R[i].mz = false;
+        } else if (x->op == E1_SEL) {
+            const e1_rng *t = &R[x->b], *f = &R[x->s];
+            R[i].lo = fmin(t->lo, f->lo);
+            R[i].hi = fmax(t->hi, f->hi);
+            R[i].integ = t->integ && f->integ;
+            R[i].mz = t->mz || f->mz;
+            R[i].nan = t->nan || f->nan;
         } else {
             if (!e1_range(x->op, x->bl, &R[x->a], x->b >= 0 ? &R[x->b] : &R[x->a], &R[i])) goto fin;
         }
@@ -1037,7 +1215,7 @@ static e1_prog *e1_lower(e1_build *B, const e1_ent *stk, int sp, int n_in, int n
     P->n_in = n_in;
     P->n_out = n_out;
     for (int j = 0; j < 16; j++) { P->in_reg[j] = -1; in_v[j] = -1; out_v[j] = -1; }
-    for (int i = 0; i < N; i++) { L->vi[i] = -1; L->vfreg[i] = -1; }
+    for (int i = 0; i < N; i++) { L->vi[i] = -1; L->vfreg[i] = -1; L->vt[i] = -1; }
 
     for (int i = 0; i < N && !L->bad; i++) {
         if (!live[i]) continue;
@@ -1050,6 +1228,7 @@ static e1_prog *e1_lower(e1_build *B, const e1_ent *stk, int sp, int n_in, int n
             in_v[j] = L->vfreg[i];
             continue;
         }
+        e1_reg_sync(L, i);
         int a = x->a, b = x->b;
         const e1_node *xa = &B->nd[a];
         const e1_node *xb = (b >= 0) ? &B->nd[b] : NULL;
@@ -1057,7 +1236,41 @@ static e1_prog *e1_lower(e1_build *B, const e1_ent *stk, int sp, int n_in, int n
         bool bi = (b >= 0) && e1_hasI(L, b);
         bool ri = e1_isi32(r);
         int op = x->op;
+        if (op == PS_OP_ADD && ((xb->kind == E1N_K && xb->c == 0.0 && !e1_negzero(xb->c) && !R[a].mz) ||
+                                (xa->kind == E1N_K && xa->c == 0.0 && !e1_negzero(xa->c) && !R[b].mz))) {
+            /* x + 0 con x que no puede ser -0: x con todos sus bits */
+            int o = (xb->kind == E1N_K && xb->c == 0.0 && !e1_negzero(xb->c) && !R[a].mz) ? a : b;
+            if (B->nd[o].kind != E1N_K) {
+                L->vi[i] = L->vi[o];
+                L->vfreg[i] = L->vfreg[o];
+                continue;
+            }
+        }
         switch (op) {
+            case E1_SEL: {
+                int t = b, f = x->s;
+                int vc = e1_vT(L, a);
+                bool sel_i = e1_hasI(L, t) && e1_hasI(L, f) && ri;
+                int va = sel_i ? e1_vI(L, t) : e1_vF(L, t), vb = sel_i ? e1_vI(L, f) : e1_vF(L, f);
+                int d = e1_newv(L, !sel_i, 0, 0.0);
+                e1_emit(L, sel_i ? E1K_SEL_I : E1K_SEL_F, d, va, vb, 0);
+                if (!L->bad) L->v[L->n - 1].c = vc;
+                if (sel_i) {
+                    L->vi[i] = d;
+                } else {
+                    L->vfreg[i] = d;
+                    e1_toI(L, i, d);
+                }
+                break;
+            }
+            case PS_OP_SIN: case PS_OP_COS: {
+                int fa = e1_vF(L, a);
+                int d = e1_newv(L, true, 0, 0.0);
+                e1_emit(L, op == PS_OP_SIN ? E1K_SIN_F : E1K_COS_F, d, fa, -1, 0);
+                L->vfreg[i] = d;
+                L->trig = true;
+                break;
+            }
             case PS_OP_ADD: case PS_OP_SUB: case PS_OP_MUL:
                 if (ai && bi && ri) {
                     bool ka = xa->kind == E1N_K, kb = xb->kind == E1N_K;
@@ -1199,6 +1412,8 @@ static e1_prog *e1_lower(e1_build *B, const e1_ent *stk, int sp, int n_in, int n
             }
         }
     }
+    e1_reg_sync(L, N);
+    P->cf = B->nrg > 0;
     for (int o = 0; o < n_out && !L->bad; o++) {
         P->out_zero[o] = 0;
         int q = out_node[o];
@@ -1238,9 +1453,27 @@ static e1_prog *e1_lower(e1_build *B, const e1_ent *stk, int sp, int n_in, int n
             if (L->vpin[v] == 1) P->kf[P->n_kf++] = (e1_kfill){(uint16_t)phys[v], L->vf64[v], L->vk[v]};
         }
         for (int j = 0; j < n_in; j++) if (in_v[j] >= 0 && last[in_v[j]] >= 0) P->in_reg[j] = (int16_t)phys[in_v[j]];
+        int salto[E1_PROF + 2], nsalto = 0;
         for (int t = 0; t < L->n; t++) {
             const e1_vins *q = &L->v[t];
             if (q->op == E1K_DEAD) continue;
+            if (q->op == E1K_SKIP || q->op == E1K_FIN) {
+                e1_ins *pi = &P->code[P->n_code];
+                memset(pi, 0, sizeof(*pi));
+                pi->op = q->op;
+                if (q->op == E1K_SKIP) {
+                    if (nsalto >= E1_PROF + 2) goto malo;
+                    salto[nsalto++] = P->n_code;
+                    pi->a = (uint16_t)phys[q->a];
+                    pi->k = q->k;
+                    if (last[q->a] == t && !L->vpin[q->a]) fri[nfi++] = phys[q->a];
+                } else {
+                    if (nsalto == 0) goto malo;
+                    P->code[salto[--nsalto]].k2 = P->n_code;
+                }
+                P->n_code++;
+                continue;
+            }
             bool df = L->vf64[q->d];
             int pd = df ? (nff ? frf[--nff] : nrf++) : (nfi ? fri[--nfi] : nri++);
             phys[q->d] = pd;
@@ -1269,6 +1502,8 @@ static e1_prog *e1_lower(e1_build *B, const e1_ent *stk, int sp, int n_in, int n
             pi->k2 = q->k2;
             pi->m = q->m;
         }
+        P->memo_reg = -1;
+        if (L->trig) { P->memo_reg = nrf; nrf += 8; }
         P->n_ri = nri;
         P->n_rf = nrf;
         P->pasos = L->ps; P->n_pasos = L->nps; L->ps = NULL;
@@ -1290,6 +1525,8 @@ static e1_prog *e1_lower(e1_build *B, const e1_ent *stk, int sp, int n_in, int n
         bool kp_hay = false;
         for (int c = 0; c < P->n_code; c++) if (P->code[c].op == E1K_CHAINL) kp_hay = true;
         if (kp_hay && lanes >= KP_GL) lanes -= lanes % KP_GL;
+        /* con regiones, lotes cortos: una región se salta si todo el lote va por la otra rama */
+        if (P->cf && lanes > E1_LCF) lanes = E1_LCF;
         P->lanes = (int)(lanes & ~(size_t)(E1_CB - 1));
     }
     goto fin;
@@ -1301,6 +1538,8 @@ fin:
     free(R);
     free(L->vi);
     free(L->vfreg);
+    free(L->vt);
+    free(L->apunte);
     free(L->v);
     free(L->vf64);
     free(L->vpin);
@@ -1620,6 +1859,34 @@ static bool e1_run(const e1_prog *P, int32_t *I, double *F, int n, int L, struct
             case E1K_LE_F: LOOP di[i] = af[i] <= bf[i]; break;
             case E1K_GT_F: LOOP di[i] = af[i] > bf[i]; break;
             case E1K_GE_F: LOOP di[i] = af[i] >= bf[i]; break;
+            case E1K_SIN_F: case E1K_COS_F: {
+                /* sin y cos de libm son funciones: un argumento con los mismos bits que uno de los dos últimos de
+                 * este carril da el mismo resultado sin volver a calcularlo */
+                double *E1_R a0 = F + (size_t)(P->memo_reg + (q->op == E1K_COS_F ? 4 : 0)) * L;
+                double *E1_R r0 = a0 + L, *E1_R a1 = a0 + 2 * (size_t)L, *E1_R r1 = a0 + 3 * (size_t)L;
+                const bool cs = q->op == E1K_COS_F;
+                LOOP {
+                    uint64_t x, y0, y1;
+                    memcpy(&x, af + i, 8);
+                    memcpy(&y0, a0 + i, 8);
+                    if (x == y0) { df[i] = r0[i]; continue; }
+                    memcpy(&y1, a1 + i, 8);
+                    double r = (x == y1) ? r1[i] : cs ? cos(af[i] * BP_PS_DEG_TO_RAD) : sin(af[i] * BP_PS_DEG_TO_RAD);
+                    a1[i] = a0[i]; r1[i] = r0[i];
+                    a0[i] = af[i]; r0[i] = r;
+                    df[i] = r;
+                }
+                break;
+            }
+            case E1K_NZ_F: LOOP di[i] = !(af[i] == 0.0); break;
+            case E1K_SEL_I: LOOP di[i] = ci[i] ? ai[i] : bi[i]; break;
+            case E1K_SEL_F: LOOP df[i] = ci[i] ? af[i] : bf[i]; break;
+            case E1K_SKIP: {
+                int32_t hay = 0, falta = 0;
+                LOOP { hay |= ai[i]; falta |= (ai[i] == 0); }
+                if (k ? hay == 0 : falta == 0) q = P->code + q->k2;
+                break;
+            }
             case E1K_GEN1_F: case E1K_GEN2_F: {
                 int na = (q->op == E1K_GEN1_F) ? 1 : 2;
                 static const uint8_t fl0[2] = {0, 0};
@@ -1661,6 +1928,12 @@ static bool e1_ws_init_n(e1_ws *w, const e1_prog *P, int L) {
         const e1_kfill *f = &P->kf[c];
         if (f->f64) { double *d = w->F + (size_t)f->reg * L; for (int i = 0; i < L; i++) d[i] = f->v; }
         else { int32_t *d = w->I + (size_t)f->reg * L; int32_t v = (int32_t)f->v; for (int i = 0; i < L; i++) d[i] = v; }
+    }
+    /* memoria de sin y cos: argumento +0 con su resultado */
+    for (int t = 0; P->memo_reg >= 0 && t < 2; t++) {
+        double *m = w->F + (size_t)(P->memo_reg + 4 * t) * L;
+        double r = t ? cos(0.0 * BP_PS_DEG_TO_RAD) : sin(0.0 * BP_PS_DEG_TO_RAD);
+        for (int i = 0; i < 4 * L; i++) m[i] = (i / L) & 1 ? r : 0.0;
     }
     return true;
 }
@@ -1743,7 +2016,24 @@ static e1_prog *e1_from_ast(const ps_ast_node *root, const bp_ps_func *fn) {
     }
     free(B.nd);
     free(B.kh);
+    free(B.rg);
     return P;
+}
+
+/* Con if/ifelse, E1 hace todos los bloques en cada punto; F1 y K0 hacen los tramos periódicos con salto de Brent,
+ * pero los bloques fuera de tramo van punto a punto por el intérprete. E1 compensa si no hay bloques o si más de 1
+ * de cada 50 queda fuera. */
+static bool e1_cf_compensa(const bp_ps_prog *prog) {
+    long plano = 0, total = 0;
+    if (prog->f1_mode) {
+        plano = prog->f1_plano;
+        total = prog->f1_bloques;
+    } else {
+        for (int i = 0; i < prog->code_len; i++) plano += prog->code[i].kind == BC_JZ;
+        total = plano;
+        for (int r = 0; r < prog->repeats_len; r++) total += (long)prog->repeats[r].repeat_count;
+    }
+    return total == 0 || plano * 50 > total;
 }
 
 /* KP16: clase QoS «interactiva» (macOS) para el hilo que compila una función grande y para los que hacen
@@ -1774,7 +2064,6 @@ static bp_ps_prog *e1_ps_compile_bytes(const uint8_t *src, size_t len, const bp_
     }
     free(scr.items);
     if (len >= KP16_GRANDE) kp16_qos_alta();
-    e1_prog *e1 = e1_from_ast(&root, fn);
     bp_ps_prog *prog = f1_compile(&root);
     if (!prog) {
         prog = (bp_ps_prog *)calloc(1, sizeof(bp_ps_prog));
@@ -1783,8 +2072,9 @@ static bp_ps_prog *e1_ps_compile_bytes(const uint8_t *src, size_t len, const bp_
             prog = NULL;
         }
     }
+    e1_prog *e1 = (prog && e1_cf_compensa(prog)) ? e1_from_ast(&root, fn) : NULL;
     ps_ast_arena_free(&arena);
-    if (!prog) { e1_free(e1); return NULL; }
+    if (!prog) return NULL;
     prog->e1 = e1;
     return prog;
 }
