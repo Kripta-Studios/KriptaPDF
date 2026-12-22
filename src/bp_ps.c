@@ -851,7 +851,6 @@ static bool dag_rehash(sym_dag *d, int new_cap) {
 }
 
 static int dag_intern(sym_dag *d, dag_node n) {
-    if (n.op == DAG_CONST && n.cval == 0.0 && !d->f1_strict) n.cval = 0.0;   /* el modo estricto conserva -0 */
     n.hash = dag_compute_hash(&n);
 
     if (d->ht_cap == 0) {
@@ -909,7 +908,7 @@ static int dag_intern(sym_dag *d, dag_node n) {
 }
 
 static int dag_const(sym_dag *d, double v, bool is_bool) {
-    dag_node n = {DAG_CONST, is_bool, 0, (v == 0.0 && !d->f1_strict) ? 0.0 : v, 0, 0, 0, 0, false};
+    dag_node n = {DAG_CONST, is_bool, 0, v, 0, 0, 0, 0, false};
     return dag_intern(d, n);
 }
 
@@ -948,6 +947,12 @@ static double ps_bitshift_val(double a, double b) {
 static int dag_make_unary(sym_dag *d, dag_op op, int a);
 static int dag_make_binary(sym_dag *d, dag_op op, int a, int b);
 
+static bool dag_cero_neg(double v) {
+    uint64_t u;
+    memcpy(&u, &v, 8);
+    return u == 0x8000000000000000ull;
+}
+
 #if defined(KRIPTA_F1)
 /* KRIPTA_F1: constructores del DAG en modo estricto. Dos bloques con el mismo resumen estricto
  * dan los mismos bits que el intérprete para cualquier entrada: solo se pliegan constantes (con
@@ -979,18 +984,12 @@ static int f1_strict_intern(sym_dag *d, dag_op op, int a, int b, bool is_bool) {
 static int f1_strict_binary(sym_dag *d, dag_op op, int a, int b);
 static int f1_strict_unary(sym_dag *d, dag_op op, int a);
 
-static bool f1_bits_cero_neg(double v) {
-    uint64_t u;
-    memcpy(&u, &v, 8);
-    return u == 0x8000000000000000ull;
-}
-
 /* El valor del nodo x nunca es -0: booleano, constante que no lo es, abs, x*x, o suma con un sumando que nunca lo
  * es (con redondeo al más cercano, a + b = -0 solo si a y b son -0). */
 static bool f1_nunca_cero_neg(const sym_dag *d, int x, int prof) {
     const dag_node *n = &d->nodes[x];
     if (n->is_bool || n->op == DAG_ABS || (n->op == DAG_MUL && n->a == n->b)) return true;
-    if (n->op == DAG_CONST) return !f1_bits_cero_neg(n->cval);
+    if (n->op == DAG_CONST) return !dag_cero_neg(n->cval);
     if (n->op != DAG_ADD || prof > 8) return false;
     return f1_nunca_cero_neg(d, n->a, prof + 1) || f1_nunca_cero_neg(d, n->b, prof + 1);
 }
@@ -1133,7 +1132,7 @@ static int f1_strict_binary(sym_dag *d, dag_op op, int a, int b) {
                 const dag_node *k = s ? na : nb;
                 int x = s ? b : a;
                 if (k->op != DAG_CONST || k->cval != 0.0 || d->nodes[x].is_bool) continue;
-                if (f1_bits_cero_neg(k->cval) || f1_nunca_cero_neg(d, x, 0)) return x;
+                if (dag_cero_neg(k->cval) || f1_nunca_cero_neg(d, x, 0)) return x;
                 if (d->f1_guardas && d->f1_n_cero < F1_GUARDAS_MAX) {
                     d->f1_cero[d->f1_n_cero++] = x;
                     return x;
@@ -1201,7 +1200,7 @@ static int dag_make_unary(sym_dag *d, dag_op op, int a) {
     }
 
     if (op == DAG_NEG) {
-        if (na->op == DAG_NEG) return na->a;
+        if (na->op == DAG_NEG && !d->nodes[na->a].is_bool) return na->a;
         if (na->op == DAG_MUL && d->nodes[na->a].op == DAG_CONST) {
             return dag_make_binary(d, DAG_MUL, dag_const(d, -d->nodes[na->a].cval, false), na->b);
         }
@@ -1225,24 +1224,6 @@ static int dag_make_unary(sym_dag *d, dag_op op, int a) {
     return dag_intern(d, n);
 }
 
-static bool is_exact_pow2(double v) {
-    if (v <= 0.0 || !isfinite(v)) return false;
-    int exp = 0;
-    return frexp(v, &exp) == 0.5;
-}
-
-static bool dag_is_pow2_mul(const sym_dag *d, int id, int *const_id, int *other_id) {
-    const dag_node *n = &d->nodes[id];
-    if (n->op != DAG_MUL) return false;
-    if (d->nodes[n->a].op == DAG_CONST && is_exact_pow2(d->nodes[n->a].cval)) {
-        *const_id = n->a; *other_id = n->b; return true;
-    }
-    if (d->nodes[n->b].op == DAG_CONST && is_exact_pow2(d->nodes[n->b].cval)) {
-        *const_id = n->b; *other_id = n->a; return true;
-    }
-    return false;
-}
-
 static int dag_make_binary(sym_dag *d, dag_op op, int a, int b) {
     if (a < 0 || b < 0) return -1;
 #if defined(KRIPTA_F1)
@@ -1263,6 +1244,7 @@ static int dag_make_binary(sym_dag *d, dag_op op, int a, int b) {
             case DAG_ATAN:     return dag_const(d, ps_atan_deg(va, vb), false);
             case DAG_EQ:       return dag_const(d, va == vb ? 1.0 : 0.0, true);
             case DAG_LT:       return dag_const(d, va < vb ? 1.0 : 0.0, true);
+            case DAG_LE:       return dag_const(d, va <= vb ? 1.0 : 0.0, true);
             case DAG_LAND:     return dag_const(d, (va != 0.0 && vb != 0.0) ? 1.0 : 0.0, true);
             case DAG_LOR:      return dag_const(d, (va != 0.0 || vb != 0.0) ? 1.0 : 0.0, true);
             case DAG_LXOR:     return dag_const(d, ((va != 0.0) != (vb != 0.0)) ? 1.0 : 0.0, true);
@@ -1274,20 +1256,17 @@ static int dag_make_binary(sym_dag *d, dag_op op, int a, int b) {
         }
     }
 
+    /* Solo reescrituras exactas en IEEE-754 (también con -0, Inf y NaN) y con la bandera de booleano del
+     * intérprete: los bloques repetidos de K0 tienen que dar los mismos bits que el código plano. */
     switch (op) {
         case DAG_ADD:
-            if (na->op == DAG_CONST && na->cval == 0.0) return b;
-            if (nb->op == DAG_CONST && nb->cval == 0.0) return a;
+            if (na->op == DAG_CONST && dag_cero_neg(na->cval) && !nb->is_bool) return b;
+            if (nb->op == DAG_CONST && dag_cero_neg(nb->cval) && !na->is_bool) return a;
             if (a == b) return dag_make_binary(d, DAG_MUL, dag_const(d, 2.0, false), a);
-            if (na->op == DAG_NEG && na->a == b) return dag_const(d, 0.0, false);
-            if (nb->op == DAG_NEG && nb->a == a) return dag_const(d, 0.0, false);
             break;
         case DAG_MUL:
-            if ((na->op == DAG_CONST && na->cval == 0.0) || (nb->op == DAG_CONST && nb->cval == 0.0)) {
-                return dag_const(d, 0.0, false);
-            }
-            if (na->op == DAG_CONST && na->cval == 1.0) return b;
-            if (nb->op == DAG_CONST && nb->cval == 1.0) return a;
+            if (na->op == DAG_CONST && na->cval == 1.0 && !nb->is_bool) return b;
+            if (nb->op == DAG_CONST && nb->cval == 1.0 && !na->is_bool) return a;
             if (na->op == DAG_CONST && na->cval == -1.0) return dag_make_unary(d, DAG_NEG, b);
             if (nb->op == DAG_CONST && nb->cval == -1.0) return dag_make_unary(d, DAG_NEG, a);
             if (na->op == DAG_NEG && nb->op == DAG_NEG) {
@@ -1299,41 +1278,16 @@ static int dag_make_binary(sym_dag *d, dag_op op, int a, int b) {
             if (nb->op == DAG_NEG && na->op == DAG_CONST) {
                 return dag_make_binary(d, DAG_MUL, nb->a, dag_const(d, -na->cval, false));
             }
-            /* Pull exact power-of-2 constants outward so (2*x)*y == 2*(x*y) */
-            {
-                int ca = -1, oa = -1, cb = -1, ob = -1;
-                bool pa = dag_is_pow2_mul(d, a, &ca, &oa);
-                bool pb = dag_is_pow2_mul(d, b, &cb, &ob);
-                if (na->op == DAG_CONST && is_exact_pow2(na->cval) && pb) {
-                    return dag_make_binary(d, DAG_MUL, dag_const(d, na->cval * d->nodes[cb].cval, false), ob);
-                }
-                if (nb->op == DAG_CONST && is_exact_pow2(nb->cval) && pa) {
-                    return dag_make_binary(d, DAG_MUL, dag_const(d, nb->cval * d->nodes[ca].cval, false), oa);
-                }
-                if (pa && pb) {
-                    return dag_make_binary(d, DAG_MUL, dag_const(d, d->nodes[ca].cval * d->nodes[cb].cval, false),
-                                           dag_make_binary(d, DAG_MUL, oa, ob));
-                }
-                if (pa && nb->op != DAG_CONST) {
-                    return dag_make_binary(d, DAG_MUL, ca, dag_make_binary(d, DAG_MUL, oa, b));
-                }
-                if (pb && na->op != DAG_CONST) {
-                    return dag_make_binary(d, DAG_MUL, cb, dag_make_binary(d, DAG_MUL, a, ob));
-                }
-            }
             break;
         case DAG_DIV:
             if (nb->op == DAG_CONST) {
                 double c = nb->cval;
-                if (c == 1.0) return a;
+                if (c == 1.0 && !na->is_bool) return a;
                 if (c == -1.0) return dag_make_unary(d, DAG_NEG, a);
                 if (c == 2.0 || c == 4.0 || c == 8.0 || c == 16.0 || c == 0.5 || c == 0.25) {
                     return dag_make_binary(d, DAG_MUL, a, dag_const(d, 1.0 / c, false));
                 }
             }
-            break;
-        case DAG_EQ:
-            if (a == b) return dag_const(d, 1.0, true);
             break;
         case DAG_LT:
             if (a == b) return dag_const(d, 0.0, true);
@@ -1642,15 +1596,9 @@ static bool sym_exec_items(sym_state *st, const ps_ast_node *items, int len, int
                     case PS_OP_NE:       res = dag_make_unary(st->dag, DAG_LNOT, dag_make_binary(st->dag, DAG_EQ, a, b)); break;
                     case PS_OP_LT:       res = dag_make_binary(st->dag, DAG_LT, a, b); break;
                     case PS_OP_GT:       res = dag_make_binary(st->dag, DAG_LT, b, a); break;
-                    /* modo estricto: a<=b tal cual (not(b<a) no es lo mismo con NaN) */
-                    case PS_OP_LE:
-                        res = st->dag->f1_strict ? dag_make_binary(st->dag, DAG_LE, a, b)
-                                                 : dag_make_unary(st->dag, DAG_LNOT, dag_make_binary(st->dag, DAG_LT, b, a));
-                        break;
-                    case PS_OP_GE:
-                        res = st->dag->f1_strict ? dag_make_binary(st->dag, DAG_LE, b, a)
-                                                 : dag_make_unary(st->dag, DAG_LNOT, dag_make_binary(st->dag, DAG_LT, a, b));
-                        break;
+                    /* a<=b tal cual (not(b<a) no es lo mismo con NaN) */
+                    case PS_OP_LE:       res = dag_make_binary(st->dag, DAG_LE, a, b); break;
+                    case PS_OP_GE:       res = dag_make_binary(st->dag, DAG_LE, b, a); break;
                     case PS_OP_BITSHIFT: res = dag_make_binary(st->dag, DAG_BITSHIFT, a, b); break;
                     case PS_OP_AND:
                         res = dag_make_binary(st->dag, (st->dag->nodes[a].is_bool && st->dag->nodes[b].is_bool) ? DAG_LAND : DAG_BAND, a, b);
