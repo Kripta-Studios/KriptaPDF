@@ -1,9 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# KX: libdeflate 1.24 estática para el índice (K3/K7/K20), sin red.
-# Kripta Studios, 2026-12-18 (rutas) y 2026-12-19 (copia incluida, empaque_e1 R1). Derivado de Kret-PDF-Engine
-# v0.1.0 (no0bie).
-# Nunca descarga. Orden:
-#  1. Con KRIPTA_LIBDEFLATE_HEADER y KRIPTA_LIBDEFLATE_LIBRARY: esa libdeflate (como antes).
+# KX: libdeflate 1.24 estática para el índice (K3/K7/K20). Nunca descarga nada.
+# Kripta Studios, 2026-12-18 y 2026-12-19. Derivado de Kret-PDF-Engine v0.1.0 (no0bie).
+# Orden:
+#  1. Con KRIPTA_LIBDEFLATE_HEADER y KRIPTA_LIBDEFLATE_LIBRARY: esa libdeflate.
 #  2. Si no, con KRIPTA_LIBDEFLATE_VENDOR (ON por omisión): la copia de third_party/libdeflate (release 1.24
 #     sin programs/ ni scripts/; licencia MIT en third_party/libdeflate/COPYING y COPYING.libdeflate), compilada
 #     con su propio CMakeLists como biblioteca estática. Es lo que usa el build sin opciones (Arena).

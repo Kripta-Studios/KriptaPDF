@@ -67,7 +67,7 @@ if(NOT WIN32)
     target_link_libraries(kret_pdf_engine PRIVATE m)
 endif()
 
-# KX (Kripta Studios, 2026-12-18): libdeflate 1.24 estática opcional para el índice.
+# KX (Kripta Studios, 2026-12-18): libdeflate 1.24 estática, opcional.
 include("${CMAKE_CURRENT_LIST_DIR}/cmake/kripta_kx.cmake")
 
 if(KRET_PDF_INSTALL)
