@@ -115,18 +115,17 @@ static bool bp_cs_parse_basic(bp_doc *doc, bp_arena *arena, bp_val *cs_val,
     return false;
 }
 
-static bool bp_cs_init(bp_doc *doc, bp_arena *arena, bp_val *cs_val, bp_cs_info *out) {
+/* Un espacio que no se entiende queda en DeviceRGB. */
+static void bp_cs_init(bp_doc *doc, bp_arena *arena, bp_val *cs_val, bp_cs_info *out) {
     memset(out, 0, sizeof(*out));
     cs_val = bp_resolve(doc, arena, cs_val);
     if (!cs_val) {
         out->kind = BP_CS_RGB;
         out->n_comps = 3;
-        return false;
+        return;
     }
 
-    if (bp_cs_parse_basic(doc, arena, cs_val, &out->kind, &out->n_comps, 0)) {
-        return true;
-    }
+    if (bp_cs_parse_basic(doc, arena, cs_val, &out->kind, &out->n_comps, 0)) return;
 
     if (cs_val->type == BP_VAL_ARRAY && cs_val->u.arr.len >= 1) {
         bp_val *tag = bp_resolve(doc, arena, cs_val->u.arr.items[0]);
@@ -150,7 +149,7 @@ static bool bp_cs_init(bp_doc *doc, bp_arena *arena, bp_val *cs_val, bp_cs_info 
                 if (out->tint_fn) {
                     out->kind = BP_CS_TINT;
                     out->n_comps = n_in;
-                    return true;
+                    return;
                 }
             } else if (strcmp(tag->u.str.s, "Indexed") == 0 && cs_val->u.arr.len >= 4) {
                 bp_val *base = cs_val->u.arr.items[1];
@@ -172,14 +171,13 @@ static bool bp_cs_init(bp_doc *doc, bp_arena *arena, bp_val *cs_val, bp_cs_info 
                 out->hival = hival;
                 out->kind = BP_CS_INDEXED;
                 out->n_comps = 1;
-                return out->lookup != NULL;
+                return;
             }
         }
     }
 
     out->kind = BP_CS_RGB;
     out->n_comps = 3;
-    return false;
 }
 
 static inline void bp_basic_to_rgb(bp_cs_kind kind, const double *c,
@@ -298,18 +296,18 @@ static inline void bp_sh_func_eval(const bp_sh_func_set *fs, double t,
     }
 }
 
-static bool bp_read_bool_pair(bp_doc *doc, bp_arena *arena, bp_val *arr, bool out[2]) {
+/* Lo que falte, o no sea un booleano o un entero, queda en false. */
+static void bp_read_bool_pair(bp_doc *doc, bp_arena *arena, bp_val *arr, bool out[2]) {
     out[0] = false;
     out[1] = false;
     arr = bp_resolve(doc, arena, arr);
-    if (!arr || arr->type != BP_VAL_ARRAY || arr->u.arr.len < 2) return false;
+    if (!arr || arr->type != BP_VAL_ARRAY || arr->u.arr.len < 2) return;
     for (int i = 0; i < 2; i++) {
         bp_val *v = bp_resolve(doc, arena, arr->u.arr.items[i]);
         if (!v) continue;
         if (v->type == BP_VAL_BOOL) out[i] = (v->u.b != 0);
         else if (v->type == BP_VAL_INT) out[i] = (v->u.i != 0);
     }
-    return true;
 }
 
 static bool bp_read_num_array(bp_doc *doc, bp_arena *arena, bp_val *arr,
