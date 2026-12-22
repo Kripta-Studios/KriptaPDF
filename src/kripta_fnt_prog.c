@@ -1220,10 +1220,11 @@ static void t2_cerrar(t2_est *s) {
         s->abierto = false;
     }
 }
-static void t2_ancho(t2_est *s, int esperados) {
+/* El ancho va delante de los argumentos del primer operador que limpia la pila: `sobra`, si hay uno de más. */
+static inline void t2_ancho_si(t2_est *s, bool sobra) {
     if (s->hay_w) return;
     s->hay_w = true;
-    if (s->sp > esperados) {
+    if (sobra) {
         s->ancho = s->fd->nomw + s->st[0];
         memmove(s->st, s->st + 1, (size_t)(s->sp - 1) * sizeof(double));
         s->sp--;
@@ -1231,17 +1232,8 @@ static void t2_ancho(t2_est *s, int esperados) {
         s->ancho = s->fd->defw;
     }
 }
-static void t2_ancho_par(t2_est *s) { /* operadores con un número par de argumentos (stems) */
-    if (s->hay_w) return;
-    s->hay_w = true;
-    if (s->sp & 1) {
-        s->ancho = s->fd->nomw + s->st[0];
-        memmove(s->st, s->st + 1, (size_t)(s->sp - 1) * sizeof(double));
-        s->sp--;
-    } else {
-        s->ancho = s->fd->defw;
-    }
-}
+static void t2_ancho(t2_est *s, int esperados) { t2_ancho_si(s, s->sp > esperados); }
+static void t2_ancho_par(t2_est *s) { t2_ancho_si(s, (s->sp & 1) != 0); } /* stems: argumentos pares */
 static inline void t2_mover(t2_est *s, double dx, double dy) {
     t2_cerrar(s);
     s->x += dx;
