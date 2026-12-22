@@ -40,7 +40,8 @@
  * iteración. La reducción perezosa, el bucle de dos rondas, los 40 carriles y la barrera de registros
  * están adaptados de kret-pdf-engine, etiqueta arena-5f0974a (commit 5f0974a), src/bp_int_shade.h y
  * src/bp_int_run.h, © no0bie, AGPL-3.0-only. Las condiciones de validez son cotas de cada paso con su D
- * (ver kp_cadena), no constantes fijas: el resultado es el mismo entero. */
+ * (ver kp_cadena), no constantes fijas: el resultado es el mismo entero. Si el divisor cabe en 15 bits, la cadena va en
+ * carriles de 16 bits: KP16 (todas las rondas y^2 + x + k) o KP16M (mezcladas con c*y + x + k). */
 
 #if !defined(KRIPTA_F1)
 #error "KRIPTA_E1 va sobre KRIPTA_F1"
@@ -80,6 +81,16 @@
 #define E1_LCF 128          /* puntos por lote con regiones */
 #define E1_MAX_REGS 60000
 
+/* Desenrollado de los bucles de carriles, con el pragma de cada compilador: completo (longitud constante, 16 como
+ * mucho) y de 4 en 4. */
+#if defined(__clang__)
+#define E1_DESENROLLA _Pragma("clang loop unroll(full)")
+#define E1_DESENROLLA_4 _Pragma("clang loop unroll_count(4)")
+#else
+#define E1_DESENROLLA _Pragma("GCC unroll 16")
+#define E1_DESENROLLA_4 _Pragma("GCC unroll 4")
+#endif
+
 /* ---------------------------------------------------------------- nodos */
 
 enum { E1N_IN = 0, E1N_K, E1N_OP };
@@ -118,6 +129,9 @@ typedef struct e1_kfill { uint16_t reg; uint8_t f64; double v; } e1_kfill;
 /* Paso de una cadena (E1K_CHAINL): t = a2*r*r + a1*r + b1*l + k2; l = r; r = t mod D. Coeficientes en [0, D). */
 typedef struct e1_paso { uint32_t k2, a2, a1, b1, D; } e1_paso;
 
+/* Ronda de una cadena mixta en carriles de 16 bits (ver kp16m_plan). */
+typedef struct kp16m_ronda { int16_t k, c, f; uint8_t tipo; } kp16m_ronda;
+
 typedef struct e1_prog {
     int n_in, n_out;
     e1_ins *code;
@@ -133,6 +147,7 @@ typedef struct e1_prog {
     e1_paso *pasos;         /* pasos de las cadenas */
     int n_pasos;
     int16_t *kp16c;         /* KP16: clave de cada paso multiplicada por D^-1 mod 2^16 (ver kp16_prueba) */
+    kp16m_ronda *kp16m;     /* KP16M: rondas de las cadenas mixtas, una por paso (ver kp16m_plan) */
     int memo_reg;           /* E1K_SIN_F/E1K_COS_F: 8 registros double de memoria por carril (-1 si no hay) */
     bool cf;                /* tiene regiones (if/ifelse) */
 } e1_prog;
@@ -143,6 +158,7 @@ static void e1_free(struct e1_prog *e) {
     free(e->kf);
     free(e->pasos);
     free(e->kp16c);
+    free(e->kp16m);
     free(e);
 }
 
@@ -1077,6 +1093,14 @@ static void kp_cadena(e1_low *L, const int *out_v, int n_out) {
     free(pas);
 }
 
+/* p^-1 mod 2^16, con p impar (una unidad de Z/2^16Z): Newton desde p, que acierta
+ * 3 bits (p^2 = 1 mod 8) y los dobla en cada vuelta: 3, 6, 12, 24. */
+static uint32_t kp16_inverso(uint32_t p) {
+    uint32_t v = p;
+    for (int i = 0; i < 3; i++) v = (v * (2u - p * v)) & 0xFFFFu;
+    return v;
+}
+
 /* KP16 (Kripta Studios, 2026-12-20). Idea de origen: BoquitaPDF 1.5.0 (AlekJulM, MIT) hace las rondas del
  * enigma en carriles NEON de 16 bits con una prueba exhaustiva de que nada desborda. Este código es propio:
  * no se ha leído ni traducido el de BoquitaPDF (ver NOTICE).
@@ -1099,9 +1123,7 @@ static int kp16_prueba(const e1_paso *ps, int np, int16_t *c_out, uint32_t *par_
     const int64_t p = ps[0].D;
     if (np < 1 || p < 3 || p > 32767 || !(p & 1)) return 0;
     for (int i = 0; i < np; i++) if ((int64_t)ps[i].D != p || ps[i].a2 != 1 || ps[i].a1 != 0 || ps[i].b1 != 1) return 0;
-    uint32_t inv = (uint32_t)p;                         /* p^-1 mod 2^16 (Newton) */
-    for (int i = 0; i < 5; i++) inv = (inv * (2u - (uint32_t)p * inv)) & 0xFFFFu;
-    if ((((uint32_t)p * inv) & 0xFFFFu) != 1u) return 0;
+    const uint32_t inv = kp16_inverso((uint32_t)p);
     const int64_t hk = (p - 1) / 2, r0 = 32768 % p;
     const int64_t m0 = (32768 + p / 2) / p;
     static const int dm[5] = {0, -1, 1, -2, 2};
@@ -1153,6 +1175,176 @@ static int kp16_prueba(const e1_paso *ps, int np, int16_t *c_out, uint32_t *par_
     }
     return 0;
 }
+
+/* Operaciones de 16 bits de KP16 y KP16M. kp16_v es un vector de KP16M_CARR carriles int16; las sumas y los productos
+ * dan la vuelta (anillo Z/2^16Z) y rdmulh(a, b) = floor((2ab + 2^15) / 2^16), o sea, a*b/2^15 redondeado. rdmla(c, a, b)
+ * es c + rdmulh(a, b) en una instrucción (FEAT_RDM, ARMv8.1) o en dos: solo difieren si c + rdmulh(a, b) no cabe en
+ * int16, y los planes no lo permiten. Fuera de arm64, las mismas operaciones en C y de carril en carril. */
+#if defined(__aarch64__)
+typedef int16x8_t kp16_v;
+enum { KP16M_CARR = 8 };
+static inline kp16_v kp16_v_dup(int16_t a) { return vdupq_n_s16(a); }
+static inline kp16_v kp16_v_lee(const int16_t *p) { return vld1q_s16(p); }
+static inline void kp16_v_pon(int16_t *p, kp16_v a) { vst1q_s16(p, a); }
+static inline kp16_v kp16_v_suma(kp16_v a, kp16_v b) { return vaddq_s16(a, b); }
+static inline kp16_v kp16_v_mla(kp16_v c, kp16_v a, kp16_v b) { return vmlaq_s16(c, a, b); }
+static inline kp16_v kp16_v_izq(kp16_v a, kp16_v s) { return vshlq_s16(a, s); }
+static inline kp16_v kp16_v_rdmulh(kp16_v a, kp16_v b) { return vqrdmulhq_s16(a, b); }
+#if defined(__ARM_FEATURE_QRDMX)
+static inline kp16_v kp16_v_rdmla(kp16_v c, kp16_v a, kp16_v b) { return vqrdmlahq_s16(c, a, b); }
+#else
+static inline kp16_v kp16_v_rdmla(kp16_v c, kp16_v a, kp16_v b) { return vaddq_s16(c, vqrdmulhq_s16(a, b)); }
+#endif
+#else
+static inline int16_t kp16_w(int32_t v) { return (int16_t)(uint16_t)(uint32_t)v; }
+static inline int16_t kp16_sat(int64_t v) { return (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v); }
+static inline int16_t kp16_qrdmulh(int16_t a, int16_t b) { return kp16_sat((2 * (int64_t)a * b + 32768) >> 16); }
+static inline int16_t kp16_qrdmlah(int16_t c, int16_t a, int16_t b) {
+    return kp16_sat(((int64_t)c * 65536 + 2 * (int64_t)a * b + 32768) >> 16);
+}
+typedef int16_t kp16_v;
+enum { KP16M_CARR = 1 };
+static inline kp16_v kp16_v_dup(int16_t a) { return a; }
+static inline kp16_v kp16_v_lee(const int16_t *p) { return *p; }
+static inline void kp16_v_pon(int16_t *p, kp16_v a) { *p = a; }
+static inline kp16_v kp16_v_suma(kp16_v a, kp16_v b) { return kp16_w((int32_t)a + b); }
+static inline kp16_v kp16_v_mla(kp16_v c, kp16_v a, kp16_v b) { return kp16_w(c + (int32_t)a * b); }
+static inline kp16_v kp16_v_izq(kp16_v a, kp16_v s) { return kp16_w((int32_t)a * (1 << s)); }
+static inline kp16_v kp16_v_rdmulh(kp16_v a, kp16_v b) { return kp16_qrdmulh(a, b); }
+static inline kp16_v kp16_v_rdmla(kp16_v c, kp16_v a, kp16_v b) { return kp16_qrdmlah(c, a, b); }
+#endif
+
+/* KP16M (Kripta Studios, 2026-12-22): cadenas que mezclan rondas y^2 + x + k y c*y + x + k (mod p), p = D impar de 15
+ * bits, en carriles de 16 bits. Cada valor es un int16 congruente (mod p) con el exacto. La ronda calcula un entero W
+ * congruente con el exacto; como las cuentas dan la vuelta en Z/2^16Z, basta con que W quepa en int16 para que el
+ * carril acabe valiendo W, aunque las sumas y los productos intermedios no quepan.
+ *
+ * Cociente. Para un multiplicador v >= 0 y m = redondeo(v * 2^15 / p), q = rdmulh(a, -m) está a 1/2 como mucho de
+ * -a*m/2^15, así que
+ *     |a*v + q*p| <= |a| * |v*2^15 - m*p| / 2^15 + p/2     y     |q| <= |a|*m/2^15 + 1/2        (kp16m_mul)
+ *  - Lineal: a = y, v = |c|, con c centrado (|c| <= p/2); el signo de c pasa a -m.
+ *  - Cuadrática: y^2 no cabe en 16 bits. Con e = 2^(15 - 2s), h = rdmulh(y << s, y << s) es y^2/e redondeado y
+ *    |y^2 - h*e| <= e/2; a = h, v = e. s es el menor con e < p (así m < 2^15); y << s cabe si |y| <= (2^15 - 1) >> s, y
+ *    entonces h < 2^15 (nunca -2^15 por -2^15, lo único que satura en rdmulh).
+ *  - Reducir x: a = x, v = 1; su cociente se suma al otro.
+ * Clave. p es impar, así que tiene inverso en Z/2^16Z: K = k * p^-1 (mod 2^16) cumple K*p = k en el anillo, y sumar K al
+ * cociente suma k al resultado sin gastar una operación. Vale si K + q (+ el cociente de x) cabe en int16, porque rdmla
+ * satura; si no, k se suma a x antes.
+ *
+ * Plan. kp16m_plan recorre la cadena con una cota X de |x| y otra Y de |y| (al empezar, p - 1) y en cada ronda elige,
+ * de la más barata a la más cara, la primera variante con sus condiciones cumplidas y |W| dentro del límite. El límite
+ * es el de la ronda siguiente: (2^15 - 1) >> s si es cuadrática; si no, 2^15 - 1 - (p - 1)/2, para que x + k quepa en la
+ * de después. Todo en enteros, redondeando las cotas hacia arriba. false: algún paso no es de esas dos formas, los
+ * divisores no son iguales o ninguna variante cabe, y la cadena va en 32 bits. Mira los pasos, no el programa. */
+enum { KP16M_LINEAL = 1, KP16M_RED_X = 2, KP16M_K_EN_X = 4 };      /* bits de kp16m_ronda.tipo */
+#define KP16M_PAD 16        /* e1_ins.pad de una cadena con plan KP16M (KP16 usa 1 y 3) */
+
+/* Constantes de cociente de p: s, m de x (v = 1) y m de h (v = e), con sus errores |v*2^15 - m*p|. */
+typedef struct kp16m_mod { int64_t p, e, mx, mh, dx, dh; int s; } kp16m_mod;
+static kp16m_mod kp16m_mod_de(int64_t p) {
+    kp16m_mod M = {.p = p};
+    while (((int64_t)1 << (15 - 2 * M.s)) >= p) M.s++;      /* p >= 3: s <= 7 */
+    M.e = (int64_t)1 << (15 - 2 * M.s);
+    M.mx = (32768 + p / 2) / p;
+    M.mh = (M.e * 32768 + p / 2) / p;
+    M.dx = llabs(32768 - M.mx * p);
+    M.dh = llabs(M.e * 32768 - M.mh * p);
+    return M;
+}
+
+/* Cotas de |q| (*q) y de |a*v + q*p| (devuelta) si |a| <= A; son enteros, así que vale el suelo. */
+static int64_t kp16m_mul(int64_t A, int64_t m, int64_t d, int64_t p, int64_t *q) {
+    *q = (A * m + 16384) >> 15;
+    return (A * d + 16384 * p) >> 15;
+}
+
+static bool kp16m_plan(const e1_paso *ps, int np, kp16m_ronda *o) {
+    if (np < 1 || ps[0].D < 3 || ps[0].D > 32767 || !(ps[0].D & 1)) return false;
+    const kp16m_mod M = kp16m_mod_de(ps[0].D);
+    const int64_t p = M.p, hp = (p - 1) / 2, lim_cuad = 32767 >> M.s;
+    const uint32_t inv = kp16_inverso((uint32_t)p);
+    int64_t X = p - 1, Y = p - 1;
+    for (int i = 0; i < np; i++) {
+        const e1_paso *u = &ps[i];
+        if (u->D != ps[0].D || u->b1 != 1 || u->a2 > 1 || (u->a2 == 1 && u->a1 != 0)) return false;
+        const bool lineal = u->a2 == 0;
+        int64_t c = u->a1 % p, k = u->k2 % p, m = M.mh, R, Q;
+        if (c > hp) c -= p;
+        if (k > hp) k -= p;
+        if (lineal) {
+            const int64_t ac = llabs(c);
+            m = (ac * 32768 + p / 2) / p;
+            R = kp16m_mul(Y, m, llabs(ac * 32768 - m * p), p, &Q);
+            if (c < 0) m = -m;
+        } else {
+            if (Y > lim_cuad) return false;
+            R = M.e / 2 + kp16m_mul((Y * Y + M.e / 2) / M.e, m, M.dh, p, &Q);
+        }
+        const int64_t ak = llabs(k), K = (int16_t)(uint16_t)((uint32_t)(k & 0xFFFF) * inv), aK = llabs(K);
+        const int64_t lim = (i + 1 < np && ps[i + 1].a2 == 1) ? lim_cuad : 32767 - hp;
+        int64_t qx, qxk;
+        const int64_t rx = kp16m_mul(X, M.mx, M.dx, p, &qx), rxk = kp16m_mul(X + ak, M.mx, M.dx, p, &qxk);
+        int64_t W;
+        int modo;
+        if (aK + Q <= 32767 && (W = X + ak + R) <= lim) modo = 0;
+        else if (aK + Q + qx <= 32767 && (W = rx + ak + R) <= lim) modo = KP16M_RED_X;
+        else if ((W = X + ak + R) <= lim) modo = KP16M_K_EN_X;
+        else if (X + ak <= 32767 && Q + qxk <= 32767 && (W = rxk + R) <= lim) modo = KP16M_K_EN_X | KP16M_RED_X;
+        else return false;
+        o[i] = (kp16m_ronda){(int16_t)((modo & KP16M_K_EN_X) ? k : K), (int16_t)c, (int16_t)-m,
+                             (uint8_t)(modo | (lineal ? KP16M_LINEAL : 0))};
+        X = Y;
+        Y = W;
+    }
+    return true;
+}
+
+/* Una ronda: devuelve W, congruente con y^2 + x + k o c*y + x + k. tipo es constante donde importa la velocidad. */
+typedef struct kp16m_cte { kp16_v p, s, mx; } kp16m_cte;
+static inline __attribute__((always_inline)) kp16_v kp16m_paso(kp16_v x, kp16_v y, kp16_v k, kp16_v c, kp16_v f,
+                                                               kp16m_cte C, int tipo) {
+    kp16_v a = y, q;
+    if (!(tipo & KP16M_LINEAL)) { kp16_v ys = kp16_v_izq(y, C.s); a = kp16_v_rdmulh(ys, ys); c = y; }
+    if (tipo & KP16M_K_EN_X) { x = kp16_v_suma(x, k); q = kp16_v_rdmulh(a, f); }
+    else q = kp16_v_rdmla(k, a, f);
+    if (tipo & KP16M_RED_X) q = kp16_v_rdmla(q, x, C.mx);
+    return kp16_v_mla(kp16_v_mla(x, y, c), q, C.p);
+}
+
+/* Las np rondas del plan sobre n puntos (múltiplo de KP16M_CARR): entra x = l, y = r y sale lo mismo. Dos rondas por
+ * pasada, con los papeles de x e y cambiados, y un bucle por pareja de tipos. */
+#define KP16M_CASO(A, B) case (A) | ((B) << 3): \
+        E1_DESENROLLA_4 \
+        for (int j = 0; j < n; j += KP16M_CARR) { \
+            kp16_v vx = kp16_v_lee(x + j), vy = kp16_v_lee(y + j); \
+            vx = kp16m_paso(vx, vy, k1, c1, f1, C, (A)); \
+            vy = kp16m_paso(vy, vx, k2, c2, f2, C, (B)); \
+            kp16_v_pon(x + j, vx); kp16_v_pon(y + j, vy); \
+        } \
+        break;
+#define KP16M_CASOS(B) KP16M_CASO(0, B) KP16M_CASO(1, B) KP16M_CASO(2, B) KP16M_CASO(3, B) \
+                       KP16M_CASO(4, B) KP16M_CASO(5, B) KP16M_CASO(6, B) KP16M_CASO(7, B)
+static void kp16m_bloque(int16_t *restrict x, int16_t *restrict y, int n, const kp16m_ronda *u, int np, int32_t p) {
+    const kp16m_mod M = kp16m_mod_de(p);
+    const kp16m_cte C = {kp16_v_dup((int16_t)p), kp16_v_dup((int16_t)M.s), kp16_v_dup((int16_t)-M.mx)};
+    for (; np >= 2; np -= 2, u += 2) {
+        const kp16_v k1 = kp16_v_dup(u[0].k), c1 = kp16_v_dup(u[0].c), f1 = kp16_v_dup(u[0].f);
+        const kp16_v k2 = kp16_v_dup(u[1].k), c2 = kp16_v_dup(u[1].c), f2 = kp16_v_dup(u[1].f);
+        switch (u[0].tipo | (u[1].tipo << 3)) {
+            KP16M_CASOS(0) KP16M_CASOS(1) KP16M_CASOS(2) KP16M_CASOS(3)
+            KP16M_CASOS(4) KP16M_CASOS(5) KP16M_CASOS(6) KP16M_CASOS(7)
+        }
+    }
+    if (np == 0) return;
+    const kp16_v k1 = kp16_v_dup(u->k), c1 = kp16_v_dup(u->c), f1 = kp16_v_dup(u->f);
+    for (int j = 0; j < n; j += KP16M_CARR) {
+        const kp16_v vx = kp16_v_lee(x + j), vy = kp16_v_lee(y + j);
+        kp16_v_pon(x + j, vy);
+        kp16_v_pon(y + j, kp16m_paso(vx, vy, k1, c1, f1, C, u->tipo));
+    }
+}
+#undef KP16M_CASO
+#undef KP16M_CASOS
 
 /* Compila el programa a e1_prog. Devuelve NULL si no entra. */
 static e1_prog *e1_lower(e1_build *B, const e1_ent *stk, int sp, int n_in, int n_out, const double *domain) {
@@ -1510,13 +1702,17 @@ static e1_prog *e1_lower(e1_build *B, const e1_ent *stk, int sp, int n_in, int n
         P->n_rf = nrf;
         P->pasos = L->ps; P->n_pasos = L->nps; L->ps = NULL;
         P->kp16c = NULL;
+        P->kp16m = NULL;
         for (int c = 0; c < P->n_code; c++) {
             e1_ins *z = &P->code[c];
             if (z->op != E1K_CHAINL) continue;
             z->pad = 0;
             if (!P->kp16c && !(P->kp16c = (int16_t *)calloc((size_t)P->n_pasos + 1, sizeof(int16_t)))) continue;
             uint32_t par = 0; int modo = kp16_prueba(P->pasos + z->k, z->k2, P->kp16c + z->k, &par);
-            if (modo) { z->pad = (uint16_t)modo; z->m = par; }
+            if (modo) { z->pad = (uint16_t)modo; z->m = par; continue; }
+            if (KP16M_CARR == 1) continue;      /* sin carriles vectoriales, el núcleo de 32 bits es más rápido */
+            if (!P->kp16m && !(P->kp16m = (kp16m_ronda *)calloc((size_t)P->n_pasos, sizeof(kp16m_ronda)))) continue;
+            if (kp16m_plan(P->pasos + z->k, z->k2, P->kp16m + z->k)) z->pad = KP16M_PAD;
         }
         for (int o = 0; o < n_out; o++) P->out_reg[o] = (out_v[o] >= 0) ? phys[out_v[o]] : -1;
         size_t por_punto = (size_t)nri * 4 + (size_t)nrf * 8;
@@ -1557,14 +1753,6 @@ fin:
 /* ---------------------------------------------------------------- ejecución */
 
 #define E1_R restrict
-
-/* Desenrollado completo de los bucles de carriles (de longitud constante, 16 como mucho): cada compilador tiene
- * su pragma. */
-#if defined(__clang__)
-#define E1_DESENROLLA _Pragma("clang loop unroll(full)")
-#else
-#define E1_DESENROLLA _Pragma("GCC unroll 16")
-#endif
 
 #if defined(__x86_64__)
 /* kp_cadena_run en x86: la misma ronda y la misma reducción perezosa con CARR carriles de 32 bits por registro (8 con
@@ -1736,14 +1924,6 @@ static void kp_cadena_run(const int32_t *E1_R r0, const int32_t *E1_R l0, int32_
 /* KP16: núcleo de 16 bits (ver kp16_prueba). Bloques de KP16_G puntos: KP16_NV vectores de 8 carriles para x
  * (= l) e y (= r), dos rondas por iteración intercambiando los papeles. Relleno: el primer punto del bloque. */
 static inline int32_t kp16_canon(int32_t v, int32_t p) { v %= p; return v < 0 ? v + p : v; }
-#if !defined(__aarch64__)
-static inline int16_t kp16_w(int32_t v) { return (int16_t)(uint16_t)(uint32_t)v; }
-static inline int16_t kp16_sat(int64_t v) { return (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v); }
-static inline int16_t kp16_qrdmulh(int16_t a, int16_t b) { return kp16_sat((2 * (int64_t)a * b + 32768) >> 16); }
-static inline int16_t kp16_qrdmlah(int16_t c, int16_t a, int16_t b) {
-    return kp16_sat(((int64_t)c * 65536 + 2 * (int64_t)a * b + 32768) >> 16);
-}
-#endif
 #if defined(__x86_64__)
 /* KP16 en x86: las mismas rondas con CARR carriles de 16 bits por registro (16 con AVX2, 32 con AVX-512BW) y
  * KP16_NV / 2 registros para x y otros tantos para y, así que el bloque es de 96 o de 192 puntos. vpmulhrsw es
@@ -1820,11 +2000,7 @@ static void kp16_run(const int32_t *E1_R r0, const int32_t *E1_R l0, int32_t *E1
         for (int j = 0; j < KP16_NV; j++) { X[j] = vld1q_s16(a + 8 * j); Y[j] = vld1q_s16(b + 8 * j); }
         int16x8_t vR = vdupq_n_s16(R), vM = vdupq_n_s16(nM), vP = vdupq_n_s16((int16_t)p);
         __asm__ volatile("" : "+w"(vR), "+w"(vM), "+w"(vP));
-#if defined(__ARM_FEATURE_QRDMX)
-#define KP16_T(c, s) (modo == 3 ? vqrdmlahq_s16((c), (s), vM) : vaddq_s16((c), vqrdmulhq_s16((s), vM)))
-#else
-#define KP16_T(c, s) vaddq_s16((c), vqrdmulhq_s16((s), vM))
-#endif
+#define KP16_T(c, s) (modo == 3 ? kp16_v_rdmla((c), (s), vM) : vaddq_s16((c), vqrdmulhq_s16((s), vM)))
 #define KP16_RONDA(x, y, c) do { int16x8_t h_ = vqrdmulhq_s16((y), (y)); (x) = vmlaq_s16((x), (y), (y)); \
         (x) = vmlsq_s16((x), h_, vR); int16x8_t t_ = KP16_T((c), (x)); (x) = vmlaq_s16((x), t_, vP); } while (0)
         int i = 0;
@@ -1867,6 +2043,24 @@ static void kp16_run(const int32_t *E1_R r0, const int32_t *E1_R l0, int32_t *E1
         }
 #endif
         for (int j = 0; j < V && j < cnt; j++) { dr[i0 + j] = kp16_canon(b[j], p); dl[i0 + j] = kp16_canon(a[j], p); }
+    }
+}
+
+/* KP16M: la cadena mixta de n puntos con el plan u (ver kp16m_plan). Entradas y salidas como en kp_cadena_run. Los
+ * bloques van en memoria, en la caché de datos: caben enteros y el cambio de bucle de cada dos rondas se reparte entre
+ * más puntos que si fueran en registros. Relleno: el primer punto del bloque. */
+#define KP16M_G 384
+static void kp16m_run(const int32_t *E1_R r0, const int32_t *E1_R l0, int32_t *E1_R dr, int32_t *E1_R dl, int n,
+                      const kp16m_ronda *u, int np, int32_t p) {
+    _Alignas(64) int16_t x[KP16M_G], y[KP16M_G];
+    for (int i0 = 0; i0 < n; i0 += KP16M_G) {
+        const int cnt = (n - i0 < KP16M_G) ? n - i0 : KP16M_G, lleno = (cnt + 7) & ~7;
+        for (int j = 0; j < lleno; j++) {
+            const int s = i0 + (j < cnt ? j : 0);
+            x[j] = (int16_t)kp16_canon(l0[s], p); y[j] = (int16_t)kp16_canon(r0[s], p);
+        }
+        kp16m_bloque(x, y, lleno, u, np, p);
+        for (int j = 0; j < cnt; j++) { dr[i0 + j] = kp16_canon(y[j], p); dl[i0 + j] = kp16_canon(x[j], p); }
     }
 }
 
@@ -1953,6 +2147,10 @@ static bool e1_run(const e1_prog *P, int32_t *I, double *F, int n, int L, struct
             case E1K_CHAINL:
                 if (gpu) {
                     if (!kp_gpu_cadena(gpu, P->pasos + q->k, q->k2, ai, ci, di, I + (size_t)q->b * L, n)) return false;
+                    break;
+                }
+                if (q->pad == KP16M_PAD) {
+                    kp16m_run(ai, ci, di, I + (size_t)q->b * L, n, P->kp16m + q->k, q->k2, (int32_t)P->pasos[q->k].D);
                     break;
                 }
                 if (q->pad) {
