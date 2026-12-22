@@ -1107,16 +1107,15 @@ static inline __attribute__((always_inline)) void bp_lum_rgba8(float *restrict l
 }
 BP_X86_VERSION(void, bp_lum_rgba8, (float *restrict lum, const uint8_t *restrict mrgba8, size_t npx), (lum, mrgba8, npx))
 
-/* Luminancia (/Luminosity) o alfa (/Alpha) de la máscara suave smask_dict por el recorte clip_mask, en un vector de
- * w × h; NULL si no hay ni máscara ni recorte. Solo se calcula en la caja [x0, y0, x1, y1) (y en los píxeles que la
- * redondean, bp_caja_tramo), con los mismos valores que en toda la superficie: el llamador no lee fuera. */
-static float *bp_render_smask_lum(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
-                                  const bp_val *smask_dict, const bp_val *parent_res,
-                                  bp_mat smask_ctm, const uint8_t *clip_mask,
-                                  int w, int h, const int caja[4], int num_threads, int depth) {
-    bp_val *g_stm = (smask_dict && smask_dict->type == BP_VAL_DICT) ?
-                    bp_dict_get_resolved(doc, arena, smask_dict, "G") : NULL;
-    if (!g_stm || g_stm->type != BP_VAL_STREAM) {
+/* Luminancia (/Luminosity) o alfa (/Alpha) de la máscara suave smask_dict, de grupo g_stm, por el recorte clip_mask,
+ * en un vector de w × h; NULL si no hay ni máscara (g_stm NULL) ni recorte. Solo se calcula en la caja
+ * [x0, y0, x1, y1) (y en los píxeles que la redondean, bp_caja_tramo), con los mismos valores que en toda la
+ * superficie: el llamador no lee fuera. */
+static float *bp_render_smask_lum_g(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
+                                    const bp_val *smask_dict, const bp_val *g_stm, const bp_val *parent_res,
+                                    bp_mat smask_ctm, const uint8_t *clip_mask,
+                                    int w, int h, const int caja[4], int num_threads, int depth) {
+    if (!g_stm) {
         if (!clip_mask) return NULL;
         size_t n = (size_t)w * (size_t)h;
         float *lum = (float *)malloc(n * sizeof(float));
@@ -1469,6 +1468,32 @@ static float *bp_render_smask_lum(bp_doc *doc, bp_arena *arena, bp_func_cache *f
         }
 #endif
     }
+    return lum;
+}
+
+/* Máscaras suaves dentro de máscaras suaves. Una cuyo /G ya se está calculando en este hilo (un ciclo, que no
+ * tiene fin) o más allá de BP_SMASK_NIVELES anidadas (cada nivel puede pedir varias veces la máscara del
+ * siguiente: el coste crece en exponencial) no se calcula: lo que la usa se pinta sin ella, solo con el recorte. */
+#define BP_SMASK_NIVELES 8
+static __thread int bp_smask_pila[BP_SMASK_NIVELES];
+static __thread int bp_smask_n;
+
+static float *bp_render_smask_lum(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
+                                  const bp_val *smask_dict, const bp_val *parent_res,
+                                  bp_mat smask_ctm, const uint8_t *clip_mask,
+                                  int w, int h, const int caja[4], int num_threads, int depth) {
+    const bp_val *g_stm = (smask_dict && smask_dict->type == BP_VAL_DICT)
+                              ? bp_dict_get_resolved(doc, arena, smask_dict, "G") : NULL;
+    if (g_stm && g_stm->type != BP_VAL_STREAM) g_stm = NULL;
+    const int obj = g_stm ? g_stm->u.stream.obj_num : 0;
+    if (bp_smask_n >= BP_SMASK_NIVELES) g_stm = NULL;
+    for (int i = 0; i < bp_smask_n && g_stm; i++) {
+        if (obj > 0 && bp_smask_pila[i] == obj) g_stm = NULL;
+    }
+    if (g_stm) bp_smask_pila[bp_smask_n++] = obj;
+    float *lum = bp_render_smask_lum_g(doc, arena, fc, smask_dict, g_stm, parent_res, smask_ctm, clip_mask, w, h,
+                                       caja, num_threads, depth);
+    if (g_stm) bp_smask_n--;
     return lum;
 }
 
