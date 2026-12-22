@@ -2251,6 +2251,10 @@ static void bp_reparto_acumular(uint64_t * restrict acc, const uint64_t * restri
 
 /* ==================== Parallel Flate Giant-Image Fast Path ==================== */
 
+/* La imagen va alineada con los ejes, o girada 90 grados (sus filas, en vertical). */
+#define BP_CTM_ALINEADA(m) (fabs((m).b) < 1e-6 && fabs((m).c) < 1e-6 && fabs((m).a) > 1e-9 && fabs((m).d) > 1e-9)
+#define BP_CTM_TRASPUESTA(m) (fabs((m).a) < 1e-6 && fabs((m).d) < 1e-6 && fabs((m).b) > 1e-9 && fabs((m).c) > 1e-9)
+
 typedef struct bp_par_row_frag {
     bool     active;
     int64_t  row_idx;
@@ -2679,10 +2683,8 @@ static int bp_render_giant_par_flate(bp_doc *doc, size_t off, size_t src_len,
     int dst_h = dy1 - dy0;
     size_t row_bytes = (size_t)info->img_w * (size_t)info->comps;
 
-    bool axis_aligned = (fabs(ctm.b) < 1e-6 && fabs(ctm.c) < 1e-6 &&
-                         fabs(ctm.a) > 1e-9 && fabs(ctm.d) > 1e-9);
-    bool transposed   = (!axis_aligned && fabs(ctm.a) < 1e-6 && fabs(ctm.d) < 1e-6 &&
-                         fabs(ctm.b) > 1e-9 && fabs(ctm.c) > 1e-9);
+    bool axis_aligned = BP_CTM_ALINEADA(ctm);
+    bool transposed = !axis_aligned && BP_CTM_TRASPUESTA(ctm);
     bool single_row_accum = (axis_aligned && fabs(ctm.d) <= (double)info->img_h);
     bool upscaled_axis = (axis_aligned && fabs(ctm.d) > (double)info->img_h);
 
@@ -2890,10 +2892,8 @@ static int bp_render_giant_streaming(bp_doc *doc, const bp_val *img_stm, const b
     size_t row_bytes = (size_t)info->img_w * (size_t)info->comps;
 
     /* Geometry classification for O(1) span lookup */
-    bool axis_aligned = (fabs(ctm.b) < 1e-6 && fabs(ctm.c) < 1e-6 &&
-                         fabs(ctm.a) > 1e-9 && fabs(ctm.d) > 1e-9);
-    bool transposed   = (!axis_aligned && fabs(ctm.a) < 1e-6 && fabs(ctm.d) < 1e-6 &&
-                         fabs(ctm.b) > 1e-9 && fabs(ctm.c) > 1e-9);
+    bool axis_aligned = BP_CTM_ALINEADA(ctm);
+    bool transposed = !axis_aligned && BP_CTM_TRASPUESTA(ctm);
     bool single_row_accum = (axis_aligned && fabs(ctm.d) <= (double)info->img_h);
 
     uint64_t *accum = NULL;
@@ -3326,6 +3326,37 @@ static void *bp_norm_tabla_worker(void *arg) {
     return NULL;
 }
 
+/* Media de cnt muestras sumadas ya por su alfa; sin tinta, (r, g, b, a) se queda como estaba. */
+static inline void bp_media(int cnt, float sr, float sg, float sb, float sa, float *r, float *g, float *b, float *a) {
+    if (cnt > 0 && sa > 0.0f) {
+        float inv_c = 1.0f / (float)cnt;
+        *a = sa * inv_c;
+        *r = sr / sa;
+        *g = sg / sa;
+        *b = sb / sa;
+    }
+}
+
+/* Muestras que promedia un píxel de una imagen reducida: [x0, x1) x [y0, y1), a saltos que dejan 15 por eje como mucho. */
+typedef struct bp_caja_muestras {
+    int64_t x0, x1, y0, y1, paso_x, paso_y;
+} bp_caja_muestras;
+
+static inline bp_caja_muestras bp_caja_de(double sx, double sy, double step_x, double step_y, int64_t w, int64_t h) {
+    int64_t ix0 = (int64_t)floor(sx - 0.5 * step_x);
+    int64_t ix1 = (int64_t)ceil(sx + 0.5 * step_x);
+    int64_t iy0 = (int64_t)floor(sy - 0.5 * step_y);
+    int64_t iy1 = (int64_t)ceil(sy + 0.5 * step_y);
+    if (ix0 < 0) ix0 = 0;
+    if (iy0 < 0) iy0 = 0;
+    if (ix1 > w) ix1 = w;
+    if (iy1 > h) iy1 = h;
+    if (ix0 >= ix1) ix1 = ix0 + 1 <= w ? ix0 + 1 : ix0;
+    if (iy0 >= iy1) iy1 = iy0 + 1 <= h ? iy0 + 1 : iy0;
+    return (bp_caja_muestras){ix0, ix1, iy0, iy1, (ix1 - ix0 > 8) ? (ix1 - ix0) / 8 : 1,
+                              (iy1 - iy0 > 8) ? (iy1 - iy0) / 8 : 1};
+}
+
 static void *bp_render_normal_worker(void *arg) {
     bp_norm_worker_args *w = (bp_norm_worker_args *)arg;
     const bp_image_info *info = w->info;
@@ -3346,23 +3377,11 @@ static void *bp_render_normal_worker(void *arg) {
             float r = 0.0f, g = 0.0f, b = 0.0f, a = 0.0f;
 
             if (downsample) {
-                int64_t ix0 = (int64_t)floor(sx - 0.5 * w->step_x);
-                int64_t ix1 = (int64_t)ceil(sx + 0.5 * w->step_x);
-                int64_t iy0 = (int64_t)floor(sy - 0.5 * w->step_y);
-                int64_t iy1 = (int64_t)ceil(sy + 0.5 * w->step_y);
-                if (ix0 < 0) ix0 = 0;
-                if (iy0 < 0) iy0 = 0;
-                if (ix1 > info->img_w) ix1 = info->img_w;
-                if (iy1 > info->img_h) iy1 = info->img_h;
-                if (ix0 >= ix1) ix1 = ix0 + 1 <= info->img_w ? ix0 + 1 : ix0;
-                if (iy0 >= iy1) iy1 = iy0 + 1 <= info->img_h ? iy0 + 1 : iy0;
-
-                int64_t stepx = (ix1 - ix0 > 8) ? (ix1 - ix0) / 8 : 1;
-                int64_t stepy = (iy1 - iy0 > 8) ? (iy1 - iy0) / 8 : 1;
+                bp_caja_muestras c = bp_caja_de(sx, sy, w->step_x, w->step_y, info->img_w, info->img_h);
                 float sr = 0, sg = 0, sb = 0, sa = 0;
                 int cnt = 0;
-                for (int64_t iy = iy0; iy < iy1; iy += stepy) {
-                    for (int64_t ix = ix0; ix < ix1; ix += stepx) {
+                for (int64_t iy = c.y0; iy < c.y1; iy += c.paso_y) {
+                    for (int64_t ix = c.x0; ix < c.x1; ix += c.paso_x) {
                         float pr = 0.0f, pg = 0.0f, pb = 0.0f, pa = 0.0f;
                         bp_norm_sample(w, ix, iy, &pr, &pg, &pb, &pa);
                         sr += pr * pa;
@@ -3372,13 +3391,7 @@ static void *bp_render_normal_worker(void *arg) {
                         cnt++;
                     }
                 }
-                if (cnt > 0 && sa > 0.0f) {
-                    float inv_c = 1.0f / (float)cnt;
-                    a = sa * inv_c;
-                    r = sr / sa;
-                    g = sg / sa;
-                    b = sb / sa;
-                }
+                bp_media(cnt, sr, sg, sb, sa, &r, &g, &b, &a);
             } else if (use_nearest) {
                 int64_t ix = (int64_t)floor(sx);
                 int64_t iy = (int64_t)floor(sy);
@@ -3647,23 +3660,11 @@ static void *bp_render_masked_worker(void *arg) {
             float r = 0.0f, g = 0.0f, b = 0.0f, a = 0.0f;
 
             if (downsample) {
-                int64_t ix0 = (int64_t)floor(sx - 0.5 * w->step_x);
-                int64_t ix1 = (int64_t)ceil(sx + 0.5 * w->step_x);
-                int64_t iy0 = (int64_t)floor(sy - 0.5 * w->step_y);
-                int64_t iy1 = (int64_t)ceil(sy + 0.5 * w->step_y);
-                if (ix0 < 0) ix0 = 0;
-                if (iy0 < 0) iy0 = 0;
-                if (ix1 > w->native_w) ix1 = w->native_w;
-                if (iy1 > w->native_h) iy1 = w->native_h;
-                if (ix0 >= ix1) ix1 = ix0 + 1 <= w->native_w ? ix0 + 1 : ix0;
-                if (iy0 >= iy1) iy1 = iy0 + 1 <= w->native_h ? iy0 + 1 : iy0;
-
-                int64_t stepx = (ix1 - ix0 > 8) ? (ix1 - ix0) / 8 : 1;
-                int64_t stepy = (iy1 - iy0 > 8) ? (iy1 - iy0) / 8 : 1;
+                bp_caja_muestras c = bp_caja_de(sx, sy, w->step_x, w->step_y, w->native_w, w->native_h);
                 float sr = 0, sg = 0, sb = 0, sa = 0;
                 int cnt = 0;
-                for (int64_t iy = iy0; iy < iy1; iy += stepy) {
-                    for (int64_t ix = ix0; ix < ix1; ix += stepx) {
+                for (int64_t iy = c.y0; iy < c.y1; iy += c.paso_y) {
+                    for (int64_t ix = c.x0; ix < c.x1; ix += c.paso_x) {
                         float pr = 0.0f, pg = 0.0f, pb = 0.0f, pa = 0.0f;
                         bp_mask_sample(w, ix, iy, &pr, &pg, &pb, &pa);
                         float ma = bp_smask_alpha(w->smask, w->native_w, w->native_h, ix, iy);
@@ -3677,13 +3678,7 @@ static void *bp_render_masked_worker(void *arg) {
                         cnt++;
                     }
                 }
-                if (cnt > 0 && sa > 0.0f) {
-                    float inv_c = 1.0f / (float)cnt;
-                    a = sa * inv_c;
-                    r = sr / sa;
-                    g = sg / sa;
-                    b = sb / sa;
-                }
+                bp_media(cnt, sr, sg, sb, sa, &r, &g, &b, &a);
             } else if (use_nearest) {
                 int64_t ix = (int64_t)floor(sx);
                 int64_t iy = (int64_t)floor(sy);
