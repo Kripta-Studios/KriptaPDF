@@ -1787,7 +1787,11 @@ static e1_prog *e1_lower(e1_build *B, const e1_ent *stk, int sp, int n_in, int n
             if (!P->kp16c && !(P->kp16c = (int16_t *)calloc((size_t)P->n_pasos + 1, sizeof(int16_t)))) continue;
             uint32_t par = 0; int modo = kp16_prueba(P->pasos + z->k, z->k2, P->kp16c + z->k, &par);
             if (modo) { z->pad = (uint16_t)modo; z->m = par; continue; }
+#if defined(__x86_64__)
+            if (!__builtin_cpu_supports("ssse3")) continue;     /* los núcleos de kp16m_run */
+#else
             if (KP16M_CARR == 1) continue;      /* sin carriles vectoriales, el núcleo de 32 bits es más rápido */
+#endif
             if (!P->kp16m && !(P->kp16m = (kp16m_ronda *)calloc((size_t)P->n_pasos, sizeof(kp16m_ronda)))) continue;
             kp16m_despl des;
             if (kp16m_plan(P->pasos + z->k, z->k2, P->kp16m + z->k, &des)) {
@@ -2059,6 +2063,82 @@ static void NOMBRE(const int32_t *E1_R r0, const int32_t *E1_R l0, int32_t *E1_R
 KP16_X86(kp16_run_avx2, "avx2", __m256i, 16, KP16_OP256, _mm256_loadu_si256, _mm256_storeu_si256)
 KP16_X86(kp16_run_avx512, "avx512bw", __m512i, 32, KP16_OP512, _mm512_loadu_si512, _mm512_storeu_si512)
 #undef KP16_RONDA
+
+/* KP16M en x86: las rondas de kp16m_paso y el bucle por pareja de tipos de kp16m_bloque, con CARR carriles por registro
+ * (8 con SSSE3, 16 con AVX2, 32 con AVX-512BW). rdmulh es vpmulhrsw: solo difieren en -2^15 por -2^15, y el plan no deja
+ * que se dé (en y << s por sí mismo, |y << s| < 2^15; los otros factores son -m, con |m| < 2^15). rdmla es la suma con
+ * vuelta: el plan acota c + rdmulh(a, b) a int16, así que la que satura da lo mismo. */
+#define KP16M_X86_PASO(OP, x, y, k_, c_, f_, T) do { \
+        __typeof__(x) a_ = (y), v_ = (c_), q_; \
+        if (!((T) & KP16M_LINEAL)) { a_ = OP(sll_epi16)((y), vS); a_ = OP(mulhrs_epi16)(a_, a_); v_ = (y); } \
+        q_ = OP(mulhrs_epi16)(a_, (f_)); \
+        if ((T) & KP16M_K_EN_X) (x) = OP(add_epi16)((x), (k_)); else q_ = OP(add_epi16)(q_, (k_)); \
+        if ((T) & KP16M_RED_X) q_ = OP(add_epi16)(q_, OP(mulhrs_epi16)((x), vMX)); \
+        (x) = OP(add_epi16)((x), OP(mullo_epi16)((y), v_)); \
+        (x) = OP(add_epi16)((x), OP(mullo_epi16)(q_, vP)); } while (0)
+#define KP16M_X86_CTE(OP, s, r) \
+        const __typeof__(vP) k##s = OP(set1_epi16)((r)->k), c##s = OP(set1_epi16)((r)->c), f##s = OP(set1_epi16)((r)->f)
+#define KP16M_X86_CASO(OP, SI, CARR, A, B) case (A) | ((B) << 3): \
+        for (int j = 0; j < n; j += (CARR)) { \
+            __typeof__(vP) X = OP(load_##SI)((const void *)(x + j)), Y = OP(load_##SI)((const void *)(y + j)); \
+            KP16M_X86_PASO(OP, X, Y, k1, c1, f1, A); \
+            KP16M_X86_PASO(OP, Y, X, k2, c2, f2, B); \
+            OP(store_##SI)((void *)(x + j), X); OP(store_##SI)((void *)(y + j), Y); \
+        } \
+        break;
+#define KP16M_X86_CASOS(OP, SI, CARR, B) \
+        KP16M_X86_CASO(OP, SI, CARR, 0, B) KP16M_X86_CASO(OP, SI, CARR, 1, B) KP16M_X86_CASO(OP, SI, CARR, 2, B) \
+        KP16M_X86_CASO(OP, SI, CARR, 3, B) KP16M_X86_CASO(OP, SI, CARR, 4, B) KP16M_X86_CASO(OP, SI, CARR, 5, B) \
+        KP16M_X86_CASO(OP, SI, CARR, 6, B) KP16M_X86_CASO(OP, SI, CARR, 7, B)
+/* Resto en [0, p) de un int32: el cociente en doble, truncado, falla como mucho en uno cuando v es múltiplo de p. */
+static inline __attribute__((always_inline)) int32_t kp16m_x86_canon(int32_t v, int32_t p, double inv) {
+    int32_t r = v - (int32_t)((double)v * inv) * p;
+    r += (r >> 31) & p;
+    r -= p;
+    return r + ((r >> 31) & p);
+}
+#define KP16M_X86(NOMBRE, OBJETIVO, VEC, CARR, OP, SI) \
+__attribute__((target(OBJETIVO))) \
+static void NOMBRE(const int32_t *E1_R r0, const int32_t *E1_R l0, int32_t *E1_R dr, int32_t *E1_R dl, int nt, \
+                   const kp16m_ronda *u0, kp16m_despl z, int np0, int32_t p) { \
+    enum { G = 384 }; \
+    _Alignas(64) int16_t x[G], y[G]; \
+    const kp16m_mod M = kp16m_mod_de(p); \
+    const double inv = 1.0 / p; \
+    VEC vP = OP(set1_epi16)((int16_t)p), vMX = OP(set1_epi16)((int16_t)-M.mx); \
+    const __m128i vS = _mm_cvtsi32_si128(M.s); \
+    for (int i0 = 0; i0 < nt; i0 += G) { \
+        const int cnt = (nt - i0 < G) ? nt - i0 : G, n = (cnt + (CARR) - 1) & -(CARR); \
+        const kp16m_ronda *u = u0; \
+        int np = np0; \
+        for (int j = 0; j < cnt; j++) x[j] = (int16_t)kp16m_x86_canon(l0[i0 + j], p, inv); \
+        for (int j = 0; j < cnt; j++) y[j] = (int16_t)kp16m_x86_canon(r0[i0 + j] - z.r0, p, inv); \
+        for (int j = cnt; j < n; j++) { x[j] = x[0]; y[j] = y[0]; } \
+        for (; np >= 2; np -= 2, u += 2) { \
+            KP16M_X86_CTE(OP, 1, u); KP16M_X86_CTE(OP, 2, u + 1); \
+            switch (u[0].tipo | (u[1].tipo << 3)) { \
+                KP16M_X86_CASOS(OP, SI, CARR, 0) KP16M_X86_CASOS(OP, SI, CARR, 1) KP16M_X86_CASOS(OP, SI, CARR, 2) \
+                KP16M_X86_CASOS(OP, SI, CARR, 3) KP16M_X86_CASOS(OP, SI, CARR, 4) KP16M_X86_CASOS(OP, SI, CARR, 5) \
+                KP16M_X86_CASOS(OP, SI, CARR, 6) KP16M_X86_CASOS(OP, SI, CARR, 7) \
+            } \
+        } \
+        if (np) { \
+            KP16M_X86_CTE(OP, 1, u); \
+            for (int j = 0; j < n; j += (CARR)) { \
+                VEC X = OP(load_##SI)((const void *)(x + j)); \
+                const VEC Y = OP(load_##SI)((const void *)(y + j)); \
+                KP16M_X86_PASO(OP, X, Y, k1, c1, f1, u->tipo); \
+                OP(store_##SI)((void *)(x + j), Y); OP(store_##SI)((void *)(y + j), X); \
+            } \
+        } \
+        for (int j = 0; j < cnt; j++) dr[i0 + j] = kp16m_x86_canon(y[j], p, inv); \
+        for (int j = 0; j < cnt; j++) dl[i0 + j] = kp16m_x86_canon(x[j] + z.l, p, inv); \
+    } \
+}
+#define KP16_OP128(f) _mm_##f
+KP16M_X86(kp16m_run_ssse3, "ssse3", __m128i, 8, KP16_OP128, si128)
+KP16M_X86(kp16m_run_avx2, "avx2", __m256i, 16, KP16_OP256, si256)
+KP16M_X86(kp16m_run_avx512, "avx512bw", __m512i, 32, KP16_OP512, si512)
 #endif
 static void kp16_run(const int32_t *E1_R r0, const int32_t *E1_R l0, int32_t *E1_R dr, int32_t *E1_R dl,
                      int n, const e1_paso *ps, int np, const int16_t *cs, uint32_t par, int modo) {
@@ -2133,6 +2213,11 @@ static void kp16_run(const int32_t *E1_R r0, const int32_t *E1_R l0, int32_t *E1
 #define KP16M_G 384
 static void kp16m_run(const int32_t *E1_R r0, const int32_t *E1_R l0, int32_t *E1_R dr, int32_t *E1_R dl, int n,
                       const kp16m_ronda *u, kp16m_despl z, int np, int32_t p) {
+#if defined(__x86_64__)
+    if (__builtin_cpu_supports("avx512bw")) { kp16m_run_avx512(r0, l0, dr, dl, n, u, z, np, p); return; }
+    if (__builtin_cpu_supports("avx2")) { kp16m_run_avx2(r0, l0, dr, dl, n, u, z, np, p); return; }
+    if (__builtin_cpu_supports("ssse3")) { kp16m_run_ssse3(r0, l0, dr, dl, n, u, z, np, p); return; }
+#endif
     _Alignas(64) int16_t x[KP16M_G], y[KP16M_G];
     for (int i0 = 0; i0 < n; i0 += KP16M_G) {
         const int cnt = (n - i0 < KP16M_G) ? n - i0 : KP16M_G, lleno = (cnt + 7) & ~7;
