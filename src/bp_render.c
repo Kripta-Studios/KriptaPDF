@@ -697,7 +697,7 @@ typedef struct bp_fj_op {
     float alpha;
     bp_blend_mode bm;
     int lum;
-    int y0, y1; /* filas a las que llega (bp_fj_op_filas) */
+    int x0, y0, x1, y1; /* píxeles a los que llega (bp_fj_op_caja) */
 } bp_fj_op;
 typedef struct bp_fj_lum {
     void *token;

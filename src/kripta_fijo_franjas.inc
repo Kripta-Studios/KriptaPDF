@@ -60,15 +60,19 @@ static void bp_fj_rec_liberar(bp_doc *doc, bp_fj_rec *R) {
     R->nops = R->nlum = R->nsh = 0;
 }
 
-/* Filas [o->y0, o->y1) a las que llega la composición o, con el margen de bp_composite_surface_affine. */
-static void bp_fj_op_filas(bp_fj_op *o) {
-    o->y0 = 0;
-    o->y1 = INT_MAX;
+/* Píxeles [x0, x1) × [y0, y1) a los que llega la composición o, con el margen de bp_composite_surface_affine. */
+static void bp_fj_op_caja(bp_fj_op *o) {
+    o->x0 = o->y0 = 0;
+    o->x1 = o->y1 = INT_MAX;
     if (o->ident) return;
-    const double w = (double)o->tex.w, h = (double)o->tex.h, b = o->s2d.b * w, d = o->s2d.d * h;
+    const double w = (double)o->tex.w, h = (double)o->tex.h;
+    const double a = o->s2d.a * w, b = o->s2d.b * w, c = o->s2d.c * h, d = o->s2d.d * h;
+    const double x0 = o->s2d.e + fmin(a, 0.0) + fmin(c, 0.0), x1 = o->s2d.e + fmax(a, 0.0) + fmax(c, 0.0);
     const double y0 = o->s2d.f + fmin(b, 0.0) + fmin(d, 0.0), y1 = o->s2d.f + fmax(b, 0.0) + fmax(d, 0.0);
-    if (y0 >= -1e9 && y1 <= 1e9) { /* y no NaN */
+    if (x0 >= -1e9 && y0 >= -1e9 && x1 <= 1e9 && y1 <= 1e9) { /* y no NaN */
+        o->x0 = (int)floor(x0) - 2;
         o->y0 = (int)floor(y0) - 2;
+        o->x1 = (int)ceil(x1) + 2;
         o->y1 = (int)ceil(y1) + 2;
     }
 }
@@ -87,7 +91,7 @@ static void bp_fj_grabar(bp_doc *doc, bp_fj_rec *R, int cw, int ch, float *temp_
     o.alpha = alpha;
     o.bm = bm;
     o.lum = -1;
-    bp_fj_op_filas(&o);
+    bp_fj_op_caja(&o);
     if (eff_lum) {
         for (int i = R->nlum - 1; i >= 0; i--) {
             if (R->lums[i].token == (const void *)eff_lum) { o.lum = i; break; }
@@ -322,54 +326,18 @@ static void bp_fj_componer(bp_surface *dst, const bp_fj_op *o, const float *lum,
     else bp_fijo_comp_affine_filas(dst, &o->tex, o->s2d, lum, o->alpha, o->bm, y0, y1);
 }
 
-/* Luminancia (o alfa) de la máscara grabada L en las filas [y0, y1) de dst, con los pasos de bp_render_smask_lum:
- * en la tesela lt (un float por píxel), con mt (cuatro) para la superficie de la máscara. Devuelve la vista de lt con
- * las coordenadas de dst. */
-static const float *bp_fj_lum_filas(const bp_fj_lum *L, const bp_surface *dst, float *mt, float *lt, int y0, int y1) {
-    const int cw = dst->w, ch = dst->h;
-    const size_t i0 = (size_t)y0 * cw, i1 = (size_t)y1 * cw, n = i1 - i0;
-    float *lv = (float *)bp_fj_virtual(lt, y0, cw, 4u);
-    if (L->tipo == 1) {
-        /* rama alineada de bp_render_smask_lum: superficie a cero, sus sombreados, luminancia */
-        memset(mt, 0, n * 4u * sizeof(float));
-        bp_surface mv = {cw, ch, (float *)bp_fj_virtual(mt, y0, cw, 16u), false, NULL, dst->muestras};
-        for (int k2 = 0; k2 < L->nsh; k2++) bp_fijo_sh23_filas(L->sh[k2], &mv, y0, y1);
-        const float *mrgba = mv.rgba;
-        if (L->is_alpha ? BP_P6_FM(4) : BP_P6_FM(5)) {
-            bp_p6_arg pa = {lv, mrgba, NULL, NULL, NULL, {0}};
-            (L->is_alpha ? bp_p6_k_f_alpha : BP_X86_FN(bp_p6_k_f_lum_sup))(&pa, i0, i1);
-        } else
-        if (L->is_alpha) {
-            for (size_t i = i0; i < i1; i++) lv[i] = bp_clampf(mrgba[i * 4u + 3u], 0.0f, 1.0f);
-        } else {
-            for (size_t i = i0; i < i1; i++) {
-                float a = mrgba[i * 4u + 3u];
-                float l = BP_LUMF(mrgba[i * 4u + 0u], mrgba[i * 4u + 1u], mrgba[i * 4u + 2u]) * a;
-                lv[i] = bp_clampf(l, 0.0f, 1.0f);
-            }
-        }
-    } else {
-    /* rama general de bp_render_smask_lum con nb = 1, solo estas filas */
-    if (L->has_bc) {
-        for (size_t i = 0; i < n; i++) {
-            mt[i * 4u + 0u] = L->bc[0];
-            mt[i * 4u + 1u] = L->bc[1];
-            mt[i * 4u + 2u] = L->bc[2];
-            mt[i * 4u + 3u] = 1.0f;
-        }
-    } else {
-        memset(mt, 0, n * 4u * sizeof(float));
-    }
-    bp_surface mv = {cw, ch, (float *)bp_fj_virtual(mt, y0, cw, 16u), false, NULL, dst->muestras};
-    if (L->has_mask_op) bp_fj_componer(&mv, &L->mask, NULL, y0, y1);
-    const float *mrgba = mv.rgba;
-    if (L->is_alpha ? BP_P6_FM(6) : L->has_bc ? BP_P6_FM(7) : BP_P6_FM(8)) {
+/* Luminancia (o alfa) de los píxeles [i0, i1) de la superficie mrgba de la máscara grabada L, en lv, con los mismos
+ * bucles que bp_render_smask_lum en cada una de sus ramas. */
+static void bp_fj_lum_tramo(const bp_fj_lum *L, const float *mrgba, float *lv, size_t i0, size_t i1) {
+    const bool alineada = L->tipo == 1;
+    if (L->is_alpha ? (alineada ? BP_P6_FM(4) : BP_P6_FM(6))
+                    : (alineada ? BP_P6_FM(5) : L->has_bc ? BP_P6_FM(7) : BP_P6_FM(8))) {
         bp_p6_arg pa = {lv, mrgba, NULL, NULL, NULL, {0}};
-        (L->is_alpha ? bp_p6_k_f_alpha : L->has_bc ? BP_X86_FN(bp_p6_k_f_lum_bc) : BP_X86_FN(bp_p6_k_f_lum))(&pa, i0, i1);
-    } else
-    if (L->is_alpha) {
+        (L->is_alpha ? bp_p6_k_f_alpha : alineada ? BP_X86_FN(bp_p6_k_f_lum_sup)
+         : L->has_bc ? BP_X86_FN(bp_p6_k_f_lum_bc) : BP_X86_FN(bp_p6_k_f_lum))(&pa, i0, i1);
+    } else if (L->is_alpha) {
         for (size_t i = i0; i < i1; i++) lv[i] = bp_clampf(mrgba[i * 4u + 3u], 0.0f, 1.0f);
-    } else if (L->has_bc) {
+    } else if (!alineada && L->has_bc) {
         for (size_t i = i0; i < i1; i++) {
             float l = BP_LUMF(mrgba[i * 4u + 0u], mrgba[i * 4u + 1u], mrgba[i * 4u + 2u]);
             lv[i] = bp_clampf(l, 0.0f, 1.0f);
@@ -381,18 +349,57 @@ static const float *bp_fj_lum_filas(const bp_fj_lum *L, const bp_surface *dst, f
             lv[i] = bp_clampf(l, 0.0f, 1.0f);
         }
     }
+    if (!L->has_lut) return;
+    if (BP_P6_FM(9)) {
+        bp_p6_arg pa = {lv, NULL, NULL, NULL, L->lut, {0}};
+        bp_p6_k_lut(&pa, i0, i1);
+        return;
     }
-    if (L->has_lut) {
-        if (BP_P6_FM(9)) {
-            bp_p6_arg pa = {lv, NULL, NULL, NULL, L->lut, {0}};
-            bp_p6_k_lut(&pa, i0, i1);
-        } else
-        for (size_t i = i0; i < i1; i++) {
-            int idx = (int)(bp_clampf(lv[i], 0.0f, 1.0f) * 255.0f + 0.5f);
-            if (idx < 0) idx = 0;
-            if (idx > 255) idx = 255;
-            lv[i] = L->lut[idx];
+    for (size_t i = i0; i < i1; i++) {
+        int idx = (int)(bp_clampf(lv[i], 0.0f, 1.0f) * 255.0f + 0.5f);
+        if (idx < 0) idx = 0;
+        if (idx > 255) idx = 255;
+        lv[i] = L->lut[idx];
+    }
+}
+
+/* La máscara grabada L en las filas [y0, y1) de dst y, si es de un formulario y o ocupa menos de media anchura, solo
+ * en las columnas de o: en la tesela lt (un float por píxel), con mt (cuatro) para la superficie de la máscara.
+ * Devuelve la vista de lt con las coordenadas de dst. */
+static const float *bp_fj_lum_filas(const bp_fj_lum *L, const bp_fj_op *o, const bp_surface *dst, float *mt, float *lt,
+                                    int y0, int y1) {
+    const int cw = dst->w;
+    bp_surface mv = {cw, dst->h, (float *)bp_fj_virtual(mt, y0, cw, 16u), false, NULL, dst->muestras};
+    float *lv = (float *)bp_fj_virtual(lt, y0, cw, 4u);
+    int x0 = o->x0 > 0 ? o->x0 : 0, x1 = o->x1 < cw ? o->x1 : cw, tramos = y1 - y0;
+    size_t paso = (size_t)cw, n;
+    if (L->tipo == 1 || x1 - x0 > cw / 2) { /* todas las filas de una vez */
+        x0 = 0;
+        x1 = cw;
+        n = (size_t)tramos * paso;
+        tramos = 1;
+    } else {
+        n = x1 > x0 ? (size_t)(x1 - x0) : 0;
+    }
+    const size_t ini = (size_t)y0 * paso + (size_t)x0;
+    for (int t = 0; t < tramos; t++) {
+        float *f = mv.rgba + (ini + (size_t)t * paso) * 4u;
+        if (L->tipo == 1 || !L->has_bc) {
+            memset(f, 0, n * 4u * sizeof(float));
+            continue;
         }
+        for (size_t i = 0; i < n; i++) {
+            f[i * 4u + 0u] = L->bc[0];
+            f[i * 4u + 1u] = L->bc[1];
+            f[i * 4u + 2u] = L->bc[2];
+            f[i * 4u + 3u] = 1.0f;
+        }
+    }
+    for (int k = 0; k < L->nsh; k++) bp_fijo_sh23_filas(L->sh[k], &mv, y0, y1);
+    if (L->has_mask_op) bp_fj_componer(&mv, &L->mask, NULL, y0, y1);
+    for (int t = 0; t < tramos; t++) {
+        const size_t i0 = ini + (size_t)t * paso;
+        bp_fj_lum_tramo(L, mv.rgba, lv, i0, i0 + n);
     }
     return lv;
 }
@@ -403,7 +410,7 @@ static void bp_fj_componer_ops(const bp_fj_rec *R, bp_surface *dst, float *mt, f
     for (int k = 0; k < R->nops; k++) {
         const bp_fj_op *o = &R->ops[k];
         if (y1 <= o->y0 || y0 >= o->y1) continue;
-        const float *lum = o->lum >= 0 ? bp_fj_lum_filas(&R->lums[o->lum], dst, mt, lt, y0, y1) : NULL;
+        const float *lum = o->lum >= 0 ? bp_fj_lum_filas(&R->lums[o->lum], o, dst, mt, lt, y0, y1) : NULL;
         bp_fj_componer(dst, o, lum, y0, y1);
     }
 }
