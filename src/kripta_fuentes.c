@@ -1446,7 +1446,9 @@ const bp_kf_fuente *bp_kf_buscar(bp_doc *doc, const bp_val *resources, const cha
     bp_kf_fuente *f = NULL;
     bool con_recursos = resources && resources->type == BP_VAL_DICT && nombre && nombre[0];
     bp_val *fs = con_recursos ? bp_dict_get_resolved(doc, &arena, resources, "Font") : NULL;
-    bp_val *crudo = (fs && fs->type == BP_VAL_DICT) ? bp_dict_get(fs, nombre) : NULL;
+    bp_val *crudo = NULL;
+    if (fs && fs->type == BP_VAL_DICT) crudo = bp_dict_get(fs, nombre);
+    else if (fs && fs->type == BP_VAL_ARRAY && fs->u.arr.len > 0) crudo = fs->u.arr.items[0]; /* ExtGState */
     if (!crudo) {
         pthread_mutex_lock(&c->mu);
         f = kf_defecto(c, doc, &arena, dir);

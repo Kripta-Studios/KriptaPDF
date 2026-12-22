@@ -23,8 +23,9 @@
 
 typedef struct bp_kf_fuente bp_kf_fuente;
 
-/* La fuente de /Font /<nombre> en `resources`, o NULL si no se puede dibujar (Type3, o ninguna cara a
- * mano). El resultado vive hasta bp_close() y es de solo lectura (vale entre hilos). */
+/* La fuente de /Font /<nombre> en `resources` (o, si es un ExtGState, la de su /Font [fuente tamaño]), o NULL si no se
+ * puede dibujar (Type3, o ninguna cara a mano). El resultado vive hasta bp_close() y es de solo lectura (vale
+ * entre hilos). */
 const bp_kf_fuente *bp_kf_buscar(bp_doc *doc, const bp_val *resources, const char *nombre);
 
 /* Al empezar a dibujar una página de wpx x hpx píxeles: repone los presupuestos de la página (pasos para

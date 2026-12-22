@@ -3340,6 +3340,28 @@ static void bp_contenido_cubica(bp_path *path, const bp_gstate *gs, const bp_sur
     bp_path_cubic(path, x1, y1, x2, y2, x3, y3, flat, vista);
 }
 
+/* /D de un ExtGState: [[guiones] fase], lo mismo que `d` (ISO 32000-1, tabla 58). */
+static void bp_gs_guiones(bp_doc *doc, bp_arena *arena, bp_gstate *gs, const bp_val *d) {
+    if (!d || d->type != BP_VAL_ARRAY || d->u.arr.len < 2) return;
+    const bp_val *g = bp_resolve(doc, arena, d->u.arr.items[0]);
+    if (!g || g->type != BP_VAL_ARRAY) return;
+    gs->dash_len = g->u.arr.len < 16 ? g->u.arr.len : 16;
+    for (int k = 0; k < gs->dash_len; k++) gs->dash_arr[k] = bp_val_num(bp_resolve(doc, arena, g->u.arr.items[k]), 0.0);
+    gs->dash_phase = bp_val_num(bp_resolve(doc, arena, d->u.arr.items[1]), 0.0);
+}
+
+/* /Font de un ExtGState: [fuente tamaño], lo mismo que Tf con esa fuente. El diccionario hace de /Resources de la fuente
+ * (bp_kf_buscar), así que un Tf posterior nunca la confunde con una de las suyas. */
+static void bp_gs_fuente(bp_doc *doc, bp_arena *arena, bp_gstate *gs, const bp_val *gsd, const bp_val *resources,
+                         int depth) {
+    const bp_val *f = bp_dict_get_resolved(doc, arena, gsd, "Font");
+    if (!f || f->type != BP_VAL_ARRAY || f->u.arr.len < 2) return;
+    gs->font_size = bp_val_num(bp_resolve(doc, arena, f->u.arr.items[1]), gs->font_size);
+    gs->font_res_dict = gsd;
+    snprintf(gs->font_name, sizeof(gs->font_name), "Font");
+    bp_t3_tf(doc, arena, gs, bp_resolve(doc, arena, f->u.arr.items[0]), resources, depth);
+}
+
 /* Cold operator handler (kept out-of-line so hot interpreter loop keeps locals in registers) */
 #if defined(__clang__) || defined(__GNUC__)
 __attribute__((noinline))
@@ -3599,6 +3621,8 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
                 if ((v = bp_dict_get_resolved(doc, arena, gsd, "ML")) != NULL) {
                     gs->miter_limit = bp_val_num(v, gs->miter_limit);
                 }
+                bp_gs_guiones(doc, arena, gs, bp_dict_get_resolved(doc, arena, gsd, "D"));
+                bp_gs_fuente(doc, arena, gs, gsd, resources, depth);
             }
         }
         break;
@@ -6127,7 +6151,8 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
                 cmd->kind = BP_PBIN_RAW_SEQ;
                 have_last_tf = false;
             } else {
-                if (op_code == BP_OP1('q') || op_code == BP_OP1('Q') || op_code == BP_OP2('D', 'o')) {
+                if (op_code == BP_OP1('q') || op_code == BP_OP1('Q') || op_code == BP_OP2('D', 'o') ||
+                    op_code == BP_OP2('g', 's')) { /* gs también puede cambiar la fuente */
                     have_last_tf = false;
                 }
                 /* Coalesce BT + same-font Tf + (Tm|Td) + (Tj|TJ) + ET -> BP_PBIN_TEXT_BLOCK */
