@@ -852,7 +852,7 @@ typedef struct bp_fj_lum {
     bp_recorte recorte;
 } bp_fj_lum;
 typedef struct bp_fj_rec {
-    int depth, modo, motivo; /* modo 1: máscara (una sola composición); motivo: por qué se descarta */
+    int depth, modo; /* modo 1: máscara (una sola composición) */
     bool ok;
     int nops, cap_ops, nlum, cap_lum, nsh, cap_sh;
     bp_fj_op *ops;
@@ -885,11 +885,10 @@ static int bp_fj_activos;
 /* Superficie de una grabación: el tamaño del destino sin sus píxeles. Lo que no se graba no puede pintarse en
  * ella: bp_fj_sin_pixeles lo detecta, descarta la grabación (el contenido sigue por K0) y el llamador no pinta. */
 static float bp_fj_nada[16];
-static bool bp_fj_sin_pixeles(const bp_surface *surf, bool grabable, int motivo) {
+static bool bp_fj_sin_pixeles(const bp_surface *surf, bool grabable) {
     if (surf->rgba != bp_fj_nada || grabable) return false;
     if (bp_fj_r) {
         bp_fj_r->ok = false;
-        bp_fj_r->motivo = motivo;
     }
     return true;
 }
@@ -926,7 +925,7 @@ static float *bp_form_lum_caja(const float *smask_lum, const uint8_t *clip_mask,
     float *lum = (float *)malloc((size_t)w * (size_t)h * sizeof(float));
     if (!lum) return NULL;
 #if defined(KRIPTA_P6_FM)
-    bp_p6_arg pa = {lum, smask_lum, clip_mask, NULL, NULL, {0}};
+    bp_p6_arg pa = {lum, smask_lum, clip_mask, NULL, NULL};
     const int caja[4] = {x0, y0, x1, y1};
     bp_p6_mapa_caja(smask_lum ? bp_p6_k_comb_smask : bp_p6_k_clip, &pa, (size_t)w * (size_t)h, w, caja,
                     num_threads);
@@ -1071,9 +1070,9 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
     const int n_clave = her ? her->n : 0;
 
 #if defined(KRIPTA_FIJO_FRANJAS)
-    if (bp_fj_sin_pixeles(surf, bp_fj_r && bp_fj_r->depth == depth, 13)) return; /* solo se graba a su profundidad */
+    if (bp_fj_sin_pixeles(surf, bp_fj_r && bp_fj_r->depth == depth)) return; /* solo se graba a su profundidad */
     if (BP_FJ_GRABA(depth) && !bp_fj_r->ok) return; /* ya descartada */
-    if (BP_FJ_GRABA(depth) && (clip_mask || grupo)) { bp_fj_r->ok = false; bp_fj_r->motivo = 1; return; } /* FRANJAS: con recorte o con un grupo no aislado o knockout, K0 */
+    if (BP_FJ_GRABA(depth) && (clip_mask || grupo)) { bp_fj_r->ok = false; return; } /* FRANJAS: con recorte o con un grupo no aislado o knockout, K0 */
 #endif
     /* Con recorte, la máscara del compositor es smask_lum × clip_mask (bp_form_lum_caja). */
     float *combined_lum = NULL;
@@ -1181,7 +1180,6 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
              * lienzo hijo (sin superficie que componer, K0 no pinta nada). */
             bp_fj_rec *R = bp_fj_r;
             R->ok = false;
-            R->motivo = 2;
             if (R->capturar && !eff_lum) {
                 bp_her_semilla = her;
                 R->capturado = tw <= 0 || th <= 0 ||
@@ -1330,7 +1328,7 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
             uint8_t *u8 = (uint8_t *)malloc(bp_tex_bytes(cw, ch));
             if (u8) {
 #if defined(KRIPTA_P6_FM)
-                bp_p6_arg pa = {NULL, frgba, NULL, u8, NULL, {0}};
+                bp_p6_arg pa = {NULL, frgba, NULL, u8, NULL};
                 bp_p6_mapa(BP_X86_FN(bp_p6_k_u8), &pa, fpx, num_threads);
 #else
                 for (size_t i = 0; i < fpx; i++) {
@@ -1353,7 +1351,7 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
             }
         } else if (!is_identity) {
 #if defined(KRIPTA_P6)
-            bp_p6_arg pa = {frgba, NULL, NULL, NULL, NULL, {0}};
+            bp_p6_arg pa = {frgba, NULL, NULL, NULL, NULL};
             bp_p6_mapa(bp_p6_k_premul, &pa, fpx, num_threads);
 #else
             for (size_t i = 0; i < fpx; i++) {
@@ -1443,7 +1441,7 @@ static float *bp_render_smask_lum_g(bp_doc *doc, bp_arena *arena, bp_func_cache 
         float *lum = (float *)malloc(n * sizeof(float));
         if (!lum) return NULL;
 #if defined(KRIPTA_P6)
-        bp_p6_arg pa = {lum, NULL, clip_mask, NULL, NULL, {0}};
+        bp_p6_arg pa = {lum, NULL, clip_mask, NULL, NULL};
         bp_p6_mapa_caja(bp_p6_k_clip, &pa, n, w, caja, num_threads);
 #else
         for (int y = caja[1]; y < caja[3]; y++) {
@@ -1517,7 +1515,7 @@ static float *bp_render_smask_lum_g(bp_doc *doc, bp_arena *arena, bp_func_cache 
                         return NULL;
                     }
 #if defined(KRIPTA_P6_FM)
-                    bp_p6_arg pa = {lum, NULL, cached, NULL, NULL, {0}};
+                    bp_p6_arg pa = {lum, NULL, cached, NULL, NULL};
                     bp_p6_mapa(is_alpha ? bp_p6_k_cache_alpha : BP_X86_FN(bp_p6_k_cache_lum), &pa, npx, num_threads);
 #else
                     const float inv255 = 1.0f / 255.0f;
@@ -1637,7 +1635,7 @@ static float *bp_render_smask_lum_g(bp_doc *doc, bp_arena *arena, bp_func_cache 
                         if (lum) {
 #if defined(KRIPTA_P6_FM)
                             if (is_alpha || BP_P6_LUM_SUP) {
-                                bp_p6_arg pa = {lum, mrgba, NULL, NULL, NULL, {0}};
+                                bp_p6_arg pa = {lum, mrgba, NULL, NULL, NULL};
                                 bp_p6_mapa(is_alpha ? bp_p6_k_f_alpha : BP_X86_FN(bp_p6_k_f_lum_sup), &pa, npx, num_threads);
                             } else
 #endif
@@ -1727,7 +1725,7 @@ static float *bp_render_smask_lum_g(bp_doc *doc, bp_arena *arena, bp_func_cache 
                                       bpx <= 256u * 256u);
             float *ldst = lum + (size_t)by0 * (size_t)w;
 #if defined(KRIPTA_P6_FM)
-            bp_p6_arg pa = {ldst, mrgba, NULL, NULL, NULL, {0}};
+            bp_p6_arg pa = {ldst, mrgba, NULL, NULL, NULL};
             bp_p6_mapa_caja(is_alpha ? bp_p6_k_f_alpha : has_bc ? BP_X86_FN(bp_p6_k_f_lum_bc) : BP_X86_FN(bp_p6_k_f_lum),
                             &pa, bpx, w, cb, num_threads);
 #else
@@ -1762,7 +1760,7 @@ static float *bp_render_smask_lum_g(bp_doc *doc, bp_arena *arena, bp_func_cache 
                 lut[k] = bp_clampf((float)out, 0.0f, 1.0f);
             }
 #if defined(KRIPTA_P6_FM)
-            bp_p6_arg pa = {lum, NULL, NULL, NULL, lut, {0}};
+            bp_p6_arg pa = {lum, NULL, NULL, NULL, lut};
             bp_p6_mapa_caja(bp_p6_k_lut, &pa, npx, w, cj, num_threads);
 #else
             for (int y = cj[1]; y < cj[3]; y++) {
@@ -1779,7 +1777,7 @@ static float *bp_render_smask_lum_g(bp_doc *doc, bp_arena *arena, bp_func_cache 
 
     if (clip_mask) {
 #if defined(KRIPTA_P6_FM)
-        bp_p6_arg pa = {lum, NULL, clip_mask, NULL, NULL, {0}};
+        bp_p6_arg pa = {lum, NULL, clip_mask, NULL, NULL};
         bp_p6_mapa_caja(bp_p6_k_mul_clip, &pa, npx, w, cj, num_threads);
 #else
         for (int y = cj[1]; y < cj[3]; y++) {
@@ -1834,7 +1832,7 @@ static void bp_render_shading(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
         bp_fj_sombra(doc, arena, bp_fj_r, sh_dict, sh_type, ctm, smask_dict, clip_mask, alpha, bm);
         return;
     }
-    if (bp_fj_sin_pixeles(surf, false, 14)) return;
+    if (bp_fj_sin_pixeles(surf, false)) return;
 #endif
     if (sh_type == 5 && sh_val->type == BP_VAL_STREAM) {
         int obj_num = sh_val->u.stream.obj_num;
@@ -3945,7 +3943,7 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
                     }
                     bp_bg1_vaciar(ld, false);
                 }
-                if (bp_val_is_name(sub, "Image") && bp_fj_sin_pixeles(surf, false, 15)) break;
+                if (bp_val_is_name(sub, "Image") && bp_fj_sin_pixeles(surf, false)) break;
 #endif
                 if (bp_val_is_name(sub, "Image")) {
                     bp_pintar_imagen(doc, arena, fc, resources, gs, xobj, surf, num_threads, depth);
@@ -4704,7 +4702,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
         if (surf->rgba == bp_fj_nada &&
             bp_fj_sin_pixeles(surf, op_code == BP_OP1('q') || op_code == BP_OP1('Q') || op_code == BP_OP2('c', 'm') ||
                                         op_code == BP_OP2('g', 's') || op_code == BP_OP2('D', 'o') ||
-                                        op_code == BP_OP2('s', 'h'), 16)) {
+                                        op_code == BP_OP2('s', 'h'))) {
             break;
         }
         /* BG1: con el lienzo pendiente, todo operador que no sea diferible lo vacía antes. */

@@ -42,7 +42,6 @@ typedef struct bp_p6_arg {
     const uint8_t *ua;     /* entrada u8 (clip_mask, caché u8, mrgba8) */
     uint8_t *uo;           /* salida u8 */
     const float *lut;      /* LUT de /TR (256) */
-    float bg[4];           /* fondo de página */
 } bp_p6_arg;
 
 typedef void (*bp_p6_nucleo)(const bp_p6_arg *a, size_t i0, size_t i1);

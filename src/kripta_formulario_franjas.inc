@@ -118,10 +118,10 @@ static void bp_fj_op_meter(bp_doc *doc, bp_fj_rec *R, bp_fj_op o, const float *e
         for (int i = R->nlum - 1; i >= 0; i--) {
             if (R->lums[i].token == (const void *)eff_lum) { o.lum = i; break; }
         }
-        if (o.lum < 0) { R->ok = false; R->motivo = 3; } /* luminancia de otra ruta */
+        if (o.lum < 0) R->ok = false; /* luminancia de otra ruta */
     }
     R->propias += bp_fj_op_propias(&o);
-    if (R->propias > BP_FJ_PROPIAS_MAX) { R->ok = false; R->motivo = 14; }
+    if (R->propias > BP_FJ_PROPIAS_MAX) R->ok = false;
     if (R->area_max > 0.0) {
         /* lo que cubre la textura y, si lleva una máscara de la rama general, las filas enteras de esta */
         R->area += fabs(o.s2d.a * o.s2d.d - o.s2d.b * o.s2d.c) * (double)o.tex.w * (double)o.tex.h;
@@ -130,9 +130,9 @@ static void bp_fj_op_meter(bp_doc *doc, bp_fj_rec *R, bp_fj_op o, const float *e
             const int y0 = o.y0 > 0 ? o.y0 : 0, y1 = o.y1 < R->alto ? o.y1 : R->alto;
             if (y1 > y0) R->area += (double)(y1 - y0) * (double)R->ancho * (double)(L->tipo == 1 ? L->nsh : 1);
         }
-        if (!(R->area <= R->area_max)) { R->ok = false; R->motivo = 15; }
+        if (!(R->area <= R->area_max)) R->ok = false;
     }
-    if (R->modo == 1 && (R->nops >= 1 || eff_lum)) { R->ok = false; R->motivo = 4; }
+    if (R->modo == 1 && (R->nops >= 1 || eff_lum)) R->ok = false;
     if (!bp_fj_crecer((void **)&R->ops, &R->cap_ops, R->nops, sizeof(bp_fj_op))) {
         R->ok = false;
         bp_fj_op_liberar(doc, &o);
@@ -149,7 +149,6 @@ static float *bp_fj_mascara(bp_doc *doc, bp_arena *arena, bp_func_cache *fc, bp_
                             const float bc_rgb[3], const bp_surface *surf, int num_threads, int depth) {
     if (nb != 1 || clip_mask || !bp_fj_crecer((void **)&R->lums, &R->cap_lum, R->nlum, sizeof(bp_fj_lum))) {
         R->ok = false;
-        R->motivo = 5;
         return NULL;
     }
     bp_fj_rec R2;
@@ -169,7 +168,6 @@ static float *bp_fj_mascara(bp_doc *doc, bp_arena *arena, bp_func_cache *fc, bp_
     __atomic_sub_fetch(&bp_fj_activos, 1, __ATOMIC_RELAXED);
     if (!R2.ok || R2.nops > 1) {
         R->ok = false;
-        R->motivo = 60 + R2.motivo;
         bp_fj_rec_liberar(doc, &R2);
         return NULL;
     }
@@ -212,13 +210,11 @@ static void bp_fj_sombra(bp_doc *doc, bp_arena *arena, bp_fj_rec *R, const bp_va
     if (smask_dict || clip_mask || (sh_type != 2 && sh_type != 3) ||
         !bp_fj_crecer((void **)&R->sh, &R->cap_sh, R->nsh, sizeof(void *))) {
         R->ok = false;
-        R->motivo = 9;
         return;
     }
     void *p = bp_fijo_sh23_preparar(doc, arena, sh_dict, ctm, alpha, bm);
     if (!p) {
         R->ok = false;
-        R->motivo = 10;
         return;
     }
     R->sh[R->nsh++] = p;
@@ -234,7 +230,6 @@ static float *bp_fj_mascara_alineada(bp_doc *doc, bp_arena *arena, bp_func_cache
     if (clip_mask || !fdata || flen == 0 || !bp_fj_solo_ops(doc, arena, fdata, flen, fres, true) ||
         !bp_fj_crecer((void **)&R->lums, &R->cap_lum, R->nlum, sizeof(bp_fj_lum))) {
         R->ok = false;
-        R->motivo = 11;
         return NULL;
     }
     bp_fj_rec R3;
@@ -251,7 +246,6 @@ static float *bp_fj_mascara_alineada(bp_doc *doc, bp_arena *arena, bp_func_cache
     __atomic_sub_fetch(&bp_fj_activos, 1, __ATOMIC_RELAXED);
     if (!R3.ok || R3.nops || R3.nlum) {
         R->ok = false;
-        R->motivo = 120 + R3.motivo;
         bp_fj_rec_liberar(doc, &R3);
         return NULL;
     }
@@ -419,7 +413,7 @@ static void bp_fj_componer(bp_surface *dst, const bp_fj_op *o, const float *lum,
 static void bp_fj_lum_tramo(const bp_fj_lum *L, const float *mrgba, float *lv, size_t i0, size_t i1) {
     const bool alineada = L->tipo == 1;
     if (L->is_alpha || !alineada || BP_P6_LUM_SUP) {
-        bp_p6_arg pa = {lv, mrgba, NULL, NULL, NULL, {0}};
+        bp_p6_arg pa = {lv, mrgba, NULL, NULL, NULL};
         (L->is_alpha ? bp_p6_k_f_alpha : alineada ? BP_X86_FN(bp_p6_k_f_lum_sup)
          : L->has_bc ? BP_X86_FN(bp_p6_k_f_lum_bc) : BP_X86_FN(bp_p6_k_f_lum))(&pa, i0, i1);
     } else {
@@ -430,7 +424,7 @@ static void bp_fj_lum_tramo(const bp_fj_lum *L, const float *mrgba, float *lv, s
         }
     }
     if (!L->has_lut) return;
-    bp_p6_arg pa = {lv, NULL, NULL, NULL, L->lut, {0}};
+    bp_p6_arg pa = {lv, NULL, NULL, NULL, L->lut};
     bp_p6_k_lut(&pa, i0, i1);
 }
 
@@ -541,7 +535,7 @@ static void *bp_fj_tarea(void *arg) {
         }
         /* cuantización de la caché (bp_render_form_xobject_ex, will_try_cache) */
         uint8_t *u8 = tb->u8;
-        bp_p6_arg pa = {NULL, frgba, NULL, u8, NULL, {0}};
+        bp_p6_arg pa = {NULL, frgba, NULL, u8, NULL};
         BP_X86_FN(bp_p6_k_u8)(&pa, i0, i1);
     }
     return NULL;
