@@ -3903,6 +3903,9 @@ k20_read:
 kripta_k7_ready:
 #endif
     if ((size_t)first_off > dec_len) return false;
+    /* Cada objeto ocupa al menos 3 bytes de la cabecera («1 0»). Sin este tope, un /N enorme desborda los tamaños de
+     * abajo y los búferes, que pasan de un flujo a otro, quedan con más capacidad apuntada que memoria. */
+    if (n_objs > first_off / 3) return false;
 
     if ((size_t)n_objs > sc->obj_nums_cap) {
         size_t nc = (size_t)n_objs < 2048 ? 2048 : (size_t)n_objs;
