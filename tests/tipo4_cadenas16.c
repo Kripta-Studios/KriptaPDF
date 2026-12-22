@@ -3,9 +3,9 @@
  *  1. Plan: por cada ronda de un plan aceptado se recorren TODOS los valores que admiten sus cotas y se comprueba, en
  *     enteros de 64 bits, que ninguna operación satura, que el resultado cabe en int16 y que es congruente con el exacto.
  *  2. Núcleo: cadenas al azar (semilla fija) con divisores impares primos y compuestos, claves y coeficientes extremos y
- *     de 1 a 200 rondas (solo lineales, solo cuadráticas, alternadas y mezcladas), sobre lotes de cualquier tamaño: el
- *     mismo entero que la cuenta directa con % y que el núcleo de 32 bits.
- *  3. Rechazos: divisor par, menor que 3, de más de 15 bits o que cambia, b1 distinto de 1, a2 mayor que 1, y^2 con c*y.
+ *     de 1 a 200 rondas (solo lineales, solo cuadráticas, alternadas, mezcladas y con y^2 + a*y), sobre lotes de
+ *     cualquier tamaño: el mismo entero que la cuenta directa con % y que el núcleo de 32 bits.
+ *  3. Rechazos: divisor par, menor que 3, de más de 15 bits o que cambia, b1 distinto de 1 y a2 mayor que 1.
  *  4. Función: programas PostScript con esas cadenas, E1 frente al intérprete escalar, bit a bit; los sumandos, en
  *     cualquier orden, y el resto, escrito con mod y como a - (a idiv K)*K.
  *  5. Ese resto suelto: a y K de los dos signos, con otros lectores del cociente, y lo que no se debe cambiar.
@@ -34,7 +34,7 @@ static uint32_t azar(void) {
 }
 static int entre(int a, int b) { return a + (int)(azar() % (uint32_t)(b - a + 1)); }
 
-enum { MEZCLA, SOLO_LINEAL, SOLO_CUADRATICA, ALTERNA, N_FORMAS };
+enum { MEZCLA, SOLO_LINEAL, SOLO_CUADRATICA, ALTERNA, CON_LINEAL, N_FORMAS };      /* CON_LINEAL: mezcla con y^2 + a*y */
 
 /* Valor en [0, D): la mitad de las veces, un extremo. */
 static uint32_t extremo(uint32_t D) {
@@ -44,8 +44,8 @@ static uint32_t extremo(uint32_t D) {
 
 static void cadena(e1_paso *ps, int np, uint32_t D, int forma) {
     for (int i = 0; i < np; i++) {
-        bool cuad = forma == SOLO_CUADRATICA || (forma == ALTERNA && (i & 1)) || (forma == MEZCLA && (azar() & 1));
-        ps[i] = (e1_paso){extremo(D), cuad, cuad ? 0 : extremo(D), 1, D};
+        bool cuad = forma == SOLO_CUADRATICA || (forma == ALTERNA && (i & 1)) || ((forma == MEZCLA || forma == CON_LINEAL) && (azar() & 1));
+        ps[i] = (e1_paso){extremo(D), cuad, (cuad && forma != CON_LINEAL) ? 0 : extremo(D), 1, D};
     }
 }
 
@@ -62,8 +62,7 @@ static void agota_plan(const e1_paso *ps, int np, const kp16m_ronda *u) {
         const int tipo = u[i].tipo, lineal = tipo & KP16M_LINEAL;
         const bool en_x = tipo & KP16M_K_EN_X;      /* la clave va en x (kx) o, como K = k/p, en el cociente (kq = K*p) */
         const int64_t K = en_x ? 0 : u[i].k, kx = en_x ? u[i].k : 0, kq = (int16_t)(uint16_t)((uint32_t)K * (uint32_t)p);
-        if ((kx + kq - (int64_t)ps[i].k2) % p != 0 || (lineal && (u[i].c - (int64_t)ps[i].a1) % p != 0))
-            falla("p=%lld ronda %d: coeficientes no congruentes", (long long)p, i);
+        if (lineal && (u[i].c - (int64_t)ps[i].a1) % p != 0) falla("p=%lld ronda %d: c no congruente", (long long)p, i);
         /* parte de y: W_y = (y^2 o c*y) + q*p */
         int64_t wy_min = INT64_MAX, wy_max = INT64_MIN, q_min = INT64_MAX, q_max = INT64_MIN;
         for (int64_t y = -Y; y <= Y; y++) {
@@ -118,10 +117,11 @@ static bool prueba_nucleo(const e1_paso *ps, int np, int n) {
     static kp16m_ronda u[MAX_RONDAS];
     static int32_t r0[MAX_PUNTOS], l0[MAX_PUNTOS], r[2][MAX_PUNTOS + 1], l[2][MAX_PUNTOS + 1];
     const int64_t D = ps[0].D;
-    if (!kp16m_plan(ps, np, u)) return false;
+    kp16m_despl z;
+    if (!kp16m_plan(ps, np, u, &z)) return false;
     for (int j = 0; j < n; j++) { r0[j] = (int32_t)extremo((uint32_t)D); l0[j] = (int32_t)extremo((uint32_t)D); }
     r[0][n] = l[0][n] = -7;
-    kp16m_run(r0, l0, r[0], l[0], n, u, np, (int32_t)D);
+    kp16m_run(r0, l0, r[0], l[0], n, u, z, np, (int32_t)D);
     if (r[0][n] != -7 || l[0][n] != -7) falla("D=%lld n=%d: escribe fuera del lote", (long long)D, n);
     for (int j = 0; j < n; j++) {
         int64_t y = r0[j], x = l0[j];
@@ -155,13 +155,15 @@ static void prueba_cadenas(void) {
             }
             planes[forma]++;
             if (np > 24) continue;
-            kp16m_plan(ps, np, u);
+            kp16m_despl z;
+            kp16m_plan(ps, np, u, &z);
             for (int i = 0; i < np; i++) tipos[u[i].tipo]++;
             agota_plan(ps, np, u);
         }
     }
-    printf("plan y núcleo: %ld cadenas; con plan: mezcla %ld, lineales %ld, cuadráticas %ld, alternas %ld\n", total,
-           planes[MEZCLA], planes[SOLO_LINEAL], planes[SOLO_CUADRATICA], planes[ALTERNA]);
+    printf("plan y núcleo: %ld cadenas; con plan: mezcla %ld, lineales %ld, cuadráticas %ld, alternas %ld, con a*y %ld\n", total,
+           planes[MEZCLA], planes[SOLO_LINEAL], planes[SOLO_CUADRATICA], planes[ALTERNA],
+           planes[CON_LINEAL]);
     printf("rondas agotadas por tipo:");
     for (int t = 0; t < 8; t++) {
         printf(" %ld", tipos[t]);
@@ -175,11 +177,12 @@ static void prueba_cadenas(void) {
 static void rechaza(const char *que, e1_paso malo, int donde) {
     e1_paso ps[20];
     kp16m_ronda u[20];
+    kp16m_despl z;
     cadena(ps, 20, 3001, MEZCLA);
-    if (!kp16m_plan(ps, 20, u)) falla("la cadena de partida no tiene plan");
+    if (!kp16m_plan(ps, 20, u, &z)) falla("la cadena de partida no tiene plan");
     if (donde < 0) for (int i = 0; i < 20; i++) ps[i] = malo;
     else ps[donde] = malo;
-    if (kp16m_plan(ps, 20, u)) falla("plan aceptado con %s", que);
+    if (kp16m_plan(ps, 20, u, &z)) falla("plan aceptado con %s", que);
 }
 
 static void prueba_rechazos(void) {
@@ -190,11 +193,11 @@ static void prueba_rechazos(void) {
         rechaza("b1 = 0", (e1_paso){5, 0, 7, 0, 3001}, i);
         rechaza("b1 = 2", (e1_paso){5, 0, 7, 2, 3001}, i);
         rechaza("a2 = 2", (e1_paso){5, 2, 0, 1, 3001}, i);
-        rechaza("y^2 + c*y", (e1_paso){5, 1, 7, 1, 3001}, i);
     }
     kp16m_ronda u;
+    kp16m_despl z;
     e1_paso uno = {5, 0, 7, 1, 3001};
-    if (kp16m_plan(&uno, 0, &u)) falla("plan aceptado sin rondas");
+    if (kp16m_plan(&uno, 0, &u, &z)) falla("plan aceptado sin rondas");
 }
 
 /* ---- 4 y 5: programas PostScript ---- */
@@ -252,36 +255,46 @@ static usados prueba_programa(const char *src, double lo, double hi) {
     return s;
 }
 
-/* Dividendo de un paso, con x e y en la pila (y en la cima) y e valores más encima: los tres sumandos (y^2 o c*y, x y
- * la clave) en cualquier orden, sumados de izquierda a derecha o de derecha a izquierda, y c a los dos lados. */
+/* Dividendo de un paso, con x e y en la pila (y en la cima): los sumandos (y^2, a*y, x y la clave; o y*(y + a) por
+ * los dos primeros) en cualquier orden, sumados de izquierda a derecha o de derecha a izquierda, y a a los dos lados. */
 static size_t dividendo(char *s, size_t cabe, const e1_paso *q) {
-    static const uint8_t ORDEN[6][3] = {{0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}};
-    const uint8_t *orden = ORDEN[azar() % 6];
+    enum { X, K, CUADRADO, LINEAL, HORNER };
+    int suma[4] = {X, K}, n = 2;
+    if (q->a2 && q->a1 && (azar() & 1)) suma[n++] = HORNER;
+    else {
+        if (q->a2) suma[n++] = CUADRADO;
+        if (q->a1 || !q->a2) suma[n++] = LINEAL;
+    }
+    for (int i = n - 1; i > 0; i--) { const int j = entre(0, i), c = suma[i]; suma[i] = suma[j]; suma[j] = c; }
     const bool derecha = azar() & 1;
     size_t t = 0;
-    int e = 0;
-    for (int i = 0; i < 3; i++) {
-        if (orden[i] == 1) t += (size_t)snprintf(s + t, cabe - t, " %d index", e + 1);
-        else if (orden[i] == 2) t += (size_t)snprintf(s + t, cabe - t, " %u", q->k2);
-        else if (q->a2) t += (size_t)snprintf(s + t, cabe - t, " %d index dup mul", e);
-        else if (azar() & 1) t += (size_t)snprintf(s + t, cabe - t, " %d index %u mul", e, q->a1);
-        else t += (size_t)snprintf(s + t, cabe - t, " %u %d index mul", q->a1, e + 1);
+    int e = 0;      /* valores por encima de y */
+    for (int i = 0; i < n; i++) {
+        switch (suma[i]) {
+            case X: t += (size_t)snprintf(s + t, cabe - t, " %d index", e + 1); break;
+            case K: t += (size_t)snprintf(s + t, cabe - t, " %u", q->k2); break;
+            case CUADRADO: t += (size_t)snprintf(s + t, cabe - t, " %d index dup mul", e); break;
+            case HORNER: t += (size_t)snprintf(s + t, cabe - t, " %d index dup %u add mul", e, q->a1); break;
+            default:
+                if (azar() & 1) t += (size_t)snprintf(s + t, cabe - t, " %d index %u mul", e, q->a1);
+                else t += (size_t)snprintf(s + t, cabe - t, " %u %d index mul", q->a1, e + 1);
+        }
         e++;
         if (i > 0 && !derecha) { t += (size_t)snprintf(s + t, cabe - t, " add"); e--; }
     }
-    if (derecha) t += (size_t)snprintf(s + t, cabe - t, " add add");
+    for (int i = 1; derecha && i < n; i++) t += (size_t)snprintf(s + t, cabe - t, " add");
     return t;
 }
 
 /* Cadenas con el dividendo en cualquier orden y el resto escrito de tres formas. */
 static void prueba_programas(void) {
     static const char *const RESTO[3] = {" %u mod", " dup %u idiv %u mul sub", " dup %u idiv %u exch mul sub"};
-    static char src[MAX_RONDAS * 100 + 200];
+    static char src[MAX_RONDAS * 120 + 200];
     static e1_paso ps[MAX_RONDAS];
     int con = 0, total = 0;
     for (uint32_t D = 3; D < 4200; D += (D < 60) ? 1 : 37) {
         const int np = entre(20, MAX_RONDAS), a = entre(1, 40), b = entre(1, 40);
-        cadena(ps, np, D, entre(0, 1) ? MEZCLA : ALTERNA);
+        cadena(ps, np, D, (int[3]){MEZCLA, ALTERNA, CON_LINEAL}[azar() % 3]);
         for (int r = 0; r < 3; r++) {
             size_t t = (size_t)snprintf(src, sizeof(src), "{ cvi %d mul exch cvi %d mul exch", a, b);
             for (int i = 0; i < np; i++) {
