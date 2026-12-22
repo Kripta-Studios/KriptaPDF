@@ -1,4 +1,3 @@
-#include <limits.h> /* CRIBA_CONJUNTA: INT_MAX en macOS */
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* KRIPTA_F1 (Kripta Studios, 2026-12-18), parte de compilación. Obra derivada de Kret-PDF-Engine
  * v0.1.0 (no0bie). Solo se incluye desde src/bp_ps.c bajo #if defined(KRIPTA_F1).
@@ -15,6 +14,14 @@
  * F1B (2026-12-19): cota barata de sin|cos para «c < sin·sin» (n_tr, preA) y el código plano
  * reservado de una vez. */
 
+#include <limits.h>
+
+#if !defined(KRIPTA_R2_JIT) || !defined(KRIPTA_R2_P1) || !defined(KRIPTA_KP2_FIRM)
+#error "KRIPTA_F1 va con KRIPTA_R2_JIT, KRIPTA_R2_P1 y KRIPTA_KP2_FIRM"
+#endif
+
+/* Periodo de los tramos. R2_P1 (Kripta Studios, 2026-12-19): también los de periodo 1, que así van por F2 y R2_JIT. */
+#define F1_PMIN 1
 #define F1_PMAX 8
 #define F1_SPLIT_MAX 64
 
@@ -65,29 +72,21 @@ typedef struct f1_seq {
     int kp2_estado;                 /* KP2_FIRM: 0 sin probar, 2 en autoprueba, 1 núcleo en flujo verificado, -1 no encaja */
     int kp2_sp;                     /* huecos de la pila con los que se sabe que X e Y no llegan a las salidas, o 0 */
     int kp2_solo;                   /* 1 + el contador, si con kp2_sp huecos las salidas solo dependen de él; o 0 */
-#if defined(KRIPTA_R2_JIT) && BP_PS_HAVE_JIT_A64
+#if BP_PS_HAVE_JIT_A64
     void *r2_jit;                   /* R2_JIT (kripta_f1_exec.inc): vueltas compiladas, o NULL */
     size_t r2_jit_cap;
     int r2_jit_w;                   /* pares de carriles por vuelta del JIT (1 o 2) */
 #endif
 } f1_seq;
 
-#if defined(KRIPTA_R2_JIT) && BP_PS_HAVE_JIT_A64
+#if BP_PS_HAVE_JIT_A64
 static void r2_jit_compilar(f1_seq *s);
 static void r2_jit_liberar(f1_seq *s);
 #endif
 
-/* R2_P1 (Kripta Studios, 2026-12-19): con KRIPTA_R2_P1, F1 también toma programas cuyos tramos son todos de periodo 1
- * (oráculo), que si no evalúa K0 con su propio Brent; así van por F2 y R2_JIT. */
-#if defined(KRIPTA_R2_P1)
-#define R2_PMIN 1
-#else
-#define R2_PMIN 2
-#endif
-
 static void f1_free_seqs(bp_ps_prog *p) {
     for (int i = 0; i < p->f1_n; i++) {
-#if defined(KRIPTA_R2_JIT) && BP_PS_HAVE_JIT_A64
+#if BP_PS_HAVE_JIT_A64
         r2_jit_liberar(&p->f1_seqs[i]);
 #endif
         free(p->f1_seqs[i].consts);
@@ -666,14 +665,14 @@ static int f1_build_seq(f1_cc *cc, bp_ps_prog *prog, const int *cls, int P, uint
     sq.insns = b.insns;
     sq.n_insns = b.n_insns;
     sq.n_regs = b.next_reg;
-#if defined(KRIPTA_R2_JIT) && BP_PS_HAVE_JIT_A64
+#if BP_PS_HAVE_JIT_A64
     r2_jit_compilar(&sq);
 #endif
     if (prog->f1_n >= prog->f1_cap) {
         int nc = prog->f1_cap ? prog->f1_cap * 2 : 4;
         f1_seq *ns = (f1_seq *)realloc(prog->f1_seqs, (size_t)nc * sizeof(f1_seq));
         if (!ns) {
-#if defined(KRIPTA_R2_JIT) && BP_PS_HAVE_JIT_A64
+#if BP_PS_HAVE_JIT_A64
             r2_jit_liberar(&sq);
 #endif
             free(sq.consts);
@@ -767,7 +766,7 @@ static bp_ps_prog *f1_compile_trozos(const ps_ast_node *items, int len, f1_piece
     int *seq_P = (int *)calloc((size_t)np + 1, sizeof(int));
     int *seq_n = (int *)calloc((size_t)np + 1, sizeof(int));
     uint8_t *en_tramo = (uint8_t *)calloc((size_t)np + 1, 1);
-    bool any2 = false;
+    bool hay_tramo = false;
     for (int k = 0; seq_P && seq_n && k < np;) {
         if (pcs[k].p < 0 || pcs[k].cls < 0) { k++; continue; }
         int bestP = 0, bestN = 0;
@@ -781,7 +780,7 @@ static bp_ps_prog *f1_compile_trozos(const ps_ast_node *items, int len, f1_piece
         if (bestP > 0) {
             seq_P[k] = bestP;
             seq_n[k] = bestN;
-            if (bestP >= R2_PMIN) any2 = true;
+            if (bestP >= F1_PMIN) hay_tramo = true;
             k += bestN;
         } else {
             k++;
@@ -790,7 +789,7 @@ static bp_ps_prog *f1_compile_trozos(const ps_ast_node *items, int len, f1_piece
 
     bp_ps_prog *prog = NULL;
     /* Juntar un trozo neutro con el siguiente pide items seguidos, y con trozos repetidos no lo son. */
-    bool ok = any2 && en_tramo && (plano || !neutro);
+    bool ok = hay_tramo && en_tramo && (plano || !neutro);
     if (ok) {
         prog = (bp_ps_prog *)calloc(1, sizeof(bp_ps_prog));
         ok = prog != NULL;
@@ -840,9 +839,9 @@ static bp_ps_prog *f1_compile_trozos(const ps_ast_node *items, int len, f1_piece
             prog->f1_plano += pcs[k].p >= 0 && !en_tramo[k];
         }
     }
-    bool has2 = false;
-    for (int i = 0; prog && i < prog->f1_n; i++) if (prog->f1_seqs[i].P >= R2_PMIN) has2 = true;
-    if (prog && (!ok || !has2)) {
+    bool compilado = false;
+    for (int i = 0; prog && i < prog->f1_n; i++) if (prog->f1_seqs[i].P >= F1_PMIN) compilado = true;
+    if (prog && (!ok || !compilado)) {
         ps_prog_free(prog);
         prog = NULL;
     }

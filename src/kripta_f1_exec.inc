@@ -528,7 +528,7 @@ static void f2_lane_load(const f1_seq *s, f1_lanes *L, f1_ws *ws, int l, int px,
     if (rem) L->endg[l] = L->g + rem[px];
 }
 
-#if defined(KRIPTA_R2_JIT) && BP_PS_HAVE_JIT_A64
+#if BP_PS_HAVE_JIT_A64
 /* R2_JIT (Kripta Studios, 2026-12-19). JIT ARM64 (NEON, 2 carriles por registro) de las kb vueltas
  * de un bloque F2. Hace lo mismo que kb llamadas a f2_vuelta, carril a carril y con las mismas operaciones IEEE
  * (sin FMA; LT y EQ dan 1.0 o +0.0; la condición es «valor != 0»), con el estado en registros: por cada par de
@@ -1060,11 +1060,9 @@ static bool r2_jit_vueltas(const f1_seq *s, f1_lanes *L, double *reg, int nact, 
     for (int l = 0; l < nact; l++) fired[l] = (uint8_t)(fq[l] != 0);
     return true;
 }
-#endif /* KRIPTA_R2_JIT && BP_PS_HAVE_JIT_A64 */
+#endif /* BP_PS_HAVE_JIT_A64 */
 
-#if defined(KRIPTA_KP2_FIRM)
 #include "kripta_kp2_firm.inc"
-#endif
 
 static void f1_pila_cargar(f1_ws *ws, int i, int sp);
 
@@ -1075,7 +1073,7 @@ static void f2_vueltas(const bp_ps_prog *prog, const f1_seq *s, f1_ws *ws, f1_la
                        uint8_t *fired, const int *spv) {
     double *reg = ws->reg;
     if (!s->guardas) {
-#if defined(KRIPTA_R2_JIT) && BP_PS_HAVE_JIT_A64
+#if BP_PS_HAVE_JIT_A64
         if (r2_jit_vueltas(s, L, reg, nact, kb, fired)) return;
 #endif
         for (uint64_t j = 0; j < kb; j++) f2_vuelta(s, L, reg, nact, fired);
