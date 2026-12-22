@@ -957,68 +957,103 @@ static void e1_paso_add(e1_low *L, e1_paso s) {
     L->ps[L->nps++] = s;
 }
 
-/* Forma lineal cy*y + cx*x + ck de un operando de un paso de cadena: y (el resultado del paso anterior), x (el del
- * de antes), una constante entera, o un MULK_I de y o de x con un solo uso (el paso lo absorbe: *mk). Cuenta en
- * *ry y *rx las lecturas de y y de x. */
-typedef struct kp_lin { int64_t y, x, k; } kp_lin;
+/* Polinomio de un paso de cadena: y2*y^2 + y*y + x*x + k en y (el resultado del paso anterior) y x (el del de antes). */
+typedef struct kp_pol { int64_t y2, y, x, k; } kp_pol;
 
-static bool kp_lin_de(const e1_low *L, const int32_t *def, const int32_t *nuse, int v, int y, int x,
-                      kp_lin *f, int *mk, int *ry, int *rx) {
-    int64_t m = 1;
-    if (v >= 0 && def[v] >= 0 && L->v[def[v]].op == E1K_MULK_I && nuse[v] == 1 && *mk < 0) {
-        *mk = def[v];
-        m = L->v[def[v]].k;
-        v = L->v[def[v]].a;
-    }
-    kp_lin z = {0, 0, 0};
-    if (v < 0) return false;
-    if (v == y) { z.y = m; (*ry)++; }
-    else if (v == x) { z.x = m; (*rx)++; }
-    else if (L->vpin[v] == 1 && !L->vf64[v]) z.k = m * (int64_t)L->vk[v];
-    else return false;
-    if (z.y > (1 << 30) || z.y < -(1 << 30) || z.x > (1 << 30) || z.x < -(1 << 30) || z.k > (1 << 30) || z.k < -(1 << 30))
-        return false;
-    *f = z;
+/* Lectura del dividendo de un paso: las instrucciones que lo calculan, desde la de índice t0 (el paso anterior), se
+ * absorben si nadie más las lee. absorbidas las cuenta; ry y rx, las lecturas de y y de x. */
+typedef struct kp_lector {
+    const e1_low *L;
+    const int32_t *def, *nuse;
+    int y, x, t0, absorbidas, ry, rx;
+} kp_lector;
+#define KP_ABSORBE 16       /* instrucciones por paso como mucho */
+
+static kp_pol kp_suma(kp_pol a, kp_pol b, int64_t s) { return (kp_pol){a.y2 + s * b.y2, a.y + s * b.y, a.x + s * b.x, a.k + s * b.k}; }
+
+/* a*b; false si salen términos que un paso no admite (x^2, x*y o de grado 3 o más). */
+static bool kp_producto(kp_pol a, kp_pol b, kp_pol *r) {
+    if ((a.x && (b.x || b.y)) || (a.y && b.x) || (a.y2 && (b.y2 || b.y || b.x)) || (b.y2 && (a.y || a.x))) return false;
+    *r = (kp_pol){a.y2 * b.k + a.k * b.y2 + a.y * b.y, a.y * b.k + a.k * b.y, a.x * b.k + a.k * b.x, a.k * b.k};
     return true;
 }
 
-/* Dividendo del paso q (LMOD_*) como c[0]*y^2 + c[1]*y + c[2]*x + c[3] con coeficientes enteros. false si no
- * es de esa forma (términos x^2 o x*y, otro operando, coeficientes de más de 2^30). */
-static bool kp_poli(const e1_low *L, const int32_t *def, const int32_t *nuse, const e1_vins *q, int y, int x,
-                    int64_t c[4], int *mk, int *ry, int *rx) {
-    bool prod = false, suma = false;
+/* Aritmética entera sin mod: lo que un paso puede absorber. */
+static bool kp_entera(int op) {
+    switch (op) {
+        case E1K_ADD_I: case E1K_SUB_I: case E1K_MUL_I: case E1K_ADDK_I: case E1K_SUBK_I: case E1K_RSUBK_I:
+        case E1K_MULK_I: case E1K_NEG_I: case E1K_LIN_M: case E1K_LIN_MC: case E1K_LIN_C:
+            return true;
+        default:
+            return false;
+    }
+}
+
+static bool kp_operando(kp_lector *K, int v, kp_pol *r);
+
+/* Polinomio que calcula q (kp_entera) o el dividendo de q (MODK_U, LMOD_*). Los coeficientes son enteros exactos y las
+ * instrucciones, sumas y productos módulo 2^32: el orden y la asociación en que estén escritos los sumandos dan igual. */
+static bool kp_poli(kp_lector *K, const e1_vins *q, kp_pol *r) {
+    const kp_pol k = {0, 0, 0, q->k}, k2 = {0, 0, 0, q->k2};
+    kp_pol a, b, c;
+    if (!kp_operando(K, q->a, &a)) return false;
     switch (q->op) {
-        case E1K_LMOD_K: break;
-        case E1K_LMOD_C: suma = true; break;
-        case E1K_LMOD_M: prod = true; break;
-        case E1K_LMOD_MC: case E1K_LMOD_SC: prod = suma = true; break;
+        case E1K_MODK_U: *r = a; return true;
+        case E1K_LMOD_K: *r = kp_suma(a, k2, 1); return true;
+        case E1K_ADDK_I: *r = kp_suma(a, k, 1); return true;
+        case E1K_SUBK_I: *r = kp_suma(a, k, -1); return true;
+        case E1K_RSUBK_I: *r = kp_suma(k, a, -1); return true;
+        case E1K_NEG_I: *r = kp_suma((kp_pol){0, 0, 0, 0}, a, -1); return true;
+        case E1K_MULK_I: return kp_producto(a, k, r);
+        case E1K_LIN_C: case E1K_LMOD_C:
+            if (!kp_operando(K, q->c, &c)) return false;
+            *r = kp_suma(kp_suma(a, c, 1), k2, 1);
+            return true;
+        case E1K_ADD_I: case E1K_SUB_I:
+            if (!kp_operando(K, q->b, &b)) return false;
+            *r = kp_suma(a, b, q->op == E1K_ADD_I ? 1 : -1);
+            return true;
+        case E1K_MUL_I: case E1K_LIN_M: case E1K_LMOD_M: case E1K_LIN_MC: case E1K_LMOD_MC: case E1K_LMOD_SC:
+            if (!kp_operando(K, q->b, &b) || !kp_producto(a, b, r)) return false;
+            if (q->op != E1K_MUL_I) *r = kp_suma(*r, k2, 1);
+            if (q->op != E1K_LIN_MC && q->op != E1K_LMOD_MC && q->op != E1K_LMOD_SC) return true;
+            if (!kp_operando(K, q->c, &c)) return false;
+            *r = kp_suma(*r, c, 1);
+            return true;
         default: return false;
     }
-    kp_lin a, b = {0, 0, 1}, s = {0, 0, 0};
-    *mk = -1;
-    *ry = *rx = 0;
-    if (!kp_lin_de(L, def, nuse, q->a, y, x, &a, mk, ry, rx)) return false;
-    if (prod && !kp_lin_de(L, def, nuse, q->b, y, x, &b, mk, ry, rx)) return false;
-    if (suma && !kp_lin_de(L, def, nuse, q->c, y, x, &s, mk, ry, rx)) return false;
-    if (a.x * b.x != 0 || a.x * b.y != 0 || a.y * b.x != 0) return false;
-    c[0] = a.y * b.y;
-    c[1] = a.y * b.k + a.k * b.y + s.y;
-    c[2] = a.x * b.k + a.k * b.x + s.x;
-    c[3] = a.k * b.k + s.k + (int32_t)q->k2;
-    return true;
 }
 
-/* c[0]*h^2 + c[1]*h + c[2]*h + c[3] con |c[i]| (en double: exacto mientras no pase de 2^53, y si pasa, el
+/* Polinomio del virtual v: y, x, una constante o una instrucción del paso con un solo lector. Con coeficientes de hasta
+ * 2^30, los productos y las sumas de kp_poli caben en int64. */
+static bool kp_operando(kp_lector *K, int v, kp_pol *r) {
+    const e1_low *L = K->L;
+    const int64_t tope = 1 << 30;
+    if (v < 0) return false;
+    if (v == K->y) { *r = (kp_pol){0, 1, 0, 0}; K->ry++; }
+    else if (v == K->x) { *r = (kp_pol){0, 0, 1, 0}; K->rx++; }
+    else if (L->vpin[v] == 1 && !L->vf64[v]) *r = (kp_pol){0, 0, 0, (int64_t)L->vk[v]};
+    else {
+        if (K->nuse[v] != 1 || K->def[v] <= K->t0 || K->absorbidas >= KP_ABSORBE) return false;
+        const e1_vins *q = &L->v[K->def[v]];
+        K->absorbidas++;
+        if (!kp_entera(q->op) || !kp_poli(K, q, r)) return false;
+    }
+    return llabs(r->y2) <= tope && llabs(r->y) <= tope && llabs(r->x) <= tope && llabs(r->k) <= tope;
+}
+
+/* |c.y2|*h^2 + (|c.y| + |c.x|)*h + |c.k| (en double: exacto mientras no pase de 2^53, y si pasa, el
  * redondeo no lo baja de 2^31). */
-static double kp_cota(const int64_t c[4], double h) {
-    return fabs((double)c[0]) * h * h + fabs((double)c[1]) * h + fabs((double)c[2]) * h + fabs((double)c[3]);
+static double kp_cota(kp_pol c, double h) {
+    return fabs((double)c.y2) * h * h + fabs((double)c.y) * h + fabs((double)c.x) * h + fabs((double)c.k);
 }
 
-/* KP_CADENA: rachas de mods por el mismo D (pasos LMOD_*) en que cada dividendo, a partir del tercero, es un
+/* KP_CADENA: rachas de mods por el mismo D (pasos MODK_U o LMOD_*) en que cada dividendo, a partir del tercero, es un
  * polinomio entero a2*y^2 + a1*y + b1*x + k del resultado del paso anterior (y) y del de antes (x): una
  * recurrencia de orden 2 con paso polinómico de grado <= 2 (y^2 + x + k, c*y + x + k, y + x...). Los dos primeros
  * pasos quedan como estaban; del tercero en adelante (KP_MIN_PASOS o más) va un solo E1K_CHAINL, con r y l en
- * registros, y los valores intermedios no se escriben. Un MULK_I de y o de x que solo use el paso entra en él.
+ * registros, y los valores intermedios no se escriben. Las sumas y productos que solo use el paso entran en él, estén
+ * en el orden que estén (kp_poli).
  *
  * Por qué es exacta. En el programa exacto, y y x son restos de un mod con dividendo >= 0 (MODK_U): están en
  * [0, D). Si la cota |a2| (D-1)^2 + |a1| (D-1) + |b1| (D-1) + |k| es < 2^31, el polinomio es el dividendo que
@@ -1032,10 +1067,10 @@ static void kp_cadena(e1_low *L, const int *out_v, int n_out) {
     int nv = L->nv;
     int32_t *nuse = (int32_t *)calloc((size_t)(nv + 1), sizeof(int32_t));
     int32_t *def = (int32_t *)malloc(((size_t)nv + 1) * sizeof(int32_t));
-    int32_t *run = (int32_t *)malloc(((size_t)L->n + 1) * 3 * sizeof(int32_t));
+    int32_t *run = (int32_t *)malloc(((size_t)L->n + 1) * 2 * sizeof(int32_t));
     e1_paso *pas = (e1_paso *)malloc(((size_t)L->n + 1) * sizeof(e1_paso));
     if (!nuse || !def || !run || !pas) { free(nuse); free(def); free(run); free(pas); return; }
-    int32_t *mkr = run + L->n + 1, *ryv = mkr + L->n + 1;   /* por paso: MULK_I absorbido y lecturas de y */
+    int32_t *ryv = run + L->n + 1;                          /* por paso: lecturas de y */
     for (int v = 0; v < nv; v++) def[v] = -1;
     for (int t = 0; t < L->n; t++) {
         const e1_vins *q = &L->v[t];
@@ -1046,29 +1081,24 @@ static void kp_cadena(e1_low *L, const int *out_v, int n_out) {
         if (q->c >= 0) nuse[q->c]++;
     }
     for (int o = 0; o < n_out; o++) if (out_v[o] >= 0) nuse[out_v[o]] += 8;
-    int nr = 0, npend = 0, pend = -1;     /* MULK_I desde el último paso */
+    int nr = 0, npend = 0;                /* instrucciones enteras desde el último paso */
     for (int t = 0; t <= L->n && !L->bad; t++) {
         const e1_vins *q = (t < L->n) ? &L->v[t] : NULL;
         if (q && q->op == E1K_DEAD) continue;
-        if (q && q->op == E1K_MULK_I) { npend++; pend = t; continue; }
-        bool lmod = q && q->op >= E1K_LMOD_K && q->op <= E1K_LMOD_SC && q->k > 1;
+        if (q && kp_entera(q->op)) { npend++; continue; }
+        bool lmod = q && (q->op == E1K_MODK_U || (q->op >= E1K_LMOD_K && q->op <= E1K_LMOD_SC)) && q->k > 1;
         bool ext = lmod && nr > 0 && q->k == L->v[run[0]].k;
         if (ext && nr >= 2) {
-            int y = L->v[run[nr - 1]].d, x = L->v[run[nr - 2]].d;
-            int64_t c[4];
-            int mk, ry, rx;
-            ext = kp_poli(L, def, nuse, q, y, x, c, &mk, &ry, &rx) &&
-                  ((npend == 0 && mk < 0) || (npend == 1 && mk == pend)) &&
-                  (nr < 4 || nuse[x] == ryv[nr - 1] + rx);
+            kp_lector K = {L, def, nuse, L->v[run[nr - 1]].d, L->v[run[nr - 2]].d, run[nr - 1], 0, 0, 0};
+            kp_pol c;
             const int64_t D = q->k;
-            if (ext) ext = kp_cota(c, (double)(D - 1)) < 2147483648.0;
+            ext = kp_poli(&K, q, &c) && K.absorbidas == npend && (nr < 4 || nuse[K.x] == ryv[nr - 1] + K.rx) &&
+                  kp_cota(c, (double)(D - 1)) < 2147483648.0;
             if (ext) {
-                int64_t r[4];
-                for (int i = 0; i < 4; i++) { r[i] = c[i] % D; if (r[i] < 0) r[i] += D; }
-                ext = kp_cota(r, (double)(2 * D - 1)) < 2147483648.0;
-                pas[nr] = (e1_paso){(uint32_t)r[3], (uint32_t)r[0], (uint32_t)r[1], (uint32_t)r[2], (uint32_t)D};
-                mkr[nr] = mk;
-                ryv[nr] = ry;
+                c = (kp_pol){(c.y2 % D + D) % D, (c.y % D + D) % D, (c.x % D + D) % D, (c.k % D + D) % D};
+                ext = kp_cota(c, (double)(2 * D - 1)) < 2147483648.0;
+                pas[nr] = (e1_paso){(uint32_t)c.k, (uint32_t)c.y2, (uint32_t)c.y, (uint32_t)c.x, (uint32_t)D};
+                ryv[nr] = K.ry;
             }
         }
         npend = 0;
@@ -1077,7 +1107,7 @@ static void kp_cadena(e1_low *L, const int *out_v, int n_out) {
             int first = L->nps;
             for (int j = 2; j < nr; j++) {
                 e1_paso_add(L, pas[j]);
-                if (mkr[j] >= 0) L->v[mkr[j]].op = E1K_DEAD;
+                for (int i = run[j - 1] + 1; i < run[j]; i++) L->v[i].op = E1K_DEAD;    /* absorbidas en el paso j */
             }
             e1_vins *z = &L->v[run[nr - 1]];
             int r0 = L->v[run[1]].d, l0 = L->v[run[0]].d, dl = L->v[run[nr - 2]].d;
