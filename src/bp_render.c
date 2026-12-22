@@ -5284,8 +5284,9 @@ enum {
     BP_PBIN_RAW_SEQ    = 4,
     BP_PBIN_POLY_FILL  = 5,
     BP_PBIN_TEXT_BLOCK = 6,
-    BP_PBIN_CAJA       = 7  /* m l.. l h que es una caja de ejes: en nums, sus n_args vértices y, desde arg_off, la
+    BP_PBIN_CAJA       = 7, /* m l.. l h que es una caja de ejes: en nums, sus n_args vértices y, desde arg_off, la
                              * caja (x0 y0 x1 y1); en str_len, BP_CAJA_* */
+    BP_PBIN_PUNTOS     = 8  /* kripta_puntos_pbin.inc */
 };
 #define BP_CAJA_HORARIA    1u /* recorrida en sentido horario en el espacio de usuario */
 #define BP_CAJA_DEGENERADA 2u /* sus cuatro esquinas son el mismo punto */
@@ -6138,6 +6139,10 @@ static bool bp_pbin_fundir_texto(bp_pbin_slot *s, uint32_t tf_off, uint16_t tf_l
     return true;
 }
 
+#if defined(KRIPTA_PUNTOS)
+#include "kripta_puntos_pbin.inc" /* trayectos hechos solo de puntos en la ruta pbin */
+#endif
+
 /* Worker callback: runs IN PARALLEL across 4..12 threads on decoded wave chunks. */
 static int bp_pbin_on_chunk(int tid, uint64_t global_off,
                             const uint8_t *data, size_t len, void *vctx) {
@@ -6545,6 +6550,9 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
 fin_trozo:
     s->tail_off = last_good_end;
     s->ok = true;
+#if defined(KRIPTA_PUNTOS)
+    bp_pbin_juntar_puntos(s, ctx->doc->oc_n_off == 0);
+#endif
     return 0;
 }
 
@@ -6572,6 +6580,15 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
 
     for (size_t ci = 0; ci < n_cmds; ci++) {
         const bp_pbin_cmd *cmd = &cmds[ci];
+#if defined(KRIPTA_PUNTOS)
+        if (ctx->puntos.vigila && cmd->op_code == BP_OP1('q')) {
+            const size_t sig = bp_pbin_puntos(ctx, cmds, ci, n_cmds, nums);
+            if (sig > ci) {
+                ci = sig - 1;
+                continue;
+            }
+        }
+#endif
         if (ctx->puntos.abierta) {
             /* Texto y polígonos diminutos pintan; una secuencia cruda decide operador a operador. */
             if (cmd->kind == BP_PBIN_TEXT_BLOCK || cmd->kind == BP_PBIN_POLY_FILL) {
@@ -6687,6 +6704,14 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
             bp_path_reset(&ctx->path);
             continue;
         }
+#if defined(KRIPTA_PUNTOS)
+        if (cmd->kind == BP_PBIN_PUNTOS) {
+            const size_t sig = bp_pbin_puntos(ctx, cmds, ci, n_cmds, nums);
+            if (sig > ci) ci = sig - 1;
+            else bp_pbin_trazar_puntos(ctx, cmd, nums);
+            continue;
+        }
+#endif
         if (cmd->kind == BP_PBIN_RAW_SEQ) {
             bp_pbin_exec_raw_slice(ctx, raw + cmd->str_off, cmd->str_len, raw + s->raw_len);
             continue;

@@ -40,6 +40,7 @@ struct a70_reg;
 struct bp_puntos_lote {
     bp_surface *surf;
     bool abierta;
+    bool vigila;           /* el último trazo era de la racha o de puntos que no pintan: puede venir otro igual en un q ... Q */
     const uint8_t *clip;   /* pintura de la racha */
     float r, g, b;
     bp_punto_forma forma;  /* la de los puntos que se ponen; forma_id cambia con ella */
@@ -77,6 +78,7 @@ static void bp_puntos_volcar(bp_puntos_lote *l) {
 
 /* Compone la racha abierta (o cierra la encolada). */
 static void bp_puntos_cerrar(bp_puntos_lote *l) {
+    l->vigila = false;
     if (!l->abierta) return;
     if (l->a70) {
         l->a70_cerrar(l->a70);
@@ -219,7 +221,7 @@ static void bp_puntos_contar(bp_puntos_lote *l, float fx, float fy) {
     }
     if (l->n_tocadas + nuevas > BP_PUNTOS_MAX_TESELAS) {
         bp_puntos_cerrar(l);
-        l->abierta = true;
+        l->abierta = l->vigila = true;
     }
     for (int ty = ty0; ty <= ty1; ty++) {
         for (int tx = tx0; tx <= tx1; tx++) {
@@ -272,6 +274,7 @@ static void bp_puntos_seguir(bp_puntos_lote *l, const bp_gstate *gs, bp_surface 
         l->b = b;
         bp_puntos_plano_abrir(&l->plano, surf, gs->clip_mask, r, g, b);
     }
+    l->vigila = true;
 }
 
 /* Ante un trazo, el mismo criterio en todos los intérpretes: si pinta algo y no es de la racha, la cierra. */
@@ -288,7 +291,10 @@ static bool bp_puntos_tomar(bp_puntos_lote *l, const bp_gstate *gs, const bp_pat
     bp_punto_forma f;
     const bp_trazo_clase c = bp_puntos_ante_trazo(l, gs, path, surf, &f);
     if (c == BP_TRAZO_OTRO) return false;
-    if (c == BP_TRAZO_NADA) return true;
+    if (c == BP_TRAZO_NADA) {
+        l->vigila = true;
+        return true;
+    }
     bp_puntos_seguir(l, gs, surf, &f);
     for (int si = 0; si < path->sub_len; si++) {
         const bp_subpath *sub = &path->subs[si];
