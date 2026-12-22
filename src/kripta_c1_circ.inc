@@ -166,36 +166,57 @@ static bool c1_fila_circulos(bp_c1_lote *l, int y, const c1_aro *A, int n) {
     const c1_d2 o01 = {0.125, 0.375}, o23 = {0.625, 0.875};
     const float *antes = c1_pend(l, y);
     c1_fila *f = &l->F[y];
+    const uint8_t *m = l->mask + (size_t)y * (size_t)l->w;
+    float *d = l->rgba + (size_t)y * (size_t)l->w * 4u;
+    c1_v4 xl = c1_v4_de(f->xl), xr = c1_v4_de(f->xr); /* las de f salvo al llamar a c1_fila_recorte_de */
+    c1_v4 vano0 = c1_v4_todo((float)(f->lx0 + 1)), vano1 = c1_v4_todo((float)(f->lx1 - 1));
     bool cambio = false;
     for (int i = 0; i < n; i++) {
         const c1_aro *o = &A[i];
         if (o->ix != 0.0f) {
-            c1_v4 xl = c1_v4_de(f->xl), xr = c1_v4_de(f->xr);
             c1_v4 dy = (((float)y - o->ey) + off) * o->iy, izq = (xl - o->ex) * o->ix, der = (xr - o->ex) * o->ix;
             c1_v4 q = uno - dy * dy;
             if (c1_m4_todos(((izq * izq <= q) & (der * der <= q)) | ~(xl < xr))) continue;
         }
         double yd = (double)y - o->cy;
         c1_d2 d01 = yd + o01, d23 = yd + o23;
-        double q[4] = {BP_SUMA(o->r2, -d01[0], d01[0]), BP_SUMA(o->r2, -d01[1], d01[1]),
-                       BP_SUMA(o->r2, -d23[0], d23[0]), BP_SUMA(o->r2, -d23[1], d23[1])};
-        c1_v4 a, b;
-        for (int k = 0; k < 4; k++) {
-            double h = sqrt(c1_maxd(q[k], 0.0));
-            a[k] = (float)(o->cx - h);
-            b[k] = (float)(o->cx + h);
-        }
+        c1_d2 h01 = c1_d2_raiz((c1_d2){BP_SUMA(o->r2, -d01[0], d01[0]), BP_SUMA(o->r2, -d01[1], d01[1])});
+        c1_d2 h23 = c1_d2_raiz((c1_d2){BP_SUMA(o->r2, -d23[0], d23[0]), BP_SUMA(o->r2, -d23[1], d23[1])});
+        c1_v4 a = c1_v4_de_d2(o->cx - h01, o->cx - h23), b = c1_v4_de_d2(o->cx + h01, o->cx + h23);
         a = c1_v4_sel(a <= cero, cero, a);
         b = c1_v4_sel(b < vw, b, vw);
         c1_m4 v = b > a;
         const float *rgb = o->pintada ? o->rgb : antes;
+        /* Lo corriente: las cuatro subfilas siguen vivas y el vano de la fila no cambia (c1_fila_recorte_de). */
+        c1_v4 nl = c1_v4_sel(xl > a, xl, a), nr = c1_v4_sel(xr < b, xr, b);
+        if (c1_m4_todos(nl < nr) && !c1_m4_todos(nl >= vano0) && !c1_m4_todos(nr <= vano1)) {
+            c1_m4 ml = nl != xl, mr = nr != xr;
+            if (!c1_m4_alguno(ml | mr)) continue;
+            if (rgb) {
+                c1_v4 dif = c1_dif(rgb, f->m);
+                c1_depositar_trozos(d, m, dif, xl, nl);
+                c1_depositar_trozos(d, m, dif, nr, xr);
+            }
+            xl = nl;
+            xr = nr;
+            cambio = true;
+            continue;
+        }
+        memcpy(f->xl, &xl, sizeof xl);
+        memcpy(f->xr, &xr, sizeof xr);
         if (!c1_m4_alguno(v)) {
             c1_matar_fila_de(l, y, rgb);
             return true;
         }
         cambio |= c1_fila_recorte_de(l, y, c1_v4_sel(v, a, vac), c1_v4_sel(v, b, -vac), rgb);
         if (f->lx0 >= f->lx1) return true;
+        xl = c1_v4_de(f->xl);
+        xr = c1_v4_de(f->xr);
+        vano0 = c1_v4_todo((float)(f->lx0 + 1));
+        vano1 = c1_v4_todo((float)(f->lx1 - 1));
     }
+    memcpy(f->xl, &xl, sizeof xl);
+    memcpy(f->xr, &xr, sizeof xr);
     return cambio;
 }
 

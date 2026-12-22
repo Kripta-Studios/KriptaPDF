@@ -723,11 +723,19 @@ static inline float c1_v4_max(c1_v4 v) {
     __m128 p = _mm_max_ps((__m128)v, _mm_shuffle_ps((__m128)v, (__m128)v, _MM_SHUFFLE(3, 3, 1, 1)));
     return _mm_cvtss_f32(_mm_max_ss(p, _mm_movehl_ps(p, p)));
 }
+static inline c1_d2 c1_d2_raiz(c1_d2 v) { return (c1_d2)_mm_sqrt_pd(_mm_max_pd((__m128d)v, _mm_setzero_pd())); }
+static inline c1_v4 c1_v4_de_d2(c1_d2 a, c1_d2 b) {
+    return (c1_v4)_mm_movelh_ps(_mm_cvtpd_ps((__m128d)a), _mm_cvtpd_ps((__m128d)b));
+}
 #else
 static inline float c1_minf(float x, float y) { return fminf(x, y); }
 static inline float c1_maxf(float x, float y) { return fmaxf(x, y); }
 static inline double c1_mind(double x, double y) { return fmin(x, y); }
 static inline double c1_maxd(double x, double y) { return fmax(x, y); }
+static inline c1_d2 c1_d2_raiz(c1_d2 v) { return (c1_d2){sqrt(fmax(v[0], 0.0)), sqrt(fmax(v[1], 0.0))}; }
+static inline c1_v4 c1_v4_de_d2(c1_d2 a, c1_d2 b) {
+    return (c1_v4){(float)a[0], (float)a[1], (float)b[0], (float)b[1]};
+}
 static inline float c1_v4_min(c1_v4 v) {
     return fminf(fminf(v[0], v[1]), fminf(v[2], v[3]));
 }
