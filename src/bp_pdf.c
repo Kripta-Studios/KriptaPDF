@@ -1453,7 +1453,6 @@ typedef struct bp_xref_par_ctx {
     int cap_frags;
 } bp_xref_par_ctx;
 
-
 static bool bp_xref_par_decode_span32(bp_xref_par_ctx *xc, int tid, const uint8_t *ep, size_t take, int obj_num) {
     bp_doc *doc = xc->doc;
     uint32_t *x32 = doc->xref32;
@@ -1994,7 +1993,7 @@ static bool parse_xref_stream(bp_doc *doc, xref_state *st, size_t off, int64_t *
             }
         } else {
             bool par_xref_done = false;
-            if (is_plain_flate && fast_unseen && valid_pairs == 1 &&
+            if (fast_unseen && valid_pairs == 1 &&
                 stm_len >= 1024u * 1024u && stride > 0 && stride <= 24u &&
                 doc->num_threads >= 4 &&
                 (doc->mem_budget_bytes == 0 || doc->mem_budget_bytes >= 256u * 1024u * 1024u)) {
@@ -2515,10 +2514,9 @@ static void bp_detect_hw_limits(int *threads_out, size_t *mem_budget_out) {
 /* ==================== Document Lifecycle ==================== */
 
 #if defined(KRIPTA_H1_IDX)
-/* H1_IDX: definidos más abajo (definición provisional del mutex; la inicializada es la de K0). */
 static bool bp_build_page_tree_index(bp_doc *doc);
-static pthread_mutex_t g_tree_build_mu;
 #endif
+static pthread_mutex_t g_tree_build_mu = PTHREAD_MUTEX_INITIALIZER; /* protege la construcción de doc->tree_idx */
 
 #include "kripta_oc.inc" /* contenido opcional: OCG apagados y visibilidad de OCG/OCMD */
 
@@ -3092,8 +3090,7 @@ static size_t scan_read_name(const uint8_t *buf, size_t len, size_t *pos, char *
     return n;
 }
 
-static bool worker_push_kid(pt_worker_out *w, int32_t **local_kids, int *lk_len, int *lk_cap, int32_t kid) {
-    (void)w;
+static bool worker_push_kid(int32_t **local_kids, int *lk_len, int *lk_cap, int32_t kid) {
     if (*lk_len == *lk_cap) {
         int nc = (*lk_cap) * 2;
         int32_t *nk = (int32_t *)malloc((size_t)nc * sizeof(int32_t));
@@ -3164,9 +3161,8 @@ static void k3_propose(pt_scan_ctx *ctx, pt_worker_out *w, int obj, int count,
 static inline uint32_t k3_get(const pt_scan_ctx *ctx, int i) {
     return atomic_load_explicit(&ctx->k3_rank[i], memory_order_relaxed);
 }
-
-
 #endif
+
 static void scan_page_or_pages_dict(pt_scan_ctx *ctx, int tid, pt_worker_out *w,
                                     int obj_num, const uint8_t *buf, size_t len, size_t pos) {
     while (pos < len && (k_pdf_cls[buf[pos]] & BP_CC_WS)) pos++;
@@ -3287,7 +3283,7 @@ static void scan_page_or_pages_dict(pt_scan_ctx *ctx, int tid, pt_worker_out *w,
                                         (p2 + 1 >= len || (k_pdf_cls[buf[p2 + 1]] & BP_CC_SEP))) {
                                         pos = p2 + 1;
                                         if (rn > 0 && rn < (uint64_t)xref_cap) {
-                                            worker_push_kid(w, &local_kids, &lk_len, &lk_cap, (int32_t)rn);
+                                            worker_push_kid(&local_kids, &lk_len, &lk_cap, (int32_t)rn);
                                         }
                                         continue;
                                     }
@@ -3307,7 +3303,7 @@ static void scan_page_or_pages_dict(pt_scan_ctx *ctx, int tid, pt_worker_out *w,
                             if (pos < len && buf[pos] == 'R' && (pos + 1 >= len || (k_pdf_cls[buf[pos + 1]] & BP_CC_SEP))) {
                                 pos++;
                                 if (ref_n > 0 && ref_n < (int64_t)xref_cap) {
-                                    worker_push_kid(w, &local_kids, &lk_len, &lk_cap, (int32_t)ref_n);
+                                    worker_push_kid(&local_kids, &lk_len, &lk_cap, (int32_t)ref_n);
                                 }
                                 continue;
                             }
@@ -3743,14 +3739,13 @@ k20_read:
     pos += 2;
 
     int64_t n_objs = -1, first_off = -1, slen = -1;
-    bool has_filter = false, is_flate = false, has_dp = false, dict_closed = false;
+    bool has_filter = false, is_flate = false;
     char key[64], val_name[64];
 
     for (;;) {
         skip_ws_comments(hdr, init_read, &pos);
         if (pos + 1 < init_read && hdr[pos] == '>' && hdr[pos + 1] == '>') {
             pos += 2;
-            dict_closed = true;
             break;
         }
         if (pos >= init_read) K20_HDR_FAIL();
@@ -3775,7 +3770,6 @@ k20_read:
                 K20_HDR_FAIL();
             }
         } else if (strcmp(key, "DecodeParms") == 0 || strcmp(key, "DP") == 0) {
-            has_dp = true;
             K20_HDR_FAIL();
         } else {
             size_t before = pos;
@@ -3784,7 +3778,7 @@ k20_read:
         }
     }
 
-    if (!dict_closed || n_objs <= 0 || first_off < 0 || slen < 0 || has_dp) K20_HDR_FAIL();
+    if (n_objs <= 0 || first_off < 0 || slen < 0) K20_HDR_FAIL();
     if (has_filter && !is_flate) K20_HDR_FAIL();
 
     skip_ws_comments(hdr, init_read, &pos);
@@ -4434,7 +4428,7 @@ static void *k3_check(void *arg) {
 static bool k3_index(pt_scan_ctx *ctx, int *pages, bp_page_tree_index *idx,
                      const mb_rec *mb, int nm, const rot_rec *rot, int nr,
                      const res_rec *res, int ns) {
-    if (!ctx->k3_rank || !pages || !idx) return false;
+    if (!ctx->k3_rank || !pages) return false;
     const int n = ctx->doc->page_count, nt = ctx->num_workers;
     if (nt < 2 || nt > 64 || n < 1 || nm < 0 || nr < 0 || ns < 0 ||
         nm > n || nr > n || ns > n || (nm && !mb) || (nr && !rot) || (ns && !res))
@@ -4512,8 +4506,8 @@ reject:
     free(out.res_pages); free(out.res_objs); free(out.res_node_objs);
     return false;
 }
-
 #endif
+
 static bool bp_build_page_tree_index(bp_doc *doc) {
     if (doc->tree_idx.built) return true;
     int cap = doc->xref_cap;
@@ -4951,8 +4945,6 @@ k3_complete:
 }
 
 /* ==================== Page Resolution ==================== */
-
-static pthread_mutex_t g_tree_build_mu = PTHREAD_MUTEX_INITIALIZER;
 
 static int resolve_page_from_index(bp_doc *doc, bp_arena *arena, int page_idx, bp_page_resolved *out) {
     if (page_idx < 0 || page_idx >= doc->tree_idx.count) return -1;

@@ -133,14 +133,6 @@ static bool bp_oc_ve_eval(bp_doc *doc, bp_arena *arena, bp_val *ve, int prof) {
     return r;
 }
 
-static bool bp_oc_vis_eval(bp_doc *doc, bp_arena *arena, const bp_val *v, int prof);
-static bool bp_oc_vis(bp_doc *doc, bp_arena *arena, const bp_val *v, int prof) {
-    if (!v || prof > BP_OC_PROF || !bp_oc_paso(doc)) return true;
-    int m = bp_oc_memo(doc, v, 0);
-    if (m) return m != 2;
-    return bp_oc_recordar(doc, v, 0, bp_oc_vis_eval(doc, arena, v, prof));
-}
-
 static bool bp_oc_vis_eval(bp_doc *doc, bp_arena *arena, const bp_val *v, int prof) {
     int num = (v->type == BP_VAL_REF) ? v->u.ref.num : -1;
     bp_val *o = bp_resolve(doc, arena, (bp_val *)v);
@@ -173,6 +165,13 @@ static bool bp_oc_vis_eval(bp_doc *doc, bp_arena *arena, const bp_val *v, int pr
     if (any_off) return n_on < n_tot;
     if (all_off) return n_on == 0;
     return n_on > 0; /* AnyOn */
+}
+
+static bool bp_oc_vis(bp_doc *doc, bp_arena *arena, const bp_val *v, int prof) {
+    if (!v || prof > BP_OC_PROF || !bp_oc_paso(doc)) return true;
+    int m = bp_oc_memo(doc, v, 0);
+    if (m) return m != 2;
+    return bp_oc_recordar(doc, v, 0, bp_oc_vis_eval(doc, arena, v, prof));
 }
 
 bool bp_oc_visible(bp_doc *doc, bp_arena *arena, const bp_val *v) {
