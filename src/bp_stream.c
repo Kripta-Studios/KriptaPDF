@@ -12,7 +12,6 @@
 #include "bp_internal.h"
 #include "bp_par_flate.h"
 #include "bp_fax.h"
-#include <errno.h>
 #include <fcntl.h>
 #include <unistd.h>
 
@@ -40,8 +39,6 @@ typedef z_stream bp_zstream;
  * pasada con la libdeflate que ya usa K7 (misma biblioteca y versión del perfil KX). */
 #include <libdeflate.h>
 #endif
-
-#include <limits.h>
 
 static ssize_t bp_pread_exact(int fd, uint8_t *dst, size_t want, size_t off) {
     return (ssize_t)bp_pread_fd(fd, dst, want, (uint64_t)off);
@@ -373,8 +370,7 @@ static int bp_hex_val(uint8_t c) {
 }
 
 static uint8_t *bp_decode_ascii_hex(const uint8_t *src, size_t src_len, size_t *out_len) {
-    size_t cap = src_len / 2 + 1;
-    uint8_t *dst = (uint8_t *)malloc(cap ? cap : 1);
+    uint8_t *dst = (uint8_t *)malloc(src_len / 2 + 1);
     if (!dst) return NULL;
 
     size_t n = 0;
@@ -400,7 +396,7 @@ static uint8_t *bp_decode_ascii_hex(const uint8_t *src, size_t src_len, size_t *
 
 static uint8_t *bp_decode_ascii85(const uint8_t *src, size_t src_len, size_t *out_len) {
     size_t cap = (src_len / 5 + 1) * 4 + 4;
-    uint8_t *dst = (uint8_t *)malloc(cap ? cap : 1);
+    uint8_t *dst = (uint8_t *)malloc(cap);
     if (!dst) return NULL;
 
     size_t n = 0;
@@ -412,10 +408,7 @@ static uint8_t *bp_decode_ascii85(const uint8_t *src, size_t src_len, size_t *ou
         if (c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f' || c == '\0') {
             continue;
         }
-        if (c == '~') {
-            if (i + 1 < src_len && src[i + 1] == '>') break;
-            break;
-        }
+        if (c == '~') break; /* fin de datos (~>) */
         if (c == 'z') {
             if (count != 0) continue;
             if (n + 4 > cap) {
@@ -1982,7 +1975,7 @@ static inline void bp_accum_span_rgb(const uint8_t * restrict row_ptr, int sx0, 
             sg64 = (uint64_t)_mm_cvtsi128_si64(acc_g);
             sb64 = (uint64_t)_mm_cvtsi128_si64(acc_b);
         }
-#elif defined(KRIPTA_K40) && defined(BP_K40_NEON)
+#elif defined(BP_K40_NEON)
         if (n >= 16) {
             bp_k40_sum_rgb_neon(p, n, &sr64, &sg64, &sb64);
             sx = n; /* la cola escalar de abajo queda vacia */
