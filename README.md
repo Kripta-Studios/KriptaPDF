@@ -1,5 +1,7 @@
 # KriptaPDF
 
+**Versión «The Fellowship of the Ring».**
+
 Motor de renderizado de PDF en C11, de Kripta Studios, preparado para [PDF Arena](https://github.com/devruso-php-caca/pdf-arena).
 
 **KriptaPDF es una obra derivada de [kret-pdf-engine](https://github.com/no0bie/kret-pdf-engine), de no0bie.** El mérito de la base (parser, filtros, intérprete de contenidos, rasterizador y compilador de funciones PostScript) es de su autor. Nuestro trabajo son las capas de rendimiento y exactitud que se añaden encima, más algunas piezas adaptadas de una versión posterior de kret-pdf-engine. Todo se detalla en [NOTICE](NOTICE). Se distribuye bajo la misma licencia, **AGPL-3.0-only** ([LICENSE](LICENSE)).
@@ -18,6 +20,16 @@ Todas las aportaciones van detrás de macros `KRIPTA_*`. Se activan por platafor
 - lista de dibujo por franjas: la página se anota primero y se pinta repartida en franjas pequeñas entre los hilos, con el mismo resultado bit a bit (zoom y desplazamiento mucho más rápidos);
 - fuentes incrustadas con un lector propio de TrueType, CFF/Type 2, Type 1 y Type0/CID (sin FreeType ni stb_truetype), y una sola ruta para todo el texto;
 - más cobertura de ISO 32000: fuentes Type3, imágenes en línea, CCITTFax (Grupos 3 y 4), contenido opcional, sombreados de malla 4, 6 y 7, máscaras de imagen (`/SMask`, `/Mask`), `/Decode` en JPEG y apariencias de anotaciones (`/AP /N`).
+
+### Novedades de «The Fellowship of the Ring»
+
+- conformidad: cifrado estándar (RC4 y AES), JPEG de cuatro componentes, grupos de transparencia knockout y no aislados, texto rellenado con patrones, `BX`/`EX`, `/CropBox` heredado, `/D` y `/Font` de ExtGState, nombres con `#xx` y números escritos de cualquier forma;
+- fidelidad: media por área exacta en los patrones de mosaico y en las imágenes reducidas, grupos con fusiones a 4 × 4 muestras por píxel, texturas de formularios con pirámide, la misma escala en los dos ejes de la página, remates de los guiones de longitud 0 y puntos de menos de un píxel con su cobertura real;
+- relleno por rejilla de vueltas (KR) para los trazados con muchísimas aristas activas: el número de vueltas exacto en 4 × 256 muestras por píxel, sin hipótesis sobre cómo se solapan las piezas, y el mismo dibujo con cualquier número de hilos;
+- funciones tipo 4: cadenas modulares mixtas en carriles de 16 bits (KP16M, aritmética en ℤ/2¹⁶ℤ con reducción exacta), certificado exacto de órbita interior para los pasos cuadráticos y prueba diferencial de todas las rutas contra el intérprete;
+- recortes: máscaras reutilizables limitadas a su caja viva, recortes circulares tratados con su curva y contenido de un solo flujo repartido entre hilos con el mismo dibujo que en serie;
+- estabilidad: presupuestos de trabajo por página y por documento en fuentes, flujos, imágenes y discontinuos, y aritmética protegida frente a NaN, infinitos y desbordamientos;
+- plataformas: Linux x86-64 (SSE2/AVX2/AVX-512 elegidos al ejecutar) y Linux arm64 con las mismas capas que Mac arm64.
 
 Ninguna optimización mira el nombre del fichero, la semilla ni la forma concreta de un documento: se deciden por la geometría o el coste del contenido.
 
@@ -41,7 +53,7 @@ Variables de entorno que lee el motor: `KRET_PDF_THREADS` (número de hilos) y `
 
 ## Comprobaciones
 
-`ctest --test-dir build` (tras compilar) ejecuta las dos pruebas:
+`ctest --test-dir build` (tras compilar) ejecuta las pruebas de `tests/` (cada una genera sus PDF en memoria y compara rutas equivalentes del motor entre sí o con valores conocidos) y `comprobar_macros`. Dos de ellas:
 
 - `humo` (`tests/humo.c`): abre un PDF de dos páginas generado en memoria, comprueba píxeles conocidos de un rectángulo, que un sombreado con función PostScript tipo 4 no sale de un solo color y que las dos páginas son idénticas con 1 y con 8 hilos;
 - `comprobar_macros`: `python3 tools/comprobar_macros.py` comprueba, sin compilar, que `src/kripta_profile.h` es la única fuente de las macros `KRIPTA_*` (nadie más las define, todas están en su lista `#error` y todas se usan), que no queda ninguna `KRIPTA_*` que nada defina, que los comentarios no citan documentos internos y que el número de condicionales de preprocesador no sube de su tope. Sale con 1 si algo falla.
