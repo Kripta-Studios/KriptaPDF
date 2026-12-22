@@ -74,7 +74,7 @@ typedef struct bp_bg1_lienzo {
     bp_bg1_item *it;
     int n, cap;
     int cubiertas;     /* lotes de it con rects.cubre (bp_ld_cubierta no busca si no hay) */
-    size_t clip_bytes; /* máscaras de patrón guardadas (una por relleno, de w x h bytes) */
+    size_t clip_bytes; /* máscaras (una por relleno, de w x h bytes) y tablas de patrón guardadas */
     bp_doc *doc;
     int prof;          /* profundidad del intérprete que lo llena */
     bool hijo;         /* lienzo de un formulario (BP_LD_GRUPO) */
@@ -86,7 +86,7 @@ typedef struct bp_bg1_lienzo {
     bool sin_memoria;  /* página: una franja no tuvo memoria de trabajo y no se pintó */
 } bp_bg1_lienzo;
 
-/* Tope de las máscaras guardadas: K0 libera cada una al acabar su relleno; el lienzo las guarda
+/* Tope de las máscaras y las tablas guardadas: K0 las libera al acabar cada relleno; el lienzo las guarda
  * hasta vaciarse. Pasado el tope, el relleno vacía el lienzo y sigue la ruta de K0. */
 #define BP_BG1_CLIP_MAX ((size_t)64u * 1024u * 1024u)
 /* Niveles de lienzos hijos anidados (el de la página es el 0). */
@@ -209,7 +209,7 @@ static int bp_bg1_meter_patron(bp_bg1_lienzo *ld, bp_doc *doc, bp_arena *arena, 
     it->y0 = y0;
     it->y1 = y1;
     ld->n++;
-    ld->clip_bytes += npx;
+    ld->clip_bytes += npx + bp_bg1_patron_bytes(pj);
     return 1;
 }
 

@@ -62,6 +62,8 @@ int bp_bg1_patron_preparar(bp_doc *doc, bp_arena *arena, const bp_val *pat_stm, 
 /* Las filas [Y0, Y1) del relleno, con el trabajador de K0, sobre surf (la superficie de la página
  * o una vista de su teselo con las mismas coordenadas y medidas). */
 void bp_bg1_patron_franja(bp_bg1_patron *pj, bp_surface *surf, int Y0, int Y1);
+/* Lo que ocupan las tablas del relleno (kripta_pat_area.inc) hasta que se libera. */
+size_t bp_bg1_patron_bytes(const bp_bg1_patron *pj);
 void bp_bg1_patron_liberar(bp_bg1_patron *pj);
 void bp_b2_patron_periodo(bp_bg1_patron *pj, void (*conv8)(const float *, uint8_t *, size_t));
 const uint8_t *bp_b2_patron_opaco(bp_bg1_patron *pj, const bp_surface *surf, int Y0, int Y1,

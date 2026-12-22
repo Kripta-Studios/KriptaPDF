@@ -36,6 +36,7 @@ typedef struct bp_pl_tabla {
     const bp_pl_termino *t[2], *salto[2];
     const double (*S)[4];             /* S en los nudos de la rejilla, por filas de n[0] + 1 */
     const bp_pl_cuenta *cuenta;       /* en los nudos, como S */
+    size_t bytes;                     /* lo que ocupa */
 } bp_pl_tabla;
 
 /* Dónde cae una coordenada: celda, rectángulo elemental y distancia al principio de cada uno. */
@@ -259,10 +260,12 @@ static void bp_pl_saltos(const bp_pl_termino *t, int filas, int ancho, bp_pl_ter
 static bp_pl_tabla *bp_pl_tabla_hacer(const double *xs, int nx, const double *ys, int ny, const double paso[2],
                                       const float (*color)[4], const short *hoja) {
     const size_t nudos = (size_t)(nx + 1) * (size_t)(ny + 1);
-    bp_pl_tabla *T = (bp_pl_tabla *)malloc(sizeof(*T) + (size_t)(nx + ny + 2) * sizeof(double) +
-                                           nudos * (4 * sizeof(bp_pl_termino) + sizeof(double[4]) + sizeof(bp_pl_cuenta)) +
-                                           2 * BP_PL_CUBOS * sizeof(short));
+    const size_t bytes = sizeof(bp_pl_tabla) + (size_t)(nx + ny + 2) * sizeof(double) +
+                         nudos * (4 * sizeof(bp_pl_termino) + sizeof(double[4]) + sizeof(bp_pl_cuenta)) +
+                         2 * BP_PL_CUBOS * sizeof(short);
+    bp_pl_tabla *T = (bp_pl_tabla *)malloc(bytes);
     if (!T) return NULL;
+    T->bytes = bytes;
     double *corte = (double *)(T + 1);
     bp_pl_termino *t = (bp_pl_termino *)(corte + nx + ny + 2);
     double (*S)[4] = (double (*)[4])(t + 4 * nudos);

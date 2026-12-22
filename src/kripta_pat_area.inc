@@ -321,6 +321,7 @@ typedef struct bp_pa_marco {
 typedef struct bp_pa_plan {
     bp_pa_marco marco;
     int n;             /* nodos en est */
+    size_t bytes;      /* lo que ocupa, con las tablas */
     double error;      /* lo más (px²) que se separan los redondeos de la ruta rápida y del árbol, o -1: solo el árbol */
     bp_pa_est est[];
 } bp_pa_plan;
@@ -564,8 +565,10 @@ static bp_pa_plan *bp_pa_planear(const bp_pat_job *j, size_t npx) {
     if (j->solid_fill || !j->cur_pat->pa_ok || !isfinite(det) || det == 0.0) return NULL;
     const double D[4] = {j->vy / det, -j->vx / det, -j->uy / det, j->ux / det};
     if (!(isfinite(D[0]) && isfinite(D[1]) && isfinite(D[2]) && isfinite(D[3]))) return NULL;
-    bp_pa_plan *plan = (bp_pa_plan *)malloc(sizeof(*plan) + BP_PA_MAX_EST * sizeof(bp_pa_est));
+    const size_t bytes = sizeof(bp_pa_plan) + BP_PA_MAX_EST * sizeof(bp_pa_est);
+    bp_pa_plan *plan = (bp_pa_plan *)malloc(bytes);
     if (!plan) return NULL;
+    plan->bytes = bytes;
     plan->marco = (bp_pa_marco){j->scx, j->scy, j->wx, j->wy, j->ux, j->uy, j->vx, j->vy};
     bp_pa_est *est = plan->est;
     memcpy(est[0].D, D, sizeof(D));
@@ -604,6 +607,7 @@ static bp_pa_plan *bp_pa_planear(const bp_pat_job *j, size_t npx) {
         const size_t rejilla = (size_t)(p->pa_rejilla->ex * p->pa_rejilla->ey);
         if (e->tabla || en_tablas + rejilla > npx || en_tablas + rejilla > BP_PA_MAX_TABLAS) continue;
         e->tabla = bp_pa_tabla(p);
+        if (e->tabla) plan->bytes += e->tabla->bytes;
         en_tablas += rejilla;
     }
     plan->n = n;

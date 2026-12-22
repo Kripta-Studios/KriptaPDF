@@ -223,6 +223,10 @@ const uint8_t *bp_b2_patron_opaco(bp_bg1_patron *pj, const bp_surface *surf, int
     return pr->b8;
 }
 
+size_t bp_bg1_patron_bytes(const bp_bg1_patron *pj) {
+    return pj->base_job.pa ? pj->base_job.pa->bytes : 0;
+}
+
 void bp_bg1_patron_liberar(bp_bg1_patron *pj) {
     if (!pj) return;
     bp_b2_per_liberar(pj->base_job.b2);
