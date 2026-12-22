@@ -2885,7 +2885,7 @@ static void raster_solid_rect(bp_surface *surf, const uint8_t *clip_mask,
 
 static void raster_aa_segment(bp_surface *surf, const uint8_t *clip_mask,
                               float *cov_buf, int cov_x0, int cov_y0, int cov_w,
-                              bp_pt p0, bp_pt p1, double half_w, int line_cap,
+                              bp_pt p0, bp_pt p1, double half_w, bool fino, int line_cap,
                               int band_y0, int band_y1,
                               float r, float g, float b, float eff_a, bp_blend_mode bm) {
     double dx = p1.x - p0.x;
@@ -3106,24 +3106,30 @@ static void raster_aa_segment(bp_surface *surf, const uint8_t *clip_mask,
         for (int px = rx0; px < rx1; px++) {
             double xoff = ((double)px + 0.5) - p0.x;
             double t = xoff * ux + yoff * uy;
-            double sd;
+            float cov;
             if (line_cap == 1) {
                 double tc = t < 0.0 ? 0.0 : (t > len ? len : t);
                 double cx = xoff - tc * ux;
                 double cy = yoff - tc * uy;
-                sd = hypot(cx, cy) - half_w;
+                cov = (float)bp_clampd(0.5 - (hypot(cx, cy) - half_w), 0.0, 1.0);
+            } else if (fino) {
+                /* Trazo fino (de menos de un píxel, pintado a uno con su alfa por su grosor): la tinta se suma
+                 * segmento a segmento, así que cada uno deja su largo por su grosor, como raster_aa_box en los ejes
+                 * del segmento, también los de menos de un píxel (las curvas aplanadas). Solo en las texturas
+                 * sobremuestreadas, que luego se reducen promediando; en la página, el trazo fino de siempre. */
+                double d_perp = fabs(xoff * nx + yoff * ny);
+                double ext = (line_cap == 2) ? half_w : 0.0;
+                double c_along = fmin(t + 0.5, len + ext) - fmax(t - 0.5, -ext);
+                double c_across = fmin(d_perp + 0.5, half_w) - fmax(d_perp - 0.5, -half_w);
+                cov = (float)(bp_clampd(c_along, 0.0, 1.0) * bp_clampd(c_across, 0.0, 1.0));
             } else {
                 double d_perp = fabs(xoff * nx + yoff * ny);
                 double d_along = fmax(-t, t - len);
                 if (line_cap == 2) d_along -= half_w;
                 double d_across = d_perp - half_w;
-                if (d_along > 0.0 && d_across > 0.0) {
-                    sd = hypot(d_along, d_across);
-                } else {
-                    sd = fmax(d_along, d_across);
-                }
+                double sd = (d_along > 0.0 && d_across > 0.0) ? hypot(d_along, d_across) : fmax(d_along, d_across);
+                cov = (float)bp_clampd(0.5 - sd, 0.0, 1.0);
             }
-            float cov = (float)bp_clampd(0.5 - sd, 0.0, 1.0);
             if (cov > 1e-6f) {
                 stroke_put_px(surf, clip_mask, cov_buf, cov_x0, cov_y0, cov_w,
                               px, py, cov, r, g, b, eff_a, bm);
@@ -3281,6 +3287,7 @@ typedef struct stroke_path_task {
     int num_segs;
     bp_mat ctm;
     double half_w;
+    bool fino;
     int line_cap;
     int line_join;
     double miter_limit;
@@ -3297,7 +3304,7 @@ static void *stroke_path_worker(void *arg) {
     if (t->segs) {
         for (int i = 0; i < t->num_segs; i++) {
             raster_aa_segment(t->surf, t->clip_mask, NULL, 0, 0, 0,
-                              t->segs[i].p0, t->segs[i].p1, t->half_w, t->line_cap,
+                              t->segs[i].p0, t->segs[i].p1, t->half_w, t->fino, t->line_cap,
                               t->band_y0, t->band_y1,
                               t->r, t->g, t->b, t->eff_a, t->bm);
         }
@@ -3373,7 +3380,7 @@ static void *stroke_path_worker(void *arg) {
                         } else if (t->line_cap == 2) {
                             bp_pt ext = {p0.x - (dx / l) * t->half_w, p0.y - (dy / l) * t->half_w};
                             raster_aa_segment(t->surf, t->clip_mask, NULL, 0, 0, 0,
-                                              ext, p0, t->half_w, 0,
+                                              ext, p0, t->half_w, t->fino, 0,
                                               t->band_y0, t->band_y1,
                                               t->r, t->g, t->b, t->eff_a, t->bm);
                         }
@@ -3390,7 +3397,7 @@ static void *stroke_path_worker(void *arg) {
                         } else if (t->line_cap == 2) {
                             bp_pt ext = {p1.x + (dx / l) * t->half_w, p1.y + (dy / l) * t->half_w};
                             raster_aa_segment(t->surf, t->clip_mask, NULL, 0, 0, 0,
-                                              p1, ext, t->half_w, 0,
+                                              p1, ext, t->half_w, t->fino, 0,
                                               t->band_y0, t->band_y1,
                                               t->r, t->g, t->b, t->eff_a, t->bm);
                         }
@@ -3398,7 +3405,7 @@ static void *stroke_path_worker(void *arg) {
                 }
             }
             raster_aa_segment(t->surf, t->clip_mask, NULL, 0, 0, 0,
-                              p0, p1, t->half_w, seg_cap,
+                              p0, p1, t->half_w, t->fino, seg_cap,
                               t->band_y0, t->band_y1,
                               t->r, t->g, t->b, t->eff_a, t->bm);
         }
@@ -3557,6 +3564,7 @@ void bp_rast_stroke_path(const bp_path *path, bp_mat ctm,
 
     double half_w = 0.5 * eff_w;
     float punto_a = a;
+    const bool fino = lw_px < 1.0 && surf->muestras > 1.0f;
 
     /* Sub-pixel dash collapse rule */
     int eff_dash_len = dash_len;
@@ -3614,7 +3622,7 @@ void bp_rast_stroke_path(const bp_path *path, bp_mat ctm,
             return;
         }
         raster_aa_segment(surf, clip_mask, NULL, 0, 0, 0,
-                          p0, p1, half_w, line_cap, 0, surf->h,
+                          p0, p1, half_w, fino, line_cap, 0, surf->h,
                           r, g, b, eff_a, bm);
         return;
     }
@@ -3698,7 +3706,7 @@ void bp_rast_stroke_path(const bp_path *path, bp_mat ctm,
                                 } else {
                                     bp_pt ext = {p0.x - (dx / l) * half_w, p0.y - (dy / l) * half_w};
                                     raster_aa_segment(surf, clip_mask, cov_buf, bx0, by0, bw,
-                                                      ext, p0, half_w, 0, by0, by1, r, g, b, eff_a, bm);
+                                                      ext, p0, half_w, fino, 0, by0, by1, r, g, b, eff_a, bm);
                                 }
                             }
                         }
@@ -3711,12 +3719,12 @@ void bp_rast_stroke_path(const bp_path *path, bp_mat ctm,
                                 } else {
                                     bp_pt ext = {p1.x + (dx / l) * half_w, p1.y + (dy / l) * half_w};
                                     raster_aa_segment(surf, clip_mask, cov_buf, bx0, by0, bw,
-                                                      p1, ext, half_w, 0, by0, by1, r, g, b, eff_a, bm);
+                                                      p1, ext, half_w, fino, 0, by0, by1, r, g, b, eff_a, bm);
                                 }
                             }
                         }
                         raster_aa_segment(surf, clip_mask, cov_buf, bx0, by0, bw,
-                                          p0, p1, half_w, sc, by0, by1, r, g, b, eff_a, bm);
+                                          p0, p1, half_w, fino, sc, by0, by1, r, g, b, eff_a, bm);
                     }
                     if (half_w > 1.0 && cnt >= 3) {
                         int n_joins = closed ? cnt : (cnt - 2);
@@ -3768,7 +3776,7 @@ void bp_rast_stroke_path(const bp_path *path, bp_mat ctm,
     if (nt == 1) {
         stroke_path_task t = {
             path, dash_segs, num_dash_segs, ctm,
-            half_w, line_cap, line_join, miter_limit,
+            half_w, fino, line_cap, line_join, miter_limit,
             surf, clip_mask, r, g, b, eff_a, bm, 0, h, &pt
         };
         stroke_path_worker(&t);
@@ -3781,7 +3789,7 @@ void bp_rast_stroke_path(const bp_path *path, bp_mat ctm,
             int y1 = (int)((int64_t)h * (i + 1) / nt);
             tasks[i] = (stroke_path_task){
                 path, dash_segs, num_dash_segs, ctm,
-                half_w, line_cap, line_join, miter_limit,
+                half_w, fino, line_cap, line_join, miter_limit,
                 surf, clip_mask, r, g, b, eff_a, bm, y0, y1, &pt
             };
         }
@@ -3842,6 +3850,7 @@ bool bp_a70_stroke_band(const bp_path *path, bp_mat ctm,
     if (eff_a <= 1e-6f) return true;
 
     double half_w = 0.5 * eff_w;
+    const bool fino = lw_px < 1.0 && surf->muestras > 1.0f;
     if (!(half_w < 1.0)) return false;
     float punto_a = a;
 
@@ -3915,14 +3924,14 @@ bool bp_a70_stroke_band(const bp_path *path, bp_mat ctm,
             return true;
         }
         raster_aa_segment(surf, clip_mask, NULL, 0, 0, 0,
-                          p0, p1, half_w, line_cap, band_y0, band_y1,
+                          p0, p1, half_w, fino, line_cap, band_y0, band_y1,
                           r, g, b, eff_a, bm);
         return true;
     }
 
     stroke_path_task t = {
         path, dash_segs, num_dash_segs, ctm,
-        half_w, line_cap, line_join, miter_limit,
+        half_w, fino, line_cap, line_join, miter_limit,
         surf, clip_mask, r, g, b, eff_a, bm, band_y0, band_y1, &pt
     };
     stroke_path_worker(&t);

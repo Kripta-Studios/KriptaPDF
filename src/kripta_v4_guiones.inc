@@ -5,7 +5,7 @@
  * raster_aa_segment (usa raster_solid_rect y stroke_span_solid, que van antes).
  *
  * Qué reproduce. Para cada trazo, K0 (ruta rápida de bp_rast_stroke_path) llama a
- * raster_aa_segment(surf, NULL, NULL, 0, 0, 0, p0, p1, half_w, cap, 0, surf->h, ...). V4G solo
+ * raster_aa_segment(surf, NULL, NULL, 0, 0, 0, p0, p1, half_w, false, cap, 0, surf->h, ...). V4G solo
  * acepta las ramas sin suavizar (hard_butt) de esa función:
  *   - recta horizontal o vertical: raster_solid_rect. Cada fila es independiente y las columnas no
  *     dependen de la banda, así que llamarla con [Y0, Y1) pinta exactamente las filas de K0 que
@@ -267,7 +267,7 @@ void bp_rast_v4_pintar(bp_surface *surf, const bp_v4_trazo *t, int n, int num_th
         /* En serie: exactamente las llamadas de K0, en su orden. */
         for (int k = 0; k < n; k++) {
             raster_aa_segment(surf, NULL, NULL, 0, 0, 0,
-                              t[k].p0, t[k].p1, t[k].half_w, t[k].line_cap, 0, h,
+                              t[k].p0, t[k].p1, t[k].half_w, false, t[k].line_cap, 0, h,
                               t[k].r, t[k].g, t[k].b, t[k].a, t[k].bm);
         }
         return;
