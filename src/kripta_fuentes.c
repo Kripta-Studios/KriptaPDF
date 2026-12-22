@@ -228,10 +228,7 @@ static void kf_indice_liberar(kf_indice *t) {
 
 struct bp_kf_cache {
     pthread_mutex_t mu;
-    struct {
-        uint64_t clave;
-        bp_kf_fuente *f;
-    } *ent;
+    bp_kf_fuente **ent;
     int n, cap;
     kf_indice ent_ind; /* clave -> posición en ent */
     kf_prog **progs;
@@ -256,7 +253,7 @@ static void kf_soltar(const uint8_t *datos, size_t n, bool proyectado) {
 
 static void kf_planos_vaciar(kf_prog *p) {
     for (int i = 0; i < p->cap_planos; i++) free(p->planos[i]);
-    if (p->planos_doc) atomic_fetch_sub_explicit(p->planos_doc, p->bytes_planos, memory_order_relaxed);
+    atomic_fetch_sub_explicit(p->planos_doc, p->bytes_planos, memory_order_relaxed);
     free(p->planos);
     p->planos = NULL;
     p->n_planos = p->cap_planos = 0;
@@ -1458,7 +1455,7 @@ const bp_kf_fuente *bp_kf_buscar(bp_doc *doc, const bp_val *resources, const cha
         if (clave == 0) clave = 1; /* el 0 marca un hueco libre del índice */
         pthread_mutex_lock(&c->mu);
         int i = kf_indice_buscar(&c->ent_ind, clave);
-        if (i >= 0) f = c->ent[i].f;
+        if (i >= 0) f = c->ent[i];
         else {
             bp_val *fd = bp_resolve(doc, &arena, crudo);
             bool invalida = false;
@@ -1466,15 +1463,14 @@ const bp_kf_fuente *bp_kf_buscar(bp_doc *doc, const bp_val *resources, const cha
             if (!f && invalida) f = kf_defecto(c, doc, &arena, dir);
             if (c->n >= c->cap) {
                 int ncap = c->cap ? c->cap * 2 : 16;
-                void *np = realloc(c->ent, (size_t)ncap * sizeof(*c->ent));
+                bp_kf_fuente **np = (bp_kf_fuente **)realloc(c->ent, (size_t)ncap * sizeof(*np));
                 if (np) {
                     c->ent = np;
                     c->cap = ncap;
                 }
             }
             if (c->n < c->cap && kf_indice_poner(&c->ent_ind, clave, c->n)) {
-                c->ent[c->n].clave = clave;
-                c->ent[c->n].f = f; /* también NULL: «no se puede dibujar» se recuerda */
+                c->ent[c->n] = f; /* también NULL: «no se puede dibujar» se recuerda */
                 c->n++;
             } else {
                 if (f != c->defecto) kf_fuente_liberar(f);
@@ -1508,7 +1504,7 @@ void bp_kf_cache_recortar(struct bp_kf_cache *c) {
 void bp_kf_cache_liberar(struct bp_kf_cache *c) {
     if (!c) return;
     for (int i = 0; i < c->n; i++) {
-        if (c->ent[i].f != c->defecto) kf_fuente_liberar(c->ent[i].f);
+        if (c->ent[i] != c->defecto) kf_fuente_liberar(c->ent[i]);
     }
     kf_fuente_liberar(c->defecto);
     free(c->ent);

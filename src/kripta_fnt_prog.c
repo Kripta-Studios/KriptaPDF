@@ -172,7 +172,7 @@ struct kfp_fuente {
     /* sfnt */
     bool sfnt;
     kfp_buf glyf, loca, hmtx, cmap, post;
-    int upem, loca_largo, n_hm;
+    int loca_largo, n_hm;
     struct {
         uint16_t plat, cod;
         uint32_t off;
@@ -498,8 +498,8 @@ static bool sfnt_abrir(kfp_fuente *f, bool *tiene_cff) {
     f->cmap = sfnt_tabla(b, base, "cmap");
     f->post = sfnt_tabla(b, base, "post");
     f->cff = sfnt_tabla(b, base, "CFF ");
-    f->upem = (int)r16(&head, 18);
-    if (f->upem < 16 || f->upem > 16384) f->upem = 1000;
+    int upem = (int)r16(&head, 18);
+    if (upem < 16 || upem > 16384) upem = 1000;
     f->loca_largo = rs16(&head, 50) != 0;
     f->n_glifos = (int)r16(&maxp, 4);
     f->n_hm = (int)r16(&hhea, 34);
@@ -524,7 +524,7 @@ static bool sfnt_abrir(kfp_fuente *f, bool *tiene_cff) {
         f->cmaps[f->n_cmaps].off = off;
         f->n_cmaps++;
     }
-    f->fmat[0] = f->fmat[3] = 1.0 / (double)f->upem;
+    f->fmat[0] = f->fmat[3] = 1.0 / (double)upem;
     return true;
 }
 
