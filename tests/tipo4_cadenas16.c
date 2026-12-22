@@ -6,7 +6,9 @@
  *     de 1 a 200 rondas (solo lineales, solo cuadráticas, alternadas y mezcladas), sobre lotes de cualquier tamaño: el
  *     mismo entero que la cuenta directa con % y que el núcleo de 32 bits.
  *  3. Rechazos: divisor par, menor que 3, de más de 15 bits o que cambia, b1 distinto de 1, a2 mayor que 1, y^2 con c*y.
- *  4. Función: programas PostScript con esas cadenas, E1 frente al intérprete escalar, bit a bit.
+ *  4. Función: programas PostScript con esas cadenas, E1 frente al intérprete escalar, bit a bit; el resto, escrito
+ *     con mod y como a - (a idiv K)*K.
+ *  5. Ese resto suelto: a y K de los dos signos, con otros lectores del cociente, y lo que no se debe cambiar.
  * Uso: kripta_tipo4_cadenas16; sale con 0 si todo coincide. */
 #include "bp_ps.c"
 
@@ -195,33 +197,25 @@ static void prueba_rechazos(void) {
     if (kp16m_plan(&uno, 0, &u)) falla("plan aceptado sin rondas");
 }
 
-/* ---- 4: programas PostScript ---- */
+/* ---- 4 y 5: programas PostScript ---- */
 
-/* E1 frente al intérprete; devuelve si la cadena va por KP16M. */
-static bool prueba_programa(uint32_t D, int np, int forma) {
-    static e1_paso ps[MAX_RONDAS];
+/* Qué núcleos usa el programa E1. */
+typedef struct usados { bool kp16m, mod, idiv; } usados;
+
+/* E1 frente al intérprete, bit a bit, en una rejilla de [lo, hi]^2. */
+static usados prueba_programa(const char *src, double lo, double hi) {
     enum { LADO = 40, NP = LADO * LADO };
-    static char src[MAX_RONDAS * 80 + 200];
     static double u[NP], v[NP], got[NP * 2];
-    cadena(ps, np, D, forma);
-    for (int i = 0; i < np; i++) if (!ps[i].a2 && ps[i].a1 < 2) ps[i].a1 = 2 % D;     /* con 0 y 1 la ronda es otra */
-    int t = snprintf(src, sizeof(src), "{ cvi %d mul exch cvi %d mul exch", entre(1, 40), entre(1, 40));
-    for (int i = 0; i < np; i++) {
-        t += ps[i].a2 ? snprintf(src + t, sizeof(src) - (size_t)t, " dup dup mul")
-                      : snprintf(src + t, sizeof(src) - (size_t)t, " dup %u mul", ps[i].a1);
-        t += snprintf(src + t, sizeof(src) - (size_t)t, " %u add 2 index add %u mod 3 -1 roll pop", ps[i].k2, D);
-    }
-    t += snprintf(src + t, sizeof(src) - (size_t)t, " }");
+    usados s = {false, false, false};
     ps_ast_node root;
     ps_ast_arena ast = {0};
     ps_ast_scratch scr = {0};
-    double dom[4] = {0, LADO, 0, LADO};
+    double dom[4] = {lo, hi, lo, hi};
     bp_ps_func fn = {.kind = BP_FUNC_TYPE4, .n_in = 2, .n_out = 2, .domain = dom};
     bp_ps_prog *prog = (bp_ps_prog *)calloc(1, sizeof(bp_ps_prog));
-    bool ok = prog && ps_parse_program((const uint8_t *)src, (size_t)t, &root, &ast, &scr);
+    bool ok = prog && ps_parse_program((const uint8_t *)src, strlen(src), &root, &ast, &scr);
     free(scr.items);
     for (int i = 0; ok && i < root.len; i++) ok = emit_straight_item(prog, &root.u.items[i]);
-    bool kp16m = false;
     e1_ws w;
     memset(&w, 0, sizeof(w));
     if (ok) {
@@ -230,40 +224,101 @@ static bool prueba_programa(uint32_t D, int np, int forma) {
         ok = prog->e1 && e1_ws_init(&w, prog->e1);
     }
     if (ok) {
-        for (int i = 0; i < NP; i++) { u[i] = i % LADO + 0.5; v[i] = i / LADO + 0.5; }
+        for (int i = 0; i < NP; i++) {
+            u[i] = lo + (hi - lo) * (i % LADO) / (LADO - 1);
+            v[i] = lo + (hi - lo) * (i / LADO) / (LADO - 1);
+        }
         ok = e1_eval_batch(&fn, NP, u, v, got, 2, &w);
         for (int i = 0; ok && i < NP; i++) {
             double in[2] = {u[i], v[i]}, o[2];
             bp_func_eval(&fn, in, 2, o, 2);
-            if (memcmp(o, &got[2 * i], sizeof(o)) != 0) { falla("programa D=%u np=%d: E1 distinto del intérprete", D, np); break; }
+            if (memcmp(o, &got[2 * i], sizeof(o)) == 0) continue;
+            falla("E1 distinto del intérprete en (%g, %g): %.120s", u[i], v[i], src);
+            break;
         }
-        for (int i = 0; i < prog->e1->n_code; i++)
-            kp16m |= prog->e1->code[i].op == E1K_CHAINL && prog->e1->code[i].pad == KP16M_PAD;
+        for (int i = 0; i < prog->e1->n_code; i++) {
+            const e1_ins *q = &prog->e1->code[i];
+            s.kp16m |= q->op == E1K_CHAINL && q->pad == KP16M_PAD;
+            s.mod |= q->op == E1K_MODK_U || q->op == E1K_MODK_S || (q->op >= E1K_LMOD_K && q->op <= E1K_LMOD_SC) ||
+                     (q->op == E1K_GEN2_F && q->k == PS_OP_MOD);
+            s.idiv |= q->op == E1K_IDIVK_U || q->op == E1K_IDIVK_S || (q->op >= E1K_LDIV_K && q->op <= E1K_LDIV_C) ||
+                      (q->op == E1K_GEN2_F && q->k == PS_OP_IDIV);
+        }
     }
-    if (!ok) falla("programa D=%u np=%d: no compila o no evalúa en E1", D, np);
+    if (!ok) falla("no compila o no evalúa en E1: %.120s", src);
     e1_ws_free(&w);
     ps_prog_free(prog);
     ps_ast_arena_free(&ast);
-    return kp16m;
+    return s;
 }
 
+/* Cadenas con el resto escrito de tres formas. */
 static void prueba_programas(void) {
+    static const char *const RESTO[3] = {" %u mod", " dup %u idiv %u mul sub", " dup %u idiv %u exch mul sub"};
+    static char src[MAX_RONDAS * 100 + 200];
+    static e1_paso ps[MAX_RONDAS];
     int con = 0, total = 0;
     for (uint32_t D = 3; D < 4200; D += (D < 60) ? 1 : 37) {
-        const int np = entre(20, MAX_RONDAS), forma = entre(0, 1) ? MEZCLA : ALTERNA;
-        const bool usa = prueba_programa(D, np, forma);
-        if (usa && !(D & 1)) falla("KP16M con D=%u par", D);
-        if (!usa && (D & 1) && D > 50 && KP16M_CARR > 1) falla("D=%u, np=%d: la cadena no va por KP16M", D, np);
-        con += usa;
-        total++;
+        const int np = entre(20, MAX_RONDAS), a = entre(1, 40), b = entre(1, 40);
+        cadena(ps, np, D, entre(0, 1) ? MEZCLA : ALTERNA);
+        for (int i = 0; i < np; i++) if (!ps[i].a2 && ps[i].a1 < 2) ps[i].a1 = 2 % D;     /* con 0 y 1 la ronda es otra */
+        for (int r = 0; r < 3; r++) {
+            size_t t = (size_t)snprintf(src, sizeof(src), "{ cvi %d mul exch cvi %d mul exch", a, b);
+            for (int i = 0; i < np; i++) {
+                t += (size_t)(ps[i].a2 ? snprintf(src + t, sizeof(src) - t, " dup dup mul")
+                                       : snprintf(src + t, sizeof(src) - t, " dup %u mul", ps[i].a1));
+                t += (size_t)snprintf(src + t, sizeof(src) - t, " %u add 2 index add", ps[i].k2);
+                t += (size_t)(r ? snprintf(src + t, sizeof(src) - t, RESTO[r], D, D) : snprintf(src + t, sizeof(src) - t, RESTO[r], D));
+                t += (size_t)snprintf(src + t, sizeof(src) - t, " 3 -1 roll pop");
+            }
+            snprintf(src + t, sizeof(src) - t, " }");
+            const bool usa = prueba_programa(src, 0, 40).kp16m;
+            if (usa && !(D & 1)) falla("KP16M con D=%u par", D);
+            if (!usa && (D & 1) && D > 50 && KP16M_CARR > 1) falla("D=%u, np=%d, resto %d: la cadena no va por KP16M", D, np, r);
+            con += usa;
+            total++;
+        }
     }
-    printf("programas: %d iguales al intérprete, %d por KP16M\n", total, con);
+    printf("programas: %d comparados con el intérprete, %d por KP16M\n", total, con);
+}
+
+/* a - (a idiv K)*K suelto: con a y K de los dos signos, con otros lectores y cuando no es un resto. */
+#define ENTERO "floor 37 mul exch floor 1001 mul add 5 add"      /* de los dos signos y sin -0 */
+static void prueba_restos(void) {
+    static const struct { const char *src; bool mod, idiv; } R[] = {
+        {"{ " ENTERO " dup 7 idiv 7 mul sub dup }", true, false},
+        {"{ " ENTERO " dup -7 idiv -7 mul sub dup }", true, false},
+        {"{ " ENTERO " dup -7 idiv -7 exch mul sub dup }", true, false},
+        {"{ " ENTERO " dup 1001 idiv 1001 mul sub dup }", true, false},
+        {"{ " ENTERO " dup -1 idiv -1 mul sub dup }", false, false},
+        {"{ " ENTERO " dup 2147483647 idiv 2147483647 mul sub dup }", true, false},
+        {"{ " ENTERO " 1000003 mul 5 add dup -99991 idiv -99991 mul sub dup }", true, false},     /* |a| > 2^31 */
+        {"{ " ENTERO " 1000003 mul 5 add dup 2147483647 idiv 2147483647 mul sub dup }", true, false},
+        /* el cociente o el producto se leen también aparte */
+        {"{ " ENTERO " dup 7 idiv dup 7 mul 2 index exch sub 3 1 roll exch pop }", true, true},
+        {"{ " ENTERO " dup -7 idiv -7 mul 2 copy sub exch }", true, true},
+        /* no es un resto, o no se puede asegurar */
+        {"{ " ENTERO " dup 7.5 idiv 7.5 mul sub dup }", false, true},
+        {"{ " ENTERO " dup 7 idiv 8 mul sub dup }", false, true},
+        {"{ " ENTERO " dup 7 idiv -7 mul sub dup }", false, true},
+        {"{ " ENTERO " dup 7 idiv 7 mul exch sub dup }", false, true},
+        {"{ " ENTERO " dup 2147483648 idiv 2147483648 mul sub dup }", false, true},
+        {"{ " ENTERO " dup 1 add 7 idiv 7 mul sub dup }", false, true},
+        {"{ " ENTERO " 0.5 add dup 7 idiv 7 mul sub dup }", false, true},
+        {"{ " ENTERO " 1e12 mul 5 add dup 7 idiv 7 mul sub dup }", false, true},      /* |a| pasa de 2^53 */
+        {"{ cvi exch cvi mul dup 7 idiv 7 mul sub dup }", false, true},              /* a puede ser -0 */
+    };
+    for (size_t i = 0; i < sizeof(R) / sizeof(*R); i++) {
+        const usados s = prueba_programa(R[i].src, -40, 40);
+        if (s.mod != R[i].mod || s.idiv != R[i].idiv) falla("mod %d, idiv %d en: %s", s.mod, s.idiv, R[i].src);
+    }
 }
 
 int main(void) {
     prueba_cadenas();
     prueba_rechazos();
     prueba_programas();
+    prueba_restos();
     printf("tipo4_cadenas16: %s\n", fallos ? "FALLA" : "ok");
     return fallos ? 1 : 0;
 }
