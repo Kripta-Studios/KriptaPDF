@@ -2,17 +2,14 @@
 /* KRIPTA_F1 (Kripta Studios, 2026-12-18), parte de compilación. Obra derivada de Kret-PDF-Engine
  * v0.1.0 (no0bie). Solo se incluye desde src/bp_ps.c bajo #if defined(KRIPTA_F1).
  *
- * Bucles de secuencias en funciones tipo 4. El PostScript de tipo 4 no tiene bucles: un programa es
- * una lista de bloques «cond {cuerpo} if» (y otras operaciones). Se resume cada forma de bloque distinta por ejecución
- * simbólica en un DAG ESTRICTO (solo reescrituras exactas en IEEE-754 y con la misma bandera de
- * booleano que el intérprete; ver dag_make_*), se le da una clase y se buscan tramos de clases
- * periódicos (periodo 1..F1_PMAX). Si el programa tiene al menos un tramo de periodo >= 2, se
- * compila entero aquí: los tramos van a BC_REPEAT_SEQ seguido del código plano de sus bloques (lo
- * que ejecutan los intérpretes de siempre, para los que BC_REPEAT_SEQ no hace nada) y el resto,
- * plano (sin las reescrituras de K0). Si no, se devuelve NULL y compila K0 sin cambios.
- * La ejecución de los tramos está en kripta_f1_exec.inc.
- * F1B (2026-12-19): cota barata de sin|cos para «c < sin·sin» (n_tr, preA) y el código plano
- * reservado de una vez. */
+ * Bucles de secuencias en funciones tipo 4. El PostScript de tipo 4 no tiene bucles: un programa es una lista de
+ * bloques «cond {cuerpo} if» (y otras operaciones). Se resume cada forma de bloque distinta por ejecución simbólica en
+ * un DAG estricto (reescrituras exactas en IEEE-754 y con la bandera de booleano del intérprete, o con una guarda que
+ * se comprueba al ejecutar; ver f1_strict_*), se le da una clase y se buscan tramos periódicos de clases (periodo
+ * F1_PMIN..F1_PMAX). Si el programa tiene al menos un tramo, se compila entero aquí: cada tramo es un BC_REPEAT_SEQ
+ * seguido del código plano de sus bloques (lo que ejecuta quien no sabe de tramos, que se salta BC_REPEAT_SEQ), y el
+ * resto, plano y sin reescrituras. Si no hay ninguno, se devuelve NULL y compila compile_proc_items.
+ * La ejecución de los tramos está en kripta_f1_exec.inc. */
 
 #include <limits.h>
 
@@ -39,8 +36,9 @@ typedef struct f1_unit {
     bool sc;                        /* condición c < a*sin|cos(...) con c >= 0: falsa si |a| <= c */
     int sc_reg;
     double sc_c;
-    /* Si los dos factores son sin|cos: [pre0,preA) calcula sus argumentos y una cota barata de
-     * |sin|,|cos| descarta antes de llamar a libm los carriles en que algún factor es <= c - 1e-7. */
+    /* Si los dos factores son sin|cos: [pre0,preA) calcula sus argumentos y un filtro por el ángulo descarta, antes de
+     * llamar a libm, los carriles en que el producto no puede pasar de c - 1e-7 (f2_angulo_keep, o la cota de R2_JIT).
+     * n_tr: factores distintos (1 si es el cuadrado de uno). */
     int n_tr, preA;
     int tr_reg[2];
     uint8_t tr_cos[2];
@@ -687,9 +685,7 @@ static int f1_build_seq(f1_cc *cc, bp_ps_prog *prog, const int *cls, int P, uint
     return prog->f1_n++;
 }
 
-/* Cota del código plano (una instrucción por elemento y una por procedimiento): se reserva de una
- * vez en lugar de crecer por duplicación (en un programa de 600 000 instrucciones, la mitad del
- * tiempo de compilación eran copias de realloc). */
+/* Cota del código plano: una instrucción por elemento y una más por procedimiento. */
 static size_t f1_count_items(const ps_ast_node *items, int len, int depth) {
     size_t n = (size_t)len;
     if (depth > 64) return n;
@@ -699,7 +695,8 @@ static size_t f1_count_items(const ps_ast_node *items, int len, int depth) {
     return n;
 }
 
-/* Reserva el código de prog (vacío) con esa cota más extra; si no se puede, bc_emit crece como siempre. */
+/* Reserva de una vez el código de prog (vacío), con esa cota más extra: en programas grandes, crecer doblando se va en
+ * copias. Si no se puede, bc_emit crece solo. */
 static void f1_reserve_code(bp_ps_prog *prog, const ps_ast_node *items, int len, size_t extra) {
     size_t cap = f1_count_items(items, len, 0) + extra;
     if (cap >= (size_t)INT_MAX / 2) return;

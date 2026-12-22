@@ -14,16 +14,13 @@
  *    un periodo, solo si todo es entero y cabe en 2^53 (así la suma es exacta); el resto se ejecuta.
  * El IR hace las mismas operaciones que el intérprete (sin FMA, mismas guardas; sin y cos de libm con el
  * mismo argumento en radianes).
- *
- * F1B (2026-12-19):
- *  - R2 (Kripta Studios, 2026-12-19): Brent compara siempre los bits (antes, F1B_TOL=1e-9 admitía |a - b| <= 1e-9·|a|);
- *  - exactos: cota barata de |sin|,|cos| que descarta antes de calcular «c < sin·sin» (F1B_FILTRO),
- *    ventana de Brent con razón 9/8 (F1B_PWS), contador global de vueltas, instantáneas por
- *    máscara, memoria de trabajo una vez por hilo y lotes de F1_ROWS filas. */
+ * Las vueltas se reparten como dice F2, más abajo; en ARM64 las hace R2_JIT si puede, y los tramos de paso cuadrático
+ * van por KP2_FIRM (kripta_kp2_firm.inc). F1B y R2: Kripta Studios, 2026-12-19. */
 
-#define F1_L 128
-#define F1_CHUNK 4096
-#define F1_ROWS 4
+#define F1_L 128        /* carriles */
+#define F1_CHUNK 4096   /* puntos por lote */
+#define F1_ROWS 4       /* filas del sombreado por lote */
+#define F1B_PWS 3       /* ventana de Brent: crece w += w >> F1B_PWS (razón 9/8) */
 
 static bool f1_seq_feasible(const bp_ps_prog *prog, int idx, int sp) {
     if (idx < 0 || idx >= prog->f1_n) return false;
@@ -62,7 +59,6 @@ static double f1_op1(ir_op op, double a, double b) {
     }
 }
 
-#define F1B_PWS 3
 /* sin y cos en grados, como el intérprete (libm sobre x·π/180 redondeado): los mismos bits. */
 static void f1_trig_all(double *restrict d, const double *x, int n, int cos_) {
     if (cos_) for (int l = 0; l < n; l++) d[l] = cos(x[l] * BP_PS_DEG_TO_RAD);
@@ -228,15 +224,14 @@ static void f1_lane_jump(const f1_seq *s, f1_lanes *L, double *reg, int l) {
  *    los que acaban en ella salen, y los demás se guardan en su pila (exacto: es el estado del intérprete)
  *    con las vueltas que les faltan y siguen después en bloques. Si en un lote acaba menos de 1/4, se deja
  *    de sondear. Es lo que evita que los puntos que llegan ya convergidos hagan K vueltas en vez de 1.
- *  - F2_ANGULO: en «c < sin|cos(a)·sin|cos(b)» (c >= 0), el filtro previo es un intervalo de ángulo en
- *    lugar de la cota polinómica: |sin x°| > c - 1e-7 solo si x mod 180 está en (th, 180 - th), con th =
- *    asin(c - 1e-7) en grados menos 1e-6 (cos: x + 90). Descarta un subconjunto de lo que descarta la cota (los
- *    carriles que quedan se calculan igual), así que el resultado no cambia; cuesta una reducción y dos
- *    comparaciones en vez de dos polinomios. Fuera de |x| <= 1e7, o con NaN, no descarta.
+ *  - F2_ANGULO: «c < sin|cos(a)·sin|cos(b)» (c >= 0) es falsa si un factor no pasa de c, y |sin x°| > c - 1e-7 solo
+ *    si x mod 180 está en (th, 180 - th), con th = asin(c - 1e-7) en grados menos 1e-6 (cos: x + 90). El filtro
+ *    previo mira ese intervalo; los carriles que quedan se calculan enteros, así que el resultado no cambia. Fuera de
+ *    |x| <= 1e7, o con NaN, no descarta.
  *  - F2_MEZCLA: cuando una condición se cumple en al menos 1/4 de los carriles pero no en todos (con
  *    bloques pasa a menudo: un carril que ya escapó sigue en el lote hasta el cierre), las salidas y los
  *    contadores se escriben por mezcla con máscara en lugar de carril a carril. */
-#define F2_SONDA_MIN (2 * F1_L)   /* puntos mínimos del tramo para sondear (el fuzz lo baja a 1) */
+#define F2_SONDA_MIN (2 * F1_L)   /* puntos mínimos del tramo para sondear */
 
 /* Ángulo límite (grados) del filtro de F2_ANGULO para la constante c de la condición. */
 static double f2_angulo_lim(double c) {
@@ -283,7 +278,7 @@ static void f2_vuelta(const f1_seq *s, f1_lanes *L, double *reg, int nact, uint8
         const double *cr = reg + (size_t)u->cond_reg * F1_L;
         int ntrue = 0;
         if (u->n_tr) {
-            /* c < sin|cos(a)·sin|cos(b), c >= 0: falsa si alguna cota da <= c - 1e-7. */
+            /* c < sin|cos(a)·sin|cos(b): falsa si algún ángulo cae fuera del intervalo (F2_ANGULO). */
             f1_ir_all(s->insns, u->pre0, u->preA, reg, nact);
             uint8_t keep[F1_L];
             memset(keep, 1, (size_t)nact);
@@ -449,7 +444,7 @@ static void f2_vuelta(const f1_seq *s, f1_lanes *L, double *reg, int nact, uint8
 static int f2_cierre(const f1_seq *s, f1_lanes *L, double *reg, int nact, uint64_t kb,
                      const uint8_t *fired, uint8_t *fin_out) {
     uint8_t eqm[F1_L];
-    /* Igualdad de bits (R2: sin tolerancia). */
+    /* Igualdad de bits. */
     memset(eqm, 1, (size_t)nact);
     for (int t = 0; t < s->n_state; t++) {
         const uint64_t *ai = (const uint64_t *)(const void *)(reg + (size_t)s->state_slots[t] * F1_L);
@@ -536,15 +531,14 @@ static void f2_lane_load(const f1_seq *s, f1_lanes *L, f1_ws *ws, int l, int px,
  * condición (BIT), que es lo que hace el intérprete escribiendo solo los carriles con la condición cierta
  * (contador: c ? x + d : x). «fired» es el de la última vuelta, como en f2_vuelta.
  * Unidades admitidas: aritmética simple (ADD SUB MUL NEG ABS LT EQ) sin atajo sc; y unidades trampa (n_tr,
- * «c < sin|cos(a)·sin|cos(b)») cuya parte previa (pre0..preA) es aritmética simple: el JIT calcula la cota de
- * ángulo de F2_ANGULO (las mismas operaciones que f2_angulo_keep) y, si algún carril del par la pasa, llama al
- * intérprete (f1_ir_list de preA..post1, el mismo código que f2_vuelta) para esos carriles. La cota solo
- * descarta carriles donde la condición es falsa (por eso la condición sale igual aunque la cota no fuese la
- * misma bit a bit), así que la condición es exacta.
- * Salidas a temporales o constantes con bandera 0; las banderas de los huecos no se tocan: el JIT solo corre si las banderas
- * de los huecos modificados son 0 en todos los carriles activos (si no, f2_vuelta).
- * Al compilar se compara con el intérprete (f1_ir_list carril a carril, sin cota) en 16 carriles y 7 vueltas;
- * si algo no coincide bit a bit, no se usa. Memoria MAP_JIT en macOS (W^X por hilo); mmap + mprotect en Linux. */
+ * «c < sin|cos(a)·sin|cos(b)») cuya parte previa (pre0..preA) es aritmética simple: el JIT acota el producto de los
+ * dos factores con un polinomio (ver «Cota de la trampa») y, si algún carril del par pasa la cota, llama al
+ * intérprete (f1_ir_list de preA..post1, el mismo código que f2_vuelta) para esos carriles. La cota no es la de
+ * f2_angulo_keep, pero también descarta solo carriles donde la condición es falsa, así que la condición es exacta.
+ * Salidas a temporales o constantes con bandera 0; las banderas de los huecos no se tocan: el JIT solo corre si las de
+ * los huecos modificados son 0 en todos los carriles activos (si no, f2_vuelta).
+ * Al compilar se compara con el intérprete (f1_ir_list carril a carril, sin cota) en todos los carriles (F1_L) y 9
+ * vueltas; si algo no coincide bit a bit, no se usa. Memoria MAP_JIT en macOS (W^X por hilo); mmap + mprotect en Linux. */
 static bool r2_jit_op_ok(ir_op op) {
     switch (op) {
         case IR_ADD: case IR_SUB: case IR_MUL: case IR_NEG: case IR_ABS: case IR_LT: case IR_EQ: return true;
@@ -646,8 +640,9 @@ static void *r2_jit_emitir(const f1_seq *s, int W, size_t *cap_out) {
     int vfh[2];
     for (int h = 0; h < W; h++) vfh[h] = libres[nl++];
     const int s1 = libres[nl++], s2 = libres[nl++], s3 = libres[nl++], s4 = libres[nl++], s5 = libres[nl++];
-    /* Literales (16 bytes cada uno, duplicados): 1.0, deltas, y por unidad trampa 0|90, 1/180, 180, th, hi, 1e7;
-     * al final, de 8 bytes en un hueco de 16, r2_jit_cb. s llega en x4 y se guarda en la pila. */
+    /* Literales (16 bytes cada uno, duplicados): 1.0, deltas, y por unidad trampa los de cada factor (0|90, 1/180,
+     * 180, 1e7, 90, π/180) seguidos de 1/2, 1/24 y c - 1e-7; al final, de 8 bytes en un hueco de 16, r2_jit_cb. s
+     * llega en x4 y se guarda en la pila. */
     double lit[4 + 2 * BP_PS_SLOT_MAX + 15 * F1_PMAX];
     int nlit = 0;
     lit[nlit++] = 1.0;
@@ -779,7 +774,7 @@ static void *r2_jit_emitir(const f1_seq *s, int W, size_t *cap_out) {
         if (r == 0) a64_emit(j, 0x6F00E400u | (uint32_t)vf);   /* movi vf, #0 */
         for (int i = u->pre0; i < u->body1; i++) {
             if (tr && i == u->preA) {
-                /* Cota exacta por trampa (seno en grados; cos: +90). a = x + off, k = floor(a/180), r = a - 180k,
+                /* Cota de la trampa (seno en grados; cos: +90). a = x + off, k = floor(a/180), r = a - 180k,
                  * d = |r - 90|·π/180, z = d²: |sin| <= U = 1 - z/2 + z²/24 (cos d <= 1 - d²/2 + d⁴/24 para todo d).
                  * Se descarta el carril si |a| <= 1e7 en las trampas y U0·U1 <= c - 1e-7 (n_tr 1: U0 <= c - 1e-7,
                  * pues T² <= |T|), o, con dos factores y c - 1e-7 > 0, si sus signos ((-1)^k) son distintos:
@@ -980,8 +975,10 @@ static uint8_t r2_jit_ref(const f1_seq *s, double *reg, int l, int kb) {
     return fired;
 }
 
-/* Compila y comprueba contra la referencia; deja s->r2_jit a NULL si no es apto o no coincide. */
 static bool r2_jit_probar(f1_seq *s, int W);
+
+/* Compila y comprueba contra la referencia, primero con dos pares por vuelta; deja s->r2_jit a NULL si no es apto o no
+ * coincide. */
 static void r2_jit_compilar(f1_seq *s) {
     s->r2_jit = NULL;
     s->r2_jit_cap = 0;
@@ -1372,8 +1369,7 @@ static void f1_sh1_push(const sh_type1_ctx *ctx, int py, int px, bool clip_y_ok,
     (*n)++;
 }
 
-/* Memoria de trabajo de un hilo: se reserva una vez por hilo (no por cada par de filas, que
- * costaba megas de páginas nuevas en cada llamada). */
+/* Memoria de trabajo de render_sh1_rows_f1 (una por llamada). */
 typedef struct f1_sh1_buf {
     f1_ws ws;
     f1_lanes *L;
@@ -1519,7 +1515,7 @@ static void f1_sh1_rows_buf(const sh_type1_ctx *ctx, f1_sh1_buf *B, int y0, int 
 
 static bool render_sh1_rows_f1(const sh_type1_ctx *ctx, int y0, int y1) {
     f1_sh1_buf *b = f1_sh1_buf_new(ctx);
-    if (!b) return false;   /* nada dibujado todavía: lo hace render_sh1_rows de K0 */
+    if (!b) return false;   /* nada dibujado todavía: lo hace render_sh1_rows */
     f1_sh1_rows_buf(ctx, b, y0, y1);
     f1_sh1_buf_free(b);
     return true;
