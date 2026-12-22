@@ -167,10 +167,7 @@ static int ao_un_trozo(bp_k5_ctx *k, bp_pbin_slot *s) {
         bool seam_clean = false;
         bp_pbin_scan_seam(ctx->seam_buf, ctx->seam_len, &seam_clean);
         if (seam_clean) {
-            if (ctx->seam_len > 0) {
-                bp_pbin_exec_raw_slice(ctx, ctx->seam_buf, ctx->seam_len);
-                ctx->seam_len = 0;
-            }
+            bp_pbin_exec_seam(ctx, ctx->seam_len);
             bp_pbin_replay_slot(ctx, s);
             size_t tlen = s->raw_len - s->tail_off;
             if (tlen > 0) memcpy(ctx->seam_buf, s->raw + s->tail_off, tlen);
@@ -191,12 +188,7 @@ static int ao_un_trozo(bp_k5_ctx *k, bp_pbin_slot *s) {
     }
     bool dummy_clean = false;
     size_t safe_end = tope ? 0 : bp_pbin_scan_seam(ctx->seam_buf, ctx->seam_len, &dummy_clean);
-    if (safe_end > 0) {
-        bp_pbin_exec_raw_slice(ctx, ctx->seam_buf, safe_end);
-        size_t left = ctx->seam_len - safe_end;
-        if (left > 0) memmove(ctx->seam_buf, ctx->seam_buf + safe_end, left);
-        ctx->seam_len = left;
-    }
+    bp_pbin_exec_seam(ctx, safe_end);
     if (!tope) bp_k5_tope_fija(k); /* K5_TOPE */
     k->consumed += s->raw_len;
     return 0;
