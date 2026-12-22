@@ -34,7 +34,6 @@ static int bp_i60_xref_flujo(const bp_par_flate_opts *o, bp_xref_par_ctx *xc, ui
     } else {
         cfg.fd = -1;
         cfg.src = o->src;
-        cfg.pos = 0;
     }
     cfg.len = (int64_t)o->src_len;
     cfg.hilos = o->num_threads;

@@ -1700,7 +1700,6 @@ typedef struct pf_k25_mapkey {
 #endif
 
 typedef struct pf_pool {
-    int            num_threads;
     int            t_act;
     int            k_act;
     bool           work_steal;
@@ -2341,7 +2340,6 @@ int bp_par_flate_run(const bp_par_flate_opts *opts, uint64_t *total_out_bytes) {
     const bool k4_on = use_ws && (opts->on_wave != NULL);
 #endif
 
-    pool->num_threads = nthreads;
     pool->work_steal = use_ws;
 #ifdef KRIPTA_K4
     pool->k4_on = k4_on;
@@ -2352,7 +2350,6 @@ int bp_par_flate_run(const bp_par_flate_opts *opts, uint64_t *total_out_bytes) {
     pool->user_ctx = opts->ctx;
 #ifdef KRIPTA_K25
     pool->k25_row = use_ws ? opts->split_row_bytes : 0u;
-    pool->k25_ntasks = 0;
 #endif
 
     pthread_mutex_init(&pool->mu, NULL);

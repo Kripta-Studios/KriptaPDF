@@ -373,12 +373,10 @@ static void pf_k4_dec_init(pf_k4_dec *d, pf_pool *pool, int k, const size_t *loc
     d->file_buf_base_off = pool->file_buf_base_off;
     d->file_end_off = pool->file_end_off;
     d->pos = c->cand_bit;
-    d->out_pos = 0;
     d->last_marker_pos = -1;
     d->track_markers = true;
     d->stop_idx = c->thread_idx + 1;
     d->st = PF_K4_ST_HDR;
-    d->rc = 0;
 }
 
 /* Transcripcion reanudable de pf_spec_and_zng_decode (mismo orden de
