@@ -1786,7 +1786,7 @@ typedef enum ir_op {
     IR_ADD, IR_SUB, IR_MUL, IR_DIV, IR_IDIV, IR_MOD, IR_ATAN,
     IR_EQ, IR_LT, IR_LE, IR_LNOT, IR_LAND, IR_LOR, IR_LXOR,
     IR_BNOT, IR_BAND, IR_BOR, IR_BXOR, IR_BITSHIFT,
-    IR_SELECT, IR_FMA
+    IR_SELECT
 } ir_op;
 
 typedef struct ir_insn {
@@ -1926,7 +1926,6 @@ static bool bc_emit(bp_ps_prog *p, bc_insn insn) {
 typedef struct ir_builder {
     const sym_dag *dag;
     int *node_reg;      /* -1 if uncompiled */
-    int *use_cnt;       /* DAG node reference count */
     int R;
     double *consts;
     int n_consts;
@@ -1989,18 +1988,6 @@ static bool ir_collect_consts(ir_builder *b, int node_id, uint8_t *vis) {
     return true;
 }
 
-static void ir_count_uses(const sym_dag *d, int node_id, int *use_cnt, uint8_t *vis) {
-    if (node_id < 0) return;
-    use_cnt[node_id]++;
-    if (vis[node_id]) return;
-    vis[node_id] = 1;
-    const dag_node *n = &d->nodes[node_id];
-    if (n->op == DAG_CONST || n->op == DAG_SLOT) return;
-    ir_count_uses(d, n->a, use_cnt, vis);
-    if (n->op >= DAG_ADD && n->op <= DAG_SELECT) ir_count_uses(d, n->b, use_cnt, vis);
-    if (n->op == DAG_SELECT) ir_count_uses(d, n->c, use_cnt, vis);
-}
-
 static int ir_emit_node(ir_builder *b, int node_id) {
     if (node_id < 0) return -1;
     if (b->node_reg[node_id] >= 0) return b->node_reg[node_id];
@@ -2016,7 +2003,7 @@ static int ir_emit_node(ir_builder *b, int node_id) {
         return n->a;
     }
 
-    /* Peepholes for ADD: SUB and FMA */
+    /* a + (-z) y (-z) + a son a - z (la misma operación en IEEE). Sin FMA: mismos redondeos que el intérprete. */
     if (n->op == DAG_ADD) {
         const dag_node *na = &b->dag->nodes[n->a];
         const dag_node *nb = &b->dag->nodes[n->b];
@@ -2035,26 +2022,6 @@ static int ir_emit_node(ir_builder *b, int node_id) {
             if (rb < 0 || rz < 0 || b->next_reg >= BP_PS_IR_REGS_MAX) return -1;
             int dst = b->next_reg++;
             if (!ir_push_insn(b, (ir_insn){IR_SUB, (uint16_t)dst, (uint16_t)rb, (uint16_t)rz, 0})) return -1;
-            b->node_reg[node_id] = dst;
-            return dst;
-        }
-        if (nb->op == DAG_MUL && b->node_reg[n->b] < 0 && b->use_cnt && b->use_cnt[n->b] == 1) {
-            int ra = ir_emit_node(b, n->a);
-            int ry = ir_emit_node(b, nb->a);
-            int rz = ir_emit_node(b, nb->b);
-            if (ra < 0 || ry < 0 || rz < 0 || b->next_reg >= BP_PS_IR_REGS_MAX) return -1;
-            int dst = b->next_reg++;
-            if (!ir_push_insn(b, (ir_insn){IR_FMA, (uint16_t)dst, (uint16_t)ry, (uint16_t)rz, (uint16_t)ra})) return -1;
-            b->node_reg[node_id] = dst;
-            return dst;
-        }
-        if (na->op == DAG_MUL && b->node_reg[n->a] < 0 && b->use_cnt && b->use_cnt[n->a] == 1) {
-            int rb = ir_emit_node(b, n->b);
-            int ry = ir_emit_node(b, na->a);
-            int rz = ir_emit_node(b, na->b);
-            if (rb < 0 || ry < 0 || rz < 0 || b->next_reg >= BP_PS_IR_REGS_MAX) return -1;
-            int dst = b->next_reg++;
-            if (!ir_push_insn(b, (ir_insn){IR_FMA, (uint16_t)dst, (uint16_t)ry, (uint16_t)rz, (uint16_t)rb})) return -1;
             b->node_reg[node_id] = dst;
             return dst;
         }
@@ -2193,20 +2160,11 @@ static bool build_repeat_if_info(const sym_dag *dag, const if_summary *sum, uint
     b.dag = dag;
     b.R = out->R;
     b.node_reg = (int *)malloc((size_t)dag->len * sizeof(int));
-    b.use_cnt = (int *)calloc((size_t)dag->len, sizeof(int));
-    if (!b.node_reg || !b.use_cnt) {
-        free(b.node_reg);
-        free(b.use_cnt);
+    if (!b.node_reg) {
         free(vis);
         return false;
     }
     for (int i = 0; i < dag->len; i++) b.node_reg[i] = -1;
-
-    memset(vis, 0, (size_t)dag->len + 1);
-    ir_count_uses(dag, sum->cond_expr, b.use_cnt, vis);
-    for (int j = 0; j < out->n_nc; j++) {
-        ir_count_uses(dag, sum->out_exprs[out->nc_slots[j]], b.use_cnt, vis);
-    }
 
     memset(vis, 0, (size_t)dag->len + 1);
     bool ok = ir_collect_consts(&b, sum->cond_expr, vis);
@@ -2216,7 +2174,6 @@ static bool build_repeat_if_info(const sym_dag *dag, const if_summary *sum, uint
     free(vis);
     if (!ok) {
         free(b.node_reg);
-        free(b.use_cnt);
         free(b.consts);
         return false;
     }
@@ -2224,7 +2181,6 @@ static bool build_repeat_if_info(const sym_dag *dag, const if_summary *sum, uint
     b.next_reg = b.R + b.n_consts;
     if (b.next_reg >= BP_PS_IR_REGS_MAX) {
         free(b.node_reg);
-        free(b.use_cnt);
         free(b.consts);
         return false;
     }
@@ -2232,7 +2188,6 @@ static bool build_repeat_if_info(const sym_dag *dag, const if_summary *sum, uint
     int cond_reg = ir_emit_node(&b, sum->cond_expr);
     if (cond_reg < 0) {
         free(b.node_reg);
-        free(b.use_cnt);
         free(b.consts);
         free(b.insns);
         return false;
@@ -2252,8 +2207,7 @@ static bool build_repeat_if_info(const sym_dag *dag, const if_summary *sum, uint
         int r = ir_emit_node(&b, sum->out_exprs[j]);
         if (r < 0) {
             free(b.node_reg);
-            free(b.use_cnt);
-            free(b.consts);
+                free(b.consts);
             free(b.insns);
             return false;
         }
@@ -2261,7 +2215,6 @@ static bool build_repeat_if_info(const sym_dag *dag, const if_summary *sum, uint
     }
 
     free(b.node_reg);
-    free(b.use_cnt);
     out->consts = b.consts;
     out->n_consts = b.n_consts;
     out->insns = b.insns;
@@ -2757,7 +2710,6 @@ static inline void exec_ir_range(const ir_insn *insns, int start, int end, doubl
             case IR_BXOR:     reg[in->dst] = (double)((int32_t)a ^ (int32_t)b); break;
             case IR_BITSHIFT: reg[in->dst] = ps_bitshift_val(a, b); break;
             case IR_SELECT:   reg[in->dst] = (reg[in->a] != 0.0) ? reg[in->b] : reg[in->c]; break;
-            case IR_FMA:      reg[in->dst] = a * b + reg[in->c]; break;
         }
     }
 }
@@ -3342,9 +3294,6 @@ static void emit_vcmppd(jit_buf *j, int d, int a, int b, uint8_t imm) { vex_rr(j
 static void emit_vblendvpd(jit_buf *j, int d, int f, int t, int mask) {
     vex_rr(j, d, f, t, 3, 1, 0, 0x4B); jb_u8(j, (uint8_t)((mask & 0xF) << 4));
 }
-#ifdef __FMA__
-static void emit_vfmadd213pd(jit_buf *j, int d, int a, int b) { vex_rr(j, d, a, b, 2, 1, 1, 0xA8); }
-#endif
 static void emit_vmovmskpd(jit_buf *j, int src) { vex_rr(j, 0, 0, src, 1, 1, 0, 0x50); }
 
 static int jit_load_reg(jit_buf *j, const int *loc, int r, int scratch_ymm) {
@@ -3361,7 +3310,7 @@ static bool jit_op_supported(ir_op op) {
     switch (op) {
         case IR_NEG: case IR_ABS: case IR_SQRT: case IR_ADD: case IR_SUB:
         case IR_MUL: case IR_DIV: case IR_EQ: case IR_LT: case IR_LNOT:
-        case IR_LAND: case IR_LOR: case IR_LXOR: case IR_SELECT: case IR_FMA:
+        case IR_LAND: case IR_LOR: case IR_LXOR: case IR_SELECT:
             return true;
         default: return false;
     }
@@ -3376,21 +3325,6 @@ static void emit_ir_insn_avx2(jit_buf *j, const ir_insn *in, const int *loc) {
         case IR_ADD: emit_vaddpd(j, ydst, ya, yb); break;
         case IR_SUB: emit_vsubpd(j, ydst, ya, yb); break;
         case IR_MUL: emit_vmulpd(j, ydst, ya, yb); break;
-        case IR_FMA: {
-            int yc = jit_load_reg(j, loc, in->c, 13);
-#ifdef __FMA__
-            if (ydst == ya && ydst != yc) emit_vfmadd213pd(j, ydst, yb, yc);
-            else if (ydst == yb && ydst != yc) emit_vfmadd213pd(j, ydst, ya, yc);
-            else if (ya != yc && yb != yc && yc != 14) {
-                emit_vmovapd_rr(j, 14, ya); emit_vfmadd213pd(j, 14, yb, yc); emit_vmovapd_rr(j, ydst, 14);
-            } else {
-                emit_vmulpd(j, 14, ya, yb); emit_vaddpd(j, ydst, 14, yc);
-            }
-#else
-            emit_vmulpd(j, 14, ya, yb); emit_vaddpd(j, ydst, 14, yc);
-#endif
-            break;
-        }
         case IR_DIV:
             emit_vdivpd(j, 14, ya, yb);
             emit_vcmppd(j, 15, yb, 12, 4);
@@ -3448,7 +3382,7 @@ static bool jit_compile_repeat4(repeat_if_info *ri) {
     for (int i = 0; i < ri->n_insns; i++) {
         const ir_insn *in = &ri->insns[i];
         int ops[4] = { in->dst, in->a, in->b, in->c };
-        int nops = (in->op == IR_FMA || in->op == IR_SELECT) ? 4 : ((in->op >= IR_ADD && in->op != IR_LNOT) ? 3 : 2);
+        int nops = (in->op == IR_SELECT) ? 4 : ((in->op >= IR_ADD && in->op != IR_LNOT) ? 3 : 2);
         for (int k = 0; k < nops; k++) {
             int r = ops[k];
             if (r < ri->R && is_pure_cnt[r]) live_loop[r] = true;
@@ -3841,7 +3775,6 @@ static void a64_ldp_q(a64_buf *j, int t1, int t2, int xn, int byte_off) {
 static void a64_fadd(a64_buf *j, int d, int n, int m)  { a64_emit(j, 0x4E60D400u | ((uint32_t)m << 16) | ((uint32_t)n << 5) | (uint32_t)d); }
 static void a64_fsub(a64_buf *j, int d, int n, int m)  { a64_emit(j, 0x4EE0D400u | ((uint32_t)m << 16) | ((uint32_t)n << 5) | (uint32_t)d); }
 static void a64_fmul(a64_buf *j, int d, int n, int m)  { a64_emit(j, 0x6E60DC00u | ((uint32_t)m << 16) | ((uint32_t)n << 5) | (uint32_t)d); }
-static void a64_fmla(a64_buf *j, int d, int n, int m)  { a64_emit(j, 0x4E60CC00u | ((uint32_t)m << 16) | ((uint32_t)n << 5) | (uint32_t)d); }
 static void a64_fdiv(a64_buf *j, int d, int n, int m)  { a64_emit(j, 0x6E60FC00u | ((uint32_t)m << 16) | ((uint32_t)n << 5) | (uint32_t)d); }
 static void a64_fneg(a64_buf *j, int d, int n)         { a64_emit(j, 0x6EE0F800u | ((uint32_t)n << 5) | (uint32_t)d); }
 static void a64_fabs(a64_buf *j, int d, int n)         { a64_emit(j, 0x4EE0F800u | ((uint32_t)n << 5) | (uint32_t)d); }
@@ -3863,7 +3796,7 @@ static bool jit_op_supported_a64(ir_op op) {
     switch (op) {
         case IR_NEG: case IR_ABS: case IR_SQRT: case IR_ADD: case IR_SUB:
         case IR_MUL: case IR_DIV: case IR_EQ: case IR_LT: case IR_LNOT:
-        case IR_LAND: case IR_LOR: case IR_LXOR: case IR_SELECT: case IR_FMA:
+        case IR_LAND: case IR_LOR: case IR_LXOR: case IR_SELECT:
             return true;
         default: return false;
     }
@@ -3890,20 +3823,6 @@ static void emit_ir_insn_a64(a64_buf *j, const ir_insn *in, const int *loc) {
         case IR_ADD: a64_fadd(j, vd, va, vb); break;
         case IR_SUB: a64_fsub(j, vd, va, vb); break;
         case IR_MUL: a64_fmul(j, vd, va, vb); break;
-        case IR_FMA: {
-            int vc = a64_load_reg(j, loc, in->c, 31);
-            if (vd == vc && vd != va && vd != vb) {
-                a64_fmla(j, vd, va, vb);
-            } else if (vd != va && vd != vb) {
-                a64_vmov(j, vd, vc);
-                a64_fmla(j, vd, va, vb);
-            } else {
-                a64_vmov(j, 31, vc);
-                a64_fmla(j, 31, va, vb);
-                a64_vmov(j, vd, 31);
-            }
-            break;
-        }
         case IR_DIV:
             a64_fdiv(j, 31, va, vb);
             a64_fcmeq(j, 30, vb, 26);
@@ -3975,7 +3894,7 @@ static bool jit_compile_repeat2_a64(repeat_if_info *ri) {
     for (int i = 0; i < ri->n_insns; i++) {
         const ir_insn *in = &ri->insns[i];
         int ops[4] = { in->dst, in->a, in->b, in->c };
-        int nops = (in->op == IR_FMA || in->op == IR_SELECT) ? 4 : ((in->op >= IR_ADD && in->op != IR_LNOT) ? 3 : 2);
+        int nops = (in->op == IR_SELECT) ? 4 : ((in->op >= IR_ADD && in->op != IR_LNOT) ? 3 : 2);
         for (int k = 0; k < nops; k++) {
             int r = ops[k];
             if (r < ri->R && is_pure_cnt[r]) live_loop[r] = true;
@@ -4340,7 +4259,6 @@ static inline void exec_ir4_range(const ir_insn * restrict insns, int start, int
             case IR_ADD:    reg[in.dst] = a + b; break;
             case IR_SUB:    reg[in.dst] = a - b; break;
             case IR_MUL:    reg[in.dst] = a * b; break;
-            case IR_FMA:    reg[in.dst] = a * b + reg[in.c]; break;
             case IR_DIV:    for (int l = 0; l < 4; l++) reg[in.dst][l] = (b[l] != 0.0) ? (a[l] / b[l]) : 0.0; break;
             case IR_EQ:     for (int l = 0; l < 4; l++) reg[in.dst][l] = (a[l] == b[l]) ? 1.0 : 0.0; break;
             case IR_LT:     for (int l = 0; l < 4; l++) reg[in.dst][l] = (a[l] < b[l]) ? 1.0 : 0.0; break;

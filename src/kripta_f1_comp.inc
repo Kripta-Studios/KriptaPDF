@@ -548,7 +548,6 @@ static int f1_build_seq(f1_cc *cc, bp_ps_prog *prog, const int *cls, int P, uint
     b.dag = dag;
     b.R = R;
     b.node_reg = (int *)malloc((size_t)dag->len * sizeof(int));
-    b.use_cnt = NULL;   /* sin FMA: mismas operaciones y redondeos que el intérprete */
     sq.u = (f1_unit *)calloc((size_t)P, sizeof(f1_unit));
     bool ok = b.node_reg && sq.u;
     memset(vis, 0, (size_t)dag->len + 1);
