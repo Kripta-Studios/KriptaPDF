@@ -413,7 +413,7 @@ void bp_tex_piramide(uint8_t *tex, int w, int h);
 
 /* Form XObject render cache entry */
 #define BP_FORM_AJENOS INT_MIN
-enum { BP_HER_VISTOS = 256 }; /* formularios de los que se recuerda qué usan (potencia de 2) */
+enum { BP_HER_VISTOS = 4096 }; /* formularios de los que se recuerda qué usan: 12 bits de bp_her_usa */
 
 typedef struct bp_form_cache_entry {
     int obj_num;

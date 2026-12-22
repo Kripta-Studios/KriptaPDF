@@ -160,7 +160,7 @@ static unsigned bp_her_leer(bp_doc *doc, bp_arena *arena, const uint8_t *d, size
 /* Lo que usa el formulario stm sin haberlo puesto antes (de más, si no se puede saber). */
 static unsigned bp_her_usa(bp_doc *doc, bp_arena *arena, const bp_val *stm, int nivel, bp_her_lectura *l) {
     const int num = stm->u.stream.obj_num;
-    uint64_t *v = num > 0 ? &doc->her_usa[((uint32_t)num * 2654435769u) >> 24] : NULL;
+    uint64_t *v = num > 0 ? &doc->her_usa[((uint32_t)num * 2654435769u) >> 20] : NULL;
     const uint64_t u = v ? __atomic_load_n(v, __ATOMIC_RELAXED) : 0;
     unsigned usa = BP_HER_TODO;
     if (u && u >> 32 == (uint64_t)num) {
@@ -198,7 +198,7 @@ static unsigned bp_her_usa(bp_doc *doc, bp_arena *arena, const bp_val *stm, int 
 /* Lo que usa el formulario stm, que pinta la página. Pasado BP_HER_LEER_TOTAL entre todos, los demás lo usan todo. */
 static unsigned bp_her_usa_pagina(bp_doc *doc, bp_arena *arena, const bp_val *stm) {
     const int num = stm->u.stream.obj_num;
-    bp_her_visto *v = num > 0 ? &bp_her_vistos[((uint32_t)num * 2654435769u) >> 24] : NULL;
+    bp_her_visto *v = num > 0 ? &bp_her_vistos[((uint32_t)num * 2654435769u) >> 20] : NULL;
     if (v && v->num == num) return v->usa;
     if (bp_her_leido >= BP_HER_LEER_TOTAL) return BP_HER_TODO;
     bp_her_lectura l = {0, 0, true};
