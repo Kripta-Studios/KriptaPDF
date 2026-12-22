@@ -95,7 +95,8 @@ static int bp_actualizar_frente(const bp_frente *a, int na, const bp_cambio *e, 
 
 /* Cada intervalo horizontal continúa hacia abajo mientras no cambien sus
  * extremos. prev y sig son índices en salida, en orden creciente de x.
- * Si la descomposición cuesta demasiado volvemos al lote original intacto. */
+ * Si la descomposición cuesta demasiado (visitas: unos milisegundos)
+ * volvemos al lote original intacto. */
 static bp_dev_rect *bp_union_cajas(const bp_rect_batch *rb, const bp_surface *surf, int *cuenta) {
     int n = rb->len, cap = n;
     if (n > (int)((16u << 20) / (4 * sizeof(bp_cambio) + 4 * sizeof(bp_frente) + 2 * sizeof(int)))) return NULL;
@@ -128,7 +129,7 @@ static bp_dev_rect *bp_union_cajas(const bp_rect_batch *rb, const bp_surface *su
         do i++; while (i < ne && ev[i].y == y);
         if (i == ne) break;
         visitas += na + (i - k);
-        if (visitas > BP_RUTA_MAX_PUNTOS) goto fallo;
+        if (visitas > (1 << 22) + 128 * (int64_t)n) goto fallo;
         na = bp_actualizar_frente(a, na, ev + k, i - k, b);
         bp_frente *f = a;
         a = b;
