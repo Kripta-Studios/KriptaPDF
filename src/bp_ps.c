@@ -16,9 +16,6 @@
 #if defined(KRIPTA_OF1_SH1P)
 /* OF1_SH1P (Kripta Studios, 2026-12-18): el sombreado tipo 1 reparte sus
  * pares de filas con bp_p_repartir (grupo persistente de P6) en lugar de crear nt-1 hilos. */
-#if !defined(KRIPTA_P6)
-#error "KRIPTA_OF1_SH1P exige KRIPTA_P6 (grupo persistente de kripta_p_hilos.inc)"
-#endif
 #include "kripta_p.h"
 #endif
 
@@ -54,11 +51,11 @@ static bool bp_cpu_has_avx2(void) {
 #ifdef __APPLE__
 #include <libkern/OSCacheControl.h>
 #endif
-#define BP_SYSV_ABI
 #define BP_PS_HAVE_JIT 1
 #define BP_PS_HAVE_JIT_X64 0
 #define BP_PS_HAVE_JIT_A64 1
 #else
+#define BP_SYSV_ABI
 #define BP_PS_HAVE_JIT 0
 #define BP_PS_HAVE_JIT_X64 0
 #define BP_PS_HAVE_JIT_A64 0
@@ -1761,12 +1758,10 @@ typedef struct ir_insn {
 } ir_insn;
 
 #if defined(__GNUC__) || defined(__clang__)
-#if BP_PS_HAVE_JIT_X64
-typedef void (BP_SYSV_ABI *bp_jit_repeat4_fn)(v4d *reg, v4d *out_slots, const void *ri);
-#elif BP_PS_HAVE_JIT_A64
+#if BP_PS_HAVE_JIT_A64
 typedef void (*bp_jit_repeat2_fn)(double (*reg2)[2], double (*out2)[2], const void *ri);
 #else
-typedef void (*bp_jit_repeat4_fn)(v4d *reg, v4d *out_slots, const void *ri);
+typedef void (BP_SYSV_ABI *bp_jit_repeat4_fn)(v4d *reg, v4d *out_slots, const void *ri);
 #endif
 #endif
 
@@ -1839,13 +1834,38 @@ struct bp_ps_prog {
     uint8_t *f1_texto;  /* con f1_sin_plano: el texto, por si hay que compilarlo entero (suyo) */
     size_t f1_texto_n;
     int f1_bloques, f1_plano;   /* bloques if/ifelse de primer nivel y cuántos quedan fuera de los tramos */
-#endif
-#if defined(KRIPTA_E1)
     struct e1_prog *e1; /* KRIPTA_E1: el mismo programa, por lotes y con enteros (NULL si no entra) */
 #endif
 };
 
-static void ps_prog_free(bp_ps_prog *p);
+#if defined(KRIPTA_F1)
+static void f1_free_seqs(bp_ps_prog *p);
+static void e1_free(struct e1_prog *e);
+#endif
+static void ps_prog_free(bp_ps_prog *p) {
+    if (!p) return;
+#if defined(KRIPTA_F1)
+    f1_free_seqs(p);
+    free(p->f1_texto);
+    e1_free(p->e1);
+#endif
+    free(p->code);
+    for (int i = 0; i < p->repeats_len; i++) {
+        free(p->repeats[i].consts);
+        free(p->repeats[i].insns);
+#if BP_PS_HAVE_JIT
+        if (p->repeats[i].jit_mem) {
+#ifdef _WIN32
+            VirtualFree(p->repeats[i].jit_mem, 0, MEM_RELEASE);
+#else
+            munmap(p->repeats[i].jit_mem, p->repeats[i].jit_size);
+#endif
+        }
+#endif
+    }
+    free(p->repeats);
+    free(p);
+}
 
 /* Hueco para una instrucción más al final del código (crece por duplicación); NULL si no hay memoria. */
 static bc_insn *bc_slot(bp_ps_prog *p) {
@@ -5393,15 +5413,9 @@ typedef struct sh_type1_ctx {
     int next_y;
 #if defined(KRIPTA_F1)
     bool f1;            /* KRIPTA_F1: todas las funciones son programas F1 */
-#endif
-#if defined(KRIPTA_E1)
     bool e1;            /* KRIPTA_E1: todas las funciones tienen programa E1 */
 #endif
 } sh_type1_ctx;
-
-typedef struct sh_type1_job {
-    sh_type1_ctx *ctx;
-} sh_type1_job;
 
 static void sh_comp_to_rgb(sh_cs_kind cs, const double *comp, int n_comp, float *r, float *g, float *b) {
     if (cs == SH_CS_GRAY && n_comp >= 1) {
@@ -5470,44 +5484,12 @@ static void render_sh1_scalar_pixel(const sh_type1_ctx *ctx, int py, int px,
 
 #if defined(KRIPTA_F1)
 #include "kripta_f1_exec.inc"
-
-#endif
-#if defined(KRIPTA_E1)
 #include "kripta_e1.inc"
 #endif
 
-static void ps_prog_free(bp_ps_prog *p) {
-    if (!p) return;
-#if defined(KRIPTA_F1)
-    f1_free_seqs(p);
-    free(p->f1_texto);
-#endif
-#if defined(KRIPTA_E1)
-    e1_free(p->e1);
-#endif
-    free(p->code);
-    for (int i = 0; i < p->repeats_len; i++) {
-        free(p->repeats[i].consts);
-        free(p->repeats[i].insns);
-#if BP_PS_HAVE_JIT
-        if (p->repeats[i].jit_mem) {
-#ifdef _WIN32
-            VirtualFree(p->repeats[i].jit_mem, 0, MEM_RELEASE);
-#else
-            munmap(p->repeats[i].jit_mem, p->repeats[i].jit_size);
-#endif
-        }
-#endif
-    }
-    free(p->repeats);
-    free(p);
-}
-
 static void render_sh1_rows(const sh_type1_ctx *ctx, int y0, int y1) {
-#if defined(KRIPTA_E1)
-    if (ctx->e1 && render_sh1_rows_e1(ctx, y0, y1)) return;
-#endif
 #if defined(KRIPTA_F1)
+    if (ctx->e1 && render_sh1_rows_e1(ctx, y0, y1)) return;
     if (ctx->f1 && render_sh1_rows_f1(ctx, y0, y1)) return;
 #endif
     bp_surface *surf = ctx->surf;
@@ -5591,7 +5573,11 @@ static void render_sh1_rows(const sh_type1_ctx *ctx, int y0, int y1) {
     }
 }
 
-#if !defined(KRIPTA_OF1_SH1P) /* con OF1_SH1P las filas las reparte of1_sh1_trozo */
+#if !defined(KRIPTA_OF1_SH1P)
+typedef struct sh_type1_job {
+    sh_type1_ctx *ctx;
+} sh_type1_job;
+
 static void *sh1_worker(void *arg) {
     sh_type1_ctx *ctx = ((sh_type1_job *)arg)->ctx;
     int h = ctx->surf->h;
@@ -5604,9 +5590,7 @@ static void *sh1_worker(void *arg) {
     }
     return NULL;
 }
-#endif
-
-#ifdef KRIPTA_OF1_SH1P
+#else
 /* OF1_SH1P: el trozo k son las filas [2k, 2k+2) (las mismas parejas que toma sh1_worker de K0
  * con su contador atómico). Cada píxel se calcula igual; solo cambia qué hilo lo hace. */
 static void of1_sh1_trozo(void *arg, int k) {
