@@ -193,6 +193,7 @@ bool bp_rast_v4_preparar(const bp_path *path, bp_mat ctm, double line_width, int
     double half_w = 0.5 * eff_w;
 
     double tono;
+    if (dash_len > BP_GUIONES_CORTO) return false; /* patrón largo: K0 */
     int eff_dash_len = bp_guion_efectivo(dash_arr, dash_len, scale, lw_px, line_cap, &tono);
     eff_a *= (float)tono;
     if (eff_a <= 1e-6f) return false;

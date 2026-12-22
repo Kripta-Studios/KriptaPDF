@@ -109,6 +109,7 @@ typedef struct bp_res_cache_slot {
 
 typedef struct bp_res_cache {
     bp_res_cache_slot slots[BP_RES_CACHE_SLOTS];
+    struct bp_guiones_vistos *guiones; /* patrones de guiones largos de este contenido */
 } bp_res_cache;
 
 static bp_val *bp_res_lookup(bp_res_cache *rc, bp_doc *doc, bp_arena *arena,
@@ -331,9 +332,10 @@ typedef struct bp_gstate {
     int line_cap;
     int line_join;
     double miter_limit;
-    double dash_arr[16];
+    double dash_arr[BP_GUIONES_CORTO];
     int dash_len;
     double dash_phase;
+    const bp_guiones_largo *dash_largo; /* con más longitudes de las que caben en dash_arr */
 
     uint8_t *clip_mask;
     bool clip_owned;
@@ -3101,7 +3103,7 @@ static void bp_paint_stroke(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
         bp_surface ts = {surf->w, surf->h, srgba, false, NULL, surf->muestras};
         bp_rast_stroke_path(path, gs->ctm,
                             gs->line_width, gs->line_cap, gs->line_join, gs->miter_limit,
-                            gs->dash_arr, gs->dash_len, gs->dash_phase,
+                            gs->dash_arr, gs->dash_len, gs->dash_phase, gs->dash_largo,
                             gs->stroke_rgb[0], gs->stroke_rgb[1], gs->stroke_rgb[2], 1.0f,
                             BP_BM_NORMAL, gs->clip_mask, &ts, num_threads);
         const int toda[4] = {0, 0, surf->w, surf->h};
@@ -3113,7 +3115,7 @@ static void bp_paint_stroke(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
     } else {
         bp_rast_stroke_path(path, gs->ctm,
                             gs->line_width, gs->line_cap, gs->line_join, gs->miter_limit,
-                            gs->dash_arr, gs->dash_len, gs->dash_phase,
+                            gs->dash_arr, gs->dash_len, gs->dash_phase, gs->dash_largo,
                             gs->stroke_rgb[0], gs->stroke_rgb[1], gs->stroke_rgb[2], gs->stroke_alpha,
                             gs->bm, gs->clip_mask, surf, num_threads);
     }
@@ -3456,13 +3458,106 @@ static void bp_contenido_cubica(bp_path *path, const bp_gstate *gs, const bp_sur
     bp_path_cubic(path, x1, y1, x2, y2, x3, y3, tol, con_vista ? &v : NULL);
 }
 
+/* Los últimos patrones largos de un contenido, que se comparten: repetir `d` o `gs` no gasta más memoria. Entre todos no
+ * pasan de BP_GUIONES_MAX tramos; agotados, el trazo sale continuo. */
+#define BP_GUIONES_MAX (4 << 20)
+enum { BP_GUIONES_VISTOS = 16 };
+typedef struct bp_guiones_vistos {
+    const bp_guiones_largo *g[BP_GUIONES_VISTOS];
+    const bp_val *origen[BP_GUIONES_VISTOS]; /* el /D de donde salió, o NULL si es de `d` */
+    int turno, usados;
+} bp_guiones_vistos;
+
+/* Longitud k del patrón que se está leyendo: de los operandos de `d` o del array de /D. */
+typedef struct bp_guiones_fuente {
+    bp_doc *doc;
+    bp_arena *arena;
+    const bp_op_val *ops;
+    const bp_val *array;
+} bp_guiones_fuente;
+
+static double bp_guiones_leer(const bp_guiones_fuente *f, int k) {
+    const double v = f->ops ? (f->ops[k].kind == TOK_NUM ? f->ops[k].u.num : 0.0)
+                            : bp_val_num(bp_resolve(f->doc, f->arena, f->array->u.arr.items[k]), 0.0);
+    return v > 0.0 && bp_finito(v) ? v : 0.0;
+}
+
+/* Si las n longitudes de f son una vuelta de BP_GUIONES_CORTO o menos repetida, cuántas tiene la más corta; si no, 0. */
+static int bp_guiones_vuelta(const bp_guiones_fuente *f, size_t n) {
+    double ult[BP_GUIONES_CORTO];
+    uint32_t vale = 0; /* bit p - 1: hasta aquí se repiten de p en p */
+    for (size_t p = 1; p <= BP_GUIONES_CORTO; p++) vale |= n % p == 0 ? 1u << (p - 1) : 0u;
+    for (size_t k = 0; k < n && vale; k++) {
+        const double l = bp_guiones_leer(f, (int)k);
+        for (size_t p = 1; p <= BP_GUIONES_CORTO && p <= k; p++) {
+            if (ult[(k - p) % BP_GUIONES_CORTO] != l) vale &= ~(1u << (p - 1));
+        }
+        ult[k % BP_GUIONES_CORTO] = l;
+    }
+    for (int p = 1; p <= BP_GUIONES_CORTO; p++) {
+        if (vale >> (p - 1) & 1u) return p;
+    }
+    return 0;
+}
+
+/* Pone en gs las n longitudes de f, más de BP_GUIONES_CORTO. Si repiten un patrón corto, son ese: quien llama copia las
+ * primeras en dash_arr. */
+static void bp_guiones_largos(bp_res_cache *rc, bp_gstate *gs, const bp_guiones_fuente *f, size_t n, const bp_val *origen) {
+    gs->dash_len = bp_guiones_vuelta(f, n);
+    gs->dash_largo = NULL;
+    if (gs->dash_len > 0) return;
+    bp_guiones_vistos *c = rc->guiones;
+    if (!c) {
+        if (!(c = (bp_guiones_vistos *)bp_arena_alloc(f->arena, sizeof(*c)))) return;
+        memset(c, 0, sizeof(*c));
+        rc->guiones = c;
+    }
+    const size_t tramos = n * (1 + (n & 1));
+    const bp_guiones_largo *g = NULL;
+    for (int i = 0; i < BP_GUIONES_VISTOS && origen && !g; i++) {
+        if (c->origen[i] == origen) g = c->g[i];
+    }
+    for (int i = 0; i < BP_GUIONES_VISTOS && !g; i++) {
+        const bp_guiones_largo *v = c->g[i];
+        if (!v || (size_t)v->n != tramos) continue;
+        double suma = 0.0;
+        size_t k = 0;
+        while (k < n && v->suma[k] == suma) suma += bp_guiones_leer(f, (int)k++);
+        if (k == n && v->suma[n] == suma) g = v;
+    }
+    if (!g) {
+        if (tramos > (size_t)(BP_GUIONES_MAX - c->usados)) return;
+        bp_guiones_largo *v = (bp_guiones_largo *)bp_arena_alloc(f->arena, sizeof(*v));
+        double *m = (double *)bp_arena_alloc(f->arena, 2u * (tramos + 1u) * sizeof(double));
+        if (!v || !m) return;
+        c->usados += (int)tramos;
+        *v = (bp_guiones_largo){(int)tramos, m, m + tramos + 1u};
+        m[0] = v->tinta[0] = 0.0;
+        for (size_t k = 0; k < tramos; k++) {
+            const double l = bp_guiones_leer(f, (int)(k < n ? k : k - n));
+            v->suma[k + 1] = v->suma[k] + l;
+            v->tinta[k + 1] = v->tinta[k] + ((k & 1) == 0 ? l : 0.0);
+        }
+        if (!bp_finito(v->suma[tramos])) return;
+        c->g[c->turno] = g = v;
+        c->origen[c->turno] = origen;
+        c->turno = (c->turno + 1) % BP_GUIONES_VISTOS;
+    }
+    gs->dash_largo = g;
+    gs->dash_len = BP_GUIONES_CORTO + 1;
+}
+
 /* /D de un ExtGState: [[guiones] fase], lo mismo que `d` (ISO 32000-1, tabla 58). */
-static void bp_gs_guiones(bp_doc *doc, bp_arena *arena, bp_gstate *gs, const bp_val *d) {
+static void bp_gs_guiones(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_gstate *gs, const bp_val *d) {
     if (!d || d->type != BP_VAL_ARRAY || d->u.arr.len < 2) return;
     const bp_val *g = bp_resolve(doc, arena, d->u.arr.items[0]);
     if (!g || g->type != BP_VAL_ARRAY) return;
-    gs->dash_len = g->u.arr.len < 16 ? g->u.arr.len : 16;
-    for (int k = 0; k < gs->dash_len; k++) gs->dash_arr[k] = bp_val_num(bp_resolve(doc, arena, g->u.arr.items[k]), 0.0);
+    gs->dash_largo = NULL;
+    if (g->u.arr.len > BP_GUIONES_CORTO) {
+        const bp_guiones_fuente f = {doc, arena, NULL, g};
+        bp_guiones_largos(rc, gs, &f, (size_t)g->u.arr.len, g);
+    } else gs->dash_len = g->u.arr.len;
+    for (int k = 0; k < gs->dash_len && !gs->dash_largo; k++) gs->dash_arr[k] = bp_val_num(bp_resolve(doc, arena, g->u.arr.items[k]), 0.0);
     gs->dash_phase = bp_val_num(bp_resolve(doc, arena, d->u.arr.items[1]), 0.0);
 }
 
@@ -3684,9 +3779,12 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
         if (n_ops >= 2 && ops[n_ops - 2].kind == TOK_ARRAY) {
             size_t st = ops[n_ops - 2].u.arr.start;
             size_t cnt = ops[n_ops - 2].u.arr.count;
-            if (cnt > 16) cnt = 16;
-            gs->dash_len = (int)cnt;
-            for (size_t k = 0; k < cnt; k++) {
+            gs->dash_largo = NULL;
+            if (cnt > BP_GUIONES_CORTO) {
+                const bp_guiones_fuente f = {doc, arena, tb->arr_buf + st, NULL};
+                bp_guiones_largos(rc, gs, &f, cnt, NULL);
+            } else gs->dash_len = (int)cnt;
+            for (size_t k = 0; k < cnt && k < BP_GUIONES_CORTO; k++) {
                 gs->dash_arr[k] = (tb->arr_buf[st + k].kind == TOK_NUM) ? tb->arr_buf[st + k].u.num : 0.0;
             }
             gs->dash_phase = bp_op_num(ops, n_ops, n_ops - 1, 0.0);
@@ -3737,7 +3835,7 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
                 if ((v = bp_dict_get_resolved(doc, arena, gsd, "ML")) != NULL) {
                     gs->miter_limit = bp_val_num(v, gs->miter_limit);
                 }
-                bp_gs_guiones(doc, arena, gs, bp_dict_get_resolved(doc, arena, gsd, "D"));
+                bp_gs_guiones(doc, arena, rc, gs, bp_dict_get_resolved(doc, arena, gsd, "D"));
                 bp_gs_fuente(doc, arena, gs, gsd, resources, depth);
             }
         }

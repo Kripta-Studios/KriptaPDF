@@ -66,7 +66,7 @@ static void bp_kf_pintar(bp_doc *doc, const bp_gstate *gs, const bp_relleno_ctx 
     }
     if (traza) {
         bp_rast_stroke_path(ruta, gs->ctm, grosor, gs->line_cap, gs->line_join, gs->miter_limit, gs->dash_arr,
-                            gs->dash_len, gs->dash_phase, gs->stroke_rgb[0], gs->stroke_rgb[1], gs->stroke_rgb[2],
+                            gs->dash_len, gs->dash_phase, gs->dash_largo, gs->stroke_rgb[0], gs->stroke_rgb[1], gs->stroke_rgb[2],
                             gs->stroke_alpha, gs->bm, gs->clip_mask, surf, 1);
     }
 }

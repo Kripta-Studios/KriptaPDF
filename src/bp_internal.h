@@ -993,9 +993,18 @@ int bp_rast_clip_caja(const bp_path *path, bp_mat ctm, bool even_odd, uint8_t *m
 #if defined(KRIPTA_C1)
 #include "kripta_c1.h" /* C1 (Kripta Studios, 2026-12-19) */
 #endif
+/* Patrón de guiones de más de BP_GUIONES_CORTO longitudes. Va con dash_len > BP_GUIONES_CORTO (y sin dash_arr). El tramo i,
+ * guion si es par, ocupa [suma[i], suma[i + 1]); con un número impar de longitudes hay dos vueltas seguidas. tinta[i]: lo
+ * que suman los guiones anteriores al tramo i. Con ellas, trazar no cuesta más cuanto más largo sea el patrón. */
+enum { BP_GUIONES_CORTO = 16 };
+typedef struct bp_guiones_largo {
+    int n; /* tramos, par */
+    double *suma, *tinta;
+} bp_guiones_largo;
+
 void bp_rast_stroke_path(const bp_path *path, bp_mat ctm,
                          double line_width, int line_cap, int line_join, double miter_limit,
-                         const double *dash_arr, int dash_len, double dash_phase,
+                         const double *dash_arr, int dash_len, double dash_phase, const bp_guiones_largo *largo,
                          float r, float g, float b, float a, bp_blend_mode bm,
                          const uint8_t *clip_mask, bp_surface *surf, int num_threads);
 

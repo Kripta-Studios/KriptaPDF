@@ -221,7 +221,9 @@ static const bp_herencia *bp_heredar(bp_doc *doc, bp_arena *arena, const bp_val 
         BP_HER_COPIA(dash_len);
         BP_HER_COPIA(dash_phase);
         memcpy(h->gs.dash_arr, g->dash_arr, sizeof(h->gs.dash_arr));
-        bp_her_clave(h, g->dash_arr, (size_t)g->dash_len * sizeof(g->dash_arr[0]));
+        h->gs.dash_largo = g->dash_largo;
+        if (g->dash_largo) h->guardable = false; /* no cabe en la clave */
+        else bp_her_clave(h, g->dash_arr, (size_t)g->dash_len * sizeof(g->dash_arr[0]));
     }
     if (e & BP_HER_FUENTE) {
         memcpy(h->gs.font_name, g->font_name, sizeof(h->gs.font_name));
