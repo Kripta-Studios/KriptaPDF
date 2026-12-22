@@ -56,6 +56,35 @@ static unsigned bp_her_usa_do(bp_doc *doc, bp_arena *arena, const bp_val *res, c
     return BP_HER_REL; /* una plantilla (/ImageMask) */
 }
 
+/* Pasa de largo lo que más abunda y no dice nada de la herencia, los números sencillos y los operadores de trayecto de una
+ * letra, dejando *n_ops operandos como si los leyera bp_next_token_cr. */
+static const uint8_t *bp_her_saltar(const uint8_t *p, const uint8_t *fin, bp_op_val *ops, int *n_ops) {
+    for (;;) {
+        while (p < fin && (bp_cc[*p] & BP_CC_WS)) p++;
+        const uint8_t *q = p;
+        if (q < fin && (bp_cc[*q] & BP_CC_NUM0)) {
+            if (bp_cc[*q] & BP_CC_SIGN) q++;
+            const uint8_t *a = q;
+            while (q < fin && (bp_cc[*q] & BP_CC_DIGIT)) q++;
+            ptrdiff_t cifras = q - a;
+            if (q < fin && *q == '.') {
+                a = ++q;
+                while (q < fin && (bp_cc[*q] & BP_CC_DIGIT)) q++;
+                cifras += q - a;
+            }
+            if (cifras == 0 || (q < fin && !(bp_cc[*q] & BP_CC_STOP))) return p;
+            if (*n_ops < BP_MAX_OPS) ops[(*n_ops)++].kind = TOK_NUM;
+        } else if (q < fin && (*q == 'c' || *q == 'l' || *q == 'm' || *q == 'h' || *q == 'v' || *q == 'y') &&
+                   (q + 1 == fin || (bp_cc[q[1]] & BP_CC_STOP))) {
+            q++;
+            *n_ops = 0;
+        } else {
+            return p;
+        }
+        p = q;
+    }
+}
+
 static unsigned bp_her_leer(bp_doc *doc, bp_arena *arena, const uint8_t *d, size_t n, const bp_val *res, int nivel,
                             bp_her_lectura *lec) {
     int alto = 0;
@@ -67,6 +96,7 @@ static unsigned bp_her_leer(bp_doc *doc, bp_arena *arena, const uint8_t *d, size
     const uint8_t *p = d, *fin = d + (n < BP_HER_LEER ? n : BP_HER_LEER);
     char op[32];
     for (;;) {
+        p = bp_her_saltar(p, fin, ops, &n_ops);
         const bp_op_val tok = bp_next_token_cr(&p, &fin, NULL, &tb, op);
         if (tok.kind == TOK_NONE) break;
         if (tok.kind != TOK_OP) {
