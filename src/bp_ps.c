@@ -5087,15 +5087,18 @@ static bp_ps_func *func_compile_internal(bp_doc *doc, bp_arena *arena, bp_val *f
         size_t raw_len = 0;
         uint8_t *raw = bp_decode_stream(doc, arena, stm, &raw_len);
         if (!raw || raw_len == 0) {
+            free(raw);
             bp_func_free(fn);
             return NULL;
         }
         fn->u.t0.samples = (uint8_t *)malloc(raw_len);
         if (!fn->u.t0.samples) {
+            free(raw);
             bp_func_free(fn);
             return NULL;
         }
         memcpy(fn->u.t0.samples, raw, raw_len);
+        free(raw);
         fn->u.t0.samples_len = raw_len;
         return fn;
     }
@@ -5108,6 +5111,7 @@ static bp_ps_func *func_compile_internal(bp_doc *doc, bp_arena *arena, bp_val *f
         size_t raw_len = 0;
         uint8_t *raw = bp_decode_stream(doc, arena, stm, &raw_len);
         if (!raw || raw_len == 0) {
+            free(raw);
             bp_func_free(fn);
             return NULL;
         }
@@ -5116,6 +5120,7 @@ static bp_ps_func *func_compile_internal(bp_doc *doc, bp_arena *arena, bp_val *f
 #else
         fn->u.t4.prog = ps_compile_bytes(raw, raw_len);
 #endif
+        free(raw);
         if (!fn->u.t4.prog) {
             bp_func_free(fn);
             return NULL;
