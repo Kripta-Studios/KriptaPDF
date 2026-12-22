@@ -1048,10 +1048,12 @@ static int f1_strict_unary(sym_dag *d, dag_op op, int a) {
     if (op == DAG_NEG && na->op == DAG_NEG && !d->nodes[na->a].is_bool) return na->a;
     if (op == DAG_NEG && na->op == DAG_MUL) {
         if (d->nodes[na->a].op == DAG_CONST) {
-            return dag_make_binary(d, DAG_MUL, dag_const(d, -d->nodes[na->a].cval, false), na->b);
+            int x = na->b, k = dag_const(d, -d->nodes[na->a].cval, false);
+            return dag_make_binary(d, DAG_MUL, k, x);
         }
         if (d->nodes[na->b].op == DAG_CONST) {
-            return dag_make_binary(d, DAG_MUL, na->a, dag_const(d, -d->nodes[na->b].cval, false));
+            int x = na->a, k = dag_const(d, -d->nodes[na->b].cval, false);
+            return dag_make_binary(d, DAG_MUL, x, k);
         }
     }
     if (op == DAG_NEG && na->op == DAG_ADD && d->f1_guardas && d->f1_n_cero < F1_GUARDAS_MAX &&
@@ -1061,8 +1063,11 @@ static int f1_strict_unary(sym_dag *d, dag_op op, int a) {
         int np = (d->nodes[p].op == DAG_NEG) ? d->nodes[p].a : dag_make_unary(d, DAG_NEG, p);
         int nq = (d->nodes[q].op == DAG_NEG) ? d->nodes[q].a : dag_make_unary(d, DAG_NEG, q);
         int r = dag_make_binary(d, DAG_ADD, np, nq);
-        if (r >= 0) d->f1_cero[d->f1_n_cero++] = r;
-        return r;
+        /* Esas llamadas también ponen guardas: si ya no cabe la de r, -(p + q) se queda como está. */
+        if (r < 0 || d->f1_n_cero < F1_GUARDAS_MAX) {
+            if (r >= 0) d->f1_cero[d->f1_n_cero++] = r;
+            return r;
+        }
     }
     if (op == DAG_LNOT) {
         /* not de un booleano: el valor 0/1 y la bandera 1 son los del intérprete */
@@ -1146,10 +1151,12 @@ static int f1_strict_binary(sym_dag *d, dag_op op, int a, int b) {
             if (nb->op == DAG_CONST && nb->cval == -1.0) return dag_make_unary(d, DAG_NEG, a);
             if (na->op == DAG_NEG && nb->op == DAG_NEG) return dag_make_binary(d, DAG_MUL, na->a, nb->a);
             if (na->op == DAG_NEG && nb->op == DAG_CONST) {
-                return dag_make_binary(d, DAG_MUL, na->a, dag_const(d, -nb->cval, false));
+                int x = na->a, k = dag_const(d, -nb->cval, false);
+                return dag_make_binary(d, DAG_MUL, x, k);
             }
             if (nb->op == DAG_NEG && na->op == DAG_CONST) {
-                return dag_make_binary(d, DAG_MUL, nb->a, dag_const(d, -na->cval, false));
+                int x = nb->a, k = dag_const(d, -na->cval, false);
+                return dag_make_binary(d, DAG_MUL, x, k);
             }
             break;
         case DAG_DIV:
@@ -1202,10 +1209,12 @@ static int dag_make_unary(sym_dag *d, dag_op op, int a) {
     if (op == DAG_NEG) {
         if (na->op == DAG_NEG && !d->nodes[na->a].is_bool) return na->a;
         if (na->op == DAG_MUL && d->nodes[na->a].op == DAG_CONST) {
-            return dag_make_binary(d, DAG_MUL, dag_const(d, -d->nodes[na->a].cval, false), na->b);
+            int x = na->b, k = dag_const(d, -d->nodes[na->a].cval, false);
+            return dag_make_binary(d, DAG_MUL, k, x);
         }
         if (na->op == DAG_MUL && d->nodes[na->b].op == DAG_CONST) {
-            return dag_make_binary(d, DAG_MUL, na->a, dag_const(d, -d->nodes[na->b].cval, false));
+            int x = na->a, k = dag_const(d, -d->nodes[na->b].cval, false);
+            return dag_make_binary(d, DAG_MUL, x, k);
         }
     }
     if (op == DAG_LNOT) {
@@ -1273,10 +1282,12 @@ static int dag_make_binary(sym_dag *d, dag_op op, int a, int b) {
                 return dag_make_binary(d, DAG_MUL, na->a, nb->a);
             }
             if (na->op == DAG_NEG && nb->op == DAG_CONST) {
-                return dag_make_binary(d, DAG_MUL, na->a, dag_const(d, -nb->cval, false));
+                int x = na->a, k = dag_const(d, -nb->cval, false);
+                return dag_make_binary(d, DAG_MUL, x, k);
             }
             if (nb->op == DAG_NEG && na->op == DAG_CONST) {
-                return dag_make_binary(d, DAG_MUL, nb->a, dag_const(d, -na->cval, false));
+                int x = nb->a, k = dag_const(d, -na->cval, false);
+                return dag_make_binary(d, DAG_MUL, x, k);
             }
             break;
         case DAG_DIV:
