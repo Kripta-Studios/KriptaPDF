@@ -360,12 +360,11 @@ static void a70_path_rows(const bp_path *path, bp_mat ctm, double pad, int h, in
     *y1 = b < 0.0 ? 0 : (b > (double)h ? h : (int)b);
 }
 
-static bool a70_copy_path(void *dst, const bp_path *path) {
+static void a70_copy_path(void *dst, const bp_path *path) {
     uint8_t *p = (uint8_t *)dst;
     if (path->pt_len > 0) memcpy(p, path->pts, (size_t)path->pt_len * sizeof(bp_pt));
     p += A70_AL((size_t)path->pt_len * sizeof(bp_pt));
     if (path->sub_len > 0) memcpy(p, path->subs, (size_t)path->sub_len * sizeof(bp_subpath));
-    return true;
 }
 
 static size_t a70_path_bytes(const bp_path *path) {
@@ -875,8 +874,7 @@ static a70_reg *a70_start(bp_doc *doc, bp_surface *surf, int num_threads, uint64
 }
 
 /* Paint everything queued, join the workers and release the log. NULL-safe. */
-static void a70_stop(a70_reg *r, int page_idx) {
-    (void)page_idx;
+static void a70_stop(a70_reg *r) {
     if (!r) return;
     a70_drain(r);
     pthread_mutex_lock(&r->mu);

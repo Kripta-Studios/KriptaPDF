@@ -4302,8 +4302,7 @@ BP_X86_VERSION(void, bp_rect_batch_composite, (bp_surface *surf, const uint8_t *
 #if defined(KRIPTA_C1)
 /* C1: relleno del lote de rectángulos al lote diferido (mismas condiciones que
  * bp_rect_batch_paint_fill; si no se cumplen, K0 lo pasa a ruta y lo ve bp_paint_fill). */
-static bool bp_c1_rects(const bp_rect_batch *rb, const bp_gstate *gs, bp_surface *surf) {
-    (void)surf;
+static bool bp_c1_rects(const bp_rect_batch *rb, const bp_gstate *gs) {
     bp_c1_lote *c1 = bp_c1_lote_de(gs);
     if (!c1) return false;
     if (rb->len <= 0 || gs->fill_cs == BP_CS_PATTERN || gs->smask_dict != NULL || gs->bm != BP_BM_NORMAL) {
@@ -4324,7 +4323,7 @@ static bool bp_c1_rects(const bp_rect_batch *rb, const bp_gstate *gs, bp_surface
 #endif
 static bool bp_rect_batch_paint_fill(const bp_rect_batch *rb, const bp_gstate *gs, bp_surface *surf) {
 #if defined(KRIPTA_C1)
-    if (bp_c1_rects(rb, gs, surf)) return true; /* antes que A70, como en bp_paint_fill */
+    if (bp_c1_rects(rb, gs)) return true; /* antes que A70, como en bp_paint_fill */
 #endif
 #ifdef KRIPTA_A70 /* A70 */
     if (a70_tls) return a70_try_rects(a70_tls, rb, gs, surf, false);
@@ -4350,7 +4349,7 @@ static bool bp_rect_batch_paint_stroke(const bp_rect_batch *rb, const bp_gstate 
 #ifdef KRIPTA_A70 /* A70 */
     if (a70_tls) return a70_try_rects(a70_tls, rb, gs, surf, true);
 #endif /* A70 */
-    if (rb->len <= 0 || gs->dash_len > 0 || gs->smask_dict != NULL || gs->bm != BP_BM_NORMAL) {
+    if (gs->dash_len > 0 || gs->smask_dict != NULL || gs->bm != BP_BM_NORMAL) {
         return false;
     }
     double scale = bp_mat_scale(gs->ctm);
@@ -4889,7 +4888,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
         case BP_OP1('F'):
             if (stag_n == 0 && rbatch.len > 0 && path.pt_len == 0 && pending_clip == 0 && !rbatch.mixto &&
 #ifdef KRIPTA_K42 /* K42 */
-                (gs->fill_alpha <= 1e-7f || bp_c1_rects(&rbatch, gs, surf) ||
+                (gs->fill_alpha <= 1e-7f || bp_c1_rects(&rbatch, gs) ||
                  bp_k42_paint_fill(&rbatch, gs, surf, num_threads, depth))) {
 #else /* K42 */
                 (gs->fill_alpha <= 1e-7f || bp_rect_batch_paint_fill(&rbatch, gs, surf))) {
@@ -7619,8 +7618,7 @@ static bool bp_k5_seq_segment(bp_k5_ctx *k, const bp_cr_seg *seg, uint8_t *blk,
 #endif
 static int bp_k5_exec_contenido(bp_doc *doc, bp_arena *arena, const bp_val **stms, int n_stms,
                                 const bp_val *resources, bp_mat base_ctm, bp_surface *surf,
-                                int num_threads, int page_idx) {
-    (void)page_idx;
+                                int num_threads) {
     if (!doc || !stms || n_stms < 1 || !surf || !surf->rgba) return 1;
 # if KRIPTA_K5B_SLOTS < 4 || KRIPTA_K5B_SLOTS > 14 || KRIPTA_K5B_CHUNK_KIB < 128 || KRIPTA_K5B_CHUNK_KIB > 320
 #  error "Unsupported K5b scheduling limits"
@@ -7776,7 +7774,7 @@ static int bp_k5_exec_contenido(bp_doc *doc, bp_arena *arena, const bp_val **stm
     }
     bp_pbin_exec_seam(ctx, ctx->seam_len);
     bp_puntos_liberar(&ctx->puntos); /* compone la racha abierta */
-    a70_stop(a70r, page_idx);
+    a70_stop(a70r);
 
     bp_c1_cerrar_ctx(&ctx->c1); /* C1: antes de liberar las máscaras */
     for (int t = 0; t < BP_PBIN_MAX_SLOTS; t++) {
@@ -8102,7 +8100,7 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
 #ifdef KRIPTA_K5
             /* 0: dibujado; 1: rechazado antes de pintar nada. */
             done_par = bp_k5_exec_contenido(doc, &arena, stm_list, n_stms, page.resources, base_ctm, &surf,
-                                            num_threads, page_idx) == 0;
+                                            num_threads) == 0;
 #else
             done_par = n_stms == 1 && bp_try_exec_content_stream_parallel(doc, &arena, stm_list[0], page.resources,
                                                                           base_ctm, &surf, num_threads, 0) == 0;

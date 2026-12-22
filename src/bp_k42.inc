@@ -232,7 +232,6 @@ static bool bp_k42_run(const bp_rect_batch *rb, const bp_surface *surf, const ui
     bp_k42_job jobs[KRIPTA_K42_MAXT];
     pthread_t tids[KRIPTA_K42_MAXT];
     bool tok[KRIPTA_K42_MAXT] = {0};
-    if (nt > KRIPTA_K42_MAXT) nt = KRIPTA_K42_MAXT;
     for (int t = 0; t < nt; t++) {
         jobs[t] = (bp_k42_job){
             .rb = rb, .surf = surf, .clip_mask = clip_mask,
