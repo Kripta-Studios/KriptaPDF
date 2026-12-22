@@ -654,8 +654,9 @@ typedef struct bp_pa_vista {
 } bp_pa_vista;
 
 /* Color (r, g, b) y cobertura del rectángulo [X0, X1] x [Y0, Y1] del dispositivo: su media por área, bajando desde el
- * patrón solo por los árboles de cortes. */
-static void bp_pa_exacta(const bp_pa_plan *pl, double X0, double Y0, double X1, double Y1, float out[4]) {
+ * patrón solo por los árboles de cortes. Sin incrustar: con -ffast-math cada copia incrustada puede asociar las sumas
+ * de la huella a su manera (GCC en arm64 lo hace), y la referencia tiene que ser una sola. */
+static __attribute__((noinline)) void bp_pa_exacta(const bp_pa_plan *pl, double X0, double Y0, double X1, double Y1, float out[4]) {
     bp_pa_pol q;
     bp_pa_huella(&pl->marco, X0, Y0, X1, Y1, &q);
     bp_pa_acum ac = {.rapido = false};
