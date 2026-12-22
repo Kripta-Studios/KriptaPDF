@@ -160,7 +160,7 @@
 #define KRIPTA_OV2_EMPINADA 1
 #define KRIPTA_OV2_PAREJAS 1
 #define KRIPTA_OV2_RAMPA 1
-#define KRIPTA_KR_LS 6
+#define KRIPTA_KR_LS 8
 #define KRIPTA_V4P 1
 #define KRIPTA_P6 1
 #define KRIPTA_P6_FM 1
