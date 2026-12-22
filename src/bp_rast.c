@@ -969,11 +969,20 @@ bool bp_recorte_de(const double caja[4], bp_mat m, bp_recorte *r) {
     return true;
 }
 
-/* Lo mismo, y false también si m deja la caja con los ejes de la superficie: la recorta quien elige sus píxeles. */
-bool bp_recorte_de_caja(const double caja[4], bp_mat m, bp_recorte *r) {
-    const double eps = 1e-9 * (fabs(m.a) + fabs(m.b) + fabs(m.c) + fabs(m.d));
-    if ((fabs(m.b) <= eps && fabs(m.c) <= eps) || (fabs(m.a) <= eps && fabs(m.d) <= eps)) return false;
-    return bp_recorte_de(caja, m, r);
+/* Lo mismo para una superficie de w × h píxeles. Un lado que la deja entera, o que le quita menos de medio
+ * píxel (el borde de una página de lado no entero), no recorta. false si no recorta ninguno. */
+bool bp_recorte_de_caja(const double caja[4], bp_mat m, int w, int h, bp_recorte *r) {
+    if (!bp_recorte_de(caja, m, r)) return false;
+    bool recorta = false;
+    for (int i = 0; i < 4; i++) {
+        if (fmin(r->nx[i] * w, 0.0) + fmin(r->ny[i] * h, 0.0) + r->d[i] > -0.5) {
+            r->nx[i] = r->ny[i] = 0.0;
+            r->d[i] = 1.0;
+        } else {
+            recorta = true;
+        }
+    }
+    return recorta;
 }
 
 /* Columnas [*a, *b) de la fila y cuyo centro queda a más de dist píxeles hacia dentro de los cuatro lados de r;

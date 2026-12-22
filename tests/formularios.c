@@ -2,7 +2,7 @@
 /* Prueba de los Form XObject y los grupos de transparencia (Kripta Studios; ISO 32000-1, 8.10 y 11.6.6). Páginas de
  * 700 x 700 puntos dibujadas a 700 píxeles:
  *  1. Un contenido envuelto en un formulario del tamaño de la página da los mismos bytes que sin envolver.
- *  2. Un formulario grande y girado se recorta a su /BBox, no a la caja que la rodea.
+ *  2. Un formulario se recorta a su /BBox: grande y girado, no a la caja que la rodea; sin girar, sin pasarse un píxel.
  *  3. Formularios de unos pocos píxeles, con fusión y máscara suave, dentro de otro grande.
  *  4. Cadenas de 20 formularios donde cada uno dibuja seis veces el siguiente, a su tamaño, algo menor, girado o mayor
  *     que la caché, y una máscara suave que se usa a sí misma: terminan (sin texturas serían 6^20 dibujos).
@@ -115,6 +115,18 @@ int main(void) {
         int rojos = 0;
         for (int k = 0; k < LADO * LADO; k++) rojos += a[k * 4 + 1] < 128;
         COMPROBAR(rojos == 40000, "giro %s: %d píxeles pintados en lugar de 40000", giros[i], rojos);
+    }
+
+    /* Lado 200 y 600, con el contenido saliéndose. */
+    for (int k = 1; k <= 3; k += 2) {
+        char pagina[64];
+        snprintf(pagina, sizeof(pagina), "%d 0 0 %d 60 40 cm /F Do", k, k);
+        empezar(&p, "/XObject << /F 5 0 R >>", pagina);
+        flujo(&p, FORMULARIO "/BBox [0 0 200 200] /Resources << >>", "1 0 0 rg -50 -50 400 400 re f");
+        probar(&p, a, "rebosa");
+        int rojos = 0;
+        for (int i = 0; i < LADO * LADO; i++) rojos += a[i * 4 + 1] != 255;
+        COMPROBAR(rojos == k * k * 40000, "rebosa: %d píxeles pintados en lugar de %d", rojos, k * k * 40000);
     }
 
     empezar(&p, "/XObject << /F 7 0 R >>", "q 0.6 0 0 0.6 20 30 cm /F Do Q 0.2 0.05 -0.05 0.2 480 480 cm /F Do");

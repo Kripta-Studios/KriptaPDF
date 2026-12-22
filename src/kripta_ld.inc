@@ -153,7 +153,7 @@ static bool bp_ld_capturar_grupo(bp_fj_rec *R, bp_doc *doc, bp_arena *arena, con
         bp_bg1_ld = ld_antes;
     }
     free(fdata);
-    c->recortado = bp_recorte_de_caja(caja, sub_ctm, &c->recorte);
+    c->recortado = bp_recorte_de_caja(caja, sub_ctm, tw, th, &c->recorte);
     /* El hueco de padre se reservó antes: el contenido del hijo no añade nada a padre. */
     bp_bg1_item *it = &padre->it[padre->n];
     memset(it, 0, sizeof(*it));

@@ -260,9 +260,9 @@ static void bp_grupo_quitar_fondo(float *g, const float *fondo, const float *ag,
 }
 
 /* Dibuja el formulario form_stm como grupo no aislado o knockout (modo de bp_grupo_modo) y lo compone en surf con
- * eff_lum, alpha y bm. Se dibuja en el rectángulo de surf que cubre su /BBox (caja; en surf, sx0..sy1) y, girado o
- * sesgado, se recorta a ella, como la ruta ajustada de bp_render_form_xobject_ex. false si no se ha hecho nada (sin presupuesto o sin memoria): el llamador sigue por
- * el camino de siempre. */
+ * eff_lum, alpha y bm. Se dibuja en el rectángulo de surf que cubre su /BBox (caja; en surf, sx0..sy1) y se recorta a
+ * ella, como la ruta directa de bp_render_form_xobject_ex. false si no se ha hecho nada (sin presupuesto o sin
+ * memoria): el llamador sigue por el camino de siempre. */
 static bool bp_grupo_pintar(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, const bp_val *form_res,
                             bp_mat form_ctm, const double caja[4], double sx0, double sy0, double sx1, double sy1,
                             const float *eff_lum, float alpha, bp_blend_mode bm, bp_surface *surf, int num_threads, int depth, int modo) {
@@ -335,7 +335,7 @@ static bool bp_grupo_pintar(bp_doc *doc, bp_arena *arena, const bp_val *form_stm
             else bp_grupo_quitar_fondo(g, fondo, iso + 3, 4, n);
         }
         bp_recorte rec;
-        if (bp_recorte_de_caja(caja, sub_ctm, &rec)) bp_recorte_filas(&gs_surf, &rec, 0, tw, 0, th);
+        if (bp_recorte_de_caja(caja, sub_ctm, tw, th, &rec)) bp_recorte_filas(&gs_surf, &rec, 0, tw, 0, th);
         bp_composite_surface_offset(surf, &gs_surf, ix0, iy0, eff_lum, alpha, bm, num_threads);
     }
     free(fdata);

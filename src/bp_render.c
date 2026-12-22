@@ -1109,7 +1109,7 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
                 }
                 free(fdata);
                 bp_recorte rec;
-                if (bp_recorte_de_caja(caja, sub_ctm, &rec)) bp_recorte_filas(&tmp, &rec, 0, tw, 0, th);
+                if (bp_recorte_de_caja(caja, sub_ctm, tw, th, &rec)) bp_recorte_filas(&tmp, &rec, 0, tw, 0, th);
                 if (clip_mask) {
                     combined_lum = bp_form_lum_caja(smask_lum, clip_mask, surf->w, surf->h, ix0, iy0, ix1, iy1,
                                                     num_threads);
