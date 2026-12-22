@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* Prueba de la escala de la página (Kripta Studios): una página de 200 × 281,4 puntos, con los cuatro giros, en una
  * imagen con el lado menor redondeado a píxeles enteros. Lo dibujado lejos del origen está en su sitio con la misma
- * escala en los dos ejes; y a otra proporción, la página se estira a la imagen entera. Sale con 0 si todo va bien. */
+ * escala en los dos ejes; el mismo dibujo en un formulario del tamaño de la página sale igual; y a otra proporción, la
+ * página se estira a la imagen entera. Sale con 0 si todo va bien. */
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -84,7 +85,7 @@ int main(void) {
         fprintf(stderr, "FALLO: bp_open_memory: %s\n", err);
         return 1;
     }
-    static uint8_t px[LARGO * LARGO * 4];
+    static uint8_t px[LARGO * LARGO * 4], pf[LARGO * LARGO * 4];
     /* el centro del cuadro en la página girada, en puntos desde la esquina de arriba a la izquierda */
     const double sitio[GIROS][2] = {{180, PH - 20}, {20, 180}, {PW - 180, 20}, {PH - 20, PW - 180}};
     const double k = LARGO / PH;
@@ -96,6 +97,14 @@ int main(void) {
         COMPROBAR(fabs(cx - sitio[g][0] * k) <= SUBFILA && fabs(cy - sitio[g][1] * k) <= SUBFILA,
                   "giro %d: el cuadro está en (%.3f, %.3f) y no en (%.3f, %.3f)", 90 * g, cx, cy, sitio[g][0] * k,
                   sitio[g][1] * k);
+        dibujar(d, 2 * g + 1, w, h, pf);
+        int peor = 0;
+        for (size_t i = 0; i < (size_t)w * (size_t)h * 4; i++) {
+            int e = abs(px[i] - pf[i]);
+            if (e > peor) peor = e;
+        }
+        /* tumbado, las subfilas de la textura son columnas de la página: hasta media subfila en los bordes */
+        COMPROBAR(peor <= (g % 2 ? 32 : 1), "giro %d: el formulario del tamaño de la página difiere en %d niveles", 90 * g, peor);
         /* otra proporción: cada eje con su escala */
         double sx = LARGO / (g % 2 ? PH : PW), sy = LARGO / (g % 2 ? PW : PH);
         dibujar(d, 2 * g, LARGO, LARGO, px);

@@ -400,14 +400,62 @@ static int bp_tex_lado(double dim, int tope) {
     return b > tope ? tope : b;
 }
 
-/* La textura guardada, en uso hasta bp_form_cache_soltar, o NULL. */
-static uint8_t *bp_form_cache_lookup(bp_doc *doc, int obj_num, int cw, int ch, float muestras, double bbox_out[4]) {
+/* Cómo llena un lienzo de w × h un formulario de /BBox caja (x0, y0, x1, y1 crecientes) con la matriz ctm. Si lo llena
+ * salvo menos de medio píxel por lado (una página de lado no entero), su textura puede abarcar justo el lienzo: con
+ * *tw × *th téxeles sobre region (en el espacio del formulario), cada téxel es un píxel y no hay que remuestrear.
+ * BP_FORM_IGUAL: además sin girar, la textura es el propio lienzo. BP_FORM_GIRADO: girado un número entero de cuartos
+ * de vuelta o reflejado. */
+enum { BP_FORM_OTRO, BP_FORM_IGUAL, BP_FORM_GIRADO };
+static int bp_form_llena_lienzo(const double caja[4], bp_mat ctm, int w, int h, double region[4], int *tw, int *th) {
+    *tw = w;
+    *th = h;
+    memcpy(region, caja, 4 * sizeof(double));
+    bp_mat px_a_caja = {(caja[2] - caja[0]) / (double)w, 0.0, 0.0, -(caja[3] - caja[1]) / (double)h, caja[0], caja[3]};
+    bp_mat m = bp_mat_mul(px_a_caja, ctm);
+    if (fabs(m.a - 1.0) < 1e-4 && fabs(m.d - 1.0) < 1e-4 && fabs(m.b) < 1e-4 && fabs(m.c) < 1e-4 &&
+        fabs(m.e) < 1e-2 && fabs(m.f) < 1e-2) {
+        return BP_FORM_IGUAL;
+    }
+    bool tumbado = ctm.a == 0.0 && ctm.d == 0.0;
+    bp_mat inv;
+    if (!(tumbado || (ctm.b == 0.0 && ctm.c == 0.0)) || !bp_mat_invert(ctm, &inv)) return BP_FORM_OTRO;
+    double dx0, dy0, dx1, dy1, fx0, fy0, fx1, fy1;
+    bp_mat_apply(ctm, caja[0], caja[1], &dx0, &dy0);
+    bp_mat_apply(ctm, caja[2], caja[3], &dx1, &dy1);
+    if (!(fabs(fmin(dx0, dx1)) <= 0.5 && fabs(fmax(dx0, dx1) - w) <= 0.5 && fabs(fmin(dy0, dy1)) <= 0.5 &&
+          fabs(fmax(dy0, dy1) - h) <= 0.5)) {
+        return BP_FORM_OTRO;
+    }
+    bp_mat_apply(inv, 0.0, 0.0, &fx0, &fy0);
+    bp_mat_apply(inv, (double)w, (double)h, &fx1, &fy1);
+    region[0] = fmin(fx0, fx1);
+    region[1] = fmin(fy0, fy1);
+    region[2] = fmax(fx0, fx1);
+    region[3] = fmax(fy0, fy1);
+    if (tumbado) {
+        *tw = h;
+        *th = w;
+    }
+    return ctm.a > 0.0 && ctm.d < 0.0 ? BP_FORM_IGUAL : BP_FORM_GIRADO;
+}
+
+/* La misma región de un formulario, a menos de una millonésima de su tamaño: la matriz de cada página llega a ella por
+ * sus propias operaciones y no da los mismos bits. */
+static bool bp_form_misma_region(const double a[4], const double b[4]) {
+    const double tx = 1e-6 * (a[2] - a[0]), ty = 1e-6 * (a[3] - a[1]);
+    return fabs(a[0] - b[0]) <= tx && fabs(a[2] - b[2]) <= tx && fabs(a[1] - b[1]) <= ty && fabs(a[3] - b[3]) <= ty;
+}
+
+/* La textura guardada de w × h del formulario obj_num que abarca bbox (en su espacio), en uso hasta
+ * bp_form_cache_soltar, o NULL. */
+static uint8_t *bp_form_cache_lookup(bp_doc *doc, int obj_num, int cw, int ch, float muestras,
+                                     const double bbox[4]) {
     if (obj_num <= 0) return NULL;
     pthread_mutex_lock(&doc->cache_mu);
     for (int i = 0; i < doc->form_cache_len; i++) {
         bp_form_cache_entry *e = &doc->form_cache[i];
-        if (e->obj_num == obj_num && e->w == cw && e->h == ch && e->muestras == muestras) {
-            memcpy(bbox_out, e->bbox, 4 * sizeof(double));
+        if (e->obj_num == obj_num && e->w == cw && e->h == ch && e->muestras == muestras &&
+            bp_form_misma_region(e->bbox, bbox)) {
             e->usos++;
             uint8_t *rgba = e->rgba;
             pthread_mutex_unlock(&doc->cache_mu);
@@ -463,7 +511,8 @@ static uint8_t *bp_form_cache_insert(bp_doc *doc, int obj_num, int cw, int ch, f
     /* Check if another thread inserted while we rendered */
     for (int i = 0; i < doc->form_cache_len; i++) {
         bp_form_cache_entry *e = &doc->form_cache[i];
-        if (e->obj_num == obj_num && e->w == cw && e->h == ch && e->muestras == muestras) {
+        if (e->obj_num == obj_num && e->w == cw && e->h == ch && e->muestras == muestras &&
+            bp_form_misma_region(e->bbox, bbox)) {
             uint8_t *existing = e->rgba;
             e->usos++;
             pthread_mutex_unlock(&doc->cache_mu);
@@ -1055,10 +1104,22 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
         return;
     }
 
-    /* Quantize cache size (cw, ch) preserving aspect ratio, >= 64 on major axis (con el sobremuestreo de arriba). */
+    /* Quantize cache size (cw, ch) preserving aspect ratio, >= 64 on major axis; region: lo que abarca la textura en el
+     * espacio del formulario, su /BBox o, si llena el lienzo, el lienzo (con el sobremuestreo de arriba). */
+    const double caja_form[4] = {bx0, by0, bx1, by1};
+    double region[4];
     double mtex = dens;
     int cw, ch;
-    if (del_tamano && !acotada) {
+    int llena = bp_form_llena_lienzo(caja_form, form_ctm, surf->w, surf->h, region, &cw, &ch);
+    if (en_sobre || en_grande || acotada) { /* su textura no es la del lienzo */
+        llena = BP_FORM_OTRO;
+        memcpy(region, caja_form, sizeof(region));
+    }
+    const bool is_identity = llena == BP_FORM_IGUAL;
+    if (llena != BP_FORM_OTRO) {
+        bw = region[2] - region[0];
+        bh = region[3] - region[1];
+    } else if (del_tamano && !acotada) {
         cw = surf->w;
         ch = surf->h;
     } else {
@@ -1085,18 +1146,13 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
     bp_mat px_to_bbox = {
         bw / (double)cw, 0.0,
         0.0, -bh / (double)ch,
-        bx0, by1
+        region[0], region[3]
     };
     bp_mat src_to_dst = bp_mat_mul(px_to_bbox, form_ctm);
-    bool is_identity = (cw == surf->w && ch == surf->h &&
-                        fabs(src_to_dst.a - 1.0) < 1e-4 && fabs(src_to_dst.d - 1.0) < 1e-4 &&
-                        fabs(src_to_dst.b) < 1e-4 && fabs(src_to_dst.c) < 1e-4 &&
-                        fabs(src_to_dst.e) < 1e-2 && fabs(src_to_dst.f) < 1e-2);
 
     /* Lo que ven los hijos (y la clave de la caché): con BP_FORM_MUESTRAS o más, ya no se sobremuestrea. */
     const float muestras = mtex >= BP_FORM_MUESTRAS ? (float)BP_FORM_MUESTRAS : (float)mtex;
-    double cached_bbox[4] = {bx0, by0, bx1, by1};
-    uint8_t *cached_u8 = bp_form_cache_lookup(doc, obj_num, cw, ch, muestras, cached_bbox);
+    uint8_t *cached_u8 = bp_form_cache_lookup(doc, obj_num, cw, ch, muestras, region);
     float *temp_f32 = NULL;
     bool owns_u8 = false;
     bool is_premul = true;
@@ -1109,13 +1165,12 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
         bp_mat fj_base = {
             (double)cw / bw, 0.0,
             0.0, -(double)ch / bh,
-            -bx0 * (double)cw / bw, by1 * (double)ch / bh
+            -region[0] * (double)cw / bw, region[3] * (double)ch / bh
         };
         uint8_t *fj_u8 = bp_fj_franjas(doc, arena, form_stm, form_res, fj_base, cw, ch, muestras,
                                        num_threads, depth + 1);
         if (fj_u8) {
-            double fj_bbox[4] = {bx0, by0, bx1, by1};
-            cached_u8 = bp_form_cache_insert(doc, obj_num, cw, ch, muestras, fj_bbox, fj_u8, &owns_u8);
+            cached_u8 = bp_form_cache_insert(doc, obj_num, cw, ch, muestras, region, fj_u8, &owns_u8);
         }
     }
 #endif
@@ -1130,7 +1185,7 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
         bp_mat f_base = {
             (double)cw / bw, 0.0,
             0.0, -(double)ch / bh,
-            -bx0 * (double)cw / bw, by1 * (double)ch / bh
+            -region[0] * (double)cw / bw, region[3] * (double)ch / bh
         };
         size_t flen = 0;
         uint8_t *fdata = bp_decode_stream(doc, arena, form_stm, &flen);
@@ -1140,7 +1195,6 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
         }
         free(fdata);
 
-        double bbox_arr[4] = {bx0, by0, bx1, by1};
         size_t u8_bytes = fpx * 4u;
         bool will_try_cache = (allow_cache && obj_num > 0 && u8_bytes <= BP_FORM_CACHE_MAX_ENTRY_BYTES);
         if (will_try_cache) {
@@ -1168,7 +1222,7 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
 #endif
                 free(frgba);
                 if (bp_tex_con_piramide(cw, ch)) bp_tex_piramide(u8, cw, ch);
-                cached_u8 = bp_form_cache_insert(doc, obj_num, cw, ch, muestras, bbox_arr, u8, &owns_u8);
+                cached_u8 = bp_form_cache_insert(doc, obj_num, cw, ch, muestras, region, u8, &owns_u8);
             } else {
                 temp_f32 = frgba;
                 is_premul = false;
@@ -1324,16 +1378,11 @@ static float *bp_render_smask_lum_g(bp_doc *doc, bp_arena *arena, bp_func_cache 
             bp_val *mval = bp_dict_get_resolved(doc, arena, fdict, "Matrix");
             if (mval) bp_read_matrix(doc, arena, mval, &fmat);
             bp_mat form_ctm = bp_mat_mul(fmat, smask_ctm);
-            double ew = hypot(form_ctm.a * bw, form_ctm.b * bw);
-            double eh = hypot(form_ctm.c * bh, form_ctm.d * bh);
-            bp_mat px_to_bbox = {bw / (double)w, 0.0, 0.0, -bh / (double)h, bx0, by1};
-            bp_mat s2d = bp_mat_mul(px_to_bbox, form_ctm);
-            if (fabs(ew - (double)w) <= 1.5 && fabs(eh - (double)h) <= 1.5 &&
-                fabs(s2d.a - 1.0) < 1e-4 && fabs(s2d.d - 1.0) < 1e-4 &&
-                fabs(s2d.b) < 1e-4 && fabs(s2d.c) < 1e-4 &&
-                fabs(s2d.e) < 1e-2 && fabs(s2d.f) < 1e-2) {
-                double cb[4];
-                uint8_t *cached = bp_form_cache_lookup(doc, g_stm->u.stream.obj_num, w, h, surf->muestras, cb);
+            const double caja_form[4] = {bx0, by0, bx1, by1};
+            double region[4];
+            int tw, th;
+            if (bp_form_llena_lienzo(caja_form, form_ctm, w, h, region, &tw, &th) == BP_FORM_IGUAL) {
+                uint8_t *cached = bp_form_cache_lookup(doc, g_stm->u.stream.obj_num, w, h, surf->muestras, region);
                 if (cached) {
                     lum = (float *)malloc(npx * sizeof(float));
                     if (!lum) {
