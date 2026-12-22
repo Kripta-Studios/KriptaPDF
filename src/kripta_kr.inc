@@ -332,7 +332,7 @@ static void kr_medir(void *vctx, int j) {
 /* ---------------------------------------------------------------- de las parejas a la rejilla */
 
 /* Cortes de un bloque en KR_NSUB subfilas: las celdas de a y de b y cuántas. */
-typedef struct kr_corte { uint32_t a[KR_NSUB][KR_BLQ + 16], b[KR_NSUB][KR_BLQ + 16]; int n[KR_NSUB]; } kr_corte;
+typedef struct kr_corte { uint32_t a[KR_NSUB][KR_BLQ + 64], b[KR_NSUB][KR_BLQ + 64]; int n[KR_NSUB]; } kr_corte;
 
 /* Las celdas de los dos lados de las parejas de b en las subfilas t, t + 1..., módulo masc + 1; solo de las parejas
  * activas (todas: lo están todas) que no se anulan. dentro: ningún lado se sale de [0, ws], no hace falta acotar. */
@@ -462,6 +462,43 @@ static inline __attribute__((always_inline)) void kr_cortes_neon_(KR_PARAMS) {
     memcpy(o->n, n, sizeof(n));
 }
 KR_NUCLEO(, kr_cortes_neon)
+
+#if defined(__linux__) && !defined(__clang__)
+/* SVE (Graviton 3 y siguientes): junta de una instrucción las parejas que no se anulan. Vale con vectores de hasta 64 celdas. */
+#define KR_SVE 1
+#pragma GCC push_options
+#pragma GCC target("+sve")
+#include <arm_sve.h>
+#include <sys/auxv.h>
+static inline __attribute__((always_inline)) void kr_cortes_sve_(KR_PARAMS) {
+    (void)lut;
+    const svbool_t pg = svptrue_b32();
+    const svfloat32_t vt = svdup_n_f32(t);
+    int n[KR_NSUB] = {0};
+    for (int i = 0; i < KR_BLQ; i += (int)svcntw()) {
+        const svfloat32_t xa = svld1_f32(pg, b->xa + i), da = svld1_f32(pg, b->da + i);
+        const svfloat32_t xb = svld1_f32(pg, b->xb + i), db = svld1_f32(pg, b->db + i);
+        const svfloat32_t d0 = svsub_f32_x(pg, vt, svld1_f32(pg, b->ta + i));
+        for (int s = 0; s < KR_NSUB; s++) {
+            const svfloat32_t dt = svadd_n_f32_x(pg, d0, (float)s);
+            svfloat32_t ya = svmla_f32_x(pg, xa, dt, da), yb = svmla_f32_x(pg, xb, dt, db);
+            if (!dentro) {
+                ya = svmin_n_f32_x(pg, svmax_n_f32_x(pg, ya, 0.0f), ws);
+                yb = svmin_n_f32_x(pg, svmax_n_f32_x(pg, yb, 0.0f), ws);
+            }
+            const svuint32_t ja = svcvt_u32_f32_x(pg, ya), jb = svcvt_u32_f32_x(pg, yb);
+            svbool_t m = svcmpne_u32(pg, ja, jb);
+            if (!todas) m = svcmpgt_n_f32(svcmpge_n_f32(m, dt, 0.0f), svld1_f32(pg, b->tb + i), t + (float)s);
+            svst1_u32(pg, o->a[s] + n[s], svand_n_u32_x(pg, svcompact_u32(m, ja), masc));
+            svst1_u32(pg, o->b[s] + n[s], svand_n_u32_x(pg, svcompact_u32(m, jb), masc));
+            n[s] += (int)svcntp_b32(pg, m);
+        }
+    }
+    memcpy(o->n, n, sizeof(n));
+}
+KR_NUCLEO(, kr_cortes_sve)
+#pragma GCC pop_options
+#endif
 #endif
 
 typedef void (*kr_cortes_fn)(KR_PARAMS);
@@ -487,6 +524,9 @@ static kr_cortes_fn kr_cortes_elegir(void) {
     if (__builtin_cpu_supports("avx512f")) return kr_cortes_avx512;
     if (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma")) return kr_cortes_avx2;
 #elif defined(__aarch64__)
+#if defined(KR_SVE)
+    if (getauxval(AT_HWCAP) & HWCAP_SVE) return kr_cortes_sve;
+#endif
     return kr_cortes_neon;
 #endif
     return kr_cortes_esc;

@@ -260,25 +260,26 @@ static kr8_tramo_fn kr8_tramo_elegir(void) { return kr8_tramo_esc; }
 /* ------------------------------------------------------------------------------------------- índices */
 
 /* Las celdas (módulo masc + 1) de los dos lados de las parejas de b en las subfilas t, t + 1..., con todas activas y
- * dentro de la superficie. En x86, el núcleo de siempre, que deja solo las que no se anulan. En arm64 separarlas cuesta
+ * dentro de la superficie. En x86 y con SVE, el núcleo de siempre, que deja solo las que no se anulan. Con NEON separarlas cuesta
  * más que sembrarlas (suman y restan en la misma celda): salen las KR_BLQ, y el compilador lo hace vectorial. */
 static inline void kr8_celdas(kr_cortes_fn cortes, const kr_bloque *restrict b, float t, float ws, uint32_t masc, uint8_t (*lut)[16],
                               kr_corte *restrict o) {
 #if defined(__aarch64__)
-    (void)cortes; (void)ws; (void)lut;
-    for (int s = 0; s < KR_NSUB; s++) {
-        const float ts = t + (float)s;
-        uint32_t *restrict ia = o->a[s], *restrict ib = o->b[s];
-        for (int i = 0; i < KR_BLQ; i++) {
-            const float dt = ts - b->ta[i];
-            ia[i] = (uint32_t)(int32_t)__builtin_fmaf(dt, b->da[i], b->xa[i]) & masc;
-            ib[i] = (uint32_t)(int32_t)__builtin_fmaf(dt, b->db[i], b->xb[i]) & masc;
+    if (cortes == kr_cortes_neon) {
+        for (int s = 0; s < KR_NSUB; s++) {
+            const float ts = t + (float)s;
+            uint32_t *restrict ia = o->a[s], *restrict ib = o->b[s];
+            for (int i = 0; i < KR_BLQ; i++) {
+                const float dt = ts - b->ta[i];
+                ia[i] = (uint32_t)(int32_t)__builtin_fmaf(dt, b->da[i], b->xa[i]) & masc;
+                ib[i] = (uint32_t)(int32_t)__builtin_fmaf(dt, b->db[i], b->xb[i]) & masc;
+            }
+            o->n[s] = KR_BLQ;
         }
-        o->n[s] = KR_BLQ;
+        return;
     }
-#else
-    cortes(b, t, ws, masc, true, true, lut, o);
 #endif
+    cortes(b, t, ws, masc, true, true, lut, o);
 }
 
 /* ---------------------------------------------------------------------------------------- escritura */
