@@ -974,6 +974,17 @@ static void c1_cerrar_fila(bp_c1_lote *l, int y, long long seq) {
     }
 }
 
+/* ¿Sobrescribe composite_straight_px con (r, g, b, 1) un píxel donde las subfilas del relleno Normal o suman suma? */
+static inline bool c1_sobrescribe(const c1_op *o, float suma) {
+    float cov = suma * 0.25f;
+    if (cov <= 1e-6f) return false;
+    if (cov > 1.0f) cov = 1.0f;
+    float sa = o->a * cov;
+    if (sa <= 1e-7f) return false;
+    if (sa > 1.0f) sa = 1.0f;
+    return sa >= 0.9999f;
+}
+
 /* Relleno de ruta: si K0 sobrescribe toda la parte viva de la fila, queda pendiente; si no, se
  * materializa y se compone la fila con el código de scanline_fill_worker (modo relleno). */
 static void c1_fila_ruta(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int y, const c1_ent *E, int n,
@@ -981,25 +992,12 @@ static void c1_fila_ruta(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int y, const 
     if (n == 0) return;
     int lx0 = l->F[y].lx0, lx1 = l->F[y].lx1;
     if (!t->q_ok) {
-        /* Tramos de [0, w) donde composite_straight_px sobrescribiría (r, g, b, 1). */
+        /* Tramos de [0, w) donde K0 sobrescribiría. */
         t->nq = 0;
         if (o->bm == BP_BM_NORMAL) {
             int ns = c1_segmentos(E, n, 0, l->w, t->bp, t->S);
             for (int i = 0; i < ns; i++) {
-                float cov = t->S[i].suma * 0.25f;
-                bool sobre = true;
-                if (cov <= 1e-6f) {
-                    sobre = false;
-                } else {
-                    if (cov > 1.0f) cov = 1.0f;
-                    float sa = o->a * cov;
-                    if (sa <= 1e-7f) sobre = false;
-                    else {
-                        if (sa > 1.0f) sa = 1.0f;
-                        if (!(sa >= 0.9999f)) sobre = false;
-                    }
-                }
-                if (!sobre) continue;
+                if (!c1_sobrescribe(o, t->S[i].suma)) continue;
                 if (t->nq > 0 && t->Q[t->nq - 1].e == t->S[i].s) t->Q[t->nq - 1].e = t->S[i].e;
                 else t->Q[t->nq++] = t->S[i];
             }
@@ -1484,14 +1482,7 @@ static bool c1_ruta_caja(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int lo, int h
     if (n == 0) return false;
     int ns = c1_segmentos(t->E, n, bx0, bx1, t->bp, t->S);
     for (int i = 0; i < ns; i++) {
-        /* composite_straight_px sobrescribe (r, g, b, 1) */
-        float cov = t->S[i].suma * 0.25f;
-        if (cov <= 1e-6f) return false;
-        if (cov > 1.0f) cov = 1.0f;
-        float sa = o->a * cov;
-        if (sa <= 1e-7f) return false;
-        if (sa > 1.0f) sa = 1.0f;
-        if (!(sa >= 0.9999f)) return false;
+        if (!c1_sobrescribe(o, t->S[i].suma)) return false;
     }
     return true;
 }
