@@ -25,7 +25,7 @@ KP2_ATR static inline kp2_v kp2_round(kp2_v a) {
 }
 #endif
 
-#include "kripta_kp3_trampa.inc"
+#include "kripta_ps_cuadratica_trampa.inc"
 
 #define KP2_GRAD2 ((3.14159265358979323846 / 180.0) * (3.14159265358979323846 / 180.0))
 #define KP2_CONSTANTES \

@@ -145,15 +145,15 @@ GNU Affero General Public License v3.0 only (AGPL-3.0-only). El texto completo e
        cierres y el reparto por bandas son de Kripta Studios.
      - src/bp_render.c (bp_render_smask_lum y sus llamadores): máscara suave del tamaño de la zona que se
        compone (en Teseo, la de la franja) en lugar de la de toda la página.
-     - src/kripta_ps_cuadratica_certificado.inc (commit fcff923): si los discos alrededor de un ciclo atractor de z² + c se
-       aplican dentro de sí mismos, con la trampa decidida en cada uno, la órbita no escapa y el contador se
-       sabe sin dar las vueltas. Tomar como centros la propia órbita (sin buscar el ciclo), la cota de los
-       redondeos, el análisis de que el estado final no llega a las salidas y el paso entre tramos son de
+     - src/kripta_ps_cuadratica_certificado.inc (commit fcff923): si los discos alrededor de un ciclo atractor
+       de z² + c se aplican dentro de sí mismos, con la trampa decidida en cada uno, la órbita no escapa y el
+       contador se sabe sin dar las vueltas. Tomar como centros la propia órbita (sin buscar el ciclo), la cota
+       de los redondeos, el análisis de que el estado final no llega a las salidas y el paso entre tramos son de
        Kripta Studios.
-     - src/kripta_kp3_directo.inc y src/kripta_kp3_trampa.inc (commit fcff923): cerrar sin iterar los puntos del
-       cardioide y del disco de periodo 2. Solo la idea: la demostración para la órbita redondeada, sus límites, la
-       decisión de la trampa, la segunda pasada y la compilación por trozos de texto (src/kripta_kp3_texto.inc) son
-       de Kripta Studios.
+     - src/kripta_ps_cuadratica_directa.inc y src/kripta_ps_cuadratica_trampa.inc (commit fcff923): cerrar sin
+       iterar los puntos del cardioide y del disco de periodo 2. Solo la idea: la demostración para la órbita
+       redondeada, sus límites, la decisión de la trampa, la segunda pasada y la compilación por trozos de texto
+       (src/kripta_ps_cuadratica_texto.inc) son de Kripta Studios.
      - src/kripta_recortes_circulo.inc (commit fcff923): el recorte que contiene la caja de lo vivo no cambia nada, y el
        tramo de cada subfila en un círculo escrito con Bézier sale de una raíz. La cota que demuestra que la curva
        es un círculo (coeficientes de Bernstein; en Teseo, muestras), la elipse inscrita en los demás recortes y el

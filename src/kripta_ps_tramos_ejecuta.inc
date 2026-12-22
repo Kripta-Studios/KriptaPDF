@@ -1511,7 +1511,7 @@ static void f1_sh1_rows_buf(const sh_type1_ctx *ctx, f1_sh1_buf *B, int y0, int 
 }
 
 #if KP2F_OK
-#include "kripta_kp3_directo.inc"
+#include "kripta_ps_cuadratica_directa.inc"
 #endif
 
 static bool render_sh1_rows_f1(const sh_type1_ctx *ctx, int y0, int y1) {

@@ -2608,7 +2608,7 @@ static bool compile_proc_items(bp_ps_prog *prog, const ps_ast_node *raw_items, i
 
 #if defined(KRIPTA_F1)
 #include "kripta_ps_tramos_compila.inc"
-#include "kripta_kp3_texto.inc"
+#include "kripta_ps_cuadratica_texto.inc"
 
 #endif
 
