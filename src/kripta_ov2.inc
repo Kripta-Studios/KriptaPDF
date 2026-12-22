@@ -910,7 +910,9 @@ static int ov2_empinadas(double *restrict P, float *restrict acc, int st, int fr
  * solo recorrido); si no, cada una deja la suya. Fuera de esas filas, la que sobresale va sola.
  * Con P (capas), en las filas enteras que el contorno solo cruza con esta pareja (fuera de otras, ver
  * ov2_trozo) la suma por prefijo de cada celda se calcula directamente y su capa se pone al momento, sin pasar
- * por el acumulador. Devuelve OV2_ACC si ha dejado algo en acc y OV2_RAMPA si en las rampas. */
+ * por el acumulador. Devuelve OV2_ACC si ha dejado algo en acc y OV2_RAMPA si en las rampas. Fuera de línea: con
+ * una sola llamada, el compilador la mete en ov2_dejar y el bucle de los contornos va un 7 % más lento. */
+__attribute__((noinline))
 static int ov2_pareja(float *restrict acc, int st, const ov2_arista *A, const ov2_arista *B, int ys0, int ys1,
                        int *restrict cmin, int *restrict cmax, double *restrict P, uint32_t otras) {
     double c0, c1;
