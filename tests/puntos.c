@@ -4,7 +4,10 @@
  * degenerados equivalentes y con operadores que no pintan nada entre punto y punto. Todos deben dar los mismos píxeles,
  * con un contenido corto (intérprete general) y con uno de más de 16 MiB (las rutas de los contenidos grandes, con los
  * puntos repartidos por sus trozos), con 1 y con 8 hilos. Sin KRIPTA_PUNTOS no se prueban los que dependen de la unión
- * (dos puntos iguales en un trazo) ni el que mide casi cero. Sale con 0 si todo va bien. */
+ * (dos puntos iguales en un trazo) ni el que mide casi cero.
+ * Además, puntos seguidos en dos flujos Flate de más de 16 MiB, la ruta en que los hilos que leen adelantan lo que pintan
+ * suponiendo cómo se verán: con vistas (CTM, grosor) que cambian donde y como sea, el dibujo con 4 y con 8 hilos es el de
+ * 1 hilo, que no adelanta nada. Sale con 0 si todo va bien. */
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -86,9 +89,8 @@ static size_t pdf_de_prueba(char *b, const char *forma, const char *neutro, bool
     return n + (size_t)sprintf(b + n, "trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n%zu\n%%%%EOF\n", xref);
 }
 
-static void dibujar(char *b, const char *forma, const char *neutro, bool grande, int hilos, uint8_t *px) {
+static void dibujar_pdf(const char *b, size_t n, int hilos, uint8_t *px) {
     char err[256] = "";
-    const size_t n = pdf_de_prueba(b, forma, neutro, grande);
     memset(px, 0, LADO * LADO * 4);
     bp_doc *d = bp_open_memory((const uint8_t *)b, n, err, sizeof(err));
     COMPROBAR(d, "bp_open_memory: %s", err);
@@ -98,6 +100,139 @@ static void dibujar(char *b, const char *forma, const char *neutro, bool grande,
     o.num_threads = hilos;
     COMPROBAR(bp_render_page(d, 0, LADO, LADO, &o, px) == 0, "bp_render_page");
     bp_close(d);
+}
+
+static void dibujar(char *b, const char *forma, const char *neutro, bool grande, int hilos, uint8_t *px) {
+    dibujar_pdf(b, pdf_de_prueba(b, forma, neutro, grande), hilos, px);
+}
+
+/* ---- Puntos adelantados ---- */
+
+enum { SALTO = 700001 }; /* los hilos leen el contenido por trozos de 1 MiB: los cambios de vista caen dentro */
+
+typedef struct { char *b; size_t n; } texto;
+
+static void poner(texto *t, const char *s) {
+    const size_t k = strlen(s);
+    memcpy(t->b + t->n, s, k);
+    t->n += k;
+}
+
+/* Puntos en líneas horizontales por toda la página hasta que el texto mide hasta; k numera los puntos. Cada uno es un
+ * trazo, y sigue al anterior o (DISPERSOS) cae lejos de él; o son un solo trayecto; o cada uno va en su q ... Q. */
+typedef enum { SEGUIDOS, DISPERSOS, UN_TRAYECTO, CON_Q } modo;
+static void puntos_hasta(texto *t, size_t hasta, unsigned *k, modo m) {
+    while (t->n < hasta) {
+        const unsigned i = m == DISPERSOS ? *k * 7919u : *k;
+        t->n += (size_t)sprintf(t->b + t->n, "%s%.2f %.2f %s\n", m == CON_Q ? "q 1 0 0 1 " : "",
+                                5.0 + 0.03 * (i % 3000), 5.0 + 0.21 * (i / 3000 % 430),
+                                m == CON_Q ? "cm 0 0 m h S Q" : m == UN_TRAYECTO ? "m h" : "m h S");
+        (*k)++;
+    }
+    if (m == UN_TRAYECTO) poner(t, "S\n");
+}
+
+/* La CTM multiplicada por números enormes hasta desbordar, y deshecha a cero: no finita. */
+static void ctm_no_finita(texto *t) {
+    for (int v = 0; v < 2; v++) {
+        poner(t, "1");
+        for (int i = 0; i < 250; i++) poner(t, "0");
+        poner(t, " 0 0 1 0 0 cm\n");
+    }
+    poner(t, "0 0 0 1 0 0 cm\n");
+}
+
+static const char *const vistas[] = {
+    "fija", "CTM distinta en cada trozo", "q y Q anidados", "dos grosores", "CTM degenerada y no finita",
+    "puntos dispersos", "un solo trayecto", "fuera de la página", "cada punto en su q ... Q",
+};
+
+static void contenido_vistas(texto *t, size_t v) {
+    unsigned k = 0;
+    poner(t, "1 J 1 j 0.3 w 0.2 0.4 0.1 RG\n");
+    for (size_t s = 1; t->n < (size_t)RELLENO; s++) {
+        const bool par = s % 2 == 0;
+        switch (v) {
+        case 1: poner(t, "1 0 0 1 0.013 0.007 cm\n"); break;
+        case 2:
+            if (par) poner(t, "q 0.5 0 0 0.5 20 20 cm q 0.9 0.1 -0.1 0.9 3 1 cm\n");
+            else if (s > 1) poner(t, s % 4 == 1 ? "Q Q\n" : "Q 0.7 w Q\n");
+            break;
+        case 3: poner(t, s % 5 < 3 ? "0.3 w\n" : "0.45 w\n"); break;
+        case 4:
+            if (s > 1) poner(t, "Q\n");
+            poner(t, "q\n");
+            if (s % 4 == 1) ctm_no_finita(t);
+            if (s % 4 == 2) poner(t, "1 0 0 0 0 0 cm\n");
+            if (s % 4 == 3) poner(t, "0 0 0 0 50 50 cm\n");
+            break;
+        case 5: poner(t, "0.44 w\n"); break;
+        case 7: poner(t, par ? "1 0 0 1 9000 0 cm\n" : s > 1 ? "1 0 0 1 -9000 0 cm\n" : "\n"); break;
+        default: break;
+        }
+        /* Con dos vistas, cada una dura varios trozos: se aciertan, se fallan y se vuelven a acertar. */
+        const size_t largo = v == 0 || v == 5 ? (size_t)RELLENO : v == 1 ? (size_t)SALTO : v == 6 ? 50000u : 3u * SALTO;
+        puntos_hasta(t, t->n + largo < (size_t)RELLENO ? t->n + largo : (size_t)RELLENO, &k,
+                     v == 5 ? DISPERSOS : v == 6 ? UN_TRAYECTO : v == 8 ? CON_Q : SEGUIDOS);
+    }
+}
+
+/* c en un flujo zlib de bloques sin comprimir. */
+static size_t zlib_literal(char *b, const char *c, size_t n) {
+    size_t w = 0;
+    uint32_t s1 = 1, s2 = 0;
+    b[w++] = 0x78;
+    b[w++] = 0x01;
+    for (size_t i = 0; i < n;) {
+        const size_t k = n - i < 65535u ? n - i : 65535u;
+        b[w++] = i + k == n;
+        b[w++] = (char)(k & 255u);
+        b[w++] = (char)(k >> 8);
+        b[w++] = (char)(~k & 255u);
+        b[w++] = (char)(~k >> 8 & 255u);
+        memcpy(b + w, c + i, k);
+        w += k;
+        for (const size_t fin = i + k; i < fin; i++) {
+            s1 = (s1 + (uint8_t)c[i]) % 65521u;
+            s2 = (s2 + s1) % 65521u;
+        }
+    }
+    b[w++] = (char)(s2 >> 8);
+    b[w++] = (char)s2;
+    b[w++] = (char)(s1 >> 8);
+    b[w++] = (char)s1;
+    return w;
+}
+
+static size_t pdf_de_vistas(char *b, texto *t, size_t v) {
+    t->n = 0;
+    contenido_vistas(t, v);
+    size_t corte = t->n / 4 * 3; /* los dos flujos se parten en medio de un punto */
+    while (t->b[corte] != 'm') corte++;
+    size_t off[6], n = (size_t)sprintf(b, "%%PDF-1.4\n");
+    off[1] = n;
+    n += (size_t)sprintf(b + n, "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+    off[2] = n;
+    n += (size_t)sprintf(b + n, "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n");
+    off[3] = n;
+    n += (size_t)sprintf(b + n, "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << >>"
+                                " /Contents [4 0 R 5 0 R] >>\nendobj\n");
+    for (int i = 4; i < 6; i++) {
+        off[i] = n;
+        n += (size_t)sprintf(b + n, "%d 0 obj\n<< /Filter /FlateDecode /Length ", i);
+        char *largo = b + n;
+        n += (size_t)sprintf(b + n, "%010d >>\nstream\n", 0);
+        const size_t c = i == 4 ? zlib_literal(b + n, t->b, corte) : zlib_literal(b + n, t->b + corte, t->n - corte);
+        char cifras[16];
+        sprintf(cifras, "%010zu", c);
+        memcpy(largo, cifras, 10);
+        n += c;
+        n += (size_t)sprintf(b + n, "\nendstream\nendobj\n");
+    }
+    const size_t xref = n;
+    n += (size_t)sprintf(b + n, "xref\n0 6\n0000000000 65535 f \n");
+    for (int i = 1; i < 6; i++) n += (size_t)sprintf(b + n, "%010zu 00000 n \n", off[i]);
+    return n + (size_t)sprintf(b + n, "trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n%zu\n%%%%EOF\n", xref);
 }
 
 int main(void) {
@@ -120,6 +255,22 @@ int main(void) {
             }
         }
     }
+    texto t = {(char *)malloc(RELLENO + (1u << 20)), 0};
+    if (!t.b) return 1;
+    for (size_t v = 0; v < N_DE(vistas); v++) {
+        const size_t n = pdf_de_vistas(b, &t, v);
+        dibujar_pdf(b, n, 1, ref);
+        tinta = 0;
+        for (size_t i = 0; i < sizeof(ref); i += 4) tinta += ref[i] < 200;
+        COMPROBAR(tinta > 1000, "%s: solo %zu píxeles con tinta", vistas[v], tinta);
+        for (int hilos = 4; hilos <= 8; hilos += 4) {
+            dibujar_pdf(b, n, hilos, px);
+            size_t dif = 0;
+            for (size_t i = 0; i < sizeof(ref); i++) dif += ref[i] != px[i];
+            COMPROBAR(dif == 0, "%s, %d hilos: %zu bytes distintos", vistas[v], hilos, dif);
+        }
+    }
+    free(t.b);
     free(b);
     printf("puntos: %s\n", fallos ? "FALLA" : "ok");
     return fallos ? 1 : 0;
