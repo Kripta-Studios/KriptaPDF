@@ -1834,14 +1834,7 @@ static bool e1_run(const e1_prog *P, int32_t *I, double *F, int n, int L, struct
             case E1K_ADD_F: LOOP df[i] = af[i] + bf[i]; break;
             case E1K_SUB_F: LOOP df[i] = af[i] - bf[i]; break;
             case E1K_MUL_F: LOOP df[i] = af[i] * bf[i]; break;
-            case E1K_DIV_F: {
-                LOOP { double d = bf[i]; df[i] = (d != 0.0) ? (af[i] / d) : 0.0; }
-                /* signo del cero: con -ffast-math el guarda de K0 puede devolver el divisor (-0) o +0
-                 * según cómo lo compile; los ceros se rehacen con el intérprete de K0 */
-                LOOP if (df[i] == 0.0) { double v2[2] = {af[i], bf[i]}; uint8_t f2[2] = {0, 0};
-                                         df[i] = e1_fold(PS_OP_DIV, v2, f2, 2, NULL); }
-                break;
-            }
+            case E1K_DIV_F: LOOP df[i] = ps_div(af[i], bf[i]); break;
             case E1K_NEG_F: LOOP df[i] = -af[i]; break;
             case E1K_ABS_F: LOOP df[i] = fabs(af[i]); break;
             case E1K_FLOOR_F: LOOP df[i] = floor(af[i]); break;
@@ -1850,7 +1843,9 @@ static bool e1_run(const e1_prog *P, int32_t *I, double *F, int n, int L, struct
             case E1K_ROUND_F: LOOP df[i] = ps_round_val(af[i]); break;
             case E1K_CVI_F: {
                 LOOP df[i] = (double)(int64_t)af[i];
-                LOOP if (df[i] == 0.0) { uint8_t f1 = 0; df[i] = e1_fold(PS_OP_CVI, af + i, &f1, 1, NULL); }  /* idem */
+                /* signo del cero: con -ffast-math el compilador puede convertir con trunc (que da -0) o no según la
+                 * copia; los ceros se rehacen con el intérprete de K0 */
+                LOOP if (df[i] == 0.0) { uint8_t f1 = 0; df[i] = e1_fold(PS_OP_CVI, af + i, &f1, 1, NULL); }
                 break;
             }
             case E1K_EQ_F: LOOP di[i] = af[i] == bf[i]; break;
