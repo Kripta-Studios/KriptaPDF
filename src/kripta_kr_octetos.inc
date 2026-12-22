@@ -253,8 +253,6 @@ static uint32_t kr8_tramo_neon(uint8_t *c, int np, int ls, uint32_t wnd, bool pa
     return wnd;
 }
 static kr8_tramo_fn kr8_tramo_elegir(void) { return kr8_tramo_neon; }
-#else
-static kr8_tramo_fn kr8_tramo_elegir(void) { return kr8_tramo_esc; }
 #endif
 
 /* ------------------------------------------------------------------------------------------- índices */

@@ -21,7 +21,6 @@ typedef struct q1_tex {
     int64_t uw, vh;   /* tamaño de la textura en 16.16 de texel del nivel */
 } q1_tex;
 
-#if defined(KRIPTA_COMP4)
 #if defined(__aarch64__)
 COMP4_INLINE uint32x4_t q1t_pesar(uint8x8_t f0, uint8x8_t f1, int64_t fu, int64_t fv) {
     const uint8x8_t tx = vdup_n_u8((uint8_t)(fu >> 8));
@@ -61,24 +60,6 @@ COMP4_INLINE bool q1t_interior(const q1_tex *q, int64_t u, int64_t v) {
     return u >= 32768 && v >= 32768 && u - 32768 < ((int64_t)(q->w - 1) << 16) &&
            v - 32768 < ((int64_t)(q->h - 1) << 16) && u < q->uw && v < q->vh;
 }
-#else
-/* Suma a s la muestra bilineal en (u, v), 16.16: RGBA premultiplicado por 65536; nada fuera de [0, uw) × [0, vh). */
-static inline void q1t_sumar(const q1_tex *q, int64_t u, int64_t v, uint32_t s[4]) {
-    if (u < 0 || u >= q->uw || v < 0 || v >= q->vh) return;
-    const int64_t fu = u - 32768, fv = v - 32768; /* centro del texel: -0,5 */
-    const int ix = (int)(fu >> 16), iy = (int)(fv >> 16);
-    const uint32_t tx = (uint32_t)(fu >> 8) & 255u, ty = (uint32_t)(fv >> 8) & 255u;
-    const uint32_t w00 = (256u - tx) * (256u - ty), w10 = tx * (256u - ty);
-    const uint32_t w01 = (256u - tx) * ty, w11 = tx * ty;
-    const uint8_t *f0 = q->t + (size_t)bp_tex_lim(iy, q->h) * (size_t)q->w * 4u;
-    const uint8_t *f1 = q->t + (size_t)bp_tex_lim(iy + 1, q->h) * (size_t)q->w * 4u;
-    const size_t x0 = (size_t)bp_tex_lim(ix, q->w) * 4u, x1 = (size_t)bp_tex_lim(ix + 1, q->w) * 4u;
-    for (int c = 0; c < 4; c++) {
-        s[c] += f0[x0 + (size_t)c] * w00 + f0[x1 + (size_t)c] * w10 + f1[x0 + (size_t)c] * w01 +
-                f1[x1 + (size_t)c] * w11;
-    }
-}
-#endif
 
 static bool q1_tex_fila(bp_surface *dst, const bp_surface *src, bp_mat m, const float *smask_lum, float alpha,
                         bp_blend_mode bm, int py, int rx0, int rx1, bp_reduccion red) {
@@ -110,7 +91,6 @@ static bool q1_tex_fila(bp_surface *dst, const bp_surface *src, bp_mat m, const 
     }
     const float *lum = smask_lum ? smask_lum + (size_t)py * (size_t)dst->w : NULL;
     const float norma = 1.0f / ((float)nt * 255.0f * 65536.0f);
-#if defined(KRIPTA_COMP4)
     float *fila = dst->rgba + (size_t)py * (size_t)dst->w * 4u;
     const bool de_cuatro = !dst->premul && comp4_admite(bm);
     for (int px = rx0; px < rx1; px += 4) {
@@ -142,23 +122,6 @@ static bool q1_tex_fila(bp_surface *dst, const bp_surface *src, bp_mat m, const 
             }
         }
     }
-#else
-    for (int px = rx0; px < rx1; px++) {
-        uint32_t s[4] = {0u, 0u, 0u, 0u};
-        for (int k = 0; k < nt; k++) {
-            q1t_sumar(&q, u[k], v[k], s);
-            u[k] += du;
-            v[k] += dv;
-        }
-        if (s[3] == 0u) continue;
-        const float inv = BP_FIJOF(1.0f / (float)s[3]);
-        float sa = fminf((float)s[3] * norma, 1.0f) * alpha;
-        if (lum) sa *= bp_clampf(lum[px], 0.0f, 1.0f);
-        if (sa <= 1e-7f) continue;
-        bp_composite_pixel(dst, py * dst->w + px, fminf((float)s[0] * inv, 1.0f), fminf((float)s[1] * inv, 1.0f),
-                           fminf((float)s[2] * inv, 1.0f), sa, bm);
-    }
-#endif
     return true;
 }
 BP_X86_VERSION(bool, q1_tex_fila, (bp_surface *dst, const bp_surface *src, bp_mat m, const float *smask_lum, float alpha,

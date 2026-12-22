@@ -761,7 +761,7 @@ void bp_composite_pixel(bp_surface *surf, int idx, float sr, float sg, float sb,
     dst[3] = tmp[3];
 }
 
-#if defined(KRIPTA_Q1_TEXBIL) && (defined(__aarch64__) || (defined(__x86_64__) && defined(__GNUC__)))
+#if defined(KRIPTA_Q1_TEXBIL)
 #include "kripta_comp4.inc" /* define KRIPTA_COMP4 */
 #endif
 #if defined(KRIPTA_Q1_TEXBIL) && defined(__aarch64__)
