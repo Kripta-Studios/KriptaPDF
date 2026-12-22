@@ -3563,6 +3563,16 @@ static void bp_gs_fuente(bp_doc *doc, bp_arena *arena, bp_gstate *gs, const bp_v
     bp_t3_tf(doc, arena, gs, bp_resolve(doc, arena, f->u.arr.items[0]), resources, depth);
 }
 
+/* Tras pintar (o n): aplica el recorte que pidió W o W*, si lo hay, y vacía el trayecto. */
+static inline __attribute__((always_inline)) void bp_cerrar_trayecto(bp_gstate *gs, bp_path *path, int *pending_clip, const bp_surface *surf,
+                               int num_threads) {
+    if (*pending_clip != 0) {
+        bp_apply_pending_clip(gs, path, *pending_clip, surf->w, surf->h, num_threads);
+        *pending_clip = 0;
+    }
+    bp_path_reset(path);
+}
+
 /* Cold operator handler (kept out-of-line so hot interpreter loop keeps locals in registers) */
 #if defined(__clang__) || defined(__GNUC__)
 __attribute__((noinline))
@@ -3625,67 +3635,39 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
         if (gs->fill_alpha > 1e-7f || gs->fill_cs == BP_CS_PATTERN) {
             bp_paint_fill(doc, arena, rc, fc, resources, gs, path, true, base_ctm, surf, num_threads, depth);
         }
-        if (*pending_clip_io != 0) {
-            bp_apply_pending_clip(gs, path, *pending_clip_io, surf->w, surf->h, num_threads);
-            *pending_clip_io = 0;
-        }
-        bp_path_reset(path);
+        bp_cerrar_trayecto(gs, path, pending_clip_io, surf, num_threads);
         break;
     case BP_OP1('s'):
         bp_path_close(path);
         if (gs->stroke_alpha > 1e-7f) {
             bp_paint_stroke(doc, arena, fc, resources, gs, path, surf, num_threads, depth);
         }
-        if (*pending_clip_io != 0) {
-            bp_apply_pending_clip(gs, path, *pending_clip_io, surf->w, surf->h, num_threads);
-            *pending_clip_io = 0;
-        }
-        bp_path_reset(path);
+        bp_cerrar_trayecto(gs, path, pending_clip_io, surf, num_threads);
         break;
     case BP_OP1('B'):
         bp_paint_fill(doc, arena, rc, fc, resources, gs, path, false, base_ctm, surf, num_threads, depth);
         bp_paint_stroke(doc, arena, fc, resources, gs, path, surf, num_threads, depth);
-        if (*pending_clip_io != 0) {
-            bp_apply_pending_clip(gs, path, *pending_clip_io, surf->w, surf->h, num_threads);
-            *pending_clip_io = 0;
-        }
-        bp_path_reset(path);
+        bp_cerrar_trayecto(gs, path, pending_clip_io, surf, num_threads);
         break;
     case BP_OP2('B', '*'):
         bp_paint_fill(doc, arena, rc, fc, resources, gs, path, true, base_ctm, surf, num_threads, depth);
         bp_paint_stroke(doc, arena, fc, resources, gs, path, surf, num_threads, depth);
-        if (*pending_clip_io != 0) {
-            bp_apply_pending_clip(gs, path, *pending_clip_io, surf->w, surf->h, num_threads);
-            *pending_clip_io = 0;
-        }
-        bp_path_reset(path);
+        bp_cerrar_trayecto(gs, path, pending_clip_io, surf, num_threads);
         break;
     case BP_OP1('b'):
         bp_path_close(path);
         bp_paint_fill(doc, arena, rc, fc, resources, gs, path, false, base_ctm, surf, num_threads, depth);
         bp_paint_stroke(doc, arena, fc, resources, gs, path, surf, num_threads, depth);
-        if (*pending_clip_io != 0) {
-            bp_apply_pending_clip(gs, path, *pending_clip_io, surf->w, surf->h, num_threads);
-            *pending_clip_io = 0;
-        }
-        bp_path_reset(path);
+        bp_cerrar_trayecto(gs, path, pending_clip_io, surf, num_threads);
         break;
     case BP_OP2('b', '*'):
         bp_path_close(path);
         bp_paint_fill(doc, arena, rc, fc, resources, gs, path, true, base_ctm, surf, num_threads, depth);
         bp_paint_stroke(doc, arena, fc, resources, gs, path, surf, num_threads, depth);
-        if (*pending_clip_io != 0) {
-            bp_apply_pending_clip(gs, path, *pending_clip_io, surf->w, surf->h, num_threads);
-            *pending_clip_io = 0;
-        }
-        bp_path_reset(path);
+        bp_cerrar_trayecto(gs, path, pending_clip_io, surf, num_threads);
         break;
     case BP_OP1('n'):
-        if (*pending_clip_io != 0) {
-            bp_apply_pending_clip(gs, path, *pending_clip_io, surf->w, surf->h, num_threads);
-            *pending_clip_io = 0;
-        }
-        bp_path_reset(path);
+        bp_cerrar_trayecto(gs, path, pending_clip_io, surf, num_threads);
         break;
     case BP_OP1('W'):
         *pending_clip_io = 1;
