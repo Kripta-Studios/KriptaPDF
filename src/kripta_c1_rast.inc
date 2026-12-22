@@ -700,7 +700,7 @@ static inline c1_v4 c1_v4_sel(c1_m4 m, c1_v4 a, c1_v4 b) {
 }
 /* Mínimo y máximo de dos valores y de las cuatro subfilas (sin NaN). En x86, donde NaN cuenta, fmin y fmax son
  * llamadas a libm: minss(x, y) es x < y ? x : y, lo que devuelve la fminf de glibc sin NaN (y lo mismo las demás),
- * así que el resultado es el de antes bit a bit. */
+ * así que el resultado es el de antes bit a bit. Las máscaras valen 0 o ~0 en cada subfila. */
 #if defined(__SSE2__)
 #include <emmintrin.h>
 static inline float c1_minf(float x, float y) {
@@ -727,6 +727,12 @@ static inline c1_d2 c1_d2_raiz(c1_d2 v) { return (c1_d2)_mm_sqrt_pd(_mm_max_pd((
 static inline c1_v4 c1_v4_de_d2(c1_d2 a, c1_d2 b) {
     return (c1_v4)_mm_movelh_ps(_mm_cvtpd_ps((__m128d)a), _mm_cvtpd_ps((__m128d)b));
 }
+static inline bool c1_m4_alguno(c1_m4 m) { return _mm_movemask_ps((__m128)m) != 0; }
+static inline bool c1_m4_todos(c1_m4 m) { return _mm_movemask_ps((__m128)m) == 15; }
+/* v + dif * k */
+static inline c1_v4 c1_v4_sumar(c1_v4 v, c1_v4 dif, float k) {
+    return (c1_v4){BP_SUMAF(v[0], dif[0], k), BP_SUMAF(v[1], dif[1], k), BP_SUMAF(v[2], dif[2], k), v[3]};
+}
 #else
 static inline float c1_minf(float x, float y) { return fminf(x, y); }
 static inline float c1_maxf(float x, float y) { return fmaxf(x, y); }
@@ -736,28 +742,19 @@ static inline c1_d2 c1_d2_raiz(c1_d2 v) { return (c1_d2){sqrt(fmax(v[0], 0.0)), 
 static inline c1_v4 c1_v4_de_d2(c1_d2 a, c1_d2 b) {
     return (c1_v4){(float)a[0], (float)a[1], (float)b[0], (float)b[1]};
 }
-static inline float c1_v4_min(c1_v4 v) {
-    return fminf(fminf(v[0], v[1]), fminf(v[2], v[3]));
-}
-static inline float c1_v4_max(c1_v4 v) {
-    return fmaxf(fmaxf(v[0], v[1]), fmaxf(v[2], v[3]));
-}
-#endif
-static inline bool c1_m4_alguno(c1_m4 m) {
-    return (m[0] | m[1] | m[2] | m[3]) != 0;
-}
-static inline bool c1_m4_todos(c1_m4 m) {
-    return (m[0] & m[1] & m[2] & m[3]) != 0;
-}
-
-/* v + dif * k */
-static inline c1_v4 c1_v4_sumar(c1_v4 v, c1_v4 dif, float k) {
-#if defined(__x86_64__)
-    return (c1_v4){BP_SUMAF(v[0], dif[0], k), BP_SUMAF(v[1], dif[1], k), BP_SUMAF(v[2], dif[2], k), v[3]};
+static inline c1_v4 c1_v4_sumar(c1_v4 v, c1_v4 dif, float k) { return v + dif * k; }
+#if defined(__aarch64__)
+static inline float c1_v4_min(c1_v4 v) { return vminnmvq_f32((float32x4_t)v); }
+static inline float c1_v4_max(c1_v4 v) { return vmaxnmvq_f32((float32x4_t)v); }
+static inline bool c1_m4_alguno(c1_m4 m) { return vmaxvq_u32((uint32x4_t)m) != 0; }
+static inline bool c1_m4_todos(c1_m4 m) { return vminvq_u32((uint32x4_t)m) != 0; }
 #else
-    return v + dif * k;
+static inline float c1_v4_min(c1_v4 v) { return fminf(fminf(v[0], v[1]), fminf(v[2], v[3])); }
+static inline float c1_v4_max(c1_v4 v) { return fmaxf(fmaxf(v[0], v[1]), fmaxf(v[2], v[3])); }
+static inline bool c1_m4_alguno(c1_m4 m) { return (m[0] | m[1] | m[2] | m[3]) != 0; }
+static inline bool c1_m4_todos(c1_m4 m) { return (m[0] & m[1] & m[2] & m[3]) != 0; }
 #endif
-}
+#endif
 
 /* Diferencia rgb - m (alfa 0) para c1_depositar. */
 static inline c1_v4 c1_dif(const float *rgb, const float *m) {
