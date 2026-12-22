@@ -10,7 +10,7 @@
  * AO_TUB cambia solo el transporte:
  *   - la tubería continua de G60 (kripta_g60_flujo.inc: zonas repartidas sin barreras, cosedor en
  *     serie, entrega en paralelo) descomprime el segmento con su propio hilo conductor;
- *   - lo decodificado se copia en trozos FIJOS de AO_TROZO bytes del flujo (j * AO_TROZO), en un
+ *   - lo decodificado se escribe en trozos FIJOS de AO_TROZO bytes del flujo (j * AO_TROZO), en un
  *     anillo de AO_VENT ranuras; el hilo que completa un trozo lo tokeniza con bp_pbin_on_chunk
  *     (la misma función de K5, ranura = j % AO_VENT);
  *   - el coordinador (este hilo, con los ganchos de A70) reproduce los trozos en orden con el
@@ -137,33 +137,43 @@ static int ao_tokenizar(ao_tub *t, uint64_t j, size_t n) {
     return e;
 }
 
-/* Productor (cualquier hilo de G60): partes cosidas, en orden dentro de cada parte. */
-static int ao_mapa8(void *vc, int hilo, uint64_t pos, const uint8_t *p, size_t n) {
+/* Productores (cualquier hilo de G60): partes cosidas, en orden dentro de cada parte. Sitio en su trozo para los bytes desde
+ * pos, hasta el final del trozo; espera a que entre en la ventana. NULL si el coordinador abandona. */
+static uint8_t *ao_hueco(void *vc, uint64_t pos, size_t *n) {
     ao_tub *t = (ao_tub *)vc;
-    (void)hilo;
-    while (n > 0) {
-        uint64_t j = pos / t->T;
-        size_t off = (size_t)(pos % t->T);
-        size_t m = t->T - off;
-        if (m > n) m = n;
-        if (j >= atomic_load_explicit(&t->sig, memory_order_acquire) + t->W) {
-            pthread_mutex_lock(&t->m);
-            while (!t->parar && j >= atomic_load_explicit(&t->sig, memory_order_acquire) + t->W) {
-                t->prod_esperan++;
-                pthread_cond_wait(&t->cv, &t->m);
-                t->prod_esperan--;
-            }
-            int sal = t->parar;
-            pthread_mutex_unlock(&t->m);
-            if (sal) return -1;
+    const uint64_t j = pos / t->T;
+    const size_t off = (size_t)(pos % t->T);
+    if (*n > t->T - off) *n = t->T - off;
+    if (j >= atomic_load_explicit(&t->sig, memory_order_acquire) + t->W) {
+        pthread_mutex_lock(&t->m);
+        while (!t->parar && j >= atomic_load_explicit(&t->sig, memory_order_acquire) + t->W) {
+            t->prod_esperan++;
+            pthread_cond_wait(&t->cv, &t->m);
+            t->prod_esperan--;
         }
-        unsigned r = (unsigned)(j % t->W);
-        memcpy(t->buf[r] + off, p, m);
-        size_t antes = atomic_fetch_add_explicit(&t->lleno[r], m, memory_order_acq_rel);
-        if (antes + m == t->T && ao_tokenizar(t, j, t->T)) return -1;
-        pos += m;
-        p += m;
-        n -= m;
+        int sal = t->parar;
+        pthread_mutex_unlock(&t->m);
+        if (sal) return NULL;
+    }
+    return t->buf[j % t->W] + off;
+}
+
+/* Los n bytes desde pos, de un solo trozo, ya están en su sitio; quien lo completa lo tokeniza. */
+static int ao_puesto(void *vc, uint64_t pos, size_t n) {
+    ao_tub *t = (ao_tub *)vc;
+    const uint64_t j = pos / t->T;
+    size_t antes = atomic_fetch_add_explicit(&t->lleno[j % t->W], n, memory_order_acq_rel);
+    return antes + n == t->T && ao_tokenizar(t, j, t->T) ? -1 : 0;
+}
+
+static int ao_mapa8(void *vc, int hilo, uint64_t pos, const uint8_t *p, size_t n) {
+    (void)hilo;
+    for (size_t m; n > 0; pos += m, p += m, n -= m) {
+        m = n;
+        uint8_t *d = ao_hueco(vc, pos, &m);
+        if (!d) return -1;
+        memcpy(d, p, m);
+        if (ao_puesto(vc, pos, m)) return -1;
     }
     return 0;
 }
@@ -279,6 +289,8 @@ static int ao_tub_segmento(bp_k5_ctx *k, bp_doc *doc, const bp_cr_seg *sg, int n
     t->cfg.parar = 0;
     t->cfg.mapa8 = ao_mapa8;
     t->cfg.mapa16 = NULL;
+    t->cfg.hueco = ao_hueco;
+    t->cfg.puesto = ao_puesto;
     t->cfg.fin_parte = NULL;
     t->cfg.ctx = t;
 

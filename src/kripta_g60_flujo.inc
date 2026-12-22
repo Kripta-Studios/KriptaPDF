@@ -38,7 +38,8 @@
  *        no se ha llamado a ningún callback.
  *   mapa8 / mapa16 se llaman en paralelo, sin orden, desde cualquier hilo (hilo = 0..hilos-1)
  *   con partes consecutivas del flujo decodificado: (pos, datos, n). Los datos solo valen
- *   durante la llamada. Con mapa16 != NULL la parte de 16 bits llega sin resolver junto con la
+ *   durante la llamada. Con hueco, lo que hay que resolver se escribe directamente donde diga: hueco(pos, &n) da sitio
+ *   para los n bytes desde pos (puede bajar n; NULL para abandonar) y puesto(pos, n) avisa de que ya están. Con mapa16 != NULL la parte de 16 bits llega sin resolver junto con la
  *   tabla de 65536 entradas (0..255 identidad, 32768+k la ventana real); si no, resuelta. */
 #ifndef BP_G60_FLUJO_INC
 #define BP_G60_FLUJO_INC
@@ -762,6 +763,8 @@ typedef struct g60_cfg {
     uint64_t parar;        /* parar al coser este número de bytes (0: todo el flujo) */
     int (*mapa8)(void *ctx, int hilo, uint64_t pos, const uint8_t *p, size_t n);
     int (*mapa16)(void *ctx, int hilo, uint64_t pos, const uint16_t *s, size_t n, const uint8_t *tabla);
+    uint8_t *(*hueco)(void *ctx, uint64_t pos, size_t *n); /* opcional, con puesto */
+    int (*puesto)(void *ctx, uint64_t pos, size_t n);
     void (*fin_parte)(void *ctx, int hilo); /* opcional: tras cada parte, en el mismo hilo */
     void *ctx;
 } g60_cfg;
@@ -1226,11 +1229,18 @@ static int g60_mapear_parte(g60_tub *t, g60_ranura *r, int hilo) {
         } else {
             /* Los últimos G60_VENT símbolos de 16 bits ya están en b8[0, VENT) si hubo cambio. */
             size_t hasta = r->cambio ? n16 - G60_VENT : n16;
-            uint8_t *pz = t->pieza[hilo];
-            for (size_t k = 0; k < hasta; k += G60_PIEZA) {
-                size_t m = hasta - k < G60_PIEZA ? hasta - k : G60_PIEZA;
-                g63_resolver(r->b16 + G60_VENT + k, r->tabla, pz, m);
-                if (cfg->mapa8(cfg->ctx, hilo, r->pos + k, pz, m)) return -1;
+            for (size_t k = 0, m; k < hasta; k += m) {
+                m = hasta - k;
+                if (cfg->hueco) {
+                    uint8_t *d = cfg->hueco(cfg->ctx, r->pos + k, &m);
+                    if (!d) return -1;
+                    g63_resolver(r->b16 + G60_VENT + k, r->tabla, d, m);
+                    if (cfg->puesto(cfg->ctx, r->pos + k, m)) return -1;
+                    continue;
+                }
+                if (m > G60_PIEZA) m = G60_PIEZA;
+                g63_resolver(r->b16 + G60_VENT + k, r->tabla, t->pieza[hilo], m);
+                if (cfg->mapa8(cfg->ctx, hilo, r->pos + k, t->pieza[hilo], m)) return -1;
             }
             if (r->cambio && cfg->mapa8(cfg->ctx, hilo, r->pos + hasta, r->b8, G60_VENT + r->n8)) return -1;
             return 0;
