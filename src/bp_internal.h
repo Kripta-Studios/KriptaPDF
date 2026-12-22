@@ -427,6 +427,8 @@ typedef struct bp_surface {
     float *rgba;               /* Straight RGBA float [0..1], 4 floats per pixel (or premultiplied during group compositing) */
     bool premul;
     uint8_t *rgba8_direct;     /* Optional direct-to-RGBA8888 output (zero float surface for giant images on tiny RAM) */
+    bool piramide;             /* textura u8: rgba8_direct lleva detrás su pirámide de reducción (bp_tex_piramide) */
+    float muestras;            /* muestras por píxel de la página en cada eje (0 equivale a 1) */
 } bp_surface;
 
 /* Tramo de la fila y de la caja [x0, y0, x1, y1) en un vector de n píxeles de ancho w: la fila de la caja ampliada a
@@ -446,12 +448,19 @@ static inline void bp_caja_tramo(size_t n, int w, const int caja[4], int y, size
     *b = hi < n ? hi : n;
 }
 
+/* Texturas u8 premultiplicadas con pirámide de reducción: el nivel l + 1 mide ceil(w_l / 2) × ceil(h_l / 2) y
+ * cada texel es la media de los 2 × 2 del nivel l que cubre (los de fuera de la textura, transparentes). */
+size_t bp_tex_bytes(int w, int h, bool piramide);
+void bp_tex_piramide(uint8_t *tex, int w, int h);
+
 /* Form XObject render cache entry */
 typedef struct bp_form_cache_entry {
     int obj_num;
     int w, h;
+    float muestras;            /* las de la superficie del formulario (parte de la clave: lo que ven sus hijos) */
+    bool piramide;             /* rgba lleva detrás su pirámide (bp_tex_piramide) */
     double bbox[4];
-    uint8_t *rgba;             /* Premultiplied RGBA8 [0..255] (4x smaller than float32) */
+    uint8_t *rgba;             /* Premultiplied RGBA8 [0..255] (4x smaller than float32), con su pirámide */
     bool has_alpha;
 } bp_form_cache_entry;
 

@@ -97,7 +97,7 @@ static bool bp_ld_capturar_grupo(bp_fj_rec *R, bp_doc *doc, bp_arena *arena, con
         free(c);
         return false;
     }
-    c->superficie_hijo = (bp_surface){tw, th, rgba, false, NULL};
+    c->superficie_hijo = (bp_surface){tw, th, rgba, false, NULL, false, padre->surf->muestras};
     c->surf = &c->superficie_hijo;
     c->num_threads = num_threads;
     c->pendiente = true;
@@ -162,7 +162,7 @@ static bool bp_ld_meter_formulario(bp_bg1_lienzo *ld, bp_doc *doc, bp_arena *are
     bp_bg1_ld = NULL;
     __atomic_add_fetch(&bp_fj_activos, 1, __ATOMIC_RELAXED);
     __atomic_add_fetch(&doc->form_cache_pins, 1, __ATOMIC_RELAXED); /* nada se expulsa mientras se graba */
-    bp_surface fs = {ld->surf->w, ld->surf->h, bp_fj_nada, false, NULL};
+    bp_surface fs = {ld->surf->w, ld->surf->h, bp_fj_nada, false, NULL, false, ld->surf->muestras};
     bp_render_form_xobject(doc, arena, xobj, resources, gs->ctm, NULL, NULL, gs->fill_alpha, gs->bm,
                            &fs, num_threads, depth);
     __atomic_sub_fetch(&bp_fj_activos, 1, __ATOMIC_RELAXED);

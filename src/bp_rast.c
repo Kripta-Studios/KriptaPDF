@@ -892,7 +892,7 @@ void bp_composite_surface_caja(bp_surface *dst, const bp_surface *src, const int
     /* src visto desde (x0, y0) con su mismo paso de fila: el trabajador lee src->w como paso. */
     size_t ini = (size_t)y0 * (size_t)src->w + (size_t)x0;
     bp_surface vista = {src->w, y1 - y0, src->rgba ? src->rgba + ini * 4u : NULL, src->premul,
-                        src->rgba ? NULL : src->rgba8_direct + ini * 4u};
+                        src->rgba ? NULL : src->rgba8_direct + ini * 4u, false, 0.0f};
     comp_surf_lanzar(dst, &vista, x0, y0, x1 - x0, y1 - y0, smask_lum, group_alpha, bm, num_threads);
 }
 
@@ -948,21 +948,97 @@ static inline void fetch_premul_tap(const bp_surface *src, int x, int y, float o
 #include "kripta_q1_tex.inc"
 #endif
 
-static inline void comp_affine_row_spec(bp_surface *dst, const bp_surface *src,
-                                        bp_mat m, const float *smask_lum,
-                                        float alpha, bp_blend_mode bm,
-                                        int py, int x0, int x1,
-                                        bool src_premul, bool dst_premul, bool has_smask) {
-    int sw = src->w, sh = src->h, dw = dst->w;
-    const float *src_rgba = src->rgba;
-    const uint8_t *src_u8 = (!src_rgba) ? src->rgba8_direct : NULL;
-    float *dst_rgba = dst->rgba;
-    const float inv255 = 1.0f / 255.0f;
+/* ---- Texturas que llegan reducidas ----
+ * Si a un píxel del destino le corresponde más de un texel, una sola muestra bilineal pierde lo que cae entre una
+ * muestra y la siguiente. Entonces el píxel promedia nx × ny muestras bilineales repartidas por su huella, leídas
+ * en la textura o, si la huella pasa de 4 texels y la textura la lleva, en un nivel de su pirámide. */
 
+size_t bp_tex_bytes(int w, int h, bool piramide) {
+    if (!piramide) return (size_t)w * (size_t)h * 4u;
+    size_t n = 0;
+    for (;;) {
+        n += (size_t)w * (size_t)h * 4u;
+        if (w <= 1 && h <= 1) return n;
+        w = (w + 1) / 2;
+        h = (h + 1) / 2;
+    }
+}
+
+void bp_tex_piramide(uint8_t *tex, int w, int h) {
+    const uint8_t *s = tex;
+    while (w > 1 || h > 1) {
+        int w2 = (w + 1) / 2, h2 = (h + 1) / 2;
+        uint8_t *d = tex + (s - tex) + (size_t)w * (size_t)h * 4u;
+        for (int y = 0; y < h2; y++) {
+            const uint8_t *f0 = s + (size_t)(2 * y) * (size_t)w * 4u;
+            const uint8_t *f1 = (2 * y + 1 < h) ? f0 + (size_t)w * 4u : NULL;
+            uint8_t *o = d + (size_t)y * (size_t)w2 * 4u;
+            for (int x = 0; x < w2; x++) {
+                bool dos = 2 * x + 1 < w;
+                for (int c = 0; c < 4; c++) {
+                    unsigned t = f0[8 * x + c] + (dos ? f0[8 * x + 4 + c] : 0u);
+                    if (f1) t += f1[8 * x + c] + (dos ? f1[8 * x + 4 + c] : 0u);
+                    o[4 * x + c] = (uint8_t)((t + 2u) >> 2);
+                }
+            }
+        }
+        s = d;
+        w = w2;
+        h = h2;
+    }
+}
+
+typedef struct bp_reduccion {
+    int nivel, nx, ny;
+} bp_reduccion;
+
+/* Muestras por eje para una huella de r texels: n muestras bilineales separadas r / n dan un filtro de varianza
+ * (r / n)² (n² − 1) / 12 + 1 / 6; la caja exacta del píxel sobre texels de lado 1, (r² + 1) / 12. La n que más se
+ * acerca (1 hasta r = 1,26). */
+static int bp_tex_muestras(double r) {
+    int mejor = 1;
+    double err = 1e300;
+    for (int n = 1; n <= 4; n++) {
+        double q = r / n;
+        double e = fabs(q * q * (double)(n * n - 1) / 12.0 + 1.0 / 6.0 - (r * r + 1.0) / 12.0);
+        if (e < err) {
+            err = e;
+            mejor = n;
+        }
+    }
+    return mejor;
+}
+
+/* Con m de destino a textura: el lado de la huella de un píxel en cada eje del destino es |m·(1,0)| y |m·(0,1)|.
+ * Cada nivel de la pirámide promedia 2 × 2 texels y su bilineal ensancha el filtro un texel del nivel: solo se sube
+ * de nivel mientras la huella mide 4 texels o más, y queda entre 2 y 4 (de 2 a 4 muestras por eje). Solo dentro de
+ * una textura sobremuestreada (dst->muestras > 1): sobre la página, la muestra única de siempre, que no suma otro
+ * filtro al de la textura. */
+static bp_reduccion bp_tex_reduccion(const bp_surface *dst, const bp_surface *src, bp_mat m) {
+    bp_reduccion q = {0, 1, 1};
+    double rx = hypot(m.a, m.b), ry = hypot(m.c, m.d);
+    if (!(dst->muestras > 1.0f)) return q;
+    if (!(rx > 1.0 || ry > 1.0) || !(rx < 1e9 && ry < 1e9)) return q;
+    if (src->piramide && !src->rgba && src->rgba8_direct && src->premul) {
+        int w = src->w, h = src->h;
+        while ((w > 1 || h > 1) && fmax(rx, ry) >= 4.0) {
+            w = (w + 1) / 2;
+            h = (h + 1) / 2;
+            rx *= 0.5;
+            ry *= 0.5;
+            q.nivel++;
+        }
+    }
+    q.nx = bp_tex_muestras(rx);
+    q.ny = bp_tex_muestras(ry);
+    return q;
+}
+
+/* Columnas [rx0, rx1) de la fila py cuyos centros caen cerca de la textura (con un píxel de margen). false: ninguna. */
+static inline bool comp_affine_rango(bp_mat m, int sw, int sh, int py, int x0, int x1, int *rx0_out, int *rx1_out) {
     double cy = (double)py + 0.5;
     double sx_row = m.c * cy + m.e;
     double sy_row = m.d * cy + m.f;
-
     int rx0 = x0, rx1 = x1;
     if (fabs(m.a) > 1e-12) {
         double xa = (-sx_row) / m.a - 0.5;
@@ -980,7 +1056,174 @@ static inline void comp_affine_row_spec(bp_surface *dst, const bp_surface *src,
         if (r0 > rx0) rx0 = r0;
         if (r1 < rx1) rx1 = r1;
     }
-    if (rx0 >= rx1) return;
+    *rx0_out = rx0;
+    *rx1_out = rx1;
+    return rx0 < rx1;
+}
+
+static inline int bp_tex_lim(int v, int n) { return v < 0 ? 0 : (v >= n ? n - 1 : v); }
+
+/* Una muestra bilineal premultiplicada en (u, v), en texels del nivel (lw × lh) que empieza en t8 (u8) o de la
+ * superficie float (nivel 0); los vecinos de fuera se recortan al borde, como en la muestra única. */
+static inline void bp_tex_bilineal(const bp_surface *src, const uint8_t *t8, int lw, int lh, double u, double v,
+                                   float acc[4]) {
+    double fx = u - 0.5, fy = v - 0.5;
+    int ix = (int)floor(fx), iy = (int)floor(fy);
+    float tx = (float)(fx - (double)ix), ty = (float)(fy - (double)iy);
+    int x0 = bp_tex_lim(ix, lw), x1 = bp_tex_lim(ix + 1, lw);
+    int y0 = bp_tex_lim(iy, lh), y1 = bp_tex_lim(iy + 1, lh);
+    float w00 = (1.0f - tx) * (1.0f - ty), w10 = tx * (1.0f - ty), w01 = (1.0f - tx) * ty, w11 = tx * ty;
+    if (t8) {
+        const uint8_t *a = t8 + ((size_t)y0 * (size_t)lw + (size_t)x0) * 4u;
+        const uint8_t *b = t8 + ((size_t)y0 * (size_t)lw + (size_t)x1) * 4u;
+        const uint8_t *c = t8 + ((size_t)y1 * (size_t)lw + (size_t)x0) * 4u;
+        const uint8_t *d = t8 + ((size_t)y1 * (size_t)lw + (size_t)x1) * 4u;
+        const float k = 1.0f / 255.0f;
+        for (int i = 0; i < 4; i++) {
+            acc[i] += ((float)a[i] * w00 + (float)b[i] * w10 + (float)c[i] * w01 + (float)d[i] * w11) * k;
+        }
+        return;
+    }
+    float p00[4], p10[4], p01[4], p11[4];
+    fetch_premul_tap(src, x0, y0, p00);
+    fetch_premul_tap(src, x1, y0, p10);
+    fetch_premul_tap(src, x0, y1, p01);
+    fetch_premul_tap(src, x1, y1, p11);
+    for (int i = 0; i < 4; i++) acc[i] += p00[i] * w00 + p10[i] * w10 + p01[i] * w01 + p11[i] * w11;
+}
+
+/* La fila py del compuesto afín con la reducción q: cada píxel, la media de sus nx × ny muestras (las que caen
+ * fuera de la textura cuentan como transparentes) y la misma composición que la muestra única. Las texturas u8
+ * premultiplicadas van en coma fija 16.16 con pesos de 8 bits, como Q1_TEXBIL: cada muestra avanza sumando el
+ * paso del píxel. */
+static void comp_affine_fila_reducida(bp_surface *dst, const bp_surface *src, bp_mat m, const float *smask_lum,
+                                      float alpha, bp_blend_mode bm, int py, int x0, int x1, bp_reduccion q) {
+    int rx0, rx1;
+    if (!comp_affine_rango(m, src->w, src->h, py, x0, x1, &rx0, &rx1)) return;
+    const uint8_t *t8 = (!src->rgba && src->premul) ? src->rgba8_direct : NULL;
+    int lw = src->w, lh = src->h;
+    for (int l = 0; l < q.nivel; l++) {
+        t8 += (size_t)lw * (size_t)lh * 4u;
+        lw = (lw + 1) / 2;
+        lh = (lh + 1) / 2;
+    }
+    const double esc = ldexp(1.0, -q.nivel);
+    const int nt = q.nx * q.ny;
+    const size_t row_di = (size_t)py * (size_t)dst->w;
+    double tx0[16], ty0[16];
+    for (int j = 0, k = 0; j < q.ny; j++) {
+        for (int i = 0; i < q.nx; i++, k++) {
+            double cx = (double)rx0 + ((double)i + 0.5) / (double)q.nx;
+            double cy = (double)py + ((double)j + 0.5) / (double)q.ny;
+            tx0[k] = (m.a * cx + m.c * cy + m.e) * esc;
+            ty0[k] = (m.b * cx + m.d * cy + m.f) * esc;
+        }
+    }
+    const double fu = 65536.0;
+    bool fija = t8 && lw <= (1 << 15) && lh <= (1 << 15) && fabs(m.a * esc) < 65536.0 && fabs(m.b * esc) < 65536.0;
+    for (int k = 0; k < nt && fija; k++) fija = fabs(tx0[k]) < 4.0e10 && fabs(ty0[k]) < 4.0e10;
+    if (fija) {
+        int64_t u[16], v[16];
+        for (int k = 0; k < nt; k++) {
+            u[k] = llrint(tx0[k] * fu);
+            v[k] = llrint(ty0[k] * fu);
+        }
+        const int64_t du = llrint(m.a * esc * fu), dv = llrint(m.b * esc * fu);
+        const int64_t uw = llrint((double)src->w * esc * fu), vh = llrint((double)src->h * esc * fu);
+        const float norma = 1.0f / ((float)nt * 255.0f * 65536.0f);
+        for (int px = rx0; px < rx1; px++) {
+            uint32_t ar = 0, ag = 0, ab = 0, aa = 0;
+            for (int k = 0; k < nt; k++) {
+                const int64_t uk = u[k], vk = v[k];
+                u[k] += du;
+                v[k] += dv;
+                if (uk < 0 || uk >= uw || vk < 0 || vk >= vh) continue;
+                const int64_t fx = uk - 32768, fy = vk - 32768;
+                const int ix = (int)(fx >> 16), iy = (int)(fy >> 16);
+                const uint32_t tx = (uint32_t)(fx >> 8) & 255u, ty = (uint32_t)(fy >> 8) & 255u;
+                const uint32_t w00 = (256u - tx) * (256u - ty), w10 = tx * (256u - ty);
+                const uint32_t w01 = (256u - tx) * ty, w11 = tx * ty;
+                const uint8_t *a, *b, *c, *d;
+                if (ix >= 0 && ix + 1 < lw && iy >= 0 && iy + 1 < lh) {
+                    a = t8 + ((size_t)iy * (size_t)lw + (size_t)ix) * 4u;
+                    b = a + 4;
+                    c = a + (size_t)lw * 4u;
+                    d = c + 4;
+                } else {
+                    const int xa = bp_tex_lim(ix, lw), xb = bp_tex_lim(ix + 1, lw);
+                    const int ya = bp_tex_lim(iy, lh), yb = bp_tex_lim(iy + 1, lh);
+                    a = t8 + ((size_t)ya * (size_t)lw + (size_t)xa) * 4u;
+                    b = t8 + ((size_t)ya * (size_t)lw + (size_t)xb) * 4u;
+                    c = t8 + ((size_t)yb * (size_t)lw + (size_t)xa) * 4u;
+                    d = t8 + ((size_t)yb * (size_t)lw + (size_t)xb) * 4u;
+                }
+                aa += a[3] * w00 + b[3] * w10 + c[3] * w01 + d[3] * w11;
+                ar += a[0] * w00 + b[0] * w10 + c[0] * w01 + d[0] * w11;
+                ag += a[1] * w00 + b[1] * w10 + c[1] * w01 + d[1] * w11;
+                ab += a[2] * w00 + b[2] * w10 + c[2] * w01 + d[2] * w11;
+            }
+            if (aa == 0) continue;
+            const float inv = 1.0f / (float)aa;
+            const float sr = bp_clampf((float)ar * inv, 0.0f, 1.0f);
+            const float sg = bp_clampf((float)ag * inv, 0.0f, 1.0f);
+            const float sb = bp_clampf((float)ab * inv, 0.0f, 1.0f);
+            const size_t di = row_di + (size_t)px;
+            float sa = bp_clampf((float)aa * norma, 0.0f, 1.0f) * alpha;
+            if (smask_lum) sa *= bp_clampf(smask_lum[di], 0.0f, 1.0f);
+            if (sa <= 1e-7f) continue;
+            if (!dst->premul) {
+                composite_straight_px(&dst->rgba[di * 4], sr, sg, sb, sa, bm);
+            } else {
+                bp_composite_pixel(dst, (int)di, sr, sg, sb, sa, bm);
+            }
+        }
+        return;
+    }
+    const double sw = (double)src->w * esc, sh = (double)src->h * esc;
+    const double du = m.a * esc, dv = m.b * esc;
+    const float peso = 1.0f / (float)nt;
+    for (int px = rx0; px < rx1; px++) {
+        float acc[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+        const double paso = (double)(px - rx0);
+        for (int k = 0; k < nt; k++) {
+            double u = tx0[k] + du * paso, v = ty0[k] + dv * paso;
+            if (!(u >= 0.0 && u < sw && v >= 0.0 && v < sh)) continue;
+            bp_tex_bilineal(src, t8, lw, lh, u, v, acc);
+        }
+        float pa = acc[3] * peso;
+        if (pa <= 1e-7f) continue;
+        float inv_a = 1.0f / acc[3];
+        float sr = bp_clampf(acc[0] * inv_a, 0.0f, 1.0f);
+        float sg = bp_clampf(acc[1] * inv_a, 0.0f, 1.0f);
+        float sb = bp_clampf(acc[2] * inv_a, 0.0f, 1.0f);
+        size_t di = row_di + (size_t)px;
+        float sa = bp_clampf(pa, 0.0f, 1.0f) * alpha;
+        if (smask_lum) sa *= bp_clampf(smask_lum[di], 0.0f, 1.0f);
+        if (sa <= 1e-7f) continue;
+        if (!dst->premul) {
+            composite_straight_px(&dst->rgba[di * 4], sr, sg, sb, sa, bm);
+        } else {
+            bp_composite_pixel(dst, (int)di, sr, sg, sb, sa, bm);
+        }
+    }
+}
+
+static inline void comp_affine_row_spec(bp_surface *dst, const bp_surface *src,
+                                        bp_mat m, const float *smask_lum,
+                                        float alpha, bp_blend_mode bm,
+                                        int py, int x0, int x1,
+                                        bool src_premul, bool dst_premul, bool has_smask) {
+    int sw = src->w, sh = src->h, dw = dst->w;
+    const float *src_rgba = src->rgba;
+    const uint8_t *src_u8 = (!src_rgba) ? src->rgba8_direct : NULL;
+    float *dst_rgba = dst->rgba;
+    const float inv255 = 1.0f / 255.0f;
+
+    double cy = (double)py + 0.5;
+    double sx_row = m.c * cy + m.e;
+    double sy_row = m.d * cy + m.f;
+    int rx0, rx1;
+    if (!comp_affine_rango(m, sw, sh, py, x0, x1, &rx0, &rx1)) return;
 
 #ifdef KRIPTA_Q1_TEXBIL
     /* Q1_TEXBIL: texturas u8 con coma fija y pesos de 8 bits (kripta_q1_tex.inc). */
@@ -1118,6 +1361,13 @@ static void *comp_affine_worker(void *arg) {
     bool dst_premul = dst->premul;
     bool has_smask = (smask != NULL);
 
+    bp_reduccion q = bp_tex_reduccion(dst, src, m);
+    if (q.nivel > 0 || q.nx > 1 || q.ny > 1) {
+        for (int py = t->y0; py < t->y1; py++) {
+            comp_affine_fila_reducida(dst, src, m, smask, alpha, bm, py, t->x0, t->x1, q);
+        }
+        return NULL;
+    }
     if (!has_smask && !dst_premul) {
         if (src_premul) {
             switch (bm) {

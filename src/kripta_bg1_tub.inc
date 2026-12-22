@@ -383,7 +383,7 @@ static void bp_ld_pintar(bp_bg1_lienzo *ld, bp_surface *ts, int Y0, int Y1, int 
             bp_ld_pintar_grupo(it, ts, Y0, Y1, filas, m, nivel);
             break;
         case BP_LD_SUPERFICIE: {
-            bp_surface src = {it->u.superficie.w, it->u.superficie.h, it->u.superficie.rgba, false, NULL};
+            bp_surface src = {it->u.superficie.w, it->u.superficie.h, it->u.superficie.rgba, false, NULL, false, 0.0f};
             bp_ld_componer_filas(ts, &src, it->u.superficie.dx0, it->u.superficie.dy0, it->a, it->bm, Y0, Y1,
                                  0, it->u.superficie.w);
             break;

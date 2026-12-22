@@ -221,7 +221,9 @@ static bool bp_ko_componer(bp_ko *ko, bp_gstate *gs, bp_func_cache *fc, const bp
         float q = lum ? ko->q * lum[i] : ko->q;
         float k[4] = {0.0f, 0.0f, 0.0f, 0.0f};
         if (ko->fondo) memcpy(k, ko->fondo + i * 4u, sizeof(k));
-        bp_surface kp = {1, 1, k, false, NULL};
+        bp_surface kp = *grupo;
+        kp.w = kp.h = 1;
+        kp.rgba = k;
         bp_composite_pixel(&kp, 0, e[0], e[1], e[2], q, ko->bm);
         float ra = r[3] * (1.0f - fs) + k[3] * fs;
         if (ra > 1e-7f) {
@@ -299,7 +301,10 @@ static bool bp_grupo_pintar(bp_doc *doc, bp_arena *arena, const bp_val *form_stm
     float *alfa_g = no_aislado && knockout ? (float *)calloc(n, sizeof(float)) : NULL;
     float *iso = no_aislado && !knockout ? (float *)calloc(n * 4u, sizeof(float)) : NULL;
     bool hecho = g && (!no_aislado || (fondo && (knockout ? alfa_g != NULL : iso != NULL))) && (!knockout || elem);
-    bp_surface gs_surf = {tw, th, g, false, NULL};
+    bp_surface gs_surf = *surf; /* con sus muestras por píxel */
+    gs_surf.w = tw;
+    gs_surf.h = th;
+    gs_surf.rgba = g;
     if (hecho) {
         if (no_aislado) {
             for (int y = 0; y < th; y++) {
@@ -312,13 +317,14 @@ static bool bp_grupo_pintar(bp_doc *doc, bp_arena *arena, const bp_val *form_stm
         bp_mat sub_ctm = form_ctm;
         sub_ctm.e -= (double)ix0;
         sub_ctm.f -= (double)iy0;
-        bp_ko ko = {doc, arena, {tw, th, elem, false, NULL}, fondo, alfa_g, false, 1.0f, 1.0f, 1.0f, BP_BM_NORMAL,
-                    NULL};
+        bp_ko ko = {doc, arena, gs_surf, fondo, alfa_g, false, 1.0f, 1.0f, 1.0f, BP_BM_NORMAL, NULL};
+        ko.elem.rgba = elem;
         bp_ko_semilla = knockout ? &ko : NULL;
         bp_exec_content_stream(doc, arena, fdata, flen, form_res, sub_ctm, &gs_surf, num_threads, depth + 1);
         bp_ko_semilla = NULL;
         if (iso && !ko.agotado) { /* el mismo contenido aislado: su alfa es el del grupo sin el fondo */
-            bp_surface iso_surf = {tw, th, iso, false, NULL};
+            bp_surface iso_surf = gs_surf;
+            iso_surf.rgba = iso;
             bp_exec_content_stream(doc, arena, fdata, flen, form_res, sub_ctm, &iso_surf, num_threads, depth + 1);
         }
         hecho = !ko.agotado;
