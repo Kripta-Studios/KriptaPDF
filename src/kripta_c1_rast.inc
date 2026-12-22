@@ -1045,10 +1045,10 @@ static void c1_fila_ruta(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int y, const 
     if (toca) c1_desunificar(l, y);
 }
 
-/* bp_rect_batch_add_box_cov de K0 (bp_render.c) limitada a la fila py y a las columnas [xa, xb). */
+/* bp_rect_batch_add_box_cov de K0 (bp_render.c) con peso 1, limitada a la fila py y a las columnas [xa, xb). */
 static inline void c1_rect_fila(uint16_t *cov, int xa, int xb, int w, int h, int py,
-                                float x0, float y0, float x1, float y1, float weight) {
-    if (!(x1 > 0.0f) || !(x0 < (float)w) || !(y1 > 0.0f) || !(y0 < (float)h) || !(weight > 0.0f)) return;
+                                float x0, float y0, float x1, float y1) {
+    if (!(x1 > 0.0f) || !(x0 < (float)w) || !(y1 > 0.0f) || !(y0 < (float)h)) return;
     if (x0 < 0.0f) x0 = 0.0f;
     if (x1 > (float)w) x1 = (float)w;
     if (y0 < 0.0f) y0 = 0.0f;
@@ -1065,7 +1065,7 @@ static inline void c1_rect_fila(uint16_t *cov, int xa, int xb, int w, int h, int
         if (py != iy0 || ix0 < xa || ix0 >= xb) return;
         uint16_t *cell = cov + (ix0 - xa);
         if (*cell < 65535u) {
-            uint32_t add = (uint32_t)((x1 - x0) * (y1 - y0) * weight * 65535.0f + 0.5f);
+            uint32_t add = (uint32_t)((x1 - x0) * (y1 - y0) * 65535.0f + 0.5f);
             uint32_t sum = (uint32_t)*cell + add;
             *cell = sum > 65535u ? 65535u : (uint16_t)sum;
         }
@@ -1076,7 +1076,7 @@ static inline void c1_rect_fila(uint16_t *cov, int xa, int xb, int w, int h, int
     float cy1 = cy0 + 1.0f;
     float oy = (y1 < cy1 ? y1 : cy1) - (y0 > cy0 ? y0 : cy0);
     if (oy <= 0.0f) return;
-    float wy = oy * weight * 65535.0f;
+    float wy = oy * 65535.0f;
     int pa = ix0 > xa ? ix0 : xa;
     int pb = ix1 < xb ? ix1 : xb;
     for (int px = pa; px < pb; px++) {
@@ -1129,7 +1129,7 @@ static void c1_fila_rects(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int y) {
     memset(cov, 0, (size_t)(lx1 - lx0) * sizeof(uint16_t));
     bool alguno = false;
     for (int i = 0; i < o->nrect; i++) {
-        c1_rect_fila(cov, lx0, lx1, l->w, l->h, y, R[i * 4], R[i * 4 + 1], R[i * 4 + 2], R[i * 4 + 3], 1.0f);
+        c1_rect_fila(cov, lx0, lx1, l->w, l->h, y, R[i * 4], R[i * 4 + 1], R[i * 4 + 2], R[i * 4 + 3]);
     }
     for (int px = lx0; px < lx1; px++) {
         if (cov[px - lx0]) { alguno = true; break; }
@@ -1201,10 +1201,10 @@ static void c1_franja_barrido(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int lo, 
         return;
     }
     int *act = t->act;
-    int act_len = 0, next_e = 0;
+    int act_len = 0;
     /* KP2_CEB: se salta (búsqueda binaria) las aristas que acabaron antes de ya; el bucle de abajo las pasaría sin
      * añadirlas. */
-    next_e = kp2_primera(edges, ne, o->kp2_hmax, ya);
+    int next_e = kp2_primera(edges, ne, o->kp2_hmax, ya);
     while (next_e < ne && edges[next_e].ymin < (double)ya) {
         if (bp_edge_ymax(&edges[next_e]) > (double)ya) act[act_len++] = next_e;
         next_e++;
