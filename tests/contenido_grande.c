@@ -2,9 +2,11 @@
 /* Prueba del /Contents grande (Kripta Studios), el que se descomprime y tokeniza por trozos en varios hilos: el
  * dibujo es el mismo con 1, 4 y 8 hilos, en un flujo y en tres. Los flujos son Deflate sin compresión, para pasar del
  * umbral (4 MiB) y saber qué cae en cada corte (un trozo es 1 MiB de contenido): entre Tj y ET, dentro de ET, en un
- * blanco largo entre los dos y entre h y f de un polígono de menos de un píxel. El resto es, en todas sus escrituras:
+ * blanco largo entre los dos, entre h y f de un polígono de menos de un píxel y dentro de un diccionario de
+ * propiedades. El resto es, en todas sus escrituras:
  *  - texto de 0.3 px seguido de ET, que no se dibuja: la mitad izquierda de la página queda blanca;
- *  - cajas escritas con m, l y h, en los dos sentidos, trazadas a rayas o rellenas unas sobre otras.
+ *  - cajas escritas con m, l y h, en los dos sentidos, trazadas a rayas o rellenas unas sobre otras;
+ *  - contenido marcado con diccionarios de propiedades, con delimitadores en cadenas y comentarios.
  * Además, un flujo único cortado a la mitad o con un bloque dañado, que se dibuja hasta el daño y una sola vez (la
  * caja roja translúcida del principio lo dice), y uno con cierres sueltos. Sale con 0 si todo va bien. */
 #include <stdint.h>
@@ -47,7 +49,7 @@ static void en_el_corte(bufer *d, const char *a, const char *b) {
 static void cortes(bufer *d, int k) {
     static const char texto[] = "BT /F 0.3 Tf 10 20 Td (MMMMMMMMMMMMMMMM) Tj";
     char blanco[256];
-    switch (k % 5) {
+    switch (k % 6) {
     case 0: en_el_corte(d, texto, "\nET\n"); break;
     case 1: en_el_corte(d, "BT /F 0.3 Tf 10 30 Td [(MMMMMMMM) 5 (MMMMMMMM)] TJ ", "ET\n"); break;
     case 2: en_el_corte(d, "BT /F 0.3 Tf 10 40 Td <4D4D4D4D4D4D4D4D> Tj E", "T\n"); break;
@@ -60,6 +62,7 @@ static void cortes(bufer *d, int k) {
         pon(d, "ET\n");
         break;
     case 4: en_el_corte(d, "0 0 1 rg 120.2 20.2 m 120.9 20.3 l 120.4 20.8 l h", "\nf\n"); break;
+    case 5: en_el_corte(d, "/Span << /A [1 << /B (>>\\)) >>] /C <3E3E> % >>\n", "/D 1 >> BDC EMC\n"); break;
     }
 }
 
@@ -69,6 +72,11 @@ static void figuras(bufer *d, int k) {
     int x = 5 + k * 7 % 80, y = 5 + k * 13 % 190, u = 105 + k * 11 % 60, v = 5 + k * 17 % 130;
     snprintf(s, sizeof(s), "BT /F 0.3 Tf 1 0 0 1 %d %d Tm %s\nET\n", x, y, letra[k % 5]);
     pon(d, s);
+    if (k % 60 == 30) {
+        static const char *const marca[] = {"/Span <</Lang(es)>> BDC EMC\n", "/P << /A << /B (>> \\) f) >> % >> f\n>>BDC\nEMC\n",
+                                            "/F<</Alt<3E3E>/N[1 null(>)]>>DP\n"};
+        pon(d, marca[k / 60 % 3]);
+    }
     if (k % 40 == 0) { /* la caja va detrás de un triángulo: no puede ir al lote de rectángulos */
         snprintf(s, sizeof(s), "[5 3] 0 d %d %d m %d %d l %d %d l h %d %d m %d %d l %d %d l %d %d l h S [] 0 d\n",
                  u, v, u + 4, v, u, v + 4, u + 20, v + 9, u + 20, v + 2, u + 6, v + 2, u + 6, v + 9);
@@ -134,7 +142,7 @@ static size_t pdf_de_prueba(uint8_t *pdf, uint8_t *tmp, uint8_t *z, int flujos, 
     pon(&p, s);
     for (int f = 0; f < flujos; f++) {
         bufer c = {z, 0};
-        comprimir(&c, tmp, contenido(tmp, (size_t)(flujos == 1 ? 21 : 9) * TROZO / 4, f, que), que);
+        comprimir(&c, tmp, contenido(tmp, (size_t)(flujos == 1 ? 25 : 9) * TROZO / 4, f, que), que);
         off[k++] = p.n;
         snprintf(s, sizeof(s), "%d 0 obj\n<< /Filter /FlateDecode /Length %zu >>\nstream\n", k,
                  que == CORTADO ? c.n * 4 / 5 : c.n);

@@ -6583,8 +6583,13 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
             if (ad != 0) break;
             continue;
         } else if (c == '<') {
-            if (p[1] == '<') return 0; /* dict: bail cleanly to sequential */
             tmp_complex = true;
+            if (p[1] == '<') { /* las propiedades de BDC o DP */
+                const uint8_t *lim = fast_end;
+                p += 2;
+                bp_saltar_dict_cr(&p, &lim, NULL);
+                continue; /* sin cerrar, p queda en fast_end: el operador va a la cola */
+            }
             p++;
             while (p < fast_end && *p != '>') p++;
             if (p >= fast_end) break;
