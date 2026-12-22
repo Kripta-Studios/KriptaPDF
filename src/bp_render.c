@@ -1,8 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* Contribución de optimización de Kripta Studios (2026-12-18), K5: generalización
- * opcional de la ruta pbin + Flate paralelo a /Contents con varios streams.
- * Desactivada por defecto; se activa con -DKRIPTA_K5.
- *. Código derivado bajo la misma licencia AGPL-3.0-only. */
+ * de la ruta pbin + Flate paralelo a /Contents con uno o varios streams.
+ * Código derivado bajo la misma licencia AGPL-3.0-only. */
 #include "kripta_profile.h" /* KX: perfil por host (Kripta Studios, 2026-12-18) */
 #define _POSIX_C_SOURCE 200809L
 #include "bp_internal.h"
@@ -5310,9 +5309,6 @@ typedef struct bp_pbin_ctx {
     uint8_t *seam_buf;
     size_t seam_len;
     size_t seam_cap;
-#if defined(KRIPTA_K5) && defined(KRIPTA_K5C) /* K5c */
-    bool k5c_raw;
-#endif /* K5c */
 #if defined(KRIPTA_C1)
     bp_c1_ctx c1; /* C1: lote diferido de la página */
 #endif
@@ -5878,11 +5874,10 @@ static void bp_pbin_exec_raw_slice(bp_pbin_ctx *ctx, const uint8_t *buf, size_t 
     int n_ops = 0;
     char op[32];
 #if defined(KRIPTA_K5) && defined(KRIPTA_K5C) /* K5c */
-    /* Kripta Studios, 2026-12-18. Preserve scalar fast number conversion for
-     * multi-stream raw slices. Use the existing slow parser at the last 64 bytes,
-     * for nonnumeric tokens and whenever the original fast path declines. The
-     * single-stream context is zero-initialized by calloc, so fast_end == buf. */
-    const uint8_t *fast_end = (ctx->k5c_raw && len > 64u) ? end - 64u : buf;
+    /* Kripta Studios, 2026-12-18. Scalar fast number conversion for raw slices. Use the
+     * existing slow parser at the last 64 bytes, for nonnumeric tokens and whenever the
+     * original fast path declines. */
+    const uint8_t *fast_end = len > 64u ? end - 64u : buf;
 #endif /* K5c */
     for (;;) {
 #if defined(KRIPTA_K5) && defined(KRIPTA_K5C) /* K5c */
@@ -7005,6 +7000,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
     bp_mascaras_tls = mascaras_prev;
 }
 
+#ifndef KRIPTA_K5
 /* Coordinating-thread wave callback: verifies seams and replays all pre-parsed chunks in order. */
 static int bp_pbin_on_wave(uint64_t total_out_so_far, void *vctx) {
     (void)total_out_so_far;
@@ -7111,11 +7107,6 @@ static int bp_try_exec_content_stream_parallel(bp_doc *doc, bp_arena *arena,
     bp_tok_buf_init(&ctx->tb);
     bp_puntos_iniciar(&ctx->puntos, surf);
     bp_mascaras_iniciar(&ctx->mascaras, surf);
-#ifdef KRIPTA_A70 /* A70 */
-    a70_reg *a70r = (depth == 0) ? a70_start(doc, surf, num_threads, (uint64_t)len) : NULL;
-    a70_puntos_destino(&ctx->puntos, a70r);
-    if (a70r) bp_mascaras_liberar(&ctx->mascaras); /* lo encolado puede leer una máscara después de su Q */
-#endif /* A70 */
 
     bp_par_flate_opts o;
     memset(&o, 0, sizeof(o));
@@ -7137,13 +7128,7 @@ static int bp_try_exec_content_stream_parallel(bp_doc *doc, bp_arena *arena,
     int rc = bp_par_flate_run(&o, &total_out);
     if (rc == 0) bp_pbin_exec_seam(ctx, ctx->seam_len);
     bp_puntos_liberar(&ctx->puntos); /* compone la racha abierta */
-#ifdef KRIPTA_A70 /* A70 */
-    a70_stop(a70r, -1);
-#endif /* A70 */
 
-#if defined(KRIPTA_C1)
-    bp_c1_cerrar_ctx(&ctx->c1); /* C1: antes de liberar las máscaras */
-#endif
     for (int t = 0; t < BP_PBIN_MAX_SLOTS; t++) {
         free(ctx->slots[t].cmds);
         free(ctx->slots[t].nums);
@@ -7163,9 +7148,8 @@ static int bp_try_exec_content_stream_parallel(bp_doc *doc, bp_arena *arena,
     free(ctx);
     return rc;
 }
-
-#ifdef KRIPTA_K5
-/* ==================== K5: multi-stream /Contents through pbin ====================
+#else /* KRIPTA_K5 */
+/* ==================== K5: large /Contents (one or more streams) through pbin ====================
  * Kripta Studios optimisation contribution, 2026-12-18.
  *
  * Reference semantics (bp_content_reader): the page content is the concatenation, in
@@ -7351,13 +7335,11 @@ static bool bp_k5_seq_segment(bp_k5_ctx *k, const bp_cr_seg *seg, uint8_t *blk,
 /* AO_TUB (Kripta Studios, 2026-12-19): tubería G60 + trozos fijos + reproducción solapada. */
 #include "kripta_ao_tub.inc"
 #endif
-static int bp_k5_exec_multi(bp_doc *doc, bp_arena *arena, const bp_val **stms, int n_stms,
-                            const bp_val *resources, bp_mat base_ctm, bp_surface *surf,
-                            int num_threads, int page_idx) {
+static int bp_k5_exec_contenido(bp_doc *doc, bp_arena *arena, const bp_val **stms, int n_stms,
+                                const bp_val *resources, bp_mat base_ctm, bp_surface *surf,
+                                int num_threads, int page_idx) {
     (void)page_idx;
-    if (!doc || !stms || n_stms < 2 || !surf || !surf->rgba) return 1;
-    /* Kripta Studios, 2026-12-18. Limit parallel scratch slots in the
-     * multi-stream path only. Keep the original eligibility thresholds. */
+    if (!doc || !stms || n_stms < 1 || !surf || !surf->rgba) return 1;
 # if KRIPTA_K5B_SLOTS < 4 || KRIPTA_K5B_SLOTS > 14 || KRIPTA_K5B_CHUNK_KIB < 128 || KRIPTA_K5B_CHUNK_KIB > 320
 #  error "Unsupported K5b scheduling limits"
 # endif
@@ -7426,7 +7408,6 @@ static int bp_k5_exec_multi(bp_doc *doc, bp_arena *arena, const bp_val **stms, i
         return 1;
     }
     bp_pbin_ctx *ctx = &k->base;
-    ctx->k5c_raw = true;
     ctx->doc = doc;
     ctx->arena = arena;
     ctx->resources = resources;
@@ -7830,24 +7811,17 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
     if (n_stms > 0) {
         bool done_par = false;
         /* Con capas apagadas (contenido opcional), solo el intérprete en serie sabe ocultarlas. */
-        if (n_stms == 1 && total_raw >= 4u * 1024u * 1024u && num_threads >= 4 && doc->oc_n_off == 0 &&
+        if (total_raw >= 4u * 1024u * 1024u && num_threads >= 4 && doc->oc_n_off == 0 &&
             (doc->mem_budget_bytes == 0 || doc->mem_budget_bytes >= 192u * 1024u * 1024u)) {
-            if (bp_try_exec_content_stream_parallel(doc, &arena, stm_list[0],
-                                                    page.resources, base_ctm, &surf, num_threads, 0) == 0) {
-                done_par = true;
-            }
-        }
 #ifdef KRIPTA_K5
-        /* K5 (Kripta Studios, 2026-12-18): multi-stream generalisation; returns 1 only if
-         * it declined before drawing anything, so the original path never repaints. */
-        if (!done_par && n_stms >= 2 && total_raw >= 4u * 1024u * 1024u && num_threads >= 4 && doc->oc_n_off == 0 &&
-            (doc->mem_budget_bytes == 0 || doc->mem_budget_bytes >= 192u * 1024u * 1024u)) {
-            if (bp_k5_exec_multi(doc, &arena, stm_list, n_stms, page.resources, base_ctm,
-                                 &surf, num_threads, page_idx) == 0) {
-                done_par = true;
-            }
-        }
+            /* 0: dibujado; 1: rechazado antes de pintar nada. */
+            done_par = bp_k5_exec_contenido(doc, &arena, stm_list, n_stms, page.resources, base_ctm, &surf,
+                                            num_threads, page_idx) == 0;
+#else
+            done_par = n_stms == 1 && bp_try_exec_content_stream_parallel(doc, &arena, stm_list[0], page.resources,
+                                                                          base_ctm, &surf, num_threads, 0) == 0;
 #endif
+        }
         if (!done_par && total_raw > 512u * 1024u) {
             bp_content_reader cr;
             if (bp_cr_init(&cr, doc, &arena, stm_list, n_stms)) {

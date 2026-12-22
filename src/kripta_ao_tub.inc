@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* AO_TUB (Kripta Studios, 2026-12-19). Obra derivada de
  * Kret-PDF-Engine v0.1.0 (no0bie), AGPL-3.0-only. Solo con KRIPTA_AO_TUB (src/kripta_profile.h);
- * bp_render.c lo incluye justo antes de bp_k5_exec_multi.
+ * bp_render.c lo incluye justo antes de bp_k5_exec_contenido.
  *
  * Qué cambia. En K5, un segmento Flate grande pasa por bp_par_flate_run: olas con barrera
  * (DECODE, cosido, CONSUME) y, al final de cada ola, la reproducción en serie en el coordinador
@@ -57,6 +57,9 @@
 #endif
 #define AO_ZONA ((size_t)1024u * 1024u)
 #define AO_MIN ((size_t)64u * 1024u)
+/* Con la ventana llena, la tubería y las bandas ocupan unos 750 MiB, sea cual sea el tamaño del contenido. Con menos
+ * memoria que esto (un contenedor), el segmento va por las olas de K5, que se quedan en unos 200. */
+#define AO_MEM_MIN ((size_t)1024u * 1024u * 1024u)
 #if AO_VENT < 2 || AO_VENT > BP_PBIN_MAX_SLOTS
 #error "KRIPTA_AO_VENT fuera de [2, BP_PBIN_MAX_SLOTS]"
 #endif
@@ -196,6 +199,7 @@ static int ao_un_trozo(bp_k5_ctx *k, bp_pbin_slot *s) {
 
 static int ao_tub_segmento(bp_k5_ctx *k, bp_doc *doc, const bp_cr_seg *sg, int num_threads) {
     if (sg->mode != BP_CR_FLATE || sg->len < AO_MIN) return 1;
+    if (doc->mem_budget_bytes != 0 && doc->mem_budget_bytes < AO_MEM_MIN) return 1;
     int h = num_threads - AO_RESTA;
     if (h < 2) h = 2;
     if (h > G60_MAX_HILOS) h = G60_MAX_HILOS;
