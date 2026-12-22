@@ -35,10 +35,11 @@ typedef struct bp_ld_memoria {
     float *tesela;                       /* final: filas x w x 4 */
     uint16_t *cobertura[BP_LD_NIVELES];  /* plano de los lotes de rectángulos del nivel, filas x anchura, a cero */
     float *grupo[BP_LD_NIVELES];         /* tesela del lienzo hijo del nivel, filas x anchura x 4 */
+    float *mascara[BP_LD_NIVELES];       /* máscaras suaves de los formularios del nivel, filas x anchura x 5 */
 } bp_ld_memoria;
 
 typedef struct bp_ld_medidas {
-    size_t cobertura[BP_LD_NIVELES], grupo[BP_LD_NIVELES]; /* elementos */
+    size_t cobertura[BP_LD_NIVELES], grupo[BP_LD_NIVELES], mascara[BP_LD_NIVELES]; /* elementos */
 } bp_ld_medidas;
 
 static void bp_ld_medir(const bp_bg1_lienzo *ld, int nivel, size_t filas, bp_ld_medidas *m) {
@@ -47,6 +48,9 @@ static void bp_ld_medir(const bp_bg1_lienzo *ld, int nivel, size_t filas, bp_ld_
         if (it->tipo == BP_LD_RECTS) {
             size_t n = filas * (size_t)ld->surf->w;
             if (n > m->cobertura[nivel]) m->cobertura[nivel] = n;
+        } else if (it->tipo == BP_LD_FORMULARIO && it->u.formulario->nlum > 0) {
+            size_t n = filas * (size_t)ld->surf->w * 5u;
+            if (n > m->mascara[nivel]) m->mascara[nivel] = n;
         } else if (it->tipo == BP_LD_GRUPO) {
             const bp_bg1_lienzo *c = it->u.grupo.hijo;
             size_t n = filas * (size_t)c->surf->w * 4u;
@@ -61,6 +65,7 @@ static void bp_ld_memoria_liberar(bp_ld_memoria *m) {
     for (int i = 0; i < BP_LD_NIVELES; i++) {
         free(m->cobertura[i]);
         free(m->grupo[i]);
+        free(m->mascara[i]);
     }
 }
 
@@ -79,6 +84,10 @@ static bool bp_ld_memoria_reservar(bp_ld_memoria *m, bp_bg1_tub *tb, const bp_ld
         if (ok && md->grupo[i]) {
             m->grupo[i] = (float *)malloc(md->grupo[i] * sizeof(float));
             ok = m->grupo[i] != NULL;
+        }
+        if (ok && md->mascara[i]) {
+            m->mascara[i] = (float *)malloc(md->mascara[i] * sizeof(float));
+            ok = m->mascara[i] != NULL;
         }
     }
     if (!ok) bp_ld_memoria_liberar(m);
@@ -375,8 +384,8 @@ static void bp_ld_pintar(bp_bg1_lienzo *ld, bp_surface *ts, int Y0, int Y1, int 
             bp_composite_pixel(ts, it->u.pixel, it->r, it->g, it->b, it->a, it->bm);
             break;
         case BP_LD_FORMULARIO: {
-            const bp_fj_rec *R = it->u.formulario;
-            for (int i = 0; i < R->nops; i++) bp_fj_componer(ts, &R->ops[i], NULL, Y0, Y1);
+            float *mt = m->mascara[nivel];
+            bp_fj_componer_ops(it->u.formulario, ts, mt, mt ? mt + (size_t)filas * (size_t)w * 4u : NULL, Y0, Y1);
             break;
         }
         case BP_LD_GRUPO:

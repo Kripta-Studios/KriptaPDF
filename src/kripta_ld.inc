@@ -144,12 +144,13 @@ static bool bp_ld_capturar_grupo(bp_fj_rec *R, bp_doc *doc, bp_arena *arena, con
 }
 
 /* Do de un formulario con el lienzo pendiente (bp_exec_cold_op). Se graba con FRANJAS lo que haría K0: si son
- * composiciones de texturas sin máscara, van a la lista (con sus texturas fijadas); si el formulario va por
- * la ruta ajustada, bp_ld_capturar_grupo lo ha convertido en un lienzo hijo. true si ha quedado guardado o K0
+ * composiciones de texturas, con su máscara suave o sin ella, van a la lista (con sus texturas fijadas); si el
+ * formulario va por la ruta ajustada, bp_ld_capturar_grupo lo ha convertido en un lienzo hijo (solo sin máscara). true si ha quedado guardado o K0
  * no pintaría nada; false: el llamador vacía el lienzo y sigue la ruta de K0. */
-static bool bp_ld_meter_formulario(bp_bg1_lienzo *ld, bp_doc *doc, bp_arena *arena, const bp_val *xobj,
-                                   const bp_val *resources, const bp_gstate *gs, int num_threads, int depth) {
-    if (gs->clip_mask || gs->smask_dict) return false;
+static bool bp_ld_meter_formulario(bp_bg1_lienzo *ld, bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
+                                   const bp_val *xobj, const bp_val *resources, const bp_gstate *gs, int num_threads,
+                                   int depth) {
+    if (gs->clip_mask) return false;
     bp_fj_rec *R = (bp_fj_rec *)calloc(1, sizeof(*R));
     if (!R) return false;
     R->depth = depth;
@@ -163,14 +164,29 @@ static bool bp_ld_meter_formulario(bp_bg1_lienzo *ld, bp_doc *doc, bp_arena *are
     __atomic_add_fetch(&bp_fj_activos, 1, __ATOMIC_RELAXED);
     __atomic_add_fetch(&doc->form_cache_pins, 1, __ATOMIC_RELAXED); /* nada se expulsa mientras se graba */
     bp_surface fs = {ld->surf->w, ld->surf->h, bp_fj_nada, false, NULL, false, ld->surf->muestras};
-    bp_render_form_xobject(doc, arena, xobj, resources, gs->ctm, NULL, NULL, gs->fill_alpha, gs->bm,
-                           &fs, num_threads, depth);
+    float *lum = NULL; /* la ficha de la máscara grabada (bp_fj_mascara) */
+    if (gs->smask_dict) {
+        const int toda[4] = {0, 0, fs.w, fs.h};
+        lum = bp_render_smask_lum(doc, arena, fc, gs->smask_dict, resources, gs->smask_ctm, NULL, &fs, toda,
+                                  num_threads, depth);
+        if (!lum && R->nlum == 0) R->ok = false;
+    }
+    if (R->ok) {
+        bp_render_form_xobject(doc, arena, xobj, resources, gs->ctm, lum, NULL, gs->fill_alpha, gs->bm,
+                               &fs, num_threads, depth);
+    }
+    free(lum);
     __atomic_sub_fetch(&bp_fj_activos, 1, __ATOMIC_RELAXED);
     bp_fj_r = rec_antes;
     bp_bg1_ld = ld_antes;
     bool hecho = R->capturado;
-    if (!hecho && R->ok && R->nlum == 0 && R->nsh == 0) {
+    if (!hecho && R->ok && R->nsh == 0) {
         size_t propias = 0; /* texturas que K0 liberaría al componer */
+        for (int i = 0; i < R->nlum; i++) {
+            const bp_fj_op *m = &R->lums[i].mask;
+            if (m->own_f) propias += (size_t)m->tex.w * (size_t)m->tex.h * 4u * sizeof(float);
+            if (m->own_u8) propias += (size_t)m->tex.w * (size_t)m->tex.h * 4u;
+        }
         for (int i = 0; i < R->nops; i++) {
             size_t npx = (size_t)R->ops[i].tex.w * (size_t)R->ops[i].tex.h;
             if (R->ops[i].own_f) propias += npx * 4u * sizeof(float);
@@ -183,6 +199,12 @@ static bool bp_ld_meter_formulario(bp_bg1_lienzo *ld, bp_doc *doc, bp_arena *are
             if (it && bp_ld_cabe(ld, propias)) {
                 it->tipo = BP_LD_FORMULARIO; /* se queda la fijación */
                 it->u.formulario = R;
+                it->y0 = INT_MAX;
+                it->y1 = 0;
+                for (int i = 0; i < R->nops; i++) {
+                    if (R->ops[i].y0 < it->y0) it->y0 = R->ops[i].y0;
+                    if (R->ops[i].y1 > it->y1) it->y1 = R->ops[i].y1;
+                }
                 ld->n++;
                 return true;
             }

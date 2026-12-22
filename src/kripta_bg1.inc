@@ -16,8 +16,8 @@
  *     patrón de mosaico (con su máscara de recorte);
  *   - texto que no es Type3 ni recorta (Tr 0..3): el relleno de cada cadena, como relleno sólido
  *     (bp_kf_pintar); su trazo vacía antes el lienzo;
- *   - `Do` de un formulario sin recorte ni máscara suave: las composiciones que haría K0 con texturas de la
- *     caché (grabadora de FRANJAS, kripta_fijo_franjas.inc) o, en la ruta ajustada (formulario mayor que la
+ *   - `Do` de un formulario sin recorte: las composiciones que haría K0 con texturas de la caché, con su máscara
+ *     suave (grabadora de FRANJAS, kripta_fijo_franjas.inc) o, en la ruta ajustada (formulario mayor que la
  *     caché), un lienzo hijo con el contenido del formulario.
  * Cualquier otro operador vacía antes el lienzo (bp_bg1_vaciar(ld, false)): fondo y operaciones guardadas por
  * franjas, y desde ahí todo sigue como sin BG1. El final del contenido lo vacía con conversión
@@ -268,6 +268,7 @@ static bool bp_ld_meter_pixel(bp_bg1_lienzo *ld, int idx, float r, float g, floa
 /* En kripta_ld.inc. */
 static bool bp_ld_meter_rects(bp_bg1_lienzo *ld, const struct bp_rect_batch *rb, const uint8_t *clip_mask, bool trazo,
                               float half_w, float r, float g, float b, float alpha);
-static bool bp_ld_meter_formulario(bp_bg1_lienzo *ld, bp_doc *doc, bp_arena *arena, const bp_val *xobj,
-                                   const bp_val *resources, const bp_gstate *gs, int num_threads, int depth);
+static bool bp_ld_meter_formulario(bp_bg1_lienzo *ld, bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
+                                   const bp_val *xobj, const bp_val *resources, const bp_gstate *gs, int num_threads,
+                                   int depth);
 

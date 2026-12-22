@@ -3481,7 +3481,7 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
                     if (bp_val_is_name(sub, "Form") &&
                         (!bp_form_bbox_screen_bounds(doc, arena, xobj->u.stream.dict, gs->ctm, surf->w, surf->h,
                                                      NULL, NULL, NULL, NULL) ||
-                         bp_ld_meter_formulario(ld, doc, arena, xobj, resources, gs, num_threads, depth))) {
+                         bp_ld_meter_formulario(ld, doc, arena, fc, xobj, resources, gs, num_threads, depth))) {
                         break;
                     }
                     bp_bg1_vaciar(ld, false);
