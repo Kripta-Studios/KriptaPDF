@@ -291,6 +291,32 @@ static void bp_eval_color(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
     bp_eval_color_depth(doc, arena, fc, cs, cs_obj, comps, n_comps, out_rgb, 0);
 }
 
+/* El color con el que empieza el espacio que ponen cs y CS (ISO 32000-1, 8.6.3 a 8.6.6): 0 en todas las componentes o lo
+ * más cercano que admita, negro en DeviceCMYK y la tinta entera en Separation y DeviceN. Un patrón no tiene ninguno. */
+#define BP_CS_TINTAS 16 /* las que lee scn */
+static void bp_color_inicial(bp_doc *doc, bp_arena *arena, bp_func_cache *fc, bp_cs_kind cs, bp_val *cs_obj, bool icc, float out_rgb[3]) {
+    double c[BP_CS_TINTAS] = {0};
+    int n = 4;
+    if (cs == BP_CS_PATTERN) return;
+    out_rgb[0] = out_rgb[1] = out_rgb[2] = 0.0f;
+    if (cs == BP_CS_GRAY || cs == BP_CS_RGB) return;
+    if (cs == BP_CS_CMYK && !icc) c[3] = 1.0;
+    if (cs == BP_CS_LAB && cs_obj->u.arr.len >= 2) {
+        const bp_val *d = bp_resolve(doc, arena, cs_obj->u.arr.items[1]);
+        const bp_val *r = d && d->type == BP_VAL_DICT ? bp_dict_get_resolved(doc, arena, d, "Range") : NULL;
+        for (int k = 0; r && r->type == BP_VAL_ARRAY && r->u.arr.len >= 4 && k < 2; k++) {
+            c[1 + k] = bp_clampd(0.0, bp_val_num(bp_resolve(doc, arena, r->u.arr.items[2 * k]), -100.0),
+                                 bp_val_num(bp_resolve(doc, arena, r->u.arr.items[2 * k + 1]), 100.0));
+        }
+    }
+    if (cs == BP_CS_SEPARATION || cs == BP_CS_DEVICEN) {
+        const bp_val *t = cs == BP_CS_DEVICEN && cs_obj->u.arr.len >= 2 ? bp_resolve(doc, arena, cs_obj->u.arr.items[1]) : NULL;
+        n = t && t->type == BP_VAL_ARRAY ? (int)bp_clampd((double)t->u.arr.len, 1.0, BP_CS_TINTAS) : 1;
+        for (int k = 0; k < n; k++) c[k] = 1.0;
+    }
+    bp_eval_color(doc, arena, fc, cs, cs_obj, c, n, out_rgb);
+}
+
 /* Color de `c1 … cn /P scn` para un patrón incoloro (ISO 32000-1, 8.7.3.3): el del espacio de base de [/Pattern base]. */
 static void bp_eval_color_incoloro(bp_doc *doc, bp_arena *arena, bp_func_cache *fc, bp_cs_kind cs, const bp_val *cs_obj,
                                    const double *comps, int n_comps, float out_rgb[3]) {
@@ -3867,6 +3893,7 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
         break;
     case BP_OP2('c', 's'):
         if (n_ops >= 1 && ops[n_ops - 1].kind == TOK_NAME) {
+            bool icc = false;
             const char *cname = bp_op_name(tb, &ops[n_ops - 1]);
             if (strcmp(cname, "DeviceGray") == 0) { gs->fill_cs = BP_CS_GRAY; gs->fill_cs_obj = NULL; }
             else if (strcmp(cname, "DeviceRGB") == 0) { gs->fill_cs = BP_CS_RGB; gs->fill_cs_obj = NULL; }
@@ -3875,11 +3902,14 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
             else {
                 bp_val *cs_val = bp_res_lookup(rc, doc, arena, resources, "ColorSpace", cname);
                 gs->fill_cs = bp_classify_cs(doc, arena, cs_val, &gs->fill_cs_obj);
+                icc = !bp_val_is_name(bp_resolve(doc, arena, cs_val), "DeviceCMYK");
             }
+            bp_color_inicial(doc, arena, fc, gs->fill_cs, gs->fill_cs_obj, icc, gs->fill_rgb);
         }
         break;
     case BP_OP2('C', 'S'):
         if (n_ops >= 1 && ops[n_ops - 1].kind == TOK_NAME) {
+            bool icc = false;
             const char *cname = bp_op_name(tb, &ops[n_ops - 1]);
             if (strcmp(cname, "DeviceGray") == 0) { gs->stroke_cs = BP_CS_GRAY; gs->stroke_cs_obj = NULL; }
             else if (strcmp(cname, "DeviceRGB") == 0) { gs->stroke_cs = BP_CS_RGB; gs->stroke_cs_obj = NULL; }
@@ -3888,7 +3918,9 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
             else {
                 bp_val *cs_val = bp_res_lookup(rc, doc, arena, resources, "ColorSpace", cname);
                 gs->stroke_cs = bp_classify_cs(doc, arena, cs_val, &gs->stroke_cs_obj);
+                icc = !bp_val_is_name(bp_resolve(doc, arena, cs_val), "DeviceCMYK");
             }
+            bp_color_inicial(doc, arena, fc, gs->stroke_cs, gs->stroke_cs_obj, icc, gs->stroke_rgb);
         }
         break;
     case BP_OP2('s', 'c'):
@@ -5079,6 +5111,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
             break;
         case BP_OP2('c', 's'):
             if (n_ops >= 1 && ops[n_ops - 1].kind == TOK_NAME) {
+                bool icc = false;
                 const char *cname = bp_op_name(&tb, &ops[n_ops - 1]);
                 size_t clen = ops[n_ops - 1].u.str.len;
                 if (clen == 9 && memcmp(cname, "DeviceRGB", 9) == 0) {
@@ -5092,11 +5125,14 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                 } else {
                     bp_val *cs_val = bp_res_lookup(&rc, doc, arena, resources, "ColorSpace", cname);
                     gs->fill_cs = bp_classify_cs(doc, arena, cs_val, &gs->fill_cs_obj);
+                    icc = !bp_val_is_name(bp_resolve(doc, arena, cs_val), "DeviceCMYK");
                 }
+                bp_color_inicial(doc, arena, &fc, gs->fill_cs, gs->fill_cs_obj, icc, gs->fill_rgb);
             }
             break;
         case BP_OP2('C', 'S'):
             if (n_ops >= 1 && ops[n_ops - 1].kind == TOK_NAME) {
+                bool icc = false;
                 const char *cname = bp_op_name(&tb, &ops[n_ops - 1]);
                 size_t clen = ops[n_ops - 1].u.str.len;
                 if (clen == 9 && memcmp(cname, "DeviceRGB", 9) == 0) {
@@ -5110,7 +5146,9 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                 } else {
                     bp_val *cs_val = bp_res_lookup(&rc, doc, arena, resources, "ColorSpace", cname);
                     gs->stroke_cs = bp_classify_cs(doc, arena, cs_val, &gs->stroke_cs_obj);
+                    icc = !bp_val_is_name(bp_resolve(doc, arena, cs_val), "DeviceCMYK");
                 }
+                bp_color_inicial(doc, arena, &fc, gs->stroke_cs, gs->stroke_cs_obj, icc, gs->stroke_rgb);
             }
             break;
         case BP_OP2('s', 'c'):

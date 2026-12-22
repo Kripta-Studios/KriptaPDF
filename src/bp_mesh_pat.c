@@ -4282,12 +4282,20 @@ static bool bp_pat_contenido(bp_pat_lector *L, const uint8_t *stm_data, size_t s
             else if (strcmp(nm, "DeviceRGB") == 0) gs->fill_cs = 1;
             else if (strcmp(nm, "DeviceCMYK") == 0) gs->fill_cs = 2;
             else gs->fill_cs = 3;
+            if (gs->fill_cs != 3) { /* el color inicial: negro */
+                gs->fill_rgb[0] = gs->fill_rgb[1] = gs->fill_rgb[2] = 0.0f;
+                gs->fill_is_pat = false;
+            }
         } else if (strcmp(kw, "CS") == 0 && n_ops >= 1 && ops[n_ops - 1].is_name) {
             const char *nm = ops[n_ops - 1].name;
             if (strcmp(nm, "DeviceGray") == 0) gs->stroke_cs = 0;
             else if (strcmp(nm, "DeviceRGB") == 0) gs->stroke_cs = 1;
             else if (strcmp(nm, "DeviceCMYK") == 0) gs->stroke_cs = 2;
             else gs->stroke_cs = 3;
+            if (gs->stroke_cs != 3) { /* el color inicial: negro */
+                gs->stroke_rgb[0] = gs->stroke_rgb[1] = gs->stroke_rgb[2] = 0.0f;
+                gs->stroke_is_pat = false;
+            }
         } else if ((strcmp(kw, "scn") == 0 || strcmp(kw, "sc") == 0) && n_ops >= 1) {
             if (ops[n_ops - 1].is_name) {
                 gs->fill_pat = bp_pat_hijo(L, res, ops, n_ops, gs->fill_rgb);
