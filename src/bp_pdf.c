@@ -2828,6 +2828,20 @@ void bp_trim_caches(bp_doc *doc) {
 #endif
 }
 
+static void bp_indice_liberar(bp_page_tree_index *t) {
+    free(t->page_objs);
+    free(t->mb_pages);
+    free(t->mb_rects);
+    free(t->rot_pages);
+    free(t->rot_vals);
+    free(t->res_pages);
+    free(t->res_objs);
+    free(t->res_node_objs);
+    free(t->crop_pages);
+    free(t->crop_ind);
+    free(t->crop_rects);
+}
+
 void bp_close(bp_doc *doc) {
     if (!doc) return;
 
@@ -2836,17 +2850,7 @@ void bp_close(bp_doc *doc) {
     }
     pthread_mutex_destroy(&doc->cache_mu);
 
-    free(doc->tree_idx.page_objs);
-    free(doc->tree_idx.mb_pages);
-    free(doc->tree_idx.mb_rects);
-    free(doc->tree_idx.rot_pages);
-    free(doc->tree_idx.rot_vals);
-    free(doc->tree_idx.res_pages);
-    free(doc->tree_idx.res_objs);
-    free(doc->tree_idx.res_node_objs);
-    free(doc->tree_idx.crop_pages);
-    free(doc->tree_idx.crop_ind);
-    free(doc->tree_idx.crop_rects);
+    bp_indice_liberar(&doc->tree_idx);
 
     for (int i = 0; i < doc->form_cache_len; i++) {
         free(doc->form_cache[i].rgba);
@@ -4970,6 +4974,10 @@ k3_complete:
 
     tidx.page_objs = page_objs;
     tidx.built = (out_count > 0);
+    if (!tidx.built) { /* un árbol sin páginas: se volverá a intentar con la siguiente que se pida */
+        bp_indice_liberar(&tidx);
+        memset(&tidx, 0, sizeof(tidx));
+    }
     doc->tree_idx = tidx;
     return tidx.built;
 }
