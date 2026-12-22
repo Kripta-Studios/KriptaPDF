@@ -3195,6 +3195,44 @@ static void raster_aa_segment(bp_surface *surf, const uint8_t *clip_mask,
     }
 }
 
+/* Parte de un hueco de largo g entre dos guiones que dejan sin cubrir sus remates, en un trazo de medio grosor h: la
+ * media a lo ancho, en las unidades de g. Cada remate alarga su guion h (cuadrado) o sqrt(h² - v²) a la distancia v
+ * del eje (redondo). */
+static double bp_guion_hueco(double g, double h, int line_cap) {
+    if (line_cap == 0 || h <= 0.0) return g;
+    if (line_cap == 2) return fmax(0.0, g - 2.0 * h);
+    double s = 0.5 * g;
+    if (s >= h) return g - 0.5 * M_PI * h;
+    return fmax(0.0, g - s * sqrt(h * h - s * s) / h - h * asin(s / h));
+}
+
+/* Longitud del patrón de guiones con que hay que trazar: 0 si el trazo sale continuo. Un patrón de periodo menor que un
+ * cuarto de píxel no se distingue de un tono: el trazo es continuo y *tono es la parte del trazo que cubren sus
+ * guiones con sus remates (1 si no hay tono). Lo que falta entre remates redondos está en los bordes del trazo: si no
+ * llega a medio nivel de 8 bits del píxel del borde, el trazo es macizo. scale son píxeles por unidad de usuario y
+ * lw_px, el grosor en píxeles. */
+static int bp_guion_efectivo(const double *dash_arr, int dash_len, double scale, double lw_px, int line_cap,
+                             double *tono) {
+    *tono = 1.0;
+    if (!dash_arr || dash_len <= 0) return 0;
+    double P = 0.0;
+    for (int i = 0; i < dash_len; i++) {
+        if (dash_arr[i] > 0.0) P += dash_arr[i];
+    }
+    if (P <= 1e-12) return 0;
+    if (P * scale >= 0.25) return dash_len;
+    int vueltas = dash_len % 2 == 1 ? 2 : 1; /* con un número impar, los guiones de una vuelta son huecos en la otra */
+    double h = 0.5 * lw_px / scale, falta = 0.0;
+    P *= vueltas;
+    for (int i = 1; i < vueltas * dash_len; i += 2) {
+        double g = dash_arr[i % dash_len];
+        if (g > 0.0) falta += bp_guion_hueco(g, h, line_cap);
+    }
+    falta /= P;
+    if (line_cap != 1 || falta * 0.5 * lw_px >= 1.0 / 512.0) *tono = bp_clampd(1.0 - falta, 0.0, 1.0);
+    return 0;
+}
+
 #if defined(KRIPTA_V4G)
 /* V4G (Kripta Studios, 2026-12-18): trazos rectos por franjas. */
 #include "kripta_v4_guiones.inc"
@@ -3308,7 +3346,7 @@ static void raster_line_join(bp_surface *surf, const uint8_t *clip_mask,
     }
 }
 
-/* Cómo pinta un trazo sus puntos. Con grosor de menos de un píxel y sin guiones, la cobertura real
+/* Cómo pinta un trazo sus puntos. Con grosor de menos de un píxel, la cobertura real
  * (raster_punto, con el alfa sin la compensación de las líneas); si no, forma == NULL: el disco de K0. */
 typedef struct stroke_puntos {
     const bp_punto_forma *forma;
@@ -3318,11 +3356,11 @@ typedef struct stroke_puntos {
 } stroke_puntos;
 
 static void stroke_puntos_de(stroke_puntos *pt, bp_mat ctm, double line_width, double lw_px, int line_cap,
-                             int eff_dash_len, float a) {
+                             float a) {
     pt->forma = NULL;
     pt->vacio = false;
     pt->a = a;
-    if (line_cap == 1 && lw_px < 1.0 && eff_dash_len == 0) {
+    if (line_cap == 1 && lw_px < 1.0) {
         pt->forma = &pt->f;
         pt->vacio = !bp_punto_forma_de(ctm, line_width, &pt->f);
     }
@@ -3360,8 +3398,14 @@ static void *stroke_path_worker(void *arg) {
     stroke_path_task *t = (stroke_path_task *)arg;
     if (t->segs) {
         for (int i = 0; i < t->num_segs; i++) {
+            const bp_seg *sg = &t->segs[i];
+            if (t->line_cap == 1 && sg->p0.x == sg->p1.x && sg->p0.y == sg->p1.y) { /* guion de longitud 0 */
+                stroke_punto(t->pt, t->surf, t->clip_mask, sg->p0, t->half_w, t->band_y0, t->band_y1,
+                             t->r, t->g, t->b, t->eff_a, t->bm);
+                continue;
+            }
             raster_aa_segment(t->surf, t->clip_mask, NULL, 0, 0, 0,
-                              t->segs[i].p0, t->segs[i].p1, t->half_w, t->fino, t->line_cap,
+                              sg->p0, sg->p1, t->half_w, t->fino, t->line_cap,
                               t->band_y0, t->band_y1,
                               t->r, t->g, t->b, t->eff_a, t->bm);
         }
@@ -3507,9 +3551,28 @@ static bool bp_dash_poner(bp_seg **segs, int *len, int *cap, bp_mat ctm, bp_pt s
     return true;
 }
 
+/* Un guion de longitud 0 en el punto t de la arista de u0 a u0 + (dx, dy), con remate redondo (un punto: segmento de
+ * extremos iguales) o cuadrado (un segmento de 1/1024 px, que da la dirección del cuadrado). */
+static bool bp_dash_poner_punto(bp_seg **segs, int *len, int *cap, bp_mat ctm, bp_pt u0, double dx, double dy, double t,
+                                int line_cap) {
+    if (t > 1.0) t = 1.0;
+    bp_pt c = {u0.x + dx * t, u0.y + dy * t}, d = c;
+    if (line_cap == 2) {
+        double l = hypot(ctm.a * dx + ctm.c * dy, ctm.b * dx + ctm.d * dy);
+        if (!(l > 0.0)) return true;
+        double e = 0.5 / 1024.0 / l;
+        c.x -= dx * e;
+        c.y -= dy * e;
+        d.x += dx * e;
+        d.y += dy * e;
+    }
+    return bp_dash_poner(segs, len, cap, ctm, c, d);
+}
+
+/* Los guiones de una ruta, en píxeles. Los de longitud 0 solo se ven con remate redondo o cuadrado. */
 static bp_seg *expand_dashed_segments(const bp_path *path, bp_mat ctm,
                                       const double *dash_arr, int dash_len,
-                                      double dash_phase, int *out_len) {
+                                      double dash_phase, int line_cap, int *out_len) {
     int pat_len = (dash_len % 2 == 1) ? (dash_len * 2) : dash_len;
     double *pat = (double *)malloc((size_t)pat_len * sizeof(double));
     if (!pat) { *out_len = 0; return NULL; }
@@ -3548,7 +3611,9 @@ static bp_seg *expand_dashed_segments(const bp_path *path, bp_mat ctm,
         int d_idx = 0;
         double rem = phase;
         int guard = 0;
+        bool punto = false; /* un guion de longitud 0 justo en el principio */
         while (rem >= pat[d_idx] && guard++ < pat_len * 2) {
+            if (line_cap != 0 && rem <= 1e-12 && pat[d_idx] <= 1e-12 && (d_idx & 1) == 0) punto = true;
             rem -= pat[d_idx];
             d_idx = (d_idx + 1) % pat_len;
         }
@@ -3563,6 +3628,13 @@ static bp_seg *expand_dashed_segments(const bp_path *path, bp_mat ctm,
             double dy = u1.y - u0.y;
             double seg_len = hypot(dx, dy);
             if (seg_len < 1e-12) continue;
+            if (punto && !bp_dash_poner_punto(&segs, &len, &cap, ctm, u0, dx, dy, 0.0, line_cap)) {
+                free(segs);
+                free(pat);
+                *out_len = 0;
+                return NULL;
+            }
+            punto = false;
 
             double pos = 0.0;
             while (pos < seg_len - 1e-12) {
@@ -3589,6 +3661,14 @@ static bp_seg *expand_dashed_segments(const bp_path *path, bp_mat ctm,
                         d_idx = (d_idx + 1) % pat_len;
                         d_left = pat[d_idx];
                         d_on = ((d_idx & 1) == 0);
+                        if (line_cap == 0 || !d_on || d_left > 1e-12) continue;
+                        pasos++;
+                        if (!bp_dash_poner_punto(&segs, &len, &cap, ctm, u0, dx, dy, pos / seg_len, line_cap)) {
+                            free(segs);
+                            free(pat);
+                            *out_len = 0;
+                            return NULL;
+                        }
                     } while (d_left <= 1e-12 && ++zguard < pat_len);
                 }
             }
@@ -3623,44 +3703,18 @@ void bp_rast_stroke_path(const bp_path *path, bp_mat ctm,
     float punto_a = a;
     const bool fino = lw_px < 1.0 && surf->muestras > 1.0f;
 
-    /* Sub-pixel dash collapse rule */
-    int eff_dash_len = dash_len;
-    if (dash_arr && dash_len > 0) {
-        double P = 0.0;
-        for (int i = 0; i < dash_len; i++) {
-            if (dash_arr[i] > 0.0) P += dash_arr[i];
-        }
-        if (P <= 1e-12) {
-            eff_dash_len = 0;
-        } else {
-            double P_px = P * scale;
-            if (P_px < 0.25) {
-                double duty;
-                if (dash_len % 2 == 1) {
-                    duty = 0.5;
-                } else {
-                    double on_sum = 0.0;
-                    for (int i = 0; i < dash_len; i += 2) {
-                        if (dash_arr[i] > 0.0) on_sum += dash_arr[i];
-                    }
-                    duty = on_sum / P;
-                }
-                eff_a *= (float)bp_clampd(duty, 0.0, 1.0);
-                punto_a *= (float)bp_clampd(duty, 0.0, 1.0);
-                if (eff_a <= 1e-6f) return;
-                eff_dash_len = 0;
-            }
-        }
-    } else {
-        eff_dash_len = 0;
-    }
+    double tono;
+    int eff_dash_len = bp_guion_efectivo(dash_arr, dash_len, scale, lw_px, line_cap, &tono);
+    eff_a *= (float)tono;
+    punto_a *= (float)tono;
+    if (eff_a <= 1e-6f) return;
     stroke_puntos pt;
-    stroke_puntos_de(&pt, ctm, line_width, lw_px, line_cap, eff_dash_len, punto_a);
+    stroke_puntos_de(&pt, ctm, line_width, lw_px, line_cap, punto_a);
 
     bp_seg *dash_segs = NULL;
     int num_dash_segs = 0;
     if (eff_dash_len > 0) {
-        dash_segs = expand_dashed_segments(path, ctm, dash_arr, eff_dash_len, dash_phase, &num_dash_segs);
+        dash_segs = expand_dashed_segments(path, ctm, dash_arr, eff_dash_len, dash_phase, line_cap, &num_dash_segs);
         if (!dash_segs || num_dash_segs == 0) {
             free(dash_segs);
             return;
@@ -3911,36 +3965,11 @@ bool bp_a70_stroke_band(const bp_path *path, bp_mat ctm,
     if (!(half_w < 1.0)) return false;
     float punto_a = a;
 
-    int eff_dash_len = dash_len;
-    if (dash_arr && dash_len > 0) {
-        double P = 0.0;
-        for (int i = 0; i < dash_len; i++) {
-            if (dash_arr[i] > 0.0) P += dash_arr[i];
-        }
-        if (P <= 1e-12) {
-            eff_dash_len = 0;
-        } else {
-            double P_px = P * scale;
-            if (P_px < 0.25) {
-                double duty;
-                if (dash_len % 2 == 1) {
-                    duty = 0.5;
-                } else {
-                    double on_sum = 0.0;
-                    for (int i = 0; i < dash_len; i += 2) {
-                        if (dash_arr[i] > 0.0) on_sum += dash_arr[i];
-                    }
-                    duty = on_sum / P;
-                }
-                eff_a *= (float)bp_clampd(duty, 0.0, 1.0);
-                punto_a *= (float)bp_clampd(duty, 0.0, 1.0);
-                if (eff_a <= 1e-6f) return true;
-                eff_dash_len = 0;
-            }
-        }
-    } else {
-        eff_dash_len = 0;
-    }
+    double tono;
+    int eff_dash_len = bp_guion_efectivo(dash_arr, dash_len, scale, lw_px, line_cap, &tono);
+    eff_a *= (float)tono;
+    punto_a *= (float)tono;
+    if (eff_a <= 1e-6f) return true;
 
     bool single_pt = (path->sub_len == 1 && BP_SUB_COUNT(&path->subs[0]) <= 1);
     bool single_seg = (eff_dash_len == 0 && path->sub_len == 1 && !BP_SUB_CLOSED(&path->subs[0]) &&
@@ -3956,12 +3985,12 @@ bool bp_a70_stroke_band(const bp_path *path, bp_mat ctm,
     if (band_y1 > surf->h) band_y1 = surf->h;
     if (band_y0 >= band_y1) return true;
     stroke_puntos pt;
-    stroke_puntos_de(&pt, ctm, line_width, lw_px, line_cap, eff_dash_len, punto_a);
+    stroke_puntos_de(&pt, ctm, line_width, lw_px, line_cap, punto_a);
 
     bp_seg *dash_segs = NULL;
     int num_dash_segs = 0;
     if (eff_dash_len > 0) {
-        dash_segs = expand_dashed_segments(path, ctm, dash_arr, eff_dash_len, dash_phase, &num_dash_segs);
+        dash_segs = expand_dashed_segments(path, ctm, dash_arr, eff_dash_len, dash_phase, line_cap, &num_dash_segs);
         if (!dash_segs || num_dash_segs == 0) {
             free(dash_segs);
             return true;

@@ -192,35 +192,10 @@ bool bp_rast_v4_preparar(const bp_path *path, bp_mat ctm, double line_width, int
 
     double half_w = 0.5 * eff_w;
 
-    int eff_dash_len = dash_len;
-    if (dash_arr && dash_len > 0) {
-        double P = 0.0;
-        for (int i = 0; i < dash_len; i++) {
-            if (dash_arr[i] > 0.0) P += dash_arr[i];
-        }
-        if (P <= 1e-12) {
-            eff_dash_len = 0;
-        } else {
-            double P_px = P * scale;
-            if (P_px < 0.25) {
-                double duty;
-                if (dash_len % 2 == 1) {
-                    duty = 0.5;
-                } else {
-                    double on_sum = 0.0;
-                    for (int i = 0; i < dash_len; i += 2) {
-                        if (dash_arr[i] > 0.0) on_sum += dash_arr[i];
-                    }
-                    duty = on_sum / P;
-                }
-                eff_a *= (float)bp_clampd(duty, 0.0, 1.0);
-                if (eff_a <= 1e-6f) return false;
-                eff_dash_len = 0;
-            }
-        }
-    } else {
-        eff_dash_len = 0;
-    }
+    double tono;
+    int eff_dash_len = bp_guion_efectivo(dash_arr, dash_len, scale, lw_px, line_cap, &tono);
+    eff_a *= (float)tono;
+    if (eff_a <= 1e-6f) return false;
     if (eff_dash_len > 0) return false; /* guiones reales: K0 */
 
     if (!(path->sub_len == 1 && !BP_SUB_CLOSED(&path->subs[0]) && BP_SUB_COUNT(&path->subs[0]) == 2)) {
