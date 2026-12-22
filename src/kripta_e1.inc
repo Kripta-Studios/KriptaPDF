@@ -1566,6 +1566,71 @@ fin:
 #define E1_DESENROLLA _Pragma("GCC unroll 16")
 #endif
 
+#if defined(__x86_64__)
+/* kp_cadena_run en x86: la misma ronda y la misma reducción perezosa con CARR carriles de 32 bits por registro (8 con
+ * AVX2, 16 con AVX-512) y NR registros para x (= l) y otros tantos para y (= r), dos rondas por iteración
+ * intercambiando los papeles. En kp_cadena 0 <= t < 2^31 y D >= 2, así que q = (t * 2*inv0) >> 32 sin signo es el
+ * vqdmulh de arm64: dos productos de 32x32 a 64 bits, carriles pares e impares, y las mitades altas juntas. Si en
+ * todos los pasos b1 = 1 y a2 es 0 o 1, esos dos productos sobran: a2*y es y con la máscara -a2 (los mismos enteros).
+ * El núcleo se elige al ejecutar, según la CPU. */
+#define KP_X86_RONDA(OP, SI, ALTAS, x, y, k_, bx_, ay_) do { \
+        __typeof__(x) t_ = OP(add_epi32)(OP(add_epi32)(bx_, k_), OP(mullo_epi32)(ay_, (y))); \
+        __typeof__(x) p_ = OP(mul_epu32)(t_, vI), i_ = OP(mul_epu32)(OP(srli_epi64)(t_, 32), vI); \
+        (x) = OP(sub_epi32)(t_, OP(mullo_epi32)(ALTAS(p_, i_), vD)); } while (0)
+#define KP_X86_UNO(OP, SI, ALTAS, x, y, s) \
+        KP_X86_RONDA(OP, SI, ALTAS, x, y, k##s, (x), OP(add_epi32)(OP(and_##SI)((y), m##s), l##s))
+#define KP_X86_GEN(OP, SI, ALTAS, x, y, s) \
+        KP_X86_RONDA(OP, SI, ALTAS, x, y, k##s, OP(mullo_epi32)((x), b##s), \
+                     OP(add_epi32)(OP(mullo_epi32)((y), m##s), l##s))
+#define KP_X86_PASO(OP, s, q, sg) \
+        const __typeof__(vD) k##s = OP(set1_epi32)((int32_t)(q)->k2), l##s = OP(set1_epi32)((int32_t)(q)->a1), \
+                             m##s = OP(set1_epi32)((sg) * (int32_t)(q)->a2), b##s = OP(set1_epi32)((int32_t)(q)->b1); \
+        (void)b##s
+#define KP_X86_RONDAS(OP, SI, ALTAS, RONDA, sg) \
+        for (; i + 1 < np; i += 2) { \
+            KP_X86_PASO(OP, 1, ps + i, sg); KP_X86_PASO(OP, 2, ps + i + 1, sg); \
+            for (int j = 0; j < NR; j++) { RONDA(OP, SI, ALTAS, X[j], Y[j], 1); RONDA(OP, SI, ALTAS, Y[j], X[j], 2); } \
+        } \
+        if (i < np) { \
+            KP_X86_PASO(OP, 1, ps + i, sg); \
+            for (int j = 0; j < NR; j++) RONDA(OP, SI, ALTAS, X[j], Y[j], 1); \
+        }
+#define KP_X86(NOMBRE, OBJETIVO, VEC, CARR, REGS, OP, SI, ALTAS) \
+__attribute__((target(OBJETIVO))) \
+static void NOMBRE(const int32_t *E1_R r0, const int32_t *E1_R l0, int32_t *E1_R dr, int32_t *E1_R dl, \
+                   int n, const e1_paso *ps, int np) { \
+    enum { NR = (REGS), G = NR * (CARR) }; \
+    const VEC vD = OP(set1_epi32)((int32_t)ps[0].D), vI = OP(set1_epi32)((int32_t)(2147483648u / ps[0].D * 2u)); \
+    bool uno = true; \
+    for (int i = 0; i < np; i++) uno = uno && ps[i].b1 == 1 && ps[i].a2 <= 1; \
+    for (int i0 = 0; i0 < n; i0 += G) { \
+        int cnt = (n - i0 < G) ? n - i0 : G, i = 0; \
+        int32_t a[G], b[G]; \
+        for (int j = 0; j < G; j++) { int s = i0 + (j < cnt ? j : 0); a[j] = l0[s]; b[j] = r0[s]; } \
+        VEC X[NR], Y[NR]; \
+        for (int j = 0; j < NR; j++) { \
+            X[j] = OP(loadu_##SI)((const VEC *)(a + (CARR) * j)); \
+            Y[j] = OP(loadu_##SI)((const VEC *)(b + (CARR) * j)); \
+        } \
+        if (uno) { KP_X86_RONDAS(OP, SI, ALTAS, KP_X86_UNO, -1) } \
+        else { KP_X86_RONDAS(OP, SI, ALTAS, KP_X86_GEN, 1) } \
+        /* tras un número impar de rondas, x guarda la r nueva e y la l */ \
+        for (int j = 0; j < NR; j++) { \
+            VEC x = OP(min_epu32)(X[j], OP(sub_epi32)(X[j], vD)), y = OP(min_epu32)(Y[j], OP(sub_epi32)(Y[j], vD)); \
+            OP(storeu_##SI)((VEC *)(a + (CARR) * j), (np & 1) ? y : x); \
+            OP(storeu_##SI)((VEC *)(b + (CARR) * j), (np & 1) ? x : y); \
+        } \
+        for (int j = 0; j < cnt; j++) { dr[i0 + j] = b[j]; dl[i0 + j] = a[j]; } \
+    } \
+}
+#define KP_OP256(f) _mm256_##f
+#define KP_OP512(f) _mm512_##f
+#define KP_ALTAS256(p, i) _mm256_blend_epi32(_mm256_srli_epi64((p), 32), (i), 0xAA)
+#define KP_ALTAS512(p, i) _mm512_mask_shuffle_epi32((i), 0x5555, (p), (_MM_PERM_ENUM)0xF5)
+KP_X86(kp_cadena_avx2, "avx2", __m256i, 8, 6, KP_OP256, si256, KP_ALTAS256)
+KP_X86(kp_cadena_avx512, "avx512f", __m512i, 16, 6, KP_OP512, si512, KP_ALTAS512)
+#endif
+
 /* Núcleo de la cadena perezosa (E1K_CHAINL). Entradas r0 (a) y l0 (c); salidas r final (dr) y l final (dl).
  * Ronda (x, y) -> (y, t mod D) con t = k + b1*x + (a2*y + a1)*y; los cuatro coeficientes del paso van en un
  * vector y se usan por carril (vmlaq_laneq_s32). Reducción perezosa con vqdmulhq_s32, carriles en registros,
@@ -1575,6 +1640,10 @@ fin:
  * vminq_u32(x, x - D). Validez: kp_cadena. Los carriles de relleno repiten el primer punto del bloque. */
 static void kp_cadena_run(const int32_t *E1_R r0, const int32_t *E1_R l0, int32_t *E1_R dr, int32_t *E1_R dl,
                           int n, const e1_paso *ps, int np) {
+#if defined(__x86_64__)
+    if (__builtin_cpu_supports("avx512f")) { kp_cadena_avx512(r0, l0, dr, dl, n, ps, np); return; }
+    if (__builtin_cpu_supports("avx2")) { kp_cadena_avx2(r0, l0, dr, dl, n, ps, np); return; }
+#endif
     const uint32_t Du = ps[0].D;
     const int32_t inv0 = (int32_t)(2147483648u / Du);
     for (int i0 = 0; i0 < n; i0 += KP_G) {
@@ -1643,7 +1712,8 @@ static void kp_cadena_run(const int32_t *E1_R r0, const int32_t *E1_R l0, int32_
             vst1q_s32(b + j * 4, vreinterpretq_s32_u32(vminq_u32(y, vsubq_u32(y, m))));
         }
 #else
-        /* misma aritmética en C (sqdmulh sin saturación: (2*t*inv) >> 32), para probar fuera de arm64 */
+        /* misma aritmética en C (sqdmulh sin saturación: (2*t*inv) >> 32), para probar fuera de arm64 y para las CPU
+         * x86-64 sin AVX2 */
         for (int i = 0; i < np; i++) {
             const e1_paso *p = &ps[i];
             for (int j = 0; j < KP_G; j++) {
