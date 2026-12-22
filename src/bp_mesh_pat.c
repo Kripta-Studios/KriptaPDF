@@ -3383,12 +3383,25 @@ static bp_tok bp_next_tok(const uint8_t *buf, size_t len, size_t *pos) {
     }
     if (ch == '<') {
         if (p + 1 < len && buf[p + 1] == '<') {
+            /* lo de dentro son otras fichas: ni las cadenas ni los comentarios cuentan como delimitadores */
             p += 2;
             int depth = 1;
-            while (p + 1 < len && depth > 0) {
-                if (buf[p] == '<' && buf[p + 1] == '<') { depth++; p += 2; continue; }
-                if (buf[p] == '>' && buf[p + 1] == '>') { depth--; p += 2; continue; }
-                p++;
+            while (p < len && depth > 0) {
+                if (p + 1 < len && buf[p] == '<' && buf[p + 1] == '<') {
+                    depth++;
+                    p += 2;
+                } else if (p + 1 < len && buf[p] == '>' && buf[p + 1] == '>') {
+                    depth--;
+                    p += 2;
+                } else if (buf[p] == '%') {
+                    while (p < len && buf[p] != '\n' && buf[p] != '\r') p++;
+                } else if (buf[p] == '(' || buf[p] == '<') {
+                    *pos = p;
+                    bp_next_tok(buf, len, pos);
+                    p = *pos;
+                } else {
+                    p++;
+                }
             }
             *pos = p;
             t.kind = BP_TOK_OTHER;

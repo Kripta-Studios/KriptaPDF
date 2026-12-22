@@ -2373,6 +2373,44 @@ static inline void bp_skip_ws_comments_cr(const uint8_t **pp, const uint8_t **pe
     *pend = end;
 }
 
+/* Salta lo que queda de un diccionario en línea, desde después de `<<` hasta después de su `>>`. Dentro de una cadena, de
+ * una cadena hexadecimal o de un comentario (ISO 32000-1, 7.2.3) no cuentan los delimitadores. */
+static void bp_saltar_dict_cr(const uint8_t **pp, const uint8_t **pend, bp_content_reader *cr) {
+    const uint8_t *p = *pp;
+    const uint8_t *end = *pend;
+    int dic = 1, cad = 0; /* diccionarios y paréntesis abiertos */
+    bool hex = false, com = false;
+    while (dic > 0) {
+        if (p + 1 >= end && cr && !cr->eof) bp_cr_refill(cr, &p, &end);
+        if (p >= end) break;
+        const uint8_t c = *p, d = p + 1 < end ? p[1] : 0;
+        p++;
+        if (com) {
+            com = c != '\n' && c != '\r';
+        } else if (cad > 0) {
+            if (c == '\\' && p < end) p++;
+            else if (c == '(') cad++;
+            else if (c == ')') cad--;
+        } else if (hex) {
+            hex = c != '>';
+        } else if (c == '%') {
+            com = true;
+        } else if (c == '(') {
+            cad = 1;
+        } else if (c == '<' && d == '<') {
+            dic++;
+            p++;
+        } else if (c == '<') {
+            hex = true;
+        } else if (c == '>' && d == '>') {
+            dic--;
+            p++;
+        }
+    }
+    *pp = p;
+    *pend = end;
+}
+
 /* Arrays anidados en un flujo de contenido: los operandos de PDF anidan como mucho un nivel ([..] TJ, [..] d), y
  * los arrays interiores no se guardan. Pasado este nivel, un '[' se salta y su contenido se aplana, sin recursión:
  * un PDF con cientos de miles de '[' seguidos desbordaba la pila. */
@@ -2500,23 +2538,7 @@ retry:
     if (c == '<') {
         if (p + 1 < end && p[1] == '<') {
             p += 2;
-            int depth = 1;
-            while (depth > 0) {
-                if (p + 1 >= end && cr && !cr->eof) bp_cr_refill(cr, &p, &end);
-                if (p >= end) break;
-                if (*p == '<' && p + 1 < end && p[1] == '<') { depth++; p += 2; }
-                else if (*p == '>' && p + 1 < end && p[1] == '>') { depth--; p += 2; }
-                else if (*p == '(') {
-                    p++;
-                    int sd = 1;
-                    while (sd > 0) {
-                        if (p + 1 >= end && cr && !cr->eof) bp_cr_refill(cr, &p, &end);
-                        if (p >= end) break;
-                        if (*p == '\\' && p + 1 < end) p += 2;
-                        else { if (*p == '(') sd++; else if (*p == ')') sd--; p++; }
-                    }
-                } else p++;
-            }
+            bp_saltar_dict_cr(&p, &end, cr);
             tok.kind = TOK_DICT;
             *pp = p;
             *pend = end;
@@ -6373,8 +6395,11 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
                         else if (sc == ')') dp--;
                     }
                 } else if (ch == '<') {
+                    if (*p == '<') return 0; /* un diccionario: que lo lea el intérprete en secuencia */
                     while (p < fast_end && *p != '>') p++;
                     if (p < fast_end) p++;
+                } else if (ch == '%') {
+                    while (p < fast_end && *p != '\n' && *p != '\r') p++;
                 }
             }
             if (ad != 0) break;
