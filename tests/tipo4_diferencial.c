@@ -744,7 +744,7 @@ static void prueba_ciclos(int n) {
         bool vivo = true;
         for (int k = entre(0, 1500); vivo && k > 0; k--) vivo = kp2_vuelta(&c.p, &x, &y, o.cy, o.cx);
         double xc = x, yc = y;
-        if (!vivo || !kp2_certificado(&c, &xc, &yc, o.cy, o.cx, azar())) continue;
+        if (!vivo || !kp2_certificado(&c, &xc, &yc, o.cy, o.cx, azar(), KP2_QMAX)) continue;
         dados++;
         con_trampa += c.p.trap;
         double z[2][2] = {{x, y}, {xc, yc}};
@@ -766,6 +766,341 @@ static void prueba_ciclos(int n) {
 #endif
 }
 
+#if KP2F_OK
+/* Ciclo 0,-1: la trampa cos(90 X) cos(180 Y) > 1/4 salta solo en la fase par.
+ * En la impar no puede darse por cerrada: falta la fase siguiente. Con seno en X nunca salta. */
+static void prueba_fases(void) {
+    kp2_plan p = {.rad = 4, .dyx = 1, .k2 = 2};
+    kp2_plan t = {.tr_k = {90, 180}, .tr_off = {90, 90}, .tlim = 0.25 - 1e-7, .tsgn = 1};
+    double cu[9] = {0}, cv[9] = {0};
+    int8_t res[9];
+    for (int s = -1; s <= 1; s += 2) {
+        p.dyx = s > 0;
+        p.k2 = 2.0 * s;
+        for (int i = 0; i < 9; i++) cv[i] = -s;
+        for (int n = 64; n <= 65; n++) for (int coseno = 0; coseno < 2; coseno++) {
+            t.tr_off[0] = coseno ? 90 : 0;
+            kp3_decidir(&p, &t, (uint64_t)n, 9, cu, cv, res);
+            int esperado = coseno ? (n & 1 ? 0 : -1) : 1;
+            for (int i = 0; i < 9; i++) if (res[i] != esperado) fallos_internos++;
+        }
+    }
+    /* Con c=-0,8+0,2i el multiplicador del ciclo es 4(c+1) y su módulo supera 1. */
+    cu[0] = 0.2; cv[0] = -0.8;
+    kp3_decidir(&p, &t, 512, 1, cu, cv, res);
+    if (res[0]) fallos_internos++;
+    /* Fijo 1/4 de c=3/16: el producto es cos(45 grados) y la trampa salta ya. */
+    cu[0] = 0; cv[0] = 3.0 / 16;
+    double x = 0, y = 0.25;
+    kp3_revisar(&p, &t, 0, 1, cu, cv, &x, &y, res);
+    if (res[0] != -1) fallos_internos++;
+}
+
+/* Frontera de los dos certificados. Construir c desde el multiplicador, a ambos lados de los
+ * límites de cálculo y de prueba. Verificar los aceptados desde c con raíces, sin el polinomio W.
+ * Las colas de 1 a 8 puntos en ambos sentidos prueban también la última lectura y escritura. */
+static void prueba_limites(int series) {
+    enum { N = 72 };
+    double cu[N], cv[N];
+    uint8_t si[N + 1];
+    long puntos = 0, dentro[2] = {0}, malos = 0;
+    for (int p = 0; p < 2; p++) for (int s = -1; s <= 1; s += 2) for (int j = 0; j < series; j++) {
+        int n = N - j % 8;
+        memset(si, 2, sizeof(si));
+        for (int i = 0; i < n; i++) {
+            double b = p ? 0x1p-12 : 0x1p-13;
+            double l = 1.0 - b * (1.0 + ((i % 9) - 2) * (1.0 / 256.0));
+            if (i % 9 == 5) l = nextafter(l, (j & 1) ? 1.0 : 0.0);
+            double a = (i + 0.375 * j) * (6.283185307179586 / 71.0);
+            double x = l * cos(a), y = l * sin(a);
+            cv[i] = s * (p ? -1.0 + x * 0.25 : x * 0.5 - (x * x - y * y) * 0.25);
+            cu[i] = p ? y * 0.25 : (1.0 - x) * y * 0.5;
+        }
+        kp3_dentro(s, KP3_L1, KP3_L2, n, cu, cv, si);
+        if (si[n] != 2) malos++;
+        for (int i = 0; i < n; i++) {
+            puntos++;
+            if (si[i] > 1) malos++;
+            if (!si[i]) continue;
+            dentro[p]++;
+            long double x = (long double)s * cv[i], y = cu[i], a = 1 - 4 * x;
+            long double m = hypotl(a, 4 * y);
+            long double l1 = 1 + m - sqrtl(2 * fmaxl(0, m + a)), l2 = 4 * hypotl(1 + x, y);
+            if (!(l1 <= (1 - 0x1p-13L) * (1 - 0x1p-13L) || l2 <= 1 - 0x1p-12L)) malos++;
+        }
+    }
+    printf("límites de interior: %ld puntos, %ld + %ld aceptados, %ld fallos\n", puntos, dentro[0], dentro[1], malos);
+    if (!dentro[0] || !dentro[1] || dentro[0] + dentro[1] >= puntos || malos) fallos_internos++;
+}
+
+/* Tramos cuadráticos sobre las dos entradas, con ambas orientaciones, distinto signo del producto, estado no nulo,
+ * radio variable y trampas antes del paso. Se ve el contador entero en el color. Los tramos incompatibles deben
+ * volver a la ruta general. Se comparan las salidas de la ruta directa con el código plano, sin F1. */
+static void prueba_directa(int n) {
+    long vistos = 0, trampas = 0, rechazados = 0, puntos = 0, malos = 0;
+    /* Dos cotas inferiores negativas de Taylor no justifican activar la trampa cerca de ceros simultáneos. */
+    kp2_plan t = {0};
+    t.tr_k[0] = t.tr_k[1] = 90.0;
+    t.tlim = 1e-7;
+    t.tsgn = 1;
+    kp2_plan p0 = {.rad = 4, .dyx = 1, .k2 = 2};
+    double cu = 0x1p-22, cv = 0x1p-22;
+    int8_t res = 0;
+    kp3_decidir(&p0, &t, 512, 1, &cu, &cv, &res);
+    if (res < 0) fallos_internos++;
+    for (int j = 0; j < n; j++) {
+        int caso = j % 13, s = moneda(50) ? 1 : -1;
+        double k = (caso == 4 ? -2.0 : 2.0) * s;
+        double rad = caso == 5 ? nextafter(4.0, 0.0) : caso == 6 ? real(3, 100) : 4.0;
+        int nt = caso >= 10 ? caso - 7 : (caso == 0 || caso == 4 || caso == 7) ? 1 : 2;
+        int cnt = entre(-17, 29), d = moneda(50) ? 3 : -2, total = 0;
+        double y0 = caso == 3 ? real(-1.5, 1.5) : 0.0, x0 = caso == 3 ? real(-1.5, 1.5) : 0.0;
+        if (caso == 8) k = nextafter(k, 0.0);
+        texto f = {0};
+        pon(&f, "{ %d %.17g %.17g", cnt, y0, x0);
+        for (int h = 0; h < nt; h++) {
+            int reps = h == 0 && caso < 4 ? entre(96, 512) : entre(17, 65);
+            total += reps;
+            double a = real(-20000, 20000), b = real(-20000, 20000);
+            double um = caso == 1 ? 2e-7 : real(0.01, 0.99);
+            const char *fx = moneda(50) ? "cos" : "sin", *fy = moneda(50) ? "cos" : "sin";
+            for (int r = 0; r < reps; r++) {
+                if (h > 0) pon(&f, " 2 copy %.17g mul %s exch %.17g mul %s mul %.17g gt { exch pop %d exch } if",
+                               a, fx, b, fy, um, caso == 9 ? 0 : 12);
+                pon(&f, " 2 copy dup mul exch dup mul add %.17g lt { 2 copy mul %.17g mul 3 1 roll"
+                        " dup mul exch dup mul %ssub 4 index add exch 3 index add 3 2 roll %d add 3 1 roll } if",
+                    rad, k, s > 0 ? "exch " : "", d);
+            }
+        }
+        if (caso == 7) pon(&f, " pop exch pop 3 1 roll pop pop dup dup }");
+        else pon(&f, " pop pop 3 1 roll pop pop %d sub %d div %d div dup dup }", cnt, d, total);
+        ps_ast_arena ast = {0};
+        ps_ast_scratch scr = {0};
+        ps_ast_node root;
+        bool ok = !f.mal && ps_parse_program((const uint8_t *)f.b, f.n, &root, &ast, &scr);
+        bp_ps_prog *ref = (bp_ps_prog *)calloc(1, sizeof(*ref));
+        bp_ps_prog *prog = ok ? f1_compile(&root) : NULL;
+        ok = ok && ref && prog && plano(ref, root.u.items, root.len);
+        free(scr.items);
+        ps_ast_arena_free(&ast);
+        double dom[4] = {-2.0, 2.0, 2.0, -2.0}, rango[6] = {0, 1, 0, 1, 1, 0};
+        bp_ps_func fn = {.kind = BP_FUNC_TYPE4, .n_in = 2, .n_out = NSAL, .domain = dom, .range = rango};
+        fn.u.t4.prog = prog;
+        bp_ps_func fr = fn;
+        fr.u.t4.prog = ref;
+        float pix[PUNTOS * 4], esp[PUNTOS * 4];
+        bp_surface sm = {PUNTOS, 1, pix, false, NULL, 0.0f}, sr = {PUNTOS, 1, esp, false, NULL, 0.0f};
+        sh_type1_ctx ctx = {.surf = &sm, .cs_kind = SH_CS_RGB, .n_funcs = 1, .funcs = {&fn}, .alpha = 1.0f,
+                            .bm = BP_BM_NORMAL, .f1 = true};
+        kp3_plan *P = ok ? kp3_nuevo(&ctx) : NULL;
+        if (!ok || ((P != NULL) != (caso < 7))) {
+            if (verboso) printf("FALLO plan %d caso %d ok %d tramos %d admitido %d\n", j, caso, ok,
+                                prog ? prog->f1_n : 0, P != NULL);
+            fallos_internos++;
+        }
+        if (P) {
+            vistos++;
+            trampas += P->trampa != NULL;
+            kp3_lote *lote = kp3_tomar(P);
+            lote->n = PUNTOS - j % 17;
+            for (int i = 0; i < PUNTOS * 4; i++) pix[i] = esp[i] = 1.0f;
+            for (int i = 0; i < lote->n; i++) {
+                double a = real(-3.15, 3.15), l = nextafter(1.0 - 0x1p-11, moneda(50) ? 0.0 : 1.0);
+                double x = l * cos(a), y = l * sin(a);
+                double u = real(-2.5, 2.5), v = real(-2.5, 2.5);
+                switch (i % 8) {
+                    case 0: u = nextafter(0.25, i & 8 ? 0.0 : 1.0); v = 0.0; break;
+                    case 1: u = nextafter(-0.75, i & 8 ? -1.0 : 0.0); v = 0.0; break;
+                    case 2: u = x * 0.5 - (x * x - y * y) * 0.25; v = (1.0 - x) * y * 0.5; break;
+                    case 3: u = -1.0 + x * 0.25; v = y * 0.25; break;
+                    case 4: u = 0.0; v = 0.5; break;
+                    case 5: u = real(-0.5, 0.25); v = real(-0.3, 0.3); break;
+                    case 6: u = -1.0; v = 0.0; break;
+                }
+                double in[2] = {s * u, v}, out[NSAL];
+                bp_func_eval(&fr, in, 2, out, NSAL);
+                uint8_t mask = i % 7 ? 255 : 127;
+                sh_write_pixel(&sr, i, (float)out[0], (float)out[1], (float)out[2], mask, true, 1.0f, BP_BM_NORMAL);
+                lote->u[0][i] = in[0];
+                lote->u[1][i] = in[1];
+                lote->pt[i] = (f1_pt){i, mask};
+            }
+            int np = lote->n;
+            kp3_pintar(P, lote);
+            kp3_devolver(P, lote);
+            /* Se ha pasado un único lote de puntos sueltos. Si queda un resto, completar la segunda
+             * pasada como en kp3_pagina, con una sola tarea para ese lote. */
+            if (P->resto) {
+                P->tarea = &P->resto;
+                kp3_trozo2(P, 0);
+                P->tarea = NULL;
+                P->resto = NULL;
+                P->aplazados = 0;
+            }
+            puntos += np;
+            for (int i = 0; i < np; i++) if (memcmp(esp + i * 4, pix + i * 4, 4 * sizeof(float))) {
+                if (verboso && malos < 3) printf("FALLO directo %d caso %d, punto %d: %.9g != %.9g\n", j, caso, i,
+                                                 esp[i * 4], pix[i * 4]);
+                malos++;
+            }
+        } else rechazados++;
+        /* Una fila oblicua, con máscara, /Domain invertido en un eje y cola de menos de cuatro puntos. Al
+         * rechazar el plan se verifica también el camino al que se vuelve. Son valores diádicos para que
+         * incrementar u y v en el grupo de cuatro dé las coordenadas del cálculo escalar bit a bit. */
+        if (ok) {
+            uint8_t mask[PUNTOS];
+            for (int i = 0; i < PUNTOS; i++) mask[i] = i % 11 == 0 ? 0 : i % 5 == 0 ? 97 : 255;
+            for (int i = 0; i < PUNTOS * 4; i++) pix[i] = esp[i] = 1.0f;
+            sm.w = sr.w = PUNTOS - 3;
+            ctx.inv = (bp_mat){1.0 / 16, -1.0 / 32, 1.0 / 8, 1.0, -2.0, 0.5};
+            ctx.dom[0] = ctx.dom[2] = -1.875;
+            ctx.dom[1] = ctx.dom[3] = 1.875;
+            ctx.clip_mask = mask;
+            ctx.clip_w = sm.w;
+            ctx.clip_h = 1;
+            sh_type1_ctx cr = ctx;
+            cr.surf = &sr;
+            cr.funcs[0] = &fr;
+            for (int i = 0; i < sr.w; i++) render_sh1_scalar_pixel(&cr, 0, i, true, true, NSAL);
+            if (P) kp3_pagina(P, 1);
+            else if (!render_sh1_rows_f1(&ctx, 0, 1)) fallos_internos++;
+            puntos += sr.w;
+            for (int i = 0; i < sr.w; i++) if (memcmp(esp + i * 4, pix + i * 4, 4 * sizeof(float))) {
+                if (verboso && malos < 3) printf("FALLO fila %d caso %d, punto %d: %.9g != %.9g\n", j, caso, i,
+                                                 esp[i * 4], pix[i * 4]);
+                malos++;
+            }
+        }
+        kp3_liberar(P);
+        ps_prog_free(prog);
+        ps_prog_free(ref);
+        free(f.b);
+    }
+    printf("paso directo: %ld planes (%ld con trampa), %ld rechazados, %ld puntos, %ld distintos\n",
+           vistos, trampas, rechazados, puntos, malos);
+    if (malos || !vistos || !trampas || !rechazados) fallos_internos++;
+}
+#endif
+
+#if KP2F_OK
+/* La primera vuelta incluye la inicialización, las demás comparten un solo trozo. Los blancos interiores
+ * cuentan para el presupuesto de texto distinto, los que separan trozos no. Devuelve si se espera la vía corta. */
+static bool frontera_texto(texto *f, int caso) {
+    const char *inicio = "0 0 0";
+    const char *paso = "2 copy dup mul exch dup mul add 4 lt{ 2 copy mul 2 mul 3 1 roll"
+                       " dup mul exch dup mul exch sub 4 index add exch 3 index add 3 2 roll 1 add 3 1 roll}";
+    const char *cola = "pop pop 3 1 roll pop pop 480 div dup dup }";
+    const int limite = (int)KP3_TEXTO_NUEVO, vuelta = (int)strlen(paso) + 2;  /* con el if */
+    /* 0..2 incluyen la cola con llave. 3..5 miden hasta el fin del segundo if. */
+    int blancos = limite + caso % 3 - 1 - (int)strlen(inicio) - 2 * vuelta;
+    if (caso < 3) blancos -= (int)strlen(cola);
+    if (caso == 6) blancos = limite - (int)strlen(inicio) - vuelta - (int)strlen("{0 add}");
+    if (caso == 7) blancos = 1;
+    pon(f, "{%s%*s%s%s ", inicio, blancos, "", paso, caso == 6 ? "{0 add}ifelse" : "if");
+    size_t segundo = f->n;
+    for (int i = 1; i < 480; i++) pon(f, "%sif ", paso);
+    if (caso == 7) pon(f, "dup%*spop ", 2 * limite, "");
+    pon(f, "%s", cola);
+    if (f->mal) return false;
+    const uint8_t *b = (const uint8_t *)f->b;
+    if (caso >= 3 && caso <= 5) {
+        size_t usado = segundo - 2;  /* sin la primera llave ni el espacio entre trozos */
+        size_t fin = kp3_fin_trozo(b, segundo + KP3_TEXTO_NUEVO - usado, segundo);
+        if (fin != (caso == 3 ? segundo + (size_t)vuelta : 0)) fallos_internos++;
+    }
+    if (caso == 6) {
+        size_t corte = 1 + KP3_TEXTO_NUEVO;  /* entre if y else */
+        if (kp3_fin_trozo(b, corte, 1) != 0 || kp3_fin_trozo(b, f->n, 1) != corte + 4) fallos_internos++;
+    }
+    return caso < 2;
+}
+
+/* Funciones largas con pocos trozos distintos. La sintaxis de if, la eliminación de bloques vacíos y el texto
+ * de los comentarios no deben cambiar el corte. Tras una instrucción entre dos tramos hace falta todo el plano. */
+static void prueba_trozos(void) {
+    long cortos = 0, puntos = 0, malos = 0;
+    for (int j = 0; j < 20; j++) {
+        texto f = {0};
+        bool corto = false;
+        if (j >= 12) corto = frontera_texto(&f, j - 12);
+        else {
+            pon(&f, "%% ignorar } if \r\n{");
+            if (j == 1) pon(&f, "true{}if ");
+            if (j == 2) pon(&f, "false{pop}if ");
+            pon(&f, " 0 0 0 ");
+            for (int i = 0; i < 480; i++) {
+                if (j == 3) pon(&f, " 0 0 eq{}if ");
+                if (j == 4) pon(&f, " true{");
+                if (j == 5) pon(&f, " %% if } ifelse true {\r\n");
+                if (j == 6 && i == 240) pon(&f, " pop pop 0 0 ");
+                if (j == 7) pon(&f, " false{1 add}if ");
+                if (j == 8) pon(&f, " 1 1 eq {dup pop} if ");
+                if (j == 9) pon(&f, " 0 true{pop}if ");
+                if (j == 10) pon(&f, " true { } { pop } ifelse ");
+                pon(&f, " 2 copy dup mul exch dup mul add 4 lt{ 2 copy mul 2 mul 3 1 roll"
+                        " dup mul exch dup mul exch sub 4 index add exch 3 index add 3 2 roll 1 add 3 1 roll");
+                if (j == 11) pon(&f, " %% clase %d if\n", i % 70);
+                pon(&f, i % 3 == 0 ? "}{}ifelse" : "}if");
+                if (j == 4) pon(&f, "}if");
+            }
+            pon(&f, " pop pop 3 1 roll pop pop 480 div dup dup }");
+        }
+        size_t len = 0;
+        uint8_t *pdf = f.mal ? NULL : pdf_de(&f, &len);
+        char err[128] = "";
+        bp_doc *doc = pdf ? bp_open_memory(pdf, len, err, sizeof(err)) : NULL;
+        bp_arena ar;
+        bp_arena_init(&ar, 0);
+        bp_val *fv = doc ? bp_load_obj(doc, &ar, 6) : NULL, *sh = doc ? bp_load_obj(doc, &ar, 5) : NULL;
+        bp_ps_func *fn = fv ? func_compile_modo(doc, &ar, fv, true) : NULL;
+        ps_ast_arena ast = {0};
+        ps_ast_scratch scr = {0};
+        ps_ast_node root;
+        bp_ps_prog *ref = (bp_ps_prog *)calloc(1, sizeof(*ref));
+        bool ok = fn && sh && ref && ps_parse_program((const uint8_t *)f.b, f.n, &root, &ast, &scr) &&
+                  plano(ref, root.u.items, root.len);
+        if (ok) {
+            cortos += fn->u.t4.prog->f1_sin_plano;
+            if (j >= 12 && corto != fn->u.t4.prog->f1_sin_plano) {
+                if (verboso) printf("FALLO frontera %d, corto esperado %d\n", j - 12, corto);
+                fallos_internos++;
+            }
+            bp_ps_func fr = *fn;
+            fr.u.t4.prog = ref;
+            float pix[LADO * LADO * 4], esp[LADO * LADO * 4];
+            for (int i = 0; i < LADO * LADO * 4; i++) pix[i] = esp[i] = 1.0f;
+            bp_surface sm = {LADO, LADO, pix, false, NULL, 0.0f}, sr = {LADO, LADO, esp, false, NULL, 0.0f};
+            bp_mat ctm = {256, 0, 0, -256, 0, LADO};
+            sh_type1_ctx cr = {.surf = &sr, .cs_kind = SH_CS_RGB, .n_funcs = 1, .funcs = {&fr}, .alpha = 1.0f,
+                               .bm = BP_BM_NORMAL, .dom = {0, LADO, 0, LADO}};
+            if (!bp_mat_invert(ctm, &cr.inv)) fallos_internos++;
+            for (int y = 0; y < LADO; y++) for (int x = 0; x < LADO; x++)
+                render_sh1_scalar_pixel(&cr, y, x, true, true, NSAL);
+            int rc = bp_render_shading_type1(doc, &ar, sh, ctm, NULL, 0, 0, 1.0f, BP_BM_NORMAL, &sm, 1);
+            if (rc != 0 || memcmp(esp, pix, sizeof(esp))) {
+                if (verboso) printf("FALLO trozos %d rc %d corto %d tramos %d, %.9g != %.9g\n", j, rc,
+                                    fn->u.t4.prog->f1_sin_plano, fn->u.t4.prog->f1_n, esp[0], pix[0]);
+                malos++;
+            }
+            puntos += LADO * LADO;
+        } else {
+            if (verboso) printf("FALLO preparación de trozos %d: %s\n", j, err);
+            fallos_internos++;
+        }
+        free(scr.items);
+        ps_ast_arena_free(&ast);
+        bp_func_free(fn);
+        ps_prog_free(ref);
+        bp_arena_free(&ar);
+        if (doc) bp_close(doc);
+        free(pdf);
+        free(f.b);
+    }
+    printf("lectura por trozos: %ld programas sin plano, %ld puntos, %ld imágenes distintas\n", cortos, puntos, malos);
+    if (!cortos || malos) fallos_internos++;
+}
+#endif
+
 int main(int argc, char **argv) {
     int n = argc > 1 ? atoi(argv[1]) : 3000;
     g_azar = argc > 2 ? strtoull(argv[2], NULL, 10) : 20261222u;
@@ -781,6 +1116,12 @@ int main(int argc, char **argv) {
         }
     }
     prueba_ciclos(10 * n);
+#if KP2F_OK
+    prueba_fases();
+    prueba_limites(32);
+    prueba_directa(13 + n / 48);
+    prueba_trozos();
+#endif
     long total = 0;
     for (int r = 0; r < N_RUTAS; r++) {
         printf("%-20s %5ld programas, %7ld comparaciones: %6ld distintas en %ld programas\n", RUTA[r],
