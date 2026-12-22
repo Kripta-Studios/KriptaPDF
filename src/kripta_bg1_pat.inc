@@ -166,6 +166,7 @@ int bp_bg1_patron_preparar(bp_doc *doc, bp_arena *arena, const bp_val *pat_stm, 
     base_job.alpha = alpha;
     base_job.bm = bm;
     base_job.surf = surf;
+    base_job.pa = bp_pa_planear(&base_job, (size_t)(ix1 - ix0) * (size_t)(iy1 - iy0));
 
     pj->base_job = base_job;
     pj->iy0 = iy0;
@@ -223,7 +224,9 @@ const uint8_t *bp_b2_patron_opaco(bp_bg1_patron *pj, const bp_surface *surf, int
 }
 
 void bp_bg1_patron_liberar(bp_bg1_patron *pj) {
-    if (pj) bp_b2_per_liberar(pj->base_job.b2);
+    if (!pj) return;
+    bp_b2_per_liberar(pj->base_job.b2);
+    bp_pa_plan_liberar(pj->base_job.pa);
     free(pj);
 }
 

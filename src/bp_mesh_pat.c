@@ -3114,6 +3114,9 @@ struct bp_pat_node {
     const struct bp_pa_kd *pa;
     int n_pa;
     float pa_media[4];
+    const struct bp_pa_rejilla *pa_rejilla;
+    const bp_pat_node **pa_hijos; /* los patrones hijos, sin repetir */
+    int n_pa_hijos;
     bool incoloro;             /* PaintType 2: la celda se pinta con color[] */
     float color[3];
 };
@@ -4835,6 +4838,7 @@ typedef struct bp_pat_job {
     float alpha;
     bp_blend_mode bm;
     bp_surface *surf;
+    struct bp_pa_plan *pa; /* media por área (kripta_pat_area.inc), o NULL */
 #if defined(KRIPTA_B2)
     /* B2: periodo del relleno (kripta_b2.inc), compartido por los trabajos, o NULL. */
     struct bp_b2_per *b2;
@@ -4852,6 +4856,19 @@ static inline void bp_pat_write_px(bp_surface *surf, int idx,
         dst[3] = 1.0f;
     } else {
         bp_composite_pixel(surf, idx, sr, sg, sb, sa, bm);
+    }
+}
+
+/* Píxeles enteros dentro del relleno, en las columnas del trabajo y las filas [y0, y1). */
+static void bp_pat_dentro(const bp_pat_job *j, int y0, int y1, int *ax0, int *ax1, int *ay0, int *ay1) {
+    *ax0 = j->ix0; *ax1 = j->ix1; *ay0 = y0; *ay1 = y1;
+    if (!j->exact_int_rect) {
+        const double fx0 = ceil(j->rx0), fx1 = floor(j->rx1);
+        const double fy0 = ceil(j->ry0), fy1 = floor(j->ry1);
+        if (fx0 > (double)*ax0) *ax0 = fx0 < (double)*ax1 ? (int)fx0 : *ax1;
+        if (fx1 < (double)*ax1) *ax1 = fx1 > (double)*ax0 ? (int)fx1 : *ax0;
+        if (fy0 > (double)*ay0) *ay0 = fy0 < (double)*ay1 ? (int)fy0 : *ay1;
+        if (fy1 < (double)*ay1) *ay1 = fy1 > (double)*ay0 ? (int)fy1 : *ay0;
     }
 }
 
@@ -4896,13 +4913,17 @@ static void *bp_pat_worker(void *arg) {
         return NULL;
     }
 
-    bp_pa_est pa_raiz;
-    if (j->cur_pat->pa_ok && bp_pa_raiz(j, &pa_raiz)) {
-        int sx0 = 0, sx1 = 0, sy0 = 0, sy1 = 0;
+    if (j->pa) {
+        int ax0, ax1, ay0, ay1;
+        bool hechos = false;
+        bp_pat_dentro(j, j->y0, j->y1, &ax0, &ax1, &ay0, &ay1);
 #if defined(KRIPTA_B2)
-        if (j->b2) bp_b2_copiar(j, &sx0, &sx1, &sy0, &sy1);
+        if (j->b2) {
+            bp_b2_copiar(j, ax0, ax1, ay0, ay1);
+            hechos = true;
+        }
 #endif
-        bp_pa_pintar(j, &pa_raiz, sx0, sx1, sy0, sy1);
+        bp_pa_pintar(j, ax0, ax1, ay0, ay1, hechos);
         return NULL;
     }
 
@@ -5213,6 +5234,7 @@ int bp_render_tiling_pattern_fill(bp_doc *doc, bp_arena *arena, const bp_val *pa
     base_job.alpha = alpha;
     base_job.bm = bm;
     base_job.surf = surf;
+    base_job.pa = bp_pa_planear(&base_job, (size_t)(ix1 - ix0) * (size_t)(iy1 - iy0));
 #if defined(KRIPTA_B2)
     bp_b2_periodo(&base_job, iy0, iy1);
 #endif
@@ -5259,6 +5281,7 @@ int bp_render_tiling_pattern_fill(bp_doc *doc, bp_arena *arena, const bp_val *pa
 #if defined(KRIPTA_B2)
     bp_b2_per_liberar(base_job.b2);
 #endif
+    bp_pa_plan_liberar(base_job.pa);
     return 0;
 }
 #if defined(KRIPTA_B1)

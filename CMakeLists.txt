@@ -107,8 +107,9 @@ if(PROJECT_IS_TOP_LEVEL)
     add_executable(kripta_tipo4_formas tests/tipo4_formas.c)
     target_link_libraries(kripta_tipo4_formas PRIVATE kret_pdf_engine::kret_pdf_engine)
     add_test(NAME tipo4_formas COMMAND kripta_tipo4_formas)
-    # Incluyen bp_ps.c: se compilan con las mismas opciones que la biblioteca (lo que se prueba es ese código).
-    foreach(prueba tipo4_diferencial tipo4_cadenas16)
+    # Incluyen bp_ps.c o bp_mesh_pat.c: se compilan con las mismas opciones que la biblioteca (lo que se prueba es ese
+    # código).
+    foreach(prueba tipo4_diferencial tipo4_cadenas16 patron_area)
         add_executable(kripta_${prueba} tests/${prueba}.c)
         set_target_properties(kripta_${prueba} PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
         target_include_directories(kripta_${prueba} PRIVATE $<TARGET_PROPERTY:kret_pdf_engine,INCLUDE_DIRECTORIES>)
