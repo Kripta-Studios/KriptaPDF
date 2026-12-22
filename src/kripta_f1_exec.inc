@@ -1275,6 +1275,38 @@ static int f1_pila_correr(const bp_ps_prog *prog, int pc, f1_ws *ws, int i, int 
     return r;
 }
 
+/* Sigue tras el tramo s con los k puntos de list, de un lote de n. Si lo que falta del programa solo depende de un
+ * contador, los puntos con la misma cuenta acaban con la misma pila: se corre una vez y se copia (en cada casilla, el
+ * último punto que se corrió y los bits de su cuenta). */
+static void f1_tras_tramo(const bp_ps_prog *prog, const f1_seq *s, f1_ws *ws, const int *list, int k, int n, int *pcv,
+                          int *spv) {
+    enum { CASILLAS = 64 };
+    struct { int i; uint64_t cuenta; } hecho[CASILLAS];
+    int solo = kp2_solo_contador(s);
+    for (int h = 0; solo >= 0 && h < CASILLAS; h++) hecho[h].i = -1;
+    for (int q = 0; q < k; q++) {
+        int i = list[q];
+        size_t bi = (size_t)i * ws->paso, bc = bi + (size_t)(spv[i] - 1 - solo);
+        if (solo >= 0 && spv[i] == s->kp2_sp && !ws->isb[bc]) {
+            uint64_t cuenta;
+            memcpy(&cuenta, &ws->stk[bc], sizeof(cuenta));
+            int h = (int)(hash_mix64(cuenta) % CASILLAS), j = hecho[h].i;
+            if (j >= 0 && hecho[h].cuenta == cuenta) {
+                size_t bj = (size_t)j * ws->paso;
+                memcpy(ws->stk + bi, ws->stk + bj, (size_t)spv[j] * sizeof(double));
+                memcpy(ws->isb + bi, ws->isb + bj, (size_t)spv[j]);
+                spv[i] = spv[j];
+                pcv[i] = pcv[j];
+                continue;
+            }
+            hecho[h].i = i;
+            hecho[h].cuenta = cuenta;
+        }
+        f1_pila_cargar(ws, i, spv[i]);
+        pcv[i] = f1_pila_correr(prog, s->skip, ws, i, n, spv);
+    }
+}
+
 /* n puntos (u[i], v[i]) de una función tipo 4 F1 de 2 entradas; out[i * n_out + k]. */
 static bool f1_eval_batch(const bp_ps_func *fn, int n, const double *uin, const double *vin,
                           double *out, int n_out, f1_ws *ws, f1_lanes *L) {
@@ -1308,11 +1340,7 @@ static bool f1_eval_batch(const bp_ps_func *fn, int n, const double *uin, const 
             for (int i = 0; i < cn; i++) if (pcv[i] == pmin) list[k++] = i;
             const f1_seq *s = &prog->f1_seqs[prog->code[pmin].u.repeat_idx];
             f2_run_seq(prog, s, ws, L, list, k, spv);
-            for (int q = 0; q < k; q++) {
-                int i = list[q];
-                f1_pila_cargar(ws, i, spv[i]);
-                pcv[i] = f1_pila_correr(prog, s->skip, ws, i, cn, spv);
-            }
+            f1_tras_tramo(prog, s, ws, list, k, cn, pcv, spv);
         }
         for (int i = 0; i < cn; i++) {
             double cout[32];

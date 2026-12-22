@@ -64,6 +64,7 @@ typedef struct f1_seq {
     int *vpc;                       /* código plano: comienzo de cada vuelta (reps + 1) */
     int kp2_estado;                 /* KP2_FIRM: 0 sin probar, 2 en autoprueba, 1 núcleo en flujo verificado, -1 no encaja */
     int kp2_sp;                     /* huecos de la pila con los que se sabe que X e Y no llegan a las salidas, o 0 */
+    int kp2_solo;                   /* 1 + el contador, si con kp2_sp huecos las salidas solo dependen de él; o 0 */
 #if defined(KRIPTA_R2_JIT) && BP_PS_HAVE_JIT_A64
     void *r2_jit;                   /* R2_JIT (kripta_f1_exec.inc): vueltas compiladas, o NULL */
     size_t r2_jit_cap;

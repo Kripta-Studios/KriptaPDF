@@ -497,7 +497,11 @@ static bool kp2_tramo(const bp_ps_prog *prog, const f1_seq *s, f1_ws *ws, const 
         if (!__atomic_compare_exchange_n(&((f1_seq *)s)->kp2_estado, &cero, 2, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
             return false;
         bool ok = kp2_probar(&c, ws);
-        if (ok && kp2_estado_muere(prog, s, &c.p, spv[list[0]])) ((f1_seq *)s)->kp2_sp = spv[list[0]];
+        if (ok && kp2_estado_muere(prog, s, &c.p, spv[list[0]])) {
+            ((f1_seq *)s)->kp2_sp = spv[list[0]];
+            if (c.p.cnt >= 0 && kp2_muertos(prog, s->skip, spv[list[0]], c.p.cnt, c.p.cnt, true))
+                ((f1_seq *)s)->kp2_solo = 1 + c.p.cnt;
+        }
         if (s->guardas && !s->kp2_sp) ok = false;
         __atomic_store_n(&((f1_seq *)s)->kp2_estado, ok ? 1 : -1, __ATOMIC_RELEASE);
         if (!ok) return false;
@@ -554,6 +558,11 @@ static bool kp2_tramo(const bp_ps_prog *prog, const f1_seq *s, f1_ws *ws, const 
     return true;
 }
 
+/* Tras el tramo s, el hueco del contador del que dependen solo las salidas (con s->kp2_sp huecos en la pila), o -1. */
+static int kp2_solo_contador(const f1_seq *s) {
+    return __atomic_load_n(&((f1_seq *)s)->kp2_estado, __ATOMIC_ACQUIRE) == 1 ? s->kp2_solo - 1 : -1;
+}
+
 #else
 #define KP2F_OK 0
 static bool kp2_tramo(const bp_ps_prog *prog, const f1_seq *s, f1_ws *ws, const int *list, int nlist, const int *spv,
@@ -561,4 +570,5 @@ static bool kp2_tramo(const bp_ps_prog *prog, const f1_seq *s, f1_ws *ws, const 
     (void)prog; (void)s; (void)ws; (void)list; (void)nlist; (void)spv; (void)remp;
     return false;
 }
+static int kp2_solo_contador(const f1_seq *s) { (void)s; return -1; }
 #endif

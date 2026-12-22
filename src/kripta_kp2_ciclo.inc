@@ -151,13 +151,16 @@ static bool kp2_recorrer(kp2_rec *R, int pc, int fin, kp2_pila *p, int prof) {
     return true;
 }
 
-/* Con sp huecos al llegar a pc, ningún hueco que quede al final del programa depende de los huecos xs e ys. */
-static bool kp2_muertos(const bp_ps_prog *prog, int pc, int sp, int xs, int ys) {
+/* Con sp huecos al llegar a pc, ningún hueco que quede al final del programa depende de los huecos h1 y h2; con otros,
+ * de ninguno salvo de esos dos. */
+static bool kp2_muertos(const bp_ps_prog *prog, int pc, int sp, int h1, int h2, bool otros) {
     kp2_pila p;
     kp2_rec R = {prog->code, 0, KP2_MUERTOS_MAX};
     p.sp = sp;
-    for (int i = 0; i < sp; i++) p.m[i] = ++R.marca;
-    p.m[sp - 1 - xs] = p.m[sp - 1 - ys] = 0;
+    for (int i = 0; i < sp; i++) {
+        int h = sp - 1 - i;
+        p.m[i] = ((h == h1 || h == h2) == otros) ? ++R.marca : 0;
+    }
     if (!kp2_recorrer(&R, pc, prog->code_len, &p, 0)) return false;
     for (int i = 0; i < p.sp; i++) if (!p.m[i]) return false;
     return true;
@@ -178,7 +181,7 @@ static bool kp2_estado_muere(const bp_ps_prog *prog, const f1_seq *s, const kp2_
     kp2_plan q;
     const f1_seq *t = kp2_siguiente(prog, s, p, &q);
     if (t && !f1_seq_feasible(prog, (int)(t - prog->f1_seqs), sp)) return false;
-    return kp2_muertos(prog, t ? t->skip : s->skip, sp, p->xs, p->ys);
+    return kp2_muertos(prog, t ? t->skip : s->skip, sp, p->xs, p->ys, false);
 }
 
 /* ---- el certificado ---- */
