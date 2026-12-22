@@ -89,6 +89,9 @@ NX_INLINE float32x4x4_t vld4q_f32(const float *p) {
     _MM_TRANSPOSE4_PS(r.val[0], r.val[1], r.val[2], r.val[3]);
     return r;
 }
+NX_INLINE float32x4_t vpaddq_f32(float32x4_t a, float32x4_t b) {
+    return nx_fijo(_mm_shuffle_ps(a, b, _MM_SHUFFLE(2, 0, 2, 0)) + _mm_shuffle_ps(a, b, _MM_SHUFFLE(3, 1, 3, 1)));
+}
 NX_INLINE void vst4q_f32(float *p, float32x4x4_t r) {
     _MM_TRANSPOSE4_PS(r.val[0], r.val[1], r.val[2], r.val[3]);
     for (int k = 0; k < 4; k++) _mm_storeu_ps(p + 4 * k, r.val[k]);

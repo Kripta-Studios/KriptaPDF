@@ -1604,7 +1604,7 @@ static void componer_media(bp_surface *dst, const float *src, int sw, int s, int
     const float norma = 1.0f / (float)(s * s);
     const size_t fila = (size_t)y * (size_t)dst->w + (size_t)dx0;
     int x = x0;
-#if defined(KRIPTA_Q1_TEXBIL) && defined(__aarch64__)
+#if defined(KRIPTA_COMP4)
     if (s == 4 && !dst->premul && comp4_admite(bm)) {
         const float32x4_t uno = vdupq_n_f32(1.0f);
         for (; x < x1; x += 4) {
@@ -1615,16 +1615,16 @@ static void componer_media(bp_surface *dst, const float *src, int sw, int s, int
                 for (int j = 0; k < n && j < 4; j++) {
                     const float32x4x4_t p = vld4q_f32(src + ((size_t)j * (size_t)sw + (size_t)(x + k) * 4u) * 4u);
                     for (int c = 0; c < 3; c++) m[c][k] = vfmaq_f32(m[c][k], p.val[c], p.val[3]);
-                    m[3][k] = m[3][k] + p.val[3];
+                    m[3][k] = C4_FIJO(m[3][k] + p.val[3]);
                 }
             }
             float32x4_t t[4];
             for (int c = 0; c < 4; c++) t[c] = vpaddq_f32(vpaddq_f32(m[c][0], m[c][1]), vpaddq_f32(m[c][2], m[c][3]));
             const uint32x4_t hay = vcgtq_f32(t[3], vdupq_n_f32(1e-7f));
-            if (!vmaxvq_u32(hay)) continue;
-            const float32x4_t inv = 1.0f / vbslq_f32(hay, t[3], uno);
+            if (!C4_ALGUNO(hay)) continue;
+            const float32x4_t inv = C4_FIJO(1.0f / vbslq_f32(hay, t[3], uno));
             const float32x4_t col[3] = {comp4_01(t[0] * inv), comp4_01(t[1] * inv), comp4_01(t[2] * inv)};
-            float32x4_t sa = vminq_f32(vbslq_f32(hay, t[3], vdupq_n_f32(0.0f)) * norma, uno) * alpha;
+            float32x4_t sa = C4_FIJO(vminq_f32(vbslq_f32(hay, t[3], vdupq_n_f32(0.0f)) * norma, uno) * alpha);
             if (smask_lum) sa = sa * comp4_01(comp4_leer(smask_lum + fila + (size_t)x, n));
             comp4_px_n(&dst->rgba[(fila + (size_t)x) * 4u], n, col, sa, bm);
         }
