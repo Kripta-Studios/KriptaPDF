@@ -498,6 +498,52 @@ static int g60_cabecera(g60_inf *z) {
     return 1;
 }
 
+#if defined(KRIPTA_G63_NUCLEO) && (G60_NEON || G60_X86)
+/* Copia solapada a menos de 16 bytes: patrón de 16 bytes por permutación y
+ * escrituras a saltos múltiplos de la distancia (en bytes; con símbolos de 16 bits la distancia en
+ * bytes es par, así que cada salto cae en frontera de símbolo). */
+static const uint8_t g63_salto[16] = {0, 16, 16, 15, 16, 15, 12, 14, 16, 9, 10, 11, 12, 13, 14, 15};
+/* g63_perm[d][i] = i % d */
+static const uint8_t g63_perm[16][16] = {
+    {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
+    {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
+    {0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1},
+    {0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2, 0},
+    {0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3},
+    {0, 1, 2, 3, 4, 0, 1, 2, 3, 4, 0, 1, 2, 3, 4, 0},
+    {0, 1, 2, 3, 4, 5, 0, 1, 2, 3, 4, 5, 0, 1, 2, 3},
+    {0, 1, 2, 3, 4, 5, 6, 0, 1, 2, 3, 4, 5, 6, 0, 1},
+    {0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 2, 3, 4, 5, 6, 7},
+    {0, 1, 2, 3, 4, 5, 6, 7, 8, 0, 1, 2, 3, 4, 5, 6},
+    {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5},
+    {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 0, 1, 2, 3, 4},
+    {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 0, 1, 2, 3},
+    {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 0, 1, 2},
+    {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 0, 1},
+    {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 0}};
+/* 16 bytes por paso desde db bytes atrás: con db >= 16 cada grupo lee solo lo ya escrito. */
+static inline void g60_copia_16(uint8_t *q, const uint8_t *fin, size_t db) {
+    do {
+        uint8_t tmp[16];
+        memcpy(tmp, q - db, 16);
+        memcpy(q, tmp, 16);
+        q += 16;
+    } while (q < fin);
+}
+#if G60_X86
+/* El mismo patrón con pshufb (SSSE3; quien llama lo comprueba con __builtin_cpu_supports). */
+__attribute__((target("ssse3"))) static void g63_patron_ssse3(uint8_t *q, const uint8_t *fin, unsigned db) {
+    const __m128i pat = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(const void *)(q - db)),
+                                         _mm_loadu_si128((const __m128i *)(const void *)g63_perm[db]));
+    const unsigned paso = g63_salto[db];
+    do {
+        _mm_storeu_si128((__m128i *)(void *)q, pat);
+        q += paso;
+    } while (q < fin);
+}
+#endif
+#endif
+
 #define G60_SIM uint8_t
 #define G60_N(x) x##8
 #include "kripta_g60_nucleo.inc"
