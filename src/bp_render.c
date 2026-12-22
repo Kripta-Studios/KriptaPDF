@@ -2742,9 +2742,9 @@ static void bp_caja_ruta(const bp_path *p, bp_mat ctm, int w, int h, int caja[4]
 #include "kripta_bg1.inc"
 #else
 /* Sin lienzo diferido, el texto se pinta siempre en su sitio. */
-static inline void bp_ld_texto(const bp_gstate *gs, const bp_path *ruta, bool *rellena, bool traza, bp_surface *surf,
-                               int depth) {
-    (void)gs; (void)ruta; (void)rellena; (void)traza; (void)surf; (void)depth;
+static inline void bp_ld_texto(const bp_gstate *gs, const bp_path *ruta, bool *rellena, bool *traza, double grosor,
+                               bp_surface *surf, int depth) {
+    (void)gs; (void)ruta; (void)rellena; (void)traza; (void)grosor; (void)surf; (void)depth;
 }
 #endif
 /* Vértices de un polígono de n <= 16 puntos en píxeles (dx, dy) y su caja; xs e ys, de paso en paso. Con ejes, si la

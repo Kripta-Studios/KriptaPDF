@@ -1,0 +1,34 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Prueba del texto trazado (Kripta Studios; ISO 32000-1, 9.3.6) en páginas de 1024 px, donde con varios hilos las cadenas
+ * van a la lista de dibujo del lienzo diferido, que un recorte vacía y otra cadena larga vuelve a abrir. En cada par, el
+ * segundo contenido pinta cada cadena dentro de un recorte a toda la página, que no pasa por la lista. Los dos, iguales
+ * bit a bit, también con 1 y con 8 hilos. */
+#include "pares.h"
+
+#define L30 "Quosque BOSCO & 8069 Sagres @$"
+#define LARGA "(" L30 L30 L30 L30 L30 ") Tj"
+#define LINEAS(tr) "BT /F1 1.3 Tf 1 TL 3 90 Td " tr " Tr " LARGA " T* " LARGA " T* " LARGA " ET "
+#define BAJO(tr) "BT /F1 1.3 Tf 1 0.2 -0.2 1 6 20 Tm " tr " Tr " LARGA " ET "
+#define SUELTA(c) "q 0 0 100 100 re W n " c "Q "
+#define ROJO "q 20 10 30 85 re W n 1 0 0 rg 0 60 60 40 re f Q "
+#define AZUL "0 0 1 rg 40 20 30 72 re f 0 g "
+#define DOS(estado, tr) estado LINEAS(tr) BAJO(tr), estado SUELTA(LINEAS(tr)) SUELTA(BAJO(tr))
+#define MEZCLA(estado, tr) estado LINEAS(tr) ROJO BAJO(tr) AZUL LINEAS(tr) ROJO, \
+                           estado SUELTA(LINEAS(tr)) ROJO SUELTA(BAJO(tr)) AZUL SUELTA(LINEAS(tr)) ROJO
+
+static const par pares[] = {
+    {"trazo fino", DOS("0.05 w ", "1"), 1024, 0},
+    {"relleno y trazo", DOS("0.12 w 0 0.4 0 RG ", "2"), 1024, 0},
+    {"trazo grueso", DOS("0.4 w ", "1"), 1024, 0},
+    {"con guiones", DOS("0.1 w [0.3 0.2] 0 d ", "1"), 1024, 0},
+    {"translúcido", DOS("/G gs 0.1 w ", "2"), 1024, 0},
+    {"entre recortes y rectángulos", MEZCLA("0.1 w ", "1"), 1024, 0},
+    {"relleno entre recortes y rectángulos", MEZCLA("", "0"), 1024, 0},
+};
+
+int main(void) {
+    return pares_correr("texto_trazado",
+                        "/Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >>"
+                        " /ExtGState << /G << /CA 0.5 /ca 0.7 >> >>",
+                        NULL, 0, pares, sizeof(pares) / sizeof(pares[0])) != 0;
+}

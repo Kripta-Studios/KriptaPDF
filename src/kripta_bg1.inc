@@ -15,7 +15,7 @@
  *     recorte ni máscara suave que iría por la ruta estándar de bp_rast_fill_path y, con B1, el relleno con
  *     patrón de mosaico (con su máscara de recorte);
  *   - texto que no es Type3 ni recorta (Tr 0..3): el relleno de cada cadena, como relleno sólido
- *     (bp_kf_pintar); su trazo vacía antes el lienzo;
+ *     (bp_kf_pintar), y su trazo, si bp_a70_stroke_band sabe pintarlo por filas (menos de 2 px de grosor);
  *   - `Do` de un formulario sin recorte: las composiciones que haría K0 con texturas de la caché, con su máscara
  *     suave (grabadora de FRANJAS, kripta_fijo_franjas.inc) o, en la ruta ajustada (formulario mayor que la
  *     caché), un lienzo hijo con el contenido del formulario.
@@ -32,12 +32,23 @@ typedef enum bp_bg1_tipo {
     BP_BG1_TRAZO = 1,  /* trazo de V4G (GU1) */
     BP_BG1_PATRON,     /* relleno con patrón de mosaico (B1) */
     BP_LD_RELLENO,     /* relleno sólido de la ruta estándar, con las aristas preparadas una vez */
+    BP_LD_CONTORNO,    /* trazo del contorno de una cadena de texto, de menos de 2 px */
     BP_LD_RECTS,       /* lote de rectángulos, relleno o trazo (núcleo de K42) */
     BP_LD_PIXEL,       /* polígono de un píxel del intérprete */
     BP_LD_FORMULARIO,  /* composiciones grabadas de un Do de formulario en caché */
     BP_LD_GRUPO,       /* formulario de la ruta ajustada: lienzo hijo pendiente */
     BP_LD_SUPERFICIE,  /* formulario de la ruta ajustada ya pintado en su superficie float */
 } bp_bg1_tipo;
+
+/* Los argumentos de bp_a70_stroke_band para un trazo sin guiones ni recorte; la ruta, tras la estructura. */
+typedef struct bp_ld_contorno {
+    bp_path ruta;
+    bp_mat ctm;
+    double grosor, inglete;
+    int remate, junta;
+    float r, g, b, a;
+    bp_blend_mode bm;
+} bp_ld_contorno;
 
 typedef struct bp_bg1_item {
     bp_bg1_tipo tipo;
@@ -49,6 +60,7 @@ typedef struct bp_bg1_item {
         struct { bp_v4_trazo t; bp_bg1_geo g; } trazo;
         struct { bp_bg1_patron *pj; uint8_t *clip; /* máscara del relleno, propiedad del lienzo */ } patron;
         bp_ld_relleno *relleno;
+        bp_ld_contorno *contorno;
         struct {
             void *rects;          /* copia de bp_dev_rect o bp_dev_rect16 */
             int n;
@@ -240,15 +252,64 @@ static bool bp_ld_meter_relleno(bp_bg1_lienzo *ld, const bp_gstate *gs, const bp
     return true;
 }
 
+static bool bp_ld_contorno_filas(const bp_ld_contorno *c, bp_surface *surf, int Y0, int Y1, bool solo_mirar,
+                                 double *medio) {
+    return bp_a70_stroke_band(&c->ruta, c->ctm, c->grosor, c->remate, c->junta, c->inglete, NULL, 0, 0.0, c->r, c->g,
+                              c->b, c->a, c->bm, NULL, surf, Y0, Y1, solo_mirar, medio);
+}
+
+/* LD1: el trazo de grosor `grosor` del contorno de una cadena. true si ha quedado guardado o K0 no pintaría nada;
+ * false: el llamador vacía el lienzo y sigue la ruta de K0. */
+static bool bp_ld_meter_contorno(bp_bg1_lienzo *ld, const bp_gstate *gs, const bp_path *path, double grosor) {
+    if (gs->clip_mask || gs->smask_dict || gs->dash_len > 0) return false;
+    bp_ld_contorno c = {*path, gs->ctm, grosor, gs->miter_limit, gs->line_cap, gs->line_join,
+                        gs->stroke_rgb[0], gs->stroke_rgb[1], gs->stroke_rgb[2], gs->stroke_alpha, gs->bm};
+    double medio = 0.0;
+    if (!bp_ld_contorno_filas(&c, ld->surf, 0, ld->surf->h, true, &medio)) return false;
+    if (medio <= 0.0) return true;
+    /* filas y columnas a las que puede llegar: la caja de los puntos con lo que sobresalen trazo y remates */
+    double x0 = 1e300, y0 = 1e300, x1 = -1e300, y1 = -1e300;
+    for (int i = 0; i < path->pt_len; i++) {
+        double x, y;
+        bp_mat_apply(gs->ctm, path->pts[i].x, path->pts[i].y, &x, &y);
+        x0 = fmin(x0, x);
+        y0 = fmin(y0, y);
+        x1 = fmax(x1, x);
+        y1 = fmax(y1, y);
+    }
+    if (!(x0 > -1e9 && y0 > -1e9 && x1 < 1e9 && y1 < 1e9)) return false;
+    const double pad = 2.0 * medio + 3.0, w = (double)ld->surf->w, h = (double)ld->surf->h;
+    bp_bg1_item *it = bp_bg1_hueco(ld);
+    bp_ld_contorno *g;
+    const size_t np = (size_t)path->pt_len * sizeof(bp_pt), ns = (size_t)path->sub_len * sizeof(bp_subpath);
+    if (!it || !bp_ld_cabe(ld, sizeof(*g) + np + ns)) return false;
+    g = (bp_ld_contorno *)malloc(sizeof(*g) + np + ns);
+    if (!g) return false;
+    *g = c;
+    g->ruta.pts = (bp_pt *)(g + 1);
+    g->ruta.subs = (bp_subpath *)(g->ruta.pts + path->pt_len);
+    memcpy(g->ruta.pts, path->pts, np);
+    memcpy(g->ruta.subs, path->subs, ns);
+    it->tipo = BP_LD_CONTORNO;
+    it->u.contorno = g;
+    it->x0 = (int)fmin(fmax(floor(x0 - pad), 0.0), w);
+    it->y0 = (int)fmin(fmax(floor(y0 - pad), 0.0), h);
+    it->x1 = (int)fmin(fmax(ceil(x1 + pad), 0.0), w);
+    it->y1 = (int)fmin(fmax(ceil(y1 + pad), 0.0), h);
+    ld->n++;
+    return true;
+}
+
 /* LD1: una cadena de texto (bp_kf_pintar) con el lienzo pendiente. Su relleno va a la lista como cualquier
- * relleno sólido, con los argumentos con que bp_kf_pintar llamaría a bp_rast_fill_path (no par, un hilo), y
- * *rellena queda en false; si no se puede guardar, o si hay trazo, antes se vacía el lienzo. */
-static void bp_ld_texto(const bp_gstate *gs, const bp_path *ruta, bool *rellena, bool traza, bp_surface *surf,
-                        int depth) {
+ * relleno sólido, con los argumentos con que bp_kf_pintar llamaría a bp_rast_fill_path (no par, un hilo), y su
+ * trazo, detrás; lo guardado queda en false. Si algo no se puede guardar, antes se vacía el lienzo. */
+static void bp_ld_texto(const bp_gstate *gs, const bp_path *ruta, bool *rellena, bool *traza, double grosor,
+                        bp_surface *surf, int depth) {
     bp_bg1_lienzo *ld = bp_bg1_activo(surf, depth);
     if (!ld) return;
     if (*rellena && bp_ld_meter_relleno(ld, gs, ruta, false, 1)) *rellena = false;
-    if (*rellena || traza) bp_bg1_vaciar(ld, false);
+    if (*traza && !*rellena && bp_ld_meter_contorno(ld, gs, ruta, grosor)) *traza = false;
+    if (*rellena || *traza) bp_bg1_vaciar(ld, false);
 }
 
 /* LD1: el polígono de un píxel del intérprete (bp_composite_pixel en idx). */

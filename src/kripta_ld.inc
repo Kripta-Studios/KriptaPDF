@@ -100,6 +100,7 @@ static void bp_bg1_item_liberar(bp_bg1_lienzo *ld, bp_bg1_item *it) {
         free(it->u.patron.clip);
         break;
     case BP_LD_RELLENO: bp_ld_relleno_liberar(it->u.relleno); break;
+    case BP_LD_CONTORNO: free(it->u.contorno); break;
     case BP_LD_RECTS: free(it->u.rects.rects); break;
     case BP_LD_FORMULARIO:
         bp_fj_rec_liberar(ld->doc, it->u.formulario);

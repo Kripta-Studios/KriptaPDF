@@ -358,6 +358,9 @@ static void bp_ld_pintar(bp_bg1_lienzo *ld, bp_surface *ts, int Y0, int Y1, int 
         case BP_LD_RELLENO:
             bp_ld_relleno_filas(it->u.relleno, ts, Y0, Y1);
             break;
+        case BP_LD_CONTORNO:
+            (void)bp_ld_contorno_filas(it->u.contorno, ts, Y0, Y1, false, NULL);
+            break;
         case BP_LD_RECTS: {
             uint16_t *cov = m->cobertura[nivel];
             bp_rect_batch rb;
