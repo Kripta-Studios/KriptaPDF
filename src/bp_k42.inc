@@ -183,8 +183,8 @@ static void *bp_k42_worker(void *arg) {
         fila.w = ix1 - ix0;
         fila.h = 1;
         fila.rgba = j->surf->rgba + off * 4u;
-        bp_rect_batch_composite(&fila, j->clip_mask ? j->clip_mask + off : NULL,
-                                cov + (size_t)(y - f0) * paso + (size_t)(ix0 - c0), j->r, j->g, j->b, j->alpha);
+        BP_X86_FN(bp_rect_batch_composite)(&fila, j->clip_mask ? j->clip_mask + off : NULL,
+                                           cov + (size_t)(y - f0) * paso + (size_t)(ix0 - c0), j->r, j->g, j->b, j->alpha);
     }
     return NULL;
 }

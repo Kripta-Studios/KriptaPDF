@@ -2508,6 +2508,43 @@ static inline void bp_ld_texto(const bp_gstate *gs, const bp_path *ruta, bool *r
     (void)gs; (void)ruta; (void)rellena; (void)traza; (void)surf; (void)depth;
 }
 #endif
+/* Vértices de un polígono de n <= 16 puntos en píxeles (dx, dy) y su caja; xs e ys, de paso en paso. Con ejes, si la
+ * matriz no gira no se suman sus términos nulos. */
+static inline __attribute__((always_inline)) void bp_poli_px(const bp_mat *m, const double *xs, const double *ys,
+                                                             int paso, int n, bool ejes, double *dx, double *dy,
+                                                             double *x0, double *y0, double *x1, double *y1) {
+    const bp_mat cm = *m;
+    double minx = 1e300, miny = 1e300, maxx = -1e300, maxy = -1e300;
+    if (ejes && cm.b == 0.0 && cm.c == 0.0) {
+        for (int k = 0; k < n; k++) {
+            double px = BP_MAS(cm.a, xs[k * paso], cm.e);
+            double py = BP_MAS(cm.d, ys[k * paso], cm.f);
+            dx[k] = px; dy[k] = py;
+            if (px < minx) minx = px;
+            if (px > maxx) maxx = px;
+            if (py < miny) miny = py;
+            if (py > maxy) maxy = py;
+        }
+    } else {
+        for (int k = 0; k < n; k++) {
+            double px = BP_AFIN(cm.a, xs[k * paso], cm.c, ys[k * paso], cm.e);
+            double py = BP_AFIN(cm.b, xs[k * paso], cm.d, ys[k * paso], cm.f);
+            dx[k] = px; dy[k] = py;
+            if (px < minx) minx = px;
+            if (px > maxx) maxx = px;
+            if (py < miny) miny = py;
+            if (py > maxy) maxy = py;
+        }
+    }
+    *x0 = minx;
+    *y0 = miny;
+    *x1 = maxx;
+    *y1 = maxy;
+}
+BP_X86_VERSION(void, bp_poli_px, (const bp_mat *m, const double *xs, const double *ys, int paso, int n, bool ejes,
+                                  double *dx, double *dy, double *x0, double *y0, double *x1, double *y1),
+               (m, xs, ys, paso, n, ejes, dx, dy, x0, y0, x1, y1))
+
 #if defined(KRIPTA_C1)
 /* C1 (Kripta Studios, 2026-12-19): contexto del lote diferido de recortes. */
 #include "kripta_c1.inc"
@@ -4261,18 +4298,8 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                     break;
                 }
                 double dx[16], dy[16];
-                double minx = 1e300, miny = 1e300, maxx = -1e300, maxy = -1e300;
-                bp_mat cm = gs->ctm;
-                for (int k = 0; k < stag_n; k++) {
-                    double px = BP_AFIN(cm.a, stag_x[k], cm.c, stag_y[k], cm.e);
-                    double py = BP_AFIN(cm.b, stag_x[k], cm.d, stag_y[k], cm.f);
-                    dx[k] = px;
-                    dy[k] = py;
-                    if (px < minx) minx = px;
-                    if (px > maxx) maxx = px;
-                    if (py < miny) miny = py;
-                    if (py > maxy) maxy = py;
-                }
+                double minx, miny, maxx, maxy;
+                BP_X86_LLAMAR(bp_poli_px, (&gs->ctm, stag_x, stag_y, 1, stag_n, false, dx, dy, &minx, &miny, &maxx, &maxy));
                 if (maxx <= 0.0 || minx >= (double)surf->w || maxy <= 0.0 || miny >= (double)surf->h) {
                     stag_n = 0;
                     stag_closed = false;
@@ -6143,29 +6170,8 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                 ctx->pending_clip == 0 && !gs->smask_dict && gs->fill_cs != BP_CS_PATTERN) {
                 if (gs->fill_alpha <= 1e-7f) continue;
                 double dx[16], dy[16];
-                double minx = 1e300, miny = 1e300, maxx = -1e300, maxy = -1e300;
-                bp_mat cm = gs->ctm;
-                if (cm.b == 0.0 && cm.c == 0.0) {
-                    for (int k = 0; k < nv; k++) {
-                        double px = BP_MAS(cm.a, v[k * 2], cm.e);
-                        double py = BP_MAS(cm.d, v[k * 2 + 1], cm.f);
-                        dx[k] = px; dy[k] = py;
-                        if (px < minx) minx = px;
-                        if (px > maxx) maxx = px;
-                        if (py < miny) miny = py;
-                        if (py > maxy) maxy = py;
-                    }
-                } else {
-                    for (int k = 0; k < nv; k++) {
-                        double px = BP_AFIN(cm.a, v[k * 2], cm.c, v[k * 2 + 1], cm.e);
-                        double py = BP_AFIN(cm.b, v[k * 2], cm.d, v[k * 2 + 1], cm.f);
-                        dx[k] = px; dy[k] = py;
-                        if (px < minx) minx = px;
-                        if (px > maxx) maxx = px;
-                        if (py < miny) miny = py;
-                        if (py > maxy) maxy = py;
-                    }
-                }
+                double minx, miny, maxx, maxy;
+                BP_X86_LLAMAR(bp_poli_px, (&gs->ctm, v, v + 1, 2, nv, true, dx, dy, &minx, &miny, &maxx, &maxy));
                 if (maxx <= 0.0 || minx >= (double)ctx->surf->w || maxy <= 0.0 || miny >= (double)ctx->surf->h) {
                     continue;
                 }
@@ -6371,17 +6377,8 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                     break;
                 }
                 double dx[16], dy[16];
-                double minx = 1e300, miny = 1e300, maxx = -1e300, maxy = -1e300;
-                bp_mat cm = gs->ctm;
-                for (int k = 0; k < ctx->stag_n; k++) {
-                    double px = BP_AFIN(cm.a, ctx->stag_x[k], cm.c, ctx->stag_y[k], cm.e);
-                    double py = BP_AFIN(cm.b, ctx->stag_x[k], cm.d, ctx->stag_y[k], cm.f);
-                    dx[k] = px; dy[k] = py;
-                    if (px < minx) minx = px;
-                    if (px > maxx) maxx = px;
-                    if (py < miny) miny = py;
-                    if (py > maxy) maxy = py;
-                }
+                double minx, miny, maxx, maxy;
+                BP_X86_LLAMAR(bp_poli_px, (&gs->ctm, ctx->stag_x, ctx->stag_y, 1, ctx->stag_n, false, dx, dy, &minx, &miny, &maxx, &maxy));
                 if (maxx <= 0.0 || minx >= (double)ctx->surf->w || maxy <= 0.0 || miny >= (double)ctx->surf->h) {
                     ctx->stag_n = 0;
                     ctx->stag_closed = false;

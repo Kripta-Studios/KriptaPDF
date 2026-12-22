@@ -43,6 +43,8 @@ static bool bp_c1_poli_pequeno(bp_mat cm, const double *xs, const double *ys, in
     }
     return maxx - minx <= 2.0 && maxy - miny <= 2.0;
 }
+BP_X86_VERSION(bool, bp_c1_poli_pequeno, (bp_mat cm, const double *xs, const double *ys, int paso, int n),
+               (cm, xs, ys, paso, n))
 
 /* Operadores que se ejecutan con el lote abierto: no leen ni escriben la superficie ni la máscara,
  * o pasan por los enganches (n con recorte pendiente, f/F/f* con lote de rectángulos o con ruta).
@@ -67,7 +69,7 @@ static bool bp_c1_op_diferible(uint32_t op, const bp_gstate *gs, int stag_n, con
     case BP_OP1('F'):
         if (stag_n >= 3 && pt_len == 0 && rb_len == 0 && pending_clip == 0 && !gs->smask_dict &&
             gs->fill_cs != BP_CS_PATTERN && gs->fill_alpha > 1e-7f) {
-            return !bp_c1_poli_pequeno(gs->ctm, stag_x, stag_y, 1, stag_n);
+            return !BP_X86_FN(bp_c1_poli_pequeno)(gs->ctm, stag_x, stag_y, 1, stag_n);
         }
         return true;
     default:
