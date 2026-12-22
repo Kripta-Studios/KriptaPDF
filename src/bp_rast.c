@@ -533,8 +533,8 @@ BP_X86_INTEGRAR static inline void blend_clip_color(float c[3]) {
     }
 }
 
-BP_X86_INTEGRAR static inline void blend_set_lum(float c[3], float l) {
-    float d = l - blend_lum(c);
+BP_X86_INTEGRAR static inline void blend_set_lum(float c[3], const float de[3]) {
+    float d = BP_DIFLUMF(de, c);
     c[0] += d;
     c[1] += d;
     c[2] += d;
@@ -628,20 +628,20 @@ BP_X86_INTEGRAR static inline void blend_rgb_inline(bp_blend_mode bm, float br, 
     case BP_BM_HUE:
         out[0] = cs[0]; out[1] = cs[1]; out[2] = cs[2];
         blend_set_sat(out, blend_sat(cb));
-        blend_set_lum(out, blend_lum(cb));
+        blend_set_lum(out, cb);
         break;
     case BP_BM_SATURATION:
         out[0] = cb[0]; out[1] = cb[1]; out[2] = cb[2];
         blend_set_sat(out, blend_sat(cs));
-        blend_set_lum(out, blend_lum(cb));
+        blend_set_lum(out, cb);
         break;
     case BP_BM_COLOR:
         out[0] = cs[0]; out[1] = cs[1]; out[2] = cs[2];
-        blend_set_lum(out, blend_lum(cb));
+        blend_set_lum(out, cb);
         break;
     case BP_BM_LUMINOSITY:
         out[0] = cb[0]; out[1] = cb[1]; out[2] = cb[2];
-        blend_set_lum(out, blend_lum(cs));
+        blend_set_lum(out, cs);
         break;
     default:
         out[0] = sr; out[1] = sg; out[2] = sb;

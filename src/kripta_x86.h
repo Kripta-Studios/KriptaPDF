@@ -64,6 +64,9 @@ static inline float bp_fijo_f(float x) { BP_FIJARF(x); return x; }
 #define BP_SP23F(a, b, c, d, e) BP_SUMAF((a) * (b), (d) * (e), c)
 /* d * inv_a + s * a, con inv_a = 1 - a */
 #define BP_MEZCLAF(d, inv_a, s, a) BP_MASF(d, inv_a, (s) * (a))
+/* La luminosidad de p menos la de q: clang suma las diferencias de cada canal */
+#define BP_DIFLUMF(p, q) \
+    BP_LUMF(bp_fijo_f((p)[0] - (q)[0]), bp_fijo_f((p)[1] - (q)[1]), bp_fijo_f((p)[2] - (q)[2]))
 /* Composición sobre un fondo no opaco: el alfa sa + ba * (1 - sa), con el producto sin fundir porque quien llama lo usa
  * otra vez, y d * wd + s * ws */
 #define BP_ALFAF(sa, ba) bp_fijo_f((sa) + bp_fijo_f((ba) * (1.0f - (sa))))
@@ -81,6 +84,7 @@ static inline float bp_fijo_f(float x) { BP_FIJARF(x); return x; }
 #define BP_AFIN(a, x, b, y, c) ((a) * (x) + (b) * (y) + (c))
 #define BP_SP23F(a, b, c, d, e) ((a) * (b) + (c) * (d) * (e))
 #define BP_MEZCLAF(d, inv_a, s, a) ((d) * (inv_a) + (s) * (a))
+#define BP_DIFLUMF(p, q) (BP_LUMF((p)[0], (p)[1], (p)[2]) - BP_LUMF((q)[0], (q)[1], (q)[2]))
 #define BP_ALFAF(sa, ba) ((sa) + (ba) * (1.0f - (sa)))
 #define BP_SOBREF(d, wd, s, ws) ((d) * (wd) + (s) * (ws))
 #endif
