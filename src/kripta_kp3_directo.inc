@@ -227,7 +227,7 @@ static kp3_plan *kp3_nuevo(const sh_type1_ctx *sh) {
         kp2_ctx c = P->c[t];
         c.cert = false;
         kp3_constantes(&c, P->lotes[0]->reg);
-        ok = kp2_probar(&c, NULL);
+        ok = kp2_probar(&c);
     }
     if (!ok) {
         free(P->lotes[0]);

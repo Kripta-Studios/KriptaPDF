@@ -27,18 +27,12 @@
  * Solo se incluye desde kripta_f1_exec.inc bajo KRIPTA_KP2_FIRM. */
 
 #define KP2F_OK 1      /* lo mira tests/tipo4_diferencial.c */
-#ifndef KP2_W0
 #define KP2_W0 16      /* primera ventana de Brent (vueltas) */
-#endif
-#ifndef KP2_WS
 #define KP2_WS 3       /* crecimiento: w += w >> KP2_WS */
-#endif
 #define KP2_N 4096     /* puntos por llamada del núcleo (F1_CHUNK) */
 /* Autoprueba (kp2_probar): vueltas de la ronda larga. Antes 1000 (con 128 puntos, unos 15 ms de intérprete por tramo
  * con la trampa de senos); 401 cubre lo mismo (puntos fijos, ciclos, -0.0, escapes, periodos largos). */
-#ifndef KP2_PRUEBA_LARGA
 #define KP2_PRUEBA_LARGA 401
-#endif
 
 #if defined(__aarch64__)
 #include <arm_neon.h>
@@ -470,7 +464,7 @@ static void kp2_ref(const f1_seq *s, double *reg, int n, uint64_t reps) {
 /* Compara el núcleo con la referencia en KP2_PRUEBA_NP puntos de escalas variadas y con varias cuentas de vueltas
  * (incluidas algunas que obligan a saltar ciclos y a rellenar carriles). Con 16 puntos por carril, hasta con 4
  * ranuras cada carril se rellena varias veces y al final se vacía. */
-static bool kp2_probar(const kp2_ctx *c0, f1_ws *ws) {
+static bool kp2_probar(const kp2_ctx *c0) {
     const f1_seq *s = c0->s;
     enum { NP = KP2_PRUEBA_NP };
     _Static_assert(KP2_PRUEBA_NP <= F1_L, "KP2_PRUEBA_NP");
@@ -516,7 +510,6 @@ static bool kp2_probar(const kp2_ctx *c0, f1_ws *ws) {
         }
     }
     free(ref); free(buf); free(adv);
-    (void)ws;
     return ok;
 }
 
@@ -525,9 +518,8 @@ static _Thread_local double kp2_tb[8][KP2_N];
 static _Thread_local uint64_t kp2_tadv[KP2_N];
 
 /* Enganche desde f2_run_seq: el tramo para los puntos de la lista. false si no encaja (no se ha tocado nada). */
-static bool kp2_tramo(const bp_ps_prog *prog, const f1_seq *s, f1_ws *ws, const int *list, int nlist, const int *spv,
-                      const uint64_t *remp) {
-    if (remp || nlist <= 0 || nlist > KP2_N) return false;
+static bool kp2_tramo(const bp_ps_prog *prog, const f1_seq *s, f1_ws *ws, const int *list, int nlist, const int *spv) {
+    if (nlist <= 0 || nlist > KP2_N) return false;
     int estado = __atomic_load_n(&((f1_seq *)s)->kp2_estado, __ATOMIC_ACQUIRE);
     if (estado < 0 || estado == 2) return false;   /* 2: otro hilo hace la autoprueba; mientras, F2 */
     kp2_ctx c;
@@ -547,7 +539,7 @@ static bool kp2_tramo(const bp_ps_prog *prog, const f1_seq *s, f1_ws *ws, const 
         int cero = 0;
         if (!__atomic_compare_exchange_n(&((f1_seq *)s)->kp2_estado, &cero, 2, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
             return false;
-        bool ok = kp2_probar(&c, ws);
+        bool ok = kp2_probar(&c);
         if (ok && kp2_estado_muere(prog, s, &c.p, spv[list[0]])) {
             ((f1_seq *)s)->kp2_sp = spv[list[0]];
             if (c.p.cnt >= 0 && kp2_muertos(prog, s->skip, spv[list[0]], c.p.cnt, c.p.cnt, true))

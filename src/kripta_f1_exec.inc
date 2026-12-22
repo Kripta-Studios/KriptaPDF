@@ -21,15 +21,9 @@
  *    ventana de Brent con razón 9/8 (F1B_PWS), contador global de vueltas, instantáneas por
  *    máscara, memoria de trabajo una vez por hilo y lotes de F1_ROWS filas. */
 
-#ifndef F1_L
 #define F1_L 128
-#endif
-#ifndef F1_CHUNK
 #define F1_CHUNK 4096
-#endif
-#ifndef F1_ROWS
 #define F1_ROWS 4
-#endif
 
 static bool f1_seq_feasible(const bp_ps_prog *prog, int idx, int sp) {
     if (idx < 0 || idx >= prog->f1_n) return false;
@@ -68,12 +62,7 @@ static double f1_op1(ir_op op, double a, double b) {
     }
 }
 
-#ifndef F1B_PWS
 #define F1B_PWS 3
-#endif
-#ifndef F1B_FILTRO
-#define F1B_FILTRO 1
-#endif
 /* sin y cos en grados, como el intérprete (libm sobre x·π/180 redondeado): los mismos bits. */
 static void f1_trig_all(double *restrict d, const double *x, int n, int cos_) {
     if (cos_) for (int l = 0; l < n; l++) d[l] = cos(x[l] * BP_PS_DEG_TO_RAD);
@@ -247,9 +236,7 @@ static void f1_lane_jump(const f1_seq *s, f1_lanes *L, double *reg, int l) {
  *  - F2_MEZCLA: cuando una condición se cumple en al menos 1/4 de los carriles pero no en todos (con
  *    bloques pasa a menudo: un carril que ya escapó sigue en el lote hasta el cierre), las salidas y los
  *    contadores se escriben por mezcla con máscara en lugar de carril a carril. */
-#ifndef F2_SONDA_MIN
 #define F2_SONDA_MIN (2 * F1_L)   /* puntos mínimos del tramo para sondear (el fuzz lo baja a 1) */
-#endif
 
 /* Ángulo límite (grados) del filtro de F2_ANGULO para la constante c de la condición. */
 static double f2_angulo_lim(double c) {
@@ -295,13 +282,11 @@ static void f2_vuelta(const f1_seq *s, f1_lanes *L, double *reg, int nact, uint8
         const f1_unit *u = &s->u[r];
         const double *cr = reg + (size_t)u->cond_reg * F1_L;
         int ntrue = 0;
-        if (u->n_tr && F1B_FILTRO) {
+        if (u->n_tr) {
             /* c < sin|cos(a)·sin|cos(b), c >= 0: falsa si alguna cota da <= c - 1e-7. */
             f1_ir_all(s->insns, u->pre0, u->preA, reg, nact);
-            const double lim = u->sc_c - 1e-7;
             uint8_t keep[F1_L];
             memset(keep, 1, (size_t)nact);
-            (void)lim;
             const double th = f2_angulo_lim(u->sc_c);
             for (int t = 0; t < u->n_tr; t++)
                 f2_angulo_keep(keep, reg + (size_t)u->tr_reg[t] * F1_L, nact, u->tr_cos[t], th);
@@ -584,10 +569,6 @@ static void r2_jit_cb(const f1_seq *s, int64_t r, double *base, uint64_t m0, uin
     f1_ir_list(s->insns, s->u[r].preA, s->u[r].post1, base, idx, k);
 }
 
-static bool r2_es_trampa(const f1_unit *u) {
-    return u->n_tr && F1B_FILTRO;
-}
-
 /* Unidades admitidas; operandos definidos antes en la misma unidad (o huecos y constantes). */
 static bool r2_jit_apto(const f1_seq *s) {
     const int RC = s->R + s->n_consts;
@@ -596,8 +577,7 @@ static bool r2_jit_apto(const f1_seq *s) {
     int def[64];
     for (int r = 0; r < s->P; r++) {
         const f1_unit *u = &s->u[r];
-        const bool tr = r2_es_trampa(u);
-        if (u->n_tr && !tr) return false;
+        const bool tr = u->n_tr != 0;
         if (!tr && u->sc) return false;
         if (!(u->pre0 <= u->post1 && u->post1 <= u->body1 && u->body1 <= s->n_insns)) return false;
         if (tr && !(u->pre0 <= u->preA && u->preA < u->post1)) return false;
@@ -693,7 +673,7 @@ static void *r2_jit_emitir(const f1_seq *s, int W, size_t *cap_out) {
     int trlit[F1_PMAX];
     for (int r = 0; r < s->P; r++) {
         const f1_unit *u = &s->u[r];
-        if (!r2_es_trampa(u)) continue;
+        if (!u->n_tr) continue;
         const double th = f2_angulo_lim(u->sc_c);
         (void)th;
         trlit[r] = nlit;
@@ -716,7 +696,7 @@ static void *r2_jit_emitir(const f1_seq *s, int W, size_t *cap_out) {
     int vtmp[F1_PMAX][64];
     for (int r = 0; r < s->P; r++) {
         const f1_unit *u = &s->u[r];
-        const bool tr = r2_es_trampa(u);
+        const bool tr = u->n_tr != 0;
         int ini[64], fin[64];
         for (int i = 0; i < 64; i++) { ini[i] = INT32_MAX; fin[i] = -1; vtmp[r][i] = -1; }
         for (int i = u->pre0; i < u->body1; i++) {
@@ -790,7 +770,7 @@ static void *r2_jit_emitir(const f1_seq *s, int W, size_t *cap_out) {
     for (int h = 0; h < W; h++)
     for (int r = 0; r < s->P; r++) {
         const f1_unit *u = &s->u[r];
-        const bool tr = r2_es_trampa(u);
+        const bool tr = u->n_tr != 0;
         const int vf = vfh[h], xp = xb[h];
         int L2[64];
         for (int i = 0; i < 64; i++) L2[i] = i < RC ? locS[h][i] : vtmp[r][i];
@@ -1141,7 +1121,7 @@ static void f2_run_seq(const bp_ps_prog *prog, const f1_seq *s, f1_ws *ws, f1_la
     }
     uint8_t fired[F1_L], fin[F1_L];
     /* KP2_FIRM: núcleo en flujo si el tramo encaja (si no, devuelve false sin tocar nada); antes de la sonda. */
-    if (kp2_tramo(prog, s, ws, list, nlist, spv, NULL)) return;
+    if (kp2_tramo(prog, s, ws, list, nlist, spv)) return;
     L->g = 0;
     const int *lst = list;
     int nl = nlist;
