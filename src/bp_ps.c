@@ -3236,7 +3236,6 @@ static void emit_vaddpd(jit_buf *j, int d, int a, int b) { vex_rr(j, d, a, b, 1,
 static void emit_vsubpd(jit_buf *j, int d, int a, int b) { vex_rr(j, d, a, b, 1, 1, 0, 0x5C); }
 static void emit_vmulpd(jit_buf *j, int d, int a, int b) { vex_rr(j, d, a, b, 1, 1, 0, 0x59); }
 static void emit_vdivpd(jit_buf *j, int d, int a, int b) { vex_rr(j, d, a, b, 1, 1, 0, 0x5E); }
-static void emit_vmaxpd(jit_buf *j, int d, int a, int b) { vex_rr(j, d, a, b, 1, 1, 0, 0x5F); }
 static void emit_vsqrtpd(jit_buf *j, int d, int src)     { vex_rr(j, d, 0, src, 1, 1, 0, 0x51); }
 static void emit_vcmppd(jit_buf *j, int d, int a, int b, uint8_t imm) { vex_rr(j, d, a, b, 1, 1, 0, 0xC2); jb_u8(j, imm); }
 static void emit_vblendvpd(jit_buf *j, int d, int f, int t, int mask) {
@@ -3257,7 +3256,7 @@ static void jit_store_if_spill(jit_buf *j, const int *loc, int r, int ymm_used) 
 static bool jit_op_supported(ir_op op) {
     switch (op) {
         case IR_NEG: case IR_ABS: case IR_SQRT: case IR_ADD: case IR_SUB:
-        case IR_MUL: case IR_DIV: case IR_EQ: case IR_LT: case IR_LNOT:
+        case IR_MUL: case IR_DIV: case IR_EQ: case IR_LT: case IR_LE: case IR_LNOT:
         case IR_LAND: case IR_LOR: case IR_LXOR: case IR_SELECT:
             return true;
         default: return false;
@@ -3283,15 +3282,18 @@ static void emit_ir_insn_avx2(jit_buf *j, const ir_insn *in, const int *loc) {
         case IR_ABS:
             emit_vbroadcast_r9_d8(j, 15, 16); emit_vandpd(j, ydst, ya, 15); break;
         case IR_SQRT:
+            /* sqrt(a) si a >= 0 (también -0, que da -0); si no, +0 */
             emit_vcmppd(j, 15, ya, 12, 13);
-            emit_vmaxpd(j, 14, ya, 12);
-            emit_vsqrtpd(j, 14, 14);
+            emit_vsqrtpd(j, 14, ya);
             emit_vandpd(j, ydst, 14, 15);
             break;
+        /* comparaciones: la máscara se hace antes de cargar 1.0, porque b puede estar en el ymm15 de reserva */
         case IR_LT:
-            emit_vbroadcast_r9_d8(j, 15, 0); emit_vcmppd(j, ydst, ya, yb, 1); emit_vandpd(j, ydst, ydst, 15); break;
+            emit_vcmppd(j, ydst, ya, yb, 1); emit_vbroadcast_r9_d8(j, 14, 0); emit_vandpd(j, ydst, ydst, 14); break;
+        case IR_LE:
+            emit_vcmppd(j, ydst, ya, yb, 2); emit_vbroadcast_r9_d8(j, 14, 0); emit_vandpd(j, ydst, ydst, 14); break;
         case IR_EQ:
-            emit_vbroadcast_r9_d8(j, 15, 0); emit_vcmppd(j, ydst, ya, yb, 0); emit_vandpd(j, ydst, ydst, 15); break;
+            emit_vcmppd(j, ydst, ya, yb, 0); emit_vbroadcast_r9_d8(j, 14, 0); emit_vandpd(j, ydst, ydst, 14); break;
         case IR_LNOT:
             emit_vbroadcast_r9_d8(j, 15, 0); emit_vcmppd(j, ydst, ya, 12, 0); emit_vandpd(j, ydst, ydst, 15); break;
         case IR_LAND:
@@ -3727,7 +3729,6 @@ static void a64_fdiv(a64_buf *j, int d, int n, int m)  { a64_emit(j, 0x6E60FC00u
 static void a64_fneg(a64_buf *j, int d, int n)         { a64_emit(j, 0x6EE0F800u | ((uint32_t)n << 5) | (uint32_t)d); }
 static void a64_fabs(a64_buf *j, int d, int n)         { a64_emit(j, 0x4EE0F800u | ((uint32_t)n << 5) | (uint32_t)d); }
 static void a64_fsqrt(a64_buf *j, int d, int n)        { a64_emit(j, 0x6EE1F800u | ((uint32_t)n << 5) | (uint32_t)d); }
-static void a64_fmax(a64_buf *j, int d, int n, int m)  { a64_emit(j, 0x4E60F400u | ((uint32_t)m << 16) | ((uint32_t)n << 5) | (uint32_t)d); }
 static void a64_fcmeq(a64_buf *j, int d, int n, int m) { a64_emit(j, 0x4E60E400u | ((uint32_t)m << 16) | ((uint32_t)n << 5) | (uint32_t)d); }
 static void a64_fcmge(a64_buf *j, int d, int n, int m) { a64_emit(j, 0x6E60E400u | ((uint32_t)m << 16) | ((uint32_t)n << 5) | (uint32_t)d); }
 static void a64_fcmgt(a64_buf *j, int d, int n, int m) { a64_emit(j, 0x6EE0E400u | ((uint32_t)m << 16) | ((uint32_t)n << 5) | (uint32_t)d); }
@@ -3743,7 +3744,7 @@ static void a64_fmov_ws(a64_buf *j, int wd, int sn)    { a64_emit(j, 0x1E260000u
 static bool jit_op_supported_a64(ir_op op) {
     switch (op) {
         case IR_NEG: case IR_ABS: case IR_SQRT: case IR_ADD: case IR_SUB:
-        case IR_MUL: case IR_DIV: case IR_EQ: case IR_LT: case IR_LNOT:
+        case IR_MUL: case IR_DIV: case IR_EQ: case IR_LT: case IR_LE: case IR_LNOT:
         case IR_LAND: case IR_LOR: case IR_LXOR: case IR_SELECT:
             return true;
         default: return false;
@@ -3779,13 +3780,17 @@ static void emit_ir_insn_a64(a64_buf *j, const ir_insn *in, const int *loc) {
         case IR_NEG:  a64_fneg(j, vd, va); break;
         case IR_ABS:  a64_fabs(j, vd, va); break;
         case IR_SQRT:
+            /* sqrt(a) si a >= 0 (también -0, que da -0); si no, +0 */
             a64_fcmge(j, 30, va, 26);
-            a64_fmax(j, 29, va, 26);
-            a64_fsqrt(j, 29, 29);
+            a64_fsqrt(j, 29, va);
             a64_andv(j, vd, 29, 30);
             break;
         case IR_LT:
             a64_fcmgt(j, 29, vb, va);
+            a64_andv(j, vd, 29, 27);
+            break;
+        case IR_LE:
+            a64_fcmge(j, 29, vb, va);
             a64_andv(j, vd, 29, 27);
             break;
         case IR_EQ:
