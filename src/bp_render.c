@@ -4462,6 +4462,8 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                                        const uint8_t *stream_data, size_t stream_len,
                                        const bp_val *resources, bp_mat base_ctm,
                                        bp_surface *surf, int num_threads, int depth) {
+    const bp_herencia *heredado = bp_her_semilla; /* antes de volver por nada: está en la pila de quien llama */
+    bp_her_semilla = NULL;
     if (!doc || !surf || !surf->rgba) return -1;
     if (depth >= 48) return 0;
     if (!cr && (!stream_data || stream_len == 0)) return 0;
@@ -4478,8 +4480,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
         gs_stack[0] = *bp_t3_semilla;
         bp_t3_semilla = NULL;
     }
-    if (bp_her_semilla) bp_her_empezar(&gs_stack[0], bp_her_semilla, base_ctm, depth);
-    bp_her_semilla = NULL;
+    if (heredado) bp_her_empezar(&gs_stack[0], heredado, base_ctm, depth);
     bp_ko *ko = bp_ko_semilla; /* contenido de un grupo knockout (kripta_grupos.inc) */
     bp_ko_semilla = NULL;
     bp_mc_estado mc_prev = {0, 0, 0}; /* contenido marcado del intérprete que llama (bp_oc_marca) */

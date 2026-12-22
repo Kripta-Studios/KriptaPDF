@@ -19,6 +19,26 @@
 #define RAMA(a, b) "q q 0 0 1 RG q " a " Do Q Q 0.5 0 0 0.5 50 0 cm " b " Do Q 5 85 10 10 re f"
 #define CUARTO(x, y, dentro) "q .5 0 0 .5 " x " " y " cm " dentro " Do Q "
 
+/* Una página que anida más formularios de los que se dibujan (48), todos con estado heredado, no deja nada a la
+ * siguiente. */
+static int probar_tope(void) {
+    enum { NIVELES = 60 };
+    static char dic[NIVELES][128];
+    par_objeto objetos[NIVELES];
+    for (int i = 0; i < NIVELES; i++) {
+        const bool ultimo = i + 1 == NIVELES;
+        snprintf(dic[i], sizeof(dic[i]), "/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << /XObject << /F %d 0 R >> >>",
+                 ultimo ? 3 : 4 + i);
+        objetos[i] = (par_objeto){dic[i], ultimo ? CUADRO : CUADRO " /F Do"};
+    }
+    /* Se dibujan a, b, a y b, seguidas. Lo único heredado es el grosor, que se vería en las líneas de a. */
+    static const par pares[] = {
+        {"a detrás de b", CUADRO " " LINEAS, "9 w /F Do 1 w " LINEAS, 200, 1},
+        {"otra página detrás de b", LINEAS, "1 w " LINEAS, 200, 0},
+    };
+    return pares_correr("herencia_formulario, 60 niveles", "/XObject << /F 3 0 R >>", objetos, NIVELES, pares, 2);
+}
+
 int main(void) {
     static const char recursos[] = "/XObject << /C 3 0 R /L 4 0 R /T 5 0 R /P 6 0 R /N 7 0 R /R 8 0 R /K 9 0 R /M 10 0 R"
         " /U 11 0 R /G 12 0 R /S 16 0 R"
@@ -102,5 +122,6 @@ int main(void) {
          CUARTO("0", "50", "0 0 1 rg /V") CUARTO("0", "0", "1 0 0 rg /V") CUARTO("50", "50", "0 g /V") CUARTO("50", "0", "0 .6 0 rg /V"), 200, 0},
         {"opacidad", "0 0 30 100 re f /A gs /R1 Do", "0 0 30 100 re f " COLOR "6 w /A gs /R Do", 200, 0},
     };
-    return pares_correr("herencia_formulario", recursos, objetos, (int)(sizeof(objetos) / sizeof(objetos[0])), pares, (int)(sizeof(pares) / sizeof(pares[0]))) ? 1 : 0;
+    const int fallos = pares_correr("herencia_formulario", recursos, objetos, (int)(sizeof(objetos) / sizeof(objetos[0])), pares, (int)(sizeof(pares) / sizeof(pares[0])));
+    return fallos + probar_tope() ? 1 : 0;
 }
