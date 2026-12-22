@@ -398,9 +398,8 @@ static int g60_caja_iniciar(g60_caja *c) {
 }
 
 /* Tras g60_flujo: vuelca lo que quede y, si el flujo acabó antes de tiempo, compone las filas
- * incompletas con lo recibido, `filas` filas enteras de la imagen. Devuelve las filas que quedaron
- * incompletas. */
-static int g60_caja_terminar(g60_caja *c, int componer_incompletas, int64_t filas) {
+ * incompletas con lo recibido, `filas` filas enteras de la imagen. */
+static void g60_caja_terminar(g60_caja *c, int componer_incompletas, int64_t filas) {
     for (int t = 0; t < c->hilos; t++)
         if (c->priv[t].h) g60_caja_fin_parte(c, t);
     /* Las filas que no llegaron no pesan. */
@@ -410,16 +409,13 @@ static int g60_caja_terminar(g60_caja *c, int componer_incompletas, int64_t fila
         if (dy >= 0 && dy < c->dst_h) c->alto[dy] -= (1u << c->bits) - c->sig[r];
         if (c->sig[r] && dy + 1 >= 0 && dy + 1 < c->dst_h) c->alto[dy + 1] -= c->sig[r];
     }
-    int incompletas = 0;
     for (int dy = 0; dy < c->dst_h; dy++) {
         uint64_t *a = c->acc[dy];
         if (!a) continue;
-        incompletas++;
         c->acc[dy] = NULL;
         if (componer_incompletas && c->alto[dy]) g60_caja_cerrar(c, dy, a);
         free(a);
     }
-    return incompletas;
 }
 
 static void g60_caja_liberar(g60_caja *c) {

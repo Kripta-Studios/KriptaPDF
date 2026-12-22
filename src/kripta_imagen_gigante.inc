@@ -58,7 +58,6 @@ static int bp_g60_intentar(bp_par_render_ctx *ctx, bp_doc *doc, size_t off, size
     g60_caja caja;
     memset(&caja, 0, sizeof(caja));
     caja.comps = info->comps;
-    caja.hilos = 0;
     caja.row_bytes = ctx->row_bytes;
     caja.img_w = W;
     caja.img_h = H;
@@ -110,10 +109,10 @@ static int bp_g60_intentar(bp_par_render_ctx *ctx, bp_doc *doc, size_t off, size
     if (rc == 0) {
         /* Un flujo válido más corto que la imagen deja filas de salida incompletas: se componen
          * con lo recibido. */
-        (void)g60_caja_terminar(&caja, 1, (int64_t)(total / ctx->row_bytes));
+        g60_caja_terminar(&caja, 1, (int64_t)(total / ctx->row_bytes));
         if (atomic_load(&caja.error)) rc = -1;
     } else if (rc < 0) {
-        (void)g60_caja_terminar(&caja, 0, 0);
+        g60_caja_terminar(&caja, 0, 0);
     }
 fin:
     g60_caja_liberar(&caja);
