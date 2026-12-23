@@ -4460,7 +4460,8 @@ static bp_pat_node *bp_parse_pattern_node(bp_doc *doc, bp_arena *arena, const bp
         if (!bp_pat_contenido(&L, stm_data, stm_len, res, &ini, 0)) cache->rechazado = true;
         free(stm_data);
         if (cache->rechazado) {
-            if (rechazado) __atomic_store_n(rechazado, obj_num, __ATOMIC_RELAXED);
+            /* con el tope de formularios gastado, el motivo puede ser de quien lo usa y no suyo */
+            if (rechazado && cache->formularios < BP_PAT_FORM_MAX) __atomic_store_n(rechazado, obj_num, __ATOMIC_RELAXED);
             return NULL;
         }
     }

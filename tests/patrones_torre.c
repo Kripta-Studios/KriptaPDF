@@ -82,6 +82,39 @@ static void torre(int n, int pisos, double escala) {
     pdf_liberar(&doc);
 }
 
+/* La página 1 rellena con un patrón que usa 4090 formularios y otro patrón, el de la página 2: así no caben en el árbol, y
+ * solo el segundo, sí. La página 2 se ve igual antes y después de dibujar la 1. */
+static void orden(void) {
+    enum { PATRON = 7, FORMA = 9 };
+    pdf p = {0};
+    pdf_arbol(&p, 2, 3, 2);
+    for (int i = 0; i < 2; i++) {
+        pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents %d 0 R"
+                       " /Resources << /Pattern << /P %d 0 R >> >> >>", 4 + 2 * i, PATRON + i);
+        pdf_contenido(&p, "/Pattern cs /P scn 0 0 300 300 re f");
+    }
+    for (int i = 0; i < 2; i++) {
+        texto c = {0};
+        for (int k = 0; k < (i ? 20 : 4090); k++) poner(&c, "/F Do ");
+        poner(&c, "%s", i ? "1 0 0 rg 10 10 m 90 30 l 40 90 l f" : "/Pattern cs /P scn 0 0 100 100 re f");
+        pdf_flujo(&p, c.b, c.n, "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 100 100] /XStep 100"
+                  " /YStep 100 /Matrix [.031 .005 -.004 .029 0 0] /Resources << /XObject << /F %d 0 R >>"
+                  " /Pattern << /P %d 0 R >> >>", FORMA, PATRON + 1);
+        free(c.b);
+    }
+    const char *forma = "0 1 0 rg 0 0 10 10 re f";
+    pdf_flujo(&p, forma, strlen(forma), "/Type /XObject /Subtype /Form /BBox [0 0 100 100]");
+    pdf_acabar(&p);
+    static uint8_t antes[LADO * LADO * 4], px[LADO * LADO * 4];
+    bp_doc *d = pdf_abrir(&p);
+    dibujar_igual(d, 1, LADO, antes);
+    dibujar_igual(d, 0, LADO, px);
+    dibujar_igual(d, 1, LADO, px);
+    COMPROBAR(memcmp(antes, px, sizeof(px)) == 0, "la página 2 cambia tras dibujar la 1");
+    bp_close(d);
+    pdf_liberar(&p);
+}
+
 int main(void) {
     for (int n = 0; n < (int)(sizeof(figuras) / sizeof(figuras[0])); n++) {
         torre(n, 6, 0.1);
@@ -89,6 +122,7 @@ int main(void) {
     }
     torre(4, 200, 0.1);
     torre(4, 60, 0.9);
+    orden();
     if (fallos == 0) printf("patrones encadenados: bien\n");
     return fallos != 0;
 }
