@@ -8,7 +8,7 @@
  *
  * El contorno de un subcamino abierto es un polígono: el lado izquierdo de ida, el remate, el lado izquierdo de vuelta
  * y el otro remate. El de uno cerrado son dos, uno por sentido. En cada vértice, el lado de fuera del giro lleva la
- * unión y el de dentro pasa por el vértice: la ruta equivale entonces a un rectángulo por tramo y una cuña por unión,
+ * unión y el de dentro pasa por el vértice o ataja (elipse_union): la ruta equivale a un rectángulo por tramo y una cuña por unión,
  * todos con el mismo sentido, y su relleno con la regla del número de vueltas no nulo es exactamente la unión. */
 
 typedef struct trazo_elipse {
@@ -36,28 +36,34 @@ static void elipse_arco(const trazo_elipse *e, bp_pt c, bp_pt n, double giro) {
     }
 }
 
-/* Dirección unidad, en el espacio de usuario, de a hacia b (puntos del dispositivo). false si coinciden. */
-static bool elipse_dir(const trazo_elipse *e, bp_pt a, bp_pt b, bp_pt *u) {
+/* Dirección unidad y largo, en el espacio de usuario, de a hacia b (puntos del dispositivo). false si coinciden. */
+static bool elipse_dir(const trazo_elipse *e, bp_pt a, bp_pt b, bp_pt *u, double *largo) {
     const double dx = b.x - a.x, dy = b.y - a.y;
     const double x = e->inv.a * dx + e->inv.c * dy, y = e->inv.b * dx + e->inv.d * dy, l = hypot(x, y);
     if (!(l > 0.0) || !bp_finito(l)) return false;
     *u = (bp_pt){x / l, y / l};
+    *largo = l;
     return true;
 }
 
-/* El lado izquierdo en el vértice v, donde se pasa de la dirección u0 a la u1. */
-static void elipse_union(const trazo_elipse *e, bp_pt v, bp_pt u0, bp_pt u1, bool primero) {
+/* El lado izquierdo en el vértice v, donde se pasa de la dirección u0 a la u1; `corto` es el largo del menor de los dos
+ * tramos. Si los bordes de los dos se cortan, con ese punto basta: por fuera es el pico del inglete y, por dentro, lo que
+ * se quita ya lo cubre el otro tramo. */
+static void elipse_union(const trazo_elipse *e, bp_pt v, bp_pt u0, bp_pt u1, double corto, bool primero) {
     const bp_pt n0 = {-u0.y, u0.x}, n1 = {-u1.y, u1.x};
     const double cruz = u0.x * u1.y - u0.y * u1.x, punto = u0.x * u1.x + u0.y * u1.y;
-    elipse_poner(e, v, n0.x, n0.y, primero);
-    if (fabs(cruz) < 1e-7 && punto > 0.0) return;
-    if (cruz > 0.0) { /* por dentro del giro */
-        bp_path_line(e->out, v.x, v.y);
-    } else if (e->join == 1) {
-        elipse_arco(e, v, n0, atan2(fabs(cruz), punto));
-    } else if (e->join == 0 && 1.0 + punto > 1e-9 && 2.0 / (1.0 + punto) <= e->miter * e->miter) {
-        elipse_poner(e, v, (n0.x + n1.x) / (1.0 + punto), (n0.y + n1.y) / (1.0 + punto), false);
+    if (fabs(cruz) < 1e-7 && punto > 0.0) {
+        elipse_poner(e, v, n0.x, n0.y, primero);
+        return;
     }
+    if (cruz > 0.0 ? 2.0 * e->hw * cruz <= corto * (1.0 + punto)
+                   : e->join == 0 && 1.0 + punto > 1e-9 && 2.0 / (1.0 + punto) <= e->miter * e->miter) {
+        elipse_poner(e, v, (n0.x + n1.x) / (1.0 + punto), (n0.y + n1.y) / (1.0 + punto), primero);
+        return;
+    }
+    elipse_poner(e, v, n0.x, n0.y, primero);
+    if (cruz > 0.0) bp_path_line(e->out, v.x, v.y);
+    else if (e->join == 1) elipse_arco(e, v, n0, atan2(fabs(cruz), punto));
     elipse_poner(e, v, n1.x, n1.y, false);
 }
 
@@ -77,12 +83,13 @@ static void elipse_remate(const trazo_elipse *e, bp_pt v, bp_pt u, bool primero)
 /* El contorno de la poligonal de los n puntos de p, que pierde los repetidos. */
 static void elipse_poligonal(const trazo_elipse *e, bp_pt *p, int n, bool cerrada) {
     bp_pt u = {0.0, 0.0}, v;
+    double lu = 0.0, lv = 0.0;
     int k = 0;
     for (int i = 0; i < n; i++) {
         if (!bp_finito(p[i].x) || !bp_finito(p[i].y)) return;
-        if (k == 0 || elipse_dir(e, p[k - 1], p[i], &u)) p[k++] = p[i];
+        if (k == 0 || elipse_dir(e, p[k - 1], p[i], &u, &lu)) p[k++] = p[i];
     }
-    while (cerrada && k > 1 && !elipse_dir(e, p[k - 1], p[0], &u)) k--;
+    while (cerrada && k > 1 && !elipse_dir(e, p[k - 1], p[0], &u, &lu)) k--;
     if (k == 0) return;
     if (k == 1) { /* 8.5.3.2: un punto solo se ve con remate redondo */
         if (e->cap != 1) return;
@@ -95,12 +102,13 @@ static void elipse_poligonal(const trazo_elipse *e, bp_pt *p, int n, bool cerrad
     for (int s = 0; s < 2; s++) { /* de ida y de vuelta */
 #define ELIPSE_P(i) p[s == 0 ? (i) : k - 1 - (i)]
         const int uniones = cerrada ? k : k - 2;
-        bool dir = elipse_dir(e, ELIPSE_P(0), ELIPSE_P(1), &u);
+        bool dir = elipse_dir(e, ELIPSE_P(0), ELIPSE_P(1), &u, &lu);
         for (int i = 0; i < uniones && dir; i++) {
             const bp_pt q = ELIPSE_P((i + 1) % k);
-            dir = elipse_dir(e, q, ELIPSE_P((i + 2) % k), &v);
-            if (dir) elipse_union(e, q, u, v, i == 0 && (cerrada || s == 0));
+            dir = elipse_dir(e, q, ELIPSE_P((i + 2) % k), &v, &lv);
+            if (dir) elipse_union(e, q, u, v, fmin(lu, lv), i == 0 && (cerrada || s == 0));
             u = v;
+            lu = lv;
         }
         if (!cerrada && dir) elipse_remate(e, ELIPSE_P(k - 1), u, uniones == 0 && s == 0);
         if (cerrada || s == 1) bp_path_close(e->out);
@@ -118,10 +126,11 @@ static double trazo_elipse_margen(bp_mat ctm, double line_width, int join, doubl
     return trazo_elipse_radio(ctm, line_width) * (join == 0 ? fmax(miter, 1.5) : 1.5) + 2.0;
 }
 
-/* El trazo de path, o el de los guiones segs, que ya vienen en el dispositivo. */
+/* El trazo de path, o el de los guiones segs, que ya vienen en el dispositivo; con `area`, por su área exacta y no por el
+ * barrido de los rellenos. */
 static void trazo_elipse_pintar(const bp_path *path, const bp_seg *segs, int n_segs, bp_mat ctm, double line_width, int cap,
                                 int join, double miter, float r, float g, float b, float a, bp_blend_mode bm,
-                                const uint8_t *clip_mask, bp_surface *surf, int num_threads) {
+                                const uint8_t *clip_mask, bp_surface *surf, int num_threads, bool area) {
     bp_mat lineal = ctm;
     lineal.e = lineal.f = 0.0;
     bp_path out;
@@ -167,6 +176,8 @@ static void trazo_elipse_pintar(const bp_path *path, const bp_seg *segs, int n_s
         elipse_poligonal(&e, p, n, cerrada);
     }
     free(p);
-    bp_rast_fill_path(&out, bp_mat_identity(), false, r, g, b, a, bm, clip_mask, surf, num_threads);
+    if (!area || !trazo_area_pintar(&out, r, g, b, a, bm, clip_mask, surf, num_threads)) {
+        bp_rast_fill_path(&out, bp_mat_identity(), false, r, g, b, a, bm, clip_mask, surf, num_threads);
+    }
     bp_path_free(&out);
 }

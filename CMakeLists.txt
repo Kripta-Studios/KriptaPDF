@@ -122,7 +122,8 @@ if(PROJECT_IS_TOP_LEVEL)
             texto_patron texto_trazado patrones patrones_torre numeros ingletes guiones estandar grupos formularios reduccion
             medidas_pagina recortes contenido_grande recortes_curvos funciones objstm ciclos reparar guiones_largos guiones_lejanos mascaras_repetidas
             herencia_formulario color_inicial tintas_imagen recortes_varios jbig2 jpx documentos
-            fuentes mascara_fina origen_sombreado mascara_imagen trazo_deformado cmyk cal guiones_esquinas remates rectas_sueltas plano)
+            fuentes mascara_fina origen_sombreado mascara_imagen trazo_deformado cmyk cal guiones_esquinas remates rectas_sueltas plano
+            trazos_a_tope)
         kripta_prueba(${nombre})
     endforeach()
     foreach(nombre IN ITEMS

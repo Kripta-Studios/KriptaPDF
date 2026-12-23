@@ -4159,6 +4159,25 @@ sin_memoria:
     return false;
 }
 
+/* fn con cada una de las n tareas de base (como mucho 64), a la vez. */
+static void trazo_lanzar(void *(*fn)(void *), void *base, size_t tam, int n) {
+#if defined(KRIPTA_V4P)
+    bp_v4_lanzar(fn, base, tam, n); /* en el grupo persistente */
+#else
+    pthread_t threads[64];
+    bool thread_ok[64] = {0};
+    for (int i = 1; i < n; i++) {
+        thread_ok[i] = bp_pthread_create_small(&threads[i], fn, (char *)base + (size_t)i * tam) == 0;
+        if (!thread_ok[i]) fn((char *)base + (size_t)i * tam);
+    }
+    fn(base);
+    for (int i = 1; i < n; i++) {
+        if (thread_ok[i]) pthread_join(threads[i], NULL);
+    }
+#endif
+}
+
+#include "kripta_trazo_area.inc" /* el relleno del contorno de un trazo, por área exacta */
 #include "kripta_trazo_elipse.inc" /* trazos con una CTM que deforma la pluma */
 
 /* Pasa a *doblan, que hay que liberar, los segmentos de los guiones de varios tramos y deja al principio de segs los de
@@ -4178,6 +4197,20 @@ static int bp_guiones_apartar(bp_seg *segs, int num, bp_seg **doblan, int *num_d
         else segs[rectos++] = segs[i];
     }
     return rectos;
+}
+
+/* ¿Tiene path algún tramo que no sea paralelo a un eje del dispositivo? */
+static bool bp_trazo_oblicuo(const bp_path *path, bp_mat ctm) {
+    for (int i = 0; i < path->sub_len; i++) {
+        const bp_subpath *sub = &path->subs[i];
+        const int n = BP_SUB_COUNT(sub);
+        for (int k = BP_SUB_CLOSED(sub) ? 0 : 1; k < n; k++) {
+            const bp_pt a = path->pts[sub->start + (k ? k : n) - 1], b = path->pts[sub->start + k];
+            const double x = b.x - a.x, y = b.y - a.y;
+            if (fabs(ctm.a * x + ctm.c * y) > 1e-6 && fabs(ctm.b * x + ctm.d * y) > 1e-6) return true;
+        }
+    }
+    return false;
 }
 
 /* ¿Se ve algún extremo de un subtrayecto abierto de más de un tramo? Lo que lo rodea llega a dos medios grosores. */
@@ -4270,7 +4303,7 @@ static void trazo_pintar(const bp_path *path, bp_mat ctm,
 
     if (elipse) {
         trazo_elipse_pintar(path, dash_segs, num_dash_segs, ctm, line_width, line_cap, line_join, miter_limit,
-                            r, g, b, eff_a, bm, clip_mask, surf, num_threads);
+                            r, g, b, eff_a, bm, clip_mask, surf, num_threads, false);
         free(dash_segs);
         return;
     }
@@ -4278,7 +4311,7 @@ static void trazo_pintar(const bp_path *path, bp_mat ctm,
     if (dash_segs && num_dash_segs > 1 &&
         bp_guiones_se_componen(path, dash_arr, eff_dash_len, largo, scale, half_w, line_cap, eff_a, bm)) {
         trazo_elipse_pintar(path, dash_segs, num_dash_segs, ctm, line_width, line_cap, line_join, miter_limit,
-                            r, g, b, eff_a, bm, clip_mask, surf, num_threads);
+                            r, g, b, eff_a, bm, clip_mask, surf, num_threads, false);
         free(dash_segs);
         return;
     }
@@ -4290,7 +4323,7 @@ static void trazo_pintar(const bp_path *path, bp_mat ctm,
         const int rectos = bp_guiones_apartar(dash_segs, num_dash_segs, &doblan, &num_doblan);
         if (doblan) {
             trazo_elipse_pintar(path, doblan, num_doblan, ctm, line_width, line_cap, line_join, miter_limit,
-                                r, g, b, eff_a, bm, clip_mask, surf, num_threads);
+                                r, g, b, eff_a, bm, clip_mask, surf, num_threads, false);
             free(doblan);
             num_dash_segs = rectos;
             if (rectos == 0) {
@@ -4298,14 +4331,6 @@ static void trazo_pintar(const bp_path *path, bp_mat ctm,
                 return;
             }
         }
-    }
-
-    if (!dash_segs && line_join == 1 && line_cap != 1 && half_w > 1.0 && bp_extremo_visible(path, ctm, half_w, surf)) {
-        /* Con unión redonda, los tramos llevan un círculo en cada punto, que en un extremo sin remate redondo sobresale del
-         * corte (ISO 32000-1, 8.4.3.3): se rellena el contorno. */
-        trazo_elipse_pintar(path, NULL, 0, ctm, line_width, line_cap, line_join, miter_limit,
-                            r, g, b, eff_a, bm, clip_mask, surf, num_threads);
-        return;
     }
 
     /* Fast path for single open straight segment (cannot self-overlap: zero allocation!) */
@@ -4326,6 +4351,22 @@ static void trazo_pintar(const bp_path *path, bp_mat ctm,
         raster_aa_segment(surf, clip_mask, NULL, 0, 0, 0,
                           p0, p1, half_w, fino, line_cap, 0, surf->h,
                           r, g, b, eff_a, bm);
+        return;
+    }
+
+    if (!dash_segs && !de_tono && tono >= 1.0 && line_cap == 0 && half_w >= 1.0 && bp_trazo_oblicuo(path, ctm)) {
+        /* Con remate a tope, el trazo es el relleno de su contorno: los bordes llevan la cobertura de su área, como los de
+         * cualquier relleno, y sus tramos y uniones se componen de una vez (ISO 32000-1, 8.5.3.2 y 11.7.4.4). */
+        trazo_elipse_pintar(path, NULL, 0, ctm, line_width, line_cap, line_join, miter_limit,
+                            r, g, b, eff_a, bm, clip_mask, surf, num_threads, true);
+        return;
+    }
+
+    if (!dash_segs && line_join == 1 && line_cap != 1 && half_w > 1.0 && bp_extremo_visible(path, ctm, half_w, surf)) {
+        /* Con unión redonda, los tramos llevan un círculo en cada punto, que en un extremo sin remate redondo sobresale del
+         * corte (ISO 32000-1, 8.4.3.3): se rellena el contorno. */
+        trazo_elipse_pintar(path, NULL, 0, ctm, line_width, line_cap, line_join, miter_limit,
+                            r, g, b, eff_a, bm, clip_mask, surf, num_threads, false);
         return;
     }
 
@@ -4483,8 +4524,6 @@ static void trazo_pintar(const bp_path *path, bp_mat ctm,
         };
         stroke_path_worker(&t);
     } else {
-        pthread_t threads[64];
-        bool thread_ok[64] = {0};
         stroke_path_task tasks[64];
         for (int i = 0; i < nt; i++) {
             int y0 = (int)((int64_t)h * i / nt);
@@ -4495,24 +4534,7 @@ static void trazo_pintar(const bp_path *path, bp_mat ctm,
                 surf, clip_mask, r, g, b, eff_a, bm, y0, y1, &pt
             };
         }
-#if defined(KRIPTA_V4P)
-        /* V4P: mismas tareas y partición, en el grupo persistente. */
-        bp_v4_lanzar(stroke_path_worker, tasks, sizeof(tasks[0]), nt);
-        (void)threads;
-        (void)thread_ok;
-#else
-        for (int i = 1; i < nt; i++) {
-            if (bp_pthread_create_small(&threads[i], stroke_path_worker, &tasks[i]) == 0) {
-                thread_ok[i] = true;
-            } else {
-                stroke_path_worker(&tasks[i]);
-            }
-        }
-        stroke_path_worker(&tasks[0]);
-        for (int i = 1; i < nt; i++) {
-            if (thread_ok[i]) pthread_join(threads[i], NULL);
-        }
-#endif
+        trazo_lanzar(stroke_path_worker, tasks, sizeof(tasks[0]), nt);
     }
 
     free(dash_segs);
