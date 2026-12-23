@@ -3054,6 +3054,12 @@ typedef struct bp_pat_subpath {
 
 typedef struct bp_pat_node bp_pat_node;
 
+/* Una curva de un path: sus puntos de control y los n puntos que la aplanan, desde p0 (sin el primero). */
+typedef struct bp_pat_curva {
+    bp_pt c[4];
+    int p0, n;
+} bp_pat_curva;
+
 typedef struct bp_pat_op {
     bp_pat_op_kind kind;
     double x0, y0, x1, y1;     /* Outer bbox (for RECT_STROKE: [xmin-hw, ymin-hw, xmax+hw, ymax+hw]) */
@@ -3065,6 +3071,8 @@ typedef struct bp_pat_op {
     int n_pts;
     bp_pat_subpath *subs;
     int n_subs;
+    const bp_pat_curva *curvas; /* para aplanarlas mejor en una celda grande (kripta_patron_curvas.inc) */
+    int n_curvas;
     bool even_odd;
     /* Relleno de polígono: sus aristas (x0, y0, x1, y1) por franjas horizontales de [ay0, ay1]
      * (bp_pat_poly_franjas); la franja k tiene las aristas [franja[k], franja[k + 1]). */
@@ -3116,6 +3124,8 @@ struct bp_pat_node {
     struct bp_pz_moldes *pa_moldes; /* las celdas ya partidas del relleno (kripta_patron_moldes.inc), o NULL */
     bp_pat_node *pa_ligero[BP_PA_LIGEROS]; /* con menos vértices, para verlo pequeño (kripta_patron_ligero.inc) */
     bool pa_mirado[BP_PA_LIGEROS];
+    bp_pat_node *fino;         /* con las curvas aplanadas fino_k veces mejor, o NULL */
+    int fino_k;
     bool incoloro;             /* PaintType 2: la celda se pinta con color[] */
     float color[3];
 };
@@ -3169,6 +3179,8 @@ typedef struct bp_pat_path {
     int pt_len, pt_cap;
     bp_pat_subpath *subs;
     int sub_len, sub_cap;
+    bp_pat_curva *curvas;
+    int cur_len, cur_cap;
     double cur_x, cur_y;
     bool has_cur;
 } bp_pat_path;
@@ -3176,12 +3188,14 @@ typedef struct bp_pat_path {
 static void bp_pp_free(bp_pat_path *p) {
     free(p->pts);
     free(p->subs);
+    free(p->curvas);
     memset(p, 0, sizeof(*p));
 }
 
 static void bp_pp_reset(bp_pat_path *p) {
     p->pt_len = 0;
     p->sub_len = 0;
+    p->cur_len = 0;
     p->has_cur = false;
 }
 
@@ -3247,6 +3261,24 @@ static void bp_pp_cubic_rec(bp_pat_path *p, double x0, double y0,
     double x0123 = 0.5 * (x012 + x123), y0123 = 0.5 * (y012 + y123);
     bp_pp_cubic_rec(p, x0, y0, x01, y01, x012, y012, x0123, y0123, tol2, depth + 1);
     bp_pp_cubic_rec(p, x0123, y0123, x123, y123, x23, y23, x3, y3, tol2, depth + 1);
+}
+
+#define BP_PAT_TOL 1e-3  /* lo que se separan, a lo más, la curva y su cuerda al leer una celda, en pasos */
+
+/* Curva desde el punto actual, aplanada para una celda de ese paso. */
+static void bp_pp_curva(bp_pat_path *p, double paso, double x1, double y1, double x2, double y2, double x3, double y3) {
+    const double tol = BP_PAT_TOL * paso;
+    const bp_pat_curva c = {{{p->cur_x, p->cur_y}, {x1, y1}, {x2, y2}, {x3, y3}}, p->pt_len, 0};
+    bp_pp_cubic_rec(p, p->cur_x, p->cur_y, x1, y1, x2, y2, x3, y3, tol * tol, 0);
+    if (p->cur_len >= p->cur_cap) {
+        const int nc = p->cur_cap ? p->cur_cap * 2 : 16;
+        bp_pat_curva *n = (bp_pat_curva *)realloc(p->curvas, (size_t)nc * sizeof(*n));
+        if (!n) return; /* se queda como está */
+        p->curvas = n;
+        p->cur_cap = nc;
+    }
+    p->curvas[p->cur_len] = c;
+    p->curvas[p->cur_len++].n = p->pt_len - c.p0;
 }
 
 static void bp_pp_close(bp_pat_path *p) {
@@ -3614,6 +3646,23 @@ static bool bp_pat_sin_cortar(const bp_pat_gstate *gs, const bp_pat_op *op) {
            op->x1 <= gs->clip[2] + tol && op->y1 <= gs->clip[3] + tol;
 }
 
+/* Guarda en op, un relleno, las curvas de path, si ningún recorte puede tocarlas. */
+static void bp_pat_guardar_curvas(bp_pat_op *op, bp_arena *arena, const bp_pat_path *path, const bp_pat_gstate *gs) {
+    for (int i = 0; i < path->cur_len; i++) {
+        for (int k = 0; k < 4; k++) {
+            const bp_pt c = path->curvas[i].c[k];
+            if (!(c.x >= gs->clip[0] && c.y >= gs->clip[1] && c.x <= gs->clip[2] && c.y <= gs->clip[3])) {
+                return;
+            }
+        }
+    }
+    bp_pat_curva *c = path->cur_len ? (bp_pat_curva *)bp_arena_alloc(arena, (size_t)path->cur_len * sizeof(*c)) : NULL;
+    if (!c) return;
+    memcpy(c, path->curvas, (size_t)path->cur_len * sizeof(*c));
+    op->curvas = c;
+    op->n_curvas = path->cur_len;
+}
+
 /* Las dos bp_emit_pat_* dan false si el árbol no puede representar lo que pintan. */
 static bool bp_emit_pat_fill(bp_pat_node *node, bp_arena *arena, const bp_pat_path *path,
                              const bp_pat_gstate *gs, bool even_odd) {
@@ -3696,6 +3745,7 @@ static bool bp_emit_pat_fill(bp_pat_node *node, bp_arena *arena, const bp_pat_pa
     }
     op.x0 = xmin; op.y0 = ymin; op.x1 = xmax; op.y1 = ymax;
     if (!bp_pat_sin_cortar(gs, &op) || !bp_pat_poly_franjas(&op, arena)) return false;
+    bp_pat_guardar_curvas(&op, arena, path, gs);
 
     if (gs->fill_is_pat && gs->fill_pat) {
         op.kind = BP_PAT_OP_POLY_PAT;
@@ -4383,22 +4433,19 @@ static bool bp_pat_contenido(bp_pat_lector *L, const uint8_t *stm_data, size_t s
             bp_mat_apply(gs->ctm, ops[n_ops - 6].num, ops[n_ops - 5].num, &x1, &y1);
             bp_mat_apply(gs->ctm, ops[n_ops - 4].num, ops[n_ops - 3].num, &x2, &y2);
             bp_mat_apply(gs->ctm, ops[n_ops - 2].num, ops[n_ops - 1].num, &x3, &y3);
-            double tol = 1e-3 * fmax(L->node->xstep, L->node->ystep);
-            bp_pp_cubic_rec(&path, path.cur_x, path.cur_y, x1, y1, x2, y2, x3, y3, tol * tol, 0);
+            bp_pp_curva(&path, fmax(L->node->xstep, L->node->ystep), x1, y1, x2, y2, x3, y3);
         } else if (strcmp(kw, "v") == 0 && n_ops >= 4 && path.has_cur) {
             bien = bp_pat_abierta(&path);
             double x2, y2, x3, y3;
             bp_mat_apply(gs->ctm, ops[n_ops - 4].num, ops[n_ops - 3].num, &x2, &y2);
             bp_mat_apply(gs->ctm, ops[n_ops - 2].num, ops[n_ops - 1].num, &x3, &y3);
-            double tol = 1e-3 * fmax(L->node->xstep, L->node->ystep);
-            bp_pp_cubic_rec(&path, path.cur_x, path.cur_y, path.cur_x, path.cur_y, x2, y2, x3, y3, tol * tol, 0);
+            bp_pp_curva(&path, fmax(L->node->xstep, L->node->ystep), path.cur_x, path.cur_y, x2, y2, x3, y3);
         } else if (strcmp(kw, "y") == 0 && n_ops >= 4 && path.has_cur) {
             bien = bp_pat_abierta(&path);
             double x1, y1, x3, y3;
             bp_mat_apply(gs->ctm, ops[n_ops - 4].num, ops[n_ops - 3].num, &x1, &y1);
             bp_mat_apply(gs->ctm, ops[n_ops - 2].num, ops[n_ops - 1].num, &x3, &y3);
-            double tol = 1e-3 * fmax(L->node->xstep, L->node->ystep);
-            bp_pp_cubic_rec(&path, path.cur_x, path.cur_y, x1, y1, x3, y3, x3, y3, tol * tol, 0);
+            bp_pp_curva(&path, fmax(L->node->xstep, L->node->ystep), x1, y1, x3, y3, x3, y3);
         } else if (strcmp(kw, "h") == 0) {
             bp_pp_close(&path);
         } else if (strcmp(kw, "re") == 0 && n_ops >= 4) {
@@ -4591,6 +4638,8 @@ static inline bool bp_box_fuera_op(const bp_pat_op *op, double bx0, double by0, 
     return (op->kind == BP_PAT_OP_POLY_FILL || op->kind == BP_PAT_OP_POLY_PAT) &&
            bp_pat_caja_en_poly(op, bx0, by0, bx1, by1) == 0;
 }
+
+#include "kripta_patron_curvas.inc"
 
 static inline bool bp_box_inside_op(const bp_pat_op *op, double bx0, double by0, double bx1, double by1) {
     switch (op->kind) {
@@ -5243,6 +5292,7 @@ int bp_render_tiling_pattern_fill(bp_doc *doc, bp_arena *arena, const bp_val *pa
             break;
         }
         if (vx1 > cur_pat->bx1 || vy1 > cur_pat->by1) break;
+        cur_pat = bp_pat_afinar_cerca(cur_pat, vx0, vy0, vx1, vy1, ux, uy, vx, vy);
 
         bool matched_descent = false;
         bool blocked = false;
@@ -5307,7 +5357,7 @@ int bp_render_tiling_pattern_fill(bp_doc *doc, bp_arena *arena, const bp_val *pa
     base_job.exact_int_rect = exact_int_rect;
     base_job.solid_fill = solid_fill;
     memcpy(base_job.solid_rgb, solid_rgb, sizeof(solid_rgb));
-    base_job.cur_pat = cur_pat;
+    base_job.cur_pat = solid_fill ? cur_pat : bp_pat_afinar_vista(cur_pat, wx, wy, rw, rh, ux, uy, vx, vy);
     base_job.pieza = pieza;
     base_job.scx = scx; base_job.scy = scy;
     base_job.wx = wx; base_job.wy = wy;

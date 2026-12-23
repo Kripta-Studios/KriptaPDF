@@ -92,6 +92,7 @@ int bp_bg1_patron_preparar(bp_doc *doc, bp_arena *arena, const bp_val *pat_stm, 
             break;
         }
         if (vx1 > cur_pat->bx1 || vy1 > cur_pat->by1) break;
+        cur_pat = bp_pat_afinar_cerca(cur_pat, vx0, vy0, vx1, vy1, ux, uy, vx, vy);
 
         bool matched_descent = false;
         bool blocked = false;
@@ -158,7 +159,7 @@ int bp_bg1_patron_preparar(bp_doc *doc, bp_arena *arena, const bp_val *pat_stm, 
     base_job.exact_int_rect = exact_int_rect;
     base_job.solid_fill = solid_fill;
     memcpy(base_job.solid_rgb, solid_rgb, sizeof(solid_rgb));
-    base_job.cur_pat = cur_pat;
+    base_job.cur_pat = solid_fill ? cur_pat : bp_pat_afinar_vista(cur_pat, wx, wy, rw, rh, ux, uy, vx, vy);
     base_job.pieza = pieza;
     base_job.scx = scx; base_job.scy = scy;
     base_job.wx = wx; base_job.wy = wy;

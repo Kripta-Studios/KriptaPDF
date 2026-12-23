@@ -625,7 +625,9 @@ static bp_pa_plan *bp_pa_planear(const bp_pat_job *j, size_t npx, double celda) 
     size_t en_tablas = 0;
     for (int i = 0; i < n; i++) {
         bp_pa_est *e = &est[i];
-        if (!e->menuda && e->prof < BP_PA_PROF) e->p = bp_pa_a_escala(e->p, e->jac);
+        if (!e->menuda && e->prof < BP_PA_PROF) {
+            e->p = bp_pa_a_escala(bp_pat_afinar(e->p, fmax(hypot(e->D[0], e->D[2]), hypot(e->D[1], e->D[3]))), e->jac);
+        }
         const bp_pat_node *p = e->p;
         lejos = fmax(lejos, e->lejos);
         plan->piezas = plan->piezas || p->pa_piezas;
