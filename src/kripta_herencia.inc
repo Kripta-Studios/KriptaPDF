@@ -240,7 +240,7 @@ static unsigned bp_her_distinto(const bp_gstate *g) {
     if (g->fill_cs != BP_CS_GRAY) d |= BP_HER_REL_CS;
     if (g->stroke_cs != BP_CS_GRAY) d |= BP_HER_TRZ_CS;
     if (g->fill_rgb[0] != 0.0f || g->fill_rgb[1] != 0.0f || g->fill_rgb[2] != 0.0f || g->fill_cs == BP_CS_PATTERN) d |= BP_HER_REL;
-    if (g->stroke_rgb[0] != 0.0f || g->stroke_rgb[1] != 0.0f || g->stroke_rgb[2] != 0.0f) d |= BP_HER_TRZ;
+    if (g->stroke_rgb[0] != 0.0f || g->stroke_rgb[1] != 0.0f || g->stroke_rgb[2] != 0.0f || g->stroke_cs == BP_CS_PATTERN) d |= BP_HER_TRZ;
     if (g->line_width != 1.0) d |= BP_HER_GROSOR;
     if (g->line_cap != 0) d |= BP_HER_REMATE;
     if (g->line_join != 0) d |= BP_HER_UNION;
@@ -291,7 +291,7 @@ static const bp_herencia *bp_heredar(bp_doc *doc, bp_arena *arena, const bp_val 
     if (!e && !q->capa) return NULL;
     bp_gstate_init_default(&h->gs, bp_mat_identity());
     h->gs.alfa_forma = g->alfa_forma;
-    h->patron = bp_mat_identity();
+    h->patron = h->patron_trz = bp_mat_identity();
     h->n = 0;
     h->guardable = true;
     h->capa = q->capa;
@@ -324,12 +324,26 @@ static const bp_herencia *bp_heredar(bp_doc *doc, bp_arena *arena, const bp_val 
         }
         if (e & BP_HER_REL) BP_HER_COPIA(fill_rgb);
     }
-    if (e & BP_HER_TRZ_CS) {
+    if ((e & (BP_HER_TRZ | BP_HER_TRZ_CS)) && g->stroke_cs == BP_CS_PATTERN) {
+        bp_mat inv;
+        if (!bp_mat_invert(form_ctm, &inv)) return NULL;
+        h->patron_trz = bp_mat_mul(g->trz_res ? g->trz_ctm : q->base_ctm, inv);
+        h->gs.trz_res = g->trz_res ? g->trz_res : q->resources;
+        h->gs.stroke_cs = BP_CS_PATTERN;
         h->gs.stroke_cs_obj = g->stroke_cs_obj;
+        memcpy(h->gs.stroke_pat_name, g->stroke_pat_name, sizeof(h->gs.stroke_pat_name));
+        BP_HER_COPIA(stroke_rgb);
+        bp_her_clave(h, &h->patron_trz, sizeof(h->patron_trz));
         if (g->stroke_cs_obj) h->guardable = false;
-        BP_HER_COPIA(stroke_cs);
+        if (g->stroke_pat_name[0]) bp_her_clave_recurso(h, doc, arena, h->gs.trz_res, "Pattern", g->stroke_pat_name);
+    } else {
+        if (e & BP_HER_TRZ_CS) {
+            h->gs.stroke_cs_obj = g->stroke_cs_obj;
+            if (g->stroke_cs_obj) h->guardable = false;
+            BP_HER_COPIA(stroke_cs);
+        }
+        if (e & BP_HER_TRZ) BP_HER_COPIA(stroke_rgb);
     }
-    if (e & BP_HER_TRZ) BP_HER_COPIA(stroke_rgb);
     if (e & BP_HER_GROSOR) BP_HER_COPIA(line_width);
     if (e & BP_HER_REMATE) BP_HER_COPIA(line_cap);
     if (e & BP_HER_UNION) BP_HER_COPIA(line_join);
@@ -366,5 +380,6 @@ static void bp_her_empezar(bp_gstate *gs, const bp_herencia *h, bp_mat base_ctm,
     *gs = h->gs;
     gs->ctm = base_ctm;
     if (gs->pat_res) gs->pat_ctm = bp_mat_mul(h->patron, base_ctm);
+    if (gs->trz_res) gs->trz_ctm = bp_mat_mul(h->patron_trz, base_ctm);
     if (gs->t3_font) gs->t3_depth = depth;
 }

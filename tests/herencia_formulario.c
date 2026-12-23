@@ -276,7 +276,7 @@ static void probar_tintas_repetidas(void) {
 int main(void) {
     static const char recursos[] = "/XObject << /C 3 0 R /L 4 0 R /T 5 0 R /P 6 0 R /N 7 0 R /R 8 0 R /K 9 0 R /M 10 0 R"
         " /U 11 0 R /G 12 0 R /S 16 0 R"
-        " /C1 19 0 R /C2 20 0 R /C3 21 0 R /N1 22 0 R /R1 23 0 R /U1 24 0 R /CT 26 0 R /LT 27 0 R /V 29 0 R /V1 38 0 R /V2 39 0 R /V3 40 0 R /V4 41 0 R >> /Font << /F 13 0 R /G 18 0 R >> /Pattern << /P 14 0 R /Q 15 0 R >>"
+        " /C1 19 0 R /C2 20 0 R /C3 21 0 R /N1 22 0 R /R1 23 0 R /U1 24 0 R /CT 26 0 R /LT 27 0 R /V 29 0 R /V1 38 0 R /V2 39 0 R /V3 40 0 R /V4 41 0 R /W 42 0 R >> /Font << /F 13 0 R /G 18 0 R >> /Pattern << /P 14 0 R /Q 15 0 R >>"
         " /ColorSpace << /X [/Indexed /DeviceRGB 1 <FF000000A000>] >>"
         " /ExtGState << /E << /LW 7 /LC 1 /D [[9 12] 3] >> /A << /ca 0.5 /CA 0.5 >> >>";
 #define FORM "/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << "
@@ -326,6 +326,7 @@ int main(void) {
         /* 39 */ {FORM "/XObject << /H 32 0 R /I 33 0 R >> >>", "0 .6 0 rg " RAMA("/H", "/I")},
         /* 40 */ {FORM "/XObject << /H 34 0 R /I 35 0 R >> >>", "0 0 1 rg " RAMA("/H", "/I")},
         /* 41 */ {FORM "/XObject << /H 36 0 R /I 37 0 R >> >>", "0 g " RAMA("/H", "/I")},
+        /* 42 W */ {FORM ">>", "0 40 m 100 40 l S"},
     };
     static const par pares[] = {
         {"color de relleno", COLOR CUADRO, COLOR "/C Do", 200, 1},
@@ -345,6 +346,9 @@ int main(void) {
         {"patrón de mosaico, formulario movido", "q 0.5 0 0 0.5 20 30 cm /U1 Do Q",
          "/Pattern cs /P scn q 0.5 0 0 0.5 20 30 cm /U Do Q", 200, 1},
         {"patrón de sombreado", "/Pattern cs /Q scn 20 30 50 50 re f", "/Pattern cs /Q scn q 0.5 0 0 0.5 20 30 cm /U Do Q", 200, 1},
+        {"trazo con patrón de mosaico", "/Pattern CS /P SCN 30 w 0 40 m 100 40 l S", "/Pattern CS /P SCN 30 w /W Do", 200, 1},
+        {"trazo con patrón de sombreado", "/Pattern CS /Q SCN 20 w 20 50 m 70 50 l S",
+         "/Pattern CS /Q SCN 40 w q 0.5 0 0 0.5 20 30 cm /W Do Q", 200, 1},
         {"espacio de color", "/X cs 0 sc 1 sc " CUADRO, "/X cs 0 sc /S Do", 200, 1},
         {"cuatro colores", "q .3 0 0 .3 0 0 cm /C1 Do Q q .3 0 0 .3 50 0 cm /C2 Do Q q .3 0 0 .3 0 50 cm /C3 Do Q"
          " q .3 0 0 .3 50 50 cm /C Do Q",

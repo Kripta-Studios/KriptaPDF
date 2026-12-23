@@ -378,10 +378,10 @@ typedef struct bp_gstate {
     bp_val *stroke_cs_obj;
     char fill_pat_name[64];
     char stroke_pat_name[64];
-    /* Patrón de relleno heredado del contenido que pinta este formulario: los recursos donde está y su espacio base en la
-     * superficie. pat_res NULL: es de este contenido (kripta_herencia.inc). */
-    const bp_val *pat_res;
-    bp_mat pat_ctm;
+    /* Patrones de relleno y de trazo heredados del contenido que pinta este formulario: los recursos donde están y su
+     * espacio base en la superficie. Con los recursos NULL, es de este contenido (kripta_herencia.inc). */
+    const bp_val *pat_res, *trz_res;
+    bp_mat pat_ctm, trz_ctm;
 
     float fill_alpha;
     float stroke_alpha;
@@ -1050,7 +1050,7 @@ typedef struct bp_her_quien {
 
 typedef struct bp_herencia {
     bp_gstate gs;    /* el estado con que empieza el formulario, sin la matriz */
-    bp_mat patron;   /* si se rellena con un patrón heredado, del espacio base de ese patrón al del formulario */
+    bp_mat patron, patron_trz; /* si se rellena o se traza con un patrón heredado, de su espacio base al del formulario */
     int n;           /* bytes de la clave */
     bool guardable;  /* la clave lo describe entero: la textura se puede guardar */
     int capa;        /* como en bp_her_quien, 0 para la ruta común */
@@ -3576,7 +3576,8 @@ static void bp_trazo_patron(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
     g.fill_alpha = gs->stroke_alpha;
     memcpy(g.fill_rgb, gs->stroke_rgb, sizeof(g.fill_rgb));
     memcpy(g.fill_pat_name, gs->stroke_pat_name, sizeof(g.fill_pat_name));
-    g.pat_res = NULL;
+    g.pat_res = gs->trz_res;
+    g.pat_ctm = gs->trz_ctm;
     bp_path caja;
     bp_path_init(&caja);
     if (bp_segmento_patron(&caja, path, gs)) {
@@ -4433,6 +4434,7 @@ static bp_mascara_imagen bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_ca
     case BP_OP3('S', 'C', 'N'):
         if (n_ops >= 1 && ops[n_ops - 1].kind == TOK_NAME) {
             snprintf(gs->stroke_pat_name, sizeof(gs->stroke_pat_name), "%s", bp_op_name(tb, &ops[n_ops - 1]));
+            gs->trz_res = NULL;
             double comps[BP_MAX_OPS];
             for (int k = 0; k < n_ops - 1; k++) comps[k] = bp_op_num(ops, n_ops, k, 0.0);
             bp_eval_color_incoloro(doc, arena, fc, gs->stroke_cs, gs->stroke_cs_obj, comps, n_ops - 1, gs->stroke_rgb);
@@ -6009,6 +6011,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                 gs->stroke_rgb[0] = gs->stroke_rgb[1] = gs->stroke_rgb[2] = gv;
             } else if (n_ops >= 1 && ops[n_ops - 1].kind == TOK_NAME) {
                 snprintf(gs->stroke_pat_name, sizeof(gs->stroke_pat_name), "%s", bp_op_name(&tb, &ops[n_ops - 1]));
+                gs->trz_res = NULL;
                 double comps[BP_MAX_OPS];
                 for (int k = 0; k < n_ops - 1; k++) comps[k] = bp_op_num(ops, n_ops, k, 0.0);
                 bp_eval_color_incoloro(doc, arena, &fc, gs->stroke_cs, gs->stroke_cs_obj, comps, n_ops - 1, gs->stroke_rgb);
