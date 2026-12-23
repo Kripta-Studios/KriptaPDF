@@ -725,6 +725,7 @@ static j2_dic *j2_dic_simbolos(j2 *j, const j2_cab *cab, const uint8_t *p, size_
     memset(norma, 0, sizeof(norma));
     j2_bm **sim = NULL;
     int32_t *anchos = NULL;
+    uint32_t n_ent = 0, n_nuevos = 0;
     bool ok = false;
     if (!d || !tcx || !ent) goto fin;
     d->plantilla = (int)(fl >> 10) & 3;
@@ -741,7 +742,8 @@ static j2_dic *j2_dic_simbolos(j2 *j, const j2_cab *cab, const uint8_t *p, size_
         i += 4;
     }
     if (n - i < 8) goto fin;
-    const uint32_t n_exp = j2_be(p + i, 4), n_nuevos = j2_be(p + i + 4, 4);
+    n_nuevos = j2_be(p + i + 4, 4);
+    const uint32_t n_exp = j2_be(p + i, 4);
     i += 8;
     if (n_nuevos > J2_MAX_SIMBOLOS || n_exp > 2 * J2_MAX_SIMBOLOS) goto fin;
 
@@ -756,7 +758,6 @@ static j2_dic *j2_dic_simbolos(j2 *j, const j2_cab *cab, const uint8_t *p, size_
         b1 = j2_tabla(j, cab, norma, 1, &sig);
         if (!hdh || !hdw || !hbm || !hag || !b1) goto fin;
     }
-    uint32_t n_ent;
     if (!j2_simbolos(j, cab, n_nuevos, &sim, &n_ent)) goto fin;
     d->propios = (j2_bm **)calloc((size_t)n_nuevos + 1, sizeof(j2_bm *));
     anchos = (int32_t *)malloc(((size_t)n_nuevos + 1) * sizeof(int32_t));
