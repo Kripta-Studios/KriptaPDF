@@ -917,6 +917,7 @@ typedef struct bp_fj_rec {
 typedef struct bp_fj_sobre {
     bp_fj_rec R;
     int s, x0, y0, w, h;
+    bool no_aislado;    /* un grupo de transparencia que se funde con lo que tiene debajo */
     bp_recorte recorte; /* la /BBox, en muestras */
 } bp_fj_sobre;
 static __thread bp_fj_rec *bp_fj_r;
@@ -946,8 +947,13 @@ static uint8_t *bp_fj_franjas(bp_doc *doc, bp_arena *arena, const bp_val *form_s
                               bp_mat f_base, int cw, int ch, float muestras, int num_threads, int depth);
 static bool bp_fj_compone(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, const bp_val *form_res);
 static bool bp_fj_sobremuestrear(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, const bp_val *form_res,
-                                 bp_mat form_ctm, const double caja[4], const int px[4], int num_threads, int depth,
-                                 bp_fj_op *o);
+                                 bp_mat form_ctm, const double caja[4], const int px[4], bool no_aislado, int num_threads,
+                                 int depth, bp_fj_op *o);
+struct bp_herencia;
+static bool bp_form_sobre_pagina(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, const bp_val *form_res, bp_mat form_ctm,
+                                 const double caja[4], double sx0, double sy0, double sx1, double sy1,
+                                 const struct bp_herencia *her, bool no_aislado, const float *smask_lum, const uint8_t *clip_mask,
+                                 float alpha, bp_blend_mode bm, bp_surface *surf, int num_threads, int depth);
 static void bp_fj_op_meter(bp_doc *doc, bp_fj_rec *R, bp_fj_op o, const float *eff_lum);
 static void bp_fj_op_pintar(bp_surface *surf, bp_fj_op *o, const float *lum, int num_threads);
 static void bp_fj_op_liberar(bp_doc *doc, bp_fj_op *o);
@@ -992,8 +998,10 @@ static float *bp_form_lum_caja(const float *smask_lum, const uint8_t *clip_mask,
 }
 
 /* Grupos de transparencia no aislados y knockout (kripta_grupos.inc). */
+enum { BP_GRUPO_NO_AISLADO = 1, BP_GRUPO_KNOCKOUT = 2 }; /* de bp_grupo_modo */
 static int bp_grupo_modo(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, const bp_val *form_res);
 static int bp_grupo_sin_fondo(const bp_surface *surf, double sx0, double sy0, double sx1, double sy1, int modo);
+static inline void bp_grupo_quitar_fondo_px(float g[4], const float fondo[4], float a);
 static bool bp_grupo_pintar(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, const bp_val *form_res,
                             bp_mat form_ctm, const double caja[4], double sx0, double sy0, double sx1, double sy1,
                             const float *eff_lum, float alpha, bp_blend_mode bm, bp_surface *surf, int num_threads, int depth, int modo);
@@ -1134,17 +1142,27 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
     const uint8_t *clave = her ? her->clave : NULL;
     const int n_clave = her ? her->n : 0;
 
+    const double caja[4] = {bx0, by0, bx1, by1};
 #if defined(KRIPTA_FIJO_FRANJAS)
     if (bp_fj_sin_pixeles(surf, bp_fj_r && bp_fj_r->depth == depth)) return; /* solo se graba a su profundidad */
     if (BP_FJ_GRABA(depth) && !bp_fj_r->ok) return; /* ya descartada */
     if (BP_FJ_GRABA(depth) && (clip_mask || grupo)) { bp_fj_r->ok = false; return; } /* FRANJAS: con recorte o con un grupo no aislado o knockout, K0 */
-    if (grupo && bp_fj_compone(doc, arena, form_stm, form_res)) grupo = bp_grupo_sin_fondo(surf, sx0, sy0, sx1, sy1, grupo);
+    if (grupo && bp_fj_compone(doc, arena, form_stm, form_res)) {
+        /* Sobre la página, con fondo o sin él, se sobremuestrea: lo que haya debajo no lo decide, porque en esta ventana puede
+         * faltar. La textura de otro formulario lo abarca entero. */
+        if (surf->muestras > 0.0f) {
+            grupo = bp_grupo_sin_fondo(surf, sx0, sy0, sx1, sy1, grupo);
+        } else if (grupo == BP_GRUPO_NO_AISLADO && allow_cache &&
+                   bp_form_sobre_pagina(doc, arena, form_stm, form_res, form_ctm, caja, sx0, sy0, sx1, sy1, her, true,
+                                        smask_lum, clip_mask, alpha, bm, surf, num_threads, depth)) {
+            return;
+        }
+    }
 #endif
     /* Con recorte, la máscara del compositor es smask_lum × clip_mask (bp_form_lum_caja). */
     float *combined_lum = NULL;
     const float *eff_lum = smask_lum;
 
-    const double caja[4] = {bx0, by0, bx1, by1};
     if (grupo) {
         /* El grupo se compone en toda su caja: con recorte, la máscara combinada de la superficie entera. */
         float *lum_grupo = clip_mask ? bp_form_lum_caja(smask_lum, clip_mask, surf->w, surf->h, 0, 0, surf->w, surf->h,
@@ -1198,31 +1216,8 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
                                   (del_tamano && !(surf->muestras > 0.0f) && !bp_form_de_varias);
 #if defined(KRIPTA_FIJO_FRANJAS)
     if (!(surf->muestras > 0.0f) && allow_cache && obj_num > 0 && !(her && her->capa) && !bp_form_ya_directo(obj_num)) {
-        const double caja[4] = {bx0, by0, bx1, by1};
-        const int px[4] = {(int)floor(bp_clampd(sx0, 0.0, surf->w)), (int)floor(bp_clampd(sy0, 0.0, surf->h)),
-                           (int)ceil(bp_clampd(sx1, 0.0, surf->w)), (int)ceil(bp_clampd(sy1, 0.0, surf->h))};
-        bp_fj_op o;
-        bp_her_semilla = her;
-        const bool sobremuestreado = bp_fj_sobremuestrear(doc, arena, form_stm, form_res, form_ctm, caja, px, num_threads,
-                                                          depth, &o);
-        bp_her_semilla = NULL;
-        if (sobremuestreado) {
-            o.alpha = alpha;
-            o.bm = bm;
-            if (BP_FJ_GRABA(depth)) {
-                bp_fj_op_meter(doc, bp_fj_r, o, eff_lum);
-                return;
-            }
-            if (clip_mask) {
-                combined_lum = bp_form_lum_caja(smask_lum, clip_mask, surf->w, surf->h, px[0], px[1], px[2], px[3],
-                                                num_threads);
-                if (combined_lum) eff_lum = combined_lum;
-            }
-            bp_fj_op_pintar(surf, &o, eff_lum, num_threads);
-            bp_fj_op_liberar(doc, &o);
-            free(combined_lum);
-            return;
-        }
+        if (bp_form_sobre_pagina(doc, arena, form_stm, form_res, form_ctm, caja, sx0, sy0, sx1, sy1, her, false, smask_lum,
+                                 clip_mask, alpha, bm, surf, num_threads, depth)) return;
         if (!conviene_directo) bp_form_marcar_directo(obj_num); /* irá siempre por su textura: no se vuelve a intentar */
     }
 #endif

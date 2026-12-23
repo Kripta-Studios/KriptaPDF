@@ -374,11 +374,13 @@ static size_t bp_fj_rec_floats(const bp_fj_rec *R, int w, int filas) {
 static size_t bp_fj_op_floats(const bp_fj_op *o) {
     if (!o->sobre) return 0;
     const bp_fj_sobre *b = o->sobre;
-    return (size_t)(b->w * b->s) * (size_t)b->s * 4u + bp_fj_rec_floats(&b->R, b->w * b->s, b->s);
+    return (size_t)(b->w * b->s) * (size_t)b->s * (b->no_aislado ? 8u : 4u) + bp_fj_rec_floats(&b->R, b->w * b->s, b->s);
 }
 
 /* Las filas [y0, y1) de dst de una composición sobremuestreada: para cada una, sus s filas de muestras (a cero, las
- * composiciones de su contenido y el recorte a la /BBox) y la media de cada s × s, que es lo que se compone. */
+ * composiciones de su contenido y el recorte a la /BBox) y la media de cada s × s, que es lo que se compone. Un grupo no
+ * aislado empieza con el fondo de cada píxel en sus muestras y al acabar se le quita, con el alfa del mismo contenido
+ * aislado, como en bp_grupo_pintar; donde el fondo es transparente da lo mismo que aislado. */
 static void bp_fj_componer_sobre(bp_surface *dst, const bp_fj_op *o, const float *lum, float *mem, int y0, int y1) {
     const bp_fj_sobre *b = o->sobre;
     const int s = b->s, ws = b->w * s;
@@ -392,11 +394,33 @@ static void bp_fj_componer_sobre(bp_surface *dst, const bp_fj_op *o, const float
         x0 /= s;
         x1 = (x1 + s - 1) / s;
         if (x0 >= x1) continue;
-        for (int j = 0; j < s; j++) {
-            memset(mem + (size_t)j * fila + (size_t)(x0 * s) * 4u, 0, (size_t)((x1 - x0) * s) * 4u * sizeof(float));
-        }
+        const float *fondo = dst->rgba + ((size_t)y * (size_t)dst->w + (size_t)b->x0) * 4u;
+        bool con_fondo = false;
+        for (int x = x0; b->no_aislado && !con_fondo && x < x1; x++) con_fondo = fondo[(size_t)x * 4u + 3u] > 0.0f;
+        const size_t bytes = (size_t)((x1 - x0) * s) * 4u * sizeof(float);
+        float *resto = mem + fila * (size_t)s * (b->no_aislado ? 2u : 1u);
         bp_surface t = {ws, b->h * s, (float *)bp_fj_virtual(mem, ys, ws, 16u), false, NULL, (float)s};
-        bp_fj_componer_ops(&b->R, &t, mem + fila * (size_t)s, ys, ys + s);
+        if (con_fondo) {
+            float *solo = mem + fila * (size_t)s; /* el contenido aislado */
+            for (int j = 0; j < s; j++) {
+                float *g = mem + (size_t)j * fila;
+                for (int x = x0 * s; x < x1 * s; x++) memcpy(g + (size_t)x * 4u, fondo + (size_t)(x / s) * 4u, 4u * sizeof(float));
+                memset(solo + (size_t)j * fila + (size_t)(x0 * s) * 4u, 0, bytes);
+            }
+            bp_surface ts = t;
+            ts.rgba = (float *)bp_fj_virtual(solo, ys, ws, 16u);
+            bp_fj_componer_ops(&b->R, &t, resto, ys, ys + s);
+            bp_fj_componer_ops(&b->R, &ts, resto, ys, ys + s);
+            for (int j = 0; j < s; j++) {
+                for (int x = x0 * s; x < x1 * s; x++) {
+                    const size_t i = (size_t)j * fila + (size_t)x * 4u;
+                    bp_grupo_quitar_fondo_px(mem + i, fondo + (size_t)(x / s) * 4u, solo[i + 3u]);
+                }
+            }
+        } else {
+            for (int j = 0; j < s; j++) memset(mem + (size_t)j * fila + (size_t)(x0 * s) * 4u, 0, bytes);
+            bp_fj_componer_ops(&b->R, &t, resto, ys, ys + s);
+        }
         bp_recorte_filas(&t, &b->recorte, x0 * s, x1 * s, ys, ys + s);
         bp_componer_media(dst, mem, ws, s, b->x0, y, x0, x1, lum, o->alpha, o->bm);
     }
@@ -641,11 +665,12 @@ static bool bp_fj_compone(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, 
 
 /* Desde bp_render_form_xobject_ex, un formulario colocado sobre la página. Si su contenido son al menos dos Do de
  * formularios (y q Q cm gs) con fusiones, se graba en o (con alfa y modo de fusión por poner) para componerlo a
- * BP_FORM_SOBRE muestras por píxel; caja es su /BBox y px, los píxeles a los que llega. false, sin nada en o: el
+ * BP_FORM_SOBRE muestras por píxel; caja es su /BBox y px, los píxeles a los que llega. Con no_aislado, es un grupo de
+ * transparencia que se funde con lo que tiene debajo. false, sin nada en o: el
  * contenido es otro, no cabe en los topes, o algún hijo no lleva un texel por muestra. */
 static bool bp_fj_sobremuestrear(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, const bp_val *form_res,
-                                 bp_mat form_ctm, const double caja[4], const int px[4], int num_threads, int depth,
-                                 bp_fj_op *o) {
+                                 bp_mat form_ctm, const double caja[4], const int px[4], bool no_aislado, int num_threads,
+                                 int depth, bp_fj_op *o) {
     const int w = px[2] - px[0], h = px[3] - px[1];
     if (w <= 0 || h <= 0 || depth + 1 >= 48 || form_stm->u.stream.data_len > 4096u ||
         !(doc->mem_budget_bytes == 0 || doc->mem_budget_bytes >= 192u * 1024u * 1024u)) return false;
@@ -667,6 +692,7 @@ static bool bp_fj_sobremuestrear(bp_doc *doc, bp_arena *arena, const bp_val *for
     b->y0 = px[1];
     b->w = w;
     b->h = h;
+    b->no_aislado = no_aislado;
     b->R.depth = depth + 1;
     b->R.area_max = resto;
     b->R.ancho = w * s;
@@ -714,4 +740,31 @@ static void bp_fj_op_pintar(bp_surface *surf, bp_fj_op *o, const float *lum, int
     tb.dst = surf;
     tb.lum = lum;
     bp_fj_tubo(&tb, num_threads);
+}
+
+/* bp_fj_sobremuestrear del formulario que en surf, sin sobremuestrear, ocupa sx0..sy1, y su composición. */
+static bool bp_form_sobre_pagina(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, const bp_val *form_res, bp_mat form_ctm,
+                                 const double caja[4], double sx0, double sy0, double sx1, double sy1,
+                                 const bp_herencia *her, bool no_aislado, const float *smask_lum, const uint8_t *clip_mask,
+                                 float alpha, bp_blend_mode bm, bp_surface *surf, int num_threads, int depth) {
+    const int px[4] = {(int)floor(bp_clampd(sx0, 0.0, surf->w)), (int)floor(bp_clampd(sy0, 0.0, surf->h)),
+                       (int)ceil(bp_clampd(sx1, 0.0, surf->w)), (int)ceil(bp_clampd(sy1, 0.0, surf->h))};
+    bp_fj_op o;
+    bp_her_semilla = her;
+    const bool hecho = bp_fj_sobremuestrear(doc, arena, form_stm, form_res, form_ctm, caja, px, no_aislado, num_threads,
+                                            depth, &o);
+    bp_her_semilla = NULL;
+    if (!hecho) return false;
+    o.alpha = alpha;
+    o.bm = bm;
+    if (BP_FJ_GRABA(depth)) {
+        bp_fj_op_meter(doc, bp_fj_r, o, smask_lum);
+        return true;
+    }
+    float *lum = clip_mask ? bp_form_lum_caja(smask_lum, clip_mask, surf->w, surf->h, px[0], px[1], px[2], px[3], num_threads)
+                           : NULL;
+    bp_fj_op_pintar(surf, &o, lum ? lum : smask_lum, num_threads);
+    bp_fj_op_liberar(doc, &o);
+    free(lum);
+    return true;
 }

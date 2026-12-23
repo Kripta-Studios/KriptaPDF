@@ -151,8 +151,6 @@ static void bp_pagina_papel(float *p, const float papel[4], size_t i0, size_t i1
     }
 }
 
-enum { BP_GRUPO_NO_AISLADO = 1, BP_GRUPO_KNOCKOUT = 2 };
-
 /* La tabla de bp_grupo_funde por formulario (doc->grupo_memo), creada la primera vez; NULL sin memoria. */
 static uint8_t *bp_grupo_memo(bp_doc *doc) {
     uint8_t *m = __atomic_load_n(&doc->grupo_memo, __ATOMIC_ACQUIRE);
@@ -339,19 +337,23 @@ static bool bp_ko_componer(bp_ko *ko, bp_gstate *gs, bp_func_cache *fc, const bp
     return true;
 }
 
-/* Quita del grupo no aislado g la contribución de su fondo (11.4.8). ag: alfa del grupo sin el fondo, con
+/* Quita del píxel g de un grupo no aislado la contribución de su fondo (11.4.8); a es su alfa sin el fondo. */
+static inline void bp_grupo_quitar_fondo_px(float g[4], const float fondo[4], float a) {
+    if (a <= 1e-7f) {
+        g[0] = g[1] = g[2] = g[3] = 0.0f;
+        return;
+    }
+    if (a > 1.0f) a = 1.0f;
+    const float k = fondo[3] / a - fondo[3];
+    for (int c = 0; c < 3; c++) g[c] = bp_clampf(g[c] + (g[c] - fondo[c]) * k, 0.0f, 1.0f);
+    g[3] = a;
+}
+
+/* Quita del grupo no aislado g la contribución de su fondo. ag: alfa del grupo sin el fondo, con
  * paso paso_ag entre píxeles. */
 static void bp_grupo_quitar_fondo(float *g, const float *fondo, const float *ag, size_t paso_ag, size_t n) {
     for (size_t i = 0; i < n; i++, g += 4, fondo += 4) {
-        float a = ag[i * paso_ag];
-        if (a <= 1e-7f) {
-            g[0] = g[1] = g[2] = g[3] = 0.0f;
-            continue;
-        }
-        if (a > 1.0f) a = 1.0f;
-        float k = fondo[3] / a - fondo[3];
-        for (int c = 0; c < 3; c++) g[c] = bp_clampf(g[c] + (g[c] - fondo[c]) * k, 0.0f, 1.0f);
-        g[3] = a;
+        bp_grupo_quitar_fondo_px(g, fondo, ag[i * paso_ag]);
     }
 }
 
