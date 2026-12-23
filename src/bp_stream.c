@@ -943,8 +943,8 @@ typedef struct bp_image_info {
     float mask_rgb[3]; /* color con que pinta una ImageMask (el de relleno; negro si no se da) */
     int hival;
     uint8_t palette[256 * 3];
-    double dmin[4];
-    double dmax[4];
+    double dmin[BP_CS_ESPECIAL_MAX]; /* más de cuatro, solo con tintas de DeviceN */
+    double dmax[BP_CS_ESPECIAL_MAX];
     bool is_default_decode;
 
     bool is_dct;
@@ -1056,7 +1056,7 @@ static bool bp_tintas_imagen(bp_doc *doc, bp_arena *arena, bp_val *cs, bp_val *t
     const bp_val *nombres = bp_resolve(doc, arena, cs->u.arr.items[1]);
     if (varias) {
         if (!nombres || nombres->type != BP_VAL_ARRAY || nombres->u.arr.len < 1 ||
-            nombres->u.arr.len > 4) return false; /* caben en dmin y dmax */
+            nombres->u.arr.len > BP_CS_ESPECIAL_MAX) return false; /* caben en dmin y dmax */
         n = (int)nombres->u.arr.len;
     }
     bp_val *alt = bp_resolve(doc, arena, cs->u.arr.items[2]);
@@ -1262,7 +1262,7 @@ static bool bp_parse_image_info(bp_doc *doc, bp_arena *arena, const bp_val *img_
     }
 
     /* Decode array */
-    for (int c = 0; c < info->comps && c < 4; c++) {
+    for (int c = 0; c < info->comps && c < BP_CS_ESPECIAL_MAX; c++) {
         info->dmin[c] = 0.0;
         if (info->cs_type == BP_CS_INDEXED) {
             info->dmax[c] = (double)((1u << info->bpc) - 1u);
@@ -1279,14 +1279,14 @@ static bool bp_parse_image_info(bp_doc *doc, bp_arena *arena, const bp_val *img_
     bp_val *dec_val = bp_dict_get_resolved(doc, arena, dict, "Decode");
     if (dec_val && dec_val->type == BP_VAL_ARRAY && dec_val->u.arr.len >= info->comps * 2) {
         info->is_default_decode = false;
-        for (int c = 0; c < info->comps && c < 4; c++) {
+        for (int c = 0; c < info->comps && c < BP_CS_ESPECIAL_MAX; c++) {
             info->dmin[c] = bp_val_num(bp_resolve(doc, arena, dec_val->u.arr.items[c * 2]), info->dmin[c]);
             info->dmax[c] = bp_val_num(bp_resolve(doc, arena, dec_val->u.arr.items[c * 2 + 1]), info->dmax[c]);
         }
         /* Check if explicitly specified decode happens to be identity [0 1 ...] */
         if (info->cs_type != BP_CS_INDEXED && info->cs_type != BP_CS_LAB) {
             bool ident = true;
-            for (int c = 0; c < info->comps && c < 4; c++) {
+            for (int c = 0; c < info->comps && c < BP_CS_ESPECIAL_MAX; c++) {
                 if (fabs(info->dmin[c] - 0.0) > 1e-6 || fabs(info->dmax[c] - 1.0) > 1e-6) {
                     ident = false;
                     break;
@@ -3299,6 +3299,26 @@ static int bp_render_giant_streaming(bp_doc *doc, const bp_val *img_stm, const b
 
 /* ==================== Normal-Sized Image Sampling & Rendering ==================== */
 
+/* La muestra i de una fila de n bytes, sin decodificar; 0 si no llega. */
+static inline double bp_muestra_cruda(const uint8_t *fila, size_t n, int bpc, size_t i) {
+    if (bpc == 8) return i < n ? fila[i] : 0.0;
+    if (bpc == 16) return 2 * i + 1 < n ? (double)((fila[2 * i] << 8) | fila[2 * i + 1]) : 0.0;
+    const size_t bit = i * (size_t)bpc;
+    return bit / 8 < n ? (double)((fila[bit / 8] >> (8 - bpc - (int)(bit % 8))) & ((1 << bpc) - 1)) : 0.0;
+}
+
+/* Las concentraciones de un píxel de DeviceN con más de cuatro tintas, por su función, en el espacio alternativo. */
+static void bp_pixel_muchas_tintas(const uint8_t *fila, size_t n, const bp_image_info *info, int64_t ix, const bp_ps_func *tinta,
+                                   double alt[4]) {
+    double v[BP_CS_ESPECIAL_MAX];
+    const double tope = (double)((1u << info->bpc) - 1u);
+    for (int c = 0; c < info->comps; c++) {
+        const double m = bp_muestra_cruda(fila, n, info->bpc, (size_t)ix * (size_t)info->comps + (size_t)c);
+        v[c] = info->dmin[c] + m / tope * (info->dmax[c] - info->dmin[c]);
+    }
+    bp_func_eval(tinta, v, info->comps, alt, info->n_alt);
+}
+
 static inline void bp_pixel_con_tintas(const uint8_t *raw, size_t raw_len, size_t row_bytes,
                                        const bp_image_info *info, int64_t ix, int64_t iy,
                                        float *out_r, float *out_g, float *out_b, float *out_a,
@@ -3364,7 +3384,8 @@ static inline void bp_pixel_con_tintas(const uint8_t *raw, size_t raw_len, size_
     *out_a = 1.0f;
     if (tinta) {
         double alt[4] = {0};
-        bp_func_eval(tinta, vals, comps, alt, info->n_alt);
+        if (comps > 4) bp_pixel_muchas_tintas(row, row_avail, info, ix, tinta, alt);
+        else bp_func_eval(tinta, vals, comps, alt, info->n_alt);
         memcpy(vals, alt, sizeof(vals));
     }
     switch (info->cs_type) {
@@ -3668,7 +3689,7 @@ static inline float bp_smask_alpha(const bp_image_mask *mask,
 static inline bool bp_colorkey_masked(const uint8_t *raw, size_t raw_len, size_t row_bytes,
                                       const bp_image_info *info, const double *ranges,
                                       int64_t ix, int64_t iy) {
-    if (!ranges || !raw || info->comps <= 0 || info->comps > 4) return false;
+    if (!ranges || !raw || info->comps <= 0 || info->comps > BP_CS_ESPECIAL_MAX) return false;
     if (ix < 0) ix = 0;
     else if (ix >= info->img_w) ix = info->img_w - 1;
     if (iy < 0) iy = 0;
@@ -4000,7 +4021,7 @@ static int bp_pintar_imagen(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
     bp_val *smask_val = externas ? bp_dict_get_resolved(doc, arena, dict, "SMask") : NULL;
     bool mask_is_stencil = false;
     bool has_smask = (smask_val && smask_val->type == BP_VAL_STREAM);
-    double colorkey_vals[16];
+    double colorkey_vals[2 * BP_CS_ESPECIAL_MAX];
     int colorkey_n = 0;
     if (!has_smask && externas) {
         bp_val *mask_val = bp_dict_get_resolved(doc, arena, dict, "Mask");
@@ -4010,7 +4031,7 @@ static int bp_pintar_imagen(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
             has_smask = true;
         } else if (mask_val && mask_val->type == BP_VAL_ARRAY) {
             int len = (int)mask_val->u.arr.len;
-            bool ok = (len >= 2 && len <= 16 && (len & 1) == 0);
+            bool ok = (len >= 2 && len <= 2 * BP_CS_ESPECIAL_MAX && (len & 1) == 0);
             for (int i = 0; ok && i < len; i++) {
                 bp_val *v = bp_resolve(doc, arena, mask_val->u.arr.items[i]);
                 if (!v || (v->type != BP_VAL_INT && v->type != BP_VAL_REAL)) ok = false;
