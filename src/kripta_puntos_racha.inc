@@ -232,7 +232,7 @@ static bool bp_puntos_forma(bp_puntos_lote *l, const bp_gstate *gs, bp_punto_for
 
 /* ¿Pinta gs en surf como la racha (sin contar el camino ni la forma)? */
 static inline bool bp_puntos_pintura(const bp_puntos_lote *l, const bp_gstate *gs, const bp_surface *surf) {
-    return surf == l->surf && gs->line_cap == 1 && gs->dash_len <= 0 && !gs->smask_dict && gs->bm == BP_BM_NORMAL &&
+    return surf == l->surf && gs->line_cap == 1 && gs->stroke_cs != BP_CS_PATTERN && gs->dash_len <= 0 && !gs->smask_dict && gs->bm == BP_BM_NORMAL &&
            gs->stroke_alpha >= 1.0f && surf->w <= BP_PUNTOS_LADO_MAX && surf->h <= BP_PUNTOS_LADO_MAX;
 }
 

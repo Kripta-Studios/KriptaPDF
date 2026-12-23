@@ -82,6 +82,18 @@ static const par pares[] = {
     {"plantilla en línea, recorte y alfa", "0 g 0 0 5 5 re f /A gs /Pattern cs /Grad scn 10 50 40 40 re f",
      "0 g 0 0 5 5 re f /A gs /Pattern cs /Grad scn 0 0 50 100 re W n 80 0 0 80 10 10 cm "
      "BI /W 2 /H 2 /IM true /F /AHx ID 4080> EI", 200, 0},
+    {"trazo con sombreado y escala desigual", "/Pattern cs /Grad scn 10 40 80 20 re f",
+     "/Pattern CS /Grad SCN 2 0 0 .5 0 0 cm 40 w 5 100 m 45 100 l S", 300, 0},
+    {"remate saliente", "/Pattern cs /DO scn 10 40 80 20 re f",
+     "/Pattern CS /DO SCN 2 J 20 w 20 50 m 80 50 l S", 200, 0},
+    {"trazo con mosaico incoloro", "/Inc cs .8 .1 .3 /INC scn 10 40 80 20 re f",
+     "/Inc CS .8 .1 .3 /INC SCN 20 w 10 50 m 90 50 l S", 200, 0},
+    {"segmento inclinado", "/Pattern cs /Grad scn 6 13 m 66 93 l 74 87 l 14 7 l h f",
+     "/Pattern CS /Grad SCN 10 w 10 10 m 70 90 l S", 200, 0},
+    {"varios segmentos, alfa y recorte", "0 g 2 2 3 3 re f /A gs /Pattern cs /Grad scn 10 20 40 10 re 10 70 40 10 re f",
+     "0 g 2 2 3 3 re f /A gs /Pattern CS /Grad SCN 0 0 50 100 re W n 10 w 10 25 m 90 25 l 10 75 m 90 75 l S", 200, 0},
+    {"guiones y relleno independiente", "/Pattern cs /Grad scn 10 40 10 20 re 30 40 10 20 re 50 40 10 20 re 70 40 10 20 re f "
+     "0 .6 0 rg 10 10 80 8 re f", "0 .6 0 rg /Pattern CS /Grad SCN [10 10] 0 d 20 w 10 50 m 90 50 l S 10 10 80 8 re f", 200, 0},
 };
 
 int main(void) {

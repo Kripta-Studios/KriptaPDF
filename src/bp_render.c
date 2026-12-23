@@ -3166,6 +3166,86 @@ static void bp_paint_stroke(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
     }
 }
 
+/* Un trazo con patrón tiene dos matrices: la de la línea y la base del
+ * patrón. Para un segmento de remates rectos se puede obtener el contorno
+ * antes de aplicar la primera, incluso con una escala distinta en cada eje. */
+static bool bp_segmento_patron(bp_path *caja, const bp_path *p, const bp_gstate *gs) {
+    if (p->sub_len != 1 || BP_SUB_CLOSED(&p->subs[0]) || BP_SUB_COUNT(&p->subs[0]) != 2 ||
+        gs->dash_len || gs->line_width <= 0.0 || (gs->line_cap != 0 && gs->line_cap != 2)) return false;
+    const bp_pt a = p->pts[p->subs[0].start], b = p->pts[p->subs[0].start + 1];
+    double dx = b.x - a.x, dy = b.y - a.y, len = hypot(dx, dy);
+    if (!(len > 0.0) || !isfinite(len)) return false;
+    double r = gs->line_width * 0.5;
+    double u = (dx / len) * r, v = (dy / len) * r;
+    double s = gs->line_cap == 2 ? u : 0.0, t = gs->line_cap == 2 ? v : 0.0;
+    if (!isfinite(a.x - s - v) || !isfinite(a.y - t + u) || !isfinite(b.x + s - v) || !isfinite(b.y + t + u) ||
+        !isfinite(b.x + s + v) || !isfinite(b.y + t - u) || !isfinite(a.x - s + v) || !isfinite(a.y - t - u))
+        return false;
+    bp_path_move(caja, a.x - s - v, a.y - t + u);
+    bp_path_line(caja, b.x + s - v, b.y + t + u);
+    bp_path_line(caja, b.x + s + v, b.y + t - u);
+    bp_path_line(caja, a.x - s + v, a.y - t - u);
+    bp_path_close(caja);
+    return true;
+}
+
+static void bp_trazo_patron(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_func_cache *fc,
+                            const bp_val *resources, const bp_gstate *gs, bp_path *path, bp_mat base_ctm,
+                            bp_surface *surf, int num_threads, int depth) {
+    bp_path_asentar(path);
+    if (!path->pt_len || !gs->stroke_pat_name[0] || gs->stroke_alpha <= 1e-7f) return;
+    if (bp_puntos_tls) bp_puntos_cerrar(bp_puntos_tls);
+    bp_gstate g = *gs;
+    g.fill_cs = BP_CS_PATTERN;
+    g.fill_cs_obj = gs->stroke_cs_obj;
+    g.fill_alpha = gs->stroke_alpha;
+    memcpy(g.fill_rgb, gs->stroke_rgb, sizeof(g.fill_rgb));
+    memcpy(g.fill_pat_name, gs->stroke_pat_name, sizeof(g.fill_pat_name));
+    g.pat_res = NULL;
+    bp_path caja;
+    bp_path_init(&caja);
+    if (bp_segmento_patron(&caja, path, gs)) {
+        bp_paint_fill(doc, arena, rc, fc, resources, &g, &caja, false, base_ctm, surf, num_threads, depth);
+        bp_path_free(&caja);
+        return;
+    }
+    bp_path_free(&caja);
+    if (!bp_t3_gastar(doc, gs, path, 0.5 * fmin(fabs(gs->line_width) * bp_mat_scale(gs->ctm), 1e6) + 1.0, surf))
+        return;
+    /* En el rasterizador los extremos y biseles no salen del grosor más dos
+     * píxeles. La punta de un inglete llega a su límite por el semigrosor.
+     * Se amplía antes de recortar: el eje puede quedar fuera de la página. */
+    const double punta = gs->miter_limit > 0.0 ? gs->miter_limit : 10.0;
+    double ancho = fmax(1.0, gs->line_width * fmax(1e-12, bp_mat_scale(gs->ctm)));
+    double margen = ancho * (gs->line_join == 0 ? fmax(1.0, punta * 0.5) : 1.0) + 2.0;
+    double x0, y0, x1, y1;
+    bp_path_bbox_dev(path, gs->ctm, &x0, &y0, &x1, &y1);
+    int caja_px[4] = {(int)floor(bp_clampd(x0 - margen, 0.0, surf->w)),
+                      (int)floor(bp_clampd(y0 - margen, 0.0, surf->h)),
+                      (int)ceil(bp_clampd(x1 + margen, 0.0, surf->w)),
+                      (int)ceil(bp_clampd(y1 + margen, 0.0, surf->h))};
+    if (caja_px[0] >= caja_px[2] || caja_px[1] >= caja_px[3]) return;
+    size_t npx = (size_t)surf->w * (size_t)surf->h;
+    float *rgba = (float *)malloc(npx * 4u * sizeof(float));
+    if (!rgba) return;
+    static const float transparente[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    bp_caja_poner(rgba, npx, surf->w, caja_px, transparente);
+    bp_surface ts = {surf->w, surf->h, rgba, false, NULL, surf->muestras};
+    bp_rast_stroke_path(path, gs->ctm, gs->line_width, gs->line_cap, gs->line_join, gs->miter_limit,
+                        gs->dash_arr, gs->dash_len, gs->dash_phase, gs->dash_largo,
+                        0.0f, 0.0f, 0.0f, 1.0f, BP_BM_NORMAL, NULL, &ts, num_threads);
+    bp_patron_mascara(doc, arena, rc, fc, resources, &g, base_ctm, rgba, caja_px, surf, num_threads, depth);
+    free(rgba);
+}
+
+static inline void bp_trazo_color(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_func_cache *fc,
+                                  const bp_val *resources, const bp_gstate *gs, bp_path *path, const bp_mat *base,
+                                  bp_surface *surf, int num_threads, int depth) {
+    if (gs->stroke_cs == BP_CS_PATTERN)
+        bp_trazo_patron(doc, arena, rc, fc, resources, gs, path, *base, surf, num_threads, depth);
+    else bp_paint_stroke(doc, arena, fc, resources, gs, path, surf, num_threads, depth);
+}
+
 /* Como bp_gstate_ensure_clip_owned, para recortar a continuación con path: si el recorte solo puede dejar viva una
  * caja pequeña, la máscara sale del grupo del hilo con esa caja copiada y el resto, que el recorte mataría, ya a 0. */
 static bool bp_gstate_clip_para(bp_gstate *gs, bp_path *path, int w, int h) {
@@ -3715,30 +3795,30 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
     case BP_OP1('s'):
         bp_path_close(path);
         if (gs->stroke_alpha > 1e-7f) {
-            bp_paint_stroke(doc, arena, fc, resources, gs, path, surf, num_threads, depth);
+            bp_trazo_color(doc, arena, rc, fc, resources, gs, path, &base_ctm, surf, num_threads, depth);
         }
         bp_cerrar_trayecto(gs, path, pending_clip_io, surf, num_threads);
         break;
     case BP_OP1('B'):
         bp_paint_fill(doc, arena, rc, fc, resources, gs, path, false, base_ctm, surf, num_threads, depth);
-        bp_paint_stroke(doc, arena, fc, resources, gs, path, surf, num_threads, depth);
+        bp_trazo_color(doc, arena, rc, fc, resources, gs, path, &base_ctm, surf, num_threads, depth);
         bp_cerrar_trayecto(gs, path, pending_clip_io, surf, num_threads);
         break;
     case BP_OP2('B', '*'):
         bp_paint_fill(doc, arena, rc, fc, resources, gs, path, true, base_ctm, surf, num_threads, depth);
-        bp_paint_stroke(doc, arena, fc, resources, gs, path, surf, num_threads, depth);
+        bp_trazo_color(doc, arena, rc, fc, resources, gs, path, &base_ctm, surf, num_threads, depth);
         bp_cerrar_trayecto(gs, path, pending_clip_io, surf, num_threads);
         break;
     case BP_OP1('b'):
         bp_path_close(path);
         bp_paint_fill(doc, arena, rc, fc, resources, gs, path, false, base_ctm, surf, num_threads, depth);
-        bp_paint_stroke(doc, arena, fc, resources, gs, path, surf, num_threads, depth);
+        bp_trazo_color(doc, arena, rc, fc, resources, gs, path, &base_ctm, surf, num_threads, depth);
         bp_cerrar_trayecto(gs, path, pending_clip_io, surf, num_threads);
         break;
     case BP_OP2('b', '*'):
         bp_path_close(path);
         bp_paint_fill(doc, arena, rc, fc, resources, gs, path, true, base_ctm, surf, num_threads, depth);
-        bp_paint_stroke(doc, arena, fc, resources, gs, path, surf, num_threads, depth);
+        bp_trazo_color(doc, arena, rc, fc, resources, gs, path, &base_ctm, surf, num_threads, depth);
         bp_cerrar_trayecto(gs, path, pending_clip_io, surf, num_threads);
         break;
     case BP_OP1('n'):
@@ -3965,6 +4045,9 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
     case BP_OP3('S', 'C', 'N'):
         if (n_ops >= 1 && ops[n_ops - 1].kind == TOK_NAME) {
             snprintf(gs->stroke_pat_name, sizeof(gs->stroke_pat_name), "%s", bp_op_name(tb, &ops[n_ops - 1]));
+            double comps[BP_MAX_OPS];
+            for (int k = 0; k < n_ops - 1; k++) comps[k] = bp_op_num(ops, n_ops, k, 0.0);
+            bp_eval_color_incoloro(doc, arena, fc, gs->stroke_cs, gs->stroke_cs_obj, comps, n_ops - 1, gs->stroke_rgb);
         } else {
             double comps[16];
             int nc = 0;
@@ -4413,6 +4496,7 @@ static inline __attribute__((always_inline)) void bp_trazo_grosor(const bp_gstat
 }
 
 static bool bp_rect_batch_paint_stroke(const bp_rect_batch *rb, const bp_gstate *gs, bp_surface *surf) {
+    if (gs->stroke_cs == BP_CS_PATTERN) return false;
     if (bp_rect_batch_sin_puntos(rb) <= 0) return false; /* 8.5.3.2: K0 decide qué pinta cada subcamino degenerado */
 #ifdef KRIPTA_A70 /* A70 */
     if (a70_tls) return a70_try_rects(a70_tls, rb, gs, surf, true);
@@ -5136,6 +5220,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                 bp_piezas_empezar(&puntos, gs, true, stag_n, stag_closed, stag_x, stag_y, &rbatch, &path, surf);
             }
             if (stag_n == 0 && rbatch.len > 0 && path.pt_len == 0 && pending_clip == 0 &&
+                gs->stroke_cs != BP_CS_PATTERN &&
 #ifdef KRIPTA_K42 /* K42 */
                 (gs->stroke_alpha <= 1e-7f || bp_k42_paint_stroke(&rbatch, gs, surf, num_threads, depth))) {
 #else /* K42 */
@@ -5159,9 +5244,9 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                  * se vacía el lienzo y K0 (el lote de V4G está vacío mientras el lienzo espera). */
                 if (gs->stroke_alpha > 1e-7f &&
                     !(pending_clip == 0 && !gs->smask_dict && path.pt_len > 0 &&
-                      bp_bg1_meter_trazo(bg1, gs, &path, surf))) {
+                      gs->stroke_cs != BP_CS_PATTERN && bp_bg1_meter_trazo(bg1, gs, &path, surf))) {
                     bp_bg1_vaciar(bg1, false);
-                    bp_paint_stroke(doc, arena, &fc, resources, gs, &path, surf, num_threads, depth);
+                    bp_trazo_color(doc, arena, &rc, &fc, resources, gs, &path, &base_ctm, surf, num_threads, depth);
                 }
             } else
 #endif
@@ -5169,14 +5254,14 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
             if (gs->stroke_alpha > 1e-7f) {
                 /* V4G: recta sin suavizar y sin recortes al lote; si no, K0 tras vaciarlo. */
                 if (!(!ko && pending_clip == 0 && !gs->smask_dict && path.pt_len > 0 &&
-                      bp_v4_lote_meter(&v4l, gs, &path, surf))) {
+                      gs->stroke_cs != BP_CS_PATTERN && bp_v4_lote_meter(&v4l, gs, &path, surf))) {
                     bp_v4_lote_vaciar(&v4l, surf, num_threads);
-                    bp_paint_stroke(doc, arena, &fc, resources, gs, &path, surf, num_threads, depth);
+                    bp_trazo_color(doc, arena, &rc, &fc, resources, gs, &path, &base_ctm, surf, num_threads, depth);
                 }
             }
 #else
             if (gs->stroke_alpha > 1e-7f) {
-                bp_paint_stroke(doc, arena, &fc, resources, gs, &path, surf, num_threads, depth);
+                bp_trazo_color(doc, arena, &rc, &fc, resources, gs, &path, &base_ctm, surf, num_threads, depth);
             }
 #endif
             if (pending_clip != 0) {
@@ -5327,6 +5412,9 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                 gs->stroke_rgb[0] = gs->stroke_rgb[1] = gs->stroke_rgb[2] = gv;
             } else if (n_ops >= 1 && ops[n_ops - 1].kind == TOK_NAME) {
                 snprintf(gs->stroke_pat_name, sizeof(gs->stroke_pat_name), "%s", bp_op_name(&tb, &ops[n_ops - 1]));
+                double comps[BP_MAX_OPS];
+                for (int k = 0; k < n_ops - 1; k++) comps[k] = bp_op_num(ops, n_ops, k, 0.0);
+                bp_eval_color_incoloro(doc, arena, &fc, gs->stroke_cs, gs->stroke_cs_obj, comps, n_ops - 1, gs->stroke_rgb);
             } else {
                 double comps[16];
                 int nc = 0;
@@ -6119,8 +6207,8 @@ static void bp_pbin_trazar(bp_pbin_ctx *ctx) {
     bp_rect_batch_flush_trazo(&ctx->rbatch, &ctx->path, ctx->pending_clip != 0);
     bp_pbin_flush_stag(ctx);
     if (gs->stroke_alpha > 1e-7f) {
-        bp_paint_stroke(ctx->doc, ctx->arena, &ctx->fc, ctx->resources, gs,
-                        &ctx->path, ctx->surf, ctx->num_threads, ctx->depth);
+        bp_trazo_color(ctx->doc, ctx->arena, &ctx->rc, &ctx->fc, ctx->resources, gs,
+                       &ctx->path, &ctx->base_ctm, ctx->surf, ctx->num_threads, ctx->depth);
     }
     if (ctx->pending_clip != 0) {
         bp_apply_pending_clip(gs, &ctx->path, ctx->pending_clip, ctx->surf->w, ctx->surf->h, ctx->num_threads);
@@ -7423,6 +7511,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                 size_t cp = cmd->str_len < sizeof(gs->stroke_pat_name) - 1 ? cmd->str_len : sizeof(gs->stroke_pat_name) - 1;
                 memcpy(gs->stroke_pat_name, raw + cmd->str_off, cp);
                 gs->stroke_pat_name[cp] = '\0';
+                bp_eval_color_incoloro(ctx->doc, ctx->arena, &ctx->fc, gs->stroke_cs, gs->stroke_cs_obj, a, na, gs->stroke_rgb);
             } else if (gs->stroke_cs == BP_CS_RGB && na >= 3) {
                 gs->stroke_rgb[0] = bp_clampf((float)a[na - 3], 0.0f, 1.0f);
                 gs->stroke_rgb[1] = bp_clampf((float)a[na - 2], 0.0f, 1.0f);
