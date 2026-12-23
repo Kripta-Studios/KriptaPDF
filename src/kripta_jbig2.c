@@ -1330,11 +1330,12 @@ static size_t j2_cabecera(const uint8_t *p, size_t n, j2_cab *c) {
 }
 
 /* Lo que ocupa una región genérica inmediata de largo desconocido (7.2.7): hasta su marca de fin y la cuenta de filas,
- * que sustituye a la altura de la región. */
+ * que sustituye a la altura de la región. La marca se busca en los datos codificados, detrás de los píxeles adaptativos
+ * (7.4.6.3), que pueden valer lo mismo: FF AC es (-1, -84). */
 static size_t j2_largo_desconocido(const uint8_t *p, size_t n, uint32_t *filas) {
     if (n < 18) return n;
     const uint8_t a = p[17] & 1 ? 0x00 : 0xFF, b = p[17] & 1 ? 0x00 : 0xAC;
-    for (size_t i = 18; i + 6 <= n; i++)
+    for (size_t i = p[17] & 1 ? 18 : 18 + 2u * j2_gen[(p[17] >> 1) & 3].nat; i + 6 <= n; i++)
         if (p[i] == a && p[i + 1] == b) {
             *filas = j2_be(p + i + 2, 4);
             return i + 6;
