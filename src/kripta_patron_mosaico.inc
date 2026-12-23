@@ -64,7 +64,8 @@ typedef struct bp_patron_guardadas {
     int n, cap;
     size_t bytes;
     uint64_t uso;
-    uint64_t recorridos[64]; /* patrones por los que ha pasado bp_patron_reducidas, por su número módulo 4096 */
+    int *recorridos; /* patrones por los que ha pasado bp_patron_reducidas (bp_patron_ver), o NULL */
+    int n_recorridos;
 } bp_patron_guardadas;
 static _Thread_local bp_patron_guardadas *bp_patron_mesa;
 
@@ -403,14 +404,22 @@ static int *bp_patron_ver(int *t, int obj) {
     return &t[k];
 }
 
+/* Apunta el patrón obj en g; false si ya estaba, o si no caben más. */
+static bool bp_patron_recorrer(bp_patron_guardadas *g, int obj) {
+    if (!g->recorridos) g->recorridos = (int *)calloc(BP_PATRON_VISTOS, sizeof(int));
+    if (!g->recorridos || g->n_recorridos >= BP_PATRON_VISTOS / 2) return false;
+    int *t = bp_patron_ver(g->recorridos, obj);
+    if (*t == obj) return false;
+    *t = obj;
+    g->n_recorridos++;
+    return true;
+}
+
 /* Al acabarse la profundidad: las celdas reducidas de los patrones encadenados bajo stm, de dentro afuera, que así pintar
  * una no baja más de un nivel. Una vez por patrón en cada relleno de fuera. */
 static void bp_patron_reducidas(bp_doc *doc, bp_arena *arena, const bp_val *stm, const bp_val *resources, int num_threads,
                                 int depth) {
-    uint64_t *const hechos = bp_patron_mesa->recorridos;
-    const unsigned obj = (unsigned)stm->u.stream.obj_num % 4096u;
-    if (hechos[obj / 64] >> (obj % 64) & 1u) return;
-    hechos[obj / 64] |= 1ull << (obj % 64);
+    if (!bp_patron_recorrer(bp_patron_mesa, stm->u.stream.obj_num)) return;
     bp_patron_nodo *v = (bp_patron_nodo *)malloc(BP_PATRON_GUARDADAS * sizeof(*v));
     int *orden = (int *)malloc(BP_PATRON_GUARDADAS * sizeof(*orden));
     int *vistos = (int *)calloc(BP_PATRON_VISTOS, sizeof(*vistos));
@@ -461,8 +470,7 @@ static void bp_patron_reducidas(bp_doc *doc, bp_arena *arena, const bp_val *stm,
     }
     for (int i = 0; i < no; i++) {
         const bp_patron_nodo *q = &v[orden[i]];
-        const unsigned suyo = (unsigned)q->stm->u.stream.obj_num % 4096u;
-        if (q->patron) hechos[suyo / 64] |= 1ull << (suyo % 64);
+        if (q->patron) (void)bp_patron_recorrer(bp_patron_mesa, q->stm->u.stream.obj_num);
         static const float negro[3] = {0.0f, 0.0f, 0.0f};
         bp_patron_celda c;
         bp_mat m;
@@ -519,6 +527,7 @@ static void bp_patron_general(bp_doc *doc, bp_arena *arena, bp_func_cache *fc, c
     if (fuera) {
         while (mesa.n > 0) bp_patron_quitar(&mesa, mesa.n - 1);
         free(mesa.s);
+        free(mesa.recorridos);
         bp_patron_mesa = NULL;
     }
     free(zona.rgba);

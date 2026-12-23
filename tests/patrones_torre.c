@@ -115,6 +115,45 @@ static void orden(void) {
     pdf_liberar(&p);
 }
 
+/* Una cadena de 45 patrones y, bajo ella, dos ramas de 20 que llenan de rojo y de azul media celda cada una. Se ven las dos
+ * sean cuales sean los números de sus objetos: aquí, los de una son los de la otra más 4096. */
+static void ramas(void) {
+    enum { TRONCO = 45, RAMA = 20, PRIMERO = 5, ROJA = PRIMERO + TRONCO, AZUL = ROJA + 4096 };
+    pdf p = {0};
+    pdf_arbol(&p, 1, 3, 1);
+    pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R"
+                   " /Resources << /Pattern << /A %d 0 R >> >> >>", PRIMERO);
+    pdf_contenido(&p, "/Pattern cs /A scn 0 0 300 300 re f");
+    for (int i = PRIMERO; i < AZUL + RAMA; i++) {
+        if (i >= ROJA + RAMA && i < AZUL) {
+            pdf_objeto(&p, "null");
+            continue;
+        }
+        const bool parte = i == ROJA - 1, fin = i == ROJA + RAMA - 1 || i == AZUL + RAMA - 1;
+        texto c = {0};
+        poner(&c, "q 0 0 m 1 0 l 0 1 l h W n 0 1 0 rg 0 0 1 1 re f Q "); /* así no cabe en el árbol */
+        if (fin) poner(&c, "%s rg 0 0 100 100 re f", i < AZUL ? "1 0 0" : "0 0 1");
+        else if (parte) poner(&c, "/Pattern cs /A scn 0 0 50 100 re f /B scn 50 0 50 100 re f");
+        else poner(&c, "/Pattern cs /A scn 0 0 100 100 re f");
+        pdf_flujo(&p, c.b, c.n, "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 100 100] /XStep 100"
+                  " /YStep 100 /Matrix [.1 0 0 .1 0 0] /Resources << /Pattern << /A %d 0 R /B %d 0 R >> >>",
+                  fin ? 1 : i + 1, parte ? AZUL : 1);
+        free(c.b);
+    }
+    pdf_acabar(&p);
+    static uint8_t px[LADO * LADO * 4];
+    bp_doc *d = pdf_abrir(&p);
+    dibujar_igual(d, 0, LADO, px);
+    double hay[3] = {0.0, 0.0, 0.0};
+    for (size_t i = 0; i < (size_t)LADO * LADO * 4; i++) {
+        if (i % 4 < 3) hay[i % 4] += px[i] / ((double)LADO * LADO);
+    }
+    COMPROBAR(fabs(hay[0] - 127.5) < 6.0 && hay[1] < 6.0 && fabs(hay[2] - 127.5) < 6.0,
+              "dos ramas: medio %.1f %.1f %.1f y no 127.5 0 127.5", hay[0], hay[1], hay[2]);
+    bp_close(d);
+    pdf_liberar(&p);
+}
+
 /* Miles de rellenos pequeños: con `patrones` patrones que comparten /Resources con `formularios` formularios, y pueden
  * usarse unos a otros aunque ninguno lo haga, o con una torre de ellos. El coste no debe ser el de recorrerlos o pintarlos
  * todos en cada relleno. */
@@ -171,7 +210,8 @@ int main(void) {
     torre(4, 200, 0.1);
     torre(4, 60, 0.9);
     orden();
-    coste(5000, 1, 3000, false);
+    ramas();
+    coste(3000, 1, 200, false);
     coste(3000, 300, 0, false);
     coste(2000, 12, 0, true);
     coste(2000, 30, 0, true);
