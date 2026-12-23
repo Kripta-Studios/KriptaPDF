@@ -3388,6 +3388,8 @@ static void bp_trazo_patron(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
      * Se amplía antes de recortar: el eje puede quedar fuera de la página. */
     const double punta = gs->miter_limit > 0.0 ? gs->miter_limit : 10.0;
     double ancho = fmax(1.0, gs->line_width * fmax(1e-12, bp_mat_scale(gs->ctm)));
+    if (bp_trazo_deformado(gs->ctm, gs->line_width)) /* en ninguna dirección es más grueso */
+        ancho = gs->line_width * hypot(hypot(gs->ctm.a, gs->ctm.b), hypot(gs->ctm.c, gs->ctm.d));
     double margen = ancho * (gs->line_join == 0 ? fmax(1.0, punta * 0.5) : 1.0) + 2.0;
     double x0, y0, x1, y1;
     bp_path_bbox_dev(path, gs->ctm, &x0, &y0, &x1, &y1);
@@ -4818,7 +4820,8 @@ static bool bp_rect_batch_paint_stroke(const bp_rect_batch *rb, const bp_gstate 
 #ifdef KRIPTA_A70 /* A70 */
     if (a70_tls) return a70_try_rects(a70_tls, rb, gs, surf, true);
 #endif /* A70 */
-    if (gs->dash_len > 0 || gs->smask_dict != NULL || gs->bm != BP_BM_NORMAL) {
+    if (gs->dash_len > 0 || gs->smask_dict != NULL || gs->bm != BP_BM_NORMAL ||
+        bp_trazo_deformado(gs->ctm, gs->line_width)) {
         return false;
     }
     float half_w, eff_alpha;

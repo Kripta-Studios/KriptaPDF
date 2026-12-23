@@ -274,7 +274,8 @@ static bool bp_k42_paint_fill(const bp_rect_batch *rb, const bp_gstate *gs, bp_s
 
 static bool bp_k42_paint_stroke(const bp_rect_batch *rb, const bp_gstate *gs, bp_surface *surf, int num_threads,
                                 int depth) {
-    if (rb->len <= 0 || rb->degenerados > 0 || gs->dash_len > 0 || gs->smask_dict != NULL || gs->bm != BP_BM_NORMAL) {
+    if (rb->len <= 0 || rb->degenerados > 0 || gs->dash_len > 0 || gs->smask_dict != NULL || gs->bm != BP_BM_NORMAL ||
+        bp_trazo_deformado(gs->ctm, gs->line_width)) {
         return bp_rect_batch_paint_stroke(rb, gs, surf);
     }
     float half_w, eff_alpha;

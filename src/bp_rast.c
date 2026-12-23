@@ -4115,6 +4115,8 @@ sin_memoria:
     return false;
 }
 
+#include "kripta_trazo_elipse.inc" /* trazos con una CTM que deforma la pluma */
+
 void bp_rast_stroke_path(const bp_path *path, bp_mat ctm,
                          double line_width, int line_cap, int line_join, double miter_limit,
                          const double *dash_arr, int dash_len, double dash_phase, const bp_guiones_largo *largo,
@@ -4131,7 +4133,8 @@ void bp_rast_stroke_path(const bp_path *path, bp_mat ctm,
 
     double lw_px = (line_width <= 0.0) ? 1.0 : (line_width * scale);
     double eff_w = (lw_px < 1.0) ? 1.0 : lw_px;
-    float eff_a = (lw_px < 1.0) ? (a * (float)bp_clampd(lw_px, 0.0, 1.0)) : a;
+    const bool elipse = bp_trazo_deformado(ctm, line_width);
+    float eff_a = (lw_px < 1.0 && !elipse) ? (a * (float)bp_clampd(lw_px, 0.0, 1.0)) : a;
     if (eff_a <= 1e-6f) return;
 
     double half_w = 0.5 * eff_w;
@@ -4181,6 +4184,13 @@ void bp_rast_stroke_path(const bp_path *path, bp_mat ctm,
             free(dash_segs);
             return;
         }
+    }
+
+    if (elipse) {
+        trazo_elipse_pintar(path, dash_segs, num_dash_segs, ctm, line_width, line_cap, line_join, miter_limit,
+                            r, g, b, eff_a, bm, clip_mask, surf, num_threads);
+        free(dash_segs);
+        return;
     }
 
     /* Fast path for single open straight segment (cannot self-overlap: zero allocation!) */
@@ -4412,6 +4422,7 @@ bool bp_a70_stroke_band(const bp_path *path, bp_mat ctm,
         surf->w <= 0 || surf->h <= 0 || a <= 1e-7f) {
         return true;
     }
+    if (bp_trazo_deformado(ctm, line_width)) return false;
 
     double scale = bp_mat_scale(ctm);
     if (scale < 1e-12) scale = 1e-12;

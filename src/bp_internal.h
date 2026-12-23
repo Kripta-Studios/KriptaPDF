@@ -217,6 +217,18 @@ static inline double bp_mat_scale(bp_mat m) {
     return 0.5 * (sx + sy);
 }
 
+/* ¿Se nota que la CTM hace de la pluma una elipse (ISO 32000-1, 8.4.3.2)? Sí, si entre la dirección en la que el trazo
+ * es más grueso y aquella en la que es más fino hay más de 1/8 de píxel. Los que no llegan a un píxel en ninguna
+ * dirección siguen siendo líneas finas, con su grosor en la opacidad. */
+static inline bool bp_trazo_deformado(bp_mat m, double line_width) {
+    const double x = m.a * m.a + m.b * m.b, y = m.c * m.c + m.d * m.d, p = 2.0 * (m.a * m.c + m.b * m.d);
+    if (!(fabs(x - y) + fabs(p) > 1e-6 * (x + y))) return false;
+    const double dif = sqrt((x - y) * (x - y) + p * p); /* de los cuadrados de los dos valores singulares */
+    const double mayor = sqrt(0.5 * (x + y + dif)), menor = sqrt(fmax(0.5 * (x + y - dif), 0.0));
+    return line_width * mayor > 1.0 && line_width * mayor < 1e6 && line_width * (mayor - menor) > 0.125 &&
+           menor > 1e-6 * mayor;
+}
+
 /* Tolerancia de aplanado de las Bézier (operadores c, v e y y contornos de glifos), en píxeles de dispositivo. Con
  * la corrección de vértices de bp_path_cubic, la poligonal se aparta de la curva menos de 0,06 px y sin sesgo de
  * área: bastante menos que la subfila de 1/4 px del barrido. Más fina apenas mejora la cobertura y cada curva
