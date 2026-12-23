@@ -12,16 +12,16 @@
 #ifndef BP_B2_INC
 #define BP_B2_INC
 
-#include <sched.h>
+#include <pthread.h>
 
 /* Periodo: lado máximo y deriva total admitida (en píxeles) entre el periodo y su copia más lejana. */
 #define BP_B2_PER_MAX 4096
 #define BP_B2_PER_DERIVA 1e-7
 
 /* Periodo perezoso: P x Q píxeles en trozos de BP_B2_TROZO filas. Cada trozo lo calcula el primer
- * hilo que lo necesita (estado 0 -> 1 con CAS); los que lo necesitan mientras tanto esperan a que ese
- * hilo, que está calculando, lo marque hecho. Así el periodo se reparte entre los hilos que pintan,
- * sin un reparto aparte. */
+ * hilo que lo necesita (estado 0 -> 1 con CAS); los que lo necesitan mientras tanto van calculando otros
+ * y, si no queda ninguno, esperan a que ese hilo lo marque hecho. Así el periodo se reparte entre los
+ * hilos que pintan, sin un reparto aparte. */
 #define BP_B2_TROZO 2
 
 typedef struct bp_b2_per bp_b2_per;
@@ -33,14 +33,17 @@ struct bp_b2_per {
     int P, Q, px0, py0;
     int ax0, ax1, ay0, ay1; /* píxeles enteros dentro del relleno */
     int ntrozos;
+    pthread_mutex_t mu;     /* al acabar un trozo y al esperarlo */
+    pthread_cond_t hecho;
+    int esperan;
     void (*conv8)(const float *src, uint8_t *dst, size_t npx); /* bp_b2_conv8 (kripta_lienzo_franjas.inc), o NULL */
 };
 
-static void bp_b2_trozo(const bp_pat_job *j, bp_b2_per *pr, int t) {
-    int e = __atomic_load_n(&pr->estado[t], __ATOMIC_ACQUIRE);
-    if (e >= 2) return;
+/* Si nadie ha empezado el trozo t, lo calcula. false si ya lo tiene otro hilo. */
+static bool bp_b2_tomar(const bp_pat_job *j, bp_b2_per *pr, int t) {
     int libre = 0;
-    if (e == 0 && __atomic_compare_exchange_n(&pr->estado[t], &libre, 1, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+    if (__atomic_load_n(&pr->estado[t], __ATOMIC_RELAXED) == 0 &&
+        __atomic_compare_exchange_n(&pr->estado[t], &libre, 1, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
         const int r0 = t * BP_B2_TROZO;
         const int r1 = r0 + BP_B2_TROZO < pr->Q ? r0 + BP_B2_TROZO : pr->Q;
         bp_pa_zona z = {pr->px0, pr->py0 + r0, pr->px0 + pr->P, pr->py0 + r1, NULL, 0,
@@ -66,10 +69,28 @@ static void bp_b2_trozo(const bp_pat_job *j, bp_b2_per *pr, int t) {
                 fin = 2;
             }
         }
+        pthread_mutex_lock(&pr->mu);
         __atomic_store_n(&pr->estado[t], fin, __ATOMIC_RELEASE);
-        return;
+        if (pr->esperan > 0) pthread_cond_broadcast(&pr->hecho);
+        pthread_mutex_unlock(&pr->mu);
+        return true;
     }
-    while (__atomic_load_n(&pr->estado[t], __ATOMIC_ACQUIRE) < 2) sched_yield();
+    return false;
+}
+
+/* Deja hecho el trozo t. Si lo está calculando otro hilo, entretanto calcula los que siguen: harán falta todos. */
+static void bp_b2_trozo(const bp_pat_job *j, bp_b2_per *pr, int t) {
+    if (__atomic_load_n(&pr->estado[t], __ATOMIC_ACQUIRE) >= 2 || bp_b2_tomar(j, pr, t)) return;
+    for (int k = 1; k < pr->ntrozos && __atomic_load_n(&pr->estado[t], __ATOMIC_ACQUIRE) < 2; k++) {
+        bp_b2_tomar(j, pr, (t + k) % pr->ntrozos);
+    }
+    if (__atomic_load_n(&pr->estado[t], __ATOMIC_ACQUIRE) >= 2) return;
+    /* Sin sched_yield: con la máquina ocupada, en macOS puede tardar en volver lo que un turno entero, 10 ms. */
+    pthread_mutex_lock(&pr->mu);
+    pr->esperan++;
+    while (__atomic_load_n(&pr->estado[t], __ATOMIC_ACQUIRE) < 2) pthread_cond_wait(&pr->hecho, &pr->mu);
+    pr->esperan--;
+    pthread_mutex_unlock(&pr->mu);
 }
 
 /* Fase del periodo de la fila y (0..Q-1). */
@@ -109,6 +130,8 @@ static bool bp_b2_entero(double v, double copias, int *n) {
 
 static void bp_b2_per_liberar(bp_b2_per *pr) {
     if (!pr) return;
+    pthread_cond_destroy(&pr->hecho);
+    pthread_mutex_destroy(&pr->mu);
     free(pr->f);
     free(pr->b8);
     free(pr->covmin);
@@ -147,6 +170,8 @@ static void bp_b2_periodo(bp_pat_job *j, int iy0, int iy1) {
     if (P > W || Q > H || (size_t)P * (size_t)Q * 4u > (size_t)W * (size_t)H) return;
     bp_b2_per *pr = (bp_b2_per *)calloc(1, sizeof(*pr));
     if (!pr) return;
+    pthread_mutex_init(&pr->mu, NULL);
+    pthread_cond_init(&pr->hecho, NULL);
     pr->ntrozos = (Q + BP_B2_TROZO - 1) / BP_B2_TROZO;
     pr->f = (float *)malloc((size_t)P * (size_t)Q * 4u * sizeof(float));
     pr->b8 = (uint8_t *)malloc((size_t)P * (size_t)Q * 4u);

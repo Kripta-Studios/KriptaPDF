@@ -10,6 +10,7 @@
 
 #define BP_PA_CARO 1.25         /* lo más que puede costar la media por área, en veces lo que las muestras */
 #define BP_PA_PRUEBA 256        /* píxeles en los que se mira */
+#define BP_PA_PRUEBA_TROZO 16
 #define BP_PA_CELDA_HIJA (5.0 / 3.0) /* lado de celda (px) por debajo del cual un hijo vale su media si sale caro */
 
 /* El píxel i de los que se miran: van por la sucesión de razón áurea en dos dimensiones, que los reparte por igual. */
@@ -94,15 +95,39 @@ static double bp_pa_coste_area(const bp_pa_plan *pl, int px, int py) {
     return coste;
 }
 
+/* Las cuentas de los n píxeles, por trozos de BP_PA_PRUEBA_TROZO: se suman luego en orden, así que no dependen de quién
+ * las hace. */
+typedef struct bp_pa_prueba {
+    const bp_pa_plan *pl;
+    const bp_pat_job *j;
+    int y0, y1, n;
+    double area[BP_PA_PRUEBA], muestras[BP_PA_PRUEBA];
+} bp_pa_prueba;
+
+static void bp_pa_prueba_trozo(void *ctx, int trozo) {
+    bp_pa_prueba *P = (bp_pa_prueba *)ctx;
+    const int i0 = trozo * BP_PA_PRUEBA_TROZO, i1 = i0 + BP_PA_PRUEBA_TROZO < P->n ? i0 + BP_PA_PRUEBA_TROZO : P->n;
+    for (int i = i0; i < i1; i++) {
+        int px, py;
+        bp_pa_pixel(P->j, P->y0, P->y1, i, &px, &py);
+        P->area[i] = bp_pa_coste_area(P->pl, px, py);
+        P->muestras[i] = bp_pa_coste_muestras(P->j, px, py);
+    }
+}
+
 /* ¿Cuesta el relleno de j bastante más con el plan que con muestras? */
 static bool bp_pa_caro(const bp_pa_plan *pl, const bp_pat_job *j, int y0, int y1, size_t npx) {
-    const int n = npx / 64 < BP_PA_PRUEBA ? (int)(npx / 64) : BP_PA_PRUEBA;
+    bp_pa_prueba P;
+    P.pl = pl;
+    P.j = j;
+    P.y0 = y0;
+    P.y1 = y1;
+    P.n = npx / 64 < BP_PA_PRUEBA ? (int)(npx / 64) : BP_PA_PRUEBA;
+    bp_p_repartir(bp_pa_prueba_trozo, &P, (P.n + BP_PA_PRUEBA_TROZO - 1) / BP_PA_PRUEBA_TROZO, P.n < BP_PA_PRUEBA ? 1 : j->hilos);
     double area = 0.0, muestras = 0.0;
-    for (int i = 0; i < n; i++) {
-        int px, py;
-        bp_pa_pixel(j, y0, y1, i, &px, &py);
-        area += bp_pa_coste_area(pl, px, py);
-        muestras += bp_pa_coste_muestras(j, px, py);
+    for (int i = 0; i < P.n; i++) {
+        area += P.area[i];
+        muestras += P.muestras[i];
     }
     return area > BP_PA_CARO * muestras;
 }

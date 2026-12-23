@@ -221,7 +221,7 @@ static int bp_bg1_meter_patron(bp_bg1_lienzo *ld, bp_doc *doc, bp_arena *arena, 
     bp_bg1_patron *pj = NULL;
     int y0 = 0, y1 = 0;
     int r = bp_bg1_patron_preparar(doc, arena, pat_stm, color, page_ctm, fill_ctm, rx0, ry0, rx1, ry1,
-                                   clip, alpha, bm, surf, &pj, &y0, &y1);
+                                   clip, alpha, bm, surf, ld->num_threads, &pj, &y0, &y1);
     if (r <= 0) return r;
     bp_b2_patron_periodo(pj, bp_b2_conv8);
     it->tipo = BP_BG1_PATRON;

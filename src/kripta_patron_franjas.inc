@@ -22,7 +22,7 @@ int bp_bg1_patron_preparar(bp_doc *doc, bp_arena *arena, const bp_val *pat_stm, 
                            bp_mat page_ctm, bp_mat fill_ctm,
                            double rx0, double ry0, double rx1, double ry1,
                            const uint8_t *clip_mask, float alpha, bp_blend_mode bm,
-                           bp_surface *surf, bp_bg1_patron **out, int *oy0, int *oy1) {
+                           bp_surface *surf, int num_threads, bp_bg1_patron **out, int *oy0, int *oy1) {
     *out = NULL;
     (void)fill_ctm;
     if (!doc || !arena || !pat_stm || !surf || !surf->rgba || surf->w <= 0 || surf->h <= 0) {
@@ -169,6 +169,7 @@ int bp_bg1_patron_preparar(bp_doc *doc, bp_arena *arena, const bp_val *pat_stm, 
     base_job.alpha = alpha;
     base_job.bm = bm;
     base_job.surf = surf;
+    base_job.hilos = num_threads;
     base_job.pa = bp_pa_elegir(&base_job, iy0, iy1, (size_t)(ix1 - ix0) * (size_t)(iy1 - iy0));
 
     pj->base_job = base_job;

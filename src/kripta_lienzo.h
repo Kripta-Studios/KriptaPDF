@@ -50,7 +50,7 @@ int bp_bg1_patron_preparar(bp_doc *doc, bp_arena *arena, const bp_val *pat_stm, 
                            bp_mat page_ctm, bp_mat fill_ctm,
                            double rx0, double ry0, double rx1, double ry1,
                            const uint8_t *clip_mask, float alpha, bp_blend_mode bm,
-                           bp_surface *surf, bp_bg1_patron **out, int *y0, int *y1);
+                           bp_surface *surf, int num_threads, bp_bg1_patron **out, int *y0, int *y1);
 /* Las filas [Y0, Y1) del relleno, con el trabajador de K0, sobre surf (la superficie de la página
  * o una vista de su teselo con las mismas coordenadas y medidas). */
 void bp_bg1_patron_franja(bp_bg1_patron *pj, bp_surface *surf, int Y0, int Y1);

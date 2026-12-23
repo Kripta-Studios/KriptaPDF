@@ -10,6 +10,12 @@
 #include "bp_internal.h"
 #if defined(KRIPTA_P6)
 #include "kripta_hilos_trozos.h" /* P6 */
+#else
+typedef void (*bp_p_trozo_fn)(void *ctx, int trozo);
+static void bp_p_repartir(bp_p_trozo_fn fn, void *ctx, int m, int nt) {
+    (void)nt;
+    for (int k = 0; k < m; k++) fn(ctx, k);
+}
 #endif
 #include "bp_par_flate.h"
 #include <limits.h>
@@ -4967,6 +4973,7 @@ typedef struct bp_pat_job {
     float alpha;
     bp_blend_mode bm;
     bp_surface *surf;
+    int hilos;             /* con los que se pinta */
     struct bp_pa_plan *pa; /* media por área (kripta_patron_media_area.inc), o NULL */
     double pieza;          /* bp_pa_pieza, del patrón del relleno */
 #if defined(KRIPTA_B2)
@@ -5367,6 +5374,7 @@ int bp_render_tiling_pattern_fill(bp_doc *doc, bp_arena *arena, const bp_val *pa
     base_job.alpha = alpha;
     base_job.bm = bm;
     base_job.surf = surf;
+    base_job.hilos = num_threads;
     base_job.pa = bp_pa_elegir(&base_job, iy0, iy1, (size_t)(ix1 - ix0) * (size_t)(iy1 - iy0));
 #if defined(KRIPTA_B2)
     bp_b2_periodo(&base_job, iy0, iy1);
