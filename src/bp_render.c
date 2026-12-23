@@ -944,6 +944,7 @@ static float *bp_fj_mascara(bp_doc *doc, bp_arena *arena, bp_func_cache *fc, bp_
                             const float bc_rgb[3], const bp_surface *surf, int num_threads, int depth);
 static uint8_t *bp_fj_franjas(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, const bp_val *form_res,
                               bp_mat f_base, int cw, int ch, float muestras, int num_threads, int depth);
+static bool bp_fj_compone(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, const bp_val *form_res);
 static bool bp_fj_sobremuestrear(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, const bp_val *form_res,
                                  bp_mat form_ctm, const double caja[4], const int px[4], int num_threads, int depth,
                                  bp_fj_op *o);
@@ -992,6 +993,7 @@ static float *bp_form_lum_caja(const float *smask_lum, const uint8_t *clip_mask,
 
 /* Grupos de transparencia no aislados y knockout (kripta_grupos.inc). */
 static int bp_grupo_modo(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, const bp_val *form_res);
+static int bp_grupo_sin_fondo(const bp_surface *surf, double sx0, double sy0, double sx1, double sy1, int modo);
 static bool bp_grupo_pintar(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, const bp_val *form_res,
                             bp_mat form_ctm, const double caja[4], double sx0, double sy0, double sx1, double sy1,
                             const float *eff_lum, float alpha, bp_blend_mode bm, bp_surface *surf, int num_threads, int depth, int modo);
@@ -1136,6 +1138,7 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
     if (bp_fj_sin_pixeles(surf, bp_fj_r && bp_fj_r->depth == depth)) return; /* solo se graba a su profundidad */
     if (BP_FJ_GRABA(depth) && !bp_fj_r->ok) return; /* ya descartada */
     if (BP_FJ_GRABA(depth) && (clip_mask || grupo)) { bp_fj_r->ok = false; return; } /* FRANJAS: con recorte o con un grupo no aislado o knockout, K0 */
+    if (grupo && bp_fj_compone(doc, arena, form_stm, form_res)) grupo = bp_grupo_sin_fondo(surf, sx0, sy0, sx1, sy1, grupo);
 #endif
     /* Con recorte, la máscara del compositor es smask_lum × clip_mask (bp_form_lum_caja). */
     float *combined_lum = NULL;
@@ -6219,7 +6222,29 @@ BP_X86_VERSION(void *, bp_conv_worker, (void *arg), (arg))
 #include "kripta_lienzo_franjas.inc"
 #endif
 
+/* bp_pagina_papel de toda la superficie, repartida por filas; con salida, cada fila queda además convertida en ella. */
+typedef struct bp_papel_job {
+    const bp_surface *surf;
+    const float *papel;
+    uint8_t *salida;
+} bp_papel_job;
+
+static void bp_papel_fila(void *ctx, int y) {
+    const bp_papel_job *j = (const bp_papel_job *)ctx;
+    const size_t w = (size_t)j->surf->w, i0 = (size_t)y * w, i1 = i0 + w;
+    bp_pagina_papel(j->surf->rgba, j->papel, i0, i1);
+    if (j->salida) {
+        bp_conv_job c = {j->surf->rgba, j->salida, i0, i1};
+        BP_X86_FN(bp_conv_worker)(&c);
+    }
+}
+
 #if defined(KRIPTA_P6)
+static void bp_poner_papel(const bp_surface *surf, const float papel[4], uint8_t *salida, int num_threads) {
+    bp_papel_job j = {surf, papel, salida};
+    bp_p_repartir(bp_papel_fila, &j, surf->h, num_threads > 16 ? 16 : num_threads);
+}
+
 /* P6: el bp_conv_worker de K0 sobre los píxeles del trozo k. */
 typedef struct bp_p_conv {
     const float *src;
@@ -6236,6 +6261,12 @@ static void bp_p_conv_trozo(void *ctx, int k) {
     size_t en = st + trozo > c->npx ? c->npx : st + trozo;
     bp_conv_job j = {c->src, c->dst, st, en};
     BP_X86_FN(bp_conv_worker)(&j);
+}
+#else
+static void bp_poner_papel(const bp_surface *surf, const float papel[4], uint8_t *salida, int num_threads) {
+    bp_papel_job j = {surf, papel, salida};
+    (void)num_threads;
+    for (int y = 0; y < surf->h; y++) bp_papel_fila(&j, y);
 }
 #endif
 
@@ -8925,6 +8956,11 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
         }
     }
 
+    /* Con modos de fusión, el contenido se pinta sobre transparente y el papel se pone después (bp_pagina_funde). */
+    const bool funde = n_stms > 0 && bp_pagina_funde(doc, &arena, page.resources);
+    const float papel[4] = {bg[0], bg[1], bg[2], bg[3]};
+    if (funde) memset(bg, 0, sizeof(bg));
+
     int max_band_h = (hpx + n_bands - 1) / n_bands;
     size_t rgba_cap = 0;
     float *rgba_f = bp_lienzo_tomar(doc, wpx, max_band_h, &rgba_cap);
@@ -8966,6 +9002,7 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
                 bp_exec_content_stream_impl(doc, &band_arena, NULL, stream_data, stream_len,
                                             page.resources, band_ctm, &bsurf, num_threads, 0);
             }
+            if (funde) bp_poner_papel(&bsurf, papel, NULL, num_threads);
             if (an_data)
                 bp_exec_content_stream_impl(doc, &band_arena, NULL, an_data, an_len, an_res, band_ctm, &bsurf, num_threads, 0);
             bp_arena_free(&band_arena);
@@ -8990,7 +9027,7 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
      * se escribe ahora. */
     bp_bg1_lienzo bg1ld;
     memset(&bg1ld, 0, sizeof(bg1ld));
-    bool bg1_on = (n_stms > 0 && !an_data && total_raw < 4u * 1024u * 1024u && num_threads >= 2 &&
+    bool bg1_on = (n_stms > 0 && !an_data && !funde && total_raw < 4u * 1024u * 1024u && num_threads >= 2 &&
                    npx >= 262144u &&
                    (doc->mem_budget_bytes == 0 || doc->mem_budget_bytes >= 192u * 1024u * 1024u));
     if (bg1_on) {
@@ -9052,6 +9089,8 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
         }
     }
     free(stm_heap);
+    const bool convertida = funde && !an_data;
+    if (funde) bp_poner_papel(&surf, papel, convertida ? rgba_out : NULL, num_threads);
     if (an_data)
         bp_exec_content_stream_impl(doc, &arena, NULL, an_data, an_len, an_res, base_ctm, &surf, num_threads, 0);
 #if defined(KRIPTA_B1) || defined(KRIPTA_GU1)
@@ -9068,7 +9107,9 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
         /* BG1: la última franja ya dejó la página en rgba_out. */
     } else
 #endif
-    if (num_threads > 1 && npx >= 262144u) {
+    if (convertida) {
+        /* ya está en rgba_out, con su papel */
+    } else if (num_threads > 1 && npx >= 262144u) {
         int nt = num_threads > 16 ? 16 : num_threads;
 #if defined(KRIPTA_P6)
         bp_p_conv c = {rgba_f, rgba_out, npx, nt};
@@ -9611,7 +9652,8 @@ static int bp_fj_pagina(bp_doc *doc, int page_idx, int wpx, int hpx, const bp_re
     }
     size_t len = 0;
     uint8_t *data = bp_load_page_contents(doc, &arena, page.page_dict, &len);
-    if (!data || len == 0 || len > 4096u || !bp_fj_solo_ops(doc, &arena, data, len, page.resources, false)) {
+    if (!data || len == 0 || len > 4096u || !bp_fj_solo_ops(doc, &arena, data, len, page.resources, false) ||
+        bp_pagina_funde(doc, &arena, page.resources)) {
         free(data);
         bp_arena_free(&arena);
         return 1;

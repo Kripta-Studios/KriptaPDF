@@ -629,6 +629,16 @@ static bool bp_fj_fusiona(bp_doc *doc, bp_arena *arena, const bp_val *res) {
     return false;
 }
 
+/* ¿Es el contenido del formulario lo que sobremuestrea bp_fj_sobremuestrear: varios Do de formularios, con fusiones? */
+static bool bp_fj_compone(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, const bp_val *form_res) {
+    if (form_stm->u.stream.data_len > 4096u || !bp_fj_fusiona(doc, arena, form_res)) return false;
+    size_t n = 0;
+    uint8_t *datos = bp_decode_stream(doc, arena, form_stm, &n);
+    const bool si = datos && n > 0 && bp_fj_solo_ops(doc, arena, datos, n, form_res, false) >= 2;
+    free(datos);
+    return si;
+}
+
 /* Desde bp_render_form_xobject_ex, un formulario colocado sobre la página. Si su contenido son al menos dos Do de
  * formularios (y q Q cm gs) con fusiones, se graba en o (con alfa y modo de fusión por poner) para componerlo a
  * BP_FORM_SOBRE muestras por píxel; caja es su /BBox y px, los píxeles a los que llega. false, sin nada en o: el

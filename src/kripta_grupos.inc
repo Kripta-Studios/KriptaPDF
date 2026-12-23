@@ -70,10 +70,20 @@ static bool bp_grupo_bm_funde(const bp_val *bm) {
     return false;
 }
 
+/* ¿Es el formulario de diccionario fdict un grupo de transparencia aislado? */
+static bool bp_grupo_aislado(bp_doc *doc, bp_arena *arena, const bp_val *fdict) {
+    const bp_val *g = bp_dict_get_resolved(doc, arena, fdict, "Group");
+    if (!g || g->type != BP_VAL_DICT || !bp_val_is_name(bp_dict_get_resolved(doc, arena, g, "S"), "Transparency")) return false;
+    const bp_val *vi = bp_dict_get_resolved(doc, arena, g, "I");
+    return vi && vi->type == BP_VAL_BOOL && vi->u.b;
+}
+
 /* ¿Puede algún objeto pintado con los recursos res fundirse con un modo que no sea Normal? Mira los /BM de sus
  * ExtGState y, por debajo, los recursos de los formularios, los patrones y las fuentes Type3. Si se acaban la
- * profundidad o el presupuesto de objetos, responde que sí: el camino de los grupos no aislados vale siempre. */
-static bool bp_grupo_funde(bp_doc *doc, bp_arena *arena, const bp_val *res, int *presupuesto, int prof) {
+ * profundidad o el presupuesto de objetos, responde que sí: el camino de los grupos no aislados vale siempre. Con pagina
+ * no entra en los grupos aislados ni en las celdas de los patrones, que se pintan aparte: lo que se funde dentro no ve la
+ * página. */
+static bool bp_grupo_funde(bp_doc *doc, bp_arena *arena, const bp_val *res, int *presupuesto, int prof, bool pagina) {
     if (!res || res->type != BP_VAL_DICT) return false;
     if (prof > BP_GRUPO_MAX_PROF) {
         *presupuesto = -1; /* no se ha mirado todo */
@@ -81,6 +91,7 @@ static bool bp_grupo_funde(bp_doc *doc, bp_arena *arena, const bp_val *res, int 
     }
     static const char *const claves[] = {"ExtGState", "XObject", "Pattern", "Font"};
     for (int c = 0; c < 4; c++) {
+        if (pagina && c == 2) continue;
         bp_val *d = bp_dict_get_resolved(doc, arena, res, claves[c]);
         if (!d || d->type != BP_VAL_DICT) continue;
         for (int i = 0; i < d->u.dict.len; i++) {
@@ -96,6 +107,7 @@ static bool bp_grupo_funde(bp_doc *doc, bp_arena *arena, const bp_val *res, int 
                 break;
             case 1:
                 if (!bp_val_is_name(bp_dict_get_resolved(doc, arena, od, "Subtype"), "Form")) break;
+                if (pagina && bp_grupo_aislado(doc, arena, od)) break;
                 sub = bp_dict_get_resolved(doc, arena, od, "Resources");
                 break;
             case 2: { /* de mosaico: sus recursos; de sombreado: su /ExtGState */
@@ -110,10 +122,33 @@ static bool bp_grupo_funde(bp_doc *doc, bp_arena *arena, const bp_val *res, int 
                 sub = bp_dict_get_resolved(doc, arena, od, "Resources");
                 break;
             }
-            if (sub && sub != res && bp_grupo_funde(doc, arena, sub, presupuesto, prof + 1)) return true;
+            if (sub && sub != res && bp_grupo_funde(doc, arena, sub, presupuesto, prof + 1, pagina)) return true;
         }
     }
     return false;
+}
+
+/* La página es un grupo aislado, con /Group o sin él (11.4.7): su contenido se funde sobre transparente y el papel va
+ * debajo al final. Si nada de lo suyo usa un modo que no sea Normal da lo mismo pintar sobre el papel, que es más barato.
+ * El /K del /Group no se mira. */
+static bool bp_pagina_funde(bp_doc *doc, bp_arena *arena, const bp_val *res) {
+    int presupuesto = BP_GRUPO_MAX_RECURSOS_SIN;
+    return bp_grupo_funde(doc, arena, res, &presupuesto, 0, true);
+}
+
+/* Pone el papel (RGBA recto) debajo de los píxeles [i0, i1) de la página, una fila. */
+static void bp_pagina_papel(float *p, const float papel[4], size_t i0, size_t i1) {
+    p += i0 * 4u;
+    float menor = 1.0f; /* lo corriente: el contenido ya tapa el papel */
+    for (size_t i = 0; i < i1 - i0; i++) menor = p[i * 4u + 3u] < menor ? p[i * 4u + 3u] : menor;
+    if (menor >= 1.0f) return;
+    for (size_t i = i0; i < i1; i++, p += 4) {
+        const float a = p[3];
+        if (a >= 1.0f) continue;
+        const float b = papel[3] * (1.0f - a), ar = a + b;
+        for (int c = 0; c < 3; c++) p[c] = ar > 1e-7f ? (p[c] * a + papel[c] * b) / ar : papel[c];
+        p[3] = ar;
+    }
 }
 
 enum { BP_GRUPO_NO_AISLADO = 1, BP_GRUPO_KNOCKOUT = 2 };
@@ -161,17 +196,32 @@ static int bp_grupo_modo(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, c
         int visto = antes;
         if (!visto) {
             int presupuesto = BP_GRUPO_MAX_RECURSOS_SIN;
-            visto = bp_grupo_funde(doc, arena, form_res, &presupuesto, 0) ? SI : NO;
+            visto = bp_grupo_funde(doc, arena, form_res, &presupuesto, 0, false) ? SI : NO;
             if (presupuesto < 0) visto = MUCHOS;
         }
         if (visto == MUCHOS && g) {
             int presupuesto = BP_GRUPO_MAX_RECURSOS;
-            visto = bp_grupo_funde(doc, arena, form_res, &presupuesto, 0) ? MUCHOS_SI : MUCHOS_NO;
+            visto = bp_grupo_funde(doc, arena, form_res, &presupuesto, 0, false) ? MUCHOS_SI : MUCHOS_NO;
         }
         if (memo && visto != antes) __atomic_store_n(&memo[num], (uint8_t)visto, __ATOMIC_RELAXED);
         funde = visto == SI || (g && visto == MUCHOS_SI);
     }
     return (funde ? BP_GRUPO_NO_AISLADO : 0) | (knockout ? BP_GRUPO_KNOCKOUT : 0);
+}
+
+/* El modo de un grupo de bp_fj_compone que cae en el rectángulo de surf sx0..sy1: si ahí no hay nada pintado, el no aislado es como uno
+ * aislado (11.4.8 con a0 = 0), que se sobremuestrea. */
+static __attribute__((unused)) int bp_grupo_sin_fondo(const bp_surface *surf, double sx0, double sy0, double sx1, double sy1, int modo) {
+    if (!(modo & BP_GRUPO_NO_AISLADO) || !surf->rgba) return modo;
+    const int x0 = (int)bp_clampd(floor(sx0) - 1.0, 0.0, surf->w), x1 = (int)bp_clampd(ceil(sx1) + 1.0, 0.0, surf->w);
+    const int y0 = (int)bp_clampd(floor(sy0) - 1.0, 0.0, surf->h), y1 = (int)bp_clampd(ceil(sy1) + 1.0, 0.0, surf->h);
+    for (int y = y0; y < y1; y++) {
+        const float *p = surf->rgba + (size_t)y * (size_t)surf->w * 4u;
+        for (int x = x0; x < x1; x++) {
+            if (p[(size_t)x * 4u + 3u] > 0.0f) return modo;
+        }
+    }
+    return modo & ~BP_GRUPO_NO_AISLADO;
 }
 
 /* Estado de un grupo knockout mientras el intérprete ejecuta su contenido. */
