@@ -125,16 +125,17 @@ static uint8_t *bp_grupo_memo(bp_doc *doc) {
     return m;
 }
 
-/* Qué pide el /Group del formulario form_stm: 0 (el camino de siempre) o BP_GRUPO_NO_AISLADO | BP_GRUPO_KNOCKOUT.
+/* Qué pide el /Group del formulario form_stm (sin él, sus objetos se funden con lo que hay debajo, como en un grupo no
+ * aislado): 0 (el camino de siempre) o BP_GRUPO_NO_AISLADO | BP_GRUPO_KNOCKOUT.
  * Lo que dice bp_grupo_funde se recuerda por formulario si tiene sus propios recursos (si los hereda, depende de
  * quién lo dibuja). */
 static int bp_grupo_modo(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, const bp_val *form_res) {
     const bp_val *fdict = form_stm->u.stream.dict;
     bp_val *g = bp_dict_get_resolved(doc, arena, fdict, "Group");
-    if (!g || g->type != BP_VAL_DICT || !bp_val_is_name(bp_dict_get_resolved(doc, arena, g, "S"), "Transparency"))
-        return 0;
-    bp_val *vi = bp_dict_get_resolved(doc, arena, g, "I");
-    bp_val *vk = bp_dict_get_resolved(doc, arena, g, "K");
+    if (g && (g->type != BP_VAL_DICT || !bp_val_is_name(bp_dict_get_resolved(doc, arena, g, "S"), "Transparency")))
+        g = NULL;
+    bp_val *vi = g ? bp_dict_get_resolved(doc, arena, g, "I") : NULL;
+    bp_val *vk = g ? bp_dict_get_resolved(doc, arena, g, "K") : NULL;
     bool aislado = vi && vi->type == BP_VAL_BOOL && vi->u.b;
     bool knockout = vk && vk->type == BP_VAL_BOOL && vk->u.b;
     bool funde = false;
