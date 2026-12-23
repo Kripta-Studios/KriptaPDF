@@ -59,7 +59,8 @@ GNU Affero General Public License v3.0 only (AGPL-3.0-only). El texto completo e
    - Autor: (c) 2026 Damián Verde (DVerdeV)
    - Licencia: MIT (texto íntegro en LICENSES/Quijote-MIT.txt)
    - src/kripta_deflate_tuberia.inc y src/kripta_deflate_tuberia_nucleo.inc (KRIPTA_G60, Deflate continuo de la imagen gigante):
-     adaptados de src/inflar.c y src/inflar_nucleo.h; partes del código siguen de cerca el original.
+     adaptados de src/inflar.c y src/inflar_nucleo.h; partes del código siguen de cerca el original. src/kripta_deflate_fichas.inc
+     usa las mismas tablas y sigue el orden de sus consultas.
    - Ideas de Quijote 2 reimplementadas, sin su código: la caja de reducción de imágenes (src/kripta_imagen_gigante_caja.inc,
      de src/imagen.c), los bloques de babel (src/kripta_patron_periodo.inc), el índice de la xref en flujo
      (src/kripta_xref_tuberia.inc, de src/fichero.c) y la política de texturas (src/kripta_textura_bilineal.inc, de compone.c).
@@ -183,6 +184,12 @@ GNU Affero General Public License v3.0 only (AGPL-3.0-only). El texto completo e
      - Licencia: MIT
      - src/bp_rast.c (bp_composite_surface_caja, k0_barrer): componer solo en la caja de destino ajustada, y
        repartir en hilos los rellenos según el trabajo por píxel y no solo por el número de aristas.
+   - ZigZagPdf 0.1.0
+     - Origen: https://github.com/Somaliadreams/ZigZagPdf (etiqueta v0.1.0, commit 3c89524)
+     - Autor: (c) 2026 Somaliadreams
+     - Licencia: AGPL-3.0
+     - src/kripta_deflate_fichas.inc: guardar los símbolos de cada zona y aplicarlos en orden, con la ventana ya conocida.
+       El formato de las fichas, el lector y quién las aplica son de Kripta Studios.
    - PDF Arena
      - Origen: https://github.com/devruso-php-caca/pdf-arena (commit 4788d36), medir/referencia.py (ref_ovillo)
      - Autor: (c) 2026 devruso y colaboradores

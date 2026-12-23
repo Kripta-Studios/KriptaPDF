@@ -289,6 +289,7 @@ static int ao_tub_segmento(bp_k5_ctx *k, bp_doc *doc, const bp_cr_seg *sg, int n
     t->cfg.hilos = h;
     t->cfg.zona = zona;
     t->cfg.zona_ini = zona < AO_ZONA_INI ? zona : AO_ZONA_INI;
+    t->cfg.fichas = 1; /* los marcadores casi nunca desaparecen de un contenido */
     t->cfg.parar = 0;
     t->cfg.mapa8 = ao_mapa8;
     t->cfg.hueco = ao_hueco;

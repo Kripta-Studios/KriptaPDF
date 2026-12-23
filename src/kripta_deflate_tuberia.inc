@@ -15,6 +15,7 @@
  *     últimos 32 KiB propios no tienen marcadores;
  *   - un cosedor en serie que acepta una zona si empieza exactamente donde terminó lo anterior
  *     y si no decodifica él mismo el hueco con la ventana real (sin barreras de oleada);
+ *     (con cfg->fichas, en su lugar, los símbolos separados: kripta_deflate_fichas.inc);
  *   - resolución de marcadores por piezas pequeñas (caben en L1) entregadas a quien reduce;
  *   - tabla combinada de 11 bits y buscador de bloques por máscara de 64 posiciones + Kraft.
  * Son de Kripta Studios la integración en el motor, la política de memoria (búferes que crecen,
@@ -551,6 +552,7 @@ __attribute__((target("ssse3"))) static void g63_patron_ssse3(uint8_t *q, const 
 #include "kripta_deflate_tuberia_nucleo.inc"
 #undef G60_SIM
 #undef G60_N
+#include "kripta_deflate_fichas.inc"
 
 /* Sitúa el lector en un bit del flujo dentro de la entrada cargada (conserva fase y tablas). */
 static void g60_situar(g60_inf *z, const uint8_t *buf, size_t n, int64_t pos0, uint64_t bit, int parcial) {
@@ -777,6 +779,7 @@ typedef struct g60_cfg {
     int hilos;             /* 2..G60_MAX_HILOS */
     size_t zona;           /* bytes de entrada por zona (0: KRIPTA_G60_ZONA_KIB KiB) */
     size_t zona_ini;       /* zona hasta que la primera aceptada dice la razón del flujo; como mucho zona (0: zona) */
+    int fichas;            /* las zonas especuladas, en fichas (kripta_deflate_fichas.inc) y no con marcadores */
     uint64_t parar;        /* parar al coser este número de bytes (0: todo el flujo) */
     int (*mapa8)(void *ctx, int hilo, uint64_t pos, const uint8_t *p, size_t n);
     int (*parte)(void *ctx, int hilo, unsigned k, uint64_t pos, uint8_t *a, size_t na, uint8_t *b, size_t nb);
@@ -805,6 +808,7 @@ typedef struct g60_ranura {
     uint8_t *b8;              /* G60_VENT de historia + salida de 8 bits */
     size_t cap8;
     uint8_t *tabla;           /* 65536 entradas para resolver */
+    g60_fichas f;             /* con cfg->fichas, en lugar de b16 y tabla; el cosedor las aplica en b8 */
     size_t n16, n8;
     int cambio;               /* pasó a 8 bits: b8[0, G60_VENT) son los últimos bytes de 16 bits */
     int r;
@@ -901,6 +905,22 @@ static int g60_crecer8(g60_ranura *r, size_t need) {
     return 1;
 }
 
+static int g60_crecer_fichas(g60_fichas *f, size_t cap) {
+    uint32_t *t = (uint32_t *)realloc(f->t, cap * sizeof(*t));
+    if (t) f->t = t;
+    uint8_t *l = (uint8_t *)realloc(f->l, cap + G60_RELLENO);
+    if (l) f->l = l;
+    if (!t || !l) return 0;
+    f->cap = cap;
+    return 1;
+}
+
+static void g60_fichas_liberar(g60_fichas *f) {
+    free(f->t);
+    free(f->l);
+    *f = (g60_fichas){0};
+}
+
 /* Memoria. Todo escala con zona_base (KRIPTA_G60_ZONA_KIB, o cfg->zona). Por ranura, con zona_base = 1 MiB y
  * G60_RETENER = 4:
  *   ent   zona_base + G60_MARGEN + G60_RELLENO            ~1,13 MiB, siempre (g60_cargar);
@@ -909,7 +929,9 @@ static int g60_crecer8(g60_ranura *r, size_t need) {
  *         por encima de 4 * zona_base, así que retiene hasta ~4 MiB;
  *   b16   zona_base / 2 símbolos de 2 bytes + VENT         ~1,06 MiB de entrada; retiene hasta
  *         4 * zona_base símbolos = ~8 MiB;
- *   tabla 64 KiB y g60_inf ~43 KiB (solo especuladas).
+ *   tabla 64 KiB y g60_inf ~43 KiB (solo especuladas);
+ *   f     con cfg->fichas, en lugar de b16 y tabla: zona_base / 4 fichas de 4 bytes y otros tantos literales, ~1,25 MiB de
+ *         entrada; retiene hasta G60_RETENER veces más.
  * Peor retenido por ranura ~13 MiB, con 2 * hilos + 4 ranuras (28 con 12 hilos: cota ~370 MiB).
  * Con entrada hostil cada parte está acotada por G60_SAL_TOPE (8 Mi símbolos, ~24 MiB por ranura
  * activa). Para bajarlo: desacoplar de zona_base la preasignación y el umbral de g60_recortar. */
@@ -918,6 +940,7 @@ static int g60_memoria(const g60_tub *t, g60_ranura *r, int especulada) {
      * solo guarda lo decodificado antes de pasar a 8 bits; en una zona especulada b8 se reserva al pasar. */
     if (!especulada) return g60_crecer8(r, 3 * t->zona_base);
     if (!r->z && !(r->z = (g60_inf *)malloc(sizeof(g60_inf)))) return 0;
+    if (t->cfg->fichas) return r->f.cap || g60_crecer_fichas(&r->f, t->zona_base / 4 + 1024u);
     if (!r->b16) {
         if (!g60_crecer16(r, t->zona_base / 2)) return 0;
         for (unsigned k = 0; k < G60_VENT; k++) r->b16[k] = (uint16_t)(0x8000u + k);
@@ -963,9 +986,13 @@ static void g60_decodificar(g60_tub *t, g60_ranura *r) {
         size_t o16 = 0, o8 = 0; /* símbolos escritos en cada modo */
         r->n16 = r->n8 = 0;
         r->cambio = 0;
+        r->f.nt = r->f.nl = r->f.sueltos = r->f.sal = 0;
         int res, abandono = 0;
         for (;;) {
-            if (r->cambio) {
+            if (t->cfg->fichas) {
+                res = g60_leer_fichas(z, &r->f, G60_SAL_TOPE);
+                o8 = r->f.sal;
+            } else if (r->cambio) {
                 uint8_t *o = r->b8 + G60_VENT + o8;
                 res = g60_nucleo8(z, &o, r->b8 + G60_VENT + r->cap8, r->b8, meta);
                 o8 = (size_t)(o - (r->b8 + G60_VENT));
@@ -980,7 +1007,9 @@ static void g60_decodificar(g60_tub *t, g60_ranura *r) {
                     abandono = 1;
                     break;
                 }
-                int ok = r->cambio ? g60_crecer8(r, r->cap8 + r->cap8 / 2) : g60_crecer16(r, r->cap16 + r->cap16 / 2);
+                int ok = t->cfg->fichas ? g60_crecer_fichas(&r->f, r->f.cap + r->f.cap / 2)
+                         : r->cambio    ? g60_crecer8(r, r->cap8 + r->cap8 / 2)
+                                        : g60_crecer16(r, r->cap16 + r->cap16 / 2);
                 if (!ok) {
                     res = G60_R_ERR;
                     break;
@@ -1030,6 +1059,7 @@ static void g60_decodificar(g60_tub *t, g60_ranura *r) {
         }
         /* Pasado el final del flujo solo hay relleno de ceros: la parte no vale. */
         if (G60_RARO(g60_posicion(z) > (uint64_t)t->cfg->len * 8u)) res = G60_R_ERR;
+        g60_fichas_soltar(&r->f);
         r->n16 = o16;
         r->n8 = o8;
         r->r = res;
@@ -1043,6 +1073,7 @@ static void g60_decodificar(g60_tub *t, g60_ranura *r) {
             free(r->b8);
             r->b8 = NULL;
             r->cap8 = 0;
+            g60_fichas_liberar(&r->f);
             r->n16 = r->n8 = 0;
             r->cambio = 0;
         }
@@ -1071,7 +1102,16 @@ static void g60_avanzar_ventana(g60_tub *t, const uint8_t *nuevos, size_t n) {
 }
 
 /* El cosedor acepta una zona que empieza donde él está: le da la ventana real y toma la nueva. */
-static void g60_aceptar(g60_tub *t, g60_ranura *r) {
+static int g60_aceptar(g60_tub *t, g60_ranura *r) {
+    if (t->cfg->fichas) {
+        const size_t base = 3 * t->zona_base; /* como en g60_memoria: la ranura sirve para otras partes sin crecer */
+        if (!g60_crecer8(r, r->n8 > base ? r->n8 : base)) return 0;
+        memcpy(r->b8, t->vent, G60_VENT);
+        g60_aplicar_fichas(&r->f, r->b8 + G60_VENT);
+        g60_avanzar_ventana(t, r->b8 + G60_VENT, r->n8);
+        t->bits = r->fin;
+        return 1;
+    }
     memcpy(r->tabla + 32768, t->vent, G60_VENT); /* lo no válido de vent está a cero */
     if (r->cambio) {
         /* b8[n8, n8 + VENT) son los últimos G60_VENT bytes de la parte */
@@ -1084,6 +1124,7 @@ static void g60_aceptar(g60_tub *t, g60_ranura *r) {
         g60_avanzar_ventana(t, tmp, m);
     }
     t->bits = r->fin;
+    return 1;
 }
 
 /* El cosedor decodifica él mismo, con la ventana real, hasta la primera frontera >= meta o
@@ -1179,8 +1220,13 @@ static void g60_coser(g60_tub *t) {
                 if ((uint64_t)ini == t->bits && t->zs->fase == G60_F_CAB && t->hist == G60_VENT) {
                     t->plan_ini++;
                     pthread_mutex_unlock(&t->m);
-                    g60_aceptar(t, c);
+                    const int hecho = g60_aceptar(t, c);
                     pthread_mutex_lock(&t->m);
+                    if (!hecho) {
+                        g60_soltar(t, c);
+                        t->error = 1;
+                        return;
+                    }
                     if (c->r == G60_R_FIN) t->fin_flujo = 1; /* con el cerrojo: lo leen los demás hilos */
                     t->aceptadas++;
                     /* Zonas más cortas si el flujo comprime mucho (memoria por parte). */
@@ -1281,6 +1327,7 @@ static void g60_recortar(const g60_tub *t, g60_ranura *r) {
         r->b16 = NULL;
         r->cap16 = 0;
     }
+    if (r->f.cap > G60_RETENER * (t->zona_base / 4 + 1024u)) g60_fichas_liberar(&r->f);
 }
 
 #if G60_X86
@@ -1439,6 +1486,7 @@ static int g60_flujo(const g60_cfg *cfg, uint64_t *total_out) {
         free(r->b16);
         free(r->b8);
         free(r->tabla);
+        g60_fichas_liberar(&r->f);
     }
     for (int h = 0; h < G60_MAX_HILOS; h++) free(t->pieza[h]);
     free(t->zs);

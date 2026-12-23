@@ -128,11 +128,12 @@ if(PROJECT_IS_TOP_LEVEL)
     endforeach()
     foreach(nombre IN ITEMS
             tipo4_diferencial tipo4_cadenas16 patron_area patron_piezas composicion cifrado puntos aplanado piezas
-            predictores indice_paginas pagina_grupo ventanas)
+            predictores indice_paginas fichas pagina_grupo ventanas)
         kripta_prueba(${nombre} FUENTE_PRIVADA)
     endforeach()
     target_link_libraries(kripta_reduccion PRIVATE ZLIB::ZLIB)
     target_link_libraries(kripta_predictores PRIVATE ZLIB::ZLIB)
+    target_link_libraries(kripta_fichas PRIVATE ZLIB::ZLIB)
     kripta_prueba(relleno_repeticiones FUENTE_PRIVADA)
     kripta_prueba(relleno_union FUENTE_PRIVADA)
     set_tests_properties(formularios PROPERTIES TIMEOUT 300)
