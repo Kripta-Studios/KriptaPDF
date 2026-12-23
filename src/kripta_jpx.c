@@ -1493,7 +1493,10 @@ bool kripta_jpx(const uint8_t *datos, size_t n, const kripta_jpx_op *op, int64_t
     const bool paleta = j.pclr && j.n_pclr >= 3 && !op->indices;
     int n_can = paleta ? (j.cmap ? (int)(j.n_cmap / 4) : j.pclr[2]) : d->nc;
     if (n_can > KJ_MAX_COMP) n_can = KJ_MAX_COMP;
-    int comp[KJ_MAX_COMP], col[KJ_MAX_COMP], color[4] = {-1, -1, -1, -1}, opaco = -1, mayor = 0;
+    /* Los de color que se buscan: los cuatro de un espacio normal o las tintas de un DeviceN. */
+    const int tope = op->comps <= 4 ? 4 : op->comps < KJ_MAX_COMP ? op->comps : KJ_MAX_COMP;
+    int comp[KJ_MAX_COMP], col[KJ_MAX_COMP], color[KJ_MAX_COMP], opaco = -1, mayor = 0;
+    for (int k = 0; k < tope; k++) color[k] = -1;
     for (int i = 0; i < n_can; i++) {
         const uint8_t *m = paleta && j.cmap ? j.cmap + 4 * i : NULL;
         comp[i] = m ? (int)kj_be(m, 2) : paleta ? 0 : i;
@@ -1506,7 +1509,7 @@ bool kripta_jpx(const uint8_t *datos, size_t n, const kripta_jpx_op *op, int64_t
         const uint32_t c = kj_be(j.cdef + 2 + 6 * i, 2), tipo = kj_be(j.cdef + 4 + 6 * i, 2), de = kj_be(j.cdef + 6 + 6 * i, 2);
         if (c >= (uint32_t)n_can) continue;
         dicho[c] = true;
-        if (tipo == 0 && de >= 1 && de <= 4) {
+        if (tipo == 0 && de >= 1 && de <= (uint32_t)tope) {
             color[de - 1] = (int)c;
             if ((int)de > mayor) mayor = (int)de;
         } else if ((tipo == 1 || tipo == 2) && opaco < 0) {
@@ -1516,7 +1519,7 @@ bool kripta_jpx(const uint8_t *datos, size_t n, const kripta_jpx_op *op, int64_t
     }
     for (int i = 0; i < n_can; i++) { /* los que no define cdef, en su orden */
         if (dicho[i]) continue;
-        for (int k = 0; k < 4; k++)
+        for (int k = 0; k < tope; k++)
             if (color[k] < 0) {
                 color[k] = i;
                 if (k + 1 > mayor) mayor = k + 1;
@@ -1527,11 +1530,12 @@ bool kripta_jpx(const uint8_t *datos, size_t n, const kripta_jpx_op *op, int64_t
     int nk = op->indices ? 1 : op->comps ? op->comps : j.cs == 17 ? 1 : j.cs == 16 || j.cs == 18 ? 3 : j.cs == 12 ? 4 : j.comps;
     if (nk == 0) nk = mayor;
     if (nk > mayor) nk = mayor;
-    if (nk == 2) nk = 1;
+    if (nk > 4 && nk != op->comps) nk = 4;
+    if (nk == 2 && op->comps != 2) nk = 1;
     if (nk < 1) goto fin;
-    if (opaco < 0 && op->opacidad && nk < 4 && color[nk] >= 0 && mayor == nk + 1) opaco = color[nk]; /* sin cdef: la que sobra */
+    if (opaco < 0 && op->opacidad && nk < tope && color[nk] >= 0 && mayor == nk + 1) opaco = color[nk]; /* sin cdef: la que sobra */
     if (!op->opacidad) opaco = -1;
-    int can[5], n_sal = nk;
+    int can[KJ_MAX_COMP + 1], n_sal = nk;
     for (int i = 0; i < nk; i++) {
         if (color[i] < 0) goto fin;
         can[i] = color[i];

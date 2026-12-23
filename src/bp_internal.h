@@ -753,7 +753,7 @@ typedef struct kripta_jpx_op {
     size_t mem;            /* tope de memoria */
 } kripta_jpx_op;
 typedef struct kripta_jpx_img {
-    int w, h, comps;       /* comps: 1 gris, 3 RGB, 4 CMYK */
+    int w, h, comps;       /* comps: las pedidas, o 1 gris, 3 RGB, 4 CMYK */
     uint8_t *px, *alfa;    /* w x h x comps muestras y w x h de opacidad (o NULL), para free() */
     bool premultiplicada;
 } kripta_jpx_img;
