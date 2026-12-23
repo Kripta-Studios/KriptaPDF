@@ -8,7 +8,7 @@
  * Así los object streams se descifran como flujo y lo que llevan dentro ya no (7.6.2), y el flujo XRef, que nunca va
  * cifrado, se queda como está. AES acorta los datos (vector inicial y relleno): la longitud en claro de esos flujos
  * se guarda aparte y parse_dict_and_stream la usa en lugar de /Length. Las cadenas se descifran al cargar cada
- * objeto suelto (load_obj_depth), salvo las del propio diccionario de cifrado.
+ * objeto suelto (cargar_objeto), salvo las del propio diccionario de cifrado.
  *
  * Si el documento usa otro manejador o una versión que no conocemos, o no vale ninguna de las dos contraseñas
  * vacías, no se toca nada: el documento se abre como venía. */

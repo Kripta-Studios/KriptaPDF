@@ -516,7 +516,7 @@ static bp_val *parse_array(bp_doc *doc, bp_arena *arena, const uint8_t *buf,
     return v;
 }
 
-static bp_val *load_obj_depth(bp_doc *doc, bp_arena *arena, int obj_num, int depth);
+static bp_val *cargar_objeto(bp_doc *doc, bp_arena *arena, int obj_num, bool numero);
 /* kripta_cifrado.inc */
 static void bp_cifra_largo(const struct bp_cifra *c, size_t data_off, size_t *len);
 static void bp_cifra_cadenas(const struct bp_cifra *c, bp_val *v, int num, int gen);
@@ -632,8 +632,8 @@ static bp_val *parse_dict_and_stream(bp_doc *doc, bp_arena *arena, const uint8_t
                 if (lv->type == BP_VAL_INT && lv->u.i >= 0) {
                     slen = (size_t)lv->u.i;
                     have_len = true;
-                } else if (lv->type == BP_VAL_REF && depth < 12 && lv->u.ref.num != cur_obj_num) {
-                    bp_val *rlv = load_obj_depth(doc, arena, lv->u.ref.num, depth + 1);
+                } else if (lv->type == BP_VAL_REF && depth == 0 && lv->u.ref.num != cur_obj_num) {
+                    bp_val *rlv = cargar_objeto(doc, arena, lv->u.ref.num, true);
                     if (rlv && rlv->type == BP_VAL_INT && rlv->u.i >= 0) {
                         slen = (size_t)rlv->u.i;
                         have_len = true;
@@ -843,13 +843,13 @@ static void free_objstm_slot(bp_objstm_slot *s) {
     s->stm_obj_num = -1;
 }
 
-static bool decode_objstm(bp_doc *doc, int stm_num, int depth, bp_objstm_slot *out_slot) {
+static bool decode_objstm(bp_doc *doc, int stm_num, bp_objstm_slot *out_slot) {
     memset(out_slot, 0, sizeof(*out_slot));
     out_slot->stm_obj_num = -1;
 
     bp_arena tmp_arena;
     bp_arena_init(&tmp_arena, 8192);
-    bp_val *stm_val = load_obj_depth(doc, &tmp_arena, stm_num, depth + 1);
+    bp_val *stm_val = cargar_objeto(doc, &tmp_arena, stm_num, false);
     if (!stm_val || stm_val->type != BP_VAL_STREAM) {
         bp_arena_free(&tmp_arena);
         return false;
@@ -952,7 +952,12 @@ static inline __attribute__((always_inline)) bp_objstm_slot *objstm_guardar(bp_d
     return hit;
 }
 
-static bp_val *load_from_objstm(bp_doc *doc, bp_arena *arena, int stm_num, uint32_t idx, int depth) {
+/* Los object streams que está leyendo este hilo, uno dentro de otro. Lo que dice cómo leer uno (/N, /First, /Length,
+ * /Filter) puede estar en otro, pero no en él mismo; un fichero roto que lo haga daría vueltas sin fin. */
+enum { BP_OBJSTM_NIVELES = 4 };
+static _Thread_local int objstm_nivel;
+
+static bp_val *load_from_objstm(bp_doc *doc, bp_arena *arena, int stm_num, uint32_t idx) {
     pthread_mutex_lock(&doc->cache_mu);
     bp_objstm_slot *hit = NULL;
     for (int i = 0; i < BP_OBJSTM_CACHE_SLOTS; i++) {
@@ -978,9 +983,11 @@ static bp_val *load_from_objstm(bp_doc *doc, bp_arena *arena, int stm_num, uint3
     pthread_mutex_unlock(&doc->cache_mu);
 
     bp_objstm_slot new_slot;
-    if (!decode_objstm(doc, stm_num, depth, &new_slot)) {
-        return NULL;
-    }
+    if (objstm_nivel >= BP_OBJSTM_NIVELES) return NULL;
+    objstm_nivel++;
+    const bool leido = decode_objstm(doc, stm_num, &new_slot);
+    objstm_nivel--;
+    if (!leido) return NULL;
 
     pthread_mutex_lock(&doc->cache_mu);
     hit = objstm_guardar(doc, stm_num, &new_slot);
@@ -1011,8 +1018,10 @@ static inline bp_xref_entry bp_xref_get(const bp_doc *doc, int obj_num) {
     return doc->xref[obj_num];
 }
 
-static bp_val *load_obj_depth(bp_doc *doc, bp_arena *arena, int obj_num, int depth) {
-    if (!doc || !arena || obj_num <= 0 || obj_num >= doc->xref_cap || depth > 32) {
+/* numero: solo hace falta si es un número (el /Length de un stream). Lo demás ni se lee: dos streams que se dieran uno a
+ * otro como /Length se llamarían sin fin. */
+static bp_val *cargar_objeto(bp_doc *doc, bp_arena *arena, int obj_num, bool numero) {
+    if (!doc || !arena || obj_num <= 0 || obj_num >= doc->xref_cap) {
         return NULL;
     }
     bp_xref_entry e = bp_xref_get(doc, obj_num);
@@ -1039,6 +1048,7 @@ static bp_val *load_obj_depth(bp_doc *doc, bp_arena *arena, int obj_num, int dep
             (pos + 6 >= doc->data_len || is_pdf_sep(doc->data[pos + 6]))) {
             return alloc_val(arena, BP_VAL_NULL);
         }
+        if (numero && pos < doc->data_len && (doc->data[pos] == '<' || doc->data[pos] == '[')) return NULL;
         bp_val *v = parse_obj_depth(doc, arena, doc->data, doc->data_len, &pos, 0, obj_num);
         if (doc->cifra) bp_cifra_cadenas(doc->cifra, v, obj_num, (int)ogen);
         return v;
@@ -1047,14 +1057,14 @@ static bp_val *load_obj_depth(bp_doc *doc, bp_arena *arena, int obj_num, int dep
     if (type == 2) {
         int stm_num = (int)BP_XREF_HIGH(e);
         uint32_t idx = BP_XREF_LOW(e);
-        return load_from_objstm(doc, arena, stm_num, idx, depth);
+        return load_from_objstm(doc, arena, stm_num, idx);
     }
 
     return NULL;
 }
 
 bp_val *bp_load_obj(bp_doc *doc, bp_arena *arena, int obj_num) {
-    return load_obj_depth(doc, arena, obj_num, 0);
+    return cargar_objeto(doc, arena, obj_num, false);
 }
 
 bp_val *bp_resolve(bp_doc *doc, bp_arena *arena, bp_val *v) {
@@ -4033,7 +4043,7 @@ static void *pt_scan_worker(void *arg) {
         }
 
         bp_objstm_slot slot;
-        if (!decode_objstm(doc, stm_num, 0, &slot)) continue;
+        if (!decode_objstm(doc, stm_num, &slot)) continue;
 
         for (int i = 0; i < slot.n_objs; i++) {
             int onum = slot.obj_nums[i];

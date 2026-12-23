@@ -66,7 +66,7 @@ static void bp_fijo_meter(bp_doc *doc, int stm) {
     pthread_mutex_unlock(&doc->cache_mu);
     if (ya) return;
     bp_objstm_slot ns;
-    if (!decode_objstm(doc, stm, 0, &ns)) return;
+    if (!decode_objstm(doc, stm, &ns)) return;
     pthread_mutex_lock(&doc->cache_mu);
     (void)objstm_guardar(doc, stm, &ns);
     pthread_mutex_unlock(&doc->cache_mu);
@@ -117,7 +117,7 @@ static void *bp_fijo_explorador(void *arg) {
         }
         /* cargar (ya en caché) y seguir sus referencias */
         for (int i = 0; i < x->nfr && !__atomic_load_n(&x->parar, __ATOMIC_RELAXED); i++) {
-            bp_val *v = load_obj_depth(doc, &a, x->fr[i], 0);
+            bp_val *v = cargar_objeto(doc, &a, x->fr[i], false);
             bp_fijo_exp_andar(x, v, 0);
         }
     }
