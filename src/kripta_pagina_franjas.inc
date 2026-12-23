@@ -627,7 +627,7 @@ static void a70_retire(a70_reg *r, void *p, size_t bytes) {
 }
 
 /* Suelta la máscara propia de gs, si tiene. Con A70 nunca es del grupo (kripta_mascaras_recorte.inc). */
-static void a70_clip_soltar(bp_gstate *gs) {
+static void bp_gstate_clip_retirar(bp_gstate *gs) {
     a70_reg *r = a70_tls;
     if (!r) {
         bp_gstate_clip_soltar(gs);

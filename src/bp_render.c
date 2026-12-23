@@ -3490,6 +3490,15 @@ typedef struct bp_mc_estado {
 } bp_mc_estado;
 static _Thread_local bp_mc_estado bp_mc;
 
+static inline void bp_oc_vaciar_lote(void) {
+#if defined(KRIPTA_C1)
+    bp_c1_vaciar_ctx(bp_c1_tls);
+#endif
+}
+
+/* bp_gstate_clip_soltar, o a la espera si los rellenos encolados de A70 aún usan la máscara. */
+static void bp_gstate_clip_retirar(bp_gstate *gs);
+
 static void bp_oc_marca(bp_doc *doc, bp_arena *arena, const bp_val *resources, bp_surface *surf,
                         bp_gstate *gs_stack, int *gs_top_io, const bp_op_val *ops, int n_ops,
                         const bp_tok_buf *tb, uint32_t op_code) {
@@ -3506,9 +3515,7 @@ static void bp_oc_marca(bp_doc *doc, bp_arena *arena, const bp_val *resources, b
         bp_val *props = bp_dict_get_resolved(doc, arena, resources, "Properties");
         bp_val *pv = bp_dict_get(props, bp_op_name(tb, &ops[n_ops - 1]));
         if (!pv || bp_oc_visible(doc, arena, pv) || gs_top + 1 >= BP_MAX_GSTATE) return;
-#if defined(KRIPTA_C1)
-        bp_c1_vaciar_ctx(bp_c1_tls);
-#endif
+        bp_oc_vaciar_lote();
         gs_stack[gs_top + 1] = gs_stack[gs_top];
         gs_stack[gs_top + 1].clip_owned = false;
         gs_top++;
@@ -3524,9 +3531,7 @@ static void bp_oc_marca(bp_doc *doc, bp_arena *arena, const bp_val *resources, b
     if (bp_mc.oc_mc == bp_mc.mc) {
         int lvl = bp_mc.oc_nivel;
         if (lvl >= 1 && gs_top >= lvl) {
-#if defined(KRIPTA_C1)
-            bp_c1_vaciar_ctx(bp_c1_tls); /* el lote puede apuntar a las máscaras que se liberan */
-#endif
+            bp_oc_vaciar_lote(); /* puede apuntar a las máscaras que se liberan */
             if (bp_puntos_tls) bp_puntos_cortar(bp_puntos_tls); /* y la racha */
             bp_gstate dentro = gs_stack[lvl];
             for (; gs_top >= lvl; gs_top--) {
@@ -3546,6 +3551,24 @@ static void bp_oc_marca(bp_doc *doc, bp_arena *arena, const bp_val *resources, b
         bp_mc.oc_nivel = 0;
     }
     bp_mc.mc--;
+}
+
+/* Q con una capa oculta abierta: si cierra el nivel que abrió su BDC, lo que hay que quitar es el estado de debajo, y lo
+ * que quede sigue oculto hasta el EMC. Devuelve false si es un Q corriente. */
+static bool bp_oc_restaurar(bp_gstate *gs_stack, int *gs_top_io, const bp_surface *surf) {
+    int lvl = bp_mc.oc_nivel;
+    if (bp_mc.oc_mc == 0 || *gs_top_io != lvl) return false;
+    if (lvl < 2) return true; /* sin q: no hay nada que restaurar */
+    bp_oc_vaciar_lote();
+    if (bp_puntos_tls) bp_puntos_cerrar(bp_puntos_tls);
+    bp_gstate_clip_retirar(&gs_stack[lvl]);
+    bp_gstate_clip_retirar(&gs_stack[lvl - 1]);
+    gs_stack[lvl - 1] = gs_stack[lvl - 2];
+    gs_stack[lvl - 1].clip_owned = false;
+    if (bp_gstate_ensure_clip_owned(&gs_stack[lvl - 1], surf->w, surf->h))
+        memset(gs_stack[lvl - 1].clip_mask, 0, (size_t)surf->w * (size_t)surf->h);
+    bp_mc.oc_nivel = *gs_top_io = lvl - 1;
+    return true;
 }
 
 /* Tolerancia (BP_APLANADO_PX) y vista de las curvas del contenido con el estado gs en la superficie surf: la de surf
@@ -4534,6 +4557,10 @@ static bool bp_rect_batch_paint_stroke(const bp_rect_batch *rb, const bp_gstate 
 #ifdef KRIPTA_A70 /* A70 */
 /* Row-band painting of the pbin replay. */
 #include "kripta_pagina_franjas.inc"
+#else /* A70 */
+static void bp_gstate_clip_retirar(bp_gstate *gs) {
+    bp_gstate_clip_soltar(gs);
+}
 #endif /* A70 */
 
 #include "kripta_tiras.inc"
@@ -5280,7 +5307,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
             }
             break;
         case BP_OP1('Q'):
-            if (gs_top > 0) {
+            if (gs_top > 0 && !(doc->oc_n_off > 0 && bp_oc_restaurar(gs_stack, &gs_top, surf))) {
                 bp_gstate_clip_soltar(gs);
                 gs_top--;
             }
@@ -6307,12 +6334,9 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
         }
         return;
     case BP_OP1('Q'):
-        if (ctx->gs_top > 0) {
-#ifdef KRIPTA_A70 /* A70 */
-            a70_clip_soltar(gs);
-#else /* A70 */
-            bp_gstate_clip_soltar(gs);
-#endif /* A70 */
+        if (ctx->gs_top > 0 &&
+            !(ctx->doc->oc_n_off > 0 && bp_oc_restaurar(ctx->gs_stack, &ctx->gs_top, ctx->surf))) {
+            bp_gstate_clip_retirar(gs);
             ctx->gs_top--;
         }
         return;
@@ -7397,12 +7421,9 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
             }
             break;
         case BP_OP1('Q'):
-            if (ctx->gs_top > 0) {
-#ifdef KRIPTA_A70 /* A70 */
-                a70_clip_soltar(gs);
-#else /* A70 */
-                bp_gstate_clip_soltar(gs);
-#endif /* A70 */
+            if (ctx->gs_top > 0 &&
+                !(ctx->doc->oc_n_off > 0 && bp_oc_restaurar(ctx->gs_stack, &ctx->gs_top, ctx->surf))) {
+                bp_gstate_clip_retirar(gs);
                 ctx->gs_top--;
             }
             break;
