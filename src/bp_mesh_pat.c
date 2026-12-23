@@ -3687,7 +3687,7 @@ static bool bp_emit_pat_fill(bp_pat_node *node, bp_arena *arena, const bp_pat_pa
 }
 
 /* Un trazo se representa como cuatro bandas (un rectángulo con esquinas de inglete) o como los puntos a menos de medio
- * grosor de la ruta (puntas y uniones redondas); en los dos casos, con el mismo grosor en todas las direcciones. */
+ * grosor de la ruta (puntas y uniones redondas; un tramo suelto no tiene uniones); en los dos casos, con el mismo grosor en todas las direcciones. */
 static bool bp_emit_pat_stroke(bp_pat_node *node, bp_arena *arena, const bp_pat_path *path,
                                const bp_pat_gstate *gs) {
     if (path->sub_len == 0 || path->pt_len == 0) return true;
@@ -3735,9 +3735,9 @@ static bool bp_emit_pat_stroke(bp_pat_node *node, bp_arena *arena, const bp_pat_
         }
     }
 
-    if (gs->line_join != 1) return false;
-    for (int s = 0; s < path->sub_len && gs->line_cap != 1; s++) {
-        if (!path->subs[s].closed) return false;
+    for (int s = 0; s < path->sub_len; s++) {
+        if (path->subs[s].closed ? gs->line_join != 1 : gs->line_cap != 1) return false;
+        if (path->subs[s].count > 2 && gs->line_join != 1) return false;
     }
 
     node->all_rects = false;
@@ -4382,6 +4382,11 @@ static bp_pat_node *bp_parse_pattern_node(bp_doc *doc, bp_arena *arena, const bp
     if (!resolved || resolved->type != BP_VAL_STREAM) return NULL;
 
     int obj_num = resolved->u.stream.obj_num;
+    int *rechazado = obj_num > 0 ? &doc->pat_rechazados[obj_num % 4096] : NULL;
+    if (rechazado && __atomic_load_n(rechazado, __ATOMIC_RELAXED) == obj_num) { /* ya se leyó, desde aquí o desde otro */
+        cache->rechazado = true;
+        return NULL;
+    }
     bp_pat_node *cached = bp_pat_cache_find(cache, obj_num, color);
     if (cached) {
         if (cached->computing) return NULL;
@@ -4454,7 +4459,10 @@ static bp_pat_node *bp_parse_pattern_node(bp_doc *doc, bp_arena *arena, const bp
         bp_pat_lector L = {doc, arena, cache, node, depth};
         if (!bp_pat_contenido(&L, stm_data, stm_len, res, &ini, 0)) cache->rechazado = true;
         free(stm_data);
-        if (cache->rechazado) return NULL;
+        if (cache->rechazado) {
+            if (rechazado) __atomic_store_n(rechazado, obj_num, __ATOMIC_RELAXED);
+            return NULL;
+        }
     }
 
     if (node->bx1 > node->bx0 + node->xstep + 1e-6 ||
