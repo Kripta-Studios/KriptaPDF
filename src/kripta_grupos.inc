@@ -43,7 +43,7 @@ static void bp_grupos_pagina(bp_doc *doc, int wpx, int hpx) {
     __atomic_store_n(&doc->grupos_tope, tope > BP_GRUPO_PINTURA_MIN ? tope : BP_GRUPO_PINTURA_MIN, __ATOMIC_RELAXED);
     __atomic_store_n(&doc->grupos_pintura, 0, __ATOMIC_RELAXED);
     tope = (int64_t)wpx * (int64_t)hpx * BP_SMASK_PAGINAS;
-    doc->smask_tope = tope > BP_SMASK_PINTURA_MIN ? tope : BP_SMASK_PINTURA_MIN;
+    __atomic_store_n(&doc->smask_tope, tope > BP_SMASK_PINTURA_MIN ? tope : BP_SMASK_PINTURA_MIN, __ATOMIC_RELAXED);
     __atomic_store_n(&doc->smask_pintura, 0, __ATOMIC_RELAXED);
     if (__atomic_add_fetch(&doc->grupos_pagina, 1u, __ATOMIC_RELAXED) == 0u)
         __atomic_add_fetch(&doc->grupos_pagina, 1u, __ATOMIC_RELAXED);

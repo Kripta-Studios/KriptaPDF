@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* Prueba de muchos objetos seguidos bajo las mismas máscaras suaves (Kripta Studios; ISO 32000-1, 11.6.5.3): dan lo mismo
- * que cada uno con la suya recién puesta, y el tiempo no es el de calcular la máscara en cada uno. */
+ * que cada uno con la suya recién puesta, y el tiempo no es el de calcular la máscara en cada uno. Muchas máscaras que
+ * llevan otra dentro salen todas. */
 #include <time.h>
 
 #include "pares.h"
@@ -27,7 +28,7 @@ static char *muchas(const char *antes, const char *f, int n) {
 
 int main(void) {
     static const char recursos[] = "/XObject << /F 5 0 R /I 17 0 R >> /ExtGState << /M << " MASCARA("3", "") " >> /N << " MASCARA("4", "/BC [1]")
-                                   " >> /A 6 0 R /Z << /SMask /None >> >>"
+                                   " >> /P << " MASCARA("18", "") " >> /A 6 0 R /Z << /SMask /None >> >>"
         " /Shading << /S << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 1 0] /Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >> >> >>";
     static const par_objeto objetos[] = {
         {GRUPO "[0 0 100 100]", "0.2 g 0 0 50 100 re f 0.9 g 50 0 50 100 re f"}, /* 3 */
@@ -41,6 +42,8 @@ int main(void) {
         ANIDADA("8"), ANIDADA("9"), ANIDADA("10"), ANIDADA("11"), ANIDADA("12"), ANIDADA("13"), ANIDADA("14"), ANIDADA("15"), ANIDADA("16"),
         {GRUPO "[0 0 100 100]", "0.9 g 0 0 100 100 re f"},
         {"/Type /XObject /Subtype /Image /Width 2 /Height 2 /BitsPerComponent 8 /ColorSpace /DeviceGray", "\001Zz!"}, /* 17 */
+        {GRUPO "[-200 0 200 100] /Resources << /ExtGState << /M << " MASCARA("3", "") " >> >> >>",
+         "/M gs 0.7 g -200 0 400 100 re f"}, /* 18 */
     };
     static const par pares[] = {
         {"rellenos", "/M gs " RELLENO "1 0 0 1 40 40 cm " RELLENO RELLENO, "q /M gs " RELLENO "Q /M gs 1 0 0 1 40 40 cm " RELLENO RELLENO, 300, 0},
@@ -60,6 +63,17 @@ int main(void) {
     };
     pares_correr("mascaras_repetidas", recursos, objetos, (int)(sizeof(objetos) / sizeof(objetos[0])), pares,
                  (int)(sizeof(pares) / sizeof(pares[0])));
+
+    /* 200 máscaras distintas (cada una en su sitio) con otra dentro: la última, tapado lo demás, sale como si estuviera
+     * sola. */
+    static const char ultima[] = "1 g 0 0 100 100 re f q /P gs 0 g 10 10 80 80 re f Q";
+    texto varias = {0};
+    for (int i = 0; i < 200; i++) poner(&varias, "q 1 0 0 1 0.%d 0 cm /P gs 0 0 9 9 re f Q\n", 100 + i);
+    poner(&varias, "%s", ultima);
+    const par dentro[] = {{"con otra dentro", varias.b, ultima, 1000, 0}};
+    pares_correr("mascaras_repetidas, con otra dentro", recursos, objetos, (int)(sizeof(objetos) / sizeof(objetos[0])),
+                 dentro, 1);
+    free(varias.b);
 
     /* 20.000 objetos con la máscara de una página de un megapíxel: calcularla en cada uno serían 20 gigapíxeles. */
     char *a = muchas("/M gs", "1 1 2 2 re f 0 0 m 3 1 l S", 5000), *b = muchas(TRIANGULO "/N gs", "3 0 0 3 0 0 cm /I Do 0 0 1 1 re W n /S sh", 5000);

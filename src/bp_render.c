@@ -1836,10 +1836,13 @@ static float *bp_render_smask_lum_g(bp_doc *doc, bp_arena *arena, bp_func_cache 
 /* Máscaras suaves dentro de máscaras suaves. Una cuyo /G ya se está calculando en este hilo (un ciclo, que no
  * tiene fin) o más allá de BP_SMASK_NIVELES anidadas (cada nivel puede pedir varias veces la máscara del
  * siguiente: el coste crece en exponencial) no se calcula: lo que la usa se pinta sin ella, solo con el recorte. Tampoco
- * las anidadas que ya no caben en BP_SMASK_PAGINAS veces la página (o BP_SMASK_PINTURA_MIN píxeles, si es más). */
+ * las anidadas que ya no caben en el tope de la página: BP_SMASK_PAGINAS veces la página (o BP_SMASK_PINTURA_MIN píxeles,
+ * si es más) y, por cada máscara que no está dentro de otra, BP_SMASK_SUYAS superficies. Así una página con muchas máscaras
+ * que llevan otras pocas dentro las tiene todas, y el tope corta el crecimiento exponencial. */
 #define BP_SMASK_NIVELES 8
 #define BP_SMASK_PAGINAS 64
-#define BP_SMASK_PINTURA_MIN (1LL << 26)
+#define BP_SMASK_SUYAS 16
+#define BP_SMASK_PINTURA_MIN (1LL << 28)
 static __thread int bp_smask_pila[BP_SMASK_NIVELES];
 static __thread int bp_smask_n;
 
@@ -1855,10 +1858,13 @@ static float *bp_render_smask_lum(bp_doc *doc, bp_arena *arena, bp_func_cache *f
     for (int i = 0; i < bp_smask_n && g_stm; i++) {
         if (obj > 0 && bp_smask_pila[i] == obj) g_stm = NULL;
     }
-    if (g_stm && bp_smask_n > 0) {
-        const int64_t npx = (int64_t)surf->w * (int64_t)surf->h, coste = npx > 16384 ? npx : 16384;
+    const int64_t npx = (int64_t)surf->w * (int64_t)surf->h, coste = npx > 16384 ? npx : 16384;
+    if (g_stm && bp_smask_n == 0) {
+        __atomic_add_fetch(&doc->smask_tope, BP_SMASK_SUYAS * coste, __ATOMIC_RELAXED);
+    } else if (g_stm) {
         __atomic_add_fetch(&doc->grupos_usos, 1u, __ATOMIC_RELAXED);
-        if (__atomic_add_fetch(&doc->smask_pintura, coste, __ATOMIC_RELAXED) > doc->smask_tope) g_stm = NULL;
+        if (__atomic_add_fetch(&doc->smask_pintura, coste, __ATOMIC_RELAXED) >
+            __atomic_load_n(&doc->smask_tope, __ATOMIC_RELAXED)) g_stm = NULL;
     }
     if (g_stm) bp_smask_pila[bp_smask_n++] = obj;
     float *lum = bp_render_smask_lum_g(doc, arena, fc, smask_dict, g_stm, parent_res, smask_ctm, clip_mask, surf,
