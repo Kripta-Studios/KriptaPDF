@@ -135,6 +135,8 @@ int main(void) {
         {"muchos vértices al azar", AZAR, 40, {"W*", "W"}, 0, 0},
         {"alternada con círculos", ESTRELLA, 8, {"W", "W"}, 1, 0},
         {"alternada con hexágonos", ESTRELLA, 8, {"W", "W"}, 2, 0},
+        {"alternada con círculos, rellenos parciales", ESTRELLA, 8, {"W", "W"}, 1, 2},
+        {"alternada con hexágonos, casi sin rellenos", ESTRELLA, 8, {"W", "W"}, 2, 3},
         {"rellenos con alfa", ESTRELLA, 8, {"W", "W*"}, 0, 1},
         {"rellenos parciales", AGUJERO, 6, {"W", "W*"}, 0, 2},
         {"casi sin rellenos", ESTRELLA, 8, {"W", "W"}, 0, 3},

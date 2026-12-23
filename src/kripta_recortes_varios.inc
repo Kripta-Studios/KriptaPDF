@@ -6,7 +6,8 @@
  * El dibujo es el de K0: la fila se cierra (lo parcial se materializa y la máscara queda viva donde el área es >= 0,5) y
  * mueren los píxeles con cobertura < 0,5, con la cuenta de scanline_fill_worker (c1_tramos). La fila cerrada es
  * binaria: su parte viva son los píxeles vivos de la máscara, enteros. Ahí el relleno pendiente sigue pendiente, y solo
- * lo recibe el píxel que muere.
+ * lo recibe el píxel que muere. Al cerrar una fila uniforme, los píxeles que eran parciales y siguen vivos quedan con un
+ * color propio (c1_sueltos), que casi siempre tapa el relleno siguiente: hasta saberlo no se escribe el resto de la fila.
  *
  * Lo normal en recortes anidados es que en casi todas las filas no muera nada. c1_franja_varios lo sabe sin contar la
  * cobertura: entre vértices, una arista corta las cuatro subfilas de la fila en x repartidas por igual alrededor de su
@@ -59,6 +60,79 @@ static void c1_vano_binario(c1_fila *f, const uint8_t *m) {
         f->xl[k] = (float)a;
         f->xr[k] = (float)z;
     }
+}
+
+/* Píxeles vivos de una fila uniforme que no tienen ni su color m ni el pendiente, sino el suyo c, desde la operación seq. */
+#define C1_SUELTOS 8
+typedef struct c1_sueltos {
+    long long seq;
+    int n, px[C1_SUELTOS];
+    c1_v4 c[C1_SUELTOS];
+} c1_sueltos;
+
+/* Cierra la fila y antes de la operación seq, como c1_cerrar_fila, y la deja binaria. Si es uniforme y tiene pocos
+ * píxeles parciales, solo se escriben esos (los que siguen vivos van a X) y lo pendiente sigue pendiente. */
+static void c1_fila_a_enteros(bp_c1_lote *l, int y, long long seq, c1_sueltos *X) {
+    c1_fila *f = &l->F[y];
+    uint8_t *m = l->mask + (size_t)y * (size_t)l->w;
+    float *d = l->rgba + (size_t)y * (size_t)l->w * 4u;
+    int fa, fb, n = 0;
+    c1_llenos_vano(f, &fa, &fb);
+    if (f->uni && (fa - f->lx0) + (f->lx1 - fb) <= C1_SUELTOS) {
+        const float *rgb = c1_pend(l, y);
+        const c1_v4 dif = rgb ? c1_dif(rgb, f->m) : c1_v4_todo(0.0f);
+        for (int px = f->lx0; px < f->lx1; px++) {
+            if (px == fa) px = fb;
+            if (px >= f->lx1) break;
+            if (!m[px]) continue;
+            float a = c1_area(f->xl, f->xr, px);
+            if (rgb && a > 0.0f) c1_depositar(&d[(size_t)px * 4u], dif, a);
+            if (a < 0.5f) {
+                m[px] = 0;
+                continue;
+            }
+            X->px[n] = px;
+            X->c[n++] = c1_v4_de(&d[(size_t)px * 4u]);
+        }
+        X->n = n;
+        X->seq = seq;
+    } else {
+        c1_cerrar_fila(l, y, seq);
+        c1_desunificar(l, y);
+    }
+    c1_vano_binario(f, m);
+}
+
+/* Los sueltos X de la fila y, tras matar píxeles con el pendiente: recuperan su color, y los muertos dejan de contar. */
+static void c1_sueltos_reponer(bp_c1_lote *l, int y, c1_sueltos *X) {
+    const uint8_t *m = l->mask + (size_t)y * (size_t)l->w;
+    float *d = l->rgba + (size_t)y * (size_t)l->w * 4u;
+    int n = 0;
+    for (int i = 0; i < X->n; i++) {
+        memcpy(&d[(size_t)X->px[i] * 4u], &X->c[i], sizeof X->c[i]);
+        if (!m[X->px[i]]) continue;
+        X->px[n] = X->px[i];
+        X->c[n++] = X->c[i];
+    }
+    X->n = n;
+}
+
+/* La fila y, antes de otra operación que la toque. Si un relleno posterior a sus sueltos X la ha cubierto entera, da igual
+ * de qué color sean y pasan a ser del de la fila; si no, se materializa lo demás y deja de ser uniforme. */
+static void c1_sueltos_saldar(bp_c1_lote *l, int y, c1_sueltos *X) {
+    if (X->n == 0) return;
+    c1_fila *f = &l->F[y];
+    float *d = l->rgba + (size_t)y * (size_t)l->w * 4u;
+    const long long bseq = l->B[y / KRIPTA_C1_FILAS].bseq;
+    if ((bseq > f->pseq ? bseq : f->pseq) > X->seq) {
+        const c1_v4 c = {f->m[0], f->m[1], f->m[2], 1.0f};
+        for (int i = 0; i < X->n; i++) memcpy(&d[(size_t)X->px[i] * 4u], &c, sizeof c);
+    } else {
+        c1_materializar_fila(l, y, X->seq);
+        c1_sueltos_reponer(l, y, X);
+        c1_desunificar(l, y);
+    }
+    X->n = 0;
 }
 
 /* Los píxeles vivos de [a, b) mueren, con el pendiente rgb (NULL: ninguno). false si no había ninguno. */
@@ -206,20 +280,29 @@ static inline bool c1_fila_en_hueco(const bp_c1_lote *l, int y, int r, const c1_
     return false;
 }
 
-/* Recorte de varios tramos sobre las filas vivas [lo, hi) de la franja. false si ninguna fila ha cambiado. Sin integrar en
- * c1_tarea_franja: es larga y le quitaría registros al bucle de las operaciones que se saltan. */
-static __attribute__((noinline)) bool c1_franja_varios(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int lo, int hi) {
+/* c1_sueltos_saldar en las filas [lo, hi) de la franja; X, desde la primera fila de la franja. */
+static __attribute__((noinline)) void c1_franja_saldar(bp_c1_lote *l, c1_sueltos *X, int lo, int hi) {
+    for (int y = lo; y < hi; y++) c1_sueltos_saldar(l, y, &X[y % KRIPTA_C1_FILAS]);
+}
+
+/* Recorte de varios tramos sobre las filas vivas [lo, hi) de la franja, con los sueltos X (una por fila de la franja, ya
+ * saldados) si los deja (*debe). false si ninguna fila ha cambiado. Sin integrar en c1_tarea_franja: es larga y le
+ * quitaría registros al bucle de las operaciones que se saltan. */
+static __attribute__((noinline)) bool c1_franja_varios(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int lo, int hi,
+                                                       c1_sueltos *X, bool *debe) {
     int ya = lo > o->y0 ? lo : o->y0, yb = hi < o->y1 ? hi : o->y1;
     bool cambio = ya > lo || yb < hi || ya >= yb;
     for (int y = lo; y < hi && (y < ya || ya >= yb); y++) c1_matar_fila(l, y);
     for (int y = yb > lo ? yb : lo; y < hi; y++) c1_matar_fila(l, y);
     if (ya >= yb || !c1_tmp_asegurar(t, o->ne + 1, l->w)) return cambio; /* como en c1_franja_barrido */
     for (int y = ya; y < yb; y++) {
-        c1_fila *f = &l->F[y];
+        const c1_fila *f = &l->F[y];
         if (f->lx0 >= f->lx1 || c1_fila_binaria(f)) continue;
-        c1_cerrar_fila(l, y, o->seq);
-        c1_vano_binario(f, l->mask + (size_t)y * (size_t)l->w);
-        c1_desunificar(l, y);
+        if (!*debe) {
+            for (int i = 0; i < KRIPTA_C1_FILAS; i++) X[i].n = 0;
+            *debe = true;
+        }
+        c1_fila_a_enteros(l, y, o->seq, &X[y % KRIPTA_C1_FILAS]);
         cambio = true;
     }
     int bx0, bx1;
@@ -307,7 +390,9 @@ static __attribute__((noinline)) bool c1_franja_varios(bp_c1_lote *l, c1_tmp *t,
                 if (bp_edge_ymax(&o->edges[sigue]) > (float)y) act[k++] = sigue;
             }
             nf = k;
-            cambio |= c1_fila_varios(l, t, o, act, nf, y);
+            bool muere = c1_fila_varios(l, t, o, act, nf, y);
+            if (muere && *debe) c1_sueltos_reponer(l, y, &X[y % KRIPTA_C1_FILAS]);
+            cambio |= muere;
         }
     }
     return cambio;

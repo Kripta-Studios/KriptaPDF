@@ -1540,11 +1540,18 @@ static void c1_tarea_franja(bp_c1_lote *l, int part, int bi) {
     c1_banda *bd = &l->B[bi];
     float viva[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     int pagina = -1; /* último relleno de la página entera sin apuntar aún en la franja */
+    c1_sueltos X[KRIPTA_C1_FILAS];
+    bool debe = false; /* hay filas con píxeles sueltos en X, que se saldan antes de volver a tocar las filas */
     c1_vivas(l, b0, b1, &lo, &hi);
     c1_caja_viva(l, lo, hi, viva);
     for (int k = l->xk0; k < l->xk1 && lo < hi; k++) {
         const c1_breve *br = &l->x.br[k];
         if (br->clase == C1_BR_DENTRO && c1_breve_contiene(br, viva)) continue;
+        if (__builtin_expect(debe, 0) && !(br->clase == C1_BR_PAGINA && bd->uni)) {
+            if (pagina >= 0) c1_banda_pendiente(bd, &l->x.ops[pagina]);
+            c1_franja_saldar(l, X, lo, hi);
+            debe = false;
+        }
         if (br->circulo) {
             if (c1_franja_circulos(l, &k, bd->uni ? &pagina : NULL, viva, lo, hi)) {
                 c1_vivas(l, lo, hi, &lo, &hi);
@@ -1561,7 +1568,8 @@ static void c1_tarea_franja(bp_c1_lote *l, int part, int bi) {
         pagina = -1;
         const c1_op *o = &l->x.ops[k];
         if (o->tipo == C1_RECORTE) {
-            bool cambio = o->un_tramo ? c1_franja_recorte(l, t, o, lo, hi, probar) : c1_franja_varios(l, t, o, lo, hi);
+            bool cambio = o->un_tramo ? c1_franja_recorte(l, t, o, lo, hi, probar) 
+                                      : c1_franja_varios(l, t, o, lo, hi, X, &debe);
             probar = !cambio;
             if (cambio) {
                 c1_vivas(l, lo, hi, &lo, &hi);
@@ -1606,6 +1614,7 @@ static void c1_tarea_franja(bp_c1_lote *l, int part, int bi) {
         }
     }
     if (pagina >= 0) c1_banda_pendiente(bd, &l->x.ops[pagina]);
+    if (debe) c1_franja_saldar(l, X, lo, hi);
 }
 BP_X86_VERSION(void, c1_tarea_franja, (bp_c1_lote *l, int part, int k), (l, part, k))
 
