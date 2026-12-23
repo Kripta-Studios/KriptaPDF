@@ -969,6 +969,9 @@ typedef struct bp_punto_forma {
 /* Forma de los puntos de grosor line_width con la CTM ctm; false si no cubren nada (CTM singular, grosor nulo,
  * valores no finitos). */
 bool bp_punto_forma_de(bp_mat ctm, double line_width, bp_punto_forma *f);
+/* Subcaminos degenerados con remate redondo, diámetro de al menos un píxel y opacidad 1. */
+void bp_rast_discos(bp_surface *surf, const uint8_t *clip, const bp_mat *ctm, const double *centros,
+                    size_t n, double radio, const float rgb[3]);
 /* ¿Centro (cx, cy) a menos de 2 px de las columnas [0, w) y las filas [y0, y1)? (falso con NaN o infinitos):
  * fuera un punto no cubre nada, y dentro las cuentas de sus muestras (kripta_trazo_puntos.inc) caben en int64. */
 static inline bool bp_punto_cerca(double cx, double cy, int w, int y0, int y1) {

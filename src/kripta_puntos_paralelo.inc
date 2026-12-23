@@ -371,15 +371,11 @@ enum {
  * o no pintan (remate que no es redondo, alfa 0). Vale también un `q ... Q` que solo mueva el origen: se lee entero
  * antes de pintar nada, sin copiar el estado gráfico. Devuelve el índice de lo que sigue; ci si no se ha hecho nada. */
 __attribute__((noinline))
-static size_t bp_pbin_puntos(bp_pbin_ctx *ctx, const bp_pbin_slot *s, size_t ci) {
-    if (!bp_pbin_sin_trayecto(ctx) || ctx->pending_clip != 0 || bp_t3_nivel > 0) return ci;
-#if defined(KRIPTA_C1)
-    if (ctx->c1.lote && bp_c1_abierto(ctx->c1.lote, NULL, NULL)) return ci; /* lo vacía el trazo, en su caso */
-#endif
+static size_t bp_pbin_racha(bp_pbin_ctx *ctx, const bp_pbin_slot *s, size_t ci, bool normal) {
     bp_puntos_lote *l = &ctx->puntos;
     const bp_gstate *gs = &ctx->gs_stack[ctx->gs_top];
     bp_punto_forma f;
-    const bool racha = bp_puntos_pintura(l, gs, ctx->surf) && bp_puntos_forma(l, gs, &f);
+    const bool racha = normal && bp_puntos_forma(l, gs, &f);
     if (!racha && gs->line_cap == 1 && gs->stroke_alpha > 1e-7f) return ci;
     /* ¿Se ven los puntos como supuso ao_adelantar? */
     const bool acierto = racha && memcmp(&gs->ctm, &s->vista.ctm, sizeof(bp_mat)) == 0 &&
@@ -418,7 +414,7 @@ static size_t bp_pbin_puntos(bp_pbin_ctx *ctx, const bp_pbin_slot *s, size_t ci)
                 /* La forma de los puntos es la de la parte lineal de gs->ctm. */
                 if (m.a != gs->ctm.a || m.b != gs->ctm.b || m.c != gs->ctm.c || m.d != gs->ctm.d) break;
                 if (n > BP_PBIN_PUNTOS_MAX - n_pend) {
-                    bp_puntos_poner(l, pend, n_firme);
+                    if (n_firme > 0) bp_puntos_poner(l, pend, n_firme);
                     n_pend -= n_firme;
                     memmove(pend, pend + 2 * n_firme, 2 * n_pend * sizeof(float));
                     n_firme = 0;
@@ -448,11 +444,45 @@ static size_t bp_pbin_puntos(bp_pbin_ctx *ctx, const bp_pbin_slot *s, size_t ci)
             hecho = i + 1;
         }
     }
-    bp_puntos_poner(l, pend, n_firme);
+    if (n_firme > 0) bp_puntos_poner(l, pend, n_firme);
     if (hecho > ci) l->vigila = true;
     if (directos) {
         ctx->vista = (bp_puntos_vista){gs->ctm, f, gs->line_width, gs->line_cap};
         ctx->hay_vista = true;
     }
     return hecho;
+}
+
+static size_t bp_pbin_puntos(bp_pbin_ctx *ctx, const bp_pbin_slot *s, size_t ci) {
+    if (!bp_pbin_sin_trayecto(ctx) || ctx->pending_clip != 0 || bp_t3_nivel > 0) return ci;
+#if defined(KRIPTA_C1)
+    if (ctx->c1.lote && bp_c1_abierto(ctx->c1.lote, NULL, NULL)) return ci; /* lo vacía el trazo, en su caso */
+#endif
+    bp_puntos_lote *l = &ctx->puntos;
+    const bp_gstate *gs = &ctx->gs_stack[ctx->gs_top];
+    const bool normal = bp_puntos_pintura(l, gs, ctx->surf);
+    const bp_pbin_cmd *primero = &s->cmds[ci];
+    /* Una orden de puntos ya trae todos sus centros. Si son discos de al menos un píxel y no
+     * hay dibujo diferido por bandas, se pueden pintar por orden sin rehacer cada subcamino.
+     * Solo con una semejanza: la imagen de un círculo ha de seguir siendo un círculo. */
+    if (normal && primero->kind == BP_PBIN_PUNTOS && gs->stroke_alpha == 1.0f && gs->line_width > 0.0 &&
+        (primero->str_off == 1 || (primero->n_args & BP_PBIN_PUNTOS_SUELTOS))
+#ifdef KRIPTA_A70
+        && !a70_tls
+#endif
+    ) {
+        const bp_mat *m = &gs->ctm;
+        if ((m->a == m->d && m->b == -m->c) || (m->a == -m->d && m->b == m->c)) {
+            const double escala = bp_mat_scale(*m);
+            const double diam = gs->line_width * (escala < 1e-12 ? 1e-12 : escala);
+            if (diam >= 1.0 && bp_finito(diam)) {
+                l->propia = false;
+                bp_puntos_cerrar(l);
+                bp_rast_discos(ctx->surf, gs->clip_mask, m, s->nums + primero->arg_off,
+                               primero->str_off, diam * 0.5, gs->stroke_rgb);
+                return ci + 1;
+            }
+        }
+    }
+    return bp_pbin_racha(ctx, s, ci, normal);
 }

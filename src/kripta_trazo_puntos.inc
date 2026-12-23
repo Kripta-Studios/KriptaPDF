@@ -407,3 +407,15 @@ void bp_puntos_plano_liberar(bp_puntos_plano *p) {
     free(p->p_libres);
     bp_puntos_plano_iniciar(p, p->w, p->y0, p->y1);
 }
+
+/* Los mismos discos de stroke_punto, en orden. Los centros vienen directamente del intérprete,
+ * en el espacio de usuario. La transformación de cada uno es la del primer vértice del trazo. */
+void bp_rast_discos(bp_surface *surf, const uint8_t *clip, const bp_mat *ctm, const double *centros,
+                    size_t n, double radio, const float rgb[3]) {
+    for (size_t i = 0; i < n; i++) {
+        double x, y;
+        bp_mat_apply(*ctm, centros[2 * i], centros[2 * i + 1], &x, &y);
+        raster_aa_disk(surf, clip, NULL, 0, 0, 0, x, y, radio, 0, surf->h,
+                       rgb[0], rgb[1], rgb[2], 1.0f, BP_BM_NORMAL);
+    }
+}

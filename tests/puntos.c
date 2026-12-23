@@ -165,6 +165,32 @@ static pdf pdf_de_prueba(const texto *t) {
     return p;
 }
 
+/* El mismo dibujo con lectura en serie y por trozos: dentro de cada estado se alternan
+ * puntos menores, iguales y mayores que un píxel. Hay superposición, sucesiones de puntos
+ * independientes, un trayecto con varios puntos, recorte, giro, reflexión y cambio de escala. */
+static void discos_sueltos(texto *t, bool largo) {
+    static const char *const matrices[] = {
+        "", "0 1 -1 0 100 0 cm", "-1 0 0 1 100 0 cm", "0.8 -0.6 0.6 0.8 -20 40 cm",
+        "0.75 0 0 1.25 10 -12.5 cm", "0.5 0 0 0.5 35 15 cm",
+    };
+    static const char *const grosores[] = {"0.15", "0.5", "1.25", "2.6", "0", "0.42", "1"};
+    char blanco[512];
+    memset(blanco, ' ', sizeof(blanco));
+    t->n = 0;
+    for (size_t j = 0; j < N_DE(matrices); j++) {
+        poner(t, "q 1 J %s 9 10 80 77 re W n\n", matrices[j]);
+        for (int i = 0; i < 384; i++) {
+            if (largo) for (int z = 0; z < 8; z++) anadir(t, blanco, sizeof(blanco));
+            const double x = 5.125 + (151 * i % 811) * 0.11, y = 7.25 + (83 * i % 557) * 0.15;
+            poner(t, "%s w 0.%03d 0.%03d 0.%03d RG %.4f %.4f m %.4f %.4f l S\n",
+                  grosores[i % N_DE(grosores)], (43 * i) % 941, (281 * i) % 997, (89 * i) % 977, x, y, x, y);
+            if (i % 5 == 0) poner(t, "%.4f %.4f m h S 55 42 m 55 42 l S\n", x + 0.5, y);
+            if (i % 23 == 0) poner(t, "20 30 m h 40 50 m h S 0 J 12 22 m 12 22 l S 1 J\n");
+        }
+        poner(t, "Q\n");
+    }
+}
+
 int main(void) {
     static uint8_t ref[LADO * LADO * 4], px[LADO * LADO * 4];
     texto t = {0};
@@ -204,6 +230,22 @@ int main(void) {
             size_t dif = 0;
             for (size_t i = 0; i < sizeof(ref); i++) dif += ref[i] != px[i];
             COMPROBAR(dif == 0, "%s, %d hilos: %zu bytes distintos", vistas[v], hilos, dif);
+        }
+    }
+    for (int grande = 0; grande <= 1; grande++) {
+        discos_sueltos(&t, grande != 0);
+        pdf_liberar(&doc);
+        doc = pdf_de_prueba(&t);
+        if (!grande) pintar(&doc, 1, ref);
+        for (int h = 1; h <= 8; h *= 8) {
+            pintar(&doc, h, px);
+            size_t dif = 0, tinta_disco = 0;
+            for (size_t i = 0; i < sizeof(ref); i++) {
+                dif += ref[i] != px[i];
+                tinta_disco += px[i] < 200;
+            }
+            COMPROBAR(tinta_disco > 5000 && dif == 0, "discos, largo %d, %d hilos: %zu con tinta, %zu distintos",
+                      grande, h, tinta_disco, dif);
         }
     }
     free(t.b);
