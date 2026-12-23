@@ -27,7 +27,9 @@ typedef enum bp_cs_kind {
     BP_CS_INDEXED,
     BP_CS_SEPARATION,
     BP_CS_DEVICEN,
-    BP_CS_LAB
+    BP_CS_LAB,
+    BP_CS_CALGRAY,
+    BP_CS_CALRGB
 } bp_cs_kind;
 
 static inline void bp_cmyk_to_rgb(float c, float m, float y, float k, float rgb[3]) {
@@ -184,8 +186,8 @@ static bp_cs_kind bp_classify_cs(bp_doc *doc, bp_arena *arena, bp_val *cs_val, b
     }
     if (cs_val->type == BP_VAL_ARRAY && cs_val->u.arr.len > 0) {
         bp_val *tag = bp_resolve(doc, arena, cs_val->u.arr.items[0]);
-        if (bp_val_is_name(tag, "CalGray")) return BP_CS_GRAY;
-        if (bp_val_is_name(tag, "CalRGB")) return BP_CS_RGB;
+        if (bp_val_is_name(tag, "CalGray")) { *out_obj = cs_val; return BP_CS_CALGRAY; }
+        if (bp_val_is_name(tag, "CalRGB")) { *out_obj = cs_val; return BP_CS_CALRGB; }
         if (bp_val_is_name(tag, "Lab")) { *out_obj = cs_val; return BP_CS_LAB; }
         if (bp_val_is_name(tag, "Pattern")) { *out_obj = cs_val; return BP_CS_PATTERN; }
         if (bp_val_is_name(tag, "Indexed")) { *out_obj = cs_val; return BP_CS_INDEXED; }
@@ -240,6 +242,16 @@ static void bp_eval_color_depth(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
         }
         break;
     }
+    case BP_CS_CALGRAY:
+    case BP_CS_CALRGB: {
+        kripta_cal cal;
+        kripta_cal_leer(doc, arena, cs_obj, &cal);
+        for (int k = 0; k < 3; k++) {
+            out_rgb[k] = bp_clampf((float)comps[cs == BP_CS_CALRGB && n_comps >= 3 ? k : 0], 0.0f, 1.0f);
+        }
+        if (cal.hay) kripta_cal_rgb(&cal, out_rgb);
+        break;
+    }
     case BP_CS_SEPARATION:
     case BP_CS_DEVICEN: {
         if (!cs_obj || cs_obj->type != BP_VAL_ARRAY || cs_obj->u.arr.len < 4) {
@@ -251,7 +263,7 @@ static void bp_eval_color_depth(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
         bp_val *fn_val = bp_resolve(doc, arena, cs_obj->u.arr.items[3]);
         bp_val *alt_obj = NULL;
         bp_cs_kind alt_kind = bp_classify_cs(doc, arena, alt_val, &alt_obj);
-        int n_out = (alt_kind == BP_CS_CMYK) ? 4 : ((alt_kind == BP_CS_GRAY) ? 1 : 3);
+        int n_out = (alt_kind == BP_CS_CMYK) ? 4 : ((alt_kind == BP_CS_GRAY || alt_kind == BP_CS_CALGRAY) ? 1 : 3);
         double out_c[8] = {0};
         bp_ps_func *fn = bp_func_cache_get(fc, doc, arena, fn_val);
         if (fn) {
@@ -270,7 +282,7 @@ static void bp_eval_color_depth(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
         bp_val *lut_val = bp_resolve(doc, arena, cs_obj->u.arr.items[3]);
         bp_val *base_obj = NULL;
         bp_cs_kind base_kind = bp_classify_cs(doc, arena, base_val, &base_obj);
-        int n_base = (base_kind == BP_CS_CMYK) ? 4 : ((base_kind == BP_CS_GRAY || base_kind == BP_CS_SEPARATION) ? 1 : 3);
+        int n_base = (base_kind == BP_CS_CMYK) ? 4 : ((base_kind == BP_CS_GRAY || base_kind == BP_CS_CALGRAY || base_kind == BP_CS_SEPARATION) ? 1 : 3);
         if (base_kind == BP_CS_DEVICEN) {
             const bp_val *tintas = base_obj->u.arr.len > 1 ? bp_resolve(doc, arena, base_obj->u.arr.items[1]) : NULL;
             n_base = tintas && tintas->type == BP_VAL_ARRAY ? tintas->u.arr.len : 0;
@@ -320,7 +332,7 @@ static void bp_color_inicial(bp_doc *doc, bp_arena *arena, bp_func_cache *fc, bp
     int n = 4;
     if (cs == BP_CS_PATTERN) return;
     out_rgb[0] = out_rgb[1] = out_rgb[2] = 0.0f;
-    if (cs == BP_CS_GRAY || cs == BP_CS_RGB) return;
+    if (cs == BP_CS_GRAY || cs == BP_CS_RGB || cs == BP_CS_CALGRAY || cs == BP_CS_CALRGB) return;
     if (cs == BP_CS_CMYK && !icc) c[3] = 1.0;
     if (cs == BP_CS_LAB && cs_obj->u.arr.len >= 2) {
         const bp_val *d = bp_resolve(doc, arena, cs_obj->u.arr.items[1]);

@@ -41,6 +41,7 @@ typedef struct bp_cs_info {
     int hival;
     uint8_t *lookup;
     size_t lookup_len;
+    kripta_cal cal; /* si él, su alternativo o su base son CalGray o CalRGB */
 } bp_cs_info;
 
 static void bp_cs_destroy(bp_cs_info *cs) {
@@ -56,7 +57,7 @@ static void bp_cs_destroy(bp_cs_info *cs) {
 }
 
 static bool bp_cs_parse_basic(bp_doc *doc, bp_arena *arena, bp_val *cs_val,
-                              bp_cs_kind *kind_out, int *comps_out, int depth) {
+                              bp_cs_kind *kind_out, int *comps_out, kripta_cal *cal, int depth) {
     if (depth > 8) return false;
     cs_val = bp_resolve(doc, arena, cs_val);
     if (!cs_val) return false;
@@ -87,6 +88,7 @@ static bool bp_cs_parse_basic(bp_doc *doc, bp_arena *arena, bp_val *cs_val,
         bp_val *tag = bp_resolve(doc, arena, cs_val->u.arr.items[0]);
         if (!tag || tag->type != BP_VAL_NAME) return false;
         const char *t = tag->u.str.s;
+        if (strcmp(t, "CalGray") == 0 || strcmp(t, "CalRGB") == 0) kripta_cal_leer(doc, arena, cs_val, cal);
         if (strcmp(t, "DeviceGray") == 0 || strcmp(t, "CalGray") == 0) {
             *kind_out = BP_CS_GRAY;
             *comps_out = 1;
@@ -106,7 +108,7 @@ static bool bp_cs_parse_basic(bp_doc *doc, bp_arena *arena, bp_val *cs_val,
             bp_val *icc = bp_resolve(doc, arena, cs_val->u.arr.items[1]);
             if (icc && icc->type == BP_VAL_STREAM) {
                 bp_val *alt = bp_dict_get_resolved(doc, arena, icc->u.stream.dict, "Alternate");
-                if (alt && bp_cs_parse_basic(doc, arena, alt, kind_out, comps_out, depth + 1)) {
+                if (alt && bp_cs_parse_basic(doc, arena, alt, kind_out, comps_out, cal, depth + 1)) {
                     return true;
                 }
                 int n = (int)bp_val_int(bp_dict_get_resolved(doc, arena, icc->u.stream.dict, "N"), 3);
@@ -129,7 +131,7 @@ static void bp_cs_init(bp_doc *doc, bp_arena *arena, bp_val *cs_val, bp_cs_info 
         return;
     }
 
-    if (bp_cs_parse_basic(doc, arena, cs_val, &out->kind, &out->n_comps, 0)) return;
+    if (bp_cs_parse_basic(doc, arena, cs_val, &out->kind, &out->n_comps, &out->cal, 0)) return;
 
     if (cs_val->type == BP_VAL_ARRAY && cs_val->u.arr.len >= 1) {
         bp_val *tag = bp_resolve(doc, arena, cs_val->u.arr.items[0]);
@@ -145,7 +147,7 @@ static void bp_cs_init(bp_doc *doc, bp_arena *arena, bp_val *cs_val, bp_cs_info 
                 }
                 bp_val *alt = cs_val->u.arr.items[2];
                 bp_val *tint = cs_val->u.arr.items[3];
-                if (!bp_cs_parse_basic(doc, arena, alt, &out->alt_kind, &out->alt_comps, 0)) {
+                if (!bp_cs_parse_basic(doc, arena, alt, &out->alt_kind, &out->alt_comps, &out->cal, 0)) {
                     out->alt_kind = BP_CS_RGB;
                     out->alt_comps = 3;
                 }
@@ -160,7 +162,7 @@ static void bp_cs_init(bp_doc *doc, bp_arena *arena, bp_val *cs_val, bp_cs_info 
                 int hival = (int)bp_val_int(bp_resolve(doc, arena, cs_val->u.arr.items[2]), 255);
                 if (hival < 0) hival = 0;
                 if (hival > 255) hival = 255;
-                if (!bp_cs_parse_basic(doc, arena, base, &out->alt_kind, &out->alt_comps, 0)) {
+                if (!bp_cs_parse_basic(doc, arena, base, &out->alt_kind, &out->alt_comps, &out->cal, 0)) {
                     out->alt_kind = BP_CS_RGB;
                     out->alt_comps = 3;
                 }
@@ -208,7 +210,7 @@ static inline void bp_basic_to_rgb(bp_cs_kind kind, const double *c,
     }
 }
 
-static inline void bp_cs_to_rgb(const bp_cs_info *cs, const double *c,
+static inline void bp_cs_a_rgb_sin_cal(const bp_cs_info *cs, const double *c,
                                 float *r, float *g, float *b) {
     if (cs->kind == BP_CS_TINT && cs->tint_fn) {
         double alt[8] = {0};
@@ -231,6 +233,15 @@ static inline void bp_cs_to_rgb(const bp_cs_info *cs, const double *c,
         return;
     }
     bp_basic_to_rgb(cs->kind, c, r, g, b);
+}
+
+static inline void bp_cs_to_rgb(const bp_cs_info *cs, const double *c, float *r, float *g, float *b) {
+    bp_cs_a_rgb_sin_cal(cs, c, r, g, b);
+    if (cs->cal.hay) {
+        float rgb[3] = {*r, *g, *b};
+        kripta_cal_rgb(&cs->cal, rgb);
+        *r = rgb[0]; *g = rgb[1]; *b = rgb[2];
+    }
 }
 
 typedef struct bp_sh_func_set {
@@ -2548,7 +2559,7 @@ static int bp_render_shading_type5_impl(bp_doc *doc, bp_arena *arena, const bp_v
         ctx.cmin[k] = decode[4 + 2 * k];
         ctx.c_scale[k] = (decode[4 + 2 * k + 1] - ctx.cmin[k]) / max_comp;
     }
-    ctx.fast_rgb8 = (bpc == 16 && bpcomp == 8 && n_stream_comps == 3 && !has_func && cs.kind == BP_CS_RGB);
+    ctx.fast_rgb8 = (bpc == 16 && bpcomp == 8 && n_stream_comps == 3 && !has_func && cs.kind == BP_CS_RGB && !cs.cal.hay);
     if (ctx.fast_rgb8) {
         for (int i = 0; i < 256; i++) {
             ctx.lut0[i] = bp_clampf((float)(ctx.cmin[0] + (double)i * ctx.c_scale[0]), 0.0f, 1.0f);

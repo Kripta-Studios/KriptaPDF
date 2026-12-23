@@ -1,0 +1,75 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* CalGray y CalRGB a RGB (Kripta Studios, 2026-12-23; ISO 32000-1, 8.6.5.2 y 8.6.5.3): cada componente se eleva a su
+ * /Gamma, /Matrix la lleva a XYZ, el /WhitePoint se adapta al blanco D65 de la pantalla (Bradford) y de ahí a sRGB.
+ * El /BlackPoint no se usa, como en los demás lectores. */
+#include "bp_internal.h"
+
+/* Los n números de una clave del diccionario; false si falta o no los tiene. */
+static bool kripta_cal_numeros(bp_doc *doc, bp_arena *arena, const bp_val *dic, const char *clave, double *v, int n) {
+    const bp_val *a = bp_dict_get_resolved(doc, arena, dic, clave);
+    if (!a || a->type != BP_VAL_ARRAY || a->u.arr.len < n) return false;
+    for (int i = 0; i < n; i++) {
+        v[i] = bp_val_num(bp_resolve(doc, arena, a->u.arr.items[i]), 0.0);
+        if (!isfinite(v[i])) return false;
+    }
+    return true;
+}
+
+void kripta_cal_leer(bp_doc *doc, bp_arena *arena, const bp_val *cs, kripta_cal *cal) {
+    memset(cal, 0, sizeof(*cal));
+    if (!cs || cs->type != BP_VAL_ARRAY || cs->u.arr.len < 2) return;
+    const bool gris = bp_val_is_name(bp_resolve(doc, arena, cs->u.arr.items[0]), "CalGray");
+    const bp_val *dic = bp_resolve(doc, arena, cs->u.arr.items[1]);
+    double w[3], g[3] = {1.0, 1.0, 1.0}, m[9] = {1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0};
+    if (!dic || dic->type != BP_VAL_DICT || !kripta_cal_numeros(doc, arena, dic, "WhitePoint", w, 3) ||
+        !(w[0] > 0.0 && w[1] > 0.0 && w[2] > 0.0)) return; /* es obligatorio: sin él, como el espacio del dispositivo */
+    if (gris) {
+        g[0] = bp_val_num(bp_dict_get_resolved(doc, arena, dic, "Gamma"), 1.0);
+    } else {
+        double v[9];
+        if (kripta_cal_numeros(doc, arena, dic, "Gamma", v, 3)) memcpy(g, v, sizeof(g));
+        if (kripta_cal_numeros(doc, arena, dic, "Matrix", v, 9)) memcpy(m, v, sizeof(m));
+    }
+    for (int i = 0; i < 3; i++) {
+        if (!(g[i] > 0.0) || !isfinite(g[i])) return;
+        cal->gamma[i] = (float)g[i];
+    }
+    cal->gris = gris;
+    cal->hay = true;
+    if (gris) return; /* el neutro del blanco del espacio es el neutro de la pantalla */
+
+    static const double cono[3][3] = {{0.8951, 0.2664, -0.1614}, {-0.7502, 1.7135, 0.0367}, {0.0389, -0.0685, 1.0296}};
+    static const double inverso[3][3] = {{0.9869929, -0.1470543, 0.1599627}, {0.4323053, 0.5183603, 0.0492912},
+                                         {-0.0085287, 0.0400428, 0.9684867}};
+    static const double a_rgb[3][3] = {{3.2404542, -1.5371385, -0.4985314}, {-0.9692660, 1.8760108, 0.0415560},
+                                       {0.0556434, -0.2040259, 1.0572252}};
+    static const double d65[3] = {0.95047, 1.0, 1.08883};
+    double k[3];
+    for (int i = 0; i < 3; i++) {
+        const double de = cono[i][0] * w[0] + cono[i][1] * w[1] + cono[i][2] * w[2];
+        const double a = cono[i][0] * d65[0] + cono[i][1] * d65[1] + cono[i][2] * d65[2];
+        k[i] = fabs(de) > 1e-6 ? a / de : 1.0;
+    }
+    for (int c = 0; c < 3; c++) { /* la columna c: el RGB lineal del primario c */
+        const double *x = m + 3 * c;
+        double y[3], z[3];
+        for (int i = 0; i < 3; i++) y[i] = k[i] * (cono[i][0] * x[0] + cono[i][1] * x[1] + cono[i][2] * x[2]);
+        for (int i = 0; i < 3; i++) z[i] = inverso[i][0] * y[0] + inverso[i][1] * y[1] + inverso[i][2] * y[2];
+        for (int i = 0; i < 3; i++) cal->m[i][c] = (float)(a_rgb[i][0] * z[0] + a_rgb[i][1] * z[1] + a_rgb[i][2] * z[2]);
+    }
+}
+
+static float kripta_cal_srgb(float v) {
+    v = bp_clampf(v, 0.0f, 1.0f);
+    return v <= 0.0031308f ? 12.92f * v : 1.055f * powf(v, 1.0f / 2.4f) - 0.055f;
+}
+
+void kripta_cal_rgb(const kripta_cal *cal, float rgb[3]) {
+    float v[3];
+    if (cal->gris) {
+        rgb[0] = rgb[1] = rgb[2] = kripta_cal_srgb(powf(bp_clampf(rgb[0], 0.0f, 1.0f), cal->gamma[0]));
+        return;
+    }
+    for (int i = 0; i < 3; i++) v[i] = powf(bp_clampf(rgb[i], 0.0f, 1.0f), cal->gamma[i]);
+    for (int i = 0; i < 3; i++) rgb[i] = kripta_cal_srgb(cal->m[i][0] * v[0] + cal->m[i][1] * v[1] + cal->m[i][2] * v[2]);
+}
