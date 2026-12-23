@@ -130,6 +130,7 @@ if(PROJECT_IS_TOP_LEVEL)
     endforeach()
     target_link_libraries(kripta_reduccion PRIVATE ZLIB::ZLIB)
     target_link_libraries(kripta_predictores PRIVATE ZLIB::ZLIB)
+    kripta_prueba(relleno_repeticiones FUENTE_PRIVADA)
     set_tests_properties(formularios PROPERTIES TIMEOUT 300)
 
     # El motor sin las capas de kripta_profile.h, como en las plataformas que no las tienen, también compila.

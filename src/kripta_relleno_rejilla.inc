@@ -92,7 +92,7 @@ typedef struct kr_par { float xa, da, xb, db, ta, tb; int tipo, cas; } kr_par;
 typedef struct kr_bloque { float xa[KR_BLQ], da[KR_BLQ], xb[KR_BLQ], db[KR_BLQ], ta[KR_BLQ], tb[KR_BLQ]; } kr_bloque;
 typedef struct kr_tramo {
     int lo, hi, lo2, hi2;         /* activa alguna en [lo, hi); todas en [lo2, hi2) */
-    int tipo;
+    int tipo, peso, cuantos;      /* peso de cada pareja y número de parejas sin relleno */
     double x0, m0, x1, m1;        /* en la subfila t, todos los lados caen en [x0 + m0 (t - lo), x1 + m1 (t - lo)] */
 } kr_tramo;
 
@@ -327,6 +327,8 @@ static inline int kr_llenas(const kr_ctx *c, int j, int tipo) {
     return n < KR_BLQ ? n : KR_BLQ;
 }
 
+#include "kripta_relleno_repeticiones.inc"
+
 /* Rellena el bloque j con parejas que siempre se anulan y mide sus filas y dónde cae. El mínimo de unas rectas es
  * cóncavo y el máximo convexo: entre dos subfilas, la recta que une sus valores en ellas los acota. */
 static void kr_medir(void *vctx, int j) {
@@ -335,7 +337,12 @@ static void kr_medir(void *vctx, int j) {
     kr_tramo *m = &c->tm[j];
     m->tipo = 0;
     while (j >= c->fin[m->tipo]) m->tipo++;
-    const int n = kr_llenas(c, j, m->tipo);
+    if (m->tipo != KR_DOS) {
+        m->peso = 1;
+        m->cuantos = kr_llenas(c, j, m->tipo);
+    }
+    const int n = m->cuantos;
+    if (!n) { m->lo = c->T; m->hi = 0; return; }
     float a0 = b->ta[0], a1 = a0, b0 = b->tb[0], b1 = b0;
     for (int i = 1; i < n; i++) {
         a0 = b->ta[i] < a0 ? b->ta[i] : a0;
@@ -670,6 +677,7 @@ static bool kr_ordenar(kr_ctx *c, int nt, void **mem_blq) {
     if (!*mem_blq || !c->tm) return false;
     c->blq = (kr_bloque *)(void *)(((uintptr_t)*mem_blq + 63u) & ~(uintptr_t)63u);
     bp_p_repartir(kr_colocar, c, c->ntr, nt);
+    if (c->fin[KR_DOS]) bp_p_repartir(kr_agrupar, c, (c->fin[KR_DOS] + KR_GRUPO - 1) / KR_GRUPO, nt);
     bp_p_repartir(kr_medir, c, c->nblq, nt);
     for (int j = 0; j < c->nblq; j++) {
         if (c->tm[j].lo < lo) lo = c->tm[j].lo;

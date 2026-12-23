@@ -301,6 +301,20 @@ static inline bool kr8_dos(uint8_t *restrict c, const uint32_t *restrict ia, con
     return KR8_FUERA(acc);
 }
 
+/* Igual que kr8_dos, con el número de copias de la pareja. */
+static inline bool kr8_dos_peso(uint8_t *restrict c, const uint32_t *restrict ia, const uint32_t *restrict ib, int n,
+                                uint32_t peso) {
+    uint32_t acc = 0;
+    for (int i = 0; i < n; i++) {
+        const uint32_t a = c[ia[i]] + peso;
+        c[ia[i]] = (uint8_t)a;
+        const uint32_t b = c[ib[i]] - peso;
+        c[ib[i]] = (uint8_t)b;
+        acc |= a | b;
+    }
+    return acc > 255u;
+}
+
 /* Los cortes de un bloque del borde: ni las vueltas de la izquierda (celda 0 tras acotar) ni el tope de la derecha (ws) van
  * a la rejilla, que se acumularían en una celda. */
 static inline uint32_t kr8_borde(uint8_t *c, uint32_t masc, const uint32_t *ia, int n, uint32_t v, uint32_t ws, uint32_t *vueltas) {
@@ -446,8 +460,8 @@ static void kr8_fila_lenta(const kr_ctx *c, kr8_puesto *p, int y) {
                 p->cortes(&c->blq[v->j], (float)t0, (float)c->ws, ~0u, false, false, c->lut, p->o);
                 for (int q = 0; q < p->o->n[s]; q++) {
                     const uint32_t ia = p->o->a[s][q] - ini, ib = p->o->b[s][q] - ini;
-                    if (ia < cel) p->c32[ia] += m->tipo == KR_RESTA ? -1 : 1;
-                    if (m->tipo == KR_DOS && ib < cel) p->c32[ib]--;
+                    if (ia < cel) p->c32[ia] += m->tipo == KR_RESTA ? -1 : m->peso;
+                    if (m->tipo == KR_DOS && ib < cel) p->c32[ib] -= m->peso;
                 }
             }
             vueltas = kr8_resolver32(p, np, ls, vueltas, c->par_impar, p->cnt + a);
@@ -467,7 +481,27 @@ static bool kr8_sembrar(const kr_ctx *c, kr8_puesto *p, const kr_sitio *v, int t
         uint8_t *d = p->c[s];
         const uint32_t *ia = o->a[s], *ib = o->b[s];
         const int n = o->n[s];
-        if (!v->dentro) {
+        if (m->peso > 1) {
+            if (v->dentro) {
+                if (!kr8_dos_peso(d, ia, ib, n, (uint32_t)m->peso)) continue;
+                kr8_dos_peso(d, ib, ia, n, (uint32_t)m->peso);
+            }
+            else {
+                const uint32_t antes = vueltas[s];
+                const uint32_t peso = (uint32_t)m->peso;
+                const uint32_t fa = kr8_borde(d, masc, ia, n, peso, ws, &vueltas[s]);
+                const uint32_t fb = kr8_borde(d, masc, ib, n, 0u - peso, ws, &vueltas[s]);
+                if (!(fa | fb)) continue;
+                kr8_borde(d, masc, ib, n, peso, ws, &vueltas[s]);
+                kr8_borde(d, masc, ia, n, 0u - peso, ws, &vueltas[s]);
+                vueltas[s] = antes;
+            }
+            const uint32_t base = v->dentro ? ini : 0, mask = v->dentro ? masc : ~0u;
+            for (int i = 0; i < m->peso; i++) {
+                if (!kr8_apuntar(c, p, ia, n, s, false, base, mask, !v->dentro, &vueltas[s]) ||
+                    !kr8_apuntar(c, p, ib, n, s, true, base, mask, !v->dentro, &vueltas[s])) return false;
+            }
+        } else if (!v->dentro) {
             for (int lado = 0; lado < (dos ? 2 : 1); lado++) {
                 const uint32_t *x = lado ? ib : ia, q = lado ? ~0u : va, antes = vueltas[s];
                 if (kr8_borde(d, masc, x, n, q, ws, &vueltas[s]) == 0) continue;
@@ -511,8 +545,9 @@ static void kr8_fila(const kr_ctx *c, kr8_puesto *p, int y) {
         kr_corte *o = p->o;
         p->cortes(&c->blq[v.j], (float)t0, (float)c->ws, ~0u, t0 >= m->lo2 && t0 + KR_NSUB <= m->hi2, false, c->lut, o);
         for (int s = 0; s < KR_NSUB && ok; s++)
-            ok = kr8_apuntar(c, p, o->a[s], o->n[s], s, m->tipo == KR_RESTA, 0, ~0u, true, &vueltas[s]) &&
-                 (m->tipo != KR_DOS || kr8_apuntar(c, p, o->b[s], o->n[s], s, true, 0, ~0u, true, &vueltas[s]));
+            for (int r = 0; r < m->peso && ok; r++)
+                ok = kr8_apuntar(c, p, o->a[s], o->n[s], s, m->tipo == KR_RESTA, 0, ~0u, true, &vueltas[s]) &&
+                     (m->tipo != KR_DOS || kr8_apuntar(c, p, o->b[s], o->n[s], s, true, 0, ~0u, true, &vueltas[s]));
     }
     for (int px = 0; px < w; px++) p->cuenta[px + 1] += p->cuenta[px];
     for (int i = 0; i < n; i++) p->orden[p->cuenta[p->fila[i].px]++] = p->fila[i];
