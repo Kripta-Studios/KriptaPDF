@@ -242,7 +242,44 @@ static void probar_cajas(void) {
     }
 }
 
+/* W y W* cambian el recorte después de pintar el trayecto. Una caja exterior que no toca el dibujo no debe
+ * cambiar el relleno ni el trazo. Después se pinta de azul para comprobar el nuevo recorte y la regla de relleno. */
+static void probar_momento(void) {
+    enum { N = 64 };
+    static const char *op[] = {"n", "F", "B", "s", "S"};
+    static const char *otra[] = {"", "25 26 30 20 re ", "25 26 m 55 26 l 55 46 l 25 46 l "};
+    static const uint8_t azul[3] = {0, 0, 255}, blanco[3] = {255, 255, 255}, rojo[3] = {255, 0, 0}, verde[3] = {0, 255, 0};
+    uint8_t a[4][N * N * 4];
+    for (int caso = 0; caso < 30; caso++) {
+        const int k = caso / 6, extra = (caso / 2) % 3, par = caso % 2;
+        for (int i = 0; i < 4; i++) {
+            texto t = {0};
+            if (i == 3) poner(&t, "8 18 42 23 re W n ");
+            else if (i) poner(&t, "2 2 60 60 re W n ");
+            poner(&t, "1 0 0 rg 0 1 0 RG 2.4 w 0 J 0 j [500 100] 0 d "
+                      "11.0078125 13.2890625 34.13 36.21 re %s%s %s\n", otra[extra], par ? "W*" : "W", op[k]);
+            if (i >= 2) poner(&t, "0 0 1 rg 0 0 64 64 re f\n");
+            dibujar_64(t.b, a[i]);
+            free(t.b);
+        }
+        COMPROBAR(memcmp(a[0], a[1], sizeof a[0]) == 0,
+                  "momentos %d: el recorte exterior cambia la pintura de %s", caso, op[k]);
+        const uint8_t *fondo = k == 1 || k == 2 ? rojo : blanco;
+        comprobar_punto(a[2], N, caso, 17, 24, azul, 0);
+        comprobar_punto(a[2], N, caso, 51, 33, extra ? azul : blanco, 0);
+        comprobar_punto(a[2], N, caso, 34, 33, extra && par ? fondo : azul, 0);
+        comprobar_punto(a[2], N, caso, 8, 52, blanco, 0);
+        comprobar_punto(a[2], N, caso, 16, 13, k >= 2 ? verde : blanco, 0);
+        /* El primer recorte también limita la pintura del segundo trayecto y la del fondo azul. */
+        comprobar_punto(a[3], N, caso, 17, 24, azul, 0);
+        comprobar_punto(a[3], N, caso, 17, 45, blanco, 0);
+        comprobar_punto(a[3], N, caso, 51, 33, blanco, 0);
+        comprobar_punto(a[3], N, caso, 16, 13, blanco, 0);
+    }
+}
+
 int main(void) {
+    probar_momento();
     probar_cajas();
     probar_ramal();
     probar_entrante();
