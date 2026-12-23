@@ -26,7 +26,6 @@
 #define BP_PATRON_GUARDADAS_BYTES 268435456u
 #define BP_PATRON_PROF            46          /* desde aquí, solo celdas reducidas */
 #define BP_PATRON_PROF_MAX        50
-#define BP_PATRON_ALTO            16          /* con más patrones encadenados, las celdas reducidas se pintan antes */
 
 /* Presupuesto de pintura por página, en píxeles, como el de las imágenes en línea (kripta_imagen_inline.inc): cada
  * celda pintada cuenta su superficie, un mínimo y lo que se interpreta. Patrones dentro de patrones multiplican las
@@ -65,12 +64,12 @@ typedef struct bp_patron_guardadas {
     int n, cap;
     size_t bytes;
     uint64_t uso;
+    uint64_t recorridos[64]; /* patrones por los que ha pasado bp_patron_reducidas, por su número módulo 4096 */
 } bp_patron_guardadas;
 static _Thread_local bp_patron_guardadas *bp_patron_mesa;
 
 static void bp_patron_pagina(bp_doc *doc) {
     __atomic_store_n(&doc->pat_pintura, 0, __ATOMIC_RELAXED);
-    __atomic_add_fetch(&doc->pat_pagina, 1, __ATOMIC_RELAXED);
 }
 
 /* Las celdas reducidas (y lo que se dibuja con ellas) tienen el doble de límite. */
@@ -391,47 +390,42 @@ static bool bp_patron_leer(bp_doc *doc, bp_arena *arena, const bp_val *stm, cons
 /* Un patrón o un formulario de los que usa un relleno. */
 typedef struct bp_patron_nodo {
     const bp_val *stm, *res, *dic[2]; /* sus /Pattern y sus /XObject */
-    int padre, d, k, alto;
+    int padre, d, k;
     bool patron;
 } bp_patron_nodo;
 
-/* Objetos ya vistos, por su número: su nodo, o -1 si no son ni patrón ni formulario. */
-typedef struct bp_patron_visto {
-    int obj, nodo;
-} bp_patron_visto;
+/* Números de los objetos ya vistos; 0, sitio libre. */
 #define BP_PATRON_VISTOS (4 * BP_PATRON_GUARDADAS)
 
-static bp_patron_visto *bp_patron_ver(bp_patron_visto *t, int obj) {
+static int *bp_patron_ver(int *t, int obj) {
     uint32_t k = (uint32_t)obj % BP_PATRON_VISTOS;
-    while (t[k].obj != 0 && t[k].obj != obj) k = (k + 1) % BP_PATRON_VISTOS;
+    while (t[k] != 0 && t[k] != obj) k = (k + 1) % BP_PATRON_VISTOS;
     return &t[k];
 }
 
-/* Celdas reducidas de los patrones encadenados bajo stm, de dentro afuera, si son más de BP_PATRON_ALTO: así pintar una
- * no baja más de un nivel, y las hay cuando se acaba la profundidad. */
+/* Al acabarse la profundidad: las celdas reducidas de los patrones encadenados bajo stm, de dentro afuera, que así pintar
+ * una no baja más de un nivel. Una vez por patrón en cada relleno de fuera. */
 static void bp_patron_reducidas(bp_doc *doc, bp_arena *arena, const bp_val *stm, const bp_val *resources, int num_threads,
                                 int depth) {
-    const int obj = stm->u.stream.obj_num;
-    const bp_val *suyos = bp_dict_get_resolved(doc, arena, stm->u.stream.dict, "Resources");
-    const uint32_t pagina = suyos && suyos->type == BP_VAL_DICT ? 0 : __atomic_load_n(&doc->pat_pagina, __ATOMIC_RELAXED);
-    const uint64_t bajo = (uint64_t)pagina << 32 | (uint32_t)obj;
-    uint64_t *memo = obj > 0 ? &doc->pat_bajos[obj % 4096] : NULL;
-    if (memo && __atomic_load_n(memo, __ATOMIC_RELAXED) == bajo) return; /* puede haber miles de rellenos con él */
+    uint64_t *const hechos = bp_patron_mesa->recorridos;
+    const unsigned obj = (unsigned)stm->u.stream.obj_num % 4096u;
+    if (hechos[obj / 64] >> (obj % 64) & 1u) return;
+    hechos[obj / 64] |= 1ull << (obj % 64);
     bp_patron_nodo *v = (bp_patron_nodo *)malloc(BP_PATRON_GUARDADAS * sizeof(*v));
     int *orden = (int *)malloc(BP_PATRON_GUARDADAS * sizeof(*orden));
-    bp_patron_visto *vistos = (bp_patron_visto *)calloc(BP_PATRON_VISTOS, sizeof(*vistos));
+    int *vistos = (int *)calloc(BP_PATRON_VISTOS, sizeof(*vistos));
     int descartados = 0;
-    int n = 0, no = 0, alto = 0;
+    int n = 0, no = 0;
     const bp_val *entra = stm, *res = resources;
     bool patron = true;
     for (int i = -1; v && orden && vistos;) {
         if (entra) {
             bp_patron_nodo *q = &v[n];
             const bp_val *r = bp_dict_get_resolved(doc, arena, entra->u.stream.dict, "Resources");
-            *q = (bp_patron_nodo){entra, r && r->type == BP_VAL_DICT ? r : res, {NULL, NULL}, i, 0, 0, patron, patron};
+            *q = (bp_patron_nodo){entra, r && r->type == BP_VAL_DICT ? r : res, {NULL, NULL}, i, 0, 0, patron};
             q->dic[0] = bp_dict_get_resolved(doc, arena, q->res, "Pattern");
             q->dic[1] = bp_dict_get_resolved(doc, arena, q->res, "XObject");
-            if (entra->u.stream.obj_num > 0) *bp_patron_ver(vistos, entra->u.stream.obj_num) = (bp_patron_visto){entra->u.stream.obj_num, n};
+            if (entra->u.stream.obj_num > 0) *bp_patron_ver(vistos, entra->u.stream.obj_num) = entra->u.stream.obj_num;
             i = n++;
             entra = NULL;
         }
@@ -439,10 +433,8 @@ static void bp_patron_reducidas(bp_doc *doc, bp_arena *arena, const bp_val *stm,
         const bp_val *dic = q->d < 2 ? q->dic[q->d] : NULL;
         if (q->d == 2) {
             orden[no++] = i;
-            if (q->alto > alto) alto = q->alto;
             i = q->padre;
             if (i < 0) break;
-            if (v[i].alto < q->alto + v[i].patron) v[i].alto = q->alto + v[i].patron;
         } else if (!dic || dic->type != BP_VAL_DICT || q->k >= dic->u.dict.len) {
             q->d++;
             q->k = 0;
@@ -450,11 +442,8 @@ static void bp_patron_reducidas(bp_doc *doc, bp_arena *arena, const bp_val *stm,
             bp_val *h = dic->u.dict.kvs[q->k++].val;
             const int num = h && h->type == BP_VAL_REF ? h->u.ref.num : 0;
             if (num <= 0) continue; /* una corriente siempre es un objeto indirecto */
-            bp_patron_visto *t = bp_patron_ver(vistos, num);
-            if (t->obj == num) { /* sin leerlo otra vez: con recursos heredados, cada nodo recorre los mismos */
-                if (t->nodo >= 0 && q->alto < v[t->nodo].alto + q->patron) q->alto = v[t->nodo].alto + q->patron;
-                continue;
-            }
+            int *t = bp_patron_ver(vistos, num);
+            if (*t == num) continue; /* sin leerlo otra vez: con recursos heredados, cada nodo recorre los mismos */
             h = bp_resolve(doc, arena, h);
             patron = q->d == 0;
             bool vale = h && h->type == BP_VAL_STREAM && h->u.stream.obj_num == num;
@@ -463,16 +452,17 @@ static void bp_patron_reducidas(bp_doc *doc, bp_arena *arena, const bp_val *stm,
                 vale = f && f->type == BP_VAL_NAME && strcmp(f->u.str.s, "Form") == 0;
             }
             if (!vale || n == BP_PATRON_GUARDADAS) {
-                if (descartados++ < 2 * BP_PATRON_GUARDADAS) *t = (bp_patron_visto){num, -1};
+                if (descartados++ < 2 * BP_PATRON_GUARDADAS) *t = num;
                 continue;
             }
             res = q->res;
             entra = h;
         }
     }
-    if (memo && vistos && no > 0 && alto <= BP_PATRON_ALTO) __atomic_store_n(memo, bajo, __ATOMIC_RELAXED);
-    for (int i = 0; i < no && alto > BP_PATRON_ALTO; i++) {
+    for (int i = 0; i < no; i++) {
         const bp_patron_nodo *q = &v[orden[i]];
+        const unsigned suyo = (unsigned)q->stm->u.stream.obj_num % 4096u;
+        if (q->patron) hechos[suyo / 64] |= 1ull << (suyo % 64);
         static const float negro[3] = {0.0f, 0.0f, 0.0f};
         bp_patron_celda c;
         bp_mat m;
@@ -509,12 +499,10 @@ static void bp_patron_general(bp_doc *doc, bp_arena *arena, bp_func_cache *fc, c
     if (!fina && !bp_patron_gastar(doc, (double)npx, true)) return;
     zona.rgba = (float *)calloc(npx * 4u, sizeof(float));
     if (!zona.rgba) return;
-    bp_patron_guardadas mesa = {NULL, 0, 0, 0, 0};
+    bp_patron_guardadas mesa = {0};
     const bool fuera = bp_patron_mesa == NULL;
-    if (fuera) {
-        bp_patron_mesa = &mesa;
-        bp_patron_reducidas(doc, arena, pat_stm, resources, num_threads, depth);
-    }
+    if (fuera) bp_patron_mesa = &mesa;
+    if (depth >= BP_PATRON_PROF && obj > 0) bp_patron_reducidas(doc, arena, pat_stm, resources, num_threads, depth);
     fina = fina && (bp_patron_periodo(doc, arena, &c, m, &zona, x0, y0, num_threads, depth) ||
                     bp_patron_muestreo(doc, arena, &c, m, inv, &zona, x0, y0, false, num_threads, depth) ||
                     bp_patron_directo(doc, arena, &c, m, &zona, x0, y0, num_threads, depth));

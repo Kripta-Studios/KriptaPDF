@@ -507,8 +507,6 @@ struct bp_doc {
     int grupo_memo_n;
     int64_t pat_pintura;       /* píxeles pintados por las celdas de kripta_patron_mosaico.inc en la página en curso */
     int pat_rechazados[4096];  /* patrones que el árbol de bp_mesh_pat.c no representa, por su número módulo 4096 */
-    uint64_t pat_bajos[4096];  /* patrones sin una cadena larga debajo: su número y, si heredan recursos, la página (pat_pagina) */
-    uint32_t pat_pagina;       /* cuántas se han empezado a dibujar */
     int64_t dec_pagina;        /* bytes que ha dado bp_decode_stream en la página en curso (bp_dec_pagina) */
     /* Cifrado (kripta_cifrado.inc) */
     size_t cifra_tr;           /* posición + 1 del diccionario del tráiler más nuevo con /Encrypt; 0: no hay */

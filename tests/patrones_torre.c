@@ -115,6 +115,54 @@ static void orden(void) {
     pdf_liberar(&p);
 }
 
+/* Miles de rellenos pequeños: con `patrones` patrones que comparten /Resources con `formularios` formularios, y pueden
+ * usarse unos a otros aunque ninguno lo haga, o con una torre de ellos. El coste no debe ser el de recorrerlos o pintarlos
+ * todos en cada relleno. */
+static void coste(int rellenos, int patrones, int formularios, bool cadena) {
+    enum { COMUNES = 5, PRIMERO = 6 };
+    pdf p = {0};
+    pdf_arbol(&p, 1, 3, 1);
+    pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Resources 5 0 R >>");
+    texto c = {0}, r = {0};
+    poner(&c, "/Pattern cs ");
+    for (int i = 0; i < rellenos; i++) {
+        poner(&c, "/P%d scn %d %d 3 3 re f ", cadena ? 0 : i % patrones, i % 75 * 4, i / 75 % 75 * 4);
+    }
+    pdf_contenido(&p, c.b);
+    free(c.b);
+    poner(&r, "<< /ExtGState << /T << /ca .5 >> >> /Pattern << ");
+    for (int i = 0; i < (cadena ? 1 : patrones); i++) poner(&r, "/P%d %d 0 R ", i, PRIMERO + i);
+    poner(&r, ">> /XObject << ");
+    for (int i = 0; i < formularios; i++) poner(&r, "/F%d %d 0 R ", i, PRIMERO + patrones + i);
+    pdf_objeto(&p, "%s >> >>", r.b);
+    free(r.b);
+    static const char celda[] = "/T gs 1 0 0 rg 0 0 6 6 re f /Pattern cs /A scn 1 1 3 3 re f";
+    for (int i = 0; i < patrones; i++) {
+        const size_t largo = cadena && i + 1 < patrones ? sizeof(celda) - 1 : 27;
+        texto suyos = {0};
+        if (cadena) poner(&suyos, "<< /ExtGState << /T << /ca .5 >> >> /Pattern << /A %d 0 R >> >>", PRIMERO + i + 1);
+        else poner(&suyos, "%d 0 R", COMUNES);
+        pdf_flujo(&p, celda, largo, "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 10 10] /XStep 10"
+                  " /YStep 10 /Matrix [.31 .05 -.04 .3 0 0] /Resources %s", suyos.b);
+        free(suyos.b);
+    }
+    for (int i = 0; i < formularios; i++) {
+        pdf_flujo(&p, "n", 1, "/Type /XObject /Subtype /Form /BBox [0 0 9 9] /Resources %d 0 R", COMUNES);
+    }
+    pdf_acabar(&p);
+    static uint8_t px[LADO * LADO * 4];
+    bp_doc *d = pdf_abrir(&p);
+    const clock_t t0 = clock();
+    dibujar_igual(d, 0, LADO, px);
+    const double seg = (double)(clock() - t0) / CLOCKS_PER_SEC;
+    COMPROBAR(seg < 30.0, "%d rellenos, %d patrones%s y %d formularios: %.1f s de CPU", rellenos, patrones,
+              cadena ? " en torre" : "", formularios, seg);
+    const uint8_t *q = px + ((size_t)(LADO - 2) * LADO + 1) * 4u;
+    COMPROBAR(q[0] > q[1] + 20, "el primer relleno no se ve: %d %d %d", q[0], q[1], q[2]);
+    bp_close(d);
+    pdf_liberar(&p);
+}
+
 int main(void) {
     for (int n = 0; n < (int)(sizeof(figuras) / sizeof(figuras[0])); n++) {
         torre(n, 6, 0.1);
@@ -123,6 +171,10 @@ int main(void) {
     torre(4, 200, 0.1);
     torre(4, 60, 0.9);
     orden();
+    coste(5000, 1, 3000, false);
+    coste(3000, 300, 0, false);
+    coste(2000, 12, 0, true);
+    coste(2000, 30, 0, true);
     if (fallos == 0) printf("patrones encadenados: bien\n");
     return fallos != 0;
 }
