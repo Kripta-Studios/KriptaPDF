@@ -73,6 +73,8 @@ typedef struct bp_kf_estado {
 } bp_kf_estado;
 
 bool bp_kf_es_vertical(const bp_kf_fuente *f);
+/* ¿Se dibuja con una cara que no viene en el PDF? */
+bool bp_kf_es_sustituta(const bp_kf_fuente *f);
 /* Añade a `ruta` (puede ser NULL: solo avance) los contornos de la cadena, en el espacio de usuario, y
  * devuelve en (dx, dy) el desplazamiento total en el espacio de texto, con Tc, Tw y Tz ya aplicados.
  * *hubo queda en true si la cadena tenía algún glifo (aunque cayera fuera del lienzo). */

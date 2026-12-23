@@ -1873,6 +1873,8 @@ static inline bool kf_mat_ok(bp_mat m) {
 
 bool bp_kf_es_vertical(const bp_kf_fuente *f) { return f && f->vertical; }
 
+bool bp_kf_es_sustituta(const bp_kf_fuente *f) { return f && f->sustituta; }
+
 void bp_kf_trazar(const bp_kf_fuente *f, const uint8_t *bytes, size_t len, const bp_kf_estado *e,
                   bp_path *ruta, double *dx, double *dy, bool *hubo) {
     double tx = 0.0, ty = 0.0;

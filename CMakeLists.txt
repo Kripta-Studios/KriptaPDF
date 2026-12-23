@@ -138,6 +138,10 @@ if(PROJECT_IS_TOP_LEVEL)
     kripta_prueba(relleno_union FUENTE_PRIVADA)
     set_tests_properties(formularios PROPERTIES TIMEOUT 300)
     set_tests_properties(diccionarios_anchos PROPERTIES TIMEOUT 60)
+    # Escribe sus caras en la carpeta de trabajo: en una suya, que la prueba «fuentes» usa otras con los mismos nombres.
+    kripta_prueba(recorte_texto)
+    file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/recorte_texto)
+    set_tests_properties(recorte_texto PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/recorte_texto)
 
     # El motor sin las capas de kripta_profile.h, como en las plataformas que no las tienen, también compila.
     if(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")

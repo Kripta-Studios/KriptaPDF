@@ -4,7 +4,10 @@
  * de un TJ) sale de bp_kf_trazar en el espacio de usuario y se pinta de una vez con los rasterizadores de
  * cobertura del motor según el modo de texto (ISO 32000-1, 9.3.6):
  *   0 relleno · 1 trazo · 2 relleno y trazo · 3 invisible · 4..7 lo mismo y además recorte.
- * Los modos 4..7 acumulan el contorno (ya en píxeles) y lo intersecan con el recorte al llegar ET. */
+ * Los modos 4..7 acumulan el contorno (ya en píxeles) y lo intersecan con el recorte al llegar ET: todos los del objeto
+ * de texto son un solo trayecto, con la regla no nula. Donde se solapan dos glifos de sentidos opuestos no queda nada
+ * (9.3.6, nota 2 de ISO 32000-2), y eso es cosa de las fuentes del PDF; en las que no trae, el sentido lo pone la cara
+ * sustituta, y se les da a todas el mismo (bp_kf_antihoraria). */
 typedef struct bp_kf_recorte {
     bp_path ruta; /* en píxeles */
     bool activo;
@@ -95,6 +98,20 @@ static inline bool bp_kf_vertical(bp_doc *doc, bp_gstate *gs) {
     return f && bp_kf_es_vertical(f);
 }
 
+/* ¿Giran los contornos de la cadena, en el espacio de sus glifos, en sentido antihorario, como los de un Type 1? Los de
+ * una TrueType van al revés. Lo dice el área con signo de todos, en la que los huecos restan menos que lo de fuera. */
+static bool bp_kf_antihoraria(const bp_path *ruta, const bp_kf_estado *e) {
+    double area = 0.0;
+    for (int si = 0; si < ruta->sub_len; si++) {
+        const bp_pt *p = ruta->pts + ruta->subs[si].start;
+        for (int k = 2; k < BP_SUB_COUNT(&ruta->subs[si]); k++) {
+            area += (p[k - 1].x - p[0].x) * (p[k].y - p[0].y) - (p[k].x - p[0].x) * (p[k - 1].y - p[0].y);
+        }
+    }
+    const bool espejo = (e->tm.a * e->tm.d - e->tm.b * e->tm.c < 0.0) != (e->th < 0.0);
+    return espejo ? area < 0.0 : area > 0.0;
+}
+
 /* Dibuja la cadena con la fuente actual (su programa incrustado o una cara del sistema) y avanza Tm. */
 static void bp_kf_dibujar(bp_doc *doc, bp_gstate *gs, const bp_relleno_ctx *rel, const uint8_t *bytes,
                           size_t len, bp_surface *surf, int depth) {
@@ -158,12 +175,14 @@ static void bp_kf_dibujar(bp_doc *doc, bp_gstate *gs, const bp_relleno_ctx *rel,
             r->w = surf->w;
             r->h = surf->h;
         }
+        const bool reves = bp_kf_es_sustituta(gs->kf) && bp_kf_antihoraria(&ruta, &e);
         for (int si = 0; si < ruta.sub_len && r->ruta.pt_len < BP_KF_MAX_PUNTOS; si++) {
             const bp_subpath *sp = &ruta.subs[si];
             int n = BP_SUB_COUNT(sp);
             for (int k = 0; k < n; k++) {
                 double px, py;
-                bp_mat_apply(gs->ctm, ruta.pts[sp->start + k].x, ruta.pts[sp->start + k].y, &px, &py);
+                const bp_pt *p = &ruta.pts[sp->start + (reves && k > 0 ? n - k : k)];
+                bp_mat_apply(gs->ctm, p->x, p->y, &px, &py);
                 if (k == 0) bp_path_move(&r->ruta, px, py);
                 else bp_path_line(&r->ruta, px, py);
             }
