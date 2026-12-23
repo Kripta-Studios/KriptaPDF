@@ -3075,7 +3075,11 @@ typedef struct bp_pat_op {
 } bp_pat_op;
 
 #define BP_PA_LIGEROS 6
-#define BP_PAT_PISADAS 8.0 /* pasos, por eje, que puede ocupar lo que pinta una celda que pisa a las vecinas */
+/* Celdas que se miran como mucho en cada punto cuando se pisan: el producto de las de todos los patrones encadenados, que
+ * es lo que crece con los niveles. Con más, el patrón va por kripta_patron_mosaico.inc, que pinta cada celda una vez y
+ * guarda el resultado: ahí los niveles se suman. Son cinco por eje, las que se miraban antes de pintarlas enteras. Con
+ * menos tope, muchos rellenos pequeños de una celda grande la repintarían cada vez y agotarían el presupuesto de pintura. */
+#define BP_PAT_PISADAS 25.0
 #define BP_PAT_LEJOS 1e6    /* y a cuántos puede estar del origen de su /BBox */
 
 struct bp_pat_node {
@@ -3085,6 +3089,7 @@ struct bp_pat_node {
     double inv_xstep, inv_ystep;
     double cell_x1, cell_y1;
     double tx0, ty0, tx1, ty1; /* si las celdas se pisan (!ops_within_cell), lo que pinta una, dentro de su /BBox */
+    double pisadas; /* celdas en las que cae un punto, de media: las suyas por las del hijo que más tenga */
     double cutoff_pstep;
     bp_mat matrix;
     bp_mat inv_matrix;
@@ -4479,6 +4484,7 @@ static bp_pat_node *bp_parse_pattern_node(bp_doc *doc, bp_arena *arena, const bp
     node->has_inv = bp_mat_invert(mat, &node->inv_matrix);
     node->all_rects = true;
     node->ops_within_cell = true;
+    node->pisadas = 1.0;
     node->computing = true;
     node->incoloro = bp_val_int(bp_dict_get_resolved(doc, arena, dict, "PaintType"), 1) == 2;
     memcpy(node->color, color, sizeof(node->color));
@@ -4524,11 +4530,15 @@ static bp_pat_node *bp_parse_pattern_node(bp_doc *doc, bp_arena *arena, const bp
         node->ty0 = fmin(node->ty0, fmax(op->y0, node->by0));
         node->tx1 = fmax(node->tx1, fmin(op->x1, node->bx1));
         node->ty1 = fmax(node->ty1, fmin(op->y1, node->by1));
+        if (op->child) node->pisadas = fmax(node->pisadas, op->child->pisadas);
     }
-    if (!node->ops_within_cell && ((node->tx1 - node->tx0) * node->inv_xstep > BP_PAT_PISADAS ||
-                                   (node->ty1 - node->ty0) * node->inv_ystep > BP_PAT_PISADAS ||
-                                   !(fabs(node->tx0 - node->bx0) * node->inv_xstep <= BP_PAT_LEJOS) ||
-                                   !(fabs(node->ty0 - node->by0) * node->inv_ystep <= BP_PAT_LEJOS))) {
+    if (!node->ops_within_cell) {
+        node->pisadas *= fmax((node->tx1 - node->tx0) * node->inv_xstep, 1.0) *
+                         fmax((node->ty1 - node->ty0) * node->inv_ystep, 1.0);
+    }
+    if (!(node->pisadas <= BP_PAT_PISADAS) ||
+        (!node->ops_within_cell && (!(fabs(node->tx0 - node->bx0) * node->inv_xstep <= BP_PAT_LEJOS) ||
+                                    !(fabs(node->ty0 - node->by0) * node->inv_ystep <= BP_PAT_LEJOS)))) {
         cache->rechazado = true; /* demasiadas en cada punto, o demasiado lejos: mejor pintarlas una vez */
         if (rechazado && cache->formularios < BP_PAT_FORM_MAX) __atomic_store_n(rechazado, obj_num, __ATOMIC_RELAXED);
         return NULL;
