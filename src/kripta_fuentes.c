@@ -778,6 +778,16 @@ static int kf_tt_por_nombre(const kfp_fuente *fp, const char *nm, uint32_t u) {
     return g > 0 ? g : 0;
 }
 
+/* El glifo que dice un nombre hecho con su índice («g123», «glyph00123»), los que ponen los productores a los glifos
+ * de una TrueType que no los nombra; 0 si no es de esos. Quien llama comprueba que el programa tenga ese glifo. */
+static int kf_tt_por_indice(const char *nm) {
+    if (nm[0] != 'g') return 0;
+    nm += strncmp(nm, "glyph", 5) == 0 ? 5 : 1;
+    int g = 0, n = 0;
+    while (n < 6 && nm[n] >= '0' && nm[n] <= '9') g = 10 * g + (nm[n++] - '0');
+    return n > 0 && nm[n] == '\0' ? g : 0;
+}
+
 static int kf_tt_simbolico(const kfp_fuente *fp, int c) {
     int g = kfp_cmap(fp, 3, 0, (uint32_t)c);
     if (g <= 0) g = kfp_cmap(fp, 3, 0, 0xF000u | (uint32_t)c);
@@ -858,6 +868,7 @@ static void kf_cargar_simple(bp_doc *doc, bp_arena *arena, const bp_val *fd, con
                     if (u > 0) g = u;
                 }
             }
+            if (g <= 0 && dif[c] && !f->sustituta) g = kf_tt_por_indice(nm);
             if (g <= 0 && !sfnt_cmap && c < ng) g = c; /* sin cmap: el código es el glifo */
         } else if (kfp_es_cid(fp)) {
             g = kfp_gid_cid(fp, (uint32_t)c);

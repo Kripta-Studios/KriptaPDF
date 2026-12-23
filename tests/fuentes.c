@@ -14,10 +14,12 @@
  *  9. Un OpenType con CFF en una fuente simple: sus glifos salen por el nombre.
  * 10. Sin incrustar y con una carpeta de fuentes propia, en la que Times New Roman es la caja: /TimesNewRoman la usa
  *     y /Times-Roman, que es otra fuente, no.
+ * 11. Nombres de /Differences que son el índice del glifo, «g1» y «glyph00001», en una TrueType que no los tiene; ni un
+ *     índice que el programa no tiene ni un nombre de solo cifras pintan nada.
  * Cada página, igual con 1 y con 8 hilos. Sale con 0 si todo va bien. */
 #include "prueba.h"
 
-enum { LADO = 100, NPAG = 13 };
+enum { LADO = 100, NPAG = 17 };
 
 static void be(texto *t, unsigned v, int bytes) {
     for (int i = bytes - 1; i >= 0; i--) anadir(t, &(uint8_t){(uint8_t)(v >> (8 * i))}, 1);
@@ -150,6 +152,10 @@ static pdf pdf_de_prueba(void) {
         {" i", "/Type1 /BaseFont /Arial /Encoding << /Differences [32 /.notdef] >>", 5},
         {" i", "/Type1 /BaseFont /Arial", 5},
         {"!", "/Type1 /BaseFont /Cajas", 12},
+        {"A", "/TrueType /BaseFont /Caja /Encoding << /Differences [65 /g1 /glyph00001 /g99999 /1] >>", 1},
+        {"B", "/TrueType /BaseFont /Caja /Encoding << /Differences [65 /g1 /glyph00001 /g99999 /1] >>", 1},
+        {"C", "/TrueType /BaseFont /Caja /Encoding << /Differences [65 /g1 /glyph00001 /g99999 /1] >>", 1},
+        {"D", "/TrueType /BaseFont /Caja /Encoding << /Differences [65 /g1 /glyph00001 /g99999 /1] >>", 1},
     };
     enum { D = 3 + 3 * NPAG }; /* primer descriptor */
     pdf p = {0};
@@ -266,6 +272,10 @@ int main(void) {
     comprobar_punto(px[8], LADO, 8, 25, 50, negro, 0);
     comprobar_punto(px[8], LADO, 8, 60, 50, blanco, 0);
     COMPROBAR(memcmp(px[10], px[11], sizeof(px[10])) == 0, "un espacio llamado .notdef no ocupa lo que un espacio");
+    for (int i = 13; i < 17; i++) {
+        comprobar_punto(px[i], LADO, i, 25, 50, i < 15 ? negro : blanco, 0);
+        comprobar_punto(px[i], LADO, i, 60, 50, blanco, 0);
+    }
     int dentro[2] = {0}, fuera[2] = {0};
     for (int k = 0; k < 2; k++) {
         for (int i = 0; i < LADO * LADO; i++) *(i % LADO < 30 ? &dentro[k] : &fuera[k]) += px[5 + k][4 * i] < 128;
