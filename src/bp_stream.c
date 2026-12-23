@@ -975,6 +975,10 @@ typedef struct bp_image_info {
     int comps;
     bp_cs_type cs_type;
     bp_cs_type base_cs;
+    bp_val *transformacion;
+    bool sin_tinta;
+    bp_ps_func *tinta;
+    int n_alt;
     bool is_mask;
     float mask_rgb[3]; /* color con que pinta una ImageMask (el de relleno; negro si no se da) */
     int hival;
@@ -1052,6 +1056,29 @@ static void bp_parse_base_cs(bp_doc *doc, bp_arena *arena, bp_val *cs,
             *out_type = BP_CS_GRAY; *out_comps = 1;
         }
     }
+}
+
+/* PDF 1.7, 8.6.6.4-5: cada muestra de Separation o DeviceN lleva una
+ * concentración por tinta. Primero se aplica Decode, luego la función
+ * que convierte esas concentraciones al espacio alternativo. */
+static bool bp_tintas_imagen(bp_doc *doc, bp_arena *arena, bp_val *cs, bp_val *tipo, bp_image_info *info) {
+    bool varias = bp_name_eq(tipo, "DeviceN", NULL);
+    if ((!varias && !bp_name_eq(tipo, "Separation", NULL)) || cs->u.arr.len < 4 || info->is_dct) return false;
+    int n = 1;
+    const bp_val *nombres = bp_resolve(doc, arena, cs->u.arr.items[1]);
+    if (varias) {
+        if (!nombres || nombres->type != BP_VAL_ARRAY || nombres->u.arr.len < 1 ||
+            nombres->u.arr.len > 4) return false; /* caben en dmin y dmax */
+        n = (int)nombres->u.arr.len;
+    }
+    bp_val *alt = bp_resolve(doc, arena, cs->u.arr.items[2]);
+    bp_val *fn = bp_resolve(doc, arena, cs->u.arr.items[3]);
+    if (!alt || !fn) return false;
+    bp_parse_base_cs(doc, arena, alt, &info->cs_type, &info->n_alt);
+    info->sin_tinta = !varias && bp_name_eq(nombres, "None", NULL);
+    info->comps = n;
+    info->transformacion = fn;
+    return true;
 }
 
 static void bp_parse_indexed_cs(bp_doc *doc, bp_arena *arena, bp_val *cs, bp_image_info *info) {
@@ -1139,6 +1166,28 @@ static bool bp_parse_image_info(bp_doc *doc, bp_arena *arena, const bp_val *img_
         return false;
     }
 
+    /* Filter inspection */
+    bp_val *filter_val = bp_dict_get_resolved(doc, arena, dict, "Filter");
+    bp_val *dp_val = bp_dict_get_resolved(doc, arena, dict, "DecodeParms");
+    if (!dp_val) dp_val = bp_dict_get_resolved(doc, arena, dict, "DP");
+
+    if (!filter_val) {
+        info->is_raw = true;
+    } else if (filter_val->type == BP_VAL_NAME) {
+        if (bp_name_eq(filter_val, "DCTDecode", "DCT")) info->is_dct = true;
+        else if (bp_name_eq(filter_val, "FlateDecode", "Fl")) info->is_flate = true;
+    } else if (filter_val->type == BP_VAL_ARRAY && filter_val->u.arr.len > 0) {
+        int last = filter_val->u.arr.len - 1;
+        bp_val *last_f = bp_resolve(doc, arena, filter_val->u.arr.items[last]);
+        if (bp_name_eq(last_f, "DCTDecode", "DCT")) info->is_dct = true;
+        if (filter_val->u.arr.len == 1 && bp_name_eq(last_f, "FlateDecode", "Fl")) {
+            info->is_flate = true;
+        }
+        if (dp_val && dp_val->type == BP_VAL_ARRAY && dp_val->u.arr.len > 0) {
+            dp_val = bp_resolve(doc, arena, dp_val->u.arr.items[0]);
+        }
+    }
+
     if (info->is_mask) {
         info->cs_type = BP_CS_GRAY;
         info->comps = 1;
@@ -1148,7 +1197,7 @@ static bool bp_parse_image_info(bp_doc *doc, bp_arena *arena, const bp_val *img_
             bp_val *head = bp_resolve(doc, arena, cs->u.arr.items[0]);
             if (bp_name_eq(head, "Indexed", "I")) {
                 bp_parse_indexed_cs(doc, arena, cs, info);
-            } else {
+            } else if (!bp_tintas_imagen(doc, arena, cs, head, info)) {
                 bp_parse_base_cs(doc, arena, cs, &info->cs_type, &info->comps);
             }
         } else {
@@ -1161,7 +1210,7 @@ static bool bp_parse_image_info(bp_doc *doc, bp_arena *arena, const bp_val *img_
         info->dmin[c] = 0.0;
         if (info->cs_type == BP_CS_INDEXED) {
             info->dmax[c] = (double)((1u << info->bpc) - 1u);
-        } else if (info->cs_type == BP_CS_LAB) {
+        } else if (info->cs_type == BP_CS_LAB && !info->transformacion) {
             info->dmin[0] = 0.0; info->dmax[0] = 100.0;
             info->dmin[1] = -128.0; info->dmax[1] = 127.0;
             info->dmin[2] = -128.0; info->dmax[2] = 127.0;
@@ -1187,28 +1236,6 @@ static bool bp_parse_image_info(bp_doc *doc, bp_arena *arena, const bp_val *img_
                 }
             }
             info->is_default_decode = ident;
-        }
-    }
-
-    /* Filter inspection */
-    bp_val *filter_val = bp_dict_get_resolved(doc, arena, dict, "Filter");
-    bp_val *dp_val = bp_dict_get_resolved(doc, arena, dict, "DecodeParms");
-    if (!dp_val) dp_val = bp_dict_get_resolved(doc, arena, dict, "DP");
-
-    if (!filter_val) {
-        info->is_raw = true;
-    } else if (filter_val->type == BP_VAL_NAME) {
-        if (bp_name_eq(filter_val, "DCTDecode", "DCT")) info->is_dct = true;
-        else if (bp_name_eq(filter_val, "FlateDecode", "Fl")) info->is_flate = true;
-    } else if (filter_val->type == BP_VAL_ARRAY && filter_val->u.arr.len > 0) {
-        int last = filter_val->u.arr.len - 1;
-        bp_val *last_f = bp_resolve(doc, arena, filter_val->u.arr.items[last]);
-        if (bp_name_eq(last_f, "DCTDecode", "DCT")) info->is_dct = true;
-        if (filter_val->u.arr.len == 1 && bp_name_eq(last_f, "FlateDecode", "Fl")) {
-            info->is_flate = true;
-        }
-        if (dp_val && dp_val->type == BP_VAL_ARRAY && dp_val->u.arr.len > 0) {
-            dp_val = bp_resolve(doc, arena, dp_val->u.arr.items[0]);
         }
     }
 
@@ -3151,9 +3178,10 @@ static int bp_render_giant_streaming(bp_doc *doc, const bp_val *img_stm, const b
 
 /* ==================== Normal-Sized Image Sampling & Rendering ==================== */
 
-static inline void bp_sample_decoded_pixel(const uint8_t *raw, size_t raw_len, size_t row_bytes,
-                                           const bp_image_info *info, int64_t ix, int64_t iy,
-                                           float *out_r, float *out_g, float *out_b, float *out_a) {
+static inline void bp_pixel_con_tintas(const uint8_t *raw, size_t raw_len, size_t row_bytes,
+                                       const bp_image_info *info, int64_t ix, int64_t iy,
+                                       float *out_r, float *out_g, float *out_b, float *out_a,
+                                       const bp_ps_func *tinta) {
     if (ix < 0) ix = 0;
     if (ix >= info->img_w) ix = info->img_w - 1;
     if (iy < 0) iy = 0;
@@ -3213,6 +3241,11 @@ static inline void bp_sample_decoded_pixel(const uint8_t *raw, size_t raw_len, s
     }
 
     *out_a = 1.0f;
+    if (tinta) {
+        double alt[4] = {0};
+        bp_func_eval(tinta, vals, comps, alt, info->n_alt);
+        memcpy(vals, alt, sizeof(vals));
+    }
     switch (info->cs_type) {
         case BP_CS_GRAY:
             *out_r = *out_g = *out_b = bp_clampf((float)vals[0], 0.0f, 1.0f);
@@ -3243,6 +3276,12 @@ static inline void bp_sample_decoded_pixel(const uint8_t *raw, size_t raw_len, s
             break;
         }
     }
+}
+
+static inline void bp_sample_decoded_pixel(const uint8_t *raw, size_t raw_len, size_t row_bytes,
+                                           const bp_image_info *info, int64_t ix, int64_t iy,
+                                           float *out_r, float *out_g, float *out_b, float *out_a) {
+    bp_pixel_con_tintas(raw, raw_len, row_bytes, info, ix, iy, out_r, out_g, out_b, out_a, NULL);
 }
 
 typedef struct bp_norm_worker_args {
@@ -3565,7 +3604,7 @@ typedef struct bp_mask_worker_args {
 
 static inline void bp_mask_sample(const bp_mask_worker_args *w, int64_t ix, int64_t iy,
                                   float *r, float *g, float *b, float *a) {
-    bp_sample_decoded_pixel(w->raw, w->raw_len, w->row_bytes, w->info, ix, iy, r, g, b, a);
+    bp_pixel_con_tintas(w->raw, w->raw_len, w->row_bytes, w->info, ix, iy, r, g, b, a, w->info->tinta);
 }
 
 /* Una muestra con su máscara, como la usa el bilineal de bp_render_masked_worker: el alfa por el de /SMask o
@@ -3784,6 +3823,7 @@ int bp_render_image_xobject_fill(bp_doc *doc, bp_arena *arena, const bp_val *img
 
     bp_image_info info;
     if (!bp_parse_image_info(doc, arena, img_stm, &info)) return -1;
+    if (info.sin_tinta) return 0;
     if (info.is_mask && fill_rgb) {
         for (int c = 0; c < 3; c++) info.mask_rgb[c] = bp_clampf(fill_rgb[c], 0.0f, 1.0f);
     }
@@ -3862,7 +3902,7 @@ int bp_render_image_xobject_fill(bp_doc *doc, bp_arena *arena, const bp_val *img
 
     if ((info.is_flate || info.is_raw) && info.bpc == 8 && !img_stm->u.stream.en_memoria &&
         !has_smask && !has_colorkey &&
-        !info.is_mask && info.cs_type != BP_CS_LAB && pred_ok &&
+        !info.is_mask && !info.transformacion && info.cs_type != BP_CS_LAB && pred_ok &&
         total_bytes > 16ULL * 1024ULL * 1024ULL) {
         return bp_render_giant_streaming(doc, img_stm, &info, ctm, alpha, bm,
                                          surf, dx0, dy0, dx1, dy1, num_threads);
@@ -3925,11 +3965,21 @@ int bp_render_image_xobject_fill(bp_doc *doc, bp_arena *arena, const bp_val *img
     double step_x = hypot(inv_ctm.a, inv_ctm.c) * (double)info.img_w;
     double step_y = hypot(inv_ctm.b, inv_ctm.d) * (double)info.img_h;
 
+    if (info.transformacion) {
+        info.tinta = bp_func_compile(doc, arena, info.transformacion);
+        if (!info.tinta) {
+            free(pixels);
+            return -1;
+        }
+    }
+
     if (has_colorkey && colorkey_n != info.comps) has_colorkey = false;
     bp_image_mask smask;
     memset(&smask, 0, sizeof(smask));
     bool smask_on = has_smask && bp_load_image_mask(doc, arena, smask_val, mask_is_stencil, &smask);
-    if (smask_on || has_colorkey) {
+    /* La ruta con máscara trata cada muestra en su espacio de origen antes
+     * de interpolar. También sirve para las tintas sin máscara. */
+    if (smask_on || has_colorkey || info.tinta) {
         /* Con máscara: bp_render_masked_worker (de kret), por filas y en hilos como abajo. */
         int mh = dy1 - dy0, mw = dx1 - dx0;
         int mt = num_threads > 0 ? num_threads : 1;
@@ -3978,6 +4028,7 @@ int bp_render_image_xobject_fill(bp_doc *doc, bp_arena *arena, const bp_val *img
             if (mok[t]) pthread_join(mtid[t], NULL);
         free(tabla);
         bp_free_image_mask(&smask);
+        bp_func_free(info.tinta);
         if (free_stbi) stbi_image_free(pixels);
         else free(pixels);
         return 0;

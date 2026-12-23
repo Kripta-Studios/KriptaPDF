@@ -1,0 +1,35 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Una imagen de tintas y su escritura en el espacio alternativo. */
+#include "pares.h"
+
+int main(void) {
+    const char *recursos = "/XObject << /A 3 0 R /B 4 0 R /C 5 0 R /D 6 0 R /E 7 0 R /F 8 0 R /G 12 0 R >>";
+    static const par_objeto objetos[] = {
+        {"/Type /XObject /Subtype /Image /Width 2 /Height 2 /BitsPerComponent 8 "
+         "/ColorSpace [/DeviceN [/Clara /Oscura] /DeviceRGB 9 0 R]", "aBCDefGH"},
+        {"/Type /XObject /Subtype /Image /Width 2 /Height 2 /BitsPerComponent 8 "
+         "/ColorSpace /DeviceRGB", "B3aD3Cf3eH3G"},
+        {"/Type /XObject /Subtype /Image /Width 4 /Height 2 /BitsPerComponent 1 /Decode [1 0] "
+         "/ColorSpace [/Separation /Pardo /DeviceGray 10 0 R]", "\x90\x30"},
+        {"/Type /XObject /Subtype /Image /Width 4 /Height 2 /BitsPerComponent 1 "
+         "/ColorSpace /DeviceGray", "\x90\x30"},
+        {"/Type /XObject /Subtype /Image /Width 2 /Height 1 /BitsPerComponent 8 "
+         "/ColorSpace [/DeviceN [/Uno /Dos /Tres /Cuatro] /DeviceCMYK 11 0 R] /Mask [65 65 66 66 67 67 68 68]", "ABCDabcd"},
+        {"/Type /XObject /Subtype /Image /Width 2 /Height 1 /BitsPerComponent 8 "
+         "/ColorSpace /DeviceCMYK /Mask [65 65 66 66 68 68 67 67]", "ABDCabdc"},
+        {"/FunctionType 4 /Domain [0 1 0 1] /Range [0 1 0 1 0 1]", "{ exch 0.2 exch }"},
+        {"/FunctionType 2 /Domain [0 1] /C0 [1] /C1 [0] /N 1", NULL},
+        {"/FunctionType 4 /Domain [0 1 0 1 0 1 0 1] /Range [0 1 0 1 0 1 0 1]", "{ exch }"},
+        {"/Type /XObject /Subtype /Image /Width 2 /Height 2 /BitsPerComponent 8 "
+         "/ColorSpace [/Separation /None /DeviceGray 10 0 R]", "abcd"},
+    };
+    static const par pares[] = {
+        {"dos tintas", "100 0 0 100 0 0 cm /A Do", "100 0 0 100 0 0 cm /B Do", 336, 0},
+        {"una tinta con Decode", "90 5 -10 70 10 10 cm /C Do", "90 5 -10 70 10 10 cm /D Do", 280, 0},
+        {"máscara sobre las tintas", "100 0 0 100 0 0 cm /E Do", "100 0 0 100 0 0 cm /F Do", 300, 0},
+        {"tinta ausente", "0 0 75 75 re f", "0 0 75 75 re f 100 0 0 100 0 0 cm /G Do", 224, 0},
+    };
+    pares_correr("tintas_imagen", recursos, objetos, (int)(sizeof(objetos) / sizeof(objetos[0])),
+                 pares, (int)(sizeof(pares) / sizeof(pares[0])));
+    return fallos != 0;
+}
