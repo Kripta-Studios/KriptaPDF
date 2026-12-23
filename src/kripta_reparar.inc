@@ -6,7 +6,9 @@
  * tabla, en la que manda la última definición de cada objeto, como en las actualizaciones incrementales. Los datos de
  * los flujos se saltan, para no tomar por objetos los de un PDF adjunto. De los object streams se sacan después los
  * objetos que llevan dentro. El catálogo es el del tráiler (o flujo XRef) más nuevo que sirva o, si no hay ninguno, el
- * último objeto con /Catalog. El recorrido es lineal en el tamaño del fichero, sea lo que sea. */
+ * último objeto con /Catalog. El recorrido es lineal en el tamaño del fichero, sea lo que sea. 
+ *
+ * Aparte, para cualquier documento, bp_rep_corregir_largo: la /Length de un flujo que no lleva a su endstream. */
 
 #define BP_REP_MAX_OBJ 8388607 /* objetos de un PDF (ISO 32000-1, anexo C) */
 #define BP_REP_TRAILERS 32     /* los tráilers que se recuerdan: los últimos */
@@ -67,6 +69,20 @@ static bool bp_rep_largo_bien(const uint8_t *buf, size_t len, size_t datos, size
     size_t f = datos + n;
     for (int k = 0; k < 16 && f < len && is_pdf_ws(buf[f]); k++) f++;
     return bp_rep_es(buf, len, f, "endstream", 9);
+}
+
+/* La /Length *n de los datos que empiezan en datos, si no los sigue un endstream, pasa a ser la distancia al primero que
+ * haya. Con un endobj antes que ese endstream se deja como está: al flujo le falta el suyo. */
+static void bp_rep_corregir_largo(const uint8_t *buf, size_t len, size_t datos, size_t *n) {
+    if (datos > len || bp_rep_largo_bien(buf, len, datos, *n)) return;
+    size_t f = bp_rep_buscar(buf, datos, len, "end", 3);
+    while (f < len && !bp_rep_es(buf, len, f, "endstream", 9) && !bp_rep_es(buf, len, f, "endobj", 6)) {
+        f = bp_rep_buscar(buf, f + 1, len, "end", 3);
+    }
+    if (f == len || buf[f + 3] == 'o') return;
+    if (f > datos && buf[f - 1] == '\n') f--;
+    if (f > datos && buf[f - 1] == '\r') f--;
+    *n = f - datos;
 }
 
 /* Dónde acaban los datos que empiezan en datos: según la /Length del diccionario [dic, fin_dic) si detrás hay un

@@ -520,6 +520,8 @@ static bp_val *cargar_objeto(bp_doc *doc, bp_arena *arena, int obj_num, bool num
 /* kripta_cifrado.inc */
 static void bp_cifra_largo(const struct bp_cifra *c, size_t data_off, size_t *len);
 static void bp_cifra_cadenas(const struct bp_cifra *c, bp_val *v, int num, int gen);
+/* kripta_reparar.inc */
+static void bp_rep_corregir_largo(const uint8_t *buf, size_t len, size_t datos, size_t *n);
 
 static bp_val *parse_dict_and_stream(bp_doc *doc, bp_arena *arena, const uint8_t *buf,
                                      size_t len, size_t *pos, int depth, int cur_obj_num) {
@@ -642,6 +644,7 @@ static bp_val *parse_dict_and_stream(bp_doc *doc, bp_arena *arena, const uint8_t
             }
 
             if (have_len) {
+                bp_rep_corregir_largo(buf, len, eol, &slen);
                 if (data_off + slen > doc->data_len) {
                     slen = (data_off < doc->data_len) ? (doc->data_len - data_off) : 0;
                 }

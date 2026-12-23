@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* Prueba de los ficheros con la tabla de referencias rota (Kripta Studios): kripta_reparar.inc la rehace buscando los
- * objetos. Cada caso es una página de un solo color, y el verde es siempre el bueno. Sale con 0 si todo va bien. */
+ * objetos, y también corrige la /Length que no lleva al final del flujo. Cada caso es una página de un solo color, y el
+ * verde es siempre el bueno. Sale con 0 si todo va bien. */
 #include <time.h>
 
 #include "prueba.h"
@@ -60,6 +61,23 @@ int main(void) {
     contenido(&t, VERDE);
     poner(&t, "%s", TRAILER FINAL);
     sale_verde("manda la última definición", &t);
+
+    t = (texto){0};
+    poner(&t, "%s4 0 obj\n<< /Length 9 >>\nstream\n%s\nendstream\nendobj\n%s", CABECERA ARBOL, VERDE, TRAILER FINAL);
+    sale_verde("/Length corta", &t);
+
+    /* Con la tabla bien, tres /Length: corta, larga y la de un flujo sin endstream, que se deja. */
+    static const char *const largos[3][3] = {{"0", VERDE, "endstream"}, {"99999", VERDE, "endstream"}, {"23", VERDE, ""}};
+    for (int i = 0; i < 3; i++) {
+        pdf p = {0};
+        pdf_arbol(&p, 1, 3, 1);
+        pdf_objeto(&p, "%s", PAGINA);
+        pdf_objeto(&p, "<< /Length %s >>\nstream\n%s\n%s", largos[i][0], largos[i][1], largos[i][2]);
+        pdf_contenido(&p, ROJO);
+        pdf_acabar(&p);
+        sale_verde("/Length con la tabla bien", &p.t);
+        free(p.pos);
+    }
 
     texto dentro = {0}; /* un PDF adjunto sin comprimir, detrás de los objetos que repite */
     poner(&dentro, "%s", CABECERA ARBOL);
