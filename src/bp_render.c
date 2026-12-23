@@ -104,7 +104,7 @@ static void bp_func_cache_destroy(bp_func_cache *fc) {
 
 typedef struct bp_res_cache_slot {
     const bp_val *dict;
-    char key[64];
+    char key[KF_NOMBRE_MAX + 1];
     bp_val *val;
 } bp_res_cache_slot;
 
@@ -134,19 +134,23 @@ static bp_val *bp_res_lookup(bp_res_cache *rc, bp_doc *doc, bp_arena *arena,
     }
     if (!sub || sub->type != BP_VAL_DICT) return NULL;
 
+    char corto[KF_NOMBRE_MAX + 1]; /* con qué se guarda: un nombre que no cabe, con su huella */
+    const char *clave = name;
+    if (strlen(name) > KF_NOMBRE_MAX) {
+        bp_kf_nombre(corto, name);
+        clave = corto;
+    }
     uint32_t h2 = 2166136261u;
-    for (const char *p = name; *p; p++) h2 = (h2 ^ (uint8_t)*p) * 16777619u;
+    for (const char *p = clave; *p; p++) h2 = (h2 ^ (uint8_t)*p) * 16777619u;
     h2 ^= (uint32_t)((uintptr_t)sub >> 4);
     bp_res_cache_slot *s2 = &rc->slots[h2 & (BP_RES_CACHE_SLOTS - 1)];
-    if (s2->dict == sub && strcmp(s2->key, name) == 0) {
+    if (s2->dict == sub && strcmp(s2->key, clave) == 0) {
         return s2->val;
     }
     bp_val *res = bp_dict_get_resolved(doc, arena, sub, name);
-    if (strlen(name) < sizeof(s2->key)) {
-        s2->dict = sub;
-        strcpy(s2->key, name);
-        s2->val = res;
-    }
+    s2->dict = sub;
+    strcpy(s2->key, clave);
+    s2->val = res;
     return res;
 }
 
@@ -7679,17 +7683,20 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                     fl >= sizeof(gs->font_name) ||
                     memcmp(gs->font_name, fn, fl) != 0 ||
                     gs->font_name[fl] != '\0') {
-                    const char *fname = gs->font_name;
+                    char *largo = NULL;
                     if (fl <= KF_NOMBRE_MAX) {
                         memcpy(gs->font_name, fn, fl);
                         gs->font_name[fl] = '\0';
                     } else {
-                        fname = bp_arena_strdup(ctx->arena, (const char *)fn, fl);
-                        if (!fname) break;
-                        bp_kf_nombre(gs->font_name, fname);
+                        if (!(largo = (char *)malloc(fl + 1))) break;
+                        memcpy(largo, fn, fl);
+                        largo[fl] = '\0';
+                        bp_kf_nombre(gs->font_name, largo);
                     }
                     gs->font_res_dict = ctx->resources;
-                    bp_val *fdict = bp_res_lookup(&ctx->rc, ctx->doc, ctx->arena, ctx->resources, "Font", fname);
+                    bp_val *fdict = bp_res_lookup(&ctx->rc, ctx->doc, ctx->arena, ctx->resources, "Font",
+                                                  largo ? largo : gs->font_name);
+                    free(largo);
                     bp_t3_tf(ctx->doc, ctx->arena, gs, fdict, ctx->resources, ctx->depth);
                 }
             }
