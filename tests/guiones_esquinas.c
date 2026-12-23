@@ -22,6 +22,10 @@
 #define ANGULO "10 25 m 55 25 l 55 80 l S "
 #define DOBLA_F "10 20 50 10 re 50 20 10 60 re f"
 #define BISEL(x, y) x " 20 m 55 20 l 60 25 l 60 " y " l 50 " y " l 50 30 l " x " 30 l f "
+/* el primer guion dobla en (80, 30) y el segundo, recto, lo cruza en (45, 30) */
+#define CRUZA "[100 75 60 500] 0 d 10 30 m 80 30 l 80 90 l 45 90 l 45 5 l S"
+#define CRUZA_F "10 25 75 10 re 75 25 10 35 re 40 20 10 60 re f"
+#define FONDO "q .8 .9 .3 rg 0 0 100 100 re f Q "
 #define K "0.5522847498"
 #define REDONDO(x, y) "q 5 0 0 5 " x " " y " cm 1 0 m 1 " K " " K " 1 0 1 c -" K " 1 -1 " K " -1 0 c " \
     "-1 -" K " -" K " -1 0 -1 c " K " -1 1 -" K " 1 0 c f Q "
@@ -68,6 +72,9 @@ static const par pares[] = {
     {"inglete que cabe en el límite", AGUDO_F("76.49242 30 l "), "8 w " UNO AGUDO, 200, 1},
     {"inglete que no cabe", AGUDO_F("60.97014 26.11943 l 60.97014 33.88057 l "), "8 w 2 M " UNO AGUDO, 200, 1},
     {"dobla, con alfa", "/A gs " DOBLA_F, "/A gs 10 w " UNO ANGULO, 200, 1},
+    {"guion recto que cruza a otro que dobla, con alfa", "/A gs " CRUZA_F, "/A gs 10 w " CRUZA, 200, 1},
+    {"lo mismo, con otro modo de fusión", FONDO "q .5 1 .5 rg /M gs " CRUZA_F " Q",
+     FONDO "q .5 1 .5 RG /M gs 10 w " CRUZA " Q", 200, 1},
     {"dobla tres esquinas y no cierra", "15 10 55 10 re 60 10 10 60 re 10 60 60 10 re 10 15 10 55 re f",
      "10 w " UNO "15 15 50 50 re S", 200, 0},
     {"dos guiones, uno dobla", "10 20 15 10 re 35 20 25 10 re 50 20 10 30 re 50 60 10 15 re f",
@@ -80,7 +87,7 @@ static const par pares[] = {
 };
 
 int main(void) {
-    pares_correr("guiones_esquinas", "/ExtGState << /A << /CA .6 /ca .6 >> >>", NULL, 0, pares,
+    pares_correr("guiones_esquinas", "/ExtGState << /A << /CA .6 /ca .6 >> /M << /BM /Multiply >> >>", NULL, 0, pares,
                  sizeof(pares) / sizeof(pares[0]));
     char *a = pares_largo("q 0 g Q ", AD_I RD_A), *b = pares_largo("q 0 g Q ",
         "q" G "65 15 -50 50 re S " V(RD, AD, AI, RI) "Q ");
