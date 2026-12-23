@@ -4384,8 +4384,8 @@ typedef struct bp_rect_batch {
     } *deg;
     int degenerados, deg_cap;
     bp_mat ctm;
-    int8_t *sentidos;  /* sentido de recorrido de cada caja en el espacio de usuario: 1 antihorario, -1 horario */
-    int sent_cap;
+    int8_t *recorridos; /* de cada caja, en el espacio de usuario: bp_recorrido */
+    int rec_cap;
     double exacta[4];  /* la primera caja, sin redondear, en el espacio de usuario: x y w h */
     bool mixto;        /* hay cajas de los dos sentidos: con la regla no nula, su unión no es el relleno */
 } bp_rect_batch;
@@ -4432,15 +4432,15 @@ static inline bool bp_cuatro_de_ejes(const double *x, const double *y) {
 /* punto: si no es NULL, el subcamino que sustituye tiene sus cuatro puntos en esas coordenadas del espacio de usuario
  * (bp_sub_degenerado). Pinta como relleno o recorte (área nula), pero no como trazo: con alguno en el lote, el trazo
  * va a K0, con las coordenadas exactas y no las redondeadas de la caja. */
-static void bp_rect_batch_push(bp_rect_batch *rb, float x0, float y0, float x1, float y1, int sentido,
+static void bp_rect_batch_push(bp_rect_batch *rb, float x0, float y0, float x1, float y1, int recorrido,
                                const double *punto) {
     if (isnan(x0) || isnan(y0) || isnan(x1) || isnan(y1)) return; /* no cubre nada (bp_rect_batch_add_box_cov) */
-    if (rb->len == rb->sent_cap) {
-        int ncap = rb->sent_cap ? rb->sent_cap * 2 : 64;
-        int8_t *ns = (int8_t *)realloc(rb->sentidos, (size_t)ncap);
+    if (rb->len == rb->rec_cap) {
+        int ncap = rb->rec_cap ? rb->rec_cap * 2 : 64;
+        int8_t *ns = (int8_t *)realloc(rb->recorridos, (size_t)ncap);
         if (!ns) return;
-        rb->sentidos = ns;
-        rb->sent_cap = ncap;
+        rb->recorridos = ns;
+        rb->rec_cap = ncap;
     }
     if (rb->surf_h > 0 && (y1 < -64.0f || y0 > (float)rb->surf_h + 64.0f)) {
         return;
@@ -4469,8 +4469,8 @@ static void bp_rect_batch_push(bp_rect_batch *rb, float x0, float y0, float x1, 
         }
         rb->cap = ncap;
     }
-    rb->mixto = rb->len > 0 && (rb->mixto || sentido != rb->sentidos[0]);
-    rb->sentidos[rb->len] = (int8_t)sentido;
+    rb->mixto = rb->len > 0 && (rb->mixto || (recorrido < 0) != (rb->recorridos[0] < 0));
+    rb->recorridos[rb->len] = (int8_t)recorrido;
     if (rb->use_f32) {
         rb->rects[rb->len++] = (bp_dev_rect){x0, y0, x1, y1};
     } else {
@@ -4498,18 +4498,44 @@ static inline void bp_rect_batch_get(const bp_rect_batch *rb, int i,
     }
 }
 
-/* Sentido de recorrido de cuatro vértices en el espacio de usuario (fórmula del área): 1 antihorario, -1 horario. */
-static inline int bp_sentido_cuadrilatero(const double *x, const double *y) {
-    double a = 0.0;
-    for (int i = 0; i < 4; i++) a += x[i] * y[(i + 1) & 3] - x[(i + 1) & 3] * y[i];
-    return a < 0.0 ? -1 : 1;
+/* Cómo se recorre una caja de ejes en el espacio de usuario: el signo es el sentido, positivo el antihorario; el valor
+ * absoluto, 1 más la esquina en la que empieza (bit 0: en la x mayor; bit 1: en la y mayor). La esquina solo cuenta con
+ * guiones (gs), que arrancan en ella; si no, es la de x menor desde la que se sale en horizontal. */
+static inline int bp_recorrido(const bp_gstate *gs, bool horario, bool x_mayor, bool y_mayor) {
+    if (gs->dash_len <= 0) return horario ? -3 : 1;
+    const int e = 1 + (x_mayor ? 1 : 0) + (y_mayor ? 2 : 0);
+    return horario ? -e : e;
 }
 
-/* La caja [x0, x1] x [y0, y1] (x0 <= x1, y0 <= y1) como subtrayecto cerrado, en ese sentido; la antihoraria es la
- * de `x0 y0 w h re`. */
-static void bp_path_caja(bp_path *path, double x0, double y0, double x1, double y1, int sentido) {
-    if (sentido < 0) bp_path_rect(path, x0, y1, x1 - x0, y0 - y1);
+/* El de `x y w h re` (ISO 32000-1, 8.5.2.1): de (x, y) a (x + w, y). */
+static inline int bp_recorrido_re(const bp_gstate *gs, double w, double h) {
+    return bp_recorrido(gs, w * h < 0.0, w < 0.0, h < 0.0);
+}
+
+/* El doble del área con signo de cuatro vértices: positiva en sentido antihorario. */
+static inline double bp_area_cuadrilatero(const double *x, const double *y) {
+    double a = 0.0;
+    for (int i = 0; i < 4; i++) a += x[i] * y[(i + 1) & 3] - x[(i + 1) & 3] * y[i];
+    return a;
+}
+
+/* El de cuatro vértices. */
+static inline int bp_recorrido_cuadrilatero(const bp_gstate *gs, const double *x, const double *y) {
+    return bp_recorrido(gs, bp_area_cuadrilatero(x, y) < 0.0, x[0] > x[2], y[0] > y[2]);
+}
+
+/* La caja [x0, x1] x [y0, y1] (x0 <= x1, y0 <= y1) como subtrayecto cerrado, con ese recorrido. */
+static void bp_path_caja(bp_path *path, double x0, double y0, double x1, double y1, int recorrido) {
+    const int antes = path->pt_len, e = abs(recorrido) - 1;
+    if (recorrido < 0) bp_path_rect(path, x0, y1, x1 - x0, y0 - y1);
     else bp_path_rect(path, x0, y0, x1 - x0, y1 - y0);
+    if (recorrido == 1 || recorrido == -3 || path->pt_len == antes) return;
+    const double x[4] = {x0, x1, x1, x0}, y[4] = {y0, y0, y1, y1};
+    bp_pt *p = path->pts + antes;
+    int k = e ^ (e >> 1); /* las esquinas, en sentido antihorario desde (x0, y0) */
+    for (int i = 0; i < 4; i++, k = (k + (recorrido < 0 ? 3 : 1)) & 3) p[i] = (bp_pt){x[k], y[k]};
+    path->cur_x = p[0].x;
+    path->cur_y = p[0].y;
 }
 
 /* ¿Puede ir al lote una caja con esta matriz? Lo vacío la admite y la toma. */
@@ -4531,7 +4557,8 @@ static inline void bp_rect_batch_exacta(bp_rect_batch *rb, double x, double y, d
 }
 
 /* Pasa el lote al trayecto en el espacio de usuario y lo vacía. */
-static inline __attribute__((always_inline)) void bp_rect_batch_al_trayecto(bp_rect_batch *rb, bp_path *path, bool con_sentido) {
+static inline __attribute__((always_inline)) void bp_rect_batch_al_trayecto(bp_rect_batch *rb, bp_path *path,
+                                                                            bool con_recorrido) {
     if (rb->len <= 0) return;
     bp_mat inv;
     if (bp_mat_invert(rb->ctm, &inv)) {
@@ -4546,8 +4573,8 @@ static inline __attribute__((always_inline)) void bp_rect_batch_al_trayecto(bp_r
             double ux0, uy0, ux1, uy1;
             bp_mat_apply(inv, (double)rx0, (double)ry0, &ux0, &uy0);
             bp_mat_apply(inv, (double)rx1, (double)ry1, &ux1, &uy1);
-            if (con_sentido) {
-                bp_path_caja(path, fmin(ux0, ux1), fmin(uy0, uy1), fmax(ux0, ux1), fmax(uy0, uy1), rb->sentidos[i]);
+            if (con_recorrido) {
+                bp_path_caja(path, fmin(ux0, ux1), fmin(uy0, uy1), fmax(ux0, ux1), fmax(uy0, uy1), rb->recorridos[i]);
             } else {
                 bp_path_rect(path, ux0, uy0, ux1 - ux0, uy1 - uy0);
             }
@@ -4557,7 +4584,7 @@ static inline __attribute__((always_inline)) void bp_rect_batch_al_trayecto(bp_r
     rb->degenerados = 0;
 }
 
-/* Las cajas del lote son del dispositivo; su sentido va aparte. Al pasarlas al trayecto, cada una vuelve con el suyo
+/* Las cajas del lote son del dispositivo; su recorrido va aparte. Al pasarlas al trayecto, cada una vuelve con el suyo
  * en el espacio de usuario: con el de la caja del dispositivo, en una página con el eje y invertido saldrían al revés
  * y, con la regla del número de vueltas, anularían a los subtrayectos que se les superponen (ISO 32000-1,
  * 8.5.3.3.2). */
@@ -4579,7 +4606,7 @@ static void bp_rect_batch_antes_op(bp_rect_batch *rb, bp_path *path, uint32_t op
         double x = r[0] + r[2], y = r[1] + r[3];
         bp_mat inv;
         if (isfinite(r[0]) && isfinite(r[1]) && isfinite(x) && isfinite(y) && bp_mat_invert(rb->ctm, &inv)) {
-            bp_path_caja(path, fmin(x, r[0]), fmin(y, r[1]), fmax(x, r[0]), fmax(y, r[1]), rb->sentidos[0]);
+            bp_path_caja(path, fmin(x, r[0]), fmin(y, r[1]), fmax(x, r[0]), fmax(y, r[1]), rb->recorridos[0]);
             rb->len = rb->degenerados = 0;
             return;
         }
@@ -4593,12 +4620,12 @@ static void bp_rect_batch_antes_op(bp_rect_batch *rb, bp_path *path, uint32_t op
     bp_rect_batch_flush_to_path(rb, path);
 }
 
-/* Antes de trazar. Sin recorte pendiente el sentido no cuenta, pero sí dónde empieza cada caja (el discontinuo): las
- * cajas vuelven como siempre las ha dado el lote, desde la esquina de arriba a la izquierda del dispositivo. Con
- * recorte pendiente, como bp_rect_batch_flush_to_path. */
-static void bp_rect_batch_flush_trazo(bp_rect_batch *rb, bp_path *path, bool recorte) {
+/* Antes de trazar. El recorrido solo cuenta con un recorte pendiente (el sentido) o con guiones, que empiezan en la
+ * primera esquina y siguen el orden de los vértices (ISO 32000-1, 8.4.3.6); si no, las cajas vuelven desde la esquina de
+ * arriba a la izquierda del dispositivo. */
+static void bp_rect_batch_flush_trazo(bp_rect_batch *rb, bp_path *path, bool con_recorrido) {
     if (rb->len <= 0) return;
-    if (recorte) bp_rect_batch_flush_to_path(rb, path);
+    if (con_recorrido) bp_rect_batch_flush_to_path(rb, path);
     else bp_rect_batch_al_trayecto(rb, path, false);
 }
 
@@ -5427,7 +5454,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                     if (path.pt_len == 0 && bp_rect_batch_admite(&rbatch, &gs->ctm)) {
                         bp_rect_batch_exacta(&rbatch, x, y, w, h);
                         bp_rect_batch_push(&rbatch, (float)dx0, (float)dy0, (float)dx1, (float)dy1,
-                                           w * h < 0.0 ? -1 : 1, w == 0.0 && h == 0.0 ? (const double[2]){x, y} : NULL);
+                                           bp_recorrido_re(gs, w, h), w == 0.0 && h == 0.0 ? (const double[2]){x, y} : NULL);
                         break;
                     }
                 }
@@ -5440,6 +5467,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
 #if defined(KRIPTA_A2)
             /* A2: vértices colineales de un rectángulo de ejes fuera; queda el de 4 vértices de K0. */
             if (stag_n > 4 && !stag_closed && path.pt_len == 0 &&
+                (gs->dash_len <= 0 || !a2_empieza_en_lado(stag_x, stag_y, stag_n)) &&
                 fabs(gs->ctm.b) < 1e-12 && fabs(gs->ctm.c) < 1e-12 &&
                 a2_rect_colineal(stag_x, stag_y, stag_n, stag_x, stag_y)) {
                 stag_n = 4;
@@ -5459,7 +5487,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                     is_rect = true;
                 }
                 if (is_rect) {
-                    int sentido = bp_sentido_cuadrilatero(stag_x, stag_y);
+                    int recorrido = bp_recorrido_cuadrilatero(gs, stag_x, stag_y);
                     double ux0 = stag_x[0] < stag_x[2] ? stag_x[0] : stag_x[2];
                     double ux1 = stag_x[0] > stag_x[2] ? stag_x[0] : stag_x[2];
                     double uy0 = stag_y[0] < stag_y[2] ? stag_y[0] : stag_y[2];
@@ -5481,12 +5509,12 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                     if (bp_rect_batch_admite(&rbatch, &gs->ctm)) {
                         bp_rect_batch_exacta(&rbatch, ux0, uy0, ux1 - ux0, uy1 - uy0);
                         bp_rect_batch_push(&rbatch, (float)dx0, (float)dy0, (float)dx1, (float)dy1,
-                                           sentido,
+                                           recorrido,
                                            bp_cuatro_iguales(stag_x, stag_y) ? (const double[2]){ux0, uy0} : NULL);
                         break;
                     }
                     bp_rect_batch_flush_to_path(&rbatch, &path);
-                    bp_path_caja(&path, ux0, uy0, ux1, uy1, sentido);
+                    bp_path_caja(&path, ux0, uy0, ux1, uy1, recorrido);
                     break;
                 }
             }
@@ -5588,7 +5616,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                 rbatch.degenerados = 0;
                 break;
             }
-            bp_rect_batch_flush_trazo(&rbatch, &path, pending_clip != 0);
+            bp_rect_batch_flush_trazo(&rbatch, &path, pending_clip != 0 || gs->dash_len > 0);
             bp_path_asentar(&path);
             BP_FLUSH_STAG();
             if (bp_puntos_pendiente(&puntos)) { /* el criterio de cierre, antes de que V4G o GU1 tomen el trazo */
@@ -5919,7 +5947,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
     bp_func_cache_destroy(&fc);
     free(rbatch.rects);
     free(rbatch.rects16);
-    free(rbatch.sentidos);
+    free(rbatch.recorridos);
     free(rbatch.deg);
     bp_path_free(&path);
     bp_tok_buf_free(&tb);
@@ -6446,7 +6474,7 @@ static inline void bp_pbin_l(bp_pbin_ctx *ctx, double x, double y) {
 /* Subtrayecto cerrado que es la caja de ejes [ux0, ux1] x [uy0, uy1]: al lote de rectángulos. admitida: ya se ha
  * comprobado que el lote la admite. */
 static inline void bp_pbin_caja(bp_pbin_ctx *ctx, const bp_gstate *gs, double ux0, double uy0, double ux1, double uy1,
-                                int sentido, bool degenerada, bool admitida) {
+                                int recorrido, bool degenerada, bool admitida) {
     double dx0 = gs->ctm.a * ux0 + gs->ctm.e;
     double dx1 = gs->ctm.a * ux1 + gs->ctm.e;
     double dy0 = gs->ctm.d * uy0 + gs->ctm.f;
@@ -6461,12 +6489,12 @@ static inline void bp_pbin_caja(bp_pbin_ctx *ctx, const bp_gstate *gs, double ux
     }
     if (admitida || bp_rect_batch_admite(&ctx->rbatch, &gs->ctm)) {
         bp_rect_batch_exacta(&ctx->rbatch, ux0, uy0, ux1 - ux0, uy1 - uy0);
-        bp_rect_batch_push(&ctx->rbatch, (float)dx0, (float)dy0, (float)dx1, (float)dy1, sentido,
+        bp_rect_batch_push(&ctx->rbatch, (float)dx0, (float)dy0, (float)dx1, (float)dy1, recorrido,
                            degenerada ? (const double[2]){ux0, uy0} : NULL);
         return;
     }
     bp_rect_batch_flush_to_path(&ctx->rbatch, &ctx->path);
-    bp_path_caja(&ctx->path, ux0, uy0, ux1, uy1, sentido);
+    bp_path_caja(&ctx->path, ux0, uy0, ux1, uy1, recorrido);
 }
 
 static void bp_pbin_h(bp_pbin_ctx *ctx, const bp_gstate *gs) {
@@ -6474,12 +6502,13 @@ static void bp_pbin_h(bp_pbin_ctx *ctx, const bp_gstate *gs) {
     if (!ctx->stag_closed && ctx->path.pt_len == 0 && fabs(gs->ctm.b) < 1e-12 && fabs(gs->ctm.c) < 1e-12) {
 #if defined(KRIPTA_A2)
         /* A2: vértices colineales de un rectángulo de ejes fuera; queda el de 4 vértices de K0. */
-        if (ctx->stag_n > 4 && a2_rect_colineal(x, y, ctx->stag_n, x, y)) ctx->stag_n = 4;
+        if (ctx->stag_n > 4 && (gs->dash_len <= 0 || !a2_empieza_en_lado(x, y, ctx->stag_n)) &&
+            a2_rect_colineal(x, y, ctx->stag_n, x, y)) ctx->stag_n = 4;
 #endif
         if (ctx->stag_n == 4 && bp_cuatro_de_ejes(x, y)) {
             ctx->stag_n = 0;
             bp_pbin_caja(ctx, gs, x[0] < x[2] ? x[0] : x[2], y[0] < y[2] ? y[0] : y[2], x[0] > x[2] ? x[0] : x[2],
-                         y[0] > y[2] ? y[0] : y[2], bp_sentido_cuadrilatero(x, y), bp_cuatro_iguales(x, y), false);
+                         y[0] > y[2] ? y[0] : y[2], bp_recorrido_cuadrilatero(gs, x, y), bp_cuatro_iguales(x, y), false);
             return;
         }
     }
@@ -6562,7 +6591,7 @@ static void bp_pbin_f(bp_pbin_ctx *ctx, bp_gstate *gs) {
 /* `S`, fuera del lote de rectángulos: traza lo construido y aplica el recorte pendiente. */
 static void bp_pbin_trazar(bp_pbin_ctx *ctx) {
     bp_gstate *gs = &ctx->gs_stack[ctx->gs_top];
-    bp_rect_batch_flush_trazo(&ctx->rbatch, &ctx->path, ctx->pending_clip != 0);
+    bp_rect_batch_flush_trazo(&ctx->rbatch, &ctx->path, ctx->pending_clip != 0 || gs->dash_len > 0);
     bp_pbin_flush_stag(ctx);
     if (gs->stroke_alpha > 1e-7f) {
         bp_trazo_color(ctx->doc, ctx->arena, &ctx->rc, &ctx->fc, ctx->resources, gs,
@@ -6631,7 +6660,7 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
                 if (ctx->path.pt_len == 0 && bp_rect_batch_admite(&ctx->rbatch, &gs->ctm)) {
                     bp_rect_batch_exacta(&ctx->rbatch, x, y, w, h);
                     bp_rect_batch_push(&ctx->rbatch, (float)dx0, (float)dy0, (float)dx1, (float)dy1,
-                                       w * h < 0.0 ? -1 : 1, w == 0.0 && h == 0.0 ? (const double[2]){x, y} : NULL);
+                                       bp_recorrido_re(gs, w, h), w == 0.0 && h == 0.0 ? (const double[2]){x, y} : NULL);
                     return;
                 }
             }
@@ -6997,7 +7026,7 @@ static bool bp_pbin_fundir_caja(bp_pbin_slot *s) {
     m->kind = BP_PBIN_CAJA;
     m->arg_off = (uint32_t)s->nums_len;
     m->n_args = (uint8_t)(nl + 1);
-    m->str_len = (uint16_t)((bp_sentido_cuadrilatero(x, y) < 0 ? BP_CAJA_HORARIA : 0u) |
+    m->str_len = (uint16_t)((bp_area_cuadrilatero(x, y) < 0.0 ? BP_CAJA_HORARIA : 0u) |
                             (bp_cuatro_iguales(x, y) ? BP_CAJA_DEGENERADA : 0u));
     s->nums_len += 4;
     s->cmds_len = im + 1;
@@ -7586,11 +7615,12 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
         if (cmd->kind == BP_PBIN_CAJA) {
             const bp_gstate *gs = &ctx->gs_stack[ctx->gs_top];
             const double *v = nums + cmd->arg_off;
-            if (ctx->path.pt_len == 0 && ctx->stag_n == 0 && fabs(gs->ctm.b) < 1e-12 && fabs(gs->ctm.c) < 1e-12 &&
-                bp_rect_batch_admite(&ctx->rbatch, &gs->ctm)) {
-                bp_pbin_caja(ctx, gs, v[0], v[1], v[2], v[3], (cmd->str_len & BP_CAJA_HORARIA) ? -1 : 1,
+            if (gs->dash_len <= 0 && ctx->path.pt_len == 0 && ctx->stag_n == 0 && fabs(gs->ctm.b) < 1e-12 &&
+                fabs(gs->ctm.c) < 1e-12 && bp_rect_batch_admite(&ctx->rbatch, &gs->ctm)) {
+                bp_pbin_caja(ctx, gs, v[0], v[1], v[2], v[3],
+                             bp_recorrido(gs, (cmd->str_len & BP_CAJA_HORARIA) != 0, false, false),
                              (cmd->str_len & BP_CAJA_DEGENERADA) != 0, true);
-            } else { /* no va al lote: sus vértices, como están escritos (el discontinuo empieza en el primero) */
+            } else { /* sus vértices, como están escritos (el discontinuo empieza en el primero) */
                 v -= 2 * cmd->n_args;
                 bp_pbin_m(ctx, gs, v[0], v[1]);
                 for (int k = 1; k < cmd->n_args; k++) bp_pbin_l(ctx, v[2 * k], v[2 * k + 1]);
@@ -7718,7 +7748,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                     if (ctx->path.pt_len == 0 && bp_rect_batch_admite(&ctx->rbatch, &gs->ctm)) {
                         bp_rect_batch_exacta(&ctx->rbatch, x, y, w, h);
                         bp_rect_batch_push(&ctx->rbatch, (float)dx0, (float)dy0, (float)dx1, (float)dy1,
-                                           w * h < 0.0 ? -1 : 1, w == 0.0 && h == 0.0 ? (const double[2]){x, y} : NULL);
+                                           bp_recorrido_re(gs, w, h), w == 0.0 && h == 0.0 ? (const double[2]){x, y} : NULL);
                         break;
                     }
                 }
@@ -7991,7 +8021,7 @@ static inline __attribute__((always_inline)) void bp_pbin_soltar(bp_pbin_ctx *ct
     bp_func_cache_destroy(&ctx->fc);
     free(ctx->rbatch.rects);
     free(ctx->rbatch.rects16);
-    free(ctx->rbatch.sentidos);
+    free(ctx->rbatch.recorridos);
     free(ctx->rbatch.deg);
     bp_path_free(&ctx->path);
     bp_tok_buf_free(&ctx->tb);

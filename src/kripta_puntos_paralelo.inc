@@ -363,7 +363,8 @@ static void bp_pbin_trazar_puntos(bp_pbin_ctx *ctx, const bp_pbin_cmd *cmd, cons
     const bool sueltos = (cmd->n_args & BP_PBIN_PUNTOS_SUELTOS) != 0;
     for (uint32_t k = 0; k < cmd->str_off; k++) {
         if (k == 0 || sueltos) {
-            bp_rect_batch_flush_trazo(&ctx->rbatch, &ctx->path, ctx->pending_clip != 0);
+            const bool guiones = ctx->gs_stack[ctx->gs_top].dash_len > 0;
+            bp_rect_batch_flush_trazo(&ctx->rbatch, &ctx->path, ctx->pending_clip != 0 || guiones);
             bp_pbin_flush_stag(ctx);
         }
         ctx->puntos.propia = false;

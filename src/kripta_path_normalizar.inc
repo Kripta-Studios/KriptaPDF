@@ -84,6 +84,13 @@ static inline bool a2_entre(double a, double b, double c) {
     return (a < b && b < c) || (c < b && b < a);
 }
 
+/* ¿El primer vértice de un polígono cerrado está en mitad de un lado de ejes? a2_rect_colineal lo quitaría, y los
+ * guiones empiezan en él. */
+static inline bool a2_empieza_en_lado(const double *x, const double *y, int n) {
+    return (fabs(x[n - 1] - x[0]) < 1e-9 && fabs(x[1] - x[0]) < 1e-9 && a2_entre(y[n - 1], y[0], y[1])) ||
+           (fabs(y[n - 1] - y[0]) < 1e-9 && fabs(y[1] - y[0]) < 1e-9 && a2_entre(x[n - 1], x[0], x[1]));
+}
+
 /* Quita los vértices colineales de un polígono cerrado de 5 a 16 vértices. Solo escribe (y devuelve cierto) si
  * quedan 4 que forman un rectángulo de ejes con la prueba de K0 (`h` con 4 vértices escalonados). */
 static bool a2_rect_colineal(const double *xs, const double *ys, int n, double *ox, double *oy) {
