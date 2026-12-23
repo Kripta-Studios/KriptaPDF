@@ -3268,6 +3268,18 @@ static void raster_aa_segment(bp_surface *surf, const uint8_t *clip_mask,
         !(bmaxy > (double)band_y0) || !(bminy < (double)band_y1)) { /* también NaN */
         return;
     }
+
+    double len = sqrt(len2);
+    double inv_len = 1.0 / len;
+    double ux = dx * inv_len;
+    double uy = dy * inv_len;
+
+    /* El tramo corto de un contorno: las mismas cuentas, de cuatro en cuatro píxeles. */
+    if (line_cap == 0 && !hard_butt && !fino && !cov_buf && !surf->premul && bm == BP_BM_NORMAL &&
+        BP_TRAMO4(surf, clip_mask, p0, p1, ux, uy, len, half_w, band_y0, band_y1, r, g, b, eff_a)) {
+        return;
+    }
+
     /* Coordenadas infinitas o enormes (una cm hostil): recortar antes de convertir a int, que fuera de rango es UB.
      * bx0..by1 salen iguales que recortando después. */
     if (bminx < 0.0) bminx = 0.0;
@@ -3287,10 +3299,6 @@ static void raster_aa_segment(bp_surface *surf, const uint8_t *clip_mask,
     if (by1 > band_y1) by1 = band_y1;
     if (bx0 >= bx1 || by0 >= by1) return;
 
-    double len = sqrt(len2);
-    double inv_len = 1.0 / len;
-    double ux = dx * inv_len;
-    double uy = dy * inv_len;
     double nx = -uy;
     double ny = ux;
 
@@ -3360,12 +3368,6 @@ static void raster_aa_segment(bp_surface *surf, const uint8_t *clip_mask,
                 }
             }
         }
-        return;
-    }
-
-    /* El tramo corto de un contorno: las mismas cuentas, de cuatro en cuatro píxeles. */
-    if (line_cap == 0 && !fino && !cov_buf && !surf->premul && bm == BP_BM_NORMAL &&
-        BP_TRAMO4(surf, clip_mask, p0, p1, ux, uy, len, half_w, band_y0, band_y1, r, g, b, eff_a)) {
         return;
     }
 
