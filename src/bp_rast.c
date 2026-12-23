@@ -3161,6 +3161,27 @@ static inline __attribute__((always_inline)) bool oblicua_columnas(double xt, do
     return rx0 < rx1;
 }
 
+/* Deja x tal cual, pero el compilador no sabe qué vale: no puede reasociar ni vectorizar las sumas. */
+#if defined(__aarch64__)
+#define BP_V4G_OPACO(x) __asm__ __volatile__("" : "+w"(x))
+#else
+#define BP_V4G_OPACO(x) __asm__ __volatile__("" : "+x"(x))
+#endif
+
+/* Avanza xt y xn las filas dadas sin pintar, con una suma por fila, como si se hubieran pintado. Un centro que cae justo
+ * en el borde de un trazo entra o no según el redondeo de esas sumas: todas las franjas las cuentan desde la misma fila. */
+static inline void oblicua_saltar(double *xt, double *xn, double dxt, double dxn, int filas) {
+    double t = *xt, n = *xn;
+    for (; filas > 0; filas--) {
+        t += dxt;
+        n += dxn;
+        BP_V4G_OPACO(t);
+        BP_V4G_OPACO(n);
+    }
+    *xt = t;
+    *xn = n;
+}
+
 static void raster_aa_segment(bp_surface *surf, const uint8_t *clip_mask,
                               float *cov_buf, int cov_x0, int cov_y0, int cov_w,
                               bp_pt p0, bp_pt p1, double half_w, bool fino, int line_cap,
@@ -3251,6 +3272,8 @@ static void raster_aa_segment(bp_surface *surf, const uint8_t *clip_mask,
      * bx0..by1 salen iguales que recortando después. */
     if (bminx < 0.0) bminx = 0.0;
     if (bmaxx > (double)surf->w) bmaxx = (double)surf->w;
+    if (bminy < 0.0) bminy = 0.0;
+    const int primera = bp_ent(floor(bminy)); /* la primera fila del trazo, sin la banda */
     if (bminy < (double)band_y0) bminy = (double)band_y0;
     if (bmaxy > (double)band_y1) bmaxy = (double)band_y1;
 
@@ -3276,7 +3299,7 @@ static void raster_aa_segment(bp_surface *surf, const uint8_t *clip_mask,
         double max_cx = (double)(bx1 - 1) + 0.5;
         double inv_ux = (fabs(ux) > 1e-12) ? (1.0 / ux) : 0.0;
         double inv_nx = (fabs(nx) > 1e-12) ? (1.0 / nx) : 0.0;
-        double yoff0 = ((double)by0 + 0.5) - p0.y;
+        double yoff0 = ((double)primera + 0.5) - p0.y;
 
         if (inv_ux != 0.0 && inv_nx != 0.0) {
             double xt = (ux > 0.0 ? (-yoff0 * uy) : (len - yoff0 * uy)) * inv_ux + p0.x;
@@ -3287,6 +3310,7 @@ static void raster_aa_segment(bp_surface *surf, const uint8_t *clip_mask,
             double dxn = -ny * inv_nx;
             double xn_w = fabs(2.0 * half_w * inv_nx);
 
+            oblicua_saltar(&xt, &xn, dxt, dxn, by0 - primera);
             for (int py = by0; py < by1; py++) {
                 int rx0, rx1;
                 bool hay = oblicua_columnas(xt, xn, xt_w, xn_w, min_cx, max_cx, bx0, bx1, &rx0, &rx1);

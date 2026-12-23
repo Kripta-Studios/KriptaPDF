@@ -12,8 +12,8 @@
  *     caen en la franja;
  *   - recta oblicua con inv_ux != 0 e inv_nx != 0: K0 inicia xt/xn en la primera fila by0 (con la
  *     banda 0..h) y suma dxt/dxn una vez por fila. Cada franja parte del mismo by0, con las mismas
- *     expresiones, y repite esas sumas sin pintar hasta su primera fila (BP_V4G_OPACO impide que
- *     -ffast-math las reasocie o vectorice); desde ahí ejecuta el cuerpo de K0 sin cambios.
+ *     expresiones, y repite esas sumas sin pintar hasta su primera fila (oblicua_saltar); desde ahí
+ *     ejecuta el cuerpo de K0 sin cambios.
  * Las rectas no van ya por ninguna de las dos, sino por área exacta (kripta_trazo_recta_area.inc), con cada fila calculada
  * aparte, y las paralelas que se tocan, juntas (kripta_trazo_trama.inc); sin suavizar quedan las de coordenadas enormes.
  * Cualquier otra rama (suavizada, punto, cap 1/2, oblicua casi alineada) no se acepta: el llamador
@@ -23,13 +23,6 @@
  * stroke_span_solid con los mismos operandos que en K0. */
 #ifndef BP_V4G_INC
 #define BP_V4G_INC
-
-/* Deja x tal cual, pero el compilador no sabe qué vale: no puede reasociar ni vectorizar las sumas. */
-#if defined(__aarch64__)
-#define BP_V4G_OPACO(x) __asm__ __volatile__("" : "+w"(x))
-#else
-#define BP_V4G_OPACO(x) __asm__ __volatile__("" : "+x"(x))
-#endif
 
 #define BP_V4G_MIN_LOTE 32   /* por debajo, en serie (la ruta de K0) */
 #define BP_V4G_MIN_FILAS 32  /* filas mínimas por franja */
@@ -147,11 +140,9 @@ static void bp_v4g_segmento(bp_surface *surf, const bp_v4_trazo *t, int Y0, int 
     int y_pinta = Y0 > by0 ? Y0 : by0;
     if (y_pinta > by1) y_pinta = by1;
     int y_fin = Y1 < by1 ? Y1 : by1;
-    for (; py < y_pinta; py++) { /* las sumas de K0, una por fila, sin pintar */
-        xt += dxt;
-        xn += dxn;
-        BP_V4G_OPACO(xt);
-        BP_V4G_OPACO(xn);
+    if (py < y_pinta) { /* las sumas de K0, una por fila, sin pintar */
+        oblicua_saltar(&xt, &xn, dxt, dxn, y_pinta - py);
+        py = y_pinta;
     }
     for (; py < y_fin; py++) { /* cuerpo de K0 */
         const double xt_y = xt, xn_y = xn;

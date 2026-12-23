@@ -154,8 +154,55 @@ static void guiones_area(void) {
     pdf_liberar(&p);
 }
 
+/* Cajas giradas con lados de más de 2 px y sin remates: muchos centros de píxel caen justo en el borde de un guion o de un
+ * lado, y entran o no según el redondeo. Todas en un trazo, que con varios hilos se reparte por franjas de filas, o cada
+ * una en el suyo, que no se reparte: el dibujo es el mismo con cualquier número de hilos. */
+static void cajas_giradas(void) {
+    enum { LADO_CAJAS = 600, BYTES = LADO_CAJAS * LADO_CAJAS * 4 };
+    static const char *const giros[] = {"[4 3] 1 d 1.5 w .9 .3 -.3 .9 40 -10 cm", "[2 3] 0 d 1 w .8 .6 -.6 .8 90 -40 cm",
+                                        "1 w 1 1 -1 1 100 0 cm .5 0 0 .5 0 0 cm"};
+    enum { GIROS = sizeof(giros) / sizeof(giros[0]) };
+    static const int hilos[] = {1, 2, 3, 5, 8, 13};
+    pdf p = {0};
+    pdf_arbol(&p, 2 * GIROS, 3, 2);
+    for (int i = 0; i < 2 * GIROS; i++) {
+        texto c = {0};
+        poner(&c, "%s\n", giros[i / 2]);
+        for (int k = 0; k < 24 * 24; k++) {
+            const int x = 8 * (k / 24), y = 8 * (k % 24);
+            poner(&c, "%d %d m %d %d l %d %d l %d %d l h%s\n", x, y + 7, x, y, x + 7, y, x + 7, y + 7, i & 1 ? " S" : "");
+        }
+        if (!(i & 1)) poner(&c, "S");
+        pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents %d 0 R /Resources << >> >>", 4 + 2 * i);
+        pdf_contenido(&p, c.b);
+        free(c.b);
+    }
+    pdf_acabar(&p);
+    bp_doc *d = pdf_abrir(&p);
+    uint8_t *a = (uint8_t *)malloc(BYTES), *b = (uint8_t *)malloc(BYTES);
+    if (!a || !b) exit(2);
+    for (int i = 0; i < 2 * GIROS; i++) {
+        for (size_t k = i & 1 ? 0 : 1; k < sizeof(hilos) / sizeof(hilos[0]); k++) {
+            if (!(i & 1) && k == 1) dibujar(d, i, LADO_CAJAS, LADO_CAJAS, 1, a);
+            dibujar(d, i, LADO_CAJAS, LADO_CAJAS, hilos[k], b);
+            int distintos = 0, pintados = 0;
+            for (int j = 0; j < BYTES; j += 4) {
+                distintos += memcmp(a + j, b + j, 4) != 0;
+                pintados += a[j] == 0;
+            }
+            COMPROBAR(pintados > 10000 && !distintos, "cajas giradas, giro %d, %s, %d hilos: %d pintados, %d distintos", i / 2,
+                      i & 1 ? "una a una" : "juntas", hilos[k], pintados, distintos);
+        }
+    }
+    free(a);
+    free(b);
+    bp_close(d);
+    pdf_liberar(&p);
+}
+
 int main(void) {
     guiones_area();
+    cajas_giradas();
     guiones_por_franjas();
     pdf doc = pdf_de_prueba();
     bp_doc *d = pdf_abrir(&doc);
