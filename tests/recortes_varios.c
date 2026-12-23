@@ -216,7 +216,34 @@ static void probar_ramal(void) {
     }
 }
 
+/* En la columna 8 quedan 0,27 de blanco, 0,44 de rojo y 0,29 de verde. Las cajas de un recorte fraccionario
+ * no deben perder precisión al pasar por el lote de rectángulos. Se usan ambas orientaciones de re y de m l l l h. */
+static void probar_cajas(void) {
+    enum { N = 64 };
+    uint8_t a[N * N * 4];
+    for (int i = 0; i < 8; i++) {
+        texto t = {0};
+        poner(&t, "2 2 60 60 re W n\n");
+        for (int k = 0; k < 2; k++) {
+            const char *x = k ? "8.71" : "8.27", *w = k ? "47.29" : "47.73";
+            switch (i / 2) {
+            case 0: poner(&t, "%s 4 %s 56 re ", x, w); break;
+            case 1: poner(&t, "56 4 -%s 56 re ", w); break;
+            case 2: poner(&t, "%s 4 m 56 4 l 56 60 l %s 60 l h ", x, x); break;
+            default: poner(&t, "%s 60 m 56 60 l 56 4 l %s 4 l h ", x, x); break;
+            }
+            poner(&t, "%s n %d %d 0 rg 0 0 64 64 re f\n", i % 2 ? "W*" : "W", 1 - k, k);
+        }
+        dibujar_64(t.b, a);
+        free(t.b);
+        comprobar_punto(a, N, i, 8, 24, (const uint8_t[3]){181, 143, 69}, 1);
+        comprobar_punto(a, N, i, 9, 24, (const uint8_t[3]){0, 255, 0}, 0);
+        comprobar_punto(a, N, i, 56, 24, (const uint8_t[3]){255, 255, 255}, 0);
+    }
+}
+
 int main(void) {
+    probar_cajas();
     probar_ramal();
     probar_entrante();
     probar_vueltas();

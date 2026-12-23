@@ -4565,6 +4565,29 @@ static void bp_rect_batch_flush_to_path(bp_rect_batch *rb, bp_path *path) {
     bp_rect_batch_al_trayecto(rb, path, true);
 }
 
+/* Si W o W* intersecta una caja con el recorte fraccionario de C1, aún se conservan las coordenadas de usuario.
+ * El lote las redondea a dieciseisavos de píxel, lo que desplazaría el borde de la intersección. Se respeta
+ * el sentido original también con anchura o altura negativa en re. */
+static void bp_rect_batch_antes_op(bp_rect_batch *rb, bp_path *path, uint32_t op, const bp_gstate *gs) {
+#if defined(KRIPTA_C1)
+    if (rb->len == 1 && (op == BP_OP1('W') || op == BP_OP2('W', '*')) && bp_c1_tls &&
+        gs->clip_owned && bp_c1_abierto(bp_c1_tls->lote, gs, gs->clip_mask)) {
+        const double *r = rb->exacta;
+        double x = r[0] + r[2], y = r[1] + r[3];
+        bp_mat inv;
+        if (isfinite(r[0]) && isfinite(r[1]) && isfinite(x) && isfinite(y) && bp_mat_invert(rb->ctm, &inv)) {
+            bp_path_caja(path, fmin(x, r[0]), fmin(y, r[1]), fmax(x, r[0]), fmax(y, r[1]), rb->sentidos[0]);
+            rb->len = rb->degenerados = 0;
+            return;
+        }
+    }
+#else
+    (void)op;
+    (void)gs;
+#endif
+    bp_rect_batch_flush_to_path(rb, path);
+}
+
 /* Antes de trazar. Sin recorte pendiente el sentido no cuenta, pero sí dónde empieza cada caja (el discontinuo): las
  * cajas vuelven como siempre las ha dado el lote, desde la esquina de arriba a la izquierda del dispositivo. Con
  * recorte pendiente, como bp_rect_batch_flush_to_path. */
@@ -5842,7 +5865,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
             if (op_code == BP_OP2('f', '*') && !bp_puntos_pendiente(&puntos) && pending_clip == 0) {
                 bp_piezas_empezar(&puntos, gs, false, stag_n, stag_closed, stag_x, stag_y, &rbatch, &path, surf);
             }
-            if (rbatch.len > 0) bp_rect_batch_flush_to_path(&rbatch, &path);
+            if (rbatch.len > 0) bp_rect_batch_antes_op(&rbatch, &path, op_code, gs);
             BP_FLUSH_STAG();
             mascara = bp_exec_cold_op(doc, arena, &rc, &fc, resources, base_ctm, surf,
                                          num_threads, depth, gs_stack, &gs_top,
@@ -6764,7 +6787,7 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
         return;
     default:
         if (op_code == BP_OP2('f', '*')) bp_pbin_empezar(ctx, gs, false);
-        if (ctx->rbatch.len > 0) bp_rect_batch_flush_to_path(&ctx->rbatch, &ctx->path);
+        if (ctx->rbatch.len > 0) bp_rect_batch_antes_op(&ctx->rbatch, &ctx->path, op_code, gs);
         bp_pbin_flush_stag(ctx);
         bp_exec_cold_op(ctx->doc, ctx->arena, &ctx->rc, &ctx->fc, ctx->resources,
                         ctx->base_ctm, ctx->surf, ctx->num_threads, ctx->depth,
@@ -7905,7 +7928,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
             break;
         default: {
             if (cmd->op_code == BP_OP2('f', '*')) bp_pbin_empezar(ctx, gs, false);
-            if (ctx->rbatch.len > 0) bp_rect_batch_flush_to_path(&ctx->rbatch, &ctx->path);
+            if (ctx->rbatch.len > 0) bp_rect_batch_antes_op(&ctx->rbatch, &ctx->path, cmd->op_code, gs);
             bp_pbin_flush_stag(ctx);
             bp_op_val cops[20];
             int cn = 0;
