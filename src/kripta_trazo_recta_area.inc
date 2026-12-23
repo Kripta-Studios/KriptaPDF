@@ -35,9 +35,9 @@ static inline void recta_area_borde(bp_surface *surf, const uint8_t *clip_mask, 
     }
 }
 
-/* ¿Va por área la recta de p0 a p1? Si no, por raster_aa_segment. */
-static bool recta_area_vale(bp_pt p0, bp_pt p1, double half_w, int line_cap) {
-    if (line_cap != 0 || !(half_w >= 1.0 && half_w < RECTA_AREA_MAX)) return false;
+/* ¿Va por área la recta de p0 a p1, desde ese medio grosor? Si no, por raster_aa_segment. */
+static bool recta_area_vale(bp_pt p0, bp_pt p1, double half_w, int line_cap, double minimo) {
+    if (line_cap != 0 || !(half_w >= minimo && half_w < RECTA_AREA_MAX)) return false;
     if (!(fabs(p0.x) < RECTA_AREA_MAX && fabs(p0.y) < RECTA_AREA_MAX && fabs(p1.x) < RECTA_AREA_MAX &&
           fabs(p1.y) < RECTA_AREA_MAX)) return false;
     const double x = p1.x - p0.x, y = p1.y - p0.y;
@@ -51,68 +51,107 @@ static void recta_area_filas(const bp_surface *surf, bp_pt p0, bp_pt p1, double 
     *y1 = bp_ent(ceil(bp_clampd(fmax(p0.y, p1.y) + ny, 0.0, (double)surf->h)));
 }
 
+typedef struct recta_lado {
+    double x, y0, y1, dx, signo, por_x; /* de y0 a y1, con x en y0; signo 1 en los izquierdos */
+} recta_lado;
+
+typedef struct recta_area {
+    recta_lado lado[4];
+    int lados;
+    double miny, maxy;
+    int y0, y1; /* las filas a las que llega */
+} recta_area;
+
+static void recta_area_medir(const bp_surface *surf, bp_pt p0, bp_pt p1, double half_w, recta_area *a) {
+    const double dx = p1.x - p0.x, dy = p1.y - p0.y, k = half_w / sqrt(dx * dx + dy * dy), nx = -dy * k, ny = dx * k;
+    const bp_pt v[4] = {{p0.x + nx, p0.y + ny}, {p1.x + nx, p1.y + ny}, {p1.x - nx, p1.y - ny}, {p0.x - nx, p0.y - ny}};
+    a->lados = 0;
+    a->miny = a->maxy = v[0].y;
+    for (int i = 0; i < 4; i++) {
+        const bp_pt p = v[i], q = v[(i + 1) & 3];
+        a->miny = fmin(a->miny, p.y);
+        a->maxy = fmax(a->maxy, p.y);
+        if (p.y == q.y) continue;
+        const bool baja = q.y > p.y; /* con este orden de vértices, los que bajan son los izquierdos */
+        recta_lado *l = &a->lado[a->lados++];
+        l->x = baja ? p.x : q.x;
+        l->y0 = baja ? p.y : q.y;
+        l->y1 = baja ? q.y : p.y;
+        l->dx = (q.x - p.x) / (q.y - p.y);
+        l->signo = baja ? 1.0 : -1.0;
+        l->por_x = l->signo / fmax(fabs(l->dx), 1e-9);
+    }
+    recta_area_filas(surf, p0, p1, half_w, &a->y0, &a->y1);
+}
+
+/* Lo de una fila: de c0 a s0, los lados izquierdos; de s0 a s1, solo falta lo de encima y debajo (queda `alto`); de s1 a c1,
+ * los derechos. Si unos y otros comparten columnas, todos son los `izq` primeros de q y van de c0 a c1. */
+typedef struct recta_fila {
+    recta_tramo q[4]; /* los izquierdos, desde el principio; los derechos, desde el final */
+    int izq, der;
+    int c0, s0, s1, c1;
+    double alto;
+} recta_fila;
+
+static inline bool recta_area_fila(const recta_area *a, double w, int py, recta_fila *f) {
+    const double arriba = (double)py, abajo = arriba + 1.0;
+    int izq = 0, der = 4;
+    double izq0 = w, izq1 = 0.0, der0 = w, der1 = 0.0; /* de dónde a dónde van los de cada mano */
+    for (int i = 0; i < a->lados; i++) {
+        const recta_lado *l = &a->lado[i];
+        const double ya = fmax(arriba, l->y0), yb = fmin(abajo, l->y1);
+        if (!(yb > ya)) continue;
+        const double x0 = l->x + (ya - l->y0) * l->dx, x1 = l->x + (yb - l->y0) * l->dx;
+        const recta_tramo t = {fmin(x0, x1), fmax(x0, x1), l->signo * (yb - ya), l->por_x};
+        if (t.d > 0.0) {
+            izq0 = fmin(izq0, t.xa);
+            izq1 = fmax(izq1, t.xb);
+            f->q[izq++] = t;
+        } else {
+            der0 = fmin(der0, t.xa);
+            der1 = fmax(der1, t.xb);
+            f->q[--der] = t;
+        }
+    }
+    if (izq == 0 || der1 <= 0.0 || izq0 >= w) return false;
+    f->c0 = bp_ent(floor(fmax(izq0, 0.0)));
+    f->c1 = bp_ent(ceil(fmin(der1, w)));
+    f->s0 = bp_ent(ceil(fmin(izq1, w)));
+    f->s1 = bp_ent(floor(fmax(der0, 0.0)));
+    if (f->s0 >= f->s1) {
+        for (int i = der; i < 4; i++) f->q[izq + i - der] = f->q[i];
+        izq += 4 - der;
+        der = 4;
+        f->s0 = f->s1 = f->c1;
+    }
+    f->izq = izq;
+    f->der = der;
+    f->alto = fmin(abajo, a->maxy) - fmax(arriba, a->miny);
+    return true;
+}
+
+/* Las columnas [s0, s1) de una fila con la misma opacidad a. */
+static inline void recta_area_tramo(bp_surface *surf, const uint8_t *clip_mask, int py, int s0, int s1, float r, float g, float b,
+                                    float a, bp_blend_mode bm, bool opaca) {
+    if (opaca && a < 0.9999f) trazo_tramo_opaco(surf, py, s0, s1, r, g, b, a);
+    else BP_X86_FN(stroke_span_solid)(surf, clip_mask, NULL, 0, 0, 0, py, s0, s1, r, g, b, a, bm);
+}
+
 /* Las filas [Y0, Y1) de la recta, que cumple recta_area_vale. opaca: el fondo de esas filas tiene alfa 1 y bm es Normal. */
 static void recta_area_pintar(bp_surface *surf, const uint8_t *clip_mask, bp_pt p0, bp_pt p1, double half_w, int Y0, int Y1,
                               float r, float g, float b, float eff_a, bp_blend_mode bm, bool opaca) {
-    const double dx = p1.x - p0.x, dy = p1.y - p0.y, k = half_w / sqrt(dx * dx + dy * dy), nx = -dy * k, ny = dx * k;
-    const bp_pt v[4] = {{p0.x + nx, p0.y + ny}, {p1.x + nx, p1.y + ny}, {p1.x - nx, p1.y - ny}, {p0.x - nx, p0.y - ny}};
-    struct { double x, y0, y1, dx, signo, por_x; } lado[4];
-    int lados = 0;
-    double miny = v[0].y, maxy = v[0].y;
-    for (int i = 0; i < 4; i++) {
-        const bp_pt p = v[i], q = v[(i + 1) & 3];
-        miny = fmin(miny, p.y);
-        maxy = fmax(maxy, p.y);
-        if (p.y == q.y) continue;
-        const bool baja = q.y > p.y; /* con este orden de vértices, los que bajan son los izquierdos */
-        lado[lados].x = baja ? p.x : q.x;
-        lado[lados].y0 = baja ? p.y : q.y;
-        lado[lados].y1 = baja ? q.y : p.y;
-        lado[lados].dx = (q.x - p.x) / (q.y - p.y);
-        lado[lados].signo = baja ? 1.0 : -1.0;
-        lado[lados].por_x = lado[lados].signo / fmax(fabs(lado[lados].dx), 1e-9);
-        lados++;
-    }
-    int y0, y1;
-    recta_area_filas(surf, p0, p1, half_w, &y0, &y1);
-    if (y0 < Y0) y0 = Y0;
-    if (y1 > Y1) y1 = Y1;
-    const double w = (double)surf->w;
+    recta_area a;
+    recta_area_medir(surf, p0, p1, half_w, &a);
+    const int y0 = a.y0 > Y0 ? a.y0 : Y0, y1 = a.y1 < Y1 ? a.y1 : Y1;
     for (int py = y0; py < y1; py++) {
-        const double arriba = (double)py, abajo = arriba + 1.0;
-        recta_tramo q[4]; /* los izquierdos, desde el principio; los derechos, desde el final */
-        int izq = 0, der = 4;
-        double izq0 = w, izq1 = 0.0, der0 = w, der1 = 0.0; /* de dónde a dónde van los de cada mano */
-        for (int i = 0; i < lados; i++) {
-            const double ya = fmax(arriba, lado[i].y0), yb = fmin(abajo, lado[i].y1);
-            if (!(yb > ya)) continue;
-            const double x0 = lado[i].x + (ya - lado[i].y0) * lado[i].dx, x1 = lado[i].x + (yb - lado[i].y0) * lado[i].dx;
-            const recta_tramo t = {fmin(x0, x1), fmax(x0, x1), lado[i].signo * (yb - ya), lado[i].por_x};
-            if (t.d > 0.0) {
-                izq0 = fmin(izq0, t.xa);
-                izq1 = fmax(izq1, t.xb);
-                q[izq++] = t;
-            } else {
-                der0 = fmin(der0, t.xa);
-                der1 = fmax(der1, t.xb);
-                q[--der] = t;
-            }
+        recta_fila f;
+        if (!recta_area_fila(&a, (double)surf->w, py, &f)) continue;
+        recta_area_borde(surf, clip_mask, f.q, f.izq, 0.0, py, f.c0, f.s0, r, g, b, eff_a, bm);
+        if (f.s0 >= f.s1) continue;
+        if (f.alto > RECTA_AREA_NADA) {
+            recta_area_tramo(surf, clip_mask, py, f.s0, f.s1, r, g, b,
+                             f.alto >= 1.0 - RECTA_AREA_NADA ? eff_a : eff_a * (float)f.alto, bm, opaca);
         }
-        if (izq == 0 || der1 <= 0.0 || izq0 >= w) continue;
-        const int c0 = bp_ent(floor(fmax(izq0, 0.0))), c1 = bp_ent(ceil(fmin(der1, w)));
-        int s0 = bp_ent(ceil(fmin(izq1, w))), s1 = bp_ent(floor(fmax(der0, 0.0)));
-        if (s0 >= s1) { /* los de las dos manos comparten columnas */
-            for (int i = der; i < 4; i++) q[izq + i - der] = q[i];
-            recta_area_borde(surf, clip_mask, q, izq + 4 - der, 0.0, py, c0, c1, r, g, b, eff_a, bm);
-            continue;
-        }
-        const double alto = fmin(abajo, maxy) - fmax(arriba, miny); /* entre unos y otros solo falta lo de encima y debajo */
-        recta_area_borde(surf, clip_mask, q, izq, 0.0, py, c0, s0, r, g, b, eff_a, bm);
-        if (alto > RECTA_AREA_NADA) {
-            const float a = alto >= 1.0 - RECTA_AREA_NADA ? eff_a : eff_a * (float)alto;
-            if (opaca && a < 0.9999f) trazo_tramo_opaco(surf, py, s0, s1, r, g, b, a);
-            else BP_X86_FN(stroke_span_solid)(surf, clip_mask, NULL, 0, 0, 0, py, s0, s1, r, g, b, a, bm);
-        }
-        recta_area_borde(surf, clip_mask, q + der, 4 - der, alto, py, s1, c1, r, g, b, eff_a, bm);
+        recta_area_borde(surf, clip_mask, f.q + f.der, 4 - f.der, f.alto, py, f.s1, f.c1, r, g, b, eff_a, bm);
     }
 }

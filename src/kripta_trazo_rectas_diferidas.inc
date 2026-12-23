@@ -21,9 +21,9 @@ int bp_rast_bg1_geo(const bp_surface *surf, const bp_v4_trazo *t, int filas, bp_
     const int line_cap = t->line_cap;
     const int band_y0 = 0, band_y1 = surf->h; /* la banda de K0 */
 
-    if (t->area) {
-        g->tipo = 3;
-        recta_area_filas(surf, p0, p1, half_w, &g->by0, &g->by1);
+    if (t->area || t->fina) {
+        g->tipo = t->fina ? 1 : 3;
+        recta_area_filas(surf, p0, p1, half_w + (t->fina ? 1.0 : 0.0), &g->by0, &g->by1);
         return 0;
     }
 

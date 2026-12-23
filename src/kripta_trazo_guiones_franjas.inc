@@ -14,8 +14,8 @@
  *     banda 0..h) y suma dxt/dxn una vez por fila. Cada franja parte del mismo by0, con las mismas
  *     expresiones, y repite esas sumas sin pintar hasta su primera fila (BP_V4G_OPACO impide que
  *     -ffast-math las reasocie o vectorice); desde ahí ejecuta el cuerpo de K0 sin cambios.
- * Las rectas de trazo entero no van por ninguna de las dos, sino por área exacta (kripta_trazo_recta_area.inc), con cada
- * fila calculada aparte; sin suavizar quedan los guiones más finos que la resolución.
+ * Las rectas no van ya por ninguna de las dos, sino por área exacta (kripta_trazo_recta_area.inc), con cada fila calculada
+ * aparte, y las paralelas que se tocan, juntas (kripta_trazo_trama.inc); sin suavizar quedan las de coordenadas enormes.
  * Cualquier otra rama (suavizada, punto, cap 1/2, oblicua casi alineada) no se acepta: el llamador
  * vacía el lote y usa K0.
  * Por qué el píxel es el de K0. Las franjas reparten filas disjuntas; en cada franja los trazos se
@@ -57,6 +57,10 @@ static int bp_v4g_rama(bp_pt p0, bp_pt p1, double half_w, int line_cap) {
 
 /* El trazo t de K0 restringido a las filas [Y0, Y1). */
 static void bp_v4g_segmento(bp_surface *surf, const bp_v4_trazo *t, int Y0, int Y1) {
+    if (t->fina) { /* cada fila sale de los extremos: da lo mismo cómo se repartan */
+        raster_aa_segment(surf, NULL, NULL, 0, 0, 0, t->p0, t->p1, t->half_w, false, 0, Y0, Y1, t->r, t->g, t->b, t->a, t->bm);
+        return;
+    }
     if (t->area) {
         recta_area_pintar(surf, NULL, t->p0, t->p1, t->half_w, Y0, Y1, t->r, t->g, t->b, t->a, t->bm, false);
         return;
@@ -197,12 +201,14 @@ bool bp_rast_v4_preparar(const bp_path *path, bp_mat ctm, double line_width, int
     bp_pt p0, p1;
     bp_mat_apply(ctm, sp0.x, sp0.y, &p0.x, &p0.y);
     bp_mat_apply(ctm, sp1.x, sp1.y, &p1.x, &p1.y);
-    if (bp_v4g_rama(p0, p1, half_w, line_cap) == 0) return false;
+    /* Las de menos de un píxel se pintan de uno con menos alfa, y las de grosor 0, de uno: no tienen un borde que integrar. */
+    t->fina = line_width > 0.0 && lw_px >= 1.0 && half_w < 1.0 && !(surf->muestras > 1.0f) && recta_area_vale(p0, p1, half_w, line_cap, 0.5);
+    if (!t->fina && bp_v4g_rama(p0, p1, half_w, line_cap) == 0) return false;
     t->p0 = p0;
     t->p1 = p1;
     t->half_w = half_w;
     t->line_cap = line_cap;
-    t->area = tono >= 1.0 && recta_area_vale(p0, p1, half_w, line_cap);
+    t->area = !t->fina && recta_area_vale(p0, p1, half_w, line_cap, 1.0);
     t->r = r;
     t->g = g;
     t->b = b;
@@ -211,7 +217,12 @@ bool bp_rast_v4_preparar(const bp_path *path, bp_mat ctm, double line_width, int
     return true;
 }
 
+#include "kripta_trazo_trama.inc" /* las que se tocan */
+
+static const bp_v4_trazo *bp_v4g_leer(const void *p, int i) { return (const bp_v4_trazo *)p + i; }
+
 typedef struct bp_v4g_franja {
+    const bp_trama *tramas;
     bp_surface *surf;
     const bp_v4_trazo *t;
     int n;
@@ -220,7 +231,16 @@ typedef struct bp_v4g_franja {
 
 static void *bp_v4g_franja_tarea(void *arg) {
     const bp_v4g_franja *f = (const bp_v4g_franja *)arg;
-    for (int k = 0; k < f->n; k++) bp_v4g_segmento(f->surf, &f->t[k], f->y0, f->y1);
+    const bp_trama *tr = f->tramas;
+    for (int k = 0; k < f->n; k++) {
+        if (tr && tr->desde == k) {
+            bp_trama_pintar(tr, f->surf, f->y0, f->y1, false);
+            k = tr->hasta - 1;
+            tr = tr->sig;
+        } else {
+            bp_v4g_segmento(f->surf, &f->t[k], f->y0, f->y1);
+        }
+    }
     return NULL;
 }
 
@@ -230,7 +250,14 @@ void bp_rast_v4_pintar(bp_surface *surf, const bp_v4_trazo *t, int n, int num_th
     int nb = num_threads;
     if (nb > BP_V4G_MAX_FRANJAS) nb = BP_V4G_MAX_FRANJAS;
     if (nb > h / BP_V4G_MIN_FILAS) nb = h / BP_V4G_MIN_FILAS;
+    bp_trama *tramas = n > 1 ? bp_tramas_preparar(surf, t, n, bp_v4g_leer) : NULL;
     if (n < BP_V4G_MIN_LOTE || nb < 2) {
+        if (tramas) {
+            bp_v4g_franja una = {tramas, surf, t, n, 0, h};
+            bp_v4g_franja_tarea(&una);
+            bp_tramas_liberar(tramas);
+            return;
+        }
         /* En serie: exactamente las llamadas de K0, en su orden. */
         for (int k = 0; k < n; k++) {
             if (t[k].area) {
@@ -245,6 +272,7 @@ void bp_rast_v4_pintar(bp_surface *surf, const bp_v4_trazo *t, int n, int num_th
     }
     bp_v4g_franja fr[BP_V4G_MAX_FRANJAS];
     for (int i = 0; i < nb; i++) {
+        fr[i].tramas = tramas;
         fr[i].surf = surf;
         fr[i].t = t;
         fr[i].n = n;
@@ -252,6 +280,7 @@ void bp_rast_v4_pintar(bp_surface *surf, const bp_v4_trazo *t, int n, int num_th
         fr[i].y1 = (int)((int64_t)h * (i + 1) / nb);
     }
     bp_v4_lanzar(bp_v4g_franja_tarea, fr, sizeof(fr[0]), nb);
+    bp_tramas_liberar(tramas);
 }
 
 #endif /* BP_V4G_INC */

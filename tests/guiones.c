@@ -97,7 +97,65 @@ static void guiones_por_franjas(void) {
     pdf_liberar(&p);
 }
 
+/* El período de los guiones es 0,04 px. Los remates son planos. La parte de una recta que
+ * cabe en un píxel se puede calcular a mano en una junta horizontal y en la diagonal del píxel. */
+static void guiones_area(void) {
+    enum { W = 600 };
+    static const char *const paginas[] = {
+        /* Negro al 25 % de y = 0 a y = 100,25, al 75 % de ahí a y = 300. En [100,101)
+         * cubre 1/4 por 1/4 más 3/4 por 3/4 = 5/8. Entre 180 y 230 hay otra pasada al 50 %. */
+        "0 J 100.25 w [.01 .03] 0 d -50 50.125 m 650 50.125 l S "
+        "199.75 w [.03 .01] .02 d 650 200.125 m -50 200.125 l S "
+        "50 w [.02 .02] 0 d -50 205 m 650 205 l S",
+        /* Los dos bordes se encuentran en y = x. En un píxel partido por esa diagonal
+         * se ve el promedio de los dos grises. Se invierte el sentido de una de las líneas. */
+        "0 J 28.284271247462 w [.01 .03] 0 d -700 -680 m 1200 1220 l S "
+        "[.03 .01] 0 d 1200 1180 m -700 -720 l S",
+        /* Vertical, por debajo del primer cuarto de píxel. */
+        "0 J 100.25 w [.01 .03] 0 d 50.125 -50 m 50.125 650 l S "
+        "199.75 w [.03 .01] 0 d 200.125 650 m 200.125 -50 l S",
+        /* Remates que se tocan, pasadas de distinto color y cambios de opacidad del trazo. */
+        "0 J 40 w [.01 .03] 0 d 10 100 m 300 100 l S [.03 .01] 0 d 300 100 m 590 100 l S "
+        "[.02 .02] 0 d 1 0 0 RG -50 200 m 650 200 l S 0 0 1 RG -50 200 m 650 200 l S "
+        "0 G -50 300 m 650 300 l S /A gs -50 300 m 650 300 l S",
+    };
+    enum { N = sizeof(paginas) / sizeof(paginas[0]) };
+    pdf p = {0};
+    pdf_arbol(&p, N, 3, 2);
+    for (int i = 0; i < N; i++) {
+        pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] /Contents %d 0 R"
+                       " /Resources << /ExtGState << /A << /CA .5 >> >> >> >>", W, W, 4 + 2 * i);
+        pdf_contenido(&p, paginas[i]);
+    }
+    pdf_acabar(&p);
+    bp_doc *d = pdf_abrir(&p);
+    uint8_t *px = (uint8_t *)malloc(W * W * 4);
+    if (!px) exit(2);
+    static const uint8_t claro[] = {191, 191, 191}, oscuro[] = {64, 64, 64}, junta[] = {96, 96, 96};
+    dibujar_igual(d, 0, W, px);
+    for (int x = 0; x < W; x++) {
+        comprobar_punto(px, W, 0, x, 100, claro, 1);
+        comprobar_punto(px, W, 0, x, 101, junta, 1);
+        comprobar_punto(px, W, 0, x, 102, oscuro, 1);
+        comprobar_punto(px, W, 0, x, 206, (const uint8_t[]){32, 32, 32}, 1);
+    }
+    dibujar_igual(d, 1, W, px);
+    for (int x = 0; x < W; x++) comprobar_punto(px, W, 1, x, x + 1, (const uint8_t[]){128, 128, 128}, 1);
+    dibujar_igual(d, 2, W, px);
+    for (int y = 1; y <= W; y++) comprobar_punto(px, W, 2, 100, y, junta, 1);
+    dibujar_igual(d, 3, W, px);
+    comprobar_punto(px, W, 3, 299, 100, claro, 1);
+    comprobar_punto(px, W, 3, 300, 100, oscuro, 1);
+    comprobar_punto(px, W, 3, 5, 100, (const uint8_t[]){255, 255, 255}, 0);
+    comprobar_punto(px, W, 3, 300, 200, (const uint8_t[]){128, 64, 191}, 1);
+    comprobar_punto(px, W, 3, 300, 300, junta, 1);
+    free(px);
+    bp_close(d);
+    pdf_liberar(&p);
+}
+
 int main(void) {
+    guiones_area();
     guiones_por_franjas();
     pdf doc = pdf_de_prueba();
     bp_doc *d = pdf_abrir(&doc);

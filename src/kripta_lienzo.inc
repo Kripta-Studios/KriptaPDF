@@ -87,6 +87,8 @@ typedef struct bp_bg1_lienzo {
     bool convertido; /* rgba_out ya tiene la página */
     bp_bg1_item *it;
     int n, cap;
+    int trazos;        /* BP_BG1_TRAZO en it */
+    bp_trama *tramas;  /* al vaciar: los que se pintan juntos */
     int cubiertas;     /* lotes de it con rects.cubre (bp_ld_cubierta no busca si no hay) */
     size_t clip_bytes; /* máscaras (una por relleno, de w x h bytes) y tablas de patrón guardadas */
     bp_doc *doc;
@@ -194,6 +196,7 @@ static bool bp_bg1_meter_trazo(bp_bg1_lienzo *ld, const bp_gstate *gs, const bp_
     if (!it) return false;
     it->tipo = BP_BG1_TRAZO;
     it->u.trazo.t = t;
+    ld->trazos++;
     ld->n++;
     return true;
 }

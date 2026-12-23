@@ -339,8 +339,15 @@ static void bp_ld_pintar_grupo(const bp_bg1_item *it, bp_surface *ts, int Y0, in
 static void bp_ld_pintar(bp_bg1_lienzo *ld, bp_surface *ts, int Y0, int Y1, int filas, bp_ld_memoria *m, int nivel,
                          int k0) {
     const int w = ts->w;
+    const bp_trama *tr = ld->tramas;
     for (int k = k0; k < ld->n; k++) {
         bp_bg1_item *it = &ld->it[k];
+        while (tr && tr->hasta <= k) tr = tr->sig;
+        if (tr && tr->desde == k) {
+            bp_trama_pintar(tr, ts, Y0, Y1, it->u.trazo.g.opaca);
+            k = tr->hasta - 1;
+            continue;
+        }
         if (it->y1 <= Y0 || it->y0 >= Y1) continue;
         switch (it->tipo) {
         case BP_BG1_TRAZO:
@@ -466,6 +473,11 @@ static void *bp_bg1_tub_franjas(void *arg) {
     return NULL;
 }
 
+static const bp_v4_trazo *bp_ld_leer_trazo(const void *p, int i) {
+    const bp_bg1_item *it = (const bp_bg1_item *)p + i;
+    return it->tipo == BP_BG1_TRAZO ? &it->u.trazo.t : NULL;
+}
+
 static void bp_bg1_vaciar(bp_bg1_lienzo *ld, bool final) {
     bp_surface *surf = ld->surf;
     const int filas = KRIPTA_BG1_FILAS;
@@ -487,6 +499,8 @@ static void bp_bg1_vaciar(bp_bg1_lienzo *ld, bool final) {
     double *snaps = NULL;
     /* Geometría de cada trazo (en serie, es poco) y sus sumas por fila (en paralelo por trazos). */
     size_t nsnap = 0;
+    if (ld->trazos > 1) ld->tramas = bp_tramas_preparar(surf, ld->it, ld->n, bp_ld_leer_trazo);
+    const bp_trama *tr = ld->tramas;
     /* Un trazo normal sobre un píxel opaco conserva su alfa. Mientras sea así en todo el lienzo no hay
      * que comprobarlo en cada píxel. Al reabrir el lienzo ya no se sabe qué hay en la superficie. */
     bool opaca = ld->fondo && !surf->premul && ld->bg[3] == 1.0f;
@@ -496,10 +510,19 @@ static void bp_bg1_vaciar(bp_bg1_lienzo *ld, bool final) {
             opaca = false;
             continue;
         }
+        if (tr && tr->desde == k) { /* sus trazos son de modo Normal: opaca no cambia */
+            it->u.trazo.g.opaca = opaca;
+            it->y0 = tr->y0;
+            it->y1 = tr->y1;
+            for (k++; k < tr->hasta; k++) ld->it[k].y0 = ld->it[k].y1 = 0;
+            k--;
+            tr = tr->sig;
+            continue;
+        }
         int ns = bp_rast_bg1_geo(surf, &it->u.trazo.t, filas, &it->u.trazo.g);
         opaca = opaca && it->u.trazo.t.bm == BP_BM_NORMAL;
         it->u.trazo.g.opaca = opaca;
-        if (it->u.trazo.g.tipo >= 2) {
+        if (it->u.trazo.g.tipo >= 2 || it->u.trazo.t.fina) {
             it->y0 = it->u.trazo.g.by0;
             it->y1 = it->u.trazo.g.by1;
         } else if (it->u.trazo.g.tipo == 0) {
@@ -548,6 +571,9 @@ static void bp_bg1_vaciar(bp_bg1_lienzo *ld, bool final) {
     }
 
     free(snaps);
+    bp_tramas_liberar(ld->tramas);
+    ld->tramas = NULL;
+    ld->trazos = 0;
     for (int k = 0; k < ld->n; k++) bp_bg1_item_liberar(ld, &ld->it[k]);
     ld->n = 0;
     ld->cubiertas = 0;

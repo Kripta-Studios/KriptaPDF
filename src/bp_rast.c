@@ -4230,10 +4230,9 @@ static bool bp_extremo_visible(const bp_path *path, bp_mat ctm, double half_w, c
     return false;
 }
 
-/* bp_rast_stroke_path. de_tono: path es una parte de un discontinuo cuyos guiones no se distinguen, que lleva su tono. */
-static void trazo_pintar(const bp_path *path, bp_mat ctm,
+void bp_rast_stroke_path(const bp_path *path, bp_mat ctm,
                          double line_width, int line_cap, int line_join, double miter_limit,
-                         const double *dash_arr, int dash_len, double dash_phase, const bp_guiones_largo *largo, bool de_tono,
+                         const double *dash_arr, int dash_len, double dash_phase, const bp_guiones_largo *largo,
                          float r, float g, float b, float a, bp_blend_mode bm,
                          const uint8_t *clip_mask, bp_surface *surf, int num_threads) {
     if (!path || path->sub_len == 0 || !surf || !surf->rgba ||
@@ -4285,8 +4284,8 @@ static void trazo_pintar(const bp_path *path, bp_mat ctm,
                         sub.start = 0;
                         tramo.subs = &sub;
                         tramo.sub_len = 1;
-                        trazo_pintar(&tramo, ctm, line_width, 0, union_, miter_limit, NULL, 0, 0.0, NULL, true, r, g, b,
-                                     a * (float)k / (float)BP_GUION_TONOS, bm, clip_mask, surf, num_threads);
+                        bp_rast_stroke_path(&tramo, ctm, line_width, 0, union_, miter_limit, NULL, 0, 0.0, NULL, r, g, b,
+                                            a * (float)k / (float)BP_GUION_TONOS, bm, clip_mask, surf, num_threads);
                     }
                 }
             }
@@ -4344,7 +4343,7 @@ static void trazo_pintar(const bp_path *path, bp_mat ctm,
             if (line_cap == 1) stroke_punto(&pt, surf, clip_mask, p0, half_w, 0, surf->h, r, g, b, eff_a, bm);
             return;
         }
-        if (!de_tono && tono >= 1.0 && recta_area_vale(p0, p1, half_w, line_cap)) {
+        if (recta_area_vale(p0, p1, half_w, line_cap, 1.0)) {
             recta_area_pintar(surf, clip_mask, p0, p1, half_w, 0, surf->h, r, g, b, eff_a, bm, false);
             return;
         }
@@ -4354,7 +4353,7 @@ static void trazo_pintar(const bp_path *path, bp_mat ctm,
         return;
     }
 
-    if (!dash_segs && !de_tono && tono >= 1.0 && line_cap == 0 && half_w >= 1.0 && bp_trazo_oblicuo(path, ctm)) {
+    if (!dash_segs && line_cap == 0 && half_w >= 1.0 && bp_trazo_oblicuo(path, ctm)) {
         /* Con remate a tope, el trazo es el relleno de su contorno: los bordes llevan la cobertura de su área, como los de
          * cualquier relleno, y sus tramos y uniones se componen de una vez (ISO 32000-1, 8.5.3.2 y 11.7.4.4). */
         trazo_elipse_pintar(path, NULL, 0, ctm, line_width, line_cap, line_join, miter_limit,
@@ -4538,15 +4537,6 @@ static void trazo_pintar(const bp_path *path, bp_mat ctm,
     }
 
     free(dash_segs);
-}
-
-void bp_rast_stroke_path(const bp_path *path, bp_mat ctm,
-                         double line_width, int line_cap, int line_join, double miter_limit,
-                         const double *dash_arr, int dash_len, double dash_phase, const bp_guiones_largo *largo,
-                         float r, float g, float b, float a, bp_blend_mode bm,
-                         const uint8_t *clip_mask, bp_surface *surf, int num_threads) {
-    trazo_pintar(path, ctm, line_width, line_cap, line_join, miter_limit, dash_arr, dash_len, dash_phase, largo, false,
-                 r, g, b, a, bm, clip_mask, surf, num_threads);
 }
 
 #ifdef KRIPTA_A70

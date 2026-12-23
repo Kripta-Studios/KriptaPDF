@@ -27,9 +27,23 @@ typedef struct bp_v4_trazo {
     double half_w;
     int line_cap;
     bool area; /* por área exacta (recta_area_pintar); si no, sin suavizar */
+    bool fina; /* de 1 a 2 px: suelta, por raster_aa_segment */
     float r, g, b, a;
     bp_blend_mode bm;
 } bp_v4_trazo;
+
+/* Una serie seguida de rectas paralelas de la misma tinta que se tocan (kripta_trazo_trama.inc): los trazos [desde, hasta),
+ * que se pintan juntos y llegan a las filas [y0, y1). */
+typedef struct bp_trama {
+    int desde, hasta, y0, y1;
+    struct bp_trama *sig;
+    struct bp_trama_datos *datos;
+} bp_trama;
+/* El trazo i de una lista; NULL si no es un trazo. */
+typedef const bp_v4_trazo *(*bp_trama_leer)(const void *, int);
+bp_trama *bp_tramas_preparar(const bp_surface *s, const void *items, int n, bp_trama_leer leer);
+void bp_tramas_liberar(bp_trama *g);
+void bp_trama_pintar(const bp_trama *g, bp_surface *s, int y0, int y1, bool opaca);
 
 /* true si K0 dibujaría este trazo con una única llamada raster_aa_segment(surf, NULL, ...,
  * 0, surf->h, ...) por una rama cuya aritmética V4 reproduce por franjas (recta sin suavizar,
