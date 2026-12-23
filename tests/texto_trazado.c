@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* Prueba del texto trazado (Kripta Studios; ISO 32000-1, 9.3.6) en páginas de 1024 px, donde con varios hilos las cadenas
- * van a la lista de dibujo del lienzo diferido, que un recorte vacía y otra cadena larga vuelve a abrir. En cada par, el
- * segundo contenido pinta cada cadena dentro de un recorte a toda la página, que no pasa por la lista. Los dos, iguales
- * bit a bit, también con 1 y con 8 hilos. */
+/* Pruebas del texto trazado (Kripta Studios, ISO 32000-1, 9.3.6 y 9.4.4). En las páginas de 1024 px con varios hilos,
+ * las cadenas van a la lista de dibujo del lienzo diferido, que un recorte vacía y otra cadena larga vuelve a abrir.
+ * Se comparan con el mismo texto dentro de un recorte a toda la página, que no pasa por la lista. Las páginas de
+ * 256 px comparan dos formas de invertir el texto. En cada par, imágenes idénticas con 1 y con 8 hilos. */
 #include "pares.h"
 
 #define L30 "Quosque BOSCO & 8069 Sagres @$"
@@ -32,6 +32,13 @@ static const par pares[] = {
     {"relleno y trazo que recortan", "0.1 w q " LINEAS("6") FRANJAS "Q " BAJO("1"),
      "0.1 w " SUELTA(LINEAS("6") FRANJAS) SUELTA(BAJO("1")), 1024, 0},
     {"relleno tras un recorte de texto", "q " TEXTO_Y_RECORTE FRANJAS "Q ", SUELTA(TEXTO_Y_RECORTE FRANJAS), 1024, 0},
+    /* ISO 32000-1, 9.4.4: el signo de Tfs se puede trasladar a los dos ejes de Tm si se invierten también
+     * el espaciado y la subida, que no dependen de Tfs. El ajuste numérico de TJ sí depende de él. */
+    {"Tj con cuerpo negativo", "BT /F1 -20 Tf 2 Tr 80 75 Td (Faro) Tj ET",
+     "BT /F1 20 Tf 2 Tr -1 0 0 -1 80 75 Tm (Faro) Tj ET", 256, 0},
+    {"TJ con cuerpo negativo y recorte",
+     "BT /F1 -16 Tf 7 Tr 75 Tz 1 Tc 2 Tw 3 Ts 80 60 Td [(F ) 140 (aro)] TJ ET " FRANJAS,
+     "BT /F1 16 Tf 7 Tr 75 Tz -1 Tc -2 Tw -3 Ts -1 0 0 -1 80 60 Tm [(F ) 140 (aro)] TJ ET " FRANJAS, 256, 0},
 };
 
 int main(void) {
