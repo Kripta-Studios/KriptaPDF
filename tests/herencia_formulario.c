@@ -179,6 +179,75 @@ static void probar_tintas(void) {
 #undef MARCAS
 }
 
+/* Lo mismo con formularios que no son unos pocos rellenos y trazos: nueve objetos, texto, gs, B, formularios anidados, una
+ * imagen y un patrón de quien lo llama. Cada objeto se compone también por separado. */
+static void probar_tintas_muchas(void) {
+#define FONDO "0.8 0.6 0.5 rg 0 0 100 100 re f 0 g 0 0 10 10 re f "
+#define TINTE(modo, cuerpo) "q /" modo " gs " cuerpo " Q "
+#define FORMULARIO "/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << "
+#define ESTADOS "/ExtGState << /V << /LW 6 >> /A << /ca .5 /CA .75 >> /M << /BM /Multiply /ca .5 /CA .75 >>" \
+                " /X << /BM /Difference /ca .75 /CA .5 >> /K << /SMask << /S /Luminosity /G 9 0 R >> /ca .6 /CA .8 >> >> "
+#define LETRAS "/Font << /T << /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >> >> "
+#define NUEVE "1 0 0 rg 10 10 80 80 re f 0 .7 0 rg 15 15 70 70 re f 0 0 .6 rg 20 20 60 60 re f " \
+              ".2 g 25 25 50 50 re f .6 g 30 30 40 40 re f .4 g 35 35 30 30 re f .3 g 40 40 20 20 re f " \
+              ".9 g 45 45 10 10 re f 0 1 0 RG 8 w 40 20 m 40 80 l S"
+#define ESCRITO "1 0 0 rg 10 10 80 80 re f 0 0 1 rg BT /T 60 Tf 15 30 Td (HO) Tj ET"
+#define CON_GS "1 0 0 rg 10 10 80 80 re f /V gs 0 0 1 rg 0 1 0 RG 20 20 60 60 re f 40 20 m 40 80 l S"
+#define CON_B "1 0 0 rg 0 0 1 RG 10 w 20 20 40 40 re B 0 1 0 rg 40 40 40 40 re B*"
+#define FOTO "1 0 0 rg 10 10 80 80 re f q 50 0 0 50 25 25 cm /I Do Q"
+#define TRAMA "20 20 60 60 re f 0 0 1 rg 40 40 50 50 re f"
+    static const char recursos[] = "/XObject << /N 3 0 R /E 4 0 R /G 5 0 R /B 6 0 R /D 7 0 R /I 8 0 R /F 10 0 R /P 11 0 R >> "
+        "/Pattern << /Q 12 0 R >> " ESTADOS LETRAS;
+    static const par_objeto objetos[] = {
+        /*  3 N */ {FORMULARIO ">>", NUEVE},
+        /*  4 E */ {FORMULARIO LETRAS ">>", ESCRITO},
+        /*  5 G */ {FORMULARIO ESTADOS ">>", CON_GS},
+        /*  6 B */ {FORMULARIO ">>", CON_B},
+        /*  7 D */ {FORMULARIO "/XObject << /N 3 0 R /B 6 0 R >> >> /Matrix [.8 0 0 .8 10 10]",
+                    "q .5 0 0 .5 5 5 cm /N Do Q /B Do"},
+        /*  8 I */ {"/Type /XObject /Subtype /Image /Width 2 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8", "@~"},
+        /*  9 */ {"/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << >> /Group << /S /Transparency /CS /DeviceGray >>",
+                  ".5 g 0 0 100 100 re f"},
+        /* 10 F */ {FORMULARIO "/XObject << /I 8 0 R >> >>", FOTO},
+        /* 11 P */ {FORMULARIO ">>", TRAMA},
+        /* 12 Q */ {"/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 16 16] /XStep 16 /YStep 16"
+                    " /Resources << >>", "1 0 0 rg 0 0 16 16 re f 0 .5 0 rg 8 8 8 8 re f"},
+    };
+#define CASO(nombre, modo, dentro, letra) {nombre, FONDO TINTE(modo, dentro), FONDO TINTE(modo, "/" letra " Do"), 200, 1}
+    static const par pares[] = {
+        CASO("Nueve objetos, Normal", "A", NUEVE, "N"),
+        CASO("Nueve objetos, Multiply", "M", NUEVE, "N"),
+        CASO("Nueve objetos, máscara", "K", NUEVE, "N"),
+        CASO("Texto, Normal", "A", ESCRITO, "E"),
+        CASO("Texto, Difference", "X", ESCRITO, "E"),
+        CASO("gs, Normal", "A", CON_GS, "G"),
+        CASO("gs, Multiply", "M", CON_GS, "G"),
+        CASO("B, Difference", "X", CON_B, "B"),
+        CASO("Imagen, Normal", "A", FOTO, "F"),
+        CASO("Imagen, máscara", "K", FOTO, "F"),
+        CASO("Formularios anidados", "M", "q .8 0 0 .8 10 10 cm q .5 0 0 .5 5 5 cm " NUEVE " Q " CON_B " Q", "D"),
+        {"Patrón de quien lo llama", FONDO TINTE("A", "/Pattern cs /Q scn " TRAMA), FONDO TINTE("A", "/Pattern cs /Q scn /P Do"), 200, 1},
+        {"Patrón de quien lo llama, formulario girado", FONDO TINTE("M", "/Pattern cs /Q scn .8 .3 -.3 .8 20 0 cm " TRAMA),
+         FONDO TINTE("M", "/Pattern cs /Q scn .8 .3 -.3 .8 20 0 cm /P Do"), 200, 1},
+        {"Recorte de la /BBox", FONDO "0 0 60 60 re W n " TINTE("A", "1 0 0 1 -40 -40 cm " NUEVE),
+         FONDO TINTE("A", "1 0 0 1 -40 -40 cm /N Do"), 200, 1},
+    };
+    pares_correr("herencia_formulario, opacidad objeto a objeto", recursos, objetos, 10, pares,
+                 (int)(sizeof(pares) / sizeof(pares[0])));
+#undef CASO
+#undef TRAMA
+#undef FOTO
+#undef CON_B
+#undef CON_GS
+#undef ESCRITO
+#undef NUEVE
+#undef LETRAS
+#undef ESTADOS
+#undef FORMULARIO
+#undef TINTE
+#undef FONDO
+}
+
 /* Dos copias iguales, antes y después de más de 16 MiB de contenido de otras. Si la opacidad depende del
  * presupuesto de herencia, una de las copias cambia de color. El comentario alarga cada flujo sin añadir tinta. */
 static void probar_tintas_repetidas(void) {
@@ -290,6 +359,7 @@ int main(void) {
     pares_correr("herencia_formulario", recursos, objetos, (int)(sizeof(objetos) / sizeof(objetos[0])), pares, (int)(sizeof(pares) / sizeof(pares[0])));
     probar_tope();
     probar_tintas();
+    probar_tintas_muchas();
     probar_tintas_repetidas();
     probar_comprimidos();
     return fallos != 0;

@@ -5,7 +5,8 @@
  * bp_her_quien y bp_herencia se declaran delante de bp_render_form_xobject_ex.
  *
  * La opacidad, la fusión y la máscara suave se aplican al componer cada objeto de un formulario sencillo sin
- * /Group. La clave de cada textura distingue el ordinal de ese objeto. En los demás se compone el formulario entero.
+ * /Group. La clave de cada textura distingue el ordinal de ese objeto. Los que pasan de BP_HER_CAPAS objetos o no son
+ * sencillos (gs, texto, B, Do, imágenes, patrones) se pintan objeto a objeto (bp_form_por_objetos).
  *
  * Solo se hereda lo que el formulario usa sin haberlo puesto antes (bp_her_usa lee su contenido una vez por documento) y que
  * no vale lo mismo que al empezar una página. Si no queda nada, el formulario se dibuja y se guarda en la caché como

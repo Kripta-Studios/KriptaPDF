@@ -965,6 +965,8 @@ static float *bp_fj_mascara_alineada(bp_doc *doc, bp_arena *arena, bp_func_cache
                                      const uint8_t *clip_mask, bool is_alpha,
                                      const bp_surface *surf, int num_threads, int depth);
 static int bp_fj_solo_ops(bp_doc *doc, bp_arena *arena, const uint8_t *d, size_t n, const bp_val *res, bool sombras);
+#else
+#define bp_fj_sin_pixeles(surf, grabable) false
 #endif
 
 /* Máscara de composición de un formulario con recorte: smask_lum × clip_mask (o solo el recorte) en
@@ -1035,7 +1037,7 @@ static void bp_form_marcar_directo(int obj_num) {
 }
 
 /* Herencia del estado gráfico en los formularios (kripta_herencia.inc). */
-enum { BP_HER_CLAVE = 512, BP_HER_CAPAS = 8 }; /* como mucho, una textura por objeto */
+enum { BP_HER_CLAVE = 512, BP_HER_CAPAS = 8 }; /* objetos con una textura cada uno; con más, bp_form_por_objetos */
 /* Quién ejecuta el Do. */
 typedef struct bp_her_quien {
     const bp_gstate *gs;
@@ -1054,6 +1056,9 @@ typedef struct bp_herencia {
     uint8_t clave[BP_HER_CLAVE];
 } bp_herencia;
 
+/* El estado con que empieza el siguiente bp_exec_content_stream, el de un CharProc, una celda de patrón
+ * (kripta_patron_mosaico.inc) o un formulario pintado objeto a objeto; lo recoge y lo borra el intérprete. */
+static _Thread_local const bp_gstate *bp_t3_semilla;
 /* El Do que va a dibujar un formulario; lo recoge y lo borra el que lo dibuja. */
 static _Thread_local const bp_her_quien *bp_her_do;
 /* El estado del siguiente bp_exec_content_stream; lo recoge y lo borra el intérprete, como bp_t3_semilla. */
@@ -1510,6 +1515,68 @@ static bool bp_form_tinta_unica(bp_doc *doc, bp_arena *arena, const bp_her_quien
     return coincide;
 }
 
+static void bp_path_bbox_dev(const bp_path *p, bp_mat ctm, double *ox0, double *oy0, double *ox1, double *oy1);
+static bool bp_gstate_clip_para(bp_gstate *gs, bp_path *path, int w, int h);
+static void bp_recortar_mascara(bp_gstate *gs, bp_path *path, bool even_odd, int w, int h, int num_threads);
+/* Pinta en surf, uno a uno, los objetos de un formulario sin /Group, que empieza con el estado de quien lo llama (8.10.1):
+ * cada uno se compone con la opacidad, la fusión y la máscara del Do. false, sin pintar nada, sin memoria o si la página ya
+ * ha gastado BP_HER_TRABAJO, y entonces se compone el formulario entero. Es un límite conocido: aquí no queda textura que
+ * reutilizar y, sin tope, un árbol de formularios de pocos bytes costaría el doble con cada nivel. */
+static bool bp_form_por_objetos(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, const bp_val *parent_res,
+                                const bp_her_quien *q, bp_surface *surf, int num_threads, int depth) {
+    if (bp_fj_sin_pixeles(surf, false)) return true; /* FRANJAS: aquí no se graba */
+    if (bp_her_trabajo >= BP_HER_TRABAJO || !surf->rgba) return false;
+    const bp_val *dic = form_stm->u.stream.dict;
+    double c[4] = {0.0, 0.0, 1000.0, 1000.0};
+    bp_val *v = bp_dict_get_resolved(doc, arena, dic, "BBox");
+    if (v) bp_read_rect(doc, arena, v, c);
+    bp_mat m = bp_mat_identity();
+    v = bp_dict_get_resolved(doc, arena, dic, "Matrix");
+    if (v) bp_read_matrix(doc, arena, v, &m);
+    const bp_val *res = bp_dict_get_resolved(doc, arena, dic, "Resources");
+    if (!res || res->type != BP_VAL_DICT) res = parent_res;
+    bp_gstate g = *q->gs;
+    g.ctm = bp_mat_mul(m, q->gs->ctm);
+    g.clip_owned = false;
+    g.clip_grupo = NULL;
+    if (g.t3_font) g.t3_depth = depth + 1;
+    if (g.fill_cs == BP_CS_PATTERN && !g.pat_res) { /* un patrón heredado es de quien lo eligió */
+        g.pat_res = q->resources;
+        g.pat_ctm = q->base_ctm;
+    }
+    g.stroke_pat_name[0] = '\0'; /* un trazo con patrón no se hereda, como en bp_heredar */
+    double x0, y0, x1, y1;
+    bp_path borde;
+    bp_path_init(&borde);
+    bp_path_rect(&borde, fmin(c[0], c[2]), fmin(c[1], c[3]), fabs(c[2] - c[0]), fabs(c[3] - c[1]));
+    bp_path_bbox_dev(&borde, g.ctm, &x0, &y0, &x1, &y1);
+    const double w = surf->w, h = surf->h;
+    const bool ejes = (g.ctm.b == 0.0 && g.ctm.c == 0.0) || (g.ctm.a == 0.0 && g.ctm.d == 0.0);
+    bp_gstate dueno = {0}; /* de la máscara, si el recorte de la /BBox necesita una */
+    if (!(ejes && x0 <= 1e-6 && y0 <= 1e-6 && x1 >= w - 1e-6 && y1 >= h - 1e-6)) {
+        if (!bp_gstate_clip_para(&g, &borde, surf->w, surf->h)) {
+            bp_path_free(&borde);
+            return false;
+        }
+        bp_recortar_mascara(&g, &borde, false, surf->w, surf->h, num_threads);
+        dueno = g;
+        g.clip_owned = false;
+    }
+    bp_path_free(&borde);
+    size_t n = 0;
+    uint8_t *datos = bp_her_contenido(doc, arena, form_stm, &n);
+    const double area = fmax(fmin(x1, w) - fmax(x0, 0.0), 0.0) * fmax(fmin(y1, h) - fmax(y0, 0.0), 0.0);
+    bp_her_trabajo += BP_HER_COSTE(n, area) - 4.5e4; /* sin textura */
+    if (datos && n > 0) {
+        bp_t3_semilla = &g;
+        bp_exec_content_stream(doc, arena, datos, n, res, g.ctm, surf, num_threads, depth + 1);
+        bp_t3_semilla = NULL;
+    }
+    bp_gstate_clip_soltar(&dueno);
+    free(datos);
+    return true;
+}
+
 static void bp_render_form_xobject(bp_doc *doc, bp_arena *arena, const bp_val *form_stm,
                                    const bp_val *parent_res, bp_mat ctm,
                                    const float *smask_lum, const uint8_t *clip_mask,
@@ -1520,9 +1587,18 @@ static void bp_render_form_xobject(bp_doc *doc, bp_arena *arena, const bp_val *f
     unsigned objetos = 0;
     if (q && form_stm && form_stm->type == BP_VAL_STREAM && depth < 48 &&
         (alpha != 1.0f || q->gs->stroke_alpha != 1.0f || smask_lum || bm != BP_BM_NORMAL) &&
-        q->gs->fill_cs != BP_CS_PATTERN && q->gs->stroke_cs != BP_CS_PATTERN &&
-        !bp_dict_get(form_stm->u.stream.dict, "Group"))
-        objetos = bp_her_usa_pagina(doc, arena, form_stm) >> 16;
+        !bp_dict_get(form_stm->u.stream.dict, "Group")) {
+        /* Los de pocos objetos sencillos se guardan en la caché, con una textura por objeto; los demás se pintan sin ella. */
+        if (q->gs->fill_cs != BP_CS_PATTERN && q->gs->stroke_cs != BP_CS_PATTERN)
+            objetos = bp_her_usa_pagina(doc, arena, form_stm) >> 16;
+        if (!objetos) {
+            bp_her_do = NULL;
+            const bool hecho = bp_form_por_objetos(doc, arena, form_stm, parent_res, q, surf, num_threads, depth);
+            bp_her_soltar();
+            if (hecho) return;
+            bp_her_do = q;
+        }
+    }
     bp_her_quien uno;
     if (objetos == 3) alpha = q->gs->stroke_alpha; /* un solo trazo */
     if (objetos >= 4) {
@@ -3620,7 +3696,6 @@ static inline bool bp_text_is_subpixel(const bp_gstate *gs) {
 
 static void bp_t3_show(bp_doc *doc, bp_gstate *gs, const uint8_t *bytes, size_t len, bp_surface *surf);
 /* Estado con que arranca el próximo intérprete (lo consume y lo borra), y anchura d0/d1 del CharProc en curso. */
-static _Thread_local const bp_gstate *bp_t3_semilla; /* también una celda de patrón (kripta_patron_mosaico.inc) */
 static _Thread_local double *bp_t3_ancho;
 static _Thread_local bool bp_t3_sin_color; /* tras d1, el glifo se pinta con el color del texto (9.6.5) */
 static void bp_t3_tf(bp_doc *doc, bp_arena *arena, bp_gstate *gs, const bp_val *fdict,
