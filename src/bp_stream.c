@@ -905,9 +905,12 @@ uint8_t *bp_decode_stream(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, s
             if (!next) return NULL;
             cur = next;
             cur_len = next_len;
+        } else if (bp_name_eq(f, "Crypt", NULL)) {
+            continue; /* 7.4.10: el descifrado ya está hecho */
         } else {
-            /* Unknown/unsupported filter: keep current bytes */
-            continue;
+            /* Un filtro que no está en ISO 32000 (7.4): lo que queda no son los datos, y pintarlo sería ruido. */
+            free(cur);
+            return NULL;
         }
     }
 
