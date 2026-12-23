@@ -12,6 +12,8 @@ typedef struct par {
     int lado, tol;
 } par;
 
+enum { PARES_LARGO = 4 * 1024 * 1024 };
+
 /* Objetos: 1 catálogo, 2 páginas, los `objetos` (un diccionario, o diccionario y datos) desde el 3 y luego, por página,
  * la página y su contenido. */
 typedef struct par_objeto {
@@ -34,7 +36,13 @@ static pdf pares_pdf(const char *recursos, const par_objeto *objetos, int nobj, 
     for (int i = 0; i < 2 * n; i++) {
         const char *c = i & 1 ? p[i / 2].b : p[i / 2].a;
         pdf_objeto(&o, "<< /Type /Page /Parent 2 0 R /Contents %d 0 R >>", pag + 2 * i + 1);
-        pdf_contenido(&o, c);
+        if (strlen(c) < PARES_LARGO) {
+            pdf_contenido(&o, c);
+        } else { /* solo se lee en paralelo si va en Flate */
+            texto z = zlib_sin_comprimir(c, strlen(c));
+            pdf_flujo(&o, z.b, z.n, "/Filter /FlateDecode");
+            free(z.b);
+        }
     }
     pdf_acabar(&o);
     return o;

@@ -4236,6 +4236,25 @@ static bool bp_pat_formulario(bp_pat_lector *L, bp_val *res, const char *nombre,
     return bien;
 }
 
+/* cs y CS: *cs es 0, 1 o 2 en DeviceGray, DeviceRGB y DeviceCMYK, que empiezan en negro, y 3 en Pattern. Los demás los
+ * lleva el intérprete: false. */
+static bool bp_pat_cs(bp_pat_lector *L, const bp_val *res, const char *nombre, int *cs, float rgb[3], bool *es_patron) {
+    static const char *const dispositivo[3] = {"DeviceGray", "DeviceRGB", "DeviceCMYK"};
+    for (int i = 0; i < 3; i++) {
+        if (strcmp(nombre, dispositivo[i]) != 0) continue;
+        *cs = i;
+        rgb[0] = rgb[1] = rgb[2] = 0.0f;
+        *es_patron = false;
+        return true;
+    }
+    *cs = 3;
+    if (strcmp(nombre, "Pattern") == 0) return true;
+    const bp_val *todos = res ? bp_dict_get_resolved(L->doc, L->arena, res, "ColorSpace") : NULL;
+    const bp_val *v = todos ? bp_dict_get_resolved(L->doc, L->arena, todos, nombre) : NULL;
+    if (v && v->type == BP_VAL_ARRAY && v->u.arr.len > 0) v = bp_resolve(L->doc, L->arena, v->u.arr.items[0]);
+    return bp_val_is_name(v, "Pattern");
+}
+
 /* Lee el contenido de una celda, o de un formulario suyo, en L->node a partir del estado ini. false si pinta algo que
  * el árbol no representa exactamente. */
 static bool bp_pat_contenido(bp_pat_lector *L, const uint8_t *stm_data, size_t stm_len, bp_val *res,
@@ -4364,25 +4383,9 @@ static bool bp_pat_contenido(bp_pat_lector *L, const uint8_t *stm_data, size_t s
             gs->stroke_is_pat = false;
             gs->stroke_cs = 2;
         } else if (strcmp(kw, "cs") == 0 && n_ops >= 1 && ops[n_ops - 1].is_name) {
-            const char *nm = ops[n_ops - 1].name;
-            if (strcmp(nm, "DeviceGray") == 0) gs->fill_cs = 0;
-            else if (strcmp(nm, "DeviceRGB") == 0) gs->fill_cs = 1;
-            else if (strcmp(nm, "DeviceCMYK") == 0) gs->fill_cs = 2;
-            else gs->fill_cs = 3;
-            if (gs->fill_cs != 3) { /* el color inicial: negro */
-                gs->fill_rgb[0] = gs->fill_rgb[1] = gs->fill_rgb[2] = 0.0f;
-                gs->fill_is_pat = false;
-            }
+            bien = bp_pat_cs(L, res, ops[n_ops - 1].name, &gs->fill_cs, gs->fill_rgb, &gs->fill_is_pat);
         } else if (strcmp(kw, "CS") == 0 && n_ops >= 1 && ops[n_ops - 1].is_name) {
-            const char *nm = ops[n_ops - 1].name;
-            if (strcmp(nm, "DeviceGray") == 0) gs->stroke_cs = 0;
-            else if (strcmp(nm, "DeviceRGB") == 0) gs->stroke_cs = 1;
-            else if (strcmp(nm, "DeviceCMYK") == 0) gs->stroke_cs = 2;
-            else gs->stroke_cs = 3;
-            if (gs->stroke_cs != 3) { /* el color inicial: negro */
-                gs->stroke_rgb[0] = gs->stroke_rgb[1] = gs->stroke_rgb[2] = 0.0f;
-                gs->stroke_is_pat = false;
-            }
+            bien = bp_pat_cs(L, res, ops[n_ops - 1].name, &gs->stroke_cs, gs->stroke_rgb, &gs->stroke_is_pat);
         } else if ((strcmp(kw, "scn") == 0 || strcmp(kw, "sc") == 0) && n_ops >= 1) {
             if (ops[n_ops - 1].is_name) {
                 gs->fill_pat = bp_pat_hijo(L, res, ops, n_ops, gs->fill_rgb);
