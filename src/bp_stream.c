@@ -738,9 +738,13 @@ static size_t bp_dec_tope(const bp_doc *doc) {
 }
 
 /* JBIG2Decode (7.4.7; kripta_jbig2.c): la imagen de /Width x /Height del diccionario. Su trabajo se descuenta también
- * de lo que puede dar la página, tres bytes por unidad (un píxel descodificado cuesta más que un byte inflado). Los
+ * de lo que puede dar la página, tres bytes por unidad (un píxel descodificado cuesta más que un byte inflado), y no pasa
+ * de lo que piden sus píxeles y sus datos con holgura: unas medidas dañadas no dejan sin nada al resto de la página. Los
  * /JBIG2Globals son otro flujo, que no puede ser JBIG2 a su vez. */
 #define BP_JBIG2_BYTES 3
+#define BP_JBIG2_POR_PIXEL 32
+#define BP_JBIG2_POR_DATO 256
+#define BP_JBIG2_MIN ((int64_t)1 << 24)
 static uint8_t *bp_jbig2(bp_doc *doc, bp_arena *arena, const bp_val *dict, const bp_val *parms, const uint8_t *datos,
                          size_t n, size_t *out_len) {
     static _Thread_local bool dentro;
@@ -753,10 +757,12 @@ static uint8_t *bp_jbig2(bp_doc *doc, bp_arena *arena, const bp_val *dict, const
     uint8_t *glob = g && g->type == BP_VAL_STREAM ? bp_decode_stream(doc, arena, g, &n_glob) : NULL;
     dentro = false;
     const int64_t queda = (int64_t)bp_dec_tope(doc) - __atomic_load_n(&doc->dec_pagina, __ATOMIC_RELAXED);
-    int64_t trabajo = queda / BP_JBIG2_BYTES;
+    const int64_t pide = BP_JBIG2_MIN + BP_JBIG2_POR_PIXEL * w * h + BP_JBIG2_POR_DATO * (int64_t)(n + n_glob);
+    const int64_t tope = pide < queda / BP_JBIG2_BYTES ? pide : queda / BP_JBIG2_BYTES;
+    int64_t trabajo = tope;
     uint8_t *px = trabajo > 0 ? kripta_jbig2(datos, n, glob, n_glob, (int)w, (int)h, &trabajo) : NULL;
     free(glob);
-    if (queda > 0) __atomic_add_fetch(&doc->dec_pagina, queda - trabajo * BP_JBIG2_BYTES, __ATOMIC_RELAXED);
+    if (tope > 0) __atomic_add_fetch(&doc->dec_pagina, (tope - trabajo) * BP_JBIG2_BYTES, __ATOMIC_RELAXED);
     *out_len = (((size_t)w + 7u) >> 3) * (size_t)h;
     return px;
 }
