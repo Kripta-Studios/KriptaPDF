@@ -4773,8 +4773,8 @@ static void bp_rect_batch_flush_trazo(bp_rect_batch *rb, bp_path *path, bool con
 
 /* Las comparaciones van negadas para que un NaN en cualquier límite descarte la caja: convertirlo a int es
  * indefinido. */
-static inline void bp_rect_batch_add_box_cov(uint16_t *cov, int w, int h, float x0, float y0, float x1, float y1, float weight) {
-    if (!(x1 > 0.0f) || !(x0 < (float)w) || !(y1 > 0.0f) || !(y0 < (float)h) || !(weight > 0.0f)) return;
+static inline void bp_rect_batch_add_box_cov(uint16_t *cov, int w, int h, float x0, float y0, float x1, float y1) {
+    if (!(x1 > 0.0f) || !(x0 < (float)w) || !(y1 > 0.0f) || !(y0 < (float)h)) return;
     if (x0 < 0.0f) x0 = 0.0f;
     if (x1 > (float)w) x1 = (float)w;
     if (y0 < 0.0f) y0 = 0.0f;
@@ -4790,7 +4790,7 @@ static inline void bp_rect_batch_add_box_cov(uint16_t *cov, int w, int h, float 
     if (ix1 == ix0 + 1 && iy1 == iy0 + 1) {
         uint16_t *cell = cov + (size_t)iy0 * (size_t)w + (size_t)ix0;
         if (*cell < 65535u) {
-            uint32_t add = (uint32_t)((x1 - x0) * (y1 - y0) * weight * 65535.0f + 0.5f);
+            uint32_t add = bp_caja_celda(x1 - x0, y1 - y0);
             uint32_t sum = (uint32_t)*cell + add;
             *cell = sum > 65535u ? 65535u : (uint16_t)sum;
         }
@@ -4801,7 +4801,7 @@ static inline void bp_rect_batch_add_box_cov(uint16_t *cov, int w, int h, float 
         float cy1 = cy0 + 1.0f;
         float oy = (y1 < cy1 ? y1 : cy1) - (y0 > cy0 ? y0 : cy0);
         if (oy <= 0.0f) continue;
-        float wy = oy * weight * 65535.0f;
+        float wy = bp_caja_fila(oy);
         uint16_t *row = cov + (size_t)py * (size_t)w;
         for (int px = ix0; px < ix1; px++) {
             if (row[px] == 65535u) continue;
@@ -4809,7 +4809,7 @@ static inline void bp_rect_batch_add_box_cov(uint16_t *cov, int w, int h, float 
             float cx1 = cx0 + 1.0f;
             float ox = (x1 < cx1 ? x1 : cx1) - (x0 > cx0 ? x0 : cx0);
             if (ox <= 0.0f) continue;
-            uint32_t add = (uint32_t)(ox * wy + 0.5f);
+            uint32_t add = bp_caja_parte(ox, wy);
             uint32_t sum = (uint32_t)row[px] + add;
             row[px] = sum > 65535u ? 65535u : (uint16_t)sum;
         }
@@ -4906,6 +4906,7 @@ static bool bp_lote_px_abrir(bp_lote_px *z, const bp_rect_batch *rb, const bp_su
 /* Lo que se resta son enteros que no pasan de las coordenadas: es exacto, y la cobertura, la de la superficie entera. */
 static inline void bp_lote_px_caja(bp_lote_px *z, float x0, float y0, float x1, float y1) {
     const float ox = (float)z->x0, oy = (float)z->y0, h = (float)z->h;
+    bp_caja_fijar(&x0, &y0, &x1, &y1);
     y0 -= oy;
     y1 -= oy;
     if (!(y1 > 0.0f) || !(y0 < h)) return;
@@ -4917,7 +4918,7 @@ static inline void bp_lote_px_caja(bp_lote_px *z, float x0, float y0, float x1, 
         y0 -= (float)(y - z->fila[y]);
         y1 -= (float)(y - z->fila[y]);
     }
-    bp_rect_batch_add_box_cov(z->cov, z->w, z->n_filas, x0 - ox, y0, x1 - ox, y1, 1.0f);
+    bp_rect_batch_add_box_cov(z->cov, z->w, z->n_filas, x0 - ox, y0, x1 - ox, y1);
 }
 
 static void bp_lote_px_cerrar(bp_lote_px *z, const uint8_t *clip_mask, const bp_surface *surf, const float rgb[3], float alpha) {

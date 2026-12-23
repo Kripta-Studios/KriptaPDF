@@ -539,6 +539,25 @@ static inline int bp_pthread_create_small(pthread_t *th, void *(*fn)(void *), vo
     return pthread_create(th, NULL, fn, arg);
 }
 
+/* Cobertura de una caja en un píxel, de 0 a 65535. La suman el lote de rectángulos en serie, el de franjas y el de los
+ * recortes, y cuál pinta depende del número de hilos: con sus redondeos fijados aquí, los tres dan la misma. Si no, GCC
+ * funde la suma de 0,5 en unas copias y en otras no, y la cobertura cambia en una unidad.
+ * bp_caja_fijar: sus lados, ya redondeados, antes de restarles nada (al trazar llevan sumado medio grosor, y con
+ * -ffast-math GCC cambia el orden de las restas).
+ * bp_caja_celda: la caja, de ancho por alto, cabe en el píxel. bp_caja_fila: lo que ocupa de alto en la fila, para dar a
+ * bp_caja_parte lo que ocupa de ancho en cada píxel. */
+static inline void bp_caja_fijar(float *x0, float *y0, float *x1, float *y1) {
+    *x0 = BP_FIJOF(*x0);
+    *y0 = BP_FIJOF(*y0);
+    *x1 = BP_FIJOF(*x1);
+    *y1 = BP_FIJOF(*y1);
+}
+static inline uint32_t bp_caja_celda(float ancho, float alto) {
+    return (uint32_t)BP_SUMAF(0.5f, BP_FIJOF(ancho * alto), 65535.0f);
+}
+static inline float bp_caja_fila(float alto) { return BP_FIJOF(alto * 65535.0f); }
+static inline uint32_t bp_caja_parte(float ancho, float fila) { return (uint32_t)BP_SUMAF(0.5f, ancho, fila); }
+
 /* ¿Es finito v? Mirando los bits del exponente: con -ffast-math isfinite() se da por cierto siempre. */
 static inline bool bp_finito(double v) {
     uint64_t b;

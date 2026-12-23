@@ -6,7 +6,8 @@
  *  - polígonos de 3 a 12 vértices, cada uno de un color translúcido, con h y sin h (el relleno los cierra: ISO 32000-1,
  *    8.5.3.3), de menos de un píxel y de varios, que se pisan: el orden se ve;
  *  - números con signo, con ceros de más, sin parte entera o sin decimales y con más de 8 cifras.
- * Además, un polígono relleno pinta lo mismo escrito con h y sin h. Sale con 0 si todo va bien. */
+ * Además, un polígono relleno pinta lo mismo escrito con h y sin h, y las cajas finas en negro, también lo mismo con cualquier
+ * número de hilos. Sale con 0 si todo va bien. */
 #include "prueba.h"
 
 #include <math.h>
@@ -91,6 +92,20 @@ static void poligono(texto *d, cierre c) {
     poner(d, c == CON_H || (c == SEGUN_TOCA && h) ? "h f\n" : "  f\n"); /* lo mismo de largo: los mismos polígonos */
 }
 
+/* Una página con el contenido d, que se libera. */
+static pdf pagina(texto *d) {
+    pdf p = {0};
+    pdf_arbol(&p, 1, 3, 1);
+    pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] /Resources << /ExtGState << /G << /ca 0.6 /CA 0.7"
+                   " >> >> >> /Contents 4 0 R >>", LADO, LADO);
+    texto z = zlib_sin_comprimir(d->b, d->n);
+    pdf_flujo(&p, z.b, z.n, "/Filter /FlateDecode");
+    pdf_acabar(&p);
+    free(d->b);
+    free(z.b);
+    return p;
+}
+
 static pdf plano(const char *cm, cierre c, size_t tamano) {
     texto d = {0};
     azar = 2026u;
@@ -99,16 +114,28 @@ static pdf plano(const char *cm, cierre c, size_t tamano) {
         if (c == SEGUN_TOCA && k % 40 == 0) rejilla(&d, k / 40);
         poligono(&d, c);
     }
-    pdf p = {0};
-    pdf_arbol(&p, 1, 3, 1);
-    pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] /Resources << /ExtGState << /G << /ca 0.6 /CA 0.7"
-                   " >> >> >> /Contents 4 0 R >>", LADO, LADO);
-    texto z = zlib_sin_comprimir(d.b, d.n);
-    pdf_flujo(&p, z.b, z.n, "/Filter /FlateDecode");
-    pdf_acabar(&p);
-    free(d.b);
-    free(z.b);
-    return p;
+    return pagina(&d);
+}
+
+/* Cajas trazadas y rellenas en negro sobre blanco, con los lados en décimas de píxel. Una cobertura de un número impar de
+ * décimas cae en medio de dos de las 65535 partes en que se cuenta y también de dos niveles de 8 bits: si cada camino
+ * redondea a su manera, se ve. Cada vuelta empieza en blanco, y se ve la última. */
+static pdf cajas_finas(size_t tamano) {
+    texto d = {0};
+    azar = 7u;
+    while (d.n < tamano) {
+        poner(&d, "1 g 0 0 %d %d re f 0 g\n", LADO, LADO);
+        for (int j = 0; j < 38; j++) {
+            const int traza = siguiente(3) != 0;
+            poner(&d, "0.%u w\n", siguiente(2) ? 6 : 8); /* los bordes, también en décimas */
+            for (int i = 0; i < 38; i++) {
+                poner(&d, "%d.%u %d.%u %u.%u %u.%u re\n", 5 + 6 * i, siguiente(10), 5 + 6 * j, siguiente(10), 1 + siguiente(3),
+                      siguiente(10), 1 + siguiente(3), siguiente(10));
+            }
+            poner(&d, traza ? "S\n" : "f\n");
+        }
+    }
+    return pagina(&d);
 }
 
 static void pintar(const pdf *p, int hilos, uint8_t *px) {
@@ -147,5 +174,13 @@ int main(void) {
         pdf_liberar(&con);
         pdf_liberar(&sin);
     }
+    pdf p = cajas_finas(TAMANO);
+    pintar(&p, 1, uno);
+    for (size_t h = 0; h < sizeof(hilos) / sizeof(hilos[0]); h++) {
+        pintar(&p, hilos[h], varios);
+        const int n = distintos(uno, varios);
+        COMPROBAR(n == 0, "cajas finas: %d píxeles distintos con 1 y con %d hilos", n, hilos[h]);
+    }
+    pdf_liberar(&p);
     return resultado("plano");
 }

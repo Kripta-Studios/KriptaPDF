@@ -17,8 +17,8 @@
  * routine skips the pixel. Bands write disjoint rows, so there is no shared write.
  *
  * bp_k42_add_box_cov is a textual copy of the K0 kernel plus the row limits.
- * Under -ffast-math a copy may in principle be contracted differently, so a
- * change here must be checked by comparing the RGB output byte by byte.
+ * Under -ffast-math a copy may be contracted differently, so the coverage of a
+ * box in a pixel comes from the shared bp_caja_* functions (bp_internal.h).
  *
  * Threads are created per qualifying flush and joined before returning, as
  * the final float to RGBA conversion already does. No spinning, no queue.
@@ -37,8 +37,9 @@
  * [c0, c1), the only ones that are composited. Whether the box is a single cell is decided on the full box,
  * as in K0. */
 static inline void bp_k42_add_box_cov(uint16_t *cov, size_t paso, int f0, int c0, int c1, int w, int h,
-                                      float x0, float y0, float x1, float y1, float weight, int r0, int r1) {
-    if (!(x1 > 0.0f) || !(x0 < (float)w) || !(y1 > 0.0f) || !(y0 < (float)h) || !(weight > 0.0f)) return;
+                                      float x0, float y0, float x1, float y1, int r0, int r1) {
+    bp_caja_fijar(&x0, &y0, &x1, &y1);
+    if (!(x1 > 0.0f) || !(x0 < (float)w) || !(y1 > 0.0f) || !(y0 < (float)h)) return;
     if (x0 < 0.0f) x0 = 0.0f;
     if (x1 > (float)w) x1 = (float)w;
     if (y0 < 0.0f) y0 = 0.0f;
@@ -55,7 +56,7 @@ static inline void bp_k42_add_box_cov(uint16_t *cov, size_t paso, int f0, int c0
         if (iy0 < r0 || iy0 >= r1 || ix0 < c0 || ix0 >= c1) return;
         uint16_t *cell = cov + (size_t)(iy0 - f0) * paso + (size_t)(ix0 - c0);
         if (*cell < 65535u) {
-            uint32_t add = (uint32_t)((x1 - x0) * (y1 - y0) * weight * 65535.0f + 0.5f);
+            uint32_t add = bp_caja_celda(x1 - x0, y1 - y0);
             uint32_t sum = (uint32_t)*cell + add;
             *cell = sum > 65535u ? 65535u : (uint16_t)sum;
         }
@@ -70,7 +71,7 @@ static inline void bp_k42_add_box_cov(uint16_t *cov, size_t paso, int f0, int c0
         float cy1 = cy0 + 1.0f;
         float oy = (y1 < cy1 ? y1 : cy1) - (y0 > cy0 ? y0 : cy0);
         if (oy <= 0.0f) continue;
-        float wy = oy * weight * 65535.0f;
+        float wy = bp_caja_fila(oy);
         uint16_t *row = cov + (size_t)(py - f0) * paso;
         for (int px = qa; px < qb; px++) {
             uint16_t *cell = row + (px - c0);
@@ -79,7 +80,7 @@ static inline void bp_k42_add_box_cov(uint16_t *cov, size_t paso, int f0, int c0
             float cx1 = cx0 + 1.0f;
             float ox = (x1 < cx1 ? x1 : cx1) - (x0 > cx0 ? x0 : cx0);
             if (ox <= 0.0f) continue;
-            uint32_t add = (uint32_t)(ox * wy + 0.5f);
+            uint32_t add = bp_caja_parte(ox, wy);
             uint32_t sum = (uint32_t)*cell + add;
             *cell = sum > 65535u ? 65535u : (uint16_t)sum;
         }
@@ -159,15 +160,15 @@ static void *bp_k42_worker(void *arg) {
         if (yb < lo || ya > hi) continue;
         bp_k42_caja_mas(&caja, x0, y0, x1, y1);
         if (!j->stroke) {
-            bp_k42_add_box_cov(cov, paso, f0, c0, c1, w, h, x0, y0, x1, y1, 1.0f, r0, r1);
+            bp_k42_add_box_cov(cov, paso, f0, c0, c1, w, h, x0, y0, x1, y1, r0, r1);
             continue;
         }
         /* Same four bars, same order and same operands as bp_rect_batch_paint_stroke. */
-        bp_k42_add_box_cov(cov, paso, f0, c0, c1, w, h, x0 - half_w, y0 - half_w, x1 + half_w, y0 + half_w, 1.0f, r0, r1);
-        bp_k42_add_box_cov(cov, paso, f0, c0, c1, w, h, x0 - half_w, y1 - half_w, x1 + half_w, y1 + half_w, 1.0f, r0, r1);
+        bp_k42_add_box_cov(cov, paso, f0, c0, c1, w, h, x0 - half_w, y0 - half_w, x1 + half_w, y0 + half_w, r0, r1);
+        bp_k42_add_box_cov(cov, paso, f0, c0, c1, w, h, x0 - half_w, y1 - half_w, x1 + half_w, y1 + half_w, r0, r1);
         if (y1 - y0 > 2.0f * half_w) {
-            bp_k42_add_box_cov(cov, paso, f0, c0, c1, w, h, x0 - half_w, y0 + half_w, x0 + half_w, y1 - half_w, 1.0f, r0, r1);
-            bp_k42_add_box_cov(cov, paso, f0, c0, c1, w, h, x1 - half_w, y0 + half_w, x1 + half_w, y1 - half_w, 1.0f, r0, r1);
+            bp_k42_add_box_cov(cov, paso, f0, c0, c1, w, h, x0 - half_w, y0 + half_w, x0 + half_w, y1 - half_w, r0, r1);
+            bp_k42_add_box_cov(cov, paso, f0, c0, c1, w, h, x1 - half_w, y0 + half_w, x1 + half_w, y1 - half_w, r0, r1);
         }
     }
     /* Composite the box rows of this band with the unmodified K0 routine, one row view at a time. */

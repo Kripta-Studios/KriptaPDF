@@ -1119,7 +1119,7 @@ static inline void c1_rect_fila(uint16_t *cov, int xa, int xb, int w, int h, int
         if (py != iy0 || ix0 < xa || ix0 >= xb) return;
         uint16_t *cell = cov + (ix0 - xa);
         if (*cell < 65535u) {
-            uint32_t add = (uint32_t)((x1 - x0) * (y1 - y0) * 65535.0f + 0.5f);
+            uint32_t add = bp_caja_celda(x1 - x0, y1 - y0);
             uint32_t sum = (uint32_t)*cell + add;
             *cell = sum > 65535u ? 65535u : (uint16_t)sum;
         }
@@ -1130,7 +1130,7 @@ static inline void c1_rect_fila(uint16_t *cov, int xa, int xb, int w, int h, int
     float cy1 = cy0 + 1.0f;
     float oy = (y1 < cy1 ? y1 : cy1) - (y0 > cy0 ? y0 : cy0);
     if (oy <= 0.0f) return;
-    float wy = oy * 65535.0f;
+    float wy = bp_caja_fila(oy);
     int pa = ix0 > xa ? ix0 : xa;
     int pb = ix1 < xb ? ix1 : xb;
     for (int px = pa; px < pb; px++) {
@@ -1140,7 +1140,7 @@ static inline void c1_rect_fila(uint16_t *cov, int xa, int xb, int w, int h, int
         float cx1 = cx0 + 1.0f;
         float ox = (x1 < cx1 ? x1 : cx1) - (x0 > cx0 ? x0 : cx0);
         if (ox <= 0.0f) continue;
-        uint32_t add = (uint32_t)(ox * wy + 0.5f);
+        uint32_t add = bp_caja_parte(ox, wy);
         uint32_t sum = (uint32_t)*cel + add;
         *cel = sum > 65535u ? 65535u : (uint16_t)sum;
     }
