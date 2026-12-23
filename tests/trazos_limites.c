@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* Prueba de los trazos en sus límites (Kripta Studios; ISO 32000-1, 8.4.3 y 8.5.3.2):
- *  1. un grosor enorme pinta todo lo que alcanza, sin memoria de más.
+ *  1. un grosor enorme pinta todo lo que alcanza, sin memoria de más;
+ *  2. un trazo sale igual en la página entera y en cada ventana: a lo sumo un nivel, por el redondeo de las aristas.
  * Todo, igual con 1 y con 8 hilos. Sale con 0 si todo va bien. */
 #include "prueba.h"
 
@@ -10,7 +11,7 @@
 #endif
 
 enum { LADO = 200 };
-static uint8_t im[1][LADO * LADO * 4];
+static uint8_t im[2][LADO * LADO * 4];
 
 /* Lo más que ha ocupado el proceso, en MiB; 0 donde no se sabe. */
 static double memoria(void) {
@@ -79,7 +80,52 @@ static void probar_grosor(void) {
     COMPROBAR(memoria() - antes < 64.0, "400 uniones de 1e8: %.0f MiB", memoria() - antes);
 }
 
+static void probar_ventanas(void) {
+    static const char *const trazos[] = {
+        /* los dos extremos, lejos de la otra mitad */
+        "12 w 1 j 0 J 30.3 20.4 m 30.3 150.6 l 170.2 150.6 l 170.2 20.4 l S",
+        "12 w 1 j 2 J 20.4 30.3 m 150.6 30.3 l 150.6 170.2 l 20.4 170.2 l S",
+        "12 w 1 j 2 J 180.4 30.3 m 50.6 40.7 l 40.3 170.2 l 180.4 160.2 l S",
+        "7 w 1 j 2 J 20.3 180.1 m 60 20.7 100 20.7 180.4 170.1 c S",
+        "/A gs 14 w 1 j 0 J 40.3 10.4 m 40.3 150.6 l 160.2 150.6 l 160.2 20 l S",
+        /* de otras rutas */
+        "9 w 0 j 0 J 20.3 20.4 m 60 170.5 l 100.1 30 l 180 180.2 l S",
+        "5 w 1 j 0 J 40.4 20.3 m 40.4 60 l 40.4 180.3 l S",
+        "10 w 1 j 0 J [30 7] 0 d 30.3 20.4 m 30.3 150.6 l 170.2 150.6 l S",
+    };
+    for (size_t i = 0; i < sizeof(trazos) / sizeof(trazos[0]); i++) {
+        pdf p;
+        bp_doc *d = abrir(&p, trazos[i]);
+        dibujar_igual(d, 0, LADO, im[0]);
+        for (int eje = 0; eje < 2; eje++) {
+            const int w = eje ? LADO : LADO / 2, h = eje ? LADO / 2 : LADO;
+            for (int k = 0; k < 2; k++) {
+                bp_render_opts o;
+                memset(&o, 0, sizeof(o));
+                o.num_threads = 1;
+                o.use_viewport = 1;
+                o.vx0 = eje ? 0.0 : 0.5 * k;
+                o.vx1 = eje ? 1.0 : 0.5 * (k + 1);
+                o.vy0 = eje ? 0.5 * k : 0.0;
+                o.vy1 = eje ? 0.5 * (k + 1) : 1.0;
+                COMPROBAR(bp_render_page(d, 0, w, h, &o, im[1]) == 0, "ventana %d de %s", k, trazos[i]);
+                int peor = 0;
+                for (int y = 0; y < h; y++) {
+                    for (int x = 0; x < w; x++) {
+                        const int e = abs(im[0][4 * ((y + (eje ? k * h : 0)) * LADO + x + (eje ? 0 : k * w))] - im[1][4 * (y * w + x)]);
+                        if (e > peor) peor = e;
+                    }
+                }
+                COMPROBAR(peor <= 1, "%s: la mitad %d del eje %d se aparta %d niveles de la página", trazos[i], k, eje, peor);
+            }
+        }
+        bp_close(d);
+        pdf_liberar(&p);
+    }
+}
+
 int main(void) {
     probar_grosor();
+    probar_ventanas();
     return resultado("trazos_limites");
 }

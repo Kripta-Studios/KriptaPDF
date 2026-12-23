@@ -4213,19 +4213,11 @@ static bool bp_trazo_oblicuo(const bp_path *path, bp_mat ctm) {
     return false;
 }
 
-/* ¿Se ve algún extremo de un subtrayecto abierto de más de un tramo? Lo que lo rodea llega a dos medios grosores. */
-static bool bp_extremo_visible(const bp_path *path, bp_mat ctm, double half_w, const bp_surface *surf) {
-    const double m = 2.0 * half_w + 2.0;
+/* ¿Tiene path algún subtrayecto abierto de más de un tramo? No se mira si sus extremos se ven: la ruta de un trazo depende
+ * solo del trazo, para que salga igual entero, por bandas y en cualquier ventana. */
+static bool bp_trazo_con_extremos(const bp_path *path) {
     for (int i = 0; i < path->sub_len; i++) {
-        const bp_subpath *sub = &path->subs[i];
-        const int cnt = BP_SUB_COUNT(sub);
-        if (BP_SUB_CLOSED(sub) || cnt < 3) continue;
-        for (int k = 0; k < 2; k++) {
-            const bp_pt u = path->pts[sub->start + (k ? cnt - 1 : 0)];
-            double x, y;
-            bp_mat_apply(ctm, u.x, u.y, &x, &y);
-            if (x > -m && x < surf->w + m && y > -m && y < surf->h + m) return true;
-        }
+        if (!BP_SUB_CLOSED(&path->subs[i]) && BP_SUB_COUNT(&path->subs[i]) >= 3) return true;
     }
     return false;
 }
@@ -4361,7 +4353,7 @@ void bp_rast_stroke_path(const bp_path *path, bp_mat ctm,
         return;
     }
 
-    if (!dash_segs && line_join == 1 && line_cap != 1 && half_w > 1.0 && bp_extremo_visible(path, ctm, half_w, surf)) {
+    if (!dash_segs && line_join == 1 && line_cap != 1 && half_w > 1.0 && bp_trazo_con_extremos(path)) {
         /* Con unión redonda, los tramos llevan un círculo en cada punto, que en un extremo sin remate redondo sobresale del
          * corte (ISO 32000-1, 8.4.3.3): se rellena el contorno. */
         trazo_elipse_pintar(path, NULL, 0, ctm, line_width, line_cap, line_join, miter_limit,
