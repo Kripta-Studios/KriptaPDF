@@ -302,6 +302,8 @@ static void bp_t3_show(bp_doc *doc, bp_gstate *gs, const uint8_t *bytes, size_t 
                     seed.font_name[0] = '\0';
                     double *prev_w = bp_t3_ancho;
                     bp_t3_ancho = &d_w;
+                    const bool prev_c = bp_t3_sin_color;
+                    bp_t3_sin_color = false;
                     bp_t3_semilla = &seed;
                     bp_t3_nivel++;
                     bp_exec_content_stream_impl(doc, &arena, NULL, cdata, clen, gres, seed.ctm, surf, 1,
@@ -309,6 +311,7 @@ static void bp_t3_show(bp_doc *doc, bp_gstate *gs, const uint8_t *bytes, size_t 
                     bp_t3_nivel--;
                     bp_t3_semilla = NULL;
                     bp_t3_ancho = prev_w;
+                    bp_t3_sin_color = prev_c;
                 }
                 free(cdata);
             }

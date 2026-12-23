@@ -5035,7 +5035,7 @@ static int resolve_page_from_index(bp_doc *doc, bp_arena *arena, int page_idx, b
     return 0;
 }
 
-int bp_resolve_page(bp_doc *doc, bp_arena *arena, int page_idx, bp_page_resolved *out) {
+static int bp_resolver_pagina(bp_doc *doc, bp_arena *arena, int page_idx, bp_page_resolved *out) {
     if (!doc || !arena || !out || page_idx < 0 || page_idx >= doc->page_count) return -1;
     memset(out, 0, sizeof(*out));
 
@@ -5152,6 +5152,23 @@ int bp_resolve_page(bp_doc *doc, bp_arena *arena, int page_idx, bp_page_resolved
     }
 
     return -1;
+}
+
+int bp_resolve_page(bp_doc *doc, bp_arena *arena, int page_idx, bp_page_resolved *out) {
+    const int r = bp_resolver_pagina(doc, arena, page_idx, out);
+    if (r != 0 || !out->has_crop_box) return r;
+    /* Una /CropBox que se sale de la /MediaBox se queda en lo que tienen en común (14.11.2.1), si es algo. */
+    const double *m = out->media_box;
+    double *c = out->crop_box;
+    const double x0 = fmax(fmin(m[0], m[2]), fmin(c[0], c[2])), y0 = fmax(fmin(m[1], m[3]), fmin(c[1], c[3]));
+    const double x1 = fmin(fmax(m[0], m[2]), fmax(c[0], c[2])), y1 = fmin(fmax(m[1], m[3]), fmax(c[1], c[3]));
+    if (x1 - x0 > 1.0 && y1 - y0 > 1.0) {
+        c[0] = x0;
+        c[1] = y0;
+        c[2] = x1;
+        c[3] = y1;
+    }
+    return r;
 }
 
 int bp_page_info(bp_doc *doc, int page_idx, bp_page_box *out) {

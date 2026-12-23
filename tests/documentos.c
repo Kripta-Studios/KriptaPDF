@@ -102,6 +102,42 @@ static void capas_y_fuente(void) {
     pdf_liberar(&p);
 }
 
+/* Una /CropBox que se sale de la /MediaBox; una fuente con un nombre de setenta letras, y un glifo Type3 que tras d1 pide
+ * un color que no le toca. */
+static void caja_y_nombres(void) {
+    static const char largo[] = "NombreDeFuenteDeSetentaLetrasQueNoCabeEnElEstadoGraficoPorqueSeGuardan63";
+    pdf p = {0};
+    pdf_objeto(&p, "<< /Type /Catalog /Pages 2 0 R >>");
+    pdf_objeto(&p, "<< /Type /Pages /Count 1 /Kids [3 0 R] >>");
+    pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /CropBox [-50 -20 100 300] /Contents 4 0 R "
+                   "/Resources << /Font << /%s 5 0 R /Otro%s 7 0 R >> >> >>", largo, largo);
+    texto c = {0};
+    poner(&c, "0 0 1 rg BT /%s 40 Tf 10 10 Td (A) Tj /Otro%s 20 Tf 0 50 Td (A) Tj ET", largo, largo);
+    pdf_contenido(&p, c.b);
+    free(c.b);
+    pdf_objeto(&p, "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 0 0] /FirstChar 65 "
+                   "/LastChar 65 /Widths [1000] /Encoding << /Differences [65 /a] >> /CharProcs << /a 6 0 R >> "
+                   "/Resources << >> >>");
+    pdf_contenido(&p, "1000 0 0 0 1000 1000 d1 1 0 0 rg 0 0 1000 1000 re f");
+    pdf_objeto(&p, "<< /Type /Font /Subtype /TrueType /BaseFont /Cuadros /Encoding /WinAnsiEncoding /FontDescriptor 8 0 R >>");
+    pdf_objeto(&p, "<< /Type /FontDescriptor /FontName /Cuadros /Flags 32 /FontFile2 9 0 R >>");
+    texto f = fuente();
+    pdf_flujo(&p, f.b, f.n, "/Length1 %zu", f.n);
+    free(f.b);
+    pdf_acabar(&p);
+    bp_doc *d = pdf_abrir(&p);
+    uint8_t px[100 * 100 * 4];
+    dibujar_igual(d, 0, 100, px);
+    static const uint8_t azul[3] = {0, 0, 255}, blanco[3] = {255, 255, 255};
+    comprobar_punto(px, 100, 0, 30, 30, azul, 0);
+    comprobar_punto(px, 100, 0, 48, 48, azul, 0);
+    comprobar_punto(px, 100, 0, 52, 52, blanco, 0);
+    comprobar_punto(px, 100, 0, 20, 70, azul, 0);
+    comprobar_punto(px, 100, 0, 35, 70, blanco, 0);
+    bp_close(d);
+    pdf_liberar(&p);
+}
+
 /* Dos formularios con los mismos /Resources, con más estados de los que se miran sin /Group: el que no lo lleva se ve
  * igual antes y después de dibujar el otro. Y un formulario sin /Group con patrones dentro de patrones. */
 static void recursos_compartidos(void) {
@@ -168,6 +204,7 @@ int main(void) {
     pares_correr("documentos", recursos, objetos, (int)(sizeof(objetos) / sizeof(objetos[0])), pares,
                  (int)(sizeof(pares) / sizeof(pares[0])));
     capas_y_fuente();
+    caja_y_nombres();
     recursos_compartidos();
-    return resultado("documentos: capas, fuente y recursos compartidos");
+    return resultado("documentos: capas, cajas, fuentes y recursos");
 }

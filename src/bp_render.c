@@ -377,7 +377,7 @@ typedef struct bp_gstate {
     const uint8_t *clip_caja_de;
 
     /* Text state */
-    char font_name[64];
+    char font_name[KF_NOMBRE_MAX + 1];
     const bp_val *font_res_dict;
     double font_size;
     bp_mat tm;
@@ -396,7 +396,7 @@ typedef struct bp_gstate {
     /* fuente de (font_res_dict, font_name), resuelta al dibujar; NULL = no se dibuja */
     const struct bp_kf_fuente *kf;
     const bp_val *kf_res;
-    char kf_nombre[64];
+    char kf_nombre[KF_NOMBRE_MAX + 1];
 } bp_gstate;
 
 static void bp_gstate_init_default(bp_gstate *gs, bp_mat base_ctm) {
@@ -3378,6 +3378,7 @@ static void bp_t3_show(bp_doc *doc, bp_gstate *gs, const uint8_t *bytes, size_t 
 /* Estado con que arranca el próximo intérprete (lo consume y lo borra), y anchura d0/d1 del CharProc en curso. */
 static _Thread_local const bp_gstate *bp_t3_semilla; /* también una celda de patrón (kripta_patron_mosaico.inc) */
 static _Thread_local double *bp_t3_ancho;
+static _Thread_local bool bp_t3_sin_color; /* tras d1, el glifo se pinta con el color del texto (9.6.5) */
 static void bp_t3_tf(bp_doc *doc, bp_arena *arena, bp_gstate *gs, const bp_val *fdict,
                      const bp_val *resources, int depth);
 
@@ -4096,6 +4097,7 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
         if (bp_t3_ancho && n_ops >= (op_code == BP_OP2('d', '0') ? 2 : 6)) {
             double wx = bp_op_num(ops, n_ops, op_code == BP_OP2('d', '0') ? n_ops - 2 : n_ops - 6, 0.0);
             if (bp_finito(wx)) *bp_t3_ancho = wx;
+            bp_t3_sin_color = op_code == BP_OP2('d', '1');
             bp_t3_ancho = NULL;
         }
         break;
@@ -4571,6 +4573,15 @@ static void bp_gstate_clip_retirar(bp_gstate *gs) {
 
 /* ---- Piezas subpíxel: el trayecto construido, al pintarlo (kripta_puntos_racha.inc) ---- */
 
+static inline bool bp_op_de_color(uint32_t op) {
+    switch (op) {
+    case BP_OP1('g'): case BP_OP1('G'): case BP_OP2('r', 'g'): case BP_OP2('R', 'G'): case BP_OP1('k'): case BP_OP1('K'):
+    case BP_OP2('c', 's'): case BP_OP2('C', 'S'): case BP_OP2('s', 'c'): case BP_OP2('S', 'C'):
+    case BP_OP3('s', 'c', 'n'): case BP_OP3('S', 'C', 'N'): return true;
+    default: return false;
+    }
+}
+
 static inline bool bp_op_de_pieza(uint32_t op) {
     return op == BP_OP1('S') || op == BP_OP1('f') || op == BP_OP1('F') || op == BP_OP2('f', '*');
 }
@@ -4702,6 +4713,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
     bp_gstate gs_stack[BP_MAX_GSTATE];
     int gs_top = 0;
     bp_gstate_init_default(&gs_stack[0], base_ctm);
+    const bool en_glifo = bp_t3_ancho != NULL; /* es un CharProc: tras d1 no cambia de color */
     if (bp_t3_semilla) { /* CharProc de Type3: hereda el estado del texto (kripta_fuente_type3.inc) */
         gs_stack[0] = *bp_t3_semilla;
         bp_t3_semilla = NULL;
@@ -4974,6 +4986,11 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
         op_code = tok.op_code;
 
     dispatch_op:;
+        if (en_glifo && bp_t3_sin_color && bp_op_de_color(op_code)) {
+            n_ops = 0;
+            bp_tok_buf_reset(&tb);
+            continue;
+        }
         bp_gstate *gs = &gs_stack[gs_top];
 #if defined(KRIPTA_A2)
         /* A2 (kripta_path_normalizar.inc): una Bézier recta es exactamente `x3 y3 l`. */
@@ -5480,7 +5497,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                 if (gs->font_res_dict != resources || strcmp(gs->font_name, fname) != 0) {
                     snprintf(gs->font_name, sizeof(gs->font_name), "%s", fname);
                     gs->font_res_dict = resources;
-                    bp_val *fdict = bp_res_lookup(&rc, doc, arena, resources, "Font", gs->font_name);
+                    bp_val *fdict = bp_res_lookup(&rc, doc, arena, resources, "Font", fname);
                     bp_t3_tf(doc, arena, gs, fdict, resources, depth);
                 }
             }
@@ -6410,7 +6427,7 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
             if (gs->font_res_dict != ctx->resources || strcmp(gs->font_name, fname) != 0) {
                 snprintf(gs->font_name, sizeof(gs->font_name), "%s", fname);
                 gs->font_res_dict = ctx->resources;
-                bp_val *fdict = bp_res_lookup(&ctx->rc, ctx->doc, ctx->arena, ctx->resources, "Font", gs->font_name);
+                bp_val *fdict = bp_res_lookup(&ctx->rc, ctx->doc, ctx->arena, ctx->resources, "Font", fname);
                 bp_t3_tf(ctx->doc, ctx->arena, gs, fdict, ctx->resources, ctx->depth);
             }
         }
