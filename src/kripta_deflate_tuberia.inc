@@ -37,7 +37,10 @@
  *   durante la llamada.
  *   Con hueco, los marcadores se resuelven directamente donde diga el llamador: hueco(pos, &n) da
  *   sitio para los n bytes desde pos (puede bajar n; NULL para abandonar) y puesto(pos, n) avisa de
- *   que ya están escritos. */
+ *   que ya están escritos.
+ *   Con parte en lugar de mapa8, cada parte llega entera en una llamada: su número (desde 0, sin huecos), su posición y
+ *   sus bytes en dos tramos seguidos, a y b, que el llamador puede cambiar. Las partes se reparten en orden: cuando
+ *   empieza una llamada, las de todas las partes anteriores han empezado o han acabado, así que puede esperarlas. */
 #ifndef BP_G60_FLUJO_INC
 #define BP_G60_FLUJO_INC
 
@@ -776,6 +779,7 @@ typedef struct g60_cfg {
     size_t zona_ini;       /* zona hasta que la primera aceptada dice la razón del flujo; como mucho zona (0: zona) */
     uint64_t parar;        /* parar al coser este número de bytes (0: todo el flujo) */
     int (*mapa8)(void *ctx, int hilo, uint64_t pos, const uint8_t *p, size_t n);
+    int (*parte)(void *ctx, int hilo, unsigned k, uint64_t pos, uint8_t *a, size_t na, uint8_t *b, size_t nb);
     uint8_t *(*hueco)(void *ctx, uint64_t pos, size_t *n); /* opcional, con puesto */
     int (*puesto)(void *ctx, uint64_t pos, size_t n);
     void (*fin_parte)(void *ctx, int hilo); /* opcional: tras cada parte, en el mismo hilo */
@@ -789,6 +793,7 @@ enum { G60_LIBRE, G60_DECODIFICANDO, G60_DECODIFICADA, G60_COSIDA, G60_MAPEANDO 
 typedef struct g60_ranura {
     int estado;
     unsigned k;               /* número de zona */
+    unsigned orden;           /* número de parte cosida */
     int64_t nominal, fin_zona;/* bytes del flujo comprimido */
     _Atomic int64_t ini;      /* bit de comienzo: G60_INI_PEND, G60_INI_NADA o la posición */
     uint8_t *ent;
@@ -1144,6 +1149,7 @@ static void g60_entregar(g60_tub *t, g60_ranura *r) {
     r->pos = t->salida;
     t->salida += n;
     r->estado = G60_COSIDA;
+    r->orden = t->seq_fin;
     t->cosidas[t->seq_fin++ % G60_RANURAS] = (int)(r - t->ran);
     pthread_cond_broadcast(&t->c); /* despierta a quien vaya a mapearla */
     if (t->cfg->parar && t->salida >= t->cfg->parar) t->fin_flujo = 1; /* parada limpia */
@@ -1214,6 +1220,17 @@ static void g60_coser(g60_tub *t) {
 static int g60_mapear_parte(g60_tub *t, g60_ranura *r, int hilo) {
     const g60_cfg *cfg = t->cfg;
     size_t n16 = r->n16;
+    if (cfg->parte) {
+        uint8_t *a = NULL, *b = NULL;
+        const size_t na = r->cambio ? n16 - G60_VENT : n16, nb = r->n8 + (r->cambio ? G60_VENT : 0);
+        if (na) {
+            /* En su sitio: el símbolo i ocupa los bytes 2i y 2i + 1 y su byte va al i, ya leído. */
+            a = (uint8_t *)(r->b16 + G60_VENT);
+            g63_resolver(r->b16 + G60_VENT, r->tabla, a, na);
+        }
+        if (nb) b = r->cambio ? r->b8 : r->b8 + G60_VENT;
+        return cfg->parte(cfg->ctx, hilo, r->orden, r->pos, a, na, b, nb);
+    }
     if (n16) {
         /* Los últimos G60_VENT símbolos de 16 bits ya están en b8[0, VENT) si hubo cambio. */
         size_t hasta = r->cambio ? n16 - G60_VENT : n16;
@@ -1355,7 +1372,7 @@ static void *g60_hilo_main(void *p) {
 
 static int g60_flujo(const g60_cfg *cfg, uint64_t *total_out) {
     if (total_out) *total_out = 0;
-    if (!cfg || !cfg->mapa8 || cfg->len < 6 || cfg->hilos < 2) return 1;
+    if (!cfg || (!cfg->mapa8 && !cfg->parte) || cfg->len < 6 || cfg->hilos < 2) return 1;
     if (cfg->fd < 0 && !cfg->src) return 1;
     uint8_t cab[2];
     if (cfg->fd < 0) {

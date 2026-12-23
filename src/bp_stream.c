@@ -600,85 +600,7 @@ static uint8_t *bp_decode_lzw(const uint8_t *src, size_t src_len, int early_chan
 
 /* ==================== Predictors (TIFF 2 & PNG 10..15) ==================== */
 
-static inline uint8_t bp_paeth(uint8_t a, uint8_t b, uint8_t c) {
-    int p = (int)a + (int)b - (int)c;
-    int pa = p - (int)a; if (pa < 0) pa = -pa;
-    int pb = p - (int)b; if (pb < 0) pb = -pb;
-    int pc = p - (int)c; if (pc < 0) pc = -pc;
-    if (pa <= pb && pa <= pc) return a;
-    return (pb <= pc) ? b : c;
-}
-
-/* src y dst (y prev) pueden solaparse (bp_apply_predictor filtra en su sitio): sin restrict y
- * con memmove, como kret-pdf-engine arena-5f0974a (commit 5f0974a), © no0bie, AGPL-3.0-only, src/bp_stream.c. */
-static void bp_unfilter_png_row(uint8_t ftype, const uint8_t *src,
-                                const uint8_t *prev, uint8_t *dst,
-                                size_t row_bytes, size_t bpp) {
-    switch (ftype) {
-        default:
-        case 0: /* None */
-            if (dst != src) memmove(dst, src, row_bytes);
-            break;
-        case 1: /* Sub */
-            if (bpp == 3 && row_bytes >= 3) {
-                uint8_t r = 0, g = 0, b = 0;
-                size_t i = 0;
-                for (; i + 3 <= row_bytes; i += 3) {
-                    r = (uint8_t)(r + src[i]);
-                    g = (uint8_t)(g + src[i + 1]);
-                    b = (uint8_t)(b + src[i + 2]);
-                    dst[i] = r;
-                    dst[i + 1] = g;
-                    dst[i + 2] = b;
-                }
-                for (; i < row_bytes; i++) dst[i] = (uint8_t)(src[i] + dst[i - 3]);
-            } else if (bpp == 4 && row_bytes >= 4) {
-                uint8_t r = 0, g = 0, b = 0, a = 0;
-                size_t i = 0;
-                for (; i + 4 <= row_bytes; i += 4) {
-                    r = (uint8_t)(r + src[i]);
-                    g = (uint8_t)(g + src[i + 1]);
-                    b = (uint8_t)(b + src[i + 2]);
-                    a = (uint8_t)(a + src[i + 3]);
-                    dst[i] = r;
-                    dst[i + 1] = g;
-                    dst[i + 2] = b;
-                    dst[i + 3] = a;
-                }
-                for (; i < row_bytes; i++) dst[i] = (uint8_t)(src[i] + dst[i - 4]);
-            } else {
-                for (size_t i = 0; i < bpp && i < row_bytes; i++) dst[i] = src[i];
-                for (size_t i = bpp; i < row_bytes; i++) {
-                    dst[i] = (uint8_t)(src[i] + dst[i - bpp]);
-                }
-            }
-            break;
-        case 2: /* Up */
-            if (!prev) {
-                if (dst != src) memmove(dst, src, row_bytes);
-            } else {
-                for (size_t i = 0; i < row_bytes; i++) {
-                    dst[i] = (uint8_t)(src[i] + prev[i]);
-                }
-            }
-            break;
-        case 3: /* Average */
-            for (size_t i = 0; i < row_bytes; i++) {
-                uint8_t a = (i >= bpp) ? dst[i - bpp] : 0;
-                uint8_t b = prev ? prev[i] : 0;
-                dst[i] = (uint8_t)(src[i] + (((int)a + (int)b) >> 1));
-            }
-            break;
-        case 4: /* Paeth */
-            for (size_t i = 0; i < row_bytes; i++) {
-                uint8_t a = (i >= bpp) ? dst[i - bpp] : 0;
-                uint8_t b = prev ? prev[i] : 0;
-                uint8_t c = (i >= bpp && prev) ? prev[i - bpp] : 0;
-                dst[i] = (uint8_t)(src[i] + bp_paeth(a, b, c));
-            }
-            break;
-    }
-}
+#include "kripta_predictor_png.inc"
 
 static void bp_apply_tiff_row(uint8_t *row, size_t row_bytes, size_t columns, int colors, int bpc) {
     if (bpc == 8) {
@@ -754,7 +676,7 @@ static uint8_t *bp_apply_predictor(uint8_t *buf, size_t *len_io, const bp_val *p
             uint8_t ftype = src_row[0];
             uint8_t *dst_row = buf + r * row_bytes;
             const uint8_t *prev = (r > 0) ? (buf + (r - 1) * row_bytes) : NULL;
-            bp_unfilter_png_row(ftype, src_row + 1, prev, dst_row, row_bytes, bpp);
+            bp_png_tramo(ftype, src_row + 1, prev, dst_row, 0, row_bytes, bpp);
         }
         size_t out_len = n_rows * row_bytes;
         if (rem > 1) {
@@ -762,7 +684,7 @@ static uint8_t *bp_apply_predictor(uint8_t *buf, size_t *len_io, const bp_val *p
             const uint8_t *src_row = buf + n_rows * stride;
             uint8_t *dst_row = buf + out_len;
             const uint8_t *prev = (n_rows > 0) ? (buf + (n_rows - 1) * row_bytes) : NULL;
-            bp_unfilter_png_row(src_row[0], src_row + 1, prev, dst_row, tail_bytes, bpp);
+            bp_png_tramo(src_row[0], src_row + 1, prev, dst_row, 0, tail_bytes, bpp);
             out_len += tail_bytes;
         }
         *len_io = out_len;
@@ -1685,9 +1607,8 @@ retry_raw:
                         const uint8_t *prev = (i > 0)
                             ? (pslot->data + (size_t)(i - 1) * row_bytes)
                             : (has_prev ? prev_row : NULL);
-                        bp_unfilter_png_row(stage_buf[pos], stage_buf + pos + 1,
-                                            prev, pslot->data + (size_t)i * row_bytes,
-                                            row_bytes, (size_t)p->comps);
+                        bp_png_tramo(stage_buf[pos], stage_buf + pos + 1, prev,
+                                     pslot->data + (size_t)i * row_bytes, 0, row_bytes, (size_t)p->comps);
                         pos += raw_stride;
                     }
                     memcpy(prev_row, pslot->data + (size_t)(batch - 1) * row_bytes, row_bytes);
@@ -1703,7 +1624,9 @@ retry_raw:
                     stage_len = rem;
                 }
 
-                if (ret == Z_STREAM_END) break;
+                /* Con todas las filas, la imagen está completa aunque lo que sigue (el Adler-32) esté mal, como en
+                 * las rutas con varios hilos. */
+                if (ret == Z_STREAM_END || rows_done >= ring->total_rows) break;
                 if (ret == Z_DATA_ERROR && window_bits == 0 && rows_done == 0 && stage_len == 0) {
                     need_retry = true;
                     break;
@@ -1747,6 +1670,7 @@ retry_raw:
                     slot = NULL;
                     rows_done += n_rows;
                     slot_fill = 0;
+                    if (rows_done >= ring->total_rows) break;
                 }
 
                 if (ret == Z_STREAM_END) {
@@ -2804,9 +2728,9 @@ static int bp_render_giant_par_flate(bp_doc *doc, size_t off, size_t src_len,
 #if defined(KRIPTA_G60)
     /* Devuelve 1 si no aplica, sin haber leído ni compuesto nada: entonces decodifica bp_par_flate_run. */
     int rc = bp_g60_intentar(&ctx, doc, off, src_len, use_pread, nthreads);
-    if (rc == 1) rc = bp_par_flate_run(&pf_opts, &total_out);
+    if (rc == 1 && info->predictor <= 1) rc = bp_par_flate_run(&pf_opts, &total_out);
 #else
-    int rc = bp_par_flate_run(&pf_opts, &total_out);
+    int rc = info->predictor <= 1 ? bp_par_flate_run(&pf_opts, &total_out) : 1;
 #endif
 
     if (rc == 0) {
@@ -2873,12 +2797,12 @@ static int bp_render_giant_streaming(bp_doc *doc, const bp_val *img_stm, const b
      * pintar, y no se reservan las tablas por columna y por fila (W y H de hasta 2^24) ni el anillo de filas. */
     if ((uint64_t)src_len * (info->is_flate ? 1032u : 1u) < (uint64_t)info->img_w * (uint64_t)info->comps) return 0;
 
-    if (info->is_flate && info->predictor <= 1 &&
-        src_len >= 16u * 1024u * 1024u && num_threads >= 2) {
+    /* Con predictor (los píxeles ya son más de 16 MiB) compensa desde mucho menos: en serie, además, se deshace. */
+    if (info->is_flate && src_len >= (info->predictor <= 1 ? 16u : 1u) * 1024u * 1024u && num_threads >= 2) {
         int prc = bp_render_giant_par_flate(doc, off, src_len, info, ctm, alpha, bm,
                                             surf, dx0, dy0, dx1, dy1, num_threads);
         if (prc == 0) return 0;
-        if (prc < 0) return -1;
+        if (prc < 0 && info->predictor <= 1) return -1;
         /* prc == 1: unsupported stream variant -> clean fallback to the single producer thread below */
     }
 

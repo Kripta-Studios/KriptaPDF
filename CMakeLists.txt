@@ -117,10 +117,12 @@ if(PROJECT_IS_TOP_LEVEL)
         kripta_prueba(${nombre})
     endforeach()
     foreach(nombre IN ITEMS
-            tipo4_diferencial tipo4_cadenas16 patron_area patron_piezas composicion cifrado puntos aplanado piezas)
+            tipo4_diferencial tipo4_cadenas16 patron_area patron_piezas composicion cifrado puntos aplanado piezas
+            predictores)
         kripta_prueba(${nombre} FUENTE_PRIVADA)
     endforeach()
     target_link_libraries(kripta_reduccion PRIVATE ZLIB::ZLIB)
+    target_link_libraries(kripta_predictores PRIVATE ZLIB::ZLIB)
     set_tests_properties(formularios PROPERTIES TIMEOUT 300)
 
     # El motor sin las capas de kripta_profile.h, como en las plataformas que no las tienen, también compila.
