@@ -45,6 +45,10 @@ if(APPLE)
 elseif(UNIX)
     # pread y el resto de POSIX.1-2008: con C_EXTENSIONS OFF, glibc solo declara ISO C
     target_compile_definitions(kret_pdf_engine PRIVATE _POSIX_C_SOURCE=200809L)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        # En C11 estricto, glibc 2.36 solo expone MAP_ANONYMOUS con las extensiones habituales.
+        target_compile_definitions(kret_pdf_engine PRIVATE _DEFAULT_SOURCE)
+    endif()
 endif()
 
 if(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
@@ -134,6 +138,7 @@ if(PROJECT_IS_TOP_LEVEL)
                  COMMAND ${CMAKE_C_COMPILER} -std=c11 -fsyntax-only -Wall -Wextra -DKRIPTA_BASELINE
                          "-D$<JOIN:$<TARGET_PROPERTY:kret_pdf_engine,COMPILE_DEFINITIONS>,;-D>"
                          "-I$<JOIN:$<TARGET_PROPERTY:kret_pdf_engine,INCLUDE_DIRECTORIES>,;-I>"
+                         $<TARGET_PROPERTY:kret_pdf_engine,COMPILE_OPTIONS>
                          $<TARGET_PROPERTY:kret_pdf_engine,SOURCES>
                  WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
                  COMMAND_EXPAND_LISTS)
