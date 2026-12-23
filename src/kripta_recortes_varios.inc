@@ -289,7 +289,7 @@ static __attribute__((noinline)) void c1_franja_saldar(bp_c1_lote *l, c1_sueltos
  * saldados) si los deja (*debe). false si ninguna fila ha cambiado. Sin integrar en c1_tarea_franja: es larga y le
  * quitaría registros al bucle de las operaciones que se saltan. */
 static __attribute__((noinline)) bool c1_franja_varios(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int lo, int hi,
-                                                       c1_sueltos *X, bool *debe) {
+                                                       c1_sueltos *X, bool *debe, const float viva[4]) {
     int ya = lo > o->y0 ? lo : o->y0, yb = hi < o->y1 ? hi : o->y1;
     bool cambio = ya > lo || yb < hi || ya >= yb;
     for (int y = lo; y < hi && (y < ya || ya >= yb); y++) c1_matar_fila(l, y);
@@ -305,8 +305,9 @@ static __attribute__((noinline)) bool c1_franja_varios(bp_c1_lote *l, c1_tmp *t,
         c1_fila_a_enteros(l, y, o->seq, &X[y % KRIPTA_C1_FILAS]);
         cambio = true;
     }
-    int bx0, bx1;
-    c1_caja(l, ya, yb, &bx0, &bx1);
+    /* La caja de la franja antes de este recorte aún contiene las filas que no han muerto. Al pasar la máscara a
+     * entera se conservan, como mucho, los píxeles que tocaban esa caja. */
+    double bx0 = floor(viva[0]), bx1 = ceil(viva[1]);
     if (bx0 >= bx1) return cambio;
 
     /* L: las aristas que pasan por la caja de lo vivo. Las de su izquierda van a vuelta, por
@@ -318,6 +319,7 @@ static __attribute__((noinline)) bool c1_franja_varios(bp_c1_lote *l, c1_tmp *t,
     int vuelta[4 * KRIPTA_C1_FILAS + 1] = {0};
     int nl = 0, nf = 0;
     bool contar = false, izq = o->left_w != NULL;
+    int ini = 0; /* vuelta de las aristas a la izquierda que cortan todas las subfilas */
     uint32_t corta = 0, mixta = 0;
     int *act = t->act, sigue = kp2_primera(o->edges, o->ne, o->kp2_hmax, ya);
     for (int i = sigue; i < o->ne && !contar && o->edges[i].ymin < (float)yb; i++) {
@@ -335,9 +337,12 @@ static __attribute__((noinline)) bool c1_franja_varios(bp_c1_lote *l, c1_tmp *t,
         double xa = q.x0 + q.dx * (0.25 * q.s0 - 0.375), xb = q.x0 + q.dx * (0.25 * q.s1 - 0.625);
         if (c1_mind(xa, xb) >= (double)bx1 + mar) continue;
         if (c1_maxd(xa, xb) <= (double)bx0 - mar) {
-            vuelta[q.s0] += q.dir;
-            vuelta[q.s1] -= q.dir;
-            izq = true;
+            if (q.s0 == 0 && q.s1 == ns) ini += q.dir;
+            else {
+                vuelta[q.s0] += q.dir;
+                vuelta[q.s1] -= q.dir;
+                izq = true;
+            }
             continue;
         }
         if (nl == C1_VARIOS_MAX) {
@@ -355,9 +360,10 @@ static __attribute__((noinline)) bool c1_franja_varios(bp_c1_lote *l, c1_tmp *t,
             }
         }
     }
+    /* Solo hay que reconstruir la vuelta en cada subfila si puede cambiar dentro de la franja. */
     if (izq && !contar) {
         const int *lw = o->left_w ? &o->left_w[(size_t)ya * 4u] : NULL;
-        for (int s = 0, v = 0, antes = 0; s < ns; s++) {
+        for (int s = 0, v = ini, antes = 0; s < ns; s++) {
             v += vuelta[s];
             vuelta[s] = v + (lw ? lw[s] : 0);
             if (s > 0 && vuelta[s] != antes) {
@@ -376,7 +382,11 @@ static __attribute__((noinline)) bool c1_franja_varios(bp_c1_lote *l, c1_tmp *t,
         int nh = -1;
         if (!contar && !(mixta >> r & 1u)) {
             while (z < nr && !(corta >> z & 1u)) z++;
-            nh = c1_huecos(L, nl, o->eo, vuelta[4 * r], r, z, mar, H);
+            nh = c1_huecos(L, nl, o->eo, izq ? vuelta[4 * r] : ini, r, z, mar, H);
+        }
+        if (nh == 0) { /* ningún hueco en estas filas */
+            r = z;
+            continue;
         }
         for (; r < z; r++) {
             int y = ya + r;

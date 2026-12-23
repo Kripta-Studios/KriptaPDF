@@ -1569,7 +1569,7 @@ static void c1_tarea_franja(bp_c1_lote *l, int part, int bi) {
         const c1_op *o = &l->x.ops[k];
         if (o->tipo == C1_RECORTE) {
             bool cambio = o->un_tramo ? c1_franja_recorte(l, t, o, lo, hi, probar) 
-                                      : c1_franja_varios(l, t, o, lo, hi, X, &debe);
+                                      : c1_franja_varios(l, t, o, lo, hi, X, &debe, viva);
             probar = !cambio;
             if (cambio) {
                 c1_vivas(l, lo, hi, &lo, &hi);

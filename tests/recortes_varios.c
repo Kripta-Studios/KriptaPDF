@@ -119,7 +119,46 @@ static void probar(const caso *c) {
     COMPROBAR(malos == 0, "%s: %d canales distintos de los del camino general", c->que, malos);
 }
 
+/* Dos contornos recortan una zona ya limitada. El lado izquierdo del primero queda a la izquierda de toda la zona
+ * viva y cruza cada franja entera. El del segundo solo cruza parte de algunas franjas. Con W se suman sus vueltas,
+ * con W* se mira la paridad. Se prueba también con el primero fuera de página, donde su vuelta ya se ha contado al preparar las aristas. */
+static void probar_vueltas(void) {
+    enum { N = 64 };
+    uint8_t a[N * N * 4];
+    for (int caso = 0; caso < 6; caso++) {
+        const int origen = caso < 3 ? 2 : -2, regla = caso % 3;
+        texto t = {0};
+        poner(&t, "16 0 32 64 re W n 1 0 0 rg 0 0 64 64 re f\n");
+        for (int j = 0; j < 20; j++) {
+            poner(&t, "%d 0 %d 64 re %d 21 %d 22 re %s n 0 1 0 rg 0 0 64 64 re f\n",
+                  origen, 62 - origen, regla == 2 ? 32 : 8, regla == 2 ? -24 : 24, regla == 1 ? "W*" : "W");
+        }
+        pdf p = {0};
+        pdf_arbol(&p, 1, 3, 1);
+        pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 64 64] /Contents 4 0 R >>");
+        pdf_contenido(&p, t.b);
+        pdf_acabar(&p);
+        bp_doc *d = pdf_abrir(&p);
+        dibujar_igual(d, 0, N, a);
+        int malos = 0;
+        for (int y = 0; y < N; y++) {
+            for (int x = 0; x < N; x++) {
+                const uint8_t *c = &a[4 * (y * N + x)];
+                bool fuera = x < 16 || x >= 48;
+                bool hueco = regla != 0 && x < 32 && y >= 21 && y < 43;
+                malos += c[0] != (fuera || hueco ? 255 : 0) || c[1] != (fuera || !hueco ? 255 : 0) ||
+                         c[2] != (fuera ? 255 : 0);
+            }
+        }
+        COMPROBAR(!malos, "vueltas %d: %d píxeles incorrectos", caso, malos);
+        bp_close(d);
+        pdf_liberar(&p);
+        free(t.b);
+    }
+}
+
 int main(void) {
+    probar_vueltas();
     static const caso casos[] = {
         {"estrella de 8 puntas, W", ESTRELLA, 8, {"W", "W"}, 0, 0},
         {"estrella de 3 puntas, W*", ESTRELLA, 3, {"W*", "W*"}, 0, 0},
