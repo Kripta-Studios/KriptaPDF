@@ -3799,7 +3799,7 @@ static inline bool bp_text_is_subpixel(const bp_gstate *gs) {
     return (c * c + d * d) * (gs->font_size * gs->font_size) < 0.25;
 }
 
-static void bp_t3_show(bp_doc *doc, bp_gstate *gs, const uint8_t *bytes, size_t len, bp_surface *surf);
+static void bp_t3_show(bp_doc *doc, bp_gstate *gs, const bp_relleno_ctx *rel, const uint8_t *bytes, size_t len, bp_surface *surf);
 /* Estado con que arranca el próximo intérprete (lo consume y lo borra), y anchura d0/d1 del CharProc en curso. */
 static _Thread_local double *bp_t3_ancho;
 static _Thread_local bool bp_t3_sin_color; /* tras d1, el glifo se pinta con el color del texto (9.6.5) */
@@ -3810,7 +3810,7 @@ static void bp_draw_text_bytes(bp_doc *doc, bp_gstate *gs, const bp_relleno_ctx 
                                size_t len, bp_surface *surf, int depth) {
     if (!bytes || len == 0) return;
     if (gs->t3_font) { /* Type3: cada glifo es un flujo de contenido (kripta_fuente_type3.inc) */
-        bp_t3_show(doc, gs, bytes, len, surf);
+        bp_t3_show(doc, gs, rel, bytes, len, surf);
         return;
     }
     bp_kf_dibujar(doc, gs, rel, bytes, len, surf, depth);

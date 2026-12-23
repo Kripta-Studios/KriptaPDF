@@ -201,7 +201,8 @@ static void bp_t3_tf(bp_doc *doc, bp_arena *arena, bp_gstate *gs, const bp_val *
  * resuelve sus recursos con los /Resources de la fuente o, si no tiene, con los del contexto del Tf.
  * Avance: w0 = Widths[código - FirstChar] (o la anchura de d0/d1, o MissingWidth) por FontMatrix.a;
  * tx = (w0 * Tfs + Tc + Tw[código 32]) * Th. Los modos 3 y 7 no ejecutan el glifo; la pluma avanza igual. */
-static void bp_t3_show(bp_doc *doc, bp_gstate *gs, const uint8_t *bytes, size_t len, bp_surface *surf) {
+static void bp_t3_show(bp_doc *doc, bp_gstate *gs, const bp_relleno_ctx *rel, const uint8_t *bytes, size_t len,
+                       bp_surface *surf) {
     bp_val *font = (bp_val *)gs->t3_font;
     if (!font || !bytes || len == 0) return;
     bp_arena arena;
@@ -300,6 +301,15 @@ static void bp_t3_show(bp_doc *doc, bp_gstate *gs, const uint8_t *bytes, size_t 
                     seed.t3_res = NULL;
                     seed.font_res_dict = NULL;
                     seed.font_name[0] = '\0';
+                    /* un patrón se busca y se coloca donde se eligió, no en los recursos ni el espacio del glifo */
+                    if (seed.fill_cs == BP_CS_PATTERN && !seed.pat_res) {
+                        seed.pat_res = rel->resources;
+                        seed.pat_ctm = rel->base_ctm;
+                    }
+                    if (seed.stroke_cs == BP_CS_PATTERN && !seed.trz_res) {
+                        seed.trz_res = rel->resources;
+                        seed.trz_ctm = rel->base_ctm;
+                    }
                     double *prev_w = bp_t3_ancho;
                     bp_t3_ancho = &d_w;
                     const bool prev_c = bp_t3_sin_color;
