@@ -62,9 +62,15 @@ static inline int bp_pz_peso(const bp_pz_mixta *m) {
     return m->n / 8;
 }
 
+/* El primer vértice como origen evita restar dos productos del tamaño de
+ * las coordenadas al cuadrado cuando se mide una pieza pequeña y lejana. */
 static double bp_pa_area(const bp_pa_pol *q) {
     double s = 0.0;
-    for (int i = 0, k = q->n - 1; i < q->n; k = i++) s += q->x[k] * q->y[i] - q->x[i] * q->y[k];
+    for (int i = 2; i < q->n; i++) {
+        const double ax = q->x[i - 1] - q->x[0], ay = q->y[i - 1] - q->y[0];
+        const double bx = q->x[i] - q->x[0], by = q->y[i] - q->y[0];
+        s += ax * by - bx * ay;
+    }
     return 0.5 * s;
 }
 
