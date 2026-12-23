@@ -5102,6 +5102,13 @@ static inline uint32_t bp_swar_val_4_digits(uint32_t sub) {
 #endif
 #include "kripta_grupos.inc" /* grupos de transparencia no aislados y knockout */
 
+/* Lo que se sabe de los formularios de una página, y lo gastado en ellos, no pasa a la siguiente. */
+static void bp_formularios_pagina(void) {
+    bp_form_n_directos = bp_form_n_repetidos = 0;
+    bp_form_trabajo = 0.0;
+    bp_her_pagina_nueva();
+}
+
 static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                                        bp_content_reader *cr,
                                        const uint8_t *stream_data, size_t stream_len,
@@ -5112,11 +5119,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
     if (!doc || !surf || !surf->rgba) return -1;
     if (depth >= 48) return 0;
     if (!cr && (!stream_data || stream_len == 0)) return 0;
-    if (depth == 0) {
-        bp_form_n_directos = bp_form_n_repetidos = 0;
-        bp_form_trabajo = 0.0;
-        bp_her_pagina_nueva();
-    }
+    if (depth == 0) bp_formularios_pagina();
 
     bp_gstate gs_stack[BP_MAX_GSTATE];
     int gs_top = 0;
@@ -8785,6 +8788,7 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
     bp_grupos_pagina(doc, wpx, hpx);
     bp_patron_pagina(doc);
     bp_dec_pagina(doc);
+    bp_formularios_pagina(); /* el contenido por trozos no pasa por bp_exec_content_stream_impl */
 
     bp_pedir_font_dir(doc, opts);
 
@@ -9697,6 +9701,7 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
         bp_grupos_pagina(doc, wpx, hpx);
         bp_patron_pagina(doc);
         bp_dec_pagina(doc);
+        bp_formularios_pagina();
         bp_arena_init(&fa, 16 * 1024);
         bp_page_resolved pg;
         if (bp_resolve_page(doc, &fa, page_idx, &pg) == 0 && pg.resources && pg.resources->type == BP_VAL_DICT)

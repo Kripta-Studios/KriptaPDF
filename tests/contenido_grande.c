@@ -8,7 +8,8 @@
  *  - cajas escritas con m, l y h, en los dos sentidos, trazadas a rayas o rellenas unas sobre otras;
  *  - contenido marcado con diccionarios de propiedades, con delimitadores en cadenas y comentarios.
  * Además, un flujo único cortado a la mitad o con un bloque dañado, que se dibuja hasta el daño y una sola vez (la
- * caja roja translúcida del principio lo dice), y uno con cierres sueltos. Sale con 0 si todo va bien. */
+ * caja roja translúcida del principio lo dice), y uno con cierres sueltos. Y una página que se dibuja muchas veces
+ * seguidas: lo gastado en sus formularios no se arrastra de un dibujo a otro. Sale con 0 si todo va bien. */
 #include "prueba.h"
 
 enum { LADO = 200, TROZO = 1 << 20 };
@@ -121,6 +122,40 @@ static void probar(const pdf *p, const char *caso) {
     bp_close(d);
 }
 
+/* Un formulario que hereda el color, llamado con muchos distintos, y el mismo contenido una y otra vez. */
+static void probar_seguidas(void) {
+    static uint8_t ref[LADO * LADO * 4], px[LADO * LADO * 4];
+    texto c = {0};
+    for (int k = 0; k < 400; k++) {
+        poner(&c, "%.3f %.3f %.3f rg q 1 0 0 1 %d 0 cm /F Do Q\n", (k * 7 % 400) / 400.0, 0.5, k / 400.0, k % 3);
+    }
+    poner(&c, "1 0 0 rg /F Do\n");
+    for (int k = 0; k < 5; k++) rellenar(&c, 0);
+    texto z = zlib_sin_comprimir(c.b, c.n);
+    pdf p = {0};
+    pdf_arbol(&p, 1, 3, 1);
+    pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] /Resources << /XObject << /F 5 0 R >> >>"
+                   " /Contents 4 0 R >>", LADO, LADO);
+    pdf_flujo(&p, z.b, z.n, "/Filter /FlateDecode");
+    static const char forma[] = "5 5 190 190 re f";
+    pdf_flujo(&p, forma, sizeof(forma) - 1, "/Type /XObject /Subtype /Form /BBox [0 0 200 200] /Resources << >>");
+    pdf_acabar(&p);
+    bp_doc *d = pdf_abrir(&p);
+    dibujar(d, 0, LADO, LADO, 1, ref);
+    const uint8_t *m = ref + (LADO / 2 * LADO + LADO / 2) * 4;
+    COMPROBAR(m[0] == 255 && m[1] == 0 && m[2] == 0, "seguidas: el centro es (%d, %d, %d)", m[0], m[1], m[2]);
+    for (int i = 0; i < 24; i++) {
+        dibujar(d, 0, LADO, LADO, 8, px);
+        const bool igual = memcmp(px, ref, sizeof(ref)) == 0;
+        COMPROBAR(igual, "seguidas: el dibujo %d con 8 hilos no es el de 1", i + 1);
+        if (!igual) break;
+    }
+    bp_close(d);
+    pdf_liberar(&p);
+    free(c.b);
+    free(z.b);
+}
+
 int main(void) {
     static const struct { const char *nombre; int flujos; dano que; } casos[] = {
         {"un flujo", 1, ENTERO}, {"tres flujos", 3, ENTERO}, {"un flujo cortado", 1, CORTADO},
@@ -131,5 +166,6 @@ int main(void) {
         probar(&p, casos[i].nombre);
         pdf_liberar(&p);
     }
+    probar_seguidas();
     return resultado("contenido_grande");
 }
