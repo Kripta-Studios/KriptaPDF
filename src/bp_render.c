@@ -405,6 +405,7 @@ typedef struct bp_gstate {
 
     uint8_t *clip_mask;
     bool clip_owned;
+    bool ko_partes; /* el objeto en curso lo pinta bp_ko_relleno_trazo (kripta_grupos.inc) */
     bp_mascara *clip_grupo; /* si clip_owned: la máscara del grupo que es clip_mask; NULL: es de malloc */
     /* Caja [x0, y0, x1, y1) con todos los píxeles vivos de la máscara clip_caja_de; vale si es clip_mask. Los
      * recortes solo quitan píxeles, así que sigue valiendo después de cualquiera. */
@@ -550,6 +551,33 @@ static bool bp_form_misma_clave(const bp_form_cache_entry *e, const uint8_t *cla
     return e->n_clave == n_clave && (n_clave == 0 || memcmp(e->clave, clave, (size_t)n_clave) == 0);
 }
 
+/* Presupuesto de rellenos con trazo (kripta_relleno_trazo.inc) de la página que dibuja este hilo: los píxeles gastados y su
+ * tope. Todo el contenido de una página se interpreta en el hilo que la dibuja, así que lo gastado entre dos lecturas es de
+ * lo que se ha dibujado en medio, sin nada de otros hilos ni de otras páginas. */
+static _Thread_local struct { int64_t pintura, tope; } bp_rt_cupo;
+
+/* De qué depende lo que se guarda para reutilizar: de nada (0); de que quepa lo que gastó (> 0), que se vuelve a gastar;
+ * de que el presupuesto esté agotado, como lo estaba al empezar; o, si se acabó a la mitad, no se puede reutilizar. Así
+ * reutilizar es siempre lo mismo que volver a dibujar, haya lo que haya guardado. */
+#define BP_RT_AGOTADO (-1)
+#define BP_RT_A_MEDIAS (-2)
+
+/* Lo que se guarda con lo dibujado desde que bp_rt_cupo.pintura valía antes. */
+static inline int64_t bp_rt_gasto(int64_t antes) {
+    if (bp_rt_cupo.pintura == antes) return 0;
+    if (antes > bp_rt_cupo.tope) return BP_RT_AGOTADO;
+    return bp_rt_cupo.pintura > bp_rt_cupo.tope ? BP_RT_A_MEDIAS : bp_rt_cupo.pintura - antes;
+}
+
+/* ¿Vale ahora lo guardado con ese gasto? Si vale, lo descuenta. */
+static inline bool bp_rt_reutilizar(int64_t gasto) {
+    if (gasto == 0) return true;
+    if (gasto == BP_RT_A_MEDIAS || (gasto == BP_RT_AGOTADO) != (bp_rt_cupo.pintura > bp_rt_cupo.tope)) return false;
+    if (gasto > 0 && gasto > bp_rt_cupo.tope - bp_rt_cupo.pintura) return false;
+    bp_rt_cupo.pintura += gasto > 0 ? gasto : 1; /* algo, para que lo que lo contiene también dependa */
+    return true;
+}
+
 /* ¿Vale la textura en la página en curso? Si es solo de ella, lo que se dibuje con ella también lo será. */
 static bool bp_form_misma_pagina(bp_doc *doc, const bp_form_cache_entry *e) {
     if (e->pagina == 0) return true;
@@ -568,7 +596,7 @@ static uint8_t *bp_form_cache_lookup(bp_doc *doc, int obj_num, int recursos, int
         bp_form_cache_entry *e = &doc->form_cache[i];
         if (e->obj_num == obj_num && e->w == cw && e->h == ch && e->muestras == muestras &&
             (e->recursos == 0 || e->recursos == recursos) && bp_form_misma_region(e->bbox, bbox) &&
-            bp_form_misma_clave(e, clave, n_clave) && bp_form_misma_pagina(doc, e)) {
+            bp_form_misma_clave(e, clave, n_clave) && bp_form_misma_pagina(doc, e) && bp_rt_reutilizar(e->rt_gasto)) {
             e->usos++;
             uint8_t *rgba = e->rgba;
             pthread_mutex_unlock(&doc->cache_mu);
@@ -607,12 +635,14 @@ static void bp_form_cache_soltar(bp_doc *doc, const uint8_t *rgba) {
 }
 
 /* Guarda rgba (de bp_tex_bytes(cw, ch)) y la devuelve en uso, como bp_form_cache_lookup (o la que otro hilo guardó
- * antes); si no se guarda, con *owns_out a true: es del llamador. usos: el doc->grupos_usos de antes de dibujarla. */
+ * antes); si no se guarda, con *owns_out a true: es del llamador. usos y rt: el doc->grupos_usos y el bp_rt_cupo.pintura de
+ * antes de dibujarla. */
 static uint8_t *bp_form_cache_insert(bp_doc *doc, int obj_num, int recursos, int cw, int ch, float muestras,
                                      const double bbox[4], const uint8_t *clave, int n_clave, unsigned usos,
-                                     uint8_t *rgba, bool *owns_out) {
+                                     int64_t rt, uint8_t *rgba, bool *owns_out) {
     *owns_out = false;
-    if (obj_num <= 0 || recursos == BP_FORM_AJENOS) {
+    const int64_t gasto = bp_rt_gasto(rt);
+    if (obj_num <= 0 || recursos == BP_FORM_AJENOS || gasto == BP_RT_A_MEDIAS) {
         *owns_out = true;
         return rgba;
     }
@@ -627,7 +657,7 @@ static uint8_t *bp_form_cache_insert(bp_doc *doc, int obj_num, int recursos, int
         bp_form_cache_entry *e = &doc->form_cache[i];
         if (e->obj_num == obj_num && e->w == cw && e->h == ch && e->muestras == muestras &&
             (e->recursos == 0 || e->recursos == recursos) && bp_form_misma_region(e->bbox, bbox) &&
-            bp_form_misma_clave(e, clave, n_clave) && bp_form_misma_pagina(doc, e)) {
+            bp_form_misma_clave(e, clave, n_clave) && e->rt_gasto == gasto && bp_form_misma_pagina(doc, e)) {
             uint8_t *existing = e->rgba;
             e->usos++;
             pthread_mutex_unlock(&doc->cache_mu);
@@ -709,6 +739,7 @@ static uint8_t *bp_form_cache_insert(bp_doc *doc, int obj_num, int recursos, int
     e->usos = 1;
     e->pagina = usos == __atomic_load_n(&doc->grupos_usos, __ATOMIC_RELAXED)
                     ? 0u : __atomic_load_n(&doc->grupos_pagina, __ATOMIC_RELAXED);
+    e->rt_gasto = gasto;
     memcpy(e->bbox, bbox, 4 * sizeof(double));
     e->rgba = rgba;
     doc->form_cache_bytes += bytes;
@@ -1354,6 +1385,7 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
     const float muestras = mtex >= BP_FORM_MUESTRAS ? (float)BP_FORM_MUESTRAS : (float)mtex;
     int recursos = bp_form_recursos(form_res, parent_res);
     const unsigned usos_antes = __atomic_load_n(&doc->grupos_usos, __ATOMIC_RELAXED);
+    const int64_t rt_antes = bp_rt_cupo.pintura;
     uint8_t *cached_u8 = bp_form_cache_lookup(doc, num_cache, recursos, cw, ch, muestras, region, clave, n_clave);
     float *temp_f32 = NULL;
     bool owns_u8 = false;
@@ -1375,7 +1407,7 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
         bp_her_semilla = NULL;
         if (fj_u8) {
             cached_u8 = bp_form_cache_insert(doc, num_cache, recursos, cw, ch, muestras, region, clave, n_clave,
-                                             usos_antes, fj_u8, &owns_u8);
+                                             usos_antes, rt_antes, fj_u8, &owns_u8);
         }
     }
 #endif
@@ -1427,7 +1459,7 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
                 free(frgba);
                 if (bp_tex_con_piramide(cw, ch)) bp_tex_piramide(u8, cw, ch);
                 cached_u8 = bp_form_cache_insert(doc, num_cache, recursos, cw, ch, muestras, region, clave, n_clave,
-                                                 usos_antes, u8, &owns_u8);
+                                                 usos_antes, rt_antes, u8, &owns_u8);
             } else {
                 temp_f32 = frgba;
                 is_premul = false;
@@ -3165,6 +3197,7 @@ static inline void bp_ld_texto(const bp_gstate *gs, const bp_path *ruta, bool *r
                                bool recorta, bp_surface *surf, int depth) {
     (void)gs; (void)ruta; (void)rellena; (void)traza; (void)grosor; (void)recorta; (void)surf; (void)depth;
 }
+static inline void bp_ld_leer(const bp_surface *surf, int depth) { (void)surf; (void)depth; }
 #endif
 /* Vértices de un polígono de n <= 16 puntos en píxeles (dx, dy) y su caja; xs e ys, de paso en paso. Con ejes, si la
  * matriz no gira no se suman sus términos nulos. */
@@ -3649,6 +3682,8 @@ static inline void bp_trazo_color(bp_doc *doc, bp_arena *arena, bp_res_cache *rc
         bp_trazo_patron(doc, arena, rc, fc, resources, gs, path, *base, surf, num_threads, depth);
     else bp_paint_stroke(doc, arena, fc, resources, gs, path, surf, num_threads, depth);
 }
+
+#include "kripta_relleno_trazo.inc" /* relleno y trazo como un solo objeto */
 
 /* Como bp_gstate_ensure_clip_owned, para recortar a continuación con path: si el recorte solo puede dejar viva una
  * caja pequeña, la máscara sale del grupo del hilo con esa caja copiada y el resto, que el recorte mataría, ya a 0. */
@@ -4199,8 +4234,10 @@ static bp_mascara_imagen bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_ca
                             uint32_t op_code) {
 #ifdef KRIPTA_A70 /* A70 */
     /* The only cold operators that reach the surface without bp_paint_fill/_stroke or the
-     * text painting: run them on the coordinator after a drain, with the registry cleared. */
-    if (a70_tls && (op_code == BP_OP2('s', 'h') || op_code == BP_OP2('D', 'o'))) {
+     * text painting, or that read it (kripta_relleno_trazo.inc): run them on the coordinator after a
+     * drain, with the registry cleared. */
+    if (a70_tls && (op_code == BP_OP2('s', 'h') || op_code == BP_OP2('D', 'o') ||
+                    (bp_rt_op(op_code) && bp_rt_aparte(&gs_stack[*gs_top_io])))) {
         a70_reg *a70r = a70_tls;
         a70_direct_begin(a70r);
         const bp_mascara_imagen mascara = bp_exec_cold_op(doc, arena, rc, fc, resources, base_ctm, surf, num_threads, depth,
@@ -4258,25 +4295,21 @@ static bp_mascara_imagen bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_ca
         bp_cerrar_trayecto(gs, path, pending_clip_io, surf, num_threads);
         break;
     case BP_OP1('B'):
-        bp_paint_fill(doc, arena, rc, fc, resources, gs, path, false, base_ctm, surf, num_threads, depth);
-        bp_trazo_color(doc, arena, rc, fc, resources, gs, path, &base_ctm, surf, num_threads, depth);
+        bp_relleno_trazo(doc, arena, rc, fc, resources, gs, path, false, base_ctm, surf, num_threads, depth);
         bp_cerrar_trayecto(gs, path, pending_clip_io, surf, num_threads);
         break;
     case BP_OP2('B', '*'):
-        bp_paint_fill(doc, arena, rc, fc, resources, gs, path, true, base_ctm, surf, num_threads, depth);
-        bp_trazo_color(doc, arena, rc, fc, resources, gs, path, &base_ctm, surf, num_threads, depth);
+        bp_relleno_trazo(doc, arena, rc, fc, resources, gs, path, true, base_ctm, surf, num_threads, depth);
         bp_cerrar_trayecto(gs, path, pending_clip_io, surf, num_threads);
         break;
     case BP_OP1('b'):
         bp_path_close(path);
-        bp_paint_fill(doc, arena, rc, fc, resources, gs, path, false, base_ctm, surf, num_threads, depth);
-        bp_trazo_color(doc, arena, rc, fc, resources, gs, path, &base_ctm, surf, num_threads, depth);
+        bp_relleno_trazo(doc, arena, rc, fc, resources, gs, path, false, base_ctm, surf, num_threads, depth);
         bp_cerrar_trayecto(gs, path, pending_clip_io, surf, num_threads);
         break;
     case BP_OP2('b', '*'):
         bp_path_close(path);
-        bp_paint_fill(doc, arena, rc, fc, resources, gs, path, true, base_ctm, surf, num_threads, depth);
-        bp_trazo_color(doc, arena, rc, fc, resources, gs, path, &base_ctm, surf, num_threads, depth);
+        bp_relleno_trazo(doc, arena, rc, fc, resources, gs, path, true, base_ctm, surf, num_threads, depth);
         bp_cerrar_trayecto(gs, path, pending_clip_io, surf, num_threads);
         break;
     case BP_OP1('n'):
@@ -5686,7 +5719,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
         if (ko && bp_ko_pinta(op_code)) {
             ko_grupo = surf;
             surf = &ko->elem;
-            bp_ko_forma(ko, gs, op_code);
+            bp_ko_forma(ko, gs, op_code, ko_grupo, &fc, num_threads, depth);
         }
 
         switch (op_code) {
@@ -6169,7 +6202,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
         }
         if (ko_grupo) {
             surf = ko_grupo;
-            if (!bp_ko_componer(ko, &gs_stack[gs_top], &fc, resources, surf, num_threads, depth, mascara)) break;
+            if (!bp_ko_componer(ko, &gs_stack[gs_top], resources, mascara)) break;
         }
 
         n_ops = 0;
@@ -8971,6 +9004,7 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
     bp_kf_pagina(doc, wpx, hpx);
     bp_inl_pagina(doc);
     bp_grupos_pagina(doc, wpx, hpx);
+    bp_rt_pagina(wpx, hpx);
     bp_patron_pagina(doc);
     bp_dec_pagina(doc);
     bp_formularios_pagina(); /* el contenido por trozos no pasa por bp_exec_content_stream_impl */
@@ -9886,6 +9920,7 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
         bp_kf_pagina(doc, wpx, hpx);
         bp_inl_pagina(doc);
         bp_grupos_pagina(doc, wpx, hpx);
+        bp_rt_pagina(wpx, hpx);
         bp_patron_pagina(doc);
         bp_dec_pagina(doc);
         bp_formularios_pagina();

@@ -452,6 +452,7 @@ typedef struct bp_form_cache_entry {
     float muestras;            /* las de la superficie del formulario (parte de la clave: lo que ven sus hijos) */
     int usos;                  /* quién la está leyendo (bp_form_cache_soltar); con alguno no se expulsa */
     unsigned pagina;           /* la única página en la que vale (bp_doc.grupos_pagina); 0: en todas */
+    int64_t rt_gasto;          /* de qué presupuesto de rellenos con trazo depende (bp_rt_gasto) */
     double bbox[4];
     uint8_t *clave;            /* lo que heredó el formulario al dibujarse (kripta_herencia.inc); n_clave 0 si nada */
     int n_clave;

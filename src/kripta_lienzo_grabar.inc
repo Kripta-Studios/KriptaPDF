@@ -194,6 +194,7 @@ static bool bp_ld_meter_formulario(bp_bg1_lienzo *ld, bp_doc *doc, bp_arena *are
     R->ok = true;
     R->lienzo = ld;
     R->capturar = bp_ld_capturar_grupo;
+    const int64_t rt_antes = bp_rt_cupo.pintura;
     bp_fj_rec *rec_antes = bp_fj_r;
     bp_bg1_lienzo *ld_antes = bp_bg1_ld;
     bp_fj_r = R;
@@ -239,6 +240,7 @@ static bool bp_ld_meter_formulario(bp_bg1_lienzo *ld, bp_doc *doc, bp_arena *are
     }
     bp_fj_rec_liberar(doc, R);
     free(R);
+    if (!hecho) bp_rt_cupo.pintura = rt_antes; /* se vuelve a dibujar */
     return hecho;
 }
 

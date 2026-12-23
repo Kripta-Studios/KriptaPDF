@@ -21,8 +21,9 @@
  * pinta cada objeto en una superficie aparte con alfa 1, Normal y sin máscara suave: su alfa es la forma (la
  * cobertura con el recorte) salvo con una máscara suave propia de la imagen. El alfa constante (/ca o /CA) y la
  * máscara suave son opacidad q, o forma si /AIS es true (11.6.4). El alfa propio de patrones y grupos anidados
- * cuenta como forma; en B (relleno y trazo, un solo objeto) y en el texto se toma la constante del relleno,
- * salvo en los modos de solo trazo.
+ * cuenta como forma. Relleno y trazo a la vez (B, o texto con Tr 2 y 6) son un solo objeto en el que el trazo sustituye
+ * al relleno (11.7.4.4): si /ca y /CA son distintos se componen uno detrás de otro, cada uno con su constante
+ * (bp_ko_relleno_trazo).
  *
  * Coste: estos grupos se dibujan a la resolución del destino, sin caché, y el knockout recorre el grupo una vez
  * por objeto. Cada pasada por el contenido (sus píxeles más sus bytes) y cada objeto del knockout (sus píxeles) se
@@ -233,10 +234,18 @@ typedef struct bp_ko {
     float ca, CA, q;     /* lo que bp_ko_forma quita del estado gráfico */
     bp_blend_mode bm;
     bp_val *smask;
+    bp_mat smask_ctm;
+    /* Para componer desde dentro del objeto (bp_ko_relleno_trazo): el grupo y su intérprete. */
+    bp_surface *grupo;
+    bp_func_cache *fc;
+    int num_threads, depth;
 } bp_ko;
 
 /* El bp_ko del siguiente bp_exec_content_stream (lo recoge y lo borra el intérprete, como bp_t3_semilla). */
 static __thread bp_ko *bp_ko_semilla;
+/* El del objeto en curso, si su estado gráfico tiene ko_partes. Al pintar un objeto puede dibujarse otro grupo knockout (en su
+ * máscara suave o su patrón): bp_grupo_pintar lo deja como estaba. */
+static __thread bp_ko *bp_ko_actual;
 
 /* Operadores que pintan un objeto. */
 static inline bool bp_ko_pinta(uint32_t op) {
@@ -252,39 +261,46 @@ static inline bool bp_ko_pinta(uint32_t op) {
 }
 
 /* Antes de pintar el objeto op: alfa 1, Normal y sin máscara suave, para que su alfa sea su forma. */
-static void bp_ko_forma(bp_ko *ko, bp_gstate *gs, uint32_t op) {
+static void bp_ko_forma(bp_ko *ko, bp_gstate *gs, uint32_t op, bp_surface *grupo, bp_func_cache *fc, int num_threads,
+                        int depth) {
     ko->ca = gs->fill_alpha;
     ko->CA = gs->stroke_alpha;
     ko->bm = gs->bm;
     ko->smask = gs->smask_dict;
-    bool trazo = op == BP_OP1('S') || op == BP_OP1('s');
-    if (op == BP_OP2('T', 'j') || op == BP_OP2('T', 'J') || op == BP_OP1('\'') || op == BP_OP1('"'))
+    ko->smask_ctm = gs->smask_ctm;
+    ko->grupo = grupo;
+    ko->fc = fc;
+    ko->num_threads = num_threads;
+    ko->depth = depth;
+    bool trazo = op == BP_OP1('S') || op == BP_OP1('s'), ambos = bp_rt_op(op);
+    if (op == BP_OP2('T', 'j') || op == BP_OP2('T', 'J') || op == BP_OP1('\'') || op == BP_OP1('"')) {
         trazo = gs->render_mode == 1 || gs->render_mode == 5;
+        ambos = !gs->t3_font && (gs->render_mode == 2 || gs->render_mode == 6);
+    }
     ko->q = trazo ? ko->CA : ko->ca;
+    gs->ko_partes = ambos && ko->ca != ko->CA;
+    bp_ko_actual = ko;
     gs->fill_alpha = 1.0f;
     gs->stroke_alpha = 1.0f;
     gs->bm = BP_BM_NORMAL;
     gs->smask_dict = NULL;
 }
 
-/* Después: devuelve el estado gráfico y compone el objeto (ko->elem) en el grupo, que deja limpio para el
- * siguiente. false si se acabó el presupuesto (ko->agotado). */
-static bool bp_ko_componer(bp_ko *ko, bp_gstate *gs, bp_func_cache *fc, const bp_val *res, bp_surface *grupo,
-                           int num_threads, int depth, bp_mascara_imagen mascara) {
-    gs->fill_alpha = ko->ca;
-    gs->stroke_alpha = ko->CA;
-    gs->bm = ko->bm;
-    gs->smask_dict = ko->smask;
-    size_t n = (size_t)grupo->w * (size_t)grupo->h;
-    if (!bp_grupos_cobrar(ko->doc, n)) {
+/* Compone en el grupo, con la constante q_obj, lo pintado en ko->elem con el estado gs, que no sale de la caja, y lo deja
+ * limpio. mascara: la propia del objeto, si es una imagen; entonces la caja es todo el grupo. false si se acabó el
+ * presupuesto (ko->agotado). */
+static bool bp_ko_fundir(bp_ko *ko, const bp_gstate *gs, float q_obj, const int caja[4], const bp_val *res,
+                         bp_mascara_imagen mascara) {
+    bp_surface *grupo = ko->grupo;
+    if (caja[0] >= caja[2] || caja[1] >= caja[3]) return true;
+    if (ko->agotado || !bp_grupos_cobrar(ko->doc, (size_t)(caja[2] - caja[0]) * (size_t)(caja[3] - caja[1]))) {
         ko->agotado = true;
         return false;
     }
     float *lum = NULL;
     if (ko->smask && mascara == BP_IM_SIN_MASCARA) {
-        const int toda[4] = {0, 0, grupo->w, grupo->h};
-        lum = bp_render_smask_lum(ko->doc, ko->arena, fc, ko->smask, res, gs->smask_ctm, NULL, grupo, toda,
-                                  num_threads, depth);
+        lum = bp_render_smask_lum(ko->doc, ko->arena, ko->fc, ko->smask, res, ko->smask_ctm, NULL, grupo, caja,
+                                  ko->num_threads, ko->depth);
     }
     /* Un /Mask explícito o por color ya forma parte de fs. Con /SMask o alfa JPX y /AIS false, en cambio,
      * e[3] es el producto de la forma por la máscara. Reconstruye la forma en esta misma pasada, sin otra
@@ -292,49 +308,71 @@ static bool bp_ko_componer(bp_ko *ko, bp_gstate *gs, bp_func_cache *fc, const bp
      * También donde el alfa es cero se quita la contribución del objeto anterior. */
     bp_mat inv;
     const bool opacidad_imagen = mascara == BP_IM_ALFA && !gs->alfa_forma && bp_mat_invert(gs->ctm, &inv);
-    float *e = ko->elem.rgba, *r = grupo->rgba;
-    for (size_t i = 0; i < n; i++, e += 4, r += 4) {
-        float fs = e[3];
-        float q = lum ? ko->q * lum[i] : ko->q;
-        if (opacidad_imagen) {
-            if (fs <= 0.0f) {
-                double u, v;
-                bp_mat_apply(inv, (double)(i % (size_t)grupo->w) + 0.5, (double)(i / (size_t)grupo->w) + 0.5, &u, &v);
-                if (u < 0.0 || u > 1.0 || v < 0.0 || v > 1.0) continue;
+    for (int y = caja[1]; y < caja[3]; y++) {
+        size_t i = (size_t)y * (size_t)grupo->w + (size_t)caja[0];
+        float *e = ko->elem.rgba + i * 4u, *r = grupo->rgba + i * 4u;
+        for (int x = caja[0]; x < caja[2]; x++, i++, e += 4, r += 4) {
+            float fs = e[3];
+            float q = lum ? q_obj * lum[i] : q_obj;
+            if (opacidad_imagen) {
+                if (fs <= 0.0f) {
+                    double u, v;
+                    bp_mat_apply(inv, (double)x + 0.5, (double)y + 0.5, &u, &v);
+                    if (u < 0.0 || u > 1.0 || v < 0.0 || v > 1.0) continue;
+                }
+                fs = gs->clip_mask ? gs->clip_mask[i] * (1.0f / 255.0f) : 1.0f;
+                if (fs > 0.0f) q *= bp_clampf(e[3] / fs, 0.0f, 1.0f);
+            } else if (gs->alfa_forma) {
+                fs *= q;
+                q = 1.0f;
             }
-            fs = gs->clip_mask ? gs->clip_mask[i] * (1.0f / 255.0f) : 1.0f;
-            if (fs > 0.0f) q *= bp_clampf(e[3] / fs, 0.0f, 1.0f);
-        } else if (gs->alfa_forma) {
-            fs *= q;
-            q = 1.0f;
+            if (fs <= 0.0f) {
+                if (e[3] > 0.0f) e[0] = e[1] = e[2] = e[3] = 0.0f;
+                continue;
+            }
+            if (fs > 1.0f) fs = 1.0f;
+            float k[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+            if (ko->fondo) memcpy(k, ko->fondo + i * 4u, sizeof(k));
+            bp_surface kp = *grupo;
+            kp.w = kp.h = 1;
+            kp.rgba = k;
+            bp_composite_pixel(&kp, 0, e[0], e[1], e[2], q, ko->bm);
+            bp_rt_sustituir(r, k, fs);
+            if (ko->alfa_g) ko->alfa_g[i] = ko->alfa_g[i] * (1.0f - fs) + q * fs;
+            e[0] = e[1] = e[2] = e[3] = 0.0f;
         }
-        if (fs <= 0.0f) {
-            if (e[3] > 0.0f) e[0] = e[1] = e[2] = e[3] = 0.0f;
-            continue;
-        }
-        if (fs > 1.0f) fs = 1.0f;
-        float k[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-        if (ko->fondo) memcpy(k, ko->fondo + i * 4u, sizeof(k));
-        bp_surface kp = *grupo;
-        kp.w = kp.h = 1;
-        kp.rgba = k;
-        bp_composite_pixel(&kp, 0, e[0], e[1], e[2], q, ko->bm);
-        float ra = r[3] * (1.0f - fs) + k[3] * fs;
-        if (ra > 1e-7f) {
-            float wr = r[3] * (1.0f - fs) / ra, wk = k[3] * fs / ra;
-            r[0] = r[0] * wr + k[0] * wk;
-            r[1] = r[1] * wr + k[1] * wk;
-            r[2] = r[2] * wr + k[2] * wk;
-        } else {
-            r[0] = r[1] = r[2] = 0.0f;
-            ra = 0.0f;
-        }
-        r[3] = ra;
-        if (ko->alfa_g) ko->alfa_g[i] = ko->alfa_g[i] * (1.0f - fs) + q * fs;
-        e[0] = e[1] = e[2] = e[3] = 0.0f;
     }
     free(lum);
     return true;
+}
+
+/* Después: devuelve el estado gráfico y compone el objeto (ko->elem) en el grupo, que deja limpio para el
+ * siguiente. false si se acabó el presupuesto (ko->agotado). */
+static bool bp_ko_componer(bp_ko *ko, bp_gstate *gs, const bp_val *res, bp_mascara_imagen mascara) {
+    gs->fill_alpha = ko->ca;
+    gs->stroke_alpha = ko->CA;
+    gs->bm = ko->bm;
+    gs->smask_dict = ko->smask;
+    gs->ko_partes = false;
+    const int toda[4] = {0, 0, ko->grupo->w, ko->grupo->h};
+    return bp_ko_fundir(ko, gs, ko->q, toda, res, mascara);
+}
+
+/* bp_relleno_trazo en un grupo knockout, con /ca y /CA distintos: el relleno se compone solo, y el trazo, detrás. */
+static void bp_ko_relleno_trazo(bp_res_cache *rc, const bp_val *resources, const bp_gstate *gs, bp_path *path,
+                                bool even_odd, bp_mat base_ctm) {
+    bp_ko *ko = bp_ko_actual;
+    bp_gstate g = *gs;
+    g.ko_partes = false;
+    bp_path_asentar(path);
+    int caja[4];
+    bp_paint_fill(ko->doc, ko->arena, rc, ko->fc, resources, &g, path, even_odd, base_ctm, &ko->elem, ko->num_threads,
+                  ko->depth);
+    bp_caja_ruta(path, g.ctm, ko->elem.w, ko->elem.h, caja);
+    if (!bp_ko_fundir(ko, &g, ko->ca, caja, resources, BP_IM_SIN_MASCARA)) return;
+    bp_trazo_color(ko->doc, ko->arena, rc, ko->fc, resources, &g, path, &base_ctm, &ko->elem, ko->num_threads, ko->depth);
+    bp_caja_trazo(path, &g, ko->elem.w, ko->elem.h, caja);
+    bp_ko_fundir(ko, &g, ko->CA, caja, resources, BP_IM_SIN_MASCARA);
 }
 
 /* Quita del píxel g de un grupo no aislado la contribución de su fondo (11.4.8); a es su alfa sin el fondo. */
@@ -418,11 +456,12 @@ static bool bp_grupo_pintar(bp_doc *doc, bp_arena *arena, const bp_val *form_stm
             }
             memcpy(g, fondo, n * 4u * sizeof(float));
         }
-        bp_ko ko = {doc, arena, gs_surf, fondo, alfa_g, false, 1.0f, 1.0f, 1.0f, BP_BM_NORMAL, NULL};
+        bp_ko ko = {.doc = doc, .arena = arena, .elem = gs_surf, .fondo = fondo, .alfa_g = alfa_g};
         ko.elem.rgba = elem;
         const bp_herencia *her = bp_her_semilla; /* lo recoge cada pasada */
         const int directos = bp_form_n_directos;
         const bool dentro = bp_grupo_en_pasada;
+        bp_ko *const ko_fuera = bp_ko_actual;
         bp_grupo_en_pasada = dentro || iso;
         bp_ko_semilla = knockout ? &ko : NULL;
         bp_exec_content_stream(doc, arena, fdata, flen, form_res, sub_ctm, &gs_surf, num_threads, depth + 1);
@@ -437,6 +476,7 @@ static bool bp_grupo_pintar(bp_doc *doc, bp_arena *arena, const bp_val *form_stm
             bp_exec_content_stream(doc, arena, fdata, flen, form_res, sub_ctm, &iso_surf, num_threads, depth + 1);
         }
         bp_grupo_en_pasada = dentro;
+        bp_ko_actual = ko_fuera;
         hecho = !ko.agotado;
     }
     if (hecho) {

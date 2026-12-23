@@ -331,6 +331,12 @@ static void bp_ld_texto(const bp_gstate *gs, const bp_path *ruta, bool *rellena,
     if (*rellena || *traza) bp_bg1_vaciar(ld, false);
 }
 
+/* Pinta lo pendiente en surf: lo que sigue la lee. */
+static void bp_ld_leer(const bp_surface *surf, int depth) {
+    bp_bg1_lienzo *ld = bp_bg1_activo(surf, depth);
+    if (ld) bp_bg1_vaciar(ld, false);
+}
+
 /* LD1: el polígono de un píxel del intérprete (bp_composite_pixel en idx). */
 static bool bp_ld_meter_pixel(bp_bg1_lienzo *ld, int idx, float r, float g, float b, float a, bp_blend_mode bm) {
     bp_bg1_item *it = bp_bg1_hueco(ld);

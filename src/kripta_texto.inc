@@ -35,16 +35,19 @@ static void bp_kf_fin_texto(bp_gstate *gs, bp_surface *surf, int num_threads) {
  * activo se encola en sus bandas como cualquier trayecto; lo que no quepa se pinta aquí tras vaciar la cola.
  * Con el lienzo de BG1 pendiente, van a su lista de dibujo (bp_ld_texto). Un relleno con patrón
  * (de mosaico o de sombreado) lo pinta bp_paint_fill con el contorno de los glifos como zona, igual que un
- * trayecto (9.3.6: el texto es un trayecto que se rellena), y un trazo con patrón, bp_trazo_patron. */
+ * trayecto (9.3.6: el texto es un trayecto que se rellena), y un trazo con patrón, bp_trazo_patron. Con relleno y trazo
+ * que hay que pintar como un solo objeto (bp_rt_aparte), lo hace bp_relleno_trazo, como B. Con máscara suave (11.6.4.3),
+ * lo que sigue también va como un trayecto. */
 static void bp_kf_pintar(bp_doc *doc, const bp_gstate *gs, const bp_relleno_ctx *rel, bp_path *ruta,
                          bool rellena, bool traza, double grosor, bp_surface *surf, int depth) {
-    if (rellena && gs->fill_cs == BP_CS_PATTERN && gs->fill_pat_name[0]) {
+    const bool objeto = rellena && traza && bp_rt_aparte(gs);
+    if (!objeto && rellena && gs->fill_cs == BP_CS_PATTERN && gs->fill_pat_name[0]) {
         bp_paint_fill(doc, rel->arena, rel->rc, rel->fc, rel->resources, gs, ruta, false, rel->base_ctm, surf,
                       rel->num_threads, depth);
         rellena = false;
         if (!traza) return;
     }
-    if (traza && gs->stroke_cs == BP_CS_PATTERN) {
+    if (!objeto && traza && gs->stroke_cs == BP_CS_PATTERN) {
         if (rellena) bp_kf_pintar(doc, gs, rel, ruta, true, false, grosor, surf, depth);
         bp_gstate g = *gs; /* el trazo con el grosor de glifo */
         g.line_width = grosor;
@@ -55,7 +58,7 @@ static void bp_kf_pintar(bp_doc *doc, const bp_gstate *gs, const bp_relleno_ctx 
 #ifdef KRIPTA_A70
     if (a70_tls) {
         a70_reg *r = a70_tls;
-        if (rellena && a70_try_fill(r, gs, ruta, false, surf, 1)) rellena = false;
+        if (rellena && !objeto && a70_try_fill(r, gs, ruta, false, surf, 1)) rellena = false;
         if (traza && !rellena) {
             bp_gstate g = *gs; /* el trazo con el grosor de glifo */
             g.line_width = grosor;
@@ -68,6 +71,22 @@ static void bp_kf_pintar(bp_doc *doc, const bp_gstate *gs, const bp_relleno_ctx 
         return;
     }
 #endif
+    if (objeto || gs->smask_dict) {
+        bp_gstate g = *gs; /* el trazo con el grosor de glifo */
+        g.line_width = grosor;
+        /* como abajo, los colores en un hilo; los patrones, que cubren más, en todos */
+        const bool simple = gs->fill_cs != BP_CS_PATTERN && gs->stroke_cs != BP_CS_PATTERN;
+        bp_ld_leer(surf, depth);
+        const int nt = simple ? 1 : rel->num_threads;
+        if (rellena && traza) {
+            bp_relleno_trazo(doc, rel->arena, rel->rc, rel->fc, rel->resources, &g, ruta, false, rel->base_ctm, surf, nt, depth);
+        } else if (rellena) {
+            bp_paint_fill(doc, rel->arena, rel->rc, rel->fc, rel->resources, &g, ruta, false, rel->base_ctm, surf, nt, depth);
+        } else {
+            bp_trazo_color(doc, rel->arena, rel->rc, rel->fc, rel->resources, &g, ruta, &rel->base_ctm, surf, nt, depth);
+        }
+        return;
+    }
     const bool recorta = bp_kf_rec_tls.activo || (gs->render_mode >= 4 && gs->render_mode <= 7);
     bp_ld_texto(gs, ruta, &rellena, &traza, grosor, recorta, surf, depth);
     if (rellena) {

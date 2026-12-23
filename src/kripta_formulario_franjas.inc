@@ -606,6 +606,7 @@ static uint8_t *bp_fj_franjas(bp_doc *doc, bp_arena *arena, const bp_val *form_s
         free(fdata);
         return NULL;
     }
+    const int64_t rt_antes = bp_rt_cupo.pintura;
     bp_fj_rec R;
     memset(&R, 0, sizeof(R));
     R.depth = depth;
@@ -636,6 +637,7 @@ static uint8_t *bp_fj_franjas(bp_doc *doc, bp_arena *arena, const bp_val *form_s
     }
     /* Las fichas de máscara ya las liberó el operador Do (free(lum)). */
     bp_fj_rec_liberar(doc, &R);
+    if (!u8) bp_rt_cupo.pintura = rt_antes; /* se vuelve a dibujar */
     return u8;
 }
 
@@ -700,6 +702,7 @@ static bool bp_fj_sobremuestrear(bp_doc *doc, bp_arena *arena, const bp_val *for
     const bp_mat m = {form_ctm.a * s, form_ctm.b * s, form_ctm.c * s, form_ctm.d * s,
                       (form_ctm.e - px[0]) * s, (form_ctm.f - px[1]) * s};
     b->R.ok = bp_recorte_de(caja, m, &b->recorte);
+    const int64_t rt_antes = bp_rt_cupo.pintura;
     bp_fj_rec *prev = bp_fj_r;
     bp_fj_r = &b->R;
     __atomic_add_fetch(&bp_fj_activos, 1, __ATOMIC_RELAXED);
@@ -710,6 +713,7 @@ static bool bp_fj_sobremuestrear(bp_doc *doc, bp_arena *arena, const bp_val *for
     free(fdata);
     bp_form_trabajo += b->R.area; /* también si no vale: los hijos ya se han dibujado */
     if (!b->R.ok) {
+        bp_rt_cupo.pintura = rt_antes; /* se vuelve a dibujar */
         bp_fj_rec_liberar(doc, &b->R);
         free(b);
         return false;

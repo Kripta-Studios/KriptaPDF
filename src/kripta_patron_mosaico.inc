@@ -56,6 +56,7 @@ typedef struct bp_patron_sup {
     float muestras, color[3];
     float *rgba;
     float media[4]; /* premultiplicada */
+    int64_t rt_gasto; /* bp_rt_gasto */
     uint64_t uso;
 } bp_patron_sup;
 
@@ -194,11 +195,12 @@ static const bp_patron_sup *bp_patron_superficie(bp_doc *doc, bp_arena *arena, c
         bp_patron_sup *s = &g->s[i];
         if (s->obj_num == obj && s->w == w && s->h == h && s->res == res && s->muestras == muestras &&
             s->m.a == m.a && s->m.b == m.b && s->m.c == m.c && s->m.d == m.d && s->m.e == m.e && s->m.f == m.f &&
-            memcmp(s->color, c->color, sizeof(s->color)) == 0) {
+            memcmp(s->color, c->color, sizeof(s->color)) == 0 && bp_rt_reutilizar(s->rt_gasto)) {
             s->uso = ++g->uso;
             return s;
         }
     }
+    const int64_t rt_antes = bp_rt_cupo.pintura;
     const size_t n = (size_t)w * (size_t)h;
     size_t len = 0;
     uint8_t *datos = bp_decode_stream(doc, arena, c->stm, &len);
@@ -216,7 +218,8 @@ static const bp_patron_sup *bp_patron_superficie(bp_doc *doc, bp_arena *arena, c
         return NULL;
     }
     bp_patron_sup *r = &g->s[g->n++];
-    *r = (bp_patron_sup){obj, w, h, res, m, muestras, {c->color[0], c->color[1], c->color[2]}, s.rgba, {0}, ++g->uso};
+    *r = (bp_patron_sup){obj, w, h, res, m, muestras, {c->color[0], c->color[1], c->color[2]}, s.rgba, {0},
+                         bp_rt_gasto(rt_antes), ++g->uso};
     g->bytes += n * 4u * sizeof(float);
     double t[4] = {0.0, 0.0, 0.0, 0.0};
     for (size_t i = 0; i < n; i++) {
