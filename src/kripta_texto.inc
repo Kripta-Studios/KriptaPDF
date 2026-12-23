@@ -32,7 +32,7 @@ static void bp_kf_fin_texto(bp_gstate *gs, bp_surface *surf, int num_threads) {
  * activo se encola en sus bandas como cualquier trayecto; lo que no quepa se pinta aquí tras vaciar la cola.
  * Con el lienzo de BG1 pendiente, van a su lista de dibujo (bp_ld_texto). Un relleno con patrón
  * (de mosaico o de sombreado) lo pinta bp_paint_fill con el contorno de los glifos como zona, igual que un
- * trayecto (9.3.6: el texto es un trayecto que se rellena). */
+ * trayecto (9.3.6: el texto es un trayecto que se rellena), y un trazo con patrón, bp_trazo_patron. */
 static void bp_kf_pintar(bp_doc *doc, const bp_gstate *gs, const bp_relleno_ctx *rel, bp_path *ruta,
                          bool rellena, bool traza, double grosor, bp_surface *surf, int depth) {
     if (rellena && gs->fill_cs == BP_CS_PATTERN && gs->fill_pat_name[0]) {
@@ -40,6 +40,14 @@ static void bp_kf_pintar(bp_doc *doc, const bp_gstate *gs, const bp_relleno_ctx 
                       rel->num_threads, depth);
         rellena = false;
         if (!traza) return;
+    }
+    if (traza && gs->stroke_cs == BP_CS_PATTERN) {
+        if (rellena) bp_kf_pintar(doc, gs, rel, ruta, true, false, grosor, surf, depth);
+        bp_gstate g = *gs; /* el trazo con el grosor de glifo */
+        g.line_width = grosor;
+        bp_trazo_patron(doc, rel->arena, rel->rc, rel->fc, rel->resources, &g, ruta, rel->base_ctm, surf,
+                        rel->num_threads, depth);
+        return;
     }
 #ifdef KRIPTA_A70
     if (a70_tls) {

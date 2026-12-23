@@ -8,6 +8,8 @@
  *  2. Lo mismo con un patrón de sombreado axial de rojo (x = 0) a azul (x = 100).
  *  3. TJ de cuerpo 20 en (40, 40) con el mosaico: azul dentro de la caja (50, 50) y blanco fuera (10, 10).
  *  4. Como 3 con el modo 2 (relleno y trazo verde de 2): el trazo sigue con su color (36, 50) y dentro, el patrón.
+ *  5. Al revés que 4: relleno rojo y trazo de 4 con el mosaico, amarillo en (36, 55).
+ *  6. Modo 1 (solo trazo) con el sombreado axial: su color en (36, 50) y nada dentro.
  * Cada página, igual con 1 y con 8 hilos. Sale con 0 si todo va bien. */
 #include "prueba.h"
 
@@ -24,7 +26,7 @@ static const char ttf_hex[] =
     "0000000203e8000003e8ff38000000000000000000000022000100000002000400010000000000010000000000000000000000000000"
     "000000000000000600000003000000000000000000000000000000000000000000000000000000000000";
 
-#define MOSAICO "/P 14 0 R"
+#define MOSAICO "/P 18 0 R"
 #define AXIAL "/P << /PatternType 2 /Shading << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 100 0] /Extend [true true]" \
               " /Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >> >> >>"
 
@@ -40,13 +42,16 @@ static const pagina paginas[] = {
     {MOSAICO, "/Pattern cs /P scn BT /F1 20 Tf 40 40 Td [(A)] TJ ET", {50, 10}, {50, 10}, {{0, 0, 255}, {255, 255, 255}}},
     {MOSAICO, "/Pattern cs /P scn 0 1 0 RG 2 w BT 2 Tr /F1 20 Tf 40 40 Td (A) Tj ET", {50, 36}, {50, 50},
      {{0, 0, 255}, {0, 255, 0}}},
+    {MOSAICO, "/Pattern CS /P SCN 1 0 0 rg 4 w BT 2 Tr /F1 20 Tf 40 40 Td (A) Tj ET", {50, 36}, {50, 55},
+     {{255, 0, 0}, {255, 255, 0}}},
+    {AXIAL, "/Pattern CS /P SCN 4 w BT 1 Tr /F1 20 Tf 40 40 Td (A) Tj ET", {50, 36}, {50, 50}, {{255, 255, 255}, {162, 0, 93}}},
 };
 enum { NPAG = sizeof(paginas) / sizeof(paginas[0]) };
 
 /* Objetos: 1 catálogo, 2 páginas, 3 + 2i la página i y 4 + 2i su contenido; luego la fuente (F), su descriptor
  * (F + 1), el programa (F + 2) y el patrón de mosaico (F + 3). */
 enum { F = 3 + 2 * NPAG };
-_Static_assert(F + 3 == 14, "MOSAICO cita el patrón como 14 0 R");
+_Static_assert(F + 3 == 18, "MOSAICO cita el patrón como 18 0 R");
 
 static pdf pdf_de_prueba(void) {
     static const char celda[] = "0 0 1 rg 0 0 20 20 re f 1 1 0 rg 0 0 10 10 re 10 10 10 10 re f";
