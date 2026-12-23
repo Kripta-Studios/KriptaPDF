@@ -3684,6 +3684,45 @@ static inline float bp_smask_alpha(const bp_image_mask *mask,
     return bp_clampf(mask->stencil ? a : r, 0.0f, 1.0f);
 }
 
+/* Una imagen cuya /SMask trae /Matte viene ya mezclada con ese color: c' = m + alfa * (c - m). Deja en sus muestras el color
+ * sin mezclar (ISO 32000-1, 11.6.5.3), en 8 bits; *pixels cambia de memoria si venía en otros. m son las n componentes de
+ * /Matte. La norma pide que imagen y máscara midan lo mismo: si no, no se toca, ni tampoco en Indexed, donde no se puede. */
+static void bp_quitar_matte(bp_image_info *info, uint8_t **pixels, size_t *len, const bp_image_mask *mask, const double *m, int n) {
+    const int64_t w = info->img_w, h = info->img_h;
+    const int comps = info->comps;
+    if (mask->info.img_w != w || mask->info.img_h != h || info->cs_type == BP_CS_INDEXED || (n != comps && n != 1)) return;
+    if (info->bpc != 8) {
+        const size_t fila = ((size_t)w * (size_t)comps * (size_t)info->bpc + 7u) / 8u, nueva = (size_t)w * (size_t)comps;
+        uint8_t *q = (uint8_t *)calloc((size_t)h, nueva);
+        if (!q) return;
+        const double tope = (double)((1u << info->bpc) - 1u);
+        for (size_t y = 0; y < (size_t)h && y * fila < *len; y++) {
+            for (size_t i = 0; i < nueva; i++)
+                q[y * nueva + i] = (uint8_t)(bp_muestra_cruda(*pixels + y * fila, *len - y * fila, info->bpc, i) / tope * 255.0 + 0.5);
+        }
+        free(*pixels);
+        *pixels = q;
+        *len = (size_t)h * nueva;
+        info->bpc = 8;
+    }
+    double mezcla[BP_CS_ESPECIAL_MAX]; /* /Matte, en la escala de las muestras */
+    for (int c = 0; c < comps; c++) {
+        const double ancho = info->dmax[c] - info->dmin[c];
+        if (ancho == 0.0) return;
+        mezcla[c] = (m[n == 1 ? 0 : c] - info->dmin[c]) / ancho * 255.0;
+    }
+    uint8_t *p = *pixels;
+    size_t queda = *len / (size_t)comps;
+    for (int64_t y = 0; y < h; y++) {
+        for (int64_t x = 0; x < w && queda > 0; x++, queda--, p += comps) {
+            const float a = bp_smask_alpha(mask, w, h, x, y);
+            if (a <= 0.0f || a >= 1.0f) continue;
+            for (int c = 0; c < comps; c++)
+                p[c] = (uint8_t)(bp_clampd(mezcla[c] + (p[c] - mezcla[c]) / a, 0.0, 255.0) + 0.5);
+        }
+    }
+}
+
 /* True when the source sample at (ix, iy) matches a colour-key /Mask array. Ranges are compared with raw
  * component sample values (before /Decode and colour conversion), as PDF colour key masking requires. */
 static inline bool bp_colorkey_masked(const uint8_t *raw, size_t raw_len, size_t row_bytes,
@@ -4198,6 +4237,14 @@ static int bp_pintar_imagen(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
     if (mascara) {
         if (smask_on && (alfa || !mask_is_stencil)) *mascara = BP_IM_ALFA;
         else if (smask_on || has_colorkey) *mascara = BP_IM_FORMA;
+    }
+    const bp_val *matte = smask_on && !alfa && !mask_is_stencil
+        ? bp_dict_get_resolved(doc, arena, smask_val->u.stream.dict, "Matte") : NULL;
+    if (matte && matte->type == BP_VAL_ARRAY && matte->u.arr.len >= 1 && matte->u.arr.len <= BP_CS_ESPECIAL_MAX) {
+        double m[BP_CS_ESPECIAL_MAX];
+        for (int i = 0; i < matte->u.arr.len; i++) m[i] = bp_val_num(bp_resolve(doc, arena, matte->u.arr.items[i]), 0.0);
+        bp_quitar_matte(&info, &pixels, &pixels_len, &smask, m, matte->u.arr.len);
+        row_bytes = ((size_t)info.img_w * (size_t)info.comps * (size_t)info.bpc + 7u) / 8u;
     }
     /* La ruta con máscara trata cada muestra en su espacio de origen antes
      * de interpolar. También sirve para las tintas sin máscara. */
