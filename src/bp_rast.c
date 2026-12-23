@@ -4222,7 +4222,7 @@ static bool bp_trazo_con_extremos(const bp_path *path) {
     return false;
 }
 
-void bp_rast_stroke_path(const bp_path *path, bp_mat ctm,
+static void trazo_pintar(const bp_path *path, bp_mat ctm,
                          double line_width, int line_cap, int line_join, double miter_limit,
                          const double *dash_arr, int dash_len, double dash_phase, const bp_guiones_largo *largo,
                          float r, float g, float b, float a, bp_blend_mode bm,
@@ -4276,8 +4276,8 @@ void bp_rast_stroke_path(const bp_path *path, bp_mat ctm,
                         sub.start = 0;
                         tramo.subs = &sub;
                         tramo.sub_len = 1;
-                        bp_rast_stroke_path(&tramo, ctm, line_width, 0, union_, miter_limit, NULL, 0, 0.0, NULL, r, g, b,
-                                            a * (float)k / (float)BP_GUION_TONOS, bm, clip_mask, surf, num_threads);
+                        trazo_pintar(&tramo, ctm, line_width, 0, union_, miter_limit, NULL, 0, 0.0, NULL, r, g, b,
+                                     a * (float)k / (float)BP_GUION_TONOS, bm, clip_mask, surf, num_threads);
                     }
                 }
             }
@@ -4529,6 +4529,78 @@ void bp_rast_stroke_path(const bp_path *path, bp_mat ctm,
     }
 
     free(dash_segs);
+}
+
+/* Lo que un vértice puede apartarse, en píxeles, de la recta que une a sus vecinos y seguir en ella: sobra para el redondeo
+ * de los números del PDF y no llega a nada que se vea, tampoco sumando miles de vértices. */
+#define TRAZO_RECTO_PX 1e-6
+
+/* ¿Está b entre a y c, en la misma recta, o en el mismo sitio que a? */
+static inline bool trazo_vertice_sobra(bp_mat m, bp_pt a, bp_pt b, bp_pt c) {
+    const double ux = m.a * (b.x - a.x) + m.c * (b.y - a.y), uy = m.b * (b.x - a.x) + m.d * (b.y - a.y);
+    const double vx = m.a * (c.x - b.x) + m.c * (c.y - b.y), vy = m.b * (c.x - b.x) + m.d * (c.y - b.y);
+    if (b.x == a.x && b.y == a.y) return true;
+    const double cruz = ux * vy - uy * vx, x = ux + vx, y = uy + vy;
+    return ux * vx + uy * vy > 0.0 && cruz * cruz <= TRAZO_RECTO_PX * TRAZO_RECTO_PX * (x * x + y * y);
+}
+
+/* Deja en out la ruta de path sin los vértices que parten una recta ni los repetidos: el trazo es el mismo (ISO 32000-1,
+ * 8.5.3.2), y así va por la misma ruta. Con guiones, el primer vértice de un subtrayecto cerrado se queda: ahí arranca el
+ * patrón. false, sin tocar out, si no sobra ninguno. */
+static bool trazo_enderezar(const bp_path *path, bp_mat ctm, bool guiones, bp_path *out) {
+    bool sobra = false;
+    for (int s = 0; s < path->sub_len && !sobra; s++) {
+        const bp_subpath *sub = &path->subs[s];
+        const bp_pt *p = path->pts + sub->start;
+        const int n = BP_SUB_COUNT(sub);
+        const bool vuelta = BP_SUB_CLOSED(sub) && n > 2;
+        for (int i = 1; i + 1 < n && !sobra; i++) sobra = trazo_vertice_sobra(ctm, p[i - 1], p[i], p[i + 1]);
+        sobra = sobra || (vuelta && (trazo_vertice_sobra(ctm, p[n - 2], p[n - 1], p[0]) ||
+                                     (!guiones && trazo_vertice_sobra(ctm, p[n - 1], p[0], p[1]))));
+    }
+    if (!sobra) return false;
+    bp_path_init(out);
+    for (int s = 0; s < path->sub_len; s++) {
+        const bp_subpath *sub = &path->subs[s];
+        const bp_pt *p = path->pts + sub->start;
+        const int n = BP_SUB_COUNT(sub);
+        const bool cerrado = BP_SUB_CLOSED(sub);
+        bp_pt *q = (bp_pt *)malloc((size_t)(n > 0 ? n : 1) * sizeof(*q));
+        if (!q) {
+            bp_path_free(out);
+            return false;
+        }
+        int k = 0, ini = 0;
+        for (int i = 0; i < n; i++) {
+            if (k > 0 && p[i].x == q[k - 1].x && p[i].y == q[k - 1].y) continue;
+            while (k > 1 && trazo_vertice_sobra(ctm, q[k - 2], q[k - 1], p[i])) k--;
+            q[k++] = p[i];
+        }
+        while (cerrado && k > 2 && trazo_vertice_sobra(ctm, q[k - 2], q[k - 1], q[0])) k--;
+        while (cerrado && !guiones && k - ini > 2 && trazo_vertice_sobra(ctm, q[k - 1], q[ini], q[ini + 1])) ini++;
+        const bool punto = k < 2; /* todos en el mismo sitio: se queda como estaba */
+        const bp_pt *v = punto ? p : q + ini;
+        for (int i = 0, m = punto ? n : k - ini; i < m; i++) {
+            if (i == 0) bp_path_move(out, v[i].x, v[i].y);
+            else bp_path_line(out, v[i].x, v[i].y);
+        }
+        if (cerrado) bp_path_close(out);
+        free(q);
+    }
+    return true;
+}
+
+void bp_rast_stroke_path(const bp_path *path, bp_mat ctm,
+                         double line_width, int line_cap, int line_join, double miter_limit,
+                         const double *dash_arr, int dash_len, double dash_phase, const bp_guiones_largo *largo,
+                         float r, float g, float b, float a, bp_blend_mode bm,
+                         const uint8_t *clip_mask, bp_surface *surf, int num_threads) {
+    /* Con menos de dos píxeles de grosor da igual: ninguna ruta mira los vértices, y bp_a70_stroke_band pinta la misma. */
+    bp_path recta;
+    const bool otra = path && line_width * bp_mat_scale(ctm) >= 2.0 && trazo_enderezar(path, ctm, dash_len > 0, &recta);
+    trazo_pintar(otra ? &recta : path, ctm, line_width, line_cap, line_join, miter_limit, dash_arr, dash_len, dash_phase,
+                 largo, r, g, b, a, bm, clip_mask, surf, num_threads);
+    if (otra) bp_path_free(&recta);
 }
 
 #ifdef KRIPTA_A70

@@ -1,9 +1,10 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* Prueba de los trazos en sus límites (Kripta Studios; ISO 32000-1, 8.4.3 y 8.5.3.2):
  *  1. un grosor enorme pinta todo lo que alcanza, sin memoria de más;
- *  2. un trazo sale igual en la página entera y en cada ventana: a lo sumo un nivel, por el redondeo de las aristas.
+ *  2. un trazo sale igual en la página entera y en cada ventana: a lo sumo un nivel, por el redondeo de las aristas;
+ *  3. un vértice en medio de una recta, o repetido, no cambia nada.
  * Todo, igual con 1 y con 8 hilos. Sale con 0 si todo va bien. */
-#include "prueba.h"
+#include "pares.h"
 
 #include <math.h>
 #ifndef _WIN32
@@ -124,8 +125,28 @@ static void probar_ventanas(void) {
     }
 }
 
+static const par pares[] = {
+    {"horizontal", "5 w 10.3 20.3 m 90.3 20.3 l S", "5 w 10.3 20.3 m 40.1 20.3 l 90.3 20.3 l S", 200, 0},
+    {"vertical, tres vértices de más", "5 w 20.3 10.3 m 20.3 90 l S", "5 w 20.3 10.3 m 20.3 11 l 20.3 40 l 20.3 70.7 l 20.3 90 l S",
+     200, 0},
+    {"horizontal con alfa y unión redonda", "/A gs 5 w 10.3 20.3 m 90.3 20.3 l S",
+     "/A gs 5 w 1 j 10.3 20.3 m 40.1 20.3 l 90.3 20.3 l S", 200, 0},
+    {"oblicua", "5 w 10.1 10.1 m 80.8 60.6 l S", "5 w 10.1 10.1 m 24.24 20.2 l 80.8 60.6 l S", 200, 0},
+    {"vértices repetidos", "5 w 10.3 20.3 m 90.3 20.3 l S", "5 w 10.3 20.3 m 10.3 20.3 l 40 20.3 l 40 20.3 l 90.3 20.3 l 90.3 20.3 l S",
+     200, 0},
+    {"esquina", "5 w 10.3 20.3 m 70.3 20.3 l 70.3 80.3 l S", "5 w 10.3 20.3 m 40.1 20.3 l 70.3 20.3 l 70.3 50 l 70.3 80.3 l S", 200, 0},
+    {"cerrado, desde la mitad de un lado", "5 w 10.3 20.3 m 70.3 20.3 l 70.3 80.3 l 10.3 80.3 l h S",
+     "5 w 40 20.3 m 70.3 20.3 l 70.3 50 l 70.3 80.3 l 10.3 80.3 l 10.3 20.3 l h S", 200, 0},
+    {"guiones", "5 w [7 3] 2 d 10.3 20.3 m 90.3 20.3 l S", "5 w [7 3] 2 d 10.3 20.3 m 40.1 20.3 l 90.3 20.3 l S", 200, 0},
+    {"uno solo de dos subtrayectos", "5 w 10.3 20.3 m 90.3 20.3 l 10 50 m 80 50 l 80 90 l S",
+     "5 w 10.3 20.3 m 40.1 20.3 l 90.3 20.3 l 10 50 m 80 50 l 80 90 l S", 200, 0},
+    /* de ida y vuelta no es una recta partida: el remate y la punta siguen en su sitio */
+    {"ida y vuelta", "10 18 60 4 re f", "4 w 2 j 10 20 m 70 20 l 40 20 l S", 200, 0},
+};
+
 int main(void) {
     probar_grosor();
     probar_ventanas();
+    pares_correr("vértices en una recta", "/ExtGState << /A << /CA .6 >> >>", NULL, 0, pares, sizeof(pares) / sizeof(pares[0]));
     return resultado("trazos_limites");
 }
