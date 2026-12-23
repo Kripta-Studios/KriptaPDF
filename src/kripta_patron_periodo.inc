@@ -160,6 +160,8 @@ static void bp_b2_periodo(bp_pat_job *j, int iy0, int iy1) {
     pr->px0 = ax0; pr->py0 = ay0;
     pr->ax0 = ax0; pr->ax1 = ax1; pr->ay0 = ay0; pr->ay1 = ay1;
     j->b2 = pr;
+    /* Cada píxel del periodo vale para cuatro o más de la página: se baja a piezas más pequeñas. */
+    for (int i = 0; i < j->pa->n; i++) j->pa->est[i].pieza = BP_PA_PIEZA_FINA;
 }
 
 #endif /* BP_B2_INC */

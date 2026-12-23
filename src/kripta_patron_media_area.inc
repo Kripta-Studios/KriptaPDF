@@ -17,7 +17,7 @@
  * que se ve de cada hijo): solo cambia lo que cae en las celdas que corta un borde de la pieza, con errores de
  * signo cualquiera que casi se anulan. Una pieza de menos de BP_PA_PIEZA px² que cae en un patrón hijo vale la
  * media del hijo: su error es a lo sumo BP_PA_PIEZA por el rango de color del hijo (1/16 de ese rango en un
- * píxel). Los topes (profundidad, vértices de una pieza y trabajo por píxel: celdas,
+ * píxel). Donde cada píxel calculado sirve para varios, el tope es BP_PA_PIEZA_FINA. Los topes (profundidad, vértices de una pieza y trabajo por píxel: celdas,
  * cortes y hojas) hacen lo mismo con lo que quede, con la media de la celda o del subárbol de cortes en el que
  * esté la pieza, así que el coste por píxel y la pila están acotados.
  *
@@ -64,6 +64,7 @@
 #define BP_PA_COSTE_RECORTE 365 /* y que hay que recortar */
 #define BP_PA_COSTE_CUNA 1080   /* o que se recorta por unos pocos de sus lados */
 #define BP_PA_PIEZA (1.0 / 16.0) /* pieza (px²) por debajo de la cual un patrón hijo vale su media */
+#define BP_PA_PIEZA_FINA (1.0 / 256.0) /* lo mismo, si se calcula un periodo y se copia (kripta_patron_periodo.inc) */
 
 /* Nodo del árbol de cortes de una celda. Interno (eje 0: corte en x; 1: en y): bajo y alto son los índices de
  * las dos mitades. Hoja (eje -1): lo que se ve (un color o el patrón hijo). pm (color premultiplicado) y a
@@ -388,6 +389,7 @@ typedef struct bp_pa_est {
     double jac;      /* |det D| */
     int prof;        /* niveles por encima */
     double corta;    /* lado (px) de celda, al cuadrado, por debajo del cual un hijo vale su media: el del plan */
+    double pieza;    /* pieza (px²) por debajo de la cual un hijo vale su media: el del plan */
     bool menuda;     /* los dos lados de la celda miden menos que corta (el patrón del relleno, que BP_PA_CELDA) */
     int hijos;       /* dónde están, detrás de este en el plan, los de p->pa_hijos; 0: no están */
     double lejos;    /* tamaño, en px, de las coordenadas con las que se ha llegado hasta la celda */
@@ -417,7 +419,7 @@ typedef struct bp_pa_acum {
     int coste;     /* con piezas: lo que se ha hecho, en instrucciones más o menos (kripta_patron_coste.inc) */
     int pila;      /* con piezas: llamadas de bp_pa_kd a sí misma sin terminar, entre todos los niveles */
     bool rapido;   /* se pueden usar las tablas */
-    bool dudoso;   /* rapido: se ha llegado a un tope, o cerca de BP_PA_PIEZA, y lo sumado no vale */
+    bool dudoso;   /* rapido: se ha llegado a un tope, o cerca de bp_pa_est.pieza, y lo sumado no vale */
 } bp_pa_acum;
 
 static inline void bp_pa_sumar(bp_pa_acum *ac, const float *pm, float a, double w) {
@@ -451,6 +453,7 @@ static void bp_pa_bajar(const bp_pa_est *e, const bp_pat_node *ch, bp_pa_est *h)
     h->D[2] = D[2] * mm.a + D[3] * mm.b;
     h->D[3] = D[2] * mm.c + D[3] * mm.d;
     h->corta = e->corta;
+    h->pieza = e->pieza;
     bp_pa_est_iniciar(h, ch, e->prof + 1, e->lejos, ch->inv_matrix.e, ch->inv_matrix.f);
 }
 
@@ -468,8 +471,8 @@ static void bp_pa_vista_en(const bp_pa_est *e, const bp_pat_node *hijo, int rama
     const bp_pa_est *h = &propio;
     if (e->hijos) h = e + e->hijos + rama;
     else bp_pa_bajar(e, hijo, &propio);
-    if (!h->menuda && fabs(w - BP_PA_PIEZA) <= BP_PA_ERROR_MAX) ac->dudoso = true;
-    if (h->menuda || w <= BP_PA_PIEZA) {
+    if (!h->menuda && fabs(w - e->pieza) <= BP_PA_ERROR_MAX) ac->dudoso = true;
+    if (h->menuda || w <= e->pieza) {
         bp_pa_sumar(ac, pm, a, w);
         return;
     }
@@ -543,8 +546,8 @@ static void bp_pa_mixta(const bp_pa_est *e, const struct bp_pa_kd *nd, const bp_
     }
     for (int k = 0; k < 4; k++) ac->s[k] -= menos.s[k];
     ac->dudoso = ac->dudoso || menos.dudoso;
-    if (fondo * e->jac <= BP_PA_PIEZA || !m->hijo) { /* poco: su media, como en una pieza suelta */
-        if (m->hijo && fabs(fondo * e->jac - BP_PA_PIEZA) <= BP_PA_ERROR_MAX) ac->dudoso = true;
+    if (fondo * e->jac <= e->pieza || !m->hijo) { /* poco: su media, como en una pieza suelta */
+        if (m->hijo && fabs(fondo * e->jac - e->pieza) <= BP_PA_ERROR_MAX) ac->dudoso = true;
         bp_pa_sumar(ac, m->pm, m->a, fondo * e->jac);
         return;
     }
@@ -595,6 +598,7 @@ static bp_pa_plan *bp_pa_planear(const bp_pat_job *j, size_t npx, double celda) 
     bp_pa_est *est = plan->est;
     memcpy(est[0].D, D, sizeof(D));
     est[0].corta = celda * celda;
+    est[0].pieza = BP_PA_PIEZA;
     bp_pa_est_iniciar(&est[0], j->cur_pat, 0, (double)(j->surf->w + j->surf->h), j->wx, j->wy);
     int n = 1;
     plan->piezas = false;

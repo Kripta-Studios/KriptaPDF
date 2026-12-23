@@ -131,8 +131,8 @@ static void BP_PA_N(kd)(const bp_pa_est *e, int k, BP_PA_N(pol) *q, bp_pa_acum *
     const bp_pa_est *h = &propio;
     if (e->hijos) h = e + e->hijos + nd->rama;
     else bp_pa_bajar(e, ch, &propio);
-    if (!h->menuda && fabs(area * jac - BP_PA_PIEZA) <= BP_PA_ERROR_MAX) ac->dudoso = true;
-    if (h->menuda || area * jac <= BP_PA_PIEZA) {
+    if (!h->menuda && fabs(area * jac - e->pieza) <= BP_PA_ERROR_MAX) ac->dudoso = true;
+    if (h->menuda || area * jac <= e->pieza) {
         bp_pa_sumar(ac, nd->pm, nd->a, area * jac);
         return;
     }
