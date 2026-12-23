@@ -499,7 +499,7 @@ static void bp_bg1_vaciar(bp_bg1_lienzo *ld, bool final) {
         int ns = bp_rast_bg1_geo(surf, &it->u.trazo.t, filas, &it->u.trazo.g);
         opaca = opaca && it->u.trazo.t.bm == BP_BM_NORMAL;
         it->u.trazo.g.opaca = opaca;
-        if (it->u.trazo.g.tipo == 2) {
+        if (it->u.trazo.g.tipo >= 2) {
             it->y0 = it->u.trazo.g.by0;
             it->y1 = it->u.trazo.g.by1;
         } else if (it->u.trazo.g.tipo == 0) {

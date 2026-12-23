@@ -18,7 +18,8 @@
 #define KRIPTA_BG1_H
 
 /* Geometría de un trazo de V4G para pintarlo por franjas (bp_rast.c). tipo 0: K0 no pinta nada;
- * 1: recta horizontal o vertical (raster_solid_rect); 2: oblicua sin suavizar. Para el tipo 2, snap
+ * 1: recta horizontal o vertical (raster_solid_rect); 2: oblicua sin suavizar; 3: por área exacta (recta_area_pintar), que
+ * de aquí solo usa opaca y las filas by0 y by1. Para el tipo 2, snap
  * guarda (xt, xn) tal como K0 los tiene al empezar cada franja que toca el trazo: la primera es la
  * fila by0 y las demás, la primera fila de cada franja (múltiplos de filas). */
 typedef struct bp_bg1_geo {

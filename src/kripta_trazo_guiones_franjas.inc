@@ -14,6 +14,8 @@
  *     banda 0..h) y suma dxt/dxn una vez por fila. Cada franja parte del mismo by0, con las mismas
  *     expresiones, y repite esas sumas sin pintar hasta su primera fila (BP_V4G_OPACO impide que
  *     -ffast-math las reasocie o vectorice); desde ahí ejecuta el cuerpo de K0 sin cambios.
+ * Las rectas de trazo entero no van por ninguna de las dos, sino por área exacta (kripta_trazo_recta_area.inc), con cada
+ * fila calculada aparte; sin suavizar quedan los guiones más finos que la resolución.
  * Cualquier otra rama (suavizada, punto, cap 1/2, oblicua casi alineada) no se acepta: el llamador
  * vacía el lote y usa K0.
  * Por qué el píxel es el de K0. Las franjas reparten filas disjuntas; en cada franja los trazos se
@@ -55,6 +57,10 @@ static int bp_v4g_rama(bp_pt p0, bp_pt p1, double half_w, int line_cap) {
 
 /* El trazo t de K0 restringido a las filas [Y0, Y1). */
 static void bp_v4g_segmento(bp_surface *surf, const bp_v4_trazo *t, int Y0, int Y1) {
+    if (t->area) {
+        recta_area_pintar(surf, NULL, t->p0, t->p1, t->half_w, Y0, Y1, t->r, t->g, t->b, t->a, t->bm, false);
+        return;
+    }
     const bp_pt p0 = t->p0, p1 = t->p1;
     const double half_w = t->half_w;
     const int line_cap = t->line_cap;
@@ -196,6 +202,7 @@ bool bp_rast_v4_preparar(const bp_path *path, bp_mat ctm, double line_width, int
     t->p1 = p1;
     t->half_w = half_w;
     t->line_cap = line_cap;
+    t->area = tono >= 1.0 && recta_area_vale(p0, p1, half_w, line_cap);
     t->r = r;
     t->g = g;
     t->b = b;
@@ -226,6 +233,10 @@ void bp_rast_v4_pintar(bp_surface *surf, const bp_v4_trazo *t, int n, int num_th
     if (n < BP_V4G_MIN_LOTE || nb < 2) {
         /* En serie: exactamente las llamadas de K0, en su orden. */
         for (int k = 0; k < n; k++) {
+            if (t[k].area) {
+                bp_v4g_segmento(surf, &t[k], 0, h);
+                continue;
+            }
             raster_aa_segment(surf, NULL, NULL, 0, 0, 0,
                               t[k].p0, t[k].p1, t[k].half_w, false, t[k].line_cap, 0, h,
                               t[k].r, t[k].g, t[k].b, t[k].a, t[k].bm);

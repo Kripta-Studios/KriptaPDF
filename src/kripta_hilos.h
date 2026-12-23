@@ -26,6 +26,7 @@ typedef struct bp_v4_trazo {
     bp_pt p0, p1;
     double half_w;
     int line_cap;
+    bool area; /* por área exacta (recta_area_pintar); si no, sin suavizar */
     float r, g, b, a;
     bp_blend_mode bm;
 } bp_v4_trazo;

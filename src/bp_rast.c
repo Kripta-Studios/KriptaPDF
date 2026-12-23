@@ -3100,6 +3100,19 @@ BP_X86_VERSION(void, stroke_span_solid, (bp_surface *surf, const uint8_t *clip_m
                                          bp_blend_mode bm),
                (surf, clip_mask, cov_buf, cov_x0, cov_y0, cov_w, py, rx0, rx1, r, g, b, eff_a, bm))
 
+/* La composición normal de stroke_span_solid, con eff_a < 0.9999, cuando el alfa del fondo es 1, que se conserva. */
+static inline void trazo_tramo_opaco(bp_surface *surf, int py, int rx0, int rx1, float r, float g, float b, float eff_a) {
+    const float sr = r * eff_a, sg = g * eff_a, sb = b * eff_a, inv = 1.0f - eff_a;
+    float *dst = surf->rgba + ((size_t)py * (size_t)surf->w + (size_t)rx0) * 4u;
+    for (int i = rx0; i < rx1; i++, dst += 4) {
+        dst[0] = BP_MASF(dst[0], inv, sr);
+        dst[1] = BP_MASF(dst[1], inv, sg);
+        dst[2] = BP_MASF(dst[2], inv, sb);
+    }
+}
+
+#include "kripta_trazo_recta_area.inc" /* rectas sueltas a tope, por área exacta */
+
 static void raster_solid_rect(bp_surface *surf, const uint8_t *clip_mask,
                               float *cov_buf, int cov_x0, int cov_y0, int cov_w,
                               double xmin, double ymin, double xmax, double ymax,
@@ -4184,9 +4197,10 @@ static bool bp_extremo_visible(const bp_path *path, bp_mat ctm, double half_w, c
     return false;
 }
 
-void bp_rast_stroke_path(const bp_path *path, bp_mat ctm,
+/* bp_rast_stroke_path. de_tono: path es una parte de un discontinuo cuyos guiones no se distinguen, que lleva su tono. */
+static void trazo_pintar(const bp_path *path, bp_mat ctm,
                          double line_width, int line_cap, int line_join, double miter_limit,
-                         const double *dash_arr, int dash_len, double dash_phase, const bp_guiones_largo *largo,
+                         const double *dash_arr, int dash_len, double dash_phase, const bp_guiones_largo *largo, bool de_tono,
                          float r, float g, float b, float a, bp_blend_mode bm,
                          const uint8_t *clip_mask, bp_surface *surf, int num_threads) {
     if (!path || path->sub_len == 0 || !surf || !surf->rgba ||
@@ -4238,8 +4252,8 @@ void bp_rast_stroke_path(const bp_path *path, bp_mat ctm,
                         sub.start = 0;
                         tramo.subs = &sub;
                         tramo.sub_len = 1;
-                        bp_rast_stroke_path(&tramo, ctm, line_width, 0, union_, miter_limit, NULL, 0, 0.0, NULL, r, g, b,
-                                            a * (float)k / (float)BP_GUION_TONOS, bm, clip_mask, surf, num_threads);
+                        trazo_pintar(&tramo, ctm, line_width, 0, union_, miter_limit, NULL, 0, 0.0, NULL, true, r, g, b,
+                                     a * (float)k / (float)BP_GUION_TONOS, bm, clip_mask, surf, num_threads);
                     }
                 }
             }
@@ -4303,6 +4317,10 @@ void bp_rast_stroke_path(const bp_path *path, bp_mat ctm,
         bp_mat_apply(ctm, sp1.x, sp1.y, &p1.x, &p1.y);
         if (stroke_es_punto(&pt, path, &path->subs[0])) {
             if (line_cap == 1) stroke_punto(&pt, surf, clip_mask, p0, half_w, 0, surf->h, r, g, b, eff_a, bm);
+            return;
+        }
+        if (!de_tono && tono >= 1.0 && recta_area_vale(p0, p1, half_w, line_cap)) {
+            recta_area_pintar(surf, clip_mask, p0, p1, half_w, 0, surf->h, r, g, b, eff_a, bm, false);
             return;
         }
         raster_aa_segment(surf, clip_mask, NULL, 0, 0, 0,
@@ -4498,6 +4516,15 @@ void bp_rast_stroke_path(const bp_path *path, bp_mat ctm,
     }
 
     free(dash_segs);
+}
+
+void bp_rast_stroke_path(const bp_path *path, bp_mat ctm,
+                         double line_width, int line_cap, int line_join, double miter_limit,
+                         const double *dash_arr, int dash_len, double dash_phase, const bp_guiones_largo *largo,
+                         float r, float g, float b, float a, bp_blend_mode bm,
+                         const uint8_t *clip_mask, bp_surface *surf, int num_threads) {
+    trazo_pintar(path, ctm, line_width, line_cap, line_join, miter_limit, dash_arr, dash_len, dash_phase, largo, false,
+                 r, g, b, a, bm, clip_mask, surf, num_threads);
 }
 
 #ifdef KRIPTA_A70

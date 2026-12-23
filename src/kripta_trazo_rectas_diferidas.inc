@@ -21,6 +21,12 @@ int bp_rast_bg1_geo(const bp_surface *surf, const bp_v4_trazo *t, int filas, bp_
     const int line_cap = t->line_cap;
     const int band_y0 = 0, band_y1 = surf->h; /* la banda de K0 */
 
+    if (t->area) {
+        g->tipo = 3;
+        recta_area_filas(surf, p0, p1, half_w, &g->by0, &g->by1);
+        return 0;
+    }
+
     double dx = p1.x - p0.x;
     double dy = p1.y - p0.y;
     if (fabs(dy) < 1e-6 || fabs(dx) < 1e-6) { /* bp_v4g_segmento: raster_solid_rect */
@@ -108,6 +114,10 @@ void bp_rast_bg1_franja(bp_surface *surf, const bp_v4_trazo *t, const bp_bg1_geo
         bp_v4g_segmento(surf, t, Y0, Y1);
         return;
     }
+    if (g->tipo == 3) {
+        recta_area_pintar(surf, NULL, t->p0, t->p1, t->half_w, Y0, Y1, t->r, t->g, t->b, t->a, t->bm, g->opaca);
+        return;
+    }
     if (g->tipo != 2) return;
     if (!g->snap) { /* sin memoria para las sumas: la ruta de V4G */
         bp_v4g_segmento(surf, t, Y0, Y1);
@@ -128,22 +138,14 @@ void bp_rast_bg1_franja(bp_surface *surf, const bp_v4_trazo *t, const bp_bg1_geo
     const uint8_t *clip_mask = NULL;
     float *cov_buf = NULL;
     const int cov_x0 = 0, cov_y0 = 0, cov_w = 0;
-    /* La composición normal de stroke_span_solid cuando el alfa del fondo es 1, con el mismo
-     * recorte de columnas y las mismas sumas por fila. El cuarto canal conserva su valor. */
+    /* Con el fondo opaco, el mismo recorte de columnas y las mismas sumas por fila. */
     if (g->opaca && eff_a < 0.9999f) {
-        const float sr = r * eff_a, sg = gg * eff_a, sb = b * eff_a, inv = 1.0f - eff_a;
         for (; py < y_fin; py++) {
             int rx0, rx1;
             const bool hay = oblicua_columnas(xt, xn, xt_w, xn_w, min_cx, max_cx, bx0, bx1, &rx0, &rx1);
             xt += dxt;
             xn += dxn;
-            if (!hay) continue;
-            float *dst = surf->rgba + ((size_t)py * (size_t)surf->w + (size_t)rx0) * 4u;
-            for (int i = rx0; i < rx1; i++, dst += 4) {
-                dst[0] = BP_MASF(dst[0], inv, sr);
-                dst[1] = BP_MASF(dst[1], inv, sg);
-                dst[2] = BP_MASF(dst[2], inv, sb);
-            }
+            if (hay) trazo_tramo_opaco(surf, py, rx0, rx1, r, gg, b, eff_a);
         }
         return;
     }
