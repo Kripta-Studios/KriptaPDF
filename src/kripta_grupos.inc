@@ -71,7 +71,10 @@ static bool bp_grupo_bm_funde(const bp_val *bm) {
  * profundidad o el presupuesto de objetos, responde que sí: el camino de los grupos no aislados vale siempre. */
 static bool bp_grupo_funde(bp_doc *doc, bp_arena *arena, const bp_val *res, int *presupuesto, int prof) {
     if (!res || res->type != BP_VAL_DICT) return false;
-    if (prof > BP_GRUPO_MAX_PROF) return true;
+    if (prof > BP_GRUPO_MAX_PROF) {
+        *presupuesto = -1; /* no se ha mirado todo */
+        return true;
+    }
     static const char *const claves[] = {"ExtGState", "XObject", "Pattern", "Font"};
     for (int c = 0; c < 4; c++) {
         bp_val *d = bp_dict_get_resolved(doc, arena, res, claves[c]);
