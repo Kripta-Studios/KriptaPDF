@@ -24,6 +24,9 @@
 #define TRAMA_DESVIO 1e-3            /* las que atraviesan la superficie: cuánto se aparta un extremo del otro en la normal */
 #define TRAMA_CORTES 8               /* con más extremos en un píxel, se parte en franjas iguales */
 #define TRAMA_FILAS 16
+/* Bordes por tramos que se integran en un píxel. Con más, muchos trazos se amontonan en él, casi no queda papel que asome, y
+ * cada uno se compone con su área: el trabajo por píxel no crece más deprisa que pintándolos sueltos. */
+#define TRAMA_TRABAJO 64
 #define TRAMA_MAX 65536              /* trazos de una serie; el siguiente empieza otra */
 
 typedef struct trama_recta {
@@ -43,6 +46,8 @@ typedef struct trama_borde {
     double tinta;                    /* lo que cambia la suma de logaritmos */
     int opacas, son;                 /* lo que cambian los trazos opacos y todos */
     double ua, ub;                   /* los extremos de su trazo */
+    double hasta;                    /* trama_esquina en el corte `corte` */
+    int corte;
 } trama_borde;
 
 /* El alfa medio de un píxel según la posición z de su centro: desde aquí, a + t (b + t c), con t = z - su z. */
@@ -324,9 +329,11 @@ static double trama_esquina(const struct bp_trama_datos *d, double z, double u) 
     return 0.5 * s;
 }
 
-/* El alfa medio de un píxel de centro (x, y) con los n trazos de k. v: sitio para 2n bordes. */
+/* El alfa medio de un píxel de centro (x, y) con los n trazos de k; negativo si pasa de TRAMA_TRABAJO. v: sitio para 2n
+ * bordes. */
 static double trama_pixel(const struct bp_trama_datos *d, const trama_recta *const *recta, const int *k, int n, double x,
                           double y, trama_borde *v) {
+    if (2 * n > TRAMA_TRABAJO) return -1.0;
     const double s = d->semi;
     double corte[TRAMA_CORTES + 2];
     int m = 0, cortes = 1;
@@ -348,15 +355,12 @@ static double trama_pixel(const struct bp_trama_datos *d, const trama_recta *con
         v[m++] = (trama_borde){.z = fmax(lo, -s), .tinta = q->tinta, .opacas = q->opaca, .son = 1, .ua = ua, .ub = ub};
         v[m++] = (trama_borde){.z = fmin(hi, s), .tinta = -q->tinta, .opacas = -(int)q->opaca, .son = -1, .ua = ua, .ub = ub};
     }
-    if (m > 32) {
-        qsort(v, (size_t)m, sizeof(*v), trama_por_z);
-    } else {
-        for (int i = 1; i < m; i++) {
-            const trama_borde e = v[i];
-            int l = i;
-            for (; l > 0 && v[l - 1].z > e.z; l--) v[l] = v[l - 1];
-            v[l] = e;
-        }
+    if ((cortes < TRAMA_CORTES ? cortes : TRAMA_CORTES) * m > TRAMA_TRABAJO) return -1.0;
+    for (int i = 1; i < m; i++) {
+        const trama_borde e = v[i];
+        int l = i;
+        for (; l > 0 && v[l - 1].z > e.z; l--) v[l] = v[l - 1];
+        v[l] = e;
     }
     const bool cortado = cortes > 1;
     if (cortes > TRAMA_CORTES) {
@@ -372,7 +376,15 @@ static double trama_pixel(const struct bp_trama_datos *d, const trama_recta *con
         int son = 0, opacas = 0;
         for (int i = 0; i < m; i++) {
             if (cortado && (v[i].ua > medio || v[i].ub < medio)) continue;
-            const double area = cortado ? trama_esquina(d, v[i].z, ub) - trama_esquina(d, v[i].z, ua) : trama_area(d, v[i].z);
+            double area;
+            if (cortado) {
+                const double desde = v[i].corte == f && f > 0 ? v[i].hasta : trama_esquina(d, v[i].z, ua);
+                v[i].hasta = trama_esquina(d, v[i].z, ub);
+                v[i].corte = f + 1;
+                area = v[i].hasta - desde;
+            } else {
+                area = trama_area(d, v[i].z);
+            }
             alfa += a * (area - antes);
             antes = area;
             tinta += v[i].tinta;
@@ -404,6 +416,24 @@ static int trama_por_x(const void *p, const void *q) {
     const trama_resto *a = (const trama_resto *)p, *b = (const trama_resto *)q;
     if (a->x0 != b->x0) return a->x0 < b->x0 ? -1 : 1;
     return (a->k > b->k) - (a->k < b->k);
+}
+
+/* Las columnas [x0, x1) de los n restos de k, cada uno con su área. */
+static void trama_sueltos(const struct bp_trama_datos *d, const trama_trabajo *w, const int *k, int n, bp_surface *s, int py,
+                          int x0, int x1, bool opaca) {
+    for (int j = 0; j < n; j++) {
+        const trama_resto *e = &w->resto[k[j]];
+        const recta_fila *f = &w->fila[e->k];
+        const float a = w->recta[e->k]->a;
+        const bool izq = e->que == TRAMA_IZQUIERDA;
+        if (e->que != TRAMA_CANTO) {
+            recta_area_borde(s, NULL, izq ? f->q : f->q + f->der, izq ? f->izq : 4 - f->der, izq ? 0.0 : f->alto, py, x0, x1,
+                             d->r, d->g, d->b, a, BP_BM_NORMAL);
+        } else if (f->alto > RECTA_AREA_NADA) {
+            recta_area_tramo(s, NULL, py, x0, x1, d->r, d->g, d->b, a * (float)f->alto, BP_BM_NORMAL,
+                             opaca);
+        }
+    }
 }
 
 static void trama_fila(const struct bp_trama_datos *d, const trama_trabajo *w, int n, bp_surface *s, int py, bool opaca) {
@@ -449,10 +479,13 @@ static void trama_fila(const struct bp_trama_datos *d, const trama_trabajo *w, i
             const bool izq = r[w->vivos[0]].que == TRAMA_IZQUIERDA;
             recta_area_borde(s, NULL, izq ? f->q : f->q + f->der, izq ? f->izq : 4 - f->der, izq ? 0.0 : f->alto, py, x, fin,
                              d->r, d->g, d->b, a, BP_BM_NORMAL);
+        } else if (2 * vivos > TRAMA_TRABAJO) {
+            trama_sueltos(d, w, w->vivos, vivos, s, py, x, fin, opaca);
         } else {
             for (int px = x; px < fin; px = cantos ? fin : px + 1) { /* entre los lados, el canto no cambia con x */
                 const double alfa = vivos == 1 ? (double)(a * (float)f->alto)
                                                : trama_pixel(d, w->recta, w->cuales, vivos, px + 0.5, py + 0.5, w->borde);
+                if (alfa < 0.0) trama_sueltos(d, w, w->vivos, vivos, s, py, px, cantos ? fin : px + 1, opaca);
                 if (alfa <= RECTA_AREA_NADA) continue;
                 recta_area_tramo(s, NULL, py, px, cantos ? fin : px + 1, d->r, d->g, d->b,
                                  alfa >= 1.0 - RECTA_AREA_NADA ? 1.0f : (float)alfa, BP_BM_NORMAL, opaca);
