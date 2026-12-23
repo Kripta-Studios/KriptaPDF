@@ -116,7 +116,7 @@ if(PROJECT_IS_TOP_LEVEL)
     endfunction()
 
     foreach(nombre IN ITEMS
-            humo cadenas comentarios extgstate herencia tipo4_formas contornos trayectos relleno_caro fondo jpeg_cmyk
+            humo cadenas comentarios extgstate herencia tipo4_formas contornos trayectos relleno_caro fondo jpeg_cmyk jpeg_fin
             texto_patron texto_trazado patrones patrones_torre numeros ingletes guiones estandar grupos formularios reduccion
             medidas_pagina recortes contenido_grande recortes_curvos funciones objstm ciclos reparar guiones_largos guiones_lejanos mascaras_repetidas
             herencia_formulario color_inicial tintas_imagen recortes_varios jbig2 jpx documentos

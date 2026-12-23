@@ -2049,6 +2049,8 @@ typedef struct
    int            code_bits;   // number of valid bits
    unsigned char  marker;      // marker seen while filling entropy buffer
    int            nomore;      // flag if we saw a marker so must stop
+   int            pad_bits;    // KriptaPDF: zero bits supplied beyond the input in this interval
+   int            short_scan;  // KriptaPDF: truncated interval or missing MCUs
 
    int            progressive;
    int            spec_start;
@@ -2144,7 +2146,14 @@ static void stbi__build_fast_ac(stbi__int16 *fast_ac, stbi__huffman *h)
 static void stbi__grow_buffer_unsafe(stbi__jpeg *j)
 {
    do {
-      unsigned int b = j->nomore ? 0 : stbi__get8(j->s);
+      unsigned int b;
+      // KriptaPDF: preserve zero lookahead but never use it to justify a missing EOI.
+      if (j->nomore || (j->s->img_buffer >= j->s->img_buffer_end && !j->s->read_from_callbacks)) {
+         b = 0;
+         if (j->pad_bits <= 32) j->pad_bits += 8;
+      } else {
+         b = stbi__get8(j->s);
+      }
       if (b == 0xff) {
          int c = stbi__get8(j->s);
          while (c == 0xff) c = stbi__get8(j->s); // consume fill bytes
@@ -3003,6 +3012,8 @@ static stbi_uc stbi__get_marker(stbi__jpeg *j)
 // the dc prediction
 static void stbi__jpeg_reset(stbi__jpeg *j)
 {
+   if (j->pad_bits > j->code_bits) j->short_scan = 1; // KriptaPDF
+   j->pad_bits = 0;
    j->code_bits = 0;
    j->code_buffer = 0;
    j->nomore = 0;
@@ -3038,7 +3049,10 @@ static int stbi__parse_entropy_coded_data(stbi__jpeg *z)
                   if (z->code_bits < 24) stbi__grow_buffer_unsafe(z);
                   // if it's NOT a restart, then just bail, so we get corrupt data
                   // rather than no data
-                  if (!STBI__RESTART(z->marker)) return 1;
+                  if (!STBI__RESTART(z->marker)) {
+                     if (i + 1 != w || j + 1 != h) z->short_scan = 1; // KriptaPDF
+                     return 1;
+                  }
                   stbi__jpeg_reset(z);
                }
             }
@@ -3068,7 +3082,10 @@ static int stbi__parse_entropy_coded_data(stbi__jpeg *z)
                // so now count down the restart interval
                if (--z->todo <= 0) {
                   if (z->code_bits < 24) stbi__grow_buffer_unsafe(z);
-                  if (!STBI__RESTART(z->marker)) return 1;
+                  if (!STBI__RESTART(z->marker)) {
+                     if (i + 1 != z->img_mcu_x || j + 1 != z->img_mcu_y) z->short_scan = 1; // KriptaPDF
+                     return 1;
+                  }
                   stbi__jpeg_reset(z);
                }
             }
@@ -3501,7 +3518,14 @@ static int stbi__decode_jpeg_image(stbi__jpeg *j)
          if (!stbi__parse_entropy_coded_data(j)) return 0;
          if (j->marker == STBI__MARKER_none ) {
             j->marker = stbi__skip_jpeg_junk_at_end(j);
-            // if we reach eof without hitting a marker, stbi__get_marker() below will fail and we'll eventually return 0
+            // KriptaPDF: a complete sequential scan needs no more coefficients. If the
+            // stream ends here, accept it only if it supplied every component and MCU.
+            if (j->marker == STBI__MARKER_none && !j->s->io.read && !j->progressive &&
+                !j->short_scan && j->pad_bits <= j->code_bits && j->scan_n == j->s->img_n) {
+               int i, seen = 0;
+               for (i = 0; i < j->scan_n; ++i) seen |= 1 << j->order[i];
+               if (seen == (1 << j->s->img_n) - 1) return 1;
+            }
          }
          m = stbi__get_marker(j);
          if (STBI__RESTART(m))
