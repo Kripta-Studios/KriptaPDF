@@ -492,8 +492,8 @@ struct bp_doc {
     int sh_cache_len;
     int sh_cache_cap;
 
-    /* Lo que usa cada formulario ya leído (bp_her_usa), con __atomic y sin cache_mu: número de objeto (32 bits), lo que usa
-     * (16), niveles (4) y lo que cuesta leerlo (12). 0 si no hay. */
+    /* Lo que usa cada formulario ya leído (bp_her_usa), con __atomic y sin cache_mu: número de objeto (23 bits), lo que usa
+     * (16), objetos que pinta (9), niveles (4) y lo que cuesta leerlo (12). 0 si no hay. */
     uint64_t her_usa[BP_HER_VISTOS];
 
     float *lienzo;             /* superficie float que dejó la última página (bajo cache_mu), NULL si no hay */

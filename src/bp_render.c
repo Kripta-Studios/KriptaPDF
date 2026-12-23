@@ -1025,12 +1025,13 @@ static void bp_form_marcar_directo(int obj_num) {
 }
 
 /* Herencia del estado gráfico en los formularios (kripta_herencia.inc). */
-enum { BP_HER_CLAVE = 512 };
+enum { BP_HER_CLAVE = 512, BP_HER_CAPAS = 8 }; /* como mucho, una textura por objeto */
 /* Quién ejecuta el Do. */
 typedef struct bp_her_quien {
     const bp_gstate *gs;
     const bp_val *resources;
     bp_mat base_ctm; /* la de sus patrones */
+    int capa;        /* positivo para el objeto de ese orden, negativo para todos con su opacidad */
 } bp_her_quien;
 
 typedef struct bp_herencia {
@@ -1038,6 +1039,8 @@ typedef struct bp_herencia {
     bp_mat patron;   /* si se rellena con un patrón heredado, del espacio base de ese patrón al del formulario */
     int n;           /* bytes de la clave */
     bool guardable;  /* la clave lo describe entero: la textura se puede guardar */
+    int capa;        /* como en bp_her_quien, 0 para la ruta común */
+    bool cobrar;     /* se heredan también colores, trazos u otros atributos */
     uint8_t clave[BP_HER_CLAVE];
 } bp_herencia;
 
@@ -1050,6 +1053,7 @@ static _Thread_local const bp_herencia *bp_her_semilla;
 #define BP_HER_COSTE(bytes, px) (5e4 + 64.0 * (double)(bytes) + 16.0 * (double)(px))
 #define BP_HER_TRABAJO 1e9
 static _Thread_local double bp_her_trabajo;
+static unsigned bp_her_usa_pagina(bp_doc *doc, bp_arena *arena, const bp_val *stm);
 static const bp_herencia *bp_heredar(bp_doc *doc, bp_arena *arena, const bp_val *stm, bp_mat form_ctm,
                                      const bp_her_quien *q, bp_herencia *h);
 /* El contenido que bp_heredar acaba de descomprimir, para no volver a hacerlo al dibujar ese formulario: es de quien lo
@@ -1121,7 +1125,7 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
 
     const bp_val *form_res = bp_dict_get_resolved(doc, arena, fdict, "Resources");
     if (!form_res || form_res->type != BP_VAL_DICT) form_res = parent_res;
-    int grupo = bp_grupo_modo(doc, arena, form_stm, form_res);
+    int grupo = quien && quien->capa ? 0 : bp_grupo_modo(doc, arena, form_stm, form_res);
     bp_herencia her_datos;
     const bp_herencia *her = bp_heredar(doc, arena, form_stm, form_ctm, quien, &her_datos);
     const int num_cache = her && !her->guardable ? 0 : form_stm->u.stream.obj_num;
@@ -1190,7 +1194,7 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
     const bool conviene_directo = (mayor * minimo > cache_tier_max && !en_grande) ||
                                   (del_tamano && !(surf->muestras > 0.0f) && !bp_form_de_varias);
 #if defined(KRIPTA_FIJO_FRANJAS)
-    if (!(surf->muestras > 0.0f) && allow_cache && obj_num > 0 && !bp_form_ya_directo(obj_num)) {
+    if (!(surf->muestras > 0.0f) && allow_cache && obj_num > 0 && !(her && her->capa) && !bp_form_ya_directo(obj_num)) {
         const double caja[4] = {bx0, by0, bx1, by1};
         const int px[4] = {(int)floor(bp_clampd(sx0, 0.0, surf->w)), (int)floor(bp_clampd(sy0, 0.0, surf->h)),
                            (int)ceil(bp_clampd(sx1, 0.0, surf->w)), (int)ceil(bp_clampd(sy1, 0.0, surf->h))};
@@ -1222,7 +1226,10 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
     const bool sin_textura = (mayor > cache_tier_max && !is_full_identity && !en_grande) ||
                              mayor > (double)max_dim + 1.5 || tight_crop_to_surf;
     const bool acotada = sin_textura && !en_sobre && bp_form_n_repetidos >= BP_FORM_REPETICIONES;
-    if ((sin_textura && !acotada) || (conviene_directo && !bp_form_ya_directo(obj_num))) {
+    /* Cada capa se muestrea igual en todas las apariciones que caben. Si los recortes de dos copias
+     * no se solapan, da igual el orden en que se pinten. */
+    const bool por_textura = her && her->capa && !sin_textura;
+    if ((sin_textura && !acotada) || (conviene_directo && !por_textura && !bp_form_ya_directo(obj_num))) {
         int ix0 = (int)floor(bp_clampd(sx0, -2.0, surf->w + 2.0)) - 1;
         int iy0 = (int)floor(bp_clampd(sy0, -2.0, surf->h + 2.0)) - 1;
         int ix1 = (int)ceil(bp_clampd(sx1, -2.0, surf->w + 2.0)) + 1;
@@ -1239,7 +1246,7 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
              * lienzo hijo (sin superficie que componer, K0 no pinta nada). */
             bp_fj_rec *R = bp_fj_r;
             R->ok = false;
-            if (R->capturar && !eff_lum) {
+            if (R->capturar && !eff_lum && !(her && her->capa)) {
                 bp_her_semilla = her;
                 R->capturado = tw <= 0 || th <= 0 ||
                                R->capturar(R, doc, arena, form_stm, form_res, form_ctm, caja, ix0, iy0, tw, th, alpha, bm,
@@ -1262,7 +1269,7 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
                 uint8_t *fdata = bp_her_contenido(doc, arena, form_stm, &flen);
                 if (fdata && flen > 0) {
                     bp_form_marcar_directo(obj_num);
-                    if (her) bp_her_trabajo += BP_HER_COSTE(flen, (size_t)tw * (size_t)th);
+                    if (her && her->cobrar) bp_her_trabajo += BP_HER_COSTE(flen, (size_t)tw * (size_t)th);
                     bp_her_semilla = her;
                     bp_exec_content_stream(doc, arena, fdata, flen, form_res,
                                            sub_ctm, &tmp, num_threads, depth + 1);
@@ -1346,7 +1353,7 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
 #if defined(KRIPTA_FIJO_FRANJAS)
     /* FRANJAS: la misma textura u8 que el bloque de abajo, por franjas y sin superficie float completa;
      * NULL si el contenido no es solo q Q cm gs Do de formularios o algo no encaja: entonces, K0. */
-    if (!cached_u8 && allow_cache && num_cache > 0 &&
+    if (!cached_u8 && allow_cache && num_cache > 0 && !(her && her->capa) &&
         (size_t)cw * (size_t)ch * 4u <= BP_FORM_CACHE_MAX_ENTRY_BYTES) {
         bp_mat fj_base = {
             (double)cw / bw, 0.0,
@@ -1365,7 +1372,7 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
 #endif
     if (!cached_u8) {
         size_t fpx = (size_t)cw * (size_t)ch;
-        if (her) bp_her_trabajo += BP_HER_COSTE(0, fpx);
+        if (her && her->cobrar) bp_her_trabajo += BP_HER_COSTE(0, fpx);
         float *frgba = (float *)calloc(fpx * 4u, sizeof(float));
         if (!frgba) {
             free(combined_lum);
@@ -1380,7 +1387,7 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
         size_t flen = 0;
         uint8_t *fdata = bp_her_contenido(doc, arena, form_stm, &flen);
         if (fdata && flen > 0) {
-            if (her) bp_her_trabajo += BP_HER_COSTE(flen, 0);
+            if (her && her->cobrar) bp_her_trabajo += BP_HER_COSTE(flen, 0);
             bp_her_semilla = her;
             bp_exec_content_stream(doc, arena, fdata, flen, form_res,
                                    f_base, &fsurf, num_threads, depth + 1);
@@ -1473,13 +1480,75 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
     free(combined_lum);
 }
 
+static bool bp_form_asociativo(bp_blend_mode bm) {
+    return bm == BP_BM_NORMAL || bm == BP_BM_MULTIPLY || bm == BP_BM_SCREEN;
+}
+
+/* Con la misma opacidad de relleno, opacidad de trazo y modo asociativo basta una textura. En premultiplicado
+ * (P, a), Multiply multiplica por separado 1 - a + P y 1 - a. Screen multiplica 1 - P y 1 - a. Normal también
+ * es asociativo. Una textura por estado cuesta menos si hay pocos estados en los recursos de quien llama.
+ * Si no, conservamos por separado los objetos para reutilizarlos con cualquier opacidad. */
+static bool bp_form_tinta_unica(bp_doc *doc, bp_arena *arena, const bp_her_quien *q, unsigned objetos) {
+    const bp_gstate *g = q->gs;
+    const bp_val *res = q->resources;
+    if (!res || res->type != BP_VAL_DICT) return false;
+    const bp_val *d = bp_dict_get_resolved(doc, arena, res, "ExtGState");
+    if (!d || d->type != BP_VAL_DICT || d->u.dict.len > BP_HER_CAPAS) return false;
+    int n = 0;
+    for (; objetos > 1; objetos >>= 1) n++;
+    bool coincide = false;
+    for (int i = 0; i < d->u.dict.len; i++) {
+        const bp_val *s = bp_resolve(doc, arena, d->u.dict.kvs[i].val);
+        if (!s || s->type != BP_VAL_DICT || bp_dict_get(s, "SMask")) continue;
+        const bp_val *bm = bp_dict_get_resolved(doc, arena, s, "BM");
+        if (bm && bm->type != BP_VAL_NAME) continue;
+        const bp_blend_mode modo = bm ? bp_parse_blend_mode(bm) : BP_BM_NORMAL;
+        if (!bp_form_asociativo(modo)) continue;
+        if (--n < 0) return false;
+        if (modo != g->bm) continue;
+        const bp_val *ca = bp_dict_get_resolved(doc, arena, s, "ca"), *CA = bp_dict_get_resolved(doc, arena, s, "CA");
+        if ((float)bp_val_num(ca, 1.0) == g->fill_alpha && (float)bp_val_num(CA, 1.0) == g->stroke_alpha) coincide = true;
+    }
+    return coincide;
+}
+
 static void bp_render_form_xobject(bp_doc *doc, bp_arena *arena, const bp_val *form_stm,
                                    const bp_val *parent_res, bp_mat ctm,
                                    const float *smask_lum, const uint8_t *clip_mask,
                                    float alpha, bp_blend_mode bm,
                                    bp_surface *surf, int num_threads, int depth) {
-    bp_render_form_xobject_ex(doc, arena, form_stm, parent_res, ctm,
-                              smask_lum, clip_mask, alpha, bm, surf, num_threads, depth, true);
+    /* Sin /Group cada objeto hereda la opacidad, la máscara y el modo de fusión del Do. */
+    const bp_her_quien *q = bp_her_do;
+    unsigned objetos = 0;
+    if (q && form_stm && form_stm->type == BP_VAL_STREAM && depth < 48 &&
+        (alpha != 1.0f || q->gs->stroke_alpha != 1.0f || smask_lum || bm != BP_BM_NORMAL) &&
+        q->gs->fill_cs != BP_CS_PATTERN && q->gs->stroke_cs != BP_CS_PATTERN &&
+        !bp_dict_get(form_stm->u.stream.dict, "Group"))
+        objetos = bp_her_usa_pagina(doc, arena, form_stm) >> 16;
+    bp_her_quien uno;
+    if (objetos == 3) alpha = q->gs->stroke_alpha; /* un solo trazo */
+    if (objetos >= 4) {
+        uno = *q;
+        if (!smask_lum && !q->gs->smask_dict && bp_form_asociativo(bm) &&
+            bp_form_tinta_unica(doc, arena, q, objetos)) {
+            uno.capa = -1;
+            bp_her_do = &uno;
+            alpha = 1.0f;
+            objetos = 0;
+        }
+    }
+    if (objetos >= 4) {
+        while (objetos > 1) {
+            ++uno.capa;
+            bp_her_do = &uno;
+            bp_render_form_xobject_ex(doc, arena, form_stm, parent_res, ctm, smask_lum, clip_mask,
+                                       (objetos & 1) ? q->gs->stroke_alpha : alpha, bm, surf, num_threads, depth, true);
+            objetos >>= 1;
+        }
+    } else {
+        bp_render_form_xobject_ex(doc, arena, form_stm, parent_res, ctm,
+                                  smask_lum, clip_mask, alpha, bm, surf, num_threads, depth, true);
+    }
     bp_her_soltar();
 }
 
@@ -4335,7 +4404,7 @@ static bp_mascara_imagen bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_ca
                             lum = bp_mascara_suave(doc, arena, fc, gs->smask_dict, gs->smask_ctm, resources, NULL, surf,
                                                    caja, num_threads, depth, &propia);
                         }
-                        const bp_her_quien quien = {gs, resources, base_ctm};
+                        const bp_her_quien quien = {gs, resources, base_ctm, 0};
                         bp_her_do = &quien;
                         bp_render_form_xobject(doc, arena, xobj, resources, gs->ctm,
                                                lum, gs->clip_mask, gs->fill_alpha, gs->bm,
@@ -5055,6 +5124,8 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
         bp_t3_semilla = NULL;
     }
     if (heredado) bp_her_empezar(&gs_stack[0], heredado, base_ctm, depth);
+    const int capa = heredado && heredado->capa > 0 ? heredado->capa : 0;
+    int ordinal = 0;
     bp_ko *ko = bp_ko_semilla; /* contenido de un grupo knockout (kripta_grupos.inc) */
     bp_ko_semilla = NULL;
     bp_mc_estado mc_prev = {0, 0, 0}; /* contenido marcado del intérprete que llama (bp_oc_marca) */
@@ -5322,6 +5393,15 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
         op_code = tok.op_code;
 
     dispatch_op:;
+        if (capa && bp_ko_pinta(op_code) && ++ordinal != capa) {
+            /* n termina un trayecto y aplica W aunque no se pinte. sh deja el trayecto intacto. */
+            if (op_code == BP_OP2('s', 'h')) {
+                n_ops = 0;
+                bp_tok_buf_reset(&tb);
+                continue;
+            }
+            op_code = BP_OP1('n');
+        }
         if (en_glifo && bp_t3_sin_color && bp_op_de_color(op_code)) {
             n_ops = 0;
             bp_tok_buf_reset(&tb);

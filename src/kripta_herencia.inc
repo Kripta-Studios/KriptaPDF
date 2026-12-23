@@ -4,7 +4,8 @@
  * lo llama). Incluido por bp_render.c antes de bp_exec_cold_op;
  * bp_her_quien y bp_herencia se declaran delante de bp_render_form_xobject_ex.
  *
- * La opacidad, la fusión y la máscara suave no van aquí: se aplican al componer el formulario. El recorte, tampoco.
+ * La opacidad, la fusión y la máscara suave se aplican al componer cada objeto de un formulario sencillo sin
+ * /Group. La clave de cada textura distingue el ordinal de ese objeto. En los demás se compone el formulario entero.
  *
  * Solo se hereda lo que el formulario usa sin haberlo puesto antes (bp_her_usa lee su contenido una vez por documento) y que
  * no vale lo mismo que al empezar una página. Si no queda nada, el formulario se dibuja y se guarda en la caché como
@@ -17,6 +18,8 @@ enum {
     BP_HER_TL = 1u << 13, BP_HER_TS = 1u << 14, BP_HER_TR = 1u << 15,
     BP_HER_TODO = (1u << 16) - 1u,
     BP_HER_AIS = 1u << 16, /* solo en la clave: /AIS se hereda también al entrar en grupos (11.6.6) */
+    BP_HER_NUM = 16 + 17 + BP_HER_CAPAS, /* primer bit del número en her_usa */
+    BP_HER_MASCARA = (1u << (17 + BP_HER_CAPAS)) - 1u,
     BP_HER_TRAZO = BP_HER_TRZ | BP_HER_GROSOR | BP_HER_REMATE | BP_HER_UNION | BP_HER_INGLETE | BP_HER_GUIONES,
     /* un glifo Type3 puede rellenar y trazar */
     BP_HER_TEXTO = BP_HER_TRAZO | BP_HER_REL | BP_HER_FUENTE | BP_HER_TC | BP_HER_TW | BP_HER_TZ | BP_HER_TS | BP_HER_TR
@@ -53,7 +56,7 @@ static unsigned bp_her_usa_do(bp_doc *doc, bp_arena *arena, const bp_val *res, c
     const bp_val *x = xd && xd->type == BP_VAL_DICT ? bp_dict_get_resolved(doc, arena, xd, nombre) : NULL;
     if (!x || x->type != BP_VAL_STREAM) return 0;
     const bp_val *sub = bp_dict_get_resolved(doc, arena, x->u.stream.dict, "Subtype");
-    if (bp_val_is_name(sub, "Form")) return bp_her_usa(doc, arena, x, nivel + 1, l);
+    if (bp_val_is_name(sub, "Form")) return bp_her_usa(doc, arena, x, nivel + 1, l) & BP_HER_TODO;
     return BP_HER_REL; /* una plantilla (/ImageMask) */
 }
 
@@ -89,6 +92,10 @@ static const uint8_t *bp_her_saltar(const uint8_t *p, const uint8_t *fin, bp_op_
 static unsigned bp_her_leer(bp_doc *doc, bp_arena *arena, const uint8_t *d, size_t n, const bp_val *res, int nivel,
                             bp_her_lectura *lec) {
     int alto = 0;
+    /* Del bit menos significativo al más significativo, un cero por relleno o sombreado y un uno por
+     * trazo, seguidos de un uno de fin. Solo si no cambia la transparencia y se ha leído todo. */
+    bool uniforme = n <= BP_HER_LEER;
+    unsigned trazos = 0, siguiente = 1;
     unsigned pila[BP_MAX_GSTATE], usa = 0, propio = 0; /* propio: lo que ya ha puesto el formulario */
     int tope = 0, n_ops = 0;
     bp_op_val ops[BP_MAX_OPS];
@@ -108,6 +115,7 @@ static unsigned bp_her_leer(bp_doc *doc, bp_arena *arena, const uint8_t *d, size
         const size_t l = strlen(op);
         switch (l > 3 ? 0 : (uint32_t)(uint8_t)op[0] | (l > 1 ? (uint32_t)(uint8_t)op[1] << 8 : 0) |
                                 (l > 2 ? (uint32_t)(uint8_t)op[2] << 16 : 0)) {
+        case BP_OP2('g', 's'): uniforme = false; break;
         case BP_OP1('q'): if (tope + 1 < BP_MAX_GSTATE) pila[tope++] = propio; break;
         case BP_OP1('Q'): if (tope > 0) propio = pila[--tope]; break;
         case BP_OP1('w'): pone = BP_HER_GROSOR; break;
@@ -123,11 +131,17 @@ static unsigned bp_her_leer(bp_doc *doc, bp_arena *arena, const uint8_t *d, size
         case BP_OP1('K'): if (n_ops >= 4) pone = BP_HER_TRZ_CS | BP_HER_TRZ; break;
         case BP_OP2('c', 's'): if (n_ops >= 1 && ops[n_ops - 1].kind == TOK_NAME) pone = BP_HER_REL_CS; break;
         case BP_OP2('C', 'S'): if (n_ops >= 1 && ops[n_ops - 1].kind == TOK_NAME) pone = BP_HER_TRZ_CS; break;
-        case BP_OP2('s', 'c'): case BP_OP3('s', 'c', 'n'): lee = BP_HER_REL_CS; if (n_ops >= 1) pone = BP_HER_REL; break;
-        case BP_OP2('S', 'C'): case BP_OP3('S', 'C', 'N'): lee = BP_HER_TRZ_CS; if (n_ops >= 1) pone = BP_HER_TRZ; break;
-        case BP_OP1('f'): case BP_OP1('F'): case BP_OP2('f', '*'): lee = BP_HER_REL; break;
-        case BP_OP1('S'): case BP_OP1('s'): lee = BP_HER_TRAZO; break;
-        case BP_OP1('B'): case BP_OP1('b'): case BP_OP2('B', '*'): case BP_OP2('b', '*'): lee = BP_HER_REL | BP_HER_TRAZO; break;
+        case BP_OP2('s', 'c'): case BP_OP3('s', 'c', 'n'):
+            if (l == 3 && (n_ops < 1 || ops[n_ops - 1].kind != TOK_NUM)) uniforme = false;
+            lee = BP_HER_REL_CS; if (n_ops >= 1) pone = BP_HER_REL; break;
+        case BP_OP2('S', 'C'): case BP_OP3('S', 'C', 'N'):
+            if (l == 3 && (n_ops < 1 || ops[n_ops - 1].kind != TOK_NUM)) uniforme = false;
+            lee = BP_HER_TRZ_CS; if (n_ops >= 1) pone = BP_HER_TRZ; break;
+        case BP_OP2('s', 'h'): siguiente <<= 1; break;
+        case BP_OP1('f'): case BP_OP1('F'): case BP_OP2('f', '*'): siguiente <<= 1; lee = BP_HER_REL; break;
+        case BP_OP1('S'): case BP_OP1('s'): trazos |= siguiente; siguiente <<= 1; lee = BP_HER_TRAZO; break;
+        case BP_OP1('B'): case BP_OP1('b'): case BP_OP2('B', '*'): case BP_OP2('b', '*'):
+            uniforme = false; lee = BP_HER_REL | BP_HER_TRAZO; break;
         case BP_OP2('T', 'f'): if (n_ops >= 2 && ops[n_ops - 2].kind == TOK_NAME) pone = BP_HER_FUENTE; break;
         case BP_OP2('T', 'c'): pone = BP_HER_TC; break;
         case BP_OP2('T', 'w'): pone = BP_HER_TW; break;
@@ -138,34 +152,36 @@ static unsigned bp_her_leer(bp_doc *doc, bp_arena *arena, const uint8_t *d, size
         case BP_OP2('T', '*'): lee = BP_HER_TL; break;
         case BP_OP2('T', 'j'): case BP_OP2('T', 'J'): lee = BP_HER_TEXTO; break;
         case BP_OP1('\''): case BP_OP1('"'): lee = BP_HER_TEXTO | BP_HER_TL; break;
-        case BP_OP2('B', 'I'): lee = BP_HER_REL; bp_skip_inline_image(&p, &fin, NULL); break;
+        case BP_OP2('B', 'I'): uniforme = false; lee = BP_HER_REL; bp_skip_inline_image(&p, &fin, NULL); break;
         case BP_OP2('D', 'o'):
+            uniforme = false;
             if (n_ops >= 1 && ops[n_ops - 1].kind == TOK_NAME)
                 lee = res ? bp_her_usa_do(doc, arena, res, bp_op_name(&tb, &ops[n_ops - 1]), nivel, lec) : BP_HER_TODO;
             if (lec->alto > alto) alto = lec->alto;
             break;
         default: break;
         }
+        if ((lee & BP_HER_FUENTE) || siguiente > (1u << BP_HER_CAPAS)) uniforme = false;
         usa |= lee & ~propio;
         propio |= pone;
-        if (usa == BP_HER_TODO || !lec->cabe) break;
+        if ((!uniforme && usa == BP_HER_TODO) || !lec->cabe) break;
         n_ops = 0;
         bp_tok_buf_reset(&tb);
     }
     bp_tok_buf_free(&tb);
     if (n > BP_HER_LEER) usa |= BP_HER_TODO & ~(tope > 0 ? pila[0] & propio : propio); /* lo que no se ha leído */
     lec->alto = alto;
-    return usa;
+    return uniforme ? usa | ((trazos | siguiente) << 16) : usa;
 }
 
 /* Lo que usa el formulario stm sin haberlo puesto antes (de más, si no se puede saber). */
 static unsigned bp_her_usa(bp_doc *doc, bp_arena *arena, const bp_val *stm, int nivel, bp_her_lectura *l) {
     const int num = stm->u.stream.obj_num;
-    uint64_t *v = num > 0 ? &doc->her_usa[((uint32_t)num * 2654435769u) >> 20] : NULL;
+    uint64_t *v = num > 0 && num < (1 << (64 - BP_HER_NUM)) ? &doc->her_usa[((uint32_t)num * 2654435769u) >> 20] : NULL;
     const uint64_t u = v ? __atomic_load_n(v, __ATOMIC_RELAXED) : 0;
     unsigned usa = BP_HER_TODO;
-    if (u && u >> 32 == (uint64_t)num) {
-        usa = (unsigned)(u >> 16) & BP_HER_TODO;
+    if (u && u >> BP_HER_NUM == (uint64_t)num) {
+        usa = (unsigned)(u >> 16) & BP_HER_MASCARA;
         l->alto = (int)(u >> 12 & 15);
         l->coste += (int)(u & 4095);
     } else if (nivel >= BP_HER_NIVELES) {
@@ -194,13 +210,13 @@ static unsigned bp_her_usa(bp_doc *doc, bp_arena *arena, const bp_val *stm, int 
         }
         l->alto++;
         if (v && l->cabe)
-            __atomic_store_n(v, (uint64_t)num << 32 | (uint64_t)usa << 16 | (uint64_t)l->alto << 12 | (uint64_t)(l->coste - antes),
+            __atomic_store_n(v, (uint64_t)num << BP_HER_NUM | (uint64_t)usa << 16 | (uint64_t)l->alto << 12 | (uint64_t)(l->coste - antes),
                              __ATOMIC_RELAXED);
     }
     if (nivel + l->alto > BP_HER_NIVELES || l->coste > BP_HER_LEER_TOTAL) l->cabe = false;
     if (l->cabe) return usa;
-    if (v && nivel == 0 && !(u && u >> 32 == (uint64_t)num)) /* ni él ni quien lo incluya caben */
-        __atomic_store_n(v, (uint64_t)num << 32 | (uint64_t)BP_HER_TODO << 16 | BP_HER_NO_CABE << 12, __ATOMIC_RELAXED);
+    if (v && nivel == 0 && !(u && u >> BP_HER_NUM == (uint64_t)num)) /* ni él ni quien lo incluya caben */
+        __atomic_store_n(v, (uint64_t)num << BP_HER_NUM | (uint64_t)BP_HER_TODO << 16 | BP_HER_NO_CABE << 12, __ATOMIC_RELAXED);
     return BP_HER_TODO;
 }
 
@@ -265,16 +281,27 @@ static const bp_herencia *bp_heredar(bp_doc *doc, bp_arena *arena, const bp_val 
     if (!q) return NULL;
     const bp_gstate *g = q->gs;
     unsigned e = bp_her_distinto(g);
-    if (!(bp_her_trabajo < BP_HER_TRABAJO)) return NULL;
-    if (e) e &= bp_her_usa_pagina(doc, arena, stm);
-    if (g->alfa_forma) e |= BP_HER_AIS;
-    if (!e) return NULL;
+    if (bp_her_trabajo < BP_HER_TRABAJO) {
+        if (e) e &= bp_her_usa_pagina(doc, arena, stm);
+        if (g->alfa_forma) e |= BP_HER_AIS;
+    } else {
+        e = 0;
+    }
+    if (!e && !q->capa) return NULL;
     bp_gstate_init_default(&h->gs, bp_mat_identity());
     h->gs.alfa_forma = g->alfa_forma;
     h->patron = bp_mat_identity();
     h->n = 0;
     h->guardable = true;
-    bp_her_clave(h, &e, sizeof(e));
+    h->capa = q->capa;
+    h->cobrar = e != 0;
+    const unsigned clave[2] = {e, (unsigned)h->capa};
+    bp_her_clave(h, clave, sizeof(clave));
+    if (q->capa < 0) {
+        BP_HER_COPIA(fill_alpha);
+        BP_HER_COPIA(stroke_alpha);
+        BP_HER_COPIA(bm);
+    }
     const bool patron = (e & (BP_HER_REL | BP_HER_REL_CS)) && g->fill_cs == BP_CS_PATTERN;
     if (patron) {
         bp_mat inv;

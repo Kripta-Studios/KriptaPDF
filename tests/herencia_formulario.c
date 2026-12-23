@@ -98,6 +98,112 @@ static void probar_comprimidos(void) {
     for (int i = 0; i < 4; i++) free(hex[i]);
 }
 
+/* En un formulario sin grupo de transparencia cada objeto se compone por separado (ISO 32000-1, 8.10.1 y 11.3).
+ * El rojo y el azul se solapan y el trazo verde usa CA. El mismo formulario se vuelve a usar con otro modo y opacidad. */
+static void probar_tintas(void) {
+#define MARCAS "1 0 0 rg 10 10 80 80 re f 0 0 1 rg 20 20 60 60 re f 0 1 0 RG 8 w 40 20 m 40 80 l S"
+#define FONDO "0.8 0.6 0.5 rg 0 0 100 100 re f 0 g 0 0 10 10 re f "
+#define TINTE(modo, cuerpo) "q /" modo " gs " cuerpo " Q "
+#define BANDA_ENTERA(x) "q " x " 0 25 100 re W n /M gs /F Do Q "
+#define BANDA(x) "q " x " 0 25 100 re W n /M gs .96 0 0 .96 2 2 cm /F Do Q "
+    static const char recursos[] = "/XObject << /F 3 0 R /H 4 0 R /G 5 0 R /O 6 0 R"
+        " /Z 7 0 R /T 10 0 R >> /Shading << /D 8 0 R >> /ExtGState << "
+        "/A << /ca .5 /CA .75 >> /M << /BM /Multiply /ca .5 /CA .75 >> /S << /BM /Screen /ca .5 /CA .75 >> "
+        "/B << /BM /Multiply /ca .5 /CA .25 >> /C << /ca 0 /CA 1 >> /D << /ca 1 /CA 0 >>"
+        " /X << /BM /Difference /ca .75 /CA .5 >> /L << /BM /Luminosity /ca .75 /CA .5 >>"
+        " /K << /SMask << /S /Luminosity /G 9 0 R >> /ca .6 /CA .8 >> >>";
+#define FORMULARIO "/Type /XObject /Subtype /Form /BBox [0 0 100 100] "
+#define OCHO "1 0 0 rg 10 10 80 80 re f 0 .7 0 rg 15 15 70 70 re f 0 0 .6 rg 20 20 60 60 re f " \
+             ".2 g 25 25 50 50 re f .6 g 30 30 40 40 re f .4 g 35 35 30 30 re f .3 g 40 40 20 20 re f " \
+             "0 1 0 RG 8 w 40 20 m 40 80 l S"
+#define SOMBRA "q 10 10 80 80 re W n /D sh Q /DeviceRGB CS 0 1 0 SCN 8 w 40 20 m 40 80 l S"
+    static const par_objeto objetos[] = {
+        {FORMULARIO "/Resources << >>", MARCAS},
+        {FORMULARIO, MARCAS},
+        {FORMULARIO "/Resources << >> /Group << /S /Transparency /I true >>", MARCAS},
+        {FORMULARIO "/Resources << >>", OCHO},
+        {FORMULARIO "/Resources << /Shading << /D 8 0 R >> >>", SOMBRA},
+        {"/ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 100 0] /Extend [true true] "
+         "/Function << /FunctionType 2 /Domain [0 1] /C0 [.2 .3 .4] /C1 [.2 .3 .4] /N 1 >>", NULL},
+        {FORMULARIO "/Resources << >> /Group << /S /Transparency /CS /DeviceGray >>", ".5 g 0 0 100 100 re f"},
+        {FORMULARIO "/Resources << >>", "0 1 0 RG 8 w 40 20 m 40 80 l S"},
+    };
+    static const par pares[] = {
+        {"Normal, dos opacidades", FONDO TINTE("A", MARCAS), FONDO TINTE("A", "/F Do"), 200, 1},
+        {"Multiply, dos opacidades", FONDO TINTE("M", MARCAS), FONDO TINTE("M", "/F Do"), 200, 1},
+        {"Screen, dos opacidades", FONDO TINTE("S", MARCAS), FONDO TINTE("S", "/F Do"), 200, 1},
+        {"Difference", FONDO TINTE("X", MARCAS), FONDO TINTE("X", "/F Do"), 200, 1},
+        {"Luminosity", FONDO TINTE("L", MARCAS), FONDO TINTE("L", "/F Do"), 200, 1},
+        {"Máscara de luminancia", FONDO TINTE("K", MARCAS), FONDO TINTE("K", "/F Do"), 200, 2},
+        {"Ocho objetos", FONDO TINTE("X", OCHO), FONDO TINTE("X", "/O Do"), 200, 1},
+        {"Sombreado recortado y trazo", FONDO TINTE("X", SOMBRA), FONDO TINTE("X", "/Z Do"), 200, 1},
+        {"Solo trazo", FONDO TINTE("C", "0 1 0 RG 8 w 40 20 m 40 80 l S"), FONDO TINTE("C", "/T Do"), 200, 1},
+        {"Multiply, sin recursos", FONDO TINTE("M", MARCAS), FONDO TINTE("M", "/H Do"), 200, 1},
+        {"Otra opacidad de trazo", FONDO TINTE("B", MARCAS), FONDO TINTE("B", "/F Do"), 200, 1},
+        {"Relleno invisible", FONDO TINTE("C", MARCAS), FONDO TINTE("C", "/F Do"), 200, 1},
+        {"Trazo invisible", FONDO TINTE("D", MARCAS), FONDO TINTE("D", "/F Do"), 200, 1},
+        {"Grupo aislado, ca cero", FONDO, FONDO TINTE("C", "/G Do"), 200, 0},
+        {"Más grande que la página", FONDO "1.2 0 0 1.2 -10 -10 cm " TINTE("M", MARCAS),
+         FONDO "1.2 0 0 1.2 -10 -10 cm " TINTE("M", "/F Do"), 1100, 1},
+        {"Recortes a escala de la página", FONDO BANDA_ENTERA("0") BANDA_ENTERA("25") BANDA_ENTERA("50") BANDA_ENTERA("75"),
+         FONDO BANDA_ENTERA("75") BANDA_ENTERA("50") BANDA_ENTERA("25") BANDA_ENTERA("0"), 300, 0},
+        {"Recortes disjuntos", FONDO BANDA("0") BANDA("25") BANDA("50") BANDA("75"),
+         FONDO BANDA("75") BANDA("50") BANDA("25") BANDA("0"), 960, 0},
+    };
+    pares_correr("herencia_formulario, opacidad y fusión", recursos, objetos, 8, pares,
+                 (int)(sizeof(pares) / sizeof(pares[0])));
+    /* En estos recursos hay tantas combinaciones asociativas como objetos. La misma textura se vuelve
+     * a usar en los recortes y hay que distinguir los modos de dos dibujos consecutivos. */
+    static const char pocos[] = "/XObject << /F 3 0 R >> /ExtGState << "
+        "/A << /ca .5 /CA .75 >> /M << /BM /Multiply /ca .5 /CA .75 >> /S << /BM /Screen /ca .5 /CA .75 >> >>";
+    static const par fijos[] = {
+        {"Normal", FONDO TINTE("A", MARCAS), FONDO TINTE("A", "/F Do"), 200, 1},
+        {"Multiply", FONDO TINTE("M", MARCAS), FONDO TINTE("M", "/F Do"), 200, 1},
+        {"Screen", FONDO TINTE("S", MARCAS), FONDO TINTE("S", "/F Do"), 200, 1},
+        {"Dos modos", FONDO TINTE("M", MARCAS) TINTE("S", MARCAS),
+         FONDO TINTE("M", "/F Do") TINTE("S", "/F Do"), 200, 1},
+        {"Recortes a escala de la página", FONDO BANDA_ENTERA("0") BANDA_ENTERA("25") BANDA_ENTERA("50") BANDA_ENTERA("75"),
+         FONDO BANDA_ENTERA("75") BANDA_ENTERA("50") BANDA_ENTERA("25") BANDA_ENTERA("0"), 300, 0},
+        {"Recortes disjuntos", FONDO BANDA("0") BANDA("25") BANDA("50") BANDA("75"),
+         FONDO BANDA("75") BANDA("50") BANDA("25") BANDA("0"), 960, 0},
+    };
+    pares_correr("herencia_formulario, opacidades constantes", pocos, objetos, 1, fijos,
+                 (int)(sizeof(fijos) / sizeof(fijos[0])));
+#undef OCHO
+#undef SOMBRA
+#undef FORMULARIO
+#undef BANDA_ENTERA
+#undef BANDA
+#undef TINTE
+#undef FONDO
+#undef MARCAS
+}
+
+/* Dos copias iguales, antes y después de más de 16 MiB de contenido de otras. Si la opacidad depende del
+ * presupuesto de herencia, una de las copias cambia de color. El comentario alarga cada flujo sin añadir tinta. */
+static void probar_tintas_repetidas(void) {
+    texto forma = {0}, recursos = {0}, otras = {0}, a = {0}, b = {0};
+    poner(&forma, "%%%062000d\n1 0 0 rg 0 0 100 100 re f 0 0 1 rg 0 0 100 100 re f", 0);
+    poner(&recursos, "/XObject << /F 3 0 R >> /ExtGState << /M << /BM /Multiply /ca .5 >> ");
+    for (int i = 0; i < 300; i++) {
+        poner(&recursos, "/G%d << /BM /Multiply /ca .%d >> ", i, 600 + i);
+        poner(&otras, "q /G%d gs .1 0 0 .1 50 50 cm /F Do Q ", i);
+    }
+    poner(&recursos, ">>");
+    const char *marca = "q /M gs .1 0 0 .1 10 10 cm /F Do Q ";
+    poner(&a, "%s%s", marca, otras.b);
+    poner(&b, "%s%s", otras.b, marca);
+    const par p = {"Marca antes y después", a.b, b.b, 200, 0};
+    const par_objeto f = {"/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << >>", forma.b};
+    pares_correr("herencia_formulario, opacidades repetidas", recursos.b, &f, 1, &p, 1);
+    free(forma.b);
+    free(recursos.b);
+    free(otras.b);
+    free(a.b);
+    free(b.b);
+}
+
+
 int main(void) {
     static const char recursos[] = "/XObject << /C 3 0 R /L 4 0 R /T 5 0 R /P 6 0 R /N 7 0 R /R 8 0 R /K 9 0 R /M 10 0 R"
         " /U 11 0 R /G 12 0 R /S 16 0 R"
@@ -183,6 +289,8 @@ int main(void) {
     };
     pares_correr("herencia_formulario", recursos, objetos, (int)(sizeof(objetos) / sizeof(objetos[0])), pares, (int)(sizeof(pares) / sizeof(pares[0])));
     probar_tope();
+    probar_tintas();
+    probar_tintas_repetidas();
     probar_comprimidos();
     return fallos != 0;
 }

@@ -208,7 +208,7 @@ static bool bp_ld_meter_formulario(bp_bg1_lienzo *ld, bp_doc *doc, bp_arena *are
         if (!lum && R->nlum == 0) R->ok = false;
     }
     if (R->ok) {
-        const bp_her_quien quien = {gs, resources, base_ctm};
+        const bp_her_quien quien = {gs, resources, base_ctm, 0};
         bp_her_do = &quien;
         bp_render_form_xobject(doc, arena, xobj, resources, gs->ctm, lum, NULL, gs->fill_alpha, gs->bm,
                                &fs, num_threads, depth);
