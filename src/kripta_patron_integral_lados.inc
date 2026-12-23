@@ -47,9 +47,9 @@ typedef struct bp_pl_lugar {
     int i;
 } bp_pl_lugar;
 
-static inline bp_pl_lugar bp_pl_buscar(const bp_pl_tabla *T, int e, double x) {
+static inline bp_pl_lugar bp_pl_buscar(const bp_pl_tabla *T, int e, double x, bool una) {
     bp_pl_lugar l;
-    l.celda = floor(x * T->inv[e]);
+    l.celda = una ? 0.0 : floor(x * T->inv[e]);
     l.en_celda = x - l.celda * T->paso[e];
     const double *c = T->corte[e];
     int i = T->cubo[e][(int)fmin(fmax(l.en_celda * T->cubos[e], 0.0), (double)(BP_PL_CUBOS - 1))];
@@ -61,21 +61,23 @@ static inline bp_pl_lugar bp_pl_buscar(const bp_pl_tabla *T, int e, double x) {
 }
 
 /* out += m G(l), en la fila de términos dada. */
-static inline void bp_pl_sumar(const bp_pl_tabla *T, int e, const bp_pl_termino *fila, const bp_pl_lugar *l, double m,
-                               double out[4]) {
+static BP_PL_DENTRO void bp_pl_sumar(const bp_pl_tabla *T, int e, const bp_pl_termino *fila, const bp_pl_lugar *l, double m,
+                                     bool una, double out[4]) {
     const bp_pl_termino *a = &fila[l->i], *z = &fila[T->n[e]];
     const double F = l->d, f = 0.5 * l->d * l->d;
     const double zG = l->celda, zF = l->celda * (0.5 * (l->celda - 1.0) * T->paso[e] + l->en_celda);
     for (int k = 0; k < 4; k++) {
-        const double g = (a->G[k] + F * a->F[k]) + (f * a->f[k] + (zG * z->G[k] + zF * z->F[k]));
+        const double g = una ? (a->G[k] + F * a->F[k]) + f * a->f[k]
+                             : (a->G[k] + F * a->F[k]) + (f * a->f[k] + (zG * z->G[k] + zF * z->F[k]));
         out[k] += m * g;
     }
 }
 
 /* out += s por la integral de F dy (eje e = 0) o de H dx (e = 1) en el lado de a a b; la y lb son los lugares de
  * sus extremos en cada eje. */
-static inline void bp_pl_lado(const bp_pl_tabla *T, int e, const double a[2], const double b[2],
-                              const bp_pl_lugar la[2], const bp_pl_lugar lb[2], double s, double out[4]) {
+static BP_PL_DENTRO void bp_pl_lado(const bp_pl_tabla *T, int e, const double a[2], const double b[2],
+                              const bp_pl_lugar la[2], const bp_pl_lugar lb[2], double s, bool una,
+                                    double out[4]) {
     const int o = 1 - e, n = T->n[o], ancho = T->n[e] + 1;
     const double franjas = (lb[o].celda - la[o].celda) * n + (lb[o].i - la[o].i);
     const double m = s * (b[o] - a[o]) / (b[e] - a[e]);
@@ -85,14 +87,14 @@ static inline void bp_pl_lado(const bp_pl_tabla *T, int e, const double a[2], co
     int j = la[o].i;
     double celda = la[o].celda;
     double suma[4] = {0.0, 0.0, 0.0, 0.0};
-    bp_pl_sumar(T, e, T->t[e] + j * ancho, &la[e], -1.0, suma);
-    bp_pl_sumar(T, e, T->t[e] + lb[o].i * ancho, &lb[e], 1.0, suma);
+    bp_pl_sumar(T, e, T->t[e] + j * ancho, &la[e], -1.0, una, suma);
+    bp_pl_sumar(T, e, T->t[e] + lb[o].i * ancho, &lb[e], 1.0, una, suma);
     for (int k = abs((int)franjas); k > 0; k--) {
         /* la raya de debajo de la fila j o, si sube, la de debajo de la siguiente */
         if (sube && ++j == n) { j = 0; celda += 1.0; }
         const double raya = celda * T->paso[o] + T->corte[o][j];
-        const bp_pl_lugar l = bp_pl_buscar(T, e, fmin(fmax(a[e] + (raya - a[o]) * inv, min), max));
-        bp_pl_sumar(T, e, T->salto[e] + j * ancho, &l, sube ? -1.0 : 1.0, suma);
+        const bp_pl_lugar l = bp_pl_buscar(T, e, fmin(fmax(a[e] + (raya - a[o]) * inv, min), max), una);
+        bp_pl_sumar(T, e, T->salto[e] + j * ancho, &l, sube ? -1.0 : 1.0, una, suma);
         if (!sube && --j < 0) { j = n - 1; celda -= 1.0; }
     }
     for (int k = 0; k < 4; k++) out[k] += m * suma[k];
@@ -166,6 +168,20 @@ static inline const double *bp_pl_total(const bp_pl_tabla *T) {
     return T->S[T->n[1] * (T->n[0] + 1) + T->n[0]];
 }
 
+/* La parte de los lados. una: el polígono no sale de la celda del origen. */
+static BP_PL_DENTRO void bp_pl_lados(const bp_pl_tabla *T, double (*p)[2], bp_pl_lugar (*l)[2], int *esquina, int n,
+                                     bool una, double suma[4]) {
+    for (int i = 0, k = n - 1; i < n; k = i++) {
+        const double dx = fabs(p[i][0] - p[k][0]), dy = fabs(p[i][1] - p[k][1]);
+        if (dx == 0.0 && dy == 0.0) continue;
+        const int e = dy * T->paso[0] > dx * T->paso[1];
+        if (e) bp_pl_lado(T, 1, p[k], p[i], l[k], l[i], -1.0, una, suma);
+        else bp_pl_lado(T, 0, p[k], p[i], l[k], l[i], 1.0, una, suma);
+        esquina[i] += e;
+        esquina[k] -= e;
+    }
+}
+
 /* out: la integral de f en el polígono de n vértices, con el signo de su orientación. Devuelve lo que costaría por el
  * árbol de cortes, a lo más; si llega al tope, o si no se sabe cuántas celdas enteras contiene, da el tope sin calcular
  * la integral. En enteras, si no es NULL, deja cuántas son. p, l y esquina son sitio para n. */
@@ -176,16 +192,16 @@ static BP_PL_DENTRO int bp_pl_integral(const bp_pl_tabla *T, double (*p)[2], bp_
     for (int i = 0; i < n; i++) {
         p[i][0] = x[i] - ox;
         p[i][1] = y[i] - oy;
-        l[i][0] = bp_pl_buscar(T, 0, p[i][0]);
-        l[i][1] = bp_pl_buscar(T, 1, p[i][1]);
+        l[i][0] = bp_pl_buscar(T, 0, p[i][0], false);
+        l[i][1] = bp_pl_buscar(T, 1, p[i][1], false);
         esquina[i] = 0;
         for (int e = 0; e < 2; e++) {
             menor[e] = fmin(menor[e], p[i][e]);
             mayor[e] = fmax(mayor[e], p[i][e]);
         }
     }
-    const bp_pl_lugar a[2] = {bp_pl_buscar(T, 0, menor[0]), bp_pl_buscar(T, 1, menor[1])};
-    const bp_pl_lugar b[2] = {bp_pl_buscar(T, 0, mayor[0]), bp_pl_buscar(T, 1, mayor[1])};
+    const bp_pl_lugar a[2] = {bp_pl_buscar(T, 0, menor[0], false), bp_pl_buscar(T, 1, menor[1], false)};
+    const bp_pl_lugar b[2] = {bp_pl_buscar(T, 0, mayor[0], false), bp_pl_buscar(T, 1, mayor[1], false)};
     double franjas = 0.0; /* de los dos ejes: ningún lado cruza más */
     for (int e = 0; e < 2; e++) franjas += (b[e].celda - a[e].celda) * T->n[e] + (b[e].i - a[e].i);
     if (!(franjas <= BP_PA_TRABAJO)) return tope;
@@ -196,14 +212,10 @@ static BP_PL_DENTRO int bp_pl_integral(const bp_pl_tabla *T, double (*p)[2], bp_
         if (*enteras < 0) return tope;
     }
     double suma[4] = {0.0, 0.0, 0.0, 0.0};
-    for (int i = 0, k = n - 1; i < n; k = i++) {
-        const double dx = fabs(p[i][0] - p[k][0]), dy = fabs(p[i][1] - p[k][1]);
-        if (dx == 0.0 && dy == 0.0) continue;
-        const int e = dy * T->paso[0] > dx * T->paso[1];
-        if (e) bp_pl_lado(T, 1, p[k], p[i], l[k], l[i], -1.0, suma);
-        else bp_pl_lado(T, 0, p[k], p[i], l[k], l[i], 1.0, suma);
-        esquina[i] += e;
-        esquina[k] -= e;
+    if (a[0].celda == 0.0 && a[1].celda == 0.0 && b[0].celda == 0.0 && b[1].celda == 0.0) {
+        bp_pl_lados(T, p, l, esquina, n, true, suma);
+    } else {
+        bp_pl_lados(T, p, l, esquina, n, false, suma);
     }
     for (int i = 0; i < n; i++) {
         if (esquina[i] != 0) bp_pl_esquina(T, l[i], (double)esquina[i], suma);

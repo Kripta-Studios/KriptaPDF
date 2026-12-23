@@ -145,33 +145,12 @@ static void BP_PA_N(kd)(const bp_pa_est *e, int k, BP_PA_N(pol) *q, bp_pa_acum *
     BP_PA_N(nodo)(h, q, ac);
 }
 
-/* Suma en ac la integral de lo que pinta e->p sobre el polígono convexo q (en su espacio). */
-static void BP_PA_N(nodo)(const bp_pa_est *e, const BP_PA_N(pol) *q, bp_pa_acum *ac) {
+/* Lo mismo que bp_pa_nodo si q toca las celdas [fi0, fi1] x [fj0, fj1], más de una. Aparte: sus polígonos ocupan mucha pila. */
+static __attribute__((noinline)) void BP_PA_N(por_celdas)(const bp_pa_est *e, const BP_PA_N(pol) *q, double fi0, double fi1,
+                                                          double fj0, double fj1, bp_pa_acum *ac) {
     const bp_pat_node *p = e->p;
-    const double jac = e->jac;
-    double cq[4];
-    BP_PA_N(caja)(q, cq);
-    const double fi0 = floor((cq[0] - p->bx0) * p->inv_xstep), fi1 = floor((cq[2] - p->bx0) * p->inv_xstep);
-    const double fj0 = floor((cq[1] - p->by0) * p->inv_ystep), fj1 = floor((cq[3] - p->by0) * p->inv_ystep);
-    const double celdas = (fi1 - fi0 + 1.0) * (fj1 - fj0 + 1.0);
-    const bool caben = celdas <= (double)(BP_PA_N_TOPE - ac->trabajo);
-    if (e->menuda || e->prof >= BP_PA_PROF || q->n > BP_PA_N_VERT - 4 || !caben) {
-        if (!caben) ac->dudoso = true;
-        bp_pa_sumar(ac, p->pa_media, p->pa_media[3], fabs(BP_PA_N(area)(q)) * jac);
-        return;
-    }
-    if (celdas > 1.0 && ac->rapido && BP_PA_N(renta)(e, cq, celdas)) {
-        BP_PA_N(por_lados)(e, q, p->bx0 + fi0 * p->xstep, p->by0 + fj0 * p->ystep, true, ac);
-        return;
-    }
-    ac->trabajo += (int)celdas;
-    const double area_celda = p->xstep * p->ystep;
+    const double jac = e->jac, area_celda = p->xstep * p->ystep;
     BP_PA_N(pol) celda;
-    if (fi0 == fi1 && fj0 == fj1) { /* una sola celda */
-        BP_PA_N(copiar)(&celda, q, -fi0 * p->xstep, -fj0 * p->ystep);
-        BP_PA_N(kd)(e, 0, &celda, ac);
-        return;
-    }
     /* Columnas de la red: se va separando de q la franja de cada una; luego, de cada franja, cada celda. */
     BP_PA_N(pol) col[2], fila[2], franja;
     const BP_PA_N(pol) *resto = q;
@@ -214,6 +193,35 @@ static void BP_PA_N(nodo)(const bp_pa_est *e, const BP_PA_N(pol) *q, bp_pa_acum 
         }
         if (resto->n < 3) break;
     }
+}
+
+/* Suma en ac la integral de lo que pinta e->p sobre el polígono convexo q (en su espacio). */
+static void BP_PA_N(nodo)(const bp_pa_est *e, const BP_PA_N(pol) *q, bp_pa_acum *ac) {
+    const bp_pat_node *p = e->p;
+    const double jac = e->jac;
+    double cq[4];
+    BP_PA_N(caja)(q, cq);
+    const double fi0 = floor((cq[0] - p->bx0) * p->inv_xstep), fi1 = floor((cq[2] - p->bx0) * p->inv_xstep);
+    const double fj0 = floor((cq[1] - p->by0) * p->inv_ystep), fj1 = floor((cq[3] - p->by0) * p->inv_ystep);
+    const double celdas = (fi1 - fi0 + 1.0) * (fj1 - fj0 + 1.0);
+    const bool caben = celdas <= (double)(BP_PA_N_TOPE - ac->trabajo);
+    if (e->menuda || e->prof >= BP_PA_PROF || q->n > BP_PA_N_VERT - 4 || !caben) {
+        if (!caben) ac->dudoso = true;
+        bp_pa_sumar(ac, p->pa_media, p->pa_media[3], fabs(BP_PA_N(area)(q)) * jac);
+        return;
+    }
+    if (celdas > 1.0 && ac->rapido && BP_PA_N(renta)(e, cq, celdas)) {
+        BP_PA_N(por_lados)(e, q, p->bx0 + fi0 * p->xstep, p->by0 + fj0 * p->ystep, true, ac);
+        return;
+    }
+    ac->trabajo += (int)celdas;
+    if (fi0 == fi1 && fj0 == fj1) { /* una sola celda */
+        BP_PA_N(pol) celda;
+        BP_PA_N(copiar)(&celda, q, -fi0 * p->xstep, -fj0 * p->ystep);
+        BP_PA_N(kd)(e, 0, &celda, ac);
+        return;
+    }
+    BP_PA_N(por_celdas)(e, q, fi0, fi1, fj0, fj1, ac);
 }
 
 /* El rectángulo [X0, X1] x [Y0, Y1] del dispositivo en el espacio de m. */
