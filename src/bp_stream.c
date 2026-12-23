@@ -874,8 +874,8 @@ uint8_t *bp_decode_stream(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, s
             }
             cur = bp_apply_predictor(next, &next_len, p, doc, arena);
             cur_len = next_len;
-        } else if (bp_name_eq(f, "DCTDecode", "DCT")) {
-            /* Pass through JPEG bytes untouched for bp_render_image_xobject */
+        } else if (bp_name_eq(f, "DCTDecode", "DCT") || bp_name_eq(f, "JPXDecode", NULL)) {
+            /* Pass through JPEG and JPEG 2000 bytes untouched for bp_render_image_xobject */
             continue;
         } else if (bp_name_eq(f, "CCITTFaxDecode", "CCF")) {
             /* CCITT G3/G4 (bp_fax.c, de kret arena-5f0974a): a 1 bit por muestra, filas alineadas a byte. */
@@ -940,6 +940,8 @@ typedef struct bp_image_info {
     bool is_default_decode;
 
     bool is_dct;
+    bool is_jpx;
+    bool sin_cs;       /* el diccionario no da /ColorSpace */
     bool is_flate;
     bool is_raw;
     int predictor;
@@ -1111,15 +1113,20 @@ static bool bp_parse_image_info(bp_doc *doc, bp_arena *arena, const bp_val *img_
     bp_val *im_val = bp_dict_get_resolved(doc, arena, dict, "ImageMask");
     info->is_mask = (im_val && im_val->type == BP_VAL_BOOL && im_val->u.b != 0);
 
+    bp_val *filter_val = bp_dict_get_resolved(doc, arena, dict, "Filter");
+    const bp_val *ultimo = filter_val && filter_val->type == BP_VAL_ARRAY && filter_val->u.arr.len > 0
+        ? bp_resolve(doc, arena, filter_val->u.arr.items[filter_val->u.arr.len - 1]) : filter_val;
+    info->is_jpx = bp_name_eq(ultimo, "JPXDecode", NULL);
+
     info->bpc = (int)bp_val_int(bp_dict_get_resolved(doc, arena, dict, "BitsPerComponent"),
                                 info->is_mask ? 1 : 8);
     if (info->is_mask) info->bpc = 1;
+    if (info->is_jpx) info->bpc = 8; /* los bits los dice el JPX, y sale a 8 (kripta_jpx.c) */
     if (info->bpc != 1 && info->bpc != 2 && info->bpc != 4 && info->bpc != 8 && info->bpc != 16) {
         return false;
     }
 
     /* Filter inspection */
-    bp_val *filter_val = bp_dict_get_resolved(doc, arena, dict, "Filter");
     bp_val *dp_val = bp_dict_get_resolved(doc, arena, dict, "DecodeParms");
     if (!dp_val) dp_val = bp_dict_get_resolved(doc, arena, dict, "DP");
 
@@ -1145,6 +1152,7 @@ static bool bp_parse_image_info(bp_doc *doc, bp_arena *arena, const bp_val *img_
         info->comps = 1;
     } else {
         bp_val *cs = bp_dict_get_resolved(doc, arena, dict, "ColorSpace");
+        info->sin_cs = cs == NULL;
         if (cs && cs->type == BP_VAL_ARRAY && cs->u.arr.len > 0) {
             bp_val *head = bp_resolve(doc, arena, cs->u.arr.items[0]);
             if (bp_name_eq(head, "Indexed", "I")) {
@@ -1203,6 +1211,60 @@ static bool bp_parse_image_info(bp_doc *doc, bp_arena *arena, const bp_val *img_
     }
 
     return true;
+}
+
+/* Unidades de trabajo de kripta_jpx.c por byte de lo que puede dar la página: son coeficientes por pasada, y una foto muy
+ * poco comprimida gasta unas quince por muestra. */
+#define BP_JPX_POR_BYTE 2
+
+/* Descodifica los n bytes JPXDecode de la imagen que describe info y la deja como sale: a 8 bits, con sus medidas (al
+ * menos min_w x min_h si las tenía) y, si el PDF no da /ColorSpace o da uno con más componentes de las que hay, con su
+ * espacio. En *alfa, la opacidad si el diccionario la pide con /SMaskInData. NULL si no se puede. */
+static uint8_t *bp_jpx(bp_doc *doc, bp_arena *arena, const bp_val *dict, const uint8_t *datos, size_t n,
+                       bp_image_info *info, uint32_t min_w, uint32_t min_h, int hilos, uint8_t **alfa) {
+    const kripta_jpx_op op = {
+        .min_w = min_w, .min_h = min_h, .comps = info->sin_cs ? 0 : info->comps,
+        .indices = info->cs_type == BP_CS_INDEXED,
+        .opacidad = alfa && bp_val_int(bp_dict_get_resolved(doc, arena, dict, "SMaskInData"), 0) > 0,
+        .hilos = hilos,
+        .mem = doc->mem_budget_bytes > 0 && doc->mem_budget_bytes / 4u < BP_DEC_FLUJO ? doc->mem_budget_bytes / 4u : BP_DEC_FLUJO
+    };
+    const int64_t queda = (int64_t)bp_dec_tope(doc) - __atomic_load_n(&doc->dec_pagina, __ATOMIC_RELAXED);
+    if (queda <= 0) return NULL;
+    int64_t trabajo = queda * BP_JPX_POR_BYTE;
+    kripta_jpx_img img;
+    const bool ok = kripta_jpx(datos, n, &op, &trabajo, &img);
+    __atomic_add_fetch(&doc->dec_pagina, queda - trabajo / BP_JPX_POR_BYTE, __ATOMIC_RELAXED);
+    if (!ok) return NULL;
+    info->img_w = img.w;
+    info->img_h = img.h;
+    if (info->sin_cs || info->comps != img.comps) {
+        info->comps = img.comps;
+        info->cs_type = img.comps == 1 ? BP_CS_GRAY : img.comps == 3 ? BP_CS_RGB : BP_CS_CMYK;
+        info->transformacion = NULL; /* la de Separation o DeviceN es para otras componentes */
+        info->sin_tinta = false;
+        info->is_default_decode = true;
+        const bp_val *dec = bp_dict_get_resolved(doc, arena, dict, "Decode");
+        const bool hay = info->sin_cs && dec && dec->type == BP_VAL_ARRAY && dec->u.arr.len >= 2 * img.comps;
+        for (int c = 0; c < img.comps; c++) {
+            info->dmin[c] = hay ? bp_val_num(bp_resolve(doc, arena, dec->u.arr.items[2 * c]), 0.0) : 0.0;
+            info->dmax[c] = hay ? bp_val_num(bp_resolve(doc, arena, dec->u.arr.items[2 * c + 1]), 1.0) : 1.0;
+            if (info->dmin[c] != 0.0 || info->dmax[c] != 1.0) info->is_default_decode = false;
+        }
+    }
+    if (alfa) *alfa = img.alfa;
+    else free(img.alfa);
+    if (img.alfa && img.premultiplicada) {
+        const size_t k = (size_t)img.comps, m = (size_t)img.w * (size_t)img.h;
+        for (size_t i = 0; i < m; i++) {
+            const uint32_t a = img.alfa[i];
+            for (size_t c = 0; a > 0 && c < k; c++) {
+                const uint32_t v = (img.px[i * k + c] * 255u + a / 2u) / a;
+                img.px[i * k + c] = v > 255u ? 255 : (uint8_t)v;
+            }
+        }
+    }
+    return img.px;
 }
 
 /* ==================== Giant-Image Multi-Thread Streaming Fast Path ==================== */
@@ -3394,7 +3456,7 @@ static void *bp_render_normal_worker(void *arg) {
  * Procedencia: kret-pdf-engine, etiqueta arena-5f0974a (no0bie, AGPL-3.0), src/bp_stream.c: bp_image_mask,
  * bp_free_image_mask, bp_load_image_mask, bp_smask_alpha, bp_colorkey_masked y el bucle de
  * bp_render_normal_worker con máscara (aquí bp_render_masked_worker). Adaptación de Kripta Studios
- * (2026-12-20): sin JPX ni ICC ni rejilla reducida (la rejilla de muestras es la decodificada); la máscara
+ * (2026-12-20): sin ICC ni rejilla reducida (la rejilla de muestras es la decodificada); la máscara
  * suave sin /ColorSpace se lee como DeviceGray de una componente; las imágenes sin máscara van por
  * bp_render_normal_worker. */
 
@@ -3442,6 +3504,14 @@ static bool bp_load_image_mask(bp_doc *doc, bp_arena *arena, const bp_val *mask_
         pixels = gray;
         dlen = (size_t)jw * (size_t)jh;
         free_stbi = true;
+    } else if (mi.is_jpx) {
+        mi.sin_cs = false; /* una componente, diga lo que diga */
+        mi.comps = 1;
+        mi.cs_type = BP_CS_GRAY;
+        pixels = bp_jpx(doc, arena, mask_stm->u.stream.dict, dec, dlen, &mi, UINT32_MAX, UINT32_MAX, 1, NULL);
+        free(dec);
+        if (!pixels) return false;
+        dlen = (size_t)mi.img_w * (size_t)mi.img_h;
     }
     if (!use_stencil) { /* soft masks are single-component DeviceGray images */
         mi.is_mask = false;
@@ -3915,6 +3985,20 @@ int bp_render_image_xobject_fill(bp_doc *doc, bp_arena *arena, const bp_val *img
         }
     }
 
+    uint8_t *alfa = NULL; /* la opacidad que trae el propio JPX */
+    if (info.is_jpx) {
+        /* Con dos muestras por píxel basta; con máscaras, que van por muestras de la imagen, se dejan todas. */
+        const double pw = 2.0 / hypot(inv_ctm.a, inv_ctm.c), ph = 2.0 / hypot(inv_ctm.b, inv_ctm.d);
+        const bool entera = has_smask || has_colorkey || info.transformacion;
+        const uint32_t min_w = !entera && pw < (double)BP_IMG_MAX_LADO ? (uint32_t)pw + 1u : UINT32_MAX;
+        const uint32_t min_h = !entera && ph < (double)BP_IMG_MAX_LADO ? (uint32_t)ph + 1u : UINT32_MAX;
+        pixels = bp_jpx(doc, arena, img_stm->u.stream.dict, decoded, decoded_len, &info, min_w, min_h, num_threads,
+                        has_smask ? NULL : &alfa);
+        free(decoded);
+        if (!pixels) return -1;
+        pixels_len = (size_t)info.img_w * (size_t)info.img_h * (size_t)info.comps;
+    }
+
     size_t row_bytes = ((size_t)info.img_w * (size_t)info.comps * (size_t)info.bpc + 7u) / 8u;
     double step_x = hypot(inv_ctm.a, inv_ctm.c) * (double)info.img_w;
     double step_y = hypot(inv_ctm.b, inv_ctm.d) * (double)info.img_h;
@@ -3931,6 +4015,12 @@ int bp_render_image_xobject_fill(bp_doc *doc, bp_arena *arena, const bp_val *img
     bp_image_mask smask;
     memset(&smask, 0, sizeof(smask));
     bool smask_on = has_smask && bp_load_image_mask(doc, arena, smask_val, mask_is_stencil, &smask);
+    if (alfa) {
+        smask = (bp_image_mask){.raw = alfa, .raw_len = (size_t)info.img_w * (size_t)info.img_h, .row_bytes = (size_t)info.img_w,
+                                .info = {.img_w = info.img_w, .img_h = info.img_h, .bpc = 8, .comps = 1,
+                                         .cs_type = BP_CS_GRAY, .dmax = {1.0}}};
+        smask_on = true;
+    }
     /* La ruta con máscara trata cada muestra en su espacio de origen antes
      * de interpolar. También sirve para las tintas sin máscara. */
     if (smask_on || has_colorkey || info.tinta) {

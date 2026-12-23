@@ -38,7 +38,7 @@ GNU Affero General Public License v3.0 only (AGPL-3.0-only). El texto completo e
    - src/bp_stream.c, máscaras de imagen (/SMask, /Mask plantilla y /Mask clave de color): bp_image_mask,
      bp_free_image_mask, bp_load_image_mask, bp_smask_alpha, bp_colorkey_masked, el bucle con máscara de
      bp_render_normal_worker (aquí bp_render_masked_worker) y la detección de la máscara de
-     bp_render_image_xobject_impl. Cambios: sin JPX, ICC ni rejilla reducida; las imágenes sin máscara siguen
+     bp_render_image_xobject_impl. Cambios: sin ICC ni rejilla reducida; las imágenes sin máscara siguen
      por el bucle de siempre.
    - Idea, no código, de otro proyecto: BoquitaPDF 1.5.0 (etiqueta v1.5.0;
      en PDF Arena entró la v1.5.1, PR #25), (c) 2026 Alexander (AlekJulM),
@@ -82,7 +82,12 @@ GNU Affero General Public License v3.0 only (AGPL-3.0-only). El texto completo e
      (https://github.com/ArtifexSoftware/jbig2dec, (c) Artifex Software, Inc., AGPL-3.0-or-later): el orden de los
      píxeles en el número de contexto de las regiones genéricas y de refinamiento, y los valores que da a los
      contextos de la predicción típica. Los datos MMR los lee src/bp_fax.c (punto 2), con una función más, bp_fax_t6.
-   - Los flujos de tests/jbig2.c se escribieron con un codificador propio; no vienen de otro proyecto.
+   - JPXDecode: src/kripta_jpx.c, implementación propia escrita a partir de ITU-T T.800 / ISO 15444-1, con las tablas y
+     constantes de la norma, AGPL-3.0-only. No se ha copiado ni traducido código de otro descodificador. Dos ideas,
+     no código, son de OpenJPEG (https://github.com/uclouvain/openjpeg, (c) Université catholique de Louvain y
+     colaboradores, licencia BSD de 2 cláusulas): las magnitudes por dos con la media unidad en el bit bajo y las
+     banderas de vecinos significativos en cada coeficiente.
+   - Los flujos de tests/jbig2.c y tests/jpx.c se escribieron con codificadores propios; no vienen de otro proyecto.
 
 6. Fuentes incrustadas (Kripta Studios, 2026)
    - src/kripta_fnt_prog.c/.h: lector propio de programas de fuente (TrueType/glyf, CFF con charstrings

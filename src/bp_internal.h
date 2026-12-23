@@ -683,6 +683,22 @@ void bp_cf_aes_cbc_descifra(const bp_cf_aes *a, const uint8_t iv[16], uint8_t *d
 uint8_t *kripta_jbig2(const uint8_t *datos, size_t n, const uint8_t *globales, size_t n_glob, int w, int h,
                       int64_t *trabajo);
 
+/* kripta_jpx.c: una imagen JPXDecode, en muestras de 8 bits. */
+typedef struct kripta_jpx_op {
+    uint32_t min_w, min_h; /* se puede reducir a la mitad las veces que se pueda sin bajar de esto */
+    int comps;             /* las del /ColorSpace del PDF; 0: las que diga el JPX */
+    bool indices;          /* /Indexed: las muestras tal cual, sin paleta ni escala */
+    bool opacidad;         /* se quiere el canal de opacidad (/SMaskInData) */
+    int hilos;
+    size_t mem;            /* tope de memoria */
+} kripta_jpx_op;
+typedef struct kripta_jpx_img {
+    int w, h, comps;       /* comps: 1 gris, 3 RGB, 4 CMYK */
+    uint8_t *px, *alfa;    /* w x h x comps muestras y w x h de opacidad (o NULL), para free() */
+    bool premultiplicada;
+} kripta_jpx_img;
+bool kripta_jpx(const uint8_t *datos, size_t n, const kripta_jpx_op *op, int64_t *trabajo, kripta_jpx_img *img);
+
 /* bp_stream.c */
 uint8_t *bp_decode_stream(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, size_t *out_len);
 int bp_flate_decompress(const uint8_t *src, size_t src_len, uint8_t **dst_out, size_t *dst_len_out, size_t tope);

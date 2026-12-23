@@ -19,7 +19,7 @@ Todas las aportaciones van detrás de macros `KRIPTA_*`. Se activan por platafor
 - comprobaciones de límites en el JIT, los espacios de color indexados y las filas PNG.
 - lista de dibujo por franjas: la página se anota primero y se pinta repartida en franjas pequeñas entre los hilos, con el mismo resultado bit a bit (zoom y desplazamiento mucho más rápidos);
 - fuentes incrustadas con un lector propio de TrueType, CFF/Type 2, Type 1 y Type0/CID (sin FreeType ni stb_truetype), y una sola ruta para todo el texto;
-- más cobertura de ISO 32000: fuentes Type3, imágenes en línea, CCITTFax (Grupos 3 y 4), JBIG2 (descodificador propio), contenido opcional, sombreados de malla 4, 6 y 7, máscaras de imagen (`/SMask`, `/Mask`), `/Decode` en JPEG y apariencias de anotaciones (`/AP /N`).
+- más cobertura de ISO 32000: fuentes Type3, imágenes en línea, CCITTFax (Grupos 3 y 4), JBIG2 y JPEG 2000 (descodificadores propios), contenido opcional, sombreados de malla 4, 6 y 7, máscaras de imagen (`/SMask`, `/Mask`), `/Decode` en JPEG y apariencias de anotaciones (`/AP /N`).
 
 ### Novedades de «The Fellowship of the Ring»
 

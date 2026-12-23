@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* Decodificador aritmético adaptativo MQ (Kripta Studios), el mismo en JPEG 2000 (ITU-T T.800, anexo C) y en JBIG2
- * (ITU-T T.88, anexo E). Lo incluye kripta_jbig2.c. Un contexto es un byte: el índice de la tabla de
+ * (ITU-T T.88, anexo E). Lo incluyen kripta_jpx.c y kripta_jbig2.c. Un contexto es un byte: el índice de la tabla de
  * estados por dos, más el símbolo más probable. Pasado el final de los datos se leen unos, como dice la norma: no
  * lee fuera ni falla, y quien llama acota cuántos símbolos pide. */
 
