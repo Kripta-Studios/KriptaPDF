@@ -85,8 +85,8 @@ enum { KF_N_FAMILIAS = sizeof(kf_familias) / sizeof(kf_familias[0]) };
 /* Dónde empieza la búsqueda de cada cara (familia * KF_MAX_CARPETAS + carpeta): en la que se abrió la última vez
  * en este proceso, o tras la última si no hubo ninguna. Así solo busca el primer documento que la necesita. */
 static _Atomic int kf_desde[KF_N_CARAS];
-#include "kripta_fnt_reserva.inc"
 #endif
+#include "kripta_fnt_reserva.inc"
 
 /* ----------------------------------------------------------------------------------- estructuras */
 typedef struct kf_glifo {
@@ -149,6 +149,7 @@ struct bp_kf_fuente {
     kf_prog *prog;
     bool compuesta, vertical;
     bool sustituta; /* sin programa incrustado utilizable: se dibuja con una cara del sistema */
+    bool estrechar; /* sustituta de otra familia: sus letras no pasan de los anchos del PDF (bp_kf_trazar) */
     double fm[6]; /* espacio de glifo -> espacio de texto con em = 1 */
     /* simple */
     uint16_t gid[256];
@@ -808,9 +809,7 @@ static void kf_cargar_simple(bp_doc *doc, bp_arena *arena, const bp_val *fd, con
     if (tabla < 0 && es_truetype && enc && enc->type == BP_VAL_DICT && !simbolica) tabla = 0; /* 9.6.6.4 */
     /* la cara sustituta no trae la codificación propia de la fuente: la de las estándar latinas (9.6.6.2) */
     if (tabla < 0 && f->sustituta && !simbolica) tabla = 0;
-#if !defined(_WIN32) && !defined(__APPLE__)
     if (f->sustituta && f->prog->obj_num < 0) tabla = -1; /* Symbol y ZapfDingbats: la del programa (kf_prog_simbolos) */
-#endif
     if (tabla >= 0) {
         for (int c = 0; c < 256; c++) {
             const char *s = kfp_nombre_base(tabla, c);
@@ -1084,6 +1083,35 @@ static void kf_cargar_compuesta(bp_doc *doc, bp_arena *arena, const bp_val *fd, 
 }
 
 /* ------------------------------------------------------------------------- fuentes del sistema */
+/* Abre en el hueco p una copia de una cara de la reserva (son unos 50 KB): se suelta como las demás. */
+static kf_prog *kf_prog_reserva(struct bp_kf_cache *c, kf_prog *p, const uint8_t *cara, size_t n) {
+    uint8_t *datos = p ? (uint8_t *)malloc(n) : NULL;
+    if (!datos) return NULL;
+    memcpy(datos, cara, n);
+    return kf_prog_abrir(c, p, datos, n, false, KFP_PISTA_AUTO);
+}
+
+/* El /BaseFont de fd sin la etiqueta de subconjunto; "" si no lo tiene. */
+static const char *kf_nombre(bp_doc *doc, bp_arena *arena, const bp_val *fd) {
+    bp_val *bf = bp_dict_get_resolved(doc, arena, fd, "BaseFont");
+    const char *nm = (bf && bf->type == BP_VAL_NAME && bf->u.str.s) ? bf->u.str.s : "";
+    return strlen(nm) > 7 && nm[6] == '+' ? nm + 7 : nm;
+}
+
+/* El programa de Symbol o ZapfDingbats si `fd` es una de las dos (9.6.2.2), o NULL. Sus glifos no están en ninguna
+ * de las doce caras y su codificación es la del propio programa. Su obj_num es negativo. */
+static kf_prog *kf_prog_simbolos(struct bp_kf_cache *c, bp_doc *doc, bp_arena *arena, const bp_val *fd) {
+    const char *nm = kf_nombre(doc, arena, fd);
+    int k = strncmp(nm, "Symbol", 6) == 0 ? 0 : (strncmp(nm, "ZapfDingbats", 12) == 0 ? 1 : -1);
+    if (k < 0) return NULL;
+    const uint64_t clave = ((uint64_t)1 << 32) + (uint64_t)k; /* mayor que cualquier número de objeto */
+    int i = kf_indice_buscar(&c->prog_ind, clave);
+    if (i >= 0) return c->progs[i]->fp ? c->progs[i] : NULL;
+    kf_prog *p = kf_prog_nuevo(c, -1 - k);
+    if (!p || !kf_indice_poner(&c->prog_ind, clave, c->n_progs - 1)) return NULL;
+    return kf_prog_reserva(c, p, kf_simbolos[k].datos, kf_simbolos[k].n);
+}
+
 #if defined(_WIN32) || defined(__APPLE__)
 static kf_prog *kf_prog_sistema(struct bp_kf_cache *c, const char *dir, int cara) {
     if (!c->sistema_probada[cara]) {
@@ -1110,30 +1138,6 @@ static kf_prog *kf_prog_fichero(struct bp_kf_cache *c, kf_prog **p, const char *
     if (datos && *p) return kf_prog_abrir(c, *p, datos, n, true, KFP_PISTA_SFNT);
     kf_soltar(datos, n, true);
     return NULL;
-}
-
-/* Abre en el hueco p una copia de una cara de la reserva (son unos 50 KB): se suelta como las demás. */
-static kf_prog *kf_prog_reserva(struct bp_kf_cache *c, kf_prog *p, const uint8_t *cara, size_t n) {
-    uint8_t *datos = p ? (uint8_t *)malloc(n) : NULL;
-    if (!datos) return NULL;
-    memcpy(datos, cara, n);
-    return kf_prog_abrir(c, p, datos, n, false, KFP_PISTA_AUTO);
-}
-
-/* El programa de Symbol o ZapfDingbats si `fd` es una de las dos (9.6.2.2), o NULL. Sus glifos no están en ninguna
- * de las doce caras y su codificación es la del propio programa. Su obj_num es negativo. */
-static kf_prog *kf_prog_simbolos(struct bp_kf_cache *c, bp_doc *doc, bp_arena *arena, const bp_val *fd) {
-    bp_val *bf = bp_dict_get_resolved(doc, arena, fd, "BaseFont");
-    const char *nm = (bf && bf->type == BP_VAL_NAME && bf->u.str.s) ? bf->u.str.s : "";
-    if (strlen(nm) > 7 && nm[6] == '+') nm += 7; /* etiqueta de subconjunto */
-    int k = strncmp(nm, "Symbol", 6) == 0 ? 0 : (strncmp(nm, "ZapfDingbats", 12) == 0 ? 1 : -1);
-    if (k < 0) return NULL;
-    const uint64_t clave = ((uint64_t)1 << 32) + (uint64_t)k; /* mayor que cualquier número de objeto */
-    int i = kf_indice_buscar(&c->prog_ind, clave);
-    if (i >= 0) return c->progs[i]->fp ? c->progs[i] : NULL;
-    kf_prog *p = kf_prog_nuevo(c, -1 - k);
-    if (!p || !kf_indice_poner(&c->prog_ind, clave, c->n_progs - 1)) return NULL;
-    return kf_prog_reserva(c, p, kf_simbolos[k].datos, kf_simbolos[k].n);
 }
 
 static kf_prog *kf_prog_sistema(struct bp_kf_cache *c, const char *dir, int cara) {
@@ -1190,6 +1194,21 @@ static bool kf_alguna(const char *s, const char *const *palabras) {
         }
     }
     return false;
+}
+
+/* ¿Es una de las familias que las caras del sistema sirven tal cual (Helvetica, Arial, Times, Times New Roman, Courier
+ * y Courier New, en cualquiera de sus estilos)? No lo son ArialNarrow ni HelveticaNeue. */
+static bool kf_familia_estandar(const char *nm) {
+    static const char *const familias[] = {"Helvetica", "Arial", "Times", "Courier", NULL};
+    static const char *const resto[] = {"New", "Roman", "PS", "MT", "Regular", "Bold", "Italic", "Oblique",
+                                        "-",   ",",     " ",  NULL};
+    for (const char *const *lista = familias;; lista = resto) {
+        int i = 0;
+        while (lista[i] && strncmp(nm, lista[i], strlen(lista[i])) != 0) i++;
+        if (!lista[i]) return false;
+        nm += strlen(lista[i]);
+        if (!*nm) return true;
+    }
 }
 
 /* Cara del sistema para una fuente sin programa: por el nombre (/BaseFont) y por el descriptor (/Flags
@@ -1271,17 +1290,16 @@ static bp_kf_fuente *kf_cargar(struct bp_kf_cache *c, bp_doc *doc, bp_arena *are
     }
     kf_prog *prog = (ff && ff->type == BP_VAL_STREAM) ? kf_prog_de(c, doc, arena, ff, pista) : NULL;
     bool sustituta = !prog;
-#if !defined(_WIN32) && !defined(__APPLE__)
     if (sustituta && !compuesta) prog = kf_prog_simbolos(c, doc, arena, fd);
-    if (!prog)
-#endif
-    if (sustituta) prog = kf_sustituto(c, dir, kf_cara(doc, arena, compuesta ? cidf : fd, desc));
+    if (!prog) prog = kf_sustituto(c, dir, kf_cara(doc, arena, compuesta ? cidf : fd, desc));
     if (!prog) return NULL;
     bp_kf_fuente *f = (bp_kf_fuente *)calloc(1, sizeof(bp_kf_fuente));
     if (!f) return NULL;
     f->prog = prog;
     f->compuesta = compuesta;
     f->sustituta = sustituta;
+    f->estrechar = sustituta && prog->obj_num >= 0 && /* Symbol y ZapfDingbats, tampoco */
+                   !kf_familia_estandar(kf_nombre(doc, arena, compuesta ? cidf : fd));
     kfp_matriz(prog->fp, f->fm);
     if (compuesta) kf_cargar_compuesta(doc, arena, fd, cidf, f, tipo2);
     else kf_cargar_simple(doc, arena, fd, desc, f, es_tt);
@@ -1835,7 +1853,11 @@ void bp_kf_trazar(const bp_kf_fuente *f, const uint8_t *bytes, size_t len, const
                     ox -= (vert ? (double)vert->vx : 0.5 * w0) * tam * th;
                     oy -= (vert ? (double)vert->vy : f->dw2_vy) * tam;
                 }
-                bp_mat par = {tam * th, 0.0, 0.0, tam, ox, oy};
+                /* una letra más ancha que lo que avanza en el PDF (una Arial Narrow servida con Arial) se estrecha
+                 * hasta caber: si no, se monta en la siguiente */
+                const double av = f->estrechar && !f->vertical ? (double)g->avance * f->fm[0] : 0.0;
+                const double estrecha = w0 > 0.0 && av > w0 + 0.001 ? w0 / av : 1.0;
+                bp_mat par = {tam * th * estrecha, 0.0, 0.0, tam, ox, oy};
                 bp_mat gm = bp_mat_mul(bp_mat_mul(fm, par), e->tm);
                 bp_mat gd = bp_mat_mul(gm, e->ctm);
                 double bx[4], by[4];

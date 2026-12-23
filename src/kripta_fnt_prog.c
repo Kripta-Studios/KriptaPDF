@@ -305,8 +305,8 @@ static void kfp_recorrer_nombres(const kfp_fuente *f, kfp_visita_nom fn, void *c
         const kfp_buf *b = &f->post;
         if (r32(b, 0) != 0x00020000u) return;
         size_t p = 34 + 2u * (size_t)r16(b, 32);
-        for (int i = 0; i < 65536 - 258 && cabe(b, p, 1) && cabe(b, p + 1, b->d[p]); i++, p += 1u + b->d[p]) {
-            if (!fn(ctx, b->d + p + 1, b->d[p], i + 258)) return;
+        for (int i = 258; i < 65536 && cabe(b, p, 1) && cabe(b, p + 1, b->d[p]); i++, p += 1u + b->d[p]) {
+            if (!fn(ctx, b->d + p + 1, b->d[p], i)) return;
         }
     }
 }
@@ -499,6 +499,9 @@ static bool sfnt_abrir(kfp_fuente *f, bool *tiene_cff) {
     f->post = sfnt_tabla(b, base, "post");
     f->cff = sfnt_tabla(b, base, "CFF ");
     int upem = (int)r16(&head, 18);
+    /* sin su número mágico y con 0 unidades por em la cabecera no está donde dice el directorio (un programa al que
+     * le falta o le sobra algún byte): lo demás tampoco, y vale más la cara del sistema */
+    if (cabe(&head, 0, 54) && upem == 0 && r32(&head, 12) != 0x5F0F3CF5u) return false;
     if (upem < 16 || upem > 16384) upem = 1000;
     f->loca_largo = rs16(&head, 50) != 0;
     f->n_glifos = (int)r16(&maxp, 4);
@@ -619,10 +622,38 @@ static kfp_buf glyf_de(const kfp_fuente *f, int gid) {
     return r;
 }
 
+/* Bytes de un componente de un glifo compuesto, con los argumentos y la escala que dicen sus banderas. */
+static size_t tt_componente_bytes(unsigned banderas) {
+    size_t escala = (banderas & 8u) ? 2 : ((banderas & 0x40u) ? 4 : ((banderas & 0x80u) ? 8 : 0));
+    return 4 + ((banderas & 1u) ? 4 : 2) + escala;
+}
+
+/* El glifo del que `gid` toma las métricas: él mismo o, si es compuesto, su último componente con
+ * USE_MY_METRICS (0x200), que a su vez puede tomarlas de otro. */
+static int sfnt_glifo_de_metricas(const kfp_fuente *f, int gid) {
+    for (int prof = 0; prof <= KFP_MAX_COMP; prof++) {
+        kfp_buf g = glyf_de(f, gid);
+        if (g.n < 10 || rs16(&g, 0) >= 0) break;
+        int de = -1;
+        unsigned fl = 0x20u;
+        size_t p = 10;
+        for (int i = 0; i < KFP_MAX_COMP_TOTAL && (fl & 0x20u) && cabe(&g, p, 4); i++) {
+            fl = r16(&g, p);
+            if (fl & 0x200u) de = (int)r16(&g, p + 2);
+            p += tt_componente_bytes(fl);
+        }
+        if (de < 0 || de >= f->n_glifos) break;
+        gid = de;
+    }
+    return gid;
+}
+
 /* Desplazamiento horizontal del contorno: el origen del glifo es el punto fantasma pp1 = (xMin - lsb, 0),
  * con xMin de la cabecera del glifo y lsb de 'hmtx' (TrueType, 'glyf' y 'hmtx'), así que el contorno se
- * corre lsb - xMin. Sin lsb legible no se corre. */
-static double sfnt_desplazamiento(const kfp_fuente *f, int gid, kfp_buf g) {
+ * corre lsb - xMin, los del glifo que da las métricas. Sin lsb legible no se corre. */
+static double sfnt_desplazamiento(const kfp_fuente *f, int gid) {
+    gid = sfnt_glifo_de_metricas(f, gid);
+    kfp_buf g = glyf_de(f, gid);
     if (f->n_hm <= 0 || g.n < 10) return 0.0;
     size_t o = gid < f->n_hm ? (size_t)gid * 4u + 2u : (size_t)f->n_hm * 4u + (size_t)(gid - f->n_hm) * 2u;
     if (!cabe(&f->hmtx, o, 2)) return 0.0;
@@ -1340,19 +1371,20 @@ static void t2_correr(t2_est *s, kfp_buf cs, int prof) {
             p += nb;
             break;
         }
+        /* los movimientos usan los últimos argumentos: hay programas que repiten el ancho en cada uno */
         case 21: /* rmoveto */
             t2_ancho(s, 2);
-            if (s->sp >= 2) t2_mover(s, st[0], st[1]);
+            if (s->sp >= 2) t2_mover(s, st[s->sp - 2], st[s->sp - 1]);
             s->sp = 0;
             break;
         case 22: /* hmoveto */
             t2_ancho(s, 1);
-            if (s->sp >= 1) t2_mover(s, st[0], 0.0);
+            if (s->sp >= 1) t2_mover(s, st[s->sp - 1], 0.0);
             s->sp = 0;
             break;
         case 4: /* vmoveto */
             t2_ancho(s, 1);
-            if (s->sp >= 1) t2_mover(s, 0.0, st[0]);
+            if (s->sp >= 1) t2_mover(s, 0.0, st[s->sp - 1]);
             s->sp = 0;
             break;
         case 5: /* rlineto */
@@ -2325,7 +2357,7 @@ bool kfp_contorno(const kfp_fuente *f, int gid, kfp_contorno_t *c, double *avanc
     if (f->clase == KFP_GLYF) {
         int presu = KFP_MAX_COMP_TOTAL;
         kfp_xf t = KFP_XF_ID;
-        t.e = sfnt_desplazamiento(f, gid, glyf_de(f, gid));
+        t.e = sfnt_desplazamiento(f, gid);
         tt_glifo(f, gid, t, c, 0, &presu, &pasos);
         a = sfnt_avance(f, gid);
     } else if (f->clase == KFP_CFF) {
