@@ -2293,6 +2293,7 @@ kfp_fuente *kfp_abrir(const uint8_t *datos, size_t n, int pista) {
                     memcmp(datos, "true", 4) == 0 || memcmp(datos, "ttcf", 4) == 0 ||
                     memcmp(datos, "typ1", 4) == 0);
     bool es_t1 = (datos[0] == 0x80 || (datos[0] == '%' && datos[1] == '!'));
+    bool es_cff = datos[0] == 1 && datos[2] >= 4 && datos[3] >= 1 && datos[3] <= 4; /* versión, cabecera y offSize */
     bool ok = false;
     if (es_sfnt) {
         bool con_cff = false;
@@ -2305,7 +2306,7 @@ kfp_fuente *kfp_abrir(const uint8_t *datos, size_t n, int pista) {
                 ok = true;
             }
         }
-    } else if (es_t1 || pista == KFP_PISTA_TYPE1) {
+    } else if (es_t1 || (pista == KFP_PISTA_TYPE1 && !es_cff)) { /* hay CFF en /FontFile */
         f->clase = KFP_TYPE1;
         ok = t1_abrir(f);
     } else {

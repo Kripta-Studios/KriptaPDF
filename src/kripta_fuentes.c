@@ -838,9 +838,11 @@ static void kf_cargar_simple(bp_doc *doc, bp_arena *arena, const bp_val *fd, con
     int clase = kfp_clase(fp);
     bool sfnt_cmap = kfp_cmap(fp, 3, 1, 0) >= 0 || kfp_cmap(fp, 3, 0, 0) >= 0 || kfp_cmap(fp, 1, 0, 0) >= 0;
     bool tt_modo = (clase == KFP_GLYF) || (es_truetype && sfnt_cmap);
+    const int falta_glifo = clase == KFP_TYPE1 ? -1 : 0; /* en Type 1 el glifo 0 es uno cualquiera */
     for (int c = 0; c < 256; c++) {
-        int g = 0;
+        int g = falta_glifo;
         const char *nm = nom[c];
+        if (nm && f->sustituta && strcmp(nm, ".notdef") == 0) nm = "space"; /* el ancho de su .notdef no es el de la fuente */
         if (tt_modo) {
             /* los nombres de la codificación base tienen su Unicode en tabla; los de /Differences, en la AGL */
             uint32_t uc = !nm ? 0 : (dif[c] ? kfp_unicode_de_nombre(nm) : kfp_unicode_base(tabla, c));
@@ -876,7 +878,7 @@ static void kf_cargar_simple(bp_doc *doc, bp_arena *arena, const bp_val *fd, con
             }
         }
         f->gid[c] = (uint16_t)((g > 0 && g < ng && g <= 65535) ? g : 0);
-        if (g <= 0 && clase == KFP_TYPE1) { /* en Type 1 el glifo 0 no es necesariamente .notdef */
+        if (g < 0 && clase == KFP_TYPE1) {
             int nd = kfp_gid_nombre(fp, ".notdef");
             f->gid[c] = (uint16_t)(nd >= 0 ? nd : 0xFFFF);
         }
@@ -903,6 +905,13 @@ static void kf_cargar_simple(bp_doc *doc, bp_arena *arena, const bp_val *fd, con
             if (a >= 0.0) f->ancho[c] = (float)(a * f->fm[0]);
         }
     }
+}
+
+/* ¿El programa de la fuente cidf es un OpenType entero? Con uno, /CIDToGIDMap vale también en una CIDFontType0. */
+static bool kf_es_opentype(bp_doc *doc, bp_arena *arena, const bp_val *cidf) {
+    const bp_val *ff = bp_dict_get_resolved(doc, arena, bp_dict_get_resolved(doc, arena, cidf, "FontDescriptor"), "FontFile3");
+    return ff && ff->type == BP_VAL_STREAM &&
+           bp_val_is_name(bp_dict_get_resolved(doc, arena, ff->u.stream.dict, "Subtype"), "OpenType");
 }
 
 static void kf_cargar_compuesta(bp_doc *doc, bp_arena *arena, const bp_val *fd, const bp_val *cidf,
@@ -955,7 +964,7 @@ static void kf_cargar_compuesta(bp_doc *doc, bp_arena *arena, const bp_val *fd, 
         uint8_t *d = (tu && tu->type == BP_VAL_STREAM) ? kf_leer_flujo(doc, arena, tu, KF_MAX_CMAP_BYTES, &n) : NULL;
         if (d) kf_cmap_leer(f, d, n, true);
         free(d);
-    } else if (tipo2 || kfp_clase(fp) == KFP_GLYF) {
+    } else if (tipo2 || kfp_clase(fp) == KFP_GLYF || (!kfp_es_cid(fp) && kf_es_opentype(doc, arena, cidf))) {
         bp_val *m = bp_dict_get_resolved(doc, arena, cidf, "CIDToGIDMap");
         if (m && m->type == BP_VAL_STREAM) {
             size_t n = 0;
@@ -1454,8 +1463,13 @@ const bp_kf_fuente *bp_kf_buscar(bp_doc *doc, const bp_val *resources, const cha
     bool con_recursos = resources && resources->type == BP_VAL_DICT && nombre && nombre[0];
     bp_val *fs = con_recursos ? bp_dict_get_resolved(doc, &arena, resources, "Font") : NULL;
     bp_val *crudo = NULL;
-    if (fs && fs->type == BP_VAL_DICT) crudo = bp_dict_get(fs, nombre);
-    else if (fs && fs->type == BP_VAL_ARRAY && fs->u.arr.len > 0) crudo = fs->u.arr.items[0]; /* ExtGState */
+    if (fs && fs->type == BP_VAL_DICT) {
+        crudo = bp_dict_get(fs, nombre);
+        const size_t n = strlen(nombre);
+        for (int i = 0; !crudo && n == KF_NOMBRE_MAX && i < fs->u.dict.len; i++) { /* un nombre que llega recortado */
+            if (strncmp(fs->u.dict.kvs[i].key, nombre, n) == 0) crudo = fs->u.dict.kvs[i].val;
+        }
+    } else if (fs && fs->type == BP_VAL_ARRAY && fs->u.arr.len > 0) crudo = fs->u.arr.items[0]; /* ExtGState */
     if (!crudo) {
         pthread_mutex_lock(&c->mu);
         f = kf_defecto(c, doc, &arena, dir);

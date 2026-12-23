@@ -8,10 +8,13 @@
  *  4. Un Type1C que repite el ancho en cada rmoveto: el segundo contorno va donde dicen los dos últimos argumentos.
  *  5. Una fuente estrecha sin incrustar: la M de la cara sustituta se estrecha a los 300 de /Widths. En una Arial, que
  *     la cara sustituta sirve tal cual, unos /Widths erróneos no la deforman.
+ *  6. Un CFF en /FontFile, y un Type 1 cuyo primer glifo no es .notdef.
+ *  7. Un OpenType en una CIDFontType0: su /CIDToGIDMap vale.
+ *  8. Un espacio llamado .notdef en /Differences, sin programa: ocupa lo que un espacio.
  * Cada página, igual con 1 y con 8 hilos. Sale con 0 si todo va bien. */
 #include "prueba.h"
 
-enum { LADO = 100, NPAG = 7 };
+enum { LADO = 100, NPAG = 12 };
 
 static void be(texto *t, unsigned v, int bytes) {
     for (int i = bytes - 1; i >= 0; i--) anadir(t, &(uint8_t){(uint8_t)(v >> (8 * i))}, 1);
@@ -88,6 +91,44 @@ static const char cff_hex[] =
     "bd8b8b15" "f75c06" "fa7c07" "fb5c06"         /* 50 0 0 rmoveto; 200 hlineto; 1000 vlineto; -200 hlineto */
     "bdf7c0fe7c15" "f75c06" "fa7c07" "fb5c06" "0e"; /* 50 300 -1000 rmoveto y lo mismo */
 
+/* bytes cifrados como en un Type 1, con cuatro ceros delante (Adobe Type 1 Font Format, 7.3). */
+static texto cifrar(const void *datos, size_t n, unsigned r) {
+    texto claro = {0}, t = {0};
+    be(&claro, 0, 4);
+    anadir(&claro, datos, n);
+    for (size_t i = 0; i < claro.n; i++) {
+        const unsigned c = ((uint8_t)claro.b[i] ^ (r >> 8)) & 0xFFu;
+        r = ((c + r) * 52845u + 22719u) & 0xFFFFu;
+        be(&t, c, 1);
+    }
+    free(claro.b);
+    return t;
+}
+
+/* Un Type 1 con dos glifos: el 0 es exclam, la caja de 500 x 1000, y el 1, .notdef, vacío. */
+static texto type1(void) {
+    static const char *const nombre[] = {"exclam", ".notdef"};
+    static const char caja[] = "\x8b\xfa\x7c\x0d\x8b\x8b\x15\xf8\x88\x06\xfa\x7c\x07\xfc\x88\x06\x09\x0e";
+    static const char vacio[] = "\x8b\xfa\x7c\x0d\x0e";
+    texto privado = {0}, t = {0};
+    poner(&privado, "dup /Private 8 dict dup begin /lenIV 4 def\n2 index /CharStrings 2 dict dup begin\n");
+    for (int i = 0; i < 2; i++) {
+        texto c = cifrar(i ? vacio : caja, i ? sizeof(vacio) - 1 : sizeof(caja) - 1, 4330);
+        poner(&privado, "/%s %zu RD ", nombre[i], c.n);
+        anadir(&privado, c.b, c.n);
+        poner(&privado, " ND\n");
+        free(c.b);
+    }
+    poner(&privado, "end end readonly put mark currentfile closefile\n");
+    texto e = cifrar(privado.b, privado.n, 55665);
+    poner(&t, "%%!PS-AdobeFont-1.0: Caja\n/FontMatrix [0.001 0 0 0.001 0 0] def\n/Encoding StandardEncoding def\n"
+              "currentfile eexec\n");
+    anadir(&t, e.b, e.n);
+    free(privado.b);
+    free(e.b);
+    return t;
+}
+
 static pdf pdf_de_prueba(void) {
     static const struct {
         const char *cadena, *fuente; /* la fuente, con el objeto de su descriptor si lo lleva */
@@ -100,6 +141,11 @@ static pdf pdf_de_prueba(void) {
         {"!", "/Type1 /BaseFont /Cajas", 7},
         {"M", "/TrueType /BaseFont /ArialNarrow /FirstChar 77 /LastChar 77 /Widths [300]", 5},
         {"M", "/TrueType /BaseFont /Arial,Bold /FirstChar 77 /LastChar 77 /Widths [300]", 5},
+        {"!", "/Type1 /BaseFont /Cajas", 9},
+        {"!", "/Type1 /BaseFont /Caja", 10},
+        {"\\000\\005", "/Type0 /BaseFont /Cajas /Encoding /Identity-H", 14},
+        {" i", "/Type1 /BaseFont /Arial /Encoding << /Differences [32 /.notdef] >>", 5},
+        {" i", "/Type1 /BaseFont /Arial", 5},
     };
     enum { D = 3 + 3 * NPAG }; /* primer descriptor */
     pdf p = {0};
@@ -110,8 +156,8 @@ static pdf pdf_de_prueba(void) {
         pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents %d 0 R"
                        " /Resources << /Font << /F1 %d 0 R >> >> >>", 4 + 3 * i, 5 + 3 * i);
         pdf_contenido(&p, c);
-        pdf_objeto(&p, "<< /Type /Font /Subtype %s /FontDescriptor %d 0 R >>", pag[i].fuente,
-                   D + pag[i].descriptor - 1);
+        const int o = D + pag[i].descriptor - 1; /* en la Type0, el de su CIDFont */
+        pdf_objeto(&p, "<< /Type /Font /Subtype %s /FontDescriptor %d 0 R /DescendantFonts [%d 0 R] >>", pag[i].fuente, o, o);
     }
     for (int k = 0; k < 2; k++) {
         texto t = truetype(k == 1);
@@ -123,7 +169,29 @@ static pdf pdf_de_prueba(void) {
     pdf_objeto(&p, "null");
     pdf_objeto(&p, "<< /Type /FontDescriptor /FontName /Cajas /Flags 4 /FontFile3 %d 0 R >>", D + 7);
     uint8_t cff[256];
-    pdf_flujo(&p, cff, de_hex(cff_hex, cff, sizeof(cff)), "/Subtype /Type1C");
+    const size_t n = de_hex(cff_hex, cff, sizeof(cff));
+    pdf_flujo(&p, cff, n, "/Subtype /Type1C");
+    pdf_objeto(&p, "<< /Type /FontDescriptor /FontName /Cajas /Flags 4 /FontFile %d 0 R >>", D + 15);
+    pdf_objeto(&p, "<< /Type /FontDescriptor /FontName /Caja /Flags 4 /FontFile %d 0 R >>", D + 10);
+    texto t1 = type1();
+    pdf_flujo(&p, t1.b, t1.n, "%s", "");
+    free(t1.b);
+    pdf_objeto(&p, "<< /Type /FontDescriptor /FontName /Cajas /Flags 4 /FontFile3 %d 0 R >>", D + 12);
+    texto otf = {0};
+    static const unsigned dir[] = {1, 16, 0, 0};
+    anadir(&otf, "OTTO", 4);
+    for (int i = 0; i < 4; i++) be(&otf, dir[i], 2);
+    anadir(&otf, "CFF ", 4);
+    be(&otf, 0, 4);
+    be(&otf, 28, 4);
+    be(&otf, (unsigned)n, 4);
+    anadir(&otf, cff, n);
+    pdf_flujo(&p, otf.b, otf.n, "/Subtype /OpenType");
+    free(otf.b);
+    pdf_objeto(&p, "<< /Type /Font /Subtype /CIDFontType0 /BaseFont /Cajas /FontDescriptor %d 0 R /CIDToGIDMap %d 0 R "
+                   "/CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> >>", D + 11, D + 14);
+    pdf_flujo(&p, "\0\0\0\0\0\0\0\0\0\0\0\2", 12, "%s", "");
+    pdf_flujo(&p, cff, n, "%s", "");
     pdf_acabar(&p);
     return p;
 }
@@ -141,7 +209,13 @@ int main(void) {
     }
     COMPROBAR(memcmp(px[2], px[3], sizeof(px[2])) == 0, "la cabecera rota no sale como sin programa");
     static const int xs[] = {10, 25, 40, 60};
-    for (int i = 0; i < 4; i++) comprobar_punto(px[4], LADO, 4, xs[i], 50, (i & 1) ? blanco : negro, 0);
+    static const int cajas[] = {4, 7, 9};
+    for (int k = 0; k < 3; k++) {
+        for (int i = 0; i < 4; i++) comprobar_punto(px[cajas[k]], LADO, cajas[k], xs[i], 50, (i & 1) ? blanco : negro, 0);
+    }
+    comprobar_punto(px[8], LADO, 8, 25, 50, negro, 0);
+    comprobar_punto(px[8], LADO, 8, 60, 50, blanco, 0);
+    COMPROBAR(memcmp(px[10], px[11], sizeof(px[10])) == 0, "un espacio llamado .notdef no ocupa lo que un espacio");
     int dentro[2] = {0}, fuera[2] = {0};
     for (int k = 0; k < 2; k++) {
         for (int i = 0; i < LADO * LADO; i++) *(i % LADO < 30 ? &dentro[k] : &fuera[k]) += px[5 + k][4 * i] < 128;
