@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* Las imágenes JBIG2Decode dentro del PDF (Kripta Studios; ISO 32000-1, 7.4.7 y 8.9.5): cada página tiene que salir
  * igual, byte a byte, que la que pinta lo mismo sin comprimir. Unos /JBIG2Globals para varias imágenes, con filtro propio
- * y con los /DecodeParms en un object stream; /Decode invertido; /ImageMask; detrás de otro filtro; y una imagen dañada,
- * que no quita lo que se pinta después. Sale con 0 si todo va bien. */
+ * y con los /DecodeParms en un object stream; /Decode invertido; /ImageMask; detrás de otro filtro; sin
+ * /BitsPerComponent o con uno que no es 1; y una imagen dañada, que no quita lo que se pinta después. Sale con 0 si todo
+ * va bien. */
 #include "prueba.h"
 
 enum { LADO = 40, FILAS = 32, BYTES = FILAS * LADO / 8 };
@@ -44,6 +45,8 @@ static const pagina paginas[] = {
     {"detrás de otro filtro", ENTERA("Cadena"), 0},
     {"globales con filtro", ENTERA("GlobalesHex"), 0},
     {"/DecodeParms en un object stream", ENTERA("Parms"), 0},
+    {"sin /BitsPerComponent", ENTERA("SinBits"), 0},
+    {"/BitsPerComponent 8", ENTERA("OchoBits"), 0},
     {"una dañada y otra encima", ENTERA("Danada") " " ENTERA("Hex"), 0},
 };
 enum { N = sizeof(paginas) / sizeof(paginas[0]) };
@@ -78,7 +81,7 @@ static pdf pdf_de_prueba(void) {
     pdf_objeto(&p, "<< /Type /Pages /Count %d /Kids [%s] /MediaBox [0 0 %d %d] /Resources 3 0 R >>", N, t.b, LADO, LADO);
     /* Los nombres se saben al escribir las imágenes, que van seguidas y en este orden. */
     static const char *const nombres[] = {"Cruda", "Invertida", "MascaraCruda", "A", "B", "DecodeInvertido", "Mascara",
-                                          "Cadena", "GlobalesHex", "Parms", "Danada", "Hex"};
+                                          "Cadena", "GlobalesHex", "Parms", "SinBits", "OchoBits", "Danada", "Hex"};
     for (int i = 0; i < (int)(sizeof(nombres) / sizeof(nombres[0])); i++)
         poner(&rec, "/%s %d 0 R ", nombres[i], IMAGENES + i);
     pdf_objeto(&p, "<< /XObject << %s >> >>", rec.b);
@@ -109,6 +112,8 @@ static pdf pdf_de_prueba(void) {
               GLOB);
     pdf_flujo(&p, b, n, GRIS UNO JB CON, GLOB_HEX);
     pdf_flujo(&p, b, n, GRIS UNO JB "/DecodeParms %d 0 R", PARMS);
+    pdf_flujo(&p, b, n, GRIS JB CON, GLOB);
+    pdf_flujo(&p, b, n, GRIS JB CON "/BitsPerComponent 8", GLOB);
     /* La región dice medir 64 x 16777215: no cabe en el trabajo de una página. */
     const size_t nd = de_hex(hex_entera, b, sizeof(b));
     static const uint8_t medidas[8] = {0, 0, 0, 64, 0, 0xFF, 0xFF, 0xFF};

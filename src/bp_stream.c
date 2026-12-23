@@ -1191,6 +1191,8 @@ static bool bp_parse_image_info(bp_doc *doc, bp_arena *arena, const bp_val *img_
                                 info->is_mask ? 1 : 8);
     if (info->is_mask) info->bpc = 1;
     if (info->is_jpx) info->bpc = 8; /* los bits los dice el JPX, y sale a 8 (kripta_jpx.c) */
+    /* Estos dos dan siempre muestras de 1 bit, diga lo que diga el diccionario (tabla 89). */
+    if (bp_name_eq(ultimo, "JBIG2Decode", NULL) || bp_name_eq(ultimo, "CCITTFaxDecode", "CCF")) info->bpc = 1;
     if (info->bpc != 1 && info->bpc != 2 && info->bpc != 4 && info->bpc != 8 && info->bpc != 16) {
         return false;
     }
