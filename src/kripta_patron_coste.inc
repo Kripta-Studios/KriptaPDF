@@ -107,8 +107,8 @@ static bool bp_pa_caro(const bp_pa_plan *pl, const bp_pat_job *j, int y0, int y1
     return area > BP_PA_CARO * muestras;
 }
 
-/* El plan con el que se pinta j, en las filas [y0, y1), o NULL si va con muestras. */
-static bp_pa_plan *bp_pa_elegir(const bp_pat_job *j, int y0, int y1, size_t npx) {
+/* El plan más barato para j, en las filas [y0, y1), o NULL si va con muestras. */
+static bp_pa_plan *bp_pa_barato(const bp_pat_job *j, int y0, int y1, size_t npx) {
     bp_pa_plan *pl = bp_pa_planear(j, npx, BP_PA_CELDA);
     if (!pl || !pl->piezas || !bp_pa_caro(pl, j, y0, y1, npx)) return pl;
     const bool hijos = pl->est[0].hijos != 0;
@@ -117,4 +117,12 @@ static bp_pa_plan *bp_pa_elegir(const bp_pat_job *j, int y0, int y1, size_t npx)
     if (!pl || !bp_pa_caro(pl, j, y0, y1, npx)) return pl;
     bp_pa_plan_liberar(pl);
     return NULL;
+}
+
+/* El plan con el que se pinta j, o NULL. El tope de las piezas se pone después: las cuentas de antes son por píxel, y el
+ * fino es para los que se calculan una vez y se copian. */
+static bp_pa_plan *bp_pa_elegir(const bp_pat_job *j, int y0, int y1, size_t npx) {
+    bp_pa_plan *pl = bp_pa_barato(j, y0, y1, npx);
+    for (int i = 0; pl && i < pl->n; i++) pl->est[i].pieza = j->pieza;
+    return pl;
 }

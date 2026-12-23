@@ -66,6 +66,7 @@ int bp_bg1_patron_preparar(bp_doc *doc, bp_arena *arena, const bp_val *pat_stm, 
     double rh = 0.5 * ((double)iy1 - (double)iy0);
 
     const bp_pat_node *cur_pat = root;
+    const double pieza = bp_pa_pieza(root, ux, uy, vx, vy);
     double wx = bp_wrap_cell(ox, cur_pat->bx0, cur_pat->cell_x1, cur_pat->xstep, cur_pat->inv_xstep);
     double wy = bp_wrap_cell(oy, cur_pat->by0, cur_pat->cell_y1, cur_pat->ystep, cur_pat->inv_ystep);
 
@@ -158,6 +159,7 @@ int bp_bg1_patron_preparar(bp_doc *doc, bp_arena *arena, const bp_val *pat_stm, 
     base_job.solid_fill = solid_fill;
     memcpy(base_job.solid_rgb, solid_rgb, sizeof(solid_rgb));
     base_job.cur_pat = cur_pat;
+    base_job.pieza = pieza;
     base_job.scx = scx; base_job.scy = scy;
     base_job.wx = wx; base_job.wy = wy;
     base_job.ux = ux; base_job.uy = uy;

@@ -1,21 +1,29 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* Trozos de menos de un píxel de un patrón dentro de otro (Kripta Studios; ISO 32000-1, 8.7.3).
  * En cada celda, de 8 píxeles, caen en el mismo píxel cuatro cuadros de 0,2 de lado pintados con un patrón mucho mayor,
- * mitad negro y mitad blanco. El píxel lleva lo que se ve del patrón en los cuadros, no su color medio. */
+ * mitad negro y mitad blanco. El píxel lleva lo que se ve del patrón en los cuadros, no su color medio. Sale lo mismo si
+ * el relleno va en tiras, aunque en ninguna quepan varias celdas, y si la página se ve por trozos. */
 #include "prueba.h"
 
-enum { LADO = 64 };
+enum { LADO = 64, TROZO = 8 };
 
 int main(void) {
     pdf p = {0};
-    pdf_arbol(&p, 1, 3, 1);
-    pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] /Contents 4 0 R"
-                   " /Resources << /Pattern << /P 5 0 R >> >> >>", LADO, LADO);
+    pdf_arbol(&p, 2, 3, 1);
+    for (int i = 0; i < 2; i++) {
+        pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] /Contents %d 0 R"
+                       " /Resources << /Pattern << /P 7 0 R >> >> >>", LADO, LADO, 5 + i);
+    }
     pdf_contenido(&p, "/Pattern cs /P scn 0 0 64 64 re f");
+    texto t = {0};
+    poner(&t, "/Pattern cs /P scn");
+    for (int y = 0; y < LADO; y += 4) poner(&t, " 0 %d 64 4 re f", y);
+    pdf_contenido(&p, t.b);
+    free(t.b);
     const char *celda = "1 g 0 0 8 8 re f /Pattern cs /Q scn 2.1 2.1 .2 .2 re 2.6 2.1 .2 .2 re 2.1 2.6 .2 .2 re"
                         " 2.6 2.6 .2 .2 re f /Q scn 6.1 2.1 .2 .2 re 6.6 2.1 .2 .2 re 6.1 2.6 .2 .2 re 6.6 2.6 .2 .2 re f";
     pdf_flujo(&p, celda, strlen(celda), "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 8 8]"
-              " /XStep 8 /YStep 8 /Resources << /Pattern << /Q 6 0 R >> >>");
+              " /XStep 8 /YStep 8 /Resources << /Pattern << /Q 8 0 R >> >>");
     const char *mitades = "0 g 0 0 4 8 re f 1 g 4 0 4 8 re f";
     pdf_flujo(&p, mitades, strlen(mitades), "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 8 8]"
               " /XStep 8 /YStep 8 /Resources << >>");
@@ -33,6 +41,24 @@ int main(void) {
             comprobar_punto(px, LADO, 0, x + 4, y + 3, blanco, 0);
         }
     }
+    static uint8_t tiras[LADO * LADO * 4];
+    dibujar_igual(doc, 1, LADO, tiras);
+    COMPROBAR(memcmp(px, tiras, sizeof(tiras)) == 0, "en tiras sale distinto");
+    int distintos = 0;
+    for (int k = 0; k < LADO / TROZO * (LADO / TROZO); k++) {
+        const int x = k % (LADO / TROZO), y = k / (LADO / TROZO);
+        uint8_t v[TROZO * TROZO * 4];
+        bp_render_opts o = {0};
+        o.num_threads = 1;
+        o.use_viewport = 1;
+        o.vx0 = (double)(x * TROZO) / LADO; o.vx1 = (double)((x + 1) * TROZO) / LADO;
+        o.vy0 = (double)(y * TROZO) / LADO; o.vy1 = (double)((y + 1) * TROZO) / LADO;
+        bp_render_page(doc, 0, TROZO, TROZO, &o, v);
+        for (int f = 0; f < TROZO; f++) {
+            distintos += memcmp(v + f * TROZO * 4, px + ((y * TROZO + f) * LADO + x * TROZO) * 4, TROZO * 4) != 0;
+        }
+    }
+    COMPROBAR(distintos == 0, "por trozos, %d filas distintas", distintos);
     bp_close(doc);
     pdf_liberar(&p);
     return resultado("patron_fino");
