@@ -19,9 +19,10 @@
  *     R = (1 - fs) * R + fs * K,   K = el objeto, con su opacidad q y su modo de fusión, sobre el fondo inicial
  * (en premultiplicado), y alfa del grupo ag = (1 - fs) * ag + fs * q. El intérprete (bp_exec_content_stream_impl)
  * pinta cada objeto en una superficie aparte con alfa 1, Normal y sin máscara suave: su alfa es la forma (la
- * cobertura con el recorte) y su color el del objeto; q es la opacidad constante (/ca o /CA) por la máscara suave
- * del estado gráfico. El alfa propio de imágenes, patrones y grupos anidados cuenta como forma; en B (relleno y
- * trazo, un solo objeto) y en el texto se toma la opacidad del relleno, salvo en los modos de solo trazo.
+ * cobertura con el recorte) salvo con una máscara suave propia de la imagen. El alfa constante (/ca o /CA) y la
+ * máscara suave son opacidad q, o forma si /AIS es true (11.6.4). El alfa propio de patrones y grupos anidados
+ * cuenta como forma; en B (relleno y trazo, un solo objeto) y en el texto se toma la constante del relleno,
+ * salvo en los modos de solo trazo.
  *
  * Coste: estos grupos se dibujan a la resolución del destino, sin caché, y el knockout recorre el grupo una vez
  * por objeto. Cada pasada por el contenido (sus píxeles más sus bytes) y cada objeto del knockout (sus píxeles) se
@@ -221,7 +222,7 @@ static void bp_ko_forma(bp_ko *ko, bp_gstate *gs, uint32_t op) {
 /* Después: devuelve el estado gráfico y compone el objeto (ko->elem) en el grupo, que deja limpio para el
  * siguiente. false si se acabó el presupuesto (ko->agotado). */
 static bool bp_ko_componer(bp_ko *ko, bp_gstate *gs, bp_func_cache *fc, const bp_val *res, bp_surface *grupo,
-                           int num_threads, int depth, bool con_mascara) {
+                           int num_threads, int depth, bp_mascara_imagen mascara) {
     gs->fill_alpha = ko->ca;
     gs->stroke_alpha = ko->CA;
     gs->bm = ko->bm;
@@ -232,17 +233,38 @@ static bool bp_ko_componer(bp_ko *ko, bp_gstate *gs, bp_func_cache *fc, const bp
         return false;
     }
     float *lum = NULL;
-    if (ko->smask && !con_mascara) {
+    if (ko->smask && mascara == BP_IM_SIN_MASCARA) {
         const int toda[4] = {0, 0, grupo->w, grupo->h};
         lum = bp_render_smask_lum(ko->doc, ko->arena, fc, ko->smask, res, gs->smask_ctm, NULL, grupo, toda,
                                   num_threads, depth);
     }
+    /* Un /Mask explícito o por color ya forma parte de fs. Con /SMask o alfa JPX y /AIS false, en cambio,
+     * e[3] es el producto de la forma por la máscara. Reconstruye la forma en esta misma pasada, sin otra
+     * superficie: el rectángulo de la imagen (mismos centros que bp_render_masked_worker) por el recorte.
+     * También donde el alfa es cero se quita la contribución del objeto anterior. */
+    bp_mat inv;
+    const bool opacidad_imagen = mascara == BP_IM_ALFA && !gs->alfa_forma && bp_mat_invert(gs->ctm, &inv);
     float *e = ko->elem.rgba, *r = grupo->rgba;
     for (size_t i = 0; i < n; i++, e += 4, r += 4) {
         float fs = e[3];
-        if (fs <= 0.0f) continue;
-        if (fs > 1.0f) fs = 1.0f;
         float q = lum ? ko->q * lum[i] : ko->q;
+        if (opacidad_imagen) {
+            if (fs <= 0.0f) {
+                double u, v;
+                bp_mat_apply(inv, (double)(i % (size_t)grupo->w) + 0.5, (double)(i / (size_t)grupo->w) + 0.5, &u, &v);
+                if (u < 0.0 || u > 1.0 || v < 0.0 || v > 1.0) continue;
+            }
+            fs = gs->clip_mask ? gs->clip_mask[i] * (1.0f / 255.0f) : 1.0f;
+            if (fs > 0.0f) q *= bp_clampf(e[3] / fs, 0.0f, 1.0f);
+        } else if (gs->alfa_forma) {
+            fs *= q;
+            q = 1.0f;
+        }
+        if (fs <= 0.0f) {
+            if (e[3] > 0.0f) e[0] = e[1] = e[2] = e[3] = 0.0f;
+            continue;
+        }
+        if (fs > 1.0f) fs = 1.0f;
         float k[4] = {0.0f, 0.0f, 0.0f, 0.0f};
         if (ko->fondo) memcpy(k, ko->fondo + i * 4u, sizeof(k));
         bp_surface kp = *grupo;

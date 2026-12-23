@@ -714,9 +714,11 @@ int64_t bp_doc_read_bytes(bp_doc *doc, uint8_t *dst, size_t want, size_t off);
 int bp_render_image_xobject(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
                             bp_mat ctm, float alpha, bp_blend_mode bm,
                             bp_surface *surf, int num_threads);
+/* La máscara de una imagen XObject puede modificar su forma intrínseca (/Mask) o aportar el alfa (/SMask). */
+typedef enum bp_mascara_imagen { BP_IM_SIN_MASCARA, BP_IM_FORMA, BP_IM_ALFA } bp_mascara_imagen;
 int bp_render_image_xobject_fill(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
                                  bp_mat ctm, float alpha, bp_blend_mode bm,
-                                 bp_surface *surf, int num_threads, const float *fill_rgb, bool *con_mascara);
+                                 bp_surface *surf, int num_threads, const float *fill_rgb, bp_mascara_imagen *mascara);
 
 /* bp_ps.c */
 typedef struct bp_ps_func bp_ps_func;

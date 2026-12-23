@@ -16,6 +16,7 @@ enum {
     BP_HER_GUIONES = 1u << 8, BP_HER_FUENTE = 1u << 9, BP_HER_TC = 1u << 10, BP_HER_TW = 1u << 11, BP_HER_TZ = 1u << 12,
     BP_HER_TL = 1u << 13, BP_HER_TS = 1u << 14, BP_HER_TR = 1u << 15,
     BP_HER_TODO = (1u << 16) - 1u,
+    BP_HER_AIS = 1u << 16, /* solo en la clave: /AIS se hereda también al entrar en grupos (11.6.6) */
     BP_HER_TRAZO = BP_HER_TRZ | BP_HER_GROSOR | BP_HER_REMATE | BP_HER_UNION | BP_HER_INGLETE | BP_HER_GUIONES,
     /* un glifo Type3 puede rellenar y trazar */
     BP_HER_TEXTO = BP_HER_TRAZO | BP_HER_REL | BP_HER_FUENTE | BP_HER_TC | BP_HER_TW | BP_HER_TZ | BP_HER_TS | BP_HER_TR
@@ -264,10 +265,12 @@ static const bp_herencia *bp_heredar(bp_doc *doc, bp_arena *arena, const bp_val 
     if (!q) return NULL;
     const bp_gstate *g = q->gs;
     unsigned e = bp_her_distinto(g);
-    if (!e || !(bp_her_trabajo < BP_HER_TRABAJO)) return NULL;
-    e &= bp_her_usa_pagina(doc, arena, stm);
+    if (!(bp_her_trabajo < BP_HER_TRABAJO)) return NULL;
+    if (e) e &= bp_her_usa_pagina(doc, arena, stm);
+    if (g->alfa_forma) e |= BP_HER_AIS;
     if (!e) return NULL;
     bp_gstate_init_default(&h->gs, bp_mat_identity());
+    h->gs.alfa_forma = g->alfa_forma;
     h->patron = bp_mat_identity();
     h->n = 0;
     h->guardable = true;

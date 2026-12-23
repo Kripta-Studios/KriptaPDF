@@ -3913,11 +3913,11 @@ int bp_render_image_xobject(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
 }
 
 /* Como bp_render_image_xobject. Una ImageMask (stencil) pinta con fill_rgb (ISO 32000-1, 8.9.6.2).
- * con_mascara indica si se aplicó una máscara de la propia imagen, incluida la opacidad del JPX. */
+ * mascara indica qué máscara de la propia imagen se aplicó, incluida la del JPX. */
 int bp_render_image_xobject_fill(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
                                  bp_mat ctm, float alpha, bp_blend_mode bm,
-                                 bp_surface *surf, int num_threads, const float *fill_rgb, bool *con_mascara) {
-    if (con_mascara) *con_mascara = false;
+                                 bp_surface *surf, int num_threads, const float *fill_rgb, bp_mascara_imagen *mascara) {
+    if (mascara) *mascara = BP_IM_SIN_MASCARA;
     if (!doc || !img_stm || !surf || (!surf->rgba && !surf->rgba8_direct) || surf->w <= 0 || surf->h <= 0) return -1;
     if (alpha <= 0.0f) return 0;
 
@@ -4101,7 +4101,10 @@ int bp_render_image_xobject_fill(bp_doc *doc, bp_arena *arena, const bp_val *img
                                          .cs_type = BP_CS_GRAY, .dmax = {1.0}}};
         smask_on = true;
     }
-    if (con_mascara) *con_mascara = smask_on || has_colorkey;
+    if (mascara) {
+        if (smask_on && (alfa || !mask_is_stencil)) *mascara = BP_IM_ALFA;
+        else if (smask_on || has_colorkey) *mascara = BP_IM_FORMA;
+    }
     /* La ruta con máscara trata cada muestra en su espacio de origen antes
      * de interpolar. También sirve para las tintas sin máscara. */
     if (smask_on || has_colorkey || info.tinta) {

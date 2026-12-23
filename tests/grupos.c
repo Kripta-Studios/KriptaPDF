@@ -128,6 +128,63 @@ static void probar_presupuesto(void) {
     pdf_liberar(&doc);
 }
 
+/* ISO 32000-1, 11.4.6 y 11.6.4. Azul al 50 % sobre rojo en un grupo knockout aislado.
+ * Como opacidad sustituye al rojo por azul semitransparente sobre el blanco de la página.
+ * Como forma conserva la mitad de rojo. El cero de una /Mask siempre recorta la forma. */
+static void probar_alfa_forma(void) {
+    pdf p = {0};
+    pdf_arbol(&p, 2, 3, 2);
+    for (int i = 0; i < 2; i++) {
+        pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents %d 0 R"
+                       " /Resources << /ExtGState << /A << /AIS true >> >> /XObject << /F 7 0 R >> >> >>", 4 + 2 * i);
+        pdf_contenido(&p, i == 0 ? "/F Do" : "/A gs /F Do");
+    }
+    static const char grupo[] =
+        "1 0 0 rg 0 0 100 100 re f "
+        "q 50 0 0 20 0 80 cm /S Do Q q /A gs 50 0 0 20 50 80 cm /S Do Q "
+        "q /O gs 50 0 0 20 0 60 cm /Z Do Q q /A gs 50 0 0 20 50 60 cm /Z Do Q "
+        "q /M gs 50 0 0 20 0 40 cm /I Do Q q /A gs /M gs 50 0 0 20 50 40 cm /I Do Q "
+        "0 0 1 rg q /C gs 0 20 50 20 re f Q q /A gs /C gs 50 20 50 20 re f Q "
+        "q 25 0 20 20 re W n 50 0 0 20 0 0 cm /Z Do Q "
+        "q /O gs 25 0 0 20 50 0 cm /E Do 1 0 0 1 1 0 cm /K Do Q";
+    pdf_flujo(&p, grupo, sizeof(grupo) - 1, "/Type /XObject /Subtype /Form /BBox [0 0 100 100]"
+              " /Group << /S /Transparency /I true /K true /CS /DeviceRGB >>"
+              " /Resources << /ExtGState << /A << /AIS true >> /O << /AIS false >> /C << /ca 0.5 >>"
+              " /M << /SMask << /S /Luminosity /G 16 0 R >> >> >>"
+              " /XObject << /S 8 0 R /Z 9 0 R /I 10 0 R /E 11 0 R /K 12 0 R >> >>");
+    static const char *const mascaras[] = {"/SMask 13 0 R", "/SMask 14 0 R", "", "/Mask 15 0 R", "/Mask [0 0 0 0 255 255]"};
+    for (int i = 0; i < 5; i++)
+        pdf_flujo(&p, "\0\0\xff", 3, "/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8"
+                  " /ColorSpace /DeviceRGB %s", mascaras[i]);
+    for (int i = 0; i < 2; i++)
+        pdf_flujo(&p, i ? "\0" : "\x80", 1, "/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8"
+                  " /ColorSpace /DeviceGray");
+    pdf_flujo(&p, "\xff", 1, "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ImageMask true /BitsPerComponent 1");
+    static const char gris[] = "0.5 g 0 0 100 100 re f";
+    pdf_flujo(&p, gris, sizeof(gris) - 1, "/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << >>"
+              " /Group << /S /Transparency /I true /CS /DeviceGray >>");
+    pdf_acabar(&p);
+    bp_doc *d = pdf_abrir(&p);
+    static uint8_t px[LADO * LADO * 4];
+    static const uint8_t forma[] = {127, 0, 128}, opacidad[] = {127, 127, 255}, rojo[] = {255, 0, 0}, blanco[] = {255, 255, 255};
+    for (int i = 0; i < 2; i++) {
+        dibujar_igual(d, i, LADO, px);
+        for (int y = 30; y <= 90; y += 20) {
+            if (y == 70) continue;
+            comprobar_punto(px, LADO, i, 25, y, i ? forma : opacidad, 1);
+            comprobar_punto(px, LADO, i, 75, y, forma, 1);
+        }
+        comprobar_punto(px, LADO, i, 25, 70, blanco, 0);
+        comprobar_punto(px, LADO, i, 75, 70, rojo, 0);
+        comprobar_punto(px, LADO, i, 10, 10, rojo, 0);
+        comprobar_punto(px, LADO, i, 35, 10, i ? rojo : blanco, 0);
+        comprobar_punto(px, LADO, i, 60, 10, rojo, 0);
+        comprobar_punto(px, LADO, i, 85, 10, rojo, 0);
+    }
+    bp_close(d);
+    pdf_liberar(&p);
+}
+
 int main(void) {
     pdf doc = pdf_de_prueba();
     bp_doc *d = pdf_abrir(&doc);
@@ -141,5 +198,6 @@ int main(void) {
     bp_close(d);
     pdf_liberar(&doc);
     probar_presupuesto();
+    probar_alfa_forma();
     return resultado("grupos");
 }
