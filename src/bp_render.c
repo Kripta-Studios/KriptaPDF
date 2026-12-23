@@ -31,13 +31,8 @@ typedef enum bp_cs_kind {
 } bp_cs_kind;
 
 static inline void bp_cmyk_to_rgb(float c, float m, float y, float k, float rgb[3]) {
-    c = bp_clampf(c, 0.0f, 1.0f);
-    m = bp_clampf(m, 0.0f, 1.0f);
-    y = bp_clampf(y, 0.0f, 1.0f);
-    k = bp_clampf(k, 0.0f, 1.0f);
-    rgb[0] = (1.0f - c) * (1.0f - k);
-    rgb[1] = (1.0f - m) * (1.0f - k);
-    rgb[2] = (1.0f - y) * (1.0f - k);
+    const float tintas[4] = {c, m, y, k};
+    kripta_cmyk_rgb(tintas, rgb);
 }
 
 static inline void bp_lab_to_rgb(float L, float a, float b, float rgb[3]) {

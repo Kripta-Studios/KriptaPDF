@@ -187,9 +187,10 @@ static int bp_pred_sumar(bp_pred *p, int hilo, int64_t r, const uint8_t *x) {
         uint8_t *d = p->rgb[hilo];
         const size_t w = (size_t)c->info->img_w;
         if (c->info->cs_type == BP_CS_CMYK) {
+            kripta_cmyk8 cmyk = {0};
             for (size_t i = 0; i < w; i++) {
-                const uint32_t ik = 255u - x[4 * i + 3];
-                for (size_t k = 0; k < 3; k++) d[3 * i + k] = (uint8_t)(((255u - x[4 * i + k]) * ik + 127u) / 255u);
+                const uint32_t rgb = kripta_cmyk8_rgb(&cmyk, x + 4 * i);
+                for (int k = 0; k < 3; k++) d[3 * i + k] = (uint8_t)(rgb >> 8 * k);
             }
         } else {
             for (size_t i = 0; i < w; i++) memcpy(d + 3 * i, c->info->palette + 3u * (size_t)x[i], 3);

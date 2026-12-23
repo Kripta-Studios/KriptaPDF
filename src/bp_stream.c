@@ -951,9 +951,10 @@ typedef struct bp_image_info {
 } bp_image_info;
 
 static void bp_cmyk_to_rgb(float c, float m, float y, float k, float *r, float *g, float *b) {
-    *r = bp_clampf((1.0f - c) * (1.0f - k), 0.0f, 1.0f);
-    *g = bp_clampf((1.0f - m) * (1.0f - k), 0.0f, 1.0f);
-    *b = bp_clampf((1.0f - y) * (1.0f - k), 0.0f, 1.0f);
+    const float tintas[4] = {c, m, y, k};
+    float rgb[3];
+    kripta_cmyk_rgb(tintas, rgb);
+    *r = rgb[0]; *g = rgb[1]; *b = rgb[2];
 }
 
 static void bp_lab_to_rgb(float L, float a, float b_ch, float *r, float *g, float *b) {
@@ -2014,7 +2015,7 @@ static inline void bp_k40_sum_rgb_neon(const uint8_t * restrict p, int n,
 
 static inline void bp_accum_span_rgb(const uint8_t * restrict row_ptr, int sx0, int sx1,
                                        uint64_t * restrict dst_acc, bp_cs_type cs,
-                                       const uint8_t * restrict palette) {
+                                       const uint8_t * restrict palette, kripta_cmyk8 *cmyk) {
     int n = sx1 - sx0;
     uint64_t sr64 = 0, sg64 = 0, sb64 = 0;
 
@@ -2105,10 +2106,10 @@ static inline void bp_accum_span_rgb(const uint8_t * restrict row_ptr, int sx0, 
     } else if (cs == BP_CS_CMYK) {
         const uint8_t * restrict p = row_ptr + (size_t)sx0 * 4u;
         for (int sx = 0; sx < n; sx++, p += 4) {
-            uint32_t ik = 255u - p[3];
-            sr64 += ((255u - p[0]) * ik + 127u) / 255u;
-            sg64 += ((255u - p[1]) * ik + 127u) / 255u;
-            sb64 += ((255u - p[2]) * ik + 127u) / 255u;
+            const uint32_t rgb = kripta_cmyk8_rgb(cmyk, p);
+            sr64 += rgb & 255u;
+            sg64 += rgb >> 8 & 255u;
+            sb64 += rgb >> 16 & 255u;
         }
     } else if (cs == BP_CS_INDEXED) {
         const uint8_t * restrict p = row_ptr + (size_t)sx0;
@@ -2287,18 +2288,19 @@ static bool bp_reparto_iniciar(bp_reparto *rp, const bp_image_info *info, bp_mat
 /* Suma la fila de la imagen en sus celdas {r, g, b, peso}, con el peso horizontal de cada columna. */
 static void bp_reparto_sumar(const bp_reparto *rp, const uint8_t *fila, int dst_w, const bp_image_info *info,
                              uint64_t * restrict celdas) {
+    kripta_cmyk8 cmyk = {0};
     for (int dx = 0; dx < dst_w; dx++) {
         const bp_reparto_col *c = &rp->cols[dx];
         uint64_t t[4] = {0, 0, 0, 0}, borde[4] = {0, 0, 0, 0}, *d = celdas + (size_t)dx * 4u;
-        if (c->s < c->e) bp_accum_span_rgb(fila, c->s, c->e, t, info->cs_type, info->palette);
+        if (c->s < c->e) bp_accum_span_rgb(fila, c->s, c->e, t, info->cs_type, info->palette, &cmyk);
         for (int k = 0; k < 4; k++) t[k] <<= rp->bits;
         if (c->izq >= 0) {
-            bp_accum_span_rgb(fila, c->izq, c->izq + 1, borde, info->cs_type, info->palette);
+            bp_accum_span_rgb(fila, c->izq, c->izq + 1, borde, info->cs_type, info->palette, &cmyk);
             for (int k = 0; k < 4; k++) t[k] += borde[k] * c->peso_izq;
         }
         if (c->der >= 0) {
             memset(borde, 0, sizeof(borde));
-            bp_accum_span_rgb(fila, c->der, c->der + 1, borde, info->cs_type, info->palette);
+            bp_accum_span_rgb(fila, c->der, c->der + 1, borde, info->cs_type, info->palette, &cmyk);
             for (int k = 0; k < 4; k++) t[k] += borde[k] * c->peso_der;
         }
         for (int k = 0; k < 4; k++) d[k] += t[k];
@@ -2427,6 +2429,7 @@ static void bp_par_process_row(bp_par_render_ctx *c, int64_t r, const uint8_t *r
     double v = 1.0 - ((double)r + 0.5) / (double)c->info->img_h;
     int dst_w = c->dst_w;
     int dst_h = c->dst_h;
+    kripta_cmyk8 cmyk = {0};
 
     if (c->single_row_accum) {
         const size_t n_u64 = (size_t)dst_w * 4u;
@@ -2478,7 +2481,7 @@ static void bp_par_process_row(bp_par_render_ctx *c, int64_t r, const uint8_t *r
             int sx1 = c->span_e[dx];
             if (sx0 < sx1) {
                 bp_accum_span_rgb(row_ptr, sx0, sx1, local_row_acc + (size_t)dx * 4u,
-                                  c->info->cs_type, c->info->palette);
+                                  c->info->cs_type, c->info->palette, &cmyk);
             }
         }
         for (int ey = y_lo; ey < y_hi; ey++) {
@@ -2505,7 +2508,7 @@ static void bp_par_process_row(bp_par_render_ctx *c, int64_t r, const uint8_t *r
                 if (sx0 < sx1) {
                     uint64_t cell_tmp[4] = {0, 0, 0, 0};
                     bp_accum_span_rgb(row_ptr, sx0, sx1, cell_tmp,
-                                      c->info->cs_type, c->info->palette);
+                                      c->info->cs_type, c->info->palette, &cmyk);
                     pthread_mutex_lock(&c->row_mu[dy & 63]);
                     uint64_t *cell = c->accum + ((size_t)dy * (size_t)dst_w + (size_t)dx) * 4u;
                     cell[0] += cell_tmp[0]; cell[1] += cell_tmp[1];
@@ -2533,11 +2536,8 @@ static void bp_par_process_row(bp_par_render_ctx *c, int64_t r, const uint8_t *r
                 } else if (c->info->cs_type == BP_CS_GRAY) {
                     r0 = g0 = b0 = row_ptr[col];
                 } else if (c->info->cs_type == BP_CS_CMYK) {
-                    const uint8_t *p = row_ptr + (size_t)col * 4u;
-                    uint32_t ik = 255u - p[3];
-                    r0 = ((255u - p[0]) * ik + 127u) / 255u;
-                    g0 = ((255u - p[1]) * ik + 127u) / 255u;
-                    b0 = ((255u - p[2]) * ik + 127u) / 255u;
+                    const uint32_t rgb = kripta_cmyk8_rgb(&cmyk, row_ptr + (size_t)col * 4u);
+                    r0 = rgb & 255u; g0 = rgb >> 8 & 255u; b0 = rgb >> 16 & 255u;
                 } else if (c->info->cs_type == BP_CS_INDEXED) {
                     const uint8_t *rgb = c->info->palette + (size_t)row_ptr[col] * 3u;
                     r0 = rgb[0]; g0 = rgb[1]; b0 = rgb[2];
@@ -3090,6 +3090,7 @@ static int bp_render_giant_streaming(bp_doc *doc, const bp_val *img_stm, const b
             for (int64_t sr_idx = 0; sr_idx < slot_rows; sr_idx++, r++) {
                 const uint8_t *row_ptr = slot->data + (size_t)sr_idx * row_bytes;
                 double v = 1.0 - ((double)r + 0.5) / (double)info->img_h;
+                kripta_cmyk8 cmyk = {0};
 
                 if (single_row_accum) {
                     const size_t n_u64 = (size_t)dst_w * 4u;
@@ -3120,7 +3121,7 @@ static int bp_render_giant_streaming(bp_doc *doc, const bp_val *img_stm, const b
                             int sx1 = span_e[dx];
                             if (sx0 < sx1) {
                                 bp_accum_span_rgb(row_ptr, sx0, sx1, row_acc + (size_t)dx * 4u,
-                                                  info->cs_type, info->palette);
+                                                  info->cs_type, info->palette, &cmyk);
                             }
                         }
                         /* |d| > img_h: la fila de la imagen puede cubrir varias de salida. */
@@ -3155,7 +3156,7 @@ static int bp_render_giant_streaming(bp_doc *doc, const bp_val *img_stm, const b
                             if (sx0 < sx1) {
                                 uint64_t *cell = accum + ((size_t)dy * (size_t)dst_w + (size_t)dx) * 4u;
                                 bp_accum_span_rgb(row_ptr, sx0, sx1, cell,
-                                                  info->cs_type, info->palette);
+                                                  info->cs_type, info->palette, &cmyk);
                             }
                         }
                     }
@@ -3180,12 +3181,8 @@ static int bp_render_giant_streaming(bp_doc *doc, const bp_val *img_stm, const b
                                 uint64_t g = row_ptr[col];
                                 cell[0] += g; cell[1] += g; cell[2] += g; cell[3] += 1;
                             } else if (info->cs_type == BP_CS_CMYK) {
-                                const uint8_t *p = row_ptr + (size_t)col * 4u;
-                                uint32_t ik = 255u - p[3];
-                                cell[0] += ((255u - p[0]) * ik + 127u) / 255u;
-                                cell[1] += ((255u - p[1]) * ik + 127u) / 255u;
-                                cell[2] += ((255u - p[2]) * ik + 127u) / 255u;
-                                cell[3] += 1;
+                                const uint32_t rgb = kripta_cmyk8_rgb(&cmyk, row_ptr + (size_t)col * 4u);
+                                cell[0] += rgb & 255u; cell[1] += rgb >> 8 & 255u; cell[2] += rgb >> 16 & 255u; cell[3] += 1;
                             } else if (info->cs_type == BP_CS_INDEXED) {
                                 const uint8_t *rgb = info->palette + (size_t)row_ptr[col] * 3u;
                                 cell[0] += rgb[0]; cell[1] += rgb[1]; cell[2] += rgb[2]; cell[3] += 1;

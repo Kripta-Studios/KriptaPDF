@@ -210,3 +210,11 @@ GNU Affero General Public License v3.0 only (AGPL-3.0-only). El texto completo e
      - src/kripta_puntos_racha.inc: juntar lo que se solapa en una máscara de submuestras y componerla una
        sola vez, de modo que los solapes sean una unión. Ghostscript lo hace por operación de trazo; aquí,
        por racha de puntos opacos de la misma pintura.
+
+8. Compact ICC Profiles: datos de su perfil CMYK
+   - Origen: https://github.com/saucecontrol/Compact-ICC-Profiles (commit bdd8466),
+     profiles/CGATS001Compat-v2-micro.icc, hecho con la caracterización CGATS TR 001 (offset SWOP)
+   - Autor: Clinton Ingram (saucecontrol)
+   - Licencia: CC0 1.0 (dominio público)
+   - src/kripta_cmyk.c: las curvas y los 1296 nodos de su etiqueta A2B0 (de CMYK a Lab), pasados a C por
+     tools/generar_cmyk.py, de Kripta Studios. El perfil no se incluye.

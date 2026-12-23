@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "kripta_cmyk.h" /* DeviceCMYK a RGB */
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN

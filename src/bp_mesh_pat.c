@@ -193,13 +193,10 @@ static inline void bp_basic_to_rgb(bp_cs_kind kind, const double *c,
             break;
         }
         case BP_CS_CMYK: {
-            float C = bp_clampf((float)c[0], 0.0f, 1.0f);
-            float M = bp_clampf((float)c[1], 0.0f, 1.0f);
-            float Y = bp_clampf((float)c[2], 0.0f, 1.0f);
-            float K = bp_clampf((float)c[3], 0.0f, 1.0f);
-            *r = bp_clampf(1.0f - (C + K), 0.0f, 1.0f);
-            *g = bp_clampf(1.0f - (M + K), 0.0f, 1.0f);
-            *b = bp_clampf(1.0f - (Y + K), 0.0f, 1.0f);
+            const float tintas[4] = {(float)c[0], (float)c[1], (float)c[2], (float)c[3]};
+            float rgb[3];
+            kripta_cmyk_rgb(tintas, rgb);
+            *r = rgb[0]; *g = rgb[1]; *b = rgb[2];
             break;
         }
         default: {

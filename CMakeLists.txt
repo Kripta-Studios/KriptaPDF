@@ -19,6 +19,7 @@ add_library(kret_pdf_engine
     src/kripta_fnt_prog.c
     src/kripta_fuentes.c
     src/kripta_cifra.c
+    src/kripta_cmyk.c
     src/kripta_jbig2.c
     src/kripta_jpx.c
 )
@@ -120,7 +121,7 @@ if(PROJECT_IS_TOP_LEVEL)
             texto_patron texto_trazado patrones patrones_torre numeros ingletes guiones estandar grupos formularios reduccion
             medidas_pagina recortes contenido_grande recortes_curvos funciones objstm ciclos reparar guiones_largos guiones_lejanos mascaras_repetidas
             herencia_formulario color_inicial tintas_imagen recortes_varios jbig2 jpx documentos
-            fuentes mascara_fina origen_sombreado mascara_imagen trazo_deformado)
+            fuentes mascara_fina origen_sombreado mascara_imagen trazo_deformado cmyk)
         kripta_prueba(${nombre})
     endforeach()
     foreach(nombre IN ITEMS

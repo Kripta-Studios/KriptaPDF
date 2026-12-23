@@ -5554,13 +5554,9 @@ int bp_get_annotations(bp_doc *doc, int page_idx, bp_annot **out_annots, int *ou
                 float g = (float)bp_clampd(bp_val_num(bp_resolve(doc, &arena, col->u.arr.items[0]), 0.0), 0.0, 1.0);
                 res[count].color[0] = res[count].color[1] = res[count].color[2] = g;
             } else if (col->u.arr.len == 4) {
-                double c = bp_val_num(bp_resolve(doc, &arena, col->u.arr.items[0]), 0.0);
-                double m = bp_val_num(bp_resolve(doc, &arena, col->u.arr.items[1]), 0.0);
-                double y = bp_val_num(bp_resolve(doc, &arena, col->u.arr.items[2]), 0.0);
-                double k = bp_val_num(bp_resolve(doc, &arena, col->u.arr.items[3]), 0.0);
-                res[count].color[0] = (float)bp_clampd((1.0 - c) * (1.0 - k), 0.0, 1.0);
-                res[count].color[1] = (float)bp_clampd((1.0 - m) * (1.0 - k), 0.0, 1.0);
-                res[count].color[2] = (float)bp_clampd((1.0 - y) * (1.0 - k), 0.0, 1.0);
+                float tintas[4];
+                for (int k = 0; k < 4; k++) tintas[k] = (float)bp_val_num(bp_resolve(doc, &arena, col->u.arr.items[k]), 0.0);
+                kripta_cmyk_rgb(tintas, res[count].color);
             }
         }
         count++;

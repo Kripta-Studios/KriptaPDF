@@ -1,0 +1,119 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* DeviceCMYK a RGB (Kripta Studios, 2026-12-23): la misma conversión para rellenos, trazos, sombreados, mallas e imágenes.
+ *
+ * DeviceCMYK son las cuatro tintas del dispositivo (ISO 32000-1, 8.6.4.4), y su color en pantalla depende de cómo imprime:
+ * la resta de 10.3.5 da un azul puro donde el papel lleva un azul grisáceo. Aquí es el de una imprenta offset SWOP, como en
+ * los demás lectores, con las tablas de un perfil ICC de CMYK a Lab: cada tinta pasa por su curva, se interpola en una
+ * rejilla de 6 nodos por tinta y el Lab (blanco D50) se lleva a sRGB. El papel es blanco y las cuatro tintas enteras, negro. */
+#ifndef KRIPTA_CMYK_H
+#define KRIPTA_CMYK_H
+
+#include <stdbool.h>
+#include <stdint.h>
+#include <string.h>
+
+enum { CMYK_CURVA = 48, CMYK_NODOS = 6 * 6 * 6 * 6, CMYK_SRGB = 737, CMYK_VISTOS = 32 };
+
+typedef float kripta_cmyk4 __attribute__((vector_size(16)));
+typedef int32_t kripta_cmyk4i __attribute__((vector_size(16)));
+
+extern const float kripta_cmyk_lugar8[4][256];               /* kripta_cmyk_lugar de cada muestra de 8 bits */
+extern const float kripta_cmyk_curvas[4][CMYK_CURVA]; /* de 0 a 65535 */
+extern const float kripta_cmyk_nodos[CMYK_NODOS][4];  /* f(X), f(Y) y f(Z) de Lab, y un relleno */
+extern const float kripta_cmyk_srgb[CMYK_SRGB];
+
+/* Dónde cae una tinta de 0 a 1 (lo que se salga, y NaN, se recorta) en los nodos, de 0 a 5. */
+static inline float kripta_cmyk_lugar(int d, float x) {
+    x = x > 0.0f ? (x < 1.0f ? x * (CMYK_CURVA - 1) : CMYK_CURVA - 1) : 0.0f;
+    const int j = x < (float)(CMYK_CURVA - 2) ? (int)x : CMYK_CURVA - 2;
+    const float *c = kripta_cmyk_curvas[d];
+    return (c[j] + (c[j + 1] - c[j]) * (x - (float)j)) * (5.0f / 65535.0f);
+}
+
+static inline kripta_cmyk4 kripta_cmyk_nodo(int i) {
+    kripta_cmyk4 v;
+    memcpy(&v, kripta_cmyk_nodos[i], sizeof(v));
+    return v;
+}
+
+static inline kripta_cmyk4 kripta_cmyk_si(kripta_cmyk4i c, kripta_cmyk4 a, kripta_cmyk4 b) {
+    return (kripta_cmyk4)((c & (kripta_cmyk4i)a) | (~c & (kripta_cmyk4i)b));
+}
+
+/* El RGB, de 0 a 1, de las tintas que caen en esos lugares. Sin saltos: en una imagen no se pueden predecir. */
+static inline void kripta_cmyk_nodos_rgb(const float lugar[4], float rgb[3]) {
+    int n[4];
+    float t[4];
+    for (int d = 0; d < 4; d++) {
+        n[d] = (int)lugar[d] - (lugar[d] >= 5.0f);
+        t[d] = lugar[d] - (float)n[d];
+    }
+    /* Lineal en C y, en las otras tres, en el tetraedro de la celda: de su origen a su extremo por la parte mayor, la
+     * mediana y la menor. */
+    const float m = t[1], y = t[2], k = t[3], c1 = t[0], c0 = 1.0f - c1;
+    const float my = m > y ? m : y, ny = m > y ? y : m;
+    const float mayor = my > k ? my : k, menor = ny < k ? ny : k, media = m + y + k - mayor - menor;
+    const int my_antes = -(m >= y), k_no_mayor = -(my >= k), k_mayor_que_ny = -(ny < k);
+    const int d1 = (((36 & my_antes) | (6 & ~my_antes)) & k_no_mayor) | (1 & ~k_no_mayor);
+    const int d3 = (((6 & my_antes) | (36 & ~my_antes)) & k_mayor_que_ny) | (1 & ~k_mayor_que_ny);
+    const int p = 216 * n[0] + 36 * n[1] + 6 * n[2] + n[3];
+    const int de[4] = {p, p + d1, p + 43 - d3, p + 43};
+    const float w[4] = {1.0f - mayor, mayor - media, media - menor, menor};
+    kripta_cmyk4 a = {0}, b = {0};
+    for (int i = 0; i < 4; i++) {
+        a += kripta_cmyk_nodo(de[i]) * w[i];
+        b += kripta_cmyk_nodo(de[i] + 216) * w[i];
+    }
+    const kripta_cmyk4 f = a * c0 + b * c1;
+    /* XYZ entre el blanco D50, y a sRGB lineal con la adaptación de Bradford a D65. */
+    const kripta_cmyk4 xyz = kripta_cmyk_si(f > 6.0f / 29.0f, f * f * f, (f - 4.0f / 29.0f) * (108.0f / 841.0f));
+    const kripta_cmyk4 cero = {0}, uno = {1.0f, 1.0f, 1.0f, 1.0f};
+    kripta_cmyk4 v = (kripta_cmyk4){3.0219825f, -0.9437093f, 0.0693876f} * xyz[0] +
+                     (kripta_cmyk4){-1.6172090f, 1.9161301f, -0.2289939f} * xyz[1] +
+                     (kripta_cmyk4){-0.4047735f, 0.0275792f, 1.1596063f} * xyz[2];
+    v = kripta_cmyk_si(v > cero, v, cero);
+    v = kripta_cmyk_si(v < uno, v, uno);
+    /* La curva de sRGB. */
+    const kripta_cmyk4 fino = v * 4096.0f, grueso = v * 512.0f + 224.0f, q = kripta_cmyk_si(fino < grueso, fino, grueso);
+    for (int j = 0; j < 3; j++) {
+        const int i = (int)q[j] - (q[j] >= (float)(CMYK_SRGB - 1));
+        rgb[j] = kripta_cmyk_srgb[i] + (kripta_cmyk_srgb[i + 1] - kripta_cmyk_srgb[i]) * (q[j] - (float)i);
+    }
+}
+
+/* Tintas de 0 a 1 a RGB de 0 a 1. */
+static inline void kripta_cmyk_rgb(const float cmyk[4], float rgb[3]) {
+    float lugar[4];
+    for (int d = 0; d < 4; d++) lugar[d] = kripta_cmyk_lugar(d, cmyk[d]);
+    kripta_cmyk_nodos_rgb(lugar, rgb);
+}
+
+/* Lo mismo con muestras de 8 bits, en 0x1BBGGRR. */
+static __attribute__((noinline, unused)) uint32_t kripta_cmyk8_convertir(const uint8_t p[4]) {
+    float lugar[4], rgb[3];
+    for (int d = 0; d < 4; d++) lugar[d] = kripta_cmyk_lugar8[d][p[d]];
+    kripta_cmyk_nodos_rgb(lugar, rgb);
+    uint32_t a = 1u << 24;
+    for (int j = 0; j < 3; j++) a |= (uint32_t)(rgb[j] * 255.0f + 0.5f) << 8 * j;
+    return a;
+}
+
+/* Los últimos colores convertidos, que en una imagen se repiten: cada uno en el sitio que le toca. Se empieza con {0}, que
+ * no es ningún resultado. */
+typedef struct kripta_cmyk8 {
+    struct { uint32_t de, a; } visto[CMYK_VISTOS];
+} kripta_cmyk8;
+
+/* Los bytes 0, 1 y 2 son r, g y b. */
+static inline uint32_t kripta_cmyk8_rgb(kripta_cmyk8 *m, const uint8_t p[4]) {
+    uint32_t de;
+    memcpy(&de, p, 4);
+    const uint32_t i = de * 2654435769u >> 27;
+    if (m->visto[i].de != de || !m->visto[i].a) {
+        m->visto[i].de = de;
+        m->visto[i].a = kripta_cmyk8_convertir(p);
+    }
+    return m->visto[i].a;
+}
+
+#endif /* KRIPTA_CMYK_H */

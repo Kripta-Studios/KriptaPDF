@@ -11,6 +11,7 @@
 
 #include <zlib.h>
 
+#include "../src/kripta_cmyk.h"
 #include "prueba.h"
 
 enum { LADO = 100 };
@@ -81,9 +82,14 @@ static void esperada(const pagina *g, const uint8_t *px, double *sal) {
             const uint8_t *q = px + ((size_t)j * (size_t)g->w + (size_t)i) * (size_t)g->comps;
             int x;
             double qx[2], c[3];
+            float tintas[4], rgb[3];
             repartir(a * i / g->w + e, a * (i + 1.0) / g->w + e, &x, qx);
+            if (g->comps == 4) { /* cada muestra a RGB, y la media después */
+                for (int k = 0; k < 4; k++) tintas[k] = (float)q[k] / 255.0f;
+                kripta_cmyk_rgb(tintas, rgb);
+            }
             for (int k = 0; k < 3; k++) {
-                if (g->comps == 4) c[k] = (255 - q[k]) * (255 - q[3]) / 65025.0;
+                if (g->comps == 4) c[k] = rgb[k];
                 else c[k] = q[g->comps == 3 ? k : 0] / 255.0;
                 if (g->invertida) c[k] = 1.0 - c[k];
             }

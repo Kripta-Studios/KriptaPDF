@@ -5442,13 +5442,10 @@ static void sh_comp_to_rgb(sh_cs_kind cs, const double *comp, int n_comp, float 
         float v = bp_clampf((float)comp[0], 0.0f, 1.0f);
         *r = *g = *b = v;
     } else if (cs == SH_CS_CMYK && n_comp >= 4) {
-        float c = bp_clampf((float)comp[0], 0.0f, 1.0f);
-        float m = bp_clampf((float)comp[1], 0.0f, 1.0f);
-        float y = bp_clampf((float)comp[2], 0.0f, 1.0f);
-        float k = bp_clampf((float)comp[3], 0.0f, 1.0f);
-        *r = (1.0f - c) * (1.0f - k);
-        *g = (1.0f - m) * (1.0f - k);
-        *b = (1.0f - y) * (1.0f - k);
+        const float tintas[4] = {(float)comp[0], (float)comp[1], (float)comp[2], (float)comp[3]};
+        float rgb[3];
+        kripta_cmyk_rgb(tintas, rgb);
+        *r = rgb[0]; *g = rgb[1]; *b = rgb[2];
     } else {
         *r = (n_comp >= 1) ? bp_clampf((float)comp[0], 0.0f, 1.0f) : 0.0f;
         *g = (n_comp >= 2) ? bp_clampf((float)comp[1], 0.0f, 1.0f) : *r;
