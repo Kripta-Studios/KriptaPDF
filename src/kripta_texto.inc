@@ -57,7 +57,8 @@ static void bp_kf_pintar(bp_doc *doc, const bp_gstate *gs, const bp_relleno_ctx 
         return;
     }
 #endif
-    bp_ld_texto(gs, ruta, &rellena, &traza, grosor, surf, depth);
+    const bool recorta = bp_kf_rec_tls.activo || (gs->render_mode >= 4 && gs->render_mode <= 7);
+    bp_ld_texto(gs, ruta, &rellena, &traza, grosor, recorta, surf, depth);
     if (rellena) {
         bp_rast_fill_path(ruta, gs->ctm, false, gs->fill_rgb[0], gs->fill_rgb[1], gs->fill_rgb[2], gs->fill_alpha,
                           gs->bm, gs->clip_mask, surf, 1);

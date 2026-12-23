@@ -308,13 +308,15 @@ static bool bp_ld_meter_contorno(bp_bg1_lienzo *ld, const bp_gstate *gs, const b
 
 /* LD1: una cadena de texto (bp_kf_pintar) con el lienzo pendiente, o que lo vuelve a abrir. Su relleno va a la lista
  * como cualquier relleno sólido, con los argumentos con que bp_kf_pintar llamaría a bp_rast_fill_path (no par, un
- * hilo), y su trazo, detrás; lo guardado queda en false. Si algo no se puede guardar, antes se vacía el lienzo. */
+ * hilo), y su trazo, detrás; lo guardado queda en false. Si algo no se puede guardar, antes se vacía el lienzo.
+ * Con recorta (Tr 4..7, o un recorte de texto que ET aún no ha aplicado) no se vuelve a abrir: lo que se pinta con ese
+ * recorte no pasa por la lista y quedaría debajo de la cadena. */
 static void bp_ld_texto(const bp_gstate *gs, const bp_path *ruta, bool *rellena, bool *traza, double grosor,
-                        bp_surface *surf, int depth) {
+                        bool recorta, bp_surface *surf, int depth) {
     bp_bg1_lienzo *ld = bp_bg1_ld;
     if (!ld || depth != ld->prof || surf != ld->surf) return;
     if (!ld->pendiente) {
-        if (ld->hijo || gs->clip_mask || gs->smask_dict || ruta->pt_len < BP_LD_REABRIR_PTS) return;
+        if (recorta || ld->hijo || gs->clip_mask || gs->smask_dict || ruta->pt_len < BP_LD_REABRIR_PTS) return;
         ld->pendiente = true;
     }
     if (*rellena && bp_ld_meter_relleno(ld, gs, ruta, false, 1)) *rellena = false;

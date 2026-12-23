@@ -16,6 +16,10 @@
 #define MEZCLA(estado, tr) estado LINEAS(tr) ROJO BAJO(tr) AZUL LINEAS(tr) ROJO, \
                            estado SUELTA(LINEAS(tr)) ROJO SUELTA(BAJO(tr)) AZUL SUELTA(LINEAS(tr)) ROJO
 
+/* Lo que va recortado por el texto se pinta encima de él. */
+#define FRANJAS "1 0 0 rg 0 0 50 100 re f 0 0.6 0 rg 50 0 20 100 re f 0 g "
+#define TEXTO_Y_RECORTE "BT /F1 1.3 Tf 1 TL 3 90 Td 7 Tr (Sagres) Tj 0 Tr T* " LARGA " ET "
+
 static const par pares[] = {
     {"trazo fino", DOS("0.05 w ", "1"), 1024, 0},
     {"relleno y trazo", DOS("0.12 w 0 0.4 0 RG ", "2"), 1024, 0},
@@ -24,6 +28,10 @@ static const par pares[] = {
     {"translúcido", DOS("/G gs 0.1 w ", "2"), 1024, 0},
     {"entre recortes y rectángulos", MEZCLA("0.1 w ", "1"), 1024, 0},
     {"relleno entre recortes y rectángulos", MEZCLA("", "0"), 1024, 0},
+    {"relleno que recorta", "q " LINEAS("4") FRANJAS "Q " BAJO("0"), SUELTA(LINEAS("4") FRANJAS) SUELTA(BAJO("0")), 1024, 0},
+    {"relleno y trazo que recortan", "0.1 w q " LINEAS("6") FRANJAS "Q " BAJO("1"),
+     "0.1 w " SUELTA(LINEAS("6") FRANJAS) SUELTA(BAJO("1")), 1024, 0},
+    {"relleno tras un recorte de texto", "q " TEXTO_Y_RECORTE FRANJAS "Q ", SUELTA(TEXTO_Y_RECORTE FRANJAS), 1024, 0},
 };
 
 int main(void) {
