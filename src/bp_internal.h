@@ -752,6 +752,10 @@ typedef struct kripta_cal {
 } kripta_cal;
 void kripta_cal_leer(bp_doc *doc, bp_arena *arena, const bp_val *cs, kripta_cal *cal); /* cs ya resuelto */
 void kripta_cal_rgb(const kripta_cal *cal, float rgb[3]); /* entran sus componentes (la primera si es CalGray) y sale RGB */
+/* Lo mismo con las dos curvas en tablas, para las muestras de una imagen: a menos de una décima de nivel de 8 bits. */
+typedef struct kripta_cal_tabla kripta_cal_tabla;
+kripta_cal_tabla *kripta_cal_tabla_nueva(const kripta_cal *cal); /* con free; NULL sin memoria */
+void kripta_cal_tabla_rgb(const kripta_cal_tabla *t, float rgb[3]);
 
 /* bp_mesh_pat.c */
 int bp_render_shading_type2_3(bp_doc *doc, bp_arena *arena, const bp_val *sh_dict,

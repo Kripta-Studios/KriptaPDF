@@ -931,6 +931,8 @@ typedef struct bp_image_info {
     bool sin_tinta;
     bp_ps_func *tinta;
     int n_alt;
+    kripta_cal cal; /* si él o el alternativo de sus tintas son CalGray o CalRGB; en un Indexed ya va en la paleta */
+    const kripta_cal_tabla *cal_tabla; /* NULL: con cal */
     bool is_mask;
     float mask_rgb[3]; /* color con que pinta una ImageMask (el de relleno; negro si no se da) */
     int hival;
@@ -976,7 +978,8 @@ static void bp_lab_to_rgb(float L, float a, float b_ch, float *r, float *g, floa
 }
 
 static void bp_parse_base_cs(bp_doc *doc, bp_arena *arena, bp_val *cs,
-                             bp_cs_type *out_type, int *out_comps) {
+                             bp_cs_type *out_type, int *out_comps, kripta_cal *cal) {
+    cal->hay = false;
     *out_type = BP_CS_RGB;
     *out_comps = 3;
     if (!cs) return;
@@ -992,6 +995,7 @@ static void bp_parse_base_cs(bp_doc *doc, bp_arena *arena, bp_val *cs,
 
     if (cs->type == BP_VAL_ARRAY && cs->u.arr.len > 0) {
         bp_val *head = bp_resolve(doc, arena, cs->u.arr.items[0]);
+        if (bp_name_eq(head, "CalGray", "CalRGB")) kripta_cal_leer(doc, arena, cs, cal);
         if (bp_name_eq(head, "DeviceGray", "G") || bp_name_eq(head, "CalGray", NULL)) {
             *out_type = BP_CS_GRAY; *out_comps = 1;
         } else if (bp_name_eq(head, "DeviceRGB", "RGB") || bp_name_eq(head, "CalRGB", NULL)) {
@@ -1029,7 +1033,7 @@ static bool bp_tintas_imagen(bp_doc *doc, bp_arena *arena, bp_val *cs, bp_val *t
     bp_val *alt = bp_resolve(doc, arena, cs->u.arr.items[2]);
     bp_val *fn = bp_resolve(doc, arena, cs->u.arr.items[3]);
     if (!alt || !fn) return false;
-    bp_parse_base_cs(doc, arena, alt, &info->cs_type, &info->n_alt);
+    bp_parse_base_cs(doc, arena, alt, &info->cs_type, &info->n_alt, &info->cal);
     info->sin_tinta = !varias && bp_name_eq(nombres, "None", NULL);
     info->comps = n;
     info->transformacion = fn;
@@ -1039,8 +1043,9 @@ static bool bp_tintas_imagen(bp_doc *doc, bp_arena *arena, bp_val *cs, bp_val *t
 #define BP_PALETA_TINTAS 16
 
 /* La base de un espacio Indexed que es Separation o DeviceN: su transformación compilada (NULL si no lo es o no vale), con
- * las tintas por entrada de la paleta en *n y el espacio alternativo en *alt y *n_alt. */
-static bp_ps_func *bp_tinta_paleta(bp_doc *doc, bp_arena *arena, const bp_val *cs, bp_cs_type *alt, int *n, int *n_alt) {
+ * las tintas por entrada de la paleta en *n y el espacio alternativo en *alt, *n_alt y *cal. */
+static bp_ps_func *bp_tinta_paleta(bp_doc *doc, bp_arena *arena, const bp_val *cs, bp_cs_type *alt, int *n, int *n_alt,
+                                   kripta_cal *cal) {
     if (!cs || cs->type != BP_VAL_ARRAY || cs->u.arr.len < 4) return NULL;
     const bp_val *tipo = bp_resolve(doc, arena, cs->u.arr.items[0]);
     int tintas = 1;
@@ -1054,14 +1059,14 @@ static bp_ps_func *bp_tinta_paleta(bp_doc *doc, bp_arena *arena, const bp_val *c
     }
     bp_ps_func *fn = bp_func_compile(doc, arena, bp_resolve(doc, arena, cs->u.arr.items[3]));
     if (!fn) return NULL;
-    bp_parse_base_cs(doc, arena, bp_resolve(doc, arena, cs->u.arr.items[2]), alt, n_alt);
+    bp_parse_base_cs(doc, arena, bp_resolve(doc, arena, cs->u.arr.items[2]), alt, n_alt, cal);
     *n = tintas;
     return fn;
 }
 
 /* Una entrada de esa paleta, en RGB de 8 bits. */
 static void bp_color_de_tintas(const bp_ps_func *fn, const uint8_t *entrada, int n, bp_cs_type alt, int n_alt,
-                               uint8_t rgb[3]) {
+                               const kripta_cal *cal, uint8_t rgb[3]) {
     double t[BP_PALETA_TINTAS] = {0}, v[4] = {0};
     float c[3];
     for (int i = 0; i < n; i++) t[i] = entrada[i] / 255.0;
@@ -1072,6 +1077,7 @@ static void bp_color_de_tintas(const bp_ps_func *fn, const uint8_t *entrada, int
         bp_lab_to_rgb((float)v[0], (float)v[1], (float)v[2], &c[0], &c[1], &c[2]);
     } else {
         for (int i = 0; i < 3; i++) c[i] = (float)v[alt == BP_CS_GRAY ? 0 : i];
+        if (cal->hay) kripta_cal_rgb(cal, c);
     }
     for (int i = 0; i < 3; i++) rgb[i] = (uint8_t)(bp_clampf(c[i], 0.0f, 1.0f) * 255.0f + 0.5f);
 }
@@ -1086,9 +1092,10 @@ static void bp_parse_indexed_cs(bp_doc *doc, bp_arena *arena, bp_val *cs, bp_ima
     if (!cs || cs->type != BP_VAL_ARRAY || cs->u.arr.len < 4) return;
     bp_val *base_cs = bp_resolve(doc, arena, cs->u.arr.items[1]);
     int base_comps = 3;
-    bp_parse_base_cs(doc, arena, base_cs, &info->base_cs, &base_comps);
+    kripta_cal cal;
+    bp_parse_base_cs(doc, arena, base_cs, &info->base_cs, &base_comps, &cal);
     int alt_comps = 0;
-    bp_ps_func *tinta = bp_tinta_paleta(doc, arena, base_cs, &info->base_cs, &base_comps, &alt_comps);
+    bp_ps_func *tinta = bp_tinta_paleta(doc, arena, base_cs, &info->base_cs, &base_comps, &alt_comps, &cal);
 
     int hival = (int)bp_val_int(bp_resolve(doc, arena, cs->u.arr.items[2]), 255);
     if (hival < 0) hival = 0;
@@ -1114,7 +1121,8 @@ static void bp_parse_indexed_cs(bp_doc *doc, bp_arena *arena, bp_val *cs, bp_ima
             if (off + (size_t)base_comps > tbl_len) break;
             uint8_t r = 0, g = 0, b = 0;
             if (tinta) {
-                bp_color_de_tintas(tinta, tbl + off, base_comps, info->base_cs, alt_comps, info->palette + idx * 3);
+                bp_color_de_tintas(tinta, tbl + off, base_comps, info->base_cs, alt_comps, &cal,
+                                   info->palette + idx * 3);
                 continue;
             }
             if (info->base_cs == BP_CS_GRAY) {
@@ -1137,6 +1145,13 @@ static void bp_parse_indexed_cs(bp_doc *doc, bp_arena *arena, bp_val *cs, bp_ima
                 r = (uint8_t)(fr * 255.0f + 0.5f);
                 g = (uint8_t)(fg * 255.0f + 0.5f);
                 b = (uint8_t)(fb * 255.0f + 0.5f);
+            }
+            if (cal.hay) {
+                float c[3] = {r / 255.0f, g / 255.0f, b / 255.0f};
+                kripta_cal_rgb(&cal, c);
+                r = (uint8_t)(c[0] * 255.0f + 0.5f);
+                g = (uint8_t)(c[1] * 255.0f + 0.5f);
+                b = (uint8_t)(c[2] * 255.0f + 0.5f);
             }
             info->palette[idx * 3 + 0] = r;
             info->palette[idx * 3 + 1] = g;
@@ -1206,10 +1221,10 @@ static bool bp_parse_image_info(bp_doc *doc, bp_arena *arena, const bp_val *img_
             if (bp_name_eq(head, "Indexed", "I")) {
                 bp_parse_indexed_cs(doc, arena, cs, info);
             } else if (!bp_tintas_imagen(doc, arena, cs, head, info)) {
-                bp_parse_base_cs(doc, arena, cs, &info->cs_type, &info->comps);
+                bp_parse_base_cs(doc, arena, cs, &info->cs_type, &info->comps, &info->cal);
             }
         } else {
-            bp_parse_base_cs(doc, arena, cs, &info->cs_type, &info->comps);
+            bp_parse_base_cs(doc, arena, cs, &info->cs_type, &info->comps, &info->cal);
         }
     }
 
@@ -1291,6 +1306,7 @@ static uint8_t *bp_jpx(bp_doc *doc, bp_arena *arena, const bp_val *dict, const u
         info->cs_type = img.comps == 1 ? BP_CS_GRAY : img.comps == 3 ? BP_CS_RGB : BP_CS_CMYK;
         info->transformacion = NULL; /* la de Separation o DeviceN es para otras componentes */
         info->sin_tinta = false;
+        info->cal.hay = false;
         info->is_default_decode = true;
         const bp_val *dec = bp_dict_get_resolved(doc, arena, dict, "Decode");
         const bool hay = info->sin_cs && dec && dec->type == BP_VAL_ARRAY && dec->u.arr.len >= 2 * img.comps;
@@ -2127,6 +2143,16 @@ static inline void bp_accum_span_rgb(const uint8_t * restrict row_ptr, int sx0, 
     dst_acc[3] += (uint64_t)n;
 }
 
+/* El color de una muestra de la imagen info, de sus componentes calibradas a RGB. */
+static inline void bp_imagen_cal(const bp_image_info *info, float *r, float *g, float *b) {
+    float c[3] = {*r, *g, *b};
+    if (info->cal_tabla) kripta_cal_tabla_rgb(info->cal_tabla, c);
+    else kripta_cal_rgb(&info->cal, c);
+    *r = c[0];
+    *g = c[1];
+    *b = c[2];
+}
+
 /* Compone una fila de celdas {r, g, b, peso}: el color es la suma entre el peso. Con cob > 0, el peso por cob es la
  * parte del píxel que cubre la imagen (menos de 1 en sus bordes) y multiplica al alfa; con 0, el píxel es entero. */
 static inline void bp_composite_accum_row(bp_surface *surf, int sy, int dx0, int dst_w,
@@ -2157,6 +2183,7 @@ static inline void bp_composite_accum_row(bp_surface *surf, int sy, int dx0, int
                 b = bp_clampf((float)(info->dmin[2] + (double)b * (info->dmax[2] - info->dmin[2])), 0.0f, 1.0f);
             }
         }
+        if (info->cal.hay) bp_imagen_cal(info, &r, &g, &b); /* a la media de lo que cae en el píxel */
 
         if (surf->rgba8_direct && !surf->rgba) {
             uint8_t *d = surf->rgba8_direct + (size_t)(base + dx) * 4u;
@@ -3336,6 +3363,7 @@ static inline void bp_pixel_con_tintas(const uint8_t *raw, size_t raw_len, size_
             break;
         }
     }
+    if (info->cal.hay) bp_imagen_cal(info, out_r, out_g, out_b);
 }
 
 static inline void bp_sample_decoded_pixel(const uint8_t *raw, size_t raw_len, size_t row_bytes,
@@ -3528,6 +3556,7 @@ static bool bp_load_image_mask(bp_doc *doc, bp_arena *arena, const bp_val *mask_
     if (!mask_stm || mask_stm->type != BP_VAL_STREAM) return false;
     bp_image_info mi;
     if (!bp_parse_image_info(doc, arena, mask_stm, &mi)) return false;
+    mi.cal.hay = false; /* una máscara no lleva color */
     bool use_stencil = stencil && mi.is_mask;
     size_t dlen = 0;
     uint8_t *dec = bp_decode_stream(doc, arena, mask_stm, &dlen);
@@ -3909,22 +3938,10 @@ int bp_render_image_xobject(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
     return bp_render_image_xobject_fill(doc, arena, img_stm, ctm, alpha, bm, surf, num_threads, NULL, NULL);
 }
 
-/* Como bp_render_image_xobject. Una ImageMask (stencil) pinta con fill_rgb (ISO 32000-1, 8.9.6.2).
- * mascara indica qué máscara de la propia imagen se aplicó, incluida la del JPX. */
-int bp_render_image_xobject_fill(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
-                                 bp_mat ctm, float alpha, bp_blend_mode bm,
-                                 bp_surface *surf, int num_threads, const float *fill_rgb, bp_mascara_imagen *mascara) {
-    if (mascara) *mascara = BP_IM_SIN_MASCARA;
-    if (!doc || !img_stm || !surf || (!surf->rgba && !surf->rgba8_direct) || surf->w <= 0 || surf->h <= 0) return -1;
-    if (alpha <= 0.0f) return 0;
-
-    bp_image_info info;
-    if (!bp_parse_image_info(doc, arena, img_stm, &info)) return -1;
-    if (info.sin_tinta) return 0;
-    if (info.is_mask && fill_rgb) {
-        for (int c = 0; c < 3; c++) info.mask_rgb[c] = bp_clampf(fill_rgb[c], 0.0f, 1.0f);
-    }
-
+/* bp_render_image_xobject_fill con el diccionario ya leído en info. */
+static int bp_pintar_imagen(bp_doc *doc, bp_arena *arena, const bp_val *img_stm, bp_image_info info,
+                            bp_mat ctm, float alpha, bp_blend_mode bm,
+                            bp_surface *surf, int num_threads, bp_mascara_imagen *mascara) {
     /* Máscaras de la imagen (8.9.6): /SMask (luminancia = alfa), /Mask flujo (plantilla: alfa = 1 - muestra) o
      * /Mask matriz (clave de color). La opacidad embebida de un JPX tiene prioridad sobre /Mask y /SMask
      * (ISO 32000-2, tabla 87 y 11.6.4.3). /SMaskInData 0 deja vigentes las máscaras externas. */
@@ -4230,4 +4247,27 @@ int bp_render_image_xobject_fill(bp_doc *doc, bp_arena *arena, const bp_val *img
     else free(pixels);
 
     return 0;
+}
+
+/* Como bp_render_image_xobject. Una ImageMask (stencil) pinta con fill_rgb (ISO 32000-1, 8.9.6.2).
+ * mascara indica qué máscara de la propia imagen se aplicó, incluida la del JPX. */
+int bp_render_image_xobject_fill(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
+                                 bp_mat ctm, float alpha, bp_blend_mode bm,
+                                 bp_surface *surf, int num_threads, const float *fill_rgb, bp_mascara_imagen *mascara) {
+    if (mascara) *mascara = BP_IM_SIN_MASCARA;
+    if (!doc || !img_stm || !surf || (!surf->rgba && !surf->rgba8_direct) || surf->w <= 0 || surf->h <= 0) return -1;
+    if (alpha <= 0.0f) return 0;
+
+    bp_image_info info;
+    if (!bp_parse_image_info(doc, arena, img_stm, &info)) return -1;
+    if (info.sin_tinta) return 0;
+    if (info.is_mask && fill_rgb) {
+        for (int c = 0; c < 3; c++) info.mask_rgb[c] = bp_clampf(fill_rgb[c], 0.0f, 1.0f);
+    }
+    /* Hacer las tablas cuesta como unas tres mil muestras. */
+    kripta_cal_tabla *tabla = info.cal.hay && info.img_w * info.img_h > 4096 ? kripta_cal_tabla_nueva(&info.cal) : NULL;
+    info.cal_tabla = tabla;
+    const int r = bp_pintar_imagen(doc, arena, img_stm, info, ctm, alpha, bm, surf, num_threads, mascara);
+    free(tabla);
+    return r;
 }

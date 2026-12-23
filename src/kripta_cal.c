@@ -73,3 +73,46 @@ void kripta_cal_rgb(const kripta_cal *cal, float rgb[3]) {
     for (int i = 0; i < 3; i++) v[i] = powf(bp_clampf(rgb[i], 0.0f, 1.0f), cal->gamma[i]);
     for (int i = 0; i < 3; i++) rgb[i] = kripta_cal_srgb(cal->m[i][0] * v[0] + cal->m[i][1] * v[1] + cal->m[i][2] * v[2]);
 }
+
+/* Las curvas, a trozos lineales. Una gamma menor que 1 crece sin límite junto al 0: esa se calcula. */
+enum { CAL_TRAMOS = 4096 };
+struct kripta_cal_tabla {
+    kripta_cal cal;
+    bool curva[3];
+    float gamma[3][CAL_TRAMOS + 2], srgb[CAL_TRAMOS + 2];
+};
+
+kripta_cal_tabla *kripta_cal_tabla_nueva(const kripta_cal *cal) {
+    kripta_cal_tabla *t = (kripta_cal_tabla *)malloc(sizeof(*t));
+    if (!t) return NULL;
+    t->cal = *cal;
+    for (int i = 0; i <= CAL_TRAMOS + 1; i++) t->srgb[i] = kripta_cal_srgb((float)i / CAL_TRAMOS);
+    for (int c = 0; c < (cal->gris ? 1 : 3); c++) {
+        t->curva[c] = cal->gamma[c] >= 1.0f;
+        for (int i = 0; t->curva[c] && i <= CAL_TRAMOS + 1; i++) t->gamma[c][i] = powf((float)i / CAL_TRAMOS, cal->gamma[c]);
+    }
+    return t;
+}
+
+static inline float kripta_cal_leer_tabla(const float *t, float v) {
+    v = bp_clampf(v, 0.0f, 1.0f) * CAL_TRAMOS;
+    const int i = (int)v;
+    return t[i] + (t[i + 1] - t[i]) * (v - (float)i);
+}
+
+static inline float kripta_cal_gamma(const kripta_cal_tabla *t, int c, float v) {
+    return t->curva[c] ? kripta_cal_leer_tabla(t->gamma[c], v) : powf(bp_clampf(v, 0.0f, 1.0f), t->cal.gamma[c]);
+}
+
+void kripta_cal_tabla_rgb(const kripta_cal_tabla *t, float rgb[3]) {
+    if (t->cal.gris) {
+        rgb[0] = rgb[1] = rgb[2] = kripta_cal_leer_tabla(t->srgb, kripta_cal_gamma(t, 0, rgb[0]));
+        return;
+    }
+    float v[3];
+    for (int i = 0; i < 3; i++) v[i] = kripta_cal_gamma(t, i, rgb[i]);
+    for (int i = 0; i < 3; i++) {
+        const float *m = t->cal.m[i];
+        rgb[i] = kripta_cal_leer_tabla(t->srgb, m[0] * v[0] + m[1] * v[1] + m[2] * v[2]);
+    }
+}

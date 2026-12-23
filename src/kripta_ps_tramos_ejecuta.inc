@@ -1475,7 +1475,7 @@ static void f1_sh1_rows_buf(const sh_type1_ctx *ctx, f1_sh1_buf *B, int y0, int 
     bp_surface *surf = ctx->surf;
     int w = surf->w;
     bool fast_opaque = (ctx->alpha == 1.0f && ctx->bm == BP_BM_NORMAL);
-    int n_comp = (int)ctx->cs_kind;
+    int n_comp = SH_COMPS(ctx->cs_kind);
     f1_lanes *L = B->L;
     size_t cap = (size_t)w * F1_ROWS;
     f1_pt *pts = B->pts;
@@ -1507,7 +1507,7 @@ static void f1_sh1_rows_buf(const sh_type1_ctx *ctx, f1_sh1_buf *B, int y0, int 
             if (ctx->n_funcs == 1) {
                 for (int c = n_comp; c < 4; c++) lc[c] = 0.0;
             }
-            sh_comp_to_rgb(ctx->cs_kind, lc, n_comp, &sr, &sg, &sb);
+            sh_comp_to_rgb(ctx, lc, n_comp, &sr, &sg, &sb);
             sh_write_pixel(surf, pts[i].idx, sr, sg, sb, pts[i].mask, fast_opaque, ctx->alpha, ctx->bm);
         }
     }

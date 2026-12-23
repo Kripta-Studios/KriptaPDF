@@ -5413,8 +5413,11 @@ static void bp_func_eval4(const bp_ps_func *fn, const double in4[][4], int n_in,
 typedef enum sh_cs_kind {
     SH_CS_GRAY = 1,
     SH_CS_RGB  = 3,
-    SH_CS_CMYK = 4
+    SH_CS_CMYK = 4,
+    SH_CS_CALGRAY = 8 | 1,
+    SH_CS_CALRGB = 8 | 3
 } sh_cs_kind;
+#define SH_COMPS(cs) ((int)(cs) & 7) /* sus componentes */
 
 typedef struct sh_type1_ctx {
     bp_surface *surf;
@@ -5429,6 +5432,7 @@ typedef struct sh_type1_ctx {
     double bbox[4];
     double dom[4];
     sh_cs_kind cs_kind;
+    kripta_cal cal; /* si es CalGray o CalRGB */
     int n_funcs;
     bp_ps_func *funcs[4];
     float alpha;
@@ -5440,8 +5444,18 @@ typedef struct sh_type1_ctx {
 #endif
 } sh_type1_ctx;
 
-static void sh_comp_to_rgb(sh_cs_kind cs, const double *comp, int n_comp, float *r, float *g, float *b) {
-    if (cs == SH_CS_GRAY && n_comp >= 1) {
+static __attribute__((noinline)) void sh_cal_rgb(const sh_type1_ctx *ctx, const double *comp, float *r, float *g, float *b) {
+    const int k = ctx->cs_kind == SH_CS_CALRGB;
+    float rgb[3] = {(float)comp[0], (float)comp[k], (float)comp[2 * k]};
+    kripta_cal_rgb(&ctx->cal, rgb);
+    *r = rgb[0]; *g = rgb[1]; *b = rgb[2];
+}
+
+static void sh_comp_to_rgb(const sh_type1_ctx *ctx, const double *comp, int n_comp, float *r, float *g, float *b) {
+    const sh_cs_kind cs = ctx->cs_kind;
+    if (cs > SH_CS_CMYK) {
+        sh_cal_rgb(ctx, comp, r, g, b);
+    } else if (cs == SH_CS_GRAY && n_comp >= 1) {
         float v = bp_clampf((float)comp[0], 0.0f, 1.0f);
         *r = *g = *b = v;
     } else if (cs == SH_CS_CMYK && n_comp >= 4) {
@@ -5589,7 +5603,7 @@ static void render_sh1_scalar_pixel(const sh_type1_ctx *ctx, int py, int px,
         }
     }
     float sr, sg, sb;
-    sh_comp_to_rgb(ctx->cs_kind, comp, n_comp, &sr, &sg, &sb);
+    sh_comp_to_rgb(ctx, comp, n_comp, &sr, &sg, &sb);
     sh_write_pixel(surf, py * surf->w + px, sr, sg, sb, mask_val, fast_opaque, ctx->alpha, ctx->bm);
 }
 
@@ -5609,7 +5623,7 @@ static void render_sh1_rows(const sh_type1_ctx *ctx, int y0, int y1) {
     int cw = ctx->clip_w;
     int ch = ctx->clip_h;
     bool fast_opaque = (ctx->alpha == 1.0f && ctx->bm == BP_BM_NORMAL);
-    int n_comp = (int)ctx->cs_kind;
+    int n_comp = SH_COMPS(ctx->cs_kind);
     double du = ctx->inv.a;
     double dv = ctx->inv.b;
 
@@ -5675,7 +5689,7 @@ static void render_sh1_rows(const sh_type1_ctx *ctx, int y0, int y1) {
             for (int l = 0; l < 4; l++) {
                 double lc[4] = {comp4[0][l], comp4[1][l], comp4[2][l], comp4[3][l]};
                 float sr, sg, sb;
-                sh_comp_to_rgb(ctx->cs_kind, lc, n_comp, &sr, &sg, &sb);
+                sh_comp_to_rgb(ctx, lc, n_comp, &sr, &sg, &sb);
                 sh_write_pixel(surf, row_off + px + l, sr, sg, sb, m4[l], fast_opaque, ctx->alpha, ctx->bm);
             }
         }
@@ -5715,7 +5729,7 @@ static void of1_sh1_trozo(void *arg, int k) {
 }
 #endif
 
-static sh_cs_kind parse_shading_colorspace(bp_doc *doc, bp_arena *arena, bp_val *cs_val) {
+static sh_cs_kind parse_shading_colorspace(bp_doc *doc, bp_arena *arena, bp_val *cs_val, kripta_cal *cal) {
     cs_val = bp_resolve(doc, arena, cs_val);
     if (!cs_val) return SH_CS_RGB;
     if (cs_val->type == BP_VAL_NAME) {
@@ -5729,7 +5743,12 @@ static sh_cs_kind parse_shading_colorspace(bp_doc *doc, bp_arena *arena, bp_val 
     }
     if (cs_val->type == BP_VAL_ARRAY && cs_val->u.arr.len >= 1) {
         bp_val *cs0 = bp_resolve(doc, arena, cs_val->u.arr.items[0]);
-        if (bp_val_is_name(cs0, "DeviceGray") || bp_val_is_name(cs0, "CalGray")) return SH_CS_GRAY;
+        const bool cal_gris = bp_val_is_name(cs0, "CalGray");
+        if (cal_gris || bp_val_is_name(cs0, "CalRGB")) {
+            kripta_cal_leer(doc, arena, cs_val, cal);
+            if (cal->hay) return cal_gris ? SH_CS_CALGRAY : SH_CS_CALRGB;
+        }
+        if (cal_gris || bp_val_is_name(cs0, "DeviceGray")) return SH_CS_GRAY;
         if (bp_val_is_name(cs0, "DeviceCMYK")) return SH_CS_CMYK;
         if (bp_val_is_name(cs0, "ICCBased") && cs_val->u.arr.len >= 2) {
             bp_val *icc = bp_resolve(doc, arena, cs_val->u.arr.items[1]);
@@ -5761,7 +5780,7 @@ int bp_render_shading_type1(bp_doc *doc, bp_arena *arena, const bp_val *sh_dict,
     ctx.alpha = bp_clampf(alpha, 0.0f, 1.0f);
     ctx.bm = bm;
 
-    ctx.cs_kind = parse_shading_colorspace(doc, arena, bp_dict_get(sh_dict, "ColorSpace"));
+    ctx.cs_kind = parse_shading_colorspace(doc, arena, bp_dict_get(sh_dict, "ColorSpace"), &ctx.cal);
 
     ctx.dom[0] = 0.0; ctx.dom[1] = 1.0;
     ctx.dom[2] = 0.0; ctx.dom[3] = 1.0;

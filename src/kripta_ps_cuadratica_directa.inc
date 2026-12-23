@@ -257,7 +257,7 @@ static void kp3_liberar(kp3_plan *P) {
 static kp3_color kp3_calcular(const kp3_plan *P, uint64_t cuenta) {
     double stk[BP_PS_STACK_MAX], out[32], lc[4] = {0.0, 0.0, 0.0, 0.0};
     uint8_t isb[BP_PS_STACK_MAX] = {0};
-    int sp = P->sp, n_comp = (int)P->sh->cs_kind;
+    int sp = P->sp, n_comp = SH_COMPS(P->sh->cs_kind);
     memcpy(stk, P->val, (size_t)sp * sizeof(double));
     stk[sp - 1 - P->c[0].p.cnt] = P->cnt0 + (double)((int64_t)cuenta * (int64_t)P->c[0].p.d);
     f1_exec_core(P->prog, P->fin, P->prog->code_len, stk, isb, &sp, false);
@@ -270,7 +270,7 @@ static kp3_color kp3_calcular(const kp3_plan *P, uint64_t cuenta) {
         if (j < n_comp) lc[j] = out[j];
     }
     kp3_color k = {0.0f, 0.0f, 0.0f, 1};
-    sh_comp_to_rgb(P->sh->cs_kind, lc, n_comp, &k.r, &k.g, &k.b);
+    sh_comp_to_rgb(P->sh, lc, n_comp, &k.r, &k.g, &k.b);
     return k;
 }
 

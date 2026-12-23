@@ -2871,14 +2871,14 @@ static bool kp_sh1_calcula(const sh_type1_ctx *ctx, kp_sh1_ranura *s, int n) {
 static void kp_sh1_escribe(const sh_type1_ctx *ctx, const kp_sh1_ranura *s, int i0, int i1) {
     bp_surface *surf = ctx->surf;
     bool fast_opaque = (ctx->alpha == 1.0f && ctx->bm == BP_BM_NORMAL);
-    int n_comp = (int)ctx->cs_kind;
+    int n_comp = SH_COMPS(ctx->cs_kind);
     const f1_pt *pts = s->pts;
     const double *ev = s->ev;
     for (int i = i0; i < i1; i++) {
         float sr, sg, sb;
         double lc[4] = {ev[(size_t)i * 4 + 0], ev[(size_t)i * 4 + 1], ev[(size_t)i * 4 + 2], ev[(size_t)i * 4 + 3]};
         if (ctx->n_funcs == 1) for (int c = n_comp; c < 4; c++) lc[c] = 0.0;
-        sh_comp_to_rgb(ctx->cs_kind, lc, n_comp, &sr, &sg, &sb);
+        sh_comp_to_rgb(ctx, lc, n_comp, &sr, &sg, &sb);
         sh_write_pixel(surf, pts[i].idx, sr, sg, sb, pts[i].mask, fast_opaque, ctx->alpha, ctx->bm);
     }
 }
@@ -2931,7 +2931,7 @@ static void kp_sh1_trozo(void *arg, int k) {
         /* sin memoria: el mismo segmento, píxel a píxel por la ruta escalar */
         bool fast_opaque = (ctx->alpha == 1.0f && ctx->bm == BP_BM_NORMAL);
         bool clip_y_ok = (!ctx->clip_mask || py < ctx->clip_h);
-        for (int px = x0; px < x1; px++) render_sh1_scalar_pixel(ctx, py, px, clip_y_ok, fast_opaque, (int)ctx->cs_kind);
+        for (int px = x0; px < x1; px++) render_sh1_scalar_pixel(ctx, py, px, clip_y_ok, fast_opaque, SH_COMPS(ctx->cs_kind));
     }
     __atomic_store_n(&J->ocupada[i], 0, __ATOMIC_RELEASE);
 }
@@ -2956,7 +2956,7 @@ static void kp_sh1_trozo16_junta(const sh_type1_ctx *ctx, kp_sh1_ranura *s, int 
         if (s) kp_sh1_junta(ctx, s, py, x0, x1, pn);
         else {
             bool clip_y_ok = (!ctx->clip_mask || py < ctx->clip_h);
-            for (int px = x0; px < x1; px++) render_sh1_scalar_pixel(ctx, py, px, clip_y_ok, fast_opaque, (int)ctx->cs_kind);
+            for (int px = x0; px < x1; px++) render_sh1_scalar_pixel(ctx, py, px, clip_y_ok, fast_opaque, SH_COMPS(ctx->cs_kind));
         }
         u += g1 - g0;
     }
