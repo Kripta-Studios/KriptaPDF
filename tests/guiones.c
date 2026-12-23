@@ -155,8 +155,9 @@ static void guiones_area(void) {
 }
 
 /* Cajas giradas con lados de más de 2 px y sin remates: muchos centros de píxel caen justo en el borde de un guion o de un
- * lado, y entran o no según el redondeo. Todas en un trazo, que con varios hilos se reparte por franjas de filas, o cada
- * una en el suyo, que no se reparte: el dibujo es el mismo con cualquier número de hilos. */
+ * lado. Todas en un trazo, que con varios hilos se reparte por franjas de filas, o cada una en el suyo: el dibujo es el
+ * mismo con cualquier número de hilos. Entre las dos formas solo cambian las juntas: dos áreas a y b que se tocan en un
+ * píxel dan a + b en un trazo y a + b - ab en dos, como mucho 1/4 menos. */
 static void cajas_giradas(void) {
     enum { LADO_CAJAS = 600, BYTES = LADO_CAJAS * LADO_CAJAS * 4 };
     static const char *const giros[] = {"[4 3] 1 d 1.5 w .9 .3 -.3 .9 40 -10 cm", "[2 3] 0 d 1 w .8 .6 -.6 .8 90 -40 cm",
@@ -182,16 +183,18 @@ static void cajas_giradas(void) {
     uint8_t *a = (uint8_t *)malloc(BYTES), *b = (uint8_t *)malloc(BYTES);
     if (!a || !b) exit(2);
     for (int i = 0; i < 2 * GIROS; i++) {
-        for (size_t k = i & 1 ? 0 : 1; k < sizeof(hilos) / sizeof(hilos[0]); k++) {
-            if (!(i & 1) && k == 1) dibujar(d, i, LADO_CAJAS, LADO_CAJAS, 1, a);
+        const char *modo = i & 1 ? "una a una" : "juntas";
+        dibujar(d, i, LADO_CAJAS, LADO_CAJAS, 1, b);
+        int mas = 0, pintados = 0;
+        for (int j = 0; j < BYTES; j++) {
+            if ((i & 1) && abs((int)a[j] - (int)b[j]) > mas) mas = abs((int)a[j] - (int)b[j]);
+            pintados += b[j] == 0;
+        }
+        COMPROBAR(pintados > 30000 && mas <= 64, "cajas giradas, giro %d, %s: %d pintados, hasta %d niveles", i / 2, modo, pintados, mas);
+        memcpy(a, b, BYTES);
+        for (size_t k = 1; k < sizeof(hilos) / sizeof(hilos[0]); k++) {
             dibujar(d, i, LADO_CAJAS, LADO_CAJAS, hilos[k], b);
-            int distintos = 0, pintados = 0;
-            for (int j = 0; j < BYTES; j += 4) {
-                distintos += memcmp(a + j, b + j, 4) != 0;
-                pintados += a[j] == 0;
-            }
-            COMPROBAR(pintados > 10000 && !distintos, "cajas giradas, giro %d, %s, %d hilos: %d pintados, %d distintos", i / 2,
-                      i & 1 ? "una a una" : "juntas", hilos[k], pintados, distintos);
+            COMPROBAR(memcmp(a, b, BYTES) == 0, "cajas giradas, giro %d, %s: %d hilos no dan lo mismo que 1", i / 2, modo, hilos[k]);
         }
     }
     free(a);
