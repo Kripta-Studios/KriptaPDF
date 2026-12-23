@@ -166,8 +166,9 @@ static bool bp_patron_sitio(bp_patron_guardadas *g, size_t bytes) {
                 if (k == 0 && g->s[i].w <= BP_PATRON_REDUCIDA && g->s[i].h <= BP_PATRON_REDUCIDA) continue;
                 if (peor < 0 || g->s[i].uso < g->s[peor].uso) peor = i;
             }
-            if (peor < 0 && g->n < BP_PATRON_GUARDADAS) return true;
+            if (peor < 0 && g->n < BP_PATRON_GUARDADAS) break;
         }
+        if (peor < 0) break; /* solo hay reducidas, que son pequeñas: la nueva cabe con ellas */
         bp_patron_quitar(g, peor);
     }
     if (g->n < g->cap) return true;
