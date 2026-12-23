@@ -189,9 +189,10 @@ static bool c1_fila_circulos(bp_c1_lote *l, int y, const c1_aro *A, int n) {
         const float *rgb = o->pintada ? o->rgb : antes;
         /* Lo corriente: las cuatro subfilas siguen vivas y el vano de la fila no cambia (c1_fila_recorte_de). */
         c1_v4 nl = c1_v4_sel(xl > a, xl, a), nr = c1_v4_sel(xr < b, xr, b);
-        if (c1_m4_todos(nl < nr) && !c1_m4_todos(nl >= vano0) && !c1_m4_todos(nr <= vano1)) {
-            c1_m4 ml = nl != xl, mr = nr != xr;
-            if (!c1_m4_alguno(ml | mr)) continue;
+        c1_m4 ml = nl != xl, mr = nr != xr;
+        if (!c1_m4_alguno(ml | mr)) continue;
+        if (c1_m4_todos(nl < nr) && !c1_m4_todos(nl >= vano0) && !c1_m4_todos(nr <= vano1) &&
+            (f->nv == 0 || c1_huecos_dentro(l, y, nl, nr))) {
             if (rgb) {
                 c1_v4 dif = c1_dif(rgb, f->m);
                 c1_depositar_trozos(d, m, dif, xl, nl);

@@ -3,8 +3,8 @@
  * agujeros, de varios trayectos o que se cruzan), por franjas como los demás. Solo se incluye desde
  * kripta_recortes_lote_franjas.inc.
  *
- * Para un solo contorno se conserva la cobertura de área de C1 siempre que la intersección siga siendo un solo tramo
- * en cada subfila. Si hay un hueco interior o varias subrutas vuelve a la máscara binaria.
+ * Para un solo contorno se conserva la cobertura de área de C1: cada subfila pierde los huecos del recorte
+ * (kripta_recortes_tramos.inc). Con varias subrutas, o si los huecos no caben, se vuelve a la máscara binaria.
  *
  * En la máscara binaria, como en K0, la fila se cierra (lo parcial se materializa y la máscara queda viva donde el área es >= 0,5) y
  * mueren los píxeles con cobertura < 0,5, con la cuenta de scanline_fill_worker (c1_tramos). La fila cerrada es
@@ -27,7 +27,7 @@ _Static_assert(KRIPTA_C1_FILAS < 32, "c1_franja_varios: un bit por fila de la fr
 
 /* ¿Es la parte viva de la fila su vano entero (los píxeles vivos de la máscara, sin fracciones)? */
 static inline bool c1_fila_binaria(const c1_fila *f) {
-    return c1_m4_todos((c1_v4_de(f->xl) == c1_v4_todo((float)f->lx0)) & (c1_v4_de(f->xr) == c1_v4_todo((float)f->lx1)));
+    return f->nv == 0 && c1_m4_todos((c1_v4_de(f->xl) == c1_v4_todo((float)f->lx0)) & (c1_v4_de(f->xr) == c1_v4_todo((float)f->lx1)));
 }
 
 /* El vano de la fila binaria, sin los píxeles muertos de los extremos. */
@@ -41,6 +41,7 @@ static void c1_vano_binario(c1_fila *f, const uint8_t *m) {
     }
     f->lx0 = a;
     f->lx1 = z;
+    f->nv = 0;
     for (int k = 0; k < 4; k++) {
         f->xl[k] = (float)a;
         f->xr[k] = (float)z;
@@ -61,16 +62,19 @@ static void c1_fila_a_enteros(bp_c1_lote *l, int y, long long seq, c1_sueltos *X
     c1_fila *f = &l->F[y];
     uint8_t *m = l->mask + (size_t)y * (size_t)l->w;
     float *d = l->rgba + (size_t)y * (size_t)l->w * 4u;
-    int fa, fb, n = 0;
-    c1_llenos_vano(f, &fa, &fb);
-    if (f->uni && (fa - f->lx0) + (f->lx1 - fb) <= C1_SUELTOS) {
+    int n = 0;
+    c1_cursor q = c1_llenos_vano(l, y);
+    if (f->uni && (q.fa - f->lx0) + (f->lx1 - q.fb) <= C1_SUELTOS) {
         const float *rgb = c1_pend(l, y);
         const c1_v4 dif = rgb ? c1_dif(rgb, f->m) : c1_v4_todo(0.0f);
         for (int px = f->lx0; px < f->lx1; px++) {
-            if (px == fa) px = fb;
-            if (px >= f->lx1) break;
+            if (px == q.fa) {
+                px = q.fb - 1;
+                c1_llenos_sigue(l, y, &q);
+                continue;
+            }
             if (!m[px]) continue;
-            float a = c1_area(f->xl, f->xr, px);
+            float a = c1_area_viva(l, y, px, &q);
             if (rgb && a > 0.0f) c1_depositar(&d[(size_t)px * 4u], dif, a);
             if (a < 0.5f) {
                 m[px] = 0;
@@ -218,8 +222,9 @@ typedef struct c1_hueco { const c1_lado *a, *b; } c1_hueco;
 static inline bool c1_dentro(bool eo, int vuelta) { return eo ? (vuelta & 1) != 0 : vuelta != 0; }
 
 /* Huecos del recorte en las filas [r0, r1) de la franja, en las que cada arista de L corta todas las subfilas o ninguna, con
- * la vuelta v a su izquierda. -1 si dos aristas pasan a menos de un píxel (y lo que se desvían del centro de la fila). */
-static int c1_huecos(const c1_lado *L, int n, bool eo, int v, int r0, int r1, double mar, c1_hueco *H) {
+ * la vuelta v a su izquierda. -1 si dos aristas pasan a menos de aparte píxeles (y lo que se desvían del centro de la
+ * fila): con 0, basta con que no se crucen en ninguna subfila. */
+static int c1_huecos(const c1_lado *L, int n, bool eo, int v, int r0, int r1, double aparte, double mar, c1_hueco *H) {
     const c1_lado *P[C1_VARIOS_MAX];
     int np = 0;
     for (int i = 0; i < n; i++) {
@@ -238,7 +243,7 @@ static int c1_huecos(const c1_lado *L, int n, bool eo, int v, int r0, int r1, do
         if (i > 0) {
             /* La distancia es lineal en la fila: basta con la primera y la última. */
             const c1_lado *p = P[i - 1];
-            double sep = 1.0 + 2.0 * mar + 0.375 * (fabs(p->dx) + fabs(q->dx)), x = q->x0 - p->x0, dx = q->dx - p->dx;
+            double sep = aparte + 2.0 * mar + 0.375 * (fabs(p->dx) + fabs(q->dx)), x = q->x0 - p->x0, dx = q->dx - p->dx;
             if (!(x + dx * r0 > sep && x + dx * (r1 - 1) > sep)) return -1;
         }
         v += q->dir;
@@ -278,10 +283,11 @@ static inline c1_v4 c1_lado_fila(const bp_edge *e, int y) {
     return c1_v4_de_d2(x + ((double)y + a - y0) * dx, x + ((double)y + b - y0) * dx);
 }
 
-/* En estas filas los únicos huecos tocan los extremos de la caja viva. Cada subfila conserva un intervalo, acotado
- * por el final del hueco izquierdo y el principio del derecho. Un solo hueco de extremo a extremo mata la fila. */
-static bool c1_filas_tramo(bp_c1_lote *l, int lo, int hi, const c1_lado *a, const c1_lado *b) {
-    if (!a && !b) {
+/* Las filas [lo, hi) pierden los nh huecos H, con sitio para ellos. El primero puede llegar al borde izquierdo de la página
+ * y el último al derecho: son los que mueven los extremos de la parte viva. */
+static bool c1_filas_huecos(bp_c1_lote *l, int lo, int hi, const c1_hueco *H, int nh) {
+    const bool izq = !H[0].a, der = !H[nh - 1].b;
+    if (izq && der && nh == 1) {
         for (int y = lo; y < hi; y++) c1_matar_fila(l, y);
         return true;
     }
@@ -289,12 +295,76 @@ static bool c1_filas_tramo(bp_c1_lote *l, int lo, int hi, const c1_lado *a, cons
     for (int y = lo; y < hi; y++) {
         const c1_fila *f = &l->F[y];
         if (f->lx0 >= f->lx1) continue;
-        c1_v4 iz = a ? c1_lado_fila(a->arista, y) : c1_v4_de(f->xl);
-        c1_v4 de = b ? c1_lado_fila(b->arista, y) : c1_v4_de(f->xr);
-        if (c1_m4_todos((iz <= c1_v4_de(f->xl)) & (de >= c1_v4_de(f->xr)))) continue;
-        cambio |= c1_fila_recorte(l, y, iz, de);
+        c1_v4 iz = izq ? c1_lado_fila(H[0].b->arista, y) : c1_v4_de(f->xl);
+        c1_v4 de = der ? c1_lado_fila(H[nh - 1].a->arista, y) : c1_v4_de(f->xr);
+        if (!c1_m4_todos((iz <= c1_v4_de(f->xl)) & (de >= c1_v4_de(f->xr)))) cambio |= c1_fila_recorte(l, y, iz, de);
+        if (nh == izq + der || f->lx0 >= f->lx1) continue;
+        const float *rgb = c1_pend(l, y);
+        const c1_v4 xl = c1_v4_de(f->xl), xr = c1_v4_de(f->xr);
+        for (int i = izq; i < nh - der; i++) {
+            cambio |= c1_fila_quitar(l, y, c1_lado_fila(H[i].a->arista, y), c1_lado_fila(H[i].b->arista, y), rgb);
+        }
+        if (c1_m4_alguno((xl != c1_v4_de(f->xl)) | (xr != c1_v4_de(f->xr)))) c1_fila_ajustar(l, y);
     }
     return cambio;
+}
+
+/* El recorte o sobre la fila y, con las n aristas act que pueden cortarla y en cualquier posición (vértices, cruces): cada
+ * subfila pierde los huecos que salen de sus cortes. -1, sin tocar la fila, si no hay sitio para ellos; si no, si ha
+ * cambiado. */
+static int c1_fila_cortar(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int *act, int n, int y) {
+    const c1_fila *f = &l->F[y];
+    const int *lw = o->left_w ? &o->left_w[(size_t)y * 4u] : NULL;
+    float iz[4], de[4];
+    /* Sin huecos en la fila, los del recorte no se juntan con ninguno: en cuanto una subfila pasa de C1_HUECOS, no caben. */
+    const int cabe = f->nv == 0 ? C1_HUECOS : C1_HUECOS_RECORTE;
+    c1_quita q;
+    bool alguno = false;
+    for (int k = 0; k < 4; k++) {
+        const float xl = f->xl[k], xr = f->xr[k];
+        iz[k] = -C1_VACIO;
+        de[k] = C1_VACIO;
+        q.n[k] = 0;
+        if (!(xl < xr)) continue;
+        int vuelta = lw ? lw[k] : 0;
+        const int n_xs = c1_cortes_orden(o->edges, act, n, t->bp, (double)y + c1_sub[k], l->w, t->xs, &vuelta);
+        bool dentro = c1_dentro(o->eo, vuelta);
+        float a = -C1_VACIO; /* donde empieza el hueco, si se está fuera */
+        for (int i = 0; i <= n_xs; i++) {
+            bool ahora = true;
+            float x = C1_VACIO;
+            if (i < n_xs) {
+                vuelta += t->xs[i].dir;
+                ahora = c1_dentro(o->eo, vuelta);
+                x = (float)t->xs[i].x;
+            }
+            if (ahora == dentro) continue;
+            dentro = ahora;
+            if (!ahora) {
+                a = x;
+                continue;
+            }
+            if (!(a < x) || x <= xl || a >= xr) continue;
+            if (a <= xl) {
+                iz[k] = x;
+            } else if (x >= xr) {
+                de[k] = a;
+            } else {
+                if (q.n[k] == cabe) return -1;
+                q.h[k][q.n[k]][0] = a;
+                q.h[k][q.n[k]++][1] = x;
+            }
+        }
+        alguno |= q.n[k] > 0;
+    }
+    /* Los de dentro van antes: si no caben, la fila sigue como estaba. */
+    int quita = 0;
+    if (alguno) {
+        quita = c1_fila_unir(l, y, &q, c1_pend(l, y));
+        if (quita < 0) return -1;
+    }
+    const bool cambio = c1_fila_recorte(l, y, c1_v4_de(iz), c1_v4_de(de));
+    return cambio || quita;
 }
 
 /* Cierra solo las filas que se van a tratar como binarias. */
@@ -400,16 +470,26 @@ static __attribute__((noinline)) bool c1_franja_varios(bp_c1_lote *l, c1_tmp *t,
         int nh = -1;
         if (!contar && !(mixta >> r & 1u)) {
             while (z < nr && !(corta >> z & 1u)) z++;
-            nh = c1_huecos(L, nl, o->eo, izq ? vuelta[4 * r] : ini, r, z, mar, H);
+            nh = c1_huecos(L, nl, o->eo, izq ? vuelta[4 * r] : ini, r, z, 1.0, mar, H);
         }
         if (nh == 0) { /* ningún hueco en estas filas */
             r = z;
             continue;
         }
-        if (contorno && ((nh == 1 && (!H[0].a || !H[0].b)) || (nh == 2 && !H[0].a && !H[1].b))) {
-            cambio |= c1_filas_tramo(l, ya + r, ya + z, H[0].b, H[nh - 1].a);
-            r = z;
-            continue;
+        if (contorno && !contar && !(mixta >> r & 1u)) {
+            c1_hueco G[C1_VARIOS_MAX + 1];
+            const c1_hueco *q = H;
+            int ng = nh, nv = 0;
+            if (ng < 0) {
+                q = G;
+                ng = c1_huecos(L, nl, o->eo, izq ? vuelta[4 * r] : ini, r, z, 0.0, mar, G);
+            }
+            for (int y = ya + r; y < ya + z; y++) nv = l->F[y].nv > nv ? l->F[y].nv : nv;
+            if (ng >= 0 && nv + ng <= C1_HUECOS) {
+                if (ng > 0) cambio |= c1_filas_huecos(l, ya + r, ya + z, q, ng);
+                r = z;
+                continue;
+            }
         }
         for (; r < z; r++) {
             int y = ya + r;
@@ -424,11 +504,9 @@ static __attribute__((noinline)) bool c1_franja_varios(bp_c1_lote *l, c1_tmp *t,
             }
             nf = k;
             if (contorno) {
-                /* Vértices, cruces y huecos interiores. Basta un intervalo si solo queda uno dentro de lo vivo. */
-                float cl[4], cr[4];
-                const int *lw = o->left_w ? &o->left_w[(size_t)y * 4u] : NULL;
-                if (c1_subfilas(o->edges, act, nf, lw, o->eo, y, l->w, t->xs, cl, cr, l)) {
-                    cambio |= c1_fila_recorte(l, y, c1_v4_de(cl), c1_v4_de(cr));
+                int c = c1_fila_cortar(l, t, o, act, nf, y);
+                if (c >= 0) {
+                    cambio |= c != 0;
                     continue;
                 }
                 cambio |= c1_fila_entera(l, y, o, X, debe);

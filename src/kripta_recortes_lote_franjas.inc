@@ -14,8 +14,9 @@
  * así que con un solo recorte el área es la cov de K0 bit a bit. Un recorte que corta cada horizontal en
  * un solo tramo (c1_un_tramo: los convexos y cualquier figura monótona en y) deja un solo tramo por subfila
  * (la intersección), que sale de las dos aristas que cortan la subfila, una de la cadena de subida y otra de la de
- * bajada (c1_cadenas, c1_franja_recorte). Para otro contorno se comprueba por fila si la intersección conserva un
- * solo tramo. Si no, o con varias subrutas, se cierra la fila y mueren los píxeles que mataría K0 (kripta_recortes_varios.inc).
+ * bajada (c1_cadenas, c1_franja_recorte). Otro contorno puede dejar además huecos en el tramo
+ * (kripta_recortes_tramos.inc). Si no caben, o con varias subrutas, se cierra la fila y mueren los píxeles que mataría K0
+ * (kripta_recortes_varios.inc).
  * Si es muy caro lo ejecuta K0 sobre la máscara (c1_ejecutar_x). Al cerrar el lote la
  * máscara queda viva donde el área es >= 0,5, la regla de K0.
  *
@@ -97,7 +98,8 @@ typedef struct c1_fila {
     float rgb[3];      /* color del pendiente propio */
     float m[3];        /* color de la parte viva (si uni) */
     bool uni;
-    char pad[15];
+    uint8_t nv;        /* huecos de la parte viva (kripta_recortes_tramos.inc); 0: un solo tramo por subfila */
+    char pad[14];
 } c1_fila;
 _Static_assert(sizeof(c1_fila) == 96, "c1_fila: 16 filas por franja en líneas de caché propias");
 
@@ -154,6 +156,8 @@ struct bp_c1_lote {
     c1_fila *F;
     void *F_mem;
     int filas_cap;
+    struct c1_vacio *V; /* C1_HUECOS por fila (kripta_recortes_tramos.inc) */
+    void *V_mem;
     c1_banda *B;       /* una por franja de KRIPTA_C1_FILAS filas */
     void *B_mem;
     int bandas_cap;
@@ -597,12 +601,9 @@ static inline bool c1_hay_vivo(const uint8_t *m, int a, int b) {
 /* La parte de cada subfila de la fila y dentro del recorte, [cl[k], cr[k]) o vacía: los tramos de
  * c1_tramos (misma x, mismo winding, mismas sujeciones a [0, w)), del primero al último. Con un recorte
  * de un solo tramo (c1_un_tramo) hay uno; más solo por redondeo de x en aristas que se cruzan, y entonces se
- * juntan. Con l, se corta antes cada tramo por la parte viva. Si quedan dos tramos separados por algún píxel vivo
- * de la máscara se devuelve false. Un hueco cubierto por píxeles ya muertos no afecta a la intersección. */
-static bool c1_subfilas(const bp_edge *edges, const int *act, int act_len, const int *lw_row, bool eo,
-                        int y, int w, bp_act_x *xs, float *cl, float *cr, const bp_c1_lote *l) {
-    const c1_fila *viva = l ? &l->F[y] : NULL;
-    const uint8_t *m = l ? l->mask + (size_t)y * (size_t)w : NULL;
+ * juntan. */
+static void c1_subfilas(const bp_edge *edges, const int *act, int act_len, const int *lw_row, bool eo,
+                        int y, int w, bp_act_x *xs, float *cl, float *cr) {
     for (int sub = 0; sub < 4; sub++) {
         int winding = lw_row ? lw_row[sub] : 0;
         int n_xs = c1_cortes(edges, act, act_len, (double)y + c1_sub[sub], w, xs, &winding);
@@ -625,13 +626,6 @@ static bool c1_subfilas(const bp_edge *edges, const int *act, int act_len, const
                 sx1 = xs[i].x > (double)w ? (double)w : xs[i].x;
             }
             double sx0 = span_x0 < 0.0 ? 0.0 : span_x0;
-            if (viva) {
-                if (sx0 < viva->xl[sub]) sx0 = viva->xl[sub];
-                if (sx1 > viva->xr[sub]) sx1 = viva->xr[sub];
-                /* Un tramo tapado por la máscara no puede separar a los que sí siguen vivos. */
-                if (sx0 >= sx1 || !c1_hay_vivo(m, (int)sx0, (int)ceil(sx1))) continue;
-                if (a < b && b < sx0 && c1_hay_vivo(m, (int)b, (int)ceil(sx0))) return false;
-            }
             if (sx1 > sx0) {
                 if (sx0 < a) a = sx0;
                 if (sx1 > b) b = sx1;
@@ -640,7 +634,6 @@ static bool c1_subfilas(const bp_edge *edges, const int *act, int act_len, const
         cl[sub] = (float)a;
         cr[sub] = (float)b;
     }
-    return true;
 }
 
 /* ---------------------------------------------------------------- fila: efectos */
@@ -700,14 +693,6 @@ static inline void c1_llenos(const float *xl, const float *xr, int *fa, int *fb)
         *fa = ca;
         *fb = fl;
     }
-}
-
-/* Píxeles llenos de la fila dentro de su vano [lx0, lx1): [*fa, *fb); sin ninguno, *fa = *fb = lx1. */
-static inline void c1_llenos_vano(const c1_fila *f, int *fa, int *fb) {
-    c1_llenos(f->xl, f->xr, fa, fb);
-    if (*fa < f->lx0) *fa = f->lx0;
-    if (*fb > f->lx1) *fb = f->lx1;
-    if (*fa >= *fb) *fa = *fb = f->lx1;
 }
 
 /* Relleno pendiente de la fila y (NULL: ninguno). */
@@ -845,6 +830,8 @@ static inline void c1_depositar_trozos(float *d, const uint8_t *m, c1_v4 dif, c1
     }
 }
 
+#include "kripta_recortes_tramos.inc"
+
 /* La parte viva de la fila y, de color m, pasa a tener el color rgb: los píxeles llenos lo toman y los
  * parciales lo reciben en su área viva. */
 static void c1_escribir_vivo(bp_c1_lote *l, int y, const float *rgb) {
@@ -852,22 +839,23 @@ static void c1_escribir_vivo(bp_c1_lote *l, int y, const float *rgb) {
     const uint8_t *m = l->mask + (size_t)y * (size_t)l->w;
     float *d = l->rgba + (size_t)y * (size_t)l->w * 4u;
     c1_v4 dif = c1_dif(rgb, f->m);
-    int fa, fb;
-    c1_llenos_vano(f, &fa, &fb);
+    c1_cursor q = c1_llenos_vano(l, y);
     for (int px = f->lx0; px < f->lx1; px++) {
-        if (px == fa) {
-            c1_vivos_opacos(d, m, fa, fb, rgb);
-            px = fb - 1;
+        if (px == q.fa) {
+            c1_vivos_opacos(d, m, q.fa, q.fb, rgb);
+            px = q.fb - 1;
+            c1_llenos_sigue(l, y, &q);
             continue;
         }
         if (!m[px]) continue;
-        float a = c1_area(f->xl, f->xr, px);
+        float a = c1_area_viva(l, y, px, &q);
         if (a > 0.0f) c1_depositar(&d[(size_t)px * 4u], dif, a);
     }
 }
 
 static inline void c1_fila_vacia(c1_fila *f) {
     f->lx0 = f->lx1 = 0;
+    f->nv = 0;
     for (int k = 0; k < 4; k++) {
         f->xl[k] = C1_VACIO;
         f->xr[k] = -C1_VACIO;
@@ -894,6 +882,8 @@ static void c1_matar_fila(bp_c1_lote *l, int y) {
     c1_matar_fila_de(l, y, c1_pend(l, y));
 }
 
+static void c1_fila_ajustar(bp_c1_lote *l, int y);
+
 /* Recorte de la fila viva y: la parte viva de cada subfila pasa a ser su intersección con [vl[k], vr[k]).
  * Lo que se pierde recibe el relleno pendiente rgb (NULL: ninguno); los píxeles fuera del nuevo vano quedan a 0 en la
  * máscara. false si la fila no cambia. */
@@ -904,6 +894,12 @@ static inline bool c1_fila_recorte_de(bp_c1_lote *l, int y, c1_v4 vl, c1_v4 vr, 
     c1_m4 viva = a < b;
     c1_v4 nl = c1_v4_sel(viva, a, vac), nr = c1_v4_sel(viva, b, -vac);
     if (!c1_m4_alguno((nl != xl) | (nr != xr))) return false;
+    if (__builtin_expect(f->nv != 0, 0) && !c1_huecos_dentro(l, y, nl, nr)) {
+        c1_fila_quitar(l, y, -vac, vl, rgb);
+        c1_fila_quitar(l, y, vr, vac, rgb);
+        c1_fila_ajustar(l, y);
+        return true;
+    }
     uint8_t *m = l->mask + (size_t)y * (size_t)l->w;
     if (rgb) {
         /* Lo que muere: [xl, nl) a la izquierda y [nr, xr) a la derecha de cada subfila que sigue viva, [xl, xr) de
@@ -915,8 +911,10 @@ static inline bool c1_fila_recorte_de(bp_c1_lote *l, int y, c1_v4 vl, c1_v4 vr, 
     }
     /* Nuevo vano: los píxeles que tocan la parte viva, sin los muertos de los extremos. Solo cambia si toda la
      * parte viva queda a la derecha de lx0 + 1 o a la izquierda de lx1 - 1. */
+    bool vano = false;
     if (c1_m4_todos(nl >= c1_v4_todo((float)(f->lx0 + 1))) ||
         c1_m4_todos(nr <= c1_v4_todo((float)(f->lx1 - 1)))) {
+        vano = true;
         float hl = c1_v4_min(nl), hr = c1_v4_max(nr);
         int na = f->lx1, nb = f->lx1;
         if (hl < hr) {
@@ -944,7 +942,24 @@ static inline bool c1_fila_recorte_de(bp_c1_lote *l, int y, c1_v4 vl, c1_v4 vr, 
     }
     memcpy(f->xl, &nl, sizeof nl);
     memcpy(f->xr, &nr, sizeof nr);
+    if (__builtin_expect(f->nv != 0, 0) && vano) c1_huecos_ajustar(l, y); /* puede haber movido un extremo */
     return true;
+}
+
+/* La fila y tras quitarle huecos: los que han llegado a un extremo dejan de serlo, y el vano se ciñe a lo que queda. */
+static void c1_fila_ajustar(bp_c1_lote *l, int y) {
+    c1_fila *f = &l->F[y];
+    uint8_t *m = l->mask + (size_t)y * (size_t)l->w;
+    float a = c1_v4_min(c1_v4_de(f->xl)), b = c1_v4_max(c1_v4_de(f->xr));
+    int na = a < b ? (int)a : f->lx1, nb = a < b ? (int)ceilf(b) : f->lx1;
+    memset(m + f->lx0, 0, (size_t)(na - f->lx0));
+    memset(m + nb, 0, (size_t)(f->lx1 - nb));
+    if (na >= nb) {
+        c1_fila_vacia(f);
+        return;
+    }
+    f->lx0 = na;
+    f->lx1 = nb;
 }
 
 static bool c1_fila_recorte(bp_c1_lote *l, int y, c1_v4 vl, c1_v4 vr) {
@@ -969,16 +984,16 @@ static void c1_unificar(bp_c1_lote *l, int y, const float *rgb, long long seq) {
     c1_fila *f = &l->F[y];
     const uint8_t *m = l->mask + (size_t)y * (size_t)l->w;
     float *d = l->rgba + (size_t)y * (size_t)l->w * 4u;
-    int fa, fb;
-    c1_llenos_vano(f, &fa, &fb);
+    c1_cursor q = c1_llenos_vano(l, y);
     for (int px = f->lx0; px < f->lx1; px++) {
-        if (px == fa) {
-            c1_vivos_opacos(d, m, fa, fb, rgb);
-            px = fb - 1;
+        if (px == q.fa) {
+            c1_vivos_opacos(d, m, q.fa, q.fb, rgb);
+            px = q.fb - 1;
+            c1_llenos_sigue(l, y, &q);
             continue;
         }
         if (!m[px]) continue;
-        composite_straight_px(&d[(size_t)px * 4u], rgb[0], rgb[1], rgb[2], c1_area(f->xl, f->xr, px),
+        composite_straight_px(&d[(size_t)px * 4u], rgb[0], rgb[1], rgb[2], c1_area_viva(l, y, px, &q),
                               BP_BM_NORMAL);
     }
     f->m[0] = rgb[0];
@@ -1007,14 +1022,13 @@ static void c1_cerrar_fila(bp_c1_lote *l, int y, long long seq) {
     c1_materializar_fila(l, y, seq);
     c1_fila *f = &l->F[y];
     uint8_t *m = l->mask + (size_t)y * (size_t)l->w;
-    int fa, fb;
-    c1_llenos(f->xl, f->xr, &fa, &fb);
+    c1_cursor q = c1_llenos_fila(l, y);
     for (int px = f->lx0; px < f->lx1; px++) {
-        if (px >= fa && px < fb) {
-            px = fb - 1;
+        if (c1_lleno(l, y, px, &q)) {
+            px = q.fb - 1;
             continue;
         }
-        if (m[px] && c1_area(f->xl, f->xr, px) < 0.5f) m[px] = 0;
+        if (m[px] && c1_area_viva(l, y, px, &q) < 0.5f) m[px] = 0;
     }
 }
 
@@ -1057,9 +1071,7 @@ static void c1_fila_ruta(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int y, const 
         return;
     }
     c1_materializar_fila(l, y, o->seq);
-    const c1_fila *f = &l->F[y];
-    int fa, fb;
-    c1_llenos(f->xl, f->xr, &fa, &fb);
+    c1_cursor q = c1_llenos_fila(l, y);
     bool toca = false;
     float *row_cov = t->rc;
     for (int i = 0; i < n; i++) {
@@ -1078,7 +1090,7 @@ static void c1_fila_ruta(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int y, const 
             if (cov > 1.0f) cov = 1.0f;
             size_t idx = row_off + (size_t)px;
             if (!l->mask[idx]) continue;
-            float am = (px >= fa && px < fb) ? 1.0f : c1_area(f->xl, f->xr, px);
+            float am = c1_lleno(l, y, px, &q) ? 1.0f : c1_area_viva(l, y, px, &q);
             if (am <= 0.0f) continue;
             composite_straight_px(&l->rgba[idx * 4], o->r, o->g, o->b, o->a * cov * am, o->bm);
             toca = true;
@@ -1178,9 +1190,7 @@ static void c1_fila_rects(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int y) {
     }
     if (!alguno) return;
     c1_materializar_fila(l, y, o->seq);
-    const c1_fila *f = &l->F[y];
-    int fa, fb;
-    c1_llenos(f->xl, f->xr, &fa, &fb);
+    c1_cursor q = c1_llenos_fila(l, y);
     bool toca = false;
     /* bp_rect_batch_composite de K0 sobre la fila, con la máscara por el área viva del píxel. */
     const float inv65535 = 1.0f / 65535.0f;
@@ -1193,7 +1203,7 @@ static void c1_fila_rects(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int y) {
         float c = (float)cv * inv65535;
         uint8_t cm = l->mask[i];
         if (cm == 0) continue;
-        c *= (px >= fa && px < fb) ? (float)cm * (1.0f / 255.0f) : c1_area(f->xl, f->xr, px);
+        c *= c1_lleno(l, y, px, &q) ? (float)cm * (1.0f / 255.0f) : c1_area_viva(l, y, px, &q);
         float sa = c * alpha;
         if (sa <= 0.0f) continue;
         toca = true;
@@ -1463,7 +1473,7 @@ static bool c1_franja_recorte(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int lo, 
             c1_matar_fila(l, y);
             cambio = true;
         } else {
-            c1_subfilas(o->edges, t->act, act_len, lw_row, o->eo, y, l->w, t->xs, cl, cr, NULL);
+            c1_subfilas(o->edges, t->act, act_len, lw_row, o->eo, y, l->w, t->xs, cl, cr);
             cambio |= c1_fila_recorte(l, y, c1_v4_de(cl), c1_v4_de(cr));
         }
     }
@@ -2051,6 +2061,7 @@ void bp_c1_lote_destruir(bp_c1_lote *l) {
     free(l->y.br);
     free(l->y.arena);
     free(l->F_mem);
+    free(l->V_mem);
     free(l->B_mem);
     free(l);
 }
@@ -2063,13 +2074,19 @@ bool bp_c1_abrir(bp_c1_lote *l, const void *dueno, uint8_t *mask, const int caja
     }
     if (surf->h > l->filas_cap) {
         free(l->F_mem);
+        free(l->V_mem);
         l->F_mem = malloc((size_t)surf->h * sizeof(c1_fila) + 64u);
-        if (!l->F_mem) {
+        l->V_mem = malloc((size_t)surf->h * C1_HUECOS * sizeof(struct c1_vacio) + 64u); /* sin huecos no se toca */
+        if (!l->F_mem || !l->V_mem) {
+            free(l->F_mem);
+            free(l->V_mem);
+            l->F_mem = l->V_mem = NULL;
             l->F = NULL;
             l->filas_cap = 0;
             return false;
         }
         l->F = (c1_fila *)(((uintptr_t)l->F_mem + 63u) & ~(uintptr_t)63u);
+        l->V = (struct c1_vacio *)(((uintptr_t)l->V_mem + 63u) & ~(uintptr_t)63u);
         l->filas_cap = surf->h;
     }
     int nb = (surf->h + KRIPTA_C1_FILAS - 1) / KRIPTA_C1_FILAS;

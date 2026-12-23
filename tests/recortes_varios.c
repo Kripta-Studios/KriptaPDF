@@ -119,6 +119,149 @@ static void probar(const caso *c) {
     COMPROBAR(malos == 0, "%s: %d canales distintos de los del camino general", c->que, malos);
 }
 
+/* Recortes de un contorno con varios tramos vivos por subfila (ISO 32000-1, 8.5.4). La respuesta se calcula aparte: en cada
+ * subfila, la lista de tramos vivos se corta con los del recorte siguiente, y lo que muere se queda con el color del último
+ * relleno. El primer recorte de la página la contiene entera. */
+typedef struct { double a, b; } tramo;
+enum { SUBFILAS = 4, VERTICES = 80, TRAMOS = 400 };
+
+/* Tramos del polígono p en la altura y, en orden y sin tocarse. */
+static int tramos_de(const double (*p)[2], int n, int par, double y, tramo *t) {
+    double x[VERTICES];
+    int dir[VERTICES], nx = 0, nt = 0, vuelta = 0;
+    for (int i = 0; i < n; i++) {
+        const double *a = p[i], *b = p[(i + 1) % n];
+        if ((a[1] <= y) == (b[1] <= y)) continue;
+        double c = a[0] + (y - a[1]) / (b[1] - a[1]) * (b[0] - a[0]);
+        int j = nx++;
+        for (; j > 0 && x[j - 1] > c; j--) {
+            x[j] = x[j - 1];
+            dir[j] = dir[j - 1];
+        }
+        x[j] = c;
+        dir[j] = a[1] <= y ? 1 : -1;
+    }
+    for (int i = 0; i < nx; i++) {
+        int antes = par ? vuelta & 1 : vuelta != 0;
+        vuelta += dir[i];
+        int ahora = par ? vuelta & 1 : vuelta != 0;
+        if (!antes && ahora) t[nt].a = x[i];
+        if (antes && !ahora) t[nt++].b = x[i];
+    }
+    return nt;
+}
+
+static void sumar(double *fila, tramo t, const double *color) {
+    for (int px = (int)floor(t.a); px < t.b; px++) {
+        double w = (fmin(t.b, px + 1) - fmax(t.a, px)) / SUBFILAS;
+        for (int c = 0; c < 3; c++) fila[3 * px + c] += w * color[c];
+    }
+}
+
+/* figura: 0, estrella; 1, estrella y triángulo; 2, polígono que se cruza; 3, vértices al azar cerca del borde; 4, peine;
+ * 5, estrella y círculo de ocho arcos (con cuatro, la curva se aparta de él 0,03 px y el motor la aplana a 0,06, que donde
+ * el borde es casi horizontal mueven el corte de una subfila más de un píxel); 6, estrella y polígono convexo. */
+static void probar_tramos(int figura, int puntas, int par, int pasos) {
+    static double p[64][VERTICES][2], color[64][3], suma[LADO][3 * LADO];
+    static tramo v[2][TRAMOS];
+    int n[64];
+    texto t = {0};
+    semilla = 11u + (uint32_t)figura;
+    poner(&t, "-10 -10 120 120 re W n\n");
+    for (int i = 0; i < pasos; i++) {
+        double f = (double)i / pasos, r = 44.0 - 8.0 * f, giro = 0.4 * f, cx = 50.0 + 3.0 * cos(9.0 * f), cy = 50.0 + 3.0 * sin(9.0 * f);
+        int circulo = figura >= 5 && i % 2, tri = figura == 1 && i % 4 == 3;
+        n[i] = circulo ? 72 : tri ? 3 : figura == 2 || figura == 3 ? puntas : figura == 4 ? 4 * puntas : 2 * puntas;
+        for (int k = 0; k < n[i]; k++) {
+            double a = giro + 2.0 * M_PI * k * (figura == 2 ? 3 : 1) / n[i], q = r;
+            if (circulo) q = 47.0 - 6.0 * f;
+            else if (tri) q = 96.0 - 6.0 * f;
+            else if (figura != 2 && k % 2 == 0) q = 1.25 * r;
+            else if (figura == 3) q = azar(15.0, 44.0);
+            double x = (circulo || tri ? 50.0 : cx) + q * cos(a), y = (circulo || tri ? 50.0 : cy) + q * sin(a);
+            if (figura == 4) { /* dientes de arriba abajo, unidos por abajo; los huecos crecen por los dos lados */
+                double paso = 90.0 / puntas, ancho = paso * (0.7 - 0.4 * f);
+                x = 5.0 + paso * (k / 4) + (k % 4 == 1 || k % 4 == 2 ? ancho : 0.0) + 0.1 * paso * f;
+                y = (k % 4 == 0 && k) || k % 4 == 3 ? 12.0 : 90.0;
+                if (k == 0 || k == n[i] - 1) y = 5.0;
+                if (k == n[i] - 1) x = 5.0 + paso * (puntas - 1) + ancho + 0.1 * paso * f;
+                if (k % 4 == 0 && k) x = 5.0 + paso * (k / 4) + 0.1 * paso * f;
+            }
+            p[i][k][0] = round(1000.0 * x) / 1000.0;
+            p[i][k][1] = round(1000.0 * y) / 1000.0;
+        }
+        if (circulo && figura == 5) {
+            const double q = 47.0 - 6.0 * f, h = 4.0 / 3.0 * tan(M_PI / 16.0) * q;
+            poner(&t, "%.9f 50 m ", 50.0 + q);
+            for (int k = 0; k < 8; k++) {
+                const double a = M_PI / 4.0 * k, b = a + M_PI / 4.0;
+                poner(&t, "%.9f %.9f %.9f %.9f %.9f %.9f c ", 50.0 + q * cos(a) - h * sin(a), 50.0 + q * sin(a) + h * cos(a),
+                      50.0 + q * cos(b) + h * sin(b), 50.0 + q * sin(b) - h * cos(b), 50.0 + q * cos(b), 50.0 + q * sin(b));
+            }
+            n[i] = -1;
+        } else {
+            for (int k = 0; k < n[i]; k++) poner(&t, "%.3f %.3f %s ", p[i][k][0], p[i][k][1], k ? "l" : "m");
+            poner(&t, "h ");
+        }
+        for (int c = 0; c < 3; c++) color[i][c] = round(1000.0 * azar(0.0, 1.0)) / 1000.0;
+        poner(&t, "%s n %.3f %.3f %.3f rg 0 0 100 100 re f\n", par ? "W*" : "W", color[i][0], color[i][1], color[i][2]);
+    }
+    const double e = LADO / 100.0, blanco[3] = {1.0, 1.0, 1.0};
+    memset(suma, 0, sizeof suma);
+    int varios = 0;
+    for (int s = 0; s < SUBFILAS * LADO; s++) {
+        double y = 100.0 - (s + 0.5) / SUBFILAS / e, *fila = suma[s / SUBFILAS];
+        int nv = 1;
+        v[0][0] = (tramo){0.0, LADO};
+        for (int i = 0; i < pasos && nv; i++) {
+            const double *antes = i ? color[i - 1] : blanco;
+            tramo c[VERTICES];
+            double q = 47.0 - 6.0 * i / pasos, h2 = q * q - (y - 50.0) * (y - 50.0);
+            int nc = n[i] >= 0 ? tramos_de((const double (*)[2])p[i], n[i], par, y, c) : h2 > 0.0;
+            if (n[i] < 0 && nc) c[0] = (tramo){50.0 - sqrt(h2), 50.0 + sqrt(h2)};
+            int nn = 0;
+            for (int j = 0; j < nv; j++) {
+                double hasta = v[0][j].a;
+                for (int k = 0; k < nc; k++) {
+                    tramo x = {fmax(e * c[k].a, v[0][j].a), fmin(e * c[k].b, v[0][j].b)};
+                    if (x.a >= x.b) continue;
+                    if (x.a > hasta) sumar(fila, (tramo){hasta, x.a}, antes);
+                    v[1][nn++] = x;
+                    hasta = x.b;
+                }
+                if (hasta < v[0][j].b) sumar(fila, (tramo){hasta, v[0][j].b}, antes);
+            }
+            memcpy(v[0], v[1], (size_t)nn * sizeof(tramo));
+            nv = nn;
+            varios += nv > 1;
+        }
+        for (int j = 0; j < nv; j++) sumar(fila, v[0][j], color[pasos - 1]);
+    }
+    pdf d = {0};
+    pdf_arbol(&d, 1, 3, 1);
+    pdf_objeto(&d, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R >>");
+    pdf_contenido(&d, t.b);
+    pdf_acabar(&d);
+    bp_doc *doc = pdf_abrir(&d);
+    dibujar(doc, 0, LADO, LADO, 8, px[0]);
+    dibujar(doc, 0, LADO, LADO, 1, px[1]);
+    bp_close(doc);
+    pdf_liberar(&d);
+    free(t.b);
+    int malos = 0, peor = 0;
+    for (int i = 0; i < LADO * LADO; i++) {
+        for (int c = 0; c < 3; c++) {
+            int dif = abs((int)px[0][4 * i + c] - (int)floor(255.0 * suma[i / LADO][3 * (i % LADO) + c] + 0.5));
+            if (dif > peor) peor = dif;
+            malos += dif > 1;
+        }
+    }
+    COMPROBAR(memcmp(px[0], px[1], sizeof px[0]) == 0, "tramos %d, %d puntas: distinto con 1 y con 8 hilos", figura, puntas);
+    COMPROBAR(varios > 0, "tramos %d, %d puntas: no hay subfilas con varios tramos", figura, puntas);
+    COMPROBAR(malos == 0, "tramos %d, %d puntas, %s: %d canales fuera de su cobertura (hasta %d niveles)", figura, puntas,
+              par ? "W*" : "W", malos, peor);
+}
+
 static void dibujar_64(const char *contenido, uint8_t *a) {
     pdf p = {0};
     pdf_arbol(&p, 1, 3, 1);
@@ -278,12 +421,69 @@ static void probar_momento(void) {
     }
 }
 
+/* Más huecos por subfila de los que se guardan (32): dos peines de 40 dientes que quitan cada uno la mitad de los huecos,
+ * y después otros con todos y los dientes cada vez más estrechos. Los bordes caen dentro de los píxeles. Cada hueco se
+ * queda con el color que había al quitarlo, y los dientes, con el último. */
+static void probar_agotar(void) {
+    enum { N = 400, DIENTES = 40, PEINES = 6 };
+    static uint8_t a[2][N * N * 4];
+    for (int par = 0; par < 2; par++) {
+        texto t = {0};
+        poner(&t, ".25 0 0 .25 0 0 cm 0 0 400 400 re W n 1 1 0 rg 0 0 400 400 re f\n");
+        for (int i = 0; i < PEINES; i++) {
+            const double e = i > 2 ? 0.2 * (i - 2) : 0.0;
+            poner(&t, "20.3 20 m ");
+            for (int k = 0; k < DIENTES; k++) {
+                const double x = 20.3 + 9.0 * k;
+                const int abre = k > 0 && (i >= 2 || (k - 1) % 2 == i), cierra = k < DIENTES - 1 && (i >= 2 || k % 2 == i);
+                if (abre) poner(&t, "%.1f 40 l %.1f 380 l ", x, x);
+                if (k == 0) poner(&t, "20.3 380 l ");
+                if (cierra) poner(&t, "%.1f 380 l %.1f 40 l ", x + 5.0 - e, x + 5.0 - e);
+            }
+            poner(&t, "%.1f 380 l %.1f 20 l h %s n %d %d %d rg 0 0 400 400 re f\n", 20.3 + 9.0 * (DIENTES - 1) + 5.0,
+                  20.3 + 9.0 * (DIENTES - 1) + 5.0, par ? "W*" : "W", i == 0, i == 1, i > 1);
+        }
+        pdf p = {0};
+        pdf_arbol(&p, 1, 3, 1);
+        pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R >>");
+        pdf_contenido(&p, t.b);
+        pdf_acabar(&p);
+        bp_doc *d = pdf_abrir(&p);
+        dibujar(d, 0, N, N, 8, a[0]);
+        dibujar(d, 0, N, N, 1, a[1]);
+        bp_close(d);
+        pdf_liberar(&p);
+        free(t.b);
+        COMPROBAR(memcmp(a[0], a[1], sizeof a[0]) == 0, "agotar %d: distinto con 1 y con 8 hilos", par);
+        for (int y = 50; y < 375; y += 40) {
+            for (int k = 0; k < DIENTES; k++) {
+                comprobar_punto(a[0], N, par, 22 + 9 * k, y, (const uint8_t[3]){0, 0, 255}, 0);
+                if (k == DIENTES - 1) continue;
+                comprobar_punto(a[0], N, par, 27 + 9 * k, y, k % 2 ? (const uint8_t[3]){255, 0, 0} : (const uint8_t[3]){255, 255, 0}, 0);
+            }
+        }
+    }
+}
+
 int main(void) {
+    probar_agotar();
     probar_momento();
     probar_cajas();
     probar_ramal();
     probar_entrante();
     probar_vueltas();
+    for (int par = 0; par < 2; par++) {
+        probar_tramos(0, 8, par, 60);
+        probar_tramos(0, 5, par, 40);
+        probar_tramos(0, 30, par, 50);
+        probar_tramos(1, 8, par, 60);
+        probar_tramos(2, 7, par, 40);
+        probar_tramos(3, 24, par, 12);
+        probar_tramos(4, 5, par, 30);
+        probar_tramos(4, 19, par, 30);
+        probar_tramos(5, 8, par, 60);
+        probar_tramos(6, 8, par, 60);
+    }
     static const caso casos[] = {
         {"estrella de 8 puntas, W", ESTRELLA, 8, {"W", "W"}, 0, 0},
         {"estrella de 3 puntas, W*", ESTRELLA, 3, {"W*", "W*"}, 0, 0},
