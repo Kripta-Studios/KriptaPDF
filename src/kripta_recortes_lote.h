@@ -8,7 +8,8 @@
  * convexos, por ejemplo) deja en cada subfila un tramo vivo con extremos fraccionarios: un píxel a medio
  * cubrir recibe cada relleno en proporción a su área viva, y el último relleno opaco que cubre toda la
  * parte viva de una fila queda pendiente hasta que un recorte quita área (que recibe ese color) o se
- * cierra el lote. q no lo cierra (el estado nuevo comparte la máscara: sus rellenos siguen en el lote) y Q
+ * cierra el lote. El de varios tramos deja antes la fila en píxeles enteros (kripta_recortes_varios.inc).
+ * q no cierra el lote (el estado nuevo comparte la máscara: sus rellenos siguen en él) y Q
  * solo si quita el estado dueño de la máscara. Cualquier otro operador cierra el lote antes de
  * ejecutarse; al cerrarlo la máscara queda binaria (viva con área >= 0,5, como la de K0). Definición en
  * kripta_recortes_lote_franjas.inc (bp_rast.c); enganches en bp_render.c. */

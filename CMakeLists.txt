@@ -113,7 +113,7 @@ if(PROJECT_IS_TOP_LEVEL)
             humo cadenas comentarios extgstate herencia tipo4_formas contornos trayectos relleno_caro fondo jpeg_cmyk
             texto_patron texto_trazado patrones numeros ingletes guiones estandar grupos formularios reduccion
             medidas_pagina recortes contenido_grande recortes_curvos funciones objstm ciclos reparar guiones_largos
-            herencia_formulario color_inicial tintas_imagen)
+            herencia_formulario color_inicial tintas_imagen recortes_varios)
         kripta_prueba(${nombre})
     endforeach()
     foreach(nombre IN ITEMS tipo4_diferencial tipo4_cadenas16 patron_area composicion cifrado puntos aplanado)

@@ -1,0 +1,314 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* C1 (Kripta Studios, 2026-12-23): recortes que cortan alguna horizontal en más de un tramo (polígonos no convexos, con
+ * agujeros, de varios trayectos o que se cruzan), por franjas como los demás. Solo se incluye desde
+ * kripta_recortes_lote_franjas.inc.
+ *
+ * El dibujo es el de K0: la fila se cierra (lo parcial se materializa y la máscara queda viva donde el área es >= 0,5) y
+ * mueren los píxeles con cobertura < 0,5, con la cuenta de scanline_fill_worker (c1_tramos). La fila cerrada es
+ * binaria: su parte viva son los píxeles vivos de la máscara, enteros. Ahí el relleno pendiente sigue pendiente, y solo
+ * lo recibe el píxel que muere.
+ *
+ * Lo normal en recortes anidados es que en casi todas las filas no muera nada. c1_franja_varios lo sabe sin contar la
+ * cobertura: entre vértices, una arista corta las cuatro subfilas de la fila en x repartidas por igual alrededor de su
+ * corte c con el centro de la fila, así que lo que tapa del píxel p es 1/2 o más si y solo si p + 1/2 queda de su lado
+ * de c. Con las aristas a más de un píxel unas de otras, los que pueden morir son los que tienen el centro en un hueco
+ * entre dos aristas (con el margen C1_VARIOS_M), y si ninguno está vivo la fila no cambia. Donde no se sabe (un vértice en
+ * la fila, aristas que se cruzan o se juntan), se cuenta. */
+
+/* Aristas a la vista de la franja con las que se prueban los huecos; con más, se cuenta en todas las filas. */
+#define C1_VARIOS_MAX 32
+_Static_assert(KRIPTA_C1_FILAS < 32, "c1_franja_varios: un bit por fila de la franja, y uno más");
+/* Margen de los huecos en px, muy por encima del redondeo de las x (float), que crece con el ancho. */
+#define C1_VARIOS_M(w) (0.01 + 1e-6 * (double)(w))
+
+/* ¿Hay algún píxel vivo en [a, b)? */
+static inline bool c1_hay_vivo(const uint8_t *m, int a, int b) {
+    for (; b - a >= 32; a += 32) {
+        uint64_t v[4];
+        memcpy(v, m + a, sizeof v);
+        if (v[0] | v[1] | v[2] | v[3]) return true;
+    }
+    for (; b - a >= 8; a += 8) {
+        uint64_t v;
+        memcpy(&v, m + a, sizeof v);
+        if (v) return true;
+    }
+    for (; a < b; a++) {
+        if (m[a]) return true;
+    }
+    return false;
+}
+
+/* ¿Es la parte viva de la fila su vano entero (los píxeles vivos de la máscara, sin fracciones)? */
+static inline bool c1_fila_binaria(const c1_fila *f) {
+    return c1_m4_todos((c1_v4_de(f->xl) == c1_v4_todo((float)f->lx0)) & (c1_v4_de(f->xr) == c1_v4_todo((float)f->lx1)));
+}
+
+/* El vano de la fila binaria, sin los píxeles muertos de los extremos. */
+static void c1_vano_binario(c1_fila *f, const uint8_t *m) {
+    int a = f->lx0, z = f->lx1;
+    while (a < z && !m[a]) a++;
+    while (z > a && !m[z - 1]) z--;
+    if (a >= z) {
+        c1_fila_vacia(f);
+        return;
+    }
+    f->lx0 = a;
+    f->lx1 = z;
+    for (int k = 0; k < 4; k++) {
+        f->xl[k] = (float)a;
+        f->xr[k] = (float)z;
+    }
+}
+
+/* Los píxeles vivos de [a, b) mueren, con el pendiente rgb (NULL: ninguno). false si no había ninguno. */
+static bool c1_matar_tramo(float *d, uint8_t *m, int a, int b, const float *rgb) {
+    if (!c1_hay_vivo(m, a, b)) return false;
+    if (rgb) c1_vivos_opacos(d, m, a, b, rgb);
+    memset(m + a, 0, (size_t)(b - a));
+    return true;
+}
+
+/* Cortes de la subfila ys con las *n aristas activas act, como c1_cortes, y act queda en el orden de los cortes (y detrás
+ * las que no cortan): la subfila siguiente los encuentra casi ordenados. otras: sitio para *n enteros. */
+static int c1_cortes_orden(const bp_edge *edges, int *act, int n, int *otras, double ys, int w, bp_act_x *xs, int *winding) {
+    int n_xs = 0, no = 0;
+    for (int i = 0; i < n; i++) {
+        const bp_edge *e = &edges[act[i]];
+        if (e->ymin <= ys && ys < bp_edge_ymax(e)) {
+            double ex = e->x0 + (ys - e->ymin) * e->dx_dy;
+            int d = bp_edge_dir(e);
+            if (ex <= 0.0) {
+                *winding += d;
+            } else if (ex < (double)w) {
+                xs[n_xs].x = ex;
+                xs[n_xs].dir = d;
+                xs[n_xs].e = act[i];
+                n_xs++;
+                continue;
+            }
+        }
+        otras[no++] = act[i];
+    }
+    sort_act_x(xs, n_xs);
+    for (int i = 0; i < n_xs; i++) act[i] = xs[i].e;
+    memcpy(act + n_xs, otras, (size_t)no * sizeof(int));
+    return n_xs;
+}
+
+/* El recorte o sobre la fila binaria y con las n aristas act (las que pueden cortarla, que cambian de orden). false si
+ * no muere nada. Las aportaciones de cada subfila van de izquierda a derecha: se recorren las cuatro a la vez, por
+ * tramos de píxeles con las mismas, y se suman en el orden de K0. */
+static bool c1_fila_varios(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int *act, int n, int y) {
+    c1_fila *f = &l->F[y];
+    uint8_t *m = l->mask + (size_t)y * (size_t)l->w;
+    float *d = l->rgba + (size_t)y * (size_t)l->w * 4u;
+    const float *rgb = c1_pend(l, y);
+    const int *lw = o->left_w ? &o->left_w[(size_t)y * 4u] : NULL;
+    const int lx1 = f->lx1;
+    c1_ent *e[4], *fin[4];
+    int ne = 0;
+    for (int k = 0; k < 4; k++) {
+        int winding = lw ? lw[k] : 0;
+        int n_xs = c1_cortes_orden(o->edges, act, n, t->bp, (double)y + c1_sub[k], l->w, t->xs, &winding);
+        int mn = l->w, mx = -1;
+        e[k] = t->E + ne;
+        ne += c1_tramos_subfila(t->xs, n_xs, winding, o->eo, l->w, k, t->E + ne, &mn, &mx);
+        fin[k] = t->E + ne;
+    }
+    bool cambio = false;
+    for (int x = f->lx0; x < lx1;) {
+        float suma = 0.0f;
+        int sig = lx1;
+        for (int k = 0; k < 4; k++) {
+            c1_ent *p = e[k];
+            while (p < fin[k] && (p->b < 0 ? p->a < x : p->b <= x)) p++;
+            e[k] = p;
+            if (p == fin[k]) continue;
+            int cambia = p->a > x ? p->a : p->b < 0 ? x + 1 : p->b;
+            if (cambia < sig) sig = cambia;
+            if (p->a > x) continue;
+            if (p->b >= 0) {
+                suma += 1.0f;
+                C1_OPACO(suma);
+                continue;
+            }
+            for (; p < fin[k] && p->b < 0 && p->a == x; p++) {
+                suma += p->v;
+                C1_OPACO(suma);
+            }
+        }
+        if (suma * 0.25f < 0.5f) cambio |= c1_matar_tramo(d, m, x, sig, rgb);
+        x = sig;
+    }
+    if (cambio) c1_vano_binario(f, m);
+    return cambio;
+}
+
+/* Una arista en la franja: x = x0 + dx (fila - la primera) en el centro de la fila, y las subfilas [s0, s1) que corta,
+ * contadas desde la primera. */
+typedef struct c1_lado {
+    double x0, dx;
+    int s0, s1, dir;
+} c1_lado;
+
+/* Hueco del recorte entre dos aristas (NULL: hasta el borde de la página). */
+typedef struct c1_hueco { const c1_lado *a, *b; } c1_hueco;
+
+static inline bool c1_dentro(bool eo, int vuelta) { return eo ? (vuelta & 1) != 0 : vuelta != 0; }
+
+/* Huecos del recorte en las filas [r0, r1) de la franja, en las que cada arista de L corta todas las subfilas o ninguna, con
+ * la vuelta v a su izquierda. -1 si dos aristas pasan a menos de un píxel (y lo que se desvían del centro de la fila). */
+static int c1_huecos(const c1_lado *L, int n, bool eo, int v, int r0, int r1, double mar, c1_hueco *H) {
+    const c1_lado *P[C1_VARIOS_MAX];
+    int np = 0;
+    for (int i = 0; i < n; i++) {
+        const c1_lado *q = &L[i];
+        if (q->s0 > 4 * r0 || q->s1 < 4 * r1) continue;
+        double x = q->x0 + q->dx * r0;
+        int j = np++;
+        for (; j > 0 && P[j - 1]->x0 + P[j - 1]->dx * r0 > x; j--) P[j] = P[j - 1];
+        P[j] = q;
+    }
+    int nh = 0;
+    bool dentro = c1_dentro(eo, v);
+    const c1_lado *abre = NULL;
+    for (int i = 0; i < np; i++) {
+        const c1_lado *q = P[i];
+        if (i > 0) {
+            /* La distancia es lineal en la fila: basta con la primera y la última. */
+            const c1_lado *p = P[i - 1];
+            double sep = 1.0 + 2.0 * mar + 0.375 * (fabs(p->dx) + fabs(q->dx)), x = q->x0 - p->x0, dx = q->dx - p->dx;
+            if (!(x + dx * r0 > sep && x + dx * (r1 - 1) > sep)) return -1;
+        }
+        v += q->dir;
+        bool ahora = c1_dentro(eo, v);
+        if (dentro && !ahora) abre = q;
+        if (!dentro && ahora) H[nh++] = (c1_hueco){abre, q};
+        dentro = ahora;
+    }
+    if (!dentro) H[nh++] = (c1_hueco){abre, NULL};
+    return nh;
+}
+
+/* ¿Tiene la fila y (la r de la franja) algún píxel vivo con el centro en un hueco? */
+static inline bool c1_fila_en_hueco(const bp_c1_lote *l, int y, int r, const c1_hueco *H, int nh, double mar) {
+    const c1_fila *f = &l->F[y];
+    const uint8_t *m = l->mask + (size_t)y * (size_t)l->w;
+    for (int i = 0; i < nh; i++) {
+        double a = H[i].a ? H[i].a->x0 + H[i].a->dx * r - mar - 0.5 : -1.0;
+        double b = H[i].b ? H[i].b->x0 + H[i].b->dx * r + mar - 0.5 : (double)l->w;
+        /* Los píxeles a < p < b; los de los extremos del vano están vivos. */
+        if (!(a < (double)(f->lx1 - 1) && b > (double)f->lx0)) continue;
+        if (a < (double)f->lx0 || b > (double)(f->lx1 - 1)) return true;
+        if (c1_hay_vivo(m, (int)a + 1, (int)ceil(b))) return true;
+    }
+    return false;
+}
+
+/* Recorte de varios tramos sobre las filas vivas [lo, hi) de la franja. false si ninguna fila ha cambiado. Sin integrar en
+ * c1_tarea_franja: es larga y le quitaría registros al bucle de las operaciones que se saltan. */
+static __attribute__((noinline)) bool c1_franja_varios(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int lo, int hi) {
+    int ya = lo > o->y0 ? lo : o->y0, yb = hi < o->y1 ? hi : o->y1;
+    bool cambio = ya > lo || yb < hi || ya >= yb;
+    for (int y = lo; y < hi && (y < ya || ya >= yb); y++) c1_matar_fila(l, y);
+    for (int y = yb > lo ? yb : lo; y < hi; y++) c1_matar_fila(l, y);
+    if (ya >= yb || !c1_tmp_asegurar(t, o->ne + 1, l->w)) return cambio; /* como en c1_franja_barrido */
+    for (int y = ya; y < yb; y++) {
+        c1_fila *f = &l->F[y];
+        if (f->lx0 >= f->lx1 || c1_fila_binaria(f)) continue;
+        c1_cerrar_fila(l, y, o->seq);
+        c1_vano_binario(f, l->mask + (size_t)y * (size_t)l->w);
+        c1_desunificar(l, y);
+        cambio = true;
+    }
+    int bx0, bx1;
+    c1_caja(l, ya, yb, &bx0, &bx1);
+    if (bx0 >= bx1) return cambio;
+
+    /* L: las aristas que pasan por la caja de lo vivo. Las de su izquierda van a vuelta, por
+     * subfilas, y las de su derecha no cuentan. corta: filas donde empieza otro juego de aristas; mixta: filas con
+     * subfilas distintas. */
+    const int nr = yb - ya, ns = 4 * nr;
+    const double mar = C1_VARIOS_M(l->w);
+    c1_lado L[C1_VARIOS_MAX];
+    int vuelta[4 * KRIPTA_C1_FILAS + 1] = {0};
+    int nl = 0, nf = 0;
+    bool contar = false, izq = o->left_w != NULL;
+    uint32_t corta = 0, mixta = 0;
+    int *act = t->act, sigue = kp2_primera(o->edges, o->ne, o->kp2_hmax, ya);
+    for (int i = sigue; i < o->ne && !contar && o->edges[i].ymin < (float)yb; i++) {
+        const bp_edge *e = &o->edges[i];
+        if (!(bp_edge_ymax(e) > (float)ya)) continue;
+        double s0 = arista_subfila(e->ymin) - 4.0 * ya, s1 = arista_subfila(bp_edge_ymax(e)) - 4.0 * ya;
+        c1_lado q = {.dx = e->dx_dy, .s0 = s0 > 0.0 ? (int)s0 : 0, .s1 = s1 < (double)ns ? (int)s1 : ns,
+                     .dir = bp_edge_dir(e)};
+        if (q.s0 >= q.s1) continue;
+        if (!(bp_finito(e->x0) && bp_finito(e->dx_dy) && fabsf(e->x0) < 1e6f && fabsf(e->dx_dy) < 1e6f)) {
+            contar = true; /* la x no es fiable */
+            continue;
+        }
+        q.x0 = e->x0 + ((double)ya + 0.5 - e->ymin) * q.dx;
+        double xa = q.x0 + q.dx * (0.25 * q.s0 - 0.375), xb = q.x0 + q.dx * (0.25 * q.s1 - 0.625);
+        if (c1_mind(xa, xb) >= (double)bx1 + mar) continue;
+        if (c1_maxd(xa, xb) <= (double)bx0 - mar) {
+            vuelta[q.s0] += q.dir;
+            vuelta[q.s1] -= q.dir;
+            izq = true;
+            continue;
+        }
+        if (nl == C1_VARIOS_MAX) {
+            contar = true;
+            continue;
+        }
+        L[nl++] = q;
+        for (int k = 0; k < 2; k++) {
+            int s = k ? q.s1 : q.s0, r = s >> 2;
+            if (s == 0 || s == ns) continue;
+            corta |= 1u << r;
+            if (s & 3) {
+                corta |= 2u << r;
+                mixta |= 1u << r;
+            }
+        }
+    }
+    if (izq && !contar) {
+        const int *lw = o->left_w ? &o->left_w[(size_t)ya * 4u] : NULL;
+        for (int s = 0, v = 0, antes = 0; s < ns; s++) {
+            v += vuelta[s];
+            vuelta[s] = v + (lw ? lw[s] : 0);
+            if (s > 0 && vuelta[s] != antes) {
+                corta |= 1u << (s >> 2);
+                if (s & 3) {
+                    corta |= 2u << (s >> 2);
+                    mixta |= 1u << (s >> 2);
+                }
+            }
+            antes = vuelta[s];
+        }
+    }
+    for (int r = 0; r < nr;) {
+        int z = r + 1;
+        c1_hueco H[C1_VARIOS_MAX + 1];
+        int nh = -1;
+        if (!contar && !(mixta >> r & 1u)) {
+            while (z < nr && !(corta >> z & 1u)) z++;
+            nh = c1_huecos(L, nl, o->eo, vuelta[4 * r], r, z, mar, H);
+        }
+        for (; r < z; r++) {
+            int y = ya + r;
+            if (l->F[y].lx0 >= l->F[y].lx1 || (nh >= 0 && !c1_fila_en_hueco(l, y, r, H, nh, mar))) continue;
+            /* Las de la fila son las de la última contada que no han acabado y las que empiezan después. */
+            int k = 0;
+            for (int i = 0; i < nf; i++) {
+                if (bp_edge_ymax(&o->edges[act[i]]) > (float)y) act[k++] = act[i];
+            }
+            for (; sigue < o->ne && o->edges[sigue].ymin < (float)(y + 1); sigue++) {
+                if (bp_edge_ymax(&o->edges[sigue]) > (float)y) act[k++] = sigue;
+            }
+            nf = k;
+            cambio |= c1_fila_varios(l, t, o, act, nf, y);
+        }
+    }
+    return cambio;
+}

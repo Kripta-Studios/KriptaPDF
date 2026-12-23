@@ -14,8 +14,9 @@
  * así que con un solo recorte el área es la cov de K0 bit a bit. Un recorte que corta cada horizontal en
  * un solo tramo (c1_un_tramo: los convexos y cualquier figura monótona en y) deja un solo tramo por subfila
  * (la intersección), que sale de las dos aristas que cortan la subfila, una de la cadena de subida y otra de la de
- * bajada (c1_cadenas, c1_franja_recorte); con uno que no lo es se cierran las filas y lo ejecuta K0 sobre la máscara
- * (c1_ejecutar_x). Al cerrar el lote la máscara queda viva donde el área es >= 0,5, la regla de K0.
+ * bajada (c1_cadenas, c1_franja_recorte); con uno que no lo es se cierra cada fila y mueren los píxeles que mataría K0
+ * (kripta_recortes_varios.inc), o si es muy caro lo ejecuta K0 sobre la máscara (c1_ejecutar_x). Al cerrar el lote la
+ * máscara queda viva donde el área es >= 0,5, la regla de K0.
  *
  * Color de la parte viva. Si la fila es uniforme (uni), toda su parte viva tiene el color m, y la
  * superficie guarda el color del píxel con esa parte de color m. Un relleno opaco normal que cubre
@@ -61,8 +62,9 @@ typedef struct c1_op {
     bool circulo;      /* recorte: el círculo (cx, cy, radio) del dispositivo (c1_circulo), sin aristas */
     double cx, cy, radio;
     bool un_tramo;     /* recorte: un solo tramo por subfila (fase A) */
+    bool k0;           /* recorte de varios tramos que va por K0 sobre la máscara (c1_recorte_k0) */
     int nu;            /* recorte de un solo tramo: edges[0, nu) cadena de subida y [nu, ne) de bajada (c1_cadenas) */
-    float kp2_hmax;    /* KP2_CEB, rellenos: alto máximo de las aristas (fase A); 0: no se sabe */
+    float kp2_hmax;    /* KP2_CEB, rellenos y recortes de varios tramos: alto máximo de las aristas; 0: no se sabe */
 } c1_op;
 
 /* Lo que una franja necesita para saltarse una operación sin mirarla (fase A).
@@ -431,76 +433,87 @@ static inline int c1_cortes(const bp_edge *edges, const int *act, int act_len, d
     return n_xs;
 }
 
-/* Las aportaciones de la fila y a row_cov, en el orden de scanline_fill_worker. */
-static int c1_tramos(const bp_edge *edges, const int *act, int act_len, const int *lw_row, bool eo,
-                     int y, int w, bp_act_x *xs, c1_ent *E, int *min_tx, int *max_tx) {
-    int n = 0, mn = w, mx = -1;
-    for (int sub = 0; sub < 4; sub++) {
-        int winding = lw_row ? lw_row[sub] : 0;
-        int n_xs = c1_cortes(edges, act, act_len, (double)y + c1_sub[sub], w, xs, &winding);
-        bool inside = eo ? ((winding & 1) != 0) : (winding != 0);
-        if (n_xs == 0) {
-            if (inside) {
-                mn = 0;
-                mx = w - 1;
-                E[n++] = (c1_ent){0, w, 0.0f, sub};
-            }
-            continue;
+/* Las aportaciones a row_cov de la subfila sub, con sus cortes xs en orden y la vuelta winding a la izquierda de x = 0,
+ * de izquierda a derecha y como barrido_subfila; amplía [*mn, *mx] con los píxeles tocados. */
+static inline int c1_tramos_subfila(const bp_act_x *xs, int n_xs, int winding, bool eo, int w, int sub, c1_ent *E,
+                                    int *min_tx, int *max_tx) {
+    int n = 0, mn = *min_tx, mx = *max_tx;
+    bool inside = eo ? ((winding & 1) != 0) : (winding != 0);
+    if (n_xs == 0) {
+        if (inside) {
+            *min_tx = 0;
+            *max_tx = w - 1;
+            E[n++] = (c1_ent){0, w, 0.0f, sub};
         }
+        return n;
+    }
 
-        double span_x0 = 0.0;
-        for (int i = 0; i <= n_xs; i++) {
-            if (i == n_xs) {
-                if (!inside) break;
-                double sx0 = span_x0 < 0.0 ? 0.0 : span_x0;
-                double sx1 = (double)w;
-                if (sx1 > sx0) {
-                    int ix0 = (int)floor(sx0);
-                    if (ix0 < mn) mn = ix0;
-                    mx = w - 1;
+    double span_x0 = 0.0;
+    for (int i = 0; i <= n_xs; i++) {
+        if (i == n_xs) {
+            if (!inside) break;
+            double sx0 = span_x0 < 0.0 ? 0.0 : span_x0;
+            double sx1 = (double)w;
+            if (sx1 > sx0) {
+                int ix0 = (int)floor(sx0);
+                if (ix0 < mn) mn = ix0;
+                mx = w - 1;
+                if (ix0 >= 0 && ix0 < w) {
+                    E[n++] = (c1_ent){ix0, -1, (float)((double)(ix0 + 1) - sx0), sub};
+                }
+                if (ix0 + 1 < w) E[n++] = (c1_ent){ix0 + 1, w, 0.0f, sub};
+            }
+            break;
+        }
+        winding += xs[i].dir;
+        bool now_inside = eo ? ((winding & 1) != 0) : (winding != 0);
+        if (!inside && now_inside) {
+            span_x0 = xs[i].x;
+            inside = true;
+        } else if (inside && !now_inside) {
+            double sx0 = span_x0 < 0.0 ? 0.0 : span_x0;
+            double sx1 = xs[i].x > (double)w ? (double)w : xs[i].x;
+            if (sx1 > sx0) {
+                int ix0 = (int)floor(sx0);
+                int ix1 = (int)floor(sx1);
+                if (ix0 < mn) mn = ix0;
+                int clamp_x1 = ix1 < w ? ix1 : (w - 1);
+                if (clamp_x1 > mx) mx = clamp_x1;
+
+                if (ix0 == ix1) {
+                    if (ix0 >= 0 && ix0 < w) {
+                        E[n++] = (c1_ent){ix0, -1, (float)(sx1 - sx0), sub};
+                    }
+                } else {
                     if (ix0 >= 0 && ix0 < w) {
                         E[n++] = (c1_ent){ix0, -1, (float)((double)(ix0 + 1) - sx0), sub};
                     }
-                    if (ix0 + 1 < w) E[n++] = (c1_ent){ix0 + 1, w, 0.0f, sub};
-                }
-                break;
-            }
-            winding += xs[i].dir;
-            bool now_inside = eo ? ((winding & 1) != 0) : (winding != 0);
-            if (!inside && now_inside) {
-                span_x0 = xs[i].x;
-                inside = true;
-            } else if (inside && !now_inside) {
-                double sx0 = span_x0 < 0.0 ? 0.0 : span_x0;
-                double sx1 = xs[i].x > (double)w ? (double)w : xs[i].x;
-                if (sx1 > sx0) {
-                    int ix0 = (int)floor(sx0);
-                    int ix1 = (int)floor(sx1);
-                    if (ix0 < mn) mn = ix0;
-                    int clamp_x1 = ix1 < w ? ix1 : (w - 1);
-                    if (clamp_x1 > mx) mx = clamp_x1;
-
-                    if (ix0 == ix1) {
-                        if (ix0 >= 0 && ix0 < w) {
-                            E[n++] = (c1_ent){ix0, -1, (float)(sx1 - sx0), sub};
-                        }
-                    } else {
-                        if (ix0 >= 0 && ix0 < w) {
-                            E[n++] = (c1_ent){ix0, -1, (float)((double)(ix0 + 1) - sx0), sub};
-                        }
-                        int end_full = ix1 < w ? ix1 : w;
-                        if (ix0 + 1 < end_full) E[n++] = (c1_ent){ix0 + 1, end_full, 0.0f, sub};
-                        if (ix1 >= 0 && ix1 < w) {
-                            E[n++] = (c1_ent){ix1, -1, (float)(sx1 - (double)ix1), sub};
-                        }
+                    int end_full = ix1 < w ? ix1 : w;
+                    if (ix0 + 1 < end_full) E[n++] = (c1_ent){ix0 + 1, end_full, 0.0f, sub};
+                    if (ix1 >= 0 && ix1 < w) {
+                        E[n++] = (c1_ent){ix1, -1, (float)(sx1 - (double)ix1), sub};
                     }
                 }
-                inside = false;
             }
+            inside = false;
         }
     }
     *min_tx = mn;
     *max_tx = mx;
+    return n;
+}
+
+/* Las aportaciones de la fila y a row_cov, en el orden de scanline_fill_worker. */
+static int c1_tramos(const bp_edge *edges, const int *act, int act_len, const int *lw_row, bool eo,
+                     int y, int w, bp_act_x *xs, c1_ent *E, int *min_tx, int *max_tx) {
+    int n = 0;
+    *min_tx = w;
+    *max_tx = -1;
+    for (int sub = 0; sub < 4; sub++) {
+        int winding = lw_row ? lw_row[sub] : 0;
+        int n_xs = c1_cortes(edges, act, act_len, (double)y + c1_sub[sub], w, xs, &winding);
+        n += c1_tramos_subfila(xs, n_xs, winding, eo, w, sub, E + n, min_tx, max_tx);
+    }
     return n;
 }
 
@@ -1488,6 +1501,7 @@ static bool c1_ruta_caja(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int lo, int h
 }
 
 #include "kripta_recortes_circulo.inc"
+#include "kripta_recortes_varios.inc"
 
 static void c1_tarea_franja(bp_c1_lote *l, int part, int bi) {
     bi += l->b0;
@@ -1547,7 +1561,7 @@ static void c1_tarea_franja(bp_c1_lote *l, int part, int bi) {
         pagina = -1;
         const c1_op *o = &l->x.ops[k];
         if (o->tipo == C1_RECORTE) {
-            bool cambio = c1_franja_recorte(l, t, o, lo, hi, probar);
+            bool cambio = o->un_tramo ? c1_franja_recorte(l, t, o, lo, hi, probar) : c1_franja_varios(l, t, o, lo, hi);
             probar = !cambio;
             if (cambio) {
                 c1_vivas(l, lo, hi, &lo, &hi);
@@ -1754,19 +1768,25 @@ static void c1_tarea_aristas(bp_c1_lote *l, int part, int k) {
         br->clase = C1_BR_PAGINA; /* no se le hacen aristas */
         return;
     }
-    if (o->tipo == C1_RECORTE && !(o->un_tramo = c1_un_tramo(&p, o->ctm))) return; /* K0, que hace sus aristas (c1_recorte_k0) */
+    bool recorte = o->tipo == C1_RECORTE;
+    bool cadenas = recorte && c1_un_tramo(&p, o->ctm);
+    if (recorte && !cadenas) {
+        o->un_tramo = false;
+        o->k0 = bp_path_caro(&p, o->ctm, l->h); /* kr_recortar, que hace las suyas */
+        if (o->k0) return;
+    }
     int ne = 0, y0 = 0, y1 = 0;
     int *left_w = NULL;
-    bool recorte = o->tipo == C1_RECORTE;
-    bp_edge *edges = build_clipped_edges_band(&p, o->ctm, l->w, l->h, 0, l->h, &ne, &y0, &y1, &left_w, !recorte);
+    bp_edge *edges = build_clipped_edges_band(&p, o->ctm, l->w, l->h, 0, l->h, &ne, &y0, &y1, &left_w, !cadenas);
     if ((!edges && !left_w) || y0 >= y1) {
         free(edges);
         free(left_w);
-        o->vacio = true;
+        o->vacio = o->un_tramo = true;
         return;
     }
-    if (recorte) {
-        if (!c1_cadenas(edges, ne, &o->nu)) o->un_tramo = false;
+    if (cadenas) {
+        o->un_tramo = c1_cadenas(edges, ne, &o->nu);
+        o->k0 = !o->un_tramo; /* las aristas han quedado revueltas */
         if (o->un_tramo) c1_breve_poligono(br, l, &p, o->ctm);
     } else {
         o->kp2_hmax = kp2_hmax(edges, ne);
@@ -1843,11 +1863,13 @@ static void c1_ejecutar_x(bp_c1_lote *l, bool grupo) {
             for (int i = 0; i < l->np; i++) c1_tmp_asegurar(&l->tmp[i], o->ne + 1, l->w);
         }
     }
-    /* Las operaciones se ejecutan por franjas hasta cada recorte de varios tramos, que se ejecuta con K0 sobre la
-     * máscara una vez cerradas las filas (como si el lote se vaciara antes de él). */
+    /* El primer recorte del lote, si es de varios tramos, va con K0 sobre la máscara antes de preparar las filas. */
+    if (!l->filas_listas && x->ops[0].tipo == C1_RECORTE && !x->ops[0].un_tramo) x->ops[0].k0 = true;
+    /* Las operaciones se ejecutan por franjas hasta cada recorte que va por K0 sobre la máscara una vez cerradas las
+     * filas (como si el lote se vaciara antes de él). */
     for (int k0 = 0; k0 < x->nops && !c1_nada_vivo(l);) {
         int k1 = k0;
-        while (k1 < x->nops && !(x->ops[k1].tipo == C1_RECORTE && !x->ops[k1].un_tramo)) k1++;
+        while (k1 < x->nops && !x->ops[k1].k0) k1++;
         if (k1 > k0) {
             l->xk0 = k0;
             l->xk1 = k1;
