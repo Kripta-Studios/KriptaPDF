@@ -3810,10 +3810,34 @@ static bool bp_dash_poner_punto(bp_seg **segs, int *len, int *cap, bp_mat ctm, b
     return bp_dash_poner(segs, len, cap, ctm, c, d);
 }
 
-/* Los guiones de una ruta, en píxeles. Los de longitud 0 solo se ven con remate redondo o cuadrado. */
+/* Entre qué distancias desde u0 puede verse el trazo de la arista de largo L que va de p0 a p1 en el dispositivo: las que
+ * dejan su eje a menos de m de la superficie de w x h. */
+static void bp_arista_visible(bp_pt p0, bp_pt p1, double L, double w, double h, double m, double *desde, double *hasta) {
+    double t0 = 0.0, t1 = 1.0;
+    const double p[2] = {p0.x, p0.y}, d[2] = {p1.x - p0.x, p1.y - p0.y}, lado[2] = {w, h};
+    for (int k = 0; k < 2; k++) {
+        if (fabs(d[k]) < 1e-9) {
+            if (p[k] < -m || p[k] > lado[k] + m) t1 = -1.0;
+            continue;
+        }
+        const double a = (-m - p[k]) / d[k], b = (lado[k] + m - p[k]) / d[k];
+        t0 = fmax(t0, fmin(a, b));
+        t1 = fmin(t1, fmax(a, b));
+    }
+    *desde = t0 < t1 ? t0 * L : L;
+    *hasta = t0 < t1 ? t1 * L : L;
+}
+
+/* Periodos seguidos fuera de la superficie desde los que se saltan de una vez: por debajo cuesta poco darlos y pos sale
+ * de las mismas sumas. */
+#define BP_DASH_SALTO 1024
+
+/* Los guiones de una ruta, en píxeles. Los de longitud 0 solo se ven con remate redondo o cuadrado. Los que caen a más de
+ * margen píxeles de la superficie de w x h pueden faltar. */
 static bp_seg *expand_dashed_segments(const bp_path *path, bp_mat ctm,
                                       const double *dash_arr, int dash_len,
-                                      double dash_phase, int line_cap, int *out_len) {
+                                      double dash_phase, int line_cap, double w, double h, double margen,
+                                      int *out_len) {
     int pat_len = (dash_len % 2 == 1) ? (dash_len * 2) : dash_len;
     double *pat = (double *)malloc((size_t)pat_len * sizeof(double));
     if (!pat) { *out_len = 0; return NULL; }
@@ -3877,8 +3901,17 @@ static bp_seg *expand_dashed_segments(const bp_path *path, bp_mat ctm,
             }
             punto = false;
 
-            double pos = 0.0;
+            double pos = 0.0, desde, hasta;
+            bp_pt p0, p1;
+            bp_mat_apply(ctm, u0.x, u0.y, &p0.x, &p0.y);
+            bp_mat_apply(ctm, u1.x, u1.y, &p1.x, &p1.y);
+            bp_arista_visible(p0, p1, seg_len, w, h, margen, &desde, &hasta);
             while (pos < seg_len - 1e-12) {
+                if (pos < desde || pos >= hasta) { /* periodos enteros que no se ven: el patrón queda como estaba */
+                    const double vueltas = floor(((pos < desde ? desde : seg_len) - pos) / period) - 1.0;
+                    if (vueltas >= BP_DASH_SALTO) pos += vueltas * period;
+                    if (!(pos + period > pos)) pasos = BP_DASH_MAX_PASOS; /* coordenadas en las que un periodo no se nota */
+                }
                 if (pasos >= BP_DASH_MAX_PASOS) { /* agotados: lo que queda de la arista, continuo */
                     double t0 = pos / seg_len;
                     bp_pt s0 = {u0.x + dx * t0, u0.y + dy * t0};
@@ -3936,24 +3969,6 @@ static int bp_guiones_tramo(const bp_guiones_largo *g, double s, int i) {
         else fin = m;
     }
     return i;
-}
-
-/* Entre qué distancias desde u0 puede verse el trazo de la arista de largo L que va de p0 a p1 en el dispositivo: las que
- * dejan su eje a menos de m de la superficie de w x h. */
-static void bp_arista_visible(bp_pt p0, bp_pt p1, double L, double w, double h, double m, double *desde, double *hasta) {
-    double t0 = 0.0, t1 = 1.0;
-    const double p[2] = {p0.x, p0.y}, d[2] = {p1.x - p0.x, p1.y - p0.y}, lado[2] = {w, h};
-    for (int k = 0; k < 2; k++) {
-        if (fabs(d[k]) < 1e-9) {
-            if (p[k] < -m || p[k] > lado[k] + m) t1 = -1.0;
-            continue;
-        }
-        const double a = (-m - p[k]) / d[k], b = (lado[k] + m - p[k]) / d[k];
-        t0 = fmax(t0, fmin(a, b));
-        t1 = fmin(t1, fmax(a, b));
-    }
-    *desde = t0 < t1 ? t0 * L : L;
-    *hasta = t0 < t1 ? t1 * L : L;
 }
 
 /* Los guiones de una ruta con un patrón largo: en *segs_out, los que se distinguen, en píxeles; en tonos[k], de 1 a
@@ -4159,7 +4174,8 @@ void bp_rast_stroke_path(const bp_path *path, bp_mat ctm,
             }
             for (int k = 0; k < BP_GUION_TONOS; k++) bp_path_free(&tonos[k]);
         } else {
-            dash_segs = expand_dashed_segments(path, ctm, dash_arr, eff_dash_len, dash_phase, line_cap, &num_dash_segs);
+            dash_segs = expand_dashed_segments(path, ctm, dash_arr, eff_dash_len, dash_phase, line_cap,
+                                               surf->w, surf->h, 2.0 * half_w + 2.0, &num_dash_segs);
         }
         if (!dash_segs || num_dash_segs == 0) {
             free(dash_segs);
@@ -4436,7 +4452,8 @@ bool bp_a70_stroke_band(const bp_path *path, bp_mat ctm,
     bp_seg *dash_segs = NULL;
     int num_dash_segs = 0;
     if (eff_dash_len > 0) {
-        dash_segs = expand_dashed_segments(path, ctm, dash_arr, eff_dash_len, dash_phase, line_cap, &num_dash_segs);
+        dash_segs = expand_dashed_segments(path, ctm, dash_arr, eff_dash_len, dash_phase, line_cap,
+                                               surf->w, surf->h, 2.0 * half_w + 2.0, &num_dash_segs);
         if (!dash_segs || num_dash_segs == 0) {
             free(dash_segs);
             return true;
