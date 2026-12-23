@@ -5,7 +5,7 @@
  * Lectura byte a byte a través de bp_inl_rd, que pide más datos al lector de contenido cuando hace falta
  * (bp_cr_refill puede mover el búfer: aquí nunca se guardan punteros a él, todo se copia).
  *   1. Diccionario: de BI hasta el operador ID (fuera de cadenas), como mucho BP_INL_DICT_MAX bytes.
- *   2. Un espacio en blanco tras ID.
+ *   2. Un espacio en blanco tras ID (CR LF cuenta como uno).
  *   3. Datos: si el diccionario da /L (o /Length) o, sin filtros, el tamaño se calcula de W, H, BPC y los
  *      componentes, se leen esos bytes y se comprueba que siga EI; si no, se busca «blanco EI» seguido de
  *      blanco, delimitador o fin, y de texto que parezca contenido (no binario). Tope BP_INL_DATOS_MAX.
@@ -342,6 +342,7 @@ static void bp_inline_image_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, b
     }
     int c = bp_inl_peek(&r);
     if (c >= 0 && bp_inl_blanco(c)) (*pp)++;
+    if (c == '\r' && bp_inl_peek(&r) == '\n') (*pp)++; /* CR LF es un solo fin de línea */
     bp_val *dict = NULL;
     if (!db.roto && bp_inl_put(&db, ' ') && bp_inl_put(&db, '>') && bp_inl_put(&db, '>')) {
         size_t pos = 0;
