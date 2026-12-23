@@ -5762,6 +5762,8 @@ static sh_cs_kind parse_shading_colorspace(bp_doc *doc, bp_arena *arena, bp_val 
     return SH_CS_RGB;
 }
 
+#include "kripta_sombreado_tintas.inc" /* el mismo sombreado en Separation, DeviceN, Indexed o Lab */
+
 int bp_render_shading_type1(bp_doc *doc, bp_arena *arena, const bp_val *sh_dict,
                             bp_mat ctm, const uint8_t *clip_mask, int clip_w, int clip_h,
                             float alpha, bp_blend_mode bm, bp_surface *surf, int num_threads) {
@@ -5770,6 +5772,15 @@ int bp_render_shading_type1(bp_doc *doc, bp_arena *arena, const bp_val *sh_dict,
     if (!sh_dict) return -1;
     if (sh_dict->type == BP_VAL_STREAM) sh_dict = sh_dict->u.stream.dict;
     if (!sh_dict || sh_dict->type != BP_VAL_DICT) return -1;
+
+    int comps = 0;
+    struct bp_cs_info *tintas = bp_cs_especial(doc, arena, bp_dict_get(sh_dict, "ColorSpace"), &comps);
+    if (tintas) {
+        const int res = sh1_tintas_pintar(doc, arena, sh_dict, tintas, comps, ctm, clip_mask, clip_w, clip_h, alpha, bm, surf,
+                                          num_threads);
+        bp_cs_especial_liberar(tintas);
+        return res;
+    }
 
     sh_type1_ctx ctx;
     memset(&ctx, 0, sizeof(ctx));

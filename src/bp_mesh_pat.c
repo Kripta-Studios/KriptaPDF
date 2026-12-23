@@ -37,7 +37,7 @@ typedef enum bp_cs_kind {
     BP_CS_LAB = 5
 } bp_cs_kind;
 
-enum { BP_CS_MAX_COMPS = 32 }; /* las tintas que admite un DeviceN (ISO 32000-1, anexo C) */
+enum { BP_CS_MAX_COMPS = BP_CS_ESPECIAL_MAX }; /* las tintas que admite un DeviceN (ISO 32000-1, anexo C) */
 
 typedef struct bp_cs_info {
     bp_cs_kind kind;
@@ -286,6 +286,27 @@ static inline void bp_cs_to_rgb(const bp_cs_info *cs, const double *c, float *r,
         kripta_cal_rgb(&cs->cal, rgb);
         *r = rgb[0]; *g = rgb[1]; *b = rgb[2];
     }
+}
+
+struct bp_cs_info *bp_cs_especial(bp_doc *doc, bp_arena *arena, bp_val *cs, int *comps) {
+    bp_cs_info *esp = (bp_cs_info *)malloc(sizeof(*esp));
+    if (!esp) return NULL;
+    bp_cs_init(doc, arena, cs, esp);
+    if (esp->kind == BP_CS_TINT || esp->kind == BP_CS_INDEXED || esp->kind == BP_CS_LAB) {
+        *comps = esp->n_comps;
+        return esp;
+    }
+    bp_cs_especial_liberar(esp);
+    return NULL;
+}
+
+void bp_cs_especial_rgb(const struct bp_cs_info *cs, const double *comps, float rgb[3]) {
+    bp_cs_to_rgb(cs, comps, &rgb[0], &rgb[1], &rgb[2]);
+}
+
+void bp_cs_especial_liberar(struct bp_cs_info *cs) {
+    bp_cs_destroy(cs);
+    free(cs);
 }
 
 typedef struct bp_sh_func_set {
