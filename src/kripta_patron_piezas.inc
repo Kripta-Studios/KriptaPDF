@@ -25,6 +25,7 @@
 #define BP_PZ_SECTORES 16      /* del índice por ángulo de una pieza */
 #define BP_PZ_CUNA 6           /* lados de una pieza con los que se recorta un polígono pequeño */
 #define BP_PZ_POCAS 6          /* con estas piezas o menos, una mixta no usa su índice */
+#define BP_PZ_CELDAS 4         /* celdas que toca en cada eje, a lo más, un polígono de celda y media */
 #define BP_PZ_CUADROS 8        /* cuadros del índice de una mixta en cada eje */
 #define BP_PZ_HIJO 8.0         /* lo que cuesta un hijo en una pieza, en piezas de un color */
 
@@ -1139,6 +1140,34 @@ static inline double bp_pz_comun(const bp_pa_pol *q, double signo, bp_pz_corte *
     return bp_pz_recortada(C, v, p, cx, cy, cruza, posibles, buf, t);
 }
 
+/* bp_pz_integral con pocas piezas y un polígono que toca pocas celdas: cada pieza, en las celdas en las que su caja toca la
+ * de q. Las cuentas y el coste son los mismos que celda a celda. */
+static bool bp_pz_integral_pocas(const bp_pat_node *p, const bp_pa_pol *q, double area, const double c[4], double ox,
+                                 double oy, double out[4], int *coste) {
+    const struct bp_pz_celda *z = p->pa_piezas;
+    double xs[BP_PZ_CELDAS], ys[BP_PZ_CELDAS];
+    int nx = 0, ny = 0;
+    for (double x = ox; p->bx0 + x < c[2] && nx < BP_PZ_CELDAS; x += p->xstep) xs[nx++] = x;
+    for (double y = oy; p->by0 + y < c[3] && ny < BP_PZ_CELDAS; y += p->ystep) ys[ny++] = y;
+    *coste += nx * ny * BP_PA_COSTE_CELDA;
+    bp_pz_corte C;
+    bp_pa_pol buf[2];
+    C.n = 0;
+    for (int i = 0; i < z->n; i++) {
+        const bp_pz_pieza *pz = &z->piezas[i];
+        for (int j = 0; j < ny; j++) {
+            if (pz->caja[1] >= c[3] - ys[j] || pz->caja[3] <= c[1] - ys[j]) continue;
+            for (int k = 0; k < nx; k++) {
+                if (pz->caja[0] >= c[2] - xs[k] || pz->caja[2] <= c[0] - xs[k]) continue;
+                const double w = bp_pz_comun(q, area, &C, NULL, 0, z, pz, xs[k], ys[j], buf, NULL, coste);
+                if (w < 0.0) return false;
+                for (int e = 0; e < 4; e++) out[e] += w * pz->cambio[e];
+            }
+        }
+    }
+    return true;
+}
+
 /* out += la integral en q, de área (con signo) area, de lo que cambian las piezas de todas las celdas que toca su caja c;
  * (ox, oy): origen de la primera menos el de la celda. A coste le suma lo que cuesta. false si alguna no cabe. */
 static bool bp_pz_integral(const bp_pat_node *p, const bp_pa_pol *q, double area, const double c[4], double ox, double oy,
@@ -1150,6 +1179,7 @@ static bool bp_pz_integral(const bp_pat_node *p, const bp_pa_pol *q, double area
     C.n = 0;
     const double r2 = 0.25 * (p->xstep * p->xstep + p->ystep * p->ystep);
     const bool muchas = c[2] - c[0] > 1.5 * p->xstep || c[3] - c[1] > 1.5 * p->ystep;
+    if (!muchas && z->n <= BP_PZ_POCAS) return bp_pz_integral_pocas(p, q, area, c, ox, oy, out, coste);
     for (double y = oy; p->by0 + y < c[3]; y += p->ystep) {
         for (double x = ox; p->bx0 + x < c[2]; x += p->xstep) {
             int n = 0; /* los lados que llegan a la celda, si son muchas */
