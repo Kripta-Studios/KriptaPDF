@@ -3435,7 +3435,7 @@ static void bp_oc_marca(bp_doc *doc, bp_arena *arena, const bp_val *resources, b
 #if defined(KRIPTA_C1)
             bp_c1_vaciar_ctx(bp_c1_tls); /* el lote puede apuntar a las máscaras que se liberan */
 #endif
-            if (bp_puntos_tls) bp_puntos_cerrar(bp_puntos_tls); /* y la racha */
+            if (bp_puntos_tls) bp_puntos_cortar(bp_puntos_tls); /* y la racha */
             bp_gstate dentro = gs_stack[lvl];
             for (; gs_top >= lvl; gs_top--) {
                 bp_gstate_clip_soltar(&gs_stack[gs_top]);
@@ -4073,6 +4073,7 @@ typedef struct bp_rect_batch {
     bp_mat ctm;
     int8_t *sentidos;  /* sentido de recorrido de cada caja en el espacio de usuario: 1 antihorario, -1 horario */
     int sent_cap;
+    double exacta[4];  /* la primera caja, sin redondear, en el espacio de usuario: x y w h */
     bool mixto;        /* hay cajas de los dos sentidos: con la regla no nula, su unión no es el relleno */
 } bp_rect_batch;
 
@@ -4205,6 +4206,15 @@ static inline bool bp_rect_batch_admite(bp_rect_batch *rb, const bp_mat *ctm) {
         return true;
     }
     return memcmp(&rb->ctm, ctm, sizeof(bp_mat)) == 0;
+}
+
+/* La primera caja del lote, antes de meterla. */
+static inline void bp_rect_batch_exacta(bp_rect_batch *rb, double x, double y, double w, double h) {
+    if (rb->len > 0) return;
+    rb->exacta[0] = x;
+    rb->exacta[1] = y;
+    rb->exacta[2] = w;
+    rb->exacta[3] = h;
 }
 
 /* Pasa el lote al trayecto en el espacio de usuario y lo vacía. */
@@ -4432,6 +4442,91 @@ static bool bp_rect_batch_paint_stroke(const bp_rect_batch *rb, const bp_gstate 
 
 #include "kripta_tiras.inc"
 
+/* ---- Piezas subpíxel: el trayecto construido, al pintarlo (kripta_puntos_racha.inc) ---- */
+
+static inline bool bp_op_de_pieza(uint32_t op) {
+    return op == BP_OP1('S') || op == BP_OP1('f') || op == BP_OP1('F') || op == BP_OP2('f', '*');
+}
+
+/* ¿Están los vértices 1 y 2 (si n > 2) a la distancia del primero que pueden tener en una pieza? Descarta casi todo lo que
+ * no lo es, y los puntos, sin mirar más. */
+static inline bool bp_pieza_cerca(const bp_mat *m, bool trazo, int n, double x1, double y1, double x2, double y2) {
+    if (trazo && x1 == 0.0 && y1 == 0.0) return false;
+    if (!(fabs(m->a * x1 + m->c * y1) <= BP_PIEZA_LADO && fabs(m->b * x1 + m->d * y1) <= BP_PIEZA_LADO)) return false;
+    return n <= 2 || (fabs(m->a * x2 + m->c * y2) <= BP_PIEZA_LADO && fabs(m->b * x2 + m->d * y2) <= BP_PIEZA_LADO);
+}
+
+/* ¿Es todo lo construido un solo subcamino que puede ser una pieza? 1, está en stag; 2, es la caja del lote; 3, está en
+ * path; 0, no lo es. */
+static inline int bp_pieza_construida(const bp_mat *m, bool trazo, int stag_n, bool stag_closed, const double *stag_x,
+                                      const double *stag_y, const bp_rect_batch *rb, const bp_path *path) {
+    if (stag_n > 0) {
+        if (rb->len > 0 || path->pt_len > 0 ||
+            !(trazo ? stag_n == 2 && !stag_closed : stag_n > 2 && stag_n <= BP_PIEZA_VERT)) {
+            return 0;
+        }
+        return bp_pieza_cerca(m, trazo, stag_n, stag_x[1] - stag_x[0], stag_y[1] - stag_y[0],
+                              trazo ? 0.0 : stag_x[2] - stag_x[0], trazo ? 0.0 : stag_y[2] - stag_y[0]) ? 1 : 0;
+    }
+    if (trazo) return 0;
+    if (path->pt_len == 0) {
+        return rb->len == 1 && bp_pieza_cerca(m, false, 4, rb->exacta[2], 0.0, rb->exacta[2], rb->exacta[3]) ? 2 : 0;
+    }
+    if (rb->len > 0 || path->por_aplanar || path->sub_len != 1 || path->pt_len < 3 || path->pt_len > BP_PIEZA_VERT) return 0;
+    const bp_pt *p = path->pts;
+    return bp_pieza_cerca(m, false, 3, p[1].x - p[0].x, p[1].y - p[0].y, p[2].x - p[0].x, p[2].y - p[0].y) ? 3 : 0;
+}
+
+/* Lo construido, que se va a pintar con gs sin recorte pendiente y sin nada pendiente en l: si puede ser la primera pieza
+ * de una serie, la empieza. Lo pinta K0. */
+static inline void bp_piezas_empezar(bp_puntos_lote *l, const bp_gstate *gs, bool trazo, int stag_n, bool stag_closed,
+                                     const double *stag_x, const double *stag_y, const bp_rect_batch *rb,
+                                     const bp_path *path, const bp_surface *surf) {
+    if (bp_pieza_construida(&gs->ctm, trazo, stag_n, stag_closed, stag_x, stag_y, rb, path) != 0 && bp_t3_nivel <= 0 &&
+        bp_piezas_pintura(l, gs, trazo, surf)) {
+        bp_pieza_primera(l, gs, trazo ? gs->stroke_rgb : gs->fill_rgb);
+    }
+}
+
+/* Con lo construido donde dice donde, y algo pendiente: true si es una pieza a la que le toca ir a la racha; queda en pz. */
+__attribute__((noinline))
+static bool bp_pieza_mirar(bp_puntos_lote *l, const bp_gstate *gs, bool trazo, int donde, int stag_n, const double *stag_x,
+                           const double *stag_y, const bp_rect_batch *rb, const bp_path *path, const bp_surface *surf,
+                           bp_pieza *pz) {
+    if (!bp_piezas_pintura(l, gs, trazo, surf) || bp_pieza_primera(l, gs, trazo ? gs->stroke_rgb : gs->fill_rgb)) {
+        return false;
+    }
+    pz->trazo = trazo;
+    pz->dx[0] = pz->dy[0] = 0.0;
+    if (donde == 2) {
+        pz->n = 4;
+        pz->x = rb->exacta[0];
+        pz->y = rb->exacta[1];
+        pz->dy[1] = pz->dx[3] = 0.0;
+        pz->dx[1] = pz->dx[2] = rb->exacta[2];
+        pz->dy[2] = pz->dy[3] = rb->exacta[3];
+    } else {
+        pz->n = donde == 1 ? stag_n : path->pt_len;
+        pz->x = donde == 1 ? stag_x[0] : path->pts[0].x;
+        pz->y = donde == 1 ? stag_y[0] : path->pts[0].y;
+        for (int k = 1; k < pz->n; k++) {
+            pz->dx[k] = (donde == 1 ? stag_x[k] : path->pts[k].x) - pz->x;
+            pz->dy[k] = (donde == 1 ? stag_y[k] : path->pts[k].y) - pz->y;
+        }
+    }
+    return bp_pieza_toca(l, gs, pz);
+}
+
+/* bp_piezas_empezar con algo pendiente: true si es una pieza a la que le toca ir a la racha; queda en pz. */
+static inline bool bp_pieza_al_pintar(bp_puntos_lote *l, const bp_gstate *gs, bool trazo, int stag_n, bool stag_closed,
+                                      const double *stag_x, const double *stag_y, const bp_rect_batch *rb,
+                                      const bp_path *path, const bp_surface *surf, bp_pieza *pz) {
+    l->propia = false;
+    const int donde = bp_pieza_construida(&gs->ctm, trazo, stag_n, stag_closed, stag_x, stag_y, rb, path);
+    return donde != 0 && bp_t3_nivel <= 0 &&
+           bp_pieza_mirar(l, gs, trazo, donde, stag_n, stag_x, stag_y, rb, path, surf, pz);
+}
+
 /* ==================== Content Stream Interpreter ==================== */
 
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
@@ -4515,6 +4610,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
     bp_puntos_iniciar(&puntos, surf);
     bp_puntos_lote *puntos_prev = bp_puntos_tls;
     bp_puntos_tls = &puntos;
+    bp_pieza pieza;
     bp_mascaras mascaras; /* sin uso si el hilo ya tiene grupo */
     bp_mascaras *mascaras_prev = bp_mascaras_tls;
     if (!mascaras_prev) {
@@ -4762,7 +4858,16 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
             }
         }
 #endif
-        bp_puntos_antes_op(&puntos, op_code, &rbatch, rbatch.len == 0 && stag_n == 0 && path.pt_len == 0, gs, gs_top);
+        bool es_pieza = false; /* va a la racha, después de vaciar lo que haya aplazado */
+        if (bp_puntos_pendiente(&puntos) && op_code != BP_OP1('l') && op_code != BP_OP1('m')) {
+            es_pieza = bp_op_de_pieza(op_code) && !ko && pending_clip == 0 &&
+                       bp_pieza_al_pintar(&puntos, gs, op_code == BP_OP1('S'), stag_n, stag_closed, stag_x, stag_y, &rbatch,
+                                          &path, surf, &pieza);
+            if (!es_pieza) {
+                bp_puntos_antes_op(&puntos, op_code, &rbatch, rbatch.len == 0 && stag_n == 0 && path.pt_len == 0, gs,
+                                   gs_top);
+            }
+        }
 #if defined(KRIPTA_B1) || defined(KRIPTA_GU1)
         /* En la superficie de una grabación (FIJO_FRANJAS, que BG1 requiere) solo caben los operadores de
          * bp_fj_solo_ops; con cualquier otro la grabación se descarta y no se sigue leyendo. */
@@ -4775,20 +4880,31 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
         /* BG1: con el lienzo pendiente, todo operador que no sea diferible lo vacía antes. */
         {
             bp_bg1_lienzo *bg1 = bp_bg1_activo(surf, depth);
-            if (bg1 && !bp_bg1_diferible(gs, op_code)) bp_bg1_vaciar(bg1, false);
+            if (bg1 && (es_pieza || !bp_bg1_diferible(gs, op_code))) bp_bg1_vaciar(bg1, false);
         }
 #endif
 #if defined(KRIPTA_V4G)
         /* V4G: los trazos diferidos se pintan antes de cualquier operador no inocuo. */
         /* BG1: `S` con rectángulos en rbatch pinta en su caso (K42) antes de
          * llegar al lote, así que también vacía el lote antes (orden de K0). */
-        if (v4l.n > 0 && (!bp_op_inocuo(op_code) || (op_code == BP_OP1('S') && rbatch.len > 0)))
+        if (v4l.n > 0 && (es_pieza || !bp_op_inocuo(op_code) || (op_code == BP_OP1('S') && rbatch.len > 0)))
             bp_v4_lote_vaciar(&v4l, surf, num_threads);
 #endif
 #if defined(KRIPTA_C1)
         /* C1: todo operador que no sea diferible vacía antes el lote. */
-        if (c1x.lote) bp_c1_antes_op(&c1x, op_code, gs, stag_n, stag_x, stag_y, path.pt_len, rbatch.len, pending_clip);
+        if (es_pieza) bp_c1_vaciar_ctx(&c1x);
+        else if (c1x.lote) bp_c1_antes_op(&c1x, op_code, gs, stag_n, stag_x, stag_y, path.pt_len, rbatch.len, pending_clip);
 #endif
+        if (es_pieza) { /* lo construido para K0 sobra */
+            bp_pieza_meter(&puntos, gs, &pieza, surf);
+            rbatch.len = rbatch.degenerados = 0;
+            stag_n = 0;
+            stag_closed = false;
+            bp_path_reset(&path);
+            n_ops = 0;
+            if (tb.str_len || tb.arr_len) bp_tok_buf_reset(&tb);
+            continue;
+        }
         /* Grupo knockout: cada objeto se pinta solo, con forma, en ko->elem, y luego se compone en el grupo. */
         bp_surface *ko_grupo = NULL;
         if (ko && bp_ko_pinta(op_code)) {
@@ -4855,6 +4971,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                         break;
                     }
                     if (path.pt_len == 0 && bp_rect_batch_admite(&rbatch, &gs->ctm)) {
+                        bp_rect_batch_exacta(&rbatch, x, y, w, h);
                         bp_rect_batch_push(&rbatch, (float)dx0, (float)dy0, (float)dx1, (float)dy1,
                                            w * h < 0.0 ? -1 : 1, w == 0.0 && h == 0.0 ? (const double[2]){x, y} : NULL);
                         break;
@@ -4908,6 +5025,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                         break;
                     }
                     if (bp_rect_batch_admite(&rbatch, &gs->ctm)) {
+                        bp_rect_batch_exacta(&rbatch, ux0, uy0, ux1 - ux0, uy1 - uy0);
                         bp_rect_batch_push(&rbatch, (float)dx0, (float)dy0, (float)dx1, (float)dy1,
                                            sentido,
                                            bp_cuatro_iguales(stag_x, stag_y) ? (const double[2]){ux0, uy0} : NULL);
@@ -4930,6 +5048,9 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
         /* ---- Hot Path Painting ---- */
         case BP_OP1('f'):
         case BP_OP1('F'):
+            if (!bp_puntos_pendiente(&puntos) && pending_clip == 0) {
+                bp_piezas_empezar(&puntos, gs, false, stag_n, stag_closed, stag_x, stag_y, &rbatch, &path, surf);
+            }
             if (stag_n == 0 && rbatch.len > 0 && path.pt_len == 0 && pending_clip == 0 && !rbatch.mixto &&
                 (gs->fill_alpha <= 1e-7f || bp_rellenar_cajas(&rbatch, gs, surf, num_threads, depth))) {
                 rbatch.len = 0;
@@ -4999,6 +5120,9 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
             bp_path_reset(&path);
             break;
         case BP_OP1('S'):
+            if (!bp_puntos_pendiente(&puntos) && pending_clip == 0) {
+                bp_piezas_empezar(&puntos, gs, true, stag_n, stag_closed, stag_x, stag_y, &rbatch, &path, surf);
+            }
             if (stag_n == 0 && rbatch.len > 0 && path.pt_len == 0 && pending_clip == 0 &&
 #ifdef KRIPTA_K42 /* K42 */
                 (gs->stroke_alpha <= 1e-7f || bp_k42_paint_stroke(&rbatch, gs, surf, num_threads, depth))) {
@@ -5012,7 +5136,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
             bp_rect_batch_flush_trazo(&rbatch, &path, pending_clip != 0);
             bp_path_asentar(&path);
             BP_FLUSH_STAG();
-            if (puntos.abierta) { /* el criterio de cierre, antes de que V4G o GU1 tomen el trazo */
+            if (bp_puntos_pendiente(&puntos)) { /* el criterio de cierre, antes de que V4G o GU1 tomen el trazo */
                 bp_punto_forma pf;
                 bp_puntos_ante_trazo(&puntos, gs, &path, surf, &pf);
             }
@@ -5285,6 +5409,9 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
             BP_TOPES();
             break;
         default:
+            if (op_code == BP_OP2('f', '*') && !bp_puntos_pendiente(&puntos) && pending_clip == 0) {
+                bp_piezas_empezar(&puntos, gs, false, stag_n, stag_closed, stag_x, stag_y, &rbatch, &path, surf);
+            }
             if (rbatch.len > 0) bp_rect_batch_flush_to_path(&rbatch, &path);
             BP_FLUSH_STAG();
             bp_exec_cold_op(doc, arena, &rc, &fc, resources, base_ctm, surf,
@@ -5565,7 +5692,8 @@ enum {
     BP_PBIN_TEXT_BLOCK = 6,
     BP_PBIN_CAJA       = 7, /* m l.. l h que es una caja de ejes: en nums, sus n_args vértices y, desde arg_off, la
                              * caja (x0 y0 x1 y1); en str_len, BP_CAJA_* */
-    BP_PBIN_PUNTOS     = 8  /* kripta_puntos_paralelo.inc */
+    BP_PBIN_PUNTOS     = 8, /* kripta_puntos_paralelo.inc */
+    BP_PBIN_PIEZAS     = 9  /* kripta_piezas_paralelo.inc */
 };
 #define BP_CAJA_HORARIA    1u /* recorrida en sentido horario en el espacio de usuario */
 #define BP_CAJA_DEGENERADA 2u /* sus cuatro esquinas son el mismo punto */
@@ -5598,6 +5726,9 @@ typedef struct bp_pbin_slot {
     float *centros;
     bp_punto_tramo *tramos;
     size_t adelanto_cap;
+    bp_punto_tramo *pz_tramos; /* los de las piezas */
+    size_t pz_len, pz_cap;
+    int pz_salto, pz_saltar; /* bp_pbin_tras_pintar */
     bp_puntos_vista vista;
 } bp_pbin_slot;
 
@@ -5798,6 +5929,33 @@ static inline bool bp_pbin_sin_trayecto(const bp_pbin_ctx *ctx) {
     return ctx->rbatch.len == 0 && ctx->stag_n == 0 && ctx->path.pt_len == 0;
 }
 
+static inline void bp_pbin_c1_vaciar(bp_pbin_ctx *ctx);
+
+/* Con algo pendiente en la racha, antes de pintar con op lo construido: true si era una pieza y ya está en ella. */
+static bool bp_pbin_pieza(bp_pbin_ctx *ctx, const bp_gstate *gs, uint32_t op) {
+    bp_puntos_lote *l = &ctx->puntos;
+    bp_pieza pz;
+    if (!bp_op_de_pieza(op) || ctx->pending_clip != 0 ||
+        !bp_pieza_al_pintar(l, gs, op == BP_OP1('S'), ctx->stag_n, ctx->stag_closed, ctx->stag_x, ctx->stag_y, &ctx->rbatch,
+                            &ctx->path, ctx->surf, &pz)) {
+        return false;
+    }
+    bp_pbin_c1_vaciar(ctx);
+    bp_pieza_meter(l, gs, &pz, ctx->surf);
+    ctx->rbatch.len = ctx->rbatch.degenerados = 0;
+    ctx->stag_n = 0;
+    ctx->stag_closed = false;
+    bp_path_reset(&ctx->path);
+    return true;
+}
+
+/* Sin nada pendiente: lo que se va a pintar puede ser la primera pieza de una serie. */
+static inline void bp_pbin_empezar(bp_pbin_ctx *ctx, const bp_gstate *gs, bool trazo) {
+    if (bp_puntos_pendiente(&ctx->puntos) || ctx->pending_clip != 0) return;
+    bp_piezas_empezar(&ctx->puntos, gs, trazo, ctx->stag_n, ctx->stag_closed, ctx->stag_x, ctx->stag_y, &ctx->rbatch,
+                      &ctx->path, ctx->surf);
+}
+
 /* m, l, h y f del contenido por trozos, con los mismos pasos que el intérprete en serie. */
 static inline void bp_pbin_m(bp_pbin_ctx *ctx, const bp_gstate *gs, double x, double y) {
     if (ctx->path.pt_len == 0 && ctx->stag_n == 0 &&
@@ -5844,6 +6002,7 @@ static inline void bp_pbin_caja(bp_pbin_ctx *ctx, const bp_gstate *gs, double ux
         return;
     }
     if (admitida || bp_rect_batch_admite(&ctx->rbatch, &gs->ctm)) {
+        bp_rect_batch_exacta(&ctx->rbatch, ux0, uy0, ux1 - ux0, uy1 - uy0);
         bp_rect_batch_push(&ctx->rbatch, (float)dx0, (float)dy0, (float)dx1, (float)dy1, sentido,
                            degenerada ? (const double[2]){ux0, uy0} : NULL);
         return;
@@ -5876,6 +6035,7 @@ static void bp_pbin_h(bp_pbin_ctx *ctx, const bp_gstate *gs) {
 }
 
 static void bp_pbin_f(bp_pbin_ctx *ctx, bp_gstate *gs) {
+    bp_pbin_empezar(ctx, gs, false);
     if (ctx->stag_n == 0 && ctx->rbatch.len > 0 && ctx->path.pt_len == 0 && ctx->pending_clip == 0 && !ctx->rbatch.mixto &&
         (gs->fill_alpha <= 1e-7f || bp_rellenar_cajas(&ctx->rbatch, gs, ctx->surf, 0, ctx->depth))) {
         ctx->rbatch.len = 0;
@@ -5973,6 +6133,7 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
         }
     }
 #endif
+    if (bp_puntos_pendiente(&ctx->puntos) && bp_pbin_pieza(ctx, gs, op_code)) return;
     bp_puntos_antes_op(&ctx->puntos, op_code, &ctx->rbatch, bp_pbin_sin_trayecto(ctx), gs, ctx->gs_top);
 #if defined(KRIPTA_C1)
     if (ctx->depth == 0 && ctx->c1.lote) {
@@ -6010,6 +6171,7 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
                     return;
                 }
                 if (ctx->path.pt_len == 0 && bp_rect_batch_admite(&ctx->rbatch, &gs->ctm)) {
+                    bp_rect_batch_exacta(&ctx->rbatch, x, y, w, h);
                     bp_rect_batch_push(&ctx->rbatch, (float)dx0, (float)dy0, (float)dx1, (float)dy1,
                                        w * h < 0.0 ? -1 : 1, w == 0.0 && h == 0.0 ? (const double[2]){x, y} : NULL);
                     return;
@@ -6028,6 +6190,7 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
         bp_pbin_f(ctx, gs);
         return;
     case BP_OP1('S'):
+        bp_pbin_empezar(ctx, gs, true);
         if (ctx->stag_n == 0 && ctx->rbatch.len > 0 && ctx->path.pt_len == 0 && ctx->pending_clip == 0 &&
             (gs->stroke_alpha <= 1e-7f || bp_rect_batch_paint_stroke(&ctx->rbatch, gs, ctx->surf))) {
             ctx->rbatch.len = 0;
@@ -6173,6 +6336,7 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
                            ctx->num_threads, ctx->depth, ctx->base_ctm, pp, &end, NULL);
         return;
     default:
+        if (op_code == BP_OP2('f', '*')) bp_pbin_empezar(ctx, gs, false);
         if (ctx->rbatch.len > 0) bp_rect_batch_flush_to_path(&ctx->rbatch, &ctx->path);
         bp_pbin_flush_stag(ctx);
         bp_exec_cold_op(ctx->doc, ctx->arena, &ctx->rc, &ctx->fc, ctx->resources,
@@ -6197,6 +6361,11 @@ static inline bp_c1_ctx *bp_pbin_c1_poner(bp_pbin_ctx *ctx) {
     }
     return previo;
 }
+static inline void bp_pbin_c1_vaciar(bp_pbin_ctx *ctx) {
+    if (ctx->depth == 0) bp_c1_vaciar_ctx(&ctx->c1);
+}
+#else
+static inline void bp_pbin_c1_vaciar(bp_pbin_ctx *ctx) { (void)ctx; }
 #endif
 
 /* Ejecuta buf[0, len). buf se puede leer hasta vista (>= buf + len) para saber qué sigue al último operador. */
@@ -6436,12 +6605,17 @@ static bool bp_pbin_fundir_texto(bp_pbin_slot *s, uint32_t tf_off, uint16_t tf_l
     return true;
 }
 
+static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s);
 #if defined(KRIPTA_PUNTOS)
 #include "kripta_puntos_paralelo.inc" /* trayectos hechos solo de puntos en la ruta pbin */
+#include "kripta_piezas_paralelo.inc" /* y los que son una pieza subpíxel */
 #else
-static inline const uint8_t *bp_pbin_tras_trazo(const bp_pbin_slot *s, const uint8_t *p, const uint8_t *fin) {
-    (void)s, (void)fin;
+static inline const uint8_t *bp_pbin_tras_pintar(const bp_pbin_slot *s, uint32_t op, const uint8_t *p, const uint8_t *fin) {
+    (void)s, (void)op, (void)fin;
     return p;
+}
+static inline void bp_pbin_piezas(bp_pbin_ctx *ctx, const bp_pbin_slot *s, const bp_pbin_cmd *cmd) {
+    (void)ctx, (void)s, (void)cmd;
 }
 #endif
 
@@ -6742,7 +6916,9 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
             tmp_str_len = 0;
             tmp_kind = BP_PBIN_NUMS;
             tmp_complex = false;
-            if (op_code == BP_OP1('S')) p = bp_pbin_tras_trazo(s, p, fast_end);
+            if (op_code == BP_OP1('S') || op_code == BP_OP1('f') || op_code == BP_OP1('F') || op_code == BP_OP2('f', '*')) {
+                p = bp_pbin_tras_pintar(s, op_code, p, fast_end);
+            }
             last_good_end = (size_t)(p - data);
             op_start = p;
             continue;
@@ -6889,11 +7065,30 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
             }
         }
 #endif
-        if (ctx->puntos.abierta) {
+        if (cmd->kind == BP_PBIN_PIEZAS) {
+            bp_pbin_piezas(ctx, s, cmd);
+            continue;
+        }
+        if (bp_puntos_pendiente(&ctx->puntos)) {
+            const bp_gstate *gs = &ctx->gs_stack[ctx->gs_top];
+            if (cmd->kind == BP_PBIN_POLY_FILL && bp_pbin_sin_trayecto(ctx) && cmd->n_args <= BP_PIEZA_VERT) {
+                const double *v = nums + cmd->arg_off;
+                for (int k = 0; k < cmd->n_args; k++) {
+                    ctx->stag_x[k] = v[2 * k];
+                    ctx->stag_y[k] = v[2 * k + 1];
+                }
+                ctx->stag_n = cmd->n_args;
+                ctx->stag_closed = true;
+                if (bp_pbin_pieza(ctx, gs, cmd->op_code)) continue;
+                ctx->stag_n = 0;
+                ctx->stag_closed = false;
+            } else if (cmd->kind == BP_PBIN_NUMS && bp_pbin_pieza(ctx, gs, cmd->op_code)) {
+                continue;
+            }
             /* El texto pinta; un polígono diminuto es un f con su trayecto; una secuencia cruda decide operador a
              * operador. */
             if (cmd->kind == BP_PBIN_TEXT_BLOCK) {
-                bp_puntos_cerrar(&ctx->puntos);
+                bp_puntos_cortar(&ctx->puntos);
             } else if (cmd->kind != BP_PBIN_RAW_SEQ) {
                 bp_puntos_antes_op(&ctx->puntos, cmd->op_code, &ctx->rbatch,
                                    cmd->kind != BP_PBIN_POLY_FILL && bp_pbin_sin_trayecto(ctx),
@@ -6952,6 +7147,12 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
             bp_gstate *gs = &ctx->gs_stack[ctx->gs_top];
             const double *v = nums + cmd->arg_off;
             int nv = cmd->n_args;
+            if (!bp_puntos_pendiente(&ctx->puntos) && nv > 2 && nv <= BP_PIEZA_VERT && bp_pbin_sin_trayecto(ctx) &&
+                ctx->pending_clip == 0 && bp_t3_nivel <= 0 &&
+                bp_pieza_cerca(&gs->ctm, false, nv, v[2] - v[0], v[3] - v[1], v[4] - v[0], v[5] - v[1]) &&
+                bp_piezas_pintura(&ctx->puntos, gs, false, ctx->surf)) {
+                bp_pieza_primera(&ctx->puntos, gs, gs->fill_rgb);
+            }
             if (ctx->path.pt_len == 0 && ctx->stag_n == 0 && ctx->rbatch.len == 0 &&
                 ctx->pending_clip == 0 && !gs->smask_dict && gs->fill_cs != BP_CS_PATTERN) {
                 if (gs->fill_alpha <= 1e-7f) continue;
@@ -7060,6 +7261,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                         break;
                     }
                     if (ctx->path.pt_len == 0 && bp_rect_batch_admite(&ctx->rbatch, &gs->ctm)) {
+                        bp_rect_batch_exacta(&ctx->rbatch, x, y, w, h);
                         bp_rect_batch_push(&ctx->rbatch, (float)dx0, (float)dy0, (float)dx1, (float)dy1,
                                            w * h < 0.0 ? -1 : 1, w == 0.0 && h == 0.0 ? (const double[2]){x, y} : NULL);
                         break;
@@ -7078,6 +7280,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
             bp_pbin_f(ctx, gs);
             break;
         case BP_OP1('S'):
+            bp_pbin_empezar(ctx, gs, true);
             if (ctx->stag_n == 0 && ctx->rbatch.len > 0 && ctx->path.pt_len == 0 && ctx->pending_clip == 0 &&
                 (gs->stroke_alpha <= 1e-7f || bp_rect_batch_paint_stroke(&ctx->rbatch, gs, ctx->surf))) {
                 ctx->rbatch.len = 0;
@@ -7267,6 +7470,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
             }
             break;
         default: {
+            if (cmd->op_code == BP_OP2('f', '*')) bp_pbin_empezar(ctx, gs, false);
             if (ctx->rbatch.len > 0) bp_rect_batch_flush_to_path(&ctx->rbatch, &ctx->path);
             bp_pbin_flush_stag(ctx);
             bp_op_val cops[20];
@@ -7825,6 +8029,7 @@ static int bp_k5_exec_contenido(bp_doc *doc, bp_arena *arena, const bp_val **stm
         free(ctx->slots[t].nums);
         free(ctx->slots[t].centros);
         free(ctx->slots[t].tramos);
+        free(ctx->slots[t].pz_tramos);
     }
     bp_pbin_soltar(ctx);
     free(k);

@@ -181,13 +181,17 @@ static bool plano_directorio(bp_puntos_plano *p) {
     p->tes = (uint64_t **)calloc(n, sizeof(uint64_t *));
     p->usadas = (int *)malloc(n * sizeof(int));
     p->libres = (uint64_t **)malloc(n * sizeof(uint64_t *));
-    if (!p->tes || !p->usadas || !p->libres) {
+    p->piezas = (bp_pieza_px **)calloc(n, sizeof(bp_pieza_px *));
+    p->p_libres = (bp_pieza_px **)malloc(n * sizeof(bp_pieza_px *));
+    if (!p->tes || !p->usadas || !p->libres || !p->piezas || !p->p_libres) {
         free(p->tes);
         free(p->usadas);
         free(p->libres);
-        p->tes = NULL;
+        free(p->piezas);
+        free(p->p_libres);
+        p->tes = p->libres = NULL;
+        p->piezas = p->p_libres = NULL;
         p->usadas = NULL;
-        p->libres = NULL;
         return false;
     }
     return true;
@@ -206,24 +210,6 @@ static uint64_t *plano_palabra(bp_puntos_plano *p, int px, int py) {
         p->usadas[p->n_usadas++] = ti;
     }
     return &t[(py % BP_PUNTOS_TESELA) * BP_PUNTOS_TESELA + px % BP_PUNTOS_TESELA];
-}
-
-/* OR de n tramos en el plano, los de sus filas (sin memoria para una tesela, esas muestras se componen en su sitio). */
-void bp_puntos_plano_sumar(bp_puntos_plano *p, const bp_punto_tramo *v, size_t n) {
-    for (; n > 0; v++, n--) {
-        const int py = v->s / 8;
-        if (py < p->y0 || py >= p->y1) continue;
-        for (int c = v->k0 / 8; c <= v->k1 / 8; c++) {
-            const uint64_t m = punto_bits(v->k0, v->k1, c) << (8 * (v->s & 7));
-            uint64_t *q = plano_palabra(p, c, py);
-            if (q) {
-                *q |= m;
-            } else {
-                stroke_put_px(p->surf, p->clip, NULL, 0, 0, 0, c, py, (float)__builtin_popcountll(m) * (1.0f / 64.0f),
-                              p->r, p->g, p->b, 1.0f, BP_BM_NORMAL);
-            }
-        }
-    }
 }
 
 enum {
@@ -277,6 +263,34 @@ static inline void tramos_unir(tramos_abiertos *t, int64_t s, int64_t k0, int64_
     } else {
         if (k0 < *ta) *ta = k0;
         if (k1 > *tb) *tb = k1;
+    }
+}
+
+#include "kripta_trazo_piezas.inc" /* las piezas subpíxel, en el mismo plano */
+
+/* OR de n tramos en el plano, los de sus filas (sin memoria para una tesela, esas muestras se componen en su sitio). */
+void bp_puntos_plano_sumar(bp_puntos_plano *p, const bp_punto_tramo *v, size_t n) {
+    for (; n > 0; v++, n--) {
+        const int py = bp_tramo_fila(v);
+        if (py < p->y0 || py >= p->y1) continue;
+        if (v->s < 0) {
+            bp_pieza_px *u = plano_pieza(p, v->k0 & 65535, py);
+            if (u) u->q = cuenta_mas(u->q, v);
+            continue;
+        }
+        const bool de_pieza = v->k0 < 0;
+        const int32_t k0 = de_pieza ? ~v->k0 : v->k0;
+        for (int c = k0 / 8; c <= v->k1 / 8; c++) {
+            const uint64_t m = punto_bits(k0, v->k1, c) << (8 * (v->s & 7));
+            bp_pieza_px *u = de_pieza ? plano_pieza(p, c, py) : NULL;
+            uint64_t *q = u ? &u->m : plano_palabra(p, c, py);
+            if (q) {
+                *q |= m;
+            } else {
+                stroke_put_px(p->surf, p->clip, NULL, 0, 0, 0, c, py, (float)__builtin_popcountll(m) * (1.0f / 64.0f),
+                              p->r, p->g, p->b, 1.0f, BP_BM_NORMAL);
+            }
+        }
     }
 }
 
@@ -364,6 +378,10 @@ void bp_puntos_plano_componer(bp_puntos_plano *p) {
         uint64_t *t = p->tes[ti];
         int px0 = (ti % p->tw) * BP_PUNTOS_TESELA;
         int py0 = (ti / p->tw + p->ty0) * BP_PUNTOS_TESELA;
+        if (p->piezas[ti]) {
+            piezas_componer(p, ti, t, px0, py0);
+            continue;
+        }
         for (int i = 0; i < BP_PUNTOS_TESELA * BP_PUNTOS_TESELA; i++) {
             uint64_t m = t[i];
             if (m == 0) continue;
@@ -380,8 +398,12 @@ void bp_puntos_plano_componer(bp_puntos_plano *p) {
 void bp_puntos_plano_liberar(bp_puntos_plano *p) {
     for (int k = 0; k < p->n_usadas; k++) free(p->tes[p->usadas[k]]);
     for (int k = 0; k < p->n_libres; k++) free(p->libres[k]);
+    for (int k = 0; k < p->n_usadas; k++) free(p->piezas[p->usadas[k]]);
+    for (int k = 0; k < p->n_p_libres; k++) free(p->p_libres[k]);
     free(p->tes);
     free(p->usadas);
     free(p->libres);
+    free(p->piezas);
+    free(p->p_libres);
     bp_puntos_plano_iniciar(p, p->w, p->y0, p->y1);
 }

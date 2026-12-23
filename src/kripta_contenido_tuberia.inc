@@ -82,6 +82,50 @@ typedef struct ao_tub {
     g60_cfg cfg;
 } ao_tub;
 
+/* Los tramos de la orden cmd de piezas vista como v, para bp_pbin_piezas. En f y k, la forma de la anterior. */
+static void bp_piezas_adelantar(bp_pbin_slot *s, const bp_pbin_cmd *cmd, const bp_puntos_vista *v, const bp_surface *surf,
+                                bp_pieza_clave *k, bp_pieza_forma *f, bool *hay) {
+    bp_piezas_cab cab;
+    bp_pieza pz;
+    bp_pieza_clave q;
+    memcpy(&cab, s->nums + cmd->arg_off, sizeof(cab));
+    bp_piezas_de_cab(&cab, &pz);
+    if (surf->w > BP_PIEZA_SUP_MAX || surf->h > BP_PIEZA_SUP_MAX ||
+        !bp_pieza_clave_de(&pz, v->ctm, v->grosor, (int)v->remate, &q)) {
+        return;
+    }
+    if (!*hay || memcmp(&q, k, sizeof(q)) != 0) {
+        *hay = bp_pieza_forma_de(&q, f);
+        *k = q;
+        if (!*hay) return;
+    }
+    const size_t de = s->pz_len;
+    const double *p = s->nums + cmd->arg_off + BP_PIEZAS_CAB;
+    for (uint32_t i = 0; i < cmd->str_off; i += BP_PUNTOS_BUFER) {
+        float c[2 * BP_PUNTOS_BUFER];
+        const uint32_t m = cmd->str_off - i < BP_PUNTOS_BUFER ? cmd->str_off - i : BP_PUNTOS_BUFER;
+        const uint32_t nc = bp_piezas_centros(&v->ctm, f, p + 2 * i, m, surf, c);
+        for (size_t j = 0, hechas; j < nc; j += hechas) {
+            if (s->pz_len + BP_PIEZAS_TRAMOS > s->pz_cap) {
+                const size_t cap = s->pz_cap ? 2 * s->pz_cap : 16 * BP_PIEZAS_TRAMOS;
+                bp_punto_tramo *t = (bp_punto_tramo *)realloc(s->pz_tramos, cap * sizeof(*t));
+                if (!t) {
+                    s->pz_len = de;
+                    return;
+                }
+                s->pz_tramos = t;
+                s->pz_cap = cap;
+            }
+            s->pz_len += bp_piezas_reducir(f, c + 2 * j, nc - j, surf->w, surf->h, s->pz_tramos + s->pz_len, &hechas);
+        }
+    }
+    if (s->pz_len - de > UINT32_MAX) return;
+    cab.hechos = 1;
+    cab.tramos = de;
+    cab.n_tramos = (uint32_t)(s->pz_len - de);
+    memcpy(s->nums + cmd->arg_off, &cab, sizeof(cab));
+}
+
 /* Ejecución especulativa: en el hilo que ha leído el trozo de s, lo que pintan sus puntos si al repetirlo se ven como
  * dice v: los tramos de cada orden o, si serían más que puntos, sus centros en el dispositivo. bp_pbin_puntos los usa
  * solo si se ven así, bit a bit; si no, parte de los pares originales, que siguen en nums. */
@@ -96,9 +140,15 @@ static void ao_adelantar(bp_pbin_slot *s, const bp_puntos_vista *v, const bp_sur
         if (s->adelanto_cap == 0) return;
     }
     s->vista = *v;
+    s->pz_len = 0;
+    bp_pieza_clave pz_clave;
+    bp_pieza_forma pz_forma;
+    bool hay_pz = false;
+    const bool redondos = v->forma.qa > 0.0;
     for (size_t i = 0; i < s->cmds_len; i++) {
         bp_pbin_cmd *cmd = &s->cmds[i];
-        if (cmd->kind != BP_PBIN_PUNTOS || cmd->str_off >= UINT16_MAX) continue;
+        if (cmd->kind == BP_PBIN_PIEZAS) bp_piezas_adelantar(s, cmd, v, surf, &pz_clave, &pz_forma, &hay_pz);
+        if (cmd->kind != BP_PBIN_PUNTOS || !redondos || cmd->str_off >= UINT16_MAX) continue;
         float *c = s->centros + cmd->arg_off;
         const uint32_t nc = bp_puntos_centros(&v->ctm, s->nums + cmd->arg_off, cmd->str_off, surf, c);
         bp_punto_tramo *tr = s->tramos + cmd->arg_off / 2;

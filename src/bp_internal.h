@@ -925,19 +925,64 @@ static inline bool bp_punto_cerca(double cx, double cy, int w, int y0, int y1) {
 }
 
 /* Las muestras [k0, k1] de la fila de muestras s (8 por píxel en cada eje): lo que cubren unos puntos es una lista de
- * tramos (kripta_trazo_puntos.inc), función pura de su forma, sus centros y el tamaño de la superficie. */
+ * tramos (kripta_trazo_puntos.inc), función pura de su forma, sus centros y el tamaño de la superficie.
+ * Los de las piezas (kripta_trazo_piezas.inc) llevan ~k0 < 0 en k0, y entre ellos van también sus aportes: con
+ * s = ~fila < 0, lo que suman en el píxel de columna k0 & 65535 su área, k1 (2^24: un píxel), y las muestras que tocan,
+ * k0 >> 16, contadas tantas veces como piezas las tocan. */
 typedef struct bp_punto_tramo {
     int32_t s, k0, k1;
 } bp_punto_tramo;
+/* Las piezas de un píxel: las muestras que cubren y su cuenta (kripta_trazo_piezas.inc). */
+typedef struct bp_pieza_px {
+    uint64_t m, q;
+} bp_pieza_px;
+static inline int bp_tramo_fila(const bp_punto_tramo *v) { /* fila de píxeles */
+    return v->s < 0 ? ~v->s : v->s / 8;
+}
 /* Cómo se ven unos puntos: con el tamaño de la superficie y sus coordenadas, todo lo que decide sus tramos. */
 typedef struct bp_puntos_vista {
     bp_mat ctm;
-    bp_punto_forma forma;
+    bp_punto_forma forma; /* de los puntos; de ceros si no son de racha */
+    double grosor, remate;
 } bp_puntos_vista;
 #define BP_PUNTOS_LADO_MAX (INT32_MAX / 8) /* lado, en píxeles, de una superficie cuyas muestras caben en un tramo */
 /* En v, los tramos de los n puntos de forma f y centros c (pares x, y) en una superficie de w x h. Devuelve cuántos; 0 si
  * serían más que puntos. */
 size_t bp_puntos_tramos(const bp_punto_forma *f, const float *c, size_t n, int w, int h, bp_punto_tramo *v);
+
+/* Pieza subpíxel (kripta_trazo_piezas.inc): un segmento (trazo de un subcamino abierto de dos vértices) o un polígono
+ * convexo relleno. Primer vértice y lo que distan de él los demás, en el espacio de usuario. */
+enum { BP_PIEZA_VERT = 8, BP_PIEZA_LADOS = 24, BP_PIEZA_SUP_MAX = 65535 };
+#define BP_PIEZA_LADO 1.2 /* lo que mide como mucho un relleno en cada eje, en píxeles; un segmento, uno */
+typedef struct bp_pieza {
+    int n;
+    bool trazo;
+    double x, y, dx[BP_PIEZA_VERT], dy[BP_PIEZA_VERT]; /* dx[0] = dy[0] = 0 */
+} bp_pieza;
+/* Todo lo que decide la forma de una pieza en el dispositivo, comparable byte a byte: lo que distan sus vértices del
+ * primero, en 2^-20 px, y, si es un trazo, la parte lineal de la CTM, el grosor y el remate. */
+typedef struct bp_pieza_clave {
+    double m[4], grosor;
+    int32_t remate, n; /* remate: -1, un relleno */
+    int32_t qx[BP_PIEZA_VERT], qy[BP_PIEZA_VERT];
+} bp_pieza_clave;
+/* La forma: un polígono convexo alrededor del centro de su caja, de medio ancho ex y medio alto ey (no más de 1). */
+typedef struct bp_pieza_forma {
+    double ex, ey;
+    double cx, cy; /* del primer vértice al centro */
+    int n;
+    double x[BP_PIEZA_LADOS], y[BP_PIEZA_LADOS]; /* en el sentido de área positiva */
+    uint32_t area; /* 2^24: un píxel */
+} bp_pieza_forma;
+/* false si la pieza no es subpíxel */
+bool bp_pieza_clave_de(const bp_pieza *pz, bp_mat ctm, double line_width, int line_cap, bp_pieza_clave *k);
+/* false si no es convexa o no cubre área (y entonces no es una pieza) */
+bool bp_pieza_forma_de(const bp_pieza_clave *k, bp_pieza_forma *f);
+/* En v, de BP_PIEZAS_TRAMOS, los tramos de las primeras piezas de las n de forma f y centros c, en una superficie de
+ * w x h; en hechas, cuántas son. */
+#define BP_PIEZAS_TRAMOS 1536
+size_t bp_piezas_reducir(const bp_pieza_forma *f, const float *c, size_t n, int w, int h, bp_punto_tramo *v,
+                         size_t *hechas);
 
 /* Plano de máscaras de 8 x 8 muestras por píxel de una racha de puntos opacos de la misma pintura, en las filas
  * [y0, y1) (kripta_trazo_puntos.inc): poner hace el OR de las máscaras de los n puntos de centros c (pares x, y), sumar
@@ -951,6 +996,9 @@ typedef struct bp_puntos_plano {
     int *usadas, n_usadas;
     uint64_t **libres;   /* teselas vacías para reutilizar */
     int n_libres;
+    bp_pieza_px **piezas; /* tw * th: las piezas de cada píxel de la tesela; NULL, no las hay */
+    bp_pieza_px **p_libres;
+    int n_p_libres;
     bp_surface *surf;    /* pintura de la racha abierta */
     const uint8_t *clip;
     float r, g, b;

@@ -25,7 +25,17 @@
  * Memoria: la racha se cierra (se compone) y sigue cuando llega a BP_PUNTOS_MAX_TESELAS teselas distintas; las
  * teselas se cuentan sobre toda la superficie, igual en todas las rutas (con menos teselas que el tope en toda la
  * superficie no hace falta contarlas).
- * Sin KRIPTA_PUNTOS no hay rachas y todo trazo va a K0. */
+ * Sin KRIPTA_PUNTOS no hay rachas y todo trazo va a K0.
+ *
+ * Piezas (2026-12-23). En la racha entran también las piezas subpíxel (kripta_trazo_piezas.inc): un trayecto que es solo
+ * un segmento corto y fino, trazado con `S` y cualquier remate, o solo un polígono convexo de menos de un píxel, relleno
+ * con f, F o f*, con las mismas condiciones de pintura. Lo que las distingue de un punto es que K0 sabe pintar una suelta
+ * (atenúa los trazos finos y da a un píxel todo lo diminuto) y falla con muchas juntas: compone cada una con las de antes
+ * como si taparan partes independientes del píxel, y una llamada por pieza cuesta microsegundos. Por eso las
+ * BP_PIEZAS_ESPERA primeras de una serie de la misma pintura van a K0 y la racha empieza con la siguiente; si ya hay una
+ * abierta con esa pintura, entran desde la primera. La serie empieza cuando dos posibles piezas seguidas son del mismo
+ * color, y se corta donde se cerraría una racha.
+ * Lo que haya construido se mira solo al pintarlo (bp_pieza_construida, en bp_render.c). */
 
 typedef struct bp_puntos_lote bp_puntos_lote;
 
@@ -35,6 +45,8 @@ static _Thread_local bp_puntos_lote *bp_puntos_tls;
 #if defined(KRIPTA_PUNTOS)
 #define BP_PUNTOS_MAX_TESELAS 2048 /* 2048 teselas de 32 x 32 px: 16 MiB de máscaras por racha */
 #define BP_PUNTOS_BUFER 256        /* centros que se juntan antes de pasar al plano */
+#define BP_PIEZAS_ESPERA 16        /* piezas seguidas de la misma pintura que pinta K0 antes de abrir una racha */
+#define BP_PIEZAS_COLA 4096        /* tramos que se juntan antes de encolarlos para las bandas */
 
 struct a70_reg;
 struct bp_puntos_lote {
@@ -59,13 +71,23 @@ struct bp_puntos_lote {
     void (*a70_poner)(struct a70_reg *r, bp_puntos_lote *l, const float *c, uint32_t n);
     void (*a70_sumar)(struct a70_reg *r, bp_puntos_lote *l, const bp_punto_tramo *v, uint32_t n);
     void (*a70_cerrar)(struct a70_reg *r);
+    int espera;            /* piezas de la serie que ha pintado K0 (sin racha abierta); su pintura, en clip, r, g y b */
+    float pz_rgb[3];       /* el color de la última que puso o pudo empezar una serie */
+    bool propia;           /* lo que pinta K0 es una de ellas: no corta la serie */
+    bp_pieza_clave pz_clave;
+    bool pz_vista, pz_apta;
+    bp_pieza_forma pz_forma; /* la de los n_pz centros de pz_buf */
+    size_t n_pz, n_cola;
+    bp_punto_tramo *cola;  /* con a70: tramos de piezas que aún no se han encolado */
     size_t n_buf;          /* sin a70: centros de forma `forma` que aún no están en el plano */
     float buf[2 * BP_PUNTOS_BUFER];
+    float pz_buf[2 * BP_PUNTOS_BUFER];
 };
 
 static void bp_puntos_iniciar(bp_puntos_lote *l, bp_surface *surf) {
     memset(l, 0, offsetof(bp_puntos_lote, buf));
     l->surf = surf;
+    l->pz_rgb[0] = -1.0f; /* ninguno */
     l->tw = (surf->w - 1) / BP_PUNTOS_TESELA + 1;
     l->th = (surf->h - 1) / BP_PUNTOS_TESELA + 1;
     l->contar = (size_t)l->tw * (size_t)l->th > BP_PUNTOS_MAX_TESELAS;
@@ -77,10 +99,46 @@ static void bp_puntos_volcar(bp_puntos_lote *l) {
     l->n_buf = 0;
 }
 
+/* n tramos de piezas, al plano o a las bandas. */
+static void bp_piezas_encolar(bp_puntos_lote *l, const bp_punto_tramo *v, size_t n) {
+    if (!l->a70) {
+        bp_puntos_plano_sumar(&l->plano, v, n);
+        return;
+    }
+    if (!l->cola) l->cola = (bp_punto_tramo *)malloc(BP_PIEZAS_COLA * sizeof(bp_punto_tramo));
+    if (l->n_cola + n > BP_PIEZAS_COLA) {
+        l->a70_sumar(l->a70, l, l->cola, (uint32_t)l->n_cola);
+        l->n_cola = 0;
+    }
+    if (!l->cola || n > BP_PIEZAS_COLA) {
+        if (n > 0) l->a70_sumar(l->a70, l, v, (uint32_t)n);
+        return;
+    }
+    memcpy(l->cola + l->n_cola, v, n * sizeof(*v));
+    l->n_cola += n;
+}
+
+/* Las n piezas de forma f y centros c. */
+static void bp_piezas_reducir_en(bp_puntos_lote *l, const bp_pieza_forma *f, const float *c, size_t n) {
+    bp_punto_tramo t[BP_PIEZAS_TRAMOS];
+    for (size_t i = 0, k; i < n; i += k) {
+        bp_piezas_encolar(l, t, bp_piezas_reducir(f, c + 2 * i, n - i, l->surf->w, l->surf->h, t, &k));
+    }
+}
+
+static void bp_piezas_volcar(bp_puntos_lote *l) {
+    if (l->n_pz > 0) bp_piezas_reducir_en(l, &l->pz_forma, l->pz_buf, l->n_pz);
+    l->n_pz = 0;
+}
+
 /* Compone la racha abierta (o cierra la encolada). */
 static void bp_puntos_cerrar(bp_puntos_lote *l) {
     l->vigila = false;
+    if (!l->propia) l->espera = 0;
     if (!l->abierta) return;
+    bp_piezas_volcar(l);
+    if (l->n_cola > 0) l->a70_sumar(l->a70, l, l->cola, (uint32_t)l->n_cola);
+    l->n_cola = 0;
     if (l->a70) {
         l->a70_cerrar(l->a70);
     } else {
@@ -97,8 +155,21 @@ static void bp_puntos_liberar(bp_puntos_lote *l) {
     bp_puntos_plano_liberar(&l->plano);
     free(l->marca);
     free(l->tocadas);
+    free(l->cola);
     l->marca = NULL;
     l->tocadas = NULL;
+    l->cola = NULL;
+}
+
+/* ¿Hay algo que un operador pueda cerrar: una racha o una serie de piezas? */
+static inline bool bp_puntos_pendiente(const bp_puntos_lote *l) {
+    return l->abierta || l->espera > 0;
+}
+
+/* Lo que sigue no es una pieza: cierra la racha y corta la serie. */
+static void bp_puntos_cortar(bp_puntos_lote *l) {
+    l->propia = false;
+    bp_puntos_cerrar(l);
 }
 
 /* Antes de ejecutar op, con rb el lote de rectángulos, sin_trayecto si no hay nada construido y gs el estado actual, en
@@ -107,13 +178,14 @@ static void bp_puntos_liberar(bp_puntos_lote *l) {
  * pinta en su sitio si no hay ninguno degenerado. */
 static inline void bp_puntos_antes_op(bp_puntos_lote *l, uint32_t op, const struct bp_rect_batch *rb,
                                       bool sin_trayecto, const bp_gstate *gs, int gs_top) {
-    if (!l->abierta) return;
+    if (!bp_puntos_pendiente(l)) return;
     bool cierra;
     switch (op) {
     case BP_OP1('f'): case BP_OP1('F'): case BP_OP2('f', '*'):
         cierra = !sin_trayecto && (gs->fill_alpha > 1e-7f || gs->fill_cs == BP_CS_PATTERN);
         break;
     case BP_OP1('B'): case BP_OP2('B', '*'): case BP_OP1('b'): case BP_OP2('b', '*'):
+        l->propia = false;
         cierra = !sin_trayecto;
         break;
     case BP_OP1('S'):
@@ -121,10 +193,12 @@ static inline void bp_puntos_antes_op(bp_puntos_lote *l, uint32_t op, const stru
         break;
     case BP_OP2('s', 'h'): case BP_OP2('B', 'I'): case BP_OP2('D', 'o'):
     case BP_OP2('T', 'j'): case BP_OP2('T', 'J'): case BP_OP1('\''): case BP_OP1('"'):
+        l->propia = false;
         cierra = true;
         break;
     case BP_OP1('Q'):
         cierra = gs_top > 0 && gs->clip_owned && gs->clip_mask && gs->clip_mask == l->clip;
+        if (cierra) l->propia = false;
         break;
     default:
         cierra = false;
@@ -136,7 +210,7 @@ static inline void bp_puntos_antes_op(bp_puntos_lote *l, uint32_t op, const stru
 /* Antes de recortar con el estado gs: si se va a escribir en la máscara de la racha, la cierra. Si gs no es dueño de su
  * máscara, el recorte va a una copia. */
 static inline void bp_puntos_ante_recorte(bp_puntos_lote *l, const bp_gstate *gs) {
-    if (gs->clip_owned && gs->clip_mask && gs->clip_mask == l->clip) bp_puntos_cerrar(l);
+    if (gs->clip_owned && gs->clip_mask && gs->clip_mask == l->clip) bp_puntos_cortar(l);
 }
 
 /* ¿Son de racha los puntos de grosor y CTM los de gs? En f, su forma. La CTM lineal y el grosor cambian poco: la
@@ -182,10 +256,12 @@ static bp_trazo_clase bp_puntos_clase(bp_puntos_lote *l, const bp_gstate *gs, co
     return racha ? BP_TRAZO_RACHA : BP_TRAZO_OTRO;
 }
 
-/* Las teselas (de toda la superficie) que toca la caja del punto de centro (fx, fy); false si cae fuera. */
-static bool bp_puntos_teselas(const bp_puntos_lote *l, float fx, float fy, int *tx0, int *ty0, int *tx1, int *ty1) {
-    double x0 = floor((double)fx - l->forma.ex), x1 = floor((double)fx + l->forma.ex);
-    double y0 = floor((double)fy - l->forma.ey), y1 = floor((double)fy + l->forma.ey);
+/* Las teselas (de toda la superficie) que toca la caja de centro (fx, fy) y medio ancho y alto ex y ey; false si cae
+ * fuera. */
+static bool bp_puntos_teselas(const bp_puntos_lote *l, float fx, float fy, double ex, double ey, int *tx0, int *ty0,
+                             int *tx1, int *ty1) {
+    double x0 = floor((double)fx - ex), x1 = floor((double)fx + ex);
+    double y0 = floor((double)fy - ey), y1 = floor((double)fy + ey);
     if (x0 < 0.0) x0 = 0.0;
     if (y0 < 0.0) y0 = 0.0;
     if (x1 > (double)(l->surf->w - 1)) x1 = (double)(l->surf->w - 1);
@@ -198,12 +274,12 @@ static bool bp_puntos_teselas(const bp_puntos_lote *l, float fx, float fy, int *
     return true;
 }
 
-/* Cuenta en la racha las teselas que toca el punto de centro (fx, fy); si pasaría del tope, antes compone lo que hay y
+/* Cuenta en la racha las teselas que toca el punto o la pieza de esa caja; si pasaría del tope, antes compone lo que hay y
  * la racha sigue. */
 __attribute__((noinline))
-static void bp_puntos_contar(bp_puntos_lote *l, float fx, float fy) {
+static void bp_puntos_contar(bp_puntos_lote *l, float fx, float fy, double ex, double ey) {
     int tx0, ty0, tx1, ty1;
-    if (!bp_puntos_teselas(l, fx, fy, &tx0, &ty0, &tx1, &ty1)) return;
+    if (!bp_puntos_teselas(l, fx, fy, ex, ey, &tx0, &ty0, &tx1, &ty1)) return;
     if (!l->marca) {
         size_t n = (size_t)l->tw * (size_t)l->th;
         l->marca = (uint8_t *)calloc(n, 1);
@@ -273,7 +349,7 @@ static void bp_puntos_encolar(bp_puntos_lote *l, const float *c, uint32_t n) {
 static void bp_puntos_poner(bp_puntos_lote *l, const float *c, uint32_t n) {
     if (l->contar) { /* si no, la racha no puede llegar al tope; si sí, puede cerrarse entre dos puntos */
         for (uint32_t k = 0; k < n; k++, c += 2) {
-            bp_puntos_contar(l, c[0], c[1]);
+            bp_puntos_contar(l, c[0], c[1], l->forma.ex, l->forma.ey);
             bp_puntos_encolar(l, c, 1);
         }
     } else {
@@ -281,10 +357,21 @@ static void bp_puntos_poner(bp_puntos_lote *l, const float *c, uint32_t n) {
     }
 }
 
+/* ¿Es la pintura de lo pendiente la del recorte de gs y el color rgb? */
+static inline bool bp_puntos_misma(const bp_puntos_lote *l, const bp_gstate *gs, const float *rgb) {
+    return l->clip == gs->clip_mask && l->r == rgb[0] && l->g == rgb[1] && l->b == rgb[2];
+}
+
+static void bp_puntos_pintura_de(bp_puntos_lote *l, const bp_gstate *gs, const float *rgb) {
+    l->clip = gs->clip_mask;
+    l->r = rgb[0];
+    l->g = rgb[1];
+    l->b = rgb[2];
+}
+
 /* Deja abierta la racha de la pintura de gs, con puntos de forma f: si la abierta es de otra pintura, la cierra. */
 static void bp_puntos_seguir(bp_puntos_lote *l, const bp_gstate *gs, bp_surface *surf, const bp_punto_forma *f) {
-    const float r = gs->stroke_rgb[0], g = gs->stroke_rgb[1], b = gs->stroke_rgb[2];
-    if (l->abierta && (l->clip != gs->clip_mask || l->r != r || l->g != g || l->b != b)) bp_puntos_cerrar(l);
+    if (l->abierta && !bp_puntos_misma(l, gs, gs->stroke_rgb)) bp_puntos_cerrar(l);
     if (!l->abierta || memcmp(&l->forma, f, sizeof(*f)) != 0) {
         bp_puntos_volcar(l);
         l->forma = *f;
@@ -292,11 +379,9 @@ static void bp_puntos_seguir(bp_puntos_lote *l, const bp_gstate *gs, bp_surface 
     }
     if (!l->abierta) {
         l->abierta = true;
-        l->clip = gs->clip_mask;
-        l->r = r;
-        l->g = g;
-        l->b = b;
-        bp_puntos_plano_abrir(&l->plano, surf, gs->clip_mask, r, g, b);
+        l->espera = 0;
+        bp_puntos_pintura_de(l, gs, gs->stroke_rgb);
+        bp_puntos_plano_abrir(&l->plano, surf, l->clip, l->r, l->g, l->b);
     }
     l->vigila = true;
 }
@@ -331,9 +416,105 @@ static bool bp_puntos_tomar(bp_puntos_lote *l, const bp_gstate *gs, const bp_pat
     return true;
 }
 
+/* ---- Piezas ---- */
+
+static inline const float *bp_pieza_color(const bp_pieza *pz, const bp_gstate *gs) {
+    return pz->trazo ? gs->stroke_rgb : gs->fill_rgb;
+}
+
+/* ¿Pinta gs en surf como la racha, trazando o rellenando (sin contar la pieza)? */
+static inline bool bp_piezas_pintura(const bp_puntos_lote *l, const bp_gstate *gs, bool trazo, const bp_surface *surf) {
+    if (surf != l->surf || surf->w > BP_PIEZA_SUP_MAX || surf->h > BP_PIEZA_SUP_MAX || gs->smask_dict ||
+        gs->bm != BP_BM_NORMAL) {
+        return false;
+    }
+    return trazo ? gs->stroke_alpha >= 1.0f && gs->dash_len <= 0 && gs->line_cap >= 0 && gs->line_cap <= 2
+                 : gs->fill_alpha >= 1.0f && gs->fill_cs != BP_CS_PATTERN;
+}
+
+/* Lo que se va a pintar con gs y el color rgb puede ser una pieza. false si es de la pintura de lo pendiente; si no, lo
+ * pinta K0, y empieza una serie si la anterior era del mismo color. No hace falta saber si es subpíxel: con un color
+ * distinto en cada una, mirarlo, o seguir la serie de una sola, sería casi todo el trabajo. */
+static inline bool bp_pieza_primera(bp_puntos_lote *l, const bp_gstate *gs, const float *rgb) {
+    if (bp_puntos_pendiente(l)) {
+        if (bp_puntos_misma(l, gs, rgb)) return false;
+        bp_puntos_cerrar(l);
+    }
+    if (memcmp(l->pz_rgb, rgb, sizeof(l->pz_rgb)) == 0) {
+        bp_puntos_pintura_de(l, gs, rgb);
+        l->espera = 2;
+        l->propia = true;
+    }
+    memcpy(l->pz_rgb, rgb, sizeof(l->pz_rgb));
+    return true;
+}
+
+/* La forma de clave k, en l->pz_forma; si había piezas de otra por reducir, antes las reduce. false si no es subpíxel o
+ * no es una pieza. */
+static bool bp_pieza_medir(bp_puntos_lote *l, const bp_pieza_clave *k) {
+    if (!l->pz_vista || memcmp(k, &l->pz_clave, sizeof(*k)) != 0) {
+        bp_piezas_volcar(l);
+        l->pz_clave = *k;
+        l->pz_vista = true;
+        l->pz_apta = bp_pieza_forma_de(k, &l->pz_forma);
+    }
+    return l->pz_apta;
+}
+
+/* ¿Le toca a la pieza pz con gs, de la pintura de lo pendiente, ir a la racha (bp_piezas_seguir)? Si no, la pinta K0; si es
+ * subpíxel, cuenta en la serie. */
+static bool bp_pieza_toca(bp_puntos_lote *l, const bp_gstate *gs, const bp_pieza *pz) {
+    bp_pieza_clave k;
+    if (!bp_pieza_clave_de(pz, gs->ctm, gs->line_width, gs->line_cap, &k)) return false;
+    /* Un segmento casi de longitud cero con remate redondo es un punto (bp_sub_casi_punto). */
+    if (pz->trazo && gs->line_cap == 1 && bp_punto_casi_igual(gs->ctm, pz->dx[1], pz->dy[1])) return false;
+    if (l->abierta || l->espera >= BP_PIEZAS_ESPERA) return bp_pieza_medir(l, &k);
+    l->espera++;
+    l->propia = true;
+    return false;
+}
+
+/* Abre la racha de la pintura de pz con gs, si no lo está ya. Antes, el que llama ha pintado lo que tuviera aplazado. */
+static void bp_piezas_seguir(bp_puntos_lote *l, const bp_gstate *gs, const bp_pieza *pz, bp_surface *surf) {
+    if (!l->abierta) {
+        l->abierta = true;
+        l->espera = 0;
+        bp_puntos_pintura_de(l, gs, bp_pieza_color(pz, gs));
+        bp_puntos_plano_abrir(&l->plano, surf, l->clip, l->r, l->g, l->b);
+    }
+    l->vigila = true;
+}
+
+/* A la racha abierta, n piezas de la forma de l->pz_forma con el centro en c. */
+static void bp_piezas_poner(bp_puntos_lote *l, const float *c, size_t n) {
+    for (size_t k = 0; k < n; k++, c += 2) {
+        if (l->contar) bp_puntos_contar(l, c[0], c[1], l->pz_forma.ex, l->pz_forma.ey);
+        if (l->n_pz == BP_PUNTOS_BUFER) bp_piezas_volcar(l);
+        l->pz_buf[2 * l->n_pz] = c[0];
+        l->pz_buf[2 * l->n_pz++ + 1] = c[1];
+    }
+}
+
+/* Los centros de n piezas de forma f cuyos primeros vértices son los puntos de v (bp_puntos_centros). */
+static uint32_t bp_piezas_centros(const bp_mat *ctm, const bp_pieza_forma *f, const double *v, uint32_t n,
+                                  const bp_surface *surf, float *c) {
+    bp_mat m = *ctm;
+    m.e += f->cx;
+    m.f += f->cy;
+    return bp_puntos_centros(&m, v, n, surf, c);
+}
+
+/* La pieza pz, a la que le toca, a la racha. */
+static void bp_pieza_meter(bp_puntos_lote *l, const bp_gstate *gs, const bp_pieza *pz, bp_surface *surf) {
+    const double v[2] = {pz->x, pz->y};
+    float c[2];
+    bp_piezas_seguir(l, gs, pz, surf);
+    bp_piezas_poner(l, c, bp_piezas_centros(&gs->ctm, &l->pz_forma, v, 1, surf, c));
+}
+
 #else /* KRIPTA_PUNTOS */
 struct bp_puntos_lote {
-    bool abierta; /* siempre false */
+    bool abierta, propia; /* siempre false */
 };
 
 static inline void bp_puntos_iniciar(bp_puntos_lote *l, const bp_surface *surf) {
@@ -354,5 +535,22 @@ static inline void bp_puntos_ante_trazo(bp_puntos_lote *l, const bp_gstate *gs, 
 static inline bool bp_puntos_tomar(bp_puntos_lote *l, const bp_gstate *gs, const bp_path *path, bp_surface *surf) {
     (void)l, (void)gs, (void)path, (void)surf;
     return false;
+}
+static inline bool bp_puntos_pendiente(const bp_puntos_lote *l) { return l->abierta; }
+static inline void bp_puntos_cortar(bp_puntos_lote *l) { (void)l; }
+static inline bool bp_piezas_pintura(const bp_puntos_lote *l, const bp_gstate *gs, bool trazo, const bp_surface *surf) {
+    (void)l, (void)gs, (void)trazo, (void)surf;
+    return false;
+}
+static inline bool bp_pieza_primera(bp_puntos_lote *l, const bp_gstate *gs, const float *rgb) {
+    (void)l, (void)gs, (void)rgb;
+    return false;
+}
+static inline bool bp_pieza_toca(bp_puntos_lote *l, const bp_gstate *gs, const bp_pieza *pz) {
+    (void)l, (void)gs, (void)pz;
+    return false;
+}
+static inline void bp_pieza_meter(bp_puntos_lote *l, const bp_gstate *gs, const bp_pieza *pz, const bp_surface *surf) {
+    (void)l, (void)gs, (void)pz, (void)surf;
 }
 #endif /* KRIPTA_PUNTOS */

@@ -150,11 +150,12 @@ static inline bool bp_num_leer(const uint8_t *p, const bp_num_forma *f, bp_num_c
 }
 
 /* El valor de las 8 cifras de w. */
-static inline double bp_num_entero(uint64_t w) {
+static inline uint32_t bp_num_natural(uint64_t w) {
     w = w * 10u + (w >> 8);
-    return (double)(uint32_t)(((w & 0x000000FF000000FFu) * 0x000F424000000064u +
-                               ((w >> 16) & 0x000000FF000000FFu) * 0x0000271000000001u) >> 32);
+    return (uint32_t)(((w & 0x000000FF000000FFu) * 0x000F424000000064u +
+                       ((w >> 16) & 0x000000FF000000FFu) * 0x0000271000000001u) >> 32);
 }
+static inline double bp_num_entero(uint64_t w) { return (double)bp_num_natural(w); }
 
 /* El número de cifras c y forma f, con el valor que le da bp_pbin_on_chunk. */
 static inline double bp_num_valor(const bp_num_cifras *c, const bp_num_forma *f) {
@@ -186,18 +187,6 @@ static inline const uint8_t *bp_pbin_blancos(const uint8_t *p, const uint8_t *fi
         if (++p >= fin) return NULL;
     }
     return p;
-}
-
-/* ¿Acaban las órdenes de s en el trazo de un punto, m l S? */
-static inline bool bp_pbin_acaba_en_punto(const bp_pbin_slot *s) {
-    if (s->cmds_len < 3) return false;
-    const bp_pbin_cmd *m = &s->cmds[s->cmds_len - 3], *l = m + 1;
-    if (m->op_code != BP_OP1('m') || m->kind != BP_PBIN_NUMS || m->n_args != 2 || l->op_code != BP_OP1('l') ||
-        l->kind != BP_PBIN_NUMS || l->n_args != 2) {
-        return false;
-    }
-    const double *a = s->nums + m->arg_off, *b = s->nums + l->arg_off;
-    return a[0] == b[0] && a[1] == b[1];
 }
 
 /* Un trazo `x y m x y l S` y los blancos que le siguen: dónde empieza cada número desde el primero, sus formas y el largo
@@ -278,11 +267,6 @@ static const uint8_t *bp_pbin_leer_puntos(bp_pbin_slot *s, const uint8_t *p, con
     return p;
 }
 
-/* Detrás de un S: si era el trazo de un punto, lee los que le siguen. Devuelve hasta dónde ha leído. */
-static inline const uint8_t *bp_pbin_tras_trazo(bp_pbin_slot *s, const uint8_t *p, const uint8_t *fin) {
-    return bp_pbin_acaba_en_punto(s) ? bp_pbin_leer_puntos(s, p, fin) : p;
-}
-
 /* Contenido marcado: sin capas apagadas no hace nada. */
 static inline bool bp_op_marca(uint32_t op) {
     return op == BP_OP3('B', 'M', 'C') || op == BP_OP3('B', 'D', 'C') || op == BP_OP3('E', 'M', 'C') ||
@@ -306,6 +290,12 @@ static void bp_pbin_juntar_puntos(bp_pbin_slot *s, bool marcas) {
         if (cmds[i].kind == BP_PBIN_PUNTOS) { /* detrás del trazo de un punto: no hay trayecto */
             cmds[w] = cmds[i++];
             serie = &cmds[w++];
+            s->con_puntos = true;
+            continue;
+        }
+        if (cmds[i].kind == BP_PBIN_PIEZAS) { /* un trayecto entero cada una */
+            cmds[w++] = cmds[i++];
+            serie = NULL;
             s->con_puntos = true;
             continue;
         }
@@ -376,6 +366,7 @@ static void bp_pbin_trazar_puntos(bp_pbin_ctx *ctx, const bp_pbin_cmd *cmd, cons
             bp_rect_batch_flush_trazo(&ctx->rbatch, &ctx->path, ctx->pending_clip != 0);
             bp_pbin_flush_stag(ctx);
         }
+        ctx->puntos.propia = false;
         bp_path_move(&ctx->path, c[2 * k], c[2 * k + 1]);
         bp_path_line(&ctx->path, c[2 * k], c[2 * k + 1]);
         if (sueltos) bp_pbin_trazar(ctx);
@@ -472,7 +463,7 @@ static size_t bp_pbin_puntos(bp_pbin_ctx *ctx, const bp_pbin_slot *s, size_t ci)
     bp_puntos_poner(l, pend, n_firme);
     if (hecho > ci) l->vigila = true;
     if (directos) {
-        ctx->vista = (bp_puntos_vista){gs->ctm, f};
+        ctx->vista = (bp_puntos_vista){gs->ctm, f, gs->line_width, gs->line_cap};
         ctx->hay_vista = true;
     }
     return hecho;
