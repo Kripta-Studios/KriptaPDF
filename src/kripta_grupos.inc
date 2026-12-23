@@ -221,7 +221,7 @@ static void bp_ko_forma(bp_ko *ko, bp_gstate *gs, uint32_t op) {
 /* Después: devuelve el estado gráfico y compone el objeto (ko->elem) en el grupo, que deja limpio para el
  * siguiente. false si se acabó el presupuesto (ko->agotado). */
 static bool bp_ko_componer(bp_ko *ko, bp_gstate *gs, bp_func_cache *fc, const bp_val *res, bp_surface *grupo,
-                           int num_threads, int depth) {
+                           int num_threads, int depth, bool con_mascara) {
     gs->fill_alpha = ko->ca;
     gs->stroke_alpha = ko->CA;
     gs->bm = ko->bm;
@@ -232,7 +232,7 @@ static bool bp_ko_componer(bp_ko *ko, bp_gstate *gs, bp_func_cache *fc, const bp
         return false;
     }
     float *lum = NULL;
-    if (ko->smask) {
+    if (ko->smask && !con_mascara) {
         const int toda[4] = {0, 0, grupo->w, grupo->h};
         lum = bp_render_smask_lum(ko->doc, ko->arena, fc, ko->smask, res, gs->smask_ctm, NULL, grupo, toda,
                                   num_threads, depth);

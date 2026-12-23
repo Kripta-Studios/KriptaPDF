@@ -3601,13 +3601,16 @@ static void bp_skip_inline_image(const uint8_t **pp, const uint8_t **pend, bp_co
 }
 
 /* Pinta un XObject imagen (o una imagen en línea) como Do: con recorte o máscara suave, en una superficie
- * aparte que luego se compone; si no, directamente. Una ImageMask pinta con el color de relleno. */
-static void bp_pintar_imagen(bp_doc *doc, bp_arena *arena, bp_func_cache *fc, const bp_val *resources,
+ * aparte que luego se compone; si no, directamente. Una ImageMask pinta con el color de relleno.
+ * Devuelve si se usó una máscara de la imagen. En ese caso se omite la del estado gráfico, también
+ * al componer el objeto de un grupo knockout (ISO 32000-1, tabla 89 y 11.6.4.3). */
+static bool bp_pintar_imagen(bp_doc *doc, bp_arena *arena, bp_func_cache *fc, const bp_val *resources,
                              const bp_gstate *gs, const bp_val *xobj, bp_surface *surf, int num_threads,
                              int depth, bp_mat base_ctm, bp_res_cache *rc) {
     const bp_val *im = gs->fill_cs == BP_CS_PATTERN && gs->fill_pat_name[0] ?
                        bp_dict_get_resolved(doc, arena, xobj->u.stream.dict, "ImageMask") : NULL;
     bool patron = im && im->type == BP_VAL_BOOL && im->u.b;
+    bool con_mascara = false;
     int caja[4];
     if (patron || gs->clip_mask || gs->smask_dict) {
         bp_path cuadro;
@@ -3615,16 +3618,16 @@ static void bp_pintar_imagen(bp_doc *doc, bp_arena *arena, bp_func_cache *fc, co
         bp_path_rect(&cuadro, 0.0, 0.0, 1.0, 1.0);
         bp_caja_ruta(&cuadro, gs->ctm, surf->w, surf->h, caja);
         bp_path_free(&cuadro);
-        if (caja[0] >= caja[2] || caja[1] >= caja[3]) return;
+        if (caja[0] >= caja[2] || caja[1] >= caja[3]) return false;
     }
     if (patron) {
         size_t npx = (size_t)surf->w * (size_t)surf->h;
         float *irgba = (float *)malloc(npx * 4u * sizeof(float));
-        if (!irgba) return;
+        if (!irgba) return false;
         static const float transparente[4] = {0.0f, 0.0f, 0.0f, 0.0f};
         bp_caja_poner(irgba, npx, surf->w, caja, transparente);
         bp_surface isurf = {surf->w, surf->h, irgba, false, NULL, surf->muestras};
-        bp_render_image_xobject_fill(doc, arena, xobj, gs->ctm, 1.0f, BP_BM_NORMAL, &isurf, num_threads, gs->fill_rgb);
+        bp_render_image_xobject_fill(doc, arena, xobj, gs->ctm, 1.0f, BP_BM_NORMAL, &isurf, num_threads, gs->fill_rgb, NULL);
         bp_patron_mascara(doc, arena, rc, fc, resources, gs, base_ctm, irgba, caja, surf, num_threads, depth);
         free(irgba);
     } else if (gs->clip_mask || gs->smask_dict) {
@@ -3635,9 +3638,10 @@ static void bp_pintar_imagen(bp_doc *doc, bp_arena *arena, bp_func_cache *fc, co
             bp_caja_poner(irgba, npx, surf->w, caja, transparente);
             bp_surface isurf = {surf->w, surf->h, irgba, false, NULL, surf->muestras};
             bp_render_image_xobject_fill(doc, arena, xobj, gs->ctm, 1.0f, BP_BM_NORMAL, &isurf, num_threads,
-                                         gs->fill_rgb);
+                                         gs->fill_rgb, &con_mascara);
             float *propia;
-            const float *lum = bp_mascara_suave(doc, arena, fc, gs->smask_dict, gs->smask_ctm, resources, gs->clip_mask, surf,
+            const bp_val *dic = con_mascara ? NULL : gs->smask_dict;
+            const float *lum = bp_mascara_suave(doc, arena, fc, dic, gs->smask_ctm, resources, gs->clip_mask, surf,
                                                 caja, num_threads, depth, &propia);
             bp_composite_surface_caja(surf, &isurf, caja, lum, gs->fill_alpha, gs->bm, num_threads);
             free(propia);
@@ -3645,8 +3649,9 @@ static void bp_pintar_imagen(bp_doc *doc, bp_arena *arena, bp_func_cache *fc, co
         }
     } else {
         bp_render_image_xobject_fill(doc, arena, xobj, gs->ctm, gs->fill_alpha, gs->bm, surf, num_threads,
-                                     gs->fill_rgb);
+                                     gs->fill_rgb, &con_mascara);
     }
+    return con_mascara;
 }
 
 #include "kripta_imagen_inline.inc" /* imágenes en línea BI/ID/EI */
@@ -3926,11 +3931,12 @@ static inline __attribute__((always_inline)) void bp_cerrar_trayecto(bp_gstate *
     bp_path_reset(path);
 }
 
-/* Cold operator handler (kept out-of-line so hot interpreter loop keeps locals in registers) */
+/* Cold operator handler (kept out-of-line so hot interpreter loop keeps locals in registers).
+ * Devuelve true solo para un Do de imagen con máscara propia (bp_ko_componer). */
 #if defined(__clang__) || defined(__GNUC__)
 __attribute__((noinline))
 #endif
-static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_func_cache *fc,
+static bool bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_func_cache *fc,
                             const bp_val *resources, bp_mat base_ctm, bp_surface *surf,
                             int num_threads, int depth,
                             bp_gstate *gs_stack, int *gs_top_io,
@@ -3943,10 +3949,10 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
     if (a70_tls && (op_code == BP_OP2('s', 'h') || op_code == BP_OP2('D', 'o'))) {
         a70_reg *a70r = a70_tls;
         a70_direct_begin(a70r);
-        bp_exec_cold_op(doc, arena, rc, fc, resources, base_ctm, surf, num_threads, depth,
-                        gs_stack, gs_top_io, path, pending_clip_io, ops, n_ops, tb, op_code);
+        const bool con_mascara = bp_exec_cold_op(doc, arena, rc, fc, resources, base_ctm, surf, num_threads, depth,
+                                               gs_stack, gs_top_io, path, pending_clip_io, ops, n_ops, tb, op_code);
         a70_direct_end(a70r);
-        return;
+        return con_mascara;
     }
 #endif /* A70 */
     int gs_top = *gs_top_io;
@@ -4304,7 +4310,7 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
                 if (bp_val_is_name(sub, "Image") && bp_fj_sin_pixeles(surf, false)) break;
 #endif
                 if (bp_val_is_name(sub, "Image")) {
-                    bp_pintar_imagen(doc, arena, fc, resources, gs, xobj, surf, num_threads, depth, base_ctm, rc);
+                    return bp_pintar_imagen(doc, arena, fc, resources, gs, xobj, surf, num_threads, depth, base_ctm, rc);
                 } else if (bp_val_is_name(sub, "Form")) {
                     if (bp_form_bbox_screen_bounds(doc, arena, xobj->u.stream.dict, gs->ctm,
                                                    surf->w, surf->h, NULL, NULL, NULL, NULL)) {
@@ -4331,6 +4337,7 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
     default:
         break;
     }
+    return false;
 }
 
 #if defined(KRIPTA_FIJO_FRANJAS)
@@ -5312,6 +5319,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
         }
         /* Grupo knockout: cada objeto se pinta solo, con forma, en ko->elem, y luego se compone en el grupo. */
         bp_surface *ko_grupo = NULL;
+        bool con_mascara = false;
         if (ko && bp_ko_pinta(op_code)) {
             ko_grupo = surf;
             surf = &ko->elem;
@@ -5823,14 +5831,14 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
             }
             if (rbatch.len > 0) bp_rect_batch_flush_to_path(&rbatch, &path);
             BP_FLUSH_STAG();
-            bp_exec_cold_op(doc, arena, &rc, &fc, resources, base_ctm, surf,
-                            num_threads, depth, gs_stack, &gs_top,
-                            &path, &pending_clip, ops, n_ops, &tb, op_code);
+            con_mascara = bp_exec_cold_op(doc, arena, &rc, &fc, resources, base_ctm, surf,
+                                         num_threads, depth, gs_stack, &gs_top,
+                                         &path, &pending_clip, ops, n_ops, &tb, op_code);
             break;
         }
         if (ko_grupo) {
             surf = ko_grupo;
-            if (!bp_ko_componer(ko, &gs_stack[gs_top], &fc, resources, surf, num_threads, depth)) break;
+            if (!bp_ko_componer(ko, &gs_stack[gs_top], &fc, resources, surf, num_threads, depth, con_mascara)) break;
         }
 
         n_ops = 0;
