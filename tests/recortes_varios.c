@@ -119,6 +119,18 @@ static void probar(const caso *c) {
     COMPROBAR(malos == 0, "%s: %d canales distintos de los del camino general", c->que, malos);
 }
 
+static void dibujar_64(const char *contenido, uint8_t *a) {
+    pdf p = {0};
+    pdf_arbol(&p, 1, 3, 1);
+    pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 64 64] /Contents 4 0 R >>");
+    pdf_contenido(&p, contenido);
+    pdf_acabar(&p);
+    bp_doc *d = pdf_abrir(&p);
+    dibujar_igual(d, 0, 64, a);
+    bp_close(d);
+    pdf_liberar(&p);
+}
+
 /* Dos contornos recortan una zona ya limitada. El lado izquierdo del primero queda a la izquierda de toda la zona
  * viva y cruza cada franja entera. El del segundo solo cruza parte de algunas franjas. Con W se suman sus vueltas,
  * con W* se mira la paridad. Se prueba también con el primero fuera de página, donde su vuelta ya se ha contado al preparar las aristas. */
@@ -133,13 +145,7 @@ static void probar_vueltas(void) {
             poner(&t, "%d 0 %d 64 re %d 21 %d 22 re %s n 0 1 0 rg 0 0 64 64 re f\n",
                   origen, 62 - origen, regla == 2 ? 32 : 8, regla == 2 ? -24 : 24, regla == 1 ? "W*" : "W");
         }
-        pdf p = {0};
-        pdf_arbol(&p, 1, 3, 1);
-        pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 64 64] /Contents 4 0 R >>");
-        pdf_contenido(&p, t.b);
-        pdf_acabar(&p);
-        bp_doc *d = pdf_abrir(&p);
-        dibujar_igual(d, 0, N, a);
+        dibujar_64(t.b, a);
         int malos = 0;
         for (int y = 0; y < N; y++) {
             for (int x = 0; x < N; x++) {
@@ -151,8 +157,6 @@ static void probar_vueltas(void) {
             }
         }
         COMPROBAR(!malos, "vueltas %d: %d píxeles incorrectos", caso, malos);
-        bp_close(d);
-        pdf_liberar(&p);
         free(t.b);
     }
 }
@@ -175,15 +179,7 @@ static void probar_entrante(void) {
                       entra ? "40 60 l 40 36.5 l 24 36.5 l 24 60 l" : "", x,
                       caso % 2 ? "W*" : "W", 1 - i, i);
             }
-            pdf p = {0};
-            pdf_arbol(&p, 1, 3, 1);
-            pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 64 64] /Contents 4 0 R >>");
-            pdf_contenido(&p, t.b);
-            pdf_acabar(&p);
-            bp_doc *d = pdf_abrir(&p);
-            dibujar_igual(d, 0, N, a[entra]);
-            bp_close(d);
-            pdf_liberar(&p);
+            dibujar_64(t.b, a[entra]);
             free(t.b);
         }
         int inicio = caso < 2 ? 28 * N * 4 : 0;
@@ -196,7 +192,32 @@ static void probar_entrante(void) {
     }
 }
 
+/* El recorte deja dos ventanas y el ramal [25,31) cae entre ellas. El hueco [12,25) sí toca la primera.
+ * El borde de la única rama visible se debe conservar a ambos lados de la página. */
+static void probar_ramal(void) {
+    enum { N = 64 };
+    uint8_t a[N * N * 4];
+    for (int i = 0; i < 4; i++) {
+        const int espejo = i >= 2;
+        texto t = {0};
+        if (espejo) poner(&t, "-1 0 0 1 64 0 cm\n");
+        poner(&t, "0 40 16 24 re 48 40 16 24 re W n\n");
+        for (int k = 0; k < 2; k++) {
+            const char *x = k ? "8.75" : "8.25";
+            poner(&t, "%s 4 m 31 4 l 31 60 l 25 60 l 25 36 l 12 36 l 12 60 l %s 60 l h %s n "
+                      "%d %d 0 rg 0 0 64 64 re f\n", x, x, i % 2 ? "W*" : "W", 1 - k, k);
+        }
+        dibujar_64(t.b, a);
+        free(t.b);
+        comprobar_punto(a, N, i, espejo ? 55 : 8, 50, (const uint8_t[3]){191, 128, 64}, 1);
+        comprobar_punto(a, N, i, espejo ? 53 : 10, 50, (const uint8_t[3]){0, 255, 0}, 0);
+        comprobar_punto(a, N, i, espejo ? 49 : 14, 50, (const uint8_t[3]){255, 255, 255}, 0);
+        comprobar_punto(a, N, i, espejo ? 35 : 28, 50, (const uint8_t[3]){255, 255, 255}, 0);
+    }
+}
+
 int main(void) {
+    probar_ramal();
     probar_entrante();
     probar_vueltas();
     static const caso casos[] = {

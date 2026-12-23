@@ -628,7 +628,9 @@ static bool c1_subfilas(const bp_edge *edges, const int *act, int act_len, const
             if (viva) {
                 if (sx0 < viva->xl[sub]) sx0 = viva->xl[sub];
                 if (sx1 > viva->xr[sub]) sx1 = viva->xr[sub];
-                if (sx0 < sx1 && a < b && b < sx0 && c1_hay_vivo(m, (int)b, (int)ceil(sx0))) return false;
+                /* Un tramo tapado por la máscara no puede separar a los que sí siguen vivos. */
+                if (sx0 >= sx1 || !c1_hay_vivo(m, (int)sx0, (int)ceil(sx1))) continue;
+                if (a < b && b < sx0 && c1_hay_vivo(m, (int)b, (int)ceil(sx0))) return false;
             }
             if (sx1 > sx0) {
                 if (sx0 < a) a = sx0;
