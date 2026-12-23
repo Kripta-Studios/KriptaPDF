@@ -33,6 +33,7 @@
 #define BP_GRUPO_PINTURA_PAGINA 16
 #define BP_GRUPO_PINTURA_MIN (1LL << 22)
 #define BP_GRUPO_MAX_RECURSOS 4096
+#define BP_GRUPO_MAX_RECURSOS_SIN 512 /* de un formulario sin /Group */
 #define BP_GRUPO_MAX_PROF 16
 
 /* Presupuesto de la página de wpx x hpx píxeles: BP_GRUPO_PINTURA_PAGINA veces sus píxeles, al menos
@@ -125,32 +126,36 @@ static uint8_t *bp_grupo_memo(bp_doc *doc) {
     return m;
 }
 
-/* Qué pide el /Group del formulario form_stm (sin él, sus objetos se funden con lo que hay debajo, como en un grupo no
- * aislado): 0 (el camino de siempre) o BP_GRUPO_NO_AISLADO | BP_GRUPO_KNOCKOUT.
- * Lo que dice bp_grupo_funde se recuerda por formulario si tiene sus propios recursos (si los hereda, depende de
- * quién lo dibuja). */
+/* Qué pide el /Group del formulario form_stm: 0 (el camino de siempre) o BP_GRUPO_NO_AISLADO | BP_GRUPO_KNOCKOUT. Un
+ * formulario sin /Group no es un grupo: sus objetos se funden con lo que hay debajo, como en uno no aislado. Se mira solo
+ * si trae sus /Resources, y con más de BP_GRUPO_MAX_RECURSOS_SIN sigue el camino de siempre.
+ * Lo que dice bp_grupo_funde se recuerda por objeto: el de los /Resources si van aparte, que pueden ser de muchos
+ * formularios, o el del formulario (si los hereda, depende de quién lo dibuja y no se recuerda). */
 static int bp_grupo_modo(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, const bp_val *form_res) {
     const bp_val *fdict = form_stm->u.stream.dict;
+    const bp_val *propios = bp_dict_get(fdict, "Resources");
     bp_val *g = bp_dict_get_resolved(doc, arena, fdict, "Group");
     if (g && (g->type != BP_VAL_DICT || !bp_val_is_name(bp_dict_get_resolved(doc, arena, g, "S"), "Transparency")))
         g = NULL;
+    if (!g && !propios) return 0;
     bp_val *vi = g ? bp_dict_get_resolved(doc, arena, g, "I") : NULL;
     bp_val *vk = g ? bp_dict_get_resolved(doc, arena, g, "K") : NULL;
     bool aislado = vi && vi->type == BP_VAL_BOOL && vi->u.b;
     bool knockout = vk && vk->type == BP_VAL_BOOL && vk->u.b;
     bool funde = false;
     if (!aislado) {
-        int num = form_stm->u.stream.obj_num;
-        uint8_t *memo = num > 0 && bp_dict_get(fdict, "Resources") ? bp_grupo_memo(doc) : NULL;
+        enum { NO = 1, SI = 2, MUCHOS = 3 }; /* MUCHOS: no se han mirado todos */
+        int num = propios && propios->type == BP_VAL_REF ? propios->u.ref.num : form_stm->u.stream.obj_num;
+        uint8_t *memo = num > 0 && propios ? bp_grupo_memo(doc) : NULL;
         if (num >= doc->grupo_memo_n) memo = NULL;
         int visto = memo ? __atomic_load_n(&memo[num], __ATOMIC_RELAXED) : 0;
-        if (visto) {
-            funde = visto == 2;
-        } else {
-            int presupuesto = BP_GRUPO_MAX_RECURSOS;
-            funde = bp_grupo_funde(doc, arena, form_res, &presupuesto, 0);
-            if (memo) __atomic_store_n(&memo[num], (uint8_t)(funde ? 2 : 1), __ATOMIC_RELAXED);
+        if (!visto || (visto == MUCHOS && g)) {
+            int presupuesto = g ? BP_GRUPO_MAX_RECURSOS : BP_GRUPO_MAX_RECURSOS_SIN;
+            visto = bp_grupo_funde(doc, arena, form_res, &presupuesto, 0) ? SI : NO;
+            if (presupuesto < 0 && !g) visto = MUCHOS;
+            if (memo) __atomic_store_n(&memo[num], (uint8_t)visto, __ATOMIC_RELAXED);
         }
+        funde = visto == SI;
     }
     return (funde ? BP_GRUPO_NO_AISLADO : 0) | (knockout ? BP_GRUPO_KNOCKOUT : 0);
 }
