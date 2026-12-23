@@ -2918,6 +2918,7 @@ int bp_rast_clip_caja(const bp_path *path, bp_mat ctm, bool even_odd, uint8_t *m
 
 typedef struct bp_seg {
     bp_pt p0, p1;
+    bool sigue; /* de un discontinuo: el mismo guion que el segmento anterior, tras un vértice */
 } bp_seg;
 
 static inline void stroke_put_px(bp_surface *surf, const uint8_t *clip_mask,
@@ -3773,12 +3774,13 @@ static void *stroke_path_worker(void *arg) {
 
 /* Pasos (trazos y huecos) que da el discontinuo de una ruta. Una ruta con coordenadas enormes (1e30) daría
  * miles de millones de trazos, o un bucle sin fin cuando pos + step ya no cambia pos. 1 << 22 pasos son como
- * mucho 128 MB de segmentos; agotados, el resto de la ruta se traza continuo (un segmento por arista), como
+ * mucho 160 MB de segmentos; agotados, el resto de la ruta se traza continuo (un segmento por arista), como
  * cuando el periodo no llega a un cuarto de píxel. */
 #define BP_DASH_MAX_PASOS (1 << 22)
 
-/* Añade a segs el segmento de s0 a s1 (espacio de usuario) llevado al dispositivo; false sin memoria. */
-static bool bp_dash_poner(bp_seg **segs, int *len, int *cap, bp_mat ctm, bp_pt s0, bp_pt s1) {
+/* Añade a segs el segmento de s0 a s1 (espacio de usuario) llevado al dispositivo; sigue: es el mismo guion que el
+ * anterior, que dobla en un vértice. false sin memoria. */
+static bool bp_dash_poner(bp_seg **segs, int *len, int *cap, bp_mat ctm, bp_pt s0, bp_pt s1, bool sigue) {
     if (*len == *cap) {
         if (*cap > INT32_MAX / 2) return false;
         bp_seg *ns = (bp_seg *)realloc(*segs, (size_t)*cap * 2u * sizeof(bp_seg));
@@ -3788,6 +3790,7 @@ static bool bp_dash_poner(bp_seg **segs, int *len, int *cap, bp_mat ctm, bp_pt s
     }
     bp_mat_apply(ctm, s0.x, s0.y, &(*segs)[*len].p0.x, &(*segs)[*len].p0.y);
     bp_mat_apply(ctm, s1.x, s1.y, &(*segs)[*len].p1.x, &(*segs)[*len].p1.y);
+    (*segs)[*len].sigue = sigue;
     (*len)++;
     return true;
 }
@@ -3807,7 +3810,7 @@ static bool bp_dash_poner_punto(bp_seg **segs, int *len, int *cap, bp_mat ctm, b
         d.x += dx * e;
         d.y += dy * e;
     }
-    return bp_dash_poner(segs, len, cap, ctm, c, d);
+    return bp_dash_poner(segs, len, cap, ctm, c, d, false);
 }
 
 /* Entre qué distancias desde u0 puede verse el trazo de la arista de largo L que va de p0 a p1 en el dispositivo: las que
@@ -3884,6 +3887,7 @@ static bp_seg *expand_dashed_segments(const bp_path *path, bp_mat ctm,
         }
         double d_left = pat[d_idx] - rem;
         bool d_on = ((d_idx & 1) == 0);
+        bool a_medias = false; /* el último segmento puesto es de un guion que aún no ha acabado */
 
         int n_edges = closed ? cnt : (cnt - 1);
         for (int ei = 0; ei < n_edges; ei++) {
@@ -3909,13 +3913,17 @@ static bp_seg *expand_dashed_segments(const bp_path *path, bp_mat ctm,
             while (pos < seg_len - 1e-12) {
                 if (pos < desde || pos >= hasta) { /* periodos enteros que no se ven: el patrón queda como estaba */
                     const double vueltas = floor(((pos < desde ? desde : seg_len) - pos) / period) - 1.0;
-                    if (vueltas >= BP_DASH_SALTO) pos += vueltas * period;
+                    if (vueltas >= BP_DASH_SALTO) {
+                        pos += vueltas * period;
+                        a_medias = false;
+                    }
                     if (!(pos + period > pos)) pasos = BP_DASH_MAX_PASOS; /* coordenadas en las que un periodo no se nota */
                 }
                 if (pasos >= BP_DASH_MAX_PASOS) { /* agotados: lo que queda de la arista, continuo */
                     double t0 = pos / seg_len;
                     bp_pt s0 = {u0.x + dx * t0, u0.y + dy * t0};
-                    if (!bp_dash_poner(&segs, &len, &cap, ctm, s0, u1)) { free(segs); free(pat); *out_len = 0; return NULL; }
+                    if (!bp_dash_poner(&segs, &len, &cap, ctm, s0, u1, a_medias)) { free(segs); free(pat); *out_len = 0; return NULL; }
+                    a_medias = true;
                     break;
                 }
                 pasos++;
@@ -3925,11 +3933,13 @@ static bp_seg *expand_dashed_segments(const bp_path *path, bp_mat ctm,
                     double t1 = (pos + step) / seg_len;
                     bp_pt s0 = {u0.x + dx * t0, u0.y + dy * t0};
                     bp_pt s1 = {u0.x + dx * t1, u0.y + dy * t1};
-                    if (!bp_dash_poner(&segs, &len, &cap, ctm, s0, s1)) { free(segs); free(pat); *out_len = 0; return NULL; }
+                    if (!bp_dash_poner(&segs, &len, &cap, ctm, s0, s1, a_medias)) { free(segs); free(pat); *out_len = 0; return NULL; }
+                    a_medias = true;
                 }
                 pos += step;
                 d_left -= step;
                 if (d_left <= 1e-12) {
+                    a_medias = false;
                     int zguard = 0;
                     do {
                         d_idx = (d_idx + 1) % pat_len;
@@ -3995,6 +4005,7 @@ static bool bp_guiones_largo_tender(const bp_path *path, bp_mat ctm, const bp_gu
         if (cnt < 2) continue;
         double s = inicio;
         int i = i_inicio, previo = 0; /* previo: el tono (o BP_GUION_TONOS) de lo que acaba justo aquí */
+        bool acabado = false;         /* lo que acaba justo aquí es un guion entero: lo siguiente es otro */
         double debe = 0.0;            /* lo que el tono en curso se ha dejado de los guiones que sustituye */
         double tinta_r = 0.0, largo_r = 0.0; /* guiones y longitud desde que se puso, para el siguiente */
         bool fina = false;            /* lo de antes de aquí también iba por ventanas */
@@ -4026,6 +4037,8 @@ static bool bp_guiones_largo_tender(const bp_path *path, bp_mat ctm, const bp_gu
                 punto = false;
                 if (!(pos < L - 1e-12)) break;
                 double paso = L - pos;
+                const bool otro = acabado;
+                acabado = false;
                 const double queda = g->suma[i + 1] - s;
                 int tono;
                 if (pasos >= BP_DASH_MAX_PASOS) { /* agotados: lo que queda de la arista, continuo */
@@ -4033,7 +4046,8 @@ static bool bp_guiones_largo_tender(const bp_path *path, bp_mat ctm, const bp_gu
                 } else if (resto <= 0.0 && g->suma[i + 1] - g->suma[i] >= fino) { /* el tramo entero, aunque queden restos */
                     tono = (i & 1) == 0 ? BP_GUION_TONOS : 0;
                     fina = false;
-                    if (queda <= paso) {
+                    acabado = queda <= paso;
+                    if (acabado) {
                         paso = queda;
                         s = g->suma[i + 1];
                         if (s >= P) s = 0.0;
@@ -4041,7 +4055,8 @@ static bool bp_guiones_largo_tender(const bp_path *path, bp_mat ctm, const bp_gu
                         punto = line_cap != 0 && (i & 1) == 1 && g->suma[i - 1] == s;
                     } else {
                         s += paso;
-                        if (s >= g->suma[i + 1]) i = bp_guiones_tramo(g, s < P ? s : (s = 0.0), i);
+                        acabado = s >= g->suma[i + 1];
+                        if (acabado) i = bp_guiones_tramo(g, s < P ? s : (s = 0.0), i);
                     }
                 } else {
                     if (resto <= 0.0) { /* otra ventana: el tono se decide por lo que hay en toda ella */
@@ -4093,7 +4108,7 @@ static bool bp_guiones_largo_tender(const bp_path *path, bp_mat ctm, const bp_gu
                     const bool sigue = tono == previo, misma = sigue && pos > 0.0; /* mismo tono: el mismo trazo */
                     if (tono == BP_GUION_TONOS) {
                         if (misma) bp_mat_apply(ctm, b.x, b.y, &segs[len - 1].p1.x, &segs[len - 1].p1.y);
-                        else if (!bp_dash_poner(&segs, &len, &cap, ctm, a, b)) goto sin_memoria;
+                        else if (!bp_dash_poner(&segs, &len, &cap, ctm, a, b, sigue && !otro)) goto sin_memoria;
                     } else {
                         bp_path *r = &tonos[tono];
                         if (!sigue) bp_path_move(r, a.x, a.y);
@@ -4153,10 +4168,11 @@ void bp_rast_stroke_path(const bp_path *path, bp_mat ctm,
     bp_seg *dash_segs = NULL;
     int num_dash_segs = 0;
     if (eff_dash_len > 0) {
+        const double margen = elipse ? trazo_elipse_margen(ctm, line_width, line_join, miter_limit) : 2.0 * half_w + 2.0;
         if (largo) {
             bp_path tonos[BP_GUION_TONOS];
             for (int k = 0; k < BP_GUION_TONOS; k++) bp_path_init(&tonos[k]);
-            if (bp_guiones_largo_tender(path, ctm, largo, dash_phase, scale, line_cap, surf->w, surf->h, 2.0 * half_w + 2.0,
+            if (bp_guiones_largo_tender(path, ctm, largo, dash_phase, scale, line_cap, surf->w, surf->h, margen,
                                         &dash_segs, &num_dash_segs, tonos)) {
                 int partes = num_dash_segs;
                 for (int k = 1; k < BP_GUION_TONOS; k++) partes += tonos[k].sub_len;
@@ -4178,7 +4194,7 @@ void bp_rast_stroke_path(const bp_path *path, bp_mat ctm,
             for (int k = 0; k < BP_GUION_TONOS; k++) bp_path_free(&tonos[k]);
         } else {
             dash_segs = expand_dashed_segments(path, ctm, dash_arr, eff_dash_len, dash_phase, line_cap,
-                                               surf->w, surf->h, 2.0 * half_w + 2.0, &num_dash_segs);
+                                               surf->w, surf->h, margen, &num_dash_segs);
         }
         if (!dash_segs || num_dash_segs == 0) {
             free(dash_segs);

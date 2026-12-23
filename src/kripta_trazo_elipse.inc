@@ -108,6 +108,16 @@ static void elipse_poligonal(const trazo_elipse *e, bp_pt *p, int n, bool cerrad
     }
 }
 
+/* Ninguna dirección de la pluma mide más que esto, en píxeles. */
+static double trazo_elipse_radio(bp_mat ctm, double line_width) {
+    return 0.5 * line_width * sqrt(ctm.a * ctm.a + ctm.b * ctm.b + ctm.c * ctm.c + ctm.d * ctm.d);
+}
+
+/* A cuánto de su eje puede llegar el trazo, en píxeles. */
+static double trazo_elipse_margen(bp_mat ctm, double line_width, int join, double miter) {
+    return trazo_elipse_radio(ctm, line_width) * (join == 0 ? fmax(miter, 1.5) : 1.5) + 2.0;
+}
+
 /* El trazo de path, o el de los guiones segs, que ya vienen en el dispositivo. */
 static void trazo_elipse_pintar(const bp_path *path, const bp_seg *segs, int n_segs, bp_mat ctm, double line_width, int cap,
                                 int join, double miter, float r, float g, float b, float a, bp_blend_mode bm,
@@ -118,10 +128,9 @@ static void trazo_elipse_pintar(const bp_path *path, const bp_seg *segs, int n_s
     bp_path_init(&out);
     trazo_elipse e = {&out, lineal, bp_mat_identity(), 0.5 * line_width, 0.0, cap, join, miter};
     if (!bp_mat_invert(lineal, &e.inv)) return;
-    /* ninguna dirección mide más que radio; la flecha de cada arco, 0,03 px */
-    const double radio = e.hw * sqrt(ctm.a * ctm.a + ctm.b * ctm.b + ctm.c * ctm.c + ctm.d * ctm.d);
-    e.paso = fmin(sqrt(0.24 / fmax(radio, 0.24)), 0.25 * M_PI);
-    const double margen = radio * (join == 0 ? fmax(miter, 1.5) : 1.5) + 2.0;
+    /* la flecha de cada arco, 0,03 px */
+    e.paso = fmin(sqrt(0.24 / fmax(trazo_elipse_radio(ctm, line_width), 0.24)), 0.25 * M_PI);
+    const double margen = trazo_elipse_margen(ctm, line_width, join, miter);
 
     bp_pt *p = NULL;
     int cap_p = 0;
@@ -130,12 +139,9 @@ static void trazo_elipse_pintar(const bp_path *path, const bp_seg *segs, int n_s
         int n;
         bool cerrada = false;
         const bp_subpath *sub = NULL;
-        if (segs) { /* los tramos de un guion que dobla en un vértice van seguidos */
+        if (segs) { /* un guion, con los vértices en los que dobla */
             n = 2;
-            while (i + n - 1 < n_segs && segs[i + n - 2].p1.x == segs[i + n - 1].p0.x &&
-                   segs[i + n - 2].p1.y == segs[i + n - 1].p0.y) {
-                n++;
-            }
+            while (i + n - 1 < n_segs && segs[i + n - 1].sigue) n++;
         } else {
             sub = &path->subs[i];
             n = BP_SUB_COUNT(sub);

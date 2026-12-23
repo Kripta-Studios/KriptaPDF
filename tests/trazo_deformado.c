@@ -24,10 +24,23 @@
 #define REJILLA "q 1.4 1 -.5 .7 0 0 cm " FILA("-120") FILA("-100") FILA("-80") FILA("-60") FILA("-40") FILA("-20") \
     FILA("0") FILA("20") FILA("40") FILA("60") FILA("80") FILA("100") "Q "
 
+/* dos trazos que se tocan en (60, 25) sin unirse, y el que dobla allí */
+#define TOCAN_F "12 23 48 4 re 52 25 16 55 re f"
+#define DOBLA_F "12 23 56 4 re 52 23 16 57 re f"
+#define TOCAN "3 25 m 15 25 l 15 25 m 15 80 l S Q"
+#define DOBLA "3 25 m 15 25 l 15 80 l S Q"
+#define PLUMA "q " ANCHO "4 w "
+#define L "5 20 m 20 20 l 20 80 l 12.5 80 l 12.5 50 l 5 50 l "
+#define PUNTA "-13 48 m -3 50 l -13 52 l S Q"
+/* patrones de más de 16 longitudes */
+#define RESTO "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17] 0 d "
+
 static const par_objeto objetos[] = {
     {"/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 2 /BBox [0 0 20 20] /XStep 20 /YStep 20"
      " /Matrix [1.4 1 -.5 .7 0 0] /Resources << >>", CELDA},
 };
+
+enum { N_OBJETOS = sizeof(objetos) / sizeof(objetos[0]) };
 
 /* Las tolerancias son las de los bordes que no caen en píxeles enteros. */
 static const par pares[] = {
@@ -50,16 +63,29 @@ static const par pares[] = {
      "q " ANCHO "10 w 1 J 1 j 5 20 m 20 20 l 20 80 l S Q", 200, 12},
     {"guiones", "20 45 20 10 re 60 45 20 10 re f 46 60 8 10 re 46 80 8 10 re f",
      "q " ANCHO "10 w [5 5] 0 d 5 50 m 20 50 l S 2 w [10] 0 d 12.5 60 m 12.5 90 l S Q", 200, 0},
+    /* Un guion solo se une consigo mismo: ni con el del subtrayecto siguiente ni con el que empieza donde acaba él (un
+     * hueco de longitud 0). El patrón vuelve a empezar en cada subtrayecto y no da la vuelta al cerrarlo (8.4.3.6). */
+    {"guiones de dos subtrayectos", TOCAN_F, PLUMA "[400 7] 0 d " TOCAN, 200, 0},
+    {"lo mismo, remate redondo", PLUMA "1 J " TOCAN, PLUMA "1 J [400 7] 0 d " TOCAN, 200, 0},
+    {"guion que dobla", DOBLA_F, PLUMA "[400 7] 0 d " DOBLA, 200, 0},
+    {"hueco de longitud 0 en el vértice", TOCAN_F, PLUMA "[12 0 400 7] 0 d " DOBLA, 200, 0},
+    {"lo mismo, remate redondo", PLUMA "1 J " TOCAN, PLUMA "1 J [12 0 400 7] 0 d " DOBLA, 200, 0},
+    {"hueco de longitud 0 antes del vértice", DOBLA_F, PLUMA "[6 0 400 7] 0 d " DOBLA, 200, 0},
+    {"contorno cerrado, un guion", PLUMA L "5 20 l S Q", PLUMA "[400 7] 0 d " L "h S Q", 200, 0},
+    {"patrón largo, dos subtrayectos", TOCAN_F, PLUMA "[400 1 2 " RESTO TOCAN, 200, 0},
+    {"patrón largo, guion que dobla", DOBLA_F, PLUMA "[400 1 2 " RESTO DOBLA, 200, 0},
+    {"patrón largo, hueco de longitud 0", TOCAN_F, PLUMA "[12 0 400 " RESTO DOBLA, 200, 0},
+    {"patrón largo, inglete de un vértice de fuera", PLUMA PUNTA, PLUMA "[400 1 2 " RESTO PUNTA, 200, 0},
     {"línea con escalas muy distintas", "0 40 100 8 re f", "q .1 0 0 4 0 0 cm 2 w 0 11 m 1000 11 l S Q", 200, 0},
     {"celda de mosaico inclinada", REJILLA, "/Pattern cs /P scn 0 0 100 100 re f", 800, 45},
 };
 
 int main(void) {
     static const char recursos[] = "/ExtGState << /A << /CA .6 /ca .6 >> >> /Pattern << /P 3 0 R >>";
-    pares_correr("trazo_deformado", recursos, objetos, 1, pares, sizeof(pares) / sizeof(pares[0]));
+    pares_correr("trazo_deformado", recursos, objetos, N_OBJETOS, pares, sizeof(pares) / sizeof(pares[0]));
     char *a = pares_largo("q 0 g Q ", MARCO_F DOS_F), *b = pares_largo("q 0 g Q ", MARCO_S DOS_S);
     const par largo[] = {{"cajas, contenido por trozos", a, b, 200, 0}};
-    pares_correr("trazo_deformado, por trozos", recursos, objetos, 1, largo, 1);
+    pares_correr("trazo_deformado, por trozos", recursos, objetos, N_OBJETOS, largo, 1);
     free(a);
     free(b);
     return fallos != 0;
