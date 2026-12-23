@@ -2,11 +2,13 @@
 /* Prueba de un grupo de transparencia no aislado cuyo contenido son otros formularios que se funden (Kripta Studios; ISO
  * 32000-1, 11.4.8): lo que tiene debajo no decide cómo se muestrea. En la primera página el fondo solo está abajo, y la página
  * entera tiene que salir como sus dos mitades por ventana. Las otras dos llevan el mismo grupo, sin nada debajo y sobre un
- * rectángulo blanco como el papel: con Multiply, el dibujo es el mismo. Cada una, igual con 1 y con 8 hilos. Sale con 0 si
- * todo va bien. */
+ * rectángulo blanco como el papel: con Multiply, el dibujo es el mismo. Más grande ya no se sobremuestrea, y con poca memoria
+ * tiene que salir igual: su color y su alfa se dibujan en dos pasadas, con los mismos bordes. Cada una, igual con 1 y con 8
+ * hilos. Sale con 0 si todo va bien. */
+#include "bp_internal.h"
 #include "prueba.h"
 
-enum { LADO = 560, NPAG = 3, BYTES = LADO * LADO * 4 };
+enum { LADO = 560, GRANDE = 700, NPAG = 3, BYTES = LADO * LADO * 4 };
 
 static pdf pdf_de_prueba(void) {
     static const char *const fondos[NPAG] = {"0 1 0 rg 0 0 560 40 re f", "", "1 g 0 0 560 560 re f"};
@@ -57,6 +59,11 @@ int main(void) {
         comparar(entera[0] + k * (BYTES / 2), mitad, BYTES / 2, 3, k ? "mitad de abajo" : "mitad de arriba");
     }
     comparar(entera[1], entera[2], BYTES, 1, "sin fondo y sobre blanco");
+    static uint8_t mucha[GRANDE * GRANDE * 4], poca[sizeof(mucha)];
+    dibujar_igual(d, 0, GRANDE, mucha);
+    d->mem_budget_bytes = (size_t)100 << 20;
+    dibujar_igual(d, 0, GRANDE, poca);
+    comparar(mucha, poca, sizeof(mucha), 1, "con 100 MiB");
     bp_close(d);
     pdf_liberar(&doc);
     return resultado("ventanas");

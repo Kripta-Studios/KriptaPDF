@@ -357,6 +357,9 @@ static void bp_grupo_quitar_fondo(float *g, const float *fondo, const float *ag,
     }
 }
 
+/* Este hilo está en una de las dos pasadas de un grupo no aislado. */
+static _Thread_local bool bp_grupo_en_pasada;
+
 /* Dibuja el formulario form_stm como grupo no aislado o knockout (modo de bp_grupo_modo) y lo compone en surf con
  * eff_lum, alpha y bm. Se dibuja en el rectángulo de surf que cubre su /BBox (caja; en surf, sx0..sy1) y se recorta a
  * ella, como la ruta directa de bp_render_form_xobject_ex. false si no se ha hecho nada (sin presupuesto o sin
@@ -418,15 +421,22 @@ static bool bp_grupo_pintar(bp_doc *doc, bp_arena *arena, const bp_val *form_stm
         bp_ko ko = {doc, arena, gs_surf, fondo, alfa_g, false, 1.0f, 1.0f, 1.0f, BP_BM_NORMAL, NULL};
         ko.elem.rgba = elem;
         const bp_herencia *her = bp_her_semilla; /* lo recoge cada pasada */
+        const int directos = bp_form_n_directos;
+        const bool dentro = bp_grupo_en_pasada;
+        bp_grupo_en_pasada = dentro || iso;
         bp_ko_semilla = knockout ? &ko : NULL;
         bp_exec_content_stream(doc, arena, fdata, flen, form_res, sub_ctm, &gs_surf, num_threads, depth + 1);
         bp_ko_semilla = NULL;
         if (iso && !ko.agotado) { /* el mismo contenido aislado: su alfa es el del grupo sin el fondo */
+            /* Con los bordes de la otra pasada: un formulario que allí se dibujó directo, aquí también. En un grupo dentro de
+             * otro no se repite, porque el trabajo se doblaría con cada nivel. */
+            if (!dentro) bp_form_n_directos = directos;
             bp_surface iso_surf = gs_surf;
             iso_surf.rgba = iso;
             bp_her_semilla = her;
             bp_exec_content_stream(doc, arena, fdata, flen, form_res, sub_ctm, &iso_surf, num_threads, depth + 1);
         }
+        bp_grupo_en_pasada = dentro;
         hecho = !ko.agotado;
     }
     if (hecho) {
