@@ -566,13 +566,14 @@ static void a70_puntos_poner(a70_reg *r, bp_puntos_lote *l, const float *c, uint
 static void a70_puntos_sumar(a70_reg *r, bp_puntos_lote *l, const bp_punto_tramo *v, uint32_t n) {
     for (uint32_t k; n > 0; v += k, n -= k) {
         k = n < A70_PUNTOS_RUN ? n : A70_PUNTOS_RUN;
-        int32_t s0 = v[0].s, s1 = v[0].s;
+        int y0 = bp_tramo_fila(v), y1 = y0; /* s is a sample row, or the complement of a pixel row (pieces) */
         for (uint32_t i = 1; i < k; i++) {
-            if (v[i].s < s0) s0 = v[i].s;
-            if (v[i].s > s1) s1 = v[i].s;
+            const int y = bp_tramo_fila(&v[i]);
+            if (y < y0) y0 = y;
+            if (y > y1) y1 = y;
         }
         const size_t e = k * sizeof(*v);
-        a70_op_tramos *op = (a70_op_tramos *)a70_begin(r, A70_TRAMOS, sizeof(a70_op_tramos) + e, s0 / 8, s1 / 8 + 1);
+        a70_op_tramos *op = (a70_op_tramos *)a70_begin(r, A70_TRAMOS, sizeof(a70_op_tramos) + e, y0, y1 + 1);
         if (!op) { /* no memory for the log: as in a70_puntos_registro */
             a70_puntos_cerrar(r);
             a70_direct_begin(r);
