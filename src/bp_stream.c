@@ -3662,6 +3662,7 @@ typedef struct bp_mask_worker_args {
     const bp_image_info *info;
     int64_t native_w, native_h;
     const bp_image_mask *smask;
+    const bp_image_mask *fina; /* en vez de smask, si tiene más muestras que la imagen (bp_mask_fina) */
     const double *colorkey;
     float *tabla; /* bp_mask_muestra de cada muestra de la imagen (RGBA, por filas), o NULL */
     bp_mat inv_ctm;
@@ -3710,6 +3711,31 @@ static void *bp_mask_tabla_worker(void *arg) {
         for (int64_t ix = 0; ix < w->native_w; ix++, t += 4) bp_mask_muestra(w, ix, iy, &t[0], &t[1], &t[2], &t[3]);
     }
     return NULL;
+}
+
+/* El alfa en (u, v) de una máscara con más muestras que la imagen, leída en su propia rejilla (una imagen de 2 x 2
+ * con el color y una máscara de cientos con las letras): por las muestras de la imagen se perdería el detalle. */
+static float bp_mask_fina(const bp_mask_worker_args *w, double u, double v) {
+    const bp_image_mask *m = w->fina;
+    const int64_t mw = m->info.img_w, mh = m->info.img_h;
+    const double sx = u * (double)mw, sy = (1.0 - v) * (double)mh;
+    const double paso_x = w->step_x * (double)mw / (double)w->native_w;
+    const double paso_y = w->step_y * (double)mh / (double)w->native_h;
+    if (paso_x > 1.5 || paso_y > 1.5) {
+        const bp_caja_muestras c = bp_caja_de(sx, sy, paso_x, paso_y, mw, mh);
+        float suma = 0.0f;
+        int cnt = 0;
+        for (int64_t iy = c.y0; iy < c.y1; iy += c.paso_y) {
+            for (int64_t ix = c.x0; ix < c.x1; ix += c.paso_x, cnt++) suma += bp_smask_alpha(m, mw, mh, ix, iy);
+        }
+        return cnt ? suma / (float)cnt : 0.0f;
+    }
+    const double fx = sx - 0.5, fy = sy - 0.5;
+    const int64_t x0 = (int64_t)floor(fx), y0 = (int64_t)floor(fy);
+    const float tx = (float)(fx - (double)x0), ty = (float)(fy - (double)y0);
+    const float a00 = bp_smask_alpha(m, mw, mh, x0, y0), a10 = bp_smask_alpha(m, mw, mh, x0 + 1, y0);
+    const float a01 = bp_smask_alpha(m, mw, mh, x0, y0 + 1), a11 = bp_smask_alpha(m, mw, mh, x0 + 1, y0 + 1);
+    return (1.0f - ty) * ((1.0f - tx) * a00 + tx * a10) + ty * ((1.0f - tx) * a01 + tx * a11);
 }
 
 /* Imágenes con /SMask, plantilla o clave de color; nunca una ImageMask, a la que quien llama no se las lee. */
@@ -3822,6 +3848,7 @@ static void *bp_render_masked_worker(void *arg) {
                 a = a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11;
             }
 
+            if (w->fina && a > 0.0f) a *= bp_mask_fina(w, u, v);
             float sa = a * w->alpha;
             if (sa > 0.0f) {
                 bp_composite_pixel(w->surf, dy * w->surf->w + dx, r, g, b, sa, w->bm);
@@ -4080,10 +4107,12 @@ int bp_render_image_xobject_fill(bp_doc *doc, bp_arena *arena, const bp_val *img
         pthread_t mtid[32];
         bool mok[32] = {0};
         bp_mask_worker_args margs[32];
+        const bool fina = smask_on && (smask.info.img_w > info.img_w || smask.info.img_h > info.img_h);
         const bp_mask_worker_args comun = {
             .raw = pixels, .raw_len = pixels_len, .row_bytes = row_bytes, .info = &info,
             .native_w = info.img_w, .native_h = info.img_h,
-            .smask = smask_on ? &smask : NULL, .colorkey = has_colorkey ? colorkey_vals : NULL,
+            .smask = smask_on && !fina ? &smask : NULL, .fina = fina ? &smask : NULL,
+            .colorkey = has_colorkey ? colorkey_vals : NULL,
             .inv_ctm = inv_ctm, .alpha = alpha, .bm = bm, .surf = surf, .dx0 = dx0, .dx1 = dx1,
             .step_x = step_x, .step_y = step_y
         };

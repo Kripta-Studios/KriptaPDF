@@ -116,7 +116,7 @@ if(PROJECT_IS_TOP_LEVEL)
             texto_patron texto_trazado patrones numeros ingletes guiones estandar grupos formularios reduccion
             medidas_pagina recortes contenido_grande recortes_curvos funciones objstm ciclos reparar guiones_largos
             herencia_formulario color_inicial tintas_imagen recortes_varios jbig2 jpx documentos
-            fuentes)
+            fuentes mascara_fina)
         kripta_prueba(${nombre})
     endforeach()
     foreach(nombre IN ITEMS
