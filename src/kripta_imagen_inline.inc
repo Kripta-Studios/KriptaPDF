@@ -329,7 +329,7 @@ static bool bp_inl_pintar(bp_doc *doc, const bp_gstate *gs, const bp_surface *su
 /* BI: lee la imagen en línea que empieza en *pp (justo tras BI), deja *pp tras EI y la pinta. */
 static void bp_inline_image_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_func_cache *fc,
                                const bp_val *resources, const bp_gstate *gs, bp_surface *surf,
-                               int num_threads, int depth,
+                               int num_threads, int depth, bp_mat base_ctm,
                                const uint8_t **pp, const uint8_t **pend, bp_content_reader *cr) {
     bp_inl_rd r = {pp, pend, cr};
     bp_inl_buf db = {NULL, 0, 0, BP_INL_DICT_MAX, false};
@@ -369,7 +369,7 @@ static void bp_inline_image_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, b
         a70_reg *a70r = a70_tls;
         if (a70r) a70_direct_begin(a70r);
 #endif
-        bp_pintar_imagen(doc, arena, fc, resources, gs, &stm, surf, num_threads, depth);
+        bp_pintar_imagen(doc, arena, fc, resources, gs, &stm, surf, num_threads, depth, base_ctm, rc);
 #ifdef KRIPTA_A70
         if (a70r) a70_direct_end(a70r);
 #endif

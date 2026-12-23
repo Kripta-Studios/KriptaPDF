@@ -3072,6 +3072,44 @@ static void bp_paint_fill(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_fun
     }
 }
 
+/* La imagen plantilla delimita dónde se pinta. El patrón
+ * conserva su espacio base y su transparencia se aplica una sola vez. */
+static void bp_patron_mascara(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_func_cache *fc,
+                              const bp_val *resources,
+                              const bp_gstate *gs, bp_mat base_ctm, const float *rgba,
+                              bp_surface *surf, int num_threads, int depth) {
+    size_t n = (size_t)surf->w * (size_t)surf->h;
+    uint8_t *clip = (uint8_t *)malloc(n);
+    if (!clip) return;
+    int x0 = surf->w, y0 = surf->h, x1 = 0, y1 = 0;
+    for (int y = 0; y < surf->h; y++) {
+        for (int x = 0; x < surf->w; x++) {
+            size_t i = (size_t)y * (size_t)surf->w + (size_t)x;
+            float a = bp_clampf(rgba[i * 4 + 3], 0.0f, 1.0f);
+            clip[i] = (uint8_t)(a * (gs->clip_mask ? gs->clip_mask[i] : 255) + 0.5f);
+            if (!clip[i]) continue;
+            if (x < x0) x0 = x;
+            if (x >= x1) x1 = x + 1;
+            if (y < y0) y0 = y;
+            y1 = y + 1;
+        }
+    }
+    if (x0 < x1 && y0 < y1) {
+        bp_path caja;
+        bp_path_init(&caja);
+        bp_path_rect(&caja, x0, y0, x1 - x0, y1 - y0);
+        bp_gstate g = *gs;
+        g.ctm = bp_mat_identity();
+        g.clip_mask = clip;
+        g.clip_owned = false;
+        g.clip_caja_de = NULL;
+        g.clip_grupo = NULL;
+        bp_paint_fill(doc, arena, rc, fc, resources, &g, &caja, false, base_ctm, surf, num_threads, depth);
+        bp_path_free(&caja);
+    }
+    free(clip);
+}
+
 static void bp_paint_stroke(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
                             const bp_val *resources, const bp_gstate *gs, bp_path *path,
                             bp_surface *surf, int num_threads, int depth) {
@@ -3301,14 +3339,22 @@ static void bp_skip_inline_image(const uint8_t **pp, const uint8_t **pend, bp_co
  * aparte que luego se compone; si no, directamente. Una ImageMask pinta con el color de relleno. */
 static void bp_pintar_imagen(bp_doc *doc, bp_arena *arena, bp_func_cache *fc, const bp_val *resources,
                              const bp_gstate *gs, const bp_val *xobj, bp_surface *surf, int num_threads,
-                             int depth) {
-    if (gs->clip_mask || gs->smask_dict) {
+                             int depth, bp_mat base_ctm, bp_res_cache *rc) {
+    const bp_val *im = gs->fill_cs == BP_CS_PATTERN && gs->fill_pat_name[0] ?
+                       bp_dict_get_resolved(doc, arena, xobj->u.stream.dict, "ImageMask") : NULL;
+    bool patron = im && im->type == BP_VAL_BOOL && im->u.b;
+    if (gs->clip_mask || gs->smask_dict || patron) {
         size_t npx = (size_t)surf->w * (size_t)surf->h;
         float *irgba = (float *)calloc(npx * 4u, sizeof(float));
         if (irgba) {
             bp_surface isurf = {surf->w, surf->h, irgba, false, NULL, surf->muestras};
             bp_render_image_xobject_fill(doc, arena, xobj, gs->ctm, 1.0f, BP_BM_NORMAL, &isurf, num_threads,
                                          gs->fill_rgb);
+            if (patron) {
+                bp_patron_mascara(doc, arena, rc, fc, resources, gs, base_ctm, irgba, surf, num_threads, depth);
+                free(irgba);
+                return;
+            }
             const int toda[4] = {0, 0, surf->w, surf->h};
             float *lum = bp_render_smask_lum(doc, arena, fc, gs->smask_dict, resources,
                                              gs->smask_ctm, gs->clip_mask, surf, toda,
@@ -3951,7 +3997,7 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
                 if (bp_val_is_name(sub, "Image") && bp_fj_sin_pixeles(surf, false)) break;
 #endif
                 if (bp_val_is_name(sub, "Image")) {
-                    bp_pintar_imagen(doc, arena, fc, resources, gs, xobj, surf, num_threads, depth);
+                    bp_pintar_imagen(doc, arena, fc, resources, gs, xobj, surf, num_threads, depth, base_ctm, rc);
                 } else if (bp_val_is_name(sub, "Form")) {
                     if (bp_form_bbox_screen_bounds(doc, arena, xobj->u.stream.dict, gs->ctm,
                                                    surf->w, surf->h, NULL, NULL, NULL, NULL)) {
@@ -5222,7 +5268,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
         case BP_OP2('B', 'I'):
             if (rbatch.len > 0) bp_rect_batch_flush_to_path(&rbatch, &path);
             BP_FLUSH_STAG();
-            bp_inline_image_op(doc, arena, &rc, &fc, resources, gs, surf, num_threads, depth, &p, &end, cr);
+            bp_inline_image_op(doc, arena, &rc, &fc, resources, gs, surf, num_threads, depth, base_ctm, &p, &end, cr);
             BP_TOPES();
             break;
         default:
@@ -6111,7 +6157,7 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
         if (ctx->rbatch.len > 0) bp_rect_batch_flush_to_path(&ctx->rbatch, &ctx->path);
         bp_pbin_flush_stag(ctx);
         bp_inline_image_op(ctx->doc, ctx->arena, &ctx->rc, &ctx->fc, ctx->resources, gs, ctx->surf,
-                           ctx->num_threads, ctx->depth, pp, &end, NULL);
+                           ctx->num_threads, ctx->depth, ctx->base_ctm, pp, &end, NULL);
         return;
     default:
         if (ctx->rbatch.len > 0) bp_rect_batch_flush_to_path(&ctx->rbatch, &ctx->path);

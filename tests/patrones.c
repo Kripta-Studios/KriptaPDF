@@ -30,7 +30,7 @@
 #define RES EGS "/Shading << /S << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 50 0]" \
     " /Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >> >> >>" \
     " /ColorSpace << /Gris [/CalGray << /WhitePoint [.95 1 1.08] >>] /Inc [/Pattern /DeviceRGB] >>" \
-    " /Font << /T3 4 0 R >> /XObject << /F 3 0 R >> "
+    " /Font << /T3 4 0 R >> /XObject << /F 3 0 R /M 20 0 R >> "
 #define CELDA(pt) "/Type /Pattern /PatternType 1 /PaintType " pt " /TilingType 1 /BBox [0 0 50 50] /XStep 50 /YStep 50" \
     " /Resources << " RES " >>"
 
@@ -46,6 +46,10 @@ static const par_objeto objetos[] = {
     /* se usa a sí mismo: no se pinta por dentro, y acaba */
     {"/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 50 50] /XStep 50 /YStep 50"
      " /Resources << /Pattern << /Yo 19 0 R >> " EGS " >>", C_CA " /Pattern cs /Yo scn 0 0 50 50 re f"},
+    {"/Type /XObject /Subtype /Image /ImageMask true /Width 2 /Height 2 /BitsPerComponent 1", "\x40\x80"},
+    {"/Type /Pattern /PatternType 2 /Matrix [1 .25 0 1 4 5] /Shading << /ShadingType 2 /ColorSpace /DeviceRGB"
+     " /Coords [0 0 90 0] /Extend [true true] /Function << /FunctionType 2 /Domain [0 1]"
+     " /C0 [1 0 0] /C1 [0 0 1] /N 1 >> >>", NULL},
 };
 
 /* A 200 px la celda mide 100 px justos y el patrón es la copia exacta, salvo en los bordes oblicuos que el patrón dibuja
@@ -67,11 +71,18 @@ static const par pares[] = {
     {"incoloro, rejilla con fracciones", ".8 .1 .3 rg .8 .1 .3 RG " VECES(C_INC), "/Inc cs .8 .1 .3 /INC scn 0 0 100 100 re f", 230, 60},
     {"formulario", VECES(C_DO_EN_LINEA), LLENA("DO"), 200, 0},
     {"dentro de sí mismo", VECES(C_CA), LLENA("YO"), 200, 1},
+    {"plantilla con mosaico", "/Pattern cs /DO scn 10 50 40 40 re 50 10 40 40 re f",
+     "/Pattern cs /DO scn 80 0 0 80 10 10 cm /M Do", 200, 0},
+    {"plantilla con sombreado", "/Pattern cs /Grad scn 10 50 40 40 re 50 10 40 40 re f",
+     "/Pattern cs /Grad scn 80 0 0 80 10 10 cm /M Do", 300, 0},
+    {"plantilla en línea, recorte y alfa", "0 g 0 0 5 5 re f /A gs /Pattern cs /Grad scn 10 50 40 40 re f",
+     "0 g 0 0 5 5 re f /A gs /Pattern cs /Grad scn 0 0 50 100 re W n 80 0 0 80 10 10 cm "
+     "BI /W 2 /H 2 /IM true /F /AHx ID 4080> EI", 200, 0},
 };
 
 int main(void) {
     pares_correr("patrones", RES "/Pattern << /LW 6 0 R /LJ 7 0 R /D 8 0 R /PUNTAS 9 0 R /CLIP 10 0 R /CLIPTRI 11 0 R"
-                        " /SH 12 0 R /CA 13 0 R /INL 14 0 R /T3 15 0 R /ICC 16 0 R /INC 17 0 R /DO 18 0 R /YO 19 0 R >>",
+                        " /SH 12 0 R /CA 13 0 R /INL 14 0 R /T3 15 0 R /ICC 16 0 R /INC 17 0 R /DO 18 0 R /YO 19 0 R /Grad 21 0 R >>",
                         objetos, sizeof(objetos) / sizeof(objetos[0]), pares, sizeof(pares) / sizeof(pares[0]));
     return fallos != 0;
 }
