@@ -23,9 +23,11 @@
 
 typedef struct bp_kf_fuente bp_kf_fuente;
 
-#define KF_NOMBRE_MAX 63 /* lo que se guarda del nombre de una fuente en el estado gráfico */
+/* El nombre de una fuente como se guarda en el estado gráfico: entero o, si no cabe, su principio y una huella. */
+#define KF_NOMBRE_MAX 63
+void bp_kf_nombre(char dst[KF_NOMBRE_MAX + 1], const char *nombre);
 
-/* La fuente de /Font /<nombre> en `resources` (o, si es un ExtGState, la de su /Font [fuente tamaño]), o NULL si no se
+/* La fuente de /Font /<nombre> en `resources`, con el nombre que da bp_kf_nombre (o, si es un ExtGState, la de su /Font [fuente tamaño]), o NULL si no se
  * puede dibujar (Type3, o ninguna cara a mano). El resultado vive hasta bp_close() y es de solo lectura (vale
  * entre hilos). */
 const bp_kf_fuente *bp_kf_buscar(bp_doc *doc, const bp_val *resources, const char *nombre);

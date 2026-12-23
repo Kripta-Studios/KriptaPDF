@@ -1452,6 +1452,18 @@ bool bp_kf_queda(bp_doc *doc) {
     return c && __atomic_load_n(&c->pintura, __ATOMIC_RELAXED) >= (int64_t)BP_KF_PINTURA_FIJO;
 }
 
+void bp_kf_nombre(char dst[KF_NOMBRE_MAX + 1], const char *nombre) {
+    const size_t n = strlen(nombre);
+    if (n <= KF_NOMBRE_MAX) {
+        memcpy(dst, nombre, n + 1);
+        return;
+    }
+    uint64_t h = 1469598103934665603ULL;
+    for (size_t i = 0; i < n; i++) h = (h ^ (uint8_t)nombre[i]) * 1099511628211ULL;
+    memcpy(dst, nombre, KF_NOMBRE_MAX - 16);
+    snprintf(dst + KF_NOMBRE_MAX - 16, 17, "%016llx", (unsigned long long)h);
+}
+
 const bp_kf_fuente *bp_kf_buscar(bp_doc *doc, const bp_val *resources, const char *nombre) {
     if (!doc) return NULL;
     struct bp_kf_cache *c = kf_cache(doc);
@@ -1465,9 +1477,13 @@ const bp_kf_fuente *bp_kf_buscar(bp_doc *doc, const bp_val *resources, const cha
     bp_val *crudo = NULL;
     if (fs && fs->type == BP_VAL_DICT) {
         crudo = bp_dict_get(fs, nombre);
-        const size_t n = strlen(nombre);
-        for (int i = 0; !crudo && n == KF_NOMBRE_MAX && i < fs->u.dict.len; i++) { /* un nombre que llega recortado */
-            if (strncmp(fs->u.dict.kvs[i].key, nombre, n) == 0) crudo = fs->u.dict.kvs[i].val;
+        const bool corto = strlen(nombre) < KF_NOMBRE_MAX;
+        for (int i = 0; !crudo && !corto && i < fs->u.dict.len; i++) {
+            const char *k = fs->u.dict.kvs[i].key;
+            char con_huella[KF_NOMBRE_MAX + 1];
+            if (strncmp(k, nombre, KF_NOMBRE_MAX - 16) != 0) continue;
+            bp_kf_nombre(con_huella, k);
+            if (strcmp(con_huella, nombre) == 0) crudo = fs->u.dict.kvs[i].val;
         }
     } else if (fs && fs->type == BP_VAL_ARRAY && fs->u.arr.len > 0) crudo = fs->u.arr.items[0]; /* ExtGState */
     if (!crudo) {

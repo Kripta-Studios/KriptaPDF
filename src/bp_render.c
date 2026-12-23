@@ -5586,7 +5586,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                 const char *fname = bp_op_name(&tb, &ops[n_ops - 2]);
                 gs->font_size = bp_op_num(ops, n_ops, n_ops - 1, 12.0);
                 if (gs->font_res_dict != resources || strcmp(gs->font_name, fname) != 0) {
-                    snprintf(gs->font_name, sizeof(gs->font_name), "%s", fname);
+                    bp_kf_nombre(gs->font_name, fname);
                     gs->font_res_dict = resources;
                     bp_val *fdict = bp_res_lookup(&rc, doc, arena, resources, "Font", fname);
                     bp_t3_tf(doc, arena, gs, fdict, resources, depth);
@@ -6516,7 +6516,7 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
             const char *fname = bp_op_name(&ctx->tb, &ops[n_ops - 2]);
             gs->font_size = bp_op_num(ops, n_ops, n_ops - 1, 12.0);
             if (gs->font_res_dict != ctx->resources || strcmp(gs->font_name, fname) != 0) {
-                snprintf(gs->font_name, sizeof(gs->font_name), "%s", fname);
+                bp_kf_nombre(gs->font_name, fname);
                 gs->font_res_dict = ctx->resources;
                 bp_val *fdict = bp_res_lookup(&ctx->rc, ctx->doc, ctx->arena, ctx->resources, "Font", fname);
                 bp_t3_tf(ctx->doc, ctx->arena, gs, fdict, ctx->resources, ctx->depth);
@@ -7679,11 +7679,17 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                     fl >= sizeof(gs->font_name) ||
                     memcmp(gs->font_name, fn, fl) != 0 ||
                     gs->font_name[fl] != '\0') {
-                    size_t cp = fl < sizeof(gs->font_name) - 1 ? fl : sizeof(gs->font_name) - 1;
-                    memcpy(gs->font_name, fn, cp);
-                    gs->font_name[cp] = '\0';
+                    const char *fname = gs->font_name;
+                    if (fl <= KF_NOMBRE_MAX) {
+                        memcpy(gs->font_name, fn, fl);
+                        gs->font_name[fl] = '\0';
+                    } else {
+                        fname = bp_arena_strdup(ctx->arena, (const char *)fn, fl);
+                        if (!fname) break;
+                        bp_kf_nombre(gs->font_name, fname);
+                    }
                     gs->font_res_dict = ctx->resources;
-                    bp_val *fdict = bp_res_lookup(&ctx->rc, ctx->doc, ctx->arena, ctx->resources, "Font", gs->font_name);
+                    bp_val *fdict = bp_res_lookup(&ctx->rc, ctx->doc, ctx->arena, ctx->resources, "Font", fname);
                     bp_t3_tf(ctx->doc, ctx->arena, gs, fdict, ctx->resources, ctx->depth);
                 }
             }
