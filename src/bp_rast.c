@@ -4213,6 +4213,54 @@ static bool bp_trazo_oblicuo(const bp_path *path, bp_mat ctm) {
     return false;
 }
 
+/* ¿Sale a cuenta pintar path por área? En cada fila se ordenan y suman las aristas que la cruzan una vez por franja, y hay una
+ * franja más que vértices, hasta 9; por punto de la ruta salen unas dos aristas y cuatro vértices. El trabajo es la suma de
+ * aristas por franjas en las 2048 filas seguidas que más piden, que es más de lo que suele medir una superficie, y a 50 ns
+ * por unidad TRAZO_AREA_TRABAJO son dos décimas de segundo. Un trazo normal queda muy por debajo (una trama de 700 rectas que
+ * cruzan la página pide 1,5 millones); 100.000 tramos al azar que la cruzan, mil: 13 s, que por tramos son menos de uno.
+ * Se cuenta con el trazo entero, no con lo que se ve, para que la ruta no cambie con la ventana. */
+#define TRAZO_AREA_TRABAJO 4194304.0
+enum { TRAZO_AREA_FILAS = 2048, TRAZO_AREA_CAJAS = 1024 };
+
+static bool bp_trazo_area_cabe(const bp_path *path, bp_mat ctm) {
+    if ((double)path->pt_len * 2.0 * 9.0 * (TRAZO_AREA_FILAS + 2) <= TRAZO_AREA_TRABAJO) return true;
+    double y0 = 1e300, y1 = -1e300;
+    for (int i = 0; i < path->pt_len; i++) {
+        const double y = ctm.b * path->pts[i].x + ctm.d * path->pts[i].y;
+        y0 = fmin(y0, y);
+        y1 = fmax(y1, y);
+    }
+    /* El alto, en cajas de una fila o más: vértices en cada una y tramos que empiezan (menos los que han acabado). */
+    int vertices[TRAZO_AREA_CAJAS] = {0}, tramos[TRAZO_AREA_CAJAS + 1] = {0};
+    const double filas = fmax((y1 - y0) / TRAZO_AREA_CAJAS, 1.0);
+    for (int i = 0; i < path->sub_len; i++) {
+        const bp_subpath *sub = &path->subs[i];
+        const int n = BP_SUB_COUNT(sub);
+        int antes = 0;
+        for (int k = 0; k < n + (BP_SUB_CLOSED(sub) ? 1 : 0); k++) {
+            const bp_pt p = path->pts[sub->start + (k < n ? k : 0)];
+            const int c = (int)bp_clampd((ctm.b * p.x + ctm.d * p.y - y0) / filas, 0.0, TRAZO_AREA_CAJAS - 1);
+            if (k < n) vertices[c]++;
+            if (k > 0) {
+                tramos[c < antes ? c : antes]++;
+                tramos[(c > antes ? c : antes) + 1]--;
+            }
+            antes = c;
+        }
+    }
+    const int cajas = (int)fmax(TRAZO_AREA_FILAS / filas, 1.0);
+    const double alto = fmin(filas, TRAZO_AREA_FILAS);
+    double pide[TRAZO_AREA_CAJAS], suma = 0.0;
+    int activos = 0;
+    for (int c = 0; c < TRAZO_AREA_CAJAS; c++) {
+        activos += tramos[c];
+        pide[c] = alto * 2.0 * activos * (1.0 + fmin(4.0 * vertices[c] / filas, 8.0));
+        suma += pide[c] - (c >= cajas ? pide[c - cajas] : 0.0);
+        if (suma > TRAZO_AREA_TRABAJO) return false;
+    }
+    return true;
+}
+
 /* ¿Tiene path algún subtrayecto abierto de más de un tramo? No se mira si sus extremos se ven: la ruta de un trazo depende
  * solo del trazo, para que salga igual entero, por bandas y en cualquier ventana. */
 static bool bp_trazo_con_extremos(const bp_path *path) {
@@ -4345,7 +4393,7 @@ static void trazo_pintar(const bp_path *path, bp_mat ctm,
         return;
     }
 
-    if (!dash_segs && line_cap == 0 && half_w >= 1.0 && bp_trazo_oblicuo(path, ctm)) {
+    if (!dash_segs && line_cap == 0 && half_w >= 1.0 && bp_trazo_oblicuo(path, ctm) && bp_trazo_area_cabe(path, ctm)) {
         /* Con remate a tope, el trazo es el relleno de su contorno: los bordes llevan la cobertura de su área, como los de
          * cualquier relleno, y sus tramos y uniones se componen de una vez (ISO 32000-1, 8.5.3.2 y 11.7.4.4). */
         trazo_elipse_pintar(path, NULL, 0, ctm, line_width, line_cap, line_join, miter_limit,

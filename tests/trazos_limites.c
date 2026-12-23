@@ -2,17 +2,20 @@
 /* Prueba de los trazos en sus límites (Kripta Studios; ISO 32000-1, 8.4.3 y 8.5.3.2):
  *  1. un grosor enorme pinta todo lo que alcanza, sin memoria de más;
  *  2. un trazo sale igual en la página entera y en cada ventana: a lo sumo un nivel, por el redondeo de las aristas;
- *  3. un vértice en medio de una recta, o repetido, no cambia nada.
+ *  3. un vértice en medio de una recta, o repetido, no cambia nada;
+ *  4. un trazo de muchos tramos que se cruzan no cuesta mucho más que por la ruta de los segmentos, y los guiones
+ *     translúcidos con la pluma ancha no guardan todos sus contornos a la vez.
  * Todo, igual con 1 y con 8 hilos. Sale con 0 si todo va bien. */
 #include "pares.h"
 
 #include <math.h>
+#include <time.h>
 #ifndef _WIN32
 #include <sys/resource.h>
 #endif
 
 enum { LADO = 200 };
-static uint8_t im[2][LADO * LADO * 4];
+static uint8_t im[3][LADO * LADO * 4];
 
 /* Lo más que ha ocupado el proceso, en MiB; 0 donde no se sabe. */
 static double memoria(void) {
@@ -39,13 +42,17 @@ static bp_doc *abrir(pdf *p, const char *contenido) {
     return pdf_abrir(p);
 }
 
-/* La página en im[0]. */
-static void pagina(const char *contenido) {
+/* La página en im[0]; devuelve los segundos de CPU con 1 hilo. */
+static double pagina(const char *contenido) {
     pdf p;
     bp_doc *d = abrir(&p, contenido);
+    const clock_t t = clock();
+    dibujar(d, 0, LADO, LADO, 1, im[0]);
+    const double s = (double)(clock() - t) / CLOCKS_PER_SEC;
     dibujar_igual(d, 0, LADO, im[0]);
     bp_close(d);
     pdf_liberar(&p);
+    return s;
 }
 
 /* Los píxeles de im[0] que se apartan más de un nivel del gris v. */
@@ -144,9 +151,53 @@ static const par pares[] = {
     {"ida y vuelta", "10 18 60 4 re f", "4 w 2 j 10 20 m 70 20 l 40 20 l S", 200, 0},
 };
 
+static void probar_muchos(void) {
+    enum { TRAMOS = 20000 };
+    double s[2];
+    for (int k = 0; k < 2; k++) { /* con remate cuadrado, por segmentos */
+        texto t = {0};
+        uint32_t azar = 7u;
+        poner(&t, "3 w %d J ", 2 * k);
+        for (int i = 0; i < TRAMOS; i++) {
+            const uint32_t x = azar = azar * 1664525u + 1013904223u, y = azar = azar * 1664525u + 1013904223u;
+            poner(&t, "%.2f %.2f %s ", (x >> 8) % 24000 / 100.0 - 20.0, (y >> 8) % 24000 / 100.0 - 20.0, i ? "l" : "m");
+        }
+        poner(&t, "S");
+        s[k] = pagina(t.b);
+        free(t.b);
+    }
+    COMPROBAR(s[0] < 8.0 * s[1] + 0.05, "%d tramos: %.2f s de CPU, y %.2f por segmentos", TRAMOS, s[0], s[1]);
+
+    texto t = {0};
+    poner(&t, "/A gs 1 J 400 w [.3 .3] 0 d ");
+    for (int i = 0; i < 200; i++) poner(&t, "0 %d m 200 %d l ", i, i);
+    poner(&t, "S");
+    const double antes = memoria();
+    pagina(t.b);
+    free(t.b);
+    COMPROBAR(distintos(128) == 0, "guiones anchos: %d píxeles que no son el gris de una capa", distintos(128));
+    /* con todos los contornos a la vez, más de 700; con ASan, que tarda en soltar lo liberado, unos 130 */
+    COMPROBAR(memoria() - antes < 256.0, "guiones anchos: %.0f MiB", memoria() - antes);
+
+    /* Los guiones se pisan: son la recta entera. En una tanda y en varias sale lo mismo. */
+    for (int k = 0; k < 2; k++) {
+        texto g = {0};
+        poner(&g, "/A gs 1 J 60 w [.3 .3] 0 d ");
+        for (int i = 0; i < (k ? 100 : 1); i++) poner(&g, "50.2 100.3 m 150 100.3 l ");
+        poner(&g, "S");
+        pagina(g.b);
+        free(g.b);
+        memcpy(im[1 + k], im[0], sizeof(im[0]));
+    }
+    int peor = 0;
+    for (size_t i = 0; i < sizeof(im[0]); i++) peor = abs(im[1][i] - im[2][i]) > peor ? abs(im[1][i] - im[2][i]) : peor;
+    COMPROBAR(peor <= 1, "guiones por tandas: hasta %d niveles", peor);
+}
+
 int main(void) {
     probar_grosor();
     probar_ventanas();
     pares_correr("vértices en una recta", "/ExtGState << /A << /CA .6 >> >>", NULL, 0, pares, sizeof(pares) / sizeof(pares[0]));
+    probar_muchos();
     return resultado("trazos_limites");
 }

@@ -144,6 +144,38 @@ static double trazo_elipse_margen(bp_mat ctm, double line_width, int join, doubl
  * superficie, y las coordenadas del contorno conservan los decimales (trazo_area_pintar las sujeta a 1e9). */
 #define ELIPSE_RADIO_MAX 1e8
 
+/* Los contornos de los guiones se rellenan por tandas de estos puntos (16 MiB): con la pluma ancha, uno solo tiene cientos, y
+ * todos juntos crecían sin tope. Un trazo con menos, casi cualquiera, va en una sola tanda, directo a la superficie. */
+#define ELIPSE_TANDA 1048576
+
+/* Lo que cubren las tandas: en cada píxel, la mayor de sus coberturas, y se compone una vez al final, como si fueran un solo
+ * contorno. En los bordes que se cruzan dentro de un píxel queda algo por debajo de la unión exacta; sumarlas oscurecería
+ * el borde común de los guiones de una recta. */
+typedef struct elipse_tandas {
+    float *cob;     /* NULL: ninguna */
+    bp_surface una; /* donde se rellena cada una */
+} elipse_tandas;
+
+/* Rellena out en las tandas t y lo vacía. false, sin tocar nada, si no hay memoria. */
+static bool elipse_tanda(elipse_tandas *t, bp_path *out, const bp_surface *surf, int num_threads) {
+    const size_t n = (size_t)surf->w * (size_t)surf->h;
+    if (!t->cob) {
+        t->una = (bp_surface){.w = surf->w, .h = surf->h, .rgba = (float *)calloc(n, 4u * sizeof(float)), .muestras = surf->muestras};
+        t->cob = (float *)calloc(n, sizeof(float));
+        if (!t->cob || !t->una.rgba) {
+            free(t->cob);
+            free(t->una.rgba);
+            *t = (elipse_tandas){0};
+            return false;
+        }
+    }
+    bp_rast_fill_path(out, bp_mat_identity(), false, 0.0f, 0.0f, 0.0f, 1.0f, BP_BM_NORMAL, NULL, &t->una, num_threads);
+    for (size_t i = 0; i < n; i++) t->cob[i] = fmaxf(t->cob[i], t->una.rgba[4 * i + 3]);
+    memset(t->una.rgba, 0, n * 4u * sizeof(float));
+    bp_path_reset(out);
+    return true;
+}
+
 /* El trazo de path, o el de los guiones segs, que ya vienen en el dispositivo; con `area`, por su área exacta y no por el
  * barrido de los rellenos. */
 static void trazo_elipse_pintar(const bp_path *path, const bp_seg *segs, int n_segs, bp_mat ctm, double line_width, int cap,
@@ -164,6 +196,7 @@ static void trazo_elipse_pintar(const bp_path *path, const bp_seg *segs, int n_s
     e.r_min = e.hw * e.hw * fabs(ctm.a * ctm.d - ctm.b * ctm.c) / fmin(radio, ELIPSE_RADIO_MAX);
     e.max_arco = segs ? ELIPSE_ARCO_MAX : bp_clampd(ELIPSE_PUNTOS / (2.0 * path->pt_len + 1.0), ELIPSE_ARCO_MIN, ELIPSE_ARCO_MAX);
 
+    elipse_tandas tandas = {0};
     bp_pt *p = NULL;
     int cap_p = 0;
     const int total = segs ? n_segs : path->sub_len;
@@ -197,8 +230,20 @@ static void trazo_elipse_pintar(const bp_path *path, const bp_seg *segs, int n_s
         i += segs ? n - 1 : 1;
         if (n <= 0 || x1 + margen < 0.0 || y1 + margen < 0.0 || x0 - margen > surf->w || y0 - margen > surf->h) continue;
         elipse_poligonal(&e, p, n, cerrada);
+        if (segs && out.pt_len >= ELIPSE_TANDA) elipse_tanda(&tandas, &out, surf, num_threads);
     }
     free(p);
+    if (tandas.cob && elipse_tanda(&tandas, &out, surf, num_threads)) {
+        for (int y = 0; y < surf->h; y++) {
+            for (int x = 0; x < surf->w; x++) {
+                stroke_put_px(surf, clip_mask, NULL, 0, 0, 0, x, y, tandas.cob[(size_t)y * (size_t)surf->w + (size_t)x], r, g, b, a, bm);
+            }
+        }
+        free(tandas.cob);
+        free(tandas.una.rgba);
+        bp_path_free(&out);
+        return;
+    }
     if (!area || !trazo_area_pintar(&out, r, g, b, a, bm, clip_mask, surf, num_threads)) {
         bp_rast_fill_path(&out, bp_mat_identity(), false, r, g, b, a, bm, clip_mask, surf, num_threads);
     }
