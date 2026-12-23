@@ -12,6 +12,9 @@
  *  5. Ese resto suelto: a y K de los dos signos, con otros lectores del cociente, y lo que no se debe cambiar.
  *  6. Forma canónica: funciones con cambios de origen e intercambios, y una cadena por cada primo impar de 15 bits.
  *     Frente a los polinomios originales en enteros de 64 bits, también en los núcleos x86 de cada ancho disponible.
+ *  7. Tramos en Z/2^16Z (KP_ANILLO): programas al azar de 2 a 6 valores con add, sub, mul, neg, and, or, xor, not, bitshift,
+ *     mod, idiv y cvi, con negativos, productos de más de 32 bits y módulos que no son potencias de dos por medio, frente al
+ *     intérprete; en x86-64, con cada núcleo.
  * Uso: kripta_tipo4_cadenas16; sale con 0 si todo coincide. */
 #include "bp_ps.c"
 
@@ -329,9 +332,10 @@ static void prueba_canon(void) {
 /* ---- 4 y 5: programas PostScript ---- */
 
 /* Qué núcleos usa el programa E1. */
-typedef struct usados { bool kp16m, mod, idiv, canon; } usados;
+typedef struct usados { bool kp16m, mod, idiv, canon, sin_e1; int anillo; } usados;
 
 /* E1 frente al intérprete, bit a bit, en una rejilla de [lo, hi]^2. */
+static bool puede_no_entrar;      /* no es un fallo que E1 no admita el programa (una conversión sin definir) */
 static usados prueba_programa(const char *src, double lo, double hi) {
     enum { LADO = 40, NP = LADO * LADO };
     static double u[NP], v[NP], got[NP * 2];
@@ -350,6 +354,7 @@ static usados prueba_programa(const char *src, double lo, double hi) {
     if (ok) {
         fn.u.t4.prog = prog;
         prog->e1 = e1_from_ast(&root, &fn);
+        s.sin_e1 = puede_no_entrar && !prog->e1;
         ok = prog->e1 && e1_ws_init(&w, prog->e1);
     }
     if (ok) {
@@ -368,6 +373,7 @@ static usados prueba_programa(const char *src, double lo, double hi) {
         for (int i = 0; i < prog->e1->n_code; i++) {
             const e1_ins *q = &prog->e1->code[i];
             s.canon |= q->op == E1K_CHAINL && q->pad == KP_CANON_PAD;
+            if (q->op == E1K_ANILLO) s.anillo += prog->e1->anillo[q->k].n;
             s.kp16m |= q->op == E1K_CHAINL && q->pad == KP16M_PAD;
             s.mod |= q->op == E1K_MODK_U || q->op == E1K_MODK_S || (q->op >= E1K_LMOD_K && q->op <= E1K_LMOD_SC) ||
                      (q->op == E1K_GEN2_F && q->k == PS_OP_MOD);
@@ -375,7 +381,7 @@ static usados prueba_programa(const char *src, double lo, double hi) {
                       (q->op == E1K_GEN2_F && q->k == PS_OP_IDIV);
         }
     }
-    if (!ok) falla("no compila o no evalúa en E1: %.120s", src);
+    if (!ok && !s.sin_e1) falla("no compila o no evalúa en E1: %.120s", src);
     e1_ws_free(&w);
     ps_prog_free(prog);
     ps_ast_arena_free(&ast);
@@ -497,6 +503,165 @@ static void prueba_restos(void) {
     }
 }
 
+/* ---- 7: tramos en Z/2^16Z ---- */
+
+static char g_src[1 << 16];
+static size_t g_n;
+static void pon(const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    const int k = vsnprintf(g_src + g_n, sizeof(g_src) - g_n, fmt, ap);
+    va_end(ap);
+    if (k > 0) g_n = g_n + (size_t)k < sizeof(g_src) ? g_n + (size_t)k : sizeof(g_src) - 1;
+}
+
+static int constante_ent(void) {
+    static const int V[] = {0, 1, -1, 2, 3, 7, 255, 4095, 4096, 32767, 32768, 65535, 65536, -4096, -32768, 1000003};
+    return (azar() & 1) ? V[azar() % (sizeof(V) / sizeof(*V))] : entre(-5000, 5000);
+}
+
+/* Deja encima de la pila un entero de menos de 2^53 hecho con el estado (S valores de menos de 2^16 en valor absoluto, con e
+ * temporales encima). Devuelve una cota de su valor absoluto, en bits. */
+static int termino(int S, int e) {
+    const int i = e + entre(0, S - 1);
+    switch (azar() % 9) {
+        case 0: pon(" %d index dup mul", i); return 32;
+        case 1: pon(" %d index %d index mul", i, e + 1 + entre(0, S - 1)); return 32;
+        case 2: pon(" %d index %d mul", i, constante_ent()); return 37;
+        case 3: pon(" %d index dup mul %d index mul", i, e + 1 + entre(0, S - 1)); return 48;      /* un real en PostScript */
+        case 4: pon(" %d index %d bitshift", i, entre(-17, 15)); return 32;
+        case 5: pon(" %d index neg", i); return 16;
+        case 6: pon(" %d index not", i); return 17;
+        default: pon(" %d index", i); return 16;
+    }
+}
+
+/* int32: el valor cabe en 32 bits, como pide and. */
+static void reduce(bool int32) {
+    static const char *const R[] = {" 4096 mod", " 65536 mod", " -256 mod", " 1024 mod", " 4095 and", " 65535 and", " 255 and"};
+    pon("%s", R[azar() % (int32 ? 7 : 4)]);
+}
+
+/* raro: de cada 100 pasos, cuántos llevan algo que un tramo no admite. */
+static void programa_anillo(int S, int pasos, int raro) {
+    g_n = 0;
+    pon("{ cvi exch cvi exch");
+    for (int i = 2; i < S; i++) pon(" 1 index %d mul %d add 65535 and", 3 + 2 * i, 17 * i);
+    for (int p = 0; p < pasos; p++) {
+        int bits = termino(S, 0);
+        for (int n = entre(0, 3); n > 0; n--) {
+            switch (azar() % 8) {
+                case 0: pon(" %d add", constante_ent()); break;
+                case 1: pon(" %d exch sub", constante_ent()); break;
+                case 2: pon(" %d sub", constante_ent()); break;
+                case 3: { const int b = termino(S, 1); pon(" add"); bits = b > bits ? b : bits; break; }
+                case 4: { const int b = termino(S, 1); pon((azar() & 1) ? " sub" : " exch sub"); bits = b > bits ? b : bits; break; }
+                default: {
+                    /* las operaciones de bits piden operandos de 32 bits */
+                    static const char *const B[] = {" and", " or", " xor"};
+                    if (bits > 30) { pon(" 1048576 mod"); bits = 20; }
+                    if (azar() & 1) pon(" %d", constante_ent()); else pon(" %d index", 1 + entre(0, S - 1));
+                    pon("%s", B[azar() % 3]);
+                    bits = 31;
+                }
+            }
+            bits++;
+        }
+        if (entre(1, 100) <= raro) {
+            static const char *const R[] = {" 4093 mod", " 7 idiv 4096 mod", " abs 257 mod", " 2 div cvi 511 mod", " 3 1 roll exch 3 -1 roll 12289 mod"};
+            pon("%s", R[azar() % 5]);
+            pon(" 32768 mod");
+        } else if (bits > 30) {
+            /* un dividendo negativo tiene el resto negativo: se suma antes un múltiplo de 2^16 que lo tapa */
+            pon(" 2251799813685248 add");
+            reduce(false);
+        } else if (azar() % 4) {
+            reduce(true);
+        } else {
+            pon(" 65535 and");
+        }
+        if (azar() % 8 == 0) pon(" cvi 1 mul 0 add");
+        pon(" %d -1 roll pop", S + 1);
+    }
+    for (int i = 0; i < S - 2; i++) pon(" xor");
+    if (azar() & 1) pon(" 4095 div exch 4095 div exch");
+    pon(" }");
+}
+
+static void prueba_anillo(void) {
+    long con = 0, sin_e1 = 0, total = 0, instr = 0;
+#if defined(__x86_64__)
+    const int anchos[] = {128, 256, 512};
+    const int hay[] = {1, __builtin_cpu_supports("avx2"), __builtin_cpu_supports("avx512bw")};
+#endif
+    puede_no_entrar = true;
+    for (int caso = 0; caso < 1500; caso++) {
+        const int raro = caso % 3 == 0 ? 0 : caso % 3 == 1 ? 3 : 30;
+        programa_anillo(2 + caso % 5, entre(4, 60), raro);
+#if defined(__x86_64__)
+        do kz_ancho = anchos[azar() % 3]; while (!hay[kz_ancho == 256 ? 1 : kz_ancho == 512 ? 2 : 0]);
+#endif
+        const usados s = (caso & 1) ? prueba_programa(g_src, 0, 1000) : prueba_programa(g_src, -40, 41.5);
+        total++;
+        con += s.anillo > 0;
+        instr += s.anillo;
+        sin_e1 += s.sin_e1;
+    }
+    puede_no_entrar = false;
+    printf("anillo: %ld programas, %ld con tramos (%ld instrucciones), %ld sin E1\n", total, con, instr, sin_e1);
+    if (con < total / 2) falla("pocos tramos en Z/2^16Z");
+}
+
+/* Los núcleos de la GPU para los tramos que son una cadena, frente a kz_run. Sin GPU no se prueba. */
+static void prueba_anillo_gpu(void) {
+    enum { N = 1001 };
+    if (!kp_gpu_carga()) { printf("anillo en la GPU: no hay\n"); return; }
+    void *pool = kp_mtl.pool_push();
+    atomic_uchar tomado;
+    atomic_init(&tomado, 0);
+    kp_gpu_trabajo T = {.tomado = &tomado};
+    pthread_mutex_init(&T.mu, NULL);
+    static int32_t I[2][4 * N];
+    static kz_ins q[400];
+    int casos = 0;
+    for (int caso = 0; caso < 60; caso++) {
+        kz_tramo t = {.ne = 2, .ns = 2, .n = entre(2, 400), .nreg = 3, .code = q, .cadena = KZ_CADENA_SIMPLE, .ey = 0, .ex = 1};
+        const bool general = caso & 1;
+        if (general) t.cadena = KZ_CADENA_GENERAL;
+        int y = 0, x = 1, libre = 2;
+        for (int i = 0; i < t.n; i++) {
+            const int m = general ? (int)(azar() % 3) : 1 + (int)(azar() & 1);
+            q[i] = (kz_ins){(uint8_t)m, (uint8_t)(azar() & 1 ? KZ_XOR : general && (azar() & 1) ? KZ_MENOS : KZ_SUMA), general && (azar() & 1),
+                            (uint8_t)libre, (uint8_t)y, (uint8_t)y, (uint8_t)x, 0, (uint16_t)azar(), (uint16_t)azar(), (uint16_t)azar(), (uint16_t)azar()};
+            const int d = libre;
+            libre = x; x = y; y = d;
+        }
+        t.e[0] = (kz_puerto){.v = 0, .reg = 0};
+        t.e[1] = (kz_puerto){.v = 1, .reg = 1};
+        t.s[0] = (kz_puerto){.v = 2, .reg = (uint8_t)y, .masc = 0xFFFF, .ultima = 1};
+        t.s[1] = (kz_puerto){.v = 3, .reg = (uint8_t)x, .masc = 0x0FFF, .signo = caso % 3 == 0};
+        struct kp_gpu_lote G = {.T = &T, .io_cap = N};
+        G.io = kp_bufer(NULL, 2 * N * sizeof(int32_t));
+        G.io_p = G.io ? (int32_t *)kp_contenido(G.io) : NULL;
+        if (!G.io_p) break;
+        const int n = entre(1, N);
+        for (int i = 0; i < 2 * N; i++) I[0][i] = I[1][i] = (int32_t)azar();
+        kz_run(&t, I[0], N, n);
+        pthread_mutex_lock(&T.mu);
+        const bool ok = kp_gpu_anillo(&G, &t, I[1], N, n);
+        pthread_mutex_unlock(&T.mu);
+        if (!ok) falla("anillo en la GPU: caso %d sin terminar", caso);
+        for (int s = 2; ok && s < 4; s++)
+            if (memcmp(I[0] + s * N, I[1] + s * N, (size_t)n * sizeof(int32_t))) falla("anillo en la GPU: caso %d, salida %d", caso, s);
+        casos++;
+        kp_suelta(G.io);
+        for (int i = 0; i < G.ncad; i++) { kp_suelta(G.cad[i].kb); free(G.cad[i].kz); }
+    }
+    pthread_mutex_destroy(&T.mu);
+    kp_mtl.pool_pop(pool);
+    printf("anillo en la GPU: %d cadenas\n", casos);
+}
+
 int main(void) {
     lista_nucleos();
     prueba_cadenas();
@@ -505,6 +670,8 @@ int main(void) {
     prueba_restos();
     programas_canon();
     prueba_canon();
+    prueba_anillo();
+    prueba_anillo_gpu();
     printf("tipo4_cadenas16: %s\n", fallos ? "FALLA" : "ok");
     return fallos ? 1 : 0;
 }

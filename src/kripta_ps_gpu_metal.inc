@@ -20,6 +20,7 @@
  * hace en la CPU por lote está acotado (KP_GPU_OTRAS), y un lote con puntos que irían por el intérprete (entrada NaN o
  * -0, evaluación escalar del programa entero) no se hace con GPU. Cada alimentador suelta sus objetos de Metal al
  * acabar; un búfer de órdenes abandonado retiene sus búferes hasta que la GPU termina con él.
+ * Los tramos de KP_ANILLO que son una cadena van igual (kp_gpu_anillo).
  * Exactitud: ver KP_GPU_MSL. Además, en cada lote se rehace en la CPU la cadena del primer punto y se compara. */
 
 #include <dlfcn.h>
@@ -49,7 +50,10 @@
  *    uno menos si t < 2^32, así que r = t - q D queda en [0, 2D); se exige a2 (2D-1)^2 + (a1 + b1) (2D-1) + k < 2^32.
  *  - kp_cuad_f, kp_cuad_i: los mismos con todos los pasos y^2 + x + k (a2 = b1 = 1, a1 = 0), que solo leen k: la
  *    misma cuenta con dos operaciones menos por ronda (t = fma(y, y, x + k), exacta con la misma cota).
- * La salida es congruente con la exacta (mod D); la CPU la lleva a [0, D) (kp16_canon). */
+ * La salida es congruente con la exacta (mod D); la CPU la lleva a [0, D) (kp16_canon).
+ *  - kz_anillo_s, kz_anillo_g (ushort): los tramos de KP_ANILLO que son una cadena (kz_cadena): t = y^2 + k o c*y + k, y
+ *    (x, y) -> (y, x + t o x ^ t); el segundo, con t = (a2*y + a1)*y + k y las máscaras (v & pm) ^ px. La aritmética de ushort
+ *    es la de Z/2^16Z, así que dan los mismos 16 bits que la CPU. */
 static const char KP_GPU_MSL[] =
     "#include <metal_stdlib>\n"
     "using namespace metal;\n"
@@ -104,6 +108,26 @@ static const char KP_GPU_MSL[] =
     "    io[i] = (int)y0; io[p.n + i] = (int)x0; \n"
     "    if (j != i) { io[j] = (int)y1; io[p.n + j] = (int)x1; } \n"
     "}\n"
+    "#define KZ_NUCLEO(NOMBRE, TK, PASO) \\\n"
+    "kernel void NOMBRE(device int *io [[buffer(0)]], constant TK *k [[buffer(1)]], \\\n"
+    "                   constant kp_par &p [[buffer(2)]], uint i [[thread_position_in_grid]]) { \\\n"
+    "    uint g = (p.n + 1) / 2, s = 0; \\\n"
+    "    if (i >= g) return; \\\n"
+    "    uint j = (i + g < p.n) ? i + g : i; \\\n"
+    "    ushort2 x = ushort2(io[p.n + i], io[p.n + j]), y = ushort2(io[i], io[j]), t; \\\n"
+    "    for (; s + 4 <= p.np; s += 4) { \\\n"
+    "        TK a = k[s], b = k[s + 1], c = k[s + 2], d = k[s + 3]; \\\n"
+    "        PASO(a, x, y); PASO(b, y, x); PASO(c, x, y); PASO(d, y, x); \\\n"
+    "    } \\\n"
+    "    for (; s < p.np; s++) { TK a = k[s]; PASO(a, x, y); t = x; x = y; y = t; } \\\n"
+    "    io[i] = y.x; io[p.n + i] = x.x; \\\n"
+    "    if (j != i) { io[j] = y.y; io[p.n + j] = x.y; } \\\n"
+    "}\n"
+    "struct kz_ronda { ushort k, a1, a2, x, pm, px; }; \n"
+    "#define KZ_SIMPLE(C, X, Y) t = select(ushort2(C.y), Y, C.z != 0) * Y + C.x; X = select(X + t, X ^ t, C.w != 0)\n"
+    "#define KZ_GENERAL(C, X, Y) t = (C.a2 * Y + C.a1) * Y + C.k; X = (select(X + t, X ^ t, C.x != 0) & C.pm) ^ C.px\n"
+    "KZ_NUCLEO(kz_anillo_s, ushort4, KZ_SIMPLE)\n"
+    "KZ_NUCLEO(kz_anillo_g, kz_ronda, KZ_GENERAL)\n"
     "KP_NUCLEO(kp_cadena_f, float, float4, KP_POLI_F, KP_RESTO_F)\n"
     "KP_NUCLEO(kp_cadena_i, uint, uint4, KP_POLI_I, KP_RESTO_I)\n"
     "KP_NUCLEO(kp_cuad_f, float, float, KP_CUAD_F, KP_RESTO_F)\n"
@@ -123,9 +147,11 @@ static struct {
     void *msg;                  /* objc_msgSend: cada llamada lo convierte al prototipo del método */
     void *(*pool_push)(void);
     void (*pool_pop)(void *);
-    kp_id dev, cola, pso[5];    /* núcleos: 0 float, 1 enteros; 2 y 3 los mismos con pasos y^2 + x + k; 4 canónica */
-    unsigned long grupo[5];     /* hilos por grupo */
+    /* núcleos: 0 float, 1 enteros; 2 y 3 los mismos con pasos y^2 + x + k; 4 canónica; 5 y 6, KP_ANILLO simple y general */
+    kp_id dev, cola, pso[7];
+    unsigned long grupo[7];     /* hilos por grupo */
 } kp_mtl;
+enum { KP_MTL_NUCLEOS = sizeof(kp_mtl.pso) / sizeof(kp_mtl.pso[0]) };
 
 enum { KP_GPU_NADA = 0, KP_GPU_ARRANCA, KP_GPU_LISTA, KP_GPU_NO };
 static atomic_int kp_gpu_estado;
@@ -183,8 +209,9 @@ static bool kp_gpu_carga(void) {
         lib = ((kp_id (*)(kp_id, void *, kp_id, kp_id, kp_id *))kp_mtl.msg)(
             kp_mtl.dev, kp_mtl.sel("newLibraryWithSource:options:error:"), fuente, opc, &err);
     }
-    static const char *const nombre[5] = {"kp_cadena_f", "kp_cadena_i", "kp_cuad_f", "kp_cuad_i", "kp_canon_f"};
-    for (int i = 0; lib && i < 5; i++) {
+    static const char *const nombre[KP_MTL_NUCLEOS] = {"kp_cadena_f", "kp_cadena_i", "kp_cuad_f", "kp_cuad_i", "kp_canon_f",
+                                                       "kz_anillo_s", "kz_anillo_g"};
+    for (int i = 0; lib && i < KP_MTL_NUCLEOS; i++) {
         kp_id nom = kp_ns(nombre[i]);
         kp_id fn = nom ? kp_m1(lib, "newFunctionWithName:", nom) : NULL;
         if (fn) kp_mtl.pso[i] = ((kp_id (*)(kp_id, void *, kp_id, kp_id *))kp_mtl.msg)(
@@ -200,11 +227,11 @@ static bool kp_gpu_carga(void) {
     kp_suelta(lib);
     kp_suelta(opc);
     bool nucleos = true;
-    for (int i = 0; i < 5; i++) nucleos = nucleos && kp_mtl.pso[i] && kp_mtl.grupo[i];
+    for (int i = 0; i < KP_MTL_NUCLEOS; i++) nucleos = nucleos && kp_mtl.pso[i] && kp_mtl.grupo[i];
     if (nucleos) kp_mtl.cola = kp_m(kp_mtl.dev, "newCommandQueue");
     bool ok = kp_mtl.cola != NULL;
     if (!ok) {
-        for (int i = 0; i < 5; i++) { kp_suelta(kp_mtl.pso[i]); kp_mtl.pso[i] = NULL; }
+        for (int i = 0; i < KP_MTL_NUCLEOS; i++) { kp_suelta(kp_mtl.pso[i]); kp_mtl.pso[i] = NULL; }
         kp_suelta(kp_mtl.dev);
         kp_mtl.dev = NULL;
     }
@@ -240,13 +267,15 @@ typedef struct kp_gpu_trabajo {
 } kp_gpu_trabajo;
 
 typedef struct kp_gpu_cad {
-    const e1_paso *ps;          /* la cadena (el programa vive mientras dura el reparto) */
+    const void *ps;             /* la cadena o el tramo de KP_ANILLO (el programa vive mientras dura el reparto) */
     int np, modo;               /* modo: 0 float, 1 enteros */
     bool cuad;                  /* todos los pasos y^2 + x + k: núcleo kp_cuad_*, que solo lee k */
     const kp_canon_mapa *mapa;  /* cadena canónica: núcleo kp_canon_f, que lee (k, d) */
     uint32_t D;
     float iD;                   /* 1/D en float (modo 0) */
     int32_t *kc;                /* (k, a2, a1, b1) de cada paso, en [0, D): copia propia para la comprobación */
+    uint16_t *kz;               /* KP_ANILLO: kz_n enteros por ronda, para kb (kz_n: 0 si es una cadena) */
+    int kz_n;
     uint32_t tramos;            /* mapa: tramos entre intercambios, los de delante en kb */
     kp_id kb;                   /* claves en la GPU */
 } kp_gpu_cad;
@@ -324,7 +353,8 @@ static void kp_gpu_cadena_cpu(const kp_gpu_cad *c, int32_t r0, int32_t l0, int32
  * acabada bien. Se deja si la CPU toma el último trozo del lote, si el reparto termina o si pasa el plazo. */
 static bool kp_gpu_envia(struct kp_gpu_lote *G, kp_gpu_cad *c, int n) {
     kp_gpu_trabajo *T = G->T;
-    const int nuc = c->mapa ? 4 : c->modo + (c->cuad ? 2 : 0), ncoef = c->cuad ? 1 : 4;
+    const int nuc = c->kz_n ? (c->kz_n == 4 ? 5 : 6) : c->mapa ? 4 : c->modo + (c->cuad ? 2 : 0), ncoef = c->cuad ? 1 : 4;
+    if (!c->kb && c->kz_n && !(c->kb = kp_bufer(c->kz, (size_t)c->np * (size_t)c->kz_n * sizeof(uint16_t)))) return false;
     if (!c->kb && c->mapa) {
         /* kp_canon_f: por tramo entre intercambios, (dónde acaba, k del intercambio); detrás, (k, d) de cada ronda. */
         const int32_t D = (int32_t)c->D;
@@ -365,7 +395,7 @@ static bool kp_gpu_envia(struct kp_gpu_lote *G, kp_gpu_cad *c, int n) {
         free(v);
         if (!c->kb) return false;
     }
-    kp_gpu_par par = {(uint32_t)n, (uint32_t)c->np, c->D, c->mapa ? c->tramos : 0xFFFFFFFFu / c->D, (float)c->D, c->iD};
+    kp_gpu_par par = {(uint32_t)n, (uint32_t)c->np, c->D, c->mapa ? c->tramos : c->kz_n ? 0 : 0xFFFFFFFFu / c->D, (float)c->D, c->iD};
     unsigned long hilos = ((unsigned long)n + 1) / 2, grupo = kp_mtl.grupo[nuc];
     kp_mtl_tam tg = {grupo, 1, 1}, ng = {(hilos + grupo - 1) / grupo, 1, 1};
     void *pool = kp_mtl.pool_push();
@@ -439,6 +469,48 @@ static bool kp_gpu_cadena(struct kp_gpu_lote *G, const e1_paso *ps, int np, cons
     return true;
 }
 
+/* Lo mismo con un tramo de KP_ANILLO que es una cadena. El primer punto lo hace también la CPU, y se compara. */
+static bool kp_gpu_anillo(struct kp_gpu_lote *G, const kz_tramo *t, int32_t *I, int L, int n) {
+    kp_gpu_trabajo *T = G->T;
+    kp_gpu_cad *c = NULL;
+    for (int i = 0; i < G->ncad && !c; i++) if (G->cad[i].ps == t) c = &G->cad[i];
+    if (n < 1 || (size_t)n > G->io_cap || !t->cadena) return false;
+    if (!c) {
+        const int kn = t->cadena == KZ_CADENA_SIMPLE ? 4 : 6;
+        uint16_t *v = G->ncad < KP_GPU_CADENAS ? (uint16_t *)malloc((size_t)t->n * (size_t)kn * sizeof(uint16_t)) : NULL;
+        if (!v) return false;
+        for (int s = 0; s < t->n; s++) {
+            const kz_ronda q = kz_ronda_de(&t->code[s]);
+            const uint16_t w[6] = {q.k, q.a1, q.a2, q.x, q.pm, q.px};
+            memcpy(v + (size_t)s * (size_t)kn, w, (size_t)kn * sizeof(uint16_t));
+        }
+        c = &G->cad[G->ncad++];
+        memset(c, 0, sizeof(*c));
+        c->ps = t; c->np = t->n; c->kz = v; c->kz_n = kn;
+    }
+    const int32_t *y = I + (size_t)t->e[t->ey].v * L, *x = I + (size_t)t->e[t->ex].v * L;
+    int32_t *io = G->io_p, antes[KZ_PUERTOS];
+    memcpy(io, y, (size_t)n * sizeof(int32_t));
+    memcpy(io + n, x, (size_t)n * sizeof(int32_t));
+    kz_run(t, I, L, 1);
+    for (int s = 0; s < t->ns; s++) antes[s] = I[(size_t)t->s[s].v * L];
+    pthread_mutex_unlock(&T->mu);
+    const bool ok = kp_gpu_envia(G, c, n);
+    pthread_mutex_lock(&T->mu);
+    if (!ok || atomic_load(&T->terminado)) return false;
+    bool bien = true;
+    for (int s = 0; s < t->ns; s++) {
+        int32_t *v = I + (size_t)t->s[s].v * L;
+        const int32_t *r = t->s[s].ultima ? io : io + n;
+        const uint16_t m = t->s[s].masc;
+        if (t->s[s].signo) for (int i = 0; i < n; i++) v[i] = (int16_t)(uint16_t)r[i];
+        else for (int i = 0; i < n; i++) v[i] = r[i] & m;
+        bien = bien && v[0] == antes[s];
+    }
+    if (!bien) atomic_store(&kp_gpu_estado, KP_GPU_NO);
+    return bien;
+}
+
 /* Un alimentador: lotes de trozos desde el final mientras a la GPU le toque una parte suficiente de lo que queda.
  * Hay KP_GPU_ALIMENTADORES: mientras uno espera a la GPU, otro prepara su lote. */
 static void kp_gpu_lotes(kp_gpu_trabajo *T) {
@@ -492,7 +564,7 @@ static void kp_gpu_lotes(kp_gpu_trabajo *T) {
     kp_ranura_libera(&R);
     free(off);
     kp_suelta(G.io);
-    for (int i = 0; i < G.ncad; i++) { kp_suelta(G.cad[i].kb); free(G.cad[i].kc); }
+    for (int i = 0; i < G.ncad; i++) { kp_suelta(G.cad[i].kb); free(G.cad[i].kc); free(G.cad[i].kz); }
 }
 
 static void *kp_gpu_alimenta(void *arg) {
@@ -552,8 +624,9 @@ static kp_gpu_trabajo *kp_gpu_empieza(kp_sh1_job *J, int m, int nt) {
     for (int c = 0; c < ctx->n_funcs; c++) {
         const e1_prog *P = ctx->funcs[c]->u.t4.prog->e1;
         for (int i = 0; i < P->n_code; i++) {
-            if (P->code[i].op == E1K_CHAINL) { rondas += P->code[i].k2; cadenas++; }
-            else otras += 1.0;
+            const kz_tramo *t = P->code[i].op == E1K_ANILLO ? P->anillo + P->code[i].k : NULL;
+            if (P->code[i].op == E1K_CHAINL || (t && t->cadena)) { rondas += t ? t->n : P->code[i].k2; cadenas++; }
+            else otras += t ? t->n : 1.0;
         }
         bytes += (double)P->n_ri * 4 + (double)P->n_rf * 8 + 1;
     }

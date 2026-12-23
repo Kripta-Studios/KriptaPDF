@@ -41,7 +41,8 @@
  * están adaptados de kret-pdf-engine, etiqueta arena-5f0974a (commit 5f0974a), src/bp_int_shade.h y
  * src/bp_int_run.h, © no0bie, AGPL-3.0-only. Las condiciones de validez son cotas de cada paso con su D
  * (ver kp_cadena), no constantes fijas: el resultado es el mismo entero. Si el divisor cabe en 15 bits, la cadena va en
- * carriles de 16 bits: KP16 (todas las rondas y^2 + x + k) o KP16M (mezcladas con c*y + x + k). */
+ * carriles de 16 bits: KP16 (todas las rondas y^2 + x + k) o KP16M (mezcladas con c*y + x + k). Lo que cabe módulo 2^16
+ * (potencias de dos y operaciones de bits), en kripta_ps_anillo16.inc. */
 
 #if !defined(KRIPTA_F1) || !defined(KRIPTA_KP_CADENA) || !defined(KRIPTA_OF1_SH1P)
 #error "KRIPTA_E1 va con KRIPTA_F1, KRIPTA_KP_CADENA y KRIPTA_OF1_SH1P"
@@ -138,10 +139,13 @@ typedef struct e1_prog {
     kp16m_ronda *kp16m;     /* KP16M: rondas de las cadenas mixtas, una por paso (ver kp16m_plan) */
     struct kp_canon_ronda *canon;       /* KP_CANON: rondas de las cadenas canónicas, una por paso */
     struct kp_canon_mapa *mapas;        /* KP_CANON: el cambio de coordenadas de cada cadena canónica (e1_ins.m) */
+    struct kz_tramo *anillo;            /* KP_ANILLO: tramos en carriles de 16 bits (E1K_ANILLO) */
+    int n_anillo;
     int memo_reg;           /* E1K_SIN_F/E1K_COS_F: 8 registros double de memoria por carril (-1 si no hay) */
     bool cf;                /* tiene regiones (if/ifelse) */
 } e1_prog;
 
+static void kz_suelta(struct kz_tramo *t, int n);
 static void e1_free(struct e1_prog *e) {
     if (!e) return;
     free(e->code);
@@ -151,6 +155,7 @@ static void e1_free(struct e1_prog *e) {
     free(e->kp16m);
     free(e->canon);
     free(e->mapas);
+    kz_suelta(e->anillo, e->n_anillo);
     free(e);
 }
 
@@ -634,11 +639,21 @@ static bool e1_range(int op, uint8_t bl, const e1_rng *a, const e1_rng *b, e1_rn
                 double ha = trunc(a->hi), hb = trunc(b->hi);
                 r->lo = 0.0;
                 r->hi = (op == PS_OP_AND) ? fmin(ha, hb) : e1_pow2ceil_m1(fmax(ha, hb));
+            } else if (op == PS_OP_AND && (a->lo > -1.0 || b->lo > -1.0)) {
+                r->lo = 0.0;        /* con un operando >= 0, solo quedan bits suyos */
+                r->hi = trunc(a->lo > -1.0 ? a->hi : b->hi);
             }
             return true;
         case PS_OP_BITSHIFT:
             if (!e1_safe_i32(a) || !e1_safe_i32(b)) return false;
             r->lo = E1_I32LO; r->hi = E1_I32HI; r->integ = true; r->mz = false; r->nan = false;
+            if (b->lo == b->hi && fabs(b->lo) < 32.0) {
+                const int s = (int)b->lo;
+                const double f = ldexp(1.0, s), lo = trunc(a->lo), hi = trunc(a->hi);
+                if (s >= 0 && lo * f >= E1_I32LO && hi * f <= E1_I32HI) { r->lo = lo * f; r->hi = hi * f; }
+                else if (s < 0 && lo >= 0.0) { r->lo = floor(lo * f); r->hi = floor(hi * f); }
+                else if (s < 0) { r->lo = 0.0; r->hi = floor(4294967295.0 * f); }     /* desplaza sin signo */
+            }
             return true;
         default:
             return true;
@@ -672,6 +687,7 @@ enum {
     E1K_FIN,                    /* fin de región */
     E1K_N,
     E1K_CHAINL,     /* KP: d = r final, b = l final (segundo destino), a = r0, c = l0, k = primer paso, k2 = pasos */
+    E1K_ANILLO,     /* KP_ANILLO: el tramo k, con sus propias entradas y salidas */
     E1K_DEAD = 255
 };
 
@@ -721,7 +737,10 @@ typedef struct e1_low {
     int nap, cap_ap;
     bool trig;              /* hay E1K_SIN_F o E1K_COS_F */
     bool bad;
+    struct kz_lista *anillo;    /* tramos de KP_ANILLO; sus puertos (v) son virtuales */
 } e1_low;
+static void kz_lecturas(const struct kz_lista *Z, int k, int32_t *nuse);
+static void kz_escrituras(const struct kz_lista *Z, int k, int32_t t, int32_t *def);
 
 static int e1_newv(e1_low *L, bool f64, uint8_t pin, double kv) {
     if (L->nv == L->vcap) {
@@ -855,6 +874,7 @@ static void e1_fuse(e1_low *L, const int *out_v, int n_out) {
     for (int v = 0; v < nv; v++) def[v] = -1;
     for (int t = 0; t < L->n; t++) {
         const e1_vins *q = &L->v[t];
+        if (q->op == E1K_ANILLO) { kz_lecturas(L->anillo, q->k, nuse); kz_escrituras(L->anillo, q->k, t, def); continue; }
         if (q->d >= 0) def[q->d] = t;
         if (q->a >= 0) nuse[q->a]++;
         if (q->b >= 0) nuse[q->b]++;
@@ -1067,6 +1087,7 @@ static void kp_cadena(e1_low *L, const int *out_v, int n_out) {
     for (int t = 0; t < L->n; t++) {
         const e1_vins *q = &L->v[t];
         if (q->op == E1K_DEAD) continue;
+        if (q->op == E1K_ANILLO) { kz_lecturas(L->anillo, q->k, nuse); kz_escrituras(L->anillo, q->k, t, def); continue; }
         if (q->d >= 0) def[q->d] = t;
         if (q->a >= 0) nuse[q->a]++;
         if (q->b >= 0) nuse[q->b]++;
@@ -1388,6 +1409,7 @@ static void kp16m_bloque(int16_t *restrict x, int16_t *restrict y, int n, const 
 #undef KP16M_CASOS
 
 #include "kripta_ps_cadena_canonica.inc"
+#include "kripta_ps_anillo16.inc"
 
 /* live[i] = 1 en los nodos de los que depende alguna salida, y 0 en los demás. */
 static void e1_vivos(const e1_build *B, const int *out_node, int n_out, uint8_t *live) {
@@ -1423,6 +1445,19 @@ static bool e1_resto(const e1_build *B, const e1_rng *R, e1_node *x) {
     return true;
 }
 
+/* Un tramo de KP_ANILLO como instrucción: sus puertos pasan a virtuales int32. */
+static void kz_baja(e1_low *L, kz_tramo *t, int k) {
+    for (int e = 0; e < t->ne; e++) t->e[e].v = e1_vI(L, t->e[e].nodo);
+    for (int s = 0; s < t->ns; s++) t->s[s].v = L->vi[t->s[s].nodo] = e1_newv(L, false, 0, 0.0);
+    e1_emit(L, E1K_ANILLO, -1, -1, -1, k);
+}
+static void kz_lecturas(const kz_lista *Z, int k, int32_t *nuse) {
+    for (int e = 0; e < Z->t[k].ne; e++) nuse[Z->t[k].e[e].v] += 2;       /* no se funden con el tramo */
+}
+static void kz_escrituras(const kz_lista *Z, int k, int32_t t, int32_t *def) {
+    for (int s = 0; s < Z->t[k].ns; s++) def[Z->t[k].s[s].v] = t;
+}
+
 /* Compila el programa a e1_prog. Devuelve NULL si no entra. */
 static e1_prog *e1_lower(e1_build *B, const e1_ent *stk, int sp, int n_in, int n_out, const double *domain) {
     int N = B->n;
@@ -1443,8 +1478,10 @@ static e1_prog *e1_lower(e1_build *B, const e1_ent *stk, int sp, int n_in, int n
     L->vt = (int32_t *)malloc(((size_t)N + 1) * sizeof(int32_t));
     e1_prog *P = NULL;
     int32_t *last = NULL, *phys = NULL, *fri = NULL, *frf = NULL;
-    int in_v[16], out_v[16];
+    int in_v[16], out_v[16], an = 0;
     bool restos = false;
+    kz_lista Z = {0};
+    L->anillo = &Z;
     if (!live || !R || !L->vi || !L->vfreg || !L->vt) goto fin;
     e1_vivos(B, out_node, n_out, live);
     for (int i = 0; i < N; i++) {
@@ -1482,6 +1519,7 @@ static e1_prog *e1_lower(e1_build *B, const e1_ent *stk, int sp, int n_in, int n
     if (!P) goto fin;
     P->n_in = n_in;
     P->n_out = n_out;
+    kz_busca(&Z, B, R, live, out_node, n_out);
     for (int j = 0; j < 16; j++) { P->in_reg[j] = -1; in_v[j] = -1; out_v[j] = -1; }
     for (int i = 0; i < N; i++) { L->vi[i] = -1; L->vfreg[i] = -1; L->vt[i] = -1; }
 
@@ -1497,6 +1535,11 @@ static e1_prog *e1_lower(e1_build *B, const e1_ent *stk, int sp, int n_in, int n
             continue;
         }
         e1_reg_sync(L, i);
+        while (an < Z.n && i >= Z.t[an].n1) an++;
+        if (an < Z.n && i >= Z.t[an].n0) {
+            if (L->n == 0 || L->v[L->n - 1].op != E1K_ANILLO || L->v[L->n - 1].k != an) kz_baja(L, &Z.t[an], an);
+            continue;
+        }
         int a = x->a, b = x->b;
         const e1_node *xa = &B->nd[a];
         const e1_node *xb = (b >= 0) ? &B->nd[b] : NULL;
@@ -1709,6 +1752,7 @@ static e1_prog *e1_lower(e1_build *B, const e1_ent *stk, int sp, int n_in, int n
         for (int t = 0; t < L->n; t++) {
             const e1_vins *q = &L->v[t];
             if (q->op == E1K_DEAD) continue;
+            if (q->op == E1K_ANILLO) { for (int e = 0; e < Z.t[q->k].ne; e++) last[Z.t[q->k].e[e].v] = t; continue; }
             if (q->a >= 0) last[q->a] = t;
             if (q->b >= 0 && q->op != E1K_CHAINL) last[q->b] = t;
             if (q->c >= 0) last[q->c] = t;
@@ -1740,6 +1784,27 @@ static e1_prog *e1_lower(e1_build *B, const e1_ent *stk, int sp, int n_in, int n
                     P->code[salto[--nsalto]].k2 = P->n_code;
                 }
                 P->n_code++;
+                continue;
+            }
+            if (q->op == E1K_ANILLO) {
+                /* salidas en registros nuevos, distintos de los de las entradas; las que nadie lee quedan libres al momento */
+                kz_tramo *z = &Z.t[q->k];
+                e1_ins *pi = &P->code[P->n_code++];
+                memset(pi, 0, sizeof(*pi));
+                pi->op = q->op;
+                pi->k = q->k;
+                for (int s = 0; s < z->ns; s++) phys[z->s[s].v] = nfi ? fri[--nfi] : nri++;
+                for (int e = 0; e < z->ne; e++) {
+                    const int v = z->e[e].v;
+                    if (last[v] == t && !L->vpin[v]) { fri[nfi++] = phys[v]; last[v] = -2; }     /* una vez */
+                    z->e[e].v = phys[v];
+                }
+                for (int s = 0; s < z->ns; s++) {
+                    const int v = z->s[s].v;
+                    if (last[v] < 0) fri[nfi++] = phys[v];
+                    z->s[s].v = phys[v];
+                }
+                if (nri > E1_MAX_REGS) goto malo;
                 continue;
             }
             bool df = L->vf64[q->d];
@@ -1804,17 +1869,20 @@ static e1_prog *e1_lower(e1_build *B, const e1_ent *stk, int sp, int n_in, int n
         if (lanes < 64) lanes = 64;
         /* con una cadena perezosa, lotes múltiplos de KP_GL, para no dejar bloques de KP16 a medias */
         bool kp_hay = false;
-        for (int c = 0; c < P->n_code; c++) if (P->code[c].op == E1K_CHAINL) kp_hay = true;
+        for (int c = 0; c < P->n_code; c++) if (P->code[c].op == E1K_CHAINL || P->code[c].op == E1K_ANILLO) kp_hay = true;
         if (kp_hay && lanes >= KP_GL) lanes -= lanes % KP_GL;
         /* con regiones, lotes cortos: una región se salta si todo el lote va por la otra rama */
         if (P->cf && lanes > E1_LCF) lanes = E1_LCF;
         P->lanes = (int)(lanes & ~(size_t)(E1_CB - 1));
+        P->anillo = Z.t; P->n_anillo = Z.n;
+        memset(&Z, 0, sizeof(Z));
     }
     goto fin;
 malo:
     e1_free(P);
     P = NULL;
 fin:
+    kz_libera(&Z);
     free(live);
     free(R);
     free(L->vi);
@@ -2132,6 +2200,7 @@ KP16M_X86(kp16m_run_ssse3, "ssse3", __m128i, 8, KP16_OP128, si128)
 KP16M_X86(kp16m_run_avx2, "avx2", __m256i, 16, KP16_OP256, si256)
 KP16M_X86(kp16m_run_avx512, "avx512bw", __m512i, 32, KP16_OP512, si512)
 KP_CANON_TODOS_X86
+KZ_TODOS_X86
 /* Con la CPU de ahora; sin SSSE3 no hay cadenas canónicas (ver e1_lower). */
 static bool kp_canon_bloque(int16_t *restrict a, int16_t *restrict b, int n, const kp_canon_ronda *t, int np, int32_t p) {
     if (__builtin_cpu_supports("avx512bw")) return kp_canon_bloque512(a, b, n, t, np, p);
@@ -2140,6 +2209,7 @@ static bool kp_canon_bloque(int16_t *restrict a, int16_t *restrict b, int n, con
 }
 #else
 KP_CANON_KP16_V
+static kz_nucleo kz_elige(void) { return kz_bloque; }
 #endif
 static void kp16_run(const int32_t *E1_R r0, const int32_t *E1_R l0, int32_t *E1_R dr, int32_t *E1_R dl,
                      int n, const e1_paso *ps, int np, const int16_t *cs, uint32_t par, int modo) {
@@ -2236,6 +2306,7 @@ static void kp16m_run(const int32_t *E1_R r0, const int32_t *E1_R l0, int32_t *E
 struct kp_gpu_lote;
 static bool kp_gpu_cadena(struct kp_gpu_lote *G, const e1_paso *ps, int np, const kp_canon_mapa *mapa, const int32_t *r0,
                           const int32_t *l0, int32_t *dr, int32_t *dl, int n);
+static bool kp_gpu_anillo(struct kp_gpu_lote *G, const kz_tramo *t, int32_t *I, int L, int n);
 
 /* gpu: NULL en la CPU; si no, las cadenas perezosas van a la GPU y false dice que el lote no se terminó. */
 static bool e1_run(const e1_prog *P, int32_t *I, double *F, int n, int L, struct kp_gpu_lote *gpu) {
@@ -2332,6 +2403,10 @@ static bool e1_run(const e1_prog *P, int32_t *I, double *F, int n, int L, struct
                     break;
                 }
                 kp_cadena_run(ai, ci, di, I + (size_t)q->b * L, n, P->pasos + q->k, q->k2);
+                break;
+            case E1K_ANILLO:
+                if (gpu && P->anillo[q->k].cadena) { if (!kp_gpu_anillo(gpu, P->anillo + q->k, I, L, n)) return false; }
+                else kz_run(P->anillo + q->k, I, L, n);
                 break;
             case E1K_LMOD_SC: LOOP { uint32_t y = U(ai[i]); uint32_t t = y * y + U(ci[i]) + k2; di[i] = (int32_t)(t - MAGQ(t) * D); } break;
             case E1K_LDIV_K: LOOP { uint32_t t = U(ai[i]) + k2; di[i] = (int32_t)((MAGQ(t) ^ sk) - sk); } break;
@@ -2575,7 +2650,7 @@ static void *e1_recto_copia(void *arg) {
 }
 
 static void kp_gpu_prepara(void);
-#define KP_GPU_MODS 8192    /* mods del programa para preparar la GPU al compilarlo: con 2^20 puntos, KP_GPU_MIN_TRABAJO */
+#define KP_GPU_MODS 8192    /* mod y and del programa para preparar la GPU al compilarlo: con 2^20 puntos, KP_GPU_MIN_TRABAJO */
 
 /* Compila el programa para F1 (o, si no hay tramos, para el intérprete) y, si compensa, también para E1, con un solo
  * análisis sintáctico. directo: 0, o los hilos de un sombreado tipo 1 que va a usar el programa. Entonces es para
@@ -2602,7 +2677,7 @@ static bp_ps_prog *e1_ps_compile_bytes(const uint8_t *src, size_t len, const bp_
         bool recto = directo > 1;
         for (int i = 0; recto && i < root.len; i++) {
             recto = is_straight_line_item(&root.u.items[i]);
-            mods += root.u.items[i].kind == PS_AST_OP && root.u.items[i].u.op == PS_OP_MOD;
+            mods += root.u.items[i].kind == PS_AST_OP && (root.u.items[i].u.op == PS_OP_MOD || root.u.items[i].u.op == PS_OP_AND);
         }
         e1_recto r = {recto ? (bp_ps_prog *)calloc(1, sizeof(bp_ps_prog)) : NULL, &root, false};
         if (r.prog) {
