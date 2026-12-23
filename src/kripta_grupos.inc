@@ -147,18 +147,25 @@ static int bp_grupo_modo(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, c
     bool knockout = vk && vk->type == BP_VAL_BOOL && vk->u.b;
     bool funde = false;
     if (!aislado) {
-        enum { NO = 1, SI = 2, MUCHOS = 3 }; /* MUCHOS: no se han mirado todos */
+        /* NO y SI, con los primeros BP_GRUPO_MAX_RECURSOS_SIN; MUCHOS: no bastan, y con /Group se miran más. Son
+         * respuestas distintas para que ninguna dependa de qué formulario preguntó antes. */
+        enum { NO = 1, SI, MUCHOS, MUCHOS_NO, MUCHOS_SI };
         int num = propios && propios->type == BP_VAL_REF ? propios->u.ref.num : form_stm->u.stream.obj_num;
         uint8_t *memo = num > 0 && propios ? bp_grupo_memo(doc) : NULL;
         if (num >= doc->grupo_memo_n) memo = NULL;
-        int visto = memo ? __atomic_load_n(&memo[num], __ATOMIC_RELAXED) : 0;
-        if (!visto || (visto == MUCHOS && g)) {
-            int presupuesto = g ? BP_GRUPO_MAX_RECURSOS : BP_GRUPO_MAX_RECURSOS_SIN;
+        const int antes = memo ? __atomic_load_n(&memo[num], __ATOMIC_RELAXED) : 0;
+        int visto = antes;
+        if (!visto) {
+            int presupuesto = BP_GRUPO_MAX_RECURSOS_SIN;
             visto = bp_grupo_funde(doc, arena, form_res, &presupuesto, 0) ? SI : NO;
-            if (presupuesto < 0 && !g) visto = MUCHOS;
-            if (memo) __atomic_store_n(&memo[num], (uint8_t)visto, __ATOMIC_RELAXED);
+            if (presupuesto < 0) visto = MUCHOS;
         }
-        funde = visto == SI;
+        if (visto == MUCHOS && g) {
+            int presupuesto = BP_GRUPO_MAX_RECURSOS;
+            visto = bp_grupo_funde(doc, arena, form_res, &presupuesto, 0) ? MUCHOS_SI : MUCHOS_NO;
+        }
+        if (memo && visto != antes) __atomic_store_n(&memo[num], (uint8_t)visto, __ATOMIC_RELAXED);
+        funde = visto == SI || (g && visto == MUCHOS_SI);
     }
     return (funde ? BP_GRUPO_NO_AISLADO : 0) | (knockout ? BP_GRUPO_KNOCKOUT : 0);
 }

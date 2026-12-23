@@ -102,6 +102,47 @@ static void capas_y_fuente(void) {
     pdf_liberar(&p);
 }
 
+/* Dos formularios con los mismos /Resources, con más estados de los que se miran sin /Group: el que no lo lleva se ve
+ * igual antes y después de dibujar el otro. Y un formulario sin /Group con patrones dentro de patrones. */
+static void recursos_compartidos(void) {
+    enum { ESTADOS = 600, PATRONES = 20, PRIMERO = 12 };
+    pdf p = {0};
+    pdf_objeto(&p, "<< /Type /Catalog /Pages 2 0 R >>");
+    pdf_objeto(&p, "<< /Type /Pages /Count 3 /MediaBox [0 0 100 100] /Kids [3 0 R 4 0 R 5 0 R] /Resources "
+                   "<< /XObject << /S 9 0 R /G 10 0 R /N 11 0 R >> >> >>");
+    for (int i = 0; i < 3; i++) pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /Contents %d 0 R >>", 6 + i);
+    pdf_contenido(&p, "1 0 0 rg 0 0 100 100 re f /S Do");
+    pdf_contenido(&p, "1 0 0 rg 0 0 100 100 re f /G Do");
+    pdf_contenido(&p, "/N Do");
+    static const char *const forma = "/Type /XObject /Subtype /Form /BBox [0 0 100 100]",
+                      *const pinta = "/M gs 1 1 0 rg 10 10 80 60 re f";
+    pdf_flujo(&p, pinta, strlen(pinta), "%s /Resources %d 0 R", forma, PRIMERO + PATRONES);
+    pdf_flujo(&p, pinta, strlen(pinta), "%s /Resources %d 0 R /Group << /S /Transparency >>", forma, PRIMERO + PATRONES);
+    static const char *const mosaico = "/Pattern cs /P scn 0 0 100 100 re f";
+    pdf_flujo(&p, mosaico, strlen(mosaico), "%s /Resources << /Pattern << /P %d 0 R >> >>", forma, PRIMERO);
+    for (int i = 1; i <= PATRONES; i++) {
+        const char *c = i < PATRONES ? mosaico : "0 0 1 rg 0 0 100 100 re f";
+        pdf_flujo(&p, c, strlen(c), "/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 100 100] /XStep 100 /YStep 100 "
+                  "/Resources << /Pattern << /P %d 0 R >> >>", PRIMERO + (i < PATRONES ? i : 0));
+    }
+    texto r = {0};
+    for (int i = 0; i < ESTADOS; i++) poner(&r, "/E%d << /CA 1 >> ", i);
+    pdf_objeto(&p, "<< /ExtGState << %s /M << /BM /Multiply >> >> >>", r.b);
+    free(r.b);
+    pdf_acabar(&p);
+    bp_doc *d = pdf_abrir(&p);
+    uint8_t antes[100 * 100 * 4], px[100 * 100 * 4];
+    dibujar_igual(d, 0, 100, antes);
+    dibujar_igual(d, 1, 100, px);
+    dibujar_igual(d, 0, 100, px);
+    COMPROBAR(memcmp(antes, px, sizeof(px)) == 0, "el formulario sin /Group cambia tras dibujar el otro");
+    dibujar_igual(d, 2, 100, px);
+    static const uint8_t azul[3] = {0, 0, 255};
+    comprobar_punto(px, 100, 2, 50, 50, azul, 0);
+    bp_close(d);
+    pdf_liberar(&p);
+}
+
 int main(void) {
     const char *recursos = "/XObject << /R 3 0 R /T 4 0 R /U 5 0 R >> /ExtGState << /M << /BM /Multiply >> >> "
                            "/ColorSpace << /P [/Indexed [/Separation /Parda /DeviceGray 7 0 R] 1 <00C0>] >>";
@@ -127,5 +168,6 @@ int main(void) {
     pares_correr("documentos", recursos, objetos, (int)(sizeof(objetos) / sizeof(objetos[0])), pares,
                  (int)(sizeof(pares) / sizeof(pares[0])));
     capas_y_fuente();
-    return resultado("documentos: capas y fuente");
+    recursos_compartidos();
+    return resultado("documentos: capas, fuente y recursos compartidos");
 }
