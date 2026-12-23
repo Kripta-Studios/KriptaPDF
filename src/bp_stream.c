@@ -742,9 +742,9 @@ static size_t bp_dec_tope(const bp_doc *doc) {
  * de lo que piden sus píxeles y sus datos con holgura: unas medidas dañadas no dejan sin nada al resto de la página. Los
  * /JBIG2Globals son otro flujo, que no puede ser JBIG2 a su vez. */
 #define BP_JBIG2_BYTES 3
-#define BP_JBIG2_POR_PIXEL 32
+#define BP_JBIG2_POR_PIXEL 256 /* capas a toda página */
 #define BP_JBIG2_POR_DATO 256
-#define BP_JBIG2_MIN ((int64_t)1 << 24)
+#define BP_JBIG2_MIN ((int64_t)1 << 26)
 static uint8_t *bp_jbig2(bp_doc *doc, bp_arena *arena, const bp_val *dict, const bp_val *parms, const uint8_t *datos,
                          size_t n, size_t *out_len) {
     static _Thread_local bool dentro;

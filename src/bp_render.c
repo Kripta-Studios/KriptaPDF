@@ -83,6 +83,7 @@ typedef struct bp_func_cache {
     int next_evict;
     bp_mascara_vista mascaras[BP_MASCARAS_VISTAS];
     int mascara_sig;
+    struct bp_cs_defecto *defecto; /* espacios por defecto de los recursos (kripta_cs_defecto.inc) */
 } bp_func_cache;
 
 static bp_ps_func *bp_func_cache_get(bp_func_cache *fc, bp_doc *doc, bp_arena *arena, bp_val *fn_val) {
@@ -3432,7 +3433,7 @@ static void bp_paint_fill(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_fun
             int ptype = (int)bp_val_int(bp_dict_get_resolved(doc, arena, pat_val, "PatternType"), 0);
             if (ptype == 2) {
                 bp_val sh_cs;
-                const bp_val *sh_val = bp_objeto_con_defecto(doc, arena, resources,
+                const bp_val *sh_val = bp_objeto_con_defecto(doc, arena, fc, resources,
                                                              bp_dict_get_resolved(doc, arena, pat_val, "Shading"), &sh_cs);
                 bp_mat pmat = bp_mat_identity();
                 bp_val *mval = bp_dict_get_resolved(doc, arena, pat_val, "Matrix");
@@ -3868,7 +3869,7 @@ static bp_mascara_imagen bp_pintar_imagen(bp_doc *doc, bp_arena *arena, bp_func_
                              const bp_gstate *gs, const bp_val *xobj, bp_surface *surf, int num_threads,
                              int depth, bp_mat base_ctm, bp_res_cache *rc) {
     bp_val xobj_cs;
-    xobj = bp_objeto_con_defecto(doc, arena, resources, xobj, &xobj_cs);
+    xobj = bp_objeto_con_defecto(doc, arena, fc, resources, xobj, &xobj_cs);
     const bp_val *im = gs->fill_cs == BP_CS_PATTERN && gs->fill_pat_name[0] ?
                        bp_dict_get_resolved(doc, arena, xobj->u.stream.dict, "ImageMask") : NULL;
     bool patron = im && im->type == BP_VAL_BOOL && im->u.b;
@@ -4511,7 +4512,7 @@ static bp_mascara_imagen bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_ca
         if (n_ops >= 1 && ops[n_ops - 1].kind == TOK_NAME) {
             bp_val sh_cs;
             const bp_val *sh_val = bp_objeto_con_defecto(
-                doc, arena, resources, bp_res_lookup(rc, doc, arena, resources, "Shading", bp_op_name(tb, &ops[n_ops - 1])), &sh_cs);
+                doc, arena, fc, resources, bp_res_lookup(rc, doc, arena, resources, "Shading", bp_op_name(tb, &ops[n_ops - 1])), &sh_cs);
             bp_render_shading(doc, arena, fc, sh_val, resources, gs->ctm, gs->smask_ctm,
                               gs->smask_dict, gs->clip_mask, gs->fill_alpha, gs->bm,
                               surf, num_threads, depth);
@@ -5159,8 +5160,9 @@ static inline bool bp_op_de_color(uint32_t op) {
  * siempre: sc y scn ya encuentran en el estado el espacio cambiado. */
 __attribute__((noinline))
 static bool bp_cs_defecto_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_func_cache *fc, const bp_val *resources,
-                             bp_cs_defecto *d, bp_gstate *gs, const bp_op_val *ops, int n_ops, const bp_tok_buf *tb,
+                             bp_gstate *gs, const bp_op_val *ops, int n_ops, const bp_tok_buf *tb,
                              uint32_t op) {
+    bp_cs_defecto *d = bp_cs_defecto_de(doc, arena, fc, resources);
     const bool trazo = op == BP_OP1('G') || op == BP_OP2('R', 'G') || op == BP_OP1('K') || op == BP_OP2('C', 'S');
     bp_cs_kind *kind = trazo ? &gs->stroke_cs : &gs->fill_cs;
     bp_val **obj = trazo ? &gs->stroke_cs_obj : &gs->fill_cs_obj;
@@ -5398,8 +5400,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
     bp_func_cache fc;
     memset(&fc, 0, sizeof(fc));
 
-    bp_cs_defecto defecto;
-    bp_cs_defecto_leer(doc, arena, resources, &defecto);
+    const bool con_defecto = bp_cs_defecto_de(doc, arena, &fc, resources)->hay;
 
     const uint8_t *p;
     const uint8_t *end;
@@ -5673,8 +5674,8 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
             if (tb.str_len || tb.arr_len) bp_tok_buf_reset(&tb);
             continue;
         }
-        if (defecto.hay && bp_op_de_color(op_code) &&
-            bp_cs_defecto_op(doc, arena, &rc, &fc, resources, &defecto, gs, ops, n_ops, &tb, op_code)) {
+        if (con_defecto && bp_op_de_color(op_code) &&
+            bp_cs_defecto_op(doc, arena, &rc, &fc, resources, gs, ops, n_ops, &tb, op_code)) {
             n_ops = 0;
             bp_tok_buf_reset(&tb);
             continue;
