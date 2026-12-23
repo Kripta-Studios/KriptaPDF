@@ -28,7 +28,7 @@ static void trazo_bandas_mirar(void *ctx, int k) {
     trazo_bandas *b = (trazo_bandas *)ctx;
     const bp_path *path = b->t.path;
     const bp_mat m = b->t.ctm;
-    const double pad = STROKE_PAD(b->t.half_w), h = (double)b->t.band_y1;
+    const double pad = stroke_pad(&b->t), h = (double)b->t.band_y1;
     int s0, s1;
     bp_p_banda(0, path->sub_len, b->trozos, k, &s0, &s1);
     for (int si = s0; si < s1; si++) {
@@ -80,7 +80,7 @@ static bool trazo_bandas_todo(const stroke_path_task *t, int nt) {
     const int h = t->band_y1, n = t->path->sub_len;
     int m = nt * 4 < TB_BANDAS ? nt * 4 : TB_BANDAS;
     if (m > h / TB_FILAS_MIN) m = h / TB_FILAS_MIN;
-    if (n < TB_MIN_SUBS || m <= 1 || !(t->half_w < 1e6)) return false;
+    if (n < TB_MIN_SUBS || m <= 1 || !(stroke_pad(t) < 1e6)) return false;
     trazo_bandas b = {.t = *t, .m = m, .trozos = nt < TB_TROZOS ? nt : TB_TROZOS};
     uint8_t *mem = (uint8_t *)malloc((size_t)h + 2u * (size_t)n);
     if (!mem) return false;

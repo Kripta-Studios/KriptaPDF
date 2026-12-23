@@ -3677,8 +3677,12 @@ typedef struct stroke_path_task {
     int n_lista;
 } stroke_path_task;
 
-/* Filas a las que puede llegar un trazo desde los puntos de su trayecto. */
-#define STROKE_PAD(half_w) ((half_w) * 1.42 + 2.0)
+/* Filas a las que puede llegar un trazo desde los puntos de su trayecto: las esquinas de los remates o, con ingletes, sus
+ * puntas (raster_line_join). */
+static double stroke_pad(const stroke_path_task *t) {
+    const double punta = t->line_join == 0 && t->half_w > 1.0 ? t->miter_limit : 0.0;
+    return t->half_w * fmax(1.42, punta) + 2.0;
+}
 
 static void *stroke_path_worker(void *arg) {
     stroke_path_task *t = (stroke_path_task *)arg;
@@ -3704,6 +3708,7 @@ static void *stroke_path_worker(void *arg) {
     bp_pt *heap_pts = NULL;
     int heap_cap = 0;
 
+    const double pad = stroke_pad(t);
     const int n_subs = t->lista ? t->n_lista : path->sub_len;
     for (int k = 0; k < n_subs; k++) {
         const bp_subpath *sub = &path->subs[t->lista ? (int)t->lista[k] : k];
@@ -3732,7 +3737,6 @@ static void *stroke_path_worker(void *arg) {
             if (dy < miny) miny = dy;
             if (dy > maxy) maxy = dy;
         }
-        double pad = STROKE_PAD(t->half_w);
         if (maxy + pad < (double)t->band_y0 || miny - pad >= (double)t->band_y1) {
             continue;
         }
