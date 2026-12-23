@@ -535,8 +535,9 @@ static int bp_pz_rectangulo(bp_pz_obra *B, bp_pz_lista *L, const double r[4], co
     int fondo = uno == BP_PZ_CUALQUIERA ? BP_PZ_NADA : uno;
     if (uno != BP_PZ_VARIOS && !aqui) return fondo;
     if (uno == BP_PZ_VARIOS) { /* El fondo: lo que deja menos trabajo a las piezas; a igualdad, lo que más ocupa. */
-        double *ocupa = (double *)calloc(2 * ((size_t)node->n_ops + 1), sizeof(double)), *trozos = ocupa + node->n_ops + 1;
+        double *ocupa = (double *)calloc(2 * ((size_t)node->n_ops + 1), sizeof(double));
         if (!ocupa) return BP_PZ_VARIOS;
+        double *trozos = ocupa + node->n_ops + 1;
         double menos = DBL_MAX, total = 0.0;
         for (int i = 0; i < B->n; i++) {
             const int d = B->t[i].dueno;

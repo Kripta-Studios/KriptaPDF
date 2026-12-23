@@ -4466,6 +4466,58 @@ static void bp_rect_batch_composite(bp_surface *surf, const uint8_t *clip_mask,
 BP_X86_VERSION(void, bp_rect_batch_composite, (bp_surface *surf, const uint8_t *clip_mask, const uint16_t *cov, float r,
                                                float g, float b, float alpha), (surf, clip_mask, cov, r, g, b, alpha))
 
+/* Píxeles que toca un lote: su cobertura se guarda y se compone solo ahí, que hay páginas con un lote por pieza. */
+typedef struct bp_lote_px {
+    int x0, y0, w, h;
+    uint16_t *cov;
+} bp_lote_px;
+
+/* La caja de rb, con mas a cada lado, dentro de surf; h = 0 si no toca nada. false si no hay memoria. */
+static bool bp_lote_px_abrir(bp_lote_px *z, const bp_rect_batch *rb, const bp_surface *surf, float mas) {
+    float c[4] = {(float)surf->w, (float)surf->h, 0.0f, 0.0f};
+    for (int i = 0; i < rb->len; i++) {
+        float x0, y0, x1, y1;
+        bp_rect_batch_get(rb, i, &x0, &y0, &x1, &y1);
+        if (x0 - mas < c[0]) c[0] = x0 - mas;
+        if (y0 - mas < c[1]) c[1] = y0 - mas;
+        if (x1 + mas > c[2]) c[2] = x1 + mas;
+        if (y1 + mas > c[3]) c[3] = y1 + mas;
+    }
+    memset(z, 0, sizeof(*z));
+    if (!(c[2] > 0.0f) || !(c[3] > 0.0f) || !(c[0] < (float)surf->w) || !(c[1] < (float)surf->h)) return true;
+    z->x0 = c[0] > 0.0f ? (int)c[0] : 0;
+    z->y0 = c[1] > 0.0f ? (int)c[1] : 0;
+    z->w = (c[2] < (float)surf->w ? (int)ceilf(c[2]) : surf->w) - z->x0;
+    z->h = (c[3] < (float)surf->h ? (int)ceilf(c[3]) : surf->h) - z->y0;
+    if (z->w <= 0 || z->h <= 0) {
+        z->h = 0;
+        return true;
+    }
+    z->cov = (uint16_t *)calloc((size_t)z->w * (size_t)z->h, sizeof(uint16_t));
+    return z->cov != NULL;
+}
+
+/* Restar enteros más pequeños que las coordenadas es exacto: la cobertura es la de la superficie entera. */
+static inline void bp_lote_px_caja(bp_lote_px *z, float x0, float y0, float x1, float y1) {
+    if (z->h == 0) return;
+    const float ox = (float)z->x0, oy = (float)z->y0;
+    bp_rect_batch_add_box_cov(z->cov, z->w, z->h, x0 - ox, y0 - oy, x1 - ox, y1 - oy, 1.0f);
+}
+
+static void bp_lote_px_cerrar(bp_lote_px *z, const bp_gstate *gs, const bp_surface *surf, const float rgb[3], float alpha) {
+    const bool seguidas = z->w == surf->w;
+    for (int y = 0; y < z->h; y += seguidas ? z->h : 1) {
+        const size_t off = (size_t)(z->y0 + y) * (size_t)surf->w + (size_t)z->x0;
+        bp_surface filas = *surf;
+        filas.w = z->w;
+        filas.h = seguidas ? z->h : 1;
+        filas.rgba = surf->rgba + off * 4u;
+        BP_X86_FN(bp_rect_batch_composite)(&filas, gs->clip_mask ? gs->clip_mask + off : NULL, z->cov + (size_t)y * (size_t)z->w,
+                                           rgb[0], rgb[1], rgb[2], alpha);
+    }
+    free(z->cov);
+}
+
 #if defined(KRIPTA_C1)
 /* C1: relleno del lote de rectángulos al lote diferido (mismas condiciones que
  * bp_rect_batch_paint_fill; si no se cumplen, K0 lo pasa a ruta y lo ve bp_paint_fill). */
@@ -4498,16 +4550,14 @@ static bool bp_rect_batch_paint_fill(const bp_rect_batch *rb, const bp_gstate *g
     if (rb->len <= 0 || gs->fill_cs == BP_CS_PATTERN || gs->smask_dict != NULL || gs->bm != BP_BM_NORMAL) {
         return false;
     }
-    size_t npx = (size_t)surf->w * (size_t)surf->h;
-    uint16_t *cov = (uint16_t *)calloc(npx, sizeof(uint16_t));
-    if (!cov) return false;
+    bp_lote_px z;
+    if (!bp_lote_px_abrir(&z, rb, surf, 0.0f)) return false;
     for (int i = 0; i < rb->len; i++) {
         float x0, y0, x1, y1;
         bp_rect_batch_get(rb, i, &x0, &y0, &x1, &y1);
-        bp_rect_batch_add_box_cov(cov, surf->w, surf->h, x0, y0, x1, y1, 1.0f);
+        bp_lote_px_caja(&z, x0, y0, x1, y1);
     }
-    BP_X86_FN(bp_rect_batch_composite)(surf, gs->clip_mask, cov, gs->fill_rgb[0], gs->fill_rgb[1], gs->fill_rgb[2], gs->fill_alpha);
-    free(cov);
+    bp_lote_px_cerrar(&z, gs, surf, gs->fill_rgb, gs->fill_alpha);
     return true;
 }
 
@@ -4537,23 +4587,21 @@ static bool bp_rect_batch_paint_stroke(const bp_rect_batch *rb, const bp_gstate 
     bp_trazo_grosor(gs, &half_w, &eff_alpha);
     if (eff_alpha <= 1e-6f) return true;
 
-    size_t npx = (size_t)surf->w * (size_t)surf->h;
-    uint16_t *cov = (uint16_t *)calloc(npx, sizeof(uint16_t));
-    if (!cov) return false;
+    bp_lote_px z;
+    if (!bp_lote_px_abrir(&z, rb, surf, half_w)) return false;
     for (int i = 0; i < rb->len; i++) {
         float x0, y0, x1, y1;
         bp_rect_batch_get(rb, i, &x0, &y0, &x1, &y1);
         /* Top and bottom horizontal bars (full width + half_w miter corners) */
-        bp_rect_batch_add_box_cov(cov, surf->w, surf->h, x0 - half_w, y0 - half_w, x1 + half_w, y0 + half_w, 1.0f);
-        bp_rect_batch_add_box_cov(cov, surf->w, surf->h, x0 - half_w, y1 - half_w, x1 + half_w, y1 + half_w, 1.0f);
+        bp_lote_px_caja(&z, x0 - half_w, y0 - half_w, x1 + half_w, y0 + half_w);
+        bp_lote_px_caja(&z, x0 - half_w, y1 - half_w, x1 + half_w, y1 + half_w);
         /* Left and right vertical bars (between top/bottom bars to avoid corner double-count) */
         if (y1 - y0 > 2.0f * half_w) {
-            bp_rect_batch_add_box_cov(cov, surf->w, surf->h, x0 - half_w, y0 + half_w, x0 + half_w, y1 - half_w, 1.0f);
-            bp_rect_batch_add_box_cov(cov, surf->w, surf->h, x1 - half_w, y0 + half_w, x1 + half_w, y1 - half_w, 1.0f);
+            bp_lote_px_caja(&z, x0 - half_w, y0 + half_w, x0 + half_w, y1 - half_w);
+            bp_lote_px_caja(&z, x1 - half_w, y0 + half_w, x1 + half_w, y1 - half_w);
         }
     }
-    BP_X86_FN(bp_rect_batch_composite)(surf, gs->clip_mask, cov, gs->stroke_rgb[0], gs->stroke_rgb[1], gs->stroke_rgb[2], eff_alpha);
-    free(cov);
+    bp_lote_px_cerrar(&z, gs, surf, gs->stroke_rgb, eff_alpha);
     return true;
 }
 #ifdef KRIPTA_K42 /* K42 */

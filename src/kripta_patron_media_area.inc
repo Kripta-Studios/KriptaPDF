@@ -217,7 +217,7 @@ static bool bp_pa_mezclas(bp_pz_obra *B, bp_pz_lista *L, const double *xs, int e
         bp_pz_lazos_hacer(B->node, B->fino, rectos, g.lados, de, n, &Z);
         B->primero = Z.primero;
         B->quitado = (bool *)malloc((size_t)(2 * Z.n + 1) * sizeof(bool));
-        g.aqui = B->quitado + Z.n;
+        g.aqui = B->quitado ? B->quitado + Z.n : NULL;
         g.suyos = (double (*)[4])malloc((size_t)(n + 1) * sizeof(*g.suyos));
         L->mixtas = (bp_pz_mixta *)malloc((size_t)(2 * ex * ey) * sizeof(*L->mixtas));
         L->piezas = (bp_pz_pieza *)malloc(BP_PZ_MAX * sizeof(*L->piezas));

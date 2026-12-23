@@ -5,7 +5,7 @@
  * Una curva se aplana al leer la celda, sin saber a qué escala se va a ver. En una celda de un par de píxeles, un círculo
  * de treinta y tantos lados cuesta lo que uno grande y no se distingue de otro de ocho. Aquí se quitan los vértices
  * seguidos de una curva mientras lo que queda entre la cuerda y ellos no llegue a un área, y los que se dejan se separan
- * lo justo para que el área del conjunto no cambie: lo que falta en unos sitios sobra al lado. Las esquinas no se tocan. */
+ * para compensar parte del área que se pierde: lo que falta en unos sitios sobra al lado. Las esquinas no se tocan. */
 
 #define BP_PA_LIGERO (1.0 / 512.0) /* área (px²) entre la curva y cada lado que la sustituye */
 #define BP_PA_LIGERO_MIN 3         /* 4 elevado a esto: lo más que se quita, en celdas partidas por área */
