@@ -123,7 +123,7 @@ if(PROJECT_IS_TOP_LEVEL)
             medidas_pagina recortes contenido_grande recortes_curvos funciones objstm ciclos reparar guiones_largos guiones_lejanos mascaras_repetidas
             herencia_formulario color_inicial tintas_imagen recortes_varios jbig2 jpx documentos
             fuentes mascara_fina origen_sombreado mascara_imagen trazo_deformado cmyk cal guiones_esquinas remates rectas_sueltas plano
-            trazos_a_tope patron_moldes patron_fino tramas tramas_grandes trazos_limites patron_pisadas patron_moldes_coste trazo_bandas)
+            trazos_a_tope patron_moldes patron_fino tramas tramas_grandes trazos_limites patron_pisadas patron_moldes_coste trazo_bandas diccionarios_anchos)
         kripta_prueba(${nombre})
     endforeach()
     foreach(nombre IN ITEMS
@@ -137,6 +137,7 @@ if(PROJECT_IS_TOP_LEVEL)
     kripta_prueba(relleno_repeticiones FUENTE_PRIVADA)
     kripta_prueba(relleno_union FUENTE_PRIVADA)
     set_tests_properties(formularios PROPERTIES TIMEOUT 300)
+    set_tests_properties(diccionarios_anchos PROPERTIES TIMEOUT 60)
 
     # El motor sin las capas de kripta_profile.h, como en las plataformas que no las tienen, también compila.
     if(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")

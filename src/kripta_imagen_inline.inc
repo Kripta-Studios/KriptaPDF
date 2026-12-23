@@ -238,17 +238,19 @@ static bp_val *bp_inl_canon(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, cons
     memset(d, 0, sizeof(*d));
     d->type = BP_VAL_DICT;
     int cnt = 0;
+    const bool ancho = n > BP_DIC_CORTO; /* las repetidas, todas al final */
     for (int i = 0; i < n; i++) {
         const char *k = bp_inl_clave(raw->u.dict.kvs[i].key);
         bp_val *v = raw->u.dict.kvs[i].val;
         if (!strcmp(k, "ColorSpace")) v = bp_inl_cs(doc, arena, rc, resources, bp_resolve(doc, arena, v));
         int j;
-        for (j = 0; j < cnt; j++)
+        for (j = ancho ? cnt : 0; j < cnt; j++)
             if (!strcmp(kvs[j].key, k)) break;
         kvs[j].key = k;
         kvs[j].val = v;
         if (j == cnt) cnt++;
     }
+    if (ancho && (cnt = bp_dict_juntar(arena, kvs, cnt, &d->u.dict.orden)) < 0) return NULL;
     d->u.dict.kvs = kvs;
     d->u.dict.len = cnt;
     d->u.dict.cap = cnt;

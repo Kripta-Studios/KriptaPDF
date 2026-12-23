@@ -523,13 +523,15 @@ static void bp_cifra_cadenas(const struct bp_cifra *c, bp_val *v, int num, int g
 /* kripta_reparar.inc */
 static void bp_rep_corregir_largo(const uint8_t *buf, size_t len, size_t datos, size_t *n);
 
+#include "kripta_dic_ancho.inc"
+
 static bp_val *parse_dict_and_stream(bp_doc *doc, bp_arena *arena, const uint8_t *buf,
                                      size_t len, size_t *pos, int depth, int cur_obj_num) {
     *pos += 2; /* skip "<<" */
-    bp_dict_kv stack_kvs[32];
+    bp_dict_kv stack_kvs[BP_DIC_CORTO];
     bp_dict_kv *kvs = stack_kvs;
     int count = 0;
-    int cap = 32;
+    int cap = BP_DIC_CORTO;
     bool heap_alloc = false;
 
     for (;;) {
@@ -564,9 +566,9 @@ static bp_val *parse_dict_and_stream(bp_doc *doc, bp_arena *arena, const uint8_t
             continue;
         }
 
-        /* Update existing key if duplicated, else append */
+        /* Update existing key if duplicated, else append. Los anchos se juntan al cerrarlos. */
         int found = -1;
-        for (int i = 0; i < count; i++) {
+        for (int i = 0; count <= BP_DIC_CORTO && i < count; i++) {
             if (strcmp(kvs[i].key, key_val->u.str.s) == 0) {
                 found = i;
                 break;
@@ -594,6 +596,15 @@ static bp_val *parse_dict_and_stream(bp_doc *doc, bp_arena *arena, const uint8_t
         }
     }
 
+    int *orden = NULL;
+    if (count > BP_DIC_CORTO) {
+        count = bp_dict_juntar(arena, kvs, count, &orden);
+        if (count < 0) {
+            if (heap_alloc) free(kvs);
+            return NULL;
+        }
+    }
+
     bp_val *dict_val = alloc_val(arena, BP_VAL_DICT);
     if (dict_val) {
         dict_val->u.dict.len = count;
@@ -603,6 +614,7 @@ static bp_val *parse_dict_and_stream(bp_doc *doc, bp_arena *arena, const uint8_t
             dict_val->u.dict.kvs = (bp_dict_kv *)bp_arena_alloc(arena, (size_t)count * sizeof(bp_dict_kv));
             if (dict_val->u.dict.kvs) {
                 memcpy(dict_val->u.dict.kvs, kvs, (size_t)count * sizeof(bp_dict_kv));
+                dict_val->u.dict.orden = orden;
             } else {
                 dict_val->u.dict.len = 0;
             }
@@ -960,7 +972,7 @@ static inline __attribute__((always_inline)) bp_objstm_slot *objstm_guardar(bp_d
 enum { BP_OBJSTM_NIVELES = 4 };
 static _Thread_local int objstm_nivel;
 
-static bp_val *load_from_objstm(bp_doc *doc, bp_arena *arena, int stm_num, uint32_t idx) {
+static bp_val *load_from_objstm(bp_doc *doc, bp_arena *arena, int stm_num, uint32_t idx, size_t *largo) {
     pthread_mutex_lock(&doc->cache_mu);
     bp_objstm_slot *hit = NULL;
     for (int i = 0; i < BP_OBJSTM_CACHE_SLOTS; i++) {
@@ -980,6 +992,7 @@ static bp_val *load_from_objstm(bp_doc *doc, bp_arena *arena, int stm_num, uint3
         bp_val *res = (pos < hit->buf_len)
             ? parse_obj_depth(doc, arena, hit->buf, hit->buf_len, &pos, 0, hit->obj_nums[idx])
             : NULL;
+        *largo = pos - (hit->first_off + hit->obj_offs[idx]);
         pthread_mutex_unlock(&doc->cache_mu);
         return res;
     }
@@ -1002,6 +1015,7 @@ static bp_val *load_from_objstm(bp_doc *doc, bp_arena *arena, int stm_num, uint3
     bp_val *res = (pos < hit->buf_len)
         ? parse_obj_depth(doc, arena, hit->buf, hit->buf_len, &pos, 0, hit->obj_nums[idx])
         : NULL;
+    *largo = pos - (hit->first_off + hit->obj_offs[idx]);
     pthread_mutex_unlock(&doc->cache_mu);
     return res;
 }
@@ -1021,9 +1035,11 @@ static inline bp_xref_entry bp_xref_get(const bp_doc *doc, int obj_num) {
     return doc->xref[obj_num];
 }
 
+#include "kripta_objetos_grandes.inc"
+
 /* numero: solo hace falta si es un número (el /Length de un stream). Lo demás ni se lee: dos streams que se dieran uno a
- * otro como /Length se llamarían sin fin. */
-static bp_val *cargar_objeto(bp_doc *doc, bp_arena *arena, int obj_num, bool numero) {
+ * otro como /Length se llamarían sin fin. *largo: los bytes analizados, sin los datos del stream. */
+static bp_val *cargar_objeto_en(bp_doc *doc, bp_arena *arena, int obj_num, bool numero, size_t *largo) {
     if (!doc || !arena || obj_num <= 0 || obj_num >= doc->xref_cap) {
         return NULL;
     }
@@ -1054,13 +1070,14 @@ static bp_val *cargar_objeto(bp_doc *doc, bp_arena *arena, int obj_num, bool num
         if (numero && pos < doc->data_len && (doc->data[pos] == '<' || doc->data[pos] == '[')) return NULL;
         bp_val *v = parse_obj_depth(doc, arena, doc->data, doc->data_len, &pos, 0, obj_num);
         if (doc->cifra) bp_cifra_cadenas(doc->cifra, v, obj_num, (int)ogen);
+        *largo = (v && v->type == BP_VAL_STREAM ? v->u.stream.data_off : pos) - off;
         return v;
     }
 
     if (type == 2) {
         int stm_num = (int)BP_XREF_HIGH(e);
         uint32_t idx = BP_XREF_LOW(e);
-        return load_from_objstm(doc, arena, stm_num, idx);
+        return load_from_objstm(doc, arena, stm_num, idx, largo);
     }
 
     return NULL;
@@ -2670,6 +2687,7 @@ static bp_doc *open_common(bp_doc *doc, char *err_buf, size_t err_cap) {
 
     bp_arena_init(&doc->meta_arena, 64 * 1024);
     pthread_mutex_init(&doc->cache_mu, NULL);
+    pthread_mutex_init(&doc->og_mu, NULL);
     for (int i = 0; i < BP_OBJSTM_CACHE_SLOTS; i++) {
         doc->objstm_cache[i].stm_obj_num = -1;
     }
@@ -2891,6 +2909,7 @@ void bp_close(bp_doc *doc) {
     free(doc->grupo_memo);
     bp_kf_cache_liberar(doc->kf);
 
+    bp_og_liberar(doc);
     bp_arena_free(&doc->meta_arena);
     free(doc->xref);
     free(doc->xref32);

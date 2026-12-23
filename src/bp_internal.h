@@ -287,7 +287,9 @@ struct bp_val {
         double r;
         struct { const char *s; size_t len; } str;
         struct { bp_val **items; int len; int cap; } arr;
-        struct { bp_dict_kv *kvs; int len; int cap; int obj_num; } dict; /* obj_num: el objeto en que está, o 0 */
+        /* obj_num: el objeto en que está, o 0. orden: los sitios de kvs por orden de clave, si es ancho (o NULL;
+         * kripta_dic_ancho.inc) */
+        struct { bp_dict_kv *kvs; int len; int cap; int obj_num; int *orden; } dict;
         struct { int num; int gen; } ref;
         struct {
             bp_val *dict;
@@ -309,6 +311,18 @@ typedef uint64_t bp_xref_entry;
 #define BP_XREF_TYPE(e) ((int)((e) >> 62))
 #define BP_XREF_HIGH(e) (((e) >> 20) & 0x3FFFFFFFFFFULL)
 #define BP_XREF_LOW(e)  ((uint32_t)((e) & 0xFFFFFULL))
+
+/* Un objeto grande ya analizado que se queda en el documento (kripta_objetos_grandes.inc) */
+#define BP_OG_SITIOS 64
+#define BP_OG_BYTES ((size_t)128 << 20)
+typedef struct bp_objeto_grande {
+    int obj_num;
+    int estado;
+    bp_xref_entry donde;
+    const struct bp_cifra *cifra;
+    bp_val *val;
+    bp_arena arena;
+} bp_objeto_grande;
 
 /* LRU ObjStm cache entry */
 #if defined(KRIPTA_FIJO_OBJSTM) /* FIJO: caché de object streams mayor para el explorador */
@@ -475,6 +489,10 @@ struct bp_doc {
     int outlines_obj_num;
 
     bp_arena meta_arena;       /* Persistent document-level objects */
+    bp_objeto_grande og[BP_OG_SITIOS]; /* kripta_objetos_grandes.inc */
+    int og_n;
+    size_t og_bytes;
+    pthread_mutex_t og_mu;
 
     bp_objstm_slot objstm_cache[BP_OBJSTM_CACHE_SLOTS];
     uint64_t objstm_tick;
@@ -575,8 +593,13 @@ static inline bool bp_mat_razonable(bp_mat m, double lim) {
 
 /* ==================== PDF Value Helpers ==================== */
 
+#define BP_DIC_CORTO 32 /* claves de un diccionario que se comparan una a una (kripta_dic_ancho.inc) */
+int bp_dict_juntar(bp_arena *arena, bp_dict_kv *kvs, int n, int **orden);
+bp_val *bp_dict_buscar(const bp_val *d, const char *key);
+
 static inline bp_val *bp_dict_get(const bp_val *d, const char *key) {
     if (!d || d->type != BP_VAL_DICT) return NULL;
+    if (d->u.dict.orden) return bp_dict_buscar(d, key);
     for (int i = 0; i < d->u.dict.len; i++) {
         if (strcmp(d->u.dict.kvs[i].key, key) == 0) return d->u.dict.kvs[i].val;
     }
