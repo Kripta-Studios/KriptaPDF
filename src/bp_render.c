@@ -3085,18 +3085,18 @@ static void bp_paint_fill(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_fun
     }
 }
 
-/* La imagen plantilla delimita dónde se pinta. El patrón
+/* La imagen plantilla delimita dónde se pinta: toda es la caja, en píxeles, de lo escrito en rgba. El patrón
  * conserva su espacio base y su transparencia se aplica una sola vez. */
 static void bp_patron_mascara(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_func_cache *fc,
                               const bp_val *resources,
                               const bp_gstate *gs, bp_mat base_ctm, const float *rgba,
-                              bp_surface *surf, int num_threads, int depth) {
+                              const int toda[4], bp_surface *surf, int num_threads, int depth) {
     size_t n = (size_t)surf->w * (size_t)surf->h;
-    uint8_t *clip = (uint8_t *)malloc(n);
+    uint8_t *clip = (uint8_t *)calloc(n, 1);
     if (!clip) return;
     int x0 = surf->w, y0 = surf->h, x1 = 0, y1 = 0;
-    for (int y = 0; y < surf->h; y++) {
-        for (int x = 0; x < surf->w; x++) {
+    for (int y = toda[1]; y < toda[3]; y++) {
+        for (int x = toda[0]; x < toda[2]; x++) {
             size_t i = (size_t)y * (size_t)surf->w + (size_t)x;
             float a = bp_clampf(rgba[i * 4 + 3], 0.0f, 1.0f);
             clip[i] = (uint8_t)(a * (gs->clip_mask ? gs->clip_mask[i] : 255) + 0.5f);
@@ -3356,18 +3356,30 @@ static void bp_pintar_imagen(bp_doc *doc, bp_arena *arena, bp_func_cache *fc, co
     const bp_val *im = gs->fill_cs == BP_CS_PATTERN && gs->fill_pat_name[0] ?
                        bp_dict_get_resolved(doc, arena, xobj->u.stream.dict, "ImageMask") : NULL;
     bool patron = im && im->type == BP_VAL_BOOL && im->u.b;
-    if (gs->clip_mask || gs->smask_dict || patron) {
+    if (patron) {
+        bp_path cuadro;
+        bp_path_init(&cuadro);
+        bp_path_rect(&cuadro, 0.0, 0.0, 1.0, 1.0);
+        int caja[4];
+        bp_caja_ruta(&cuadro, gs->ctm, surf->w, surf->h, caja);
+        bp_path_free(&cuadro);
+        if (caja[0] >= caja[2] || caja[1] >= caja[3]) return;
+        size_t npx = (size_t)surf->w * (size_t)surf->h;
+        float *irgba = (float *)malloc(npx * 4u * sizeof(float));
+        if (!irgba) return;
+        static const float transparente[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+        bp_caja_poner(irgba, npx, surf->w, caja, transparente);
+        bp_surface isurf = {surf->w, surf->h, irgba, false, NULL, surf->muestras};
+        bp_render_image_xobject_fill(doc, arena, xobj, gs->ctm, 1.0f, BP_BM_NORMAL, &isurf, num_threads, gs->fill_rgb);
+        bp_patron_mascara(doc, arena, rc, fc, resources, gs, base_ctm, irgba, caja, surf, num_threads, depth);
+        free(irgba);
+    } else if (gs->clip_mask || gs->smask_dict) {
         size_t npx = (size_t)surf->w * (size_t)surf->h;
         float *irgba = (float *)calloc(npx * 4u, sizeof(float));
         if (irgba) {
             bp_surface isurf = {surf->w, surf->h, irgba, false, NULL, surf->muestras};
             bp_render_image_xobject_fill(doc, arena, xobj, gs->ctm, 1.0f, BP_BM_NORMAL, &isurf, num_threads,
                                          gs->fill_rgb);
-            if (patron) {
-                bp_patron_mascara(doc, arena, rc, fc, resources, gs, base_ctm, irgba, surf, num_threads, depth);
-                free(irgba);
-                return;
-            }
             const int toda[4] = {0, 0, surf->w, surf->h};
             float *lum = bp_render_smask_lum(doc, arena, fc, gs->smask_dict, resources,
                                              gs->smask_ctm, gs->clip_mask, surf, toda,
