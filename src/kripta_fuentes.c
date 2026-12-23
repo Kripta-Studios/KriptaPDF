@@ -20,6 +20,7 @@
 #define KF_MAX_CACHE_PLANOS ((size_t)32u << 20) /* contornos aplanados guardados por documento */
 #define KF_MAX_CACHE_DOC ((size_t)512u << 20)   /* contornos guardados por documento */
 #define KF_MAX_CMAP_BYTES ((size_t)16u << 20)
+#define KF_NOMBRE_CARA 64 /* bytes del nombre de una cara del sistema, con su cero (kf_prog_llamado) */
 #define KF_MAX_RANGOS 200000
 #define KF_MAX_ANCHOS 200000
 #define KF_MAX_PASOS 200000000L /* pasos de intérprete para construir glifos, por página (kfp_presupuesto) */
@@ -868,6 +869,7 @@ static void kf_cargar_simple(bp_doc *doc, bp_arena *arena, const bp_val *fd, con
                     if (u > 0) g = u;
                 }
             }
+            if (g <= 0 && f->sustituta && hay30) g = kf_tt_simbolico(fp, c); /* Wingdings: no tiene nombres */
             if (g <= 0 && dif[c] && !f->sustituta) g = kf_tt_por_indice(nm);
             if (g <= 0 && !sfnt_cmap && c < ng) g = c; /* sin cmap: el código es el glifo */
         } else if (kfp_es_cid(fp)) {
@@ -1223,6 +1225,43 @@ static kf_prog *kf_prog_sistema(struct bp_kf_cache *c, const char *dir, int cara
 }
 #endif
 
+/* La cara que en `dir` se llama como pide `fd` (9.6.2.1: /BaseFont es el nombre PostScript de la fuente), o NULL. Los
+ * ficheros llevan el nombre de su fuente, tal cual o con sus palabras separadas: «Verdana-Bold» o «Verdana,Bold» es
+ * «Verdana Bold.ttf»; «ComicSansMS», «Comic Sans MS.ttf». Solo pasan letras, cifras, espacios, comas y guiones: el
+ * nombre sale del PDF y no puede llevar a otra carpeta. */
+static kf_prog *kf_prog_llamado(struct bp_kf_cache *c, bp_doc *doc, bp_arena *arena, const bp_val *fd, const char *dir) {
+    const char *nm = kf_nombre(doc, arena, fd);
+    char junto[KF_NOMBRE_CARA], suelto[2 * KF_NOMBRE_CARA];
+    size_t n = 0, m = 0;
+    uint64_t h = 1469598103934665603ULL;
+    for (; nm[n]; n++) {
+        const char x = nm[n];
+        const bool may = x >= 'A' && x <= 'Z', min = x >= 'a' && x <= 'z', cifra = x >= '0' && x <= '9';
+        if (n + 1 >= sizeof(junto) || !(may || min || cifra || x == ' ' || x == '-' || x == ',')) return NULL;
+        if (may && n > 0 && nm[n - 1] >= 'a' && nm[n - 1] <= 'z') suelto[m++] = ' ';
+        suelto[m++] = (x == '-' || x == ',') ? ' ' : x;
+        junto[n] = x;
+        h = (h ^ (uint8_t)x) * 1099511628211ULL;
+    }
+    if (n == 0) return NULL;
+    junto[n] = suelto[m] = '\0';
+    const uint64_t clave = h | ((uint64_t)1 << 63); /* mayor que las de kf_prog_simbolos y kf_prog_times */
+    int i = kf_indice_buscar(&c->prog_ind, clave);
+    if (i >= 0) return c->progs[i]->fp ? c->progs[i] : NULL;
+    kf_prog *p = kf_prog_nuevo(c, 0); /* también si no la hay: no se busca otra vez */
+    if (!p || !kf_indice_poner(&c->prog_ind, clave, c->n_progs - 1)) return NULL;
+    const char *const nombres[] = {junto, suelto};
+    for (int k = 0; k < (strcmp(junto, suelto) ? 2 : 1); k++) {
+        char ruta[1024];
+        const int l = snprintf(ruta, sizeof(ruta), "%s/%s.ttf", dir, nombres[k]);
+        if (l <= 0 || (size_t)l >= sizeof(ruta)) return NULL;
+        size_t bytes = 0;
+        const uint8_t *datos = bp_proyectar_lectura(ruta, KF_MAX_PROG_BYTES, &bytes);
+        if (datos && kf_prog_abrir(c, p, datos, bytes, true, KFP_PISTA_SFNT)) return p;
+    }
+    return NULL;
+}
+
 /* La cara pedida o, si el sistema no la tiene, la más parecida que haya. */
 static kf_prog *kf_sustituto(struct bp_kf_cache *c, const char *dir, int cara) {
     const int prueba[] = {cara, cara & ~KF_CURSIVA, cara & ~(KF_CURSIVA | KF_NEGRITA),
@@ -1329,6 +1368,9 @@ static bp_kf_fuente *kf_cargar(struct bp_kf_cache *c, bp_doc *doc, bp_arena *are
     if (!prog) {
         const int cara = kf_cara(doc, arena, compuesta ? cidf : fd, desc);
         if (!compuesta) prog = kf_prog_times(c, doc, arena, fd, cara);
+        if (!prog && !kf_familia_estandar(kf_nombre(doc, arena, compuesta ? cidf : fd)))
+            prog = kf_prog_llamado(c, doc, arena, compuesta ? cidf : fd, dir);
+        if (prog && compuesta && kfp_cmap(prog->fp, 3, 1, 0) < 0) prog = NULL; /* se busca por Unicode: ha de tenerlo */
         if (!prog) prog = kf_sustituto(c, dir, cara);
     }
     if (!prog) return NULL;

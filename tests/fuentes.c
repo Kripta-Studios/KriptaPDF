@@ -16,6 +16,8 @@
  *     y /Times-Roman, que es otra fuente, no.
  * 11. Nombres de /Differences que son el índice del glifo, «g1» y «glyph00001», en una TrueType que no los tiene; ni un
  *     índice que el programa no tiene ni un nombre de solo cifras pintan nada.
+ * 12. En esa carpeta, una cara que se llama como la fuente que pide el PDF, aunque su fichero separe las palabras; un
+ *     nombre con una barra no sale de la carpeta.
  * Cada página, igual con 1 y con 8 hilos. Sale con 0 si todo va bien. */
 #include "prueba.h"
 
@@ -208,13 +210,17 @@ static pdf pdf_de_prueba(void) {
 
 /* Las fuentes sin incrustar que se buscan en una carpeta (font_dir): la de trabajo, con la caja como única cara. */
 static void sin_incrustar(void) {
-    static const char *const ficheros[] = {"Times New Roman.ttf", "times.ttf", "LiberationSerif-Regular.ttf"};
+    static const char *const ficheros[] = {"Times New Roman.ttf", "times.ttf", "LiberationSerif-Regular.ttf",
+                                           "Caja Suelta Bold.ttf"};
     static const struct {
         const char *fuente;
         bool caja;
     } pag[] = {
         {"/TimesNewRoman", true},
         {"/Times-Roman", false},
+        {"/CajaSuelta-Bold", true},
+        {"/ABCDEF+CajaSuelta,Bold", true},
+        {"/.#2FCajaSuelta-Bold", false},
     };
     enum { N = sizeof(pag) / sizeof(pag[0]), NF = sizeof(ficheros) / sizeof(ficheros[0]) };
     texto t = truetype(false);
@@ -245,7 +251,7 @@ static void sin_incrustar(void) {
         for (int k = 0; k < LADO * LADO; k++) tinta += px[4 * k] < 128;
         COMPROBAR((tinta == LADO * LADO / 2) == pag[i].caja, "%s %s la caja (%d píxeles)", pag[i].fuente,
                   pag[i].caja ? "no es" : "es", tinta);
-        COMPROBAR(tinta > 0 || pag[i].caja, "%s sale en blanco", pag[i].fuente);
+        COMPROBAR(tinta > 0 || i != 1, "%s sale en blanco", pag[i].fuente);
     }
     bp_close(d);
     pdf_liberar(&p);
