@@ -9,6 +9,7 @@
 
 #define BP_PZ_MOLDES 8       /* celdas distintas que se recuerdan en un relleno */
 #define BP_PZ_MOLDE_SUBS 64  /* subcaminos de una figura, a lo más */
+#define BP_PZ_MOLDE_VECES 32 /* veces que se mira cada vértice de una celda al buscarle molde, de media y a lo más */
 
 typedef struct bp_pz_molde {
     const bp_pat_node *node;
@@ -28,20 +29,23 @@ static struct bp_pz_moldes *bp_pz_moldes_nuevos(bp_arena *arena) {
     return T;
 }
 
-/* ¿Es el subcamino i de a el j de b, empezando en cualquiera de sus vértices? 1, en el mismo sentido; -1, en el otro; 0, no. */
-static int bp_pz_mismo_sub(const bp_pat_op *a, int i, const bp_pat_op *b, int j) {
+/* ¿Es el subcamino i de a el j de b, empezando en cualquiera de sus vértices? 1, en el mismo sentido; -1, en el otro; 0, no.
+ * Descuenta de *quedan los vértices comparados; agotado, 0. */
+static int bp_pz_mismo_sub(const bp_pat_op *a, int i, const bp_pat_op *b, int j, int64_t *quedan) {
     const int n = a->subs[i].count;
     const bp_pt *u = a->pts + a->subs[i].start, *v = b->pts + b->subs[j].start;
     if (b->subs[j].count != n) return 0;
     if (n == 0) return 1;
-    for (int k = 0; k < n; k++) {
+    for (int k = 0; k < n && *quedan > 0; k++) {
         int al = 0, reves = 0;
         while (al < n && u[al].x == v[(k + al) % n].x && u[al].y == v[(k + al) % n].y) al++;
+        *quedan -= al + 1;
         if (al == n) return 1;
         while (al > 0 && reves < n && u[reves].x == v[(k + n - reves) % n].x &&
                u[reves].y == v[(k + n - reves) % n].y) {
             reves++;
         }
+        *quedan -= reves;
         if (reves == n) return -1;
     }
     return 0;
@@ -70,7 +74,7 @@ static bool bp_pz_sub_aparte(const bp_pat_op *a, int i) {
 }
 
 /* ¿Ocupan lo mismo a y b, y tapan igual lo de debajo? */
-static bool bp_pz_misma_figura(const bp_pat_op *a, const bp_pat_op *b) {
+static bool bp_pz_misma_figura(const bp_pat_op *a, const bp_pat_op *b, int64_t *quedan) {
     if (a->kind != b->kind || a->x0 != b->x0 || a->y0 != b->y0 || a->x1 != b->x1 || a->y1 != b->y1 ||
         a->even_odd != b->even_odd || a->n_subs != b->n_subs || a->n_pts != b->n_pts || !a->pts != !b->pts ||
         !a->child != !b->child || (a->child && (a->child->pa_media[3] >= 1.0f) != (b->child->pa_media[3] >= 1.0f))) {
@@ -82,22 +86,29 @@ static bool bp_pz_misma_figura(const bp_pat_op *a, const bp_pat_op *b) {
     for (int i = 0; i < a->n_subs; i++) {
         int j = 0, sentido = 0;
         for (; j < b->n_subs; j++) {
-            if (!(usados >> j & 1u) && (sentido = bp_pz_mismo_sub(a, i, b, j)) != 0) break;
+            if (!(usados >> j & 1u) && (sentido = bp_pz_mismo_sub(a, i, b, j, quedan)) != 0) break;
         }
-        if (j == b->n_subs || (sentido < 0 && !a->even_odd && !bp_pz_sub_aparte(a, i))) return false;
+        if (j == b->n_subs) return false;
+        if (sentido < 0 && !a->even_odd) {
+            *quedan -= a->n_pts;
+            if (!bp_pz_sub_aparte(a, i)) return false;
+        }
         usados |= UINT64_C(1) << j;
     }
     return true;
 }
 
-/* El molde de una celda como node, o NULL. */
+/* El molde de una celda como node, o NULL si no hay o si buscarlo cuesta demasiado: con muchos vértices iguales, cada
+ * comienzo recorre medio contorno. */
 static const bp_pz_molde *bp_pz_molde_de(const bp_pat_node *node) {
     const struct bp_pz_moldes *T = node->pa_moldes;
+    int64_t quedan = 0;
+    for (int i = 0; i < node->n_ops; i++) quedan += (int64_t)BP_PZ_MOLDE_VECES * node->ops[i].n_pts;
     for (int k = 0; T && k < T->n; k++) {
         const bp_pat_node *o = T->m[k].node;
         bool igual = o->n_ops == node->n_ops && o->bx0 == node->bx0 && o->by0 == node->by0 && o->bx1 == node->bx1 &&
                      o->by1 == node->by1 && o->xstep == node->xstep && o->ystep == node->ystep;
-        for (int i = 0; i < node->n_ops && igual; i++) igual = bp_pz_misma_figura(&node->ops[i], &o->ops[i]);
+        for (int i = 0; i < node->n_ops && igual; i++) igual = bp_pz_misma_figura(&node->ops[i], &o->ops[i], &quedan);
         if (igual) return &T->m[k];
     }
     return NULL;
