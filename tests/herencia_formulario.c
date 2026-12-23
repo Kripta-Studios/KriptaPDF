@@ -39,6 +39,65 @@ static void probar_tope(void) {
     pares_correr("herencia_formulario, 60 niveles", "/XObject << /F 3 0 R >>", objetos, NIVELES, pares, 2);
 }
 
+/* Los n bytes de c, comprimidos y en hexadecimal: para /Filter [/ASCIIHexDecode /FlateDecode]. */
+static char *en_hex(const char *c) {
+    texto z = zlib_sin_comprimir(c, strlen(c)), h = {0};
+    for (size_t i = 0; i < z.n; i++) poner(&h, "%02x", (unsigned)(uint8_t)z.b[i]);
+    poner(&h, ">");
+    free(z.b);
+    return h.b;
+}
+
+/* Formularios comprimidos que heredan y se llaman unos a otros: cada uno se lee para saber qué hereda, y se dibuja lo que
+ * lleva él, aunque antes se haya leído otro que al final no se dibuja, o uno que lo contiene. La rama se llama varias veces por página, con dos estados. */
+static void probar_comprimidos(void) {
+#define COMPRIMIDO "/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Filter [/ASCIIHexDecode /FlateDecode] /Resources << "
+#define CLARO "/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << "
+#define HIJOS(h, k, i) "/XObject << /H " h " 0 R /K " k " 0 R /I " i " 0 R >> >>"
+#define TRONCO "/H Do q .5 0 0 .5 50 50 cm /K Do Q q 1 0 0 1 500 500 cm /K Do Q /I Do q .5 0 0 .5 0 50 cm /H Do Q " CUADRO
+#define VERDE_ "0 .6 0 rg 0 0 1 RG 3 w "
+    enum { N = 14 };
+    static const char *const dic[N] = {
+        /*  3 H  */ COMPRIMIDO ">>",
+        /*  4 K  */ COMPRIMIDO ">> /Group << /S /Transparency /K true >>",
+        /*  5 I  */ COMPRIMIDO "/XObject << /H 3 0 R >> >>",
+        /*  6 O  */ COMPRIMIDO HIJOS("3", "4", "5"),
+        /*  7 a 10, lo mismo con TRAZO dentro */ CLARO ">>", CLARO ">> /Group << /S /Transparency /K true >>",
+        CLARO "/XObject << /H 7 0 R >> >>", CLARO HIJOS("7", "8", "9"),
+        /* 11 a 14, con VERDE_ */ CLARO ">>", CLARO ">> /Group << /S /Transparency /K true >>",
+        CLARO "/XObject << /H 11 0 R >> >>", CLARO HIJOS("11", "12", "13"),
+        /* 15 S, 16 D */ CLARO ">>", CLARO ">> /Group << /S /Transparency /K true >>",
+    };
+#define PROPIO_S "1 0 0 rg " CUADRO
+#define FORMA_I "q .4 0 0 .4 55 5 cm /H Do Q 45 45 8 8 re f"
+    static const char *const datos[N] = {
+        LINEAS, CUADRO " " LINEAS, FORMA_I, TRONCO,
+        TRAZO LINEAS, TRAZO CUADRO " " LINEAS, TRAZO FORMA_I, TRAZO TRONCO,
+        VERDE_ LINEAS, VERDE_ CUADRO " " LINEAS, VERDE_ FORMA_I, VERDE_ TRONCO,
+        PROPIO_S, "0 .6 0 rg 60 60 30 30 re f",
+    };
+    par_objeto objetos[N];
+    char *hex[4];
+    for (int i = 0; i < N; i++) {
+        if (i < 4) hex[i] = en_hex(datos[i]);
+        objetos[i] = (par_objeto){dic[i], i < 4 ? hex[i] : datos[i]};
+    }
+    static const par pares[] = {
+        {"rama comprimida", "/OT Do", "q " TRAZO "/O Do Q", 200, 0},
+        {"repetida, con dos estados", CUARTO("0", "0", "/OT") CUARTO("50", "0", "/OV") CUARTO("0", "50", "/OT") CUARTO("50", "50", "/OV"),
+         CUARTO("0", "0", TRAZO "/O") CUARTO("50", "0", VERDE_ "/O") CUARTO("0", "50", TRAZO "/O") CUARTO("50", "50", VERDE_ "/O"), 200, 0},
+        /* La segunda vez S se lee, por si hereda el color, y sale de la textura de la primera: lo leído no es para D, que no
+         * hereda nada y no se lee antes. */
+        {"detrás de uno que ya tiene textura", "q .5 0 0 .5 0 0 cm " PROPIO_S " Q q .5 0 0 .5 50 0 cm " PROPIO_S " Q 0 .6 0 rg 60 60 30 30 re f",
+         "q .5 0 0 .5 0 0 cm /S Do Q q .5 0 0 .5 50 0 cm 0 0 1 rg /S Do Q /D Do", 200, 2},
+    };
+    pares_correr("herencia_formulario, comprimidos",
+                 "/XObject << /H 3 0 R /K 4 0 R /I 5 0 R /O 6 0 R /OT 10 0 R /OV 14 0 R /S 15 0 R /D 16 0 R >> /Pattern << /P << /PatternType 2 /Shading"
+                 " << /ShadingType 2 /ColorSpace /DeviceGray /Coords [0 0 1 0] /Function << /FunctionType 2 /Domain [0 1] /N 1 >> >>"
+                 " >> >>", objetos, N, pares, (int)(sizeof(pares) / sizeof(pares[0])));
+    for (int i = 0; i < 4; i++) free(hex[i]);
+}
+
 int main(void) {
     static const char recursos[] = "/XObject << /C 3 0 R /L 4 0 R /T 5 0 R /P 6 0 R /N 7 0 R /R 8 0 R /K 9 0 R /M 10 0 R"
         " /U 11 0 R /G 12 0 R /S 16 0 R"
@@ -124,5 +183,6 @@ int main(void) {
     };
     pares_correr("herencia_formulario", recursos, objetos, (int)(sizeof(objetos) / sizeof(objetos[0])), pares, (int)(sizeof(pares) / sizeof(pares[0])));
     probar_tope();
+    probar_comprimidos();
     return fallos != 0;
 }
