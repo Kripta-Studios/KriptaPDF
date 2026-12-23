@@ -12,6 +12,9 @@
 #define FINO "0 w 5 5 m 95 95 l S [3 2] 0 d 2 w 5 95 m 95 5 l S [] 0 d "
 #define REMATES "10 w 1 J 50 50 m 50 50 l S 2 J 80 20 m 90 20 l S 0 J "
 #define FORMULARIO "/F Do "
+#define IMAGEN "q 40 10 -5 30 30 30 cm /I Do Q "
+#define SOMBREADO "q 20 15 m 90 30 l 40 80 l h W n 100 0 0 100 0 0 cm /S sh Q "
+#define TRIANGULO "0 0 m 100 20 l 60 95 l h W n "
 #define RECORTE "50 0 50 100 re W n "
 
 /* n veces f, corrida cada vez a otro sitio. */
@@ -23,8 +26,9 @@ static char *muchas(const char *antes, const char *f, int n) {
 }
 
 int main(void) {
-    static const char recursos[] = "/XObject << /F 5 0 R >> /ExtGState << /M << " MASCARA("3", "") " >> /N << " MASCARA("4", "/BC [1]")
-                                   " >> /A 6 0 R /Z << /SMask /None >> >>";
+    static const char recursos[] = "/XObject << /F 5 0 R /I 17 0 R >> /ExtGState << /M << " MASCARA("3", "") " >> /N << " MASCARA("4", "/BC [1]")
+                                   " >> /A 6 0 R /Z << /SMask /None >> >>"
+        " /Shading << /S << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 1 0] /Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >> >> >>";
     static const par_objeto objetos[] = {
         {GRUPO "[0 0 100 100]", "0.2 g 0 0 50 100 re f 0.9 g 50 0 50 100 re f"}, /* 3 */
         {GRUPO "[10 5 90 95] /Matrix [0.9 0.1 0 1 0 0]", "0.5 g 20 20 60 60 re f"}, /* 4 */
@@ -36,6 +40,7 @@ int main(void) {
                     "0.9 g /A gs 0 0 100 100 re f /B gs 0 0 100 100 re f /C gs 0 0 100 100 re f /D gs 0 0 100 100 re f /E gs 0 0 100 100 re f"}
         ANIDADA("8"), ANIDADA("9"), ANIDADA("10"), ANIDADA("11"), ANIDADA("12"), ANIDADA("13"), ANIDADA("14"), ANIDADA("15"), ANIDADA("16"),
         {GRUPO "[0 0 100 100]", "0.9 g 0 0 100 100 re f"},
+        {"/Type /XObject /Subtype /Image /Width 2 /Height 2 /BitsPerComponent 8 /ColorSpace /DeviceGray", "\001Zz!"}, /* 17 */
     };
     static const par pares[] = {
         {"rellenos", "/M gs " RELLENO "1 0 0 1 40 40 cm " RELLENO RELLENO, "q /M gs " RELLENO "Q /M gs 1 0 0 1 40 40 cm " RELLENO RELLENO, 300, 0},
@@ -49,14 +54,16 @@ int main(void) {
         {"con otra matriz", "q 0.5 0 0 0.5 0 0 cm /M gs " RELLENO "Q q 1 0 0 1 20 0 cm /M gs " RELLENO TRAZO "Q",
          "q 0.5 0 0 0.5 0 0 cm /M gs " RELLENO "Q q 1 0 0 1 20 0 cm /M gs " RELLENO "Q q 1 0 0 1 20 0 cm /M gs " TRAZO "Q", 300, 0},
         {"con recorte", "q " RECORTE "/M gs " RELLENO TRAZO FORMULARIO "Q", "q " RECORTE "/M gs " RELLENO "Q q " RECORTE "/M gs " TRAZO "Q q " RECORTE "/M gs " FORMULARIO "Q", 300, 0},
+        {"imágenes y sombreados", "/M gs " IMAGEN SOMBREADO IMAGEN SOMBREADO, "q /M gs " IMAGEN "Q q /M gs " SOMBREADO "Q q /M gs " IMAGEN "Q q /M gs " SOMBREADO "Q", 300, 0},
+        {"imagen y sombreado con recorte", "q " TRIANGULO "/M gs " IMAGEN SOMBREADO "Q", "q /M gs " TRIANGULO IMAGEN "Q q /M gs " TRIANGULO SOMBREADO "Q", 300, 0},
         {"quitada", "/M gs " RELLENO "/Z gs " TRAZO, "q /M gs " RELLENO "Q " TRAZO, 300, 0},
     };
     pares_correr("mascaras_repetidas", recursos, objetos, (int)(sizeof(objetos) / sizeof(objetos[0])), pares,
                  (int)(sizeof(pares) / sizeof(pares[0])));
 
-    /* 10.000 objetos con la máscara de una página de un megapíxel: calcularla en cada uno serían 10 gigapíxeles. */
-    char *a = muchas("/M gs", "1 1 2 2 re f 0 0 m 3 1 l S", 5000), *b = muchas("/N gs", "1 1 2 2 re f 0 0 m 3 1 l S", 5000);
-    const par muchos[] = {{"muchos", a, a, 1000, 0}, {"muchos con fondo", b, b, 1000, 0},
+    /* 20.000 objetos con la máscara de una página de un megapíxel: calcularla en cada uno serían 20 gigapíxeles. */
+    char *a = muchas("/M gs", "1 1 2 2 re f 0 0 m 3 1 l S", 5000), *b = muchas(TRIANGULO "/N gs", "3 0 0 3 0 0 cm /I Do 0 0 1 1 re W n /S sh", 5000);
+    const par muchos[] = {{"muchos", a, a, 1000, 0}, {"imágenes y sombreados", b, b, 1000, 0},
                           {"anidadas", "/A gs 0 0 100 100 re f 0 g 0 0 9 9 re f /Z gs 0 0 9 9 re f", "/A gs 0 0 100 100 re f 0 g 0 0 9 9 re f /Z gs 0 0 9 9 re f", 400, 0}};
     const clock_t t0 = clock();
     pares_correr("mascaras_repetidas, hostil", recursos, objetos, (int)(sizeof(objetos) / sizeof(objetos[0])), muchos, 3);

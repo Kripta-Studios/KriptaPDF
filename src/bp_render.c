@@ -1867,15 +1867,15 @@ static float *bp_render_smask_lum(bp_doc *doc, bp_arena *arena, bp_func_cache *f
     return lum;
 }
 
-/* La máscara con la que se compone un objeto pintado con gs en la caja: la suave de gs por el recorte clip, como la de
+/* La máscara con la que se compone un objeto en la caja: la suave de dic y ctm por el recorte clip, como la de
  * bp_render_smask_lum. Muchos objetos seguidos suelen llevar la misma: desde la segunda vez se guarda la de toda la
  * superficie, que en la caja tiene los mismos valores. Ya desde la primera si la caja es media superficie, o dentro de otra
  * máscara: calcularla dos veces en cada nivel sería el doble por nivel. En *propia, lo que el llamador ha de liberar. */
-static const float *bp_mascara_suave(bp_doc *doc, bp_arena *arena, bp_func_cache *fc, const bp_gstate *gs,
-                                     const bp_val *recursos, const uint8_t *clip, const bp_surface *surf, const int caja[4],
-                                     int num_threads, int depth, float **propia) {
+static const float *bp_mascara_suave(bp_doc *doc, bp_arena *arena, bp_func_cache *fc, const bp_val *dic,
+                                     bp_mat ctm, const bp_val *recursos, const uint8_t *clip,
+                                     const bp_surface *surf, const int caja[4], int num_threads, int depth, float **propia) {
     const int w = surf->w, h = surf->h;
-    bool guardar = gs->smask_dict && (doc->mem_budget_bytes == 0 ||
+    bool guardar = dic && (doc->mem_budget_bytes == 0 ||
                                       (size_t)w * (size_t)h <= doc->mem_budget_bytes / 32u / sizeof(float));
 #if defined(KRIPTA_FIJO_FRANJAS)
     if (BP_FJ_GRABA(depth)) guardar = false; /* FRANJAS: lo que vuelve es la ficha de una máscara grabada */
@@ -1884,25 +1884,25 @@ static const float *bp_mascara_suave(bp_doc *doc, bp_arena *arena, bp_func_cache
     bp_mascara_vista *m = NULL;
     for (int i = 0; guardar && i < BP_MASCARAS_VISTAS && !m; i++) {
         bp_mascara_vista *v = &fc->mascaras[i];
-        if (v->dic == gs->smask_dict && v->recursos == recursos && v->w == w && v->h == h && v->depth == depth &&
-            v->muestras == surf->muestras && memcmp(&v->ctm, &gs->smask_ctm, sizeof(bp_mat)) == 0) m = v;
+        if (v->dic == dic && v->recursos == recursos && v->w == w && v->h == h && v->depth == depth &&
+            v->muestras == surf->muestras && memcmp(&v->ctm, &ctm, sizeof(bp_mat)) == 0) m = v;
     }
     if (!m) {
         if (guardar) {
             m = &fc->mascaras[fc->mascara_sig];
             fc->mascara_sig = (fc->mascara_sig + 1) % BP_MASCARAS_VISTAS;
             free(m->lum);
-            *m = (bp_mascara_vista){gs->smask_dict, recursos, gs->smask_ctm, w, h, depth, surf->muestras, false, false, NULL};
+            *m = (bp_mascara_vista){dic, recursos, ctm, w, h, depth, surf->muestras, false, false, NULL};
         }
         const int64_t area = (int64_t)(caja[2] - caja[0]) * (int64_t)(caja[3] - caja[1]);
         if (!guardar || (bp_smask_n == 0 && area < (int64_t)w * (int64_t)h / 2))
-            return *propia = bp_render_smask_lum(doc, arena, fc, gs->smask_dict, recursos, gs->smask_ctm, clip, surf, caja,
+            return *propia = bp_render_smask_lum(doc, arena, fc, dic, recursos, ctm, clip, surf, caja,
                                                  num_threads, depth);
     }
     if (!m->lista) {
         const int toda[4] = {0, 0, w, h};
         const unsigned usos = __atomic_load_n(&doc->grupos_usos, __ATOMIC_RELAXED);
-        m->lum = bp_render_smask_lum(doc, arena, fc, gs->smask_dict, recursos, gs->smask_ctm, NULL, surf, toda, num_threads,
+        m->lum = bp_render_smask_lum(doc, arena, fc, dic, recursos, ctm, NULL, surf, toda, num_threads,
                                      depth);
         m->de_pagina = usos != __atomic_load_n(&doc->grupos_usos, __ATOMIC_RELAXED);
         m->lista = true;
@@ -1911,6 +1911,30 @@ static const float *bp_mascara_suave(bp_doc *doc, bp_arena *arena, bp_func_cache
     }
     if (!clip) return m->lum;
     return *propia = bp_form_lum_caja(m->lum, clip, w, h, caja[0], caja[1], caja[2], caja[3], num_threads);
+}
+
+/* Caja [x0, y0, x1, y1) de w × h con los píxeles que deja vivos el recorte clip; toda la superficie si no hay. */
+static void bp_caja_recorte(const uint8_t *clip, int w, int h, int caja[4]) {
+    caja[0] = caja[1] = 0;
+    caja[2] = w;
+    caja[3] = h;
+    if (!clip) return;
+    int x0 = w, y0 = h, x1 = 0, y1 = 0;
+    for (int y = 0; y < h; y++) {
+        const uint8_t *f = clip + (size_t)y * (size_t)w;
+        if (f[0] == 0 && memcmp(f, f + 1, (size_t)w - 1u) == 0) continue;
+        int a = 0, b = w;
+        while (f[a] == 0) a++;
+        while (f[b - 1] == 0) b--;
+        if (a < x0) x0 = a;
+        if (b > x1) x1 = b;
+        if (y < y0) y0 = y;
+        y1 = y + 1;
+    }
+    caja[0] = x0 < x1 ? x0 : 0;
+    caja[1] = x0 < x1 ? y0 : 0;
+    caja[2] = x1;
+    caja[3] = y1;
 }
 
 static void bp_render_shading(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
@@ -1923,7 +1947,6 @@ static void bp_render_shading(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
     if (!sh_dict || sh_dict->type != BP_VAL_DICT) return;
 
     int sh_type = (int)bp_val_int(bp_dict_get_resolved(doc, arena, sh_dict, "ShadingType"), 0);
-    const int toda[4] = {0, 0, surf->w, surf->h};
 #if defined(KRIPTA_FIJO_FRANJAS)
     if (BP_FJ_HAY() && bp_fj_r && bp_fj_r->modo == 2 && bp_fj_r->depth == depth) { /* FRANJAS: se graba el sombreado */
         bp_fj_sombra(doc, arena, bp_fj_r, sh_dict, sh_type, ctm, smask_dict, clip_mask, alpha, bm);
@@ -1931,6 +1954,12 @@ static void bp_render_shading(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
     }
     if (bp_fj_sin_pixeles(surf, false)) return;
 #endif
+    int caja[4] = {0, 0, surf->w, surf->h}; /* con máscara suave, lo que deja ver el recorte */
+    float *propia = NULL;
+    if (smask_dict) {
+        bp_caja_recorte(clip_mask, surf->w, surf->h, caja);
+        if (caja[0] >= caja[2]) return;
+    }
     if (sh_type == 5 && sh_val->type == BP_VAL_STREAM) {
         int obj_num = sh_val->u.stream.obj_num;
         float *cached = bp_sh_cache_lookup(doc, obj_num, surf->w, surf->h, ctm);
@@ -1940,15 +1969,17 @@ static void bp_render_shading(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
             return;
         }
         /* Evaluate SMask BEFORE allocating shading buffer so mrgba shrinks to lum first */
-        float *lum = bp_render_smask_lum(doc, arena, fc, smask_dict, resources,
-                                         smask_ctm, clip_mask, surf, toda, num_threads, depth);
+        const float *lum = bp_mascara_suave(doc, arena, fc, smask_dict, smask_ctm, resources, clip_mask, surf, caja,
+                                            num_threads, depth, &propia);
         if (!cached && tight_mem) {
             size_t npx = (size_t)surf->w * (size_t)surf->h;
             uint8_t *srgba8 = (uint8_t *)calloc(npx * 4u, 1);
-            if (!srgba8) { free(lum); return; }
+            if (!srgba8) { free(propia); return; }
             bp_render_shading_type5_rgba8(doc, arena, sh_val, ctm, surf->w, surf->h, srgba8, num_threads);
             const float inv255 = 1.0f / 255.0f;
             for (size_t i = 0; i < npx; i++) {
+                const int px = (int)(i % (size_t)surf->w), py = (int)(i / (size_t)surf->w);
+                if (px < caja[0] || px >= caja[2] || py < caja[1] || py >= caja[3]) continue;
                 uint8_t sa8 = srgba8[i * 4u + 3u];
                 if (sa8 == 0u) continue;
                 float a = alpha * ((float)sa8 * inv255);
@@ -1961,14 +1992,14 @@ static void bp_render_shading(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
                                    a, bm);
             }
             free(srgba8);
-            free(lum);
+            free(propia);
             return;
         }
         bool owns = false;
         if (!cached) {
             size_t npx = (size_t)surf->w * (size_t)surf->h;
             float *srgba = (float *)calloc(npx * 4u, sizeof(float));
-            if (!srgba) { free(lum); return; }
+            if (!srgba) { free(propia); return; }
             bp_surface ts = {surf->w, surf->h, srgba, false, NULL, surf->muestras};
             bp_render_shading_type5(doc, arena, sh_val, ctm, NULL, 1.0f, BP_BM_NORMAL, &ts, num_threads);
             if (obj_num > 0 && !tight_mem) {
@@ -1979,8 +2010,8 @@ static void bp_render_shading(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
             }
         }
         bp_surface ts = {surf->w, surf->h, cached, false, NULL, surf->muestras};
-        bp_composite_surface(surf, &ts, lum, alpha, bm, num_threads);
-        free(lum);
+        bp_composite_surface_caja(surf, &ts, caja, lum, alpha, bm, num_threads);
+        free(propia);
         if (owns) free(cached);
         return;
     }
@@ -1993,10 +2024,10 @@ static void bp_render_shading(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
             if (!srgba) return;
             bp_surface ts = {surf->w, surf->h, srgba, false, NULL, surf->muestras};
             bp_render_shading_mesh(doc, arena, sh_val, ctm, NULL, 1.0f, BP_BM_NORMAL, &ts);
-            float *lum = bp_render_smask_lum(doc, arena, fc, smask_dict, resources,
-                                             smask_ctm, clip_mask, surf, toda, num_threads, depth);
-            bp_composite_surface(surf, &ts, lum, alpha, bm, num_threads);
-            free(lum);
+            const float *lum = bp_mascara_suave(doc, arena, fc, smask_dict, smask_ctm, resources, clip_mask, surf, caja,
+                                                num_threads, depth, &propia);
+            bp_composite_surface_caja(surf, &ts, caja, lum, alpha, bm, num_threads);
+            free(propia);
             free(srgba);
         } else {
             bp_render_shading_mesh(doc, arena, sh_val, ctm, clip_mask, alpha, bm, surf);
@@ -2005,21 +2036,32 @@ static void bp_render_shading(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
     }
 
     if (smask_dict != NULL) {
+        /* El sombreado se pinta aparte, sin el recorte pero solo en su caja: dentro es 255, que no cambia el alfa. */
         size_t npx = (size_t)surf->w * (size_t)surf->h;
-        float *srgba = (float *)calloc(npx * 4u, sizeof(float));
-        if (!srgba) return;
+        float *srgba = (float *)malloc(npx * 4u * sizeof(float));
+        uint8_t *dentro = clip_mask ? (uint8_t *)calloc(npx, 1) : NULL;
+        if (!srgba || (clip_mask && !dentro)) {
+            free(srgba);
+            free(dentro);
+            return;
+        }
+        for (int y = caja[1]; dentro && y < caja[3]; y++)
+            memset(dentro + (size_t)y * (size_t)surf->w + (size_t)caja[0], 255, (size_t)(caja[2] - caja[0]));
+        static const float transparente[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+        bp_caja_poner(srgba, npx, surf->w, caja, transparente);
         bp_surface ts = {surf->w, surf->h, srgba, false, NULL, surf->muestras};
         if (sh_type == 1) {
-            bp_render_shading_type1(doc, arena, sh_dict, ctm, NULL, surf->w, surf->h,
+            bp_render_shading_type1(doc, arena, sh_dict, ctm, dentro, surf->w, surf->h,
                                     1.0f, BP_BM_NORMAL, &ts, num_threads);
         } else if (sh_type == 2 || sh_type == 3) {
-            bp_render_shading_type2_3(doc, arena, sh_dict, ctm, NULL,
+            bp_render_shading_type2_3(doc, arena, sh_dict, ctm, dentro,
                                       1.0f, BP_BM_NORMAL, &ts, num_threads);
         }
-        float *lum = bp_render_smask_lum(doc, arena, fc, smask_dict, resources,
-                                         smask_ctm, clip_mask, surf, toda, num_threads, depth);
-        bp_composite_surface(surf, &ts, lum, alpha, bm, num_threads);
-        free(lum);
+        free(dentro);
+        const float *lum = bp_mascara_suave(doc, arena, fc, smask_dict, smask_ctm, resources, clip_mask, surf, caja,
+                                            num_threads, depth, &propia);
+        bp_composite_surface_caja(surf, &ts, caja, lum, alpha, bm, num_threads);
+        free(propia);
         free(srgba);
     } else {
         if (sh_type == 1) {
@@ -3172,7 +3214,8 @@ static void bp_paint_fill(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_fun
                           gs->fill_rgb[0], gs->fill_rgb[1], gs->fill_rgb[2], 1.0f,
                           BP_BM_NORMAL, gs->clip_mask, &ts, num_threads);
         float *propia;
-        const float *lum = bp_mascara_suave(doc, arena, fc, gs, resources, NULL, surf, caja, num_threads, depth, &propia);
+        const float *lum = bp_mascara_suave(doc, arena, fc, gs->smask_dict, gs->smask_ctm, resources, NULL, surf, caja,
+                                            num_threads, depth, &propia);
         bp_composite_surface_caja(surf, &ts, caja, lum, gs->fill_alpha, gs->bm, num_threads);
         free(propia);
         free(srgba);
@@ -3256,7 +3299,8 @@ static void bp_paint_stroke(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
                             gs->stroke_rgb[0], gs->stroke_rgb[1], gs->stroke_rgb[2], 1.0f,
                             BP_BM_NORMAL, gs->clip_mask, &ts, num_threads);
         float *propia;
-        const float *lum = bp_mascara_suave(doc, arena, fc, gs, resources, NULL, surf, caja, num_threads, depth, &propia);
+        const float *lum = bp_mascara_suave(doc, arena, fc, gs->smask_dict, gs->smask_ctm, resources, NULL, surf, caja,
+                                            num_threads, depth, &propia);
         bp_composite_surface_caja(surf, &ts, caja, lum, gs->stroke_alpha, gs->bm, num_threads);
         free(propia);
         free(srgba);
@@ -3540,14 +3584,16 @@ static void bp_pintar_imagen(bp_doc *doc, bp_arena *arena, bp_func_cache *fc, co
     const bp_val *im = gs->fill_cs == BP_CS_PATTERN && gs->fill_pat_name[0] ?
                        bp_dict_get_resolved(doc, arena, xobj->u.stream.dict, "ImageMask") : NULL;
     bool patron = im && im->type == BP_VAL_BOOL && im->u.b;
-    if (patron) {
+    int caja[4];
+    if (patron || gs->clip_mask || gs->smask_dict) {
         bp_path cuadro;
         bp_path_init(&cuadro);
         bp_path_rect(&cuadro, 0.0, 0.0, 1.0, 1.0);
-        int caja[4];
         bp_caja_ruta(&cuadro, gs->ctm, surf->w, surf->h, caja);
         bp_path_free(&cuadro);
         if (caja[0] >= caja[2] || caja[1] >= caja[3]) return;
+    }
+    if (patron) {
         size_t npx = (size_t)surf->w * (size_t)surf->h;
         float *irgba = (float *)malloc(npx * 4u * sizeof(float));
         if (!irgba) return;
@@ -3559,16 +3605,17 @@ static void bp_pintar_imagen(bp_doc *doc, bp_arena *arena, bp_func_cache *fc, co
         free(irgba);
     } else if (gs->clip_mask || gs->smask_dict) {
         size_t npx = (size_t)surf->w * (size_t)surf->h;
-        float *irgba = (float *)calloc(npx * 4u, sizeof(float));
+        float *irgba = (float *)malloc(npx * 4u * sizeof(float));
         if (irgba) {
+            static const float transparente[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+            bp_caja_poner(irgba, npx, surf->w, caja, transparente);
             bp_surface isurf = {surf->w, surf->h, irgba, false, NULL, surf->muestras};
             bp_render_image_xobject_fill(doc, arena, xobj, gs->ctm, 1.0f, BP_BM_NORMAL, &isurf, num_threads,
                                          gs->fill_rgb);
-            const int toda[4] = {0, 0, surf->w, surf->h};
             float *propia;
-            const float *lum = bp_mascara_suave(doc, arena, fc, gs, resources, gs->clip_mask, surf, toda, num_threads, depth,
-                                                &propia);
-            bp_composite_surface(surf, &isurf, lum, gs->fill_alpha, gs->bm, num_threads);
+            const float *lum = bp_mascara_suave(doc, arena, fc, gs->smask_dict, gs->smask_ctm, resources, gs->clip_mask, surf,
+                                                caja, num_threads, depth, &propia);
+            bp_composite_surface_caja(surf, &isurf, caja, lum, gs->fill_alpha, gs->bm, num_threads);
             free(propia);
             free(irgba);
         }
@@ -4243,7 +4290,8 @@ static void bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
                             /* La composición del formulario solo lee la máscara en su caja. */
                             int caja[4];
                             bp_caja_formulario(doc, arena, xobj, gs->ctm, surf->w, surf->h, caja);
-                            lum = bp_mascara_suave(doc, arena, fc, gs, resources, NULL, surf, caja, num_threads, depth, &propia);
+                            lum = bp_mascara_suave(doc, arena, fc, gs->smask_dict, gs->smask_ctm, resources, NULL, surf,
+                                                   caja, num_threads, depth, &propia);
                         }
                         const bp_her_quien quien = {gs, resources, base_ctm};
                         bp_her_do = &quien;
