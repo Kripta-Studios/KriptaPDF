@@ -130,13 +130,6 @@ static bool bp_num_forma_de(const uint8_t *p, bp_num_forma *f) {
     return f->ne < 8 && f->nd < 8 && f->ne + f->nd > 0 && (bp_cc[*q] & BP_CC_WS);
 }
 
-/* Los n < 8 caracteres desde q, con las cifras en su valor. */
-static inline uint64_t bp_num_grupo(const uint8_t *q, size_t n) {
-    uint64_t w;
-    memcpy(&w, q, 8);
-    return ((w ^ 0x3030303030303030u) << 8) << (56u - 8u * n);
-}
-
 /* Las cifras del número que empieza en p si se escribe con la forma f, sin mirar qué le sigue; false si no. Así dónde
  * acaba no sale de contar sus cifras, y el siguiente se puede ir leyendo a la vez. */
 static inline bool bp_num_leer(const uint8_t *p, const bp_num_forma *f, bp_num_cifras *c) {
@@ -149,12 +142,6 @@ static inline bool bp_num_leer(const uint8_t *p, const bp_num_forma *f, bp_num_c
            (!f->punto || q[f->ne] == '.') && (f->signo == 0 || c->neg || *p == '+');
 }
 
-/* El valor de las 8 cifras de w. */
-static inline uint32_t bp_num_natural(uint64_t w) {
-    w = w * 10u + (w >> 8);
-    return (uint32_t)(((w & 0x000000FF000000FFu) * 0x000F424000000064u +
-                       ((w >> 16) & 0x000000FF000000FFu) * 0x0000271000000001u) >> 32);
-}
 static inline double bp_num_entero(uint64_t w) { return (double)bp_num_natural(w); }
 
 /* El número de cifras c y forma f, con el valor que le da bp_pbin_on_chunk. */

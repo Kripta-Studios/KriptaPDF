@@ -7094,6 +7094,65 @@ static bool bp_pbin_fundir_texto(bp_pbin_slot *s, uint32_t tf_off, uint16_t tf_l
     return true;
 }
 
+/* Los n < 8 caracteres desde q, con las cifras en su valor. */
+static inline uint64_t bp_num_grupo(const uint8_t *q, size_t n) {
+    uint64_t w;
+    memcpy(&w, q, 8);
+    return ((w ^ 0x3030303030303030u) << 8) << (56u - 8u * n);
+}
+
+/* El valor de las 8 cifras de w. */
+static inline uint32_t bp_num_natural(uint64_t w) {
+    w = w * 10u + (w >> 8);
+    return (uint32_t)(((w & 0x000000FF000000FFu) * 0x000F424000000064u +
+                       ((w >> 16) & 0x000000FF000000FFu) * 0x0000271000000001u) >> 32);
+}
+
+/* Cuántas cifras (0 a 8) empiezan en q. Se cuentan con saltos a propósito: el largo se repite de un número a otro y el
+ * predictor lo acierta, así que el número siguiente se va leyendo sin esperar a este. Con una máscara y un ctz, el
+ * principio de cada uno dependería de las cuentas del anterior, y es más lento. */
+static inline __attribute__((always_inline)) unsigned bp_num_cuenta(const uint8_t *q) {
+#define BP_ES_CIFRA(k) ((unsigned)(q[k] - (unsigned)48) < 10u)
+    if (!BP_ES_CIFRA(0)) return 0;
+    if (!BP_ES_CIFRA(1)) return 1;
+    if (!BP_ES_CIFRA(2)) return 2;
+    if (!BP_ES_CIFRA(3)) return 3;
+    if (!BP_ES_CIFRA(4)) return 4;
+    if (!BP_ES_CIFRA(5)) return 5;
+    if (!BP_ES_CIFRA(6)) return 6;
+    return BP_ES_CIFRA(7) ? 8 : 7;
+#undef BP_ES_CIFRA
+}
+
+/* El número de menos de 8 cifras a cada lado del punto que empieza en p, con el valor que le da el camino general de
+ * bp_pbin_on_chunk; NULL si no es de esos. Devuelve lo que le sigue. Lee hasta 18 bytes. */
+static inline __attribute__((always_inline)) const uint8_t *bp_num_corto(const uint8_t *p, double *v) {
+    static const uint32_t e10[8] = {1u, 10u, 100u, 1000u, 10000u, 100000u, 1000000u, 10000000u};
+    static const double d10[8] = {1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7};
+    const uint8_t *q = p;
+    bool neg = false;
+    if (*q == '-' || *q == '+') neg = *q++ == '-';
+    double x;
+    const unsigned ne = bp_num_cuenta(q);
+    if (ne == 8) return NULL;
+    const uint32_t ent = bp_num_natural(bp_num_grupo(q, ne));
+    q += ne;
+    if (*q == '.') {
+        q++;
+        const unsigned nd = bp_num_cuenta(q);
+        if (nd == 8 || ne + nd == 0) return NULL;
+        /* el numerador y el denominador son exactos: el cociente es el double más cercano */
+        x = (double)((uint64_t)ent * e10[nd] + bp_num_natural(bp_num_grupo(q, nd))) / d10[nd];
+        q += nd;
+    } else if (ne == 0) {
+        return NULL;
+    } else {
+        x = (double)ent;
+    }
+    *v = neg ? -x : x;
+    return q;
+}
+
 static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s);
 #if defined(KRIPTA_PUNTOS)
 #include "kripta_puntos_paralelo.inc" /* trayectos hechos solo de puntos en la ruta pbin */
@@ -7222,6 +7281,13 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
         uint8_t c = *p;
         if (bp_cc[c] & BP_CC_NUM0) {
             const uint8_t *q = p;
+            if (tmp_n < 16 && tmp_kind <= BP_PBIN_NAME && (q = bp_num_corto(p, &tmp_nums[tmp_n])) != NULL &&
+                (bp_cc[*q] & BP_CC_STOP)) {
+                tmp_n++;
+                p = q;
+                continue;
+            }
+            q = p;
             int neg = 0;
             if (*q == '-') { neg = 1; q++; }
             else if (*q == '+') { q++; }
@@ -7290,6 +7356,18 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
             goto skip_complex_tok;
         } else if (!(bp_cc[c] & BP_CC_DELIM)) {
             uint8_t c1 = p[1];
+            if ((c == 'l' || c == 'm') && tmp_n == 2 && tmp_kind == BP_PBIN_NUMS && !tmp_complex && (bp_cc[c1] & BP_CC_STOP)) {
+                /* casi todo el contenido de un plano: lo mismo que hace el camino general */
+                if (!bp_pbin_ensure_cmd(s, 1) || !bp_pbin_ensure_num(s, 2)) return -1;
+                s->nums[s->nums_len] = tmp_nums[0];
+                s->nums[s->nums_len + 1] = tmp_nums[1];
+                s->cmds[s->cmds_len++] = (bp_pbin_cmd){c, (uint32_t)s->nums_len, 0, 0, 2, BP_PBIN_NUMS};
+                s->nums_len += 2;
+                tmp_n = 0;
+                op_start = ++p;
+                last_good_end = (size_t)(p - data);
+                continue;
+            }
             uint32_t op_code = 0;
             size_t oplen = 0;
             if (bp_cc[c1] & BP_CC_STOP) {
