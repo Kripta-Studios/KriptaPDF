@@ -29,6 +29,8 @@ typedef enum bp_cs_kind {
     BP_CS_INDEXED = 4
 } bp_cs_kind;
 
+enum { BP_CS_MAX_COMPS = 32 }; /* las tintas que admite un DeviceN (ISO 32000-1, anexo C) */
+
 typedef struct bp_cs_info {
     bp_cs_kind kind;
     int n_comps;
@@ -137,7 +139,7 @@ static void bp_cs_init(bp_doc *doc, bp_arena *arena, bp_val *cs_val, bp_cs_info 
                 if (strcmp(tag->u.str.s, "DeviceN") == 0) {
                     bp_val *names = bp_resolve(doc, arena, cs_val->u.arr.items[1]);
                     if (names && names->type == BP_VAL_ARRAY && names->u.arr.len > 0) {
-                        n_in = names->u.arr.len;
+                        n_in = names->u.arr.len < BP_CS_MAX_COMPS ? names->u.arr.len : BP_CS_MAX_COMPS;
                     }
                 }
                 bp_val *alt = cs_val->u.arr.items[2];
@@ -235,7 +237,7 @@ static inline void bp_cs_to_rgb(const bp_cs_info *cs, const double *c,
 
 typedef struct bp_sh_func_set {
     bp_ps_func *single;
-    bp_ps_func *arr[8];
+    bp_ps_func *arr[BP_CS_MAX_COMPS];
     int n_arr;
     bool identity;
 } bp_sh_func_set;
@@ -265,7 +267,7 @@ static bool bp_sh_func_init(bp_doc *doc, bp_arena *arena, bp_val *fn_val, bp_sh_
     }
     if (fn_val->type == BP_VAL_ARRAY) {
         int n = fn_val->u.arr.len;
-        if (n <= 0 || n > 8) return false;
+        if (n <= 0 || n > BP_CS_MAX_COMPS) return false;
         out->n_arr = n;
         for (int i = 0; i < n; i++) {
             bp_val *item = bp_resolve(doc, arena, fn_val->u.arr.items[i]);
@@ -417,7 +419,7 @@ static void *bp_sh23_worker(void *arg) {
                     bp_sh23_lut_sample(lut, sv, &cr, &cg, &cb);
                 } else {
                     double t = dom0 + sv * dom_span;
-                    double comps[8] = {0};
+                    double comps[BP_CS_MAX_COMPS] = {0};
                     bp_sh_func_eval(j->fn, t, comps, n_comps);
                     bp_cs_to_rgb(j->cs, comps, &cr, &cg, &cb);
                 }
@@ -555,7 +557,7 @@ static void *bp_sh23_worker(void *arg) {
                     bp_sh23_lut_sample(lut, sv, &cr, &cg, &cb);
                 } else {
                     double t = dom0 + sv * dom_span;
-                    double comps[8] = {0};
+                    double comps[BP_CS_MAX_COMPS] = {0};
                     bp_sh_func_eval(j->fn, t, comps, n_comps);
                     bp_cs_to_rgb(j->cs, comps, &cr, &cg, &cb);
                 }
@@ -647,7 +649,7 @@ int bp_render_shading_type2_3(bp_doc *doc, bp_arena *arena, const bp_val *sh_dic
     for (int i = 0; i < BP_SH23_LUT_N; i++) {
         double sv = (double)i / (double)(BP_SH23_LUT_N - 1);
         double t = domain[0] + sv * (domain[1] - domain[0]);
-        double comps[8] = {0};
+        double comps[BP_CS_MAX_COMPS] = {0};
         bp_sh_func_eval(&fn, t, comps, cs.n_comps);
         bp_cs_to_rgb(&cs, comps, &rgb_lut[i][0], &rgb_lut[i][1], &rgb_lut[i][2]);
     }
@@ -799,7 +801,7 @@ void *bp_fijo_sh23_preparar(bp_doc *doc, bp_arena *arena, const bp_val *sh_dict,
     for (int i = 0; i < BP_SH23_LUT_N; i++) {
         double sv = (double)i / (double)(BP_SH23_LUT_N - 1);
         double t = domain[0] + sv * (domain[1] - domain[0]);
-        double comps[8] = {0};
+        double comps[BP_CS_MAX_COMPS] = {0};
         bp_sh_func_eval(&p->fn, t, comps, p->cs.n_comps);
         bp_cs_to_rgb(&p->cs, comps, &p->lut[i][0], &p->lut[i][1], &p->lut[i][2]);
     }
@@ -1102,7 +1104,7 @@ static void bp_unpack_mesh_row(const bp_sh5_ctx *ctx, int row_idx, bp_mesh_vert 
 
         float cr, cg, cb_col;
         if (ctx->has_func) {
-            double cs_vals[8] = {0};
+            double cs_vals[BP_CS_MAX_COMPS] = {0};
             bp_sh_func_eval(ctx->fn, comps[0], cs_vals, ctx->cs->n_comps);
             bp_cs_to_rgb(ctx->cs, cs_vals, &cr, &cg, &cb_col);
         } else {

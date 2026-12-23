@@ -64,7 +64,7 @@ typedef struct {
 
 static void bp_malla_rgb(const bp_malla_ctx *m, const double *c, float *r, float *g, float *b) {
     if (m->fn) {
-        double out[BP_MALLA_MAX_COMPS] = {0};
+        double out[BP_CS_MAX_COMPS] = {0};
         bp_sh_func_eval(m->fn, c[0], out, m->n_out);
         bp_cs_to_rgb(m->cs, out, r, g, b);
     } else {
@@ -289,7 +289,7 @@ int bp_render_shading_mesh(bp_doc *doc, bp_arena *arena, const bp_val *sh_stm, b
         has_fn = true;
     }
     int nc = has_fn ? 1 : cs.n_comps;
-    if (nc <= 0 || nc > BP_MALLA_MAX_COMPS || cs.n_comps > BP_MALLA_MAX_COMPS) {
+    if (nc <= 0 || nc > BP_MALLA_MAX_COMPS) {
         if (has_fn) bp_sh_func_destroy(&fn);
         bp_cs_destroy(&cs);
         return -1;

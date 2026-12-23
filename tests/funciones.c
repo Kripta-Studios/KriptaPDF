@@ -4,18 +4,25 @@
  *  - tipo 4 con idiv y mod de -2^63 entre -1, que no cabe en 64 bits: ni para el proceso ni cambia con los hilos. Con las
  *    constantes escritas (se pliegan al compilar) y con el dividendo calculado en cada punto.
  *  - tipo 2 con más salidas en /C0 y /C1 que pares en /Range: el /Range no vale y no se lee fuera de él (lo ve ASan).
+ *  - un degradado en un DeviceN de 9 tintas, con una función de 9 salidas y con 9 funciones de una: caben hasta 32.
  * Cada página, igual con 1 y con 8 hilos. Sale con 0 si todo va bien. */
 #include "prueba.h"
 
 enum { LADO = 64 };
 
 typedef struct pagina {
-    const char *sombreado; /* lo que lleva además de /ColorSpace /DeviceRGB */
-    const char *programa;  /* de la función tipo 4 a la que se refiere, o NULL */
+    const char *sombreado; /* su diccionario; si es de tipo 1, sin /Function */
+    const char *programa;  /* de la función tipo 4 de la página, o NULL */
     uint8_t rgb[3];
 } pagina;
 
-#define T4 "/ShadingType 1 /Domain [0 64 0 64]"
+#define RGB "/ColorSpace /DeviceRGB "
+#define T4 RGB "/ShadingType 1 /Domain [0 64 0 64]"
+#define EJE "/ShadingType 2 /Coords [0 0 64 0] /Extend [true true] "
+#define NUEVE(x) x x x x x x x x x
+/* Pinta de rojo lo que valga la novena tinta; n, el objeto de su función. */
+#define TINTAS(n) "/ColorSpace [/DeviceN [/A /B /C /D /E /F /G /H /I] /DeviceRGB " n " 0 R] "
+#define NOVENA "{ 9 1 roll pop pop pop pop pop pop pop pop 0 0 }"
 
 /* El cociente da la vuelta y queda en -2^63 (negativo); el resto es 0. */
 static const pagina paginas[] = {
@@ -23,8 +30,12 @@ static const pagina paginas[] = {
     {T4, "{ pop pop 0 -9223372036854775808 -1 mod 0 eq { 1 } { 0 } ifelse 0 }", {0, 255, 0}},
     {T4, "{ pop 0 mul 9223372036854775808 sub -1 idiv 0 lt { 1 } { 0 } ifelse 0 0 }", {255, 0, 0}},
     {T4, "{ pop 0 mul 9223372036854775808 sub -1 mod 0 eq { 0 1 } { 0 0 } ifelse 0 }", {0, 255, 0}},
-    {"/ShadingType 2 /Coords [0 0 64 0] /Extend [true true] /Function << /FunctionType 2 /Domain [0 1] /N 1"
+    {RGB EJE "/Function << /FunctionType 2 /Domain [0 1] /N 1"
      " /C0 [0 0.6 1] /C1 [0 0.6 1] /Range [0 1] >>", NULL, {0, 153, 255}},
+    {TINTAS("26") EJE "/Function << /FunctionType 2 /Domain [0 1] /N 1 /C0 [0 0 0 0 0 0 0 0 0.6]"
+     " /C1 [0 0 0 0 0 0 0 0 0.6] >>", NOVENA, {153, 0, 0}},
+    {TINTAS("30") EJE "/Function [" NUEVE("<< /FunctionType 2 /Domain [0 1] /N 1 /C0 [0.6] /C1 [0.6] >> ") "]",
+     NOVENA, {153, 0, 0}},
 };
 enum { NPAG = sizeof(paginas) / sizeof(paginas[0]) };
 
@@ -37,10 +48,12 @@ static pdf pdf_de_prueba(void) {
         pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 64 64] /Contents %d 0 R"
                        " /Resources << /Shading << /S %d 0 R >> >> >>", 4 + 4 * i, 5 + 4 * i);
         pdf_contenido(&p, "/S sh");
-        if (g->programa) pdf_objeto(&p, "<< /ColorSpace /DeviceRGB %s /Function %d 0 R >>", g->sombreado, 6 + 4 * i);
-        else pdf_objeto(&p, "<< /ColorSpace /DeviceRGB %s >>", g->sombreado);
+        const bool tipo1 = strstr(g->sombreado, "/ShadingType 1") != NULL;
+        if (tipo1) pdf_objeto(&p, "<< %s /Function %d 0 R >>", g->sombreado, 6 + 4 * i);
+        else pdf_objeto(&p, "<< %s >>", g->sombreado);
         const char *c = g->programa ? g->programa : "";
-        pdf_flujo(&p, c, strlen(c), "/FunctionType 4 /Domain [0 64 0 64] /Range [0 1 0 1 0 1]");
+        pdf_flujo(&p, c, strlen(c), "/FunctionType 4 /Domain [%s] /Range [0 1 0 1 0 1]",
+                  tipo1 ? "0 64 0 64" : NUEVE("0 1 "));
     }
     pdf_acabar(&p);
     return p;
