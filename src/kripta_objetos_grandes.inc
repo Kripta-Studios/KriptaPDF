@@ -8,7 +8,7 @@
  *
  * La clave es la entrada del xref (dónde está), además del número y del descifrado: si la tabla se rehace al reparar
  * el fichero, lo guardado deja de valer solo. */
-#define BP_OG_MIN ((size_t)64 << 10)
+#define BP_OG_MIN ((size_t)16 << 10)
 
 enum { BP_OG_VISTO = 1, BP_OG_LISTO, BP_OG_NO };
 
