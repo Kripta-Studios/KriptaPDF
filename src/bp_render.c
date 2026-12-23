@@ -6183,6 +6183,7 @@ enum {
 };
 #define BP_CAJA_HORARIA    1u /* recorrida en sentido horario en el espacio de usuario */
 #define BP_CAJA_DEGENERADA 2u /* sus cuatro esquinas son el mismo punto */
+#define BP_POLI_ABIERTO    1u /* en str_len de una BP_PBIN_POLY_FILL: escrita sin h */
 
 typedef struct bp_pbin_cmd {
     uint32_t op_code;
@@ -7034,11 +7035,14 @@ static bool bp_pbin_fundir_caja(bp_pbin_slot *s) {
 }
 
 /* Con un f o F (op) detrás de las órdenes de s: funde m + 2..15 l + h, detrás de un color o de una pintura, en una
- * BP_PBIN_POLY_FILL. */
+ * BP_PBIN_POLY_FILL. Sin el h, que el relleno da por puesto (ISO 32000-1, 8.5.3.3), también, con BP_POLI_ABIERTO. */
 static bool bp_pbin_fundir_poli(bp_pbin_slot *s, uint32_t op) {
     if (s->cmds_len < 4) return false;
     size_t im = s->cmds_len - 1;
-    if (s->cmds[im].op_code != BP_OP1('h') || s->cmds[im].kind != BP_PBIN_NUMS) return false;
+    const bool abierto = s->cmds[im].op_code == BP_OP1('l');
+    if (s->cmds[im].kind != BP_PBIN_NUMS) return false;
+    if (abierto) im++;
+    else if (s->cmds[im].op_code != BP_OP1('h')) return false;
     int nl = 0;
     while (im > 0 && nl < 15 && s->cmds[im - 1].op_code == BP_OP1('l') && s->cmds[im - 1].kind == BP_PBIN_NUMS &&
            s->cmds[im - 1].n_args == 2) {
@@ -7060,6 +7064,7 @@ static bool bp_pbin_fundir_poli(bp_pbin_slot *s, uint32_t op) {
     m->op_code = op;
     m->kind = BP_PBIN_POLY_FILL;
     m->n_args = (uint8_t)(nl + 1); /* vertex count (3..16), 2*n_args doubles */
+    m->str_len = abierto ? BP_POLI_ABIERTO : 0;
     s->cmds_len = im + 1;
     return true;
 }
@@ -7524,6 +7529,40 @@ fin_trozo:
     return 0;
 }
 
+/* Las BP_PBIN_CAJA seguidas desde cmds[*ci] detrás de una ruta ya empezada (la rejilla de un plano girado, en un solo
+ * trayecto): cada una, el subtrayecto cerrado que dejarían bp_pbin_m, bp_pbin_l y bp_pbin_h, copiado entero. No cambia nada
+ * más que la ruta, así que lo que se mira antes de cada orden sigue igual para la siguiente. false, sin hacer nada, si la
+ * primera no puede ir así; si no, *ci es la última puesta. */
+static bool bp_pbin_cajas_a_ruta(bp_pbin_ctx *ctx, const bp_pbin_cmd *cmds, size_t *ci, size_t n_cmds, const double *nums) {
+    bp_path *p = &ctx->path;
+    if (p->pt_len == 0 || p->sub_len == 0 || p->por_aplanar || ctx->stag_n != 0 || ctx->rbatch.len != 0 ||
+        p->subs[p->sub_len - 1].count_closed == 1u || bp_puntos_pendiente(&ctx->puntos)) {
+        return false;
+    }
+#if defined(KRIPTA_C1)
+    if (ctx->depth == 0 && ctx->c1.lote && bp_c1_abierto(ctx->c1.lote, NULL, NULL)) return false;
+#endif
+    _Static_assert(sizeof(bp_pt) == 2 * sizeof(double), "un punto son dos números seguidos");
+    size_t i = *ci;
+    for (; i < n_cmds && cmds[i].kind == BP_PBIN_CAJA; i++) {
+        const int nv = cmds[i].n_args;
+        if ((p->pt_len + nv > p->pt_cap && !bp_path_grow_pts(p, nv)) ||
+            (p->sub_len + 1 > p->sub_cap && !bp_path_grow_subs(p, 1))) {
+            break;
+        }
+        const double *v = nums + cmds[i].arg_off - 2 * nv;
+        memcpy(p->pts + p->pt_len, v, (size_t)nv * sizeof(bp_pt));
+        p->subs[p->sub_len++] = (bp_subpath){.start = p->pt_len, .count_closed = (uint32_t)nv | BP_SUB_CLOSED_BIT};
+        p->pt_len += nv;
+        p->cur_x = v[0];
+        p->cur_y = v[1];
+    }
+    if (i == *ci) return false;
+    p->has_cur = true;
+    *ci = i - 1;
+    return true;
+}
+
 /* Replay pre-parsed binary commands on main thread (zero ASCII / zero float parsing). */
 static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
     const bp_pbin_cmd *cmds = s->cmds;
@@ -7621,6 +7660,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                              bp_recorrido(gs, (cmd->str_len & BP_CAJA_HORARIA) != 0, false, false),
                              (cmd->str_len & BP_CAJA_DEGENERADA) != 0, true);
             } else { /* sus vértices, como están escritos (el discontinuo empieza en el primero) */
+                if (bp_pbin_cajas_a_ruta(ctx, cmds, &ci, n_cmds, nums)) continue;
                 v -= 2 * cmd->n_args;
                 bp_pbin_m(ctx, gs, v[0], v[1]);
                 for (int k = 1; k < cmd->n_args; k++) bp_pbin_l(ctx, v[2 * k], v[2 * k + 1]);
@@ -7632,6 +7672,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
             bp_gstate *gs = &ctx->gs_stack[ctx->gs_top];
             const double *v = nums + cmd->arg_off;
             int nv = cmd->n_args;
+            const bool cerrado = cmd->str_len != BP_POLI_ABIERTO;
             if (!bp_puntos_pendiente(&ctx->puntos) && nv > 2 && nv <= BP_PIEZA_VERT && bp_pbin_sin_trayecto(ctx) &&
                 ctx->pending_clip == 0 && bp_t3_nivel <= 0 &&
                 bp_pieza_cerca(&gs->ctm, false, nv, v[2] - v[0], v[3] - v[1], v[4] - v[0], v[5] - v[1]) &&
@@ -7643,7 +7684,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                 if (gs->fill_alpha <= 1e-7f) continue;
                 double dx[16], dy[16];
                 double minx, miny, maxx, maxy;
-                BP_X86_LLAMAR(bp_poli_px, (&gs->ctm, v, v + 1, 2, nv, true, dx, dy, &minx, &miny, &maxx, &maxy));
+                BP_X86_LLAMAR(bp_poli_px, (&gs->ctm, v, v + 1, 2, nv, cerrado, dx, dy, &minx, &miny, &maxx, &maxy));
                 if (maxx <= 0.0 || minx >= (double)ctx->surf->w || maxy <= 0.0 || miny >= (double)ctx->surf->h) {
                     continue;
                 }
@@ -7680,7 +7721,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
             bp_pbin_flush_stag(ctx);
             bp_path_move(&ctx->path, v[0], v[1]);
             for (int k = 1; k < nv; k++) bp_path_line(&ctx->path, v[k * 2], v[k * 2 + 1]);
-            bp_path_close(&ctx->path);
+            if (cerrado) bp_path_close(&ctx->path);
             if (gs->fill_alpha > 1e-7f || gs->fill_cs == BP_CS_PATTERN) {
                 bp_paint_fill(ctx->doc, ctx->arena, &ctx->rc, &ctx->fc, ctx->resources, gs,
                               &ctx->path, false, ctx->base_ctm, ctx->surf, ctx->num_threads, ctx->depth);
