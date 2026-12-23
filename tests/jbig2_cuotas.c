@@ -31,7 +31,6 @@ static void cuenta_free(void *p) {
     free(c);
 }
 
-#define J2_MEM CUOTA
 #define kripta_jbig2 jbig2_de_prueba
 #define malloc cuenta_malloc
 #define calloc cuenta_calloc
@@ -135,6 +134,7 @@ static int64_t gasto(texto *t, int w, int h, const char *caso) {
 }
 
 int main(void) {
+    j2_mem = CUOTA;
     texto t = {0};
 
     /* Diccionarios sin símbolos que guardan sus contextos (7.4.2.1.1, bit 9): 73 KB cada uno. */

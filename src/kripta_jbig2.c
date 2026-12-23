@@ -17,9 +17,7 @@
 #include "bp_fax.h"
 #include "kripta_mq.inc"
 
-#ifndef J2_MEM                      /* tests/jbig2_cuotas.c la baja */
-#define J2_MEM ((size_t)1 << 30)   /* bytes pedidos a la vez, de todo */
-#endif
+static size_t j2_mem = (size_t)1 << 30; /* bytes pedidos a la vez, de todo; tests/jbig2_cuotas.c los baja */
 #define J2_MAX_SIMBOLOS (1u << 22) /* símbolos que ve un diccionario o una región de texto */
 #define J2_MAX_LADO (1 << 24)
 
@@ -44,7 +42,7 @@ typedef union j2_bloque {
 
 /* n elementos de tam bytes, a cero, a cuenta de las dos cuotas; NULL si no quedan o no hay memoria. */
 static void *j2_pedir(j2_ctx *c, size_t n, size_t tam) {
-    if (n > J2_MEM / tam) return NULL;
+    if (n > j2_mem / tam) return NULL;
     const size_t bytes = sizeof(j2_bloque) + n * tam;
     if (bytes > c->mem || !j2_gasta(c, 64 + (int64_t)(bytes >> 6))) return NULL;
     j2_bloque *b = (j2_bloque *)calloc(1, bytes);
@@ -1411,10 +1409,10 @@ uint8_t *kripta_jbig2(const uint8_t *datos, size_t n, const uint8_t *globales, s
                       int64_t *trabajo) {
     if (!datos || w <= 0 || h <= 0 || w > J2_MAX_LADO || h > J2_MAX_LADO) return NULL;
     const size_t fila = ((size_t)w + 7u) / 8u;
-    if ((size_t)h > J2_MEM / fila) return NULL;
+    if ((size_t)h > j2_mem / fila) return NULL;
     j2 j;
     memset(&j, 0, sizeof(j));
-    j.c.mem = J2_MEM;
+    j.c.mem = j2_mem;
     j.c.trabajo = *trabajo;
     j.w = w;
     j.h = h;

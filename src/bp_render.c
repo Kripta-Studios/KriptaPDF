@@ -3080,6 +3080,14 @@ static bool a70_try_rects(a70_reg *r, const struct bp_rect_batch *rb, const bp_g
 static void a70_direct_begin(a70_reg *r);
 static void a70_direct_end(a70_reg *r);
 static void a70_clip_cow(a70_reg *r, bp_gstate *gs, int w, int h);
+/* Antes de recortar la máscara de un estado que no es el de quien pinta: una copia propia y nada encolado. */
+static inline void a70_recorte_aparte(bp_gstate *gs, int w, int h) {
+    if (!a70_tls) return;
+    a70_clip_cow(a70_tls, gs, w, h);
+    a70_drain(a70_tls);
+}
+#else
+static inline void a70_recorte_aparte(bp_gstate *gs, int w, int h) { (void)gs, (void)w, (void)h; }
 #endif /* A70 */
 /* ==================== Path & Paint Helpers ==================== */
 
@@ -3700,12 +3708,7 @@ static void bp_oc_recortar(const bp_gstate *gs, bp_path *path, bool even_odd, in
     bp_gstate *f = bp_mc.oc_gs - 1;
     bp_oc_vaciar_lote();
     if (bp_puntos_tls) bp_puntos_cortar(bp_puntos_tls);
-#ifdef KRIPTA_A70
-    if (a70_tls) {
-        a70_clip_cow(a70_tls, f, w, h);
-        a70_drain(a70_tls);
-    }
-#endif
+    a70_recorte_aparte(f, w, h);
     const bp_mat ctm = f->ctm;
     f->ctm = gs->ctm;
     if (bp_gstate_clip_para(f, path, w, h)) bp_recortar_mascara(f, path, even_odd, w, h, num_threads);
