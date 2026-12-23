@@ -288,7 +288,7 @@ static const bp_herencia *bp_heredar(bp_doc *doc, bp_arena *arena, const bp_val 
     } else {
         e = 0;
     }
-    if (!e && !q->capa && !g->sin_color) return NULL;
+    if (!e && !q->capa && !(g->sin_color && bp_her_trabajo < BP_HER_TRABAJO)) return NULL;
     bp_gstate_init_default(&h->gs, bp_mat_identity());
     h->gs.alfa_forma = g->alfa_forma;
     h->patron = h->patron_trz = bp_mat_identity();
