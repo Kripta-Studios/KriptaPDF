@@ -21,6 +21,10 @@
 #define C_T3 FONDO "0 0 1 rg BT /T3 20 Tf 15 15 Td (a) Tj ET"
 #define C_ICC FONDO "/Gris cs .2 scn 10 10 30 30 re f"
 #define C_INC "10 10 30 30 re f 6 w 5 5 m 45 5 l S"
+/* En un patrón incoloro los operadores de color no cuentan, tampoco en sus formularios. */
+#define C_INC_COLOR "0 0 1 rg /Gris cs .5 sc 0 1 0 RG " C_INC
+#define C_INC_LINEA "6 w [4 3] 0 d 10 5 m 40 5 l S "
+#define C_INC_DO "1 g 0 1 0 RG " C_INC_LINEA "/F Do 0 0 1 rg 40 40 5 5 re f"
 #define C_DO FONDO "0 .5 0 rg /F Do 0 0 1 rg 40 40 5 5 re f"
 #define C_DO_EN_LINEA FONDO "0 .5 0 rg q 10 10 20 30 re f 1 0 0 rg 12 12 5 5 re f Q 0 0 1 rg 40 40 5 5 re f"
 
@@ -73,6 +77,7 @@ static const par_objeto objetos[] = {
     {PISA("50", "25"), C_HIJO},
     {"/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 10 10] /XStep 10 /YStep 10 /Resources << >>",
      "0 0 1 rg 0 0 5 10 re f"},
+    {CELDA("2"), C_INC_COLOR}, {CELDA("2"), C_INC_DO},
 };
 
 /* A 200 px la celda mide 100 px justos y el patrón es la copia exacta, salvo en los bordes oblicuos que el patrón dibuja
@@ -96,6 +101,9 @@ static const par pares[] = {
     {"espacio de color de los recursos", VECES(C_ICC), LLENA("ICC"), 200, 1},
     {"incoloro", ".8 .1 .3 rg .8 .1 .3 RG " VECES(C_INC), "/Inc cs .8 .1 .3 /INC scn 0 0 100 100 re f", 200, 0},
     {"incoloro, rejilla con fracciones", ".8 .1 .3 rg .8 .1 .3 RG " VECES(C_INC), "/Inc cs .8 .1 .3 /INC scn 0 0 100 100 re f", 230, 60},
+    {"incoloro con operadores de color", ".8 .1 .3 rg .8 .1 .3 RG " VECES(C_INC), "/Inc cs .8 .1 .3 /INCC scn 0 0 100 100 re f", 200, 0},
+    {"incoloro con un formulario de color", ".8 .1 .3 rg .8 .1 .3 RG " VECES(C_INC_LINEA "10 10 20 30 re f 40 40 5 5 re f"),
+     "/Inc cs .8 .1 .3 /INCD scn 0 0 100 100 re f", 200, 8}, /* el formulario va por su textura */
     {"formulario", VECES(C_DO_EN_LINEA), LLENA("DO"), 200, 0},
     {"dentro de sí mismo", VECES(C_CA), LLENA("YO"), 200, 1},
     {"celdas que se pisan", VECES25(C_PISA), LLENA("PISA"), 200, 0},
@@ -127,7 +135,7 @@ static const par pares[] = {
 int main(void) {
     pares_correr("patrones", RES "/Pattern << /LW 6 0 R /LJ 7 0 R /D 8 0 R /PUNTAS 9 0 R /CLIP 10 0 R /CLIPTRI 11 0 R"
                         " /SH 12 0 R /CA 13 0 R /INL 14 0 R /T3 15 0 R /ICC 16 0 R /INC 17 0 R /DO 18 0 R /YO 19 0 R /Grad 21 0 R"
-                        " /PISA 22 0 R /PISAN 23 0 R /PISACA 24 0 R /ESCALERA 25 0 R /PISAH 26 0 R >>",
+                        " /PISA 22 0 R /PISAN 23 0 R /PISACA 24 0 R /ESCALERA 25 0 R /PISAH 26 0 R /INCC 28 0 R /INCD 29 0 R >>",
                         objetos, sizeof(objetos) / sizeof(objetos[0]), pares, sizeof(pares) / sizeof(pares[0]));
     return fallos != 0;
 }

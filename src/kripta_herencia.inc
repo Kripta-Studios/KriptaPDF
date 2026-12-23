@@ -288,12 +288,13 @@ static const bp_herencia *bp_heredar(bp_doc *doc, bp_arena *arena, const bp_val 
     } else {
         e = 0;
     }
-    if (!e && !q->capa) return NULL;
+    if (!e && !q->capa && !g->sin_color) return NULL;
     bp_gstate_init_default(&h->gs, bp_mat_identity());
     h->gs.alfa_forma = g->alfa_forma;
     h->patron = h->patron_trz = bp_mat_identity();
     h->n = 0;
-    h->guardable = true;
+    h->gs.sin_color = g->sin_color;
+    h->guardable = !g->sin_color;
     h->capa = q->capa;
     h->cobrar = e != 0;
     const unsigned clave[2] = {e, (unsigned)h->capa};

@@ -37,6 +37,7 @@ typedef struct bp_patron_celda {
     const bp_val *stm, *res;
     bool heredados; /* res es de quien usa el patrón */
     double bx0, by0, bx1, by1, xs, ys;
+    bool incoloro;
     float color[3]; /* el de un patrón incoloro */
 } bp_patron_celda;
 
@@ -132,6 +133,7 @@ static bool bp_patron_pintar(bp_doc *doc, bp_arena *arena, const bp_patron_celda
             if (!cabe) goto fin;
             memcpy(gs.fill_rgb, c->color, sizeof(gs.fill_rgb));
             memcpy(gs.stroke_rgb, c->color, sizeof(gs.stroke_rgb));
+            gs.sin_color = c->incoloro;
             uint8_t *mascara = NULL;
             const double tol = 1e-6;
             if (!(ejes && b[0] <= tol && b[1] <= tol && b[2] >= s->w - tol && b[3] >= s->h - tol)) {
@@ -381,7 +383,8 @@ static bool bp_patron_leer(bp_doc *doc, bp_arena *arena, const bp_val *stm, cons
     bp_val *mv = bp_dict_get_resolved(doc, arena, dict, "Matrix");
     if (mv) bp_read_matrix(doc, arena, mv, m);
     *m = bp_mat_mul(*m, base);
-    if (bp_val_int(bp_dict_get_resolved(doc, arena, dict, "PaintType"), 1) == 2) memcpy(c->color, color, sizeof(c->color));
+    c->incoloro = bp_val_int(bp_dict_get_resolved(doc, arena, dict, "PaintType"), 1) == 2;
+    if (c->incoloro) memcpy(c->color, color, sizeof(c->color));
     const bp_val *res = bp_dict_get_resolved(doc, arena, dict, "Resources");
     c->heredados = !res || res->type != BP_VAL_DICT;
     c->res = c->heredados ? resources : res;

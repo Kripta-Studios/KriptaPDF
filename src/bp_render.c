@@ -382,6 +382,7 @@ typedef struct bp_gstate {
      * espacio base en la superficie. Con los recursos NULL, es de este contenido (kripta_herencia.inc). */
     const bp_val *pat_res, *trz_res;
     bp_mat pat_ctm, trz_ctm;
+    bool sin_color; /* celda de un patrón incoloro, y lo que usa: los operadores de color no cuentan (8.7.3.3) */
 
     float fill_alpha;
     float stroke_alpha;
@@ -5291,7 +5292,6 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
     bp_gstate gs_stack[BP_MAX_GSTATE];
     int gs_top = 0;
     bp_gstate_init_default(&gs_stack[0], base_ctm);
-    const bool en_glifo = bp_t3_ancho != NULL; /* es un CharProc: tras d1 no cambia de color */
     if (bp_t3_semilla) { /* CharProc de Type3: hereda el estado del texto (kripta_fuente_type3.inc) */
         gs_stack[0] = *bp_t3_semilla;
         bp_t3_semilla = NULL;
@@ -5299,6 +5299,8 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
     if (heredado) bp_her_empezar(&gs_stack[0], heredado, base_ctm, depth);
     const int capa = heredado && heredado->capa > 0 ? heredado->capa : 0;
     int ordinal = 0;
+    const bool incoloro = gs_stack[0].sin_color;
+    const bool en_glifo = bp_t3_ancho != NULL || incoloro; /* es un CharProc: tras d1 no cambia de color */
     bp_ko *ko = bp_ko_semilla; /* contenido de un grupo knockout (kripta_grupos.inc) */
     bp_ko_semilla = NULL;
     bp_mc_estado mc_prev = {0, 0, 0}; /* contenido marcado del intérprete que llama (bp_oc_marca) */
@@ -5578,7 +5580,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
             }
             op_code = BP_OP1('n');
         }
-        if (en_glifo && bp_t3_sin_color && bp_op_de_color(op_code)) {
+        if (en_glifo && (incoloro || bp_t3_sin_color) && bp_op_de_color(op_code)) {
             n_ops = 0;
             bp_tok_buf_reset(&tb);
             continue;

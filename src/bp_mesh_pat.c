@@ -4236,6 +4236,13 @@ static bool bp_pat_formulario(bp_pat_lector *L, bp_val *res, const char *nombre,
     return bien;
 }
 
+static bool bp_pat_de_color(const char *kw) {
+    static const char *const n[] = {"g", "G", "rg", "RG", "k", "K", "cs", "CS", "sc", "SC", "scn", "SCN"};
+    for (size_t i = 0; i < sizeof(n) / sizeof(n[0]); i++)
+        if (strcmp(kw, n[i]) == 0) return true;
+    return false;
+}
+
 /* cs y CS: *cs es 0, 1 o 2 en DeviceGray, DeviceRGB y DeviceCMYK, que empiezan en negro, y 3 en Pattern. Los demás los
  * lleva el intérprete: false. */
 static bool bp_pat_cs(bp_pat_lector *L, const bp_val *res, const char *nombre, int *cs, float rgb[3], bool *es_patron) {
@@ -4320,7 +4327,9 @@ static bool bp_pat_contenido(bp_pat_lector *L, const uint8_t *stm_data, size_t s
         const char *kw = tok.text;
         bool rellena, par, traza, cierra;
 
-        if (strcmp(kw, "q") == 0) {
+        if (L->node->incoloro && bp_pat_de_color(kw)) {
+            /* pinta con el color de quien usa el patrón (8.7.3.3) */
+        } else if (strcmp(kw, "q") == 0) {
             if (gs_top < 63) {
                 gs_stack[gs_top + 1] = gs_stack[gs_top];
                 gs_top++;
