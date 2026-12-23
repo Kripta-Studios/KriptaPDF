@@ -2122,6 +2122,7 @@ static void bp_render_shading(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
     const bp_val *sh_dict = (sh_val->type == BP_VAL_STREAM) ? sh_val->u.stream.dict : sh_val;
     if (!sh_dict || sh_dict->type != BP_VAL_DICT) return;
 
+    if (bp_cs_sin_marca(doc, arena, bp_dict_get_resolved(doc, arena, sh_dict, "ColorSpace"))) return;
     int sh_type = (int)bp_val_int(bp_dict_get_resolved(doc, arena, sh_dict, "ShadingType"), 0);
 #if defined(KRIPTA_FIJO_FRANJAS)
     if (BP_FJ_HAY() && bp_fj_r && bp_fj_r->modo == 2 && bp_fj_r->depth == depth) { /* FRANJAS: se graba el sombreado */
@@ -3286,6 +3287,18 @@ static int bp_mosaico_con_mascara(bp_doc *doc, bp_arena *arena, bp_func_cache *f
     return r;
 }
 
+/* Si el espacio *cs no deja marca (bp_cs_sin_marca), el relleno o el trazo de gs queda con un patrón que no existe, que es lo
+ * que no pinta nada en ninguna de las vías; los sc y scn siguientes no lo cambian. */
+static void bp_cs_no_pinta(bp_doc *doc, bp_arena *arena, bool trazo, bp_gstate *gs) {
+    bp_cs_kind *cs = trazo ? &gs->stroke_cs : &gs->fill_cs;
+    bp_val **obj = trazo ? &gs->stroke_cs_obj : &gs->fill_cs_obj;
+    if ((*cs != BP_CS_SEPARATION && *cs != BP_CS_DEVICEN) || !bp_cs_sin_marca(doc, arena, *obj)) return;
+    *cs = BP_CS_PATTERN;
+    *obj = NULL;
+    snprintf(trazo ? gs->stroke_pat_name : gs->fill_pat_name, sizeof(gs->fill_pat_name), "%s", "\001None");
+    *(trazo ? &gs->trz_res : &gs->pat_res) = NULL;
+}
+
 /* cs y CS (8.6.8): el espacio de ese nombre y su color inicial. */
 static void bp_cs_operador(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_func_cache *fc, const bp_val *resources,
                            const char *nombre, bool trazo, bp_gstate *gs) {
@@ -3304,6 +3317,7 @@ static void bp_cs_operador(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_fu
     *(trazo ? &gs->stroke_cs : &gs->fill_cs) = cs;
     *(trazo ? &gs->stroke_cs_obj : &gs->fill_cs_obj) = obj;
     bp_color_inicial(doc, arena, fc, cs, obj, icc, trazo ? gs->stroke_rgb : gs->fill_rgb);
+    bp_cs_no_pinta(doc, arena, trazo, gs);
 }
 
 static void bp_patron_general(bp_doc *doc, bp_arena *arena, bp_func_cache *fc, const bp_val *pat_stm,
@@ -5132,6 +5146,7 @@ static bool bp_cs_defecto_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_
         if (!cs) return false;
         *kind = bp_classify_cs(doc, arena, cs, obj);
         bp_color_inicial(doc, arena, fc, *kind, *obj, bp_cs_dispositivo(bp_resolve(doc, arena, cs)) != 2, rgb);
+        bp_cs_no_pinta(doc, arena, trazo, gs);
         return true;
     }
     const int i = op == BP_OP1('g') || op == BP_OP1('G') ? 0 : op == BP_OP2('r', 'g') || op == BP_OP2('R', 'G') ? 1 :
@@ -5142,6 +5157,7 @@ static bool bp_cs_defecto_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_
     for (int k = 0; k < nc; k++) c[k] = bp_op_num(ops, n_ops, n_ops - nc + k, 0.0);
     *kind = bp_classify_cs(doc, arena, d->v[i], obj);
     bp_eval_color(doc, arena, fc, *kind, *obj, c, nc, rgb);
+    bp_cs_no_pinta(doc, arena, trazo, gs);
     return true;
 }
 

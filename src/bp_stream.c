@@ -1023,6 +1023,19 @@ static void bp_parse_base_cs(bp_doc *doc, bp_arena *arena, bp_val *cs,
     }
 }
 
+bool bp_cs_sin_marca(bp_doc *doc, bp_arena *arena, const bp_val *cs) {
+    if (!cs || cs->type != BP_VAL_ARRAY || cs->u.arr.len < 4) return false;
+    const bp_val *tipo = bp_resolve(doc, arena, cs->u.arr.items[0]);
+    const bool varias = bp_val_is_name(tipo, "DeviceN");
+    if (!varias && !bp_val_is_name(tipo, "Separation")) return false;
+    const bp_val *n = bp_resolve(doc, arena, cs->u.arr.items[1]);
+    if (!varias) return bp_val_is_name(n, "None");
+    if (!n || n->type != BP_VAL_ARRAY || n->u.arr.len < 1) return false;
+    for (int i = 0; i < n->u.arr.len; i++)
+        if (!bp_val_is_name(bp_resolve(doc, arena, n->u.arr.items[i]), "None")) return false;
+    return true;
+}
+
 /* PDF 1.7, 8.6.6.4-5: cada muestra de Separation o DeviceN lleva una
  * concentración por tinta. Primero se aplica Decode, luego la función
  * que convierte esas concentraciones al espacio alternativo. */
@@ -1040,7 +1053,7 @@ static bool bp_tintas_imagen(bp_doc *doc, bp_arena *arena, bp_val *cs, bp_val *t
     bp_val *fn = bp_resolve(doc, arena, cs->u.arr.items[3]);
     if (!alt || !fn) return false;
     bp_parse_base_cs(doc, arena, alt, &info->cs_type, &info->n_alt, &info->cal);
-    info->sin_tinta = !varias && bp_name_eq(nombres, "None", NULL);
+    info->sin_tinta = bp_cs_sin_marca(doc, arena, cs);
     info->comps = n;
     info->transformacion = fn;
     return true;
