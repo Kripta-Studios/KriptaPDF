@@ -32,8 +32,8 @@
 
 /* Caras del sistema para las fuentes sin programa incrustado: familia (palo seco, con serifa,
  * monoespaciada) más negrita (+1) y cursiva (+2). Son las que usa PDFium en cada plataforma para las 14
- * estándar (Helvetica, Times y Courier se sirven con Arial, Times New Roman y Courier New, que tienen sus
- * mismas métricas). Los ficheros se abren solo para leer. */
+ * estándar (Helvetica y Courier se sirven con Arial y Courier New, que tienen sus mismas métricas; Times, en
+ * una fuente simple, con la de la reserva: ver kf_prog_times). Los ficheros se abren solo para leer. */
 enum { KF_SANS = 0, KF_SERIF = 4, KF_MONO = 8, KF_NEGRITA = 1, KF_CURSIVA = 2, KF_N_CARAS = 12 };
 #if defined(_WIN32)
 static const char *const kf_dir_sistema = "C:/Windows/Fonts";
@@ -1121,6 +1121,36 @@ static kf_prog *kf_prog_simbolos(struct bp_kf_cache *c, bp_doc *doc, bp_arena *a
     return kf_prog_reserva(c, p, kf_simbolos[k].datos, kf_simbolos[k].n);
 }
 
+/* ¿Es una de las familias que las caras del sistema sirven tal cual (Helvetica, Arial, Times, Times New Roman, Courier
+ * y Courier New, en cualquiera de sus estilos)? No lo son ArialNarrow ni HelveticaNeue. */
+static bool kf_familia_estandar(const char *nm) {
+    static const char *const familias[] = {"Helvetica", "Arial", "Times", "Courier", NULL};
+    static const char *const resto[] = {"New", "Roman", "PS", "MT", "Regular", "Bold", "Italic", "Oblique",
+                                        "-",   ",",     " ",  NULL};
+    for (const char *const *lista = familias;; lista = resto) {
+        int i = 0;
+        while (lista[i] && strncmp(nm, lista[i], strlen(lista[i])) != 0) i++;
+        if (!lista[i]) return false;
+        nm += strlen(lista[i]);
+        if (!*nm) return true;
+    }
+}
+
+/* La cara con serifa de la reserva para una Times estándar (9.6.2.2) sin incrustar, o NULL si `fd` pide otra. Es un
+ * dibujo de la propia Times; Times New Roman tiene sus anchos, pero no sus formas, y es otra fuente: quien la pide por
+ * su nombre recibe la del sistema. */
+static kf_prog *kf_prog_times(struct bp_kf_cache *c, bp_doc *doc, bp_arena *arena, const bp_val *fd, int cara) {
+    const char *nm = kf_nombre(doc, arena, fd);
+    if ((cara & ~(KF_NEGRITA | KF_CURSIVA)) != KF_SERIF || strncmp(nm, "Times", 5) != 0 || strstr(nm, "New")) return NULL;
+    if (!kf_familia_estandar(nm)) return NULL;
+    const uint64_t clave = ((uint64_t)1 << 32) + 2u + (uint64_t)cara; /* tras las de kf_prog_simbolos */
+    int i = kf_indice_buscar(&c->prog_ind, clave);
+    if (i >= 0) return c->progs[i]->fp ? c->progs[i] : NULL;
+    kf_prog *p = kf_prog_nuevo(c, 0);
+    if (!p || !kf_indice_poner(&c->prog_ind, clave, c->n_progs - 1)) return NULL;
+    return kf_prog_reserva(c, p, kf_reserva[cara].datos, kf_reserva[cara].n);
+}
+
 #if defined(_WIN32) || defined(__APPLE__)
 static kf_prog *kf_prog_sistema(struct bp_kf_cache *c, const char *dir, int cara) {
     if (!c->sistema_probada[cara]) {
@@ -1205,21 +1235,6 @@ static bool kf_alguna(const char *s, const char *const *palabras) {
     return false;
 }
 
-/* ¿Es una de las familias que las caras del sistema sirven tal cual (Helvetica, Arial, Times, Times New Roman, Courier
- * y Courier New, en cualquiera de sus estilos)? No lo son ArialNarrow ni HelveticaNeue. */
-static bool kf_familia_estandar(const char *nm) {
-    static const char *const familias[] = {"Helvetica", "Arial", "Times", "Courier", NULL};
-    static const char *const resto[] = {"New", "Roman", "PS", "MT", "Regular", "Bold", "Italic", "Oblique",
-                                        "-",   ",",     " ",  NULL};
-    for (const char *const *lista = familias;; lista = resto) {
-        int i = 0;
-        while (lista[i] && strncmp(nm, lista[i], strlen(lista[i])) != 0) i++;
-        if (!lista[i]) return false;
-        nm += strlen(lista[i]);
-        if (!*nm) return true;
-    }
-}
-
 /* Cara del sistema para una fuente sin programa: por el nombre (/BaseFont) y por el descriptor (/Flags
  * FixedPitch, Serif, Italic y ForceBold; /FontWeight; /ItalicAngle). */
 static int kf_cara(bp_doc *doc, bp_arena *arena, const bp_val *fd, const bp_val *desc) {
@@ -1300,7 +1315,11 @@ static bp_kf_fuente *kf_cargar(struct bp_kf_cache *c, bp_doc *doc, bp_arena *are
     kf_prog *prog = (ff && ff->type == BP_VAL_STREAM) ? kf_prog_de(c, doc, arena, ff, pista) : NULL;
     bool sustituta = !prog;
     if (sustituta && !compuesta) prog = kf_prog_simbolos(c, doc, arena, fd);
-    if (!prog) prog = kf_sustituto(c, dir, kf_cara(doc, arena, compuesta ? cidf : fd, desc));
+    if (!prog) {
+        const int cara = kf_cara(doc, arena, compuesta ? cidf : fd, desc);
+        if (!compuesta) prog = kf_prog_times(c, doc, arena, fd, cara);
+        if (!prog) prog = kf_sustituto(c, dir, cara);
+    }
     if (!prog) return NULL;
     bp_kf_fuente *f = (bp_kf_fuente *)calloc(1, sizeof(bp_kf_fuente));
     if (!f) return NULL;

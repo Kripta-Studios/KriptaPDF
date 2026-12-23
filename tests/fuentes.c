@@ -12,6 +12,8 @@
  *  7. Un OpenType en una CIDFontType0: su /CIDToGIDMap vale.
  *  8. Un espacio llamado .notdef en /Differences, sin programa: ocupa lo que un espacio.
  *  9. Un OpenType con CFF en una fuente simple: sus glifos salen por el nombre.
+ * 10. Sin incrustar y con una carpeta de fuentes propia, en la que Times New Roman es la caja: /TimesNewRoman la usa
+ *     y /Times-Roman, que es otra fuente, no.
  * Cada página, igual con 1 y con 8 hilos. Sale con 0 si todo va bien. */
 #include "prueba.h"
 
@@ -198,6 +200,52 @@ static pdf pdf_de_prueba(void) {
     return p;
 }
 
+/* Las fuentes sin incrustar que se buscan en una carpeta (font_dir): la de trabajo, con la caja como única cara. */
+static void sin_incrustar(void) {
+    static const char *const ficheros[] = {"Times New Roman.ttf", "times.ttf", "LiberationSerif-Regular.ttf"};
+    static const struct {
+        const char *fuente;
+        bool caja;
+    } pag[] = {
+        {"/TimesNewRoman", true},
+        {"/Times-Roman", false},
+    };
+    enum { N = sizeof(pag) / sizeof(pag[0]), NF = sizeof(ficheros) / sizeof(ficheros[0]) };
+    texto t = truetype(false);
+    for (int i = 0; i < NF; i++) {
+        FILE *f = fopen(ficheros[i], "wb");
+        COMPROBAR(f && fwrite(t.b, 1, t.n, f) == t.n, "no se puede escribir %s", ficheros[i]);
+        if (f) fclose(f);
+    }
+    free(t.b);
+    pdf p = {0};
+    pdf_arbol(&p, N, 3, 3);
+    for (int i = 0; i < N; i++) {
+        pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents %d 0 R"
+                       " /Resources << /Font << /F1 %d 0 R >> >> >>", 4 + 3 * i, 5 + 3 * i);
+        pdf_contenido(&p, "BT /F1 100 Tf (>) Tj ET");
+        pdf_objeto(&p, "<< /Type /Font /Subtype /TrueType /BaseFont %s /Encoding /WinAnsiEncoding >>", pag[i].fuente);
+    }
+    pdf_acabar(&p);
+    bp_doc *d = pdf_abrir(&p);
+    for (int i = 0; i < N; i++) {
+        static uint8_t px[LADO * LADO * 4];
+        bp_render_opts o;
+        memset(&o, 0, sizeof(o));
+        o.num_threads = 1;
+        o.font_dir = ".";
+        COMPROBAR(bp_render_page(d, i, LADO, LADO, &o, px) == 0, "bp_render_page de %s", pag[i].fuente);
+        int tinta = 0;
+        for (int k = 0; k < LADO * LADO; k++) tinta += px[4 * k] < 128;
+        COMPROBAR((tinta == LADO * LADO / 2) == pag[i].caja, "%s %s la caja (%d píxeles)", pag[i].fuente,
+                  pag[i].caja ? "no es" : "es", tinta);
+        COMPROBAR(tinta > 0 || pag[i].caja, "%s sale en blanco", pag[i].fuente);
+    }
+    bp_close(d);
+    pdf_liberar(&p);
+    for (int i = 0; i < NF; i++) remove(ficheros[i]);
+}
+
 int main(void) {
     static const uint8_t negro[3] = {0, 0, 0}, blanco[3] = {255, 255, 255};
     static uint8_t px[NPAG][LADO * LADO * 4];
@@ -228,5 +276,6 @@ int main(void) {
               dentro[1], fuera[1]);
     bp_close(d);
     pdf_liberar(&p);
+    sin_incrustar();
     return resultado("fuentes");
 }
