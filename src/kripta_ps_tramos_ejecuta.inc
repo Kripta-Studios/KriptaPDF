@@ -1416,6 +1416,7 @@ static void f1_sh1_fila(const sh_type1_ctx *ctx, int py, int px0, int px1, f1_pt
     int w = ctx->surf->w, cw = ctx->clip_w, ch = ctx->clip_h;
     double du = ctx->inv.a, dv = ctx->inv.b;
     double y_center = (double)py + 0.5;
+    sh1_duda duda = sh1_duda_fila(ctx, y_center);
     bool clip_y_ok = (!cm || py < ch);
     int px = px0;
     for (; px + 4 <= px1; px += 4) {
@@ -1439,7 +1440,7 @@ static void f1_sh1_fila(const sh_type1_ctx *ctx, int py, int px0, int px1, f1_pt
             {u0, u0 + du, u0 + 2.0 * du, u0 + 3.0 * du},
             {v0, v0 + dv, v0 + 2.0 * dv, v0 + 3.0 * dv}
         };
-        sh1_origen4(ctx, px, py, uv4);
+        sh1_origen4(ctx, &duda, px, py, uv4);
         bool all_ok = true;
         for (int l = 0; l < 4; l++) {
             double u = uv4[0][l], v = uv4[1][l];

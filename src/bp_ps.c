@@ -21,6 +21,7 @@
 
 #include <ctype.h>
 #include <float.h>
+#include <limits.h>
 #include <math.h>
 #include <pthread.h>
 #include <stdlib.h>
@@ -5422,7 +5423,7 @@ typedef struct sh_type1_ctx {
     int clip_h;
     bp_mat inv;
     bp_mat directa;
-    double tol_u, tol_v, tol4_u, tol4_v, det;
+    double tol_u, tol_v, det;
     bp_mat sh_mat;
     bool has_bbox;
     double bbox[4];
@@ -5509,9 +5510,53 @@ static void sh1_origen(const sh_type1_ctx *ctx, int px, int py, double *u, doubl
     }
 }
 
-static inline void sh1_origen4(const sh_type1_ctx *ctx, int px, int py, double uv[2][4]) {
-    if (fabs(uv[0][0]) > ctx->tol4_u && fabs(uv[1][0]) > ctx->tol4_v) return;
+/* Píxeles de una fila en que u o v pueden estar en la zona de duda de sh1_origen. A lo largo de la fila son
+ * lineales, así que hay un tramo [ini, fin) por coordenada; van por orden de comienzo. */
+typedef struct sh1_duda {
+    int ini[2], fin[2];
+} sh1_duda;
+
+/* Tramo de |u + a * (px + 0.5)| < tol en [0, w), con dos píxeles de margen para los redondeos. */
+static void sh1_duda_eje(double a, double u, double tol, int w, int *ini, int *fin) {
+    double t = 2.0 * tol;
+    *ini = w;
+    *fin = w;
+    if (fabs(u) > fabs(a) * (w + 1.0) + t) return;
+    if (t >= fabs(a)) {     /* la zona mide más de un píxel, o la fila es paralela al eje */
+        *ini = 0;
+        return;
+    }
+    double c = -u / a;      /* aquí |c| < w + 2 */
+    if (c >= w + 3.0) return;
+    *ini = c > 3.0 ? (int)c - 3 : 0;
+    *fin = c > 0.0 ? (int)c + 3 : 3;
+}
+
+static sh1_duda sh1_duda_fila(const sh_type1_ctx *ctx, double y_center) {
+    double u, v;
+    bp_mat_apply(ctx->inv, 0.0, y_center, &u, &v);
+    int w = ctx->surf->w, iu, fu, iv, fv;
+    sh1_duda_eje(ctx->inv.a, u, ctx->tol_u, w, &iu, &fu);
+    sh1_duda_eje(ctx->inv.b, v, ctx->tol_v, w, &iv, &fv);
+    return iu <= iv ? (sh1_duda){{iu, iv}, {fu, fv}} : (sh1_duda){{iv, iu}, {fv, fu}};
+}
+
+static __attribute__((noinline)) void sh1_duda_lote(const sh_type1_ctx *ctx, sh1_duda *d, int px, int py,
+                                                    double uv[2][4]) {
     for (int l = 0; l < 4; l++) sh1_origen(ctx, px + l, py, &uv[0][l], &uv[1][l]);
+    if (px + 4 < d->fin[0]) return;
+    d->ini[0] = d->ini[1];
+    d->fin[0] = d->fin[1];
+    d->ini[1] = d->fin[1] = INT_MAX;
+}
+
+/* Los lotes de la fila, de izquierda a derecha. La copia deja uv en registros en los demás lotes. */
+static inline void sh1_origen4(const sh_type1_ctx *ctx, sh1_duda *d, int px, int py, double uv[2][4]) {
+    if (__builtin_expect(px + 3 < d->ini[0], 1)) return;
+    double t[2][4];
+    memcpy(t, uv, sizeof(t));
+    sh1_duda_lote(ctx, d, px, py, t);
+    memcpy(uv, t, sizeof(t));
 }
 
 static void render_sh1_scalar_pixel(const sh_type1_ctx *ctx, int py, int px,
@@ -5570,6 +5615,7 @@ static void render_sh1_rows(const sh_type1_ctx *ctx, int y0, int y1) {
 
     for (int py = y0; py < y1; py++) {
         double y_center = (double)py + 0.5;
+        sh1_duda duda = sh1_duda_fila(ctx, y_center);
         int row_off = py * w;
         bool clip_y_ok = (!cm || py < ch);
         int px = 0;
@@ -5597,7 +5643,7 @@ static void render_sh1_rows(const sh_type1_ctx *ctx, int y0, int y1) {
                 {v0, v0 + dv, v0 + 2.0 * dv, v0 + 3.0 * dv}
             };
 
-            sh1_origen4(ctx, px, py, uv4);
+            sh1_origen4(ctx, &duda, px, py, uv4);
             bool all_ok = true;
             for (int l = 0; l < 4; l++) {
                 double u = uv4[0][l], v = uv4[1][l];
@@ -5745,9 +5791,6 @@ int bp_render_shading_type1(bp_doc *doc, bp_arena *arena, const bp_val *sh_dict,
     double sy = 8.0 * DBL_EPSILON * (surf->h + fabs(full_mat.f));
     ctx.tol_u = sx * fabs(ctx.inv.a) + sy * fabs(ctx.inv.c);
     ctx.tol_v = sx * fabs(ctx.inv.b) + sy * fabs(ctx.inv.d);
-    /* El lote solo puede tocar un eje si el primer punto está a tres pasos o menos de la zona de duda. */
-    ctx.tol4_u = ctx.tol_u + 3.0 * fabs(ctx.inv.a);
-    ctx.tol4_v = ctx.tol_v + 3.0 * fabs(ctx.inv.b);
     ctx.det = sh1_dif_productos(full_mat.a, full_mat.d, full_mat.b, full_mat.c);
 
     bp_val *bbox_val = bp_dict_get_resolved(doc, arena, sh_dict, "BBox");
