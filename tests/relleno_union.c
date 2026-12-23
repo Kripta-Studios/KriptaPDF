@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* Unión no nula y coberturas finas (ISO 32000-1, 8.5.3.3). Cada píxel interior contiene
  * 128 tiras de 1/256 px, repetidas bajo un único relleno al 50 % de opacidad. Las tiras
- * ocupan media celda: su contribución es 1/4 aunque se repitan. Se comprueba también la cuenta
- * de vueltas en subcolumnas donde el redondeo invierte los dos lados de una banda. */
+ * ocupan media celda: su contribución es 1/4 aunque se repitan. Un haz de tiras mucho más finas
+ * que una subcolumna, oblicuas y casi horizontales, se compara con el área que cubre. */
 #include "bp_rast.c"
 
 #ifdef KRIPTA_KR_LS
@@ -14,10 +14,9 @@ static int intervalos(void) {
     for (unsigned a = 0; a < 128; a++) {
         for (unsigned b = a; b <= 320; b++) {
             uint64_t bits[6] = {0};
-            ku_reves vuelta = {0};
-            ku_marcar((uint8_t *)bits, 70, 77, &vuelta);
-            ku_marcar((uint8_t *)bits, a, b, &vuelta);
-            if (vuelta.n) return 1;
+            ku_marcar((uint8_t *)bits, 70, 77);
+            ku_marcar((uint8_t *)bits, a, b);
+            ku_marcar((uint8_t *)bits, b, a > 0 ? a - 1 : 0);    /* invertido: vacío */
             for (unsigned i = 0; i < 384; i++) {
                 const unsigned dentro = (i >= 70 && i < 77) || (i >= a && i < b);
                 if ((bits[i >> 6] >> (i & 63) & 1u) != dentro) return 1;
@@ -27,44 +26,11 @@ static int intervalos(void) {
     return 0;
 }
 
-/* Entre 125 y 126 dos vueltas de ida y dos de vuelta se anulan. En las otras columnas
- * de signo opuesto prevalece una de las direcciones. La consulta afecta a varias teselas. */
-static int cruzados(void) {
-    enum { WS = 5120 };
-    uint64_t bits[WS / 64 + 1] = {0};
-    kr_bloque b = {0};
-    kr_tramo m = {0};
-    int peso[KR_BLQ] = {2, 1, 2, 3, 1};
-    const int extremos[][2] = {{117, 130}, {123, 122}, {126, 125}, {128, 127}, {4972, 4971}};
-    kr_ctx c = {.w = WS / 256, .ws = WS, .T = 4, .ls = 8, .nblq = 1, .blq = &b, .tm = &m, .pesos = peso,
-                .fin = {1, 1, 1}, .npar = {5, 0, 0}};
-    ku_reves v = {0};
-    for (int i = 0; i < 5; i++) {
-        b.xa[i] = (float)extremos[i][0];
-        b.xb[i] = (float)extremos[i][1];
-        b.tb[i] = 4;
-        ku_marcar((uint8_t *)bits, (uint32_t)extremos[i][0], (uint32_t)extremos[i][1], &v);
-    }
-    kr_medir(&c, 0);
-    if (v.n != 4 || v.v[0].a != 122 || v.v[3].b != 4972) return 1;
-    for (int i = 0; i < v.n; i++) ku_corregir(&c, (uint8_t *)bits, 1, v.v[i]);
-    ku_reves muchos = {0};
-    for (int i = 0; i < KU_INVERSIONES; i++) ku_marcar((uint8_t *)bits, 123, 122, &muchos);
-    ku_marcar((uint8_t *)bits, 4972, 4971, &muchos);
-    if (muchos.n != KU_INVERSIONES || muchos.v[muchos.n - 1].b != 4972) return 1;
-    ku_corregir(&c, (uint8_t *)bits, 1, muchos.v[muchos.n - 1]);
-    for (unsigned i = 0; i < WS; i++) {
-        const unsigned dentro = (i >= 117 && i < 130 && i != 125) || i == 4971;
-        if ((bits[i >> 6] >> (i & 63) & 1u) != dentro) return 1;
-    }
-    return 0;
-}
-
 /* Los dos lados comparten un vértice. Con pendientes iguales se anulan y con pendientes
  * consecutivas en doble precisión su orden es inequívoco, aunque sus abscisas redondeadas
  * coincidan en todas las subfilas de la banda. */
 static int vertice(void) {
-    kr_arista a = {.x0 = 8, .y0 = 0.125, .dx = 0.5, .u = 0, .v = 8};
+    kr_arista a = {.x0 = 8, .y0 = 0.5 * KU_PASO, .dx = 0.5, .u = 0, .v = 8};
     kr_arista b = a;
     b.v = 12;
     ku_tarea t = {0};
@@ -82,12 +48,12 @@ static int vertice(void) {
 static int orientaciones(void) {
     if (vertice()) return 1;
     /* La única subfila pasa por el vértice común. No aporta ningún corte. */
-    const bp_pt punta[] = {{2, 0.125}, {4, 0.25}, {3, 0.25}};
+    const bp_pt punta[] = {{2, 0.5 * KU_PASO}, {4, KU_PASO}, {3, KU_PASO}};
     const bp_pt a[] = {{2, 0}, {2, H}, {3, H}, {3, 0}};
     const bp_pt b[] = {{3, 0}, {3, H}, {2, H}, {2, 0}};
     const bp_pt c[] = {{2, 0}, {3, H}, {2, H}, {3, 0}};
     const bp_pt d[] = {{2, 0}, {2, H}, {3, 1}, {4, H}, {4, 0}};
-    kr_ctx ctx = {.w = W, .T = H * KR_NSUB, .ls = 8, .ctm = bp_mat_identity()};
+    kr_ctx ctx = {.w = W, .T = H * KU_NSUB, .ls = 8, .ctm = bp_mat_identity()};
     ku_tarea t = {0};
     kr_par p[16];
     kr_trozo tr = {.p = p};
@@ -142,11 +108,75 @@ static int comprobar(int sentido, bool juntas, int copias, int hilos) {
     }
     return 0;
 }
+
+/* Área del trozo del convexo p (n vértices, como mucho 4) que cae en el píxel (x, y). */
+static double area_en(const bp_pt *p, int n, int x, int y) {
+    bp_pt a[8], b[8];
+    memcpy(a, p, (size_t)n * sizeof(*a));
+    for (int l = 0; l < 4; l++) {
+        const double lim = l == 0 ? x : l == 1 ? x + 1 : l == 2 ? y : y + 1, s = l % 2 ? -1 : 1;
+        int m = 0;
+        for (int i = 0; i < n; i++) {
+            const bp_pt u = a[i], v = a[(i + 1) % n];
+            const double du = s * ((l < 2 ? u.x : u.y) - lim), dv = s * ((l < 2 ? v.x : v.y) - lim);
+            if (du >= 0) b[m++] = u;
+            if ((du < 0) != (dv < 0)) {
+                const double t = du / (du - dv);
+                b[m++] = (bp_pt){u.x + t * (v.x - u.x), u.y + t * (v.y - u.y)};
+            }
+        }
+        memcpy(a, b, (size_t)m * sizeof(*a));
+        n = m;
+    }
+    double s = 0;
+    for (int i = 0; i < n; i++) s += a[i].x * a[(i + 1) % n].y - a[(i + 1) % n].x * a[i].y;
+    return 0.5 * fabs(s);
+}
+
+/* Tiras paralelas que no se tocan, con huecos y anchos irregulares: la unión cubre la suma de sus
+ * áreas. La primera sale de (h[0], h[1]), cada una avanza (h[2], h[3]) y se reparten por (h[4], h[5]). */
+static bool haz(const double h[6], double *medio, double *mayor) {
+    static float pix[W * H * 4];
+    static double area[W * H];
+    enum { TIRAS = 6000 };
+    bp_path p;
+    bp_path_init(&p);
+    memset(area, 0, sizeof(area));
+    for (int i = 0; i < W * H * 4; i++) pix[i] = 1.0f;
+    unsigned azar = 20261223;
+    for (int i = 0; i < TIRAS; i++) {
+        azar = azar * 1664525u + 1013904223u;
+        const double t = (i + 0.4 * (azar >> 8) / 16777216.0) / TIRAS, g = (0.2 + 0.35 * (azar >> 20) / 4096.0) / TIRAS;
+        const double x = h[0] + t * h[4], y = h[1] + t * h[5], a = g * h[4], b = g * h[5];
+        const bp_pt q[4] = {{x, y}, {x + h[2], y + h[3]}, {x + h[2] + a, y + h[3] + b}, {x + a, y + b}};
+        bp_path_move(&p, q[0].x, q[0].y);
+        for (int k = 1; k < 4; k++) bp_path_line(&p, q[k].x, q[k].y);
+        bp_path_close(&p);
+        double x0 = q[0].x, x1 = x0, y0 = q[0].y, y1 = y0;
+        for (int k = 1; k < 4; k++) {
+            x0 = fmin(x0, q[k].x); x1 = fmax(x1, q[k].x);
+            y0 = fmin(y0, q[k].y); y1 = fmax(y1, q[k].y);
+        }
+        for (int v = y0 > 0 ? (int)y0 : 0; v < H && v < y1; v++)
+            for (int u = x0 > 0 ? (int)x0 : 0; u < W && u < x1; u++) area[v * W + u] += area_en(q, 4, u, v);
+    }
+    bp_surface s = {W, H, pix, false, NULL, 0.0f};
+    const kr_ctx c = {.surf = &s, .a = 1.0f, .bm = BP_BM_NORMAL, .path = &p, .ctm = bp_mat_identity(), .w = W};
+    const bool hecho = ku_barrer(c, H, 4 * TIRAS, 2, 0, H);
+    bp_path_free(&p);
+    *medio = *mayor = 0;
+    for (int i = 0; i < W * H; i++) {
+        const double e = fabs(1.0 - pix[4 * i] - area[i]);
+        *medio += e / (W * H);
+        if (e > *mayor) *mayor = e;
+    }
+    return hecho;
+}
 #endif
 
 int main(void) {
 #ifdef KRIPTA_KR_LS
-    if (intervalos() || cruzados() || orientaciones()) {
+    if (intervalos() || orientaciones()) {
         fprintf(stderr, "La unión de intervalos no coincide con sus muestras\n");
         return 1;
     }
@@ -157,6 +187,15 @@ int main(void) {
                     fprintf(stderr, "Cobertura incorrecta (signo %d, juntas %d, copias %d)\n", signo, j, r);
                     return 1;
                 }
+    const double haces[][6] = {{0.5, -1, 3.7, H + 2, W - 5, 0}, {9.5, -1, -9.1, H + 2, W - 10, 0}, {0, -1, W, 1.3, 0, H}};
+    for (int i = 0; i < 3; i++) {
+        double medio, mayor;
+        const bool hecho = haz(haces[i], &medio, &mayor);
+        if (!hecho || medio > 0.005 || mayor > 0.015) {
+            fprintf(stderr, "Haz %d: error medio %.5f, máximo %.5f\n", i, medio, mayor);
+            return 1;
+        }
+    }
 #endif
     return 0;
 }

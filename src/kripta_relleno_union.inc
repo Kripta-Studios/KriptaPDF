@@ -2,12 +2,22 @@
 /* Relleno no nulo por unión de intervalos (ISO 32000-1, 8.5.3.3).
  *
  * Si cada lazo corta las subfilas en un intervalo y todos tienen el mismo sentido, la cuenta de
- * vueltas solo se anula fuera de su unión. Basta un bit por muestra. Una inversión del orden al
- * redondear dos cortes obliga a volver a contar en esas muestras, incluidas las multiplicidades.
- * Se usan las mismas subfilas, pasos y cortes de KR. El color y el alfa se aplican una sola vez.
+ * vueltas solo se anula fuera de su unión. Basta un bit por muestra, y marcar un intervalo cuesta casi
+ * lo mismo con cualquier resolución. Por eso lleva más muestras que KR: KU_NSUB subfilas y hasta
+ * 1 << KU_LS subcolumnas. Un trazado denso de trazos mucho más finos que un píxel las necesita, porque
+ * el error de cada cobertura baja con el número de muestras. El color y el alfa se aplican una vez.
+ *
+ * Precisión. La de KR: los lados de una banda conservan su orden salvo por el redondeo de los dos
+ * cortes, y un intervalo que sale invertido mide menos que una subcolumna. Se da por vacío.
  *
  * Hasta comprobar las hipótesis de todos los lazos y reservar la memoria no se pinta nada. En
  * cualquier otro caso (también par-impar y recortes) se conserva la rejilla de vueltas. */
+
+#define KU_NSUB 8                 /* subfilas por fila */
+#define KU_PASO (1.0 / KU_NSUB)
+#define KU_LS 10                  /* log2 de las subcolumnas por píxel, menos si la superficie es ancha */
+#define KU_MEDIA 16.0             /* subcolumnas por intervalo, de media, que bastan: con más se baja hasta KRIPTA_KR_LS */
+_Static_assert(KU_NSUB << KU_LS <= UINT16_MAX, "la cuenta de un píxel no cabe");
 
 typedef struct ku_vertice {
     bp_pt pt;
@@ -25,6 +35,8 @@ typedef struct ku_ctx {
     ku_tarea *t;
 } ku_ctx;
 
+static inline double ku_x(const kr_arista *e, int t) { return kr_x_paso(e, t, KU_PASO); }
+
 /* La arista se evalúa siempre desde su propia primera subfila, también cuando se comparte entre bandas. */
 static bool ku_lado(const ku_vertice *a, const ku_vertice *b, kr_arista *e) {
     if (b->pt.y - a->pt.y < 1e-12) return false;
@@ -35,9 +47,9 @@ static bool ku_lado(const ku_vertice *a, const ku_vertice *b, kr_arista *e) {
 }
 
 /* Dos rectas solo pueden intercambiar el orden en la banda si tienen distinto orden en sus dos extremos.
- * El redondeo de los cortes de una banda muy estrecha se comprueba después, al marcar sus muestras. */
+ * El redondeo de los cortes de una banda muy estrecha se ve después, al marcar sus muestras. */
 static bool ku_banda(kr_trozo *tr, ku_tarea *t, const kr_arista *e, const kr_arista *f, int u, int v, double S) {
-    const double d0 = kr_x(f, u) - kr_x(e, u), d1 = kr_x(f, v - 1) - kr_x(e, v - 1);
+    const double d0 = ku_x(f, u) - ku_x(e, u), d1 = ku_x(f, v - 1) - ku_x(e, v - 1);
     /* Si la única muestra está justo en un vértice común y ambas aristas arrancan en ella,
      * los dos cortes tienen el mismo origen y paso acumulado cero, incluso al cuantizar. */
     if (d0 == 0.0 && d1 == 0.0 && v == u + 1 && e->u == u && f->u == u) return true;
@@ -58,11 +70,10 @@ static bool ku_banda(kr_trozo *tr, ku_tarea *t, const kr_arista *e, const kr_ari
     t->area += (fabs(d0) + fabs(d1)) * (0.5 * (v - u));
     const kr_arista *a = sentido > 0 ? e : f, *b = sentido > 0 ? f : e;
     kr_par *p = &tr->p[tr->n++];
-    p->peso = 1;
-    p->xa = (float)(kr_fijo(kr_x(a, a->u) * S) + 0.5);
-    p->da = a->v - a->u > 1 ? (float)kr_fijo(a->dx * (0.25 * S)) : 0.0f;
-    p->xb = (float)(kr_fijo(kr_x(b, b->u) * S) + 0.5);
-    p->db = b->v - b->u > 1 ? (float)kr_fijo(b->dx * (0.25 * S)) : 0.0f;
+    p->xa = (float)(kr_fijo(ku_x(a, a->u) * S) + 0.5);
+    p->da = a->v - a->u > 1 ? (float)kr_fijo(a->dx * (KU_PASO * S)) : 0.0f;
+    p->xb = (float)(kr_fijo(ku_x(b, b->u) * S) + 0.5);
+    p->db = b->v - b->u > 1 ? (float)kr_fijo(b->dx * (KU_PASO * S)) : 0.0f;
     p->ta = (float)u;
     p->tb = (float)v;
     p->desfase = b->u - a->u;
@@ -134,7 +145,7 @@ static bool ku_contorno(const kr_ctx *c, kr_trozo *tr, ku_tarea *t, const bp_pt 
             }
         } else {
             if (i == n) return false;
-            pila[k] = (ku_vertice){q, kr_acotar(ceil(4.0 * q.y - 0.5), 0, c->T), mapa[h]};
+            pila[k] = (ku_vertice){q, kr_acotar(ceil(KU_NSUB * q.y - 0.5), 0, c->T), mapa[h]};
             mapa[h] = ++k;
         }
     }
@@ -184,163 +195,105 @@ static void ku_extraer(void *arg, int k) {
     }
 }
 
-/* Intervalos de cortes invertidos por el redondeo. Si hay muchos se unen los últimos en una sola
- * consulta a la cuenta de vueltas, con coste y memoria acotados por teselas. */
-typedef struct ku_vuelta { int a, b; } ku_vuelta;
-enum { KU_INVERSIONES = 8 };
-typedef struct ku_reves { ku_vuelta v[KU_INVERSIONES]; int n; } ku_reves;
-
-/* Una subcolumna. Como la coordenada ya lleva media celda de sesgo, el corte es como mucho x
- * si y solo si su valor antes de truncar es menor que x + 1. */
-static inline bool ku_en_muestra(const kr_ctx *c, int t, int x) {
-    const float f = (float)t, limite = (float)(x + 1);
-    int w = 0;
-    for (int j = 0; j < c->nblq; j++) {
-        const kr_tramo *m = &c->tm[j];
-        if (t >= m->hi || t < m->lo) continue;
-        const double dt = (double)(t - m->lo);
-        if (m->tipo == KR_DOS && (m->x0 + m->m0 * dt >= x + 1 || m->x1 + m->m1 * dt < x)) continue;
-        const kr_bloque *b = c->blq + j;
-        const int *peso = c->pesos + j * KR_BLQ;
-        const int n = kr_llenas(c, j, m->tipo);
-        if (m->tipo == KR_DOS) {
-            for (int i = 0; i < n; i++) {
-                const float s = f - b->ta[i];
-                const int a = BP_MASF(s, b->da[i], b->xa[i]) < limite;
-                const int z = BP_MASF(s, b->db[i], b->xb[i]) < limite;
-                w += (a - z) * (((s >= 0.0f) & (f < b->tb[i])) ? peso[i] : 0);
-            }
-        } else {
-            const int *desfase = c->desfases + (j - c->fin[KR_DOS]) * KR_BLQ;
-            for (int i = 0; i < n; i++) {
-                const float s = f - b->ta[i];
-                const int u = desfase[i];
-                const float sa = s + (float)(u > 0 ? u : 0), sz = s + (float)(u < 0 ? -u : 0);
-                const int a = BP_MASF(sa, b->da[i], b->xa[i]) < limite;
-                const int z = BP_MASF(sz, b->db[i], b->xb[i]) < limite;
-                w += (a - z) * (((s >= 0.0f) & (f < b->tb[i])) ? peso[i] : 0);
-            }
-        }
-    }
-    return w != 0;
-}
-
-static void ku_corregir(const kr_ctx *c, uint8_t *d, int t, ku_vuelta tramo) {
-    if (tramo.a + 1 == tramo.b) {
-        uint64_t *q = (uint64_t *)(void *)d + (tramo.a >> 6);
-        const uint64_t bit = UINT64_C(1) << (tramo.a & 63);
-        if (ku_en_muestra(c, t, tramo.a)) *q |= bit;
-        else *q &= ~bit;
-        return;
-    }
-    enum { PASO = 4096 };
-    int v[PASO];
-    for (int x = tramo.a; x < tramo.b; x += PASO) {
-        const int n = tramo.b - x < PASO ? tramo.b - x : PASO;
-        memset(v, 0, (size_t)n * sizeof(*v));
-        for (int j = 0; j < c->nblq; j++) {
-            const kr_tramo *m = &c->tm[j];
-            if (t >= m->hi || t < m->lo) continue;
-            const double dt = (double)(t - m->lo);
-            if (m->tipo == KR_DOS && (m->x0 + m->m0 * dt >= x + n || m->x1 + m->m1 * dt < x)) continue;
-            const kr_bloque *b = c->blq + j;
-            const int *peso = c->pesos + j * KR_BLQ;
-            const int *desfase = m->tipo == KR_DOS ? NULL : c->desfases + (j - c->fin[KR_DOS]) * KR_BLQ;
-            const int l = kr_llenas(c, j, m->tipo);
-            for (int i = 0; i < l; i++) {
-                const float f = (float)t;
-                if (f < b->ta[i] || f >= b->tb[i]) continue;
-                const int u = desfase ? desfase[i] : 0;
-                const float sa = f - b->ta[i] + (float)(u > 0 ? u : 0);
-                const float sb = f - b->ta[i] + (float)(u < 0 ? -u : 0);
-                const int a = (int)BP_MASF(sa, b->da[i], b->xa[i]) - x;
-                const int z = (int)BP_MASF(sb, b->db[i], b->xb[i]) - x;
-                if (a < n) v[a < 0 ? 0 : a] += peso[i];
-                if (z < n) v[z < 0 ? 0 : z] -= peso[i];
-            }
-        }
-        uint64_t *q = (uint64_t *)(void *)d;
-        for (int i = 0, w = 0; i < n; i++) {
-            w += v[i];
-            const uint64_t bit = UINT64_C(1) << ((x + i) & 63);
-            if (w) q[(x + i) >> 6] |= bit;
-            else q[(x + i) >> 6] &= ~bit;
-        }
-    }
-}
-
-/* Un bit por muestra, también en las palabras que cruzan el límite del intervalo. */
-static inline void ku_marcar(uint8_t *d, uint32_t a, uint32_t b, ku_reves *r) {
-    const uint32_t n = b - a;
+/* Las muestras [a, b) de una subfila, por palabras. */
+static inline void ku_marcar(uint8_t *d, uint32_t a, uint32_t b) {
+    if ((int32_t)(b - a) <= 0) return;
     uint64_t *q = (uint64_t *)(void *)d;
-#if defined(__aarch64__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-    /* En NEON suele ser más barato modificar cuatro bytes sin alinear. Hay ocho bytes de guarda
-     * detrás de la última palabra de cada subfila, también si a == b == ws. */
-    if (n <= 25u) {
-        uint8_t *p = d + (a >> 3);
-        uint32_t v;
-        memcpy(&v, p, sizeof(v));
-        v |= ((1u << n) - 1u) << (a & 7u);
-        memcpy(p, &v, sizeof(v));
-        return;
-    }
-#endif
-    if (n <= 63u) {
-        const uint64_t v = (UINT64_C(1) << n) - 1u;
-        const unsigned bit = a & 63u;
-        q[a >> 6] |= v << bit;
-        if (n + bit > 64u) q[(a >> 6) + 1] |= v >> (64u - bit);
-    } else if (b > a) {
-        const unsigned i = a >> 6, j = b >> 6;
-        q[i] |= UINT64_MAX << (a & 63u);
-        if (j > i + 1) memset(q + i + 1, 255, (size_t)(j - i - 1) * sizeof(*q));
-        q[j] |= (UINT64_C(1) << (b & 63u)) - 1u;
-    } else {
-        if (r->n < KU_INVERSIONES) r->v[r->n++] = (ku_vuelta){(int)b, (int)a};
-        else {
-            if ((int)b < r->v[KU_INVERSIONES - 1].a) r->v[KU_INVERSIONES - 1].a = (int)b;
-            if ((int)a > r->v[KU_INVERSIONES - 1].b) r->v[KU_INVERSIONES - 1].b = (int)a;
-        }
-    }
+    const unsigned i = a >> 6, j = b >> 6;
+    const uint64_t va = UINT64_MAX << (a & 63u), vb = (UINT64_C(1) << (b & 63u)) - 1u;
+    if (i == j) { q[i] |= va & vb; return; }
+    q[i] |= va;
+    for (unsigned k = i + 1; k < j; k++) q[k] = UINT64_MAX;
+    q[j] |= vb;
 }
 
-static void ku_fila(const kr_ctx *c, int y, uint8_t *d, uint16_t *cnt, kr_corte *o, kr_cortes_fn cortes) {
-    const int t0 = y * KR_NSUB, np = 1 << (c->ls - 3), stride = c->ws / 8 + 8;
-    ku_reves vuelta[KR_NSUB] = {0};
-    memset(d, 0, (size_t)stride * KR_NSUB);
+/* Los intervalos de un bloque sin desfases en KU_JUNTAS subfilas. Primero sus máscaras y su sitio, en una
+ * pasada vectorial; luego las marcas. Las de parejas vecinas suelen caer unas encima de otras: van a saltos
+ * por el bloque y alternan las subfilas, para no esperar a la escritura anterior.
+ * todas: todas las parejas están activas. Las de relleno del bloque miden cero. */
+#define KU_JUNTAS 4
+#define KU_TANDAS 32
+BP_X86_INTEGRAR static inline void ku_cortar(const kr_bloque *restrict b, uint8_t *restrict d, size_t salto, int t, bool todas) {
+    enum { CORTO = 25 };              /* con el desplazamiento dentro del octeto, cabe en 32 bits */
+    const uint32_t largo = 1u << 31;  /* v y pos llevan entonces la longitud y la primera muestra */
+    uint32_t v[KU_JUNTAS][KR_BLQ], pos[KU_JUNTAS][KR_BLQ];
+    for (int s = 0; s < KU_JUNTAS; s++) {
+        const float ts = (float)(t + s);
+        uint32_t *restrict vs = v[s], *restrict ps = pos[s];
+        for (int i = 0; i < KR_BLQ; i++) {
+            const float dt = ts - b->ta[i];
+            float xa = BP_MASF(dt, b->da[i], b->xa[i]), xb = BP_MASF(dt, b->db[i], b->xb[i]);
+            if (!todas) {
+                const bool activa = (dt >= 0.0f) & (ts < b->tb[i]);
+                xa = activa ? xa : 0.0f;
+                xb = activa ? xb : 0.0f;
+            }
+            const uint32_t x = (uint32_t)(int32_t)xa, l = (uint32_t)(int32_t)xb - x;
+            const uint32_t mascara = ((1u << (l & 31u)) - 1u) << (x & 7u);
+            vs[i] = l > CORTO ? l : mascara;
+            ps[i] = l > CORTO ? largo | x : x >> 3;
+        }
+    }
+    for (int k = 0; k < KR_BLQ / KU_TANDAS; k++)
+        for (int i = k; i < KR_BLQ; i += KR_BLQ / KU_TANDAS)
+            for (int s = 0; s < KU_JUNTAS; s++) {
+                uint8_t *q = d + (size_t)s * salto;
+                const uint32_t p = pos[s][i], m = v[s][i];
+                if (__builtin_expect((p & largo) == 0, 1)) {
+                    uint32_t x;
+                    memcpy(&x, q + p, sizeof(x));
+                    x |= m;
+                    memcpy(q + p, &x, sizeof(x));
+                    continue;
+                }
+                const uint32_t x = p ^ largo;
+                if (m > 57u) { ku_marcar(q, x, x + m); continue; }
+                uint64_t y;
+                memcpy(&y, q + (x >> 3), sizeof(y));
+                y |= ((UINT64_C(1) << m) - 1u) << (x & 7u);
+                memcpy(q + (x >> 3), &y, sizeof(y));
+            }
+}
+static void ku_bloque(const kr_bloque *b, uint8_t *d, size_t salto, int t, bool todas) {
+    for (int s = 0; s < KU_NSUB; s += KU_JUNTAS)
+        if (todas) ku_cortar(b, d + (size_t)s * salto, salto, t + s, true);
+        else ku_cortar(b, d + (size_t)s * salto, salto, t + s, false);
+}
+BP_X86_VERSION(void, ku_bloque, (const kr_bloque *b, uint8_t *d, size_t salto, int t, bool todas), (b, d, salto, t, todas))
+
+/* Octetos de una subfila, con una palabra de guarda. */
+static inline size_t ku_salto(const kr_ctx *c) { return (size_t)c->ws / 8 + 8; }
+
+static void ku_fila(const kr_ctx *c, int y, uint8_t *d, uint16_t *cnt) {
+    const int t0 = y * KU_NSUB, np = 1 << (c->ls - 3);
+    const size_t salto = ku_salto(c);
+    memset(d, 0, salto * KU_NSUB);
     for (int j = 0; j < c->nblq; j++) {
         const kr_tramo *m = &c->tm[j];
-        if (t0 >= m->hi || t0 + KR_NSUB <= m->lo) continue;
+        if (t0 >= m->hi || t0 + KU_NSUB <= m->lo) continue;
         const kr_bloque *b = &c->blq[j];
         if (m->tipo == KR_DOS) {
-            const bool todas = t0 >= m->lo2 && t0 + KR_NSUB <= m->hi2;
-            if (todas) kr8_celdas(cortes, b, (float)t0, (float)c->ws, ~0u, c->lut, o);
-            else cortes(b, (float)t0, (float)c->ws, ~0u, false, false, c->lut, o);
-            for (int s = 0; s < KR_NSUB; s++) {
-                uint8_t *q = d + s * stride;
-                for (int i = 0; i < o->n[s]; i++) ku_marcar(q, o->a[s][i], o->b[s][i], &vuelta[s]);
-            }
+            BP_X86_LLAMAR(ku_bloque, (b, d, salto, t0, t0 >= m->lo2 && t0 + KU_NSUB <= m->hi2));
         } else {
             const int n = kr_llenas(c, j, m->tipo);
             const int *dt = c->desfases + (j - c->fin[KR_DOS]) * KR_BLQ;
-            for (int s = 0; s < KR_NSUB; s++) {
+            for (int s = 0; s < KU_NSUB; s++) {
                 const float ts = (float)(t0 + s);
-                uint8_t *q = d + s * stride;
+                uint8_t *q = d + (size_t)s * salto;
                 for (int i = 0; i < n; i++) {
                     if (ts < b->ta[i] || ts >= b->tb[i]) continue;
                     const float t = ts - b->ta[i];
                     const float sa = t + (float)(dt[i] > 0 ? dt[i] : 0), sb = t + (float)(dt[i] < 0 ? -dt[i] : 0);
                     const int a = (int)BP_MASF(sa, b->da[i], b->xa[i]), z = (int)BP_MASF(sb, b->db[i], b->xb[i]);
-                    ku_marcar(q, (uint32_t)a, (uint32_t)z, &vuelta[s]);
+                    ku_marcar(q, (uint32_t)a, (uint32_t)z);
                 }
             }
         }
     }
     memset(cnt, 0, (size_t)c->w * sizeof(*cnt));
-    for (int s = 0; s < KR_NSUB; s++) {
-        for (int i = 0; i < vuelta[s].n; i++) ku_corregir(c, d + s * stride, t0 + s, vuelta[s].v[i]);
-        for (int x = 0; x < c->w; x++) {
-            const uint8_t *q = d + s * stride + x * np;
+    for (int s = 0; s < KU_NSUB; s++) {
+        const uint8_t *q = d + (size_t)s * salto;
+        for (int x = 0; x < c->w; x++, q += np) {
             unsigned sum = 0;
             for (int i = 0; i < np; i += 8) {
                 uint64_t mask;
@@ -350,19 +303,17 @@ static void ku_fila(const kr_ctx *c, int y, uint8_t *d, uint16_t *cnt, kr_corte 
             cnt[x] += (uint16_t)sum;
         }
     }
-    kr_pintar_fila(c, cnt, y);
+    kr_pintar_fila(c, cnt, KU_NSUB, y);
 }
 
 static void ku_obrero(void *arg, int k) {
     kr_ctx *c = (kr_ctx *)arg;
     uint8_t *d = (uint8_t *)(c->mem + (size_t)k * c->tam);
-    uint16_t *cnt = (uint16_t *)(void *)(d + (c->ws / 8 + 8) * KR_NSUB);
-    kr_corte *o = (kr_corte *)(void *)(cnt + ((c->w + 1) & ~1));
-    kr_cortes_fn cortes = kr_cortes_elegir();
+    uint16_t *cnt = (uint16_t *)(void *)(d + ku_salto(c) * KU_NSUB);
     for (;;) {
         const int y = atomic_fetch_add_explicit(&c->fila, 1, memory_order_relaxed);
         if (y >= c->y1) return;
-        ku_fila(c, y, d, cnt, o, cortes);
+        ku_fila(c, y, d, cnt);
     }
 }
 
@@ -396,7 +347,7 @@ static void ku_unicas(kr_ctx *c) {
                 j = (j + 1) & (m - 1);
                 intento++;
             }
-            if (v[j] && intento < 4) { v[j]->peso++; cub[kr_cubo(c, p)]--; continue; }
+            if (v[j] && intento < 4) { cub[kr_cubo(c, p)]--; continue; }
             if (i != pos) tr->p[pos] = *p;
             v[j] = tr->p + pos++;
         }
@@ -405,21 +356,23 @@ static void ku_unicas(kr_ctx *c) {
     free(v);
 }
 
-static bool ku_barrer(kr_ctx c, int64_t total, int nt, int f0, int f1) {
+static bool ku_barrer(kr_ctx c, int h, int64_t total, int nt, int f0, int f1) {
+    int ls = KU_LS;
+    while (c.w + 2 > KR_CELDAS_MAX >> ls) ls--;
+    kr_medidas(&c, h * KU_NSUB, ls);
+    c.es_union = true;
     c.ntr = (int)((total - 1) / KR_TROZO + 1);
     if (c.ntr > KR_TROZOS_MAX) c.ntr = KR_TROZOS_MAX;
     if (c.ntr > c.path->sub_len) c.ntr = c.path->sub_len;
     ku_tarea tareas[KR_TROZOS_MAX] = {0};
     ku_ctx ctx = {&c, tareas};
     /* Cada banda termina por lo menos una arista. Hay a lo sumo total parejas. Los dos tipos
-     * de bloque se completan por separado. Tras los pesos ordenados se reserva un peso temporal
-     * por pareja para conservar su multiplicidad al calcular la casilla. */
+     * de bloque se completan por separado. */
     kr_par *pares = (kr_par *)malloc((size_t)total * sizeof(kr_par));
-    c.pesos = (int *)malloc((2 * (size_t)total + 2 * KR_BLQ) * sizeof(int));
     c.tr = (kr_trozo *)calloc((size_t)c.ntr, sizeof(kr_trozo));
     c.cubos = (int *)calloc((size_t)c.ntr * (size_t)c.ncub, sizeof(int));
     c.izq = (int *)calloc((size_t)c.T + 1, sizeof(int));
-    bool ok = pares && c.pesos && c.tr && c.cubos && c.izq;
+    bool ok = pares && c.tr && c.cubos && c.izq;
     void *mem_blq = NULL;
     if (ok) {
         int inicio = 0;
@@ -428,7 +381,6 @@ static bool ku_barrer(kr_ctx c, int64_t total, int nt, int f0, int f1) {
             const int fin = (int)((int64_t)c.path->sub_len * (k + 1) / c.ntr);
             c.tr[k].si = inicio;
             c.tr[k].p = p;
-            c.tr[k].pesos = c.pesos + total + 2 * KR_BLQ + (p - pares);
             for (; inicio < fin; inicio++) {
                 const int n = BP_SUB_COUNT(&c.path->subs[inicio]);
                 if (n >= 2) p += n;
@@ -448,30 +400,41 @@ static bool ku_barrer(kr_ctx c, int64_t total, int nt, int f0, int f1) {
         cortes += t->cortes;
         area += t->area;
     }
-    /* Coste de marcar las palabras interiores. Con más de una palabra por intervalo de media
-     * conviene el barrido por diferencias, que solo visita los dos extremos. */
-    if (ok && area * (1 << c.ls) > (double)cortes * 64.0) ok = false;
+    /* Si los intervalos pasan de media de un doceavo de píxel cuesta menos el barrido por diferencias,
+     * que solo visita los dos extremos. */
+    if (ok && area * 12.0 > (double)cortes) ok = false;
+    /* Los intervalos anchos no necesitan subcolumnas tan finas, y con menos se marcan de una vez. */
+    int menos = 0;
+    while (c.ls - menos > KRIPTA_KR_LS && area * (double)(1 << (c.ls - menos)) > (double)cortes * KU_MEDIA) menos++;
+    if (ok && menos) {
+        const float f = 1.0f / (float)(1 << menos);
+        for (int k = 0; k < c.ntr; k++)
+            for (int i = 0; i < c.tr[k].n; i++) {
+                kr_par *p = &c.tr[k].p[i];
+                p->xa = (p->xa - 0.5f) * f + 0.5f; p->da *= f;
+                p->xb = (p->xb - 0.5f) * f + 0.5f; p->db *= f;
+            }
+        c.ls -= menos;
+        c.ws = c.w << c.ls;
+        c.por_ws = 1.0f / (float)c.ws;
+    }
     if (ok) {
         ku_unicas(&c);
         c.desfases = (int *)malloc(((size_t)dispares + 1) * sizeof(int));
-        ok = c.desfases && kr_ordenar(&c, nt, &mem_blq);
+        ok = c.desfases && kr_ordenar(&c, KU_NSUB, nt, &mem_blq);
     }
     free(pares);
     if (c.y0 < f0) c.y0 = f0;
     if (c.y1 > f1) c.y1 = f1;
     if (ok && c.y0 < c.y1) {
         if (nt > c.y1 - c.y0) nt = c.y1 - c.y0;
-        uint8_t lut[256][16];
-        kr_tabla(lut);
-        c.lut = lut;
         atomic_init(&c.fila, c.y0);
-        c.tam = ((size_t)(c.ws / 8 + 8) * KR_NSUB + ((size_t)c.w + 1) * sizeof(uint16_t) + sizeof(kr_corte) + 63) & ~(size_t)63;
+        c.tam = (ku_salto(&c) * KU_NSUB + ((size_t)c.w + 1) * sizeof(uint16_t) + 63) & ~(size_t)63;
         c.mem = (char *)malloc((size_t)nt * c.tam);
         ok = c.mem != NULL;
         if (ok) bp_p_repartir(ku_obrero, &c, nt, nt);
     }
     free(c.mem);
-    free(c.pesos);
     free(c.desfases);
     free(mem_blq);
     free(c.tm);

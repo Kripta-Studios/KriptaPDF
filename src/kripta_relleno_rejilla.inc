@@ -49,6 +49,7 @@
 #define KR_CLASES 20              /* clases de altura de las parejas: potencias de dos de subfilas */
 #define KR_CASILLAS_LOG2 6        /* tope de la cuadrícula de cada cubo: 64 x 64 casillas */
 #define KR_NSUB BP_K0_SUBFILAS
+#define KR_PASO (1.0 / KR_NSUB)
 #define KR_LS_MIN 6               /* lo que piden los núcleos vectoriales del resolver */
 #define KR_LS_RECORTE 10          /* un recorte decide el píxel entero: más subcolumnas para fallar menos junto a la mitad */
 #define KR_CELDAS_MAX (1 << 20)   /* (ancho + 2) << ls: ver «Precisión» */
@@ -88,10 +89,8 @@ enum { KR_DOS, KR_SUMA, KR_RESTA, KR_TIPOS };
  * subfilas [ta, tb). En la suelta, b es el tope de la derecha. cas: su casilla (kr_casilla). */
 typedef struct kr_par {
     float xa, da, xb, db, ta, tb;
-    /* En la unión el desfase de los cortes determina el tipo y el peso se guarda aparte
-     * antes de sustituirlo por la casilla. */
-    union { int tipo, desfase; };
-    union { int cas, peso; };
+    union { int tipo, desfase; };   /* en la unión, el tipo sale del desfase de los cortes */
+    int cas;
 } kr_par;
 
 /* Las parejas, por bloques de vectores de un solo tipo. */
@@ -109,7 +108,6 @@ typedef struct kr_trozo {
     kr_par *p;
     int n;
     int *izq;                     /* vueltas a la izquierda de x = 0: diferencias por subfila (NULL: ninguna) */
-    int *pesos;                   /* unión: multiplicidades del trozo antes de colocarlo por casillas */
     kr_arista pend;               /* arista a la espera de pareja */
     bool hay, fallo;              /* fallo: sin memoria o con coordenadas enormes */
 } kr_trozo;
@@ -133,7 +131,7 @@ typedef struct kr_ctx {
     int nblq, fin[KR_TIPOS];      /* fin: primer bloque tras los de cada tipo */
     int npar[KR_TIPOS];
     int *izq;                     /* vueltas a la izquierda, por subfila */
-    int *pesos;                   /* unión: multiplicidades por pareja en lugar de por bloque */
+    bool es_union;                /* las parejas son bandas de kripta_relleno_union.inc */
     int *desfases;                /* unión: diferencia de subfila inicial de los dos lados de una banda */
     int y0, y1;                   /* filas que toca el path */
     char *mem;                    /* un puesto de tam bytes por hilo */
@@ -153,9 +151,11 @@ static inline double kr_fijo(double x) { BP_FIJARF(x); return x; }
 
 /* ---------------------------------------------------------------- del path a las parejas */
 
-static inline double kr_x(const kr_arista *e, int t) {
-    return BP_SUMA(e->x0, kr_fijo(kr_fijo(((double)t + 0.5) * 0.25) - e->y0), e->dx);
+/* paso: píxeles de una subfila a la siguiente (KR_PASO; la unión tiene el suyo). */
+static inline double kr_x_paso(const kr_arista *e, int t, double paso) {
+    return BP_SUMA(e->x0, kr_fijo(kr_fijo(((double)t + 0.5) * paso) - e->y0), e->dx);
 }
+static inline double kr_x(const kr_arista *e, int t) { return kr_x_paso(e, t, KR_PASO); }
 
 static void kr_izquierda(const kr_ctx *c, kr_trozo *t, int dir, int u, int v) {
     if (u >= v) return;
@@ -249,7 +249,7 @@ static inline int kr_cubo(const kr_ctx *c, const kr_par *p) {
     const int ta = (int)p->ta, l = (int)p->tb - ta;
     int s = 31 - __builtin_clz((unsigned)l);
     if (s < c->smin) s = c->smin;
-    const int tipo = c->pesos ? (p->desfase ? KR_SUMA : KR_DOS) : p->tipo;
+    const int tipo = c->es_union ? (p->desfase ? KR_SUMA : KR_DOS) : p->tipo;
     return tipo * (c->ncub / KR_TIPOS) + c->base[s] + (ta >> s);
 }
 
@@ -273,7 +273,7 @@ static inline int kr_hilbert(int lado, int x, int y) {
 
 static inline int kr_casilla(const kr_ctx *c, const kr_par *p) {
     const int q = c->cas0[kr_cubo(c, p)], lado = 1 << (q & 15);
-    if (c->pesos && p->desfase) return q >> 4;
+    if (c->es_union && p->desfase) return q >> 4;
     const float dt = p->tb - p->ta, xa1 = p->xa + p->da * dt, xb1 = p->xb + p->db * dt;
     const float x0 = p->xa < p->xb ? p->xa : p->xb, x1 = xa1 < xb1 ? xa1 : xb1;
     int i = (int)(x0 * c->por_ws * (float)lado), j = (int)(x1 * c->por_ws * (float)lado);
@@ -314,10 +314,7 @@ static void kr_contar_casillas(void *vctx, int k) {
     kr_ctx *c = (kr_ctx *)vctx;
     const kr_trozo *t = &c->tr[k];
     int *cas = c->casillas + (size_t)k * (size_t)c->ncas;
-    for (int j = 0; j < t->n; j++) {
-        if (t->pesos) t->pesos[j] = t->p[j].peso;
-        cas[t->p[j].cas = kr_casilla(c, &t->p[j])]++;
-    }
+    for (int j = 0; j < t->n; j++) cas[t->p[j].cas = kr_casilla(c, &t->p[j])]++;
 }
 
 /* Las parejas del trozo k, a su sitio en los bloques. */
@@ -328,12 +325,11 @@ static void kr_colocar(void *vctx, int k) {
     for (int j = 0; j < t->n; j++) {
         const kr_par *p = &t->p[j];
         const int s = cas[p->cas]++, i = s % KR_BLQ;
-        if (t->pesos) c->pesos[s] = t->pesos[j];
         kr_bloque *b = &c->blq[s / KR_BLQ];
         b->xa[i] = p->xa; b->da[i] = p->da;
         b->xb[i] = p->xb; b->db[i] = p->db;
         b->ta[i] = p->ta; b->tb[i] = p->tb;
-        if (c->pesos && p->desfase) c->desfases[s - c->fin[KR_DOS] * KR_BLQ] = p->desfase;
+        if (c->es_union && p->desfase) c->desfases[s - c->fin[KR_DOS] * KR_BLQ] = p->desfase;
     }
 }
 
@@ -353,7 +349,7 @@ static void kr_medir(void *vctx, int j) {
     kr_tramo *m = &c->tm[j];
     m->tipo = 0;
     while (j >= c->fin[m->tipo]) m->tipo++;
-    if (c->pesos || m->tipo != KR_DOS) {
+    if (c->es_union || m->tipo != KR_DOS) {
         m->peso = 1;
         m->cuantos = kr_llenas(c, j, m->tipo);
     }
@@ -596,16 +592,17 @@ typedef struct kr_sitio { int j, px, fin; bool dentro; } kr_sitio;
 
 #include "kripta_relleno_rejilla_8bits.inc"
 
-static void kr_pintar_fila(const kr_ctx *c, const uint16_t *cnt, int y) {
+/* cnt: muestras de dentro de cada píxel, de nsub << ls. */
+static void kr_pintar_fila(const kr_ctx *c, const uint16_t *cnt, int nsub, int y) {
     const int w = c->w;
     const size_t fila = (size_t)y * (size_t)w;
     if (c->mascara) {
         uint8_t *m = c->mascara + fila;
-        const int mitad = KR_NSUB << c->ls >> 1;
+        const int mitad = nsub << c->ls >> 1;
         for (int px = 0; px < w; px++) m[px] = cnt[px] < mitad ? 0 : m[px];
         return;
     }
-    const float inv = 1.0f / (float)(KR_NSUB << c->ls);
+    const float inv = 1.0f / (float)(nsub << c->ls);
     for (int px = 0; px < w; px++) {
         const size_t idx = fila + (size_t)px;
         if (cnt[px] == 0 || (c->clip && !c->clip[idx])) continue;
@@ -623,7 +620,7 @@ static void kr_obrero(void *vctx, int k) {
         const int y = atomic_fetch_add_explicit(&c->fila, 1, memory_order_relaxed);
         if (y >= c->y1) break;
         kr8_fila(c, &p, y);
-        kr_pintar_fila(c, p.cnt, y);
+        kr_pintar_fila(c, p.cnt, KR_NSUB, y);
     }
     kr8_cerrar(&p);
 }
@@ -655,8 +652,9 @@ static bool kr_trocear(kr_ctx *c, int64_t total, kr_par **parejas) {
     return true;
 }
 
-/* Tras kr_extraer: el sitio de cada pareja, los bloques y las vueltas a la izquierda. false sin memoria. */
-static bool kr_ordenar(kr_ctx *c, int nt, void **mem_blq) {
+/* Tras kr_extraer: el sitio de cada pareja, los bloques y las vueltas a la izquierda. nsub: subfilas por fila.
+ * false sin memoria. */
+static bool kr_ordenar(kr_ctx *c, int nsub, int nt, void **mem_blq) {
     int n = 0, lo = c->T, hi = 0;
     c->cas0 = (int *)malloc((size_t)c->ncub * sizeof(int));
     if (!c->cas0) return false;
@@ -693,7 +691,7 @@ static bool kr_ordenar(kr_ctx *c, int nt, void **mem_blq) {
     if (!*mem_blq || !c->tm) return false;
     c->blq = (kr_bloque *)(void *)(((uintptr_t)*mem_blq + 63u) & ~(uintptr_t)63u);
     bp_p_repartir(kr_colocar, c, c->ntr, nt);
-    if (!c->pesos && c->fin[KR_DOS]) bp_p_repartir(kr_agrupar, c, (c->fin[KR_DOS] + KR_GRUPO - 1) / KR_GRUPO, nt);
+    if (!c->es_union && c->fin[KR_DOS]) bp_p_repartir(kr_agrupar, c, (c->fin[KR_DOS] + KR_GRUPO - 1) / KR_GRUPO, nt);
     bp_p_repartir(kr_medir, c, c->nblq, nt);
     for (int j = 0; j < c->nblq; j++) {
         if (c->tm[j].lo < lo) lo = c->tm[j].lo;
@@ -708,9 +706,18 @@ static bool kr_ordenar(kr_ctx *c, int nt, void **mem_blq) {
         if (t < lo) lo = t;
         if (t >= hi) hi = t + 1;
     }
-    c->y0 = lo / KR_NSUB;
-    c->y1 = (hi + KR_NSUB - 1) / KR_NSUB;
+    c->y0 = lo / nsub;
+    c->y1 = (hi + nsub - 1) / nsub;
     return true;
+}
+
+/* Las medidas de una rejilla de T subfilas y 1 << ls subcolumnas por píxel. */
+static void kr_medidas(kr_ctx *c, int T, int ls) {
+    c->T = T; c->ls = ls; c->ws = c->w << ls;
+    c->por_ws = 1.0f / (float)c->ws;
+    while (c->T >> c->smin > 512) c->smin++;
+    for (int s = c->smin; s < KR_CLASES; s++) { c->base[s] = c->ncub; c->ncub += (c->T >> s) + 1; }
+    c->ncub *= KR_TIPOS;
 }
 
 #include "kripta_relleno_union.inc"
@@ -729,16 +736,13 @@ static bool kr_barrer(kr_ctx c, const bp_path *path, bp_mat ctm, bool even_odd, 
     }
     if (total == 0 || total > (1 << 30)) return false;
 
-    c.path = path; c.ctm = ctm; c.w = w; c.T = h * KR_NSUB; c.ls = ls; c.ws = w << ls;
-    c.por_ws = 1.0f / (float)c.ws;
+    c.path = path; c.ctm = ctm; c.w = w;
     c.par_impar = even_odd;
     atomic_init(&c.fallo, 0);
-    while (c.T >> c.smin > 512) c.smin++;
-    for (int s = c.smin; s < KR_CLASES; s++) { c.base[s] = c.ncub; c.ncub += (c.T >> s) + 1; }
-    c.ncub *= KR_TIPOS;
     int nt = num_threads > 1 ? num_threads : 1;
     if (nt > 64) nt = 64;
-    if (!even_odd && !c.mascara && ku_barrer(c, total, nt, f0, f1)) return true;
+    if (!even_odd && !c.mascara && ku_barrer(c, h, total, nt, f0, f1)) return true;
+    kr_medidas(&c, h * KR_NSUB, ls);
 
     uint8_t lut[256][16];
     kr_tabla(lut);
@@ -754,7 +758,7 @@ static bool kr_barrer(kr_ctx c, const bp_path *path, bp_mat ctm, bool even_odd, 
     }
     if (ok) {
         bp_p_repartir(kr_extraer, &c, c.ntr, nt);
-        ok = !atomic_load(&c.fallo) && kr_ordenar(&c, nt, &mem_blq);
+        ok = !atomic_load(&c.fallo) && kr_ordenar(&c, KR_NSUB, nt, &mem_blq);
     }
     if (ok) {
         c.y0 = c.y0 > f0 ? c.y0 : f0;
