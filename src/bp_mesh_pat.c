@@ -33,7 +33,8 @@ typedef enum bp_cs_kind {
     BP_CS_RGB  = 1,
     BP_CS_CMYK = 2,
     BP_CS_TINT = 3,
-    BP_CS_INDEXED = 4
+    BP_CS_INDEXED = 4,
+    BP_CS_LAB = 5
 } bp_cs_kind;
 
 enum { BP_CS_MAX_COMPS = 32 }; /* las tintas que admite un DeviceN (ISO 32000-1, anexo C) */
@@ -48,6 +49,7 @@ typedef struct bp_cs_info {
     uint8_t *lookup;
     size_t lookup_len;
     kripta_cal cal; /* si él, su alternativo o su base son CalGray o CalRGB */
+    double lab[4]; /* el /Range de Lab, si lo es él, su alternativo o su base */
 } bp_cs_info;
 
 static void bp_cs_destroy(bp_cs_info *cs) {
@@ -127,6 +129,18 @@ static bool bp_cs_parse_basic(bp_doc *doc, bp_arena *arena, bp_val *cs_val,
     return false;
 }
 
+/* bp_cs_parse_basic, y también Lab con su /Range. */
+static bool bp_cs_parse_base(bp_doc *doc, bp_arena *arena, bp_val *cs_val, bp_cs_kind *kind, int *comps, bp_cs_info *cs) {
+    if (bp_cs_parse_basic(doc, arena, cs_val, kind, comps, &cs->cal, 0)) return true;
+    cs_val = bp_resolve(doc, arena, cs_val);
+    if (!cs_val || cs_val->type != BP_VAL_ARRAY || cs_val->u.arr.len < 2 ||
+        !bp_val_is_name(bp_resolve(doc, arena, cs_val->u.arr.items[0]), "Lab")) return false;
+    bp_lab_rango(doc, arena, cs_val, cs->lab);
+    *kind = BP_CS_LAB;
+    *comps = 3;
+    return true;
+}
+
 /* Un espacio que no se entiende queda en DeviceRGB. */
 static void bp_cs_init(bp_doc *doc, bp_arena *arena, bp_val *cs_val, bp_cs_info *out) {
     memset(out, 0, sizeof(*out));
@@ -137,7 +151,7 @@ static void bp_cs_init(bp_doc *doc, bp_arena *arena, bp_val *cs_val, bp_cs_info 
         return;
     }
 
-    if (bp_cs_parse_basic(doc, arena, cs_val, &out->kind, &out->n_comps, &out->cal, 0)) return;
+    if (bp_cs_parse_base(doc, arena, cs_val, &out->kind, &out->n_comps, out)) return;
 
     if (cs_val->type == BP_VAL_ARRAY && cs_val->u.arr.len >= 1) {
         bp_val *tag = bp_resolve(doc, arena, cs_val->u.arr.items[0]);
@@ -153,7 +167,7 @@ static void bp_cs_init(bp_doc *doc, bp_arena *arena, bp_val *cs_val, bp_cs_info 
                 }
                 bp_val *alt = cs_val->u.arr.items[2];
                 bp_val *tint = cs_val->u.arr.items[3];
-                if (!bp_cs_parse_basic(doc, arena, alt, &out->alt_kind, &out->alt_comps, &out->cal, 0)) {
+                if (!bp_cs_parse_base(doc, arena, alt, &out->alt_kind, &out->alt_comps, out)) {
                     out->alt_kind = BP_CS_RGB;
                     out->alt_comps = 3;
                 }
@@ -168,7 +182,7 @@ static void bp_cs_init(bp_doc *doc, bp_arena *arena, bp_val *cs_val, bp_cs_info 
                 int hival = (int)bp_val_int(bp_resolve(doc, arena, cs_val->u.arr.items[2]), 255);
                 if (hival < 0) hival = 0;
                 if (hival > 255) hival = 255;
-                if (!bp_cs_parse_basic(doc, arena, base, &out->alt_kind, &out->alt_comps, &out->cal, 0)) {
+                if (!bp_cs_parse_base(doc, arena, base, &out->alt_kind, &out->alt_comps, out)) {
                     out->alt_kind = BP_CS_RGB;
                     out->alt_comps = 3;
                 }
@@ -216,12 +230,32 @@ static inline void bp_basic_to_rgb(bp_cs_kind kind, const double *c,
     }
 }
 
+/* L*a*b* a sRGB, con la misma cuenta que bp_render.c. */
+static void bp_cs_lab(const bp_cs_info *cs, const double *c, float *r, float *g, float *b) {
+    const double L = bp_clampd(c[0], 0.0, 100.0), fy = (L + 16.0) / 116.0;
+    const double f[3] = {fy + bp_clampd(c[1], cs->lab[0], cs->lab[1]) / 500.0, fy, fy - bp_clampd(c[2], cs->lab[2], cs->lab[3]) / 200.0};
+    double t[3];
+    for (int i = 0; i < 3; i++) t[i] = f[i] * f[i] * f[i] > 0.008856 ? f[i] * f[i] * f[i] : (f[i] - 16.0 / 116.0) / 7.787;
+    const double X = t[0] * 0.95047, Y = t[1], Z = t[2] * 1.08883;
+    const double v[3] = {3.2406 * X - 1.5372 * Y - 0.4986 * Z, -0.9689 * X + 1.8758 * Y + 0.0415 * Z,
+                         0.0557 * X - 0.2040 * Y + 1.0570 * Z};
+    float *const sal[3] = {r, g, b};
+    for (int i = 0; i < 3; i++)
+        *sal[i] = bp_clampf((float)(v[i] > 0.0031308 ? 1.055 * pow(v[i], 1.0 / 2.4) - 0.055 : 12.92 * v[i]), 0.0f, 1.0f);
+}
+
+/* Un color del propio espacio, o del alternativo, o de la base. */
+static inline void bp_cs_base_rgb(const bp_cs_info *cs, bp_cs_kind kind, const double *c, float *r, float *g, float *b) {
+    if (kind == BP_CS_LAB) bp_cs_lab(cs, c, r, g, b);
+    else bp_basic_to_rgb(kind, c, r, g, b);
+}
+
 static inline void bp_cs_a_rgb_sin_cal(const bp_cs_info *cs, const double *c,
                                 float *r, float *g, float *b) {
     if (cs->kind == BP_CS_TINT && cs->tint_fn) {
         double alt[8] = {0};
         bp_func_eval(cs->tint_fn, c, cs->n_comps, alt, cs->alt_comps);
-        bp_basic_to_rgb(cs->alt_kind, alt, r, g, b);
+        bp_cs_base_rgb(cs, cs->alt_kind, alt, r, g, b);
         return;
     }
     if (cs->kind == BP_CS_INDEXED && cs->lookup) {
@@ -235,10 +269,14 @@ static inline void bp_cs_a_rgb_sin_cal(const bp_cs_info *cs, const double *c,
                 base[k] = (double)cs->lookup[off + (size_t)k] / 255.0;
             }
         }
-        bp_basic_to_rgb(cs->alt_kind, base, r, g, b);
+        if (cs->alt_kind == BP_CS_LAB) {
+            base[0] *= 100.0;
+            for (int k = 0; k < 2; k++) base[1 + k] = cs->lab[2 * k] + base[1 + k] * (cs->lab[2 * k + 1] - cs->lab[2 * k]);
+        }
+        bp_cs_base_rgb(cs, cs->alt_kind, base, r, g, b);
         return;
     }
-    bp_basic_to_rgb(cs->kind, c, r, g, b);
+    bp_cs_base_rgb(cs, cs->kind, c, r, g, b);
 }
 
 static inline void bp_cs_to_rgb(const bp_cs_info *cs, const double *c, float *r, float *g, float *b) {

@@ -783,6 +783,8 @@ bp_ps_func *bp_func_compile(bp_doc *doc, bp_arena *arena, bp_val *func_val);
 void bp_func_free(bp_ps_func *fn);
 int bp_func_entradas(const bp_ps_func *fn); /* pares de /Domain */
 void bp_func_eval(const bp_ps_func *fn, const double *in, int n_in, double *out, int n_out);
+/* /Range de un espacio [/Lab dic], {amin, amax, bmin, bmax}: de -100 a 100 si no lo da (ISO 32000-1, tabla 65). */
+void bp_lab_rango(bp_doc *doc, bp_arena *arena, const bp_val *cs, double rango[4]);
 /* ¿Es cs Separation /None, o DeviceN con todas las tintas /None? Pintar con él no deja marca (ISO 32000-1, 8.6.6.4 y 8.6.6.5). */
 bool bp_cs_sin_marca(bp_doc *doc, bp_arena *arena, const bp_val *cs);
 /* ¿Cambia /Resources algún espacio de dispositivo con DefaultGray, DefaultRGB o DefaultCMYK? (kripta_cs_defecto.inc) */

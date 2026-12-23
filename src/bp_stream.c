@@ -1023,6 +1023,16 @@ static void bp_parse_base_cs(bp_doc *doc, bp_arena *arena, bp_val *cs,
     }
 }
 
+void bp_lab_rango(bp_doc *doc, bp_arena *arena, const bp_val *cs, double rango[4]) {
+    rango[0] = rango[2] = -100.0;
+    rango[1] = rango[3] = 100.0;
+    if (!cs || cs->type != BP_VAL_ARRAY || cs->u.arr.len < 2) return;
+    const bp_val *d = bp_resolve(doc, arena, cs->u.arr.items[1]);
+    const bp_val *r = d && d->type == BP_VAL_DICT ? bp_dict_get_resolved(doc, arena, d, "Range") : NULL;
+    if (!r || r->type != BP_VAL_ARRAY || r->u.arr.len < 4) return;
+    for (int k = 0; k < 4; k++) rango[k] = bp_val_num(bp_resolve(doc, arena, r->u.arr.items[k]), rango[k]);
+}
+
 bool bp_cs_sin_marca(bp_doc *doc, bp_arena *arena, const bp_val *cs) {
     if (!cs || cs->type != BP_VAL_ARRAY || cs->u.arr.len < 4) return false;
     const bp_val *tipo = bp_resolve(doc, arena, cs->u.arr.items[0]);
@@ -1134,6 +1144,8 @@ static void bp_parse_indexed_cs(bp_doc *doc, bp_arena *arena, bp_val *cs, bp_ima
         tbl = decoded;
     }
 
+    double rango[4] = {0};
+    if (info->base_cs == BP_CS_LAB) bp_lab_rango(doc, arena, base_cs, rango);
     if (tbl && tbl_len > 0) {
         for (int idx = 0; idx <= hival; idx++) {
             size_t off = (size_t)idx * (size_t)base_comps;
@@ -1158,8 +1170,8 @@ static void bp_parse_indexed_cs(bp_doc *doc, bp_arena *arena, bp_val *cs, bp_ima
             } else if (info->base_cs == BP_CS_LAB) {
                 float fr, fg, fb;
                 float L = tbl[off] * (100.0f / 255.0f);
-                float a = (float)((int)tbl[off + 1] - 128);
-                float b_ch = (float)((int)tbl[off + 2] - 128);
+                float a = (float)(rango[0] + tbl[off + 1] / 255.0 * (rango[1] - rango[0]));
+                float b_ch = (float)(rango[2] + tbl[off + 2] / 255.0 * (rango[3] - rango[2]));
                 bp_lab_to_rgb(L, a, b_ch, &fr, &fg, &fb);
                 r = (uint8_t)(fr * 255.0f + 0.5f);
                 g = (uint8_t)(fg * 255.0f + 0.5f);
@@ -1255,6 +1267,7 @@ static bool bp_parse_image_info(bp_doc *doc, bp_arena *arena, const bp_val *img_
         if (info->cs_type == BP_CS_INDEXED) {
             info->dmax[c] = (double)((1u << info->bpc) - 1u);
         } else if (info->cs_type == BP_CS_LAB && !info->transformacion) {
+            /* La tabla 90 dice el /Range del espacio; MuPDF, PDFium y PDFKit leen de -128 a 127, y así se queda. */
             info->dmin[0] = 0.0; info->dmax[0] = 100.0;
             info->dmin[1] = -128.0; info->dmax[1] = 127.0;
             info->dmin[2] = -128.0; info->dmax[2] = 127.0;

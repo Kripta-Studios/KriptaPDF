@@ -237,8 +237,11 @@ static void bp_eval_color_depth(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
         break;
     }
     case BP_CS_LAB: {
-        if (n_comps >= 3) {
-            bp_lab_to_rgb((float)comps[0], (float)comps[1], (float)comps[2], out_rgb);
+        if (n_comps >= 3) { /* lo que se sale de /Range se ajusta (8.6.5.4) */
+            double r[4];
+            bp_lab_rango(doc, arena, cs_obj, r);
+            bp_lab_to_rgb((float)bp_clampd(comps[0], 0.0, 100.0), (float)bp_clampd(comps[1], r[0], r[1]),
+                          (float)bp_clampd(comps[2], r[2], r[3]), out_rgb);
         }
         break;
     }
@@ -307,6 +310,13 @@ static void bp_eval_color_depth(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
             (size_t)idx * (size_t)n_base + (size_t)n_base <= lut_len) {
             double bc[16] = {0};
             for (int k = 0; k < n_base; k++) bc[k] = lut[(size_t)idx * (size_t)n_base + (size_t)k] / 255.0;
+            if (base_kind == BP_CS_LAB) { /* de 0 a 255 es el intervalo de cada componente (8.6.6.3) */
+                double r[4];
+                bp_lab_rango(doc, arena, base_obj, r);
+                bc[0] *= 100.0;
+                bc[1] = r[0] + bc[1] * (r[1] - r[0]);
+                bc[2] = r[2] + bc[2] * (r[3] - r[2]);
+            }
             bp_eval_color_depth(doc, arena, fc, base_kind, base_obj, bc, n_base, out_rgb, depth + 1);
         }
         free(decoded);
@@ -334,14 +344,6 @@ static void bp_color_inicial(bp_doc *doc, bp_arena *arena, bp_func_cache *fc, bp
     out_rgb[0] = out_rgb[1] = out_rgb[2] = 0.0f;
     if (cs == BP_CS_GRAY || cs == BP_CS_RGB || cs == BP_CS_CALGRAY || cs == BP_CS_CALRGB) return;
     if (cs == BP_CS_CMYK && !icc) c[3] = 1.0;
-    if (cs == BP_CS_LAB && cs_obj->u.arr.len >= 2) {
-        const bp_val *d = bp_resolve(doc, arena, cs_obj->u.arr.items[1]);
-        const bp_val *r = d && d->type == BP_VAL_DICT ? bp_dict_get_resolved(doc, arena, d, "Range") : NULL;
-        for (int k = 0; r && r->type == BP_VAL_ARRAY && r->u.arr.len >= 4 && k < 2; k++) {
-            c[1 + k] = bp_clampd(0.0, bp_val_num(bp_resolve(doc, arena, r->u.arr.items[2 * k]), -100.0),
-                                 bp_val_num(bp_resolve(doc, arena, r->u.arr.items[2 * k + 1]), 100.0));
-        }
-    }
     if (cs == BP_CS_SEPARATION || cs == BP_CS_DEVICEN) {
         const bp_val *t = cs == BP_CS_DEVICEN && cs_obj->u.arr.len >= 2 ? bp_resolve(doc, arena, cs_obj->u.arr.items[1]) : NULL;
         n = t && t->type == BP_VAL_ARRAY ? (int)bp_clampd((double)t->u.arr.len, 1.0, BP_CS_TINTAS) : 1;
