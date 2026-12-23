@@ -222,7 +222,9 @@ static bool bp_pa_mezclas(bp_pz_obra *B, bp_pz_lista *L, const double *xs, int e
         L->mixtas = (bp_pz_mixta *)malloc((size_t)(2 * ex * ey) * sizeof(*L->mixtas));
         L->piezas = (bp_pz_pieza *)malloc(BP_PZ_MAX * sizeof(*L->piezas));
         L->v = (double *)malloc((size_t)4 * BP_PZ_MAX * (BP_PZ_VERT + 1) * sizeof(*L->v));
-        bien = B->quitado && g.suyos && L->mixtas && L->piezas && L->v && bp_pz_celda_mirar(B, L, &g);
+        L->fondos = (int *)malloc((size_t)(2 * ex * ey) * sizeof(*L->fondos));
+        L->de = (int (*)[2])malloc(BP_PZ_MAX * sizeof(*L->de));
+        bien = B->quitado && g.suyos && L->mixtas && L->piezas && L->v && L->fondos && L->de && bp_pz_celda_mirar(B, L, &g);
         free(B->quitado);
         B->quitado = NULL;
     }
@@ -268,7 +270,19 @@ static void bp_pa_preparar(bp_pat_node *node, bp_arena *arena) {
     bp_pz_lista L = {0};
     bp_pz_obra B = {.node = node, .fino = fino, .limite = {cx1, cy1}};
     int nx, ny;
+    const bp_pz_molde *M = node->all_rects ? NULL : bp_pz_molde_de(node);
+    struct bp_pz_celda *z = NULL;
     if (!xs || !ys) goto fin;
+    if (M) {
+        const struct bp_pa_rejilla *o = M->node->pa_rejilla;
+        nx = o->ex + 1;
+        ny = o->ey + 1;
+        memcpy(xs, o->xs, (size_t)nx * sizeof(double));
+        memcpy(ys, o->ys, (size_t)ny * sizeof(double));
+        z = bp_pz_molde_usar(M, node, arena);
+        if (!z) goto fin;
+        goto cortada;
+    }
 rejilla:
     nx = ny = 0;
     xs[nx++] = cx0; xs[nx++] = cx1; xs[nx++] = cx2;
@@ -291,10 +305,12 @@ rejilla:
         goto rejilla;
     }
     if (nx < 2 || ny < 2 || (size_t)(nx - 1) * (size_t)(ny - 1) > BP_PA_MAX_REJILLA) goto fin;
+cortada:;
     const int ex = nx - 1, ey = ny - 1;
     dueno = (short *)malloc((size_t)ex * (size_t)ey * sizeof(short));
     if (!dueno) goto fin;
-    if (!node->all_rects && !bp_pa_mezclas(&B, &L, xs, ex, ys, ey, mas == 0, dueno)) goto fin;
+    if (M) memcpy(dueno, M->dueno, (size_t)(ex * ey) * sizeof(short));
+    else if (!node->all_rects && !bp_pa_mezclas(&B, &L, xs, ex, ys, ey, mas == 0, dueno)) goto fin;
 
     /* Lo que se ve en cada rectángulo elemental: la figura de más arriba que lo contiene, dentro de la BBox (la
      * rejilla hace que cada uno esté entero dentro o fuera de cada figura). */
@@ -319,16 +335,15 @@ rejilla:
 
     kd = (struct bp_pa_kd *)malloc((size_t)(2 * ex * ey) * sizeof(struct bp_pa_kd));
     short *hoja = (short *)bp_arena_alloc(arena, (size_t)(ex * ey) * sizeof(short));
-    bp_pa_arbol A = {xs, ys, dueno, ex, node, kd, hoja, 0, L.mixtas};
+    bp_pa_arbol A = {xs, ys, dueno, ex, node, kd, hoja, 0, z ? z->mixtas : L.mixtas};
     if (!kd || !hoja || bp_pa_kd_hacer(&A, 0, ex, 0, ey, 0) != 0) goto fin;
     struct bp_pa_rejilla *g = (struct bp_pa_rejilla *)bp_arena_alloc(arena, sizeof(*g));
     double *cortes = (double *)bp_arena_alloc(arena, (size_t)(nx + ny) * sizeof(double));
     struct bp_pa_kd *arbol = (struct bp_pa_kd *)bp_arena_alloc(arena, (size_t)A.n * sizeof(*arbol));
     if (!g || !cortes || !arbol) goto fin;
-    if (L.n_mixtas > 0) {
-        node->pa_piezas = bp_pz_celda_hacer(&L, arena);
-        if (!node->pa_piezas) goto fin;
-        struct bp_pz_celda *z = node->pa_piezas;
+    if (L.n_mixtas > 0 && !(z = bp_pz_celda_hacer(&L, arena))) goto fin;
+    if (z) {
+        node->pa_piezas = z;
         z->lisa = ex == 1 && ey == 1;
         for (int k = 0; k < 4 && z->lisa; k++) {
             z->fondo[k] = k < 3 ? z->mixtas[0].pm[k] : z->mixtas[0].a;
@@ -345,14 +360,13 @@ rejilla:
     node->n_pa = A.n;
     node->pa_rejilla = g;
     node->pa_ok = true;
+    bp_pz_molde_guardar(node, &L, dueno, ex * ey, arena);
 fin:
     free(xs);
     free(ys);
     free(dueno);
     free(kd);
-    free(L.mixtas);
-    free(L.piezas);
-    free(L.v);
+    bp_pz_lista_soltar(&L);
     free(B.t);
 }
 

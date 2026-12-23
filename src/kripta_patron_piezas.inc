@@ -61,6 +61,7 @@ typedef struct bp_pz_mixta {
     const bp_pat_node *hijo;
     float pm[3], a;
     double media[4];
+    double inv;                /* 1 entre su área */
     double x0, y0, ix, iy;     /* su índice: el origen y los cuadros por unidad de cada eje */
     int cubo, palabras;        /* las piezas que tocan el cuadro k, un bit cada una: palabras desde cubo + k * palabras */
 } bp_pz_mixta;
@@ -409,8 +410,39 @@ typedef struct bp_pz_lista {
     bp_pz_mixta *mixtas;
     bp_pz_pieza *piezas;
     double *v;
+    int *fondos;               /* de cada mixta, la figura del fondo */
+    int (*de)[2];              /* de cada pieza, la figura que se ve en ella y la de justo fuera */
     int n_mixtas, n, nv;
 } bp_pz_lista;
+
+static void bp_pz_lista_soltar(bp_pz_lista *L) {
+    free(L->mixtas);
+    free(L->piezas);
+    free(L->v);
+    free(L->fondos);
+    free(L->de);
+}
+
+/* El fondo de una mixta, por su figura. */
+static void bp_pz_mixta_color(bp_pz_mixta *m, const bp_pat_node *node, int fondo) {
+    bp_pz_color(node, fondo, m->pm, &m->a, &m->hijo, &m->rama);
+}
+
+/* La media de una mixta, de sus piezas (p, las de la celda). */
+static void bp_pz_mixta_media(bp_pz_mixta *m, const bp_pz_pieza *p) {
+    for (int k = 0; k < 4; k++) {
+        m->media[k] = k < 3 ? m->pm[k] : m->a;
+        for (int i = m->p0; i < m->p0 + m->n; i++) m->media[k] += p[i].cambio[k] * p[i].area * m->inv;
+    }
+}
+
+/* Lo que se ve en la pieza p y justo fuera, por sus figuras. */
+static void bp_pz_pieza_color(bp_pz_pieza *p, const bp_pat_node *node, const int de[2]) {
+    bp_pz_color(node, de[0], p->pm, &p->a, &p->hijo, &p->rama);
+    bp_pz_color(node, de[1], p->pm_fuera, &p->a_fuera, &p->hijo_fuera, &p->rama_fuera);
+    for (int k = 0; k < 3; k++) p->cambio[k] = (double)p->pm[k] - (double)p->pm_fuera[k];
+    p->cambio[3] = (double)p->a - (double)p->a_fuera;
+}
 
 /* Añade la pieza q, en la que se ve dueno y justo fuera, fuera. */
 static bool bp_pz_pieza_nueva(bp_pz_lista *L, int fondo, const bp_pat_node *node, const bp_pa_pol *q, int dueno, int fuera,
@@ -479,10 +511,9 @@ static bool bp_pz_pieza_nueva(bp_pz_lista *L, int fondo, const bp_pat_node *node
         p->sector[k] = (signed char)(i < 0 ? 0 : i);
     }
     p->area = 0.5 * s;
-    bp_pz_color(node, dueno, p->pm, &p->a, &p->hijo, &p->rama);
-    bp_pz_color(node, fuera, p->pm_fuera, &p->a_fuera, &p->hijo_fuera, &p->rama_fuera);
-    for (int k = 0; k < 3; k++) p->cambio[k] = (double)p->pm[k] - (double)p->pm_fuera[k];
-    p->cambio[3] = (double)p->a - (double)p->a_fuera;
+    L->de[L->n][0] = dueno;
+    L->de[L->n][1] = fuera;
+    bp_pz_pieza_color(p, node, L->de[L->n]);
     p->fondo = dueno == fondo ? 1 : fuera == fondo ? -1 : 0;
     L->n++;
     return true;
@@ -559,7 +590,8 @@ static int bp_pz_rectangulo(bp_pz_obra *B, bp_pz_lista *L, const double r[4], co
     bp_pz_mixta *m = &L->mixtas[L->n_mixtas];
     memset(m, 0, sizeof(*m));
     m->p0 = L->n;
-    bp_pz_color(node, fondo, m->pm, &m->a, &m->hijo, &m->rama);
+    L->fondos[L->n_mixtas] = fondo;
+    bp_pz_mixta_color(m, node, fondo);
     if (aqui && !bp_pz_piezas_de_lazos(B, L, Z, fondo, aqui)) return BP_PZ_VARIOS;
     for (int i = 0; i < B->n; i++) {
         if (B->t[i].dueno == fondo) continue;
@@ -571,11 +603,8 @@ static int bp_pz_rectangulo(bp_pz_obra *B, bp_pz_lista *L, const double r[4], co
     m->y0 = r[1];
     m->ix = BP_PZ_CUADROS / (r[2] - r[0]);
     m->iy = BP_PZ_CUADROS / (r[3] - r[1]);
-    const double inv = 1.0 / ((r[2] - r[0]) * (r[3] - r[1]));
-    for (int k = 0; k < 4; k++) {
-        m->media[k] = k < 3 ? m->pm[k] : m->a;
-        for (int i = m->p0; i < L->n; i++) m->media[k] += L->piezas[i].cambio[k] * L->piezas[i].area * inv;
-    }
+    m->inv = 1.0 / ((r[2] - r[0]) * (r[3] - r[1]));
+    bp_pz_mixta_media(m, L->piezas);
     return node->n_ops + L->n_mixtas++;
 }
 
@@ -669,6 +698,8 @@ static bool bp_pz_compactar(bp_pz_lista *L, const bp_pz_rejilla *g, int figuras)
         bp_pz_mixta x = L->mixtas[i];
         if (!nueva[i]) continue;
         memmove(&L->piezas[n], &L->piezas[x.p0], (size_t)x.n * sizeof(*L->piezas));
+        memmove(&L->de[n], &L->de[x.p0], (size_t)x.n * sizeof(*L->de));
+        L->fondos[m] = L->fondos[i];
         x.p0 = n;
         n += x.n;
         nueva[i] = m;
@@ -751,6 +782,13 @@ static inline int bp_pz_siguiente(uint64_t *bits, int palabras) {
     return -1;
 }
 
+static void bp_pz_celda_sumar(struct bp_pz_celda *z) {
+    memset(z->suma, 0, sizeof(z->suma));
+    for (int i = 0; i < z->n; i++) {
+        for (int k = 0; k < 4; k++) z->suma[k] += z->piezas[i].cambio[k] * z->piezas[i].area;
+    }
+}
+
 /* Pasa la lista a la memoria de la página. */
 static struct bp_pz_celda *bp_pz_celda_hacer(const bp_pz_lista *L, bp_arena *arena) {
     size_t cubos = 0;
@@ -783,11 +821,11 @@ static struct bp_pz_celda *bp_pz_celda_hacer(const bp_pz_lista *L, bp_arena *are
             }
         }
     }
-    for (int i = 0; i < z->n; i++) {
-        for (int k = 0; k < 4; k++) z->suma[k] += p[i].cambio[k] * p[i].area;
-    }
+    bp_pz_celda_sumar(z);
     return z;
 }
+
+#include "kripta_patron_moldes.inc"
 
 /* ==================== Lo común a un polígono y una pieza ==================== */
 

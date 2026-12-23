@@ -3108,6 +3108,7 @@ struct bp_pat_node {
     const bp_pat_node **pa_hijos; /* los patrones hijos, sin repetir */
     int n_pa_hijos;
     bp_arena *pa_arena;
+    struct bp_pz_moldes *pa_moldes; /* las celdas ya partidas del relleno (kripta_patron_moldes.inc), o NULL */
     bp_pat_node *pa_ligero[BP_PA_LIGEROS]; /* con menos vértices, para verlo pequeño (kripta_patron_ligero.inc) */
     bool pa_mirado[BP_PA_LIGEROS];
     bool incoloro;             /* PaintType 2: la celda se pinta con color[] */
@@ -3118,6 +3119,7 @@ typedef struct bp_pat_cache {
     bp_pat_node **nodes;
     int len;
     int cap;
+    struct bp_pz_moldes *moldes;
     int formularios;  /* formularios leídos dentro de las celdas */
     bool rechazado;   /* alguna celda pinta algo que el árbol no representa: el patrón va por kripta_patron_mosaico.inc */
 } bp_pat_cache;
@@ -4028,6 +4030,7 @@ static void bp_pat_compute_mean(bp_pat_node *node) {
 }
 
 /* Partición de la celda para la media exacta por área (kripta_patron_media_area.inc). */
+static struct bp_pz_moldes *bp_pz_moldes_nuevos(bp_arena *arena);
 static void bp_pa_preparar(bp_pat_node *node, bp_arena *arena);
 static void bp_pa_dar_media(bp_pat_node *node);
 
@@ -4531,6 +4534,8 @@ static bp_pat_node *bp_parse_pattern_node(bp_doc *doc, bp_arena *arena, const bp
         return NULL;
     }
 
+    if (!cache->moldes) cache->moldes = bp_pz_moldes_nuevos(arena);
+    node->pa_moldes = cache->moldes;
     bp_pa_preparar(node, arena);
     if (node->pa_piezas) bp_pa_dar_media(node);
     else bp_pat_compute_mean(node);
