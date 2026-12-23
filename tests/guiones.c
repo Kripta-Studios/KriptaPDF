@@ -53,7 +53,52 @@ static pdf pdf_de_prueba(void) {
     return p;
 }
 
+/* El dibujo por franjas sobre un fondo opaco tiene que coincidir con la composición ordinaria. Un
+ * lienzo translúcido o transparente conserva su alfa real. Hay intersecciones, remates fuera de página,
+ * intervalos cortos y largos por fila, distinta tinta de los guiones y un cambio de modo de fusión. */
+static void guiones_por_franjas(void) {
+    enum { W = 557, H = 523, BYTES = W * H * 4 };
+    texto c = {0};
+    for (int i = 0; i < 167; i++) {
+        if (i == 131) poner(&c, "q /M gs ");
+        if (i == 133) poner(&c, "Q ");
+        poner(&c, "0.%03d 0.%03d 0.%03d RG %d w [0.%05d 0.%05d] 0 d %d %d m %d %d l S\n",
+              137 * i % 997, 659 * i % 997, 823 * i % 997, 2 + i % 17, 1 + 29 * i % 1039, 1 + 233 * i % 1637,
+              59 * i % 733 - 60, 83 * i % 739 - 80, 71 * i % 683 - 71, 229 * i % 707 - 93);
+    }
+    pdf p = {0};
+    pdf_arbol(&p, 1, 3, 2);
+    pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] /Contents 4 0 R"
+                  " /Resources << /ExtGState << /M << /BM /Multiply >> >> >> >>", W, H);
+    pdf_flujo(&p, c.b, c.n, "%s", "");
+    free(c.b);
+    pdf_acabar(&p);
+    bp_doc *d = pdf_abrir(&p);
+    uint8_t *a = (uint8_t *)malloc(BYTES), *b = (uint8_t *)malloc(BYTES);
+    if (!a || !b) exit(2);
+    static const uint32_t fondos[] = {0xC27432FFu, 0xC2743279u, 0xC2743200u};
+    for (int j = 0; j < 3; j++) {
+        bp_render_opts opts = {0};
+        opts.bg_rgba = fondos[j];
+        opts.num_threads = 1;
+        COMPROBAR(bp_render_page(d, 0, W, H, &opts, a) == 0, "guiones, fondo %d en serie", j);
+        opts.num_threads = 8;
+        COMPROBAR(bp_render_page(d, 0, W, H, &opts, b) == 0, "guiones, fondo %d por franjas", j);
+        int distintos = 0, pintados = 0;
+        for (int i = 0; i < BYTES; i += 4) {
+            distintos += memcmp(a + i, b + i, 4) != 0;
+            pintados += a[i] != 0xC2;
+        }
+        COMPROBAR(pintados > 10000 && !distintos, "guiones, fondo %d: %d pintados, %d distintos", j, pintados, distintos);
+    }
+    free(a);
+    free(b);
+    bp_close(d);
+    pdf_liberar(&p);
+}
+
 int main(void) {
+    guiones_por_franjas();
     pdf doc = pdf_de_prueba();
     bp_doc *d = pdf_abrir(&doc);
     static uint8_t px[LADO * LADO * 4];

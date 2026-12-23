@@ -128,6 +128,25 @@ void bp_rast_bg1_franja(bp_surface *surf, const bp_v4_trazo *t, const bp_bg1_geo
     const uint8_t *clip_mask = NULL;
     float *cov_buf = NULL;
     const int cov_x0 = 0, cov_y0 = 0, cov_w = 0;
+    /* La composición normal de stroke_span_solid cuando el alfa del fondo es 1, con el mismo
+     * recorte de columnas y las mismas sumas por fila. El cuarto canal conserva su valor. */
+    if (g->opaca && eff_a < 0.9999f) {
+        const float sr = r * eff_a, sg = gg * eff_a, sb = b * eff_a, inv = 1.0f - eff_a;
+        for (; py < y_fin; py++) {
+            int rx0, rx1;
+            const bool hay = oblicua_columnas(xt, xn, xt_w, xn_w, min_cx, max_cx, bx0, bx1, &rx0, &rx1);
+            xt += dxt;
+            xn += dxn;
+            if (!hay) continue;
+            float *dst = surf->rgba + ((size_t)py * (size_t)surf->w + (size_t)rx0) * 4u;
+            for (int i = rx0; i < rx1; i++, dst += 4) {
+                dst[0] = BP_MASF(dst[0], inv, sr);
+                dst[1] = BP_MASF(dst[1], inv, sg);
+                dst[2] = BP_MASF(dst[2], inv, sb);
+            }
+        }
+        return;
+    }
     for (; py < y_fin; py++) { /* cuerpo de K0 */
         int rx0, rx1;
         bool hay = oblicua_columnas(xt, xn, xt_w, xn_w, min_cx, max_cx, bx0, bx1, &rx0, &rx1);

@@ -24,6 +24,7 @@
 typedef struct bp_bg1_geo {
     int tipo;
     int bx0, bx1, by0, by1;
+    bool opaca; /* el fondo es opaco y solo se han compuesto trazos normales encima */
     double min_cx, max_cx;
     double xt0, xn0, dxt, dxn, xt_w, xn_w;
     double *snap;

@@ -487,10 +487,18 @@ static void bp_bg1_vaciar(bp_bg1_lienzo *ld, bool final) {
     double *snaps = NULL;
     /* Geometría de cada trazo (en serie, es poco) y sus sumas por fila (en paralelo por trazos). */
     size_t nsnap = 0;
+    /* Un trazo normal sobre un píxel opaco conserva su alfa. Mientras sea así en todo el lienzo no hay
+     * que comprobarlo en cada píxel. Al reabrir el lienzo ya no se sabe qué hay en la superficie. */
+    bool opaca = ld->fondo && !surf->premul && ld->bg[3] == 1.0f;
     for (int k = 0; k < ld->n; k++) {
         bp_bg1_item *it = &ld->it[k];
-        if (it->tipo != BP_BG1_TRAZO) continue;
+        if (it->tipo != BP_BG1_TRAZO) {
+            opaca = false;
+            continue;
+        }
         int ns = bp_rast_bg1_geo(surf, &it->u.trazo.t, filas, &it->u.trazo.g);
+        opaca = opaca && it->u.trazo.t.bm == BP_BM_NORMAL;
+        it->u.trazo.g.opaca = opaca;
         if (it->u.trazo.g.tipo == 2) {
             it->y0 = it->u.trazo.g.by0;
             it->y1 = it->u.trazo.g.by1;
