@@ -4,10 +4,10 @@
  * del PDF (1 = blanco). Regiones genéricas (plantillas 0 a 3, TPGD, MMR), de refinamiento, de texto y de semitonos;
  * diccionarios de símbolos y de patrones, aritméticos y Huffman, con tablas propias.
  *
- * Los datos no son de fiar. Los mapas de bits que hay a la vez no pasan de una cuota de memoria, y todo lo que se
- * repite (píxeles descodificados o copiados, símbolos, instancias, celdas) se descuenta de la cuota de trabajo de quien
- * llama. Un segmento roto se deja donde se rompió y se sigue con el siguiente: se devuelve lo que se haya dibujado.
- * Nada es recursivo y no hay estado global.
+ * Los datos no son de fiar. Todo lo que se pide de memoria a la vez (mapas de bits, diccionarios, tablas, contextos) no
+ * pasa de una cuota, y lo que se repite (píxeles descodificados o copiados, símbolos, instancias, celdas, bytes pedidos)
+ * se descuenta de la cuota de trabajo de quien llama. Un segmento roto se deja donde se rompió y se sigue con el
+ * siguiente: se devuelve lo que se haya dibujado. Nada es recursivo y no hay estado global.
  *
  * Implementación propia: las tablas (Huffman del anexo B, estados del MQ) son las de la norma y no hay código copiado ni
  * traducido de otro descodificador. De jbig2dec (Artifex, AGPL-3.0-or-later) se toma el orden en que se numeran los
@@ -17,19 +17,13 @@
 #include "bp_fax.h"
 #include "kripta_mq.inc"
 
-#define J2_MEM ((size_t)1 << 30)   /* bytes de mapas de bits a la vez */
+#ifndef J2_MEM                      /* tests/jbig2_cuotas.c la baja */
+#define J2_MEM ((size_t)1 << 30)   /* bytes pedidos a la vez, de todo */
+#endif
 #define J2_MAX_SIMBOLOS (1u << 22) /* símbolos que ve un diccionario o una región de texto */
 #define J2_MAX_LADO (1 << 24)
 
-/* ==================== Mapas de bits ==================== */
-
-/* Filas de bits, el de la izquierda primero, 1 = negro. Cada fila lleva un byte de más y lo que pasa de w está a cero:
- * se puede leer hasta x = w + 7 sin comprobarlo. */
-typedef struct j2_bm {
-    int w, h;
-    size_t paso;
-    uint8_t b[];
-} j2_bm;
+/* ==================== Cuotas y mapas de bits ==================== */
 
 typedef struct j2_ctx {
     size_t mem;       /* lo que queda de cada cuota */
@@ -42,27 +36,48 @@ static bool j2_gasta(j2_ctx *c, int64_t n) {
     return c->trabajo > 0;
 }
 
-static size_t j2_bm_bytes(int w, int h) {
-    return sizeof(j2_bm) + (((size_t)w + 7u) / 8u + 1u) * (size_t)h + 16u;
+/* Lo que va delante de cada bloque: su tamaño entero. */
+typedef union j2_bloque {
+    size_t bytes;
+    max_align_t alineado;
+} j2_bloque;
+
+/* n elementos de tam bytes, a cero, a cuenta de las dos cuotas; NULL si no quedan o no hay memoria. */
+static void *j2_pedir(j2_ctx *c, size_t n, size_t tam) {
+    if (n > J2_MEM / tam) return NULL;
+    const size_t bytes = sizeof(j2_bloque) + n * tam;
+    if (bytes > c->mem || !j2_gasta(c, 64 + (int64_t)(bytes >> 6))) return NULL;
+    j2_bloque *b = (j2_bloque *)calloc(1, bytes);
+    if (!b) return NULL;
+    c->mem -= bytes;
+    b->bytes = bytes;
+    return b + 1;
 }
+
+static void j2_soltar(j2_ctx *c, void *p) {
+    if (!p) return;
+    j2_bloque *b = (j2_bloque *)p - 1;
+    c->mem += b->bytes;
+    free(b);
+}
+
+/* Filas de bits, el de la izquierda primero, 1 = negro. Cada fila lleva un byte de más y lo que pasa de w está a cero:
+ * se puede leer hasta x = w + 7 sin comprobarlo. */
+typedef struct j2_bm {
+    int w, h;
+    size_t paso;
+    uint8_t b[];
+} j2_bm;
 
 static j2_bm *j2_bm_nuevo(j2_ctx *c, int64_t w, int64_t h) {
     if (w < 0 || h < 0 || w > J2_MAX_LADO || h > J2_MAX_LADO) return NULL;
-    const size_t n = j2_bm_bytes((int)w, (int)h);
-    if (n > c->mem || !j2_gasta(c, 64 + (int64_t)(n >> 6))) return NULL;
-    j2_bm *m = (j2_bm *)calloc(1, n);
+    const size_t paso = ((size_t)w + 7u) / 8u + 1u;
+    j2_bm *m = (j2_bm *)j2_pedir(c, sizeof(j2_bm) + paso * (size_t)h, 1);
     if (!m) return NULL;
-    c->mem -= n;
     m->w = (int)w;
     m->h = (int)h;
-    m->paso = ((size_t)w + 7u) / 8u + 1u;
+    m->paso = paso;
     return m;
-}
-
-static void j2_bm_libre(j2_ctx *c, j2_bm *m) {
-    if (!m) return;
-    c->mem += j2_bm_bytes(m->w, m->h);
-    free(m);
 }
 
 static inline uint32_t j2_px(const j2_bm *m, int64_t x, int64_t y) {
@@ -70,8 +85,9 @@ static inline uint32_t j2_px(const j2_bm *m, int64_t x, int64_t y) {
     return (m->b[(size_t)y * m->paso + (size_t)(x >> 3)] >> (7 - (x & 7))) & 1u;
 }
 
-static void j2_llenar(j2_bm *m) {
+static void j2_llenar(j2_ctx *c, j2_bm *m) {
     const size_t n = (size_t)(m->w >> 3);
+    j2_gasta(c, (int64_t)(m->paso * (size_t)m->h >> 3));
     for (int y = 0; y < m->h; y++) {
         uint8_t *f = m->b + (size_t)y * m->paso;
         memset(f, 0xFF, n);
@@ -98,7 +114,7 @@ static bool j2_componer(j2_ctx *c, j2_bm *d, const j2_bm *s, int64_t x, int64_t 
     int64_t y0 = y < 0 ? 0 : y, y1 = y + s->h < d->h ? y + s->h : d->h;
     if (x0 >= x1 || y0 >= y1) return j2_gasta(c, 1);
     const int64_t b0 = x0 >> 3, b1 = (x1 - 1) >> 3;
-    if (!j2_gasta(c, (y1 - y0) * (b1 - b0 + 4) / 2)) return false;
+    if (!j2_gasta(c, (y1 - y0) * ((b1 - b0) / 4 + 3))) return false;
     const uint8_t m0 = (uint8_t)(0xFFu >> (x0 & 7)), m1 = (uint8_t)(0xFF00u >> (((x1 - 1) & 7) + 1));
     for (int64_t fy = y0; fy < y1; fy++) {
         uint8_t *fd = d->b + (size_t)fy * d->paso;
@@ -122,7 +138,7 @@ static bool j2_componer(j2_ctx *c, j2_bm *d, const j2_bm *s, int64_t x, int64_t 
 static j2_bm *j2_recorte(j2_ctx *c, const j2_bm *s, int64_t x, int64_t w) {
     j2_bm *m = j2_bm_nuevo(c, w, s->h);
     if (m && !j2_componer(c, m, s, -x, 0, J2_REPLACE)) {
-        j2_bm_libre(c, m);
+        j2_soltar(c, m);
         m = NULL;
     }
     return m;
@@ -229,13 +245,13 @@ static const struct { const j2_linea *lin; int n; } j2_normas[16] = {
     J2_TABLA(j2_b7), J2_TABLA(j2_b8), J2_TABLA(j2_b9), J2_TABLA(j2_b10), J2_TABLA(j2_b11), J2_TABLA(j2_b12),
     J2_TABLA(j2_b13), J2_TABLA(j2_b14), J2_TABLA(j2_b15)};
 
-static void j2_huff_libre(j2_huff *h) {
-    free(h->lin);
+static void j2_huff_libre(j2_ctx *c, j2_huff *h) {
+    j2_soltar(c, h->lin);
     memset(h, 0, sizeof(*h));
 }
 
 /* Asigna los códigos (B.3): por longitud y, en cada una, por orden de línea. */
-static bool j2_huff_hacer(j2_huff *h, const j2_linea *l, int n) {
+static bool j2_huff_hacer(j2_ctx *c, j2_huff *h, const j2_linea *l, int n) {
     memset(h, 0, sizeof(*h));
     for (int i = 0; i < n; i++) {
         if (l[i].pre > 32) return false;
@@ -247,7 +263,7 @@ static bool j2_huff_hacer(j2_huff *h, const j2_linea *l, int n) {
         h->indice[i] = sig[i] = k;
         k += h->cuantos[i];
     }
-    h->lin = (j2_linea *)malloc((k ? k : 1u) * sizeof(j2_linea));
+    h->lin = (j2_linea *)j2_pedir(c, k, sizeof(j2_linea));
     if (!h->lin) return false;
     h->n = (int)k;
     for (int i = 0; i < n; i++)
@@ -256,12 +272,15 @@ static bool j2_huff_hacer(j2_huff *h, const j2_linea *l, int n) {
 }
 
 /* Las líneas de un código cuyas entradas son 0..n-1 con esas longitudes de prefijo (símbolos, códigos de racha). */
-static bool j2_huff_longitudes(j2_huff *h, const uint8_t *lon, int n) {
-    j2_linea *l = (j2_linea *)calloc(n > 0 ? (size_t)n : 1u, sizeof(j2_linea));
-    if (!l) return false;
+static bool j2_huff_longitudes(j2_ctx *c, j2_huff *h, const uint8_t *lon, int n) {
+    j2_linea *l = (j2_linea *)j2_pedir(c, (size_t)n, sizeof(j2_linea));
+    if (!l || !j2_gasta(c, n)) {
+        j2_soltar(c, l);
+        return false;
+    }
     for (int i = 0; i < n; i++) l[i] = (j2_linea){lon[i], 0, J2_NORMAL, i};
-    const bool ok = j2_huff_hacer(h, l, n);
-    free(l);
+    const bool ok = j2_huff_hacer(c, h, l, n);
+    j2_soltar(c, l);
     return ok;
 }
 
@@ -376,7 +395,7 @@ static bool j2_generica(j2_ctx *c, mq_dec *mq, uint8_t *cx, int t, bool tpgd, co
                         j2_bm *m) {
     const j2_plantilla *pl = &j2_gen[t];
     const bool norma = memcmp(at, pl->at, 2u * pl->nat) == 0;
-    uint8_t *cero = (uint8_t *)calloc(1, m->paso);
+    uint8_t *cero = (uint8_t *)j2_pedir(c, m->paso, 1);
     if (!cero) return false;
     uint32_t ltp = 0;
     bool ok = true;
@@ -405,7 +424,7 @@ static bool j2_generica(j2_ctx *c, mq_dec *mq, uint8_t *cx, int t, bool tpgd, co
             j2_gen_fila(mq, cx, pl, m, y, f, f1, f2, at, norma, salto);
         }
     }
-    free(cero);
+    j2_soltar(c, cero);
     return ok;
 }
 
@@ -479,7 +498,7 @@ typedef struct j2_seg {
     int tipo;
     j2_dic *dic;
     j2_bm *region;      /* región intermedia */
-    j2_huff tabla;
+    j2_huff *tabla;     /* de Huffman, propia */
 } j2_seg;
 
 typedef struct j2_cab { /* cabecera de un segmento */
@@ -515,29 +534,32 @@ static const j2_seg *j2_buscar(j2 *j, const j2_cab *cab, size_t i) {
 
 static void j2_dic_libre(j2_ctx *c, j2_dic *d) {
     if (!d) return;
-    for (int i = 0; i < d->n_propios; i++) j2_bm_libre(c, d->propios[i]);
-    free(d->propios);
-    free(d->sim);
-    free(d->gb);
-    free(d->gr);
-    free(d);
+    for (int i = 0; i < d->n_propios; i++) j2_soltar(c, d->propios[i]);
+    j2_soltar(c, d->propios);
+    j2_soltar(c, d->sim);
+    j2_soltar(c, d->gb);
+    j2_soltar(c, d->gr);
+    j2_soltar(c, d);
 }
 
 static void j2_seg_libre(j2_ctx *c, j2_seg *s) {
     j2_dic_libre(c, s->dic);
-    j2_bm_libre(c, s->region);
-    j2_huff_libre(&s->tabla);
+    j2_soltar(c, s->region);
+    if (s->tabla) j2_huff_libre(c, s->tabla);
+    j2_soltar(c, s->tabla);
 }
 
 /* Guarda el resultado de un segmento (se queda con lo que lleva dentro). */
 static void j2_guardar(j2 *j, const j2_cab *cab, j2_seg s) {
     if (j->n_seg == j->cap_seg) {
         const size_t cap = j->cap_seg ? j->cap_seg * 2 : 16;
-        j2_seg *n = (j2_seg *)realloc(j->seg, cap * sizeof(*n));
+        j2_seg *n = (j2_seg *)j2_pedir(&j->c, cap, sizeof(*n));
         if (!n) {
             j2_seg_libre(&j->c, &s);
             return;
         }
+        if (j->n_seg > 0) memcpy(n, j->seg, j->n_seg * sizeof(*n));
+        j2_soltar(&j->c, j->seg);
         j->seg = n;
         j->cap_seg = cap;
     }
@@ -564,7 +586,7 @@ static bool j2_simbolos(j2 *j, const j2_cab *cab, size_t sitio_mas, j2_bm ***sim
         if (!vuelta) {
             total = k;
             if (!j2_gasta(&j->c, (int64_t)((total + sitio_mas) >> 2) + 1)) return false;
-            *sim = (j2_bm **)calloc(total + sitio_mas + 1, sizeof(j2_bm *));
+            *sim = (j2_bm **)j2_pedir(&j->c, total + sitio_mas, sizeof(j2_bm *));
             if (!*sim) return false;
         }
     }
@@ -575,12 +597,12 @@ static bool j2_simbolos(j2 *j, const j2_cab *cab, size_t sitio_mas, j2_bm ***sim
 /* La tabla de un campo: la de la norma, o la siguiente de las que cita el segmento. */
 static const j2_huff *j2_tabla(j2 *j, const j2_cab *cab, j2_huff *norma, int cual, size_t *sig) {
     if (cual > 0) {
-        if (!norma[cual].lin && !j2_huff_hacer(&norma[cual], j2_normas[cual].lin, j2_normas[cual].n)) return NULL;
+        if (!norma[cual].lin && !j2_huff_hacer(&j->c, &norma[cual], j2_normas[cual].lin, j2_normas[cual].n)) return NULL;
         return &norma[cual];
     }
     while (*sig < cab->n_ref) {
         const j2_seg *s = j2_buscar(j, cab, (*sig)++);
-        if (s && s->tipo == 53) return &s->tabla;
+        if (s && s->tipo == 53) return s->tabla;
         if (j->c.trabajo <= 0) break;
     }
     return NULL;
@@ -640,7 +662,7 @@ static bool j2_texto_dibujar(j2_ctx *c, const j2_texto *t, j2_bits *b, mq_dec *m
     const bool derecha = e == ABAJO_DER || e == ARRIBA_DER, abajo = e == ABAJO_IZQ || e == ABAJO_DER;
     const bool antes = t->transpuesto ? abajo : derecha; /* s avanza el lado del símbolo antes de ponerlo, o después */
     int32_t v;
-    if (t->negro) j2_llenar(reg);
+    if (t->negro) j2_llenar(c, reg);
     if (j2_valor(t->dt, b, mq, &cx->dt, &v) != 1) return false;
     int64_t tira = -((int64_t)v * (1 << t->log_tiras)), s_ini = 0;
     uint32_t hechas = 0;
@@ -702,7 +724,7 @@ static bool j2_texto_dibujar(j2_ctx *c, const j2_texto *t, j2_bits *b, mq_dec *m
             const int64_t y = (t->transpuesto ? s : ti) - (abajo ? m->h - 1 : 0);
             const bool ok = j2_componer(c, reg, m, x, y, t->op);
             if (!antes) s += lado;
-            j2_bm_libre(c, nuevo);
+            j2_soltar(c, nuevo);
             if (!ok) return false;
             hechas++;
         }
@@ -718,9 +740,9 @@ static j2_dic *j2_dic_simbolos(j2 *j, const j2_cab *cab, const uint8_t *p, size_
     const uint32_t fl = j2_be(p, 2);
     size_t i = 2;
     const bool huff = fl & 1u, agrega = fl & 2u;
-    j2_dic *d = (j2_dic *)calloc(1, sizeof(*d));
-    j2_texto_cx *tcx = (j2_texto_cx *)calloc(1, sizeof(*tcx));
-    j2_ent *ent = (j2_ent *)calloc(5, sizeof(*ent)); /* IADH, IADW, IAEX, IAAI y uno libre */
+    j2_dic *d = (j2_dic *)j2_pedir(c, 1, sizeof(*d));
+    j2_texto_cx *tcx = (j2_texto_cx *)j2_pedir(c, 1, sizeof(*tcx));
+    j2_ent *ent = (j2_ent *)j2_pedir(c, 5, sizeof(*ent)); /* IADH, IADW, IAEX, IAAI y uno libre */
     j2_huff norma[16];
     memset(norma, 0, sizeof(norma));
     j2_bm **sim = NULL;
@@ -759,12 +781,12 @@ static j2_dic *j2_dic_simbolos(j2 *j, const j2_cab *cab, const uint8_t *p, size_
         if (!hdh || !hdw || !hbm || !hag || !b1) goto fin;
     }
     if (!j2_simbolos(j, cab, n_nuevos, &sim, &n_ent)) goto fin;
-    d->propios = (j2_bm **)calloc((size_t)n_nuevos + 1, sizeof(j2_bm *));
-    anchos = (int32_t *)malloc(((size_t)n_nuevos + 1) * sizeof(int32_t));
-    d->gb = (uint8_t *)calloc(1, j2_gen_contextos(d->plantilla));
-    d->gr = (uint8_t *)calloc(1, j2_ref_contextos(d->plantilla_ref));
+    d->propios = (j2_bm **)j2_pedir(c, n_nuevos, sizeof(j2_bm *));
+    anchos = (int32_t *)j2_pedir(c, n_nuevos, sizeof(int32_t));
+    d->gb = (uint8_t *)j2_pedir(c, j2_gen_contextos(d->plantilla), 1);
+    d->gr = (uint8_t *)j2_pedir(c, j2_ref_contextos(d->plantilla_ref), 1);
     const int bits_id = j2_log2_techo(n_ent + n_nuevos);
-    tcx->id = (uint8_t *)calloc(1, (size_t)1 << bits_id);
+    tcx->id = (uint8_t *)j2_pedir(c, (size_t)1 << bits_id, 1);
     if (!d->propios || !anchos || !d->gb || !d->gr || !tcx->id) goto fin;
     if (fl & 0x100u) { /* sigue con los contextos del último diccionario que cita */
         for (size_t k = cab->n_ref; k-- > 0;) {
@@ -844,7 +866,7 @@ static j2_dic *j2_dic_simbolos(j2 *j, const j2_cab *cab, const uint8_t *p, size_
                     if (!m) goto fin;
                     t.instancias = (uint32_t)veces;
                     if (!j2_texto_dibujar(c, &t, &b, &mq, tcx, d->gr, m)) {
-                        j2_bm_libre(c, m);
+                        j2_soltar(c, m);
                         goto fin;
                     }
                 }
@@ -878,20 +900,20 @@ static j2_dic *j2_dic_simbolos(j2 *j, const j2_cab *cab, const uint8_t *p, size_
                 d->propios[d->n_propios++] = sim[n_ent + k] = s;
                 x += anchos[k];
             }
-            j2_bm_libre(c, m);
+            j2_soltar(c, m);
             if (c->trabajo <= 0) goto fin;
         }
     }
 
     /* Los que exporta (6.5.10): rachas de no y de sí, alternas. */
-    d->sim = (j2_bm **)calloc((size_t)n_ent + n_nuevos + 1, sizeof(j2_bm *));
+    d->sim = (j2_bm **)j2_pedir(c, (size_t)n_ent + n_nuevos, sizeof(j2_bm *));
     if (!d->sim) goto fin;
     bool si = false;
     int vacias = 0;
     for (uint32_t k = 0; k < n_ent + n_nuevos; si = !si) {
         int32_t v;
         if (!j2_gasta(c, 8) || j2_valor(b1, &b, &mq, &ent[2], &v) != 1 || v < 0 ||
-            (uint32_t)v > n_ent + n_nuevos - k) goto fin;
+            (uint32_t)v > n_ent + n_nuevos - k || !j2_gasta(c, v >> 2)) goto fin;
         vacias = v ? 0 : vacias + 1;
         if (vacias > 4) goto fin;
         for (; v > 0; v--, k++)
@@ -900,21 +922,21 @@ static j2_dic *j2_dic_simbolos(j2 *j, const j2_cab *cab, const uint8_t *p, size_
     ok = true;
 fin:
     if (d && !ok && d->n_propios > 0) { /* roto: vale lo que dio tiempo a leer */
-        free(d->sim);
+        j2_soltar(c, d->sim);
         d->sim = sim;
         d->n = (int)(n_ent + n_nuevos);
         sim = NULL;
         ok = true;
     }
-    for (int k = 0; k < 16; k++) j2_huff_libre(&norma[k]);
-    if (tcx) free(tcx->id);
-    free(tcx);
-    free(ent);
-    free(anchos);
-    free(sim);
+    for (int k = 0; k < 16; k++) j2_huff_libre(c, &norma[k]);
+    if (tcx) j2_soltar(c, tcx->id);
+    j2_soltar(c, tcx);
+    j2_soltar(c, ent);
+    j2_soltar(c, anchos);
+    j2_soltar(c, sim);
     if (d && !(fl & 0x200u)) {
-        free(d->gb);
-        free(d->gr);
+        j2_soltar(c, d->gb);
+        j2_soltar(c, d->gr);
         d->gb = d->gr = NULL;
     }
     if (!ok) {
@@ -943,13 +965,13 @@ static bool j2_reg_leer(const uint8_t *p, size_t n, j2_reg *r) {
 }
 
 /* Longitudes de los códigos de los símbolos (7.4.3.1.7). */
-static bool j2_leer_ids(j2_bits *b, uint32_t n_sim, j2_huff *ids) {
+static bool j2_leer_ids(j2_ctx *c, j2_bits *b, uint32_t n_sim, j2_huff *ids) {
     uint8_t rl[35];
     j2_huff rachas;
     for (int k = 0; k < 35; k++) rl[k] = (uint8_t)j2_leer(b, 4);
-    if (b->fuera || !j2_huff_longitudes(&rachas, rl, 35)) return false;
-    uint8_t *lon = (uint8_t *)calloc(1, (size_t)n_sim + 1);
-    bool ok = lon != NULL;
+    if (b->fuera || !j2_huff_longitudes(c, &rachas, rl, 35)) return false;
+    uint8_t *lon = (uint8_t *)j2_pedir(c, n_sim, 1);
+    bool ok = lon && j2_gasta(c, n_sim);
     for (uint32_t k = 0; ok && k < n_sim;) {
         int32_t v;
         if (j2_huff_leer(&rachas, b, &v) != 1) {
@@ -963,9 +985,9 @@ static bool j2_leer_ids(j2_bits *b, uint32_t n_sim, j2_huff *ids) {
         }
     }
     j2_alinear(b);
-    ok = ok && !b->fuera && j2_huff_longitudes(ids, lon, (int)n_sim);
-    free(lon);
-    j2_huff_libre(&rachas);
+    ok = ok && !b->fuera && j2_huff_longitudes(c, ids, lon, (int)n_sim);
+    j2_soltar(c, lon);
+    j2_huff_libre(c, &rachas);
     return ok;
 }
 
@@ -1008,26 +1030,26 @@ static j2_bm *j2_region_texto(j2 *j, const j2_cab *cab, const j2_reg *r, const u
     i += 4;
     if (!j2_simbolos(j, cab, 0, &t.sim, &t.n_sim)) goto fin;
     t.bits_id = j2_log2_techo(t.n_sim);
-    cx = (j2_texto_cx *)calloc(1, sizeof(*cx));
-    gr = (uint8_t *)calloc(1, j2_ref_contextos(t.plantilla_ref));
-    if (cx) cx->id = (uint8_t *)calloc(1, (size_t)1 << t.bits_id);
+    cx = (j2_texto_cx *)j2_pedir(&j->c, 1, sizeof(*cx));
+    gr = (uint8_t *)j2_pedir(&j->c, j2_ref_contextos(t.plantilla_ref), 1);
+    if (cx) cx->id = (uint8_t *)j2_pedir(&j->c, (size_t)1 << t.bits_id, 1);
     if (!cx || !gr || !cx->id) goto fin;
     j2_bits b = {p + i, n - i, 0, false};
     mq_dec mq;
     if (t.huff) {
-        if (!j2_leer_ids(&b, t.n_sim, &ids)) goto fin;
+        if (!j2_leer_ids(&j->c, &b, t.n_sim, &ids)) goto fin;
         t.ids = &ids;
     }
     mq_iniciar(&mq, b.p, b.n);
     m = j2_bm_nuevo(&j->c, r->w, r->h);
     if (m) j2_texto_dibujar(&j->c, &t, &b, &mq, cx, gr, m);
 fin:
-    for (int k = 0; k < 16; k++) j2_huff_libre(&norma[k]);
-    j2_huff_libre(&ids);
-    if (cx) free(cx->id);
-    free(cx);
-    free(gr);
-    free(t.sim);
+    for (int k = 0; k < 16; k++) j2_huff_libre(&j->c, &norma[k]);
+    j2_huff_libre(&j->c, &ids);
+    if (cx) j2_soltar(&j->c, cx->id);
+    j2_soltar(&j->c, cx);
+    j2_soltar(&j->c, gr);
+    j2_soltar(&j->c, t.sim);
     return m;
 }
 
@@ -1048,12 +1070,12 @@ static j2_bm *j2_region_generica(j2 *j, const j2_reg *r, const uint8_t *p, size_
         j2_mmr(&j->c, p + i, n - i, m);
         return m;
     }
-    uint8_t *cx = (uint8_t *)calloc(1, j2_gen_contextos(t));
+    uint8_t *cx = (uint8_t *)j2_pedir(&j->c, j2_gen_contextos(t), 1);
     if (cx) {
         mq_dec mq;
         mq_iniciar(&mq, p + i, n - i);
         j2_generica(&j->c, &mq, cx, t, fl & 8, at, NULL, m);
-        free(cx);
+        j2_soltar(&j->c, cx);
     }
     return m;
 }
@@ -1081,13 +1103,13 @@ static j2_bm *j2_region_refina(j2 *j, const j2_cab *cab, const j2_reg *r, const 
     }
     if (!ref) return NULL;
     j2_bm *m = j2_bm_nuevo(&j->c, r->w, r->h);
-    uint8_t *cx = (uint8_t *)calloc(1, j2_ref_contextos(t));
+    uint8_t *cx = (uint8_t *)j2_pedir(&j->c, j2_ref_contextos(t), 1);
     if (m && cx) {
         mq_dec mq;
         mq_iniciar(&mq, p + i, n - i);
         j2_refinar(&j->c, &mq, cx, t, fl & 2, at, ref, dx, dy, m);
     }
-    free(cx);
+    j2_soltar(&j->c, cx);
     return m;
 }
 
@@ -1105,17 +1127,17 @@ static j2_dic *j2_dic_patrones(j2 *j, const uint8_t *p, size_t n) {
         j2_mmr(c, p + 7, n - 7, m);
     } else {
         int8_t at[8] = {(int8_t)-pw, 0, -3, -1, 2, -2, -2, -2};
-        uint8_t *cx = (uint8_t *)calloc(1, j2_gen_contextos(t));
+        uint8_t *cx = (uint8_t *)j2_pedir(c, j2_gen_contextos(t), 1);
         if (!cx) goto fin;
         mq_dec mq;
         mq_iniciar(&mq, p + 7, n - 7);
         j2_generica(c, &mq, cx, t, false, at, NULL, m);
-        free(cx);
+        j2_soltar(c, cx);
     }
-    d = (j2_dic *)calloc(1, sizeof(*d));
+    d = (j2_dic *)j2_pedir(c, 1, sizeof(*d));
     if (!d) goto fin;
-    d->propios = (j2_bm **)calloc((size_t)gris + 1, sizeof(j2_bm *));
-    d->sim = (j2_bm **)calloc((size_t)gris + 1, sizeof(j2_bm *));
+    d->propios = (j2_bm **)j2_pedir(c, (size_t)gris + 1, sizeof(j2_bm *));
+    d->sim = (j2_bm **)j2_pedir(c, (size_t)gris + 1, sizeof(j2_bm *));
     for (uint32_t k = 0; d->propios && d->sim && k <= gris; k++) {
         j2_bm *s = j2_recorte(c, m, (int64_t)k * pw, pw);
         if (!s) break;
@@ -1126,7 +1148,7 @@ static j2_dic *j2_dic_patrones(j2 *j, const uint8_t *p, size_t n) {
         d = NULL;
     }
 fin:
-    j2_bm_libre(c, m);
+    j2_soltar(c, m);
     return d;
 }
 
@@ -1147,9 +1169,9 @@ static j2_bm *j2_region_semitono(j2 *j, const j2_cab *cab, const j2_reg *r, cons
     const int pw = d->sim[0]->w, ph = d->sim[0]->h, bpp = j2_log2_techo((uint32_t)d->n);
     j2_bm *m = j2_bm_nuevo(c, r->w, r->h);
     if (!m) return NULL;
-    if (fl & 0x80) j2_llenar(m);
+    if (fl & 0x80) j2_llenar(c, m);
     j2_bm *salto = NULL, *plano[32] = {0};
-    uint8_t *cx = (uint8_t *)calloc(1, j2_gen_contextos(t));
+    uint8_t *cx = (uint8_t *)j2_pedir(c, j2_gen_contextos(t), 1);
     if (!cx) goto fin;
 #define J2_CELDA(x, y) const int64_t x = (gx + mg * ry + ng * rx) >> 8, y = (gy + mg * rx - ng * ry) >> 8
     if (fl & 8) {
@@ -1190,21 +1212,21 @@ static j2_bm *j2_region_semitono(j2 *j, const j2_cab *cab, const j2_reg *r, cons
         }
 #undef J2_CELDA
 fin:
-    free(cx);
-    j2_bm_libre(c, salto);
-    for (int k = 0; k < 32; k++) j2_bm_libre(c, plano[k]);
+    j2_soltar(c, cx);
+    j2_soltar(c, salto);
+    for (int k = 0; k < 32; k++) j2_soltar(c, plano[k]);
     return m;
 }
 
 /* Tabla de Huffman propia (anexo B.2). */
-static bool j2_leer_tabla(const uint8_t *p, size_t n, j2_huff *h) {
+static bool j2_leer_tabla(j2_ctx *c, const uint8_t *p, size_t n, j2_huff *h) {
     if (n < 9) return false;
     const int ps = ((p[0] >> 1) & 7) + 1, rs = ((p[0] >> 4) & 7) + 1;
     const int64_t bajo = (int32_t)j2_be(p + 1, 4), alto = (int32_t)j2_be(p + 5, 4);
     j2_bits b = {p + 9, n - 9, 0, false};
     const size_t cap = b.n * 8u / (size_t)(ps + rs) + 4u;
-    if (cap > ((size_t)1 << 24)) return false;
-    j2_linea *l = (j2_linea *)calloc(cap, sizeof(*l));
+    if (cap > ((size_t)1 << 24) || !j2_gasta(c, (int64_t)cap)) return false;
+    j2_linea *l = (j2_linea *)j2_pedir(c, cap, sizeof(*l));
     if (!l) return false;
     int k = 0;
     bool ok = true;
@@ -1220,9 +1242,9 @@ static bool j2_leer_tabla(const uint8_t *p, size_t n, j2_huff *h) {
         l[k++] = (j2_linea){(uint8_t)j2_leer(&b, ps), 32, J2_INFERIOR, j2_i32(bajo - 1)};
         l[k++] = (j2_linea){(uint8_t)j2_leer(&b, ps), 32, J2_NORMAL, j2_i32(x)};
         if (p[0] & 1) l[k++] = (j2_linea){(uint8_t)j2_leer(&b, ps), 0, J2_OOB, 0};
-        ok = !b.fuera && j2_huff_hacer(h, l, k);
+        ok = !b.fuera && j2_huff_hacer(c, h, l, k);
     }
-    free(l);
+    j2_soltar(c, l);
     return ok;
 }
 
@@ -1231,7 +1253,7 @@ static bool j2_leer_tabla(const uint8_t *p, size_t n, j2_huff *h) {
 /* La página, a lo sumo como la imagen del PDF: lo de fuera no se ve. */
 static bool j2_pagina(j2 *j, int64_t w, int64_t h, bool negra) {
     j->pag = j2_bm_nuevo(&j->c, w < j->w ? w : j->w, h < j->h ? h : j->h);
-    if (j->pag && negra) j2_llenar(j->pag);
+    if (j->pag && negra) j2_llenar(&j->c, j->pag);
     return j->pag != NULL;
 }
 
@@ -1248,8 +1270,9 @@ static void j2_segmento(j2 *j, const j2_cab *cab, const uint8_t *p, size_t n) {
             if (s.dic) j2_guardar(j, cab, s);
             return;
         case 53:
-            if (j2_leer_tabla(p, n, &s.tabla)) j2_guardar(j, cab, s);
-            else j2_huff_libre(&s.tabla);
+            s.tabla = (j2_huff *)j2_pedir(&j->c, 1, sizeof(*s.tabla));
+            if (s.tabla && j2_leer_tabla(&j->c, p, n, s.tabla)) j2_guardar(j, cab, s);
+            else j2_soltar(&j->c, s.tabla);
             return;
         case 48:
             if (n >= 17 && !j->pag) j2_pagina(j, j2_be(p, 4), j2_be(p + 4, 4), p[16] & 4);
@@ -1273,12 +1296,14 @@ static void j2_segmento(j2 *j, const j2_cab *cab, const uint8_t *p, size_t n) {
         j2_guardar(j, cab, s);
         return;
     }
-    /* Lo descodificado se pone aunque el trabajo se acabe justo aquí. */
+    /* Lo descodificado se pone aunque el trabajo se acabe aquí; luego se descuenta. */
     const int64_t queda = j->c.trabajo;
     j->c.trabajo = INT64_MAX;
     j2_componer(&j->c, j->pag, m, r.x, r.y, r.op);
+    const int64_t hecho = INT64_MAX - j->c.trabajo;
     j->c.trabajo = queda;
-    j2_bm_libre(&j->c, m);
+    j2_gasta(&j->c, hecho);
+    j2_soltar(&j->c, m);
 }
 
 /* La cabecera de un segmento (7.2); devuelve los bytes que ocupa, o 0 si no cabe. */
@@ -1396,9 +1421,9 @@ uint8_t *kripta_jbig2(const uint8_t *datos, size_t n, const uint8_t *globales, s
             for (size_t x = 0; x < k; x++) out[(size_t)y * fila + x] = (uint8_t)~f[x];
         }
     }
-    j2_bm_libre(&j.c, j.pag);
+    j2_soltar(&j.c, j.pag);
     for (size_t k = 0; k < j.n_seg; k++) j2_seg_libre(&j.c, &j.seg[k]);
-    free(j.seg);
+    j2_soltar(&j.c, j.seg);
     *trabajo = j.c.trabajo;
     return out;
 }
