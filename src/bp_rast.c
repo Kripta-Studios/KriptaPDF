@@ -3671,7 +3671,12 @@ typedef struct stroke_path_task {
     bp_blend_mode bm;
     int band_y0, band_y1;
     const stroke_puntos *pt;
+    const uint32_t *lista; /* los subtrayectos que hay que mirar, o NULL: todos */
+    int n_lista;
 } stroke_path_task;
+
+/* Filas a las que puede llegar un trazo desde los puntos de su trayecto. */
+#define STROKE_PAD(half_w) ((half_w) * 1.42 + 2.0)
 
 static void *stroke_path_worker(void *arg) {
     stroke_path_task *t = (stroke_path_task *)arg;
@@ -3697,8 +3702,9 @@ static void *stroke_path_worker(void *arg) {
     bp_pt *heap_pts = NULL;
     int heap_cap = 0;
 
-    for (int si = 0; si < path->sub_len; si++) {
-        const bp_subpath *sub = &path->subs[si];
+    const int n_subs = t->lista ? t->n_lista : path->sub_len;
+    for (int k = 0; k < n_subs; k++) {
+        const bp_subpath *sub = &path->subs[t->lista ? (int)t->lista[k] : k];
         int cnt = BP_SUB_COUNT(sub);
         bool closed = BP_SUB_CLOSED(sub);
         if (cnt <= 0) continue;
@@ -3724,7 +3730,7 @@ static void *stroke_path_worker(void *arg) {
             if (dy < miny) miny = dy;
             if (dy > maxy) maxy = dy;
         }
-        double pad = t->half_w * 1.42 + 2.0;
+        double pad = STROKE_PAD(t->half_w);
         if (maxy + pad < (double)t->band_y0 || miny - pad >= (double)t->band_y1) {
             continue;
         }
@@ -3808,6 +3814,8 @@ static void *stroke_path_worker(void *arg) {
     free(heap_pts);
     return NULL;
 }
+
+#include "kripta_trazo_bandas.inc"
 
 /* Pasos (trazos y huecos) que da el discontinuo de una ruta. Una ruta con coordenadas enormes (1e30) daría
  * miles de millones de trazos, o un bucle sin fin cuando pos + step ya no cambia pos. 1 << 22 pasos son como
@@ -4579,14 +4587,16 @@ static void trazo_pintar(const bp_path *path, bp_mat ctm,
     if (nt > h) nt = h;
     if (nt > 64) nt = 64;
 
-    if (nt == 1) {
+    {
         stroke_path_task t = {
             path, dash_segs, num_dash_segs, ctm,
             half_w, fino, line_cap, line_join, miter_limit,
-            surf, clip_mask, r, g, b, eff_a, bm, 0, h, &pt
+            surf, clip_mask, r, g, b, eff_a, bm, 0, h, &pt, NULL, 0
         };
-        stroke_path_worker(&t);
-    } else {
+        if (nt > 1 && !dash_segs && trazo_bandas_todo(&t, nt)) return;
+        if (nt == 1) stroke_path_worker(&t);
+    }
+    if (nt > 1) {
         stroke_path_task tasks[64];
         for (int i = 0; i < nt; i++) {
             int y0 = (int)((int64_t)h * i / nt);
@@ -4594,7 +4604,7 @@ static void trazo_pintar(const bp_path *path, bp_mat ctm,
             tasks[i] = (stroke_path_task){
                 path, dash_segs, num_dash_segs, ctm,
                 half_w, fino, line_cap, line_join, miter_limit,
-                surf, clip_mask, r, g, b, eff_a, bm, y0, y1, &pt
+                surf, clip_mask, r, g, b, eff_a, bm, y0, y1, &pt, NULL, 0
             };
         }
         trazo_lanzar(stroke_path_worker, tasks, sizeof(tasks[0]), nt);
@@ -4771,7 +4781,7 @@ bool bp_a70_stroke_band(const bp_path *path, bp_mat ctm,
     stroke_path_task t = {
         path, dash_segs, num_dash_segs, ctm,
         half_w, fino, line_cap, line_join, miter_limit,
-        surf, clip_mask, r, g, b, eff_a, bm, band_y0, band_y1, &pt
+        surf, clip_mask, r, g, b, eff_a, bm, band_y0, band_y1, &pt, NULL, 0
     };
     stroke_path_worker(&t);
     free(dash_segs);
