@@ -22,7 +22,8 @@
  *   - STROKE: only widths below 2 px and not the translucent union route; there every
  *     primitive evaluates each pixel from its own row (see bp_a70_stroke_band).
  *   - RECTS: bp_k42_worker (already exact against bp_rect_batch_paint_*) on the band,
- *     with a per-worker coverage plane whose band rows are zeroed after each use.
+ *     with a per-worker coverage plane; only the pixel box of the batch is written and
+ *     zeroed after use.
  *   - PUNTOS / PUNTOS_FIN: a run of opaque sub-pixel round dots (kripta_puntos_racha.inc) as
  *     device centres; each worker ORs their masks into the plane of its band
  *     (bp_puntos_plano, the same per-dot masks as the other routes) and composites it at
@@ -122,6 +123,7 @@ typedef struct a70_op_rects {
     a70_hdr h;
     const uint8_t *clip;
     float r, g, b, alpha, half_w;
+    int32_t x0, x1;               /* columns the batch can reach; its rows, in h */
     int32_t stroke, use_f32, len; /* followed by bp_dev_rect[len] or bp_dev_rect16[len] */
 } a70_op_rects;
 
@@ -454,11 +456,20 @@ static bool a70_try_rects(a70_reg *r, const struct bp_rect_batch *rb, const bp_g
         if (alpha <= 1e-6f) return true;
         cr = gs->stroke_rgb[0]; cg = gs->stroke_rgb[1]; cb = gs->stroke_rgb[2];
     }
+    bp_k42_caja caja;
+    bp_k42_caja_ini(&caja);
+    for (int i = 0; i < rb->len; i++) {
+        float x0, y0, x1, y1;
+        bp_rect_batch_get(rb, i, &x0, &y0, &x1, &y1);
+        bp_k42_caja_mas(&caja, x0, y0, x1, y1);
+    }
+    int bx0, by0, bx1, by1;
+    if (!bp_k42_caja_px(&caja, half_w, surf->w, surf->h, &bx0, &by0, &bx1, &by1)) return true;
     size_t esz = rb->use_f32 ? sizeof(bp_dev_rect) : sizeof(bp_dev_rect16);
     size_t bytes = (size_t)rb->len * esz;
     a70_op_rects *op = NULL;
     if (surf == r->surf && bytes <= r->budget / 4u) {
-        op = (a70_op_rects *)a70_begin(r, A70_RECTS, A70_AL(sizeof(a70_op_rects)) + bytes, 0, surf->h);
+        op = (a70_op_rects *)a70_begin(r, A70_RECTS, A70_AL(sizeof(a70_op_rects)) + bytes, by0, by1);
     }
     if (!op) {
         a70_direct_begin(r);
@@ -470,6 +481,8 @@ static bool a70_try_rects(a70_reg *r, const struct bp_rect_batch *rb, const bp_g
     op->r = cr; op->g = cg; op->b = cb;
     op->alpha = alpha;
     op->half_w = half_w;
+    op->x0 = bx0;
+    op->x1 = bx1;
     op->stroke = stroke ? 1 : 0;
     op->use_f32 = rb->use_f32 ? 1 : 0;
     op->len = rb->len;
@@ -696,14 +709,15 @@ static void a70_exec(a70_worker *w, const a70_hdr *h) {
         rb.surf_h = surf->h;
         bp_k42_job job = {
             .rb = &rb, .surf = surf, .clip_mask = op->clip,
-            .cov = w->cov, .paso = (size_t)surf->w, .fila0 = 0, .col0 = 0, .col1 = surf->w,
+            .cov = w->cov, .paso = (size_t)surf->w, .fila0 = 0, .col0 = op->x0, .col1 = op->x1,
             .r = op->r, .g = op->g, .b = op->b, .alpha = op->alpha,
             .half_w = op->half_w, .stroke = op->stroke != 0,
             .row0 = by0, .row1 = by1
         };
         bp_k42_worker(&job);
-        memset(w->cov + (size_t)by0 * (size_t)surf->w, 0,
-               (size_t)(by1 - by0) * (size_t)surf->w * sizeof(uint16_t));
+        for (int y = h->y0 > by0 ? h->y0 : by0; y < h->y1 && y < by1; y++) {
+            memset(w->cov + (size_t)y * (size_t)surf->w, 0, (size_t)(op->x1 - op->x0) * sizeof(uint16_t));
+        }
         break;
     }
     case A70_PUNTOS: {
