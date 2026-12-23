@@ -1704,6 +1704,27 @@ static void *xref_pipe_worker(void *arg) {
 static bool parse_xref_stream(bp_doc *doc, xref_state *st, size_t off, int64_t *prev_out,
                               bool allow_override_free, char *err_buf, size_t err_cap);
 
+/* ISO 32000-1, 7.5.4. Algunas tablas clásicas cuentan desde 1 pero incluyen la entrada libre del objeto 0.
+ * También el 1 puede estar libre con generación 65535: solo se corrige si la entrada siguiente señala de
+ * verdad a «1 g obj», con su misma generación. Se acota la lectura de la cabecera en el salto al objeto. */
+static bool bp_xref_sigue_el_uno(const uint8_t *buf, size_t len, size_t p) {
+    int64_t off, gen, n, g;
+    skip_ws_comments(buf, len, &p);
+    if (!parse_uint_token(buf, len, &p, &off) || off <= 0 || (uint64_t)off >= len) return false;
+    skip_ws_comments(buf, len, &p);
+    if (!parse_uint_token(buf, len, &p, &gen) || gen < 0 || gen >= 65535) return false;
+    skip_ws_comments(buf, len, &p);
+    if (p >= len || buf[p] != 'n') return false;
+
+    p = (size_t)off;
+    if (len - p > 64) len = p + 64;
+    if (!parse_uint_token(buf, len, &p, &n) || n != 1) return false;
+    skip_ws_comments(buf, len, &p);
+    if (!parse_uint_token(buf, len, &p, &g) || g != gen) return false;
+    skip_ws_comments(buf, len, &p);
+    return len - p >= 4 && memcmp(buf + p, "obj", 3) == 0 && is_pdf_sep(buf[p + 3]);
+}
+
 static bool parse_classic_xref(bp_doc *doc, xref_state *st, size_t off, int64_t *prev_out, char *err_buf, size_t err_cap) {
     const uint8_t *buf = doc->data;
     size_t len = doc->data_len;
@@ -1752,6 +1773,8 @@ static bool parse_classic_xref(bp_doc *doc, xref_state *st, size_t off, int64_t 
                 return false;
             }
             uint8_t flag = buf[pos++];
+            if (i == 0 && start_obj == 1 && count > 1 && flag == 'f' && egen == 65535 &&
+                bp_xref_sigue_el_uno(buf, len, pos)) start_obj = 0;
             int obj_num = (int)(start_obj + i);
             if (!xref_is_seen(st, obj_num)) {
                 xref_mark_seen(st, obj_num);

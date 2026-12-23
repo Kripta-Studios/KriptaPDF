@@ -43,7 +43,34 @@ static void sale_verde(const char *caso, texto *t) {
     free(t->b);
 }
 
+/* La primera tabla empieza en 1, con una entrada libre de generación 65535. Si el primer objeto en uso es el
+ * 1, esa entrada era la del 0 y la numeración está corrida. Si es el 2, el 1 está retirado de veras. La última
+ * revisión proporciona el árbol de páginas y la anterior, a través de /Prev, el flujo verde. */
+static void primera_libre(bool corrida) {
+    pdf p = {0};
+    pdf_contenido(&p, corrida ? VERDE : ROJO);
+    pdf_contenido(&p, corrida ? ROJO : VERDE);
+    pdf_objeto(&p, "<< /Type /Catalog /Pages 4 0 R >>");
+    pdf_objeto(&p, "<< /Type /Pages /Count 1 /Kids [5 0 R] >>");
+    pdf_objeto(&p, "<< /Type /Page /Parent 4 0 R /MediaBox [0 0 40 40] /Contents %d 0 R >>", corrida ? 1 : 2);
+    size_t prev = p.t.n;
+    poner(&p.t, "xref\n");
+    if (!corrida) poner(&p.t, "0 1\n0000000000 65535 f \n");
+    poner(&p.t, "1 %d\n0000000000 65535 f \n", corrida ? 6 : 5);
+    for (int i = corrida ? 0 : 1; i < 5; i++) poner(&p.t, "%010zu 00000 n \n", p.pos[i]);
+    poner(&p.t, "trailer\n<< /Size 6 /Root 3 0 R >>\nstartxref\n%zu\n%%%%EOF\n", prev);
+    size_t fin = p.t.n;
+    poner(&p.t, "xref\n3 3\n");
+    for (int i = 2; i < 5; i++) poner(&p.t, "%010zu 00000 n \n", p.pos[i]);
+    poner(&p.t, "trailer\n<< /Size 6 /Root 3 0 R /Prev %zu >>\nstartxref\n%zu\n%%%%EOF\n", prev, fin);
+    sale_verde(corrida ? "subsección corrida" : "objeto 1 retirado", &p.t);
+    free(p.pos);
+}
+
 int main(void) {
+    primera_libre(true);
+    primera_libre(false);
+
     texto t = {0};
     poner(&t, "%s", CABECERA ARBOL);
     contenido(&t, VERDE);
