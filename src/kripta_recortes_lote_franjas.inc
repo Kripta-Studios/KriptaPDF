@@ -1373,7 +1373,7 @@ static bool c1_franja_recorte(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int lo, 
     for (int y = (o->y1 > lo ? o->y1 : lo); y < hi; y++) c1_matar_fila(l, y);
     if (ya >= yb) return cambio;
     if (!c1_tmp_asegurar(t, o->ne + 1, l->w)) return cambio;   /* como en c1_franja_barrido */
-    const bp_edge *U = o->edges, *D = o->edges + o->nu;
+    const bp_edge *U = o->edges, *D = o->nu > 0 ? U + o->nu : U; /* sin aristas, U es NULL */
     int nu = o->nu, nd = o->ne - o->nu;
     int iu = c1_cadena_en(U, nu, (double)ya + c1_sub[0]);
     int id = c1_cadena_en(D, nd, (double)ya + c1_sub[0]);
