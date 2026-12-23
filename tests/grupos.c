@@ -14,7 +14,9 @@
  *  9. El grupo de 2 con una máscara suave de luminancia 0,5: como 6.
  * 10. Fondo rojo a la izquierda y (0,2 0,8 1) a la derecha; el grupo de 2, de 50 de ancho, solo a la derecha:
  *     rojo a la izquierda, (0,1 0,8 0,25) a la derecha (el fondo del grupo se toma en su sitio).
- * Cada página, igual con 1 y con 8 hilos. Sale con 0 si todo va bien. */
+ * Cada página, igual con 1 y con 8 hilos.
+ * Aparte, dos páginas con el mismo formulario, que dibuja el grupo de 2: la primera gasta antes el presupuesto de los
+ * grupos y la segunda no. Cada una sale igual sola que después de la otra. Sale con 0 si todo va bien. */
 #include "prueba.h"
 
 enum { LADO = 100 };
@@ -81,6 +83,51 @@ static pdf pdf_de_prueba(void) {
     return p;
 }
 
+/* Página 0: un grupo knockout de 500 objetos agota el presupuesto (cada uno cuesta la página entera) y detrás el
+ * formulario 7, a la mitad para que vaya por su textura. Página 1: solo el formulario 7. */
+static pdf pdf_presupuesto(void) {
+    pdf p = {0};
+    texto caro = {0};
+    for (int i = 0; i < 500; i++) anadir(&caro, "0 0 1 1 re f ", 13);
+    pdf_arbol(&p, 2, 3, 2);
+    for (int i = 0; i < 2; i++) {
+        pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents %d 0 R"
+                       " /Resources << /XObject << /T 7 0 R /Caro 9 0 R >> >> >>", 4 + 2 * i);
+        pdf_contenido(&p, i == 0 ? "/Caro Do 0.5 0 0 0.5 0 0 cm /T Do" : "0.5 0 0 0.5 0 0 cm /T Do");
+    }
+    const char *t = FONDO "/Fm Do", *fm = "/M gs " C "0 0 100 100 re f";
+    pdf_flujo(&p, t, strlen(t), "/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << /XObject << /Fm 8 0 R >> >>");
+    pdf_flujo(&p, fm, strlen(fm), "/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Group << /S /Transparency >>"
+                                  " /Resources << " MULT " >>");
+    pdf_flujo(&p, caro.b, caro.n, "/Type /XObject /Subtype /Form /BBox [0 0 100 100]"
+                                  " /Group << /S /Transparency /I true /K true >> /Resources << >>");
+    free(caro.b);
+    pdf_acabar(&p);
+    return p;
+}
+
+static void probar_presupuesto(void) {
+    static uint8_t sola[2][LADO * LADO * 4], a[LADO * LADO * 4];
+    pdf doc = pdf_presupuesto();
+    for (int p = 0; p < 2; p++) {
+        bp_doc *d = pdf_abrir(&doc);
+        dibujar(d, p, LADO, LADO, 1, sola[p]);
+        bp_close(d);
+    }
+    comprobar_punto(sola[1], LADO, 1, 25, 25, (const uint8_t[3]){102, 153, 26}, 2);
+    COMPROBAR(memcmp(sola[0], sola[1], sizeof(a)) != 0, "la página cara no agota el presupuesto");
+    for (int primera = 0; primera < 2; primera++) {
+        bp_doc *d = pdf_abrir(&doc);
+        for (int i = 0; i < 4; i++) {
+            const int p = (primera + i) % 2;
+            dibujar(d, p, LADO, LADO, 1, a);
+            COMPROBAR(memcmp(a, sola[p], sizeof(a)) == 0, "presupuesto: página %d, distinta en el dibujo %d", p, i + 1);
+        }
+        bp_close(d);
+    }
+    pdf_liberar(&doc);
+}
+
 int main(void) {
     pdf doc = pdf_de_prueba();
     bp_doc *d = pdf_abrir(&doc);
@@ -93,5 +140,6 @@ int main(void) {
     }
     bp_close(d);
     pdf_liberar(&doc);
+    probar_presupuesto();
     return resultado("grupos");
 }

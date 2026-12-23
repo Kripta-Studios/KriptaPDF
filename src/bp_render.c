@@ -511,6 +511,14 @@ static bool bp_form_misma_clave(const bp_form_cache_entry *e, const uint8_t *cla
     return e->n_clave == n_clave && (n_clave == 0 || memcmp(e->clave, clave, (size_t)n_clave) == 0);
 }
 
+/* ¿Vale la textura en la página en curso? Si es solo de ella, lo que se dibuje con ella también lo será. */
+static bool bp_form_misma_pagina(bp_doc *doc, const bp_form_cache_entry *e) {
+    if (e->pagina == 0) return true;
+    if (e->pagina != __atomic_load_n(&doc->grupos_pagina, __ATOMIC_RELAXED)) return false;
+    __atomic_add_fetch(&doc->grupos_usos, 1u, __ATOMIC_RELAXED);
+    return true;
+}
+
 /* La textura guardada de w × h del formulario obj_num, con esos recursos y esa clave, que abarca bbox (en su espacio), en uso hasta
  * bp_form_cache_soltar, o NULL. */
 static uint8_t *bp_form_cache_lookup(bp_doc *doc, int obj_num, int recursos, int cw, int ch, float muestras,
@@ -521,7 +529,7 @@ static uint8_t *bp_form_cache_lookup(bp_doc *doc, int obj_num, int recursos, int
         bp_form_cache_entry *e = &doc->form_cache[i];
         if (e->obj_num == obj_num && e->w == cw && e->h == ch && e->muestras == muestras &&
             (e->recursos == 0 || e->recursos == recursos) && bp_form_misma_region(e->bbox, bbox) &&
-            bp_form_misma_clave(e, clave, n_clave)) {
+            bp_form_misma_clave(e, clave, n_clave) && bp_form_misma_pagina(doc, e)) {
             e->usos++;
             uint8_t *rgba = e->rgba;
             pthread_mutex_unlock(&doc->cache_mu);
@@ -560,10 +568,10 @@ static void bp_form_cache_soltar(bp_doc *doc, const uint8_t *rgba) {
 }
 
 /* Guarda rgba (de bp_tex_bytes(cw, ch)) y la devuelve en uso, como bp_form_cache_lookup (o la que otro hilo guardó
- * antes); si no se guarda, con *owns_out a true: es del llamador. */
+ * antes); si no se guarda, con *owns_out a true: es del llamador. usos: el doc->grupos_usos de antes de dibujarla. */
 static uint8_t *bp_form_cache_insert(bp_doc *doc, int obj_num, int recursos, int cw, int ch, float muestras,
-                                     const double bbox[4], const uint8_t *clave, int n_clave, uint8_t *rgba,
-                                     bool *owns_out) {
+                                     const double bbox[4], const uint8_t *clave, int n_clave, unsigned usos,
+                                     uint8_t *rgba, bool *owns_out) {
     *owns_out = false;
     if (obj_num <= 0 || recursos == BP_FORM_AJENOS) {
         *owns_out = true;
@@ -580,7 +588,7 @@ static uint8_t *bp_form_cache_insert(bp_doc *doc, int obj_num, int recursos, int
         bp_form_cache_entry *e = &doc->form_cache[i];
         if (e->obj_num == obj_num && e->w == cw && e->h == ch && e->muestras == muestras &&
             (e->recursos == 0 || e->recursos == recursos) && bp_form_misma_region(e->bbox, bbox) &&
-            bp_form_misma_clave(e, clave, n_clave)) {
+            bp_form_misma_clave(e, clave, n_clave) && bp_form_misma_pagina(doc, e)) {
             uint8_t *existing = e->rgba;
             e->usos++;
             pthread_mutex_unlock(&doc->cache_mu);
@@ -660,6 +668,8 @@ static uint8_t *bp_form_cache_insert(bp_doc *doc, int obj_num, int recursos, int
     e->h = ch;
     e->muestras = muestras;
     e->usos = 1;
+    e->pagina = usos == __atomic_load_n(&doc->grupos_usos, __ATOMIC_RELAXED)
+                    ? 0u : __atomic_load_n(&doc->grupos_pagina, __ATOMIC_RELAXED);
     memcpy(e->bbox, bbox, 4 * sizeof(double));
     e->rgba = rgba;
     doc->form_cache_bytes += bytes;
@@ -1278,6 +1288,7 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
     if (surf->muestras > 0.0f && mtex >= BP_FORM_MUESTRAS * (1.0 - 1e-6)) mtex = BP_FORM_MUESTRAS;
     const float muestras = mtex >= BP_FORM_MUESTRAS ? (float)BP_FORM_MUESTRAS : (float)mtex;
     int recursos = bp_form_recursos(form_res, parent_res);
+    const unsigned usos_antes = __atomic_load_n(&doc->grupos_usos, __ATOMIC_RELAXED);
     uint8_t *cached_u8 = bp_form_cache_lookup(doc, num_cache, recursos, cw, ch, muestras, region, clave, n_clave);
     float *temp_f32 = NULL;
     bool owns_u8 = false;
@@ -1298,7 +1309,8 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
                                        num_threads, depth + 1);
         bp_her_semilla = NULL;
         if (fj_u8) {
-            cached_u8 = bp_form_cache_insert(doc, num_cache, recursos, cw, ch, muestras, region, clave, n_clave, fj_u8, &owns_u8);
+            cached_u8 = bp_form_cache_insert(doc, num_cache, recursos, cw, ch, muestras, region, clave, n_clave,
+                                             usos_antes, fj_u8, &owns_u8);
         }
     }
 #endif
@@ -1349,7 +1361,8 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
 #endif
                 free(frgba);
                 if (bp_tex_con_piramide(cw, ch)) bp_tex_piramide(u8, cw, ch);
-                cached_u8 = bp_form_cache_insert(doc, num_cache, recursos, cw, ch, muestras, region, clave, n_clave, u8, &owns_u8);
+                cached_u8 = bp_form_cache_insert(doc, num_cache, recursos, cw, ch, muestras, region, clave, n_clave,
+                                                 usos_antes, u8, &owns_u8);
             } else {
                 temp_f32 = frgba;
                 is_premul = false;

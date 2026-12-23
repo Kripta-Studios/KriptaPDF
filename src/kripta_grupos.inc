@@ -26,7 +26,9 @@
  * Coste: estos grupos se dibujan a la resolución del destino, sin caché, y el knockout recorre el grupo una vez
  * por objeto. Cada pasada por el contenido (sus píxeles más sus bytes) y cada objeto del knockout (sus píxeles) se
  * descuentan de un presupuesto por página (bp_grupos_pagina); si se acaba, o si sus superficies pasan de la
- * cuarta parte de la memoria del documento, el grupo sigue por el camino de siempre. */
+ * cuarta parte de la memoria del documento, el grupo sigue por el camino de siempre. Por eso la textura de un
+ * formulario que gasta presupuesto solo vale para la página que la dibujó (bp_form_cache_entry.pagina): en otra puede
+ * quedar más, o menos, y la imagen dependería de qué páginas se hayan visto antes. */
 
 #define BP_GRUPO_PINTURA_PAGINA 16
 #define BP_GRUPO_PINTURA_MIN (1LL << 22)
@@ -39,10 +41,13 @@ static void bp_grupos_pagina(bp_doc *doc, int wpx, int hpx) {
     int64_t tope = (int64_t)wpx * (int64_t)hpx * BP_GRUPO_PINTURA_PAGINA;
     __atomic_store_n(&doc->grupos_tope, tope > BP_GRUPO_PINTURA_MIN ? tope : BP_GRUPO_PINTURA_MIN, __ATOMIC_RELAXED);
     __atomic_store_n(&doc->grupos_pintura, 0, __ATOMIC_RELAXED);
+    if (__atomic_add_fetch(&doc->grupos_pagina, 1u, __ATOMIC_RELAXED) == 0u)
+        __atomic_add_fetch(&doc->grupos_pagina, 1u, __ATOMIC_RELAXED);
 }
 
 /* Descuenta n unidades de trabajo de la página; false si ya no quedan. */
 static bool bp_grupos_cobrar(bp_doc *doc, size_t n) {
+    __atomic_add_fetch(&doc->grupos_usos, 1u, __ATOMIC_RELAXED);
     return __atomic_add_fetch(&doc->grupos_pintura, (int64_t)n, __ATOMIC_RELAXED) <=
            __atomic_load_n(&doc->grupos_tope, __ATOMIC_RELAXED);
 }
