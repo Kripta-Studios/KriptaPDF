@@ -350,7 +350,7 @@ typedef struct j2_plantilla {
     uint8_t n2, a2, n1, a1, n0, nat;
     uint16_t sltp;       /* contexto de la predicción típica */
     uint8_t bit[4];      /* bit del contexto de cada píxel adaptativo */
-    int8_t at[8];        /* y su sitio de la norma */
+    int16_t at[8];       /* y su sitio de la norma */
 } j2_plantilla;
 
 static const j2_plantilla j2_gen[4] = {
@@ -360,11 +360,17 @@ static const j2_plantilla j2_gen[4] = {
     {0, 0, 6, 2, 4, 1, 0x0195, {4}, {2, -1}},
 };
 
+/* Los píxeles adaptativos de un segmento: van en un byte cada coordenada, pero el de un diccionario de patrones llega a
+ * x - 255 (tabla 27). */
+static void j2_leer_at(int16_t *at, const uint8_t *p, size_t n) {
+    for (size_t i = 0; i < n; i++) at[i] = (int8_t)p[i];
+}
+
 static inline size_t j2_gen_contextos(int t) { return (size_t)1 << (t == 0 ? 16 : t == 1 ? 13 : 10); }
 
 /* Una fila. Con salto (skip), los píxeles que marca valen 0 y no se leen. */
 static inline void j2_gen_fila(mq_dec *mq, uint8_t *cx, const j2_plantilla *pl, const j2_bm *m, int y, uint8_t *f,
-                               const uint8_t *f1, const uint8_t *f2, const int8_t *at, bool norma, const j2_bm *salto) {
+                               const uint8_t *f1, const uint8_t *f2, const int16_t *at, bool norma, const j2_bm *salto) {
     const int n2 = pl->n2, a2 = pl->a2, n1 = pl->n1, a1 = pl->a1, n0 = pl->n0;
     const uint32_t k2 = (1u << n2) - 1u, k1 = (1u << n1) - 1u, k0 = (1u << n0) - 1u;
     uint32_t r2 = 0, r1 = 0, r0 = 0, quita = 0;
@@ -391,10 +397,10 @@ static inline void j2_gen_fila(mq_dec *mq, uint8_t *cx, const j2_plantilla *pl, 
 }
 
 /* Descodifica en m (a cero). false si se acaba el trabajo: quedan las filas hechas. */
-static bool j2_generica(j2_ctx *c, mq_dec *mq, uint8_t *cx, int t, bool tpgd, const int8_t *at, const j2_bm *salto,
+static bool j2_generica(j2_ctx *c, mq_dec *mq, uint8_t *cx, int t, bool tpgd, const int16_t *at, const j2_bm *salto,
                         j2_bm *m) {
     const j2_plantilla *pl = &j2_gen[t];
-    const bool norma = memcmp(at, pl->at, 2u * pl->nat) == 0;
+    const bool norma = memcmp(at, pl->at, 2u * pl->nat * sizeof(*at)) == 0;
     uint8_t *cero = (uint8_t *)j2_pedir(c, m->paso, 1);
     if (!cero) return false;
     uint32_t ltp = 0;
@@ -490,7 +496,8 @@ typedef struct j2_dic { /* diccionario de símbolos o de patrones */
     int n_propios;
     uint8_t *gb, *gr;   /* contextos que conserva para otro diccionario, o NULL */
     int plantilla, plantilla_ref;
-    int8_t at[8], rat[4];
+    int16_t at[8];
+    int8_t rat[4];
 } j2_dic;
 
 typedef struct j2_seg {
@@ -755,7 +762,7 @@ static j2_dic *j2_dic_simbolos(j2 *j, const j2_cab *cab, const uint8_t *p, size_
     if (!huff) {
         const size_t k = 2u * j2_gen[d->plantilla].nat;
         if (n - i < k) goto fin;
-        memcpy(d->at, p + i, k);
+        j2_leer_at(d->at, p + i, k);
         i += k;
     }
     if (agrega && d->plantilla_ref == 0) {
@@ -1056,12 +1063,12 @@ fin:
 static j2_bm *j2_region_generica(j2 *j, const j2_reg *r, const uint8_t *p, size_t n) {
     if (n < 1) return NULL;
     const int fl = p[0], t = (fl >> 1) & 3;
-    int8_t at[8] = {0};
+    int16_t at[8] = {0};
     size_t i = 1;
     if (!(fl & 1)) {
         const size_t k = 2u * j2_gen[t].nat;
         if (n - i < k) return NULL;
-        memcpy(at, p + i, k);
+        j2_leer_at(at, p + i, k);
         i += k;
     }
     j2_bm *m = j2_bm_nuevo(&j->c, r->w, r->h);
@@ -1126,7 +1133,7 @@ static j2_dic *j2_dic_patrones(j2 *j, const uint8_t *p, size_t n) {
     if (p[0] & 1) {
         j2_mmr(c, p + 7, n - 7, m);
     } else {
-        int8_t at[8] = {(int8_t)-pw, 0, -3, -1, 2, -2, -2, -2};
+        const int16_t at[8] = {(int16_t)-pw, 0, -3, -1, 2, -2, -2, -2};
         uint8_t *cx = (uint8_t *)j2_pedir(c, j2_gen_contextos(t), 1);
         if (!cx) goto fin;
         mq_dec mq;
@@ -1188,7 +1195,7 @@ static j2_bm *j2_region_semitono(j2 *j, const j2_cab *cab, const j2_reg *r, cons
     const uint8_t *q = p + 21;
     size_t queda = n - 21;
     mq_iniciar(&mq, q, queda);
-    const int8_t at[8] = {t <= 1 ? 3 : 2, -1, -3, -1, 2, -2, -2, -2};
+    const int16_t at[8] = {t <= 1 ? 3 : 2, -1, -3, -1, 2, -2, -2, -2};
     for (int k = bpp; k-- > 0;) { /* del plano más alto al más bajo, en código Gray */
         plano[k] = j2_bm_nuevo(c, gw, gh);
         if (!plano[k]) goto fin;
