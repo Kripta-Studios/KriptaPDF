@@ -40,9 +40,18 @@ static bool ku_banda(kr_trozo *tr, ku_tarea *t, const kr_arista *e, const kr_ari
     const double d0 = kr_x(f, u) - kr_x(e, u), d1 = kr_x(f, v - 1) - kr_x(e, v - 1);
     /* Si la única muestra está justo en un vértice común y ambas aristas arrancan en ella,
      * los dos cortes tienen el mismo origen y paso acumulado cero, incluso al cuantizar. */
-    if (d0 == 0.0 && d1 == 0.0) return v == u + 1 && e->u == u && f->u == u;
-    const int sentido = d0 < 0.0 || d1 < 0.0 ? -1 : 1;
-    if (sentido < 0 && (d0 > 0.0 || d1 > 0.0)) return false;
+    if (d0 == 0.0 && d1 == 0.0 && v == u + 1 && e->u == u && f->u == u) return true;
+    int sentido;
+    if (e->x0 == f->x0 && e->y0 == f->y0) {
+        /* Dos rectas con el mismo origen ya no pueden cruzarse. Su orden después del vértice
+         * lo dan las pendientes, incluso si la primera resta de abscisas redondea al revés. */
+        if (e->dx == f->dx) return true;
+        sentido = f->dx > e->dx ? 1 : -1;
+    } else {
+        if (d0 == 0.0 && d1 == 0.0) return false;
+        sentido = d0 < 0.0 || d1 < 0.0 ? -1 : 1;
+        if (sentido < 0 && (d0 > 0.0 || d1 > 0.0)) return false;
+    }
     if (t->sentido && t->sentido != sentido) return false;
     t->sentido = sentido;
     t->cortes += v - u;

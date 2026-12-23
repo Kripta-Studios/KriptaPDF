@@ -60,9 +60,27 @@ static int cruzados(void) {
     return 0;
 }
 
+/* Los dos lados comparten un vértice. Con pendientes iguales se anulan y con pendientes
+ * consecutivas en doble precisión su orden es inequívoco, aunque sus abscisas redondeadas
+ * coincidan en todas las subfilas de la banda. */
+static int vertice(void) {
+    kr_arista a = {.x0 = 8, .y0 = 0.125, .dx = 0.5, .u = 0, .v = 8};
+    kr_arista b = a;
+    b.v = 12;
+    ku_tarea t = {0};
+    kr_par p[2];
+    kr_trozo tr = {.p = p};
+    if (!ku_banda(&tr, &t, &a, &b, 0, 8, 256) || tr.n || t.sentido) return 1;
+    b.dx = nextafter(a.dx, 1.0);
+    if (!ku_banda(&tr, &t, &a, &b, 0, 8, 256) || tr.n != 1 || t.sentido != 1) return 1;
+    if (ku_banda(&tr, &t, &b, &a, 0, 8, 256)) return 1;
+    return 0;
+}
+
 /* Si se mezclan las orientaciones, se cruzan los dos lados o se pierde la monotonía, la
  * descomposición debe ceder a la rejilla de vueltas, sin llegar a pintar. */
 static int orientaciones(void) {
+    if (vertice()) return 1;
     /* La única subfila pasa por el vértice común. No aporta ningún corte. */
     const bp_pt punta[] = {{2, 0.125}, {4, 0.25}, {3, 0.25}};
     const bp_pt a[] = {{2, 0}, {2, H}, {3, H}, {3, 0}};
