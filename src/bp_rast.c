@@ -4152,6 +4152,23 @@ static int bp_guiones_apartar(bp_seg *segs, int num, bool todos, bp_seg **doblan
     return rectos;
 }
 
+/* ¿Se ve algún extremo de un subtrayecto abierto de más de un tramo? Lo que lo rodea llega a dos medios grosores. */
+static bool bp_extremo_visible(const bp_path *path, bp_mat ctm, double half_w, const bp_surface *surf) {
+    const double m = 2.0 * half_w + 2.0;
+    for (int i = 0; i < path->sub_len; i++) {
+        const bp_subpath *sub = &path->subs[i];
+        const int cnt = BP_SUB_COUNT(sub);
+        if (BP_SUB_CLOSED(sub) || cnt < 3) continue;
+        for (int k = 0; k < 2; k++) {
+            const bp_pt u = path->pts[sub->start + (k ? cnt - 1 : 0)];
+            double x, y;
+            bp_mat_apply(ctm, u.x, u.y, &x, &y);
+            if (x > -m && x < surf->w + m && y > -m && y < surf->h + m) return true;
+        }
+    }
+    return false;
+}
+
 void bp_rast_stroke_path(const bp_path *path, bp_mat ctm,
                          double line_width, int line_cap, int line_join, double miter_limit,
                          const double *dash_arr, int dash_len, double dash_phase, const bp_guiones_largo *largo,
@@ -4247,6 +4264,14 @@ void bp_rast_stroke_path(const bp_path *path, bp_mat ctm,
                 return;
             }
         }
+    }
+
+    if (!dash_segs && line_join == 1 && line_cap != 1 && half_w > 1.0 && bp_extremo_visible(path, ctm, half_w, surf)) {
+        /* Con unión redonda, los tramos llevan un círculo en cada punto, que en un extremo sin remate redondo sobresale del
+         * corte (ISO 32000-1, 8.4.3.3): se rellena el contorno. */
+        trazo_elipse_pintar(path, NULL, 0, ctm, line_width, line_cap, line_join, miter_limit,
+                            r, g, b, eff_a, bm, clip_mask, surf, num_threads);
+        return;
     }
 
     /* Fast path for single open straight segment (cannot self-overlap: zero allocation!) */
