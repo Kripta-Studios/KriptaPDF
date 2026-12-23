@@ -18,6 +18,8 @@
 #define TRIANGULO "0 0 m 100 20 l 60 95 l h W n "
 #define RECORTE "50 0 50 100 re W n "
 
+#define CELDA "/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 20 20] /XStep 20 /YStep 20 /Resources << >>"
+
 /* n veces f, corrida cada vez a otro sitio. */
 static char *muchas(const char *antes, const char *f, int n) {
     texto o = {0};
@@ -28,7 +30,7 @@ static char *muchas(const char *antes, const char *f, int n) {
 
 int main(void) {
     static const char recursos[] = "/XObject << /F 5 0 R /I 17 0 R >> /ExtGState << /M << " MASCARA("3", "") " >> /N << " MASCARA("4", "/BC [1]")
-                                   " >> /P << " MASCARA("18", "") " >> /A 6 0 R /Z << /SMask /None >> >>"
+                                   " >> /P << " MASCARA("18", "") " >> /A 6 0 R /Z << /SMask /None >> >> /Pattern << /T 19 0 R /U 20 0 R >>"
         " /Shading << /S << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 1 0] /Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >> >> >>";
     static const par_objeto objetos[] = {
         {GRUPO "[0 0 100 100]", "0.2 g 0 0 50 100 re f 0.9 g 50 0 50 100 re f"}, /* 3 */
@@ -44,9 +46,13 @@ int main(void) {
         {"/Type /XObject /Subtype /Image /Width 2 /Height 2 /BitsPerComponent 8 /ColorSpace /DeviceGray", "\001Zz!"}, /* 17 */
         {GRUPO "[-200 0 200 100] /Resources << /ExtGState << /M << " MASCARA("3", "") " >> >> >>",
          "/M gs 0.7 g -200 0 400 100 re f"}, /* 18 */
+        {CELDA, "0 0.5 0 rg 0 0 20 20 re f"}, /* 19 */
+        {CELDA, "[3 1] 0 d 0 0.5 0 rg 0 0 20 20 re f 0 0.5 0 RG 5 5 m 15 5 l S"}, /* 20 */
     };
     static const par pares[] = {
         {"rellenos", "/M gs " RELLENO "1 0 0 1 40 40 cm " RELLENO RELLENO, "q /M gs " RELLENO "Q /M gs 1 0 0 1 40 40 cm " RELLENO RELLENO, 300, 0},
+        {"mosaico", "/M gs 0 0.5 0 rg 5 5 80 70 re f", "/M gs /Pattern cs /T scn 5 5 80 70 re f", 200, 1},
+        {"mosaico que pinta el intérprete", "/M gs 0 0.5 0 rg 5 5 80 70 re f", "/M gs /Pattern cs /U scn 5 5 80 70 re f", 200, 1},
         {"cada uno con la suya", "/M gs " RELLENO TRAZO FINO REMATES FORMULARIO,
          "q /M gs " RELLENO "Q q /M gs " TRAZO "Q q /M gs " FINO "Q q /M gs " REMATES "Q q /M gs " FORMULARIO "Q", 300, 0},
         {"con fondo y matriz", "/N gs " RELLENO TRAZO FINO REMATES FORMULARIO,

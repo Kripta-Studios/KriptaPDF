@@ -3262,6 +3262,30 @@ static bool bp_patron_con_fondo(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
     return true;
 }
 
+/* bp_render_tiling_pattern_fill dentro de caja y con la máscara suave de gs (11.6.4.3): el mosaico, ya recortado, va a una
+ * superficie aparte que se compone una vez. Los recursos de la máscara son los del contenido en curso. */
+static int bp_mosaico_con_mascara(bp_doc *doc, bp_arena *arena, bp_func_cache *fc, const bp_val *pat_stm,
+                                  const bp_val *resources, bp_mat base_ctm, const bp_gstate *gs, const uint8_t *clip,
+                                  const int caja[4], bp_surface *surf, int num_threads, int depth) {
+    const size_t npx = (size_t)surf->w * (size_t)surf->h;
+    float *rgba = (float *)malloc(npx * 4u * sizeof(float));
+    if (!rgba) return 0;
+    static const float transparente[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    bp_caja_poner(rgba, npx, surf->w, caja, transparente);
+    bp_surface ts = {surf->w, surf->h, rgba, false, NULL, surf->muestras};
+    const int r = bp_render_tiling_pattern_fill(doc, arena, pat_stm, gs->fill_rgb, base_ctm, gs->ctm, caja[0], caja[1],
+                                                caja[2], caja[3], clip, 1.0f, BP_BM_NORMAL, &ts, num_threads);
+    if (r == 0) {
+        float *propia;
+        const float *lum = bp_mascara_suave(doc, arena, fc, gs->smask_dict, gs->smask_ctm, resources, NULL, surf, caja,
+                                            num_threads, depth, &propia);
+        bp_composite_surface_caja(surf, &ts, caja, lum, gs->fill_alpha, gs->bm, num_threads);
+        free(propia);
+    }
+    free(rgba);
+    return r;
+}
+
 /* cs y CS (8.6.8): el espacio de ese nombre y su color inicial. */
 static void bp_cs_operador(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_func_cache *fc, const bp_val *resources,
                            const char *nombre, bool trazo, bp_gstate *gs) {
@@ -3353,7 +3377,7 @@ static void bp_paint_fill(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_fun
          * con un patrón de sombreado (que pinta en su sitio), antes se vacía el lienzo. */
         bp_bg1_lienzo *bg1 = bp_bg1_activo(surf, depth);
         if (bg1) {
-            int bg1r = pat_val->type != BP_VAL_STREAM ? -1 :
+            int bg1r = pat_val->type != BP_VAL_STREAM || gs->smask_dict ? -1 :
                        bp_bg1_meter_patron(bg1, doc, arena, pat_val, gs->fill_rgb, base_ctm, gs->ctm,
                                            rx0, ry0, rx1, ry1, pat_clip,
                                            gs->fill_alpha, gs->bm, surf);
@@ -3366,10 +3390,16 @@ static void bp_paint_fill(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_fun
         }
 #endif
         if (pat_val->type == BP_VAL_STREAM) {
-            if (bp_render_tiling_pattern_fill(doc, arena, pat_val, gs->fill_rgb, base_ctm, gs->ctm,
-                                              rx0, ry0, rx1, ry1, pat_clip,
-                                              gs->fill_alpha, gs->bm, surf, num_threads) > 0) {
-                const int caja[4] = {(int)floor(rx0), (int)floor(ry0), (int)ceil(rx1), (int)ceil(ry1)};
+            const int caja[4] = {(int)floor(rx0), (int)floor(ry0), (int)ceil(rx1), (int)ceil(ry1)};
+            int no;
+            if (gs->smask_dict) {
+                no = bp_mosaico_con_mascara(doc, arena, fc, pat_val, resources, base_ctm, gs, pat_clip, caja, surf,
+                                            num_threads, depth);
+            } else {
+                no = bp_render_tiling_pattern_fill(doc, arena, pat_val, gs->fill_rgb, base_ctm, gs->ctm, rx0, ry0, rx1, ry1,
+                                                   pat_clip, gs->fill_alpha, gs->bm, surf, num_threads);
+            }
+            if (no > 0) {
                 bp_patron_general(doc, arena, fc, pat_val, resources, base_ctm, gs, pat_clip, caja, surf,
                                   num_threads, depth);
             }
