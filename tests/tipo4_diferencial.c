@@ -655,7 +655,7 @@ static void prueba_programa(int num) {
     }
     if (e1p->e1) {
         e1_ws w;
-        if (e1_ws_init(&w, e1p->e1) && e1_eval_batch(&fe, PUNTOS, u, v, o_b, NSAL, &w)) {
+        if (e1_ws_init_n(&w, e1p->e1, e1p->e1->lanes) && e1_eval_batch(&fe, PUNTOS, u, v, o_b, NSAL, &w)) {
             for (int i = 0; i < PUNTOS; i++)
                 anota(R_E1, !salidas_iguales(o_ref[i], &o_b[i * NSAL]), &f, u[i], v[i], o_ref[i], &o_b[i * NSAL]);
         } else {

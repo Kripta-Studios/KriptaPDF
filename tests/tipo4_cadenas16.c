@@ -355,7 +355,7 @@ static usados prueba_programa(const char *src, double lo, double hi) {
         fn.u.t4.prog = prog;
         prog->e1 = e1_from_ast(&root, &fn);
         s.sin_e1 = puede_no_entrar && !prog->e1;
-        ok = prog->e1 && e1_ws_init(&w, prog->e1);
+        ok = prog->e1 && e1_ws_init_n(&w, prog->e1, prog->e1->lanes);
     }
     if (ok) {
         for (int i = 0; i < NP; i++) {

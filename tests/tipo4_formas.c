@@ -4,10 +4,12 @@
  * byte escrito de varias formas exactas en IEEE: {A} if, {A} {} ifelse, c not {} {A} ifelse, procedimientos partidos
  * con «true {B} if», código muerto («false {pop} if»), x 1 mul, x 0 add (x nunca es -0 aquí), a b neg add por a b sub
  * y exch exch, mezcladas al azar vuelta a vuelta. Una de las formas lleva además en cada vuelta un if anidado que
- * nunca se cumple, para que no haya tramos y la evalúe el camino general. Con 1 y con 8 hilos. Sale con 0 si va bien. */
+ * nunca se cumple, para que no haya tramos y la evalúe el camino general. Con 1 y con 8 hilos. Y una órbita caótica de
+ * vueltas todas distintas, que amplifica el último bit de las coordenadas, sale igual con 1, 2 y 8 hilos. Sale con 0 si
+ * va bien. */
 #include "prueba.h"
 
-enum { LADO = 128, VUELTAS = 300, FORMAS = 4 };
+enum { LADO = 128, VUELTAS = 300, FORMAS = 4, VUELTAS_CAOS = 1500 };
 
 /* Una vuelta con la pila cx cy n x y: si x^2 + y^2 < 4, (x, y) pasa a (x^2 - y^2 + cx, 2xy + cy) y n a n + 1. */
 static void vuelta(texto *f, int forma, uint32_t r) {
@@ -59,6 +61,36 @@ static pdf pdf_de_prueba(int forma) {
     return p;
 }
 
+/* z -> z^2 + c junto al borde del conjunto de Mandelbrot, con cada vuelta escrita de una de 128 formas al azar: así no
+ * hay tramos de vueltas iguales y la evalúa E1. */
+static pdf pdf_caos(void) {
+    static const char *doble[4] = {"2 mul", "dup add", "2 exch mul", "0 index add"};
+    static const char *baja[2] = {"3 1 roll", "3 -2 roll"}, *sube[2] = {"3 2 roll", "3 -1 roll"};
+    static const char *cuadrado[4] = {"dup mul", "0 index mul", "1 copy mul", "dup mul 2 1 roll exch"};
+    static const char *resta[2] = {"exch dup mul exch sub", "exch dup mul sub neg"};
+    texto f = {0};
+    poner(&f, "{ 0 0 0\n");
+    uint32_t s = 7u;
+    for (int i = 0; i < VUELTAS_CAOS; i++) {
+        s = s * 1103515245u + 12345u;
+        uint32_t r = s >> 16;
+        poner(&f, "2 copy abs 2 lt exch abs 2 lt and { 2 copy mul %s %s %s %s 4 index add exch 3 index add %s 1 add 3 1 roll"
+                  " } if\n", doble[r & 3], baja[r >> 2 & 1], cuadrado[r >> 3 & 3], resta[r >> 5 & 1], sube[r >> 6 & 1]);
+    }
+    poner(&f, "pop pop 3 1 roll pop pop 37 mul dup sin abs exch dup 75 add sin abs exch 135 add sin abs }");
+    pdf p = {0};
+    pdf_arbol(&p, 1, 3, 1);
+    pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] /Contents 4 0 R"
+                   " /Resources << /Shading << /S1 5 0 R >> >> >>", LADO, LADO);
+    pdf_contenido(&p, "/S1 sh");
+    pdf_objeto(&p, "<< /ShadingType 1 /ColorSpace /DeviceRGB /Domain [-0.77 -0.74 0.09 0.12]"
+                   " /Matrix [4266.6666667 0 0 -4266.6666667 3285.3333333 512] /Function 6 0 R >>");
+    pdf_flujo(&p, f.b, f.n, "/FunctionType 4 /Domain [-3 3 -3 3] /Range [0 1 0 1 0 1]");
+    pdf_acabar(&p);
+    free(f.b);
+    return p;
+}
+
 int main(void) {
     size_t tam = (size_t)LADO * LADO * 4;
     uint8_t *ref = (uint8_t *)malloc(tam), *b = (uint8_t *)malloc(tam);
@@ -81,6 +113,19 @@ int main(void) {
         bp_close(d);
         pdf_liberar(&p);
     }
+    pdf p = pdf_caos();
+    bp_doc *d = pdf_abrir(&p);
+    memset(ref, 0, tam);
+    dibujar(d, 0, LADO, LADO, 1, ref);
+    for (int hilos = 2; hilos <= 8; hilos += 6) {
+        memset(b, 0, tam);
+        dibujar(d, 0, LADO, LADO, hilos, b);
+        int distintos = 0;
+        for (size_t i = 0; i < tam; i += 4) distintos += memcmp(ref + i, b + i, 4) != 0;
+        COMPROBAR(distintos == 0, "órbita caótica con %d hilos: %d píxeles distintos de un hilo", hilos, distintos);
+    }
+    bp_close(d);
+    pdf_liberar(&p);
     free(ref);
     free(b);
     return resultado("tipo4_formas");

@@ -2515,8 +2515,6 @@ static bool e1_ws_init_n(e1_ws *w, const e1_prog *P, int L) {
     return true;
 }
 
-static bool e1_ws_init(e1_ws *w, const e1_prog *P) { return e1_ws_init_n(w, P, P->lanes); }
-
 /* n puntos (u[i], v[i]) de una función tipo 4 E1; out[i * n_out + k] (como f1_eval_batch). false solo con
  * w->gpu, si la GPU no terminó o si algún punto va por el intérprete, que es trabajo de la CPU (out queda a medias). */
 static bool e1_eval_batch(const bp_ps_func *fn, int n, const double *uin, const double *vin,
@@ -2710,8 +2708,6 @@ static bp_ps_prog *e1_ps_compile_bytes(const uint8_t *src, size_t len, const bp_
 
 /* ---------------------------------------------------------------- sombreado tipo 1 */
 
-#define E1_ROWS 2
-
 static bool e1_sh1_usable(const sh_type1_ctx *ctx) {
     if (ctx->n_funcs < 1 || ctx->n_funcs > 4) return false;
     for (int c = 0; c < ctx->n_funcs; c++) {
@@ -2722,117 +2718,11 @@ static bool e1_sh1_usable(const sh_type1_ctx *ctx) {
     return true;
 }
 
-/* Mismas coordenadas, recortes y escritura que render_sh1_rows (y que render_sh1_rows_f1). */
-static bool render_sh1_rows_e1(const sh_type1_ctx *ctx, int y0, int y1) {
-    bp_surface *surf = ctx->surf;
-    int w = surf->w;
-    const uint8_t *cm = ctx->clip_mask;
-    int cw = ctx->clip_w;
-    int ch = ctx->clip_h;
-    bool fast_opaque = (ctx->alpha == 1.0f && ctx->bm == BP_BM_NORMAL);
-    int n_comp = (int)ctx->cs_kind;
-    double du = ctx->inv.a;
-    double dv = ctx->inv.b;
-    if (y1 <= y0) return true;
-    /* De E1_ROWS en E1_ROWS filas (la memoria no depende del alto de la superficie). */
-    size_t cap = (size_t)w * E1_ROWS;
-    f1_pt *pts = (f1_pt *)malloc(cap * sizeof(f1_pt));
-    double *pu = (double *)malloc(cap * 2 * sizeof(double));
-    double *ev = (double *)malloc(cap * 4 * sizeof(double));
-    double *tmp = (double *)malloc(cap * sizeof(double));
-    e1_ws ws[4];
-    memset(ws, 0, sizeof(ws));
-    bool ok = pts && pu && ev && tmp;
-    for (int c = 0; ok && c < ctx->n_funcs; c++) ok = e1_ws_init(&ws[c], ctx->funcs[c]->u.t4.prog->e1);
-    if (!ok) {
-        /* Nada dibujado todavía: lo hacen render_sh1_rows_f1 o render_sh1_rows. */
-        free(pts); free(pu); free(ev); free(tmp);
-        for (int c = 0; c < 4; c++) e1_ws_free(&ws[c]);
-        return false;
-    }
-    double *pv = pu + cap;
-    for (int gy = y0; gy < y1; gy += E1_ROWS) {
-    int gy1 = (gy + E1_ROWS < y1) ? gy + E1_ROWS : y1;
-    int n = 0;
-    for (int py = gy; py < gy1; py++) {
-        double y_center = (double)py + 0.5;
-        bool clip_y_ok = (!cm || py < ch);
-        int px = 0;
-        for (; px + 4 <= w; px += 4) {
-            uint8_t m4[4] = {255, 255, 255, 255};
-            if (cm) {
-                if (!clip_y_ok || px + 3 >= cw) {
-                    for (int l = 0; l < 4; l++) f1_sh1_push(ctx, py, px + l, clip_y_ok, pts, pu, pv, &n);
-                    continue;
-                }
-                const uint8_t *mp = &cm[py * cw + px];
-                m4[0] = mp[0]; m4[1] = mp[1]; m4[2] = mp[2]; m4[3] = mp[3];
-                if ((m4[0] | m4[1] | m4[2] | m4[3]) == 0) continue;
-                if (m4[0] == 0 || m4[1] == 0 || m4[2] == 0 || m4[3] == 0) {
-                    for (int l = 0; l < 4; l++) f1_sh1_push(ctx, py, px + l, clip_y_ok, pts, pu, pv, &n);
-                    continue;
-                }
-            }
-            double u0, v0;
-            bp_mat_apply(ctx->inv, (double)px + 0.5, y_center, &u0, &v0);
-            double uv4[2][4] = {
-                {u0, u0 + du, u0 + 2.0 * du, u0 + 3.0 * du},
-                {v0, v0 + dv, v0 + 2.0 * dv, v0 + 3.0 * dv}
-            };
-            bool all_ok = true;
-            for (int l = 0; l < 4; l++) {
-                double u = uv4[0][l], v = uv4[1][l];
-                if (ctx->has_bbox) {
-                    double sx, sy;
-                    bp_mat_apply(ctx->sh_mat, u, v, &sx, &sy);
-                    if (sx < ctx->bbox[0] || sx > ctx->bbox[2] || sy < ctx->bbox[1] || sy > ctx->bbox[3]) {
-                        all_ok = false; break;
-                    }
-                }
-                if (u < ctx->dom[0] || u > ctx->dom[1] || v < ctx->dom[2] || v > ctx->dom[3]) {
-                    all_ok = false; break;
-                }
-            }
-            if (!all_ok) {
-                for (int l = 0; l < 4; l++) f1_sh1_push(ctx, py, px + l, clip_y_ok, pts, pu, pv, &n);
-                continue;
-            }
-            for (int l = 0; l < 4; l++) {
-                pts[n] = (f1_pt){py * w + px + l, m4[l]};
-                pu[n] = uv4[0][l];
-                pv[n] = uv4[1][l];
-                n++;
-            }
-        }
-        for (; px < w; px++) f1_sh1_push(ctx, py, px, clip_y_ok, pts, pu, pv, &n);
-    }
-    if (ctx->n_funcs == 1) {
-        e1_eval_batch(ctx->funcs[0], n, pu, pv, ev, 4, &ws[0]);
-    } else {
-        for (int c = 0; c < ctx->n_funcs; c++) {
-            e1_eval_batch(ctx->funcs[c], n, pu, pv, tmp, 1, &ws[c]);
-            for (int i = 0; i < n; i++) ev[(size_t)i * 4 + c] = tmp[i];
-        }
-        for (int i = 0; i < n; i++) for (int c = ctx->n_funcs; c < 4; c++) ev[(size_t)i * 4 + c] = 0.0;
-    }
-    for (int i = 0; i < n; i++) {
-        float sr, sg, sb;
-        double lc[4] = {ev[(size_t)i * 4 + 0], ev[(size_t)i * 4 + 1], ev[(size_t)i * 4 + 2], ev[(size_t)i * 4 + 3]};
-        if (ctx->n_funcs == 1) for (int c = n_comp; c < 4; c++) lc[c] = 0.0;
-        sh_comp_to_rgb(ctx->cs_kind, lc, n_comp, &sr, &sg, &sb);
-        sh_write_pixel(surf, pts[i].idx, sr, sg, sb, pts[i].mask, fast_opaque, ctx->alpha, ctx->bm);
-    }
-    }
-    free(pts); free(pu); free(ev); free(tmp);
-    for (int c = 0; c < 4; c++) e1_ws_free(&ws[c]);
-    return true;
-}
-
 /* ---------------------------------------------------------------- KP_TROZOS (Kripta Studios, 2026-12-19)
  * Reparto del sombreado tipo 1 con E1 en trozos de KP_TROZO_PX píxeles con bp_p_repartir: son más pequeños que un par
  * de filas y el último trozo de un núcleo lento deja menos cola. Los trozos siguen la imagen como una tira, cruzando
  * filas (kp_sh1_trozo16); si la superficie mide menos de 4 píxeles de ancho, van fila a fila (kp_sh1_trozo). Cada píxel
- * se calcula igual que en render_sh1_rows_e1: los grupos de 4 empiezan con la fila y la cola (w no múltiplo de 4) va
+ * se calcula igual que en render_sh1_rows: los grupos de 4 empiezan con la fila y la cola (w no múltiplo de 4) va
  * por f1_sh1_push. La memoria de trabajo (lote E1 y búferes) sale de un fondo de KP_RANURAS ranuras, tomadas y
  * devueltas con CAS, para no pedir memoria por trozo. */
 #if defined(__x86_64__)
@@ -2894,9 +2784,12 @@ static bool kp_ranura_prepara(kp_sh1_ranura *s, const sh_type1_ctx *ctx) {
     return s->lista > 0;
 }
 
-/* Junta en el lote de la ranura (a partir de *pn) los puntos de la fila py, píxeles [x0, x1), como
- * render_sh1_rows_e1. x0 es múltiplo de 4; x1, múltiplo de 4 o igual a w. */
-static void kp_sh1_junta(const sh_type1_ctx *ctx, kp_sh1_ranura *s, int py, int x0, int x1, int *pn) {
+/* Junta en el lote de la ranura (a partir de *pn) los puntos de la fila py, píxeles [x0, x1), con las coordenadas y los
+ * recortes de render_sh1_rows. x0 es múltiplo de 4; x1, múltiplo de 4 o igual a w. Una sola copia para uno y para
+ * varios hilos: en dos, el compilador puede fundir de otra forma multiplicaciones y sumas, y una órbita caótica amplifica
+ * ese último bit hasta cambiar el píxel. */
+static __attribute__((noinline)) void kp_sh1_junta(const sh_type1_ctx *ctx, kp_sh1_ranura *s, int py, int x0, int x1,
+                                                   int *pn) {
     bp_surface *surf = ctx->surf;
     int w = surf->w;
     const uint8_t *cm = ctx->clip_mask;
@@ -2994,6 +2887,23 @@ static void kp_sh1_evalua(const sh_type1_ctx *ctx, kp_sh1_ranura *s, int n) {
     kp_sh1_escribe(ctx, s, 0, n);
 }
 
+/* Las filas [y0, y1) en un solo hilo, de E1_FILAS en E1_FILAS (la memoria no depende del alto de la superficie). false
+ * sin memoria, sin haber dibujado nada: lo hacen render_sh1_rows_f1 o render_sh1_rows. */
+#define E1_FILAS 2
+static bool render_sh1_rows_e1(const sh_type1_ctx *ctx, int y0, int y1) {
+    const int w = ctx->surf->w;
+    if (y1 <= y0) return true;
+    kp_sh1_ranura s = {0};
+    if (!kp_ranura_reserva(&s, ctx, (size_t)w * E1_FILAS, 0)) return false;
+    for (int y = y0; y < y1; y += E1_FILAS) {
+        int n = 0;
+        for (int py = y; py < y1 && py < y + E1_FILAS; py++) kp_sh1_junta(ctx, &s, py, 0, w, &n);
+        kp_sh1_evalua(ctx, &s, n);
+    }
+    kp_ranura_libera(&s);
+    return true;
+}
+
 static void kp_sh1_seg(const sh_type1_ctx *ctx, kp_sh1_ranura *s, int py, int x0, int x1) {
     int n = 0;
     kp_sh1_junta(ctx, s, py, x0, x1, &n);
@@ -3025,7 +2935,7 @@ static void kp_sh1_trozo(void *arg, int k) {
 }
 
 /* KP16: trozos lineales. La imagen se recorre como una sola tira de grupos de 4 píxeles (gpf = w/4 por fila; la
- * cola de la fila, w % 4, va con su último grupo, como en render_sh1_rows_e1) y cada trozo son KP_TROZO_PX/4
+ * cola de la fila, w % 4, va con su último grupo, como en render_sh1_rows) y cada trozo son KP_TROZO_PX/4
  * grupos seguidos, aunque crucen de fila: el lote E1 llena bloques enteros del núcleo y no queda un bloque a
  * medias al final de cada fila. El resultado no depende de con qué otros píxeles comparte lote: E1 evalúa cada punto
  * por separado.
