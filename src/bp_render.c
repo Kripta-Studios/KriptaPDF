@@ -3680,9 +3680,42 @@ static void bp_recortar_mascara(bp_gstate *gs, bp_path *path, bool even_odd, int
                        caja ? gs->clip_caja[3] : h, num_threads);
 }
 
+typedef struct bp_mc_estado {
+    int mc;       /* secuencias de contenido marcado abiertas */
+    int oc_mc;    /* 0, o la profundidad de la secuencia que oculta */
+    int oc_nivel; /* nivel de estado gráfico abierto al ocultar */
+    bp_gstate *oc_gs; /* el estado de ese nivel; el de debajo es el que queda tras el EMC */
+} bp_mc_estado;
+static _Thread_local bp_mc_estado bp_mc;
+
+static inline void bp_oc_vaciar_lote(void) {
+#if defined(KRIPTA_C1)
+    bp_c1_vaciar_ctx(bp_c1_tls);
+#endif
+}
+
+/* Un recorte hecho dentro de una capa oculta, en su mismo nivel de q, sigue tras el EMC: lo que no se ve no se pinta, pero
+ * el estado gráfico cambia igual (ISO 32000-1, 8.11.3.2). La máscara de gs está a cero; se recorta la de debajo. */
+static void bp_oc_recortar(const bp_gstate *gs, bp_path *path, bool even_odd, int w, int h, int num_threads) {
+    bp_gstate *f = bp_mc.oc_gs - 1;
+    bp_oc_vaciar_lote();
+    if (bp_puntos_tls) bp_puntos_cortar(bp_puntos_tls);
+#ifdef KRIPTA_A70
+    if (a70_tls) {
+        a70_clip_cow(a70_tls, f, w, h);
+        a70_drain(a70_tls);
+    }
+#endif
+    const bp_mat ctm = f->ctm;
+    f->ctm = gs->ctm;
+    if (bp_gstate_clip_para(f, path, w, h)) bp_recortar_mascara(f, path, even_odd, w, h, num_threads);
+    f->ctm = ctm;
+}
+
 /* Una ruta vacía (también la de un rectángulo que el intérprete descarta por caer fuera de la página) recorta todo. */
 static void bp_apply_pending_clip(bp_gstate *gs, bp_path *path, int pending_clip, int w, int h, int num_threads) {
     if (pending_clip == 0) return;
+    if (bp_mc.oc_mc != 0 && gs == bp_mc.oc_gs) bp_oc_recortar(gs, path, pending_clip == 2, w, h, num_threads);
     if (bp_puntos_tls) bp_puntos_ante_recorte(bp_puntos_tls, gs); /* la racha se compone con el recorte de antes */
 #ifdef KRIPTA_A70 /* A70 */
     /* Con el lote de C1 abierto A70 no tiene nada encolado y la máscara la escribe C1. Si no, un recorte que no quita
@@ -3887,20 +3920,8 @@ static bp_mascara_imagen bp_pintar_imagen(bp_doc *doc, bp_arena *arena, bp_func_
  * cuenta del contenido marcado de este intérprete (bp_mc, por hilo; cada intérprete guarda y repone la del que lo
  * llamó). /OC /nombre BDC con una capa no visible abre un nivel de estado gráfico con el recorte vacío, así
  * que nada de lo que siga pinta, pero los operadores de estado se ejecutan (8.11.3.2). Su EMC cierra el nivel
- * y conserva el estado que se cambió dentro, salvo el recorte. Sin OCG apagados, estos operadores no hacen
+ * y conserva el estado que se cambió dentro, recorte incluido (bp_oc_recortar). Sin OCG apagados, estos operadores no hacen
  * nada. */
-typedef struct bp_mc_estado {
-    int mc;       /* secuencias de contenido marcado abiertas */
-    int oc_mc;    /* 0, o la profundidad de la secuencia que oculta */
-    int oc_nivel; /* nivel de estado gráfico abierto al ocultar */
-} bp_mc_estado;
-static _Thread_local bp_mc_estado bp_mc;
-
-static inline void bp_oc_vaciar_lote(void) {
-#if defined(KRIPTA_C1)
-    bp_c1_vaciar_ctx(bp_c1_tls);
-#endif
-}
 
 /* bp_gstate_clip_soltar, o a la espera si los rellenos encolados de A70 aún usan la máscara. */
 static void bp_gstate_clip_retirar(bp_gstate *gs);
@@ -3929,6 +3950,7 @@ static void bp_oc_marca(bp_doc *doc, bp_arena *arena, const bp_val *resources, b
             memset(gs_stack[gs_top].clip_mask, 0, (size_t)surf->w * (size_t)surf->h);
         bp_mc.oc_mc = bp_mc.mc;
         bp_mc.oc_nivel = gs_top;
+        bp_mc.oc_gs = &gs_stack[gs_top];
         *gs_top_io = gs_top;
         return;
     }
@@ -3955,6 +3977,7 @@ static void bp_oc_marca(bp_doc *doc, bp_arena *arena, const bp_val *resources, b
         }
         bp_mc.oc_mc = 0;
         bp_mc.oc_nivel = 0;
+        bp_mc.oc_gs = NULL;
     }
     bp_mc.mc--;
 }
@@ -3974,6 +3997,7 @@ static bool bp_oc_restaurar(bp_gstate *gs_stack, int *gs_top_io, const bp_surfac
     if (bp_gstate_ensure_clip_owned(&gs_stack[lvl - 1], surf->w, surf->h))
         memset(gs_stack[lvl - 1].clip_mask, 0, (size_t)surf->w * (size_t)surf->h);
     bp_mc.oc_nivel = *gs_top_io = lvl - 1;
+    bp_mc.oc_gs = &gs_stack[lvl - 1];
     return true;
 }
 
@@ -5305,7 +5329,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
     const bool en_glifo = bp_t3_ancho != NULL || incoloro; /* es un CharProc: tras d1 no cambia de color */
     bp_ko *ko = bp_ko_semilla; /* contenido de un grupo knockout (kripta_grupos.inc) */
     bp_ko_semilla = NULL;
-    bp_mc_estado mc_prev = {0, 0, 0}; /* contenido marcado del intérprete que llama (bp_oc_marca) */
+    bp_mc_estado mc_prev = {0, 0, 0, NULL}; /* contenido marcado del intérprete que llama (bp_oc_marca) */
     if (doc->oc_n_off > 0) {
         mc_prev = bp_mc;
         memset(&bp_mc, 0, sizeof(bp_mc));

@@ -12,6 +12,8 @@ typedef struct par {
     int lado, tol;
 } par;
 
+static const char *pares_catalogo = ""; /* más entradas para el catálogo */
+
 enum { PARES_LARGO = 4 * 1024 * 1024 };
 
 /* Objetos: 1 catálogo, 2 páginas, los `objetos` (un diccionario, o diccionario y datos) desde el 3 y luego, por página,
@@ -25,7 +27,7 @@ static pdf pares_pdf(const char *recursos, const par_objeto *objetos, int nobj, 
     pdf o = {0};
     texto hijas = {0};
     for (int i = 0; i < 2 * n; i++) poner(&hijas, " %d 0 R", pag + 2 * i);
-    pdf_objeto(&o, "<< /Type /Catalog /Pages 2 0 R >>");
+    pdf_objeto(&o, "<< /Type /Catalog /Pages 2 0 R %s >>", pares_catalogo);
     pdf_objeto(&o, "<< /Type /Pages /Count %d /MediaBox [0 0 100 100] /Resources << %s >> /Kids [%s ] >>", 2 * n, recursos,
                hijas.b);
     free(hijas.b);
