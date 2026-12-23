@@ -254,7 +254,11 @@ static void bp_eval_color_depth(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
         bp_val *lut_val = bp_resolve(doc, arena, cs_obj->u.arr.items[3]);
         bp_val *base_obj = NULL;
         bp_cs_kind base_kind = bp_classify_cs(doc, arena, base_val, &base_obj);
-        int n_base = (base_kind == BP_CS_CMYK) ? 4 : ((base_kind == BP_CS_GRAY) ? 1 : 3);
+        int n_base = (base_kind == BP_CS_CMYK) ? 4 : ((base_kind == BP_CS_GRAY || base_kind == BP_CS_SEPARATION) ? 1 : 3);
+        if (base_kind == BP_CS_DEVICEN) {
+            const bp_val *tintas = base_obj->u.arr.len > 1 ? bp_resolve(doc, arena, base_obj->u.arr.items[1]) : NULL;
+            n_base = tintas && tintas->type == BP_VAL_ARRAY ? tintas->u.arr.len : 0;
+        }
         int idx = (int)(bp_clampd(comps[0], 0.0, 255.0) + 0.5);
         if (idx < 0) idx = 0;
         if (hival < 0) hival = 0;
@@ -271,9 +275,9 @@ static void bp_eval_color_depth(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
             decoded = bp_decode_stream(doc, arena, lut_val, &lut_len);
             lut = decoded;
         }
-        if (lut && n_base > 0 && n_base <= 4 &&
+        if (lut && n_base > 0 && n_base <= 16 &&
             (size_t)idx * (size_t)n_base + (size_t)n_base <= lut_len) {
-            double bc[4] = {0};
+            double bc[16] = {0};
             for (int k = 0; k < n_base; k++) bc[k] = lut[(size_t)idx * (size_t)n_base + (size_t)k] / 255.0;
             bp_eval_color_depth(doc, arena, fc, base_kind, base_obj, bc, n_base, out_rgb, depth + 1);
         }

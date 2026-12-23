@@ -1035,6 +1035,46 @@ static bool bp_tintas_imagen(bp_doc *doc, bp_arena *arena, bp_val *cs, bp_val *t
     return true;
 }
 
+#define BP_PALETA_TINTAS 16
+
+/* La base de un espacio Indexed que es Separation o DeviceN: su transformación compilada (NULL si no lo es o no vale), con
+ * las tintas por entrada de la paleta en *n y el espacio alternativo en *alt y *n_alt. */
+static bp_ps_func *bp_tinta_paleta(bp_doc *doc, bp_arena *arena, const bp_val *cs, bp_cs_type *alt, int *n, int *n_alt) {
+    if (!cs || cs->type != BP_VAL_ARRAY || cs->u.arr.len < 4) return NULL;
+    const bp_val *tipo = bp_resolve(doc, arena, cs->u.arr.items[0]);
+    int tintas = 1;
+    if (bp_name_eq(tipo, "DeviceN", NULL)) {
+        const bp_val *nombres = bp_resolve(doc, arena, cs->u.arr.items[1]);
+        if (!nombres || nombres->type != BP_VAL_ARRAY || nombres->u.arr.len < 1 ||
+            nombres->u.arr.len > BP_PALETA_TINTAS) return NULL;
+        tintas = nombres->u.arr.len;
+    } else if (!bp_name_eq(tipo, "Separation", NULL)) {
+        return NULL;
+    }
+    bp_ps_func *fn = bp_func_compile(doc, arena, bp_resolve(doc, arena, cs->u.arr.items[3]));
+    if (!fn) return NULL;
+    bp_parse_base_cs(doc, arena, bp_resolve(doc, arena, cs->u.arr.items[2]), alt, n_alt);
+    *n = tintas;
+    return fn;
+}
+
+/* Una entrada de esa paleta, en RGB de 8 bits. */
+static void bp_color_de_tintas(const bp_ps_func *fn, const uint8_t *entrada, int n, bp_cs_type alt, int n_alt,
+                               uint8_t rgb[3]) {
+    double t[BP_PALETA_TINTAS] = {0}, v[4] = {0};
+    float c[3];
+    for (int i = 0; i < n; i++) t[i] = entrada[i] / 255.0;
+    bp_func_eval(fn, t, n, v, n_alt);
+    if (alt == BP_CS_CMYK) {
+        bp_cmyk_to_rgb((float)v[0], (float)v[1], (float)v[2], (float)v[3], &c[0], &c[1], &c[2]);
+    } else if (alt == BP_CS_LAB) {
+        bp_lab_to_rgb((float)v[0], (float)v[1], (float)v[2], &c[0], &c[1], &c[2]);
+    } else {
+        for (int i = 0; i < 3; i++) c[i] = (float)v[alt == BP_CS_GRAY ? 0 : i];
+    }
+    for (int i = 0; i < 3; i++) rgb[i] = (uint8_t)(bp_clampf(c[i], 0.0f, 1.0f) * 255.0f + 0.5f);
+}
+
 static void bp_parse_indexed_cs(bp_doc *doc, bp_arena *arena, bp_val *cs, bp_image_info *info) {
     info->cs_type = BP_CS_INDEXED;
     info->comps = 1;
@@ -1046,6 +1086,8 @@ static void bp_parse_indexed_cs(bp_doc *doc, bp_arena *arena, bp_val *cs, bp_ima
     bp_val *base_cs = bp_resolve(doc, arena, cs->u.arr.items[1]);
     int base_comps = 3;
     bp_parse_base_cs(doc, arena, base_cs, &info->base_cs, &base_comps);
+    int alt_comps = 0;
+    bp_ps_func *tinta = bp_tinta_paleta(doc, arena, base_cs, &info->base_cs, &base_comps, &alt_comps);
 
     int hival = (int)bp_val_int(bp_resolve(doc, arena, cs->u.arr.items[2]), 255);
     if (hival < 0) hival = 0;
@@ -1070,6 +1112,10 @@ static void bp_parse_indexed_cs(bp_doc *doc, bp_arena *arena, bp_val *cs, bp_ima
             size_t off = (size_t)idx * (size_t)base_comps;
             if (off + (size_t)base_comps > tbl_len) break;
             uint8_t r = 0, g = 0, b = 0;
+            if (tinta) {
+                bp_color_de_tintas(tinta, tbl + off, base_comps, info->base_cs, alt_comps, info->palette + idx * 3);
+                continue;
+            }
             if (info->base_cs == BP_CS_GRAY) {
                 r = g = b = tbl[off];
             } else if (info->base_cs == BP_CS_RGB) {
@@ -1096,6 +1142,7 @@ static void bp_parse_indexed_cs(bp_doc *doc, bp_arena *arena, bp_val *cs, bp_ima
             info->palette[idx * 3 + 2] = b;
         }
     }
+    bp_func_free(tinta);
     free(decoded);
 }
 
