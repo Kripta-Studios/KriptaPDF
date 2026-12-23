@@ -5163,6 +5163,8 @@ bp_ps_func *bp_func_compile(bp_doc *doc, bp_arena *arena, bp_val *func_val) {
     return func_compile_modo(doc, arena, func_val, 0);
 }
 
+int bp_func_entradas(const bp_ps_func *fn) { return fn->n_in; }
+
 void bp_func_free(bp_ps_func *fn) {
     if (!fn) return;
     free(fn->domain);
@@ -5779,6 +5781,12 @@ int bp_render_shading_type1(bp_doc *doc, bp_arena *arena, const bp_val *sh_dict,
         ctx.n_funcs = 1;
         ctx.funcs[0] = func_compile_modo(doc, arena, fn_val, num_threads > 1 ? num_threads : 1);
         if (!ctx.funcs[0]) return -1;
+    }
+    /* Son funciones de dos entradas (8.7.4.5.2); con otras no se pinta. */
+    for (int i = 0; i < ctx.n_funcs; i++) {
+        if (ctx.funcs[i]->kind == BP_FUNC_IDENTITY || ctx.funcs[i]->n_in == 2) continue;
+        for (int k = 0; k < ctx.n_funcs; k++) bp_func_free(ctx.funcs[k]);
+        return -1;
     }
 
 #if defined(KRIPTA_F1)

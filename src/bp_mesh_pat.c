@@ -266,6 +266,8 @@ static void bp_sh_func_destroy(bp_sh_func_set *fs) {
     fs->n_arr = 0;
 }
 
+/* La /Function de un sombreado axial, radial o de malla: una de una entrada, o una por componente (ISO 32000-1, tablas 80 a
+ * 84). Con otro número de entradas no vale, y el sombreado no se pinta. */
 static bool bp_sh_func_init(bp_doc *doc, bp_arena *arena, bp_val *fn_val, bp_sh_func_set *out) {
     memset(out, 0, sizeof(*out));
     fn_val = bp_resolve(doc, arena, fn_val);
@@ -282,11 +284,12 @@ static bool bp_sh_func_init(bp_doc *doc, bp_arena *arena, bp_val *fn_val, bp_sh_
             bp_val *item = bp_resolve(doc, arena, fn_val->u.arr.items[i]);
             if (!item) { bp_sh_func_destroy(out); return false; }
             out->arr[i] = bp_func_compile(doc, arena, item);
-            if (!out->arr[i]) { bp_sh_func_destroy(out); return false; }
+            if (!out->arr[i] || bp_func_entradas(out->arr[i]) != 1) { bp_sh_func_destroy(out); return false; }
         }
         return true;
     }
     out->single = bp_func_compile(doc, arena, fn_val);
+    if (out->single && bp_func_entradas(out->single) != 1) bp_sh_func_destroy(out);
     return out->single != NULL;
 }
 
