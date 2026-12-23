@@ -466,11 +466,7 @@ static size_t bp_pbin_puntos(bp_pbin_ctx *ctx, const bp_pbin_slot *s, size_t ci)
      * hay dibujo diferido por bandas, se pueden pintar por orden sin rehacer cada subcamino.
      * Solo con una semejanza: la imagen de un círculo ha de seguir siendo un círculo. */
     if (normal && primero->kind == BP_PBIN_PUNTOS && gs->stroke_alpha == 1.0f && gs->line_width > 0.0 &&
-        (primero->str_off == 1 || (primero->n_args & BP_PBIN_PUNTOS_SUELTOS))
-#ifdef KRIPTA_A70
-        && !a70_tls
-#endif
-    ) {
+        (primero->str_off == 1 || (primero->n_args & BP_PBIN_PUNTOS_SUELTOS)) && !l->a70) {
         const bp_mat *m = &gs->ctm;
         if ((m->a == m->d && m->b == -m->c) || (m->a == -m->d && m->b == m->c)) {
             const double escala = bp_mat_scale(*m);
