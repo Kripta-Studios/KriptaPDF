@@ -3962,6 +3962,9 @@ static stbi_uc stbi__blinn_8x8(stbi_uc x, stbi_uc y)
    return (stbi_uc) ((t + (t >>8)) >> 8);
 }
 
+// KriptaPDF: the /ColorTransform of the PDF's DecodeParms (0 or 1), or -1. An Adobe marker overrides it.
+static STBI_THREAD_LOCAL int stbi__color_transform_pdf = -1;
+
 static stbi_uc *load_jpeg_image(stbi__jpeg *z, int *out_x, int *out_y, int *comp, int req_comp)
 {
    int n, decode_n, is_rgb;
@@ -3972,6 +3975,11 @@ static stbi_uc *load_jpeg_image(stbi__jpeg *z, int *out_x, int *out_y, int *comp
 
    // load a jpeg image from whichever source, but leave in YCbCr format
    if (!stbi__decode_jpeg_image(z)) { stbi__cleanup_jpeg(z); return NULL; }
+
+   if (stbi__color_transform_pdf >= 0 && z->app14_color_transform < 0) {
+      z->app14_color_transform = stbi__color_transform_pdf == 0 ? 0 : z->s->img_n == 4 ? 2 : 1;
+      if (stbi__color_transform_pdf == 0) z->jfif = 0;
+   }
 
    // determine actual number of components to generate
    n = req_comp ? req_comp : z->s->img_n >= 3 ? 3 : 1;

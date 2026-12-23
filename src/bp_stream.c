@@ -1051,7 +1051,7 @@ bool bp_cs_sin_marca(bp_doc *doc, bp_arena *arena, const bp_val *cs) {
  * que convierte esas concentraciones al espacio alternativo. */
 static bool bp_tintas_imagen(bp_doc *doc, bp_arena *arena, bp_val *cs, bp_val *tipo, bp_image_info *info) {
     bool varias = bp_name_eq(tipo, "DeviceN", NULL);
-    if ((!varias && !bp_name_eq(tipo, "Separation", NULL)) || cs->u.arr.len < 4 || info->is_dct) return false;
+    if ((!varias && !bp_name_eq(tipo, "Separation", NULL)) || cs->u.arr.len < 4) return false;
     int n = 1;
     const bp_val *nombres = bp_resolve(doc, arena, cs->u.arr.items[1]);
     if (varias) {
@@ -3972,6 +3972,20 @@ int bp_render_image_xobject(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
     return bp_render_image_xobject_fill(doc, arena, img_stm, ctm, alpha, bm, surf, num_threads, NULL, NULL);
 }
 
+/* El /ColorTransform del filtro DCTDecode de la imagen, el último (ISO 32000-1, tabla 13): 0, 1, o -1 si no lo da. */
+static int bp_color_transform(bp_doc *doc, bp_arena *arena, const bp_val *dict) {
+    const bp_val *dp = bp_dict_get_resolved(doc, arena, dict, "DecodeParms");
+    if (!dp) dp = bp_dict_get_resolved(doc, arena, dict, "DP");
+    const bp_val *f = bp_dict_get_resolved(doc, arena, dict, "Filter");
+    if (dp && dp->type == BP_VAL_ARRAY) {
+        const int i = f && f->type == BP_VAL_ARRAY ? f->u.arr.len - 1 : 0;
+        dp = i >= 0 && i < dp->u.arr.len ? bp_resolve(doc, arena, dp->u.arr.items[i]) : NULL;
+    }
+    if (!dp || dp->type != BP_VAL_DICT) return -1;
+    const int64_t v = bp_val_int(bp_dict_get_resolved(doc, arena, dp, "ColorTransform"), -1);
+    return v == 0 || v == 1 ? (int)v : -1;
+}
+
 /* bp_render_image_xobject_fill con el diccionario ya leído en info. */
 static int bp_pintar_imagen(bp_doc *doc, bp_arena *arena, const bp_val *img_stm, bp_image_info info,
                             bp_mat ctm, float alpha, bp_blend_mode bm,
@@ -4080,7 +4094,17 @@ static int bp_pintar_imagen(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
         /* Un JPEG de cuatro componentes da sus valores tal cual (YCCK pasado a CMYK según el APP14 de Adobe) y se
          * pinta como cualquier imagen CMYK, con su /Decode: en PDF el decodificador no invierte por su cuenta el
          * CMYK de Adobe; si hay que invertir, lo dice el /Decode (8.9.5.2). */
-        stbi_uc *jpeg_px = stbi_load_from_memory(decoded, (int)decoded_len, &jw, &jh, &jch, jpeg_comps == 4 ? 4 : 3);
+        /* En Indexed, Lab, Separation o DeviceN las muestras del JPEG son las de su espacio, y no gris o RGB; y la clave
+         * de color de una imagen gris es de una componente. */
+        bool propias = info.cs_type == BP_CS_INDEXED || info.cs_type == BP_CS_LAB || info.transformacion ||
+                       (has_colorkey && jpeg_comps == 1);
+        if (propias) {
+            propias = stbi_info_from_memory(decoded, (int)decoded_len, &jw, &jh, &jch) && jch == jpeg_comps;
+        }
+        stbi__color_transform_pdf = bp_color_transform(doc, arena, dict);
+        stbi_uc *jpeg_px = stbi_load_from_memory(decoded, (int)decoded_len, &jw, &jh, &jch,
+                                                 jpeg_comps == 4 ? 4 : propias ? jpeg_comps : 3);
+        stbi__color_transform_pdf = -1;
         free(decoded);
         if (!jpeg_px || jw <= 0 || jh <= 0) {
             if (jpeg_px) stbi_image_free(jpeg_px);
@@ -4092,9 +4116,10 @@ static int bp_pintar_imagen(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
         info.bpc = 8;
         pixels = jpeg_px;
         free_stbi = true;
-        if (jpeg_comps == 4 && jch == 4) {
-            pixels_len = npx * 4u;
+        if (propias || (jpeg_comps == 4 && jch == 4)) {
+            pixels_len = npx * (size_t)jpeg_comps;
         } else {
+            info.transformacion = NULL; /* es para otras componentes */
             if (jpeg_comps == 4) {
                 /* El /ColorSpace dice cuatro y el JPEG trae menos: su RGB (sin el alfa de stbi). */
                 for (size_t i = 0; i < npx; i++) memmove(jpeg_px + 3 * i, jpeg_px + 4 * i, 3);
