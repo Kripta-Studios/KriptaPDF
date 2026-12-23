@@ -3072,6 +3072,7 @@ struct bp_pat_node {
     int n_pa;
     float pa_media[4];
     const struct bp_pa_rejilla *pa_rejilla;
+    const struct bp_pz_celda *pa_piezas; /* lo que no son rectángulos (kripta_patron_piezas.inc), o NULL */
     const bp_pat_node **pa_hijos; /* los patrones hijos, sin repetir */
     int n_pa_hijos;
     bool incoloro;             /* PaintType 2: la celda se pinta con color[] */
@@ -3966,6 +3967,7 @@ static void bp_pat_compute_mean(bp_pat_node *node) {
 
 /* Partición de la celda para la media exacta por área (kripta_patron_media_area.inc). */
 static void bp_pa_preparar(bp_pat_node *node, bp_arena *arena);
+static void bp_pa_dar_media(bp_pat_node *node);
 
 /* Lectura de una celda: el nodo que se llena y lo que comparten sus formularios. */
 typedef struct bp_pat_lector {
@@ -4449,8 +4451,9 @@ static bp_pat_node *bp_parse_pattern_node(bp_doc *doc, bp_arena *arena, const bp
         }
     }
 
-    bp_pat_compute_mean(node);
     bp_pa_preparar(node, arena);
+    if (node->pa_piezas) bp_pa_dar_media(node);
+    else bp_pat_compute_mean(node);
 
     node->computing = false;
     return node;
@@ -4472,6 +4475,28 @@ static inline bool bp_box_inside_rect(double bx0, double by0, double bx1, double
     return bx0 >= rx0 && bx1 <= rx1 && by0 >= ry0 && by1 <= ry1;
 }
 
+/* Dónde está el rectángulo respecto al relleno de polígono op: 1, dentro; 0, fuera; -1 si lo toca algún lado. */
+static int bp_pat_caja_en_poly(const bp_pat_op *op, double bx0, double by0, double bx1, double by1) {
+    const double lo[2] = {bx0, by0}, hi[2] = {bx1, by1};
+    if (bx1 < op->x0 || bx0 > op->x1 || by1 < op->y0 || by0 > op->y1) return 0;
+    for (int e = 0; e < op->franja[op->n_franjas]; e++) {
+        const double *s = op->aristas + (size_t)e * 4u;
+        const double dx = s[2] - s[0], dy = s[3] - s[1];
+        bool toca = true;
+        for (int k = 0; k < 2 && toca; k++) toca = fmin(s[k], s[k + 2]) <= hi[k] && fmax(s[k], s[k + 2]) >= lo[k];
+        const double d = dx * (0.5 * (by0 + by1) - s[1]) - dy * (0.5 * (bx0 + bx1) - s[0]);
+        if (toca && fabs(d) <= 0.5 * (fabs(dx) * (by1 - by0) + fabs(dy) * (bx1 - bx0)) * (1.0 + 1e-9)) return -1;
+    }
+    return bp_pat_point_in_poly(op, 0.5 * (bx0 + bx1), 0.5 * (by0 + by1)) ? 1 : 0;
+}
+
+/* ¿No pinta nada op en el rectángulo? (true solo si es seguro) */
+static inline bool bp_box_fuera_op(const bp_pat_op *op, double bx0, double by0, double bx1, double by1) {
+    if (bx1 < op->x0 || bx0 > op->x1 || by1 < op->y0 || by0 > op->y1) return true;
+    return (op->kind == BP_PAT_OP_POLY_FILL || op->kind == BP_PAT_OP_POLY_PAT) &&
+           bp_pat_caja_en_poly(op, bx0, by0, bx1, by1) == 0;
+}
+
 static inline bool bp_box_inside_op(const bp_pat_op *op, double bx0, double by0, double bx1, double by1) {
     switch (op->kind) {
         case BP_PAT_OP_RECT_FILL:
@@ -4482,6 +4507,9 @@ static inline bool bp_box_inside_op(const bp_pat_op *op, double bx0, double by0,
             if (op->ix0 >= op->ix1 || op->iy0 >= op->iy1) return true;
             /* Strictly inside one of the 4 border strips */
             return (bx1 <= op->ix0) || (bx0 >= op->ix1) || (by1 <= op->iy0) || (by0 >= op->iy1);
+        case BP_PAT_OP_POLY_FILL:
+        case BP_PAT_OP_POLY_PAT:
+            return bp_pat_caja_en_poly(op, bx0, by0, bx1, by1) == 1;
         default:
             return false;
     }
@@ -4838,7 +4866,7 @@ static void bp_pat_dentro(const bp_pat_job *j, int y0, int y1, int *ax0, int *ax
     }
 }
 
-#include "kripta_patron_media_area.inc" /* media exacta por área de los patrones de rectángulos (Kripta Studios) */
+#include "kripta_patron_media_area.inc" /* media exacta por área de los patrones de mosaico (Kripta Studios) */
 #if defined(KRIPTA_B2)
 /* B2 (Kripta Studios, 2026-12-19): periodo del relleno. */
 #include "kripta_patron_periodo.inc"
@@ -5132,19 +5160,18 @@ int bp_render_tiling_pattern_fill(bp_doc *doc, bp_arena *arena, const bp_val *pa
         bool blocked = false;
         for (int i = cur_pat->n_ops - 1; i >= 0; i--) {
             const bp_pat_op *op = &cur_pat->ops[i];
-            if (vx1 < op->x0 || vx0 > op->x1 || vy1 < op->y0 || vy0 > op->y1) continue;
+            if (bp_box_fuera_op(op, vx0, vy0, vx1, vy1)) continue;
 
             if (bp_box_inside_op(op, vx0, vy0, vx1, vy1)) {
-                if (op->kind == BP_PAT_OP_RECT_PAT) {
+                if (op->child) {
                     const bp_pat_node *ch = op->child;
-                    if (ch && ch->has_inv) {
+                    if (ch->has_inv) {
                         bool can_descend = !ch->has_transparency;
                         if (!can_descend) {
                             can_descend = true;
                             for (int j = i - 1; j >= 0; j--) {
                                 const bp_pat_op *below = &cur_pat->ops[j];
-                                if (!(vx1 < below->x0 || vx0 > below->x1 ||
-                                      vy1 < below->y0 || vy0 > below->y1)) {
+                                if (!bp_box_fuera_op(below, vx0, vy0, vx1, vy1)) {
                                     can_descend = false;
                                     break;
                                 }
@@ -5166,7 +5193,7 @@ int bp_render_tiling_pattern_fill(bp_doc *doc, bp_arena *arena, const bp_val *pa
                             break;
                         }
                     }
-                } else if (op->kind == BP_PAT_OP_RECT_FILL || op->kind == BP_PAT_OP_RECT_STROKE) {
+                } else {
                     solid_fill = true;
                     solid_rgb[0] = op->rgb[0];
                     solid_rgb[1] = op->rgb[1];

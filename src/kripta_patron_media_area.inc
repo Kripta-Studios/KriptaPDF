@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* Media exacta por área de los patrones de mosaico hechos de rectángulos (Kripta Studios, 2026-12-21). Obra
+/* Media exacta por área de los patrones de mosaico (Kripta Studios, 2026-12-21). Obra
  * derivada de Kret-PDF-Engine v0.1.0 (no0bie): trabaja sobre sus nodos de patrón (bp_pat_node, bp_pat_op).
  * src/bp_mesh_pat.c lo incluye antes de bp_pat_worker.
  *
@@ -10,7 +10,9 @@
  *   - si la pieza es la celda entera, suma la media exacta de la celda por su área;
  *   - si no, baja por el árbol de cortes de la celda (bp_pa_preparar), partiendo la pieza por cada corte que la
  *     cruza, hasta las hojas, rectángulos en los que se ve una sola cosa: un color (suma color por área), un
- *     patrón hijo (baja al hijo con la pieza llevada a su espacio por la inversa de su /Matrix) o nada.
+ *     patrón hijo (baja al hijo con la pieza llevada a su espacio por la inversa de su /Matrix) o nada. Una hoja por
+ *     la que pasa algún lado que no es de un rectángulo es mixta: un fondo y, encima, piezas convexas
+ *     (kripta_patron_piezas.inc).
  * Una celda cuyos dos lados miden en el dispositivo menos de BP_PA_CELDA px vale su media (que ya pondera lo
  * que se ve de cada hijo): solo cambia lo que cae en las celdas que corta un borde de la pieza, con errores de
  * signo cualquiera que casi se anulan. Una pieza de menos de BP_PA_PIEZA px² que cae en un patrón hijo vale la
@@ -27,14 +29,16 @@
  * Es la misma integral con otro redondeo: el píxel cuyo color en float podría depender de él se repite con
  * bp_pa_exacta, igual que el que llega a un tope.
  *
- * Condiciones (bp_pa_preparar): la celda solo tiene rectángulos rellenos de color o de un patrón hijo que
- * también las cumpla, todos dentro de la celda, y bajo un hijo con transparencia no hay nada. Si no se
- * cumplen, el patrón va por el camino de muestras de K0. */
+ * Condiciones (bp_pa_preparar): la celda solo tiene rellenos (rectángulos o paths cualesquiera) de color o de un
+ * patrón hijo que también las cumpla, todos dentro de la celda, y bajo un hijo con transparencia no hay nada. Si no se
+ * cumplen, o si salen demasiadas piezas, el patrón va por el camino de muestras de K0. */
 
 #define BP_PA_CELDA (1.0 / 8.0) /* lado de celda (px) por debajo del cual vale su media */
 #define BP_PA_PROF 8            /* niveles de patrón por píxel */
-#define BP_PA_MAXV 24           /* vértices de una pieza */
-#define BP_PA_TRABAJO 256       /* celdas, cortes y hojas por píxel */
+#define BP_PA_VERT 24           /* vértices de una pieza, si todo son rectángulos */
+#define BP_PA_MAXV 56           /* si no */
+#define BP_PA_TRABAJO 256       /* celdas, cortes y hojas por píxel, si todo son rectángulos */
+#define BP_PA_TRABAJO_PZ 1024   /* si no */
 #define BP_PA_MAX_OPS 200       /* figuras de una celda */
 #define BP_PA_MAX_REJILLA 4096  /* rectángulos elementales de la partición */
 #define BP_PA_KD_PROF 48        /* profundidad del árbol de cortes */
@@ -61,6 +65,7 @@ struct bp_pa_kd {
     float pm[3];
     float a;
     int rama;           /* el hijo, en pa_hijos del nodo de patrón */
+    int mixta;          /* hoja mixta: su índice en pa_piezas más uno; si no, 0 */
     const bp_pat_node *hijo;
 };
 
@@ -77,6 +82,18 @@ typedef struct bp_pa_pol {
     double x[BP_PA_MAXV], y[BP_PA_MAXV];
 } bp_pa_pol;
 
+static inline void bp_pa_caja(const bp_pa_pol *q, double c[4]) {
+    c[0] = c[2] = q->x[0];
+    c[1] = c[3] = q->y[0];
+    for (int k = 1; k < q->n; k++) {
+        c[0] = fmin(c[0], q->x[k]); c[2] = fmax(c[2], q->x[k]);
+        c[1] = fmin(c[1], q->y[k]); c[3] = fmax(c[3], q->y[k]);
+    }
+}
+
+/* Lo que no son rectángulos. */
+#include "kripta_patron_piezas.inc"
+
 typedef struct bp_pa_arbol {
     const double *xs, *ys;
     const short *dueno; /* figura que se ve en cada rectángulo elemental, o -1 */
@@ -85,6 +102,7 @@ typedef struct bp_pa_arbol {
     struct bp_pa_kd *kd;
     short *hoja;        /* por rectángulo elemental, su hoja */
     int n;
+    const bp_pz_mixta *mixtas; /* dueno, desde node->n_ops, es una de estas */
 } bp_pa_arbol;
 
 /* La integral de una celda por los lados de la pieza. */
@@ -108,11 +126,17 @@ static int bp_pa_kd_hacer(bp_pa_arbol *A, int i0, int i1, int j0, int j1, int pr
         for (int i = i0; i < i1; i++) {
             const int d = du[j * ex + i];
             if (d < 0) continue;
+            if (d >= A->node->n_ops) {
+                const double *m = A->mixtas[d - A->node->n_ops].media;
+                const double am = (A->xs[i + 1] - A->xs[i]) * (A->ys[j + 1] - A->ys[j]);
+                for (int c = 0; c < 4; c++) suma[c] += am * m[c];
+                continue;
+            }
             const bp_pat_op *op = &A->node->ops[d];
-            const float *c = op->kind == BP_PAT_OP_RECT_PAT ? op->child->pa_media : op->rgb;
+            const float *c = op->child ? op->child->pa_media : op->rgb;
             const double ar = (A->xs[i + 1] - A->xs[i]) * (A->ys[j + 1] - A->ys[j]);
             suma[0] += ar * c[0]; suma[1] += ar * c[1]; suma[2] += ar * c[2];
-            suma[3] += ar * (op->kind == BP_PAT_OP_RECT_PAT ? c[3] : 1.0f);
+            suma[3] += ar * (op->child ? c[3] : 1.0f);
         }
     }
     const double inv = 1.0 / ((A->xs[i1] - A->xs[i0]) * (A->ys[j1] - A->ys[j0]));
@@ -120,7 +144,9 @@ static int bp_pa_kd_hacer(bp_pa_arbol *A, int i0, int i1, int j0, int j1, int pr
     nd->a = (float)(suma[3] * inv);
     if (uno) {
         nd->eje = -1;
-        if (d0 >= 0 && A->node->ops[d0].kind == BP_PAT_OP_RECT_PAT) {
+        if (d0 >= A->node->n_ops) {
+            nd->mixta = 1 + d0 - A->node->n_ops;
+        } else if (d0 >= 0 && A->node->ops[d0].child) {
             nd->hijo = A->node->ops[d0].child;
             while (A->node->pa_hijos[nd->rama] != nd->hijo) nd->rama++;
         }
@@ -167,12 +193,33 @@ static int bp_pa_kd_hacer(bp_pa_arbol *A, int i0, int i1, int j0, int j1, int pr
     return k;
 }
 
+/* dueno de una celda con polígonos: lo que se ve en cada rectángulo elemental o, si son varias cosas, node->n_ops más el
+ * índice de la mixta que añade a L. */
+static bool bp_pa_mezclas(bp_pz_obra *B, bp_pz_lista *L, const double *xs, int ex, const double *ys, int ey, short *dueno) {
+    bp_pz_rejilla g = {xs, ys, ex, ey, dueno, NULL, NULL, 0};
+    double (*lados)[4];
+    g.n = bp_pz_lados(B->node, B->fino, &lados);
+    g.lados = (const double (*)[4])lados;
+    if (g.n < 0 || (double)g.n * ex * ey > 8.0 * BP_PZ_TRABAJO) {
+        free(lados);
+        return false;
+    }
+    g.suyos = (double (*)[4])malloc((size_t)(g.n + 1) * sizeof(*g.suyos));
+    L->mixtas = (bp_pz_mixta *)malloc((size_t)(2 * ex * ey) * sizeof(*L->mixtas));
+    L->piezas = (bp_pz_pieza *)malloc(BP_PZ_MAX * sizeof(*L->piezas));
+    L->v = (bp_pz_vert *)malloc((size_t)BP_PZ_MAX * (BP_PZ_VERT + 1) * sizeof(*L->v));
+    const bool bien = g.suyos && L->mixtas && L->piezas && L->v && bp_pz_celda_mirar(B, L, &g);
+    free(lados);
+    free(g.suyos);
+    return bien;
+}
+
 /* Árbol de cortes de la celda [bx0, bx0 + XStep] x [by0, by0 + YStep], con lo que se ve en cada hoja, y la media
  * de la celda. Deja node->pa_ok a false si el nodo no cumple las condiciones de la cabecera o no hay memoria. */
 static void bp_pa_preparar(bp_pat_node *node, bp_arena *arena) {
     node->pa_ok = false;
     const int n = node->n_ops;
-    if (!node->all_rects || !node->ops_within_cell || n <= 0 || n > BP_PA_MAX_OPS) return;
+    if (!node->ops_within_cell || n <= 0 || n > BP_PA_MAX_OPS) return;
     node->pa_hijos = (const bp_pat_node **)bp_arena_alloc(arena, (size_t)n * sizeof(*node->pa_hijos));
     if (!node->pa_hijos) return;
     const double cx0 = node->bx0, cy0 = node->by0;
@@ -181,37 +228,57 @@ static void bp_pa_preparar(bp_pat_node *node, bp_arena *arena) {
     if (!(isfinite(cx0) && isfinite(cy0) && isfinite(cx2) && isfinite(cy2) && cx1 > cx0 && cy1 > cy0)) return;
     for (int i = 0; i < n; i++) {
         const bp_pat_op *op = &node->ops[i];
-        if (op->kind == BP_PAT_OP_RECT_FILL) continue;
-        if (op->kind != BP_PAT_OP_RECT_PAT || !op->child || !op->child->pa_ok || !op->child->has_inv) return;
+        if (op->kind == BP_PAT_OP_RECT_FILL || op->kind == BP_PAT_OP_POLY_FILL) continue;
+        if ((op->kind != BP_PAT_OP_RECT_PAT && op->kind != BP_PAT_OP_POLY_PAT) || !op->child || !op->child->pa_ok ||
+            !op->child->has_inv) {
+            return;
+        }
         int k = 0;
         while (k < node->n_pa_hijos && node->pa_hijos[k] != op->child) k++;
         node->pa_hijos[k] = op->child;
         if (k == node->n_pa_hijos) node->n_pa_hijos++;
     }
 
-    double *xs = (double *)malloc((size_t)(3 + 2 * n) * sizeof(double));
-    double *ys = (double *)malloc((size_t)(3 + 2 * n) * sizeof(double));
+    const double caja[4] = {cx0, cy0, cx1, cy1}, fino = BP_PZ_FINO * fmin(node->xstep, node->ystep);
+    int mas = node->all_rects ? 0 : bp_pz_cortes(node, fino, caja, NULL, NULL);
+    double *xs = (double *)malloc((size_t)(3 + 2 * n + mas) * sizeof(double));
+    double *ys = (double *)malloc((size_t)(3 + 2 * n + mas) * sizeof(double));
     short *dueno = NULL;
     struct bp_pa_kd *kd = NULL;
-    int nx = 0, ny = 0;
+    bp_pz_lista L = {0};
+    bp_pz_obra B = {.node = node, .fino = fino, .limite = {cx1, cy1}};
+    int nx, ny;
     if (!xs || !ys) goto fin;
+rejilla:
+    nx = ny = 0;
     xs[nx++] = cx0; xs[nx++] = cx1; xs[nx++] = cx2;
     ys[ny++] = cy0; ys[ny++] = cy1; ys[ny++] = cy2;
     for (int i = 0; i < n; i++) {
         const bp_pat_op *op = &node->ops[i];
+        if (op->pts) continue;
         xs[nx++] = bp_clampd(op->x0, cx0, cx1); xs[nx++] = bp_clampd(op->x1, cx0, cx1);
         ys[ny++] = bp_clampd(op->y0, cy0, cy1); ys[ny++] = bp_clampd(op->y1, cy0, cy1);
     }
-    nx = bp_dedup_coords(xs, nx, 1e-12 * (cx1 - cx0));
-    ny = bp_dedup_coords(ys, ny, 1e-12 * (cy1 - cy0));
+    if (mas > 0) {
+        bp_pz_cortes(node, fino, caja, xs + nx, ys + ny);
+        nx += mas;
+        ny += mas;
+    }
+    nx = bp_dedup_coords(xs, nx, mas > 0 ? fino : 1e-12 * (cx1 - cx0));
+    ny = bp_dedup_coords(ys, ny, mas > 0 ? fino : 1e-12 * (cy1 - cy0));
+    if (mas > 0 && (nx > BP_PZ_CORTES || ny > BP_PZ_CORTES)) { /* demasiados: que se partan como los demás */
+        mas = 0;
+        goto rejilla;
+    }
     if (nx < 2 || ny < 2 || (size_t)(nx - 1) * (size_t)(ny - 1) > BP_PA_MAX_REJILLA) goto fin;
     const int ex = nx - 1, ey = ny - 1;
     dueno = (short *)malloc((size_t)ex * (size_t)ey * sizeof(short));
     if (!dueno) goto fin;
+    if (!node->all_rects && !bp_pa_mezclas(&B, &L, xs, ex, ys, ey, dueno)) goto fin;
 
     /* Lo que se ve en cada rectángulo elemental: la figura de más arriba que lo contiene, dentro de la BBox (la
      * rejilla hace que cada uno esté entero dentro o fuera de cada figura). */
-    for (int jy = 0; jy < ey; jy++) {
+    for (int jy = 0; jy < ey && node->all_rects; jy++) {
         const double my = 0.5 * (ys[jy] + ys[jy + 1]);
         for (int ix = 0; ix < ex; ix++) {
             const double mx = 0.5 * (xs[ix] + xs[ix + 1]);
@@ -232,12 +299,16 @@ static void bp_pa_preparar(bp_pat_node *node, bp_arena *arena) {
 
     kd = (struct bp_pa_kd *)malloc((size_t)(2 * ex * ey) * sizeof(struct bp_pa_kd));
     short *hoja = (short *)bp_arena_alloc(arena, (size_t)(ex * ey) * sizeof(short));
-    bp_pa_arbol A = {xs, ys, dueno, ex, node, kd, hoja, 0};
+    bp_pa_arbol A = {xs, ys, dueno, ex, node, kd, hoja, 0, L.mixtas};
     if (!kd || !hoja || bp_pa_kd_hacer(&A, 0, ex, 0, ey, 0) != 0) goto fin;
     struct bp_pa_rejilla *g = (struct bp_pa_rejilla *)bp_arena_alloc(arena, sizeof(*g));
     double *cortes = (double *)bp_arena_alloc(arena, (size_t)(nx + ny) * sizeof(double));
     struct bp_pa_kd *arbol = (struct bp_pa_kd *)bp_arena_alloc(arena, (size_t)A.n * sizeof(*arbol));
     if (!g || !cortes || !arbol) goto fin;
+    if (L.n_mixtas > 0) {
+        node->pa_piezas = bp_pz_celda_hacer(&L, arena);
+        if (!node->pa_piezas) goto fin;
+    }
     memcpy(cortes, xs, (size_t)nx * sizeof(double));
     memcpy(cortes + nx, ys, (size_t)ny * sizeof(double));
     memcpy(arbol, kd, (size_t)A.n * sizeof(*arbol));
@@ -253,12 +324,18 @@ fin:
     free(ys);
     free(dueno);
     free(kd);
+    free(L.mixtas);
+    free(L.piezas);
+    free(L.v);
+    free(B.t);
 }
 
-static double bp_pa_area(const bp_pa_pol *q) {
-    double s = 0.0;
-    for (int i = 0, k = q->n - 1; i < q->n; k = i++) s += q->x[k] * q->y[i] - q->x[i] * q->y[k];
-    return 0.5 * s;
+/* La media de la celda, para el camino de muestras (bp_pat_compute_mean sin muestras). */
+static void bp_pa_dar_media(bp_pat_node *node) {
+    const float a = bp_clampf(node->pa_media[3], 0.0f, 1.0f);
+    node->mean_a = a;
+    for (int k = 0; k < 3 && a > 1e-6f; k++) node->mean_rgb[k] = bp_clampf(node->pa_media[k] / a, 0.0f, 1.0f);
+    node->has_transparency = a < 0.9999f;
 }
 
 /* Parte q por la recta eje = c (eje y si eje_y): lo que queda en eje <= c va a lo, lo de eje >= c, a hi. */
@@ -289,15 +366,6 @@ static inline void bp_pa_copiar(bp_pa_pol *d, const bp_pa_pol *q, double dx, dou
     }
 }
 
-static inline void bp_pa_caja(const bp_pa_pol *q, double c[4]) {
-    c[0] = c[2] = q->x[0];
-    c[1] = c[3] = q->y[0];
-    for (int k = 1; k < q->n; k++) {
-        c[0] = fmin(c[0], q->x[k]); c[2] = fmax(c[2], q->x[k]);
-        c[1] = fmin(c[1], q->y[k]); c[3] = fmax(c[3], q->y[k]);
-    }
-}
-
 /* Un nodo visto desde el dispositivo por un camino de hojas desde el patrón del relleno. */
 typedef struct bp_pa_est {
     const bp_pat_node *p;
@@ -321,6 +389,8 @@ typedef struct bp_pa_marco {
 typedef struct bp_pa_plan {
     bp_pa_marco marco;
     int n;             /* nodos en est */
+    int tope, vertices; /* los de bp_pa_acum: BP_PA_TRABAJO y BP_PA_VERT o, si alguna celda tiene piezas, BP_PA_TRABAJO_PZ
+                         * y BP_PA_MAXV */
     size_t bytes;      /* lo que ocupa, con las tablas */
     double error;      /* lo más (px²) que se separan los redondeos de la ruta rápida y del árbol, o -1: solo el árbol */
     bp_pa_est est[];
@@ -329,6 +399,8 @@ typedef struct bp_pa_plan {
 typedef struct bp_pa_acum {
     double s[4];   /* integral del color premultiplicado y de la cobertura, en px² */
     int trabajo;   /* celdas, cortes y hojas visitados */
+    int tope;      /* de trabajo */
+    int vertices;  /* tope de los de una pieza */
     bool rapido;   /* se pueden usar las tablas */
     bool dudoso;   /* rapido: se ha llegado a un tope, o cerca de BP_PA_PIEZA, y lo sumado no vale */
 } bp_pa_acum;
@@ -377,9 +449,18 @@ static inline bool bp_pa_renta(const bp_pa_est *e, const double c[4], double cel
 static void bp_pa_por_lados(const bp_pa_est *e, const bp_pa_pol *q, double ox, double oy, bool varias, bp_pa_acum *ac) {
     double s[4];
     int enteras = 0;
+    const struct bp_pz_celda *z = e->p->pa_piezas;
     ac->trabajo += bp_pl_integral(e->tabla, q->n, q->x, q->y, ox, oy, varias ? &enteras : NULL,
-                                  BP_PA_TRABAJO - ac->trabajo, s);
-    if (ac->trabajo >= BP_PA_TRABAJO) {
+                                  ac->tope - ac->trabajo, s);
+    double c[4];
+    if (z) {
+        bp_pa_caja(q, c);
+        if (z->peso > 0) {
+            const double nx = floor((c[2] - ox) * e->p->inv_xstep) + 1.0, ny = floor((c[3] - oy) * e->p->inv_ystep) + 1.0;
+            ac->trabajo += (int)fmin(nx * ny * z->peso, ac->tope);
+        }
+    }
+    if (ac->trabajo >= ac->tope) {
         ac->dudoso = true;
         return;
     }
@@ -388,11 +469,87 @@ static void bp_pa_por_lados(const bp_pa_est *e, const bp_pa_pol *q, double ox, d
     if (enteras > 0) { /* cada una vale pa_media, que en float no es del todo la media de la tabla */
         const double area = e->p->xstep * e->p->ystep;
         const double *total = bp_pl_total(e->tabla);
-        for (int k = 0; k < 4; k++) ac->s[k] += e->jac * enteras * (area * e->p->pa_media[k] - total[k]);
+        for (int k = 0; k < 4; k++) {
+            ac->s[k] += e->jac * enteras * (area * e->p->pa_media[k] - total[k] - (z ? z->suma[k] : 0.0));
+        }
+    }
+    if (z) {
+        double mas[4] = {0.0, 0.0, 0.0, 0.0};
+        if (!bp_pz_integral(e->p, q, bp_pa_area(q), c, ox - e->p->bx0, oy - e->p->by0, mas)) ac->dudoso = true;
+        for (int k = 0; k < 4; k++) ac->s[k] += e->jac * mas[k];
     }
 }
 
 static void bp_pa_nodo(const bp_pa_est *e, const bp_pa_pol *q, bp_pa_acum *ac);
+
+/* Suma la pieza q, de área area, en la que se ve (pm, a) o, si no es NULL, el patrón hijo. */
+static void bp_pa_vista_en(const bp_pa_est *e, const bp_pat_node *hijo, int rama, const float *pm, float a,
+                           const bp_pa_pol *q, double area, bp_pa_acum *ac) {
+    const double w = area * e->jac;
+    if (!hijo) {
+        bp_pa_sumar(ac, pm, a, w);
+        return;
+    }
+    bp_pa_est propio;
+    const bp_pa_est *h = &propio;
+    if (e->hijos) h = e + e->hijos + rama;
+    else bp_pa_bajar(e, hijo, &propio);
+    if (!h->menuda && fabs(w - BP_PA_PIEZA) <= BP_PA_ERROR_MAX) ac->dudoso = true;
+    if (h->menuda || w <= BP_PA_PIEZA) {
+        bp_pa_sumar(ac, pm, a, w);
+        return;
+    }
+    const bp_mat im = hijo->inv_matrix;
+    bp_pa_pol s;
+    s.n = q->n;
+    for (int i = 0; i < q->n; i++) {
+        s.x[i] = im.a * q->x[i] + im.c * q->y[i] + im.e;
+        s.y[i] = im.b * q->x[i] + im.d * q->y[i] + im.f;
+    }
+    bp_pa_nodo(h, &s, ac);
+}
+
+/* La pieza q en la hoja mixta nd: lo que se ve en su parte de cada pieza de la hoja, y el fondo en lo demás (en q, menos
+ * en esas partes). */
+static void bp_pa_mixta(const bp_pa_est *e, const struct bp_pa_kd *nd, const bp_pa_pol *q, bp_pa_acum *ac) {
+    const struct bp_pz_celda *z = e->p->pa_piezas;
+    const bp_pz_mixta *m = &z->mixtas[nd->mixta - 1];
+    const double signo = bp_pa_area(q), area = fabs(signo);
+    if (!(area > 0.0)) return;
+    double c[4], resto = area;
+    bp_pa_caja(q, c);
+    bp_pz_corte C;
+    C.n = 0;
+    bp_pa_acum menos = {.tope = ac->tope, .vertices = ac->vertices, .rapido = ac->rapido}; /* el fondo donde no se ve */
+    ac->trabajo += bp_pz_peso(m);
+    for (int i = m->p0; i < m->p0 + m->n; i++) {
+        const bp_pz_pieza *p = &z->piezas[i];
+        if (p->caja[0] >= c[2] || p->caja[2] <= c[0] || p->caja[1] >= c[3] || p->caja[3] <= c[1]) continue;
+        if (C.n == 0) bp_pz_corte_hacer(q, signo, &C);
+        bp_pa_pol buf[2];
+        const bp_pa_pol *t = NULL;
+        const double w = bp_pz_comun(&C, z, p, 0.0, 0.0, buf, &t);
+        if (w < 0.0) {
+            ac->dudoso = true;
+            continue;
+        }
+        if (!(w > 0.0)) continue;
+        bp_pa_vista_en(e, p->hijo, p->rama, p->pm, p->a, t, w, ac);
+        resto -= w;
+        if (!m->hijo) continue;
+        menos.trabajo = ac->trabajo;
+        bp_pa_vista_en(e, m->hijo, m->rama, m->pm, m->a, t, w, &menos);
+        ac->trabajo = menos.trabajo;
+    }
+    if (resto * e->jac <= BP_PA_PIEZA || !m->hijo) { /* poco: su media, como en una pieza suelta */
+        if (m->hijo && fabs(resto * e->jac - BP_PA_PIEZA) <= BP_PA_ERROR_MAX) ac->dudoso = true;
+        bp_pa_sumar(ac, m->pm, m->a, resto * e->jac);
+        return;
+    }
+    bp_pa_vista_en(e, m->hijo, m->rama, m->pm, m->a, q, area, ac);
+    for (int k = 0; k < 4; k++) ac->s[k] -= menos.s[k];
+    ac->dudoso = ac->dudoso || menos.dudoso;
+}
 
 /* La pieza q (dentro de la celda del origen de e->p) por el árbol de cortes, desde el nodo k. q es del que
  * llama, que no la vuelve a usar: aquí se parte y, en una hoja con patrón hijo, se lleva a su espacio. */
@@ -411,7 +568,7 @@ static void bp_pa_kd(const bp_pa_est *e, int k, bp_pa_pol *q, bp_pa_acum *ac) {
             bp_pa_por_lados(e, q, p->bx0, p->by0, false, ac);
             return;
         }
-        if (++ac->trabajo >= BP_PA_TRABAJO) {
+        if (++ac->trabajo >= ac->tope) {
             ac->dudoso = true;
             bp_pa_sumar(ac, nd->pm, nd->a, fabs(bp_pa_area(q)) * jac);
             return;
@@ -438,6 +595,10 @@ static void bp_pa_kd(const bp_pa_est *e, int k, bp_pa_pol *q, bp_pa_acum *ac) {
         }
     }
     ac->trabajo++;
+    if (nd->mixta) {
+        bp_pa_mixta(e, nd, q, ac);
+        return;
+    }
     if (!nd->hijo && nd->a <= 0.0f) return;
     const double area = fabs(bp_pa_area(q));
     if (!(area > 0.0)) return;
@@ -474,8 +635,8 @@ static void bp_pa_nodo(const bp_pa_est *e, const bp_pa_pol *q, bp_pa_acum *ac) {
     const double fi0 = floor((cq[0] - p->bx0) * p->inv_xstep), fi1 = floor((cq[2] - p->bx0) * p->inv_xstep);
     const double fj0 = floor((cq[1] - p->by0) * p->inv_ystep), fj1 = floor((cq[3] - p->by0) * p->inv_ystep);
     const double celdas = (fi1 - fi0 + 1.0) * (fj1 - fj0 + 1.0);
-    const bool caben = celdas <= (double)(BP_PA_TRABAJO - ac->trabajo);
-    if (e->menuda || e->prof >= BP_PA_PROF || q->n > BP_PA_MAXV - 4 || !caben) {
+    const bool caben = celdas <= (double)(ac->tope - ac->trabajo);
+    if (e->menuda || e->prof >= BP_PA_PROF || q->n > ac->vertices - 4 || !caben) {
         if (!caben) ac->dudoso = true;
         bp_pa_sumar(ac, p->pa_media, p->pa_media[3], fabs(bp_pa_area(q)) * jac);
         return;
@@ -539,8 +700,9 @@ static bp_pl_tabla *bp_pa_tabla(const bp_pat_node *p) {
     if (!color) return NULL;
     for (int i = 0; i < g->ex * g->ey; i++) {
         const struct bp_pa_kd *nd = &p->pa[g->hoja[i]];
-        memcpy(color[i], nd->pm, sizeof(nd->pm));
-        color[i][3] = nd->a;
+        const bp_pz_mixta *m = nd->mixta ? &p->pa_piezas->mixtas[nd->mixta - 1] : NULL; /* sin sus piezas */
+        memcpy(color[i], m ? m->pm : nd->pm, sizeof(nd->pm));
+        color[i][3] = m ? m->a : nd->a;
     }
     bp_pl_tabla *T = bp_pl_tabla_hacer(g->xs, g->ex, g->ys, g->ey, paso, (const float (*)[4])color, g->hoja);
     free(color);
@@ -574,12 +736,18 @@ static bp_pa_plan *bp_pa_planear(const bp_pat_job *j, size_t npx) {
     memcpy(est[0].D, D, sizeof(D));
     bp_pa_est_iniciar(&est[0], j->cur_pat, 0, (double)(j->surf->w + j->surf->h), j->wx, j->wy);
     int n = 1;
+    plan->tope = BP_PA_TRABAJO;
+    plan->vertices = BP_PA_VERT;
     double lejos = 0.0;
     size_t en_tablas = 0;
     for (int i = 0; i < n; i++) {
         bp_pa_est *e = &est[i];
         const bp_pat_node *p = e->p;
         lejos = fmax(lejos, e->lejos);
+        if (p->pa_piezas) {
+            plan->tope = BP_PA_TRABAJO_PZ;
+            plan->vertices = BP_PA_MAXV;
+        }
         if (e->menuda || e->prof >= BP_PA_PROF) continue;
         const int hijos = n;
         if (hijos + p->n_pa_hijos > BP_PA_MAX_EST) {
@@ -659,7 +827,7 @@ typedef struct bp_pa_vista {
 static __attribute__((noinline)) void bp_pa_exacta(const bp_pa_plan *pl, double X0, double Y0, double X1, double Y1, float out[4]) {
     bp_pa_pol q;
     bp_pa_huella(&pl->marco, X0, Y0, X1, Y1, &q);
-    bp_pa_acum ac = {.rapido = false};
+    bp_pa_acum ac = {.tope = pl->tope, .vertices = pl->vertices, .rapido = false};
     bp_pa_nodo(&pl->est[0], &q, &ac);
     bp_pa_color(ac.s, 0.0, out);
 }
@@ -672,7 +840,7 @@ static void bp_pa_media(const bp_pa_plan *pl, const bp_pa_vista *v, double X0, d
     if (pl->error > 0.0 && *fallos < BP_PA_FALLOS) {
         bp_pa_pol q;
         bp_pa_huella(&v->m, X0, Y0, X1, Y1, &q);
-        bp_pa_acum ac = {.trabajo = v->trabajo, .rapido = true};
+        bp_pa_acum ac = {.trabajo = v->trabajo, .tope = pl->tope, .vertices = pl->vertices, .rapido = true};
         if (v->k < 0) bp_pa_nodo(v->e, &q, &ac);
         else bp_pa_kd(v->e, v->k, &q, &ac);
         if (!ac.dudoso && bp_pa_color(ac.s, pl->error, out)) {
@@ -717,18 +885,35 @@ static bool bp_pa_bajar_vista(bp_pa_vista *v, double X0, double Y0, double X1, d
             else return false;
             nd = &p->pa[v->k];
         }
-        if (!nd->hijo || !e->hijos || e[e->hijos + nd->rama].menuda) {
-            for (int k = 0; k < 3; k++) liso[k] = nd->pm[k];
-            liso[3] = nd->a;
+        const bp_pat_node *hijo = nd->hijo;
+        const float *pm = nd->pm, *a = &nd->a;
+        int rama = nd->rama, de_mas = 0;
+        if (nd->mixta) { /* entero en una pieza o en el fondo */
+            const struct bp_pz_celda *z = p->pa_piezas;
+            const bp_pz_mixta *x = &z->mixtas[nd->mixta - 1];
+            hijo = x->hijo; pm = x->pm; a = &x->a; rama = x->rama;
+            de_mas = bp_pz_peso(x);
+            for (int i = x->p0; i < x->p0 + x->n; i++) {
+                const bp_pz_pieza *z1 = &z->piezas[i];
+                const int donde = bp_pz_caja_en(z, z1, m->u, m->v, ru, rv);
+                if (donde == 0) continue;
+                if (donde < 0) return false;
+                hijo = z1->hijo; pm = z1->pm; a = &z1->a; rama = z1->rama;
+                break;
+            }
+        }
+        if (!hijo || !e->hijos || e[e->hijos + rama].menuda) {
+            for (int k = 0; k < 3; k++) liso[k] = pm[k];
+            liso[3] = *a;
             return true;
         }
-        const bp_mat im = nd->hijo->inv_matrix;
+        const bp_mat im = hijo->inv_matrix;
         *m = (bp_pa_marco){cx, cy, im.a * m->u + im.c * m->v + im.e, im.b * m->u + im.d * m->v + im.f,
                            im.a * m->ux + im.c * m->uy, im.b * m->ux + im.d * m->uy,
                            im.a * m->vx + im.c * m->vy, im.b * m->vx + im.d * m->vy};
-        v->e = e + e->hijos + nd->rama;
+        v->e = e + e->hijos + rama;
         v->k = -1;
-        v->trabajo++;
+        v->trabajo += 1 + de_mas;
     }
 }
 

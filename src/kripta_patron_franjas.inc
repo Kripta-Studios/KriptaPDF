@@ -96,19 +96,18 @@ int bp_bg1_patron_preparar(bp_doc *doc, bp_arena *arena, const bp_val *pat_stm, 
         bool blocked = false;
         for (int i = cur_pat->n_ops - 1; i >= 0; i--) {
             const bp_pat_op *op = &cur_pat->ops[i];
-            if (vx1 < op->x0 || vx0 > op->x1 || vy1 < op->y0 || vy0 > op->y1) continue;
+            if (bp_box_fuera_op(op, vx0, vy0, vx1, vy1)) continue;
 
             if (bp_box_inside_op(op, vx0, vy0, vx1, vy1)) {
-                if (op->kind == BP_PAT_OP_RECT_PAT) {
+                if (op->child) {
                     const bp_pat_node *ch = op->child;
-                    if (ch && ch->has_inv) {
+                    if (ch->has_inv) {
                         bool can_descend = !ch->has_transparency;
                         if (!can_descend) {
                             can_descend = true;
                             for (int j = i - 1; j >= 0; j--) {
                                 const bp_pat_op *below = &cur_pat->ops[j];
-                                if (!(vx1 < below->x0 || vx0 > below->x1 ||
-                                      vy1 < below->y0 || vy0 > below->y1)) {
+                                if (!bp_box_fuera_op(below, vx0, vy0, vx1, vy1)) {
                                     can_descend = false;
                                     break;
                                 }
@@ -130,7 +129,7 @@ int bp_bg1_patron_preparar(bp_doc *doc, bp_arena *arena, const bp_val *pat_stm, 
                             break;
                         }
                     }
-                } else if (op->kind == BP_PAT_OP_RECT_FILL || op->kind == BP_PAT_OP_RECT_STROKE) {
+                } else {
                     solid_fill = true;
                     solid_rgb[0] = op->rgb[0];
                     solid_rgb[1] = op->rgb[1];
