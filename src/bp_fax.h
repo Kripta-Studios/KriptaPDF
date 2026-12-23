@@ -86,4 +86,7 @@
 uint8_t *bp_fax_decode(const uint8_t *data, size_t len, int width, int height,
                        const bp_val *params);
 
+/* Una región MMR de JBIG2; ver bp_fax.c. */
+size_t bp_fax_t6(const uint8_t *data, size_t len, int w, int h, uint8_t *out, size_t paso);
+
 #endif /* BP_FAX_H */

@@ -677,6 +677,12 @@ void bp_cf_aes_descifra(const bp_cf_aes *a, const uint8_t in[16], uint8_t out[16
 void bp_cf_aes_cbc_cifra(const bp_cf_aes *a, const uint8_t iv[16], uint8_t *datos, size_t n);
 void bp_cf_aes_cbc_descifra(const bp_cf_aes *a, const uint8_t iv[16], uint8_t *datos, size_t n);
 
+/* kripta_jbig2.c: la imagen JBIG2Decode de w x h, a 1 bit por muestra (1 = blanco) y filas alineadas a byte, para free();
+ * NULL si no hay nada que dibujar. globales: los segmentos de /JBIG2Globals, o NULL. *trabajo: cuánto puede hacer (del
+ * orden de un píxel descodificado cada unidad); sale lo que quedó. */
+uint8_t *kripta_jbig2(const uint8_t *datos, size_t n, const uint8_t *globales, size_t n_glob, int w, int h,
+                      int64_t *trabajo);
+
 /* bp_stream.c */
 uint8_t *bp_decode_stream(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, size_t *out_len);
 int bp_flate_decompress(const uint8_t *src, size_t src_len, uint8_t **dst_out, size_t *dst_len_out, size_t tope);

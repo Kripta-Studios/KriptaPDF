@@ -19,6 +19,7 @@ add_library(kret_pdf_engine
     src/kripta_fnt_prog.c
     src/kripta_fuentes.c
     src/kripta_cifra.c
+    src/kripta_jbig2.c
 )
 add_library(kret_pdf_engine::kret_pdf_engine ALIAS kret_pdf_engine)
 
@@ -113,7 +114,7 @@ if(PROJECT_IS_TOP_LEVEL)
             humo cadenas comentarios extgstate herencia tipo4_formas contornos trayectos relleno_caro fondo jpeg_cmyk
             texto_patron texto_trazado patrones numeros ingletes guiones estandar grupos formularios reduccion
             medidas_pagina recortes contenido_grande recortes_curvos funciones objstm ciclos reparar guiones_largos
-            herencia_formulario color_inicial tintas_imagen recortes_varios)
+            herencia_formulario color_inicial tintas_imagen recortes_varios jbig2)
         kripta_prueba(${nombre})
     endforeach()
     foreach(nombre IN ITEMS

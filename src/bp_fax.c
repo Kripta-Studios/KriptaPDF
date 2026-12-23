@@ -543,3 +543,26 @@ fail:
     free(out);
     return NULL;
 }
+
+/* Las h filas T.6 de una región MMR de JBIG2 (Kripta Studios, 2026-12-23; ITU-T T.88, 6.2.6): 1 = negro, en out
+ * (a cero, filas de paso bytes). Un código roto deja en blanco las filas que faltan. Devuelve los bytes leídos, con el
+ * EOFB si lo hay. */
+size_t bp_fax_t6(const uint8_t *data, size_t len, int w, int h, uint8_t *out, size_t paso) {
+    if (!data || w <= 0 || h <= 0 || len > SIZE_MAX / 8) return 0;
+    const size_t cap = (size_t)w + 2u;
+    int32_t *ref = (int32_t *)malloc(cap * sizeof(*ref)), *cur = (int32_t *)malloc(cap * sizeof(*cur));
+    int ref_n = 0, cur_n = 0;
+    fax_bits b = {data, len * 8u, 0};
+    for (int y = 0; ref && cur && y < h; y++) {
+        if (fax_decode_2d(&b, w, ref, ref_n, cur, cap, &cur_n) != FAX_OK) break;
+        fax_emit_row(out + (size_t)y * paso, w, w, cur, cur_n, 1);
+        int32_t *t = ref;
+        ref = cur;
+        cur = t;
+        ref_n = cur_n;
+    }
+    free(ref);
+    free(cur);
+    if (b.nbits - b.pos >= 24 && fax_peek12(&b, b.pos) == 1 && fax_peek12(&b, b.pos + 12) == 1) b.pos += 24;
+    return (b.pos + 7u) >> 3;
+}

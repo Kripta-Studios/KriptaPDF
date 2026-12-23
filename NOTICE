@@ -76,6 +76,14 @@ GNU Affero General Public License v3.0 only (AGPL-3.0-only). El texto completo e
      (manejador de seguridad estándar del PDF), escritos a partir de las normas (RFC 1321, FIPS 180-4,
      FIPS 197, NIST SP 800-38A e ISO 32000-2, 7.6), sin código de ninguna biblioteca ni de otro lector.
 
+   - JBIG2Decode: src/kripta_jbig2.c y src/kripta_mq.inc (el descodificador aritmético MQ), implementación propia escrita
+     a partir de ITU-T T.88 / ISO 14492, con las tablas de la norma, AGPL-3.0-only. No se ha copiado ni traducido
+     código de otro descodificador. Una convención, no código, viene de jbig2dec
+     (https://github.com/ArtifexSoftware/jbig2dec, (c) Artifex Software, Inc., AGPL-3.0-or-later): el orden de los
+     píxeles en el número de contexto de las regiones genéricas y de refinamiento, y los valores que da a los
+     contextos de la predicción típica. Los datos MMR los lee src/bp_fax.c (punto 2), con una función más, bp_fax_t6.
+   - Los flujos de tests/jbig2.c se escribieron con un codificador propio; no vienen de otro proyecto.
+
 6. Fuentes incrustadas (Kripta Studios, 2026)
    - src/kripta_fnt_prog.c/.h: lector propio de programas de fuente (TrueType/glyf, CFF con charstrings
      Type 2 y Type 1 con eexec), y src/kripta_fuentes.c/.h y src/kripta_texto.inc: fuentes simples y

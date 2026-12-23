@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 #include "kripta_profile.h" /* KX: perfil por host (Kripta Studios, 2026-12-18) */
-/* Filtros de los flujos (Flate, LZW, ASCII85, ASCIIHex, RunLength, CCITTFax y predictores) y pintado de los XObject
- * de imagen. Lo que se lee es hostil: toda salida lleva un tope y un flujo roto da lo que se haya podido decodificar
+/* Filtros de los flujos (Flate, LZW, ASCII85, ASCIIHex, RunLength, CCITTFax, JBIG2 y predictores) y pintado de los
+ * XObject de imagen. Lo que se lee es hostil: toda salida lleva un tope y un flujo roto da lo que se haya podido decodificar
  * o nada. Una imagen gigante sin máscara se decodifica y se suma por filas sin guardarla entera
  * (bp_render_giant_streaming y bp_render_giant_par_flate); las demás se decodifican enteras y se muestrean por
  * franjas en hilos.
@@ -737,6 +737,30 @@ static size_t bp_dec_tope(const bp_doc *doc) {
     return t < BP_DEC_MIN ? BP_DEC_MIN : t;
 }
 
+/* JBIG2Decode (7.4.7; kripta_jbig2.c): la imagen de /Width x /Height del diccionario. Su trabajo se descuenta también
+ * de lo que puede dar la página, tres bytes por unidad (un píxel descodificado cuesta más que un byte inflado). Los
+ * /JBIG2Globals son otro flujo, que no puede ser JBIG2 a su vez. */
+#define BP_JBIG2_BYTES 3
+static uint8_t *bp_jbig2(bp_doc *doc, bp_arena *arena, const bp_val *dict, const bp_val *parms, const uint8_t *datos,
+                         size_t n, size_t *out_len) {
+    static _Thread_local bool dentro;
+    const int64_t w = bp_val_int(dict ? bp_dict_get_resolved(doc, arena, dict, "Width") : NULL, 0);
+    const int64_t h = bp_val_int(dict ? bp_dict_get_resolved(doc, arena, dict, "Height") : NULL, 0);
+    if (dentro || w <= 0 || h <= 0 || w > BP_IMG_MAX_LADO || h > BP_IMG_MAX_LADO) return NULL;
+    const bp_val *g = parms ? bp_dict_get_resolved(doc, arena, parms, "JBIG2Globals") : NULL;
+    size_t n_glob = 0;
+    dentro = true;
+    uint8_t *glob = g && g->type == BP_VAL_STREAM ? bp_decode_stream(doc, arena, g, &n_glob) : NULL;
+    dentro = false;
+    const int64_t queda = (int64_t)bp_dec_tope(doc) - __atomic_load_n(&doc->dec_pagina, __ATOMIC_RELAXED);
+    int64_t trabajo = queda / BP_JBIG2_BYTES;
+    uint8_t *px = trabajo > 0 ? kripta_jbig2(datos, n, glob, n_glob, (int)w, (int)h, &trabajo) : NULL;
+    free(glob);
+    if (queda > 0) __atomic_add_fetch(&doc->dec_pagina, queda - trabajo * BP_JBIG2_BYTES, __ATOMIC_RELAXED);
+    *out_len = (((size_t)w + 7u) >> 3) * (size_t)h;
+    return px;
+}
+
 uint8_t *bp_decode_stream(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, size_t *out_len) {
     if (out_len) *out_len = 0;
     if (!doc || !stm_val || stm_val->type != BP_VAL_STREAM) return NULL;
@@ -869,6 +893,12 @@ uint8_t *bp_decode_stream(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, s
             if (!next) return NULL;
             cur = next;
             cur_len = (((size_t)fw + 7u) >> 3) * (size_t)fh;
+        } else if (bp_name_eq(f, "JBIG2Decode", NULL)) {
+            next = bp_jbig2(doc, arena, dict, p, cur, cur_len, &next_len);
+            free(cur);
+            if (!next) return NULL;
+            cur = next;
+            cur_len = next_len;
         } else {
             /* Unknown/unsupported filter: keep current bytes */
             continue;
