@@ -450,7 +450,7 @@ static bool a70_try_rects(a70_reg *r, const struct bp_rect_batch *rb, const bp_g
         alpha = gs->fill_alpha;
     } else {
         if (rb->len <= 0 || gs->dash_len > 0 || gs->smask_dict != NULL || gs->bm != BP_BM_NORMAL ||
-            bp_trazo_deformado(gs->ctm, gs->line_width)) {
+            bp_trazo_deformado(gs->ctm, gs->line_width, surf->muestras)) {
             return false;
         }
         bp_trazo_grosor(gs, &half_w, &alpha);

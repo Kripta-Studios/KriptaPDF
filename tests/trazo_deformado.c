@@ -35,9 +35,15 @@
 /* patrones de más de 16 longitudes */
 #define RESTO "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17] 0 d "
 
+/* Un marco en un formulario, que se pinta en una textura con más muestras que la página: la CTM lo deforma una décima de
+ * píxel de la página, que no se ve, y lleva el grosor de siempre (el de la escala media). */
+#define FORMULARIO "/Type /XObject /Subtype /Form /BBox [0 0 60 40] /Group << /S /Transparency >> /Resources << >>"
+
 static const par_objeto objetos[] = {
     {"/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 2 /BBox [0 0 20 20] /XStep 20 /YStep 20"
      " /Matrix [1.4 1 -.5 .7 0 0] /Resources << >>", CELDA},
+    {FORMULARIO, "1.2 w 10 10 40 20 re S"},
+    {FORMULARIO, "1.02 0 0 .98 0 0 cm 1.2 w 9.8039215686 10.2040816327 39.2156862745 20.4081632653 re S"},
 };
 
 enum { N_OBJETOS = sizeof(objetos) / sizeof(objetos[0]) };
@@ -76,12 +82,14 @@ static const par pares[] = {
     {"patrón largo, guion que dobla", DOBLA_F, PLUMA "[400 1 2 " RESTO DOBLA, 200, 0},
     {"patrón largo, hueco de longitud 0", TOCAN_F, PLUMA "[12 0 400 " RESTO DOBLA, 200, 0},
     {"patrón largo, inglete de un vértice de fuera", PLUMA PUNTA, PLUMA "[400 1 2 " RESTO PUNTA, 200, 0},
+    {"formulario, deformación que no se ve", "q 1 0 0 1 20 30 cm /F Do Q", "q 1 0 0 1 20 30 cm /G Do Q", 200, 1},
     {"línea con escalas muy distintas", "0 40 100 8 re f", "q .1 0 0 4 0 0 cm 2 w 0 11 m 1000 11 l S Q", 200, 0},
     {"celda de mosaico inclinada", REJILLA, "/Pattern cs /P scn 0 0 100 100 re f", 800, 45},
 };
 
 int main(void) {
-    static const char recursos[] = "/ExtGState << /A << /CA .6 /ca .6 >> >> /Pattern << /P 3 0 R >>";
+    static const char recursos[] = "/ExtGState << /A << /CA .6 /ca .6 >> >> /Pattern << /P 3 0 R >> "
+        "/XObject << /F 4 0 R /G 5 0 R >>";
     pares_correr("trazo_deformado", recursos, objetos, N_OBJETOS, pares, sizeof(pares) / sizeof(pares[0]));
     char *a = pares_largo("q 0 g Q ", MARCO_F DOS_F), *b = pares_largo("q 0 g Q ", MARCO_S DOS_S);
     const par largo[] = {{"cajas, contenido por trozos", a, b, 200, 0}};

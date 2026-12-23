@@ -4148,7 +4148,7 @@ void bp_rast_stroke_path(const bp_path *path, bp_mat ctm,
 
     double lw_px = (line_width <= 0.0) ? 1.0 : (line_width * scale);
     double eff_w = (lw_px < 1.0) ? 1.0 : lw_px;
-    const bool elipse = bp_trazo_deformado(ctm, line_width);
+    const bool elipse = bp_trazo_deformado(ctm, line_width, surf->muestras);
     float eff_a = (lw_px < 1.0 && !elipse) ? (a * (float)bp_clampd(lw_px, 0.0, 1.0)) : a;
     if (eff_a <= 1e-6f) return;
 
@@ -4438,7 +4438,7 @@ bool bp_a70_stroke_band(const bp_path *path, bp_mat ctm,
         surf->w <= 0 || surf->h <= 0 || a <= 1e-7f) {
         return true;
     }
-    if (bp_trazo_deformado(ctm, line_width)) return false;
+    if (bp_trazo_deformado(ctm, line_width, surf->muestras)) return false;
 
     double scale = bp_mat_scale(ctm);
     if (scale < 1e-12) scale = 1e-12;
