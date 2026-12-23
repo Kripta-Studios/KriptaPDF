@@ -3835,6 +3835,22 @@ static void bp_arista_visible(bp_pt p0, bp_pt p1, double L, double w, double h, 
  * de las mismas sumas. */
 #define BP_DASH_SALTO 1024
 
+/* Un trazo es un solo objeto (ISO 32000-1, 11.7.4.4): si es translúcido o con otro modo de fusión y dos de sus guiones se
+ * pueden pisar, hay que componerlos juntos. Pueden si la ruta tiene más de una arista o si, con remates, algún hueco es
+ * más corto que el grosor. Hasta 0,75 píxeles de medio grosor no se mira, como en el trazo continuo. */
+static bool bp_guiones_se_componen(const bp_path *path, const double *dash_arr, int dash_len, const bp_guiones_largo *largo,
+                                   double scale, double half_w, int line_cap, float eff_a, bp_blend_mode bm) {
+    if ((eff_a >= 0.999f && bm == BP_BM_NORMAL) || !(half_w > 0.75)) return false;
+    if (path->sub_len > 1 || BP_SUB_CLOSED(&path->subs[0]) || BP_SUB_COUNT(&path->subs[0]) > 2) return true;
+    if (line_cap == 0) return false;
+    const double grosor = 2.0 * half_w / scale;
+    const int n = largo ? largo->n : dash_len % 2 == 1 ? 2 * dash_len : dash_len;
+    for (int i = 1; i < n; i += 2) {
+        if ((largo ? largo->suma[i + 1] - largo->suma[i] : dash_arr[i % dash_len]) < grosor) return true;
+    }
+    return false;
+}
+
 /* Los guiones de una ruta, en píxeles. Los de longitud 0 solo se ven con remate redondo o cuadrado. Los que caen a más de
  * margen píxeles de la superficie de w x h pueden faltar. */
 static bp_seg *expand_dashed_segments(const bp_path *path, bp_mat ctm,
@@ -4133,20 +4149,19 @@ sin_memoria:
 #include "kripta_trazo_elipse.inc" /* trazos con una CTM que deforma la pluma */
 
 /* Pasa a *doblan, que hay que liberar, los segmentos de los guiones de varios tramos y deja al principio de segs los de
- * uno; todos: si hay alguno de varios, los pasa todos. Devuelve cuántos quedan. Si no hay ninguno, o no hay memoria,
- * *doblan es NULL y segs no cambia. */
-static int bp_guiones_apartar(bp_seg *segs, int num, bool todos, bp_seg **doblan, int *num_doblan) {
+ * uno. Devuelve cuántos quedan. Si no hay ninguno, o no hay memoria, *doblan es NULL y segs no cambia. */
+static int bp_guiones_apartar(bp_seg *segs, int num, bp_seg **doblan, int *num_doblan) {
     int siguen = 0, guiones = 0;
     for (int i = 0; i < num; i++) {
         siguen += segs[i].sigue;
         guiones += segs[i].sigue && !segs[i - 1].sigue;
     }
-    *num_doblan = todos ? num : siguen + guiones;
+    *num_doblan = siguen + guiones;
     *doblan = siguen > 0 ? (bp_seg *)malloc((size_t)*num_doblan * sizeof(bp_seg)) : NULL;
     if (!*doblan) return num;
     int rectos = 0, k = 0;
     for (int i = 0; i < num; i++) {
-        if (todos || segs[i].sigue || (i + 1 < num && segs[i + 1].sigue)) (*doblan)[k++] = segs[i];
+        if (segs[i].sigue || (i + 1 < num && segs[i + 1].sigue)) (*doblan)[k++] = segs[i];
         else segs[rectos++] = segs[i];
     }
     return rectos;
@@ -4246,14 +4261,19 @@ void bp_rast_stroke_path(const bp_path *path, bp_mat ctm,
         return;
     }
 
+    if (dash_segs && num_dash_segs > 1 &&
+        bp_guiones_se_componen(path, dash_arr, eff_dash_len, largo, scale, half_w, line_cap, eff_a, bm)) {
+        trazo_elipse_pintar(path, dash_segs, num_dash_segs, ctm, line_width, line_cap, line_join, miter_limit,
+                            r, g, b, eff_a, bm, clip_mask, surf, num_threads);
+        free(dash_segs);
+        return;
+    }
     if (dash_segs && half_w > 1.0) {
         /* Los guiones que doblan un vértice llevan en él la unión de /LJ, y los remates solo en sus extremos (ISO 32000-1,
-         * 8.4.3.6): se rellena su contorno. Los rectos se quedan en la lista, si pisar a otro no se nota: el trazo es un solo
-         * objeto (11.7.4.4) y, translúcido o con otro modo de fusión, van todos en el mismo relleno. */
+         * 8.4.3.6): se rellena su contorno. Los rectos se quedan en la lista. */
         bp_seg *doblan = NULL;
         int num_doblan = 0;
-        const bool juntos = eff_a < 0.999f || bm != BP_BM_NORMAL;
-        const int rectos = bp_guiones_apartar(dash_segs, num_dash_segs, juntos, &doblan, &num_doblan);
+        const int rectos = bp_guiones_apartar(dash_segs, num_dash_segs, &doblan, &num_doblan);
         if (doblan) {
             trazo_elipse_pintar(path, doblan, num_doblan, ctm, line_width, line_cap, line_join, miter_limit,
                                 r, g, b, eff_a, bm, clip_mask, surf, num_threads);
@@ -4531,6 +4551,9 @@ bool bp_a70_stroke_band(const bp_path *path, bp_mat ctm,
     if (!single_seg && eff_dash_len == 0 && !single_pt && eff_a < 0.999f &&
         path->sub_len < 64 && path->pt_len < 512 && half_w > 0.75) {
         return false; /* coverage-union route */
+    }
+    if (eff_dash_len > 0 && bp_guiones_se_componen(path, dash_arr, eff_dash_len, NULL, scale, half_w, line_cap, eff_a, bm)) {
+        return false;
     }
     if (half_w_out) *half_w_out = half_w;
     if (check_only) return true;

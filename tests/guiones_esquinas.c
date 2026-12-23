@@ -25,6 +25,8 @@
 /* el primer guion dobla en (80, 30) y el segundo, recto, lo cruza en (45, 30) */
 #define CRUZA "[100 75 60 500] 0 d 10 30 m 80 30 l 80 90 l 45 90 l 45 5 l S"
 #define CRUZA_F "10 25 75 10 re 75 25 10 35 re 40 20 10 60 re f"
+#define CRUZ "[60 500] 0 d 10 50 m 90 50 l 50 10 m 50 90 l S"
+#define CRUZ_F "10 45 60 10 re 45 10 10 60 re f"
 #define FONDO "q .8 .9 .3 rg 0 0 100 100 re f Q "
 #define K "0.5522847498"
 #define REDONDO(x, y) "q 5 0 0 5 " x " " y " cm 1 0 m 1 " K " " K " 1 0 1 c -" K " 1 -1 " K " -1 0 c " \
@@ -75,6 +77,13 @@ static const par pares[] = {
     {"guion recto que cruza a otro que dobla, con alfa", "/A gs " CRUZA_F, "/A gs 10 w " CRUZA, 200, 1},
     {"lo mismo, con otro modo de fusión", FONDO "q .5 1 .5 rg /M gs " CRUZA_F " Q",
      FONDO "q .5 1 .5 RG /M gs 10 w " CRUZA " Q", 200, 1},
+    {"guiones rectos que se cruzan, con alfa", "/A gs " CRUZ_F, "/A gs 10 w " CRUZ, 200, 1},
+    {"lo mismo, con otro modo de fusión", FONDO "q .5 1 .5 rg /M gs " CRUZ_F " Q",
+     FONDO "q .5 1 .5 RG /M gs 10 w " CRUZ " Q", 200, 1},
+    {"lo mismo, finos", "/A gs 10 49.5 60 1 re 49.5 10 1 60 re f", "/A gs 1 w " CRUZ, 200, 1},
+    {"patrón largo, guiones rectos que se cruzan, con alfa", "/A gs " CRUZ_F,
+     "/A gs 10 w [60 500 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18] 0 d 10 50 m 90 50 l 50 10 m 50 90 l S", 200, 1},
+    {"remates que se pisan, con alfa", "/A gs 5 45 85 10 re f", "/A gs 10 w 2 J [15 5] 0 d 10 50 m 85 50 l S", 200, 1},
     {"dobla tres esquinas y no cierra", "15 10 55 10 re 60 10 10 60 re 10 60 60 10 re 10 15 10 55 re f",
      "10 w " UNO "15 15 50 50 re S", 200, 0},
     {"dos guiones, uno dobla", "10 20 15 10 re 35 20 25 10 re 50 20 10 30 re 50 60 10 15 re f",
@@ -91,8 +100,15 @@ int main(void) {
                  sizeof(pares) / sizeof(pares[0]));
     char *a = pares_largo("q 0 g Q ", AD_I RD_A), *b = pares_largo("q 0 g Q ",
         "q" G "65 15 -50 50 re S " V(RD, AD, AI, RI) "Q ");
-    const par largo[] = {{"contenido por trozos", a, b, 200, 0}};
-    pares_correr("guiones_esquinas, por trozos", "", NULL, 0, largo, 1);
+    char *e = pares_largo("q 0 g Q ", "/A gs .9 w 10 50 m 70 50 l 50 10 m 50 70 l S");
+    char *g = pares_largo("q 0 g Q ", "/A gs .9 w " CRUZ);
+    const par largo[] = {
+        {"contenido por trozos", a, b, 200, 0},
+        {"por trozos, guiones finos que se cruzan, con alfa", e, g, 200, 20},
+    };
+    pares_correr("guiones_esquinas, por trozos", "/ExtGState << /A << /CA .6 >> >>", NULL, 0, largo, 2);
+    free(e);
+    free(g);
     free(a);
     free(b);
     return fallos != 0;
