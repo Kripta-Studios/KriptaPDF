@@ -227,6 +227,10 @@ static bool bp_k42_run(const bp_rect_batch *rb, const bp_surface *surf, const ui
     if (!bp_k42_caja_px(&caja, half_w, surf->w, surf->h, &bx0, &by0, &bx1, &by1)) return true;
     int bw = bx1 - bx0, bh = by1 - by0;
     int nt = bp_k42_plan(rb, bw, bh, num_threads);
+    if (nt == 1 && rb->len <= bh / 8) { /* pocas piezas y quizá lejos unas de otras: solo sus filas */
+        const float rgb[3] = {r, g, b};
+        return stroke ? bp_lote_px_trazar(rb, clip_mask, surf, rgb, alpha, half_w) : bp_lote_px_rellenar(rb, clip_mask, surf, rgb, alpha);
+    }
     uint16_t *cov = (uint16_t *)calloc((size_t)bw * (size_t)bh, sizeof(uint16_t));
     if (!cov) return false;
     bp_k42_job jobs[KRIPTA_K42_MAXT];
