@@ -1358,6 +1358,7 @@ static void f1_sh1_push(const sh_type1_ctx *ctx, int py, int px, bool clip_y_ok,
     }
     double u, v;
     bp_mat_apply(ctx->inv, (double)px + 0.5, (double)py + 0.5, &u, &v);
+    sh1_origen(ctx, px, py, &u, &v);
     if (ctx->has_bbox) {
         double sx, sy;
         bp_mat_apply(ctx->sh_mat, u, v, &sx, &sy);
@@ -1438,6 +1439,7 @@ static void f1_sh1_fila(const sh_type1_ctx *ctx, int py, int px0, int px1, f1_pt
             {u0, u0 + du, u0 + 2.0 * du, u0 + 3.0 * du},
             {v0, v0 + dv, v0 + 2.0 * dv, v0 + 3.0 * dv}
         };
+        sh1_origen4(ctx, px, py, uv4);
         bool all_ok = true;
         for (int l = 0; l < 4; l++) {
             double u = uv4[0][l], v = uv4[1][l];

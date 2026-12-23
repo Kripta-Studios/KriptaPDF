@@ -20,6 +20,7 @@
 #endif
 
 #include <ctype.h>
+#include <float.h>
 #include <math.h>
 #include <pthread.h>
 #include <stdlib.h>
@@ -5418,6 +5419,8 @@ typedef struct sh_type1_ctx {
     int clip_w;
     int clip_h;
     bp_mat inv;
+    bp_mat directa;
+    double tol_u, tol_v, tol4_u, tol4_v, det;
     bp_mat sh_mat;
     bool has_bbox;
     double bbox[4];
@@ -5466,6 +5469,52 @@ static inline void sh_write_pixel(bp_surface *surf, int idx, float sr, float sg,
     }
 }
 
+/* Diferencia de productos compensada. El término c*d se redondea una vez y se recupera su error con fma. */
+static inline double sh1_dif_productos(double a, double b, double c, double d) {
+    volatile double cd = c * d;
+    return fma(a, b, -cd) + fma(-c, d, cd);
+}
+
+/* Resta compensada (FastTwoSum). Se conserva aparte la fracción de la traslación que desaparece al
+ * restarla del centro del píxel. Los redondeos intermedios deben respetarse incluso con -ffast-math. */
+static inline double sh1_resta(double a, double b, double *error) {
+    volatile double s = a - b;
+    if (fabs(a) >= fabs(b)) {
+        volatile double t = a - s;
+        *error = t - b;
+    } else {
+        volatile double t = s + b;
+        *error = a - t;
+    }
+    return s;
+}
+
+/* En un sombreado de tipo 1 la función puede ser discontinua (ISO 32000-1, 8.7.4.5.2). Si la suma de la
+ * traslación de la inversa cancela las cifras de u o v, el último bit puede cambiar el signo o dejar el
+ * punto fuera de /Domain. Deshacer entonces la traslación antes de resolver el sistema. La cota solo
+ * decide cuándo volver a calcular la coordenada, nunca fuerza a cero un punto cercano. */
+static void sh1_origen(const sh_type1_ctx *ctx, int px, int py, double *u, double *v) {
+    bool cu = fabs(*u) < ctx->tol_u, cv = fabs(*v) < ctx->tol_v;
+    if ((!cu && !cv) || !(fabs(ctx->det) >= 1e-300)) return;
+    bp_mat m = ctx->directa;
+    double ex, ey;
+    double x = sh1_resta((double)px + 0.5, m.e, &ex);
+    double y = sh1_resta((double)py + 0.5, m.f, &ey);
+    if (cu) {
+        double r = (sh1_dif_productos(m.d, x, m.c, y) + sh1_dif_productos(m.d, ex, m.c, ey)) / ctx->det;
+        if (isfinite(r)) *u = r;
+    }
+    if (cv) {
+        double r = (sh1_dif_productos(m.a, y, m.b, x) + sh1_dif_productos(m.a, ey, m.b, ex)) / ctx->det;
+        if (isfinite(r)) *v = r;
+    }
+}
+
+static inline void sh1_origen4(const sh_type1_ctx *ctx, int px, int py, double uv[2][4]) {
+    if (fabs(uv[0][0]) > ctx->tol4_u && fabs(uv[1][0]) > ctx->tol4_v) return;
+    for (int l = 0; l < 4; l++) sh1_origen(ctx, px + l, py, &uv[0][l], &uv[1][l]);
+}
+
 static void render_sh1_scalar_pixel(const sh_type1_ctx *ctx, int py, int px,
                                     bool clip_y_ok, bool fast_opaque, int n_comp) {
     bp_surface *surf = ctx->surf;
@@ -5478,6 +5527,7 @@ static void render_sh1_scalar_pixel(const sh_type1_ctx *ctx, int py, int px,
     }
     double u, v;
     bp_mat_apply(ctx->inv, (double)px + 0.5, (double)py + 0.5, &u, &v);
+    sh1_origen(ctx, px, py, &u, &v);
     if (ctx->has_bbox) {
         double sx, sy;
         bp_mat_apply(ctx->sh_mat, u, v, &sx, &sy);
@@ -5548,6 +5598,7 @@ static void render_sh1_rows(const sh_type1_ctx *ctx, int y0, int y1) {
                 {v0, v0 + dv, v0 + 2.0 * dv, v0 + 3.0 * dv}
             };
 
+            sh1_origen4(ctx, px, py, uv4);
             bool all_ok = true;
             for (int l = 0; l < 4; l++) {
                 double u = uv4[0][l], v = uv4[1][l];
@@ -5689,6 +5740,16 @@ int bp_render_shading_type1(bp_doc *doc, bp_arena *arena, const bp_val *sh_dict,
     if (!bp_mat_invert(full_mat, &ctx.inv)) {
         return 0;
     }
+    ctx.directa = full_mat;
+    /* Margen para redondeos en los productos, las sumas de cada fila y los incrementos de los lotes. */
+    double sx = 8.0 * DBL_EPSILON * (surf->w + fabs(full_mat.e));
+    double sy = 8.0 * DBL_EPSILON * (surf->h + fabs(full_mat.f));
+    ctx.tol_u = sx * fabs(ctx.inv.a) + sy * fabs(ctx.inv.c);
+    ctx.tol_v = sx * fabs(ctx.inv.b) + sy * fabs(ctx.inv.d);
+    /* El lote solo puede tocar un eje si el primer punto está a tres pasos o menos de la zona de duda. */
+    ctx.tol4_u = ctx.tol_u + 3.0 * fabs(ctx.inv.a);
+    ctx.tol4_v = ctx.tol_v + 3.0 * fabs(ctx.inv.b);
+    ctx.det = sh1_dif_productos(full_mat.a, full_mat.d, full_mat.b, full_mat.c);
 
     bp_val *bbox_val = bp_dict_get_resolved(doc, arena, sh_dict, "BBox");
     if (bbox_val) {
