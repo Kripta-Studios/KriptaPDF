@@ -2,7 +2,8 @@
 /* Prueba de las celdas de los patrones de mosaico (Kripta Studios; ISO 32000-1, 8.7.3): llenar la página de 100 x 100 con
  * una celda de 50 es dibujarla cuatro veces. Cada par es la celda repetida con cm y la celda como patrón, con lo que una
  * celda puede llevar además de trayectos opacos: estado por ExtGState, guiones, recortes, sombreados, formularios,
- * imágenes en línea, transparencia, texto Type3 y patrones incoloros. Sale con 0 si todo va bien. */
+ * imágenes en línea, transparencia, texto Type3 y patrones incoloros; y celdas mayores que el paso, que se pisan. Sale
+ * con 0 si todo va bien. */
 #include "pares.h"
 
 #define FONDO ".9 .9 .6 rg 0 0 50 50 re f "
@@ -26,6 +27,21 @@
 #define VECES(c) "q " c " Q q 1 0 0 1 50 0 cm " c " Q q 1 0 0 1 0 50 cm " c " Q q 1 0 0 1 50 50 cm " c " Q"
 #define LLENA(n) "/Pattern cs /" n " scn 0 0 100 100 re f"
 
+/* Celdas que se pisan: cada una se pinta entera sobre las anteriores, por filas y, en cada fila, por columnas. Cuatro
+ * cuadrantes de 25 con paso 25; en la escalera, cinco pasos por eje. */
+#define C_PISA "1 0 0 rg 0 0 25 25 re f 0 0 1 rg 25 0 25 25 re f 0 .6 0 rg 5 25 20 25 re f .2 g 25 30 20 20 re f"
+#define C_PISA_CA "/A gs " C_PISA
+#define C_ESCALERA "1 0 0 rg 0 0 12 12 re f 0 .6 0 rg 45 45 10 10 re f 0 0 1 rg 80 80 15 12 re f .3 g 85 5 10 10 re f"
+#define C_HIJO "1 0 0 rg 0 0 20 20 re f /Pattern cs /HIJO scn 0 0 50 50 re f"
+#define C_HIJO_CM "1 0 0 rg 0 0 20 20 re f 0 0 1 rg 0 0 5 50 re 10 0 5 50 re 20 0 5 50 re 30 0 5 50 re 40 0 5 50 re f"
+#define EN(x, y, c) "q 1 0 0 1 " x " " y " cm " c " Q "
+#define FILA25(y, c) EN("-25", y, c) EN("0", y, c) EN("25", y, c) EN("50", y, c) EN("75", y, c)
+#define VECES25(c) FILA25("-25", c) FILA25("0", c) FILA25("25", c) FILA25("50", c) FILA25("75", c)
+#define FILA20(y, c) EN("-80", y, c) EN("-60", y, c) EN("-40", y, c) EN("-20", y, c) EN("0", y, c) EN("20", y, c) \
+    EN("40", y, c) EN("60", y, c) EN("80", y, c)
+#define VECES20(c) FILA20("-80", c) FILA20("-60", c) FILA20("-40", c) FILA20("-20", c) FILA20("0", c) FILA20("20", c) \
+    FILA20("40", c) FILA20("60", c) FILA20("80", c)
+
 #define EGS "/ExtGState << /W << /LW 9 >> /J << /LW 6 /LC 1 /LJ 1 >> /A << /ca .3 /CA .3 >> >> "
 #define RES EGS "/Shading << /S << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 50 0]" \
     " /Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >> >> >>" \
@@ -33,6 +49,9 @@
     " /Font << /T3 4 0 R >> /XObject << /F 3 0 R /M 20 0 R >> "
 #define CELDA(pt) "/Type /Pattern /PatternType 1 /PaintType " pt " /TilingType 1 /BBox [0 0 50 50] /XStep 50 /YStep 50" \
     " /Resources << " RES " >>"
+
+#define PISA(lado, paso) "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 " lado " " lado "] /XStep " paso \
+    " /YStep " paso " /Resources << " EGS "/Pattern << /HIJO 27 0 R >> >>"
 
 static const par_objeto objetos[] = {
     {"/Type /XObject /Subtype /Form /BBox [0 0 30 30] /Matrix [1 0 0 1 10 10] /Resources << >>",
@@ -50,6 +69,10 @@ static const par_objeto objetos[] = {
     {"/Type /Pattern /PatternType 2 /Matrix [1 .25 0 1 4 5] /Shading << /ShadingType 2 /ColorSpace /DeviceRGB"
      " /Coords [0 0 90 0] /Extend [true true] /Function << /FunctionType 2 /Domain [0 1]"
      " /C0 [1 0 0] /C1 [0 0 1] /N 1 >> >>", NULL},
+    {PISA("50", "25"), C_PISA}, {PISA("50", "-25"), C_PISA}, {PISA("50", "25"), C_PISA_CA}, {PISA("100", "20"), C_ESCALERA},
+    {PISA("50", "25"), C_HIJO},
+    {"/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 10 10] /XStep 10 /YStep 10 /Resources << >>",
+     "0 0 1 rg 0 0 5 10 re f"},
 };
 
 /* A 200 px la celda mide 100 px justos y el patrón es la copia exacta, salvo en los bordes oblicuos que el patrón dibuja
@@ -75,6 +98,11 @@ static const par pares[] = {
     {"incoloro, rejilla con fracciones", ".8 .1 .3 rg .8 .1 .3 RG " VECES(C_INC), "/Inc cs .8 .1 .3 /INC scn 0 0 100 100 re f", 230, 60},
     {"formulario", VECES(C_DO_EN_LINEA), LLENA("DO"), 200, 0},
     {"dentro de sí mismo", VECES(C_CA), LLENA("YO"), 200, 1},
+    {"celdas que se pisan", VECES25(C_PISA), LLENA("PISA"), 200, 0},
+    {"celdas que se pisan, pasos negativos", VECES25(C_PISA), LLENA("PISAN"), 200, 0},
+    {"celdas que se pisan, con alfa", VECES25(C_PISA_CA), LLENA("PISACA"), 200, 1},
+    {"celdas que se pisan, cinco por eje", VECES20(C_ESCALERA), LLENA("ESCALERA"), 200, 0},
+    {"celdas que se pisan, con un mosaico dentro", VECES25(C_HIJO_CM), LLENA("PISAH"), 200, 0},
     {"plantilla con mosaico", "/Pattern cs /DO scn 10 50 40 40 re 50 10 40 40 re f",
      "/Pattern cs /DO scn 80 0 0 80 10 10 cm /M Do", 200, 0},
     {"plantilla con sombreado", "/Pattern cs /Grad scn 10 50 40 40 re 50 10 40 40 re f",
@@ -98,7 +126,8 @@ static const par pares[] = {
 
 int main(void) {
     pares_correr("patrones", RES "/Pattern << /LW 6 0 R /LJ 7 0 R /D 8 0 R /PUNTAS 9 0 R /CLIP 10 0 R /CLIPTRI 11 0 R"
-                        " /SH 12 0 R /CA 13 0 R /INL 14 0 R /T3 15 0 R /ICC 16 0 R /INC 17 0 R /DO 18 0 R /YO 19 0 R /Grad 21 0 R >>",
+                        " /SH 12 0 R /CA 13 0 R /INL 14 0 R /T3 15 0 R /ICC 16 0 R /INC 17 0 R /DO 18 0 R /YO 19 0 R /Grad 21 0 R"
+                        " /PISA 22 0 R /PISAN 23 0 R /PISACA 24 0 R /ESCALERA 25 0 R /PISAH 26 0 R >>",
                         objetos, sizeof(objetos) / sizeof(objetos[0]), pares, sizeof(pares) / sizeof(pares[0]));
     return fallos != 0;
 }

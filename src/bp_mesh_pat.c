@@ -12,6 +12,7 @@
 #include "kripta_hilos_trozos.h" /* P6 */
 #endif
 #include "bp_par_flate.h"
+#include <limits.h>
 #include <float.h>
 #if defined(__x86_64__)
 #include <immintrin.h>
@@ -3063,6 +3064,8 @@ typedef struct bp_pat_op {
 } bp_pat_op;
 
 #define BP_PA_LIGEROS 6
+#define BP_PAT_PISADAS 8.0 /* pasos, por eje, que puede ocupar lo que pinta una celda que pisa a las vecinas */
+#define BP_PAT_LEJOS 1e6    /* y a cuántos puede estar del origen de su /BBox */
 
 struct bp_pat_node {
     int obj_num;
@@ -3070,6 +3073,7 @@ struct bp_pat_node {
     double xstep, ystep;
     double inv_xstep, inv_ystep;
     double cell_x1, cell_y1;
+    double tx0, ty0, tx1, ty1; /* si las celdas se pisan (!ops_within_cell), lo que pinta una, dentro de su /BBox */
     double cutoff_pstep;
     bp_mat matrix;
     bp_mat inv_matrix;
@@ -3834,9 +3838,15 @@ static inline bool bp_pat_op_hits(const bp_pat_op *op, double u, double v) {
     return false;
 }
 
-static void bp_pat_eval_point_in_cell(const bp_pat_node *node, double u, double v,
-                                      float *out_pm_rgb, float *out_a) {
-    float acc_r = 0.0f, acc_g = 0.0f, acc_b = 0.0f, acc_a = 0.0f;
+/* Celdas [*k0, *k1], contadas desde la de v, cuya parte pintada [a0, a1] contiene v: las que se pisan ahí. */
+static inline void bp_pat_celdas(double v, double a0, double a1, double inv_paso, int *k0, int *k1) {
+    *k0 = (int)ceil((v - a1) * inv_paso - 1e-9);
+    *k1 = (int)floor((v - a0) * inv_paso + 1e-9);
+}
+
+/* Lo que pinta en (u, v) una celda, bajo lo ya acumulado en acc (premultiplicado); true si ya tapa lo de debajo. */
+static bool bp_pat_eval_celda(const bp_pat_node *node, double u, double v, float acc[4]) {
+    float acc_r = acc[0], acc_g = acc[1], acc_b = acc[2], acc_a = acc[3];
     for (int i = node->n_ops - 1; i >= 0; i--) {
         const bp_pat_op *op = &node->ops[i];
         if (!bp_pat_op_hits(op, u, v)) continue;
@@ -3857,10 +3867,31 @@ static void bp_pat_eval_point_in_cell(const bp_pat_node *node, double u, double 
             break;
         }
     }
-    out_pm_rgb[0] = acc_r;
-    out_pm_rgb[1] = acc_g;
-    out_pm_rgb[2] = acc_b;
-    *out_a = acc_a;
+    acc[0] = acc_r;
+    acc[1] = acc_g;
+    acc[2] = acc_b;
+    acc[3] = acc_a;
+    return acc_a >= 1.0f;
+}
+
+static void bp_pat_eval_point_in_cell(const bp_pat_node *node, double u, double v,
+                                      float *out_pm_rgb, float *out_a) {
+    float acc[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    if (node->ops_within_cell) {
+        (void)bp_pat_eval_celda(node, u, v, acc);
+    } else {
+        int kx0, kx1, ky0, ky1;
+        bp_pat_celdas(u, node->tx0, node->tx1, node->inv_xstep, &kx0, &kx1);
+        bp_pat_celdas(v, node->ty0, node->ty1, node->inv_ystep, &ky0, &ky1);
+        bool tapa = false;
+        for (int ky = ky1; ky >= ky0 && !tapa; ky--) {
+            for (int kx = kx1; kx >= kx0 && !tapa; kx--) {
+                tapa = bp_pat_eval_celda(node, u - (double)kx * node->xstep, v - (double)ky * node->ystep, acc);
+            }
+        }
+    }
+    memcpy(out_pm_rgb, acc, 3 * sizeof(float));
+    *out_a = acc[3];
 }
 
 static int bp_cmp_double(const void *a, const void *b) {
@@ -4466,18 +4497,27 @@ static bp_pat_node *bp_parse_pattern_node(bp_doc *doc, bp_arena *arena, const bp
         }
     }
 
-    if (node->bx1 > node->bx0 + node->xstep + 1e-6 ||
-        node->by1 > node->by0 + node->ystep + 1e-6) {
-        node->ops_within_cell = false;
-    } else {
-        for (int i = 0; i < node->n_ops; i++) {
-            const bp_pat_op *op = &node->ops[i];
-            if (op->x0 < node->bx0 - 1e-6 || op->x1 > node->bx0 + node->xstep + 1e-6 ||
-                op->y0 < node->by0 - 1e-6 || op->y1 > node->by0 + node->ystep + 1e-6) {
-                node->ops_within_cell = false;
-                break;
-            }
+    /* Las celdas se pisan si lo que pinta una, y no solo su /BBox, sale del paso. */
+    node->tx0 = node->ty0 = 1e300;
+    node->tx1 = node->ty1 = -1e300;
+    for (int i = 0; i < node->n_ops; i++) {
+        const bp_pat_op *op = &node->ops[i];
+        if (op->x0 < node->bx0 - 1e-6 || op->x1 > node->bx0 + node->xstep + 1e-6 ||
+            op->y0 < node->by0 - 1e-6 || op->y1 > node->by0 + node->ystep + 1e-6) {
+            node->ops_within_cell = false;
         }
+        node->tx0 = fmin(node->tx0, fmax(op->x0, node->bx0));
+        node->ty0 = fmin(node->ty0, fmax(op->y0, node->by0));
+        node->tx1 = fmax(node->tx1, fmin(op->x1, node->bx1));
+        node->ty1 = fmax(node->ty1, fmin(op->y1, node->by1));
+    }
+    if (!node->ops_within_cell && ((node->tx1 - node->tx0) * node->inv_xstep > BP_PAT_PISADAS ||
+                                   (node->ty1 - node->ty0) * node->inv_ystep > BP_PAT_PISADAS ||
+                                   !(fabs(node->tx0 - node->bx0) * node->inv_xstep <= BP_PAT_LEJOS) ||
+                                   !(fabs(node->ty0 - node->by0) * node->inv_ystep <= BP_PAT_LEJOS))) {
+        cache->rechazado = true; /* demasiadas en cada punto, o demasiado lejos: mejor pintarlas una vez */
+        if (rechazado && cache->formularios < BP_PAT_FORM_MAX) __atomic_store_n(rechazado, obj_num, __ATOMIC_RELAXED);
+        return NULL;
     }
 
     bp_pa_preparar(node, arena);
@@ -4636,7 +4676,7 @@ static void bp_pat_eval_sample(const bp_pat_node *root,
         double u, v;
         double ux, uy, vx, vy;
         double pstep;
-        int op_idx;
+        int op_idx, kx, ky;
     } bp_eval_frame;
 
     bp_eval_frame stack[128];
@@ -4647,6 +4687,7 @@ static void bp_pat_eval_sample(const bp_pat_node *root,
     double lux = ux, luy = uy, lvx = vx, lvy = vy;
     double pstep = root_pstep;
     int op_idx = p->n_ops - 1;
+    int kx = INT_MAX, ky = 0; /* celda en la que se va, si se pisan; INT_MAX, por empezar */
 
     float acc_r = 0.0f, acc_g = 0.0f, acc_b = 0.0f, acc_a = 0.0f;
 
@@ -4666,6 +4707,7 @@ static void bp_pat_eval_sample(const bp_pat_node *root,
             lvx = stack[sp].vx; lvy = stack[sp].vy;
             pstep = stack[sp].pstep;
             op_idx = stack[sp].op_idx;
+            kx = stack[sp].kx; ky = stack[sp].ky;
             continue;
         }
 
@@ -4699,6 +4741,7 @@ static void bp_pat_eval_sample(const bp_pat_node *root,
                                 stack[sp].vx = lvx; stack[sp].vy = lvy;
                                 stack[sp].pstep = pstep;
                                 stack[sp].op_idx = op_idx - 1;
+                                stack[sp].kx = INT_MAX; stack[sp].ky = 0;
                                 sp++;
                             }
                             bp_mat im = ch->inv_matrix;
@@ -4729,6 +4772,7 @@ static void bp_pat_eval_sample(const bp_pat_node *root,
                                 stack[sp].vx = lvx; stack[sp].vy = lvy;
                                 stack[sp].pstep = pstep;
                                 stack[sp].op_idx = op_idx - 1;
+                                stack[sp].kx = INT_MAX; stack[sp].ky = 0;
                                 sp++;
                             }
                             bp_mat im = ch->inv_matrix;
@@ -4758,73 +4802,59 @@ static void bp_pat_eval_sample(const bp_pat_node *root,
                 }
             }
         } else {
-            /* General BBox/border overlap path: check shifted tiles inside BBox */
-            int kx_min = (int)floor((wu - p->bx1) * p->inv_xstep);
-            int kx_max = (int)ceil((wu - p->bx0) * p->inv_xstep);
-            int ky_min = (int)floor((wv - p->by1) * p->inv_ystep);
-            int ky_max = (int)ceil((wv - p->by0) * p->inv_ystep);
-            if (kx_min < -2) kx_min = -2;
-            if (kx_max > 2) kx_max = 2;
-            if (ky_min < -2) ky_min = -2;
-            if (ky_max > 2) ky_max = 2;
-
-            for (; op_idx >= 0; op_idx--) {
-                const bp_pat_op *op = &p->ops[op_idx];
-                bool hit = false;
-                double hit_u = wu, hit_v = wv;
-                for (int ky = ky_min; ky <= ky_max && !hit; ky++) {
-                    double tv = wv - (double)ky * p->ystep;
-                    if (tv < p->by0 - 1e-9 || tv > p->by1 + 1e-9) continue;
-                    for (int kx = kx_min; kx <= kx_max; kx++) {
-                        double tu = wu - (double)kx * p->xstep;
-                        if (tu < p->bx0 - 1e-9 || tu > p->bx1 + 1e-9) continue;
-                        if (bp_pat_op_hits(op, tu, tv)) {
-                            hit = true;
-                            hit_u = tu;
-                            hit_v = tv;
-                            break;
-                        }
+            /* Las celdas se pisan: cada una se pinta entera sobre las anteriores, por filas crecientes y, en cada fila,
+             * por columnas crecientes, como en kripta_patron_mosaico.inc. De arriba abajo, al revés. */
+            int kx0, kx1, ky0, ky1;
+            bp_pat_celdas(wu, p->tx0, p->tx1, p->inv_xstep, &kx0, &kx1);
+            bp_pat_celdas(wv, p->ty0, p->ty1, p->inv_ystep, &ky0, &ky1);
+            if (kx == INT_MAX) { kx = kx1; ky = ky1; }
+            for (; ky >= ky0; ky--, kx = kx1, op_idx = p->n_ops - 1) {
+                const double tv = wv - (double)ky * p->ystep;
+                for (; kx >= kx0; kx--, op_idx = p->n_ops - 1) {
+                    const double tu = wu - (double)kx * p->xstep;
+                    const bp_pat_op *op = NULL;
+                    for (; op_idx >= 0; op_idx--) {
+                        op = &p->ops[op_idx];
+                        if (bp_pat_op_hits(op, tu, tv) && (!op->child || (op->child->has_inv && sp < 127))) break;
                     }
-                }
-                if (!hit) continue;
-
-                if (op->kind == BP_PAT_OP_RECT_PAT || op->kind == BP_PAT_OP_POLY_PAT) {
-                    const bp_pat_node *ch = op->child;
-                    if (ch->has_inv && sp < 127) {
-                        if (op_idx > 0 && ch->has_transparency) {
-                            stack[sp].pat = p;
-                            stack[sp].u = u; stack[sp].v = v;
-                            stack[sp].ux = lux; stack[sp].uy = luy;
-                            stack[sp].vx = lvx; stack[sp].vy = lvy;
-                            stack[sp].pstep = pstep;
-                            stack[sp].op_idx = op_idx - 1;
-                            sp++;
-                        }
-                        bp_mat im = ch->inv_matrix;
-                        double nu = im.a * hit_u + im.c * hit_v + im.e;
-                        double nv = im.b * hit_u + im.d * hit_v + im.f;
-                        double nux = im.a * lux + im.c * luy;
-                        double nuy = im.b * lux + im.d * luy;
-                        double nvx = im.a * lvx + im.c * lvy;
-                        double nvy = im.b * lvx + im.d * lvy;
-                        p = ch;
-                        u = nu; v = nv;
-                        lux = nux; luy = nuy; lvx = nvx; lvy = nvy;
-                        pstep = 0.5 * (sqrt(lux * lux + luy * luy) + sqrt(lvx * lvx + lvy * lvy));
-                        op_idx = p->n_ops - 1;
-                        descended = true;
+                    if (op_idx < 0) continue;
+                    if (op->kind != BP_PAT_OP_RECT_PAT && op->kind != BP_PAT_OP_POLY_PAT) {
+                        float rem = 1.0f - acc_a;
+                        acc_r += rem * op->rgb[0];
+                        acc_g += rem * op->rgb[1];
+                        acc_b += rem * op->rgb[2];
+                        acc_a = 1.0f;
+                        finished_opaque = true;
                         break;
                     }
-                } else {
-                    float rem = 1.0f - acc_a;
-                    acc_r += rem * op->rgb[0];
-                    acc_g += rem * op->rgb[1];
-                    acc_b += rem * op->rgb[2];
-                    acc_a = 1.0f;
-                    finished_opaque = true;
+                    const bp_pat_node *ch = op->child;
+                    if (ch->has_transparency) {
+                        stack[sp].pat = p;
+                        stack[sp].u = u; stack[sp].v = v;
+                        stack[sp].ux = lux; stack[sp].uy = luy;
+                        stack[sp].vx = lvx; stack[sp].vy = lvy;
+                        stack[sp].pstep = pstep;
+                        stack[sp].op_idx = op_idx - 1;
+                        stack[sp].kx = kx; stack[sp].ky = ky;
+                        sp++;
+                    }
+                    bp_mat im = ch->inv_matrix;
+                    double nu = im.a * tu + im.c * tv + im.e;
+                    double nv = im.b * tu + im.d * tv + im.f;
+                    double nux = im.a * lux + im.c * luy;
+                    double nuy = im.b * lux + im.d * luy;
+                    double nvx = im.a * lvx + im.c * lvy;
+                    double nvy = im.b * lvx + im.d * lvy;
+                    p = ch;
+                    u = nu; v = nv;
+                    lux = nux; luy = nuy; lvx = nvx; lvy = nvy;
+                    pstep = 0.5 * (sqrt(lux * lux + luy * luy) + sqrt(lvx * lvx + lvy * lvy));
+                    descended = true;
                     break;
                 }
+                if (descended || finished_opaque) break;
             }
+            if (descended) { op_idx = p->n_ops - 1; kx = INT_MAX; }
         }
 
         if (finished_opaque) break;
@@ -4838,6 +4868,7 @@ static void bp_pat_eval_sample(const bp_pat_node *root,
         lvx = stack[sp].vx; lvy = stack[sp].vy;
         pstep = stack[sp].pstep;
         op_idx = stack[sp].op_idx;
+        kx = stack[sp].kx; ky = stack[sp].ky;
     }
 
     out_pm_rgb[0] = acc_r;
