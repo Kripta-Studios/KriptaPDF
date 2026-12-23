@@ -311,8 +311,8 @@ static void kfp_recorrer_nombres(const kfp_fuente *f, kfp_visita_nom fn, void *c
     }
 }
 
-/* Cada (clave, GID), de GID menor a mayor: SID de cada glifo de una CFF sin clave CID, o índice de nombre propio
- * (>= 258) de cada glifo en 'post' formato 2.0. */
+/* Cada (clave, GID), de GID menor a mayor: SID de cada glifo de una CFF sin clave CID, o índice del nombre de cada
+ * glifo en 'post' formato 2.0 (los menores de 258, en el orden estándar de Macintosh; los demás, propios). */
 static void kfp_recorrer_claves(const kfp_fuente *f, kfp_visita_clave fn, void *ctx) {
     if (f->clase == KFP_CFF) {
         if (f->cid || !f->gid_sid) return;
@@ -326,7 +326,7 @@ static void kfp_recorrer_claves(const kfp_fuente *f, kfp_visita_clave fn, void *
         if ((int)ng > f->n_glifos) ng = (unsigned)f->n_glifos;
         for (unsigned g = 0; g < ng; g++) {
             unsigned idx = r16(b, 34 + 2u * (size_t)g);
-            if (idx >= 258 && !fn(ctx, idx, (int)g)) return;
+            if (!fn(ctx, idx, (int)g)) return;
         }
     }
 }
@@ -612,8 +612,8 @@ static kfp_buf glyf_de(const kfp_fuente *f, int gid) {
         a = 2u * (size_t)r16(&f->loca, (size_t)gid * 2u);
         b = 2u * (size_t)r16(&f->loca, (size_t)gid * 2u + 2u);
     }
-    if (b <= a || a > f->glyf.n) return r;
-    if (b > f->glyf.n) b = f->glyf.n;
+    if (b == a || a > f->glyf.n) return r;
+    if (b < a || b > f->glyf.n) b = f->glyf.n; /* un subconjunto con los glifos desordenados: hasta el final */
     r.d = f->glyf.d + a;
     r.n = b - a;
     return r;
@@ -832,12 +832,39 @@ static void tt_glifo(const kfp_fuente *f, int gid, kfp_xf t, kfp_contorno_t *o, 
     }
 }
 
-/* nombre del glifo en 'post' formato 2.0 (solo los nombres propios, índice >= 258) */
+/* Índice de un nombre en el orden estándar de los 258 glifos de Macintosh (tabla 'post' de TrueType), o -1: desde el 3,
+ * los de MacRoman por código (0x20 a 0x7E y 0x80 a 0xFF, el 0xCA es un espacio) y, desde el 226, los de aquí. */
+static int post_estandar(const char *nombre) {
+    static const char *const resto[] = {
+        "Lslash", "lslash", "Scaron", "scaron", "Zcaron", "zcaron", "brokenbar", "Eth", "eth", "Yacute", "yacute",
+        "Thorn", "thorn", "minus", "multiply", "onesuperior", "twosuperior", "threesuperior", "onehalf", "onequarter",
+        "threequarters", "franc", "Gbreve", "gbreve", "Idotaccent", "Scedilla", "scedilla", "Cacute", "cacute",
+        "Ccaron", "ccaron", "dcroat"};
+    /* los de MacRoman que no están en la MacRomanEncoding de PDF (ISO 32000-1, anexo D) */
+    static const struct { unsigned char codigo; const char *nombre; } mac[] = {
+        {0xAD, "notequal"}, {0xB0, "infinity"}, {0xB2, "lessequal"}, {0xB3, "greaterequal"}, {0xB6, "partialdiff"},
+        {0xB7, "summation"}, {0xB8, "product"}, {0xB9, "pi"}, {0xBA, "integral"}, {0xBD, "Omega"}, {0xC3, "radical"},
+        {0xC5, "approxequal"}, {0xC6, "Delta"}, {0xD7, "lozenge"}, {0xF0, "apple"}};
+    for (int c = 0x20; c <= 0xFF; c++) {
+        const char *n = c == 0x7F || c == 0xCA ? NULL : kfp_nombre_base(2, c);
+        if (n && strcmp(n, nombre) == 0) return c < 0x7F ? c - 0x20 + 3 : c - 0x80 + 98;
+    }
+    for (size_t i = 0; i < sizeof(mac) / sizeof(mac[0]); i++)
+        if (strcmp(mac[i].nombre, nombre) == 0) return mac[i].codigo - 0x80 + 98;
+    for (size_t i = 0; i < sizeof(resto) / sizeof(resto[0]); i++)
+        if (strcmp(resto[i], nombre) == 0) return 226 + (int)i;
+    return -1;
+}
+
+/* glifo de un nombre en 'post' formato 2.0 */
 static int post_gid(const kfp_fuente *f, const char *nombre) {
     size_t nl = strlen(nombre);
     if (nl == 0 || nl > 255) return -1;
     int idx = kfp_nom_buscar(f, nombre);
-    return idx < 0 ? -1 : kfp_clave_gid(f, (uint32_t)idx);
+    int g = idx < 0 ? -1 : kfp_clave_gid(f, (uint32_t)idx);
+    if (g > 0) return g;
+    idx = post_estandar(nombre);
+    return idx < 0 ? g : kfp_clave_gid(f, (uint32_t)idx);
 }
 
 /* =========================================================================================== CFF */
