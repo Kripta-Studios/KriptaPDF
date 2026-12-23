@@ -203,11 +203,52 @@ static pdf pdf_de_prueba(void) {
     return p;
 }
 
+/* El alfa del JPX prevalece sobre una clave de color, una plantilla y hasta una /SMask contradictoria
+ * (ISO 32000-2, 11.6.4.3 y tabla 87). En la última página se desactiva y cuenta la clave. */
+static void probar_prioridad(const char *hex) {
+    static const char *const mascaras[] = {
+        "/SMaskInData 1 /Mask [0 255 0 255 0 255]", "/SMaskInData 1 /Mask 15 0 R",
+        "/SMaskInData 1 /SMask 16 0 R", "/SMaskInData 0 /Mask [0 255 0 255 0 255]"
+    };
+    enum { N = sizeof(mascaras) / sizeof(mascaras[0]) };
+    _Static_assert(3 + 3 * N == 15, "la primera máscara es el objeto 15");
+    uint8_t b[4096], px[LADO * LADO * 4];
+    const size_t n = de_hex(hex, b, sizeof(b));
+    pdf p = {0};
+    pdf_arbol(&p, N, 3, 3);
+    for (int i = 0; i < N; i++) {
+        pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 16 16] /Resources << /XObject << /I %d 0 R >> >>"
+                       " /Contents %d 0 R >>", 5 + 3 * i, 4 + 3 * i);
+        pdf_contenido(&p, "16 0 0 16 0 0 cm /I Do");
+        pdf_flujo(&p, b, n, "/Type /XObject /Subtype /Image /Width 16 /Height 16 /Filter /JPXDecode"
+                            " /ColorSpace /DeviceRGB %s", mascaras[i]);
+    }
+    pdf_flujo(&p, "\xff", 1, "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ImageMask true /BitsPerComponent 1");
+    pdf_flujo(&p, "\0", 1, "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8");
+    pdf_acabar(&p);
+    bp_doc *d = pdf_abrir(&p);
+    for (int i = 0; i < N; i++) {
+        dibujar_igual(d, i, LADO, px);
+        for (int y = 0; y < LADO; y++) {
+            for (int x = 0; x < LADO; x++) {
+                int e[3];
+                esperado(ALFA, x, y, e);
+                if (i == N - 1) e[0] = e[1] = e[2] = 255;
+                const uint8_t rgb[3] = {(uint8_t)e[0], (uint8_t)e[1], (uint8_t)e[2]};
+                comprobar_punto(px, LADO, i, x, LADO - y, rgb, 1);
+            }
+        }
+    }
+    bp_close(d);
+    pdf_liberar(&p);
+}
+
 int main(void) {
     pdf doc = pdf_de_prueba();
     bp_doc *d = pdf_abrir(&doc);
     static uint8_t a[LADO * LADO * 4];
     for (int p = 0; p < NPAG; p++) {
+        if (casos[p].dic == ALFA_) probar_prioridad(casos[p].hex);
         dibujar_igual(d, p, LADO, a);
         int peor = 0;
         long suma = 0;

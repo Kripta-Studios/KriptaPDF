@@ -1266,13 +1266,13 @@ static bool bp_parse_image_info(bp_doc *doc, bp_arena *arena, const bp_val *img_
 
 /* Descodifica los n bytes JPXDecode de la imagen que describe info y la deja como sale: a 8 bits, con sus medidas (al
  * menos min_w x min_h si las tenía) y, si el PDF no da /ColorSpace o da uno con más componentes de las que hay, con su
- * espacio. En *alfa, la opacidad si el diccionario la pide con /SMaskInData. NULL si no se puede. */
+ * espacio. Si alfa no es NULL, deja en *alfa la opacidad de /SMaskInData. NULL si no se puede. */
 static uint8_t *bp_jpx(bp_doc *doc, bp_arena *arena, const bp_val *dict, const uint8_t *datos, size_t n,
                        bp_image_info *info, uint32_t min_w, uint32_t min_h, int hilos, uint8_t **alfa) {
     const kripta_jpx_op op = {
         .min_w = min_w, .min_h = min_h, .comps = info->sin_cs ? 0 : info->comps,
         .indices = info->cs_type == BP_CS_INDEXED,
-        .opacidad = alfa && bp_val_int(bp_dict_get_resolved(doc, arena, dict, "SMaskInData"), 0) > 0,
+        .opacidad = alfa != NULL,
         .hilos = hilos,
         .mem = doc->mem_budget_bytes > 0 && doc->mem_budget_bytes / 4u < BP_DEC_FLUJO ? doc->mem_budget_bytes / 4u : BP_DEC_FLUJO
     };
@@ -3929,14 +3929,19 @@ int bp_render_image_xobject_fill(bp_doc *doc, bp_arena *arena, const bp_val *img
     }
 
     /* Máscaras de la imagen (8.9.6): /SMask (luminancia = alfa), /Mask flujo (plantilla: alfa = 1 - muestra) o
-     * /Mask matriz (clave de color). Lógica de kret arena-5f0974a (bp_render_image_xobject_impl). */
-    bp_val *smask_val = info.is_mask ? NULL : bp_dict_get_resolved(doc, arena, img_stm->u.stream.dict, "SMask");
+     * /Mask matriz (clave de color). La opacidad embebida de un JPX tiene prioridad sobre /Mask y /SMask
+     * (ISO 32000-2, tabla 87 y 11.6.4.3). /SMaskInData 0 deja vigentes las máscaras externas. */
+    const bp_val *dict = img_stm->u.stream.dict;
+    const bool en_datos = info.is_jpx && !info.is_mask &&
+                          bp_val_int(bp_dict_get_resolved(doc, arena, dict, "SMaskInData"), 0) > 0;
+    const bool externas = !info.is_mask && !en_datos;
+    bp_val *smask_val = externas ? bp_dict_get_resolved(doc, arena, dict, "SMask") : NULL;
     bool mask_is_stencil = false;
     bool has_smask = (smask_val && smask_val->type == BP_VAL_STREAM);
     double colorkey_vals[16];
     int colorkey_n = 0;
-    if (!has_smask && !info.is_mask) {
-        bp_val *mask_val = bp_dict_get_resolved(doc, arena, img_stm->u.stream.dict, "Mask");
+    if (!has_smask && externas) {
+        bp_val *mask_val = bp_dict_get_resolved(doc, arena, dict, "Mask");
         if (mask_val && mask_val->type == BP_VAL_STREAM) {
             smask_val = mask_val;
             mask_is_stencil = true;
@@ -4068,8 +4073,7 @@ int bp_render_image_xobject_fill(bp_doc *doc, bp_arena *arena, const bp_val *img
         const bool entera = has_smask || has_colorkey || info.transformacion;
         const uint32_t min_w = !entera && pw < (double)BP_IMG_MAX_LADO ? (uint32_t)pw + 1u : UINT32_MAX;
         const uint32_t min_h = !entera && ph < (double)BP_IMG_MAX_LADO ? (uint32_t)ph + 1u : UINT32_MAX;
-        pixels = bp_jpx(doc, arena, img_stm->u.stream.dict, decoded, decoded_len, &info, min_w, min_h, num_threads,
-                        has_smask ? NULL : &alfa);
+        pixels = bp_jpx(doc, arena, dict, decoded, decoded_len, &info, min_w, min_h, num_threads, en_datos ? &alfa : NULL);
         free(decoded);
         if (!pixels) return -1;
         pixels_len = (size_t)info.img_w * (size_t)info.img_h * (size_t)info.comps;
