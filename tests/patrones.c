@@ -56,6 +56,10 @@ static const par_objeto objetos[] = {
  * por muestras (LC y LJ) o el intérprete recorta con otra cobertura fuera de la página (el triángulo). A 230 cae en
  * fracciones de píxel y todo va por muestras. */
 static const par pares[] = {
+    {"sombreado en las últimas filas", "/Pattern cs /Grad scn 10 0 80 32 re f",
+     "10 0 80 32 re W n /Pattern cs /Grad scn 0 0 100 100 re f", 500, 0},
+    {"sombreado con recorte vacío", "0 g 2 2 3 3 re f",
+     "0 g 2 2 3 3 re f 0 0 25 25 re W n /Pattern cs /Grad scn 50 50 40 40 re f", 200, 0},
     {"gs con LW", VECES(C_LW), LLENA("LW"), 200, 0},
     {"gs con LC y LJ", VECES(C_LJ), LLENA("LJ"), 200, 96},
     {"guiones", VECES(C_D), LLENA("D"), 200, 0},

@@ -585,10 +585,18 @@ typedef struct bp_p_sh23 {
 static void bp_p_sh23_trozo(void *ctx, int k) {
     const bp_p_sh23 *c = (const bp_p_sh23 *)ctx;
     bp_sh23_job j = c->base;
-    bp_p_banda(0, c->h, c->m, k, &j.y0, &j.y1);
+    bp_p_banda(c->base.y0, c->h, c->m, k, &j.y0, &j.y1);
     BP_X86_FN(bp_sh23_worker)(&j);
 }
 #endif
+
+/* Un sombreado que solo se ve por el recorte puede ocupar unas pocas filas.
+ * Con el primer byte a cero, comparar con la fila desplazada una posición
+ * comprueba que todos son cero. El paso de una fila no depende de la anterior. */
+static bool bp_fila_sin_tinta(const uint8_t *clip, int w, int y) {
+    const uint8_t *fila = clip + (size_t)y * (size_t)w;
+    return !fila[0] && memcmp(fila, fila + 1, (size_t)w - 1) == 0;
+}
 
 int bp_render_shading_type2_3(bp_doc *doc, bp_arena *arena, const bp_val *sh_dict,
                               bp_mat ctm, const uint8_t *clip_mask,
@@ -597,6 +605,12 @@ int bp_render_shading_type2_3(bp_doc *doc, bp_arena *arena, const bp_val *sh_dic
         return -1;
     }
 
+    int y0 = 0, y1 = surf->h;
+    if (clip_mask) {
+        while (y0 < y1 && bp_fila_sin_tinta(clip_mask, surf->w, y0)) y0++;
+        while (y0 < y1 && bp_fila_sin_tinta(clip_mask, surf->w, y1 - 1)) y1--;
+        if (y0 == y1) return 0;
+    }
     bp_val *resolved = bp_resolve(doc, arena, (bp_val *)sh_dict);
     if (!resolved) return -1;
     if (resolved->type == BP_VAL_STREAM) resolved = resolved->u.stream.dict;
@@ -699,17 +713,18 @@ int bp_render_shading_type2_3(bp_doc *doc, bp_arena *arena, const bp_val *sh_dic
     }
 
     int nt = num_threads > 0 ? num_threads : 1;
-    if ((size_t)surf->w * (size_t)surf->h < 65536u) nt = 1;
-    if (nt > surf->h) nt = surf->h;
+    int alto = y1 - y0;
+    if ((size_t)surf->w * (size_t)alto < 65536u) nt = 1;
+    if (nt > alto) nt = alto;
     if (nt > 64) nt = 64;
 
+    base_job.y0 = y0;
+    base_job.y1 = y1;
     if (nt <= 1) {
-        base_job.y0 = 0;
-        base_job.y1 = surf->h;
         BP_X86_FN(bp_sh23_worker)(&base_job);
     } else {
 #if defined(KRIPTA_P6)
-        bp_p_sh23 c = {base_job, surf->h, bp_p_trozos(surf->h, nt)};
+        bp_p_sh23 c = {base_job, alto, bp_p_trozos(alto, nt)};
         bp_p_repartir(bp_p_sh23_trozo, &c, c.m, nt);
 #else
         bp_sh23_job jobs[64];
@@ -718,8 +733,8 @@ int bp_render_shading_type2_3(bp_doc *doc, bp_arena *arena, const bp_val *sh_dic
         memset(thread_ok, 0, sizeof(thread_ok));
         for (int t = 0; t < nt; t++) {
             jobs[t] = base_job;
-            jobs[t].y0 = (surf->h * t) / nt;
-            jobs[t].y1 = (surf->h * (t + 1)) / nt;
+            jobs[t].y0 = y0 + (alto * t) / nt;
+            jobs[t].y1 = y0 + (alto * (t + 1)) / nt;
         }
         for (int t = 1; t < nt; t++) {
             if (pthread_create(&threads[t], NULL, BP_X86_FN(bp_sh23_worker), &jobs[t]) == 0) {
