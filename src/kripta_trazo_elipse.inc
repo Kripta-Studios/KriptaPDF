@@ -16,6 +16,9 @@ typedef struct trazo_elipse {
     bp_mat m, inv;     /* solo su parte lineal */
     double hw;         /* medio grosor, en el espacio de usuario */
     double paso;       /* ángulo máximo entre dos vértices de un arco */
+    double max_arco;   /* vértices de un arco, como mucho */
+    double r_min;      /* lo que mide la pluma, en píxeles, en su dirección más corta */
+    double w, h;       /* la superficie */
     int cap, join;
     double miter;
 } trazo_elipse;
@@ -27,9 +30,20 @@ static inline void elipse_poner(const trazo_elipse *e, bp_pt c, double x, double
     else bp_path_line(e->out, px, py);
 }
 
-/* Los vértices interiores del arco de centro c que empieza en el vector unidad n y gira `giro` a la derecha. */
+/* Un arco de más vértices no se parte más: con 4096 la flecha de 0,03 px vale hasta un radio de 400.000 px en media vuelta.
+ * Con muchos arcos, el tope baja para que juntos no pasen de ELIPSE_PUNTOS (64 MiB), y nunca de 32, los que pide esa flecha
+ * con 25 px de radio. */
+#define ELIPSE_ARCO_MAX 4096.0
+#define ELIPSE_ARCO_MIN 32.0
+#define ELIPSE_PUNTOS 4194304
+
+/* Los vértices interiores del arco de centro c que empieza en el vector unidad n y gira `giro` a la derecha. Si la pluma
+ * puesta en c rebasa toda la superficie, el arco no se ve: basta con que sus cuerdas tampoco la toquen, y las de un cuarto de
+ * vuelta quedan a cos(45°) del radio. */
 static void elipse_arco(const trazo_elipse *e, bp_pt c, bp_pt n, double giro) {
-    const int k = (int)ceil(giro / e->paso);
+    const double lejos = hypot(fmax(fabs(c.x), fabs(e->w - c.x)), fmax(fabs(c.y), fabs(e->h - c.y)));
+    const double paso = 0.7 * e->r_min > lejos + 1.0 ? 0.5 * M_PI : e->paso;
+    const int k = (int)fmin(ceil(giro / paso), e->max_arco);
     for (int i = 1; i < k; i++) {
         const double t = giro * i / k, co = cos(t), se = sin(t);
         elipse_poner(e, c, n.x * co + n.y * se, n.y * co - n.x * se, false);
@@ -126,6 +140,10 @@ static double trazo_elipse_margen(bp_mat ctm, double line_width, int join, doubl
     return trazo_elipse_radio(ctm, line_width) * (join == 0 ? fmax(miter, 1.5) : 1.5) + 2.0;
 }
 
+/* Con más radio, en píxeles, la pluma se queda en este: un borde a esa distancia de su vértice ya no pasa por ninguna
+ * superficie, y las coordenadas del contorno conservan los decimales (trazo_area_pintar las sujeta a 1e9). */
+#define ELIPSE_RADIO_MAX 1e8
+
 /* El trazo de path, o el de los guiones segs, que ya vienen en el dispositivo; con `area`, por su área exacta y no por el
  * barrido de los rellenos. */
 static void trazo_elipse_pintar(const bp_path *path, const bp_seg *segs, int n_segs, bp_mat ctm, double line_width, int cap,
@@ -135,11 +153,16 @@ static void trazo_elipse_pintar(const bp_path *path, const bp_seg *segs, int n_s
     lineal.e = lineal.f = 0.0;
     bp_path out;
     bp_path_init(&out);
-    trazo_elipse e = {&out, lineal, bp_mat_identity(), 0.5 * line_width, 0.0, cap, join, miter};
+    const double radio = fmax(trazo_elipse_radio(ctm, line_width), 1e-300);
+    trazo_elipse e = {.out = &out, .m = lineal, .inv = bp_mat_identity(), .hw = 0.5 * line_width * fmin(1.0, ELIPSE_RADIO_MAX / radio),
+                      .w = surf->w, .h = surf->h, .cap = cap, .join = join, .miter = miter};
     if (!bp_mat_invert(lineal, &e.inv)) return;
     /* la flecha de cada arco, 0,03 px */
-    e.paso = fmin(sqrt(0.24 / fmax(trazo_elipse_radio(ctm, line_width), 0.24)), 0.25 * M_PI);
+    e.paso = fmin(sqrt(0.24 / fmax(radio, 0.24)), 0.25 * M_PI);
     const double margen = trazo_elipse_margen(ctm, line_width, join, miter);
+    /* El producto de la dirección más larga y la más corta es el determinante. */
+    e.r_min = e.hw * e.hw * fabs(ctm.a * ctm.d - ctm.b * ctm.c) / fmin(radio, ELIPSE_RADIO_MAX);
+    e.max_arco = segs ? ELIPSE_ARCO_MAX : bp_clampd(ELIPSE_PUNTOS / (2.0 * path->pt_len + 1.0), ELIPSE_ARCO_MIN, ELIPSE_ARCO_MAX);
 
     bp_pt *p = NULL;
     int cap_p = 0;
