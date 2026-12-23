@@ -118,7 +118,32 @@ static const caso casos[] = {
      "e86848099aaab1013c08c5e0db40d75f05209d5efe7fde7b63efe77f77b88e4556f9d0b01cb789656f2145137d1f24d7be4f3d27000"
      "000032600010000001c00000028000000200000000000000000020203ffa7ab3b25977d379f"},
 };
-enum { N = sizeof(casos) / sizeof(casos[0]), GLOBALES = N, MASCARA, CORTADO, BUCLE, NPAG };
+enum { N = sizeof(casos) / sizeof(casos[0]), GLOBALES = N, MASCARA, CORTADO, BUCLE,
+       SECUENCIAL, SIN_CUENTA, DIRECTO, NPAG };
+
+/* ISO 32000-1, 7.4.7 exige la organización incrustada. Por compatibilidad se recuperan también ficheros
+ * autónomos (T.88, anexo D). Envolvemos los dos segmentos de gen0 sin cambiar sus datos. */
+static texto fichero(const uint8_t *b, size_t n, int variante) {
+    const uint8_t flags = variante == DIRECTO ? 0 : variante == SIN_CUENTA ? 3 : 1;
+    const uint8_t cab[] = {0x97, 'J', 'B', '2', 13, 10, 26, 10, flags, 0, 0, 0, 1};
+    const uint8_t fin[] = {0, 0, 0, 3, 49, 0, 1, 0, 0, 0, 0,  /* fin de página */
+                           0, 0, 0, 4, 51, 0, 0, 0, 0, 0, 0}; /* fin de fichero */
+    texto t = {0};
+    anadir(&t, cab, variante == SIN_CUENTA ? 9 : sizeof(cab));
+    if (variante == DIRECTO) { /* primero todas las cabeceras, luego los datos en el mismo orden */
+        enum { CAB = 11, INFO = 19, REGION = CAB + INFO };
+        if (n < REGION + CAB) exit(2);
+        anadir(&t, b, CAB);
+        anadir(&t, b + REGION, CAB);
+        anadir(&t, fin, sizeof(fin));
+        anadir(&t, b + CAB, INFO);
+        anadir(&t, b + REGION + CAB, n - REGION - CAB);
+    } else {
+        anadir(&t, b, n);
+        anadir(&t, fin, sizeof(fin));
+    }
+    return t;
+}
 
 /* El diccionario de «texto» en la página 0, y lo demás. */
 static const char hex_globales[] =
@@ -143,8 +168,12 @@ static pdf pdf_de_prueba(void) {
         pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 40 40] /Resources << /XObject << /I %d 0 R >> >>"
                        " /Contents %d 0 R >>", 5 + 4 * i, 4 + 4 * i);
         pdf_contenido(&p, "q 40 0 0 32 0 0 cm /I Do Q");
-        pdf_flujo(&p, b, n, "/Type /XObject /Subtype /Image /Width 40 /Height 32 /BitsPerComponent 1 %s"
-                            " /Filter /JBIG2Decode %s", i == MASCARA ? "/ImageMask true" : "/ColorSpace /DeviceGray", parms);
+        texto f = {0};
+        if (i >= SECUENCIAL) f = fichero(b, n, i);
+        pdf_flujo(&p, f.b ? (const uint8_t *)f.b : b, f.b ? f.n : n,
+                  "/Type /XObject /Subtype /Image /Width 40 /Height 32 /BitsPerComponent 1 %s"
+                  " /Filter /JBIG2Decode %s", i == MASCARA ? "/ImageMask true" : "/ColorSpace /DeviceGray", parms);
+        free(f.b);
         if (i == BUCLE) pdf_flujo(&p, g, ng, "/Filter /JBIG2Decode %s", parms);
         else pdf_flujo(&p, g, ng, "%s", "");
     }
@@ -155,9 +184,12 @@ static pdf pdf_de_prueba(void) {
 int main(void) {
     pdf doc = pdf_de_prueba();
     bp_doc *d = pdf_abrir(&doc);
-    static uint8_t a[LADO * LADO * 4];
+    static uint8_t a[LADO * LADO * 4], incrustada[sizeof(a)];
     for (int p = 0; p < NPAG; p++) {
         dibujar_igual(d, p, LADO, a);
+        if (p == 0) memcpy(incrustada, a, sizeof(a));
+        if (p >= SECUENCIAL)
+            COMPROBAR(memcmp(incrustada, a, sizeof(a)) == 0, "fichero de la página %d difiere de gen0", p + 1);
         int mal = 0, filas = 0; /* filas: las buenas desde arriba */
         for (int y = 0; y < ALTO; y++) {
             const int antes = mal;
