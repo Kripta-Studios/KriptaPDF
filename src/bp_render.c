@@ -359,6 +359,8 @@ static void bp_eval_color_incoloro(bp_doc *doc, bp_arena *arena, bp_func_cache *
     bp_eval_color(doc, arena, fc, base, base_obj, comps, n_comps, out_rgb);
 }
 
+#include "kripta_cs_defecto.inc" /* DefaultGray, DefaultRGB y DefaultCMYK */
+
 /* ==================== Graphics State ==================== */
 
 #define BP_MAX_GSTATE 64
@@ -3354,7 +3356,9 @@ static void bp_paint_fill(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_fun
         } else if (pat_val->type == BP_VAL_DICT) {
             int ptype = (int)bp_val_int(bp_dict_get_resolved(doc, arena, pat_val, "PatternType"), 0);
             if (ptype == 2) {
-                bp_val *sh_val = bp_dict_get_resolved(doc, arena, pat_val, "Shading");
+                bp_val sh_cs;
+                const bp_val *sh_val = bp_objeto_con_defecto(doc, arena, resources,
+                                                             bp_dict_get_resolved(doc, arena, pat_val, "Shading"), &sh_cs);
                 bp_mat pmat = bp_mat_identity();
                 bp_val *mval = bp_dict_get_resolved(doc, arena, pat_val, "Matrix");
                 if (mval) bp_read_matrix(doc, arena, mval, &pmat);
@@ -3759,6 +3763,8 @@ static void bp_skip_inline_image(const uint8_t **pp, const uint8_t **pend, bp_co
 static bp_mascara_imagen bp_pintar_imagen(bp_doc *doc, bp_arena *arena, bp_func_cache *fc, const bp_val *resources,
                              const bp_gstate *gs, const bp_val *xobj, bp_surface *surf, int num_threads,
                              int depth, bp_mat base_ctm, bp_res_cache *rc) {
+    bp_val xobj_cs;
+    xobj = bp_objeto_con_defecto(doc, arena, resources, xobj, &xobj_cs);
     const bp_val *im = gs->fill_cs == BP_CS_PATTERN && gs->fill_pat_name[0] ?
                        bp_dict_get_resolved(doc, arena, xobj->u.stream.dict, "ImageMask") : NULL;
     bool patron = im && im->type == BP_VAL_BOOL && im->u.b;
@@ -4433,7 +4439,9 @@ static bp_mascara_imagen bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_ca
         break;
     case BP_OP2('s', 'h'):
         if (n_ops >= 1 && ops[n_ops - 1].kind == TOK_NAME) {
-            bp_val *sh_val = bp_res_lookup(rc, doc, arena, resources, "Shading", bp_op_name(tb, &ops[n_ops - 1]));
+            bp_val sh_cs;
+            const bp_val *sh_val = bp_objeto_con_defecto(
+                doc, arena, resources, bp_res_lookup(rc, doc, arena, resources, "Shading", bp_op_name(tb, &ops[n_ops - 1])), &sh_cs);
             bp_render_shading(doc, arena, fc, sh_val, resources, gs->ctm, gs->smask_ctm,
                               gs->smask_dict, gs->clip_mask, gs->fill_alpha, gs->bm,
                               surf, num_threads, depth);
@@ -5077,6 +5085,40 @@ static inline bool bp_op_de_color(uint32_t op) {
     }
 }
 
+/* g, rg, k y cs (y los de trazo) con espacios por defecto en los recursos; false si es otro operador, que va como
+ * siempre: sc y scn ya encuentran en el estado el espacio cambiado. */
+__attribute__((noinline))
+static bool bp_cs_defecto_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_func_cache *fc, const bp_val *resources,
+                             bp_cs_defecto *d, bp_gstate *gs, const bp_op_val *ops, int n_ops, const bp_tok_buf *tb,
+                             uint32_t op) {
+    const bool trazo = op == BP_OP1('G') || op == BP_OP2('R', 'G') || op == BP_OP1('K') || op == BP_OP2('C', 'S');
+    bp_cs_kind *kind = trazo ? &gs->stroke_cs : &gs->fill_cs;
+    bp_val **obj = trazo ? &gs->stroke_cs_obj : &gs->fill_cs_obj;
+    float *rgb = trazo ? gs->stroke_rgb : gs->fill_rgb;
+    if (op == BP_OP2('c', 's') || op == BP_OP2('C', 'S')) {
+        if (n_ops < 1 || ops[n_ops - 1].kind != TOK_NAME) return false;
+        const char *nombre = bp_op_name(tb, &ops[n_ops - 1]);
+        const bp_val por_nombre = {.type = BP_VAL_NAME, .u.str = {nombre, strlen(nombre)}};
+        const int i = bp_cs_dispositivo(&por_nombre);
+        bp_val *cs = i >= 0 && nombre[0] == 'D' ? d->v[i] :
+                     strcmp(nombre, "Pattern") == 0 ? NULL :
+                     bp_cs_defecto_operador(doc, arena, d, bp_res_lookup(rc, doc, arena, resources, "ColorSpace", nombre));
+        if (!cs) return false;
+        *kind = bp_classify_cs(doc, arena, cs, obj);
+        bp_color_inicial(doc, arena, fc, *kind, *obj, bp_cs_dispositivo(bp_resolve(doc, arena, cs)) != 2, rgb);
+        return true;
+    }
+    const int i = op == BP_OP1('g') || op == BP_OP1('G') ? 0 : op == BP_OP2('r', 'g') || op == BP_OP2('R', 'G') ? 1 :
+                  op == BP_OP1('k') || op == BP_OP1('K') ? 2 : -1;
+    const int nc = i == 0 ? 1 : i + 2;
+    if (i < 0 || !d->v[i] || n_ops < nc) return false;
+    double c[4];
+    for (int k = 0; k < nc; k++) c[k] = bp_op_num(ops, n_ops, n_ops - nc + k, 0.0);
+    *kind = bp_classify_cs(doc, arena, d->v[i], obj);
+    bp_eval_color(doc, arena, fc, *kind, *obj, c, nc, rgb);
+    return true;
+}
+
 static inline bool bp_op_de_pieza(uint32_t op) {
     return op == BP_OP1('S') || op == BP_OP1('f') || op == BP_OP1('F') || op == BP_OP2('f', '*');
 }
@@ -5282,6 +5324,9 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
 
     bp_func_cache fc;
     memset(&fc, 0, sizeof(fc));
+
+    bp_cs_defecto defecto;
+    bp_cs_defecto_leer(doc, arena, resources, &defecto);
 
     const uint8_t *p;
     const uint8_t *end;
@@ -5553,6 +5598,12 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
             bp_path_reset(&path);
             n_ops = 0;
             if (tb.str_len || tb.arr_len) bp_tok_buf_reset(&tb);
+            continue;
+        }
+        if (defecto.hay && bp_op_de_color(op_code) &&
+            bp_cs_defecto_op(doc, arena, &rc, &fc, resources, &defecto, gs, ops, n_ops, &tb, op_code)) {
+            n_ops = 0;
+            bp_tok_buf_reset(&tb);
             continue;
         }
         /* Grupo knockout: cada objeto se pinta solo, con forma, en ko->elem, y luego se compone en el grupo. */
@@ -9030,7 +9081,7 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
                     }
                 }
             }
-            if (simple_im && saw_do && doc->oc_n_off == 0) {
+            if (simple_im && saw_do && doc->oc_n_off == 0 && !bp_cs_hay_defecto(doc, &arena, page.resources)) {
                 bp_val *xdict = bp_dict_get_resolved(doc, &arena, page.resources, "XObject");
                 bp_val *xobj = (xdict && xdict->type == BP_VAL_DICT)
                     ? bp_dict_get_resolved(doc, &arena, xdict, im_name) : NULL;
@@ -9188,8 +9239,10 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
 
     if (n_stms > 0) {
         bool done_par = false;
-        /* Con capas apagadas (contenido opcional), solo el intérprete en serie sabe ocultarlas. */
+        /* Con capas apagadas (contenido opcional), solo el intérprete en serie sabe ocultarlas; tampoco los otros saben de
+         * espacios de color por defecto. */
         if (total_raw >= 4u * 1024u * 1024u && num_threads >= 4 && doc->oc_n_off == 0 &&
+            !bp_cs_hay_defecto(doc, &arena, page.resources) &&
             (doc->mem_budget_bytes == 0 || doc->mem_budget_bytes >= 192u * 1024u * 1024u)) {
 #ifdef KRIPTA_K5
             /* 0: dibujado; 1: rechazado antes de pintar nada. */

@@ -4242,6 +4242,7 @@ static bool bp_pat_contenido(bp_pat_lector *L, const uint8_t *stm_data, size_t s
                              const bp_pat_gstate *ini, int nivel) {
     bp_doc *doc = L->doc;
     bp_arena *arena = L->arena;
+    if (bp_cs_hay_defecto(doc, arena, res)) return false;
     /* en el montón: los patrones y formularios anidados llegan a mil niveles */
     struct { bp_pat_gstate gs[64]; bp_pat_operand ops[64]; } *pila = malloc(sizeof(*pila));
     if (!pila) return false;

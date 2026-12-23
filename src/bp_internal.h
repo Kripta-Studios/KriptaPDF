@@ -783,6 +783,8 @@ bp_ps_func *bp_func_compile(bp_doc *doc, bp_arena *arena, bp_val *func_val);
 void bp_func_free(bp_ps_func *fn);
 int bp_func_entradas(const bp_ps_func *fn); /* pares de /Domain */
 void bp_func_eval(const bp_ps_func *fn, const double *in, int n_in, double *out, int n_out);
+/* ¿Cambia /Resources algún espacio de dispositivo con DefaultGray, DefaultRGB o DefaultCMYK? (kripta_cs_defecto.inc) */
+bool bp_cs_hay_defecto(bp_doc *doc, bp_arena *arena, const bp_val *resources);
 int bp_render_shading_type1(bp_doc *doc, bp_arena *arena, const bp_val *sh_dict,
                             bp_mat ctm, const uint8_t *clip_mask, int clip_w, int clip_h,
                             float alpha, bp_blend_mode bm, bp_surface *surf, int num_threads);
