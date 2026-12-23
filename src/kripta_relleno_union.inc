@@ -38,7 +38,9 @@ static bool ku_lado(const ku_vertice *a, const ku_vertice *b, kr_arista *e) {
  * El redondeo de los cortes de una banda muy estrecha se comprueba después, al marcar sus muestras. */
 static bool ku_banda(kr_trozo *tr, ku_tarea *t, const kr_arista *e, const kr_arista *f, int u, int v, double S) {
     const double d0 = kr_x(f, u) - kr_x(e, u), d1 = kr_x(f, v - 1) - kr_x(e, v - 1);
-    if (d0 == 0.0 && d1 == 0.0) return false;
+    /* Si la única muestra está justo en un vértice común y ambas aristas arrancan en ella,
+     * los dos cortes tienen el mismo origen y paso acumulado cero, incluso al cuantizar. */
+    if (d0 == 0.0 && d1 == 0.0) return v == u + 1 && e->u == u && f->u == u;
     const int sentido = d0 < 0.0 || d1 < 0.0 ? -1 : 1;
     if (sentido < 0 && (d0 > 0.0 || d1 > 0.0)) return false;
     if (t->sentido && t->sentido != sentido) return false;

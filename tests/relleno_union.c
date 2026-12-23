@@ -63,6 +63,8 @@ static int cruzados(void) {
 /* Si se mezclan las orientaciones, se cruzan los dos lados o se pierde la monotonía, la
  * descomposición debe ceder a la rejilla de vueltas, sin llegar a pintar. */
 static int orientaciones(void) {
+    /* La única subfila pasa por el vértice común. No aporta ningún corte. */
+    const bp_pt punta[] = {{2, 0.125}, {4, 0.25}, {3, 0.25}};
     const bp_pt a[] = {{2, 0}, {2, H}, {3, H}, {3, 0}};
     const bp_pt b[] = {{3, 0}, {3, H}, {2, H}, {2, 0}};
     const bp_pt c[] = {{2, 0}, {3, H}, {2, H}, {3, 0}};
@@ -73,6 +75,7 @@ static int orientaciones(void) {
     kr_trozo tr = {.p = p};
     ku_vertice pila[5];
     int mapa[10];
+    if (!ku_contorno(&ctx, &tr, &t, punta, 3, pila, mapa) || tr.n != 0 || t.sentido) return 1;
     if (!ku_contorno(&ctx, &tr, &t, a, 4, pila, mapa) || tr.n != 1) return 1;
     if (ku_contorno(&ctx, &tr, &t, b, 4, pila, mapa)) return 1;
     if (ku_contorno(&ctx, &tr, &t, c, 4, pila, mapa)) return 1;
