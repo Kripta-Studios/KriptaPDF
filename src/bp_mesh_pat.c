@@ -10,13 +10,7 @@
 #include "bp_internal.h"
 #if defined(KRIPTA_P6)
 #include "kripta_hilos_trozos.h" /* P6 */
-#else
-typedef void (*bp_p_trozo_fn)(void *ctx, int trozo);
-static void bp_p_repartir(bp_p_trozo_fn fn, void *ctx, int m, int nt) {
-    (void)nt;
-    for (int k = 0; k < m; k++) fn(ctx, k);
-}
-#endif
+#endif /* sin P6, bp_p_repartir es el bucle en serie de bp_internal.h */
 #include "bp_par_flate.h"
 #include <limits.h>
 #include <float.h>
