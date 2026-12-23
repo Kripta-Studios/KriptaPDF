@@ -214,6 +214,7 @@ bool bp_rast_v4_preparar(const bp_path *path, bp_mat ctm, double line_width, int
     t->b = b;
     t->a = eff_a;
     t->bm = bm;
+    t->corta = false;
     return true;
 }
 
@@ -229,18 +230,25 @@ typedef struct bp_v4g_franja {
     int y0, y1;
 } bp_v4g_franja;
 
-static void *bp_v4g_franja_tarea(void *arg) {
-    const bp_v4g_franja *f = (const bp_v4g_franja *)arg;
-    const bp_trama *tr = f->tramas;
-    for (int k = 0; k < f->n; k++) {
+bp_trama *bp_rast_v4_tramas(const bp_surface *surf, const bp_v4_trazo *t, int n) {
+    return n > 1 ? bp_tramas_preparar(surf, t, n, bp_v4g_leer) : NULL;
+}
+
+void bp_rast_v4_filas(bp_surface *surf, const bp_trama *tr, const bp_v4_trazo *t, int n, int y0, int y1) {
+    for (int k = 0; k < n; k++) {
         if (tr && tr->desde == k) {
-            bp_trama_pintar(tr, f->surf, f->y0, f->y1, false);
+            bp_trama_pintar(tr, surf, y0, y1, false);
             k = tr->hasta - 1;
             tr = tr->sig;
         } else {
-            bp_v4g_segmento(f->surf, &f->t[k], f->y0, f->y1);
+            bp_v4g_segmento(surf, &t[k], y0, y1);
         }
     }
+}
+
+static void *bp_v4g_franja_tarea(void *arg) {
+    const bp_v4g_franja *f = (const bp_v4g_franja *)arg;
+    bp_rast_v4_filas(f->surf, f->tramas, f->t, f->n, f->y0, f->y1);
     return NULL;
 }
 
@@ -250,11 +258,10 @@ void bp_rast_v4_pintar(bp_surface *surf, const bp_v4_trazo *t, int n, int num_th
     int nb = num_threads;
     if (nb > BP_V4G_MAX_FRANJAS) nb = BP_V4G_MAX_FRANJAS;
     if (nb > h / BP_V4G_MIN_FILAS) nb = h / BP_V4G_MIN_FILAS;
-    bp_trama *tramas = n > 1 ? bp_tramas_preparar(surf, t, n, bp_v4g_leer) : NULL;
+    bp_trama *tramas = bp_rast_v4_tramas(surf, t, n);
     if (n < BP_V4G_MIN_LOTE || nb < 2) {
         if (tramas) {
-            bp_v4g_franja una = {tramas, surf, t, n, 0, h};
-            bp_v4g_franja_tarea(&una);
+            bp_rast_v4_filas(surf, tramas, t, n, 0, h);
             bp_tramas_liberar(tramas);
             return;
         }

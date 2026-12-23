@@ -88,6 +88,7 @@ typedef struct bp_bg1_lienzo {
     bp_bg1_item *it;
     int n, cap;
     int trazos;        /* BP_BG1_TRAZO en it */
+    bool corta;        /* el trazo que venga empieza otra serie (bp_op_corta) */
     bp_trama *tramas;  /* al vaciar: los que se pintan juntos */
     int cubiertas;     /* lotes de it con rects.cubre (bp_ld_cubierta no busca si no hay) */
     size_t clip_bytes; /* máscaras (una por relleno, de w x h bytes) y tablas de patrón guardadas */
@@ -144,6 +145,7 @@ static inline bool bp_bg1_diferible(const bp_gstate *gs, uint32_t op) {
     case BP_OP2('s', 'c'): case BP_OP2('S', 'C'): case BP_OP3('s', 'c', 'n'): case BP_OP3('S', 'C', 'N'):
     case BP_OP3('B', 'M', 'C'): case BP_OP3('B', 'D', 'C'): case BP_OP3('E', 'M', 'C'):
     case BP_OP2('M', 'P'): case BP_OP2('D', 'P'): case BP_OP2('B', 'X'): case BP_OP2('E', 'X'):
+    case BP_OP1('n'): /* sin W, que ya lo ha vaciado */
     case BP_OP1('S'): case BP_OP1('f'): case BP_OP1('F'): case BP_OP2('f', '*'): case BP_OP2('D', 'o'):
         return true;
     case BP_OP2('B', 'T'): case BP_OP2('E', 'T'): case BP_OP2('T', 'f'): case BP_OP2('T', 'd'):
@@ -196,6 +198,8 @@ static bool bp_bg1_meter_trazo(bp_bg1_lienzo *ld, const bp_gstate *gs, const bp_
     if (!it) return false;
     it->tipo = BP_BG1_TRAZO;
     it->u.trazo.t = t;
+    it->u.trazo.t.corta = ld->corta;
+    ld->corta = false;
     ld->trazos++;
     ld->n++;
     return true;

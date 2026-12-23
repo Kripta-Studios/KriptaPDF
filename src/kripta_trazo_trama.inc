@@ -14,13 +14,17 @@
  * Las rectas de la serie que no se acercan a otra se pintan como si fueran sueltas. En las demás, los píxeles que un trazo
  * cubre enteros se componen igual que siempre (su factor sale de la media), y en los que caen bordes de varios se integra el
  * producto, también con los extremos dentro. Si todas atraviesan la superficie, el producto solo depende de la posición en la
- * normal y se prepara una vez para todas las filas. */
+ * normal y se prepara una vez para todas las filas.
+ *
+ * Dónde acaba una serie no depende de cómo llega el contenido: la corta el primer trazo que no es suyo o cualquier operador
+ * que no esté en bp_op_inocuo, igual en el lienzo diferido, en el lote y en el contenido por trozos. */
 
 #define TRAMA_CERCA 1.42             /* dos bordes a más distancia no caen en el mismo píxel */
 #define TRAMA_SENO (1.0 / 256.0)     /* paralelas: en un píxel, sus bordes se separan menos de 0,003 píxeles */
 #define TRAMA_DESVIO 1e-3            /* las que atraviesan la superficie: cuánto se aparta un extremo del otro en la normal */
 #define TRAMA_CORTES 8               /* con más extremos en un píxel, se parte en franjas iguales */
 #define TRAMA_FILAS 16
+#define TRAMA_MAX 65536              /* trazos de una serie; el siguiente empieza otra */
 
 typedef struct trama_recta {
     const bp_v4_trazo *t;
@@ -70,13 +74,12 @@ static int trama_por_lo(const void *p, const void *q) {
     return (a > b) - (a < b);
 }
 
-/* La recta en la serie de normal (nx, ny); false si no es paralela. */
-static bool trama_medir(const bp_surface *s, const bp_v4_trazo *t, double nx, double ny, trama_recta *q) {
+/* La recta en la serie de normal (nx, ny). */
+static void trama_medir(const bp_surface *s, const bp_v4_trazo *t, double nx, double ny, trama_recta *q) {
     double x = t->p1.x - t->p0.x, y = t->p1.y - t->p0.y;
     const double l = sqrt(x * x + y * y);
     x /= l;
     y /= l;
-    if (!(fabs(nx * x + ny * y) <= TRAMA_SENO)) return false;
     if (nx * y - ny * x < 0.0) { /* en el sentido (-ny, nx) */
         x = -x;
         y = -y;
@@ -92,7 +95,6 @@ static bool trama_medir(const bp_surface *s, const bp_v4_trazo *t, double nx, do
     q->opaca = t->a >= 0.9999f;
     q->tinta = q->opaca ? 0.0 : log1p(-(double)t->a);
     recta_area_filas(s, t->p0, t->p1, t->half_w + (t->fina ? 1.0 : 0.0), &q->y0, &q->y1);
-    return true;
 }
 
 /* El alfa que dejan los trazos abiertos. */
@@ -165,29 +167,51 @@ static void trama_soltar(struct bp_trama_datos *d) {
     free(d);
 }
 
+/* ¿Puede ir t en una serie de la tinta de primero? */
+static inline bool trama_tinta(const bp_v4_trazo *primero, const bp_v4_trazo *t) {
+    return (t->area || t->fina) && t->bm == BP_BM_NORMAL && t->r == primero->r && t->g == primero->g && t->b == primero->b;
+}
+
+/* La normal de una serie que empieza en t. */
+static inline void trama_normal(const bp_v4_trazo *t, double *nx, double *ny) {
+    const double x = t->p1.x - t->p0.x, y = t->p1.y - t->p0.y, l = sqrt(x * x + y * y), sg = y < 0.0 ? -1.0 : 1.0;
+    *nx = sg * y / l;
+    *ny = -sg * x / l;
+}
+
+static inline bool trama_paralela(const bp_v4_trazo *t, double nx, double ny) {
+    const double x = t->p1.x - t->p0.x, y = t->p1.y - t->p0.y;
+    return fabs(nx * x + ny * y) <= TRAMA_SENO * sqrt(x * x + y * y);
+}
+
+bool bp_trama_sigue(const bp_v4_trazo *primero, int n, const bp_v4_trazo *t) {
+    double nx, ny;
+    if (n >= TRAMA_MAX || !trama_tinta(primero, primero) || !trama_tinta(primero, t)) return false;
+    trama_normal(primero, &nx, &ny);
+    return trama_paralela(t, nx, ny);
+}
+
 /* La serie que empieza en el trazo i; *fin, el primero que no es suyo. NULL si no hay nada que juntar, o sin memoria. */
 static struct bp_trama_datos *trama_serie(const bp_surface *s, const void *items, int n, bp_trama_leer leer, int i, int *fin) {
     const bp_v4_trazo *t = leer(items, i);
-    const double x = t->p1.x - t->p0.x, y = t->p1.y - t->p0.y, l = sqrt(x * x + y * y);
-    const double sg = y < 0.0 ? -1.0 : 1.0, nx = sg * y / l, ny = -sg * x / l;
-    trama_recta primera, otra;
+    double nx, ny;
+    trama_normal(t, &nx, &ny);
+    trama_recta otra;
     *fin = i + 1;
-    if (!trama_medir(s, t, nx, ny, &primera)) return NULL;
     /* el recorrido de la superficie en la dirección de las rectas */
     const double u0 = fmin(0.0, -ny * s->w), u1 = fmax(0.0, -ny * s->w) + nx * s->h;
     bool atraviesan = true;
     trama_recta *v = NULL;
     int cap = 0, m = 0;
-    for (int j = i; j < n; j++) {
+    for (int j = i; j < n && j - i < TRAMA_MAX; j++) {
         const bp_v4_trazo *q = leer(items, j);
-        if (!q || !(q->area || q->fina) || q->bm != BP_BM_NORMAL || q->r != t->r || q->g != t->g || q->b != t->b ||
-            !trama_medir(s, q, nx, ny, &otra)) break;
+        if (!q || (q->corta && j > i) || !trama_tinta(t, q) || !trama_paralela(q, nx, ny)) break;
+        trama_medir(s, q, nx, ny, &otra);
         *fin = j + 1;
         if (m == cap) {
             if (j == i && j + 1 < n) { /* lo normal es que el siguiente ya no sea de la serie */
-                trama_recta r;
                 const bp_v4_trazo *z = leer(items, j + 1);
-                if (!z || !(z->area || z->fina) || !trama_medir(s, z, nx, ny, &r)) return NULL;
+                if (!z || z->corta || !trama_tinta(t, z) || !trama_paralela(z, nx, ny)) return NULL;
             }
             cap = cap ? 2 * cap : 16;
             trama_recta *mayor = (trama_recta *)realloc(v, (size_t)cap * sizeof(*v));
@@ -249,14 +273,24 @@ bp_trama *bp_tramas_preparar(const bp_surface *s, const void *items, int n, bp_t
     return primera;
 }
 
-void bp_tramas_liberar(bp_trama *g) {
+void bp_tramas_soltar(bp_trama *g, void (*soltar)(void *, void *, size_t), void *con) {
     while (g) {
         bp_trama *sig = g->sig;
-        trama_soltar(g->datos);
-        free(g);
+        struct bp_trama_datos *d = g->datos;
+        soltar(con, d->recta, (size_t)d->n * sizeof(*d->recta));
+        if (d->curva) soltar(con, d->curva, (size_t)d->curvas * sizeof(*d->curva));
+        soltar(con, d, sizeof(*d));
+        soltar(con, g, sizeof(*g));
         g = sig;
     }
 }
+
+static void trama_libre(void *con, void *p, size_t bytes) {
+    (void)con, (void)bytes;
+    free(p);
+}
+
+void bp_tramas_liberar(bp_trama *g) { bp_tramas_soltar(g, trama_libre, NULL); }
 
 /* La parte del píxel que queda por debajo de z en la normal, desde su centro. */
 static inline double trama_area(const struct bp_trama_datos *d, double z) {

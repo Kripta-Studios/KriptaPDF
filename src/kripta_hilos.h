@@ -28,6 +28,7 @@ typedef struct bp_v4_trazo {
     int line_cap;
     bool area; /* por área exacta (recta_area_pintar); si no, sin suavizar */
     bool fina; /* de 1 a 2 px: suelta, por raster_aa_segment */
+    bool corta; /* desde el anterior ha habido un operador que corta la serie (bp_op_inocuo) */
     float r, g, b, a;
     bp_blend_mode bm;
 } bp_v4_trazo;
@@ -43,6 +44,10 @@ typedef struct bp_trama {
 typedef const bp_v4_trazo *(*bp_trama_leer)(const void *, int);
 bp_trama *bp_tramas_preparar(const bp_surface *s, const void *items, int n, bp_trama_leer leer);
 void bp_tramas_liberar(bp_trama *g);
+/* Cada trozo de memoria de la lista, a soltar(con, trozo, bytes). */
+void bp_tramas_soltar(bp_trama *g, void (*soltar)(void *, void *, size_t), void *con);
+/* ¿Es t, detrás de n trazos seguidos de una serie que empieza en primero, el siguiente de ella? */
+bool bp_trama_sigue(const bp_v4_trazo *primero, int n, const bp_v4_trazo *t);
 void bp_trama_pintar(const bp_trama *g, bp_surface *s, int y0, int y1, bool opaca);
 
 /* true si K0 dibujaría este trazo con una única llamada raster_aa_segment(surf, NULL, ...,
@@ -56,5 +61,8 @@ bool bp_rast_v4_preparar(const bp_path *path, bp_mat ctm, double line_width, int
 /* Pinta los n trazos en su orden. Cada píxel recibe las mismas composiciones, en el mismo
  * orden y con los mismos operandos que en K0; las franjas solo reparten filas. */
 void bp_rast_v4_pintar(bp_surface *surf, const bp_v4_trazo *t, int n, int num_threads);
+/* Lo mismo, por partes: las series de los n trazos, y sus filas [y0, y1). */
+bp_trama *bp_rast_v4_tramas(const bp_surface *surf, const bp_v4_trazo *t, int n);
+void bp_rast_v4_filas(bp_surface *surf, const bp_trama *tramas, const bp_v4_trazo *t, int n, int y0, int y1);
 
 #endif /* KRIPTA_V4_H */

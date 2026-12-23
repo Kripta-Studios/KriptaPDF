@@ -351,6 +351,7 @@ static void bp_pbin_piezas(bp_pbin_ctx *ctx, const bp_pbin_slot *s, const bp_pbi
         bp_pbin_montar_piezas(ctx, &cab, v + 2 * k, 1);
     }
     if (k == n) return;
+    bp_pbin_serie_vaciar(ctx);
     bp_pbin_c1_vaciar(ctx);
     bp_piezas_seguir(l, gs, &pz, ctx->surf);
     ctx->vista = bp_piezas_vista(l, gs);

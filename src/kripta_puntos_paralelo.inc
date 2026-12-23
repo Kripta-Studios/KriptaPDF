@@ -20,7 +20,7 @@
  * arg_off. */
 enum {
     BP_PBIN_PUNTOS_SUELTOS = 1, /* cada punto es un trazo; si no, son todos el mismo */
-    BP_PBIN_PUNTOS_TRAMOS = 2   /* lo adelantado son tramos */
+    BP_PBIN_PUNTOS_TRAMOS = 2   /* lo adelantado son tramos; el 4, BP_PBIN_PUNTOS_CIERRA */
 };
 enum {
     BP_PBIN_PUNTOS_SERIE = 4096, /* trazos de un punto que se juntan en una orden */
@@ -295,6 +295,7 @@ static void bp_pbin_juntar_puntos(bp_pbin_slot *s, bool marcas) {
                 if (fin != 0 && (nc > 0 || fin_visto)) {
                     if (nc > 0) {
                         const bool uno = nc == 1;
+                        const uint8_t cierra = cmds[fin - 1].op_code == BP_OP1('s') ? BP_PBIN_PUNTOS_CIERRA : 0;
                         if (serie && serie->str_off == BP_PBIN_PUNTOS_SERIE) serie = NULL;
                         const uint32_t off = uno && serie ? serie->arg_off + 2 * serie->str_off : cmds[i].arg_off;
                         if (uno) {
@@ -305,9 +306,10 @@ static void bp_pbin_juntar_puntos(bp_pbin_slot *s, bool marcas) {
                         }
                         if (uno && serie) {
                             serie->str_off++;
+                            serie->n_args |= cierra;
                         } else {
                             cmds[w] = (bp_pbin_cmd){.op_code = BP_OP1('S'), .arg_off = off, .str_off = nc,
-                                                    .n_args = uno ? BP_PBIN_PUNTOS_SUELTOS : 0,
+                                                    .n_args = (uint8_t)(cierra | (uno ? BP_PBIN_PUNTOS_SUELTOS : 0)),
                                                     .kind = BP_PBIN_PUNTOS};
                             serie = uno ? &cmds[w] : NULL;
                             w++;

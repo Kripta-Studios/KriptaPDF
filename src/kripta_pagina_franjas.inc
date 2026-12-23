@@ -30,6 +30,8 @@
  *     PUNTOS_FIN, which the coordinator queues when the run closes. TRAMOS: the same for
  *     dots whose covered samples a reader thread has already worked out, as spans. The run
  *     is closed before any other paint is queued, so FIN always follows its dots directly.
+ *   - SERIE: straight butt strokes of one ink that are painted together (kripta_trazo_trama.inc),
+ *     whatever their width, or a loose one; each row is worked out on its own.
  * Text outlines are queued as FILL and STROKE like any path.
  * Anything else that reaches the surface (patterns, soft masks, shadings, XObjects, wide
  * strokes, huge paths, other surfaces) takes the direct route: drain the log (every worker
@@ -82,7 +84,7 @@
 #define A70_COV_MAX     ((size_t)128 << 20)
 #define A70_AL(n)       (((size_t)(n) + 7u) & ~(size_t)7u)
 
-enum { A70_PIX = 1, A70_FILL, A70_STROKE, A70_RECTS, A70_PUNTOS, A70_TRAMOS, A70_PUNTOS_FIN };
+enum { A70_PIX = 1, A70_FILL, A70_STROKE, A70_RECTS, A70_PUNTOS, A70_TRAMOS, A70_PUNTOS_FIN, A70_SERIE };
 
 typedef struct a70_hdr {
     uint32_t kind;
@@ -142,6 +144,12 @@ typedef struct a70_op_tramos {
     float r, g, b;
     uint32_t n;         /* followed by bp_punto_tramo[n] */
 } a70_op_tramos;
+
+typedef struct a70_op_serie {
+    a70_hdr h;
+    const bp_trama *tramas; /* its pieces are retired with the block */
+    int32_t n, pad;         /* followed by bp_v4_trazo[n] */
+} a70_op_serie;
 
 typedef struct a70_blk {
     struct a70_blk *next;
@@ -628,6 +636,39 @@ static void a70_retire(a70_reg *r, void *p, size_t bytes) {
     }
 }
 
+static void a70_retirar(void *r, void *p, size_t bytes) { a70_retire((a70_reg *)r, p, bytes); }
+
+/* Encola los n trazos de t, que forman una serie. */
+static void a70_serie_pintar(a70_reg *r, const bp_v4_trazo *t, int n, int num_threads) {
+    const double h = (double)r->surf->h;
+    double y0 = h, y1 = 0.0;
+    for (int i = 0; i < n; i++) {
+        y0 = fmin(y0, fmin(t[i].p0.y, t[i].p1.y) - t[i].half_w - 2.0);
+        y1 = fmax(y1, fmax(t[i].p0.y, t[i].p1.y) + t[i].half_w + 2.0);
+    }
+    if (y0 >= h || y1 <= 0.0) return;
+    const size_t bytes = (size_t)n * sizeof(*t);
+    a70_op_serie *op = (a70_op_serie *)a70_begin(r, A70_SERIE, sizeof(*op) + bytes, (int)fmax(y0, 0.0), (int)ceil(fmin(y1, h)));
+    if (!op) {
+        a70_direct_begin(r);
+        bp_rast_v4_pintar(r->surf, t, n, num_threads);
+        a70_direct_end(r);
+        return;
+    }
+    memcpy(op + 1, t, bytes);
+    bp_trama *tramas = bp_rast_v4_tramas(r->surf, (const bp_v4_trazo *)(op + 1), n); /* they point to the copy */
+    op->tramas = tramas;
+    op->n = n;
+    a70_commit(r, op);
+    bp_tramas_soltar(tramas, a70_retirar, r);
+}
+
+/* The straight strokes of the interpreter with registry r (NULL: none) go to the band workers. */
+static void a70_series_destino(bp_v4_lote *l, a70_reg *r) {
+    l->a70 = r;
+    l->a70_pintar = a70_serie_pintar;
+}
+
 /* Suelta la máscara propia de gs, si tiene. Con A70 nunca es del grupo (kripta_mascaras_recorte.inc). */
 static void bp_gstate_clip_retirar(bp_gstate *gs) {
     a70_reg *r = a70_tls;
@@ -738,6 +779,11 @@ static void a70_exec(a70_worker *w, const a70_hdr *h) {
     case A70_PUNTOS_FIN:
         bp_puntos_plano_componer(&w->puntos);
         break;
+    case A70_SERIE: {
+        const a70_op_serie *op = (const a70_op_serie *)h;
+        bp_rast_v4_filas(surf, op->tramas, (const bp_v4_trazo *)(op + 1), op->n, by0, by1);
+        break;
+    }
     default:
         break;
     }

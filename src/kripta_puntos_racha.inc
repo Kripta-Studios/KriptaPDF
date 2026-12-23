@@ -256,6 +256,12 @@ static bp_trazo_clase bp_puntos_clase(bp_puntos_lote *l, const bp_gstate *gs, co
     return racha ? BP_TRAZO_RACHA : BP_TRAZO_OTRO;
 }
 
+/* ¿No pinta nada el trazo de path con gs? */
+static inline bool bp_trazo_nada(bp_puntos_lote *l, const bp_gstate *gs, const bp_path *path, const bp_surface *surf) {
+    bp_punto_forma f;
+    return bp_puntos_clase(l, gs, path, surf, &f) == BP_TRAZO_NADA;
+}
+
 /* Las teselas (de toda la superficie) que toca la caja de centro (fx, fy) y medio ancho y alto ex y ey; false si cae
  * fuera. */
 static bool bp_puntos_teselas(const bp_puntos_lote *l, float fx, float fy, double ex, double ey, int *tx0, int *ty0,
@@ -537,6 +543,10 @@ static inline bool bp_puntos_tomar(bp_puntos_lote *l, const bp_gstate *gs, const
     return false;
 }
 static inline bool bp_puntos_pendiente(const bp_puntos_lote *l) { return l->abierta; }
+static inline bool bp_trazo_nada(bp_puntos_lote *l, const bp_gstate *gs, const bp_path *path, const bp_surface *surf) {
+    (void)l, (void)gs, (void)path, (void)surf;
+    return false;
+}
 static inline void bp_puntos_cortar(bp_puntos_lote *l) { (void)l; }
 static inline bool bp_piezas_pintura(const bp_puntos_lote *l, const bp_gstate *gs, bool trazo, const bp_surface *surf) {
     (void)l, (void)gs, (void)trazo, (void)surf;
