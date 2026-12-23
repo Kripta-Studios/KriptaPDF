@@ -227,7 +227,8 @@ static bp_val *bp_inl_cs(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, const b
     return cs;
 }
 
-/* Diccionario de la imagen con las claves completas (la última repetida gana) y /ColorSpace resuelto. */
+/* Diccionario de la imagen con las claves completas y /ColorSpace resuelto. La última repetida gana, y las abreviadas van
+ * después de las enteras: si una clave viene de las dos formas vale la abreviada (ISO 32000-2, 8.9.7). */
 static bp_val *bp_inl_canon(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, const bp_val *resources,
                             const bp_val *raw) {
     if (!raw || raw->type != BP_VAL_DICT) return NULL;
@@ -239,8 +240,10 @@ static bp_val *bp_inl_canon(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, cons
     d->type = BP_VAL_DICT;
     int cnt = 0;
     const bool ancho = n > BP_DIC_CORTO; /* las repetidas, todas al final */
-    for (int i = 0; i < n; i++) {
+    for (int vez = 0; vez < 2 * n; vez++) {
+        const int i = vez % n;
         const char *k = bp_inl_clave(raw->u.dict.kvs[i].key);
+        if ((k != raw->u.dict.kvs[i].key) != (vez >= n)) continue; /* primero las enteras */
         bp_val *v = raw->u.dict.kvs[i].val;
         if (!strcmp(k, "ColorSpace")) v = bp_inl_cs(doc, arena, rc, resources, bp_resolve(doc, arena, v));
         int j;
