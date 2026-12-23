@@ -1,0 +1,120 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Cuánto cuesta un relleno de patrón con la media por área y con muestras (Kripta Studios, 2026-12-23). Obra derivada de
+ * Kret-PDF-Engine v0.1.0 (no0bie). src/kripta_patron_media_area.inc lo incluye.
+ *
+ * Con muchas figuras de lados cualesquiera en una celda de pocos píxeles, la media por área puede costar bastante más que
+ * las muestras. Antes de pintar se hacen las cuentas en unos cuantos píxeles repartidos por el relleno: lo que recorre
+ * cada camino, en instrucciones más o menos. Si la media por área sale cara, se prueba con la media de los hijos cuya
+ * celda es pequeña, que es lo que toman las muestras; si aún así lo es, el relleno va con muestras. La decisión es del
+ * relleno entero y solo depende de él, no de los hilos ni de la máquina. */
+
+#define BP_PA_CARO 1.25         /* lo más que puede costar la media por área, en veces lo que las muestras */
+#define BP_PA_PRUEBA 256        /* píxeles en los que se mira */
+#define BP_PA_CELDA_HIJA (5.0 / 3.0) /* lado de celda (px) por debajo del cual un hijo vale su media si sale caro */
+
+/* El píxel i de los que se miran: van por la sucesión de razón áurea en dos dimensiones, que los reparte por igual. */
+static void bp_pa_pixel(const bp_pat_job *j, int y0, int y1, int i, int *px, int *py) {
+    const double a = 0.5 + 0.7548776662466927 * i, b = 0.5 + 0.5698402909980532 * i;
+    *px = j->ix0 + (int)((a - floor(a)) * (j->ix1 - j->ix0));
+    *py = y0 + (int)((b - floor(b)) * (y1 - y0));
+}
+
+/* Lo que cuesta bp_pat_eval_sample en (u, v) del patrón p. */
+static double bp_pa_coste_muestra(const bp_pat_node *p, double u, double v, bp_mat m) {
+    double coste = 0.0;
+    for (int nivel = 0; nivel < 128; nivel++) {
+        coste += 60.0;
+        const double paso = 0.5 * (hypot(m.a, m.b) + hypot(m.c, m.d));
+        if (paso >= p->cutoff_pstep) break;
+        const double x = bp_wrap_cell(u, p->bx0, p->cell_x1, p->xstep, p->inv_xstep);
+        const double y = bp_wrap_cell(v, p->by0, p->cell_y1, p->ystep, p->inv_ystep);
+        int i = x <= p->bx1 && y <= p->by1 ? p->n_ops - 1 : -1;
+        for (; i >= 0; i--) {
+            const bp_pat_op *op = &p->ops[i];
+            coste += 8.0;
+            if (x < op->x0 || x > op->x1 || y < op->y0 || y > op->y1) continue;
+            if (op->pts) {
+                const int k = bp_pat_franja_de(op, y);
+                coste += 30.0 + 10.0 * (op->franja[k + 1] - op->franja[k]);
+            }
+            if (bp_pat_op_hits(op, x, y)) break;
+        }
+        if (i < 0 || !p->ops[i].child || !p->ops[i].child->has_inv) break;
+        p = p->ops[i].child;
+        const bp_mat im = p->inv_matrix;
+        u = im.a * x + im.c * y + im.e;
+        v = im.b * x + im.d * y + im.f;
+        m = (bp_mat){im.a * m.a + im.c * m.b, im.b * m.a + im.d * m.b, im.a * m.c + im.c * m.d, im.b * m.c + im.d * m.d, 0.0, 0.0};
+        coste += 40.0;
+    }
+    return coste;
+}
+
+/* Lo que cuesta un píxel con muestras (bp_pat_worker). */
+static double bp_pa_coste_muestras(const bp_pat_job *j, int px, int py) {
+    const bp_pat_node *p = j->cur_pat;
+    const double paso = 0.5 * (hypot(j->ux, j->uy) + hypot(j->vx, j->vy));
+    const double hx = 0.3751 * (fabs(j->ux) + fabs(j->vx)), hy = 0.3751 * (fabs(j->uy) + fabs(j->vy));
+    const double dx = px + 0.5 - j->scx, dy = py + 0.5 - j->scy;
+    float c[4][3], a[4];
+    if (bp_pat_eval_uniform_box(p, j->wx + dx * j->ux + dy * j->vx, j->wy + dx * j->uy + dy * j->vy, j->ux, j->uy, j->vx,
+                                j->vy, paso, hx, hy, c[0], &a[0])) {
+        return 200.0;
+    }
+    double coste = 0.0;
+    bool igual = true;
+    for (int i = 0; i < 4; i++) {
+        const double x = dx + (i & 1 ? 0.375 : -0.375), y = dy + (i & 2 ? 0.375 : -0.375);
+        const double u = j->wx + x * j->ux + y * j->vx, v = j->wy + x * j->uy + y * j->vy;
+        bp_pat_eval_sample(p, u, v, j->ux, j->uy, j->vx, j->vy, paso, c[i], &a[i]);
+        coste += bp_pa_coste_muestra(p, u, v, (bp_mat){j->ux, j->uy, j->vx, j->vy, 0.0, 0.0});
+        igual = igual && fabsf(a[i] - a[0]) < 1e-4f;
+        for (int k = 0; k < 3; k++) igual = igual && fabsf(c[i][k] - c[0][k]) <= 1e-4f;
+    }
+    return 200.0 + (igual ? 2.0 : 8.0) * coste;
+}
+
+/* Lo que cuesta un píxel con la media por área. */
+static double bp_pa_coste_area(const bp_pa_plan *pl, int px, int py) {
+    bp_pa_vista v = bp_pa_vista_raiz(pl);
+    double liso[4];
+    float color[4];
+    if (pl->error > 0.0 && bp_pa_bajar_vista(&v, px, py, px + 1, py + 1, liso)) return BP_PA_COSTE_LISO;
+    double coste = BP_PA_COSTE_PIXEL;
+    for (int k = pl->error > 0.0 ? 0 : 1; k < 2; k++) { /* con las tablas y, si no vale, por los árboles */
+        bp_pa_pol q;
+        bp_pa_acum ac = {.trabajo = k == 0 ? v.trabajo : 0, .rapido = k == 0};
+        bp_pa_huella(k == 0 ? &v.m : &pl->marco, px, py, px + 1, py + 1, &q);
+        if (k == 1) bp_pa_nodo(&pl->est[0], &q, &ac);
+        else if (v.k < 0) bp_pa_nodo(v.e, &q, &ac);
+        else bp_pa_kd(v.e, v.k, &q, &ac);
+        coste += ac.coste;
+        if (k == 0 && !ac.dudoso && bp_pa_color(ac.s, pl->error, color)) break;
+    }
+    return coste;
+}
+
+/* ¿Cuesta el relleno de j bastante más con el plan que con muestras? */
+static bool bp_pa_caro(const bp_pa_plan *pl, const bp_pat_job *j, int y0, int y1, size_t npx) {
+    const int n = npx / 64 < BP_PA_PRUEBA ? (int)(npx / 64) : BP_PA_PRUEBA;
+    double area = 0.0, muestras = 0.0;
+    for (int i = 0; i < n; i++) {
+        int px, py;
+        bp_pa_pixel(j, y0, y1, i, &px, &py);
+        area += bp_pa_coste_area(pl, px, py);
+        muestras += bp_pa_coste_muestras(j, px, py);
+    }
+    return area > BP_PA_CARO * muestras;
+}
+
+/* El plan con el que se pinta j, en las filas [y0, y1), o NULL si va con muestras. */
+static bp_pa_plan *bp_pa_elegir(const bp_pat_job *j, int y0, int y1, size_t npx) {
+    bp_pa_plan *pl = bp_pa_planear(j, npx, BP_PA_CELDA);
+    if (!pl || !pl->piezas || !bp_pa_caro(pl, j, y0, y1, npx)) return pl;
+    const bool hijos = pl->est[0].hijos != 0;
+    bp_pa_plan_liberar(pl);
+    pl = hijos ? bp_pa_planear(j, npx, BP_PA_CELDA_HIJA) : NULL;
+    if (!pl || !bp_pa_caro(pl, j, y0, y1, npx)) return pl;
+    bp_pa_plan_liberar(pl);
+    return NULL;
+}

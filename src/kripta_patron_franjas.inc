@@ -166,7 +166,7 @@ int bp_bg1_patron_preparar(bp_doc *doc, bp_arena *arena, const bp_val *pat_stm, 
     base_job.alpha = alpha;
     base_job.bm = bm;
     base_job.surf = surf;
-    base_job.pa = bp_pa_planear(&base_job, (size_t)(ix1 - ix0) * (size_t)(iy1 - iy0));
+    base_job.pa = bp_pa_elegir(&base_job, iy0, iy1, (size_t)(ix1 - ix0) * (size_t)(iy1 - iy0));
 
     pj->base_job = base_job;
     pj->iy0 = iy0;

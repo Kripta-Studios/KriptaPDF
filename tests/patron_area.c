@@ -114,7 +114,7 @@ int main(void) {
             j.wy = p->by0 + (exacto ? 5.0 : entre(0.0, p->ystep));
             j.ux = m.a; j.uy = m.b; j.vx = m.c; j.vy = m.d;
             j.surf = &surf;
-            bp_pa_plan *plan = bp_pa_planear(&j, LADO * LADO);
+            bp_pa_plan *plan = bp_pa_planear(&j, LADO * LADO, BP_PA_CELDA);
             if (plan) {
                 planes++;
                 for (int i = 0; i < plan->n; i++) tablas += plan->est[i].tabla != NULL;
@@ -123,7 +123,7 @@ int main(void) {
                 for (int i = 0; i < LADO * LADO; i++) {
                     const double x = i % LADO, y = i / LADO;
                     float c[4];
-                    bp_pa_exacta(plan, x, y, x + 1.0, y + 1.0, c);
+                    (plan->piezas ? bp_pa_exacta : bp_pr_exacta)(plan, x, y, x + 1.0, y + 1.0, c);
                     if (!igual(c, &colores[i * 4]) && distintos++ < 5) {
                         printf("caso %d (%d, %d): %.9g %.9g %.9g %.9g frente a %.9g %.9g %.9g %.9g\n", caso, i % LADO,
                                i / LADO, colores[i * 4], colores[i * 4 + 1], colores[i * 4 + 2], colores[i * 4 + 3], c[0],

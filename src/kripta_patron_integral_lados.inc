@@ -12,6 +12,8 @@
  * Con eso la pendiente, medida en celdas, no pasa de 1 y no amplía el redondeo. */
 
 #define BP_PL_CUBOS 128 /* cubos del índice de cada eje */
+/* En cada una de las dos bajadas de kripta_patron_bajada.inc: el compilador solo lo hace por su cuenta si hay una. */
+#define BP_PL_DENTRO inline __attribute__((always_inline))
 
 /* En un rectángulo elemental: f, y las integrales F y G en su principio a lo largo del eje. */
 typedef struct bp_pl_termino {
@@ -97,7 +99,7 @@ static inline void bp_pl_lado(const bp_pl_tabla *T, int e, const double a[2], co
 }
 
 /* out += s S en el punto de lugares l. */
-static void bp_pl_esquina(const bp_pl_tabla *T, const bp_pl_lugar l[2], double s, double out[4]) {
+static BP_PL_DENTRO void bp_pl_esquina(const bp_pl_tabla *T, const bp_pl_lugar l[2], double s, double out[4]) {
     const int nx = T->n[0], ny = T->n[1], i = l[0].i, j = l[1].i, ancho = nx + 1;
     const double cx = l[0].celda, cy = l[1].celda, dx = l[0].d, dy = l[1].d;
     const bp_pl_termino *x = T->t[0] + j * ancho, *y = T->t[1] + i * (ny + 1);
@@ -111,7 +113,7 @@ static void bp_pl_esquina(const bp_pl_tabla *T, const bp_pl_lugar l[2], double s
 
 /* A lo más, lo que cuesta por el árbol de cortes una pieza cuya caja va de los lugares a a los b: en cada celda, ella
  * misma, las hojas que toca la caja y un corte menos que hojas. Una hoja se cuenta donde empieza dentro de la caja. */
-static int bp_pl_trabajo(const bp_pl_tabla *T, const bp_pl_lugar a[2], const bp_pl_lugar b[2]) {
+static BP_PL_DENTRO int bp_pl_trabajo(const bp_pl_tabla *T, const bp_pl_lugar a[2], const bp_pl_lugar b[2]) {
     const int nx = T->n[0], ny = T->n[1], ancho = nx + 1;
     const int cx = (int)(b[0].celda - a[0].celda), cy = (int)(b[1].celda - a[1].celda);
     const int i0 = a[0].i, i1 = b[0].i + 1, j0 = a[1].i, j1 = b[1].i + 1;
@@ -127,7 +129,7 @@ static int bp_pl_trabajo(const bp_pl_tabla *T, const bp_pl_lugar a[2], const bp_
 #define BP_PL_HOLGURA 1e-9 /* en celdas: más cerca de una raya no se sabe de qué lado se está */
 
 /* Cuántas celdas enteras hay dentro del polígono convexo p, que va de menor a mayor; -1 si no se sabe. */
-static int bp_pl_enteras(const bp_pl_tabla *T, int n, double (*p)[2], const double menor[2], const double mayor[2]) {
+static BP_PL_DENTRO int bp_pl_enteras(const bp_pl_tabla *T, int n, double (*p)[2], const double menor[2], const double mayor[2]) {
     double desde[2], hasta[2]; /* rayas de la red que cruza la caja */
     for (int e = 0; e < 2; e++) {
         desde[e] = ceil(menor[e] * T->inv[e] - BP_PL_HOLGURA);
@@ -166,12 +168,10 @@ static inline const double *bp_pl_total(const bp_pl_tabla *T) {
 
 /* out: la integral de f en el polígono de n vértices, con el signo de su orientación. Devuelve lo que costaría por el
  * árbol de cortes, a lo más; si llega al tope, o si no se sabe cuántas celdas enteras contiene, da el tope sin calcular
- * la integral. En enteras, si no es NULL, deja cuántas son. */
-static int bp_pl_integral(const bp_pl_tabla *T, int n, const double *x, const double *y, double ox, double oy,
-                          int *enteras, int tope, double out[4]) {
-    double p[BP_PA_MAXV][2];
-    bp_pl_lugar l[BP_PA_MAXV][2];
-    int esquina[BP_PA_MAXV];
+ * la integral. En enteras, si no es NULL, deja cuántas son. p, l y esquina son sitio para n. */
+static BP_PL_DENTRO int bp_pl_integral(const bp_pl_tabla *T, double (*p)[2], bp_pl_lugar (*l)[2], int *esquina, int n,
+                                       const double *x, const double *y, double ox, double oy, int *enteras, int tope,
+                                       double out[4]) {
     double menor[2] = {DBL_MAX, DBL_MAX}, mayor[2] = {-DBL_MAX, -DBL_MAX};
     for (int i = 0; i < n; i++) {
         p[i][0] = x[i] - ox;

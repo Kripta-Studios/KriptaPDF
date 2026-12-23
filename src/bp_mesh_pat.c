@@ -3062,6 +3062,8 @@ typedef struct bp_pat_op {
     double ay0, ay1, inv_alto;
 } bp_pat_op;
 
+#define BP_PA_LIGEROS 6
+
 struct bp_pat_node {
     int obj_num;
     double bx0, by0, bx1, by1;
@@ -3087,9 +3089,12 @@ struct bp_pat_node {
     int n_pa;
     float pa_media[4];
     const struct bp_pa_rejilla *pa_rejilla;
-    const struct bp_pz_celda *pa_piezas; /* lo que no son rectángulos (kripta_patron_piezas.inc), o NULL */
+    struct bp_pz_celda *pa_piezas; /* lo que no son rectángulos (kripta_patron_piezas.inc), o NULL */
     const bp_pat_node **pa_hijos; /* los patrones hijos, sin repetir */
     int n_pa_hijos;
+    bp_arena *pa_arena;
+    bp_pat_node *pa_ligero[BP_PA_LIGEROS]; /* con menos vértices, para verlo pequeño (kripta_patron_ligero.inc) */
+    bool pa_mirado[BP_PA_LIGEROS];
     bool incoloro;             /* PaintType 2: la celda se pinta con color[] */
     float color[3];
 };
@@ -5243,7 +5248,7 @@ int bp_render_tiling_pattern_fill(bp_doc *doc, bp_arena *arena, const bp_val *pa
     base_job.alpha = alpha;
     base_job.bm = bm;
     base_job.surf = surf;
-    base_job.pa = bp_pa_planear(&base_job, (size_t)(ix1 - ix0) * (size_t)(iy1 - iy0));
+    base_job.pa = bp_pa_elegir(&base_job, iy0, iy1, (size_t)(ix1 - ix0) * (size_t)(iy1 - iy0));
 #if defined(KRIPTA_B2)
     bp_b2_periodo(&base_job, iy0, iy1);
 #endif

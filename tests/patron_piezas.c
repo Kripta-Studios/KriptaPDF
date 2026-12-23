@@ -150,7 +150,7 @@ int main(void) {
             j.wy = p->by0 + entre(0.0, p->ystep);
             j.ux = m.a; j.uy = m.b; j.vx = m.c; j.vy = m.d;
             j.surf = &surf;
-            plan = bp_pa_planear(&j, LADO * LADO);
+            plan = bp_pa_planear(&j, LADO * LADO, caso % 4 == 3 ? BP_PA_CELDA_HIJA : BP_PA_CELDA);
         }
         if (plan) {
             planes++;
@@ -163,12 +163,12 @@ int main(void) {
             for (int i = 0; i < LADO * LADO; i++) {
                 const double x = i % LADO, y = i / LADO;
                 float c[4];
-                bp_pa_exacta(plan, x, y, x + 1.0, y + 1.0, c);
+                (plan->piezas ? bp_pa_exacta : bp_pr_exacta)(plan, x, y, x + 1.0, y + 1.0, c);
                 if (!igual(c, &colores[i * 4]) && distintos++ < 5) {
                     printf("caso %d (%d, %d): %.9g %.9g %.9g %.9g frente a %.9g %.9g %.9g %.9g\n", caso, i % LADO, i / LADO,
                            colores[i * 4], colores[i * 4 + 1], colores[i * 4 + 2], colores[i * 4 + 3], c[0], c[1], c[2], c[3]);
                 }
-                if (azar(40) != 0) continue;
+                if (azar(40) != 0 || caso % 4 == 3) continue; /* con la media de los hijos no tiene por qué parecerse */
                 double s[4] = {0.0, 0.0, 0.0, 0.0}, d = 0.0;
                 for (int k = 0; k < MUESTRAS * MUESTRAS; k++) {
                     const double dx = x + (k % MUESTRAS + 0.5) / MUESTRAS - j.scx, dy = y + (k / MUESTRAS + 0.5) / MUESTRAS - j.scy;
