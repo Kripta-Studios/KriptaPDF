@@ -6,7 +6,9 @@
  *     En arm64, tramo4 deja los mismos bits que el camino de un píxel de raster_aa_segment, que con un búfer de
  *     cobertura da la del tramo: tramos cortos al azar, con recorte y sin él, dentro y en los bordes de la superficie.
  *  2. bp_tex_piramide: cada texel es la media redondeada de los 2 x 2 del nivel anterior (los de fuera, cero).
- *  3. q1t_muestra: la suma de los cuatro vecinos por sus pesos de 8 bits, dentro, en los bordes y fuera. */
+ *  3. q1t_muestra: la suma de los cuatro vecinos por sus pesos de 8 bits, dentro, en los bordes y fuera.
+ *  4. q1t_pesar: los cuatro canales con todos los pesos.
+ *  5. q1t_cuatro: cuatro muestras seguidas con pasos de los dos signos. */
 #include "bp_rast.c"
 
 #include <stdio.h>
@@ -137,6 +139,47 @@ static int probar_muestras(const uint8_t *t) {
     }
     return malos;
 }
+
+/* Los 65 536 pares de pesos, con contrastes de 255 y de un solo nivel en ambos sentidos. */
+static int probar_pesos(void) {
+    const uint8_t t[] = {0, 255, 17, 253, 255, 0, 16, 254, 255, 255, 255, 255, 0, 0, 254, 254};
+    int malos = 0;
+    for (int y = 0; y < 256; y++) {
+        for (int x = 0; x < 256; x++) {
+            const uint32x4_t r = q1t_pesar(vld1_u8(t), vld1_u8(t + 8), x * 256, y * 256);
+            for (int c = 0; c < 4; c++) {
+                const int a = t[c] * (256 - x) + t[c + 4] * x;
+                const int b = t[c + 8] * (256 - x) + t[c + 12] * x;
+                malos += r[c] != (uint32_t)(a * (256 - y) + b * y);
+            }
+        }
+    }
+    return malos;
+}
+
+/* Zonas interiores y de borde; pasos de ambos signos, también a través de los límites del nivel. */
+static int probar_cuatro(const uint8_t *t) {
+    const q1_tex q = {t, LADO, ALTO, (int64_t)LADO << 16, (int64_t)ALTO << 16};
+    int malos = 0, hechos = 0;
+    for (int n = 0; n < 80000; n++) {
+        const int64_t u = (int64_t)(azar() % ((LADO + 2u) << 16)) - 65536;
+        const int64_t v = (int64_t)(azar() % ((ALTO + 2u) << 16)) - 65536;
+        const int64_t du = (int64_t)(azar() % 262145u) - 131072;
+        const int64_t dv = (int64_t)(azar() % 262145u) - 131072;
+        uint32x4_t p[4];
+        bool dentro = true;
+        for (int i = 0; i < 4; i++) dentro &= q1t_interior(&q, u + i * du, v + i * dv);
+        const bool ok = q1t_cuatro(&q, u, v, du, dv, p);
+        malos += ok != dentro;
+        if (!ok) continue;
+        hechos++;
+        for (int i = 0; i < 4; i++) {
+            const uint32x4_t r = q1t_muestra(&q, u + i * du, v + i * dv, false);
+            malos += memcmp(&r, &p[i], sizeof(r)) != 0;
+        }
+    }
+    return malos + (hechos < 30000) + (hechos > 70000);
+}
 #endif
 
 int main(void) {
@@ -159,6 +202,12 @@ int main(void) {
     const int piramide = probar_piramide(t), muestras = probar_muestras(t);
     printf("pirámide: %d valores distintos; muestras: %d\n", piramide, muestras);
     fallos += piramide + muestras;
+    const int cuatro = probar_cuatro(t);
+    printf("muestras consecutivas: %d distintas\n", cuatro);
+    fallos += cuatro;
+    const int pesos = probar_pesos();
+    printf("pesos bilineales: %d canales distintos\n", pesos);
+    fallos += pesos;
 #endif
     return fallos != 0;
 }

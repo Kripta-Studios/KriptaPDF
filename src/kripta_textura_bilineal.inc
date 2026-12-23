@@ -23,13 +23,14 @@ typedef struct q1_tex {
 
 #if defined(__aarch64__)
 COMP4_INLINE uint32x4_t q1t_pesar(uint8x8_t f0, uint8x8_t f1, int64_t fu, int64_t fv) {
+    /* Izquierda y derecha de las dos filas a la vez. La suma a · (256 − tx) + b · tx cabe en 16 bits,
+     * y la resta intermedia es módulo 2^16. */
+    const uint8x8_t a = vreinterpret_u8_u32(vzip1_u32(vreinterpret_u32_u8(f0), vreinterpret_u32_u8(f1)));
+    const uint8x8_t b = vreinterpret_u8_u32(vzip2_u32(vreinterpret_u32_u8(f0), vreinterpret_u32_u8(f1)));
     const uint8x8_t tx = vdup_n_u8((uint8_t)(fu >> 8));
     const uint16_t ty = (uint16_t)((fv >> 8) & 255);
-    /* a · (256 - tx) + b · tx, que cabe en 16 bits; la resta intermedia es módulo 2^16 */
-    const uint16x8_t a0 = vmlsl_u8(vshll_n_u8(f0, 8), f0, tx), a1 = vmlsl_u8(vshll_n_u8(f1, 8), f1, tx);
-    const uint16x4_t h0 = vadd_u16(vget_low_u16(a0), vget_high_u16(vmull_u8(f0, tx)));
-    const uint16x4_t h1 = vadd_u16(vget_low_u16(a1), vget_high_u16(vmull_u8(f1, tx)));
-    return vmlal_n_u16(vmull_n_u16(h0, (uint16_t)(256 - ty)), h1, ty);
+    const uint16x8_t h = vmlal_u8(vmlsl_u8(vshll_n_u8(a, 8), a, tx), b, tx);
+    return vmlal_n_u16(vmull_n_u16(vget_low_u16(h), (uint16_t)(256 - ty)), vget_high_u16(h), ty);
 }
 #else
 #define q1t_pesar nx_bilineal
@@ -59,6 +60,14 @@ COMP4_INLINE uint32x4_t q1t_muestra(const q1_tex *q, int64_t u, int64_t v, bool 
 COMP4_INLINE bool q1t_interior(const q1_tex *q, int64_t u, int64_t v) {
     return u >= 32768 && v >= 32768 && u - 32768 < ((int64_t)(q->w - 1) << 16) &&
            v - 32768 < ((int64_t)(q->h - 1) << 16) && u < q->uw && v < q->vh;
+}
+
+/* Con una muestra por píxel y los dos extremos dentro, los cuatro centros están en el rectángulo
+ * interior. Las coordenadas avanzan en la misma coma fija que al sumar varias muestras. */
+COMP4_INLINE bool q1t_cuatro(const q1_tex *q, int64_t u, int64_t v, int64_t du, int64_t dv, uint32x4_t p[4]) {
+    if (!q1t_interior(q, u, v) || !q1t_interior(q, u + 3 * du, v + 3 * dv)) return false;
+    for (int i = 0; i < 4; i++) p[i] = q1t_muestra(q, u + i * du, v + i * dv, true);
+    return true;
 }
 
 static bool q1_tex_fila(bp_surface *dst, const bp_surface *src, bp_mat m, const float *smask_lum, float alpha,
@@ -96,11 +105,16 @@ static bool q1_tex_fila(bp_surface *dst, const bp_surface *src, bp_mat m, const 
     for (int px = rx0; px < rx1; px += 4) {
         const int n = rx1 - px < 4 ? rx1 - px : 4;
         uint32x4_t p[4] = {vdupq_n_u32(0), vdupq_n_u32(0), vdupq_n_u32(0), vdupq_n_u32(0)};
-        for (int k = 0; k < nt; k++) {
-            const bool dentro = q1t_interior(&q, u[k], v[k]) && q1t_interior(&q, u[k] + 3 * du, v[k] + 3 * dv);
-            for (int i = 0; i < n; i++) p[i] += q1t_muestra(&q, u[k] + i * du, v[k] + i * dv, dentro);
-            u[k] += 4 * du;
-            v[k] += 4 * dv;
+        if (nt == 1 && n == 4 && q1t_cuatro(&q, u[0], v[0], du, dv, p)) {
+            u[0] += 4 * du;
+            v[0] += 4 * dv;
+        } else {
+            for (int k = 0; k < nt; k++) {
+                const bool dentro = q1t_interior(&q, u[k], v[k]) && q1t_interior(&q, u[k] + 3 * du, v[k] + 3 * dv);
+                for (int i = 0; i < n; i++) p[i] += q1t_muestra(&q, u[k] + i * du, v[k] + i * dv, dentro);
+                u[k] += 4 * du;
+                v[k] += 4 * dv;
+            }
         }
         const uint32x4x2_t a = vtrnq_u32(p[0], p[1]), b = vtrnq_u32(p[2], p[3]);
         const uint32x4_t ia = vcombine_u32(vget_high_u32(a.val[1]), vget_high_u32(b.val[1]));
