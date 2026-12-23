@@ -26,9 +26,8 @@ static int intervalos(void) {
     return 0;
 }
 
-/* Los dos lados comparten un vértice. Con pendientes iguales se anulan y con pendientes
- * consecutivas en doble precisión su orden es inequívoco, aunque sus abscisas redondeadas
- * coincidan en todas las subfilas de la banda. */
+/* Los dos lados comparten un vértice. Con pendientes iguales, o que solo difieren en el redondeo, la banda no
+ * cuenta en ningún sentido. Con pendientes distintas su orden es inequívoco. */
 static int vertice(void) {
     kr_arista a = {.x0 = 8, .y0 = 0.5 * KU_PASO, .dx = 0.5, .u = 0, .v = 8};
     kr_arista b = a;
@@ -36,10 +35,13 @@ static int vertice(void) {
     ku_tarea t = {0};
     kr_par p[2];
     kr_trozo tr = {.p = p};
-    if (!ku_banda(&tr, &t, &a, &b, 0, 8, 256) || tr.n || t.sentido) return 1;
+    const kr_ctx c = {.w = W, .T = H * KU_NSUB, .ls = 8, .ws = W << 8};
+    if (!ku_banda(&c, &tr, &t, &a, &b, 0, 8) || tr.n || t.sentido) return 1;
     b.dx = nextafter(a.dx, 1.0);
-    if (!ku_banda(&tr, &t, &a, &b, 0, 8, 256) || tr.n != 1 || t.sentido != 1) return 1;
-    if (ku_banda(&tr, &t, &b, &a, 0, 8, 256)) return 1;
+    if (!ku_banda(&c, &tr, &t, &a, &b, 0, 8) || !ku_banda(&c, &tr, &t, &b, &a, 0, 8) || tr.n || t.sentido) return 1;
+    b.dx = a.dx + 1e-3;
+    if (!ku_banda(&c, &tr, &t, &a, &b, 0, 8) || tr.n != 1 || t.sentido != 1) return 1;
+    if (ku_banda(&c, &tr, &t, &b, &a, 0, 8)) return 1;
     return 0;
 }
 
@@ -53,7 +55,7 @@ static int orientaciones(void) {
     const bp_pt b[] = {{3, 0}, {3, H}, {2, H}, {2, 0}};
     const bp_pt c[] = {{2, 0}, {3, H}, {2, H}, {3, 0}};
     const bp_pt d[] = {{2, 0}, {2, H}, {3, 1}, {4, H}, {4, 0}};
-    kr_ctx ctx = {.w = W, .T = H * KU_NSUB, .ls = 8, .ctm = bp_mat_identity()};
+    kr_ctx ctx = {.w = W, .T = H * KU_NSUB, .ls = 8, .ws = W << 8, .ctm = bp_mat_identity()};
     ku_tarea t = {0};
     kr_par p[16];
     kr_trozo tr = {.p = p};
@@ -172,6 +174,58 @@ static bool haz(const double h[6], double *medio, double *mayor) {
     }
     return hecho;
 }
+
+/* La mayor diferencia, en niveles, entre una página de tiras dibujada entera y por ventanas. Unas son verticales y tan
+ * finas que la rejilla de vueltas no las ve: caen entre los centros de sus subcolumnas. Otras cruzan varias ventanas. Con
+ * modo 1 hay además tiras anchas y con modo 2 una del revés, que se salen por la izquierda: lo que se elige por ellas ha
+ * de valer también donde no se ven. La ventana lleva el error de redondeo de una traslación. */
+static double ventanas(int modo) {
+    enum { L = 64, N = 4, V = L / N, FINAS = 256 * L, CRUZADAS = 1500 };
+    static float todo[L * L * 4], pix[V * V * 4];
+    bp_path p;
+    bp_path_init(&p);
+    unsigned azar = 20261223;
+    for (int i = 0; i < FINAS + CRUZADAS + (modo == 1 ? 1500 : modo == 2); i++) {
+        double q[3];
+        for (int k = 0; k < 3; k++) {
+            azar = azar * 1664525u + 1013904223u;
+            q[k] = (azar >> 8) / 16777216.0;
+        }
+        double x = (i + 0.55) / 256, z = x, g = 0.3 / 256;
+        if (i >= FINAS + CRUZADAS) {
+            x = z = modo == 1 ? 6 * q[0] - 9 : -1;
+            g = modo == 1 ? 5 + q[1] : -0.5;
+        } else if (i >= FINAS) {
+            x = q[0] * (L - 1);
+            z = q[1] * (L - 1);
+            g = 0.01 * q[2];
+        }
+        bp_path_move(&p, x, -3);
+        bp_path_line(&p, x + g, -3);
+        bp_path_line(&p, z + g, L + 3);
+        bp_path_line(&p, z, L + 3);
+        bp_path_close(&p);
+    }
+    for (int i = 0; i < L * L * 4; i++) todo[i] = 1.0f;
+    bp_surface s = {L, L, todo, false, NULL, 0.0f};
+    bp_mat m = bp_mat_identity();
+    bp_rast_fill_path(&p, m, false, 0, 0, 0, 1.0f, BP_BM_NORMAL, NULL, &s, 4);
+    double mayor = 0;
+    for (int v = 0; v < N * N; v++) {
+        const int x0 = v % N * V, y0 = v / N * V;
+        for (int i = 0; i < V * V * 4; i++) pix[i] = 1.0f;
+        s = (bp_surface){V, V, pix, false, NULL, 0.0f};
+        m.e = -x0 + 3e-14 * v;
+        m.f = -y0 - 3e-14 * v;
+        bp_rast_fill_path(&p, m, false, 0, 0, 0, 1.0f, BP_BM_NORMAL, NULL, &s, 4);
+        for (int i = 0; i < V * V; i++) {
+            const int j = (y0 + i / V) * L + x0 + i % V;
+            mayor = fmax(mayor, 255 * fabs(pix[4 * i] - todo[4 * j]));
+        }
+    }
+    bp_path_free(&p);
+    return mayor;
+}
 #endif
 
 int main(void) {
@@ -187,6 +241,13 @@ int main(void) {
                     fprintf(stderr, "Cobertura incorrecta (signo %d, juntas %d, copias %d)\n", signo, j, r);
                     return 1;
                 }
+    for (int modo = 0; modo < 3; modo++) {
+        const double d = ventanas(modo);
+        if (d > 1.0) {
+            fprintf(stderr, "Página entera y ventanas (modo %d): %.2f niveles\n", modo, d);
+            return 1;
+        }
+    }
     const double haces[][6] = {{0.5, -1, 3.7, H + 2, W - 5, 0}, {9.5, -1, -9.1, H + 2, W - 10, 0}, {0, -1, W, 1.3, 0, H}};
     for (int i = 0; i < 3; i++) {
         double medio, mayor;

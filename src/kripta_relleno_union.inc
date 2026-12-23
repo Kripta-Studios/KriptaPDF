@@ -10,12 +10,21 @@
  * Precisión. La de KR: los lados de una banda conservan su orden salvo por el redondeo de los dos
  * cortes, y un intervalo que sale invertido mide menos que una subcolumna. Se da por vacío.
  *
+ * Ventanas. Las hipótesis y el ancho medio se miran en todo el trazado, también en lo que no se ve, y cada banda
+ * se recorta a la superficie al ponerla. Así se elige lo mismo con la página entera que con cualquier ventana.
+ * Quedan dos límites conocidos: a más de 2048 px de ancho hay menos subcolumnas (KU_CELDAS_MAX), y si un trazado es
+ * caro (bp_path_caro) se decide con las filas que se ven.
+ *
  * Hasta comprobar las hipótesis de todos los lazos y reservar la memoria no se pinta nada. En
  * cualquier otro caso (también par-impar y recortes) se conserva la rejilla de vueltas. */
 
 #define KU_NSUB 8                 /* subfilas por fila */
 #define KU_PASO (1.0 / KU_NSUB)
 #define KU_LS 10                  /* log2 de las subcolumnas por píxel, menos si la superficie es ancha */
+#define KU_LEJOS (1 << 27)        /* subfila más lejana de la superficie que se cuenta */
+#define KU_CELDAS_MAX (1 << 21)   /* ancho << ls: el redondeo de un corte no pasa de media subcolumna */
+#define KU_NADA 1e-7              /* px: ancho que solo puede ser redondeo */
+#define KU_PARTES 5               /* trozos, como mucho, de una banda recortada por la izquierda y por la derecha */
 #define KU_MEDIA 16.0             /* subcolumnas por intervalo, de media, que bastan: con más se baja hasta KRIPTA_KR_LS */
 _Static_assert(KU_NSUB << KU_LS <= UINT16_MAX, "la cuenta de un píxel no cabe");
 
@@ -46,44 +55,80 @@ static bool ku_lado(const ku_vertice *a, const ku_vertice *b, kr_arista *e) {
     return true;
 }
 
+/* En la subfila t la arista cae a la izquierda de la superficie (-1), dentro (0) o a la derecha (1). */
+static inline int ku_lugar(const kr_ctx *c, const kr_arista *e, int t) {
+    const double x = ku_x(e, t);
+    return x < 0.0 ? -1 : x > (double)c->w;
+}
+
+/* La primera subfila de (t, fin) en la que la arista, que en t está en el lugar l, cae en otro; fin si no hay. */
+static int ku_cambio(const kr_ctx *c, const kr_arista *e, int t, int fin, int l) {
+    if (ku_lugar(c, e, fin - 1) == l) return fin;
+    int v = fin - 1;
+    while (v - t > 1) {
+        const int m = t + (v - t) / 2;
+        if (ku_lugar(c, e, m) == l) t = m;
+        else v = m;
+    }
+    return v;
+}
+
+/* El lado e de una pareja desde la subfila t, en el lugar l: su x, su paso y la subfila en que empieza a contar. Fuera de
+ * la superficie es el borde. */
+static int ku_poner_lado(const kr_ctx *c, const kr_arista *e, int t, int l, float *x, float *d) {
+    const double S = (double)(1 << c->ls);
+    *d = 0.0f;
+    if (l) {
+        *x = l < 0 ? 0.5f : (float)c->ws + 0.5f;
+        return t;
+    }
+    int u = e->u > 0 ? e->u : 0;
+    if (u < t && ku_lugar(c, e, u)) u = t;
+    *x = (float)(kr_fijo(ku_x(e, u) * S) + 0.5);
+    if (e->v - u > 1) *d = (float)kr_fijo(e->dx * (KU_PASO * S));
+    return u;
+}
+
+/* Lo que se ve de la banda [u, v) entre la arista a y, a su derecha, la b. */
+static void ku_poner(const kr_ctx *c, kr_trozo *tr, ku_tarea *t, const kr_arista *a, const kr_arista *b, int u, int v) {
+    if (u < 0) u = 0;
+    if (v > c->T) v = c->T;
+    while (u < v) {
+        const int la = ku_lugar(c, a, u), lb = ku_lugar(c, b, u);
+        const int fa = ku_cambio(c, a, u, v, la), fb = ku_cambio(c, b, u, v, lb), fin = fa < fb ? fa : fb;
+        if (la <= 0 && lb >= 0) {
+            kr_par *p = &tr->p[tr->n++];
+            const int ua = ku_poner_lado(c, a, u, la, &p->xa, &p->da), ub = ku_poner_lado(c, b, u, lb, &p->xb, &p->db);
+            p->ta = (float)u;
+            p->tb = (float)fin;
+            p->desfase = ub - ua;
+            t->dispares += p->desfase != 0;
+        }
+        u = fin;
+    }
+}
+
 /* Dos rectas solo pueden intercambiar el orden en la banda si tienen distinto orden en sus dos extremos.
  * El redondeo de los cortes de una banda muy estrecha se ve después, al marcar sus muestras. */
-static bool ku_banda(kr_trozo *tr, ku_tarea *t, const kr_arista *e, const kr_arista *f, int u, int v, double S) {
+static bool ku_banda(const kr_ctx *c, kr_trozo *tr, ku_tarea *t, const kr_arista *e, const kr_arista *f, int u, int v) {
     const double d0 = ku_x(f, u) - ku_x(e, u), d1 = ku_x(f, v - 1) - ku_x(e, v - 1);
-    /* Si la única muestra está justo en un vértice común y ambas aristas arrancan en ella,
-     * los dos cortes tienen el mismo origen y paso acumulado cero, incluso al cuantizar. */
-    if (d0 == 0.0 && d1 == 0.0 && v == u + 1 && e->u == u && f->u == u) return true;
-    int sentido;
-    if (e->x0 == f->x0 && e->y0 == f->y0) {
-        /* Dos rectas con el mismo origen ya no pueden cruzarse. Su orden después del vértice
-         * lo dan las pendientes, incluso si la primera resta de abscisas redondea al revés. */
-        if (e->dx == f->dx) return true;
-        sentido = f->dx > e->dx ? 1 : -1;
-    } else {
-        if (d0 == 0.0 && d1 == 0.0) return false;
-        sentido = d0 < 0.0 || d1 < 0.0 ? -1 : 1;
-        if (sentido < 0 && (d0 > 0.0 || d1 > 0.0)) return false;
-    }
+    /* Los lados que se tocan se separan o se cruzan según el redondeo, que cambia con la ventana. Una banda tan
+     * estrecha no tapa ninguna muestra. */
+    if (fabs(d0) < KU_NADA && fabs(d1) < KU_NADA) return true;
+    const int sentido = d0 + d1 > 0.0 ? 1 : -1;
+    if (sentido * d0 < -KU_NADA || sentido * d1 < -KU_NADA) return false;
     if (t->sentido && t->sentido != sentido) return false;
     t->sentido = sentido;
     t->cortes += v - u;
     t->area += (fabs(d0) + fabs(d1)) * (0.5 * (v - u));
-    const kr_arista *a = sentido > 0 ? e : f, *b = sentido > 0 ? f : e;
-    kr_par *p = &tr->p[tr->n++];
-    p->xa = (float)(kr_fijo(ku_x(a, a->u) * S) + 0.5);
-    p->da = a->v - a->u > 1 ? (float)kr_fijo(a->dx * (KU_PASO * S)) : 0.0f;
-    p->xb = (float)(kr_fijo(ku_x(b, b->u) * S) + 0.5);
-    p->db = b->v - b->u > 1 ? (float)kr_fijo(b->dx * (KU_PASO * S)) : 0.0f;
-    p->ta = (float)u;
-    p->tb = (float)v;
-    p->desfase = b->u - a->u;
-    t->dispares += p->desfase != 0;
+    if (sentido > 0) ku_poner(c, tr, t, e, f, u, v);
+    else ku_poner(c, tr, t, f, e, u, v);
     return true;
 }
 
 /* Una cadena de ida y otra de vuelta, ambas monótonas en las subfilas cortadas. La suma de los ascensos
  * ha de ser justamente el desnivel: así las dos cadenas van entre los extremos sin volver atrás. */
-static bool ku_lazo(kr_trozo *tr, ku_tarea *t, const ku_vertice *p, int n, double S) {
+static bool ku_lazo(const kr_ctx *c, kr_trozo *tr, ku_tarea *t, const ku_vertice *p, int n) {
     int i = 0, fin = p[0].fila, previo = p[n - 1].fila;
     int64_t ascenso = 0;
     for (int j = 0; j < n; j++) {
@@ -108,7 +153,7 @@ static bool ku_lazo(kr_trozo *tr, ku_tarea *t, const ku_vertice *p, int n, doubl
             if (!ku_lado(p + k, p + j, &b)) return false;
         }
         const int v = a.v < b.v ? a.v : b.v;
-        if (v <= u || !ku_banda(tr, t, &a, &b, u, v, S)) return false;
+        if (v <= u || !ku_banda(c, tr, t, &a, &b, u, v)) return false;
         u = v;
     }
     return true;
@@ -130,7 +175,7 @@ static bool ku_contorno(const kr_ctx *c, kr_trozo *tr, ku_tarea *t, const bp_pt 
     for (int i = 0; i <= n; i++) {
         const bp_pt a = pts[i == n ? 0 : i];
         const bp_pt q = {BP_AFIN(m.a, a.x, m.c, a.y, m.e), BP_AFIN(m.b, a.x, m.d, a.y, m.f)};
-        if (kr_enorme(q.x) || kr_enorme(q.y) || q.x < 0.0 || q.x > c->w) return false;
+        if (kr_enorme(q.x) || kr_enorme(q.y)) return false;
         const unsigned h = ku_casilla(q, l);
         int j = i == n ? 0 : mapa[h] - 1;
         for (int pasos = 0; j >= 0 && (q.x != pila[j].pt.x || q.y != pila[j].pt.y); pasos++) {
@@ -138,14 +183,14 @@ static bool ku_contorno(const kr_ctx *c, kr_trozo *tr, ku_tarea *t, const bp_pt 
             j = pila[j].previo - 1;
         }
         if (j >= 0) {
-            if (k - j > 2 && !ku_lazo(tr, t, pila + j, k - j, (double)(1 << c->ls))) return false;
+            if (k - j > 2 && !ku_lazo(c, tr, t, pila + j, k - j)) return false;
             while (k > j + 1) {
                 k--;
                 mapa[ku_casilla(pila[k].pt, l)] = pila[k].previo;
             }
         } else {
             if (i == n) return false;
-            pila[k] = (ku_vertice){q, kr_acotar(ceil(KU_NSUB * q.y - 0.5), 0, c->T), mapa[h]};
+            pila[k] = (ku_vertice){q, kr_acotar(ceil(KU_NSUB * q.y - 0.5), -KU_LEJOS, KU_LEJOS), mapa[h]};
             mapa[h] = ++k;
         }
     }
@@ -160,19 +205,32 @@ static void ku_extraer(void *arg, int k) {
     const bp_path *path = c->path;
     const int fin = k + 1 < c->ntr ? c->tr[k + 1].si : path->sub_len;
     int maximo = 1;
+    size_t caben = 0;
     for (int i = tr->si; i < fin; i++) {
         const int n = BP_SUB_COUNT(&path->subs[i]);
         if (n > maximo) maximo = n;
+        if (n > 0) caben += (size_t)n;
     }
+    caben += (size_t)maximo * (KU_PARTES - 1);
     if (atomic_load(&c->fallo)) return;
     if (maximo > KR_TROZO) { atomic_store(&c->fallo, 1); return; }
     ku_vertice *pila = (ku_vertice *)malloc((size_t)maximo * sizeof(*pila));
     int *mapa = (int *)malloc((size_t)2 * (size_t)maximo * sizeof(*mapa));
-    bool ok = pila && mapa;
+    /* Cada banda termina por lo menos una arista: no hay más bandas que vértices. Solo las recortadas dan más de una pareja. */
+    tr->p = (kr_par *)malloc(caben * sizeof(kr_par));
+    bool ok = pila && mapa && tr->p;
     for (int i = tr->si; i < fin && ok; i++) {
         const bp_subpath *s = &path->subs[i];
         const int n = BP_SUB_COUNT(s);
-        if (n > 2) ok = ku_contorno(c, tr, t, path->pts + s->start, n, pila, mapa);
+        if (n <= 2) continue;
+        const size_t hacen = (size_t)tr->n + (size_t)n * KU_PARTES;
+        if (hacen > caben) {
+            kr_par *mas = (kr_par *)realloc(tr->p, 2 * hacen * sizeof(kr_par));
+            if (!mas) { ok = false; break; }
+            tr->p = mas;
+            caben = 2 * hacen;
+        }
+        ok = ku_contorno(c, tr, t, path->pts + s->start, n, pila, mapa);
     }
     free(pila);
     free(mapa);
@@ -184,9 +242,8 @@ static void ku_extraer(void *arg, int k) {
         const float tb = p->ta + (float)(p->desfase < 0 ? p->desfase : 0);
         const float a = BP_MASF(p->tb - 1.0f - ta, p->da, p->xa);
         const float b = BP_MASF(p->tb - 1.0f - tb, p->db, p->xb);
-        /* Solo se marcan sin recortar los intervalos cuyas dos rectas quedan dentro de la fila.
-         * Se comprueban los extremos en la misma precisión de los cortes. */
-        const float lim = (float)c->ws + 1.0f;
+        /* Las marcas no se recortan: los extremos, en la misma precisión de los cortes, han de quedar en la fila. */
+        const float lim = (float)c->ws + 2.0f;
         if (!(p->xa >= 0 && p->xa < lim && p->xb >= 0 && p->xb < lim && a >= 0 && a < lim && b >= 0 && b < lim)) {
             atomic_store(&c->fallo, 1);
             return;
@@ -358,7 +415,7 @@ static void ku_unicas(kr_ctx *c) {
 
 static bool ku_barrer(kr_ctx c, int h, int64_t total, int nt, int f0, int f1) {
     int ls = KU_LS;
-    while (c.w + 2 > KR_CELDAS_MAX >> ls) ls--;
+    while (c.w > KU_CELDAS_MAX >> ls) ls--;
     kr_medidas(&c, h * KU_NSUB, ls);
     c.es_union = true;
     c.ntr = (int)((total - 1) / KR_TROZO + 1);
@@ -366,25 +423,17 @@ static bool ku_barrer(kr_ctx c, int h, int64_t total, int nt, int f0, int f1) {
     if (c.ntr > c.path->sub_len) c.ntr = c.path->sub_len;
     ku_tarea tareas[KR_TROZOS_MAX] = {0};
     ku_ctx ctx = {&c, tareas};
-    /* Cada banda termina por lo menos una arista. Hay a lo sumo total parejas. Los dos tipos
-     * de bloque se completan por separado. */
-    kr_par *pares = (kr_par *)malloc((size_t)total * sizeof(kr_par));
     c.tr = (kr_trozo *)calloc((size_t)c.ntr, sizeof(kr_trozo));
     c.cubos = (int *)calloc((size_t)c.ntr * (size_t)c.ncub, sizeof(int));
     c.izq = (int *)calloc((size_t)c.T + 1, sizeof(int));
-    bool ok = pares && c.tr && c.cubos && c.izq;
+    bool ok = c.tr && c.cubos && c.izq;
     void *mem_blq = NULL;
     if (ok) {
         int inicio = 0;
-        kr_par *p = pares;
         for (int k = 0; k < c.ntr; k++) {
             const int fin = (int)((int64_t)c.path->sub_len * (k + 1) / c.ntr);
             c.tr[k].si = inicio;
-            c.tr[k].p = p;
-            for (; inicio < fin; inicio++) {
-                const int n = BP_SUB_COUNT(&c.path->subs[inicio]);
-                if (n >= 2) p += n;
-            }
+            inicio = fin;
         }
         bp_p_repartir(ku_extraer, &ctx, c.ntr, nt);
         ok = !atomic_load(&c.fallo);
@@ -423,7 +472,7 @@ static bool ku_barrer(kr_ctx c, int h, int64_t total, int nt, int f0, int f1) {
         c.desfases = (int *)malloc(((size_t)dispares + 1) * sizeof(int));
         ok = c.desfases && kr_ordenar(&c, KU_NSUB, nt, &mem_blq);
     }
-    free(pares);
+    for (int k = 0; c.tr && k < c.ntr; k++) free(c.tr[k].p);
     if (c.y0 < f0) c.y0 = f0;
     if (c.y1 > f1) c.y1 = f1;
     if (ok && c.y0 < c.y1) {
