@@ -501,6 +501,8 @@ struct bp_doc {
     int64_t grupos_tope;       /* su tope en la página en curso */
     unsigned grupos_pagina;    /* cuenta las páginas dibujadas, sin el 0 */
     unsigned grupos_usos;      /* cuenta las veces que un dibujo depende de ese presupuesto */
+    int64_t smask_pintura;     /* píxeles de las máscaras suaves anidadas en otras en la página en curso, y su tope */
+    int64_t smask_tope;
     uint8_t *grupo_memo;       /* por número de objeto de un formulario: 1 si su contenido no funde, 2 si sí (kripta_grupos.inc) */
     int grupo_memo_n;
     int64_t pat_pintura;       /* píxeles pintados por las celdas de kripta_patron_mosaico.inc en la página en curso */

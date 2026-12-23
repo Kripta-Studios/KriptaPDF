@@ -1,0 +1,69 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Prueba de muchos objetos seguidos bajo las mismas máscaras suaves (Kripta Studios; ISO 32000-1, 11.6.5.3): dan lo mismo
+ * que cada uno con la suya recién puesta, y el tiempo no es el de calcular la máscara en cada uno. */
+#include <time.h>
+
+#include "pares.h"
+
+#define GRUPO "/Type /XObject /Subtype /Form /Group << /S /Transparency /CS /DeviceGray >> /BBox "
+#define MASCARA(g, resto) "/SMask << /Type /Mask /S /Luminosity /G " g " 0 R " resto " >>"
+#define RELLENO "10 10 30 30 re f "
+#define TRAZO "8 w 15 60 m 50 90 l 85 60 l S "
+#define FINO "0 w 5 5 m 95 95 l S [3 2] 0 d 2 w 5 95 m 95 5 l S [] 0 d "
+#define REMATES "10 w 1 J 50 50 m 50 50 l S 2 J 80 20 m 90 20 l S 0 J "
+#define FORMULARIO "/F Do "
+#define RECORTE "50 0 50 100 re W n "
+
+/* n veces f, corrida cada vez a otro sitio. */
+static char *muchas(const char *antes, const char *f, int n) {
+    texto o = {0};
+    poner(&o, "%s", antes);
+    for (int i = 0; i < n; i++) poner(&o, "q 1 0 0 1 %d %d cm %s Q\n", i * 7 % 97, i * 13 % 97, f);
+    return o.b;
+}
+
+int main(void) {
+    static const char recursos[] = "/XObject << /F 5 0 R >> /ExtGState << /M << " MASCARA("3", "") " >> /N << " MASCARA("4", "/BC [1]")
+                                   " >> /A 6 0 R /Z << /SMask /None >> >>";
+    static const par_objeto objetos[] = {
+        {GRUPO "[0 0 100 100]", "0.2 g 0 0 50 100 re f 0.9 g 50 0 50 100 re f"}, /* 3 */
+        {GRUPO "[10 5 90 95] /Matrix [0.9 0.1 0 1 0 0]", "0.5 g 20 20 60 60 re f"}, /* 4 */
+        {"/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << >>", "0 0.5 0 rg 20 40 60 20 re f"}, /* 5 */
+        /* 6 a 18: cada máscara usa diez veces la siguiente */
+        {MASCARA("7", ""), NULL},
+#define ANIDADA(n) {GRUPO "[0 0 100 100] /Resources << /ExtGState << /A << " MASCARA(n, "") " >> /B << " MASCARA(n, "") \
+                    " >> /C << " MASCARA(n, "") " >> /D << " MASCARA(n, "") " >> /E << " MASCARA(n, "") " >> >> >>", \
+                    "0.9 g /A gs 0 0 100 100 re f /B gs 0 0 100 100 re f /C gs 0 0 100 100 re f /D gs 0 0 100 100 re f /E gs 0 0 100 100 re f"}
+        ANIDADA("8"), ANIDADA("9"), ANIDADA("10"), ANIDADA("11"), ANIDADA("12"), ANIDADA("13"), ANIDADA("14"), ANIDADA("15"), ANIDADA("16"),
+        {GRUPO "[0 0 100 100]", "0.9 g 0 0 100 100 re f"},
+    };
+    static const par pares[] = {
+        {"rellenos", "/M gs " RELLENO "1 0 0 1 40 40 cm " RELLENO RELLENO, "q /M gs " RELLENO "Q /M gs 1 0 0 1 40 40 cm " RELLENO RELLENO, 300, 0},
+        {"cada uno con la suya", "/M gs " RELLENO TRAZO FINO REMATES FORMULARIO,
+         "q /M gs " RELLENO "Q q /M gs " TRAZO "Q q /M gs " FINO "Q q /M gs " REMATES "Q q /M gs " FORMULARIO "Q", 300, 0},
+        {"con fondo y matriz", "/N gs " RELLENO TRAZO FINO REMATES FORMULARIO,
+         "q /N gs " RELLENO "Q q /N gs " TRAZO "Q q /N gs " FINO "Q q /N gs " REMATES "Q q /N gs " FORMULARIO "Q", 300, 0},
+        {"alternas", "/M gs " RELLENO "/N gs " TRAZO "/M gs " FINO "/N gs " REMATES "/M gs " FORMULARIO,
+         "q /M gs " RELLENO "Q q /N gs " TRAZO "Q q /M gs " FINO "Q q /N gs " REMATES "Q /M gs " FORMULARIO, 300, 0},
+        {"escrita en su sitio", "0.8 g 0.8 G 0 0 50 100 re f 0.1 g 50 0 50 100 re f", "/M gs 0 0 100 100 re f", 200, 1},
+        {"con otra matriz", "q 0.5 0 0 0.5 0 0 cm /M gs " RELLENO "Q q 1 0 0 1 20 0 cm /M gs " RELLENO TRAZO "Q",
+         "q 0.5 0 0 0.5 0 0 cm /M gs " RELLENO "Q q 1 0 0 1 20 0 cm /M gs " RELLENO "Q q 1 0 0 1 20 0 cm /M gs " TRAZO "Q", 300, 0},
+        {"con recorte", "q " RECORTE "/M gs " RELLENO TRAZO FORMULARIO "Q", "q " RECORTE "/M gs " RELLENO "Q q " RECORTE "/M gs " TRAZO "Q q " RECORTE "/M gs " FORMULARIO "Q", 300, 0},
+        {"quitada", "/M gs " RELLENO "/Z gs " TRAZO, "q /M gs " RELLENO "Q " TRAZO, 300, 0},
+    };
+    pares_correr("mascaras_repetidas", recursos, objetos, (int)(sizeof(objetos) / sizeof(objetos[0])), pares,
+                 (int)(sizeof(pares) / sizeof(pares[0])));
+
+    /* 10.000 objetos con la máscara de una página de un megapíxel: calcularla en cada uno serían 10 gigapíxeles. */
+    char *a = muchas("/M gs", "1 1 2 2 re f 0 0 m 3 1 l S", 5000), *b = muchas("/N gs", "1 1 2 2 re f 0 0 m 3 1 l S", 5000);
+    const par muchos[] = {{"muchos", a, a, 1000, 0}, {"muchos con fondo", b, b, 1000, 0},
+                          {"anidadas", "/A gs 0 0 100 100 re f 0 g 0 0 9 9 re f /Z gs 0 0 9 9 re f", "/A gs 0 0 100 100 re f 0 g 0 0 9 9 re f /Z gs 0 0 9 9 re f", 400, 0}};
+    const clock_t t0 = clock();
+    pares_correr("mascaras_repetidas, hostil", recursos, objetos, (int)(sizeof(objetos) / sizeof(objetos[0])), muchos, 3);
+    const double t = (double)(clock() - t0) / CLOCKS_PER_SEC;
+    fprintf(stderr, "hostil: %.2f s de CPU en doce dibujos\n", t);
+    COMPROBAR(t < 120.0, "%.1f s de CPU en doce dibujos", t);
+    free(a);
+    free(b);
+    return fallos != 0;
+}
