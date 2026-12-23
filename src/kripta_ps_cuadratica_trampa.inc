@@ -223,6 +223,7 @@ KP2_ATR static void kp3_revisar(const kp2_plan *p, const kp2_plan *tr, uint64_t 
     }
 }
 #undef kp3_revisar
+#include "kripta_ps_cuadratica_fijo.inc"
 #undef kp3_potencia
 #undef kp3_candidato
 #undef kp3_escribir

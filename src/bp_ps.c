@@ -961,7 +961,9 @@ static bool dag_cero_neg(double v) {
  * x/2^k -> x*2^-k; las comparaciones van a a<b y a<=b (a>b es b<a y a>=b es b<=a, también con
  * NaN) y not(not(c)) es c. Identidades que devuelven un operando, solo si no es booleano (el resultado
  * del intérprete lleva bandera 0): x*1, 1*x, x/1, x+(-0) (y x-0, que es x+(-0)) y --x, que son x en todos
- * sus bits (también -0, Inf y NaN). Con booleanos constantes: c xor true -> not c, c xor false, c and true y
+ * sus bits (también -0, Inf y NaN). abs no ve el signo de su operando: |-x|, |-c*x| y ||x|| son |x|, |c*x| y |x|, y
+ * |-(p + q)| es |p + q|, así que de |a - b| y |b - a| queda siempre la misma (f1_abs_de). Con booleanos constantes:
+ * c xor true -> not c, c xor false, c and true y
  * c or false -> c, c and false -> false, c or true -> true. Nada que no valga con -0, Inf o NaN (x*0,
  * x+(-x), a==a) ni reasociaciones. Con f1_guardas, dos reescrituras más, exactas salvo en un caso que se apunta como
  * guarda y que el ejecutor comprueba en cada vuelta (si se da, rehace la vuelta con el intérprete):
@@ -1011,7 +1013,31 @@ static bool f1_neg_libre(const sym_dag *d, int x) {
            (n->op == DAG_MUL && (d->nodes[n->a].op == DAG_CONST || d->nodes[n->b].op == DAG_CONST));
 }
 
+/* x sin su signo, si se le puede quitar sin crear más nodos: el operando de un abs. */
+static int f1_abs_de(sym_dag *d, int x) {
+    const dag_node n = d->nodes[x];
+    if ((n.op == DAG_NEG || n.op == DAG_ABS) && !d->nodes[n.a].is_bool) return f1_abs_de(d, n.a);
+    if (n.op == DAG_MUL) {
+        const dag_node na = d->nodes[n.a], nb = d->nodes[n.b];
+        if (na.op == DAG_CONST && signbit(na.cval)) return dag_make_binary(d, DAG_MUL, dag_const(d, -na.cval, false), n.b);
+        if (nb.op == DAG_CONST && signbit(nb.cval)) return dag_make_binary(d, DAG_MUL, n.a, dag_const(d, -nb.cval, false));
+    }
+    if (n.op != DAG_ADD) return x;
+    const bool ma = d->nodes[n.a].op == DAG_NEG, mb = d->nodes[n.b].op == DAG_NEG;
+    if (!ma && !mb) return x;
+    if (ma != mb) {
+        /* a - b: se deja como está si a es el nodo más antiguo y no cambia de signo gratis */
+        const int suma = ma ? n.b : n.a, resta = d->nodes[ma ? n.a : n.b].a;
+        if (suma < resta && !f1_neg_libre(d, suma)) return x;
+    }
+    return dag_make_binary(d, DAG_ADD, dag_make_unary(d, DAG_NEG, n.a), dag_make_unary(d, DAG_NEG, n.b));
+}
+
 static int f1_strict_unary(sym_dag *d, dag_op op, int a) {
+    if (op == DAG_ABS) {
+        a = f1_abs_de(d, a);
+        if (a < 0) return -1;
+    }
     const dag_node *na = &d->nodes[a];
     switch (op) {
         case DAG_NEG: case DAG_ABS: case DAG_SQRT: case DAG_SIN: case DAG_COS: case DAG_LN:

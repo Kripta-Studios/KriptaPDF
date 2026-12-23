@@ -11,8 +11,9 @@
  *    R2_JIT, KP2_FIRM) y E1 (E1CF, KP_CADENA, KP16), y la función tal como la compila el motor;
  *  - y por el motor completo (bp_render_shading_type1 con 1 y con 4 hilos) frente a los mismos píxeles pintados
  *    uno a uno con la referencia.
- * Aparte, prueba_ciclos llama al certificado de órbita interior con estados al azar y comprueba, dando las vueltas,
- * todo lo que afirma.
+ * Aparte, prueba_familia pinta por la ruta directa y por F1 pasos cuadráticos a trozos al azar (abs, signos, orden y
+ * coeficiente), y prueba_ciclos y prueba_interior llaman a los certificados de órbita interior con estados al azar y
+ * comprueban, dando las vueltas, todo lo que afirman.
  * Las salidas deben ser idénticas bit a bit (dos NaN cuentan como iguales). Uso: kripta_tipo4_diferencial
  * [PROGRAMAS [SEMILLA [-v]]]; sale con 0 si no hay ninguna diferencia. */
 #include "bp_ps.c"
@@ -718,6 +719,21 @@ static void prueba_programa(int num) {
     free(f.b);
 }
 
+#if KP2F_OK
+/* Un paso cualquiera de los de kp2_plan: abs, neg, orden y coeficiente. */
+static void signos_al_azar(kp2_plan *p) {
+    const uint64_t bit = 1ull << 63;
+    p->mx = moneda(50) ? bit : 0;
+    p->my = moneda(50) ? bit : 0;
+    p->da = moneda(50) ? bit : 0;
+    p->dn = moneda(30) ? bit : 0;
+    p->dyx = moneda(50);
+    p->orden = moneda(60) ? 0 : entre(1, 2);
+    p->k2 = (moneda(50) ? 1.0 : -1.0) * (moneda(20) ? 2.0 : real(1.5, 2.5));
+    p->simple = !(p->mx | p->my | p->da | p->dn) && p->orden == 0;
+}
+#endif
+
 /* El certificado de órbita interior por separado: donde dice que sí, se dan muchas más vueltas desde el estado y desde el
  * centro que devuelve, y ni se deja de cumplir el paso ni salta la trampa (con los senos del intérprete). */
 static void prueba_ciclos(int n) {
@@ -733,6 +749,9 @@ static void prueba_ciclos(int n) {
         c.p.cu = c.p.cv = -1;
         c.p.rad = o.rad;
         c.p.k2 = 2.0;
+        c.p.simple = true;
+        if (i & 1) signos_al_azar(&c.p);
+        c.p.kap = fmax(1.0, 0.5 * fabs(c.p.k2));
         c.p.tr_k[0] = o.ky;
         c.p.tr_k[1] = o.kx;
         c.p.tlim = o.u - 1e-7;
@@ -893,7 +912,7 @@ static void prueba_directa(int n) {
         sh_type1_ctx ctx = {.surf = &sm, .cs_kind = SH_CS_RGB, .n_funcs = 1, .funcs = {&fn}, .alpha = 1.0f,
                             .bm = BP_BM_NORMAL, .f1 = true};
         kp3_plan *P = ok ? kp3_nuevo(&ctx) : NULL;
-        if (!ok || ((P != NULL) != (caso < 7))) {
+        if (!ok || ((P != NULL) != (caso < 7 || caso == 8))) {
             if (verboso) printf("FALLO plan %d caso %d ok %d tramos %d admitido %d\n", j, caso, ok,
                                 prog ? prog->f1_n : 0, P != NULL);
             fallos_internos++;
@@ -979,6 +998,185 @@ static void prueba_directa(int n) {
     printf("paso directo: %ld planes (%ld con trampa), %ld rechazados, %ld puntos, %ld distintos\n",
            vistos, trampas, rechazados, puntos, malos);
     if (malos || !vistos || !trampas || !rechazados) fallos_internos++;
+}
+
+/* Las dos pruebas de interior que valen con abs y con cualquier coeficiente, por separado: lo que afirman se comprueba dando
+ * las vueltas, con los senos del intérprete. */
+static void prueba_interior(int n) {
+    enum { M = 23 };
+    long fijos = 0, saltan = 0, regiones = 0, malos = 0;
+    kp3_region *G = (kp3_region *)malloc(sizeof(kp3_region));
+    if (!G) { fallos_internos++; return; }
+    for (int j = 0; j < n; j++) {
+        kp2_plan p = {.rad = moneda(70) ? 4.0 : real(0.05, 9.0), .cu = -1, .cv = -1, .su = 1.0, .sv = 1.0};
+        signos_al_azar(&p);
+        p.kap = fmax(1.0, 0.5 * fabs(p.k2));
+        static const int GRADOS[] = {37, 90, 360, 1000, 4096, 15778, 32768};
+        kp2_plan t = {.tr_k = {GRADOS[entre(0, 6)], GRADOS[entre(0, 6)]}, .tr_off = {moneda(20) ? 90 : 0, 0}};
+        const double um = real(0.0, 0.99);
+        t.tlim = um - 1e-7;
+        t.tsgn = t.tlim > 0.0;
+        const bool con = moneda(60);
+        const int falta = moneda(20) ? 0 : entre(1, 400), m = entre(1, M);
+        double cu[M], cv[M], ix[M], iy[M], u0 = real(-0.9, 0.9), v0 = real(-0.9, 0.9), an = fabs(chico(1, 6));
+        int8_t dec[M + 1];
+        dec[m] = 5;
+        for (int i = 0; i < m; i++) {
+            cu[i] = u0 + an * real(0.0, 1.0);
+            cv[i] = v0 + an * real(0.0, 1.0);
+            ix[i] = iy[i] = 0.0;
+            for (int k = moneda(50) ? 0 : entre(1, 200); k > 0; k--) if (!kp2_vuelta(&p, &ix[i], &iy[i], cu[i], cv[i])) break;
+        }
+        kp3_fijo_v(&p, con ? &t : NULL, (uint64_t)falta, m, cu, cv, ix, iy, dec);
+        malos += dec[m] != 5;
+        for (int i = 0; i < m; i++) {
+            if (!dec[i]) continue;
+            fijos++;
+            saltan += dec[i] < 0;
+            double x = ix[i], y = iy[i];
+            bool ok = con || dec[i] > 0;
+            for (int k = 0; ok && k < 2000; k++) {
+                if (con && k >= falta) {
+                    double ax = x * t.tr_k[0] * BP_PS_DEG_TO_RAD, sx = t.tr_off[0] == 90.0 ? cos(ax) : sin(ax);
+                    bool salta = sx * sin(y * t.tr_k[1] * BP_PS_DEG_TO_RAD) > um;
+                    ok = salta == (dec[i] < 0);
+                    if (dec[i] < 0) break;
+                }
+                ok = ok && kp2_vuelta(&p, &x, &y, cu[i], cv[i]);
+            }
+            malos += !ok;
+        }
+        /* regiones: toda la caja de c, con sus esquinas */
+        double x0 = moneda(60) ? 0.0 : real(-0.7, 0.7), y0 = moneda(60) ? 0.0 : real(-0.7, 0.7), u1 = u0 + an, v1 = v0 + an;
+        if (!kp3_encierra(&p, G, x0, y0, u0, u1, v0, v1, KP3_CELDAS * KP3_CELDAS)) continue;
+        regiones++;
+        for (int i = 0; i < 12; i++) {
+            double x = x0, y = y0, u = i < 4 ? (i & 1 ? u1 : u0) : real(u0, u1), v = i < 4 ? (i & 2 ? v1 : v0) : real(v0, v1);
+            bool ok = true;
+            for (int k = 0; ok && k < 1500; k++) ok = kp2_vuelta(&p, &x, &y, u, v);
+            malos += !ok;
+        }
+    }
+    free(G);
+    printf("interior: %ld puntos fijos (%ld en que salta la trampa), %ld regiones, %ld falsos\n",
+           fijos, saltan, regiones, malos);
+    if (malos || !fijos || !saltan || !regiones) fallos_internos++;
+}
+
+/* Una vuelta de la familia cuadrática a trozos escrita al azar, con la pila cx cy n x y. Deja p = ±k·x·y y q = ±(x² − y²)
+ * con abs donde toque; todas las vueltas de un programa calculan lo mismo, cada una con su texto. */
+typedef struct familia {
+    int orden, ax, ay, ap, aq;      /* ax, ay, ap, aq: abs en x, en y, en el producto y en la resta */
+    int qi, rp, rq, le;             /* resta al revés; p y q restando de c; <= en vez de < */
+    double k, rad;
+} familia;
+
+static familia familia_al_azar(void) {
+    familia f = {.orden = moneda(60) ? 0 : entre(1, 2), .ax = moneda(30), .ay = moneda(30), .ap = moneda(30),
+                 .aq = moneda(40), .qi = moneda(50), .rp = moneda(20), .rq = moneda(20), .le = moneda(20)};
+    f.k = (moneda(80) ? 1.0 : -1.0) * (moneda(20) ? 2.0 : real(1.5, 2.5));
+    f.rad = moneda(75) ? 4.0 : real(0.5, 30.0);
+    return f;
+}
+
+static void vuelta_familia(texto *t, const familia *f, const char *trampa) {
+    static const char *const LT[] = {"%.17g lt", "%.17g ge not", "%.17g exch gt", "%.17g exch le not"};
+    static const char *const LE[] = {"%.17g le", "%.17g gt not", "%.17g exch ge", "%.17g exch lt not"};
+    pon(t, " %s 2 copy dup mul exch dup mul %sadd ", trampa, moneda(50) ? "exch " : "");
+    pon(t, f->le ? LE[entre(0, 3)] : LT[entre(0, 3)], f->rad);
+    pon(t, " { 2 copy%s exch%s", f->ay ? " abs" : "", f->ax ? " abs" : "");       /* y x */
+    if (f->orden == 0) pon(t, "%s mul %.17g%s mul", moneda(50) ? " exch" : "", f->k, moneda(50) ? " exch" : "");
+    else if (f->orden == 1) pon(t, " %.17g%s mul%s mul", f->k, moneda(50) ? " exch" : "", moneda(50) ? " exch" : "");
+    else pon(t, " exch %.17g mul%s mul", f->k, moneda(50) ? " exch" : "");
+    if (f->ap) pon(t, moneda(50) ? " abs" : " neg abs");
+    pon(t, " 3 1 roll dup mul exch dup mul");                                         /* p y² x² */
+    if (f->aq) pon(t, moneda(50) ? " sub abs" : " exch sub abs");
+    else if (f->qi) pon(t, moneda(50) ? " sub" : " exch sub neg");
+    else pon(t, moneda(50) ? " exch sub" : moneda(50) ? " sub neg" : " exch neg add");
+    pon(t, f->rq ? " 4 index exch sub" : moneda(50) ? " 4 index add" : " 4 index exch add");
+    pon(t, " exch 3 index%s", f->rp ? " exch sub" : " add");                          /* cx cy n x' y' */
+    pon(t, " 3 %d roll %s 3 1 roll } if", moneda(50) ? -1 : 2, moneda(50) ? "1 add" : "-1 sub");
+}
+
+/* Programas de esa familia pintados por el motor directo, con uno y con cuatro hilos, por F1 y punto a punto con el código
+ * plano. Ventanas de c anchas (de todo) y estrechas dentro del conjunto, donde actúan las pruebas de interior. */
+static void prueba_familia(int n) {
+    long directos = 0, con_trampa = 0, malos = 0, dentro = 0;
+    for (int j = 0; j < n; j++) {
+        familia fa = familia_al_azar();
+        int puras = moneda(70) ? entre(300, 1400) : entre(20, 300), con = moneda(35) ? entre(20, 200) : 0;
+        char trampa[200];
+        const double gr = moneda(50) ? 32768 : real(50, 20000);
+        snprintf(trampa, sizeof(trampa), "2 copy %.17g mul sin exch %.17g mul sin mul %.17g gt { exch pop 100 exch } if",
+                 gr, gr, real(0.1, 0.95));
+        texto f = {0};
+        if (moneda(75)) pon(&f, "{ 0 0 0");
+        else pon(&f, "{ 0 %.17g %.17g", real(-0.7, 0.7), real(-0.7, 0.7));
+        /* unos pocos textos distintos, repetidos, como en un fichero generado */
+        texto v[6] = {{0}};
+        for (int i = 0; i < 6; i++) vuelta_familia(&v[i], &fa, i < 3 ? "" : trampa);
+        for (int i = 0; i < puras + con; i++) pon(&f, "%s", v[(i < puras ? 0 : 3) + entre(0, 2)].b);
+        const bool vivos = moneda(25);      /* X e Y son salidas: no hay ruta directa ni certificados, solo el núcleo */
+        if (vivos) pon(&f, " 0.3 mul 0.5 add exch 0.3 mul 0.5 add 5 2 roll %d div 3 1 roll pop pop }", puras + con);
+        else pon(&f, " pop pop 3 1 roll pop pop dup %d div exch 2 copy sqrt 9 div 3 1 roll mul sqrt 0.01 mul }", puras + con);
+        for (int i = 0; i < 6; i++) free(v[i].b);
+        ps_ast_arena ast = {0};
+        ps_ast_scratch scr = {0};
+        ps_ast_node root;
+        bool ok = !f.mal && ps_parse_program((const uint8_t *)f.b, f.n, &root, &ast, &scr);
+        bp_ps_prog *ref = (bp_ps_prog *)calloc(1, sizeof(*ref)), *prog = ok ? f1_compile(&root) : NULL;
+        ok = ok && ref && prog && plano(ref, root.u.items, root.len);
+        free(scr.items);
+        ps_ast_arena_free(&ast);
+        double dom[4] = {-3.0, 3.0, -3.0, 3.0}, rango[6] = {0, 1, 0, 1, 0, 1};
+        bp_ps_func fn = {.kind = BP_FUNC_TYPE4, .n_in = 2, .n_out = NSAL, .domain = dom, .range = rango};
+        fn.u.t4.prog = prog;
+        bp_ps_func fr = fn;
+        fr.u.t4.prog = ref;
+        static float pix[LADO * LADO * 4], esp[LADO * LADO * 4];
+        bp_surface sm = {LADO, LADO, pix, false, NULL, 0.0f}, sr = {LADO, LADO, esp, false, NULL, 0.0f};
+        /* Coordenadas diádicas, como en prueba_directa: las del grupo de cuatro son las del cálculo punto a punto. */
+        const double paso = ldexp(1.0, -(moneda(50) ? entre(3, 5) : entre(6, 16)));
+        const double cx = ldexp(entre(-900, 500), -10) - 12 * paso, cy = ldexp(entre(-700, 700), -10) + 12 * paso;
+        sh_type1_ctx ctx = {.surf = &sm, .cs_kind = SH_CS_RGB, .n_funcs = 1, .funcs = {&fn}, .alpha = 1.0f,
+                            .bm = BP_BM_NORMAL, .f1 = true, .clip_w = LADO, .clip_h = LADO, .dom = {-3.0, 3.0, -3.0, 3.0}};
+        ctx.inv = (bp_mat){paso, 0.0, 0.0, -paso, cx, cy};
+        sh_type1_ctx cr = ctx;
+        cr.surf = &sr;
+        cr.funcs[0] = &fr;
+        for (int i = 0; i < LADO * LADO * 4; i++) esp[i] = 1.0f;
+        for (int py = 0; ok && py < LADO; py++)
+            for (int px = 0; px < LADO; px++) render_sh1_scalar_pixel(&cr, py, px, true, true, NSAL);
+        for (int via = vivos ? 2 : 0; ok && via < 3; via++) {
+            for (int i = 0; i < LADO * LADO * 4; i++) pix[i] = 1.0f;
+            if (via < 2) {
+                kp3_plan *P = kp3_nuevo(&ctx);
+                if (!P) {
+                    if (verboso) printf("FALLO familia %d: sin plan (%d tramos)\n  %.400s\n", j, prog->f1_n, f.b);
+                    fallos_internos++;
+                    break;
+                }
+                directos++;
+                con_trampa += P->trampa != NULL;
+                kp3_pagina(P, via ? 4 : 1);
+                kp3_liberar(P);
+            } else if (!render_sh1_rows_f1(&ctx, 0, LADO)) {
+                fallos_internos++;
+            }
+            if (memcmp(esp, pix, sizeof(pix))) {
+                if (verboso && malos < 3) printf("FALLO familia %d por la vía %d\n  %.400s\n", j, via, f.b);
+                malos++;
+            }
+        }
+        for (int i = 0; i < LADO * LADO; i++) dentro += esp[4 * i] == 1.0f;
+        if (!ok) fallos_internos++;
+        ps_prog_free(prog);
+        ps_prog_free(ref);
+        free(f.b);
+    }
+    printf("familia cuadrática: %ld planes (%ld con trampa), %ld puntos interiores, %ld imágenes distintas\n", directos,
+           con_trampa, dentro, malos);
+    if (malos || !directos || !con_trampa || !dentro) fallos_internos++;
 }
 #endif
 
@@ -1120,6 +1318,8 @@ int main(int argc, char **argv) {
     prueba_fases();
     prueba_limites(32);
     prueba_directa(13 + n / 48);
+    prueba_interior(4 * n);
+    prueba_familia(12 + n / 25);
     prueba_trozos();
 #endif
     long total = 0;

@@ -6,12 +6,16 @@
  * una vuelta de este paso no da ningún NaN, y las formas que la guarda de cero junta en una clase solo difieren en el
  * signo de algún cero de X o de Y, que ni la condición ni la trampa ven y que no llega a ninguna salida.
  *
- * La vuelta exacta es F(X, Y) = (U + k·X·Y, V ± (Y² − X²)). Con |k| = 2 es z² + c salvo un giro o una simetría fijos, y
- *     |F(z) − F(p)| = |z − p|·|z + p| <= r·(2|p| + r)   para todo z del disco D(p, r).
- * La vuelta en coma flotante se aparta de F menos de KP2_ERR(rad) mientras |z|² y |F(z)|² < rad: k·X·Y solo redondea en
- * X·Y, y entre todos los redondeos no pasan de 2^-53·(4·rad + 1).
- * Los centros son la propia órbita: p0 el estado, p1..pq sus q vueltas siguientes. Con r0 y r(i+1) = ri·(2|pi| + ri) +
- * 2·KP2_ERR (una vez por z y otra por p), si rq + |pq − p0| <= r0 el último disco cae dentro del primero: ningún z de
+ * La vuelta exacta es F(X, Y) = (U + k·X·Y, V ± (Y² − X²)), con los abs que lleve. Sin ellos y con |k| = 2 es z² + c salvo
+ * un giro o una simetría fijos. Con K = max(1, |k|/2) (kap en el plan),
+ *     |F(z) − F(p)| <= K·|z − p|·|z + p| <= K·r·(2|p| + r)   para todo z del disco D(p, r),
+ * porque el producto se estira |k|/2 veces y la resta ninguna. Los abs no aumentan ninguna distancia: ||a| − |b|| <=
+ * |a − b| en la resta y en el producto, y con |X|·Y se compara (|X|, Y) con (|pX|, Y), que está igual de lejos o menos y
+ * tiene el mismo módulo. Así vale igual con el pliegue de un abs dentro del disco, sin mirar de qué lado cae cada punto.
+ * La vuelta en coma flotante se aparta de F menos de K·KP2_ERR(rad) mientras |z|² y |F(z)|² < rad: entre todos los
+ * redondeos (dos en el producto, uno en cada suma, tres en la resta) no pasan de 2^-53·(5·K·rad + 2).
+ * Los centros son la propia órbita: p0 el estado, p1..pq sus q vueltas siguientes. Con r0 y r(i+1) = K·ri·(2|pi| + ri) +
+ * 2·K·KP2_ERR (una vez por z y otra por p), si rq + |pq − p0| <= r0 el último disco cae dentro del primero: ningún z de
  * los discos sale de ellos. Si además |pi| + ri < sqrt(rad) y la trampa no salta en ningún punto de ningún disco, el
  * paso se cumple siempre.
  * La idea del certificado por discos es de Teseo (ver NOTICE). Solo se incluye desde kripta_ps_cuadratica.inc. */
@@ -172,9 +176,7 @@ static const f1_seq *kp2_siguiente(const bp_ps_prog *prog, const f1_seq *s, cons
     if (s->skip >= prog->code_len || prog->code[s->skip].kind != BC_REPEAT_SEQ) return NULL;
     const f1_seq *t = &prog->f1_seqs[prog->code[s->skip].u.repeat_idx];
     if (!kp2_planear(t, q)) return NULL;
-    bool igual = q->xs == p->xs && q->ys == p->ys && q->dyx == p->dyx && q->cu == p->cu && q->cv == p->cv &&
-                 q->cuc == p->cuc && q->cvc == p->cvc && q->rad == p->rad && q->k2 == p->k2;
-    return igual ? t : NULL;
+    return kp2_mismo_paso(p, q) ? t : NULL;
 }
 
 /* Con sp huecos en la pila, X e Y mueren al acabar el tramo s, o al acabar el que lo sigue. */
@@ -186,6 +188,9 @@ static bool kp2_estado_muere(const bp_ps_prog *prog, const f1_seq *s, const kp2_
 }
 
 /* ---- el certificado ---- */
+
+/* Los números del paso caben de sobra en las cuentas del certificado. */
+static bool kp2_con_certificado(const kp2_plan *p) { return p->rad < 1e6 && p->kap < 1e3; }
 
 /* La trampa de p no salta en ningún punto del disco D((x, y), r). Es la cota de KP2_COTA con cada ángulo en un
  * intervalo: |sen| = |cos| de la distancia a la cima más cercana, y la cota de Taylor del coseno en la menor. */
@@ -227,7 +232,7 @@ static inline int kp2_periodos(uint64_t q) { return q < KP2_QMIN ? KP2_QMIN : q 
  * el centro del disco en que acabará la órbita: un tramo siguiente que dé la misma vuelta cuenta lo mismo desde él. */
 static bool kp2_certificado(const kp2_ctx *c, double *x, double *y, double cu, double cv, uint64_t quedan, int qmax) {
     const kp2_plan *p = &c->p;
-    const double e2 = 2.0 * KP2_ERR(p->rad);
+    const double e2 = 2.0 * p->kap * KP2_ERR(p->rad), dk = 2.0 * p->kap;
     double px[KP2_QMAX + 1], py[KP2_QMAX + 1], m[KP2_QMAX], R[KP2_QMAX];
     double prod2 = 1.0;    /* cuadrado de la derivada del ciclo */
     int gasto = 0;
@@ -235,7 +240,7 @@ static bool kp2_certificado(const kp2_ctx *c, double *x, double *y, double cu, d
     py[0] = *y;
     for (int q = 1; q <= qmax; q++) {
         double xv = px[q - 1], yv = py[q - 1];
-        prod2 *= 4.0 * (xv * xv + yv * yv);
+        prod2 *= dk * dk * (xv * xv + yv * yv);
         if (!kp2_vuelta(p, &xv, &yv, cu, cv)) return false;
         px[q] = xv;
         py[q] = yv;
@@ -247,7 +252,7 @@ static bool kp2_certificado(const kp2_ctx *c, double *x, double *y, double cu, d
         double ec = 0.0;   /* error acumulado en el ciclo */
         for (int i = 0; i < q; i++) {
             m[i] = sqrt(px[i] * px[i] + py[i] * py[i]) * KP2_HOLGURA;
-            ec = ec * 2.0 * m[i] + e2;
+            ec = ec * dk * m[i] + e2;
         }
         double d = sqrt(d2) * KP2_HOLGURA, r0 = 2.0 * (d + ec) / u, r = r0;
         bool ok = true;
@@ -255,7 +260,7 @@ static bool kp2_certificado(const kp2_ctx *c, double *x, double *y, double cu, d
             double b = (m[i] + r) * KP2_HOLGURA;
             ok = b * b < p->rad;
             R[i] = r;
-            r = (r * (2.0 * m[i] + r) + e2) * KP2_HOLGURA;
+            r = (p->kap * r * (2.0 * m[i] + r) + e2) * KP2_HOLGURA;
         }
         ok = ok && (r + d) * KP2_HOLGURA <= r0;
         bool cierra = ok;

@@ -3,10 +3,12 @@
  * del que solo se pinta la cuenta de vueltas. Obra derivada de Kret-PDF-Engine v0.1.0 (no0bie). En lugar de llevar la
  * pila de cada punto por el intérprete, el tramo y otra vez el intérprete:
  *  1. el código anterior al primer tramo solo apila números y mueve la pila, así que se sabe qué hueco es cada entrada;
- *  2. los puntos del interior cuya órbita sale de (0, 0) se deciden con una cuenta cerrada (kp3_dentro);
+ *  2. si el paso es z² + c, los puntos del interior cuya órbita sale de (0, 0) se deciden con una cuenta cerrada
+ *     (kp3_dentro); con abs o con otro coeficiente, los que caen en un punto fijo, con kp3_fijo_v;
  *  3. los demás dan vueltas en vectores (kp3_tandas); entre tanda y tanda salen los que escapan y los que cierra un
  *     certificado (kp2_certificado, kp3_revisar). Los que pasan de KP3_CORTE se juntan de toda la página en una segunda
- *     pasada, y lo que quede lo da kp2_correr;
+ *     pasada, y lo que quede lo da kp2_correr. Antes de esa pasada, con abs o con otro coeficiente, se buscan regiones
+ *     que el paso lleva dentro de sí mismas para bloques enteros de píxeles (kp3_encierra);
  *  4. el color sale de una tabla por cuenta de vueltas; cada casilla la rellena el intérprete la primera vez.
  * Los valores son los del intérprete: mismas operaciones IEEE en 3, y en 2 y en los certificados solo se deduce que el paso se cumple siempre.
  *
@@ -30,6 +32,8 @@
  *    (periodo 2); H va como (1 − l)³ (con el ρ del l mayor), así que basta con ese extremo.
  * El redondeo de la propia prueba (kp3_dentro) mueve l menos de 1e-8: con el 1 % que dejan KP3_L1 y KP3_L2 sobra. */
 
+#include "kripta_ps_cuadratica_region.inc"
+
 #define KP3_TRAMOS 4
 #define KP3_LOTE KP2_N
 #define KP3_VUELTAS 32          /* vueltas en vectores antes de nada; luego, tandas de 1, 2, 4... veces más */
@@ -37,6 +41,7 @@
 #define KP3_REVISA 128          /* a esta vuelta, y al llegar a la trampa, se vuelve a mirar si la trampa se decide */
 #define KP3_CORTE 256           /* los que llegan a esta vuelta esperan a la segunda pasada */
 #define KP3_JUNTOS 64           /* puntos por tarea de la segunda pasada, como poco */
+#define KP3_BLOQUE 64           /* lado en píxeles de los bloques de kp3_por_bloques, como mucho */
 #define KP3_APLAZADOS (1 << 20) /* tope de puntos en espera (48 MB) */
 #define KP3_APLAZADO UINT32_MAX /* en lugar de la cuenta */
 #define KP3_LOTES 64            /* como los hilos de bp_render_shading_type1 */
@@ -60,6 +65,7 @@ typedef struct kp3_lote {
     int lista[KP3_LOTE];
     int32_t sigue[KP3_LOTE];
     uint8_t si[KP3_LOTE];
+    kp3_region region;
     double reg[64 * F1_L];      /* registros del intérprete de F1 (kp2_plan no admite más de 64) */
 } kp3_lote;
 
@@ -80,6 +86,7 @@ typedef struct kp3_plan {
     int sp;                     /* huecos en la pila al empezar */
     int de[BP_PS_STACK_MAX];    /* por hueco: 0 o 1, la entrada que lleva; -1, el valor de val */
     double val[BP_PS_STACK_MAX];
+    double x0, y0;              /* X e Y al empezar */
     double cnt0;                /* contador al empezar */
     uint64_t total;             /* vueltas de todos los tramos */
     uint64_t antes;             /* las de todos menos el último */
@@ -172,8 +179,7 @@ static bool kp3_planear(kp3_plan *P) {
         c->s = s;
         if (!kp2_planear(s, &c->p) || c->p.cnt < 0) return false;
         const kp2_plan *p = &c->p, *q = &P->c[0].p;
-        if (p->xs != q->xs || p->ys != q->ys || p->dyx != q->dyx || p->cu != q->cu || p->cv != q->cv || p->cuc != q->cuc ||
-            p->cvc != q->cvc || p->rad != q->rad || p->k2 != q->k2 || p->cnt != q->cnt || p->d != q->d) return false;
+        if (!kp2_mismo_paso(p, q) || p->cnt != q->cnt || p->d != q->d) return false;
         if (p->trap) P->trampa = p;
         P->total += s->reps;
         P->nt++;
@@ -183,9 +189,11 @@ static bool kp3_planear(kp3_plan *P) {
     P->fin = pc;
     if (P->nt > 0) P->antes = P->total - P->c[P->nt - 1].s->reps;
     if (P->nt != prog->f1_n) return false;      /* después no queda ningún tramo (con f1_sin_plano no se podría interpretar) */
-    if (P->total >= UINT32_MAX || fabs(p->k2) != 2.0 || !(p->rad < 1e6)) return false;
+    if (P->total >= UINT32_MAX || !kp2_con_certificado(p)) return false;
     double x0, y0;
-    if (!kp3_fijo(P, p->xs, &x0) || !kp3_fijo(P, p->ys, &y0) || !kp3_fijo(P, p->cnt, &P->cnt0)) return false;
+    if (!kp3_fijo(P, p->xs, &P->x0) || !kp3_fijo(P, p->ys, &P->y0) || !kp3_fijo(P, p->cnt, &P->cnt0)) return false;
+    x0 = P->x0;
+    y0 = P->y0;
     if (!(fabs(P->cnt0) < 1099511627776.0 && floor(P->cnt0) == P->cnt0) || !(fabs(x0) < 1e6 && fabs(y0) < 1e6)) return false;
     if (P->trampa) {
         /* Un punto que dejó de cumplir el paso no lo vuelve a cumplir (la trampa solo lo aleja), y los argumentos de
@@ -199,7 +207,7 @@ static bool kp3_planear(kp3_plan *P) {
     /* Tras el último tramo las salidas solo dependen del contador. */
     if (!kp2_muertos(prog, P->fin, P->sp, p->cnt, p->cnt, true)) return false;
     P->s = p->dyx ? 1.0 : -1.0;
-    P->cerrado = x0 == 0.0 && y0 == 0.0 && p->k2 == 2.0 * P->s && p->rad >= 4.0;
+    P->cerrado = p->simple && x0 == 0.0 && y0 == 0.0 && p->k2 == 2.0 * P->s && p->rad >= 4.0;
     for (int t = 0; t < P->nt; t++) {
         kp2_ctx *c = &P->c[t];
         c->cert = true;
@@ -281,6 +289,26 @@ static kp3_color kp3_de_cuenta(const kp3_plan *P, uint64_t cuenta) {
 
 /* ---- puntos ---- */
 
+/* Tras h vueltas del primer tramo, saca de los q puntos de B->v y B->lista los que caen en un punto fijo y ya se sabe cómo
+ * acaban. Devuelve los que siguen. */
+static int kp3_mirar(const kp3_plan *P, kp3_lote *B, int q, uint64_t h) {
+    double *IX = B->v[0], *IY = B->v[1], *CU = B->v[2], *CV = B->v[3];
+    int8_t *dec = (int8_t *)B->si;
+    uint64_t n = P->trampa ? P->antes - h : 0;
+    if (P->cerrado) kp3_revisar(&P->c[0].p, P->trampa, n, q, CU, CV, IX, IY, dec);
+    else kp3_fijo_v(&P->c[0].p, P->trampa, n, q, CU, CV, IX, IY, dec);
+    int r = 0;
+    for (int i = 0; i < q; i++) {
+        if (dec[i]) {
+            B->cuenta[B->lista[i]] = (uint32_t)(dec[i] < 0 ? P->antes : P->total);
+            continue;
+        }
+        IX[r] = IX[i]; IY[r] = IY[i]; CU[r] = CU[i]; CV[r] = CV[i];
+        B->lista[r++] = B->lista[i];
+    }
+    return r;
+}
+
 /* Vueltas del primer tramo desde la hechas para los q puntos de B->v y B->lista, en tandas cada vez más largas y hasta la
  * vuelta fin. Entre tandas salen los que han escapado y los que cierra el certificado. Devuelve los que siguen. */
 static int kp3_tandas(const kp3_plan *P, kp3_lote *B, int q, uint64_t *hechas, uint64_t fin) {
@@ -308,20 +336,8 @@ static int kp3_tandas(const kp3_plan *P, kp3_lote *B, int q, uint64_t *hechas, u
             IX[j] = IX[i]; IY[j] = IY[i]; CU[j] = CU[i]; CV[j] = CV[i];
             lista[j] = lista[i];
         }
-        if (P->cerrado && P->trampa && (h == KP3_REVISA || h == P->antes)) {
-            int8_t *dec = (int8_t *)B->si;
-            kp3_revisar(&c->p, P->trampa, P->antes - h, q, CU, CV, IX, IY, dec);
-            r = 0;
-            for (int i = 0; i < q; i++) {
-                if (dec[i]) {
-                    B->cuenta[lista[i]] = (uint32_t)(dec[i] < 0 ? P->antes : P->total);
-                    continue;
-                }
-                IX[r] = IX[i]; IY[r] = IY[i]; CU[r] = CU[i]; CV[r] = CV[i];
-                lista[r++] = lista[i];
-            }
-            q = r;
-        }
+        if (P->cerrado ? P->trampa && (h == KP3_REVISA || h == P->antes) : h <= KP3_REVISA || (P->trampa && h == P->antes))
+            q = kp3_mirar(P, B, q, h);
         if (!cierra) continue;
         kp3_cerca(&c->p, c->d2max, qmax, q, IX, IY, CU, CV, B->si);
         r = 0;
@@ -395,17 +411,17 @@ static bool kp3_aplazar(kp3_plan *P, kp3_lote *B, int q, uint64_t hechas) {
 static void kp3_contar(kp3_plan *P, kp3_lote *B) {
     const kp2_plan *p = &P->c[0].p;
     double *IX = B->v[0], *IY = B->v[1], *CU = B->v[2], *CV = B->v[3];
-    double fu = 0.0, fv = 0.0, x0 = 0.0, y0 = 0.0;
+    double fu = 0.0, fv = 0.0;
     const double *pu = NULL, *pv = NULL;
     int n = B->n, m = 0;
     if (p->cu < 0) fu = p->cuc;
     else if (!kp3_fijo(P, p->cu, &fu)) pu = B->u[P->de[P->sp - 1 - p->cu]];
     if (p->cv < 0) fv = p->cvc;
     else if (!kp3_fijo(P, p->cv, &fv)) pv = B->u[P->de[P->sp - 1 - p->cv]];
-    kp3_fijo(P, p->xs, &x0);
-    kp3_fijo(P, p->ys, &y0);
-    for (int i = 0; i < n; i++) CU[i] = pu ? pu[i] : fu;
-    for (int i = 0; i < n; i++) CV[i] = pv ? pv[i] : fv;
+    if (p->cu >= 0) fu *= p->su;
+    if (p->cv >= 0) fv *= p->sv;
+    for (int i = 0; i < n; i++) CU[i] = pu ? p->su * pu[i] : fu;
+    for (int i = 0; i < n; i++) CV[i] = pv ? p->sv * pv[i] : fv;
     for (int i = 0; i < n; i++) B->cuenta[i] = (uint32_t)P->total;
     if (P->cerrado && !P->trampa) kp3_dentro(P->s, KP3_L1, KP3_L2, n, CU, CV, B->si);
     else memset(B->si, 0, sizeof(B->si));
@@ -428,7 +444,8 @@ static void kp3_contar(kp3_plan *P, kp3_lote *B) {
         }
         m = r;
     }
-    for (int i = 0; i < m; i++) { IX[i] = x0; IY[i] = y0; }
+    for (int i = 0; i < m; i++) { IX[i] = P->x0; IY[i] = P->y0; }
+    if (!P->cerrado) m = kp3_mirar(P, B, m, 0);
     uint64_t hechas = 0, reps0 = P->c[0].s->reps;
     if (!p->trap) m = kp3_tandas(P, B, m, &hechas, reps0 < KP3_CORTE ? reps0 : KP3_CORTE);
     if (m > 0 && !kp3_aplazar(P, B, m, hechas)) kp3_acabar(P, B, m, hechas);
@@ -497,27 +514,95 @@ static void kp3_trozo(void *arg, int k) {
     kp3_devolver(P, B);
 }
 
-/* Una tarea de la segunda pasada: los puntos de varios lotes, juntos. */
+/* Todos los puntos de R cumplen el paso en todas las vueltas, sin darlas. */
+static bool kp3_resto_dentro(const kp3_plan *P, kp3_lote *B, const kp3_resto *R) {
+    if (P->cerrado || P->trampa) return false;
+    const double *cu = (const double *)(R + 1) + 2 * (size_t)R->n, *cv = cu + R->n;
+    double u0 = cu[0], u1 = cu[0], v0 = cv[0], v1 = cv[0];
+    for (int i = 1; i < R->n; i++) {
+        u0 = fmin(u0, cu[i]); u1 = fmax(u1, cu[i]);
+        v0 = fmin(v0, cv[i]); v1 = fmax(v1, cv[i]);
+    }
+    /* La prueba no cuesta más que la mitad de lo que ahorra. */
+    uint64_t t = (P->total - R->hechas) * (uint64_t)R->n / KP3_PASOS_CELDA;
+    int tope = t < KP3_CELDAS * KP3_CELDAS ? (int)t : KP3_CELDAS * KP3_CELDAS;
+    return tope > 9 && kp3_encierra(&P->c[0].p, &B->region, P->x0, P->y0, u0, u1, v0, v1, tope);
+}
+
+/* Una tarea de la segunda pasada: los puntos de varios restos, juntos. */
 static void kp3_trozo2(void *arg, int k) {
     kp3_plan *P = (kp3_plan *)arg;
     kp3_lote *B = kp3_tomar(P);
-    int n = 0;
+    int n = 0, m = 0;
     uint64_t hechas = 0;
     for (kp3_resto *R = P->tarea[k], *sig; R; R = sig) {
         const double *d = (const double *)(R + 1);
         size_t q = (size_t)R->n;
-        for (int j = 0; j < 4; j++) memcpy(B->v[j] + n, d + (size_t)j * q, q * sizeof(double));
         memcpy(B->pt + n, d + 4 * q, q * sizeof(f1_pt));
+        if (kp3_resto_dentro(P, B, R)) {
+            for (int i = 0; i < R->n; i++) B->cuenta[n + i] = (uint32_t)P->total;
+        } else {
+            for (int j = 0; j < 4; j++) memcpy(B->v[j] + m, d + (size_t)j * q, q * sizeof(double));
+            for (int i = 0; i < R->n; i++) B->lista[m++] = n + i;
+        }
         n += R->n;
         hechas = R->hechas;         /* la misma en todos: KP3_CORTE o el primer tramo entero */
         sig = R->sig;
         free(R);
     }
-    for (int i = 0; i < n; i++) B->lista[i] = i;
     B->n = n;
-    kp3_acabar(P, B, n, hechas);
+    kp3_acabar(P, B, m, hechas);
     kp3_volcar(P, B);
     kp3_devolver(P, B);
+}
+
+/* Reparte los puntos aplazados en un resto por bloque de píxeles vecinos, para kp3_resto_dentro. El bloque abarca en el
+ * plano de c algo menos que una celda: más ancho, la caja de c es lo que impide la prueba; más estrecho, hay más pruebas.
+ * Sin memoria se quedan como están. */
+static void kp3_por_bloques(kp3_plan *P) {
+    const sh_type1_ctx *sh = P->sh;
+    double paso = fmax(fabs(sh->inv.a) + fabs(sh->inv.c), fabs(sh->inv.b) + fabs(sh->inv.d));
+    double celda = 2.0 * fmin(2.0, sqrt(P->c[0].p.rad)) / KP3_CELDAS;
+    int T = 1;
+    while (T < KP3_BLOQUE && 2 * T * paso <= celda) T *= 2;
+    int w = sh->surf->w, bw = (w + T - 1) / T, bh = (sh->surf->h + T - 1) / T;
+    kp3_resto **b = (kp3_resto **)calloc((size_t)bw * (size_t)bh, sizeof(kp3_resto *));
+    int *cuantos = (int *)calloc((size_t)bw * (size_t)bh, sizeof(int));
+    bool ok = b && cuantos;
+    size_t nb = (size_t)bw * (size_t)bh;
+#define KP3_SU_BLOQUE(pt) ((size_t)((pt).idx / w / T) * (size_t)bw + (size_t)((pt).idx % w / T))
+    for (kp3_resto *R = P->resto; ok && R; R = R->sig) {
+        const f1_pt *pt = (const f1_pt *)((const double *)(R + 1) + 4 * (size_t)R->n);
+        for (int i = 0; i < R->n; i++) cuantos[KP3_SU_BLOQUE(pt[i])]++;
+    }
+    for (size_t k = 0; ok && k < nb; k++) {
+        if (!cuantos[k]) continue;
+        b[k] = (kp3_resto *)malloc(sizeof(kp3_resto) + (size_t)cuantos[k] * (4 * sizeof(double) + sizeof(f1_pt)));
+        if (!b[k]) { ok = false; break; }
+        b[k]->n = 0;
+        b[k]->hechas = P->resto->hechas;    /* la misma en todos */
+    }
+    if (ok) {
+        for (kp3_resto *R = P->resto, *sig; R; R = sig) {
+            const double *d = (const double *)(R + 1);
+            const f1_pt *pt = (const f1_pt *)(d + 4 * (size_t)R->n);
+            for (int i = 0; i < R->n; i++) {
+                size_t k = KP3_SU_BLOQUE(pt[i]), q = (size_t)cuantos[k], e = (size_t)b[k]->n++;
+                double *dst = (double *)(b[k] + 1);
+                for (size_t j = 0; j < 4; j++) dst[j * q + e] = d[j * (size_t)R->n + (size_t)i];
+                ((f1_pt *)(dst + 4 * q))[e] = pt[i];
+            }
+            sig = R->sig;
+            free(R);
+        }
+        P->resto = NULL;
+        for (size_t k = nb; k-- > 0;) if (b[k]) { b[k]->sig = P->resto; P->resto = b[k]; }
+    } else if (b) {
+        for (size_t k = 0; k < nb; k++) free(b[k]);
+    }
+#undef KP3_SU_BLOQUE
+    free(b);
+    free(cuantos);
 }
 
 /* Pinta el sombreado entero con nt hilos. */
@@ -526,6 +611,7 @@ static void kp3_pagina(kp3_plan *P, int nt) {
     bool uno = nt <= 1 || P->sh->surf->h < 32;
     if (uno) for (int k = 0; k < trozos; k++) kp3_trozo(P, k);
     else bp_p_repartir(kp3_trozo, P, trozos, nt);
+    if (P->resto && !P->cerrado && !P->trampa) kp3_por_bloques(P);
     int nr = 0, nk = 0, n = 0;
     for (kp3_resto *R = P->resto; R; R = R->sig) nr++;
     if (nr == 0) return;

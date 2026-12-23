@@ -20,7 +20,8 @@
  *    (kripta_ps_cuadratica_nucleo.inc se incluye una vez por ancho). Una marca de vuelta por ranura (la menor de sus
  *    carriles).
  * El paso que se reconoce (por la forma del IR, no por constantes ni número de vueltas):
- *   unidad paso:   c = (A·A + B·B) < K;  si c: X ← U + k·(X·Y), Y' ← V + (P·P − Q·Q), contador += d
+ *   unidad paso:   c = (A·A + B·B) < K (o <= K);  si c: X ← ±U + k·(X·Y), Y' ← ±V + (P·P − Q·Q), contador += d
+ *   con abs y neg donde sea: en X, en Y, en el producto, en k·X·Y o en la resta (kp2_termino)
  *   unidad trampa: c = c0 < sin|cos(a0)·sin|cos(a1), con a_t = hueco·const; si c: hueco ← const
  * con {A,B} = {X,Y} = {P,Q} los dos huecos de estado, U y V huecos que no cambian o constantes. Exactitud: el
  * resultado de cada punto es el de ejecutar las vueltas una a una (como F1), porque la ruta rápida hace las mismas
@@ -51,6 +52,15 @@ typedef struct kp2_plan {
     int trap;              /* P == 2: unidad 0 trampa, unidad 1 paso */
     int xs, ys;            /* huecos de estado: X recibe U + k·(X·Y); Y recibe V + (P·P − Q·Q) */
     int dyx;               /* 1: P·P − Q·Q = Y·Y − X·X; 0: X·X − Y·Y */
+    /* Signos. En IEEE, abs y neg solo cambian el bit de signo y el módulo de un producto no depende de los signos: k·X·Y con
+     * cualquier abs o neg en medio es k2·X·Y con el signo quitado por X si mx, y por Y si my. La resta lleva abs si da, y
+     * detrás neg si dn. */
+    uint64_t mx, my;       /* bit de signo o 0 */
+    uint64_t da, dn;       /* bit de signo o 0 */
+    int orden;             /* 0: k·(X·Y); 1: (k·X)·Y; 2: (k·Y)·X */
+    bool simple;           /* sin nada de lo anterior */
+    double su, sv;         /* U y V entran multiplicados por esto, 1 o -1 */
+    double kap;            /* max(1, |k2|/2): ver kripta_ps_cuadratica_certificado.inc */
     int cu, cv;            /* hueco de U y de V, o -1 */
     double cuc, cvc;       /* constante de U y de V si cu/cv = -1 */
     double rad, k2;
@@ -84,10 +94,21 @@ static bool kp2_es(const f1_seq *s, int i0, int i1, int r, ir_op op, int *a, int
     *b = s->insns[d].b;
     return true;
 }
-/* r = MUL(h, h) con h hoja hueco. */
+/* r sin los abs y neg que lleve encima. *signo: 1 si queda un neg; *abs: 1 si hay algún abs. */
+static int kp2_sin_signo(const f1_seq *s, int i0, int i1, int r, int *signo, int *abs) {
+    *signo = *abs = 0;
+    for (int d; (d = kp2_def(s, i0, i1, r)) >= 0; r = s->insns[d].a) {
+        if (s->insns[d].op == IR_ABS) *abs = 1;
+        else if (s->insns[d].op == IR_NEG) *signo ^= !*abs;     /* los de debajo de un abs no cuentan */
+        else break;
+    }
+    return r;
+}
+/* r = MUL(h, h) con h hoja hueco, o abs o neg de ella. */
 static int kp2_cuadrado(const f1_seq *s, int i0, int i1, int r) {
     int a, b;
     if (!kp2_es(s, i0, i1, r, IR_MUL, &a, &b) || a != b) return -1;
+    a = kp2_sin_signo(s, i0, i1, a, &(int){0}, &(int){0});
     int h = kp2_hoja(s, i0, i1, a);
     return (h >= 0 && h < s->R) ? h : -1;
 }
@@ -96,13 +117,58 @@ static bool kp2_const(const f1_seq *s, int r, double *v) {
     *v = s->consts[r - s->R];
     return true;
 }
-/* r = ADD(c, w) o ADD(w, c) con c hoja: devuelve w y la hoja en *c. */
-static int kp2_suma_hoja(const f1_seq *s, int i0, int i1, int r, int *c) {
-    int a, b;
-    if (!kp2_es(s, i0, i1, r, IR_ADD, &a, &b)) return -1;
-    if (kp2_hoja(s, i0, i1, a) >= 0 && kp2_hoja(s, i0, i1, b) < 0) { *c = a; return b; }
-    if (kp2_hoja(s, i0, i1, b) >= 0 && kp2_hoja(s, i0, i1, a) < 0) { *c = b; return a; }
-    return -1;
+/* r = ±c ± w con c hoja: devuelve w y la hoja en *c; *sc y *sw, 1 si van restando. */
+static int kp2_suma_hoja(const f1_seq *s, int i0, int i1, int r, int *c, int *sc, int *sw) {
+    int a, b, resta = 0;
+    if (!kp2_es(s, i0, i1, r, IR_ADD, &a, &b)) {
+        resta = 1;
+        if (!kp2_es(s, i0, i1, r, IR_SUB, &a, &b)) return -1;
+    }
+    bool ha = kp2_hoja(s, i0, i1, a) >= 0, hb = kp2_hoja(s, i0, i1, b) >= 0;
+    if (ha == hb) return -1;
+    *c = ha ? a : b;
+    *sc = hb && resta;
+    *sw = ha && resta;
+    return ha ? b : a;
+}
+
+/* Un factor o un producto de factores: el módulo es el de los que lleva y el signo, neg y los de X e Y que no quite un
+ * abs. */
+typedef struct kp2_factor {
+    int x, y, k;           /* cuántas veces entra cada uno */
+    double kv;
+    int neg, sx, sy;
+} kp2_factor;
+
+/* El producto r de X, Y y una constante, en cualquier orden y con abs y neg en cualquier sitio. */
+static bool kp2_factores(const f1_seq *s, int i0, int i1, int r, int X, int Y, kp2_factor *f, int *orden) {
+    int neg, abs, a, b;
+    r = kp2_sin_signo(s, i0, i1, r, &neg, &abs);
+    memset(f, 0, sizeof(*f));
+    int h = kp2_hoja(s, i0, i1, r);
+    if (h >= 0) {
+        if (h == X) f->x = f->sx = 1;
+        else if (h == Y) f->y = f->sy = 1;
+        else if (kp2_const(s, h, &f->kv)) f->k = 1;
+        else return false;
+        if (f->k && signbit(f->kv)) { f->kv = -f->kv; f->neg = 1; }
+    } else {
+        kp2_factor g[2];
+        if (!kp2_es(s, i0, i1, r, IR_MUL, &a, &b)) return false;
+        for (int j = 0; j < 2; j++) if (!kp2_factores(s, i0, i1, j ? b : a, X, Y, &g[j], orden)) return false;
+        f->x = g[0].x + g[1].x;
+        f->y = g[0].y + g[1].y;
+        f->k = g[0].k + g[1].k;
+        f->kv = g[0].kv + g[1].kv;      /* a lo sumo una lleva constante */
+        f->neg = g[0].neg ^ g[1].neg;
+        f->sx = g[0].sx | g[1].sx;
+        f->sy = g[0].sy | g[1].sy;
+        if (f->x > 1 || f->y > 1 || f->k > 1) return false;
+        if (f->x + f->y + f->k == 2) *orden = !f->k ? 0 : f->x ? 1 : 2;
+    }
+    if (abs) f->neg = f->sx = f->sy = 0;
+    f->neg ^= neg;
+    return true;
 }
 
 static bool kp2_escrito(const f1_seq *s, int slot) {
@@ -128,32 +194,47 @@ static bool kp2_plan_paso(const f1_seq *s, const f1_unit *u, kp2_plan *p) {
     int i0 = u->pre0, i1 = u->body1;
     if (u->n_tr || u->n_out != 2 || !(u->pre0 <= u->post1 && u->post1 <= u->body1)) return false;
     int sum, kr, m1, m2;
-    if (!kp2_es(s, i0, i1, u->cond_reg, IR_LT, &sum, &kr) || !kp2_const(s, kr, &p->rad) || !(p->rad > 0.0)) return false;
+    bool menor = kp2_es(s, i0, i1, u->cond_reg, IR_LT, &sum, &kr);
+    if (!menor && !kp2_es(s, i0, i1, u->cond_reg, IR_LE, &sum, &kr)) return false;
+    if (!kp2_const(s, kr, &p->rad) || !(p->rad > 0.0)) return false;
+    if (!menor) {          /* a <= K es a < (el siguiente de K) */
+        if (!(p->rad < 1e300)) return false;
+        p->rad = nextafter(p->rad, HUGE_VAL);
+    }
     if (!kp2_es(s, i0, i1, sum, IR_ADD, &m1, &m2)) return false;
     int A = kp2_cuadrado(s, i0, i1, m1), B = kp2_cuadrado(s, i0, i1, m2);
     if (A < 0 || B < 0 || A == B) return false;
     int iu = -1, iv = -1;
+    const uint64_t bit = 1ull << 63;
     for (int o = 0; o < 2; o++) {
         const f1_out *ou = &u->out[o];
         if (ou->kind != 0 || ou->flag != 0) return false;
         if (ou->slot != A && ou->slot != B) return false;
-        int c, w = kp2_suma_hoja(s, i0, i1, ou->src, &c);
+        int c, sc, sw, w = kp2_suma_hoja(s, i0, i1, ou->src, &c, &sc, &sw);
         if (w < 0) return false;
-        int a, b;
+        int a, b, neg, abs;
+        w = kp2_sin_signo(s, i0, i1, w, &neg, &abs);
         if (kp2_es(s, i0, i1, w, IR_MUL, &a, &b)) {
-            /* k·(X·Y) */
-            int kk = kp2_hoja(s, i0, i1, a) >= 0 ? a : b, pr = kk == a ? b : a;
-            int x1, y1;
-            if (!kp2_const(s, kk, &p->k2) || !kp2_es(s, i0, i1, pr, IR_MUL, &x1, &y1)) return false;
-            x1 = kp2_hoja(s, i0, i1, x1);
-            y1 = kp2_hoja(s, i0, i1, y1);
-            if (!((x1 == A && y1 == B) || (x1 == B && y1 == A))) return false;
+            /* k·X·Y; el hueco X de la vuelta es el de esta salida */
+            kp2_factor f;
+            int X = ou->slot, Y = X == A ? B : A;
+            if (!kp2_factores(s, i0, i1, w, X, Y, &f, &p->orden) || f.x != 1 || f.y != 1 || f.k != 1) return false;
+            if (abs) f.neg = f.sx = f.sy = 0;
+            p->k2 = (f.neg ^ neg ^ sw) ? -f.kv : f.kv;
+            p->mx = f.sx ? 0 : bit;
+            p->my = f.sy ? 0 : bit;
+            p->su = sc ? -1.0 : 1.0;
             if (iu >= 0 || !kp2_fijo(s, c, &p->cu, &p->cuc)) return false;
+            p->cuc *= p->su;
             iu = o;
         } else if (kp2_es(s, i0, i1, w, IR_SUB, &a, &b)) {
             int P2 = kp2_cuadrado(s, i0, i1, a), Q2 = kp2_cuadrado(s, i0, i1, b);
             if (P2 < 0 || Q2 < 0 || P2 == Q2 || !((P2 == A && Q2 == B) || (P2 == B && Q2 == A))) return false;
             if (iv >= 0 || !kp2_fijo(s, c, &p->cv, &p->cvc)) return false;
+            p->da = abs ? bit : 0;
+            p->dn = (neg ^ sw) ? bit : 0;
+            p->sv = sc ? -1.0 : 1.0;
+            p->cvc *= p->sv;
             iv = o;
             p->dyx = P2;   /* se resuelve abajo */
         } else {
@@ -165,6 +246,8 @@ static bool kp2_plan_paso(const f1_seq *s, const f1_unit *u, kp2_plan *p) {
     p->ys = u->out[iv].slot;
     if (p->xs == p->ys) return false;
     p->dyx = (p->dyx == p->ys);
+    p->simple = !(p->mx | p->my | p->da | p->dn) && p->orden == 0;
+    p->kap = fmax(1.0, 0.5 * fabs(p->k2));
     /* contador: como mucho uno, solo en el paso, entero */
     p->cnt = -1;
     p->d = 0.0;
@@ -248,16 +331,25 @@ static bool kp2_planear(const f1_seq *s, kp2_plan *p) {
     return true;
 }
 
+/* Los dos planes dan el mismo paso (aparte de la trampa). */
+static bool kp2_mismo_paso(const kp2_plan *p, const kp2_plan *q) {
+    return p->xs == q->xs && p->ys == q->ys && p->dyx == q->dyx && p->cu == q->cu && p->cv == q->cv && p->cuc == q->cuc &&
+           p->cvc == q->cvc && p->rad == q->rad && p->k2 == q->k2 && p->mx == q->mx && p->my == q->my && p->da == q->da &&
+           p->dn == q->dn && p->orden == q->orden && p->su == q->su && p->sv == q->sv;
+}
+
 /* ---------------------------------------------------------------- núcleo */
 
 typedef struct kp2_ctx {
     const f1_seq *s;
     kp2_plan p;
     double *reg;           /* ws->reg: el carril 0 sirve para la trampa exacta */
-    bool cert;             /* X e Y mueren tras el tramo y |k| = 2: vale el certificado de órbita interior */
+    bool cert;             /* X e Y mueren tras el tramo: vale el certificado de órbita interior */
     const kp2_plan *sig;   /* con cert: el tramo siguiente, si da la misma vuelta con una trampa, o NULL */
     double d2max;          /* con cert: ver kp2_d2max */
 } kp2_ctx;
+
+static inline double kp2_de_bits(uint64_t u) { double v; memcpy(&v, &u, 8); return v; }
 
 /* Una vuelta del paso, sin trampa. false (y x, y intactos) si no se cumple su condición. */
 static inline bool kp2_vuelta(const kp2_plan *p, double *x, double *y, double cu, double cv) {
@@ -266,10 +358,18 @@ static inline bool kp2_vuelta(const kp2_plan *p, double *x, double *y, double cu
     double yy = yv * yv; KP2_BV(yy);
     double sum = xx + yy; KP2_BV(sum);
     if (!(sum < p->rad)) return false;
-    double pr = xv * yv; KP2_BV(pr);
-    double t = p->k2 * pr; KP2_BV(t);
-    double un = cu + t; KP2_BV(un);
     double d = p->dyx ? yy - xx : xx - yy; KP2_BV(d);
+    double pr, t;
+    if (p->simple) {
+        pr = xv * yv; KP2_BV(pr);
+        t = p->k2 * pr; KP2_BV(t);
+    } else {
+        pr = p->orden == 0 ? xv * yv : p->k2 * (p->orden == 1 ? xv : yv); KP2_BV(pr);
+        t = pr * (p->orden == 0 ? p->k2 : p->orden == 1 ? yv : xv); KP2_BV(t);
+        t = kp2_de_bits(kp2_bits(t) ^ (kp2_bits(xv) & p->mx) ^ (kp2_bits(yv) & p->my)); KP2_BV(t);
+        d = kp2_de_bits((kp2_bits(d) & ~p->da) ^ p->dn); KP2_BV(d);
+    }
+    double un = cu + t; KP2_BV(un);
     double vn = cv + d; KP2_BV(vn);
     *x = un;
     *y = vn;
@@ -304,22 +404,61 @@ typedef struct kp2_io {
 #define kp2_foto KP2_(kp2_foto)
 #define kp2_marca1 KP2_(kp2_marca1)
 #define kp2_marca KP2_(kp2_marca)
-#define kp2_n_p0 KP2_(kp2_n_p0)
-#define kp2_n_p1 KP2_(kp2_n_p1)
-#define kp2_n_t000 KP2_(kp2_n_t000)
-#define kp2_n_t001 KP2_(kp2_n_t001)
-#define kp2_n_t010 KP2_(kp2_n_t010)
-#define kp2_n_t011 KP2_(kp2_n_t011)
-#define kp2_n_t100 KP2_(kp2_n_t100)
-#define kp2_n_t101 KP2_(kp2_n_t101)
-#define kp2_n_t110 KP2_(kp2_n_t110)
-#define kp2_n_t111 KP2_(kp2_n_t111)
+#define kp2_n_p00 KP2_(kp2_n_p00)
+#define kp2_n_p10 KP2_(kp2_n_p10)
+#define kp2_n_p01 KP2_(kp2_n_p01)
+#define kp2_n_p11 KP2_(kp2_n_p11)
+#define kp2_n_p02 KP2_(kp2_n_p02)
+#define kp2_n_p12 KP2_(kp2_n_p12)
+#define kp2_n_p03 KP2_(kp2_n_p03)
+#define kp2_n_p13 KP2_(kp2_n_p13)
+#define kp2_n_t0000 KP2_(kp2_n_t0000)
+#define kp2_n_t0010 KP2_(kp2_n_t0010)
+#define kp2_n_t0100 KP2_(kp2_n_t0100)
+#define kp2_n_t0110 KP2_(kp2_n_t0110)
+#define kp2_n_t1000 KP2_(kp2_n_t1000)
+#define kp2_n_t1010 KP2_(kp2_n_t1010)
+#define kp2_n_t1100 KP2_(kp2_n_t1100)
+#define kp2_n_t1110 KP2_(kp2_n_t1110)
+#define kp2_n_t0011 KP2_(kp2_n_t0011)
+#define kp2_n_t0111 KP2_(kp2_n_t0111)
+#define kp2_n_t1011 KP2_(kp2_n_t1011)
+#define kp2_n_t1111 KP2_(kp2_n_t1111)
+#define kp2_n_t0012 KP2_(kp2_n_t0012)
+#define kp2_n_t0112 KP2_(kp2_n_t0112)
+#define kp2_n_t1012 KP2_(kp2_n_t1012)
+#define kp2_n_t1112 KP2_(kp2_n_t1112)
+#define kp2_n_t0013 KP2_(kp2_n_t0013)
+#define kp2_n_t0113 KP2_(kp2_n_t0113)
+#define kp2_n_t1013 KP2_(kp2_n_t1013)
+#define kp2_n_t1113 KP2_(kp2_n_t1113)
 #define kp2_correr KP2_(kp2_correr)
 #define kp3_escapar KP2_(kp3_escapar)
+#define kp3_escapar_forma KP2_(kp3_escapar_forma)
+#define kp3_escapar_0_0 KP2_(kp3_escapar_0_0)
+#define kp3_escapar_0_1 KP2_(kp3_escapar_0_1)
+#define kp3_escapar_1_0 KP2_(kp3_escapar_1_0)
+#define kp3_escapar_1_1 KP2_(kp3_escapar_1_1)
+#define kp3_escapar_2_0 KP2_(kp3_escapar_2_0)
+#define kp3_escapar_2_1 KP2_(kp3_escapar_2_1)
+#define kp3_escapar_3_0 KP2_(kp3_escapar_3_0)
+#define kp3_escapar_3_1 KP2_(kp3_escapar_3_1)
+#define kp3_escapar_9_0 KP2_(kp3_escapar_9_0)
+#define kp3_escapar_9_1 KP2_(kp3_escapar_9_1)
+#define kp3_escapar_10_0 KP2_(kp3_escapar_10_0)
+#define kp3_escapar_10_1 KP2_(kp3_escapar_10_1)
+#define kp3_escapar_11_0 KP2_(kp3_escapar_11_0)
+#define kp3_escapar_11_1 KP2_(kp3_escapar_11_1)
+#define kp3_escapar_12_1 KP2_(kp3_escapar_12_1)
+#define kp3_escapar_13_1 KP2_(kp3_escapar_13_1)
+#define kp3_escapar_14_1 KP2_(kp3_escapar_14_1)
+#define kp3_escapar_15_1 KP2_(kp3_escapar_15_1)
 #define kp3_cerca KP2_(kp3_cerca)
+#define kp3_cerca_forma KP2_(kp3_cerca_forma)
 #define kp3_dentro KP2_(kp3_dentro)
 #define kp3_decidir KP2_(kp3_decidir)
 #define kp3_factor KP2_(kp3_factor)
+#define kp3_fijo_v KP2_(kp3_fijo_v)
 
 #if defined(__aarch64__)
 #define KP2_PARIDAD(a, b) (__builtin_convertvector((a), kp2_m) ^ __builtin_convertvector((b), kp2_m))
@@ -415,6 +554,13 @@ static void kp3_decidir(const kp2_plan *p, const kp2_plan *tr, uint64_t n, int m
     else if (__builtin_cpu_supports("avx2")) kp3_decidir_4(p, tr, n, m, cu, cv, dec);
     else kp3_decidir_2(p, tr, n, m, cu, cv, dec);
 }
+#undef kp3_fijo_v
+static void kp3_fijo_v(const kp2_plan *p, const kp2_plan *tr, uint64_t n, int m, const double *cu, const double *cv,
+                       const double *ix, const double *iy, int8_t *dec) {
+    if (__builtin_cpu_supports("avx512f")) kp3_fijo_v_8(p, tr, n, m, cu, cv, ix, iy, dec);
+    else if (__builtin_cpu_supports("avx2")) kp3_fijo_v_4(p, tr, n, m, cu, cv, ix, iy, dec);
+    else kp3_fijo_v_2(p, tr, n, m, cu, cv, ix, iy, dec);
+}
 #undef kp3_escapar
 static void kp3_escapar(const kp2_plan *p, int K, int n, double *X, double *Y, const double *CU, const double *CV,
                         uint64_t *adv) {
@@ -501,8 +647,8 @@ static bool kp2_probar(const kp2_ctx *c0) {
         for (int i = 0; i < NP; i++) {
             RX[i] = IX[i];
             RY[i] = IY[i];
-            if (c0->p.cu >= 0) ref[(size_t)c0->p.cu * F1_L + i] = ICU[i];
-            if (c0->p.cv >= 0) ref[(size_t)c0->p.cv * F1_L + i] = ICV[i];
+            if (c0->p.cu >= 0) ref[(size_t)c0->p.cu * F1_L + i] = c0->p.su * ICU[i];
+            if (c0->p.cv >= 0) ref[(size_t)c0->p.cv * F1_L + i] = c0->p.sv * ICV[i];
         }
         kp2_ref(s, ref, NP, reps);
         for (int i = 0; i < NP; i++) {
@@ -553,7 +699,7 @@ static bool kp2_tramo(const bp_ps_prog *prog, const f1_seq *s, f1_ws *ws, const 
     /* Entradas: banderas de los huecos modificados a 0 y contador entero acotado; si no, F2. */
     double *IX = kp2_tb[0], *IY = kp2_tb[1], *ICU = kp2_tb[2], *ICV = kp2_tb[3], *OX = kp2_tb[4], *OY = kp2_tb[5];
     kp2_plan psig;
-    c.cert = s->kp2_sp > 0 && fabs(c.p.k2) == 2.0 && c.p.rad < 1e6;
+    c.cert = s->kp2_sp > 0 && kp2_con_certificado(&c.p);
     if (c.cert && kp2_siguiente(prog, s, &c.p, &psig) && psig.trap) c.sig = &psig;
     if (c.cert) c.d2max = kp2_d2max(&c.p, c.sig);
     for (int q = 0; q < nlist; q++) {
@@ -571,8 +717,8 @@ static bool kp2_tramo(const bp_ps_prog *prog, const f1_seq *s, f1_ws *ws, const 
         }
         IX[q] = stk[sp - 1 - c.p.xs];
         IY[q] = stk[sp - 1 - c.p.ys];
-        ICU[q] = c.p.cu >= 0 ? stk[sp - 1 - c.p.cu] : 0.0;
-        ICV[q] = c.p.cv >= 0 ? stk[sp - 1 - c.p.cv] : 0.0;
+        ICU[q] = c.p.cu >= 0 ? c.p.su * stk[sp - 1 - c.p.cu] : 0.0;
+        ICV[q] = c.p.cv >= 0 ? c.p.sv * stk[sp - 1 - c.p.cv] : 0.0;
         if (s->guardas && !(isfinite(IX[q]) && isfinite(IY[q]) && isfinite(ICU[q]) && isfinite(ICV[q]))) return false;
     }
     /* Cota de |X|, |Y| en todo el tramo: los argumentos de la trampa caben en |a| <= 1e7 (ver KP2_COTA). */

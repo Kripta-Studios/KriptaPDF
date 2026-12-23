@@ -25,6 +25,38 @@ KP2_ATR static inline kp2_v kp2_round(kp2_v a) {
 }
 #endif
 
+/* Constantes de la vuelta. */
+#define KP2_CONST_PASO(P) \
+    const kp2_v radv = KP2_DUP((P)->rad), k2v = KP2_DUP((P)->k2); \
+    const kp2_m mxv = KP2_DUP((long long)(P)->mx), myv = KP2_DUP((long long)(P)->my), \
+                dav = KP2_DUP((long long)~(P)->da), dnv = KP2_DUP((long long)(P)->dn); \
+    (void)radv; (void)mxv; (void)myv; (void)dav; (void)dnv;
+
+/* Una vuelta de (X, Y): UN y VN son el punto siguiente y SU, X² + Y². Las mismas operaciones que kp2_vuelta; FORMA y dyx son
+ * constantes al compilar: 0, el paso simple; 1 a 3, con signos (kp2_plan) y orden FORMA - 1. De KP2_FIJA en adelante, los
+ * signos más corrientes con orden 0, sin leerlos del plan: KP2_FIJA + 1 quita el de X, + 2 el de Y (con los dos, el del
+ * producto) y + 4 el de la resta. */
+#define KP2_FIJA 8
+#define KP2_SIN(v) ((kp2_v)((kp2_m)(v) & INT64_MAX))
+#define KP2_PASO(FORMA, X, Y, CU, CV, UN, VN, SU) \
+    kp2_v UN, VN, SU; { \
+        kp2_v xx_ = (X) * (X); KP2_BV(xx_); \
+        kp2_v yy_ = (Y) * (Y); KP2_BV(yy_); \
+        SU = xx_ + yy_; KP2_BV(SU); \
+        const int xy_ = (FORMA) < 2 || (FORMA) >= KP2_FIJA, fs_ = (FORMA) >= KP2_FIJA ? (FORMA) - KP2_FIJA : 0; \
+        kp2_v pr_ = xy_ ? ((fs_ & 3) == 1 ? KP2_SIN(X) : (X)) * ((fs_ & 3) == 2 ? KP2_SIN(Y) : (Y)) \
+                        : k2v * ((FORMA) == 2 ? (X) : (Y)); KP2_BV(pr_); \
+        if ((fs_ & 3) == 3) { pr_ = KP2_SIN(pr_); KP2_BV(pr_); } \
+        kp2_v t_ = pr_ * (xy_ ? k2v : (FORMA) == 2 ? (Y) : (X)); KP2_BV(t_); \
+        kp2_v dd_ = dyx ? yy_ - xx_ : xx_ - yy_; KP2_BV(dd_); \
+        if (fs_ & 4) { dd_ = KP2_SIN(dd_); KP2_BV(dd_); } \
+        if ((FORMA) > 0 && (FORMA) < KP2_FIJA) { \
+            t_ = (kp2_v)((kp2_m)t_ ^ (((kp2_m)(X) & mxv) ^ ((kp2_m)(Y) & myv))); KP2_BV(t_); \
+            dd_ = (kp2_v)(((kp2_m)dd_ & dav) ^ dnv); KP2_BV(dd_); \
+        } \
+        UN = (CU) + t_; KP2_BV(UN); \
+        VN = (CV) + dd_; KP2_BV(VN); }
+
 #include "kripta_ps_cuadratica_trampa.inc"
 
 #define KP2_GRAD2 ((3.14159265358979323846 / 180.0) * (3.14159265358979323846 / 180.0))
@@ -252,32 +284,13 @@ KP2_ATR static void kp2_marca(const kp2_ctx *c, kp2_slot *S, kp2_io *io, int64_t
     S->evmin = e;
 }
 
-/* Una vuelta de (X, Y): UN y VN son el punto siguiente y SU, X² + Y². */
-#define KP2_PASO(X, Y, CU, CV, UN, VN, SU) \
-    kp2_v UN, VN, SU; { \
-        kp2_v xx_ = (X) * (X); KP2_BV(xx_); \
-        kp2_v yy_ = (Y) * (Y); KP2_BV(yy_); \
-        SU = xx_ + yy_; KP2_BV(SU); \
-        kp2_v pr_ = (X) * (Y); KP2_BV(pr_); \
-        kp2_v t_ = k2v * pr_; KP2_BV(t_); \
-        UN = (CU) + t_; KP2_BV(UN); \
-        kp2_v dd_ = dyx ? yy_ - xx_ : xx_ - yy_; KP2_BV(dd_); \
-        VN = (CV) + dd_; KP2_BV(VN); }
-
 /* Una vuelta rápida de una ranura: si nada pasa, el estado avanza sin condiciones; si no, una sola rama. EV es la
  * menor marca de los carriles de la ranura (INT64_MAX si está vacía). */
-#define KP2_UNA(S, X, Y, CU, CV, SX, SY, ON, EV, ACT, TRAP) do { \
+#define KP2_UNA(S, X, Y, CU, CV, SX, SY, ON, EV, ACT, TRAP, FORMA) do { \
     if (ACT) { \
         kp2_m amb_ = KP2_DUP(0); \
         if (TRAP) KP2_COTA(amb_, X, Y, kp2_TSGN); \
-        kp2_v xx_ = (X) * (X); KP2_BV(xx_); \
-        kp2_v yy_ = (Y) * (Y); KP2_BV(yy_); \
-        kp2_v su_ = xx_ + yy_; KP2_BV(su_); \
-        kp2_v pr_ = (X) * (Y); KP2_BV(pr_); \
-        kp2_v t_ = k2v * pr_; KP2_BV(t_); \
-        kp2_v un_ = (CU) + t_; KP2_BV(un_); \
-        kp2_v dd_ = dyx ? yy_ - xx_ : xx_ - yy_; KP2_BV(dd_); \
-        kp2_v vn_ = (CV) + dd_; KP2_BV(vn_); \
+        KP2_PASO(FORMA, X, Y, CU, CV, un_, vn_, su_) \
         kp2_m tr_ = (~(su_ < radv)) | ((un_ == (SX)) & (vn_ == (SY))) | amb_; \
         if (kp2_ONM) tr_ &= (ON); \
         if (__builtin_expect((KP2_ALGUNO(tr_) != 0) | (tn == (EV)), 0)) { \
@@ -294,12 +307,12 @@ KP2_ATR static void kp2_marca(const kp2_ctx *c, kp2_slot *S, kp2_io *io, int64_t
 } while (0)
 
 /* Una función por combinación (constantes de compilación): DYX (Y ← V + (Y² − X²) o + (X² − Y²)), TSGN (prueba de
- * signos de la trampa) y ONM (máscara de carriles vivos: hace falta solo si la cota de la trampa puede ser cierta en
- * los carriles vacíos, (0, 0); si no, un carril vacío no dispara nada: no escapa, no cumple la trampa y su
- * instantánea (1, 1) no se repite). Así no se lee el plan en el bucle y hay menos registros vivos. */
-#define KP2_NUCLEO(NOMBRE, TRAP, DYX, TSGN, ONM) \
+ * signos de la trampa), FORMA (la de KP2_PASO) y ONM (máscara de carriles vivos: hace falta solo si la cota de la trampa
+ * puede ser cierta en los carriles vacíos, (0, 0); si no, un carril vacío no dispara nada: no escapa, no cumple la trampa
+ * y su instantánea (1, 1) no se repite). Así no se lee el plan en el bucle y hay menos registros vivos. */
+#define KP2_NUCLEO(NOMBRE, TRAP, DYX, TSGN, ONM, FORMA) \
 KP2_ATR static void NOMBRE(const kp2_ctx *c, kp2_io *io) { \
-    const kp2_v radv = KP2_DUP(c->p.rad), k2v = KP2_DUP(c->p.k2); \
+    KP2_CONST_PASO(&c->p) \
     const int dyx = (DYX); \
     enum { kp2_TSGN = (TSGN), kp2_ONM = (ONM) }; \
     KP2_CONSTANTES; \
@@ -324,34 +337,55 @@ KP2_ATR static void NOMBRE(const kp2_ctx *c, kp2_io *io) { \
     int a3 = KP2_SLOTS > 3 && e3 != INT64_MAX; \
     while (a0 | a1 | a2 | a3) { \
         tn++; \
-        KP2_UNA(&SL[0], x0, y0, cu0, cv0, sx0, sy0, on0, e0, a0, TRAP); \
-        if (KP2_SLOTS > 1) KP2_UNA(&SL[1], x1, y1, cu1, cv1, sx1, sy1, on1, e1, a1, TRAP); \
-        if (KP2_SLOTS > 2) KP2_UNA(&SL[2], x2, y2, cu2, cv2, sx2, sy2, on2, e2, a2, TRAP); \
-        if (KP2_SLOTS > 3) KP2_UNA(&SL[3], x3, y3, cu3, cv3, sx3, sy3, on3, e3, a3, TRAP); \
+        KP2_UNA(&SL[0], x0, y0, cu0, cv0, sx0, sy0, on0, e0, a0, TRAP, FORMA); \
+        if (KP2_SLOTS > 1) KP2_UNA(&SL[1], x1, y1, cu1, cv1, sx1, sy1, on1, e1, a1, TRAP, FORMA); \
+        if (KP2_SLOTS > 2) KP2_UNA(&SL[2], x2, y2, cu2, cv2, sx2, sy2, on2, e2, a2, TRAP, FORMA); \
+        if (KP2_SLOTS > 3) KP2_UNA(&SL[3], x3, y3, cu3, cv3, sx3, sy3, on3, e3, a3, TRAP, FORMA); \
     } \
     _Static_assert(KP2_SLOTS >= 1 && KP2_SLOTS <= 4, "KP2_SLOTS"); \
     (void)cu1; (void)cv1; (void)sx1; (void)sy1; (void)on1; (void)e1; \
     (void)cu2; (void)cv2; (void)sx2; (void)sy2; (void)on2; (void)e2; \
     (void)cu3; (void)cv3; (void)sx3; (void)sy3; (void)on3; (void)e3; \
 }
-KP2_NUCLEO(kp2_n_p0, 0, 0, 0, 0)
-KP2_NUCLEO(kp2_n_p1, 0, 1, 0, 0)
-KP2_NUCLEO(kp2_n_t000, 1, 0, 0, 0)
-KP2_NUCLEO(kp2_n_t001, 1, 0, 0, 1)
-KP2_NUCLEO(kp2_n_t010, 1, 0, 1, 0)
-KP2_NUCLEO(kp2_n_t011, 1, 0, 1, 1)
-KP2_NUCLEO(kp2_n_t100, 1, 1, 0, 0)
-KP2_NUCLEO(kp2_n_t101, 1, 1, 0, 1)
-KP2_NUCLEO(kp2_n_t110, 1, 1, 1, 0)
-KP2_NUCLEO(kp2_n_t111, 1, 1, 1, 1)
+/* kp2_n_p<dyx><forma> y kp2_n_t<dyx><tsgn><onm><forma>. Con forma > 0, la trampa va siempre con máscara. */
+KP2_NUCLEO(kp2_n_p00, 0, 0, 0, 0, 0)
+KP2_NUCLEO(kp2_n_p10, 0, 1, 0, 0, 0)
+KP2_NUCLEO(kp2_n_t0000, 1, 0, 0, 0, 0)
+KP2_NUCLEO(kp2_n_t0010, 1, 0, 0, 1, 0)
+KP2_NUCLEO(kp2_n_t0100, 1, 0, 1, 0, 0)
+KP2_NUCLEO(kp2_n_t0110, 1, 0, 1, 1, 0)
+KP2_NUCLEO(kp2_n_t1000, 1, 1, 0, 0, 0)
+KP2_NUCLEO(kp2_n_t1010, 1, 1, 0, 1, 0)
+KP2_NUCLEO(kp2_n_t1100, 1, 1, 1, 0, 0)
+KP2_NUCLEO(kp2_n_t1110, 1, 1, 1, 1, 0)
+#define KP2_NUCLEOS_CON_SIGNOS(FORMA) \
+KP2_NUCLEO(kp2_n_p0##FORMA, 0, 0, 0, 0, FORMA) \
+KP2_NUCLEO(kp2_n_p1##FORMA, 0, 1, 0, 0, FORMA) \
+KP2_NUCLEO(kp2_n_t001##FORMA, 1, 0, 0, 1, FORMA) \
+KP2_NUCLEO(kp2_n_t011##FORMA, 1, 0, 1, 1, FORMA) \
+KP2_NUCLEO(kp2_n_t101##FORMA, 1, 1, 0, 1, FORMA) \
+KP2_NUCLEO(kp2_n_t111##FORMA, 1, 1, 1, 1, FORMA)
+KP2_NUCLEOS_CON_SIGNOS(1)
+KP2_NUCLEOS_CON_SIGNOS(2)
+KP2_NUCLEOS_CON_SIGNOS(3)
 
 /* KP3_DIRECTO: hasta K vueltas del paso, sin trampa, de n puntos con estado X, Y. En grupos de carriles que no
  * se rellenan: los puntos seguidos son píxeles vecinos y acaban casi a la vez. Deja el estado en X, Y y las vueltas
- * cumplidas en adv. */
-KP2_ATR static void kp3_escapar(const kp2_plan *p, int K, int n, double *X, double *Y, const double *CU, const double *CV,
-                                uint64_t *adv) {
+ * cumplidas en adv.
+ * En las tandas largas casi ningún punto escapa: se dan KP3_VISTA vueltas seguidas y, si no ha escapado ninguno de los
+ * vivos, se cuentan de golpe; si no, se rehacen desde donde estaban contando cada una. */
+#define KP3_VISTA 16
+#define KP3_LARGA 256
+#define KP3_ESCAPAR(NOMBRE, FORMA, DYX) \
+KP2_ATR static void NOMBRE(const kp2_plan *p, int K, int n, double *X, double *Y, const double *CU, const double *CV, \
+                           uint64_t *adv) { \
+    kp3_escapar_forma(p, K, n, X, Y, CU, CV, adv, FORMA, DYX); \
+}
+KP2_ATR static inline __attribute__((always_inline))
+void kp3_escapar_forma(const kp2_plan *p, int K, int n, double *X, double *Y, const double *CU, const double *CV,
+                       uint64_t *adv, const int forma, const int dyx) {
     enum { G = KP3_GRUPO, C = KP3_GRUPO * KP2_L };
-    const kp2_v radv = KP2_DUP(p->rad), k2v = KP2_DUP(p->k2);
+    KP2_CONST_PASO(p)
     for (int i = 0; i < n; i += C) {
         kp2_v x[G], y[G], cu[G], cv[G];
         kp2_m viva[G], cuenta[G];
@@ -375,21 +409,52 @@ KP2_ATR static void kp3_escapar(const kp2_plan *p, int K, int n, double *X, doub
             viva[g] = (kp2_m)KP2_DUP(-1);
             cuenta[g] = (kp2_m)KP2_DUP(0);
         }
-        const int dyx = p->dyx;
         /* Los carriles que escapan siguen dando vueltas sin contar: su estado ya no se usa (puede llegar a infinito o a NaN,
          * y ninguno es menor que rad). Si quedan vivos se mira cada dos vueltas. */
-        for (int k = 0; k < K; k++) {
-            kp2_m alguna = KP2_DUP(0);
-            for (int g = 0; g < G; g++) {
-                KP2_PASO(x[g], y[g], cu[g], cv[g], un_, vn_, su_);
-                viva[g] &= su_ < radv;
-                cuenta[g] -= viva[g];
-                x[g] = un_;
-                y[g] = vn_;
-                alguna |= viva[g];
+#define KP3_CONTADA(ALGUNA) \
+            for (int g = 0; g < G; g++) { \
+                KP2_PASO(forma, x[g], y[g], cu[g], cv[g], un_, vn_, su_) \
+                viva[g] &= su_ < radv; \
+                cuenta[g] -= viva[g]; \
+                x[g] = un_; \
+                y[g] = vn_; \
+                ALGUNA |= viva[g]; \
             }
+        int k = 0;
+        while (K >= KP3_LARGA && K - k >= KP3_VISTA) {
+            kp2_v xa[G], ya[G];
+            kp2_m todas[G], falta = KP2_DUP(0), quedan;
+            memcpy(xa, x, sizeof(x));
+            memcpy(ya, y, sizeof(y));
+            for (int g = 0; g < G; g++) todas[g] = viva[g];
+            for (int j = 0; j < KP3_VISTA; j++) {
+                for (int g = 0; g < G; g++) {
+                    KP2_PASO(forma, x[g], y[g], cu[g], cv[g], un_, vn_, su_)
+                    todas[g] &= su_ < radv;
+                    x[g] = un_;
+                    y[g] = vn_;
+                }
+            }
+            k += KP3_VISTA;
+            for (int g = 0; g < G; g++) falta |= viva[g] ^ todas[g];
+            if (KP2_ALGUNO(falta) == 0) {
+                for (int g = 0; g < G; g++) cuenta[g] += viva[g] & KP3_VISTA;
+                continue;
+            }
+            memcpy(x, xa, sizeof(x));
+            memcpy(y, ya, sizeof(y));
+            for (int j = 0; j < KP3_VISTA; j++) {
+                quedan = (kp2_m)KP2_DUP(0);
+                KP3_CONTADA(quedan)
+            }
+            if (KP2_ALGUNO(quedan) == 0) k = K;
+        }
+        for (; k < K; k++) {
+            kp2_m alguna = KP2_DUP(0);
+            KP3_CONTADA(alguna)
             if ((k & 1) && KP2_ALGUNO(alguna) == 0) break;
         }
+#undef KP3_CONTADA
         if (m == C) {
             memcpy(X + i, x, sizeof(x));
             memcpy(Y + i, y, sizeof(y));
@@ -401,15 +466,50 @@ KP2_ATR static void kp3_escapar(const kp2_plan *p, int K, int n, double *X, doub
         }
     }
 }
+KP3_ESCAPAR(kp3_escapar_0_0, 0, 0)
+KP3_ESCAPAR(kp3_escapar_0_1, 0, 1)
+KP3_ESCAPAR(kp3_escapar_1_0, 1, 0)
+KP3_ESCAPAR(kp3_escapar_1_1, 1, 1)
+KP3_ESCAPAR(kp3_escapar_2_0, 2, 0)
+KP3_ESCAPAR(kp3_escapar_2_1, 2, 1)
+KP3_ESCAPAR(kp3_escapar_3_0, 3, 0)
+KP3_ESCAPAR(kp3_escapar_3_1, 3, 1)
+KP3_ESCAPAR(kp3_escapar_9_0, 9, 0)
+KP3_ESCAPAR(kp3_escapar_9_1, 9, 1)
+KP3_ESCAPAR(kp3_escapar_10_0, 10, 0)
+KP3_ESCAPAR(kp3_escapar_10_1, 10, 1)
+KP3_ESCAPAR(kp3_escapar_11_0, 11, 0)
+KP3_ESCAPAR(kp3_escapar_11_1, 11, 1)
+KP3_ESCAPAR(kp3_escapar_12_1, 12, 1)
+KP3_ESCAPAR(kp3_escapar_13_1, 13, 1)
+KP3_ESCAPAR(kp3_escapar_14_1, 14, 1)
+KP3_ESCAPAR(kp3_escapar_15_1, 15, 1)
+KP2_ATR static void kp3_escapar(const kp2_plan *p, int K, int n, double *X, double *Y, const double *CU, const double *CV,
+                                uint64_t *adv) {
+    typedef void (*kp3_fn)(const kp2_plan *, int, int, double *, double *, const double *, const double *, uint64_t *);
+    static const kp3_fn tab[3][2] = {
+        {kp3_escapar_1_0, kp3_escapar_1_1},
+        {kp3_escapar_2_0, kp3_escapar_2_1},
+        {kp3_escapar_3_0, kp3_escapar_3_1}};
+    static const kp3_fn fija[2][4][2] = {
+        {{kp3_escapar_0_0, kp3_escapar_0_1}, {kp3_escapar_9_0, kp3_escapar_9_1},
+         {kp3_escapar_10_0, kp3_escapar_10_1}, {kp3_escapar_11_0, kp3_escapar_11_1}},
+        {{kp3_escapar_12_1, kp3_escapar_12_1}, {kp3_escapar_13_1, kp3_escapar_13_1},
+         {kp3_escapar_14_1, kp3_escapar_14_1}, {kp3_escapar_15_1, kp3_escapar_15_1}}};
+    if (p->orden == 0 && !p->dn) fija[p->da != 0][(p->mx ? 1 : 0) + (p->my ? 2 : 0)][p->dyx](p, K, n, X, Y, CU, CV, adv);
+    else tab[p->orden][p->dyx](p, K, n, X, Y, CU, CV, adv);
+}
 
 /* si[i] = 1 si merece la pena probar kp2_certificado desde el estado i: alguna de sus qmax vueltas siguientes vuelve cerca y
  * el ciclo contrae. Es algo más estricto que las comprobaciones de kp2_certificado ((1 - t)/2 <= 1 - sqrt(t)); solo ahorra
  * intentos, porque sin certificado la órbita sigue dando vueltas. Los que no llenan un grupo van todos a 1. */
-KP2_ATR static void kp3_cerca(const kp2_plan *p, double d2max, int qmax, int n, const double *X, const double *Y,
-                              const double *CU, const double *CV, uint8_t *si) {
+KP2_ATR static inline __attribute__((always_inline))
+void kp3_cerca_forma(const kp2_plan *p, double d2max, int qmax, int n, const double *X, const double *Y, const double *CU,
+                     const double *CV, uint8_t *si, const int forma) {
     enum { G = KP3_GRUPO, C = KP3_GRUPO * KP2_L };
-    const kp2_v k2v = KP2_DUP(p->k2), lim = KP2_DUP(d2max);
+    const kp2_v lim = KP2_DUP(d2max), dk2 = KP2_DUP(4.0 * p->kap * p->kap);
     const int dyx = p->dyx;
+    KP2_CONST_PASO(p)
     int i = 0;
     for (; i + C <= n; i += C) {
         kp2_v x[G], y[G], cu[G], cv[G], x0[G], y0[G], t[G];
@@ -426,8 +526,8 @@ KP2_ATR static void kp3_cerca(const kp2_plan *p, double d2max, int qmax, int n, 
         }
         for (int q = 0; q < qmax; q++) {
             for (int g = 0; g < G; g++) {
-                KP2_PASO(x[g], y[g], cu[g], cv[g], un_, vn_, su_);
-                t[g] *= 4.0 * su_;
+                KP2_PASO(forma, x[g], y[g], cu[g], cv[g], un_, vn_, su_);
+                t[g] *= dk2 * su_;
                 x[g] = un_;
                 y[g] = vn_;
                 kp2_v dx = un_ - x0[g], dy = vn_ - y0[g], u = 0.5 * (1.0 - t[g]), d2 = dx * dx + dy * dy, uu = u * u;
@@ -437,6 +537,13 @@ KP2_ATR static void kp3_cerca(const kp2_plan *p, double d2max, int qmax, int n, 
         for (int g = 0; g < G; g++) for (int l = 0; l < KP2_L; l++) si[i + g * KP2_L + l] = f[g][l] != 0;
     }
     for (; i < n; i++) si[i] = 1;
+}
+KP2_ATR static void kp3_cerca(const kp2_plan *p, double d2max, int qmax, int n, const double *X, const double *Y,
+                              const double *CU, const double *CV, uint8_t *si) {
+    if (p->simple) kp3_cerca_forma(p, d2max, qmax, n, X, Y, CU, CV, si, 0);
+    else if (p->orden == 0) kp3_cerca_forma(p, d2max, qmax, n, X, Y, CU, CV, si, 1);
+    else if (p->orden == 1) kp3_cerca_forma(p, d2max, qmax, n, X, Y, CU, CV, si, 2);
+    else kp3_cerca_forma(p, d2max, qmax, n, X, Y, CU, CV, si, 3);
 }
 
 /* si[i] = 1 certifica que z² + c, c = (s·CV, CU), tiene un punto fijo con |λ| <= 1 - 2^-13 o un ciclo de periodo 2 con
@@ -468,13 +575,18 @@ KP2_ATR static void kp3_dentro(double s, double L1, double L2, int n, const doub
 
 KP2_ATR static void kp2_correr(const kp2_ctx *c, kp2_io *io) {
     io->next = 0;
+    const int forma = c->p.simple ? 0 : 1 + c->p.orden;
     if (!c->p.trap) {
-        if (c->p.dyx) kp2_n_p1(c, io);
-        else kp2_n_p0(c, io);
+        static void (*const tab[4][2])(const kp2_ctx *, kp2_io *) = {
+            {kp2_n_p00, kp2_n_p10}, {kp2_n_p01, kp2_n_p11}, {kp2_n_p02, kp2_n_p12}, {kp2_n_p03, kp2_n_p13}};
+        tab[forma][c->p.dyx](c, io);
         return;
     }
-    static void (*const tab[8])(const kp2_ctx *, kp2_io *) = {
-        kp2_n_t000, kp2_n_t001, kp2_n_t010, kp2_n_t011, kp2_n_t100, kp2_n_t101, kp2_n_t110, kp2_n_t111};
+    static void (*const tab[4][8])(const kp2_ctx *, kp2_io *) = {
+        {kp2_n_t0000, kp2_n_t0010, kp2_n_t0100, kp2_n_t0110, kp2_n_t1000, kp2_n_t1010, kp2_n_t1100, kp2_n_t1110},
+        {kp2_n_t0011, kp2_n_t0011, kp2_n_t0111, kp2_n_t0111, kp2_n_t1011, kp2_n_t1011, kp2_n_t1111, kp2_n_t1111},
+        {kp2_n_t0012, kp2_n_t0012, kp2_n_t0112, kp2_n_t0112, kp2_n_t1012, kp2_n_t1012, kp2_n_t1112, kp2_n_t1112},
+        {kp2_n_t0013, kp2_n_t0013, kp2_n_t0113, kp2_n_t0113, kp2_n_t1013, kp2_n_t1013, kp2_n_t1113, kp2_n_t1113}};
     int onm = kp2_amb1(c, 0.0, 0.0);
-    tab[(c->p.dyx ? 4 : 0) + (c->p.tsgn ? 2 : 0) + onm](c, io);
+    tab[forma][(c->p.dyx ? 4 : 0) + (c->p.tsgn ? 2 : 0) + onm](c, io);
 }
