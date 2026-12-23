@@ -40,7 +40,8 @@ static bool recta_area_vale(bp_pt p0, bp_pt p1, double half_w, int line_cap) {
     if (line_cap != 0 || !(half_w >= 1.0 && half_w < RECTA_AREA_MAX)) return false;
     if (!(fabs(p0.x) < RECTA_AREA_MAX && fabs(p0.y) < RECTA_AREA_MAX && fabs(p1.x) < RECTA_AREA_MAX &&
           fabs(p1.y) < RECTA_AREA_MAX)) return false;
-    return fabs(p1.x - p0.x) >= 1e-6 && fabs(p1.y - p0.y) >= 1e-6; /* las paralelas a los ejes, aparte */
+    const double x = p1.x - p0.x, y = p1.y - p0.y;
+    return x * x + y * y >= 1e-18; /* con menos, raster_aa_segment no pinta nada */
 }
 
 /* Las filas [*y0, *y1) a las que llega; vacío si ninguna. */

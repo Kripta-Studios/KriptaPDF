@@ -60,6 +60,12 @@ static const caso casos[] = {
     {"más ancha que larga", {48.3, 47.2}, {51.6, 49.9}, 60, 1},
     {"cruza la página", {-500.3, -420.2}, {700.7, 655.1}, 11, 1},
     {"asoma por una esquina", {-10, 12.4}, {12.6, -9}, 6, 1},
+    {"horizontal", {20.3, 40.35}, {80.7, 40.35}, 3.4, 1},
+    {"horizontal, al revés y translúcida", {80.7, 40.35}, {20.3, 40.35}, 3.4, .5},
+    {"horizontal a la rejilla", {20, 40}, {80, 40}, 4, 1},
+    {"vertical", {40.37, 20.3}, {40.37, 80.7}, 2.6, 1},
+    {"vertical, al revés y translúcida", {40.37, 80.7}, {40.37, 20.3}, 2.6, .5},
+    {"horizontal que cruza la página", {-500, 99.3}, {500, 99.3}, 3, 1},
     {"más corta que un píxel", {50.3, 50.4}, {50.7, 50.6}, 2.5, 1},
 };
 #define CASOS ((int)(sizeof(casos) / sizeof(casos[0])))
