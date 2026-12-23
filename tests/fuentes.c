@@ -11,10 +11,11 @@
  *  6. Un CFF en /FontFile, y un Type 1 cuyo primer glifo no es .notdef.
  *  7. Un OpenType en una CIDFontType0: su /CIDToGIDMap vale.
  *  8. Un espacio llamado .notdef en /Differences, sin programa: ocupa lo que un espacio.
+ *  9. Un OpenType con CFF en una fuente simple: sus glifos salen por el nombre.
  * Cada página, igual con 1 y con 8 hilos. Sale con 0 si todo va bien. */
 #include "prueba.h"
 
-enum { LADO = 100, NPAG = 12 };
+enum { LADO = 100, NPAG = 13 };
 
 static void be(texto *t, unsigned v, int bytes) {
     for (int i = bytes - 1; i >= 0; i--) anadir(t, &(uint8_t){(uint8_t)(v >> (8 * i))}, 1);
@@ -146,6 +147,7 @@ static pdf pdf_de_prueba(void) {
         {"\\000\\005", "/Type0 /BaseFont /Cajas /Encoding /Identity-H", 14},
         {" i", "/Type1 /BaseFont /Arial /Encoding << /Differences [32 /.notdef] >>", 5},
         {" i", "/Type1 /BaseFont /Arial", 5},
+        {"!", "/Type1 /BaseFont /Cajas", 12},
     };
     enum { D = 3 + 3 * NPAG }; /* primer descriptor */
     pdf p = {0};
@@ -209,8 +211,8 @@ int main(void) {
     }
     COMPROBAR(memcmp(px[2], px[3], sizeof(px[2])) == 0, "la cabecera rota no sale como sin programa");
     static const int xs[] = {10, 25, 40, 60};
-    static const int cajas[] = {4, 7, 9};
-    for (int k = 0; k < 3; k++) {
+    static const int cajas[] = {4, 7, 9, 12};
+    for (int k = 0; k < 4; k++) {
         for (int i = 0; i < 4; i++) comprobar_punto(px[cajas[k]], LADO, cajas[k], xs[i], 50, (i & 1) ? blanco : negro, 0);
     }
     comprobar_punto(px[8], LADO, 8, 25, 50, negro, 0);

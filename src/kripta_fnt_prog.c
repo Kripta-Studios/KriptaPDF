@@ -2299,8 +2299,8 @@ kfp_fuente *kfp_abrir(const uint8_t *datos, size_t n, int pista) {
         bool con_cff = false;
         if (sfnt_abrir(f, &con_cff)) {
             if (con_cff) {
-                ok = cff_abrir(f); /* n_glifos y la matriz pasan a ser los del CFF */
-                f->clase = KFP_CFF;
+                f->clase = KFP_CFF; /* antes de abrirlo: su codificación ya busca glifos por el nombre */
+                ok = cff_abrir(f);  /* n_glifos y la matriz pasan a ser los del CFF */
             } else {
                 f->clase = KFP_GLYF;
                 ok = true;
