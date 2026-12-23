@@ -2565,6 +2565,64 @@ static void bp_soltar_fichero(bp_doc *doc) {
 }
 
 #include "kripta_cifrado.inc" /* manejador de seguridad estándar */
+#include "kripta_reparar.inc" /* abrir un fichero con la tabla de referencias rota */
+
+/* Del catálogo a las páginas, con la tabla de referencias ya leída. */
+static bool bp_abrir_raiz(bp_doc *doc, char *err_buf, size_t err_cap) {
+    if (doc->root_obj_num <= 0) {
+        set_err(err_buf, err_cap, "Missing /Root catalog reference");
+        return false;
+    }
+
+    bp_val *catalog = bp_load_obj(doc, &doc->meta_arena, doc->root_obj_num);
+    if (!catalog || catalog->type != BP_VAL_DICT) {
+        set_err(err_buf, err_cap, "Invalid /Root catalog object");
+        return false;
+    }
+
+    bp_val *pages_ref = bp_dict_get(catalog, "Pages");
+    if (!pages_ref || pages_ref->type != BP_VAL_REF) {
+        set_err(err_buf, err_cap, "Missing /Pages reference in catalog");
+        return false;
+    }
+    doc->pages_root_obj_num = pages_ref->u.ref.num;
+
+    bp_oc_cargar(doc, catalog);
+
+    bp_val *outlines_ref = bp_dict_get(catalog, "Outlines");
+    if (outlines_ref && outlines_ref->type == BP_VAL_REF) {
+        doc->outlines_obj_num = outlines_ref->u.ref.num;
+    }
+
+    /* Read /Count from /Pages root ONLY - O(1), no page tree traversal! */
+    bp_val *pages_root = bp_load_obj(doc, &doc->meta_arena, doc->pages_root_obj_num);
+    if (!pages_root || pages_root->type != BP_VAL_DICT) {
+        set_err(err_buf, err_cap, "Invalid /Pages root object");
+        return false;
+    }
+
+    int64_t cnt = bp_val_int(bp_dict_get_resolved(doc, &doc->meta_arena, pages_root, "Count"), -1);
+    if (cnt < 0 || cnt > INT_MAX) {
+        /* Fallback if root is a single /Page */
+        if (bp_val_is_name(bp_dict_get(pages_root, "Type"), "Page")) {
+            cnt = 1;
+        } else {
+            set_err(err_buf, err_cap, "Invalid /Count on /Pages root");
+            return false;
+        }
+    }
+    doc->page_count = (int)cnt;
+#if defined(KRIPTA_H1_IDX)
+    /* Con más de 4096 páginas, el índice se construye al abrir, y el documento queda listo para ir a cualquier
+     * página. Es la misma función que llama bp_resolve_page ante un árbol degenerado; si falla, queda ese camino. */
+    if (doc->page_count > 4096) {
+        pthread_mutex_lock(&g_tree_build_mu);
+        (void)bp_build_page_tree_index(doc);
+        pthread_mutex_unlock(&g_tree_build_mu);
+    }
+#endif
+    return true;
+}
 
 static bp_doc *open_common(bp_doc *doc, char *err_buf, size_t err_cap) {
     /* Verify %PDF- header within first 1024 bytes */
@@ -2590,68 +2648,15 @@ static bp_doc *open_common(bp_doc *doc, char *err_buf, size_t err_cap) {
         doc->objstm_cache[i].stm_obj_num = -1;
     }
 
-    if (!load_xref(doc, err_buf, err_cap)) {
+    bool abierto = load_xref(doc, err_buf, err_cap);
+    if (abierto) {
+        bp_cifra_abrir(doc);
+        abierto = bp_abrir_raiz(doc, err_buf, err_cap);
+    }
+    if (!abierto && !bp_reparar(doc)) {
         bp_close(doc);
-        return NULL;
+        return NULL; /* con el error de la primera lectura */
     }
-    bp_cifra_abrir(doc);
-    if (doc->root_obj_num <= 0) {
-        set_err(err_buf, err_cap, "Missing /Root catalog reference");
-        bp_close(doc);
-        return NULL;
-    }
-
-    bp_val *catalog = bp_load_obj(doc, &doc->meta_arena, doc->root_obj_num);
-    if (!catalog || catalog->type != BP_VAL_DICT) {
-        set_err(err_buf, err_cap, "Invalid /Root catalog object");
-        bp_close(doc);
-        return NULL;
-    }
-
-    bp_val *pages_ref = bp_dict_get(catalog, "Pages");
-    if (!pages_ref || pages_ref->type != BP_VAL_REF) {
-        set_err(err_buf, err_cap, "Missing /Pages reference in catalog");
-        bp_close(doc);
-        return NULL;
-    }
-    doc->pages_root_obj_num = pages_ref->u.ref.num;
-
-    bp_oc_cargar(doc, catalog);
-
-    bp_val *outlines_ref = bp_dict_get(catalog, "Outlines");
-    if (outlines_ref && outlines_ref->type == BP_VAL_REF) {
-        doc->outlines_obj_num = outlines_ref->u.ref.num;
-    }
-
-    /* Read /Count from /Pages root ONLY - O(1), no page tree traversal! */
-    bp_val *pages_root = bp_load_obj(doc, &doc->meta_arena, doc->pages_root_obj_num);
-    if (!pages_root || pages_root->type != BP_VAL_DICT) {
-        set_err(err_buf, err_cap, "Invalid /Pages root object");
-        bp_close(doc);
-        return NULL;
-    }
-
-    int64_t cnt = bp_val_int(bp_dict_get_resolved(doc, &doc->meta_arena, pages_root, "Count"), -1);
-    if (cnt < 0 || cnt > INT_MAX) {
-        /* Fallback if root is a single /Page */
-        if (bp_val_is_name(bp_dict_get(pages_root, "Type"), "Page")) {
-            cnt = 1;
-        } else {
-            set_err(err_buf, err_cap, "Invalid /Count on /Pages root");
-            bp_close(doc);
-            return NULL;
-        }
-    }
-    doc->page_count = (int)cnt;
-#if defined(KRIPTA_H1_IDX)
-    /* Con más de 4096 páginas, el índice se construye al abrir, y el documento queda listo para ir a cualquier
-     * página. Es la misma función que llama bp_resolve_page ante un árbol degenerado; si falla, queda ese camino. */
-    if (doc->page_count > 4096) {
-        pthread_mutex_lock(&g_tree_build_mu);
-        (void)bp_build_page_tree_index(doc);
-        pthread_mutex_unlock(&g_tree_build_mu);
-    }
-#endif
     return doc;
 }
 
