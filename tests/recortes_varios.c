@@ -157,7 +157,47 @@ static void probar_vueltas(void) {
     }
 }
 
+/* El entrante del contorno está en otras filas, fuera de la zona viva o dentro de un hueco ya recortado.
+ * Las dos capas tienen exactamente la misma cobertura que con los rectángulos completos. El borde izquierdo avanza
+ * del cuarto a los tres cuartos de un píxel. Queda 1/4 blanco, 1/2 rojo y 1/4 verde. */
+static void probar_entrante(void) {
+    enum { N = 64 };
+    uint8_t a[2][N * N * 4];
+    for (int caso = 0; caso < 6; caso++) {
+        const int tope = caso == 2 || caso == 3 ? 24 : 64;
+        for (int entra = 0; entra <= 1; entra++) {
+            texto t = {0};
+            if (caso >= 4) poner(&t, "0 0 24 64 re 40 0 24 64 re W n\n");
+            else poner(&t, "0 0 %d 64 re W n\n", tope);
+            for (int i = 0; i < 2; i++) {
+                const char *x = i ? "8.75" : "8.25";
+                poner(&t, "%s 4 m 56 4 l 56 60 l %s %s 60 l h %s n %d %d 0 rg 0 0 64 64 re f\n", x,
+                      entra ? "40 60 l 40 36.5 l 24 36.5 l 24 60 l" : "", x,
+                      caso % 2 ? "W*" : "W", 1 - i, i);
+            }
+            pdf p = {0};
+            pdf_arbol(&p, 1, 3, 1);
+            pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 64 64] /Contents 4 0 R >>");
+            pdf_contenido(&p, t.b);
+            pdf_acabar(&p);
+            bp_doc *d = pdf_abrir(&p);
+            dibujar_igual(d, 0, N, a[entra]);
+            bp_close(d);
+            pdf_liberar(&p);
+            free(t.b);
+        }
+        int inicio = caso < 2 ? 28 * N * 4 : 0;
+        COMPROBAR(memcmp(a[0] + inicio, a[1] + inicio, sizeof a[0] - inicio) == 0,
+                  "entrante %d: el contorno ajeno a la parte viva cambia su cobertura", caso);
+        comprobar_punto(a[1], N, caso, 8, 24, (const uint8_t[3]){191, 128, 64}, 1);
+        comprobar_punto(a[1], N, caso, 16, 50, (const uint8_t[3]){0, 255, 0}, 0);
+        comprobar_punto(a[1], N, caso, 32, 50, (const uint8_t[3]){255, 255, 255}, 0);
+        if (tope == 64) comprobar_punto(a[1], N, caso, 48, 50, (const uint8_t[3]){0, 255, 0}, 0);
+    }
+}
+
 int main(void) {
+    probar_entrante();
     probar_vueltas();
     static const caso casos[] = {
         {"estrella de 8 puntas, W", ESTRELLA, 8, {"W", "W"}, 0, 0},

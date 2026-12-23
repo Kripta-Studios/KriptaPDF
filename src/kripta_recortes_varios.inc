@@ -3,13 +3,16 @@
  * agujeros, de varios trayectos o que se cruzan), por franjas como los demás. Solo se incluye desde
  * kripta_recortes_lote_franjas.inc.
  *
- * El dibujo es el de K0: la fila se cierra (lo parcial se materializa y la máscara queda viva donde el área es >= 0,5) y
+ * Para un solo contorno se conserva la cobertura de área de C1 siempre que la intersección siga siendo un solo tramo
+ * en cada subfila. Si hay un hueco interior o varias subrutas vuelve a la máscara binaria.
+ *
+ * En la máscara binaria, como en K0, la fila se cierra (lo parcial se materializa y la máscara queda viva donde el área es >= 0,5) y
  * mueren los píxeles con cobertura < 0,5, con la cuenta de scanline_fill_worker (c1_tramos). La fila cerrada es
  * binaria: su parte viva son los píxeles vivos de la máscara, enteros. Ahí el relleno pendiente sigue pendiente, y solo
  * lo recibe el píxel que muere. Al cerrar una fila uniforme, los píxeles que eran parciales y siguen vivos quedan con un
  * color propio (c1_sueltos), que casi siempre tapa el relleno siguiente: hasta saberlo no se escribe el resto de la fila.
  *
- * Lo normal en recortes anidados es que en casi todas las filas no muera nada. c1_franja_varios lo sabe sin contar la
+ * En los recortes binarios, en casi todas las filas no muere nada. c1_franja_varios lo sabe sin contar la
  * cobertura: entre vértices, una arista corta las cuatro subfilas de la fila en x repartidas por igual alrededor de su
  * corte c con el centro de la fila, así que lo que tapa del píxel p es 1/2 o más si y solo si p + 1/2 queda de su lado
  * de c. Con las aristas a más de un píxel unas de otras, los que pueden morir son los que tienen el centro en un hueco
@@ -21,24 +24,6 @@
 _Static_assert(KRIPTA_C1_FILAS < 32, "c1_franja_varios: un bit por fila de la franja, y uno más");
 /* Margen de los huecos en px, muy por encima del redondeo de las x (float), que crece con el ancho. */
 #define C1_VARIOS_M(w) (0.01 + 1e-6 * (double)(w))
-
-/* ¿Hay algún píxel vivo en [a, b)? */
-static inline bool c1_hay_vivo(const uint8_t *m, int a, int b) {
-    for (; b - a >= 32; a += 32) {
-        uint64_t v[4];
-        memcpy(v, m + a, sizeof v);
-        if (v[0] | v[1] | v[2] | v[3]) return true;
-    }
-    for (; b - a >= 8; a += 8) {
-        uint64_t v;
-        memcpy(&v, m + a, sizeof v);
-        if (v) return true;
-    }
-    for (; a < b; a++) {
-        if (m[a]) return true;
-    }
-    return false;
-}
 
 /* ¿Es la parte viva de la fila su vano entero (los píxeles vivos de la máscara, sin fracciones)? */
 static inline bool c1_fila_binaria(const c1_fila *f) {
@@ -224,6 +209,7 @@ static bool c1_fila_varios(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int *act, i
 typedef struct c1_lado {
     double x0, dx;
     int s0, s1, dir;
+    const bp_edge *arista;
 } c1_lado;
 
 /* Hueco del recorte entre dos aristas (NULL: hasta el borde de la página). */
@@ -285,6 +271,44 @@ static __attribute__((noinline)) void c1_franja_saldar(bp_c1_lote *l, c1_sueltos
     for (int y = lo; y < hi; y++) c1_sueltos_saldar(l, y, &X[y % KRIPTA_C1_FILAS]);
 }
 
+/* La misma x que en c1_cortes en cada una de las cuatro subfilas. */
+static inline c1_v4 c1_lado_fila(const bp_edge *e, int y) {
+    const c1_d2 a = {0.125, 0.375}, b = {0.625, 0.875};
+    double x = e->x0, y0 = e->ymin, dx = e->dx_dy;
+    return c1_v4_de_d2(x + ((double)y + a - y0) * dx, x + ((double)y + b - y0) * dx);
+}
+
+/* En estas filas los únicos huecos tocan los extremos de la caja viva. Cada subfila conserva un intervalo, acotado
+ * por el final del hueco izquierdo y el principio del derecho. Un solo hueco de extremo a extremo mata la fila. */
+static bool c1_filas_tramo(bp_c1_lote *l, int lo, int hi, const c1_lado *a, const c1_lado *b) {
+    if (!a && !b) {
+        for (int y = lo; y < hi; y++) c1_matar_fila(l, y);
+        return true;
+    }
+    bool cambio = false;
+    for (int y = lo; y < hi; y++) {
+        const c1_fila *f = &l->F[y];
+        if (f->lx0 >= f->lx1) continue;
+        c1_v4 iz = a ? c1_lado_fila(a->arista, y) : c1_v4_de(f->xl);
+        c1_v4 de = b ? c1_lado_fila(b->arista, y) : c1_v4_de(f->xr);
+        if (c1_m4_todos((iz <= c1_v4_de(f->xl)) & (de >= c1_v4_de(f->xr)))) continue;
+        cambio |= c1_fila_recorte(l, y, iz, de);
+    }
+    return cambio;
+}
+
+/* Cierra solo las filas que se van a tratar como binarias. */
+static bool c1_fila_entera(bp_c1_lote *l, int y, const c1_op *o, c1_sueltos *X, bool *debe) {
+    const c1_fila *f = &l->F[y];
+    if (f->lx0 >= f->lx1 || c1_fila_binaria(f)) return false;
+    if (!*debe) {
+        for (int i = 0; i < KRIPTA_C1_FILAS; i++) X[i].n = 0;
+        *debe = true;
+    }
+    c1_fila_a_enteros(l, y, o->seq, &X[y % KRIPTA_C1_FILAS]);
+    return true;
+}
+
 /* Recorte de varios tramos sobre las filas vivas [lo, hi) de la franja, con los sueltos X (una por fila de la franja, ya
  * saldados) si los deja (*debe). false si ninguna fila ha cambiado. Sin integrar en c1_tarea_franja: es larga y le
  * quitaría registros al bucle de las operaciones que se saltan. */
@@ -295,15 +319,9 @@ static __attribute__((noinline)) bool c1_franja_varios(bp_c1_lote *l, c1_tmp *t,
     for (int y = lo; y < hi && (y < ya || ya >= yb); y++) c1_matar_fila(l, y);
     for (int y = yb > lo ? yb : lo; y < hi; y++) c1_matar_fila(l, y);
     if (ya >= yb || !c1_tmp_asegurar(t, o->ne + 1, l->w)) return cambio; /* como en c1_franja_barrido */
-    for (int y = ya; y < yb; y++) {
-        const c1_fila *f = &l->F[y];
-        if (f->lx0 >= f->lx1 || c1_fila_binaria(f)) continue;
-        if (!*debe) {
-            for (int i = 0; i < KRIPTA_C1_FILAS; i++) X[i].n = 0;
-            *debe = true;
-        }
-        c1_fila_a_enteros(l, y, o->seq, &X[y % KRIPTA_C1_FILAS]);
-        cambio = true;
+    bool contorno = o->nsubs == 1;
+    if (!contorno) {
+        for (int y = ya; y < yb; y++) cambio |= c1_fila_entera(l, y, o, X, debe);
     }
     /* La caja de la franja antes de este recorte aún contiene las filas que no han muerto. Al pasar la máscara a
      * entera se conservan, como mucho, los píxeles que tocaban esa caja. */
@@ -327,7 +345,7 @@ static __attribute__((noinline)) bool c1_franja_varios(bp_c1_lote *l, c1_tmp *t,
         if (!(bp_edge_ymax(e) > (float)ya)) continue;
         double s0 = arista_subfila(e->ymin) - 4.0 * ya, s1 = arista_subfila(bp_edge_ymax(e)) - 4.0 * ya;
         c1_lado q = {.dx = e->dx_dy, .s0 = s0 > 0.0 ? (int)s0 : 0, .s1 = s1 < (double)ns ? (int)s1 : ns,
-                     .dir = bp_edge_dir(e)};
+                     .dir = bp_edge_dir(e), .arista = e};
         if (q.s0 >= q.s1) continue;
         if (!(bp_finito(e->x0) && bp_finito(e->dx_dy) && fabsf(e->x0) < 1e6f && fabsf(e->dx_dy) < 1e6f)) {
             contar = true; /* la x no es fiable */
@@ -388,9 +406,14 @@ static __attribute__((noinline)) bool c1_franja_varios(bp_c1_lote *l, c1_tmp *t,
             r = z;
             continue;
         }
+        if (contorno && ((nh == 1 && (!H[0].a || !H[0].b)) || (nh == 2 && !H[0].a && !H[1].b))) {
+            cambio |= c1_filas_tramo(l, ya + r, ya + z, H[0].b, H[nh - 1].a);
+            r = z;
+            continue;
+        }
         for (; r < z; r++) {
             int y = ya + r;
-            if (l->F[y].lx0 >= l->F[y].lx1 || (nh >= 0 && !c1_fila_en_hueco(l, y, r, H, nh, mar))) continue;
+            if (l->F[y].lx0 >= l->F[y].lx1 || (!contorno && nh >= 0 && !c1_fila_en_hueco(l, y, r, H, nh, mar))) continue;
             /* Las de la fila son las de la última contada que no han acabado y las que empiezan después. */
             int k = 0;
             for (int i = 0; i < nf; i++) {
@@ -400,6 +423,17 @@ static __attribute__((noinline)) bool c1_franja_varios(bp_c1_lote *l, c1_tmp *t,
                 if (bp_edge_ymax(&o->edges[sigue]) > (float)y) act[k++] = sigue;
             }
             nf = k;
+            if (contorno) {
+                /* Vértices, cruces y huecos interiores. Basta un intervalo si solo queda uno dentro de lo vivo. */
+                float cl[4], cr[4];
+                const int *lw = o->left_w ? &o->left_w[(size_t)y * 4u] : NULL;
+                if (c1_subfilas(o->edges, act, nf, lw, o->eo, y, l->w, t->xs, cl, cr, l)) {
+                    cambio |= c1_fila_recorte(l, y, c1_v4_de(cl), c1_v4_de(cr));
+                    continue;
+                }
+                cambio |= c1_fila_entera(l, y, o, X, debe);
+                if (l->F[y].lx0 >= l->F[y].lx1 || (nh >= 0 && !c1_fila_en_hueco(l, y, r, H, nh, mar))) continue;
+            }
             bool muere = c1_fila_varios(l, t, o, act, nf, y);
             if (muere && *debe) c1_sueltos_reponer(l, y, &X[y % KRIPTA_C1_FILAS]);
             cambio |= muere;

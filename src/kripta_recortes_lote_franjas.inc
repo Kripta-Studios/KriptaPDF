@@ -14,8 +14,9 @@
  * así que con un solo recorte el área es la cov de K0 bit a bit. Un recorte que corta cada horizontal en
  * un solo tramo (c1_un_tramo: los convexos y cualquier figura monótona en y) deja un solo tramo por subfila
  * (la intersección), que sale de las dos aristas que cortan la subfila, una de la cadena de subida y otra de la de
- * bajada (c1_cadenas, c1_franja_recorte); con uno que no lo es se cierra cada fila y mueren los píxeles que mataría K0
- * (kripta_recortes_varios.inc), o si es muy caro lo ejecuta K0 sobre la máscara (c1_ejecutar_x). Al cerrar el lote la
+ * bajada (c1_cadenas, c1_franja_recorte). Para otro contorno se comprueba por fila si la intersección conserva un
+ * solo tramo. Si no, o con varias subrutas, se cierra la fila y mueren los píxeles que mataría K0 (kripta_recortes_varios.inc).
+ * Si es muy caro lo ejecuta K0 sobre la máscara (c1_ejecutar_x). Al cerrar el lote la
  * máscara queda viva donde el área es >= 0,5, la regla de K0.
  *
  * Color de la parte viva. Si la fila es uniforme (uni), toda su parte viva tiene el color m, y la
@@ -575,12 +576,33 @@ static int c1_segmentos(const c1_ent *E, int n, int lx0, int lx1, int *bp, c1_se
     return ns;
 }
 
+/* ¿Hay algún píxel vivo en [a, b)? */
+static inline bool c1_hay_vivo(const uint8_t *m, int a, int b) {
+    for (; b - a >= 32; a += 32) {
+        uint64_t v[4];
+        memcpy(v, m + a, sizeof v);
+        if (v[0] | v[1] | v[2] | v[3]) return true;
+    }
+    for (; b - a >= 8; a += 8) {
+        uint64_t v;
+        memcpy(&v, m + a, sizeof v);
+        if (v) return true;
+    }
+    for (; a < b; a++) {
+        if (m[a]) return true;
+    }
+    return false;
+}
+
 /* La parte de cada subfila de la fila y dentro del recorte, [cl[k], cr[k]) o vacía: los tramos de
  * c1_tramos (misma x, mismo winding, mismas sujeciones a [0, w)), del primero al último. Con un recorte
  * de un solo tramo (c1_un_tramo) hay uno; más solo por redondeo de x en aristas que se cruzan, y entonces se
- * juntan. */
-static void c1_subfilas(const bp_edge *edges, const int *act, int act_len, const int *lw_row, bool eo,
-                        int y, int w, bp_act_x *xs, float *cl, float *cr) {
+ * juntan. Con l, se corta antes cada tramo por la parte viva. Si quedan dos tramos separados por algún píxel vivo
+ * de la máscara se devuelve false. Un hueco cubierto por píxeles ya muertos no afecta a la intersección. */
+static bool c1_subfilas(const bp_edge *edges, const int *act, int act_len, const int *lw_row, bool eo,
+                        int y, int w, bp_act_x *xs, float *cl, float *cr, const bp_c1_lote *l) {
+    const c1_fila *viva = l ? &l->F[y] : NULL;
+    const uint8_t *m = l ? l->mask + (size_t)y * (size_t)w : NULL;
     for (int sub = 0; sub < 4; sub++) {
         int winding = lw_row ? lw_row[sub] : 0;
         int n_xs = c1_cortes(edges, act, act_len, (double)y + c1_sub[sub], w, xs, &winding);
@@ -603,6 +625,11 @@ static void c1_subfilas(const bp_edge *edges, const int *act, int act_len, const
                 sx1 = xs[i].x > (double)w ? (double)w : xs[i].x;
             }
             double sx0 = span_x0 < 0.0 ? 0.0 : span_x0;
+            if (viva) {
+                if (sx0 < viva->xl[sub]) sx0 = viva->xl[sub];
+                if (sx1 > viva->xr[sub]) sx1 = viva->xr[sub];
+                if (sx0 < sx1 && a < b && b < sx0 && c1_hay_vivo(m, (int)b, (int)ceil(sx0))) return false;
+            }
             if (sx1 > sx0) {
                 if (sx0 < a) a = sx0;
                 if (sx1 > b) b = sx1;
@@ -611,6 +638,7 @@ static void c1_subfilas(const bp_edge *edges, const int *act, int act_len, const
         cl[sub] = (float)a;
         cr[sub] = (float)b;
     }
+    return true;
 }
 
 /* ---------------------------------------------------------------- fila: efectos */
@@ -1433,7 +1461,7 @@ static bool c1_franja_recorte(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int lo, 
             c1_matar_fila(l, y);
             cambio = true;
         } else {
-            c1_subfilas(o->edges, t->act, act_len, lw_row, o->eo, y, l->w, t->xs, cl, cr);
+            c1_subfilas(o->edges, t->act, act_len, lw_row, o->eo, y, l->w, t->xs, cl, cr, NULL);
             cambio |= c1_fila_recorte(l, y, c1_v4_de(cl), c1_v4_de(cr));
         }
     }
