@@ -232,7 +232,7 @@ static int bp_oc_ve_eval(bp_doc *doc, bp_arena *arena, bp_val *ve, int prof) {
         if (e == BP_OC_FUERA) continue;
         if (r == BP_OC_FUERA || e == (y ? BP_OC_NO : BP_OC_SI)) r = e;
     }
-    return ve->u.arr.len > 1 ? r : y ? BP_OC_SI : BP_OC_NO;
+    return ve->u.arr.len > 1 ? r : BP_OC_SI; /* sin operandos no dice nada */
 }
 
 static int bp_oc_vis_eval(bp_doc *doc, bp_arena *arena, const bp_val *v, int prof) {
