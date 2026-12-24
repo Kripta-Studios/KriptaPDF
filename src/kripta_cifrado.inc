@@ -380,7 +380,7 @@ static bool bp_cifra_copiar(bp_doc *doc, const bp_val *enc, bp_cifra *c) {
         int64_t onum = 0, ogen = 0;
         if (pos >= len) continue;
         skip_ws_comments(buf, len, &pos);
-        if (!parse_uint_token(buf, len, &pos, &onum)) continue;
+        if (!parse_uint_token(buf, len, &pos, &onum) || onum != num) continue; /* si no, se descifraría dos veces */
         skip_ws_comments(buf, len, &pos);
         if (!parse_uint_token(buf, len, &pos, &ogen)) continue;
         skip_ws_comments(buf, len, &pos);

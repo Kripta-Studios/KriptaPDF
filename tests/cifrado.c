@@ -380,6 +380,21 @@ static bool cambiar(uint8_t *pdf, size_t n, const char *de, const char *a) {
     return false;
 }
 
+/* Añade a pdf[0..n) una actualización con una entrada más, la 8, que lleva al objeto 4: el flujo del contenido. */
+static size_t entrada_repetida(uint8_t *pdf, size_t n, size_t cap) {
+    size_t obj4 = 0, tabla = 0, cola = 0, fin = 0;
+    for (size_t i = 0; i + 10 < n; i++) {
+        if (!obj4 && memcmp(pdf + i, "\n4 0 obj", 8) == 0) obj4 = i + 1;
+        if (memcmp(pdf + i, "\nxref\n", 6) == 0) tabla = i + 1;
+        if (memcmp(pdf + i, "trailer\n<<", 10) == 0) cola = i + 10;
+        if (memcmp(pdf + i, "startxref", 9) == 0) fin = i;
+    }
+    if (!obj4 || !tabla || !cola || fin <= cola) return 0;
+    const int m = snprintf((char *)pdf + n, cap - n, "xref\n8 1\n%010zu 00000 n \ntrailer\n<< /Prev %zu %.*sstartxref\n%zu\n%%%%EOF\n",
+                           obj4, tabla, (int)(fin - cola), (const char *)pdf + cola, n);
+    return m > 0 && (size_t)m < cap - n && cambiar(pdf + n, (size_t)m, "/Size 8", "/Size 9") ? n + (size_t)m : 0;
+}
+
 static const caso *buscar(const char *nombre) {
     for (int i = 0; i < NCASOS; i++) {
         if (strcmp(casos[i].nombre, nombre) == 0) return &casos[i];
@@ -401,6 +416,17 @@ int main(void) {
         for (int j = 0; j < 3; j++) ok &= abs((int)c[j] - (int)casos[i].rgb[j]) <= 2;
         COMPROBAR(ok, "%s: color (%d, %d, %d), se esperaba (%d, %d, %d)", casos[i].nombre, c[0], c[1], c[2],
                   casos[i].rgb[0], casos[i].rgb[1], casos[i].rgb[2]);
+    }
+
+    /* Dos entradas de la tabla al mismo flujo: se descifra una vez. */
+    for (int i = 0; i < NCASOS; i++) {
+        size_t n = de_hex(casos[i].hex, pdf, sizeof(pdf));
+        abrir_y_dibujar(casos[i].nombre, pdf, n, b, a);
+        static uint8_t dos[LADO * LADO * 4];
+        n = entrada_repetida(pdf, n, sizeof(pdf));
+        if (!n) continue; /* con flujo de objetos no hay tabla */
+        COMPROBAR(abrir_y_dibujar(casos[i].nombre, pdf, n, dos, b) && memcmp(a, dos, sizeof(dos)) == 0,
+                  "%s: con una entrada repetida sale distinto", casos[i].nombre);
     }
 
     /* Variantes rotas: basta con que no se cuelgue ni lea fuera (para eso, ASan). */
