@@ -48,7 +48,7 @@ int main(void) {
         dibujar_igual(d, i, LADO, px);
         for (int y = 6; y < LADO - 4; y += 3)
             for (int x = 5; x < LADO - 4; x += 3)
-                if (fallos < 40) comprobar_punto(px, LADO, i, x, y, c, 14); /* una muestra de borde de cada 16 a 32 */
+                if (fallos < 40) comprobar_punto(px, LADO, i, x, y, c, 15); /* de nueve filas, cinco: 1/18 sobre 127,5 */
     }
     bp_close(d);
     pdf_liberar(&p);

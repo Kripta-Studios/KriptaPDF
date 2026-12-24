@@ -4217,8 +4217,9 @@ typedef struct bp_caja_muestras {
     int64_t x0, x1, y0, y1, paso_x, paso_y;
 } bp_caja_muestras;
 
-/* Con saltos, lo que se corre en su eje la muestra k-ésima del otro. Siempre las mismas columnas y filas confundirían una
- * trama (rayas o puntos de 2 o 4 muestras) con un color liso; así, ocho seguidas pasan por todos los restos del salto. */
+/* Con saltos, lo que se corre la muestra k-ésima en un eje. Siempre las mismas columnas y filas confundirían una trama (rayas
+ * o puntos de 2 o 4 muestras) con un color liso; así, ocho k seguidas pasan por todos los restos del salto. Quien llama forma
+ * k con la fila y la columna, distinta en cada eje: ni la novena fila ni un ajedrez repiten el corrimiento de otra. */
 static inline int64_t bp_corrimiento(int k, int64_t paso) { return (int64_t)((unsigned)k * 5u & 7u) * paso >> 3; }
 
 static inline bp_caja_muestras bp_caja_de(double sx, double sy, double step_x, double step_y, int64_t w, int64_t h) {
@@ -4268,7 +4269,8 @@ static void *bp_render_normal_worker(void *arg) {
                 for (int64_t y = c.y0; y < c.y1; y += c.paso_y, fila++) {
                     int col = 0;
                     for (int64_t x = c.x0; x < c.x1; x += c.paso_x, col++) {
-                        const int64_t ix = x + bp_corrimiento(fila, c.paso_x), iy = y + bp_corrimiento(col, c.paso_y);
+                        const int64_t ix = x + bp_corrimiento(fila + 2 * col, c.paso_x);
+                        const int64_t iy = y + bp_corrimiento(fila + 3 * col, c.paso_y);
                         float pr = 0.0f, pg = 0.0f, pb = 0.0f, pa = 0.0f;
                         bp_norm_sample(w, ix, iy, &pr, &pg, &pb, &pa);
                         sr += pr * pa;
@@ -4588,7 +4590,8 @@ static float bp_mask_fina(const bp_mask_worker_args *w, double u, double v) {
         for (int64_t iy = c.y0; iy < c.y1; iy += c.paso_y, fila++) {
             int col = 0;
             for (int64_t ix = c.x0; ix < c.x1; ix += c.paso_x, cnt++, col++)
-                suma += bp_smask_alpha(m, mw, mh, ix + bp_corrimiento(fila, c.paso_x), iy + bp_corrimiento(col, c.paso_y));
+                suma += bp_smask_alpha(m, mw, mh, ix + bp_corrimiento(fila + 2 * col, c.paso_x),
+                                      iy + bp_corrimiento(fila + 3 * col, c.paso_y));
         }
         return cnt ? suma / (float)cnt : 0.0f;
     }
@@ -4641,7 +4644,8 @@ static void *bp_render_masked_worker(void *arg) {
                 for (int64_t y = c.y0; y < c.y1; y += c.paso_y, fila++) {
                     int col = 0;
                     for (int64_t x = c.x0; x < c.x1; x += c.paso_x, col++) {
-                        const int64_t ix = x + bp_corrimiento(fila, c.paso_x), iy = y + bp_corrimiento(col, c.paso_y);
+                        const int64_t ix = x + bp_corrimiento(fila + 2 * col, c.paso_x);
+                        const int64_t iy = y + bp_corrimiento(fila + 3 * col, c.paso_y);
                         float pr = 0.0f, pg = 0.0f, pb = 0.0f, pa = 0.0f;
                         bp_mask_sample(w, ix, iy, &pr, &pg, &pb, &pa);
                         float ma = bp_smask_alpha(w->smask, w->native_w, w->native_h, ix, iy);
