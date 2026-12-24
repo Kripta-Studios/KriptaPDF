@@ -2505,6 +2505,7 @@ typedef struct bp_ampliada {
     int largo;                  /* celdas de cada línea; oblicua, los bloques de columnas que caben en tmp */
     uint64_t **pend;            /* lo que espera más filas: una línea alineada o un bloque */
     int *hecho;                 /* el peso, o las filas, que ya tiene */
+    bool *pintadas;             /* bp_fila_sin_pintar */
     /* alineada y traspuesta */
     int64_t *fila;              /* de cada línea, en el orden de la imagen, su primera fila... */
     int *sig;                   /* ...y lo que pesa la siguiente */
@@ -2516,6 +2517,14 @@ typedef struct bp_ampliada {
     int64_t f0;                 /* el primer bloque de filas que se ve */
     double s0, s1;              /* filas de la imagen que se ven */
 } bp_ampliada;
+
+/* Una fila de la superficie se compone una vez, aunque la imagen se quede a medias con varios hilos y se repita en serie:
+ * true la primera vez que se pide la fila dy. */
+static inline bool bp_fila_sin_pintar(bool *pintadas, int dy) {
+    if (pintadas[dy]) return false;
+    pintadas[dy] = true;
+    return true;
+}
 
 static void bp_ampliada_soltar(bp_ampliada *A) {
     if (A->modo == BP_AMP_NO) return;
@@ -2642,7 +2651,7 @@ static bool bp_amp_puntos(bp_ampliada *A, double ancho, double alto) {
 /* Deja en A lo que hace falta para pintar por filas la imagen ampliada: 1; 0 si no lo está (A->modo, BP_AMP_NO) y -1 sin
  * memoria. */
 static int bp_ampliada_iniciar(bp_ampliada *A, const bp_image_info *info, bp_mat ctm, float alpha, bp_blend_mode bm,
-                               bp_surface *surf, int dx0, int dy0, int dst_w, int dst_h) {
+                               bp_surface *surf, int dx0, int dy0, int dst_w, int dst_h, bool *pintadas) {
     memset(A, 0, sizeof(*A));
     const double w = (double)info->img_w, h = (double)info->img_h;
     double ancho = 0.0, alto = 0.0;
@@ -2670,6 +2679,7 @@ static int bp_ampliada_iniciar(bp_ampliada *A, const bp_image_info *info, bp_mat
     A->bm = bm;
     A->apply_decode = !info->is_default_decode && (info->cs_type == BP_CS_RGB || info->cs_type == BP_CS_GRAY);
     A->surf = surf;
+    A->pintadas = pintadas;
     A->dx0 = dx0;
     A->dy0 = dy0;
     A->dst_w = dst_w;
@@ -2684,6 +2694,7 @@ static int bp_ampliada_iniciar(bp_ampliada *A, const bp_image_info *info, bp_mat
 }
 
 static void bp_amp_componer(const bp_ampliada *A, int dy, const uint64_t *celdas) {
+    if (!bp_fila_sin_pintar(A->pintadas, dy)) return;
     bp_composite_accum_row(A->surf, A->dy0 + dy, A->dx0, A->dst_w, celdas, A->info, A->alpha, A->bm, A->apply_decode, 0.0);
 }
 
@@ -2932,6 +2943,7 @@ typedef struct bp_par_render_ctx {
     bool          single_row_accum;
     bool          apply_decode;
     bp_ampliada  *amp;       /* NULL si no está ampliada */
+    bool         *pintadas;  /* bp_fila_sin_pintar */
     int64_t       r_vis_min;
     int64_t       r_vis_max;
     uint64_t      stop_out_bytes;
@@ -2987,6 +2999,7 @@ static void bp_par_release_dy_row(bp_par_render_ctx *c, int dy) {
     uint64_t *row_acc = c->dy_rows[dy];
     if (!row_acc) return;
     c->dy_rows[dy] = NULL;
+    c->pintadas[dy] = true;
     bp_composite_accum_row(c->surf, c->dy0 + dy, c->dx0, c->dst_w, row_acc,
                            c->info, c->alpha, c->bm, c->apply_decode, c->reparto.cob);
     if (c->free_count >= c->free_cap) {
@@ -3273,7 +3286,7 @@ static int bp_render_giant_par_flate(bp_doc *doc, size_t off, size_t src_len,
                                      const bp_image_info *info, bp_mat ctm,
                                      float alpha, bp_blend_mode bm,
                                      bp_surface *surf, int dx0, int dy0, int dx1, int dy1,
-                                     int num_threads) {
+                                     int num_threads, bool *pintadas) {
     int dst_w = dx1 - dx0;
     int dst_h = dy1 - dy0;
     size_t row_bytes = (size_t)info->img_w * (size_t)info->comps;
@@ -3298,6 +3311,7 @@ static int bp_render_giant_par_flate(bp_doc *doc, size_t off, size_t src_len,
     ctx.alpha = alpha;
     ctx.bm = bm;
     ctx.surf = surf;
+    ctx.pintadas = pintadas;
     ctx.dx0 = dx0;
     ctx.dy0 = dy0;
     ctx.dst_w = dst_w;
@@ -3338,7 +3352,7 @@ static int bp_render_giant_par_flate(bp_doc *doc, size_t off, size_t src_len,
 
     int *span_s = NULL, *span_e = NULL;
     bp_ampliada amp;
-    const int hay = bp_ampliada_iniciar(&amp, info, ctm, alpha, bm, surf, dx0, dy0, dst_w, dst_h);
+    const int hay = bp_ampliada_iniciar(&amp, info, ctm, alpha, bm, surf, dx0, dy0, dst_w, dst_h, pintadas);
     if (hay < 0) goto oom;
     if (hay > 0) {
         ctx.amp = &amp;
@@ -3431,8 +3445,8 @@ static int bp_render_giant_par_flate(bp_doc *doc, size_t off, size_t src_len,
         }
     }
 
-    /* Cortada o rota, y sin nada pintado todavía: en serie sale lo que haya. */
-    if (rc < 0 && !axis_aligned) rc = 1;
+    /* Cortada o rota: en serie sale lo que haya, en las filas que no están en pintadas. */
+    if (rc < 0) rc = 1;
 
     for (int t = 0; t < nthreads; t++) free(ctx.thread_row_acc[t]);
     if (ctx.dy_rows) {
@@ -3472,7 +3486,7 @@ oom:
 /* La imagen, de fila en fila con un hilo que la infla. amp, si está ampliada; si no, NULL. */
 static int bp_render_giant_serie(bp_doc *doc, size_t off, size_t src_len, const bp_image_info *info,
                                  bp_mat ctm, float alpha, bp_blend_mode bm,
-                                 bp_surface *surf, int dx0, int dy0, int dst_w, int dst_h, bp_ampliada *amp) {
+                                 bp_surface *surf, int dx0, int dy0, int dst_w, int dst_h, bp_ampliada *amp, bool *pintadas) {
     size_t row_bytes = (size_t)info->img_w * (size_t)info->comps;
 
     /* Geometry classification for O(1) span lookup */
@@ -3624,8 +3638,9 @@ static int bp_render_giant_serie(bp_doc *doc, size_t off, size_t src_len, const 
                     for (int k = 0; k < n; k++) {
                         if (dy[k] != cur_dy) {
                             if (cur_dy >= 0) {
-                                bp_composite_accum_row(surf, dy0 + cur_dy, dx0, dst_w, row_acc_buf,
-                                                       info, alpha, bm, apply_decode, reparto.cob);
+                                if (bp_fila_sin_pintar(pintadas, cur_dy))
+                                    bp_composite_accum_row(surf, dy0 + cur_dy, dx0, dst_w, row_acc_buf,
+                                                           info, alpha, bm, apply_decode, reparto.cob);
                                 memset(row_acc_buf, 0, n_u64 * sizeof(uint64_t));
                             }
                             cur_dy = dy[k];
@@ -3710,7 +3725,7 @@ static int bp_render_giant_serie(bp_doc *doc, size_t off, size_t src_len, const 
         return bp_ampliada_acabar(amp) ? 0 : -1;
     }
     if (axis_aligned) {
-        if (cur_dy >= 0) {
+        if (cur_dy >= 0 && bp_fila_sin_pintar(pintadas, cur_dy)) {
             bp_composite_accum_row(surf, dy0 + cur_dy, dx0, dst_w, row_acc_buf,
                                    info, alpha, bm, apply_decode, reparto.cob);
         }
@@ -3738,20 +3753,24 @@ static int bp_render_giant_streaming(bp_doc *doc, const bp_val *img_stm, const b
      * pintar, y no se reservan las tablas por columna y por fila (W y H de hasta 2^24) ni el anillo de filas. */
     if ((uint64_t)src_len * (info->is_flate ? 1032u : 1u) < (uint64_t)info->img_w * (uint64_t)info->comps) return 0;
 
+    bool *pintadas = (bool *)calloc((size_t)(dy1 - dy0), sizeof(bool));
+    if (!pintadas) return -1;
+    int rc = 1;
     /* Con predictor (los píxeles ya son más de 16 MiB) compensa desde mucho menos: en serie, además, se deshace. */
     if (info->is_flate && src_len >= (info->predictor <= 1 ? 16u : 1u) * 1024u * 1024u && num_threads >= 2) {
-        int prc = bp_render_giant_par_flate(doc, off, src_len, info, ctm, alpha, bm,
-                                            surf, dx0, dy0, dx1, dy1, num_threads);
-        if (prc == 0) return 0;
-        if (prc < 0 && info->predictor <= 1) return -1;
-        /* prc == 1: el flujo no se puede partir, o está roto y no se ha pintado nada; sigue un solo hilo */
+        rc = bp_render_giant_par_flate(doc, off, src_len, info, ctm, alpha, bm,
+                                       surf, dx0, dy0, dx1, dy1, num_threads, pintadas);
+        if (rc < 0 && info->predictor > 1) rc = 1;
+        /* rc == 1: el flujo no se puede partir, o está roto; sigue un solo hilo */
     }
-    bp_ampliada amp;
-    const int hay = bp_ampliada_iniciar(&amp, info, ctm, alpha, bm, surf, dx0, dy0, dx1 - dx0, dy1 - dy0);
-    if (hay < 0) return -1;
-    const int rc = bp_render_giant_serie(doc, off, src_len, info, ctm, alpha, bm, surf, dx0, dy0, dx1 - dx0, dy1 - dy0,
-                                         hay > 0 ? &amp : NULL);
-    bp_ampliada_soltar(&amp);
+    if (rc == 1) {
+        bp_ampliada amp;
+        const int hay = bp_ampliada_iniciar(&amp, info, ctm, alpha, bm, surf, dx0, dy0, dx1 - dx0, dy1 - dy0, pintadas);
+        rc = hay < 0 ? -1 : bp_render_giant_serie(doc, off, src_len, info, ctm, alpha, bm, surf, dx0, dy0, dx1 - dx0,
+                                                  dy1 - dy0, hay > 0 ? &amp : NULL, pintadas);
+        bp_ampliada_soltar(&amp);
+    }
+    free(pintadas);
     return rc;
 }
 

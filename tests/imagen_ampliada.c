@@ -55,6 +55,7 @@ static void pintar(bool tiras, const char *matriz, uint8_t *px) {
 
 static int lado = LADO;   /* píxeles de lado de la página de gris() */
 static double llega = 1; /* la parte del flujo que no se ha perdido */
+static double alfa = 1;
 
 /* Una imagen de w x h grises (muestra), con esa matriz y en `veces` tiras verticales que cubren la página. */
 static void gris(int w, int h, uint8_t (*muestra)(int, int), bool comprimida, const char *matriz, int veces, int hilos, uint8_t *px) {
@@ -77,12 +78,12 @@ static void gris(int w, int h, uint8_t (*muestra)(int, int), bool comprimida, co
     texto c = {0};
     for (int k = 0; k < veces; k++) {
         const double ancho = (double)LADO / veces;
-        poner(&c, "q %.4f 0 %.4f %d re W n %s cm /I Do Q\n", k * ancho, ancho, LADO, matriz);
+        poner(&c, "q /G gs %.4f 0 %.4f %d re W n %s cm /I Do Q\n", k * ancho, ancho, LADO, matriz);
     }
     pdf p = {0};
     pdf_arbol(&p, 1, 3, 1);
-    pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] /Contents 4 0 R /Resources << /XObject << /I 5 0 R >> >> >>",
-               LADO, LADO);
+    pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] /Contents 4 0 R /Resources << /XObject << /I 5 0 R >>"
+                   " /ExtGState << /G << /ca %.2f >> >> >> >>", LADO, LADO, alfa);
     pdf_flujo(&p, c.b, c.n, "%s", "");
     pdf_flujo(&p, z.b, z.n, "/Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceGray /BitsPerComponent 8"
                             " /Filter /FlateDecode", w, h);
@@ -193,15 +194,21 @@ int main(void) {
         corridos += v >= 0.0 && fabs(entera[4 * k] - v) > 30.0;
     }
     COMPROBAR(llenos > 20000 && corridos == 0, "con sesgo: %d píxeles de %d no son la media", corridos, llenos);
-    /* Cortada por la mitad: con ocho hilos sale lo mismo que con uno. */
-    llega = 0.5;
-    gris(4800, 8000, trama, false, "5200 700 -600 4600 -2000 -2300", 1, 1, entera);
-    gris(4800, 8000, trama, false, "5200 700 -600 4600 -2000 -2300", 1, 8, trozos);
-    llega = 1;
-    int queda = 0;
-    for (int k = 0; k < LADO * LADO; k++) queda += entera[4 * k] != 255;
-    COMPROBAR(queda > LADO * LADO / 10, "cortada: solo quedan %d píxeles", queda);
-    COMPROBAR(memcmp(entera, trozos, sizeof(entera)) == 0, "cortada: distinta con 1 y con 8 hilos");
+    /* Cortada, con ocho hilos sale lo mismo que con uno, y con alfa no se pinta dos veces: oblicua, reducida, reducida y
+     * boca abajo, ampliada, de lado. */
+    static const char *const cortadas[] = {"5200 700 -600 4600 -2000 -2300", "360 0 0 380 20 10", "360 0 0 -380 20 390",
+                                           "5200 0 0 9000 -2000 -8000", "0 380 -360 0 380 10"};
+    alfa = 0.5;
+    for (int i = 0; i < (int)(sizeof(cortadas) / sizeof(cortadas[0])); i++) {
+        llega = i % 2 ? 0.9 : 0.5;
+        gris(4800, 8000, trama, false, cortadas[i], 1, 1, entera);
+        gris(4800, 8000, trama, false, cortadas[i], 1, 8, trozos);
+        int queda = 0;
+        for (int k = 0; k < LADO * LADO; k++) queda += entera[4 * k] != 255;
+        COMPROBAR(queda > LADO * LADO / 10, "cortada %d: solo quedan %d píxeles", i, queda);
+        COMPROBAR(memcmp(entera, trozos, sizeof(entera)) == 0, "cortada %d: distinta con 1 y con 8 hilos", i);
+    }
+    llega = alfa = 1;
     /* 66 filas o columnas, a treinta píxeles cada una, y en el otro eje 200 por píxel, girada 23 grados. */
     enum { GRANDE = 2000 };
     static uint8_t grande[GRANDE * GRANDE * 4];

@@ -16,6 +16,7 @@
 
 static void bp_g60_componer(void *user, int dy, const uint64_t *celdas) {
     bp_par_render_ctx *c = (bp_par_render_ctx *)user;
+    if (c->info->predictor <= 1) c->pintadas[dy] = true; /* con predictor, lo que no sale se deshace (bp_pred_restaurar) */
     bp_composite_accum_row(c->surf, c->dy0 + dy, c->dx0, c->dst_w, celdas, c->info, c->alpha, c->bm,
                            c->apply_decode, c->reparto.cob);
 }
