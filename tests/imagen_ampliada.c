@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* Una imagen de más de 16 MiB, de las que se leen por filas, ampliada: no deja huecos, ni girada ni oblicua, ni pierde la
  * fila que asoma por el borde de la página; y con un recorte sale lo mismo que sin él, y con ocho hilos lo mismo que con uno.
- * Pintada quinientas veces sigue saliendo, y reducida en un eje da la media de lo que cae en cada píxel. Sale con 0 si todo va
- * bien. */
+ * Pintada quinientas veces sigue saliendo, y reducida en un eje da la media de lo que cae en cada píxel. Lo que cuesta va
+ * con lo que se pinta, y no con lo que mide la matriz ni con las filas o columnas que sobran. Sale con 0 si todo va bien. */
+#include <time.h>
 #include <zlib.h>
 
 #include "prueba.h"
@@ -48,6 +49,8 @@ static void pintar(bool tiras, const char *matriz, uint8_t *px) {
     pdf_liberar(&p);
 }
 
+static int lado = LADO; /* píxeles de lado de la página de gris() */
+
 /* Una imagen de w x h grises (muestra), con esa matriz y en `veces` tiras verticales que cubren la página. */
 static void gris(int w, int h, uint8_t (*muestra)(int, int), bool comprimida, const char *matriz, int veces, int hilos, uint8_t *px) {
     const size_t n = (size_t)w * (size_t)h;
@@ -81,13 +84,14 @@ static void gris(int w, int h, uint8_t (*muestra)(int, int), bool comprimida, co
     free(z.b);
     pdf_acabar(&p);
     bp_doc *d = pdf_abrir(&p);
-    dibujar(d, 0, LADO, LADO, hilos, px);
+    dibujar(d, 0, lado, lado, hilos, px);
     bp_close(d);
     pdf_liberar(&p);
 }
 
 static uint8_t trama(int x, int y) { return (uint8_t)((x * 37 + y * 91 + x * y) % 200); }
 static uint8_t de_cinco_en_cinco(int x, int y) { (void)x; return (uint8_t)(y % 5 * 40); } /* 80 de media */
+static uint8_t columnas_de_cinco(int x, int y) { (void)y; return (uint8_t)(x % 5 * 40); }
 static uint8_t oscura(int x, int y) { (void)x; (void)y; return 60; }
 
 /* Cuántos píxeles se alejan más de tol del gris v. */
@@ -132,6 +136,27 @@ int main(void) {
     for (int i = 0; i < 2; i++) {
         gris(600, 30000, de_cinco_en_cinco, true, reducidas[i], 1, 1, entera);
         COMPROBAR(lejos(entera, 80, 6) == 0, "%s: %d píxeles no son la media", reducidas[i], lejos(entera, 80, 6));
+    }
+    /* Dos filas de 8,4 millones de columnas, que miden mil millones de puntos de alto: oblicuas, y se ve un trocito. */
+    clock_t t0 = clock();
+    gris(8400000, 2, oscura, true, "368.4 155.8 -389418342.3 921060994 194709187 -460530375", 1, 1, entera);
+    const double enorme = (double)(clock() - t0) / CLOCKS_PER_SEC;
+    COMPROBAR(enorme < 3.0, "de mil millones de puntos: %.2f s de CPU", enorme);
+    COMPROBAR(lejos(entera, 60, 0) < LADO * LADO, "de mil millones de puntos: no se pinta nada");
+    /* 66 filas o columnas, a treinta píxeles cada una, y en el otro eje 200 por píxel, girada 23 grados. */
+    enum { GRANDE = 2000 };
+    static uint8_t grande[GRANDE * GRANDE * 4];
+    lado = GRANDE;
+    for (int i = 0; i < 2; i++) {
+        t0 = clock();
+        gris(i ? 66 : 400000, i ? 400000 : 66, i ? de_cinco_en_cinco : columnas_de_cinco, true,
+             "368.4 155.8 -155.8 368.4 93.7 -62", 1, 1, grande);
+        const double t = (double)(clock() - t0) / CLOCKS_PER_SEC;
+        int malos = 0;
+        for (int y = 750; y < 1250; y++) /* el centro de la página, todo dentro */
+            for (int x = 750; x < 1250; x++) malos += abs(grande[4 * (y * GRANDE + x)] - 80) > 6;
+        COMPROBAR(malos == 0, "densa %d: %d píxeles no son la media", i, malos);
+        COMPROBAR(t < 3.0, "densa %d: %.2f s de CPU", i, t);
     }
     return resultado("imagen_ampliada");
 }

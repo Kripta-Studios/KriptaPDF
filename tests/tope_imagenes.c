@@ -3,7 +3,8 @@
  * imagen Flate de 8000 x 8000 con su /SMask, pintada doce veces, sale las doce, y también el formulario comprimido que va
  * detrás. Las dos páginas son iguales: el tope empieza de nuevo en cada una. Y lo que el flujo da de más, en una imagen
  * pequeña o entre dos filtros, no se infla cada vez que se pinta. Una página agotada por otras imágenes sigue pintando las
- * Flate, aunque traigan una fila de más. Y de una ASCII85 y Flate no se cuenta dos veces lo que da. Sale con 0 si todo va bien. */
+ * Flate, aunque traigan una fila de más. Y de una ASCII85 y Flate no se cuenta dos veces lo que da,
+ * pero sí lo que da ASCII85 si Flate no saca nada. Sale con 0 si todo va bien. */
 #include <time.h>
 #include <zlib.h>
 
@@ -153,6 +154,34 @@ static void a85_y_flate(void) {
     pdf_liberar(&p);
 }
 
+/* CPU de pintar veces veces una imagen que en ASCII85 son 8 MB y en Flate, nada. */
+static double a85_sin_flate(int veces) {
+    enum { GRUPOS = 2000000 };
+    char *a = (char *)malloc(5 * GRUPOS + 2);
+    if (!a) exit(2);
+    memset(a, '!', 5 * GRUPOS); /* ceros, que no son un flujo de Flate */
+    memcpy(a + 5 * GRUPOS, "~>", 2);
+    texto c = {0};
+    for (int i = 0; i < veces; i++) anadir(&c, "q 90 0 0 90 9 9 cm /I Do Q\n", 27);
+    pdf p = {0};
+    pdf_arbol(&p, 1, 3, 1);
+    pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 120 120] /Contents 4 0 R /Resources << /XObject << /I 5 0 R >> >> >>");
+    pdf_flujo(&p, c.b, c.n, "%s", "");
+    pdf_flujo(&p, a, 5 * GRUPOS + 2, "/Type /XObject /Subtype /Image /Width 10 /Height 10 /ColorSpace /DeviceGray /BitsPerComponent 8"
+                                     " /Filter [/ASCII85Decode /FlateDecode]");
+    free(a);
+    free(c.b);
+    pdf_acabar(&p);
+    static uint8_t px[LADO * LADO * 4];
+    bp_doc *d = pdf_abrir(&p);
+    const clock_t t0 = clock();
+    dibujar(d, 0, LADO, LADO, 1, px);
+    const double t = (double)(clock() - t0) / CLOCKS_PER_SEC;
+    bp_close(d);
+    pdf_liberar(&p);
+    return t;
+}
+
 int main(void) {
     pdf p = {0};
     pdf_arbol(&p, 2, 3, 1);
@@ -200,6 +229,9 @@ int main(void) {
     }
     const double una = bomba_fax(1), todas = bomba_fax(32);
     COMPROBAR(todas <= 8 * una + 0.05, "fax: %.2f s de CPU pintada 32 veces y %.2f una", todas, una);
+    /* en los 2 GiB de la página caben 268 */
+    const double cien = a85_sin_flate(100), mil = a85_sin_flate(1000);
+    COMPROBAR(mil <= 5 * cien + 0.05, "ASCII85 sin Flate: %.2f s de CPU pintada 1000 veces y %.2f 100", mil, cien);
     tras_agotar();
     a85_y_flate();
     return resultado("tope_imagenes");

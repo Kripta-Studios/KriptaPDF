@@ -727,8 +727,8 @@ static const bp_val *bp_fax_parms(bp_doc *doc, bp_arena *arena, const bp_val *p)
  * comprimidas ocupan muy poco: veinte de 8000 x 8000 con su /SMask son 5 GB y caben en 17 MB. Aparte, no dejan sin
  * formularios ni fuentes al resto de la página. Ahí solo va lo que cabe en las medidas de la imagen (bp_dec_cabe): lo que
  * el flujo dé de más es de la página, y una de 10 x 10 que se infla a 2 GiB la agota a la primera.
- * De una cadena de filtros se cuenta lo que da cada uno, no solo el último; de ASCIIHexDecode y ASCII85Decode, si hay otro
- * detrás, solo lo que pase de lo que leen, porque dan menos bytes que los del fichero (salvo las `z` de ASCII85). */
+ * De una cadena de filtros se cuenta lo que da cada uno, no solo el último; y si detrás de
+ * ASCIIHexDecode o de ASCII85Decode hay otro, lo que dé más de los dos: el mismo contenido no se cuenta dos veces. */
 #define BP_DEC_POR_BYTE 16u
 #define BP_DEC_MIN ((size_t)2 << 30)
 #define BP_DEC_MAX ((size_t)8 << 30)
@@ -871,19 +871,21 @@ uint8_t *bp_decode_stream(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, s
         }
     }
     size_t cur_len = len;
+    size_t debe = 0; /* lo que dio un filtro ASCII y aún no está en la cuenta */
 
     for (int i = 0; i < n_filters; i++) {
         const bp_val *f = filters[i];
         const bp_val *p = parms[i];
         uint8_t *next = NULL;
         size_t next_len = 0;
+        debe = i > 0 && apuntado < cur_len ? cur_len - apuntado : 0;
 
         if (bp_name_eq(f, "FlateDecode", "Fl")) {
             int rf = bp_flate_decompress(cur, cur_len, &next, &next_len, tope);
             if (rf != 0) {
                 if (rf == -3) bp_dec_apuntar(doc, tope, cabe); /* el trabajo hecho */
                 free(cur);
-                return NULL;
+                goto roto;
             }
             free(cur);
             bp_dec_apuntar(doc, next_len, cabe);
@@ -893,7 +895,7 @@ uint8_t *bp_decode_stream(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, s
         } else if (bp_name_eq(f, "ASCIIHexDecode", "AHx")) {
             next = bp_decode_ascii_hex(cur, cur_len, &next_len);
             free(cur);
-            if (!next) return NULL;
+            if (!next) goto roto;
             apuntado = next_len > cur_len ? next_len - cur_len : 0;
             bp_dec_apuntar(doc, apuntado, 0);
             cur = next;
@@ -901,7 +903,7 @@ uint8_t *bp_decode_stream(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, s
         } else if (bp_name_eq(f, "ASCII85Decode", "A85")) {
             next = bp_decode_ascii85(cur, cur_len, &next_len);
             free(cur);
-            if (!next) return NULL;
+            if (!next) goto roto;
             apuntado = next_len > cur_len ? next_len - cur_len : 0;
             bp_dec_apuntar(doc, apuntado, 0);
             cur = next;
@@ -911,7 +913,7 @@ uint8_t *bp_decode_stream(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, s
             free(cur);
             if (!next) {
                 __atomic_add_fetch(&doc->dec_pagina, (int64_t)tope, __ATOMIC_RELAXED);
-                return NULL;
+                goto roto;
             }
             bp_dec_apuntar(doc, next_len, 0);
             apuntado = SIZE_MAX;
@@ -926,7 +928,7 @@ uint8_t *bp_decode_stream(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, s
             free(cur);
             if (!next) {
                 __atomic_add_fetch(&doc->dec_pagina, (int64_t)tope, __ATOMIC_RELAXED);
-                return NULL;
+                goto roto;
             }
             bp_dec_apuntar(doc, next_len, 0);
             apuntado = SIZE_MAX;
@@ -944,11 +946,11 @@ uint8_t *bp_decode_stream(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, s
             if (fh <= 0) fh = bp_val_int(bp_dict_get(rp, "Rows"), 0);
             if (fw <= 0 || fh <= 0 || fw > (int64_t)BP_FAX_MAX_COLUMNS || fh > (int64_t)BP_FAX_MAX_ROWS) {
                 free(cur);
-                return NULL;
+                goto roto;
             }
             next = bp_fax_decode(cur, cur_len, (int)fw, (int)fh, rp);
             free(cur);
-            if (!next) return NULL;
+            if (!next) goto roto;
             next_len = (((size_t)fw + 7u) >> 3) * (size_t)fh;
             bp_dec_apuntar(doc, next_len, 0);
             apuntado = SIZE_MAX;
@@ -957,7 +959,7 @@ uint8_t *bp_decode_stream(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, s
         } else if (bp_name_eq(f, "JBIG2Decode", NULL)) {
             next = bp_jbig2(doc, arena, dict, p, cur, cur_len, &next_len);
             free(cur);
-            if (!next) return NULL;
+            if (!next) goto roto;
             bp_dec_apuntar(doc, next_len, 0);
             apuntado = SIZE_MAX;
             cur = next;
@@ -967,13 +969,18 @@ uint8_t *bp_decode_stream(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, s
         } else {
             /* Un filtro que no está en ISO 32000 (7.4): lo que queda no son los datos, y pintarlo sería ruido. */
             free(cur);
-            return NULL;
+            goto roto;
         }
+        if (debe > cur_len) bp_dec_apuntar(doc, debe - cur_len, 0);
     }
 
     if (apuntado < cur_len) bp_dec_apuntar(doc, cur_len - apuntado, cabe);
     if (out_len) *out_len = cur_len;
     return cur;
+
+roto:
+    bp_dec_apuntar(doc, debe, 0);
+    return NULL;
 }
 
 #include "kripta_flujo_inicio.inc"
@@ -2471,11 +2478,12 @@ static void bp_reparto_acumular(uint64_t * restrict acc, const uint64_t * restri
  *    toma la fila de la imagen de su centro o, suave, las dos vecinas, cada una con su peso. A lo largo de la línea, la
  *    media de las muestras que caen en la celda o, si también está ampliada, igual que entre filas.
  *  - Oblicua, con muestras a más de medio píxel: cada muestra se parte en puntos a medio píxel como mucho, y así en todo
- *    píxel cae alguno. */
+ *    píxel cae alguno. Si en el otro eje sobran, se suman antes en bloques: cuentan todas, y los puntos van con el tamaño
+ *    de lo que se pinta. */
 enum { BP_AMP_NO = 0, BP_AMP_ALINEADA, BP_AMP_TRASPUESTA, BP_AMP_OBLICUA };
 #define BP_AMP_UNO 256          /* el peso de una fila o columna entera */
 #define BP_AMP_SUAVE 2.0        /* desde esta ampliación, cada muestra es un rectángulo plano: como MuPDF; PDFium, algo después */
-#define BP_AMP_DENSA 64.0       /* filas (o columnas) por píxel que bastan si en el otro eje hay que partir las muestras */
+#define BP_AMP_DENSA 4.0        /* bloques de filas (o de columnas) por píxel si en el otro eje hay que partir las muestras */
 
 typedef struct bp_ampliada {
     int modo;
@@ -2488,25 +2496,20 @@ typedef struct bp_ampliada {
     int dx0, dy0, dst_w, dst_h;
     uint64_t *accum;            /* todas las celdas; alineada no hace falta */
     pthread_mutex_t mu[64];     /* por filas de celdas */
+    int n;                      /* líneas; oblicua, bloques de filas que se ven */
+    int largo;                  /* celdas de cada línea; oblicua, bloques de columnas que se ven */
+    uint64_t **pend;            /* lo que espera más filas: una línea alineada o un bloque */
+    int *hecho;                 /* el peso, o las filas, que ya tiene */
     /* alineada y traspuesta */
-    int n, largo;               /* líneas y celdas de cada una */
     int64_t *fila;              /* de cada línea, en el orden de la imagen, su primera fila... */
     int *sig;                   /* ...y lo que pesa la siguiente */
     int *cols;                  /* de cada celda, [s, e) y, si es suave, lo que pesa la columna s + 1 */
-    uint64_t **pend;            /* alineada: líneas a las que les falta una fila */
-    int *hecho;                 /* el peso que ya tienen */
     /* oblicua */
     int64_t ka, kc;             /* partes de cada columna y de cada fila */
+    int64_t junta_c, junta_f;   /* columnas y filas de cada bloque: 1, o su parte es 1 */
+    int64_t b0, f0;             /* los primeros bloques de columnas y de filas que se ven */
     double s0, s1;              /* filas de la imagen que se ven */
-    uint32_t una_de;            /* si sobran filas, se lee una de cada tantas */
-    int *lista;                 /* si sobran columnas, las que se leen */
-    int64_t n_lista;
 } bp_ampliada;
-
-/* Una de cada una_de, repartidas sin periodo (sucesión de Weyl): a saltos iguales, una trama de la imagen se vería falsa. */
-static inline bool bp_amp_toca(int64_t i, uint32_t una_de) {
-    return una_de <= 1 || (uint32_t)((uint64_t)i * 2654435769u) < UINT32_MAX / una_de;
-}
 
 static void bp_ampliada_soltar(bp_ampliada *A) {
     if (A->modo == BP_AMP_NO) return;
@@ -2516,7 +2519,6 @@ static void bp_ampliada_soltar(bp_ampliada *A) {
     free(A->fila);
     free(A->sig);
     free(A->cols);
-    free(A->lista);
     free(A->accum);
     for (int i = 0; i < 64; i++) pthread_mutex_destroy(&A->mu[i]);
     A->modo = BP_AMP_NO;
@@ -2586,21 +2588,33 @@ static bool bp_amp_puntos(bp_ampliada *A, double ancho, double alto) {
     const double w = (double)A->info->img_w, h = (double)A->info->img_h;
     A->accum = (uint64_t *)calloc((size_t)A->dst_w * (size_t)A->dst_h * 4u, sizeof(uint64_t));
     if (!A->accum) return false;
-    A->s0 = h;
-    A->s1 = 0.0;
+    if (A->kc == 1 && h / fmax(alto, 1.0) >= 2.0 * BP_AMP_DENSA) A->junta_f = (int64_t)(h / fmax(alto, 1.0) / BP_AMP_DENSA);
+    if (A->ka == 1 && w / fmax(ancho, 1.0) >= 2.0 * BP_AMP_DENSA) A->junta_c = (int64_t)(w / fmax(ancho, 1.0) / BP_AMP_DENSA);
+    /* Lo que se ve de la imagen, con un punto de margen: una parte de fila, y no una fila, que puede tener millones. */
+    double u0 = w, u1 = 0.0, s0 = h, s1 = 0.0;
     for (int i = 0; i < 4; i++) {
         double u, v;
         bp_mat_apply(A->inv, (double)A->dx0 + (i & 1 ? (double)A->dst_w : 0.0), (double)A->dy0 + (i & 2 ? (double)A->dst_h : 0.0), &u, &v);
-        A->s0 = fmin(A->s0, (1.0 - v) * h - 1.0);
-        A->s1 = fmax(A->s1, (1.0 - v) * h + 1.0);
+        u0 = fmin(u0, u * w);
+        u1 = fmax(u1, u * w);
+        s0 = fmin(s0, (1.0 - v) * h);
+        s1 = fmax(s1, (1.0 - v) * h);
     }
-    if (A->kc == 1 && h / fmax(alto, 1.0) >= 2.0 * BP_AMP_DENSA) A->una_de = (uint32_t)(h / fmax(alto, 1.0) / BP_AMP_DENSA);
-    if (A->ka == 1 && w / fmax(ancho, 1.0) >= 2.0 * BP_AMP_DENSA) {
-        const uint32_t una_de = (uint32_t)(w / fmax(ancho, 1.0) / BP_AMP_DENSA);
-        A->lista = (int *)malloc((size_t)A->info->img_w * sizeof(int));
-        if (!A->lista) return false;
-        for (int64_t c = 0; c < A->info->img_w; c++)
-            if (bp_amp_toca(c, una_de)) A->lista[A->n_lista++] = (int)c;
+    A->s0 = s0 - 2.0 / (double)A->kc;
+    A->s1 = s1 + 2.0 / (double)A->kc;
+    u0 = fmin(fmax(floor(u0) - 1.0, 0.0), w);
+    u1 = fmin(fmax(ceil(u1) + 1.0, u0), w);
+    s0 = fmin(fmax(floor(A->s0), 0.0), h);
+    s1 = fmin(fmax(ceil(A->s1), s0), h);
+    A->b0 = (int64_t)u0 / A->junta_c;
+    A->largo = (int)(((int64_t)u1 + A->junta_c - 1) / A->junta_c - A->b0);
+    A->f0 = (int64_t)s0 / A->junta_f;
+    if (A->junta_f > 1) {
+        A->n = (int)(((int64_t)s1 + A->junta_f - 1) / A->junta_f - A->f0);
+        if (A->n < 0) A->n = 0;
+        A->pend = (uint64_t **)calloc((size_t)A->n + 1u, sizeof(uint64_t *));
+        A->hecho = (int *)calloc((size_t)A->n + 1u, sizeof(int));
+        if (!A->pend || !A->hecho) return false;
     }
     return true;
 }
@@ -2642,6 +2656,7 @@ static int bp_ampliada_iniciar(bp_ampliada *A, const bp_image_info *info, bp_mat
     A->dst_h = dst_h;
     A->ka = ka;
     A->kc = kc;
+    A->junta_c = A->junta_f = 1;
     for (int i = 0; i < 64; i++) pthread_mutex_init(&A->mu[i], NULL);
     if (modo == BP_AMP_OBLICUA ? bp_amp_puntos(A, ancho, alto) : bp_amp_lineas(A)) return 1;
     bp_ampliada_soltar(A);
@@ -2663,50 +2678,39 @@ static inline void bp_amp_recorta(double x0, double paso, int largo, double *t0,
     *t1 = fmin(*t1, ceil(fmax(p, q)) + 2.0);
 }
 
-static int64_t bp_amp_en_lista(const bp_ampliada *A, int64_t col) {
-    int64_t lo = 0, hi = A->n_lista;
-    while (lo < hi) {
-        const int64_t m = lo + (hi - lo) / 2;
-        if (A->lista[m] < col) lo = m + 1;
-        else hi = m;
+/* Las sumas de los bloques de columnas que se ven de una fila. */
+static void bp_amp_bloques(const bp_ampliada *A, const uint8_t *fila, uint64_t *tmp) {
+    const bp_image_info *info = A->info;
+    kripta_cmyk8 cmyk = {0};
+    memset(tmp, 0, (size_t)A->largo * 4u * sizeof(uint64_t));
+    for (int j = 0; j < A->largo; j++) {
+        const int64_t c0 = (A->b0 + j) * A->junta_c, c1 = c0 + A->junta_c < info->img_w ? c0 + A->junta_c : info->img_w;
+        bp_accum_span_rgb(fila, (int)c0, (int)c1, tmp + (size_t)j * 4u, info->cs_type, info->palette, &cmyk);
     }
-    return lo;
 }
 
-static void bp_amp_fila_oblicua(bp_ampliada *A, int64_t r, const uint8_t *fila) {
-    if ((double)(r + 1) < A->s0 || (double)r > A->s1 || !bp_amp_toca(r, A->una_de)) return;
-    const bp_image_info *info = A->info;
+/* Reparte entre las celdas las filas [r, r + filas) de la imagen, con sus columnas ya sumadas en bloques. */
+static void bp_amp_puntear(bp_ampliada *A, int64_t r, int64_t filas, const uint64_t *bloques) {
     const bp_mat m = A->ctm;
-    const double kc = (double)A->kc, n = (double)info->img_w * (double)A->ka, sx = m.a / n, sy = m.b / n;
+    const double kc = (double)A->kc, h = (double)A->info->img_h;
+    /* De un punto al siguiente de la fila: una parte de columna o un bloque de columnas. */
+    const double paso = (double)A->junta_c / ((double)A->info->img_w * (double)A->ka), sx = m.a * paso, sy = m.b * paso;
     const int64_t j0 = (int64_t)fmax(0.0, floor((A->s0 - (double)r) * kc) - 1.0);
     const int64_t j1 = (int64_t)fmin(kc, ceil((A->s1 - (double)r) * kc) + 1.0);
-    kripta_cmyk8 cmyk = {0};
-    uint64_t c[4] = {0, 0, 0, 0};
-    int64_t leida = -1;
     for (int64_t j = j0; j < j1; j++) {
-        const double v = 1.0 - ((double)r + ((double)j + 0.5) / kc) / (double)info->img_h;
+        const double v = 1.0 - ((double)r + (double)filas * (((double)j + 0.5) / kc)) / h;
         const double x0 = m.c * v + m.e, y0 = m.d * v + m.f;
-        double t0 = 0.0, t1 = n;
+        double t0 = (double)(A->b0 * A->ka), t1 = (double)((A->b0 + A->largo) * A->ka);
         bp_amp_recorta(x0 - (double)A->dx0, sx, A->dst_w, &t0, &t1);
         bp_amp_recorta(y0 - (double)A->dy0, sy, A->dst_h, &t0, &t1);
         if (!(t0 < t1)) continue;
-        int64_t i = (int64_t)t0, fin = (int64_t)t1;
-        if (A->lista) {
-            i = bp_amp_en_lista(A, i);
-            fin = bp_amp_en_lista(A, fin);
-        }
         int cerrada = -1;
-        for (; i < fin; i++) {
-            const int64_t t = A->lista ? A->lista[i] : i;
+        const int64_t fin = (int64_t)t1;
+        for (int64_t t = (int64_t)t0; t < fin; t++) {
             const double p = (double)t + 0.5;
             const int dx = bp_ent(floor(x0 + p * sx)) - A->dx0, dy = bp_ent(floor(y0 + p * sy)) - A->dy0;
             if ((unsigned)dx >= (unsigned)A->dst_w || (unsigned)dy >= (unsigned)A->dst_h) continue;
-            const int64_t col = A->ka == 1 ? t : t / A->ka;
-            if (col != leida) {
-                memset(c, 0, sizeof(c));
-                bp_accum_span_rgb(fila, (int)col, (int)col + 1, c, info->cs_type, info->palette, &cmyk);
-                leida = col;
-            }
+            const uint64_t *c = bloques + (size_t)((A->ka == 1 ? t : t / A->ka) - A->b0) * 4u;
             if ((dy & 63) != cerrada) {
                 if (cerrada >= 0) pthread_mutex_unlock(&A->mu[cerrada]);
                 cerrada = dy & 63;
@@ -2719,10 +2723,54 @@ static void bp_amp_fila_oblicua(bp_ampliada *A, int64_t r, const uint8_t *fila) 
     }
 }
 
-/* Reparte la fila r de la imagen; tmp, 4 enteros por celda del lado mayor. Se puede llamar desde varios hilos. */
+/* Suma tmp, con el peso p, a lo que espera en i; si con eso llega a total, lo devuelve y ya no espera. */
+static uint64_t *bp_amp_esperar(bp_ampliada *A, int i, const uint64_t *tmp, uint32_t p, int total) {
+    const size_t n_u64 = (size_t)A->largo * 4u;
+    uint64_t *listo = NULL;
+    pthread_mutex_lock(&A->mu[i & 63]);
+    if (!A->pend[i]) A->pend[i] = (uint64_t *)calloc(n_u64, sizeof(uint64_t));
+    if (A->pend[i]) {
+        bp_reparto_acumular(A->pend[i], tmp, n_u64, p);
+        A->hecho[i] += (int)p;
+        if (A->hecho[i] == total) {
+            listo = A->pend[i];
+            A->pend[i] = NULL;
+        }
+    } else {
+        __atomic_store_n(&A->fallo, true, __ATOMIC_RELAXED);
+    }
+    pthread_mutex_unlock(&A->mu[i & 63]);
+    return listo;
+}
+
+/* Las filas que tiene el bloque i. */
+static inline int64_t bp_amp_filas(const bp_ampliada *A, int i, int64_t *r) {
+    *r = (A->f0 + i) * A->junta_f;
+    return A->info->img_h - *r < A->junta_f ? A->info->img_h - *r : A->junta_f;
+}
+
+static void bp_amp_fila_oblicua(bp_ampliada *A, int64_t r, const uint8_t *fila, uint64_t *tmp) {
+    if (A->largo <= 0) return;
+    if (A->junta_f <= 1) {
+        if ((double)(r + 1) < A->s0 || (double)r > A->s1) return;
+        bp_amp_bloques(A, fila, tmp);
+        bp_amp_puntear(A, r, 1, tmp);
+        return;
+    }
+    const int64_t i = r / A->junta_f - A->f0;
+    if (i < 0 || i >= A->n) return;
+    bp_amp_bloques(A, fila, tmp);
+    int64_t r0;
+    const int64_t filas = bp_amp_filas(A, (int)i, &r0);
+    uint64_t *listo = bp_amp_esperar(A, (int)i, tmp, 1, (int)filas);
+    if (listo) bp_amp_puntear(A, r0, filas, listo);
+    free(listo);
+}
+
+/* Reparte la fila r de la imagen; tmp, 4 enteros por cada uno de A->largo. Se puede llamar desde varios hilos. */
 static void bp_ampliada_fila(bp_ampliada *A, int64_t r, const uint8_t *fila, uint64_t *tmp) {
     if (A->modo == BP_AMP_OBLICUA) {
-        bp_amp_fila_oblicua(A, r, fila);
+        bp_amp_fila_oblicua(A, r, fila, tmp);
         return;
     }
     /* Las líneas [i0, i1) que llevan la fila r, como primera o como siguiente. */
@@ -2766,7 +2814,6 @@ static void bp_ampliada_fila(bp_ampliada *A, int64_t r, const uint8_t *fila, uin
         }
         return;
     }
-    const size_t n_u64 = (size_t)A->dst_w * 4u;
     for (int i = i0; i < i1; i++) {
         const uint32_t p = BP_AMP_PESO(i);
         const int dy = A->ctm.d < 0.0 ? i : A->n - 1 - i;
@@ -2775,20 +2822,7 @@ static void bp_ampliada_fila(bp_ampliada *A, int64_t r, const uint8_t *fila, uin
             bp_amp_componer(A, dy, tmp);
             continue;
         }
-        uint64_t *lista = NULL;
-        pthread_mutex_lock(&A->mu[i & 63]);
-        if (!A->pend[i]) A->pend[i] = (uint64_t *)calloc(n_u64, sizeof(uint64_t));
-        if (A->pend[i]) {
-            bp_reparto_acumular(A->pend[i], tmp, n_u64, p);
-            A->hecho[i] += (int)p;
-            if (A->hecho[i] == BP_AMP_UNO) {
-                lista = A->pend[i];
-                A->pend[i] = NULL;
-            }
-        } else {
-            __atomic_store_n(&A->fallo, true, __ATOMIC_RELAXED);
-        }
-        pthread_mutex_unlock(&A->mu[i & 63]);
+        uint64_t *lista = bp_amp_esperar(A, i, tmp, p, BP_AMP_UNO);
         if (lista) bp_amp_componer(A, dy, lista);
         free(lista);
     }
@@ -2802,6 +2836,12 @@ static bool bp_ampliada_acabar(bp_ampliada *A) {
         for (int i = 0; i < A->n; i++) /* a un flujo cortado le falta la fila siguiente */
             if (A->pend[i]) bp_amp_componer(A, A->ctm.d < 0.0 ? i : A->n - 1 - i, A->pend[i]);
     } else {
+        for (int i = 0; A->junta_f > 1 && i < A->n; i++) /* y al último bloque, filas */
+            if (A->pend[i]) {
+                int64_t r;
+                const int64_t filas = bp_amp_filas(A, i, &r);
+                bp_amp_puntear(A, r, filas, A->pend[i]);
+            }
         /* Oblicua, un píxel del borde es de la imagen si lo es su centro; si es más fina que eso, todo lo que toca. */
         const double det = fabs(A->ctm.a * A->ctm.d - A->ctm.b * A->ctm.c);
         const bool borde = A->modo == BP_AMP_OBLICUA && det >= 2.0 * hypot(A->ctm.a, A->ctm.b) && det >= 2.0 * hypot(A->ctm.c, A->ctm.d);
@@ -3270,7 +3310,7 @@ static int bp_render_giant_par_flate(bp_doc *doc, size_t off, size_t src_len,
         if (!ctx.accum) goto oom;
     }
 
-    const size_t tmp_celdas = (size_t)(ctx.amp && dst_h > dst_w ? dst_h : dst_w);
+    const size_t tmp_celdas = (size_t)(ctx.amp ? amp.largo > 0 ? amp.largo : 1 : dst_w);
     for (int t = 0; t < nthreads; t++) {
         ctx.thread_row_acc[t] = (uint64_t *)calloc(tmp_celdas * (single_row_accum ? 8u : 4u), sizeof(uint64_t));
         if (!ctx.thread_row_acc[t]) goto oom;
@@ -3388,7 +3428,7 @@ static int bp_render_giant_serie(bp_doc *doc, size_t off, size_t src_len, const 
     uint64_t *row_acc_buf = NULL;
     bp_reparto reparto = {0};
     if (amp) {
-        row_acc_buf = (uint64_t *)calloc((size_t)(dst_h > dst_w ? dst_h : dst_w) * 4u, sizeof(uint64_t));
+        row_acc_buf = (uint64_t *)calloc((size_t)(amp->largo > 0 ? amp->largo : 1) * 4u, sizeof(uint64_t));
         if (!row_acc_buf) return -1;
     } else if (axis_aligned) {
         /* La fila de salida en curso y, detrás, la de la imagen. */
