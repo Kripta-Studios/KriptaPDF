@@ -130,16 +130,18 @@ typedef enum bp_inl_fin {
     BP_INL_CRUDO,      /* sin filtro, o uno que no se conoce */
     BP_INL_HEX,        /* ASCIIHexDecode: acaban en «>» */
     BP_INL_A85,        /* ASCII85Decode: en «~>» */
-    BP_INL_COMPRIMIDO, /* los binarios */
+    BP_INL_RL,         /* RunLengthDecode: en un byte 128 */
+    BP_INL_DCT,        /* DCTDecode: en FF D9 */
+    BP_INL_COMPRIMIDO, /* los demás binarios */
 } bp_inl_fin;
 
 static bp_inl_fin bp_inl_fin_de(bp_doc *doc, bp_arena *arena, const bp_val *d) {
     static const struct { const char *nombre; bp_inl_fin fin; } tab[] = {
         {"AHx", BP_INL_HEX}, {"ASCIIHexDecode", BP_INL_HEX}, {"A85", BP_INL_A85}, {"ASCII85Decode", BP_INL_A85},
         {"Fl", BP_INL_COMPRIMIDO}, {"FlateDecode", BP_INL_COMPRIMIDO}, {"LZW", BP_INL_COMPRIMIDO},
-        {"LZWDecode", BP_INL_COMPRIMIDO}, {"RL", BP_INL_COMPRIMIDO}, {"RunLengthDecode", BP_INL_COMPRIMIDO},
-        {"CCF", BP_INL_COMPRIMIDO}, {"CCITTFaxDecode", BP_INL_COMPRIMIDO}, {"DCT", BP_INL_COMPRIMIDO},
-        {"DCTDecode", BP_INL_COMPRIMIDO},
+        {"LZWDecode", BP_INL_COMPRIMIDO}, {"RL", BP_INL_RL}, {"RunLengthDecode", BP_INL_RL},
+        {"CCF", BP_INL_COMPRIMIDO}, {"CCITTFaxDecode", BP_INL_COMPRIMIDO}, {"DCT", BP_INL_DCT},
+        {"DCTDecode", BP_INL_DCT},
     };
     const bp_val *f = d ? bp_dict_get_resolved(doc, arena, d, "Filter") : NULL;
     if (f && f->type == BP_VAL_ARRAY) f = f->u.arr.len > 0 ? bp_resolve(doc, arena, f->u.arr.items[0]) : NULL;
@@ -160,11 +162,12 @@ static bool bp_inl_buscar_ei(bp_inl_rd *r, bp_inl_buf *pb, bp_inl_fin fin) {
         if (c < 0) return false;
         if (c == '>' && prev == '~') acabado = true;
         const bool blanco = prev < 0 || bp_inl_blanco(prev);
-        if (c == 'E' && (blanco || fin == BP_INL_COMPRIMIDO || (prev == '>' && (fin == BP_INL_HEX || antes == '~'))) &&
+        const bool binario = fin == BP_INL_COMPRIMIDO || (fin == BP_INL_RL && prev == 128) || (fin == BP_INL_DCT && prev == 0xD9 && antes == 0xFF);
+        if (c == 'E' && (blanco || binario || (prev == '>' && (fin == BP_INL_HEX || antes == '~'))) &&
             bp_inl_peek(r) == 'I') {
             (*r->pp)++;
             int d = bp_inl_peek(r);
-            const bool entre_blancos = fin == BP_INL_A85 ? !acabado : !blanco && fin == BP_INL_COMPRIMIDO;
+            const bool entre_blancos = fin == BP_INL_A85 ? !acabado : !blanco && binario;
             if (d < 0 || ((bp_inl_blanco(d) || (bp_inl_delim(d) && !entre_blancos)) && bp_inl_sigue_texto(*r->pp, *r->pend))) {
                 if (pb->n > 0 && prev >= 0 && blanco) pb->n--; /* el blanco antes de EI */
                 return true;
