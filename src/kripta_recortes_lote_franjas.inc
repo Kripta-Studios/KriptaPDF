@@ -77,6 +77,7 @@ enum { C1_BR_OTRA = 0, C1_BR_DENTRO = 1, C1_BR_PAGINA = 2 };
 typedef struct c1_breve {
     int clase;
     bool circulo; /* c1_op.circulo */
+    uint8_t piso; /* en la primera operación de cada ocho: pisos en que empieza un bloque que se puede saltar */
     float cx, cy, ix, iy;
 } c1_breve;
 
@@ -130,6 +131,8 @@ typedef struct c1_tmp {
 typedef struct c1_tanda {
     c1_op *ops;
     c1_breve *br;      /* una por operación */
+    struct c1_piso *pisos; /* kripta_recortes_pisos.inc; NULL si no se usan */
+    int cap_pisos;     /* bloques de C1_PISO_BLOQUE operaciones que caben */
     int nops, cap_ops;
     uint8_t *arena;
     size_t arena_cap;
@@ -1543,6 +1546,17 @@ static bool c1_ruta_caja(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int lo, int h
 #include "kripta_recortes_circulo.inc"
 #include "kripta_recortes_varios.inc"
 
+/* La ruta guardada de o (en la tanda t). */
+static void c1_ruta_de(const c1_tanda *t, const c1_op *o, bp_path *p) {
+    memset(p, 0, sizeof(*p));
+    p->pts = (bp_pt *)(t->arena + o->o_pts);
+    p->pt_len = p->pt_cap = o->npts;
+    p->subs = (bp_subpath *)(t->arena + o->o_subs);
+    p->sub_len = p->sub_cap = o->nsubs;
+}
+
+#include "kripta_recortes_pisos.inc"
+
 static void c1_tarea_franja(bp_c1_lote *l, int part, int bi) {
     bi += l->b0;
     int b0 = bi * l->bh;
@@ -1586,6 +1600,14 @@ static void c1_tarea_franja(bp_c1_lote *l, int part, int bi) {
     c1_caja_viva(l, lo, hi, viva);
     for (int k = l->xk0; k < l->xk1 && lo < hi; k++) {
         const c1_breve *br = &l->x.br[k];
+        if (k % 8 == 0 && br->piso && !debe) {
+            /* Con sueltos por saldar no: el relleno que sigue pendiente al saldarlos decide su color. */
+            const int ops = c1_pisos_saltar(l, k, lo, hi, viva, bd->uni, &pagina);
+            if (ops > 0) {
+                k += ops - 1;
+                continue;
+            }
+        }
         if (br->clase == C1_BR_DENTRO && c1_breve_contiene(br, viva)) continue;
         if (__builtin_expect(debe, 0) && !(br->clase == C1_BR_PAGINA && bd->uni)) {
             if (pagina >= 0) c1_banda_pendiente(bd, &l->x.ops[pagina]);
@@ -1666,15 +1688,6 @@ static void c1_tarea_cerrar(bp_c1_lote *l, int part, int bi) {
     for (int y = b0; y < b1; y++) c1_cerrar_fila(l, y, l->seq_cierre);
 }
 BP_X86_VERSION(void, c1_tarea_cerrar, (bp_c1_lote *l, int part, int k), (l, part, k))
-
-/* La ruta guardada de o (en la tanda t). */
-static void c1_ruta_de(const c1_tanda *t, const c1_op *o, bp_path *p) {
-    memset(p, 0, sizeof(*p));
-    p->pts = (bp_pt *)(t->arena + o->o_pts);
-    p->pt_len = p->pt_cap = o->npts;
-    p->subs = (bp_subpath *)(t->arena + o->o_subs);
-    p->sub_len = p->sub_cap = o->nsubs;
-}
 
 /* Caja de lo vivo con las filas cerradas: fuera del vano de cada fila la máscara es 0. */
 static void c1_caja_filas(bp_c1_lote *l) {
@@ -1777,6 +1790,7 @@ static bool c1_cadenas(bp_edge *e, int n, int *nu) {
  * bp_rast_fill_path con una sola banda) y filas de los rectángulos. */
 static void c1_tarea_aristas(bp_c1_lote *l, int part, int k) {
     (void)part;
+    if (k % C1_PISO_BLOQUE == 0) c1_pisos_hacer(l, l->a, k);
     c1_op *o = &l->a->ops[k];
     c1_breve *br = &l->a->br[k];
     br->clase = C1_BR_OTRA;
@@ -1984,6 +1998,7 @@ static void c1_tanda_tomar(bp_c1_lote *l, c1_tanda *t) {
     size_t tac = l->arena_cap; l->arena_cap = t->arena_cap; t->arena_cap = tac;
     t->nops = l->nops;
     t->aristas = false;
+    c1_pisos_sitio(t);
     l->nops = 0;
     l->arena_len = 0;
 }
@@ -2056,9 +2071,11 @@ void bp_c1_lote_destruir(bp_c1_lote *l) {
     free(l->arena);
     free(l->x.ops);
     free(l->x.br);
+    free(l->x.pisos);
     free(l->x.arena);
     free(l->y.ops);
     free(l->y.br);
+    free(l->y.pisos);
     free(l->y.arena);
     free(l->F_mem);
     free(l->V_mem);
