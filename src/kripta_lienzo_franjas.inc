@@ -557,6 +557,8 @@ static void bp_bg1_vaciar(bp_bg1_lienzo *ld, bool final) {
             if (ld->it[k].y0 < f0) f0 = ld->it[k].y0;
             if (ld->it[k].y1 > f1) f1 = ld->it[k].y1;
         }
+        if (f0 < 0) f0 = 0; /* un formulario puede salirse por arriba y por abajo */
+        if (f1 > surf->h) f1 = surf->h;
         tb.nb = (f1 + filas - 1) / filas;
         tb.sig = f0 / filas < tb.nb ? f0 / filas : tb.nb;
         if (nt > tb.nb - tb.sig) nt = tb.nb - tb.sig;
