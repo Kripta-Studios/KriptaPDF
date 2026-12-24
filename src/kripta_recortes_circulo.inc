@@ -268,7 +268,14 @@ static bool c1_franja_circulos(bp_c1_lote *l, int *k, int *pagina, const float v
  * el compilador cada vértice. K0 sobrescribe todos los píxeles: a la cobertura le puede faltar lo que C1_PAG_M, y sigue
  * por encima de 0,9999. */
 #define C1_PAG_M 1e-6
+static inline bool c1_ruta_cubre(const c1_op *o, const bp_path *path, const double g[4], double m);
 static bool c1_ruta_pagina(const bp_c1_lote *l, const c1_op *o, const bp_path *path) {
+    const double g[4] = {0.0, 0.0, (double)l->w, (double)l->h};
+    return c1_ruta_cubre(o, path, g, C1_PAG_M);
+}
+
+/* Lo mismo con la caja g = [x0, y0, x1, y1) y el margen m. */
+static inline bool c1_ruta_cubre(const c1_op *o, const bp_path *path, const double g[4], double m) {
     if (o->bm != BP_BM_NORMAL || !(o->a >= 0.99995f) || path->sub_len != 1) return false;
     const bp_pt *p = path->pts + path->subs[0].start;
     int n = BP_SUB_COUNT(&path->subs[0]);
@@ -278,8 +285,8 @@ static bool c1_ruta_pagina(const bp_c1_lote *l, const c1_op *o, const bp_path *p
     for (int i = 0; i < 4; i++) {
         double x = BP_AFIN(o->ctm.a, p[i].x, o->ctm.c, p[i].y, o->ctm.e);
         double y = BP_AFIN(o->ctm.b, p[i].x, o->ctm.d, p[i].y, o->ctm.f);
-        bool der = x >= (double)l->w - C1_PAG_M, aba = y >= (double)l->h - C1_PAG_M;
-        if (!(der || x <= C1_PAG_M) || !(aba || y <= C1_PAG_M)) return false;
+        bool der = x >= g[2] - m, aba = y >= g[3] - m;
+        if (!(der || x <= g[0] + m) || !(aba || y <= g[1] + m)) return false;
         esq[i] = (der ? 1 : 0) | (aba ? 2 : 0);
     }
     /* Esquinas seguidas: cambia un solo bit, y no el mismo dos veces. */

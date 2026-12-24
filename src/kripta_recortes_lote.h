@@ -23,8 +23,10 @@ typedef struct bp_c1_lote bp_c1_lote;
 bp_c1_lote *bp_c1_lote_crear(void);
 void bp_c1_lote_destruir(bp_c1_lote *l);
 /* Abre el lote sobre la máscara (ya propia y ya recortada por K0) del estado gráfico `dueno`. caja [x0, y0, x1, y1):
- * fuera de ella la máscara es 0 (NULL: no se sabe). */
-bool bp_c1_abrir(bp_c1_lote *l, const void *dueno, uint8_t *mask, const int caja[4], bp_surface *surf, int num_threads);
+ * fuera de ella la máscara es 0 (NULL: no se sabe). pagina: la caja de la página, que en una tesela se sale de surf (vacía:
+ * no se sabe). */
+bool bp_c1_abrir(bp_c1_lote *l, const void *dueno, uint8_t *mask, const int caja[4], const double pagina[4], bp_surface *surf,
+                 int num_threads);
 /* Abierto y de este dueño y máscara; sin dueño, abierto sobre esa máscara (mask NULL: sobre cualquiera). */
 bool bp_c1_abierto(const bp_c1_lote *l, const void *dueno, const uint8_t *mask);
 /* Guardan la operación; false: no se puede diferir (quien llama vacía el lote y sigue con K0). */

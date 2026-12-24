@@ -121,7 +121,7 @@ static void probar(const caso *c) {
 
 /* Recortes de un contorno con varios tramos vivos por subfila (ISO 32000-1, 8.5.4). La respuesta se calcula aparte: en cada
  * subfila, la lista de tramos vivos se corta con los del recorte siguiente, y lo que muere se queda con el color del último
- * relleno. El primer recorte de la página la contiene entera. */
+ * relleno. Con pagina, el primer recorte la contiene entera; sin ella es ya el de la figura, el que ve el blanco de fuera. */
 typedef struct { double a, b; } tramo;
 enum { SUBFILAS = 4, VERTICES = 80, TRAMOS = 400 };
 
@@ -161,13 +161,13 @@ static void sumar(double *fila, tramo t, const double *color) {
 /* figura: 0, estrella; 1, estrella y triángulo; 2, polígono que se cruza; 3, vértices al azar cerca del borde; 4, peine;
  * 5, estrella y círculo de ocho arcos (con cuatro, la curva se aparta de él 0,03 px y el motor la aplana a 0,06, que donde
  * el borde es casi horizontal mueven el corte de una subfila más de un píxel); 6, estrella y polígono convexo. */
-static void probar_tramos(int figura, int puntas, int par, int pasos) {
+static void probar_tramos(int figura, int puntas, int par, int pasos, int pagina) {
     static double p[64][VERTICES][2], color[64][3], suma[LADO][3 * LADO];
     static tramo v[2][TRAMOS];
     int n[64];
     texto t = {0};
     semilla = 11u + (uint32_t)figura;
-    poner(&t, "-10 -10 120 120 re W n\n");
+    if (pagina) poner(&t, "-10 -10 120 120 re W n\n");
     for (int i = 0; i < pasos; i++) {
         double f = (double)i / pasos, r = 44.0 - 8.0 * f, giro = 0.4 * f, cx = 50.0 + 3.0 * cos(9.0 * f), cy = 50.0 + 3.0 * sin(9.0 * f);
         int circulo = figura >= 5 && i % 2, tri = figura == 1 && i % 4 == 3;
@@ -258,8 +258,8 @@ static void probar_tramos(int figura, int puntas, int par, int pasos) {
     }
     COMPROBAR(memcmp(px[0], px[1], sizeof px[0]) == 0, "tramos %d, %d puntas: distinto con 1 y con 8 hilos", figura, puntas);
     COMPROBAR(varios > 0, "tramos %d, %d puntas: no hay subfilas con varios tramos", figura, puntas);
-    COMPROBAR(malos == 0, "tramos %d, %d puntas, %s: %d canales fuera de su cobertura (hasta %d niveles)", figura, puntas,
-              par ? "W*" : "W", malos, peor);
+    COMPROBAR(malos == 0, "tramos %d, %d puntas, %s%s: %d canales fuera de su cobertura (hasta %d niveles)", figura, puntas,
+              par ? "W*" : "W", pagina ? "" : ", sin recorte de la página", malos, peor);
 }
 
 static void dibujar_64(const char *contenido, uint8_t *a) {
@@ -465,24 +465,100 @@ static void probar_agotar(void) {
     }
 }
 
+/* Un dibujo negro partido en dos piezas por una línea en zigzag, cada una con su recorte y su relleno de la página: casan
+ * sin que se vea el fondo por la junta, porque fuera de una serie el recorte de varios tramos es binario. Con dentro, cada
+ * pieza lleva además un recorte y un relleno en su interior, que no hacen una serie. */
+static void probar_piezas(int dentro) {
+    texto t = {0};
+    poner(&t, "0 g\n");
+    for (int pieza = 0; pieza < 2; pieza++) {
+        poner(&t, "q -10 %d m ", pieza ? 110 : -10);
+        for (int k = 0; k <= 12; k++) poner(&t, "%d %.3f l ", -10 + 10 * k, k % 2 ? 41.37 : 20.21);
+        poner(&t, "110 %d l h W n 0 0 100 100 re f\n", pieza ? 110 : -10);
+        if (dentro) poner(&t, "20 %d 8 8 re W n 0 0 100 100 re f\n", pieza ? 50 : 5);
+        poner(&t, "Q\n");
+    }
+    dibujar_64(t.b, px[0]);
+    free(t.b);
+    int malos = 0;
+    for (int i = 0; i < 64 * 64; i++) malos += px[0][4 * i] != 0;
+    COMPROBAR(malos == 0, "piezas contiguas%s: %d píxeles de la junta dejan ver el fondo", dentro ? " con otro recorte dentro" : "", malos);
+}
+
+/* Una serie de recortes por teselas da lo mismo que entera. El relleno que sigue al primero es la página, o sus dos mitades,
+ * que por separado no lo son aunque cada una cubra teselas enteras. */
+static void probar_teselas(int circulo, int mitades) {
+    enum { TESELA = LADO / 4 };
+    texto t = {0};
+    for (int i = 0; i < 12; i++) {
+        const double q = 46.0 - i, h = 4.0 / 3.0 * tan(M_PI / 16.0) * q;
+        if (circulo && i == 0) {
+            poner(&t, "%.6f 50 m ", 50.0 + q);
+            for (int k = 0; k < 8; k++) {
+                const double a = M_PI / 4.0 * k, b = a + M_PI / 4.0;
+                poner(&t, "%.6f %.6f %.6f %.6f %.6f %.6f c ", 50.0 + q * cos(a) - h * sin(a), 50.0 + q * sin(a) + h * cos(a),
+                      50.0 + q * cos(b) + h * sin(b), 50.0 + q * sin(b) - h * cos(b), 50.0 + q * cos(b), 50.0 + q * sin(b));
+            }
+        } else {
+            estrella(&t, 50.0, 50.0, 36.0 - i, 1.25, 8, 1, 0.1 + 0.02 * i, 1);
+        }
+        poner(&t, "W n 0.%d 0.2 0.9 rg ", i % 10);
+        poner(&t, i == 0 && mitades ? "0 0 100 50 re f 0.9 0.1 0.3 rg 0 50 100 50 re f\n" : "0 0 100 100 re f\n");
+    }
+    pdf p = {0};
+    pdf_arbol(&p, 1, 3, 1);
+    pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R >>");
+    pdf_contenido(&p, t.b);
+    pdf_acabar(&p);
+    bp_doc *d = pdf_abrir(&p);
+    dibujar(d, 0, LADO, LADO, 2, px[0]);
+    int malos = 0;
+    static uint8_t tes[TESELA * TESELA * 4];
+    for (int v = 0; v < 16; v++) {
+        const int x0 = v % 4 * TESELA, y0 = v / 4 * TESELA;
+        bp_render_opts o;
+        memset(&o, 0, sizeof o);
+        o.num_threads = 2;
+        o.use_viewport = 1;
+        o.vx0 = v % 4 / 4.0;
+        o.vx1 = o.vx0 + 0.25;
+        o.vy0 = v / 4 / 4.0;
+        o.vy1 = o.vy0 + 0.25;
+        COMPROBAR(bp_render_page(d, 0, TESELA, TESELA, &o, tes) == 0, "teselas: no dibuja la %d", v);
+        for (int i = 0; i < TESELA * TESELA * 4; i++) {
+            const int x = x0 + i / 4 % TESELA, y = y0 + i / 4 / TESELA;
+            malos += abs((int)tes[i] - (int)px[0][4 * (y * LADO + x) + i % 4]) > 1;
+        }
+    }
+    bp_close(d);
+    pdf_liberar(&p);
+    free(t.b);
+    COMPROBAR(malos == 0, "teselas, %s primero%s: %d canales distintos de los de la página entera", circulo ? "círculo" : "estrella",
+              mitades ? " y dos mitades" : "", malos);
+}
+
 int main(void) {
+    probar_piezas(0);
+    probar_piezas(1);
+    for (int v = 0; v < 2; v++) probar_teselas(0, v);
     probar_agotar();
     probar_momento();
     probar_cajas();
     probar_ramal();
     probar_entrante();
     probar_vueltas();
-    for (int par = 0; par < 2; par++) {
-        probar_tramos(0, 8, par, 60);
-        probar_tramos(0, 5, par, 40);
-        probar_tramos(0, 30, par, 50);
-        probar_tramos(1, 8, par, 60);
-        probar_tramos(2, 7, par, 40);
-        probar_tramos(3, 24, par, 12);
-        probar_tramos(4, 5, par, 30);
-        probar_tramos(4, 19, par, 30);
-        probar_tramos(5, 8, par, 60);
-        probar_tramos(6, 8, par, 60);
+    for (int v = 0; v < 4; v++) {
+        const int par = v & 1, pagina = v < 2;
+        probar_tramos(0, 8, par, 60, pagina);
+        probar_tramos(0, 5, par, 40, pagina);
+        probar_tramos(0, 30, par, 50, pagina);
+        probar_tramos(1, 8, par, 60, pagina);
+        probar_tramos(2, 7, par, 40, pagina);
+        probar_tramos(3, 24, par, 12, pagina);
+        probar_tramos(4, 5, par, 30, pagina);
+        probar_tramos(4, 19, par, 30, pagina);
+        probar_tramos(5, 8, par, 60, pagina);
+        probar_tramos(6, 8, par, 60, pagina);
     }
     static const caso casos[] = {
         {"estrella de 8 puntas, W", ESTRELLA, 8, {"W", "W"}, 0, 0},

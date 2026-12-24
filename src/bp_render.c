@@ -3368,6 +3368,10 @@ BP_X86_VERSION(void, bp_poli_px, (const bp_mat *m, const double *xs, const doubl
                                   double *dx, double *dy, double *x0, double *y0, double *x1, double *y1),
                (m, xs, ys, paso, n, ejes, dx, dy, x0, y0, x1, y1))
 
+/* La caja visible de la página que dibuja el hilo, [x0, y0, x1, y1) en píxeles de la superficie: con una tesela se sale de
+ * ella. Vacía, no se sabe. */
+static _Thread_local double bp_c1_pagina[4];
+
 #if defined(KRIPTA_C1)
 /* C1: contexto del lote diferido de recortes. */
 #include "kripta_recortes_lote.inc"
@@ -3920,7 +3924,7 @@ static void bp_apply_pending_clip(bp_gstate *gs, bp_path *path, int pending_clip
             if (bp_gstate_clip_para(gs, path, w, h)) {
                 if (!cx->lote) cx->lote = bp_c1_lote_crear();
                 const int *caja = gs->clip_caja_de == gs->clip_mask ? gs->clip_caja : NULL;
-                if (cx->lote && bp_c1_abrir(cx->lote, gs, gs->clip_mask, caja, cx->surf, cx->nt) &&
+                if (cx->lote && bp_c1_abrir(cx->lote, gs, gs->clip_mask, caja, bp_c1_pagina, cx->surf, cx->nt) &&
                     bp_c1_meter_recorte(cx->lote, path, gs->ctm, pending_clip == 2)) {
                     return;
                 }
@@ -6569,6 +6573,18 @@ static bp_mat bp_compute_page_ctm(const bp_page_resolved *page, int wpx, int hpx
         if (resto > 1e-9 * *menor && resto < 1.0) *menor = justo;
     }
     return bp_page_ctm_medidas(page, mw, mh, opts);
+}
+
+/* Apunta la caja de la página para los recortes en serie (c1_abre_serie). */
+static void bp_c1_pagina_de(const bp_page_resolved *page, bp_mat m) {
+    double x0, y0, x1, y1;
+    bp_caja_visible(page, &x0, &y0, &x1, &y1);
+    const double ax = BP_AFIN(m.a, x0, m.c, y0, m.e), ay = BP_AFIN(m.b, x0, m.d, y0, m.f);
+    const double bx = BP_AFIN(m.a, x1, m.c, y1, m.e), by = BP_AFIN(m.b, x1, m.d, y1, m.f);
+    bp_c1_pagina[0] = ax < bx ? ax : bx;
+    bp_c1_pagina[1] = ay < by ? ay : by;
+    bp_c1_pagina[2] = ax < bx ? bx : ax;
+    bp_c1_pagina[3] = ay < by ? by : ay;
 }
 
 static uint8_t *bp_load_page_contents(bp_doc *doc, bp_arena *arena, const bp_val *page_dict, size_t *out_len) {
@@ -9288,6 +9304,7 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
     bp_form_de_varias = !bp_dict_get(page.page_dict, "Resources");
 
     bp_mat base_ctm = bp_compute_page_ctm(&page, wpx, hpx, opts);
+    bp_c1_pagina_de(&page, base_ctm);
 
     float bg[4] = {1.0f, 1.0f, 1.0f, 1.0f};
     if (opts && opts->bg_rgba != 0) {
@@ -10156,6 +10173,7 @@ static int bp_fj_pagina(bp_doc *doc, int page_idx, int wpx, int hpx, const bp_re
     /* el prólogo de bp_render_page: fuentes si se pidió carpeta, matriz y fondo */
     bp_pedir_font_dir(doc, opts);
     bp_mat base_ctm = bp_compute_page_ctm(&page, wpx, hpx, opts);
+    bp_c1_pagina_de(&page, base_ctm);
     float bg[4] = {1.0f, 1.0f, 1.0f, 1.0f};
     if (opts && opts->bg_rgba != 0) {
         bg[0] = ((opts->bg_rgba >> 24) & 0xFFu) / 255.0f;

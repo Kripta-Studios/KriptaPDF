@@ -188,6 +188,7 @@ struct bp_c1_lote {
     int b0, nb, bh;    /* franjas [b0, b0 + nb): con las filas preparadas, las que tocan la caja; fuera, todo es 0 */
     int xk0, xk1;      /* operaciones [xk0, xk1) de la tanda que ejecutan las franjas */
     long long seq_cierre; /* materialización al cerrar las filas */
+    double pagina[4];  /* la caja de la página en la superficie, que en una tesela se sale de ella; vacía: no se sabe */
     int caja[4];       /* con las filas sin preparar, todo píxel vivo de la máscara está en [x0, x1) x [y0, y1) */
     /* cauce: un hilo coordinador ejecuta la tanda anterior mientras se guarda la siguiente */
     pthread_t coord;
@@ -1896,6 +1897,33 @@ static c1_tanda *c1_siguiente(bp_c1_lote *l) {
     return y;
 }
 
+/* ¿Abre la tanda t una serie de recortes: el primero del lote, un relleno opaco de la página entera y, detrás, C1_SERIE
+ * recortes más? El borde del primero es entonces el de fuera de la serie, y se dibuja con su área, como los de dentro.
+ * Los demás siguen como siempre: el de varios tramos en binario, que es lo que hace que casen sin junta las piezas contiguas de
+ * un dibujo, cada una con su recorte (y a veces otro dentro). La página es la del documento y no la superficie: así una tesela decide lo mismo que la página entera. */
+enum { C1_SERIE = 8 };
+static bool c1_abre_serie(const bp_c1_lote *l, const c1_tanda *t) {
+    if (l->filas_listas || t->nops < 2 + C1_SERIE || t->ops[0].tipo != C1_RECORTE) return false;
+    const c1_op *o = &t->ops[1];
+    const double *g = l->pagina;
+    if (!(g[0] < g[2] && g[1] < g[3])) return false;
+    const double m = 1e-3 + 2.5e-7 * (fabs(g[0]) + fabs(g[1]) + fabs(g[2]) + fabs(g[3])); /* el redondeo a float */
+    bool pagina = false;
+    if (o->tipo == C1_RECTS && o->rect_opaco) {
+        const float *R = (const float *)(t->arena + o->o_rect);
+        for (int i = 0; i < o->nrect && !pagina; i++, R += 4) {
+            pagina = R[0] <= g[0] + m && R[1] <= g[1] + m && R[2] >= g[2] - m && R[3] >= g[3] - m;
+        }
+    } else if (o->tipo == C1_RUTA) {
+        bp_path p;
+        c1_ruta_de(t, o, &p);
+        pagina = c1_ruta_cubre(o, &p, g, m);
+    }
+    int n = 0;
+    for (int k = 2; pagina && k < t->nops && n < C1_SERIE; k++) n += t->ops[k].tipo == C1_RECORTE;
+    return n == C1_SERIE;
+}
+
 /* Ejecuta la tanda x (fases A y B) con el grupo; part 0 es quien llama. La fase A de la siguiente, si ya está
  * guardada, va con la primera fase B. */
 static void c1_ejecutar_x(bp_c1_lote *l, bool grupo) {
@@ -1918,6 +1946,7 @@ static void c1_ejecutar_x(bp_c1_lote *l, bool grupo) {
             break;
         }
     }
+    const bool serie = c1_abre_serie(l, x);
     if (!x->aristas) {
         c1_correr(l, NULL, 0, x, grupo && x->nops >= 8);
         x->aristas = true;
@@ -1928,8 +1957,11 @@ static void c1_ejecutar_x(bp_c1_lote *l, bool grupo) {
             for (int i = 0; i < l->np; i++) c1_tmp_asegurar(&l->tmp[i], o->ne + 1, l->w);
         }
     }
-    /* El primer recorte del lote, si es de varios tramos, va con K0 sobre la máscara antes de preparar las filas. */
-    if (!l->filas_listas && x->ops[0].tipo == C1_RECORTE && !x->ops[0].un_tramo) x->ops[0].k0 = true;
+    /* El primer recorte del lote, si es de varios tramos, va con K0 sobre la máscara antes de preparar las filas, salvo que abra
+     * una serie y sea de un solo contorno: c1_franja_varios guarda su área (la de varios trayectos no). */
+    if (!l->filas_listas && x->ops[0].tipo == C1_RECORTE && !x->ops[0].un_tramo && !(serie && x->ops[0].nsubs == 1)) {
+        x->ops[0].k0 = true;
+    }
     /* Las operaciones se ejecutan por franjas hasta cada recorte que va por K0 sobre la máscara una vez cerradas las
      * filas (como si el lote se vaciara antes de él). */
     for (int k0 = 0; k0 < x->nops && !c1_nada_vivo(l);) {
@@ -2085,7 +2117,8 @@ void bp_c1_lote_destruir(bp_c1_lote *l) {
     free(l);
 }
 
-bool bp_c1_abrir(bp_c1_lote *l, const void *dueno, uint8_t *mask, const int caja[4], bp_surface *surf, int num_threads) {
+bool bp_c1_abrir(bp_c1_lote *l, const void *dueno, uint8_t *mask, const int caja[4], const double pagina[4], bp_surface *surf,
+                 int num_threads) {
     if (!l || !mask || !surf || !surf->rgba || surf->premul || surf->w <= 0 || surf->h <= 0) return false;
     if (l->activo) bp_c1_vaciar(l);
     if (l->tmp[0].rc && l->w != surf->w) {
@@ -2138,6 +2171,7 @@ bool bp_c1_abrir(bp_c1_lote *l, const void *dueno, uint8_t *mask, const int caja
     l->recortado = false;
     const int toda[4] = {0, 0, l->w, l->h};
     memcpy(l->caja, caja ? caja : toda, sizeof(l->caja));
+    memcpy(l->pagina, pagina, sizeof(l->pagina));
     l->activo = true;
     return true;
 }
