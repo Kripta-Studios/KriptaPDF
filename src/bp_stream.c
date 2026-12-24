@@ -4215,10 +4215,9 @@ static void *bp_caja_obrero(void *arg) {
 /* Pinta con la caja exacta (bp_caja_obrero) la imagen de 8 bits reducida en los dos ejes y alineada con ellos, si su
  * color sale de cada muestra por separado (gris, RGB, CMYK o indexada, sin tinta, sin Cal, y con /Decode solo en gris
  * y RGB y dentro de [0, 1], donde conmuta con la media) y están todas sus filas. Devuelve false sin pintar nada si no. */
-static bool bp_imagen_caja(const uint8_t *pixels, size_t pixels_len, size_t row_bytes, const bp_image_info *info,
-                           bp_mat ctm, bp_mat inv, float alpha, bp_blend_mode bm, bp_surface *surf, int dx0, int dy0, int dx1,
-                           int dy1, int hilos) {
-    if (!BP_CTM_ALINEADA(ctm) || !(fabs(ctm.a) <= (double)info->img_w) || !(fabs(ctm.d) <= (double)info->img_h)) return false;
+/* La imagen vale para la caja exacta: de 8 bits, en gris, RGB, CMYK o indexada, sin tinta ni Cal, con /Decode solo en gris
+ * y RGB y dentro de [0, 1] (donde conmuta con la media), y con todas sus filas. */
+static bool bp_imagen_caja_vale(const bp_image_info *info, size_t pixels_len, size_t row_bytes) {
     if (info->bpc != 8 || info->is_mask || info->transformacion || info->tinta || info->cal.hay) return false;
     const int comps = info->cs_type == BP_CS_RGB ? 3 : info->cs_type == BP_CS_CMYK ? 4 : 1;
     if (!(info->cs_type == BP_CS_RGB || info->cs_type == BP_CS_GRAY || info->cs_type == BP_CS_CMYK ||
@@ -4229,7 +4228,14 @@ static bool bp_imagen_caja(const uint8_t *pixels, size_t pixels_len, size_t row_
         for (int c = 0; c < comps; c++)
             if (!(info->dmin[c] >= 0.0 && info->dmin[c] <= 1.0 && info->dmax[c] >= 0.0 && info->dmax[c] <= 1.0)) return false;
     }
-    if (row_bytes != (size_t)info->img_w * (size_t)comps || (uint64_t)info->img_h > pixels_len / row_bytes) return false;
+    return row_bytes == (size_t)info->img_w * (size_t)comps && (uint64_t)info->img_h <= pixels_len / row_bytes;
+}
+
+static bool bp_imagen_caja(const uint8_t *pixels, size_t pixels_len, size_t row_bytes, const bp_image_info *info,
+                           bp_mat ctm, bp_mat inv, float alpha, bp_blend_mode bm, bp_surface *surf, int dx0, int dy0, int dx1,
+                           int dy1, int hilos) {
+    if (!BP_CTM_ALINEADA(ctm) || !(fabs(ctm.a) <= (double)info->img_w) || !(fabs(ctm.d) <= (double)info->img_h)) return false;
+    if (!bp_imagen_caja_vale(info, pixels_len, row_bytes)) return false;
     const int dst_w = dx1 - dx0, dst_h = dy1 - dy0;
     if (dst_w <= 0 || dst_h <= 0) return true;
     bp_reparto rp;
@@ -4279,6 +4285,167 @@ static bool bp_imagen_caja(const uint8_t *pixels, size_t pixels_len, size_t row_
     free(dy);
     free(peso);
     free(rp.cols);
+    return true;
+}
+
+/* La caja exacta de una imagen con máscara (/SMask o /Mask plantilla) reducida y alineada, en dos pasadas por áreas como
+ * bp_imagen_caja. Si la máscara va en la rejilla de la imagen o en una más gruesa (bp_smask_alpha, por muestra), cada
+ * muestra pesa lo que cae en la celda por su alfa, como las que promedia bp_render_masked_worker: el color es el de las
+ * que se ven y el alfa, su media. Si es más fina (bp_mask_fina), la imagen y la máscara se promedian cada una en su
+ * rejilla y se encuentran en la celda: el color de la una y el alfa de la otra. Sumas en double. */
+typedef struct bp_cajam_tarea {
+    const uint8_t *raw;
+    size_t raw_len, row_bytes;
+    const bp_image_info *info;
+    const bp_image_mask *mascara; /* la de la imagen: misma rejilla o más gruesa; o NULL */
+    const bp_image_mask *fina;    /* la más fina, en la segunda pasada; o NULL */
+    const bp_reparto *rp;
+    const int *dy;
+    const uint32_t *peso;
+    int64_t r0, r1, filas;
+    int dst_w, y0, y1, campos;    /* campos: 5 (r, g, b, alfa, peso) en la imagen, 2 (alfa, peso) en la máscara fina */
+    double *fila, *celdas;        /* la fila de la imagen; las celdas de las filas de salida [y0, y1) */
+} bp_cajam_tarea;
+
+static inline void bp_cajam_muestra(const bp_cajam_tarea *t, int64_t ix, int64_t iy, double w, double *d) {
+    if (t->fina) {
+        const bp_image_mask *m = t->fina;
+        d[0] += w * (double)bp_smask_alpha(m, m->info.img_w, m->info.img_h, ix, iy);
+        d[1] += w;
+        return;
+    }
+    float r, g, b, a;
+    bp_pixel_con_tintas(t->raw, t->raw_len, t->row_bytes, t->info, ix, iy, &r, &g, &b, &a, NULL);
+    if (t->mascara) a *= bp_smask_alpha(t->mascara, t->info->img_w, t->info->img_h, ix, iy);
+    const double wa = w * (double)a;
+    d[0] += wa * (double)r;
+    d[1] += wa * (double)g;
+    d[2] += wa * (double)b;
+    d[3] += wa;
+    d[4] += w;
+}
+
+static void *bp_cajam_obrero(void *arg) {
+    bp_cajam_tarea *t = (bp_cajam_tarea *)arg;
+    const int k = t->campos;
+    const size_t n = (size_t)t->dst_w * (size_t)k;
+    const double uno = (double)(1u << t->rp->bits);
+    for (int64_t r = t->r0; r < t->r1; r++) {
+        const int nd = t->dy[3 * r], *dy = t->dy + 3 * r + 1;
+        const uint32_t *peso = t->peso + 2 * r;
+        bool mia = false;
+        for (int q = 0; q < nd; q++) mia |= dy[q] >= t->y0 && dy[q] < t->y1;
+        if (!mia) continue;
+        memset(t->fila, 0, n * sizeof(double));
+        for (int dx = 0; dx < t->dst_w; dx++) {
+            const bp_reparto_col *c = &t->rp->cols[dx];
+            double *d = t->fila + (size_t)dx * (size_t)k;
+            for (int ix = c->s; ix < c->e; ix++) bp_cajam_muestra(t, ix, r, uno, d);
+            if (c->izq >= 0) bp_cajam_muestra(t, c->izq, r, (double)c->peso_izq, d);
+            if (c->der >= 0) bp_cajam_muestra(t, c->der, r, (double)c->peso_der, d);
+        }
+        for (int q = 0; q < nd; q++) {
+            if (dy[q] < t->y0 || dy[q] >= t->y1) continue;
+            double *o = t->celdas + (size_t)(dy[q] - t->y0) * n;
+            const double p = (double)peso[q];
+            for (size_t i = 0; i < n; i++) o[i] += p * t->fila[i];
+        }
+    }
+    return NULL;
+}
+
+/* Una pasada de bp_cajam_obrero por las filas de una imagen (o máscara) de info, en nt tareas; celdas, de dst_h filas de
+ * dst_w celdas de k campos, a cero. false sin memoria (y sin haber tocado celdas). */
+static bool bp_cajam_pasada(const uint8_t *raw, size_t raw_len, size_t row_bytes, const bp_image_info *info,
+                            const bp_image_mask *mascara, const bp_image_mask *fina, bp_mat ctm, int dx0, int dy0,
+                            int dst_w, int dst_h, int k, int nt, double *celdas) {
+    bp_reparto rp;
+    if (!bp_reparto_iniciar(&rp, info, ctm, dx0, dy0, dst_w) || rp.bits <= 0) {
+        free(rp.cols);
+        return false;
+    }
+    const int64_t h = info->img_h;
+    int *dy = (int *)malloc((size_t)h * 3u * sizeof(int));
+    uint32_t *peso = (uint32_t *)malloc((size_t)h * 2u * sizeof(uint32_t));
+    double *filas = (double *)malloc((size_t)nt * (size_t)dst_w * (size_t)k * sizeof(double));
+    if (!dy || !peso || !filas) {
+        free(dy);
+        free(peso);
+        free(filas);
+        free(rp.cols);
+        return false;
+    }
+    for (int64_t r = 0; r < h; r++) dy[3 * r] = bp_reparto_filas(&rp, r, dst_h, dy + 3 * r + 1, peso + 2 * r);
+    bp_cajam_tarea ta[32];
+    for (int t = 0; t < nt; t++) {
+        const int y0 = (int)((int64_t)dst_h * t / nt), y1 = (int)((int64_t)dst_h * (t + 1) / nt);
+        int64_t r0 = h, r1 = 0;
+        for (int64_t r = 0; r < h; r++)
+            for (int q = 0; q < dy[3 * r]; q++)
+                if (dy[3 * r + 1 + q] >= y0 && dy[3 * r + 1 + q] < y1) {
+                    if (r < r0) r0 = r;
+                    r1 = r + 1;
+                }
+        ta[t] = (bp_cajam_tarea){raw, raw_len, row_bytes, info, mascara, fina, &rp, dy, peso, r0, r1 > r0 ? r1 : r0, h,
+                                 dst_w, y0, y1, k, filas + (size_t)t * (size_t)dst_w * (size_t)k,
+                                 celdas + (size_t)y0 * (size_t)dst_w * (size_t)k};
+    }
+    bp_tabla_lanzar(bp_cajam_obrero, ta, sizeof(ta[0]), nt);
+    free(dy);
+    free(peso);
+    free(filas);
+    free(rp.cols);
+    return true;
+}
+
+/* bp_render_masked_worker con reducción, por áreas (bp_cajam_obrero), para una imagen de 8 bits alineada y reducida en
+ * los dos ejes, como en bp_imagen_caja, con /SMask o /Mask plantilla (smask, y fina si es la más fina) y sin clave de
+ * color ni tinta. false sin pintar nada si no se puede. */
+static bool bp_imagen_caja_mascara(const bp_doc *doc, const uint8_t *pixels, size_t pixels_len, size_t row_bytes,
+                                   const bp_image_info *info, const bp_image_mask *smask, bool fina, bp_mat ctm,
+                                   bp_mat inv, float alpha, bp_blend_mode bm, bp_surface *surf, int dx0, int dy0, int dx1,
+                                   int dy1, int hilos) {
+    if (!smask || !smask->raw || !BP_CTM_ALINEADA(ctm) || !(fabs(ctm.a) <= (double)info->img_w) ||
+        !(fabs(ctm.d) <= (double)info->img_h) || !bp_imagen_caja_vale(info, pixels_len, row_bytes))
+        return false;
+    const int64_t mw = smask->info.img_w, mh = smask->info.img_h;
+    if (fina && (!(fabs(ctm.a) <= (double)mw) || !(fabs(ctm.d) <= (double)mh))) return false;
+    const int dst_w = dx1 - dx0, dst_h = dy1 - dy0;
+    if (dst_w <= 0 || dst_h <= 0) return true;
+    const size_t celdas = (size_t)dst_w * (size_t)dst_h, bytes = celdas * (5u + (fina ? 2u : 0u)) * sizeof(double);
+    if (doc->mem_budget_bytes > 0 && bytes > doc->mem_budget_bytes / 8u) return false;
+    int nt = hilos < 1 ? 1 : hilos > 32 ? 32 : hilos;
+    if ((uint64_t)info->img_w * (uint64_t)info->img_h < 65536u) nt = 1;
+    if (nt > dst_h) nt = dst_h;
+    double *im = (double *)calloc(celdas * 5u, sizeof(double)), *ma = fina ? (double *)calloc(celdas * 2u, sizeof(double)) : NULL;
+    if (!im || (fina && !ma) ||
+        !bp_cajam_pasada(pixels, pixels_len, row_bytes, info, fina ? NULL : smask, NULL, ctm, dx0, dy0, dst_w, dst_h, 5, nt, im) ||
+        (fina && !bp_cajam_pasada(NULL, 0, 0, &smask->info, NULL, smask, ctm, dx0, dy0, dst_w, dst_h, 2, nt, ma))) {
+        free(im);
+        free(ma);
+        return false;
+    }
+    for (int dy = 0; dy < dst_h; dy++) {
+        const double py = (double)(dy0 + dy) + 0.5;
+        for (int dx = 0; dx < dst_w; dx++) {
+            double u, v;
+            bp_mat_apply(inv, (double)(dx0 + dx) + 0.5, py, &u, &v);
+            if (u < 0.0 || u > 1.0 || v < 0.0 || v > 1.0) continue;
+            const double *c = im + ((size_t)dy * (size_t)dst_w + (size_t)dx) * 5u;
+            if (!(c[3] > 0.0) || !(c[4] > 0.0)) continue;
+            float a = (float)(c[3] / c[4]);
+            if (fina) {
+                const double *m = ma + ((size_t)dy * (size_t)dst_w + (size_t)dx) * 2u;
+                a *= m[1] > 0.0 ? (float)(m[0] / m[1]) : 0.0f;
+            }
+            const float sa = a * alpha;
+            if (sa > 0.0f)
+                bp_composite_pixel(surf, (dy0 + dy) * surf->w + dx0 + dx, (float)(c[0] / c[3]), (float)(c[1] / c[3]),
+                                   (float)(c[2] / c[3]), sa, bm);
+        }
+    }
+    free(im);
+    free(ma);
     return true;
 }
 
@@ -4514,6 +4681,15 @@ static int bp_pintar_imagen(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
         bool mok[32] = {0};
         bp_mask_worker_args margs[32];
         const bool fina = smask_on && (smask.info.img_w > info.img_w || smask.info.img_h > info.img_h);
+        if ((step_x > 1.5 || step_y > 1.5) && smask_on && !has_colorkey && !info.tinta &&
+            bp_imagen_caja_mascara(doc, pixels, pixels_len, row_bytes, &info, &smask, fina, ctm, inv_ctm, alpha, bm, surf,
+                                   dx0, dy0, dx1, dy1, num_threads)) {
+            bp_free_image_mask(&smask);
+            bp_func_free(info.tinta);
+            if (free_stbi) stbi_image_free(pixels);
+            else free(pixels);
+            return 0;
+        }
         const bp_mask_worker_args comun = {
             .raw = pixels, .raw_len = pixels_len, .row_bytes = row_bytes, .info = &info,
             .native_w = info.img_w, .native_h = info.img_h,
