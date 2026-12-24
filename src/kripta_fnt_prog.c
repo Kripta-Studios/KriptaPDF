@@ -1200,8 +1200,18 @@ static bool cff_abrir(kfp_fuente *f) {
             }
         }
     } else {
-        /* charsets predefinidos: ISOAdobe es SID = GID; Expert y ExpertSubset se tratan igual */
-        for (int g = 0; g < f->n_glifos; g++) f->gid_sid[g] = (uint16_t)(g <= 228 ? g : 0);
+        /* Charsets predefinidos (nota 5176, 13 y apéndice C): ISOAdobe (0) es SID = GID; Expert (1) y ExpertSubset (2)
+         * tienen su lista. Una fuente CID no puede usarlos, y un desplazamiento que no vale se queda en ISOAdobe. */
+        const uint16_t *lista = NULL;
+        int n = 229;
+        if (!f->cid && top.charset == 1.0) {
+            lista = kfd_cff_expert;
+            n = KFD_N_CFF_EXPERT;
+        } else if (!f->cid && top.charset == 2.0) {
+            lista = kfd_cff_expert_sub;
+            n = KFD_N_CFF_EXPERT_SUB;
+        }
+        for (int g = 0; g < f->n_glifos; g++) f->gid_sid[g] = (uint16_t)(g >= n ? 0 : lista ? lista[g] : g);
     }
     if (f->cid) {
         f->cid_gid = (uint16_t *)calloc(65536, sizeof(uint16_t));
@@ -1240,12 +1250,16 @@ static bool cff_abrir(kfp_fuente *f) {
                 }
             }
         } else {
-            /* Standard (0) o Expert (1, tratada como Standard): código -> nombre -> SID -> glifo */
+            /* Predefinidas (nota 5176, 12 y apéndice B): Standard (0) y Expert (1). Van de código a SID, valgan para
+             * el charset que valgan: código -> SID -> glifo. Un desplazamiento que no vale se queda en Standard. */
+            const bool expert = top.encoding == 1.0;
             for (int c = 0; c < 256; c++) {
-                const char *nm = kfd_standard[c];
-                if (!nm[0]) continue;
-                int sid = kfp_nom_buscar(f, nm);
-                int g = cff_gid_de_sid(f, sid < KFD_N_CFF_STD ? sid : -1);
+                int sid = kfd_cff_expert_cod[c];
+                if (!expert) {
+                    const char *nm = kfd_standard[c];
+                    sid = nm[0] ? kfp_nom_buscar(f, nm) : 0;
+                }
+                int g = cff_gid_de_sid(f, sid > 0 && sid < KFD_N_CFF_STD ? sid : -1);
                 if (g > 0 && g <= 32767) f->cod_gid[c] = (int16_t)g;
             }
         }

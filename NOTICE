@@ -107,7 +107,8 @@ GNU Affero General Public License v3.0 only (AGPL-3.0-only). El texto completo e
      cadenas estándar de CFF y Adobe Glyph List), volcadas de las tablas de fontTools
      (https://github.com/fonttools/fonttools, licencia MIT, (c) Just van Rossum y colaboradores). La Adobe
      Glyph List es (c) 2002-2019 Adobe, licencia BSD de 3 cláusulas; su aviso completo va en la cabecera
-     del fichero.
+     del fichero. La codificación Expert y los charsets Expert y ExpertSubset de CFF están sacados del texto de
+     la nota técnica 5176 de Adobe (apéndices B y C).
    - src/kripta_fnt_unicode.inc: el Unicode de cada código de esas tres codificaciones, generado por
      tools/generar_unicode_base.py a partir de kripta_fnt_datos.h (los mismos datos, con sus mismas
      licencias).
