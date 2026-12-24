@@ -3983,7 +3983,7 @@ static void bp_skip_inline_image(const uint8_t **pp, const uint8_t **pend, bp_co
             if (p >= end && cr && !cr->eof) bp_cr_refill(cr, &p, &end);
             /* Single whitespace byte separates ID from binary data */
             if (p < end && bp_is_ws(*p)) p++;
-            /* Scan forward for whitespace + "EI" + (whitespace|delim|EOF) */
+            /* Scan forward for (whitespace | end of ASCII data) + "EI" + (whitespace|delim|EOF) */
             uint8_t prev_b = ' ';
             for (;;) {
                 if (p + 2 >= end && cr && !cr->eof) {
@@ -3992,7 +3992,7 @@ static void bp_skip_inline_image(const uint8_t **pp, const uint8_t **pend, bp_co
                 }
                 if (p + 2 > end) { p = end; break; }
                 uint8_t b_before = (p > *pp && p != (cr ? cr->buf : *pp)) ? p[-1] : prev_b;
-                if (bp_is_ws(b_before) && p[0] == 'E' && p[1] == 'I' &&
+                if ((bp_is_ws(b_before) || b_before == '>') && p[0] == 'E' && p[1] == 'I' &&
                     (p + 2 == end || bp_is_ws(p[2]) || bp_is_delim(p[2]))) {
                     p += 2;
                     break;

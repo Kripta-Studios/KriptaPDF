@@ -7,8 +7,9 @@
  *   1. Diccionario: de BI hasta el operador ID (fuera de cadenas), como mucho BP_INL_DICT_MAX bytes.
  *   2. Un espacio en blanco tras ID (CR LF cuenta como uno).
  *   3. Datos: si el diccionario da /L (o /Length) o, sin filtros, el tamaño se calcula de W, H, BPC y los
- *      componentes, se leen esos bytes y se comprueba que siga EI; si no, se busca «blanco EI» seguido de
- *      blanco, delimitador o fin, y de texto que parezca contenido (no binario). Tope BP_INL_DATOS_MAX.
+ *      componentes, se leen esos bytes y se comprueba que siga EI; si no, se busca EI tras un blanco o tras el
+ *      fin de los datos (bp_inl_buscar_ei), seguido de blanco, delimitador o fin, y de texto que parezca contenido
+ *      (no binario). Tope BP_INL_DATOS_MAX.
  *   4. Claves y nombres abreviados (tabla 93: BPC CS D DP F H IM I W L; G RGB CMYK I AHx A85 LZW Fl RL CCF DCT)
  *      a los nombres de un XObject imagen; un /CS con nombre que no sea de dispositivo se busca en
  *      /Resources /ColorSpace.
@@ -124,25 +125,58 @@ static bool bp_inl_sigue_texto(const uint8_t *p, const uint8_t *end) {
     return true;
 }
 
-/* Paso 3 sin longitud conocida: copia en *pb hasta «blanco EI fin», y consume EI. */
-static bool bp_inl_buscar_ei(bp_inl_rd *r, bp_inl_buf *pb) {
-    int prev = -1;
+/* Cómo acaban los datos según su primer filtro. */
+typedef enum bp_inl_fin {
+    BP_INL_CRUDO,      /* sin filtro, o uno que no se conoce */
+    BP_INL_HEX,        /* ASCIIHexDecode: acaban en «>» */
+    BP_INL_A85,        /* ASCII85Decode: en «~>» */
+    BP_INL_COMPRIMIDO, /* los binarios */
+} bp_inl_fin;
+
+static bp_inl_fin bp_inl_fin_de(bp_doc *doc, bp_arena *arena, const bp_val *d) {
+    static const struct { const char *nombre; bp_inl_fin fin; } tab[] = {
+        {"AHx", BP_INL_HEX}, {"ASCIIHexDecode", BP_INL_HEX}, {"A85", BP_INL_A85}, {"ASCII85Decode", BP_INL_A85},
+        {"Fl", BP_INL_COMPRIMIDO}, {"FlateDecode", BP_INL_COMPRIMIDO}, {"LZW", BP_INL_COMPRIMIDO},
+        {"LZWDecode", BP_INL_COMPRIMIDO}, {"RL", BP_INL_COMPRIMIDO}, {"RunLengthDecode", BP_INL_COMPRIMIDO},
+        {"CCF", BP_INL_COMPRIMIDO}, {"CCITTFaxDecode", BP_INL_COMPRIMIDO}, {"DCT", BP_INL_COMPRIMIDO},
+        {"DCTDecode", BP_INL_COMPRIMIDO},
+    };
+    const bp_val *f = d ? bp_dict_get_resolved(doc, arena, d, "Filter") : NULL;
+    if (f && f->type == BP_VAL_ARRAY) f = f->u.arr.len > 0 ? bp_resolve(doc, arena, f->u.arr.items[0]) : NULL;
+    if (f && f->type == BP_VAL_NAME)
+        for (size_t i = 0; i < sizeof(tab) / sizeof(tab[0]); i++)
+            if (!strcmp(f->u.str.s, tab[i].nombre)) return tab[i].fin;
+    return BP_INL_CRUDO;
+}
+
+/* Paso 3 sin longitud conocida: copia en *pb hasta EI, y lo consume. Delante de EI va un blanco, pero los datos con filtro
+ * saben dónde acaban: detrás de su fin puede ir pegado. En ASCII85, «EI» y los delimitadores también son datos: hasta su
+ * fin, solo vale un EI entre blancos. */
+static bool bp_inl_buscar_ei(bp_inl_rd *r, bp_inl_buf *pb, bp_inl_fin fin) {
+    int prev = -1, antes = -1;
+    bool acabado = false; /* ya ha salido «~>» */
     for (;;) {
         int c = bp_inl_get(r);
         if (c < 0) return false;
-        if (c == 'E' && (prev < 0 || bp_inl_blanco(prev)) && bp_inl_peek(r) == 'I') {
+        if (c == '>' && prev == '~') acabado = true;
+        const bool blanco = prev < 0 || bp_inl_blanco(prev);
+        if (c == 'E' && (blanco || fin == BP_INL_COMPRIMIDO || (prev == '>' && (fin == BP_INL_HEX || antes == '~'))) &&
+            bp_inl_peek(r) == 'I') {
             (*r->pp)++;
             int d = bp_inl_peek(r);
-            if (d < 0 || ((bp_inl_blanco(d) || bp_inl_delim(d)) && bp_inl_sigue_texto(*r->pp, *r->pend))) {
-                if (pb->n > 0 && prev >= 0 && bp_inl_blanco(prev)) pb->n--; /* el blanco antes de EI */
+            const bool entre_blancos = fin == BP_INL_A85 ? !acabado : !blanco && fin == BP_INL_COMPRIMIDO;
+            if (d < 0 || ((bp_inl_blanco(d) || (bp_inl_delim(d) && !entre_blancos)) && bp_inl_sigue_texto(*r->pp, *r->pend))) {
+                if (pb->n > 0 && prev >= 0 && blanco) pb->n--; /* el blanco antes de EI */
                 return true;
             }
             bp_inl_put(pb, 'E');
             bp_inl_put(pb, 'I');
+            antes = 'E';
             prev = 'I';
             continue;
         }
         bp_inl_put(pb, c);
+        antes = prev;
         prev = c;
     }
 }
@@ -165,7 +199,7 @@ static bool bp_inl_leer_n(bp_inl_rd *r, bp_inl_buf *pb, size_t n) {
         }
     }
     bp_inl_buf sobra = {NULL, 0, 0, BP_INL_DATOS_MAX, false};
-    bool ok = bp_inl_buscar_ei(r, &sobra);
+    bool ok = bp_inl_buscar_ei(r, &sobra, BP_INL_CRUDO);
     free(sobra.d);
     return ok;
 }
@@ -360,7 +394,7 @@ static void bp_inline_image_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, b
         if (l > 0 && (uint64_t)l <= BP_INL_DATOS_MAX) n = (size_t)l;
         else n = bp_inl_tam_crudo(doc, arena, dict);
     }
-    bool ok = n > 0 ? bp_inl_leer_n(&r, &pb, n) : bp_inl_buscar_ei(&r, &pb);
+    bool ok = n > 0 ? bp_inl_leer_n(&r, &pb, n) : bp_inl_buscar_ei(&r, &pb, bp_inl_fin_de(doc, arena, dict));
     if (ok && dict && !pb.roto && pb.n > 0 && bp_inl_pintar(doc, gs, surf)) {
         bp_val stm;
         memset(&stm, 0, sizeof(stm));
