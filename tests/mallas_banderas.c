@@ -9,6 +9,8 @@
  * Sale con 0 si todo va bien. */
 #include "prueba.h"
 
+#include <math.h>
+
 enum { LADO = 64, NPAG = 3 * 2 + 3 * 2 * 3 + 1 + 3 + 1 + 2 };
 
 typedef struct { uint8_t b[4096]; size_t bits; } flujo;
