@@ -61,7 +61,7 @@ int main(void) {
         const bits b = codificar(i + 1);
         pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 32 32] /Contents %d 0 R"
                        " /Resources << /XObject << /I %d 0 R >> >> >>", 4 + 3 * i, 5 + 3 * i);
-        pdf_contenido(&p, "32 0 0 32 0 0 cm /I Do");
+        pdf_contenido(&p, "32 0 0 8 0 0 cm /I Do");
         pdf_flujo(&p, b.b, b.n / 8, "/Type /XObject /Subtype /Image /Width 32 /Height 8 /ColorSpace /DeviceGray"
                   " /BitsPerComponent 1 /Filter /CCITTFaxDecode /DecodeParms << /Columns 32 /Rows 8 /EndOfBlock false %s >>", par[i]);
     }
@@ -75,7 +75,7 @@ int main(void) {
             int f = y;
             if (i == 3 && (y == 3 || y == 6)) f = y - 1;
             if (i == 4 && y > 4) f = 4;
-            for (int x = 0; x < LADO; x++) comprobar_punto(px, LADO, i, x, LADO - 4 * y - 2, color[x >= 4 * f], 0);
+            for (int x = 0; x < LADO; x++) comprobar_punto(px, LADO, i, x, FILAS - y, color[x >= 4 * f], 0);
         }
     }
     bp_close(d);
