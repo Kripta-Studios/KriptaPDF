@@ -8,8 +8,8 @@
  * /Decode. En un espacio Indexed cada color pasa a la base al leerlo (8.7.4.4). Con /Function cada vértice lleva un solo valor t y el color sale de la función al pintar.
  * De la bandera solo valen sus dos bits bajos (tablas 82 y 84), ocupe los que ocupe.
  * Tipo 4: banderas 0 (triángulo nuevo, tres vértices), 1 (vb, vc, nuevo) y 2 (va, vc, nuevo).
- * Tipo 5: solo si su color no se puede interpolar en RGB, y hasta BP_MALLA5_MAX_TRI triángulos (bp_malla5_exacta). Las
- * demás, y las que pasan de ahí, cuyas celdas son de pocos píxeles, las pinta bp_render_shading_type5.
+ * Tipo 5: solo si su color no se puede interpolar en RGB, hasta BP_MALLA5_MAX_TRI triángulos (bp_malla5_exacta) y, sin
+ * función, si no pinta la superficie muchas veces (BP_MALLA5_CAPAS). Las demás las pinta bp_render_shading_type5.
  * Tipos 6 y 7: bandera 0, parche completo (12 o 16 puntos y 4 colores); 1, 2 y 3 comparten el borde del
  * parche anterior (puntos 4-7, 7-10 o 10-12 y 1; colores 2-3, 3-4 o 4-1) y traen 8 o 12 puntos y 2 colores.
  * Un parche de Coons se pasa a tensor con los cuatro puntos interiores de 8.7.4.5.8; el parche se evalúa
@@ -21,7 +21,7 @@
  * (o t) y pasado a RGB por píxel, salvo si los tres vértices son iguales. Composición con alfa, modo de
  * fusión y recorte: el sombreado es un solo objeto (11.4.2), y donde sus triángulos se pisan solo cuenta el último, así
  * que si no es opaco se pinta aparte y se compone una vez. Topes: 2^22 triángulos y 2^28 píxeles visitados por sombreado.
- * Con /Function se recorre dos veces: la primera cuenta los píxeles y mira entre qué valores va t. Si son muchos, el color sale
+ * Con /Function (y todas las del tipo 5) se recorre dos veces: la primera cuenta los píxeles y mira entre qué valores va t. Con función, si son muchos, el color sale
  * de una tabla de BP_MALLA_TABLA valores de t que se llena según hace falta: así una malla que se pisa muchas veces no evalúa
  * una función cara en cada píxel. Depende solo de la malla y no de lo que lleve gastado la página. */
 
@@ -31,6 +31,8 @@
 #define BP_MALLA5_MAX_TRI  (1u << 19)
 #define BP_MALLA_TABLA     16385 /* si t va de 0 a 1, los saltos en 1/2, 1/4, 3/8... caen en uno de los valores */
 #define BP_MALLA_TABLA_PIX (4u * BP_MALLA_TABLA) /* hasta estos píxeles, sin tabla */
+#define BP_MALLA5_MAX_PIX  (1ull << 25) /* sin función: del orden de un segundo */
+#define BP_MALLA5_CAPAS    4 /* veces la superficie que suman las cajas de sus triángulos; una rejilla que la llena, 2 */
 
 typedef struct {
     const uint8_t *d;
@@ -70,7 +72,7 @@ typedef struct {
     int nc;                   /* componentes por vértice (1 con función) */
     int n_out;                /* componentes que da la función (los del espacio) */
     uint32_t tri;
-    uint64_t pix;
+    uint64_t pix, tope;       /* píxeles de las cajas de los triángulos, y los que se admiten */
     bool lleno;
     bool cuenta;              /* no se pinta: solo se cuenta, y t0 y t1 se abren */
     double t0, t1;            /* t va de t0 a t1 */
@@ -199,7 +201,7 @@ static void bp_malla_tri(bp_malla_ctx *m, const bp_malla_v *v0, const bp_malla_v
     if (y1 > m->caja[3]) y1 = m->caja[3];
     if (x0 >= x1 || y0 >= y1) return;
     uint64_t caja = (uint64_t)(x1 - x0) * (uint64_t)(y1 - y0);
-    if (m->pix + caja > BP_MALLA_MAX_PIX) {
+    if (m->pix + caja > m->tope) {
         m->lleno = true;
         return;
     }
@@ -387,6 +389,11 @@ int bp_render_shading_mesh(bp_doc *doc, bp_arena *arena, const bp_val *sh_stm, b
     memset(&m, 0, sizeof(m));
     m.doc = doc;
     m.surf = surf;
+    m.tope = BP_MALLA_MAX_PIX;
+    if (tipo == 5 && !has_fn) { /* una que se repinta muchas veces no vale lo que cuesta el color de cada píxel */
+        const uint64_t hoja = (uint64_t)surf->w * (uint64_t)surf->h * BP_MALLA5_CAPAS + BP_MALLA5_MAX_TRI;
+        m.tope = hoja < BP_MALLA5_MAX_PIX ? hoja : BP_MALLA5_MAX_PIX;
+    }
     m.clip = clip_mask;
     m.caja[2] = surf->w;
     m.caja[3] = surf->h;
@@ -403,7 +410,7 @@ int bp_render_shading_mesh(bp_doc *doc, bp_arena *arena, const bp_val *sh_stm, b
     m.fn = has_fn ? &fn : NULL;
     m.nc = indice ? cs.alt_comps : nc;
     m.n_out = cs.n_comps;
-    m.cuenta = has_fn && !fn.identity;
+    m.cuenta = tipo == 5 || (has_fn && !fn.identity);
     m.t0 = 1e300;
     m.t1 = -1e300;
     bp_surface ts = {surf->w, surf->h, NULL, false, NULL, surf->muestras};
@@ -476,7 +483,8 @@ otra:
         if (len / bv / 2u < (size_t)vpr) goto fin; /* no llega a dos filas */
         if (!filas) filas = (bp_malla_v *)malloc(2u * (size_t)vpr * sizeof(*filas));
         if (!filas) goto fin;
-        for (int j = 0; !m.lleno; j++) {
+        const size_t nf = len / bv / (size_t)vpr;
+        for (size_t j = 0; j < nf && !m.lleno; j++) {
             bp_malla_v *f = filas + (size_t)(j & 1) * (size_t)vpr;
             const bp_malla_v *g = filas + (size_t)(~j & 1) * (size_t)vpr;
             for (int i = 0; i < vpr; i++) {
@@ -527,8 +535,9 @@ otra:
 #undef BP_MALLA_PUNTO
 #undef BP_MALLA_COLOR
 fin:
-    if (m.cuenta) {
-        if (m.pix > BP_MALLA_TABLA_PIX) {
+    /* La del tipo 5 que no cabe la pinta entera bp_render_shading_type5, en vez de quedarse a medias. */
+    if (m.cuenta && !(tipo == 5 && m.lleno)) {
+        if (has_fn && m.pix > BP_MALLA_TABLA_PIX) {
             double lim[2];
             bp_sh_func_dominio(&fn, lim);
             m.t0 = fmax(m.t0, lim[0]);
@@ -556,7 +565,7 @@ fin:
     free(data);
     if (has_fn) bp_sh_func_destroy(&fn);
     bp_cs_destroy(&cs);
-    return 0;
+    return tipo == 5 && m.lleno ? -1 : 0;
 }
 
 /* Si el color de una malla de tipo 5 no se puede interpolar en RGB: con /Function lo que se interpola es t, y
