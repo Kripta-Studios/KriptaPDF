@@ -543,6 +543,8 @@ struct bp_doc {
     uint64_t *rescate; /* por número de objeto, 1 + dónde está su última cabecera, o 0 (bp_rep_rescatar) */
     int rescate_n;
     bool rescatado; /* ya se ha buscado, con memoria para la tabla o sin ella */
+    uint8_t *grupo_hojas;      /* por número de objeto: en qué clases de recurso (bits 0-3) no funde ni lleva otros debajo */
+    int grupo_hojas_n;
     int64_t pat_pintura;       /* píxeles pintados por las celdas de kripta_patron_mosaico.inc en la página en curso */
     int pat_rechazados[4096];  /* patrones que el árbol de bp_mesh_pat.c no representa, por su número módulo 4096 */
     int64_t dec_pagina;        /* bytes que ha dado bp_decode_stream en la página en curso (bp_dec_pagina) */

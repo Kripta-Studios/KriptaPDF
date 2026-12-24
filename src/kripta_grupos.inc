@@ -80,11 +80,34 @@ static bool bp_grupo_aislado(bp_doc *doc, bp_arena *arena, const bp_val *fdict) 
     return vi && vi->type == BP_VAL_BOOL && vi->u.b;
 }
 
+/* Tablas de un byte por número de objeto, creadas la primera vez; NULL sin memoria. La de bp_grupo_modo (doc->grupo_memo)
+ * y la de bp_grupo_funde (doc->grupo_hojas). */
+static uint8_t *bp_grupo_tabla(bp_doc *doc, uint8_t **tabla, int *n) {
+    uint8_t *m = __atomic_load_n(tabla, __ATOMIC_ACQUIRE);
+    if (m || doc->xref_cap <= 0) return m;
+    pthread_mutex_lock(&doc->cache_mu);
+    m = *tabla;
+    if (!m) {
+        m = (uint8_t *)calloc((size_t)doc->xref_cap, 1);
+        *n = m ? doc->xref_cap : 0;
+        __atomic_store_n(tabla, m, __ATOMIC_RELEASE);
+    }
+    pthread_mutex_unlock(&doc->cache_mu);
+    return m;
+}
+
+static uint8_t *bp_grupo_memo(bp_doc *doc) {
+    return bp_grupo_tabla(doc, &doc->grupo_memo, &doc->grupo_memo_n);
+}
+
 /* ¿Puede algún objeto pintado con los recursos res fundirse con un modo que no sea Normal? Mira los /BM de sus
  * ExtGState y, por debajo, los recursos de los formularios, los patrones y las fuentes Type3. Si se acaban la
  * profundidad o el presupuesto de objetos, responde que sí: el camino de los grupos no aislados vale siempre. Con pagina
  * no entra en los grupos aislados ni en las celdas de los patrones, que se pintan aparte: lo que se funde dentro no ve la
- * página. */
+ * página.
+ * Los recursos que ni funden ni llevan otros debajo se recuerdan por objeto y clase (doc->grupo_hojas, un bit por clase)
+ * para no volver a leerlos: hay documentos con cientos de formularios que citan todos la misma lista. Gastan el mismo
+ * presupuesto, así que la respuesta es la misma. */
 static bool bp_grupo_funde(bp_doc *doc, bp_arena *arena, const bp_val *res, int *presupuesto, int prof, bool pagina) {
     if (!res || res->type != BP_VAL_DICT) return false;
     if (prof > BP_GRUPO_MAX_PROF) {
@@ -95,10 +118,15 @@ static bool bp_grupo_funde(bp_doc *doc, bp_arena *arena, const bp_val *res, int 
     for (int c = 0; c < 4; c++) {
         if (pagina && c == 2) continue;
         bp_val *d = bp_dict_get_resolved(doc, arena, res, claves[c]);
-        if (!d || d->type != BP_VAL_DICT) continue;
+        if (!d || d->type != BP_VAL_DICT || !d->u.dict.len) continue;
+        uint8_t *hojas = bp_grupo_tabla(doc, &doc->grupo_hojas, &doc->grupo_hojas_n);
         for (int i = 0; i < d->u.dict.len; i++) {
             if (--*presupuesto < 0) return true;
-            bp_val *o = bp_resolve(doc, arena, d->u.dict.kvs[i].val);
+            bp_val *v = d->u.dict.kvs[i].val;
+            const int num = hojas && v && v->type == BP_VAL_REF && v->u.ref.num > 0 && v->u.ref.num < doc->grupo_hojas_n
+                ? v->u.ref.num : 0;
+            if (num && (__atomic_load_n(&hojas[num], __ATOMIC_RELAXED) & (1u << c))) continue;
+            bp_val *o = bp_resolve(doc, arena, v);
             if (!o) continue;
             const bp_val *od = o->type == BP_VAL_STREAM ? o->u.stream.dict : o;
             if (!od || od->type != BP_VAL_DICT) continue;
@@ -109,7 +137,7 @@ static bool bp_grupo_funde(bp_doc *doc, bp_arena *arena, const bp_val *res, int 
                 break;
             case 1:
                 if (!bp_val_is_name(bp_dict_get_resolved(doc, arena, od, "Subtype"), "Form")) break;
-                if (pagina && bp_grupo_aislado(doc, arena, od)) break;
+                if (pagina && bp_grupo_aislado(doc, arena, od)) continue; /* no es una hoja: puede fundir por dentro */
                 sub = bp_dict_get_resolved(doc, arena, od, "Resources");
                 break;
             case 2: { /* de mosaico: sus recursos; de sombreado: su /ExtGState */
@@ -124,6 +152,7 @@ static bool bp_grupo_funde(bp_doc *doc, bp_arena *arena, const bp_val *res, int 
                 sub = bp_dict_get_resolved(doc, arena, od, "Resources");
                 break;
             }
+            if (!sub && num) __atomic_fetch_or(&hojas[num], (uint8_t)(1u << c), __ATOMIC_RELAXED);
             if (sub && sub != res && bp_grupo_funde(doc, arena, sub, presupuesto, prof + 1, pagina)) return true;
         }
     }
@@ -151,21 +180,6 @@ static void bp_pagina_papel(float *p, const float papel[4], size_t i0, size_t i1
         for (int c = 0; c < 3; c++) p[c] = ar > 1e-7f ? (p[c] * a + papel[c] * b) / ar : papel[c];
         p[3] = ar;
     }
-}
-
-/* La tabla de bp_grupo_funde por formulario (doc->grupo_memo), creada la primera vez; NULL sin memoria. */
-static uint8_t *bp_grupo_memo(bp_doc *doc) {
-    uint8_t *m = __atomic_load_n(&doc->grupo_memo, __ATOMIC_ACQUIRE);
-    if (m || doc->xref_cap <= 0) return m;
-    pthread_mutex_lock(&doc->cache_mu);
-    m = doc->grupo_memo;
-    if (!m) {
-        m = (uint8_t *)calloc((size_t)doc->xref_cap, 1);
-        doc->grupo_memo_n = m ? doc->xref_cap : 0;
-        __atomic_store_n(&doc->grupo_memo, m, __ATOMIC_RELEASE);
-    }
-    pthread_mutex_unlock(&doc->cache_mu);
-    return m;
 }
 
 /* ¿Tiene el contenido del formulario un operador gs o Do? Se recuerda por objeto: no depende de quién lo dibuja. Se busca la

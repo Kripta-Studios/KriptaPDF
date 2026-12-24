@@ -2967,6 +2967,7 @@ void bp_close(bp_doc *doc) {
     free(doc->font_dir);
     free(doc->grupo_memo);
     free(doc->rescate);
+    free(doc->grupo_hojas);
     bp_kf_cache_liberar(doc->kf);
 
     bp_og_liberar(doc);
