@@ -850,14 +850,19 @@ static void kf_cargar_simple(bp_doc *doc, bp_arena *arena, const bp_val *fd, con
     bool sfnt_cmap = kfp_cmap(fp, 3, 1, 0) >= 0 || kfp_cmap(fp, 3, 0, 0) >= 0 || kfp_cmap(fp, 1, 0, 0) >= 0;
     bool tt_modo = (clase == KFP_GLYF) || (es_truetype && sfnt_cmap);
     const int falta_glifo = clase == KFP_TYPE1 ? -1 : 0; /* en Type 1 el glifo 0 es uno cualquiera */
+    const bool hay30 = tt_modo && kfp_cmap(fp, 3, 0, 0) >= 0;
     for (int c = 0; c < 256; c++) {
         int g = falta_glifo;
         const char *nm = nom[c];
-        if (nm && f->sustituta && strcmp(nm, ".notdef") == 0) nm = "space"; /* el ancho de su .notdef no es el de la fuente */
+        /* Sin programa, lo que es .notdef no pinta y ocupa lo que un espacio: el .notdef de la cara sustituta no es el
+         * de la fuente. Lo es el nombre .notdef y, en una fuente que no es TrueType, el código al que su codificación
+         * no da nombre (9.6.6.2); buscar ese código en los 'cmap' de la cara es la regla de las TrueType (9.6.6.4). Una
+         * cara de símbolos no sigue la codificación, sino sus códigos. */
+        const bool hueco = f->sustituta && (nm ? strcmp(nm, ".notdef") == 0 : tabla >= 0 && !es_truetype && !hay30);
+        if (hueco) nm = "space";
         if (tt_modo) {
             /* los nombres de la codificación base tienen su Unicode en tabla; los de /Differences, en la AGL */
-            uint32_t uc = !nm ? 0 : (dif[c] ? kfp_unicode_de_nombre(nm) : kfp_unicode_base(tabla, c));
-            bool hay30 = kfp_cmap(fp, 3, 0, 0) >= 0;
+            uint32_t uc = !nm ? 0 : (dif[c] || hueco ? kfp_unicode_de_nombre(nm) : kfp_unicode_base(tabla, c));
             if (simbolica && hay30 && !dif[c]) {
                 g = kf_tt_simbolico(fp, c);
                 if (g <= 0 && nm) g = kf_tt_por_nombre(fp, nm, uc);
