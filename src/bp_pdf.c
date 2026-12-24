@@ -858,7 +858,70 @@ static void free_objstm_slot(bp_objstm_slot *s) {
     s->stm_obj_num = -1;
 }
 
-static bool decode_objstm(bp_doc *doc, int stm_num, bp_objstm_slot *out_slot) {
+/* La tabla del principio de un object stream: n parejas (número, posición) en los first primeros bytes de buf. */
+static bool objstm_tabla(const uint8_t *buf, size_t first, int n, int **nums, size_t **offs) {
+    int *obj_nums = (int *)malloc((size_t)n * sizeof(int));
+    size_t *obj_offs = (size_t *)malloc((size_t)n * sizeof(size_t));
+    bool bien = obj_nums && obj_offs;
+    size_t pos = 0;
+    for (int i = 0; bien && i < n; i++) {
+        int64_t onum = 0, ooff = 0;
+        skip_ws_comments(buf, first, &pos);
+        bien = parse_uint_token(buf, first, &pos, &onum);
+        if (!bien) break;
+        skip_ws_comments(buf, first, &pos);
+        bien = parse_uint_token(buf, first, &pos, &ooff);
+        obj_nums[i] = (int)onum;
+        obj_offs[i] = (size_t)ooff;
+    }
+    if (!bien) {
+        free(obj_nums);
+        free(obj_offs);
+        return false;
+    }
+    *nums = obj_nums;
+    *offs = obj_offs;
+    return true;
+}
+
+/* Con menos bytes comprimidos, un object stream se infla entero. */
+#define BP_OBJSTM_PARTE_MIN 16384u
+#define BP_OBJSTM_PARTE_MAS 2048u /* lo que se infla de más, para no volver por un objeto corto */
+
+/* Llena *s con el principio del object stream stm_val, hasta pasado el objeto idx. false, sin nada en *s, si no se puede o
+ * si es casi todo el flujo: hay que inflarlo entero. */
+static bool objstm_hasta(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, int n, size_t first, int idx, bp_objstm_slot *s) {
+    if (idx < 0 || idx >= n || stm_val->u.stream.data_len > SIZE_MAX / 2 || first > stm_val->u.stream.data_len * 2) return false;
+    bp_inicio *h = bp_inicio_abrir(doc, arena, stm_val, BP_OBJSTM_PARTE_MIN);
+    if (!h) return false;
+    size_t len = 0;
+    bool bien = bp_inicio_hasta(doc, h, first + BP_OBJSTM_PARTE_MAS) &&
+                objstm_tabla(bp_inicio_datos(h, &len), first, n, &s->obj_nums, &s->obj_offs);
+    if (bien) {
+        size_t fin = SIZE_MAX, ultimo = 0; /* dónde empiezan el objeto que sigue a idx y el último */
+        for (int i = 0; i < n; i++) {
+            const size_t o = s->obj_offs[i];
+            if (o > s->obj_offs[idx] && o < fin) fin = o;
+            if (o > ultimo) ultimo = o;
+        }
+        bien = fin <= ultimo && fin < SIZE_MAX / 4 && fin <= ultimo / 2 &&
+               bp_inicio_hasta(doc, h, first + fin + 64u);
+    }
+    if (!bien) {
+        free(s->obj_nums);
+        free(s->obj_offs);
+        s->obj_nums = NULL;
+        s->obj_offs = NULL;
+        bp_inicio_cerrar(doc, h, NULL);
+        return false;
+    }
+    s->buf = bp_inicio_cerrar(doc, h, &s->buf_len);
+    s->parte = true;
+    return true;
+}
+
+/* Lee el object stream stm_num en *out_slot: con hasta >= 0 basta con que llegue al objeto de ese índice. */
+static bool decode_objstm(bp_doc *doc, int stm_num, int hasta, bp_objstm_slot *out_slot) {
     memset(out_slot, 0, sizeof(*out_slot));
     out_slot->stm_obj_num = -1;
 
@@ -879,57 +942,26 @@ static bool decode_objstm(bp_doc *doc, int stm_num, bp_objstm_slot *out_slot) {
         return false;
     }
 
-    size_t dec_len = 0;
-    uint8_t *dec_buf = bp_decode_stream(doc, &tmp_arena, stm_val, &dec_len);
+    if (!objstm_hasta(doc, &tmp_arena, stm_val, n_objs, (size_t)first_off, hasta, out_slot)) {
+        out_slot->buf = bp_decode_stream(doc, &tmp_arena, stm_val, &out_slot->buf_len);
+        if (!out_slot->buf || (size_t)first_off > out_slot->buf_len ||
+            !objstm_tabla(out_slot->buf, (size_t)first_off, n_objs, &out_slot->obj_nums, &out_slot->obj_offs)) {
+            bp_arena_free(&tmp_arena);
+            free(out_slot->buf);
+            out_slot->buf = NULL;
+            return false;
+        }
+    }
     bp_arena_free(&tmp_arena);
-    if (!dec_buf || (size_t)first_off > dec_len) {
-        free(dec_buf);
-        return false;
-    }
-
-    int *obj_nums = (int *)malloc((size_t)n_objs * sizeof(int));
-    size_t *obj_offs = (size_t *)malloc((size_t)n_objs * sizeof(size_t));
-    if (!obj_nums || !obj_offs) {
-        free(dec_buf);
-        free(obj_nums);
-        free(obj_offs);
-        return false;
-    }
-
-    size_t pos = 0;
-    size_t hdr_limit = (size_t)first_off;
-    for (int i = 0; i < n_objs; i++) {
-        skip_ws_comments(dec_buf, hdr_limit, &pos);
-        int64_t onum = 0, ooff = 0;
-        if (!parse_uint_token(dec_buf, hdr_limit, &pos, &onum)) {
-            free(dec_buf);
-            free(obj_nums);
-            free(obj_offs);
-            return false;
-        }
-        skip_ws_comments(dec_buf, hdr_limit, &pos);
-        if (!parse_uint_token(dec_buf, hdr_limit, &pos, &ooff)) {
-            free(dec_buf);
-            free(obj_nums);
-            free(obj_offs);
-            return false;
-        }
-        obj_nums[i] = (int)onum;
-        obj_offs[i] = (size_t)ooff;
-    }
-
     out_slot->stm_obj_num = stm_num;
-    out_slot->buf = dec_buf;
-    out_slot->buf_len = dec_len;
     out_slot->n_objs = n_objs;
     out_slot->first_off = (size_t)first_off;
-    out_slot->obj_nums = obj_nums;
-    out_slot->obj_offs = obj_offs;
     return true;
 }
 
 /* Mete *nuevo en la caché, en la ranura libre o en la menos usada, o lo suelta si otro hilo ya ha metido ese object
- * stream. Con poca memoria se usan menos ranuras. Devuelve la ranura; se llama con cache_mu. */
+ * stream; si lo que hay es menos que *nuevo, lo cambia. Con poca memoria se usan menos ranuras. Devuelve la ranura; se
+ * llama con cache_mu. */
 static inline __attribute__((always_inline)) bp_objstm_slot *objstm_guardar(bp_doc *doc, int stm_num,
                                                                             bp_objstm_slot *nuevo) {
     int max_slots = BP_OBJSTM_CACHE_SLOTS;
@@ -944,8 +976,11 @@ static inline __attribute__((always_inline)) bp_objstm_slot *objstm_guardar(bp_d
             break;
         }
     }
-    if (hit) {
+    if (hit && (!hit->parte || (nuevo->parte && nuevo->buf_len <= hit->buf_len))) {
         free_objstm_slot(nuevo);
+    } else if (hit) {
+        free_objstm_slot(hit);
+        *hit = *nuevo;
     } else {
         int evict = 0;
         uint64_t best_tick = UINT64_MAX;
@@ -972,52 +1007,54 @@ static inline __attribute__((always_inline)) bp_objstm_slot *objstm_guardar(bp_d
 enum { BP_OBJSTM_NIVELES = 4 };
 static _Thread_local int objstm_nivel;
 
+/* El objeto idx del object stream de s, en *res y *largo (NULL si no está o no vale). false si s es solo una parte y con
+ * ella no se sabe: el análisis tiene que acabar, con lo que mira por delante, antes del final de lo inflado. */
+static bool objstm_leer(bp_doc *doc, bp_arena *arena, const bp_objstm_slot *s, uint32_t idx, bp_val **res, size_t *largo) {
+    *res = NULL;
+    if (idx >= (uint32_t)s->n_objs) return true;
+    const size_t ini = s->first_off + s->obj_offs[idx];
+    size_t pos = ini;
+    if (s->parte && pos >= s->buf_len) return false;
+    bp_val *v = pos < s->buf_len ? parse_obj_depth(doc, arena, s->buf, s->buf_len, &pos, 0, s->obj_nums[idx]) : NULL;
+    if (s->parte) {
+        size_t sigue = pos;
+        skip_ws_comments(s->buf, s->buf_len, &sigue);
+        if (!v || (v->type != BP_VAL_DICT && v->type != BP_VAL_ARRAY) || s->buf_len - sigue < 8u) return false;
+    }
+    *res = v;
+    *largo = pos - ini;
+    return true;
+}
+
 static bp_val *load_from_objstm(bp_doc *doc, bp_arena *arena, int stm_num, uint32_t idx, size_t *largo) {
+    bp_val *res = NULL;
+    int hasta = idx <= (uint32_t)INT_MAX ? (int)idx : -1;
     pthread_mutex_lock(&doc->cache_mu);
-    bp_objstm_slot *hit = NULL;
     for (int i = 0; i < BP_OBJSTM_CACHE_SLOTS; i++) {
-        if (doc->objstm_cache[i].stm_obj_num == stm_num) {
-            hit = &doc->objstm_cache[i];
-            break;
-        }
-    }
-
-    if (hit) {
+        bp_objstm_slot *hit = &doc->objstm_cache[i];
+        if (hit->stm_obj_num != stm_num) continue;
         hit->lru_tick = ++doc->objstm_tick;
-        if (idx >= (uint32_t)hit->n_objs) {
+        if (objstm_leer(doc, arena, hit, idx, &res, largo)) {
             pthread_mutex_unlock(&doc->cache_mu);
-            return NULL;
+            return res;
         }
-        size_t pos = hit->first_off + hit->obj_offs[idx];
-        bp_val *res = (pos < hit->buf_len)
-            ? parse_obj_depth(doc, arena, hit->buf, hit->buf_len, &pos, 0, hit->obj_nums[idx])
-            : NULL;
-        *largo = pos - (hit->first_off + hit->obj_offs[idx]);
-        pthread_mutex_unlock(&doc->cache_mu);
-        return res;
+        hasta = -1;
+        break;
     }
     pthread_mutex_unlock(&doc->cache_mu);
 
-    bp_objstm_slot new_slot;
     if (objstm_nivel >= BP_OBJSTM_NIVELES) return NULL;
-    objstm_nivel++;
-    const bool leido = decode_objstm(doc, stm_num, &new_slot);
-    objstm_nivel--;
-    if (!leido) return NULL;
-
-    pthread_mutex_lock(&doc->cache_mu);
-    hit = objstm_guardar(doc, stm_num, &new_slot);
-    if (idx >= (uint32_t)hit->n_objs) {
+    for (;; hasta = -1) {
+        bp_objstm_slot nuevo;
+        objstm_nivel++;
+        const bool leido = decode_objstm(doc, stm_num, hasta, &nuevo);
+        objstm_nivel--;
+        if (!leido) return NULL;
+        pthread_mutex_lock(&doc->cache_mu);
+        const bool sabe = objstm_leer(doc, arena, objstm_guardar(doc, stm_num, &nuevo), idx, &res, largo);
         pthread_mutex_unlock(&doc->cache_mu);
-        return NULL;
+        if (sabe || hasta < 0) return res;
     }
-    size_t pos = hit->first_off + hit->obj_offs[idx];
-    bp_val *res = (pos < hit->buf_len)
-        ? parse_obj_depth(doc, arena, hit->buf, hit->buf_len, &pos, 0, hit->obj_nums[idx])
-        : NULL;
-    *largo = pos - (hit->first_off + hit->obj_offs[idx]);
-    pthread_mutex_unlock(&doc->cache_mu);
-    return res;
 }
 
 static inline bp_xref_entry bp_xref_get(const bp_doc *doc, int obj_num) {
@@ -4097,7 +4134,7 @@ static void *pt_scan_worker(void *arg) {
         }
 
         bp_objstm_slot slot;
-        if (!decode_objstm(doc, stm_num, &slot)) continue;
+        if (!decode_objstm(doc, stm_num, -1, &slot)) continue;
 
         for (int i = 0; i < slot.n_objs; i++) {
             int onum = slot.obj_nums[i];

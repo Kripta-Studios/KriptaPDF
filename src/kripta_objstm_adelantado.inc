@@ -22,7 +22,7 @@ typedef struct bp_fijo_exp {
     int *vis;                        /* conjunto de objetos vistos (tabla abierta, 0 = libre) */
     int nvis;
     int *fr, nfr, *sig, nsig;        /* oleada actual y siguiente */
-    int stm[BP_FIJO_EXP_MAXSTM], nstm, k;
+    int stm[BP_FIJO_EXP_MAXSTM], hasta[BP_FIJO_EXP_MAXSTM], nstm, k; /* hasta: el índice mayor que se pide de cada uno */
 } bp_fijo_exp;
 
 static void bp_fijo_exp_ver(bp_fijo_exp *x, int num) {
@@ -59,14 +59,15 @@ static bool bp_fijo_en_cache(bp_doc *doc, int stm) {     /* con cache_mu */
         if (doc->objstm_cache[i].stm_obj_num == stm) return true;
     return false;
 }
-/* Infla el object stream stm y lo mete en la caché, con la misma política que load_from_objstm. */
-static void bp_fijo_meter(bp_doc *doc, int stm) {
+/* Infla el object stream stm, al menos hasta su objeto de índice hasta, y lo mete en la caché, con la misma política que
+ * load_from_objstm. */
+static void bp_fijo_meter(bp_doc *doc, int stm, int hasta) {
     pthread_mutex_lock(&doc->cache_mu);
     bool ya = bp_fijo_en_cache(doc, stm);
     pthread_mutex_unlock(&doc->cache_mu);
     if (ya) return;
     bp_objstm_slot ns;
-    if (!decode_objstm(doc, stm, &ns)) return;
+    if (!decode_objstm(doc, stm, hasta, &ns)) return;
     pthread_mutex_lock(&doc->cache_mu);
     (void)objstm_guardar(doc, stm, &ns);
     pthread_mutex_unlock(&doc->cache_mu);
@@ -77,7 +78,7 @@ static void *bp_fijo_ayudante(void *arg) {
         if (__atomic_load_n(&x->parar, __ATOMIC_RELAXED)) break;
         int k = __atomic_fetch_add(&x->k, 1, __ATOMIC_RELAXED);
         if (k >= x->nstm) break;
-        bp_fijo_meter(x->doc, x->stm[k]);
+        bp_fijo_meter(x->doc, x->stm[k], x->hasta[k]);
     }
     return NULL;
 }
@@ -101,8 +102,16 @@ static void *bp_fijo_explorador(void *arg) {
             int s = (int)BP_XREF_HIGH(e);
             if (s <= 0 || bp_fijo_en_cache(doc, s)) continue;
             bool rep = false;
-            for (int j = 0; j < x->nstm; j++) if (x->stm[j] == s) { rep = true; break; }
-            if (!rep) x->stm[x->nstm++] = s;
+            const int idx = (int)BP_XREF_LOW(e);
+            for (int j = 0; j < x->nstm && !rep; j++) {
+                if (x->stm[j] != s) continue;
+                rep = true;
+                if (idx > x->hasta[j]) x->hasta[j] = idx;
+            }
+            if (!rep) {
+                x->hasta[x->nstm] = idx;
+                x->stm[x->nstm++] = s;
+            }
         }
         pthread_mutex_unlock(&doc->cache_mu);
         if (x->nstm > 0) {

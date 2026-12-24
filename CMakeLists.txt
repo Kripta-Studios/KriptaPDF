@@ -120,7 +120,7 @@ if(PROJECT_IS_TOP_LEVEL)
     foreach(nombre IN ITEMS
             humo cadenas comentarios extgstate herencia tipo4_formas contornos trayectos relleno_caro fondo jpeg_cmyk jpeg_fin
             texto_patron texto_trazado patrones patrones_torre patron_curvas numeros ingletes guiones estandar grupos formularios reduccion
-            medidas_pagina recortes contenido_grande recortes_curvos funciones objstm ciclos reparar guiones_largos guiones_lejanos mascaras_repetidas
+            medidas_pagina recortes contenido_grande recortes_curvos funciones objstm objstm_parte ciclos reparar guiones_largos guiones_lejanos mascaras_repetidas
             herencia_formulario color_inicial tintas_imagen recortes_varios jbig2 jpx documentos
             fuentes mascara_fina origen_sombreado mascara_imagen trazo_deformado cmyk cal guiones_esquinas remates rectas_sueltas plano
             trazos_a_tope patron_moldes patron_fino tramas tramas_grandes trazos_limites patron_pisadas patron_moldes_coste trazo_bandas diccionarios_anchos limites_paginas jpx_tintas jbig2_pdf espacios_defecto tinta_none espacio_lab sombreado_funcion jpeg_espacios matte imagen_linea filtro_desconocido capas_recorte type3_patron relleno_trazo)

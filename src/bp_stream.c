@@ -919,6 +919,8 @@ uint8_t *bp_decode_stream(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, s
     return cur;
 }
 
+#include "kripta_flujo_inicio.inc"
+
 /* ==================== ColorSpace & Image Metadata ==================== */
 
 typedef enum bp_cs_type {

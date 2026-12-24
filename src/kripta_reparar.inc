@@ -220,7 +220,7 @@ static bool bp_rep_comprimidos(bp_doc *doc, bp_rep *r) {
         if (BP_XREF_TYPE(e) != 1 || (size_t)BP_XREF_HIGH(e) != f.pos) continue; /* hay otro más nuevo */
         if (!bp_rep_flujo_sano(doc, &f)) continue;
         bp_objstm_slot s;
-        if (!decode_objstm(doc, f.num, &s)) continue;
+        if (!decode_objstm(doc, f.num, -1, &s)) continue;
         bool ok = true;
         for (int i = 0; ok && i < s.n_objs; i++) {
             const int n = s.obj_nums[i];

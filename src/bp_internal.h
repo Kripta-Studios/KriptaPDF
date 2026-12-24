@@ -340,6 +340,7 @@ typedef struct bp_objstm_slot {
     size_t first_off;
     int *obj_nums;
     size_t *obj_offs;
+    bool parte; /* buf es solo el principio del flujo (objstm_hasta) */
 } bp_objstm_slot;
 
 /* Sparse page-tree index for deep/degenerate trees (e.g. 1M pages) */
@@ -764,6 +765,13 @@ bool kripta_jpx(const uint8_t *datos, size_t n, const kripta_jpx_op *op, int64_t
 uint8_t *bp_decode_stream(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, size_t *out_len);
 int bp_flate_decompress(const uint8_t *src, size_t src_len, uint8_t **dst_out, size_t *dst_len_out, size_t tope);
 void bp_dec_pagina(bp_doc *doc);
+/* El principio de un flujo (kripta_flujo_inicio.inc). */
+typedef struct bp_inicio bp_inicio;
+bp_inicio *bp_inicio_abrir(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, size_t minimo);
+bool bp_inicio_hasta(bp_doc *doc, bp_inicio *h, size_t n);
+const uint8_t *bp_inicio_datos(const bp_inicio *h, size_t *len);
+uint8_t *bp_inicio_cerrar(bp_doc *doc, bp_inicio *h, size_t *len);
+
 typedef struct bp_flate_stream bp_flate_stream;
 bp_flate_stream *bp_flate_stream_open(bp_doc *doc, size_t off, size_t len);
 int64_t bp_flate_stream_read(bp_flate_stream *fs, uint8_t *dst, size_t dst_cap, bool *eof_out);
