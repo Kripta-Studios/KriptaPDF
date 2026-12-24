@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* Una imagen de más de 16 MiB, de las que se leen por filas, ampliada: no deja huecos, ni girada ni oblicua, ni pierde la
- * fila que asoma por el borde de la página; y con un recorte sale lo mismo que sin él. Sale con 0 si todo va bien. */
+ * fila que asoma por el borde de la página; y con un recorte sale lo mismo que sin él, y con ocho hilos lo mismo que con uno.
+ * Pintada quinientas veces sigue saliendo, y reducida en un eje da la media de lo que cae en cada píxel. Sale con 0 si todo va
+ * bien. */
 #include <zlib.h>
 
 #include "prueba.h"
@@ -46,6 +48,55 @@ static void pintar(bool tiras, const char *matriz, uint8_t *px) {
     pdf_liberar(&p);
 }
 
+/* Una imagen de w x h grises (muestra), con esa matriz y en `veces` tiras verticales que cubren la página. */
+static void gris(int w, int h, uint8_t (*muestra)(int, int), bool comprimida, const char *matriz, int veces, int hilos, uint8_t *px) {
+    const size_t n = (size_t)w * (size_t)h;
+    uint8_t *llano = (uint8_t *)malloc(n);
+    if (!llano) exit(2);
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++) llano[(size_t)y * (size_t)w + (size_t)x] = muestra(x, y);
+    texto z;
+    if (comprimida) {
+        uLongf largo = compressBound((uLong)n);
+        z = (texto){(char *)malloc(largo), 0, largo};
+        if (!z.b || compress2((Bytef *)z.b, &largo, llano, (uLong)n, 1) != Z_OK) exit(2);
+        z.n = largo;
+    } else {
+        z = zlib_sin_comprimir((const char *)llano, n);
+    }
+    free(llano);
+    texto c = {0};
+    for (int k = 0; k < veces; k++) {
+        const double ancho = (double)LADO / veces;
+        poner(&c, "q %.4f 0 %.4f %d re W n %s cm /I Do Q\n", k * ancho, ancho, LADO, matriz);
+    }
+    pdf p = {0};
+    pdf_arbol(&p, 1, 3, 1);
+    pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] /Contents 4 0 R /Resources << /XObject << /I 5 0 R >> >> >>",
+               LADO, LADO);
+    pdf_flujo(&p, c.b, c.n, "%s", "");
+    pdf_flujo(&p, z.b, z.n, "/Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceGray /BitsPerComponent 8"
+                            " /Filter /FlateDecode", w, h);
+    free(c.b);
+    free(z.b);
+    pdf_acabar(&p);
+    bp_doc *d = pdf_abrir(&p);
+    dibujar(d, 0, LADO, LADO, hilos, px);
+    bp_close(d);
+    pdf_liberar(&p);
+}
+
+static uint8_t trama(int x, int y) { return (uint8_t)((x * 37 + y * 91 + x * y) % 200); }
+static uint8_t de_cinco_en_cinco(int x, int y) { (void)x; return (uint8_t)(y % 5 * 40); } /* 80 de media */
+static uint8_t oscura(int x, int y) { (void)x; (void)y; return 60; }
+
+/* Cuántos píxeles se alejan más de tol del gris v. */
+static int lejos(const uint8_t *px, int v, int tol) {
+    int n = 0;
+    for (int k = 0; k < LADO * LADO; k++) n += abs(px[4 * k] - v) > tol;
+    return n;
+}
+
 int main(void) {
     /* Todas cubren la página: alineada, con el centro de la primera fila fuera; dos cuartos de giro; y oblicua. */
     static const char *const matrices[] = {"400 0 0 8000 0 -7595", "0 400 -8000 0 4000 0", "0 -400 8000 0 -4000 400",
@@ -63,6 +114,24 @@ int main(void) {
             distintas += memcmp(entera + fila, trozos + fila, LADO * 4) != 0;
         }
         COMPROBAR(distintas == 0, "%s: %d de %d tiras cambian con el recorte", matrices[i], distintas, (int)TIRAS);
+    }
+    /* Más de 16 MiB también en el fichero: con varios hilos se infla a trozos, y las filas llegan en cualquier orden. */
+    static const char *const giros[] = {"9000 0 0 8000 -4000 -4000", "20000 0 0 -20000 -4000 9000", "0 9000 -8000 0 4000 -4000",
+                                        "5200 700 -600 4600 -2000 -2300"};
+    for (int i = 0; i < 4; i++) {
+        gris(4800, 4000, trama, false, giros[i], 1, 1, entera);
+        gris(4800, 4000, trama, false, giros[i], 1, 8, trozos);
+        COMPROBAR(memcmp(entera, trozos, sizeof(entera)) == 0, "%s: distinta con 1 y con 8 hilos", giros[i]);
+        COMPROBAR(lejos(entera, 100, 110) == 0, "%s: %d huecos", giros[i], lejos(entera, 100, 110));
+    }
+    /* 500 veces 18 MB: más de lo que se descodifica entero en una página. */
+    gris(60000, 300, oscura, true, "400 0 0 400 0 0", 500, 1, entera);
+    COMPROBAR(lejos(entera, 60, 0) == 0, "pintada 500 veces faltan %d píxeles", lejos(entera, 60, 0));
+    /* Ampliada a lo ancho y con 40 filas por píxel, girada y oblicua. */
+    static const char *const reducidas[] = {"0 700 -750 0 575 -150", "900 60 -48 720 -230 -170"};
+    for (int i = 0; i < 2; i++) {
+        gris(600, 30000, de_cinco_en_cinco, true, reducidas[i], 1, 1, entera);
+        COMPROBAR(lejos(entera, 80, 6) == 0, "%s: %d píxeles no son la media", reducidas[i], lejos(entera, 80, 6));
     }
     return resultado("imagen_ampliada");
 }

@@ -727,7 +727,8 @@ static const bp_val *bp_fax_parms(bp_doc *doc, bp_arena *arena, const bp_val *p)
  * comprimidas ocupan muy poco: veinte de 8000 x 8000 con su /SMask son 5 GB y caben en 17 MB. Aparte, no dejan sin
  * formularios ni fuentes al resto de la página. Ahí solo va lo que cabe en las medidas de la imagen (bp_dec_cabe): lo que
  * el flujo dé de más es de la página, y una de 10 x 10 que se infla a 2 GiB la agota a la primera.
- * De una cadena de filtros se cuenta lo que da cada uno, no solo el último. */
+ * De una cadena de filtros se cuenta lo que da cada uno, no solo el último; de ASCIIHexDecode y ASCII85Decode, si hay otro
+ * detrás, solo lo que pase de lo que leen, porque dan menos bytes que los del fichero (salvo las `z` de ASCII85). */
 #define BP_DEC_POR_BYTE 16u
 #define BP_DEC_MIN ((size_t)2 << 30)
 #define BP_DEC_MAX ((size_t)8 << 30)
@@ -739,7 +740,8 @@ void bp_dec_pagina(bp_doc *doc) {
     __atomic_store_n(&doc->dec_imagenes, 0, __ATOMIC_RELAXED);
 }
 
-/* Bytes que pueden llegar a hacer falta de la imagen de este diccionario, con el byte de predictor de cada fila. */
+/* Bytes que pueden llegar a hacer falta de la imagen de este diccionario, con el byte de predictor de cada fila y una fila
+ * de más: hay quien la escribe, y no es motivo para perder la imagen si la página está agotada. */
 static uint64_t bp_dec_cabe(bp_doc *doc, bp_arena *arena, const bp_val *dict) {
     const int64_t w = bp_val_int(bp_dict_get_resolved(doc, arena, dict, "Width"), 0);
     const int64_t h = bp_val_int(bp_dict_get_resolved(doc, arena, dict, "Height"), 0);
@@ -748,7 +750,7 @@ static uint64_t bp_dec_cabe(bp_doc *doc, bp_arena *arena, const bp_val *dict) {
     const bp_val *cs = bp_dict_get_resolved(doc, arena, dict, "ColorSpace");
     const uint64_t comps = cs && cs->type == BP_VAL_ARRAY ? BP_CS_ESPECIAL_MAX : 4u; /* un nombre da 4 como mucho */
     const uint64_t fila = ((uint64_t)w * comps * (bpc > 8 ? 16u : 8u) + 7u) / 8u + 1u;
-    return fila > BP_DEC_MAX / (uint64_t)h ? BP_DEC_MAX : fila * (uint64_t)h;
+    return fila > BP_DEC_MAX / ((uint64_t)h + 1u) ? BP_DEC_MAX : fila * ((uint64_t)h + 1u);
 }
 
 /* Apunta n bytes descodificados: los primeros cabe a la cuenta de las imágenes, y el resto a la de la página. */
@@ -852,7 +854,7 @@ uint8_t *bp_decode_stream(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, s
         queda += cabe < BP_DEC_MAX - usado ? (size_t)cabe : BP_DEC_MAX - usado;
     }
     const size_t tope = queda < BP_DEC_FLUJO ? queda : BP_DEC_FLUJO;
-    bool apuntado = false; /* lo de cur ya está en su cuenta */
+    size_t apuntado = 0; /* lo de cur que ya está en su cuenta */
 
     uint8_t *cur = (uint8_t *)malloc(len ? len : 1);
     if (!cur) return NULL;
@@ -885,23 +887,23 @@ uint8_t *bp_decode_stream(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, s
             }
             free(cur);
             bp_dec_apuntar(doc, next_len, cabe);
-            apuntado = true;
+            apuntado = SIZE_MAX;
             cur = bp_apply_predictor(next, &next_len, p, doc, arena);
             cur_len = next_len;
         } else if (bp_name_eq(f, "ASCIIHexDecode", "AHx")) {
             next = bp_decode_ascii_hex(cur, cur_len, &next_len);
             free(cur);
             if (!next) return NULL;
-            bp_dec_apuntar(doc, next_len, 0);
-            apuntado = true;
+            apuntado = next_len > cur_len ? next_len - cur_len : 0;
+            bp_dec_apuntar(doc, apuntado, 0);
             cur = next;
             cur_len = next_len;
         } else if (bp_name_eq(f, "ASCII85Decode", "A85")) {
             next = bp_decode_ascii85(cur, cur_len, &next_len);
             free(cur);
             if (!next) return NULL;
-            bp_dec_apuntar(doc, next_len, 0);
-            apuntado = true;
+            apuntado = next_len > cur_len ? next_len - cur_len : 0;
+            bp_dec_apuntar(doc, apuntado, 0);
             cur = next;
             cur_len = next_len;
         } else if (bp_name_eq(f, "RunLengthDecode", "RL")) {
@@ -912,7 +914,7 @@ uint8_t *bp_decode_stream(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, s
                 return NULL;
             }
             bp_dec_apuntar(doc, next_len, 0);
-            apuntado = true;
+            apuntado = SIZE_MAX;
             cur = next;
             cur_len = next_len;
         } else if (bp_name_eq(f, "LZWDecode", "LZW")) {
@@ -927,7 +929,7 @@ uint8_t *bp_decode_stream(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, s
                 return NULL;
             }
             bp_dec_apuntar(doc, next_len, 0);
-            apuntado = true;
+            apuntado = SIZE_MAX;
             cur = bp_apply_predictor(next, &next_len, p, doc, arena);
             cur_len = next_len;
         } else if (bp_name_eq(f, "DCTDecode", "DCT") || bp_name_eq(f, "JPXDecode", NULL)) {
@@ -949,7 +951,7 @@ uint8_t *bp_decode_stream(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, s
             if (!next) return NULL;
             next_len = (((size_t)fw + 7u) >> 3) * (size_t)fh;
             bp_dec_apuntar(doc, next_len, 0);
-            apuntado = true;
+            apuntado = SIZE_MAX;
             cur = next;
             cur_len = next_len;
         } else if (bp_name_eq(f, "JBIG2Decode", NULL)) {
@@ -957,7 +959,7 @@ uint8_t *bp_decode_stream(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, s
             free(cur);
             if (!next) return NULL;
             bp_dec_apuntar(doc, next_len, 0);
-            apuntado = true;
+            apuntado = SIZE_MAX;
             cur = next;
             cur_len = next_len;
         } else if (bp_name_eq(f, "Crypt", NULL)) {
@@ -969,7 +971,7 @@ uint8_t *bp_decode_stream(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, s
         }
     }
 
-    if (!apuntado) bp_dec_apuntar(doc, cur_len, cabe);
+    if (apuntado < cur_len) bp_dec_apuntar(doc, cur_len - apuntado, cabe);
     if (out_len) *out_len = cur_len;
     return cur;
 }
@@ -2460,6 +2462,363 @@ static void bp_reparto_acumular(uint64_t * restrict acc, const uint64_t * restri
 #define BP_CTM_ALINEADA(m) (fabs((m).b) < 1e-6 && fabs((m).c) < 1e-6 && fabs((m).a) > 1e-9 && fabs((m).d) > 1e-9)
 #define BP_CTM_TRASPUESTA(m) (fabs((m).a) < 1e-6 && fabs((m).d) < 1e-6 && fabs((m).b) > 1e-9 && fabs((m).c) > 1e-9)
 
+/* ==================== Imágenes enormes ampliadas, por filas ==================== */
+
+/* Cada muestra de una imagen enorme va a la celda donde cae. Ampliada, hay celdas donde no cae ninguna, y hay que ir al
+ * revés: de cada celda a sus muestras. Las filas siguen llegando de una en una y en cualquier orden, sin guardar la imagen,
+ * y las sumas son de enteros: sale lo mismo con un hilo que con ocho, y con recorte que sin él.
+ *  - Alineada o girada un cuarto, con la fila de más de un píxel: cada línea de celdas (una fila; girada, una columna)
+ *    toma la fila de la imagen de su centro o, suave, las dos vecinas, cada una con su peso. A lo largo de la línea, la
+ *    media de las muestras que caen en la celda o, si también está ampliada, igual que entre filas.
+ *  - Oblicua, con muestras a más de medio píxel: cada muestra se parte en puntos a medio píxel como mucho, y así en todo
+ *    píxel cae alguno. */
+enum { BP_AMP_NO = 0, BP_AMP_ALINEADA, BP_AMP_TRASPUESTA, BP_AMP_OBLICUA };
+#define BP_AMP_UNO 256          /* el peso de una fila o columna entera */
+#define BP_AMP_SUAVE 2.0        /* desde esta ampliación, cada muestra es un rectángulo plano: como MuPDF; PDFium, algo después */
+#define BP_AMP_DENSA 64.0       /* filas (o columnas) por píxel que bastan si en el otro eje hay que partir las muestras */
+
+typedef struct bp_ampliada {
+    int modo;
+    const bp_image_info *info;
+    bp_mat ctm, inv;
+    float alpha;
+    bp_blend_mode bm;
+    bool apply_decode, fallo;
+    bp_surface *surf;
+    int dx0, dy0, dst_w, dst_h;
+    uint64_t *accum;            /* todas las celdas; alineada no hace falta */
+    pthread_mutex_t mu[64];     /* por filas de celdas */
+    /* alineada y traspuesta */
+    int n, largo;               /* líneas y celdas de cada una */
+    int64_t *fila;              /* de cada línea, en el orden de la imagen, su primera fila... */
+    int *sig;                   /* ...y lo que pesa la siguiente */
+    int *cols;                  /* de cada celda, [s, e) y, si es suave, lo que pesa la columna s + 1 */
+    uint64_t **pend;            /* alineada: líneas a las que les falta una fila */
+    int *hecho;                 /* el peso que ya tienen */
+    /* oblicua */
+    int64_t ka, kc;             /* partes de cada columna y de cada fila */
+    double s0, s1;              /* filas de la imagen que se ven */
+    uint32_t una_de;            /* si sobran filas, se lee una de cada tantas */
+    int *lista;                 /* si sobran columnas, las que se leen */
+    int64_t n_lista;
+} bp_ampliada;
+
+/* Una de cada una_de, repartidas sin periodo (sucesión de Weyl): a saltos iguales, una trama de la imagen se vería falsa. */
+static inline bool bp_amp_toca(int64_t i, uint32_t una_de) {
+    return una_de <= 1 || (uint32_t)((uint64_t)i * 2654435769u) < UINT32_MAX / una_de;
+}
+
+static void bp_ampliada_soltar(bp_ampliada *A) {
+    if (A->modo == BP_AMP_NO) return;
+    for (int i = 0; A->pend && i < A->n; i++) free(A->pend[i]);
+    free(A->pend);
+    free(A->hecho);
+    free(A->fila);
+    free(A->sig);
+    free(A->cols);
+    free(A->lista);
+    free(A->accum);
+    for (int i = 0; i < 64; i++) pthread_mutex_destroy(&A->mu[i]);
+    A->modo = BP_AMP_NO;
+}
+
+/* De la coordenada s (en muestras, de n) a la muestra primera y, si es suave, el peso de la siguiente. */
+static inline int64_t bp_amp_muestra(double s, int64_t n, bool suave, int *sig) {
+    *sig = 0;
+    if (suave) s -= 0.5;
+    if (!(s > 0.0)) return 0;
+    if (s >= (double)(n - 1)) return n - 1;
+    int64_t i = (int64_t)s;
+    if (suave) *sig = (int)((s - (double)i) * BP_AMP_UNO + 0.5);
+    if (*sig == BP_AMP_UNO) {
+        *sig = 0;
+        i++;
+    }
+    return i;
+}
+
+static bool bp_amp_lineas(bp_ampliada *A) {
+    const bp_image_info *info = A->info;
+    const bool tras = A->modo == BP_AMP_TRASPUESTA;
+    const bp_mat m = A->ctm;
+    const double ef = tras ? m.c : m.d, tf = tras ? m.e : m.f, ec = tras ? m.b : m.a, tc = tras ? m.f : m.e;
+    const int o_lin = tras ? A->dx0 : A->dy0, o_cel = tras ? A->dy0 : A->dx0;
+    const double w = (double)info->img_w, h = (double)info->img_h;
+    const int n = A->n = tras ? A->dst_w : A->dst_h, largo = A->largo = tras ? A->dst_h : A->dst_w;
+    const bool suave = info->cs_type != BP_CS_INDEXED && fmax(fabs(ef) / h, fabs(ec) / w) < BP_AMP_SUAVE;
+
+    A->fila = (int64_t *)malloc((size_t)n * sizeof(int64_t));
+    A->sig = (int *)malloc((size_t)n * sizeof(int));
+    A->cols = (int *)malloc((size_t)largo * 3u * sizeof(int));
+    int *se = (int *)malloc((size_t)largo * 2u * sizeof(int));
+    if (tras) {
+        A->accum = (uint64_t *)calloc((size_t)A->dst_w * (size_t)A->dst_h * 4u, sizeof(uint64_t));
+    } else {
+        A->pend = (uint64_t **)calloc((size_t)n, sizeof(uint64_t *));
+        A->hecho = (int *)calloc((size_t)n, sizeof(int));
+    }
+    if (!A->fila || !A->sig || !A->cols || !se || (tras ? !A->accum : !A->pend || !A->hecho)) {
+        free(se);
+        return false;
+    }
+    for (int i = 0; i < n; i++) {
+        const int k = ef < 0.0 ? i : n - 1 - i;
+        const double v = ((double)(o_lin + k) + 0.5 - tf) / ef;
+        A->fila[i] = bp_amp_muestra((1.0 - v) * h, info->img_h, suave, &A->sig[i]);
+    }
+    bp_compute_axis_spans(info->img_w, ec, tc, o_cel, largo, se, se + largo);
+    for (int j = 0; j < largo; j++) {
+        int *c = A->cols + 3 * j;
+        c[0] = se[j];
+        c[1] = se[largo + j];
+        c[2] = 0;
+        const double s = ((double)(o_cel + j) + 0.5 - tc) / ec * w;
+        if (suave && fabs(ec) > w && s >= 0.0 && s < w) {
+            c[0] = (int)bp_amp_muestra(s, info->img_w, true, &c[2]);
+            c[1] = c[0] + 1;
+        }
+    }
+    free(se);
+    return true;
+}
+
+static bool bp_amp_puntos(bp_ampliada *A, double ancho, double alto) {
+    const double w = (double)A->info->img_w, h = (double)A->info->img_h;
+    A->accum = (uint64_t *)calloc((size_t)A->dst_w * (size_t)A->dst_h * 4u, sizeof(uint64_t));
+    if (!A->accum) return false;
+    A->s0 = h;
+    A->s1 = 0.0;
+    for (int i = 0; i < 4; i++) {
+        double u, v;
+        bp_mat_apply(A->inv, (double)A->dx0 + (i & 1 ? (double)A->dst_w : 0.0), (double)A->dy0 + (i & 2 ? (double)A->dst_h : 0.0), &u, &v);
+        A->s0 = fmin(A->s0, (1.0 - v) * h - 1.0);
+        A->s1 = fmax(A->s1, (1.0 - v) * h + 1.0);
+    }
+    if (A->kc == 1 && h / fmax(alto, 1.0) >= 2.0 * BP_AMP_DENSA) A->una_de = (uint32_t)(h / fmax(alto, 1.0) / BP_AMP_DENSA);
+    if (A->ka == 1 && w / fmax(ancho, 1.0) >= 2.0 * BP_AMP_DENSA) {
+        const uint32_t una_de = (uint32_t)(w / fmax(ancho, 1.0) / BP_AMP_DENSA);
+        A->lista = (int *)malloc((size_t)A->info->img_w * sizeof(int));
+        if (!A->lista) return false;
+        for (int64_t c = 0; c < A->info->img_w; c++)
+            if (bp_amp_toca(c, una_de)) A->lista[A->n_lista++] = (int)c;
+    }
+    return true;
+}
+
+/* Deja en A lo que hace falta para pintar por filas la imagen ampliada: 1; 0 si no lo está (A->modo, BP_AMP_NO) y -1 sin
+ * memoria. */
+static int bp_ampliada_iniciar(bp_ampliada *A, const bp_image_info *info, bp_mat ctm, float alpha, bp_blend_mode bm,
+                               bp_surface *surf, int dx0, int dy0, int dst_w, int dst_h) {
+    memset(A, 0, sizeof(*A));
+    const double w = (double)info->img_w, h = (double)info->img_h;
+    double ancho = 0.0, alto = 0.0;
+    int modo = BP_AMP_NO;
+    int64_t ka = 1, kc = 1;
+    if (BP_CTM_ALINEADA(ctm)) {
+        if (fabs(ctm.d) > h) modo = BP_AMP_ALINEADA;
+    } else if (BP_CTM_TRASPUESTA(ctm)) {
+        if (fabs(ctm.c) > h) modo = BP_AMP_TRASPUESTA;
+    } else {
+        /* El ancho de la imagen y su alto en perpendicular, en píxeles. */
+        ancho = hypot(ctm.a, ctm.b);
+        alto = ancho > 0.0 ? fabs(ctm.a * ctm.d - ctm.b * ctm.c) / ancho : 0.0;
+        if ((ancho > 0.5 * w || alto > 0.5 * h) && ancho < 1e12 && alto < 1e12 && bp_mat_invert(ctm, &A->inv)) {
+            modo = BP_AMP_OBLICUA;
+            if (ancho > 0.5 * w) ka = (int64_t)ceil(2.0 * ancho / w);
+            if (alto > 0.5 * h) kc = (int64_t)ceil(2.0 * alto / h);
+        }
+    }
+    if (modo == BP_AMP_NO) return 0;
+    A->modo = modo;
+    A->info = info;
+    A->ctm = ctm;
+    A->alpha = alpha;
+    A->bm = bm;
+    A->apply_decode = !info->is_default_decode && (info->cs_type == BP_CS_RGB || info->cs_type == BP_CS_GRAY);
+    A->surf = surf;
+    A->dx0 = dx0;
+    A->dy0 = dy0;
+    A->dst_w = dst_w;
+    A->dst_h = dst_h;
+    A->ka = ka;
+    A->kc = kc;
+    for (int i = 0; i < 64; i++) pthread_mutex_init(&A->mu[i], NULL);
+    if (modo == BP_AMP_OBLICUA ? bp_amp_puntos(A, ancho, alto) : bp_amp_lineas(A)) return 1;
+    bp_ampliada_soltar(A);
+    return -1;
+}
+
+static void bp_amp_componer(const bp_ampliada *A, int dy, const uint64_t *celdas) {
+    bp_composite_accum_row(A->surf, A->dy0 + dy, A->dx0, A->dst_w, celdas, A->info, A->alpha, A->bm, A->apply_decode, 0.0);
+}
+
+/* Los puntos t de [*t0, *t1) que pueden caer en [0, largo) si t está en x0 + (t + 0,5) * paso. */
+static inline void bp_amp_recorta(double x0, double paso, int largo, double *t0, double *t1) {
+    if (fabs(paso) < 1e-12) {
+        if (x0 < -1.0 || x0 > (double)largo + 1.0) *t1 = *t0;
+        return;
+    }
+    const double p = -x0 / paso - 0.5, q = ((double)largo - x0) / paso - 0.5;
+    *t0 = fmax(*t0, floor(fmin(p, q)) - 1.0);
+    *t1 = fmin(*t1, ceil(fmax(p, q)) + 2.0);
+}
+
+static int64_t bp_amp_en_lista(const bp_ampliada *A, int64_t col) {
+    int64_t lo = 0, hi = A->n_lista;
+    while (lo < hi) {
+        const int64_t m = lo + (hi - lo) / 2;
+        if (A->lista[m] < col) lo = m + 1;
+        else hi = m;
+    }
+    return lo;
+}
+
+static void bp_amp_fila_oblicua(bp_ampliada *A, int64_t r, const uint8_t *fila) {
+    if ((double)(r + 1) < A->s0 || (double)r > A->s1 || !bp_amp_toca(r, A->una_de)) return;
+    const bp_image_info *info = A->info;
+    const bp_mat m = A->ctm;
+    const double kc = (double)A->kc, n = (double)info->img_w * (double)A->ka, sx = m.a / n, sy = m.b / n;
+    const int64_t j0 = (int64_t)fmax(0.0, floor((A->s0 - (double)r) * kc) - 1.0);
+    const int64_t j1 = (int64_t)fmin(kc, ceil((A->s1 - (double)r) * kc) + 1.0);
+    kripta_cmyk8 cmyk = {0};
+    uint64_t c[4] = {0, 0, 0, 0};
+    int64_t leida = -1;
+    for (int64_t j = j0; j < j1; j++) {
+        const double v = 1.0 - ((double)r + ((double)j + 0.5) / kc) / (double)info->img_h;
+        const double x0 = m.c * v + m.e, y0 = m.d * v + m.f;
+        double t0 = 0.0, t1 = n;
+        bp_amp_recorta(x0 - (double)A->dx0, sx, A->dst_w, &t0, &t1);
+        bp_amp_recorta(y0 - (double)A->dy0, sy, A->dst_h, &t0, &t1);
+        if (!(t0 < t1)) continue;
+        int64_t i = (int64_t)t0, fin = (int64_t)t1;
+        if (A->lista) {
+            i = bp_amp_en_lista(A, i);
+            fin = bp_amp_en_lista(A, fin);
+        }
+        int cerrada = -1;
+        for (; i < fin; i++) {
+            const int64_t t = A->lista ? A->lista[i] : i;
+            const double p = (double)t + 0.5;
+            const int dx = bp_ent(floor(x0 + p * sx)) - A->dx0, dy = bp_ent(floor(y0 + p * sy)) - A->dy0;
+            if ((unsigned)dx >= (unsigned)A->dst_w || (unsigned)dy >= (unsigned)A->dst_h) continue;
+            const int64_t col = A->ka == 1 ? t : t / A->ka;
+            if (col != leida) {
+                memset(c, 0, sizeof(c));
+                bp_accum_span_rgb(fila, (int)col, (int)col + 1, c, info->cs_type, info->palette, &cmyk);
+                leida = col;
+            }
+            if ((dy & 63) != cerrada) {
+                if (cerrada >= 0) pthread_mutex_unlock(&A->mu[cerrada]);
+                cerrada = dy & 63;
+                pthread_mutex_lock(&A->mu[cerrada]);
+            }
+            uint64_t *d = A->accum + ((size_t)dy * (size_t)A->dst_w + (size_t)dx) * 4u;
+            for (int k = 0; k < 4; k++) d[k] += c[k];
+        }
+        if (cerrada >= 0) pthread_mutex_unlock(&A->mu[cerrada]);
+    }
+}
+
+/* Reparte la fila r de la imagen; tmp, 4 enteros por celda del lado mayor. Se puede llamar desde varios hilos. */
+static void bp_ampliada_fila(bp_ampliada *A, int64_t r, const uint8_t *fila, uint64_t *tmp) {
+    if (A->modo == BP_AMP_OBLICUA) {
+        bp_amp_fila_oblicua(A, r, fila);
+        return;
+    }
+    /* Las líneas [i0, i1) que llevan la fila r, como primera o como siguiente. */
+    int i0 = 0, i1 = A->n;
+    while (i0 < i1) {
+        const int m = i0 + (i1 - i0) / 2;
+        if (A->fila[m] < r - 1) i0 = m + 1;
+        else i1 = m;
+    }
+    while (i0 < A->n && A->fila[i0] == r - 1 && A->sig[i0] == 0) i0++;
+    for (i1 = i0; i1 < A->n && A->fila[i1] <= r;) i1++;
+    if (i0 >= i1) return;
+
+    const bp_image_info *info = A->info;
+    kripta_cmyk8 cmyk = {0};
+    memset(tmp, 0, (size_t)A->largo * 4u * sizeof(uint64_t));
+    for (int j = 0; j < A->largo; j++) {
+        const int *c = A->cols + 3 * j;
+        uint64_t *d = tmp + (size_t)j * 4u;
+        if (c[0] >= c[1]) continue;
+        bp_accum_span_rgb(fila, c[0], c[1], d, info->cs_type, info->palette, &cmyk);
+        if (c[2] == 0) continue;
+        uint64_t s[4] = {0, 0, 0, 0};
+        bp_accum_span_rgb(fila, c[0] + 1, c[0] + 2, s, info->cs_type, info->palette, &cmyk);
+        for (int k = 0; k < 4; k++) d[k] = d[k] * (uint64_t)(BP_AMP_UNO - c[2]) + s[k] * (uint64_t)c[2];
+    }
+
+#define BP_AMP_PESO(i) (uint32_t)(A->fila[i] == r ? BP_AMP_UNO - A->sig[i] : A->sig[i])
+    if (A->modo == BP_AMP_TRASPUESTA) {
+        for (int j = 0; j < A->largo; j++) {
+            const uint64_t *s = tmp + (size_t)j * 4u;
+            if (s[3] == 0) continue;
+            uint64_t *linea = A->accum + (size_t)j * (size_t)A->dst_w * 4u;
+            pthread_mutex_lock(&A->mu[j & 63]);
+            for (int i = i0; i < i1; i++) {
+                uint64_t *d = linea + (size_t)(A->ctm.c < 0.0 ? i : A->n - 1 - i) * 4u;
+                const uint32_t p = BP_AMP_PESO(i);
+                for (int k = 0; k < 4; k++) d[k] += s[k] * p;
+            }
+            pthread_mutex_unlock(&A->mu[j & 63]);
+        }
+        return;
+    }
+    const size_t n_u64 = (size_t)A->dst_w * 4u;
+    for (int i = i0; i < i1; i++) {
+        const uint32_t p = BP_AMP_PESO(i);
+        const int dy = A->ctm.d < 0.0 ? i : A->n - 1 - i;
+        if (p == 0) continue;
+        if (p == BP_AMP_UNO) { /* no le falta nada */
+            bp_amp_componer(A, dy, tmp);
+            continue;
+        }
+        uint64_t *lista = NULL;
+        pthread_mutex_lock(&A->mu[i & 63]);
+        if (!A->pend[i]) A->pend[i] = (uint64_t *)calloc(n_u64, sizeof(uint64_t));
+        if (A->pend[i]) {
+            bp_reparto_acumular(A->pend[i], tmp, n_u64, p);
+            A->hecho[i] += (int)p;
+            if (A->hecho[i] == BP_AMP_UNO) {
+                lista = A->pend[i];
+                A->pend[i] = NULL;
+            }
+        } else {
+            __atomic_store_n(&A->fallo, true, __ATOMIC_RELAXED);
+        }
+        pthread_mutex_unlock(&A->mu[i & 63]);
+        if (lista) bp_amp_componer(A, dy, lista);
+        free(lista);
+    }
+#undef BP_AMP_PESO
+}
+
+/* Ya han llegado todas las filas que hay: pinta lo que queda y suelta A. false si faltó memoria. */
+static bool bp_ampliada_acabar(bp_ampliada *A) {
+    const bool bien = !A->fallo;
+    if (A->modo == BP_AMP_ALINEADA) {
+        for (int i = 0; i < A->n; i++) /* a un flujo cortado le falta la fila siguiente */
+            if (A->pend[i]) bp_amp_componer(A, A->ctm.d < 0.0 ? i : A->n - 1 - i, A->pend[i]);
+    } else {
+        /* Oblicua, un píxel del borde es de la imagen si lo es su centro; si es más fina que eso, todo lo que toca. */
+        const double det = fabs(A->ctm.a * A->ctm.d - A->ctm.b * A->ctm.c);
+        const bool borde = A->modo == BP_AMP_OBLICUA && det >= 2.0 * hypot(A->ctm.a, A->ctm.b) && det >= 2.0 * hypot(A->ctm.c, A->ctm.d);
+        for (int dy = 0; dy < A->dst_h; dy++) {
+            uint64_t *linea = A->accum + (size_t)dy * (size_t)A->dst_w * 4u;
+            for (int dx = 0; borde && dx < A->dst_w; dx++) {
+                double u, v;
+                bp_mat_apply(A->inv, (double)(A->dx0 + dx) + 0.5, (double)(A->dy0 + dy) + 0.5, &u, &v);
+                if (u < 0.0 || u > 1.0 || v < 0.0 || v > 1.0) linea[(size_t)dx * 4u + 3u] = 0;
+            }
+            bp_amp_componer(A, dy, linea);
+        }
+    }
+    bp_ampliada_soltar(A);
+    return bien;
+}
+
 typedef struct bp_par_row_frag {
     bool     active;
     int64_t  row_idx;
@@ -2480,7 +2839,7 @@ typedef struct bp_par_render_ctx {
     bool          transposed;
     bool          single_row_accum;
     bool          apply_decode;
-    bool          upscaled_axis;
+    bp_ampliada  *amp;       /* NULL si no está ampliada */
     int64_t       r_vis_min;
     int64_t       r_vis_max;
     uint64_t      stop_out_bytes;
@@ -2552,6 +2911,10 @@ static void bp_par_release_dy_row(bp_par_render_ctx *c, int dy) {
 
 static void bp_par_process_row(bp_par_render_ctx *c, int64_t r, const uint8_t *row_ptr,
                                int *cur_dy, bool *row_has_data, uint64_t *local_row_acc) {
+    if (c->amp) {
+        bp_ampliada_fila(c->amp, r, row_ptr, local_row_acc);
+        return;
+    }
     double v = 1.0 - ((double)r + 0.5) / (double)c->info->img_h;
     int dst_w = c->dst_w;
     int dst_h = c->dst_h;
@@ -2577,50 +2940,6 @@ static void bp_par_process_row(bp_par_render_ctx *c, int64_t r, const uint8_t *r
             *row_has_data = true;
             bp_reparto_acumular(local_row_acc, fila, n_u64, peso[k]);
         }
-        return;
-    }
-
-    if (c->upscaled_axis) {
-        if (r < c->r_vis_min || r >= c->r_vis_max) return;
-        double v_top = 1.0 - (double)r / (double)c->info->img_h;
-        double v_bot = 1.0 - (double)(r + 1) / (double)c->info->img_h;
-        double y_a = c->ctm.d * v_top + c->ctm.f;
-        double y_b = c->ctm.d * v_bot + c->ctm.f;
-        int y_lo = (int)floor(y_a < y_b ? y_a : y_b) - c->dy0 - 1;
-        int y_hi = (int)ceil(y_a > y_b ? y_a : y_b) - c->dy0 + 1;
-        if (y_lo < 0) y_lo = 0;
-        if (y_hi > dst_h) y_hi = dst_h;
-        if (y_lo >= y_hi) return;
-
-        bool any_owned = false;
-        for (int ey = y_lo; ey < y_hi; ey++) {
-            double cy = (double)(c->dy0 + ey) + 0.5;
-            int64_t owner = (int64_t)floor((1.0 - (cy - c->ctm.f) / c->ctm.d) * (double)c->info->img_h);
-            if (owner < 0) owner = 0;
-            if (owner >= c->info->img_h) owner = c->info->img_h - 1;
-            if (owner == r) { any_owned = true; break; }
-        }
-        if (!any_owned) return;
-
-        for (int dx = 0; dx < dst_w; dx++) {
-            int sx0 = c->span_s[dx];
-            int sx1 = c->span_e[dx];
-            if (sx0 < sx1) {
-                bp_accum_span_rgb(row_ptr, sx0, sx1, local_row_acc + (size_t)dx * 4u,
-                                  c->info->cs_type, c->info->palette, &cmyk);
-            }
-        }
-        for (int ey = y_lo; ey < y_hi; ey++) {
-            double cy = (double)(c->dy0 + ey) + 0.5;
-            int64_t owner = (int64_t)floor((1.0 - (cy - c->ctm.f) / c->ctm.d) * (double)c->info->img_h);
-            if (owner < 0) owner = 0;
-            if (owner >= c->info->img_h) owner = c->info->img_h - 1;
-            if (owner == r) {
-                bp_composite_accum_row(c->surf, c->dy0 + ey, c->dx0, dst_w, local_row_acc,
-                                       c->info, c->alpha, c->bm, c->apply_decode, 0.0);
-            }
-        }
-        memset(local_row_acc, 0, (size_t)dst_w * 4u * sizeof(uint64_t));
         return;
     }
 
@@ -2870,7 +3189,6 @@ static int bp_render_giant_par_flate(bp_doc *doc, size_t off, size_t src_len,
     bool axis_aligned = BP_CTM_ALINEADA(ctm);
     bool transposed = !axis_aligned && BP_CTM_TRASPUESTA(ctm);
     bool single_row_accum = (axis_aligned && fabs(ctm.d) <= (double)info->img_h);
-    bool upscaled_axis = (axis_aligned && fabs(ctm.d) > (double)info->img_h);
 
     int max_pf_threads = 24;
     if (doc->mem_budget_bytes > 0) {
@@ -2897,7 +3215,6 @@ static int bp_render_giant_par_flate(bp_doc *doc, size_t off, size_t src_len,
     ctx.axis_aligned = axis_aligned;
     ctx.transposed = transposed;
     ctx.single_row_accum = single_row_accum;
-    ctx.upscaled_axis = upscaled_axis;
     ctx.apply_decode = (!info->is_default_decode &&
                         (info->cs_type == BP_CS_RGB || info->cs_type == BP_CS_GRAY));
     ctx.composited_lo = 0;
@@ -2928,13 +3245,14 @@ static int bp_render_giant_par_flate(bp_doc *doc, size_t off, size_t src_len,
     for (int i = 0; i < 64; i++) pthread_mutex_init(&ctx.row_mu[i], NULL);
 
     int *span_s = NULL, *span_e = NULL;
-    if (single_row_accum) {
+    bp_ampliada amp;
+    const int hay = bp_ampliada_iniciar(&amp, info, ctm, alpha, bm, surf, dx0, dy0, dst_w, dst_h);
+    if (hay < 0) goto oom;
+    if (hay > 0) {
+        ctx.amp = &amp;
+        if (info->predictor > 1) goto oom; /* devuelve -1, y con predictor eso es seguir en serie */
+    } else if (single_row_accum) {
         if (!bp_reparto_iniciar(&ctx.reparto, info, ctm, dx0, dy0, dst_w)) goto oom;
-    } else if (axis_aligned) {
-        span_s = (int *)malloc((size_t)dst_w * sizeof(int));
-        span_e = (int *)malloc((size_t)dst_w * sizeof(int));
-        if (!span_s || !span_e) goto oom;
-        bp_compute_axis_spans(info->img_w, ctm.a, ctm.e, dx0, dst_w, span_s, span_e);
     } else if (transposed) {
         span_s = (int *)malloc((size_t)dst_h * sizeof(int));
         span_e = (int *)malloc((size_t)dst_h * sizeof(int));
@@ -2947,13 +3265,14 @@ static int bp_render_giant_par_flate(bp_doc *doc, size_t off, size_t src_len,
     if (single_row_accum) {
         ctx.dy_rows = (uint64_t **)calloc((size_t)dst_h, sizeof(uint64_t *));
         if (!ctx.dy_rows) goto oom;
-    } else if (!upscaled_axis) {
+    } else if (!ctx.amp) {
         ctx.accum = (uint64_t *)calloc((size_t)dst_w * (size_t)dst_h * 4u, sizeof(uint64_t));
         if (!ctx.accum) goto oom;
     }
 
+    const size_t tmp_celdas = (size_t)(ctx.amp && dst_h > dst_w ? dst_h : dst_w);
     for (int t = 0; t < nthreads; t++) {
-        ctx.thread_row_acc[t] = (uint64_t *)calloc((size_t)dst_w * (single_row_accum ? 8u : 4u), sizeof(uint64_t));
+        ctx.thread_row_acc[t] = (uint64_t *)calloc(tmp_celdas * (single_row_accum ? 8u : 4u), sizeof(uint64_t));
         if (!ctx.thread_row_acc[t]) goto oom;
     }
 
@@ -2979,7 +3298,7 @@ static int bp_render_giant_par_flate(bp_doc *doc, size_t off, size_t src_len,
         .num_threads = nthreads,
         .chunk_comp_bytes = par_chunk,
         .on_chunk = bp_par_on_chunk,
-        .on_wave = (single_row_accum || upscaled_axis) ? bp_par_on_wave : NULL,
+        .on_wave = axis_aligned ? bp_par_on_wave : NULL,
         .ctx = &ctx,
 #ifdef KRIPTA_K25
         /* K25: solo la ruta single_row_accum admite subtramos alineados a fila global (acumulacion entera uint64
@@ -3009,7 +3328,9 @@ static int bp_render_giant_par_flate(bp_doc *doc, size_t off, size_t src_len,
                     bp_par_release_dy_row(&ctx, dy);
                 }
             }
-        } else if (!upscaled_axis) {
+        } else if (ctx.amp) {
+            if (!bp_ampliada_acabar(&amp)) rc = -1;
+        } else {
             for (int dy = 0; dy < dst_h; dy++) {
                 bp_composite_accum_row(surf, dy0 + dy, dx0, dst_w,
                                        ctx.accum + (size_t)dy * (size_t)dst_w * 4u,
@@ -3031,6 +3352,7 @@ static int bp_render_giant_par_flate(bp_doc *doc, size_t off, size_t src_len,
     for (int i = 0; i < ctx.frag_free_count; i++) free(ctx.frag_free[i]);
     free(ctx.frag_free);
     free(ctx.reparto.cols);
+    bp_ampliada_soltar(&amp);
     free(span_s);
     free(span_e);
     pthread_mutex_destroy(&ctx.acc_mu);
@@ -3043,6 +3365,7 @@ oom:
     free(ctx.dy_rows);
     free(ctx.accum);
     free(ctx.reparto.cols);
+    bp_ampliada_soltar(&amp);
     free(span_s);
     free(span_e);
     pthread_mutex_destroy(&ctx.acc_mu);
@@ -3051,43 +3374,10 @@ oom:
     return -1;
 }
 
-/* Las filas de una imagen enorme llegan de una en una y cada muestra va a la celda donde cae. Ampliada, hay celdas donde no
- * cae ninguna: con una matriz alineada, si la fila pasa de un píxel de alto; girada un cuarto, si la fila o la columna pasan
- * de uno; y oblicua, si pasan de medio (hasta ahí, en cada píxel cae siempre alguna). */
-static bool bp_giant_ampliada(const bp_image_info *info, bp_mat ctm) {
-    const double w = (double)info->img_w, h = (double)info->img_h;
-    if (BP_CTM_ALINEADA(ctm)) return !(fabs(ctm.d) <= h);
-    if (BP_CTM_TRASPUESTA(ctm)) return !(fabs(ctm.b) <= w) || !(fabs(ctm.c) <= h);
-    return !(hypot(ctm.a, ctm.b) <= 0.5 * w) || !(hypot(ctm.c, ctm.d) <= 0.5 * h);
-}
-
-/* 0, pintada; -1, no se puede leer; 1, sin tocar nada: ampliada, es de la ruta que la descodifica entera. */
-static int bp_render_giant_streaming(bp_doc *doc, const bp_val *img_stm, const bp_image_info *info,
-                                     bp_mat ctm, float alpha, bp_blend_mode bm,
-                                     bp_surface *surf, int dx0, int dy0, int dx1, int dy1,
-                                     int num_threads) {
-    size_t off = img_stm->u.stream.data_off;
-    size_t src_len = img_stm->u.stream.data_len;
-    if (off > doc->data_len || src_len > doc->data_len - off) return -1;
-    /* Deflate no da más de 1032 bytes por byte: si de src_len no puede salir ni una fila entera, no hay nada que
-     * pintar, y no se reservan las tablas por columna y por fila (W y H de hasta 2^24) ni el anillo de filas. */
-    if ((uint64_t)src_len * (info->is_flate ? 1032u : 1u) < (uint64_t)info->img_w * (uint64_t)info->comps) return 0;
-
-    const bool ampliada = bp_giant_ampliada(info, ctm);
-    if (ampliada && !BP_CTM_ALINEADA(ctm)) return 1;
-
-    /* Con predictor (los píxeles ya son más de 16 MiB) compensa desde mucho menos: en serie, además, se deshace. */
-    if (info->is_flate && src_len >= (info->predictor <= 1 ? 16u : 1u) * 1024u * 1024u && num_threads >= 2) {
-        int prc = bp_render_giant_par_flate(doc, off, src_len, info, ctm, alpha, bm,
-                                            surf, dx0, dy0, dx1, dy1, num_threads);
-        if (prc == 0) return 0;
-        if (prc < 0 && info->predictor <= 1) return -1;
-        /* prc == 1: unsupported stream variant -> clean fallback to the single producer thread below */
-    }
-    if (ampliada) return 1;
-
-    int dst_w = dx1 - dx0;
-    int dst_h = dy1 - dy0;
+/* La imagen, de fila en fila con un hilo que la infla. amp, si está ampliada; si no, NULL. */
+static int bp_render_giant_serie(bp_doc *doc, size_t off, size_t src_len, const bp_image_info *info,
+                                 bp_mat ctm, float alpha, bp_blend_mode bm,
+                                 bp_surface *surf, int dx0, int dy0, int dst_w, int dst_h, bp_ampliada *amp) {
     size_t row_bytes = (size_t)info->img_w * (size_t)info->comps;
 
     /* Geometry classification for O(1) span lookup */
@@ -3097,7 +3387,10 @@ static int bp_render_giant_streaming(bp_doc *doc, const bp_val *img_stm, const b
     uint64_t *accum = NULL;
     uint64_t *row_acc_buf = NULL;
     bp_reparto reparto = {0};
-    if (axis_aligned) {
+    if (amp) {
+        row_acc_buf = (uint64_t *)calloc((size_t)(dst_h > dst_w ? dst_h : dst_w) * 4u, sizeof(uint64_t));
+        if (!row_acc_buf) return -1;
+    } else if (axis_aligned) {
         /* La fila de salida en curso y, detrás, la de la imagen. */
         row_acc_buf = (uint64_t *)calloc((size_t)dst_w * 8u, sizeof(uint64_t));
         if (!row_acc_buf || !bp_reparto_iniciar(&reparto, info, ctm, dx0, dy0, dst_w)) {
@@ -3150,7 +3443,7 @@ static int bp_render_giant_streaming(bp_doc *doc, const bp_val *img_stm, const b
     }
 
     int *span_s = NULL, *span_e = NULL;
-    if (transposed) {
+    if (transposed && !amp) {
         span_s = (int *)malloc((size_t)dst_h * sizeof(int));
         span_e = (int *)malloc((size_t)dst_h * sizeof(int));
         if (!span_s || !span_e) {
@@ -3218,6 +3511,10 @@ static int bp_render_giant_streaming(bp_doc *doc, const bp_val *img_stm, const b
 
             for (int64_t sr_idx = 0; sr_idx < slot_rows; sr_idx++, r++) {
                 const uint8_t *row_ptr = slot->data + (size_t)sr_idx * row_bytes;
+                if (amp) {
+                    bp_ampliada_fila(amp, r, row_ptr, row_acc_buf);
+                    continue;
+                }
                 double v = 1.0 - ((double)r + 0.5) / (double)info->img_h;
                 kripta_cmyk8 cmyk = {0};
 
@@ -3313,6 +3610,10 @@ static int bp_render_giant_streaming(bp_doc *doc, const bp_val *img_stm, const b
         return -1;
     }
 
+    if (amp) {
+        free(row_acc_buf);
+        return bp_ampliada_acabar(amp) ? 0 : -1;
+    }
     if (axis_aligned) {
         if (cur_dy >= 0) {
             bp_composite_accum_row(surf, dy0 + cur_dy, dx0, dst_w, row_acc_buf,
@@ -3328,6 +3629,35 @@ static int bp_render_giant_streaming(bp_doc *doc, const bp_val *img_stm, const b
         free(accum);
     }
     return 0;
+}
+
+/* Pinta de fila en fila una imagen de más de 16 MiB, sin guardarla entera. 0, pintada; -1, no se puede leer. */
+static int bp_render_giant_streaming(bp_doc *doc, const bp_val *img_stm, const bp_image_info *info,
+                                     bp_mat ctm, float alpha, bp_blend_mode bm,
+                                     bp_surface *surf, int dx0, int dy0, int dx1, int dy1,
+                                     int num_threads) {
+    size_t off = img_stm->u.stream.data_off;
+    size_t src_len = img_stm->u.stream.data_len;
+    if (off > doc->data_len || src_len > doc->data_len - off) return -1;
+    /* Deflate no da más de 1032 bytes por byte: si de src_len no puede salir ni una fila entera, no hay nada que
+     * pintar, y no se reservan las tablas por columna y por fila (W y H de hasta 2^24) ni el anillo de filas. */
+    if ((uint64_t)src_len * (info->is_flate ? 1032u : 1u) < (uint64_t)info->img_w * (uint64_t)info->comps) return 0;
+
+    /* Con predictor (los píxeles ya son más de 16 MiB) compensa desde mucho menos: en serie, además, se deshace. */
+    if (info->is_flate && src_len >= (info->predictor <= 1 ? 16u : 1u) * 1024u * 1024u && num_threads >= 2) {
+        int prc = bp_render_giant_par_flate(doc, off, src_len, info, ctm, alpha, bm,
+                                            surf, dx0, dy0, dx1, dy1, num_threads);
+        if (prc == 0) return 0;
+        if (prc < 0 && info->predictor <= 1) return -1;
+        /* prc == 1: unsupported stream variant -> clean fallback to the single producer thread below */
+    }
+    bp_ampliada amp;
+    const int hay = bp_ampliada_iniciar(&amp, info, ctm, alpha, bm, surf, dx0, dy0, dx1 - dx0, dy1 - dy0);
+    if (hay < 0) return -1;
+    const int rc = bp_render_giant_serie(doc, off, src_len, info, ctm, alpha, bm, surf, dx0, dy0, dx1 - dx0, dy1 - dy0,
+                                         hay > 0 ? &amp : NULL);
+    bp_ampliada_soltar(&amp);
+    return rc;
 }
 
 /* ==================== Normal-Sized Image Sampling & Rendering ==================== */
@@ -4452,8 +4782,10 @@ static bool bp_imagen_caja_mascara(const bp_doc *doc, const uint8_t *pixels, siz
     if (fina && (!(fabs(ctm.a) <= (double)mw) || !(fabs(ctm.d) <= (double)mh) || !bp_caja_paso_vale(mw, mh, ctm))) return false;
     const int dst_w = dx1 - dx0, dst_h = dy1 - dy0;
     if (dst_w <= 0 || dst_h <= 0) return true;
-    const size_t celdas = (size_t)dst_w * (size_t)dst_h, bytes = celdas * (5u + (fina ? 2u : 0u)) * sizeof(double);
-    if (doc->mem_budget_bytes > 0 && bytes > doc->mem_budget_bytes / 8u) return false;
+    const size_t celdas = (size_t)dst_w * (size_t)dst_h;
+    /* Con la imagen entera, no con lo que se pinta de ella: la elección no puede cambiar con el recorte ni con la ventana. */
+    const double bytes = (fabs(ctm.a) + 2.0) * (fabs(ctm.d) + 2.0) * (5.0 + (fina ? 2.0 : 0.0)) * (double)sizeof(double);
+    if (doc->mem_budget_bytes > 0 && bytes > (double)(doc->mem_budget_bytes / 8u)) return false;
     int nt = hilos < 1 ? 1 : hilos > 32 ? 32 : hilos;
     if (bp_caja_leidas(info, ctm, dst_w, dst_h) < 65536.0) nt = 1;
     if (nt > dst_h) nt = dst_h;
@@ -4600,8 +4932,8 @@ static int bp_pintar_imagen(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
         !has_smask && !has_colorkey &&
         !info.is_mask && !info.transformacion && info.cs_type != BP_CS_LAB && pred_ok &&
         total_bytes > 16ULL * 1024ULL * 1024ULL) {
-        const int hecho = bp_render_giant_streaming(doc, img_stm, &info, ctm, alpha, bm, surf, dx0, dy0, dx1, dy1, num_threads);
-        if (hecho <= 0) return hecho;
+        return bp_render_giant_streaming(doc, img_stm, &info, ctm, alpha, bm,
+                                         surf, dx0, dy0, dx1, dy1, num_threads);
     }
 
     /* Normal-sized image path requires float surface */

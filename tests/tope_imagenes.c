@@ -3,7 +3,7 @@
  * imagen Flate de 8000 x 8000 con su /SMask, pintada doce veces, sale las doce, y también el formulario comprimido que va
  * detrás. Las dos páginas son iguales: el tope empieza de nuevo en cada una. Y lo que el flujo da de más, en una imagen
  * pequeña o entre dos filtros, no se infla cada vez que se pinta. Una página agotada por otras imágenes sigue pintando las
- * Flate. Sale con 0 si todo va bien. */
+ * Flate, aunque traigan una fila de más. Y de una ASCII85 y Flate no se cuenta dos veces lo que da. Sale con 0 si todo va bien. */
 #include <time.h>
 #include <zlib.h>
 
@@ -77,7 +77,7 @@ static double bomba_fax(int veces) {
     return t;
 }
 
-/* Doce imágenes RunLength de 14000 x 14000 agotan la página; la Flate de 10 x 10 que va detrás sale igual. */
+/* Doce imágenes RunLength de 14000 x 14000 agotan la página; la Flate CMYK de 10 x 10, con 11 filas, que va detrás sale igual. */
 static void tras_agotar(void) {
     enum { RL = 14000, BLOQUES = RL * RL / 128 + 1 };
     char *z = (char *)malloc(2 * BLOQUES + 1);
@@ -87,7 +87,8 @@ static void tras_agotar(void) {
         z[2 * i + 1] = (char)200;
     }
     z[2 * BLOQUES] = (char)128;
-    uint8_t muestras[100] = {0}, f[1000];
+    uint8_t muestras[440], f[1000];
+    memset(muestras, 255, sizeof(muestras));
     uLongf m = sizeof(f);
     if (compress(f, &m, muestras, sizeof(muestras)) != Z_OK) exit(2);
     texto c = {0};
@@ -100,7 +101,7 @@ static void tras_agotar(void) {
     pdf_flujo(&p, c.b, c.n, "%s", "");
     pdf_flujo(&p, z, 2 * BLOQUES + 1, "/Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceGray"
                                       " /BitsPerComponent 8 /Filter /RunLengthDecode", RL, RL);
-    pdf_flujo(&p, f, m, "/Type /XObject /Subtype /Image /Width 10 /Height 10 /ColorSpace /DeviceGray /BitsPerComponent 8"
+    pdf_flujo(&p, f, m, "/Type /XObject /Subtype /Image /Width 10 /Height 10 /ColorSpace /DeviceCMYK /BitsPerComponent 8"
                         " /Filter /FlateDecode");
     free(z);
     free(c.b);
@@ -110,6 +111,44 @@ static void tras_agotar(void) {
     bp_doc *d = pdf_abrir(&p);
     dibujar(d, 0, LADO, LADO, 1, px);
     comprobar_punto(px, LADO, 0, 60, 60, negro, 0);
+    bp_close(d);
+    pdf_liberar(&p);
+}
+
+/* 1500 veces una imagen de 1000 x 1000 sin comprimir dentro de Flate y ASCII85: 1,5 GB de muestras, que caben en la página. */
+static void a85_y_flate(void) {
+    enum { MUESTRAS = 1000 * 1000 };
+    char *llano = (char *)calloc(MUESTRAS, 1);
+    if (!llano) exit(2);
+    for (int i = 0; i < MUESTRAS; i++) llano[i] = (char)(40 + i % 3);
+    texto z = zlib_sin_comprimir(llano, MUESTRAS), a = {0}, c = {0};
+    free(llano);
+    while (z.n % 4) anadir(&z, "", 1);
+    for (size_t i = 0; i < z.n; i += 4) {
+        const uint8_t *b = (const uint8_t *)z.b + i;
+        uint32_t v = (uint32_t)b[0] << 24 | (uint32_t)b[1] << 16 | (uint32_t)b[2] << 8 | b[3];
+        char g[5];
+        for (int k = 4; k >= 0; k--, v /= 85) g[k] = (char)(33 + v % 85);
+        anadir(&a, g, 5);
+    }
+    anadir(&a, "~>", 2);
+    for (int i = 0; i < 1500; i++) poner(&c, "q %d %d 2 3 re W n 120 0 0 120 0 0 cm /I Do Q\n", 2 * (i % 60), 3 * (i / 60));
+    pdf p = {0};
+    pdf_arbol(&p, 1, 3, 1);
+    pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 120 120] /Contents 4 0 R /Resources << /XObject << /I 5 0 R >> >> >>");
+    pdf_flujo(&p, c.b, c.n, "%s", "");
+    pdf_flujo(&p, a.b, a.n, "/Type /XObject /Subtype /Image /Width 1000 /Height 1000 /ColorSpace /DeviceGray /BitsPerComponent 8"
+                            " /Filter [/ASCII85Decode /FlateDecode]");
+    free(z.b);
+    free(a.b);
+    free(c.b);
+    pdf_acabar(&p);
+    static uint8_t px[LADO * LADO * 4];
+    static const uint8_t gris[3] = {41, 41, 41};
+    bp_doc *d = pdf_abrir(&p);
+    dibujar(d, 0, LADO, LADO, 1, px);
+    comprobar_punto(px, LADO, 0, 3, 2, gris, 1);
+    comprobar_punto(px, LADO, 0, 117, 73, gris, 1); /* el último trozo */
     bp_close(d);
     pdf_liberar(&p);
 }
@@ -162,5 +201,6 @@ int main(void) {
     const double una = bomba_fax(1), todas = bomba_fax(32);
     COMPROBAR(todas <= 8 * una + 0.05, "fax: %.2f s de CPU pintada 32 veces y %.2f una", todas, una);
     tras_agotar();
+    a85_y_flate();
     return resultado("tope_imagenes");
 }
