@@ -3051,6 +3051,17 @@ oom:
     return -1;
 }
 
+/* Las filas de una imagen enorme llegan de una en una y cada muestra va a la celda donde cae. Ampliada, hay celdas donde no
+ * cae ninguna: con una matriz alineada, si la fila pasa de un píxel de alto; girada un cuarto, si la fila o la columna pasan
+ * de uno; y oblicua, si pasan de medio (hasta ahí, en cada píxel cae siempre alguna). */
+static bool bp_giant_ampliada(const bp_image_info *info, bp_mat ctm) {
+    const double w = (double)info->img_w, h = (double)info->img_h;
+    if (BP_CTM_ALINEADA(ctm)) return !(fabs(ctm.d) <= h);
+    if (BP_CTM_TRASPUESTA(ctm)) return !(fabs(ctm.b) <= w) || !(fabs(ctm.c) <= h);
+    return !(hypot(ctm.a, ctm.b) <= 0.5 * w) || !(hypot(ctm.c, ctm.d) <= 0.5 * h);
+}
+
+/* 0, pintada; -1, no se puede leer; 1, sin tocar nada: ampliada, es de la ruta que la descodifica entera. */
 static int bp_render_giant_streaming(bp_doc *doc, const bp_val *img_stm, const bp_image_info *info,
                                      bp_mat ctm, float alpha, bp_blend_mode bm,
                                      bp_surface *surf, int dx0, int dy0, int dx1, int dy1,
@@ -3062,6 +3073,9 @@ static int bp_render_giant_streaming(bp_doc *doc, const bp_val *img_stm, const b
      * pintar, y no se reservan las tablas por columna y por fila (W y H de hasta 2^24) ni el anillo de filas. */
     if ((uint64_t)src_len * (info->is_flate ? 1032u : 1u) < (uint64_t)info->img_w * (uint64_t)info->comps) return 0;
 
+    const bool ampliada = bp_giant_ampliada(info, ctm);
+    if (ampliada && !BP_CTM_ALINEADA(ctm)) return 1;
+
     /* Con predictor (los píxeles ya son más de 16 MiB) compensa desde mucho menos: en serie, además, se deshace. */
     if (info->is_flate && src_len >= (info->predictor <= 1 ? 16u : 1u) * 1024u * 1024u && num_threads >= 2) {
         int prc = bp_render_giant_par_flate(doc, off, src_len, info, ctm, alpha, bm,
@@ -3070,6 +3084,7 @@ static int bp_render_giant_streaming(bp_doc *doc, const bp_val *img_stm, const b
         if (prc < 0 && info->predictor <= 1) return -1;
         /* prc == 1: unsupported stream variant -> clean fallback to the single producer thread below */
     }
+    if (ampliada) return 1;
 
     int dst_w = dx1 - dx0;
     int dst_h = dy1 - dy0;
@@ -3078,12 +3093,11 @@ static int bp_render_giant_streaming(bp_doc *doc, const bp_val *img_stm, const b
     /* Geometry classification for O(1) span lookup */
     bool axis_aligned = BP_CTM_ALINEADA(ctm);
     bool transposed = !axis_aligned && BP_CTM_TRASPUESTA(ctm);
-    bool single_row_accum = (axis_aligned && fabs(ctm.d) <= (double)info->img_h);
 
     uint64_t *accum = NULL;
     uint64_t *row_acc_buf = NULL;
     bp_reparto reparto = {0};
-    if (single_row_accum) {
+    if (axis_aligned) {
         /* La fila de salida en curso y, detrás, la de la imagen. */
         row_acc_buf = (uint64_t *)calloc((size_t)dst_w * 8u, sizeof(uint64_t));
         if (!row_acc_buf || !bp_reparto_iniciar(&reparto, info, ctm, dx0, dy0, dst_w)) {
@@ -3136,18 +3150,7 @@ static int bp_render_giant_streaming(bp_doc *doc, const bp_val *img_stm, const b
     }
 
     int *span_s = NULL, *span_e = NULL;
-    if (axis_aligned && !single_row_accum) {
-        span_s = (int *)malloc((size_t)dst_w * sizeof(int));
-        span_e = (int *)malloc((size_t)dst_w * sizeof(int));
-        if (!span_s || !span_e) {
-            free(span_s); free(span_e); free(ring_mem); free(accum); free(row_acc_buf); free(reparto.cols);
-            pthread_mutex_destroy(&ring.mu);
-            pthread_cond_destroy(&ring.can_push);
-            pthread_cond_destroy(&ring.can_pop);
-            return -1;
-        }
-        bp_compute_axis_spans(info->img_w, ctm.a, ctm.e, dx0, dst_w, span_s, span_e);
-    } else if (transposed) {
+    if (transposed) {
         span_s = (int *)malloc((size_t)dst_h * sizeof(int));
         span_e = (int *)malloc((size_t)dst_h * sizeof(int));
         if (!span_s || !span_e) {
@@ -3218,7 +3221,7 @@ static int bp_render_giant_streaming(bp_doc *doc, const bp_val *img_stm, const b
                 double v = 1.0 - ((double)r + 0.5) / (double)info->img_h;
                 kripta_cmyk8 cmyk = {0};
 
-                if (single_row_accum) {
+                if (axis_aligned) {
                     const size_t n_u64 = (size_t)dst_w * 4u;
                     int dy[2];
                     uint32_t peso[2];
@@ -3236,41 +3239,6 @@ static int bp_render_giant_streaming(bp_doc *doc, const bp_val *img_stm, const b
                             cur_dy = dy[k];
                         }
                         bp_reparto_acumular(row_acc_buf, row_acc_buf + n_u64, n_u64, peso[k]);
-                    }
-                } else if (axis_aligned) {
-                    double py = ctm.d * v + ctm.f;
-                    int dy = (int)floor(py) - dy0;
-                    if (dy >= 0 && dy < dst_h) {
-                        uint64_t *row_acc = accum + (size_t)dy * (size_t)dst_w * 4u;
-                        for (int dx = 0; dx < dst_w; dx++) {
-                            int sx0 = span_s[dx];
-                            int sx1 = span_e[dx];
-                            if (sx0 < sx1) {
-                                bp_accum_span_rgb(row_ptr, sx0, sx1, row_acc + (size_t)dx * 4u,
-                                                  info->cs_type, info->palette, &cmyk);
-                            }
-                        }
-                        /* |d| > img_h: la fila de la imagen puede cubrir varias de salida. */
-                        double v_top = 1.0 - (double)r / (double)info->img_h;
-                        double v_bot = 1.0 - (double)(r + 1) / (double)info->img_h;
-                        double y_a = ctm.d * v_top + ctm.f;
-                        double y_b = ctm.d * v_bot + ctm.f;
-                        int y_lo = (int)floor(y_a < y_b ? y_a : y_b) - dy0;
-                        int y_hi = (int)ceil(y_a > y_b ? y_a : y_b) - dy0;
-                        if (y_lo < 0) y_lo = 0;
-                        if (y_hi > dst_h) y_hi = dst_h;
-                        for (int ey = y_lo; ey < y_hi; ey++) {
-                            if (ey == dy) continue;
-                            uint64_t *erow = accum + (size_t)ey * (size_t)dst_w * 4u;
-                            for (int dx = 0; dx < dst_w; dx++) {
-                                if (erow[(size_t)dx * 4u + 3u] == 0 && row_acc[(size_t)dx * 4u + 3u] > 0) {
-                                    erow[(size_t)dx * 4u + 0] = row_acc[(size_t)dx * 4u + 0];
-                                    erow[(size_t)dx * 4u + 1] = row_acc[(size_t)dx * 4u + 1];
-                                    erow[(size_t)dx * 4u + 2] = row_acc[(size_t)dx * 4u + 2];
-                                    erow[(size_t)dx * 4u + 3] = row_acc[(size_t)dx * 4u + 3];
-                                }
-                            }
-                        }
                     }
                 } else if (transposed) {
                     double px = ctm.c * v + ctm.e;
@@ -3345,7 +3313,7 @@ static int bp_render_giant_streaming(bp_doc *doc, const bp_val *img_stm, const b
         return -1;
     }
 
-    if (single_row_accum) {
+    if (axis_aligned) {
         if (cur_dy >= 0) {
             bp_composite_accum_row(surf, dy0 + cur_dy, dx0, dst_w, row_acc_buf,
                                    info, alpha, bm, apply_decode, reparto.cob);
@@ -4623,8 +4591,8 @@ static int bp_pintar_imagen(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
         !has_smask && !has_colorkey &&
         !info.is_mask && !info.transformacion && info.cs_type != BP_CS_LAB && pred_ok &&
         total_bytes > 16ULL * 1024ULL * 1024ULL) {
-        return bp_render_giant_streaming(doc, img_stm, &info, ctm, alpha, bm,
-                                         surf, dx0, dy0, dx1, dy1, num_threads);
+        const int hecho = bp_render_giant_streaming(doc, img_stm, &info, ctm, alpha, bm, surf, dx0, dy0, dx1, dy1, num_threads);
+        if (hecho <= 0) return hecho;
     }
 
     /* Normal-sized image path requires float surface */
