@@ -982,6 +982,10 @@ static void kf_cargar_compuesta(bp_doc *doc, bp_arena *arena, const bp_val *fd, 
         uint8_t *d = (tu && tu->type == BP_VAL_STREAM) ? kf_leer_flujo(doc, arena, tu, KF_MAX_CMAP_BYTES, &n) : NULL;
         if (d) kf_cmap_leer(f, d, n, true);
         free(d);
+        /* /ToUnicode es un flujo (9.10.3). Con el nombre de un CMap predefinido de identidad (9.7.5.2) en su lugar, lo
+         * que dice es que cada código de dos bytes es su Unicode. */
+        if (bp_val_is_name(tu, "Identity-H") || bp_val_is_name(tu, "Identity-V"))
+            (void)kf_rango_mas(&f->unicode, 0, 0xFFFF, 0, 2);
     } else if (tipo2 || kfp_clase(fp) == KFP_GLYF || (!kfp_es_cid(fp) && kf_es_opentype(doc, arena, cidf))) {
         bp_val *m = bp_dict_get_resolved(doc, arena, cidf, "CIDToGIDMap");
         if (m && m->type == BP_VAL_STREAM) {
