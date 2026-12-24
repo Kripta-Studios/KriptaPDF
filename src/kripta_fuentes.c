@@ -800,11 +800,17 @@ static int kf_tt_por_indice(const char *nm) {
     return n > 0 && nm[n] == '\0' ? g : 0;
 }
 
-static int kf_tt_simbolico(const kfp_fuente *fp, int c) {
+/* El código c en la (3,0), suelto o en una de sus tres zonas. */
+static int kf_tt_30(const kfp_fuente *fp, int c) {
     int g = kfp_cmap(fp, 3, 0, (uint32_t)c);
     if (g <= 0) g = kfp_cmap(fp, 3, 0, 0xF000u | (uint32_t)c);
     if (g <= 0) g = kfp_cmap(fp, 3, 0, 0xF100u | (uint32_t)c);
     if (g <= 0) g = kfp_cmap(fp, 3, 0, 0xF200u | (uint32_t)c);
+    return g > 0 ? g : 0;
+}
+
+static int kf_tt_simbolico(const kfp_fuente *fp, int c) {
+    int g = kf_tt_30(fp, c);
     if (g <= 0) g = kfp_cmap(fp, 1, 0, (uint32_t)c);
     return g > 0 ? g : 0;
 }
@@ -858,8 +864,9 @@ static void kf_cargar_simple(bp_doc *doc, bp_arena *arena, const bp_val *fd, con
     }
     /* --- código -> glifo --- */
     int clase = kfp_clase(fp);
-    bool sfnt_cmap = kfp_cmap(fp, 3, 1, 0) >= 0 || kfp_cmap(fp, 3, 0, 0) >= 0 || kfp_cmap(fp, 1, 0, 0) >= 0 ||
-                     kf_tt_plataforma0(fp, 0) >= 0;
+    bool sfnt_cmap = kfp_cmap(fp, 3, 1, 0) >= 0 || kfp_cmap(fp, 3, 0, 0) >= 0 || kfp_cmap(fp, 1, 0, 0) >= 0;
+    /* la de plataforma 0 cuenta si da algún glifo: hay programas que la traen vacía */
+    for (uint32_t u = 1; !sfnt_cmap && u < 0x250; u++) sfnt_cmap = kf_tt_plataforma0(fp, u) > 0;
     bool tt_modo = (clase == KFP_GLYF) || (es_truetype && sfnt_cmap);
     const int falta_glifo = clase == KFP_TYPE1 ? -1 : 0; /* en Type 1 el glifo 0 es uno cualquiera */
     const bool hay30 = tt_modo && kfp_cmap(fp, 3, 0, 0) >= 0;
@@ -890,7 +897,8 @@ static void kf_cargar_simple(bp_doc *doc, bp_arena *arena, const bp_val *fd, con
             if (g <= 0 && dif[c] && !f->sustituta) g = kf_tt_por_indice(nm);
             /* La (3,0) va por código: sirve a Wingdings, que no tiene nombres, y a un programa que solo trae esa aunque
              * /Flags diga que no es simbólico. El código al que /Differences llama .notdef no pinta. */
-            if (g <= 0 && hay30 && (f->sustituta || !nm || strcmp(nm, ".notdef") != 0)) g = kf_tt_simbolico(fp, c);
+            if (g <= 0 && hay30 && f->sustituta) g = kf_tt_simbolico(fp, c);
+            if (g <= 0 && hay30 && (!nm || strcmp(nm, ".notdef") != 0)) g = kf_tt_30(fp, c);
             if (g <= 0 && !sfnt_cmap && c < ng) g = c; /* sin cmap: el código es el glifo */
         } else if (kfp_es_cid(fp)) {
             g = kfp_gid_cid(fp, (uint32_t)c);

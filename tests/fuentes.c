@@ -20,11 +20,12 @@
  *     nombre con una barra no sale de la carpeta.
  * 13. Una TrueType con una sola subtabla de 'cmap': la (3,0), que va por códigos desde F000, aunque /Flags diga que no es
  *     simbólica y haya /Encoding, salvo el código al que /Differences llama .notdef; y las de plataforma 0, que son
- *     Unicode, con /Encoding y sin él.
+ *     Unicode, con /Encoding y sin él, pero no una que no da ningún glifo de los corrientes. Con una (1,0) además, el código
+ *     de un carácter que no está no se busca en ella.
  * Cada página, igual con 1 y con 8 hilos. Sale con 0 si todo va bien. */
 #include "prueba.h"
 
-enum { LADO = 100, NPAG = 23 };
+enum { LADO = 100, NPAG = 25 };
 
 static void be(texto *t, unsigned v, int bytes) {
     for (int i = bytes - 1; i >= 0; i--) anadir(t, &(uint8_t){(uint8_t)(v >> (8 * i))}, 1);
@@ -32,8 +33,9 @@ static void be(texto *t, unsigned v, int bytes) {
 
 /* La TrueType: el glifo 1, la caja, con el nombre «greater»; el 2, compuesto de él, con el nombre «question». Sin
  * 'cmap', o con una subtabla de esa plataforma y codificación que lleva a la caja el carácter «primero» y a nada el
- * siguiente. En la cabecera, la caja del 2 empieza en 300 y su margen es 0. */
-static texto truetype(bool cabecera_rota, unsigned plataforma, unsigned codificacion, unsigned primero) {
+ * siguiente; con otra, la (1,0), si es romana, que lleva a la caja el código C1. En la cabecera, la caja del 2 empieza en 300 y su margen es 0. */
+static texto truetype(bool cabecera_rota, unsigned plataforma, unsigned codificacion, unsigned primero,
+                      bool romana) {
     static const char *const nombres[] = {"glyf", "head", "hhea", "hmtx", "loca", "maxp", "post", "cmap"};
     enum { MAX = sizeof(nombres) / sizeof(nombres[0]) };
     const int N = primero ? MAX : MAX - 1;
@@ -71,7 +73,8 @@ static texto truetype(bool cabecera_rota, unsigned plataforma, unsigned codifica
     static const unsigned indices[] = {3, 0, 33, 34}; /* tres glifos: .notdef, greater y question */
     for (int i = 0; i < 4; i++) be(post, indices[i], 2);
     const unsigned cmap[] = {0, 1, plataforma, codificacion, 0, 12, 6, 14, 0, primero, 2, 1, 0}; /* de formato 6 */
-    for (int i = 0; primero && i < 13; i++) be(&tabla[7], cmap[i], 2);
+    const unsigned otra[] = {0, 2, plataforma, codificacion, 0, 20, 1, 0, 0, 34, 6, 14, 0, primero, 2, 1, 0, 6, 14, 0, 0xC1, 2, 1, 0};
+    for (int i = 0; primero && i < (romana ? 24 : 13); i++) be(&tabla[7], romana ? otra[i] : cmap[i], 2);
 
     texto t = {0};
     be(&t, 0x00010000u, 4);
@@ -171,6 +174,8 @@ static pdf pdf_de_prueba(void) {
         {"A", "/TrueType /BaseFont /Caja /Encoding /WinAnsiEncoding", 21},
         {"A", "/TrueType /BaseFont /Caja /Encoding << /Differences [65 /.notdef] >>", 17},
         {"\\001", "/TrueType /BaseFont /Caja", 19},
+        {"\\301", "/TrueType /BaseFont /Caja /Encoding /WinAnsiEncoding", 23},
+        {"\\001", "/TrueType /BaseFont /Caja", 25},
     };
     enum { D = 3 + 3 * NPAG }; /* primer descriptor */
     pdf p = {0};
@@ -185,7 +190,7 @@ static pdf pdf_de_prueba(void) {
         pdf_objeto(&p, "<< /Type /Font /Subtype %s /FontDescriptor %d 0 R /DescendantFonts [%d 0 R] >>", pag[i].fuente, o, o);
     }
     for (int k = 0; k < 2; k++) {
-        texto t = truetype(k == 1, 0, 0, 0);
+        texto t = truetype(k == 1, 0, 0, 0, false);
         pdf_objeto(&p, "<< /Type /FontDescriptor /FontName /Caja /Flags 32 /FontFile2 %d 0 R >>", D + 2 * k + 1);
         pdf_flujo(&p, t.b, t.n, "/Length1 %zu", t.n);
         free(t.b);
@@ -217,9 +222,9 @@ static pdf pdf_de_prueba(void) {
                    "/CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> >>", D + 11, D + 14);
     pdf_flujo(&p, "\0\0\0\0\0\0\0\0\0\0\0\2", 12, "%s", "");
     pdf_flujo(&p, cff, n, "%s", "");
-    static const unsigned cmap[][3] = {{3, 0, 0xF041}, {0, 1, 'A'}, {0, 6, 'A'}};
-    for (int k = 0; k < 3; k++) {
-        texto t = truetype(false, cmap[k][0], cmap[k][1], cmap[k][2]);
+    static const unsigned cmap[][3] = {{3, 0, 0xF041}, {0, 1, 'A'}, {0, 6, 'A'}, {3, 0, 0xF041}, {0, 3, 0x3000}};
+    for (int k = 0; k < 5; k++) {
+        texto t = truetype(false, cmap[k][0], cmap[k][1], cmap[k][2], k == 3);
         pdf_objeto(&p, "<< /Type /FontDescriptor /FontName /Caja /Flags 32 /FontFile2 %d 0 R >>", D + 17 + 2 * k);
         pdf_flujo(&p, t.b, t.n, "/Length1 %zu", t.n);
         free(t.b);
@@ -243,7 +248,7 @@ static void sin_incrustar(void) {
         {"/.#2FCajaSuelta-Bold", false},
     };
     enum { N = sizeof(pag) / sizeof(pag[0]), NF = sizeof(ficheros) / sizeof(ficheros[0]) };
-    texto t = truetype(false, 0, 0, 0);
+    texto t = truetype(false, 0, 0, 0, false);
     for (int i = 0; i < NF; i++) {
         FILE *f = fopen(ficheros[i], "wb");
         COMPROBAR(f && fwrite(t.b, 1, t.n, f) == t.n, "no se puede escribir %s", ficheros[i]);
@@ -303,8 +308,8 @@ int main(void) {
         comprobar_punto(px[i], LADO, i, 60, 50, blanco, 0);
     }
     for (int i = 17; i < NPAG; i++) {
-        comprobar_punto(px[i], LADO, i, 5, 95, i < 21 ? negro : blanco, 0); /* una esquina de la caja: no es una letra */
-        comprobar_punto(px[i], LADO, i, 25, 50, i < 21 ? negro : blanco, 0);
+        comprobar_punto(px[i], LADO, i, 5, 95, i < 21 || i == 24 ? negro : blanco, 0); /* una esquina de la caja: no es una letra */
+        comprobar_punto(px[i], LADO, i, 25, 50, i < 21 || i == 24 ? negro : blanco, 0);
         comprobar_punto(px[i], LADO, i, 60, 50, blanco, 0);
     }
     int dentro[2] = {0}, fuera[2] = {0};
