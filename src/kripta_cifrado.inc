@@ -373,6 +373,9 @@ static bool bp_cifra_copiar(bp_doc *doc, const bp_val *enc, bp_cifra *c) {
     c->copia = cp;
     c->copia_len = len;
     size_t cap = 0;
+    enum { AJENOS = 256 };
+    size_t ajenos[AJENOS]; /* dónde están los ya descifrados cuya cabecera lleva otro número */
+    int n_ajenos = 0;
     for (int num = 1; num < doc->xref_cap; num++) {
         bp_xref_entry e = bp_xref_get(doc, num);
         if (BP_XREF_TYPE(e) != 1) continue;
@@ -380,7 +383,17 @@ static bool bp_cifra_copiar(bp_doc *doc, const bp_val *enc, bp_cifra *c) {
         int64_t onum = 0, ogen = 0;
         if (pos >= len) continue;
         skip_ws_comments(buf, len, &pos);
-        if (!parse_uint_token(buf, len, &pos, &onum) || onum != num) continue; /* si no, se descifraría dos veces */
+        const size_t cab = pos;
+        if (!parse_uint_token(buf, len, &pos, &onum)) continue;
+        if (onum != num) { /* un flujo no se descifra dos veces: ni por su propia entrada y esta, ni por dos como esta */
+            const bp_xref_entry suya = onum > 0 && onum < doc->xref_cap ? bp_xref_get(doc, (int)onum) : e;
+            size_t p = BP_XREF_TYPE(suya) == 1 ? (size_t)BP_XREF_HIGH(suya) : len;
+            if (p < len) skip_ws_comments(buf, len, &p);
+            bool visto = (onum > 0 && onum < doc->xref_cap && p == cab) || n_ajenos == AJENOS;
+            for (int i = 0; i < n_ajenos; i++) visto = visto || ajenos[i] == cab;
+            if (visto) continue;
+            ajenos[n_ajenos++] = cab;
+        }
         skip_ws_comments(buf, len, &pos);
         if (!parse_uint_token(buf, len, &pos, &ogen)) continue;
         skip_ws_comments(buf, len, &pos);

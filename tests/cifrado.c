@@ -395,6 +395,21 @@ static size_t entrada_repetida(uint8_t *pdf, size_t n, size_t cap) {
     return m > 0 && (size_t)m < cap - n && cambiar(pdf + n, (size_t)m, "/Size 8", "/Size 9") ? n + (size_t)m : 0;
 }
 
+/* Corre cinco bytes las entradas de la tabla; false si no hay tabla. */
+static bool correr_tabla(uint8_t *pdf, size_t n) {
+    bool hay = false;
+    for (size_t i = 0; i + 18 <= n; i++) {
+        if (memcmp(pdf + i + 10, " 00000 n", 8) != 0) continue;
+        char num[12];
+        memcpy(num, pdf + i, 10);
+        num[10] = '\0';
+        snprintf(num, sizeof(num), "%010lu", (strtoul(num, NULL, 10) + 5) % 10000000000ul);
+        memcpy(pdf + i, num, 10);
+        hay = true;
+    }
+    return hay;
+}
+
 static const caso *buscar(const char *nombre) {
     for (int i = 0; i < NCASOS; i++) {
         if (strcmp(casos[i].nombre, nombre) == 0) return &casos[i];
@@ -427,6 +442,16 @@ int main(void) {
         if (!n) continue; /* con flujo de objetos no hay tabla */
         COMPROBAR(abrir_y_dibujar(casos[i].nombre, pdf, n, dos, b) && memcmp(a, dos, sizeof(dos)) == 0,
                   "%s: con una entrada repetida sale distinto", casos[i].nombre);
+    }
+
+    /* Con la tabla corrida se rehace; y con otro número en la cabecera del contenido vale el de su entrada. */
+    for (int i = 0; i < 2 * NCASOS; i++) {
+        size_t n = de_hex(casos[i / 2].hex, pdf, sizeof(pdf));
+        abrir_y_dibujar(casos[i / 2].nombre, pdf, n, b, a);
+        static uint8_t dos[LADO * LADO * 4];
+        if (i & 1 ? !correr_tabla(pdf, n) : !cambiar(pdf, n, "\n4 0 obj", "\n9 0 obj")) continue;
+        COMPROBAR(abrir_y_dibujar(casos[i / 2].nombre, pdf, n, dos, b) && memcmp(a, dos, sizeof(dos)) == 0,
+                  "%s: %s sale distinto", casos[i / 2].nombre, i & 1 ? "con la tabla corrida" : "con otro número en la cabecera");
     }
 
     /* Variantes rotas: basta con que no se cuelgue ni lea fuera (para eso, ASan). */
