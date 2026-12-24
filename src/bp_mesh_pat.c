@@ -244,6 +244,24 @@ static inline void bp_cs_base_rgb(const bp_cs_info *cs, bp_cs_kind kind, const d
     else bp_basic_to_rgb(kind, c, r, g, b);
 }
 
+/* La entrada v de la paleta de un Indexed, en componentes de su base. */
+static void bp_cs_indice(const bp_cs_info *cs, double v, double base[4]) {
+    int idx = (int)lrint(v);
+    if (idx < 0) idx = 0;
+    if (idx > cs->hival) idx = cs->hival;
+    size_t off = (size_t)idx * (size_t)cs->alt_comps;
+    memset(base, 0, 4 * sizeof(double));
+    if (cs->lookup && off + (size_t)cs->alt_comps <= cs->lookup_len) {
+        for (int k = 0; k < cs->alt_comps && k < 4; k++) {
+            base[k] = (double)cs->lookup[off + (size_t)k] / 255.0;
+        }
+    }
+    if (cs->alt_kind == BP_CS_LAB) {
+        base[0] *= 100.0;
+        for (int k = 0; k < 2; k++) base[1 + k] = cs->lab[2 * k] + base[1 + k] * (cs->lab[2 * k + 1] - cs->lab[2 * k]);
+    }
+}
+
 static inline void bp_cs_a_rgb_sin_cal(const bp_cs_info *cs, const double *c,
                                 float *r, float *g, float *b) {
     if (cs->kind == BP_CS_TINT && cs->tint_fn) {
@@ -253,20 +271,8 @@ static inline void bp_cs_a_rgb_sin_cal(const bp_cs_info *cs, const double *c,
         return;
     }
     if (cs->kind == BP_CS_INDEXED && cs->lookup) {
-        int idx = (int)lrint(c[0]);
-        if (idx < 0) idx = 0;
-        if (idx > cs->hival) idx = cs->hival;
-        size_t off = (size_t)idx * (size_t)cs->alt_comps;
-        double base[4] = {0};
-        if (off + (size_t)cs->alt_comps <= cs->lookup_len) {
-            for (int k = 0; k < cs->alt_comps && k < 4; k++) {
-                base[k] = (double)cs->lookup[off + (size_t)k] / 255.0;
-            }
-        }
-        if (cs->alt_kind == BP_CS_LAB) {
-            base[0] *= 100.0;
-            for (int k = 0; k < 2; k++) base[1 + k] = cs->lab[2 * k] + base[1 + k] * (cs->lab[2 * k + 1] - cs->lab[2 * k]);
-        }
+        double base[4];
+        bp_cs_indice(cs, c[0], base);
         bp_cs_base_rgb(cs, cs->alt_kind, base, r, g, b);
         return;
     }
@@ -2541,7 +2547,8 @@ static int bp_sh5_pf_on_wave(uint64_t total_out_so_far, void *vctx) {
     return 0;
 }
 
-static int bp_malla5_funcion(bp_doc *doc, bp_arena *arena, const bp_val *sh_stm, bp_mat ctm, const uint8_t *clip_mask,
+static bool bp_malla5_no_rgb(const bp_cs_info *cs, bool has_func);
+static bool bp_malla5_exacta(bp_doc *doc, bp_arena *arena, const bp_val *sh_stm, bp_mat ctm, const uint8_t *clip_mask,
                              float alpha, bp_blend_mode bm, bp_surface *surf, uint8_t *out_rgba8);
 
 static int bp_render_shading_type5_impl(bp_doc *doc, bp_arena *arena, const bp_val *sh_stm,
@@ -2556,11 +2563,6 @@ static int bp_render_shading_type5_impl(bp_doc *doc, bp_arena *arena, const bp_v
     if (!resolved || resolved->type != BP_VAL_STREAM) return -1;
     bp_val *dict = resolved->u.stream.dict;
     if (!dict || dict->type != BP_VAL_DICT) return -1;
-
-    if (bp_dict_get(dict, "Function")) { /* t se interpola y la función se aplica en cada píxel (8.7.4.5.5) */
-        const int r = bp_malla5_funcion(doc, arena, resolved, ctm, clip_mask, alpha, bm, surf, out_rgba8);
-        if (r != -2) return r;
-    }
 
     int bpc = (int)bp_val_int(bp_dict_get_resolved(doc, arena, dict, "BitsPerCoordinate"), 0);
     int bpcomp = (int)bp_val_int(bp_dict_get_resolved(doc, arena, dict, "BitsPerComponent"), 0);
@@ -2585,6 +2587,13 @@ static int bp_render_shading_type5_impl(bp_doc *doc, bp_arena *arena, const bp_v
             return -1;
         }
         has_func = true;
+    }
+
+    if (bp_malla5_no_rgb(&cs, has_func) &&
+        bp_malla5_exacta(doc, arena, resolved, ctm, clip_mask, alpha, bm, surf, out_rgba8)) {
+        if (has_func) bp_sh_func_destroy(&fn);
+        bp_cs_destroy(&cs);
+        return 0;
     }
 
     int n_stream_comps = has_func ? 1 : cs.n_comps;

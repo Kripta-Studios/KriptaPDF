@@ -1,30 +1,33 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* Sombreados de malla tipo 4 (triángulos de Gouraud de forma libre), 6 (parches de Coons) y 7 (parches
- * tensor), ISO 32000-1, 8.7.4.5.5, 8.7.4.5.7 y 8.7.4.5.8. Kripta Studios, 2026-12-20. Incluido al final
+ * tensor), y los de tipo 5 cuyo color no se puede interpolar en RGB (bp_malla5_exacta), ISO 32000-1, 8.7.4.5.5, 8.7.4.5.7 y 8.7.4.5.8. Kripta Studios, 2026-12-20. Incluido al final
  * de bp_mesh_pat.c (usa bp_cs_info, bp_sh_func_set y bp_read_num_array de ese fichero).
  *
  * Lectura: el flujo entero con bp_decode_stream y un lector de bits (cada vértice del tipo 4 y cada parche
  * de los tipos 6 y 7 empiezan en un byte, como hacen los demás lectores); coordenadas y componentes con
- * /Decode. Con /Function cada vértice lleva un solo valor t y el color sale de la función al pintar.
+ * /Decode. En un espacio Indexed cada color pasa a la base al leerlo (8.7.4.4). Con /Function cada vértice lleva un solo valor t y el color sale de la función al pintar.
+ * De la bandera solo valen sus dos bits bajos (tablas 82 y 84), ocupe los que ocupe.
  * Tipo 4: banderas 0 (triángulo nuevo, tres vértices), 1 (vb, vc, nuevo) y 2 (va, vc, nuevo).
- * Tipo 5: solo con /Function y hasta BP_MALLA5_MAX_TRI triángulos (bp_malla5_funcion): lo que se interpola es t y no el
- * color. Las demás, y las que pasan de ahí, cuyas celdas son de pocos píxeles, las pinta bp_render_shading_type5.
+ * Tipo 5: solo si su color no se puede interpolar en RGB, y hasta BP_MALLA5_MAX_TRI triángulos (bp_malla5_exacta). Las
+ * demás, y las que pasan de ahí, cuyas celdas son de pocos píxeles, las pinta bp_render_shading_type5.
  * Tipos 6 y 7: bandera 0, parche completo (12 o 16 puntos y 4 colores); 1, 2 y 3 comparten el borde del
  * parche anterior (puntos 4-7, 7-10 o 10-12 y 1; colores 2-3, 3-4 o 4-1) y traen 8 o 12 puntos y 2 colores.
  * Un parche de Coons se pasa a tensor con los cuatro puntos interiores de 8.7.4.5.8; el parche se evalúa
  * en una retícula de n x n (n según su tamaño en el dispositivo, de 2 a 32) con color bilineal entre las
- * esquinas, y cada celda son dos triángulos de Gouraud.
+ * esquinas, y cada celda son dos triángulos de Gouraud. Si el parche se pliega sobre sí mismo queda encima el
+ * punto de mayor v y, a igual v, el de mayor u (8.7.4.5.7): se pinta por filas de v creciente.
  * Pintado: cada triángulo, sin suavizado de bordes, con la regla de arriba a la izquierda (las aristas
  * compartidas no se pintan dos veces) y el centro del píxel; color interpolado en el espacio del sombreado
  * (o t) y pasado a RGB por píxel, salvo si los tres vértices son iguales. Composición con alfa, modo de
- * fusión y recorte. Topes: 2^22 triángulos y 2^28 píxeles visitados por sombreado.
+ * fusión y recorte: el sombreado es un solo objeto (11.4.2), y donde sus triángulos se pisan solo cuenta el último, así
+ * que si no es opaco se pinta aparte y se compone una vez. Topes: 2^22 triángulos y 2^28 píxeles visitados por sombreado.
  * Con /Function se recorre dos veces: la primera cuenta los píxeles y mira entre qué valores va t. Si son muchos, el color sale
  * de una tabla de BP_MALLA_TABLA valores de t que se llena según hace falta: así una malla que se pisa muchas veces no evalúa
  * una función cara en cada píxel. Depende solo de la malla y no de lo que lleve gastado la página. */
 
 #define BP_MALLA_MAX_TRI   (1u << 22)
 #define BP_MALLA_MAX_PIX   (1ull << 28)
-#define BP_MALLA_MAX_COMPS 8
+#define BP_MALLA_MAX_COMPS BP_CS_MAX_COMPS
 #define BP_MALLA5_MAX_TRI  (1u << 19)
 #define BP_MALLA_TABLA     16385 /* si t va de 0 a 1, los saltos en 1/2, 1/4, 3/8... caen en uno de los valores */
 #define BP_MALLA_TABLA_PIX (4u * BP_MALLA_TABLA) /* hasta estos píxeles, sin tabla */
@@ -72,6 +75,8 @@ typedef struct {
     bool cuenta;              /* no se pinta: solo se cuenta, y t0 y t1 se abren */
     double t0, t1;            /* t va de t0 a t1 */
     float (*tabla)[4];        /* NULL, sin ella; {r, g, b, 1} del valor i, o ceros si no se ha pedido */
+    bool aparte;              /* surf es propia: hay que apuntar lo que se pisa */
+    int pisado[4];            /* [x0, y0, x1, y1) de lo pisado */
 } bp_malla_ctx;
 
 static void bp_malla_rgb(const bp_malla_ctx *m, const double *c, float *r, float *g, float *b) {
@@ -183,6 +188,12 @@ static void bp_malla_tri(bp_malla_ctx *m, const bp_malla_v *v0, const bp_malla_v
         m->t1 = fmax(m->t1, fmax(a->c[0], fmax(b->c[0], c->c[0])));
         return;
     }
+    if (m->aparte) {
+        if (x0 < m->pisado[0]) m->pisado[0] = (int)x0;
+        if (y0 < m->pisado[1]) m->pisado[1] = (int)y0;
+        if (x1 > m->pisado[2]) m->pisado[2] = (int)x1;
+        if (y1 > m->pisado[3]) m->pisado[3] = (int)y1;
+    }
     int64_t pcx = x0 * BP_MALLA_FIJO + BP_MALLA_FIJO / 2, pcy = y0 * BP_MALLA_FIJO + BP_MALLA_FIJO / 2;
     bp_malla_ar e0, e1, e2; /* frente a a (b->c), frente a b (c->a), frente a c (a->b) */
     bp_malla_arista(bx, by, cx, cy, pcx, pcy, &e0);
@@ -273,27 +284,27 @@ static void bp_malla_parche(bp_malla_ctx *m, const double pts[16][2], bool tenso
     if (n > 32) n = 32;
     bp_malla_v fila[2][33];
     int nc = m->nc;
-    for (int i = 0; i <= n; i++) {
-        double u = (double)i / n;
-        bp_malla_v *f = fila[i & 1];
-        for (int j = 0; j <= n; j++) {
-            double v = (double)j / n;
-            bp_malla_tensor(P, u, v, &f[j].x, &f[j].y);
+    for (int j = 0; j <= n; j++) {
+        double v = (double)j / n;
+        bp_malla_v *f = fila[j & 1];
+        for (int i = 0; i <= n; i++) {
+            double u = (double)i / n;
+            bp_malla_tensor(P, u, v, &f[i].x, &f[i].y);
             for (int k = 0; k < nc; k++)
-                f[j].c[k] = (1 - u) * (1 - v) * col[0][k] + (1 - u) * v * col[1][k] + u * v * col[2][k] +
+                f[i].c[k] = (1 - u) * (1 - v) * col[0][k] + (1 - u) * v * col[1][k] + u * v * col[2][k] +
                             u * (1 - v) * col[3][k];
         }
-        if (i == 0) continue;
-        const bp_malla_v *g = fila[(i - 1) & 1];
-        for (int j = 0; j < n && !m->lleno; j++) {
-            bp_malla_tri(m, &g[j], &g[j + 1], &f[j + 1]);
-            bp_malla_tri(m, &g[j], &f[j + 1], &f[j]);
+        if (j == 0) continue;
+        const bp_malla_v *g = fila[(j - 1) & 1];
+        for (int i = 0; i < n && !m->lleno; i++) {
+            bp_malla_tri(m, &g[i], &f[i + 1], &g[i + 1]);
+            bp_malla_tri(m, &g[i], &f[i], &f[i + 1]);
         }
     }
 }
 
-/* Dibuja un sombreado de malla tipo 4, 5 (con lo dicho arriba), 6 o 7. Devuelve 0 si lo dibujó (aunque sea en parte),
- * -1 si no y -2 si es del tipo 5 y no es de las de aquí. */
+/* Dibuja un sombreado de malla tipo 4, 5 (con lo dicho arriba), 6 o 7. Devuelve 0 si lo dibujó (aunque sea en parte) y
+ * -1 si no. */
 int bp_render_shading_mesh(bp_doc *doc, bp_arena *arena, const bp_val *sh_stm, bp_mat ctm,
                            const uint8_t *clip_mask, const int *caja, float alpha, bp_blend_mode bm,
                            bp_surface *surf) {
@@ -305,7 +316,8 @@ int bp_render_shading_mesh(bp_doc *doc, bp_arena *arena, const bp_val *sh_stm, b
     int tipo = (int)bp_val_int(bp_dict_get_resolved(doc, arena, dict, "ShadingType"), 0);
     if (tipo < 4 || tipo > 7) return -1;
     const int64_t por_fila = tipo == 5 ? bp_val_int(bp_dict_get_resolved(doc, arena, dict, "VerticesPerRow"), 0) : 0;
-    if (tipo == 5 && (por_fila < 2 || por_fila > (int64_t)BP_MALLA5_MAX_TRI || !bp_dict_get(dict, "Function"))) return -2;
+    if (tipo == 5 && (por_fila < 2 || por_fila > (int64_t)BP_MALLA5_MAX_TRI)) return -1;
+    const int vpr = (int)por_fila;
     int bcoord = (int)bp_val_int(bp_dict_get_resolved(doc, arena, dict, "BitsPerCoordinate"), 0);
     int bcomp = (int)bp_val_int(bp_dict_get_resolved(doc, arena, dict, "BitsPerComponent"), 0);
     int bflag = (int)bp_val_int(bp_dict_get_resolved(doc, arena, dict, "BitsPerFlag"), 0);
@@ -345,23 +357,15 @@ int bp_render_shading_mesh(bp_doc *doc, bp_arena *arena, const bp_val *sh_stm, b
 
     size_t len = 0;
     uint8_t *data = bp_decode_stream(doc, arena, st, &len);
-    if (!data || len == 0) {
+    const size_t bv = (size_t)(2 * bcoord + nc * bcomp + 7) / 8u; /* bytes por vértice en el tipo 5 */
+    if (!data || len == 0 || (tipo == 5 && len / bv / (size_t)vpr > 1 &&
+                                (len / bv / (size_t)vpr - 1) * (size_t)(vpr - 1) > BP_MALLA5_MAX_TRI / 2u)) {
         free(data);
         if (has_fn) bp_sh_func_destroy(&fn);
         bp_cs_destroy(&cs);
         return -1;
     }
-    if (tipo == 5) {
-        const size_t vertice = ((size_t)(2 * bcoord + nc * bcomp) + 7u) / 8u;
-        const size_t filas = len / (vertice * (size_t)por_fila);
-        if (filas > 1 && (filas - 1) * (size_t)(por_fila - 1) > BP_MALLA5_MAX_TRI / 2u) {
-            free(data);
-            if (has_fn) bp_sh_func_destroy(&fn);
-            bp_cs_destroy(&cs);
-            return -2;
-        }
-    }
-    bp_malla_v *fila[2] = {NULL, NULL}; /* las dos últimas del tipo 5 */
+    bp_malla_v *filas = NULL; /* las dos últimas del tipo 5 */
     bp_malla_bits b = {data, len * 8u, 0};
     bp_malla_ctx m;
     memset(&m, 0, sizeof(m));
@@ -373,13 +377,32 @@ int bp_render_shading_mesh(bp_doc *doc, bp_arena *arena, const bp_val *sh_stm, b
     if (caja) memcpy(m.caja, caja, sizeof(m.caja));
     m.alpha = alpha;
     m.bm = bm;
-    m.cs = &cs;
+    bp_cs_info base = cs; /* el espacio en que se interpola */
+    const bool indice = cs.kind == BP_CS_INDEXED && !has_fn;
+    if (indice) {
+        base.kind = cs.alt_kind;
+        base.n_comps = cs.alt_comps;
+    }
+    m.cs = &base;
     m.fn = has_fn ? &fn : NULL;
-    m.nc = nc;
+    m.nc = indice ? cs.alt_comps : nc;
     m.n_out = cs.n_comps;
     m.cuenta = has_fn && !fn.identity;
     m.t0 = 1e300;
     m.t1 = -1e300;
+    bp_surface ts = {surf->w, surf->h, NULL, false, NULL, surf->muestras};
+    if (alpha < 0.9999f || bm != BP_BM_NORMAL) {
+        ts.rgba = (float *)calloc((size_t)surf->w * (size_t)surf->h * 4u, sizeof(float));
+        if (ts.rgba) {
+            m.aparte = true;
+            m.surf = &ts;
+            m.clip = NULL;
+            m.alpha = 1.0f;
+            m.bm = BP_BM_NORMAL;
+            m.pisado[0] = surf->w;
+            m.pisado[1] = surf->h;
+        }
+    }
 
 /* Lee un punto (a coordenadas del dispositivo) y un color. */
 #define BP_MALLA_PUNTO(px, py) do { \
@@ -396,6 +419,7 @@ int bp_render_shading_mesh(bp_doc *doc, bp_arena *arena, const bp_val *sh_stm, b
             if (!bp_malla_leer(&b, bcomp, &rc_)) goto fin; \
             (cv)[k_] = dec[4 + 2 * k_] + (double)rc_ * (dec[5 + 2 * k_] - dec[4 + 2 * k_]) / mk; \
         } \
+        if (indice) bp_cs_indice(&cs, (cv)[0], (cv)); \
     } while (0)
 
 otra:
@@ -405,6 +429,7 @@ otra:
         while (!m.lleno && b.pos < b.nbits) {
             uint64_t f;
             if (!bp_malla_leer(&b, bflag, &f)) break;
+            f &= 3u;
             memset(&nv, 0, sizeof(nv));
             BP_MALLA_PUNTO(nv.x, nv.y);
             BP_MALLA_COLOR(nv.c);
@@ -432,18 +457,20 @@ otra:
             bp_malla_tri(&m, &va, &vb, &vc);
         }
     } else if (tipo == 5) {
-        for (int k = 0; k < 2; k++)
-            if (!fila[k]) fila[k] = (bp_malla_v *)calloc((size_t)por_fila, sizeof(bp_malla_v));
-        for (int64_t f = 0; fila[0] && fila[1] && !m.lleno; f++) {
-            bp_malla_v *de = fila[(f + 1) & 1], *a = fila[f & 1];
-            for (int64_t i = 0; i < por_fila; i++) {
-                BP_MALLA_PUNTO(a[i].x, a[i].y);
-                BP_MALLA_COLOR(a[i].c);
+        if (len / bv / 2u < (size_t)vpr) goto fin; /* no llega a dos filas */
+        if (!filas) filas = (bp_malla_v *)malloc(2u * (size_t)vpr * sizeof(*filas));
+        if (!filas) goto fin;
+        for (int j = 0; !m.lleno; j++) {
+            bp_malla_v *f = filas + (size_t)(j & 1) * (size_t)vpr;
+            const bp_malla_v *g = filas + (size_t)(~j & 1) * (size_t)vpr;
+            for (int i = 0; i < vpr; i++) {
+                BP_MALLA_PUNTO(f[i].x, f[i].y);
+                BP_MALLA_COLOR(f[i].c);
                 bp_malla_alinear(&b);
             }
-            for (int64_t i = 0; f > 0 && i + 1 < por_fila; i++) {
-                bp_malla_tri(&m, &de[i], &de[i + 1], &a[i]);
-                bp_malla_tri(&m, &de[i + 1], &a[i + 1], &a[i]);
+            for (int i = 0; j > 0 && i + 1 < vpr; i++) {
+                bp_malla_tri(&m, &g[i], &g[i + 1], &f[i]);
+                bp_malla_tri(&m, &g[i + 1], &f[i + 1], &f[i]);
             }
         }
     } else {
@@ -456,9 +483,10 @@ otra:
         while (!m.lleno && b.pos < b.nbits) {
             uint64_t f;
             if (!bp_malla_leer(&b, bflag, &f)) break;
+            f &= 3u;
             int desde = 0, cdesde = 0;
             if (f != 0) {
-                if (!hay_prev || f > 3) break;
+                if (!hay_prev) break;
                 /* borde compartido del parche anterior: puntos y colores que pasan a ser 1-4 y c1-c2 */
                 static const int bp_bordes[3][4] = {{3, 4, 5, 6}, {6, 7, 8, 9}, {9, 10, 11, 0}};
                 static const int bp_bcol[3][2] = {{1, 2}, {2, 3}, {3, 0}};
@@ -498,25 +526,39 @@ fin:
         b.pos = 0;
         goto otra;
     }
+    for (int y = m.pisado[1]; m.aparte && y < m.pisado[3]; y++) {
+        for (int x = m.pisado[0]; x < m.pisado[2]; x++) {
+            const int i = y * surf->w + x;
+            const float *q = ts.rgba + (size_t)i * 4u;
+            const float al = clip_mask ? alpha * ((float)clip_mask[i] * (1.0f / 255.0f)) : alpha;
+            if (q[3] > 0.0f && al > 0.0f) bp_composite_pixel(surf, i, q[0], q[1], q[2], al, bm);
+        }
+    }
+    free(ts.rgba);
     free(m.tabla);
-    free(fila[0]);
-    free(fila[1]);
+    free(filas);
     free(data);
     if (has_fn) bp_sh_func_destroy(&fn);
     bp_cs_destroy(&cs);
     return 0;
 }
 
-/* La malla de tipo 5 con /Function, a surf o, si out_rgba8 no es NULL, a él, que está a cero. */
-static int bp_malla5_funcion(bp_doc *doc, bp_arena *arena, const bp_val *sh_stm, bp_mat ctm, const uint8_t *clip_mask,
+/* Si el color de una malla de tipo 5 no se puede interpolar en RGB: con /Function lo que se interpola es t, y
+ * fuera de los espacios de dispositivo lineales, los componentes (8.7.4.5.5 y 8.7.4.5.6). */
+static bool bp_malla5_no_rgb(const bp_cs_info *cs, bool has_func) {
+    return has_func || cs->cal.hay || (cs->kind != BP_CS_RGB && cs->kind != BP_CS_GRAY);
+}
+
+/* Una malla de tipo 5 con el color interpolado en su espacio o en t, sobre surf o, si hay, sobre out_rgba8.
+ * false si no la ha pintado: es tan densa que basta con el color de los vértices. */
+static bool bp_malla5_exacta(bp_doc *doc, bp_arena *arena, const bp_val *sh_stm, bp_mat ctm, const uint8_t *clip_mask,
                              float alpha, bp_blend_mode bm, bp_surface *surf, uint8_t *out_rgba8) {
-    if (!out_rgba8) return bp_render_shading_mesh(doc, arena, sh_stm, ctm, clip_mask, NULL, alpha, bm, surf);
+    if (!out_rgba8) return bp_render_shading_mesh(doc, arena, sh_stm, ctm, clip_mask, NULL, alpha, bm, surf) == 0;
     const size_t n = (size_t)surf->w * (size_t)surf->h * 4u;
-    float *rgba = (float *)calloc(n, sizeof(float));
-    if (!rgba) return -1;
-    bp_surface ts = {surf->w, surf->h, rgba, false, NULL, surf->muestras};
-    const int r = bp_render_shading_mesh(doc, arena, sh_stm, ctm, NULL, NULL, 1.0f, BP_BM_NORMAL, &ts);
-    for (size_t i = 0; r == 0 && i < n; i++) out_rgba8[i] = (uint8_t)(bp_clampf(rgba[i], 0.0f, 1.0f) * 255.0f + 0.5f);
-    free(rgba);
-    return r;
+    bp_surface ts = {surf->w, surf->h, (float *)calloc(n, sizeof(float)), false, NULL, 0.0f};
+    if (!ts.rgba) return false;
+    const bool hecho = bp_render_shading_mesh(doc, arena, sh_stm, ctm, NULL, NULL, 1.0f, BP_BM_NORMAL, &ts) == 0;
+    for (size_t i = 0; hecho && i < n; i++) out_rgba8[i] = (uint8_t)(bp_clampf(ts.rgba[i], 0.0f, 1.0f) * 255.0f + 0.5f);
+    free(ts.rgba);
+    return hecho;
 }
