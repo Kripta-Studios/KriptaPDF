@@ -8,7 +8,8 @@
  * objetos que llevan dentro. El catálogo es el del tráiler (o flujo XRef) más nuevo que sirva o, si no hay ninguno, el
  * último objeto con /Catalog. El recorrido es lineal en el tamaño del fichero, sea lo que sea. 
  *
- * Aparte, para cualquier documento, bp_rep_corregir_largo: la /Length de un flujo que no lleva a su endstream. */
+ * Aparte, para cualquier documento, bp_rep_corregir_largo: la /Length de un flujo que no lleva a su endstream; y
+ * bp_rep_rescatar: una entrada de la tabla que no lleva a su objeto. */
 
 #define BP_REP_MAX_OBJ 8388607 /* objetos de un PDF (ISO 32000-1, anexo C) */
 #define BP_REP_TRAILERS 32     /* los tráilers que se recuerdan: los últimos */
@@ -27,6 +28,8 @@ typedef struct bp_rep {
     bp_rep_flujo *os; /* los object streams, en el orden del fichero */
     size_t n_os, cap_os;
     int catalogo; /* el último objeto con /Catalog, o 0 */
+    uint64_t *rescate; /* si no es NULL, solo se apunta aquí dónde está cada objeto (doc->rescate) */
+    int rescate_n;
 } bp_rep;
 
 /* La primera aparición de la palabra s (de n bytes) en [desde, hasta), o hasta. */
@@ -120,6 +123,10 @@ static bool bp_rep_recorrer(bp_doc *doc, bp_rep *r) {
                 num = n;
                 pos = ini;
                 dic = i + 1;
+                if (r->rescate) {
+                    if (n < r->rescate_n) r->rescate[n] = (uint64_t)pos + 1u;
+                    break;
+                }
                 if (!ensure_xref_cap(doc, &r->st, num + 1, false) || !bp_xref_set(doc, &r->st, num, 1, pos, 0)) return false;
                 break;
             }
@@ -135,6 +142,11 @@ static bool bp_rep_recorrer(bp_doc *doc, bp_rep *r) {
                 if (datos < len && buf[datos] == '\r') datos++;
                 if (datos < len && buf[datos] == '\n') datos++;
                 const size_t fin = bp_rep_fin_flujo(buf, len, dic, f, datos, &sin_fin);
+                if (r->rescate) {
+                    i = fin - 1;
+                    dic = 0;
+                    break;
+                }
                 if (bp_rep_buscar(buf, dic, f, "/XRef", 5) < f) r->tr[r->n_tr++ % BP_REP_TRAILERS] = dic;
                 if (fin > datos && bp_rep_buscar(buf, dic, f, "/ObjStm", 7) < f) {
                     if (r->n_os == r->cap_os) {
@@ -161,6 +173,28 @@ static bool bp_rep_recorrer(bp_doc *doc, bp_rep *r) {
         }
     }
     return true;
+}
+
+/* Dónde está la última cabecera del objeto num, buscando en el fichero, que se recorre una sola vez por documento;
+ * SIZE_MAX si no está. En uno cifrado no se busca: lo que se descifra es lo que dice la tabla. */
+static size_t bp_rep_rescatar(bp_doc *doc, int num) {
+    static pthread_mutex_t uno = PTHREAD_MUTEX_INITIALIZER;
+    if (doc->cifra) return SIZE_MAX;
+    pthread_mutex_lock(&uno);
+    if (!doc->rescatado) {
+        doc->rescatado = true;
+        bp_rep r = {0};
+        r.rescate = (uint64_t *)calloc((size_t)doc->xref_cap, sizeof(uint64_t));
+        r.rescate_n = doc->xref_cap;
+        if (r.rescate) {
+            bp_rep_recorrer(doc, &r);
+            doc->rescate = r.rescate;
+            doc->rescate_n = r.rescate_n;
+        }
+    }
+    const uint64_t v = num < doc->rescate_n ? doc->rescate[num] : 0u;
+    pthread_mutex_unlock(&uno);
+    return v ? (size_t)(v - 1u) : SIZE_MAX;
 }
 
 static bool bp_rep_sin_refs(const bp_val *v) {

@@ -68,6 +68,22 @@ static void primera_libre(bool corrida) {
     free(p.pos);
 }
 
+/* La tabla está entera, pero la entrada del contenido (el objeto 4) no lleva a él: se busca en el fichero y vale su última
+ * definición. Antes hay una más vieja, en rojo, y el objeto 5, también rojo, es adonde lleva la entrada cuando se equivoca. */
+static void entrada_perdida(const char *caso, int adonde) {
+    pdf p = {0};
+    pdf_arbol(&p, 1, 3, 1);
+    pdf_objeto(&p, "%s", PAGINA);
+    contenido(&p.t, ROJO);
+    pdf_contenido(&p, VERDE);
+    pdf_contenido(&p, ROJO);
+    const size_t bueno = p.pos[3];
+    p.pos[3] = adonde == 0 ? p.pos[4] : adonde == 1 ? bueno + 30 : adonde == 2 ? 999999 : bueno - 3;
+    pdf_acabar(&p);
+    sale_verde(caso, &p.t);
+    free(p.pos);
+}
+
 /* Una tabla bien puesta que, además, dice tener una barbaridad de objetos: en la cuenta de la sección, en /Size o con una entrada
  * suelta muy alta. Clásica o en un flujo sin comprimir. */
 static void desmesurada(bool flujo_xref, int donde, long long cuanto) {
@@ -180,6 +196,11 @@ int main(void) {
     contenido(&t, VERDE);
     poner(&t, "%s", "8 0 obj\n<< /Type /XRef /Root 1 0 R /Length 3 >>\nstream\nabc\nendstream\nendobj\n" FINAL);
     sale_verde("object streams", &t);
+
+    entrada_perdida("la entrada lleva a otro objeto", 0);
+    entrada_perdida("la entrada lleva a mitad de los datos", 1);
+    entrada_perdida("la entrada se sale del fichero", 2);
+    entrada_perdida("la entrada se queda corta", 3);
 
     /* Lo que no es un PDF sigue sin abrirse, y con el error de siempre. */
     t = (texto){0};

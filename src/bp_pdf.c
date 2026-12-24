@@ -522,6 +522,7 @@ static void bp_cifra_largo(const struct bp_cifra *c, size_t data_off, size_t *le
 static void bp_cifra_cadenas(const struct bp_cifra *c, bp_val *v, int num, int gen);
 /* kripta_reparar.inc */
 static void bp_rep_corregir_largo(const uint8_t *buf, size_t len, size_t datos, size_t *n);
+static size_t bp_rep_rescatar(bp_doc *doc, int num);
 
 #include "kripta_dic_ancho.inc"
 
@@ -1074,6 +1075,21 @@ static inline bp_xref_entry bp_xref_get(const bp_doc *doc, int obj_num) {
 
 #include "kripta_objetos_grandes.inc"
 
+/* Lee «n g obj» en off; en *pos, lo que sigue. false si no lo hay. */
+static bool cabecera_objeto(const bp_doc *doc, size_t off, size_t *pos, int64_t *num, int64_t *gen) {
+    if (off >= doc->data_len) return false;
+    size_t p = off;
+    skip_ws_comments(doc->data, doc->data_len, &p);
+    if (!parse_uint_token(doc->data, doc->data_len, &p, num)) return false;
+    skip_ws_comments(doc->data, doc->data_len, &p);
+    if (!parse_uint_token(doc->data, doc->data_len, &p, gen)) return false;
+    skip_ws_comments(doc->data, doc->data_len, &p);
+    if (p + 3 > doc->data_len || memcmp(doc->data + p, "obj", 3) != 0) return false;
+    if (p + 3 < doc->data_len && !is_pdf_sep(doc->data[p + 3])) return false;
+    *pos = p + 3;
+    return true;
+}
+
 /* numero: solo hace falta si es un número (el /Length de un stream). Lo demás ni se lee: dos streams que se dieran uno a
  * otro como /Length se llamarían sin fin. *largo: los bytes analizados, sin los datos del stream. */
 static bp_val *cargar_objeto_en(bp_doc *doc, bp_arena *arena, int obj_num, bool numero, size_t *largo) {
@@ -1085,19 +1101,14 @@ static bp_val *cargar_objeto_en(bp_doc *doc, bp_arena *arena, int obj_num, bool 
     if (type == 0) return NULL;
 
     if (type == 1) {
-        size_t off = (size_t)BP_XREF_HIGH(e);
-        if (off >= doc->data_len) return NULL;
-
-        size_t pos = off;
-        skip_ws_comments(doc->data, doc->data_len, &pos);
+        size_t off = (size_t)BP_XREF_HIGH(e), pos = 0;
         int64_t onum = 0, ogen = 0;
-        if (!parse_uint_token(doc->data, doc->data_len, &pos, &onum)) return NULL;
-        skip_ws_comments(doc->data, doc->data_len, &pos);
-        if (!parse_uint_token(doc->data, doc->data_len, &pos, &ogen)) return NULL;
-        skip_ws_comments(doc->data, doc->data_len, &pos);
-        if (pos + 3 > doc->data_len || memcmp(doc->data + pos, "obj", 3) != 0) return NULL;
-        if (pos + 3 < doc->data_len && !is_pdf_sep(doc->data[pos + 3])) return NULL;
-        pos += 3;
+        const bool hay = cabecera_objeto(doc, off, &pos, &onum, &ogen);
+        if (!hay || onum != obj_num) { /* la entrada no lleva a su objeto */
+            const size_t otro = bp_rep_rescatar(doc, obj_num);
+            if (otro != SIZE_MAX && cabecera_objeto(doc, otro, &pos, &onum, &ogen)) off = otro;
+            else if (!hay) return NULL;
+        }
 
         skip_ws_comments(doc->data, doc->data_len, &pos);
         if (pos + 6 <= doc->data_len && memcmp(doc->data + pos, "endobj", 6) == 0 &&
@@ -2955,6 +2966,7 @@ void bp_close(bp_doc *doc) {
 
     free(doc->font_dir);
     free(doc->grupo_memo);
+    free(doc->rescate);
     bp_kf_cache_liberar(doc->kf);
 
     bp_og_liberar(doc);
