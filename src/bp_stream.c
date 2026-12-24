@@ -1133,7 +1133,7 @@ static bool bp_tintas_imagen(bp_doc *doc, bp_arena *arena, bp_val *cs, bp_val *t
     return true;
 }
 
-#define BP_PALETA_TINTAS 32
+#define BP_PALETA_TINTAS BP_CS_ESPECIAL_MAX
 
 /* La base de un espacio Indexed que es Separation o DeviceN: su transformación compilada (NULL si no lo es o no vale), con
  * las tintas por entrada de la paleta en *n y el espacio alternativo en *alt, *n_alt y *cal. */

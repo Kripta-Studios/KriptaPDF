@@ -172,6 +172,8 @@ static bp_val *bp_res_lookup(bp_res_cache *rc, bp_doc *doc, bp_arena *arena,
 
 /* ==================== Color Space Resolution ==================== */
 
+enum { BP_CS_TINTAS = BP_CS_ESPECIAL_MAX }; /* las que lee scn: las que admite un DeviceN */
+
 static bp_cs_kind bp_classify_cs(bp_doc *doc, bp_arena *arena, bp_val *cs_val, bp_val **out_obj) {
     *out_obj = NULL;
     if (!cs_val) return BP_CS_RGB;
@@ -309,9 +311,9 @@ static void bp_eval_color_depth(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
             decoded = bp_decode_stream(doc, arena, lut_val, &lut_len);
             lut = decoded;
         }
-        if (lut && n_base > 0 && n_base <= BP_CS_ESPECIAL_MAX &&
+        if (lut && n_base > 0 && n_base <= BP_CS_TINTAS &&
             (size_t)idx * (size_t)n_base + (size_t)n_base <= lut_len) {
-            double bc[BP_CS_ESPECIAL_MAX] = {0};
+            double bc[BP_CS_TINTAS] = {0};
             for (int k = 0; k < n_base; k++) bc[k] = lut[(size_t)idx * (size_t)n_base + (size_t)k] / 255.0;
             if (base_kind == BP_CS_LAB) { /* de 0 a 255 es el intervalo de cada componente (8.6.6.3) */
                 double r[4];
@@ -339,7 +341,6 @@ static void bp_eval_color(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
 
 /* El color con el que empieza el espacio que ponen cs y CS (ISO 32000-1, 8.6.3 a 8.6.6): 0 en todas las componentes o lo
  * más cercano que admita, negro en DeviceCMYK y la tinta entera en Separation y DeviceN. Un patrón no tiene ninguno. */
-#define BP_CS_TINTAS BP_CS_ESPECIAL_MAX /* las que lee scn: las de un DeviceN (anexo C) */
 static void bp_color_inicial(bp_doc *doc, bp_arena *arena, bp_func_cache *fc, bp_cs_kind cs, bp_val *cs_obj, bool icc, float out_rgb[3]) {
     double c[BP_CS_TINTAS] = {0};
     int n = 4;
@@ -7795,7 +7796,7 @@ static int bp_pbin_leer_trozo(int tid, uint64_t global_off, const uint8_t *data,
     const uint8_t *op_start = p;
     size_t last_good_end = s->head_off;
 
-    double tmp_nums[16] = {0};
+    double tmp_nums[BP_CS_TINTAS] = {0};
     int tmp_n = 0;
     uint32_t tmp_str_off = 0;
     uint16_t tmp_str_len = 0;
@@ -7820,7 +7821,7 @@ static int bp_pbin_leer_trozo(int tid, uint64_t global_off, const uint8_t *data,
         uint8_t c = *p;
         if (bp_cc[c] & BP_CC_NUM0) {
             const uint8_t *q = p;
-            if (tmp_n < 16 && tmp_kind <= BP_PBIN_NAME && (q = bp_num_corto(p, &tmp_nums[tmp_n])) != NULL &&
+            if (tmp_n < BP_CS_TINTAS && tmp_kind <= BP_PBIN_NAME && (q = bp_num_corto(p, &tmp_nums[tmp_n])) != NULL &&
                 (bp_cc[*q] & BP_CC_STOP)) {
                 tmp_n++;
                 p = q;
@@ -7882,7 +7883,7 @@ static int bp_pbin_leer_trozo(int tid, uint64_t global_off, const uint8_t *data,
                     val = (double)int_part;
                 }
                 if ((idig + fdig) > 0 && (bp_cc[*q] & BP_CC_STOP)) {
-                    if (tmp_n < 16 && tmp_kind <= BP_PBIN_NAME) {
+                    if (tmp_n < BP_CS_TINTAS && tmp_kind <= BP_PBIN_NAME) {
                         tmp_nums[tmp_n++] = neg ? -val : val;
                     } else {
                         tmp_complex = true;
@@ -8013,8 +8014,9 @@ static int bp_pbin_leer_trozo(int tid, uint64_t global_off, const uint8_t *data,
             }
             uint32_t aoff = (uint32_t)s->nums_len;
             if (tmp_kind <= BP_PBIN_NAME && tmp_n > 0) {
-                if (!bp_pbin_ensure_num(s, 16)) return -1;
-                memcpy(s->nums + s->nums_len, tmp_nums, sizeof(tmp_nums)); /* de largo fijo: sin llamada */
+                if (!bp_pbin_ensure_num(s, BP_CS_TINTAS)) return -1;
+                memcpy(s->nums + s->nums_len, tmp_nums, 16 * sizeof(double)); /* de largo fijo: sin llamada */
+                if (tmp_n > 16) memcpy(s->nums + s->nums_len + 16, tmp_nums + 16, sizeof(tmp_nums) - 16 * sizeof(double));
                 s->nums_len += (size_t)tmp_n;
             }
             s->cmds[s->cmds_len++] = (bp_pbin_cmd){op_code, aoff, tmp_str_off, tmp_str_len, (uint8_t)tmp_n, tmp_kind};
