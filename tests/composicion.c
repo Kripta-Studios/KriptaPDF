@@ -116,7 +116,8 @@ static int probar_piramide(uint8_t *t) {
 }
 
 static int probar_muestras(const uint8_t *t) {
-    const q1_tex q = {t, LADO, ALTO, (int64_t)LADO << 16, (int64_t)ALTO << 16};
+    q1_tex q = {.t = t, .w = LADO, .h = ALTO, .uw = (int64_t)LADO << 16, .vh = (int64_t)ALTO << 16};
+    q1t_limites(&q);
     int malos = 0;
     for (int n = 0; n < 200000; n++) {
         const int64_t u = (int64_t)(azar() % ((LADO + 2u) << 16)) - 65536;
@@ -158,7 +159,8 @@ static int probar_pesos(void) {
 
 /* Zonas interiores y de borde; pasos de ambos signos, también a través de los límites del nivel. */
 static int probar_cuatro(const uint8_t *t) {
-    const q1_tex q = {t, LADO, ALTO, (int64_t)LADO << 16, (int64_t)ALTO << 16};
+    q1_tex q = {.t = t, .w = LADO, .h = ALTO, .uw = (int64_t)LADO << 16, .vh = (int64_t)ALTO << 16};
+    q1t_limites(&q);
     int malos = 0, hechos = 0;
     for (int n = 0; n < 80000; n++) {
         const int64_t u = (int64_t)(azar() % ((LADO + 2u) << 16)) - 65536;
@@ -197,7 +199,7 @@ static int probar_filas(const uint8_t *t) {
     const bool exacto = false;
 #endif
     const bp_surface src = {LADO, ALTO, NULL, true, tex, 0.0f};
-    const q1_tex q = {tex, LADO, ALTO, (int64_t)LADO << 16, (int64_t)ALTO << 16};
+    q1_tex q = {.t = tex, .w = LADO, .h = ALTO, .uw = (int64_t)LADO << 16, .vh = (int64_t)ALTO << 16};
     int malos = 0;
     for (int n = 0; n < 60000; n++) {
         const bp_blend_mode bm = (bp_blend_mode)(azar() % 32u);
@@ -218,8 +220,12 @@ static int probar_filas(const uint8_t *t) {
         if (!BP_X86_FN(q1_tex_fila)(&dst, &src, m, mascara, (float)alfa, bm, 0, 0, ANCHO, una)) return 1;
         const int64_t du = llrint(m.a * 65536.0), dv = llrint(m.b * 65536.0);
         const int64_t u0 = llrint((m.a * 0.5 + (m.c * 0.5 + m.e)) * 65536.0), v0 = llrint((m.b * 0.5 + (m.d * 0.5 + m.f)) * 65536.0);
+        q.ru = llrint(bp_tex_huella(m.a, m.c) * 65536.0);
+        q.rv = llrint(bp_tex_huella(m.b, m.d) * 65536.0);
+        q1t_limites(&q);
         for (int i = 0; i < ANCHO; i++) {
-            const uint32x4_t p = q1t_muestra(&q, u0 + i * du, v0 + i * dv, false);
+            const int64_t u = u0 + i * du, v = v0 + i * dv;
+            const uint32x4_t p = q1t_interior(&q, u, v) ? q1t_muestra(&q, u, v, false) : q1t_borde(&q, u, v);
             if (p[3] == 0) continue;
             const float fa = (float)p[3], inv = BP_FIJOF(1.0f / fa);
             float s[3], sa = BP_FIJOF(fminf(BP_FIJOF(fa * (1.0f / (255.0f * 65536.0f))), 1.0f) * (float)alfa);

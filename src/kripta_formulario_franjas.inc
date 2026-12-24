@@ -465,7 +465,12 @@ static const float *bp_fj_lum_filas(const bp_fj_lum *L, const bp_fj_op *o, const
     if (L->tipo == 1) { /* sus sombreados, en una superficie que solo tiene esas columnas */
         const double caja[4] = {0.0, 0.0, (double)o->tex.w, (double)o->tex.h};
         bp_recorte r;
-        if (!o->sobre && !o->ident && bp_recorte_de(caja, o->s2d, &r)) bp_recorte_columnas(&r, y0, y1, &x0, &x1);
+        if (!o->sobre && !o->ident && bp_recorte_de(caja, o->s2d, &r)) {
+            /* bp_recorte_columnas llega a medio píxel de cada lado, y un píxel que la caja toca (bp_tex_huella) puede tener el
+             * centro a media diagonal: sin esas columnas, la composición leería una máscara sin calcular. */
+            for (int k = 0; k < 4; k++) r.d[k] += 0.20710678118654752; /* (√2 − 1) / 2 */
+            bp_recorte_columnas(&r, y0, y1, &x0, &x1);
+        }
         const int nc = x1 - x0;
         if (nc <= 0) return lv;
         memset(mem, 0, (size_t)tramos * (size_t)nc * 4u * sizeof(float));

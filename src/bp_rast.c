@@ -1169,23 +1169,31 @@ static bp_reduccion bp_tex_reduccion(const bp_surface *dst, const bp_surface *sr
     return q;
 }
 
-/* Columnas [rx0, rx1) de la fila py cuyos centros caen cerca de la textura (con un píxel de margen). false: ninguna. */
-static inline bool comp_affine_rango(bp_mat m, int sw, int sh, int py, int x0, int x1, int *rx0_out, int *rx1_out) {
+/* La /BBox de un formulario recorta como cualquier trayecto (ISO 32000-1, 8.10.1 y 8.5.4): el píxel que cruza su borde lleva la parte
+ * de su superficie que cae dentro. Aquí, la mitad de la huella de un píxel en un eje de la textura, con (a, c) lo que avanza
+ * ese eje al avanzar un píxel en cada uno del destino. 1/64 menos: el redondeo no convierte en borde un píxel que justo cabe. */
+static inline double bp_tex_huella(double a, double c) { return (fabs(a) + fabs(c)) * (0.5 * 63.0 / 64.0); }
+
+/* Columnas [rx0, rx1) de la fila py cuyos centros caen cerca de la textura (con un píxel de margen); con huella, las que la
+ * tocan con su superficie: con un giro pequeño, un borde recorre cientos de columnas con el centro fuera y parte de la huella
+ * dentro. false: ninguna. */
+static inline bool comp_affine_rango(bp_mat m, int sw, int sh, int py, int x0, int x1, bool huella, int *rx0_out, int *rx1_out) {
     double cy = (double)py + 0.5;
     double sx_row = m.c * cy + m.e;
     double sy_row = m.d * cy + m.f;
+    const double ru = huella ? bp_tex_huella(m.a, m.c) : 0.0, rv = huella ? bp_tex_huella(m.b, m.d) : 0.0;
     int rx0 = x0, rx1 = x1;
     if (fabs(m.a) > 1e-12) {
-        double xa = bp_clampd((-sx_row) / m.a - 0.5, -1e9, 1e9);
-        double xb = bp_clampd(((double)sw - sx_row) / m.a - 0.5, -1e9, 1e9);
+        double xa = bp_clampd((-ru - sx_row) / m.a - 0.5, -1e9, 1e9);
+        double xb = bp_clampd(((double)sw + ru - sx_row) / m.a - 0.5, -1e9, 1e9);
         int r0 = (m.a > 0.0) ? ((int)floor(xa) - 1) : ((int)floor(xb) - 1);
         int r1 = (m.a > 0.0) ? ((int)ceil(xb) + 1) : ((int)ceil(xa) + 1);
         if (r0 > rx0) rx0 = r0;
         if (r1 < rx1) rx1 = r1;
     }
     if (fabs(m.b) > 1e-12) {
-        double ya = bp_clampd((-sy_row) / m.b - 0.5, -1e9, 1e9); /* un giro casi nulo pasa de lo que cabe en un int */
-        double yb = bp_clampd(((double)sh - sy_row) / m.b - 0.5, -1e9, 1e9);
+        double ya = bp_clampd((-rv - sy_row) / m.b - 0.5, -1e9, 1e9); /* un giro casi nulo pasa de lo que cabe en un int */
+        double yb = bp_clampd(((double)sh + rv - sy_row) / m.b - 0.5, -1e9, 1e9);
         int r0 = (m.b > 0.0) ? ((int)floor(ya) - 1) : ((int)floor(yb) - 1);
         int r1 = (m.b > 0.0) ? ((int)ceil(yb) + 1) : ((int)ceil(ya) + 1);
         if (r0 > rx0) rx0 = r0;
@@ -1195,6 +1203,17 @@ static inline bool comp_affine_rango(bp_mat m, int sw, int sh, int py, int x0, i
     *rx1_out = rx1;
     return rx0 < rx1;
 }
+
+/* La parte de la huella [*s - r, *s + r] que cae dentro de [0, n], y *s en medio de ella. */
+static inline float bp_tex_borde(double *s, double r, double n) {
+    if (!(r > 0.0)) return *s >= 0.0 && *s < n ? 1.0f : 0.0f;
+    const double a = fmax(*s - r, 0.0), b = fmin(*s + r, n);
+    if (!(a < b)) return 0.0f;
+    *s = 0.5 * (a + b);
+    return (float)((b - a) / (2.0 * r));
+}
+
+static inline int64_t bp_min64(int64_t a, int64_t b) { return a < b ? a : b; }
 
 static inline int bp_tex_lim(int v, int n) { return v < 0 ? 0 : (v >= n ? n - 1 : v); }
 
@@ -1236,7 +1255,7 @@ static inline void bp_tex_bilineal(const bp_surface *src, const uint8_t *t8, int
 static void comp_affine_fila_reducida(bp_surface *dst, const bp_surface *src, bp_mat m, const float *smask_lum,
                                       float alpha, bp_blend_mode bm, int py, int x0, int x1, bp_reduccion q) {
     int rx0, rx1;
-    if (!comp_affine_rango(m, src->w, src->h, py, x0, x1, &rx0, &rx1)) return;
+    if (!comp_affine_rango(m, src->w, src->h, py, x0, x1, false, &rx0, &rx1)) return;
     const uint8_t *t8 = (!src->rgba && src->premul) ? src->rgba8_direct : NULL;
     int lw = src->w, lh = src->h;
     for (int l = 0; l < q.nivel; l++) {
@@ -1300,14 +1319,19 @@ static inline void comp_affine_row_spec(bp_surface *dst, const bp_surface *src,
     double sx_row = m.c * cy + m.e;
     double sy_row = m.d * cy + m.f;
     int rx0, rx1;
-    if (!comp_affine_rango(m, sw, sh, py, x0, x1, &rx0, &rx1)) return;
+    if (!comp_affine_rango(m, sw, sh, py, x0, x1, true, &rx0, &rx1)) return;
 
+    const double ru = bp_tex_huella(m.a, m.c), rv = bp_tex_huella(m.b, m.d);
     size_t row_di = (size_t)py * (size_t)dw;
     for (int px = rx0; px < rx1; px++) {
         double cx = (double)px + 0.5;
         double sx = m.a * cx + sx_row;
         double sy = m.b * cx + sy_row;
-        if (sx < 0.0 || sx >= (double)sw || sy < 0.0 || sy >= (double)sh) continue;
+        float parte = 1.0f;
+        if (!(sx >= ru && sx <= (double)sw - ru && sy >= rv && sy <= (double)sh - rv)) {
+            parte = bp_tex_borde(&sx, ru, (double)sw) * bp_tex_borde(&sy, rv, (double)sh);
+            if (!(parte > 0.0f)) continue;
+        }
 
         double fx = sx - 0.5;
         double fy = sy - 0.5;
@@ -1392,7 +1416,7 @@ static inline void comp_affine_row_spec(bp_surface *dst, const bp_surface *src,
         float sb = bp_clampf(pb * inv_a, 0.0f, 1.0f);
 
         size_t di = row_di + (size_t)px;
-        float sa = bp_clampf(pa, 0.0f, 1.0f) * alpha;
+        float sa = bp_clampf(pa, 0.0f, 1.0f) * alpha * parte;
         if (has_smask) {
             sa *= bp_clampf(smask_lum[di], 0.0f, 1.0f);
         }
@@ -1440,7 +1464,7 @@ static void *comp_affine_worker(void *arg) {
     if (!src->rgba && src_premul) {
         for (int py = t->y0; py < t->y1; py++) {
             int rx0, rx1;
-            if (!comp_affine_rango(m, src->w, src->h, py, t->x0, t->x1, &rx0, &rx1) ||
+            if (!comp_affine_rango(m, src->w, src->h, py, t->x0, t->x1, q.nx * q.ny == 1, &rx0, &rx1) ||
                 BP_X86_FN(q1_tex_fila)(dst, src, m, smask, alpha, bm, py, rx0, rx1, q)) {
                 continue;
             }

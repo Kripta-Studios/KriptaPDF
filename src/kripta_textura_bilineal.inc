@@ -19,6 +19,8 @@ typedef struct q1_tex {
     const uint8_t *t; /* texels del nivel */
     int w, h;
     int64_t uw, vh;   /* tamaño de la textura en 16.16 de texel del nivel */
+    int64_t ru, rv;   /* con una muestra por píxel, la mitad de lo que mide su huella en cada eje; con varias, 0 */
+    int64_t u0, u1, v0, v1; /* dónde caen las muestras con los cuatro vecinos, y la huella, dentro */
 } q1_tex;
 
 #if defined(__aarch64__)
@@ -128,10 +130,28 @@ COMP4_INLINE uint32x4_t q1t_muestra(const q1_tex *q, int64_t u, int64_t v, bool 
     return q1t_pesar(vld1_u8(f), vld1_u8(f + 8), fu, fv);
 }
 
-/* (u, v) tiene sus cuatro vecinos dentro de la textura. */
+/* Con el tamaño y la huella puestos, los límites de q1t_interior. */
+static inline void q1t_limites(q1_tex *q) {
+    q->u0 = q->ru > 32768 ? q->ru : 32768;
+    q->v0 = q->rv > 32768 ? q->rv : 32768;
+    q->u1 = bp_min64(((int64_t)(q->w - 1) << 16) + 32767, bp_min64(q->uw - 1, q->uw - q->ru));
+    q->v1 = bp_min64(((int64_t)(q->h - 1) << 16) + 32767, bp_min64(q->vh - 1, q->vh - q->rv));
+}
+
+/* (u, v) tiene sus cuatro vecinos, y la huella de su píxel, dentro de la textura. */
 COMP4_INLINE bool q1t_interior(const q1_tex *q, int64_t u, int64_t v) {
-    return u >= 32768 && v >= 32768 && u - 32768 < ((int64_t)(q->w - 1) << 16) &&
-           v - 32768 < ((int64_t)(q->h - 1) << 16) && u < q->uw && v < q->vh;
+    return u >= q->u0 && u <= q->u1 && v >= q->v0 && v <= q->v1;
+}
+
+/* La muestra única de un píxel cuya huella cruza el borde de la textura, que es la /BBox del formulario: se toma en medio
+ * de la parte de dentro y pesa lo que esa parte (bp_tex_borde). */
+static inline uint32x4_t q1t_borde(const q1_tex *q, int64_t u, int64_t v) {
+    const int64_t a = u - q->ru > 0 ? u - q->ru : 0, b = u + q->ru < q->uw ? u + q->ru : q->uw;
+    const int64_t c = v - q->rv > 0 ? v - q->rv : 0, d = v + q->rv < q->vh ? v + q->rv : q->vh;
+    if (a >= b || c >= d) return vdupq_n_u32(0);
+    const float parte = (float)(b - a) * (float)(d - c) / (4.0f * (float)q->ru * (float)q->rv);
+    /* 255 · 65536 · 256 cabe en 32 bits */
+    return q1t_muestra(q, (a + b) >> 1, (c + d) >> 1, false) * vdupq_n_u32((uint32_t)(parte * 256.0f + 0.5f)) >> 8;
 }
 
 /* De cuatro píxeles RGBA a los cuatro canales. */
@@ -186,7 +206,7 @@ static bool q1_tex_fila(bp_surface *dst, const bp_surface *src, bp_mat m, const 
                         bp_blend_mode bm, int py, int rx0, int rx1, bp_reduccion red) {
     if (src->rgba || !src->rgba8_direct || !src->premul) return false;
     if (src->w > (1 << 15) || src->h > (1 << 15)) return false;
-    q1_tex q = {src->rgba8_direct, src->w, src->h, 0, 0};
+    q1_tex q = {.t = src->rgba8_direct, .w = src->w, .h = src->h};
     for (int l = 0; l < red.nivel; l++) {
         q.t += (size_t)q.w * (size_t)q.h * 4u;
         q.w = (q.w + 1) / 2;
@@ -198,6 +218,13 @@ static bool q1_tex_fila(bp_surface *dst, const bp_surface *src, bp_mat m, const 
     if (!(fabs(m.a) < 65536.0 && fabs(m.b) < 65536.0)) return false;
     const int nt = red.nx * red.ny;
     const int64_t du = llrint(m.a * fu), dv = llrint(m.b * fu);
+    if (nt == 1) {
+        const double ru = bp_tex_huella(m.a, m.c) * fu, rv = bp_tex_huella(m.b, m.d) * fu;
+        if (!(ru < 4.0e15 && rv < 4.0e15)) return false;
+        q.ru = ru > 1.0 ? llrint(ru) : 1;
+        q.rv = rv > 1.0 ? llrint(rv) : 1;
+    }
+    q1t_limites(&q);
     int64_t u[BP_TEX_MUESTRAS_MAX], v[BP_TEX_MUESTRAS_MAX];
     for (int j = 0, k = 0; j < red.ny; j++) {
         const double cy = (double)py + ((double)j + 0.5) / (double)red.ny;
@@ -230,7 +257,10 @@ static bool q1_tex_fila(bp_surface *dst, const bp_surface *src, bp_mat m, const 
         } else {
             for (int k = 0; k < nt; k++) {
                 const bool dentro = q1t_interior(&q, u[k], v[k]) && q1t_interior(&q, u[k] + 3 * du, v[k] + 3 * dv);
-                for (int i = 0; i < n; i++) p[i] += q1t_muestra(&q, u[k] + i * du, v[k] + i * dv, dentro);
+                for (int i = 0; i < n; i++) {
+                    const int64_t ui = u[k] + i * du, vi = v[k] + i * dv;
+                    p[i] += nt > 1 || dentro || q1t_interior(&q, ui, vi) ? q1t_muestra(&q, ui, vi, dentro) : q1t_borde(&q, ui, vi);
+                }
                 u[k] += 4 * du;
                 v[k] += 4 * dv;
             }
