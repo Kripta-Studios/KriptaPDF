@@ -98,7 +98,7 @@ static unsigned bp_her_leer(bp_doc *doc, bp_arena *arena, const uint8_t *d, size
     bool uniforme = n <= BP_HER_LEER;
     unsigned trazos = 0, siguiente = 1;
     unsigned pila[BP_MAX_GSTATE], usa = 0, propio = 0; /* propio: lo que ya ha puesto el formulario */
-    int tope = 0, n_ops = 0;
+    int tope = 0, hondos = 0, n_ops = 0; /* hondos: los q que no caben en pila */
     bp_op_val ops[BP_MAX_OPS];
     bp_tok_buf tb;
     bp_tok_buf_init(&tb);
@@ -117,8 +117,8 @@ static unsigned bp_her_leer(bp_doc *doc, bp_arena *arena, const uint8_t *d, size
         switch (l > 3 ? 0 : (uint32_t)(uint8_t)op[0] | (l > 1 ? (uint32_t)(uint8_t)op[1] << 8 : 0) |
                                 (l > 2 ? (uint32_t)(uint8_t)op[2] << 16 : 0)) {
         case BP_OP2('g', 's'): uniforme = false; break;
-        case BP_OP1('q'): if (tope + 1 < BP_MAX_GSTATE) pila[tope++] = propio; break;
-        case BP_OP1('Q'): if (tope > 0) propio = pila[--tope]; break;
+        case BP_OP1('q'): if (tope + 1 < BP_MAX_GSTATE) pila[tope++] = propio; else hondos++; break;
+        case BP_OP1('Q'): if (hondos > 0) hondos--; else if (tope > 0) propio = pila[--tope]; break;
         case BP_OP1('w'): pone = BP_HER_GROSOR; break;
         case BP_OP1('J'): pone = BP_HER_REMATE; break;
         case BP_OP1('j'): pone = BP_HER_UNION; break;

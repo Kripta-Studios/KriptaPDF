@@ -4125,6 +4125,58 @@ static bool bp_oc_restaurar(bp_gstate *gs_stack, int *gs_top_io, const bp_surfac
     return true;
 }
 
+/* Los q que no caben en la pila de BP_MAX_GSTATE niveles: su estado se guarda aquí y se sigue en el último nivel, y Q lo
+ * devuelve a él. Pasados BP_GS_HONDOS_MAX, o sin memoria, solo se cuentan, para que cada Q cierre su q. */
+enum { BP_GS_HONDOS_MAX = 4096 };
+typedef struct bp_gs_hondos {
+    bp_gstate *v;
+    int n, cap;
+    uint64_t sobran;
+} bp_gs_hondos;
+
+/* Lo aplazado puede apuntar al nivel que va a cambiar. */
+static void bp_gs_hondos_vaciar(void) {
+    bp_oc_vaciar_lote();
+    if (bp_puntos_tls) bp_puntos_cerrar(bp_puntos_tls);
+}
+
+static void bp_gs_hondos_q(bp_gs_hondos *h, bp_gstate *gs) {
+    if (h->sobran == 0 && h->n == h->cap && h->cap < BP_GS_HONDOS_MAX) {
+        const int cap = h->cap ? 2 * h->cap : 64;
+        bp_gstate *v = (bp_gstate *)realloc(h->v, (size_t)cap * sizeof(bp_gstate));
+        if (v) {
+            h->v = v;
+            h->cap = cap;
+        }
+    }
+    if (h->sobran > 0 || h->n == h->cap) {
+        h->sobran++;
+        return;
+    }
+    bp_gs_hondos_vaciar();
+    h->v[h->n++] = *gs;
+    gs->clip_owned = false;
+}
+
+/* El Q de uno de esos q; false si no hay ninguno abierto. */
+static bool bp_gs_hondos_Q(bp_gs_hondos *h, bp_gstate *gs) {
+    if (h->sobran > 0) {
+        h->sobran--;
+        return true;
+    }
+    if (h->n == 0) return false;
+    bp_gs_hondos_vaciar();
+    bp_gstate_clip_retirar(gs);
+    *gs = h->v[--h->n];
+    return true;
+}
+
+static void bp_gs_hondos_liberar(bp_gs_hondos *h) {
+    while (h->n > 0) bp_gstate_clip_soltar(&h->v[--h->n]);
+    free(h->v);
+    h->v = NULL;
+}
+
 /* Tolerancia (BP_APLANADO_PX) y vista de las curvas del contenido con el estado gs en la superficie surf: la de surf
  * ampliada 2 px por el antialias más lo que el trazo puede sobresalir de la ruta (media anchura por el límite de
  * inglete, o 1,5 por las puntas cuadradas). Con guiones no hay vista: la longitud de lo que cae fuera mueve los guiones
@@ -5440,6 +5492,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
 
     bp_gstate gs_stack[BP_MAX_GSTATE];
     int gs_top = 0;
+    bp_gs_hondos hondos = {0};
     bp_gstate_init_default(&gs_stack[0], base_ctm);
     if (bp_t3_semilla) { /* CharProc de Type3: hereda el estado del texto (kripta_fuente_type3.inc) */
         gs_stack[0] = *bp_t3_semilla;
@@ -6079,9 +6132,12 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                 gs_stack[gs_top + 1] = *gs;
                 gs_stack[gs_top + 1].clip_owned = false;
                 gs_top++;
+            } else {
+                bp_gs_hondos_q(&hondos, gs);
             }
             break;
         case BP_OP1('Q'):
+            if (bp_gs_hondos_Q(&hondos, gs)) break;
             if (gs_top > 0 && !(doc->oc_n_off > 0 && bp_oc_restaurar(gs_stack, &gs_top, surf))) {
                 bp_gstate_clip_soltar(gs);
                 gs_top--;
@@ -6317,6 +6373,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
     bp_c1_cerrar_ctx(&c1x);
     bp_c1_tls = c1_prev;
 #endif
+    bp_gs_hondos_liberar(&hondos);
     while (gs_top >= 0) {
         bp_gstate_clip_soltar(&gs_stack[gs_top]);
         gs_top--;
@@ -6641,6 +6698,7 @@ typedef struct bp_pbin_ctx {
 
     bp_gstate gs_stack[BP_MAX_GSTATE];
     int gs_top;
+    bp_gs_hondos hondos; /* los q que no caben en ella */
     bp_path path;
     bp_curvas curvas; /* de path */
     bp_rect_batch rbatch;
@@ -7122,9 +7180,12 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
             ctx->gs_stack[ctx->gs_top + 1] = *gs;
             ctx->gs_stack[ctx->gs_top + 1].clip_owned = false;
             ctx->gs_top++;
+        } else {
+            bp_gs_hondos_q(&ctx->hondos, gs);
         }
         return;
     case BP_OP1('Q'):
+        if (bp_gs_hondos_Q(&ctx->hondos, gs)) return;
         if (ctx->gs_top > 0 &&
             !(ctx->doc->oc_n_off > 0 && bp_oc_restaurar(ctx->gs_stack, &ctx->gs_top, ctx->surf))) {
             bp_gstate_clip_retirar(gs);
@@ -8389,9 +8450,12 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                 ctx->gs_stack[ctx->gs_top + 1] = *gs;
                 ctx->gs_stack[ctx->gs_top + 1].clip_owned = false;
                 ctx->gs_top++;
+            } else {
+                bp_gs_hondos_q(&ctx->hondos, gs);
             }
             break;
         case BP_OP1('Q'):
+            if (bp_gs_hondos_Q(&ctx->hondos, gs)) break;
             if (ctx->gs_top > 0 &&
                 !(ctx->doc->oc_n_off > 0 && bp_oc_restaurar(ctx->gs_stack, &ctx->gs_top, ctx->surf))) {
                 bp_gstate_clip_retirar(gs);
@@ -8592,6 +8656,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
 /* Lo que ctx tiene en memoria, salvo sus ranuras y él mismo. */
 static inline __attribute__((always_inline)) void bp_pbin_soltar(bp_pbin_ctx *ctx) {
     free(ctx->seam_buf);
+    bp_gs_hondos_liberar(&ctx->hondos);
     while (ctx->gs_top >= 0) {
         bp_gstate_clip_soltar(&ctx->gs_stack[ctx->gs_top]);
         ctx->gs_top--;
@@ -9624,6 +9689,7 @@ static void bp_extract_stream_text(bp_doc *doc, bp_arena *arena,
 
     bp_gstate gs_stack[BP_MAX_GSTATE];
     int gs_top = 0;
+    bp_gs_hondos hondos = {0};
     bp_gstate_init_default(&gs_stack[0], base_ctm);
 
     bp_op_val ops[BP_MAX_OPS];
@@ -9653,8 +9719,9 @@ static void bp_extract_stream_text(bp_doc *doc, bp_arena *arena,
 
         if (strcmp(op, "q") == 0) {
             if (gs_top + 1 < BP_MAX_GSTATE) { gs_stack[gs_top + 1] = *gs; gs_top++; }
+            else bp_gs_hondos_q(&hondos, gs);
         } else if (strcmp(op, "Q") == 0) {
-            if (gs_top > 0) gs_top--;
+            if (!bp_gs_hondos_Q(&hondos, gs) && gs_top > 0) gs_top--;
         } else if (strcmp(op, "cm") == 0 && n_ops >= 6) {
             bp_mat m = {
                 bp_op_num(ops, n_ops, n_ops - 6, 1.0), bp_op_num(ops, n_ops, n_ops - 5, 0.0),
@@ -9812,6 +9879,7 @@ static void bp_extract_stream_text(bp_doc *doc, bp_arena *arena,
         n_ops = 0;
         bp_tok_buf_reset(&tb);
     }
+    bp_gs_hondos_liberar(&hondos);
     bp_tok_buf_free(&tb);
 }
 
