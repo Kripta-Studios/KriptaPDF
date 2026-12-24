@@ -8,6 +8,8 @@
  *  - una malla que se dibuja cien veces, que sale igual que dibujada una;
  *  - un patrón de miles de celdas que se funden, con una malla larga en cada una, escrita de varias maneras;
  *  - un patrón que se funde con muchos degradados pequeños en cada celda, que no se quedan sin fundir;
+ *  - patrones que se funden uno dentro de otro, y uno con una malla debajo de una máscara cara: la medida cuenta todo y no se repite
+ *    en cada nivel;
  *  - cientos de rellenos con un patrón que se funde, de contenido largo, y detrás un formulario;
  *  - miles de trazos con guiones de menos de un píxel, que gastan los de la página sin cambiar el tono de los demás;
  *  - dos mallas del tipo 5 dibujadas a la vez en varias páginas del mismo documento (con ASan, sin leer lo liberado);
@@ -243,6 +245,48 @@ static void patron_degradados(void) {
     free(f.b);
 }
 
+/* Un sombreado del tipo 1 cuya función tarda. */
+static void sombreado_lento(pdf *p, int pasos) {
+    texto f = repetir("360 mul sin 1 add 2 div ", pasos, "dup 1 exch sub 1 }"), t = {0};
+    poner(&t, "{ add %s", f.b);
+    pdf_flujo(p, t.b, t.n, "/FunctionType 4 /Domain [0 400 0 400] /Range [0 1 0 1 0 1]");
+    free(f.b);
+    free(t.b);
+}
+
+#define PATRON "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /Matrix [1.01 0 0 1.01 2.3 2]"
+
+static void patrones_anidados(void) {
+    enum { NIVELES = 6 };
+    pdf p = {0};
+    texto c = repetir("1 1 0 rg 0 0 400 400 re f /Pattern cs /P scn 0 0 400 400 re f", 1, "");
+    pagina(&p, &c, "/Pattern << /P 6 0 R >>");
+    sombreado_lento(&p, 600);
+    double lado = 390.0;
+    for (int i = 0; i < NIVELES; i++, lado /= 2.0) {
+        const char *q = i < NIVELES - 1 ? "/M gs /Pattern cs /Q scn 0 0 400 400 re f" : "/M gs /S sh";
+        pdf_flujo(&p, q, strlen(q), PATRON " /BBox [0 0 %g %g] /XStep %g /YStep %g /Resources << /ExtGState << /M << /BM /Multiply >> >>"
+                  " /Pattern << /Q %d 0 R >> /Shading << /S << /ShadingType 1 /ColorSpace /DeviceRGB /Domain [0 400 0 400]"
+                  " /Function 5 0 R >> >> >>", lado, lado, lado, lado, i < NIVELES - 1 ? 7 + i : 5);
+    }
+    ver("patrones que se funden uno dentro de otro", &p, NULL, 3.0);
+    free(c.b);
+}
+
+static void patron_malla_mascara(void) {
+    pdf p = {0};
+    texto c = repetir("1 1 0 rg 0 0 400 400 re f /Pattern cs /P scn 0 0 400 400 re f", 1, "");
+    pagina(&p, &c, "/Pattern << /P 6 0 R >>");
+    sombreado_lento(&p, 1500);
+    pdf_flujo(&p, "/M gs /K gs /S sh", 17, PATRON " /BBox [0 0 20 20] /XStep 20 /YStep 20 /Resources << /Shading << /S 8 0 R >>"
+              " /ExtGState << /M << /BM /Multiply >> /K << /SMask << /S /Luminosity /G 7 0 R >> >> >> >>");
+    pdf_flujo(&p, "/S sh", 5, "/Type /XObject /Subtype /Form /BBox [0 0 40 40] /Group << /S /Transparency /CS /DeviceRGB >>"
+              " /Resources << /Shading << /S << /ShadingType 1 /ColorSpace /DeviceRGB /Domain [0 400 0 400] /Function 5 0 R >> >> >>");
+    malla(&p, 4, "<< /FunctionType 2 /Domain [0 1] /N 1 /C0 [0 1 1] /C1 [0 .5 1] >>");
+    ver("patrón que se funde con una malla debajo de una máscara", &p, NULL, 2.5);
+    free(c.b);
+}
+
 /* Lo de detrás sale, aunque los patrones hayan leído mucho. */
 static void patron_y_detras(void) {
     enum { LARGO = 3 << 20 };
@@ -407,6 +451,8 @@ int main(void) {
     patron_caro("/M gs /S % x\nsh");
     patron_caro("/M gs /Pattern cs /Q scn 0 0 8 8 re f");
     patron_degradados();
+    patrones_anidados();
+    patron_malla_mascara();
     patron_y_detras();
     tramas();
     guiones_muchos();

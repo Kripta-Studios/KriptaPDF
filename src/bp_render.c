@@ -2240,7 +2240,6 @@ static void bp_sombrear(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
     if (sh_type == 5 && sh_val->type == BP_VAL_STREAM) {
         int obj_num = sh_val->u.stream.obj_num;
         const int64_t repetir = bp_malla5_otra(obj_num, surf, ctm) ? (int64_t)sh_val->u.stream.data_len + (int64_t)surf->w * surf->h : 0;
-        const int64_t trabajo = bp_cupo.trabajo + repetir;
         /* con máscara suave se busca después de hacerla: su grupo puede pintar otra malla, que echa a esta de la caché */
         float *cached = smask_dict ? NULL : bp_sh_cache_lookup(doc, obj_num, surf->w, surf->h, ctm);
         bool tight_mem = (doc->mem_budget_bytes > 0 && doc->mem_budget_bytes <= 192u * 1024u * 1024u);
@@ -2251,6 +2250,7 @@ static void bp_sombrear(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
         /* Evaluate SMask BEFORE allocating shading buffer so mrgba shrinks to lum first */
         const float *lum = bp_mascara_suave(doc, arena, fc, smask_dict, smask_ctm, resources, clip_mask, surf, caja,
                                             num_threads, depth, &propia);
+        const int64_t trabajo = bp_cupo.trabajo + repetir; /* con lo que ha costado la máscara, que no se queda guardada */
         if (smask_dict) cached = bp_sh_cache_lookup(doc, obj_num, surf->w, surf->h, ctm);
         if (!cached && tight_mem) {
             size_t npx = (size_t)surf->w * (size_t)surf->h;
