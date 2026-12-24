@@ -5,12 +5,25 @@
  *  2. Cada imagen con predictor se dibuja igual, byte a byte, que la misma sin él, y con 1 y con 8 hilos: filtros al azar,
  *     todos iguales, sin ninguno que corte la cadena, tipos que no existen, filas más largas que una parte de la tubería,
  *     gris, CMYK, indexada, girada, a medio tapar y con el Adler-32 mal.
+ *     Una de tres columnas y millones de filas, girada, no cuesta más que leerla.
  *  3. Un flujo cortado o dañado da lo mismo con 1 y con 8 hilos.
  * Sale con 0 si todo va bien. */
+#include <time.h>
 #include <zlib.h>
 
 #include "prueba.h"
 #include "kripta_predictor_png.inc"
+
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define CON_ASAN 1
+#endif
+#endif
+#if defined(__SANITIZE_ADDRESS__) || defined(CON_ASAN)
+#define CPU_MAX 40.0
+#else
+#define CPU_MAX 6.0 /* sale en menos de 1; volcando la columna en cada fila, en más de 20 */
+#endif
 
 enum { LADO = 100 };
 enum { AZAR = -1, SIN_CORTE = -2, TIFF = -3 };              /* si no, el filtro de todas las filas */
@@ -37,6 +50,7 @@ static const caso casos[] = {
     {"CMYK, filtros al azar", "/DeviceCMYK", 2300, 2200, 4, AZAR, ENTERO, derecha, "1"},
     {"CMYK, girada", "/DeviceCMYK", 2300, 2200, 4, SIN_CORTE, ENTERO, girada, "1"},
     {"indexada", "[/Indexed /DeviceRGB 3 <10F020 FF0080 0040C0 F0F0A0>]", 4400, 4300, 1, AZAR, ENTERO, derecha, "1"},
+    {"gris, tres columnas y girada", "/DeviceGray", 3, 5700000, 1, SIN_CORTE, ENTERO, girada, "1"},
     {"RGB, Adler-32 mal", "/DeviceRGB", 2600, 2500, 3, AZAR, ADLER, derecha, "1"},
     {"RGB, flujo cortado", "/DeviceRGB", 2600, 2500, 3, AZAR, CORTADO, derecha, "0.5"},
     {"RGB, flujo dañado", "/DeviceRGB", 2600, 2500, 3, SIN_CORTE, DANADO, derecha, "0.5"},
@@ -143,7 +157,10 @@ static void pintar(const caso *k, const uint8_t *datos, size_t n, int predictor,
               k->w, k->h, k->cs, predictor, k->comps, k->w);
     pdf_acabar(&p);
     bp_doc *d = pdf_abrir(&p);
+    const clock_t t0 = clock();
     dibujar_igual(d, 0, LADO, sal);
+    const double t = (double)(clock() - t0) / CLOCKS_PER_SEC;
+    COMPROBAR(t < CPU_MAX, "%.2f s de CPU", t);
     bp_close(d);
     pdf_liberar(&p);
     free(z);

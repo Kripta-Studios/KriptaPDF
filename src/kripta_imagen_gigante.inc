@@ -132,6 +132,7 @@ static int bp_g60_intentar(bp_par_render_ctx *ctx, bp_doc *doc, size_t off, size
     rc = g60_flujo(&cfg, &total);
     if (con_pred) {
         if (con_caja) g60_caja_terminar(&caja, 0, 0);
+        else bp_pred_entregar(pred, nthreads);
         const bool bien = rc == 0 && total >= parar && !atomic_load(&caja.error);
         if (!bien) bp_pred_restaurar(pred);
         rc = bien ? 0 : 1;

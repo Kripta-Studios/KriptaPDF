@@ -40,6 +40,7 @@ typedef struct bp_pred {
     int64_t filas;        /* las que hacen falta: [0, filas) */
     uint8_t *lado[G60_MAX_HILOS]; /* fila partida entre los dos tramos de una parte */
     uint8_t *rgb[G60_MAX_HILOS];
+    bp_par_curso curso[G60_MAX_HILOS]; /* sin caja: lo que cada hilo tiene a medias entre una fila y otra */
     bp_pred_costura cos[BP_PRED_COSTURAS];
     uint8_t *libres[2 * BP_PRED_COSTURAS];
     int nlibres, ncond;
@@ -176,9 +177,7 @@ static void bp_pred_deshacer(const bp_pred *p, uint8_t *fila, const uint8_t *arr
 static int bp_pred_sumar(bp_pred *p, int hilo, int64_t r, const uint8_t *x) {
     bp_par_render_ctx *c = p->ctx;
     if (!p->caja) {
-        bp_par_curso q = BP_PAR_CURSO;
-        bp_par_process_row(c, r, x, &q, c->thread_row_acc[hilo]);
-        bp_par_vaciar(c, &q, c->thread_row_acc[hilo]);
+        bp_par_process_row(c, r, x, &p->curso[hilo], c->thread_row_acc[hilo]);
         return 0;
     }
     if (!g60_caja_fila_util(p->caja, r)) return 0;
@@ -219,6 +218,12 @@ static int bp_pred_parte_corta(bp_pred *p, unsigned k, const bp_pred_vista *v) {
     }
     bp_pred_leida(p, u);
     return 0;
+}
+
+/* Sin caja: con el flujo acabado, entrega lo que ha quedado a medias. No antes: volcar una columna recorre toda la salida, y
+ * de una imagen girada de millones de filas de tres píxeles caen miles en cada una. */
+static void bp_pred_entregar(bp_pred *p, int hilos) {
+    for (int t = 0; !p->caja && t < hilos; t++) bp_par_vaciar(p->ctx, &p->curso[t], p->ctx->thread_row_acc[t]);
 }
 
 /* Una parte del flujo (g60_cfg.parte). */
@@ -359,6 +364,7 @@ static bool bp_pred_iniciar(bp_pred *p, bp_par_render_ctx *ctx, g60_caja *caja, 
     p->paso = p->fila + p->png;
     p->bpp = (size_t)info->comps;
     p->filas = filas;
+    for (int t = 0; t < hilos; t++) p->curso[t] = (bp_par_curso)BP_PAR_CURSO;
     p->tesela = p->fila / BP_PRED_TESELAS + 1u;
     if (p->tesela < BP_PRED_TESELA_MIN) p->tesela = BP_PRED_TESELA_MIN;
     p->tesela += p->bpp - 1u - (p->tesela - 1u) % p->bpp;
