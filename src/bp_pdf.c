@@ -1983,6 +1983,7 @@ static bool parse_xref_stream(bp_doc *doc, xref_state *st, size_t off, int64_t *
     bp_arena_init(&tmp, 8192);
     size_t tr_pos = pos;
     bp_val *stm = parse_obj_depth(doc, &tmp, buf, len, &pos, 0, (int)onum);
+    st->trabajo += pos > off ? pos - off : 0; /* leerlo ya cuesta, valga o no */
     if (!stm || stm->type != BP_VAL_STREAM) {
         bp_arena_free(&tmp);
         set_err(err_buf, err_cap, "Expected stream object for XRef stream");
@@ -2068,7 +2069,7 @@ static bool parse_xref_stream(bp_doc *doc, xref_state *st, size_t off, int64_t *
         valid_pairs++;
         st->trabajo += (uint64_t)pairs[p].cnt;
     }
-    st->trabajo += (pos - off) + stm->u.stream.data_len;
+    st->trabajo += stm->u.stream.data_len;
 
     bool fast_unseen = (!st->has_entries && !allow_override_free && valid_pairs == 1);
     bool need_seen = st->has_entries || allow_override_free || (*prev_out >= 0) || (valid_pairs > 1);
