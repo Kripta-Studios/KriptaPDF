@@ -7,9 +7,11 @@
  *  - una malla del tipo 5 que se pisa muchas veces, con una función cara;
  *  - una malla que se dibuja cien veces, que sale igual que dibujada una;
  *  - un patrón de miles de celdas que se funden, con una malla larga en cada una, escrita de varias maneras;
+ *  - un patrón que se funde con muchos degradados pequeños en cada celda, que no se quedan sin fundir;
  *  - cientos de rellenos con un patrón que se funde, de contenido largo, y detrás un formulario;
  *  - miles de trazos con guiones de menos de un píxel, que gastan los de la página sin cambiar el tono de los demás;
  *  - dos mallas del tipo 5 dibujadas a la vez en varias páginas del mismo documento (con ASan, sin leer lo liberado);
+ *  - un patrón que se funde y lleva una malla del tipo 5, a la vez que páginas con otra malla;
  *  - páginas con muchos grupos dibujadas a la vez, que no se quitan el presupuesto unas a otras.
  * Sale con 0 si todo va bien. */
 #include <math.h>
@@ -225,6 +227,22 @@ static void patron_caro(const char *celda) {
     free(v.b);
 }
 
+/* Cada degradado cuesta lo que deja ver su recorte, no la celda entera: con muchos, el patrón se sigue fundiendo. */
+static void patron_degradados(void) {
+    pdf p = {0};
+    texto c = repetir("1 1 0 rg 0 0 400 400 re f /Pattern cs /P scn 0 0 400 400 re f", 1, ""), f = {0};
+    poner(&f, "/M gs ");
+    for (int i = 0; i < 25; i++) poner(&f, "q %d %d 4 4 re W n /S sh Q ", i % 5 * 4, i / 5 * 4);
+    pagina(&p, &c, "/Pattern << /P 5 0 R >>");
+    pdf_flujo(&p, f.b, f.n, "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 20 20] /XStep 20 /YStep 20"
+              " /Matrix [1.01 0 0 1.01 0 0] /Resources << /ExtGState << /M << /BM /Multiply >> >> /Shading << /S <<"
+              " /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 20 0] /Extend [true true]"
+              " /Function << /FunctionType 2 /Domain [0 1] /N 1 /C0 [0 1 1] /C1 [0 1 1] >> >> >> >>");
+    ver("patrón que se funde con muchos degradados", &p, verde, 5.0);
+    free(c.b);
+    free(f.b);
+}
+
 /* Lo de detrás sale, aunque los patrones hayan leído mucho. */
 static void patron_y_detras(void) {
     enum { LARGO = 3 << 20 };
@@ -339,6 +357,25 @@ static void mallas_a_la_vez(void) {
     igual_a_la_vez(&p, "mallas", true);
 }
 
+static void patron_y_mallas_a_la_vez(void) {
+    pdf p = {0};
+    texto c = repetir("/A sh ", 40, "");
+    pdf_arbol(&p, PAGINAS, 6, 1);
+    malla(&p, 4, "<< /FunctionType 2 /Domain [0 1] /N 1 /C0 [1 0 0] /C1 [0 1 0] >>");
+    malla(&p, 40, "<< /FunctionType 2 /Domain [0 1] /N 1 /C0 [0 1 1] /C1 [0 .5 1] >>");
+    pdf_flujo(&p, "/M gs .05 0 0 .05 0 0 cm /B sh", 30, "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 20 20]"
+              " /XStep 20 /YStep 20 /Matrix [1.01 0 0 1.01 0 0]"
+              " /Resources << /ExtGState << /M << /BM /Multiply >> >> /Shading << /B 4 0 R >> >>");
+    for (int i = 0; i < PAGINAS; i++) {
+        pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 400] /Contents %d 0 R"
+                       " /Resources << /Shading << /A 3 0 R >> /Pattern << /P 5 0 R >> >> >>", 6 + PAGINAS + i % 2);
+    }
+    pdf_contenido(&p, "1 1 0 rg 0 0 400 400 re f /Pattern cs /P scn 0 0 400 400 re f");
+    pdf_contenido(&p, c.b);
+    igual_a_la_vez(&p, "patrón con malla y otras mallas", true);
+    free(c.b);
+}
+
 static void grupos_a_la_vez(void) {
     pdf p = {0};
     texto c = repetir("/T Do ", 90, ""), f = {0};
@@ -369,10 +406,12 @@ int main(void) {
     patron_caro("/M gs /S sh");
     patron_caro("/M gs /S % x\nsh");
     patron_caro("/M gs /Pattern cs /Q scn 0 0 8 8 re f");
+    patron_degradados();
     patron_y_detras();
     tramas();
     guiones_muchos();
     mallas_a_la_vez();
+    patron_y_mallas_a_la_vez();
     grupos_a_la_vez();
     return resultado("limites_repetidos");
 }

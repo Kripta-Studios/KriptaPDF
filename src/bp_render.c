@@ -2197,6 +2197,21 @@ static void bp_caja_recorte(const uint8_t *clip, int w, int h, int caja[4]) {
     caja[3] = y1;
 }
 
+/* ¿Es otra malla del tipo 5, o en otro sitio, que la última que pintó este hilo en la página? Lo que cuesta repetirla se cuenta con
+ * esto y no con la caché, que tiene un solo hueco: la malla de otra página dibujada a la vez cambiaría la cuenta. */
+static bool bp_malla5_otra(int obj, const bp_surface *surf, bp_mat m) {
+    static _Thread_local struct { unsigned pagina; int obj, w, h; bp_mat m; } u;
+    const bool misma = u.pagina == bp_cupo.pagina && u.obj == obj && u.w == surf->w && u.h == surf->h &&
+                       fabs(u.m.a - m.a) < 1e-6 && fabs(u.m.b - m.b) < 1e-6 && fabs(u.m.c - m.c) < 1e-6 &&
+                       fabs(u.m.d - m.d) < 1e-6 && fabs(u.m.e - m.e) < 1e-4 && fabs(u.m.f - m.f) < 1e-4;
+    u.pagina = bp_cupo.pagina;
+    u.obj = obj;
+    u.w = surf->w;
+    u.h = surf->h;
+    u.m = m;
+    return !misma;
+}
+
 /* limite: caja [x0, y0, x1, y1) fuera de la cual los tipos 4, 6 y 7 sin máscara suave no pintan ni miran clip_mask. */
 static void bp_sombrear(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
                         const bp_val *sh_val, const bp_val *resources,
@@ -2224,6 +2239,8 @@ static void bp_sombrear(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
     }
     if (sh_type == 5 && sh_val->type == BP_VAL_STREAM) {
         int obj_num = sh_val->u.stream.obj_num;
+        const int64_t repetir = bp_malla5_otra(obj_num, surf, ctm) ? (int64_t)sh_val->u.stream.data_len + (int64_t)surf->w * surf->h : 0;
+        const int64_t trabajo = bp_cupo.trabajo + repetir;
         /* con máscara suave se busca después de hacerla: su grupo puede pintar otra malla, que echa a esta de la caché */
         float *cached = smask_dict ? NULL : bp_sh_cache_lookup(doc, obj_num, surf->w, surf->h, ctm);
         bool tight_mem = (doc->mem_budget_bytes > 0 && doc->mem_budget_bytes <= 192u * 1024u * 1024u);
@@ -2265,11 +2282,9 @@ static void bp_sombrear(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
             float *srgba = (float *)bp_calloc_grande(npx * 4u, sizeof(float));
             if (!srgba) { free(propia); return; }
             bp_surface ts = {surf->w, surf->h, srgba, false, NULL, surf->muestras};
-            const int64_t trabajo_antes = bp_cupo.trabajo;
             bp_render_shading_type5(doc, arena, sh_val, ctm, NULL, 1.0f, BP_BM_NORMAL, &ts, num_threads);
             if (obj_num > 0 && !tight_mem) {
                 cached = bp_sh_cache_insert(doc, obj_num, surf->w, surf->h, ctm, srgba, &owns);
-                if (!owns) bp_cupo.trabajo = trabajo_antes; /* se queda guardada */
             } else {
                 cached = srgba;
                 owns = true;
@@ -2277,6 +2292,7 @@ static void bp_sombrear(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
         }
         bp_surface ts = {surf->w, surf->h, cached, false, NULL, surf->muestras};
         bp_composite_surface_caja(surf, &ts, caja, lum, alpha, bm, num_threads);
+        bp_cupo.trabajo = trabajo;
         free(propia);
         if (owns) free(cached);
         else bp_sh_cache_soltar(doc, cached);
@@ -2302,10 +2318,13 @@ static void bp_sombrear(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
         return;
     }
 
-    /* La función se evalúa en cada píxel del tipo 1, y en una tabla en los demás: unos ocho bytes de su programa, un paso. */
+    /* La función se evalúa en cada píxel del tipo 1, y en una tabla en los demás: unos ocho bytes de su programa, un paso. De la
+     * superficie solo cuenta la caja que deja ver el recorte. */
     const bp_val *fn = bp_dict_get_resolved(doc, arena, sh_dict, "Function");
     const int64_t npasos = fn && fn->type == BP_VAL_STREAM ? (int64_t)(fn->u.stream.data_len / 8u) : 0;
-    const int64_t area = (int64_t)surf->w * (int64_t)surf->h;
+    int vista[4] = {0, 0, surf->w, surf->h};
+    if (bp_cupo.midiendo) bp_caja_recorte(clip_mask, surf->w, surf->h, vista);
+    const int64_t area = vista[0] < vista[2] && vista[1] < vista[3] ? (int64_t)(vista[2] - vista[0]) * (vista[3] - vista[1]) : 0;
     bp_cupo.trabajo += area + (sh_type == 1 ? area : 256) * npasos;
 
     if (smask_dict != NULL) {

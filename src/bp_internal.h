@@ -1223,6 +1223,7 @@ typedef struct bp_cupo_pagina {
     double guiones;       /* filas de guiones finos pintadas por área (bp_rast.c) */
     int64_t trabajo;      /* lo ejecutado hasta ahora: bytes de contenido y de mallas, y píxeles de sombreados. No tiene tope: dice lo
                            * que cuesta repetir algo, y por eso no cuenta lo que se queda guardado para la siguiente vez */
+    bool midiendo;        /* se está pintando la celda que dice lo que cuestan las demás (bp_patron_fundido) */
     unsigned pagina;      /* bp_doc.grupos_pagina de esta */
     unsigned usos;        /* cuenta las veces que un dibujo depende de estos presupuestos */
 } bp_cupo_pagina;

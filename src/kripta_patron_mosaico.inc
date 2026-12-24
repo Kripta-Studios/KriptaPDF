@@ -509,8 +509,8 @@ static inline void bp_patron_fondo_en(const float *z, int w, int h, double x, do
  * que cada celda ve lo que tiene debajo). Si las celdas se pisan, si solo se ve una o si caen en píxeles enteros, se
  * pintan en su sitio, una detrás de otra. Si no, cada una en una superficie con sus lados, a k veces la resolución y con
  * el fondo ya puesto, y al píxel va la media de lo que cambia en sus muestras: dos vecinas no dejan junta. Lo que
- * cuesta ejecutar una celda se mide en la primera. false si no hay presupuesto (el de los grupos de la página) para todas, o
- * memoria: dst ya no vale. */
+ * cuesta ejecutar una celda se mide en la tercera: la primera puede salir recortada, y paga lo que luego queda guardado.
+ * false si no hay presupuesto (el de los grupos de la página) para todas, o memoria: dst ya no vale. */
 static bool bp_patron_fundido(bp_doc *doc, bp_arena *arena, const bp_patron_celda *c, bp_mat m, bp_surface *dst, int x0,
                               int y0, int num_threads, int depth) {
     bp_mat inv;
@@ -585,7 +585,7 @@ static bool bp_patron_fundido(bp_doc *doc, bp_arena *arena, const bp_patron_celd
     bp_path borde;
     bp_path_init(&borde);
     bp_path_rect(&borde, c->bx0, c->by0, bw, bh);
-    bool medida = nc == 1.0;
+    int hechas = 0;
     for (double j = j0; bien && j <= j1; j += 1.0) {
         for (double i = i0; bien && i <= i1; i += 1.0) {
             const bp_mat en = bp_mat_mul((bp_mat){1.0, 0.0, 0.0, 1.0, i * c->xs, j * c->ys}, m); /* de la celda a la zona */
@@ -640,17 +640,19 @@ static bool bp_patron_fundido(bp_doc *doc, bp_arena *arena, const bp_patron_celd
             memcpy(gs.stroke_rgb, c->color, sizeof(gs.stroke_rgb));
             gs.sin_color = c->incoloro;
             const int64_t antes = bp_cupo.trabajo;
+            const bool midiendo = bp_cupo.midiendo;
+            if (++hechas == 3) bp_cupo.midiendo = true;
             bp_t3_semilla = &gs;
             bp_exec_content_stream(doc, arena, datos, len, c->res, gs.ctm, &s, num_threads, depth + 1);
             bp_t3_semilla = NULL;
-            if (!medida) { /* len ya está cobrado */
+            bp_cupo.midiendo = midiendo;
+            if (hechas == 3) { /* len ya está cobrado */
                 const double mas = nc * ((double)(bp_cupo.trabajo - antes) - (double)len);
                 bien = mas <= 0.0 || (mas < 1e15 && bp_grupos_cobrar_si_cabe((size_t)mas));
                 if (!bien) {
                     bp_cupo.grupos -= (int64_t)coste;
                     break;
                 }
-                medida = true;
             }
             if (en_sitio) {
                 for (int y = 0; y < s.h; y++) {
