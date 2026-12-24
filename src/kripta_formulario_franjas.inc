@@ -599,10 +599,10 @@ static bool bp_fj_pagina_franjas(bp_fj_rec *R, int wpx, int hpx, int num_threads
 }
 
 /* Las texturas de un objeto (bp_herencia.capa) de formularios sencillos. El mismo formulario suele llegar con varias opacidades
- * y fusiones, y cada una pide las suyas: se apuntan al grabar, con el contenido descomprimido una vez, y se dibujan a la vez al
- * acabar, cada una en un hilo. Su contenido solo tiene trayectos, sombreados y estado gráfico (bp_her_leer), así que ninguna
- * depende de otra, y son las mismas que se dibujarían en el momento. Las grandes se dibujan como siempre: ya se reparten por
- * dentro. */
+ * y fusiones, y cada una pide las suyas: se apuntan al grabar, con el contenido descomprimido una vez, y se dibujan al acabar.
+ * Una detrás de otra: son pequeñas, y repartirlas en hilos hace esperar al que se quede sin núcleo, varios milisegundos si la
+ * máquina está ocupada. Su contenido solo tiene trayectos, sombreados y estado gráfico (bp_her_leer), así que ninguna depende
+ * de otra, y son las mismas que se dibujarían en el momento. Las grandes se dibujan como siempre. */
 #define BP_FJ_APLAZADAS 16
 #define BP_FJ_APLAZADA_PX (256u * 256u)
 typedef struct bp_fj_textura {
@@ -679,34 +679,11 @@ static void bp_fj_textura_dibujar(bp_doc *doc, bp_fj_textura *t, int num_threads
     free(rgba);
 }
 
-typedef struct bp_fj_turno {
-    bp_doc *doc;
-    bp_fj_rec *R;
-    int sig; /* siguiente textura (atómico) */
-} bp_fj_turno;
-
-static void *bp_fj_textura_tarea(void *arg) {
-    bp_fj_turno *q = *(bp_fj_turno **)arg;
-    for (;;) {
-        const int i = __atomic_fetch_add(&q->sig, 1, __ATOMIC_RELAXED);
-        if (i >= q->R->naplazadas) return NULL;
-        bp_fj_textura_dibujar(q->doc, &q->R->aplazadas[i], 1);
-    }
-}
-
 /* Dibuja lo que se apuntó en R al grabarlo, lo guarda en la caché y se lo da a sus composiciones. */
 static void bp_fj_resolver(bp_doc *doc, bp_fj_rec *R, int num_threads) {
     const int n = R->naplazadas;
     const unsigned usos = __atomic_load_n(&doc->grupos_usos, __ATOMIC_RELAXED);
-    if (n == 1) {
-        bp_fj_textura_dibujar(doc, &R->aplazadas[0], num_threads);
-    } else if (n > 1) {
-        bp_fj_turno turno = {doc, R, 0};
-        bp_fj_turno *tareas[BP_FJ_APLAZADAS];
-        const int nt = num_threads < n ? num_threads : n;
-        for (int i = 0; i < nt; i++) tareas[i] = &turno;
-        bp_v4_lanzar(bp_fj_textura_tarea, tareas, sizeof(tareas[0]), nt);
-    }
+    for (int i = 0; i < n; i++) bp_fj_textura_dibujar(doc, &R->aplazadas[i], num_threads);
     for (int i = 0; i < n; i++) {
         bp_fj_textura *t = &R->aplazadas[i];
         const size_t bytes = bp_tex_bytes(t->cw, t->ch);

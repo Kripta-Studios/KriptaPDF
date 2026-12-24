@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* Prueba de las texturas por objeto que se dibujan a la vez (Kripta Studios; ISO 32000-1, 11.3 y 11.4.7). Un formulario sin
+/* Prueba de las texturas por objeto que se dibujan al acabar de grabar (Kripta Studios; ISO 32000-1, 11.3 y 11.4.7). Un formulario sin
  * /Group y de varios objetos, uno con una función de tipo 4, se dibuja translúcido dentro de otro, que solo lo coloca, con
  * varias opacidades, un modo de fusión y dos tamaños: cada objeto se compone por su cuenta. Con 1 hilo las texturas se dibujan
- * una a una y con 8, a la vez: las páginas tienen que salir idénticas, recién abierto el documento y también con uno que ya ha
+ * en el momento y con 8, al acabar de grabar: las páginas tienen que salir idénticas, recién abierto el documento y también con uno que ya ha
  * dibujado muchas, en otro orden y a otros tamaños. */
 #include "prueba.h"
 
@@ -58,5 +58,5 @@ int main(void) {
     }
     bp_close(d);
     pdf_liberar(&doc);
-    return resultado("texturas_a_la_vez");
+    return resultado("texturas_al_acabar");
 }
