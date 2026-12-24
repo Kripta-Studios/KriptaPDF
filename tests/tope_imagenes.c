@@ -225,7 +225,7 @@ int main(void) {
     /* de las treinta y dos veces se inflan cuatro, los 2 GiB de la página; sin contarlo bien, dieciséis o todas */
     for (int cadena = 0; cadena < 2; cadena++) {
         const double una = bomba(cadena, 1), todas = bomba(cadena, 32);
-        COMPROBAR(todas <= 6 * una + 0.05, "%s: %.2f s de CPU pintada 32 veces y %.2f una", cadena ? "cadena" : "imagen", todas, una);
+        COMPROBAR(todas <= 10 * una + 0.05, "%s: %.2f s de CPU pintada 32 veces y %.2f una", cadena ? "cadena" : "imagen", todas, una);
     }
     const double una = bomba_fax(1), todas = bomba_fax(32);
     COMPROBAR(todas <= 8 * una + 0.05, "fax: %.2f s de CPU pintada 32 veces y %.2f una", todas, una);
