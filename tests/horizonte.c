@@ -72,7 +72,7 @@ static bp_doc *abrir_caso(pdf *p, int lado, int vueltas, int radio2, const char 
     pdf_objeto(p, "<< /ShadingType 1 /ColorSpace /DeviceRGB /Domain [-4 4 -4 4] /Matrix [%s] /Function 6 0 R >>", matriz);
     texto d = {0};
     poner(&d, "/FunctionType 4 /Domain [%s] /Range [0 1 0 1 0 1]", dominio);
-    pdf_flujo(p, f.b, f.n, d.b);
+    pdf_flujo(p, f.b, f.n, "%s", d.b);
     pdf_acabar(p);
     free(f.b);
     free(d.b);
