@@ -1380,19 +1380,35 @@ static bool bp_parse_image_info(bp_doc *doc, bp_arena *arena, const bp_val *img_
     return true;
 }
 
+/* La parte de una imagen que se ve en los píxeles [dx0, dx1) x [dy0, dy1): u0, v0, u1 y v1 de 0 a 1, con v hacia abajo.
+ * inv lleva de los píxeles al cuadrado unidad. Cuenta con lo que abarca la media de un píxel a cada lado. */
+static void bp_caja_vista(bp_mat inv, int dx0, int dy0, int dx1, int dy1, double caja[4]) {
+    const double x = 0.5 * ((double)dx0 + dx1), y = 0.5 * ((double)dy0 + dy1);
+    const double mx = 0.5 * ((double)dx1 - dx0), my = 0.5 * ((double)dy1 - dy0);
+    double u, v;
+    bp_mat_apply(inv, x, y, &u, &v);
+    const double mu = fabs(inv.a) * mx + fabs(inv.c) * my + hypot(inv.a, inv.c);
+    const double mv = fabs(inv.b) * mx + fabs(inv.d) * my + hypot(inv.b, inv.d);
+    const double c[4] = {u - mu, 1.0 - v - mv, u + mu, 1.0 - v + mv};
+    for (int i = 0; i < 4; i++) caja[i] = c[i] > 0.0 ? (c[i] < 1.0 ? c[i] : 1.0) : 0.0;
+}
+
 /* Unidades de trabajo de kripta_jpx.c por byte de lo que puede dar la página: son coeficientes por pasada, y una foto muy
  * poco comprimida gasta unas quince por muestra. */
 #define BP_JPX_POR_BYTE 2
 
 /* Descodifica los n bytes JPXDecode de la imagen que describe info y la deja como sale: a 8 bits, con sus medidas (al
  * menos min_w x min_h si las tenía) y, si el PDF no da /ColorSpace o da uno con más componentes de las que hay, con su
- * espacio. Si alfa no es NULL, deja en *alfa la opacidad de /SMaskInData. NULL si no se puede. */
+ * espacio. Si alfa no es NULL, deja en *alfa la opacidad de /SMaskInData. Solo valen las muestras de caja (bp_caja_vista)
+ * y sus vecinas. NULL si no se puede. */
 static uint8_t *bp_jpx(bp_doc *doc, bp_arena *arena, const bp_val *dict, const uint8_t *datos, size_t n,
-                       bp_image_info *info, uint32_t min_w, uint32_t min_h, int hilos, uint8_t **alfa) {
+                       bp_image_info *info, uint32_t min_w, uint32_t min_h, const double caja[4], int hilos,
+                       uint8_t **alfa) {
     const kripta_jpx_op op = {
         .min_w = min_w, .min_h = min_h, .comps = info->sin_cs ? 0 : info->comps,
         .indices = info->cs_type == BP_CS_INDEXED,
         .opacidad = alfa != NULL,
+        .parte = true, .u0 = caja[0], .v0 = caja[1], .u1 = caja[2], .v1 = caja[3],
         .hilos = hilos,
         .mem = doc->mem_budget_bytes > 0 && doc->mem_budget_bytes / 4u < BP_DEC_FLUJO ? doc->mem_budget_bytes / 4u : BP_DEC_FLUJO
     };
@@ -4369,9 +4385,9 @@ static void bp_free_image_mask(bp_image_mask *mask) {
 }
 
 /* Decode and normalize an image mask stream. Returns false (leaving the mask empty) if the stream is missing,
- * malformed or undecodable, in which case the image is rendered unmasked. */
+ * malformed or undecodable, in which case the image is rendered unmasked. Only the samples in caja are needed. */
 static bool bp_load_image_mask(bp_doc *doc, bp_arena *arena, const bp_val *mask_stm,
-                               bool stencil, bp_image_mask *mask) {
+                               bool stencil, const double caja[4], bp_image_mask *mask) {
     memset(mask, 0, sizeof(*mask));
     if (!mask_stm || mask_stm->type != BP_VAL_STREAM) return false;
     bp_image_info mi;
@@ -4401,7 +4417,7 @@ static bool bp_load_image_mask(bp_doc *doc, bp_arena *arena, const bp_val *mask_
         mi.sin_cs = false; /* una componente, diga lo que diga */
         mi.comps = 1;
         mi.cs_type = BP_CS_GRAY;
-        pixels = bp_jpx(doc, arena, mask_stm->u.stream.dict, dec, dlen, &mi, UINT32_MAX, UINT32_MAX, 1, NULL);
+        pixels = bp_jpx(doc, arena, mask_stm->u.stream.dict, dec, dlen, &mi, UINT32_MAX, UINT32_MAX, caja, 1, NULL);
         free(dec);
         if (!pixels) return false;
         dlen = (size_t)mi.img_w * (size_t)mi.img_h;
@@ -5296,6 +5312,8 @@ static int bp_pintar_imagen(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
     if (!surf->rgba) return -2;
     bp_mat inv_ctm;
     if (!bp_mat_invert(ctm, &inv_ctm)) return 0;
+    double vista[4]; /* de la imagen */
+    bp_caja_vista(inv_ctm, dx0, dy0, dx1, dy1, vista);
 
     size_t decoded_len = 0;
     uint8_t *decoded = bp_decode_stream(doc, arena, img_stm, &decoded_len);
@@ -5363,7 +5381,8 @@ static int bp_pintar_imagen(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
         const bool entera = has_smask || has_colorkey || info.transformacion;
         const uint32_t min_w = !entera && pw < (double)BP_IMG_MAX_LADO ? (uint32_t)pw + 1u : UINT32_MAX;
         const uint32_t min_h = !entera && ph < (double)BP_IMG_MAX_LADO ? (uint32_t)ph + 1u : UINT32_MAX;
-        pixels = bp_jpx(doc, arena, dict, decoded, decoded_len, &info, min_w, min_h, num_threads, en_datos ? &alfa : NULL);
+        pixels = bp_jpx(doc, arena, dict, decoded, decoded_len, &info, min_w, min_h, vista, num_threads,
+                        en_datos ? &alfa : NULL);
         free(decoded);
         if (!pixels) return -1;
         pixels_len = (size_t)info.img_w * (size_t)info.img_h * (size_t)info.comps;
@@ -5389,7 +5408,7 @@ static int bp_pintar_imagen(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
     }
     bp_image_mask smask;
     memset(&smask, 0, sizeof(smask));
-    bool smask_on = has_smask && bp_load_image_mask(doc, arena, smask_val, mask_is_stencil, &smask);
+    bool smask_on = has_smask && bp_load_image_mask(doc, arena, smask_val, mask_is_stencil, vista, &smask);
     if (alfa) {
         smask = (bp_image_mask){.raw = alfa, .raw_len = (size_t)info.img_w * (size_t)info.img_h, .row_bytes = (size_t)info.img_w,
                                 .info = {.img_w = info.img_w, .img_h = info.img_h, .bpc = 8, .comps = 1,

@@ -775,6 +775,10 @@ typedef struct kripta_jpx_op {
     bool opacidad;         /* se quiere el canal de opacidad (/SMaskInData) */
     int hilos;
     size_t mem;            /* tope de memoria */
+    /* Con parte, solo hace falta la caja [u0, u1] x [v0, v1] de la imagen (de 0 a 1, v hacia abajo) y unas pocas muestras
+     * de alrededor. Fuera de ahí puede salir cualquier cosa. */
+    bool parte;
+    double u0, v0, u1, v1;
 } kripta_jpx_op;
 typedef struct kripta_jpx_img {
     int w, h, comps;       /* comps: las pedidas, o 1 gris, 3 RGB, 4 CMYK */
