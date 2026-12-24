@@ -1,6 +1,6 @@
 # KriptaPDF
 
-**Versión «The Fellowship of the Ring».**
+**Versión «The Two Towers».**
 
 Motor de renderizado de PDF en C11, de Kripta Studios, preparado para [PDF Arena](https://github.com/devruso-php-caca/pdf-arena).
 
@@ -20,6 +20,23 @@ Todas las aportaciones van detrás de macros `KRIPTA_*`. Se activan por platafor
 - lista de dibujo por franjas: la página se anota primero y se pinta repartida en franjas pequeñas entre los hilos, con el mismo resultado bit a bit (zoom y desplazamiento mucho más rápidos);
 - fuentes incrustadas con un lector propio de TrueType, CFF/Type 2, Type 1 y Type0/CID (sin FreeType ni stb_truetype), y una sola ruta para todo el texto;
 - más cobertura de ISO 32000: fuentes Type3, imágenes en línea, CCITTFax (Grupos 3 y 4), JBIG2 y JPEG 2000 (descodificadores propios), contenido opcional, sombreados de malla 4, 6 y 7, máscaras de imagen (`/SMask`, `/Mask`), `/Decode` en JPEG y apariencias de anotaciones (`/AP /N`).
+
+### Novedades de «The Two Towers»
+
+- rellenos: en un trazado muy denso, las figuras sueltas se miden aparte de las líneas, con su área exacta;
+- sombreados: uno recortado lleva en el borde la cobertura del recorte; `/BBox` recorta también las mallas (tipos 4 a 7), con el coste de su caja y no el de la página; las de tipo 5 interpolan el color en su espacio o en el valor de su función; y los de función valen en Separation, DeviceN, Indexed y Lab. Donde el resultado depende del último bit de la cuenta, se pinta la media de varios cálculos;
+- imágenes: las reducidas pesan el área exacta de cada muestra también con máscara (hasta 15 muestras por píxel y eje); `/Interpolate` en paletas y plantillas; las enormes salen enteras giradas, ampliadas, muy estrechas o con `/Decode`, y muchas en una misma página; cada una se pinta solo dentro de su recorte;
+- formatos de imagen: JPEG y JPEG 2000 se descodifican más deprisa, y de un JPEG 2000 solo la parte que se ve; `/Matte`, `/ColorTransform`, JPEG en Indexed, Separation, DeviceN y Lab, clave de color sin teñir las muestras vecinas, JPEG progresivos o cortados, y más casos de CCITT;
+- color: DeviceCMYK con el color de las tintas de imprenta, CalGray, CalRGB y Lab, perfiles ICC de matriz y de gris, `DefaultGray`, `DefaultRGB` y `DefaultCMYK`, tinta `/None` y DeviceN de hasta 32 tintas;
+- fuentes: codificaciones y charsets Expert de CFF, OpenType con CFF en fuentes simples, CMap incrustados y los predefinidos de la norma, texto Type3 con patrones por color y la cara del sistema que pide el PDF cuando la fuente no va incrustada;
+- trazos: grosor en el espacio de usuario también con una CTM que deforma, remates y uniones de los guiones, guiones y puntos con el área que cubren, y una sola composición en los trazos translúcidos;
+- patrones de mosaico y texturas: celdas que se pisan, enteras y en orden, patrones dentro de patrones, modos de fusión dentro de la celda, y patrones y formularios que se repiten con un coste acotado;
+- recortes: una serie de recortes que empieza por una figura con varios tramos guarda su área exacta;
+- formularios: el borde de su `/BBox` lleva la cobertura de cada píxel, también en uno dentro de otro;
+- transparencia: la página es un grupo aislado, y los formularios sin `/Group` se componen objeto a objeto;
+- anotaciones y capas: las de dibujo sin apariencia se dibujan con lo que dice su diccionario, `NoRotate` e `Invisible`, y las capas según su intención y sus estados automáticos;
+- estabilidad: JBIG2, diccionarios anchos, tablas de referencias, cadenas de filtros, mallas, patrones, guiones y funciones con el trabajo y la memoria en proporción a los datos;
+- plataformas: más rápido en Linux, en x86-64 y en ARM; en macOS, los hilos heredan la prioridad de quien dibuja.
 
 ### Novedades de «The Fellowship of the Ring»
 

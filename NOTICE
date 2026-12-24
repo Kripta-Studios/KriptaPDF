@@ -1,7 +1,7 @@
 KriptaPDF: motor de PDF de Kripta Studios para PDF Arena
 ==========================================================
 
-Versión «The Fellowship of the Ring».
+Versión «The Two Towers».
 
 Este motor es una obra derivada de kret-pdf-engine, de no0bie, y se distribuye bajo la misma licencia,
 GNU Affero General Public License v3.0 only (AGPL-3.0-only). El texto completo está en LICENSE.
@@ -185,6 +185,8 @@ GNU Affero General Public License v3.0 only (AGPL-3.0-only). El texto completo e
        tramo de cada subfila en un círculo escrito con Bézier sale de una raíz. La cota que demuestra que la curva
        es un círculo (coeficientes de Bernstein; en Teseo, muestras), la elipse inscrita en los demás recortes y el
        encaje en C1 son de Kripta Studios.
+     - Un caso de prueba: varias imágenes muy grandes con máscara en una misma página. El código que lo resuelve
+       y sus pruebas son de Kripta Studios.
    - BoquitaPDF 3.1.0
      - Origen: https://github.com/AlekJulM/BoquitaPDF (commit bf257e6)
      - Autor: (c) 2026 Alexander (AlekJulM)
