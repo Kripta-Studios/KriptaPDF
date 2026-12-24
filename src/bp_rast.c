@@ -4265,18 +4265,31 @@ static int bp_guiones_apartar(bp_seg *segs, int num, bp_seg **doblan, int *num_d
     return rectos;
 }
 
-/* ¿Tiene path algún tramo que no sea paralelo a un eje del dispositivo? */
-static bool bp_trazo_oblicuo(const bp_path *path, bp_mat ctm) {
+/* ¿Son todos los tramos de path paralelos a los ejes del dispositivo y caen sus bordes en la rejilla de píxeles? Entonces cada
+ * píxel está dentro o fuera, y basta con mirar los centros. El margen, dos centésimas de píxel, es lo que mueven un lado los
+ * números de un PDF, que suelen llevar dos decimales. */
+static bool bp_trazo_en_rejilla(const bp_path *path, bp_mat ctm, double half_w) {
+    const double doble = 2.0 * half_w;
+    if (fabs(doble - floor(doble + 0.5)) > 0.02) return false;
     for (int i = 0; i < path->sub_len; i++) {
         const bp_subpath *sub = &path->subs[i];
         const int n = BP_SUB_COUNT(sub);
-        for (int k = BP_SUB_CLOSED(sub) ? 0 : 1; k < n; k++) {
+        const bool cerrado = BP_SUB_CLOSED(sub);
+        for (int k = cerrado ? 0 : 1; k < n; k++) {
             const bp_pt a = path->pts[sub->start + (k ? k : n) - 1], b = path->pts[sub->start + k];
             const double x = b.x - a.x, y = b.y - a.y;
-            if (fabs(ctm.a * x + ctm.c * y) > 1e-6 && fabs(ctm.b * x + ctm.d * y) > 1e-6) return true;
+            const bool vertical = fabs(ctm.a * x + ctm.c * y) <= 1e-6, horizontal = fabs(ctm.b * x + ctm.d * y) <= 1e-6;
+            if (!vertical && !horizontal) return false;
+            const double px = ctm.a * b.x + ctm.c * b.y + ctm.e, py = ctm.b * b.x + ctm.d * b.y + ctm.f;
+            const double borde = (vertical ? px : py) - half_w;
+            if (fabs(borde - floor(borde + 0.5)) > 0.02) return false;
+            if (cerrado) continue;
+            const double qx = ctm.a * a.x + ctm.c * a.y + ctm.e, qy = ctm.b * a.x + ctm.d * a.y + ctm.f;
+            const double p = vertical ? py : px, q = vertical ? qy : qx;
+            if ((k == n - 1 && fabs(p - floor(p + 0.5)) > 0.02) || (k == 1 && fabs(q - floor(q + 0.5)) > 0.02)) return false;
         }
     }
-    return false;
+    return true;
 }
 
 /* ¿Sale a cuenta pintar path por área? En cada fila se ordenan y suman las aristas que la cruzan una vez por franja, y hay una
@@ -4462,7 +4475,7 @@ static void trazo_pintar(const bp_path *path, bp_mat ctm,
         return;
     }
 
-    if (!dash_segs && line_cap == 0 && half_w >= 1.0 && bp_trazo_oblicuo(path, ctm) && bp_trazo_area_cabe(path, ctm)) {
+    if (!dash_segs && line_cap == 0 && half_w >= 1.0 && !(half_w > 1.0 && bp_trazo_en_rejilla(path, ctm, half_w)) && bp_trazo_area_cabe(path, ctm)) {
         /* Con remate a tope, el trazo es el relleno de su contorno: los bordes llevan la cobertura de su área, como los de
          * cualquier relleno, y sus tramos y uniones se componen de una vez (ISO 32000-1, 8.5.3.2 y 11.7.4.4). */
         trazo_elipse_pintar(path, NULL, 0, ctm, line_width, line_cap, line_join, miter_limit,
