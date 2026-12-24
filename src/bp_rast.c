@@ -2989,6 +2989,16 @@ static void raster_aa_disk(bp_surface *surf, const uint8_t *clip_mask,
 /* Puntos (Kripta Studios, 2026-12-21): cobertura real de los puntos de menos de un píxel. */
 #if defined(KRIPTA_PUNTOS)
 #include "kripta_trazo_puntos.inc"
+#else /* ningún punto tiene forma: solo para que compile fino_punto */
+#define BP_PUNTO_LADO 3
+typedef struct punto_mascara {
+    int x0, y0;
+    uint64_t m[BP_PUNTO_LADO][BP_PUNTO_LADO];
+} punto_mascara;
+static inline bool punto_mascaras(const bp_punto_forma *f, float fx, float fy, int w, int y0, int y1, punto_mascara *pm) {
+    (void)f, (void)fx, (void)fy, (void)w, (void)y0, (void)y1, (void)pm;
+    return false;
+}
 #endif
 
 static void raster_aa_box(bp_surface *surf, const uint8_t *clip_mask,
@@ -3922,10 +3932,10 @@ static void bp_arista_visible(bp_pt p0, bp_pt p1, double L, double w, double h, 
 
 /* Un trazo es un solo objeto (ISO 32000-1, 11.7.4.4): si es translúcido o con otro modo de fusión y dos de sus guiones se
  * pueden pisar, hay que componerlos juntos. Pueden si la ruta tiene más de una arista o si, con remates, algún hueco es
- * más corto que el grosor. Hasta 0,75 píxeles de medio grosor no se mira, como en el trazo continuo. */
+ * más corto que el grosor. a es la opacidad del trazo, sin lo que se le quita por medir menos de un píxel. */
 static bool bp_guiones_se_componen(const bp_path *path, const double *dash_arr, int dash_len, const bp_guiones_largo *largo,
-                                   double scale, double half_w, int line_cap, float eff_a, bp_blend_mode bm) {
-    if ((eff_a >= 0.999f && bm == BP_BM_NORMAL) || !(half_w > 0.75)) return false;
+                                   double scale, double half_w, int line_cap, float a, bp_blend_mode bm) {
+    if (a >= 0.999f && bm == BP_BM_NORMAL) return false;
     if (path->sub_len > 1 || BP_SUB_CLOSED(&path->subs[0]) || BP_SUB_COUNT(&path->subs[0]) > 2) return true;
     if (line_cap == 0) return false;
     const double grosor = 2.0 * half_w / scale;
@@ -4234,6 +4244,7 @@ sin_memoria:
 #include "kripta_trazo_area.inc" /* el relleno del contorno de un trazo, por área exacta */
 #include "kripta_trazo_elipse.inc" /* trazos con una CTM que deforma la pluma */
 #include "kripta_trazo_cobertura.inc" /* la cobertura de un trazo que no es opaco, para componerlo de una vez */
+#include "kripta_trazo_fino.inc" /* lo mismo con los de menos de un píxel, que son su área */
 
 /* Pasa a *doblan, que hay que liberar, los segmentos de los guiones de varios tramos y deja al principio de segs los de
  * uno. Devuelve cuántos quedan. Si no hay ninguno, o no hay memoria, *doblan es NULL y segs no cambia. */
@@ -4403,9 +4414,12 @@ static void trazo_pintar(const bp_path *path, bp_mat ctm,
     }
 
     if (dash_segs && num_dash_segs > 1 &&
-        bp_guiones_se_componen(path, dash_arr, eff_dash_len, largo, scale, half_w, line_cap, eff_a, bm)) {
-        trazo_elipse_pintar(path, dash_segs, num_dash_segs, ctm, line_width, line_cap, line_join, miter_limit,
-                            r, g, b, eff_a, bm, clip_mask, surf, num_threads, false);
+        bp_guiones_se_componen(path, dash_arr, eff_dash_len, largo, scale, half_w, line_cap, punto_a, bm)) {
+        if (!(lw_px < 1.0) || !trazo_fino_pintar(path, dash_segs, num_dash_segs, ctm, lw_px, line_cap, &pt, r, g, b, punto_a, bm, clip_mask,
+                                                 surf, 0, surf->h, num_threads)) {
+            trazo_elipse_pintar(path, dash_segs, num_dash_segs, ctm, fmax(line_width, 1.0 / scale), line_cap, line_join, miter_limit,
+                                r, g, b, eff_a, bm, clip_mask, surf, num_threads, half_w <= 1.0);
+        }
         free(dash_segs);
         return;
     }
@@ -4468,11 +4482,20 @@ static void trazo_pintar(const bp_path *path, bp_mat ctm,
 
     /* Un trazo es un solo objeto (ISO 32000-1, 8.5.3.1 y 11.7.4.4): si es translúcido o lleva otro modo de fusión, lo que
      * sus tramos, uniones y remates se pisan no se compone dos veces. Se junta la cobertura de todos y se compone una vez,
-     * tenga los puntos que tenga. Hasta 0,75 píxeles de medio grosor no se mira. */
-    if (!dash_segs && !single_pt && (eff_a < 0.999f || bm != BP_BM_NORMAL) && half_w > 0.75 &&
-        trazo_cobertura_pintar(path, ctm, half_w, fino, line_cap, line_join, miter_limit, r, g, b, eff_a, bm, clip_mask, surf,
-                               num_threads)) {
-        return;
+     * tenga los puntos que tenga. Cuenta la opacidad del trazo, no la que se le quita por medir menos de un píxel. */
+    if (!dash_segs && lw_px < 1.0) {
+        if (trazo_fino_junto(path, punto_a, bm) &&
+            trazo_fino_pintar(path, NULL, 0, ctm, lw_px, line_cap, &pt, r, g, b, punto_a, bm, clip_mask, surf, 0, surf->h, num_threads)) {
+            return;
+        }
+    } else if (!dash_segs && !single_pt && (punto_a < 0.999f || bm != BP_BM_NORMAL)) {
+        if (half_w <= 1.0 && bp_trazo_area_cabe(path, ctm)) { /* su contorno, con las uniones y los extremos que le tocan */
+            trazo_elipse_pintar(path, NULL, 0, ctm, eff_w / scale, line_cap, line_join, miter_limit,
+                                r, g, b, eff_a, bm, clip_mask, surf, num_threads, true);
+            return;
+        }
+        if (trazo_cobertura_pintar(path, ctm, half_w, fino, line_cap, line_join, miter_limit, r, g, b, eff_a, bm, clip_mask, surf,
+                                   num_threads)) return;
     }
 
     int h = surf->h;
@@ -4588,7 +4611,8 @@ void bp_rast_stroke_path(const bp_path *path, bp_mat ctm,
  *   - half_w < 1 (line width below 2 device px): no hard_butt span stepping (xt += dxt),
  *     no joins, no middle caps; every primitive (box, disk, AA segment) evaluates each
  *     pixel from its own row and column;
- *   - not the coverage-union route (the coverage mask of a stroke that is translucent or has a blend mode).
+ *   - not the coverage-union route (the coverage mask of a stroke that is translucent or has a blend mode), unless
+ *     its line width is below 1 device px: trazo_fino_pintar takes any rows.
  * The preamble (scale, width, alpha, sub-pixel dash collapse) is a textual copy of K0's.
  * check_only: returns whether the stroke may be queued (true also when K0 draws nothing)
  * and the half width, without drawing. Otherwise draws the band with the unchanged
@@ -4629,10 +4653,11 @@ bool bp_a70_stroke_band(const bp_path *path, bp_mat ctm,
     bool single_pt = (path->sub_len == 1 && BP_SUB_COUNT(&path->subs[0]) <= 1);
     bool single_seg = (eff_dash_len == 0 && path->sub_len == 1 && !BP_SUB_CLOSED(&path->subs[0]) &&
                        BP_SUB_COUNT(&path->subs[0]) == 2);
-    if (!single_seg && eff_dash_len == 0 && !single_pt && (eff_a < 0.999f || bm != BP_BM_NORMAL) && half_w > 0.75) {
+    const bool junto = lw_px < 1.0 && eff_dash_len == 0 && trazo_fino_junto(path, punto_a, bm);
+    if (!single_seg && eff_dash_len == 0 && !single_pt && (punto_a < 0.999f || bm != BP_BM_NORMAL) && !junto) {
         return false; /* coverage-union route */
     }
-    if (eff_dash_len > 0 && bp_guiones_se_componen(path, dash_arr, eff_dash_len, NULL, scale, half_w, line_cap, eff_a, bm)) {
+    if (eff_dash_len > 0 && bp_guiones_se_componen(path, dash_arr, eff_dash_len, NULL, scale, half_w, line_cap, punto_a, bm)) {
         return false;
     }
     if (half_w_out) *half_w_out = half_w;
@@ -4643,6 +4668,8 @@ bool bp_a70_stroke_band(const bp_path *path, bp_mat ctm,
     if (band_y0 >= band_y1) return true;
     stroke_puntos pt;
     stroke_puntos_de(&pt, ctm, line_width, lw_px, line_cap, line_join, punto_a);
+
+    if (junto && trazo_fino_pintar(path, NULL, 0, ctm, lw_px, line_cap, &pt, r, g, b, punto_a, bm, clip_mask, surf, band_y0, band_y1, 1)) return true;
 
     bp_seg *dash_segs = NULL;
     int num_dash_segs = 0;

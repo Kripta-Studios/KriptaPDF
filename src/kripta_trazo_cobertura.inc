@@ -159,7 +159,8 @@ static void trazo_cob_filas(void *ctx, int k) {
             const bp_pt p0 = p1;
             p1 = trazo_cob_punto(c, u[(i + 1 == cnt) ? 0 : (i + 1)]);
             if ((p0.y < y_min && p1.y < y_min) || (p0.y >= y_max && p1.y >= y_max)) continue;
-            const int sc = (!closed && n_segs == 1) ? line_cap : (line_join == 1 ? 1 : 0);
+            /* Con dos píxeles de grosor o menos no se dibujan uniones: los tramos llegan al vértice con un círculo. */
+            const int sc = (!closed && n_segs == 1) ? line_cap : (line_join == 1 || half_w <= 1.0 ? 1 : 0);
             if (!closed && n_segs > 1 && i == 0 && line_cap != 0) {
                 const double dx = p1.x - p0.x, dy = p1.y - p0.y, l = hypot(dx, dy);
                 if (l > 1e-9) {
