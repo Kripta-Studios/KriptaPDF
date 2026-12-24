@@ -2246,14 +2246,17 @@ static void *scanline_fill_worker(void *arg) {
                 memset(cm, 0, (size_t)w);
             } else {
                 if (min_tx > 0) memset(cm, 0, (size_t)min_tx);
-                for (int px = min_tx; px <= max_tx; px++) {
-                    float cov = row_cov[px] * 0.25f;
-                    row_cov[px] = 0.0f;
-                    if (t->cobertura) {
+                if (t->cobertura) {
+                    for (int px = min_tx; px <= max_tx; px++) {
+                        const float cov = row_cov[px] * 0.25f;
                         const int c = (int)((cov > 1.0f ? 1.0f : cov) * 255.0f + 0.5f);
+                        row_cov[px] = 0.0f;
                         cm[px] = (uint8_t)(cov < 0.5f && c > 127 ? 127 : c);
-                    } else if (cov < 0.5f) {
-                        cm[px] = 0;
+                    }
+                } else {
+                    for (int px = min_tx; px <= max_tx; px++) {
+                        if (row_cov[px] * 0.25f < 0.5f) cm[px] = 0;
+                        row_cov[px] = 0.0f;
                     }
                 }
                 if (max_tx + 1 < w) {
@@ -4419,6 +4422,20 @@ static double bp_guiones_parte(const double *dash_arr, int dash_len, const bp_gu
 
 /* Guiones por filas que se pintan por área, como mucho: a unos 3 us, una décima de segundo. Con más, el camino de siempre. */
 #define GUIONES_AREA_TRABAJO 32768.0
+#define GUIONES_AREA_LIBRE   1024.0    /* un trazo de hasta estos no gasta de los de la página */
+#define GUIONES_AREA_PAGINA  1048576.0 /* entre todos los de la página: unos segundos */
+
+_Thread_local bp_cupo_pagina bp_cupo;
+
+/* ¿Se pintan por área n guiones por filas? Lo que depende de lo que lleve gastado la página cuenta como uso de su cupo. */
+static bool guiones_area_caben(double n) {
+    if (n > GUIONES_AREA_TRABAJO) return false;
+    if (n <= GUIONES_AREA_LIBRE) return true;
+    bp_cupo.usos++;
+    if (bp_cupo.guiones + n > GUIONES_AREA_PAGINA) return false;
+    bp_cupo.guiones += n;
+    return true;
+}
 
 static void trazo_pintar(const bp_path *path, bp_mat ctm,
                          double line_width, int line_cap, int line_join, double miter_limit,
@@ -4491,7 +4508,7 @@ static void trazo_pintar(const bp_path *path, bp_mat ctm,
     }
 
     bool finos = dash_segs && line_cap == 0 && bp_guiones_finos(dash_arr, dash_len, largo, scale);
-    if (finos && (double)num_dash_segs * fmin(2.0 * half_w + 2.0, surf->h) > GUIONES_AREA_TRABAJO) {
+    if (finos && !guiones_area_caben((double)num_dash_segs * fmin(2.0 * half_w + 2.0, surf->h))) {
         finos = false;
         double periodo;
         const double parte = bp_guiones_parte(dash_arr, dash_len, largo, &periodo);

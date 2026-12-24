@@ -6,7 +6,10 @@
  *  - funciones del tipo 3 cuya lista /Functions es un objeto que se repite en cada nivel;
  *  - una malla del tipo 5 que se pisa muchas veces, con una función cara;
  *  - una malla que se dibuja cien veces, que sale igual que dibujada una;
- *  - dos mallas del tipo 5 dibujadas a la vez en varias páginas del mismo documento (con ASan, sin leer lo liberado).
+ *  - un patrón de miles de celdas que se funden, con una malla larga en cada una;
+ *  - miles de trazos con guiones de menos de un píxel;
+ *  - dos mallas del tipo 5 dibujadas a la vez en varias páginas del mismo documento (con ASan, sin leer lo liberado);
+ *  - páginas con muchos grupos dibujadas a la vez, que no se quitan el presupuesto unas a otras.
  * Sale con 0 si todo va bien. */
 #include <pthread.h>
 #include <sys/resource.h>
@@ -196,6 +199,39 @@ static void malla_repetida(void) {
     }
 }
 
+static void patron_caro(void) {
+    enum { VERTICES = 30000 };
+    pdf p = {0};
+    texto c = repetir("1 1 0 rg 0 0 400 400 re f /Pattern cs /P scn 0 0 400 400 re f", 1, ""), v = {0};
+    uint32_t s = 7;
+    for (int i = 0; i < VERTICES; i++) {
+        uint8_t b[4] = {0};
+        for (int k = 1; k < 4; k++) {
+            s = s * 1664525u + 1013904223u;
+            b[k] = (uint8_t)(s >> 24);
+        }
+        anadir(&v, b, 4);
+    }
+    pagina(&p, &c, "/Pattern << /P 5 0 R >>");
+    pdf_flujo(&p, "/M gs /S sh", 11, "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 8 8] /XStep 8 /YStep 8"
+              " /Matrix [1.01 0 0 1.01 0 0] /Resources << /ExtGState << /M << /BM /Multiply >> >> /Shading << /S 6 0 R >> >>");
+    pdf_flujo(&p, v.b, v.n, "/ShadingType 4 /ColorSpace /DeviceRGB /BitsPerCoordinate 8 /BitsPerComponent 8 /BitsPerFlag 8"
+              " /Decode [0 8 0 8 0 1] /Function << /FunctionType 2 /Domain [0 1] /N 1 /C0 [0 1 1] /C1 [0 1 1] >>");
+    ver("patrón que se funde con una malla larga", &p, NULL, 5.0);
+    free(c.b);
+    free(v.b);
+}
+
+static void guiones_muchos(void) {
+    pdf p = {0};
+    texto c = {0};
+    poner(&c, "30 w [.4] 0 d ");
+    for (int i = 0; i < 2000; i++) poner(&c, "0 %g m 400 %g l S ", i * .17, i * .17 + 7);
+    pagina(&p, &c, "");
+    ver("muchos trazos de guiones finos", &p, NULL, 6.0);
+    free(c.b);
+}
+
 typedef struct a_la_vez {
     bp_doc *d;
     const uint8_t *bien;
@@ -216,8 +252,31 @@ static void *dibujar_varias(void *v) {
     return NULL;
 }
 
-static void paginas_a_la_vez(void) {
+/* Las páginas del documento salen igual con varios hilos dibujándolas que una detrás de otra. */
+static void igual_a_la_vez(pdf *p, const char *caso, bool distintas) {
     enum { N = 100, HILOS = 4 };
+    pdf_acabar(p);
+    static uint8_t bien[PAGINAS * N * N * 4];
+    bp_doc *d = pdf_abrir(p);
+    for (int i = 0; i < PAGINAS; i++) dibujar(d, i, N, N, 1, bien + (size_t)i * N * N * 4);
+    bp_close(d);
+    COMPROBAR(!distintas || memcmp(bien, bien + N * N * 4, N * N * 4) != 0, "%s: las dos primeras páginas salen iguales", caso);
+    d = pdf_abrir(p);
+    pthread_t h[HILOS];
+    a_la_vez a[HILOS];
+    for (int i = 0; i < HILOS; i++) {
+        a[i] = (a_la_vez){d, bien, i, 0};
+        if (pthread_create(&h[i], NULL, dibujar_varias, &a[i]) != 0) exit(2);
+    }
+    for (int i = 0; i < HILOS; i++) {
+        pthread_join(h[i], NULL);
+        COMPROBAR(a[i].distintas == 0, "%s: hilo %d: %d páginas distintas a la vez que las demás", caso, i, a[i].distintas);
+    }
+    bp_close(d);
+    pdf_liberar(p);
+}
+
+static void mallas_a_la_vez(void) {
     pdf p = {0};
     pdf_arbol(&p, PAGINAS, 5, 1);
     malla(&p, 4, "<< /FunctionType 2 /Domain [0 1] /N 1 /C0 [1 0 0] /C1 [0 1 0] >>");
@@ -227,25 +286,25 @@ static void paginas_a_la_vez(void) {
                        " /Resources << /Shading << /A %d 0 R /B %d 0 R >> >> >>", 5 + PAGINAS, 3 + i % 2, 4 - i % 2);
     }
     pdf_contenido(&p, "/A sh /B sh /A sh");
-    pdf_acabar(&p);
-    static uint8_t bien[PAGINAS * N * N * 4];
-    bp_doc *d = pdf_abrir(&p);
-    for (int i = 0; i < PAGINAS; i++) dibujar(d, i, N, N, 1, bien + (size_t)i * N * N * 4);
-    bp_close(d);
-    COMPROBAR(memcmp(bien, bien + N * N * 4, N * N * 4) != 0, "las dos mallas salen iguales");
-    d = pdf_abrir(&p);
-    pthread_t h[HILOS];
-    a_la_vez a[HILOS];
-    for (int i = 0; i < HILOS; i++) {
-        a[i] = (a_la_vez){d, bien, i, 0};
-        if (pthread_create(&h[i], NULL, dibujar_varias, &a[i]) != 0) exit(2);
+    igual_a_la_vez(&p, "mallas", true);
+}
+
+static void grupos_a_la_vez(void) {
+    pdf p = {0};
+    texto c = repetir("/T Do ", 90, ""), f = {0};
+    poner(&f, "1 1 0 rg 0 0 400 400 re f %s", c.b);
+    pdf_arbol(&p, PAGINAS, 5, 1);
+    pdf_flujo(&p, "/M gs 0 1 1 rg 0 0 400 400 re f", 31, "/Type /XObject /Subtype /Form /BBox [0 0 400 400]"
+              " /Group << /S /Transparency >> /Resources << /ExtGState << /M << /BM /Multiply >> >> >>");
+    pdf_objeto(&p, "null");
+    for (int i = 0; i < PAGINAS; i++) {
+        pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 400] /Contents %d 0 R"
+                       " /Resources << /XObject << /T 3 0 R >> >> >>", 5 + PAGINAS);
     }
-    for (int i = 0; i < HILOS; i++) {
-        pthread_join(h[i], NULL);
-        COMPROBAR(a[i].distintas == 0, "hilo %d: %d páginas distintas a la vez que las demás", i, a[i].distintas);
-    }
-    bp_close(d);
-    pdf_liberar(&p);
+    pdf_flujo(&p, f.b, f.n, "%s", "");
+    igual_a_la_vez(&p, "grupos", false);
+    free(c.b);
+    free(f.b);
 }
 
 int main(void) {
@@ -257,6 +316,9 @@ int main(void) {
     vacios();
     mallas();
     malla_repetida();
-    paginas_a_la_vez();
+    patron_caro();
+    guiones_muchos();
+    mallas_a_la_vez();
+    grupos_a_la_vez();
     return resultado("limites_repetidos");
 }

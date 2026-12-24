@@ -783,7 +783,7 @@ static void bp_fj_lienzos(bp_doc *doc, bp_fj_rec *R, int num_threads) {
 /* Dibuja lo que se apuntó en R al grabarlo, lo guarda en la caché y se lo da a sus composiciones. */
 static void bp_fj_resolver(bp_doc *doc, bp_fj_rec *R, int num_threads) {
     const int n = R->naplazadas;
-    const unsigned usos = __atomic_load_n(&doc->grupos_usos, __ATOMIC_RELAXED);
+    const unsigned usos = bp_cupo.usos;
     bp_fj_lienzos(doc, R, num_threads);
     for (int i = 0; i < n; i++) {
         bp_fj_textura *t = &R->aplazadas[i];

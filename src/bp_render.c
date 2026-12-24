@@ -73,7 +73,7 @@ typedef struct bp_mascara_vista {
     bp_mat ctm;
     int w, h, depth;
     float muestras;
-    bool lista, de_pagina; /* de_pagina: gasta presupuestos de la página (doc->grupos_usos) */
+    bool lista, de_pagina; /* de_pagina: gasta presupuestos de la página (bp_cupo.usos) */
     float *lum;
 } bp_mascara_vista;
 #define BP_MASCARAS_VISTAS 4
@@ -585,10 +585,10 @@ static inline bool bp_rt_reutilizar(int64_t gasto) {
 }
 
 /* ¿Vale la textura en la página en curso? Si es solo de ella, lo que se dibuje con ella también lo será. */
-static bool bp_form_misma_pagina(bp_doc *doc, const bp_form_cache_entry *e) {
+static bool bp_form_misma_pagina(const bp_form_cache_entry *e) {
     if (e->pagina == 0) return true;
-    if (e->pagina != __atomic_load_n(&doc->grupos_pagina, __ATOMIC_RELAXED)) return false;
-    __atomic_add_fetch(&doc->grupos_usos, 1u, __ATOMIC_RELAXED);
+    if (e->pagina != bp_cupo.pagina) return false;
+    bp_cupo.usos++;
     return true;
 }
 
@@ -602,7 +602,7 @@ static uint8_t *bp_form_cache_lookup(bp_doc *doc, int obj_num, int recursos, int
         bp_form_cache_entry *e = &doc->form_cache[i];
         if (e->obj_num == obj_num && e->w == cw && e->h == ch && e->muestras == muestras &&
             (e->recursos == 0 || e->recursos == recursos) && bp_form_misma_region(e->bbox, bbox) &&
-            bp_form_misma_clave(e, clave, n_clave) && bp_form_misma_pagina(doc, e) && bp_rt_reutilizar(e->rt_gasto)) {
+            bp_form_misma_clave(e, clave, n_clave) && bp_form_misma_pagina(e) && bp_rt_reutilizar(e->rt_gasto)) {
             e->usos++;
             uint8_t *rgba = e->rgba;
             pthread_mutex_unlock(&doc->cache_mu);
@@ -641,7 +641,7 @@ static void bp_form_cache_soltar(bp_doc *doc, const uint8_t *rgba) {
 }
 
 /* Guarda rgba (de bp_tex_bytes(cw, ch)) y la devuelve en uso, como bp_form_cache_lookup (o la que otro hilo guardó
- * antes); si no se guarda, con *owns_out a true: es del llamador. usos y rt: el doc->grupos_usos y el bp_rt_cupo.pintura de
+ * antes); si no se guarda, con *owns_out a true: es del llamador. usos y rt: el bp_cupo.usos y el bp_rt_cupo.pintura de
  * antes de dibujarla. */
 static uint8_t *bp_form_cache_insert(bp_doc *doc, int obj_num, int recursos, int cw, int ch, float muestras,
                                      const double bbox[4], const uint8_t *clave, int n_clave, unsigned usos,
@@ -663,7 +663,7 @@ static uint8_t *bp_form_cache_insert(bp_doc *doc, int obj_num, int recursos, int
         bp_form_cache_entry *e = &doc->form_cache[i];
         if (e->obj_num == obj_num && e->w == cw && e->h == ch && e->muestras == muestras &&
             (e->recursos == 0 || e->recursos == recursos) && bp_form_misma_region(e->bbox, bbox) &&
-            bp_form_misma_clave(e, clave, n_clave) && e->rt_gasto == gasto && bp_form_misma_pagina(doc, e)) {
+            bp_form_misma_clave(e, clave, n_clave) && e->rt_gasto == gasto && bp_form_misma_pagina(e)) {
             uint8_t *existing = e->rgba;
             e->usos++;
             pthread_mutex_unlock(&doc->cache_mu);
@@ -743,8 +743,8 @@ static uint8_t *bp_form_cache_insert(bp_doc *doc, int obj_num, int recursos, int
     e->h = ch;
     e->muestras = muestras;
     e->usos = 1;
-    e->pagina = usos == __atomic_load_n(&doc->grupos_usos, __ATOMIC_RELAXED)
-                    ? 0u : __atomic_load_n(&doc->grupos_pagina, __ATOMIC_RELAXED);
+    e->pagina = usos == bp_cupo.usos
+                    ? 0u : bp_cupo.pagina;
     e->rt_gasto = gasto;
     memcpy(e->bbox, bbox, 4 * sizeof(double));
     e->rgba = rgba;
@@ -1422,7 +1422,7 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
     if (surf->muestras > 0.0f && mtex >= BP_FORM_MUESTRAS * (1.0 - 1e-6)) mtex = BP_FORM_MUESTRAS;
     const float muestras = mtex >= BP_FORM_MUESTRAS ? (float)BP_FORM_MUESTRAS : (float)mtex;
     int recursos = bp_form_recursos(form_res, parent_res);
-    const unsigned usos_antes = __atomic_load_n(&doc->grupos_usos, __ATOMIC_RELAXED);
+    const unsigned usos_antes = bp_cupo.usos;
     const int64_t rt_antes = bp_rt_cupo.pintura;
     uint8_t *cached_u8 = bp_form_cache_lookup(doc, num_cache, recursos, cw, ch, muestras, region, clave, n_clave);
     float *temp_f32 = NULL;
@@ -2114,11 +2114,10 @@ static float *bp_render_smask_lum(bp_doc *doc, bp_arena *arena, bp_func_cache *f
     }
     const int64_t npx = (int64_t)surf->w * (int64_t)surf->h, coste = npx > 16384 ? npx : 16384;
     if (g_stm && bp_smask_n == 0) {
-        __atomic_add_fetch(&doc->smask_tope, BP_SMASK_SUYAS * coste, __ATOMIC_RELAXED);
+        bp_cupo.smask_tope += BP_SMASK_SUYAS * coste;
     } else if (g_stm) {
-        __atomic_add_fetch(&doc->grupos_usos, 1u, __ATOMIC_RELAXED);
-        if (__atomic_add_fetch(&doc->smask_pintura, coste, __ATOMIC_RELAXED) >
-            __atomic_load_n(&doc->smask_tope, __ATOMIC_RELAXED)) g_stm = NULL;
+        bp_cupo.usos++;
+        if ((bp_cupo.smask += coste) > bp_cupo.smask_tope) g_stm = NULL;
     }
     if (g_stm) bp_smask_pila[bp_smask_n++] = obj;
     float *lum = bp_render_smask_lum_g(doc, arena, fc, smask_dict, g_stm, parent_res, smask_ctm, clip_mask, surf,
@@ -2161,13 +2160,13 @@ static const float *bp_mascara_suave(bp_doc *doc, bp_arena *arena, bp_func_cache
     }
     if (!m->lista) {
         const int toda[4] = {0, 0, w, h};
-        const unsigned usos = __atomic_load_n(&doc->grupos_usos, __ATOMIC_RELAXED);
+        const unsigned usos = bp_cupo.usos;
         m->lum = bp_render_smask_lum(doc, arena, fc, dic, recursos, ctm, NULL, surf, toda, num_threads,
                                      depth);
-        m->de_pagina = usos != __atomic_load_n(&doc->grupos_usos, __ATOMIC_RELAXED);
+        m->de_pagina = usos != bp_cupo.usos;
         m->lista = true;
     } else if (m->de_pagina) {
-        __atomic_add_fetch(&doc->grupos_usos, 1u, __ATOMIC_RELAXED);
+        bp_cupo.usos++;
     }
     if (!clip) return m->lum;
     return *propia = bp_form_lum_caja(m->lum, clip, w, h, caja[0], caja[1], caja[2], caja[3], num_threads);
@@ -9240,10 +9239,10 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
     if (!doc || !rgba_out || wpx <= 0 || hpx <= 0) return -1;
     if (page_idx < 0 || page_idx >= doc->page_count) return -1;
     bp_kf_pagina(doc, wpx, hpx);
-    bp_inl_pagina(doc);
+    bp_inl_pagina();
     bp_grupos_pagina(doc, wpx, hpx);
     bp_rt_pagina(wpx, hpx);
-    bp_patron_pagina(doc);
+    bp_patron_pagina();
     bp_dec_pagina(doc);
     bp_formularios_pagina(); /* el contenido por trozos no pasa por bp_exec_content_stream_impl */
 
@@ -10160,10 +10159,10 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
     bp_arena fa;
     if (valida) {
         bp_kf_pagina(doc, wpx, hpx);
-        bp_inl_pagina(doc);
+        bp_inl_pagina();
         bp_grupos_pagina(doc, wpx, hpx);
         bp_rt_pagina(wpx, hpx);
-        bp_patron_pagina(doc);
+        bp_patron_pagina();
         bp_dec_pagina(doc);
         bp_formularios_pagina();
         bp_arena_init(&fa, 16 * 1024);

@@ -72,15 +72,15 @@ typedef struct bp_patron_guardadas {
 } bp_patron_guardadas;
 static _Thread_local bp_patron_guardadas *bp_patron_mesa;
 
-static void bp_patron_pagina(bp_doc *doc) {
-    __atomic_store_n(&doc->pat_pintura, 0, __ATOMIC_RELAXED);
+static void bp_patron_pagina(void) {
+    bp_cupo.patrones = 0;
 }
 
 /* Las celdas reducidas (y lo que se dibuja con ellas) tienen el doble de límite. */
-static bool bp_patron_gastar(bp_doc *doc, double px, bool reducida) {
+static bool bp_patron_gastar(double px, bool reducida) {
     const double tope = reducida ? 2.0 * BP_PATRON_MAX_PINTURA : BP_PATRON_MAX_PINTURA;
-    if ((double)__atomic_load_n(&doc->pat_pintura, __ATOMIC_RELAXED) + px + BP_PATRON_PINTURA_MIN > tope) return false;
-    __atomic_add_fetch(&doc->pat_pintura, (int64_t)(px + BP_PATRON_PINTURA_MIN), __ATOMIC_RELAXED);
+    if ((double)bp_cupo.patrones + px + BP_PATRON_PINTURA_MIN > tope) return false;
+    bp_cupo.patrones += (int64_t)(px + BP_PATRON_PINTURA_MIN);
     return true;
 }
 
@@ -131,7 +131,7 @@ static bool bp_patron_pintar(bp_doc *doc, bp_arena *arena, const bp_patron_celda
             double b[4];
             bp_patron_caja_dev(gs.ctm, c->bx0, c->by0, c->bx1, c->by1, b);
             if (b[0] >= s->w || b[1] >= s->h || b[2] <= 0.0 || b[3] <= 0.0) continue;
-            cabe = bp_patron_gastar(doc, (double)npx + 16.0 * (double)len, reducida);
+            cabe = bp_patron_gastar((double)npx + 16.0 * (double)len, reducida);
             if (!cabe) goto fin;
             memcpy(gs.fill_rgb, c->color, sizeof(gs.fill_rgb));
             memcpy(gs.stroke_rgb, c->color, sizeof(gs.stroke_rgb));
@@ -501,6 +501,43 @@ static inline void bp_patron_fondo_en(const float *z, int w, int h, double x, do
     p[3] = q[3];
 }
 
+#define BP_PATRON_TRABAJO_VISITAS 256
+#define BP_PATRON_TRABAJO_PROF 8
+
+/* Los bytes que se leen al ejecutar una vez el contenido datos: los suyos y, por cada sh y cada Do, los de su sombreado o su
+ * formulario, sin descontar lo que haya guardado de otra vez, para que dependa solo del archivo. No sigue si pasa de tope. */
+static double bp_patron_trabajo(bp_doc *doc, bp_arena *arena, const uint8_t *datos, size_t len, const bp_val *res, double tope,
+                                int *visitas, int prof) {
+    double suma = (double)len;
+    for (size_t i = 0; i < len && suma <= tope; i++) {
+        if (datos[i] != '/') continue;
+        char nombre[128];
+        size_t n = 0, j = i + 1;
+        while (j < len && n + 1 < sizeof(nombre) && datos[j] > ' ' && !strchr("/[]<>(){}%", datos[j])) nombre[n++] = (char)datos[j++];
+        nombre[n] = '\0';
+        i = j - 1;
+        while (j < len && (datos[j] <= ' ')) j++;
+        if (j + 1 >= len || (j + 2 < len && datos[j + 2] > ' ' && !strchr("/[<(%", datos[j + 2]))) continue;
+        const bool sh = datos[j] == 's' && datos[j + 1] == 'h';
+        if (!sh && !(datos[j] == 'D' && datos[j + 1] == 'o')) continue;
+        const bp_val *d = res ? bp_dict_get_resolved(doc, arena, res, sh ? "Shading" : "XObject") : NULL;
+        const bp_val *o = d ? bp_dict_get_resolved(doc, arena, d, nombre) : NULL;
+        if (!o || o->type != BP_VAL_STREAM) continue;
+        if (!sh && !bp_val_is_name(bp_dict_get_resolved(doc, arena, o->u.stream.dict, "Subtype"), "Form")) continue;
+        if (--*visitas < 0 || prof >= BP_PATRON_TRABAJO_PROF) return INFINITY;
+        size_t m = 0;
+        uint8_t *dentro = bp_decode_stream(doc, arena, o, &m);
+        if (sh) {
+            suma += (double)m;
+        } else if (dentro) {
+            const bp_val *suyos = bp_dict_get_resolved(doc, arena, o->u.stream.dict, "Resources");
+            suma += bp_patron_trabajo(doc, arena, dentro, m, suyos ? suyos : res, tope - suma, visitas, prof + 1);
+        }
+        free(dentro);
+    }
+    return suma;
+}
+
 /* El patrón c, cuyo contenido tiene modos de fusión, en la zona [x0, x0 + dst->w) x [y0, y0 + dst->h) de una superficie:
  * dst trae lo que hay en ella y se queda con las celdas pintadas encima (11.6.7: el mosaico es un grupo no aislado, así
  * que cada celda ve lo que tiene debajo). Si las celdas se pisan, si solo se ve una o si caen en píxeles enteros, se
@@ -539,7 +576,7 @@ static bool bp_patron_fundido(bp_doc *doc, bp_arena *arena, const bp_patron_celd
     /* la superficie de una celda: su caja en la zona o, ampliada, sus lados */
     const double lx = bw * hypot(m.a, m.b), ly = bh * hypot(m.c, m.d);
     /* con lo que cuesten todas, que quede presupuesto para los grupos que lleven dentro */
-    const double todas = nc * lx * ly, tope = (double)__atomic_load_n(&doc->grupos_tope, __ATOMIC_RELAXED);
+    const double todas = nc * lx * ly, tope = (double)bp_cupo.tope;
     const double k = dst->muestras > 1.0f || todas * 4.0 > tope * 0.5 ? 1.0 : todas * 16.0 > tope * 0.0625 ? 2.0 : 4.0;
     int cw = w, ch = h;
     if (!en_sitio) {
@@ -557,11 +594,13 @@ static bool bp_patron_fundido(bp_doc *doc, bp_arena *arena, const bp_patron_celd
         free(datos);
         return true;
     }
-    const double coste = (double)n + nc * ((double)nt + (double)len + BP_PATRON_FUNDIDA_COSTE);
+    int visitas = BP_PATRON_TRABAJO_VISITAS;
+    const double coste = (double)n + nc * ((double)nt + BP_PATRON_FUNDIDA_COSTE +
+                                           bp_patron_trabajo(doc, arena, datos, len, c->res, bp_cupo.tope / nc, &visitas, 0));
     float *t = NULL, *t0 = NULL, *suma = NULL;
     uint8_t *mascara = NULL;
     bool bien = !(doc->mem_budget_bytes > 0 && (double)(2u * nt + n) * 4.0 * sizeof(float) > (double)doc->mem_budget_bytes / 4.0) &&
-                coste < 1e15 && bp_grupos_cobrar_si_cabe(doc, (size_t)coste) &&
+                coste < 1e15 && bp_grupos_cobrar_si_cabe((size_t)coste) &&
                 (t = (float *)malloc(nt * 4u * sizeof(float))) != NULL;
     if (bien && en_sitio) bien = enteros || (mascara = (uint8_t *)malloc(nt)) != NULL;
     if (bien && !en_sitio) {
@@ -717,8 +756,8 @@ static void bp_patron_general(bp_doc *doc, bp_arena *arena, bp_func_cache *fc, c
 
     bp_surface zona = {x1 - x0, y1 - y0, NULL, false, NULL, surf->muestras};
     const size_t npx = (size_t)zona.w * (size_t)zona.h;
-    bool fina = depth < BP_PATRON_PROF && bp_patron_gastar(doc, (double)npx, false);
-    if (!fina && !bp_patron_gastar(doc, (double)npx, true)) return;
+    bool fina = depth < BP_PATRON_PROF && bp_patron_gastar((double)npx, false);
+    if (!fina && !bp_patron_gastar((double)npx, true)) return;
     zona.rgba = (float *)calloc(npx * 4u, sizeof(float));
     if (!zona.rgba) return;
     bp_patron_guardadas mesa = {0};

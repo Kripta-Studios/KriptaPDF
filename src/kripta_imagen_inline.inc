@@ -337,12 +337,12 @@ static size_t bp_inl_tam_crudo(bp_doc *doc, bp_arena *arena, const bp_val *d) {
 #define BP_INL_MAX_PINTURA 1073741824.0
 #define BP_INL_PINTURA_MIN 16384.0
 
-static void bp_inl_pagina(bp_doc *doc) {
-    __atomic_store_n(&doc->inl_pintura, 0, __ATOMIC_RELAXED);
+static void bp_inl_pagina(void) {
+    bp_cupo.inl = 0;
 }
 
 /* Descuenta la imagen que se va a pintar con gs->ctm; false si la página ya no tiene presupuesto. */
-static bool bp_inl_pintar(bp_doc *doc, const bp_gstate *gs, const bp_surface *surf) {
+static bool bp_inl_pintar(const bp_gstate *gs, const bp_surface *surf) {
     if (!surf) return true;
     double lienzo = (double)surf->w * (double)surf->h;
     double area = lienzo;
@@ -363,9 +363,9 @@ static bool bp_inl_pintar(bp_doc *doc, const bp_gstate *gs, const bp_surface *su
         area = (x1 > x0 && y1 > y0) ? (x1 - x0) * (y1 - y0) : 0.0;
     }
     double tope = fmax(64.0 * lienzo, BP_INL_MAX_PINTURA);
-    if ((double)__atomic_load_n(&doc->inl_pintura, __ATOMIC_RELAXED) > tope) return false;
+    if ((double)bp_cupo.inl > tope) return false;
     int64_t coste = (int64_t)fmax(area, BP_INL_PINTURA_MIN);
-    return (double)__atomic_add_fetch(&doc->inl_pintura, coste, __ATOMIC_RELAXED) <= tope;
+    return (double)(bp_cupo.inl += coste) <= tope;
 }
 
 /* BI: lee la imagen en línea que empieza en *pp (justo tras BI), deja *pp tras EI y la pinta. */
@@ -398,7 +398,7 @@ static void bp_inline_image_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, b
         else n = bp_inl_tam_crudo(doc, arena, dict);
     }
     bool ok = n > 0 ? bp_inl_leer_n(&r, &pb, n) : bp_inl_buscar_ei(&r, &pb, bp_inl_fin_de(doc, arena, dict));
-    if (ok && dict && !pb.roto && pb.n > 0 && bp_inl_pintar(doc, gs, surf)) {
+    if (ok && dict && !pb.roto && pb.n > 0 && bp_inl_pintar(gs, surf)) {
         bp_val stm;
         memset(&stm, 0, sizeof(stm));
         stm.type = BP_VAL_STREAM;

@@ -31,7 +31,6 @@
 #define BP_MALLA5_MAX_TRI  (1u << 19)
 #define BP_MALLA_TABLA     16385 /* si t va de 0 a 1, los saltos en 1/2, 1/4, 3/8... caen en uno de los valores */
 #define BP_MALLA_TABLA_PIX (4u * BP_MALLA_TABLA) /* hasta estos píxeles, sin tabla */
-#define BP_MALLA5_MAX_PIX  (1ull << 25) /* sin función: del orden de un segundo */
 #define BP_MALLA5_CAPAS    4 /* veces la superficie que suman las cajas de sus triángulos; una rejilla que la llena, 2 */
 
 typedef struct {
@@ -392,7 +391,7 @@ int bp_render_shading_mesh(bp_doc *doc, bp_arena *arena, const bp_val *sh_stm, b
     m.tope = BP_MALLA_MAX_PIX;
     if (tipo == 5 && !has_fn) { /* una que se repinta muchas veces no vale lo que cuesta el color de cada píxel */
         const uint64_t hoja = (uint64_t)surf->w * (uint64_t)surf->h * BP_MALLA5_CAPAS + BP_MALLA5_MAX_TRI;
-        m.tope = hoja < BP_MALLA5_MAX_PIX ? hoja : BP_MALLA5_MAX_PIX;
+        if (hoja < m.tope) m.tope = hoja;
     }
     m.clip = clip_mask;
     m.caja[2] = surf->w;

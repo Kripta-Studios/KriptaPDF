@@ -452,7 +452,7 @@ typedef struct bp_form_cache_entry {
     int w, h;
     float muestras;            /* las de la superficie del formulario (parte de la clave: lo que ven sus hijos) */
     int usos;                  /* quién la está leyendo (bp_form_cache_soltar); con alguno no se expulsa */
-    unsigned pagina;           /* la única página en la que vale (bp_doc.grupos_pagina); 0: en todas */
+    unsigned pagina;           /* la única página en la que vale (bp_cupo.pagina); 0: en todas */
     int64_t rt_gasto;          /* de qué presupuesto de rellenos con trazo depende (bp_rt_gasto) */
     double bbox[4];
     uint8_t *clave;            /* lo que heredó el formulario al dibujarse (kripta_herencia.inc); n_clave 0 si nada */
@@ -535,14 +535,7 @@ struct bp_doc {
     int oc_memo_n;
     int64_t oc_pasos;          /* pasos de evaluación de visibilidad gastados en el documento */
     struct bp_kf_cache *kf;    /* caché de fuentes incrustadas (NULL hasta el primer uso) */
-    int64_t inl_pintura;       /* píxeles pintados por imágenes en línea en la página en curso (kripta_imagen_inline.inc) */
-    int64_t grupos_pintura;    /* píxeles de trabajo de los grupos no aislados y knockout en la página (kripta_grupos.inc) */
-    int64_t grupos_tope;       /* su tope en la página en curso */
-    int64_t heredados_pintura; /* lo mismo de los formularios que heredan sus /Resources, con el mismo tope aparte */
     unsigned grupos_pagina;    /* cuenta las páginas dibujadas, sin el 0 */
-    unsigned grupos_usos;      /* cuenta las veces que un dibujo depende de ese presupuesto */
-    int64_t smask_pintura;     /* píxeles de las máscaras suaves anidadas en otras en la página en curso, y su tope */
-    int64_t smask_tope;
     struct kripta_icc *icc;    /* perfiles ICC ya leídos (kripta_icc.inc), con __atomic; se añaden bajo icc_mu */
     pthread_mutex_t icc_mu;
     void *grupo_memo;          /* por número de objeto, si su contenido funde: 4 bits de bp_grupo_modo y 4 de bp_patron_funde (kripta_grupos.inc) */
@@ -555,7 +548,6 @@ struct bp_doc {
     int grupo_hojas_n;
     void *grupo_gs;            /* char * por número de objeto de un formulario: los nombres que pone con gs (bp_grupo_gs) */
     int grupo_gs_n;
-    int64_t pat_pintura;       /* píxeles pintados por las celdas de kripta_patron_mosaico.inc en la página en curso */
     int pat_rechazados[4096];  /* patrones que el árbol de bp_mesh_pat.c no representa, por su número módulo 4096 */
     int64_t dec_pagina;        /* bytes que ha dado bp_decode_stream en la página en curso (bp_dec_pagina) */
     int64_t dec_imagenes;      /* los de las imágenes Flate o sin comprimir, que llevan su propia cuenta */
@@ -1219,6 +1211,20 @@ typedef struct bp_guiones_largo {
     double *suma, *tinta;
 } bp_guiones_largo;
 
+/* Los presupuestos de trabajo de la página que dibuja este hilo, que es quien interpreta todo su contenido: así, con varias
+ * páginas del documento a la vez, lo que gasta una no cambia las demás. */
+typedef struct bp_cupo_pagina {
+    int64_t grupos;       /* píxeles de los grupos no aislados y knockout (kripta_grupos.inc) */
+    int64_t heredados;    /* lo mismo de los formularios que heredan sus /Resources, con el mismo tope aparte */
+    int64_t tope;         /* de cada uno de los dos */
+    int64_t smask, smask_tope; /* píxeles de las máscaras suaves anidadas en otras */
+    int64_t inl;          /* píxeles pintados por imágenes en línea (kripta_imagen_inline.inc) */
+    int64_t patrones;     /* píxeles pintados por las celdas de kripta_patron_mosaico.inc */
+    double guiones;       /* filas de guiones finos pintadas por área (bp_rast.c) */
+    unsigned pagina;      /* bp_doc.grupos_pagina de esta */
+    unsigned usos;        /* cuenta las veces que un dibujo depende de estos presupuestos */
+} bp_cupo_pagina;
+extern _Thread_local bp_cupo_pagina bp_cupo;
 void bp_rast_stroke_path(const bp_path *path, bp_mat ctm,
                          double line_width, int line_cap, int line_join, double miter_limit,
                          const double *dash_arr, int dash_len, double dash_phase, const bp_guiones_largo *largo,
