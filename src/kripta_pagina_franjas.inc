@@ -672,6 +672,7 @@ static void a70_series_destino(bp_v4_lote *l, a70_reg *r) {
 /* Suelta la máscara propia de gs, si tiene. Con A70 nunca es del grupo (kripta_mascaras_recorte.inc). */
 static void bp_gstate_clip_retirar(bp_gstate *gs) {
     a70_reg *r = a70_tls;
+    bp_rc_soltar(gs->clip_mask);
     if (!r) {
         bp_gstate_clip_soltar(gs);
         return;

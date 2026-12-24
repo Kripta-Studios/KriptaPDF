@@ -2047,6 +2047,7 @@ typedef struct scanline_fill_task {
     uint8_t *clip_mask_out;
     float r, g, b, a;
     bp_blend_mode bm;
+    bool cobertura; /* clip_mask_out recibe la cobertura en vez de quedarse con los píxeles cubiertos a medias o más */
 } scanline_fill_task;
 
 /* Listas del barrido en un solo bloque de capacidad *cap (0 la primera vez): xs (cortes de una subfila), aux y cub
@@ -2251,7 +2252,12 @@ static void *scanline_fill_worker(void *arg) {
                 for (int px = min_tx; px <= max_tx; px++) {
                     float cov = row_cov[px] * 0.25f;
                     row_cov[px] = 0.0f;
-                    if (cov < 0.5f) cm[px] = 0;
+                    if (t->cobertura) {
+                        const int c = (int)((cov > 1.0f ? 1.0f : cov) * 255.0f + 0.5f);
+                        cm[px] = (uint8_t)(cov < 0.5f && c > 127 ? 127 : c);
+                    } else if (cov < 0.5f) {
+                        cm[px] = 0;
+                    }
                 }
                 if (max_tx + 1 < w) {
                     memset(&cm[max_tx + 1], 0, (size_t)(w - (max_tx + 1)));
@@ -2425,7 +2431,7 @@ void bp_rast_fill_path(const bp_path *path, bp_mat ctm, bool even_odd,
         }
 
         k0_barrer(&(scanline_fill_task){edges, ne, left_w, clip_y0, even_odd, y0, y1, surf->w,
-                                        surf, clip_mask, NULL, r, g, b, a, bm}, num_threads);
+                                        surf, clip_mask, NULL, r, g, b, a, bm, false}, num_threads);
         free(edges);
         free(left_w);
     }
@@ -2507,7 +2513,7 @@ void bp_a70_fill_band(const bp_path *path, bp_mat ctm, bool even_odd,
     if (ty0 < ty1) {
         scanline_fill_task t = {
             edges, ne, left_w, 0, even_odd, ty0, ty1, surf->w,
-            surf, clip_mask, NULL, r, g, b, a, bm
+            surf, clip_mask, NULL, r, g, b, a, bm, false
         };
         scanline_fill_worker(&t);
     }
@@ -2620,7 +2626,7 @@ void bp_ld_relleno_filas(const bp_ld_relleno *f, bp_surface *surf, int Y0, int Y
     if (ty0 >= ty1) return;
     scanline_fill_task t = {
         f->edges, f->ne, f->left_w, 0, f->even_odd, ty0, ty1, surf->w,
-        surf, NULL, NULL, f->r, f->g, f->b, f->a, f->bm
+        surf, NULL, NULL, f->r, f->g, f->b, f->a, f->bm, false
     };
     scanline_fill_worker(&t);
 }
@@ -2687,7 +2693,20 @@ void bp_rast_clip_filas(const bp_path *path, bp_mat ctm, bool even_odd, uint8_t 
     memset(&clip_mask[(size_t)f0 * (size_t)w], 0, (size_t)(y0 - f0) * (size_t)w);
     memset(&clip_mask[(size_t)y1 * (size_t)w], 0, (size_t)(f1 - y1) * (size_t)w);
     k0_barrer(&(scanline_fill_task){edges, ne, left_w, 0, even_odd, y0, y1, w,
-                                    NULL, NULL, clip_mask, 0, 0, 0, 0, BP_BM_NORMAL}, num_threads);
+                                    NULL, NULL, clip_mask, 0, 0, 0, 0, BP_BM_NORMAL, false}, num_threads);
+    free(edges);
+    free(left_w);
+}
+
+void bp_rast_cobertura(const bp_path *path, bp_mat ctm, bool even_odd, uint8_t *cob, int w, int h, int num_threads) {
+    int ne = 0, y0 = 0, y1 = 0;
+    int *left_w = NULL;
+    bp_edge *edges = build_clipped_edges(path, ctm, w, h, &ne, &y0, &y1, &left_w);
+    if ((edges || left_w) && y0 < y1) {
+        k0_barrer(&(scanline_fill_task){.edges = edges, .num_edges = ne, .left_w = left_w, .even_odd = even_odd, .band_y0 = y0,
+                                        .band_y1 = y1, .w = w, .clip_mask_out = cob, .bm = BP_BM_NORMAL, .cobertura = true},
+                  num_threads);
+    }
     free(edges);
     free(left_w);
 }

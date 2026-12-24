@@ -472,9 +472,12 @@ static bool bp_gstate_ensure_clip_owned(bp_gstate *gs, int w, int h) {
     return true;
 }
 
+#include "kripta_recorte_cobertura.inc"
+
 /* Suelta la máscara propia de gs, si tiene. */
 static void bp_gstate_clip_soltar(bp_gstate *gs) {
     if (!gs->clip_owned || !gs->clip_mask) return;
+    bp_rc_soltar(gs->clip_mask);
     if (gs->clip_grupo) bp_mascara_soltar(gs->clip_grupo);
     else free(gs->clip_mask);
 }
@@ -3818,6 +3821,7 @@ static void bp_recortar_mascara(bp_gstate *gs, bp_path *path, bool even_odd, int
         bp_rast_clip_caja(path, gs->ctm, even_odd, gs->clip_mask, w, h, gs->clip_caja, true) >= 0) {
         return;
     }
+    if (bp_rc_primero && bp_rc_recortar(gs, path, even_odd, w, h, num_threads)) return;
     bool caja = gs->clip_caja_de == gs->clip_mask;
     bp_rast_clip_filas(path, gs->ctm, even_odd, gs->clip_mask, w, h, caja ? gs->clip_caja[1] : 0,
                        caja ? gs->clip_caja[3] : h, num_threads);
@@ -3855,6 +3859,7 @@ static void bp_oc_recortar(const bp_gstate *gs, bp_path *path, bool even_odd, in
 /* Una ruta vacía (también la de un rectángulo que el intérprete descarta por caer fuera de la página) recorta todo. */
 static void bp_apply_pending_clip(bp_gstate *gs, bp_path *path, int pending_clip, int w, int h, int num_threads) {
     if (pending_clip == 0) return;
+    bp_rc_olvidar();
     if (bp_mc.oc_mc != 0 && gs == bp_mc.oc_gs && bp_mc.hondos == 0) bp_oc_recortar(gs, path, pending_clip == 2, w, h, num_threads);
     if (bp_puntos_tls) bp_puntos_ante_recorte(bp_puntos_tls, gs); /* la racha se compone con el recorte de antes */
 #ifdef KRIPTA_A70 /* A70 */
@@ -4095,6 +4100,7 @@ static void bp_oc_marca(bp_doc *doc, bp_arena *arena, const bp_val *resources, b
         gs_stack[gs_top + 1] = gs_stack[gs_top];
         gs_stack[gs_top + 1].clip_owned = false;
         gs_top++;
+        bp_rc_soltar(gs_stack[gs_top].clip_mask);
         if (bp_gstate_ensure_clip_owned(&gs_stack[gs_top], surf->w, surf->h))
             memset(gs_stack[gs_top].clip_mask, 0, (size_t)surf->w * (size_t)surf->h);
         bp_mc.oc_mc = bp_mc.mc;
@@ -4145,6 +4151,7 @@ static bool bp_oc_restaurar(bp_gstate *gs_stack, int *gs_top_io, const bp_surfac
     bp_gstate_clip_retirar(&gs_stack[lvl - 1]);
     gs_stack[lvl - 1] = gs_stack[lvl - 2];
     gs_stack[lvl - 1].clip_owned = false;
+    bp_rc_soltar(gs_stack[lvl - 1].clip_mask);
     if (bp_gstate_ensure_clip_owned(&gs_stack[lvl - 1], surf->w, surf->h))
         memset(gs_stack[lvl - 1].clip_mask, 0, (size_t)surf->w * (size_t)surf->h);
     bp_mc.oc_nivel = *gs_top_io = lvl - 1;
@@ -4398,7 +4405,11 @@ static void bp_gs_fuente(bp_doc *doc, bp_arena *arena, bp_gstate *gs, const bp_v
 static inline __attribute__((always_inline)) void bp_cerrar_trayecto(bp_gstate *gs, bp_path *path, int *pending_clip, const bp_surface *surf,
                                int num_threads) {
     if (*pending_clip != 0) {
+        const bool primero = surf->muestras > 1.0f && !gs->clip_mask; /* en una textura, y sin recorte anterior */
+        bp_rc_primero = primero;
         bp_apply_pending_clip(gs, path, *pending_clip, surf->w, surf->h, num_threads);
+        bp_rc_primero = false;
+        if (primero) bp_rc_apuntar(gs, path, *pending_clip == 2, surf->w, surf->h);
         *pending_clip = 0;
     }
     bp_path_reset(path);
@@ -4730,9 +4741,12 @@ static bp_mascara_imagen bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_ca
             bp_val sh_cs;
             const bp_val *sh_val = bp_objeto_con_defecto(
                 doc, arena, fc, resources, bp_res_lookup(rc, doc, arena, resources, "Shading", bp_op_name(tb, &ops[n_ops - 1])), &sh_cs);
+            const uint8_t *recorte = gs->clip_mask;
+            if (recorte && !bp_fj_sin_pixeles(surf, false)) recorte = bp_rc_cobertura(gs, surf, num_threads);
             bp_render_shading(doc, arena, fc, sh_val, resources, gs->ctm, gs->smask_ctm,
-                              gs->smask_dict, gs->clip_mask, gs->fill_alpha, gs->bm,
+                              gs->smask_dict, recorte, gs->fill_alpha, gs->bm,
                               surf, num_threads, depth);
+            if (recorte && recorte == bp_rc.cob) bp_rc_despues(surf, bp_clampf(gs->fill_alpha, 0.0f, 1.0f));
         }
         break;
     case BP_OP2('D', 'o'):
@@ -6448,8 +6462,11 @@ int bp_exec_content_stream(bp_doc *doc, bp_arena *arena,
                            const uint8_t *stream_data, size_t stream_len,
                            const bp_val *resources, bp_mat base_ctm,
                            bp_surface *surf, int num_threads, int depth) {
-    return bp_exec_content_stream_impl(doc, arena, NULL, stream_data, stream_len,
-                                       resources, base_ctm, surf, num_threads, depth);
+    const bp_rc_registro de_fuera = bp_rc_apartar();
+    const int r = bp_exec_content_stream_impl(doc, arena, NULL, stream_data, stream_len,
+                                              resources, base_ctm, surf, num_threads, depth);
+    bp_rc_devolver(&de_fuera);
+    return r;
 }
 
 /* ==================== Page Geometry & Contents Loader ==================== */
