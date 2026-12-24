@@ -194,6 +194,7 @@ static void bp_ko_relleno_trazo(bp_res_cache *rc, const bp_val *resources, const
 static void bp_relleno_trazo(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_func_cache *fc, const bp_val *resources,
                              const bp_gstate *gs, bp_path *path, bool even_odd, bp_mat base_ctm, bp_surface *surf,
                              int num_threads, int depth) {
+    bp_rs_ante(gs);
     bp_rt_trazo t;
     const bool aparte = bp_rt_aparte(gs);
     if (aparte && gs->ko_partes) {

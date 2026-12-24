@@ -269,6 +269,7 @@ static bool bp_k42_paint_fill(const bp_rect_batch *rb, const bp_gstate *gs, bp_s
     if (rb->len <= 0 || gs->fill_cs == BP_CS_PATTERN || gs->smask_dict != NULL || gs->bm != BP_BM_NORMAL) {
         return bp_rect_batch_paint_fill(rb, gs, surf);
     }
+    bp_rs_ante(gs);
     return bp_k42_run(rb, surf, gs->clip_mask, false, 0.0f,
                       gs->fill_rgb[0], gs->fill_rgb[1], gs->fill_rgb[2], gs->fill_alpha, num_threads, depth);
 }
@@ -282,6 +283,7 @@ static bool bp_k42_paint_stroke(const bp_rect_batch *rb, const bp_gstate *gs, bp
     float half_w, eff_alpha;
     bp_trazo_grosor(gs, &half_w, &eff_alpha);
     if (eff_alpha <= 1e-6f) return true;
+    bp_rs_ante(gs);
     return bp_k42_run(rb, surf, gs->clip_mask, true, half_w,
                       gs->stroke_rgb[0], gs->stroke_rgb[1], gs->stroke_rgb[2], eff_alpha, num_threads, depth);
 }
