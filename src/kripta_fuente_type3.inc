@@ -199,8 +199,10 @@ static void bp_t3_tf(bp_doc *doc, bp_arena *arena, bp_gstate *gs, const bp_val *
  *   glifo -> dispositivo = FontMatrix * escala(Tfs) * traslación(pluma, 0) * [Th 0 0 1 0 Trise] * Tm * CTM.
  * El CharProc hereda todo el estado del texto salvo la CTM (color, alfa, fusión, máscara suave, recorte) y
  * resuelve sus recursos con los /Resources de la fuente o, si no tiene, con los del contexto del Tf.
- * Avance: w0 = Widths[código - FirstChar] (o la anchura de d0/d1, o MissingWidth) por FontMatrix.a;
- * tx = (w0 * Tfs + Tc + Tw[código 32]) * Th. Los modos 3 y 7 no ejecutan el glifo; la pluma avanza igual. */
+ * Un código sin nombre en CharProcs no pinta nada. Avance: w0 = Widths[código - FirstChar] por FontMatrix.a, 0 fuera de
+ * /Widths (tabla 112) y la anchura de d0/d1 si no hay /Widths; tx = (w0 * Tfs + Tc + Tw[código 32]) * Th.
+ * El modo de texto no cuenta en una Type3 (9.3.6), pero con el 3, como hacen los demás lectores, el glifo no se pinta: es
+ * el del texto que se pone encima de una página escaneada. */
 static void bp_t3_show(bp_doc *doc, bp_gstate *gs, const bp_relleno_ctx *rel, const uint8_t *bytes, size_t len,
                        bp_surface *surf) {
     bp_val *font = (bp_val *)gs->t3_font;
@@ -245,7 +247,7 @@ static void bp_t3_show(bp_doc *doc, bp_gstate *gs, const bp_relleno_ctx *rel, co
     bp_t3_cupo *budget = prev_budget ? prev_budget : &local_budget;
     bp_t3_presupuesto = budget;
     bool may_paint = bp_t3_nivel < BP_T3_ANIDA && gs->t3_depth < 46 &&
-                     gs->render_mode != 3 && gs->render_mode != 7;
+                     gs->render_mode != 3;
 #if defined(KRIPTA_C1)
     /* C1: lo que el lote de la página tenga guardado va antes que los glifos. */
     if (may_paint && bp_c1_tls && bp_c1_tls->lote && bp_c1_abierto(bp_c1_tls->lote, NULL, NULL))
@@ -261,19 +263,17 @@ static void bp_t3_show(bp_doc *doc, bp_gstate *gs, const bp_relleno_ctx *rel, co
     double pen = 0.0;
     for (size_t i = 0; i < len; i++) {
         unsigned code = bytes[i];
-        double glyph_w = -1.0;
+        double glyph_w = missing_width, d_w = missing_width;
         if (have_widths) {
             int64_t wi = (int64_t)code - first_char;
             if (wi >= 0 && wi < widths->u.arr.len) {
-                double wn = bp_val_num(bp_resolve(doc, &arena, widths->u.arr.items[wi]), -1.0);
-                if (bp_finito(wn) && wn >= 0.0 && wn < 1e12) glyph_w = wn;
+                double wn = bp_val_num(bp_resolve(doc, &arena, widths->u.arr.items[wi]), 0.0);
+                if (bp_finito(wn) && fabs(wn) < 1e12) glyph_w = wn;
             }
         }
-        double d_w = -1.0;
         bool anidado = bp_t3_nivel > 0;
         if (may_paint && (!anidado || budget->glifos > 0) && fs != 0.0 && bp_finito(fs) && bp_kf_queda(doc)) {
             bp_val *cp = bp_t3_find_charproc(doc, &arena, charprocs, enc[code]);
-            if (!cp) cp = bp_t3_find_charproc(doc, &arena, charprocs, ".notdef");
             if (cp) {
                 size_t clen = 0;
                 uint8_t *cdata = bp_decode_stream(doc, &arena, cp, &clen);
@@ -297,7 +297,8 @@ static void bp_t3_show(bp_doc *doc, bp_gstate *gs, const bp_relleno_ctx *rel, co
                     seed.tm = bp_mat_identity();
                     seed.tlm = bp_mat_identity();
                     seed.clip_owned = false; /* comparte el recorte del texto; no lo libera */
-                    seed.t3_font = NULL;     /* el texto de un CharProc no hereda esta fuente */
+                    seed.t3_font = NULL;     /* el texto de un CharProc no hereda esta fuente, ni el modo */
+                    seed.render_mode = 0;
                     seed.t3_res = NULL;
                     seed.font_res_dict = NULL;
                     seed.font_name[0] = '\0';
@@ -327,8 +328,7 @@ static void bp_t3_show(bp_doc *doc, bp_gstate *gs, const bp_relleno_ctx *rel, co
             }
         }
     avance:;
-        double wx = glyph_w;
-        if (wx < 0.0) wx = d_w >= 0.0 ? d_w : missing_width;
+        double wx = have_widths ? glyph_w : d_w;
         if (!bp_finito(wx)) wx = 0.0;
         pen += (wx * fm.a) * fs + gs->char_space + (code == 32 ? gs->word_space : 0.0);
     }
