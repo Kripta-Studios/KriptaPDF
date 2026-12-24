@@ -88,7 +88,8 @@
     defined(KRIPTA_R2_JIT) || \
     defined(KRIPTA_R2_P1) || \
     defined(KRIPTA_V4G) || \
-    defined(KRIPTA_V4P)
+    defined(KRIPTA_V4P) || \
+    defined(KRIPTA_INFLADO)
 #error "KX: estas macros las fija src/kripta_profile.h; use solo -DKRIPTA_BASELINE"
 #endif
 
@@ -199,6 +200,12 @@
 #define KRIPTA_R2_JIT 1
 #define KRIPTA_R2_P1 1
 #define KRIPTA_KP2_FIRM 1
+#endif
+
+#if defined(KRIPTA_KX) && defined(__linux__)
+/* Inflado por trozos propio (kripta_inflado.h): la zlib de las distribuciones es la clásica. En el Mac sigue la de Apple,
+ * que va acelerada. */
+#define KRIPTA_INFLADO 1
 #endif
 
 #if defined(KRIPTA_KX) && defined(KRIPTA_HAVE_LIBDEFLATE) && KRIPTA_HAVE_LIBDEFLATE

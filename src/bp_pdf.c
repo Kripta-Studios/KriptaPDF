@@ -32,23 +32,7 @@
 #include <libdeflate.h>
 #endif
 
-#ifdef BP_USE_ZLIB_NG
-#include <zlib-ng.h>
-typedef zng_stream bp_zstream;
-#define bp_inflateInit(s)      zng_inflateInit(s)
-#define bp_inflateInit2(s, w)  zng_inflateInit2((s), (w))
-#define bp_inflate(s, f)       zng_inflate((s), (f))
-#define bp_inflateReset(s)     zng_inflateReset(s)
-#define bp_inflateEnd(s)       zng_inflateEnd(s)
-#else
-#include <zlib.h>
-typedef z_stream bp_zstream;
-#define bp_inflateInit(s)      inflateInit(s)
-#define bp_inflateInit2(s, w)  inflateInit2((s), (w))
-#define bp_inflate(s, f)       inflate((s), (f))
-#define bp_inflateReset(s)     inflateReset(s)
-#define bp_inflateEnd(s)       inflateEnd(s)
-#endif
+#include "kripta_inflado.h"
 
 #include <errno.h>
 #include <fcntl.h>

@@ -21,6 +21,7 @@ add_library(kret_pdf_engine
     src/kripta_cal.c
     src/kripta_cifra.c
     src/kripta_cmyk.c
+    src/kripta_inflado.c
     src/kripta_jbig2.c
     src/kripta_jpx.c
 )
@@ -128,7 +129,7 @@ if(PROJECT_IS_TOP_LEVEL)
     endforeach()
     foreach(nombre IN ITEMS
             tipo4_diferencial tipo4_cadenas16 patron_area patron_piezas composicion cifrado puntos aplanado piezas
-            predictores indice_paginas fichas pagina_grupo ventanas patron_periodo jbig2_cuotas plantillas_contenido)
+            predictores indice_paginas fichas pagina_grupo ventanas patron_periodo jbig2_cuotas plantillas_contenido inflado)
         kripta_prueba(${nombre} FUENTE_PRIVADA)
     endforeach()
     target_link_libraries(kripta_reduccion PRIVATE ZLIB::ZLIB)
@@ -137,6 +138,7 @@ if(PROJECT_IS_TOP_LEVEL)
     target_link_libraries(kripta_imagen_ampliada PRIVATE ZLIB::ZLIB)
     target_link_libraries(kripta_limites_repetidos PRIVATE ZLIB::ZLIB)
     target_link_libraries(kripta_fichas PRIVATE ZLIB::ZLIB)
+    target_link_libraries(kripta_inflado PRIVATE ZLIB::ZLIB)
     kripta_prueba(relleno_repeticiones FUENTE_PRIVADA)
     kripta_prueba(relleno_union FUENTE_PRIVADA)
     set_tests_properties(formularios PROPERTIES TIMEOUT 300)

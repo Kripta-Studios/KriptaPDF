@@ -3,9 +3,9 @@
  * Kret-PDF-Engine v0.1.0 (5b32cff, no0bie), AGPL-3.0-only, modificada por Kripta Studios en 2026.
  *
  * Cada ola parte un trozo de la entrada en tramos y pasa por dos fases:
- *   DECODE   El tramo 0 empieza en una posición conocida y va con zlib. Los demás buscan cerca de su corte un comienzo
- *            de bloque (pf_find_deflate_block) y decodifican a uint16_t: lo que copian de antes del tramo queda como
- *            marcador (PF_MARKER_BIT | posición en la ventana). El tramo que no encuentra comienzo lo hace el anterior.
+ *   DECODE   El tramo 0 empieza en una posición conocida y va con bp_inflate. Los demás buscan cerca de su corte un
+ *            comienzo de bloque (pf_find_deflate_block) y decodifican a uint16_t: lo que copian de antes del tramo queda
+ *            como marcador (PF_MARKER_BIT | posición en la ventana). El tramo que no encuentra comienzo lo hace el anterior.
  *   CONSUME  Entre las dos fases, el coordinador comprueba en orden que cada tramo empieza donde acaba el anterior y
  *            le da su ventana de 32 KiB. Luego los hilos cambian los marcadores por sus bytes y llaman a on_chunk.
  *
@@ -40,23 +40,7 @@
 #include <arm_neon.h>
 #endif
 
-#ifdef BP_USE_ZLIB_NG
-#include <zlib-ng.h>
-typedef zng_stream bp_pf_zstream;
-#define pf_inflateInit2(s, w)      zng_inflateInit2((s), (w))
-#define pf_inflate(s, f)           zng_inflate((s), (f))
-#define pf_inflateEnd(s)           zng_inflateEnd(s)
-#define pf_inflatePrime(s, b, v)   zng_inflatePrime((s), (b), (v))
-#define pf_inflateSetDict(s, d, l) zng_inflateSetDictionary((s), (d), (l))
-#else
-#include <zlib.h>
-typedef z_stream bp_pf_zstream;
-#define pf_inflateInit2(s, w)      inflateInit2((s), (w))
-#define pf_inflate(s, f)           inflate((s), (f))
-#define pf_inflateEnd(s)           inflateEnd(s)
-#define pf_inflatePrime(s, b, v)   inflatePrime((s), (b), (v))
-#define pf_inflateSetDict(s, d, l) inflateSetDictionary((s), (d), (l))
-#endif
+#include "kripta_inflado.h"
 
 #define PF_MAX_THREADS        32
 #define PF_MAX_CHUNKS         64
@@ -1003,35 +987,35 @@ static int pf_zng_decode_from(pf_chunk_state *c,
                               bool is_last_thread, size_t wave_target_bit,
                               int fd, size_t file_buf_base_off, size_t file_end_off,
                               pf_wait_stops_fn wait_stops, void *wait_ctx, size_t fast_hint_bit) {
-    bp_pf_zstream zs;
+    bp_zstream zs;
     memset(&zs, 0, sizeof(zs));
-    if (pf_inflateInit2(&zs, -15) != Z_OK) return -1;
+    if (bp_inflateInit2(&zs, -15) != Z_OK) return -1;
 
     size_t start_byte = start_bit >> 3;
     int b_rem = (int)(start_bit & 7u);
     if (start_byte > buf_len) {
-        pf_inflateEnd(&zs);
+        bp_inflateEnd(&zs);
         return -1;
     }
 
     size_t bytes_consumed = start_byte;
     if (b_rem != 0) {
         if (start_byte >= buf_len) {
-            pf_inflateEnd(&zs);
+            bp_inflateEnd(&zs);
             return -1;
         }
         int nbits = 8 - b_rem;
         int val = (int)(buf[start_byte] >> b_rem);
-        if (pf_inflatePrime(&zs, nbits, val) != Z_OK) {
-            pf_inflateEnd(&zs);
+        if (bp_inflatePrime(&zs, nbits, val) != Z_OK) {
+            bp_inflateEnd(&zs);
             return -1;
         }
         bytes_consumed = start_byte + 1u;
     }
 
     if (dict && dict_len > 0) {
-        if (pf_inflateSetDict(&zs, dict, (uInt)dict_len) != Z_OK) {
-            pf_inflateEnd(&zs);
+        if (bp_inflateSetDict(&zs, dict, (uInt)dict_len) != Z_OK) {
+            bp_inflateEnd(&zs);
             return -1;
         }
     }
@@ -1065,7 +1049,7 @@ static int pf_zng_decode_from(pf_chunk_state *c,
         zs.avail_in = fast_in > 0x40000000u ? 0x40000000u : (uInt)fast_in;
         while (zs.avail_in > 0) {
             if (pf_ensure_out_cap(c, out_pos + 256u * 1024u) != 0) {
-                pf_inflateEnd(&zs);
+                bp_inflateEnd(&zs);
                 return -1;
             }
             size_t out_avail = c->out_cap - out_pos;
@@ -1073,19 +1057,19 @@ static int pf_zng_decode_from(pf_chunk_state *c,
             zs.next_out = (Bytef *)(c->out_buf + out_pos);
             zs.avail_out = out_chunk;
             const Bytef *in_before = zs.next_in;
-            int rc = pf_inflate(&zs, Z_NO_FLUSH);
+            int rc = bp_inflate(&zs, Z_NO_FLUSH);
             bytes_consumed += (size_t)(zs.next_in - in_before);
             out_pos += (size_t)(out_chunk - zs.avail_out);
             if (rc == Z_STREAM_END) {
                 c->hit_stream_end = true;
                 c->end_bit = bytes_consumed * 8u;
-                pf_inflateEnd(&zs);
+                bp_inflateEnd(&zs);
                 c->used_zng = true;
                 c->out_len = out_pos;
                 return 0;
             }
             if (rc != Z_OK && rc != Z_BUF_ERROR) {
-                pf_inflateEnd(&zs);
+                bp_inflateEnd(&zs);
                 return -1;
             }
         }
@@ -1136,7 +1120,7 @@ static int pf_zng_decode_from(pf_chunk_state *c,
         zs.avail_out = out_chunk;
 
         const Bytef *in_before = zs.next_in;
-        int rc = pf_inflate(&zs, Z_BLOCK);
+        int rc = bp_inflate(&zs, Z_BLOCK);
         bytes_consumed += (size_t)(zs.next_in - in_before);
         out_pos += (size_t)(out_chunk - zs.avail_out);
 
@@ -1179,7 +1163,7 @@ static int pf_zng_decode_from(pf_chunk_state *c,
     }
 
     free(ext_buf);
-    pf_inflateEnd(&zs);
+    bp_inflateEnd(&zs);
     if (err != 0) return -1;
     c->used_zng = true;
     c->out_len = out_pos;
@@ -2378,9 +2362,9 @@ int bp_par_flate_run(const bp_par_flate_opts *opts, uint64_t *total_out_bytes) {
 
     size_t sub_chunk = use_ws ? ((chunk_comp * 2u) / 3u) : chunk_comp;
     if (sub_chunk < 256u * 1024u) sub_chunk = 256u * 1024u;
-    /* El hilo 0 va con zlib, más rápida que la decodificación especulativa, y por eso toma un tramo más largo: con
-     * on_wave, el triple. En x86-64 la zlib de la distribución va casi al mismo ritmo que la especulativa y con el
-     * triple acabaría el último de cada ola, con los demás parados: toma el doble. */
+    /* El hilo 0 va con bp_inflate, que da los bytes sin marcadores y es más rápido que la decodificación especulativa, y
+     * por eso toma un tramo más largo: con on_wave, el triple. En x86-64 toma el doble, para no acabar el último de cada
+     * ola con los demás parados. */
 #if defined(KRIPTA_KX) && !defined(__x86_64__)
     size_t t0_chunk = use_ws ? (sub_chunk * (opts->on_wave ? 3u : 2u)) : (sub_chunk + sub_chunk / 2u);
 #else

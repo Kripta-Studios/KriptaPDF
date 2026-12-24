@@ -66,12 +66,15 @@ GNU Affero General Public License v3.0 only (AGPL-3.0-only). El texto completo e
      usa las mismas tablas y sigue el orden de sus consultas.
    - Ideas de Quijote 2 reimplementadas, sin su código: la caja de reducción de imágenes (src/kripta_imagen_gigante_caja.inc,
      de src/imagen.c), los bloques de babel (src/kripta_patron_periodo.inc), el índice de la xref en flujo
-     (src/kripta_xref_tuberia.inc, de src/fichero.c) y la política de texturas (src/kripta_textura_bilineal.inc, de compone.c).
+     (src/kripta_xref_tuberia.inc, de src/fichero.c), la política de texturas (src/kripta_textura_bilineal.inc, de compone.c)
+     y la tabla de pares del inflado por trozos (src/kripta_inflado.c, de src/inflar_nucleo.h).
 
 4. libdeflate 1.24
    - Origen: https://github.com/ebiggers/libdeflate (release v1.24), copia en third_party/libdeflate
    - Autor: (c) Eric Biggers y colaboradores
    - Licencia: MIT (COPYING.libdeflate y third_party/libdeflate/COPYING)
+   - src/kripta_inflado.c (KRIPTA_INFLADO, inflado por trozos con el contrato de zlib en Linux) sigue la forma de sus
+     tablas y de su relleno de bits, sin copiar su código.
 
 5. Contribuciones de Kripta Studios
    - Todos los cambios sobre kret-pdf-engine v0.1.0 marcados con macros KRIPTA_* (ver src/kripta_profile.h),

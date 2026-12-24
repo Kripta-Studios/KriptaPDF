@@ -15,21 +15,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 
-#ifdef BP_USE_ZLIB_NG
-#include <zlib-ng.h>
-typedef zng_stream bp_zstream;
-#define bp_inflateInit(s)      zng_inflateInit(s)
-#define bp_inflateInit2(s, w)  zng_inflateInit2((s), (w))
-#define bp_inflate(s, f)       zng_inflate((s), (f))
-#define bp_inflateEnd(s)       zng_inflateEnd(s)
-#else
-#include <zlib.h>
-typedef z_stream bp_zstream;
-#define bp_inflateInit(s)      inflateInit(s)
-#define bp_inflateInit2(s, w)  inflateInit2((s), (w))
-#define bp_inflate(s, f)       inflate((s), (f))
-#define bp_inflateEnd(s)       inflateEnd(s)
-#endif
+#include "kripta_inflado.h"
 
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_NO_STDIO
