@@ -34,6 +34,8 @@
 
 #define BP_GRUPO_PINTURA_PAGINA 16
 #define BP_GRUPO_PINTURA_MIN (1LL << 22)
+#define BP_MALLA_VECES 4              /* mallas con /Function: evaluaciones por píxel de la página, y las que caben siempre */
+#define BP_MALLA_EVAL_MIN (1LL << 20)
 #define BP_GRUPO_MAX_RECURSOS 4096
 #define BP_GRUPO_MAX_RECURSOS_SIN 512 /* de un formulario sin /Group */
 #define BP_GRUPO_MAX_HEREDADOS 512    /* /ExtGState heredados que se miran en cada Do */
@@ -46,6 +48,10 @@ static void bp_grupos_pagina(bp_doc *doc, int wpx, int hpx) {
     int64_t tope = (int64_t)wpx * (int64_t)hpx * BP_GRUPO_PINTURA_PAGINA;
     __atomic_store_n(&doc->grupos_tope, tope > BP_GRUPO_PINTURA_MIN ? tope : BP_GRUPO_PINTURA_MIN, __ATOMIC_RELAXED);
     __atomic_store_n(&doc->grupos_pintura, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&doc->heredados_pintura, 0, __ATOMIC_RELAXED);
+    tope = (int64_t)wpx * (int64_t)hpx * BP_MALLA_VECES;
+    __atomic_store_n(&doc->malla_tope, tope > BP_MALLA_EVAL_MIN ? tope : BP_MALLA_EVAL_MIN, __ATOMIC_RELAXED);
+    __atomic_store_n(&doc->malla_evaluaciones, 0, __ATOMIC_RELAXED);
     tope = (int64_t)wpx * (int64_t)hpx * BP_SMASK_PAGINAS;
     __atomic_store_n(&doc->smask_tope, tope > BP_SMASK_PINTURA_MIN ? tope : BP_SMASK_PINTURA_MIN, __ATOMIC_RELAXED);
     __atomic_store_n(&doc->smask_pintura, 0, __ATOMIC_RELAXED);
@@ -53,12 +59,14 @@ static void bp_grupos_pagina(bp_doc *doc, int wpx, int hpx) {
         __atomic_add_fetch(&doc->grupos_pagina, 1u, __ATOMIC_RELAXED);
 }
 
-/* Descuenta n unidades de trabajo de la página; false si ya no quedan. */
-static bool bp_grupos_cobrar(bp_doc *doc, size_t n) {
+/* Descuenta n unidades de trabajo de la página, de cuenta (grupos_pintura o heredados_pintura); false si ya no quedan. */
+static bool bp_grupos_cobrar_de(bp_doc *doc, int64_t *cuenta, size_t n) {
     __atomic_add_fetch(&doc->grupos_usos, 1u, __ATOMIC_RELAXED);
-    return __atomic_add_fetch(&doc->grupos_pintura, (int64_t)n, __ATOMIC_RELAXED) <=
+    return __atomic_add_fetch(cuenta, (int64_t)n, __ATOMIC_RELAXED) <=
            __atomic_load_n(&doc->grupos_tope, __ATOMIC_RELAXED);
 }
+
+static bool bp_grupos_cobrar(bp_doc *doc, size_t n) { return bp_grupos_cobrar_de(doc, &doc->grupos_pintura, n); }
 
 /* ¿Pide /BM un modo de fusión que no sea Normal? Con una lista, cualquier entrada que no sea Normal o Compatible
  * cuenta (sin resolverla). */
@@ -536,14 +544,17 @@ static bool bp_grupo_pintar(bp_doc *doc, bp_arena *arena, const bp_val *form_stm
     size_t capas = no_aislado ? 3u : 2u;
     if (doc->mem_budget_bytes > 0 && capas * n * 4u * sizeof(float) > doc->mem_budget_bytes / 4u) return false;
     size_t pasadas = no_aislado && !knockout ? 2u : 1u;
-    if (!bp_grupos_cobrar(doc, pasadas * n)) return false;
+    /* Los que heredan sus /Resources no son grupos: por muchos que haya, a los que sí lo son les queda lo suyo. */
+    int64_t *cuenta = bp_dict_get(form_stm->u.stream.dict, "Group") || bp_dict_get(form_stm->u.stream.dict, "Resources")
+        ? &doc->grupos_pintura : &doc->heredados_pintura;
+    if (!bp_grupos_cobrar_de(doc, cuenta, pasadas * n)) return false;
     size_t flen = 0;
     uint8_t *fdata = bp_her_contenido(doc, arena, form_stm, &flen);
     if (!fdata || flen == 0) { /* sin contenido el grupo es transparente */
         free(fdata);
         return true;
     }
-    if (!bp_grupos_cobrar(doc, pasadas * flen)) {
+    if (!bp_grupos_cobrar_de(doc, cuenta, pasadas * flen)) {
         free(fdata);
         return false;
     }

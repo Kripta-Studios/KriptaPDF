@@ -747,6 +747,7 @@ static uint8_t *bp_form_cache_insert(bp_doc *doc, int obj_num, int recursos, int
     return rgba;
 }
 
+/* La malla de la caché, en uso hasta bp_sh_cache_soltar: otra página puede estar dibujándose a la vez. */
 static float *bp_sh_cache_lookup(bp_doc *doc, int obj_num, int w, int h, bp_mat ctm) {
     if (obj_num <= 0) return NULL;
     pthread_mutex_lock(&doc->cache_mu);
@@ -757,6 +758,7 @@ static float *bp_sh_cache_lookup(bp_doc *doc, int obj_num, int w, int h, bp_mat 
             fabs(e->ctm.c - ctm.c) < 1e-6 && fabs(e->ctm.d - ctm.d) < 1e-6 &&
             fabs(e->ctm.e - ctm.e) < 1e-4 && fabs(e->ctm.f - ctm.f) < 1e-4) {
             float *rgba = e->rgba;
+            e->usos++;
             pthread_mutex_unlock(&doc->cache_mu);
             return rgba;
         }
@@ -765,7 +767,17 @@ static float *bp_sh_cache_lookup(bp_doc *doc, int obj_num, int w, int h, bp_mat 
     return NULL;
 }
 
-static float *bp_sh_cache_insert(bp_doc *doc, int obj_num, int w, int h, bp_mat ctm, float *rgba) {
+static void bp_sh_cache_soltar(bp_doc *doc, const float *rgba) {
+    pthread_mutex_lock(&doc->cache_mu);
+    for (int i = 0; i < doc->sh_cache_len; i++) {
+        if (doc->sh_cache[i].rgba == rgba) doc->sh_cache[i].usos--;
+    }
+    pthread_mutex_unlock(&doc->cache_mu);
+}
+
+/* Guarda la malla, que queda en uso; con *owns_out a true no se ha podido y sigue siendo del llamador. */
+static float *bp_sh_cache_insert(bp_doc *doc, int obj_num, int w, int h, bp_mat ctm, float *rgba, bool *owns_out) {
+    *owns_out = obj_num <= 0;
     if (obj_num <= 0) return rgba;
     pthread_mutex_lock(&doc->cache_mu);
     for (int i = 0; i < doc->sh_cache_len; i++) {
@@ -775,6 +787,7 @@ static float *bp_sh_cache_insert(bp_doc *doc, int obj_num, int w, int h, bp_mat 
             fabs(e->ctm.c - ctm.c) < 1e-6 && fabs(e->ctm.d - ctm.d) < 1e-6 &&
             fabs(e->ctm.e - ctm.e) < 1e-4 && fabs(e->ctm.f - ctm.f) < 1e-4) {
             float *existing = e->rgba;
+            e->usos++;
             pthread_mutex_unlock(&doc->cache_mu);
             free(rgba);
             return existing;
@@ -782,6 +795,13 @@ static float *bp_sh_cache_insert(bp_doc *doc, int obj_num, int w, int h, bp_mat 
     }
     /* Keep at most 1 shading entry cached so sh_cache never grows unbounded */
     if (doc->sh_cache_len >= 1) {
+        for (int i = 0; i < doc->sh_cache_len; i++) {
+            if (doc->sh_cache[i].usos > 0) *owns_out = true;
+        }
+        if (*owns_out) {
+            pthread_mutex_unlock(&doc->cache_mu);
+            return rgba;
+        }
         for (int i = 0; i < doc->sh_cache_len; i++) {
             free(doc->sh_cache[i].rgba);
         }
@@ -792,6 +812,7 @@ static float *bp_sh_cache_insert(bp_doc *doc, int obj_num, int w, int h, bp_mat 
         bp_shading_cache_entry *na = (bp_shading_cache_entry *)realloc(
             doc->sh_cache, (size_t)new_cap * sizeof(bp_shading_cache_entry));
         if (!na) {
+            *owns_out = true;
             pthread_mutex_unlock(&doc->cache_mu);
             return rgba;
         }
@@ -804,6 +825,7 @@ static float *bp_sh_cache_insert(bp_doc *doc, int obj_num, int w, int h, bp_mat 
     e->h = h;
     e->ctm = ctm;
     e->rgba = rgba;
+    e->usos = 1;
     pthread_mutex_unlock(&doc->cache_mu);
     return rgba;
 }
@@ -2239,7 +2261,7 @@ static void bp_sombrear(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
             bp_surface ts = {surf->w, surf->h, srgba, false, NULL, surf->muestras};
             bp_render_shading_type5(doc, arena, sh_val, ctm, NULL, 1.0f, BP_BM_NORMAL, &ts, num_threads);
             if (obj_num > 0 && !tight_mem) {
-                cached = bp_sh_cache_insert(doc, obj_num, surf->w, surf->h, ctm, srgba);
+                cached = bp_sh_cache_insert(doc, obj_num, surf->w, surf->h, ctm, srgba, &owns);
             } else {
                 cached = srgba;
                 owns = true;
@@ -2249,6 +2271,7 @@ static void bp_sombrear(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
         bp_composite_surface_caja(surf, &ts, caja, lum, alpha, bm, num_threads);
         free(propia);
         if (owns) free(cached);
+        else bp_sh_cache_soltar(doc, cached);
         return;
     }
 
@@ -3806,6 +3829,7 @@ typedef struct bp_mc_estado {
     int oc_nivel; /* nivel de estado gráfico abierto al ocultar */
     bp_gstate *oc_gs; /* el estado de ese nivel; el de debajo es el que queda tras el EMC */
     unsigned cierres; /* los EMC que han quitado niveles de la pila */
+    int64_t hondos;   /* q abiertos que no caben en la pila (bp_gs_hondos): con alguno, gs no es de ese nivel */
 } bp_mc_estado;
 static _Thread_local bp_mc_estado bp_mc;
 
@@ -3831,7 +3855,7 @@ static void bp_oc_recortar(const bp_gstate *gs, bp_path *path, bool even_odd, in
 /* Una ruta vacía (también la de un rectángulo que el intérprete descarta por caer fuera de la página) recorta todo. */
 static void bp_apply_pending_clip(bp_gstate *gs, bp_path *path, int pending_clip, int w, int h, int num_threads) {
     if (pending_clip == 0) return;
-    if (bp_mc.oc_mc != 0 && gs == bp_mc.oc_gs) bp_oc_recortar(gs, path, pending_clip == 2, w, h, num_threads);
+    if (bp_mc.oc_mc != 0 && gs == bp_mc.oc_gs && bp_mc.hondos == 0) bp_oc_recortar(gs, path, pending_clip == 2, w, h, num_threads);
     if (bp_puntos_tls) bp_puntos_ante_recorte(bp_puntos_tls, gs); /* la racha se compone con el recorte de antes */
 #ifdef KRIPTA_A70 /* A70 */
     /* Con el lote de C1 abierto A70 no tiene nada encolado y la máscara la escribe C1. Si no, un recorte que no quita
@@ -4151,11 +4175,13 @@ static void bp_gs_hondos_podar(bp_gs_hondos *h) {
     while (h->n > 0) bp_gstate_clip_soltar(&h->v[--h->n]);
     h->mascaras = 0;
     h->sobran = 0;
+    bp_mc.hondos = 0;
 }
 
 static void bp_gs_hondos_q(bp_gs_hondos *h, bp_gstate *gs) {
     bp_gs_hondos_podar(h);
     if (h->n == 0 && h->sobran == 0) h->cierres = bp_mc.cierres;
+    bp_mc.hondos++;
     if (h->sobran == 0 && h->n == h->cap && h->cap < BP_GS_HONDOS_MAX) {
         const int cap = h->cap ? 2 * h->cap : 64;
         bp_gstate *v = (bp_gstate *)realloc(h->v, (size_t)cap * sizeof(bp_gstate));
@@ -4178,10 +4204,12 @@ static void bp_gs_hondos_q(bp_gs_hondos *h, bp_gstate *gs) {
 static bool bp_gs_hondos_Q(bp_gs_hondos *h, bp_gstate *gs) {
     bp_gs_hondos_podar(h);
     if (h->sobran > 0) {
+        bp_mc.hondos--;
         h->sobran--;
         return true;
     }
     if (h->n == 0) return false;
+    bp_mc.hondos--;
     bp_gs_hondos_vaciar();
     bp_gstate_clip_retirar(gs);
     *gs = h->v[--h->n];
@@ -5524,7 +5552,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
     const bool en_glifo = bp_t3_ancho != NULL || incoloro; /* es un CharProc: tras d1 no cambia de color */
     bp_ko *ko = bp_ko_semilla; /* contenido de un grupo knockout (kripta_grupos.inc) */
     bp_ko_semilla = NULL;
-    bp_mc_estado mc_prev = {0, 0, 0, NULL, 0}; /* contenido marcado del intérprete que llama (bp_oc_marca) */
+    bp_mc_estado mc_prev = {0, 0, 0, NULL, 0, 0}; /* contenido marcado del intérprete que llama (bp_oc_marca) */
     if (doc->oc_n_off > 0) {
         mc_prev = bp_mc;
         memset(&bp_mc, 0, sizeof(bp_mc));

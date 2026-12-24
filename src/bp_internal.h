@@ -466,6 +466,7 @@ typedef struct bp_shading_cache_entry {
     int w, h;
     bp_mat ctm;
     float *rgba;               /* Straight RGBA float [0..1] */
+    int usos;                  /* dibujos que la están leyendo */
 } bp_shading_cache_entry;
 
 struct bp_kf_cache; /* fuentes del documento (src/kripta_fuentes.c) */
@@ -534,6 +535,9 @@ struct bp_doc {
     int64_t inl_pintura;       /* píxeles pintados por imágenes en línea en la página en curso (kripta_imagen_inline.inc) */
     int64_t grupos_pintura;    /* píxeles de trabajo de los grupos no aislados y knockout en la página (kripta_grupos.inc) */
     int64_t grupos_tope;       /* su tope en la página en curso */
+    int64_t heredados_pintura; /* lo mismo de los formularios que heredan sus /Resources, con el mismo tope aparte */
+    int64_t malla_evaluaciones; /* píxeles de mallas con /Function en los que se ha evaluado, en la página (kripta_mallas_4_6_7.inc) */
+    int64_t malla_tope;
     unsigned grupos_pagina;    /* cuenta las páginas dibujadas, sin el 0 */
     unsigned grupos_usos;      /* cuenta las veces que un dibujo depende de ese presupuesto */
     int64_t smask_pintura;     /* píxeles de las máscaras suaves anidadas en otras en la página en curso, y su tope */

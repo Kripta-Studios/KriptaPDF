@@ -1,0 +1,217 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Páginas que repiten algo muchas veces: ni cuesta lo que no debe ni quita nada a lo que viene detrás.
+ *  - muchos formularios que funden con recursos heredados, y detrás un grupo que también funde;
+ *  - una capa oculta con un recorte dentro, abierta con más o menos q de los que caben en la pila;
+ *  - miles de formularios de contenido largo y vacío, y detrás uno que pinta;
+ *  - funciones del tipo 3 cuya lista /Functions es un objeto que se repite en cada nivel;
+ *  - una malla del tipo 5 que se pisa muchas veces, con una función cara;
+ *  - dos mallas del tipo 5 dibujadas a la vez en varias páginas del mismo documento (con ASan, sin leer lo liberado).
+ * Sale con 0 si todo va bien. */
+#include <pthread.h>
+#include <sys/resource.h>
+#include <time.h>
+#include <zlib.h>
+
+#include "prueba.h"
+
+enum { LADO = 400, PAGINAS = 6 };
+static const uint8_t rojo[3] = {255, 0, 0}, verde[3] = {0, 255, 0};
+static uint8_t px[LADO * LADO * 4];
+
+static texto repetir(const char *s, int n, const char *final) {
+    texto t = {0};
+    for (int i = 0; i < n; i++) anadir(&t, s, strlen(s));
+    poner(&t, "%s", final);
+    return t;
+}
+
+/* Dibuja la página, que en el centro tiene que ser de ese color (NULL: el que sea), en menos de esos segundos de CPU. */
+static void ver(const char *caso, pdf *p, const uint8_t *color, double tope) {
+    pdf_acabar(p);
+    bp_doc *d = pdf_abrir(p);
+    const clock_t t0 = clock();
+    dibujar(d, 0, LADO, LADO, 4, px);
+    const double t = (double)(clock() - t0) / CLOCKS_PER_SEC;
+    const uint8_t *c = px + 4 * (LADO / 2 * LADO + LADO / 2);
+    COMPROBAR(!color || memcmp(c, color, 3) == 0, "%s: el centro es %d,%d,%d", caso, c[0], c[1], c[2]);
+    COMPROBAR(t <= tope, "%s: %.2f s de CPU", caso, t);
+    bp_close(d);
+    pdf_liberar(p);
+}
+
+static void pagina(pdf *p, const texto *c, const char *recursos) {
+    pdf_arbol(p, 1, 3, 1);
+    pdf_objeto(p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 400] /Contents 4 0 R /Resources << %s >> >>", recursos);
+    pdf_flujo(p, c->b, c->n, "%s", "");
+}
+
+static void heredados(void) {
+    pdf p = {0};
+    texto c = repetir("/X Do ", 40, "/T Do"), f = {0};
+    poner(&f, "1 1 0 rg 0 0 400 400 re f %s", c.b);
+    pagina(&p, &f, "/XObject << /X 5 0 R /T 6 0 R >> /ExtGState << /M << /BM /Multiply >> >>");
+    pdf_flujo(&p, "/M gs 1 1 0 rg 0 0 40 40 re f", 29, "/Type /XObject /Subtype /Form /BBox [0 0 400 400]");
+    pdf_flujo(&p, "/M gs 0 1 1 rg 100 100 200 200 re f", 35, "/Type /XObject /Subtype /Form /BBox [0 0 400 400]"
+              " /Group << /S /Transparency >> /Resources << /ExtGState << /M << /BM /Multiply >> >> >>");
+    ver("heredados que funden", &p, verde, 5.0);
+    free(c.b);
+    free(f.b);
+}
+
+static void capas(void) {
+    for (int n = 58; n < 70; n++) {
+        pdf p = {0};
+        texto c = repetir("q ", n, "/OC /X BDC q 0 0 20 20 re W n 0 1 0 rg 0 0 400 400 re f Q EMC 1 0 0 rg 50 50 300 300 re f");
+        pdf_objeto(&p, "<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [5 0 R] /D << /OFF [5 0 R] >> >> >>");
+        pdf_objeto(&p, "<< /Type /Pages /Count 1 /Kids [3 0 R] >>");
+        pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 400] /Contents 4 0 R"
+                       " /Resources << /Properties << /X 5 0 R >> >> >>");
+        pdf_flujo(&p, c.b, c.n, "%s", "");
+        pdf_objeto(&p, "<< /Type /OCG /Name (a) >>");
+        char caso[64];
+        snprintf(caso, sizeof(caso), "capa oculta con %d q", n);
+        ver(caso, &p, rojo, 5.0);
+        free(c.b);
+    }
+}
+
+static void vacios(void) {
+    pdf p = {0};
+    texto c = repetir("/X Do ", 2200, "/Y Do");
+    const uLong n = 1u << 20;
+    uint8_t *llano = (uint8_t *)malloc(n), z[8192];
+    uLongf largo = sizeof(z);
+    if (!llano) exit(2);
+    memset(llano, ' ', n);
+    if (compress2(z, &largo, llano, n, 9) != Z_OK) exit(2);
+    free(llano);
+    pagina(&p, &c, "/XObject << /X 5 0 R /Y 6 0 R >> /ExtGState << /M << /BM /Multiply >> >>");
+    pdf_flujo(&p, z, largo, "/Type /XObject /Subtype /Form /BBox [0 0 4 4] /Filter /FlateDecode");
+    pdf_flujo(&p, "1 0 0 rg 50 50 300 300 re f", 27, "/Type /XObject /Subtype /Form /BBox [0 0 400 400]");
+    ver("formularios largos y vacíos", &p, rojo, 5.0);
+    free(c.b);
+}
+
+static void funciones(void) {
+    enum { NIVELES = 7, HIJAS = 10 }; /* diez millones de copias, leyendo la lista cada vez */
+    pdf p = {0};
+    texto c = repetir("/S sh", 1, "");
+    pagina(&p, &c, "/Shading << /S << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 400 0] /Extend [true true]"
+                   " /Function << /FunctionType 3 /Domain [0 1] /Functions 5 0 R"
+                   " /Bounds [.1 .2 .3 .4 .5 .6 .7 .8 .9] /Encode [0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1] >> >> >>");
+    for (int k = 0; k < NIVELES; k++) {
+        texto f = {0};
+        for (int i = 0; i < HIJAS; i++) {
+            if (k + 1 < NIVELES) {
+                poner(&f, "<< /FunctionType 3 /Domain [0 1] /Functions %d 0 R /Bounds [.1 .2 .3 .4 .5 .6 .7 .8 .9]"
+                          " /Encode [0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1] >> ", 6 + k);
+            } else {
+                poner(&f, "<< /FunctionType 2 /Domain [0 1] /N 1 /C0 [1 0 0] /C1 [1 0 0] >> ");
+            }
+        }
+        pdf_objeto(&p, "[ %s ]", f.b);
+        free(f.b);
+    }
+    ver("listas de funciones", &p, rojo, 2.0);
+    struct rusage r;
+    getrusage(RUSAGE_SELF, &r);
+#if defined(__APPLE__)
+    const double mb = (double)r.ru_maxrss / 1048576.0;
+#else
+    const double mb = (double)r.ru_maxrss / 1024.0;
+#endif
+    COMPROBAR(mb < 700.0, "listas de funciones: %.0f MB", mb);
+    free(c.b);
+}
+
+static void malla(pdf *p, int lado, const char *funcion) {
+    texto t = {0};
+    uint32_t s = 7;
+    for (int i = 0; i < lado * lado; i++) {
+        uint8_t v[3];
+        for (int k = 0; k < 3; k++) {
+            s = s * 1664525u + 1013904223u;
+            v[k] = (uint8_t)(s >> 24);
+        }
+        anadir(&t, v, 3);
+    }
+    pdf_flujo(p, t.b, t.n, "/ShadingType 5 /ColorSpace /DeviceRGB /BitsPerCoordinate 8 /BitsPerComponent 8 /VerticesPerRow %d"
+                           " /Decode [0 400 0 400 0 1] /Function %s", lado, funcion);
+    free(t.b);
+}
+
+static void mallas(void) {
+    pdf p = {0};
+    texto c = repetir("/S sh", 1, ""), f = repetir("dup 360 mul sin dup mul add 1 add ln 2 mul ", 60, "0 exch dup 1 exch sub exch }");
+    pagina(&p, &c, "/Shading << /S 5 0 R >>");
+    malla(&p, 48, "6 0 R");
+    texto g = {0};
+    poner(&g, "{ %s", f.b);
+    pdf_flujo(&p, g.b, g.n, "/FunctionType 4 /Domain [0 1] /Range [0 1 0 1 0 1]");
+    ver("malla que se pisa", &p, NULL, 12.0);
+    free(c.b);
+    free(f.b);
+    free(g.b);
+}
+
+typedef struct a_la_vez {
+    bp_doc *d;
+    const uint8_t *bien;
+    int primera, distintas;
+} a_la_vez;
+
+static void *dibujar_varias(void *v) {
+    a_la_vez *a = (a_la_vez *)v;
+    enum { N = 100 };
+    uint8_t *mio = (uint8_t *)malloc(N * N * 4);
+    if (!mio) exit(2);
+    for (int i = 0; i < 3 * PAGINAS; i++) {
+        const int k = (a->primera + i) % PAGINAS;
+        dibujar(a->d, k, N, N, 1, mio);
+        a->distintas += memcmp(mio, a->bien + (size_t)k * N * N * 4, N * N * 4) != 0;
+    }
+    free(mio);
+    return NULL;
+}
+
+static void paginas_a_la_vez(void) {
+    enum { N = 100, HILOS = 4 };
+    pdf p = {0};
+    pdf_arbol(&p, PAGINAS, 5, 1);
+    malla(&p, 4, "<< /FunctionType 2 /Domain [0 1] /N 1 /C0 [1 0 0] /C1 [0 1 0] >>");
+    malla(&p, 5, "<< /FunctionType 2 /Domain [0 1] /N 1 /C0 [0 0 1] /C1 [1 1 0] >>");
+    for (int i = 0; i < PAGINAS; i++) {
+        pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 400] /Contents %d 0 R"
+                       " /Resources << /Shading << /A %d 0 R /B %d 0 R >> >> >>", 5 + PAGINAS, 3 + i % 2, 4 - i % 2);
+    }
+    pdf_contenido(&p, "/A sh /B sh /A sh");
+    pdf_acabar(&p);
+    static uint8_t bien[PAGINAS * N * N * 4];
+    bp_doc *d = pdf_abrir(&p);
+    for (int i = 0; i < PAGINAS; i++) dibujar(d, i, N, N, 1, bien + (size_t)i * N * N * 4);
+    bp_close(d);
+    COMPROBAR(memcmp(bien, bien + N * N * 4, N * N * 4) != 0, "las dos mallas salen iguales");
+    d = pdf_abrir(&p);
+    pthread_t h[HILOS];
+    a_la_vez a[HILOS];
+    for (int i = 0; i < HILOS; i++) {
+        a[i] = (a_la_vez){d, bien, i, 0};
+        if (pthread_create(&h[i], NULL, dibujar_varias, &a[i]) != 0) exit(2);
+    }
+    for (int i = 0; i < HILOS; i++) {
+        pthread_join(h[i], NULL);
+        COMPROBAR(a[i].distintas == 0, "hilo %d: %d páginas distintas a la vez que las demás", i, a[i].distintas);
+    }
+    bp_close(d);
+    pdf_liberar(&p);
+}
+
+int main(void) {
+    funciones(); /* la primera: mira la memoria máxima del proceso */
+    heredados();
+    capas();
+    vacios();
+    mallas();
+    paginas_a_la_vez();
+    return resultado("limites_repetidos");
+}

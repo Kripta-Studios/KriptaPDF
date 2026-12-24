@@ -2913,10 +2913,12 @@ void bp_trim_caches(bp_doc *doc) {
     }
     doc->form_cache_len = 0;
     doc->form_cache_bytes = 0;
-    for (int i = 0; i < doc->sh_cache_len; i++) {
-        free(doc->sh_cache[i].rgba);
+    int mallas = 0;
+    for (int i = 0; i < doc->sh_cache_len; i++) { /* la que se está pintando en otra página, se queda */
+        if (doc->sh_cache[i].usos > 0) doc->sh_cache[mallas++] = doc->sh_cache[i];
+        else free(doc->sh_cache[i].rgba);
     }
-    doc->sh_cache_len = 0;
+    doc->sh_cache_len = mallas;
     free(doc->lienzo);
     doc->lienzo = NULL;
     doc->lienzo_px = 0;

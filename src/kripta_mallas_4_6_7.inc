@@ -164,6 +164,15 @@ static void bp_malla_tri(bp_malla_ctx *m, const bp_malla_v *v0, const bp_malla_v
         if (a->c[k] != b->c[k] || a->c[k] != c->c[k]) liso = false;
     float lr = 0, lg = 0, lb = 0;
     if (liso) bp_malla_rgb(m, a->c, &lr, &lg, &lb);
+    /* Con /Function, si la página ya ha gastado sus evaluaciones (una malla que se pisa muchas veces), solo en los vértices. */
+    bool vertices = false;
+    float cv[3][3];
+    int64_t evaluados = 0;
+    if (!liso && m->fn) {
+        vertices = __atomic_load_n(&m->doc->malla_evaluaciones, __ATOMIC_RELAXED) >= __atomic_load_n(&m->doc->malla_tope, __ATOMIC_RELAXED);
+        const bp_malla_v *const v[3] = {a, b, c};
+        for (int k = 0; vertices && k < 3; k++) bp_malla_rgb(m, v[k]->c, &cv[k][0], &cv[k][1], &cv[k][2]);
+    }
     double inv = 1.0 / (double)area;
     for (int64_t y = y0; y < y1; y++) {
         int64_t w0 = e0.e, w1 = e1.e, w2 = e2.e;
@@ -179,9 +188,16 @@ static void bp_malla_tri(bp_malla_ctx *m, const bp_malla_v *v0, const bp_malla_v
             float r = lr, g = lg, bb = lb;
             if (!liso) {
                 double l0 = (double)w0 * inv, l1 = (double)w1 * inv, l2 = (double)w2 * inv;
-                double cc[BP_MALLA_MAX_COMPS];
-                for (int k = 0; k < nc; k++) cc[k] = l0 * a->c[k] + l1 * b->c[k] + l2 * c->c[k];
-                bp_malla_rgb(m, cc, &r, &g, &bb);
+                if (vertices) {
+                    r = (float)(l0 * cv[0][0] + l1 * cv[1][0] + l2 * cv[2][0]);
+                    g = (float)(l0 * cv[0][1] + l1 * cv[1][1] + l2 * cv[2][1]);
+                    bb = (float)(l0 * cv[0][2] + l1 * cv[1][2] + l2 * cv[2][2]);
+                } else {
+                    double cc[BP_MALLA_MAX_COMPS];
+                    for (int k = 0; k < nc; k++) cc[k] = l0 * a->c[k] + l1 * b->c[k] + l2 * c->c[k];
+                    bp_malla_rgb(m, cc, &r, &g, &bb);
+                    evaluados++;
+                }
             }
             bp_composite_pixel(m->surf, idx, r, g, bb, al, m->bm);
         }
@@ -189,6 +205,7 @@ static void bp_malla_tri(bp_malla_ctx *m, const bp_malla_v *v0, const bp_malla_v
         e1.e += e1.dy;
         e2.e += e2.dy;
     }
+    if (evaluados > 0 && m->fn) __atomic_add_fetch(&m->doc->malla_evaluaciones, evaluados, __ATOMIC_RELAXED);
 }
 
 /* Punto de un parche tensor P[i][j] (i sigue a u, j a v) con polinomios de Bernstein cúbicos. */

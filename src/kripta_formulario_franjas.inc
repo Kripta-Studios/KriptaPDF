@@ -881,12 +881,23 @@ static bool bp_fj_fusiona(bp_doc *doc, bp_arena *arena, const bp_val *res) {
     return false;
 }
 
+static void *bp_grupo_tabla(bp_doc *doc, void **tabla, int *n, size_t tam);
+
 /* ¿Es el contenido del formulario lo que sobremuestrea bp_fj_sobremuestrear: varios Do de formularios, con fusiones? */
 static bool bp_fj_compone(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, const bp_val *form_res) {
-    if (form_stm->u.stream.data_len > 4096u || !bp_fj_fusiona(doc, arena, form_res)) return false;
+    if (form_stm->u.stream.data_len > 4096u) return false;
+    /* Se pregunta en cada Do: que el contenido no dibuja nada con otro se recuerda por objeto (bit 5 de grupo_hojas). */
+    const int num = form_stm->u.stream.obj_num;
+    uint8_t *memo = num > 0 ? (uint8_t *)bp_grupo_tabla(doc, &doc->grupo_hojas, &doc->grupo_hojas_n, 1) : NULL;
+    if (memo && num >= doc->grupo_hojas_n) memo = NULL;
+    if (memo && (__atomic_load_n(&memo[num], __ATOMIC_RELAXED) & 32u)) return false;
+    if (!bp_fj_fusiona(doc, arena, form_res)) return false;
     size_t n = 0;
     uint8_t *datos = bp_decode_stream(doc, arena, form_stm, &n);
     const bool si = datos && n > 0 && bp_fj_solo_ops(doc, arena, datos, n, form_res, false) >= 2;
+    bool hay_do = !datos;
+    for (size_t i = 0; !hay_do && i + 1 < n; i++) hay_do = datos[i] == 'D' && datos[i + 1] == 'o';
+    if (memo && !hay_do) __atomic_fetch_or(&memo[num], 32u, __ATOMIC_RELAXED);
     free(datos);
     return si;
 }
