@@ -417,8 +417,42 @@ static const caso *buscar(const char *nombre) {
     return NULL;
 }
 
+/* Muchos objetos cuya cabecera lleva otro número: el contenido, que es el último, se descifra igual. RC4 de 40 bits, sin
+ * contraseña; el contenido es «1 0 0 rg 0 0 100 100 re f», cifrado como objeto 300. */
+static void probar_ajenos(void) {
+    enum { CONTENIDO = 300 };
+    uint8_t c[64];
+    const size_t nc = de_hex("c4fba005dd5363799a6587c4f20c71b29aabfe46cf7c71eec6", c, sizeof(c));
+    pdf p = {0};
+    pdf_arbol(&p, 1, 3, 1);
+    pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents %d 0 R >>", CONTENIDO);
+    pdf_objeto(&p, "<< /Filter /Standard /V 1 /R 2 /P -4 /O <2055c756c72e1ad702608e8196acad447ad32d17cff583235f6dd15fed7dab67> /U <a64e367000e34d42af67b3be5c91f5f87f252a369c6a874ea40a79129903a526> >>");
+    p.pos = (size_t *)realloc(p.pos, CONTENIDO * sizeof(size_t));
+    if (!p.pos) exit(2);
+    while (p.n < CONTENIDO) {
+        p.pos[p.n++] = p.t.n;
+        poner(&p.t, "%d 0 obj\n", 5000 + p.n);
+        if (p.n < CONTENIDO) {
+            poner(&p.t, "null\nendobj\n");
+        } else {
+            poner(&p.t, "<< /Length %zu >>\nstream\n", nc);
+            anadir(&p.t, c, nc);
+            poner(&p.t, "\nendstream\nendobj\n");
+        }
+    }
+    const size_t xref = p.t.n;
+    poner(&p.t, "xref\n0 %d\n0000000000 65535 f \n", p.n + 1);
+    for (int i = 0; i < p.n; i++) poner(&p.t, "%010zu 00000 n \n", p.pos[i]);
+    poner(&p.t, "trailer\n<< /Size %d /Root 1 0 R /Encrypt 4 0 R /ID [<30313233343536373839616263646566> <30313233343536373839616263646566>] >>\nstartxref\n%zu\n%%%%EOF\n", p.n + 1, xref);
+    static uint8_t a[LADO * LADO * 4], b[LADO * LADO * 4];
+    COMPROBAR(abrir_y_dibujar("muchos con otro número", (const uint8_t *)p.t.b, p.t.n, a, b) && a[0] == 255 && a[1] == 0 && a[2] == 0,
+              "muchos con otro número en la cabecera: el contenido no se descifra");
+    pdf_liberar(&p);
+}
+
 int main(void) {
     primitivas();
+    probar_ajenos();
     static uint8_t pdf[4096], a[LADO * LADO * 4], b[LADO * LADO * 4];
     for (int i = 0; i < NCASOS; i++) {
         size_t n = de_hex(casos[i].hex, pdf, sizeof(pdf));

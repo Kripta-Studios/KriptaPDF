@@ -373,9 +373,7 @@ static bool bp_cifra_copiar(bp_doc *doc, const bp_val *enc, bp_cifra *c) {
     c->copia = cp;
     c->copia_len = len;
     size_t cap = 0;
-    enum { AJENOS = 256 };
-    size_t ajenos[AJENOS]; /* dónde están los ya descifrados cuya cabecera lleva otro número */
-    int n_ajenos = 0;
+    uint8_t *ajenos = NULL; /* un bit por posición del fichero: las de los ya descifrados cuya cabecera lleva otro número */
     for (int num = 1; num < doc->xref_cap; num++) {
         bp_xref_entry e = bp_xref_get(doc, num);
         if (BP_XREF_TYPE(e) != 1) continue;
@@ -389,10 +387,10 @@ static bool bp_cifra_copiar(bp_doc *doc, const bp_val *enc, bp_cifra *c) {
             const bp_xref_entry suya = onum > 0 && onum < doc->xref_cap ? bp_xref_get(doc, (int)onum) : e;
             size_t p = BP_XREF_TYPE(suya) == 1 ? (size_t)BP_XREF_HIGH(suya) : len;
             if (p < len) skip_ws_comments(buf, len, &p);
-            bool visto = (onum > 0 && onum < doc->xref_cap && p == cab) || n_ajenos == AJENOS;
-            for (int i = 0; i < n_ajenos; i++) visto = visto || ajenos[i] == cab;
-            if (visto) continue;
-            ajenos[n_ajenos++] = cab;
+            if (onum > 0 && onum < doc->xref_cap && p == cab) continue;
+            if (!ajenos && !(ajenos = (uint8_t *)calloc(len / 8u + 1u, 1))) return false;
+            if (ajenos[cab / 8u] & (1u << (cab % 8u))) continue;
+            ajenos[cab / 8u] |= (uint8_t)(1u << (cab % 8u));
         }
         skip_ws_comments(buf, len, &pos);
         if (!parse_uint_token(buf, len, &pos, &ogen)) continue;
@@ -416,6 +414,7 @@ static bool bp_cifra_copiar(bp_doc *doc, const bp_val *enc, bp_cifra *c) {
                     bp_cifra_largo_t *nl = (bp_cifra_largo_t *)realloc(c->largos, nc * sizeof(*nl));
                     if (!nl) {
                         bp_arena_free(&t);
+                        free(ajenos);
                         return false;
                     }
                     c->largos = nl;
@@ -426,6 +425,7 @@ static bool bp_cifra_copiar(bp_doc *doc, const bp_val *enc, bp_cifra *c) {
         }
         bp_arena_free(&t);
     }
+    free(ajenos);
     if (c->n_largos > 1) qsort(c->largos, c->n_largos, sizeof(*c->largos), bp_cifra_cmp_largo);
     return true;
 }
