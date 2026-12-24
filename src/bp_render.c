@@ -1863,6 +1863,7 @@ static float *bp_render_smask_lum_g(bp_doc *doc, bp_arena *arena, bp_func_cache 
                             bp_val *sh_obj = (sh_dict_res && sh_dict_res->type == BP_VAL_DICT)
                                 ? bp_dict_get_resolved(doc, arena, sh_dict_res, sh_name) : NULL;
                             if (sh_obj && sh_obj->type == BP_VAL_STREAM && sh_obj->u.stream.dict &&
+                                !bp_dict_get_resolved(doc, arena, sh_obj->u.stream.dict, "BBox") &&
                                 bp_val_int(bp_dict_get_resolved(doc, arena, sh_obj->u.stream.dict, "ShadingType"), 0) == 5) {
                                 uint8_t *mrgba8 = (uint8_t *)calloc(npx * 4u, 1);
                                 if (mrgba8) {
@@ -2168,11 +2169,11 @@ static void bp_caja_recorte(const uint8_t *clip, int w, int h, int caja[4]) {
     caja[3] = y1;
 }
 
-static void bp_render_shading(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
-                              const bp_val *sh_val, const bp_val *resources,
-                              bp_mat ctm, bp_mat smask_ctm, const bp_val *smask_dict,
-                              const uint8_t *clip_mask, float alpha, bp_blend_mode bm,
-                              bp_surface *surf, int num_threads, int depth) {
+static void bp_sombrear(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
+                        const bp_val *sh_val, const bp_val *resources,
+                        bp_mat ctm, bp_mat smask_ctm, const bp_val *smask_dict,
+                        const uint8_t *clip_mask, float alpha, bp_blend_mode bm,
+                        bp_surface *surf, int num_threads, int depth) {
     if (!sh_val) return;
     const bp_val *sh_dict = (sh_val->type == BP_VAL_STREAM) ? sh_val->u.stream.dict : sh_val;
     if (!sh_dict || sh_dict->type != BP_VAL_DICT) return;
@@ -2304,6 +2305,37 @@ static void bp_render_shading(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
                                       alpha, bm, surf, num_threads);
         }
     }
+}
+
+/* Un sombreado con su /BBox, que recorta mientras se pinta, además del recorte en curso (ISO 32000-1, tabla 78). Los
+ * tipos 1 a 3 la miran en cada píxel; las mallas (4 a 7), con la caja como una ruta más del recorte. */
+static void bp_render_shading(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
+                              const bp_val *sh_val, const bp_val *resources,
+                              bp_mat ctm, bp_mat smask_ctm, const bp_val *smask_dict,
+                              const uint8_t *clip_mask, float alpha, bp_blend_mode bm,
+                              bp_surface *surf, int num_threads, int depth) {
+    uint8_t *dentro = NULL;
+    double b[4];
+    if (sh_val && sh_val->type == BP_VAL_STREAM &&
+        bp_read_rect(doc, arena, bp_dict_get_resolved(doc, arena, sh_val->u.stream.dict, "BBox"), b)) {
+        const int tipo = (int)bp_val_int(bp_dict_get_resolved(doc, arena, sh_val->u.stream.dict, "ShadingType"), 0);
+        if (tipo >= 4 && tipo <= 7) {
+            const size_t npx = (size_t)surf->w * (size_t)surf->h;
+            dentro = (uint8_t *)malloc(npx);
+            if (!dentro) return;
+            if (clip_mask) memcpy(dentro, clip_mask, npx);
+            else memset(dentro, 255, npx);
+            bp_path caja;
+            bp_path_init(&caja);
+            bp_path_rect(&caja, b[0], b[1], b[2] - b[0], b[3] - b[1]);
+            bp_rast_clip_path(&caja, ctm, false, dentro, surf->w, surf->h, num_threads);
+            bp_path_free(&caja);
+            clip_mask = dentro;
+        }
+    }
+    bp_sombrear(doc, arena, fc, sh_val, resources, ctm, smask_ctm, smask_dict, clip_mask, alpha, bm, surf,
+                num_threads, depth);
+    free(dentro);
 }
 
 /* ==================== Streaming Content Stream Tokenizer ==================== */
