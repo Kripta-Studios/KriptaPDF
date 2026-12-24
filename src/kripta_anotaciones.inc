@@ -2,12 +2,24 @@
 /* Apariencias de anotaciones (ISO 32000-1, 12.5.5): cada anotación visible con /AP /N se dibuja tras el
  * contenido de la página. La forma de apariencia se coloca así: su /BBox, transformada por su /Matrix, se lleva
  * al /Rect de la anotación con escala y traslación (algoritmo 8.1 de 12.5.5). Se saltan las anotaciones con
- * Hidden o NoView en /F y las de /OC apagado. En vez de pintar a mano, se arma un contenido pequeño
+ * Hidden o NoView en /F, las de /OC apagado y, con Invisible, las de un tipo que no es de la norma. Con NoRotate, en una
+ * página con /Rotate la apariencia se queda derecha: gira alrededor de la esquina superior izquierda del /Rect. En vez de pintar a mano, se arma un contenido pequeño
  * («q a b c d e f cm /An Do Q» por anotación) con unos recursos cuyo /XObject apunta a cada apariencia, y se
  * ejecuta con el intérprete de siempre: el Do ya aplica /Matrix, recorte por /BBox, grupos y /OC de la forma.
  * Código propio de Kripta Studios. */
 
 #define BP_ANOT_MAX 4096
+
+/* Los tipos de la tabla 169, y los dos que añade ISO 32000-2. */
+static bool bp_anot_de_la_norma(const bp_val *tipo) {
+    static const char *const tipos[] = {
+        "Text", "Link", "FreeText", "Line", "Square", "Circle", "Polygon", "PolyLine", "Highlight", "Underline",
+        "Squiggly", "StrikeOut", "Stamp", "Caret", "Ink", "Popup", "FileAttachment", "Sound", "Movie", "Widget",
+        "Screen", "PrinterMark", "TrapNet", "Watermark", "3D", "Redact", "Projection", "RichMedia"};
+    for (size_t i = 0; i < sizeof(tipos) / sizeof(tipos[0]); i++)
+        if (bp_val_is_name(tipo, tipos[i])) return true;
+    return false;
+}
 
 /* Devuelve el contenido (en la arena) o NULL si la página no tiene ninguna apariencia que dibujar. */
 static uint8_t *bp_anot_preparar(bp_doc *doc, bp_arena *arena, const bp_page_resolved *page,
@@ -29,7 +41,9 @@ static uint8_t *bp_anot_preparar(bp_doc *doc, bp_arena *arena, const bp_page_res
         if (!an || an->type != BP_VAL_DICT) continue;
         int64_t f = bp_val_int(bp_dict_get_resolved(doc, arena, an, "F"), 0);
         if (f & (2 | 32)) continue; /* Hidden, NoView */
-        if (bp_val_is_name(bp_dict_get_resolved(doc, arena, an, "Subtype"), "Popup")) continue;
+        const bp_val *tipo = bp_dict_get_resolved(doc, arena, an, "Subtype");
+        if (bp_val_is_name(tipo, "Popup")) continue;
+        if ((f & 1) && !bp_anot_de_la_norma(tipo)) continue; /* Invisible */
         bp_val *oc = bp_dict_get(an, "OC");
         if (oc && !bp_oc_visible(doc, arena, oc)) continue;
         bp_val *ap = bp_dict_get_resolved(doc, arena, an, "AP");
@@ -69,6 +83,11 @@ static uint8_t *bp_anot_preparar(bp_doc *doc, bp_arena *arena, const bp_page_res
         double sx = (rx1 - rx0) / qw, sy = (ry1 - ry0) / qh;
         bp_mat a = {sx, 0.0, 0.0, sy, rx0 - sx * qx0, ry0 - sy * qy0};
         if (!bp_mat_razonable(a, 1e9) || !(sx > 0.0) || !(sy > 0.0)) continue;
+        if ((f & 16) && page->rotate != 0) { /* NoRotate: el giro contrario al de la página, con (rx0, ry1) fijo */
+            const int g = page->rotate / 90 & 3;
+            const double cs = g == 0 ? 1.0 : g == 2 ? -1.0 : 0.0, sn = g == 1 ? 1.0 : g == 3 ? -1.0 : 0.0;
+            a = bp_mat_mul(a, (bp_mat){cs, sn, -sn, cs, rx0 - cs * rx0 + sn * ry1, ry1 - sn * rx0 - cs * ry1});
+        }
 
         if (!xkv) {
             xkv = (bp_dict_kv *)bp_arena_alloc(arena, (size_t)n * sizeof(bp_dict_kv));
@@ -87,8 +106,8 @@ static uint8_t *bp_anot_preparar(bp_doc *doc, bp_arena *arena, const bp_page_res
         xkv[nx].key = bp_arena_strdup(arena, nombre, strlen(nombre));
         xkv[nx].val = nv;
         if (!xkv[nx].key) return NULL;
-        int w = snprintf(txt + len, cap - len, "q %.9g 0 0 %.9g %.9g %.9g cm /%s Do Q\n",
-                         a.a, a.d, a.e, a.f, nombre);
+        int w = snprintf(txt + len, cap - len, "q %.9g %.9g %.9g %.9g %.9g %.9g cm /%s Do Q\n",
+                         a.a, a.b, a.c, a.d, a.e, a.f, nombre);
         if (w <= 0 || (size_t)w >= cap - len) return NULL;
         len += (size_t)w;
         nx++;
