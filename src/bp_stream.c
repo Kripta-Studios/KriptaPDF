@@ -2488,7 +2488,7 @@ enum { BP_AMP_NO = 0, BP_AMP_ALINEADA, BP_AMP_TRASPUESTA, BP_AMP_OBLICUA };
 #define BP_AMP_SUAVE 2.0        /* desde esta ampliación, cada muestra es un rectángulo plano: como MuPDF; PDFium, algo después */
 #define BP_AMP_DENSA 8.0        /* bloques de filas (o de columnas) por píxel si en el otro eje hay que partir las muestras... */
 #define BP_AMP_BLOQUES 16.0     /* ...y, si la imagen es más fina que eso, en toda ella */
-#define BP_AMP_PUNTOS 32.0      /* con mucho sesgo, los puntos por píxel que se admiten antes de juntar más filas */
+#define BP_AMP_PUNTOS 64.0      /* los puntos por píxel que se admiten para que el sesgo no se note */
 
 typedef struct bp_ampliada {
     int modo;
@@ -2590,8 +2590,8 @@ static bool bp_amp_lineas(bp_ampliada *A) {
     return true;
 }
 
-/* ancho, lo que mide una fila de la imagen, en píxeles. */
-static bool bp_amp_puntos(bp_ampliada *A, double ancho) {
+/* ancho, lo que mide una fila de la imagen, en píxeles, y alto, lo que mide ella en perpendicular. */
+static bool bp_amp_puntos(bp_ampliada *A, double ancho, double alto) {
     const double w = (double)A->info->img_w, h = (double)A->info->img_h;
     const double diagonal = hypot((double)A->dst_w, (double)A->dst_h);
     A->accum = (uint64_t *)calloc((size_t)A->dst_w * (size_t)A->dst_h * 4u, sizeof(uint64_t));
@@ -2604,10 +2604,6 @@ static bool bp_amp_puntos(bp_ampliada *A, double ancho) {
         s0 = fmin(s0, (1.0 - v) * h);
         s1 = fmax(s1, (1.0 - v) * h);
     }
-    A->s0 = s0 - 2.0 / (double)A->kc;
-    A->s1 = s1 + 2.0 / (double)A->kc;
-    s0 = fmin(fmax(floor(A->s0), 0.0), h);
-    s1 = fmin(fmax(ceil(A->s1), s0), h);
 
     const double jc = A->ka == 1 ? w / fmax(ancho * BP_AMP_DENSA, BP_AMP_BLOQUES) : 1.0;
     if (jc >= 2.0) A->junta_c = (int64_t)jc;
@@ -2617,12 +2613,19 @@ static bool bp_amp_puntos(bp_ampliada *A, double ancho) {
     const double ven = 2.0 * BP_AMP_DENSA * diagonal + 40.0;
     A->largo = (int)fmin((double)A->nb, 2.0 * ven);
 
+    /* Con sesgo, de una línea a la siguiente la imagen se corre: que sea poco también a lo largo de su columna, partiendo
+     * más las filas o juntando menos, mientras los puntos no sean demasiados. Se cuentan por píxel, y no los que caben en la
+     * superficie, para que un trozo de la página salga como la página. */
+    const double largo_col = hypot(A->ctm.c, A->ctm.d), puntos = (double)A->nb * (double)A->ka / fmax(ancho, 1.0);
+    const double caben = BP_AMP_PUNTOS / puntos * fmax(alto, 1.0); /* líneas en toda la imagen */
+    const double kc = fmin(fmin(ceil(2.0 * largo_col / h), floor(caben / h)), 1e12);
+    if (kc > (double)A->kc) A->kc = (int64_t)kc;
+    A->s0 = s0 - 2.0 / (double)A->kc;
+    A->s1 = s1 + 2.0 / (double)A->kc;
+    s0 = fmin(fmax(floor(A->s0), 0.0), h);
+    s1 = fmin(fmax(ceil(A->s1), s0), h);
     if (A->kc == 1) {
-        /* Las filas de un bloque se pintan donde la del medio: que midan poco también a lo largo de su columna, menos si son
-         * tantas que no compensa. */
-        double jf = h / fmax(hypot(A->ctm.c, A->ctm.d) * BP_AMP_DENSA, BP_AMP_BLOQUES);
-        jf = fmax(jf, (s1 - s0) * fmin((double)A->nb * (double)A->ka, ven) / (BP_AMP_PUNTOS * diagonal * diagonal + 1e6));
-        jf = fmax(jf, (s1 - s0) / 1048576.0);
+        const double jf = h / fmin(fmax(largo_col * BP_AMP_DENSA, BP_AMP_BLOQUES), caben);
         if (jf >= 2.0) A->junta_f = (int64_t)jf;
     }
     A->f0 = (int64_t)s0 / A->junta_f;
@@ -2675,7 +2678,7 @@ static int bp_ampliada_iniciar(bp_ampliada *A, const bp_image_info *info, bp_mat
     A->kc = kc;
     A->junta_c = A->junta_f = 1;
     for (int i = 0; i < 64; i++) pthread_mutex_init(&A->mu[i], NULL);
-    if (modo == BP_AMP_OBLICUA ? bp_amp_puntos(A, ancho) : bp_amp_lineas(A)) return 1;
+    if (modo == BP_AMP_OBLICUA ? bp_amp_puntos(A, ancho, alto) : bp_amp_lineas(A)) return 1;
     bp_ampliada_soltar(A);
     return -1;
 }
@@ -2735,9 +2738,12 @@ static void bp_amp_bloques(const bp_ampliada *A, const uint8_t *fila, int64_t c0
 /* Reparte entre las celdas los puntos de la línea l; bloques, las sumas de sus columnas desde el bloque c0. */
 static void bp_amp_puntear(bp_ampliada *A, const bp_amp_linea *l, const uint64_t *bloques, int64_t c0) {
     const double paso = (double)A->junta_c / ((double)A->info->img_w * (double)A->ka), sx = A->ctm.a * paso, sy = A->ctm.b * paso;
+    /* El último bloque puede tener menos columnas, y su centro va antes. */
+    const int64_t ultimo = A->junta_c > 1 ? A->nb - 1 : -1;
+    const double medio = 0.5 * ((double)ultimo + (double)A->info->img_w / (double)A->junta_c);
     int cerrada = -1;
     for (int64_t t = l->t0; t < l->t1; t++) {
-        const double p = (double)t + 0.5;
+        const double p = t == ultimo ? medio : (double)t + 0.5;
         const int dx = bp_ent(floor(l->x0 + p * sx)) - A->dx0, dy = bp_ent(floor(l->y0 + p * sy)) - A->dy0;
         if ((unsigned)dx >= (unsigned)A->dst_w || (unsigned)dy >= (unsigned)A->dst_h) continue;
         const uint64_t *c = bloques + (size_t)((A->ka == 1 ? t : t / A->ka) - c0) * 4u;
