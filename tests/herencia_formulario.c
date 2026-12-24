@@ -103,12 +103,21 @@ static void probar_comprimidos(void) {
 static void probar_fusion_heredada(void) {
 #define FONDO_F "0.8 0.6 0.5 rg 0 0 100 100 re f "
 #define FUNDE "/M gs 0 1 1 rg 10 10 50 50 re f 1 0 0 rg 40 40 50 50 re f"
-    static const par_objeto objetos[] = {{"/Type /XObject /Subtype /Form /BBox [0 0 100 100]", FUNDE}};
+#define NUEVE_VECES(x) x x x x x x x x x
+#define NORMAL "1 1 0 rg 0 0 100 5 re f "
+    static const par_objeto objetos[] = {
+        {"/Type /XObject /Subtype /Form /BBox [0 0 100 100]", FUNDE},
+        {"/Type /XObject /Subtype /Form /BBox [0 0 100 100]", "/A gs " NORMAL},
+        {"/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Group << /S /Transparency >>"
+         " /Resources << /ExtGState << /M << /BM /Multiply >> >> >>", FUNDE},
+    };
     static const par pares[] = {
         {"una vez", FONDO_F FUNDE, FONDO_F "/F Do", 200, 1},
+        /* El que solo pone /Normal no es un grupo, aunque la página tenga otros modos: no gasta el presupuesto del último. */
+        {"después de otros que no funden", FONDO_F NORMAL "/T Do", FONDO_F NUEVE_VECES("/N Do ") "/T Do", 600, 0},
     };
-    pares_correr("herencia_formulario, fusión heredada", "/XObject << /F 3 0 R >> /ExtGState << /M << /BM /Multiply >> >>",
-                 objetos, 1, pares, 1);
+    pares_correr("herencia_formulario, fusión heredada", "/XObject << /F 3 0 R /N 4 0 R /T 5 0 R >> /ExtGState << /A << /BM /Normal >> /M << /BM /Multiply >> >>",
+                 objetos, 3, pares, 2);
 }
 
 /* En un formulario sin grupo de transparencia cada objeto se compone por separado (ISO 32000-1, 8.10.1 y 11.3).

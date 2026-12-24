@@ -36,7 +36,7 @@
 #define BP_GRUPO_PINTURA_MIN (1LL << 22)
 #define BP_GRUPO_MAX_RECURSOS 4096
 #define BP_GRUPO_MAX_RECURSOS_SIN 512 /* de un formulario sin /Group */
-#define BP_GRUPO_MAX_HEREDADOS 64     /* /ExtGState heredados que se miran en cada Do */
+#define BP_GRUPO_MAX_HEREDADOS 512    /* /ExtGState heredados que se miran en cada Do */
 #define BP_GRUPO_MAX_PROF 16
 
 /* Presupuesto de la página de wpx x hpx píxeles: BP_GRUPO_PINTURA_PAGINA veces sus píxeles, al menos
@@ -80,24 +80,20 @@ static bool bp_grupo_aislado(bp_doc *doc, bp_arena *arena, const bp_val *fdict) 
     return vi && vi->type == BP_VAL_BOOL && vi->u.b;
 }
 
-/* Tablas de un byte por número de objeto, creadas la primera vez; NULL sin memoria. La de bp_grupo_modo (doc->grupo_memo)
- * y la de bp_grupo_funde (doc->grupo_hojas). */
-static uint8_t *bp_grupo_tabla(bp_doc *doc, uint8_t **tabla, int *n) {
-    uint8_t *m = __atomic_load_n(tabla, __ATOMIC_ACQUIRE);
+/* Las tablas por número de objeto (doc->grupo_memo, grupo_hojas y grupo_gs), con elementos de tam bytes, se crean la primera
+ * vez; NULL sin memoria. */
+static void *bp_grupo_tabla(bp_doc *doc, void **tabla, int *n, size_t tam) {
+    void *m = __atomic_load_n(tabla, __ATOMIC_ACQUIRE);
     if (m || doc->xref_cap <= 0) return m;
     pthread_mutex_lock(&doc->cache_mu);
     m = *tabla;
     if (!m) {
-        m = (uint8_t *)calloc((size_t)doc->xref_cap, 1);
+        m = calloc((size_t)doc->xref_cap, tam);
         *n = m ? doc->xref_cap : 0;
         __atomic_store_n(tabla, m, __ATOMIC_RELEASE);
     }
     pthread_mutex_unlock(&doc->cache_mu);
     return m;
-}
-
-static uint8_t *bp_grupo_memo(bp_doc *doc) {
-    return bp_grupo_tabla(doc, &doc->grupo_memo, &doc->grupo_memo_n);
 }
 
 /* ¿Puede algún objeto pintado con los recursos res fundirse con un modo que no sea Normal? Mira los /BM de sus
@@ -119,7 +115,7 @@ static bool bp_grupo_funde(bp_doc *doc, bp_arena *arena, const bp_val *res, int 
         if (pagina && c == 2) continue;
         bp_val *d = bp_dict_get_resolved(doc, arena, res, claves[c]);
         if (!d || d->type != BP_VAL_DICT || !d->u.dict.len) continue;
-        uint8_t *hojas = bp_grupo_tabla(doc, &doc->grupo_hojas, &doc->grupo_hojas_n);
+        uint8_t *hojas = (uint8_t *)bp_grupo_tabla(doc, &doc->grupo_hojas, &doc->grupo_hojas_n, 1);
         for (int i = 0; i < d->u.dict.len; i++) {
             if (--*presupuesto < 0) return true;
             bp_val *v = d->u.dict.kvs[i].val;
@@ -182,39 +178,99 @@ static void bp_pagina_papel(float *p, const float papel[4], size_t i0, size_t i1
     }
 }
 
-/* ¿Tiene el contenido del formulario un operador gs o Do? Se recuerda por objeto: no depende de quién lo dibuja. Se busca la
- * palabra suelta, así que una cadena que la lleve cuenta como si lo fuera; sin contenido, que sí. */
-static bool bp_grupo_usa_gs(bp_doc *doc, bp_arena *arena, const bp_val *form_stm) {
-    enum { NO = 6, SI = 7 }; /* distintos de los de bp_grupo_modo */
-    const int num = form_stm->u.stream.obj_num;
-    uint8_t *memo = num > 0 ? bp_grupo_memo(doc) : NULL;
-    if (num >= doc->grupo_memo_n) memo = NULL;
-    const int antes = memo ? __atomic_load_n(&memo[num], __ATOMIC_RELAXED) : 0;
-    if (antes) return antes == SI;
-    size_t n = 0;
-    uint8_t *d = bp_decode_stream(doc, arena, form_stm, &n);
-    bool usa = !d;
-    for (size_t i = 0; !usa && i + 2 <= n; i++) {
-        usa = ((d[i] == 'g' && d[i + 1] == 's') || (d[i] == 'D' && d[i + 1] == 'o')) && (i == 0 || (bp_cc[d[i - 1]] & BP_CC_STOP)) &&
-              (i + 2 == n || (bp_cc[d[i + 2]] & BP_CC_STOP));
-    }
-    free(d);
-    if (memo) __atomic_store_n(&memo[num], (uint8_t)(usa ? SI : NO), __ATOMIC_RELAXED);
-    return usa;
+/* El bit de un nombre en los de bp_grupo_gs: 1 a 63. */
+static uint64_t bp_grupo_bit(const char *nombre) {
+    uint32_t h = 2166136261u;
+    for (; *nombre; nombre++) h = (h ^ (uint8_t)*nombre) * 16777619u;
+    return 1ull << (1u + (h ^ (h >> 15)) % 63u);
 }
 
-/* ¿Puede fundirse algo de un formulario que hereda sus recursos, res? Hace falta un modo de fusión en sus /ExtGState, que no
- * se recuerda porque depende de quién lo dibuja (se miran solo esos, y con más de BP_GRUPO_MAX_HEREDADOS se da por que no),
- * y que el contenido pueda ponerlo, él o un formulario suyo. */
-static bool bp_grupo_funde_heredado(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, const bp_val *res) {
-    const bp_val *d = res && res->type == BP_VAL_DICT ? bp_dict_get_resolved(doc, arena, res, "ExtGState") : NULL;
-    if (!d || d->type != BP_VAL_DICT || d->u.dict.len > BP_GRUPO_MAX_HEREDADOS) return false;
-    for (int i = 0; i < d->u.dict.len; i++) {
-        const bp_val *o = bp_resolve(doc, arena, d->u.dict.kvs[i].val);
-        if (o && o->type == BP_VAL_DICT && bp_grupo_bm_funde(bp_dict_get_resolved(doc, arena, o, "BM")))
-            return bp_grupo_usa_gs(doc, arena, form_stm);
+/* Busca en el contenido d el siguiente /Nombre gs desde *i, y deja el nombre en nom. Una cadena que lo lleve cuenta como si
+ * lo fuera. */
+static bool bp_grupo_gs_siguiente(const uint8_t *d, size_t n, size_t *i, char nom[128]) {
+    for (size_t k = *i; k + 2 <= n; k++) {
+        if (d[k] != 'g' || d[k + 1] != 's' || (k + 2 < n && !(bp_cc[d[k + 2]] & BP_CC_STOP))) continue;
+        size_t b = k;
+        while (b > 0 && (bp_cc[d[b - 1]] & BP_CC_WS)) b--;
+        size_t a = b;
+        while (a > 0 && b - a < 127 && !(bp_cc[d[a - 1]] & BP_CC_STOP)) a--;
+        if (a == 0 || d[a - 1] != '/') continue;
+        int m = 0;
+        for (; a < b; a++) {
+            unsigned v;
+            const char hex[3] = {(char)d[a + 1 < b ? a + 1 : a], (char)d[a + 2 < b ? a + 2 : a], 0};
+            if (d[a] == '#' && a + 2 < b && isxdigit((unsigned char)hex[0]) && isxdigit((unsigned char)hex[1]) &&
+                sscanf(hex, "%2x", &v) == 1 && v) {
+                nom[m++] = (char)v;
+                a += 2;
+            } else {
+                nom[m++] = (char)d[a];
+            }
+        }
+        nom[m] = '\0';
+        *i = k + 2;
+        return true;
     }
     return false;
+}
+
+/* Los nombres que pone con gs el contenido del formulario, por su bit; 0 si no usa gs. Se recuerda por objeto (el bit 0 dice
+ * que ya se ha mirado): no depende de quién lo dibuja. */
+static uint64_t bp_grupo_gs(bp_doc *doc, bp_arena *arena, const bp_val *form_stm) {
+    const int num = form_stm->u.stream.obj_num;
+    uint64_t *memo = num > 0 ? (uint64_t *)bp_grupo_tabla(doc, &doc->grupo_gs, &doc->grupo_gs_n, sizeof(uint64_t)) : NULL;
+    if (num >= doc->grupo_gs_n) memo = NULL;
+    uint64_t gs = memo ? __atomic_load_n(&memo[num], __ATOMIC_RELAXED) : 0;
+    if (!gs) {
+        size_t n = 0, i = 0;
+        uint8_t *d = bp_decode_stream(doc, arena, form_stm, &n);
+        char nom[128];
+        gs = 1;
+        while (d && bp_grupo_gs_siguiente(d, n, &i, nom)) gs |= bp_grupo_bit(nom);
+        free(d);
+        if (memo) __atomic_store_n(&memo[num], gs, __ATOMIC_RELAXED);
+    }
+    return gs & ~1ull;
+}
+
+/* ¿Funde ese /ExtGState? Si es un objeto, se recuerda en doc->grupo_hojas: el bit 0, que no; el 4, que sí. */
+static bool bp_grupo_gs_funde(bp_doc *doc, bp_arena *arena, bp_val *v) {
+    uint8_t *memo = v && v->type == BP_VAL_REF && v->u.ref.num > 0
+        ? (uint8_t *)bp_grupo_tabla(doc, &doc->grupo_hojas, &doc->grupo_hojas_n, 1) : NULL;
+    if (memo && v->u.ref.num >= doc->grupo_hojas_n) memo = NULL;
+    const uint8_t antes = memo ? __atomic_load_n(&memo[v->u.ref.num], __ATOMIC_RELAXED) & 17u : 0;
+    if (antes) return antes == 16u;
+    const bp_val *o = bp_resolve(doc, arena, v);
+    const bool funde = o && o->type == BP_VAL_DICT && bp_grupo_bm_funde(bp_dict_get_resolved(doc, arena, o, "BM"));
+    if (memo && o) __atomic_fetch_or(&memo[v->u.ref.num], (uint8_t)(funde ? 16u : 1u), __ATOMIC_RELAXED);
+    return funde;
+}
+
+/* ¿Pone con gs un modo de fusión un formulario que hereda sus recursos, res? No se miran los formularios que dibuje él. Esto
+ * se pregunta en cada Do: lo que se lee para contestar no se queda en la memoria de la página, y del contenido solo se
+ * vuelven a leer los gs si, por los nombres, alguno puede ser de los que funden. */
+static bool bp_grupo_funde_heredado(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, const bp_val *res) {
+    bp_val *de = res && res->type == BP_VAL_DICT ? bp_dict_get(res, "ExtGState") : NULL;
+    const uint64_t gs = de ? bp_grupo_gs(doc, arena, form_stm) : 0;
+    if (!gs) return false;
+    bp_arena t;
+    bp_arena_init(&t, 4096);
+    const bp_val *d = bp_resolve(doc, &t, de);
+    bool puede = false, funde = false;
+    if (d && d->type == BP_VAL_DICT && d->u.dict.len <= BP_GRUPO_MAX_HEREDADOS) {
+        for (int i = 0; i < d->u.dict.len && !puede; i++)
+            puede = (gs & bp_grupo_bit(d->u.dict.kvs[i].key)) && bp_grupo_gs_funde(doc, &t, d->u.dict.kvs[i].val);
+    }
+    if (puede) {
+        size_t n = 0, i = 0;
+        uint8_t *c = bp_decode_stream(doc, &t, form_stm, &n);
+        char nom[128];
+        for (int k = 0; c && !funde && bp_grupo_gs_siguiente(c, n, &i, nom); k++)
+            funde = k >= BP_GRUPO_MAX_RECURSOS || bp_grupo_gs_funde(doc, &t, bp_dict_get(d, nom));
+        free(c);
+    }
+    bp_arena_free(&t);
+    return funde;
 }
 
 /* Qué pide el /Group del formulario form_stm: 0 (el camino de siempre) o BP_GRUPO_NO_AISLADO | BP_GRUPO_KNOCKOUT. Un
@@ -239,7 +295,8 @@ static int bp_grupo_modo(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, c
          * respuestas distintas para que ninguna dependa de qué formulario preguntó antes. */
         enum { NO = 1, SI, MUCHOS, MUCHOS_NO, MUCHOS_SI };
         int num = propios && propios->type == BP_VAL_REF ? propios->u.ref.num : form_stm->u.stream.obj_num;
-        uint8_t *memo = num > 0 && propios ? bp_grupo_memo(doc) : NULL;
+        uint8_t *memo = num > 0 && propios
+            ? (uint8_t *)bp_grupo_tabla(doc, &doc->grupo_memo, &doc->grupo_memo_n, 1) : NULL;
         if (num >= doc->grupo_memo_n) memo = NULL;
         const int antes = memo ? __atomic_load_n(&memo[num], __ATOMIC_RELAXED) : 0;
         int visto = antes;

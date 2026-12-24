@@ -538,14 +538,16 @@ struct bp_doc {
     unsigned grupos_usos;      /* cuenta las veces que un dibujo depende de ese presupuesto */
     int64_t smask_pintura;     /* píxeles de las máscaras suaves anidadas en otras en la página en curso, y su tope */
     int64_t smask_tope;
-    uint8_t *grupo_memo;       /* por número de objeto de un formulario: 1 si su contenido no funde, 2 si sí (kripta_grupos.inc) */
+    void *grupo_memo;          /* por número de objeto de un formulario: 1 si su contenido no funde, 2 si sí (kripta_grupos.inc) */
     int grupo_memo_n;
     uint64_t *rescate; /* por número de objeto, 1 + dónde está su última cabecera, o 0 (bp_rep_rescatar) */
     int rescate_n;
     bool abierto;   /* open_common ha acabado */
     bool rescatado; /* ya se ha buscado, con memoria para la tabla o sin ella */
-    uint8_t *grupo_hojas;      /* por número de objeto: en qué clases de recurso (bits 0-3) no funde ni lleva otros debajo */
+    void *grupo_hojas;         /* por número de objeto: en qué clases de recurso (bits 0-3) no funde ni lleva otros debajo */
     int grupo_hojas_n;
+    void *grupo_gs;            /* uint64_t por número de objeto de un formulario: los nombres que pone con gs (bp_grupo_gs) */
+    int grupo_gs_n;
     int64_t pat_pintura;       /* píxeles pintados por las celdas de kripta_patron_mosaico.inc en la página en curso */
     int pat_rechazados[4096];  /* patrones que el árbol de bp_mesh_pat.c no representa, por su número módulo 4096 */
     int64_t dec_pagina;        /* bytes que ha dado bp_decode_stream en la página en curso (bp_dec_pagina) */
