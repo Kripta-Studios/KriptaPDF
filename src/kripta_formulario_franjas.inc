@@ -573,7 +573,7 @@ static bool bp_fj_tubo(bp_fj_tub *tb, int num_threads) {
     if (nt > tb->nb) nt = tb->nb;
     if (nt < 1) nt = 1;
     tb->por_tarea = (size_t)tb->cw * BP_FJ_FILAS * 4u + bp_fj_rec_floats(tb->R, tb->cw, BP_FJ_FILAS);
-    tb->mem = (float *)malloc((size_t)nt * tb->por_tarea * sizeof(float));
+    tb->mem = (float *)bp_malloc_grande((size_t)nt * tb->por_tarea * sizeof(float));
     if (!tb->mem) return false;
     bp_fj_tub *tareas[BP_FJ_TAREAS];
     for (int i = 0; i < nt; i++) tareas[i] = tb;
@@ -686,7 +686,7 @@ static bool bp_fj_por_capas(const bp_fj_rec *R, bp_fj_textura *t) {
 /* Lo mismo que dibuja bp_render_form_xobject_ex cuando la textura no está en la caché: el contenido de t en su lienzo, con
  * el estado her. */
 static void bp_fj_textura_dibujar(bp_doc *doc, bp_fj_textura *t, const bp_herencia *her, int num_threads) {
-    if (!t->rgba) t->rgba = (float *)calloc((size_t)t->cw * (size_t)t->ch * 4u, sizeof(float));
+    if (!t->rgba) t->rgba = (float *)bp_calloc_grande((size_t)t->cw * (size_t)t->ch * 4u, sizeof(float));
     if (!t->rgba) return;
     const double bw = t->region[2] - t->region[0], bh = t->region[3] - t->region[1];
     const bp_mat base = {(double)t->cw / bw, 0.0, 0.0, -(double)t->ch / bh,
@@ -750,7 +750,7 @@ static void bp_fj_lienzos(bp_doc *doc, bp_fj_rec *R, int num_threads) {
         if (!t->por_capas) continue;
         const int capas = bp_capas_cuantas(t->objetos), trazo = bp_capas_trazo(t->objetos);
         for (int k = 0; k < capas; k++) t->por_capas = t->por_capas && (k == trazo || T[t->rellenos[k]].rgba);
-        if (t->por_capas) t->rgba = (float *)calloc((size_t)t->cw * (size_t)t->ch * 4u, sizeof(float));
+        if (t->por_capas) t->rgba = (float *)bp_calloc_grande((size_t)t->cw * (size_t)t->ch * 4u, sizeof(float));
         t->por_capas = t->por_capas && t->rgba;
         if (t->por_capas) bp_fj_textura_rellenar(R, t, 0, trazo, num_threads);
     }

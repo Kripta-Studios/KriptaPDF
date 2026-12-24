@@ -1335,7 +1335,7 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
 #endif
         if (tw > 0 && th > 0) {
             size_t sz = (size_t)tw * (size_t)th * 4u;
-            float *tmp_rgba = (float *)calloc(sz, sizeof(float));
+            float *tmp_rgba = (float *)bp_calloc_grande(sz, sizeof(float));
             if (tmp_rgba) {
                 bp_surface tmp = {tw, th, tmp_rgba, false, NULL, surf->muestras};
                 bp_mat sub_ctm = form_ctm;
@@ -1455,7 +1455,7 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
     if (!cached_u8 && !aplazada) {
         size_t fpx = (size_t)cw * (size_t)ch;
         if (her && her->cobrar) bp_her_trabajo += BP_HER_COSTE(0, fpx);
-        float *frgba = (float *)calloc(fpx * 4u, sizeof(float));
+        float *frgba = (float *)bp_calloc_grande(fpx * 4u, sizeof(float));
         if (!frgba) {
             free(combined_lum);
             return;
@@ -1891,7 +1891,7 @@ static float *bp_render_smask_lum_g(bp_doc *doc, bp_arena *arena, bp_func_cache 
                             if (sh_obj && sh_obj->type == BP_VAL_STREAM && sh_obj->u.stream.dict &&
                                 !bp_dict_get_resolved(doc, arena, sh_obj->u.stream.dict, "BBox") &&
                                 bp_val_int(bp_dict_get_resolved(doc, arena, sh_obj->u.stream.dict, "ShadingType"), 0) == 5) {
-                                uint8_t *mrgba8 = (uint8_t *)calloc(npx * 4u, 1);
+                                uint8_t *mrgba8 = (uint8_t *)bp_calloc_grande(npx * 4u, 1);
                                 if (mrgba8) {
                                     bp_render_shading_type5_rgba8(doc, arena, sh_obj, local_ctm, w, h, mrgba8, num_threads);
                                     lum = (float *)malloc(npx * sizeof(float));
@@ -1919,7 +1919,7 @@ static float *bp_render_smask_lum_g(bp_doc *doc, bp_arena *arena, bp_func_cache 
                     }
 #endif
                     if (!lum && !tight_sm) {
-                        float *mrgba = (float *)calloc(npx * 4u, sizeof(float));
+                        float *mrgba = (float *)bp_calloc_grande(npx * 4u, sizeof(float));
                         if (!mrgba) { free(fdata); return NULL; }
                         bp_surface msurf = {w, h, mrgba, false, NULL, surf->muestras};
                         if (fdata && flen > 0) {
@@ -2235,7 +2235,7 @@ static void bp_sombrear(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
         if (smask_dict) cached = bp_sh_cache_lookup(doc, obj_num, surf->w, surf->h, ctm);
         if (!cached && tight_mem) {
             size_t npx = (size_t)surf->w * (size_t)surf->h;
-            uint8_t *srgba8 = (uint8_t *)calloc(npx * 4u, 1);
+            uint8_t *srgba8 = (uint8_t *)bp_calloc_grande(npx * 4u, 1);
             if (!srgba8) { free(propia); return; }
             bp_render_shading_type5_rgba8(doc, arena, sh_val, ctm, surf->w, surf->h, srgba8, num_threads);
             const float inv255 = 1.0f / 255.0f;
@@ -2260,7 +2260,7 @@ static void bp_sombrear(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
         bool owns = false;
         if (!cached) {
             size_t npx = (size_t)surf->w * (size_t)surf->h;
-            float *srgba = (float *)calloc(npx * 4u, sizeof(float));
+            float *srgba = (float *)bp_calloc_grande(npx * 4u, sizeof(float));
             if (!srgba) { free(propia); return; }
             bp_surface ts = {surf->w, surf->h, srgba, false, NULL, surf->muestras};
             bp_render_shading_type5(doc, arena, sh_val, ctm, NULL, 1.0f, BP_BM_NORMAL, &ts, num_threads);
@@ -2283,7 +2283,7 @@ static void bp_sombrear(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
         /* Mallas de triángulos y de parches (kripta_mallas_4_6_7.inc). */
         if (smask_dict != NULL) {
             size_t npx = (size_t)surf->w * (size_t)surf->h;
-            float *srgba = (float *)calloc(npx * 4u, sizeof(float));
+            float *srgba = (float *)bp_calloc_grande(npx * 4u, sizeof(float));
             if (!srgba) return;
             bp_surface ts = {surf->w, surf->h, srgba, false, NULL, surf->muestras};
             bp_render_shading_mesh(doc, arena, sh_val, ctm, NULL, NULL, 1.0f, BP_BM_NORMAL, &ts);
@@ -3382,7 +3382,7 @@ static bool bp_patron_con_fondo(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
     bp_eval_color(doc, arena, fc, cs, cs_obj, comps, nc, rgb);
 
     size_t npx = (size_t)surf->w * (size_t)surf->h;
-    float *trgba = (float *)calloc(npx * 4u, sizeof(float));
+    float *trgba = (float *)bp_calloc_grande(npx * 4u, sizeof(float));
     if (!trgba) return true;
     bp_surface ts = {surf->w, surf->h, trgba, false, NULL, surf->muestras};
     double bb[4];

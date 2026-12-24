@@ -719,6 +719,9 @@ bp_val *bp_dict_get_resolved(bp_doc *doc, bp_arena *arena, const bp_val *d, cons
 int bp_resolve_page(bp_doc *doc, bp_arena *arena, int page_idx, bp_page_resolved *out);
 bool bp_read_rect(bp_doc *doc, bp_arena *arena, bp_val *arr, double out[4]);
 bool bp_read_matrix(bp_doc *doc, bp_arena *arena, bp_val *arr, bp_mat *out);
+/* malloc y calloc para superficies que se escriben enteras: en páginas grandes si se puede. */
+void *bp_malloc_grande(size_t n);
+void *bp_calloc_grande(size_t n, size_t tam);
 float *bp_lienzo_tomar(bp_doc *doc, int w, int h, size_t *cap);
 void bp_lienzo_dejar(bp_doc *doc, float *p, size_t cap);
 

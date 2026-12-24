@@ -47,6 +47,38 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+/* Memoria para una superficie que se va a rellenar entera. En Linux con ARM y memoria de sobra (bp_detect_hw_limits), se
+ * pide alineada y en páginas de 2 MiB: con las de 4 KiB, cada una que se toca por primera vez entra en el núcleo, y un
+ * lienzo son miles. Es solo un aviso: sin páginas grandes todo sigue igual. Una superficie de la que solo se toca una
+ * parte va con malloc: aquí ocuparía más. Se suelta con free. */
+#define BP_PAG_GRANDE ((size_t)2u << 20)
+static atomic_bool bp_hay_grandes;
+
+void *bp_malloc_grande(size_t n) {
+#ifdef MADV_HUGEPAGE
+    if (n >= BP_PAG_GRANDE && n <= SIZE_MAX / 2u && atomic_load_explicit(&bp_hay_grandes, memory_order_relaxed)) {
+        size_t r = (n + BP_PAG_GRANDE - 1u) & ~(BP_PAG_GRANDE - 1u);
+        if (r - n > n / 16u) r = n; /* la cola se queda en páginas normales */
+        void *p = NULL;
+        if (posix_memalign(&p, BP_PAG_GRANDE, r) == 0) {
+            (void)madvise(p, r & ~(BP_PAG_GRANDE - 1u), MADV_HUGEPAGE);
+            return p;
+        }
+    }
+#endif
+    return malloc(n);
+}
+
+void *bp_calloc_grande(size_t n, size_t tam) {
+    if (tam == 0 || n > SIZE_MAX / 2u / tam || n * tam < BP_PAG_GRANDE ||
+        !atomic_load_explicit(&bp_hay_grandes, memory_order_relaxed)) {
+        return calloc(n, tam);
+    }
+    void *p = bp_malloc_grande(n * tam);
+    if (p) memset(p, 0, n * tam);
+    return p;
+}
+
 static void *bp_vm_alloc(size_t sz) {
     if (sz == 0) sz = 4096;
 #ifdef _WIN32
@@ -2598,6 +2630,9 @@ static void bp_detect_hw_limits(int *threads_out, size_t *mem_budget_out) {
          * Los bloques de hasta 32 MiB salen de las arenas y la cima libre se conserva hasta 64 MiB. */
         (void)mallopt(M_MMAP_THRESHOLD, 32 * 1024 * 1024);
         (void)mallopt(M_TOP_PAD, 64 * 1024 * 1024);
+#ifdef __aarch64__ /* en x86-64 pierden con muchos hilos (Zen 5, 32: guiones un 23 %, mallas un 16 %) */
+        atomic_store_explicit(&bp_hay_grandes, true, memory_order_relaxed);
+#endif
     }
 #endif
 #endif
@@ -2865,11 +2900,11 @@ float *bp_lienzo_tomar(bp_doc *doc, int w, int h, size_t *cap) {
     size_t holgado = lado * lado < npx * 2u ? lado * lado : npx * 2u;
     if (bp_lienzo_guardable(doc, holgado)) {
         *cap = holgado;
-        p = (float *)malloc(holgado * 4u * sizeof(float));
+        p = (float *)bp_malloc_grande(holgado * 4u * sizeof(float));
         if (p) return p;
     }
     *cap = npx;
-    return (float *)malloc(npx * 4u * sizeof(float));
+    return (float *)bp_malloc_grande(npx * 4u * sizeof(float));
 }
 
 void bp_lienzo_dejar(bp_doc *doc, float *p, size_t cap) {

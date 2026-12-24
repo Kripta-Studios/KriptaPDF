@@ -9,8 +9,8 @@
  *   - la tubería continua de G60 (kripta_deflate_tuberia.inc: zonas repartidas sin barreras, cosedor en
  *     serie, entrega en paralelo) descomprime el segmento con su propio hilo conductor;
  *   - lo decodificado se escribe en trozos FIJOS de AO_TROZO bytes del flujo (j * AO_TROZO), en un
- *     anillo de AO_VENT ranuras; el hilo que completa un trozo lo tokeniza con bp_pbin_on_chunk
- *     (la misma función de K5, ranura = j % AO_VENT);
+ *     anillo de W ranuras (AO_VENTANA, AO_VENT como mucho); el hilo que completa un trozo lo tokeniza con bp_pbin_on_chunk
+ *     (la misma función de K5, ranura = j % W);
  *   - el coordinador (este hilo, con los ganchos de A70) reproduce los trozos en orden, cada uno como
  *     una ranura de K5 (bp_k5_absorbe), mientras la tubería sigue.
  * Ejecución especulativa: el hilo que tokeniza un trozo adelanta lo que pintan sus puntos (ao_adelantar) suponiendo
@@ -19,7 +19,7 @@
  * Los cortes no dependen de hilos ni de tiempos (siempre j * AO_TROZO): el resultado es
  * determinista. El contenido que se ejecuta y su orden son los de K5.
  *
- * Contrapresión. Un productor espera si su trozo j >= sig + AO_VENT (sig: siguiente trozo que
+ * Contrapresión. Un productor espera si su trozo j >= sig + W (sig: siguiente trozo que
  * reproduce el coordinador). Las partes se mapean en el orden del flujo y cada parte de forma
  * secuencial, así que los bytes del trozo sig nunca los retiene un productor parado: no hay
  * interbloqueo. Si el coordinador abandona (memoria, discontinuidad), los productores salen con -1
@@ -44,8 +44,12 @@
  * despertar cuesta decenas de microsegundos; uno donde es barato (macOS), para que sigan cuanto antes. */
 #if defined(__linux__)
 #define AO_AVISO(W) ((W) / 2u)
+/* Trozos de la ventana: cuatro por hilo que lee. Las ranuras se usan por turno, así que se tocan todas aunque el
+ * coordinador vaya al día: con pocos hilos, la ventana entera solo añade memoria y fallos de página. */
+#define AO_VENTANA(h) (4u * (unsigned)(h) < AO_VENT ? 4u * (unsigned)(h) : (unsigned)AO_VENT)
 #else
 #define AO_AVISO(W) 1u
+#define AO_VENTANA(h) ((unsigned)AO_VENT)
 #endif
 #define AO_ZONA ((size_t)1024u * 1024u)
 #define AO_ZONA_INI ((size_t)256u * 1024u) /* 2 MiB decodificados, la medida de una parte, con razón 8 */
@@ -259,7 +263,7 @@ static int ao_tub_segmento(bp_k5_ctx *k, bp_doc *doc, const bp_cr_seg *sg, int n
     if (!t) return 1;
     t->k = k;
     t->T = AO_TROZO;
-    t->W = AO_VENT;
+    t->W = AO_VENTANA(h);
     for (unsigned r = 0; r < t->W; r++) {
         if (!(t->buf[r] = (uint8_t *)malloc(t->T))) {
             for (unsigned q = 0; q < r; q++) free(t->buf[q]);
