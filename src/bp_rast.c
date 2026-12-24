@@ -3759,6 +3759,8 @@ static double stroke_pad(const stroke_path_task *t) {
     return t->half_w * fmax(1.42, punta) + 2.0;
 }
 
+#define GUIONES_RECTA_AREA 4096 /* en un trazo con más, van por los centros, que cuesta un tercio */
+
 static void *stroke_path_worker(void *arg) {
     stroke_path_task *t = (stroke_path_task *)arg;
     if (t->segs) {
@@ -3769,7 +3771,7 @@ static void *stroke_path_worker(void *arg) {
                              t->r, t->g, t->b, t->eff_a, t->bm);
                 continue;
             }
-            if (recta_area_vale(sg->p0, sg->p1, t->half_w, t->line_cap, 1.0) && !recta_en_rejilla(sg->p0, sg->p1, t->half_w)) {
+            if (t->num_segs <= GUIONES_RECTA_AREA && recta_area_vale(sg->p0, sg->p1, t->half_w, t->line_cap, 1.0) && !recta_en_rejilla(sg->p0, sg->p1, t->half_w)) {
                 /* como la recta suelta */
                 recta_area_pintar(t->surf, t->clip_mask, sg->p0, sg->p1, t->half_w, t->band_y0, t->band_y1, t->r, t->g, t->b,
                                   t->eff_a, t->bm, false);
@@ -4415,8 +4417,8 @@ static double bp_guiones_parte(const double *dash_arr, int dash_len, const bp_gu
     return suma > 0.0 ? tinta / suma : 1.0;
 }
 
-/* Guiones por filas que se pintan por área, como mucho: a unos 100 ns, dos décimas de segundo. */
-#define GUIONES_AREA_TRABAJO 2097152.0
+/* Guiones por filas que se pintan por área, como mucho: a unos 3 us, una décima de segundo. Con más, el camino de siempre. */
+#define GUIONES_AREA_TRABAJO 32768.0
 
 static void trazo_pintar(const bp_path *path, bp_mat ctm,
                          double line_width, int line_cap, int line_join, double miter_limit,
@@ -4488,8 +4490,9 @@ static void trazo_pintar(const bp_path *path, bp_mat ctm,
         }
     }
 
-    const bool finos = dash_segs && line_cap == 0 && bp_guiones_finos(dash_arr, dash_len, largo, scale);
+    bool finos = dash_segs && line_cap == 0 && bp_guiones_finos(dash_arr, dash_len, largo, scale);
     if (finos && (double)num_dash_segs * fmin(2.0 * half_w + 2.0, surf->h) > GUIONES_AREA_TRABAJO) {
+        finos = false;
         double periodo;
         const double parte = bp_guiones_parte(dash_arr, dash_len, largo, &periodo);
         if (periodo * scale < 1.0) { /* demasiados: su tono, que es la media de cada píxel */
@@ -4508,7 +4511,7 @@ static void trazo_pintar(const bp_path *path, bp_mat ctm,
     }
 
     /* Los finos comparten píxeles: cada uno solo mira su parte, y compuestos por separado no suman. */
-    if ((finos && (double)num_dash_segs * fmin(2.0 * half_w + 2.0, surf->h) <= GUIONES_AREA_TRABAJO) ||
+    if (finos ||
         (dash_segs && num_dash_segs > 1 &&
          bp_guiones_se_componen(path, dash_arr, eff_dash_len, largo, scale, half_w, line_cap, punto_a, bm))) {
         if (!(lw_px < 1.0) || !trazo_fino_pintar(path, dash_segs, num_dash_segs, ctm, lw_px, line_cap, &pt, r, g, b, punto_a, bm, clip_mask,
