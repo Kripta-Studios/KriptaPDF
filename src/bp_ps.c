@@ -74,6 +74,7 @@ typedef double v4d __attribute__((vector_size(32)));
 #define BP_PS_STACK_MAX    256
 #define BP_PS_IR_REGS_MAX  512
 #define BP_PS_SLOT_MAX     64
+#define PS_LLAVES_MAX      64      /* niveles de llaves de las rutas que se llaman a sí mismas */
 #define BP_PS_DEG_TO_RAD   (M_PI / 180.0)
 #define BP_PS_RAD_TO_DEG   (180.0 / M_PI)
 
@@ -554,7 +555,7 @@ static bool ps_peep_if(ps_ast_scratch *scr, int base) {
 
 static bool ps_parse_proc(const uint8_t *src, size_t len, size_t *pos, ps_ast_node *out_proc,
                           ps_ast_arena *arena, ps_ast_scratch *scr, int depth) {
-    if (depth > 64) return false;
+    if (depth > PS_LLAVES_MAX) return false;    /* lo hace ps_compila_hondo */
     memset(out_proc, 0, sizeof(*out_proc));
     out_proc->kind = PS_AST_PROC;
     int base = scr->len;
@@ -2425,7 +2426,7 @@ typedef struct if_match_memo {
 } if_match_memo;
 
 static bool compile_proc_items(bp_ps_prog *prog, const ps_ast_node *raw_items, int raw_len, int depth) {
-    if (depth > 64) return false;
+    if (depth > PS_LLAVES_MAX) return false;
     ps_ast_node *norm = NULL;
     int len = 0;
     if (!normalize_proc_items(raw_items, raw_len, &norm, &len)) return false;
@@ -2642,6 +2643,8 @@ static bool compile_proc_items(bp_ps_prog *prog, const ps_ast_node *raw_items, i
 
 #endif
 
+#include "kripta_ps_llaves_hondas.inc"
+
 #if !defined(KRIPTA_E1)   /* con E1 lo hace e1_ps_compile_bytes */
 static bp_ps_prog *ps_compile_bytes(const uint8_t *src, size_t len) {
     ps_ast_node root;
@@ -2650,7 +2653,7 @@ static bp_ps_prog *ps_compile_bytes(const uint8_t *src, size_t len) {
     if (!ps_parse_program(src, len, &root, &arena, &scr)) {
         free(scr.items);
         ps_ast_arena_free(&arena);
-        return NULL;
+        return ps_compila_hondo(src, len);
     }
     free(scr.items);
 

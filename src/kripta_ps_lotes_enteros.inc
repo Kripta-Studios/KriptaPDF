@@ -2668,7 +2668,7 @@ static bp_ps_prog *e1_ps_compile_bytes(const uint8_t *src, size_t len, const bp_
     if (!ps_parse_program(src, len, &root, &arena, &scr)) {
         free(scr.items);
         ps_ast_arena_free(&arena);
-        return NULL;
+        return ps_compila_hondo(src, len);
     }
     free(scr.items);
     if (len >= KP16_GRANDE) {
