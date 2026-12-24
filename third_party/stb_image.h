@@ -842,6 +842,11 @@ static int stbi__sse2_available(void)
 
 #ifdef STBI_NEON
 #include <arm_neon.h>
+// Sums that wrap around: with corrupt coefficients they overflow, and gcc writes vaddq_s16 as a signed + (undefined).
+static inline int16x8_t stbi__sum16(int16x8_t a, int16x8_t b) { return vreinterpretq_s16_u16(vaddq_u16(vreinterpretq_u16_s16(a), vreinterpretq_u16_s16(b))); }
+static inline int16x8_t stbi__dif16(int16x8_t a, int16x8_t b) { return vreinterpretq_s16_u16(vsubq_u16(vreinterpretq_u16_s16(a), vreinterpretq_u16_s16(b))); }
+static inline int32x4_t stbi__sum32(int32x4_t a, int32x4_t b) { return vreinterpretq_s32_u32(vaddq_u32(vreinterpretq_u32_s32(a), vreinterpretq_u32_s32(b))); }
+static inline int32x4_t stbi__dif32(int32x4_t a, int32x4_t b) { return vreinterpretq_s32_u32(vsubq_u32(vreinterpretq_u32_s32(a), vreinterpretq_u32_s32(b))); }
 #ifdef _MSC_VER
 #define STBI__SIMD_ALIGN(type, name) __declspec(align(16)) type name
 #else
@@ -3019,13 +3024,13 @@ static void stbi__idct_simd(stbi_uc *out, int out_stride, short data[64])
 
 // wide add
 #define dct_wadd(out, a, b) \
-   int32x4_t out##_l = vaddq_s32(a##_l, b##_l); \
-   int32x4_t out##_h = vaddq_s32(a##_h, b##_h)
+   int32x4_t out##_l = stbi__sum32(a##_l, b##_l); \
+   int32x4_t out##_h = stbi__sum32(a##_h, b##_h)
 
 // wide sub
 #define dct_wsub(out, a, b) \
-   int32x4_t out##_l = vsubq_s32(a##_l, b##_l); \
-   int32x4_t out##_h = vsubq_s32(a##_h, b##_h)
+   int32x4_t out##_l = stbi__dif32(a##_l, b##_l); \
+   int32x4_t out##_h = stbi__dif32(a##_h, b##_h)
 
 // butterfly a/b, then shift using "shiftop" by "s" and pack
 #define dct_bfly32o(out0,out1, a,b,shiftop,s) \
@@ -3039,12 +3044,12 @@ static void stbi__idct_simd(stbi_uc *out, int out_stride, short data[64])
 #define dct_pass(shiftop, shift) \
    { \
       /* even part */ \
-      int16x8_t sum26 = vaddq_s16(row2, row6); \
+      int16x8_t sum26 = stbi__sum16(row2, row6); \
       dct_long_mul(p1e, sum26, rot0_0); \
       dct_long_mac(t2e, p1e, row6, rot0_1); \
       dct_long_mac(t3e, p1e, row2, rot0_2); \
-      int16x8_t sum04 = vaddq_s16(row0, row4); \
-      int16x8_t dif04 = vsubq_s16(row0, row4); \
+      int16x8_t sum04 = stbi__sum16(row0, row4); \
+      int16x8_t dif04 = stbi__dif16(row0, row4); \
       dct_widen(t0e, sum04); \
       dct_widen(t1e, dif04); \
       dct_wadd(x0, t0e, t3e); \
@@ -3052,11 +3057,11 @@ static void stbi__idct_simd(stbi_uc *out, int out_stride, short data[64])
       dct_wadd(x1, t1e, t2e); \
       dct_wsub(x2, t1e, t2e); \
       /* odd part */ \
-      int16x8_t sum15 = vaddq_s16(row1, row5); \
-      int16x8_t sum17 = vaddq_s16(row1, row7); \
-      int16x8_t sum35 = vaddq_s16(row3, row5); \
-      int16x8_t sum37 = vaddq_s16(row3, row7); \
-      int16x8_t sumodd = vaddq_s16(sum17, sum35); \
+      int16x8_t sum15 = stbi__sum16(row1, row5); \
+      int16x8_t sum17 = stbi__sum16(row1, row7); \
+      int16x8_t sum35 = stbi__sum16(row3, row5); \
+      int16x8_t sum37 = stbi__sum16(row3, row7); \
+      int16x8_t sumodd = stbi__sum16(sum17, sum35); \
       dct_long_mul(p5o, sumodd, rot1_0); \
       dct_long_mac(p1o, p5o, sum17, rot1_1); \
       dct_long_mac(p2o, p5o, sum35, rot1_2); \
@@ -3087,7 +3092,7 @@ static void stbi__idct_simd(stbi_uc *out, int out_stride, short data[64])
    row7 = vld1q_s16(data + 7*8);
 
    // add DC bias
-   row0 = vaddq_s16(row0, vsetq_lane_s16(1024, vdupq_n_s16(0), 0));
+   row0 = stbi__sum16(row0, vsetq_lane_s16(1024, vdupq_n_s16(0), 0));
 
    // column pass
    dct_pass(vrshrn_n_s32, 10);
@@ -3952,7 +3957,7 @@ static stbi_uc *stbi__resample_row_hv_2_simd(stbi_uc *out, stbi_uc *in_near, stb
       uint8x8_t nearb = vld1_u8(in_near + i);
       int16x8_t diff  = vreinterpretq_s16_u16(vsubl_u8(farb, nearb));
       int16x8_t nears = vreinterpretq_s16_u16(vshll_n_u8(nearb, 2));
-      int16x8_t curr  = vaddq_s16(nears, diff); // current row
+      int16x8_t curr  = stbi__sum16(nears, diff); // current row
 
       // horizontal filter works the same based on shifted vers of current
       // row. "prev" is current row shifted right by 1 pixel; we need to
@@ -3969,10 +3974,10 @@ static stbi_uc *stbi__resample_row_hv_2_simd(stbi_uc *out, stbi_uc *in_near, stb
       // odd  pixels = 3*cur + next = cur*4 + (next - cur)
       // note the shared term.
       int16x8_t curs = vshlq_n_s16(curr, 2);
-      int16x8_t prvd = vsubq_s16(prev, curr);
-      int16x8_t nxtd = vsubq_s16(next, curr);
-      int16x8_t even = vaddq_s16(curs, prvd);
-      int16x8_t odd  = vaddq_s16(curs, nxtd);
+      int16x8_t prvd = stbi__dif16(prev, curr);
+      int16x8_t nxtd = stbi__dif16(next, curr);
+      int16x8_t even = stbi__sum16(curs, prvd);
+      int16x8_t odd  = stbi__sum16(curs, nxtd);
 
       // undo scaling and round, then store with even/odd phases interleaved
       uint8x8x2_t o;
@@ -4176,9 +4181,9 @@ static void stbi__YCbCr_to_RGB_simd(stbi_uc *out, stbi_uc const *y, stbi_uc cons
          int16x8_t cb0 = vqdmulhq_s16(cbw, cb_const0);
          int16x8_t cr1 = vqdmulhq_s16(crw, cr_const1);
          int16x8_t cb1 = vqdmulhq_s16(cbw, cb_const1);
-         int16x8_t rws = vaddq_s16(yws, cr0);
-         int16x8_t gws = vaddq_s16(vaddq_s16(yws, cb0), cr1);
-         int16x8_t bws = vaddq_s16(yws, cb1);
+         int16x8_t rws = stbi__sum16(yws, cr0);
+         int16x8_t gws = stbi__sum16(stbi__sum16(yws, cb0), cr1);
+         int16x8_t bws = stbi__sum16(yws, cb1);
 
          // undo scaling, round, convert to byte
          uint8x8x4_t o;
@@ -4211,9 +4216,9 @@ static void stbi__YCbCr_to_RGB_simd(stbi_uc *out, stbi_uc const *y, stbi_uc cons
             int16x8_t yws = vreinterpretq_s16_u16(vshll_n_u8(k ? vget_high_u8(yb) : vget_low_u8(yb), 4));
             int16x8_t crw = vshll_n_s8(k ? vget_high_s8(cr) : vget_low_s8(cr), 7);
             int16x8_t cbw = vshll_n_s8(k ? vget_high_s8(cb) : vget_low_s8(cb), 7);
-            m[0][k] = vqrshrun_n_s16(vaddq_s16(yws, vqdmulhq_s16(crw, cr_const0)), 4);
-            m[1][k] = vqrshrun_n_s16(vaddq_s16(vaddq_s16(yws, vqdmulhq_s16(cbw, cb_const0)), vqdmulhq_s16(crw, cr_const1)), 4);
-            m[2][k] = vqrshrun_n_s16(vaddq_s16(yws, vqdmulhq_s16(cbw, cb_const1)), 4);
+            m[0][k] = vqrshrun_n_s16(stbi__sum16(yws, vqdmulhq_s16(crw, cr_const0)), 4);
+            m[1][k] = vqrshrun_n_s16(stbi__sum16(stbi__sum16(yws, vqdmulhq_s16(cbw, cb_const0)), vqdmulhq_s16(crw, cr_const1)), 4);
+            m[2][k] = vqrshrun_n_s16(stbi__sum16(yws, vqdmulhq_s16(cbw, cb_const1)), 4);
          }
          o.val[0] = vcombine_u8(m[0][0], m[0][1]);
          o.val[1] = vcombine_u8(m[1][0], m[1][1]);
