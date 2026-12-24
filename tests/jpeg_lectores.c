@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* Prueba del lector de JPEG de 64 bits (Kripta Studios; third_party/stb_image.h). Los JPEG de base se leen con un búfer
  * de 64 bits y tablas propias, y al llegar a un marcador, a bytes de relleno o al final sigue el lector de siempre; al
- * leer con funciones (stbi_load_from_callbacks) se usa solo este. Los dos tienen que dar lo mismo, también con el
+ * leer con funciones (stbi_load_from_callbacks) y en las imágenes pequeñas se usa solo este. Los dos tienen que dar lo mismo, también con el
  * archivo cortado o con bytes cambiados. Y los núcleos SIMD, lo mismo que los genéricos con valores de una imagen.
  * Los JPEG se escriben aquí con coeficientes al azar: gris, 4:4:4, 4:2:2, 4:2:0, 4:1:1, RGB y CMYK, con y sin
  * intervalos de reinicio, y con códigos de Huffman de 2 a 16 bits. Sale con 0 si todo va bien. */
@@ -14,7 +14,8 @@
 #define STB_IMAGE_IMPLEMENTATION
 #define STB_IMAGE_STATIC
 #define STBI_NO_STDIO
-#define STBI__RAP_MIN 0 /* el lector de 64 bits también en las imágenes pequeñas */
+static unsigned long long rap_min = 1; /* desde cuántos píxeles se usa el de 64 bits */
+#define STBI__RAP_MIN rap_min
 #include "../third_party/stb_image.h"
 
 static uint32_t semilla = 20261224;
@@ -129,7 +130,7 @@ static int f_leer(void *u, char *d, int n) {
 static void f_saltar(void *u, int n) { fuente *f = (fuente *)u; f->p = (size_t)n > f->n - f->p ? f->n : f->p + (size_t)n; }
 static int f_fin(void *u) { return ((fuente *)u)->p >= ((fuente *)u)->n; }
 
-/* modo 0: de memoria; 1: con funciones; 2: de memoria y con los núcleos genéricos */
+/* modo 0: de memoria; 1: con funciones; 2: de memoria y con los núcleos genéricos; 3: de memoria con el lector de siempre */
 static uint8_t *leer(const uint8_t *b, size_t n, int modo, int req, int *w, int *h) {
     int c;
     if (modo == 1) {
@@ -138,6 +139,12 @@ static uint8_t *leer(const uint8_t *b, size_t n, int modo, int req, int *w, int 
         return stbi_load_from_callbacks(&io, &f, w, h, &c, req);
     }
     if (modo == 0) return stbi_load_from_memory(b, (int)n, w, h, &c, req);
+    if (modo == 3) {
+        rap_min = ~0ull;
+        uint8_t *r = stbi_load_from_memory(b, (int)n, w, h, &c, req);
+        rap_min = 1;
+        return r;
+    }
     stbi__context s;
     stbi__start_mem(&s, b, (int)n);
     stbi__jpeg *j = (stbi__jpeg *)calloc(1, sizeof(*j));
@@ -150,11 +157,11 @@ static uint8_t *leer(const uint8_t *b, size_t n, int modo, int req, int *w, int 
     free(j);
     return r;
 }
-/* 1 si dan lo mismo; en *hay, si hay imagen */
+/* 1 si dan lo mismo; en *hay, si hay imagen. Con funciones no se acepta una pasada completa sin el EOI, y de memoria sí. */
 static int igual(const uint8_t *b, size_t n, int modo, int req, int *hay) {
     int w = 0, h = 0, w2 = 0, h2 = 0;
     uint8_t *x = leer(b, n, 0, req, &w, &h), *y = leer(b, n, modo, req, &w2, &h2);
-    const int ok = !x || !y ? !x && !y : w == w2 && h == h2 && !memcmp(x, y, (size_t)w * (size_t)h * (size_t)req);
+    const int ok = !x || !y ? !y && (!x || modo == 1) : w == w2 && h == h2 && !memcmp(x, y, (size_t)w * (size_t)h * (size_t)req);
     *hay = x != NULL;
     stbi_image_free(x);
     stbi_image_free(y);
@@ -171,7 +178,7 @@ int main(void) {
             const int w = 1 + (int)azar(k ? 180 : 9), h = 1 + (int)azar(90), reinicio = k % 2 ? 1 + (int)azar(9) : 0;
             sal s = hacer(&formas[f], w, h, reinicio);
             for (int req = 1; req <= 4; req++)
-                for (int modo = 1; modo <= 2; modo++) {
+                for (int modo = 1; modo <= 3; modo++) {
                     int hay, ok = igual(s.b, s.n, modo, req, &hay);
                     COMPROBAR(ok && hay, "%s de %d x %d, reinicio %d, %d componentes, modo %d", formas[f].nombre, w, h, reinicio, req, modo);
                 }
@@ -181,7 +188,7 @@ int main(void) {
                 if (!t) return 2;
                 memcpy(t, s.b, n);
                 for (uint32_t c = m % 3 ? 1 + azar(3) : 0; c > 0; c--) t[azar(4) ? n - 1 - azar((uint32_t)n / 2) : azar((uint32_t)n)] = (uint8_t)(azar(3) ? azar(256) : 255);
-                int hay, ok = igual(t, n, 1, 3, &hay);
+                int hay, ok = igual(t, n, 1, 3, &hay) && igual(t, n, 3, 3, &hay);
                 COMPROBAR(ok, "%s de %d x %d, reinicio %d, estropeado %d", formas[f].nombre, w, h, reinicio, m);
                 leidos += hay;
                 free(t);
