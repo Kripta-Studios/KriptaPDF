@@ -9495,6 +9495,7 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
             }
             bp_mat band_ctm = base_ctm;
             band_ctm.f -= (double)y0;
+            bp_c1_pagina_de(&page, band_ctm);
             bp_surface bsurf = {wpx, bh, rgba_f, false, NULL, 0.0f};
             bp_arena band_arena;
             bp_arena_init(&band_arena, 16 * 1024);

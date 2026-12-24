@@ -1902,8 +1902,10 @@ static c1_tanda *c1_siguiente(bp_c1_lote *l) {
  * recortes más? El borde del primero es entonces el de fuera de la serie, y se dibuja con su área, como los de dentro.
  * Los demás siguen como siempre: el de varios tramos en binario, que es lo que hace que casen sin junta las piezas contiguas de
  * un dibujo, cada una con su recorte (y a veces otro dentro), y el círculo con las aristas de su ruta, como el relleno de la
- * misma ruta. La página es la del documento y no la superficie: así una tesela decide lo mismo que la página entera. */
+ * misma ruta. La página es la del documento y no la superficie: así una tesela decide lo mismo que la página entera. Las
+ * cajas pueden venir redondeadas a 1/16 px o no, según lo que se salgan (bp_rect_batch_push): se comparan en esa rejilla. */
 enum { C1_SERIE = 8 };
+#define C1_DIECISEISAVO(v) floor((double)(v) * 16.0 + 0.5)
 static bool c1_abre_serie(const bp_c1_lote *l, const c1_tanda *t) {
     if (l->filas_listas || t->nops < 2 + C1_SERIE || t->ops[0].tipo != C1_RECORTE) return false;
     const c1_op *o = &t->ops[1];
@@ -1914,7 +1916,8 @@ static bool c1_abre_serie(const bp_c1_lote *l, const c1_tanda *t) {
     if (o->tipo == C1_RECTS && o->rect_opaco) {
         const float *R = (const float *)(t->arena + o->o_rect);
         for (int i = 0; i < o->nrect && !pagina; i++, R += 4) {
-            pagina = R[0] <= g[0] + m && R[1] <= g[1] + m && R[2] >= g[2] - m && R[3] >= g[3] - m;
+            pagina = C1_DIECISEISAVO(R[0]) <= C1_DIECISEISAVO(g[0] + m) && C1_DIECISEISAVO(R[1]) <= C1_DIECISEISAVO(g[1] + m) &&
+                     C1_DIECISEISAVO(R[2]) >= C1_DIECISEISAVO(g[2] - m) && C1_DIECISEISAVO(R[3]) >= C1_DIECISEISAVO(g[3] - m);
         }
     } else if (o->tipo == C1_RUTA) {
         bp_path p;

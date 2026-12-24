@@ -486,10 +486,9 @@ static void probar_piezas(int dentro) {
     COMPROBAR(malos == 0, "piezas contiguas%s: %d píxeles de la junta dejan ver el fondo", dentro ? " con otro recorte dentro" : "", malos);
 }
 
-/* Una serie de recortes por teselas da lo mismo que entera. El relleno que sigue al primero es la página, o sus dos mitades,
- * que por separado no lo son aunque cada una cubra teselas enteras. */
-static void probar_teselas(int circulo, int mitades) {
-    enum { TESELA = LADO / 4 };
+/* Página cuadrada de lado ancho con una serie de 12 recortes. El relleno que sigue al primero es la página, o sus dos
+ * mitades, que por separado no lo son aunque cada una cubra teselas enteras. */
+static bp_doc *abrir_serie(pdf *p, int circulo, int mitades, double ancho) {
     texto t = {0};
     for (int i = 0; i < 12; i++) {
         const double q = 46.0 - i, h = 4.0 / 3.0 * tan(M_PI / 16.0) * q;
@@ -504,28 +503,43 @@ static void probar_teselas(int circulo, int mitades) {
             estrella(&t, 50.0, 50.0, 36.0 - i, 1.25, 8, 1, 0.1 + 0.02 * i, 1);
         }
         poner(&t, "W n 0.%d 0.2 0.9 rg ", i % 10);
-        poner(&t, i == 0 && mitades ? "0 0 100 50 re f 0.9 0.1 0.3 rg 0 50 100 50 re f\n" : "0 0 100 100 re f\n");
+        if (i == 0 && mitades) poner(&t, "0 0 %.3f %.3f re f 0.9 0.1 0.3 rg 0 %.3f %.3f 50 re f\n", ancho, ancho - 50.0, ancho - 50.0, ancho);
+        else poner(&t, "0 0 %.3f %.3f re f\n", ancho, ancho);
     }
+    pdf_arbol(p, 1, 3, 1);
+    pdf_objeto(p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %.3f %.3f] /Contents 4 0 R >>", ancho, ancho);
+    pdf_contenido(p, t.b);
+    pdf_acabar(p);
+    free(t.b);
+    return pdf_abrir(p);
+}
+
+/* La zona de lado x lado píxeles que empieza en (x0, y0), a dos píxeles por unidad. */
+static void ventana(bp_doc *d, double ancho, int x0, int y0, int lado, uint8_t *a) {
+    bp_render_opts o;
+    memset(&o, 0, sizeof o);
+    o.num_threads = 2;
+    o.use_viewport = 1;
+    o.vx0 = x0 / (2.0 * ancho);
+    o.vx1 = (x0 + lado) / (2.0 * ancho);
+    o.vy0 = y0 / (2.0 * ancho);
+    o.vy1 = (y0 + lado) / (2.0 * ancho);
+    COMPROBAR(bp_render_page(d, 0, lado, lado, &o, a) == 0, "teselas: no dibuja la de (%d, %d)", x0, y0);
+}
+
+/* La serie por teselas da lo mismo que en una pieza, también si la página no mide un número entero de píxeles: el relleno
+ * llega entonces redondeado a 1/16 px en unas teselas y sin redondear en otras. */
+static void probar_teselas(int circulo, int mitades, double ancho) {
+    enum { TESELA = LADO / 4 };
     pdf p = {0};
-    pdf_arbol(&p, 1, 3, 1);
-    pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R >>");
-    pdf_contenido(&p, t.b);
-    pdf_acabar(&p);
-    bp_doc *d = pdf_abrir(&p);
-    dibujar(d, 0, LADO, LADO, 2, px[0]);
+    bp_doc *d = abrir_serie(&p, circulo, mitades, ancho);
+    if (ancho == 100.0) dibujar(d, 0, LADO, LADO, 2, px[0]);
+    else ventana(d, ancho, 0, 0, LADO, px[0]);
     int malos = 0;
     static uint8_t tes[TESELA * TESELA * 4];
     for (int v = 0; v < 16; v++) {
         const int x0 = v % 4 * TESELA, y0 = v / 4 * TESELA;
-        bp_render_opts o;
-        memset(&o, 0, sizeof o);
-        o.num_threads = 2;
-        o.use_viewport = 1;
-        o.vx0 = v % 4 / 4.0;
-        o.vx1 = o.vx0 + 0.25;
-        o.vy0 = v / 4 / 4.0;
-        o.vy1 = o.vy0 + 0.25;
-        COMPROBAR(bp_render_page(d, 0, TESELA, TESELA, &o, tes) == 0, "teselas: no dibuja la %d", v);
+        ventana(d, ancho, x0, y0, TESELA, tes);
         for (int i = 0; i < TESELA * TESELA * 4; i++) {
             const int x = x0 + i / 4 % TESELA, y = y0 + i / 4 / TESELA;
             malos += abs((int)tes[i] - (int)px[0][4 * (y * LADO + x) + i % 4]) > 1;
@@ -533,15 +547,39 @@ static void probar_teselas(int circulo, int mitades) {
     }
     bp_close(d);
     pdf_liberar(&p);
-    free(t.b);
-    COMPROBAR(malos == 0, "teselas, %s primero%s: %d canales distintos de los de la página entera", circulo ? "círculo" : "estrella",
-              mitades ? " y dos mitades" : "", malos);
+    COMPROBAR(malos == 0, "teselas de %.3f, %s primero%s: %d canales distintos de los de una pieza", ancho,
+              circulo ? "círculo" : "estrella", mitades ? " y dos mitades" : "", malos);
+}
+
+/* Con poca memoria la página se pinta por bandas, cada una con su origen, y sale igual. La última, que deja puesto el límite. */
+static void probar_bandas(void) {
+    enum { N = 512 };
+    static uint8_t a[2][2][N * N * 4];
+    static const char *const mib[] = {"", "32", "56", "80"};
+    for (int k = 0; k < 4; k++) {
+#ifdef _WIN32
+        if (k) _putenv_s("KRET_PDF_MEM_MB", mib[k]);
+#else
+        if (k) setenv("KRET_PDF_MEM_MB", mib[k], 1);
+#endif
+        for (int circulo = 0; circulo < 2; circulo++) {
+            pdf p = {0};
+            bp_doc *d = abrir_serie(&p, circulo, 0, 100.0);
+            dibujar(d, 0, N, N, 2, a[circulo][k > 0]);
+            bp_close(d);
+            pdf_liberar(&p);
+            int malos = 0;
+            for (size_t i = 0; k && i < sizeof a[0][0]; i++) malos += abs((int)a[circulo][0][i] - (int)a[circulo][1][i]) > 1;
+            COMPROBAR(malos == 0, "bandas con %s MiB, %s primero: %d canales distintos", mib[k], circulo ? "círculo" : "estrella", malos);
+        }
+    }
 }
 
 int main(void) {
     probar_piezas(0);
     probar_piezas(1);
-    for (int v = 0; v < 4; v++) probar_teselas(v & 1, v >> 1);
+    static const double anchos[] = {100.0, 100.015, 100.22, 100.36};
+    for (int v = 0; v < 16; v++) probar_teselas(v & 1, v >> 1 & 1, anchos[v >> 2]);
     probar_agotar();
     probar_momento();
     probar_cajas();
@@ -584,5 +622,6 @@ int main(void) {
         {"casi sin rellenos", ESTRELLA, 8, {"W", "W"}, 0, 3},
     };
     for (size_t i = 0; i < sizeof casos / sizeof casos[0]; i++) probar(&casos[i]);
+    probar_bandas();
     return resultado("recortes_varios");
 }
