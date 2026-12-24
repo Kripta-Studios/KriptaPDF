@@ -4216,9 +4216,11 @@ static void *bp_caja_obrero(void *arg) {
  * color sale de cada muestra por separado (gris, RGB, CMYK o indexada, sin tinta, sin Cal, y con /Decode solo en gris
  * y RGB y dentro de [0, 1], donde conmuta con la media) y están todas sus filas. Devuelve false sin pintar nada si no. */
 /* La imagen vale para la caja exacta: de 8 bits, en gris, RGB, CMYK o indexada, sin tinta ni Cal, con /Decode solo en gris
- * y RGB y dentro de [0, 1] (donde conmuta con la media), y con todas sus filas. */
+ * y RGB y dentro de [0, 1] (donde conmuta con la media), con todas sus filas y con BP_CAJA_MIN_MUESTRAS al menos. */
+#define BP_CAJA_MIN_MUESTRAS 16384 /* por debajo, preparar el reparto cuesta más que lo que ahorra */
 static bool bp_imagen_caja_vale(const bp_image_info *info, size_t pixels_len, size_t row_bytes) {
     if (info->bpc != 8 || info->is_mask || info->transformacion || info->tinta || info->cal.hay) return false;
+    if ((uint64_t)info->img_w * (uint64_t)info->img_h < BP_CAJA_MIN_MUESTRAS) return false;
     const int comps = info->cs_type == BP_CS_RGB ? 3 : info->cs_type == BP_CS_CMYK ? 4 : 1;
     if (!(info->cs_type == BP_CS_RGB || info->cs_type == BP_CS_GRAY || info->cs_type == BP_CS_CMYK ||
           info->cs_type == BP_CS_INDEXED) || info->comps != comps)
