@@ -1009,6 +1009,7 @@ typedef struct bp_image_info {
     bool is_jpx;
     bool sin_cs;       /* el diccionario no da /ColorSpace */
     int jpx_bits;      /* los de las muestras de un JPX, que salen a 8 */
+    bool suave;        /* /Interpolate true */
     bool is_flate;
     bool is_raw;
     int predictor;
@@ -1273,6 +1274,8 @@ static bool bp_parse_image_info(bp_doc *doc, bp_arena *arena, const bp_val *img_
 
     bp_val *im_val = bp_dict_get_resolved(doc, arena, dict, "ImageMask");
     info->is_mask = (im_val && im_val->type == BP_VAL_BOOL && im_val->u.b != 0);
+    const bp_val *suave = bp_dict_get_resolved(doc, arena, dict, "Interpolate");
+    info->suave = suave && suave->type == BP_VAL_BOOL && suave->u.b != 0;
 
     bp_val *filter_val = bp_dict_get_resolved(doc, arena, dict, "Filter");
     const bp_val *ultimo = filter_val && filter_val->type == BP_VAL_ARRAY && filter_val->u.arr.len > 0
@@ -4229,11 +4232,17 @@ static inline bp_caja_muestras bp_caja_de(double sx, double sy, double step_x, d
                               (iy1 - iy0 > 8) ? (iy1 - iy0) / 8 : 1};
 }
 
+/* ISO 32000-1, 8.9.5.3: con /Interpolate, el color de una muestra va pasando al de sus vecinas. Sin él, las plantillas y las
+ * de paleta llevan el de la muestra en la que caen; las demás se reparten siempre. */
+static inline bool bp_ampliada_nitida(const bp_image_info *info) {
+    return !info->suave && (info->is_mask || info->cs_type == BP_CS_INDEXED);
+}
+
 static void *bp_render_normal_worker(void *arg) {
     bp_norm_worker_args *w = (bp_norm_worker_args *)arg;
     const bp_image_info *info = w->info;
     bp_mat inv = w->inv_ctm;
-    bool use_nearest = (info->is_mask || info->cs_type == BP_CS_INDEXED);
+    bool use_nearest = bp_ampliada_nitida(info);
     bool downsample = (w->step_x > 1.5 || w->step_y > 1.5);
 
     for (int dy = w->y_start; dy < w->y_end; dy++) {
@@ -4506,7 +4515,7 @@ typedef struct bp_mask_worker_args {
     const bp_image_info *info;
     int64_t native_w, native_h;
     const bp_image_mask *smask;
-    const bp_image_mask *fina; /* en vez de smask, si tiene más muestras que la imagen (bp_mask_fina) */
+    const bp_image_mask *fina; /* en vez de smask, si no mide lo mismo que la imagen (bp_mask_fina) */
     const double *colorkey;
     float *tabla; /* bp_mask_muestra de cada muestra de la imagen (RGBA, por filas), o NULL */
     bp_mat inv_ctm;
@@ -4557,8 +4566,9 @@ static void *bp_mask_tabla_worker(void *arg) {
     return NULL;
 }
 
-/* El alfa en (u, v) de una máscara con más muestras que la imagen, leída en su propia rejilla (una imagen de 2 x 2
- * con el color y una máscara de cientos con las letras): por las muestras de la imagen se perdería el detalle. */
+/* El alfa en (u, v) de una máscara con otras medidas que la imagen, leída en su propia rejilla (8.9.6.3 y 11.6.5.3: las dos
+ * llenan el mismo cuadrado unidad). Por las muestras de la imagen se perdería el detalle de una más fina, y los bordes de
+ * una más basta caerían donde no son. */
 static float bp_mask_fina(const bp_mask_worker_args *w, double u, double v) {
     const bp_image_mask *m = w->fina;
     const int64_t mw = m->info.img_w, mh = m->info.img_h;
@@ -4574,6 +4584,7 @@ static float bp_mask_fina(const bp_mask_worker_args *w, double u, double v) {
         }
         return cnt ? suma / (float)cnt : 0.0f;
     }
+    if (bp_ampliada_nitida(&m->info)) return bp_smask_alpha(m, mw, mh, (int64_t)floor(sx), (int64_t)floor(sy));
     const double fx = sx - 0.5, fy = sy - 0.5;
     const int64_t x0 = (int64_t)floor(fx), y0 = (int64_t)floor(fy);
     const float tx = (float)(fx - (double)x0), ty = (float)(fy - (double)y0);
@@ -4600,7 +4611,7 @@ static void *bp_render_masked_worker(void *arg) {
     bp_mask_worker_args *w = (bp_mask_worker_args *)arg;
     const bp_image_info *info = w->info;
     bp_mat inv = w->inv_ctm;
-    bool use_nearest = info->cs_type == BP_CS_INDEXED;
+    bool use_nearest = bp_ampliada_nitida(info);
     bool downsample = (w->step_x > 1.5 || w->step_y > 1.5);
 
     for (int dy = w->y_start; dy < w->y_end; dy++) {
@@ -4940,7 +4951,7 @@ typedef struct bp_cajam_tarea {
     size_t raw_len, row_bytes;
     const bp_image_info *info;
     const bp_image_mask *mascara; /* la de la imagen: misma rejilla o más gruesa; o NULL */
-    const bp_image_mask *fina;    /* la más fina, en la segunda pasada; o NULL */
+    const bp_image_mask *fina;    /* la de otra medida, en la segunda pasada; o NULL */
     const bp_reparto *rp;
     const int *dy;
     const uint32_t *peso;
@@ -5041,7 +5052,7 @@ static bool bp_cajam_pasada(const uint8_t *raw, size_t raw_len, size_t row_bytes
 }
 
 /* bp_render_masked_worker con reducción, por áreas (bp_cajam_obrero), para una imagen de 8 bits alineada y reducida en
- * los dos ejes, como en bp_imagen_caja, con /SMask o /Mask plantilla (smask, y fina si es la más fina) y sin clave de
+ * los dos ejes, como en bp_imagen_caja, con /SMask o /Mask plantilla (smask, y fina si no mide lo mismo que la imagen) y sin clave de
  * color ni tinta. false sin pintar nada si no se puede. */
 static bool bp_imagen_caja_mascara(const bp_doc *doc, const uint8_t *pixels, size_t pixels_len, size_t row_bytes,
                                    const bp_image_info *info, const bp_image_mask *smask, bool fina, bp_mat ctm,
@@ -5336,7 +5347,7 @@ static int bp_pintar_imagen(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
         pthread_t mtid[32];
         bool mok[32] = {0};
         bp_mask_worker_args margs[32];
-        const bool fina = smask_on && (smask.info.img_w > info.img_w || smask.info.img_h > info.img_h);
+        const bool fina = smask_on && (smask.info.img_w != info.img_w || smask.info.img_h != info.img_h);
         if ((step_x > 1.5 || step_y > 1.5) && smask_on && !has_colorkey && !info.tinta &&
             bp_imagen_caja_mascara(doc, pixels, pixels_len, row_bytes, &info, &smask, fina, ctm, inv_ctm, alpha, bm, surf,
                                    dx0, dy0, dx1, dy1, num_threads)) {
