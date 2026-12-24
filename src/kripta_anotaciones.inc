@@ -5,8 +5,12 @@
  * Hidden o NoView en /F, las de /OC apagado y, con Invisible, las de un tipo que no es de la norma. Con NoRotate, en una
  * página con /Rotate la apariencia se queda derecha: gira alrededor de la esquina superior izquierda del /Rect. En vez de pintar a mano, se arma un contenido pequeño
  * («q a b c d e f cm /An Do Q» por anotación) con unos recursos cuyo /XObject apunta a cada apariencia, y se
- * ejecuta con el intérprete de siempre: el Do ya aplica /Matrix, recorte por /BBox, grupos y /OC de la forma.
+ * ejecuta con el intérprete de siempre: el Do ya aplica /Matrix, recorte por /BBox, grupos y /OC de la forma. Las
+ * anotaciones de dibujo sin /AP /N se escriben ahí mismo (kripta_anot_dibujadas.inc), con su /CA en un /ExtGState; las
+ * demás sin él (enlaces, notas, sellos, campos…) no se dibujan.
  * Código propio de Kripta Studios. */
+
+#include "kripta_anot_dibujadas.inc"
 
 #define BP_ANOT_MAX 4096
 
@@ -21,6 +25,24 @@ static bool bp_anot_de_la_norma(const bp_val *tipo) {
     return false;
 }
 
+static bp_val *bp_anot_val(bp_arena *arena, bp_val v) {
+    bp_val *p = (bp_val *)bp_arena_alloc(arena, sizeof(bp_val));
+    if (p) *p = v;
+    return p;
+}
+
+/* Un /ExtGState con la opacidad ca y, si multiplica, ese modo de fusión; NULL sin memoria. */
+static bp_val *bp_anot_estado(bp_arena *arena, double ca, bool multiplica) {
+    bp_dict_kv *kv = (bp_dict_kv *)bp_arena_alloc(arena, 3 * sizeof(bp_dict_kv));
+    bp_val *a = bp_anot_val(arena, (bp_val){.type = BP_VAL_REAL, .u.r = ca});
+    bp_val *m = bp_anot_val(arena, (bp_val){.type = BP_VAL_NAME, .u.str = {multiplica ? "Multiply" : "Normal", multiplica ? 8 : 6}});
+    if (!kv || !a || !m) return NULL;
+    kv[0] = (bp_dict_kv){"ca", a};
+    kv[1] = (bp_dict_kv){"CA", a};
+    kv[2] = (bp_dict_kv){"BM", m};
+    return bp_anot_val(arena, (bp_val){.type = BP_VAL_DICT, .u.dict = {.kvs = kv, .len = 3, .cap = 3}});
+}
+
 /* Devuelve el contenido (en la arena) o NULL si la página no tiene ninguna apariencia que dibujar. */
 static uint8_t *bp_anot_preparar(bp_doc *doc, bp_arena *arena, const bp_page_resolved *page,
                                  const bp_val **res_out, size_t *len_out) {
@@ -32,10 +54,9 @@ static uint8_t *bp_anot_preparar(bp_doc *doc, bp_arena *arena, const bp_page_res
     int n = annots->u.arr.len;
     if (n > BP_ANOT_MAX) n = BP_ANOT_MAX;
 
-    bp_dict_kv *xkv = NULL;
-    char *txt = NULL;
-    size_t cap = 0, len = 0;
-    int nx = 0;
+    bp_dict_kv *xkv = NULL, *ekv = NULL;
+    bp_anot_texto t = {.arena = arena};
+    int nx = 0, ne = 0;
     for (int i = 0; i < n; i++) {
         bp_val *an = bp_resolve(doc, arena, annots->u.arr.items[i]);
         if (!an || an->type != BP_VAL_DICT) continue;
@@ -47,20 +68,53 @@ static uint8_t *bp_anot_preparar(bp_doc *doc, bp_arena *arena, const bp_page_res
         bp_val *oc = bp_dict_get(an, "OC");
         if (oc && !bp_oc_visible(doc, arena, oc)) continue;
         bp_val *ap = bp_dict_get_resolved(doc, arena, an, "AP");
-        if (!ap || ap->type != BP_VAL_DICT) continue;
-        bp_val *nv = bp_dict_get_resolved(doc, arena, ap, "N");
+        bp_val *nv = ap && ap->type == BP_VAL_DICT ? bp_dict_get_resolved(doc, arena, ap, "N") : NULL;
+        const bool sin_ap = !nv || nv->type == BP_VAL_NULL;
         if (nv && nv->type == BP_VAL_DICT) {
             /* subdiccionario de estados: el que diga /AS */
             bp_val *as = bp_dict_get_resolved(doc, arena, an, "AS");
             nv = (as && as->type == BP_VAL_NAME) ? bp_dict_get_resolved(doc, arena, nv, as->u.str.s) : NULL;
         }
-        if (!nv || nv->type != BP_VAL_STREAM || !nv->u.stream.dict) continue;
+        if (!sin_ap && (!nv || nv->type != BP_VAL_STREAM || !nv->u.stream.dict)) continue;
 
         double r[4];
         bp_val *rv = bp_dict_get_resolved(doc, arena, an, "Rect");
         if (!rv || !bp_read_rect(doc, arena, rv, r)) continue;
         double rx0 = r[0] < r[2] ? r[0] : r[2], rx1 = r[0] < r[2] ? r[2] : r[0];
         double ry0 = r[1] < r[3] ? r[1] : r[3], ry1 = r[1] < r[3] ? r[3] : r[1];
+
+        bp_mat derecha = bp_mat_identity();
+        if ((f & 16) && page->rotate != 0) { /* NoRotate: el giro contrario al de la página, con (rx0, ry1) fijo */
+            const int g = page->rotate / 90 & 3;
+            const double cs = g == 0 ? 1.0 : g == 2 ? -1.0 : 0.0, sn = g == 1 ? 1.0 : g == 3 ? -1.0 : 0.0;
+            derecha = (bp_mat){cs, sn, -sn, cs, rx0 - cs * rx0 + sn * ry1, ry1 - sn * rx0 - cs * ry1};
+        }
+        if (sin_ap) {
+            const size_t antes = t.n;
+            const bool resalta = bp_val_is_name(tipo, "Highlight");
+            const double ca = bp_clampd(bp_val_num(bp_dict_get_resolved(doc, arena, an, "CA"), 1.0), 0.0, 1.0);
+            const double caja[4] = {rx0, ry0, rx1, ry1};
+            const bool estado = resalta || ca < 1.0;
+            bp_anot_poner(&t, "q %.9g %.9g %.9g %.9g %.9g %.9g cm ", derecha.a, derecha.b, derecha.c, derecha.d, derecha.e, derecha.f);
+            if (estado) bp_anot_poner(&t, "/KA%d gs ", ne);
+            if (!bp_anot_dibujar(doc, &t, an, tipo, caja) || t.mal) { /* nada, o demasiado largo */
+                t.n = antes;
+                t.mal = false;
+                continue;
+            }
+            bp_anot_poner(&t, " Q\n");
+            if (estado) {
+                char nombre[16];
+                snprintf(nombre, sizeof(nombre), "KA%d", ne);
+                if (!ekv) ekv = (bp_dict_kv *)bp_arena_alloc(arena, (size_t)n * sizeof(bp_dict_kv));
+                if (!ekv) return NULL;
+                ekv[ne].key = bp_arena_strdup(arena, nombre, strlen(nombre));
+                ekv[ne].val = bp_anot_estado(arena, ca, resalta);
+                if (!ekv[ne].key || !ekv[ne].val) return NULL;
+                ne++;
+            }
+            continue;
+        }
 
         double bb[4];
         bp_val *bv = bp_dict_get_resolved(doc, arena, nv->u.stream.dict, "BBox");
@@ -83,38 +137,25 @@ static uint8_t *bp_anot_preparar(bp_doc *doc, bp_arena *arena, const bp_page_res
         double sx = (rx1 - rx0) / qw, sy = (ry1 - ry0) / qh;
         bp_mat a = {sx, 0.0, 0.0, sy, rx0 - sx * qx0, ry0 - sy * qy0};
         if (!bp_mat_razonable(a, 1e9) || !(sx > 0.0) || !(sy > 0.0)) continue;
-        if ((f & 16) && page->rotate != 0) { /* NoRotate: el giro contrario al de la página, con (rx0, ry1) fijo */
-            const int g = page->rotate / 90 & 3;
-            const double cs = g == 0 ? 1.0 : g == 2 ? -1.0 : 0.0, sn = g == 1 ? 1.0 : g == 3 ? -1.0 : 0.0;
-            a = bp_mat_mul(a, (bp_mat){cs, sn, -sn, cs, rx0 - cs * rx0 + sn * ry1, ry1 - sn * rx0 - cs * ry1});
-        }
+        a = bp_mat_mul(a, derecha);
 
         if (!xkv) {
             xkv = (bp_dict_kv *)bp_arena_alloc(arena, (size_t)n * sizeof(bp_dict_kv));
             if (!xkv) return NULL;
-        }
-        if (len + 160 > cap) {
-            size_t nc = cap ? cap * 2 : 1024;
-            char *nt = (char *)bp_arena_alloc(arena, nc);
-            if (!nt) return NULL;
-            if (len) memcpy(nt, txt, len);
-            txt = nt;
-            cap = nc;
         }
         char nombre[16];
         snprintf(nombre, sizeof(nombre), "A%d", nx);
         xkv[nx].key = bp_arena_strdup(arena, nombre, strlen(nombre));
         xkv[nx].val = nv;
         if (!xkv[nx].key) return NULL;
-        int w = snprintf(txt + len, cap - len, "q %.9g %.9g %.9g %.9g %.9g %.9g cm /%s Do Q\n",
-                         a.a, a.b, a.c, a.d, a.e, a.f, nombre);
-        if (w <= 0 || (size_t)w >= cap - len) return NULL;
-        len += (size_t)w;
+        bp_anot_poner(&t, "q %.9g %.9g %.9g %.9g %.9g %.9g cm /%s Do Q\n", a.a, a.b, a.c, a.d, a.e, a.f, nombre);
+        if (t.mal) return NULL;
         nx++;
     }
-    if (nx == 0) return NULL;
+    if (t.n == 0 || t.mal) return NULL;
 
-    /* recursos: los de la página con /XObject sustituido por las apariencias (por si alguna no trae los suyos) */
+    /* recursos: los de la página con /XObject sustituido por las apariencias (por si alguna no trae los suyos) y los
+     * /ExtGState de las dibujadas delante de los suyos */
     bp_val *xd = (bp_val *)bp_arena_alloc(arena, sizeof(bp_val));
     if (!xd) return NULL;
     memset(xd, 0, sizeof(*xd));
@@ -124,7 +165,7 @@ static uint8_t *bp_anot_preparar(bp_doc *doc, bp_arena *arena, const bp_page_res
     xd->u.dict.cap = n;
     const bp_val *pr = page->resources;
     int np = (pr && pr->type == BP_VAL_DICT) ? pr->u.dict.len : 0;
-    bp_dict_kv *rkv = (bp_dict_kv *)bp_arena_alloc(arena, (size_t)(np + 1) * sizeof(bp_dict_kv));
+    bp_dict_kv *rkv = (bp_dict_kv *)bp_arena_alloc(arena, (size_t)(np + 2) * sizeof(bp_dict_kv));
     bp_val *rd = (bp_val *)bp_arena_alloc(arena, sizeof(bp_val));
     if (!rkv || !rd) return NULL;
     int nr = 0;
@@ -132,16 +173,27 @@ static uint8_t *bp_anot_preparar(bp_doc *doc, bp_arena *arena, const bp_page_res
     rkv[nr].val = xd;
     nr++;
     for (int i = 0; i < np; i++) {
-        if (strcmp(pr->u.dict.kvs[i].key, "XObject") == 0) continue;
+        if (strcmp(pr->u.dict.kvs[i].key, "XObject") == 0 || (ne > 0 && strcmp(pr->u.dict.kvs[i].key, "ExtGState") == 0)) continue;
         rkv[nr++] = pr->u.dict.kvs[i];
+    }
+    if (ne > 0) {
+        const bp_val *suyo = bp_dict_get_resolved(doc, arena, pr, "ExtGState");
+        const int ns = suyo && suyo->type == BP_VAL_DICT ? suyo->u.dict.len : 0;
+        bp_dict_kv *kv = (bp_dict_kv *)bp_arena_alloc(arena, (size_t)(ne + ns) * sizeof(bp_dict_kv));
+        if (!kv) return NULL;
+        memcpy(kv, ekv, (size_t)ne * sizeof(bp_dict_kv));
+        if (ns > 0) memcpy(kv + ne, suyo->u.dict.kvs, (size_t)ns * sizeof(bp_dict_kv));
+        rkv[nr].key = "ExtGState";
+        rkv[nr].val = bp_anot_val(arena, (bp_val){.type = BP_VAL_DICT, .u.dict = {.kvs = kv, .len = ne + ns, .cap = ne + ns}});
+        if (!rkv[nr++].val) return NULL;
     }
     memset(rd, 0, sizeof(*rd));
     rd->type = BP_VAL_DICT;
     rd->u.dict.kvs = rkv;
     rd->u.dict.len = nr;
-    rd->u.dict.cap = np + 1;
+    rd->u.dict.cap = np + 2;
     rd->u.dict.obj_num = -page->page_obj_num; /* no son los de la página */
     *res_out = rd;
-    *len_out = len;
-    return (uint8_t *)txt;
+    *len_out = t.n;
+    return (uint8_t *)t.b;
 }
