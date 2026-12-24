@@ -19,6 +19,54 @@ typedef struct kp3_forma {
     int primero;                        /* primer trozo con este texto */
 } kp3_forma;
 
+/* Los trozos distintos suelen empezar igual, y compararlos uno a uno cuesta más que todo lo demás. En unas pocas posiciones en
+ * las que se diferencian, qué formas tienen cada byte: las que no coinciden en todas no hace falta mirarlas. */
+#define KP3_MARCAS 12
+typedef struct kp3_marcas {
+    int n;
+    size_t en[KP3_MARCAS];
+    uint64_t formas[KP3_MARCAS][256];
+} kp3_marcas;
+_Static_assert(KP3_FORMAS <= 64, "un bit por forma");
+
+/* Las formas, de las nf que hay, que pueden ser el texto de p, del que quedan resto bytes. */
+static inline uint64_t kp3_candidatas(const kp3_marcas *M, int nf, const uint8_t *p, size_t resto) {
+    uint64_t c = nf < 64 ? ((uint64_t)1 << nf) - 1u : ~(uint64_t)0;
+    for (int k = 0; k < M->n; k++) {
+        if (M->en[k] < resto) c &= M->formas[k][p[M->en[k]]];
+    }
+    return c;
+}
+
+/* La forma f en la marca k; si no llega hasta ahí, no se descarta con ella. */
+static void kp3_marca_poner(kp3_marcas *M, int k, const kp3_forma *F, int f) {
+    const uint64_t bit = (uint64_t)1 << f;
+    if (M->en[k] < F[f].n) {
+        M->formas[k][F[f].p[M->en[k]]] |= bit;
+        return;
+    }
+    for (int b = 0; b < 256; b++) M->formas[k][b] |= bit;
+}
+
+/* Apunta la última forma de F, y las marcas que hagan falta para distinguirla de las demás. */
+static void kp3_marcar(kp3_marcas *M, const kp3_forma *F, int nf) {
+    const int g = nf - 1;
+    for (int k = 0; k < M->n; k++) kp3_marca_poner(M, k, F, g);
+    while (M->n < KP3_MARCAS) {
+        const uint64_t otras = kp3_candidatas(M, nf, F[g].p, F[g].n) & ~((uint64_t)1 << g);
+        if (!otras) return;
+        const kp3_forma *o = &F[__builtin_ctzll(otras)];
+        const size_t n = o->n < F[g].n ? o->n : F[g].n;
+        size_t d = 0;
+        while (d < n && o->p[d] == F[g].p[d]) d++;
+        if (d == n) return;
+        const int k = M->n++;
+        M->en[k] = d;
+        memset(M->formas[k], 0, sizeof(M->formas[k]));
+        for (int f = 0; f < nf; f++) kp3_marca_poner(M, k, F, f);
+    }
+}
+
 /* Desde pos, en el primer nivel: posición tras el siguiente if o ifelse; 0 si antes acaba el programa o el texto. */
 static size_t kp3_fin_trozo(const uint8_t *src, size_t len, size_t pos) {
     while (pos < len) {
@@ -85,6 +133,8 @@ static bp_ps_prog *kp3_compilar_texto(const uint8_t *src, size_t len) {
     if (pos >= len || src[pos] != '{') return NULL;
     pos++;
     kp3_forma F[KP3_FORMAS];
+    kp3_marcas M;
+    M.n = 0;
     int nf = 0, np = 0, cap = 0;
     size_t nuevo = 0;                   /* texto de los trozos distintos */
     f1_piece *pcs = NULL;
@@ -102,8 +152,11 @@ static bp_ps_prog *kp3_compilar_texto(const uint8_t *src, size_t len) {
             pcs = n;
             cap = nc;
         }
-        int f = 0;
-        while (f < nf && !(len - pos > F[f].n && memcmp(F[f].p, src + pos, F[f].n) == 0 && ps_char_cls[src[pos + F[f].n]] != 0)) f++;
+        int f = nf;
+        for (uint64_t c = kp3_candidatas(&M, nf, src + pos, len - pos); c && f == nf; c &= c - 1) {
+            const kp3_forma *o = &F[__builtin_ctzll(c)];
+            if (len - pos > o->n && memcmp(o->p, src + pos, o->n) == 0 && ps_char_cls[src[pos + o->n]] != 0) f = (int)(o - F);
+        }
         if (f < nf) {
             pcs[np] = pcs[F[f].primero];
             pcs[np++].igual = F[f].primero;
@@ -114,6 +167,7 @@ static bp_ps_prog *kp3_compilar_texto(const uint8_t *src, size_t len) {
         size_t fin = nf < KP3_FORMAS ? kp3_trozo_nuevo(src, tope, pos, &arena, &todo, &pcs[np]) : 0;
         if (fin != 0) {
             F[nf++] = (kp3_forma){src + pos, fin - pos, np++};
+            kp3_marcar(&M, F, nf);
             nuevo += fin - pos;
             pos = fin;
             continue;

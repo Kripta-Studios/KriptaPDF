@@ -1213,6 +1213,53 @@ static bool frontera_texto(texto *f, int caso) {
     return caso < 2;
 }
 
+/* Las marcas de los trozos distintos: con formas que se parecen (un byte cambiado, un trozo quitado o añadido) y hasta las 64,
+ * la primera que coincide tiene que estar siempre entre las candidatas y ser la misma que recorriéndolas todas, también con
+ * el texto cortado antes de llegar a una marca. */
+static void prueba_marcas(int n) {
+    static uint8_t b[KP3_FORMAS][64], t[80];
+    static kp3_marcas M;
+    long iguales = 0, de_mas = 0, malos = 0;
+    for (int j = 0; j < n; j++) {
+        kp3_forma F[KP3_FORMAS];
+        const int total = 1 + (int)(azar() % KP3_FORMAS), letras = 2 + (int)(azar() % 4);
+        M.n = 0;
+        for (int f = 0; f < total; f++) {
+            size_t l = 1 + azar() % 60;
+            for (size_t i = 0; i < sizeof(b[f]); i++) b[f][i] = (uint8_t)('a' + azar() % (unsigned)letras);
+            if (f > 0 && azar() % 8 != 0) {
+                const int o = (int)(azar() % (unsigned)f);
+                memcpy(b[f], b[o], sizeof(b[f]));
+                l = F[o].n;
+                if (azar() % 3 != 0) b[f][azar() % l] ^= 1;
+                else l = 1 + azar() % 60;
+            }
+            F[f] = (kp3_forma){b[f], l, f};
+            kp3_marcar(&M, F, f + 1);
+        }
+        for (int k = 0; k < 40; k++) {
+            const int o = (int)(azar() % (unsigned)total);
+            memset(t, ' ', sizeof(t));
+            memcpy(t, F[o].p, F[o].n);
+            if (azar() % 4 == 0) t[azar() % F[o].n] ^= 1;
+            const size_t resto = azar() % 3 == 0 ? 1 + azar() % 62 : sizeof(t);
+            int primera = 0;
+            while (primera < total && !(resto > F[primera].n && memcmp(F[primera].p, t, F[primera].n) == 0)) primera++;
+            const uint64_t cand = kp3_candidatas(&M, total, t, resto);
+            int f = total;
+            for (uint64_t q = cand; q && f == total; q &= q - 1) {
+                const int g = __builtin_ctzll(q);
+                if (resto > F[g].n && memcmp(F[g].p, t, F[g].n) == 0) f = g;
+                else de_mas++;
+            }
+            iguales += f < total;
+            malos += f != primera;
+        }
+    }
+    printf("marcas: %ld trozos reconocidos, %ld comparaciones de más, %ld distintos\n", iguales, de_mas, malos);
+    if (malos || !iguales) fallos_internos++;
+}
+
 /* Funciones largas con pocos trozos distintos. La sintaxis de if, la eliminación de bloques vacíos y el texto
  * de los comentarios no deben cambiar el corte. Tras una instrucción entre dos tramos hace falta todo el plano. */
 static void prueba_trozos(void) {
@@ -1320,6 +1367,7 @@ int main(int argc, char **argv) {
     prueba_directa(13 + n / 48);
     prueba_interior(4 * n);
     prueba_familia(12 + n / 25);
+    prueba_marcas(2 * n);
     prueba_trozos();
 #endif
     long total = 0;
