@@ -3863,6 +3863,19 @@ static float bp_mask_fina(const bp_mask_worker_args *w, double u, double v) {
     return (1.0f - ty) * ((1.0f - tx) * a00 + tx * a10) + ty * ((1.0f - tx) * a01 + tx * a11);
 }
 
+/* El bilineal entre muestras que se pintan y muestras que no (ISO 32000-1, 8.9.6.4: con clave de color, la muestra cuyo
+ * color cae en los rangos no se pinta). m[i] es una muestra con su peso por su alfa en m[i][3]. Lo que se reparte entre
+ * unas y otras es cuánto se pinta, el alfa; el color es el de las que se pintan, cada una con su peso: una muestra
+ * enmascarada no tiene color que dar a sus vecinas. */
+static inline void bp_bilineal_pintadas(const float m[4][4], float *r, float *g, float *b, float *a) {
+    const float s = m[0][3] + m[1][3] + m[2][3] + m[3][3];
+    *a = s;
+    if (!(s > 0.0f)) return;
+    *r = (m[0][0] * m[0][3] + m[1][0] * m[1][3] + m[2][0] * m[2][3] + m[3][0] * m[3][3]) / s;
+    *g = (m[0][1] * m[0][3] + m[1][1] * m[1][3] + m[2][1] * m[2][3] + m[3][1] * m[3][3]) / s;
+    *b = (m[0][2] * m[0][3] + m[1][2] * m[1][3] + m[2][2] * m[2][3] + m[3][2] * m[3][3]) / s;
+}
+
 /* Imágenes con /SMask, plantilla o clave de color; nunca una ImageMask, a la que quien llama no se las lee. */
 static void *bp_render_masked_worker(void *arg) {
     bp_mask_worker_args *w = (bp_mask_worker_args *)arg;
@@ -3932,10 +3945,16 @@ static void *bp_render_masked_worker(void *arg) {
                 float w10 = tx * (1.0f - ty);
                 float w01 = (1.0f - tx) * ty;
                 float w11 = tx * ty;
-                r = r00 * w00 + r10 * w10 + r01 * w01 + r11 * w11;
-                g = g00 * w00 + g10 * w10 + g01 * w01 + g11 * w11;
-                b = b00 * w00 + b10 * w10 + b01 * w01 + b11 * w11;
-                a = a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11;
+                if (w->colorkey && (a00 == 0.0f || a10 == 0.0f || a01 == 0.0f || a11 == 0.0f)) {
+                    const float m[4][4] = {{r00, g00, b00, a00 * w00}, {r10, g10, b10, a10 * w10},
+                                           {r01, g01, b01, a01 * w01}, {r11, g11, b11, a11 * w11}};
+                    bp_bilineal_pintadas(m, &r, &g, &b, &a);
+                } else {
+                    r = r00 * w00 + r10 * w10 + r01 * w01 + r11 * w11;
+                    g = g00 * w00 + g10 * w10 + g01 * w01 + g11 * w11;
+                    b = b00 * w00 + b10 * w10 + b01 * w01 + b11 * w11;
+                    a = a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11;
+                }
             } else {
                 double fx = sx - 0.5;
                 double fy = sy - 0.5;
@@ -3967,10 +3986,16 @@ static void *bp_render_masked_worker(void *arg) {
                 float w10 = tx * (1.0f - ty);
                 float w01 = (1.0f - tx) * ty;
                 float w11 = tx * ty;
-                r = r00 * w00 + r10 * w10 + r01 * w01 + r11 * w11;
-                g = g00 * w00 + g10 * w10 + g01 * w01 + g11 * w11;
-                b = b00 * w00 + b10 * w10 + b01 * w01 + b11 * w11;
-                a = a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11;
+                if (w->colorkey && (a00 == 0.0f || a10 == 0.0f || a01 == 0.0f || a11 == 0.0f)) {
+                    const float m[4][4] = {{r00, g00, b00, a00 * w00}, {r10, g10, b10, a10 * w10},
+                                           {r01, g01, b01, a01 * w01}, {r11, g11, b11, a11 * w11}};
+                    bp_bilineal_pintadas(m, &r, &g, &b, &a);
+                } else {
+                    r = r00 * w00 + r10 * w10 + r01 * w01 + r11 * w11;
+                    g = g00 * w00 + g10 * w10 + g01 * w01 + g11 * w11;
+                    b = b00 * w00 + b10 * w10 + b01 * w01 + b11 * w11;
+                    a = a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11;
+                }
             }
 
             if (w->fina && a > 0.0f) a *= bp_mask_fina(w, u, v);
