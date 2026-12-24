@@ -582,6 +582,8 @@ static bp_val *parse_dict_and_stream(bp_doc *doc, bp_arena *arena, const uint8_t
             if (*pos == before) *pos += 1;
             continue;
         }
+        /* Una entrada con valor null es como si no estuviera (7.3.7): ni se guarda, ni tapa lo que se hereda. */
+        if (val->type == BP_VAL_NULL) continue;
 
         /* Update existing key if duplicated, else append. Los anchos se juntan al cerrarlos. */
         int found = -1;
@@ -1157,7 +1159,8 @@ bp_val *bp_resolve(bp_doc *doc, bp_arena *arena, bp_val *v) {
         v = bp_load_obj(doc, arena, v->u.ref.num);
         hops++;
     }
-    if (v && v->type == BP_VAL_REF) return NULL;
+    /* Una referencia a un objeto que es null vale lo mismo que null (7.3.10), y null, lo mismo que no estar (7.3.7). */
+    if (v && (v->type == BP_VAL_REF || v->type == BP_VAL_NULL)) return NULL;
     return v;
 }
 
@@ -1198,6 +1201,7 @@ typedef struct xref_state {
     uint8_t *seen;
     int seen_cap;
     bool has_entries;
+    uint64_t trabajo; /* bytes leídos en todas las secciones */
     /* Open-addressed hash map: stm_obj_num -> slot (1..xref32_n_stms) */
     int32_t *ht_keys;
     uint32_t *ht_vals;
@@ -1381,6 +1385,10 @@ static inline bool xref_is_seen(const xref_state *st, int obj_num) {
 
 static inline void xref_mark_seen(xref_state *st, int obj_num) {
     st->seen[obj_num >> 3] |= (uint8_t)(1u << (obj_num & 7));
+}
+
+static inline void xref_unmark_seen(xref_state *st, int obj_num) {
+    st->seen[obj_num >> 3] &= (uint8_t)~(1u << (obj_num & 7));
 }
 
 /* Guarda una entrada salvo que otra sección más nueva ya la haya dado; con allow_override_free, también encima de una
@@ -1819,6 +1827,9 @@ static bool parse_classic_xref(bp_doc *doc, xref_state *st, size_t off, int64_t 
     const uint8_t *buf = doc->data;
     size_t len = doc->data_len;
     size_t pos = off + 4; /* past "xref" */
+    const bool ultima = !st->has_entries;
+    int *libres = NULL; /* si no es la última sección, los objetos que libera esta tabla y ninguna más nueva nombra */
+    int n_libres = 0, cap_libres = 0;
 
     for (;;) {
         skip_ws_comments(buf, len, &pos);
@@ -1830,37 +1841,37 @@ static bool parse_classic_xref(bp_doc *doc, xref_state *st, size_t off, int64_t 
         int64_t start_obj = 0, count = 0;
         if (!parse_uint_token(buf, len, &pos, &start_obj)) {
             set_err(err_buf, err_cap, "Invalid classic xref subsection start");
-            return false;
+            goto mal;
         }
         skip_ws_comments(buf, len, &pos);
         if (!parse_uint_token(buf, len, &pos, &count) || count < 0 || start_obj < 0) {
             set_err(err_buf, err_cap, "Invalid classic xref subsection count");
-            return false;
+            goto mal;
         }
         if (start_obj > INT_MAX || count > INT_MAX - start_obj) { /* sin sumar: start_obj + count puede desbordar */
             set_err(err_buf, err_cap, "XRef object count overflow");
-            return false;
+            goto mal;
         }
         if (!ensure_xref_cap(doc, st, (int)(start_obj + count), true)) {
             set_err(err_buf, err_cap, "Out of memory growing XRef table");
-            return false;
+            goto mal;
         }
         for (int64_t i = 0; i < count; i++) {
             skip_ws_comments(buf, len, &pos);
             int64_t eoff = 0, egen = 0;
             if (!parse_uint_token(buf, len, &pos, &eoff)) {
                 set_err(err_buf, err_cap, "Malformed classic xref entry offset");
-                return false;
+                goto mal;
             }
             skip_ws_comments(buf, len, &pos);
             if (!parse_uint_token(buf, len, &pos, &egen)) {
                 set_err(err_buf, err_cap, "Malformed classic xref entry gen");
-                return false;
+                goto mal;
             }
             skip_ws_comments(buf, len, &pos);
             if (pos >= len || (buf[pos] != 'n' && buf[pos] != 'f')) {
                 set_err(err_buf, err_cap, "Malformed classic xref entry flag");
-                return false;
+                goto mal;
             }
             uint8_t flag = buf[pos++];
             if (i == 0 && start_obj == 1 && count > 1 && flag == 'f' && egen == 65535 &&
@@ -1871,12 +1882,25 @@ static bool parse_classic_xref(bp_doc *doc, xref_state *st, size_t off, int64_t 
                 if (flag == 'n') {
                     if (!bp_xref_set(doc, st, obj_num, 1, (uint64_t)eoff, (uint64_t)egen)) {
                         set_err(err_buf, err_cap, "Out of memory");
-                        return false;
+                        goto mal;
                     }
                 } else {
                     if (!bp_xref_set(doc, st, obj_num, 0, 0, 0)) {
                         set_err(err_buf, err_cap, "Out of memory");
-                        return false;
+                        goto mal;
+                    }
+                    if (!ultima) {
+                        if (n_libres == cap_libres) {
+                            const int nc = cap_libres ? cap_libres * 2 : 64;
+                            int *nl = (int *)realloc(libres, (size_t)nc * sizeof(int));
+                            if (!nl) {
+                                set_err(err_buf, err_cap, "Out of memory");
+                                goto mal;
+                            }
+                            libres = nl;
+                            cap_libres = nc;
+                        }
+                        libres[n_libres++] = obj_num;
                     }
                 }
             }
@@ -1891,7 +1915,7 @@ static bool parse_classic_xref(bp_doc *doc, xref_state *st, size_t off, int64_t 
     if (!trailer || trailer->type != BP_VAL_DICT) {
         bp_arena_free(&tmp);
         set_err(err_buf, err_cap, "Missing or invalid PDF trailer dictionary");
-        return false;
+        goto mal;
     }
     if (!doc->cifra_tr && bp_dict_get(trailer, "Encrypt")) doc->cifra_tr = tr_pos + 1;
 
@@ -1901,7 +1925,7 @@ static bool parse_classic_xref(bp_doc *doc, xref_state *st, size_t off, int64_t 
         if (!ensure_xref_cap(doc, st, (int)sz, true)) {
             bp_arena_free(&tmp);
             set_err(err_buf, err_cap, "Out of memory");
-            return false;
+            goto mal;
         }
     }
 
@@ -1912,14 +1936,23 @@ static bool parse_classic_xref(bp_doc *doc, xref_state *st, size_t off, int64_t 
 
     bp_val *xstm = bp_dict_get(trailer, "XRefStm");
     if (xstm && xstm->type == BP_VAL_INT && xstm->u.i > 0) {
+        /* Archivo híbrido (7.5.8.4): el /XRefStm da los objetos que su tabla esconde como libres. Solo esos: los que
+         * liberó una actualización más nueva siguen libres. En la última sección, los libres son todos de su tabla. */
         int64_t dummy_prev = -1;
-        (void)parse_xref_stream(doc, st, (size_t)xstm->u.i, &dummy_prev, true, err_buf, err_cap);
+        for (int i = 0; i < n_libres; i++) xref_unmark_seen(st, libres[i]);
+        (void)parse_xref_stream(doc, st, (size_t)xstm->u.i, &dummy_prev, ultima, err_buf, err_cap);
+        for (int i = 0; i < n_libres; i++) xref_mark_seen(st, libres[i]);
     }
 
     bp_val *prev = bp_dict_get(trailer, "Prev");
     *prev_out = (prev && prev->type == BP_VAL_INT) ? prev->u.i : -1;
     bp_arena_free(&tmp);
+    free(libres);
+    st->trabajo += pos - off;
     return true;
+mal:
+    free(libres);
+    return false;
 }
 
 static bool parse_xref_stream(bp_doc *doc, xref_state *st, size_t off, int64_t *prev_out,
@@ -2033,7 +2066,9 @@ static bool parse_xref_stream(bp_doc *doc, xref_state *st, size_t off, int64_t *
             max_needed = (int)(pairs[p].first + pairs[p].cnt);
         }
         valid_pairs++;
+        st->trabajo += (uint64_t)pairs[p].cnt;
     }
+    st->trabajo += (pos - off) + stm->u.stream.data_len;
 
     bool fast_unseen = (!st->has_entries && !allow_override_free && valid_pairs == 1);
     bool need_seen = st->has_entries || allow_override_free || (*prev_out >= 0) || (valid_pairs > 1);
@@ -2416,6 +2451,7 @@ static bool parse_xref_stream(bp_doc *doc, xref_state *st, size_t off, int64_t *
         set_err(err_buf, err_cap, "Failed to decompress XRef stream");
         return false;
     }
+    st->trabajo += dec_len;
 
     size_t dpos = 0;
     for (int p = 0; p < valid_pairs; p++) {
@@ -2475,17 +2511,20 @@ static bool load_xref(bp_doc *doc, char *err_buf, size_t err_cap) {
     }
 
     xref_state st = {0};
-    int64_t visited[128];
-    int n_visited = 0;
     bool ok = true;
 
-    while (cur_off >= 0 && (size_t)cur_off < len) {
-        bool seen_off = false;
-        for (int i = 0; i < n_visited; i++) {
-            if (visited[i] == cur_off) { seen_off = true; break; }
+    /* Una sección por actualización, y puede haber cientos (7.5.6). Los ciclos se ven sin apuntar por dónde se pasó
+     * (Brent): se guarda una posición, cada vez al doble de distancia, y se para al volver a ella; releer una sección no
+     * cambia nada. Más allá de 128 secciones, el trabajo tiene un tope: las de un archivo hostil pueden compartir bytes. */
+    int64_t marca = -1;
+    uint64_t pasos = 0, plazo = 1, secciones = 0;
+    while (cur_off >= 0 && (size_t)cur_off < len && cur_off != marca) {
+        if (++secciones > 128 && st.trabajo > ((uint64_t)256 << 20)) break;
+        if (++pasos == plazo) {
+            marca = cur_off;
+            plazo *= 2;
+            pasos = 0;
         }
-        if (seen_off || n_visited >= 128) break;
-        visited[n_visited++] = cur_off;
 
         size_t p = (size_t)cur_off;
         skip_ws_comments(buf, len, &p);
@@ -3347,7 +3386,7 @@ static void scan_page_or_pages_dict(pt_scan_ctx *ctx, int tid, pt_worker_out *w,
     int k3_count = -1;
 #endif
     size_t mb_pos = 0, rot_pos = 0, res_pos = 0;
-    bool con_crop = false;
+    bool con_crop = false, kids_raro = false;
     char key_buf[64];
     char val_buf[64];
 
@@ -3481,6 +3520,7 @@ static void scan_page_or_pages_dict(pt_scan_ctx *ctx, int tid, pt_worker_out *w,
                     if (pos == before) pos++;
                 }
             } else {
+                kids_raro = true;
                 scan_skip_val(buf, len, &pos);
             }
 #ifdef KRIPTA_K3
@@ -3522,8 +3562,11 @@ static void scan_page_or_pages_dict(pt_scan_ctx *ctx, int tid, pt_worker_out *w,
         kind = 1;
     }
 
+    /* Aquí solo se leen valores directos. Si lo que se hereda o /Kids es una referencia, o null, el nodo se deja sin leer:
+     * lo resolverá resolve_unscanned_tree_node al llegar a él. */
+    if (kind == 1 && (kids_raro || (res_pos > 0 && res_pos < len && buf[res_pos] == 'n'))) kind = 0;
+
     if (kind == 1) {
-        if (con_crop) pt_apuntar_crop(w, obj_num);
         bool has_mb = false;
         double mb[4] = {0, 0, 0, 0};
         if (mb_pos > 0 && mb_pos < len && buf[mb_pos] == '[') {
@@ -3584,6 +3627,12 @@ static void scan_page_or_pages_dict(pt_scan_ctx *ctx, int tid, pt_worker_out *w,
             has_res = true;
             if (is_ref) res_obj = (int32_t)ref_n;
         }
+
+        if ((mb_pos > 0 && !has_mb) || (rot_pos > 0 && !has_rot)) {
+            if (lk_cap > 64) free(local_kids);
+            return;
+        }
+        if (con_crop) pt_apuntar_crop(w, obj_num);
 
         uint8_t attr = 0;
         if (has_mb)  attr |= PT_ATTR_MB;

@@ -2241,7 +2241,7 @@ static bool bp_stream_is_pure_flate(bp_doc *doc, bp_arena *arena, const bp_val *
     if (!dict) return false;
     bp_val *dp = bp_dict_get_resolved(doc, arena, dict, "DecodeParms");
     if (!dp) dp = bp_dict_get_resolved(doc, arena, dict, "DP");
-    if (dp && dp->type != BP_VAL_NULL) return false;
+    if (dp) return false;
     bp_val *fv = bp_dict_get_resolved(doc, arena, dict, "Filter");
     if (!fv) return false;
     if (fv->type == BP_VAL_NAME) {
