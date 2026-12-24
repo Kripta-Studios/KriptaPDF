@@ -2969,6 +2969,7 @@ void bp_close(bp_doc *doc) {
     free(doc->grupo_memo);
     free(doc->rescate);
     free(doc->grupo_hojas);
+    for (int i = 0; doc->grupo_gs && i < doc->grupo_gs_n; i++) free(((char **)doc->grupo_gs)[i]);
     free(doc->grupo_gs);
     bp_kf_cache_liberar(doc->kf);
 

@@ -546,7 +546,7 @@ struct bp_doc {
     bool rescatado; /* ya se ha buscado, con memoria para la tabla o sin ella */
     void *grupo_hojas;         /* por número de objeto: en qué clases de recurso (bits 0-3) no funde ni lleva otros debajo */
     int grupo_hojas_n;
-    void *grupo_gs;            /* uint64_t por número de objeto de un formulario: los nombres que pone con gs (bp_grupo_gs) */
+    void *grupo_gs;            /* char * por número de objeto de un formulario: los nombres que pone con gs (bp_grupo_gs) */
     int grupo_gs_n;
     int64_t pat_pintura;       /* píxeles pintados por las celdas de kripta_patron_mosaico.inc en la página en curso */
     int pat_rechazados[4096];  /* patrones que el árbol de bp_mesh_pat.c no representa, por su número módulo 4096 */
