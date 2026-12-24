@@ -200,8 +200,9 @@ static bp_cs_kind bp_classify_cs(bp_doc *doc, bp_arena *arena, bp_val *cs_val, b
             if (stm && stm->type == BP_VAL_STREAM) {
                 bp_val *nv = bp_dict_get_resolved(doc, arena, stm->u.stream.dict, "N");
                 int64_t n = bp_val_int(nv, 3);
-                if (n == 1) return BP_CS_GRAY;
                 if (n == 4) return BP_CS_CMYK;
+                if (kripta_icc_cal(doc, arena, cs_val)) { *out_obj = cs_val; return n == 1 ? BP_CS_CALGRAY : BP_CS_CALRGB; }
+                if (n == 1) return BP_CS_GRAY;
             }
             return BP_CS_RGB;
         }

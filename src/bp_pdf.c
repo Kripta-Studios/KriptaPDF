@@ -2766,6 +2766,7 @@ static bp_doc *open_common(bp_doc *doc, char *err_buf, size_t err_cap) {
     bp_arena_init(&doc->meta_arena, 64 * 1024);
     pthread_mutex_init(&doc->cache_mu, NULL);
     pthread_mutex_init(&doc->og_mu, NULL);
+    pthread_mutex_init(&doc->icc_mu, NULL);
     for (int i = 0; i < BP_OBJSTM_CACHE_SLOTS; i++) {
         doc->objstm_cache[i].stm_obj_num = -1;
     }
@@ -2992,6 +2993,8 @@ void bp_close(bp_doc *doc) {
     free(doc->grupo_hojas);
     for (int i = 0; doc->grupo_gs && i < doc->grupo_gs_n; i++) free(((char **)doc->grupo_gs)[i]);
     free(doc->grupo_gs);
+    kripta_icc_liberar(doc->icc);
+    pthread_mutex_destroy(&doc->icc_mu);
     bp_kf_cache_liberar(doc->kf);
 
     bp_og_liberar(doc);

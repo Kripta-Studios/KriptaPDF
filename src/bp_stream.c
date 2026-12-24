@@ -1080,6 +1080,7 @@ static void bp_parse_base_cs(bp_doc *doc, bp_arena *arena, bp_val *cs,
             if (n == 1) { *out_type = BP_CS_GRAY; *out_comps = 1; }
             else if (n == 4) { *out_type = BP_CS_CMYK; *out_comps = 4; }
             else { *out_type = BP_CS_RGB; *out_comps = 3; }
+            kripta_cal_leer(doc, arena, cs, cal);
         } else if (bp_name_eq(head, "Separation", NULL)) {
             *out_type = BP_CS_GRAY; *out_comps = 1;
         }

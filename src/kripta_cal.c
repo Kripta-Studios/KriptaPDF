@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* CalGray y CalRGB a RGB (Kripta Studios, 2026-12-23; ISO 32000-1, 8.6.5.2 y 8.6.5.3): cada componente se eleva a su
+/* CalGray, CalRGB e ICCBased a RGB (Kripta Studios, 2026-12-23; ISO 32000-1, 8.6.5.2, 8.6.5.3 y 8.6.5.5): cada componente se eleva a su
  * /Gamma, /Matrix la lleva a XYZ, el /WhitePoint se adapta al blanco D65 de la pantalla (Bradford) y de ahí a sRGB.
  * El /BlackPoint no se usa, como en los demás lectores. */
 #include "bp_internal.h"
@@ -18,6 +18,11 @@ static bool kripta_cal_numeros(bp_doc *doc, bp_arena *arena, const bp_val *dic, 
 void kripta_cal_leer(bp_doc *doc, bp_arena *arena, const bp_val *cs, kripta_cal *cal) {
     memset(cal, 0, sizeof(*cal));
     if (!cs || cs->type != BP_VAL_ARRAY || cs->u.arr.len < 2) return;
+    if (bp_val_is_name(bp_resolve(doc, arena, cs->u.arr.items[0]), "ICCBased")) {
+        const kripta_cal *p = kripta_icc_cal(doc, arena, cs);
+        if (p) *cal = *p;
+        return;
+    }
     const bool gris = bp_val_is_name(bp_resolve(doc, arena, cs->u.arr.items[0]), "CalGray");
     const bp_val *dic = bp_resolve(doc, arena, cs->u.arr.items[1]);
     double w[3], g[3] = {1.0, 1.0, 1.0}, m[9] = {1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0};
@@ -64,13 +69,26 @@ static float kripta_cal_srgb(float v) {
     return v <= 0.0031308f ? 12.92f * v : 1.055f * powf(v, 1.0f / 2.4f) - 0.055f;
 }
 
+/* t en v, de 0 a 1, a trozos lineales en n tramos iguales; t tiene n + 2 valores. */
+static inline float kripta_cal_leer_tabla(const float *t, int n, float v) {
+    v = bp_clampf(v, 0.0f, 1.0f) * (float)n;
+    const int i = (int)v;
+    return t[i] + (t[i + 1] - t[i]) * (v - (float)i);
+}
+
+enum { CAL_CURVA = 1024 }; /* tramos de la curva de un perfil ICC */
+
+static inline float kripta_cal_lineal(const kripta_cal *cal, int c, float v) {
+    return cal->curva[c] ? kripta_cal_leer_tabla(cal->curva[c], CAL_CURVA, v) : powf(bp_clampf(v, 0.0f, 1.0f), cal->gamma[c]);
+}
+
 void kripta_cal_rgb(const kripta_cal *cal, float rgb[3]) {
     float v[3];
     if (cal->gris) {
-        rgb[0] = rgb[1] = rgb[2] = kripta_cal_srgb(powf(bp_clampf(rgb[0], 0.0f, 1.0f), cal->gamma[0]));
+        rgb[0] = rgb[1] = rgb[2] = kripta_cal_srgb(kripta_cal_lineal(cal, 0, rgb[0]));
         return;
     }
-    for (int i = 0; i < 3; i++) v[i] = powf(bp_clampf(rgb[i], 0.0f, 1.0f), cal->gamma[i]);
+    for (int i = 0; i < 3; i++) v[i] = kripta_cal_lineal(cal, i, rgb[i]);
     for (int i = 0; i < 3; i++) rgb[i] = kripta_cal_srgb(cal->m[i][0] * v[0] + cal->m[i][1] * v[1] + cal->m[i][2] * v[2]);
 }
 
@@ -88,31 +106,27 @@ kripta_cal_tabla *kripta_cal_tabla_nueva(const kripta_cal *cal) {
     t->cal = *cal;
     for (int i = 0; i <= CAL_TRAMOS + 1; i++) t->srgb[i] = kripta_cal_srgb((float)i / CAL_TRAMOS);
     for (int c = 0; c < (cal->gris ? 1 : 3); c++) {
-        t->curva[c] = cal->gamma[c] >= 1.0f;
+        t->curva[c] = !cal->curva[c] && cal->gamma[c] >= 1.0f;
         for (int i = 0; t->curva[c] && i <= CAL_TRAMOS + 1; i++) t->gamma[c][i] = powf((float)i / CAL_TRAMOS, cal->gamma[c]);
     }
     return t;
 }
 
-static inline float kripta_cal_leer_tabla(const float *t, float v) {
-    v = bp_clampf(v, 0.0f, 1.0f) * CAL_TRAMOS;
-    const int i = (int)v;
-    return t[i] + (t[i + 1] - t[i]) * (v - (float)i);
-}
-
 static inline float kripta_cal_gamma(const kripta_cal_tabla *t, int c, float v) {
-    return t->curva[c] ? kripta_cal_leer_tabla(t->gamma[c], v) : powf(bp_clampf(v, 0.0f, 1.0f), t->cal.gamma[c]);
+    return t->curva[c] ? kripta_cal_leer_tabla(t->gamma[c], CAL_TRAMOS, v) : kripta_cal_lineal(&t->cal, c, v);
 }
 
 void kripta_cal_tabla_rgb(const kripta_cal_tabla *t, float rgb[3]) {
     if (t->cal.gris) {
-        rgb[0] = rgb[1] = rgb[2] = kripta_cal_leer_tabla(t->srgb, kripta_cal_gamma(t, 0, rgb[0]));
+        rgb[0] = rgb[1] = rgb[2] = kripta_cal_leer_tabla(t->srgb, CAL_TRAMOS, kripta_cal_gamma(t, 0, rgb[0]));
         return;
     }
     float v[3];
     for (int i = 0; i < 3; i++) v[i] = kripta_cal_gamma(t, i, rgb[i]);
     for (int i = 0; i < 3; i++) {
         const float *m = t->cal.m[i];
-        rgb[i] = kripta_cal_leer_tabla(t->srgb, m[0] * v[0] + m[1] * v[1] + m[2] * v[2]);
+        rgb[i] = kripta_cal_leer_tabla(t->srgb, CAL_TRAMOS, m[0] * v[0] + m[1] * v[1] + m[2] * v[2]);
     }
 }
+
+#include "kripta_icc.inc" /* el perfil de un ICCBased */

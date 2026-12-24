@@ -5831,6 +5831,11 @@ static sh_cs_kind parse_shading_colorspace(bp_doc *doc, bp_arena *arena, bp_val 
             bp_val *icc = bp_resolve(doc, arena, cs_val->u.arr.items[1]);
             if (icc && icc->type == BP_VAL_STREAM) {
                 int n = (int)bp_val_int(bp_dict_get_resolved(doc, arena, icc->u.stream.dict, "N"), 3);
+                const kripta_cal *perfil = kripta_icc_cal(doc, arena, cs_val);
+                if (perfil) {
+                    *cal = *perfil;
+                    return n == 1 ? SH_CS_CALGRAY : SH_CS_CALRGB;
+                }
                 if (n == 1) return SH_CS_GRAY;
                 if (n == 4) return SH_CS_CMYK;
             }

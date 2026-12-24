@@ -543,6 +543,8 @@ struct bp_doc {
     unsigned grupos_usos;      /* cuenta las veces que un dibujo depende de ese presupuesto */
     int64_t smask_pintura;     /* píxeles de las máscaras suaves anidadas en otras en la página en curso, y su tope */
     int64_t smask_tope;
+    struct kripta_icc *icc;    /* perfiles ICC ya leídos (kripta_icc.inc), con __atomic; se añaden bajo icc_mu */
+    pthread_mutex_t icc_mu;
     void *grupo_memo;          /* por número de objeto, si su contenido funde: 4 bits de bp_grupo_modo y 4 de bp_patron_funde (kripta_grupos.inc) */
     int grupo_memo_n;
     uint64_t *rescate; /* por número de objeto, 1 + dónde está su última cabecera, o 0 (bp_rep_rescatar) */
@@ -831,12 +833,17 @@ int bp_render_shading_type1(bp_doc *doc, bp_arena *arena, const bp_val *sh_dict,
                             bp_mat ctm, const uint8_t *clip_mask, int clip_w, int clip_h,
                             float alpha, bp_blend_mode bm, bp_surface *surf, int num_threads);
 
-/* kripta_cal.c: CalGray y CalRGB */
+/* kripta_cal.c: CalGray, CalRGB e ICCBased con un perfil de matriz o de gris */
 typedef struct kripta_cal {
     bool hay, gris;
     float gamma[3], m[3][3];
+    const float *curva[3]; /* las de un perfil ICC, que viven con el documento; NULL: con gamma */
 } kripta_cal;
 void kripta_cal_leer(bp_doc *doc, bp_arena *arena, const bp_val *cs, kripta_cal *cal); /* cs ya resuelto */
+/* El color del perfil de cs, un ICCBased ya resuelto; NULL si hay que tratarlo como el espacio de dispositivo de sus
+ * componentes. Vive con el documento. */
+const kripta_cal *kripta_icc_cal(bp_doc *doc, bp_arena *arena, const bp_val *cs);
+void kripta_icc_liberar(struct kripta_icc *t);
 void kripta_cal_rgb(const kripta_cal *cal, float rgb[3]); /* entran sus componentes (la primera si es CalGray) y sale RGB */
 /* Lo mismo con las dos curvas en tablas, para las muestras de una imagen: a menos de una décima de nivel de 8 bits. */
 typedef struct kripta_cal_tabla kripta_cal_tabla;

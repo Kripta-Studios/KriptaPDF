@@ -109,6 +109,13 @@ static bool bp_cs_parse_basic(bp_doc *doc, bp_arena *arena, bp_val *cs_val,
         if (strcmp(t, "ICCBased") == 0 && cs_val->u.arr.len >= 2) {
             bp_val *icc = bp_resolve(doc, arena, cs_val->u.arr.items[1]);
             if (icc && icc->type == BP_VAL_STREAM) {
+                const kripta_cal *perfil = kripta_icc_cal(doc, arena, cs_val);
+                if (perfil) {
+                    *cal = *perfil;
+                    *kind_out = perfil->gris ? BP_CS_GRAY : BP_CS_RGB;
+                    *comps_out = perfil->gris ? 1 : 3;
+                    return true;
+                }
                 bp_val *alt = bp_dict_get_resolved(doc, arena, icc->u.stream.dict, "Alternate");
                 if (alt && bp_cs_parse_basic(doc, arena, alt, kind_out, comps_out, cal, depth + 1)) {
                     return true;

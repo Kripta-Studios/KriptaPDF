@@ -84,7 +84,8 @@ static void bp_cs_defecto_leer(bp_doc *doc, bp_arena *arena, const bp_val *resou
             const bp_val *t = v->u.arr.len > 1 ? bp_resolve(doc, arena, v->u.arr.items[1]) : NULL;
             if (!t || t->type != BP_VAL_ARRAY || t->u.arr.len != comps[i]) continue;
         }
-        if ((k == BP_CS_GRAY || k == BP_CS_RGB || k == BP_CS_CMYK)) continue; /* de otro número de componentes */
+        if (k == BP_CS_GRAY || k == BP_CS_RGB || k == BP_CS_CMYK || (k == BP_CS_CALGRAY && comps[i] != 1) ||
+            (k == BP_CS_CALRGB && comps[i] != 3)) continue; /* de otro número de componentes */
         d->v[i] = v;
         d->hay = true;
     }
