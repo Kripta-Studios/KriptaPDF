@@ -322,3 +322,24 @@ static __attribute__((noinline)) int c1_pisos_saltar(const bp_c1_lote *l, int k,
     }
     return 0;
 }
+
+/* Cuándo merece la pena la prueba en una franja. Si nunca pasa cuesta más que lo que ahorra: con polígonos convexos que
+ * contienen lo vivo, que ya se saltan con la cuenta de la elipse, un 50 % más de instrucciones. Por eso no se prueba si el
+ * primer recorte del bloque se salta así, y tras C1_PISO_FALLOS fallos seguidos se deja pasar un bloque de 8, luego 2, 4... */
+enum { C1_PISO_FALLOS = 6, C1_PISO_ESPERA = 5 };
+typedef struct c1_ritmo { int fallos, espera; } c1_ritmo;
+
+static inline bool c1_pisos_conviene(c1_ritmo *r, const c1_breve *br, const float viva[4]) {
+    if (r->espera > 0) {
+        r->espera--;
+        return false;
+    }
+    const c1_breve *b = br->clase == C1_BR_PAGINA ? br + 1 : br; /* un bloque tiene al menos dos recortes */
+    return !(b->clase == C1_BR_DENTRO && c1_breve_contiene(b, viva));
+}
+
+static inline void c1_pisos_apuntar(c1_ritmo *r, bool pasa) {
+    r->fallos = pasa ? 0 : r->fallos + 1;
+    const int n = r->fallos - C1_PISO_FALLOS;
+    if (n >= 0) r->espera = 1 << (n < C1_PISO_ESPERA ? n : C1_PISO_ESPERA);
+}

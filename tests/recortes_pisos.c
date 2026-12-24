@@ -6,8 +6,8 @@
  *    seguidos nunca tienen los mismos vértices, así que no hay grupos y cada uno se mira en cada franja.
  * Tienen que dar los mismos bytes, con 1 y con 8 hilos. Los casos buscan que un grupo parezca seguro sin serlo: uno distinto
  * en medio, contornos que rozan lo vivo, huecos y puntas estrechas, el contorno al revés o empezado en otro vértice, lados
- * casi horizontales, vértices en la altura de las subfilas o fuera de la página, coordenadas enormes, reglas que cambian y
- * rellenos que no cubren la página. */
+ * casi horizontales, vértices en la altura de las subfilas o fuera de la página, cruces a los que solo separa el redondeo,
+ * coordenadas enormes, reglas que cambian y rellenos que no cubren la página. */
 #include <math.h>
 
 #include "prueba.h"
@@ -34,7 +34,8 @@ typedef struct caso {
     const char *regla[2]; /* cambia cada 300 recortes */
 } caso;
 
-enum { NADA, AL_REVES, OTRO_INICIO, ENORME, REJILLA, CASI_LLANO, IZQUIERDA, UN_VERTICE, DOS_VUELTAS, DOS_IGUALES, LLANO_SUBFILA, RENDIJA };
+enum { NADA, AL_REVES, OTRO_INICIO, ENORME, REJILLA, CASI_LLANO, IZQUIERDA, UN_VERTICE, DOS_VUELTAS, DOS_IGUALES, LLANO_SUBFILA, RENDIJA,
+       MARGEN };
 
 static int vertices(const caso *c, int i, double (*p)[2]) {
     const double pi = 3.14159265358979323846, v = (double)i / PASOS;
@@ -49,6 +50,20 @@ static int vertices(const caso *c, int i, double (*p)[2]) {
             {{-5, -5}, {50 + d, -5}, {50 + d, 50}, {50 + d, 105}, {-5, 105}, {-5, 50}, {-5, 20}, {-5, 10}}};
         memcpy(p, u[i >= PASOS / 2], sizeof u[0]);
         return 8;
+    }
+    if (c->trampa == MARGEN) {
+        /* Dos lados casi horizontales, que cruzan una subfila dentro de la página: r0 px de medio ancho y r1 de medio alto. Los
+         * dos primeros recortes dejan lo vivo a punta px del cruce; los demás se acercan a él. Lo que separa es el redondeo. */
+        const double px = 100.0 / LADO, ya = 52.375, yb = 196.625, ancho = c->r0, alto = c->r1, hueco = c->punta;
+        const double x = 131.7 - (i > 300 ? hueco * (1 + (double)i / PASOS) : 0.0);
+        const double d = i == 0 ? hueco : 0.0; /* el primero, corrido: abajo a un lado y arriba al otro */
+        const double u[4][2] = {
+            {x + d - ancho, ya - alto}, {x + d + ancho, ya + alto}, {x - d + ancho, yb + alto}, {x - d - ancho, yb - alto}};
+        for (int j = 0; j < 4; j++) {
+            p[j][0] = px * u[j][0];
+            p[j][1] = px * (u[j][1] + azar(-c->temblor, c->temblor));
+        }
+        return 4;
     }
     const int k = abs(c->puntas), n = c->salto > 1 || poligono ? k : 2 * k;
     const int vueltas = c->trampa == DOS_VUELTAS || c->trampa == DOS_IGUALES ? 2 : 1;
@@ -177,6 +192,15 @@ int main(void) {
         {"rellenos parciales", 8, 1.4, 1, 60, 10, 0.5, 0, 0, NADA, 2, W2},
         {"rellenos con alfa", 8, 1.4, 1, 60, 10, 0.5, 0, 0, NADA, 3, W2},
         {"rellenos con ruta", 8, 1.4, 1, 60, 10, 0.5, 0, 0, NADA, 4, E2},
+        {"margen, 114 px", 4, 0.0538, 1, 114.2, 0.1177, 0, 1e-5, 0, MARGEN, 0, W2},
+        {"margen, 24 px", 4, 7.83, 1, 23.6, 0.04925, 0, 1e-6, 0, MARGEN, 0, W2},
+        {"margen, 1010 px", 4, 0.9613, 1, 1009.9, 2.317, 0, 1e-6, 0, MARGEN, 0, W2},
+        {"margen, 121 px", 4, 0.01857, 1, 120.6, 0.0997, 0, 0, 0, MARGEN, 0, W2},
+        {"margen, 1627 px", 4, 0.2303, 1, 1626.9, 0.4795, 0, 1e-6, 0, MARGEN, 0, W2},
+        {"margen, 505 px", 4, 0.4293, 1, 505.2, 1.934, 0, 1e-5, 0, MARGEN, 0, W2},
+        {"margen, 56 px", 4, 2.434, 1, 56.4, 0.02261, 0, 0, 0, MARGEN, 0, W2},
+        {"margen, 183 px", 4, 0.0769, 1, 183.4, 0.0274, 0, 1e-6, 0, MARGEN, 0, W2},
+        {"margen, 21875 px", 4, 0.00682, 1, 21874.8, 5.7656, 0, 1e-5, 0, MARGEN, 0, W2},
     };
     for (size_t i = 0; i < sizeof casos / sizeof casos[0]; i++) probar(&casos[i]);
     return resultado("recortes_pisos");

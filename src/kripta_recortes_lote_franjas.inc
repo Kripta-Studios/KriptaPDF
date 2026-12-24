@@ -1598,11 +1598,13 @@ static void c1_tarea_franja(bp_c1_lote *l, int part, int bi) {
     bool debe = false; /* hay filas con píxeles sueltos en X, que se saldan antes de volver a tocar las filas */
     c1_vivas(l, b0, b1, &lo, &hi);
     c1_caja_viva(l, lo, hi, viva);
+    c1_ritmo ritmo = {0, 0};
     for (int k = l->xk0; k < l->xk1 && lo < hi; k++) {
         const c1_breve *br = &l->x.br[k];
-        if (k % 8 == 0 && br->piso && !debe) {
+        if (k % 8 == 0 && br->piso && !debe && c1_pisos_conviene(&ritmo, br, viva)) {
             /* Con sueltos por saldar no: el relleno que sigue pendiente al saldarlos decide su color. */
             const int ops = c1_pisos_saltar(l, k, lo, hi, viva, bd->uni, &pagina);
+            c1_pisos_apuntar(&ritmo, ops > 0);
             if (ops > 0) {
                 k += ops - 1;
                 continue;
