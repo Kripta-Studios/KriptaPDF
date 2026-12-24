@@ -727,7 +727,7 @@ static void bp_patron_general(bp_doc *doc, bp_arena *arena, bp_func_cache *fc, c
     /* Con un modo de fusión dentro: el mosaico pintado sobre lo que ya hay, aparte. */
     bp_surface sobre = zona;
     sobre.rgba = NULL;
-    if (fina && surf->rgba && !surf->premul && bp_patron_funde(doc, arena, pat_stm)) {
+    if (fina && surf->rgba && !surf->premul && bp_patron_funde(doc, pat_stm)) {
         sobre.rgba = (float *)malloc(npx * 4u * sizeof(float));
         for (int y = 0; sobre.rgba && y < zona.h; y++) {
             memcpy(sobre.rgba + (size_t)y * (size_t)zona.w * 4u, surf->rgba + ((size_t)(y0 + y) * (size_t)surf->w + (size_t)x0) * 4u,

@@ -117,12 +117,12 @@ static void *bp_grupo_tabla(bp_doc *doc, void **tabla, int *n, size_t tam) {
  * ExtGState y, por debajo, los recursos de los formularios, los patrones y las fuentes Type3. Si se acaban la
  * profundidad o el presupuesto de objetos, responde que sí: el camino de los grupos no aislados vale siempre. Con pagina
  * no entra en los grupos aislados, que se pintan aparte: lo que se funde dentro no ve la página; y de cada patrón mira lo
- * que dice bp_patron_funde.
+ * que dice bp_patron_funde, hasta los *patrones que se citen en toda la página: los demás se dan por aislados.
  * Los recursos que ni funden ni llevan otros debajo se recuerdan por objeto y clase (doc->grupo_hojas, un bit por clase)
  * para no volver a leerlos: hay documentos con cientos de formularios que citan todos la misma lista. Gastan el mismo
  * presupuesto, así que la respuesta es la misma. */
-static bool bp_patron_funde(bp_doc *doc, bp_arena *arena, const bp_val *stm);
-static bool bp_grupo_funde(bp_doc *doc, bp_arena *arena, const bp_val *res, int *presupuesto, int prof, bool pagina) {
+static bool bp_patron_citado(bp_doc *doc, bp_val *v);
+static bool bp_grupo_funde(bp_doc *doc, bp_arena *arena, const bp_val *res, int *presupuesto, int prof, int *patrones) {
     if (!res || res->type != BP_VAL_DICT) return false;
     if (prof > BP_GRUPO_MAX_PROF) {
         *presupuesto = -1; /* no se ha mirado todo */
@@ -130,12 +130,18 @@ static bool bp_grupo_funde(bp_doc *doc, bp_arena *arena, const bp_val *res, int 
     }
     static const char *const claves[] = {"ExtGState", "XObject", "Pattern", "Font"};
     for (int c = 0; c < 4; c++) {
+        if (patrones && c == 2 && *patrones <= 0) continue;
         bp_val *d = bp_dict_get_resolved(doc, arena, res, claves[c]);
         if (!d || d->type != BP_VAL_DICT || !d->u.dict.len) continue;
-        const bool patrones = pagina && c == 2; /* no gastan presupuesto: cada uno lleva el suyo */
+        if (patrones && c == 2) {
+            for (int i = 0; i < d->u.dict.len && --*patrones >= 0; i++) {
+                if (bp_patron_citado(doc, d->u.dict.kvs[i].val)) return true;
+            }
+            continue;
+        }
         uint8_t *hojas = (uint8_t *)bp_grupo_tabla(doc, &doc->grupo_hojas, &doc->grupo_hojas_n, 1);
-        for (int i = 0; i < d->u.dict.len && !(patrones && i == BP_GRUPO_MAX_RECURSOS_SIN); i++) {
-            if (!patrones && --*presupuesto < 0) return true;
+        for (int i = 0; i < d->u.dict.len; i++) {
+            if (--*presupuesto < 0) return true;
             bp_val *v = d->u.dict.kvs[i].val;
             const int num = hojas && v && v->type == BP_VAL_REF && v->u.ref.num > 0 && v->u.ref.num < doc->grupo_hojas_n
                 ? v->u.ref.num : 0;
@@ -151,14 +157,10 @@ static bool bp_grupo_funde(bp_doc *doc, bp_arena *arena, const bp_val *res, int 
                 break;
             case 1:
                 if (!bp_val_is_name(bp_dict_get_resolved(doc, arena, od, "Subtype"), "Form")) break;
-                if (pagina && bp_grupo_aislado(doc, arena, od)) continue; /* no es una hoja: puede fundir por dentro */
+                if (patrones && bp_grupo_aislado(doc, arena, od)) continue; /* no es una hoja: puede fundir por dentro */
                 sub = bp_dict_get_resolved(doc, arena, od, "Resources");
                 break;
             case 2: { /* de mosaico: sus recursos; de sombreado: su /ExtGState */
-                if (patrones) {
-                    if (o->type == BP_VAL_STREAM && bp_patron_funde(doc, arena, o)) return true;
-                    continue; /* no es una hoja: en un formulario se mira de otra manera */
-                }
                 bp_val *g = bp_dict_get_resolved(doc, arena, od, "ExtGState");
                 if (g && g->type == BP_VAL_DICT && bp_grupo_bm_funde(bp_dict_get_resolved(doc, arena, g, "BM")))
                     return true;
@@ -172,7 +174,7 @@ static bool bp_grupo_funde(bp_doc *doc, bp_arena *arena, const bp_val *res, int 
             }
             /* con unos /Resources que ahora no se pueden leer no se sabe */
             if (!sub && num && !(c && bp_dict_get(od, "Resources"))) __atomic_fetch_or(&hojas[num], (uint8_t)(1u << c), __ATOMIC_RELAXED);
-            if (sub && sub != res && bp_grupo_funde(doc, arena, sub, presupuesto, prof + 1, pagina)) return true;
+            if (sub && sub != res && bp_grupo_funde(doc, arena, sub, presupuesto, prof + 1, patrones)) return true;
         }
     }
     return false;
@@ -182,8 +184,8 @@ static bool bp_grupo_funde(bp_doc *doc, bp_arena *arena, const bp_val *res, int 
  * debajo al final. Si nada de lo suyo usa un modo que no sea Normal da lo mismo pintar sobre el papel, que es más barato.
  * El /K del /Group no se mira. */
 static bool bp_pagina_funde(bp_doc *doc, bp_arena *arena, const bp_val *res) {
-    int presupuesto = BP_GRUPO_MAX_RECURSOS_SIN;
-    return bp_grupo_funde(doc, arena, res, &presupuesto, 0, true);
+    int presupuesto = BP_GRUPO_MAX_RECURSOS_SIN, patrones = BP_GRUPO_MAX_RECURSOS_SIN;
+    return bp_grupo_funde(doc, arena, res, &presupuesto, 0, &patrones);
 }
 
 /* Pone el papel (RGBA recto) debajo de los píxeles [i0, i1) de la página, una fila. */
@@ -345,16 +347,35 @@ static bool bp_patron_funde_dentro(bp_doc *doc, bp_arena *arena, const bp_val *r
     return false;
 }
 
-static bool bp_patron_funde(bp_doc *doc, bp_arena *arena, const bp_val *stm) {
-    enum { NO = 0x10, SI = 0x20, VISTO = 0x30 };
+enum { BP_PATRON_NO = 0x10, BP_PATRON_SI = 0x20, BP_PATRON_VISTO = 0x30 };
+
+static bool bp_patron_funde(bp_doc *doc, const bp_val *stm) {
     const int num = stm->u.stream.obj_num;
     uint8_t *memo = bp_grupo_memo(doc, num);
-    const int antes = memo ? __atomic_load_n(&memo[num], __ATOMIC_RELAXED) & VISTO : 0;
-    if (antes) return antes == SI;
+    const int antes = memo ? __atomic_load_n(&memo[num], __ATOMIC_RELAXED) & BP_PATRON_VISTO : 0;
+    if (antes) return antes == BP_PATRON_SI;
     int presupuesto = BP_PATRON_MAX_RECURSOS;
-    const bool r = bp_patron_funde_dentro(doc, arena, bp_dict_get_resolved(doc, arena, stm->u.stream.dict, "Resources"),
-                                          &presupuesto, 0);
-    if (memo) bp_grupo_apuntar(memo, num, 0xf0, r ? SI : NO);
+    bp_arena t; /* lo que se lee para mirarlo no se queda en la memoria de la página */
+    bp_arena_init(&t, 4096);
+    const bool r = bp_patron_funde_dentro(doc, &t, bp_dict_get_resolved(doc, &t, stm->u.stream.dict, "Resources"), &presupuesto, 0);
+    bp_arena_free(&t);
+    if (memo) bp_grupo_apuntar(memo, num, 0xf0, r ? BP_PATRON_SI : BP_PATRON_NO);
+    return r;
+}
+
+/* Lo mismo del patrón que cita v en unos /Resources; uno que ya se ha mirado, o que no es de mosaico, no se vuelve a traer. */
+static bool bp_patron_citado(bp_doc *doc, bp_val *v) {
+    const int num = v && v->type == BP_VAL_REF ? v->u.ref.num : 0;
+    uint8_t *memo = bp_grupo_memo(doc, num);
+    const int antes = memo ? __atomic_load_n(&memo[num], __ATOMIC_RELAXED) & BP_PATRON_VISTO : 0;
+    if (antes) return antes == BP_PATRON_SI;
+    bp_arena t;
+    bp_arena_init(&t, 4096);
+    const bp_val *o = bp_resolve(doc, &t, v);
+    const bool mosaico = o && o->type == BP_VAL_STREAM;
+    const bool r = mosaico && bp_patron_funde(doc, o);
+    bp_arena_free(&t);
+    if (memo && o && !mosaico) bp_grupo_apuntar(memo, num, 0xf0, BP_PATRON_NO);
     return r;
 }
 
@@ -383,12 +404,12 @@ static int bp_grupo_modo(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, c
         int visto = antes;
         if (!visto) {
             int presupuesto = BP_GRUPO_MAX_RECURSOS_SIN;
-            visto = bp_grupo_funde(doc, arena, form_res, &presupuesto, 0, false) ? SI : NO;
+            visto = bp_grupo_funde(doc, arena, form_res, &presupuesto, 0, NULL) ? SI : NO;
             if (presupuesto < 0) visto = MUCHOS;
         }
         if (visto == MUCHOS && g) {
             int presupuesto = BP_GRUPO_MAX_RECURSOS;
-            visto = bp_grupo_funde(doc, arena, form_res, &presupuesto, 0, false) ? MUCHOS_SI : MUCHOS_NO;
+            visto = bp_grupo_funde(doc, arena, form_res, &presupuesto, 0, NULL) ? MUCHOS_SI : MUCHOS_NO;
         }
         if (memo && visto != antes) bp_grupo_apuntar(memo, num, 0x0f, visto);
         funde = visto == SI || (g && visto == MUCHOS_SI);
