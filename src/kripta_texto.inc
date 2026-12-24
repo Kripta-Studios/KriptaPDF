@@ -4,6 +4,7 @@
  * de un TJ) sale de bp_kf_trazar en el espacio de usuario y se pinta de una vez con los rasterizadores de
  * cobertura del motor según el modo de texto (ISO 32000-1, 9.3.6):
  *   0 relleno · 1 trazo · 2 relleno y trazo · 3 invisible · 4..7 lo mismo y además recorte.
+ * Con relleno y trazo de colores distintos, letra a letra: el relleno de cada una va encima del trazo de la anterior.
  * Los modos 4..7 acumulan el contorno (ya en píxeles) y lo intersecan con el recorte al llegar ET: todos los del objeto
  * de texto son un solo trayecto, con la regla no nula. Donde se solapan dos glifos de sentidos opuestos no queda nada
  * (9.3.6, nota 2 de ISO 32000-2), y eso es cosa de las fuentes del PDF; en las que no trae, el sentido lo pone la cara
@@ -131,6 +132,13 @@ static bool bp_kf_antihoraria(const bp_path *ruta, const bp_kf_estado *e) {
     return espejo ? area < 0.0 : area > 0.0;
 }
 
+/* ¿Se ve si el relleno de una letra va antes o después del trazo de la anterior? No, si son del mismo color; y lo que se
+ * compone como un solo objeto (bp_rt_aparte) es toda la cadena. */
+static inline bool bp_kf_letra_a_letra(const bp_gstate *gs) {
+    return (gs->fill_cs == BP_CS_PATTERN || gs->stroke_cs == BP_CS_PATTERN ||
+            memcmp(gs->fill_rgb, gs->stroke_rgb, sizeof(gs->fill_rgb)) != 0) && !bp_rt_aparte(gs);
+}
+
 /* Dibuja la cadena con la fuente actual (su programa incrustado o una cara del sistema) y avanza Tm. */
 static void bp_kf_dibujar(bp_doc *doc, bp_gstate *gs, const bp_relleno_ctx *rel, const uint8_t *bytes,
                           size_t len, bp_surface *surf, int depth) {
@@ -142,6 +150,17 @@ static void bp_kf_dibujar(bp_doc *doc, bp_gstate *gs, const bp_relleno_ctx *rel,
     bool traza = (modo == 1 || modo == 2 || modo == 5 || modo == 6) && gs->stroke_alpha > 1e-7f;
     bool recorta = modo >= 4;
     bool lienzo = surf && surf->rgba && surf->w > 0 && surf->h > 0;
+
+    if (rellena && traza && bp_kf_letra_a_letra(gs)) {
+        const size_t una = bp_kf_primer_codigo(gs->kf, bytes, len);
+        if (una < len) {
+            for (size_t n = una; len > 0; bytes += n, len -= n) {
+                n = bp_kf_primer_codigo(gs->kf, bytes, len);
+                bp_kf_dibujar(doc, gs, rel, bytes, n, surf, depth);
+            }
+            return;
+        }
+    }
 
     bp_kf_estado e;
     e.tm = gs->tm;

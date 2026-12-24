@@ -2110,6 +2110,12 @@ bool bp_kf_es_vertical(const bp_kf_fuente *f) { return f && f->vertical; }
 
 bool bp_kf_es_sustituta(const bp_kf_fuente *f) { return f && f->sustituta; }
 
+size_t bp_kf_primer_codigo(const bp_kf_fuente *f, const uint8_t *bytes, size_t len) {
+    uint32_t cod, cid;
+    bool espacio;
+    return f && f->compuesta ? (size_t)kf_sig_cid(f, bytes, len, 0, &cod, &cid, &espacio) : 1u;
+}
+
 void bp_kf_trazar(const bp_kf_fuente *f, const uint8_t *bytes, size_t len, const bp_kf_estado *e,
                   bp_path *ruta, double *dx, double *dy, bool *hubo) {
     double tx = 0.0, ty = 0.0;
