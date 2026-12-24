@@ -51,6 +51,7 @@ typedef struct {
     bp_doc *doc;
     bp_surface *surf;
     const uint8_t *clip;
+    int caja[4];              /* [x0, y0, x1, y1) donde se pinta y vale clip */
     float alpha;
     bp_blend_mode bm;
     const bp_cs_info *cs;
@@ -135,13 +136,13 @@ static void bp_malla_tri(bp_malla_ctx *m, const bp_malla_v *v0, const bp_malla_v
     int64_t mxx = ax > bx ? (ax > cx ? ax : cx) : (bx > cx ? bx : cx);
     int64_t mny = ay < by ? (ay < cy ? ay : cy) : (by < cy ? by : cy);
     int64_t mxy = ay > by ? (ay > cy ? ay : cy) : (by > cy ? by : cy);
-    int W = m->surf->w, H = m->surf->h;
+    const int W = m->surf->w;
     int64_t x0 = mnx / BP_MALLA_FIJO - 1, x1 = mxx / BP_MALLA_FIJO + 2;
     int64_t y0 = mny / BP_MALLA_FIJO - 1, y1 = mxy / BP_MALLA_FIJO + 2;
-    if (x0 < 0) x0 = 0;
-    if (y0 < 0) y0 = 0;
-    if (x1 > W) x1 = W;
-    if (y1 > H) y1 = H;
+    if (x0 < m->caja[0]) x0 = m->caja[0];
+    if (y0 < m->caja[1]) y0 = m->caja[1];
+    if (x1 > m->caja[2]) x1 = m->caja[2];
+    if (y1 > m->caja[3]) y1 = m->caja[3];
     if (x0 >= x1 || y0 >= y1) return;
     uint64_t caja = (uint64_t)(x1 - x0) * (uint64_t)(y1 - y0);
     if (m->pix + caja > BP_MALLA_MAX_PIX) {
@@ -260,7 +261,8 @@ static void bp_malla_parche(bp_malla_ctx *m, const double pts[16][2], bool tenso
 
 /* Dibuja un sombreado de malla tipo 4, 6 o 7. Devuelve 0 si lo dibujó (aunque sea en parte), -1 si no. */
 int bp_render_shading_mesh(bp_doc *doc, bp_arena *arena, const bp_val *sh_stm, bp_mat ctm,
-                           const uint8_t *clip_mask, float alpha, bp_blend_mode bm, bp_surface *surf) {
+                           const uint8_t *clip_mask, const int *caja, float alpha, bp_blend_mode bm,
+                           bp_surface *surf) {
     if (!doc || !sh_stm || !surf || !surf->rgba || surf->w <= 0 || surf->h <= 0) return -1;
     bp_val *st = bp_resolve(doc, arena, (bp_val *)sh_stm);
     if (!st || st->type != BP_VAL_STREAM) return -1;
@@ -319,6 +321,9 @@ int bp_render_shading_mesh(bp_doc *doc, bp_arena *arena, const bp_val *sh_stm, b
     m.doc = doc;
     m.surf = surf;
     m.clip = clip_mask;
+    m.caja[2] = surf->w;
+    m.caja[3] = surf->h;
+    if (caja) memcpy(m.caja, caja, sizeof(m.caja));
     m.alpha = alpha;
     m.bm = bm;
     m.cs = &cs;

@@ -1,10 +1,12 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* La /BBox de un sombreado recorta mientras se pinta, además del recorte en curso (ISO 32000-1, tabla 78), en los siete
- * tipos: con sh y como patrón, girada, con las esquinas en cualquier orden, con otro recorte y con máscara suave. */
+ * tipos: con sh y como patrón, girada, con las esquinas en cualquier orden, con otro recorte y con máscara suave. También
+ * con una esquina lejísimos, y con miles de mallas en una página grande, que cuestan lo que sus cajas y no la página. */
 #include "prueba.h"
 #include <math.h>
+#include <time.h>
 
-enum { LADO = 64 };
+enum { LADO = 64, GRANDE = 3000, MALLAS = 3000 };
 
 static void byte(texto *t, int v) {
     const char c = (char)v;
@@ -79,6 +81,44 @@ static void pagina(int tipo, int modo, bool girado, const char *caja, uint8_t *p
     pdf_liberar(&p);
 }
 
+/* MALLAS sombreados de tipo 4 en columnas de 60, cada uno con su caja de 40 por 20 o sin ella. Devuelve su CPU. */
+static double muchas(const char *caja, const uint8_t rojo_[3], const uint8_t blanco[3]) {
+    double cpu = 0;
+    texto c = {0};
+    for (int i = 0; i < MALLAS; i++) {
+        char o[96];
+        const int n = snprintf(o, sizeof(o), "q 1 0 0 1 %d %d cm /S sh Q\n", 32 + 60 * (i % 24), 32 + 30 * (i / 24 % 48));
+        anadir(&c, o, (size_t)n);
+    }
+    pdf p = {0};
+    pdf_arbol(&p, 1, 3, 1);
+    pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] /Contents 4 0 R /Resources << /Shading << /S 5 0 R >> >> >>",
+               GRANDE, GRANDE);
+    pdf_flujo(&p, c.b, c.n, "%s", "");
+    sombreado(&p, 4, caja);
+    pdf_acabar(&p);
+    bp_doc *doc = pdf_abrir(&p);
+    uint8_t *px = (uint8_t *)malloc((size_t)GRANDE * GRANDE * 4u);
+    COMPROBAR(px != NULL, "sin memoria");
+    if (px) {
+        const clock_t antes = clock();
+        dibujar(doc, 0, GRANDE, GRANDE, 1, px);
+        cpu = (double)(clock() - antes) / CLOCKS_PER_SEC;
+        for (int i = 0; blanco && i < 24 * 48; i++) {
+            const int x = 32 + 60 * (i % 24), y = 32 + 30 * (i / 24);
+            comprobar_punto(px, GRANDE, 4, x, y, rojo_, 0);
+            comprobar_punto(px, GRANDE, 4, x + 18, y - 8, rojo_, 0);
+            comprobar_punto(px, GRANDE, 4, x + 23, y, blanco, 0);
+            comprobar_punto(px, GRANDE, 4, x, y + 13, blanco, 0);
+        }
+    }
+    free(px);
+    bp_close(doc);
+    pdf_liberar(&p);
+    free(c.b);
+    return cpu;
+}
+
 int main(void) {
     static const uint8_t ROJO[3] = {255, 0, 0}, BLANCO[3] = {255, 255, 255};
     static uint8_t px[LADO * LADO * 4];
@@ -106,8 +146,15 @@ int main(void) {
                 /* una caja que deja fuera todo el sombreado */
                 pagina(tipo, modo, girado, "/BBox [100 100 120 120]", px);
                 comprobar_punto(px, LADO, tipo, 30, 32, BLANCO, 0);
+                /* con la esquina de abajo a la izquierda lejísimos, la otra sigue en su sitio */
+                pagina(tipo, modo, girado, "/BBox [-1000000000000000000000.5 -1000000000000000000000.5 100 10]", px);
+                if (modo != 2) comprobar_punto(px, LADO, tipo, 40, 36, ROJO, 0);
+                if (!girado) comprobar_punto(px, LADO, tipo, 28, 50, BLANCO, 0);
             }
         }
     }
+    /* con caja sale en menos de la mitad que sin ella; recorriendo la página por cada una, en más de seis veces más */
+    const double sin = muchas("", ROJO, NULL), con = muchas("/BBox [-20 -10 20 10]", ROJO, BLANCO);
+    COMPROBAR(con <= 2 * sin + 0.05, "%.3f s de CPU con caja y %.3f sin ella", con, sin);
     return resultado("sombreado_caja");
 }

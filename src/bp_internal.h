@@ -828,9 +828,10 @@ int bp_render_shading_type2_3(bp_doc *doc, bp_arena *arena, const bp_val *sh_dic
 int bp_render_shading_type5(bp_doc *doc, bp_arena *arena, const bp_val *sh_stm,
                             bp_mat ctm, const uint8_t *clip_mask,
                             float alpha, bp_blend_mode bm, bp_surface *surf, int num_threads);
-/* Sombreados de malla tipo 4, 6 y 7 (kripta_mallas_4_6_7.inc); 0 si dibujó, -1 si no. */
+/* Sombreados de malla tipo 4, 6 y 7 (kripta_mallas_4_6_7.inc); 0 si dibujó, -1 si no. Con caja [x0, y0, x1, y1), solo
+ * pinta (y solo lee clip_mask) dentro; NULL, toda la superficie. */
 int bp_render_shading_mesh(bp_doc *doc, bp_arena *arena, const bp_val *sh_stm, bp_mat ctm,
-                           const uint8_t *clip_mask, float alpha, bp_blend_mode bm, bp_surface *surf);
+                           const uint8_t *clip_mask, const int *caja, float alpha, bp_blend_mode bm, bp_surface *surf);
 int bp_render_shading_type5_rgba8(bp_doc *doc, bp_arena *arena, const bp_val *sh_stm,
                                   bp_mat ctm, int w, int h, uint8_t *out_rgba8, int num_threads);
 /* Relleno con el patrón de mosaico pat_stm, con el árbol de sus celdas; color es el de un patrón incoloro. 0 si pintó

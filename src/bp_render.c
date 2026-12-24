@@ -2169,10 +2169,11 @@ static void bp_caja_recorte(const uint8_t *clip, int w, int h, int caja[4]) {
     caja[3] = y1;
 }
 
+/* limite: caja [x0, y0, x1, y1) fuera de la cual los tipos 4, 6 y 7 sin máscara suave no pintan ni miran clip_mask. */
 static void bp_sombrear(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
                         const bp_val *sh_val, const bp_val *resources,
                         bp_mat ctm, bp_mat smask_ctm, const bp_val *smask_dict,
-                        const uint8_t *clip_mask, float alpha, bp_blend_mode bm,
+                        const uint8_t *clip_mask, const int limite[4], float alpha, bp_blend_mode bm,
                         bp_surface *surf, int num_threads, int depth) {
     if (!sh_val) return;
     const bp_val *sh_dict = (sh_val->type == BP_VAL_STREAM) ? sh_val->u.stream.dict : sh_val;
@@ -2256,14 +2257,14 @@ static void bp_sombrear(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
             float *srgba = (float *)calloc(npx * 4u, sizeof(float));
             if (!srgba) return;
             bp_surface ts = {surf->w, surf->h, srgba, false, NULL, surf->muestras};
-            bp_render_shading_mesh(doc, arena, sh_val, ctm, NULL, 1.0f, BP_BM_NORMAL, &ts);
+            bp_render_shading_mesh(doc, arena, sh_val, ctm, NULL, NULL, 1.0f, BP_BM_NORMAL, &ts);
             const float *lum = bp_mascara_suave(doc, arena, fc, smask_dict, smask_ctm, resources, clip_mask, surf, caja,
                                                 num_threads, depth, &propia);
             bp_composite_surface_caja(surf, &ts, caja, lum, alpha, bm, num_threads);
             free(propia);
             free(srgba);
         } else {
-            bp_render_shading_mesh(doc, arena, sh_val, ctm, clip_mask, alpha, bm, surf);
+            bp_render_shading_mesh(doc, arena, sh_val, ctm, clip_mask, limite, alpha, bm, surf);
         }
         return;
     }
@@ -2315,25 +2316,47 @@ static void bp_render_shading(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
                               const uint8_t *clip_mask, float alpha, bp_blend_mode bm,
                               bp_surface *surf, int num_threads, int depth) {
     uint8_t *dentro = NULL;
+    int limite[4] = {0, 0, surf->w, surf->h};
     double b[4];
     if (sh_val && sh_val->type == BP_VAL_STREAM &&
         bp_read_rect(doc, arena, bp_dict_get_resolved(doc, arena, sh_val->u.stream.dict, "BBox"), b)) {
         const int tipo = (int)bp_val_int(bp_dict_get_resolved(doc, arena, sh_val->u.stream.dict, "ShadingType"), 0);
         if (tipo >= 4 && tipo <= 7) {
-            const size_t npx = (size_t)surf->w * (size_t)surf->h;
-            dentro = (uint8_t *)malloc(npx);
-            if (!dentro) return;
-            if (clip_mask) memcpy(dentro, clip_mask, npx);
-            else memset(dentro, 255, npx);
+            const size_t w = (size_t)surf->w, npx = w * (size_t)surf->h;
+            /* Las esquinas tal cual, sin restar y volver a sumar (con coordenadas enormes se perdería la otra), y finitas. */
+            for (int i = 0; i < 4; i++) b[i] = b[i] < -1e15 ? -1e15 : b[i] > 1e15 ? 1e15 : b[i];
             bp_path caja;
             bp_path_init(&caja);
-            bp_path_rect(&caja, b[0], b[1], b[2] - b[0], b[3] - b[1]);
-            bp_rast_clip_path(&caja, ctm, false, dentro, surf->w, surf->h, num_threads);
+            bp_path_move(&caja, b[0], b[1]);
+            bp_path_line(&caja, b[2], b[1]);
+            bp_path_line(&caja, b[2], b[3]);
+            bp_path_line(&caja, b[0], b[3]);
+            bp_path_close(&caja);
+            /* Los tipos 4, 6 y 7 sin máscara suave no miran nada fuera de la caja: el coste es el de ella, no el de la
+             * página. El tipo 5 y la máscara suave recorren la superficie entera. */
+            const bool parcial = tipo != 5 && !smask_dict && bp_rast_recorte_caja(&caja, ctm, surf->w, surf->h, limite);
+            if (!parcial) {
+                limite[0] = limite[1] = 0;
+                limite[2] = surf->w;
+                limite[3] = surf->h;
+            } else if (limite[0] >= limite[2] || limite[1] >= limite[3]) {
+                bp_path_free(&caja);
+                return;
+            }
+            dentro = (uint8_t *)malloc(npx);
+            if (!dentro) {
+                bp_path_free(&caja);
+                return;
+            }
+            const size_t f0 = (size_t)limite[1] * w, nf = (size_t)(limite[3] - limite[1]) * w;
+            if (clip_mask) memcpy(dentro + f0, clip_mask + f0, nf);
+            else memset(dentro + f0, 255, nf);
+            bp_rast_clip_filas(&caja, ctm, false, dentro, surf->w, surf->h, limite[1], limite[3], num_threads);
             bp_path_free(&caja);
             clip_mask = dentro;
         }
     }
-    bp_sombrear(doc, arena, fc, sh_val, resources, ctm, smask_ctm, smask_dict, clip_mask, alpha, bm, surf,
+    bp_sombrear(doc, arena, fc, sh_val, resources, ctm, smask_ctm, smask_dict, clip_mask, limite, alpha, bm, surf,
                 num_threads, depth);
     free(dentro);
 }
