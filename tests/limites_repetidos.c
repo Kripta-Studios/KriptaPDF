@@ -6,11 +6,13 @@
  *  - funciones del tipo 3 cuya lista /Functions es un objeto que se repite en cada nivel;
  *  - una malla del tipo 5 que se pisa muchas veces, con una función cara;
  *  - una malla que se dibuja cien veces, que sale igual que dibujada una;
- *  - un patrón de miles de celdas que se funden, con una malla larga en cada una;
- *  - miles de trazos con guiones de menos de un píxel;
+ *  - un patrón de miles de celdas que se funden, con una malla larga en cada una, escrita de varias maneras;
+ *  - cientos de rellenos con un patrón que se funde, de contenido largo, y detrás un formulario;
+ *  - miles de trazos con guiones de menos de un píxel, que gastan los de la página sin cambiar el tono de los demás;
  *  - dos mallas del tipo 5 dibujadas a la vez en varias páginas del mismo documento (con ASan, sin leer lo liberado);
  *  - páginas con muchos grupos dibujadas a la vez, que no se quitan el presupuesto unas a otras.
  * Sale con 0 si todo va bien. */
+#include <math.h>
 #include <pthread.h>
 #include <sys/resource.h>
 #include <time.h>
@@ -199,7 +201,7 @@ static void malla_repetida(void) {
     }
 }
 
-static void patron_caro(void) {
+static void patron_caro(const char *celda) {
     enum { VERTICES = 30000 };
     pdf p = {0};
     texto c = repetir("1 1 0 rg 0 0 400 400 re f /Pattern cs /P scn 0 0 400 400 re f", 1, ""), v = {0};
@@ -213,13 +215,61 @@ static void patron_caro(void) {
         anadir(&v, b, 4);
     }
     pagina(&p, &c, "/Pattern << /P 5 0 R >>");
-    pdf_flujo(&p, "/M gs /S sh", 11, "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 8 8] /XStep 8 /YStep 8"
-              " /Matrix [1.01 0 0 1.01 0 0] /Resources << /ExtGState << /M << /BM /Multiply >> >> /Shading << /S 6 0 R >> >>");
+    pdf_flujo(&p, celda, strlen(celda), "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 8 8] /XStep 8 /YStep 8"
+              " /Matrix [1.01 0 0 1.01 0 0] /Resources << /ExtGState << /M << /BM /Multiply >> >> /Shading << /S 6 0 R >>"
+              " /Pattern << /Q << /PatternType 2 /Shading 6 0 R >> >> >>");
     pdf_flujo(&p, v.b, v.n, "/ShadingType 4 /ColorSpace /DeviceRGB /BitsPerCoordinate 8 /BitsPerComponent 8 /BitsPerFlag 8"
               " /Decode [0 8 0 8 0 1] /Function << /FunctionType 2 /Domain [0 1] /N 1 /C0 [0 1 1] /C1 [0 1 1] >>");
     ver("patrón que se funde con una malla larga", &p, NULL, 5.0);
     free(c.b);
     free(v.b);
+}
+
+/* Lo de detrás sale, aunque los patrones hayan leído mucho. */
+static void patron_y_detras(void) {
+    enum { LARGO = 3 << 20 };
+    pdf p = {0};
+    texto c = {0}, f = {0};
+    poner(&c, "1 1 0 rg 0 0 400 400 re f /Pattern cs /P scn ");
+    for (int i = 0; i < 900; i++) poner(&c, "%d %d 12 12 re f ", i % 30 * 13, i / 30 * 13);
+    poner(&c, "/Z Do");
+    while (f.n < LARGO) poner(&f, "5 5 m 9 9 l S %*s", 1000, "");
+    pagina(&p, &c, "/XObject << /Z 7 0 R >> /Pattern << /P 5 0 R >>");
+    pdf_flujo(&p, "/M gs /X Do", 11, "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 10 10] /XStep 10 /YStep 10"
+              " /Resources << /ExtGState << /M << /BM /Multiply >> >> /XObject << /X 6 0 R >> >>");
+    pdf_flujo(&p, f.b, f.n, "/Type /XObject /Subtype /Form /BBox [0 0 10 10]");
+    pdf_flujo(&p, "1 0 0 rg 100 100 200 200 re f", 29, "/Type /XObject /Subtype /Form /BBox [0 0 400 400]");
+    ver("lo que va detrás de muchos patrones", &p, rojo, 8.0);
+    free(c.b);
+    free(f.b);
+}
+
+/* El tono medio de dos trozos de una trama de guiones finos, con antes trazos blancos por delante. */
+static void trama(int antes, double tono[2]) {
+    pdf p = {0};
+    texto c = {0};
+    poner(&c, ".9 w [.3 .8] 0 d 1 1 1 RG ");
+    for (int i = 0; i < antes; i++) poner(&c, "0 %d m 400 %d l S ", i % 400, i % 397);
+    poner(&c, "0 0 0 RG ");
+    for (int i = 0; i < 780; i++) poner(&c, "0 %g m 400 %g l S ", i * .5, i * .5 + 14);
+    pagina(&p, &c, "");
+    ver("trama de guiones finos", &p, NULL, 10.0);
+    for (int k = 0; k < 2; k++) {
+        double s = 0.0;
+        for (int y = 60 + 180 * k; y < 160 + 180 * k; y++) {
+            for (int x = 0; x < LADO; x++) s += px[4 * (y * LADO + x)];
+        }
+        tono[k] = s / (100.0 * LADO);
+    }
+    free(c.b);
+}
+
+static void tramas(void) {
+    double sola[2], tras[2];
+    trama(0, sola);
+    COMPROBAR(fabs(sola[0] - sola[1]) <= 2.0, "trama de guiones finos: el tono cambia de %.1f a %.1f", sola[1], sola[0]);
+    trama(4000, tras);
+    for (int k = 0; k < 2; k++) COMPROBAR(fabs(tras[k] - sola[k]) <= 6.0, "trama con el cupo gastado: %.1f, y sola %.1f", tras[k], sola[k]);
 }
 
 static void guiones_muchos(void) {
@@ -316,7 +366,11 @@ int main(void) {
     vacios();
     mallas();
     malla_repetida();
-    patron_caro();
+    patron_caro("/M gs /S sh");
+    patron_caro("/M gs /S % x\nsh");
+    patron_caro("/M gs /Pattern cs /Q scn 0 0 8 8 re f");
+    patron_y_detras();
+    tramas();
     guiones_muchos();
     mallas_a_la_vez();
     grupos_a_la_vez();

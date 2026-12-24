@@ -1423,7 +1423,7 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
     const float muestras = mtex >= BP_FORM_MUESTRAS ? (float)BP_FORM_MUESTRAS : (float)mtex;
     int recursos = bp_form_recursos(form_res, parent_res);
     const unsigned usos_antes = bp_cupo.usos;
-    const int64_t rt_antes = bp_rt_cupo.pintura;
+    const int64_t rt_antes = bp_rt_cupo.pintura, trabajo_antes = bp_cupo.trabajo;
     uint8_t *cached_u8 = bp_form_cache_lookup(doc, num_cache, recursos, cw, ch, muestras, region, clave, n_clave);
     float *temp_f32 = NULL;
     bool owns_u8 = false;
@@ -1538,6 +1538,7 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
         return;
     }
 #endif
+    if (cached_u8 && !owns_u8) bp_cupo.trabajo = trabajo_antes; /* se queda guardada */
     bp_surface cached_surf = {cw, ch, temp_f32, is_premul, cached_u8, 0.0f};
     if (clip_mask) {
         /* bp_composite_surface_affine solo recorre la caja de las esquinas transformadas con un píxel de
@@ -2264,9 +2265,11 @@ static void bp_sombrear(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
             float *srgba = (float *)bp_calloc_grande(npx * 4u, sizeof(float));
             if (!srgba) { free(propia); return; }
             bp_surface ts = {surf->w, surf->h, srgba, false, NULL, surf->muestras};
+            const int64_t trabajo_antes = bp_cupo.trabajo;
             bp_render_shading_type5(doc, arena, sh_val, ctm, NULL, 1.0f, BP_BM_NORMAL, &ts, num_threads);
             if (obj_num > 0 && !tight_mem) {
                 cached = bp_sh_cache_insert(doc, obj_num, surf->w, surf->h, ctm, srgba, &owns);
+                if (!owns) bp_cupo.trabajo = trabajo_antes; /* se queda guardada */
             } else {
                 cached = srgba;
                 owns = true;
@@ -2298,6 +2301,12 @@ static void bp_sombrear(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
         }
         return;
     }
+
+    /* La función se evalúa en cada píxel del tipo 1, y en una tabla en los demás: unos ocho bytes de su programa, un paso. */
+    const bp_val *fn = bp_dict_get_resolved(doc, arena, sh_dict, "Function");
+    const int64_t npasos = fn && fn->type == BP_VAL_STREAM ? (int64_t)(fn->u.stream.data_len / 8u) : 0;
+    const int64_t area = (int64_t)surf->w * (int64_t)surf->h;
+    bp_cupo.trabajo += area + (sh_type == 1 ? area : 256) * npasos;
 
     if (smask_dict != NULL) {
         /* El sombreado se pinta aparte, sin el recorte pero solo en su caja: dentro es 255, que no cambia el alfa. */
@@ -5553,6 +5562,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
     if (depth >= 48) return 0;
     if (!cr && (!stream_data || stream_len == 0)) return 0;
     if (depth == 0) bp_formularios_pagina();
+    bp_cupo.trabajo += (int64_t)stream_len;
     bp_oc_revisar(doc, arena, resources);
 
     bp_gstate gs_stack[BP_MAX_GSTATE];

@@ -363,9 +363,12 @@ static bool bp_inl_pintar(const bp_gstate *gs, const bp_surface *surf) {
         area = (x1 > x0 && y1 > y0) ? (x1 - x0) * (y1 - y0) : 0.0;
     }
     double tope = fmax(64.0 * lienzo, BP_INL_MAX_PINTURA);
-    if ((double)bp_cupo.inl > tope) return false;
-    int64_t coste = (int64_t)fmax(area, BP_INL_PINTURA_MIN);
-    return (double)(bp_cupo.inl += coste) <= tope;
+    if ((double)bp_cupo.inl <= tope) {
+        bp_cupo.inl += (int64_t)fmax(area, BP_INL_PINTURA_MIN);
+        if ((double)bp_cupo.inl <= tope) return true;
+    }
+    bp_cupo.usos++; /* lo que se guarde sin ella es solo de esta página */
+    return false;
 }
 
 /* BI: lee la imagen en línea que empieza en *pp (justo tras BI), deja *pp tras EI y la pinta. */

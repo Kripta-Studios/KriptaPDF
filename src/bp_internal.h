@@ -1221,6 +1221,8 @@ typedef struct bp_cupo_pagina {
     int64_t inl;          /* píxeles pintados por imágenes en línea (kripta_imagen_inline.inc) */
     int64_t patrones;     /* píxeles pintados por las celdas de kripta_patron_mosaico.inc */
     double guiones;       /* filas de guiones finos pintadas por área (bp_rast.c) */
+    int64_t trabajo;      /* lo ejecutado hasta ahora: bytes de contenido y de mallas, y píxeles de sombreados. No tiene tope: dice lo
+                           * que cuesta repetir algo, y por eso no cuenta lo que se queda guardado para la siguiente vez */
     unsigned pagina;      /* bp_doc.grupos_pagina de esta */
     unsigned usos;        /* cuenta las veces que un dibujo depende de estos presupuestos */
 } bp_cupo_pagina;

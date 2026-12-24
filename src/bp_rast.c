@@ -4426,19 +4426,18 @@ static double bp_guiones_parte(const double *dash_arr, int dash_len, const bp_gu
 
 /* Guiones por filas que se pintan por área, como mucho: a unos 3 us, una décima de segundo. Con más, el camino de siempre. */
 #define GUIONES_AREA_TRABAJO 32768.0
-#define GUIONES_AREA_LIBRE   1024.0    /* un trazo de hasta estos no gasta de los de la página */
-#define GUIONES_AREA_PAGINA  1048576.0 /* entre todos los de la página: unos segundos */
+#define GUIONES_AREA_PAGINA  4194304.0 /* entre todos los de la página: unos segundos */
 
 _Thread_local bp_cupo_pagina bp_cupo;
 
-/* ¿Se pintan por área n guiones por filas? Lo que depende de lo que lleve gastado la página cuenta como uso de su cupo. */
+/* ¿Queda sitio en la página para pintar por área n guiones por filas? */
 static bool guiones_area_caben(double n) {
-    if (n > GUIONES_AREA_TRABAJO) return false;
-    if (n <= GUIONES_AREA_LIBRE) return true;
-    bp_cupo.usos++;
-    if (bp_cupo.guiones + n > GUIONES_AREA_PAGINA) return false;
-    bp_cupo.guiones += n;
-    return true;
+    if (bp_cupo.guiones + n <= GUIONES_AREA_PAGINA) {
+        bp_cupo.guiones += n;
+        return true;
+    }
+    bp_cupo.usos++; /* lo que se guarde sin ellos es solo de esta página */
+    return false;
 }
 
 static void trazo_pintar(const bp_path *path, bp_mat ctm,
@@ -4512,11 +4511,13 @@ static void trazo_pintar(const bp_path *path, bp_mat ctm,
     }
 
     bool finos = dash_segs && line_cap == 0 && bp_guiones_finos(dash_arr, dash_len, largo, scale);
-    if (finos && !guiones_area_caben((double)num_dash_segs * fmin(2.0 * half_w + 2.0, surf->h))) {
+    const double filas = finos ? (double)num_dash_segs * fmin(2.0 * half_w + 2.0, surf->h) : 0.0;
+    const bool muchos = filas > GUIONES_AREA_TRABAJO, agotados = finos && !muchos && !guiones_area_caben(filas);
+    if (muchos || agotados) {
         finos = false;
         double periodo;
         const double parte = bp_guiones_parte(dash_arr, dash_len, largo, &periodo);
-        if (periodo * scale < 1.0) { /* demasiados: su tono, que es la media de cada píxel */
+        if (agotados || periodo * scale < 1.0) { /* demasiados: su tono, que es la media de cada píxel */
             free(dash_segs);
             trazo_pintar(path, ctm, line_width, line_cap, line_join, miter_limit, NULL, 0, 0.0, NULL, r, g, b, a * (float)parte, bm,
                          clip_mask, surf, num_threads);

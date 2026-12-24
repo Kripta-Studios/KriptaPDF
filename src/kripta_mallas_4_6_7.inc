@@ -558,6 +558,7 @@ fin:
             if (q[3] > 0.0f && al > 0.0f) bp_composite_pixel(surf, i, q[0], q[1], q[2], al, bm);
         }
     }
+    bp_cupo.trabajo += (int64_t)(len + m.pix);
     free(ts.rgba);
     free(m.tabla);
     free(filas);

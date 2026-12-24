@@ -3007,6 +3007,7 @@ static int bp_render_shading_type5_impl(bp_doc *doc, bp_arena *arena, const bp_v
         return -1;
     }
 
+    bp_cupo.trabajo += (int64_t)stm_len + (int64_t)surf->w * (int64_t)surf->h;
     size_t total_verts = stm_len / bytes_per_vert;
     int nrows = (int)(total_verts / (size_t)vpr);
     if (nrows < 2) {

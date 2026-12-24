@@ -79,7 +79,10 @@ static void bp_patron_pagina(void) {
 /* Las celdas reducidas (y lo que se dibuja con ellas) tienen el doble de límite. */
 static bool bp_patron_gastar(double px, bool reducida) {
     const double tope = reducida ? 2.0 * BP_PATRON_MAX_PINTURA : BP_PATRON_MAX_PINTURA;
-    if ((double)bp_cupo.patrones + px + BP_PATRON_PINTURA_MIN > tope) return false;
+    if ((double)bp_cupo.patrones + px + BP_PATRON_PINTURA_MIN > tope) {
+        bp_cupo.usos++; /* lo que se guarde sin esto es solo de esta página */
+        return false;
+    }
     bp_cupo.patrones += (int64_t)(px + BP_PATRON_PINTURA_MIN);
     return true;
 }
@@ -501,49 +504,13 @@ static inline void bp_patron_fondo_en(const float *z, int w, int h, double x, do
     p[3] = q[3];
 }
 
-#define BP_PATRON_TRABAJO_VISITAS 256
-#define BP_PATRON_TRABAJO_PROF 8
-
-/* Los bytes que se leen al ejecutar una vez el contenido datos: los suyos y, por cada sh y cada Do, los de su sombreado o su
- * formulario, sin descontar lo que haya guardado de otra vez, para que dependa solo del archivo. No sigue si pasa de tope. */
-static double bp_patron_trabajo(bp_doc *doc, bp_arena *arena, const uint8_t *datos, size_t len, const bp_val *res, double tope,
-                                int *visitas, int prof) {
-    double suma = (double)len;
-    for (size_t i = 0; i < len && suma <= tope; i++) {
-        if (datos[i] != '/') continue;
-        char nombre[128];
-        size_t n = 0, j = i + 1;
-        while (j < len && n + 1 < sizeof(nombre) && datos[j] > ' ' && !strchr("/[]<>(){}%", datos[j])) nombre[n++] = (char)datos[j++];
-        nombre[n] = '\0';
-        i = j - 1;
-        while (j < len && (datos[j] <= ' ')) j++;
-        if (j + 1 >= len || (j + 2 < len && datos[j + 2] > ' ' && !strchr("/[<(%", datos[j + 2]))) continue;
-        const bool sh = datos[j] == 's' && datos[j + 1] == 'h';
-        if (!sh && !(datos[j] == 'D' && datos[j + 1] == 'o')) continue;
-        const bp_val *d = res ? bp_dict_get_resolved(doc, arena, res, sh ? "Shading" : "XObject") : NULL;
-        const bp_val *o = d ? bp_dict_get_resolved(doc, arena, d, nombre) : NULL;
-        if (!o || o->type != BP_VAL_STREAM) continue;
-        if (!sh && !bp_val_is_name(bp_dict_get_resolved(doc, arena, o->u.stream.dict, "Subtype"), "Form")) continue;
-        if (--*visitas < 0 || prof >= BP_PATRON_TRABAJO_PROF) return INFINITY;
-        size_t m = 0;
-        uint8_t *dentro = bp_decode_stream(doc, arena, o, &m);
-        if (sh) {
-            suma += (double)m;
-        } else if (dentro) {
-            const bp_val *suyos = bp_dict_get_resolved(doc, arena, o->u.stream.dict, "Resources");
-            suma += bp_patron_trabajo(doc, arena, dentro, m, suyos ? suyos : res, tope - suma, visitas, prof + 1);
-        }
-        free(dentro);
-    }
-    return suma;
-}
-
 /* El patrón c, cuyo contenido tiene modos de fusión, en la zona [x0, x0 + dst->w) x [y0, y0 + dst->h) de una superficie:
  * dst trae lo que hay en ella y se queda con las celdas pintadas encima (11.6.7: el mosaico es un grupo no aislado, así
  * que cada celda ve lo que tiene debajo). Si las celdas se pisan, si solo se ve una o si caen en píxeles enteros, se
  * pintan en su sitio, una detrás de otra. Si no, cada una en una superficie con sus lados, a k veces la resolución y con
- * el fondo ya puesto, y al píxel va la media de lo que cambia en sus muestras: dos vecinas no dejan junta. false, sin
- * haber tocado nada, si no hay presupuesto (el de los grupos de la página) o memoria. */
+ * el fondo ya puesto, y al píxel va la media de lo que cambia en sus muestras: dos vecinas no dejan junta. Lo que
+ * cuesta ejecutar una celda se mide en la primera. false si no hay presupuesto (el de los grupos de la página) para todas, o
+ * memoria: dst ya no vale. */
 static bool bp_patron_fundido(bp_doc *doc, bp_arena *arena, const bp_patron_celda *c, bp_mat m, bp_surface *dst, int x0,
                               int y0, int num_threads, int depth) {
     bp_mat inv;
@@ -594,9 +561,7 @@ static bool bp_patron_fundido(bp_doc *doc, bp_arena *arena, const bp_patron_celd
         free(datos);
         return true;
     }
-    int visitas = BP_PATRON_TRABAJO_VISITAS;
-    const double coste = (double)n + nc * ((double)nt + BP_PATRON_FUNDIDA_COSTE +
-                                           bp_patron_trabajo(doc, arena, datos, len, c->res, bp_cupo.tope / nc, &visitas, 0));
+    const double coste = (double)n + nc * ((double)nt + (double)len + BP_PATRON_FUNDIDA_COSTE);
     float *t = NULL, *t0 = NULL, *suma = NULL;
     uint8_t *mascara = NULL;
     bool bien = !(doc->mem_budget_bytes > 0 && (double)(2u * nt + n) * 4.0 * sizeof(float) > (double)doc->mem_budget_bytes / 4.0) &&
@@ -620,8 +585,9 @@ static bool bp_patron_fundido(bp_doc *doc, bp_arena *arena, const bp_patron_celd
     bp_path borde;
     bp_path_init(&borde);
     bp_path_rect(&borde, c->bx0, c->by0, bw, bh);
-    for (double j = j0; j <= j1; j += 1.0) {
-        for (double i = i0; i <= i1; i += 1.0) {
+    bool medida = nc == 1.0;
+    for (double j = j0; bien && j <= j1; j += 1.0) {
+        for (double i = i0; bien && i <= i1; i += 1.0) {
             const bp_mat en = bp_mat_mul((bp_mat){1.0, 0.0, 0.0, 1.0, i * c->xs, j * c->ys}, m); /* de la celda a la zona */
             bp_patron_caja_dev(en, c->bx0, c->by0, c->bx1, c->by1, b);
             /* con cajas enteras, sin el píxel que un error de redondeo pueda añadir */
@@ -673,9 +639,19 @@ static bool bp_patron_fundido(bp_doc *doc, bp_arena *arena, const bp_patron_celd
             memcpy(gs.fill_rgb, c->color, sizeof(gs.fill_rgb));
             memcpy(gs.stroke_rgb, c->color, sizeof(gs.stroke_rgb));
             gs.sin_color = c->incoloro;
+            const int64_t antes = bp_cupo.trabajo;
             bp_t3_semilla = &gs;
             bp_exec_content_stream(doc, arena, datos, len, c->res, gs.ctm, &s, num_threads, depth + 1);
             bp_t3_semilla = NULL;
+            if (!medida) { /* len ya está cobrado */
+                const double mas = nc * ((double)(bp_cupo.trabajo - antes) - (double)len);
+                bien = mas <= 0.0 || (mas < 1e15 && bp_grupos_cobrar_si_cabe((size_t)mas));
+                if (!bien) {
+                    bp_cupo.grupos -= (int64_t)coste;
+                    break;
+                }
+                medida = true;
+            }
             if (en_sitio) {
                 for (int y = 0; y < s.h; y++) {
                     memcpy(dst->rgba + ((size_t)(cy0 + y) * (size_t)w + (size_t)cx0) * 4u, t + (size_t)y * (size_t)s.w * 4u,
@@ -704,7 +680,7 @@ static bool bp_patron_fundido(bp_doc *doc, bp_arena *arena, const bp_patron_celd
     }
     bp_path_free(&borde);
     bp_patron_pila = yo.padre;
-    for (size_t i = 0; suma && i < n; i++) {
+    for (size_t i = 0; bien && suma && i < n; i++) {
         const float *q = suma + i * 4u;
         float *d = dst->rgba + i * 4u;
         const float a = bp_clampf(q[3], 0.0f, 1.0f);
