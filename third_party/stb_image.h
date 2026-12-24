@@ -2015,6 +2015,9 @@ typedef struct
    int    delta[17];   // old 'firstsymbol' - old 'firstcode'
 } stbi__huffman;
 
+#define STBI__RAP_BITS  11
+typedef unsigned long long stbi__uint64;
+
 typedef struct
 {
    stbi__context *s;
@@ -2022,6 +2025,7 @@ typedef struct
    stbi__huffman huff_ac[4];
    stbi__uint16 dequant[4][64];
    stbi__int16 fast_ac[4][1 << FAST_BITS];
+   stbi__uint32 rapida[4][1 << STBI__RAP_BITS]; // KriptaPDF: see stbi__build_rapida
 
 // sizes for components, interleaved MCUs
    int img_h_max, img_v_max;
@@ -2051,6 +2055,11 @@ typedef struct
    int            nomore;      // flag if we saw a marker so must stop
    int            pad_bits;    // KriptaPDF: zero bits supplied beyond the input in this interval
    int            short_scan;  // KriptaPDF: truncated interval or missing MCUs
+
+   // KriptaPDF: 64-bit reader for baseline scans (see stbi__rap_llenar)
+   stbi__uint64   buf64;       // next bits, from the top
+   int            bits64;      // number of valid bits in buf64
+   int            rapido;      // the 64-bit reader is on
 
    int            progressive;
    int            spec_start;
@@ -2140,6 +2149,39 @@ static void stbi__build_fast_ac(stbi__int16 *fast_ac, stbi__huffman *h)
                fast_ac[i] = (stbi__int16) ((k * 256) + (run * 16) + (len + magbits));
          }
       }
+   }
+}
+
+// KriptaPDF: AC symbols by the next STBI__RAP_BITS bits. Fields: 0-4 bits to consume (0: use the slow path),
+// 5-8 magnitude bits still to be read, 9-12 run, 13 end of block, 16-31 value when it fits in the index.
+#define STBI__RAP_FIN  (1u << 13)
+static void stbi__build_rapida(stbi__uint32 *t, const stbi__huffman *h)
+{
+   int i;
+   for (i=0; i < (1 << STBI__RAP_BITS); ++i) {
+      int c = h->fast[i >> (STBI__RAP_BITS - FAST_BITS)], len, rs, mag;
+      t[i] = 0;
+      if (c < 255) len = h->size[c];
+      else {
+         unsigned int temp = (unsigned int) i << (16 - STBI__RAP_BITS);
+         for (len=FAST_BITS+1; len <= STBI__RAP_BITS; ++len)
+            if (temp < h->maxcode[len])
+               break;
+         if (len > STBI__RAP_BITS) continue;
+         c = (i >> (STBI__RAP_BITS - len)) + h->delta[len];
+         if (c < 0 || c >= 256) continue;
+      }
+      rs = h->values[c];
+      mag = rs & 15;
+      if (len + mag > 16) continue;
+      if (mag == 0) // 16 zeros, or end of block
+         t[i] = rs == 0xf0 ? (stbi__uint32) (len | (15 << 9)) : (stbi__uint32) len | STBI__RAP_FIN;
+      else if (len + mag <= STBI__RAP_BITS) {
+         int k = (i >> (STBI__RAP_BITS - len - mag)) & ((1 << mag) - 1);
+         if (k < (1 << (mag - 1))) k += 1 - (1 << mag);
+         t[i] = (stbi__uint32) (len + mag) | ((stbi__uint32) (rs >> 4) << 9) | ((stbi__uint32) k << 16);
+      } else
+         t[i] = (stbi__uint32) (len + mag) | ((stbi__uint32) mag << 5) | ((stbi__uint32) (rs >> 4) << 9);
    }
 }
 
@@ -2284,11 +2326,155 @@ static const stbi_uc stbi__jpeg_dezigzag[64+15] =
    63, 63, 63, 63, 63, 63, 63
 };
 
-// decode one 64-entry block--
+// KriptaPDF: 64-bit reader for baseline scans.
+//
+// It reads ahead only over plain entropy-coded bytes: before the end of the data, a marker or fill bytes it hands
+// over to the reader above, which knows what to do there. What that reader gives for a damaged file depends on how
+// many bits it had loaded when it met the marker, so code_bits is kept as it would have it (STBI__RAP_CARGA is its
+// refill rule) and the hand-over leaves its exact state. Same output, bit for bit, for good and bad files.
+#define STBI__RAP_CARGA(v)  ((v) + ((32 - (v)) & ~7))
+
+// at least 48 bits ahead: a symbol (16 + 15) and what the other reader would load along the way; 0 if there are not
+static int stbi__rap_llenar(const stbi_uc **pp, const stbi_uc *fin, stbi__uint64 *buf, int *bits)
+{
+   const stbi_uc *p = *pp;
+   stbi__uint64 b = *buf;
+   int n = *bits;
+   while (n <= 56) {
+      stbi_uc c;
+      if (p >= fin) break;
+      c = *p;
+      if (c == 0xff) {
+         if (fin - p < 2 || p[1] != 0) break;
+         ++p;
+      }
+      ++p;
+      b |= (stbi__uint64) c << (56 - n);
+      n += 8;
+   }
+   *pp = p; *buf = b; *bits = n;
+   return n >= 48;
+}
+
+stbi_inline static stbi__uint64 stbi__rap_8(const stbi_uc *p)
+{
+#if defined(__GNUC__) && defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+   stbi__uint64 w;
+   memcpy(&w, p, 8);
+   return __builtin_bswap64(w);
+#else
+   stbi__uint64 w = 0;
+   int i;
+   for (i=0; i < 8; ++i) w = (w << 8) | p[i];
+   return w;
+#endif
+}
+
+// back to the 32-bit reader, giving back the bytes that it would not have read yet
+static void stbi__rap_salir(stbi__jpeg *j)
+{
+   int n;
+   if (!j->rapido) return;
+   j->rapido = 0;
+   for (n = (j->bits64 - j->code_bits) >> 3; n > 0; --n)
+      j->s->img_buffer -= j->s->img_buffer[-1] == 0 && j->s->img_buffer[-2] == 0xff ? 2 : 1;
+   j->code_buffer = j->code_bits > 0 ? (stbi__uint32) (j->buf64 >> 32) & (0xffffffffu << (32 - j->code_bits)) : 0;
+}
+
+static int stbi__jpeg_decode_block_lento(stbi__jpeg *j, short data[64], stbi__huffman *hdc, stbi__huffman *hac, stbi__int16 *fac, int b, stbi__uint16 *dequant, int k);
+
+// decode one 64-entry block; 0 on error, 2 if only the DC coefficient can be other than zero
 static int stbi__jpeg_decode_block(stbi__jpeg *j, short data[64], stbi__huffman *hdc, stbi__huffman *hac, stbi__int16 *fac, int b, stbi__uint16 *dequant)
 {
-   int diff,dc,k;
+   const stbi__uint32 *rap = j->rapida[hac - j->huff_ac];
+   const stbi_uc *p = j->s->img_buffer, *fin = j->s->img_buffer_end;
+   stbi__uint64 buf = j->buf64;
+   int bits = j->bits64, v = j->code_bits, k = 0;
+
+   if (!j->rapido) return stbi__jpeg_decode_block_lento(j, data, hdc, hac, fac, b, dequant, 0);
+   memset(data,0,64*sizeof(data[0]));
+
+   do {
+      stbi__uint32 e;
+      if (bits < 48) {
+         stbi__uint64 w, x;
+         if (fin - p >= 8 && (w = stbi__rap_8(p), x = ~w, ((x - 0x0101010101010101ull) & ~x & 0x8080808080808080ull) == 0)) {
+            int n = (63 - bits) >> 3;
+            buf |= w >> bits;
+            p += n;
+            bits += n << 3;
+         } else if (!stbi__rap_llenar(&p, fin, &buf, &bits)) {
+            j->s->img_buffer = (stbi_uc *) p; j->buf64 = buf; j->bits64 = bits; j->code_bits = v;
+            stbi__rap_salir(j);
+            return stbi__jpeg_decode_block_lento(j, data, hdc, hac, fac, b, dequant, k);
+         }
+      }
+      if (v < 16) v = STBI__RAP_CARGA(v);
+      if (k > 0 && (e = rap[buf >> (64 - STBI__RAP_BITS)]) != 0) {
+         int n = e & 31, m = (e >> 5) & 15, zig, val = (stbi__int32) e >> 16;
+         if (m) {
+            val = (int) ((buf << (n - m)) >> (64 - m));
+            if (val < (1 << (m - 1))) val += 1 - (1 << m);
+         }
+         buf <<= n; bits -= n; v -= n;
+         if (e & STBI__RAP_FIN) break;
+         k += (e >> 9) & 15;
+         zig = stbi__jpeg_dezigzag[k++];
+         data[zig] = (short) (val * dequant[zig]);
+      } else {
+         // any symbol, DC or AC, as in stbi__jpeg_huff_decode
+         const stbi__huffman *h = k ? hac : hdc;
+         int c = h->fast[buf >> (64 - FAST_BITS)], n, rs, m, val = 0;
+         if (c < 255) n = h->size[c];
+         else {
+            unsigned int temp = (unsigned int) (buf >> 48);
+            for (n=FAST_BITS+1 ; ; ++n)
+               if (temp < h->maxcode[n])
+                  break;
+            if (n == 17) return stbi__err("bad huffman code","Corrupt JPEG");
+            c = (int) (temp >> (16 - n)) + h->delta[n];
+            if (c < 0 || c >= 256) return stbi__err("bad huffman code","Corrupt JPEG");
+         }
+         buf <<= n; bits -= n; v -= n;
+         rs = h->values[c];
+         m = rs & 15;
+         if (k == 0 && rs > 15) return stbi__err("bad huffman code","Corrupt JPEG");
+         if (m) {
+            if (v < m) v = STBI__RAP_CARGA(v);
+            val = (int) (buf >> (64 - m));
+            if (val < (1 << (m - 1))) val += 1 - (1 << m);
+            buf <<= m; bits -= m; v -= m;
+         }
+         if (k == 0) {
+            int dc;
+            if (!stbi__addints_valid(j->img_comp[b].dc_pred, val)) return stbi__err("bad delta","Corrupt JPEG");
+            dc = j->img_comp[b].dc_pred + val;
+            j->img_comp[b].dc_pred = dc;
+            if (!stbi__mul2shorts_valid(dc, dequant[0])) return stbi__err("can't merge dc and ac", "Corrupt JPEG");
+            data[0] = (short) (dc * dequant[0]);
+            k = 1;
+         } else if (m == 0) {
+            if (rs != 0xf0) break; // end block
+            k += 16;
+         } else {
+            int zig;
+            k += rs >> 4;
+            zig = stbi__jpeg_dezigzag[k++];
+            data[zig] = (short) (val * dequant[zig]);
+         }
+      }
+   } while (k < 64);
+   j->s->img_buffer = (stbi_uc *) p; j->buf64 = buf; j->bits64 = bits; j->code_bits = v;
+   return k == 1 ? 2 : 1;
+}
+
+// decode one 64-entry block, or what is left of it from coefficient k
+static int stbi__jpeg_decode_block_lento(stbi__jpeg *j, short data[64], stbi__huffman *hdc, stbi__huffman *hac, stbi__int16 *fac, int b, stbi__uint16 *dequant, int k)
+{
+   int diff,dc;
    int t;
+
+   if (k > 0) goto ac;
 
    if (j->code_bits < 16) stbi__grow_buffer_unsafe(j);
    t = stbi__jpeg_huff_decode(j, hdc);
@@ -2306,6 +2492,7 @@ static int stbi__jpeg_decode_block(stbi__jpeg *j, short data[64], stbi__huffman 
 
    // decode AC components, see JPEG spec
    k = 1;
+ac:
    do {
       unsigned int zig;
       int c,r,s;
@@ -2989,6 +3176,17 @@ static void stbi__idct_simd(stbi_uc *out, int out_stride, short data[64])
 
 #endif // STBI_NEON
 
+
+// KriptaPDF: what any of the versions above gives when only the DC coefficient is other than zero, as long as it is
+// not so large (only in damaged files) that their 16-bit steps overflow
+#define STBI__PLANO(dc)  ((dc) > -7000 && (dc) < 7000)
+static void stbi__idct_plano(stbi_uc *out, int out_stride, int dc)
+{
+   int i, x = (dc * 16384 + 65536 + (128<<17)) >> 17;
+   stbi_uc v = stbi__clamp(x);
+   for (i=0; i < 8; ++i, out += out_stride) memset(out, v, 8);
+}
+
 #define STBI__MARKER_none  0xff
 // if there's a pending marker from the entropy stream, return that
 // otherwise, fetch from the stream and get a marker. if there's no
@@ -3019,13 +3217,16 @@ static void stbi__jpeg_reset(stbi__jpeg *j)
    j->nomore = 0;
    j->img_comp[0].dc_pred = j->img_comp[1].dc_pred = j->img_comp[2].dc_pred = j->img_comp[3].dc_pred = 0;
    j->marker = STBI__MARKER_none;
+   j->rapido = !j->progressive && !j->s->io.read;
+   j->buf64 = 0;
+   j->bits64 = 0;
    j->todo = j->restart_interval ? j->restart_interval : 0x7fffffff;
    j->eob_run = 0;
    // no more than 1<<31 MCUs if no restart_interal? that's plenty safe,
    // since we don't even allow 1<<30 pixels
 }
 
-static int stbi__parse_entropy_coded_data(stbi__jpeg *z)
+static int stbi__parse_entropy_coded_data_(stbi__jpeg *z)
 {
    stbi__jpeg_reset(z);
    if (!z->progressive) {
@@ -3042,10 +3243,13 @@ static int stbi__parse_entropy_coded_data(stbi__jpeg *z)
          for (j=0; j < h; ++j) {
             for (i=0; i < w; ++i) {
                int ha = z->img_comp[n].ha;
-               if (!stbi__jpeg_decode_block(z, data, z->huff_dc+z->img_comp[n].hd, z->huff_ac+ha, z->fast_ac[ha], n, z->dequant[z->img_comp[n].tq])) return 0;
-               z->idct_block_kernel(z->img_comp[n].data+z->img_comp[n].w2*j*8+i*8, z->img_comp[n].w2, data);
+               int q = stbi__jpeg_decode_block(z, data, z->huff_dc+z->img_comp[n].hd, z->huff_ac+ha, z->fast_ac[ha], n, z->dequant[z->img_comp[n].tq]);
+               if (!q) return 0;
+               if (q == 2 && STBI__PLANO(data[0])) stbi__idct_plano(z->img_comp[n].data+z->img_comp[n].w2*j*8+i*8, z->img_comp[n].w2, data[0]);
+               else z->idct_block_kernel(z->img_comp[n].data+z->img_comp[n].w2*j*8+i*8, z->img_comp[n].w2, data);
                // every data block is an MCU, so countdown the restart interval
                if (--z->todo <= 0) {
+                  stbi__rap_salir(z);
                   if (z->code_bits < 24) stbi__grow_buffer_unsafe(z);
                   // if it's NOT a restart, then just bail, so we get corrupt data
                   // rather than no data
@@ -3073,14 +3277,17 @@ static int stbi__parse_entropy_coded_data(stbi__jpeg *z)
                         int x2 = (i*z->img_comp[n].h + x)*8;
                         int y2 = (j*z->img_comp[n].v + y)*8;
                         int ha = z->img_comp[n].ha;
-                        if (!stbi__jpeg_decode_block(z, data, z->huff_dc+z->img_comp[n].hd, z->huff_ac+ha, z->fast_ac[ha], n, z->dequant[z->img_comp[n].tq])) return 0;
-                        z->idct_block_kernel(z->img_comp[n].data+z->img_comp[n].w2*y2+x2, z->img_comp[n].w2, data);
+                        int q = stbi__jpeg_decode_block(z, data, z->huff_dc+z->img_comp[n].hd, z->huff_ac+ha, z->fast_ac[ha], n, z->dequant[z->img_comp[n].tq]);
+                        if (!q) return 0;
+                        if (q == 2 && STBI__PLANO(data[0])) stbi__idct_plano(z->img_comp[n].data+z->img_comp[n].w2*y2+x2, z->img_comp[n].w2, data[0]);
+                        else z->idct_block_kernel(z->img_comp[n].data+z->img_comp[n].w2*y2+x2, z->img_comp[n].w2, data);
                      }
                   }
                }
                // after all interleaved components, that's an interleaved MCU,
                // so now count down the restart interval
                if (--z->todo <= 0) {
+                  stbi__rap_salir(z);
                   if (z->code_bits < 24) stbi__grow_buffer_unsafe(z);
                   if (!STBI__RESTART(z->marker)) {
                      if (i + 1 != z->img_mcu_x || j + 1 != z->img_mcu_y) z->short_scan = 1; // KriptaPDF
@@ -3176,6 +3383,13 @@ static int stbi__parse_entropy_coded_data(stbi__jpeg *z)
    }
 }
 
+static int stbi__parse_entropy_coded_data(stbi__jpeg *z)
+{
+   int r = stbi__parse_entropy_coded_data_(z);
+   stbi__rap_salir(z);
+   return r;
+}
+
 static void stbi__jpeg_dequantize(short *data, stbi__uint16 *dequant)
 {
    int i;
@@ -3253,8 +3467,10 @@ static int stbi__process_marker(stbi__jpeg *z, int m)
             }
             for (i=0; i < n; ++i)
                v[i] = stbi__get8(z->s);
-            if (tc != 0)
+            if (tc != 0) {
                stbi__build_fast_ac(z->fast_ac[th], z->huff_ac + th);
+               if (!z->progressive) stbi__build_rapida(z->rapida[th], z->huff_ac + th);
+            }
             L -= n;
          }
          return L==0;
@@ -3806,6 +4022,23 @@ static void stbi__YCbCr_to_RGB_row(stbi_uc *out, const stbi_uc *y, const stbi_uc
    }
 }
 
+// KriptaPDF: three rows of samples into one of RGB, as much as fits in whole vectors; returns how many pixels it did
+static int stbi__juntar_rgb(stbi_uc *out, const stbi_uc *r, const stbi_uc *g, const stbi_uc *b, int count)
+{
+   int i = 0;
+#if defined(STBI_NEON)
+   for (; i+15 < count; i += 16) {
+      uint8x16x3_t o;
+      o.val[0] = vld1q_u8(r+i);
+      o.val[1] = vld1q_u8(g+i);
+      o.val[2] = vld1q_u8(b+i);
+      vst3q_u8(out + 3*i, o);
+   }
+#endif
+   STBI_NOTUSED(out); STBI_NOTUSED(r); STBI_NOTUSED(g); STBI_NOTUSED(b); STBI_NOTUSED(count);
+   return i;
+}
+
 #if defined(STBI__SSE2) || defined(STBI_NEON)
 static void stbi__YCbCr_to_RGB_simd(stbi_uc *out, stbi_uc const *y, stbi_uc const *pcb, stbi_uc const *pcr, int count, int step)
 {
@@ -3914,6 +4147,36 @@ static void stbi__YCbCr_to_RGB_simd(stbi_uc *out, stbi_uc const *y, stbi_uc cons
          // store, interleaving r/g/b/a
          vst4_u8(out, o);
          out += 8*4;
+      }
+   }
+   // KriptaPDF: the same for step == 3, 16 pixels at a time
+   if (step == 3) {
+      uint8x16_t signflip = vdupq_n_u8(0x80);
+      int16x8_t cr_const0 = vdupq_n_s16(   (short) ( 1.40200f*4096.0f+0.5f));
+      int16x8_t cr_const1 = vdupq_n_s16( - (short) ( 0.71414f*4096.0f+0.5f));
+      int16x8_t cb_const0 = vdupq_n_s16( - (short) ( 0.34414f*4096.0f+0.5f));
+      int16x8_t cb_const1 = vdupq_n_s16(   (short) ( 1.77200f*4096.0f+0.5f));
+
+      for (; i+15 < count; i += 16) {
+         uint8x16_t yb = vld1q_u8(y + i);
+         int8x16_t cr = vreinterpretq_s8_u8(vsubq_u8(vld1q_u8(pcr + i), signflip));
+         int8x16_t cb = vreinterpretq_s8_u8(vsubq_u8(vld1q_u8(pcb + i), signflip));
+         uint8x16x3_t o;
+         uint8x8_t m[3][2];
+         int k;
+         for (k=0; k < 2; ++k) {
+            int16x8_t yws = vreinterpretq_s16_u16(vshll_n_u8(k ? vget_high_u8(yb) : vget_low_u8(yb), 4));
+            int16x8_t crw = vshll_n_s8(k ? vget_high_s8(cr) : vget_low_s8(cr), 7);
+            int16x8_t cbw = vshll_n_s8(k ? vget_high_s8(cb) : vget_low_s8(cb), 7);
+            m[0][k] = vqrshrun_n_s16(vaddq_s16(yws, vqdmulhq_s16(crw, cr_const0)), 4);
+            m[1][k] = vqrshrun_n_s16(vaddq_s16(vaddq_s16(yws, vqdmulhq_s16(cbw, cb_const0)), vqdmulhq_s16(crw, cr_const1)), 4);
+            m[2][k] = vqrshrun_n_s16(vaddq_s16(yws, vqdmulhq_s16(cbw, cb_const1)), 4);
+         }
+         o.val[0] = vcombine_u8(m[0][0], m[0][1]);
+         o.val[1] = vcombine_u8(m[1][0], m[1][1]);
+         o.val[2] = vcombine_u8(m[2][0], m[2][1]);
+         vst3q_u8(out, o);
+         out += 16*3;
       }
    }
 #endif
@@ -4075,7 +4338,9 @@ static stbi_uc *load_jpeg_image(stbi__jpeg *z, int *out_x, int *out_y, int *comp
             stbi_uc *y = coutput[0];
             if (z->s->img_n == 3) {
                if (is_rgb) {
-                  for (i=0; i < z->s->img_x; ++i) {
+                  i = n == 3 ? (unsigned int) stbi__juntar_rgb(out, y, coutput[1], coutput[2], (int) z->s->img_x) : 0;
+                  out += n * i;
+                  for (; i < z->s->img_x; ++i) {
                      out[0] = y[i];
                      out[1] = coutput[1][i];
                      out[2] = coutput[2][i];
@@ -4128,12 +4393,15 @@ static stbi_uc *load_jpeg_image(stbi__jpeg *z, int *out_x, int *out_y, int *comp
                } else { // YCbCr + alpha?  Ignore the fourth channel for now
                   z->YCbCr_to_RGB_kernel(out, y, coutput[1], coutput[2], z->s->img_x, n);
                }
-            } else
-               for (i=0; i < z->s->img_x; ++i) {
+            } else {
+               i = n == 3 ? (unsigned int) stbi__juntar_rgb(out, y, y, y, (int) z->s->img_x) : 0;
+               out += n * i;
+               for (; i < z->s->img_x; ++i) {
                   out[0] = out[1] = out[2] = y[i];
                   out[3] = 255; // not used if n==3
                   out += n;
                }
+            }
          } else {
             if (is_rgb) {
                if (n == 1)

@@ -129,7 +129,8 @@ if(PROJECT_IS_TOP_LEVEL)
     endforeach()
     foreach(nombre IN ITEMS
             tipo4_diferencial tipo4_cadenas16 patron_area patron_piezas composicion cifrado puntos aplanado piezas
-            predictores indice_paginas fichas pagina_grupo ventanas patron_periodo jbig2_cuotas plantillas_contenido inflado conversion paginas_encadenadas minimos)
+            predictores indice_paginas fichas pagina_grupo ventanas patron_periodo jbig2_cuotas plantillas_contenido inflado conversion paginas_encadenadas minimos
+            jpeg_lectores)
         kripta_prueba(${nombre} FUENTE_PRIVADA)
     endforeach()
     target_link_libraries(kripta_reduccion PRIVATE ZLIB::ZLIB)
