@@ -747,14 +747,25 @@ static inline double kf_num_ok(const bp_val *v, double def) {
     return (fabs(r) < 1e9) ? r : def;
 }
 
+/* Lo mismo en las subtablas de plataforma 0, que son todas Unicode; la 5 no va de carácter a glifo, sino de variantes.
+ * 0 si el carácter no está y -1 si la fuente no trae ninguna. */
+static int kf_tt_plataforma0(const kfp_fuente *fp, uint32_t u) {
+    static const uint8_t cod[] = {3, 4, 2, 1, 0, 6};
+    int g = -1;
+    for (size_t i = 0; i < sizeof(cod) && g <= 0; i++) {
+        int h = kfp_cmap(fp, 0, cod[i], u);
+        if (h > g) g = h;
+    }
+    return g;
+}
+
 /* glifo de un carácter en el cmap Unicode de una fuente TrueType; 0 si no está */
 static int kf_tt_por_unicode(const kfp_fuente *fp, uint32_t u) {
     int g = 0;
     if (u) {
         g = kfp_cmap(fp, 3, 1, u);
         if (g <= 0) g = kfp_cmap(fp, 3, 10, u);
-        if (g <= 0) g = kfp_cmap(fp, 0, 3, u);
-        if (g <= 0) g = kfp_cmap(fp, 0, 4, u);
+        if (g <= 0) g = kf_tt_plataforma0(fp, u);
         if (g <= 0) {
             /* parejas que las fuentes mezclan: mu/micro, Delta/incremento, Omega/ohmio */
             static const uint16_t alt[][2] = {{0x00B5, 0x03BC}, {0x2206, 0x0394}, {0x2126, 0x03A9}, {0x00A0, 0x0020}, {0x00AD, 0x002D}, {0x2215, 0x002F}, {0x2219, 0x00B7}};
@@ -847,7 +858,8 @@ static void kf_cargar_simple(bp_doc *doc, bp_arena *arena, const bp_val *fd, con
     }
     /* --- código -> glifo --- */
     int clase = kfp_clase(fp);
-    bool sfnt_cmap = kfp_cmap(fp, 3, 1, 0) >= 0 || kfp_cmap(fp, 3, 0, 0) >= 0 || kfp_cmap(fp, 1, 0, 0) >= 0;
+    bool sfnt_cmap = kfp_cmap(fp, 3, 1, 0) >= 0 || kfp_cmap(fp, 3, 0, 0) >= 0 || kfp_cmap(fp, 1, 0, 0) >= 0 ||
+                     kf_tt_plataforma0(fp, 0) >= 0;
     bool tt_modo = (clase == KFP_GLYF) || (es_truetype && sfnt_cmap);
     const int falta_glifo = clase == KFP_TYPE1 ? -1 : 0; /* en Type 1 el glifo 0 es uno cualquiera */
     const bool hay30 = tt_modo && kfp_cmap(fp, 3, 0, 0) >= 0;
@@ -871,11 +883,14 @@ static void kf_cargar_simple(bp_doc *doc, bp_arena *arena, const bp_val *fd, con
                 if (g <= 0 && (!nm || simbolica || !enc)) g = kf_tt_simbolico(fp, c);
                 if (g <= 0 && !nm) {
                     int u = kfp_cmap(fp, 3, 1, (uint32_t)c);
+                    if (u <= 0) u = kf_tt_plataforma0(fp, (uint32_t)c);
                     if (u > 0) g = u;
                 }
             }
-            if (g <= 0 && f->sustituta && hay30) g = kf_tt_simbolico(fp, c); /* Wingdings: no tiene nombres */
             if (g <= 0 && dif[c] && !f->sustituta) g = kf_tt_por_indice(nm);
+            /* La (3,0) va por código: sirve a Wingdings, que no tiene nombres, y a un programa que solo trae esa aunque
+             * /Flags diga que no es simbólico. El código al que /Differences llama .notdef no pinta. */
+            if (g <= 0 && hay30 && (f->sustituta || !nm || strcmp(nm, ".notdef") != 0)) g = kf_tt_simbolico(fp, c);
             if (g <= 0 && !sfnt_cmap && c < ng) g = c; /* sin cmap: el código es el glifo */
         } else if (kfp_es_cid(fp)) {
             g = kfp_gid_cid(fp, (uint32_t)c);
