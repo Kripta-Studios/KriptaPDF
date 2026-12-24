@@ -176,9 +176,9 @@ static void bp_pred_deshacer(const bp_pred *p, uint8_t *fila, const uint8_t *arr
 static int bp_pred_sumar(bp_pred *p, int hilo, int64_t r, const uint8_t *x) {
     bp_par_render_ctx *c = p->ctx;
     if (!p->caja) {
-        int dy = -1;
-        bool datos = false;
-        bp_par_process_row(c, r, x, &dy, &datos, c->thread_row_acc[hilo]);
+        bp_par_curso q = BP_PAR_CURSO;
+        bp_par_process_row(c, r, x, &q, c->thread_row_acc[hilo]);
+        bp_par_vaciar(c, &q, c->thread_row_acc[hilo]);
         return 0;
     }
     if (!g60_caja_fila_util(p->caja, r)) return 0;
