@@ -6,6 +6,17 @@
 #include <math.h>
 #include <time.h>
 
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define CON_ASAN 1
+#endif
+#endif
+#if defined(__SANITIZE_ADDRESS__) || defined(CON_ASAN)
+#define VECES 6.0 /* con gcc sale en cuatro: lo que cuesta pedir memoria para cada una */
+#else
+#define VECES 2.0
+#endif
+
 enum { LADO = 64, GRANDE = 3000, MALLAS = 3000 };
 
 static void byte(texto *t, int v) {
@@ -153,8 +164,9 @@ int main(void) {
             }
         }
     }
-    /* con caja sale en menos de la mitad que sin ella; recorriendo la página por cada una, en más de seis veces más */
+    /* con caja sale en menos de la mitad que sin ella; recorriendo la página por cada una, en más de seis veces más (con ASan,
+     * en muchas más) */
     const double sin = muchas("", ROJO, NULL), con = muchas("/BBox [-20 -10 20 10]", ROJO, BLANCO);
-    COMPROBAR(con <= 2 * sin + 0.05, "%.3f s de CPU con caja y %.3f sin ella", con, sin);
+    COMPROBAR(con <= VECES * sin + 0.05, "%.3f s de CPU con caja y %.3f sin ella", con, sin);
     return resultado("sombreado_caja");
 }
