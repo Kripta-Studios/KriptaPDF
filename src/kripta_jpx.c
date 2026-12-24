@@ -14,7 +14,7 @@
  *
  * Implementación propia: las tablas y constantes son las de la norma y no hay código copiado ni traducido de otro
  * descodificador. Dos ideas son de OpenJPEG (BSD de 2 cláusulas; NOTICE): llevar las magnitudes por dos, con la media
- * unidad de la reconstrucción en el bit bajo, y guardar en cada coeficiente qué vecinos son significativos. */
+ * unidad de la reconstrucción en el bit bajo, y guardar con los coeficientes qué vecinos son significativos. */
 #include "bp_internal.h"
 #include "kripta_mq.inc"
 
@@ -771,26 +771,31 @@ static bool kj_progresion(kj_tesela *t, const kj_poc *o) {
 
 /* ==================== Bloques de código: EBCOT (anexo D) ==================== */
 
-/* Banderas de un coeficiente: qué vecinos son significativos, el signo de los cuatro primeros y las suyas. Van por
- * columnas, así que las cuatro de una columna de una franja se miran de una vez. */
+/* La ventana de una columna de cuatro coeficientes: tres columnas por las seis filas de la de arriba a la de debajo, tres
+ * bits por fila. Al coeficiente i le tocan los nueve bits que empiezan en 3 i: NO, N, NE, O, él, E, SO, S, SE. Encima van
+ * lo visto en el plano y lo ya refinado, también cada tres bits. Los signos van aparte: solo se miran al leer otro. */
 enum {
-    KJ_N = 1, KJ_S = 2, KJ_O = 4, KJ_E = 8, KJ_NO = 16, KJ_NE = 32, KJ_SO = 64, KJ_SE = 128, KJ_VEC = 255,
-    KJ_SIGNO_N = 8, /* desplazamientos */
-    KJ_SIG = 1 << 12, KJ_VISTO = 1 << 13, KJ_REFINADO = 1 << 14, KJ_NEG = 1 << 15
+    KJ_EL = 1 << 4, KJ_VEC = 0x1EF, KJ_VENTANA = (1 << 18) - 1,
+    KJ_VISTO = KJ_EL << 14, KJ_REFINADO = KJ_EL << 15,
+    KJ_LOS4 = 0x249 /* por uno de los de arriba: los cuatro coeficientes */
 };
-#define KJ_X4(b) ((uint64_t)(b) * 0x0001000100010001u)
 
 enum { KJ_CX_SIGNO = 9, KJ_CX_REF = 14, KJ_CX_RACHA = 17, KJ_CX_UNI = 18, KJ_CX_N = 19 };
 
+/* El contexto lleva puesto lo que pide el camino corto: Qe en los 16 bits altos y el byte de kripta_mq.inc en los bajos. */
+typedef uint32_t kj_cx;
+
 typedef struct kj_tablas {
-    uint8_t cero[4][256]; /* contexto de significación por orientación y vecinos */
-    uint8_t signo[256];   /* contexto del signo | inversión << 7, por vecinos (4 bits) y sus signos */
+    uint8_t cero[4][512]; /* contexto de significación por orientación y ventana */
+    uint8_t signo[256];   /* contexto del signo | inversión << 7; en los bits impares si N, O, E y S lo son, y sus signos
+                           * en los pares de debajo */
+    kj_cx cx[94], sig[188]; /* los contextos, y el siguiente de cada uno si sale el más probable o el menos */
 } kj_tablas;
 
 static void kj_hacer_tablas(kj_tablas *t) {
-    for (int v = 0; v < 256; v++) {
-        const int h = !!(v & KJ_O) + !!(v & KJ_E), ve = !!(v & KJ_N) + !!(v & KJ_S);
-        const int d = !!(v & KJ_NO) + !!(v & KJ_NE) + !!(v & KJ_SO) + !!(v & KJ_SE);
+    for (int v = 0; v < 512; v++) {
+        const int h = (v >> 3 & 1) + (v >> 5 & 1), ve = (v >> 1 & 1) + (v >> 7 & 1);
+        const int d = (v & 1) + (v >> 2 & 1) + (v >> 6 & 1) + (v >> 8 & 1);
         for (int o = 0; o < 4; o++) { /* tabla D.1 */
             const int a = o == 1 ? ve : h, b = o == 1 ? h : ve, s = h + ve;
             int c;
@@ -798,8 +803,10 @@ static void kj_hacer_tablas(kj_tablas *t) {
             else c = d > 2 ? 8 : d == 2 ? (s ? 7 : 6) : d == 1 ? 3 + (s > 1 ? 2 : s) : s > 1 ? 2 : s;
             t->cero[o][v] = (uint8_t)c;
         }
-#define KJ_APORTA(b, i) ((v & (b)) ? ((v >> (4 + (i))) & 1 ? -1 : 1) : 0)
-        int x = KJ_APORTA(KJ_O, 2) + KJ_APORTA(KJ_E, 3), y = KJ_APORTA(KJ_N, 0) + KJ_APORTA(KJ_S, 1);
+    }
+    for (int v = 0; v < 256; v++) {
+#define KJ_APORTA(i) ((v >> (i) & 1) ? ((v >> ((i) - 1)) & 1 ? -1 : 1) : 0)
+        int x = KJ_APORTA(3) + KJ_APORTA(5), y = KJ_APORTA(1) + KJ_APORTA(7);
 #undef KJ_APORTA
         x = x > 0 ? 1 : x < 0 ? -1 : 0;
         y = y > 0 ? 1 : y < 0 ? -1 : 0;
@@ -807,6 +814,91 @@ static void kj_hacer_tablas(kj_tablas *t) {
         if (inv) { x = -x; y = -y; }
         t->signo[v] = (uint8_t)((x ? 12 + y : 9 + y) | (inv ? 128 : 0));
     }
+    for (uint32_t i = 0; i < 94; i++) t->cx[i] = (uint32_t)mq_tabla[i].qe << 16 | i;
+    for (uint32_t i = 0; i < 94; i++) {
+        t->sig[2 * i] = t->cx[mq_tabla[i].mps];
+        t->sig[2 * i + 1] = t->cx[mq_tabla[i].lps];
+    }
+}
+
+/* El MQ de kripta_mq.inc, con los mismos bits (también con datos rotos) y sin saltos: con símbolos casi al azar, el
+ * procesador no acierta cuál toca. A y C van en los 16 bits altos de 64 y, debajo de C, los bits ya leídos que esperan. */
+typedef struct kj_mq {
+    const uint8_t *p, *fin; /* p: el último byte metido en C */
+    uint64_t a, c;
+    int hay;                /* bits que esperan */
+} kj_mq;
+
+#define KJ_DENTRO static inline __attribute__((always_inline))
+
+/* Mete en C los bytes que quepan. Tras un FF va un byte de siete bits; si trae acarreo hay que esperar a que no quede
+ * ninguno por delante (hay == 0), que es cuando lo suma la norma. */
+KJ_DENTRO void kj_mq_leer(kj_mq *q) {
+    if (q->hay <= 16 && q->fin - q->p > 4) {
+        uint32_t v, w;
+        memcpy(&v, q->p, 4);
+        if (!((~v - 0x01010101u) & v & 0x80808080u)) { /* ninguno de los cuatro es FF */
+            memcpy(&w, q->p + 1, 4);
+            q->c += (uint64_t)__builtin_bswap32(w) << (16 - q->hay);
+            q->p += 4;
+            q->hay += 32;
+            return;
+        }
+    }
+    while (q->hay <= 40) {
+        const size_t n = (size_t)(q->fin - q->p);
+        const uint32_t b0 = n > 0 ? q->p[0] : 0xFFu, b1 = n > 1 ? q->p[1] : 0xFFu;
+        if (b0 != 0xFFu) {
+            q->c += (uint64_t)b1 << (40 - q->hay);
+            q->p++;
+            q->hay += 8;
+        } else if (b1 > 0x8Fu) { /* un marcador, o el final: unos sin avanzar */
+            q->c += (uint64_t)0xFFu << (40 - q->hay);
+            q->hay += 8;
+        } else {
+            if (b1 >= 0x80u && q->hay > 0) return;
+            q->c += (uint64_t)b1 << (41 - q->hay);
+            q->p++;
+            q->hay += 7;
+        }
+    }
+}
+
+static void kj_mq_iniciar(kj_mq *q, const uint8_t *p, size_t n) {
+    q->p = p;
+    q->fin = p + n;
+    q->hay = 0;
+    q->a = (uint64_t)1 << 63;
+    q->c = (uint64_t)(n ? p[0] : 0xFFu) << 48;
+    kj_mq_leer(q);
+    q->hay -= 7;
+    q->c <<= 7;
+}
+
+KJ_DENTRO uint32_t kj_mq_bit(kj_mq *q, const kj_tablas *tab, kj_cx *cx) {
+    const uint32_t e = *cx;
+    const uint64_t qe = (uint64_t)(e & 0xFFFF0000u) << 32, a = q->a - qe;
+    const bool abajo = q->c < qe;
+    const uint32_t menos = (uint32_t)(abajo ^ (a < qe)); /* sale el menos probable */
+    const uint32_t sig = tab->sig[(e & 127u) * 2u + menos];
+    q->a = abajo ? qe : a;
+    q->c -= abajo ? 0 : qe;
+    int s = __builtin_clzll(q->a);
+    *cx = s ? sig : e;
+    if (__builtin_expect(s > q->hay, 0)) {
+        kj_mq_leer(q);
+        while (s > q->hay) {
+            q->a <<= q->hay;
+            q->c <<= q->hay;
+            s -= q->hay;
+            q->hay = 0;
+            kj_mq_leer(q);
+        }
+    }
+    q->a <<= s;
+    q->c <<= s;
+    q->hay -= s;
+    return (e & 1u) ^ menos;
 }
 
 typedef struct kj_crudo { /* bits sin codificar (D.6) */
@@ -826,115 +918,151 @@ static uint32_t kj_crudo_bit(kj_crudo *r) {
 
 typedef struct kj_t1 {
     const kj_tablas *tab;
-    uint16_t f[(1024 + 2) * (4 + 2) + 16];
-    uint32_t v[4096];   /* magnitudes por dos, por columnas; el bit bajo es la mitad del último plano leído */
-    int w, h, hs;       /* hs: h + 2, de una columna de f a la siguiente */
+    uint32_t f[(1024 + 2) * (1 + 2)]; /* ventanas: una fila por franja, con una columna y una franja de más a cada lado */
+    uint8_t g[(1024 + 2) * (1 + 2)];  /* los signos de la columna, de la fila de arriba (bit 0) a la de debajo (bit 5) */
+    uint32_t v[4096];                 /* magnitudes por dos, de cuatro en cuatro, con el signo en el bit 31; el bit bajo es
+                                       * la mitad del último plano leído */
+    int w, h;
     bool causal;
-    uint8_t cx[KJ_CX_N];
-    mq_dec mq;
+    kj_cx cx[KJ_CX_N];
+    kj_mq mq;
     kj_crudo crudo;
     kj_buf buf;
 } kj_t1;
 
-/* El coeficiente de bandera f, en la fila y, pasa a ser significativo. */
-static inline void kj_significa(kj_t1 *t, uint16_t *f, int y, uint32_t neg) {
-    const int s = t->hs;
-    f[0] |= (uint16_t)(KJ_SIG | (neg ? KJ_NEG : 0));
-    f[1] |= (uint16_t)(KJ_N | neg << KJ_SIGNO_N);
-    f[-s] |= (uint16_t)(KJ_E | neg << (KJ_SIGNO_N + 3));
-    f[s] |= (uint16_t)(KJ_O | neg << (KJ_SIGNO_N + 2));
-    f[-s + 1] |= KJ_NE;
-    f[s + 1] |= KJ_NO;
-    if (t->causal && (y & 3) == 0) return; /* la franja de arriba no ve esta */
-    f[-1] |= (uint16_t)(KJ_S | neg << (KJ_SIGNO_N + 1));
-    f[-s - 1] |= KJ_SE;
-    f[s - 1] |= KJ_SO;
+/* Lo que usa una pasada, en variables suyas para que el compilador lo tenga en registros. */
+typedef struct kj_pas {
+    const kj_tablas *tab;
+    const uint8_t *cero;
+    kj_mq mq;
+    kj_cx cx[KJ_CX_N];
+    ptrdiff_t w;
+    bool causal;
+} kj_pas;
+
+/* El coeficiente i de la columna de ventana f y signos g pasa a ser significativo. La ventana de la propia columna, s, la
+ * tiene quien llama. */
+KJ_DENTRO uint32_t kj_significa(const kj_pas *p, uint32_t *f, uint8_t *g, uint32_t s, int i, uint32_t neg) {
+    const ptrdiff_t paso = p->w + 2;
+    f[-1] |= (uint32_t)(KJ_EL << 1) << 3 * i;
+    f[1] |= (uint32_t)(KJ_EL >> 1) << 3 * i;
+    g[0] |= (uint8_t)(neg << (i + 1));
+    if (i == 0 && !p->causal) { /* si es causal, la franja de arriba no ve esta */
+        f[-paso - 1] |= 4u << 15;
+        f[-paso] |= 2u << 15;
+        f[-paso + 1] |= 1u << 15;
+        g[-paso] |= (uint8_t)(neg << 5);
+    } else if (i == 3) {
+        f[paso - 1] |= 4u;
+        f[paso] |= 2u;
+        f[paso + 1] |= 1u;
+        g[paso] |= (uint8_t)neg;
+    }
+    return s | (uint32_t)KJ_EL << 3 * i;
 }
 
-static inline uint32_t kj_leer_signo(kj_t1 *t, uint16_t f) {
-    const uint8_t c = t->tab->signo[(f & 15u) | ((f >> 4) & 0xF0u)];
-    return mq_bit(&t->mq, &t->cx[c & 127]) ^ (uint32_t)(c >> 7);
+KJ_DENTRO uint32_t kj_leer_signo(kj_pas *p, const uint8_t *g, uint32_t s, int i) {
+    const uint32_t k = (s >> 3 * i & 0xAAu) | (g[0] >> i & 1u) | (g[-1] >> (i + 1) & 1u) << 2 |
+                       (g[1] >> (i + 1) & 1u) << 4 | (g[0] >> (i + 2) & 1u) << 6;
+    const uint8_t c = p->tab->signo[k];
+    return kj_mq_bit(&p->mq, p->tab, &p->cx[c & 127]) ^ (uint32_t)(c >> 7);
 }
 
-static void kj_pasada_significa(kj_t1 *t, const uint8_t *cero, int plano, bool crudo) {
-    const uint32_t val = 3u << (plano - 1);
-    for (int y0 = 0; y0 < t->h; y0 += 4) {
-        const int y1 = y0 + 4 < t->h ? y0 + 4 : t->h;
-        uint16_t *col = t->f + t->hs + 1;
-        uint32_t *v = t->v;
-        for (int x = 0; x < t->w; x++, col += t->hs, v += t->h) {
-            uint64_t cuatro;
-            memcpy(&cuatro, col + y0, 8);
-            if (!(cuatro & KJ_X4(KJ_VEC))) continue;
-            for (int y = y0; y < y1; y++) {
-                uint16_t *f = col + y;
-                if ((*f & KJ_SIG) || !(*f & KJ_VEC)) continue;
-                if (crudo ? kj_crudo_bit(&t->crudo) : mq_bit(&t->mq, &t->cx[cero[*f & KJ_VEC]])) {
-                    kj_significa(t, f, y, crudo ? kj_crudo_bit(&t->crudo) : kj_leer_signo(t, *f));
-                    v[y] = val;
-                }
-                *f |= KJ_VISTO;
+/* Las tres pasadas sobre una franja de n filas. Con n y crudo constantes salen desenrolladas. */
+KJ_DENTRO void kj_franja_significa(kj_pas *p, kj_crudo *r, uint32_t *f, uint8_t *g, uint32_t *v, uint32_t val, int n) {
+    const uint32_t filas = KJ_LOS4 & ((1u << 3 * n) - 1u);
+    for (ptrdiff_t x = 0; x < p->w; x++, f++, g++, v += 4) {
+        uint32_t s = *f;
+        if (!(s & KJ_VENTANA)) continue;
+        /* Van los que tienen algún vecino significativo y no lo son. */
+        uint32_t h = s | s >> 1 | s >> 2;
+        h |= h >> 3 | h >> 6;
+        uint32_t van = h & ~(s >> 4) & filas;
+        while (van) {
+            const int tres = __builtin_ctz(van), i = tres * 11 >> 5; /* tres / 3 */
+            const uint32_t k = s >> tres;
+            van &= van - 1u;
+            s |= (uint32_t)KJ_VISTO << tres;
+            if (r ? kj_crudo_bit(r) : kj_mq_bit(&p->mq, p->tab, &p->cx[p->cero[k & 511]])) {
+                const uint32_t neg = r ? kj_crudo_bit(r) : kj_leer_signo(p, g, s, i);
+                s = kj_significa(p, f, g, s, i, neg);
+                v[i] = val | neg << 31;
+                van |= 8u << tres & ~(s >> 4) & filas; /* el de debajo ya tiene uno */
             }
         }
+        *f = s;
     }
 }
 
-static void kj_pasada_refina(kj_t1 *t, int plano, bool crudo) {
+KJ_DENTRO void kj_franja_refina(kj_pas *p, kj_crudo *r, uint32_t *f, uint32_t *v, uint32_t medio) {
+    for (ptrdiff_t x = 0; x < p->w; x++, f++, v += 4) {
+        const uint32_t s = *f, van = s & ~(s >> 14) & KJ_EL * KJ_LOS4;
+        if (!van) continue;
+        for (int i = 0; i < 4; i++) {
+            if (!(van >> 3 * i & KJ_EL)) continue;
+            const uint32_t k = s >> 3 * i;
+            const int c = KJ_CX_REF + ((k & KJ_REFINADO) ? 2 : (k & KJ_VEC) ? 1 : 0);
+            const uint32_t uno = r ? kj_crudo_bit(r) : kj_mq_bit(&p->mq, p->tab, &p->cx[c]);
+            v[i] += ((0u - uno) & 2u * medio) - medio;
+        }
+        *f = s | van << 15;
+    }
+}
+
+KJ_DENTRO void kj_franja_limpia(kj_pas *p, uint32_t *f, uint8_t *g, uint32_t *v, uint32_t val, int n) {
+    for (ptrdiff_t x = 0; x < p->w; x++, f++, g++, v += 4) {
+        uint32_t s = *f;
+        int i = 0;
+        bool ya = false; /* la racha dice que el coeficiente i es significativo */
+        if (s == 0 && n == 4) {
+            if (!kj_mq_bit(&p->mq, p->tab, &p->cx[KJ_CX_RACHA])) continue;
+            i = (int)(kj_mq_bit(&p->mq, p->tab, &p->cx[KJ_CX_UNI]) << 1);
+            i += (int)kj_mq_bit(&p->mq, p->tab, &p->cx[KJ_CX_UNI]);
+            ya = true;
+        } else if (((s | s >> 14) & KJ_EL * KJ_LOS4) == KJ_EL * KJ_LOS4) {
+            *f = s & ~(uint32_t)(KJ_VISTO * KJ_LOS4);
+            continue;
+        }
+        for (; i < n; i++) {
+            const uint32_t k = s >> 3 * i;
+            if (!(k & (KJ_EL | KJ_VISTO)) && (ya || kj_mq_bit(&p->mq, p->tab, &p->cx[p->cero[k & 511]]))) {
+                const uint32_t neg = kj_leer_signo(p, g, s, i);
+                s = kj_significa(p, f, g, s, i, neg);
+                v[i] = val | neg << 31;
+            }
+            ya = false;
+        }
+        *f = s & ~(uint32_t)(KJ_VISTO * KJ_LOS4);
+    }
+}
+
+/* Una pasada del bloque (0 significación, 1 refinado, 2 limpieza) del plano dado. */
+static void kj_pasada(kj_t1 *t, const uint8_t *cero, int tipo, int plano, bool crudo) {
     const uint32_t medio = 1u << (plano - 1);
-    for (int y0 = 0; y0 < t->h; y0 += 4) {
-        const int y1 = y0 + 4 < t->h ? y0 + 4 : t->h;
-        uint16_t *col = t->f + t->hs + 1;
-        uint32_t *v = t->v;
-        for (int x = 0; x < t->w; x++, col += t->hs, v += t->h) {
-            uint64_t cuatro;
-            memcpy(&cuatro, col + y0, 8);
-            if (!(cuatro & KJ_X4(KJ_SIG))) continue;
-            for (int y = y0; y < y1; y++) {
-                uint16_t *f = col + y;
-                if ((*f & (KJ_SIG | KJ_VISTO)) != KJ_SIG) continue;
-                const int c = KJ_CX_REF + ((*f & KJ_REFINADO) ? 2 : (*f & KJ_VEC) ? 1 : 0);
-                v[y] += (crudo ? kj_crudo_bit(&t->crudo) : mq_bit(&t->mq, &t->cx[c])) ? medio : 0u - medio;
-                *f |= KJ_REFINADO;
-            }
+    const size_t paso = (size_t)t->w + 2u;
+    kj_pas p = {.tab = t->tab, .cero = cero, .mq = t->mq, .w = t->w, .causal = t->causal};
+    memcpy(p.cx, t->cx, sizeof(p.cx));
+    uint32_t *f = t->f + paso + 1, *v = t->v;
+    uint8_t *g = t->g + paso + 1;
+    for (int y = 0; y < t->h; y += 4, f += paso, g += paso, v += 4 * (size_t)t->w) {
+        const int n = t->h - y;
+        if (tipo == 1) {
+            if (crudo) kj_franja_refina(&p, &t->crudo, f, v, medio);
+            else kj_franja_refina(&p, NULL, f, v, medio);
+        } else if (tipo == 2) {
+            if (n >= 4) kj_franja_limpia(&p, f, g, v, 3 * medio, 4);
+            else kj_franja_limpia(&p, f, g, v, 3 * medio, n);
+        } else {
+            if (crudo) kj_franja_significa(&p, &t->crudo, f, g, v, 3 * medio, n < 4 ? n : 4);
+            else kj_franja_significa(&p, NULL, f, g, v, 3 * medio, n < 4 ? n : 4);
         }
     }
+    t->mq = p.mq;
+    memcpy(t->cx, p.cx, sizeof(p.cx));
 }
 
-static void kj_pasada_limpia(kj_t1 *t, const uint8_t *cero, int plano) {
-    const uint32_t val = 3u << (plano - 1);
-    for (int y0 = 0; y0 < t->h; y0 += 4) {
-        const int y1 = y0 + 4 < t->h ? y0 + 4 : t->h;
-        uint16_t *col = t->f + t->hs + 1;
-        uint32_t *v = t->v;
-        for (int x = 0; x < t->w; x++, col += t->hs, v += t->h) {
-            int y = y0;
-            bool ya = false; /* la racha dice que el coeficiente y es significativo */
-            uint64_t cuatro;
-            memcpy(&cuatro, col + y0, 8);
-            if (cuatro == 0 && y1 - y0 == 4) {
-                if (!mq_bit(&t->mq, &t->cx[KJ_CX_RACHA])) continue;
-                y += (int)(mq_bit(&t->mq, &t->cx[KJ_CX_UNI]) << 1);
-                y += (int)mq_bit(&t->mq, &t->cx[KJ_CX_UNI]);
-                ya = true;
-            }
-            for (; y < y1; y++) {
-                uint16_t *f = col + y;
-                if (!(*f & (KJ_SIG | KJ_VISTO)) && (ya || mq_bit(&t->mq, &t->cx[cero[*f & KJ_VEC]]))) {
-                    kj_significa(t, f, y, kj_leer_signo(t, *f));
-                    v[y] = val;
-                }
-                ya = false;
-                *f &= (uint16_t)~KJ_VISTO;
-            }
-        }
-    }
-}
-
-static void kj_cx_iniciar(kj_t1 *t) {
-    memset(t->cx, 0, sizeof(t->cx));
-    t->cx[0] = 4 << 1; /* tabla D.7 */
-    t->cx[KJ_CX_RACHA] = 3 << 1;
-    t->cx[KJ_CX_UNI] = 46 << 1;
+static void kj_cx_iniciar(kj_t1 *t) { /* tabla D.7 */
+    for (int i = 0; i < KJ_CX_N; i++) t->cx[i] = t->tab->cx[i == 0 ? 4 << 1 : i == KJ_CX_RACHA ? 3 << 1 : i == KJ_CX_UNI ? 46 << 1 : 0];
 }
 
 /* Deja los coeficientes del bloque, descuantizados, en su banda. */
@@ -943,10 +1071,11 @@ static void kj_bloque_descodificar(kj_t1 *t, const kj_bloque *q) {
     const uint8_t *cero = t->tab->cero[z->orient];
     t->w = q->w;
     t->h = q->h;
-    t->hs = q->h + 2;
     t->causal = z->estilo & 8;
-    memset(t->f, 0, ((size_t)q->w + 2u) * (size_t)t->hs * sizeof(t->f[0]) + 16u);
-    memset(t->v, 0, (size_t)q->w * q->h * sizeof(t->v[0]));
+    const size_t franjas = ((size_t)q->h + 3u) / 4u;
+    memset(t->f, 0, ((size_t)q->w + 2u) * (franjas + 2u) * sizeof(t->f[0]));
+    memset(t->g, 0, ((size_t)q->w + 2u) * (franjas + 2u));
+    memset(t->v, 0, (size_t)q->w * franjas * 4u * sizeof(t->v[0]));
     kj_cx_iniciar(t);
     int plano = q->planos, tipo = 2; /* el plano 1 es el de las unidades: las magnitudes van por dos */
     uint32_t pasada = 0;
@@ -970,38 +1099,36 @@ static void kj_bloque_descodificar(kj_t1 *t, const kj_bloque *q) {
         a = b;
         const bool crudo = (z->estilo & 1) && pasada >= 10 && tipo < 2;
         if (crudo) t->crudo = (kj_crudo){p, p + n, 0, 0};
-        else mq_iniciar(&t->mq, p, n);
+        else kj_mq_iniciar(&t->mq, p, n);
         for (; k > 0 && plano > 0; k--, pasada++) {
-            if (tipo == 0) {
-                kj_pasada_significa(t, cero, plano, crudo);
-            } else if (tipo == 1) {
-                kj_pasada_refina(t, plano, crudo);
-            } else {
-                kj_pasada_limpia(t, cero, plano);
+            kj_pasada(t, cero, tipo, plano, crudo);
+            if (tipo == 2) {
                 if (z->estilo & 32) /* símbolos de control: cuatro bits que no dicen nada del dibujo */
-                    for (int i = 0; i < 4; i++) mq_bit(&t->mq, &t->cx[KJ_CX_UNI]);
+                    for (int i = 0; i < 4; i++) kj_mq_bit(&t->mq, t->tab, &t->cx[KJ_CX_UNI]);
                 plano--;
             }
             tipo = tipo == 2 ? 0 : tipo + 1;
             if (z->estilo & 2) kj_cx_iniciar(t);
         }
     }
-    for (int x = 0; x < t->w; x++) {
-        const uint16_t *f = t->f + (size_t)(x + 1) * (size_t)t->hs + 1;
-        const uint32_t *v = t->v + (size_t)x * (size_t)t->h;
-        int32_t *o = z->coef + (size_t)q->y * z->paso + q->x + (size_t)x;
-        for (int y = 0; y < t->h; y++, o += z->paso) {
-            uint32_t m = v[y];
-            if (!m) continue;
-            if (z->roi && z->roi < 31 && m >> (z->roi + 1)) m = m >> z->roi | 1u; /* con su media unidad */
-            int64_t r = m >> 1;
-            if (!z->rev) {
-                r = (int64_t)m * z->mant;
-                if (z->desp >= 0) r = z->desp > 18 ? INT32_MAX : r << z->desp;
-                else r = z->desp < -62 ? 0 : (r + ((int64_t)1 << (-z->desp - 1))) >> -z->desp;
-                if (r > (1 << 28)) r = 1 << 28;
+    const bool roi = z->roi && z->roi < 31;
+    const uint32_t *f = t->f + t->w + 3, *v = t->v;
+    for (int y = 0; y < t->h; y += 4, f += 2) {
+        int32_t *o = z->coef + ((size_t)q->y + (size_t)y) * z->paso + q->x;
+        for (int x = 0; x < t->w; x++, f++, v += 4, o++) {
+            for (uint32_t van = *f >> 4 & KJ_LOS4; van; van &= van - 1u) {
+                const int i = __builtin_ctz(van) * 11 >> 5;
+                uint32_t m = v[i] & 0x7FFFFFFFu;
+                if (roi && m >> (z->roi + 1)) m = m >> z->roi | 1u; /* con su media unidad */
+                int64_t r = m >> 1;
+                if (!z->rev) {
+                    r = (int64_t)m * z->mant;
+                    if (z->desp >= 0) r = z->desp > 18 ? INT32_MAX : r << z->desp;
+                    else r = z->desp < -62 ? 0 : (r + ((int64_t)1 << (-z->desp - 1))) >> -z->desp;
+                    if (r > (1 << 28)) r = 1 << 28;
+                }
+                o[(size_t)i * z->paso] = (int32_t)(v[i] >> 31 ? -r : r);
             }
-            *o = (int32_t)((f[y] & KJ_NEG) ? -r : r);
         }
     }
 }
@@ -1050,45 +1177,99 @@ static void kj_tarea_bloque(kj_faena *f, size_t i, kj_t1 *t) { kj_bloque_descodi
 /* Sumas que con datos rotos pueden dar la vuelta. */
 static inline int32_t kj_mas(int32_t a, int32_t b) { return (int32_t)((uint32_t)a + (uint32_t)b); }
 static inline int32_t kj_menos(int32_t a, int32_t b) { return (int32_t)((uint32_t)a - (uint32_t)b); }
-/* a * c, con c en 1/65536 */
-static inline int32_t kj_por(int32_t a, int32_t c) { return (int32_t)(((int64_t)a * c + 32768) >> 16); }
+/* a * c, con c en 1/65536. Solo quedan los 32 bits bajos: da igual que el desplazamiento no arrastre el signo. */
+static inline int32_t kj_por(int32_t a, int32_t c) { return (int32_t)((uint64_t)((int64_t)a * c + 32768) >> 16); }
 
-/* Un paso de elevación sobre las muestras i0, i0 + 2... de n, en k columnas intercaladas, con extensión simétrica. */
-#define KJ_PASO(nombre, expr) \
-    static inline void nombre(int32_t *restrict t, int n, int k, int i0, int32_t c) { \
-        (void)c; \
+/* Las constantes de la 9/7: K = 1,230174105 y 1/K; delta = 0,443506852; gamma = 0,882911075; beta = -0,052980118;
+ * alfa = -1,586134342. */
+enum { KJ_K = 80621, KJ_K1 = 53274, KJ_DELTA = 29066, KJ_GAMMA = 57862, KJ_BETA = -3472, KJ_ALFA = -103949 };
+
+/* Los pasos de elevación: lo que pasa a valer m entre sus vecinas a y b. */
+static inline int32_t kj_53_par(int32_t m, int32_t a, int32_t b, int32_t c) {
+    (void)c;
+    return kj_menos(m, kj_mas(kj_mas(a, b), 2) >> 2);
+}
+static inline int32_t kj_53_impar(int32_t m, int32_t a, int32_t b, int32_t c) {
+    (void)c;
+    return kj_mas(m, kj_mas(a, b) >> 1);
+}
+static inline int32_t kj_97(int32_t m, int32_t a, int32_t b, int32_t c) { return kj_menos(m, kj_por(kj_mas(a, b), c)); }
+
+/* paso##_cols: sobre las muestras i0, i0 + 2... de n, en KJ_COLS columnas intercaladas, con extensión simétrica.
+ * paso##_fila: en una fila con las muestras de cada paridad seguidas: las n de m, con las nv (n - 1, n o n + 1) de la otra.
+ * par: las de m están en los sitios pares. La extensión simétrica es aquí repetir la primera y la última. */
+enum { KJ_COLS = 16 };
+#define KJ_PASOS(paso) \
+    static inline void paso##_cols(int32_t *restrict t, int n, int i0, int32_t c) { \
         for (int i = i0; i < n; i += 2) { \
-            int32_t *restrict m = t + (size_t)i * (size_t)k; \
-            const int32_t *a = t + (size_t)(i > 0 ? i - 1 : 1) * (size_t)k; \
-            const int32_t *b = t + (size_t)(i + 1 < n ? i + 1 : n - 2) * (size_t)k; \
-            for (int j = 0; j < k; j++) m[j] = expr; \
+            int32_t *restrict m = t + (size_t)i * KJ_COLS; \
+            const int32_t *a = t + (size_t)(i > 0 ? i - 1 : 1) * KJ_COLS; \
+            const int32_t *b = t + (size_t)(i + 1 < n ? i + 1 : n - 2) * KJ_COLS; \
+            for (int j = 0; j < KJ_COLS; j++) m[j] = paso(m[j], a[j], b[j], c); \
+        } \
+    } \
+    static void paso##_fila(int32_t *restrict m, int n, const int32_t *restrict v, int nv, bool par, int32_t c) { \
+        if (par) { \
+            const int fin = nv < n ? nv : n; \
+            m[0] = paso(m[0], v[0], v[0], c); \
+            for (int j = 1; j < fin; j++) m[j] = paso(m[j], v[j - 1], v[j], c); \
+            if (fin < n) m[n - 1] = paso(m[n - 1], v[nv - 1], v[nv - 1], c); \
+        } else { \
+            const int fin = nv - 1 < n ? nv - 1 : n; \
+            for (int j = 0; j < fin; j++) m[j] = paso(m[j], v[j], v[j + 1], c); \
+            if (fin < n) m[n - 1] = paso(m[n - 1], v[nv - 1], v[nv - 1], c); \
         } \
     }
-KJ_PASO(kj_53_par, kj_menos(m[j], kj_mas(kj_mas(a[j], b[j]), 2) >> 2))
-KJ_PASO(kj_53_impar, kj_mas(m[j], kj_mas(a[j], b[j]) >> 1))
-KJ_PASO(kj_97, kj_menos(m[j], kj_por(kj_mas(a[j], b[j]), c)))
-#undef KJ_PASO
+KJ_PASOS(kj_53_par)
+KJ_PASOS(kj_53_impar)
+KJ_PASOS(kj_97)
+#undef KJ_PASOS
 
-/* Síntesis de n muestras (las de índice par, contando desde p, son las bajas) en k columnas intercaladas. */
-static inline void kj_sintesis(int32_t *t, int n, int k, int p, bool rev) {
-    if (n == 1) {
-        for (int j = 0; p && j < k; j++) t[j] /= 2;
-    } else if (rev) {
-        kj_53_par(t, n, k, p, 0);
-        kj_53_impar(t, n, k, 1 - p, 0);
-    } else {
-        for (int i = 0; i < n; i++) {
-            const int32_t c = ((i + p) & 1) ? 53274 : 80621; /* 1/K y K = 1,230174105 */
-            for (int j = 0; j < k; j++) t[(size_t)i * (size_t)k + (size_t)j] = kj_por(t[(size_t)i * (size_t)k + (size_t)j], c);
-        }
-        kj_97(t, n, k, p, 29066);         /* delta: 0,443506852 */
-        kj_97(t, n, k, 1 - p, 57862);     /* gamma: 0,882911075 */
-        kj_97(t, n, k, p, -3472);         /* beta: -0,052980118 */
-        kj_97(t, n, k, 1 - p, -103949);   /* alfa: -1,586134342 */
+/* Síntesis de una fila: b, las nb bajas; a, las na altas; p, la paridad de la primera muestra. Queda en o. */
+static void kj_sintesis_fila(int32_t *restrict o, int32_t *restrict b, int nb, int32_t *restrict a, int na, int p, bool rev) {
+    if (nb + na == 1) {
+        o[0] = p ? a[0] / 2 : b[0];
+        return;
     }
+    if (rev) {
+        kj_53_par_fila(b, nb, a, na, !p, 0);
+        kj_53_impar_fila(a, na, b, nb, p, 0);
+    } else {
+        for (int j = 0; j < nb; j++) b[j] = kj_por(b[j], KJ_K);
+        for (int j = 0; j < na; j++) a[j] = kj_por(a[j], KJ_K1);
+        kj_97_fila(b, nb, a, na, !p, KJ_DELTA);
+        kj_97_fila(a, na, b, nb, p, KJ_GAMMA);
+        kj_97_fila(b, nb, a, na, !p, KJ_BETA);
+        kj_97_fila(a, na, b, nb, p, KJ_ALFA);
+    }
+    const int32_t *x = p ? a : b, *y = p ? b : a;
+    const int ny = p ? nb : na;
+    for (int j = 0; j < ny; j++) {
+        o[2 * j] = x[j];
+        o[2 * j + 1] = y[j];
+    }
+    if ((nb + na) & 1) o[2 * ny] = x[ny];
 }
 
-enum { KJ_COLS = 16 };
+/* Síntesis de n filas (las de índice par, contando desde p, son las bajas) de KJ_COLS columnas. */
+static void kj_sintesis_cols(int32_t *t, int n, int p, bool rev) {
+    if (n == 1) {
+        for (int j = 0; p && j < KJ_COLS; j++) t[j] /= 2;
+    } else if (rev) {
+        kj_53_par_cols(t, n, p, 0);
+        kj_53_impar_cols(t, n, 1 - p, 0);
+    } else {
+        for (int i = 0; i < n; i++, t += KJ_COLS) {
+            const int32_t c = ((i + p) & 1) ? KJ_K1 : KJ_K;
+            for (int j = 0; j < KJ_COLS; j++) t[j] = kj_por(t[j], c);
+        }
+        t -= (size_t)n * KJ_COLS;
+        kj_97_cols(t, n, p, KJ_DELTA);
+        kj_97_cols(t, n, 1 - p, KJ_GAMMA);
+        kj_97_cols(t, n, p, KJ_BETA);
+        kj_97_cols(t, n, 1 - p, KJ_ALFA);
+    }
+}
 
 static void kj_tarea_dwt(kj_faena *f, size_t ic, kj_t1 *sin_uso) {
     (void)sin_uso;
@@ -1106,9 +1287,7 @@ static void kj_tarea_dwt(kj_faena *f, size_t ic, kj_t1 *sin_uso) {
         if (w == 0 || h == 0) continue;
         for (int y = 0; y < h; y++) {
             int32_t *a = c->coef + (size_t)y * c->w;
-            for (int i = 0; i < lw; i++) tmp[2 * i + px] = a[i];
-            for (int i = 0; i < w - lw; i++) tmp[2 * i + 1 - px] = a[lw + i];
-            kj_sintesis(tmp, w, 1, px, rev);
+            kj_sintesis_fila(tmp, a, lw, a + lw, w - lw, px, rev);
             memcpy(a, tmp, (size_t)w * sizeof(int32_t));
         }
         for (int x = 0; x < w; x += KJ_COLS) {
@@ -1118,7 +1297,7 @@ static void kj_tarea_dwt(kj_faena *f, size_t ic, kj_t1 *sin_uso) {
                 const int j = i < lh ? 2 * i + py : 2 * (i - lh) + 1 - py;
                 memcpy(tmp + (size_t)j * KJ_COLS, c->coef + (size_t)i * c->w + x, n);
             }
-            kj_sintesis(tmp, h, KJ_COLS, py, rev);
+            kj_sintesis_cols(tmp, h, py, rev);
             for (int i = 0; i < h; i++) memcpy(c->coef + (size_t)i * c->w + x, tmp + (size_t)i * KJ_COLS, n);
         }
     }

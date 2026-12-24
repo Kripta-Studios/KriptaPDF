@@ -97,7 +97,7 @@ GNU Affero General Public License v3.0 only (AGPL-3.0-only). El texto completo e
      constantes de la norma, AGPL-3.0-only. No se ha copiado ni traducido código de otro descodificador. Dos ideas,
      no código, son de OpenJPEG (https://github.com/uclouvain/openjpeg, (c) Université catholique de Louvain y
      colaboradores, licencia BSD de 2 cláusulas): las magnitudes por dos con la media unidad en el bit bajo y las
-     banderas de vecinos significativos en cada coeficiente.
+     banderas de los vecinos significativos junto a los coeficientes.
    - Los flujos de tests/jbig2.c y tests/jpx.c se escribieron con codificadores propios; no vienen de otro proyecto.
 
 6. Fuentes incrustadas (Kripta Studios, 2026)

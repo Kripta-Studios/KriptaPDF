@@ -55,7 +55,7 @@ static inline void mq_bytein(mq_dec *m) {
     }
 }
 
-static void mq_iniciar(mq_dec *m, const uint8_t *p, size_t n) {
+static inline void mq_iniciar(mq_dec *m, const uint8_t *p, size_t n) {
     m->p = p;
     m->fin = p + n;
     m->c = mq_byte(m, 0) << 16;
