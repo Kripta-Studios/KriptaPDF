@@ -6,6 +6,17 @@
 
 #include "pares.h"
 
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define CON_ASAN 1
+#endif
+#endif
+#if defined(__SANITIZE_ADDRESS__) || defined(CON_ASAN)
+#define CPU_MAX 400.0 /* con ASan sale en 116 con la máquina tranquila, y en 190 si está cargada */
+#else
+#define CPU_MAX 120.0
+#endif
+
 #define GRUPO "/Type /XObject /Subtype /Form /Group << /S /Transparency /CS /DeviceGray >> /BBox "
 #define MASCARA(g, resto) "/SMask << /Type /Mask /S /Luminosity /G " g " 0 R " resto " >>"
 #define RELLENO "10 10 30 30 re f "
@@ -89,7 +100,7 @@ int main(void) {
     pares_correr("mascaras_repetidas, hostil", recursos, objetos, (int)(sizeof(objetos) / sizeof(objetos[0])), muchos, 3);
     const double t = (double)(clock() - t0) / CLOCKS_PER_SEC;
     fprintf(stderr, "hostil: %.2f s de CPU en doce dibujos\n", t);
-    COMPROBAR(t < 120.0, "%.1f s de CPU en doce dibujos", t);
+    COMPROBAR(t < CPU_MAX, "%.1f s de CPU en doce dibujos", t);
     free(a);
     free(b);
     return fallos != 0;
