@@ -846,8 +846,13 @@ typedef struct tt_lista {
  * punto a1 de lo que lleva puesto el compuesto. *dx y *dy (si no son NULL) quedan en el desplazamiento del último. */
 static void tt_puntos(const kfp_fuente *f, int gid, kfp_xf t, tt_lista *l, int hasta, double *dx, double *dy, int prof,
                       int *presu, long *pasos) {
-    if (prof > KFP_MAX_COMP || *presu <= 0 || l->err) return;
-    (*presu)--;
+    if (*presu <= 0 || l->err) return;
+    (*presu)--; /* también lo que queda demasiado hondo: lo gasta quien lo pide */
+    if (++*pasos > KFP_MAX_PASOS) {
+        l->err = true;
+        return;
+    }
+    if (prof > KFP_MAX_COMP) return;
     kfp_buf g = glyf_de(f, gid);
     if (g.n < 10) return;
     const int nc = rs16(&g, 0);
@@ -887,7 +892,7 @@ static void tt_puntos(const kfp_fuente *f, int gid, kfp_xf t, tt_lista *l, int h
     const int base = l->n;
     size_t p = 10;
     tt_componente c;
-    for (int k = 0; k < hasta && k < KFP_MAX_COMP_TOTAL && !l->err && tt_leer_componente(&g, &p, &c); k++) {
+    for (int k = 0; k < hasta && *presu > 0 && !l->err && tt_leer_componente(&g, &p, &c); k++) {
         double x = 0.0, y = 0.0;
         if (c.fl & 2u) tt_desplazamiento(&c, &x, &y);
         const int ini = l->n;
@@ -909,6 +914,7 @@ static void tt_puntos(const kfp_fuente *f, int gid, kfp_xf t, tt_lista *l, int h
     }
 }
 
+/* presu[0]: componentes que le quedan al glifo; presu[1]: los que aún puede leer tt_puntos para colocarlos. */
 static void tt_glifo(const kfp_fuente *f, int gid, kfp_xf t, kfp_contorno_t *o, int prof, int *presu,
                      long *pasos) {
     if (prof > KFP_MAX_COMP || *presu <= 0 || o->err) return;
@@ -949,16 +955,15 @@ static void tt_glifo(const kfp_fuente *f, int gid, kfp_xf t, kfp_contorno_t *o, 
     }
     size_t p = 10;
     tt_componente c;
-    for (int k = 0; k < KFP_MAX_COMP_TOTAL && tt_leer_componente(&g, &p, &c); k++) {
+    for (int k = 0; k < KFP_MAX_COMP_TOTAL && *presu > 0 && !o->err && tt_leer_componente(&g, &p, &c); k++) {
         double dx = 0.0, dy = 0.0;
         if (c.fl & 2u) {
             tt_desplazamiento(&c, &dx, &dy);
         } else { /* por puntos: hay que poner los anteriores para saber dónde caen */
             tt_lista l = {NULL, 0, 0, false};
-            int cupo = KFP_MAX_COMP_TOTAL;
-            tt_puntos(f, gid, KFP_XF_ID, &l, k + 1, &dx, &dy, prof, &cupo, pasos);
+            tt_puntos(f, gid, KFP_XF_ID, &l, k + 1, &dx, &dy, prof, &presu[1], pasos);
             free(l.xy);
-            if (l.err) dx = dy = 0.0;
+            if (l.err || presu[1] <= 0) dx = dy = 0.0;
         }
         tt_glifo(f, c.gid, tt_componer(&c, dx, dy, &t), o, prof + 1, presu, pasos);
         if (!(c.fl & 0x20u)) return;
@@ -2503,10 +2508,10 @@ bool kfp_contorno(const kfp_fuente *f, int gid, kfp_contorno_t *c, double *avanc
     double a = -1.0;
     long pasos = 0;
     if (f->clase == KFP_GLYF) {
-        int presu = KFP_MAX_COMP_TOTAL;
+        int presu[2] = {KFP_MAX_COMP_TOTAL, 4 * KFP_MAX_COMP_TOTAL};
         kfp_xf t = KFP_XF_ID;
         t.e = sfnt_desplazamiento(f, gid);
-        tt_glifo(f, gid, t, c, 0, &presu, &pasos);
+        tt_glifo(f, gid, t, c, 0, presu, &pasos);
         a = sfnt_avance(f, gid);
     } else if (f->clase == KFP_CFF) {
         t2_glifo(f, gid, KFP_XF_ID, c, &a, 0, &pasos);
