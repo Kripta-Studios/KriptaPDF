@@ -5241,9 +5241,25 @@ static int bp_resolver_pagina(bp_doc *doc, bp_arena *arena, int page_idx, bp_pag
     return -1;
 }
 
+/* Una caja de página es un rectángulo (7.9.5): con un lado nulo, o con un número que no es finito, no tiene área. */
+static bool bp_caja_sin_area(const double c[4]) {
+    return !(isfinite(c[0]) && isfinite(c[1]) && isfinite(c[2]) && isfinite(c[3])) || !(fabs(c[2] - c[0]) > 1e-9) ||
+           !(fabs(c[3] - c[1]) > 1e-9);
+}
+
 int bp_resolve_page(bp_doc *doc, bp_arena *arena, int page_idx, bp_page_resolved *out) {
     const int r = bp_resolver_pagina(doc, arena, page_idx, out);
-    if (r != 0 || !out->has_crop_box) return r;
+    if (r != 0) return r;
+    /* /MediaBox es obligatoria (7.7.3.3). Una sin área no dice ni el tamaño ni el origen del papel: como cuando falta,
+     * una carta desde el origen. Una /CropBox sin área no recorta nada: queda su valor por defecto, la /MediaBox. */
+    if (bp_caja_sin_area(out->media_box)) {
+        out->media_box[0] = 0.0;
+        out->media_box[1] = 0.0;
+        out->media_box[2] = 612.0;
+        out->media_box[3] = 792.0;
+    }
+    if (out->has_crop_box && bp_caja_sin_area(out->crop_box)) out->has_crop_box = false;
+    if (!out->has_crop_box) return r;
     /* Una /CropBox que se sale de la /MediaBox se queda en lo que tienen en común (14.11.2.1), si es algo. */
     const double *m = out->media_box;
     double *c = out->crop_box;
