@@ -4725,7 +4725,7 @@ static bp_mascara_imagen bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_ca
     case BP_OP3('B', 'M', 'C'):
     case BP_OP3('B', 'D', 'C'):
     case BP_OP3('E', 'M', 'C'):
-        if (doc->oc_n_off > 0)
+        if (bp_oc_activo(doc))
             bp_oc_marca(doc, arena, resources, surf, gs_stack, gs_top_io, ops, n_ops, tb, op_code);
         break;
     case BP_OP2('d', '0'):
@@ -4754,7 +4754,7 @@ static bp_mascara_imagen bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_ca
     case BP_OP2('D', 'o'):
         if (n_ops >= 1 && ops[n_ops - 1].kind == TOK_NAME) {
             bp_val *xobj = bp_res_lookup(rc, doc, arena, resources, "XObject", bp_op_name(tb, &ops[n_ops - 1]));
-            if (xobj && xobj->type == BP_VAL_STREAM && doc->oc_n_off > 0 &&
+            if (xobj && xobj->type == BP_VAL_STREAM && doc->oc_hay &&
                 !bp_oc_visible(doc, arena, bp_dict_get(xobj->u.stream.dict, "OC"))) {
                 break; /* XObject en una capa apagada */
             }
@@ -5552,6 +5552,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
     if (depth >= 48) return 0;
     if (!cr && (!stream_data || stream_len == 0)) return 0;
     if (depth == 0) bp_formularios_pagina();
+    bp_oc_revisar(doc, arena, resources);
 
     bp_gstate gs_stack[BP_MAX_GSTATE];
     int gs_top = 0;
@@ -5570,7 +5571,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
     bp_ko *ko = bp_ko_semilla; /* contenido de un grupo knockout (kripta_grupos.inc) */
     bp_ko_semilla = NULL;
     bp_mc_estado mc_prev = {0, 0, 0, NULL, 0, 0}; /* contenido marcado del intérprete que llama (bp_oc_marca) */
-    if (doc->oc_n_off > 0) {
+    if (bp_oc_activo(doc)) {
         mc_prev = bp_mc;
         memset(&bp_mc, 0, sizeof(bp_mc));
     }
@@ -6201,7 +6202,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
             break;
         case BP_OP1('Q'):
             if (bp_gs_hondos_Q(&hondos, gs)) break;
-            if (gs_top > 0 && !(doc->oc_n_off > 0 && bp_oc_restaurar(gs_stack, &gs_top, surf))) {
+            if (gs_top > 0 && !(bp_oc_activo(doc) && bp_oc_restaurar(gs_stack, &gs_top, surf))) {
                 bp_gstate_clip_soltar(gs);
                 gs_top--;
             }
@@ -6444,7 +6445,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
     if (!mascaras_prev) bp_mascaras_liberar(&mascaras);
     bp_mascaras_tls = mascaras_prev;
 
-    if (doc->oc_n_off > 0) bp_mc = mc_prev;
+    if (bp_oc_activo(doc)) bp_mc = mc_prev;
 
     bp_func_cache_destroy(&fc);
     free(rbatch.rects);
@@ -7223,7 +7224,7 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
     case BP_OP1('Q'):
         if (bp_gs_hondos_Q(&ctx->hondos, gs)) return;
         if (ctx->gs_top > 0 &&
-            !(ctx->doc->oc_n_off > 0 && bp_oc_restaurar(ctx->gs_stack, &ctx->gs_top, ctx->surf))) {
+            !(bp_oc_activo(ctx->doc) && bp_oc_restaurar(ctx->gs_stack, &ctx->gs_top, ctx->surf))) {
             bp_gstate_clip_retirar(gs);
             ctx->gs_top--;
         }
@@ -8171,7 +8172,7 @@ static int bp_pbin_leer_trozo(int tid, uint64_t global_off, const uint8_t *data,
 fin_trozo:
     s->tail_off = last_good_end;
     s->ok = true;
-    bp_pbin_juntar_puntos(s, ctx->doc->oc_n_off == 0);
+    bp_pbin_juntar_puntos(s, !bp_oc_activo(ctx->doc));
     return 0;
 }
 
@@ -8493,7 +8494,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
         case BP_OP1('Q'):
             if (bp_gs_hondos_Q(&ctx->hondos, gs)) break;
             if (ctx->gs_top > 0 &&
-                !(ctx->doc->oc_n_off > 0 && bp_oc_restaurar(ctx->gs_stack, &ctx->gs_top, ctx->surf))) {
+                !(bp_oc_activo(ctx->doc) && bp_oc_restaurar(ctx->gs_stack, &ctx->gs_top, ctx->surf))) {
                 bp_gstate_clip_retirar(gs);
                 ctx->gs_top--;
             }
@@ -9358,12 +9359,13 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
                     }
                 }
             }
-            if (simple_im && saw_do && doc->oc_n_off == 0 && !bp_cs_hay_defecto(doc, &arena, page.resources)) {
+            if (simple_im && saw_do && !bp_oc_activo(doc) && !bp_cs_hay_defecto(doc, &arena, page.resources)) {
                 bp_val *xdict = bp_dict_get_resolved(doc, &arena, page.resources, "XObject");
                 bp_val *xobj = (xdict && xdict->type == BP_VAL_DICT)
                     ? bp_dict_get_resolved(doc, &arena, xdict, im_name) : NULL;
                 if (xobj && xobj->type == BP_VAL_STREAM && xobj->u.stream.dict &&
                     bp_val_is_name(bp_dict_get_resolved(doc, &arena, xobj->u.stream.dict, "Subtype"), "Image") &&
+                    bp_oc_visible(doc, &arena, bp_dict_get(xobj->u.stream.dict, "OC")) &&
                     !bp_dict_get_resolved(doc, &arena, xobj->u.stream.dict, "SMask") &&
                     !bp_dict_get_resolved(doc, &arena, xobj->u.stream.dict, "Mask")) {
                     uint8_t bg8[4] = {
@@ -9518,7 +9520,7 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
         bool done_par = false;
         /* Con capas apagadas (contenido opcional), solo el intérprete en serie sabe ocultarlas; tampoco los otros saben de
          * espacios de color por defecto. */
-        if (total_raw >= 4u * 1024u * 1024u && num_threads >= 4 && doc->oc_n_off == 0 &&
+        if (total_raw >= 4u * 1024u * 1024u && num_threads >= 4 && !bp_oc_activo(doc) &&
             !bp_cs_hay_defecto(doc, &arena, page.resources) &&
             (doc->mem_budget_bytes == 0 || doc->mem_budget_bytes >= 192u * 1024u * 1024u)) {
 #ifdef KRIPTA_K5

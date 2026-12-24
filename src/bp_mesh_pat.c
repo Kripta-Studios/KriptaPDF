@@ -4218,7 +4218,7 @@ static bool bp_pat_sin_efecto(const bp_doc *doc, const char *kw) {
         if (strcmp(kw, ops[i]) == 0) return true;
     }
     for (size_t i = 0; i < sizeof(marcas) / sizeof(marcas[0]); i++) {
-        if (strcmp(kw, marcas[i]) == 0) return doc->oc_n_off <= 0;
+        if (strcmp(kw, marcas[i]) == 0) return !bp_oc_activo(doc);
     }
     return false;
 }
@@ -4341,6 +4341,7 @@ static bool bp_pat_contenido(bp_pat_lector *L, const uint8_t *stm_data, size_t s
     bp_doc *doc = L->doc;
     bp_arena *arena = L->arena;
     if (bp_cs_hay_defecto(doc, arena, res)) return false;
+    bp_oc_revisar(doc, arena, res);
     /* en el montón: los patrones y formularios anidados llegan a mil niveles */
     struct { bp_pat_gstate gs[64]; bp_pat_operand ops[64]; } *pila = malloc(sizeof(*pila));
     if (!pila) return false;

@@ -525,10 +525,13 @@ struct bp_doc {
     size_t mem_budget_bytes;   /* Effective RAM budget (cgroup memory.max or host MemTotal) */
 
     /* Contenido opcional (kripta_contenido_opcional.inc): números de objeto de los OCG apagados en la configuración por
-     * omisión (/OCProperties /D), ordenados. oc_n_off == 0: nada que ocultar (lo normal). */
+     * omisión (/OCProperties /D), ordenados. oc_hay: hay capas en el documento; oc_activo: hay
+     * contenido marcado que ocultar (si no, que es lo normal, el intérprete no lo sigue). */
     int *oc_off;
     int oc_n_off;
-    uint8_t *oc_memo;          /* por número de objeto: lo que dio bp_oc_vis (bits 0-1) y bp_oc_ve (bits 2-3) */
+    bool oc_hay, oc_activo;
+    const bp_val *oc_intencion; /* /Intent de esa configuración, o NULL */
+    uint8_t *oc_memo;          /* por número de objeto: lo que dio bp_oc_vis (bits 0-1), bp_oc_ve (2-3) y bp_oc_estado (4-5) */
     int oc_memo_n;
     int64_t oc_pasos;          /* pasos de evaluación de visibilidad gastados en el documento */
     struct bp_kf_cache *kf;    /* caché de fuentes incrustadas (NULL hasta el primer uso) */
@@ -715,6 +718,9 @@ bp_val *bp_resolve(bp_doc *doc, bp_arena *arena, bp_val *v);
 /* Contenido opcional (kripta_contenido_opcional.inc): ¿es visible el OCG u OCMD v (sin resolver: una referencia o un
  * diccionario)? Siempre true si el documento no apaga ningún OCG. */
 bool bp_oc_visible(bp_doc *doc, bp_arena *arena, const bp_val *v);
+/* Antes de interpretar un contenido con esos recursos: pone oc_activo si algo de sus /Properties está oculto. */
+void bp_oc_revisar(bp_doc *doc, bp_arena *arena, const bp_val *resources);
+static inline bool bp_oc_activo(const bp_doc *doc) { return __atomic_load_n(&doc->oc_activo, __ATOMIC_RELAXED); }
 bp_val *bp_dict_get_resolved(bp_doc *doc, bp_arena *arena, const bp_val *d, const char *key);
 int bp_resolve_page(bp_doc *doc, bp_arena *arena, int page_idx, bp_page_resolved *out);
 bool bp_read_rect(bp_doc *doc, bp_arena *arena, bp_val *arr, double out[4]);

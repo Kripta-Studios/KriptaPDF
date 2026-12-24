@@ -5344,6 +5344,7 @@ static bool bp_caja_sin_area(const double c[4]) {
 int bp_resolve_page(bp_doc *doc, bp_arena *arena, int page_idx, bp_page_resolved *out) {
     const int r = bp_resolver_pagina(doc, arena, page_idx, out);
     if (r != 0) return r;
+    bp_oc_revisar(doc, arena, out->resources);
     /* /MediaBox es obligatoria (7.7.3.3). Una sin área no dice ni el tamaño ni el origen del papel: como cuando falta,
      * una carta desde el origen. Una /CropBox sin área no recorta nada: queda su valor por defecto, la /MediaBox. */
     if (bp_caja_sin_area(out->media_box)) {

@@ -2,10 +2,16 @@
 /* Contenido opcional (ISO 32000-1, 8.11). Kripta Studios, 2026. Solo lo incluye src/bp_pdf.c.
  *
  * Al abrir: de /OCProperties /D se sacan los OCG apagados (BaseState /OFF apaga todos los de /OCGs salvo los
- * de /ON; si no, los de /OFF) y se guardan ordenados en doc->oc_off. Si no hay ninguno, nada cambia en el
- * dibujo. Después, bp_oc_visible decide un OCG (por número de objeto) o un OCMD (/VE, o /OCGs con /P:
- * AllOn, AnyOn —por omisión—, AnyOff, AllOff). El intérprete (bp_render.c) oculta las secuencias
- * /OC ... BDC ... EMC y los XObject con /OC que no sean visibles. */
+ * de /ON; si no, los de /OFF), se les aplica lo que mandan los diccionarios de /AS del suceso View (8.11.4.4) y se
+ * guardan ordenados en doc->oc_off. Después, bp_oc_visible decide un OCG (por número de objeto) o un OCMD (/VE, o /OCGs
+ * con /P: AllOn, AnyOn —por omisión—, AnyOff, AllOff). Un OCG sin ninguna intención de las de la configuración (/Intent,
+ * 8.11.2.3) no cuenta para nada: lo suyo se ve, y un OCMD hace como si no lo nombrara. El intérprete (bp_render.c)
+ * oculta las secuencias /OC ... BDC ... EMC y los XObject con /OC que no sean visibles; lo primero, solo si
+ * doc->oc_activo: hay algún OCG apagado, o en unos recursos un OCMD que se oculta aun con todos encendidos (AllOff,
+ * AnyOff, /Not), que es lo que mira bp_oc_revisar.
+ *
+ * De /Usage se miran las categorías que dicen un estado (View, Print y Export). Zoom, User y Language dependen de quien
+ * mira, y aquí no hay nadie: esos grupos se quedan como diga la configuración. */
 
 #define BP_OC_MAX 65536
 #define BP_OC_PROF 16
@@ -41,6 +47,54 @@ static bool bp_oc_esta(const int *v, int n, int num) {
     return false;
 }
 
+/* Lo que recomienda para el OCG ref un diccionario de /AS con las categorías cat: 1 encendido, 0 apagado, -1 nada. */
+static int bp_oc_recomienda(bp_doc *doc, bp_arena *ar, bp_val *ref, const bp_val *cat) {
+    static const char *const clases[3][2] = {{"View", "ViewState"}, {"Print", "PrintState"}, {"Export", "ExportState"}};
+    bp_val *uso = bp_dict_get_resolved(doc, ar, bp_resolve(doc, ar, ref), "Usage");
+    if (!uso || !cat || cat->type != BP_VAL_ARRAY) return -1;
+    int r = -1;
+    for (int i = 0; i < cat->u.arr.len && i < 16; i++) {
+        const bp_val *c = bp_resolve(doc, ar, cat->u.arr.items[i]);
+        for (int k = 0; k < 3; k++) {
+            if (!bp_val_is_name(c, clases[k][0])) continue;
+            const bp_val *e = bp_dict_get_resolved(doc, ar, bp_dict_get_resolved(doc, ar, uso, clases[k][0]), clases[k][1]);
+            if (bp_val_is_name(e, "OFF")) r = 0;
+            else if (bp_val_is_name(e, "ON") && r < 0) r = 1;
+        }
+    }
+    return r;
+}
+
+/* Aplica /AS a los n OCG apagados de off; devuelve cuántos quedan. Un grupo que mandan varios se enciende solo si todos
+ * lo encienden. */
+static int bp_oc_automaticos(bp_doc *doc, bp_arena *ar, const bp_val *d, int *off, int n) {
+    const bp_val *as = bp_dict_get_resolved(doc, ar, d, "AS");
+    if (!as || as->type != BP_VAL_ARRAY) return n;
+    int *manda[2] = {(int *)malloc(BP_OC_MAX * sizeof(int)), (int *)malloc(BP_OC_MAX * sizeof(int))}, m[2] = {0, 0};
+    int pasos = BP_OC_MAX;
+    for (int i = 0; manda[0] && manda[1] && i < as->u.arr.len && pasos-- > 0; i++) {
+        const bp_val *a = bp_resolve(doc, ar, as->u.arr.items[i]);
+        if (!a || a->type != BP_VAL_DICT || !bp_val_is_name(bp_dict_get_resolved(doc, ar, a, "Event"), "View")) continue;
+        const bp_val *cat = bp_dict_get_resolved(doc, ar, a, "Category"), *g = bp_dict_get_resolved(doc, ar, a, "OCGs");
+        for (int j = 0; g && g->type == BP_VAL_ARRAY && j < g->u.arr.len && pasos-- > 0; j++) {
+            bp_val *e = g->u.arr.items[j];
+            const int r = e && e->type == BP_VAL_REF && e->u.ref.num > 0 ? bp_oc_recomienda(doc, ar, e, cat) : -1;
+            if (r >= 0) manda[r][m[r]++] = e->u.ref.num;
+        }
+    }
+    if (m[1] > 0) {
+        qsort(manda[1], (size_t)m[1], sizeof(int), bp_oc_cmp);
+        int q = 0;
+        for (int i = 0; i < n; i++)
+            if (!bp_oc_esta(manda[1], m[1], off[i])) off[q++] = off[i];
+        n = q;
+    }
+    for (int i = 0; i < m[0] && n < BP_OC_MAX; i++) off[n++] = manda[0][i];
+    free(manda[0]);
+    free(manda[1]);
+    return n;
+}
+
 static void bp_oc_cargar(bp_doc *doc, bp_val *catalog) {
     doc->oc_off = NULL;
     doc->oc_n_off = 0;
@@ -65,6 +119,11 @@ static void bp_oc_cargar(bp_doc *doc, bp_val *catalog) {
     } else {
         n = bp_oc_refs(doc, bp_dict_get(d, "OFF"), off, 0, BP_OC_MAX);
     }
+    n = bp_oc_automaticos(doc, ar, d, off, n);
+    doc->oc_intencion = bp_dict_get_resolved(doc, ar, d, "Intent");
+    const bp_val *todos = bp_dict_get_resolved(doc, ar, ocp, "OCGs");
+    doc->oc_hay = n > 0 || (todos && todos->type == BP_VAL_ARRAY && todos->u.arr.len > 0);
+    doc->oc_activo = n > 0;
     if (n > 0) {
         qsort(off, (size_t)n, sizeof(int), bp_oc_cmp);
         int *v = (int *)bp_arena_alloc(ar, (size_t)n * sizeof(int));
@@ -73,6 +132,8 @@ static void bp_oc_cargar(bp_doc *doc, bp_val *catalog) {
             doc->oc_off = v;
             doc->oc_n_off = n;
         }
+    }
+    if (doc->oc_hay) {
         uint8_t *m = doc->xref_cap > 0 ? (uint8_t *)bp_arena_alloc(ar, (size_t)doc->xref_cap) : NULL;
         if (m) {
             memset(m, 0, (size_t)doc->xref_cap);
@@ -87,94 +148,146 @@ static bool bp_oc_paso(bp_doc *doc) {
     return __atomic_add_fetch(&doc->oc_pasos, 1, __ATOMIC_RELAXED) <= BP_OC_PASOS;
 }
 
-/* Lo recordado de la referencia v en el contexto sh (0: bp_oc_vis, 2: bp_oc_ve): 0 nada, 1 visible, 2 oculto (3, dos
- * evaluaciones distintas por el límite de profundidad: visible). */
+/* Lo que se sabe de un OCG, un OCMD o una expresión: encendido (o visible), apagado, o que no cuenta. */
+enum { BP_OC_SI = 1, BP_OC_NO, BP_OC_FUERA };
+
+/* Lo recordado de la referencia v en el contexto sh (0: bp_oc_vis, 2: bp_oc_ve, 4: bp_oc_estado): 0 nada, o uno de los de
+ * arriba. Dos evaluaciones distintas, por el límite de profundidad, se quedan en BP_OC_FUERA: se ve. */
 static int bp_oc_memo(const bp_doc *doc, const bp_val *v, int sh) {
     if (!v || v->type != BP_VAL_REF || v->u.ref.num <= 0 || v->u.ref.num >= doc->oc_memo_n) return 0;
     return (__atomic_load_n(&doc->oc_memo[v->u.ref.num], __ATOMIC_RELAXED) >> sh) & 3;
 }
 
-static bool bp_oc_recordar(bp_doc *doc, const bp_val *v, int sh, bool vis) {
+static int bp_oc_recordar(bp_doc *doc, const bp_val *v, int sh, int r) {
     if (v && v->type == BP_VAL_REF && v->u.ref.num > 0 && v->u.ref.num < doc->oc_memo_n)
-        __atomic_or_fetch(&doc->oc_memo[v->u.ref.num], (uint8_t)((vis ? 1 : 2) << sh), __ATOMIC_RELAXED);
-    return vis;
-}
-
-static bool bp_oc_vis(bp_doc *doc, bp_arena *arena, const bp_val *v, int prof);
-
-/* Expresión de visibilidad /VE: [/And e...], [/Or e...], [/Not e]; e es un OCG o otra expresión. */
-static bool bp_oc_ve_eval(bp_doc *doc, bp_arena *arena, bp_val *ve, int prof);
-static bool bp_oc_ve(bp_doc *doc, bp_arena *arena, bp_val *ve, int prof) {
-    if (!ve || prof > BP_OC_PROF || !bp_oc_paso(doc)) return true;
-    int m = bp_oc_memo(doc, ve, 2);
-    if (m) return m != 2;
-    return bp_oc_recordar(doc, ve, 2, bp_oc_ve_eval(doc, arena, ve, prof));
-}
-
-static bool bp_oc_ve_eval(bp_doc *doc, bp_arena *arena, bp_val *ve, int prof) {
-    bp_val *res = bp_resolve(doc, arena, ve);
-    if (!res) return true;
-    if (res->type != BP_VAL_ARRAY) return bp_oc_vis(doc, arena, ve, prof + 1); /* el OCG, con su número */
-    ve = res;
-    if (ve->u.arr.len < 1) return true;
-    bp_val *op = bp_resolve(doc, arena, ve->u.arr.items[0]);
-    if (!op || op->type != BP_VAL_NAME) return true;
-    if (bp_val_is_name(op, "Not")) {
-        if (ve->u.arr.len < 2) return true;
-        return !bp_oc_ve(doc, arena, ve->u.arr.items[1], prof + 1);
-    }
-    bool y = bp_val_is_name(op, "And");
-    if (!y && !bp_val_is_name(op, "Or")) return true;
-    bool r = y;
-    for (int i = 1; i < ve->u.arr.len; i++) {
-        bool e = bp_oc_ve(doc, arena, ve->u.arr.items[i], prof + 1);
-        r = y ? (r && e) : (r || e);
-    }
+        __atomic_or_fetch(&doc->oc_memo[v->u.ref.num], (uint8_t)(r << sh), __ATOMIC_RELAXED);
     return r;
 }
 
-static bool bp_oc_vis_eval(bp_doc *doc, bp_arena *arena, const bp_val *v, int prof) {
-    int num = (v->type == BP_VAL_REF) ? v->u.ref.num : -1;
+/* ¿Está el nombre s en /Intent, que es un nombre o una lista? Si falta, es /View. */
+static bool bp_oc_intencion(bp_doc *doc, bp_arena *arena, const bp_val *v, const char *s) {
+    if (!v || v->type == BP_VAL_NULL) return strcmp(s, "View") == 0;
+    if (v->type == BP_VAL_NAME) return bp_val_is_name(v, s);
+    if (v->type != BP_VAL_ARRAY) return strcmp(s, "View") == 0;
+    for (int i = 0; i < v->u.arr.len && i < 16; i++)
+        if (bp_val_is_name(bp_resolve(doc, arena, v->u.arr.items[i]), s)) return true;
+    return false;
+}
+
+/* El estado del OCG v, que es una referencia. */
+static int bp_oc_estado(bp_doc *doc, bp_arena *arena, const bp_val *v) {
+    if (!v || v->type == BP_VAL_NULL) return BP_OC_FUERA;
+    if (v->type != BP_VAL_REF) return BP_OC_SI;
+    const int m = bp_oc_memo(doc, v, 4);
+    if (m) return m;
+    int r = bp_oc_esta(doc->oc_off, doc->oc_n_off, v->u.ref.num) ? BP_OC_NO : BP_OC_SI;
+    const bp_val *o = bp_resolve(doc, arena, (bp_val *)v), *conf = doc->oc_intencion;
+    if (!o || o->type == BP_VAL_NULL) {
+        r = BP_OC_FUERA; /* un objeto borrado */
+    } else if (o->type == BP_VAL_DICT && !bp_oc_intencion(doc, arena, conf, "All")) { /* All: de ISO 32000-2 */
+        const bp_val *suya = bp_dict_get_resolved(doc, arena, o, "Intent");
+        bool alguna = false;
+        if (!suya || suya->type != BP_VAL_ARRAY) {
+            alguna = bp_oc_intencion(doc, arena, conf, suya && suya->type == BP_VAL_NAME ? suya->u.str.s : "View");
+        } else {
+            for (int i = 0; i < suya->u.arr.len && i < 16 && !alguna; i++) {
+                const bp_val *e = bp_resolve(doc, arena, suya->u.arr.items[i]);
+                alguna = e && e->type == BP_VAL_NAME && bp_oc_intencion(doc, arena, conf, e->u.str.s);
+            }
+        }
+        if (!alguna) r = BP_OC_FUERA;
+    }
+    return bp_oc_recordar(doc, v, 4, r);
+}
+
+static int bp_oc_vis(bp_doc *doc, bp_arena *arena, const bp_val *v, int prof);
+
+/* Expresión de visibilidad /VE: [/And e...], [/Or e...], [/Not e]; e es un OCG o otra expresión. */
+static int bp_oc_ve_eval(bp_doc *doc, bp_arena *arena, bp_val *ve, int prof);
+static int bp_oc_ve(bp_doc *doc, bp_arena *arena, bp_val *ve, int prof) {
+    if (!ve || prof > BP_OC_PROF || !bp_oc_paso(doc)) return BP_OC_SI;
+    int m = bp_oc_memo(doc, ve, 2);
+    if (m) return m;
+    return bp_oc_recordar(doc, ve, 2, bp_oc_ve_eval(doc, arena, ve, prof));
+}
+
+static int bp_oc_ve_eval(bp_doc *doc, bp_arena *arena, bp_val *ve, int prof) {
+    bp_val *res = bp_resolve(doc, arena, ve);
+    if (!res) return BP_OC_SI;
+    if (res->type != BP_VAL_ARRAY) return bp_oc_vis(doc, arena, ve, prof + 1); /* el OCG, con su número */
+    ve = res;
+    if (ve->u.arr.len < 1) return BP_OC_SI;
+    bp_val *op = bp_resolve(doc, arena, ve->u.arr.items[0]);
+    if (!op || op->type != BP_VAL_NAME) return BP_OC_SI;
+    if (bp_val_is_name(op, "Not")) {
+        if (ve->u.arr.len < 2) return BP_OC_SI;
+        const int e = bp_oc_ve(doc, arena, ve->u.arr.items[1], prof + 1);
+        return e == BP_OC_FUERA ? e : e == BP_OC_SI ? BP_OC_NO : BP_OC_SI;
+    }
+    const bool y = bp_val_is_name(op, "And");
+    if (!y && !bp_val_is_name(op, "Or")) return BP_OC_SI;
+    int r = BP_OC_FUERA;
+    for (int i = 1; i < ve->u.arr.len; i++) {
+        const int e = bp_oc_ve(doc, arena, ve->u.arr.items[i], prof + 1);
+        if (e == BP_OC_FUERA) continue;
+        if (r == BP_OC_FUERA || e == (y ? BP_OC_NO : BP_OC_SI)) r = e;
+    }
+    return ve->u.arr.len > 1 ? r : y ? BP_OC_SI : BP_OC_NO;
+}
+
+static int bp_oc_vis_eval(bp_doc *doc, bp_arena *arena, const bp_val *v, int prof) {
     bp_val *o = bp_resolve(doc, arena, (bp_val *)v);
-    if (!o || o->type != BP_VAL_DICT) return num < 0 || !bp_oc_esta(doc->oc_off, doc->oc_n_off, num);
-    if (!bp_val_is_name(bp_dict_get_resolved(doc, arena, o, "Type"), "OCMD"))
-        return num < 0 || !bp_oc_esta(doc->oc_off, doc->oc_n_off, num);
+    if (!o || o->type != BP_VAL_DICT || !bp_val_is_name(bp_dict_get_resolved(doc, arena, o, "Type"), "OCMD"))
+        return bp_oc_estado(doc, arena, v);
     bp_val *ve = bp_dict_get(o, "VE");
     if (ve) return bp_oc_ve(doc, arena, ve, prof + 1);
     bp_val *ocgs = bp_dict_get(o, "OCGs");
     bp_val *ocgs_r = bp_resolve(doc, arena, ocgs);
-    if (!ocgs_r) return true;
+    if (!ocgs_r) return BP_OC_SI;
     bp_val *p = bp_dict_get_resolved(doc, arena, o, "P");
     bool all_on = bp_val_is_name(p, "AllOn"), any_off = bp_val_is_name(p, "AnyOff"),
          all_off = bp_val_is_name(p, "AllOff");
     int n_on = 0, n_tot = 0;
     if (ocgs_r->type == BP_VAL_ARRAY) {
         for (int i = 0; i < ocgs_r->u.arr.len; i++) {
-            if (!bp_oc_paso(doc)) return true;
-            bp_val *e = ocgs_r->u.arr.items[i];
-            if (!e || e->type == BP_VAL_NULL) continue;
-            n_tot++;
-            if (e->type != BP_VAL_REF || !bp_oc_esta(doc->oc_off, doc->oc_n_off, e->u.ref.num)) n_on++;
+            if (!bp_oc_paso(doc)) return BP_OC_SI;
+            const int e = bp_oc_estado(doc, arena, ocgs_r->u.arr.items[i]);
+            n_tot += e != BP_OC_FUERA;
+            n_on += e == BP_OC_SI;
         }
     } else {
-        n_tot = 1;
-        if (!ocgs || ocgs->type != BP_VAL_REF || !bp_oc_esta(doc->oc_off, doc->oc_n_off, ocgs->u.ref.num)) n_on = 1;
+        const int e = bp_oc_estado(doc, arena, ocgs);
+        n_tot = e != BP_OC_FUERA;
+        n_on = e == BP_OC_SI;
     }
-    if (n_tot == 0) return true;
-    if (all_on) return n_on == n_tot;
-    if (any_off) return n_on < n_tot;
-    if (all_off) return n_on == 0;
-    return n_on > 0; /* AnyOn */
+    if (n_tot == 0) return BP_OC_SI;
+    const bool r = all_on ? n_on == n_tot : any_off ? n_on < n_tot : all_off ? n_on == 0 : n_on > 0; /* AnyOn */
+    return r ? BP_OC_SI : BP_OC_NO;
 }
 
-static bool bp_oc_vis(bp_doc *doc, bp_arena *arena, const bp_val *v, int prof) {
-    if (!v || prof > BP_OC_PROF || !bp_oc_paso(doc)) return true;
+static int bp_oc_vis(bp_doc *doc, bp_arena *arena, const bp_val *v, int prof) {
+    if (!v || prof > BP_OC_PROF || !bp_oc_paso(doc)) return BP_OC_SI;
     int m = bp_oc_memo(doc, v, 0);
-    if (m) return m != 2;
+    if (m) return m;
     return bp_oc_recordar(doc, v, 0, bp_oc_vis_eval(doc, arena, v, prof));
 }
 
 bool bp_oc_visible(bp_doc *doc, bp_arena *arena, const bp_val *v) {
-    if (!doc || doc->oc_n_off <= 0) return true;
-    return bp_oc_vis(doc, arena, v, 0);
+    if (!doc || !doc->oc_hay) return true;
+    return bp_oc_vis(doc, arena, v, 0) != BP_OC_NO;
+}
+
+void bp_oc_revisar(bp_doc *doc, bp_arena *arena, const bp_val *resources) {
+    enum { VISTO = 1 << 6 }; /* en oc_memo, por el objeto en que están las /Properties */
+    if (!doc->oc_hay || bp_oc_activo(doc)) return;
+    const bp_val *p = bp_dict_get_resolved(doc, arena, resources, "Properties");
+    if (!p || p->type != BP_VAL_DICT) return;
+    uint8_t *memo = p->u.dict.obj_num > 0 && p->u.dict.obj_num < doc->oc_memo_n ? &doc->oc_memo[p->u.dict.obj_num] : NULL;
+    if (memo && (__atomic_load_n(memo, __ATOMIC_RELAXED) & VISTO)) return;
+    for (int i = 0; i < p->u.dict.len; i++) {
+        if (bp_oc_visible(doc, arena, p->u.dict.kvs[i].val)) continue;
+        __atomic_store_n(&doc->oc_activo, true, __ATOMIC_RELAXED);
+        return;
+    }
+    if (memo) __atomic_or_fetch(memo, (uint8_t)VISTO, __ATOMIC_RELAXED);
 }
