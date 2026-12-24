@@ -4261,6 +4261,15 @@ static bool bp_imagen_caja_vale(const bp_image_info *info, size_t pixels_len, si
     return row_bytes == (size_t)info->img_w * (size_t)comps && (uint64_t)info->img_h <= pixels_len / row_bytes;
 }
 
+/* Muestras de la imagen que caen en dst_w x dst_h píxeles. */
+static double bp_caja_leidas(const bp_image_info *info, bp_mat ctm, int dst_w, int dst_h) {
+    return (double)dst_w * ((double)info->img_w / fabs(ctm.a)) * (double)dst_h * ((double)info->img_h / fabs(ctm.d));
+}
+
+/* Desde cuántas compensa repartirlas en hilos: aquí cada una son unas sumas de enteros, y arrancarlos cuesta como leer
+ * decenas de miles. */
+#define BP_CAJA_MIN_HILOS (4.0 * 65536.0)
+
 static bool bp_imagen_caja(const uint8_t *pixels, size_t pixels_len, size_t row_bytes, const bp_image_info *info,
                            bp_mat ctm, bp_mat inv, float alpha, bp_blend_mode bm, bp_surface *surf, int dx0, int dy0, int dx1,
                            int dy1, int hilos) {
@@ -4278,7 +4287,7 @@ static bool bp_imagen_caja(const uint8_t *pixels, size_t pixels_len, size_t row_
         return false;
     }
     int nt = hilos < 1 ? 1 : hilos > 32 ? 32 : hilos;
-    if ((uint64_t)info->img_w * (uint64_t)info->img_h < 65536u) nt = 1;
+    if (bp_caja_leidas(info, ctm, dst_w, dst_h) < BP_CAJA_MIN_HILOS) nt = 1;
     if (nt > dst_h) nt = dst_h;
     const int64_t h = info->img_h;
     uint64_t *acc = (uint64_t *)calloc((size_t)nt * 8u * (size_t)dst_w, sizeof(uint64_t));
@@ -4446,7 +4455,7 @@ static bool bp_imagen_caja_mascara(const bp_doc *doc, const uint8_t *pixels, siz
     const size_t celdas = (size_t)dst_w * (size_t)dst_h, bytes = celdas * (5u + (fina ? 2u : 0u)) * sizeof(double);
     if (doc->mem_budget_bytes > 0 && bytes > doc->mem_budget_bytes / 8u) return false;
     int nt = hilos < 1 ? 1 : hilos > 32 ? 32 : hilos;
-    if ((uint64_t)info->img_w * (uint64_t)info->img_h < 65536u) nt = 1;
+    if (bp_caja_leidas(info, ctm, dst_w, dst_h) < 65536.0) nt = 1;
     if (nt > dst_h) nt = dst_h;
     double *im = (double *)calloc(celdas * 5u, sizeof(double)), *ma = fina ? (double *)calloc(celdas * 2u, sizeof(double)) : NULL;
     if (!im || (fina && !ma) ||
