@@ -972,6 +972,11 @@ typedef struct bp_image_info {
     int pred_colors;
     int pred_bpc;
     int64_t pred_cols;
+    /* Tabla por valor de muestra (bp_lut_muestras): 0, ninguna; 1, el píxel sale de su única componente y lut[4 s] es
+     * {r, g, b, a}; 3, RGB de 8 bits sin tinta ni Cal y lut[256 c + s] es la componente c. Vale solo con lut_tinta. */
+    int lut_tipo;
+    const bp_ps_func *lut_tinta;
+    float lut[256 * 4];
 } bp_image_info;
 
 static void bp_cmyk_to_rgb(float c, float m, float y, float k, float *r, float *g, float *b) {
@@ -3352,9 +3357,34 @@ static inline void bp_pixel_con_tintas(const uint8_t *raw, size_t raw_len, size_
     const uint8_t *row = raw + row_off;
     size_t row_avail = raw_len - row_off;
 
-    double vals[4] = {0.0, 0.0, 0.0, 0.0};
     int comps = info->comps;
     int bpc = info->bpc;
+    if (info->lut_tipo && tinta == info->lut_tinta) { /* los mismos floats, de la tabla (bp_lut_muestras) */
+        if (info->lut_tipo == 1) {
+            unsigned s = 0;
+            if (bpc == 8) {
+                if ((size_t)ix < row_avail) s = row[ix];
+            } else {
+                const int ppb = 8 / bpc;
+                const size_t bi = (size_t)ix / (size_t)ppb;
+                if (bi < row_avail) s = (row[bi] >> ((ppb - 1 - (int)((size_t)ix % (size_t)ppb)) * bpc)) & ((1u << bpc) - 1u);
+            }
+            const float *l = info->lut + 4u * s;
+            *out_r = l[0];
+            *out_g = l[1];
+            *out_b = l[2];
+            *out_a = l[3];
+        } else {
+            const size_t p = (size_t)ix * 3u;
+            *out_r = info->lut[p < row_avail ? row[p] : 0];
+            *out_g = info->lut[256 + (p + 1 < row_avail ? row[p + 1] : 0)];
+            *out_b = info->lut[512 + (p + 2 < row_avail ? row[p + 2] : 0)];
+            *out_a = 1.0f;
+        }
+        return;
+    }
+
+    double vals[4] = {0.0, 0.0, 0.0, 0.0};
     double max_sample = (double)((1u << bpc) - 1u);
 
     if (bpc == 8) {
@@ -3441,6 +3471,51 @@ static inline void bp_sample_decoded_pixel(const uint8_t *raw, size_t raw_len, s
                                            const bp_image_info *info, int64_t ix, int64_t iy,
                                            float *out_r, float *out_g, float *out_b, float *out_a) {
     bp_pixel_con_tintas(raw, raw_len, row_bytes, info, ix, iy, out_r, out_g, out_b, out_a, NULL);
+}
+
+/* Llena la tabla de info para muestras leídas con tinta: con 1, 2, 4 u 8 bits y una componente, el píxel es función
+ * de esa muestra (2^bpc valores); en RGB de 8 bits sin tinta ni Cal, cada canal lo es de la suya. Cada entrada sale
+ * de bp_pixel_con_tintas con una fila de una muestra, así que la tabla da los mismos floats que la cuenta. */
+static void bp_lut_muestras(bp_image_info *info, const bp_ps_func *tinta) {
+    info->lut_tipo = 0;
+    const int bpc = info->bpc;
+    float r, g, b, a;
+    if (info->comps == 1 && (bpc == 1 || bpc == 2 || bpc == 4 || bpc == 8)) {
+        for (unsigned s = 0; s < (1u << bpc); s++) {
+            const uint8_t fila[1] = {(uint8_t)(bpc == 8 ? s : s << (8 - bpc))};
+            bp_pixel_con_tintas(fila, 1, 1, info, 0, 0, &r, &g, &b, &a, tinta);
+            info->lut[4 * s] = r;
+            info->lut[4 * s + 1] = g;
+            info->lut[4 * s + 2] = b;
+            info->lut[4 * s + 3] = a;
+        }
+        info->lut_tipo = 1;
+    } else if (info->comps == 3 && bpc == 8 && info->cs_type == BP_CS_RGB && !tinta && !info->cal.hay && !info->is_mask) {
+        for (unsigned s = 0; s < 256; s++) {
+            const uint8_t fila[3] = {(uint8_t)s, (uint8_t)s, (uint8_t)s};
+            bp_pixel_con_tintas(fila, 3, 3, info, 0, 0, &r, &g, &b, &a, NULL);
+            info->lut[s] = r;
+            info->lut[256 + s] = g;
+            info->lut[512 + s] = b;
+        }
+        info->lut_tipo = 3;
+    }
+    info->lut_tinta = tinta;
+}
+
+/* Hilos para pintar mw x mh píxeles de una imagen con pasos (step_x, step_y): con reducción, cada píxel promedia
+ * hasta 15 muestras por eje (bp_caja_de), y eso es lo que se reparte. */
+static int bp_imagen_hilos(int num_threads, int mw, int mh, double step_x, double step_y) {
+    int mt = num_threads > 0 ? num_threads : 1;
+    if (mt > mh) mt = mh;
+    double por_px = 1.0;
+    if (step_x > 1.5 || step_y > 1.5) {
+        const double nx = step_x + 1.0 < 15.0 ? step_x + 1.0 : 15.0, ny = step_y + 1.0 < 15.0 ? step_y + 1.0 : 15.0;
+        por_px = nx * ny;
+    }
+    if ((double)mw * (double)mh * por_px < 65536.0) mt = 1;
+    if (mt > 32) mt = 32;
+    return mt < 1 ? 1 : mt;
 }
 
 typedef struct bp_norm_worker_args {
@@ -3672,6 +3747,7 @@ static bool bp_load_image_mask(bp_doc *doc, bp_arena *arena, const bp_val *mask_
     mask->raw = pixels;
     mask->raw_len = dlen;
     mask->row_bytes = ((size_t)mi.img_w * (size_t)mi.comps * (size_t)mi.bpc + 7u) / 8u;
+    bp_lut_muestras(&mi, NULL); /* bp_smask_alpha la lee sin tinta */
     mask->info = mi;
     mask->free_stbi = free_stbi;
     mask->stencil = use_stencil;
@@ -4292,10 +4368,8 @@ static int bp_pintar_imagen(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
     if (smask_on || has_colorkey || info.tinta) {
         /* Con máscara: bp_render_masked_worker (de kret), por filas y en hilos como abajo. */
         int mh = dy1 - dy0, mw = dx1 - dx0;
-        int mt = num_threads > 0 ? num_threads : 1;
-        if (mt > mh) mt = mh;
-        if ((int64_t)mw * (int64_t)mh < 65536) mt = 1;
-        if (mt > 32) mt = 32;
+        int mt = bp_imagen_hilos(num_threads, mw, mh, step_x, step_y);
+        bp_lut_muestras(&info, info.tinta);
         pthread_t mtid[32];
         bool mok[32] = {0};
         bp_mask_worker_args margs[32];
@@ -4348,10 +4422,8 @@ static int bp_pintar_imagen(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
 
     int dst_h = dy1 - dy0;
     int dst_w = dx1 - dx0;
-    int nthreads = num_threads > 0 ? num_threads : 1;
-    if (nthreads > dst_h) nthreads = dst_h;
-    if ((int64_t)dst_w * (int64_t)dst_h < 65536) nthreads = 1;
-    if (nthreads > 32) nthreads = 32;
+    int nthreads = bp_imagen_hilos(num_threads, dst_w, dst_h, step_x, step_y);
+    bp_lut_muestras(&info, NULL);
 
     /* Sin la media de la reducción (pasos de hasta 1,5 muestras por píxel), cada muestra se lee para varios
      * píxeles (cuatro veces cada una en el bilineal): si la imagen no es mucho mayor que lo que se pinta, se
