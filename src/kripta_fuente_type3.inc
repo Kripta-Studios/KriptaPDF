@@ -227,8 +227,10 @@ static void bp_t3_show(bp_doc *doc, bp_gstate *gs, const bp_relleno_ctx *rel, co
     const char *enc[256];
     bp_t3_build_encoding(doc, &arena, font, enc);
     bp_val *widths = bp_dict_get_resolved(doc, &arena, font, "Widths");
-    bool have_widths = widths && widths->type == BP_VAL_ARRAY;
-    int first_char = (int)bp_val_int(bp_dict_get_resolved(doc, &arena, font, "FirstChar"), 0);
+    bool have_widths = widths && widths->type == BP_VAL_ARRAY && widths->u.arr.len > 0;
+    const bp_val *primero = bp_dict_get_resolved(doc, &arena, font, "FirstChar");
+    int first_char = (int)bp_val_int(primero, 0);
+    const bool cabales = primero && primero->type == BP_VAL_INT; /* sin /FirstChar no se sabe qué códigos quedan fuera */
     double missing_width = 0.0;
     bp_val *fdsc = bp_dict_get_resolved(doc, &arena, font, "FontDescriptor");
     if (fdsc && fdsc->type == BP_VAL_DICT)
@@ -264,11 +266,13 @@ static void bp_t3_show(bp_doc *doc, bp_gstate *gs, const bp_relleno_ctx *rel, co
     for (size_t i = 0; i < len; i++) {
         unsigned code = bytes[i];
         double glyph_w = missing_width, d_w = missing_width;
+        bool la_tiene = have_widths && cabales;
         if (have_widths) {
             int64_t wi = (int64_t)code - first_char;
             if (wi >= 0 && wi < widths->u.arr.len) {
                 double wn = bp_val_num(bp_resolve(doc, &arena, widths->u.arr.items[wi]), 0.0);
                 if (bp_finito(wn) && fabs(wn) < 1e12) glyph_w = wn;
+                la_tiene = true;
             }
         }
         bool anidado = bp_t3_nivel > 0;
@@ -328,7 +332,7 @@ static void bp_t3_show(bp_doc *doc, bp_gstate *gs, const bp_relleno_ctx *rel, co
             }
         }
     avance:;
-        double wx = have_widths ? glyph_w : d_w;
+        double wx = la_tiene ? glyph_w : d_w;
         if (!bp_finito(wx)) wx = 0.0;
         pen += (wx * fm.a) * fs + gs->char_space + (code == 32 ? gs->word_space : 0.0);
     }
