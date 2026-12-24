@@ -3475,10 +3475,12 @@ static inline void bp_sample_decoded_pixel(const uint8_t *raw, size_t raw_len, s
 
 /* Llena la tabla de info para muestras leídas con tinta: con 1, 2, 4 u 8 bits y una componente, el píxel es función
  * de esa muestra (2^bpc valores); en RGB de 8 bits sin tinta ni Cal, cada canal lo es de la suya. Cada entrada sale
- * de bp_pixel_con_tintas con una fila de una muestra, así que la tabla da los mismos floats que la cuenta. */
-static void bp_lut_muestras(bp_image_info *info, const bp_ps_func *tinta) {
+ * de bp_pixel_con_tintas con una fila de una muestra, así que la tabla da los mismos floats que la cuenta. Sin al menos
+ * cuatro lecturas por valor no se llena: en una imagen diminuta costaría más que pintarla. */
+static void bp_lut_muestras(bp_image_info *info, const bp_ps_func *tinta, double lecturas) {
     info->lut_tipo = 0;
     const int bpc = info->bpc;
+    if (bpc > 8 || lecturas < 4.0 * (double)(1u << bpc)) return;
     float r, g, b, a;
     if (info->comps == 1 && (bpc == 1 || bpc == 2 || bpc == 4 || bpc == 8)) {
         for (unsigned s = 0; s < (1u << bpc); s++) {
@@ -3503,17 +3505,22 @@ static void bp_lut_muestras(bp_image_info *info, const bp_ps_func *tinta) {
     info->lut_tinta = tinta;
 }
 
-/* Hilos para pintar mw x mh píxeles de una imagen con pasos (step_x, step_y): con reducción, cada píxel promedia
- * hasta 15 muestras por eje (bp_caja_de), y eso es lo que se reparte. */
-static int bp_imagen_hilos(int num_threads, int mw, int mh, double step_x, double step_y) {
-    int mt = num_threads > 0 ? num_threads : 1;
-    if (mt > mh) mt = mh;
+/* Muestras que se leen, más o menos, para pintar mw x mh píxeles de una imagen con pasos (step_x, step_y): con
+ * reducción, cada píxel promedia hasta 15 por eje (bp_caja_de). */
+static double bp_imagen_lecturas(int mw, int mh, double step_x, double step_y) {
     double por_px = 1.0;
     if (step_x > 1.5 || step_y > 1.5) {
         const double nx = step_x + 1.0 < 15.0 ? step_x + 1.0 : 15.0, ny = step_y + 1.0 < 15.0 ? step_y + 1.0 : 15.0;
         por_px = nx * ny;
     }
-    if ((double)mw * (double)mh * por_px < 65536.0) mt = 1;
+    return (double)mw * (double)mh * por_px;
+}
+
+/* Hilos para pintar mh filas que leen ese número de muestras, que es lo que se reparte. */
+static int bp_imagen_hilos(int num_threads, int mh, double lecturas) {
+    int mt = num_threads > 0 ? num_threads : 1;
+    if (mt > mh) mt = mh;
+    if (lecturas < 65536.0) mt = 1;
     if (mt > 32) mt = 32;
     return mt < 1 ? 1 : mt;
 }
@@ -3747,7 +3754,7 @@ static bool bp_load_image_mask(bp_doc *doc, bp_arena *arena, const bp_val *mask_
     mask->raw = pixels;
     mask->raw_len = dlen;
     mask->row_bytes = ((size_t)mi.img_w * (size_t)mi.comps * (size_t)mi.bpc + 7u) / 8u;
-    bp_lut_muestras(&mi, NULL); /* bp_smask_alpha la lee sin tinta */
+    bp_lut_muestras(&mi, NULL, (double)mi.img_w * (double)mi.img_h); /* bp_smask_alpha la lee sin tinta */
     mask->info = mi;
     mask->free_stbi = free_stbi;
     mask->stencil = use_stencil;
@@ -4368,8 +4375,9 @@ static int bp_pintar_imagen(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
     if (smask_on || has_colorkey || info.tinta) {
         /* Con máscara: bp_render_masked_worker (de kret), por filas y en hilos como abajo. */
         int mh = dy1 - dy0, mw = dx1 - dx0;
-        int mt = bp_imagen_hilos(num_threads, mw, mh, step_x, step_y);
-        bp_lut_muestras(&info, info.tinta);
+        const double lecturas = bp_imagen_lecturas(mw, mh, step_x, step_y);
+        int mt = bp_imagen_hilos(num_threads, mh, lecturas);
+        bp_lut_muestras(&info, info.tinta, lecturas);
         pthread_t mtid[32];
         bool mok[32] = {0};
         bp_mask_worker_args margs[32];
@@ -4422,8 +4430,9 @@ static int bp_pintar_imagen(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
 
     int dst_h = dy1 - dy0;
     int dst_w = dx1 - dx0;
-    int nthreads = bp_imagen_hilos(num_threads, dst_w, dst_h, step_x, step_y);
-    bp_lut_muestras(&info, NULL);
+    const double lecturas = bp_imagen_lecturas(dst_w, dst_h, step_x, step_y);
+    int nthreads = bp_imagen_hilos(num_threads, dst_h, lecturas);
+    bp_lut_muestras(&info, NULL, lecturas);
 
     /* Sin la media de la reducción (pasos de hasta 1,5 muestras por píxel), cada muestra se lee para varios
      * píxeles (cuatro veces cada una en el bilineal): si la imagen no es mucho mayor que lo que se pinta, se
