@@ -4217,6 +4217,7 @@ sin_memoria:
 
 #include "kripta_trazo_area.inc" /* el relleno del contorno de un trazo, por área exacta */
 #include "kripta_trazo_elipse.inc" /* trazos con una CTM que deforma la pluma */
+#include "kripta_trazo_cobertura.inc" /* la cobertura de un trazo que no es opaco, para componerlo de una vez */
 
 /* Pasa a *doblan, que hay que liberar, los segmentos de los guiones de varios tramos y deja al principio de segs los de
  * uno. Devuelve cuántos quedan. Si no hay ninguno, o no hay memoria, *doblan es NULL y segs no cambia. */
@@ -4449,140 +4450,13 @@ static void trazo_pintar(const bp_path *path, bp_mat ctm,
 
     bool single_pt = (path->sub_len == 1 && BP_SUB_COUNT(&path->subs[0]) <= 1);
 
-    /* Coverage-union buffer when translucent multi-segment stroke has joins/caps that would double-blend */
-    if (!dash_segs && !single_pt && eff_a < 0.999f && path->sub_len < 64 && path->pt_len < 512 && half_w > 0.75) {
-        bp_pt dev[512];
-        double minx = 1e300, miny = 1e300, maxx = -1e300, maxy = -1e300;
-        for (int i = 0; i < path->pt_len; i++) {
-            bp_mat_apply(ctm, path->pts[i].x, path->pts[i].y, &dev[i].x, &dev[i].y);
-            if (dev[i].x < minx) minx = dev[i].x;
-            if (dev[i].x > maxx) maxx = dev[i].x;
-            if (dev[i].y < miny) miny = dev[i].y;
-            if (dev[i].y > maxy) maxy = dev[i].y;
-        }
-        /* Segmentos, remates, discos y biseles caen a menos de 2·half_w + 2 de algún punto. La punta de un
-         * inglete llega a miter_limit · half_w: la caja se amplía hasta la de su triángulo (j0, m, j1), que
-         * raster_aa_convex_tri recorre con un píxel de margen; los extremos j0 y j1 ya caen dentro. */
-        double pad = half_w * 2.0 + 2.0;
-        int bx0 = bp_ent(floor(minx - pad));
-        int by0 = bp_ent(floor(miny - pad));
-        int bx1 = bp_ent(ceil(maxx + pad));
-        int by1 = bp_ent(ceil(maxy + pad));
-        if (line_join == 0 && half_w > 1.0) {
-            for (int si = 0; si < path->sub_len; si++) {
-                const bp_subpath *sub = &path->subs[si];
-                int cnt = BP_SUB_COUNT(sub);
-                if (cnt < 3) continue;
-                const bp_pt *d = &dev[sub->start];
-                int n_joins = BP_SUB_CLOSED(sub) ? cnt : (cnt - 2);
-                for (int i = 0; i < n_joins; i++) {
-                    bp_pt j0, j1, m;
-                    if (line_join_geom(d[i], d[(i + 1) % cnt], d[(i + 2) % cnt], half_w, 0, miter_limit,
-                                       &j0, &j1, &m) != 2) {
-                        continue;
-                    }
-                    int mx0 = bp_ent(floor(m.x - 1.0)), mx1 = bp_ent(ceil(m.x + 1.0));
-                    int my0 = bp_ent(floor(m.y - 1.0)), my1 = bp_ent(ceil(m.y + 1.0));
-                    if (mx0 < bx0) bx0 = mx0;
-                    if (mx1 > bx1) bx1 = mx1;
-                    if (my0 < by0) by0 = my0;
-                    if (my1 > by1) by1 = my1;
-                }
-            }
-        }
-        if (bx0 < 0) bx0 = 0;
-        if (by0 < 0) by0 = 0;
-        if (bx1 > surf->w) bx1 = surf->w;
-        if (by1 > surf->h) by1 = surf->h;
-        int bw = bx1 - bx0, bh = by1 - by0;
-        if (bw > 0 && bh > 0 && (size_t)bw * (size_t)bh <= 4 * 1024 * 1024) {
-            float *cov_buf = (float *)calloc((size_t)bw * (size_t)bh, sizeof(float));
-            if (cov_buf) {
-                for (int si = 0; si < path->sub_len; si++) {
-                    const bp_subpath *sub = &path->subs[si];
-                    int cnt = BP_SUB_COUNT(sub);
-                    bool closed = BP_SUB_CLOSED(sub);
-                    if (cnt <= 0) continue;
-                    const bp_pt *dpts = &dev[sub->start];
-                    if (bp_sub_degenerado(path, sub)) {
-                        if (line_cap == 1) {
-                            raster_aa_disk(surf, clip_mask, cov_buf, bx0, by0, bw, dpts[0].x, dpts[0].y, half_w,
-                                           by0, by1, r, g, b, eff_a, bm);
-                        }
-                        continue;
-                    }
-                    if (cnt == 1) continue;
-                    int n_segs = closed ? cnt : (cnt - 1);
-                    for (int i = 0; i < n_segs; i++) {
-                        bp_pt p0 = dpts[i];
-                        bp_pt p1 = dpts[(i + 1 == cnt) ? 0 : (i + 1)];
-                        int sc = (!closed && n_segs == 1) ? line_cap : (line_join == 1 ? 1 : 0);
-                        if (!closed && n_segs > 1 && i == 0 && line_cap != 0) {
-                            double dx = p1.x - p0.x, dy = p1.y - p0.y, l = hypot(dx, dy);
-                            if (l > 1e-9) {
-                                if (line_cap == 1) {
-                                    raster_aa_disk(surf, clip_mask, cov_buf, bx0, by0, bw,
-                                                   p0.x, p0.y, half_w, by0, by1, r, g, b, eff_a, bm);
-                                } else {
-                                    bp_pt ext = {p0.x - (dx / l) * half_w, p0.y - (dy / l) * half_w};
-                                    raster_aa_segment(surf, clip_mask, cov_buf, bx0, by0, bw,
-                                                      ext, p0, half_w, fino, 0, by0, by1, r, g, b, eff_a, bm);
-                                }
-                            }
-                        }
-                        if (!closed && n_segs > 1 && i == n_segs - 1 && line_cap != 0) {
-                            double dx = p1.x - p0.x, dy = p1.y - p0.y, l = hypot(dx, dy);
-                            if (l > 1e-9) {
-                                if (line_cap == 1) {
-                                    raster_aa_disk(surf, clip_mask, cov_buf, bx0, by0, bw,
-                                                   p1.x, p1.y, half_w, by0, by1, r, g, b, eff_a, bm);
-                                } else {
-                                    bp_pt ext = {p1.x + (dx / l) * half_w, p1.y + (dy / l) * half_w};
-                                    raster_aa_segment(surf, clip_mask, cov_buf, bx0, by0, bw,
-                                                      p1, ext, half_w, fino, 0, by0, by1, r, g, b, eff_a, bm);
-                                }
-                            }
-                        }
-                        raster_aa_segment(surf, clip_mask, cov_buf, bx0, by0, bw,
-                                          p0, p1, half_w, fino, sc, by0, by1, r, g, b, eff_a, bm);
-                    }
-                    if (half_w > 1.0 && cnt >= 3) {
-                        int n_joins = closed ? cnt : (cnt - 2);
-                        for (int i = 0; i < n_joins; i++) {
-                            raster_line_join(surf, clip_mask, cov_buf, bx0, by0, bw,
-                                             dpts[i], dpts[(i + 1) % cnt], dpts[(i + 2) % cnt],
-                                             half_w, line_join, miter_limit, by0, by1,
-                                             r, g, b, eff_a, bm);
-                        }
-                    }
-                }
-
-                if (!surf->premul) {
-                    for (int py = by0; py < by1; py++) {
-                        size_t row_off = (size_t)(py - by0) * (size_t)bw;
-                        size_t dst_row = (size_t)py * (size_t)surf->w;
-                        for (int px = bx0; px < bx1; px++) {
-                            float cov = cov_buf[row_off + (size_t)(px - bx0)];
-                            if (cov > 1e-6f) {
-                                composite_straight_px(&surf->rgba[(dst_row + (size_t)px) * 4],
-                                                      r, g, b, eff_a * cov, bm);
-                            }
-                        }
-                    }
-                } else {
-                    for (int py = by0; py < by1; py++) {
-                        for (int px = bx0; px < bx1; px++) {
-                            float cov = cov_buf[(size_t)(py - by0) * (size_t)bw + (size_t)(px - bx0)];
-                            if (cov > 1e-6f) {
-                                bp_composite_pixel(surf, py * surf->w + px, r, g, b, eff_a * cov, bm);
-                            }
-                        }
-                    }
-                }
-                free(cov_buf);
-                return;
-            }
-        }
+    /* Un trazo es un solo objeto (ISO 32000-1, 8.5.3.1 y 11.7.4.4): si es translúcido o lleva otro modo de fusión, lo que
+     * sus tramos, uniones y remates se pisan no se compone dos veces. Se junta la cobertura de todos y se compone una vez,
+     * tenga los puntos que tenga. Hasta 0,75 píxeles de medio grosor no se mira. */
+    if (!dash_segs && !single_pt && (eff_a < 0.999f || bm != BP_BM_NORMAL) && half_w > 0.75 &&
+        trazo_cobertura_pintar(path, ctm, half_w, fino, line_cap, line_join, miter_limit, r, g, b, eff_a, bm, clip_mask, surf,
+                               num_threads)) {
+        return;
     }
 
     int h = surf->h;
@@ -4698,7 +4572,7 @@ void bp_rast_stroke_path(const bp_path *path, bp_mat ctm,
  *   - half_w < 1 (line width below 2 device px): no hard_butt span stepping (xt += dxt),
  *     no joins, no middle caps; every primitive (box, disk, AA segment) evaluates each
  *     pixel from its own row and column;
- *   - not the translucent coverage-union route (K0's small-path max-coverage buffer).
+ *   - not the coverage-union route (the coverage mask of a stroke that is translucent or has a blend mode).
  * The preamble (scale, width, alpha, sub-pixel dash collapse) is a textual copy of K0's.
  * check_only: returns whether the stroke may be queued (true also when K0 draws nothing)
  * and the half width, without drawing. Otherwise draws the band with the unchanged
@@ -4739,8 +4613,7 @@ bool bp_a70_stroke_band(const bp_path *path, bp_mat ctm,
     bool single_pt = (path->sub_len == 1 && BP_SUB_COUNT(&path->subs[0]) <= 1);
     bool single_seg = (eff_dash_len == 0 && path->sub_len == 1 && !BP_SUB_CLOSED(&path->subs[0]) &&
                        BP_SUB_COUNT(&path->subs[0]) == 2);
-    if (!single_seg && eff_dash_len == 0 && !single_pt && eff_a < 0.999f &&
-        path->sub_len < 64 && path->pt_len < 512 && half_w > 0.75) {
+    if (!single_seg && eff_dash_len == 0 && !single_pt && (eff_a < 0.999f || bm != BP_BM_NORMAL) && half_w > 0.75) {
         return false; /* coverage-union route */
     }
     if (eff_dash_len > 0 && bp_guiones_se_componen(path, dash_arr, eff_dash_len, NULL, scale, half_w, line_cap, eff_a, bm)) {
