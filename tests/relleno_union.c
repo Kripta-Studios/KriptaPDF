@@ -10,6 +10,7 @@ enum { W = 19, H = 11 };
 
 /* Un intervalo de bits inicia y acaba en cualquier posición de la palabra, también cuando
  * se solapa con una marca anterior o falta espacio para otra palabra completa al final. */
+static atomic_int apartadas;
 static int intervalos(void) {
     for (unsigned a = 0; a < 128; a++) {
         for (unsigned b = a; b <= 320; b++) {
@@ -32,7 +33,7 @@ static int vertice(void) {
     kr_arista a = {.x0 = 8, .y0 = 0.5 * KU_PASO, .dx = 0.5, .u = 0, .v = 8};
     kr_arista b = a;
     b.v = 12;
-    ku_tarea t = {0};
+    ku_tarea t = {.resto.total = &apartadas, .gordos.total = &apartadas};
     kr_par p[2];
     kr_trozo tr = {.p = p};
     const kr_ctx c = {.w = W, .T = H * KU_NSUB, .ls = 8, .ws = W << 8};
@@ -45,8 +46,8 @@ static int vertice(void) {
     return 0;
 }
 
-/* Si se mezclan las orientaciones, se cruzan los dos lados o se pierde la monotonía, la
- * descomposición debe ceder a la rejilla de vueltas, sin llegar a pintar. */
+/* Si se mezclan las orientaciones, se cruzan los dos lados o se pierde la monotonía, el lazo
+ * no da bandas: se aparta entero (kripta_relleno_resto.inc). */
 static int orientaciones(void) {
     if (vertice()) return 1;
     /* La única subfila pasa por el vértice común. No aporta ningún corte. */
@@ -56,16 +57,22 @@ static int orientaciones(void) {
     const bp_pt c[] = {{2, 0}, {3, H}, {2, H}, {3, 0}};
     const bp_pt d[] = {{2, 0}, {2, H}, {3, 1}, {4, H}, {4, 0}};
     kr_ctx ctx = {.w = W, .T = H * KU_NSUB, .ls = 8, .ws = W << 8, .ctm = bp_mat_identity()};
-    ku_tarea t = {0};
+    ku_tarea t = {.resto.total = &apartadas, .gordos.total = &apartadas};
     kr_par p[16];
     kr_trozo tr = {.p = p};
     ku_vertice pila[5];
     int mapa[10];
     if (!ku_contorno(&ctx, &tr, &t, punta, 3, pila, mapa) || tr.n != 0 || t.sentido) return 1;
-    if (!ku_contorno(&ctx, &tr, &t, a, 4, pila, mapa) || tr.n != 1) return 1;
-    if (ku_contorno(&ctx, &tr, &t, b, 4, pila, mapa)) return 1;
-    if (ku_contorno(&ctx, &tr, &t, c, 4, pila, mapa)) return 1;
-    if (ku_contorno(&ctx, &tr, &t, d, 5, pila, mapa)) return 1;
+    if (!ku_contorno(&ctx, &tr, &t, a, 4, pila, mapa) || tr.n != 1 || t.resto.n) return 1;
+    int antes = 0;
+    if (!ku_contorno(&ctx, &tr, &t, b, 4, pila, mapa) || tr.n != 1 || t.resto.n <= antes) return 1;
+    antes = t.resto.n;
+    if (!ku_contorno(&ctx, &tr, &t, c, 4, pila, mapa) || tr.n != 1 || t.resto.n <= antes) return 1;
+    antes = t.resto.n;
+    if (!ku_contorno(&ctx, &tr, &t, d, 5, pila, mapa) || tr.n != 1 || t.resto.n <= antes) return 1;
+    antes = t.resto.n;
+    free(t.resto.e);
+    free(t.gordos.e);
     return 0;
 }
 
@@ -226,6 +233,113 @@ static double ventanas(int modo) {
     bp_path_free(&p);
     return mayor;
 }
+static int por_x(const void *a, const void *b) {
+    const double x = *(const double *)a, y = *(const double *)b;
+    return (x > y) - (x < y);
+}
+/* Agujas por toda la página y, entre ellas, un anillo con el agujero al revés, una estrella que se corta a sí misma, una
+ * letra con esquinas hacia dentro y una luna. La cuenta fina corta cada fila por SUB subfilas y, en cada una, junta los
+ * tramos con alguna vuelta de todos los lados. suelto: hay además un agujero fuera de las figuras, que resta vueltas a las
+ * agujas que toca, y no se puede unir: no ha de pintar nada. */
+typedef struct lado { double x0, y0, x1, y1; } lado;
+static int con_figuras(bool suelto, double *error) {
+    enum { L = 64, AGUJAS = 12000, SUB = 64, LADOS = 3 * AGUJAS + 400 };
+    static lado lados[LADOS];
+    static double fina[L * L];
+    static struct { double x; int d; } v[LADOS];
+    static float pix[2][L * L * 4];
+    static const double letra[][2] = {{0, 0}, {3, 0}, {3, 1}, {1, 1}, {1, 2}, {3, 2}, {3, 3}, {1, 3}, {1, 4}, {3, 4}, {3, 5}, {0, 5}};
+    bp_path p;
+    bp_path_init(&p);
+    int n = 0;
+    unsigned azar = 7;
+    for (int f = 0; f < AGUJAS + 5 + suelto; f++) {
+        double q[64][2];
+        int m = 0;
+        if (f < AGUJAS) {
+            double z[4];
+            for (int k = 0; k < 4; k++) {
+                azar = azar * 1664525u + 1013904223u;
+                z[k] = (azar >> 8) / 16777216.0;
+            }
+            const double c = cos(6.283185307179586 * z[0]), s = sin(6.283185307179586 * z[0]), a = 0.0005 + 0.001 * z[3];
+            const double x = z[1] * L, y = z[2] * L;
+            const double t[3][2] = {{x - 12 * c + a * s, y - 12 * s - a * c}, {x + 12 * c, y + 12 * s}, {x - 12 * c - a * s, y - 12 * s + a * c}};
+            for (; m < 3; m++) { q[m][0] = t[m][0]; q[m][1] = t[m][1]; }
+        } else if (f < AGUJAS + 2) {                        /* el anillo y su agujero */
+            for (; m < 48; m++) {
+                const double a = (f == AGUJAS ? m : -m) * 6.283185307179586 / 48, r = f == AGUJAS ? 13.3 : 7.1;
+                q[m][0] = 17.2 + r * cos(a);
+                q[m][1] = 16.9 + r * sin(a);
+            }
+        } else if (f == AGUJAS + 2) {                       /* la estrella: el centro da dos vueltas */
+            for (; m < 5; m++) {
+                q[m][0] = 47.3 + 13 * cos(m * 2.5132741228718345 + 0.3);
+                q[m][1] = 16.2 + 13 * sin(m * 2.5132741228718345 + 0.3);
+            }
+        } else if (f == AGUJAS + 3) {
+            for (; m < 12; m++) {
+                const double x = 5 * letra[m][0], y = 5 * letra[m][1];
+                q[m][0] = 8 + 0.96 * x - 0.28 * y;
+                q[m][1] = 35 + 0.28 * x + 0.96 * y;
+            }
+        } else if (f == AGUJAS + 4) {                       /* la luna: cóncava por un lado */
+            for (; m < 40; m++) {
+                const double a = (m < 20 ? m : 40 - m) * 0.15 - 1.5;
+                q[m][0] = 42 + (m < 20 ? 14 : 8) * cos(a);
+                q[m][1] = 48 + 13 * sin(a);
+            }
+        } else {
+            const double t[4][2] = {{28, 28}, {28, 36}, {36, 36}, {36, 28}};
+            for (; m < 4; m++) { q[m][0] = t[m][0]; q[m][1] = t[m][1]; }
+        }
+        for (int k = 0; k < m; k++) {
+            const int g = k + 1 == m ? 0 : k + 1;
+            if (k) bp_path_line(&p, q[k][0], q[k][1]);
+            else bp_path_move(&p, q[k][0], q[k][1]);
+            lados[n++] = (lado){q[k][0], q[k][1], q[g][0], q[g][1]};
+        }
+        bp_path_close(&p);
+    }
+    memset(fina, 0, sizeof(fina));
+    for (int t = 0; !suelto && t < L * SUB; t++) {
+        const double y = (t + 0.5) / SUB;
+        int m = 0, vueltas = 0;
+        for (int i = 0; i < n; i++) {
+            const lado *e = &lados[i];
+            if ((e->y0 > y) == (e->y1 > y)) continue;
+            v[m].x = e->x0 + (y - e->y0) * (e->x1 - e->x0) / (e->y1 - e->y0);
+            v[m++].d = e->y1 > e->y0 ? 1 : -1;
+        }
+        qsort(v, (size_t)m, sizeof(v[0]), por_x);
+        for (int i = 0; i + 1 < m; i++) {
+            vueltas += v[i].d;
+            const double b = fmin(v[i + 1].x, L);
+            if (vueltas) for (double a = fmax(v[i].x, 0); a < b; a = floor(a) + 1) fina[t / SUB * L + (int)a] += (fmin(b, floor(a) + 1) - a) / SUB;
+        }
+    }
+    bool hecho[2];
+    for (int k = 0; k < 2; k++) {                           /* con uno y con ocho hilos */
+        for (int i = 0; i < L * L * 4; i++) pix[k][i] = 1.0f;
+        bp_surface s = {L, L, pix[k], false, NULL, 0.0f};
+        const kr_ctx c = {.surf = &s, .a = 1.0f, .bm = BP_BM_NORMAL, .path = &p, .ctm = bp_mat_identity(), .w = L};
+        hecho[k] = ku_barrer(c, L, n, k ? 8 : 1, 0, L);
+    }
+    bp_path_free(&p);
+    if (suelto) {
+        for (int k = 0; k < 2; k++)
+            for (int i = 0; i < L * L * 4; i++) if (hecho[k] || pix[k][i] != 1.0f) return 1;
+        return 0;
+    }
+    if (!hecho[0] || !hecho[1] || memcmp(pix[0], pix[1], sizeof(pix[0]))) return 1;
+    error[0] = error[1] = 0;
+    for (int i = 0; i < L * L; i++) {
+        const double e = fabs(1.0 - pix[0][4 * i] - fina[i]);
+        error[0] += e / (L * L);
+        error[1] = fmax(error[1], e);
+    }
+    return 0;
+}
 #endif
 
 int main(void) {
@@ -247,6 +361,11 @@ int main(void) {
             fprintf(stderr, "Página entera y ventanas (modo %d): %.2f niveles\n", modo, d);
             return 1;
         }
+    }
+    double e[2];
+    if (con_figuras(true, e) || con_figuras(false, e) || e[0] > 0.0032 || e[1] > 0.15) {
+        fprintf(stderr, "Las figuras entre las agujas no se unen como deben\n");
+        return 1;
     }
     const double haces[][6] = {{0.5, -1, 3.7, H + 2, W - 5, 0}, {9.5, -1, -9.1, H + 2, W - 10, 0}, {0, -1, W, 1.3, 0, H}};
     for (int i = 0; i < 3; i++) {

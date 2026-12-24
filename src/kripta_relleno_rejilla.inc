@@ -89,7 +89,10 @@ enum { KR_DOS, KR_SUMA, KR_RESTA, KR_TIPOS };
  * subfilas [ta, tb). En la suelta, b es el tope de la derecha. cas: su casilla (kr_casilla). */
 typedef struct kr_par {
     float xa, da, xb, db, ta, tb;
-    union { int tipo, desfase; };   /* en la unión, el tipo sale del desfase de los cortes */
+    union {
+        int tipo;
+        struct { int desfase : 28; unsigned gorda : 1; };   /* en la unión, el tipo sale del desfase de los cortes */
+    };
     int cas;
 } kr_par;
 
@@ -133,6 +136,7 @@ typedef struct kr_ctx {
     int *izq;                     /* vueltas a la izquierda, por subfila */
     bool es_union;                /* las parejas son bandas de kripta_relleno_union.inc */
     int *desfases;                /* unión: diferencia de subfila inicial de los dos lados de una banda */
+    struct ku_resto *resto;       /* unión: lo que no son bandas, ya en tiras; o NULL */
     int y0, y1;                   /* filas que toca el path */
     char *mem;                    /* un puesto de tam bytes por hilo */
     size_t tam;
@@ -486,7 +490,39 @@ KR_V3 static inline __attribute__((always_inline)) void kr_cortes_avx2_(KR_PARAM
 }
 KR_NUCLEO(KR_V3, kr_cortes_avx2)
 
+/* Las muestras marcadas en cada uno de los w píxeles, de np octetos (16 por lo menos), en las nsub subfilas (16 como mucho), para la
+ * unión de intervalos (kripta_relleno_union.inc). */
+static void ku_contar(const uint8_t *d, size_t salto, int w, int np, int nsub, uint16_t *cnt) {
+    memset(cnt, 0, (size_t)w * sizeof(*cnt));
+    for (int s = 0; s < nsub; s++) {
+        const uint8_t *q = d + (size_t)s * salto;
+        for (int x = 0; x < w; x++, q += np) {
+            unsigned sum = 0;
+            for (int i = 0; i < np; i += 8) {
+                uint64_t mask;
+                memcpy(&mask, q + i, sizeof(mask));
+                sum += (unsigned)__builtin_popcountll(mask);
+            }
+            cnt[x] += (uint16_t)sum;
+        }
+    }
+}
+
 #else
+/* Lo mismo que en x86-64, 16 octetos de una vez. */
+static void ku_contar(const uint8_t *d, size_t salto, int w, int np, int nsub, uint16_t *cnt) {
+    for (int x = 0; x < w; x++, d += np) {
+        unsigned sum = 0;
+        for (int s = 0; s < nsub; s++) {
+            const uint8_t *q = d + (size_t)s * salto;
+            uint8x16_t v = vcntq_u8(vld1q_u8(q));         /* 16 vectores de 8 bits por octeto, como mucho */
+            for (int i = 16; i < np; i += 16) v = vaddq_u8(v, vcntq_u8(vld1q_u8(q + i)));
+            sum += vaddlvq_u8(v);
+        }
+        cnt[x] = (uint16_t)sum;
+    }
+}
+
 static inline __attribute__((always_inline)) void kr_cortes_neon_(KR_PARAMS) {
     static const uint32_t pesos[4] = {1, 2, 4, 8};
     const float32x4_t vt = vdupq_n_f32(t), vw = vdupq_n_f32(ws), cero = vdupq_n_f32(0.0f);
