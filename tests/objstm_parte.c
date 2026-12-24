@@ -2,10 +2,11 @@
 /* Prueba de los object streams grandes, que se inflan solo hasta donde hace falta (Kripta Studios; ISO 32000-1, 7.5.7). Cada
  * página pinta de negro con el /ca de un objeto del mismo flujo: el primero, un número seguido de blancos, uno que está al
  * final del flujo aunque en la cabecera vaya de los primeros, uno dentro del cual empieza otro, y uno lejano. La última los
- * usa todos. Se abre el documento de nuevo para cada página, para que ninguna encuentre el flujo ya leído. */
+ * usa todos. Se abre el documento de nuevo para cada página, para que ninguna encuentre el flujo ya leído. Y se
+ * repite: con varios hilos, una de cada mil o dos mil salía en blanco. */
 #include "prueba.h"
 
-enum { OBJETOS = 4000, LADO = 60, PAGINAS = 6, FLUJO = 3 + 2 * PAGINAS, XREF, PRIMERO = 100, TAMANO = 200 };
+enum { OBJETOS = 4000, LADO = 60, PAGINAS = 6, FLUJO = 3 + 2 * PAGINAS, XREF, PRIMERO = 100, TAMANO = 200, REPETIR = 1200 };
 static const int indice[PAGINAS - 1] = {0, 1, 2, 3, 3000};
 static const int gris[PAGINAS - 1] = {128, 191, 204, 64, 230}; /* 255 (1 - ca) */
 
@@ -76,8 +77,8 @@ static pdf pdf_de_prueba(void) {
 int main(void) {
     pdf doc = pdf_de_prueba();
     static uint8_t px[LADO * LADO * 4];
-    for (int k = 0; k < 2 * PAGINAS; k++) {
-        const int pagina = k / 2;
+    for (int k = 0; k < 2 * PAGINAS + REPETIR && fallos < 20; k++) {
+        const int pagina = (k / 2) % PAGINAS;
         bp_doc *d = pdf_abrir(&doc);
         dibujar(d, pagina, LADO, LADO, k % 2 ? 8 : 1, px);
         for (int i = 0; i < PAGINAS - 1; i++) {

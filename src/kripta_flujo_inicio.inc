@@ -68,7 +68,11 @@ uint8_t *bp_inicio_cerrar(bp_doc *doc, bp_inicio *h, size_t *len) {
     uint8_t *b = h->buf;
     if (len) *len = h->len;
     else {
-        __atomic_sub_fetch(&doc->dec_pagina, (int64_t)h->len, __ATOMIC_RELAXED);
+        /* sin bajar de cero: el explorador (kripta_objstm_adelantado.inc) puede haberlos gastado antes de que la página
+         * pusiera la cuenta a cero, y en negativo no se descodifica nada más y sale en blanco */
+        int64_t v = __atomic_load_n(&doc->dec_pagina, __ATOMIC_RELAXED);
+        while (v > 0 && !__atomic_compare_exchange_n(&doc->dec_pagina, &v, v > (int64_t)h->len ? v - (int64_t)h->len : 0, true,
+                                                     __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {}
         free(b);
         b = NULL;
     }
