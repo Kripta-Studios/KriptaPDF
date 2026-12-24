@@ -89,20 +89,27 @@ static uint8_t *bp_anot_preparar(bp_doc *doc, bp_arena *arena, const bp_page_res
             const double cs = g == 0 ? 1.0 : g == 2 ? -1.0 : 0.0, sn = g == 1 ? 1.0 : g == 3 ? -1.0 : 0.0;
             derecha = (bp_mat){cs, sn, -sn, cs, rx0 - cs * rx0 + sn * ry1, ry1 - sn * rx0 - cs * ry1};
         }
+        if (sin_ap && t.agotado) continue;
         if (sin_ap) {
             const size_t antes = t.n;
+            t.tope = antes + (BP_ANOT_DIBUJO - t.dibujado);
             const bool resalta = bp_val_is_name(tipo, "Highlight");
             const double ca = bp_clampd(bp_val_num(bp_dict_get_resolved(doc, arena, an, "CA"), 1.0), 0.0, 1.0);
             const double caja[4] = {rx0, ry0, rx1, ry1};
             const bool estado = resalta || ca < 1.0;
             bp_anot_poner(&t, "q %.9g %.9g %.9g %.9g %.9g %.9g cm ", derecha.a, derecha.b, derecha.c, derecha.d, derecha.e, derecha.f);
             if (estado) bp_anot_poner(&t, "/KA%d gs ", ne);
-            if (!bp_anot_dibujar(doc, &t, an, tipo, caja) || t.mal) { /* nada, o demasiado largo */
+            const bool dibujada = bp_anot_dibujar(doc, &t, an, tipo, caja);
+            t.tope = 0;
+            if (!dibujada || t.mal) { /* nada, o demasiado largo */
+                t.agotado = t.agotado || t.mal;
                 t.n = antes;
                 t.mal = false;
                 continue;
             }
             bp_anot_poner(&t, " Q\n");
+            t.dibujado += t.n - antes;
+            if (t.dibujado >= BP_ANOT_DIBUJO) t.agotado = true;
             if (estado) {
                 char nombre[16];
                 snprintf(nombre, sizeof(nombre), "KA%d", ne);

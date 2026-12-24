@@ -12,16 +12,26 @@
 
 #define BP_ANOT_PUNTOS 65536           /* de una anotación; las que tienen más no se dibujan */
 #define BP_ANOT_TEXTO ((size_t)1 << 24) /* de las apariencias de una página */
+#define BP_ANOT_DIBUJO ((size_t)1 << 21) /* de ese texto, lo que escriben entre todas las dibujadas */
+#define BP_ANOT_NUMEROS ((int64_t)1 << 18) /* que leen entre todas; al llegar a uno de los dos, no se dibujan más */
 
 typedef struct bp_anot_texto {
     bp_arena *arena;
     char *b;
     size_t n, cap;
     bool mal; /* sin memoria, o demasiado largo */
+    size_t tope;     /* mientras se dibuja una, hasta dónde puede llegar n; 0: sin él */
+    size_t dibujado; /* lo que han escrito las dibujadas */
+    int64_t numeros; /* y lo que han leído */
+    bool agotado;
 } bp_anot_texto;
 
 static __attribute__((format(printf, 2, 3))) void bp_anot_poner(bp_anot_texto *t, const char *fmt, ...) {
     if (t->mal) return;
+    if (t->tope && t->n > t->tope) {
+        t->mal = true;
+        return;
+    }
     if (t->n + 256 > t->cap) {
         const size_t cap = t->cap ? t->cap * 2 : 1024;
         char *b = cap <= BP_ANOT_TEXTO ? (char *)bp_arena_alloc(t->arena, cap) : NULL;
@@ -39,6 +49,12 @@ static __attribute__((format(printf, 2, 3))) void bp_anot_poner(bp_anot_texto *t
     va_end(ap);
     if (w < 0 || (size_t)w >= t->cap - t->n) t->mal = true;
     else t->n += (size_t)w;
+}
+
+static bool bp_anot_cobrar(bp_anot_texto *t, int n) {
+    t->numeros += n;
+    if (t->numeros > BP_ANOT_NUMEROS) t->agotado = true;
+    return !t->agotado;
 }
 
 /* Los números de la matriz v en p, a lo sumo tope; cuántos, o -1 si no es una matriz de números razonables. */
@@ -142,7 +158,7 @@ static void bp_anot_puntas(bp_doc *doc, bp_anot_texto *t, const bp_val *an, cons
  * izquierda a derecha. En lo segundo los dos lados van en el mismo sentido. */
 static bool bp_anot_marcas(bp_doc *doc, bp_anot_texto *t, const bp_val *an, const bp_val *tipo) {
     const bp_val *q = bp_dict_get_resolved(doc, t->arena, an, "QuadPoints");
-    if (!q || q->type != BP_VAL_ARRAY || q->u.arr.len < 8 || q->u.arr.len > BP_ANOT_PUNTOS) return false;
+    if (!q || q->type != BP_VAL_ARRAY || !bp_anot_cobrar(t, q->u.arr.len) || q->u.arr.len < 8 || q->u.arr.len > BP_ANOT_PUNTOS) return false;
     const bool resalta = bp_val_is_name(tipo, "Highlight");
     if (!bp_anot_color(doc, t, an, "C", !resalta)) return false;
     for (int i = 0; i + 8 <= q->u.arr.len; i += 8) {
@@ -202,13 +218,13 @@ static bool bp_anot_dibujar(bp_doc *doc, bp_anot_texto *t, const bp_val *an, con
     }
     if (tinta) {
         const bp_val *l = bp_dict_get_resolved(doc, t->arena, an, "InkList");
-        if (!traza || !l || l->type != BP_VAL_ARRAY) return false;
+        if (!traza || !l || l->type != BP_VAL_ARRAY || !bp_anot_cobrar(t, l->u.arr.len)) return false;
         bp_anot_poner(t, "1 J 1 j ");
         int puntos = 0;
         for (int i = 0; i < l->u.arr.len; i++) {
             const bp_val *c = bp_resolve(doc, t->arena, l->u.arr.items[i]);
             if (!c || c->type != BP_VAL_ARRAY || c->u.arr.len < 2) continue;
-            if ((puntos += c->u.arr.len) > BP_ANOT_PUNTOS) return false;
+            if (!bp_anot_cobrar(t, c->u.arr.len) || (puntos += c->u.arr.len) > BP_ANOT_PUNTOS) return false;
             for (int k = 0; k + 2 <= c->u.arr.len || k == 2; k += 2) {
                 const int q = k + 2 <= c->u.arr.len ? k : 0; /* un punto solo: una línea hasta él mismo */
                 const double x = bp_val_num(bp_resolve(doc, t->arena, c->u.arr.items[q]), 0.0), y = bp_val_num(bp_resolve(doc, t->arena, c->u.arr.items[q + 1]), 0.0);
@@ -220,7 +236,7 @@ static bool bp_anot_dibujar(bp_doc *doc, bp_anot_texto *t, const bp_val *an, con
     }
     /* Line, Polygon y PolyLine */
     const bp_val *v = bp_dict_get_resolved(doc, t->arena, an, linea ? "L" : "Vertices");
-    if (!v || v->type != BP_VAL_ARRAY || v->u.arr.len < 4 || v->u.arr.len > BP_ANOT_PUNTOS || (linea && v->u.arr.len != 4)) return false;
+    if (!v || v->type != BP_VAL_ARRAY || !bp_anot_cobrar(t, v->u.arr.len) || v->u.arr.len < 4 || v->u.arr.len > BP_ANOT_PUNTOS || (linea && v->u.arr.len != 4)) return false;
     const int n = v->u.arr.len / 2;
     double *p = (double *)bp_arena_alloc(t->arena, (size_t)v->u.arr.len * sizeof(double));
     if (!p || bp_anot_numeros(doc, t->arena, v, p, v->u.arr.len) < 0) return false;
