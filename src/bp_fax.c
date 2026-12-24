@@ -462,14 +462,22 @@ uint8_t *bp_fax_decode(const uint8_t *data, size_t len, int width, int height,
     bits.data = data;
     bits.nbits = nbits;
     bits.pos = 0;
+    int sin_ref = 0;
+    int con_eol = eol_required; /* las filas llevan EOL: lo dice /EndOfLine o ya se ha leído alguno */
 
     while (row < decode_rows) {
         int dim_2d = 0;
         int rc = FAX_OK;
 
+        const size_t inicio = bits.pos;
+        bool sin_retomar = false;
+
         /* EncodedByteAlign: each encoded line begins on a byte boundary; any
-         * zero bits left in the previous byte are skipped. */
-        if (byte_align) {
+         * zero bits left in the previous byte are skipped. Con EOL (Kripta Studios,
+         * 2026-12-24), los ceros van delante de él y es su final lo que cae en un byte
+         * entero (tabla 11 de ISO 32000-1): se busca antes de saltarse nada, porque
+         * puede empezar en el byte a medias. */
+        if (byte_align && !(k >= 0 && con_eol && fax_at_eol_or_after_fill(&bits))) {
             size_t np = (bits.pos + 7u) & ~(size_t)7u;
             bits.pos = np <= bits.nbits ? np : bits.nbits;
         }
@@ -493,6 +501,8 @@ uint8_t *bp_fax_decode(const uint8_t *data, size_t len, int width, int height,
                 failed = 1;
                 break;
             }
+            if (found) con_eol = 1;
+            sin_retomar = !found;
             if (k > 0) {
                 int tag = fax_get_bit(&bits);
                 if (tag < 0) {
@@ -506,12 +516,31 @@ uint8_t *bp_fax_decode(const uint8_t *data, size_t len, int width, int height,
             if (eob && found && fax_at_eol_or_after_fill(&bits)) break;
         }
 
-        if (dim_2d) rc = fax_decode_2d(&bits, columns, ref, ref_n, cur, cap, &cur_n);
+        if (dim_2d && sin_ref) rc = FAX_ERR;
+        else if (dim_2d) rc = fax_decode_2d(&bits, columns, ref, ref_n, cur, cap, &cur_n);
         else rc = fax_decode_1d(&bits, columns, cur, cap, &cur_n);
         if (rc != FAX_OK) {
-            failed = 1;
-            break;
+            /* Una fila dañada (Kripta Studios, 2026-12-24; tabla 11, /DamagedRowsBeforeError): en el grupo 3 se retoma en el
+             * EOL siguiente y la fila repite la anterior, igual que las de dos dimensiones que la siguen: les falta su
+             * referencia. El código roto pudo comerse hasta 13 bits del EOL. */
+            if (k < 0 || !con_eol || sin_retomar || row == 0) {
+                failed = 1;
+                break;
+            }
+            const size_t vuelta = bits.pos > 13 ? bits.pos - 13 : 0;
+            bits.pos = vuelta > inicio + 12 ? vuelta : inicio + 12;
+            int hay = 0;
+            if (bits.pos > bits.nbits || fax_find_eol(&bits, 1, &hay) != FAX_OK) {
+                failed = 1;
+                break;
+            }
+            bits.pos -= 12;
+            memcpy(out + (size_t)row * row_bytes, out + (size_t)(row - 1) * row_bytes, row_bytes);
+            row++;
+            sin_ref = 1;
+            continue;
         }
+        sin_ref = 0;
 
         {
             uint8_t *dst = out + (size_t)row * row_bytes;
