@@ -17,7 +17,7 @@
  * 11. Nombres de /Differences que son el índice del glifo, «g1» y «glyph00001», en una TrueType que no los tiene; ni un
  *     índice que el programa no tiene ni un nombre de solo cifras pintan nada.
  * 12. En esa carpeta, una cara que se llama como la fuente que pide el PDF, aunque su fichero separe las palabras; un
- *     nombre con una barra no sale de la carpeta.
+ *     nombre con una barra no sale de la carpeta. Es la fuente que se pide: unos /Widths casi iguales no la estrechan.
  * 13. Una TrueType con una sola subtabla de 'cmap': la (3,0), que va por códigos desde F000, aunque /Flags diga que no es
  *     simbólica y haya /Encoding, salvo el código al que /Differences llama .notdef; y las de plataforma 0, que son
  *     Unicode, con /Encoding y sin él, pero no una que no da ningún glifo de los corrientes. Con una (1,0) además, el código
@@ -156,7 +156,7 @@ static pdf pdf_de_prueba(void) {
         {">", "/TrueType /BaseFont /Arial /Encoding /WinAnsiEncoding", 3},
         {">", "/TrueType /BaseFont /Arial /Encoding /WinAnsiEncoding", 5}, /* sin programa: como la 3 */
         {"!", "/Type1 /BaseFont /Cajas", 7},
-        {"M", "/TrueType /BaseFont /ArialNarrow /FirstChar 77 /LastChar 77 /Widths [300]", 5},
+        {"M", "/TrueType /BaseFont /CajaEstrecha /FirstChar 77 /LastChar 77 /Widths [300]", 5},
         {"M", "/TrueType /BaseFont /Arial,Bold /FirstChar 77 /LastChar 77 /Widths [300]", 5},
         {"!", "/Type1 /BaseFont /Cajas", 9},
         {"!", "/Type1 /BaseFont /Caja", 10},
@@ -246,6 +246,9 @@ static void sin_incrustar(void) {
         {"/Times-Roman", false},
         {"/CajaSuelta-Bold", true},
         {"/ABCDEF+CajaSuelta,Bold", true},
+        /* es la que se pide: por una diferencia pequeña no se estrecha; por una grande, sí, o se montaría en la siguiente */
+        {"/CajaSuelta-Bold /FirstChar 62 /LastChar 62 /Widths [985]", true},
+        {"/CajaSuelta-Bold /FirstChar 62 /LastChar 62 /Widths [300]", false},
         {"/.#2FCajaSuelta-Bold", false},
     };
     enum { N = sizeof(pag) / sizeof(pag[0]), NF = sizeof(ficheros) / sizeof(ficheros[0]) };

@@ -154,6 +154,7 @@ struct bp_kf_fuente {
     bool compuesta, vertical;
     bool sustituta; /* sin programa incrustado utilizable: se dibuja con una cara del sistema */
     bool estrechar; /* sustituta de otra familia: sus letras no pasan de los anchos del PDF (bp_kf_trazar) */
+    bool la_suya;   /* la cara del sistema que se llama como pide el PDF */
     double fm[6]; /* espacio de glifo -> espacio de texto con em = 1 */
     /* simple */
     uint16_t gid[256];
@@ -1609,13 +1610,15 @@ static bp_kf_fuente *kf_cargar(struct bp_kf_cache *c, bp_doc *doc, bp_arena *are
         pista = KFP_PISTA_TYPE1;
     }
     kf_prog *prog = (ff && ff->type == BP_VAL_STREAM) ? kf_prog_de(c, doc, arena, ff, pista) : NULL;
-    bool sustituta = !prog;
+    bool sustituta = !prog, la_suya = false;
     if (sustituta && !compuesta) prog = kf_prog_simbolos(c, doc, arena, fd);
     if (!prog) {
         const int cara = kf_cara(doc, arena, compuesta ? cidf : fd, desc);
         if (!compuesta) prog = kf_prog_times(c, doc, arena, fd, cara);
-        if (!prog && !kf_familia_estandar(kf_nombre(doc, arena, compuesta ? cidf : fd)))
+        if (!prog && !kf_familia_estandar(kf_nombre(doc, arena, compuesta ? cidf : fd))) {
             prog = kf_prog_llamado(c, doc, arena, compuesta ? cidf : fd, dir);
+            la_suya = prog && !compuesta;
+        }
         if (prog && compuesta && kfp_cmap(prog->fp, 3, 1, 0) < 0) prog = NULL; /* se busca por Unicode: ha de tenerlo */
         if (!prog) prog = kf_sustituto(c, dir, cara);
     }
@@ -1627,6 +1630,7 @@ static bp_kf_fuente *kf_cargar(struct bp_kf_cache *c, bp_doc *doc, bp_arena *are
     f->sustituta = sustituta;
     f->estrechar = sustituta && prog->obj_num >= 0 && /* Symbol y ZapfDingbats, tampoco */
                    !kf_familia_estandar(kf_nombre(doc, arena, compuesta ? cidf : fd));
+    f->la_suya = la_suya;
     kfp_matriz(prog->fp, f->fm);
     f->sin_tablas = c->tablas >= KF_MAX_TABLAS;
     if (compuesta) kf_cargar_compuesta(doc, arena, fd, cidf, f, tipo2);
@@ -2222,9 +2226,10 @@ void bp_kf_trazar(const bp_kf_fuente *f, const uint8_t *bytes, size_t len, const
                     oy -= (vert ? (double)vert->vy : f->dw2_vy) * tam;
                 }
                 /* una letra más ancha que lo que avanza en el PDF (una Arial Narrow servida con Arial) se estrecha
-                 * hasta caber: si no, se monta en la siguiente */
+                 * hasta caber: si no, se monta en la siguiente. Si es la cara que se pide, unos anchos casi iguales son
+                 * redondeo u otra versión de ella, y se deja como es */
                 const double av = f->estrechar && !f->vertical ? (double)g->avance * f->fm[0] : 0.0;
-                const double estrecha = w0 > 0.0 && av > w0 + 0.001 ? w0 / av : 1.0;
+                const double estrecha = w0 > 0.0 && av > w0 + 0.001 && !(f->la_suya && w0 >= 0.98 * av) ? w0 / av : 1.0;
                 bp_mat par = {tam * th * estrecha, 0.0, 0.0, tam, ox, oy};
                 bp_mat gm = bp_mat_mul(bp_mat_mul(fm, par), e->tm);
                 bp_mat gd = bp_mat_mul(gm, e->ctm);
