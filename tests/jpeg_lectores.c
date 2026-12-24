@@ -14,6 +14,7 @@
 #define STB_IMAGE_IMPLEMENTATION
 #define STB_IMAGE_STATIC
 #define STBI_NO_STDIO
+#define STBI__RAP_MIN 0 /* el lector de 64 bits también en las imágenes pequeñas */
 #include "../third_party/stb_image.h"
 
 static uint32_t semilla = 20261224;

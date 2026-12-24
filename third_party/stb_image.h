@@ -2016,6 +2016,9 @@ typedef struct
 } stbi__huffman;
 
 #define STBI__RAP_BITS  11
+#ifndef STBI__RAP_MIN
+#define STBI__RAP_MIN  (128*128) // pixels from which its tables pay off
+#endif
 typedef unsigned long long stbi__uint64;
 
 typedef struct
@@ -2025,7 +2028,7 @@ typedef struct
    stbi__huffman huff_ac[4];
    stbi__uint16 dequant[4][64];
    stbi__int16 fast_ac[4][1 << FAST_BITS];
-   stbi__uint32 rapida[4][1 << STBI__RAP_BITS]; // KriptaPDF: see stbi__build_rapida
+   stbi__uint32 (*rapida)[1 << STBI__RAP_BITS]; // KriptaPDF: four tables, see stbi__build_rapida; NULL in small images
 
 // sizes for components, interleaved MCUs
    int img_h_max, img_v_max;
@@ -2187,6 +2190,18 @@ static void stbi__build_rapida(stbi__uint32 *t, const stbi__huffman *h)
 
 static void stbi__grow_buffer_unsafe(stbi__jpeg *j)
 {
+   // KriptaPDF: the bytes of the loop below in one go, if none is 0xff
+   if (!j->nomore && !j->s->io.read && j->s->img_buffer_end - j->s->img_buffer >= 4 && j->code_bits >= 0 && j->code_bits <= 24) {
+      const stbi_uc *p = j->s->img_buffer;
+      int n = (32 - j->code_bits) >> 3;
+      stbi__uint32 w = ((stbi__uint32) p[0] << 24) | ((stbi__uint32) p[1] << 16) | ((stbi__uint32) p[2] << 8) | p[3], x = ~w;
+      if (((x - 0x01010101u) & ~x & 0x80808080u) == 0) {
+         j->code_buffer |= (w & (0xffffffffu << (32 - 8*n))) >> j->code_bits;
+         j->code_bits += 8*n;
+         j->s->img_buffer += n;
+         return;
+      }
+   }
    do {
       unsigned int b;
       // KriptaPDF: preserve zero lookahead but never use it to justify a missing EOI.
@@ -2386,12 +2401,13 @@ static int stbi__jpeg_decode_block_lento(stbi__jpeg *j, short data[64], stbi__hu
 // decode one 64-entry block; 0 on error, 2 if only the DC coefficient can be other than zero
 static int stbi__jpeg_decode_block(stbi__jpeg *j, short data[64], stbi__huffman *hdc, stbi__huffman *hac, stbi__int16 *fac, int b, stbi__uint16 *dequant)
 {
-   const stbi__uint32 *rap = j->rapida[hac - j->huff_ac];
+   const stbi__uint32 *rap;
    const stbi_uc *p = j->s->img_buffer, *fin = j->s->img_buffer_end;
    stbi__uint64 buf = j->buf64;
    int bits = j->bits64, v = j->code_bits, k = 0;
 
    if (!j->rapido) return stbi__jpeg_decode_block_lento(j, data, hdc, hac, fac, b, dequant, 0);
+   rap = j->rapida[hac - j->huff_ac];
    memset(data,0,64*sizeof(data[0]));
 
    do {
@@ -3217,7 +3233,7 @@ static void stbi__jpeg_reset(stbi__jpeg *j)
    j->nomore = 0;
    j->img_comp[0].dc_pred = j->img_comp[1].dc_pred = j->img_comp[2].dc_pred = j->img_comp[3].dc_pred = 0;
    j->marker = STBI__MARKER_none;
-   j->rapido = !j->progressive && !j->s->io.read;
+   j->rapido = j->rapida != NULL;
    j->buf64 = 0;
    j->bits64 = 0;
    j->todo = j->restart_interval ? j->restart_interval : 0x7fffffff;
@@ -3385,7 +3401,13 @@ static int stbi__parse_entropy_coded_data_(stbi__jpeg *z)
 
 static int stbi__parse_entropy_coded_data(stbi__jpeg *z)
 {
-   int r = stbi__parse_entropy_coded_data_(z);
+   int r, k;
+   if (!z->progressive && !z->s->io.read && (stbi__uint64) z->s->img_x * z->s->img_y >= STBI__RAP_MIN) {
+      if (!z->rapida) z->rapida = (stbi__uint32 (*)[1 << STBI__RAP_BITS]) stbi__malloc(4 * sizeof(*z->rapida));
+      if (z->rapida)
+         for (k=0; k < z->scan_n; ++k) stbi__build_rapida(z->rapida[z->img_comp[z->order[k]].ha], z->huff_ac + z->img_comp[z->order[k]].ha);
+   }
+   r = stbi__parse_entropy_coded_data_(z);
    stbi__rap_salir(z);
    return r;
 }
@@ -3467,10 +3489,8 @@ static int stbi__process_marker(stbi__jpeg *z, int m)
             }
             for (i=0; i < n; ++i)
                v[i] = stbi__get8(z->s);
-            if (tc != 0) {
+            if (tc != 0)
                stbi__build_fast_ac(z->fast_ac[th], z->huff_ac + th);
-               if (!z->progressive) stbi__build_rapida(z->rapida[th], z->huff_ac + th);
-            }
             L -= n;
          }
          return L==0;
@@ -4230,6 +4250,8 @@ static void stbi__setup_jpeg(stbi__jpeg *j)
 static void stbi__cleanup_jpeg(stbi__jpeg *j)
 {
    stbi__free_jpeg_components(j, j->s->img_n, 0);
+   STBI_FREE(j->rapida);
+   j->rapida = NULL;
 }
 
 typedef struct
