@@ -96,7 +96,7 @@ static size_t bp_fj_rec_propias(const bp_fj_rec *R) {
 
 /* Desde bp_render_form_xobject_ex, en lugar de componer (hijo directo del contenido que se graba). */
 static void bp_fj_grabar(bp_doc *doc, bp_fj_rec *R, int cw, int ch, float *temp_f32, bool is_premul,
-                         uint8_t *cached_u8, bool owns_u8, bool is_identity, bp_mat src_to_dst,
+                         uint8_t *cached_u8, bool owns_u8, int aplazada, bool is_identity, bp_mat src_to_dst,
                          const float *eff_lum, float alpha, bp_blend_mode bm) {
     bp_fj_op o;
     memset(&o, 0, sizeof(o));
@@ -104,6 +104,7 @@ static void bp_fj_grabar(bp_doc *doc, bp_fj_rec *R, int cw, int ch, float *temp_
     o.own_f = (temp_f32 != NULL);
     o.own_u8 = (cached_u8 != NULL && owns_u8);
     o.ident = is_identity;
+    o.aplazada = aplazada;
     o.s2d = src_to_dst;
     o.alpha = alpha;
     o.bm = bm;
@@ -597,6 +598,151 @@ static bool bp_fj_pagina_franjas(bp_fj_rec *R, int wpx, int hpx, int num_threads
     return bp_fj_tubo(&tb, num_threads);
 }
 
+/* Las texturas de un objeto (bp_herencia.capa) de formularios sencillos. El mismo formulario suele llegar con varias opacidades
+ * y fusiones, y cada una pide las suyas: se apuntan al grabar, con el contenido descomprimido una vez, y se dibujan a la vez al
+ * acabar, cada una en un hilo. Su contenido solo tiene trayectos, sombreados y estado gráfico (bp_her_leer), así que ninguna
+ * depende de otra, y son las mismas que se dibujarían en el momento. Las grandes se dibujan como siempre: ya se reparten por
+ * dentro. */
+#define BP_FJ_APLAZADAS 16
+#define BP_FJ_APLAZADA_PX (256u * 256u)
+typedef struct bp_fj_textura {
+    const bp_val *res;
+    uint8_t *datos;    /* el contenido, de la primera que lo pidió (duena) */
+    size_t n;
+    bool duena;
+    int num, recursos, cw, ch, depth;
+    float muestras;
+    double region[4];
+    bp_herencia her;
+    uint8_t *u8;       /* la textura, ya dibujada */
+} bp_fj_textura;
+
+/* El orden (desde 1) en R->aplazadas de esa textura, que entra si no está; 0 si hay que dibujarla ya. */
+static int bp_fj_aplazar(bp_doc *doc, bp_arena *arena, bp_fj_rec *R, const bp_val *form_stm, const bp_val *form_res, int num,
+                         int recursos, int cw, int ch, float muestras, const double region[4], const bp_herencia *her,
+                         int depth) {
+    const size_t npx = (size_t)cw * (size_t)ch;
+    if (num <= 0 || recursos == BP_FORM_AJENOS || npx > BP_FJ_APLAZADA_PX) return 0;
+    uint8_t *datos = NULL;
+    size_t n = 0;
+    for (int i = 0; i < R->naplazadas; i++) {
+        const bp_fj_textura *t = &R->aplazadas[i];
+        if (t->num != num) continue;
+        /* como en bp_form_cache_lookup */
+        if (t->cw == cw && t->ch == ch && t->muestras == muestras && (t->recursos == 0 || t->recursos == recursos) &&
+            bp_form_misma_region(t->region, region) && t->her.n == her->n &&
+            memcmp(t->her.clave, her->clave, (size_t)her->n) == 0) return i + 1;
+        datos = t->datos;
+        n = t->n;
+    }
+    if (R->naplazadas >= BP_FJ_APLAZADAS) return 0;
+    if (!R->aplazadas) R->aplazadas = (bp_fj_textura *)malloc(BP_FJ_APLAZADAS * sizeof(*R->aplazadas));
+    if (!R->aplazadas) return 0;
+    const bool duena = !datos;
+    if (duena) datos = bp_her_contenido(doc, arena, form_stm, &n);
+    if (!datos || n == 0) {
+        free(datos);
+        return 0;
+    }
+    if (her->cobrar) bp_her_trabajo += BP_HER_COSTE(0, npx) + BP_HER_COSTE(n, 0);
+    bp_fj_textura *t = &R->aplazadas[R->naplazadas++];
+    *t = (bp_fj_textura){.res = form_res, .datos = datos, .n = n, .duena = duena, .num = num,
+                         .recursos = memchr(datos, '/', n) ? recursos : 0, .cw = cw, .ch = ch, .depth = depth,
+                         .muestras = muestras, .her = *her};
+    memcpy(t->region, region, sizeof(t->region));
+    return R->naplazadas;
+}
+
+/* Lo mismo que dibuja bp_render_form_xobject_ex cuando la textura no está en la caché. */
+static void bp_fj_textura_dibujar(bp_doc *doc, bp_fj_textura *t, int num_threads) {
+    const size_t npx = (size_t)t->cw * (size_t)t->ch;
+    float *rgba = (float *)calloc(npx * 4u, sizeof(float));
+    if (!rgba) return;
+    const double bw = t->region[2] - t->region[0], bh = t->region[3] - t->region[1];
+    const bp_mat base = {(double)t->cw / bw, 0.0, 0.0, -(double)t->ch / bh,
+                         -t->region[0] * (double)t->cw / bw, t->region[3] * (double)t->ch / bh};
+    bp_surface s = {t->cw, t->ch, rgba, false, NULL, t->muestras};
+    bp_arena arena;
+    bp_arena_init(&arena, 8192);
+    bp_fj_rec *prev = bp_fj_r;
+    bp_fj_r = NULL;
+    bp_her_semilla = &t->her;
+    bp_exec_content_stream(doc, &arena, t->datos, t->n, t->res, base, &s, num_threads, t->depth + 1);
+    bp_fj_r = prev;
+    bp_arena_free(&arena);
+    t->u8 = (uint8_t *)malloc(bp_tex_bytes(t->cw, t->ch));
+    if (t->u8) {
+        bp_p6_arg pa = {NULL, rgba, NULL, t->u8, NULL};
+        bp_p6_mapa(BP_X86_FN(bp_p6_k_u8), &pa, npx, num_threads);
+        if (bp_tex_con_piramide(t->cw, t->ch)) bp_tex_piramide(t->u8, t->cw, t->ch);
+    }
+    free(rgba);
+}
+
+typedef struct bp_fj_turno {
+    bp_doc *doc;
+    bp_fj_rec *R;
+    int sig; /* siguiente textura (atómico) */
+} bp_fj_turno;
+
+static void *bp_fj_textura_tarea(void *arg) {
+    bp_fj_turno *q = *(bp_fj_turno **)arg;
+    for (;;) {
+        const int i = __atomic_fetch_add(&q->sig, 1, __ATOMIC_RELAXED);
+        if (i >= q->R->naplazadas) return NULL;
+        bp_fj_textura_dibujar(q->doc, &q->R->aplazadas[i], 1);
+    }
+}
+
+/* Dibuja lo que se apuntó en R al grabarlo, lo guarda en la caché y se lo da a sus composiciones. */
+static void bp_fj_resolver(bp_doc *doc, bp_fj_rec *R, int num_threads) {
+    const int n = R->naplazadas;
+    const unsigned usos = __atomic_load_n(&doc->grupos_usos, __ATOMIC_RELAXED);
+    if (n == 1) {
+        bp_fj_textura_dibujar(doc, &R->aplazadas[0], num_threads);
+    } else if (n > 1) {
+        bp_fj_turno turno = {doc, R, 0};
+        bp_fj_turno *tareas[BP_FJ_APLAZADAS];
+        const int nt = num_threads < n ? num_threads : n;
+        for (int i = 0; i < nt; i++) tareas[i] = &turno;
+        bp_v4_lanzar(bp_fj_textura_tarea, tareas, sizeof(tareas[0]), nt);
+    }
+    for (int i = 0; i < n; i++) {
+        bp_fj_textura *t = &R->aplazadas[i];
+        const size_t bytes = bp_tex_bytes(t->cw, t->ch);
+        bool suya = false, usada = false;
+        uint8_t *u8 = t->u8 ? bp_form_cache_insert(doc, t->num, t->recursos, t->cw, t->ch, t->muestras, t->region, t->her.clave,
+                                                   t->her.n, usos, bp_rt_cupo.pintura, t->u8, &suya)
+                            : NULL;
+        for (int k = 0; k < R->nops; k++) {
+            bp_fj_op *o = &R->ops[k];
+            if (o->aplazada != i + 1) continue;
+            o->aplazada = 0;
+            uint8_t *p = u8;
+            if (usada && suya) { /* cada composición libera la suya */
+                p = (uint8_t *)malloc(bytes);
+                if (p) memcpy(p, u8, bytes);
+            } else if (usada && u8) {
+                p = bp_form_cache_lookup(doc, t->num, t->recursos, t->cw, t->ch, t->muestras, t->region, t->her.clave,
+                                         t->her.n);
+            }
+            usada = true;
+            o->tex.rgba8_direct = p;
+            o->own_u8 = suya && p;
+            R->propias += bp_fj_op_propias(o);
+            if (!p || R->propias > BP_FJ_PROPIAS_MAX) R->ok = false;
+        }
+        if (!usada && suya) free(u8);
+        else if (!usada && u8) bp_form_cache_soltar(doc, u8);
+    }
+    for (int i = 0; i < n; i++) {
+        if (R->aplazadas[i].duena) free(R->aplazadas[i].datos);
+    }
+    free(R->aplazadas);
+    R->aplazadas = NULL;
+    R->naplazadas = 0;
+}
+
 /* Textura u8 premultiplicada (la que K0 metería en la caché) o NULL para seguir por K0. */
 static uint8_t *bp_fj_franjas(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, const bp_val *form_res,
                               bp_mat f_base, int cw, int ch, float muestras, int num_threads, int depth) {
@@ -611,6 +757,7 @@ static uint8_t *bp_fj_franjas(bp_doc *doc, bp_arena *arena, const bp_val *form_s
     memset(&R, 0, sizeof(R));
     R.depth = depth;
     R.ok = true;
+    R.aplaza = true;
     bp_fj_rec *prev = bp_fj_r;
     bp_fj_r = &R;
     __atomic_add_fetch(&bp_fj_activos, 1, __ATOMIC_RELAXED);
@@ -618,6 +765,7 @@ static uint8_t *bp_fj_franjas(bp_doc *doc, bp_arena *arena, const bp_val *form_s
     bp_exec_content_stream(doc, arena, fdata, flen, form_res, f_base, &fs, num_threads, depth);
     bp_fj_r = prev;
     __atomic_sub_fetch(&bp_fj_activos, 1, __ATOMIC_RELAXED);
+    bp_fj_resolver(doc, &R, num_threads);
     free(fdata);
     uint8_t *u8 = R.ok ? (uint8_t *)malloc(bp_tex_bytes(cw, ch)) : NULL;
     if (u8) {
@@ -699,6 +847,7 @@ static bool bp_fj_sobremuestrear(bp_doc *doc, bp_arena *arena, const bp_val *for
     b->R.area_max = resto;
     b->R.ancho = w * s;
     b->R.alto = h * s;
+    b->R.aplaza = true;
     const bp_mat m = {form_ctm.a * s, form_ctm.b * s, form_ctm.c * s, form_ctm.d * s,
                       (form_ctm.e - px[0]) * s, (form_ctm.f - px[1]) * s};
     b->R.ok = bp_recorte_de(caja, m, &b->recorte);
@@ -710,6 +859,7 @@ static bool bp_fj_sobremuestrear(bp_doc *doc, bp_arena *arena, const bp_val *for
     if (b->R.ok) bp_exec_content_stream(doc, arena, fdata, flen, form_res, m, &fs, num_threads, depth + 1);
     bp_fj_r = prev;
     __atomic_sub_fetch(&bp_fj_activos, 1, __ATOMIC_RELAXED);
+    bp_fj_resolver(doc, &b->R, num_threads);
     free(fdata);
     bp_form_trabajo += b->R.area; /* también si no vale: los hijos ya se han dibujado */
     if (!b->R.ok) {

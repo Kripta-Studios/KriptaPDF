@@ -918,6 +918,7 @@ typedef struct bp_fj_op {
     int lum;
     int x0, y0, x1, y1; /* píxeles a los que llega (bp_fj_op_caja) */
     struct bp_fj_sobre *sobre; /* en lugar de tex: el contenido de un formulario, sobremuestreado, o NULL */
+    int aplazada; /* si no es 0, los píxeles de tex son los de aplazadas[aplazada - 1] y aún no están */
 } bp_fj_op;
 typedef struct bp_fj_lum {
     void *token;
@@ -941,6 +942,9 @@ typedef struct bp_fj_rec {
     size_t propias;  /* bytes de las texturas que no son de la caché, hasta BP_FJ_PROPIAS_MAX */
     double area, area_max; /* píxeles que componen ops sobre ancho × alto: si area_max > 0, hasta area_max */
     int ancho, alto;
+    bool aplaza;     /* quien graba llama a bp_fj_resolver antes de componer */
+    int naplazadas;
+    struct bp_fj_textura *aplazadas; /* las texturas de un objeto que faltan por dibujar */
     /* LD1: grabación de un Do para la lista de dibujo de BG1 (bp_ld_meter_formulario). En la ruta ajustada,
      * capturar convierte el formulario en un lienzo hijo de lienzo (bp_ld_capturar_grupo); capturado: hecho. */
     struct bp_bg1_lienzo *lienzo;
@@ -974,7 +978,7 @@ static bool bp_fj_sin_pixeles(const bp_surface *surf, bool grabable) {
     return true;
 }
 static void bp_fj_grabar(bp_doc *doc, bp_fj_rec *R, int cw, int ch, float *temp_f32, bool is_premul,
-                         uint8_t *cached_u8, bool owns_u8, bool is_identity, bp_mat src_to_dst,
+                         uint8_t *cached_u8, bool owns_u8, int aplazada, bool is_identity, bp_mat src_to_dst,
                          const float *eff_lum, float alpha, bp_blend_mode bm);
 static float *bp_fj_mascara(bp_doc *doc, bp_arena *arena, bp_func_cache *fc, bp_fj_rec *R,
                             const bp_val *smask_dict, const bp_val *g_stm, const bp_val *parent_res,
@@ -992,6 +996,9 @@ static bool bp_form_sobre_pagina(bp_doc *doc, bp_arena *arena, const bp_val *for
                                  const struct bp_herencia *her, bool no_aislado, const float *smask_lum, const uint8_t *clip_mask,
                                  float alpha, bp_blend_mode bm, bp_surface *surf, int num_threads, int depth);
 static void bp_fj_op_meter(bp_doc *doc, bp_fj_rec *R, bp_fj_op o, const float *eff_lum);
+static int bp_fj_aplazar(bp_doc *doc, bp_arena *arena, bp_fj_rec *R, const bp_val *form_stm, const bp_val *form_res, int num,
+                         int recursos, int cw, int ch, float muestras, const double region[4],
+                         const struct bp_herencia *her, int depth);
 static void bp_fj_op_pintar(bp_surface *surf, bp_fj_op *o, const float *lum, int num_threads);
 static void bp_fj_op_liberar(bp_doc *doc, bp_fj_op *o);
 static void bp_fj_sombra(bp_doc *doc, bp_arena *arena, bp_fj_rec *R, const bp_val *sh_dict, int sh_type, bp_mat ctm,
@@ -1391,6 +1398,7 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
     bool owns_u8 = false;
     bool is_premul = true;
 
+    int aplazada = 0; /* no 0: la textura se dibuja al acabar de grabar (bp_fj_resolver) */
 #if defined(KRIPTA_FIJO_FRANJAS)
     /* FRANJAS: la misma textura u8 que el bloque de abajo, por franjas y sin superficie float completa;
      * NULL si el contenido no es solo q Q cm gs Do de formularios o algo no encaja: entonces, K0. */
@@ -1410,8 +1418,12 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
                                              usos_antes, rt_antes, fj_u8, &owns_u8);
         }
     }
+    if (!cached_u8 && her && her->capa && allow_cache && num_threads > 1 && BP_FJ_GRABA(depth) && bp_fj_r->aplaza) {
+        aplazada = bp_fj_aplazar(doc, arena, bp_fj_r, form_stm, form_res, num_cache, recursos, cw, ch, muestras, region, her,
+                                 depth);
+    }
 #endif
-    if (!cached_u8) {
+    if (!cached_u8 && !aplazada) {
         size_t fpx = (size_t)cw * (size_t)ch;
         if (her && her->cobrar) bp_her_trabajo += BP_HER_COSTE(0, fpx);
         float *frgba = (float *)calloc(fpx * 4u, sizeof(float));
@@ -1485,7 +1497,7 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
 
 #if defined(KRIPTA_FIJO_FRANJAS)
     if (BP_FJ_GRABA(depth)) { /* FRANJAS: se graba la composición (y se queda la textura) */
-        bp_fj_grabar(doc, bp_fj_r, cw, ch, temp_f32, is_premul, cached_u8, owns_u8, is_identity, src_to_dst,
+        bp_fj_grabar(doc, bp_fj_r, cw, ch, temp_f32, is_premul, cached_u8, owns_u8, aplazada, is_identity, src_to_dst,
                      eff_lum, alpha, bm);
         free(combined_lum);
         return;
