@@ -6,10 +6,13 @@
  *  4. Con un código que no existe en la fila 3 y otro en la 6: cada una repite la anterior y las demás salen bien.
  *  5. K 4, con la fila 5 (de dos dimensiones) rota: las 6 y 7, que dependen de ella, repiten la 4.
  *  6. /EncodedByteAlign sin EOL.
+ *  7. Lo mismo diciendo /EndOfLine, con 2304 columnas: los ceros que completan el byte y los siete con que empieza el código de
+ *     1792 dan los bits de un EOL, y no lo son. Cada fila es blanca hasta la columna 1792.
+ *  8. Igual, sin decirlo y con un EOL solo al principio.
  * Una muestra por píxel. Sale con 0 si todo va bien. */
 #include "prueba.h"
 
-enum { LADO = 32, FILAS = 8, NPAG = 6 };
+enum { LADO = 32, FILAS = 8, NPAG = 8, ANCHA = 2304 };
 
 typedef struct bits {
     uint8_t b[256];
@@ -33,7 +36,15 @@ static void alinear(bits *b, size_t resto) {
 
 static bits codificar(int pag) {
     bits b = {{0}, 0};
-    for (int y = 0; y < FILAS; y++) {
+    if (pag == 8) {
+        alinear(&b, 4);
+        meter(&b, eol);
+    }
+    for (int y = 0; pag > 6 && y < FILAS; y++) {
+        alinear(&b, 0);
+        meter(&b, "00000001000" "00110101" "0000001101100" "0000110111"); /* 1792 + 0 blancas y 512 + 0 negras */
+    }
+    for (int y = 0; pag <= 6 && y < FILAS; y++) {
         if (pag == 2 || pag == 3) alinear(&b, 4); /* 4 + 12 */
         if (pag == 6) alinear(&b, 0);
         if (pag >= 2 && pag <= 5) meter(&b, eol);
@@ -54,7 +65,8 @@ static bits codificar(int pag) {
 int main(void) {
     static const char *const par[NPAG] = {
         "/K 0", "/K 0 /EndOfLine true /EncodedByteAlign true", "/K 0 /EncodedByteAlign true",
-        "/K 0 /EndOfLine true /DamagedRowsBeforeError 2", "/K 4 /EndOfLine true /DamagedRowsBeforeError 3", "/K 0 /EncodedByteAlign true"};
+        "/K 0 /EndOfLine true /DamagedRowsBeforeError 2", "/K 4 /EndOfLine true /DamagedRowsBeforeError 3", "/K 0 /EncodedByteAlign true",
+        "/K 0 /EndOfLine true /EncodedByteAlign true", "/K 0 /EncodedByteAlign true"};
     pdf p = {0};
     pdf_arbol(&p, NPAG, 3, 3);
     for (int i = 0; i < NPAG; i++) {
@@ -62,8 +74,8 @@ int main(void) {
         pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 32 32] /Contents %d 0 R"
                        " /Resources << /XObject << /I %d 0 R >> >> >>", 4 + 3 * i, 5 + 3 * i);
         pdf_contenido(&p, "32 0 0 8 0 0 cm /I Do");
-        pdf_flujo(&p, b.b, b.n / 8, "/Type /XObject /Subtype /Image /Width 32 /Height 8 /ColorSpace /DeviceGray"
-                  " /BitsPerComponent 1 /Filter /CCITTFaxDecode /DecodeParms << /Columns 32 /Rows 8 /EndOfBlock false %s >>", par[i]);
+        pdf_flujo(&p, b.b, b.n / 8, "/Type /XObject /Subtype /Image /Width %d /Height 8 /ColorSpace /DeviceGray"
+                  " /BitsPerComponent 1 /Filter /CCITTFaxDecode /DecodeParms << /Columns %d /Rows 8 /EndOfBlock false %s >>", i > 5 ? ANCHA : 32, i > 5 ? ANCHA : 32, par[i]);
     }
     pdf_acabar(&p);
     static const uint8_t color[2][3] = {{255, 255, 255}, {0, 0, 0}};
@@ -75,7 +87,10 @@ int main(void) {
             int f = y;
             if (i == 3 && (y == 3 || y == 6)) f = y - 1;
             if (i == 4 && y > 4) f = 4;
-            for (int x = 0; x < LADO; x++) comprobar_punto(px, LADO, i, x, FILAS - y, color[x >= 4 * f], 0);
+            for (int x = 0; x < LADO; x++) {
+                if (i > 5 && x == 24) continue; /* a medias */
+                comprobar_punto(px, LADO, i, x, FILAS - y, color[i > 5 ? x > 24 : x >= 4 * f], 0);
+            }
         }
     }
     bp_close(d);

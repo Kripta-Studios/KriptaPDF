@@ -325,6 +325,30 @@ static int fax_at_eol_or_after_fill(const fax_bits *b) {
     return 0;
 }
 
+/* ¿Son ceros los bits que quedan hasta el byte siguiente? */
+static bool fax_relleno_cero(const fax_bits *b) {
+    for (size_t i = b->pos; (i & 7u) != 0 && i < b->nbits; i++)
+        if (fax_bit_at(b, i) != 0) return false;
+    return true;
+}
+
+/* Con EncodedByteAlign y sin haber alineado: ¿viene un EOL de los que acaban en un byte entero? (Kripta Studios, 2026-12-24).
+ * Los ceros que completan un byte y los siete del principio de un código de 1792 columnas o más dan los mismos bits que un EOL.
+ * Si no se sabe si las filas lo llevan (duda), es un EOL salvo que solo leyéndolo como datos salga una fila entera. */
+static bool fax_eol_sin_alinear(const fax_bits *b, bool duda, int columns, int32_t *cur, size_t cap) {
+    size_t p = b->pos;
+    while (b->nbits - p >= 12 && fax_peek12(b, p) == 0) p++;
+    if (b->nbits - p < 12 || fax_peek12(b, p) != 1 || ((p + 12u) & 7u) != 0) return false;
+    const size_t alineado = (b->pos + 7u) & ~(size_t)7u;
+    if (!duda || p + 12u - alineado != 8u) return true;
+    fax_bits q = *b;
+    int n = 0;
+    q.pos = p + 12u;
+    if (fax_decode_1d(&q, columns, cur, cap, &n) == FAX_OK && fax_relleno_cero(&q)) return true;
+    q.pos = alineado;
+    return !(fax_decode_1d(&q, columns, cur, cap, &n) == FAX_OK && fax_relleno_cero(&q));
+}
+
 /* Consumes an optional EOL (with fill zeros) or, when required is set, scans
  * forward for the next EOL pattern. With required clear, a non-zero 12-bit
  * window that is not an EOL is left untouched so the following row data is
@@ -464,6 +488,7 @@ uint8_t *bp_fax_decode(const uint8_t *data, size_t len, int width, int height,
     bits.pos = 0;
     int sin_ref = 0;
     int con_eol = eol_required; /* las filas llevan EOL: lo dice /EndOfLine o ya se ha leído alguno */
+    bool alguna_con = false, alguna_sin = false; /* de las filas que siguen a la primera, las que empiezan con EOL y sin él */
 
     while (row < decode_rows) {
         int dim_2d = 0;
@@ -477,7 +502,8 @@ uint8_t *bp_fax_decode(const uint8_t *data, size_t len, int width, int height,
          * 2026-12-24), los ceros van delante de él y es su final lo que cae en un byte
          * entero (tabla 11 de ISO 32000-1): se busca antes de saltarse nada, porque
          * puede empezar en el byte a medias. */
-        if (byte_align && !(k >= 0 && con_eol && fax_at_eol_or_after_fill(&bits))) {
+        if (byte_align && !(k >= 0 && con_eol && !alguna_sin &&
+                            fax_eol_sin_alinear(&bits, k == 0 && !alguna_con, columns, cur, cap))) {
             size_t np = (bits.pos + 7u) & ~(size_t)7u;
             bits.pos = np <= bits.nbits ? np : bits.nbits;
         }
@@ -502,6 +528,7 @@ uint8_t *bp_fax_decode(const uint8_t *data, size_t len, int width, int height,
                 break;
             }
             if (found) con_eol = 1;
+            if (row > 0) *(found ? &alguna_con : &alguna_sin) = true;
             sin_retomar = !found;
             if (k > 0) {
                 int tag = fax_get_bit(&bits);
