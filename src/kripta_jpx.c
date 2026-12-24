@@ -1581,6 +1581,7 @@ bool kripta_jpx(const uint8_t *datos, size_t n, const kripta_jpx_op *op, int64_t
     img->w = (int)w;
     img->h = (int)h;
     img->comps = nk;
+    img->bits = col[can[0]] >= 0 ? 8 : d->c[comp[can[0]]].prec;
     img->px = px;
     img->alfa = alfa;
     px = alfa = NULL;

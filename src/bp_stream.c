@@ -1008,6 +1008,7 @@ typedef struct bp_image_info {
     bool is_dct;
     bool is_jpx;
     bool sin_cs;       /* el diccionario no da /ColorSpace */
+    int jpx_bits;      /* los de las muestras de un JPX, que salen a 8 */
     bool is_flate;
     bool is_raw;
     int predictor;
@@ -1401,6 +1402,7 @@ static uint8_t *bp_jpx(bp_doc *doc, bp_arena *arena, const bp_val *dict, const u
     if (!ok) return NULL;
     info->img_w = img.w;
     info->img_h = img.h;
+    info->jpx_bits = img.bits;
     if (info->sin_cs || info->comps != img.comps) {
         info->comps = img.comps;
         info->cs_type = img.comps == 1 ? BP_CS_GRAY : img.comps == 3 ? BP_CS_RGB : BP_CS_CMYK;
@@ -5297,6 +5299,11 @@ static int bp_pintar_imagen(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
     }
 
     if (has_colorkey && colorkey_n != info.comps) has_colorkey = false;
+    if (has_colorkey && info.jpx_bits > 0 && info.jpx_bits != 8 && info.cs_type != BP_CS_INDEXED) {
+        /* 8.9.6.4: los rangos van en las muestras del JPX, y aquí ya están a 8 bits. */
+        const double tope = ldexp(1.0, info.jpx_bits) - 1.0;
+        for (int i = 0; i < 2 * colorkey_n; i++) colorkey_vals[i] = floor(colorkey_vals[i] / tope * 255.0 + 0.5);
+    }
     bp_image_mask smask;
     memset(&smask, 0, sizeof(smask));
     bool smask_on = has_smask && bp_load_image_mask(doc, arena, smask_val, mask_is_stencil, &smask);

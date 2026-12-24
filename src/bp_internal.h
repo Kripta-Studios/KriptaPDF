@@ -778,6 +778,7 @@ typedef struct kripta_jpx_op {
 } kripta_jpx_op;
 typedef struct kripta_jpx_img {
     int w, h, comps;       /* comps: las pedidas, o 1 gris, 3 RGB, 4 CMYK */
+    int bits;              /* los que traía la primera componente */
     uint8_t *px, *alfa;    /* w x h x comps muestras y w x h de opacidad (o NULL), para free() */
     bool premultiplicada;
 } kripta_jpx_img;

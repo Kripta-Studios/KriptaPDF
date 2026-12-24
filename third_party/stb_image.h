@@ -3378,7 +3378,8 @@ static int stbi__process_frame_header(stbi__jpeg *z, int scan)
    if (s->img_y > STBI_MAX_DIMENSIONS) return stbi__err("too large","Very large image (corrupt?)");
    if (s->img_x > STBI_MAX_DIMENSIONS) return stbi__err("too large","Very large image (corrupt?)");
    c = stbi__get8(s);
-   if (c != 3 && c != 1 && c != 4) return stbi__err("bad component count","Corrupt JPEG");
+   // KriptaPDF: two components too (ISO 32000-1, 7.4.8)
+   if (c < 1 || c > 4) return stbi__err("bad component count","Corrupt JPEG");
    s->img_n = c;
    for (i=0; i < c; ++i) {
       z->img_comp[i].data = NULL;
@@ -4164,6 +4165,8 @@ static stbi_uc *load_jpeg_image(stbi__jpeg *z, int *out_x, int *out_y, int *comp
                stbi_uc *y = coutput[0];
                if (n == 1)
                   for (i=0; i < z->s->img_x; ++i) out[i] = y[i];
+               else if (z->s->img_n == 2) // KriptaPDF: the two components as they are
+                  for (i=0; i < z->s->img_x; ++i) { *out++ = y[i]; *out++ = coutput[1][i]; }
                else
                   for (i=0; i < z->s->img_x; ++i) { *out++ = y[i]; *out++ = 255; }
             }
@@ -4172,7 +4175,7 @@ static stbi_uc *load_jpeg_image(stbi__jpeg *z, int *out_x, int *out_y, int *comp
       stbi__cleanup_jpeg(z);
       *out_x = z->s->img_x;
       *out_y = z->s->img_y;
-      if (comp) *comp = (z->s->img_n == 4 && n == 4) ? 4 : z->s->img_n >= 3 ? 3 : 1; // KriptaPDF: 4 for raw CMYK
+      if (comp) *comp = (z->s->img_n == 4 && n == 4) ? 4 : z->s->img_n >= 3 ? 3 : z->s->img_n; // KriptaPDF: 4 for raw CMYK, 2 for two
       return output;
    }
 }
@@ -4213,7 +4216,7 @@ static int stbi__jpeg_info_raw(stbi__jpeg *j, int *x, int *y, int *comp)
    }
    if (x) *x = j->s->img_x;
    if (y) *y = j->s->img_y;
-   if (comp) *comp = j->s->img_n >= 3 ? 3 : 1;
+   if (comp) *comp = j->s->img_n >= 3 ? 3 : j->s->img_n; // KriptaPDF: 2 for two
    return 1;
 }
 
