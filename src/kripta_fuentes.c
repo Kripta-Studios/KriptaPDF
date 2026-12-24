@@ -782,9 +782,8 @@ static int kf_tt_por_unicode(const kfp_fuente *fp, uint32_t u) {
 static int kf_tt_por_nombre(const kfp_fuente *fp, const char *nm, uint32_t u) {
     int g = kf_tt_por_unicode(fp, u);
     if (g <= 0) {
-        for (int c = 0; c < 256 && g <= 0; c++) {
-            if (strcmp(kfp_nombre_base(2, c), nm) == 0) g = kfp_cmap(fp, 1, 0, (uint32_t)c);
-        }
+        const int c = kfp_cmap(fp, 1, 0, 0) >= 0 ? kfp_codigo_mac(nm) : -1;
+        if (c >= 0) g = kfp_cmap(fp, 1, 0, (uint32_t)c);
     }
     if (g <= 0) g = kfp_gid_nombre(fp, nm);
     return g > 0 ? g : 0;
@@ -831,6 +830,7 @@ static void kf_cargar_simple(bp_doc *doc, bp_arena *arena, const bp_val *fd, con
         if (strcmp(base->u.str.s, "WinAnsiEncoding") == 0) tabla = 1;
         else if (strcmp(base->u.str.s, "MacRomanEncoding") == 0) tabla = 2;
         else if (strcmp(base->u.str.s, "StandardEncoding") == 0) tabla = 0;
+        else if (strcmp(base->u.str.s, "MacExpertEncoding") == 0) tabla = 3;
     }
     int flags = (int)(bp_val_int(desc ? bp_dict_get_resolved(doc, arena, desc, "Flags") : NULL, 0) & 0xFFFF);
     bool simbolica = (flags & 4) != 0 && (flags & 32) == 0;

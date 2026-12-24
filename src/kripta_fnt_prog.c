@@ -146,6 +146,8 @@ typedef struct cff_idx {
 typedef struct cff_fd {
     cff_idx subrs;
     double defw, nomw;
+    bool propia;   /* su FontMatrix no es la de la fuente (kfp_fuente.fmat) */
+    double rel[6]; /* de su espacio de glifo al de la fuente */
 } cff_fd;
 
 typedef struct kfp_nom {
@@ -255,11 +257,27 @@ const char *kfp_nombre_base(int tabla, int codigo) {
     if (codigo < 0 || codigo > 255) return "";
     if (tabla == 1) return kfd_winansi[codigo];
     if (tabla == 2) return kfd_macroman[codigo];
+    if (tabla == 3) return kfd_macexpert[codigo];
     return kfd_standard[codigo];
+}
+
+/* Los de la codificación Roman de Mac OS que no están en la MacRomanEncoding de PDF (ISO 32000-1, tabla 115). */
+static const struct { unsigned char codigo; const char *nombre; } kfp_mac[] = {
+    {0xAD, "notequal"}, {0xB0, "infinity"}, {0xB2, "lessequal"}, {0xB3, "greaterequal"}, {0xB6, "partialdiff"},
+    {0xB7, "summation"}, {0xB8, "product"}, {0xB9, "pi"}, {0xBA, "integral"}, {0xBD, "Omega"}, {0xC3, "radical"},
+    {0xC5, "approxequal"}, {0xC6, "Delta"}, {0xD7, "lozenge"}, {0xDB, "Euro"}, {0xF0, "apple"}};
+
+int kfp_codigo_mac(const char *nombre) {
+    for (int c = 0; c < 256; c++)
+        if (strcmp(kfd_macroman[c], nombre) == 0) return c;
+    for (size_t i = 0; i < sizeof(kfp_mac) / sizeof(kfp_mac[0]); i++)
+        if (strcmp(kfp_mac[i].nombre, nombre) == 0) return kfp_mac[i].codigo;
+    return -1;
 }
 
 uint32_t kfp_unicode_base(int tabla, int codigo) {
     if (codigo < 0 || codigo > 255) return 0;
+    if (tabla == 3) return kfp_unicode_de_nombre(kfd_macexpert[codigo]);
     return kfd_unicode_base[(tabla == 1 || tabla == 2) ? tabla : 0][codigo];
 }
 
@@ -561,6 +579,11 @@ static int cmap_sub(const kfp_buf *b, size_t off, uint32_t code) {
         if (code < first || code - first >= cnt) return 0;
         return (int)r16(b, off + 10 + 2u * (size_t)(code - first));
     }
+    case 10: { /* como el 6, con códigos de 32 bits */
+        uint32_t first = r32(b, off + 12), cnt = r32(b, off + 16);
+        if (code < first || code - first >= cnt) return 0;
+        return (int)r16(b, off + 20 + 2u * (size_t)(code - first));
+    }
     case 12: {
         uint32_t ng = r32(b, off + 12);
         size_t g0 = off + 16;
@@ -703,6 +726,189 @@ static void tt_contorno(kfp_contorno_t *o, const kfp_xf *t, const uint8_t *fl, c
     co_close(o);
 }
 
+/* Los puntos de un glifo simple: sus banderas en *fl y las x y luego las y en *xy (npts de cada). Los reserva: los suelta
+ * quien llama, también si devuelve false (glifo roto; sin memoria, *mem queda en false). */
+static bool tt_puntos_simple(const kfp_buf *g, int nc, int npts, uint8_t **pfl, int32_t **pxy, bool *mem) {
+    size_t p = 10 + (size_t)nc * 2u;
+    p += 2u + r16(g, p);
+    if (p > g->n) return false;
+    uint8_t *fl = *pfl = (uint8_t *)malloc((size_t)npts);
+    int32_t *xy = *pxy = (int32_t *)malloc((size_t)npts * 2u * sizeof(int32_t));
+    if (!fl || !xy) {
+        *mem = false;
+        return false;
+    }
+    for (int i = 0; i < npts; i++) {
+        if (p >= g->n) return false;
+        uint8_t v = g->d[p++];
+        fl[i] = v;
+        if (v & 8) {
+            if (p >= g->n) return false;
+            int rep = g->d[p++];
+            while (rep-- > 0 && i + 1 < npts) fl[++i] = v;
+        }
+    }
+    for (int eje = 0; eje < 2; eje++) { /* x: byte (2) e igual o positivo (16); y: 4 y 32 */
+        const unsigned corto = 2u << eje, igual = 16u << eje;
+        int32_t *v = xy + eje * npts, act = 0;
+        for (int i = 0; i < npts; i++) {
+            if (fl[i] & corto) {
+                if (p >= g->n) return false;
+                int d = g->d[p++];
+                act += (fl[i] & igual) ? d : -d;
+            } else if (!(fl[i] & igual)) {
+                if (!cabe(g, p, 2)) return false;
+                act += rs16(g, p);
+                p += 2;
+            }
+            v[i] = act;
+        }
+    }
+    return true;
+}
+
+/* Un componente de un glifo compuesto: sus banderas, el glifo, sus dos argumentos y su escala. */
+typedef struct tt_componente {
+    unsigned fl;
+    int gid;
+    double a1, a2, m00, m01, m10, m11;
+} tt_componente;
+
+/* Lee el componente que empieza en *pp y deja *pp en el siguiente; false si no cabe. Los argumentos son un
+ * desplazamiento, con signo, o (sin ARGS_ARE_XY_VALUES) dos números de punto, sin él. */
+static bool tt_leer_componente(const kfp_buf *g, size_t *pp, tt_componente *c) {
+    size_t p = *pp;
+    if (!cabe(g, p, 4)) return false;
+    const unsigned fl = c->fl = r16(g, p);
+    if (!cabe(g, p, tt_componente_bytes(fl))) return false;
+    c->gid = (int)r16(g, p + 2);
+    p += 4;
+    if (fl & 1u) {
+        c->a1 = (fl & 2u) ? rs16(g, p) : (double)r16(g, p);
+        c->a2 = (fl & 2u) ? rs16(g, p + 2) : (double)r16(g, p + 2);
+        p += 4;
+    } else {
+        c->a1 = (fl & 2u) ? (int8_t)g->d[p] : (double)g->d[p];
+        c->a2 = (fl & 2u) ? (int8_t)g->d[p + 1] : (double)g->d[p + 1];
+        p += 2;
+    }
+    c->m00 = c->m11 = 1.0;
+    c->m01 = c->m10 = 0.0;
+    if (fl & 8u) {
+        c->m00 = c->m11 = rs16(g, p) / 16384.0;
+        p += 2;
+    } else if (fl & 0x40u) {
+        c->m00 = rs16(g, p) / 16384.0;
+        c->m11 = rs16(g, p + 2) / 16384.0;
+        p += 4;
+    } else if (fl & 0x80u) {
+        c->m00 = rs16(g, p) / 16384.0;
+        c->m01 = rs16(g, p + 2) / 16384.0;
+        c->m10 = rs16(g, p + 4) / 16384.0;
+        c->m11 = rs16(g, p + 6) / 16384.0;
+        p += 8;
+    }
+    *pp = p;
+    return true;
+}
+
+/* El desplazamiento de un componente que lo da con sus argumentos. */
+static void tt_desplazamiento(const tt_componente *c, double *dx, double *dy) {
+    *dx = c->a1;
+    *dy = c->a2;
+    if ((c->fl & 0x800u) && !(c->fl & 0x1000u)) {
+        *dx *= hypot(c->m00, c->m01);
+        *dy *= hypot(c->m10, c->m11);
+    }
+}
+
+/* Primero la transformación del componente c, desplazado (dx, dy), y luego la del glifo que lo lleva. */
+static kfp_xf tt_componer(const tt_componente *c, double dx, double dy, const kfp_xf *t) {
+    kfp_xf h;
+    h.a = c->m00 * t->a + c->m01 * t->c;
+    h.b = c->m00 * t->b + c->m01 * t->d;
+    h.c = c->m10 * t->a + c->m11 * t->c;
+    h.d = c->m10 * t->b + c->m11 * t->d;
+    h.e = dx * t->a + dy * t->c + t->e;
+    h.f = dx * t->b + dy * t->d + t->f;
+    return h;
+}
+
+/* Puntos (x, y) de los glifos que se van poniendo, en el orden en que los numera TrueType. */
+typedef struct tt_lista {
+    double *xy;
+    int n, cap;
+    bool err;
+} tt_lista;
+
+/* Añade a `l` los puntos del glifo, con la transformación t: los suyos o, si es compuesto, los de sus `hasta` primeros
+ * componentes. Un componente colocado por puntos (sin ARGS_ARE_XY_VALUES) va donde su punto a2, ya escalado, cae en el
+ * punto a1 de lo que lleva puesto el compuesto. *dx y *dy (si no son NULL) quedan en el desplazamiento del último. */
+static void tt_puntos(const kfp_fuente *f, int gid, kfp_xf t, tt_lista *l, int hasta, double *dx, double *dy, int prof,
+                      int *presu, long *pasos) {
+    if (prof > KFP_MAX_COMP || *presu <= 0 || l->err) return;
+    (*presu)--;
+    kfp_buf g = glyf_de(f, gid);
+    if (g.n < 10) return;
+    const int nc = rs16(&g, 0);
+    if (nc >= 0) {
+        if (nc == 0 || !cabe(&g, 10, (size_t)nc * 2u + 2u)) return;
+        const int npts = (int)r16(&g, 10 + 2u * (size_t)(nc - 1)) + 1;
+        *pasos += npts;
+        if (*pasos > KFP_MAX_PASOS) {
+            l->err = true;
+            return;
+        }
+        if (l->n + npts > l->cap) {
+            const int ncap = 2 * (l->n + npts);
+            double *nxy = (double *)realloc(l->xy, (size_t)ncap * 2u * sizeof(double));
+            if (!nxy) {
+                l->err = true;
+                return;
+            }
+            l->xy = nxy;
+            l->cap = ncap;
+        }
+        uint8_t *fl = NULL;
+        int32_t *xy = NULL;
+        bool mem = true;
+        if (tt_puntos_simple(&g, nc, npts, &fl, &xy, &mem)) {
+            for (int i = 0; i < npts; i++, l->n++) {
+                l->xy[2 * l->n] = t.a * xy[i] + t.c * xy[npts + i] + t.e;
+                l->xy[2 * l->n + 1] = t.b * xy[i] + t.d * xy[npts + i] + t.f;
+            }
+        } else {
+            l->err = true;
+        }
+        free(fl);
+        free(xy);
+        return;
+    }
+    const int base = l->n;
+    size_t p = 10;
+    tt_componente c;
+    for (int k = 0; k < hasta && k < KFP_MAX_COMP_TOTAL && !l->err && tt_leer_componente(&g, &p, &c); k++) {
+        double x = 0.0, y = 0.0;
+        if (c.fl & 2u) tt_desplazamiento(&c, &x, &y);
+        const int ini = l->n;
+        tt_puntos(f, c.gid, tt_componer(&c, x, y, &t), l, KFP_MAX_COMP_TOTAL, NULL, NULL, prof + 1, presu, pasos);
+        if (!(c.fl & 2u) && !l->err) {
+            const int64_t a = base + (int64_t)c.a1, b = ini + (int64_t)c.a2;
+            if (a < ini && b < l->n) { /* mueve lo recién puesto: el desplazamiento, en el espacio de t */
+                x = l->xy[2 * a] - l->xy[2 * b];
+                y = l->xy[2 * a + 1] - l->xy[2 * b + 1];
+                for (int i = ini; i < l->n; i++) {
+                    l->xy[2 * i] += x;
+                    l->xy[2 * i + 1] += y;
+                }
+            }
+        }
+        if (dx) *dx = x;
+        if (dy) *dy = y;
+        if (!(c.fl & 0x20u)) break;
+    }
+}
+
 static void tt_glifo(const kfp_fuente *f, int gid, kfp_xf t, kfp_contorno_t *o, int prof, int *presu,
                      long *pasos) {
     if (prof > KFP_MAX_COMP || *presu <= 0 || o->err) return;
@@ -716,150 +922,46 @@ static void tt_glifo(const kfp_fuente *f, int gid, kfp_xf t, kfp_contorno_t *o, 
     int nc = rs16(&g, 0);
     if (nc >= 0) {
         if (nc == 0) return;
-        size_t p = 10;
-        if (!cabe(&g, p, (size_t)nc * 2u + 2u)) return;
-        int npts = (int)r16(&g, p + 2u * (size_t)(nc - 1)) + 1;
+        if (!cabe(&g, 10, (size_t)nc * 2u + 2u)) return;
+        int npts = (int)r16(&g, 10 + 2u * (size_t)(nc - 1)) + 1;
         *pasos += npts; /* cada componente vuelve a leer los puntos de su glifo */
         if (*pasos > KFP_MAX_PASOS) {
             o->err = true;
             return;
         }
-        p += (size_t)nc * 2u;
-        p += 2u + r16(&g, p);
-        if (p > g.n) return;
-        uint8_t *fl = (uint8_t *)malloc((size_t)npts);
-        int32_t *xy = (int32_t *)malloc((size_t)npts * 2u * sizeof(int32_t));
-        if (!fl || !xy) {
-            free(fl);
-            free(xy);
-            o->err = true;
-            return;
-        }
-        int32_t *xs = xy, *ys = xy + npts;
-        bool ok = true;
-        for (int i = 0; i < npts && ok; i++) {
-            if (p >= g.n) {
-                ok = false;
-                break;
-            }
-            uint8_t v = g.d[p++];
-            fl[i] = v;
-            if (v & 8) {
-                if (p >= g.n) {
-                    ok = false;
-                    break;
-                }
-                int rep = g.d[p++];
-                while (rep-- > 0 && i + 1 < npts) fl[++i] = v;
-            }
-        }
-        int32_t x = 0;
-        for (int i = 0; i < npts && ok; i++) {
-            if (fl[i] & 2) {
-                if (p >= g.n) {
-                    ok = false;
-                    break;
-                }
-                int dx = g.d[p++];
-                x += (fl[i] & 16) ? dx : -dx;
-            } else if (!(fl[i] & 16)) {
-                if (!cabe(&g, p, 2)) {
-                    ok = false;
-                    break;
-                }
-                x += rs16(&g, p);
-                p += 2;
-            }
-            xs[i] = x;
-        }
-        int32_t y = 0;
-        for (int i = 0; i < npts && ok; i++) {
-            if (fl[i] & 4) {
-                if (p >= g.n) {
-                    ok = false;
-                    break;
-                }
-                int dy = g.d[p++];
-                y += (fl[i] & 32) ? dy : -dy;
-            } else if (!(fl[i] & 32)) {
-                if (!cabe(&g, p, 2)) {
-                    ok = false;
-                    break;
-                }
-                y += rs16(&g, p);
-                p += 2;
-            }
-            ys[i] = y;
-        }
-        if (ok) {
+        uint8_t *fl = NULL;
+        int32_t *xy = NULL;
+        bool mem = true;
+        if (tt_puntos_simple(&g, nc, npts, &fl, &xy, &mem)) {
             int ini = 0;
             for (int c = 0; c < nc; c++) {
                 int fin = (int)r16(&g, 10 + 2u * (size_t)c);
                 if (fin < ini || fin >= npts) break;
-                tt_contorno(o, &t, fl, xs, ys, ini, fin);
+                tt_contorno(o, &t, fl, xy, xy + npts, ini, fin);
                 ini = fin + 1;
             }
+        } else if (!mem) {
+            o->err = true;
         }
         free(fl);
         free(xy);
         return;
     }
-    /* compuesto */
     size_t p = 10;
-    for (int vuelta = 0; vuelta < KFP_MAX_COMP_TOTAL; vuelta++) {
-        if (!cabe(&g, p, 4)) return;
-        unsigned fl = r16(&g, p);
-        int gi = (int)r16(&g, p + 2);
-        p += 4;
-        double a1, a2;
-        if (fl & 1u) {
-            if (!cabe(&g, p, 4)) return;
-            a1 = rs16(&g, p);
-            a2 = rs16(&g, p + 2);
-            p += 4;
-        } else {
-            if (!cabe(&g, p, 2)) return;
-            a1 = (int8_t)g.d[p];
-            a2 = (int8_t)g.d[p + 1];
-            p += 2;
-        }
-        double m00 = 1.0, m01 = 0.0, m10 = 0.0, m11 = 1.0;
-        if (fl & 8u) {
-            if (!cabe(&g, p, 2)) return;
-            m00 = m11 = rs16(&g, p) / 16384.0;
-            p += 2;
-        } else if (fl & 0x40u) {
-            if (!cabe(&g, p, 4)) return;
-            m00 = rs16(&g, p) / 16384.0;
-            m11 = rs16(&g, p + 2) / 16384.0;
-            p += 4;
-        } else if (fl & 0x80u) {
-            if (!cabe(&g, p, 8)) return;
-            m00 = rs16(&g, p) / 16384.0;
-            m01 = rs16(&g, p + 2) / 16384.0;
-            m10 = rs16(&g, p + 4) / 16384.0;
-            m11 = rs16(&g, p + 6) / 16384.0;
-            p += 8;
-        }
+    tt_componente c;
+    for (int k = 0; k < KFP_MAX_COMP_TOTAL && tt_leer_componente(&g, &p, &c); k++) {
         double dx = 0.0, dy = 0.0;
-        if (fl & 2u) { /* los argumentos son un desplazamiento (si no, índices de punto: sin soporte) */
-            dx = a1;
-            dy = a2;
-            if ((fl & 0x800u) && !(fl & 0x1000u)) {
-                dx *= hypot(m00, m01);
-                dy *= hypot(m10, m11);
-            }
+        if (c.fl & 2u) {
+            tt_desplazamiento(&c, &dx, &dy);
+        } else { /* por puntos: hay que poner los anteriores para saber dónde caen */
+            tt_lista l = {NULL, 0, 0, false};
+            int cupo = KFP_MAX_COMP_TOTAL;
+            tt_puntos(f, gid, KFP_XF_ID, &l, k + 1, &dx, &dy, prof, &cupo, pasos);
+            free(l.xy);
+            if (l.err) dx = dy = 0.0;
         }
-        /* hijo: primero la transformación del componente, luego la del padre */
-        kfp_xf h;
-        h.a = m00 * t.a + m01 * t.c;
-        h.b = m00 * t.b + m01 * t.d;
-        h.c = m10 * t.a + m11 * t.c;
-        h.d = m10 * t.b + m11 * t.d;
-        h.e = dx * t.a + dy * t.c + t.e;
-        h.f = dx * t.b + dy * t.d + t.f;
-        tt_glifo(f, gi, h, o, prof + 1, presu, pasos);
-        if (!(fl & 0x20u)) return;
+        tt_glifo(f, c.gid, tt_componer(&c, dx, dy, &t), o, prof + 1, presu, pasos);
+        if (!(c.fl & 0x20u)) return;
     }
 }
 
@@ -871,17 +973,12 @@ static int post_estandar(const char *nombre) {
         "Thorn", "thorn", "minus", "multiply", "onesuperior", "twosuperior", "threesuperior", "onehalf", "onequarter",
         "threequarters", "franc", "Gbreve", "gbreve", "Idotaccent", "Scedilla", "scedilla", "Cacute", "cacute",
         "Ccaron", "ccaron", "dcroat"};
-    /* los de MacRoman que no están en la MacRomanEncoding de PDF (ISO 32000-1, anexo D) */
-    static const struct { unsigned char codigo; const char *nombre; } mac[] = {
-        {0xAD, "notequal"}, {0xB0, "infinity"}, {0xB2, "lessequal"}, {0xB3, "greaterequal"}, {0xB6, "partialdiff"},
-        {0xB7, "summation"}, {0xB8, "product"}, {0xB9, "pi"}, {0xBA, "integral"}, {0xBD, "Omega"}, {0xC3, "radical"},
-        {0xC5, "approxequal"}, {0xC6, "Delta"}, {0xD7, "lozenge"}, {0xF0, "apple"}};
     for (int c = 0x20; c <= 0xFF; c++) {
         const char *n = c == 0x7F || c == 0xCA ? NULL : kfp_nombre_base(2, c);
         if (n && strcmp(n, nombre) == 0) return c < 0x7F ? c - 0x20 + 3 : c - 0x80 + 98;
     }
-    for (size_t i = 0; i < sizeof(mac) / sizeof(mac[0]); i++)
-        if (strcmp(mac[i].nombre, nombre) == 0) return mac[i].codigo - 0x80 + 98;
+    for (size_t i = 0; i < sizeof(kfp_mac) / sizeof(kfp_mac[0]); i++)
+        if (strcmp(kfp_mac[i].nombre, nombre) == 0) return kfp_mac[i].codigo - 0x80 + 98;
     for (size_t i = 0; i < sizeof(resto) / sizeof(resto[0]); i++)
         if (strcmp(resto[i], nombre) == 0) return 226 + (int)i;
     return -1;
@@ -1078,6 +1175,52 @@ static int cff_gid_de_sid(const kfp_fuente *f, int sid) {
     return kfp_clave_gid(f, (uint32_t)sid);
 }
 
+/* m1 y después m2. */
+static void mat_por(const double m1[6], const double m2[6], double r[6]) {
+    r[0] = m1[0] * m2[0] + m1[1] * m2[2];
+    r[1] = m1[0] * m2[1] + m1[1] * m2[3];
+    r[2] = m1[2] * m2[0] + m1[3] * m2[2];
+    r[3] = m1[2] * m2[1] + m1[3] * m2[3];
+    r[4] = m1[4] * m2[0] + m1[5] * m2[2] + m2[4];
+    r[5] = m1[4] * m2[1] + m1[5] * m2[3] + m2[5];
+}
+
+static bool mat_vale(const double m[6]) {
+    for (int k = 0; k < 6; k++) {
+        if (!(fabs(m[k]) < 1e6)) return false;
+    }
+    return (m[0] != 0.0 || m[1] != 0.0) && (m[2] != 0.0 || m[3] != 0.0);
+}
+
+/* La FontMatrix del diccionario i del FDArray (nota 5176, 9). Las fuentes CID suelen llevarla ahí: si el Top DICT no
+ * trae una, vale la suya, y si la traen los dos, se componen. La matriz de la fuente es la del primero; los glifos de
+ * otro que tenga una distinta pasan antes por la suya relativa a esa. */
+static void cff_matriz_fd(kfp_fuente *f, const cff_top *top, const cff_top *ft, int i) {
+    static const double mil[6] = {0.001, 0.0, 0.0, 0.001, 0.0, 0.0};
+    double m[6], inv[6];
+    const double *arriba = top->hay_fmat && mat_vale(top->fmat) ? top->fmat : NULL;
+    memcpy(m, arriba ? arriba : mil, sizeof(m));
+    if (ft->hay_fmat && mat_vale(ft->fmat)) {
+        if (arriba) mat_por(ft->fmat, arriba, m);
+        else memcpy(m, ft->fmat, sizeof(m));
+        if (!mat_vale(m)) return;
+    }
+    if (i == 0) {
+        memcpy(f->fmat, m, sizeof(m));
+        return;
+    }
+    const double *b = f->fmat, det = b[0] * b[3] - b[1] * b[2];
+    if (memcmp(m, b, sizeof(m)) == 0 || !(fabs(det) > 1e-30)) return;
+    inv[0] = b[3] / det;
+    inv[1] = -b[1] / det;
+    inv[2] = -b[2] / det;
+    inv[3] = b[0] / det;
+    inv[4] = (b[2] * b[5] - b[3] * b[4]) / det;
+    inv[5] = (b[1] * b[4] - b[0] * b[5]) / det;
+    mat_por(m, inv, f->fds[i].rel);
+    f->fds[i].propia = mat_vale(f->fds[i].rel);
+}
+
 static bool cff_abrir(kfp_fuente *f) {
     const kfp_buf *b = &f->cff;
     if (b->n < 4) return false;
@@ -1124,32 +1267,7 @@ static bool cff_abrir(kfp_fuente *f) {
             memset(&ft, 0, sizeof(ft));
             if (fdd.d) cff_dict(&fdd, &ft);
             cff_priv(b, &ft, &f->fds[i]);
-            /* las fuentes CID suelen llevar la FontMatrix en los diccionarios del FDArray: si el
-             * Top DICT no trae una, vale la del primero (y si trae las dos, se componen) */
-            if (i == 0 && ft.hay_fmat) {
-                bool bien = true;
-                for (int k = 0; k < 6; k++) {
-                    if (!(fabs(ft.fmat[k]) < 1e6)) bien = false;
-                }
-                if (bien && (ft.fmat[0] != 0.0 || ft.fmat[1] != 0.0) && (ft.fmat[2] != 0.0 || ft.fmat[3] != 0.0)) {
-                    if (!top.hay_fmat) {
-                        memcpy(f->fmat, ft.fmat, sizeof(f->fmat));
-                    } else {
-                        double t[6], *m1 = ft.fmat, *m2 = f->fmat;
-                        t[0] = m1[0] * m2[0] + m1[1] * m2[2];
-                        t[1] = m1[0] * m2[1] + m1[1] * m2[3];
-                        t[2] = m1[2] * m2[0] + m1[3] * m2[2];
-                        t[3] = m1[2] * m2[1] + m1[3] * m2[3];
-                        t[4] = m1[4] * m2[0] + m1[5] * m2[2] + m2[4];
-                        t[5] = m1[4] * m2[1] + m1[5] * m2[3] + m2[5];
-                        bool ok2 = true;
-                        for (int k = 0; k < 6; k++) {
-                            if (!(fabs(t[k]) < 1e6)) ok2 = false;
-                        }
-                        if (ok2 && (t[0] != 0.0 || t[1] != 0.0) && (t[2] != 0.0 || t[3] != 0.0)) memcpy(f->fmat, t, sizeof(t));
-                    }
-                }
-            }
+            cff_matriz_fd(f, &top, &ft, i);
         }
         /* FDSelect */
         size_t fso;
@@ -1201,9 +1319,10 @@ static bool cff_abrir(kfp_fuente *f) {
         }
     } else {
         /* Charsets predefinidos (nota 5176, 13 y apéndice C): ISOAdobe (0) es SID = GID; Expert (1) y ExpertSubset (2)
-         * tienen su lista. Una fuente CID no puede usarlos, y un desplazamiento que no vale se queda en ISOAdobe. */
+         * tienen su lista. Una fuente CID no puede usarlos: con uno, el CID es el glifo, sin el límite de los 228 de
+         * ISOAdobe. Un desplazamiento que no vale se queda en ISOAdobe. */
         const uint16_t *lista = NULL;
-        int n = 229;
+        int n = f->cid ? KFP_MAX_GLIFOS : 229;
         if (!f->cid && top.charset == 1.0) {
             lista = kfd_cff_expert;
             n = KFD_N_CFF_EXPERT;
@@ -1658,12 +1777,18 @@ static void t2_glifo(const kfp_fuente *f, int gid, kfp_xf t, kfp_contorno_t *o, 
     int fdi = f->fdsel ? f->fdsel[gid] : 0;
     if (fdi >= f->n_fd) fdi = 0;
     s->fd = &f->fds[fdi];
+    if (s->fd->propia) { /* primero, del espacio de glifo de su diccionario al de la fuente */
+        const double *r = s->fd->rel;
+        s->t = (kfp_xf){r[0] * t.a + r[1] * t.c, r[0] * t.b + r[1] * t.d, r[2] * t.a + r[3] * t.c, r[2] * t.b + r[3] * t.d,
+                        r[4] * t.a + r[5] * t.c + t.e, r[4] * t.b + r[5] * t.d + t.f};
+    }
     s->seac = seac;
     s->pasos = *pasos;
     t2_correr(s, cs, 0);
     t2_cerrar(s);
     *pasos = s->pasos;
     if (s->mal) o->err = true;
+    if (s->fd->propia) s->ancho *= s->fd->rel[0];
     if (ancho && s->hay_w && fabs(s->ancho) < KFP_MAX_COORD) *ancho = s->ancho;
     free(s);
 }
@@ -1874,6 +1999,14 @@ static bool t1_abrir(kfp_fuente *f) {
         const uint8_t *t = t1_tok(&q, ce, &tl);
         if (!tok_es(t, tl, "StandardEncoding")) {
             f->t1_cod_std = false;
+            if (tl == 1 && t[0] == '[') { /* escrita como una lista: un nombre por código */
+                for (int c = 0; c < 256 && (t = t1_tok(&q, ce, &tl)) && t[0] == '/'; c++) {
+                    if (tl == 1 || tl > 65535 || tok_es(t, tl, "/.notdef")) continue;
+                    f->t1_cod[c].off = (uint32_t)(t + 1 - d);
+                    f->t1_cod[c].len = (uint16_t)(tl - 1);
+                }
+                t = NULL;
+            }
             for (int vueltas = 0; vueltas < 20000 && t; vueltas++) {
                 if (tok_es(t, tl, "def") || tok_es(t, tl, "readonly")) break;
                 if (tok_es(t, tl, "dup")) {

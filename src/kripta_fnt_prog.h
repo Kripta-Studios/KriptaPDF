@@ -68,9 +68,12 @@ int kfp_cmap(const kfp_fuente *f, int plataforma, int codificacion, uint32_t cod
 
 /* Nombre de glifo -> Unicode (Adobe Glyph List, uniXXXX, uXXXX[XX]; sin el sufijo tras '.'). 0 si no. */
 uint32_t kfp_unicode_de_nombre(const char *nombre);
-/* Tablas de codificación base: 0 Standard, 1 WinAnsi, 2 MacRoman. Devuelve "" para .notdef. */
+/* Tablas de codificación base: 0 Standard, 1 WinAnsi, 2 MacRoman, 3 MacExpert. Devuelve "" para .notdef. */
 const char *kfp_nombre_base(int tabla, int codigo);
-/* kfp_unicode_de_nombre(kfp_nombre_base(tabla, codigo)), de una tabla: sin buscar en la AGL. */
+/* Código de un nombre en la codificación Roman de Mac OS: la MacRomanEncoding con los cambios de la tabla 115 de
+ * ISO 32000-1; -1 si no está. */
+int kfp_codigo_mac(const char *nombre);
+/* kfp_unicode_de_nombre(kfp_nombre_base(tabla, codigo)), de una tabla (menos la 3): sin buscar en la AGL. */
 uint32_t kfp_unicode_base(int tabla, int codigo);
 
 #endif /* KRIPTA_FNT_PROG_H */
