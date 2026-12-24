@@ -4043,6 +4043,16 @@ static void stbi__YCbCr_to_RGB_row(stbi_uc *out, const stbi_uc *y, const stbi_uc
 }
 
 // KriptaPDF: three rows of samples into one of RGB, as much as fits in whole vectors; returns how many pixels it did
+#ifdef STBI__SSE2
+// four RGBx pixels into 12 bytes; it writes 14
+stbi_inline static void stbi__poner_rgbx(stbi_uc *out, __m128i v)
+{
+   const __m128i par = _mm_set_epi32(0, 0xffffff, 0, 0xffffff), impar = _mm_set_epi32(0xffff, (int) 0xff000000u, 0xffff, (int) 0xff000000u);
+   v = _mm_or_si128(_mm_and_si128(v, par), _mm_and_si128(_mm_srli_epi64(v, 8), impar));
+   _mm_storel_epi64((__m128i *) out, v);
+   _mm_storel_epi64((__m128i *) (out + 6), _mm_unpackhi_epi64(v, v));
+}
+#endif
 static int stbi__juntar_rgb(stbi_uc *out, const stbi_uc *r, const stbi_uc *g, const stbi_uc *b, int count)
 {
    int i = 0;
@@ -4053,6 +4063,13 @@ static int stbi__juntar_rgb(stbi_uc *out, const stbi_uc *r, const stbi_uc *g, co
       o.val[1] = vld1q_u8(g+i);
       o.val[2] = vld1q_u8(b+i);
       vst3q_u8(out + 3*i, o);
+   }
+#elif defined(STBI__SSE2)
+   for (; i+8 < count; i += 8) {
+      __m128i rg = _mm_unpacklo_epi8(_mm_loadl_epi64((const __m128i *) (r+i)), _mm_loadl_epi64((const __m128i *) (g+i)));
+      __m128i bx = _mm_unpacklo_epi8(_mm_loadl_epi64((const __m128i *) (b+i)), _mm_setzero_si128());
+      stbi__poner_rgbx(out + 3*i, _mm_unpacklo_epi16(rg, bx));
+      stbi__poner_rgbx(out + 3*i + 12, _mm_unpackhi_epi16(rg, bx));
    }
 #endif
    STBI_NOTUSED(out); STBI_NOTUSED(r); STBI_NOTUSED(g); STBI_NOTUSED(b); STBI_NOTUSED(count);
@@ -4068,7 +4085,8 @@ static void stbi__YCbCr_to_RGB_simd(stbi_uc *out, stbi_uc const *y, stbi_uc cons
    // step == 3 is pretty ugly on the final interleave, and i'm not convinced
    // it's useful in practice (you wouldn't use it for textures, for example).
    // so just accelerate step == 4 case.
-   if (step == 4) {
+   // KriptaPDF: step 3 too, which is what a page needs
+   if (step == 4 || step == 3) {
       // this is a fairly straightforward implementation and not super-optimized.
       __m128i signflip  = _mm_set1_epi8(-0x80);
       __m128i cr_const0 = _mm_set1_epi16(   (short) ( 1.40200f*4096.0f+0.5f));
@@ -4078,7 +4096,7 @@ static void stbi__YCbCr_to_RGB_simd(stbi_uc *out, stbi_uc const *y, stbi_uc cons
       __m128i y_bias = _mm_set1_epi8((char) (unsigned char) 128);
       __m128i xw = _mm_set1_epi16(255); // alpha channel
 
-      for (; i+7 < count; i += 8) {
+      for (; i + (step == 3 ? 8 : 7) < count; i += 8) {
          // load
          __m128i y_bytes = _mm_loadl_epi64((__m128i *) (y+i));
          __m128i cr_bytes = _mm_loadl_epi64((__m128i *) (pcr+i));
@@ -4118,9 +4136,14 @@ static void stbi__YCbCr_to_RGB_simd(stbi_uc *out, stbi_uc const *y, stbi_uc cons
          __m128i o1 = _mm_unpackhi_epi16(t0, t1);
 
          // store
-         _mm_storeu_si128((__m128i *) (out + 0), o0);
-         _mm_storeu_si128((__m128i *) (out + 16), o1);
-         out += 32;
+         if (step == 3) {
+            stbi__poner_rgbx(out, o0);
+            stbi__poner_rgbx(out + 12, o1);
+         } else {
+            _mm_storeu_si128((__m128i *) (out + 0), o0);
+            _mm_storeu_si128((__m128i *) (out + 16), o1);
+         }
+         out += 8*step;
       }
    }
 #endif
