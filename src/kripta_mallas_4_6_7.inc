@@ -7,6 +7,8 @@
  * de los tipos 6 y 7 empiezan en un byte, como hacen los demás lectores); coordenadas y componentes con
  * /Decode. Con /Function cada vértice lleva un solo valor t y el color sale de la función al pintar.
  * Tipo 4: banderas 0 (triángulo nuevo, tres vértices), 1 (vb, vc, nuevo) y 2 (va, vc, nuevo).
+ * Tipo 5: solo con /Function y hasta BP_MALLA5_MAX_TRI triángulos (bp_malla5_funcion): lo que se interpola es t y no el
+ * color. Las demás, y las que pasan de ahí, cuyas celdas son de pocos píxeles, las pinta bp_render_shading_type5.
  * Tipos 6 y 7: bandera 0, parche completo (12 o 16 puntos y 4 colores); 1, 2 y 3 comparten el borde del
  * parche anterior (puntos 4-7, 7-10 o 10-12 y 1; colores 2-3, 3-4 o 4-1) y traen 8 o 12 puntos y 2 colores.
  * Un parche de Coons se pasa a tensor con los cuatro puntos interiores de 8.7.4.5.8; el parche se evalúa
@@ -20,6 +22,7 @@
 #define BP_MALLA_MAX_TRI   (1u << 22)
 #define BP_MALLA_MAX_PIX   (1ull << 28)
 #define BP_MALLA_MAX_COMPS 8
+#define BP_MALLA5_MAX_TRI  (1u << 19)
 
 typedef struct {
     const uint8_t *d;
@@ -259,7 +262,8 @@ static void bp_malla_parche(bp_malla_ctx *m, const double pts[16][2], bool tenso
     }
 }
 
-/* Dibuja un sombreado de malla tipo 4, 6 o 7. Devuelve 0 si lo dibujó (aunque sea en parte), -1 si no. */
+/* Dibuja un sombreado de malla tipo 4, 5 (con lo dicho arriba), 6 o 7. Devuelve 0 si lo dibujó (aunque sea en parte),
+ * -1 si no y -2 si es del tipo 5 y no es de las de aquí. */
 int bp_render_shading_mesh(bp_doc *doc, bp_arena *arena, const bp_val *sh_stm, bp_mat ctm,
                            const uint8_t *clip_mask, const int *caja, float alpha, bp_blend_mode bm,
                            bp_surface *surf) {
@@ -269,14 +273,16 @@ int bp_render_shading_mesh(bp_doc *doc, bp_arena *arena, const bp_val *sh_stm, b
     bp_val *dict = st->u.stream.dict;
     if (!dict || dict->type != BP_VAL_DICT) return -1;
     int tipo = (int)bp_val_int(bp_dict_get_resolved(doc, arena, dict, "ShadingType"), 0);
-    if (tipo != 4 && tipo != 6 && tipo != 7) return -1;
+    if (tipo < 4 || tipo > 7) return -1;
+    const int64_t por_fila = tipo == 5 ? bp_val_int(bp_dict_get_resolved(doc, arena, dict, "VerticesPerRow"), 0) : 0;
+    if (tipo == 5 && (por_fila < 2 || por_fila > (int64_t)BP_MALLA5_MAX_TRI || !bp_dict_get(dict, "Function"))) return -2;
     int bcoord = (int)bp_val_int(bp_dict_get_resolved(doc, arena, dict, "BitsPerCoordinate"), 0);
     int bcomp = (int)bp_val_int(bp_dict_get_resolved(doc, arena, dict, "BitsPerComponent"), 0);
     int bflag = (int)bp_val_int(bp_dict_get_resolved(doc, arena, dict, "BitsPerFlag"), 0);
     if (bcoord != 1 && bcoord != 2 && bcoord != 4 && bcoord != 8 && bcoord != 12 && bcoord != 16 &&
         bcoord != 24 && bcoord != 32) return -1;
     if (bcomp != 1 && bcomp != 2 && bcomp != 4 && bcomp != 8 && bcomp != 12 && bcomp != 16) return -1;
-    if (bflag != 2 && bflag != 4 && bflag != 8) return -1;
+    if (tipo != 5 && bflag != 2 && bflag != 4 && bflag != 8) return -1;
 
     bp_cs_info cs; /* como en el tipo 5: un espacio que no se entiende queda en el de omisión */
     bp_cs_init(doc, arena, bp_dict_get_resolved(doc, arena, dict, "ColorSpace"), &cs);
@@ -315,6 +321,17 @@ int bp_render_shading_mesh(bp_doc *doc, bp_arena *arena, const bp_val *sh_stm, b
         bp_cs_destroy(&cs);
         return -1;
     }
+    if (tipo == 5) {
+        const size_t vertice = ((size_t)(2 * bcoord + nc * bcomp) + 7u) / 8u;
+        const size_t filas = len / (vertice * (size_t)por_fila);
+        if (filas > 1 && (filas - 1) * (size_t)(por_fila - 1) > BP_MALLA5_MAX_TRI / 2u) {
+            free(data);
+            if (has_fn) bp_sh_func_destroy(&fn);
+            bp_cs_destroy(&cs);
+            return -2;
+        }
+    }
+    bp_malla_v *fila[2] = {NULL, NULL}; /* las dos últimas del tipo 5 */
     bp_malla_bits b = {data, len * 8u, 0};
     bp_malla_ctx m;
     memset(&m, 0, sizeof(m));
@@ -380,6 +397,21 @@ int bp_render_shading_mesh(bp_doc *doc, bp_arena *arena, const bp_val *sh_stm, b
             }
             bp_malla_tri(&m, &va, &vb, &vc);
         }
+    } else if (tipo == 5) {
+        fila[0] = (bp_malla_v *)calloc((size_t)por_fila, sizeof(bp_malla_v));
+        fila[1] = (bp_malla_v *)calloc((size_t)por_fila, sizeof(bp_malla_v));
+        for (int64_t f = 0; fila[0] && fila[1] && !m.lleno; f++) {
+            bp_malla_v *de = fila[(f + 1) & 1], *a = fila[f & 1];
+            for (int64_t i = 0; i < por_fila; i++) {
+                BP_MALLA_PUNTO(a[i].x, a[i].y);
+                BP_MALLA_COLOR(a[i].c);
+                bp_malla_alinear(&b);
+            }
+            for (int64_t i = 0; f > 0 && i + 1 < por_fila; i++) {
+                bp_malla_tri(&m, &de[i], &de[i + 1], &a[i]);
+                bp_malla_tri(&m, &de[i + 1], &a[i + 1], &a[i]);
+            }
+        }
     } else {
         bool tensor = (tipo == 7);
         int npts = tensor ? 16 : 12;
@@ -417,8 +449,24 @@ int bp_render_shading_mesh(bp_doc *doc, bp_arena *arena, const bp_val *sh_stm, b
 #undef BP_MALLA_PUNTO
 #undef BP_MALLA_COLOR
 fin:
+    free(fila[0]);
+    free(fila[1]);
     free(data);
     if (has_fn) bp_sh_func_destroy(&fn);
     bp_cs_destroy(&cs);
     return 0;
+}
+
+/* La malla de tipo 5 con /Function, a surf o, si out_rgba8 no es NULL, a él, que está a cero. */
+static int bp_malla5_funcion(bp_doc *doc, bp_arena *arena, const bp_val *sh_stm, bp_mat ctm, const uint8_t *clip_mask,
+                             float alpha, bp_blend_mode bm, bp_surface *surf, uint8_t *out_rgba8) {
+    if (!out_rgba8) return bp_render_shading_mesh(doc, arena, sh_stm, ctm, clip_mask, NULL, alpha, bm, surf);
+    const size_t n = (size_t)surf->w * (size_t)surf->h * 4u;
+    float *rgba = (float *)calloc(n, sizeof(float));
+    if (!rgba) return -1;
+    bp_surface ts = {surf->w, surf->h, rgba, false, NULL, surf->muestras};
+    const int r = bp_render_shading_mesh(doc, arena, sh_stm, ctm, NULL, NULL, 1.0f, BP_BM_NORMAL, &ts);
+    for (size_t i = 0; r == 0 && i < n; i++) out_rgba8[i] = (uint8_t)(bp_clampf(rgba[i], 0.0f, 1.0f) * 255.0f + 0.5f);
+    free(rgba);
+    return r;
 }

@@ -2530,6 +2530,9 @@ static int bp_sh5_pf_on_wave(uint64_t total_out_so_far, void *vctx) {
     return 0;
 }
 
+static int bp_malla5_funcion(bp_doc *doc, bp_arena *arena, const bp_val *sh_stm, bp_mat ctm, const uint8_t *clip_mask,
+                             float alpha, bp_blend_mode bm, bp_surface *surf, uint8_t *out_rgba8);
+
 static int bp_render_shading_type5_impl(bp_doc *doc, bp_arena *arena, const bp_val *sh_stm,
                                         bp_mat ctm, const uint8_t *clip_mask,
                                         float alpha, bp_blend_mode bm, bp_surface *surf,
@@ -2542,6 +2545,11 @@ static int bp_render_shading_type5_impl(bp_doc *doc, bp_arena *arena, const bp_v
     if (!resolved || resolved->type != BP_VAL_STREAM) return -1;
     bp_val *dict = resolved->u.stream.dict;
     if (!dict || dict->type != BP_VAL_DICT) return -1;
+
+    if (bp_dict_get(dict, "Function")) { /* t se interpola y la función se aplica en cada píxel (8.7.4.5.5) */
+        const int r = bp_malla5_funcion(doc, arena, resolved, ctm, clip_mask, alpha, bm, surf, out_rgba8);
+        if (r != -2) return r;
+    }
 
     int bpc = (int)bp_val_int(bp_dict_get_resolved(doc, arena, dict, "BitsPerCoordinate"), 0);
     int bpcomp = (int)bp_val_int(bp_dict_get_resolved(doc, arena, dict, "BitsPerComponent"), 0);
