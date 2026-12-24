@@ -36,6 +36,7 @@
 #define BP_GRUPO_PINTURA_MIN (1LL << 22)
 #define BP_GRUPO_MAX_RECURSOS 4096
 #define BP_GRUPO_MAX_RECURSOS_SIN 512 /* de un formulario sin /Group */
+#define BP_GRUPO_MAX_HEREDADOS 64     /* /ExtGState heredados que se miran en cada Do */
 #define BP_GRUPO_MAX_PROF 16
 
 /* Presupuesto de la página de wpx x hpx píxeles: BP_GRUPO_PINTURA_PAGINA veces sus píxeles, al menos
@@ -167,9 +168,44 @@ static uint8_t *bp_grupo_memo(bp_doc *doc) {
     return m;
 }
 
+/* ¿Tiene el contenido del formulario un operador gs o Do? Se recuerda por objeto: no depende de quién lo dibuja. Se busca la
+ * palabra suelta, así que una cadena que la lleve cuenta como si lo fuera; sin contenido, que sí. */
+static bool bp_grupo_usa_gs(bp_doc *doc, bp_arena *arena, const bp_val *form_stm) {
+    enum { NO = 6, SI = 7 }; /* distintos de los de bp_grupo_modo */
+    const int num = form_stm->u.stream.obj_num;
+    uint8_t *memo = num > 0 ? bp_grupo_memo(doc) : NULL;
+    if (num >= doc->grupo_memo_n) memo = NULL;
+    const int antes = memo ? __atomic_load_n(&memo[num], __ATOMIC_RELAXED) : 0;
+    if (antes) return antes == SI;
+    size_t n = 0;
+    uint8_t *d = bp_decode_stream(doc, arena, form_stm, &n);
+    bool usa = !d;
+    for (size_t i = 0; !usa && i + 2 <= n; i++) {
+        usa = ((d[i] == 'g' && d[i + 1] == 's') || (d[i] == 'D' && d[i + 1] == 'o')) && (i == 0 || (bp_cc[d[i - 1]] & BP_CC_STOP)) &&
+              (i + 2 == n || (bp_cc[d[i + 2]] & BP_CC_STOP));
+    }
+    free(d);
+    if (memo) __atomic_store_n(&memo[num], (uint8_t)(usa ? SI : NO), __ATOMIC_RELAXED);
+    return usa;
+}
+
+/* ¿Puede fundirse algo de un formulario que hereda sus recursos, res? Hace falta un modo de fusión en sus /ExtGState, que no
+ * se recuerda porque depende de quién lo dibuja (se miran solo esos, y con más de BP_GRUPO_MAX_HEREDADOS se da por que no),
+ * y que el contenido pueda ponerlo, él o un formulario suyo. */
+static bool bp_grupo_funde_heredado(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, const bp_val *res) {
+    const bp_val *d = res && res->type == BP_VAL_DICT ? bp_dict_get_resolved(doc, arena, res, "ExtGState") : NULL;
+    if (!d || d->type != BP_VAL_DICT || d->u.dict.len > BP_GRUPO_MAX_HEREDADOS) return false;
+    for (int i = 0; i < d->u.dict.len; i++) {
+        const bp_val *o = bp_resolve(doc, arena, d->u.dict.kvs[i].val);
+        if (o && o->type == BP_VAL_DICT && bp_grupo_bm_funde(bp_dict_get_resolved(doc, arena, o, "BM")))
+            return bp_grupo_usa_gs(doc, arena, form_stm);
+    }
+    return false;
+}
+
 /* Qué pide el /Group del formulario form_stm: 0 (el camino de siempre) o BP_GRUPO_NO_AISLADO | BP_GRUPO_KNOCKOUT. Un
- * formulario sin /Group no es un grupo: sus objetos se funden con lo que hay debajo, como en uno no aislado. Se mira solo
- * si trae sus /Resources, y con más de BP_GRUPO_MAX_RECURSOS_SIN sigue el camino de siempre.
+ * formulario sin /Group no es un grupo: sus objetos se funden con lo que hay debajo, como en uno no aislado. Si hereda los
+ * /Resources basta con bp_grupo_funde_heredado, y con más de BP_GRUPO_MAX_RECURSOS_SIN sigue el camino de siempre.
  * Lo que dice bp_grupo_funde se recuerda por objeto: el de los /Resources si van aparte, que pueden ser de muchos
  * formularios, o el del formulario (si los hereda, depende de quién lo dibuja y no se recuerda). */
 static int bp_grupo_modo(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, const bp_val *form_res) {
@@ -178,7 +214,7 @@ static int bp_grupo_modo(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, c
     bp_val *g = bp_dict_get_resolved(doc, arena, fdict, "Group");
     if (g && (g->type != BP_VAL_DICT || !bp_val_is_name(bp_dict_get_resolved(doc, arena, g, "S"), "Transparency")))
         g = NULL;
-    if (!g && !propios) return 0;
+    if (!g && !propios) return bp_grupo_funde_heredado(doc, arena, form_stm, form_res) ? BP_GRUPO_NO_AISLADO : 0;
     bp_val *vi = g ? bp_dict_get_resolved(doc, arena, g, "I") : NULL;
     bp_val *vk = g ? bp_dict_get_resolved(doc, arena, g, "K") : NULL;
     bool aislado = vi && vi->type == BP_VAL_BOOL && vi->u.b;

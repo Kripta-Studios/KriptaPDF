@@ -98,6 +98,19 @@ static void probar_comprimidos(void) {
     for (int i = 0; i < 4; i++) free(hex[i]);
 }
 
+/* Sin /Group ni /Resources, los modos de fusión que pone el formulario son de los recursos de la página, y lo que pinta se
+ * funde con ella. */
+static void probar_fusion_heredada(void) {
+#define FONDO_F "0.8 0.6 0.5 rg 0 0 100 100 re f "
+#define FUNDE "/M gs 0 1 1 rg 10 10 50 50 re f 1 0 0 rg 40 40 50 50 re f"
+    static const par_objeto objetos[] = {{"/Type /XObject /Subtype /Form /BBox [0 0 100 100]", FUNDE}};
+    static const par pares[] = {
+        {"una vez", FONDO_F FUNDE, FONDO_F "/F Do", 200, 1},
+    };
+    pares_correr("herencia_formulario, fusión heredada", "/XObject << /F 3 0 R >> /ExtGState << /M << /BM /Multiply >> >>",
+                 objetos, 1, pares, 1);
+}
+
 /* En un formulario sin grupo de transparencia cada objeto se compone por separado (ISO 32000-1, 8.10.1 y 11.3).
  * El rojo y el azul se solapan y el trazo verde usa CA. El mismo formulario se vuelve a usar con otro modo y opacidad. */
 static void probar_tintas(void) {
@@ -366,5 +379,6 @@ int main(void) {
     probar_tintas_muchas();
     probar_tintas_repetidas();
     probar_comprimidos();
+    probar_fusion_heredada();
     return fallos != 0;
 }
