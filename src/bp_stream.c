@@ -4243,6 +4243,32 @@ static inline bool bp_ampliada_nitida(const bp_image_info *info) {
     return !info->suave && (info->is_mask || info->cs_type == BP_CS_INDEXED);
 }
 
+/* La caja c a saltos: las muestras que lee, y su suma. Aparte, para que el bucle sin saltos siga siendo el corto. */
+static __attribute__((noinline)) int bp_norm_saltos(const bp_norm_worker_args *w, const bp_caja_muestras *c,
+                                                   float *psr, float *psg, float *psb, float *psa) {
+    float sr = 0, sg = 0, sb = 0, sa = 0;
+    int cnt = 0, fila = 0;
+    for (int64_t y = c->y0; y < c->y1; y += c->paso_y, fila++) {
+        int col = 0;
+        for (int64_t x = c->x0; x < c->x1; x += c->paso_x, col++) {
+            const int64_t ix = x + bp_corrimiento(fila + 2 * col, c->paso_x);
+            const int64_t iy = y + bp_corrimiento(fila + 3 * col, c->paso_y);
+            float pr = 0.0f, pg = 0.0f, pb = 0.0f, pa = 0.0f;
+            bp_norm_sample(w, ix, iy, &pr, &pg, &pb, &pa);
+            sr += pr * pa;
+            sg += pg * pa;
+            sb += pb * pa;
+            sa += pa;
+            cnt++;
+        }
+    }
+    *psr = sr;
+    *psg = sg;
+    *psb = sb;
+    *psa = sa;
+    return cnt;
+}
+
 static void *bp_render_normal_worker(void *arg) {
     bp_norm_worker_args *w = (bp_norm_worker_args *)arg;
     const bp_image_info *info = w->info;
@@ -4265,12 +4291,11 @@ static void *bp_render_normal_worker(void *arg) {
             if (downsample) {
                 bp_caja_muestras c = bp_caja_de(sx, sy, w->step_x, w->step_y, info->img_w, info->img_h);
                 float sr = 0, sg = 0, sb = 0, sa = 0;
-                int cnt = 0, fila = 0;
-                for (int64_t y = c.y0; y < c.y1; y += c.paso_y, fila++) {
-                    int col = 0;
-                    for (int64_t x = c.x0; x < c.x1; x += c.paso_x, col++) {
-                        const int64_t ix = x + bp_corrimiento(fila + 2 * col, c.paso_x);
-                        const int64_t iy = y + bp_corrimiento(fila + 3 * col, c.paso_y);
+                int cnt = 0;
+                const bool salta = c.paso_x > 1 || c.paso_y > 1;
+                if (salta) cnt = bp_norm_saltos(w, &c, &sr, &sg, &sb, &sa);
+                for (int64_t iy = c.y0; !salta && iy < c.y1; iy++) {
+                    for (int64_t ix = c.x0; ix < c.x1; ix++) {
                         float pr = 0.0f, pg = 0.0f, pb = 0.0f, pa = 0.0f;
                         bp_norm_sample(w, ix, iy, &pr, &pg, &pb, &pa);
                         sr += pr * pa;
@@ -4586,12 +4611,14 @@ static float bp_mask_fina(const bp_mask_worker_args *w, double u, double v) {
     if (paso_x > 1.5 || paso_y > 1.5) {
         const bp_caja_muestras c = bp_caja_de(sx, sy, paso_x, paso_y, mw, mh);
         float suma = 0.0f;
+        const bool salta = c.paso_x > 1 || c.paso_y > 1;
         int cnt = 0, fila = 0;
         for (int64_t iy = c.y0; iy < c.y1; iy += c.paso_y, fila++) {
             int col = 0;
             for (int64_t ix = c.x0; ix < c.x1; ix += c.paso_x, cnt++, col++)
-                suma += bp_smask_alpha(m, mw, mh, ix + bp_corrimiento(fila + 2 * col, c.paso_x),
-                                      iy + bp_corrimiento(fila + 3 * col, c.paso_y));
+                suma += !salta ? bp_smask_alpha(m, mw, mh, ix, iy)
+                               : bp_smask_alpha(m, mw, mh, ix + bp_corrimiento(fila + 2 * col, c.paso_x),
+                                                iy + bp_corrimiento(fila + 3 * col, c.paso_y));
         }
         return cnt ? suma / (float)cnt : 0.0f;
     }
@@ -4617,6 +4644,36 @@ static inline void bp_bilineal_pintadas(const float m[4][4], float *r, float *g,
     *b = (m[0][2] * m[0][3] + m[1][2] * m[1][3] + m[2][2] * m[2][3] + m[3][2] * m[3][3]) / s;
 }
 
+/* Como bp_norm_saltos, con su máscara. */
+static __attribute__((noinline)) int bp_mask_saltos(const bp_mask_worker_args *w, const bp_caja_muestras *c,
+                                                   float *psr, float *psg, float *psb, float *psa) {
+    const bp_image_info *info = w->info;
+    float sr = 0, sg = 0, sb = 0, sa = 0;
+    int cnt = 0, fila = 0;
+    for (int64_t y = c->y0; y < c->y1; y += c->paso_y, fila++) {
+        int col = 0;
+        for (int64_t x = c->x0; x < c->x1; x += c->paso_x, col++) {
+            const int64_t ix = x + bp_corrimiento(fila + 2 * col, c->paso_x);
+            const int64_t iy = y + bp_corrimiento(fila + 3 * col, c->paso_y);
+            float pr = 0.0f, pg = 0.0f, pb = 0.0f, pa = 0.0f;
+            bp_mask_sample(w, ix, iy, &pr, &pg, &pb, &pa);
+            float ma = bp_smask_alpha(w->smask, w->native_w, w->native_h, ix, iy);
+            if (w->colorkey && bp_colorkey_masked(w->raw, w->raw_len, w->row_bytes, info,
+                                                  w->colorkey, ix, iy)) ma = 0.0f;
+            sr += pr * pa * ma;
+            sg += pg * pa * ma;
+            sb += pb * pa * ma;
+            sa += pa * ma;
+            cnt++;
+        }
+    }
+    *psr = sr;
+    *psg = sg;
+    *psb = sb;
+    *psa = sa;
+    return cnt;
+}
+
 /* Imágenes con /SMask, plantilla o clave de color; nunca una ImageMask, a la que quien llama no se las lee. */
 static void *bp_render_masked_worker(void *arg) {
     bp_mask_worker_args *w = (bp_mask_worker_args *)arg;
@@ -4640,12 +4697,11 @@ static void *bp_render_masked_worker(void *arg) {
             if (downsample) {
                 bp_caja_muestras c = bp_caja_de(sx, sy, w->step_x, w->step_y, w->native_w, w->native_h);
                 float sr = 0, sg = 0, sb = 0, sa = 0;
-                int cnt = 0, fila = 0;
-                for (int64_t y = c.y0; y < c.y1; y += c.paso_y, fila++) {
-                    int col = 0;
-                    for (int64_t x = c.x0; x < c.x1; x += c.paso_x, col++) {
-                        const int64_t ix = x + bp_corrimiento(fila + 2 * col, c.paso_x);
-                        const int64_t iy = y + bp_corrimiento(fila + 3 * col, c.paso_y);
+                int cnt = 0;
+                const bool salta = c.paso_x > 1 || c.paso_y > 1;
+                if (salta) cnt = bp_mask_saltos(w, &c, &sr, &sg, &sb, &sa);
+                for (int64_t iy = c.y0; !salta && iy < c.y1; iy++) {
+                    for (int64_t ix = c.x0; ix < c.x1; ix++) {
                         float pr = 0.0f, pg = 0.0f, pb = 0.0f, pa = 0.0f;
                         bp_mask_sample(w, ix, iy, &pr, &pg, &pb, &pa);
                         float ma = bp_smask_alpha(w->smask, w->native_w, w->native_h, ix, iy);
