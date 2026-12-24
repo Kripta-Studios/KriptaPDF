@@ -12,8 +12,10 @@ GNU Affero General Public License v3.0 only (AGPL-3.0-only). El texto completo e
    - Licencia: AGPL-3.0-only
    - third_party/stb_image.h, stb_image 2.34 de Sean Barrett (c) 2017, heredado del motor base.
      Origen: https://github.com/nothings/stb. Licencia MIT o dominio público (Unlicense), textos al final
-     de la cabecera. Cambios locales de KriptaPDF: salida CMYK para JPEG de cuatro componentes y
-     recuperación de una pasada secuencial completa sin el marcador EOI al final del flujo en memoria.
+     de la cabecera. Cambios locales de KriptaPDF: salida CMYK para JPEG de cuatro componentes,
+     recuperación de una pasada secuencial completa sin el marcador EOI al final del flujo en memoria y,
+     en los JPEG progresivos, descodificación de los últimos bloques de cada barrido (los que quedaban
+     por leer al ver el marcador siguiente).
 
 2. Código adaptado de una versión posterior de kret-pdf-engine
    - Origen: kret-pdf-engine, etiqueta arena-5f0974a (commit 5f0974a)

@@ -3107,14 +3107,31 @@ static int stbi__parse_entropy_coded_data(stbi__jpeg *z)
                short *data = z->img_comp[n].coeff + 64 * (i + j * z->img_comp[n].coeff_w);
                // if we're out of data, just skip decoding this MCU
                // progressive coeffs got initialized at setup so this is fine
-               if (!z->nomore) {
+               // KriptaPDF: a marker met by the lookahead does not end the scan. The bits read
+               // before it belong to the blocks that are left (T.81 B.1.1.5, E.2.3 and E.2.4);
+               // skipping those blocks also desynchronised the later refinement scans, whose
+               // coding depends on the coefficients already known (G.1.2.3). The data is over
+               // only when those bits are used up.
+               int tail = z->nomore;
+               if (!tail || z->code_bits > z->pad_bits) {
+                  short kept[64];
+                  int ok;
+                  if (tail) memcpy(kept, data, sizeof(kept));
                   if (z->spec_start == 0) {
-                     if (!stbi__jpeg_decode_block_prog_dc(z, data, &z->huff_dc[z->img_comp[n].hd], n))
-                        return 0;
+                     ok = stbi__jpeg_decode_block_prog_dc(z, data, &z->huff_dc[z->img_comp[n].hd], n);
                   } else {
                      int ha = z->img_comp[n].ha;
-                     if (!stbi__jpeg_decode_block_prog_ac(z, data, &z->huff_ac[ha], z->fast_ac[ha]))
-                        return 0;
+                     ok = stbi__jpeg_decode_block_prog_ac(z, data, &z->huff_ac[ha], z->fast_ac[ha]);
+                  }
+                  if (!ok && !z->nomore) return 0;
+                  if (!ok || (tail && z->pad_bits > z->code_bits)) {
+                     // KriptaPDF: the bits before the marker were not a whole block. The interval
+                     // is truncated: a block that only had those bits keeps what it had, and so
+                     // do the blocks after it.
+                     if (tail) memcpy(data, kept, sizeof(kept));
+                     z->code_bits = z->pad_bits = 0;
+                     z->code_buffer = 0;
+                     z->eob_run = 0;
                   }
                }
                // every data block is an MCU, so countdown the restart interval
