@@ -2,6 +2,7 @@
 /* Prueba de los ficheros con la tabla de referencias rota (Kripta Studios): kripta_reparar.inc la rehace buscando los
  * objetos, y también corrige la /Length que no lleva al final del flujo. Cada caso es una página de un solo color, y el
  * verde es siempre el bueno. Sale con 0 si todo va bien. */
+#include <sys/resource.h>
 #include <time.h>
 
 #include "prueba.h"
@@ -67,9 +68,60 @@ static void primera_libre(bool corrida) {
     free(p.pos);
 }
 
+/* Una tabla bien puesta que, además, dice tener una barbaridad de objetos: en la cuenta de la sección, en /Size o con una entrada
+ * suelta muy alta. Clásica o en un flujo sin comprimir. */
+static void desmesurada(bool flujo_xref, int donde, long long cuanto) {
+    texto t = {0};
+    size_t pos[6] = {0};
+    poner(&t, "%s", CABECERA);
+    pos[1] = t.n; poner(&t, "%s", CATALOGO);
+    pos[2] = t.n; poner(&t, "%s", PAGINAS);
+    pos[3] = t.n; poner(&t, "3 0 obj\n%s\nendobj\n", PAGINA);
+    pos[4] = t.n; contenido(&t, VERDE);
+    pos[5] = t.n;
+    const long long cuenta = donde == 0 ? cuanto : 6, size = donde == 1 ? cuanto : 6;
+    if (flujo_xref) {
+        char datos[7 * 4], suelta[48] = "";
+        for (int i = 0; i < 7; i++) {
+            const size_t o = i < 6 ? pos[i] : pos[4];
+            const char e[4] = {i > 0, (char)(o >> 8), (char)o, 0};
+            memcpy(datos + 4 * i, e, 4);
+        }
+        if (donde == 2) snprintf(suelta, sizeof(suelta), " %lld 1", cuanto);
+        poner(&t, "5 0 obj\n<< /Type /XRef /Root 1 0 R /W [1 2 1] /Size %lld /Index [0 %lld%s] /Length %d >>\nstream\n", size, cuenta,
+              suelta, donde == 2 ? 28 : 24);
+        anadir(&t, datos, donde == 2 ? 28 : 24);
+        poner(&t, "\nendstream\nendobj\n");
+    } else {
+        poner(&t, "xref\n0 %lld\n0000000000 65535 f \n", cuenta);
+        for (int i = 1; i < 6; i++) poner(&t, "%010zu 00000 n \n", pos[i]);
+        if (donde == 2) poner(&t, "%lld 1\n%010zu 00000 n \n", cuanto, pos[4]);
+        poner(&t, "trailer\n<< /Root 1 0 R /Size %lld >>\n", size);
+    }
+    poner(&t, "startxref\n%zu\n%%%%EOF\n", pos[5]);
+    char caso[96];
+    snprintf(caso, sizeof(caso), "%s, %s %lld", flujo_xref ? "xref en un flujo" : "xref clásica",
+             donde == 0 ? "cuenta" : donde == 1 ? "/Size" : "entrada", cuanto);
+    sale_verde(caso, &t);
+}
+
+static void desmesuradas(void) {
+    static const long long cuantos[] = {8388607, 8388608, 100000000, 1073741824, 2147483600, 2147483646, 2147483647};
+    for (int i = 0; i < 6 * (int)(sizeof(cuantos) / sizeof(cuantos[0])); i++) desmesurada(i % 2, i / 2 % 3, cuantos[i / 6]);
+    struct rusage u;
+    getrusage(RUSAGE_SELF, &u);
+#if defined(__APPLE__)
+    const double mb = (double)u.ru_maxrss / 1048576.0;
+#else
+    const double mb = (double)u.ru_maxrss / 1024.0;
+#endif
+    COMPROBAR(mb < 1500.0, "tablas desmesuradas: %.0f MB", mb); /* sin tope, 8 GB cada una */
+}
+
 int main(void) {
     primera_libre(true);
     primera_libre(false);
+    desmesuradas();
 
     texto t = {0};
     poner(&t, "%s", CABECERA ARBOL);

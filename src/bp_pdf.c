@@ -1289,7 +1289,16 @@ static inline bool bp_xref_set(bp_doc *doc, xref_state *st, int obj_num, uint64_
     return true;
 }
 
+/* Entradas que se admiten en la tabla: los objetos de un PDF (ISO 32000-1, anexo C) o, si el fichero es mayor, una por byte.
+ * Lo que pida más miente, y se pagaría en memoria: una cuenta o un /Size de diez cifras son 8 GB. */
+#define BP_XREF_OBJ_MAX 8388608
+static int bp_xref_tope(const bp_doc *doc) {
+    if (doc->data_len <= BP_XREF_OBJ_MAX) return BP_XREF_OBJ_MAX;
+    return doc->data_len < (size_t)(INT_MAX - 64) ? (int)doc->data_len : INT_MAX - 64;
+}
+
 static bool ensure_xref_cap(bp_doc *doc, xref_state *st, int needed, bool need_seen) {
+    if (needed > bp_xref_tope(doc)) return false;
     if (needed > doc->xref_cap) {
         int new_cap;
         if (doc->xref_cap == 0) {
@@ -1326,7 +1335,7 @@ static bool ensure_xref_cap(bp_doc *doc, xref_state *st, int needed, bool need_s
     }
 
     if (need_seen || st->seen != NULL) {
-        int new_bytes = (doc->xref_cap + 7) / 8;
+        int new_bytes = doc->xref_cap / 8 + 1;
         if (new_bytes > st->seen_cap) {
             int old_bytes = st->seen_cap;
             uint8_t *ns = (uint8_t *)realloc(st->seen, (size_t)new_bytes);
@@ -1861,6 +1870,7 @@ static bool parse_classic_xref(bp_doc *doc, xref_state *st, size_t off, int64_t 
 
     int64_t sz = bp_val_int(bp_dict_get(trailer, "Size"), 0);
     if (sz > 0 && sz <= INT_MAX) {
+        if (sz > bp_xref_tope(doc)) sz = bp_xref_tope(doc);
         if (!ensure_xref_cap(doc, st, (int)sz, true)) {
             bp_arena_free(&tmp);
             set_err(err_buf, err_cap, "Out of memory");
@@ -1932,6 +1942,7 @@ static bool parse_xref_stream(bp_doc *doc, xref_state *st, size_t off, int64_t *
         set_err(err_buf, err_cap, "Invalid /Size in XRef stream");
         return false;
     }
+    if (sz > bp_xref_tope(doc)) sz = bp_xref_tope(doc);
 
     bp_val *root = bp_dict_get(dict, "Root");
     if (doc->root_obj_num <= 0 && root && root->type == BP_VAL_REF) {
