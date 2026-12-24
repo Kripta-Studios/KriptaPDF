@@ -522,6 +522,9 @@ static bool bp_patron_fundido(bp_doc *doc, bp_arena *arena, const bp_patron_celd
     if (i0 > i1 || j0 > j1) return true;
     const double nc = (i1 - i0 + 1.0) * (j1 - j0 + 1.0), bw = c->bx1 - c->bx0, bh = c->by1 - c->by0;
     if (!(nc <= 65536.0)) return false;
+    /* más lejos, los números de las celdas y sus cajas pierden los decimales */
+    if (!(fmax(fabs(i0), fabs(i1)) <= 1e9) || !(fmax(fabs(j0), fabs(j1)) <= 1e9) || !(fmax(fabs(c->bx0), fabs(c->bx1)) <= 1e9) ||
+        !(fmax(fabs(c->by0), fabs(c->by1)) <= 1e9)) return false;
 
     const bool ejes = (m.b == 0.0 && m.c == 0.0) || (m.a == 0.0 && m.d == 0.0);
     double b[4], p[4];
@@ -558,7 +561,7 @@ static bool bp_patron_fundido(bp_doc *doc, bp_arena *arena, const bp_patron_celd
     float *t = NULL, *t0 = NULL, *suma = NULL;
     uint8_t *mascara = NULL;
     bool bien = !(doc->mem_budget_bytes > 0 && (double)(2u * nt + n) * 4.0 * sizeof(float) > (double)doc->mem_budget_bytes / 4.0) &&
-                coste < 1e15 && bp_grupos_cobrar(doc, (size_t)coste) &&
+                coste < 1e15 && bp_grupos_cobrar_si_cabe(doc, (size_t)coste) &&
                 (t = (float *)malloc(nt * 4u * sizeof(float))) != NULL;
     if (bien && en_sitio) bien = enteros || (mascara = (uint8_t *)malloc(nt)) != NULL;
     if (bien && !en_sitio) {
@@ -585,7 +588,9 @@ static bool bp_patron_fundido(bp_doc *doc, bp_arena *arena, const bp_patron_celd
             /* con cajas enteras, sin el píxel que un error de redondeo pueda añadir */
             const double tol = enteros ? 0.01 : 0.0;
             const int cx0 = (int)fmax(floor(b[0] + tol), 0.0), cy0 = (int)fmax(floor(b[1] + tol), 0.0);
-            const int cx1 = (int)fmin(ceil(b[2] - tol), w), cy1 = (int)fmin(ceil(b[3] - tol), h);
+            int cx1 = (int)fmin(ceil(b[2] - tol), w), cy1 = (int)fmin(ceil(b[3] - tol), h);
+            if (en_sitio && cx1 > cx0 + cw) cx1 = cx0 + cw; /* lo que mide t */
+            if (en_sitio && cy1 > cy0 + ch) cy1 = cy0 + ch;
             if (cx0 >= cx1 || cy0 >= cy1) continue;
             bp_gstate gs;
             bp_surface s = {cw, ch, t, false, NULL, dst->muestras};

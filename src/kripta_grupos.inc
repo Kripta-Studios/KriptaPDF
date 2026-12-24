@@ -63,6 +63,12 @@ static bool bp_grupos_cobrar_de(bp_doc *doc, int64_t *cuenta, size_t n) {
 }
 
 static bool bp_grupos_cobrar(bp_doc *doc, size_t n) { return bp_grupos_cobrar_de(doc, &doc->grupos_pintura, n); }
+/* Lo mismo, pero si no cabe no se queda cobrado: quien lo pide lo pinta de otra manera, y el resto es para los grupos. */
+static bool bp_grupos_cobrar_si_cabe(bp_doc *doc, size_t n) {
+    if (bp_grupos_cobrar(doc, n)) return true;
+    __atomic_sub_fetch(&doc->grupos_pintura, (int64_t)n, __ATOMIC_RELAXED);
+    return false;
+}
 
 /* El /Group de un formulario, si es de transparencia; si no, NULL. */
 static bp_val *bp_grupo_dic(bp_doc *doc, bp_arena *arena, const bp_val *fdict) {
