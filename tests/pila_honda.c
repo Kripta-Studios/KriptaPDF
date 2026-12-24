@@ -32,6 +32,15 @@ int main(void) {
         {"dos millones", "0 .5 0 rg 5 60 30 30 re f", muchos, 40, 255},
     };
     pares_correr("pila_honda", "/XObject << /D 3 0 R /H 4 0 R /U 5 0 R >>", objetos, 3, pares, (int)(sizeof(pares) / sizeof(pares[0])));
+    /* Una capa oculta que se cierra con q abiertos dentro, en el límite de la pila: el EMC también los cierra, y los Q que
+     * les tocaban devuelven niveles de fuera, donde todo se ve. */
+    pares_catalogo = "/OCProperties << /OCGs [3 0 R] /D << /OFF [3 0 R] >> >>";
+    static const par_objeto capa[] = {{"/Type /OCG /Name (X)", NULL}};
+#define OCULTO "/OC /X BDC q q q 1 0 0 rg 0 0 100 100 re f EMC "
+    static const par capas[] = {
+        {"capa oculta", "0 .5 0 rg 20 20 50 50 re f", Q8("q q q q q q q ") "q q q q q q " OCULTO "Q Q Q 0 .5 0 rg 20 20 50 50 re f", 200, 0},
+    };
+    pares_correr("pila_honda, capas", "/Properties << /X 3 0 R >>", capa, 1, capas, 1);
     free(largo[0]);
     free(largo[1]);
     free(muchos);

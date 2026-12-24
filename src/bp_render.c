@@ -3805,6 +3805,7 @@ typedef struct bp_mc_estado {
     int oc_mc;    /* 0, o la profundidad de la secuencia que oculta */
     int oc_nivel; /* nivel de estado gráfico abierto al ocultar */
     bp_gstate *oc_gs; /* el estado de ese nivel; el de debajo es el que queda tras el EMC */
+    unsigned cierres; /* los EMC que han quitado niveles de la pila */
 } bp_mc_estado;
 static _Thread_local bp_mc_estado bp_mc;
 
@@ -4086,6 +4087,7 @@ static void bp_oc_marca(bp_doc *doc, bp_arena *arena, const bp_val *resources, b
             bp_oc_vaciar_lote(); /* puede apuntar a las máscaras que se liberan */
             if (bp_puntos_tls) bp_puntos_cortar(bp_puntos_tls); /* y la racha */
             bp_gstate dentro = gs_stack[lvl];
+            bp_mc.cierres++;
             for (; gs_top >= lvl; gs_top--) {
                 bp_gstate_clip_soltar(&gs_stack[gs_top]);
             }
@@ -4126,12 +4128,14 @@ static bool bp_oc_restaurar(bp_gstate *gs_stack, int *gs_top_io, const bp_surfac
 }
 
 /* Los q que no caben en la pila de BP_MAX_GSTATE niveles: su estado se guarda aquí y se sigue en el último nivel, y Q lo
- * devuelve a él. Pasados BP_GS_HONDOS_MAX, o sin memoria, solo se cuentan, para que cada Q cierre su q. */
-enum { BP_GS_HONDOS_MAX = 4096 };
+ * devuelve a él. Pasados BP_GS_HONDOS_MAX, o sin memoria, solo se cuentan, para que cada Q cierre su q. Tampoco se guardan
+ * más de BP_MAX_GSTATE con recorte propio, que es una máscara de toda la superficie: así no ocupan más que los de la pila. */
+enum { BP_GS_HONDOS_MAX = 1024 };
 typedef struct bp_gs_hondos {
     bp_gstate *v;
-    int n, cap;
+    int n, cap, mascaras;
     uint64_t sobran;
+    unsigned cierres; /* bp_mc.cierres al abrir el primero */
 } bp_gs_hondos;
 
 /* Lo aplazado puede apuntar al nivel que va a cambiar. */
@@ -4140,7 +4144,18 @@ static void bp_gs_hondos_vaciar(void) {
     if (bp_puntos_tls) bp_puntos_cerrar(bp_puntos_tls);
 }
 
+/* El EMC que cierra una capa oculta quita los niveles que se abrieron dentro, y con ellos estos. */
+static void bp_gs_hondos_podar(bp_gs_hondos *h) {
+    if ((h->n == 0 && h->sobran == 0) || h->cierres == bp_mc.cierres) return;
+    bp_gs_hondos_vaciar();
+    while (h->n > 0) bp_gstate_clip_soltar(&h->v[--h->n]);
+    h->mascaras = 0;
+    h->sobran = 0;
+}
+
 static void bp_gs_hondos_q(bp_gs_hondos *h, bp_gstate *gs) {
+    bp_gs_hondos_podar(h);
+    if (h->n == 0 && h->sobran == 0) h->cierres = bp_mc.cierres;
     if (h->sobran == 0 && h->n == h->cap && h->cap < BP_GS_HONDOS_MAX) {
         const int cap = h->cap ? 2 * h->cap : 64;
         bp_gstate *v = (bp_gstate *)realloc(h->v, (size_t)cap * sizeof(bp_gstate));
@@ -4149,17 +4164,19 @@ static void bp_gs_hondos_q(bp_gs_hondos *h, bp_gstate *gs) {
             h->cap = cap;
         }
     }
-    if (h->sobran > 0 || h->n == h->cap) {
+    if (h->sobran > 0 || h->n == h->cap || (gs->clip_owned && h->mascaras == BP_MAX_GSTATE)) {
         h->sobran++;
         return;
     }
     bp_gs_hondos_vaciar();
     h->v[h->n++] = *gs;
+    h->mascaras += gs->clip_owned;
     gs->clip_owned = false;
 }
 
 /* El Q de uno de esos q; false si no hay ninguno abierto. */
 static bool bp_gs_hondos_Q(bp_gs_hondos *h, bp_gstate *gs) {
+    bp_gs_hondos_podar(h);
     if (h->sobran > 0) {
         h->sobran--;
         return true;
@@ -4168,6 +4185,7 @@ static bool bp_gs_hondos_Q(bp_gs_hondos *h, bp_gstate *gs) {
     bp_gs_hondos_vaciar();
     bp_gstate_clip_retirar(gs);
     *gs = h->v[--h->n];
+    h->mascaras -= gs->clip_owned;
     return true;
 }
 
@@ -5506,7 +5524,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
     const bool en_glifo = bp_t3_ancho != NULL || incoloro; /* es un CharProc: tras d1 no cambia de color */
     bp_ko *ko = bp_ko_semilla; /* contenido de un grupo knockout (kripta_grupos.inc) */
     bp_ko_semilla = NULL;
-    bp_mc_estado mc_prev = {0, 0, 0, NULL}; /* contenido marcado del intérprete que llama (bp_oc_marca) */
+    bp_mc_estado mc_prev = {0, 0, 0, NULL, 0}; /* contenido marcado del intérprete que llama (bp_oc_marca) */
     if (doc->oc_n_off > 0) {
         mc_prev = bp_mc;
         memset(&bp_mc, 0, sizeof(bp_mc));
