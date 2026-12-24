@@ -3445,6 +3445,12 @@ static int stbi__process_frame_header(stbi__jpeg *z, int scan)
          return stbi__free_jpeg_components(z, i+1, stbi__err("outofmem", "Out of memory"));
       // align blocks for idct using mmx/sse
       z->img_comp[i].data = (stbi_uc*) (((size_t) z->img_comp[i].raw_data + 15) & ~15);
+      // KriptaPDF: a sequential scan writes each block as it decodes it, so the blocks that a
+      // truncated or missing scan never reaches would show whatever the allocator returned.
+      // Give them the samples of a block with no coefficients: the level shift alone, 128
+      // (T.81 A.3.1). A progressive image gets the same from its zeroed coefficients.
+      if (!z->progressive)
+         memset(z->img_comp[i].raw_data, 128, (size_t) z->img_comp[i].w2 * z->img_comp[i].h2 + 15);
       if (z->progressive) {
          // w2, h2 are multiples of 8 (see above)
          z->img_comp[i].coeff_w = z->img_comp[i].w2 / 8;
