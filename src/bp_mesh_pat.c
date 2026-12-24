@@ -3183,6 +3183,10 @@ typedef struct bp_pat_op {
  * guarda el resultado: ahí los niveles se suman. Son cinco por eje, las que se miraban antes de pintarlas enteras. Con
  * menos tope, muchos rellenos pequeños de una celda grande la repintarían cada vez y agotarían el presupuesto de pintura. */
 #define BP_PAT_PISADAS 25.0
+/* Figuras y lados que se miran en todos los píxeles de un relleno que va con muestras. Cada muestra recorre la lista de la
+ * celda, así que cuesta su producto. Con más, el patrón va también por kripta_patron_mosaico.inc, que pinta la celda una
+ * vez. */
+#define BP_PAT_MUCHO 1e9
 #define BP_PAT_LEJOS 1e6    /* y a cuántos puede estar del origen de su /BBox */
 
 struct bp_pat_node {
@@ -3193,6 +3197,7 @@ struct bp_pat_node {
     double cell_x1, cell_y1;
     double tx0, ty0, tx1, ty1; /* si las celdas se pisan (!ops_within_cell), lo que pinta una, dentro de su /BBox */
     double pisadas; /* celdas en las que cae un punto, de media: las suyas por las del hijo que más tenga */
+    double peso;    /* figuras y lados que se miran en un punto, a lo más: los suyos y los del hijo que más tenga */
     double cutoff_pstep;
     bp_mat matrix;
     bp_mat inv_matrix;
@@ -4581,6 +4586,12 @@ static bool bp_pat_contenido(bp_pat_lector *L, const uint8_t *stm_data, size_t s
     return bien;
 }
 
+/* Lados de op que se miran en un punto: los de su franja, de media, o todos los de un trazo. */
+static double bp_pat_op_lados(const bp_pat_op *op) {
+    if (op->kind == BP_PAT_OP_POLY_STROKE) return op->n_pts;
+    return op->n_franjas > 0 ? (double)op->franja[op->n_franjas] / op->n_franjas : 0.0;
+}
+
 static bp_pat_node *bp_parse_pattern_node(bp_doc *doc, bp_arena *arena, const bp_val *pat_stm,
                                           const float color[3], bp_pat_cache *cache, int depth) {
     if (depth > 128 || cache->rechazado) return NULL;
@@ -4676,8 +4687,11 @@ static bp_pat_node *bp_parse_pattern_node(bp_doc *doc, bp_arena *arena, const bp
     /* Las celdas se pisan si lo que pinta una, y no solo su /BBox, sale del paso. */
     node->tx0 = node->ty0 = 1e300;
     node->tx1 = node->ty1 = -1e300;
+    double hijo = 0.0;
     for (int i = 0; i < node->n_ops; i++) {
         const bp_pat_op *op = &node->ops[i];
+        node->peso += 1.0 + bp_pat_op_lados(op);
+        if (op->child) hijo = fmax(hijo, op->child->peso);
         if (op->x0 < node->bx0 - 1e-6 || op->x1 > node->bx0 + node->xstep + 1e-6 ||
             op->y0 < node->by0 - 1e-6 || op->y1 > node->by0 + node->ystep + 1e-6) {
             node->ops_within_cell = false;
@@ -4688,6 +4702,7 @@ static bp_pat_node *bp_parse_pattern_node(bp_doc *doc, bp_arena *arena, const bp
         node->ty1 = fmax(node->ty1, fmin(op->y1, node->by1));
         if (op->child) node->pisadas = fmax(node->pisadas, op->child->pisadas);
     }
+    node->peso += hijo;
     if (!node->ops_within_cell) {
         node->pisadas *= fmax((node->tx1 - node->tx0) * node->inv_xstep, 1.0) *
                          fmax((node->ty1 - node->ty0) * node->inv_ystep, 1.0);
@@ -5329,6 +5344,11 @@ static void bp_p_pat_trozo(void *ctx, int k) {
 }
 #endif
 
+/* ¿Cuesta demasiado el relleno de j, de npx píxeles, con muestras? */
+static bool bp_pat_demasiado(const bp_pat_job *j, size_t npx) {
+    return !j->solid_fill && !j->pa && (double)npx * j->cur_pat->peso * j->cur_pat->pisadas > BP_PAT_MUCHO;
+}
+
 int bp_render_tiling_pattern_fill(bp_doc *doc, bp_arena *arena, const bp_val *pat_stm, const float color[3],
                                   bp_mat page_ctm, bp_mat fill_ctm,
                                   double rx0, double ry0, double rx1, double ry1,
@@ -5479,6 +5499,7 @@ int bp_render_tiling_pattern_fill(bp_doc *doc, bp_arena *arena, const bp_val *pa
     base_job.surf = surf;
     base_job.hilos = num_threads;
     base_job.pa = bp_pa_elegir(&base_job, iy0, iy1, (size_t)(ix1 - ix0) * (size_t)(iy1 - iy0));
+    if (bp_pat_demasiado(&base_job, (size_t)(ix1 - ix0) * (size_t)(iy1 - iy0))) return 1;
 #if defined(KRIPTA_B2)
     bp_b2_periodo(&base_job, iy0, iy1);
 #endif

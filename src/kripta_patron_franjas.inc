@@ -171,6 +171,10 @@ int bp_bg1_patron_preparar(bp_doc *doc, bp_arena *arena, const bp_val *pat_stm, 
     base_job.surf = surf;
     base_job.hilos = num_threads;
     base_job.pa = bp_pa_elegir(&base_job, iy0, iy1, (size_t)(ix1 - ix0) * (size_t)(iy1 - iy0));
+    if (bp_pat_demasiado(&base_job, (size_t)(ix1 - ix0) * (size_t)(iy1 - iy0))) {
+        free(pj);
+        return -1;
+    }
 
     pj->base_job = base_job;
     pj->iy0 = iy0;
