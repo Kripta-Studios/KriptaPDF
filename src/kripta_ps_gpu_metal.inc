@@ -602,7 +602,7 @@ static void kp_sh1_trozo16_gpu(void *arg, int k) {
 
 static bool kp_gpu_hilo(void *(*fn)(void *), void *arg) {
     pthread_t h;
-    if (pthread_create(&h, NULL, fn, arg) != 0) return false;
+    if (bp_hilo_crear(&h, NULL, fn, arg) != 0) return false;
     pthread_detach(h);
     return true;
 }

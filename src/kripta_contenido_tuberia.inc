@@ -312,7 +312,7 @@ static int ao_tub_segmento(bp_k5_ctx *k, bp_doc *doc, const bp_cr_seg *sg, int n
     pthread_attr_t at;
     pthread_attr_init(&at);
     pthread_attr_setstacksize(&at, 1024u * 1024u);
-    int lanz = pthread_create(&cond, &at, ao_conductor, t);
+    int lanz = bp_hilo_crear(&cond, &at, ao_conductor, t);
     pthread_attr_destroy(&at);
     if (lanz != 0) {
         pthread_cond_destroy(&t->c);

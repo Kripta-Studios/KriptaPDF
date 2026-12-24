@@ -1468,7 +1468,7 @@ static int g60_flujo(const g60_cfg *cfg, uint64_t *total_out) {
         for (int h = 1; h < t->hilos; h++) {
             arg[h].t = t;
             arg[h].hilo = h;
-            if (pthread_create(&tid[h], &at, g60_hilo_main, &arg[h]) != 0) break;
+            if (bp_hilo_crear(&tid[h], &at, g60_hilo_main, &arg[h]) != 0) break;
             lanzados++;
         }
         pthread_attr_destroy(&at);

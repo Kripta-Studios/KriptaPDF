@@ -2827,7 +2827,7 @@ static bool bp_cr_init(bp_content_reader *cr, bp_doc *doc, bp_arena *arena,
     pthread_mutex_init(&cr->mu, NULL);
     pthread_cond_init(&cr->cv_prod, NULL);
     pthread_cond_init(&cr->cv_cons, NULL);
-    if (pthread_create(&cr->prod_tid, NULL, bp_cr_producer_worker, cr) == 0) {
+    if (bp_hilo_crear(&cr->prod_tid, NULL, bp_cr_producer_worker, cr) == 0) {
         cr->has_thread = true;
     } else {
         pthread_cond_destroy(&cr->cv_cons);

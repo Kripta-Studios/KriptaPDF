@@ -1623,7 +1623,7 @@ static int bp_pin_init(bp_producer_input *pin, const bp_producer_args *p) {
             pin->reader.bufs[i] = (uint8_t *)malloc(BP_READ_BUF_SZ);
             if (!pin->reader.bufs[i]) { alloc_ok = false; break; }
         }
-        if (alloc_ok && pthread_create(&pin->reader_tid, NULL, bp_reader_thread, &pin->reader) == 0) {
+        if (alloc_ok && bp_hilo_crear(&pin->reader_tid, NULL, bp_reader_thread, &pin->reader) == 0) {
             pin->use_reader = true;
             pin->reader_started = true;
             return 0;
@@ -1663,7 +1663,7 @@ static void bp_pin_reset(bp_producer_input *pin) {
         pin->reader.done = false;
         pin->reader.abort_flag = false;
         pin->reader.error = 0;
-        if (pthread_create(&pin->reader_tid, NULL, bp_reader_thread, &pin->reader) == 0) {
+        if (bp_hilo_crear(&pin->reader_tid, NULL, bp_reader_thread, &pin->reader) == 0) {
             pin->reader_started = true;
         } else {
             pin->use_reader = false;
@@ -3737,7 +3737,7 @@ static int bp_render_giant_serie(bp_doc *doc, size_t off, size_t src_len, const 
     };
 
     pthread_t prod_tid;
-    if (pthread_create(&prod_tid, NULL, bp_stream_producer_thread, &pargs) != 0) {
+    if (bp_hilo_crear(&prod_tid, NULL, bp_stream_producer_thread, &pargs) != 0) {
         free(span_s); free(span_e); free(ring_mem); free(accum); free(row_acc_buf); bp_reparto_soltar(&reparto);
         pthread_mutex_destroy(&ring.mu);
         pthread_cond_destroy(&ring.can_push);

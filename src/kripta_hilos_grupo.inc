@@ -48,6 +48,7 @@ static void *(*bp_v4p_fn)(void *);
 static char *bp_v4p_base;
 static size_t bp_v4p_tam;
 static int bp_v4p_n, bp_v4p_sig, bp_v4p_pend;
+static int bp_v4p_clase;              /* prioridad del hilo que reparte (bp_hilo_clase) */
 
 static void *bp_v4p_trabajador(void *arg);
 
@@ -58,7 +59,7 @@ static void bp_v4p_crecer(int tope) {
         pthread_t th;
         bp_v4p_hilos++;
         pthread_mutex_unlock(&bp_v4p_mu);
-        int rc = pthread_create(&th, NULL, bp_v4p_trabajador, NULL);
+        int rc = bp_hilo_crear(&th, NULL, bp_v4p_trabajador, NULL);
         if (rc == 0) pthread_detach(th);
         pthread_mutex_lock(&bp_v4p_mu);
         if (rc != 0) {
@@ -79,6 +80,7 @@ static int bp_v4p_avisos(int tope) {
 
 static void *bp_v4p_trabajador(void *arg) {
     (void)arg;
+    int clase = bp_hilo_clase();
     pthread_mutex_lock(&bp_v4p_mu);
     bp_v4p_crecer(BP_V4P_CADENA);
     for (;;) {
@@ -93,8 +95,13 @@ static void *bp_v4p_trabajador(void *arg) {
         void *(*fn)(void *) = bp_v4p_fn;
         void *a = bp_v4p_base + (size_t)i * bp_v4p_tam;
         int avisos = despierta ? bp_v4p_avisos(BP_V4P_CADENA) : 0;
+        const int pide = bp_v4p_clase;
         pthread_mutex_unlock(&bp_v4p_mu);
         while (avisos-- > 0) pthread_cond_signal(&bp_v4p_cv_hay);
+        if (pide != clase) { /* cada reparto corre con la prioridad de quien lo pide, sea más alta o más baja */
+            bp_hilo_poner_clase(pide);
+            clase = pide;
+        }
         fn(a);
         pthread_mutex_lock(&bp_v4p_mu);
         if (--bp_v4p_pend == 0) pthread_cond_signal(&bp_v4p_cv_fin);
@@ -108,7 +115,7 @@ static void bp_v4p_k0(void *(*fn)(void *), char *base, size_t tam, int n) {
     pthread_t th[BP_V4P_MAX];
     bool ok[BP_V4P_MAX] = {0};
     for (int i = 1; i < n; i++) {
-        if (pthread_create(&th[i], NULL, fn, base + (size_t)i * tam) == 0) {
+        if (bp_hilo_crear(&th[i], NULL, fn, base + (size_t)i * tam) == 0) {
             ok[i] = true;
         } else {
             fn(base + (size_t)i * tam);
@@ -138,6 +145,7 @@ void bp_v4_lanzar(void *(*fn)(void *), void *base, size_t tam, int n) {
         fn(b);
         return;
     }
+    const int clase = bp_hilo_clase();
     if (pthread_mutex_trylock(&bp_v4p_uso) != 0) {
         bp_v4p_k0(fn, b, tam, n);
         return;
@@ -149,6 +157,7 @@ void bp_v4_lanzar(void *(*fn)(void *), void *base, size_t tam, int n) {
         bp_v4p_k0(fn, b, tam, n);
         return;
     }
+    bp_v4p_clase = clase;
     bp_v4p_fn = fn;
     bp_v4p_base = b;
     bp_v4p_tam = tam;

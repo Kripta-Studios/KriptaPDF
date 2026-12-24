@@ -13,6 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "kripta_cmyk.h" /* DeviceCMYK a RGB */
+#include "kripta_prioridad.h" /* hilos con la prioridad del que llama */
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -560,11 +561,11 @@ static inline int bp_pthread_create_small(pthread_t *th, void *(*fn)(void *), vo
     pthread_attr_t attr;
     if (pthread_attr_init(&attr) == 0) {
         (void)pthread_attr_setstacksize(&attr, 512u * 1024u);
-        int rc = pthread_create(th, &attr, fn, arg);
+        int rc = bp_hilo_crear(th, &attr, fn, arg);
         pthread_attr_destroy(&attr);
         return rc;
     }
-    return pthread_create(th, NULL, fn, arg);
+    return bp_hilo_crear(th, NULL, fn, arg);
 }
 
 /* Cobertura de una caja en un píxel, de 0 a 65535. La suman el lote de rectángulos en serie, el de franjas y el de los

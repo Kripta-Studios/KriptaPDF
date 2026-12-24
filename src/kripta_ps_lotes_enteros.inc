@@ -2622,19 +2622,6 @@ static bool e1_cf_compensa(const bp_ps_prog *prog) {
     return total == 0 || plano * 50 > total;
 }
 
-/* KP16: clase QoS «interactiva» (macOS) para el hilo que compila una función grande y para los que hacen
- * trozos, una vez por hilo. Sin ella el planificador da a estos hilos menos núcleos rápidos. Solo cambia dónde corren
- * los hilos, no qué calculan. */
-#if defined(__APPLE__)
-#include <pthread/qos.h>
-static void kp16_qos_alta(void) {
-    static _Thread_local int hecho;
-    if (!hecho) { pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0); hecho = 1; }
-}
-#else
-static void kp16_qos_alta(void) {}
-#endif
-
 #define KP16_GRANDE (256u * 1024u)   /* bytes de programa desde los que se compila con QoS alta */
 
 /* Un programa sin procedimientos ni if: f1_compile no tendría nada que hacer y compile_proc_items solo copiaría los items.
@@ -2683,7 +2670,7 @@ static bp_ps_prog *e1_ps_compile_bytes(const uint8_t *src, size_t len, const bp_
         if (r.prog) {
             if (mods >= KP_GPU_MODS) kp_gpu_prepara();
             pthread_t h;
-            const bool hilo = pthread_create(&h, NULL, e1_recto_copia, &r) == 0;
+            const bool hilo = bp_hilo_crear(&h, NULL, e1_recto_copia, &r) == 0;
             if (!hilo) e1_recto_copia(&r);
             r.prog->e1 = e1_from_ast(&root, fn);
             if (hilo) pthread_join(h, NULL);

@@ -2299,7 +2299,7 @@ static bool parse_xref_stream(bp_doc *doc, xref_state *st, size_t off, int64_t *
                                 pthread_mutex_init(&pctx.mu, NULL);
                                 pthread_cond_init(&pctx.cv_work, NULL);
                                 pthread_cond_init(&pctx.cv_done, NULL);
-                                if (pthread_create(&pipe_th, NULL, xref_pipe_worker, &pctx) == 0) {
+                                if (bp_hilo_crear(&pipe_th, NULL, xref_pipe_worker, &pctx) == 0) {
                                     pipe_started = true;
                                 } else {
                                     pthread_mutex_destroy(&pctx.mu);

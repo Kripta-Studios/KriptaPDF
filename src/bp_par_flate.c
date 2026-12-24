@@ -41,6 +41,7 @@
 #endif
 
 #include "kripta_inflado.h"
+#include "kripta_prioridad.h"
 
 #define PF_MAX_THREADS        32
 #define PF_MAX_CHUNKS         64
@@ -2403,7 +2404,7 @@ int bp_par_flate_run(const bp_par_flate_opts *opts, uint64_t *total_out_bytes) {
         pthread_cond_init(&reader.cond_req, NULL);
         pthread_cond_init(&reader.cond_done, NULL);
         if (reader.bufs[0] && reader.bufs[1] &&
-            pthread_create(&reader.tid, NULL, pf_reader_thread, &reader) == 0) {
+            bp_hilo_crear(&reader.tid, NULL, pf_reader_thread, &reader) == 0) {
             use_async_reader = true;
             pf_reader_request(&reader, 2u, 0);
         } else {
@@ -2434,7 +2435,7 @@ int bp_par_flate_run(const bp_par_flate_opts *opts, uint64_t *total_out_bytes) {
     for (int t = 1; t < nthreads; t++) {
         wargs[t].pool = pool;
         wargs[t].t = t;
-        if (pthread_create(&pool->tids[t], &attr, pf_worker_main, &wargs[t]) != 0) {
+        if (bp_hilo_crear(&pool->tids[t], &attr, pf_worker_main, &wargs[t]) != 0) {
             break;
         }
         spawned++;

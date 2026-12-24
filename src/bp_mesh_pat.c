@@ -832,7 +832,7 @@ int bp_render_shading_type2_3(bp_doc *doc, bp_arena *arena, const bp_val *sh_dic
             jobs[t].y1 = y0 + (alto * (t + 1)) / nt;
         }
         for (int t = 1; t < nt; t++) {
-            if (pthread_create(&threads[t], NULL, BP_X86_FN(bp_sh23_worker), &jobs[t]) == 0) {
+            if (bp_hilo_crear(&threads[t], NULL, BP_X86_FN(bp_sh23_worker), &jobs[t]) == 0) {
                 thread_ok[t] = true;
             } else {
                 BP_X86_FN(bp_sh23_worker)(&jobs[t]);
@@ -3062,7 +3062,7 @@ static int bp_render_shading_type5_impl(bp_doc *doc, bp_arena *arena, const bp_v
         (void)bthread_ok;
 #else
         for (int t = 1; t < bnt; t++) {
-            if (pthread_create(&bthreads[t], NULL, bp_sh5_bounds_worker, &bjobs[t]) == 0) {
+            if (bp_hilo_crear(&bthreads[t], NULL, bp_sh5_bounds_worker, &bjobs[t]) == 0) {
                 bthread_ok[t] = true;
             } else {
                 bp_sh5_bounds_worker(&bjobs[t]);
@@ -3097,7 +3097,7 @@ static int bp_render_shading_type5_impl(bp_doc *doc, bp_arena *arena, const bp_v
         (void)thread_ok;
 #else
         for (int t = 1; t < nt; t++) {
-            if (pthread_create(&threads[t], NULL, bp_sh5_worker, &jobs[t]) == 0) {
+            if (bp_hilo_crear(&threads[t], NULL, bp_sh5_worker, &jobs[t]) == 0) {
                 thread_ok[t] = true;
             } else {
                 bp_sh5_worker(&jobs[t]);
@@ -5509,7 +5509,7 @@ int bp_render_tiling_pattern_fill(bp_doc *doc, bp_arena *arena, const bp_val *pa
             jobs[t].y1 = iy0 + (span_h * (t + 1)) / nt;
         }
         for (int t = 1; t < nt; t++) {
-            if (pthread_create(&threads[t], NULL, bp_pat_worker, &jobs[t]) == 0) {
+            if (bp_hilo_crear(&threads[t], NULL, bp_pat_worker, &jobs[t]) == 0) {
                 thread_ok[t] = true;
             } else {
                 bp_pat_worker(&jobs[t]);

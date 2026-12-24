@@ -5987,7 +5987,7 @@ int bp_render_shading_type1(bp_doc *doc, bp_arena *arena, const bp_val *sh_dict,
         ctx.next_y = 0;
         int spawned = 0;
         for (int t = 0; t < nt - 1; t++) {
-            if (pthread_create(&threads[t], NULL, sh1_worker, &job) == 0) {
+            if (bp_hilo_crear(&threads[t], NULL, sh1_worker, &job) == 0) {
                 spawned++;
             }
         }
