@@ -3919,7 +3919,7 @@ typedef struct bp_relleno_ctx {
 
 #include "kripta_texto.inc" /* texto con fuentes que no son Type3 */
 
-/* El texto de menos de medio píxel (bp_text_is_subpixel) no se dibuja si lo siguiente es ET: nada usa ya la
+/* El texto demasiado bajo para verse (bp_text_is_subpixel) no se lee si lo siguiente es ET: nada usa ya la
  * posición en que lo dejaría. */
 static inline bool bp_next_op_is_ET(const uint8_t *p, const uint8_t *end) {
     while (p < end && (bp_cc[*p] & BP_CC_WS)) p++;
@@ -3944,7 +3944,7 @@ static inline bool bp_text_is_subpixel(const bp_gstate *gs) {
     if (gs->font_size == 0.0) return true;
     double c = gs->tm.c * gs->ctm.a + gs->tm.d * gs->ctm.c;
     double d = gs->tm.c * gs->ctm.b + gs->tm.d * gs->ctm.d;
-    return (c * c + d * d) * (gs->font_size * gs->font_size) < 0.25;
+    return (c * c + d * d) * (gs->font_size * gs->font_size) < BP_KF_ALTO_MINIMO * BP_KF_ALTO_MINIMO;
 }
 
 static void bp_t3_show(bp_doc *doc, bp_gstate *gs, const bp_relleno_ctx *rel, const uint8_t *bytes, size_t len, bp_surface *surf);

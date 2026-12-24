@@ -2134,9 +2134,8 @@ void bp_kf_trazar(const bp_kf_fuente *f, const uint8_t *bytes, size_t len, const
     bp_mat fm = {f->fm[0], f->fm[1], f->fm[2], f->fm[3], f->fm[4], f->fm[5]};
     double plano = bp_aplanado(e->ctm, BP_APLANADO_PX);
     if (pinta) {
-        /* texto de menos de un cuarto de píxel de alto: no deja tinta apreciable */
         bp_mat td = bp_mat_mul(e->tm, e->ctm);
-        if (fabs(tam) * hypot(td.c, td.d) < 0.25) pinta = false;
+        if (fabs(tam) * hypot(td.c, td.d) < BP_KF_ALTO_MINIMO) pinta = false;
     }
     /* la cadena entera con el cerrojo del programa: sus cachés de glifos y de contornos aplanados */
     pthread_mutex_lock(&f->prog->mu);

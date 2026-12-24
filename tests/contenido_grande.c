@@ -4,7 +4,7 @@
  * umbral (4 MiB) y saber qué cae en cada corte (un trozo es 1 MiB de contenido): entre Tj y ET, dentro de ET, en un
  * blanco largo entre los dos, entre h y f de un polígono de menos de un píxel y dentro de un diccionario de
  * propiedades. El resto es, en todas sus escrituras:
- *  - texto de 0.3 px seguido de ET, que no se dibuja: la mitad izquierda de la página queda blanca;
+ *  - texto de 0.2 px seguido de ET, que no se dibuja: la mitad izquierda de la página queda blanca;
  *  - cajas escritas con m, l y h, en los dos sentidos, trazadas a rayas o rellenas unas sobre otras;
  *  - contenido marcado con diccionarios de propiedades, con delimitadores en cadenas y comentarios.
  * Además, un flujo único cortado a la mitad o con un bloque dañado, que se dibuja hasta el daño y una sola vez (la
@@ -33,12 +33,12 @@ static void en_el_corte(texto *d, const char *a, const char *b) {
 }
 
 static void cortes(texto *d, int k) {
-    static const char texto[] = "BT /F 0.3 Tf 10 20 Td (MMMMMMMMMMMMMMMM) Tj";
+    static const char texto[] = "BT /F 0.2 Tf 10 20 Td (MMMMMMMMMMMMMMMM) Tj";
     char blanco[256];
     switch (k % 6) {
     case 0: en_el_corte(d, texto, "\nET\n"); break;
-    case 1: en_el_corte(d, "BT /F 0.3 Tf 10 30 Td [(MMMMMMMM) 5 (MMMMMMMM)] TJ ", "ET\n"); break;
-    case 2: en_el_corte(d, "BT /F 0.3 Tf 10 40 Td <4D4D4D4D4D4D4D4D> Tj E", "T\n"); break;
+    case 1: en_el_corte(d, "BT /F 0.2 Tf 10 30 Td [(MMMMMMMM) 5 (MMMMMMMM)] TJ ", "ET\n"); break;
+    case 2: en_el_corte(d, "BT /F 0.2 Tf 10 40 Td <4D4D4D4D4D4D4D4D> Tj E", "T\n"); break;
     case 3:
         memset(blanco, ' ', 200);
         blanco[200] = '\0';
@@ -55,7 +55,7 @@ static void cortes(texto *d, int k) {
 static void figuras(texto *d, int k) {
     static const char *const letra[] = {"(MM\\115M) Tj", "<4D4D4D4D> Tj", "[(MM) -20 (MM)] TJ", "(MMMM) Tj", "[ (MMMM) ]TJ"};
     int x = 5 + k * 7 % 80, y = 5 + k * 13 % 190, u = 105 + k * 11 % 60, v = 5 + k * 17 % 130;
-    poner(d, "BT /F 0.3 Tf 1 0 0 1 %d %d Tm %s\nET\n", x, y, letra[k % 5]);
+    poner(d, "BT /F 0.2 Tf 1 0 0 1 %d %d Tm %s\nET\n", x, y, letra[k % 5]);
     if (k % 60 == 30) {
         static const char *const marca[] = {"/Span <</Lang(es)>> BDC EMC\n", "/P << /A << /B (>> \\) f) >> % >> f\n>>BDC\nEMC\n",
                                             "/F<</Alt<3E3E>/N[1 null(>)]>>DP\n"};
@@ -115,7 +115,7 @@ static void probar(const pdf *p, const char *caso) {
     for (int y = 0; y < LADO; y++) {
         for (int x = 0; x < LADO / 2; x++) pintados += px[0][(y * LADO + x) * 4 + 1] != 255;
     }
-    COMPROBAR(pintados == 0, "%s: %d píxeles pintados por texto de 0.3 px", caso, pintados);
+    COMPROBAR(pintados == 0, "%s: %d píxeles pintados por texto de 0.2 px", caso, pintados);
     const uint8_t *c = px[2] + ((LADO - 185) * LADO + 185) * 4;
     COMPROBAR(c[0] == 255 && abs((int)c[1] - 128) <= 2 && abs((int)c[2] - 128) <= 2,
               "%s: la caja del principio es (%d, %d, %d), se esperaba (255, 128, 128)", caso, c[0], c[1], c[2]);

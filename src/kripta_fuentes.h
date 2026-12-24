@@ -72,6 +72,9 @@ typedef struct bp_kf_estado {
     double margen;    /* margen de descarte en píxeles (medio grosor del trazo) */
 } bp_kf_estado;
 
+/* Alto, en píxeles, por debajo del cual el texto no se dibuja: no deja tinta apreciable. */
+#define BP_KF_ALTO_MINIMO 0.25
+
 bool bp_kf_es_vertical(const bp_kf_fuente *f);
 /* ¿Se dibuja con una cara que no viene en el PDF? */
 bool bp_kf_es_sustituta(const bp_kf_fuente *f);
