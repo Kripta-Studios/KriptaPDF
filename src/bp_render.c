@@ -1097,6 +1097,7 @@ typedef struct bp_herencia {
     bool guardable;  /* la clave lo describe entero: la textura se puede guardar */
     int capa;        /* como en bp_her_quien, 0 para la ruta común */
     bool cobrar;     /* se heredan también colores, trazos u otros atributos */
+    struct bp_capas_trazos *otros; /* dónde se dibuja también ese objeto, si es un trazo (kripta_formulario_capas.inc) */
     uint8_t clave[BP_HER_CLAVE];
 } bp_herencia;
 
@@ -1131,6 +1132,8 @@ static uint8_t *bp_her_contenido(bp_doc *doc, bp_arena *arena, const bp_val *stm
     *n = bp_her_abierto.n;
     return d;
 }
+
+#include "kripta_formulario_capas.inc"
 
 static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val *form_stm,
                                       const bp_val *parent_res, bp_mat ctm,
@@ -1441,9 +1444,13 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
         uint8_t *fdata = bp_her_contenido(doc, arena, form_stm, &flen);
         if (fdata && flen > 0) {
             if (her && her->cobrar) bp_her_trabajo += BP_HER_COSTE(flen, 0);
-            bp_her_semilla = her;
-            bp_exec_content_stream(doc, arena, fdata, flen, form_res,
-                                   f_base, &fsurf, num_threads, depth + 1);
+            if (!(her && her->capa < 0) ||
+                !bp_capas_dibujar(doc, arena, fdata, flen, form_res, f_base, her, bp_her_usa_pagina(doc, arena, form_stm) >> 16,
+                                  &fsurf, num_threads, depth + 1)) {
+                bp_her_semilla = her;
+                bp_exec_content_stream(doc, arena, fdata, flen, form_res,
+                                       f_base, &fsurf, num_threads, depth + 1);
+            }
             if (!memchr(fdata, '/', flen)) recursos = 0; /* no nombra ninguno: vale para todas las páginas */
         }
         free(fdata);
@@ -5374,6 +5381,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
     }
     if (heredado) bp_her_empezar(&gs_stack[0], heredado, base_ctm, depth);
     const int capa = heredado && heredado->capa > 0 ? heredado->capa : 0;
+    bp_capas_trazos *otros = capa ? heredado->otros : NULL;
     int ordinal = 0;
     const bool incoloro = gs_stack[0].sin_color;
     const bool en_glifo = bp_t3_ancho != NULL || incoloro; /* es un CharProc: tras d1 no cambia de color */
@@ -5984,6 +5992,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                       gs->stroke_cs != BP_CS_PATTERN && bp_v4_lote_meter(&v4l, gs, &path, surf))) {
                     if (v4l.n > 0 && !bp_trazo_nada(&puntos, gs, &path, surf)) bp_v4_lote_vaciar(&v4l, surf, num_threads);
                     bp_trazo_color(doc, arena, &rc, &fc, resources, gs, &path, &base_ctm, surf, num_threads, depth);
+                    if (otros) bp_capas_trazar(otros, gs, &path, num_threads);
                 }
             }
 #else

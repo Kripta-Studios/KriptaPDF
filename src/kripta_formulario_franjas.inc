@@ -613,8 +613,12 @@ typedef struct bp_fj_textura {
     int num, recursos, cw, ch, depth;
     float muestras;
     double region[4];
+    unsigned objetos;  /* los que pinta, como en bp_her_usa_pagina */
     bp_herencia her;
+    float *rgba;       /* el lienzo, hasta que pasa a u8 */
     uint8_t *u8;       /* la textura, ya dibujada */
+    int rellenos[BP_HER_CAPAS]; /* con por_capas, las texturas de cada relleno y sombreado, en orden */
+    bool por_capas, trazada;
 } bp_fj_textura;
 
 /* El orden (desde 1) en R->aplazadas de esa textura, que entra si no está; 0 si hay que dibujarla ya. */
@@ -648,42 +652,139 @@ static int bp_fj_aplazar(bp_doc *doc, bp_arena *arena, bp_fj_rec *R, const bp_va
     bp_fj_textura *t = &R->aplazadas[R->naplazadas++];
     *t = (bp_fj_textura){.res = form_res, .datos = datos, .n = n, .duena = duena, .num = num,
                          .recursos = memchr(datos, '/', n) ? recursos : 0, .cw = cw, .ch = ch, .depth = depth,
-                         .muestras = muestras, .her = *her};
+                         .muestras = muestras, .her = *her,
+                         .objetos = bp_her_usa_pagina(doc, arena, form_stm) >> 16};
     memcpy(t->region, region, sizeof(t->region));
     return R->naplazadas;
 }
 
-/* Lo mismo que dibuja bp_render_form_xobject_ex cuando la textura no está en la caché. */
-static void bp_fj_textura_dibujar(bp_doc *doc, bp_fj_textura *t, int num_threads) {
-    const size_t npx = (size_t)t->cw * (size_t)t->ch;
-    float *rgba = (float *)calloc(npx * 4u, sizeof(float));
-    if (!rgba) return;
+static bool bp_fj_mismas(const bp_fj_textura *a, const bp_fj_textura *b) {
+    return a->num == b->num && a->cw == b->cw && a->ch == b->ch && a->muestras == b->muestras && a->recursos == b->recursos &&
+           bp_form_misma_region(a->region, b->region) && !a->her.cobrar && !b->her.cobrar &&
+           a->her.gs.alfa_forma == b->her.gs.alfa_forma;
+}
+
+/* c es la textura del objeto de orden k de t, opaca. */
+static bool bp_fj_es_capa(const bp_fj_textura *c, const bp_fj_textura *t, int k) {
+    return c->her.capa == k + 1 && c->her.gs.fill_alpha == 1.0f && c->her.gs.bm == BP_BM_NORMAL && bp_fj_mismas(c, t);
+}
+
+/* Si t lleva todos los objetos y se han pedido también las texturas de cada relleno y sombreado, se compone con ellas. */
+static bool bp_fj_por_capas(const bp_fj_rec *R, bp_fj_textura *t) {
+    if (t->her.capa >= 0 || !bp_capas_conviene(t->objetos)) return false;
+    const int n = bp_capas_cuantas(t->objetos), trazo = bp_capas_trazo(t->objetos);
+    for (int k = 0; k < n; k++) {
+        if (k == trazo) continue;
+        int i = 0;
+        while (i < R->naplazadas && !bp_fj_es_capa(&R->aplazadas[i], t, k)) i++;
+        if (i == R->naplazadas) return false;
+        t->rellenos[k] = i;
+    }
+    return true;
+}
+
+/* Lo mismo que dibuja bp_render_form_xobject_ex cuando la textura no está en la caché: el contenido de t en su lienzo, con
+ * el estado her. */
+static void bp_fj_textura_dibujar(bp_doc *doc, bp_fj_textura *t, const bp_herencia *her, int num_threads) {
+    if (!t->rgba) t->rgba = (float *)calloc((size_t)t->cw * (size_t)t->ch * 4u, sizeof(float));
+    if (!t->rgba) return;
     const double bw = t->region[2] - t->region[0], bh = t->region[3] - t->region[1];
     const bp_mat base = {(double)t->cw / bw, 0.0, 0.0, -(double)t->ch / bh,
                          -t->region[0] * (double)t->cw / bw, t->region[3] * (double)t->ch / bh};
-    bp_surface s = {t->cw, t->ch, rgba, false, NULL, t->muestras};
+    bp_surface s = {t->cw, t->ch, t->rgba, false, NULL, t->muestras};
     bp_arena arena;
     bp_arena_init(&arena, 8192);
     bp_fj_rec *prev = bp_fj_r;
     bp_fj_r = NULL;
-    bp_her_semilla = &t->her;
-    bp_exec_content_stream(doc, &arena, t->datos, t->n, t->res, base, &s, num_threads, t->depth + 1);
+    if (her->capa > 0 || !bp_capas_dibujar(doc, &arena, t->datos, t->n, t->res, base, her, t->objetos, &s, num_threads,
+                                           t->depth + 1)) {
+        bp_her_semilla = her;
+        bp_exec_content_stream(doc, &arena, t->datos, t->n, t->res, base, &s, num_threads, t->depth + 1);
+    }
     bp_fj_r = prev;
     bp_arena_free(&arena);
-    t->u8 = (uint8_t *)malloc(bp_tex_bytes(t->cw, t->ch));
-    if (t->u8) {
-        bp_p6_arg pa = {NULL, rgba, NULL, t->u8, NULL};
-        bp_p6_mapa(BP_X86_FN(bp_p6_k_u8), &pa, npx, num_threads);
-        if (bp_tex_con_piramide(t->cw, t->ch)) bp_tex_piramide(t->u8, t->cw, t->ch);
+}
+
+/* Compone en t los rellenos y sombreados de orden desde a hasta. */
+static void bp_fj_textura_rellenar(const bp_fj_rec *R, bp_fj_textura *t, int desde, int hasta, int num_threads) {
+    bp_surface s = {t->cw, t->ch, t->rgba, false, NULL, t->muestras};
+    for (int k = desde; k < hasta; k++) bp_capas_poner(&s, R->aplazadas[t->rellenos[k]].rgba, &t->her.gs, num_threads);
+}
+
+/* Dibuja el trazo de orden k en t y, de paso, en las que se componen por capas y aún no lo tienen. */
+static void bp_fj_textura_trazar(bp_doc *doc, bp_fj_rec *R, bp_fj_textura *t, int k, int num_threads) {
+    bp_herencia una;
+    bp_capas_una(&una, &t->her, k, true);
+    bp_capas_trazos otros = {.n = 0};
+    for (int i = 0; i < R->naplazadas; i++) {
+        const bp_fj_textura *o = &R->aplazadas[i];
+        if (o == t || !o->por_capas || o->trazada || !bp_fj_mismas(o, t) || otros.n == BP_CAPAS_OTROS) continue;
+        otros.a[otros.n].s = (bp_surface){o->cw, o->ch, o->rgba, false, NULL, o->muestras};
+        otros.a[otros.n].alfa = o->her.gs.stroke_alpha;
+        otros.a[otros.n++].bm = o->her.gs.bm;
     }
-    free(rgba);
+    una.otros = &otros;
+    bp_fj_textura_dibujar(doc, t, &una, num_threads);
+    t->trazada = true;
+    if (!otros.hecho) return;
+    for (int i = 0, m = 0; i < R->naplazadas && m < otros.n; i++) {
+        if (R->aplazadas[i].rgba != otros.a[m].s.rgba) continue;
+        R->aplazadas[i].trazada = true;
+        m++;
+    }
+}
+
+/* Los lienzos de todas: primero los rellenos y sombreados sueltos; después, los trazos, cada uno en todas las que lo llevan,
+ * que ya tienen debajo lo anterior. */
+static void bp_fj_lienzos(bp_doc *doc, bp_fj_rec *R, int num_threads) {
+    const int n = R->naplazadas;
+    bp_fj_textura *const T = R->aplazadas;
+    for (int i = 0; i < n; i++) {
+        T[i].por_capas = bp_fj_por_capas(R, &T[i]);
+        if (T[i].her.capa > 0 && !(T[i].objetos >> (T[i].her.capa - 1) & 1u)) {
+            bp_fj_textura_dibujar(doc, &T[i], &T[i].her, num_threads);
+        }
+    }
+    for (int i = 0; i < n; i++) {
+        bp_fj_textura *t = &T[i];
+        if (!t->por_capas) continue;
+        const int capas = bp_capas_cuantas(t->objetos), trazo = bp_capas_trazo(t->objetos);
+        for (int k = 0; k < capas; k++) t->por_capas = t->por_capas && (k == trazo || T[t->rellenos[k]].rgba);
+        if (t->por_capas) t->rgba = (float *)calloc((size_t)t->cw * (size_t)t->ch * 4u, sizeof(float));
+        t->por_capas = t->por_capas && t->rgba;
+        if (t->por_capas) bp_fj_textura_rellenar(R, t, 0, trazo, num_threads);
+    }
+    for (int i = 0; i < n; i++) {
+        if (T[i].her.capa > 0 && !T[i].rgba) bp_fj_textura_trazar(doc, R, &T[i], T[i].her.capa - 1, num_threads);
+    }
+    for (int i = 0; i < n; i++) {
+        bp_fj_textura *t = &T[i];
+        if (t->her.capa > 0) continue;
+        const int capas = bp_capas_cuantas(t->objetos), trazo = bp_capas_trazo(t->objetos);
+        if (!t->por_capas) {
+            bp_fj_textura_dibujar(doc, t, &t->her, num_threads);
+        } else if (trazo < capas) {
+            if (!t->trazada) bp_fj_textura_trazar(doc, R, t, trazo, num_threads);
+            bp_fj_textura_rellenar(R, t, trazo + 1, capas, num_threads);
+        }
+    }
+    for (int i = 0; i < n; i++) {
+        bp_fj_textura *t = &T[i];
+        t->u8 = t->rgba ? (uint8_t *)malloc(bp_tex_bytes(t->cw, t->ch)) : NULL;
+        if (t->u8) {
+            bp_p6_arg pa = {NULL, t->rgba, NULL, t->u8, NULL};
+            bp_p6_mapa(BP_X86_FN(bp_p6_k_u8), &pa, (size_t)t->cw * (size_t)t->ch, num_threads);
+            if (bp_tex_con_piramide(t->cw, t->ch)) bp_tex_piramide(t->u8, t->cw, t->ch);
+        }
+    }
+    for (int i = 0; i < n; i++) free(T[i].rgba);
 }
 
 /* Dibuja lo que se apuntó en R al grabarlo, lo guarda en la caché y se lo da a sus composiciones. */
 static void bp_fj_resolver(bp_doc *doc, bp_fj_rec *R, int num_threads) {
     const int n = R->naplazadas;
     const unsigned usos = __atomic_load_n(&doc->grupos_usos, __ATOMIC_RELAXED);
-    for (int i = 0; i < n; i++) bp_fj_textura_dibujar(doc, &R->aplazadas[i], num_threads);
+    bp_fj_lienzos(doc, R, num_threads);
     for (int i = 0; i < n; i++) {
         bp_fj_textura *t = &R->aplazadas[i];
         const size_t bytes = bp_tex_bytes(t->cw, t->ch);

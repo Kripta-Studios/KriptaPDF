@@ -296,6 +296,7 @@ static const bp_herencia *bp_heredar(bp_doc *doc, bp_arena *arena, const bp_val 
     h->gs.sin_color = g->sin_color;
     h->guardable = !g->sin_color;
     h->capa = q->capa;
+    h->otros = NULL;
     h->cobrar = e != 0;
     const unsigned clave[2] = {e, (unsigned)h->capa};
     bp_her_clave(h, clave, sizeof(clave));
