@@ -76,7 +76,7 @@ typedef struct {
     double t0, t1;            /* t va de t0 a t1 */
     float (*tabla)[4];        /* NULL, sin ella; {r, g, b, 1} del valor i, o ceros si no se ha pedido */
     bool aparte;              /* surf es propia: hay que apuntar lo que se pisa */
-    int pisado[4];            /* [x0, y0, x1, y1) de lo pisado */
+    int pisado[4];            /* [x0, y0, x1, y1) de lo pisado; esas filas de surf, y solo esas, están limpias */
 } bp_malla_ctx;
 
 static void bp_malla_rgb(const bp_malla_ctx *m, const double *c, float *r, float *g, float *b) {
@@ -145,6 +145,27 @@ static void bp_malla_arista(int64_t px, int64_t py, int64_t qx, int64_t qy, int6
     a->incl = (ddy == 0 && ddx > 0) || ddy < 0;
 }
 
+/* Apunta en pisado la caja [x0, x1) x [y0, y1) y deja a cero las filas de surf que entran con ella. */
+static void bp_malla_pisar(bp_malla_ctx *m, int x0, int y0, int x1, int y1) {
+    int *p = m->pisado;
+    const size_t fila = (size_t)m->surf->w * 4u;
+    if (p[1] >= p[3]) {
+        memset(m->surf->rgba + (size_t)y0 * fila, 0, (size_t)(y1 - y0) * fila * sizeof(float));
+        p[1] = y0;
+        p[3] = y1;
+    }
+    if (y0 < p[1]) {
+        memset(m->surf->rgba + (size_t)y0 * fila, 0, (size_t)(p[1] - y0) * fila * sizeof(float));
+        p[1] = y0;
+    }
+    if (y1 > p[3]) {
+        memset(m->surf->rgba + (size_t)p[3] * fila, 0, (size_t)(y1 - p[3]) * fila * sizeof(float));
+        p[3] = y1;
+    }
+    if (x0 < p[0]) p[0] = x0;
+    if (x1 > p[2]) p[2] = x1;
+}
+
 static void bp_malla_tri(bp_malla_ctx *m, const bp_malla_v *v0, const bp_malla_v *v1, const bp_malla_v *v2) {
     if (m->lleno) return;
     if (++m->tri > BP_MALLA_MAX_TRI) {
@@ -188,12 +209,7 @@ static void bp_malla_tri(bp_malla_ctx *m, const bp_malla_v *v0, const bp_malla_v
         m->t1 = fmax(m->t1, fmax(a->c[0], fmax(b->c[0], c->c[0])));
         return;
     }
-    if (m->aparte) {
-        if (x0 < m->pisado[0]) m->pisado[0] = (int)x0;
-        if (y0 < m->pisado[1]) m->pisado[1] = (int)y0;
-        if (x1 > m->pisado[2]) m->pisado[2] = (int)x1;
-        if (y1 > m->pisado[3]) m->pisado[3] = (int)y1;
-    }
+    if (m->aparte) bp_malla_pisar(m, (int)x0, (int)y0, (int)x1, (int)y1);
     int64_t pcx = x0 * BP_MALLA_FIJO + BP_MALLA_FIJO / 2, pcy = y0 * BP_MALLA_FIJO + BP_MALLA_FIJO / 2;
     bp_malla_ar e0, e1, e2; /* frente a a (b->c), frente a b (c->a), frente a c (a->b) */
     bp_malla_arista(bx, by, cx, cy, pcx, pcy, &e0);
@@ -392,7 +408,7 @@ int bp_render_shading_mesh(bp_doc *doc, bp_arena *arena, const bp_val *sh_stm, b
     m.t1 = -1e300;
     bp_surface ts = {surf->w, surf->h, NULL, false, NULL, surf->muestras};
     if (alpha < 0.9999f || bm != BP_BM_NORMAL) {
-        ts.rgba = (float *)calloc((size_t)surf->w * (size_t)surf->h * 4u, sizeof(float));
+        ts.rgba = (float *)malloc((size_t)surf->w * (size_t)surf->h * 4u * sizeof(float)); /* la limpia bp_malla_pisar */
         if (ts.rgba) {
             m.aparte = true;
             m.surf = &ts;
