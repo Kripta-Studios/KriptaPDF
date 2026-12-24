@@ -722,14 +722,19 @@ static const bp_val *bp_fax_parms(bp_doc *doc, bp_arena *arena, const bp_val *p)
  * imágenes...): 16 veces el fichero, entre 2 y 8 GiB, unos segundos de inflado; y un flujo solo, a lo sumo 2 GiB.
  * Agotado, el flujo no se descodifica (como uno roto); el que pasa de lo que queda gasta lo que se infló. Una
  * bomba Flate de un formulario dibujado mil veces no se infla mil veces, y una de 8 GB no pasa de la memoria de la
- * arena. */
+ * arena.
+ * Las imágenes Flate o sin comprimir llevan otra cuenta, siempre de 8 GiB. Una página normal puede traer muchas grandes, y
+ * comprimidas ocupan muy poco: veinte de 8000 x 8000 con su /SMask son 5 GB y caben en 17 MB. Aparte, no dejan sin
+ * formularios ni fuentes al resto de la página. */
 #define BP_DEC_POR_BYTE 16u
 #define BP_DEC_MIN ((size_t)2 << 30)
 #define BP_DEC_MAX ((size_t)8 << 30)
 #define BP_DEC_FLUJO ((size_t)2 << 30)
 
 void bp_dec_pagina(bp_doc *doc) {
-    if (doc) __atomic_store_n(&doc->dec_pagina, 0, __ATOMIC_RELAXED);
+    if (!doc) return;
+    __atomic_store_n(&doc->dec_pagina, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&doc->dec_imagenes, 0, __ATOMIC_RELAXED);
 }
 
 static size_t bp_dec_tope(const bp_doc *doc) {
@@ -770,10 +775,6 @@ static uint8_t *bp_jbig2(bp_doc *doc, bp_arena *arena, const bp_val *dict, const
 uint8_t *bp_decode_stream(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, size_t *out_len) {
     if (out_len) *out_len = 0;
     if (!doc || !stm_val || stm_val->type != BP_VAL_STREAM) return NULL;
-    int64_t usado = __atomic_load_n(&doc->dec_pagina, __ATOMIC_RELAXED);
-    size_t tope_pag = bp_dec_tope(doc);
-    if (usado < 0 || (size_t)usado >= tope_pag) return NULL;
-    size_t tope = tope_pag - (size_t)usado < BP_DEC_FLUJO ? tope_pag - (size_t)usado : BP_DEC_FLUJO;
 
     size_t off = stm_val->u.stream.data_off;
     size_t len = stm_val->u.stream.data_len;
@@ -814,6 +815,16 @@ uint8_t *bp_decode_stream(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, s
         }
     }
 
+    const bp_val *sub = dict ? bp_dict_get_resolved(doc, arena, dict, "Subtype") : NULL;
+    bool imagen = sub && bp_name_eq(sub, "Image", NULL);
+    for (int i = 0; i < n_filters; i++)
+        imagen = imagen && (bp_name_eq(filters[i], "FlateDecode", "Fl") || bp_name_eq(filters[i], "Crypt", NULL));
+    int64_t *cuenta = imagen ? &doc->dec_imagenes : &doc->dec_pagina;
+    const int64_t usado = __atomic_load_n(cuenta, __ATOMIC_RELAXED);
+    const size_t tope_pag = imagen ? BP_DEC_MAX : bp_dec_tope(doc);
+    if (usado < 0 || (size_t)usado >= tope_pag) return NULL;
+    const size_t tope = tope_pag - (size_t)usado < BP_DEC_FLUJO ? tope_pag - (size_t)usado : BP_DEC_FLUJO;
+
     uint8_t *cur = (uint8_t *)malloc(len ? len : 1);
     if (!cur) return NULL;
     if (len > 0 && mem) {
@@ -839,7 +850,7 @@ uint8_t *bp_decode_stream(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, s
         if (bp_name_eq(f, "FlateDecode", "Fl")) {
             int rf = bp_flate_decompress(cur, cur_len, &next, &next_len, tope);
             if (rf != 0) {
-                if (rf == -3) __atomic_add_fetch(&doc->dec_pagina, (int64_t)tope, __ATOMIC_RELAXED); /* el trabajo hecho */
+                if (rf == -3) __atomic_add_fetch(cuenta, (int64_t)tope, __ATOMIC_RELAXED); /* el trabajo hecho */
                 free(cur);
                 return NULL;
             }
@@ -914,7 +925,7 @@ uint8_t *bp_decode_stream(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, s
         }
     }
 
-    __atomic_add_fetch(&doc->dec_pagina, (int64_t)cur_len, __ATOMIC_RELAXED);
+    __atomic_add_fetch(cuenta, (int64_t)cur_len, __ATOMIC_RELAXED);
     if (out_len) *out_len = cur_len;
     return cur;
 }

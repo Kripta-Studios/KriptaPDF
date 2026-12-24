@@ -123,7 +123,7 @@ if(PROJECT_IS_TOP_LEVEL)
             medidas_pagina recortes contenido_grande recortes_curvos funciones objstm objstm_parte ciclos reparar guiones_largos guiones_lejanos mascaras_repetidas
             herencia_formulario color_inicial tintas_imagen recortes_varios jbig2 jpx documentos
             fuentes mascara_fina origen_sombreado mascara_imagen trazo_deformado cmyk cal guiones_esquinas remates rectas_sueltas plano
-            trazos_a_tope patron_moldes patron_fino tramas tramas_grandes trazos_limites patron_pisadas patron_moldes_coste trazo_bandas diccionarios_anchos limites_paginas jpx_tintas jbig2_pdf espacios_defecto tinta_none espacio_lab sombreado_funcion jpeg_espacios matte imagen_linea filtro_desconocido capas_recorte texturas_al_acabar type3_patron relleno_trazo caja_sin_area cff_predefinidos codigo_sin_nombre tounicode_identidad jpeg_progresivo clave_color jpeg_cortado lienzo_fuera trazo_un_objeto sombreado_caja)
+            trazos_a_tope patron_moldes patron_fino tramas tramas_grandes trazos_limites patron_pisadas patron_moldes_coste trazo_bandas diccionarios_anchos limites_paginas jpx_tintas jbig2_pdf espacios_defecto tinta_none espacio_lab sombreado_funcion jpeg_espacios matte imagen_linea filtro_desconocido capas_recorte texturas_al_acabar type3_patron relleno_trazo caja_sin_area cff_predefinidos codigo_sin_nombre tounicode_identidad jpeg_progresivo clave_color jpeg_cortado lienzo_fuera trazo_un_objeto sombreado_caja tope_imagenes)
         kripta_prueba(${nombre})
     endforeach()
     foreach(nombre IN ITEMS
@@ -133,6 +133,7 @@ if(PROJECT_IS_TOP_LEVEL)
     endforeach()
     target_link_libraries(kripta_reduccion PRIVATE ZLIB::ZLIB)
     target_link_libraries(kripta_predictores PRIVATE ZLIB::ZLIB)
+    target_link_libraries(kripta_tope_imagenes PRIVATE ZLIB::ZLIB)
     target_link_libraries(kripta_fichas PRIVATE ZLIB::ZLIB)
     kripta_prueba(relleno_repeticiones FUENTE_PRIVADA)
     kripta_prueba(relleno_union FUENTE_PRIVADA)
