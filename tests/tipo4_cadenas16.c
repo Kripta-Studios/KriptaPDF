@@ -14,7 +14,7 @@
  *     Frente a los polinomios originales en enteros de 64 bits, también en los núcleos x86 de cada ancho disponible.
  *  7. Tramos en Z/2^16Z (KP_ANILLO): programas al azar de 2 a 6 valores con add, sub, mul, neg, and, or, xor, not, bitshift,
  *     mod, idiv y cvi, con negativos, productos de más de 32 bits y módulos que no son potencias de dos por medio, frente al
- *     intérprete; en x86-64, con cada núcleo.
+ *     intérprete; en x86-64, con cada núcleo. Los que son una cadena, por su camino y por el general.
  * Uso: kripta_tipo4_cadenas16; sale con 0 si todo coincide. */
 #include "bp_ps.c"
 
@@ -612,6 +612,50 @@ static void prueba_anillo(void) {
     if (con < total / 2) falla("pocos tramos en Z/2^16Z");
 }
 
+/* Una cadena al azar de n instrucciones en q: entradas en los registros int32 0 (y) y 1 (x), salidas en el 2 y el 3. */
+static kz_tramo cadena_anillo(kz_ins *q, int n, bool general, bool signo) {
+    kz_tramo t = {.ne = 2, .ns = 2, .n = n, .nreg = 3, .code = q, .cadena = KZ_CADENA_SIMPLE, .ey = 0, .ex = 1};
+    if (general) t.cadena = KZ_CADENA_GENERAL;
+    int y = 0, x = 1, libre = 2;
+    for (int i = 0; i < t.n; i++) {
+        const int m = general ? (int)(azar() % 3) : 1 + (int)(azar() & 1);
+        q[i] = (kz_ins){(uint8_t)m, (uint8_t)(azar() & 1 ? KZ_XOR : general && (azar() & 1) ? KZ_MENOS : KZ_SUMA), general && (azar() & 1),
+                        (uint8_t)libre, (uint8_t)y, (uint8_t)y, (uint8_t)x, 0, (uint16_t)azar(), (uint16_t)azar(), (uint16_t)azar(), (uint16_t)azar()};
+        const int d = libre;
+        libre = x; x = y; y = d;
+    }
+    t.e[0] = (kz_puerto){.v = 0, .reg = 0};
+    t.e[1] = (kz_puerto){.v = 1, .reg = 1};
+    t.s[0] = (kz_puerto){.v = 2, .reg = (uint8_t)y, .masc = 0xFFFF, .ultima = 1};
+    t.s[1] = (kz_puerto){.v = 3, .reg = (uint8_t)x, .masc = 0x0FFF, .signo = signo};
+    return t;
+}
+
+/* Las cadenas simples por su camino y por el general, con cada núcleo de esta CPU. */
+static void prueba_anillo_cadenas(void) {
+    enum { N = 1100 };
+    static int32_t I[2][4 * N];
+    static kz_ins q[400];
+#if defined(__x86_64__)
+    const int anchos[] = {128, 256, 512};
+    const int hay[] = {1, __builtin_cpu_supports("avx2"), __builtin_cpu_supports("avx512bw")};
+#endif
+    for (int caso = 0; caso < 600; caso++) {
+        kz_tramo t = cadena_anillo(q, caso < 20 ? 2 + caso : entre(2, 400), false, caso % 3 == 0);
+        const int n = entre(1, N);
+#if defined(__x86_64__)
+        if (!hay[caso % 3]) continue;
+        kz_ancho = anchos[caso % 3];
+#endif
+        for (int i = 0; i < 2 * N; i++) I[0][i] = I[1][i] = (int32_t)azar();
+        kz_run(&t, I[0], N, n);
+        t.cadena = KZ_CADENA_NO;
+        kz_run(&t, I[1], N, n);
+        for (int s = 2; s < 4; s++)
+            if (memcmp(I[0] + s * N, I[1] + s * N, (size_t)n * sizeof(int32_t))) falla("anillo: cadena %d de %d, %d puntos, salida %d", caso, t.n, n, s);
+    }
+}
+
 /* Los núcleos de la GPU para los tramos que son una cadena, frente a kz_run. Sin GPU no se prueba. */
 static void prueba_anillo_gpu(void) {
     enum { N = 1001 };
@@ -625,21 +669,7 @@ static void prueba_anillo_gpu(void) {
     static kz_ins q[400];
     int casos = 0;
     for (int caso = 0; caso < 60; caso++) {
-        kz_tramo t = {.ne = 2, .ns = 2, .n = entre(2, 400), .nreg = 3, .code = q, .cadena = KZ_CADENA_SIMPLE, .ey = 0, .ex = 1};
-        const bool general = caso & 1;
-        if (general) t.cadena = KZ_CADENA_GENERAL;
-        int y = 0, x = 1, libre = 2;
-        for (int i = 0; i < t.n; i++) {
-            const int m = general ? (int)(azar() % 3) : 1 + (int)(azar() & 1);
-            q[i] = (kz_ins){(uint8_t)m, (uint8_t)(azar() & 1 ? KZ_XOR : general && (azar() & 1) ? KZ_MENOS : KZ_SUMA), general && (azar() & 1),
-                            (uint8_t)libre, (uint8_t)y, (uint8_t)y, (uint8_t)x, 0, (uint16_t)azar(), (uint16_t)azar(), (uint16_t)azar(), (uint16_t)azar()};
-            const int d = libre;
-            libre = x; x = y; y = d;
-        }
-        t.e[0] = (kz_puerto){.v = 0, .reg = 0};
-        t.e[1] = (kz_puerto){.v = 1, .reg = 1};
-        t.s[0] = (kz_puerto){.v = 2, .reg = (uint8_t)y, .masc = 0xFFFF, .ultima = 1};
-        t.s[1] = (kz_puerto){.v = 3, .reg = (uint8_t)x, .masc = 0x0FFF, .signo = caso % 3 == 0};
+        const kz_tramo t = cadena_anillo(q, entre(2, 400), caso & 1, caso % 3 == 0);
         struct kp_gpu_lote G = {.T = &T, .io_cap = N};
         G.io = kp_bufer(NULL, 2 * N * sizeof(int32_t));
         G.io_p = G.io ? (int32_t *)kp_contenido(G.io) : NULL;
@@ -671,6 +701,7 @@ int main(void) {
     programas_canon();
     prueba_canon();
     prueba_anillo();
+    prueba_anillo_cadenas();
     prueba_anillo_gpu();
     printf("tipo4_cadenas16: %s\n", fallos ? "FALLA" : "ok");
     return fallos ? 1 : 0;

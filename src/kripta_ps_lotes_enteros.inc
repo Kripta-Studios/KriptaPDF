@@ -69,15 +69,17 @@
 #define E1_MAX_REGS 60000
 
 /* Desenrollado de los bucles de carriles, con el pragma de cada compilador: completo (longitud constante, 16 como
- * mucho), de 4 en 4 y de 2 en 2. */
+ * mucho), de 4 en 4 y de 2 en 2. E1_SIN_CRUCES: ninguna vuelta del bucle lee lo que escribe otra. */
 #if defined(__clang__)
 #define E1_DESENROLLA _Pragma("clang loop unroll(full)")
 #define E1_DESENROLLA_4 _Pragma("clang loop unroll_count(4)")
 #define E1_DESENROLLA_2 _Pragma("clang loop unroll_count(2)")
+#define E1_SIN_CRUCES _Pragma("clang loop vectorize(assume_safety)")
 #else
 #define E1_DESENROLLA _Pragma("GCC unroll 16")
 #define E1_DESENROLLA_4 _Pragma("GCC unroll 4")
 #define E1_DESENROLLA_2 _Pragma("GCC unroll 2")
+#define E1_SIN_CRUCES _Pragma("GCC ivdep")
 #endif
 
 /* ---------------------------------------------------------------- nodos */

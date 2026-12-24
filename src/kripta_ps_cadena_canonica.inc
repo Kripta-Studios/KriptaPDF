@@ -25,9 +25,20 @@
 /* Entrada: v = A l + B r + E, u = C l + D r + F. Salida: r = al*u, l = ga*v + la*u + mu. Todo en [0, p). */
 typedef struct kp_canon_mapa { uint32_t A, B, E, C, D, F, al, ga, la, mu; } kp_canon_mapa;
 
+/* Carriles escalares por cada vector de 8 en los ARM de servidor: hacen los productos vectoriales de enteros en una o dos
+ * tuberías, y los escalares, de 64 bits, en otras dos que si no estarían paradas (ver kp_canon_escala). Los Apple los hacen en
+ * todas, y ahí no compensa. */
+#if defined(__aarch64__) && !defined(__APPLE__)
+#define KP_CANON_ESC 3
+#define KP_CANON_RONDA_ESC uint32_t s; uint64_t e, c;
+#else
+#define KP_CANON_ESC 0
+#define KP_CANON_RONDA_ESC
+#endif
+
 /* Ronda en carriles de 16 bits: d y su cociente -m, k centrado. tramo: rondas seguidas desde esta hasta el próximo intercambio
- * (0 si esta es un intercambio, u' = v + k). */
-typedef struct kp_canon_ronda { int16_t k, d, m; int32_t tramo; } kp_canon_ronda;
+ * (0 si esta es un intercambio, u' = v + k). e, c y s: la ronda en los carriles escalares (kp_canon_escala). */
+typedef struct kp_canon_ronda { int16_t k, d, m; int32_t tramo; KP_CANON_RONDA_ESC } kp_canon_ronda;
 
 static bool kp_primo(uint32_t p) {
     if (p < 2) return false;
@@ -110,6 +121,40 @@ fin:
     return no;
 }
 
+#if KP_CANON_ESC
+/* La cadena en carriles escalares, con tres productos de 64 bits por ronda. Cada valor se guarda dividido por una escala, y la de
+ * u' es s' = d*s, con s la de v: así d desaparece y la ronda es u' = E*u^2 + v + K (mod p), con E = s_u^2/s' y K = k/s'.
+ * E*u^2 + K se reduce como Montgomery con R = 2^64 (Plantard): con P*p = 1 (mod R) y X = (E*u^2 + K)*P mod R, el entero
+ * X*p - (E*u^2 + K) es múltiplo de R, y su cociente w = floor(X*p / R) es congruente con -(E*u^2 + K)/R y está en [0, p).
+ * Los e = -E*R*P y c = -K*R*P de la ronda ya llevan el signo, R y P, y v solo se suma. Para no pedir los 128 bits,
+ * w = ((X >> 32)*p + p) >> 32, que es el mismo entero si E*u^2 + K < 2^62 y p < 2^15. Los valores crecen en p cada dos rondas;
+ * se reducen cada KP_CANON_LIMPIA, y hasta entonces no pasan de 2^23. Un intercambio es u' = v + c, con s' = s.
+ * false: sin memoria. */
+#define KP_CANON_LIMPIA 512
+static bool kp_canon_escala(const e1_paso *ps, int np, kp_canon_ronda *o) {
+    const uint64_t p = ps[0].D, R = (UINT64_MAX % p + 1) % p;
+    uint16_t *inv = (uint16_t *)malloc(p * sizeof(uint16_t));
+    if (!inv) return false;
+    inv[0] = 0; inv[1] = 1;
+    for (uint32_t i = 2; i < p; i++) inv[i] = (uint16_t)((p - p / i) * inv[p % i] % p);
+    uint64_t P = p;                                         /* p*p = 1 (mod 8), y cada vuelta dobla los bits */
+    for (int i = 0; i < 5; i++) P *= 2 - p * P;
+    uint64_t sv = 1, su = 1;
+    for (int i = 0; i < np; i++) {
+        const uint64_t s = ps[i].a2 ? ps[i].b1 * sv % p : sv, is = inv[s], K = ps[i].k2 * is % p;
+        o[i].s = (uint32_t)s;
+        o[i].e = (p - su * su % p * is % p * R % p) % p * P;
+        o[i].c = ps[i].a2 ? (p - K * R % p) % p * P : K;
+        sv = su;
+        su = s;
+    }
+    free(inv);
+    return true;
+}
+#else
+#define kp_canon_escala(ps, np, o) true
+#endif
+
 /* Cotas de 16 bits (ver KP16M: s, e, mh y kp16m_mul). La ronda calcula
  *     W = (u^2 - h*e) + (h*e + q1*p) + (v*d + q2*p) + k
  * con h = u^2/e redondeado, q1 = rdmulh(h, -mh) y q2 = rdmulh(v, -m); en el anillo Z/2^16Z es u*u + v*d + (q1 + q2)*p + k. Basta
@@ -134,12 +179,12 @@ static bool kp_canon_plan(const e1_paso *ps, int np, kp_canon_ronda *o) {
             W = kp16m_mul(V + llabs(k), M.mx, M.dx, p, &q1);
         }
         if (q1 + q2 > 32767 || W > lim) return false;
-        o[i] = (kp_canon_ronda){(int16_t)k, (int16_t)d, (int16_t)-m, 0};
+        o[i] = (kp_canon_ronda){.k = (int16_t)k, .d = (int16_t)d, .m = (int16_t)-m};
         V = U;
         U = W;
     }
     for (int i = np - 1; i >= 0; i--) o[i].tramo = ps[i].a2 ? 1 + (i + 1 < np ? o[i + 1].tramo : 0) : 0;
-    return true;
+    return kp_canon_escala(ps, np, o);
 }
 
 /* Un punto a la entrada y a la salida. l y r, de cualquier signo; v y u salen centrados. */
@@ -238,6 +283,95 @@ KP_CANON_BLOQUE(kp_canon_bloque##N, __attribute__((target(OBJETIVO))), VEC, CARR
         h_ = kp16_v_rdmla(kp16_v_rdmulh(h_, vH), (v), (m)); \
         (v) = kp16_v_mla(kp16_v_mla(kp16_v_mla((k), (v), (d)), (u), (u)), h_, vP); } while (0)
 #define KP_CANON_SUELTO(v, k) do { (v) = kp16_v_suma((v), (k)); (v) = kp16_v_mla((v), kp16_v_rdmulh((v), vX), vP); } while (0)
+#if KP_CANON_ESC
+#define KP_CANON_KP16_V
+/* Como KP_CANON_BLOQUE, con nv vectores en a y b y KP_CANON_ESC carriles escalares por vector en ea y eb. Cada vuelta lleva un
+ * vector y sus escalares, para que los productos de unos y otros salgan a la vez; la barrera impide que el compilador haga
+ * dos bucles. */
+#define KP_CANON_ESC_RONDA(v, u, q) do { uint64_t w_ = (uint64_t)(u) * (u) * (q)->e + (q)->c; \
+        w_ = (w_ >> 32) * p + p; (v) += (uint32_t)(w_ >> 32); } while (0)
+#define KP_CANON_BARRERA(x, v, u) __asm__("" : "+w"(x), "+r"(v), "+r"(u))
+#define KP_CANON_ESCALARES E1_DESENROLLA for (int i = 0; i < KP_CANON_ESC; i++)
+static bool kp_canon_mixto(int16_t *restrict a, int16_t *restrict b, uint32_t *restrict ea, uint32_t *restrict eb, int nv,
+                           const kp_canon_ronda *t, int np, uint64_t p) {
+    const kp16m_mod M = kp16m_mod_de((int64_t)p);
+    const kp16_v vP = kp16_v_dup((int16_t)p), vH = kp16_v_dup((int16_t)-M.mh), vX = kp16_v_dup((int16_t)-M.mx), vS = kp16_v_dup((int16_t)M.s);
+    int16_t *x = a, *y = b;
+    uint32_t *ex = ea, *ey = eb;
+    int hechas = 0;
+    for (const kp_canon_ronda *fin = t + np; t < fin;) {
+        if (hechas >= KP_CANON_LIMPIA) {
+            for (int j = 0; j < nv * KP_CANON_ESC; j++) { ea[j] %= (uint32_t)p; eb[j] %= (uint32_t)p; }
+            hechas = 0;
+        }
+        const kp_canon_ronda q1 = t[0];
+        const kp16_v k1 = kp16_v_dup(q1.k), d1 = kp16_v_dup(q1.d), m1 = kp16_v_dup(q1.m);
+        if (q1.tramo >= 2) {
+            const kp_canon_ronda q2 = t[1];
+            const kp16_v k2 = kp16_v_dup(q2.k), d2 = kp16_v_dup(q2.d), m2 = kp16_v_dup(q2.m);
+            for (int j = 0; j < nv; j++) {
+                kp16_v v = kp16_v_lee(x + 8 * j), u = kp16_v_lee(y + 8 * j);
+                KP_CANON_RONDA(v, u, k1, d1, m1);
+                KP_CANON_RONDA(u, v, k2, d2, m2);
+                KP_CANON_ESCALARES {
+                    uint32_t ev = ex[KP_CANON_ESC * j + i], eu = ey[KP_CANON_ESC * j + i];
+                    KP_CANON_BARRERA(v, ev, eu);
+                    KP_CANON_ESC_RONDA(ev, eu, &q1);
+                    KP_CANON_ESC_RONDA(eu, ev, &q2);
+                    ex[KP_CANON_ESC * j + i] = ev; ey[KP_CANON_ESC * j + i] = eu;
+                }
+                kp16_v_pon(x + 8 * j, v); kp16_v_pon(y + 8 * j, u);
+            }
+            t += 2;
+            hechas += 2;
+            continue;
+        }
+        for (int j = 0; j < nv; j++) {
+            kp16_v v = kp16_v_lee(x + 8 * j), u = kp16_v_lee(y + 8 * j);
+            if (q1.tramo) KP_CANON_RONDA(v, u, k1, d1, m1); else KP_CANON_SUELTO(v, k1);
+            KP_CANON_ESCALARES {
+                uint32_t ev = ex[KP_CANON_ESC * j + i], eu = ey[KP_CANON_ESC * j + i];
+                KP_CANON_BARRERA(v, ev, eu);
+                if (q1.tramo) KP_CANON_ESC_RONDA(ev, eu, &q1); else ev += (uint32_t)q1.c;
+                ex[KP_CANON_ESC * j + i] = ev;
+            }
+            kp16_v_pon(x + 8 * j, v);
+        }
+        int16_t *z = x; x = y; y = z;
+        uint32_t *ez = ex; ex = ey; ey = ez;
+        t++;
+        hechas++;
+    }
+    return x != a;
+}
+
+/* La cadena de n puntos. Entradas y salidas como en kp_cadena_run. De cada 8 + KP_CANON_ESC puntos, los 8 primeros van en un
+ * vector. Relleno: el primer punto del bloque en los vectores y 0 en los escalares. */
+static void kp_canon_run(const int32_t *restrict r0, const int32_t *restrict l0, int32_t *restrict dr, int32_t *restrict dl, int n,
+                         const kp_canon_ronda *t, const kp_canon_mapa *Z, int np, int32_t p) {
+    enum { NV = KP_CANON_G / 8, G = NV * (8 + KP_CANON_ESC) };
+    _Alignas(64) int16_t x[8 * NV], y[8 * NV];
+    _Alignas(64) uint32_t ex[NV * KP_CANON_ESC], ey[NV * KP_CANON_ESC];
+    const uint32_t sv = np > 1 ? t[np - 2].s : 1, su = t[np - 1].s, P = (uint32_t)p;
+    for (int i0 = 0; i0 < n; i0 += G) {
+        const int cnt = (n - i0 < G) ? n - i0 : G, nv = (cnt + 7 + KP_CANON_ESC) / (8 + KP_CANON_ESC), nx = cnt < 8 * nv ? cnt : 8 * nv;
+        for (int j = 0; j < cnt; j++) {
+            int32_t v, u;
+            kp_canon_entra(Z, p, l0[i0 + j], r0[i0 + j], &v, &u);
+            if (j < nx) { x[j] = (int16_t)v; y[j] = (int16_t)u; }
+            else { ex[j - nx] = kp_canon_resto(v, p); ey[j - nx] = kp_canon_resto(u, p); }
+        }
+        for (int j = nx; j < 8 * nv; j++) { x[j] = x[0]; y[j] = y[0]; }
+        for (int j = cnt - nx; j < nv * KP_CANON_ESC; j++) ex[j] = ey[j] = 0;
+        const bool cambio = kp_canon_mixto(x, y, ex, ey, nv, t, np, P);
+        const int16_t *v = cambio ? y : x, *u = cambio ? x : y;
+        const uint32_t *ev = cambio ? ey : ex, *eu = cambio ? ex : ey;
+        for (int j = 0; j < nx; j++) kp_canon_sale(Z, p, v[j], u[j], &dl[i0 + j], &dr[i0 + j]);
+        for (int j = 0; j < cnt - nx; j++)
+            kp_canon_sale(Z, p, (int32_t)(ev[j] % P * sv % P), (int32_t)(eu[j] % P * su % P), &dl[i0 + nx + j], &dr[i0 + nx + j]);
+    }
+}
+#else
 #define KP_CANON_KP16_V KP_CANON_BLOQUE(kp_canon_bloque, , kp16_v, KP16M_CARR, kp16_v_dup, kp16_v_lee, kp16_v_pon, \
                                         const kp16_v vS = kp16_v_dup((int16_t)M.s), KP_CANON_RONDA, KP_CANON_SUELTO)
 static bool kp_canon_bloque(int16_t *restrict a, int16_t *restrict b, int n, const kp_canon_ronda *t, int np, int32_t p);
@@ -259,3 +393,4 @@ static void kp_canon_run(const int32_t *restrict r0, const int32_t *restrict l0,
         for (int j = 0; j < cnt; j++) kp_canon_sale(Z, p, v[j], u[j], &dl[i0 + j], &dr[i0 + j]);
     }
 }
+#endif

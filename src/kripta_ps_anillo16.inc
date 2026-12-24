@@ -26,7 +26,14 @@
 
 #define KZ_REGS 32          /* registros de 16 bits por tramo */
 #define KZ_PUERTOS 8        /* entradas y salidas de un tramo, como mucho */
-#define KZ_G 384            /* puntos por bloque */
+#if defined(__APPLE__)
+#define KZ_G 384            /* puntos por bloque como mucho */
+#define KZ_JUNTA false      /* las cadenas simples, de tres en tres instrucciones (kz_de_tres) */
+#else
+#define KZ_G 1024           /* más: aquí pesa el salto mal predicho de cada instrucción */
+#define KZ_JUNTA true
+#endif
+#define KZ_L1 12288         /* carriles de todos los registros de un bloque, para que quepan en la caché de datos */
 #define KZ_MIN 16           /* nodos de un tramo como mínimo, y KZ_POR_PUERTO más por cada entrada y salida */
 #define KZ_POR_PUERTO 4
 
@@ -501,15 +508,52 @@ static inline __attribute__((always_inline)) void kz_codigo(uint16_t (*r)[KZ_G],
 #undef KZ_CASO
 #undef KZ_BUCLE
 
-typedef void (*kz_nucleo)(uint16_t (*)[KZ_G], int, const kz_ins *, const kz_ins *);
-static void kz_bloque(uint16_t (*r)[KZ_G], int n, const kz_ins *q, const kz_ins *fin) { kz_codigo(r, n, q, fin); }
+/* Las instrucciones de una KZ_CADENA_SIMPLE, de tres en tres en la misma pasada: (x, y) -> (z2, z3). z1 no llega a la memoria,
+ * porque ya no lo lee nadie, y hay un salto difícil de predecir cada tres instrucciones y no en cada una. Tipo de una
+ * instrucción: 1 si multiplica por kb y no por y, más 2 si combina con xor. Las que sobran, en kz_codigo. */
+#define KZ_Z(T, x, y, i) ((T) & 2 ? (x) ^ ((y) * ((T) & 1 ? f##i : (y)) + k##i) : (x) + (y) * ((T) & 1 ? f##i : (y)) + k##i)
+#define KZ_TRES(A, B, C) \
+    case (A) | ((B) << 2) | ((C) << 4): \
+        E1_SIN_CRUCES \
+        for (int l = 0; l < n; l++) { \
+            const uint32_t x = a[l], y = b[l], z1 = KZ_Z(A, x, y, 1), z2 = KZ_Z(B, y, z1, 2), z3 = KZ_Z(C, z1, z2, 3); \
+            c[l] = (uint16_t)z2; d[l] = (uint16_t)z3; \
+        } \
+        break;
+#define KZ_TRES_4(B, C) KZ_TRES(0, B, C) KZ_TRES(1, B, C) KZ_TRES(2, B, C) KZ_TRES(3, B, C)
+#define KZ_TRES_16(C) KZ_TRES_4(0, C) KZ_TRES_4(1, C) KZ_TRES_4(2, C) KZ_TRES_4(3, C)
+static inline int kz_tipo(const kz_ins *q) { return (q->m == KZ_POR_K) | (q->j == KZ_XOR) << 1; }
+static inline __attribute__((always_inline)) const kz_ins *kz_de_tres(uint16_t (*r)[KZ_G], int n, const kz_ins *q, const kz_ins *fin) {
+    n &= ~31;
+    for (; fin - q >= 3; q += 3) {
+        /* c y d pueden ser a y b, pero enteros: ningún punto lee lo que escribe otro */
+        const uint16_t *a = r[q[0].c], *b = r[q[0].a];
+        uint16_t *c = r[q[1].d], *d = r[q[2].d];
+        const uint32_t k1 = q[0].k, k2 = q[1].k, k3 = q[2].k, f1 = q[0].kb, f2 = q[1].kb, f3 = q[2].kb;
+        switch (kz_tipo(q) | kz_tipo(q + 1) << 2 | kz_tipo(q + 2) << 4) { KZ_TRES_16(0) KZ_TRES_16(1) KZ_TRES_16(2) KZ_TRES_16(3) }
+    }
+    return q;
+}
+#undef KZ_TRES_16
+#undef KZ_TRES_4
+#undef KZ_TRES
+#undef KZ_Z
+
+/* simple: las instrucciones son una KZ_CADENA_SIMPLE. */
+typedef void (*kz_nucleo)(uint16_t (*)[KZ_G], int, const kz_ins *, const kz_ins *, bool);
+#define KZ_NUCLEO(NOMBRE) \
+static void NOMBRE(uint16_t (*r)[KZ_G], int n, const kz_ins *q, const kz_ins *fin, bool simple) { \
+    if (KZ_JUNTA && simple) q = kz_de_tres(r, n, q, fin); \
+    kz_codigo(r, n, q, fin); \
+}
+KZ_NUCLEO(kz_bloque)
 
 /* El núcleo de esta CPU: el mismo código compilado para AVX2 y AVX-512BW, donde están los demás de x86 (KZ_TODOS_X86); si no,
  * kz_bloque. kz_ancho: 0, o los bits de registro que se quieren (para probar cada núcleo). */
 static kz_nucleo kz_elige(void);
 #define KZ_X86(N, OBJETIVO) \
 __attribute__((target(OBJETIVO))) \
-static void kz_bloque##N(uint16_t (*r)[KZ_G], int n, const kz_ins *q, const kz_ins *fin) { kz_codigo(r, n, q, fin); }
+KZ_NUCLEO(kz_bloque##N)
 #define KZ_TODOS_X86 \
     KZ_X86(256, "avx2") \
     KZ_X86(512, "avx512bw") \
@@ -524,15 +568,16 @@ static void kz_bloque##N(uint16_t (*r)[KZ_G], int n, const kz_ins *q, const kz_i
 static void kz_run(const kz_tramo *t, int32_t *I, int L, int n) {
     _Alignas(64) uint16_t r[KZ_REGS][KZ_G];
     const kz_nucleo bloque = kz_elige();
-    for (int i0 = 0; i0 < n; i0 += KZ_G) {
-        const int cnt = (n - i0 < KZ_G) ? n - i0 : KZ_G, lleno = (cnt + 31) & ~31;
+    const int G = KZ_G * t->nreg <= KZ_L1 ? KZ_G : KZ_L1 / t->nreg & ~31;
+    for (int i0 = 0; i0 < n; i0 += G) {
+        const int cnt = (n - i0 < G) ? n - i0 : G, lleno = (cnt + 31) & ~31;
         for (int e = 0; e < t->ne; e++) {
             const int32_t *v = I + (size_t)t->e[e].v * L + i0;
             uint16_t *x = r[t->e[e].reg];
             for (int j = 0; j < cnt; j++) x[j] = (uint16_t)v[j];
             for (int j = cnt; j < lleno; j++) x[j] = x[0];
         }
-        bloque(r, lleno, t->code, t->code + t->n);
+        bloque(r, lleno, t->code, t->code + t->n, t->cadena == KZ_CADENA_SIMPLE);
         for (int s = 0; s < t->ns; s++) {
             int32_t *v = I + (size_t)t->s[s].v * L + i0;
             const uint16_t *x = r[t->s[s].reg], m = t->s[s].masc;
