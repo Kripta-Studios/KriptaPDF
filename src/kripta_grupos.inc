@@ -515,7 +515,7 @@ static bool bp_ko_fundir(bp_ko *ko, const bp_gstate *gs, float q_obj, const int 
      * e[3] es el producto de la forma por la máscara. Reconstruye la forma en esta misma pasada, sin otra
      * superficie: el rectángulo de la imagen (mismos centros que bp_render_masked_worker) por el recorte.
      * También donde el alfa es cero se quita la contribución del objeto anterior. */
-    bp_mat inv;
+    bp_mat inv = {0};
     const bool opacidad_imagen = mascara == BP_IM_ALFA && !gs->alfa_forma && bp_mat_invert(gs->ctm, &inv);
     for (int y = caja[1]; y < caja[3]; y++) {
         size_t i = (size_t)y * (size_t)grupo->w + (size_t)caja[0];

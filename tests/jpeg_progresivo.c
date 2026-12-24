@@ -28,7 +28,7 @@ static void poner_bits(texto *j, const char *bits) {
 /* Un barrido del único componente: su tabla de Huffman (clase 0, DC, o 1, AC; ninguna con clase < 0), con un código de un bit,
  * «0», para simbolos[0] y, si hay dos símbolos, otro de dos bits, «10», para simbolos[1]; la cabecera con la banda [ss, se] y
  * la aproximación sucesiva (ah, al), y los intervalos, entre los que va un marcador RSTn. */
-static void barrido(texto *j, int clase, int cuantos, const uint8_t simbolos[2], int ss, int se, int ah, int al,
+static void barrido(texto *j, int clase, int cuantos, const uint8_t *simbolos, int ss, int se, int ah, int al,
                     const char *const *intervalos, int n) {
     if (clase >= 0) {
         uint8_t dht[21] = {0xff, 0xc4, 0, (uint8_t)(19 + cuantos), (uint8_t)(clase << 4), 1, (uint8_t)(cuantos - 1)};
