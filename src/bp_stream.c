@@ -3505,15 +3505,25 @@ static void bp_lut_muestras(bp_image_info *info, const bp_ps_func *tinta, double
     info->lut_tinta = tinta;
 }
 
-/* Muestras que se leen, más o menos, para pintar mw x mh píxeles de una imagen con pasos (step_x, step_y): con
- * reducción, cada píxel promedia hasta 15 por eje (bp_caja_de). */
+/* Muestras que lee bp_caja_de en un eje con ese paso: todas hasta 15, y desde 16, saltando, de 8 a 9. */
+static double bp_caja_lecturas(double paso) {
+    if (!(paso < 64.0)) return 8.0;
+    const int n = (int)paso + 1, salto = n > 8 ? n / 8 : 1;
+    return (double)((n + salto - 1) / salto);
+}
+
+/* Muestras que se leen, más o menos, para pintar mw x mh píxeles de una imagen con pasos (step_x, step_y). */
 static double bp_imagen_lecturas(int mw, int mh, double step_x, double step_y) {
-    double por_px = 1.0;
-    if (step_x > 1.5 || step_y > 1.5) {
-        const double nx = step_x + 1.0 < 15.0 ? step_x + 1.0 : 15.0, ny = step_y + 1.0 < 15.0 ? step_y + 1.0 : 15.0;
-        por_px = nx * ny;
-    }
+    const double por_px = step_x > 1.5 || step_y > 1.5 ? bp_caja_lecturas(step_x) * bp_caja_lecturas(step_y) : 1.0;
     return (double)mw * (double)mh * por_px;
+}
+
+/* Muestras que se convierten: con tabla de muestras (bp_tabla_bytes), cada una una vez, se lea las que se lea. */
+static size_t bp_tabla_bytes(const bp_doc *doc, int64_t img_w, int64_t img_h, double step_x, double step_y, uint64_t dst_px);
+static double bp_imagen_conversiones(const bp_doc *doc, const bp_image_info *info, int mw, int mh, double step_x,
+                                     double step_y, double lecturas) {
+    const bool tabla = bp_tabla_bytes(doc, info->img_w, info->img_h, step_x, step_y, (uint64_t)mw * (uint64_t)mh) > 0;
+    return tabla ? (double)info->img_w * (double)info->img_h : lecturas;
 }
 
 /* Hilos para pintar mh filas que leen ese número de muestras, que es lo que se reparte. */
@@ -4691,7 +4701,7 @@ static int bp_pintar_imagen(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
         int mh = dy1 - dy0, mw = dx1 - dx0;
         const double lecturas = bp_imagen_lecturas(mw, mh, step_x, step_y);
         int mt = bp_imagen_hilos(num_threads, mh, lecturas);
-        bp_lut_muestras(&info, info.tinta, lecturas);
+        bp_lut_muestras(&info, info.tinta, bp_imagen_conversiones(doc, &info, mw, mh, step_x, step_y, lecturas));
         pthread_t mtid[32];
         bool mok[32] = {0};
         bp_mask_worker_args margs[32];
@@ -4761,7 +4771,7 @@ static int bp_pintar_imagen(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
         else free(pixels);
         return 0;
     }
-    bp_lut_muestras(&info, NULL, lecturas);
+    bp_lut_muestras(&info, NULL, bp_imagen_conversiones(doc, &info, dst_w, dst_h, step_x, step_y, lecturas));
 
     /* Sin la media de la reducción (pasos de hasta 1,5 muestras por píxel), cada muestra se lee para varios
      * píxeles (cuatro veces cada una en el bilineal): si la imagen no es mucho mayor que lo que se pinta, se
