@@ -63,6 +63,7 @@ typedef struct c1_op {
     bool vacio;
     bool circulo;      /* recorte: el círculo (cx, cy, radio) del dispositivo (c1_circulo), sin aristas */
     double cx, cy, radio;
+    bool redondo;      /* el primer recorte del lote, con su ruta: es el círculo (cx, cy, radio) (c1_abre_serie) */
     bool un_tramo;     /* recorte: un solo tramo por subfila (fase A) */
     bool k0;           /* recorte de varios tramos que va por K0 sobre la máscara (c1_recorte_k0) */
     int nu;            /* recorte de un solo tramo: edges[0, nu) cadena de subida y [nu, ne) de bajada (c1_cadenas) */
@@ -1900,7 +1901,8 @@ static c1_tanda *c1_siguiente(bp_c1_lote *l) {
 /* ¿Abre la tanda t una serie de recortes: el primero del lote, un relleno opaco de la página entera y, detrás, C1_SERIE
  * recortes más? El borde del primero es entonces el de fuera de la serie, y se dibuja con su área, como los de dentro.
  * Los demás siguen como siempre: el de varios tramos en binario, que es lo que hace que casen sin junta las piezas contiguas de
- * un dibujo, cada una con su recorte (y a veces otro dentro). La página es la del documento y no la superficie: así una tesela decide lo mismo que la página entera. */
+ * un dibujo, cada una con su recorte (y a veces otro dentro), y el círculo con las aristas de su ruta, como el relleno de la
+ * misma ruta. La página es la del documento y no la superficie: así una tesela decide lo mismo que la página entera. */
 enum { C1_SERIE = 8 };
 static bool c1_abre_serie(const bp_c1_lote *l, const c1_tanda *t) {
     if (l->filas_listas || t->nops < 2 + C1_SERIE || t->ops[0].tipo != C1_RECORTE) return false;
@@ -1947,6 +1949,7 @@ static void c1_ejecutar_x(bp_c1_lote *l, bool grupo) {
         }
     }
     const bool serie = c1_abre_serie(l, x);
+    if (serie && !x->aristas && x->ops[0].redondo) x->ops[0].circulo = true; /* la ruta aplanada se mete hasta 0,06 px por dentro */
     if (!x->aristas) {
         c1_correr(l, NULL, 0, x, grupo && x->nops >= 8);
         x->aristas = true;
@@ -2193,11 +2196,12 @@ bool bp_c1_meter_recorte(bp_c1_lote *l, bp_path *path, bp_mat ctm, bool even_odd
     o->tipo = C1_RECORTE;
     o->eo = even_odd;
     o->ctm = ctm;
-    /* El primer recorte del lote va con las aristas de la ruta, como el relleno de la misma ruta; los que se cortan con
-     * él, con la curva si es un círculo. La primera operación de una tanda lleva siempre su ruta: si es la única puede
-     * ir por K0 (c1_ejecutar_x). */
-    const bp_curvas *q = l->recortado ? bp_path_curvas(path) : NULL;
-    o->circulo = q && c1_circulo(q, ctm, &o->cx, &o->cy, &o->radio);
+    /* El primer recorte del lote va con las aristas de la ruta, como el relleno de la misma ruta, salvo que
+     * abra una serie (c1_abre_serie); los que se cortan con él, con la curva si es un círculo. La primera operación de una tanda
+     * lleva siempre su ruta: si es la única puede ir por K0 (c1_ejecutar_x). */
+    const bp_curvas *q = bp_path_curvas(path);
+    o->redondo = q && c1_circulo(q, ctm, &o->cx, &o->cy, &o->radio);
+    o->circulo = o->redondo && l->recortado;
     if (!(o->circulo && l->nops > 0)) {
         bp_path_asentar(path);
         if (path->sub_len > 0 && !c1_copiar_ruta(l, o, path)) return false;

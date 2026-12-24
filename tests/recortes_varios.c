@@ -160,7 +160,8 @@ static void sumar(double *fila, tramo t, const double *color) {
 
 /* figura: 0, estrella; 1, estrella y triángulo; 2, polígono que se cruza; 3, vértices al azar cerca del borde; 4, peine;
  * 5, estrella y círculo de ocho arcos (con cuatro, la curva se aparta de él 0,03 px y el motor la aplana a 0,06, que donde
- * el borde es casi horizontal mueven el corte de una subfila más de un píxel); 6, estrella y polígono convexo. */
+ * el borde es casi horizontal mueven el corte de una subfila más de un píxel); 6, estrella y polígono convexo; 7, como 5, pero
+ * con el círculo primero. */
 static void probar_tramos(int figura, int puntas, int par, int pasos, int pagina) {
     static double p[64][VERTICES][2], color[64][3], suma[LADO][3 * LADO];
     static tramo v[2][TRAMOS];
@@ -170,7 +171,7 @@ static void probar_tramos(int figura, int puntas, int par, int pasos, int pagina
     if (pagina) poner(&t, "-10 -10 120 120 re W n\n");
     for (int i = 0; i < pasos; i++) {
         double f = (double)i / pasos, r = 44.0 - 8.0 * f, giro = 0.4 * f, cx = 50.0 + 3.0 * cos(9.0 * f), cy = 50.0 + 3.0 * sin(9.0 * f);
-        int circulo = figura >= 5 && i % 2, tri = figura == 1 && i % 4 == 3;
+        int circulo = figura >= 5 && i % 2 == (figura != 7), tri = figura == 1 && i % 4 == 3;
         n[i] = circulo ? 72 : tri ? 3 : figura == 2 || figura == 3 ? puntas : figura == 4 ? 4 * puntas : 2 * puntas;
         for (int k = 0; k < n[i]; k++) {
             double a = giro + 2.0 * M_PI * k * (figura == 2 ? 3 : 1) / n[i], q = r;
@@ -190,7 +191,7 @@ static void probar_tramos(int figura, int puntas, int par, int pasos, int pagina
             p[i][k][0] = round(1000.0 * x) / 1000.0;
             p[i][k][1] = round(1000.0 * y) / 1000.0;
         }
-        if (circulo && figura == 5) {
+        if (circulo && figura != 6) {
             const double q = 47.0 - 6.0 * f, h = 4.0 / 3.0 * tan(M_PI / 16.0) * q;
             poner(&t, "%.9f 50 m ", 50.0 + q);
             for (int k = 0; k < 8; k++) {
@@ -540,7 +541,7 @@ static void probar_teselas(int circulo, int mitades) {
 int main(void) {
     probar_piezas(0);
     probar_piezas(1);
-    for (int v = 0; v < 2; v++) probar_teselas(0, v);
+    for (int v = 0; v < 4; v++) probar_teselas(v & 1, v >> 1);
     probar_agotar();
     probar_momento();
     probar_cajas();
@@ -559,6 +560,7 @@ int main(void) {
         probar_tramos(4, 19, par, 30, pagina);
         probar_tramos(5, 8, par, 60, pagina);
         probar_tramos(6, 8, par, 60, pagina);
+        probar_tramos(7, 8, par, 60, pagina);
     }
     static const caso casos[] = {
         {"estrella de 8 puntas, W", ESTRELLA, 8, {"W", "W"}, 0, 0},
