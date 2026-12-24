@@ -89,6 +89,7 @@ enum { KF_N_FAMILIAS = sizeof(kf_familias) / sizeof(kf_familias[0]) };
 static _Atomic int kf_desde[KF_N_CARAS];
 #endif
 #include "kripta_fnt_reserva.inc"
+#include "kripta_cmaps.inc" /* CMap predefinidos de Adobe */
 
 /* ----------------------------------------------------------------------------------- estructuras */
 typedef struct kf_glifo {
@@ -164,6 +165,7 @@ struct bp_kf_fuente {
     kf_rangos cmap;    /* código -> CID */
     kf_rangos notdef;  /* código -> CID de lo que no tiene pareja o glifo; val vale para todo el rango (9.7.6.3) */
     kf_rangos unicode; /* código -> Unicode (/ToUnicode), para la cara sustituta */
+    bool unicode_por_cid; /* unicode va por CID y no por código (kf_unicode_de_cid) */
     uint16_t *c2g; /* /CIDToGIDMap en flujo */
     size_t n_c2g;
     bool por_charset; /* CID -> glifo por el charset del CFF */
@@ -688,12 +690,104 @@ static void kf_espacio_mas(bp_kf_fuente *f, uint32_t lo, uint32_t hi, int nb) {
     if (f->n_esp < KF_MAX_ESPACIOS && nb >= 1 && nb <= 4 && hi >= lo) f->esp[f->n_esp++] = (kf_espacio){lo, hi, (uint8_t)nb};
 }
 
-/* Añade a f el CMap predefinido con ese nombre; false si no se tiene. */
+/* El siguiente número de una tabla de kripta_cmaps.inc; al final, ceros. */
+static uint64_t kf_tabla_num64(const uint8_t **p, const uint8_t *e) {
+    uint64_t v = 0;
+    for (unsigned corre = 0; *p < e; corre += 7) {
+        const uint8_t b = *(*p)++;
+        if (corre < 63) v |= (uint64_t)(b & 127u) << corre;
+        if (b < 128) break;
+    }
+    return v;
+}
+static inline uint32_t kf_tabla_num(const uint8_t **p, const uint8_t *e) { return (uint32_t)kf_tabla_num64(p, e); }
+/* Una diferencia, con su signo en el bit bajo: se suma sin él, módulo 2^32. */
+static inline uint32_t kf_tabla_signo(const uint8_t **p, const uint8_t *e) {
+    const uint64_t v = kf_tabla_num64(p, e);
+    return v & 1u ? ~(uint32_t)(v >> 1) : (uint32_t)(v >> 1);
+}
+
+/* Añade a f la tabla i de kf_cmaps, detrás de la del CMap del que parte. El formato está en el guion generar_cmaps de tools. */
+static bool kf_cmap_tabla(bp_kf_fuente *f, size_t i) {
+    uint8_t *d = NULL;
+    size_t n = 0;
+    if (bp_flate_decompress(kf_cmaps[i].datos, kf_cmaps[i].n, &d, &n, kf_cmaps[i].entero) != 0 || n != kf_cmaps[i].entero) {
+        free(d);
+        return false;
+    }
+    const uint8_t *p = d, *const e = d + n;
+    const bool vertical = kf_tabla_num(&p, e) == 1;
+    const uint32_t padre = kf_tabla_num(&p, e);
+    bool bien = padre == 0 || (padre - 1 != i && kf_cmap_tabla(f, padre - 1));
+    f->vertical = vertical;
+    for (uint32_t k = kf_tabla_num(&p, e); k > 0; k--) {
+        const uint32_t nb = kf_tabla_num(&p, e), lo = kf_tabla_num(&p, e), hi = kf_tabla_num(&p, e);
+        kf_espacio_mas(f, lo, hi, (int)nb);
+    }
+    for (uint32_t k = kf_tabla_num(&p, e); k > 0; k--) {
+        const uint32_t nb = kf_tabla_num(&p, e), lo = kf_tabla_num(&p, e), hi = kf_tabla_num(&p, e), cid = kf_tabla_num(&p, e);
+        bien = kf_rango_mas(&f->notdef, lo, hi, cid, (int)nb) && bien;
+    }
+    uint32_t de[4], total = 0;
+    for (int nb = 0; nb < 4; nb++) total += de[nb] = kf_tabla_num(&p, e);
+    /* tres listas seguidas: dónde empieza cada rango, cuánto mide y su CID */
+    const uint8_t *largo = p, *cid;
+    for (uint32_t k = 0; k < total; k++) (void)kf_tabla_num(&largo, e);
+    cid = largo;
+    for (uint32_t k = 0; k < total; k++) (void)kf_tabla_num(&cid, e);
+    uint32_t fin = 0, v = 0;
+    for (int nb = 0; nb < 4; nb++) {
+        for (uint32_t k = 0; k < de[nb]; k++) {
+            const uint32_t lo = fin + kf_tabla_signo(&p, e);
+            fin = lo + kf_tabla_num(&largo, e);
+            v += kf_tabla_signo(&cid, e);
+            bien = kf_rango_mas(&f->cmap, lo, fin, v, nb + 1) && bien;
+            v += fin - lo;
+        }
+    }
+    free(d);
+    return bien;
+}
+
+/* Añade a f el CMap predefinido con ese nombre (9.7.5.2); false si no es ninguno de la tabla 118. */
 static bool kf_cmap_predefinido(bp_kf_fuente *f, const char *nombre, size_t n) {
-    if (n != 10 || memcmp(nombre, "Identity-", 9) != 0 || (nombre[9] != 'H' && nombre[9] != 'V')) return false;
-    kf_espacio_mas(f, 0, 0xFFFF, 2);
-    f->vertical = nombre[9] == 'V';
-    return kf_rango_mas(&f->cmap, 0, 0xFFFF, 0, 2);
+    if (n == 10 && memcmp(nombre, "Identity-", 9) == 0 && (nombre[9] == 'H' || nombre[9] == 'V')) {
+        kf_espacio_mas(f, 0, 0xFFFF, 2);
+        f->vertical = nombre[9] == 'V';
+        return kf_rango_mas(&f->cmap, 0, 0xFFFF, 0, 2);
+    }
+    for (size_t i = 0; i < sizeof(kf_cmaps) / sizeof(kf_cmaps[0]); i++) {
+        if (strlen(kf_cmaps[i].nombre) == n && memcmp(kf_cmaps[i].nombre, nombre, n) == 0) return kf_cmap_tabla(f, i);
+    }
+    return false;
+}
+
+/* Para la cara sustituta de una fuente sin /ToUnicode: el Unicode de los CID de la colección `orden` de Adobe (9.7.3),
+ * que es el CMap que va de UTF-16 a CID al revés. En f->unicode, con los CID por códigos de 4 bytes. */
+static void kf_unicode_de_cid(bp_kf_fuente *f, const bp_val *orden) {
+    static const char *const de[][2] = {
+        {"Japan1", "UniJIS-UTF16-H"}, {"GB1", "UniGB-UTF16-H"}, {"CNS1", "UniCNS-UTF16-H"}, {"Korea1", "UniKS-UTF16-H"}};
+    const char *cmap = NULL;
+    for (size_t i = 0; i < sizeof(de) / sizeof(de[0]) && orden && orden->type == BP_VAL_STR; i++) {
+        if (orden->u.str.len == strlen(de[i][0]) && memcmp(orden->u.str.s, de[i][0], orden->u.str.len) == 0) cmap = de[i][1];
+    }
+    bp_kf_fuente *g = cmap ? (bp_kf_fuente *)calloc(1, sizeof(*g)) : NULL;
+    if (!g) return;
+    if (kf_cmap_predefinido(g, cmap, strlen(cmap))) {
+        for (int i = g->cmap.n - 1; i >= 0; i--) { /* de dos caracteres con el mismo CID, el primero: se añade el último */
+            const kf_rango *r = &g->cmap.v[i];
+            if (r->nbytes == 2) {
+                (void)kf_rango_mas(&f->unicode, r->val, r->val + (r->hi - r->lo), r->lo, 4);
+            } else if (r->nbytes == 4 && (r->lo >> 16) == (r->hi >> 16)) { /* un par subrogado */
+                (void)kf_rango_mas(&f->unicode, r->val, r->val + (r->hi - r->lo),
+                                   0x10000u + (((r->lo >> 16) - 0xD800u) << 10) + ((r->lo & 0xFFFFu) - 0xDC00u), 4);
+            }
+        }
+        f->unicode_por_cid = true;
+    }
+    free(g->cmap.v);
+    free(g->notdef.v);
+    free(g);
 }
 
 /* CMap incrustado (codespacerange, cidrange, cidchar, notdefrange, notdefchar y, si no ha dicho ya /UseCMap de quién
@@ -1065,9 +1159,13 @@ static void kf_cargar_compuesta(bp_doc *doc, bp_arena *arena, const bp_val *fd, 
     bp_val *enc = bp_dict_get_resolved(doc, arena, fd, "Encoding");
     f->cmap_identidad = true;
     if (enc && enc->type == BP_VAL_NAME) {
-        size_t l = strlen(enc->u.str.s);
-        if (l >= 2 && enc->u.str.s[l - 2] == '-' && enc->u.str.s[l - 1] == 'V') f->vertical = true;
-        /* los CMap predefinidos que no se tienen se leen como 2 bytes */
+        const char *nm = enc->u.str.s;
+        const size_t l = strlen(nm);
+        if (strncmp(nm, "Identity-", 9) != 0 && kf_cmap_predefinido(f, nm, l)) {
+            f->cmap_identidad = false;
+        } else { /* Identity-H o -V; el que no se conoce se lee igual, dos bytes por código */
+            f->vertical = l >= 2 && nm[l - 2] == '-' && nm[l - 1] == 'V';
+        }
     } else if (enc && enc->type == BP_VAL_STREAM) {
         /* la cadena de /UseCMap, del más lejano, que puede ser un predefinido, al propio: cada uno cambia lo que diga */
         const bp_val *cadena[4];
@@ -1093,13 +1191,13 @@ static void kf_cargar_compuesta(bp_doc *doc, bp_arena *arena, const bp_val *fd, 
             con_padre = true;
         }
         if (bp_val_int(bp_dict_get_resolved(doc, arena, enc->u.stream.dict, "WMode"), 0) == 1) f->vertical = true;
-        kf_rangos_ordenar(&f->cmap, false);
-        kf_rangos_ordenar(&f->notdef, true);
         if (leido && f->cmap.n > 0) {
             f->cmap_identidad = false;
             if (f->n_esp == 0) kf_espacio_mas(f, 0, 0xFFFF, 2);
         }
     }
+    kf_rangos_ordenar(&f->cmap, false);
+    kf_rangos_ordenar(&f->notdef, true);
     /* --- CID -> glifo --- */
     if (f->sustituta) { /* los CID no dicen nada a la cara sustituta: código -> Unicode -> glifo */
         bp_val *tu = bp_dict_get_resolved(doc, arena, fd, "ToUnicode");
@@ -1107,11 +1205,13 @@ static void kf_cargar_compuesta(bp_doc *doc, bp_arena *arena, const bp_val *fd, 
         uint8_t *d = (tu && tu->type == BP_VAL_STREAM) ? kf_leer_flujo(doc, arena, tu, KF_MAX_CMAP_BYTES, &n) : NULL;
         if (d) kf_cmap_leer(f, d, n, true, false);
         free(d);
-        kf_rangos_ordenar(&f->unicode, false);
         /* /ToUnicode es un flujo (9.10.3). Con el nombre de un CMap predefinido de identidad (9.7.5.2) en su lugar, lo
          * que dice es que cada código de dos bytes es su Unicode. */
         if (bp_val_is_name(tu, "Identity-H") || bp_val_is_name(tu, "Identity-V"))
             (void)kf_rango_mas(&f->unicode, 0, 0xFFFF, 0, 2);
+        if (f->unicode.n == 0)
+            kf_unicode_de_cid(f, bp_dict_get_resolved(doc, arena, bp_dict_get_resolved(doc, arena, cidf, "CIDSystemInfo"), "Ordering"));
+        kf_rangos_ordenar(&f->unicode, false);
     } else if (tipo2 || kfp_clase(fp) == KFP_GLYF || (!kfp_es_cid(fp) && kf_es_opentype(doc, arena, cidf))) {
         bp_val *m = bp_dict_get_resolved(doc, arena, cidf, "CIDToGIDMap");
         if (m && m->type == BP_VAL_STREAM) {
@@ -2054,7 +2154,7 @@ void bp_kf_trazar(const bp_kf_fuente *f, const uint8_t *bytes, size_t len, const
             int n = kf_sig_cid(f, bytes, len, pos, &cod, &cid, &espacio);
             pos += (size_t)n;
             uint32_t u = 0;
-            if (f->sustituta) gid = kf_rango_buscar(&f->unicode, cod, n, &u) ? kf_tt_por_unicode(fp, u) : 0;
+            if (f->sustituta) gid = kf_rango_buscar(&f->unicode, f->unicode_por_cid ? cid : cod, f->unicode_por_cid ? 4 : n, &u) ? kf_tt_por_unicode(fp, u) : 0;
             else if (f->c2g) gid = cid < f->n_c2g ? f->c2g[cid] : 0;
             else if (f->por_charset) gid = kfp_gid_cid(fp, cid);
             else gid = cid <= 65535u ? (int)cid : 0;
