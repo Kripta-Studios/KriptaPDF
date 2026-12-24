@@ -865,8 +865,9 @@ static void kf_cargar_simple(bp_doc *doc, bp_arena *arena, const bp_val *fd, con
     /* --- código -> glifo --- */
     int clase = kfp_clase(fp);
     bool sfnt_cmap = kfp_cmap(fp, 3, 1, 0) >= 0 || kfp_cmap(fp, 3, 0, 0) >= 0 || kfp_cmap(fp, 1, 0, 0) >= 0;
-    /* la de plataforma 0 cuenta si da algún glifo: hay programas que la traen vacía */
-    for (uint32_t u = 1; !sfnt_cmap && u < 0x250; u++) sfnt_cmap = kf_tt_plataforma0(fp, u) > 0;
+    /* la de plataforma 0 cuenta si da algún glifo de un alfabeto: hay programas que la traen vacía */
+    const bool hay0 = !sfnt_cmap && kf_tt_plataforma0(fp, 0) >= 0;
+    for (uint32_t u = 1; hay0 && !sfnt_cmap && u < 0x2000; u++) sfnt_cmap = kf_tt_plataforma0(fp, u) > 0;
     bool tt_modo = (clase == KFP_GLYF) || (es_truetype && sfnt_cmap);
     const int falta_glifo = clase == KFP_TYPE1 ? -1 : 0; /* en Type 1 el glifo 0 es uno cualquiera */
     const bool hay30 = tt_modo && kfp_cmap(fp, 3, 0, 0) >= 0;

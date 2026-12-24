@@ -25,7 +25,7 @@
  * Cada página, igual con 1 y con 8 hilos. Sale con 0 si todo va bien. */
 #include "prueba.h"
 
-enum { LADO = 100, NPAG = 25 };
+enum { LADO = 100, NPAG = 26 };
 
 static void be(texto *t, unsigned v, int bytes) {
     for (int i = bytes - 1; i >= 0; i--) anadir(t, &(uint8_t){(uint8_t)(v >> (8 * i))}, 1);
@@ -176,6 +176,7 @@ static pdf pdf_de_prueba(void) {
         {"\\001", "/TrueType /BaseFont /Caja", 19},
         {"\\301", "/TrueType /BaseFont /Caja /Encoding /WinAnsiEncoding", 23},
         {"\\001", "/TrueType /BaseFont /Caja", 25},
+        {"\\001", "/TrueType /BaseFont /Caja", 27},
     };
     enum { D = 3 + 3 * NPAG }; /* primer descriptor */
     pdf p = {0};
@@ -222,8 +223,8 @@ static pdf pdf_de_prueba(void) {
                    "/CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> >>", D + 11, D + 14);
     pdf_flujo(&p, "\0\0\0\0\0\0\0\0\0\0\0\2", 12, "%s", "");
     pdf_flujo(&p, cff, n, "%s", "");
-    static const unsigned cmap[][3] = {{3, 0, 0xF041}, {0, 1, 'A'}, {0, 6, 'A'}, {3, 0, 0xF041}, {0, 3, 0x3000}};
-    for (int k = 0; k < 5; k++) {
+    static const unsigned cmap[][3] = {{3, 0, 0xF041}, {0, 1, 'A'}, {0, 6, 'A'}, {3, 0, 0xF041}, {0, 3, 0x3000}, {0, 3, 0x0410}};
+    for (int k = 0; k < 6; k++) {
         texto t = truetype(false, cmap[k][0], cmap[k][1], cmap[k][2], k == 3);
         pdf_objeto(&p, "<< /Type /FontDescriptor /FontName /Caja /Flags 32 /FontFile2 %d 0 R >>", D + 17 + 2 * k);
         pdf_flujo(&p, t.b, t.n, "/Length1 %zu", t.n);
