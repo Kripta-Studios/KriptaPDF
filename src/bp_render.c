@@ -307,9 +307,9 @@ static void bp_eval_color_depth(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
             decoded = bp_decode_stream(doc, arena, lut_val, &lut_len);
             lut = decoded;
         }
-        if (lut && n_base > 0 && n_base <= 16 &&
+        if (lut && n_base > 0 && n_base <= BP_CS_ESPECIAL_MAX &&
             (size_t)idx * (size_t)n_base + (size_t)n_base <= lut_len) {
-            double bc[16] = {0};
+            double bc[BP_CS_ESPECIAL_MAX] = {0};
             for (int k = 0; k < n_base; k++) bc[k] = lut[(size_t)idx * (size_t)n_base + (size_t)k] / 255.0;
             if (base_kind == BP_CS_LAB) { /* de 0 a 255 es el intervalo de cada componente (8.6.6.3) */
                 double r[4];
@@ -337,7 +337,7 @@ static void bp_eval_color(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
 
 /* El color con el que empieza el espacio que ponen cs y CS (ISO 32000-1, 8.6.3 a 8.6.6): 0 en todas las componentes o lo
  * más cercano que admita, negro en DeviceCMYK y la tinta entera en Separation y DeviceN. Un patrón no tiene ninguno. */
-#define BP_CS_TINTAS 16 /* las que lee scn */
+#define BP_CS_TINTAS BP_CS_ESPECIAL_MAX /* las que lee scn: las de un DeviceN (anexo C) */
 static void bp_color_inicial(bp_doc *doc, bp_arena *arena, bp_func_cache *fc, bp_cs_kind cs, bp_val *cs_obj, bool icc, float out_rgb[3]) {
     double c[BP_CS_TINTAS] = {0};
     int n = 4;
@@ -4583,9 +4583,9 @@ static bp_mascara_imagen bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_ca
             for (int k = 0; k < n_ops - 1; k++) comps[k] = bp_op_num(ops, n_ops, k, 0.0);
             bp_eval_color_incoloro(doc, arena, fc, gs->fill_cs, gs->fill_cs_obj, comps, n_ops - 1, gs->fill_rgb);
         } else {
-            double comps[16];
+            double comps[BP_CS_TINTAS];
             int nc = 0;
-            for (int k = 0; k < n_ops && nc < 16; k++) {
+            for (int k = 0; k < n_ops && nc < BP_CS_TINTAS; k++) {
                 if (ops[k].kind == TOK_NUM) comps[nc++] = ops[k].u.num;
             }
             bp_eval_color(doc, arena, fc, gs->fill_cs, gs->fill_cs_obj, comps, nc, gs->fill_rgb);
@@ -4600,9 +4600,9 @@ static bp_mascara_imagen bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_ca
             for (int k = 0; k < n_ops - 1; k++) comps[k] = bp_op_num(ops, n_ops, k, 0.0);
             bp_eval_color_incoloro(doc, arena, fc, gs->stroke_cs, gs->stroke_cs_obj, comps, n_ops - 1, gs->stroke_rgb);
         } else {
-            double comps[16];
+            double comps[BP_CS_TINTAS];
             int nc = 0;
-            for (int k = 0; k < n_ops && nc < 16; k++) {
+            for (int k = 0; k < n_ops && nc < BP_CS_TINTAS; k++) {
                 if (ops[k].kind == TOK_NUM) comps[nc++] = ops[k].u.num;
             }
             bp_eval_color(doc, arena, fc, gs->stroke_cs, gs->stroke_cs_obj, comps, nc, gs->stroke_rgb);
@@ -6158,9 +6158,9 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                 for (int k = 0; k < n_ops - 1; k++) comps[k] = bp_op_num(ops, n_ops, k, 0.0);
                 bp_eval_color_incoloro(doc, arena, &fc, gs->fill_cs, gs->fill_cs_obj, comps, n_ops - 1, gs->fill_rgb);
             } else {
-                double comps[16];
+                double comps[BP_CS_TINTAS];
                 int nc = 0;
-                for (int k = 0; k < n_ops && nc < 16; k++) {
+                for (int k = 0; k < n_ops && nc < BP_CS_TINTAS; k++) {
                     if (ops[k].kind == TOK_NUM) comps[nc++] = ops[k].u.num;
                 }
                 bp_eval_color(doc, arena, &fc, gs->fill_cs, gs->fill_cs_obj, comps, nc, gs->fill_rgb);
@@ -6182,9 +6182,9 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                 for (int k = 0; k < n_ops - 1; k++) comps[k] = bp_op_num(ops, n_ops, k, 0.0);
                 bp_eval_color_incoloro(doc, arena, &fc, gs->stroke_cs, gs->stroke_cs_obj, comps, n_ops - 1, gs->stroke_rgb);
             } else {
-                double comps[16];
+                double comps[BP_CS_TINTAS];
                 int nc = 0;
-                for (int k = 0; k < n_ops && nc < 16; k++) {
+                for (int k = 0; k < n_ops && nc < BP_CS_TINTAS; k++) {
                     if (ops[k].kind == TOK_NUM) comps[nc++] = ops[k].u.num;
                 }
                 bp_eval_color(doc, arena, &fc, gs->stroke_cs, gs->stroke_cs_obj, comps, nc, gs->stroke_rgb);
