@@ -2197,19 +2197,29 @@ static void bp_caja_recorte(const uint8_t *clip, int w, int h, int caja[4]) {
     caja[3] = y1;
 }
 
-/* ¿Es otra malla del tipo 5, o en otro sitio, que la última que pintó este hilo en la página? Lo que cuesta repetirla se cuenta con
+/* La última malla del tipo 5 que pintó este hilo en la página, y dónde. Lo que cuesta repetirla se cuenta con
  * esto y no con la caché, que tiene un solo hueco: la malla de otra página dibujada a la vez cambiaría la cuenta. */
-static bool bp_malla5_otra(int obj, const bp_surface *surf, bp_mat m) {
-    static _Thread_local struct { unsigned pagina; int obj, w, h; bp_mat m; } u;
-    const bool misma = u.pagina == bp_cupo.pagina && u.obj == obj && u.w == surf->w && u.h == surf->h &&
-                       fabs(u.m.a - m.a) < 1e-6 && fabs(u.m.b - m.b) < 1e-6 && fabs(u.m.c - m.c) < 1e-6 &&
-                       fabs(u.m.d - m.d) < 1e-6 && fabs(u.m.e - m.e) < 1e-4 && fabs(u.m.f - m.f) < 1e-4;
-    u.pagina = bp_cupo.pagina;
-    u.obj = obj;
-    u.w = surf->w;
-    u.h = surf->h;
-    u.m = m;
-    return !misma;
+typedef struct { unsigned pagina; int obj, w, h; bp_mat m; } bp_malla5_id;
+static _Thread_local bp_malla5_id bp_malla5_ultima;
+/* La primera de la celda que se mide: si también es la última, la celda siguiente la encuentra hecha (bp_patron_fundido). */
+typedef struct { bool espera; bp_malla5_id id; int64_t coste; } bp_malla5_medida;
+static _Thread_local bp_malla5_medida bp_malla5_primera;
+static bool bp_malla5_misma(const bp_malla5_id *u, const bp_malla5_id *v) {
+    return u->pagina == v->pagina && u->obj == v->obj && u->w == v->w && u->h == v->h &&
+           fabs(u->m.a - v->m.a) < 1e-6 && fabs(u->m.b - v->m.b) < 1e-6 && fabs(u->m.c - v->m.c) < 1e-6 &&
+           fabs(u->m.d - v->m.d) < 1e-6 && fabs(u->m.e - v->m.e) < 1e-4 && fabs(u->m.f - v->m.f) < 1e-4;
+}
+/* Lo que cuesta repetirla. */
+static int64_t bp_malla5_repetir(int obj, const bp_surface *surf, bp_mat m, size_t bytes) {
+    const bp_malla5_id v = {bp_cupo.pagina, obj, surf->w, surf->h, m};
+    const int64_t coste = bp_malla5_misma(&bp_malla5_ultima, &v) ? 0 : (int64_t)bytes + (int64_t)surf->w * surf->h;
+    bp_malla5_ultima = v;
+    if (bp_malla5_primera.espera) {
+        bp_malla5_primera.espera = false;
+        bp_malla5_primera.id = v;
+        bp_malla5_primera.coste = coste;
+    }
+    return coste;
 }
 
 /* limite: caja [x0, y0, x1, y1) fuera de la cual los tipos 4, 6 y 7 sin máscara suave no pintan ni miran clip_mask. */
@@ -2239,7 +2249,7 @@ static void bp_sombrear(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
     }
     if (sh_type == 5 && sh_val->type == BP_VAL_STREAM) {
         int obj_num = sh_val->u.stream.obj_num;
-        const int64_t repetir = bp_malla5_otra(obj_num, surf, ctm) ? (int64_t)sh_val->u.stream.data_len + (int64_t)surf->w * surf->h : 0;
+        const int64_t repetir = bp_malla5_repetir(obj_num, surf, ctm, sh_val->u.stream.data_len);
         /* con máscara suave se busca después de hacerla: su grupo puede pintar otra malla, que echa a esta de la caché */
         float *cached = smask_dict ? NULL : bp_sh_cache_lookup(doc, obj_num, surf->w, surf->h, ctm);
         bool tight_mem = (doc->mem_budget_bytes > 0 && doc->mem_budget_bytes <= 192u * 1024u * 1024u);

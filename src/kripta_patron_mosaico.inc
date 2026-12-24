@@ -510,10 +510,13 @@ static inline void bp_patron_fondo_en(const float *z, int w, int h, double x, do
  * pintan en su sitio, una detrás de otra. Si no, cada una en una superficie con sus lados, a k veces la resolución y con
  * el fondo ya puesto, y al píxel va la media de lo que cambia en sus muestras: dos vecinas no dejan junta. Lo que
  * cuesta ejecutar una celda se mide en la tercera (cual): la primera puede salir recortada, y paga lo que luego queda guardado.
- * false si no hay presupuesto (el de los grupos de la página) para todas, o memoria: dst ya no vale. */
+ * kmax: lo más que puede valer k. false si no hay presupuesto (el de los grupos de la página) para todas, o memoria: dst ya
+ * no vale. */
 static bool bp_patron_fundido(bp_doc *doc, bp_arena *arena, const bp_patron_celda *c, bp_mat m, bp_surface *dst, int x0,
-                              int y0, int num_threads, int depth) {
+                              int y0, int num_threads, int depth, double kmax) {
     bp_mat inv;
+    const bp_mat m0 = m;
+    bool otra_vez = false; /* si, medida la celda, no caben todas ampliadas, a la resolución del destino */
     m.e -= (double)x0;
     m.f -= (double)y0;
     if (!bp_mat_invert(m, &inv)) return false;
@@ -544,7 +547,7 @@ static bool bp_patron_fundido(bp_doc *doc, bp_arena *arena, const bp_patron_celd
     const double lx = bw * hypot(m.a, m.b), ly = bh * hypot(m.c, m.d);
     /* con lo que cuesten todas, que quede presupuesto para los grupos que lleven dentro */
     const double todas = nc * lx * ly, tope = (double)bp_cupo.tope;
-    const double k = dst->muestras > 1.0f || todas * 4.0 > tope * 0.5 ? 1.0 : todas * 16.0 > tope * 0.0625 ? 2.0 : 4.0;
+    const double k = fmin(kmax, dst->muestras > 1.0f || todas * 4.0 > tope * 0.5 ? 1.0 : todas * 16.0 > tope * 0.0625 ? 2.0 : 4.0);
     int cw = w, ch = h;
     if (!en_sitio) {
         if (!(lx * k <= BP_PATRON_LADO) || !(ly * k <= BP_PATRON_LADO)) return false;
@@ -643,16 +646,28 @@ static bool bp_patron_fundido(bp_doc *doc, bp_arena *arena, const bp_patron_celd
             gs.sin_color = c->incoloro;
             const int64_t antes = bp_cupo.trabajo;
             const bool midiendo = bp_cupo.midiendo;
-            if (++hechas == cual) bp_cupo.midiendo = true;
+            const bool una = ++hechas == cual && cual == 1 && !en_sitio; /* las demás celdas llevan la misma matriz */
+            const bp_malla5_medida de_fuera = bp_malla5_primera;
+            if (una) bp_malla5_primera = (bp_malla5_medida){.espera = true};
+            if (hechas == cual) bp_cupo.midiendo = true;
             bp_t3_semilla = &gs;
             bp_exec_content_stream(doc, arena, datos, len, c->res, gs.ctm, &s, num_threads, depth + 1);
             bp_t3_semilla = NULL;
             bp_cupo.midiendo = midiendo;
             if (hechas == cual) { /* len ya está cobrado */
-                const double mas = nc * ((double)(bp_cupo.trabajo - antes) - (double)len);
+                int64_t guardada = 0;
+                if (una) {
+                    /* la primera malla, si también es la última, ya está hecha en la celda siguiente */
+                    if (!bp_malla5_primera.espera && bp_malla5_misma(&bp_malla5_primera.id, &bp_malla5_ultima)) {
+                        guardada = bp_malla5_primera.coste;
+                    }
+                    bp_malla5_primera = de_fuera;
+                }
+                const double mas = nc * ((double)(bp_cupo.trabajo - antes - guardada) - (double)len);
                 bien = mas <= 0.0 || (mas < 1e15 && bp_grupos_cobrar_si_cabe((size_t)mas));
                 if (!bien) {
                     bp_cupo.grupos -= (int64_t)coste;
+                    otra_vez = !en_sitio && k > 1.0 && !yo.padre;
                     break;
                 }
             }
@@ -697,6 +712,7 @@ fin:
     free(t0);
     free(suma);
     free(mascara);
+    if (otra_vez) return bp_patron_fundido(doc, arena, c, m0, dst, x0, y0, num_threads, depth, 1.0);
     return bien;
 }
 
@@ -752,7 +768,7 @@ static void bp_patron_general(bp_doc *doc, bp_arena *arena, bp_func_cache *fc, c
             memcpy(sobre.rgba + (size_t)y * (size_t)zona.w * 4u, surf->rgba + ((size_t)(y0 + y) * (size_t)surf->w + (size_t)x0) * 4u,
                    (size_t)zona.w * 4u * sizeof(float));
         }
-        if (sobre.rgba && !bp_patron_fundido(doc, arena, &c, m, &sobre, x0, y0, num_threads, depth)) {
+        if (sobre.rgba && !bp_patron_fundido(doc, arena, &c, m, &sobre, x0, y0, num_threads, depth, 4.0)) {
             free(sobre.rgba);
             sobre.rgba = NULL;
         }

@@ -287,6 +287,57 @@ static void patron_malla_mascara(void) {
     free(c.b);
 }
 
+/* La malla que llena [0, 400] x [0, 400] de cian, por filas. */
+static void malla_cian(pdf *p) {
+    static uint8_t v[1020][2][3];
+    for (int i = 0; i < 1020; i++) {
+        v[i][1][0] = 255;
+        v[i][0][1] = v[i][1][1] = (uint8_t)(i * 255 / 1019);
+    }
+    pdf_flujo(p, v, sizeof(v), "/ShadingType 5 /ColorSpace /DeviceRGB /BitsPerCoordinate 8"
+              " /BitsPerComponent 8 /VerticesPerRow 2 /Decode [0 400 0 400 0 1]"
+              " /Function << /FunctionType 2 /Domain [0 1] /N 1 /C0 [0 1 1] /C1 [0 1 1] >>");
+}
+
+/* Una malla o dos en la celda, sola o en un patrón dentro de otro: la primera se vuelve a pintar en cada celda, salvo que
+ * también sea la última. Si no caben ampliadas, a la resolución de la página, pero se funden. */
+static void patron_mallas(int mallas, bool dentro, double lado) {
+    pdf p = {0};
+    texto c = repetir("1 1 0 rg 0 0 400 400 re f /Pattern cs /P scn 0 0 400 400 re f", 1, "");
+    char d[512];
+    pagina(&p, &c, dentro ? "/Pattern << /P 5 0 R >>" : "/Pattern << /P 6 0 R >>");
+    pdf_flujo(&p, "/M gs /Pattern cs /Q scn 0 0 400 400 re f", 41, PATRON " /BBox [0 0 100 100] /XStep 100 /YStep 100"
+              " /Resources << /ExtGState << /M << /BM /Multiply >> >> /Pattern << /Q 6 0 R >> >>");
+    const char *q = mallas == 2 ? "/M gs /S sh /N gs /T sh" : "/M gs /S sh";
+    snprintf(d, sizeof(d), PATRON " /BBox [0 0 %g %g] /XStep %g /YStep %g /Resources << /ExtGState << /M << /BM /Multiply >>"
+             " /N << /BM /Darken >> >> /Shading << /S 7 0 R /T 8 0 R >> >>", lado, lado, lado, lado);
+    pdf_flujo(&p, q, strlen(q), "%s", d);
+    malla_cian(&p);
+    malla_cian(&p);
+    const char *caso = dentro ? "patrón de mallas dentro de otro" : "patrón de mallas";
+    ver(caso, &p, verde, 5.0);
+    int otros = 0;
+    for (int i = 0; i < LADO * LADO; i++) otros += px[4 * i] > 3 || px[4 * i + 1] < 252 || px[4 * i + 2] > 3;
+    COMPROBAR(otros == 0, "%s (%d de lado %g): %d píxeles sin fundir", caso, mallas, lado, otros);
+    free(c.b);
+}
+
+/* Miles de figuras en la celda, y ninguna donde se mira: cada muestra las recorrería todas. */
+static void patron_piezas(void) {
+    pdf p = {0};
+    texto c = repetir("/Pattern cs /P scn 0 0 400 400 re f", 1, ""), f = {0};
+    poner(&f, "0 1 0 rg 0 0 100 100 re f ");
+    for (int i = 0; i < 20000; i++) {
+        const double x = i % 141 * 0.69, y = i / 141 * 0.69;
+        poner(&f, "%.2f %.2f m %.2f %.2f l %.2f %.2f l f ", x, y, x + 0.5, y, x + 0.25, y + 0.5);
+    }
+    pagina(&p, &c, "/Pattern << /P 5 0 R >>");
+    pdf_flujo(&p, f.b, f.n, PATRON " /BBox [0 0 100 100] /XStep 100 /YStep 100");
+    ver("patrón con miles de figuras", &p, verde, 2.0);
+    free(c.b);
+    free(f.b);
+}
+
 /* Lo de detrás sale, aunque los patrones hayan leído mucho. */
 static void patron_y_detras(void) {
     enum { LARGO = 3 << 20 };
@@ -453,6 +504,10 @@ int main(void) {
     patron_degradados();
     patrones_anidados();
     patron_malla_mascara();
+    patron_mallas(1, false, 20.0);
+    patron_mallas(2, false, 31.0);
+    patron_mallas(1, true, 6.0);
+    patron_piezas();
     patron_y_detras();
     tramas();
     guiones_muchos();
