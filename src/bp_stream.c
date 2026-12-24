@@ -843,9 +843,10 @@ uint8_t *bp_decode_stream(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, s
     const uint64_t cabe = imagen ? bp_dec_cabe(doc, arena, dict) : 0;
     const int64_t gastado = __atomic_load_n(&doc->dec_pagina, __ATOMIC_RELAXED);
     const size_t tope_pag = bp_dec_tope(doc);
-    if (gastado < 0 || (size_t)gastado >= tope_pag) return NULL;
-    size_t queda = tope_pag - (size_t)gastado;
-    if (cabe > 0) { /* lo que cabe, de la cuenta de las imágenes, y lo de más, de la página */
+    if (gastado < 0) return NULL;
+    size_t queda = (size_t)gastado < tope_pag ? tope_pag - (size_t)gastado : 0;
+    if (queda == 0 && cabe == 0) return NULL;
+    if (cabe > 0) { /* lo que cabe, de la cuenta de las imágenes, aunque la página esté agotada; lo de más, de la página */
         const size_t usado = (size_t)__atomic_load_n(&doc->dec_imagenes, __ATOMIC_RELAXED);
         if (usado >= BP_DEC_MAX) return NULL;
         queda += cabe < BP_DEC_MAX - usado ? (size_t)cabe : BP_DEC_MAX - usado;
@@ -891,14 +892,16 @@ uint8_t *bp_decode_stream(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, s
             next = bp_decode_ascii_hex(cur, cur_len, &next_len);
             free(cur);
             if (!next) return NULL;
-            apuntado = false;
+            bp_dec_apuntar(doc, next_len, 0);
+            apuntado = true;
             cur = next;
             cur_len = next_len;
         } else if (bp_name_eq(f, "ASCII85Decode", "A85")) {
             next = bp_decode_ascii85(cur, cur_len, &next_len);
             free(cur);
             if (!next) return NULL;
-            apuntado = false;
+            bp_dec_apuntar(doc, next_len, 0);
+            apuntado = true;
             cur = next;
             cur_len = next_len;
         } else if (bp_name_eq(f, "RunLengthDecode", "RL")) {
@@ -944,14 +947,17 @@ uint8_t *bp_decode_stream(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, s
             next = bp_fax_decode(cur, cur_len, (int)fw, (int)fh, rp);
             free(cur);
             if (!next) return NULL;
-            apuntado = false;
+            next_len = (((size_t)fw + 7u) >> 3) * (size_t)fh;
+            bp_dec_apuntar(doc, next_len, 0);
+            apuntado = true;
             cur = next;
-            cur_len = (((size_t)fw + 7u) >> 3) * (size_t)fh;
+            cur_len = next_len;
         } else if (bp_name_eq(f, "JBIG2Decode", NULL)) {
             next = bp_jbig2(doc, arena, dict, p, cur, cur_len, &next_len);
             free(cur);
             if (!next) return NULL;
-            apuntado = false;
+            bp_dec_apuntar(doc, next_len, 0);
+            apuntado = true;
             cur = next;
             cur_len = next_len;
         } else if (bp_name_eq(f, "Crypt", NULL)) {

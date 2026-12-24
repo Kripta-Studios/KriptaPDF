@@ -2,7 +2,8 @@
 /* Prueba de una página con más de 2 GiB de imágenes descomprimidas en muy pocos bytes de fichero (Kripta Studios): una
  * imagen Flate de 8000 x 8000 con su /SMask, pintada doce veces, sale las doce, y también el formulario comprimido que va
  * detrás. Las dos páginas son iguales: el tope empieza de nuevo en cada una. Y lo que el flujo da de más, en una imagen
- * pequeña o entre dos filtros, no se infla cada vez que se pinta. Sale con 0 si todo va bien. */
+ * pequeña o entre dos filtros, no se infla cada vez que se pinta. Una página agotada por otras imágenes sigue pintando las
+ * Flate. Sale con 0 si todo va bien. */
 #include <time.h>
 #include <zlib.h>
 
@@ -54,6 +55,65 @@ static double bomba(bool cadena, int veces) {
     return t;
 }
 
+/* CPU de pintar veces veces una imagen cuyo primer filtro, CCITT con solo la marca de fin, da 512 MiB, y el segundo, nada. */
+static double bomba_fax(int veces) {
+    texto c = {0};
+    for (int i = 0; i < veces; i++) anadir(&c, "q 90 0 0 90 9 9 cm /I Do Q\n", 27);
+    pdf p = {0};
+    pdf_arbol(&p, 1, 3, 1);
+    pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 120 120] /Contents 4 0 R /Resources << /XObject << /I 5 0 R >> >> >>");
+    pdf_flujo(&p, c.b, c.n, "%s", "");
+    pdf_flujo(&p, "\0\020\001\0\020\001", 6, "/Type /XObject /Subtype /Image /Width 65000 /Height 65000 /ColorSpace /DeviceGray /BitsPerComponent 1"
+                          " /Filter [/CCITTFaxDecode /ASCII85Decode] /DecodeParms [<< /K -1 /Columns 65000 /Rows 65000 >> null]");
+    free(c.b);
+    pdf_acabar(&p);
+    static uint8_t px[LADO * LADO * 4];
+    bp_doc *d = pdf_abrir(&p);
+    const clock_t t0 = clock();
+    dibujar(d, 0, LADO, LADO, 1, px);
+    const double t = (double)(clock() - t0) / CLOCKS_PER_SEC;
+    bp_close(d);
+    pdf_liberar(&p);
+    return t;
+}
+
+/* Doce imágenes RunLength de 14000 x 14000 agotan la página; la Flate de 10 x 10 que va detrás sale igual. */
+static void tras_agotar(void) {
+    enum { RL = 14000, BLOQUES = RL * RL / 128 + 1 };
+    char *z = (char *)malloc(2 * BLOQUES + 1);
+    if (!z) exit(2);
+    for (int i = 0; i < BLOQUES; i++) {
+        z[2 * i] = (char)129; /* 128 veces el byte que sigue */
+        z[2 * i + 1] = (char)200;
+    }
+    z[2 * BLOQUES] = (char)128;
+    uint8_t muestras[100] = {0}, f[1000];
+    uLongf m = sizeof(f);
+    if (compress(f, &m, muestras, sizeof(muestras)) != Z_OK) exit(2);
+    texto c = {0};
+    for (int i = 0; i < 12; i++) anadir(&c, "q 9 0 0 9 1 1 cm /R Do Q\n", 25);
+    anadir(&c, "q 90 0 0 90 20 20 cm /I Do Q\n", 29);
+    pdf p = {0};
+    pdf_arbol(&p, 1, 3, 1);
+    pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 120 120] /Contents 4 0 R"
+                   " /Resources << /XObject << /R 5 0 R /I 6 0 R >> >> >>");
+    pdf_flujo(&p, c.b, c.n, "%s", "");
+    pdf_flujo(&p, z, 2 * BLOQUES + 1, "/Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceGray"
+                                      " /BitsPerComponent 8 /Filter /RunLengthDecode", RL, RL);
+    pdf_flujo(&p, f, m, "/Type /XObject /Subtype /Image /Width 10 /Height 10 /ColorSpace /DeviceGray /BitsPerComponent 8"
+                        " /Filter /FlateDecode");
+    free(z);
+    free(c.b);
+    pdf_acabar(&p);
+    static const uint8_t negro[3] = {0, 0, 0};
+    static uint8_t px[LADO * LADO * 4];
+    bp_doc *d = pdf_abrir(&p);
+    dibujar(d, 0, LADO, LADO, 1, px);
+    comprobar_punto(px, LADO, 0, 60, 60, negro, 0);
+    bp_close(d);
+    pdf_liberar(&p);
+}
+
 int main(void) {
     pdf p = {0};
     pdf_arbol(&p, 2, 3, 1);
@@ -99,5 +159,8 @@ int main(void) {
         const double una = bomba(cadena, 1), todas = bomba(cadena, 32);
         COMPROBAR(todas <= 6 * una + 0.05, "%s: %.2f s de CPU pintada 32 veces y %.2f una", cadena ? "cadena" : "imagen", todas, una);
     }
+    const double una = bomba_fax(1), todas = bomba_fax(32);
+    COMPROBAR(todas <= 8 * una + 0.05, "fax: %.2f s de CPU pintada 32 veces y %.2f una", todas, una);
+    tras_agotar();
     return resultado("tope_imagenes");
 }
