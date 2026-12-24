@@ -141,7 +141,7 @@ static void trazo_cob_filas(void *ctx, int k) {
 
     for (int si = 0; si < path->sub_len; si++) {
         const bp_subpath *sub = &path->subs[si];
-        const int cnt = BP_SUB_COUNT(sub);
+        int cnt = BP_SUB_COUNT(sub);
         const bool closed = BP_SUB_CLOSED(sub);
         if (cnt <= 0) continue;
         const bp_pt *u = path->pts + sub->start;
@@ -153,6 +153,10 @@ static void trazo_cob_filas(void *ctx, int k) {
             continue;
         }
         if (cnt == 1) continue;
+        if (!closed) { /* un extremo repetido no tiene dirección: como en stroke_path_worker */
+            while (cnt > 2 && u[cnt - 1].x == u[cnt - 2].x && u[cnt - 1].y == u[cnt - 2].y) cnt--;
+            while (cnt > 2 && u[0].x == u[1].x && u[0].y == u[1].y) u++, cnt--;
+        }
         const int n_segs = closed ? cnt : (cnt - 1);
         bp_pt p1 = trazo_cob_punto(c, u[0]);
         for (int i = 0; i < n_segs; i++) {

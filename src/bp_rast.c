@@ -3835,6 +3835,10 @@ static void *stroke_path_worker(void *arg) {
             continue;
         }
         if (cnt == 1) continue;
+        if (!closed) { /* un extremo repetido no tiene dirección: el remate es el del primer o el último tramo que la tenga */
+            while (cnt > 2 && dpts[cnt - 1].x == dpts[cnt - 2].x && dpts[cnt - 1].y == dpts[cnt - 2].y) cnt--;
+            while (cnt > 2 && dpts[0].x == dpts[1].x && dpts[0].y == dpts[1].y) dpts++, cnt--;
+        }
 
         int n_segs = closed ? cnt : (cnt - 1);
         /* For closed paths, suppress end caps at vertices; for open paths, apply caps at endpoints */
@@ -4672,6 +4676,8 @@ static bool trazo_enderezar(const bp_path *path, bp_mat ctm, bool guiones, bp_pa
         const int n = BP_SUB_COUNT(sub);
         const bool vuelta = BP_SUB_CLOSED(sub) && n > 2;
         for (int i = 1; i + 1 < n && !sobra; i++) sobra = trazo_vertice_sobra(ctm, p[i - 1], p[i], p[i + 1]);
+        /* el último punto repetido: su tramo no tiene dirección, y el remate se perdería */
+        sobra = sobra || (n > 2 && p[n - 1].x == p[n - 2].x && p[n - 1].y == p[n - 2].y);
         sobra = sobra || (vuelta && (trazo_vertice_sobra(ctm, p[n - 2], p[n - 1], p[0]) ||
                                      (!guiones && trazo_vertice_sobra(ctm, p[n - 1], p[0], p[1]))));
     }
@@ -4712,7 +4718,8 @@ void bp_rast_stroke_path(const bp_path *path, bp_mat ctm,
                          const double *dash_arr, int dash_len, double dash_phase, const bp_guiones_largo *largo,
                          float r, float g, float b, float a, bp_blend_mode bm,
                          const uint8_t *clip_mask, bp_surface *surf, int num_threads) {
-    /* Con menos de dos píxeles de grosor da igual: ninguna ruta mira los vértices, y bp_a70_stroke_band pinta la misma. */
+    /* Con menos de dos píxeles de grosor da igual: de los vértices solo cuentan los extremos, y de esos se ocupan
+     * stroke_path_worker, que es también quien pinta en bp_a70_stroke_band, y trazo_cob_filas. */
     bp_path recta;
     const bool otra = path && line_width * bp_mat_scale(ctm) >= 2.0 && trazo_enderezar(path, ctm, dash_len > 0, &recta);
     trazo_pintar(otra ? &recta : path, ctm, line_width, line_cap, line_join, miter_limit, dash_arr, dash_len, dash_phase,
