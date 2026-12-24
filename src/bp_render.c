@@ -3990,6 +3990,13 @@ static bp_mascara_imagen bp_pintar_imagen(bp_doc *doc, bp_arena *arena, bp_func_
         bp_path_rect(&cuadro, 0.0, 0.0, 1.0, 1.0);
         bp_caja_ruta(&cuadro, gs->ctm, surf->w, surf->h, caja);
         bp_path_free(&cuadro);
+        /* fuera de la caja del recorte no se vería: un trozo de una imagen grande cuesta lo que el trozo */
+        if (gs->clip_mask && gs->clip_caja_de == gs->clip_mask) {
+            for (int i = 0; i < 2; i++) {
+                if (caja[i] < gs->clip_caja[i]) caja[i] = gs->clip_caja[i];
+                if (caja[i + 2] > gs->clip_caja[i + 2]) caja[i + 2] = gs->clip_caja[i + 2];
+            }
+        }
         if (caja[0] >= caja[2] || caja[1] >= caja[3]) return BP_IM_SIN_MASCARA;
     }
     if (patron) {
@@ -3999,7 +4006,8 @@ static bp_mascara_imagen bp_pintar_imagen(bp_doc *doc, bp_arena *arena, bp_func_
         static const float transparente[4] = {0.0f, 0.0f, 0.0f, 0.0f};
         bp_caja_poner(irgba, npx, surf->w, caja, transparente);
         bp_surface isurf = {surf->w, surf->h, irgba, false, NULL, surf->muestras};
-        bp_render_image_xobject_fill(doc, arena, xobj, gs->ctm, 1.0f, BP_BM_NORMAL, &isurf, num_threads, gs->fill_rgb, NULL);
+        bp_render_image_xobject_fill(doc, arena, xobj, gs->ctm, 1.0f, BP_BM_NORMAL, &isurf, num_threads, gs->fill_rgb, NULL,
+                                     caja);
         bp_patron_mascara(doc, arena, rc, fc, resources, gs, base_ctm, irgba, caja, surf, num_threads, depth);
         free(irgba);
     } else if (gs->clip_mask || gs->smask_dict) {
@@ -4010,7 +4018,7 @@ static bp_mascara_imagen bp_pintar_imagen(bp_doc *doc, bp_arena *arena, bp_func_
             bp_caja_poner(irgba, npx, surf->w, caja, transparente);
             bp_surface isurf = {surf->w, surf->h, irgba, false, NULL, surf->muestras};
             bp_render_image_xobject_fill(doc, arena, xobj, gs->ctm, 1.0f, BP_BM_NORMAL, &isurf, num_threads,
-                                         gs->fill_rgb, &mascara);
+                                         gs->fill_rgb, &mascara, caja);
             float *propia;
             const bp_val *dic = mascara ? NULL : gs->smask_dict;
             const float *lum = bp_mascara_suave(doc, arena, fc, dic, gs->smask_ctm, resources, gs->clip_mask, surf,
@@ -4021,7 +4029,7 @@ static bp_mascara_imagen bp_pintar_imagen(bp_doc *doc, bp_arena *arena, bp_func_
         }
     } else {
         bp_render_image_xobject_fill(doc, arena, xobj, gs->ctm, gs->fill_alpha, gs->bm, surf, num_threads,
-                                     gs->fill_rgb, &mascara);
+                                     gs->fill_rgb, &mascara, NULL);
     }
     return mascara;
 }

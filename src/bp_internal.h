@@ -785,7 +785,8 @@ int bp_render_image_xobject(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
 typedef enum bp_mascara_imagen { BP_IM_SIN_MASCARA, BP_IM_FORMA, BP_IM_ALFA } bp_mascara_imagen;
 int bp_render_image_xobject_fill(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
                                  bp_mat ctm, float alpha, bp_blend_mode bm,
-                                 bp_surface *surf, int num_threads, const float *fill_rgb, bp_mascara_imagen *mascara);
+                                 bp_surface *surf, int num_threads, const float *fill_rgb, bp_mascara_imagen *mascara,
+                                 const int *caja);
 
 /* bp_ps.c */
 typedef struct bp_ps_func bp_ps_func;

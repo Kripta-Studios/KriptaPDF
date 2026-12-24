@@ -4461,7 +4461,7 @@ static bool bp_imagen_caja_mascara(const bp_doc *doc, const uint8_t *pixels, siz
 int bp_render_image_xobject(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
                             bp_mat ctm, float alpha, bp_blend_mode bm,
                             bp_surface *surf, int num_threads) {
-    return bp_render_image_xobject_fill(doc, arena, img_stm, ctm, alpha, bm, surf, num_threads, NULL, NULL);
+    return bp_render_image_xobject_fill(doc, arena, img_stm, ctm, alpha, bm, surf, num_threads, NULL, NULL, NULL);
 }
 
 /* El /ColorTransform del filtro DCTDecode de la imagen, el último (ISO 32000-1, tabla 13): 0, 1, o -1 si no lo da. */
@@ -4481,7 +4481,7 @@ static int bp_color_transform(bp_doc *doc, bp_arena *arena, const bp_val *dict) 
 /* bp_render_image_xobject_fill con el diccionario ya leído en info. */
 static int bp_pintar_imagen(bp_doc *doc, bp_arena *arena, const bp_val *img_stm, bp_image_info info,
                             bp_mat ctm, float alpha, bp_blend_mode bm,
-                            bp_surface *surf, int num_threads, bp_mascara_imagen *mascara) {
+                            bp_surface *surf, int num_threads, bp_mascara_imagen *mascara, const int *caja) {
     /* Máscaras de la imagen (8.9.6): /SMask (luminancia = alfa), /Mask flujo (plantilla: alfa = 1 - muestra) o
      * /Mask matriz (clave de color). La opacidad embebida de un JPX tiene prioridad sobre /Mask y /SMask
      * (ISO 32000-2, tabla 87 y 11.6.4.3). /SMaskInData 0 deja vigentes las máscaras externas. */
@@ -4536,6 +4536,12 @@ static int bp_pintar_imagen(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
     if (dy0 < 0) dy0 = 0;
     if (dx1 > surf->w) dx1 = surf->w;
     if (dy1 > surf->h) dy1 = surf->h;
+    if (caja) {
+        if (dx0 < caja[0]) dx0 = caja[0];
+        if (dy0 < caja[1]) dy0 = caja[1];
+        if (dx1 > caja[2]) dx1 = caja[2];
+        if (dy1 > caja[3]) dy1 = caja[3];
+    }
     if (dx0 >= dx1 || dy0 >= dy1) return 0;
 
     /* Overflow-safe 64-bit byte count check */
@@ -4822,10 +4828,12 @@ static int bp_pintar_imagen(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
 }
 
 /* Como bp_render_image_xobject. Una ImageMask (stencil) pinta con fill_rgb (ISO 32000-1, 8.9.6.2).
- * mascara indica qué máscara de la propia imagen se aplicó, incluida la del JPX. */
+ * mascara indica qué máscara de la propia imagen se aplicó, incluida la del JPX. Con caja [x0, y0, x1, y1), solo se
+ * pinta dentro; NULL, en toda la superficie. */
 int bp_render_image_xobject_fill(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
                                  bp_mat ctm, float alpha, bp_blend_mode bm,
-                                 bp_surface *surf, int num_threads, const float *fill_rgb, bp_mascara_imagen *mascara) {
+                                 bp_surface *surf, int num_threads, const float *fill_rgb, bp_mascara_imagen *mascara,
+                                 const int *caja) {
     if (mascara) *mascara = BP_IM_SIN_MASCARA;
     if (!doc || !img_stm || !surf || (!surf->rgba && !surf->rgba8_direct) || surf->w <= 0 || surf->h <= 0) return -1;
     if (alpha <= 0.0f) return 0;
@@ -4839,7 +4847,7 @@ int bp_render_image_xobject_fill(bp_doc *doc, bp_arena *arena, const bp_val *img
     /* Hacer las tablas cuesta como unas tres mil muestras. */
     kripta_cal_tabla *tabla = info.cal.hay && info.img_w * info.img_h > 4096 ? kripta_cal_tabla_nueva(&info.cal) : NULL;
     info.cal_tabla = tabla;
-    const int r = bp_pintar_imagen(doc, arena, img_stm, info, ctm, alpha, bm, surf, num_threads, mascara);
+    const int r = bp_pintar_imagen(doc, arena, img_stm, info, ctm, alpha, bm, surf, num_threads, mascara, caja);
     free(tabla);
     return r;
 }
