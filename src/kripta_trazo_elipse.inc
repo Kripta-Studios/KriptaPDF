@@ -62,21 +62,23 @@ static bool elipse_dir(const trazo_elipse *e, bp_pt a, bp_pt b, bp_pt *u, double
 
 /* El lado izquierdo en el vértice v, donde se pasa de la dirección u0 a la u1; `corto` es el largo del menor de los dos
  * tramos. Si los bordes de los dos se cortan, con ese punto basta: por fuera es el pico del inglete y, por dentro, lo que
- * se quita ya lo cubre el otro tramo. */
+ * se quita ya lo cubre el otro tramo. En media vuelta los bordes son la misma recta y no se cortan: ninguno de los dos lados
+ * es el de dentro, y los dos llevan la unión. */
 static void elipse_union(const trazo_elipse *e, bp_pt v, bp_pt u0, bp_pt u1, double corto, bool primero) {
     const bp_pt n0 = {-u0.y, u0.x}, n1 = {-u1.y, u1.x};
     const double cruz = u0.x * u1.y - u0.y * u1.x, punto = u0.x * u1.x + u0.y * u1.y;
+    const bool dentro = cruz > 1e-7;
     if (fabs(cruz) < 1e-7 && punto > 0.0) {
         elipse_poner(e, v, n0.x, n0.y, primero);
         return;
     }
-    if (cruz > 0.0 ? 2.0 * e->hw * cruz <= corto * (1.0 + punto)
-                   : e->join == 0 && 1.0 + punto > 1e-9 && 2.0 / (1.0 + punto) <= e->miter * e->miter) {
+    if (dentro ? 2.0 * e->hw * cruz <= corto * (1.0 + punto)
+               : e->join == 0 && 1.0 + punto > 1e-9 && 2.0 / (1.0 + punto) <= e->miter * e->miter) {
         elipse_poner(e, v, (n0.x + n1.x) / (1.0 + punto), (n0.y + n1.y) / (1.0 + punto), primero);
         return;
     }
     elipse_poner(e, v, n0.x, n0.y, primero);
-    if (cruz > 0.0) bp_path_line(e->out, v.x, v.y);
+    if (dentro) bp_path_line(e->out, v.x, v.y);
     else if (e->join == 1) elipse_arco(e, v, n0, atan2(fabs(cruz), punto));
     elipse_poner(e, v, n1.x, n1.y, false);
 }
