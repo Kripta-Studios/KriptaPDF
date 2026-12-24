@@ -4150,6 +4150,138 @@ static void bp_tabla_lanzar(void *(*fn)(void *), void *base, size_t tam, int n) 
     }
 }
 
+/* La caja exacta de una imagen ya decodificada, alineada con los ejes y reducida en los dos: lo que hace
+ * bp_render_giant_streaming con bp_reparto (cada muestra, con pesos enteros, a las celdas que pisa, y el color de la
+ * media una vez por celda), pero con las filas en memoria y repartiendo entre hilos las de salida [y0, y1). Los bordes,
+ * como en bp_render_normal_worker: la celda es de la imagen si lo es su centro, y entonces va entera; con la cobertura
+ * de cada borde, dos imágenes que se tocan dejarían entre ellas una costura clara. */
+typedef struct bp_caja_tarea {
+    const uint8_t *pixels;
+    size_t row_bytes;
+    const bp_image_info *info;
+    const bp_reparto *rp;
+    bp_surface *surf;
+    float alpha;
+    bp_blend_mode bm;
+    bool apply_decode;
+    int dx0, dy0, dst_w, dst_h, y0, y1;
+    int64_t r0, r1;    /* las filas de la imagen que caen en [y0, y1) */
+    bp_mat inv;        /* la inversa del ctm: el píxel es de la imagen si su centro cae en ella, como en bp_render_normal_worker */
+    const int *dy;     /* de cada fila de la imagen, sus celdas (bp_reparto_filas): n, dy[0], dy[1] */
+    const uint32_t *peso;
+    uint64_t *acc;     /* 8 dst_w: la fila de salida en curso y la de la imagen */
+} bp_caja_tarea;
+
+/* Pinta la fila de salida dy con la cobertura entera, solo en las celdas cuyo centro cae en la imagen. */
+static void bp_caja_pintar(const bp_caja_tarea *t, int dy, uint64_t *acc) {
+    const double py = (double)(t->dy0 + dy) + 0.5;
+    for (int dx = 0; dx < t->dst_w; dx++) {
+        double u, v;
+        bp_mat_apply(t->inv, (double)(t->dx0 + dx) + 0.5, py, &u, &v);
+        if (u < 0.0 || u > 1.0 || v < 0.0 || v > 1.0) acc[(size_t)dx * 4u + 3u] = 0;
+    }
+    bp_composite_accum_row(t->surf, t->dy0 + dy, t->dx0, t->dst_w, acc, t->info, t->alpha, t->bm, t->apply_decode, 0.0);
+}
+
+static void *bp_caja_obrero(void *arg) {
+    bp_caja_tarea *t = (bp_caja_tarea *)arg;
+    const size_t n_u64 = (size_t)t->dst_w * 4u;
+    uint64_t *acc = t->acc;
+    int cur = -1;
+    for (int64_t r = t->r0; r < t->r1; r++) {
+        const int n = t->dy[3 * r], *dy = t->dy + 3 * r + 1;
+        const uint32_t *peso = t->peso + 2 * r;
+        bool mia = false;
+        for (int k = 0; k < n; k++) mia |= dy[k] >= t->y0 && dy[k] < t->y1;
+        if (!mia) continue;
+        memset(acc + n_u64, 0, n_u64 * sizeof(uint64_t));
+        bp_reparto_sumar(t->rp, t->pixels + (size_t)r * t->row_bytes, t->dst_w, t->info, acc + n_u64);
+        for (int k = 0; k < n; k++) {
+            if (dy[k] < t->y0 || dy[k] >= t->y1) continue;
+            if (dy[k] != cur) {
+                if (cur >= 0) {
+                    bp_caja_pintar(t, cur, acc);
+                    memset(acc, 0, n_u64 * sizeof(uint64_t));
+                }
+                cur = dy[k];
+            }
+            bp_reparto_acumular(acc, acc + n_u64, n_u64, peso[k]);
+        }
+    }
+    if (cur >= 0) bp_caja_pintar(t, cur, acc);
+    return NULL;
+}
+
+/* Pinta con la caja exacta (bp_caja_obrero) la imagen de 8 bits reducida en los dos ejes y alineada con ellos, si su
+ * color sale de cada muestra por separado (gris, RGB, CMYK o indexada, sin tinta, sin Cal, y con /Decode solo en gris
+ * y RGB y dentro de [0, 1], donde conmuta con la media) y están todas sus filas. Devuelve false sin pintar nada si no. */
+static bool bp_imagen_caja(const uint8_t *pixels, size_t pixels_len, size_t row_bytes, const bp_image_info *info,
+                           bp_mat ctm, bp_mat inv, float alpha, bp_blend_mode bm, bp_surface *surf, int dx0, int dy0, int dx1,
+                           int dy1, int hilos) {
+    if (!BP_CTM_ALINEADA(ctm) || !(fabs(ctm.a) <= (double)info->img_w) || !(fabs(ctm.d) <= (double)info->img_h)) return false;
+    if (info->bpc != 8 || info->is_mask || info->transformacion || info->tinta || info->cal.hay) return false;
+    const int comps = info->cs_type == BP_CS_RGB ? 3 : info->cs_type == BP_CS_CMYK ? 4 : 1;
+    if (!(info->cs_type == BP_CS_RGB || info->cs_type == BP_CS_GRAY || info->cs_type == BP_CS_CMYK ||
+          info->cs_type == BP_CS_INDEXED) || info->comps != comps)
+        return false;
+    if (!info->is_default_decode) {
+        if (info->cs_type != BP_CS_RGB && info->cs_type != BP_CS_GRAY) return false;
+        for (int c = 0; c < comps; c++)
+            if (!(info->dmin[c] >= 0.0 && info->dmin[c] <= 1.0 && info->dmax[c] >= 0.0 && info->dmax[c] <= 1.0)) return false;
+    }
+    if (row_bytes != (size_t)info->img_w * (size_t)comps || (uint64_t)info->img_h > pixels_len / row_bytes) return false;
+    const int dst_w = dx1 - dx0, dst_h = dy1 - dy0;
+    if (dst_w <= 0 || dst_h <= 0) return true;
+    bp_reparto rp;
+    if (!bp_reparto_iniciar(&rp, info, ctm, dx0, dy0, dst_w)) {
+        free(rp.cols);
+        return false;
+    }
+    if (rp.bits <= 0) {
+        free(rp.cols);
+        return false;
+    }
+    int nt = hilos < 1 ? 1 : hilos > 32 ? 32 : hilos;
+    if ((uint64_t)info->img_w * (uint64_t)info->img_h < 65536u) nt = 1;
+    if (nt > dst_h) nt = dst_h;
+    const int64_t h = info->img_h;
+    uint64_t *acc = (uint64_t *)calloc((size_t)nt * 8u * (size_t)dst_w, sizeof(uint64_t));
+    int *dy = (int *)malloc((size_t)h * 3u * sizeof(int));
+    uint32_t *peso = (uint32_t *)malloc((size_t)h * 2u * sizeof(uint32_t));
+    if (!acc || !dy || !peso) {
+        free(acc);
+        free(dy);
+        free(peso);
+        free(rp.cols);
+        return false;
+    }
+    for (int64_t r = 0; r < h; r++) dy[3 * r] = bp_reparto_filas(&rp, r, dst_h, dy + 3 * r + 1, peso + 2 * r);
+    bp_caja_tarea ta[32];
+    for (int t = 0; t < nt; t++)
+        ta[t] = (bp_caja_tarea){pixels, row_bytes, info, &rp, surf, alpha, bm,
+                                !info->is_default_decode && (info->cs_type == BP_CS_RGB || info->cs_type == BP_CS_GRAY),
+                                dx0, dy0, dst_w, dst_h, (int)((int64_t)dst_h * t / nt), (int)((int64_t)dst_h * (t + 1) / nt),
+                                0, 0, inv, dy, peso, acc + (size_t)t * 8u * (size_t)dst_w};
+    /* Las filas de la imagen de cada tarea: de la primera a la última que toca alguna de sus filas de salida. */
+    for (int t = 0; t < nt; t++) {
+        int64_t r0 = h, r1 = 0;
+        for (int64_t r = 0; r < h; r++)
+            for (int k = 0; k < dy[3 * r]; k++)
+                if (dy[3 * r + 1 + k] >= ta[t].y0 && dy[3 * r + 1 + k] < ta[t].y1) {
+                    if (r < r0) r0 = r;
+                    r1 = r + 1;
+                }
+        ta[t].r0 = r0;
+        ta[t].r1 = r1 > r0 ? r1 : r0;
+    }
+    bp_tabla_lanzar(bp_caja_obrero, ta, sizeof(ta[0]), nt);
+    free(acc);
+    free(dy);
+    free(peso);
+    free(rp.cols);
+    return true;
+}
+
 int bp_render_image_xobject(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
                             bp_mat ctm, float alpha, bp_blend_mode bm,
                             bp_surface *surf, int num_threads) {
@@ -4432,6 +4564,12 @@ static int bp_pintar_imagen(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
     int dst_w = dx1 - dx0;
     const double lecturas = bp_imagen_lecturas(dst_w, dst_h, step_x, step_y);
     int nthreads = bp_imagen_hilos(num_threads, dst_h, lecturas);
+    if ((step_x > 1.5 || step_y > 1.5) &&
+        bp_imagen_caja(pixels, pixels_len, row_bytes, &info, ctm, inv_ctm, alpha, bm, surf, dx0, dy0, dx1, dy1, num_threads)) {
+        if (free_stbi) stbi_image_free(pixels);
+        else free(pixels);
+        return 0;
+    }
     bp_lut_muestras(&info, NULL, lecturas);
 
     /* Sin la media de la reducción (pasos de hasta 1,5 muestras por píxel), cada muestra se lee para varios
