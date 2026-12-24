@@ -725,7 +725,9 @@ static const bp_val *bp_fax_parms(bp_doc *doc, bp_arena *arena, const bp_val *p)
  * arena.
  * Las imágenes Flate o sin comprimir llevan otra cuenta, siempre de 8 GiB. Una página normal puede traer muchas grandes, y
  * comprimidas ocupan muy poco: veinte de 8000 x 8000 con su /SMask son 5 GB y caben en 17 MB. Aparte, no dejan sin
- * formularios ni fuentes al resto de la página. */
+ * formularios ni fuentes al resto de la página. Ahí solo va lo que cabe en las medidas de la imagen (bp_dec_cabe): lo que
+ * el flujo dé de más es de la página, y una de 10 x 10 que se infla a 2 GiB la agota a la primera.
+ * De una cadena de filtros se cuenta lo que da cada uno, no solo el último. */
 #define BP_DEC_POR_BYTE 16u
 #define BP_DEC_MIN ((size_t)2 << 30)
 #define BP_DEC_MAX ((size_t)8 << 30)
@@ -735,6 +737,25 @@ void bp_dec_pagina(bp_doc *doc) {
     if (!doc) return;
     __atomic_store_n(&doc->dec_pagina, 0, __ATOMIC_RELAXED);
     __atomic_store_n(&doc->dec_imagenes, 0, __ATOMIC_RELAXED);
+}
+
+/* Bytes que pueden llegar a hacer falta de la imagen de este diccionario, con el byte de predictor de cada fila. */
+static uint64_t bp_dec_cabe(bp_doc *doc, bp_arena *arena, const bp_val *dict) {
+    const int64_t w = bp_val_int(bp_dict_get_resolved(doc, arena, dict, "Width"), 0);
+    const int64_t h = bp_val_int(bp_dict_get_resolved(doc, arena, dict, "Height"), 0);
+    const int64_t bpc = bp_val_int(bp_dict_get_resolved(doc, arena, dict, "BitsPerComponent"), 1);
+    if (w <= 0 || h <= 0 || w > INT32_MAX || h > INT32_MAX) return 0;
+    const bp_val *cs = bp_dict_get_resolved(doc, arena, dict, "ColorSpace");
+    const uint64_t comps = cs && cs->type == BP_VAL_ARRAY ? BP_CS_ESPECIAL_MAX : 4u; /* un nombre da 4 como mucho */
+    const uint64_t fila = ((uint64_t)w * comps * (bpc > 8 ? 16u : 8u) + 7u) / 8u + 1u;
+    return fila > BP_DEC_MAX / (uint64_t)h ? BP_DEC_MAX : fila * (uint64_t)h;
+}
+
+/* Apunta n bytes descodificados: los primeros cabe a la cuenta de las imágenes, y el resto a la de la página. */
+static void bp_dec_apuntar(bp_doc *doc, size_t n, uint64_t cabe) {
+    const size_t suyo = (uint64_t)n < cabe ? n : (size_t)cabe;
+    if (suyo > 0) __atomic_add_fetch(&doc->dec_imagenes, (int64_t)suyo, __ATOMIC_RELAXED);
+    if (n > suyo) __atomic_add_fetch(&doc->dec_pagina, (int64_t)(n - suyo), __ATOMIC_RELAXED);
 }
 
 static size_t bp_dec_tope(const bp_doc *doc) {
@@ -819,11 +840,18 @@ uint8_t *bp_decode_stream(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, s
     bool imagen = sub && bp_name_eq(sub, "Image", NULL);
     for (int i = 0; i < n_filters; i++)
         imagen = imagen && (bp_name_eq(filters[i], "FlateDecode", "Fl") || bp_name_eq(filters[i], "Crypt", NULL));
-    int64_t *cuenta = imagen ? &doc->dec_imagenes : &doc->dec_pagina;
-    const int64_t usado = __atomic_load_n(cuenta, __ATOMIC_RELAXED);
-    const size_t tope_pag = imagen ? BP_DEC_MAX : bp_dec_tope(doc);
-    if (usado < 0 || (size_t)usado >= tope_pag) return NULL;
-    const size_t tope = tope_pag - (size_t)usado < BP_DEC_FLUJO ? tope_pag - (size_t)usado : BP_DEC_FLUJO;
+    const uint64_t cabe = imagen ? bp_dec_cabe(doc, arena, dict) : 0;
+    const int64_t gastado = __atomic_load_n(&doc->dec_pagina, __ATOMIC_RELAXED);
+    const size_t tope_pag = bp_dec_tope(doc);
+    if (gastado < 0 || (size_t)gastado >= tope_pag) return NULL;
+    size_t queda = tope_pag - (size_t)gastado;
+    if (cabe > 0) { /* lo que cabe, de la cuenta de las imágenes, y lo de más, de la página */
+        const size_t usado = (size_t)__atomic_load_n(&doc->dec_imagenes, __ATOMIC_RELAXED);
+        if (usado >= BP_DEC_MAX) return NULL;
+        queda += cabe < BP_DEC_MAX - usado ? (size_t)cabe : BP_DEC_MAX - usado;
+    }
+    const size_t tope = queda < BP_DEC_FLUJO ? queda : BP_DEC_FLUJO;
+    bool apuntado = false; /* lo de cur ya está en su cuenta */
 
     uint8_t *cur = (uint8_t *)malloc(len ? len : 1);
     if (!cur) return NULL;
@@ -850,23 +878,27 @@ uint8_t *bp_decode_stream(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, s
         if (bp_name_eq(f, "FlateDecode", "Fl")) {
             int rf = bp_flate_decompress(cur, cur_len, &next, &next_len, tope);
             if (rf != 0) {
-                if (rf == -3) __atomic_add_fetch(cuenta, (int64_t)tope, __ATOMIC_RELAXED); /* el trabajo hecho */
+                if (rf == -3) bp_dec_apuntar(doc, tope, cabe); /* el trabajo hecho */
                 free(cur);
                 return NULL;
             }
             free(cur);
+            bp_dec_apuntar(doc, next_len, cabe);
+            apuntado = true;
             cur = bp_apply_predictor(next, &next_len, p, doc, arena);
             cur_len = next_len;
         } else if (bp_name_eq(f, "ASCIIHexDecode", "AHx")) {
             next = bp_decode_ascii_hex(cur, cur_len, &next_len);
             free(cur);
             if (!next) return NULL;
+            apuntado = false;
             cur = next;
             cur_len = next_len;
         } else if (bp_name_eq(f, "ASCII85Decode", "A85")) {
             next = bp_decode_ascii85(cur, cur_len, &next_len);
             free(cur);
             if (!next) return NULL;
+            apuntado = false;
             cur = next;
             cur_len = next_len;
         } else if (bp_name_eq(f, "RunLengthDecode", "RL")) {
@@ -876,6 +908,8 @@ uint8_t *bp_decode_stream(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, s
                 __atomic_add_fetch(&doc->dec_pagina, (int64_t)tope, __ATOMIC_RELAXED);
                 return NULL;
             }
+            bp_dec_apuntar(doc, next_len, 0);
+            apuntado = true;
             cur = next;
             cur_len = next_len;
         } else if (bp_name_eq(f, "LZWDecode", "LZW")) {
@@ -889,6 +923,8 @@ uint8_t *bp_decode_stream(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, s
                 __atomic_add_fetch(&doc->dec_pagina, (int64_t)tope, __ATOMIC_RELAXED);
                 return NULL;
             }
+            bp_dec_apuntar(doc, next_len, 0);
+            apuntado = true;
             cur = bp_apply_predictor(next, &next_len, p, doc, arena);
             cur_len = next_len;
         } else if (bp_name_eq(f, "DCTDecode", "DCT") || bp_name_eq(f, "JPXDecode", NULL)) {
@@ -908,12 +944,14 @@ uint8_t *bp_decode_stream(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, s
             next = bp_fax_decode(cur, cur_len, (int)fw, (int)fh, rp);
             free(cur);
             if (!next) return NULL;
+            apuntado = false;
             cur = next;
             cur_len = (((size_t)fw + 7u) >> 3) * (size_t)fh;
         } else if (bp_name_eq(f, "JBIG2Decode", NULL)) {
             next = bp_jbig2(doc, arena, dict, p, cur, cur_len, &next_len);
             free(cur);
             if (!next) return NULL;
+            apuntado = false;
             cur = next;
             cur_len = next_len;
         } else if (bp_name_eq(f, "Crypt", NULL)) {
@@ -925,7 +963,7 @@ uint8_t *bp_decode_stream(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, s
         }
     }
 
-    __atomic_add_fetch(cuenta, (int64_t)cur_len, __ATOMIC_RELAXED);
+    if (!apuntado) bp_dec_apuntar(doc, cur_len, cabe);
     if (out_len) *out_len = cur_len;
     return cur;
 }
