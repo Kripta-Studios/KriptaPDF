@@ -4,7 +4,8 @@
  * detrás. Las dos páginas son iguales: el tope empieza de nuevo en cada una. Y lo que el flujo da de más, en una imagen
  * pequeña o entre dos filtros, no se infla cada vez que se pinta. Una página agotada por otras imágenes sigue pintando las
  * Flate, aunque traigan una fila de más. Y de una ASCII85 y Flate no se cuenta dos veces lo que da,
- * pero sí lo que da ASCII85 si Flate no saca nada. Sale con 0 si todo va bien. */
+ * pero sí lo que da ASCII85 si Flate no saca nada; lo
+ * que lee uno roto detrás de Crypt, no. Sale con 0 si todo va bien. */
 #include <time.h>
 #include <zlib.h>
 
@@ -154,6 +155,37 @@ static void a85_y_flate(void) {
     pdf_liberar(&p);
 }
 
+/* 300 veces una imagen Crypt y Flate de 8 MB que no se puede leer; el formulario comprimido que va detrás sale igual. */
+static void tras_crypt(void) {
+    enum { ROTA = 8000000 };
+    char *z = (char *)calloc(ROTA, 1);
+    static const char f[] = "0 0 120 120 re f";
+    uint8_t g[200];
+    uLongf n = sizeof(g);
+    if (!z || compress(g, &n, (const Bytef *)f, sizeof(f) - 1) != Z_OK) exit(2);
+    texto c = {0};
+    for (int i = 0; i < 300; i++) anadir(&c, "q 90 0 0 90 9 9 cm /I Do Q\n", 27);
+    anadir(&c, "/F Do", 5);
+    pdf p = {0};
+    pdf_arbol(&p, 1, 3, 1);
+    pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 120 120] /Contents 4 0 R"
+                   " /Resources << /XObject << /I 5 0 R /F 6 0 R >> >> >>");
+    pdf_flujo(&p, c.b, c.n, "%s", "");
+    pdf_flujo(&p, z, ROTA, "/Type /XObject /Subtype /Image /Width 10 /Height 10 /ColorSpace /DeviceGray /BitsPerComponent 8"
+                           " /Filter [/Crypt /FlateDecode]");
+    pdf_flujo(&p, g, n, "/Type /XObject /Subtype /Form /BBox [0 0 120 120] /Filter /FlateDecode");
+    free(z);
+    free(c.b);
+    pdf_acabar(&p);
+    static const uint8_t negro[3] = {0, 0, 0};
+    static uint8_t px[LADO * LADO * 4];
+    bp_doc *d = pdf_abrir(&p);
+    dibujar(d, 0, LADO, LADO, 1, px);
+    comprobar_punto(px, LADO, 0, 60, 60, negro, 0);
+    bp_close(d);
+    pdf_liberar(&p);
+}
+
 /* CPU de pintar veces veces una imagen que en ASCII85 son 8 MB y en Flate, nada. */
 static double a85_sin_flate(int veces) {
     enum { GRUPOS = 2000000 };
@@ -233,6 +265,7 @@ int main(void) {
     const double cien = a85_sin_flate(100), mil = a85_sin_flate(1000);
     COMPROBAR(mil <= 5 * cien + 0.05, "ASCII85 sin Flate: %.2f s de CPU pintada 1000 veces y %.2f 100", mil, cien);
     tras_agotar();
+    tras_crypt();
     a85_y_flate();
     return resultado("tope_imagenes");
 }

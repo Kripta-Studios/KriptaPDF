@@ -2,7 +2,11 @@
 /* Una imagen de más de 16 MiB, de las que se leen por filas, ampliada: no deja huecos, ni girada ni oblicua, ni pierde la
  * fila que asoma por el borde de la página; y con un recorte sale lo mismo que sin él, y con ocho hilos lo mismo que con uno.
  * Pintada quinientas veces sigue saliendo, y reducida en un eje da la media de lo que cae en cada píxel. Lo que cuesta va
- * con lo que se pinta, y no con lo que mide la matriz ni con las filas o columnas que sobran. Sale con 0 si todo va bien. */
+ * con lo que se pinta, y no con lo que mide la matriz ni con las filas o columnas que sobran. El borde de la página no quita
+ * nada, el sesgo no descoloca las filas y a una cortada le queda lo que llega, también con ocho hilos. Sale con 0 si todo va
+ * bien. */
+#include <math.h>
+#include <sys/resource.h>
 #include <time.h>
 #include <zlib.h>
 
@@ -49,7 +53,8 @@ static void pintar(bool tiras, const char *matriz, uint8_t *px) {
     pdf_liberar(&p);
 }
 
-static int lado = LADO; /* píxeles de lado de la página de gris() */
+static int lado = LADO;   /* píxeles de lado de la página de gris() */
+static double llega = 1; /* la parte del flujo que no se ha perdido */
 
 /* Una imagen de w x h grises (muestra), con esa matriz y en `veces` tiras verticales que cubren la página. */
 static void gris(int w, int h, uint8_t (*muestra)(int, int), bool comprimida, const char *matriz, int veces, int hilos, uint8_t *px) {
@@ -68,6 +73,7 @@ static void gris(int w, int h, uint8_t (*muestra)(int, int), bool comprimida, co
         z = zlib_sin_comprimir((const char *)llano, n);
     }
     free(llano);
+    z.n = (size_t)((double)z.n * llega);
     texto c = {0};
     for (int k = 0; k < veces; k++) {
         const double ancho = (double)LADO / veces;
@@ -92,6 +98,7 @@ static void gris(int w, int h, uint8_t (*muestra)(int, int), bool comprimida, co
 static uint8_t trama(int x, int y) { return (uint8_t)((x * 37 + y * 91 + x * y) % 200); }
 static uint8_t de_cinco_en_cinco(int x, int y) { (void)x; return (uint8_t)(y % 5 * 40); } /* 80 de media */
 static uint8_t columnas_de_cinco(int x, int y) { (void)y; return (uint8_t)(x % 5 * 40); }
+static uint8_t a_franjas(int x, int y) { (void)y; return (uint8_t)(40 + x * 1000 / 4000 % 2 * 150); }
 static uint8_t oscura(int x, int y) { (void)x; (void)y; return 60; }
 
 /* Cuántos píxeles se alejan más de tol del gris v. */
@@ -99,6 +106,29 @@ static int lejos(const uint8_t *px, int v, int tol) {
     int n = 0;
     for (int k = 0; k < LADO * LADO; k++) n += abs(px[4 * k] - v) > tol;
     return n;
+}
+
+/* La media de a_franjas (4000 columnas) en el píxel (px, py), con esa matriz; negativa si la imagen no lo llena. */
+static double media_franjas(const double m[6], int px, int py) {
+    double s = 0.0;
+    for (int k = 0; k < 256; k++) {
+        const double x = px + (k % 16 + 0.5) / 16 - m[4], y = LADO - (py + (k / 16 + 0.5) / 16) - m[5];
+        const double det = m[0] * m[3] - m[1] * m[2], u = (m[3] * x - m[2] * y) / det, v = (m[0] * y - m[1] * x) / det;
+        if (u < 0.0 || u >= 1.0 || v < 0.0 || v >= 1.0) return -1.0;
+        s += a_franjas((int)(u * 4000), 0);
+    }
+    return s / 256;
+}
+
+/* El máximo de memoria del proceso hasta ahora, en MB. */
+static double megas(void) {
+    struct rusage r;
+    getrusage(RUSAGE_SELF, &r);
+#ifdef __APPLE__
+    return (double)r.ru_maxrss / 1048576.0;
+#else
+    return (double)r.ru_maxrss / 1024.0;
+#endif
 }
 
 int main(void) {
@@ -143,6 +173,35 @@ int main(void) {
     const double enorme = (double)(clock() - t0) / CLOCKS_PER_SEC;
     COMPROBAR(enorme < 3.0, "de mil millones de puntos: %.2f s de CPU", enorme);
     COMPROBAR(lejos(entera, 60, 0) < LADO * LADO, "de mil millones de puntos: no se pinta nada");
+    /* Dos filas de 2^24 columnas con mucho sesgo: se ven todas, pero de cada línea, unos cientos. */
+    gris(1 << 24, 2, oscura, true, "0 1 -1 0 0 0", 1, 1, entera); /* lo que cuesta sin contar cómo se pinta */
+    const double antes = megas();
+    gris(1 << 24, 2, oscura, true, "9000000 2 -9000000 300 150 0", 1, 1, entera);
+    COMPROBAR(megas() - antes < 150.0, "sesgada: %.0f MB más", megas() - antes);
+    /* 100000 filas en 1,2 puntos: asoman 0,15 por arriba, y es una línea entera. */
+    gris(400, 100000, oscura, true, "280 0.0001 -0.0001 1.2 10 399.85", 1, 1, entera);
+    int asoma = 0;
+    for (int x = 0; x < LADO; x++) asoma += entera[4 * x] != 255;
+    COMPROBAR(asoma >= 279 && asoma <= 281, "fina que asoma: %d píxeles de 280", asoma);
+    /* Mil franjas de columnas de tres píxeles, y las filas corridas ocho veces lo que miden de alto. */
+    static const double sesgo[6] = {3000, 20, 800, 105.333333, -1900, 90};
+    gris(4000, 20000, a_franjas, true, "3000 20 800 105.333333 -1900 90", 1, 1, entera);
+    int corridos = 0, llenos = 0;
+    for (int k = 0; k < LADO * LADO; k++) {
+        const double v = media_franjas(sesgo, k % LADO, k / LADO);
+        llenos += v >= 0.0;
+        corridos += v >= 0.0 && fabs(entera[4 * k] - v) > 30.0;
+    }
+    COMPROBAR(llenos > 20000 && corridos == 0, "con sesgo: %d píxeles de %d no son la media", corridos, llenos);
+    /* Cortada por la mitad: con ocho hilos sale lo mismo que con uno. */
+    llega = 0.5;
+    gris(4800, 8000, trama, false, "5200 700 -600 4600 -2000 -2300", 1, 1, entera);
+    gris(4800, 8000, trama, false, "5200 700 -600 4600 -2000 -2300", 1, 8, trozos);
+    llega = 1;
+    int queda = 0;
+    for (int k = 0; k < LADO * LADO; k++) queda += entera[4 * k] != 255;
+    COMPROBAR(queda > LADO * LADO / 10, "cortada: solo quedan %d píxeles", queda);
+    COMPROBAR(memcmp(entera, trozos, sizeof(entera)) == 0, "cortada: distinta con 1 y con 8 hilos");
     /* 66 filas o columnas, a treinta píxeles cada una, y en el otro eje 200 por píxel, girada 23 grados. */
     enum { GRANDE = 2000 };
     static uint8_t grande[GRANDE * GRANDE * 4];
