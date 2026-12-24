@@ -4218,6 +4218,12 @@ static void *bp_caja_obrero(void *arg) {
 /* La imagen vale para la caja exacta: de 8 bits, en gris, RGB, CMYK o indexada, sin tinta ni Cal, con /Decode solo en gris
  * y RGB y dentro de [0, 1] (donde conmuta con la media), con todas sus filas y con BP_CAJA_MIN_MUESTRAS al menos. */
 #define BP_CAJA_MIN_MUESTRAS 16384 /* por debajo, preparar el reparto cuesta más que lo que ahorra */
+/* Con más de BP_CAJA_MAX_PASO muestras por píxel en un eje, la caja exacta lee más que bp_caja_de, que se queda en 15
+ * por eje: una imagen grande dibujada muchas veces en unos pocos píxeles costaría todas sus muestras cada vez. */
+#define BP_CAJA_MAX_PASO 16.0
+static inline bool bp_caja_paso_vale(int64_t w, int64_t h, bp_mat ctm) {
+    return (double)w <= BP_CAJA_MAX_PASO * fabs(ctm.a) && (double)h <= BP_CAJA_MAX_PASO * fabs(ctm.d);
+}
 static bool bp_imagen_caja_vale(const bp_image_info *info, size_t pixels_len, size_t row_bytes) {
     if (info->bpc != 8 || info->is_mask || info->transformacion || info->tinta || info->cal.hay) return false;
     if ((uint64_t)info->img_w * (uint64_t)info->img_h < BP_CAJA_MIN_MUESTRAS) return false;
@@ -4237,7 +4243,7 @@ static bool bp_imagen_caja(const uint8_t *pixels, size_t pixels_len, size_t row_
                            bp_mat ctm, bp_mat inv, float alpha, bp_blend_mode bm, bp_surface *surf, int dx0, int dy0, int dx1,
                            int dy1, int hilos) {
     if (!BP_CTM_ALINEADA(ctm) || !(fabs(ctm.a) <= (double)info->img_w) || !(fabs(ctm.d) <= (double)info->img_h)) return false;
-    if (!bp_imagen_caja_vale(info, pixels_len, row_bytes)) return false;
+    if (!bp_caja_paso_vale(info->img_w, info->img_h, ctm) || !bp_imagen_caja_vale(info, pixels_len, row_bytes)) return false;
     const int dst_w = dx1 - dx0, dst_h = dy1 - dy0;
     if (dst_w <= 0 || dst_h <= 0) return true;
     bp_reparto rp;
@@ -4408,10 +4414,11 @@ static bool bp_imagen_caja_mascara(const bp_doc *doc, const uint8_t *pixels, siz
                                    bp_mat inv, float alpha, bp_blend_mode bm, bp_surface *surf, int dx0, int dy0, int dx1,
                                    int dy1, int hilos) {
     if (!smask || !smask->raw || !BP_CTM_ALINEADA(ctm) || !(fabs(ctm.a) <= (double)info->img_w) ||
-        !(fabs(ctm.d) <= (double)info->img_h) || !bp_imagen_caja_vale(info, pixels_len, row_bytes))
+        !(fabs(ctm.d) <= (double)info->img_h) || !bp_caja_paso_vale(info->img_w, info->img_h, ctm) ||
+        !bp_imagen_caja_vale(info, pixels_len, row_bytes))
         return false;
     const int64_t mw = smask->info.img_w, mh = smask->info.img_h;
-    if (fina && (!(fabs(ctm.a) <= (double)mw) || !(fabs(ctm.d) <= (double)mh))) return false;
+    if (fina && (!(fabs(ctm.a) <= (double)mw) || !(fabs(ctm.d) <= (double)mh) || !bp_caja_paso_vale(mw, mh, ctm))) return false;
     const int dst_w = dx1 - dx0, dst_h = dy1 - dy0;
     if (dst_w <= 0 || dst_h <= 0) return true;
     const size_t celdas = (size_t)dst_w * (size_t)dst_h, bytes = celdas * (5u + (fina ? 2u : 0u)) * sizeof(double);
