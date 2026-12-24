@@ -94,6 +94,8 @@ typedef struct bp_ps_prog bp_ps_prog;
 
 struct bp_ps_func {
     bp_func_kind kind;
+    int usos;           /* cuántas funciones del tipo 3 la llevan, además de quien la leyó primero */
+    int alto;           /* niveles de funciones del tipo 3 que tiene debajo */
     int n_in;
     int n_out;
     double *domain;     /* 2 * n_in */
@@ -4910,15 +4912,70 @@ static inline double lerp_domain(double x, double d0, double d1, double e0, doub
 #if defined(KRIPTA_E1)
 static bp_ps_prog *e1_ps_compile_bytes(const uint8_t *src, size_t len, const bp_ps_func *fn, int directo);
 #endif
-/* Las funciones que se leen por una: una del tipo 3 que repite la siguiente ocho veces, y así diez niveles, son mil
- * millones. Pasado el tope, la función no vale. */
-#define BP_FUNC_MAX_NODOS 65536
-static _Thread_local int func_nodos;
+#define BP_FUNC_MAX_PROF 16
 
-static bp_ps_func *func_compile_internal(bp_doc *doc, bp_arena *arena, bp_val *func_val, int depth, int directo) {
+/* Las funciones de las del tipo 3 que se están leyendo, por su número de objeto: cada una se lee una vez y la comparten todas
+ * las que la citan. Una que repite la siguiente ocho veces, y así diez niveles, serían mil millones de copias. */
+typedef struct func_leida {
+    int num;
+    bool hecha;     /* si no, se está leyendo: citarla ahora es un ciclo */
+    bp_ps_func *fn; /* NULL: no vale */
+} func_leida;
+typedef struct func_leidas {
+    func_leida *v;  /* tabla abierta de cap (potencia de 2) huecos, con num 0 en los libres */
+    int n, cap;
+} func_leidas;
+
+/* La entrada de num, nueva (num 0) si no estaba; NULL sin memoria. Vale hasta la siguiente llamada. */
+static func_leida *func_leidas_buscar(func_leidas *t, int num) {
+    if (2 * (t->n + 1) > t->cap) {
+        const int cap = t->cap ? 2 * t->cap : 32;
+        func_leida *v = (func_leida *)calloc((size_t)cap, sizeof(func_leida));
+        if (!v) return NULL;
+        for (int i = 0; i < t->cap; i++) {
+            if (!t->v[i].num) continue;
+            unsigned h = (unsigned)t->v[i].num * 2654435761u;
+            while (v[h & (unsigned)(cap - 1)].num) h++;
+            v[h & (unsigned)(cap - 1)] = t->v[i];
+        }
+        free(t->v);
+        t->v = v;
+        t->cap = cap;
+    }
+    unsigned h = (unsigned)num * 2654435761u;
+    while (t->v[h & (unsigned)(t->cap - 1)].num && t->v[h & (unsigned)(t->cap - 1)].num != num) h++;
+    return &t->v[h & (unsigned)(t->cap - 1)];
+}
+
+static bp_ps_func *func_compile_internal(bp_doc *doc, bp_arena *arena, bp_val *func_val, int depth, int directo,
+                                         func_leidas *leidas);
+
+/* La función f de una del tipo 3 que está en el nivel depth - 1. */
+static bp_ps_func *func_compile_hija(bp_doc *doc, bp_arena *arena, bp_val *f, int depth, func_leidas *leidas) {
+    const int num = f && f->type == BP_VAL_REF ? f->u.ref.num : 0;
+    if (num <= 0) return func_compile_internal(doc, arena, f, depth, 0, leidas);
+    func_leida *e = func_leidas_buscar(leidas, num);
+    if (!e) return NULL;
+    if (e->num == num) {
+        if (!e->hecha || !e->fn || depth + e->fn->alto > BP_FUNC_MAX_PROF) return NULL;
+        e->fn->usos++;
+        return e->fn;
+    }
+    *e = (func_leida){.num = num};
+    leidas->n++;
+    bp_ps_func *fn = func_compile_internal(doc, arena, f, depth, 0, leidas);
+    e = func_leidas_buscar(leidas, num);
+    if (e && e->num == num) {
+        e->hecha = true;
+        e->fn = fn;
+    }
+    return fn;
+}
+
+static bp_ps_func *func_compile_internal(bp_doc *doc, bp_arena *arena, bp_val *func_val, int depth, int directo,
+                                         func_leidas *leidas) {
     (void)directo;     /* sin E1 no hay KP3_DIRECTO */
-    if (depth == 0) func_nodos = 0;
-    if (!func_val || depth > 16 || ++func_nodos > BP_FUNC_MAX_NODOS) return NULL;
+    if (!func_val || depth > BP_FUNC_MAX_PROF) return NULL;
     func_val = bp_resolve(doc, arena, func_val);
     if (!func_val) return NULL;
 
@@ -5019,11 +5076,12 @@ static bp_ps_func *func_compile_internal(bp_doc *doc, bp_arena *arena, bp_val *f
             return NULL;
         }
         for (int i = 0; i < k; i++) {
-            fn->u.t3.funcs[i] = func_compile_internal(doc, arena, funcs_arr->u.arr.items[i], depth + 1, 0);
+            fn->u.t3.funcs[i] = func_compile_hija(doc, arena, funcs_arr->u.arr.items[i], depth + 1, leidas);
             if (!fn->u.t3.funcs[i]) {
                 bp_func_free(fn);
                 return NULL;
             }
+            if (fn->u.t3.funcs[i]->alto >= fn->alto) fn->alto = fn->u.t3.funcs[i]->alto + 1;
         }
         int b_len = 0;
         fn->u.t3.bounds = read_num_array(doc, arena, bp_dict_get(dict, "Bounds"), &b_len);
@@ -5158,7 +5216,9 @@ static bp_ps_func *func_compile_modo(bp_doc *doc, bp_arena *arena, bp_val *func_
         bp_arena_init(&local_arena, 64 * 1024);
         use_arena = &local_arena;
     }
-    bp_ps_func *fn = func_compile_internal(doc, use_arena, func_val, 0, directo);
+    func_leidas leidas = {0};
+    bp_ps_func *fn = func_compile_internal(doc, use_arena, func_val, 0, directo, &leidas);
+    free(leidas.v);
     if (!arena) {
         bp_arena_free(&local_arena);
     }
@@ -5172,7 +5232,7 @@ bp_ps_func *bp_func_compile(bp_doc *doc, bp_arena *arena, bp_val *func_val) {
 int bp_func_entradas(const bp_ps_func *fn) { return fn->n_in; }
 
 void bp_func_free(bp_ps_func *fn) {
-    if (!fn) return;
+    if (!fn || fn->usos-- > 0) return;
     free(fn->domain);
     free(fn->range);
     switch (fn->kind) {

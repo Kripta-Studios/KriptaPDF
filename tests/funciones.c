@@ -6,8 +6,9 @@
  *  - tipo 2 con más salidas en /C0 y /C1 que pares en /Range: el /Range no vale y no se lee fuera de él (lo ve ASan).
  *  - un degradado en un DeviceN de 9 tintas, con una función de 9 salidas y con 9 funciones de una: caben hasta 32.
  *  - una función de nueve entradas en un sombreado axial, sola o por componente, y en uno de tipo 1: no vale y no pinta.
- * Y una bomba: funciones del tipo 3 que repiten la siguiente ocho veces. Con cinco niveles se pinta; con diez serían mil
- * millones, y se deja, pronto y con lo demás de la página pintado.
+ * Y una bomba: funciones del tipo 3 que repiten la siguiente ocho veces, con una hoja de tipo 2 o PostScript. Con diez niveles
+ * serían mil millones de copias: se pinta, porque cada una se lee una vez. Con más de 16 niveles, o en un ciclo, no vale. Una
+ * de 70.000 tramos, sí.
  * Cada página, igual con 1 y con 8 hilos. Sale con 0 si todo va bien. */
 #include "prueba.h"
 
@@ -67,28 +68,43 @@ static pdf pdf_de_prueba(void) {
 }
 
 static void bomba(void) {
-    static const int niveles[] = {5, 10};
+    enum { TRAMOS = 70000, CASOS = 6 };
+    static const int niveles[CASOS] = {5, 10, 10, 16, 17, 3};
+    static const char hoja[] = "<< /FunctionType 2 /Domain [0 1] /N 1 /C0 [0 0 1] /C1 [0 0 1] >>";
     static const uint8_t azul[] = {0, 0, 255}, blanco[] = {255, 255, 255}, rojo[] = {255, 0, 0};
     static uint8_t a[LADO * LADO * 4];
-    for (int k = 0; k < 2; k++) {
+    for (int k = 0; k <= CASOS; k++) {
         pdf p = {0};
         pdf_arbol(&p, 1, 3, 1);
         pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 64 64] /Contents 4 0 R /Resources << /Shading"
                        " << /S << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 64 0] /Function 5 0 R >> >> >> >>");
         pdf_contenido(&p, "1 0 0 rg 0 0 64 20 re f 0 20 64 44 re W n /S sh");
-        for (int i = 0; i < niveles[k]; i++) {
+        for (int i = 0; k < CASOS && i < niveles[k]; i++) {
             texto t = {0};
-            for (int j = 0; j < 8; j++) poner(&t, "%d 0 R ", 6 + i);
+            const int otra = k == 5 && i == 2 ? 5 : 6 + i; /* el último caso es un ciclo */
+            for (int j = 0; j < 8; j++) poner(&t, "%d 0 R ", otra);
             pdf_objeto(&p, "<< /FunctionType 3 /Domain [0 1] /Bounds [.125 .25 .375 .5 .625 .75 .875]"
                            " /Encode [0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1] /Functions [%s] >>", t.b);
             free(t.b);
         }
-        pdf_objeto(&p, "<< /FunctionType 2 /Domain [0 1] /N 1 /C0 [0 0 1] /C1 [0 0 1] >>");
+        if (k == CASOS) {
+            texto t = {0};
+            poner(&t, "<< /FunctionType 3 /Domain [0 1] /Functions [");
+            for (int j = 0; j < TRAMOS; j++) poner(&t, "6 0 R ");
+            poner(&t, "] /Encode [");
+            for (int j = 0; j < TRAMOS; j++) poner(&t, "0 1 ");
+            poner(&t, "] /Bounds [");
+            for (int j = 1; j < TRAMOS; j++) poner(&t, "%.7f ", (double)j / TRAMOS);
+            pdf_objeto(&p, "%s] >>", t.b);
+            free(t.b);
+        }
+        if (k == 2) pdf_flujo(&p, "{pop 0 0 1}", 11, "/FunctionType 4 /Domain [0 1] /Range [0 1 0 1 0 1]");
+        else pdf_objeto(&p, "%s", hoja);
         pdf_acabar(&p);
         bp_doc *d = pdf_abrir(&p);
         dibujar_igual(d, 0, LADO, a);
         comprobar_punto(a, LADO, k, 32, 10, rojo, 1);
-        comprobar_punto(a, LADO, k, 32, 54, k ? blanco : azul, 1);
+        comprobar_punto(a, LADO, k, 32, 54, k == 4 || k == 5 ? blanco : azul, 1);
         bp_close(d);
         pdf_liberar(&p);
     }
