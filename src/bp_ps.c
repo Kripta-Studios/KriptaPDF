@@ -4910,9 +4910,15 @@ static inline double lerp_domain(double x, double d0, double d1, double e0, doub
 #if defined(KRIPTA_E1)
 static bp_ps_prog *e1_ps_compile_bytes(const uint8_t *src, size_t len, const bp_ps_func *fn, int directo);
 #endif
+/* Las funciones que se leen por una: una del tipo 3 que repite la siguiente ocho veces, y así diez niveles, son mil
+ * millones. Pasado el tope, la función no vale. */
+#define BP_FUNC_MAX_NODOS 65536
+static _Thread_local int func_nodos;
+
 static bp_ps_func *func_compile_internal(bp_doc *doc, bp_arena *arena, bp_val *func_val, int depth, int directo) {
     (void)directo;     /* sin E1 no hay KP3_DIRECTO */
-    if (!func_val || depth > 16) return NULL;
+    if (depth == 0) func_nodos = 0;
+    if (!func_val || depth > 16 || ++func_nodos > BP_FUNC_MAX_NODOS) return NULL;
     func_val = bp_resolve(doc, arena, func_val);
     if (!func_val) return NULL;
 
@@ -5056,8 +5062,7 @@ static bp_ps_func *func_compile_internal(bp_doc *doc, bp_arena *arena, bp_val *f
         }
         size_t stride = 1;
         for (int i = 0; i < fn->n_in; i++) {
-            int s = (int)sz_d[i];
-            if (s < 1) s = 1;
+            int s = (int)bp_clampd(sz_d[i], 1.0, 16777216.0); /* también si no cabe en un int */
             fn->u.t0.size[i] = s;
             fn->u.t0.stride[i] = stride;
             stride *= (size_t)s;

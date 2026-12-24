@@ -6,6 +6,8 @@
  *  - tipo 2 con más salidas en /C0 y /C1 que pares en /Range: el /Range no vale y no se lee fuera de él (lo ve ASan).
  *  - un degradado en un DeviceN de 9 tintas, con una función de 9 salidas y con 9 funciones de una: caben hasta 32.
  *  - una función de nueve entradas en un sombreado axial, sola o por componente, y en uno de tipo 1: no vale y no pinta.
+ * Y una bomba: funciones del tipo 3 que repiten la siguiente ocho veces. Con cinco niveles se pinta; con diez serían mil
+ * millones, y se deja, pronto y con lo demás de la página pintado.
  * Cada página, igual con 1 y con 8 hilos. Sale con 0 si todo va bien. */
 #include "prueba.h"
 
@@ -64,6 +66,34 @@ static pdf pdf_de_prueba(void) {
     return p;
 }
 
+static void bomba(void) {
+    static const int niveles[] = {5, 10};
+    static const uint8_t azul[] = {0, 0, 255}, blanco[] = {255, 255, 255}, rojo[] = {255, 0, 0};
+    static uint8_t a[LADO * LADO * 4];
+    for (int k = 0; k < 2; k++) {
+        pdf p = {0};
+        pdf_arbol(&p, 1, 3, 1);
+        pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 64 64] /Contents 4 0 R /Resources << /Shading"
+                       " << /S << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 64 0] /Function 5 0 R >> >> >> >>");
+        pdf_contenido(&p, "1 0 0 rg 0 0 64 20 re f 0 20 64 44 re W n /S sh");
+        for (int i = 0; i < niveles[k]; i++) {
+            texto t = {0};
+            for (int j = 0; j < 8; j++) poner(&t, "%d 0 R ", 6 + i);
+            pdf_objeto(&p, "<< /FunctionType 3 /Domain [0 1] /Bounds [.125 .25 .375 .5 .625 .75 .875]"
+                           " /Encode [0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1] /Functions [%s] >>", t.b);
+            free(t.b);
+        }
+        pdf_objeto(&p, "<< /FunctionType 2 /Domain [0 1] /N 1 /C0 [0 0 1] /C1 [0 0 1] >>");
+        pdf_acabar(&p);
+        bp_doc *d = pdf_abrir(&p);
+        dibujar_igual(d, 0, LADO, a);
+        comprobar_punto(a, LADO, k, 32, 10, rojo, 1);
+        comprobar_punto(a, LADO, k, 32, 54, k ? blanco : azul, 1);
+        bp_close(d);
+        pdf_liberar(&p);
+    }
+}
+
 int main(void) {
     pdf doc = pdf_de_prueba();
     bp_doc *d = pdf_abrir(&doc);
@@ -75,5 +105,6 @@ int main(void) {
     }
     bp_close(d);
     pdf_liberar(&doc);
+    bomba();
     return resultado("funciones");
 }
