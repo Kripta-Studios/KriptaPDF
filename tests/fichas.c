@@ -15,6 +15,7 @@
 #if defined(KRIPTA_G60)
 static int64_t leer_fd(int fd, void *d, size_t n, uint64_t pos) { return pread(fd, d, n, (off_t)pos); }
 #define G60_PREAD(fd, dst, n, off) leer_fd((fd), (dst), (n), (off))
+#include "kripta_prioridad.h"
 #include "kripta_deflate_tuberia.inc"
 
 enum { N = 3 << 20, TOPE_ZONA = 1 << 20 };

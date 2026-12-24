@@ -80,7 +80,6 @@ static int bp_v4p_avisos(int tope) {
 
 static void *bp_v4p_trabajador(void *arg) {
     (void)arg;
-    int clase = bp_hilo_clase();
     pthread_mutex_lock(&bp_v4p_mu);
     bp_v4p_crecer(BP_V4P_CADENA);
     for (;;) {
@@ -98,10 +97,9 @@ static void *bp_v4p_trabajador(void *arg) {
         const int pide = bp_v4p_clase;
         pthread_mutex_unlock(&bp_v4p_mu);
         while (avisos-- > 0) pthread_cond_signal(&bp_v4p_cv_hay);
-        if (pide != clase) { /* cada reparto corre con la prioridad de quien lo pide, sea más alta o más baja */
-            bp_hilo_poner_clase(pide);
-            clase = pide;
-        }
+        /* Cada reparto corre con la prioridad de quien lo pide, sea más alta o más baja. Se mira la que tiene el hilo: una
+         * tarea anterior puede haberla subido (kp16_qos_alta). */
+        if (pide != bp_hilo_clase()) bp_hilo_poner_clase(pide);
         fn(a);
         pthread_mutex_lock(&bp_v4p_mu);
         if (--bp_v4p_pend == 0) pthread_cond_signal(&bp_v4p_cv_fin);

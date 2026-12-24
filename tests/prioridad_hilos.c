@@ -9,7 +9,7 @@
 
 enum { TAREAS = 12 };
 
-typedef struct tarea { int clase, veces, dentro; pthread_t hilo; } tarea;
+typedef struct tarea { int clase, veces, dentro, sube; pthread_t hilo; } tarea;
 
 static void *hacer(void *arg) {
     tarea *t = arg;
@@ -17,6 +17,7 @@ static void *hacer(void *arg) {
     t->hilo = pthread_self();
     t->veces++;
     nanosleep(&(struct timespec){.tv_nsec = 3000000}, NULL); /* para que ninguno haga todas */
+    if (t->sube) kp16_qos_alta(); /* como las funciones PostScript grandes: no puede quedarse así */
     if (t->dentro) {
         t->dentro = 0;
         tarea d[3] = {{0}};
@@ -28,12 +29,15 @@ static void *hacer(void *arg) {
 
 static int mal;
 
-static void probar(const char *que, int clase, int dentro) {
+static void probar(const char *que, int clase, int dentro, int sube) {
     bp_hilo_poner_clase(clase);
     const int mia = bp_hilo_clase();
     if (mia != clase) { printf("FALLO: %s: este hilo no toma la clase %d (tiene %d)\n", que, clase, mia); mal++; }
     tarea t[TAREAS] = {{0}};
-    for (int i = 0; i < TAREAS; i++) t[i].dentro = dentro;
+    for (int i = 0; i < TAREAS; i++) {
+        t[i].dentro = dentro;
+        t[i].sube = sube;
+    }
     bp_v4_lanzar(hacer, t, sizeof t[0], TAREAS);
     int otros = 0, distintos = 0;
     for (int i = 0; i < TAREAS; i++) {
@@ -41,6 +45,7 @@ static void probar(const char *que, int clase, int dentro) {
         distintos += t[i].clase != mia;
         if (t[i].veces != 1) { printf("FALLO: %s: la tarea %d, %d veces\n", que, i, t[i].veces); mal++; }
     }
+    bp_hilo_poner_clase(clase); /* también este hace tareas, y alguna la sube */
     tarea suelta = {0};
     pthread_t h;
     if (bp_pthread_create_small(&h, hacer, &suelta) == 0) {
@@ -57,9 +62,10 @@ int main(void) {
 #else
     const int alta = 0, baja = 0, normal = 0;
 #endif
-    probar("alta", alta, 0);
-    probar("baja", baja, 0);
-    probar("alta otra vez, con repartos dentro", alta, 1);
-    probar("normal", normal, 0);
+    probar("alta", alta, 0, 0);
+    probar("baja", baja, 0, 1);
+    probar("baja, detrás de tareas que suben la suya", baja, 0, 0);
+    probar("alta otra vez, con repartos dentro", alta, 1, 0);
+    probar("normal", normal, 0, 0);
     return mal != 0;
 }

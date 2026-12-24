@@ -22,11 +22,10 @@ static inline int bp_hilo_crear(pthread_t *th, pthread_attr_t *attr, void *(*fn)
     if (attr == NULL) pthread_attr_destroy(&propio);
     return rc;
 }
-/* KP16: clase «interactiva» para el hilo que compila una función grande y para los que hacen trozos, una vez por hilo. Sin
- * ella el planificador les da menos núcleos rápidos. */
+/* KP16: clase «interactiva» para el hilo que compila una función grande y para los que hacen trozos. Sin ella el planificador
+ * les da menos núcleos rápidos. Los del grupo persistente vuelven en el reparto siguiente a la de quien lo pide. */
 static inline void kp16_qos_alta(void) {
-    static _Thread_local int hecho;
-    if (!hecho) { pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0); hecho = 1; }
+    if (qos_class_self() != QOS_CLASS_USER_INTERACTIVE) pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
 }
 #else
 static inline int bp_hilo_clase(void) { return 0; }
