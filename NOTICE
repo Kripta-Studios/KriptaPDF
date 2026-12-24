@@ -191,6 +191,9 @@ GNU Affero General Public License v3.0 only (AGPL-3.0-only). El texto completo e
      - Licencia: AGPL-3.0
      - src/kripta_deflate_fichas.inc: guardar los símbolos de cada zona y aplicarlos en orden, con la ventana ya conocida.
        El formato de las fichas, el lector y quién las aplica son de Kripta Studios.
+     - src/kripta_plantillas_contenido.inc (versión 0.1.2): aprender la forma de un registro del contenido, comparar los
+       siguientes por bloques y convertir varios números a la vez. El código, qué cierra un registro, las clases de las
+       letras y cuándo se deja de mirar son de Kripta Studios.
    - PDF Arena
      - Origen: https://github.com/devruso-php-caca/pdf-arena (commit 4788d36), medir/referencia.py (ref_ovillo)
      - Autor: (c) 2026 devruso y colaboradores

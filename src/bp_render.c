@@ -7517,15 +7517,18 @@ static inline const uint8_t *bp_pbin_tras_pintar(const bp_pbin_slot *s, uint32_t
     (void)s, (void)op, (void)fin;
     return p;
 }
+static inline void bp_pbin_juntar_puntos(bp_pbin_slot *s, bool marcas) { (void)s, (void)marcas; }
 static inline void bp_pbin_piezas(bp_pbin_ctx *ctx, const bp_pbin_slot *s, const bp_pbin_cmd *cmd) {
     (void)ctx, (void)s, (void)cmd;
 }
 #endif
 
-/* Worker callback: runs IN PARALLEL across 4..12 threads on decoded wave chunks. */
-static int bp_pbin_on_chunk(int tid, uint64_t global_off,
-                            const uint8_t *data, size_t len, void *vctx) {
-    bp_pbin_ctx *ctx = (bp_pbin_ctx *)vctx;
+#include "kripta_plantillas_contenido.inc"
+
+/* Lee el trozo data, que empieza en global_off, en la ranura tid. Sin plantillas da lo mismo, byte a byte: es lo que comprueba
+ * tests/plantillas_contenido.c. */
+static int bp_pbin_leer_trozo(int tid, uint64_t global_off, const uint8_t *data, size_t len, bp_pbin_ctx *ctx,
+                              bool con_plantillas) {
     if (tid < 0 || tid >= BP_PBIN_MAX_SLOTS) return -1;
     bp_pbin_slot *s = &ctx->slots[tid];
     s->raw = data;
@@ -7618,7 +7621,7 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
     const uint8_t *op_start = p;
     size_t last_good_end = s->head_off;
 
-    double tmp_nums[16];
+    double tmp_nums[16] = {0};
     int tmp_n = 0;
     uint32_t tmp_str_off = 0;
     uint16_t tmp_str_len = 0;
@@ -7627,6 +7630,13 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
     uint32_t last_tf_off = 0;
     uint16_t last_tf_len = 0;
     bool have_last_tf = false;
+
+    bp_plantillas plant;
+    bp_plant_iniciar(&plant, con_plantillas ? p : end);
+    /* El registro que encaja en una plantilla: dónde empieza y las órdenes que faltan. */
+    const bp_plantilla *pl = NULL;
+    const bp_plant_orden *pl_o = NULL, *pl_fin = NULL;
+    const uint8_t *pl_p = NULL;
 
     while (p < fast_end) {
         if (*p == ' ' || *p == '\n') p++;
@@ -7751,6 +7761,7 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
             if (op_code == BP_OP2('B', 'I')) return 0; /* bail on inline image */
             p += oplen;
 
+        orden:
             if (!bp_pbin_ensure_cmd(s, 1)) return -1;
             if (tmp_complex) {
                 size_t raw_span = (size_t)(p - op_start);
@@ -7828,8 +7839,9 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
             }
             uint32_t aoff = (uint32_t)s->nums_len;
             if (tmp_kind <= BP_PBIN_NAME && tmp_n > 0) {
-                if (!bp_pbin_ensure_num(s, (size_t)tmp_n)) return -1;
-                for (int k = 0; k < tmp_n; k++) s->nums[s->nums_len++] = tmp_nums[k];
+                if (!bp_pbin_ensure_num(s, 16)) return -1;
+                memcpy(s->nums + s->nums_len, tmp_nums, sizeof(tmp_nums)); /* de largo fijo: sin llamada */
+                s->nums_len += (size_t)tmp_n;
             }
             s->cmds[s->cmds_len++] = (bp_pbin_cmd){op_code, aoff, tmp_str_off, tmp_str_len, (uint8_t)tmp_n, tmp_kind};
         cmd_emitted:
@@ -7838,11 +7850,42 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
             tmp_str_len = 0;
             tmp_kind = BP_PBIN_NUMS;
             tmp_complex = false;
-            if (op_code == BP_OP1('S') || op_code == BP_OP1('f') || op_code == BP_OP1('F') || op_code == BP_OP2('f', '*')) {
-                p = bp_pbin_tras_pintar(s, op_code, p, fast_end);
+            if (bp_op_pinta(op_code)) p = bp_pbin_tras_pintar(s, op_code, p, fast_end);
+            for (;;) {
+                last_good_end = (size_t)(p - data);
+                op_start = p;
+                if (pl_o == pl_fin) {
+                    if (!(pl = bp_plant_buscar(&plant, op_code, p, fast_end))) break;
+                    /* con lo que añadan sus cajas y el número que se escribe de más */
+                    if (!bp_pbin_ensure_cmd(s, (size_t)pl->no) || !bp_pbin_ensure_num(s, (size_t)(pl->nn + 4 * pl->no + 1))) return -1;
+                    pl_p = p;
+                    pl_o = pl->orden;
+                    pl_fin = pl_o + pl->no;
+                }
+                if (pl_o->seguidas == 0) { /* como la dejaría el bucle */
+                    op_code = pl_o->cmd.op_code;
+                    tmp_n = pl_o->cmd.n_args;
+                    bp_plant_numeros(pl, pl_p, pl_o->cmd.arg_off, (size_t)tmp_n, tmp_nums);
+                    tmp_kind = pl_o->cmd.kind;
+                    if (tmp_kind != BP_PBIN_NUMS) tmp_str_off = (uint32_t)(pl_p - data) + pl_o->cmd.str_off;
+                    tmp_str_len = pl_o->cmd.str_len;
+                    p = pl_p + pl_o++->fin;
+                    goto orden;
+                }
+                const bp_plant_orden *const o = pl_o;
+                pl_o += o->seguidas;
+                const size_t n = pl_o[-1].cmd.arg_off + pl_o[-1].cmd.n_args - o->cmd.arg_off;
+                bp_plant_numeros(pl, pl_p, o->cmd.arg_off, n, s->nums + s->nums_len);
+                for (const bp_plant_orden *q = o; q < pl_o; q++) {
+                    bp_pbin_cmd cmd = q->cmd;
+                    cmd.arg_off += (uint32_t)s->nums_len - o->cmd.arg_off;
+                    if (cmd.kind != BP_PBIN_NUMS) cmd.str_off += (uint32_t)(pl_p - data);
+                    s->cmds[s->cmds_len++] = cmd;
+                }
+                s->nums_len += n;
+                op_code = pl_o[-1].cmd.op_code;
+                p = pl_p + pl_o[-1].fin;
             }
-            last_good_end = (size_t)(p - data);
-            op_start = p;
             continue;
         } else if (c == '/') {
             const uint8_t *q = p + 1;
@@ -7956,10 +7999,13 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off,
 fin_trozo:
     s->tail_off = last_good_end;
     s->ok = true;
-#if defined(KRIPTA_PUNTOS)
     bp_pbin_juntar_puntos(s, ctx->doc->oc_n_off == 0);
-#endif
     return 0;
+}
+
+/* Worker callback: runs IN PARALLEL across 4..12 threads on decoded wave chunks. */
+static int bp_pbin_on_chunk(int tid, uint64_t global_off, const uint8_t *data, size_t len, void *vctx) {
+    return bp_pbin_leer_trozo(tid, global_off, data, len, (bp_pbin_ctx *)vctx, true);
 }
 
 /* Las BP_PBIN_CAJA seguidas desde cmds[*ci] detrás de una ruta ya empezada (la rejilla de un plano girado, en un solo
