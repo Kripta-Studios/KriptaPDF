@@ -165,6 +165,8 @@ struct bp_kf_fuente {
     kf_rangos cmap;    /* código -> CID */
     kf_rangos notdef;  /* código -> CID de lo que no tiene pareja o glifo; val vale para todo el rango (9.7.6.3) */
     kf_rangos unicode; /* código -> Unicode (/ToUnicode), para la cara sustituta */
+    bool sin_tablas;      /* el documento ya lleva KF_MAX_TABLAS de CMap predefinidos */
+    bool con_tablas;      /* lleva alguno */
     bool unicode_por_cid; /* unicode va por CID y no por código (kf_unicode_de_cid) */
     uint16_t *c2g; /* /CIDToGIDMap en flujo */
     size_t n_c2g;
@@ -242,6 +244,7 @@ struct bp_kf_cache {
     int n_progs, cap_progs;
     kf_indice prog_ind; /* número de objeto del flujo -> posición en progs */
     size_t bytes;
+    size_t tablas;     /* los de los CMap de las fuentes que llevan uno predefinido, que no cuentan en bytes */
     _Atomic size_t bytes_planos;
     _Atomic size_t bytes_glifos; /* contornos guardados, de todos los programas (KF_MAX_CACHE_DOC) */
     kf_prog *sistema[KF_N_CARAS]; /* caras del sistema ya abiertas (también están en progs) */
@@ -250,6 +253,7 @@ struct bp_kf_cache {
     bool defecto_probada;
     long pasos;      /* lo que queda de KF_MAX_PASOS en esta página */
     int64_t pintura; /* lo que queda de pintura de texto en esta página (bp_kf_gastar) */
+    int64_t sueltas; /* letras que aún puede llenar una a una un patrón (bp_kf_sueltas) */
 };
 
 /* ------------------------------------------------------------------------------------- programas */
@@ -281,6 +285,9 @@ static void kf_prog_liberar(kf_prog *p) {
 }
 
 /* Lo que se puede descodificar en total para las fuentes del documento (ver KF_MAX_TOTAL_BYTES). */
+/* CMap predefinidos de un documento, de unos 0,3 MB por fuente; pasado el tope, las siguientes se leen como Identity. */
+#define KF_MAX_TABLAS ((size_t)128 << 20)
+
 static size_t kf_tope_total(const bp_doc *doc) {
     size_t t = doc->data_len < KF_MAX_TOTAL_TOPE / KF_TOTAL_POR_BYTE ? doc->data_len * KF_TOTAL_POR_BYTE
                                                                        : KF_MAX_TOTAL_TOPE;
@@ -709,6 +716,7 @@ static inline uint32_t kf_tabla_signo(const uint8_t **p, const uint8_t *e) {
 
 /* Añade a f la tabla i de kf_cmaps, detrás de la del CMap del que parte. El formato está en el guion generar_cmaps de tools. */
 static bool kf_cmap_tabla(bp_kf_fuente *f, size_t i) {
+    if (f->sin_tablas) return false;
     uint8_t *d = NULL;
     size_t n = 0;
     if (bp_flate_decompress(kf_cmaps[i].datos, kf_cmaps[i].n, &d, &n, kf_cmaps[i].entero) != 0 || n != kf_cmaps[i].entero) {
@@ -718,6 +726,7 @@ static bool kf_cmap_tabla(bp_kf_fuente *f, size_t i) {
     const uint8_t *p = d, *const e = d + n;
     const bool vertical = kf_tabla_num(&p, e) == 1;
     const uint32_t padre = kf_tabla_num(&p, e);
+    f->con_tablas = true;
     bool bien = padre == 0 || (padre - 1 != i && kf_cmap_tabla(f, padre - 1));
     f->vertical = vertical;
     for (uint32_t k = kf_tabla_num(&p, e); k > 0; k--) {
@@ -773,6 +782,7 @@ static void kf_unicode_de_cid(bp_kf_fuente *f, const bp_val *orden) {
     }
     bp_kf_fuente *g = cmap ? (bp_kf_fuente *)calloc(1, sizeof(*g)) : NULL;
     if (!g) return;
+    g->sin_tablas = f->sin_tablas;
     if (kf_cmap_predefinido(g, cmap, strlen(cmap))) {
         for (int i = g->cmap.n - 1; i >= 0; i--) { /* de dos caracteres con el mismo CID, el primero: se añade el último */
             const kf_rango *r = &g->cmap.v[i];
@@ -783,7 +793,7 @@ static void kf_unicode_de_cid(bp_kf_fuente *f, const bp_val *orden) {
                                    0x10000u + (((r->lo >> 16) - 0xD800u) << 10) + ((r->lo & 0xFFFFu) - 0xDC00u), 4);
             }
         }
-        f->unicode_por_cid = true;
+        f->unicode_por_cid = f->con_tablas = true;
     }
     free(g->cmap.v);
     free(g->notdef.v);
@@ -826,7 +836,8 @@ static void kf_cmap_leer(bp_kf_fuente *f, const uint8_t *d, size_t n, bool a_uni
             }
         } else if (!a_unicode && !con_padre && nombre && kf_lex_es(&l, "usecmap")) {
             const bool vertical = f->vertical; /* el modo de escritura es el suyo */
-            con_padre = kf_cmap_predefinido(f, (const char *)nombre, n_nombre);
+            (void)kf_cmap_predefinido(f, (const char *)nombre, n_nombre);
+            con_padre = true; /* uno por CMap, aunque no quepa entero */
             f->vertical = vertical;
         } else if (kf_lex_es(&l, a_unicode ? "beginbfrange" : "begincidrange") || (!a_unicode && kf_lex_es(&l, "beginnotdefrange"))) {
             kf_rangos *const q = l.s[5] == 'n' ? &f->notdef : t;
@@ -1617,10 +1628,13 @@ static bp_kf_fuente *kf_cargar(struct bp_kf_cache *c, bp_doc *doc, bp_arena *are
     f->estrechar = sustituta && prog->obj_num >= 0 && /* Symbol y ZapfDingbats, tampoco */
                    !kf_familia_estandar(kf_nombre(doc, arena, compuesta ? cidf : fd));
     kfp_matriz(prog->fp, f->fm);
+    f->sin_tablas = c->tablas >= KF_MAX_TABLAS;
     if (compuesta) kf_cargar_compuesta(doc, arena, fd, cidf, f, tipo2);
     else kf_cargar_simple(doc, arena, fd, desc, f, es_tt);
     /* cada diccionario lee su CMap, su /W y su /W2 aunque los comparta con otros: cuentan en el tope */
-    c->bytes += sizeof(bp_kf_fuente) + ((size_t)f->cmap.n + (size_t)f->notdef.n + (size_t)f->unicode.n) * sizeof(kf_rango) + (size_t)f->n_anchos * sizeof(kf_ancho) +
+    const size_t rangos = ((size_t)f->cmap.n + (size_t)f->notdef.n + (size_t)f->unicode.n) * sizeof(kf_rango);
+    if (f->con_tablas) c->tablas += rangos;
+    c->bytes += sizeof(bp_kf_fuente) + (f->con_tablas ? 0 : rangos) + (size_t)f->n_anchos * sizeof(kf_ancho) +
                 (size_t)f->n_verts * sizeof(kf_vert) + f->n_c2g * sizeof(uint16_t);
     return f;
 }
@@ -1662,6 +1676,7 @@ static void kf_presupuestos(struct bp_kf_cache *c, int wpx, int hpx) {
     double lienzos = KF_PINTURA_LIENZOS * (double)wpx * (double)hpx;
     __atomic_store_n(&c->pasos, KF_MAX_PASOS, __ATOMIC_RELAXED);
     __atomic_store_n(&c->pintura, (int64_t)(lienzos > KF_MAX_PINTURA ? lienzos : KF_MAX_PINTURA), __ATOMIC_RELAXED);
+    __atomic_store_n(&c->sueltas, 512, __ATOMIC_RELAXED);
 }
 
 /* La caché de fuentes del documento; se crea la primera vez (NULL si no hay memoria). */
@@ -1752,6 +1767,11 @@ int bp_kf_gastar_ruta(bp_doc *doc, bp_mat ctm, const bp_path *ruta, double marge
     }
     p.sub_len = bien;
     return bien > 0 && bp_kf_gastar(doc, bp_kf_coste(ctm, &p, margen, w, h)) ? bien : 0;
+}
+
+bool bp_kf_sueltas(bp_doc *doc, size_t n) {
+    struct bp_kf_cache *c = __atomic_load_n(&doc->kf, __ATOMIC_ACQUIRE);
+    return c && n <= 512 && __atomic_sub_fetch(&c->sueltas, (int64_t)n, __ATOMIC_RELAXED) >= 0;
 }
 
 bool bp_kf_queda(bp_doc *doc) {

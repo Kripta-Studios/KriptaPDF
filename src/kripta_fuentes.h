@@ -46,6 +46,8 @@ void bp_kf_pagina(bp_doc *doc, int wpx, int hpx);
 #define BP_KF_COSTE_ARISTA 2.25
 bool bp_kf_gastar(bp_doc *doc, double unidades);
 bool bp_kf_queda(bp_doc *doc);
+/* Letra a letra, un patrón se pinta entero en cada una: por página, como mucho en 512. */
+bool bp_kf_sueltas(bp_doc *doc, size_t n);
 /* Coste de pintar `ruta` (en el espacio de usuario, con la CTM `ctm`) en un lienzo de w x h; `margen` es la
  * mitad del trazo en píxeles (0 para un relleno). */
 double bp_kf_coste(bp_mat ctm, const bp_path *ruta, double margen, int w, int h);

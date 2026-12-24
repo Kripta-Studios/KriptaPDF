@@ -153,7 +153,7 @@ static void bp_kf_dibujar(bp_doc *doc, bp_gstate *gs, const bp_relleno_ctx *rel,
 
     if (rellena && traza && bp_kf_letra_a_letra(gs)) {
         const size_t una = bp_kf_primer_codigo(gs->kf, bytes, len);
-        if (una < len) {
+        if (una < len && ((gs->fill_cs != BP_CS_PATTERN && gs->stroke_cs != BP_CS_PATTERN) || bp_kf_sueltas(doc, len / una))) {
             for (size_t n = una; len > 0; bytes += n, len -= n) {
                 n = bp_kf_primer_codigo(gs->kf, bytes, len);
                 bp_kf_dibujar(doc, gs, rel, bytes, n, surf, depth);
