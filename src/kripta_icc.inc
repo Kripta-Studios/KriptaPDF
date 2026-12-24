@@ -11,7 +11,7 @@
 
 /* ICC_FLUJO: bytes de un perfil en el fichero; uno mayor lleva tablas. ICC_TOPE: los de las curvas de un documento; de
  * ahí en adelante, sin perfil. */
-enum { ICC_CUBOS = 64, ICC_FLUJO = 1 << 20, ICC_TOPE = 64 << 20 };
+enum { ICC_CUBOS = 64, ICC_FLUJO = 1 << 18, ICC_TOPE = 64 << 20 };
 
 typedef struct icc_perfil {
     struct icc_perfil *sig;
@@ -179,7 +179,13 @@ static const icc_perfil *icc_buscar(const struct kripta_icc *t, int obj) {
 }
 
 const kripta_cal *kripta_icc_cal(bp_doc *doc, bp_arena *arena, const bp_val *cs) {
-    const bp_val *s = cs && cs->type == BP_VAL_ARRAY && cs->u.arr.len >= 2 ? bp_resolve(doc, arena, cs->u.arr.items[1]) : NULL;
+    if (!cs || cs->type != BP_VAL_ARRAY || cs->u.arr.len < 2) return NULL;
+    const bp_val *s = cs->u.arr.items[1];
+    if (s && s->type == BP_VAL_REF) { /* ya leído: sin volver a traer el flujo, que se quedaría en la arena en cada scn */
+        const icc_perfil *ya = icc_buscar(__atomic_load_n(&doc->icc, __ATOMIC_ACQUIRE), s->u.ref.num);
+        if (ya) return ya->cal.hay ? &ya->cal : NULL;
+    }
+    s = bp_resolve(doc, arena, cs->u.arr.items[1]);
     if (!s || s->type != BP_VAL_STREAM || s->u.stream.obj_num <= 0) return NULL;
     const int n = (int)bp_val_int(bp_dict_get_resolved(doc, arena, s->u.stream.dict, "N"), 3);
     if (n != 1 && n != 3) return NULL;
