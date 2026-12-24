@@ -178,11 +178,11 @@ static bool elipse_tanda(elipse_tandas *t, bp_path *out, const bp_surface *surf,
     return true;
 }
 
-/* El trazo de path, o el de los guiones segs, que ya vienen en el dispositivo; con `area`, por su área exacta y no por el
- * barrido de los rellenos. */
+/* El trazo de path, o el de los guiones segs, que ya vienen en el dispositivo; con `cortes`
+ * (AREA_CORTES o AREA_CORTES_GUIONES), por su área exacta y no por el barrido de los rellenos. */
 static void trazo_elipse_pintar(const bp_path *path, const bp_seg *segs, int n_segs, bp_mat ctm, double line_width, int cap,
                                 int join, double miter, float r, float g, float b, float a, bp_blend_mode bm,
-                                const uint8_t *clip_mask, bp_surface *surf, int num_threads, bool area) {
+                                const uint8_t *clip_mask, bp_surface *surf, int num_threads, int cortes) {
     bp_mat lineal = ctm;
     lineal.e = lineal.f = 0.0;
     bp_path out;
@@ -246,7 +246,7 @@ static void trazo_elipse_pintar(const bp_path *path, const bp_seg *segs, int n_s
         bp_path_free(&out);
         return;
     }
-    if (!area || !trazo_area_pintar(&out, r, g, b, a, bm, clip_mask, surf, num_threads)) {
+    if (!cortes || !trazo_area_pintar(&out, r, g, b, a, bm, clip_mask, surf, num_threads, cortes)) {
         bp_rast_fill_path(&out, bp_mat_identity(), false, r, g, b, a, bm, clip_mask, surf, num_threads);
     }
     bp_path_free(&out);

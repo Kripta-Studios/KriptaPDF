@@ -44,6 +44,19 @@ static bool recta_area_vale(bp_pt p0, bp_pt p1, double half_w, int line_cap, dou
     return x * x + y * y >= 1e-18; /* con menos, raster_aa_segment no pinta nada */
 }
 
+/* ¿Caen los cuatro lados en la rejilla de píxeles? Entonces no hay parte que calcular: basta con mirar los centros. El
+ * margen, dos centésimas de píxel, es lo que mueven un lado los números de un PDF, que suelen llevar dos decimales. */
+static bool recta_en_rejilla(bp_pt p0, bp_pt p1, double half_w) {
+    const bool horizontal = fabs(p1.y - p0.y) < 1e-6;
+    if (!horizontal && fabs(p1.x - p0.x) >= 1e-6) return false;
+    const double c = horizontal ? p0.y : p0.x;
+    const double v[4] = {horizontal ? p0.x : p0.y, horizontal ? p1.x : p1.y, c - half_w, c + half_w};
+    for (int i = 0; i < 4; i++) {
+        if (fabs(v[i] - floor(v[i] + 0.5)) > 0.02) return false;
+    }
+    return true;
+}
+
 /* Las filas [*y0, *y1) a las que llega; vacío si ninguna. */
 static void recta_area_filas(const bp_surface *surf, bp_pt p0, bp_pt p1, double half_w, int *y0, int *y1) {
     const double dx = p1.x - p0.x, dy = p1.y - p0.y, ny = fabs(dx) / sqrt(dx * dx + dy * dy) * half_w;

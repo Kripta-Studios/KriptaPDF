@@ -2959,6 +2959,11 @@ static inline void stroke_put_px(bp_surface *surf, const uint8_t *clip_mask,
     }
 }
 
+/* El radio con el que raster_aa_disk da a un punto de radio r su área: suavizado por la distancia al borde, uno de radio r
+ * cubre pi · (r² + 1/12), que en los de uno o dos píxeles es un cuarto o un doceavo de más. Desde ocho píxeles la diferencia
+ * es un nivel de 255 en el borde, y se quedan como están. */
+static inline double punto_radio(double r) { return r < 8.0 ? sqrt(fmax(r * r - 1.0 / 12.0, 0.0)) : r; }
+
 static void raster_aa_disk(bp_surface *surf, const uint8_t *clip_mask,
                            float *cov_buf, int cov_x0, int cov_y0, int cov_w,
                            double cx, double cy, double rad,
@@ -3208,6 +3213,34 @@ static inline void oblicua_saltar(double *xt, double *xn, double dxt, double dxn
     *xn = n;
 }
 
+/* Un tramo horizontal o vertical, de (x0, y0) a (x1, y1), con sus dos remates redondos: una sola forma, que se compone una
+ * vez (la caja y los dos círculos por separado se pisan, y en un guion corto casi enteros). En los lados la cobertura es la
+ * del área; en los remates, por la distancia, con el radio de punto_radio, al que se pasa con el ángulo desde el de los lados. */
+static void raster_aa_capsula(bp_surface *surf, const uint8_t *clip_mask, float *cov_buf, int cov_x0, int cov_y0, int cov_w,
+                              double x0, double y0, double x1, double y1, double half_w, int band_y0, int band_y1,
+                              float r, float g, float b, float eff_a, bp_blend_mode bm) {
+    const double pad = half_w + 0.5;
+    if (!(x1 + pad > 0.0) || !(x0 - pad < (double)surf->w) || !(y1 + pad > (double)band_y0) || !(y0 - pad < (double)band_y1)) return;
+    const int bx0 = bp_ent(floor(fmax(x0 - pad, 0.0))), bx1 = bp_ent(ceil(fmin(x1 + pad, (double)surf->w)));
+    const int by0 = bp_ent(floor(fmax(y0 - pad, (double)band_y0))), by1 = bp_ent(ceil(fmin(y1 + pad, (double)band_y1)));
+    const double mengua = half_w - punto_radio(half_w);
+    const bool horizontal = y0 == y1;
+    for (int py = by0; py < by1; py++) {
+        const double cy = (double)py + 0.5, ey = cy < y0 ? y0 - cy : cy > y1 ? cy - y1 : 0.0;
+        for (int px = bx0; px < bx1; px++) {
+            const double cx = (double)px + 0.5, ex = cx < x0 ? x0 - cx : cx > x1 ? cx - x1 : 0.0;
+            const double fuera = horizontal ? ex : ey; /* lo que se sale por la punta */
+            double d = horizontal ? ey : ex;
+            if (fuera > 0.0) {
+                d = hypot(ex, ey);
+                d += mengua * fuera / d;
+            }
+            const float cov = (float)bp_clampd(0.5 - (d - half_w), 0.0, 1.0);
+            if (cov > 1e-6f) stroke_put_px(surf, clip_mask, cov_buf, cov_x0, cov_y0, cov_w, px, py, cov, r, g, b, eff_a, bm);
+        }
+    }
+}
+
 static void raster_aa_segment(bp_surface *surf, const uint8_t *clip_mask,
                               float *cov_buf, int cov_x0, int cov_y0, int cov_w,
                               bp_pt p0, bp_pt p1, double half_w, bool fino, int line_cap,
@@ -3242,19 +3275,18 @@ static void raster_aa_segment(bp_surface *surf, const uint8_t *clip_mask,
                               band_y0, band_y1, r, g, b, eff_a, bm);
             return;
         }
-        if (line_cap == 2 || (line_cap == 1 && half_w <= 1.0)) {
+        if (line_cap == 1 && half_w > 0.5) {
+            raster_aa_capsula(surf, clip_mask, cov_buf, cov_x0, cov_y0, cov_w, xmin, yc, xmax, yc, half_w,
+                              band_y0, band_y1, r, g, b, eff_a, bm);
+            return;
+        }
+        if (line_cap != 0) { /* con un píxel de grosor, el medio círculo cubre lo mismo que medio píxel */
             xmin -= half_w;
             xmax += half_w;
         }
         raster_aa_box(surf, clip_mask, cov_buf, cov_x0, cov_y0, cov_w,
                       xmin, yc - half_w, xmax, yc + half_w,
                       band_y0, band_y1, r, g, b, eff_a, bm);
-        if (line_cap == 1 && half_w > 1.0) {
-            raster_aa_disk(surf, clip_mask, cov_buf, cov_x0, cov_y0, cov_w,
-                           p0.x, yc, half_w, band_y0, band_y1, r, g, b, eff_a, bm);
-            raster_aa_disk(surf, clip_mask, cov_buf, cov_x0, cov_y0, cov_w,
-                           p1.x, yc, half_w, band_y0, band_y1, r, g, b, eff_a, bm);
-        }
         return;
     }
     if (fabs(dx) < 1e-6) {
@@ -3267,19 +3299,18 @@ static void raster_aa_segment(bp_surface *surf, const uint8_t *clip_mask,
                               band_y0, band_y1, r, g, b, eff_a, bm);
             return;
         }
-        if (line_cap == 2 || (line_cap == 1 && half_w <= 1.0)) {
+        if (line_cap == 1 && half_w > 0.5) {
+            raster_aa_capsula(surf, clip_mask, cov_buf, cov_x0, cov_y0, cov_w, xc, ymin, xc, ymax, half_w,
+                              band_y0, band_y1, r, g, b, eff_a, bm);
+            return;
+        }
+        if (line_cap != 0) {
             ymin -= half_w;
             ymax += half_w;
         }
         raster_aa_box(surf, clip_mask, cov_buf, cov_x0, cov_y0, cov_w,
                       xc - half_w, ymin, xc + half_w, ymax,
                       band_y0, band_y1, r, g, b, eff_a, bm);
-        if (line_cap == 1 && half_w > 1.0) {
-            raster_aa_disk(surf, clip_mask, cov_buf, cov_x0, cov_y0, cov_w,
-                           xc, p0.y, half_w, band_y0, band_y1, r, g, b, eff_a, bm);
-            raster_aa_disk(surf, clip_mask, cov_buf, cov_x0, cov_y0, cov_w,
-                           xc, p1.y, half_w, band_y0, band_y1, r, g, b, eff_a, bm);
-        }
         return;
     }
 
@@ -3698,7 +3729,7 @@ static void stroke_punto(const stroke_puntos *pt, bp_surface *surf, const uint8_
 #else
     (void)pt;
 #endif
-    raster_aa_disk(surf, clip_mask, NULL, 0, 0, 0, c.x, c.y, half_w, y0, y1, r, g, b, eff_a, bm);
+    raster_aa_disk(surf, clip_mask, NULL, 0, 0, 0, c.x, c.y, punto_radio(half_w), y0, y1, r, g, b, eff_a, bm);
 }
 
 typedef struct stroke_path_task {
@@ -3736,6 +3767,12 @@ static void *stroke_path_worker(void *arg) {
             if (t->line_cap == 1 && sg->p0.x == sg->p1.x && sg->p0.y == sg->p1.y) { /* guion de longitud 0 */
                 stroke_punto(t->pt, t->surf, t->clip_mask, sg->p0, t->half_w, t->band_y0, t->band_y1,
                              t->r, t->g, t->b, t->eff_a, t->bm);
+                continue;
+            }
+            if (recta_area_vale(sg->p0, sg->p1, t->half_w, t->line_cap, 1.0) && !recta_en_rejilla(sg->p0, sg->p1, t->half_w)) {
+                /* como la recta suelta */
+                recta_area_pintar(t->surf, t->clip_mask, sg->p0, sg->p1, t->half_w, t->band_y0, t->band_y1, t->r, t->g, t->b,
+                                  t->eff_a, t->bm, false);
                 continue;
             }
             raster_aa_segment(t->surf, t->clip_mask, NULL, 0, 0, 0,
@@ -4349,6 +4386,38 @@ static bool bp_trazo_con_extremos(const bp_path *path) {
     return false;
 }
 
+/* ¿Tiene el patrón algún guion o hueco de menos de un píxel? Entonces un píxel toca varios guiones y lo que lleva es la
+ * suma de sus partes: ni el centro del píxel ni un guion solo la dan. Los de un píxel justo, con el redondeo de los números del
+ * PDF, no cuentan; los guiones de longitud 0, sin remate, tampoco: no pintan nada, y sus dos huecos son uno. */
+static bool bp_guiones_finos(const double *dash_arr, int dash_len, const bp_guiones_largo *largo, double scale) {
+    const int n = largo ? largo->n : dash_len;
+    for (int i = 0; i < n; i++) {
+        const double l = largo ? largo->suma[i + 1] - largo->suma[i] : dash_arr[i];
+        if (l * scale < 0.98 && !(l < 1e-9 && n % 2 == 0 && i % 2 == 0)) return true;
+    }
+    return false;
+}
+
+/* La parte del patrón que son guiones, y lo que mide. */
+static double bp_guiones_parte(const double *dash_arr, int dash_len, const bp_guiones_largo *largo, double *periodo) {
+    double suma = 0.0, tinta = 0.0;
+    if (largo) {
+        suma = largo->suma[largo->n];
+        tinta = largo->tinta[largo->n];
+    } else {
+        for (int i = 0; i < dash_len; i++) {
+            suma += fmax(dash_arr[i], 0.0);
+            if ((i & 1) == 0) tinta += fmax(dash_arr[i], 0.0);
+        }
+        if (dash_len % 2 == 1) tinta = 0.5 * suma; /* los de una vuelta son los huecos de la otra */
+    }
+    *periodo = suma;
+    return suma > 0.0 ? tinta / suma : 1.0;
+}
+
+/* Guiones por filas que se pintan por área, como mucho: a unos 100 ns, dos décimas de segundo. */
+#define GUIONES_AREA_TRABAJO 2097152.0
+
 static void trazo_pintar(const bp_path *path, bp_mat ctm,
                          double line_width, int line_cap, int line_join, double miter_limit,
                          const double *dash_arr, int dash_len, double dash_phase, const bp_guiones_largo *largo,
@@ -4419,19 +4488,33 @@ static void trazo_pintar(const bp_path *path, bp_mat ctm,
         }
     }
 
+    const bool finos = dash_segs && line_cap == 0 && bp_guiones_finos(dash_arr, dash_len, largo, scale);
+    if (finos && (double)num_dash_segs * fmin(2.0 * half_w + 2.0, surf->h) > GUIONES_AREA_TRABAJO) {
+        double periodo;
+        const double parte = bp_guiones_parte(dash_arr, dash_len, largo, &periodo);
+        if (periodo * scale < 1.0) { /* demasiados: su tono, que es la media de cada píxel */
+            free(dash_segs);
+            trazo_pintar(path, ctm, line_width, line_cap, line_join, miter_limit, NULL, 0, 0.0, NULL, r, g, b, a * (float)parte, bm,
+                         clip_mask, surf, num_threads);
+            return;
+        }
+    }
+
     if (elipse) {
         trazo_elipse_pintar(path, dash_segs, num_dash_segs, ctm, line_width, line_cap, line_join, miter_limit,
-                            r, g, b, eff_a, bm, clip_mask, surf, num_threads, false);
+                            r, g, b, eff_a, bm, clip_mask, surf, num_threads, finos ? AREA_CORTES_GUIONES : 0);
         free(dash_segs);
         return;
     }
 
-    if (dash_segs && num_dash_segs > 1 &&
-        bp_guiones_se_componen(path, dash_arr, eff_dash_len, largo, scale, half_w, line_cap, punto_a, bm)) {
+    /* Los finos comparten píxeles: cada uno solo mira su parte, y compuestos por separado no suman. */
+    if ((finos && (double)num_dash_segs * fmin(2.0 * half_w + 2.0, surf->h) <= GUIONES_AREA_TRABAJO) ||
+        (dash_segs && num_dash_segs > 1 &&
+         bp_guiones_se_componen(path, dash_arr, eff_dash_len, largo, scale, half_w, line_cap, punto_a, bm))) {
         if (!(lw_px < 1.0) || !trazo_fino_pintar(path, dash_segs, num_dash_segs, ctm, lw_px, line_cap, &pt, r, g, b, punto_a, bm, clip_mask,
                                                  surf, 0, surf->h, num_threads)) {
             trazo_elipse_pintar(path, dash_segs, num_dash_segs, ctm, fmax(line_width, 1.0 / scale), line_cap, line_join, miter_limit,
-                                r, g, b, eff_a, bm, clip_mask, surf, num_threads, half_w <= 1.0);
+                                r, g, b, eff_a, bm, clip_mask, surf, num_threads, finos ? AREA_CORTES_GUIONES : half_w <= 1.0 ? AREA_CORTES : 0);
         }
         free(dash_segs);
         return;
@@ -4444,7 +4527,7 @@ static void trazo_pintar(const bp_path *path, bp_mat ctm,
         const int rectos = bp_guiones_apartar(dash_segs, num_dash_segs, &doblan, &num_doblan);
         if (doblan) {
             trazo_elipse_pintar(path, doblan, num_doblan, ctm, line_width, line_cap, line_join, miter_limit,
-                                r, g, b, eff_a, bm, clip_mask, surf, num_threads, false);
+                                r, g, b, eff_a, bm, clip_mask, surf, num_threads, 0);
             free(doblan);
             num_dash_segs = rectos;
             if (rectos == 0) {
@@ -4479,7 +4562,7 @@ static void trazo_pintar(const bp_path *path, bp_mat ctm,
         /* Con remate a tope, el trazo es el relleno de su contorno: los bordes llevan la cobertura de su área, como los de
          * cualquier relleno, y sus tramos y uniones se componen de una vez (ISO 32000-1, 8.5.3.2 y 11.7.4.4). */
         trazo_elipse_pintar(path, NULL, 0, ctm, line_width, line_cap, line_join, miter_limit,
-                            r, g, b, eff_a, bm, clip_mask, surf, num_threads, true);
+                            r, g, b, eff_a, bm, clip_mask, surf, num_threads, AREA_CORTES);
         return;
     }
 
@@ -4487,7 +4570,7 @@ static void trazo_pintar(const bp_path *path, bp_mat ctm,
         /* Con unión redonda, los tramos llevan un círculo en cada punto, que en un extremo sin remate redondo sobresale del
          * corte (ISO 32000-1, 8.4.3.3): se rellena el contorno. */
         trazo_elipse_pintar(path, NULL, 0, ctm, line_width, line_cap, line_join, miter_limit,
-                            r, g, b, eff_a, bm, clip_mask, surf, num_threads, false);
+                            r, g, b, eff_a, bm, clip_mask, surf, num_threads, 0);
         return;
     }
 
@@ -4504,7 +4587,7 @@ static void trazo_pintar(const bp_path *path, bp_mat ctm,
     } else if (!dash_segs && !single_pt && (punto_a < 0.999f || bm != BP_BM_NORMAL)) {
         if (half_w <= 1.0 && bp_trazo_area_cabe(path, ctm)) { /* su contorno, con las uniones y los extremos que le tocan */
             trazo_elipse_pintar(path, NULL, 0, ctm, eff_w / scale, line_cap, line_join, miter_limit,
-                                r, g, b, eff_a, bm, clip_mask, surf, num_threads, true);
+                                r, g, b, eff_a, bm, clip_mask, surf, num_threads, AREA_CORTES);
             return;
         }
         if (trazo_cobertura_pintar(path, ctm, half_w, fino, line_cap, line_join, miter_limit, r, g, b, eff_a, bm, clip_mask, surf,
@@ -4673,6 +4756,7 @@ bool bp_a70_stroke_band(const bp_path *path, bp_mat ctm,
     if (eff_dash_len > 0 && bp_guiones_se_componen(path, dash_arr, eff_dash_len, NULL, scale, half_w, line_cap, punto_a, bm)) {
         return false;
     }
+    if (line_cap == 0 && eff_dash_len > 0 && bp_guiones_finos(dash_arr, eff_dash_len, NULL, scale)) return false; /* todos a la vez */
     if (half_w_out) *half_w_out = half_w;
     if (check_only) return true;
 
