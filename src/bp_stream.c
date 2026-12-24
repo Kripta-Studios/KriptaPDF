@@ -4622,7 +4622,9 @@ static float bp_mask_fina(const bp_mask_worker_args *w, double u, double v) {
         }
         return cnt ? suma / (float)cnt : 0.0f;
     }
-    if (bp_ampliada_nitida(&m->info)) return bp_smask_alpha(m, mw, mh, (int64_t)floor(sx), (int64_t)floor(sy));
+    /* una más basta que la imagen va a escalones, como cuando se leía por las muestras de la imagen */
+    const bool basta = mw <= w->native_w && mh <= w->native_h && !m->info.suave;
+    if (basta || bp_ampliada_nitida(&m->info)) return bp_smask_alpha(m, mw, mh, (int64_t)floor(sx), (int64_t)floor(sy));
     const double fx = sx - 0.5, fy = sy - 0.5;
     const int64_t x0 = (int64_t)floor(fx), y0 = (int64_t)floor(fy);
     const float tx = (float)(fx - (double)x0), ty = (float)(fy - (double)y0);

@@ -9,14 +9,16 @@
  *  7. RGB de 1 x 1 y /SMask de 4 x 4.            8. RGB de 3 x 2 con clave de color.
  *  9. RGB de 2 x 1 con /Interpolate true: el centro de cada muestra, igual; entre las dos, la mezcla.
  * 10 y 11. Lo mismo en una imagen de paleta y en una plantilla negra.
+ * 12. Negra de 4 x 4 y /SMask de 2 x 2, más basta que la imagen: la máscara, siempre a escalones.
  * Cada página, igual con 1 y con 8 hilos. Sale con 0 si todo va bien. */
 #include "prueba.h"
 
-enum { LADO = 60, NPAG = 11, LISAS = 8, PIXELADAS = 0 };
+enum { LADO = 60, NPAG = 12, LISAS = 8, PIXELADAS = 0 };
 
 static const uint8_t rgb[18] = {200, 30, 40, 20, 180, 60, 10, 50, 220, 240, 230, 20, 90, 0, 120, 5, 200, 210};
 static const uint8_t gris4[2] = {0x0F, 0x5A};  /* 2 x 2 */
 static const uint8_t grises[4] = {255, 0, 170, 85};
+static const uint8_t negra[16] = {0};
 static const uint8_t alfa23[6] = {255, 0, 0, 255, 255, 0};
 static const uint8_t plantilla23[3] = {0x40, 0x80, 0x40}; /* 0 pinta */
 static const uint8_t alfa44[16] = {255, 0, 255, 0, 0, 255, 0, 255, 255, 255, 0, 0, 0, 0, 255, 255};
@@ -89,6 +91,8 @@ int main(void) {
                       " /Interpolate true", im);
         } else if (i == 11) {
             pdf_flujo(&p, "\x40", 1, "%s /Width 2 /Height 1 /ImageMask true /Interpolate true", im);
+        } else if (i == 12) {
+            pdf_flujo(&p, negra, 16, "%s /Width 4 /Height 4 /ColorSpace /DeviceGray /BitsPerComponent 8 /SMask %d 0 R", im, o + 3);
         } else {
             texto m = {0};
             if (i == 5) poner(&m, "/SMask %d 0 R", o + 3);
@@ -98,6 +102,7 @@ int main(void) {
             free(m.b);
         }
         if (i == 6) pdf_flujo(&p, plantilla23, 3, "%s /Width 2 /Height 3 /ImageMask true", im);
+        else if (i == 12) pdf_flujo(&p, grises, 4, "%s /Width 2 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8", im);
         else if (i == 7) pdf_flujo(&p, alfa44, 16, "%s /Width 4 /Height 4 /ColorSpace /DeviceGray /BitsPerComponent 8", im);
         else pdf_flujo(&p, alfa23, 6, "%s /Width 2 /Height 3 /ColorSpace /DeviceGray /BitsPerComponent 8", im);
     }
@@ -118,7 +123,13 @@ int main(void) {
     static const uint8_t suaves[3][3][3] = {{{200, 30, 40}, {110, 105, 50}, {20, 180, 60}},
                                             {{20, 180, 60}, {110, 105, 50}, {200, 30, 40}},
                                             {{0, 0, 0}, {128, 128, 128}, {255, 255, 255}}};
-    for (int i = LISAS; i < NPAG; i++) {
+    dibujar_igual(d, 11, LADO, px);
+    for (int y = 0; y < LADO; y++)
+        for (int x = 0; x < LADO; x++) {
+            const uint8_t g = (uint8_t)(255 - grises[muestra(2, y) * 2 + muestra(2, x)]), c[3] = {g, g, g};
+            if (fallos < 40) comprobar_punto(px, LADO, 11, x, LADO - y, c, 1);
+        }
+    for (int i = LISAS; i < NPAG - 1; i++) {
         dibujar_igual(d, i, LADO, px);
         for (int k = 0; k < 3; k++) comprobar_punto(px, LADO, i, 14 + 16 * k - (k == 2), 30, suaves[i - LISAS][k], 6);
     }
