@@ -269,7 +269,7 @@ static inline const bp_plantilla *bp_plant_buscar(bp_plantillas *l, uint32_t op,
     l->credito -= 2;
     if (l->credito < 0) {
         l->credito = 0;
-        l->desde = p + l->salto;
+        l->desde = (size_t)(fin - p) > l->salto ? p + l->salto : fin;
         if (l->salto < BP_PLANT_SALTO_MAX) l->salto *= 2;
     }
     return NULL;
