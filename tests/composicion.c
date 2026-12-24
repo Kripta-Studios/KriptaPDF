@@ -3,12 +3,13 @@
  * (src/kripta_textura_bilineal.inc). Incluye bp_rast.c. Sale con 0 si todo va bien.
  *  1. comp4_px deja los mismos bits que composite_straight_px en cada modo de fusión que admite (en Luminosity en
  *     arm64, a menos de 1e-4), con colores, alfas y fondos al azar y en los bordes de cada rama.
- *     En arm64, tramo4 deja los mismos bits que el camino de un píxel de raster_aa_segment, que con un búfer de
- *     cobertura da la del tramo: tramos cortos al azar, con recorte y sin él, dentro y en los bordes de la superficie.
+ *     tramo4 (en x86-64, con AVX2 y FMA) deja los mismos bits que el camino de un píxel de raster_aa_segment, que con un
+ *     búfer de cobertura da la del tramo: tramos cortos al azar, con recorte y sin él, dentro y en los bordes de la superficie.
  *  2. bp_tex_piramide: cada texel es la media redondeada de los 2 x 2 del nivel anterior (los de fuera, cero).
  *  3. q1t_muestra: la suma de los cuatro vecinos por sus pesos de 8 bits, dentro, en los bordes y fuera.
  *  4. q1t_pesar: los cuatro canales con todos los pesos.
- *  5. q1t_cuatro: cuatro muestras seguidas con pasos de los dos signos. */
+ *  5. q1t_cuatro: cuatro muestras seguidas con pasos de los dos signos.
+ *  6. q1_tex_fila: una fila entera como muestrear y componer píxel a píxel. */
 #include "bp_rast.c"
 
 #include <stdio.h>
@@ -55,7 +56,6 @@ static int probar_modo(bp_blend_mode bm) {
 }
 BP_X86_VERSION(int, probar_modo, (bp_blend_mode bm), (bm))
 
-#if defined(__aarch64__) /* tramo4 */
 enum { TW = 19, TH = 13 };
 
 static double azar_d(double a, double b) { return a + (b - a) * (double)azar() / 4294967296.0; }
@@ -79,7 +79,7 @@ static int probar_tramos(int *pintados) {
         const float r = valor(), g = valor(), bl = valor(), alfa = valor();
         const uint8_t *m = n & 2 ? rec : NULL;
         const int y0 = n & 4 ? 5 : 0, y1 = n & 8 ? 9 : TH;
-        if (!tramo4(&sa, m, p0, p1, dx * inv, dy * inv, len, medio, y0, y1, r, g, bl, alfa)) continue;
+        if (!BP_TRAMO4(&sa, m, p0, p1, dx * inv, dy * inv, len, medio, y0, y1, r, g, bl, alfa)) continue;
         ++*pintados;
         raster_aa_segment(&sb, m, cob, 0, 0, TW, p0, p1, medio, false, 0, y0, y1, r, g, bl, alfa, BP_BM_NORMAL);
         for (int i = 0; i < TW * TH; i++) {
@@ -89,7 +89,6 @@ static int probar_tramos(int *pintados) {
     }
     return malos;
 }
-#endif /* tramo4 */
 
 enum { LADO = 37, ALTO = 21 };
 
@@ -167,18 +166,72 @@ static int probar_cuatro(const uint8_t *t) {
         const int64_t du = (int64_t)(azar() % 262145u) - 131072;
         const int64_t dv = (int64_t)(azar() % 262145u) - 131072;
         uint32x4_t p[4];
-        bool dentro = true;
+        bool dentro = true, canales = false;
         for (int i = 0; i < 4; i++) dentro &= q1t_interior(&q, u + i * du, v + i * dv);
-        const bool ok = q1t_cuatro(&q, u, v, du, dv, p);
+        const bool ok = q1t_cuatro(&q, u, v, du, dv, p, &canales);
         malos += ok != dentro;
         if (!ok) continue;
         hechos++;
+        if (canales) q1t_trasponer(p);
         for (int i = 0; i < 4; i++) {
             const uint32x4_t r = q1t_muestra(&q, u + i * du, v + i * dv, false);
             malos += memcmp(&r, &p[i], sizeof(r)) != 0;
         }
     }
     return malos + (hechos < 30000) + (hechos > 70000);
+}
+
+/* q1_tex_fila deja los mismos bits (en arm64 y en Luminosity, a menos de 1e-4) que muestrear y componer píxel a píxel: fondos vacíos, a
+ * medias y opacos, en cada modo, con máscara y sin ella. */
+static int probar_filas(const uint8_t *t) {
+    static uint8_t tex[LADO * ALTO * 4];
+    for (int i = 0; i < LADO * ALTO; i++) { /* premultiplicada, con zonas sin nada */
+        const int a = t[4 * i] < 40 ? 0 : t[4 * i + 3];
+        for (int c = 0; c < 3; c++) tex[4 * i + c] = (uint8_t)(t[4 * i + c] * a / 255);
+        tex[4 * i + 3] = (uint8_t)a;
+    }
+    enum { ANCHO = 61 };
+#if defined(__x86_64__)
+    const bool exacto = true;
+#else
+    const bool exacto = false;
+#endif
+    const bp_surface src = {LADO, ALTO, NULL, true, tex, 0.0f};
+    const q1_tex q = {tex, LADO, ALTO, (int64_t)LADO << 16, (int64_t)ALTO << 16};
+    int malos = 0;
+    for (int n = 0; n < 60000; n++) {
+        const bp_blend_mode bm = (bp_blend_mode)(azar() % 32u);
+        float a[ANCHO * 4], b[ANCHO * 4], lum[ANCHO];
+        if (!comp4_admite(bm)) continue;
+        const uint32_t fondo = azar() % 4u;
+        for (int i = 0; i < ANCHO; i++) {
+            for (int c = 0; c < 4; c++) a[4 * i + c] = valor();
+            if (fondo < 2u || (fondo == 2u && i < ANCHO / 2)) a[4 * i + 3] = fondo ? 1e-7f : 0.0f;
+            lum[i] = valor();
+        }
+        memcpy(b, a, sizeof(a));
+        bp_surface dst = {ANCHO, 1, a, false, NULL, 0.0f};
+        const double g = azar_d(0.0, 6.3), e = azar_d(0.2, 1.2), alfa = valor();
+        const bp_mat m = {e * cos(g), e * sin(g), -e * sin(g), e * cos(g), azar_d(0.0, LADO), azar_d(0.0, ALTO)};
+        const float *mascara = n & 1 ? lum : NULL;
+        const bp_reduccion una = {0, 1, 1};
+        if (!BP_X86_FN(q1_tex_fila)(&dst, &src, m, mascara, (float)alfa, bm, 0, 0, ANCHO, una)) return 1;
+        const int64_t du = llrint(m.a * 65536.0), dv = llrint(m.b * 65536.0);
+        const int64_t u0 = llrint((m.a * 0.5 + (m.c * 0.5 + m.e)) * 65536.0), v0 = llrint((m.b * 0.5 + (m.d * 0.5 + m.f)) * 65536.0);
+        for (int i = 0; i < ANCHO; i++) {
+            const uint32x4_t p = q1t_muestra(&q, u0 + i * du, v0 + i * dv, false);
+            if (p[3] == 0) continue;
+            const float fa = (float)p[3], inv = BP_FIJOF(1.0f / fa);
+            float s[3], sa = BP_FIJOF(fminf(BP_FIJOF(fa * (1.0f / (255.0f * 65536.0f))), 1.0f) * (float)alfa);
+            for (int c = 0; c < 3; c++) s[c] = fminf(BP_FIJOF((float)p[c] * inv), 1.0f);
+            if (mascara) sa = BP_FIJOF(sa * bp_clampf(lum[i], 0.0f, 1.0f));
+            composite_straight_px(&b[4 * i], s[0], s[1], s[2], sa, bm);
+        }
+        float dif = 0.0f;
+        for (int i = 0; i < ANCHO * 4; i++) dif = fmaxf(dif, fabsf(a[i] - b[i]));
+        malos += exacto && bm != BP_BM_LUMINOSITY ? memcmp(a, b, sizeof(a)) != 0 : !(dif < 1e-4f);
+    }
+    return malos;
 }
 #endif
 
@@ -191,12 +244,15 @@ int main(void) {
         printf("modo %d: %d de 200000 bloques distintos\n", bm, malos);
         fallos += malos;
     }
-#if defined(__aarch64__) /* tramo4 */
+#if defined(__x86_64__)
+    const bool hay = bp_x86_v3();
+#else
+    const bool hay = true;
+#endif
     int pintados = 0;
     const int tramos = probar_tramos(&pintados);
     printf("tramos: %d distintos de %d\n", tramos, pintados);
-    fallos += tramos + (pintados < 100000);
-#endif /* tramo4 */
+    fallos += tramos + (hay && pintados < 100000);
     static uint8_t t[LADO * ALTO * 8];
     for (int i = 0; i < LADO * ALTO * 4; i++) t[i] = (uint8_t)azar();
     const int piramide = probar_piramide(t), muestras = probar_muestras(t);
@@ -205,6 +261,9 @@ int main(void) {
     const int cuatro = probar_cuatro(t);
     printf("muestras consecutivas: %d distintas\n", cuatro);
     fallos += cuatro;
+    const int filas = probar_filas(t);
+    printf("filas: %d distintas\n", filas);
+    fallos += filas;
     const int pesos = probar_pesos();
     printf("pesos bilineales: %d canales distintos\n", pesos);
     fallos += pesos;

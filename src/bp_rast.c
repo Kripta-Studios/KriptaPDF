@@ -761,10 +761,7 @@ void bp_composite_pixel(bp_surface *surf, int idx, float sr, float sg, float sb,
 
 #if defined(KRIPTA_Q1_TEXBIL)
 #include "kripta_componer_4px.inc" /* define KRIPTA_COMP4 */
-#endif
-#if defined(KRIPTA_Q1_TEXBIL) && defined(__aarch64__)
-#include "kripta_trazo_tramo_corto.inc"
-#define BP_TRAMO4(...) tramo4(__VA_ARGS__)
+#include "kripta_trazo_tramo_corto.inc" /* define BP_TRAMO4 */
 #else
 #define BP_TRAMO4(...) false
 #endif

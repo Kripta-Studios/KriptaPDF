@@ -2047,14 +2047,14 @@ static void bp_compute_axis_spans(int64_t img_len, double scale, double trans,
     free(bounds);
 }
 
-#if defined(__AVX2__)
-#include <immintrin.h>
+#if defined(__x86_64__)
+#include <emmintrin.h>
 #elif defined(__ARM_NEON) || defined(__aarch64__)
 #include <arm_neon.h>
 #endif
 
 #if defined(KRIPTA_K40) && defined(__aarch64__) && !defined(__AVX2__)
-#define BP_K40_NEON 1
+#define BP_K40_SUMAR bp_k40_sum_rgb_neon
 /* K40: suma exacta de los canales de n>=16 pixeles RGB8 contiguos en p[0 .. 3n).
  *  - Cada bloque de 16 px: LD3 + un UADALP por canal (u8 -> pares en u16); cada
  *    carril u16 recibe <= 2*255 = 510 por bloque.
@@ -2125,7 +2125,48 @@ static inline void bp_k40_sum_rgb_neon(const uint8_t * restrict p, int n,
     *out_g += sg;
     *out_b += sb;
 }
-#endif /* BP_K40_NEON */
+#elif defined(__x86_64__)
+#define BP_K40_SUMAR bp_k40_sum_rgb_x86
+static inline __m128i bp_k40_lee(const uint8_t *p, int t) { return _mm_loadu_si128((const __m128i *)(const void *)p + t); }
+static inline uint64_t bp_k40_total(__m128i a) {
+    return (uint64_t)_mm_cvtsi128_si64(a) + (uint64_t)_mm_cvtsi128_si64(_mm_unpackhi_epi64(a, a));
+}
+/* Suma en a[k] el canal k de los 16 píxeles RGB8 de v (3 vectores). m[r]: las posiciones j con j % 3 = r; las del canal k
+ * en el vector t son las de r = (k + 2 * t) % 3. Cada canal se junta en un vector con máscaras disjuntas y psadbw lo suma. */
+static inline __attribute__((always_inline)) void bp_k40_canales(__m128i a[3], __m128i v0, __m128i v1, __m128i v2,
+                                                                 const __m128i m[3]) {
+#define BP_K40_CANAL(k) a[k] = _mm_add_epi64(a[k], _mm_sad_epu8(_mm_or_si128(_mm_or_si128( \
+        _mm_and_si128(v0, m[k]), _mm_and_si128(v1, m[((k) + 2) % 3])), \
+        _mm_and_si128(v2, m[((k) + 4) % 3])), _mm_setzero_si128()))
+    BP_K40_CANAL(0);
+    BP_K40_CANAL(1);
+    BP_K40_CANAL(2);
+#undef BP_K40_CANAL
+}
+/* Lo mismo que bp_k40_sum_rgb_neon con SSE2 (n >= 16). Los n % 16 del final, con los 16 últimos y los ya sumados a cero
+ * (sin_sumar + 3 * r: solo los r últimos píxeles). */
+static inline void bp_k40_sum_rgb_x86(const uint8_t * restrict p, int n, uint64_t *out_r, uint64_t *out_g, uint64_t *out_b) {
+    static const uint8_t sin_sumar[96] = {
+        [48] = 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+        255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+        255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255};
+    const __m128i m0 = _mm_setr_epi8(-1, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1);
+    const __m128i m[3] = {m0, _mm_slli_si128(m0, 1), _mm_slli_si128(m0, 2)};
+    __m128i a[3] = {_mm_setzero_si128(), _mm_setzero_si128(), _mm_setzero_si128()};
+    const uint8_t *q = p;
+    for (int k = n >> 4; k > 0; k--, q += 48) bp_k40_canales(a, bp_k40_lee(q, 0), bp_k40_lee(q, 1), bp_k40_lee(q, 2), m);
+    if (n & 15) {
+        const uint8_t *t = sin_sumar + 3 * (n & 15);
+        q = p + (size_t)(n - 16) * 3u;
+        bp_k40_canales(a, _mm_and_si128(bp_k40_lee(q, 0), bp_k40_lee(t, 0)),
+                       _mm_and_si128(bp_k40_lee(q, 1), bp_k40_lee(t, 1)),
+                       _mm_and_si128(bp_k40_lee(q, 2), bp_k40_lee(t, 2)), m);
+    }
+    *out_r += bp_k40_total(a[0]);
+    *out_g += bp_k40_total(a[1]);
+    *out_b += bp_k40_total(a[2]);
+}
+#endif
 
 static inline void bp_accum_span_rgb(const uint8_t * restrict row_ptr, int sx0, int sx1,
                                        uint64_t * restrict dst_acc, bp_cs_type cs,
@@ -2136,34 +2177,9 @@ static inline void bp_accum_span_rgb(const uint8_t * restrict row_ptr, int sx0, 
     if (cs == BP_CS_RGB) {
         const uint8_t * restrict p = row_ptr + (size_t)sx0 * 3u;
         int sx = 0;
-#if defined(__AVX2__)
+#if defined(BP_K40_SUMAR)
         if (n >= 16) {
-            const __m128i zero = _mm_setzero_si128();
-            const __m128i m0 = _mm_setr_epi8(0, 3, 6, 9, 12, 15, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1);
-            const __m128i m1 = _mm_setr_epi8(1, 4, 7, 10, 13, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1);
-            const __m128i m2 = _mm_setr_epi8(2, 5, 8, 11, 14, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1);
-            __m128i acc_r = zero, acc_g = zero, acc_b = zero;
-            for (; sx + 16 <= n; sx += 16, p += 48) {
-                __m128i c0 = _mm_loadu_si128((const __m128i *)(p + 0));
-                __m128i c1 = _mm_loadu_si128((const __m128i *)(p + 16));
-                __m128i c2 = _mm_loadu_si128((const __m128i *)(p + 32));
-                acc_r = _mm_add_epi64(acc_r, _mm_sad_epu8(_mm_shuffle_epi8(c0, m0), zero));
-                acc_g = _mm_add_epi64(acc_g, _mm_sad_epu8(_mm_shuffle_epi8(c0, m1), zero));
-                acc_b = _mm_add_epi64(acc_b, _mm_sad_epu8(_mm_shuffle_epi8(c0, m2), zero));
-                acc_g = _mm_add_epi64(acc_g, _mm_sad_epu8(_mm_shuffle_epi8(c1, m0), zero));
-                acc_b = _mm_add_epi64(acc_b, _mm_sad_epu8(_mm_shuffle_epi8(c1, m1), zero));
-                acc_r = _mm_add_epi64(acc_r, _mm_sad_epu8(_mm_shuffle_epi8(c1, m2), zero));
-                acc_b = _mm_add_epi64(acc_b, _mm_sad_epu8(_mm_shuffle_epi8(c2, m0), zero));
-                acc_r = _mm_add_epi64(acc_r, _mm_sad_epu8(_mm_shuffle_epi8(c2, m1), zero));
-                acc_g = _mm_add_epi64(acc_g, _mm_sad_epu8(_mm_shuffle_epi8(c2, m2), zero));
-            }
-            sr64 = (uint64_t)_mm_cvtsi128_si64(acc_r);
-            sg64 = (uint64_t)_mm_cvtsi128_si64(acc_g);
-            sb64 = (uint64_t)_mm_cvtsi128_si64(acc_b);
-        }
-#elif defined(BP_K40_NEON)
-        if (n >= 16) {
-            bp_k40_sum_rgb_neon(p, n, &sr64, &sg64, &sb64);
+            BP_K40_SUMAR(p, n, &sr64, &sg64, &sb64);
             sx = n; /* la cola escalar de abajo queda vacia */
         }
 #elif defined(__ARM_NEON) || defined(__aarch64__)

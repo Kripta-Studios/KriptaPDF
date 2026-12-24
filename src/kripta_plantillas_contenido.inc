@@ -29,7 +29,7 @@ typedef struct bp_plant_orden {
 } bp_plant_orden;
 
 typedef struct bp_plant_num {
-    uint8_t cifras[16]; /* para NEON: dónde está cada una desde de; enteras y decimales, con ceros por delante hasta 8 */
+    uint8_t cifras[16]; /* para los vectores: dónde está cada una desde de; enteras y decimales, con ceros por delante hasta 8 */
     double por, entre;  /* 10^decimales; el segundo, con el signo */
     uint16_t de;        /* dónde empiezan las cifras */
     uint8_t ne, nd;     /* cuántas enteras y decimales */
@@ -216,6 +216,32 @@ static inline bool bp_plant_encaja(const bp_plantilla *t, const uint8_t *p) {
     return t->bloques != 0;
 }
 
+#if defined(__x86_64__)
+/* Las cuentas de arm64 en bp_plant_numeros: de los dos números de u, [enteras, decimales, enteras, decimales]. */
+BP_X86_AVX2 static inline __m128i bp_plant_cifras(const bp_plant_num *u, const uint8_t *p) {
+    const __m128i valor = _mm_set1_epi8(0x0F), diez = _mm_set1_epi16(10 + 256), cien = _mm_set1_epi32(100 + 65536);
+    __m128i m[2]; /* de cada uno, 4 grupos de 4 cifras */
+    for (int j = 0; j < 2; j++) {
+        const __m128i c = _mm_and_si128(_mm_loadu_si128((const __m128i *)(const void *)(p + u[j].de)), valor);
+        const __m128i o = _mm_shuffle_epi8(c, _mm_loadu_si128((const __m128i *)(const void *)u[j].cifras));
+        m[j] = _mm_madd_epi16(_mm_maddubs_epi16(o, diez), cien);
+    }
+    return _mm_madd_epi16(_mm_packs_epi32(m[0], m[1]), _mm_set1_epi32(10000 + 65536));
+}
+BP_X86_AVX2 static void bp_plant_numeros_avx2(const bp_plant_num *u, const uint8_t *p, size_t n, double *v) {
+    for (size_t k = 0; k < n; k += 2, u += 2) {
+        const __m128i g = bp_plant_cifras(u, p);
+        const __m128d ent = _mm_cvtepi32_pd(_mm_shuffle_epi32(g, _MM_SHUFFLE(3, 1, 2, 0)));
+        const __m128d dec = _mm_cvtepi32_pd(_mm_shuffle_epi32(g, _MM_SHUFFLE(2, 0, 3, 1)));
+        const __m128d a = _mm_loadu_pd(&u[0].por), b = _mm_loadu_pd(&u[1].por);
+        _mm_storeu_pd(v + k, _mm_div_pd(_mm_fmadd_pd(ent, _mm_unpacklo_pd(a, b), dec), _mm_unpackhi_pd(a, b)));
+    }
+}
+#define BP_PLANT_AVX2(u, p, n, v) (bp_x86_v3() ? (bp_plant_numeros_avx2(u, p, n, v), true) : false)
+#else
+#define BP_PLANT_AVX2(u, p, n, v) false
+#endif
+
 /* Los n números desde el de del registro p, que encaja en t, con el valor de bp_num_corto: el numerador y el denominador son
  * exactos y el cociente es el double más cercano. En v sobra sitio para uno. */
 static inline void bp_plant_numeros(const bp_plantilla *t, const uint8_t *p, size_t de, size_t n, double *v) {
@@ -238,6 +264,7 @@ static inline void bp_plant_numeros(const bp_plantilla *t, const uint8_t *p, siz
         vst1q_f64(v + k, vdivq_f64(vfmaq_f64(dec, ent, vuzp1q_f64(a, b)), vuzp2q_f64(a, b)));
     }
 #else
+    if (BP_PLANT_AVX2(t->num + de, p, n, v)) return;
     for (size_t k = 0; k < n; k++) {
         const bp_plant_num *u = t->num + de + k;
         const double ent = bp_num_natural(bp_num_grupo(p + u->de, u->ne));

@@ -25,6 +25,7 @@ static inline float32x4_t c4_fijo(float32x4_t v) { __asm__("" : "+w"(v)); return
 #endif
 /* c + a * b, c - a * b, d * wd + s * ws, el alfa sa + ba * (1 - sa), la luminosidad y c + n / d */
 #if defined(__aarch64__) && defined(__clang__)
+#define C4_FIJAS 0 /* ¿está fijado a mano el orden de las cuentas? */
 #define C4_FIJO(v) (v)
 #define C4_SUMA(c, a, b) ((c) + (a) * (b))
 #define C4_RESTA(c, a, b) ((c) - (a) * (b))
@@ -33,6 +34,7 @@ static inline float32x4_t c4_fijo(float32x4_t v) { __asm__("" : "+w"(v)); return
 #define C4_LUM(r, g, b) (0.30f * (r) + 0.59f * (g) + 0.11f * (b))
 #define C4_SUMA_COC(c, n, d) ((c) + ((n) / (d)))
 #else
+#define C4_FIJAS 1
 #define C4_FIJO(v) c4_fijo(v)
 #define C4_SUMA(c, a, b) vfmaq_f32((c), (a), (b))
 #define C4_RESTA(c, a, b) vfmaq_f32((c), -(a), (b))

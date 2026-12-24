@@ -66,52 +66,12 @@ typedef struct g60_caja {
 
 /* ---------------------------------------------------------------- núcleos de suma */
 
-#if G60_X86
-static inline __m128i g60_x86_lee(const void *p, int t) { return _mm_loadu_si128((const __m128i *)p + t); }
-static inline uint64_t g60_x86_total(__m128i a) {
-    return (uint64_t)_mm_cvtsi128_si64(a) + (uint64_t)_mm_cvtsi128_si64(_mm_unpackhi_epi64(a, a));
-}
-/* Suma en a[k] el canal k de tres vectores seguidos de muestras de 8 bits entrelazadas. m[r]: las posiciones j con
- * j % 3 = r; las del canal k en el vector t son las de r = (k + 2 * t) % 3. Cada canal se junta en un vector con
- * máscaras disjuntas y psadbw lo suma (enteros exactos). */
-#define G60_X86_CANAL(k) a[k] = _mm_add_epi64(a[k], _mm_sad_epu8(_mm_or_si128(_mm_or_si128( \
-        _mm_and_si128(v0, m[k]), _mm_and_si128(v1, m[((k) + 2) % 3])), \
-        _mm_and_si128(v2, m[((k) + 4) % 3])), _mm_setzero_si128()))
-#define G60_X86_CANALES do { G60_X86_CANAL(0); G60_X86_CANAL(1); G60_X86_CANAL(2); } while (0)
-#endif
-
 /* Suma n píxeles RGB de 8 bits (n >= 0). */
 static inline void g60_sumar_rgb8(const uint8_t *p, size_t n, uint64_t *s) {
     size_t i = 0;
-#if defined(BP_K40_NEON)
+#if defined(BP_K40_SUMAR)
     if (n >= 16) {
-        bp_k40_sum_rgb_neon(p, (int)n, &s[0], &s[1], &s[2]);
-        return;
-    }
-#elif G60_X86
-    if (n >= 16) {
-        /* 16 píxeles son 3 vectores. Los n % 16 del final, con los 16 últimos y los ya sumados a cero (sin_sumar + 3 * r:
-         * solo los r últimos píxeles). */
-        static const uint8_t sin_sumar[96] = {
-            [48] = 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
-            255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
-            255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255};
-        const __m128i m0 = _mm_setr_epi8(-1, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1);
-        const __m128i m[3] = {m0, _mm_slli_si128(m0, 1), _mm_slli_si128(m0, 2)};
-        __m128i a[3] = {_mm_setzero_si128(), _mm_setzero_si128(), _mm_setzero_si128()};
-        for (; n - i >= 16; i += 16) {
-            const uint8_t *q = p + 3 * i;
-            const __m128i v0 = g60_x86_lee(q, 0), v1 = g60_x86_lee(q, 1), v2 = g60_x86_lee(q, 2);
-            G60_X86_CANALES;
-        }
-        if (i < n) {
-            const uint8_t *q = p + 3 * (n - 16), *t = sin_sumar + 3 * (n - i);
-            const __m128i v0 = _mm_and_si128(g60_x86_lee(q, 0), g60_x86_lee(t, 0)),
-                          v1 = _mm_and_si128(g60_x86_lee(q, 1), g60_x86_lee(t, 1)),
-                          v2 = _mm_and_si128(g60_x86_lee(q, 2), g60_x86_lee(t, 2));
-            G60_X86_CANALES;
-        }
-        for (int k = 0; k < 3; k++) s[k] += g60_x86_total(a[k]);
+        BP_K40_SUMAR(p, (int)n, &s[0], &s[1], &s[2]);
         return;
     }
 #endif
@@ -148,7 +108,7 @@ static inline void g60_sumar_gris8(const uint8_t *p, size_t n, uint64_t *s) {
         __m128i a = z;
         for (; n - i >= 16; i += 16)
             a = _mm_add_epi64(a, _mm_sad_epu8(_mm_loadu_si128((const __m128i *)(const void *)(p + i)), z));
-        s[0] += g60_x86_total(a);
+        s[0] += bp_k40_total(a);
     }
 #endif
     uint64_t r = 0;

@@ -32,8 +32,80 @@ COMP4_INLINE uint32x4_t q1t_pesar(uint8x8_t f0, uint8x8_t f1, int64_t fu, int64_
     const uint16x8_t h = vmlal_u8(vmlsl_u8(vshll_n_u8(a, 8), a, tx), b, tx);
     return vmlal_n_u16(vmull_n_u16(vget_low_u16(h), (uint16_t)(256 - ty)), vget_high_u16(h), ty);
 }
+#define Q1T_CANALES(q, u, v, du, dv, p) false
 #else
 #define q1t_pesar nx_bilineal
+#include <immintrin.h>
+/* q1t_muestra de los cuatro píxeles desde (u, v), todos dentro, con las cuentas de nx_bilineal: en *rg, los canales
+ * r0 r1 g0 g1 | r2 r3 g2 g3 y en *ba, los otros dos en el mismo orden. Dentro, las coordenadas caben en 32 bits. */
+BP_X86_AVX2 static inline void q1t_canales(const q1_tex *q, int64_t u, int64_t v, int64_t du, int64_t dv, __m256i *rg, __m256i *ba) {
+    const __m128i cuantos = _mm_setr_epi32(0, 1, 2, 3), bajos = _mm_set1_epi32(255);
+    const __m128i fu = _mm_add_epi32(_mm_set1_epi32((int)(u - 32768)), _mm_mullo_epi32(_mm_set1_epi32((int)du), cuantos));
+    const __m128i fv = _mm_add_epi32(_mm_set1_epi32((int)(v - 32768)), _mm_mullo_epi32(_mm_set1_epi32((int)dv), cuantos));
+    const __m128i pos = _mm_add_epi32(_mm_mullo_epi32(_mm_srli_epi32(fv, 16), _mm_set1_epi32(q->w)), _mm_srli_epi32(fu, 16));
+    const uint64_t p01 = (uint64_t)_mm_cvtsi128_si64(pos), p23 = (uint64_t)_mm_extract_epi64(pos, 1);
+    const uint8_t *a[4] = {q->t + (p01 & 0xFFFFFFFFu) * 4u, q->t + (p01 >> 32) * 4u, q->t + (p23 & 0xFFFFFFFFu) * 4u,
+                           q->t + (p23 >> 32) * 4u};
+    const size_t paso = (size_t)q->w * 4u;
+#define Q1T_DOS(p, q) _mm_unpacklo_epi64(_mm_loadl_epi64((const __m128i *)(const void *)(p)), \
+        _mm_loadl_epi64((const __m128i *)(const void *)(q)))
+#define Q1T_FILA(d) _mm256_inserti128_si256(_mm256_castsi128_si256(Q1T_DOS(a[0] + (d), a[1] + (d))), \
+        Q1T_DOS(a[2] + (d), a[3] + (d)), 1)
+    const __m256i f0 = Q1T_FILA(0), f1 = Q1T_FILA(paso);
+#undef Q1T_FILA
+#undef Q1T_DOS
+    /* En cada mitad, de los dos píxeles: r r g g b b a a. El texel izquierdo por 256 y la pareja (izquierdo, derecho). */
+    const __m256i por256 = _mm256_broadcastsi128_si256(_mm_setr_epi8(-1, 0, -1, 8, -1, 1, -1, 9, -1, 2, -1, 10, -1, 3, -1, 11));
+    const __m256i pareja = _mm256_broadcastsi128_si256(_mm_setr_epi8(0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15));
+    const __m256i resta = _mm256_set1_epi16(0x01FF), signo = _mm256_set1_epi16(-32768); /* -1 y 1 */
+    const __m128i tx = _mm_and_si128(_mm_srli_epi32(fu, 8), bajos), ty = _mm_and_si128(_mm_srli_epi32(fv, 8), bajos);
+    const __m256i px = _mm256_permutevar8x32_epi32(_mm256_castsi128_si256(_mm_packs_epi32(tx, tx)),
+                                                   _mm256_setr_epi32(0, 0, 0, 0, 1, 1, 1, 1));
+    const __m256i py = _mm256_permutevar8x32_epi32(
+        _mm256_castsi128_si256(_mm_or_si128(_mm_slli_epi32(ty, 16), _mm_sub_epi32(_mm_set1_epi32(256), ty))),
+        _mm256_setr_epi32(0, 1, 0, 1, 2, 3, 2, 3));
+#define Q1T_HORIZONTAL(f) _mm256_xor_si256(signo, _mm256_add_epi16(_mm256_shuffle_epi8(f, por256), \
+        _mm256_mullo_epi16(_mm256_maddubs_epi16(_mm256_shuffle_epi8(f, pareja), resta), px)))
+    const __m256i h0 = Q1T_HORIZONTAL(f0), h1 = Q1T_HORIZONTAL(f1), base = _mm256_set1_epi32(1 << 23);
+#undef Q1T_HORIZONTAL
+    *rg = _mm256_add_epi32(_mm256_madd_epi16(_mm256_unpacklo_epi16(h0, h1), py), base);
+    *ba = _mm256_add_epi32(_mm256_madd_epi16(_mm256_unpackhi_epi16(h0, h1), py), base);
+}
+/* Los cuatro rojos, los verdes, los azules y los alfas. */
+BP_X86_AVX2 static inline void q1t_separar(const q1_tex *q, int64_t u, int64_t v, int64_t du, int64_t dv, uint32x4_t c[4]) {
+    __m256i rg, ba;
+    q1t_canales(q, u, v, du, dv, &rg, &ba);
+    rg = _mm256_permute4x64_epi64(rg, _MM_SHUFFLE(3, 1, 2, 0));
+    ba = _mm256_permute4x64_epi64(ba, _MM_SHUFFLE(3, 1, 2, 0));
+    c[0] = (uint32x4_t)_mm256_castsi256_si128(rg);
+    c[1] = (uint32x4_t)_mm256_extracti128_si256(rg, 1);
+    c[2] = (uint32x4_t)_mm256_castsi256_si128(ba);
+    c[3] = (uint32x4_t)_mm256_extracti128_si256(ba, 1);
+}
+/* q1t_vacio en x86-64. */
+BP_X86_AVX2 static inline bool q1t_vacio(const q1_tex *q, int64_t u, int64_t v, int64_t du, int64_t dv, float norma,
+                                         float alpha, float *d) {
+    const __m128 hay = _mm_movehl_ps(_mm_unpackhi_ps(_mm_loadu_ps(d + 8), _mm_loadu_ps(d + 12)),
+                                     _mm_unpackhi_ps(_mm_loadu_ps(d), _mm_loadu_ps(d + 4)));
+    if (_mm_movemask_ps(_mm_cmple_ps(hay, _mm_set1_ps(1e-7f))) != 15) return false;
+    __m256i rg, ba;
+    q1t_canales(q, u, v, du, dv, &rg, &ba);
+    const __m256 uno = _mm256_set1_ps(1.0f), fba = _mm256_cvtepi32_ps(ba), fa = _mm256_permute_ps(fba, _MM_SHUFFLE(3, 2, 3, 2));
+    __m256 inv = _mm256_div_ps(uno, fa), sa = _mm256_min_ps(_mm256_mul_ps(fa, _mm256_set1_ps(norma)), uno);
+    BP_FIJARF(inv);
+    BP_FIJARF(sa);
+    sa = _mm256_min_ps(_mm256_mul_ps(sa, _mm256_set1_ps(alpha)), uno);
+    const int pinta = _mm256_movemask_ps(_mm256_cmp_ps(sa, _mm256_set1_ps(1e-7f), _CMP_GT_OQ));
+    if (pinta != 255) return pinta == 0;
+    const __m256 a = _mm256_min_ps(_mm256_mul_ps(_mm256_cvtepi32_ps(rg), inv), uno);
+    const __m256 b = _mm256_blend_ps(_mm256_min_ps(_mm256_mul_ps(fba, inv), uno), sa, 0xCC);
+    const __m256 p02 = _mm256_shuffle_ps(a, b, _MM_SHUFFLE(2, 0, 2, 0)), p13 = _mm256_shuffle_ps(a, b, _MM_SHUFFLE(3, 1, 3, 1));
+    _mm256_storeu_ps(d, _mm256_permute2f128_ps(p02, p13, 0x20));
+    _mm256_storeu_ps(d + 8, _mm256_permute2f128_ps(p02, p13, 0x31));
+    return true;
+}
+#define Q1T_CANALES(q, u, v, du, dv, p) (bp_x86_v3() ? (q1t_separar(q, u, v, du, dv, p), true) : false)
+#define Q1T_VACIO(q, u, v, du, dv, norma, alpha, d) (bp_x86_v3() && q1t_vacio(q, u, v, du, dv, norma, alpha, d))
 #endif
 
 /* RGBA premultiplicado por 65536 de la muestra bilineal en (u, v), 16.16; cero fuera de [0, uw) × [0, vh). Con dentro,
@@ -62,13 +134,53 @@ COMP4_INLINE bool q1t_interior(const q1_tex *q, int64_t u, int64_t v) {
            v - 32768 < ((int64_t)(q->h - 1) << 16) && u < q->uw && v < q->vh;
 }
 
+/* De cuatro píxeles RGBA a los cuatro canales. */
+COMP4_INLINE void q1t_trasponer(uint32x4_t p[4]) {
+    const uint32x4x2_t a = vtrnq_u32(p[0], p[1]), b = vtrnq_u32(p[2], p[3]);
+    p[0] = vcombine_u32(vget_low_u32(a.val[0]), vget_low_u32(b.val[0]));
+    p[1] = vcombine_u32(vget_low_u32(a.val[1]), vget_low_u32(b.val[1]));
+    p[2] = vcombine_u32(vget_high_u32(a.val[0]), vget_high_u32(b.val[0]));
+    p[3] = vcombine_u32(vget_high_u32(a.val[1]), vget_high_u32(b.val[1]));
+}
+
 /* Con una muestra por píxel y los dos extremos dentro, los cuatro centros están en el rectángulo
- * interior. Las coordenadas avanzan en la misma coma fija que al sumar varias muestras. */
-COMP4_INLINE bool q1t_cuatro(const q1_tex *q, int64_t u, int64_t v, int64_t du, int64_t dv, uint32x4_t p[4]) {
+ * interior. Las coordenadas avanzan en la misma coma fija que al sumar varias muestras. En p, los cuatro píxeles o, si pone
+ * *canales, ya traspuestos. */
+COMP4_INLINE bool q1t_cuatro(const q1_tex *q, int64_t u, int64_t v, int64_t du, int64_t dv, uint32x4_t p[4], bool *canales) {
     if (!q1t_interior(q, u, v) || !q1t_interior(q, u + 3 * du, v + 3 * dv)) return false;
-    for (int i = 0; i < 4; i++) p[i] = q1t_muestra(q, u + i * du, v + i * dv, true);
+    *canales = Q1T_CANALES(q, u, v, du, dv, p);
+    if (*canales) return true;
+    /* sin bucle: GCC no lo desenrolla */
+    p[0] = q1t_muestra(q, u, v, true);
+    p[1] = q1t_muestra(q, u + du, v + dv, true);
+    p[2] = q1t_muestra(q, u + 2 * du, v + 2 * dv, true);
+    p[3] = q1t_muestra(q, u + 3 * du, v + 3 * dv, true);
     return true;
 }
+
+#if defined(__aarch64__)
+/* Los cuatro píxeles de d están vacíos y el modo no es Normal, lo corriente al empezar un grupo: les tocan el color y el
+ * alfa de la muestra, como en q1_tex_fila y comp4_px pero sin separar los canales. false, sin pintar nada, si no es el
+ * caso o si alguno, y no todos, se queda como está. Los cuatro están dentro de la textura. */
+COMP4_INLINE bool q1t_vacio(const q1_tex *q, int64_t u, int64_t v, int64_t du, int64_t dv, float norma, float alpha, float *d) {
+    const float32x4_t uno = vdupq_n_f32(1.0f);
+    const float32x4_t hay = vuzp2q_f32(vuzp2q_f32(vld1q_f32(d), vld1q_f32(d + 4)), vuzp2q_f32(vld1q_f32(d + 8), vld1q_f32(d + 12)));
+    if (!C4_TODOS(vcleq_f32(hay, vdupq_n_f32(1e-7f)))) return false;
+    const uint32x4_t p0 = q1t_muestra(q, u, v, true), p1 = q1t_muestra(q, u + du, v + dv, true);
+    const uint32x4_t p2 = q1t_muestra(q, u + 2 * du, v + 2 * dv, true), p3 = q1t_muestra(q, u + 3 * du, v + 3 * dv, true);
+    const float32x4_t fa = vcvtq_f32_u32(vuzp2q_u32(vuzp2q_u32(p0, p1), vuzp2q_u32(p2, p3)));
+    const float32x4_t inv = C4_FIJO(1.0f / fa), sa = vminq_f32(C4_FIJO(vminq_f32(fa * norma, uno)) * alpha, uno);
+    const uint32x4_t pinta = vcgtq_f32(sa, vdupq_n_f32(1e-7f));
+    if (!C4_TODOS(pinta)) return !C4_ALGUNO(pinta);
+    vst1q_f32(d, vcopyq_laneq_f32(vminq_f32(vmulq_laneq_f32(vcvtq_f32_u32(p0), inv, 0), uno), 3, sa, 0));
+    vst1q_f32(d + 4, vcopyq_laneq_f32(vminq_f32(vmulq_laneq_f32(vcvtq_f32_u32(p1), inv, 1), uno), 3, sa, 1));
+    vst1q_f32(d + 8, vcopyq_laneq_f32(vminq_f32(vmulq_laneq_f32(vcvtq_f32_u32(p2), inv, 2), uno), 3, sa, 2));
+    vst1q_f32(d + 12, vcopyq_laneq_f32(vminq_f32(vmulq_laneq_f32(vcvtq_f32_u32(p3), inv, 3), uno), 3, sa, 3));
+    return true;
+}
+/* Con clang, el orden de las cuentas de aquí y el de comp4_px pueden no ser el mismo: solo donde está fijado. */
+#define Q1T_VACIO(q, u, v, du, dv, norma, alpha, d) (C4_FIJAS && q1t_vacio(q, u, v, du, dv, norma, alpha, d))
+#endif
 
 static bool q1_tex_fila(bp_surface *dst, const bp_surface *src, bp_mat m, const float *smask_lum, float alpha,
                         bp_blend_mode bm, int py, int rx0, int rx1, bp_reduccion red) {
@@ -101,11 +213,18 @@ static bool q1_tex_fila(bp_surface *dst, const bp_surface *src, bp_mat m, const 
     const float *lum = smask_lum ? smask_lum + (size_t)py * (size_t)dst->w : NULL;
     const float norma = 1.0f / ((float)nt * 255.0f * 65536.0f);
     float *fila = dst->rgba + (size_t)py * (size_t)dst->w * 4u;
-    const bool de_cuatro = !dst->premul && comp4_admite(bm);
+    const bool de_cuatro = !dst->premul && comp4_admite(bm), en_vacio = nt == 1 && de_cuatro && bm != BP_BM_NORMAL && !lum;
     for (int px = rx0; px < rx1; px += 4) {
         const int n = rx1 - px < 4 ? rx1 - px : 4;
+        if (en_vacio && n == 4 && q1t_interior(&q, u[0], v[0]) && q1t_interior(&q, u[0] + 3 * du, v[0] + 3 * dv) &&
+            Q1T_VACIO(&q, u[0], v[0], du, dv, norma, alpha, fila + (size_t)px * 4u)) {
+            u[0] += 4 * du;
+            v[0] += 4 * dv;
+            continue;
+        }
         uint32x4_t p[4] = {vdupq_n_u32(0), vdupq_n_u32(0), vdupq_n_u32(0), vdupq_n_u32(0)};
-        if (nt == 1 && n == 4 && q1t_cuatro(&q, u[0], v[0], du, dv, p)) {
+        bool canales = false;
+        if (nt == 1 && n == 4 && q1t_cuatro(&q, u[0], v[0], du, dv, p, &canales)) {
             u[0] += 4 * du;
             v[0] += 4 * dv;
         } else {
@@ -116,16 +235,15 @@ static bool q1_tex_fila(bp_surface *dst, const bp_surface *src, bp_mat m, const 
                 v[k] += 4 * dv;
             }
         }
-        const uint32x4x2_t a = vtrnq_u32(p[0], p[1]), b = vtrnq_u32(p[2], p[3]);
-        const uint32x4_t ia = vcombine_u32(vget_high_u32(a.val[1]), vget_high_u32(b.val[1]));
+        if (!canales) q1t_trasponer(p);
+        const uint32x4_t ia = p[3];
         if (!C4_ALGUNO(ia)) continue;
         /* Cocientes de enteros: nunca son negativos y basta la cota de arriba; con ia = 0, el alfa es 0 y el píxel no
          * cambia. */
         const float32x4_t uno = vdupq_n_f32(1.0f), fa = vcvtq_f32_u32(ia), inv = C4_FIJO(1.0f / fa);
         const float32x4_t s[3] = {
-            vminq_f32(vcvtq_f32_u32(vcombine_u32(vget_low_u32(a.val[0]), vget_low_u32(b.val[0]))) * inv, uno),
-            vminq_f32(vcvtq_f32_u32(vcombine_u32(vget_low_u32(a.val[1]), vget_low_u32(b.val[1]))) * inv, uno),
-            vminq_f32(vcvtq_f32_u32(vcombine_u32(vget_high_u32(a.val[0]), vget_high_u32(b.val[0]))) * inv, uno)};
+            vminq_f32(vcvtq_f32_u32(p[0]) * inv, uno), vminq_f32(vcvtq_f32_u32(p[1]) * inv, uno),
+            vminq_f32(vcvtq_f32_u32(p[2]) * inv, uno)};
         float32x4_t sa = C4_FIJO(vminq_f32(fa * norma, uno) * alpha);
         if (lum) sa = sa * comp4_01(comp4_leer(lum + px, n));
         if (de_cuatro) {

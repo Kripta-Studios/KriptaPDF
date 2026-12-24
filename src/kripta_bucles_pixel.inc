@@ -70,6 +70,7 @@ static BP_P6_NOINLINE void bp_p6_k_clip(const bp_p6_arg *p, size_t i0, size_t i1
 static BP_P6_NOINLINE void bp_p6_k_u8(const bp_p6_arg *p, size_t i0, size_t i1) {
     const float *frgba = p->fa;
     uint8_t *u8 = p->uo;
+    i0 += bp_conv_premul_bloques(frgba + i0 * 4u, u8 + i0 * 4u, i1 - i0);
     for (size_t i = i0; i < i1; i++) {
         float a = bp_clampf(frgba[i * 4u + 3u], 0.0f, 1.0f);
         float pr = bp_clampf(frgba[i * 4u + 0u] * a, 0.0f, 1.0f);

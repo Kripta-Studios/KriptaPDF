@@ -14,7 +14,7 @@
 #  7. Los archivos .c, .h, .inc y .cmake que citan los comentarios existen (o están en AJENOS).
 #  8. Ningún comentario manda activar una capa con -DKRIPTA_*, salvo KRIPTA_BASELINE: las activa el perfil.
 import glob, os, re, sys
-TOPE_CONDICIONALES = 532
+TOPE_CONDICIONALES = 534
 R = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 PERFIL = os.path.join(R, "src", "kripta_profile.h")
 # Los que citan los comentarios sin estar aquí: el que genera CMake, uno del compilador y, como origen de lo adaptado (ver

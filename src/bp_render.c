@@ -13,6 +13,7 @@
 #include "bp_par_flate.h"
 #include <ctype.h>
 #include <limits.h>
+#include "kripta_conversion_8bits.inc"
 #if defined(KRIPTA_P6)
 #include "kripta_bucles_pixel.inc"
 #endif
@@ -6584,36 +6585,6 @@ typedef struct bp_conv_job {
     size_t start_px;
     size_t end_px;
 } bp_conv_job;
-
-/* Los primeros píxeles de una conversión, de 4 en 4, con los mismos bytes que el bucle de bp_conv_worker para
- * cualquier float que salga de una operación aritmética (con un NaN señalizador, que ninguna produce, aquí sale 0
- * y en bp_canal8 255); devuelve cuántos hizo (0 donde no hay versión vectorial). No hace falta acotar a [0, 1]: la
- * conversión a entero sin signo satura (negativos y NaN dan 0) y los estrechamientos dejan en 255 lo que pasa. */
-#if defined(__aarch64__)
-#include <arm_neon.h>
-static inline uint16x8_t bp_conv_2px(const float *s) {
-    const float32x4_t medio = vdupq_n_f32(0.5f), escala = vdupq_n_f32(255.0f);
-    uint32x4_t a = vcvtq_u32_f32(vfmaq_f32(medio, vld1q_f32(s), escala));
-    uint32x4_t b = vcvtq_u32_f32(vfmaq_f32(medio, vld1q_f32(s + 4), escala));
-    return vqmovn_high_u32(vqmovn_u32(a), b);
-}
-
-static size_t bp_conv_bloques(const float *s, uint8_t *d, size_t n) {
-    size_t i = 0;
-    for (; i + 4u <= n; i += 4u) {
-        uint16x8_t a = bp_conv_2px(s + i * 4u), b = bp_conv_2px(s + i * 4u + 8u);
-        vst1q_u8(d + i * 4u, vqmovn_high_u16(vqmovn_u16(a), b));
-    }
-    return i;
-}
-#else
-static size_t bp_conv_bloques(const float *s, uint8_t *d, size_t n) {
-    (void)s;
-    (void)d;
-    (void)n;
-    return 0;
-}
-#endif
 
 /* Fuera de línea: integrada en bp_bg1_tub_franjas, la frena. */
 static __attribute__((noinline)) void *bp_conv_worker(void *arg) {
