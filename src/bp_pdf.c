@@ -2760,6 +2760,7 @@ static bp_doc *open_common(bp_doc *doc, char *err_buf, size_t err_cap) {
         bp_close(doc);
         return NULL; /* con el error de la primera lectura */
     }
+    doc->abierto = true;
     return doc;
 }
 

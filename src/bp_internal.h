@@ -542,6 +542,7 @@ struct bp_doc {
     int grupo_memo_n;
     uint64_t *rescate; /* por número de objeto, 1 + dónde está su última cabecera, o 0 (bp_rep_rescatar) */
     int rescate_n;
+    bool abierto;   /* open_common ha acabado */
     bool rescatado; /* ya se ha buscado, con memoria para la tabla o sin ella */
     uint8_t *grupo_hojas;      /* por número de objeto: en qué clases de recurso (bits 0-3) no funde ni lleva otros debajo */
     int grupo_hojas_n;

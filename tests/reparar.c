@@ -84,6 +84,21 @@ static void entrada_perdida(const char *caso, int adonde) {
     free(p.pos);
 }
 
+/* La tabla lleva a otro sitio y al contenido, el objeto 4, le falta su entrada: con el catálogo perdido se rehace la tabla
+ * entera, y no se busca solo el catálogo. */
+static void tabla_corrida(bool todas) {
+    pdf p = {0};
+    pdf_arbol(&p, 1, 3, 1);
+    pdf_objeto(&p, "%s", PAGINA);
+    pdf_contenido(&p, VERDE);
+    const size_t xref = p.t.n;
+    poner(&p.t, "xref\n0 4\n0000000000 65535 f \n");
+    for (int i = 0; i < 3; i++) poner(&p.t, "%010zu 00000 n \n", p.pos[i] + (todas || i == 0 ? 5 : 0));
+    poner(&p.t, "trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n%zu\n%%%%EOF\n", xref);
+    sale_verde(todas ? "tabla corrida, sin el contenido" : "catálogo perdido, sin el contenido", &p.t);
+    free(p.pos);
+}
+
 /* Una tabla bien puesta que, además, dice tener una barbaridad de objetos: en la cuenta de la sección, en /Size o con una entrada
  * suelta muy alta. Clásica o en un flujo sin comprimir. */
 static void desmesurada(bool flujo_xref, int donde, long long cuanto) {
@@ -137,6 +152,8 @@ static void desmesuradas(void) {
 int main(void) {
     primera_libre(true);
     primera_libre(false);
+    tabla_corrida(true);
+    tabla_corrida(false);
     desmesuradas();
 
     texto t = {0};

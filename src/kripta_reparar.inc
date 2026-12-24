@@ -176,10 +176,11 @@ static bool bp_rep_recorrer(bp_doc *doc, bp_rep *r) {
 }
 
 /* Dónde está la última cabecera del objeto num, buscando en el fichero, que se recorre una sola vez por documento;
- * SIZE_MAX si no está. En uno cifrado no se busca: lo que se descifra es lo que dice la tabla. */
+ * SIZE_MAX si no está. En uno cifrado no se busca: lo que se descifra es lo que dice la tabla. Tampoco al abrirlo: si lo
+ * que falta es el catálogo o el /Encrypt, la tabla no vale y la rehace bp_reparar. */
 static size_t bp_rep_rescatar(bp_doc *doc, int num) {
     static pthread_mutex_t uno = PTHREAD_MUTEX_INITIALIZER;
-    if (doc->cifra) return SIZE_MAX;
+    if (doc->cifra || !doc->abierto) return SIZE_MAX;
     pthread_mutex_lock(&uno);
     if (!doc->rescatado) {
         doc->rescatado = true;
