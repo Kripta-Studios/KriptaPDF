@@ -529,14 +529,14 @@ uint8_t *bp_fax_decode(const uint8_t *data, size_t len, int width, int height,
             }
             const size_t vuelta = bits.pos > 13 ? bits.pos - 13 : 0;
             bits.pos = vuelta > inicio + 12 ? vuelta : inicio + 12;
+            memcpy(out + (size_t)row * row_bytes, out + (size_t)(row - 1) * row_bytes, row_bytes);
+            row++;
             int hay = 0;
-            if (bits.pos > bits.nbits || fax_find_eol(&bits, 1, &hay) != FAX_OK) {
+            if (bits.pos > bits.nbits || fax_find_eol(&bits, 1, &hay) != FAX_OK) { /* era la última */
                 failed = 1;
                 break;
             }
             bits.pos -= 12;
-            memcpy(out + (size_t)row * row_bytes, out + (size_t)(row - 1) * row_bytes, row_bytes);
-            row++;
             sin_ref = 1;
             continue;
         }
