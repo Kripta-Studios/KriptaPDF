@@ -540,7 +540,7 @@ struct bp_doc {
     unsigned grupos_usos;      /* cuenta las veces que un dibujo depende de ese presupuesto */
     int64_t smask_pintura;     /* píxeles de las máscaras suaves anidadas en otras en la página en curso, y su tope */
     int64_t smask_tope;
-    void *grupo_memo;          /* por número de objeto de un formulario: 1 si su contenido no funde, 2 si sí (kripta_grupos.inc) */
+    void *grupo_memo;          /* por número de objeto, si su contenido funde: 4 bits de bp_grupo_modo y 4 de bp_patron_funde (kripta_grupos.inc) */
     int grupo_memo_n;
     uint64_t *rescate; /* por número de objeto, 1 + dónde está su última cabecera, o 0 (bp_rep_rescatar) */
     int rescate_n;
