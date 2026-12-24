@@ -34,8 +34,6 @@
 
 #define BP_GRUPO_PINTURA_PAGINA 16
 #define BP_GRUPO_PINTURA_MIN (1LL << 22)
-#define BP_MALLA_VECES 4              /* mallas con /Function: evaluaciones por píxel de la página, y las que caben siempre */
-#define BP_MALLA_EVAL_MIN (1LL << 20)
 #define BP_GRUPO_MAX_RECURSOS 4096
 #define BP_GRUPO_MAX_RECURSOS_SIN 512 /* de un formulario sin /Group */
 #define BP_GRUPO_MAX_HEREDADOS 512    /* /ExtGState heredados que se miran en cada Do */
@@ -49,9 +47,6 @@ static void bp_grupos_pagina(bp_doc *doc, int wpx, int hpx) {
     __atomic_store_n(&doc->grupos_tope, tope > BP_GRUPO_PINTURA_MIN ? tope : BP_GRUPO_PINTURA_MIN, __ATOMIC_RELAXED);
     __atomic_store_n(&doc->grupos_pintura, 0, __ATOMIC_RELAXED);
     __atomic_store_n(&doc->heredados_pintura, 0, __ATOMIC_RELAXED);
-    tope = (int64_t)wpx * (int64_t)hpx * BP_MALLA_VECES;
-    __atomic_store_n(&doc->malla_tope, tope > BP_MALLA_EVAL_MIN ? tope : BP_MALLA_EVAL_MIN, __ATOMIC_RELAXED);
-    __atomic_store_n(&doc->malla_evaluaciones, 0, __ATOMIC_RELAXED);
     tope = (int64_t)wpx * (int64_t)hpx * BP_SMASK_PAGINAS;
     __atomic_store_n(&doc->smask_tope, tope > BP_SMASK_PINTURA_MIN ? tope : BP_SMASK_PINTURA_MIN, __ATOMIC_RELAXED);
     __atomic_store_n(&doc->smask_pintura, 0, __ATOMIC_RELAXED);
@@ -67,6 +62,12 @@ static bool bp_grupos_cobrar_de(bp_doc *doc, int64_t *cuenta, size_t n) {
 }
 
 static bool bp_grupos_cobrar(bp_doc *doc, size_t n) { return bp_grupos_cobrar_de(doc, &doc->grupos_pintura, n); }
+
+/* El /Group de un formulario, si es de transparencia; si no, NULL. */
+static bp_val *bp_grupo_dic(bp_doc *doc, bp_arena *arena, const bp_val *fdict) {
+    bp_val *g = bp_dict_get_resolved(doc, arena, fdict, "Group");
+    return g && g->type == BP_VAL_DICT && bp_val_is_name(bp_dict_get_resolved(doc, arena, g, "S"), "Transparency") ? g : NULL;
+}
 
 /* ¿Pide /BM un modo de fusión que no sea Normal? Con una lista, cualquier entrada que no sea Normal o Compatible
  * cuenta (sin resolverla). */
@@ -296,9 +297,7 @@ static bool bp_grupo_funde_heredado(bp_doc *doc, bp_arena *arena, const bp_val *
 static int bp_grupo_modo(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, const bp_val *form_res) {
     const bp_val *fdict = form_stm->u.stream.dict;
     const bp_val *propios = bp_dict_get(fdict, "Resources");
-    bp_val *g = bp_dict_get_resolved(doc, arena, fdict, "Group");
-    if (g && (g->type != BP_VAL_DICT || !bp_val_is_name(bp_dict_get_resolved(doc, arena, g, "S"), "Transparency")))
-        g = NULL;
+    bp_val *g = bp_grupo_dic(doc, arena, fdict);
     if (!g && !propios) return bp_grupo_funde_heredado(doc, arena, form_stm, form_res) ? BP_GRUPO_NO_AISLADO : 0;
     bp_val *vi = g ? bp_dict_get_resolved(doc, arena, g, "I") : NULL;
     bp_val *vk = g ? bp_dict_get_resolved(doc, arena, g, "K") : NULL;
@@ -545,7 +544,7 @@ static bool bp_grupo_pintar(bp_doc *doc, bp_arena *arena, const bp_val *form_stm
     if (doc->mem_budget_bytes > 0 && capas * n * 4u * sizeof(float) > doc->mem_budget_bytes / 4u) return false;
     size_t pasadas = no_aislado && !knockout ? 2u : 1u;
     /* Los que heredan sus /Resources no son grupos: por muchos que haya, a los que sí lo son les queda lo suyo. */
-    int64_t *cuenta = bp_dict_get(form_stm->u.stream.dict, "Group") || bp_dict_get(form_stm->u.stream.dict, "Resources")
+    int64_t *cuenta = bp_grupo_dic(doc, arena, form_stm->u.stream.dict) || bp_dict_get(form_stm->u.stream.dict, "Resources")
         ? &doc->grupos_pintura : &doc->heredados_pintura;
     if (!bp_grupos_cobrar_de(doc, cuenta, pasadas * n)) return false;
     size_t flen = 0;

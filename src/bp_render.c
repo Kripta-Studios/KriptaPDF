@@ -4112,6 +4112,7 @@ static void bp_oc_marca(bp_doc *doc, bp_arena *arena, const bp_val *resources, b
             if (bp_puntos_tls) bp_puntos_cortar(bp_puntos_tls); /* y la racha */
             bp_gstate dentro = gs_stack[lvl];
             bp_mc.cierres++;
+            bp_mc.hondos = 0; /* los que hubiera eran de dentro (bp_gs_hondos_podar) */
             for (; gs_top >= lvl; gs_top--) {
                 bp_gstate_clip_soltar(&gs_stack[gs_top]);
             }

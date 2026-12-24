@@ -536,8 +536,6 @@ struct bp_doc {
     int64_t grupos_pintura;    /* píxeles de trabajo de los grupos no aislados y knockout en la página (kripta_grupos.inc) */
     int64_t grupos_tope;       /* su tope en la página en curso */
     int64_t heredados_pintura; /* lo mismo de los formularios que heredan sus /Resources, con el mismo tope aparte */
-    int64_t malla_evaluaciones; /* píxeles de mallas con /Function en los que se ha evaluado, en la página (kripta_mallas_4_6_7.inc) */
-    int64_t malla_tope;
     unsigned grupos_pagina;    /* cuenta las páginas dibujadas, sin el 0 */
     unsigned grupos_usos;      /* cuenta las veces que un dibujo depende de ese presupuesto */
     int64_t smask_pintura;     /* píxeles de las máscaras suaves anidadas en otras en la página en curso, y su tope */
@@ -805,6 +803,7 @@ typedef struct bp_ps_func bp_ps_func;
 bp_ps_func *bp_func_compile(bp_doc *doc, bp_arena *arena, bp_val *func_val);
 void bp_func_free(bp_ps_func *fn);
 int bp_func_entradas(const bp_ps_func *fn); /* pares de /Domain */
+void bp_func_dominio(const bp_ps_func *fn, double d[2]); /* el primero: fuera de él, la función vale lo que en el borde */
 void bp_func_eval(const bp_ps_func *fn, const double *in, int n_in, double *out, int n_out);
 /* Separation, DeviceN, Indexed o Lab ya leído, para pasar muchos colores a RGB desde varios hilos; NULL si cs no es de
  * esos. comps es su número de componentes, y nunca pasa de BP_CS_ESPECIAL_MAX. */

@@ -352,6 +352,17 @@ static bool bp_sh_func_init(bp_doc *doc, bp_arena *arena, bp_val *fn_val, bp_sh_
     return out->single != NULL;
 }
 
+/* Entre qué valores de t cambia: fuera de /Domain vale lo que en el borde. No es /Identity. */
+static void bp_sh_func_dominio(const bp_sh_func_set *fs, double d[2]) {
+    bp_func_dominio(fs->n_arr > 0 ? fs->arr[0] : fs->single, d);
+    for (int i = 1; i < fs->n_arr; i++) {
+        double o[2];
+        bp_func_dominio(fs->arr[i], o);
+        d[0] = fmin(d[0], o[0]);
+        d[1] = fmax(d[1], o[1]);
+    }
+}
+
 static inline void bp_sh_func_eval(const bp_sh_func_set *fs, double t,
                                    double *out, int n_out) {
     if (fs->identity) {

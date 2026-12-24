@@ -5235,6 +5235,10 @@ bp_ps_func *bp_func_compile(bp_doc *doc, bp_arena *arena, bp_val *func_val) {
 }
 
 int bp_func_entradas(const bp_ps_func *fn) { return fn->n_in; }
+void bp_func_dominio(const bp_ps_func *fn, double d[2]) {
+    d[0] = fn->domain[0];
+    d[1] = fn->domain[1];
+}
 
 void bp_func_free(bp_ps_func *fn) {
     if (!fn || fn->usos-- > 0) return;

@@ -5,6 +5,7 @@
  *  - miles de formularios de contenido largo y vacío, y detrás uno que pinta;
  *  - funciones del tipo 3 cuya lista /Functions es un objeto que se repite en cada nivel;
  *  - una malla del tipo 5 que se pisa muchas veces, con una función cara;
+ *  - una malla que se dibuja cien veces, que sale igual que dibujada una;
  *  - dos mallas del tipo 5 dibujadas a la vez en varias páginas del mismo documento (con ASan, sin leer lo liberado).
  * Sale con 0 si todo va bien. */
 #include <pthread.h>
@@ -45,12 +46,12 @@ static void pagina(pdf *p, const texto *c, const char *recursos) {
     pdf_flujo(p, c->b, c->n, "%s", "");
 }
 
-static void heredados(void) {
+static void heredados(const char *grupo) {
     pdf p = {0};
     texto c = repetir("/X Do ", 40, "/T Do"), f = {0};
     poner(&f, "1 1 0 rg 0 0 400 400 re f %s", c.b);
     pagina(&p, &f, "/XObject << /X 5 0 R /T 6 0 R >> /ExtGState << /M << /BM /Multiply >> >>");
-    pdf_flujo(&p, "/M gs 1 1 0 rg 0 0 40 40 re f", 29, "/Type /XObject /Subtype /Form /BBox [0 0 400 400]");
+    pdf_flujo(&p, "/M gs 1 1 0 rg 0 0 40 40 re f", 29, "/Type /XObject /Subtype /Form /BBox [0 0 400 400] %s", grupo);
     pdf_flujo(&p, "/M gs 0 1 1 rg 100 100 200 200 re f", 35, "/Type /XObject /Subtype /Form /BBox [0 0 400 400]"
               " /Group << /S /Transparency >> /Resources << /ExtGState << /M << /BM /Multiply >> >> >>");
     ver("heredados que funden", &p, verde, 5.0);
@@ -71,6 +72,27 @@ static void capas(void) {
         char caso[64];
         snprintf(caso, sizeof(caso), "capa oculta con %d q", n);
         ver(caso, &p, rojo, 5.0);
+        free(c.b);
+    }
+}
+
+/* Una capa oculta que abre un q y no lo cierra, y otra con un recorte: lo de después sale igual con cualquier número de q
+ * delante. */
+static void capas_seguidas(void) {
+    static uint8_t bien[sizeof(px)];
+    for (int n = 57; n < 70; n++) {
+        const int q = n == 57 ? 0 : n;
+        pdf p = {0};
+        texto c = repetir("q ", q, "/OC /X BDC q EMC /OC /X BDC 100 100 200 200 re W n EMC 1 0 0 rg 50 50 300 300 re f");
+        pdf_objeto(&p, "<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [5 0 R] /D << /OFF [5 0 R] >> >> >>");
+        pdf_objeto(&p, "<< /Type /Pages /Count 1 /Kids [3 0 R] >>");
+        pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 400] /Contents 4 0 R"
+                       " /Resources << /Properties << /X 5 0 R >> >> >>");
+        pdf_flujo(&p, c.b, c.n, "%s", "");
+        pdf_objeto(&p, "<< /Type /OCG /Name (a) >>");
+        ver("capas ocultas seguidas", &p, rojo, 5.0);
+        if (q == 0) memcpy(bien, px, sizeof(px));
+        COMPROBAR(memcmp(px, bien, sizeof(px)) == 0, "capas ocultas seguidas con %d q: distinta que sin ellos", q);
         free(c.b);
     }
 }
@@ -148,10 +170,30 @@ static void mallas(void) {
     texto g = {0};
     poner(&g, "{ %s", f.b);
     pdf_flujo(&p, g.b, g.n, "/FunctionType 4 /Domain [0 1] /Range [0 1 0 1 0 1]");
-    ver("malla que se pisa", &p, NULL, 12.0);
+    ver("malla que se pisa", &p, NULL, 6.0);
     free(c.b);
     free(f.b);
     free(g.b);
+}
+
+/* Lo que cuesta una malla no se le quita a la siguiente. */
+static void malla_repetida(void) {
+    static uint8_t una[sizeof(px)];
+    for (int veces = 1; veces <= 100; veces += 99) {
+        pdf p = {0};
+        texto c = repetir("/S sh ", veces, "");
+        pagina(&p, &c, "/Shading << /S 5 0 R >>");
+        pdf_flujo(&p, "\0\0\0\0\0\377\0\125\0\0\377\252\0\377\0\125\0\0\377\252\0\377\377\377", 24, "/ShadingType 4 /ColorSpace /DeviceRGB"
+                      " /BitsPerCoordinate 8 /BitsPerComponent 8 /BitsPerFlag 8 /Decode [20 380 20 380 0 1] /Function 6 0 R");
+        pdf_objeto(&p, "<< /FunctionType 3 /Domain [0 1] /Bounds [.3 .6] /Encode [0 1 0 1 0 1] /Functions ["
+                       "<< /FunctionType 2 /Domain [0 1] /N 1 /C0 [1 0 0] /C1 [0 1 0] >>"
+                       "<< /FunctionType 2 /Domain [0 1] /N 1 /C0 [0 0 1] /C1 [0 0 1] >>"
+                       "<< /FunctionType 2 /Domain [0 1] /N 1 /C0 [1 1 0] /C1 [0 1 1] >>] >>");
+        ver("malla repetida", &p, (const uint8_t[3]){0, 0, 255}, 5.0);
+        if (veces == 1) memcpy(una, px, sizeof(px));
+        COMPROBAR(memcmp(px, una, sizeof(px)) == 0, "una malla dibujada %d veces sale distinta que una", veces);
+        free(c.b);
+    }
 }
 
 typedef struct a_la_vez {
@@ -208,10 +250,13 @@ static void paginas_a_la_vez(void) {
 
 int main(void) {
     funciones(); /* la primera: mira la memoria máxima del proceso */
-    heredados();
+    heredados("");
+    heredados("/Group << /S /Otro >>"); /* no es de transparencia */
     capas();
+    capas_seguidas();
     vacios();
     mallas();
+    malla_repetida();
     paginas_a_la_vez();
     return resultado("limites_repetidos");
 }

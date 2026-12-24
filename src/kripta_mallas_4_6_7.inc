@@ -17,12 +17,17 @@
  * Pintado: cada triángulo, sin suavizado de bordes, con la regla de arriba a la izquierda (las aristas
  * compartidas no se pintan dos veces) y el centro del píxel; color interpolado en el espacio del sombreado
  * (o t) y pasado a RGB por píxel, salvo si los tres vértices son iguales. Composición con alfa, modo de
- * fusión y recorte. Topes: 2^22 triángulos y 2^28 píxeles visitados por sombreado. */
+ * fusión y recorte. Topes: 2^22 triángulos y 2^28 píxeles visitados por sombreado.
+ * Con /Function se recorre dos veces: la primera cuenta los píxeles y mira entre qué valores va t. Si son muchos, el color sale
+ * de una tabla de BP_MALLA_TABLA valores de t que se llena según hace falta: así una malla que se pisa muchas veces no evalúa
+ * una función cara en cada píxel. Depende solo de la malla y no de lo que lleve gastado la página. */
 
 #define BP_MALLA_MAX_TRI   (1u << 22)
 #define BP_MALLA_MAX_PIX   (1ull << 28)
 #define BP_MALLA_MAX_COMPS 8
 #define BP_MALLA5_MAX_TRI  (1u << 19)
+#define BP_MALLA_TABLA     16385 /* si t va de 0 a 1, los saltos en 1/2, 1/4, 3/8... caen en uno de los valores */
+#define BP_MALLA_TABLA_PIX (4u * BP_MALLA_TABLA) /* hasta estos píxeles, sin tabla */
 
 typedef struct {
     const uint8_t *d;
@@ -64,13 +69,33 @@ typedef struct {
     uint32_t tri;
     uint64_t pix;
     bool lleno;
+    bool cuenta;              /* no se pinta: solo se cuenta, y t0 y t1 se abren */
+    double t0, t1;            /* t va de t0 a t1 */
+    float (*tabla)[4];        /* NULL, sin ella; {r, g, b, 1} del valor i, o ceros si no se ha pedido */
 } bp_malla_ctx;
 
 static void bp_malla_rgb(const bp_malla_ctx *m, const double *c, float *r, float *g, float *b) {
     if (m->fn) {
-        double out[BP_CS_MAX_COMPS] = {0};
-        bp_sh_func_eval(m->fn, c[0], out, m->n_out);
-        bp_cs_to_rgb(m->cs, out, r, g, b);
+        double t = c[0], out[BP_CS_MAX_COMPS] = {0};
+        float *f = NULL;
+        if (m->tabla) {
+            const double paso = (m->t1 - m->t0) / (BP_MALLA_TABLA - 1);
+            const int i = paso > 0.0 ? (int)(bp_clampd((t - m->t0) / paso, 0.0, BP_MALLA_TABLA - 1) + 0.5) : 0;
+            f = m->tabla[i];
+            t = i == BP_MALLA_TABLA - 1 ? m->t1 : m->t0 + paso * i;
+        }
+        if (!f || f[3] == 0.0f) {
+            bp_sh_func_eval(m->fn, t, out, m->n_out);
+            bp_cs_to_rgb(m->cs, out, r, g, b);
+            if (!f) return;
+            f[0] = *r;
+            f[1] = *g;
+            f[2] = *b;
+            f[3] = 1.0f;
+        }
+        *r = f[0];
+        *g = f[1];
+        *b = f[2];
     } else {
         bp_cs_to_rgb(m->cs, c, r, g, b);
     }
@@ -153,6 +178,11 @@ static void bp_malla_tri(bp_malla_ctx *m, const bp_malla_v *v0, const bp_malla_v
         return;
     }
     m->pix += caja;
+    if (m->cuenta) {
+        m->t0 = fmin(m->t0, fmin(a->c[0], fmin(b->c[0], c->c[0])));
+        m->t1 = fmax(m->t1, fmax(a->c[0], fmax(b->c[0], c->c[0])));
+        return;
+    }
     int64_t pcx = x0 * BP_MALLA_FIJO + BP_MALLA_FIJO / 2, pcy = y0 * BP_MALLA_FIJO + BP_MALLA_FIJO / 2;
     bp_malla_ar e0, e1, e2; /* frente a a (b->c), frente a b (c->a), frente a c (a->b) */
     bp_malla_arista(bx, by, cx, cy, pcx, pcy, &e0);
@@ -164,15 +194,6 @@ static void bp_malla_tri(bp_malla_ctx *m, const bp_malla_v *v0, const bp_malla_v
         if (a->c[k] != b->c[k] || a->c[k] != c->c[k]) liso = false;
     float lr = 0, lg = 0, lb = 0;
     if (liso) bp_malla_rgb(m, a->c, &lr, &lg, &lb);
-    /* Con /Function, si la página ya ha gastado sus evaluaciones (una malla que se pisa muchas veces), solo en los vértices. */
-    bool vertices = false;
-    float cv[3][3];
-    int64_t evaluados = 0;
-    if (!liso && m->fn) {
-        vertices = __atomic_load_n(&m->doc->malla_evaluaciones, __ATOMIC_RELAXED) >= __atomic_load_n(&m->doc->malla_tope, __ATOMIC_RELAXED);
-        const bp_malla_v *const v[3] = {a, b, c};
-        for (int k = 0; vertices && k < 3; k++) bp_malla_rgb(m, v[k]->c, &cv[k][0], &cv[k][1], &cv[k][2]);
-    }
     double inv = 1.0 / (double)area;
     for (int64_t y = y0; y < y1; y++) {
         int64_t w0 = e0.e, w1 = e1.e, w2 = e2.e;
@@ -188,16 +209,9 @@ static void bp_malla_tri(bp_malla_ctx *m, const bp_malla_v *v0, const bp_malla_v
             float r = lr, g = lg, bb = lb;
             if (!liso) {
                 double l0 = (double)w0 * inv, l1 = (double)w1 * inv, l2 = (double)w2 * inv;
-                if (vertices) {
-                    r = (float)(l0 * cv[0][0] + l1 * cv[1][0] + l2 * cv[2][0]);
-                    g = (float)(l0 * cv[0][1] + l1 * cv[1][1] + l2 * cv[2][1]);
-                    bb = (float)(l0 * cv[0][2] + l1 * cv[1][2] + l2 * cv[2][2]);
-                } else {
-                    double cc[BP_MALLA_MAX_COMPS];
-                    for (int k = 0; k < nc; k++) cc[k] = l0 * a->c[k] + l1 * b->c[k] + l2 * c->c[k];
-                    bp_malla_rgb(m, cc, &r, &g, &bb);
-                    evaluados++;
-                }
+                double cc[BP_MALLA_MAX_COMPS];
+                for (int k = 0; k < nc; k++) cc[k] = l0 * a->c[k] + l1 * b->c[k] + l2 * c->c[k];
+                bp_malla_rgb(m, cc, &r, &g, &bb);
             }
             bp_composite_pixel(m->surf, idx, r, g, bb, al, m->bm);
         }
@@ -205,7 +219,6 @@ static void bp_malla_tri(bp_malla_ctx *m, const bp_malla_v *v0, const bp_malla_v
         e1.e += e1.dy;
         e2.e += e2.dy;
     }
-    if (evaluados > 0 && m->fn) __atomic_add_fetch(&m->doc->malla_evaluaciones, evaluados, __ATOMIC_RELAXED);
 }
 
 /* Punto de un parche tensor P[i][j] (i sigue a u, j a v) con polinomios de Bernstein cúbicos. */
@@ -364,6 +377,9 @@ int bp_render_shading_mesh(bp_doc *doc, bp_arena *arena, const bp_val *sh_stm, b
     m.fn = has_fn ? &fn : NULL;
     m.nc = nc;
     m.n_out = cs.n_comps;
+    m.cuenta = has_fn && !fn.identity;
+    m.t0 = 1e300;
+    m.t1 = -1e300;
 
 /* Lee un punto (a coordenadas del dispositivo) y un color. */
 #define BP_MALLA_PUNTO(px, py) do { \
@@ -382,6 +398,7 @@ int bp_render_shading_mesh(bp_doc *doc, bp_arena *arena, const bp_val *sh_stm, b
         } \
     } while (0)
 
+otra:
     if (tipo == 4) {
         bp_malla_v va, vb, vc, nv;
         int tengo = 0; /* vértices del triángulo actual ya leídos (0..3) */
@@ -415,8 +432,8 @@ int bp_render_shading_mesh(bp_doc *doc, bp_arena *arena, const bp_val *sh_stm, b
             bp_malla_tri(&m, &va, &vb, &vc);
         }
     } else if (tipo == 5) {
-        fila[0] = (bp_malla_v *)calloc((size_t)por_fila, sizeof(bp_malla_v));
-        fila[1] = (bp_malla_v *)calloc((size_t)por_fila, sizeof(bp_malla_v));
+        for (int k = 0; k < 2; k++)
+            if (!fila[k]) fila[k] = (bp_malla_v *)calloc((size_t)por_fila, sizeof(bp_malla_v));
         for (int64_t f = 0; fila[0] && fila[1] && !m.lleno; f++) {
             bp_malla_v *de = fila[(f + 1) & 1], *a = fila[f & 1];
             for (int64_t i = 0; i < por_fila; i++) {
@@ -466,6 +483,22 @@ int bp_render_shading_mesh(bp_doc *doc, bp_arena *arena, const bp_val *sh_stm, b
 #undef BP_MALLA_PUNTO
 #undef BP_MALLA_COLOR
 fin:
+    if (m.cuenta) {
+        if (m.pix > BP_MALLA_TABLA_PIX) {
+            double lim[2];
+            bp_sh_func_dominio(&fn, lim);
+            m.t0 = fmax(m.t0, lim[0]);
+            m.t1 = fmin(m.t1, lim[1]); /* si t0 >= t1, toda la malla es del color de t0 */
+            m.tabla = (float (*)[4])calloc(BP_MALLA_TABLA, sizeof(*m.tabla));
+        }
+        m.cuenta = false;
+        m.lleno = false;
+        m.tri = 0;
+        m.pix = 0;
+        b.pos = 0;
+        goto otra;
+    }
+    free(m.tabla);
     free(fila[0]);
     free(fila[1]);
     free(data);
