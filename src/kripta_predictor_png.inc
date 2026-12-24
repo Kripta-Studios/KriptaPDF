@@ -24,13 +24,60 @@ static inline uint8_t bp_paeth(uint8_t a, uint8_t b, uint8_t c) {
     return (uint8_t)(t <= lo ? hi : r);
 }
 
-/* Un píxel de bpp bytes (3, 4, 6 u 8) en los primeros carriles; lee BP_PNG_ANCHO(bpp) bytes. */
+/* bp_png_leer: un píxel de bpp bytes (3, 4, 6 u 8) en los primeros carriles; lee BP_PNG_ANCHO(bpp) bytes.
+ * bp_png_poner: los bpp primeros bytes de v. bp_png_abrir: los 8 carriles, a 16 bits.
+ * GCC hace por la pila las copias que no llenan el vector (y leer a trozos lo que se acaba de escribir entero espera a la
+ * memoria en cada píxel) y ensancha carril a carril: con él, las copias pasan por un entero y ensanchar es intercalar
+ * ceros. bp_png_elegir: x donde m es todo unos, y donde es cero; en arm64 GCC lo reparte en tres operaciones seguidas, y en
+ * Paeth cada una alarga la cadena de un píxel al siguiente. */
 #define BP_PNG_ANCHO(bpp) ((bpp) <= 4 ? (size_t)4 : (size_t)8)
+#if defined(__GNUC__) && !defined(__clang__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+typedef uint64_t bp_png_u64 __attribute__((vector_size(16)));
+typedef uint32_t bp_png_u32 __attribute__((vector_size(8)));
+static inline __attribute__((always_inline)) bp_png_8 bp_png_leer(const uint8_t *p, size_t bpp) {
+    bp_png_u32 v = {0, 0};
+    uint32_t x;
+    if (BP_PNG_ANCHO(bpp) == sizeof(v)) memcpy(&v, p, sizeof(v));
+    else { memcpy(&x, p, sizeof(x)); v = (bp_png_u32){x, 0}; }
+    return (bp_png_8)v;
+}
+static inline __attribute__((always_inline)) void bp_png_poner(uint8_t *p, bp_png_8 v, size_t bpp) {
+    const uint32_t x = ((bp_png_u32)v)[0], y = ((bp_png_u32)v)[1];
+    if (bpp == 3) {
+        const uint16_t dos = (uint16_t)x;
+        memcpy(p, &dos, 2);
+        p[2] = (uint8_t)(x >> 16);
+    } else if (bpp == 8) {
+        memcpy(p, &v, 8);
+    } else {
+        memcpy(p, &x, 4);
+        if (bpp == 6) memcpy(p + 4, &y, 2);
+    }
+}
+static inline __attribute__((always_inline)) bp_png_i16 bp_png_abrir(bp_png_8 v) {
+    const bp_png_16 cero = {0}, x = (bp_png_16)(bp_png_u64){(uint64_t)v, 0};
+    return (bp_png_i16)__builtin_shuffle(x, cero, (bp_png_16){0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23});
+}
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#define bp_png_elegir(m, x, y) ((bp_png_i16)vbslq_s16((uint16x8_t)(m), (int16x8_t)(x), (int16x8_t)(y)))
+#define bp_png_mitad(a, b) ((bp_png_8)vhadd_u8((uint8x8_t)(a), (uint8x8_t)(b)))
+#endif
+#else
 static inline __attribute__((always_inline)) bp_png_8 bp_png_leer(const uint8_t *p, size_t bpp) {
     bp_png_8 v = {0};
     memcpy(&v, p, BP_PNG_ANCHO(bpp));
     return v;
 }
+#define bp_png_poner(p, v, bpp) memcpy((p), &(v), (bpp))
+#define bp_png_abrir(v) __builtin_convertvector((v), bp_png_i16)
+#endif
+#ifndef bp_png_elegir
+#define bp_png_elegir(m, x, y) (((x) & (m)) | ((y) & ~(m)))
+/* (a + b) >> 1 en cada carril */
+#define bp_png_mitad(a, b) \
+    __builtin_convertvector((bp_png_u16)((bp_png_u16)bp_png_abrir(a) + (bp_png_u16)bp_png_abrir(b)) >> 1, bp_png_8)
+#endif
 
 /* Media (f = 3) o Paeth (f = 4) desde el byte i, principio de un píxel, mientras quepa una lectura ancha antes de i1.
  * Devuelve por dónde va. */
@@ -45,29 +92,27 @@ static inline __attribute__((always_inline)) size_t bp_png_pixeles(uint8_t f, co
     }
     if (f == 3) {
         for (; i1 - i >= BP_PNG_ANCHO(bpp); i += bpp) {
-            const bp_png_u16 suma = __builtin_convertvector(a8, bp_png_u16) +
-                                    __builtin_convertvector(bp_png_leer(prev + i, bpp), bp_png_u16);
-            a8 = bp_png_leer(src + i, bpp) + __builtin_convertvector(suma >> 1, bp_png_8);
-            memcpy(dst + i, &a8, bpp);
+            a8 = bp_png_leer(src + i, bpp) + bp_png_mitad(a8, bp_png_leer(prev + i, bpp));
+            bp_png_poner(dst + i, a8, bpp);
         }
         return i;
     }
     /* De la vuelta anterior solo llega a, y pasa por pocas operaciones seguidas: lo que sale de b y de c se calcula aparte.
      * Con l = 3c - 2b, Paeth da a si a no está entre b y l (sin contarlos), y si está, el menor de b y c hasta la mitad de
      * 3c - b y el mayor desde ella; en la mitad justa, b. El byte del flujo se suma ya a los tres candidatos. */
-    bp_png_i16 a = __builtin_convertvector(a8, bp_png_i16), c = __builtin_convertvector(c8, bp_png_i16);
+    bp_png_i16 a = bp_png_abrir(a8), c = bp_png_abrir(c8);
     for (; i1 - i >= BP_PNG_ANCHO(bpp); i += bpp) {
-        const bp_png_i16 b = __builtin_convertvector(bp_png_leer(prev + i, bpp), bp_png_i16);
-        const bp_png_i16 x = __builtin_convertvector(bp_png_leer(src + i, bpp), bp_png_i16);
+        const bp_png_i16 b = bp_png_abrir(bp_png_leer(prev + i, bpp));
+        const bp_png_i16 x = bp_png_abrir(bp_png_leer(src + i, bpp));
         const bp_png_i16 e = c - b, l = c + e + e, mitad = (c + c + e + (b >= c)) >> 1;
         const bp_png_i16 mb = b < l, mc = b < c;
-        const bp_png_i16 desde = (b & mb) | (l & ~mb), hasta = (l & mb) | (b & ~mb);
-        const bp_png_i16 menor = (((b & mc) | (c & ~mc)) + x) & 255, mayor = (((c & mc) | (b & ~mc)) + x) & 255;
+        const bp_png_i16 desde = bp_png_elegir(mb, b, l), hasta = bp_png_elegir(mb, l, b);
+        const bp_png_i16 menor = (bp_png_elegir(mc, b, c) + x) & 255, mayor = (bp_png_elegir(mc, c, b) + x) & 255;
         const bp_png_i16 entre = (a > desde) & (a < hasta), baja = a <= mitad;
-        a = (((menor & baja) | (mayor & ~baja)) & entre) | (((a + x) & 255) & ~entre);
+        a = bp_png_elegir(entre, bp_png_elegir(baja, menor, mayor), (a + x) & 255);
         c = b;
         a8 = __builtin_convertvector(a, bp_png_8);
-        memcpy(dst + i, &a8, bpp);
+        bp_png_poner(dst + i, a8, bpp);
     }
     return i;
 }
@@ -124,7 +169,7 @@ static void bp_png_tramo(uint8_t f, const uint8_t *src, const uint8_t *prev, uin
                 memcpy(&a, dst + i - 4, 4);
                 for (; i1 - i >= 4; i += 4) {
                     a += bp_png_leer(src + i, 4);
-                    memcpy(dst + i, &a, 4);
+                    bp_png_poner(dst + i, a, 4);
                 }
             }
             for (; i < i1; i++) dst[i] = (uint8_t)(src[i] + dst[i - bpp]);

@@ -71,6 +71,16 @@ static void piezas_componer(bp_puntos_plano *p, int ti, uint64_t *t, int px0, in
 
 #define PIEZA_UNO 1048576.0 /* 2^20: un píxel en las distancias de la clave */
 
+/* bp_mat_scale, que son dos hypot: las piezas de una racha llegan casi siempre con la misma matriz. */
+static double pieza_escala(bp_mat m) {
+    static _Thread_local double a, b, c, d, escala;
+    if (!(m.a == a && m.b == b && m.c == c && m.d == d)) {
+        a = m.a; b = m.b; c = m.c; d = m.d;
+        escala = bp_mat_scale(m);
+    }
+    return escala;
+}
+
 __attribute__((noinline))
 bool bp_pieza_clave_de(const bp_pieza *pz, bp_mat ctm, double line_width, int line_cap, bp_pieza_clave *k) {
     memset(k, 0, sizeof(*k));
@@ -88,9 +98,10 @@ bool bp_pieza_clave_de(const bp_pieza *pz, bp_mat ctm, double line_width, int li
         k->qy[i] = (int32_t)floor(dy * PIEZA_UNO + 0.5);
     }
     if (!pz->trazo) return pz->n >= 3 && x1 - x0 <= BP_PIEZA_LADO && y1 - y0 <= BP_PIEZA_LADO;
-    const double lw_px = line_width * bp_mat_scale(ctm);
-    if (pz->n != 2 || (k->qx[1] | k->qy[1]) == 0 || !bp_finito(lw_px) || !(line_width > 0.0) || lw_px >= 1.0 ||
-        (float)lw_px <= 1e-6f || hypot(k->qx[1], k->qy[1]) > PIEZA_UNO) {
+    const double lw_px = line_width * pieza_escala(ctm);
+    const int64_t qx = k->qx[1], qy = k->qy[1];
+    if (pz->n != 2 || (qx | qy) == 0 || !bp_finito(lw_px) || !(line_width > 0.0) || lw_px >= 1.0 ||
+        (float)lw_px <= 1e-6f || qx * qx + qy * qy > (int64_t)1 << 40) { /* de más de un píxel, PIEZA_UNO al cuadrado */
         return false;
     }
     k->remate = line_cap;

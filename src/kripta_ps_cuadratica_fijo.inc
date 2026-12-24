@@ -18,6 +18,13 @@
  * la primera ocasión. 0: hay que dar más vueltas. Sin trampa (tr NULL), +1 o 0. */
 
 #define KP3_NEWTON 5
+/* Vectores que se llevan a la vez: Newton es una cadena larga de divisiones, y con 2 carriles Neoverse pasa casi todo el rato
+ * esperándola. */
+#if defined(__aarch64__) && !defined(__APPLE__)
+#define KP3_FIJO_G 2
+#else
+#define KP3_FIJO_G 1
+#endif
 
 #define kp3_fijo_forma KP2_(kp3_fijo_forma)
 KP2_ATR static inline __attribute__((always_inline))
@@ -28,42 +35,59 @@ void kp3_fijo_forma(const kp2_plan *p, const kp2_plan *tr, uint64_t n, int m, co
     const kp2_m bit = KP2_DUP(INT64_MIN);
     KP2_CONST_PASO(p)
     const double pasos = (double)n * 1.44;
-    for (int i = 0; i < m; i += KP2_L) {
-        int nl = m - i < KP2_L ? m - i : KP2_L;
-        kp2_v cu = kp3_leer(CU + i, nl), cv = kp3_leer(CV + i, nl), zx = kp3_leer(IX + i, nl), zy = kp3_leer(IY + i, nl);
-        /* |a| < 1/2 y |z| < 1: con |c| > 1 + K no hay nada que hacer. */
-        kp2_m ok = (KP3_ABS(cu) < 4.0) & (KP3_ABS(cv) < 4.0) & (KP3_ABS(zx) < 1.0) & (KP3_ABS(zy) < 1.0);
-        if (!KP2_ALGUNO(ok)) { memset(dec + i, 0, (size_t)nl); continue; }
-        cu = KP3_ELIGE(ok, cu, KP3_V(0.0));
-        cv = KP3_ELIGE(ok, cv, KP3_V(0.0));
-        kp2_v x = KP3_ELIGE(ok, zx, KP3_V(0.0)), y = KP3_ELIGE(ok, zy, KP3_V(0.0));
-        for (int j = 0; j < KP3_NEWTON; j++) {
-            KP2_PASO(forma, x, y, cu, cv, un, vn, su)
-            (void)su;
-            /* Derivada con los signos de este lado de los pliegues: el producto es q·X·Y y la resta g·(Y² − X²). */
-            kp2_v q = (kp2_v)((kp2_m)k2v ^ ((kp2_m)x & mxv) ^ ((kp2_m)y & myv));
-            kp2_v d = y * y - x * x; KP2_BV(d);
-            kp2_m sg = ((dyx ? (kp2_m)KP2_DUP(0) : bit) & dav) ^ ((kp2_m)d & bit & ~dav) ^ dnv;
-            kp2_v g = (kp2_v)((kp2_m)dos ^ sg);
-            kp2_v a = q * y - uno, b = q * x, c = -(g * x), e = g * y - uno, r0 = x - un, r1 = y - vn;
-            kp2_v det = a * e - b * c;
-            det = KP3_ELIGE(KP3_ABS(det) > min, det, min);
-            kp2_v nx = x + (e * r0 - b * r1) / det, ny = y + (a * r1 - c * r0) / det;
-            x = KP3_ELIGE(KP3_ABS(nx) < 1.0, nx, KP3_V(0.0));
-            y = KP3_ELIGE(KP3_ABS(ny) < 1.0, ny, KP3_V(0.0));
+    for (int i = 0; i < m; i += KP3_FIJO_G * KP2_L) {
+        const int hay = m - i < KP3_FIJO_G * KP2_L ? m - i : KP3_FIJO_G * KP2_L;
+        int de[KP3_FIJO_G], nl[KP3_FIJO_G];
+        kp2_v cu[KP3_FIJO_G], cv[KP3_FIJO_G], zx[KP3_FIJO_G], zy[KP3_FIJO_G], x[KP3_FIJO_G], y[KP3_FIJO_G];
+        kp2_m ok[KP3_FIJO_G], alguno = KP2_DUP(0);
+        for (int g = 0; g < KP3_FIJO_G; g++) {
+            de[g] = i + (g * KP2_L < hay ? g * KP2_L : hay);
+            nl[g] = i + hay - de[g] < KP2_L ? i + hay - de[g] : KP2_L;
+            cu[g] = kp3_leer(CU + de[g], nl[g]); cv[g] = kp3_leer(CV + de[g], nl[g]);
+            zx[g] = kp3_leer(IX + de[g], nl[g]); zy[g] = kp3_leer(IY + de[g], nl[g]);
+            /* |a| < 1/2 y |z| < 1: con |c| > 1 + K no hay nada que hacer. */
+            ok[g] = (KP3_ABS(cu[g]) < 4.0) & (KP3_ABS(cv[g]) < 4.0) & (KP3_ABS(zx[g]) < 1.0) & (KP3_ABS(zy[g]) < 1.0);
+            alguno |= ok[g];
+            cu[g] = KP3_ELIGE(ok[g], cu[g], KP3_V(0.0));
+            cv[g] = KP3_ELIGE(ok[g], cv[g], KP3_V(0.0));
+            x[g] = KP3_ELIGE(ok[g], zx[g], KP3_V(0.0));
+            y[g] = KP3_ELIGE(ok[g], zy[g], KP3_V(0.0));
         }
-        KP2_PASO(forma, x, y, cu, cv, un, vn, su)
-        kp2_v dx = zx - x, dy = zy - y;
-        /* 1 + 2^-40 cubre las restas (|z|, |a| < 2) y el cálculo de cada módulo; 2^-20 es la holgura de R. */
-        kp2_v ma = KP3_RAIZ(su * KP2_HOLGURA + 0x1p-60), R = KP3_RAIZ((dx * dx + dy * dy) * KP2_HOLGURA + 0x1p-60) + 0x1p-20;
-        kp2_v l = p->kap * (2.0 * ma + R) + 0x1p-40, h = ma + R;
-        ok &= (KP3_ABS(un - x) < 0x1p-40) & (KP3_ABS(vn - y) < 0x1p-40) & (l <= 1.0 - 0x1p-10) & (h * h < radv);
-        if (!tr) { kp3_escribir(dec + i, nl, ok & 1LL); continue; }
-        if (!KP2_ALGUNO(ok)) { memset(dec + i, 0, (size_t)nl); continue; }
-        /* -log2(1 − u) >= 1,44·u·(1 + u/2) con u = 1 − l; 1,001 cubre el redondeo de kp3_potencia. */
-        kp2_v u = KP3_ELIGE(ok, uno - l, KP3_V(0.0));
-        kp2_v r = 1.001 * R * kp3_potencia(uno, (u + 0.5 * u * u) * pasos, ok) + 0x1p-25;
-        kp3_escribir(dec + i, nl, kp3_producto(tr, x, y, r, ok));
+        if (!KP2_ALGUNO(alguno)) { memset(dec + i, 0, (size_t)hay); continue; }
+        for (int j = 0; j < KP3_NEWTON; j++) {
+            for (int g = 0; g < KP3_FIJO_G; g++) {
+                const kp2_v X = x[g], Y = y[g];
+                KP2_PASO(forma, X, Y, cu[g], cv[g], un, vn, su)
+                (void)su;
+                /* Derivada con los signos de este lado de los pliegues: el producto es q·X·Y y la resta g·(Y² − X²). */
+                kp2_v q = (kp2_v)((kp2_m)k2v ^ ((kp2_m)X & mxv) ^ ((kp2_m)Y & myv));
+                kp2_v d = Y * Y - X * X; KP2_BV(d);
+                kp2_m sg = ((dyx ? (kp2_m)KP2_DUP(0) : bit) & dav) ^ ((kp2_m)d & bit & ~dav) ^ dnv;
+                kp2_v h = (kp2_v)((kp2_m)dos ^ sg);
+                kp2_v a = q * Y - uno, b = q * X, c = -(h * X), e = h * Y - uno, r0 = X - un, r1 = Y - vn;
+                kp2_v det = a * e - b * c;
+                det = KP3_ELIGE(KP3_ABS(det) > min, det, min);
+                kp2_v nx = X + (e * r0 - b * r1) / det, ny = Y + (a * r1 - c * r0) / det;
+                x[g] = KP3_ELIGE(KP3_ABS(nx) < 1.0, nx, KP3_V(0.0));
+                y[g] = KP3_ELIGE(KP3_ABS(ny) < 1.0, ny, KP3_V(0.0));
+            }
+        }
+        for (int g = 0; g < KP3_FIJO_G; g++) {
+            const kp2_v X = x[g], Y = y[g];
+            KP2_PASO(forma, X, Y, cu[g], cv[g], un, vn, su)
+            kp2_v dx = zx[g] - X, dy = zy[g] - Y;
+            /* 1 + 2^-40 cubre las restas (|z|, |a| < 2) y el cálculo de cada módulo; 2^-20 es la holgura de R. */
+            kp2_v ma = KP3_RAIZ(su * KP2_HOLGURA + 0x1p-60);
+            kp2_v R = KP3_RAIZ((dx * dx + dy * dy) * KP2_HOLGURA + 0x1p-60) + 0x1p-20;
+            kp2_v l = p->kap * (2.0 * ma + R) + 0x1p-40, h = ma + R;
+            kp2_m si = ok[g] & (KP3_ABS(un - X) < 0x1p-40) & (KP3_ABS(vn - Y) < 0x1p-40) & (l <= 1.0 - 0x1p-10) & (h * h < radv);
+            if (!tr) { kp3_escribir(dec + de[g], nl[g], si & 1LL); continue; }
+            if (!KP2_ALGUNO(si)) { memset(dec + de[g], 0, (size_t)nl[g]); continue; }
+            /* -log2(1 − u) >= 1,44·u·(1 + u/2) con u = 1 − l; 1,001 cubre el redondeo de kp3_potencia. */
+            kp2_v u = KP3_ELIGE(si, uno - l, KP3_V(0.0));
+            kp2_v r = 1.001 * R * kp3_potencia(uno, (u + 0.5 * u * u) * pasos, si) + 0x1p-25;
+            kp3_escribir(dec + de[g], nl[g], kp3_producto(tr, X, Y, r, si));
+        }
     }
 }
 

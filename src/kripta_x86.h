@@ -97,4 +97,18 @@ static inline float bp_fijo_f(float x) { BP_FIJARF(x); return x; }
 #define BP_SP4F(a0, b0, a1, b1, a2, b2, a3, b3) BP_SUMAF(BP_SP3F(a0, b0, a1, b1, a2, b2), a3, b3)
 #define BP_LUMF(r, g, b) BP_SP3F(0.30f, r, 0.59f, g, 0.11f, b)
 
+/* fmin y fmax. Con -fno-finite-math-only, GCC llama a libm en x86-64 (clang las integra, y arm64 tiene la instrucción).
+ * Lo mismo que libm: con un NaN, el otro; con dos iguales, el segundo, también entre 0 y -0. */
+#if defined(__x86_64__) && defined(__GNUC__) && !defined(__clang__)
+#include <math.h>
+static inline __attribute__((always_inline)) double bp_fmin(double a, double b) { return b != b ? a : a < b ? a : b; }
+static inline __attribute__((always_inline)) double bp_fmax(double a, double b) { return b != b ? a : a > b ? a : b; }
+static inline __attribute__((always_inline)) float bp_fminf(float a, float b) { return b != b ? a : a < b ? a : b; }
+static inline __attribute__((always_inline)) float bp_fmaxf(float a, float b) { return b != b ? a : a > b ? a : b; }
+#define fmin(a, b) bp_fmin((a), (b))
+#define fmax(a, b) bp_fmax((a), (b))
+#define fminf(a, b) bp_fminf((a), (b))
+#define fmaxf(a, b) bp_fmaxf((a), (b))
+#endif
+
 #endif /* KRIPTA_X86_H */

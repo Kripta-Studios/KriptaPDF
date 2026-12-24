@@ -3717,6 +3717,44 @@ static inline bool is_confirmed_flat_page(const uint8_t *p, const uint8_t *pos) 
     return true;
 }
 
+/* Si ninguno de los 16 bytes de p es 'g' ni '#'. GCC repite en cada vuelta las constantes del bucle de 8 en 8, y con
+ * vectores se salta el doble. El Mac sigue con el de 8.
+ * PT_CERCA: localidad de los prefetch de lo que se usa enseguida. Con 1, Neoverse y x86 lo dejan en la L3 o en la L2; los
+ * núcleos de Apple no hacen distinción.
+ * PT_RANGOS: desde cuántos hilos se hace el índice por rangos (K3). Con uno solo, en los de Apple son más instrucciones y
+ * no se gana nada. */
+#if defined(__x86_64__) && defined(__GNUC__)
+#include <emmintrin.h>
+#define PT_CERCA 3
+#define PT_RANGOS 1
+static inline bool pt_nada_en_16(const uint8_t *p) {
+    const __m128i v = _mm_loadu_si128((const __m128i *)(const void *)p);
+    return _mm_movemask_epi8(_mm_or_si128(_mm_cmpeq_epi8(v, _mm_set1_epi8('g')), _mm_cmpeq_epi8(v, _mm_set1_epi8('#')))) == 0;
+}
+#elif defined(__aarch64__) && defined(__GNUC__) && !defined(__APPLE__)
+#include <arm_neon.h>
+#define PT_CERCA 3
+#define PT_RANGOS 1
+static inline bool pt_nada_en_16(const uint8_t *p) {
+    const uint8x16_t v = vld1q_u8(p);
+    const uint8x16_t s = vorrq_u8(vceqq_u8(v, vdupq_n_u8('g')), vceqq_u8(v, vdupq_n_u8('#')));
+    return vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(s), 4)), 0) == 0;
+}
+#else
+#define PT_CERCA 1
+#define PT_RANGOS 2
+#define pt_nada_en_16(p) false
+#endif
+
+/* El número que empieza en b[i], en *v (0 si no lo hay). Devuelve por dónde acaba. */
+static inline size_t pt_cifras(const uint8_t *b, size_t i, size_t fin, uint64_t *v) {
+    uint64_t x = 0;
+    unsigned c;
+    for (; i < fin && (c = (unsigned)b[i] - '0') <= 9u; i++) x = x * 10u + c;
+    *v = x;
+    return i;
+}
+
 /* Returns 0=not page/pages, 1=confirmed top-level /Type /Page leaf, 2=general candidate */
 static inline int slice_maybe_page_ex(const uint8_t *p, size_t n) {
     if (n < 5) return 0;
@@ -3727,6 +3765,8 @@ static inline int slice_maybe_page_ex(const uint8_t *p, size_t n) {
     const uint64_t lo = 0x0101010101010101ULL;
     const uint64_t hi = 0x8080808080808080ULL;
     while (cur + 8 <= end) {
+        while (end - cur >= 16 && pt_nada_en_16(cur)) cur += 16;
+        if (cur + 8 > end) break;
         uint64_t w;
         memcpy(&w, cur, 8);
         uint64_t xG = w ^ maskG;
@@ -4080,25 +4120,26 @@ kripta_k7_ready:
     bool sorted = true;
     size_t prev_ooff = 0;
     for (int i = 0; i < (int)n_objs; i++) {
-        while (hpos < hdr_limit && is_pdf_ws(dec_buf[hpos])) hpos++;
-        if (hpos < hdr_limit && dec_buf[hpos] >= '0' && dec_buf[hpos] <= '9') {
-            uint64_t onum = 0;
-            while (hpos < hdr_limit && dec_buf[hpos] >= '0' && dec_buf[hpos] <= '9') {
-                onum = onum * 10u + (uint64_t)(dec_buf[hpos++] - '0');
-            }
-            while (hpos < hdr_limit && is_pdf_ws(dec_buf[hpos])) hpos++;
-            if (hpos < hdr_limit && dec_buf[hpos] >= '0' && dec_buf[hpos] <= '9') {
-                uint64_t ooff = 0;
-                while (hpos < hdr_limit && dec_buf[hpos] >= '0' && dec_buf[hpos] <= '9') {
-                    ooff = ooff * 10u + (uint64_t)(dec_buf[hpos++] - '0');
-                }
-                sc->obj_nums[i] = (int)onum;
-                sc->obj_offs[i] = (size_t)ooff;
-                if (i > 0 && (size_t)ooff < prev_ooff) sorted = false;
-                prev_ooff = (size_t)ooff;
+        /* Lo corriente, sin tocar hpos, que pasa por la memoria: skip_ws_comments y parse_uint_token toman su dirección. */
+        uint64_t num, off;
+        size_t h = hpos, desde;
+        while (h < hdr_limit && is_pdf_ws(dec_buf[h])) h++;
+        desde = h;
+        h = pt_cifras(dec_buf, h, hdr_limit, &num);
+        if (h > desde) {
+            while (h < hdr_limit && is_pdf_ws(dec_buf[h])) h++;
+            desde = h;
+            h = pt_cifras(dec_buf, h, hdr_limit, &off);
+            if (h > desde) {
+                hpos = h;
+                sc->obj_nums[i] = (int)num;
+                sc->obj_offs[i] = (size_t)off;
+                if (i > 0 && (size_t)off < prev_ooff) sorted = false;
+                prev_ooff = (size_t)off;
                 continue;
             }
         }
+        hpos = h;
         /* General fallback for comments or unusual whitespace */
         skip_ws_comments(dec_buf, hdr_limit, &hpos);
         int64_t onum = 0, ooff = 0;
@@ -4143,9 +4184,9 @@ kripta_k7_ready:
 #if defined(__GNUC__) || defined(__clang__)
         if (k + 16 < n_cands) {
             int p_onum = sc->cands[k + 16].onum;
-            if (doc->xref32) __builtin_prefetch(&doc->xref32[p_onum], 0, 1);
-            else __builtin_prefetch(&doc->xref[p_onum], 0, 1);
-            __builtin_prefetch(&ctx->nodes[p_onum], 1, 1);
+            if (doc->xref32) __builtin_prefetch(&doc->xref32[p_onum], 0, PT_CERCA);
+            else __builtin_prefetch(&doc->xref[p_onum], 0, PT_CERCA);
+            __builtin_prefetch(&ctx->nodes[p_onum], 1, PT_CERCA);
         }
 #endif
         pt_cand c = sc->cands[k];
@@ -4553,6 +4594,10 @@ static void *k3_check(void *arg) {
     const int cap = ctx->doc->xref_cap, n = ctx->doc->page_count;
     for (int i = r->begin; i < r->end; i++) {
         const int node = (int)(k3_get(ctx, i) & K3_ID);
+        if (i + 32 < r->end) {
+            const int luego = (int)(k3_get(ctx, i + 32) & K3_ID);
+            if (luego < cap) __builtin_prefetch(&ctx->nodes[luego], 0, PT_CERCA);
+        }
         if (!node) continue;
         if (node >= cap) return NULL;
         const uint64_t v = ctx->nodes[node];
@@ -4591,7 +4636,7 @@ static bool k3_index(pt_scan_ctx *ctx, int *pages, bp_page_tree_index *idx,
                      const res_rec *res, int ns) {
     if (!ctx->k3_rank || !pages) return false;
     const int n = ctx->doc->page_count, nt = ctx->num_workers;
-    if (nt < 2 || nt > 64 || n < 1 || nm < 0 || nr < 0 || ns < 0 ||
+    if (nt < 1 || nt > 64 || n < 1 || nm < 0 || nr < 0 || ns < 0 ||
         nm > n || nr > n || ns > n || (nm && !mb) || (nr && !rot) || (ns && !res))
         return false;
     if ((int)(k3_get(ctx, 0) & K3_ID) != ctx->doc->pages_root_obj_num) return false;
@@ -4747,8 +4792,9 @@ static bool bp_build_page_tree_index(bp_doc *doc) {
     }
 
 #ifdef KRIPTA_K3
-    /* Require useful parallelism and bounded scratch before speculating. */
-    if (num_workers > 1 && n_stm > 0 && doc->page_count >= 128 * num_workers &&
+    /* Bounded scratch before speculating. Con un solo hilo también compensa en Linux: el recorrido en profundidad
+     * espera a la memoria en cada nodo para saber cuál es el siguiente, y por rangos las esperas se solapan. */
+    if (num_workers >= PT_RANGOS && n_stm > 0 && doc->page_count >= 128 * num_workers &&
         doc->page_count < cap && (size_t)doc->page_count <= SIZE_MAX / sizeof(*ctx.k3_rank)) {
         const size_t bytes = (size_t)doc->page_count * sizeof(*ctx.k3_rank);
         if (!doc->mem_budget_bytes || bytes <= doc->mem_budget_bytes / 16) {
