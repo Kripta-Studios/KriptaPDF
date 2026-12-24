@@ -3496,6 +3496,24 @@ static int bp_guion_efectivo(const double *dash_arr, int dash_len, double scale,
     return 0;
 }
 
+/* fn con cada una de las n tareas de base (como mucho 64), a la vez. */
+static void trazo_lanzar(void *(*fn)(void *), void *base, size_t tam, int n) {
+#if defined(KRIPTA_V4P)
+    bp_v4_lanzar(fn, base, tam, n); /* en el grupo persistente */
+#else
+    pthread_t threads[64];
+    bool thread_ok[64] = {0};
+    for (int i = 1; i < n; i++) {
+        thread_ok[i] = bp_pthread_create_small(&threads[i], fn, (char *)base + (size_t)i * tam) == 0;
+        if (!thread_ok[i]) fn((char *)base + (size_t)i * tam);
+    }
+    fn(base);
+    for (int i = 1; i < n; i++) {
+        if (thread_ok[i]) pthread_join(threads[i], NULL);
+    }
+#endif
+}
+
 #if defined(KRIPTA_V4G)
 /* V4G (Kripta Studios, 2026-12-18): trazos rectos por franjas. */
 #include "kripta_trazo_guiones_franjas.inc"
@@ -4195,24 +4213,6 @@ static bool bp_guiones_largo_tender(const bp_path *path, bp_mat ctm, const bp_gu
 sin_memoria:
     free(segs);
     return false;
-}
-
-/* fn con cada una de las n tareas de base (como mucho 64), a la vez. */
-static void trazo_lanzar(void *(*fn)(void *), void *base, size_t tam, int n) {
-#if defined(KRIPTA_V4P)
-    bp_v4_lanzar(fn, base, tam, n); /* en el grupo persistente */
-#else
-    pthread_t threads[64];
-    bool thread_ok[64] = {0};
-    for (int i = 1; i < n; i++) {
-        thread_ok[i] = bp_pthread_create_small(&threads[i], fn, (char *)base + (size_t)i * tam) == 0;
-        if (!thread_ok[i]) fn((char *)base + (size_t)i * tam);
-    }
-    fn(base);
-    for (int i = 1; i < n; i++) {
-        if (thread_ok[i]) pthread_join(threads[i], NULL);
-    }
-#endif
 }
 
 #include "kripta_trazo_area.inc" /* el relleno del contorno de un trazo, por área exacta */

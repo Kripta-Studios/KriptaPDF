@@ -221,8 +221,8 @@ typedef struct bp_v4g_franja {
     int y0, y1;
 } bp_v4g_franja;
 
-bp_trama *bp_rast_v4_tramas(const bp_surface *surf, const bp_v4_trazo *t, int n) {
-    return n > 1 ? bp_tramas_preparar(surf, t, n, bp_v4g_leer) : NULL;
+bp_trama *bp_rast_v4_tramas(const bp_surface *surf, const bp_v4_trazo *t, int n, int hilos) {
+    return n > 1 ? bp_tramas_preparar(surf, t, n, bp_v4g_leer, hilos) : NULL;
 }
 
 void bp_rast_v4_filas(bp_surface *surf, const bp_trama *tr, const bp_v4_trazo *t, int n, int y0, int y1) {
@@ -249,7 +249,7 @@ void bp_rast_v4_pintar(bp_surface *surf, const bp_v4_trazo *t, int n, int num_th
     int nb = num_threads;
     if (nb > BP_V4G_MAX_FRANJAS) nb = BP_V4G_MAX_FRANJAS;
     if (nb > h / BP_V4G_MIN_FILAS) nb = h / BP_V4G_MIN_FILAS;
-    bp_trama *tramas = bp_rast_v4_tramas(surf, t, n);
+    bp_trama *tramas = bp_rast_v4_tramas(surf, t, n, num_threads);
     if (n < BP_V4G_MIN_LOTE || nb < 2) {
         if (tramas) {
             bp_rast_v4_filas(surf, tramas, t, n, 0, h);

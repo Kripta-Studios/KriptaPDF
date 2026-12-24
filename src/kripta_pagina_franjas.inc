@@ -656,7 +656,7 @@ static void a70_serie_pintar(a70_reg *r, const bp_v4_trazo *t, int n, int num_th
         return;
     }
     memcpy(op + 1, t, bytes);
-    bp_trama *tramas = bp_rast_v4_tramas(r->surf, (const bp_v4_trazo *)(op + 1), n); /* they point to the copy */
+    bp_trama *tramas = bp_rast_v4_tramas(r->surf, (const bp_v4_trazo *)(op + 1), n, 1); /* they point to the copy */
     op->tramas = tramas;
     op->n = n;
     a70_commit(r, op);

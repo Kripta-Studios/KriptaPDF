@@ -42,7 +42,8 @@ typedef struct bp_trama {
 } bp_trama;
 /* El trazo i de una lista; NULL si no es un trazo. */
 typedef const bp_v4_trazo *(*bp_trama_leer)(const void *, int);
-bp_trama *bp_tramas_preparar(const bp_surface *s, const void *items, int n, bp_trama_leer leer);
+/* Las series de los n trazos de items, preparadas con hasta hilos hilos. */
+bp_trama *bp_tramas_preparar(const bp_surface *s, const void *items, int n, bp_trama_leer leer, int hilos);
 void bp_tramas_liberar(bp_trama *g);
 /* Cada trozo de memoria de la lista, a soltar(con, trozo, bytes). */
 void bp_tramas_soltar(bp_trama *g, void (*soltar)(void *, void *, size_t), void *con);
@@ -62,7 +63,7 @@ bool bp_rast_v4_preparar(const bp_path *path, bp_mat ctm, double line_width, int
  * orden y con los mismos operandos que en K0; las franjas solo reparten filas. */
 void bp_rast_v4_pintar(bp_surface *surf, const bp_v4_trazo *t, int n, int num_threads);
 /* Lo mismo, por partes: las series de los n trazos, y sus filas [y0, y1). */
-bp_trama *bp_rast_v4_tramas(const bp_surface *surf, const bp_v4_trazo *t, int n);
+bp_trama *bp_rast_v4_tramas(const bp_surface *surf, const bp_v4_trazo *t, int n, int hilos);
 void bp_rast_v4_filas(bp_surface *surf, const bp_trama *tramas, const bp_v4_trazo *t, int n, int y0, int y1);
 
 #endif /* KRIPTA_V4_H */

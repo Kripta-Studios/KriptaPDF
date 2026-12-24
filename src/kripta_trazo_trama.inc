@@ -27,6 +27,7 @@
 /* Bordes por tramos que se integran en un píxel. Con más, muchos trazos se amontonan en él, casi no queda papel que asome, y
  * cada uno se compone con su área: el trabajo por píxel no crece más deprisa que pintándolos sueltos. */
 #define TRAMA_TRABAJO 64
+#define TRAMA_REPARTO 256            /* con menos rectas en total, un hilo prepara todas las series */
 #define TRAMA_MAX 65536              /* trazos de una serie; el siguiente empieza otra */
 
 typedef struct trama_recta {
@@ -55,6 +56,11 @@ typedef struct trama_curva {
     double z, a, b, c;
 } trama_curva;
 
+/* Donde el alfa cambia, y cuánto. */
+typedef struct trama_salto {
+    double z, salto;
+} trama_salto;
+
 struct bp_trama_datos {
     double nx, ny;                   /* nx >= 0 */
     double semi, plano, pendiente, cola; /* la proyección de un píxel en la normal: un trapecio */
@@ -64,19 +70,45 @@ struct bp_trama_datos {
     trama_curva *curva;              /* si todas atraviesan la superficie; si no, NULL */
 };
 
-static int trama_por_z(const void *p, const void *q) {
-    const double a = ((const trama_borde *)p)->z, b = ((const trama_borde *)q)->z;
-    return (a > b) - (a < b);
+typedef struct trama_clave {
+    double z;
+    int i;
+} trama_clave;
+
+static int trama_por_clave(const void *p, const void *q) {
+    const trama_clave *a = (const trama_clave *)p, *b = (const trama_clave *)q;
+    if (a->z != b->z) return a->z < b->z ? -1 : 1;
+    return (a->i > b->i) - (a->i < b->i);
 }
 
-static int trama_curva_por_z(const void *p, const void *q) {
-    const double a = ((const trama_curva *)p)->z, b = ((const trama_curva *)q)->z;
-    return (a > b) - (a < b);
-}
-
-static int trama_por_lo(const void *p, const void *q) {
-    const double a = ((const trama_recta *)p)->lo, b = ((const trama_recta *)q)->lo;
-    return (a > b) - (a < b);
+/* Las m rectas de v, por lo. Suelen venir ya en orden, o en el contrario. Devuelve v u otra memoria en su lugar; sin memoria
+ * suelta v y da NULL. */
+static trama_recta *trama_ordenar(trama_recta *v, int m) {
+    int sube = 1, baja = 1;
+    while (sube < m && v[sube - 1].lo <= v[sube].lo) sube++;
+    if (sube >= m) return v;
+    while (baja < m && v[baja - 1].lo > v[baja].lo) baja++;
+    if (baja >= m) {
+        for (int a = 0, b = m - 1; a < b; a++, b--) {
+            const trama_recta t = v[a];
+            v[a] = v[b];
+            v[b] = t;
+        }
+        return v;
+    }
+    trama_clave *k = (trama_clave *)malloc((size_t)m * sizeof(*k));
+    trama_recta *w = (trama_recta *)malloc((size_t)m * sizeof(*w));
+    if (k && w) {
+        for (int i = 0; i < m; i++) k[i] = (trama_clave){v[i].lo, i};
+        qsort(k, (size_t)m, sizeof(*k), trama_por_clave);
+        for (int i = 0; i < m; i++) w[i] = v[k[i].i];
+    } else {
+        free(w);
+        w = NULL;
+    }
+    free(k);
+    free(v);
+    return w;
 }
 
 /* La recta en la serie de normal (nx, ny). */
@@ -111,56 +143,72 @@ static inline double trama_alfa(int son, int opacas, double tinta) {
  * del píxel que lo ha pasado, que es de segundo grado al entrar y al salir y lineal en medio: cuatro cambios de curva. false
  * sin memoria. */
 static bool trama_perfil(struct bp_trama_datos *d) {
-    const size_t bordes = 2u * (size_t)d->n;
-    trama_borde *v = (trama_borde *)malloc(bordes * sizeof(*v));
-    trama_curva *q = (trama_curva *)malloc(4u * bordes * sizeof(*q));
-    if (!v || !q) {
-        free(v);
-        free(q);
-        return false;
+    const int n_rectas = d->n;
+    trama_salto *p = (trama_salto *)malloc(2u * (size_t)n_rectas * sizeof(*p));
+    if (!p) return false;
+    /* las rectas ya van por lo, y con el mismo grosor también por hi: basta con mezclar los dos bordes */
+    trama_clave *porhi = NULL;
+    for (int i = 1; i < n_rectas; i++) {
+        if (d->recta[i - 1].hi <= d->recta[i].hi) continue;
+        porhi = (trama_clave *)malloc((size_t)n_rectas * sizeof(*porhi));
+        if (!porhi) {
+            free(p);
+            return false;
+        }
+        for (int k = 0; k < n_rectas; k++) porhi[k] = (trama_clave){d->recta[k].hi, k};
+        qsort(porhi, (size_t)n_rectas, sizeof(*porhi), trama_por_clave);
+        break;
     }
-    size_t m = 0, n = 0;
-    for (int i = 0; i < d->n; i++) {
-        const trama_recta *t = &d->recta[i];
-        v[m++] = (trama_borde){.z = t->lo, .tinta = t->tinta, .opacas = t->opaca, .son = 1};
-        v[m++] = (trama_borde){.z = t->hi, .tinta = -t->tinta, .opacas = -(int)t->opaca, .son = -1};
-    }
-    qsort(v, m, sizeof(*v), trama_por_z);
+    size_t saltos = 0;
     double tinta = 0.0, antes = 0.0;
     int son = 0, opacas = 0;
-    for (size_t k = 0; k < m;) {
-        const double z = v[k].z;
-        do {
-            tinta += v[k].tinta;
-            opacas += v[k].opacas;
-            son += v[k].son;
-            k++;
-        } while (k < m && v[k].z == z);
+    for (int i = 0, j = 0; j < n_rectas;) {
+        const trama_recta *cierra = &d->recta[porhi ? porhi[j].i : j];
+        const double z = i < n_rectas && d->recta[i].lo < cierra->hi ? d->recta[i].lo : cierra->hi;
+        for (; i < n_rectas && d->recta[i].lo == z; i++) {
+            tinta += d->recta[i].tinta;
+            opacas += d->recta[i].opaca;
+            son++;
+        }
+        while (!(cierra->hi > z)) { /* así avanza siempre, también con un NaN (recta_area_vale no los deja pasar) */
+            tinta -= cierra->tinta;
+            opacas -= cierra->opaca;
+            son--;
+            if (++j == n_rectas) break;
+            cierra = &d->recta[porhi ? porhi[j].i : j];
+        }
         if (son == 0) tinta = 0.0;
         const double a = trama_alfa(son, opacas, tinta), salto = a - antes;
         antes = a;
-        if (salto == 0.0) continue;
-        if (d->cola > 0.0) {
-            q[n++] = (trama_curva){z - d->semi, 0.0, 0.0, salto * d->cola};
-            q[n++] = (trama_curva){z - d->plano, 0.0, 0.0, -salto * d->cola};
-            q[n++] = (trama_curva){z + d->plano, 0.0, 0.0, -salto * d->cola};
-            q[n++] = (trama_curva){z + d->semi, 0.0, 0.0, salto * d->cola};
-        } else {
-            q[n++] = (trama_curva){z - d->semi, 0.0, salto * d->pendiente, 0.0};
-            q[n++] = (trama_curva){z + d->semi, 0.0, -salto * d->pendiente, 0.0};
-        }
+        if (salto != 0.0) p[saltos++] = (trama_salto){z, salto};
     }
-    free(v);
-    qsort(q, n, sizeof(*q), trama_curva_por_z);
-    for (size_t k = 1; k < n; k++) { /* de los cambios a las curvas */
-        const trama_curva *p = &q[k - 1];
-        const double t = q[k].z - p->z;
-        q[k].a = p->a + t * (p->b + t * p->c);
-        q[k].b += p->b + 2.0 * t * p->c;
-        q[k].c += p->c;
-        if (fabs(q[k].c) < 1e-9 * d->cola) q[k].c = 0.0; /* lo que queda de sumar y restar lo mismo */
-        if (q[k].c == 0.0 && fabs(q[k].b) < 1e-9) q[k].b = 0.0;
+    free(porhi);
+    trama_curva *q = (trama_curva *)malloc(4u * saltos * sizeof(*q) + 1u);
+    if (!q) {
+        free(p);
+        return false;
     }
+    /* cada salto cambia la curva en los mismos sitios respecto a él: tantas listas ya en orden como sitios */
+    const int listas = d->cola > 0.0 ? 4 : 2;
+    const double paso[4] = {-d->semi, listas == 4 ? -d->plano : d->semi, d->plano, d->semi};
+    size_t va[4] = {0, 0, 0, 0}, n = 0;
+    double z[4];
+    for (int l = 0; l < 4; l++) z[l] = l < listas && saltos ? p[0].z + paso[l] : INFINITY;
+    trama_curva r = {0.0, 0.0, 0.0, 0.0};
+    for (const size_t total = saltos * (size_t)listas; n < total; n++) {
+        const int a = z[1] < z[0] ? 1 : 0, b = z[3] < z[2] ? 3 : 2, l = z[b] < z[a] ? b : a;
+        const double t = n ? z[l] - r.z : 0.0, salto = p[va[l]].salto;
+        r.z = z[l];
+        r.a += t * (r.b + t * r.c);
+        r.b += 2.0 * t * r.c;
+        if (listas == 4) r.c += l == 0 || l == 3 ? salto * d->cola : -salto * d->cola;
+        else r.b += l == 0 ? salto * d->pendiente : -salto * d->pendiente;
+        if (fabs(r.c) < 1e-9 * d->cola) r.c = 0.0; /* lo que queda de sumar y restar lo mismo */
+        if (r.c == 0.0 && fabs(r.b) < 1e-9) r.b = 0.0;
+        q[n] = r;
+        z[l] = ++va[l] < saltos ? p[va[l]].z + paso[l] : INFINITY;
+    }
+    free(p);
     d->curva = q;
     d->curvas = (int)n;
     return true;
@@ -196,41 +244,46 @@ bool bp_trama_sigue(const bp_v4_trazo *primero, int n, const bp_v4_trazo *t) {
     return trama_paralela(t, nx, ny);
 }
 
-/* La serie que empieza en el trazo i; *fin, el primero que no es suyo. NULL si no hay nada que juntar, o sin memoria. */
-static struct bp_trama_datos *trama_serie(const bp_surface *s, const void *items, int n, bp_trama_leer leer, int i, int *fin) {
+/* Los trazos [desde, hasta) forman una serie; datos: lo que da trama_serie. */
+typedef struct trama_tramo {
+    int desde, hasta;
+    struct bp_trama_datos *datos;
+} trama_tramo;
+
+/* El primer trazo que no es de la serie que empieza en el i. */
+static int trama_fin(const void *items, int n, bp_trama_leer leer, int i) {
     const bp_v4_trazo *t = leer(items, i);
     double nx, ny;
     trama_normal(t, &nx, &ny);
-    trama_recta otra;
-    *fin = i + 1;
+    int j = i + 1;
+    if (!trama_paralela(t, nx, ny)) return j;
+    for (; j < n && j - i < TRAMA_MAX; j++) {
+        const bp_v4_trazo *q = leer(items, j);
+        if (!q || q->corta || !trama_tinta(t, q) || !trama_paralela(q, nx, ny)) break;
+    }
+    return j;
+}
+
+/* Prepara la serie de los trazos [i, fin). NULL si no hay nada que juntar, o sin memoria. */
+static struct bp_trama_datos *trama_serie(const bp_surface *s, const void *items, bp_trama_leer leer, int i, int fin) {
+    const bp_v4_trazo *t = leer(items, i);
+    double nx, ny;
+    trama_normal(t, &nx, &ny);
     /* el recorrido de la superficie en la dirección de las rectas */
     const double u0 = fmin(0.0, -ny * s->w), u1 = fmax(0.0, -ny * s->w) + nx * s->h;
     bool atraviesan = true;
-    trama_recta *v = NULL;
-    int cap = 0, m = 0;
-    for (int j = i; j < n && j - i < TRAMA_MAX; j++) {
-        const bp_v4_trazo *q = leer(items, j);
-        if (!q || (q->corta && j > i) || !trama_tinta(t, q) || !trama_paralela(q, nx, ny)) break;
-        trama_medir(s, q, nx, ny, &otra);
-        *fin = j + 1;
-        if (m == cap) {
-            if (j == i && j + 1 < n) { /* lo normal es que el siguiente ya no sea de la serie */
-                const bp_v4_trazo *z = leer(items, j + 1);
-                if (!z || z->corta || !trama_tinta(t, z) || !trama_paralela(z, nx, ny)) return NULL;
-            }
-            cap = cap ? 2 * cap : 16;
-            trama_recta *mayor = (trama_recta *)realloc(v, (size_t)cap * sizeof(*v));
-            if (!mayor) {
-                free(v);
-                return NULL;
-            }
-            v = mayor;
-        }
-        if (otra.y0 >= otra.y1) continue;
-        atraviesan = atraviesan && otra.u0 <= u0 && otra.u1 >= u1 && otra.hi - otra.lo - 2.0 * otra.h <= TRAMA_DESVIO;
-        v[m++] = otra;
+    trama_recta *v = (trama_recta *)malloc((size_t)(fin - i) * sizeof(*v));
+    if (!v) return NULL;
+    int m = 0;
+    for (int j = i; j < fin; j++) {
+        trama_recta *q = &v[m];
+        trama_medir(s, leer(items, j), nx, ny, q);
+        if (q->y0 >= q->y1) continue;
+        atraviesan = atraviesan && q->u0 <= u0 && q->u1 >= u1 && q->hi - q->lo - 2.0 * q->h <= TRAMA_DESVIO;
+        m++;
     }
-    qsort(v, (size_t)m, sizeof(*v), trama_por_lo);
+    v = trama_ordenar(v, m);
+    if (!v) return NULL;
     bool alguna = false;
     for (int k = 1, lejos = 0; k < m; k++) { /* lejos: la que llega más allá de las anteriores */
         if (v[k].lo < v[lejos].hi + TRAMA_CERCA) alguna = v[k].junta = v[lejos].junta = true;
@@ -250,31 +303,68 @@ static struct bp_trama_datos *trama_serie(const bp_surface *s, const void *items
     return d;
 }
 
-bp_trama *bp_tramas_preparar(const bp_surface *s, const void *items, int n, bp_trama_leer leer) {
-    bp_trama *primera = NULL, **cola = &primera;
+typedef struct trama_reparto {
+    const bp_surface *s;
+    const void *items;
+    bp_trama_leer leer;
+    trama_tramo *tramo;
+    int n, sig;                      /* sig: la siguiente por hacer; atómico */
+} trama_reparto;
+
+static void *trama_tarea(void *arg) {
+    trama_reparto *r = (trama_reparto *)arg;
+    for (int k; (k = __atomic_fetch_add(&r->sig, 1, __ATOMIC_RELAXED)) < r->n;) {
+        trama_tramo *t = &r->tramo[k];
+        t->datos = trama_serie(r->s, r->items, r->leer, t->desde, t->hasta);
+    }
+    return NULL;
+}
+
+bp_trama *bp_tramas_preparar(const bp_surface *s, const void *items, int n, bp_trama_leer leer, int hilos) {
     if (s->premul) return NULL;
+    trama_reparto r = {.s = s, .items = items, .leer = leer};
+    int cap = 0, rectas = 0;
     for (int i = 0; i < n;) {
         const bp_v4_trazo *t = leer(items, i);
         if (!t || !(t->area || t->fina) || t->bm != BP_BM_NORMAL) {
             i++;
             continue;
         }
-        int fin;
-        struct bp_trama_datos *d = trama_serie(s, items, n, leer, i, &fin);
-        bp_trama *g = d ? (bp_trama *)malloc(sizeof(*g)) : NULL;
-        if (g) {
-            *g = (bp_trama){.desde = i, .hasta = fin, .y0 = s->h, .datos = d};
-            for (int k = 0; k < d->n; k++) {
-                if (d->recta[k].y0 < g->y0) g->y0 = d->recta[k].y0;
-                if (d->recta[k].y1 > g->y1) g->y1 = d->recta[k].y1;
+        const int fin = trama_fin(items, n, leer, i);
+        if (fin - i > 1) {
+            if (r.n == cap) {
+                cap = cap ? 2 * cap : 16;
+                trama_tramo *mayor = (trama_tramo *)realloc(r.tramo, (size_t)cap * sizeof(*mayor));
+                if (!mayor) break; /* las que faltan, sueltas */
+                r.tramo = mayor;
             }
-            *cola = g;
-            cola = &g->sig;
-        } else if (d) {
-            trama_soltar(d);
+            r.tramo[r.n++] = (trama_tramo){.desde = i, .hasta = fin};
+            rectas += fin - i;
         }
         i = fin;
     }
+    /* cada serie es independiente de las demás */
+    const int nt = rectas < TRAMA_REPARTO ? 1 : (hilos < r.n ? hilos : r.n);
+    if (nt > 1) trazo_lanzar(trama_tarea, &r, 0, nt < 64 ? nt : 64);
+    else (void)trama_tarea(&r);
+    bp_trama *primera = NULL, **cola = &primera;
+    for (int i = 0; i < r.n; i++) {
+        struct bp_trama_datos *d = r.tramo[i].datos;
+        if (!d) continue;
+        bp_trama *g = (bp_trama *)malloc(sizeof(*g));
+        if (!g) {
+            trama_soltar(d);
+            continue;
+        }
+        *g = (bp_trama){.desde = r.tramo[i].desde, .hasta = r.tramo[i].hasta, .y0 = s->h, .datos = d};
+        for (int k = 0; k < d->n; k++) {
+            if (d->recta[k].y0 < g->y0) g->y0 = d->recta[k].y0;
+            if (d->recta[k].y1 > g->y1) g->y1 = d->recta[k].y1;
+        }
+        *cola = g;
+        cola = &g->sig;
+    }
+    free(r.tramo);
     return primera;
 }
 

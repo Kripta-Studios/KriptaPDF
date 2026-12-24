@@ -499,7 +499,7 @@ static void bp_bg1_vaciar(bp_bg1_lienzo *ld, bool final) {
     double *snaps = NULL;
     /* Geometría de cada trazo (en serie, es poco) y sus sumas por fila (en paralelo por trazos). */
     size_t nsnap = 0;
-    if (ld->trazos > 1) ld->tramas = bp_tramas_preparar(surf, ld->it, ld->n, bp_ld_leer_trazo);
+    if (ld->trazos > 1) ld->tramas = bp_tramas_preparar(surf, ld->it, ld->n, bp_ld_leer_trazo, ld->num_threads);
     const bp_trama *tr = ld->tramas;
     /* Un trazo normal sobre un píxel opaco conserva su alfa. Mientras sea así en todo el lienzo no hay
      * que comprobarlo en cada píxel. Al reabrir el lienzo ya no se sabe qué hay en la superficie. */
