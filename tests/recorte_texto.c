@@ -6,7 +6,8 @@
  *     (nota 2 de ISO 32000-2, 9.3.6);
  *   - sin incrustar, el PDF no dice en qué sentido giran sus glifos: se solapen como se solapen, no se quitan nada. Las
  *     caras son las dos de antes, en una carpeta propia, y las de reserva del motor.
- * En los modos 7 y 5, en una cadena y en varias del mismo BT/ET, con 1 y con 8 hilos. Sale con 0 si todo va bien. */
+ * En los modos 7 y 5, en una cadena y en varias del mismo BT/ET, con 1 y con 8 hilos.
+ * Un texto de menos de medio píxel, que no deja tinta, también recorta: de lo que sigue a su ET no queda más que él. Sale con 0 si todo va bien. */
 #include "prueba.h"
 
 enum { LADO = 100 };
@@ -154,6 +155,33 @@ static void pagina(bp_doc *d, int i, uint8_t px[LADO * LADO * 4]) {
 
 static bool azul(const uint8_t *p) { return p[0] == 0 && p[1] == 0 && p[2] == 255; }
 
+static void diminuto(void) {
+    static const char *const textos[] = {"BT /S 0.4 Tf 7 Tr 50 50 Td (S) Tj ET", "BT 7 Tr /S 0.4 Tf 1 0 0 1 50 50 Tm (S) Tj ET",
+                                         "BT /S 40 Tf 7 Tr 0.01 0 0 0.01 50 50 Tm [(S) 10 (S)] TJ ET",
+                                         "BT /S 0.1 Tf 7 Tr 50 50 Td (S) Tj ET", "BT /S 0 Tf 7 Tr 50 50 Td (S) Tj ET"};
+    enum { N = sizeof(textos) / sizeof(textos[0]) };
+    pdf p = {0};
+    pdf_arbol(&p, N, 3, 2);
+    for (int i = 0; i < N; i++) {
+        char c[160];
+        snprintf(c, sizeof(c), "%s 0 0 1 rg 0 0 100 100 re f", textos[i]);
+        pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents %d 0 R /Resources << /Font <<"
+                       " /S << /Type /Font /Subtype /Type1 /BaseFont /Symbol >> >> >> >>", 4 + 2 * i);
+        pdf_contenido(&p, c);
+    }
+    pdf_acabar(&p);
+    bp_doc *d = pdf_abrir(&p);
+    for (int i = 0; i < N; i++) {
+        static uint8_t px[LADO * LADO * 4];
+        pagina(d, i, px);
+        int tinta = 0;
+        for (int k = 0; k < LADO * LADO; k++) tinta += px[4 * k] < 128;
+        COMPROBAR(tinta <= 1, "%s: no recorta, quedan %d píxeles", textos[i], tinta);
+    }
+    bp_close(d);
+    pdf_liberar(&p);
+}
+
 int main(void) {
     static uint8_t px[3][LADO * LADO * 4];
     texto t[2] = {truetype(true), truetype(false)};
@@ -190,5 +218,6 @@ int main(void) {
     pdf_liberar(&p);
     for (int i = 0; i < NCARAS; i++) remove(caras[i].fichero);
     for (int k = 0; k < 2; k++) free(t[k].b);
+    diminuto();
     return resultado("recorte_texto");
 }

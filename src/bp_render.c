@@ -3906,6 +3906,7 @@ static bool bp_next_op_is_ET_cr(const uint8_t **pp, const uint8_t **pend, bp_con
 static inline bool bp_text_is_subpixel(const bp_gstate *gs) {
     if (gs->t3_font) return false; /* un CharProc puede pintar fuera del cuerpo nominal */
     /* Un cuerpo negativo invierte ambos ejes al dibujar los glifos (ISO 32000-1, 9.4.4). */
+    if (gs->render_mode >= 4) return false; /* aunque no deje tinta, recorta lo que sigue a su ET (9.3.6) */
     if (gs->font_size == 0.0) return true;
     double c = gs->tm.c * gs->ctm.a + gs->tm.d * gs->ctm.c;
     double d = gs->tm.c * gs->ctm.b + gs->tm.d * gs->ctm.d;
