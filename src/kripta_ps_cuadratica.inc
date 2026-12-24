@@ -556,10 +556,10 @@ static void kp3_decidir(const kp2_plan *p, const kp2_plan *tr, uint64_t n, int m
 }
 #undef kp3_fijo_v
 static void kp3_fijo_v(const kp2_plan *p, const kp2_plan *tr, uint64_t n, int m, const double *cu, const double *cv,
-                       const double *ix, const double *iy, int8_t *dec) {
-    if (__builtin_cpu_supports("avx512f")) kp3_fijo_v_8(p, tr, n, m, cu, cv, ix, iy, dec);
-    else if (__builtin_cpu_supports("avx2")) kp3_fijo_v_4(p, tr, n, m, cu, cv, ix, iy, dec);
-    else kp3_fijo_v_2(p, tr, n, m, cu, cv, ix, iy, dec);
+                       const double *ix, const double *iy, int8_t *dec, bool sondeo) {
+    if (__builtin_cpu_supports("avx512f")) kp3_fijo_v_8(p, tr, n, m, cu, cv, ix, iy, dec, sondeo);
+    else if (__builtin_cpu_supports("avx2")) kp3_fijo_v_4(p, tr, n, m, cu, cv, ix, iy, dec, sondeo);
+    else kp3_fijo_v_2(p, tr, n, m, cu, cv, ix, iy, dec, sondeo);
 }
 #undef kp3_escapar
 static void kp3_escapar(const kp2_plan *p, int K, int n, double *X, double *Y, const double *CU, const double *CV,

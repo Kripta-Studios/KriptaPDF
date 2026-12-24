@@ -10,7 +10,8 @@
  *     pasada, y lo que quede lo da kp2_correr. Antes de esa pasada, con abs o con otro coeficiente, se buscan regiones
  *     que el paso lleva dentro de sí mismas para bloques enteros de píxeles (kp3_encierra);
  *  4. el color sale de una tabla por cuenta de vueltas; cada casilla la rellena el intérprete la primera vez.
- * Los valores son los del intérprete: mismas operaciones IEEE en 3, y en 2 y en los certificados solo se deduce que el paso se cumple siempre.
+ * Las cuentas son las del intérprete: mismas operaciones IEEE en 3, y en 2 y en los certificados solo se deduce que el paso
+ * se cumple siempre. El color también, salvo donde la cuenta depende del redondeo de la entrada (kp3_horizonte).
  *
  * Interior. Con s = 1 si Y ← V + (Y² − X²) y s = −1 si Y ← V + (X² − Y²), y con k = 2s, z = s·Y + iX sigue z² + c con
  * c = s·V + iU (con k = −2s sería conj(z)² + c, y esto no vale). Sea α un punto fijo con multiplicador λ = 2α,
@@ -44,6 +45,11 @@
 #define KP3_BLOQUE 64           /* lado en píxeles de los bloques de kp3_por_bloques, como mucho */
 #define KP3_APLAZADOS (1 << 20) /* tope de puntos en espera (48 MB) */
 #define KP3_APLAZADO UINT32_MAX /* en lugar de la cuenta */
+#define KP3_DUDA 48             /* desde esta cuenta se comprueba si la cuenta depende del redondeo */
+#define KP3_DUDA_TOPE 10000     /* y hasta esta: más allá quedan pocos puntos */
+#define KP3_COPIA_TOPE 4096     /* vueltas de la repetición, como mucho: pocas pasan de aquí, y llenan mal los vectores */
+#define KP3_CERCA 3             /* si las dos cuentas se llevan esto o menos, vale la primera */
+#define KP3_CUANTILES 16        /* cuentas con las que se resume la distribución de un punto dudoso */
 #define KP3_LOTES 64            /* como los hilos de bp_render_shading_type1 */
 #define KP3_COLORES 65536       /* cuentas con casilla en la tabla de colores */
 #define KP3_L1 ((1.0 - 0x1.03p-13) * (1.0 - 0x1.03p-13))    /* |λ|² máximo con periodo 1 */
@@ -66,6 +72,8 @@ typedef struct kp3_lote {
     int32_t sigue[KP3_LOTE];
     uint8_t si[KP3_LOTE];
     kp3_region region;
+    int duda[KP3_LOTE];         /* puntos por comprobar, y la cuenta que tienen */
+    uint32_t primera[KP3_LOTE];
     double reg[64 * F1_L];      /* registros del intérprete de F1 (kp2_plan no admite más de 64) */
 } kp3_lote;
 
@@ -91,6 +99,7 @@ typedef struct kp3_plan {
     uint64_t total;             /* vueltas de todos los tramos */
     uint64_t antes;             /* las de todos menos el último */
     const kp2_plan *trampa;     /* la del último tramo, o NULL */
+    uint32_t duda;              /* se comprueban las cuentas de KP3_DUDA hasta esta (kp3_horizonte); 0, ninguna */
     bool cerrado;               /* salen de (0, 0) y z sigue z² + c: valen kp3_dentro y kp3_decidir */
     double s;
     kp3_color *col;             /* total + 1 casillas, o NULL */
@@ -243,6 +252,8 @@ static kp3_plan *kp3_nuevo(const sh_type1_ctx *sh) {
         return NULL;
     }
     if (P->total < KP3_COLORES) P->col = (kp3_color *)calloc((size_t)P->total + 1, sizeof(kp3_color));
+    /* Sin tabla, cada cuenta es una pasada del programa de color, que puede ser muy largo: no se repite ningún punto. */
+    if (!P->trampa && P->col) P->duda = P->total < KP3_DUDA_TOPE ? (uint32_t)P->total : KP3_DUDA_TOPE;
     return P;
 }
 
@@ -296,7 +307,7 @@ static int kp3_mirar(const kp3_plan *P, kp3_lote *B, int q, uint64_t h) {
     int8_t *dec = (int8_t *)B->si;
     uint64_t n = P->trampa ? P->antes - h : 0;
     if (P->cerrado) kp3_revisar(&P->c[0].p, P->trampa, n, q, CU, CV, IX, IY, dec);
-    else kp3_fijo_v(&P->c[0].p, P->trampa, n, q, CU, CV, IX, IY, dec);
+    else kp3_fijo_v(&P->c[0].p, P->trampa, n, q, CU, CV, IX, IY, dec, h < KP3_REVISA && !P->c[0].p.trap);
     int r = 0;
     for (int i = 0; i < q; i++) {
         if (dec[i]) {
@@ -451,16 +462,103 @@ static void kp3_contar(kp3_plan *P, kp3_lote *B) {
     if (m > 0 && !kp3_aplazar(P, B, m, hechas)) kp3_acabar(P, B, m, hechas);
 }
 
-static void kp3_volcar(const kp3_plan *P, kp3_lote *B) {
+/* U y V del paso en el punto i del lote. En la segunda pasada (junto), B->u ya las lleva. */
+static double kp3_termino(const kp3_plan *P, const kp3_lote *B, int i, int h, double fijo, double signo) {
+    if (h < 0) return fijo;
+    int k = P->de[P->sp - 1 - h];
+    return signo * (k < 0 ? P->val[P->sp - 1 - h] : B->u[k][i]);
+}
+
+/* Más allá del horizonte. En la frontera del conjunto la órbita dobla su error en cada vuelta, más o menos: pasadas unas
+ * decenas, en doble precisión no queda ni una cifra del punto de partida. El color exacto existe, pero pide miles de bits;
+ * la cuenta que sale es una muestra al azar entre las de los puntos que se redondean a la misma entrada. De esa
+ * distribución se pinta el color medio, que se acerca más al exacto que el de una muestra.
+ *
+ * Cada punto que escapa entre KP3_DUDA y KP3_DUDA_TOPE vueltas se repite con la entrada movida en la última cifra, que ya
+ * venía redondeada de la matriz, hasta KP3_COPIA_TOPE vueltas. La copia de un punto cuesta de media lo que él. Con las dos
+ * cuentas:
+ *  - Si se llevan KP3_CERCA o menos, vale la primera: a la entrada aún le quedan cifras, y la primera parte de más cerca.
+ *    Contra 1500 bits o más acierta el 65 % de las que se llevan una vuelta.
+ *  - Si la copia es del interior, la media de los dos colores.
+ *  - Si no, son dos muestras, m y m + d. Se toma que la órbita escapa con la misma probabilidad en cada vuelta, como en las
+ *    aplicaciones expansivas (Pianigiani y Yorke, 1979), y la cuenta sigue una exponencial desplazada. Sin saber nada antes
+ *    de su principio ni de su ritmo (previa 1/ritmo), la siguiente queda por debajo de m con probabilidad 1/3, y
+ *        P(y < m - d·t/2) = 1/(3(1 + t))        P(y > m + d·t) = 2/(3(1 + t)).
+ *    Las colas son muy largas, porque dos muestras dicen poco del ritmo, y con colores que crecen y se saturan estropearían
+ *    la media: se pintan KP3_CUANTILES cuentas del 75 % central (entre el 66 y el 90 % sale casi lo mismo). Las que se salen
+ *    de las cuentas posibles se quedan en m o en m + d: ni el interior ni las primeras vueltas se pintan sin haberlos visto. */
+static kp3_color kp3_esperado(const kp3_plan *P, uint32_t n0, uint32_t n1) {
+    const kp3_color a = kp3_de_cuenta(P, n0);
+    const double m = n0 < n1 ? n0 : n1, d = n0 < n1 ? n1 - n0 : n0 - n1;
+    if (d <= KP3_CERCA) return a;
+    if (n1 == P->total) {
+        const kp3_color b = kp3_de_cuenta(P, n1);
+        return (kp3_color){(a.r + b.r) / 2, (a.g + b.g) / 2, (a.b + b.b) / 2, 1};
+    }
+    kp3_color c = {0.0f, 0.0f, 0.0f, 1};
+    for (int i = 0; i < KP3_CUANTILES; i++) {
+        const double p = 0.125 + 0.75 * (i + 0.5) / KP3_CUANTILES;
+        double y = p < 1.0 / 3.0 ? m - 0.5 * d * (1.0 / (3.0 * p) - 1.0) : m + d * (2.0 / (3.0 * (1.0 - p)) - 1.0);
+        if (y < KP3_DUDA) y = m;
+        if (y > (double)P->total - 1.0) y = m + d;
+        const kp3_color q = kp3_de_cuenta(P, (uint64_t)(y + 0.5));
+        c.r += q.r; c.g += q.g; c.b += q.b;
+    }
+    c.r /= KP3_CUANTILES; c.g /= KP3_CUANTILES; c.b /= KP3_CUANTILES;
+    return c;
+}
+
+/* La entrada h del paso (kp3_termino) para la copia. Lo que no viene redondeado de la matriz no se mueve: ni una constante
+ * del programa ni un borde del dominio de la función, donde se recorta. */
+static double kp3_mover(const kp3_plan *P, int h, double v) {
+    const int k = h < 0 ? -1 : P->de[P->sp - 1 - h];
+    if (k < 0) return v;
+    const double *dom = P->fn->domain + 2 * k, e = fabs(v);
+    return e == fabs(dom[0]) || e == fabs(dom[1]) ? v : v * (1.0 + 0x1p-52);
+}
+
+static void kp3_horizonte(const kp3_plan *P, kp3_lote *B, int nd, bool junto) {
+    const sh_type1_ctx *sh = P->sh;
+    const kp2_plan *p = &P->c[0].p;
+    bool fast_opaque = (sh->alpha == 1.0f && sh->bm == BP_BM_NORMAL);
+    for (int j = 0; j < nd; j++) {
+        int i = B->duda[j];
+        B->v[0][j] = P->x0;
+        B->v[1][j] = P->y0;
+        B->v[2][j] = kp3_mover(P, p->cu, junto ? B->u[0][i] : kp3_termino(P, B, i, p->cu, p->cuc, p->su));
+        B->v[3][j] = kp3_mover(P, p->cv, junto ? B->u[1][i] : kp3_termino(P, B, i, p->cv, p->cvc, p->sv));
+        B->lista[j] = j;
+    }
+    /* Sin trampa (kp3_nuevo): las de kp3_tandas son las mismas cuentas que daría kp3_acabar. */
+    const uint64_t reps0 = P->c[0].s->reps, tope = reps0 < KP3_COPIA_TOPE ? reps0 : KP3_COPIA_TOPE;
+    uint64_t hechas = 0;
+    kp3_tandas(P, B, nd, &hechas, tope);
+    for (int j = 0; j < nd; j++) {
+        const uint32_t n0 = B->primera[j], n1 = B->cuenta[j];
+        const bool corta = n1 == tope && tope < P->total && n0 >= tope;   /* la copia se ha parado antes: no dice nada */
+        const kp3_color c = corta ? kp3_de_cuenta(P, n0) : kp3_esperado(P, n0, n1);
+        const f1_pt *pt = &B->pt[B->duda[j]];
+        sh_write_pixel(sh->surf, pt->idx, c.r, c.g, c.b, pt->mask, fast_opaque, sh->alpha, sh->bm);
+    }
+}
+
+static void kp3_volcar(const kp3_plan *P, kp3_lote *B, bool junto) {
     const sh_type1_ctx *sh = P->sh;
     bool fast_opaque = (sh->alpha == 1.0f && sh->bm == BP_BM_NORMAL);
     uint32_t ult = KP3_APLAZADO;
+    int nd = 0;
     kp3_color c = {0.0f, 0.0f, 0.0f, 0};
     for (int i = 0; i < B->n; i++) {
         if (B->cuenta[i] == KP3_APLAZADO) continue;
+        if (B->cuenta[i] >= KP3_DUDA && B->cuenta[i] < P->duda) {
+            B->primera[nd] = B->cuenta[i];
+            B->duda[nd++] = i;
+            continue;
+        }
         if (B->cuenta[i] != ult) c = kp3_de_cuenta(P, ult = B->cuenta[i]);
         sh_write_pixel(sh->surf, B->pt[i].idx, c.r, c.g, c.b, B->pt[i].mask, fast_opaque, sh->alpha, sh->bm);
     }
+    if (nd) kp3_horizonte(P, B, nd, junto);
     B->n = 0;
 }
 
@@ -472,7 +570,7 @@ static void kp3_pintar(kp3_plan *P, kp3_lote *B) {
         for (int i = 0; i < B->n; i++) B->u[k][i] = bp_clampd(B->u[k][i], d0, d1);
     }
     kp3_contar(P, B);
-    kp3_volcar(P, B);
+    kp3_volcar(P, B, false);
 }
 
 /* Un lote para el hilo que llama. No es memoria de hilo: ocupa cientos de KB, que en glibc saldrían de la pila de todos los
@@ -539,6 +637,7 @@ static void kp3_trozo2(void *arg, int k) {
         const double *d = (const double *)(R + 1);
         size_t q = (size_t)R->n;
         memcpy(B->pt + n, d + 4 * q, q * sizeof(f1_pt));
+        for (int j = 0; j < 2; j++) memcpy(B->u[j] + n, d + (size_t)(2 + j) * q, q * sizeof(double));
         if (kp3_resto_dentro(P, B, R)) {
             for (int i = 0; i < R->n; i++) B->cuenta[n + i] = (uint32_t)P->total;
         } else {
@@ -552,7 +651,7 @@ static void kp3_trozo2(void *arg, int k) {
     }
     B->n = n;
     kp3_acabar(P, B, m, hechas);
-    kp3_volcar(P, B);
+    kp3_volcar(P, B, true);
     kp3_devolver(P, B);
 }
 

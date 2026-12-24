@@ -15,7 +15,10 @@
  * de más: e <= R·(1 − l), y e/(1 − l) < 2^-26.
  *
  * +1: el paso se cumple siempre y la trampa, que empieza dentro de n vueltas, no salta nunca. -1: se cumplen las n y salta en
- * la primera ocasión. 0: hay que dar más vueltas. Sin trampa (tr NULL), +1 o 0. */
+ * la primera ocasión. 0: hay que dar más vueltas. Sin trampa (tr NULL), +1 o 0.
+ *
+ * sondeo: los puntos son vecinos en la página. Los que escapan van juntos, y con ellos la cuenta se tira: tras un grupo sin
+ * ninguna órbita decidida, los KP3_SONDEO - 1 siguientes salen a 0 sin mirarlos, y se verán unas vueltas después. */
 
 #define KP3_NEWTON 5
 /* Vectores que se llevan a la vez: Newton es una cadena larga de divisiones, y con 2 carriles Neoverse pasa casi todo el rato
@@ -25,18 +28,21 @@
 #else
 #define KP3_FIJO_G 1
 #endif
+#define KP3_SONDEO 4    /* donde ninguna se decide, se mira un grupo de KP3_FIJO_G vectores de cada tantos */
 
 #define kp3_fijo_forma KP2_(kp3_fijo_forma)
 KP2_ATR static inline __attribute__((always_inline))
 void kp3_fijo_forma(const kp2_plan *p, const kp2_plan *tr, uint64_t n, int m, const double *CU, const double *CV,
-                    const double *IX, const double *IY, int8_t *dec, const int forma) {
+                    const double *IX, const double *IY, int8_t *dec, bool sondeo, const int forma) {
     const int dyx = p->dyx;
+    unsigned fallan = 0;        /* grupos seguidos sin ninguna órbita decidida */
     const kp2_v uno = KP3_V(1.0), min = KP3_V(0x1p-12), dos = KP3_V(2.0);
     const kp2_m bit = KP2_DUP(INT64_MIN);
     KP2_CONST_PASO(p)
     const double pasos = (double)n * 1.44;
     for (int i = 0; i < m; i += KP3_FIJO_G * KP2_L) {
         const int hay = m - i < KP3_FIJO_G * KP2_L ? m - i : KP3_FIJO_G * KP2_L;
+        if (sondeo && fallan++ % KP3_SONDEO) { memset(dec + i, 0, (size_t)hay); continue; }
         int de[KP3_FIJO_G], nl[KP3_FIJO_G];
         kp2_v cu[KP3_FIJO_G], cv[KP3_FIJO_G], zx[KP3_FIJO_G], zy[KP3_FIJO_G], x[KP3_FIJO_G], y[KP3_FIJO_G];
         kp2_m ok[KP3_FIJO_G], alguno = KP2_DUP(0);
@@ -81,6 +87,7 @@ void kp3_fijo_forma(const kp2_plan *p, const kp2_plan *tr, uint64_t n, int m, co
             kp2_v R = KP3_RAIZ((dx * dx + dy * dy) * KP2_HOLGURA + 0x1p-60) + 0x1p-20;
             kp2_v l = p->kap * (2.0 * ma + R) + 0x1p-40, h = ma + R;
             kp2_m si = ok[g] & (KP3_ABS(un - X) < 0x1p-40) & (KP3_ABS(vn - Y) < 0x1p-40) & (l <= 1.0 - 0x1p-10) & (h * h < radv);
+            if (KP2_ALGUNO(si)) fallan = 0;
             if (!tr) { kp3_escribir(dec + de[g], nl[g], si & 1LL); continue; }
             if (!KP2_ALGUNO(si)) { memset(dec + de[g], 0, (size_t)nl[g]); continue; }
             /* -log2(1 − u) >= 1,44·u·(1 + u/2) con u = 1 − l; 1,001 cubre el redondeo de kp3_potencia. */
@@ -92,12 +99,12 @@ void kp3_fijo_forma(const kp2_plan *p, const kp2_plan *tr, uint64_t n, int m, co
 }
 
 KP2_ATR static void kp3_fijo_v(const kp2_plan *p, const kp2_plan *tr, uint64_t n, int m, const double *cu, const double *cv,
-                               const double *ix, const double *iy, int8_t *dec) {
+                               const double *ix, const double *iy, int8_t *dec, bool sondeo) {
     if (tr && !(fabs(tr->tr_k[0]) <= 1e7 && fabs(tr->tr_k[1]) <= 1e7)) {
         memset(dec, 0, (size_t)m);
         return;
     }
-    if (p->orden == 0) kp3_fijo_forma(p, tr, n, m, cu, cv, ix, iy, dec, 1);
-    else if (p->orden == 1) kp3_fijo_forma(p, tr, n, m, cu, cv, ix, iy, dec, 2);
-    else kp3_fijo_forma(p, tr, n, m, cu, cv, ix, iy, dec, 3);
+    if (p->orden == 0) kp3_fijo_forma(p, tr, n, m, cu, cv, ix, iy, dec, sondeo, 1);
+    else if (p->orden == 1) kp3_fijo_forma(p, tr, n, m, cu, cv, ix, iy, dec, sondeo, 2);
+    else kp3_fijo_forma(p, tr, n, m, cu, cv, ix, iy, dec, sondeo, 3);
 }
