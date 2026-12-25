@@ -18,6 +18,8 @@
  * dos veces. En las texturas, que se reducen muchas veces, sí llevan su cobertura los sombreados, que no tienen borde propio.
  * Los rectángulos girados, igual: suelen ser el marco de una imagen, que se pinta por centros, y entre las tiras de una imagen
  * partida, cada una con el suyo, asomaría el fondo. Con un sombreado llevan su cobertura en cualquier superficie.
+ * Y va con la máscara cualquier recorte que comparta un lado oblicuo con la imagen que se pinta en él (bp_rs_ante_imagen): los
+ * triángulos de una malla, por ejemplo.
  *
  * Dos objetos seguidos con el mismo borde no son independientes. Si S y T cubren s y c de un píxel cuyo fondo es B, componerlos
  * como si lo fueran deja ver (1 - s)(1 - c) B. Por eso se recuerda lo que hizo la última pieza en cada píxel y, si sigue como quedó,
@@ -31,6 +33,7 @@
 
 #define BP_RS_ENTRADAS 16   /* recortes anidados que se apuntan */
 #define BP_RS_PUNTOS 65536  /* con más, la máscara */
+#define BP_RS_LADOS 64      /* con más, no se mira si comparte un lado con una imagen */
 #define BP_RS_BORDES 4096   /* y con más filas de borde que éstas y un borde cada 16 píxeles de la caja: costaría más que pintar */
 #define BP_RS_LEJOS 1e9     /* y con puntos más lejos que esto, en píxeles: el barrido redondea y se saldría de la caja */
 #define BP_RS_MEDIOS 131072 /* y con más píxeles a medias; también, los que se recuerdan de las piezas de antes */
@@ -139,6 +142,8 @@ static inline void bp_rs_ante_liso(const bp_gstate *gs) {
         return;
     }
 }
+
+static void bp_rs_ante_imagen(const bp_gstate *gs);
 
 /* gs va a pintar un sombreado. */
 static void bp_rs_ante_sombreado(const bp_gstate *gs) {

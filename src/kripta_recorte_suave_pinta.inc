@@ -69,6 +69,47 @@ static bool bp_rs_girado(const bp_path *path, bp_mat m) {
     return fabs(m.a * x + m.c * y) < 0.5 && fabs(m.b * x + m.d * y) < 0.5;
 }
 
+/* ¿Va algún tramo recto de e por un lado oblicuo del cuadrilátero p, a menos de un píxel? Los de lados rectos no cuentan. */
+static bool bp_rs_comparte_lado(const bp_rs_entrada *e, const bp_pt p[4]) {
+    if (e->ruta.pt_len > BP_RS_LADOS) return false;
+    for (int i = 0; i < 4; i++) {
+        const bp_pt s = p[i], f = p[(i + 1) & 3];
+        const double dx = f.x - s.x, dy = f.y - s.y, largo = hypot(dx, dy);
+        if (!(fabs(dx) > 0.0625 && fabs(dy) > 0.0625 && largo < BP_RS_LEJOS)) continue;
+        for (int k = 0; k < e->ruta.sub_len; k++) {
+            const bp_pt *q = &e->ruta.pts[e->ruta.subs[k].start];
+            const int n = BP_SUB_COUNT(&e->ruta.subs[k]);
+            double t[2] = {0.0, 0.0}, d[2] = {INFINITY, INFINITY}; /* a lo largo del lado y desde su recta: el punto de antes y éste */
+            for (int j = 0; j <= n && n > 1; j++) {
+                bp_pt a;
+                bp_mat_apply(e->ctm, q[j % n].x, q[j % n].y, &a.x, &a.y);
+                t[0] = t[1];
+                d[0] = d[1];
+                t[1] = ((a.x - s.x) * dx + (a.y - s.y) * dy) / largo;
+                d[1] = fabs((a.y - s.y) * dx - (a.x - s.x) * dy) / largo;
+                if (d[0] < 1.0 && d[1] < 1.0 && fmin(fmax(t[0], t[1]), largo) - fmax(fmin(t[0], t[1]), 0.0) > 1.0) return true;
+            }
+        }
+    }
+    return false;
+}
+
+/* gs va a pintar una imagen, el cuadrado unidad: el recorte sin activar que comparte con ella un lado oblicuo se queda como estaba. */
+static void bp_rs_ante_imagen(const bp_gstate *gs) {
+    bp_rs_marco *m = bp_rs_tls;
+    if (!m || m->pendientes == 0 || m->roto != BP_RS_SANO || !gs->clip_mask) return;
+    bp_pt p[4];
+    for (int i = 0; i < 4; i++) bp_mat_apply(gs->ctm, i == 1 || i == 2 ? 1.0 : 0.0, i >= 2 ? 1.0 : 0.0, &p[i].x, &p[i].y);
+    const int nivel = bp_rs_nivel(m, gs);
+    for (int k = 0; k < m->n; k++) {
+        bp_rs_entrada *e = &m->e[k];
+        if (e->duro || e->activo || e->nivel > nivel || !bp_rs_comparte_lado(e, p)) continue;
+        e->duro = true;
+        m->pendientes--;
+    }
+    bp_rs_ante(gs);
+}
+
 /* La caja de path, en caja; false si no lleva cobertura: demasiados puntos o bordes, o puntos demasiado lejos. */
 static bool bp_rs_encajar(const bp_path *path, bp_mat m, int ancho, int alto, int caja[4]) {
     if (path->pt_len <= 0 || path->pt_len > BP_RS_PUNTOS || path->sub_len <= 0) return false;

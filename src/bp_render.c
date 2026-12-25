@@ -4113,7 +4113,7 @@ static bp_mascara_imagen bp_pintar_imagen(bp_doc *doc, bp_arena *arena, bp_func_
                              int depth, bp_mat base_ctm, bp_res_cache *rc) {
     bp_val xobj_cs;
     xobj = bp_objeto_con_defecto(doc, arena, fc, resources, xobj, &xobj_cs);
-    bp_rs_ante(gs);
+    bp_rs_ante_imagen(gs);
     const bp_val *im = gs->fill_cs == BP_CS_PATTERN && gs->fill_pat_name[0] ?
                        bp_dict_get_resolved(doc, arena, xobj->u.stream.dict, "ImageMask") : NULL;
     bool patron = im && im->type == BP_VAL_BOOL && im->u.b;

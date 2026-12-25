@@ -103,7 +103,8 @@ static inline void bp_c1_antes_op(bp_c1_ctx *cx, uint32_t op, const bp_gstate *g
     bool sigue = op == BP_OP1('Q') ? !bp_c1_abierto(cx->lote, gs, gs->clip_mask)
                                    : bp_c1_op_diferible(op, gs, stag_n, stag_x, stag_y, pt_len, rb_len, pending_clip);
     if (sigue) return;
-    if (bp_c1_op_pinta(op, gs)) bp_rs_ante(gs);
+    if (op == BP_OP2('D', 'o') || op == BP_OP2('B', 'I')) bp_rs_ante_imagen(gs);
+    else if (bp_c1_op_pinta(op, gs)) bp_rs_ante(gs);
     bp_c1_vaciar(cx->lote);
 }
 

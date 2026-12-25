@@ -110,18 +110,20 @@ static char *repetir(const char *antes, const char *q, int veces, const char *lu
  * formulario. Se compara con la misma imagen entera: entre las tiras no asoma el fondo.
  * El borde de fuera va por centros en las dos, y el redondeo puede mover alguno. */
 static void probar_tiras(void) {
-    static const char *const como[] = {"0 0 1 1 re W n %s ", "0 0 m 1 0 l 1 1 l 0 1 l h W* n q %s Q ", "q 0 0 1 1 re W n %s Q "};
+    static const char *const como[] = {"0 0 1 1 re W n %s ", "0 0 m 1 0 l 1 1 l 0 1 l h W* n q %s Q ", "q 0 0 1 1 re W n %s Q ",
+                                       "0 0 1 1 re 0 0 .5 1 re W n %s "};
     static const char *const que[] = {"BI /W 1 /H 1 /CS /RGB /BPC 8 /F /AHx ID 1A4DCC> EI", "/U Do", "BT ET 0.1 0.3 0.8 RG .1 w .1 .5 m .9 .5 l S /U Do", "/V Do"};
     static const double m[2][6] = {{75, 27.5, -20.5, 56.5, 70.15, 40.35}, {80, 1.4, -1, 60, 60, 60}};
     enum { TIRAS = 8 };
-    for (int k = 0; k < 24; k++) {
-        const double *q = m[k / 12];
+    for (int k = 0; k < 32; k++) {
+        if (k % 4 == 3 && k / 4 % 4 >= 2) continue; /* si no es un rectángulo, tras un trazo o en un formulario sí asoma */
+        const double *q = m[k / 16];
         char s[4096], entera[256], c[256];
         int l = 0, peor;
         snprintf(entera, sizeof entera, "q %.5f %.5f %.5f %.5f %.5f %.5f cm %s Q", q[0], q[1], q[2], q[3], q[4], q[5], que[0]);
         for (int i = 0; i < TIRAS; i++) {
             const double v = (double)i / TIRAS;
-            snprintf(c, sizeof c, como[k % 3], que[k / 3 % 4]);
+            snprintf(c, sizeof c, como[k % 4], que[k / 4 % 4]);
             l += snprintf(s + l, sizeof s - (size_t)l, "q %.5f %.5f %.5f %.5f %.5f %.5f cm %sQ ", q[0], q[1], q[2] / TIRAS, q[3] / TIRAS,
                           q[4] + v * q[2], q[5] + v * q[3], c);
         }
