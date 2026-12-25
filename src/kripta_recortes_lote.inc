@@ -138,7 +138,7 @@ static void bp_rs_c1_abrir(const bp_rs_marco *m) {
     const bp_c1_ctx *cx = bp_c1_tls;
     const bp_gstate *g = bp_rs_estado(m, m->e[m->n - 1].nivel);
     if (cx && cx->lote && cx->surf == m->surf && bp_c1_es_de(cx, g) && g->clip_owned && g->clip_caja_de == g->clip_mask)
-        bp_c1_abrir(cx->lote, g, g->clip_mask, g->clip_caja, cx->surf, cx->nt);
+        bp_c1_abrir(cx->lote, g, g->clip_mask, g->clip_caja, bp_c1_pagina, cx->surf, cx->nt);
 }
 
 /* Si el lote tiene los recortes desde j, los pendientes, sin empezar, la máscara es la de antes de ellos: se le quitan, se

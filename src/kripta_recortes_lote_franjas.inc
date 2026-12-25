@@ -1977,7 +1977,7 @@ static void c1_ejecutar_x(bp_c1_lote *l, bool grupo) {
     }
     /* El primer recorte del lote, si es de varios tramos, va con K0 sobre la máscara antes de preparar las filas, salvo que abra
      * una serie y sea de un solo contorno: c1_franja_varios guarda su área (la de varios trayectos no). */
-    if (!l->filas_listas && x->ops[0].tipo == C1_RECORTE && !x->ops[0].un_tramo && !(serie && x->ops[0].nsubs == 1)) {
+    if (!l->filas_listas && x->ops[0].tipo == C1_RECORTE && !x->ops[0].un_tramo && x->ops[0].nsubs != 1) {
         x->ops[0].k0 = true;
     }
     /* Las operaciones se ejecutan por franjas hasta cada recorte que va por K0 sobre la máscara una vez cerradas las
@@ -2348,7 +2348,8 @@ void bp_c1_rellenar(bp_c1_lote *l, const uint8_t *mask, bp_surface *surf) {
 
 /* Como c1_tarea_aristas y c1_fila_varios: con varios tramos, los de una sola subruta que no abra el lote. */
 bool bp_c1_lleva_cobertura(const bp_path *path, bp_mat ctm, bool primero) {
-    return c1_un_tramo(path, ctm) || (!primero && path->sub_len == 1);
+    (void)primero;
+    return c1_un_tramo(path, ctm) || path->sub_len == 1;
 }
 
 void bp_c1_vaciar(bp_c1_lote *l) {
