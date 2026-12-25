@@ -24,8 +24,10 @@ static inline int bp_x86_v3(void) { return 1; }
 #define BP_X86_FN(f) f
 #define BP_X86_INTEGRAR
 #define BP_X86_LLAMAR(f, args) f args
+#define BP_MAS4(s, p, w) ((s) = (bp_v4f)_mm_fmadd_ps((__m128)(p), _mm_set1_ps(w), (__m128)(s)))
 #else
 #define BP_X86_ELEGIR 1
+#define BP_MAS4(s, p, w) ((s) += (p) * (w))
 #define BP_X86_AVX2 __attribute__((target("avx2,fma")))
 static inline int bp_x86_v3(void) { return __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma"); }
 #define BP_X86_VERSION(tipo, f, params, args) \
@@ -39,14 +41,19 @@ static inline int bp_x86_v3(void) { return __builtin_cpu_supports("avx2") && __b
 #define BP_X86_FN(f) f
 #define BP_X86_INTEGRAR
 #define BP_X86_LLAMAR(f, args) f args
+#define BP_MAS4(s, p, w) ((s) += (p) * (w))
 #endif
+/* BP_MAS4: s += p * w en un vector de cuatro float (bp_v4f), fundido si el build tiene con qué. Como cuenta corriente, GCC no
+ * siempre lo funde donde sí funde la de un solo número. */
 
 #if (defined(__x86_64__) && defined(__GNUC__)) || (defined(__aarch64__) && defined(__GNUC__) && !defined(__clang__))
 /* El valor ya redondeado: el compilador no puede reasociarlo ni fundirlo con lo que sigue. */
 #if defined(__x86_64__)
 #define BP_FIJARF(x) __asm__("" : "+x"(x))
+#define BP_SUMA4_ORDEN 0
 #else
 #define BP_FIJARF(x) __asm__("" : "+w"(x))
+#define BP_SUMA4_ORDEN 3
 #endif
 static inline float bp_fijo_f(float x) { BP_FIJARF(x); return x; }
 #define BP_FIJOF(x) bp_fijo_f(x)
@@ -75,6 +82,7 @@ static inline float bp_fijo_f(float x) { BP_FIJARF(x); return x; }
 #define BP_ALFAF(sa, ba) bp_fijo_f((sa) + bp_fijo_f((ba) * (1.0f - (sa))))
 #define BP_SOBREF(d, wd, s, ws) __builtin_fmaf((d), (wd), (s) * (ws))
 #else
+#define BP_SUMA4_ORDEN 1
 #define BP_FIJARF(x) ((void)0)
 #define BP_FIJOF(x) (x)
 #define BP_MASF(a, b, c) ((a) * (b) + (c))
@@ -91,6 +99,8 @@ static inline float bp_fijo_f(float x) { BP_FIJARF(x); return x; }
 #define BP_ALFAF(sa, ba) ((sa) + (ba) * (1.0f - (sa)))
 #define BP_SOBREF(d, wd, s, ws) ((d) * (wd) + (s) * (ws))
 #endif
+/* BP_SUMA4_ORDEN: cómo agrupa el compilador a * b + c * d + e * f + g * h con -ffast-math: 1, en cadena (clang en arm64); 2,
+ * por parejas (GCC en x86-64); 3, en cadena desde c * d (GCC en arm64); 0, según el juego de instrucciones (clang en x86-64). */
 /* a0 * b0 + a1 * b1 (+ a2 * b2 (+ a3 * b3)) */
 #define BP_SP2F(a0, b0, a1, b1) BP_SUMAF((a0) * (b0), a1, b1)
 #define BP_SP3F(a0, b0, a1, b1, a2, b2) BP_SUMAF(BP_SP2F(a0, b0, a1, b1), a2, b2)
@@ -100,6 +110,8 @@ static inline float bp_fijo_f(float x) { BP_FIJARF(x); return x; }
 /* fmin y fmax. Con -fno-finite-math-only, GCC llama a libm en x86-64 (clang las integra, y arm64 tiene la instrucción).
  * Lo mismo que libm: con un NaN, el otro; con dos iguales, el segundo, también entre 0 y -0. */
 #if defined(__x86_64__) && defined(__GNUC__) && !defined(__clang__)
+#undef BP_SUMA4_ORDEN
+#define BP_SUMA4_ORDEN 2
 #include <math.h>
 static inline __attribute__((always_inline)) double bp_fmin(double a, double b) { return b != b ? a : a < b ? a : b; }
 static inline __attribute__((always_inline)) double bp_fmax(double a, double b) { return b != b ? a : a > b ? a : b; }

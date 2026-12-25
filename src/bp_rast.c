@@ -762,8 +762,32 @@ void bp_composite_pixel(bp_surface *surf, int idx, float sr, float sg, float sb,
 #if defined(KRIPTA_Q1_TEXBIL)
 #include "kripta_componer_4px.inc" /* define KRIPTA_COMP4 */
 #include "kripta_trazo_tramo_corto.inc" /* define BP_TRAMO4 */
+/* componer_fila, de cuatro en cuatro. */
+static inline __attribute__((always_inline)) bool componer_fila4(float *d, int n, const float *rgba, float alpha) {
+    const float32x4_t eps = vdupq_n_f32(1e-7f), casi = vdupq_n_f32(0.9999f);
+    for (int x = 0; x < n; x += 4) {
+        const int m = n - x < 4 ? n - x : 4;
+        float cola[16] = {0.0f};
+        const float *sp = rgba + (size_t)x * 4u;
+        if (m < 4) sp = (const float *)memcpy(cola, sp, (size_t)m * 4u * sizeof(float));
+        float32x4x4_t f = vld4q_f32(sp);
+        const float32x4_t sa = f.val[3] * alpha;
+        if (m == 4) { /* lo corriente: todos opacos, o ninguno se ve */
+            if (C4_TODOS(vcgeq_f32(sa, casi))) {
+                f.val[3] = vdupq_n_f32(1.0f);
+                vst4q_f32(d + (size_t)x * 4u, f);
+                continue;
+            }
+            if (!C4_ALGUNO(vcgtq_f32(sa, eps))) continue;
+        }
+        comp4_px_n(d + (size_t)x * 4u, m, f.val, sa, BP_BM_NORMAL);
+    }
+    return true;
+}
+#define BP_FILA4(...) componer_fila4(__VA_ARGS__)
 #else
 #define BP_TRAMO4(...) false
+#define BP_FILA4(...) false
 #endif
 
 typedef struct comp_surf_task {
@@ -864,6 +888,20 @@ static void bp_p_comp_surf_trozo(void *ctx, int k) {
     BP_X86_FN(comp_surf_worker)(&t);
 }
 #endif
+
+/* n píxeles RGBA seguidos sobre los de d, sin premultiplicar y en modo Normal: composite_straight_px de cada uno, con su alfa
+ * por alpha. */
+static void componer_fila(float *d, int n, const float *rgba, float alpha) {
+    if (BP_FILA4(d, n, rgba, alpha)) return;
+    for (int x = 0; x < n; x++) {
+        const float *s = rgba + (size_t)x * 4u;
+        const float sa = s[3] * alpha;
+        if (sa > 0.0f) composite_straight_px(d + (size_t)x * 4u, s[0], s[1], s[2], sa, BP_BM_NORMAL);
+    }
+}
+BP_X86_VERSION(void, componer_fila, (float *d, int n, const float *rgba, float alpha), (d, n, rgba, alpha))
+
+void bp_componer_fila(float *d, int n, const float *rgba, float alpha) { BP_X86_LLAMAR(componer_fila, (d, n, rgba, alpha)); }
 
 /* Las filas [0, h) y columnas [0, w) de src sobre dst desde (dx0, dy0), en hilos por bandas de filas. */
 static void comp_surf_lanzar(bp_surface *dst, const bp_surface *src, int dx0, int dy0, int w, int h,

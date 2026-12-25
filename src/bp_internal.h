@@ -1170,6 +1170,7 @@ bp_blend_mode bp_parse_blend_mode(const bp_val *v);
 void bp_blend_rgb(bp_blend_mode bm, float br, float bg, float bb,
                   float sr, float sg, float sb, float *or_, float *og, float *ob);
 void bp_composite_pixel(bp_surface *surf, int idx, float sr, float sg, float sb, float sa, bp_blend_mode bm);
+void bp_componer_fila(float *d, int n, const float *rgba, float alpha);
 void bp_composite_surface(bp_surface *dst, const bp_surface *src, const float *smask_lum,
                           float group_alpha, bp_blend_mode bm, int num_threads);
 void bp_composite_surface_offset(bp_surface *dst, const bp_surface *src, int dx0, int dy0,

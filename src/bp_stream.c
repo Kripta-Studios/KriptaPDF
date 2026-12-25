@@ -2069,10 +2069,18 @@ static void bp_compute_axis_spans(int64_t img_len, double scale, double trans,
     free(bounds);
 }
 
+/* Deja x (float o vector) ya redondeado: el compilador no puede reasociarlo ni fundirlo con lo que sigue. */
+#define BP_FILAS_FIJAR(x) ((void)0)
 #if defined(__x86_64__)
-#include <emmintrin.h>
+#include <immintrin.h>
+#undef BP_FILAS_FIJAR
+#define BP_FILAS_FIJAR(x) __asm__("" : "+x"(x))
 #elif defined(__ARM_NEON) || defined(__aarch64__)
 #include <arm_neon.h>
+#undef BP_FILAS_FIJAR
+#define BP_FILAS_FIJAR(x) __asm__("" : "+w"(x))
+#undef BP_MAS4
+#define BP_MAS4(s, p, w) ((s) = (bp_v4f)vfmaq_n_f32((float32x4_t)(s), (float32x4_t)(p), (w)))
 #endif
 
 #if defined(KRIPTA_K40) && defined(__aarch64__) && !defined(__AVX2__)
@@ -4874,6 +4882,8 @@ static void bp_tabla_lanzar(void *(*fn)(void *), void *base, size_t tam, int n) 
     }
 }
 
+#include "kripta_imagen_filas.inc"
+
 /* La caja exacta de una imagen ya decodificada, alineada con los ejes y reducida en los dos: lo que hace
  * bp_render_giant_streaming con bp_reparto (cada muestra, con pesos enteros, a las celdas que pisa, y el color de la
  * media una vez por celda), pero con las filas en memoria y repartiendo entre hilos las de salida [y0, y1). Los bordes,
@@ -5046,24 +5056,58 @@ typedef struct bp_cajam_tarea {
     int64_t r0, r1, filas;
     int dst_w, y0, y1, campos;    /* campos: 5 (r, g, b, alfa, peso) en la imagen, 2 (alfa, peso) en la máscara fina */
     double *fila, *celdas;        /* la fila de la imagen; las celdas de las filas de salida [y0, y1) */
+    int64_t xa, xb;               /* las columnas de la imagen que usan las celdas */
+    double *muestras;             /* bp_cajam_fila */
+    float *rgba;
 } bp_cajam_tarea;
 
-static inline void bp_cajam_muestra(const bp_cajam_tarea *t, int64_t ix, int64_t iy, double w, double *d) {
+/* Las muestras de la fila r de la imagen que usan las celdas, en t->muestras: {r, g, b, 1} por su alfa, o solo el alfa en la
+ * máscara fina. Los productos de dos floats son exactos en double, y también por el peso (menos de 2^29): da lo mismo pesar
+ * la muestra antes o después del alfa. */
+static void bp_cajam_fila(const bp_cajam_tarea *t, int64_t r) {
     if (t->fina) {
         const bp_image_mask *m = t->fina;
-        d[0] += w * (double)bp_smask_alpha(m, m->info.img_w, m->info.img_h, ix, iy);
-        d[1] += w;
+        for (int64_t x = t->xa; x < t->xb; x++)
+            t->muestras[x - t->xa] = (double)bp_smask_alpha(m, m->info.img_w, m->info.img_h, x, r);
         return;
     }
-    float r, g, b, a;
-    bp_pixel_con_tintas(t->raw, t->raw_len, t->row_bytes, t->info, ix, iy, &r, &g, &b, &a, NULL);
-    if (t->mascara) a *= bp_smask_alpha(t->mascara, t->info->img_w, t->info->img_h, ix, iy);
-    const double wa = w * (double)a;
-    d[0] += wa * (double)r;
-    d[1] += wa * (double)g;
-    d[2] += wa * (double)b;
-    d[3] += wa;
-    d[4] += w;
+    const bp_mask_worker_args w = {.raw = t->raw, .raw_len = t->raw_len, .row_bytes = t->row_bytes, .info = t->info,
+                                   .native_w = t->info->img_w, .native_h = t->info->img_h, .smask = t->mascara};
+    bp_fila_rgba(&w, r, t->xa, t->xb, t->rgba);
+    for (int64_t i = 0; i < t->xb - t->xa; i++) {
+        const float *s = t->rgba + 4 * i;
+        double *d = t->muestras + 4 * i;
+        const double a = (double)s[3];
+        d[0] = a * (double)s[0];
+        d[1] = a * (double)s[1];
+        d[2] = a * (double)s[2];
+        d[3] = a;
+    }
+}
+
+/* Suma a la celda d las n muestras desde p, de peso w cada una. */
+static inline void bp_cajam_sumar(const bp_cajam_tarea *t, const double *p, int n, double w, double *d) {
+    if (t->fina) {
+        for (int i = 0; i < n; i++) {
+            d[0] += w * p[i];
+            d[1] += w;
+        }
+        return;
+    }
+    bp_v2d a, b, u, v;
+    memcpy(&a, d, sizeof(a));
+    memcpy(&b, d + 2, sizeof(b));
+    for (int i = 0; i < n; i++, p += 4) {
+        memcpy(&u, p, sizeof(u));
+        memcpy(&v, p + 2, sizeof(v));
+        a += u * w;
+        b += v * w;
+        BP_FILAS_FIJAR(a);
+        BP_FILAS_FIJAR(b);
+    }
+    memcpy(d, &a, sizeof(a));
+    memcpy(d + 2, &b, sizeof(b));
+    d[4] += (double)n * w; /* enteros: exacto */
 }
 
 static void *bp_cajam_obrero(void *arg) {
@@ -5071,6 +5115,7 @@ static void *bp_cajam_obrero(void *arg) {
     const int k = t->campos;
     const size_t n = (size_t)t->dst_w * (size_t)k;
     const double uno = (double)(1u << t->rp->bits);
+    const size_t por = t->fina ? 1u : 4u; /* doubles por muestra */
     for (int64_t r = t->r0; r < t->r1; r++) {
         const int nd = t->dy[3 * r], *dy = t->dy + 3 * r + 1;
         const uint32_t *peso = t->peso + 2 * r;
@@ -5078,12 +5123,13 @@ static void *bp_cajam_obrero(void *arg) {
         for (int q = 0; q < nd; q++) mia |= dy[q] >= t->y0 && dy[q] < t->y1;
         if (!mia) continue;
         memset(t->fila, 0, n * sizeof(double));
+        bp_cajam_fila(t, r);
         for (int dx = 0; dx < t->dst_w; dx++) {
             const bp_reparto_col *c = &t->rp->cols[dx];
             double *d = t->fila + (size_t)dx * (size_t)k;
-            for (int ix = c->s; ix < c->e; ix++) bp_cajam_muestra(t, ix, r, uno, d);
-            if (c->izq >= 0) bp_cajam_muestra(t, c->izq, r, (double)c->peso_izq, d);
-            if (c->der >= 0) bp_cajam_muestra(t, c->der, r, (double)c->peso_der, d);
+            if (c->e > c->s) bp_cajam_sumar(t, t->muestras + (size_t)(c->s - t->xa) * por, c->e - c->s, uno, d);
+            if (c->izq >= 0) bp_cajam_sumar(t, t->muestras + (size_t)(c->izq - t->xa) * por, 1, (double)c->peso_izq, d);
+            if (c->der >= 0) bp_cajam_sumar(t, t->muestras + (size_t)(c->der - t->xa) * por, 1, (double)c->peso_der, d);
         }
         for (int q = 0; q < nd; q++) {
             if (dy[q] < t->y0 || dy[q] >= t->y1) continue;
@@ -5108,7 +5154,19 @@ static bool bp_cajam_pasada(const uint8_t *raw, size_t raw_len, size_t row_bytes
     const int64_t h = info->img_h;
     int *dy = (int *)malloc((size_t)h * 3u * sizeof(int));
     uint32_t *peso = (uint32_t *)malloc((size_t)h * 2u * sizeof(uint32_t));
-    double *filas = (double *)malloc((size_t)nt * (size_t)dst_w * (size_t)k * sizeof(double));
+    int64_t xa = info->img_w, xb = 0;
+    for (int dx = 0; dx < dst_w; dx++) {
+        const bp_reparto_col *c = &rp.cols[dx];
+        const int de[3] = {c->e > c->s ? c->s : -1, c->izq, c->der}, a[3] = {c->e, c->izq + 1, c->der + 1};
+        for (int i = 0; i < 3; i++) {
+            if (de[i] < 0) continue;
+            if (de[i] < xa) xa = de[i];
+            if (a[i] > xb) xb = a[i];
+        }
+    }
+    if (xb < xa) xb = xa;
+    const size_t m = (size_t)(xb - xa), sitio = (size_t)dst_w * (size_t)k + 6u * m; /* la fila, 4 m doubles y 4 m floats */
+    double *filas = (double *)malloc((size_t)nt * sitio * sizeof(double));
     if (!dy || !peso || !filas) {
         free(dy);
         free(peso);
@@ -5128,8 +5186,10 @@ static bool bp_cajam_pasada(const uint8_t *raw, size_t raw_len, size_t row_bytes
                     r1 = r + 1;
                 }
         ta[t] = (bp_cajam_tarea){raw, raw_len, row_bytes, info, mascara, fina, &rp, dy, peso, r0, r1 > r0 ? r1 : r0, h,
-                                 dst_w, y0, y1, k, filas + (size_t)t * (size_t)dst_w * (size_t)k,
-                                 celdas + (size_t)y0 * (size_t)dst_w * (size_t)k};
+                                 dst_w, y0, y1, k, filas + (size_t)t * sitio,
+                                 celdas + (size_t)y0 * (size_t)dst_w * (size_t)k, xa, xb,
+                                 filas + (size_t)t * sitio + (size_t)dst_w * (size_t)k,
+                                 (float *)(void *)(filas + (size_t)t * sitio + (size_t)dst_w * (size_t)k + 4u * m)};
     }
     bp_tabla_lanzar(bp_cajam_obrero, ta, sizeof(ta[0]), nt);
     free(dy);
@@ -5456,8 +5516,10 @@ static int bp_pintar_imagen(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
             .inv_ctm = inv_ctm, .alpha = alpha, .bm = bm, .surf = surf, .dx0 = dx0, .dx1 = dx1,
             .step_x = step_x, .step_y = step_y
         };
+        const bool con_tabla = bp_tabla_bytes(doc, info.img_w, info.img_h, step_x, step_y, (uint64_t)mw * (uint64_t)mh) > 0;
+        const bool filas = bp_imagen_filas(&comun, con_tabla ? BP_BUCLE_TABLA : BP_BUCLE_MASCARA, dy0, dy1, mt);
         /* La tabla de muestras ya enmascaradas, como en bp_render_normal_worker. */
-        size_t tabla_bytes = bp_tabla_bytes(doc, info.img_w, info.img_h, step_x, step_y, (uint64_t)mw * (uint64_t)mh);
+        size_t tabla_bytes = filas ? 0 : bp_tabla_bytes(doc, info.img_w, info.img_h, step_x, step_y, (uint64_t)mw * (uint64_t)mh);
         float *tabla = tabla_bytes ? (float *)malloc(tabla_bytes) : NULL;
         if (tabla) {
             int ty0[32], ty1[32];
@@ -5471,7 +5533,7 @@ static int bp_pintar_imagen(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
             bp_tabla_lanzar(bp_mask_tabla_worker, margs, sizeof(margs[0]), nt);
         }
         int per = mh / mt, rem2 = mh % mt, y = dy0;
-        for (int t = 0; t < mt; t++) {
+        for (int t = 0; !filas && t < mt; t++) {
             int span = per + (t < rem2 ? 1 : 0);
             margs[t] = comun;
             margs[t].tabla = tabla;
@@ -5483,7 +5545,7 @@ static int bp_pintar_imagen(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
                 else bp_render_masked_worker(&margs[t]);
             }
         }
-        bp_render_masked_worker(&margs[0]);
+        if (!filas) bp_render_masked_worker(&margs[0]);
         for (int t = 1; t < mt; t++)
             if (mok[t]) pthread_join(mtid[t], NULL);
         free(tabla);
@@ -5505,6 +5567,15 @@ static int bp_pintar_imagen(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
         return 0;
     }
     bp_lut_muestras(&info, NULL, bp_imagen_conversiones(doc, &info, dst_w, dst_h, step_x, step_y, lecturas));
+
+    const bp_mask_worker_args filas = {.raw = pixels, .raw_len = pixels_len, .row_bytes = row_bytes, .info = &info,
+                                       .native_w = info.img_w, .native_h = info.img_h, .inv_ctm = inv_ctm, .alpha = alpha,
+                                       .bm = bm, .surf = surf, .dx0 = dx0, .dx1 = dx1, .step_x = step_x, .step_y = step_y};
+    if (bp_imagen_filas(&filas, BP_BUCLE_NORMAL, dy0, dy1, nthreads)) {
+        if (free_stbi) stbi_image_free(pixels);
+        else free(pixels);
+        return 0;
+    }
 
     /* Sin la media de la reducción (pasos de hasta 1,5 muestras por píxel), cada muestra se lee para varios
      * píxeles (cuatro veces cada una en el bilineal): si la imagen no es mucho mayor que lo que se pinta, se
