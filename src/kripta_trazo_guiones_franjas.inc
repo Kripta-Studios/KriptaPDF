@@ -214,10 +214,14 @@ bool bp_rast_v4_preparar(const bp_path *path, bp_mat ctm, double line_width, int
 static const bp_v4_trazo *bp_v4g_leer(const void *p, int i) { return (const bp_v4_trazo *)p + i; }
 
 #define BP_V4G_FILAS_RECORTE 64
+#define BP_V4G_COLUMNAS 32
 
-/* Columnas [*x0, *x1) fuera de las que la serie no pinta nada en las filas [y0, y1), en una superficie de w. */
-static void bp_v4g_trama_columnas(const bp_trama *tr, int y0, int y1, int w, int *x0, int *x1) {
-    double a = (double)w, b = 0.0;
+/* Marca en toca los grupos de columnas en los que la serie puede pintar algo en las filas [y0, y1), en una superficie de w.
+ * Los de en medio, entre dos rectas separadas, no: guardarlos y mezclarlos costaría la página por cada serie. Devuelve
+ * cuántas columnas son. */
+static int bp_v4g_trama_columnas(const bp_trama *tr, int y0, int y1, int w, uint8_t *toca) {
+    const int nc = (w + BP_V4G_COLUMNAS - 1) / BP_V4G_COLUMNAS;
+    memset(toca, 0, (size_t)nc);
     for (int k = 0; k < tr->datos->n; k++) {
         const trama_recta *q = &tr->datos->recta[k];
         const double m = 1.5 * q->h + 3.0, dy = q->p1.y - q->p0.y; /* el remate cuadrado llega a h·√2 del extremo */
@@ -231,11 +235,25 @@ static void bp_v4g_trama_columnas(const bp_trama *tr, int y0, int y1, int w, int
         }
         if (t0 > t1) continue;
         const double xa = q->p0.x + t0 * (q->p1.x - q->p0.x), xb = q->p0.x + t1 * (q->p1.x - q->p0.x);
-        a = fmin(a, fmin(xa, xb) - m);
-        b = fmax(b, fmax(xa, xb) + m);
+        if (!isfinite(xa) || !isfinite(xb)) continue;
+        const int a = (int)floor(bp_clampd(fmin(xa, xb) - m, 0.0, w)), b = (int)ceil(bp_clampd(fmax(xa, xb) + m, 0.0, w));
+        if (a < b) memset(toca + a / BP_V4G_COLUMNAS, 1, (size_t)((b - 1) / BP_V4G_COLUMNAS - a / BP_V4G_COLUMNAS + 1));
     }
-    *x0 = (int)floor(bp_clampd(a, 0.0, w));
-    *x1 = (int)ceil(bp_clampd(b, 0.0, w));
+    int n = 0;
+    for (int c = 0; c < nc; c++) n += toca[c];
+    return n * BP_V4G_COLUMNAS;
+}
+
+/* El siguiente tramo [x0, x1) de columnas con algo, desde x1; false si no hay más. */
+static bool bp_v4g_trama_tramo(const uint8_t *toca, int w, int *x0, int *x1) {
+    const int nc = (w + BP_V4G_COLUMNAS - 1) / BP_V4G_COLUMNAS;
+    int c = (*x1 + BP_V4G_COLUMNAS - 1) / BP_V4G_COLUMNAS;
+    while (c < nc && !toca[c]) c++;
+    if (c >= nc) return false;
+    *x0 = c * BP_V4G_COLUMNAS;
+    while (c < nc && toca[c]) c++;
+    *x1 = c * BP_V4G_COLUMNAS < w ? c * BP_V4G_COLUMNAS : w;
+    return true;
 }
 
 /* Las filas [y0, y1) de la trama dentro de un recorte. En cada píxel, la parte que deja pasar la máscara lleva la trama
@@ -249,46 +267,50 @@ static int bp_v4g_trama_recortada(bp_surface *surf, const uint8_t *clip_mask, co
     const size_t w = (size_t)surf->w;
     float *antes = NULL;
     size_t caben = 0;
+    uint8_t *toca = (uint8_t *)malloc(w / BP_V4G_COLUMNAS + 1);
+    if (!toca) return y0;
     for (int y = y0; y < y1; y += BP_V4G_FILAS_RECORTE) {
         const int fin = y1 - y < BP_V4G_FILAS_RECORTE ? y1 : y + BP_V4G_FILAS_RECORTE;
-        int x0, x1;
-        bp_v4g_trama_columnas(tr, y, fin, surf->w, &x0, &x1);
-        if (x0 >= x1) continue;
-        const size_t n = (size_t)(x1 - x0);
-        if (n * (size_t)(fin - y) > caben) {
+        const size_t n = (size_t)bp_v4g_trama_columnas(tr, y, fin, surf->w, toca);
+        if (!n) continue;
+        if (n > caben) {
             float *mas = (float *)realloc(antes, n * BP_V4G_FILAS_RECORTE * 4u * sizeof(float));
             if (!mas) {
                 free(antes);
+                free(toca);
                 return y; /* de aquí en adelante, sin tocar */
             }
             antes = mas;
-            caben = n * BP_V4G_FILAS_RECORTE;
+            caben = n;
         }
-        for (int f = y; f < fin; f++) {
-            memcpy(antes + (size_t)(f - y) * n * 4u, surf->rgba + ((size_t)f * w + (size_t)x0) * 4u, n * 4u * sizeof(float));
+        float *g = antes;
+        for (int x0 = 0, x1 = 0; bp_v4g_trama_tramo(toca, surf->w, &x0, &x1);) {
+            const size_t l = (size_t)(x1 - x0) * 4u;
+            for (int f = y; f < fin; f++, g += l) memcpy(g, surf->rgba + ((size_t)f * w + (size_t)x0) * 4u, l * sizeof(float));
         }
         bp_trama_pintar(tr, surf, y, fin, false);
-        for (int f = y; f < fin; f++) {
-            const uint8_t *m = clip_mask + (size_t)f * w + (size_t)x0;
-            float *d = surf->rgba + ((size_t)f * w + (size_t)x0) * 4u;
-            const float *v = antes + (size_t)(f - y) * n * 4u;
-            for (size_t i = 0; i < n; i++) {
-                if (m[i] == 255) continue;
-                float *q = d + i * 4u;
-                const float *a = v + i * 4u;
-                const float c = (float)m[i] * (1.0f / 255.0f);
-                if (m[i] == 0) {
-                    memcpy(q, a, 4u * sizeof(float));
-                } else if (surf->premul || a[3] == q[3]) {
-                    for (int e = 0; e < 4; e++) q[e] = a[e] + (q[e] - a[e]) * c;
-                } else {
-                    const float pa = a[3] * (1.0f - c), pq = q[3] * c, alfa = pa + pq;
-                    for (int e = 0; e < 3 && alfa > 0.0f; e++) q[e] = (a[e] * pa + q[e] * pq) / alfa;
-                    q[3] = alfa;
+        const float *a = antes;
+        for (int x0 = 0, x1 = 0; bp_v4g_trama_tramo(toca, surf->w, &x0, &x1);) {
+            for (int f = y; f < fin; f++) {
+                const uint8_t *m = clip_mask + (size_t)f * w + (size_t)x0;
+                float *q = surf->rgba + ((size_t)f * w + (size_t)x0) * 4u;
+                for (int i = 0; i < x1 - x0; i++, q += 4, a += 4) {
+                    if (m[i] == 255) continue;
+                    const float c = (float)m[i] * (1.0f / 255.0f);
+                    if (m[i] == 0) {
+                        memcpy(q, a, 4u * sizeof(float));
+                    } else if (surf->premul || a[3] == q[3]) {
+                        for (int e = 0; e < 4; e++) q[e] = a[e] + (q[e] - a[e]) * c;
+                    } else {
+                        const float pa = a[3] * (1.0f - c), pq = q[3] * c, alfa = pa + pq;
+                        for (int e = 0; e < 3 && alfa > 0.0f; e++) q[e] = (a[e] * pa + q[e] * pq) / alfa;
+                        q[3] = alfa;
+                    }
                 }
             }
         }
     }
+    free(toca);
     free(antes);
     return y1;
 }
