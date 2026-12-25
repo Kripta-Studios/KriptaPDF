@@ -10,6 +10,7 @@
  *  - un patrón que se funde con muchos degradados pequeños en cada celda, que no se quedan sin fundir;
  *  - patrones que se funden uno dentro de otro, y uno con una malla debajo de una máscara cara: la medida cuenta todo y no se repite
  *    en cada nivel;
+ *  - un patrón con miles de figuras en la celda;
  *  - cientos de rellenos con un patrón que se funde, de contenido largo, y detrás un formulario;
  *  - miles de trazos con guiones de menos de un píxel, que gastan los de la página sin cambiar el tono de los demás;
  *  - dos mallas del tipo 5 dibujadas a la vez en varias páginas del mismo documento (con ASan, sin leer lo liberado);

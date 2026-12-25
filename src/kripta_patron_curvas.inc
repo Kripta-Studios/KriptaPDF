@@ -86,6 +86,9 @@ static bp_pat_node *bp_pat_nodo_afinar(const bp_pat_node *node, double tol) {
         o->tx1 = fmax(o->tx1, fmin(op->x1, node->bx1));
         o->ty1 = fmax(o->ty1, fmin(op->y1, node->by1));
     }
+    const double peso = o->peso;
+    bp_pat_rej_hacer(o, arena); /* las cajas pueden haber cambiado */
+    o->peso = peso;
     memset(o->pa_ligero, 0, sizeof(o->pa_ligero));
     memset(o->pa_mirado, 0, sizeof(o->pa_mirado));
     o->fino = NULL;
