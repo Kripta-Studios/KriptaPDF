@@ -657,9 +657,15 @@ static bool bp_patron_fundido(bp_doc *doc, bp_arena *arena, const bp_patron_celd
             if (hechas == cual) { /* len ya está cobrado */
                 int64_t guardada = 0;
                 if (una) {
-                    /* la primera malla, si también es la última, ya está hecha en la celda siguiente */
-                    if (!bp_malla5_primera.espera && bp_malla5_misma(&bp_malla5_primera.id, &bp_malla5_ultima)) {
-                        guardada = bp_malla5_primera.coste;
+                    /* la primera malla, si también es la última y se ha quedado guardada (con poca memoria no se guarda), ya
+                     * está hecha en la celda siguiente */
+                    const bp_malla5_id *id = &bp_malla5_primera.id;
+                    if (!bp_malla5_primera.espera && bp_malla5_misma(id, &bp_malla5_ultima)) {
+                        const float *hecha = bp_sh_cache_lookup(doc, id->obj, id->w, id->h, id->m);
+                        if (hecha) {
+                            guardada = bp_malla5_primera.coste;
+                            bp_sh_cache_soltar(doc, hecha);
+                        }
                     }
                     bp_malla5_primera = de_fuera;
                 }
