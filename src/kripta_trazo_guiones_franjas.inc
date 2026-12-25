@@ -213,43 +213,84 @@ bool bp_rast_v4_preparar(const bp_path *path, bp_mat ctm, double line_width, int
 
 static const bp_v4_trazo *bp_v4g_leer(const void *p, int i) { return (const bp_v4_trazo *)p + i; }
 
+#define BP_V4G_FILAS_RECORTE 64
+
+/* Columnas [*x0, *x1) fuera de las que la serie no pinta nada en las filas [y0, y1), en una superficie de w. */
+static void bp_v4g_trama_columnas(const bp_trama *tr, int y0, int y1, int w, int *x0, int *x1) {
+    double a = (double)w, b = 0.0;
+    for (int k = 0; k < tr->datos->n; k++) {
+        const trama_recta *q = &tr->datos->recta[k];
+        const double m = 1.5 * q->h + 3.0, dy = q->p1.y - q->p0.y; /* el remate cuadrado llega a h·√2 del extremo */
+        double t0 = 0.0, t1 = 1.0;
+        if (fabs(dy) > 1e-9) { /* el trozo del eje cerca de esas filas */
+            const double u = ((double)y0 - m - q->p0.y) / dy, v = ((double)y1 + m - q->p0.y) / dy;
+            t0 = fmax(t0, fmin(u, v));
+            t1 = fmin(t1, fmax(u, v));
+        } else if (q->p0.y < (double)y0 - m || q->p0.y > (double)y1 + m) {
+            continue;
+        }
+        if (t0 > t1) continue;
+        const double xa = q->p0.x + t0 * (q->p1.x - q->p0.x), xb = q->p0.x + t1 * (q->p1.x - q->p0.x);
+        a = fmin(a, fmin(xa, xb) - m);
+        b = fmax(b, fmax(xa, xb) + m);
+    }
+    *x0 = (int)floor(bp_clampd(a, 0.0, w));
+    *x1 = (int)ceil(bp_clampd(b, 0.0, w));
+}
+
 /* Las filas [y0, y1) de la trama dentro de un recorte. En cada píxel, la parte que deja pasar la máscara lleva la trama
  * entera y el resto se queda como estaba (ISO 32000-1, 8.5.4). Es lo mismo que recortar cada trazo si solo cae uno; si se
- * juntan varios, recortarlos por separado dejaría ver el fondo entre ellos. false, sin tocar nada, si no hay memoria. */
-#define BP_V4G_FILAS_RECORTE 64
-static bool bp_v4g_trama_recortada(bp_surface *surf, const uint8_t *clip_mask, const bp_trama *tr, int y0, int y1) {
+ * juntan varios, recortarlos por separado dejaría ver el fondo entre ellos. Va por trozos de filas y solo por las columnas a
+ * las que llega la serie en cada uno. Devuelve la fila en la que se queda: y1, o menos si no hay memoria. */
+static int bp_v4g_trama_recortada(bp_surface *surf, const uint8_t *clip_mask, const bp_trama *tr, int y0, int y1) {
     if (y0 < tr->y0) y0 = tr->y0;
     if (y1 > tr->y1) y1 = tr->y1;
-    if (y0 >= y1) return true;
+    if (y0 >= y1) return y1;
     const size_t w = (size_t)surf->w;
-    const int filas = y1 - y0 < BP_V4G_FILAS_RECORTE ? y1 - y0 : BP_V4G_FILAS_RECORTE;
-    float *antes = (float *)malloc((size_t)filas * w * 4u * sizeof(float));
-    if (!antes) return false;
-    for (int y = y0; y < y1; y += filas) {
-        const int fin = y1 - y < filas ? y1 : y + filas;
-        const size_t n = (size_t)(fin - y) * w;
-        const uint8_t *m = clip_mask + (size_t)y * w;
-        float *d = surf->rgba + (size_t)y * w * 4u;
-        memcpy(antes, d, n * 4u * sizeof(float));
+    float *antes = NULL;
+    size_t caben = 0;
+    for (int y = y0; y < y1; y += BP_V4G_FILAS_RECORTE) {
+        const int fin = y1 - y < BP_V4G_FILAS_RECORTE ? y1 : y + BP_V4G_FILAS_RECORTE;
+        int x0, x1;
+        bp_v4g_trama_columnas(tr, y, fin, surf->w, &x0, &x1);
+        if (x0 >= x1) continue;
+        const size_t n = (size_t)(x1 - x0);
+        if (n * (size_t)(fin - y) > caben) {
+            float *mas = (float *)realloc(antes, n * BP_V4G_FILAS_RECORTE * 4u * sizeof(float));
+            if (!mas) {
+                free(antes);
+                return y; /* de aquí en adelante, sin tocar */
+            }
+            antes = mas;
+            caben = n * BP_V4G_FILAS_RECORTE;
+        }
+        for (int f = y; f < fin; f++) {
+            memcpy(antes + (size_t)(f - y) * n * 4u, surf->rgba + ((size_t)f * w + (size_t)x0) * 4u, n * 4u * sizeof(float));
+        }
         bp_trama_pintar(tr, surf, y, fin, false);
-        for (size_t i = 0; i < n; i++) {
-            if (m[i] == 255) continue;
-            float *q = d + i * 4u;
-            const float *a = antes + i * 4u;
-            const float c = (float)m[i] * (1.0f / 255.0f);
-            if (m[i] == 0) {
-                memcpy(q, a, 4u * sizeof(float));
-            } else if (surf->premul || a[3] == q[3]) {
-                for (int e = 0; e < 4; e++) q[e] = a[e] + (q[e] - a[e]) * c;
-            } else {
-                const float pa = a[3] * (1.0f - c), pq = q[3] * c, alfa = pa + pq;
-                for (int e = 0; e < 3 && alfa > 0.0f; e++) q[e] = (a[e] * pa + q[e] * pq) / alfa;
-                q[3] = alfa;
+        for (int f = y; f < fin; f++) {
+            const uint8_t *m = clip_mask + (size_t)f * w + (size_t)x0;
+            float *d = surf->rgba + ((size_t)f * w + (size_t)x0) * 4u;
+            const float *v = antes + (size_t)(f - y) * n * 4u;
+            for (size_t i = 0; i < n; i++) {
+                if (m[i] == 255) continue;
+                float *q = d + i * 4u;
+                const float *a = v + i * 4u;
+                const float c = (float)m[i] * (1.0f / 255.0f);
+                if (m[i] == 0) {
+                    memcpy(q, a, 4u * sizeof(float));
+                } else if (surf->premul || a[3] == q[3]) {
+                    for (int e = 0; e < 4; e++) q[e] = a[e] + (q[e] - a[e]) * c;
+                } else {
+                    const float pa = a[3] * (1.0f - c), pq = q[3] * c, alfa = pa + pq;
+                    for (int e = 0; e < 3 && alfa > 0.0f; e++) q[e] = (a[e] * pa + q[e] * pq) / alfa;
+                    q[3] = alfa;
+                }
             }
         }
     }
     free(antes);
-    return true;
+    return y1;
 }
 
 typedef struct bp_v4g_franja {
@@ -271,8 +312,9 @@ void bp_rast_v4_filas(bp_surface *surf, const uint8_t *clip_mask, const bp_trama
         if (tr && tr->desde == k) {
             if (!clip_mask) {
                 bp_trama_pintar(tr, surf, y0, y1, false);
-            } else if (!bp_v4g_trama_recortada(surf, clip_mask, tr, y0, y1)) {
-                for (; k < tr->hasta; k++) bp_v4g_segmento(surf, clip_mask, &t[k], y0, y1);
+            } else {
+                const int y = bp_v4g_trama_recortada(surf, clip_mask, tr, y0, y1);
+                for (; y < y1 && y < tr->y1 && k < tr->hasta; k++) bp_v4g_segmento(surf, clip_mask, &t[k], y, y1);
             }
             k = tr->hasta - 1;
             tr = tr->sig;
