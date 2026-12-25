@@ -3759,6 +3759,14 @@ static void stroke_punto(const stroke_puntos *pt, bp_surface *surf, const uint8_
     raster_aa_disk(surf, clip_mask, NULL, 0, 0, 0, c.x, c.y, punto_radio(half_w), y0, y1, r, g, b, eff_a, bm);
 }
 
+/* ¿Son puntos todos los subtrayectos? Con el primero que no lo es, se deja de mirar. */
+static bool stroke_solo_puntos(const stroke_puntos *pt, const bp_path *path) {
+    for (int i = 0; i < path->sub_len; i++) {
+        if (!stroke_es_punto(pt, path, &path->subs[i])) return false;
+    }
+    return true;
+}
+
 typedef struct stroke_path_task {
     const bp_path *path;
     const bp_seg *segs;
@@ -3798,9 +3806,11 @@ static void *stroke_path_worker(void *arg) {
                              t->r, t->g, t->b, t->eff_a, t->bm);
                 continue;
             }
-            if (t->num_segs <= GUIONES_RECTA_AREA && recta_area_vale(sg->p0, sg->p1, t->half_w, t->line_cap, 1.0) && !recta_en_rejilla(sg->p0, sg->p1, t->half_w)) {
+            bp_pt p0 = sg->p0, p1 = sg->p1;
+            const int cap = recta_area_remate(&p0, &p1, t->half_w, t->line_cap);
+            if (t->num_segs <= GUIONES_RECTA_AREA && recta_area_vale(p0, p1, t->half_w, cap, 1.0) && !recta_en_rejilla(p0, p1, t->half_w)) {
                 /* como la recta suelta */
-                recta_area_pintar(t->surf, t->clip_mask, sg->p0, sg->p1, t->half_w, t->band_y0, t->band_y1, t->r, t->g, t->b,
+                recta_area_pintar(t->surf, t->clip_mask, p0, p1, t->half_w, t->band_y0, t->band_y1, t->r, t->g, t->b,
                                   t->eff_a, t->bm, false);
                 continue;
             }
@@ -4335,16 +4345,27 @@ static int bp_guiones_apartar(bp_seg *segs, int num, bp_seg **doblan, int *num_d
     return rectos;
 }
 
+/* ¿Hay algún guion que no sea un punto? */
+static bool bp_guiones_con_largo(const bp_seg *segs, int num) {
+    for (int i = 0; i < num; i++) {
+        if (segs[i].p0.x != segs[i].p1.x || segs[i].p0.y != segs[i].p1.y) return true;
+    }
+    return false;
+}
+
 /* ¿Son todos los tramos de path paralelos a los ejes del dispositivo y caen sus bordes en la rejilla de píxeles? Entonces cada
  * píxel está dentro o fuera, y basta con mirar los centros. El margen, dos centésimas de píxel, es lo que mueven un lado los
  * números de un PDF, que suelen llevar dos decimales. */
-static bool bp_trazo_en_rejilla(const bp_path *path, bp_mat ctm, double half_w) {
+static bool bp_trazo_en_rejilla(const bp_path *path, bp_mat ctm, double half_w, int line_cap, int line_join) {
     const double doble = 2.0 * half_w;
     if (fabs(doble - floor(doble + 0.5)) > 0.02) return false;
     for (int i = 0; i < path->sub_len; i++) {
         const bp_subpath *sub = &path->subs[i];
         const int n = BP_SUB_COUNT(sub);
         const bool cerrado = BP_SUB_CLOSED(sub);
+        /* un remate redondo, y las esquinas redondas o a bisel, tienen bordes que no son de la rejilla */
+        if ((!cerrado && line_cap == 1) || (n > 2 && line_join != 0)) return false;
+        const double sale = line_cap == 2 ? half_w : 0.0; /* lo que el remate cuadrado pasa del extremo */
         for (int k = cerrado ? 0 : 1; k < n; k++) {
             const bp_pt a = path->pts[sub->start + (k ? k : n) - 1], b = path->pts[sub->start + k];
             const double x = b.x - a.x, y = b.y - a.y;
@@ -4355,7 +4376,7 @@ static bool bp_trazo_en_rejilla(const bp_path *path, bp_mat ctm, double half_w) 
             if (fabs(borde - floor(borde + 0.5)) > 0.02) return false;
             if (cerrado) continue;
             const double qx = ctm.a * a.x + ctm.c * a.y + ctm.e, qy = ctm.b * a.x + ctm.d * a.y + ctm.f;
-            const double p = vertical ? py : px, q = vertical ? qy : qx;
+            const double p = (vertical ? py : px) - sale, q = (vertical ? qy : qx) - sale; /* sumarlo da lo mismo: 2 half_w es entero */
             if ((k == n - 1 && fabs(p - floor(p + 0.5)) > 0.02) || (k == 1 && fabs(q - floor(q + 0.5)) > 0.02)) return false;
         }
     }
@@ -4569,6 +4590,13 @@ static void trazo_pintar(const bp_path *path, bp_mat ctm,
         return;
     }
     if (dash_segs && half_w > 1.0) {
+        if (line_cap == 1 && num_dash_segs <= GUIONES_RECTA_AREA && bp_guiones_con_largo(dash_segs, num_dash_segs)) {
+            /* Con remate redondo, el contorno de todos por su área. Los puntos solos siguen con stroke_punto. */
+            trazo_elipse_pintar(path, dash_segs, num_dash_segs, ctm, line_width, line_cap, line_join, miter_limit,
+                                r, g, b, eff_a, bm, clip_mask, surf, num_threads, AREA_CORTES);
+            free(dash_segs);
+            return;
+        }
         /* Los guiones que doblan un vértice llevan en él la unión de /LJ, y los remates solo en sus extremos (ISO 32000-1,
          * 8.4.3.6): se rellena su contorno. Los rectos se quedan en la lista. */
         bp_seg *doblan = NULL;
@@ -4576,7 +4604,8 @@ static void trazo_pintar(const bp_path *path, bp_mat ctm,
         const int rectos = bp_guiones_apartar(dash_segs, num_dash_segs, &doblan, &num_doblan);
         if (doblan) {
             trazo_elipse_pintar(path, doblan, num_doblan, ctm, line_width, line_cap, line_join, miter_limit,
-                                r, g, b, eff_a, bm, clip_mask, surf, num_threads, 0);
+                                r, g, b, eff_a, bm, clip_mask, surf, num_threads,
+                                num_doblan <= GUIONES_RECTA_AREA ? AREA_CORTES : 0);
             free(doblan);
             num_dash_segs = rectos;
             if (rectos == 0) {
@@ -4597,8 +4626,15 @@ static void trazo_pintar(const bp_path *path, bp_mat ctm,
             if (line_cap == 1) stroke_punto(&pt, surf, clip_mask, p0, half_w, 0, surf->h, r, g, b, eff_a, bm);
             return;
         }
-        if (recta_area_vale(p0, p1, half_w, line_cap, 1.0)) {
-            recta_area_pintar(surf, clip_mask, p0, p1, half_w, 0, surf->h, r, g, b, eff_a, bm, false);
+        bp_pt q0 = p0, q1 = p1;
+        const int cap = recta_area_remate(&q0, &q1, half_w, line_cap);
+        if (recta_area_vale(q0, q1, half_w, cap, 1.0)) {
+            recta_area_pintar(surf, clip_mask, q0, q1, half_w, 0, surf->h, r, g, b, eff_a, bm, false);
+            return;
+        }
+        if (line_cap == 1 && half_w >= 1.0) { /* con remate redondo, su contorno */
+            trazo_elipse_pintar(path, NULL, 0, ctm, line_width, line_cap, line_join, miter_limit,
+                                r, g, b, eff_a, bm, clip_mask, surf, num_threads, AREA_CORTES);
             return;
         }
         raster_aa_segment(surf, clip_mask, NULL, 0, 0, 0,
@@ -4607,8 +4643,9 @@ static void trazo_pintar(const bp_path *path, bp_mat ctm,
         return;
     }
 
-    if (!dash_segs && line_cap == 0 && half_w >= 1.0 && !(half_w > 1.0 && bp_trazo_en_rejilla(path, ctm, half_w)) && bp_trazo_area_cabe(path, ctm)) {
-        /* Con remate a tope, el trazo es el relleno de su contorno: los bordes llevan la cobertura de su área, como los de
+    if (!dash_segs && half_w >= 1.0 && !(half_w > 1.0 && bp_trazo_en_rejilla(path, ctm, half_w, line_cap, line_join)) &&
+        !stroke_solo_puntos(&pt, path) && bp_trazo_area_cabe(path, ctm)) {
+        /* El trazo es el relleno de su contorno: los bordes llevan la cobertura de su área, como los de
          * cualquier relleno, y sus tramos y uniones se componen de una vez (ISO 32000-1, 8.5.3.2 y 11.7.4.4). */
         trazo_elipse_pintar(path, NULL, 0, ctm, line_width, line_cap, line_join, miter_limit,
                             r, g, b, eff_a, bm, clip_mask, surf, num_threads, AREA_CORTES);

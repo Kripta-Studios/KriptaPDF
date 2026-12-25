@@ -35,6 +35,17 @@ static inline void recta_area_borde(bp_surface *surf, const uint8_t *clip_mask, 
     }
 }
 
+/* La recta con remate cuadrado es la de remate a tope con medio grosor más en cada punta (ISO 32000-1, 8.4.3.3): la alarga y
+ * devuelve el remate con el que hay que seguir. */
+static int recta_area_remate(bp_pt *p0, bp_pt *p1, double half_w, int line_cap) {
+    const double x = p1->x - p0->x, y = p1->y - p0->y, l = sqrt(x * x + y * y);
+    if (line_cap != 2 || !(l >= 1e-9)) return line_cap;
+    const double ux = x / l * half_w, uy = y / l * half_w;
+    *p0 = (bp_pt){p0->x - ux, p0->y - uy};
+    *p1 = (bp_pt){p1->x + ux, p1->y + uy};
+    return 0;
+}
+
 /* ¿Va por área la recta de p0 a p1, desde ese medio grosor? Si no, por raster_aa_segment. */
 static bool recta_area_vale(bp_pt p0, bp_pt p1, double half_w, int line_cap, double minimo) {
     if (line_cap != 0 || !(half_w >= minimo && half_w < RECTA_AREA_MAX)) return false;
