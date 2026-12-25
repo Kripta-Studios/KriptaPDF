@@ -43,7 +43,7 @@ static double f1_op1(ir_op op, double a, double b) {
         case IR_CEIL:     return ceil(a);
         case IR_ROUND:    return ps_round_val(a);
         case IR_TRUNC:    return trunc(a);
-        case IR_CVI:      return (double)(int64_t)a;
+        case IR_CVI:      return trunc(a);
         case IR_ADD:      return a + b;
         case IR_SUB:      return a - b;
         case IR_MUL:      return a * b;

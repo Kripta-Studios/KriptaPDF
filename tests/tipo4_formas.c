@@ -5,8 +5,9 @@
  * con «true {B} if», código muerto («false {pop} if»), x 1 mul, x 0 add (x nunca es -0 aquí), a b neg add por a b sub
  * y exch exch, mezcladas al azar vuelta a vuelta. Una de las formas lleva además en cada vuelta un if anidado que
  * nunca se cumple, para que no haya tramos y la evalúe el camino general. Con 1 y con 8 hilos. Y una órbita caótica de
- * vueltas todas distintas, que amplifica el último bit de las coordenadas, sale igual con 1, 2 y 8 hilos. Sale con 0 si
- * va bien. */
+ * vueltas todas distintas, que amplifica el último bit de las coordenadas, sale igual con 1, 2 y 8 hilos. Los números que
+ * no caben en un entero se acotan igual en todas las máquinas, y un grupo ampliado mucho más allá de int se pinta. Sale
+ * con 0 si va bien. */
 #include "prueba.h"
 
 enum { LADO = 128, VUELTAS = 300, FORMAS = 4, VUELTAS_CAOS = 1500 };
@@ -91,7 +92,80 @@ static pdf pdf_caos(void) {
     return p;
 }
 
+/* Cada operación entera con un número que no cabe en int32 o int64: la comparación se cumple en toda la página. El número
+ * va tal cual (se pliega al compilar), sumado a 0x (se calcula, igual en los cuatro carriles) o a x (uno por carril). */
+static void enteros_desmesurados(void) {
+    static const struct { int hondo; const char *f; } caso[] = { /* hondo: dónde está x con el número recién puesto */
+        {1, "3000000000 %s cvi 3000000000 eq"}, {1, "3000000000 %s 1 and 1 eq"}, {1, "-3000000000 %s 1 and 0 eq"},
+        {1, "3000000000 %s 0 or 2147483647 eq"}, {1, "-3000000000 %s 0 xor -2147483648 eq"},
+        {1, "3000000000 %s not -2147483648 eq"}, {1, "3000000000 %s 1 bitshift -2 eq"}, {2, "1 -3000000000 %s bitshift 0 eq"},
+        {2, "1 3000000000 %s bitshift 0 eq"}, {1, "10000000000000000000 %s 2 idiv 4611686018427387904 eq"},
+        {1, "10000000000000000000 %s 2 mod 1 eq"}, {2, "7 3000000000 %s index 7 eq"}, {2, "7 -3000000000 %s index 7 eq"},
+        {3, "7 5 3000000000 %s copy 5 eq exch 7 eq and"}, {3, "7 5 3000000000 %s 1 roll 5 eq exch 7 eq and"},
+        {4, "7 5 2 3000000000 %s roll 7 eq exch 5 eq and"}, {4, "7 5 2 -3000000000 %s roll 5 eq exch 7 eq and"}};
+    enum { L = 16 };
+    uint8_t b[L * L * 4];
+    for (int i = 0; i < (int)(sizeof(caso) / sizeof(*caso)); i++) {
+        for (int modo = 0; modo < 3; modo++) {
+            if (i == 0 && modo == 2) continue; /* cvi conserva la x sumada */
+            char suma[32] = "";
+            if (modo > 0) snprintf(suma, sizeof(suma), "%d index %s add", caso[i].hondo, modo == 1 ? "0 mul" : "cvi");
+            texto f = {0};
+            poner(&f, "{ pop ");
+            poner(&f, caso[i].f, suma);
+            poner(&f, " { 1 } { 0 } ifelse exch pop }");
+            pdf p = {0};
+            pdf_arbol(&p, 1, 3, 1);
+            pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] /Contents 4 0 R"
+                           " /Resources << /Shading << /S1 5 0 R >> >> >>", L, L);
+            pdf_contenido(&p, "/S1 sh");
+            pdf_objeto(&p, "<< /ShadingType 1 /ColorSpace /DeviceGray /Domain [0 %d 0 %d] /Function 6 0 R >>", L, L);
+            pdf_flujo(&p, f.b, f.n, "/FunctionType 4 /Domain [0 %d 0 %d] /Range [0 1]", L, L);
+            pdf_acabar(&p);
+            bp_doc *d = pdf_abrir(&p);
+            memset(b, 0, sizeof(b));
+            dibujar(d, 0, L, L, 1, b);
+            int mal = 0;
+            for (int j = 0; j < L * L; j++) mal += b[4 * j] != 255;
+            COMPROBAR(mal == 0, "%s: %d píxeles mal", f.b, mal);
+            bp_close(d);
+            pdf_liberar(&p);
+            free(f.b);
+        }
+    }
+}
+
+/* Un grupo rojo ampliado 1e8 veces cubre la página aunque su caja no quepa en int. Las primeras veces se dibuja directo
+ * y no se mira aquí: el blanco de encima lo tapa. Las repeticiones de después van por su textura. */
+static void grupo_desmesurado(void) {
+    static const char dentro[] = "1 0 0 rg 0 0 100 100 re f";
+    enum { L = 32 };
+    uint8_t b[L * L * 4];
+    pdf p = {0};
+    pdf_arbol(&p, 1, 3, 1);
+    pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] /Contents 4 0 R"
+                   " /Resources << /XObject << /G 5 0 R >> >> >>", L, L);
+    texto c = {0};
+    poner(&c, "100000000 0 0 100000000 -5000000000 -5000000000 cm");
+    for (int i = 0; i < 300; i++) poner(&c, " /G Do");
+    poner(&c, " 1 g 0 0 100 100 re f /G Do");
+    pdf_contenido(&p, c.b);
+    free(c.b);
+    pdf_flujo(&p, dentro, sizeof(dentro) - 1, "/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Group << /S /Transparency >>");
+    pdf_acabar(&p);
+    bp_doc *d = pdf_abrir(&p);
+    memset(b, 255, sizeof(b));
+    dibujar(d, 0, L, L, 1, b);
+    int mal = 0;
+    for (int j = 0; j < L * L; j++) mal += b[4 * j] < 250 || b[4 * j + 1] > 5;
+    COMPROBAR(mal == 0, "grupo ampliado 1e8 veces: %d píxeles mal (%d %d %d)", mal, b[0], b[1], b[2]);
+    bp_close(d);
+    pdf_liberar(&p);
+}
+
 int main(void) {
+    enteros_desmesurados();
+    grupo_desmesurado();
     size_t tam = (size_t)LADO * LADO * 4;
     uint8_t *ref = (uint8_t *)malloc(tam), *b = (uint8_t *)malloc(tam);
     if (!ref || !b) return 1;

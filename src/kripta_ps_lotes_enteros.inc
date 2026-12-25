@@ -171,7 +171,7 @@ static bool e1_negzero(double v) {
 /* idiv/mod con INT64_MIN / -1: en x86 la división del intérprete muere (SIGFPE). No se pliega. */
 static bool e1_fold_trap(int op, const double *v) {
     if (op != PS_OP_IDIV && op != PS_OP_MOD) return false;
-    int64_t a = (int64_t)v[0], d = (int64_t)v[1];   /* las conversiones del intérprete */
+    int64_t a = ps_i64(v[0]), d = ps_i64(v[1]);   /* las conversiones del intérprete */
     return d == -1 && a == INT64_MIN;
 }
 
@@ -594,8 +594,7 @@ static bool e1_range(int op, uint8_t bl, const e1_rng *a, const e1_rng *b, e1_rn
             return true;
         case PS_OP_CVI:
             if (!e1_safe_i64(a)) return false;
-            /* Con -ffast-math (sin ceros con signo) el compilador puede convertir el
-             * (double)(int64_t)x del intérprete en trunc(x), que da -0 en (-1, 0): se admite. */
+            /* El trunc(x) del intérprete da -0 en (-1, 0): se admite. */
             r->lo = trunc(a->lo); r->hi = trunc(a->hi); r->integ = true; r->nan = false;
             r->mz = a->mz || (a->lo < 0.0 && a->hi > -1.0);
             return true;

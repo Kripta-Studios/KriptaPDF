@@ -1546,10 +1546,10 @@ void bp_composite_surface_affine(bp_surface *dst, const bp_surface *src,
         if (dy > maxy) maxy = dy;
     }
 
-    int x0 = (int)floor(minx) - 1;
-    int y0 = (int)floor(miny) - 1;
-    int x1 = (int)ceil(maxx) + 1;
-    int y1 = (int)ceil(maxy) + 1;
+    int x0 = bp_ent(floor(minx)) - 1;
+    int y0 = bp_ent(floor(miny)) - 1;
+    int x1 = bp_ent(ceil(maxx)) + 1;
+    int y1 = bp_ent(ceil(maxy)) + 1;
     if (x0 < 0) x0 = 0;
     if (y0 < 0) y0 = 0;
     if (x1 > dst->w) x1 = dst->w;
@@ -1621,10 +1621,10 @@ void bp_fijo_comp_affine_filas(bp_surface *dst, const bp_surface *src, bp_mat sr
         if (dy < miny) miny = dy;
         if (dy > maxy) maxy = dy;
     }
-    int x0 = (int)floor(minx) - 1;
-    int y0 = (int)floor(miny) - 1;
-    int x1 = (int)ceil(maxx) + 1;
-    int y1 = (int)ceil(maxy) + 1;
+    int x0 = bp_ent(floor(minx)) - 1;
+    int y0 = bp_ent(floor(miny)) - 1;
+    int x1 = bp_ent(ceil(maxx)) + 1;
+    int y1 = bp_ent(ceil(maxy)) + 1;
     if (x0 < 0) x0 = 0;
     if (y0 < 0) y0 = 0;
     if (x1 > dst->w) x1 = dst->w;

@@ -128,16 +128,26 @@ struct bp_ps_func {
     } u;
 };
 
+/* Un número de la calculadora en int32 o int64. Convertir en C un double que no cabe es indefinido (x86 y ARM dan
+ * valores distintos): se acota a los extremos y un NaN da 0, como en ARM. cvi no pasa por aquí: es trunc(). */
+static inline int32_t ps_i32(double v) {
+    return v >= 2147483647.0 ? INT32_MAX : v > -2147483649.0 ? (int32_t)v : v < 0.0 ? INT32_MIN : 0;
+}
+
+static inline int64_t ps_i64(double v) {
+    return v >= 9223372036854775808.0 ? INT64_MAX : v >= -9223372036854775808.0 ? (int64_t)v : v < 0.0 ? INT64_MIN : 0;
+}
+
 /* idiv y mod: 0 con divisor 0. El divisor -1 va aparte porque INT64_MIN / -1 se sale de int64_t y en x86 para el
  * proceso; da la vuelta, como en ARM. */
 static inline double ps_idiv(double a, double b) {
-    const int64_t ia = (int64_t)a, ib = (int64_t)b;
+    const int64_t ia = ps_i64(a), ib = ps_i64(b);
     if (ib == 0) return 0.0;
     return ib == -1 ? (double)(int64_t)(0 - (uint64_t)ia) : (double)(ia / ib);
 }
 
 static inline double ps_mod(double a, double b) {
-    const int64_t ia = (int64_t)a, ib = (int64_t)b;
+    const int64_t ia = ps_i64(a), ib = ps_i64(b);
     return ib == 0 || ib == -1 ? 0.0 : (double)(ia % ib);
 }
 
@@ -936,14 +946,13 @@ static double ps_atan_deg(double num, double den) {
 }
 
 static double ps_bitshift_val(double a, double b) {
-    uint32_t ua = (uint32_t)(int32_t)a;
-    int sh = (int)b;
+    uint32_t ua = (uint32_t)ps_i32(a);
+    int sh = ps_i32(b);
     uint32_t res = 0;
     if (sh >= 0) {
         if (sh < 32) res = ua << sh;
     } else {
-        int rsh = -sh;
-        if (rsh < 32) res = ua >> rsh;
+        if (sh > -32) res = ua >> -sh;
     }
     return (double)(int32_t)res;
 }
@@ -1070,7 +1079,7 @@ static int f1_strict_unary(sym_dag *d, dag_op op, int a) {
             case DAG_CEIL:  return dag_const(d, ceil(v), false);
             case DAG_ROUND: return dag_const(d, ps_round_val(v), false);
             case DAG_TRUNC: return dag_const(d, trunc(v), false);
-            case DAG_CVI:   return dag_const(d, (double)(int64_t)v, false);
+            case DAG_CVI:   return dag_const(d, trunc(v), false);
             case DAG_LNOT:  return dag_const(d, (v == 0.0) ? 1.0 : 0.0, true);
             default: break;
         }
@@ -1229,9 +1238,9 @@ static int dag_make_unary(sym_dag *d, dag_op op, int a) {
             case DAG_CEIL:  return dag_const(d, ceil(v), false);
             case DAG_ROUND: return dag_const(d, ps_round_val(v), false);
             case DAG_TRUNC: return dag_const(d, trunc(v), false);
-            case DAG_CVI:   return dag_const(d, (double)(int64_t)v, false);
+            case DAG_CVI:   return dag_const(d, trunc(v), false);
             case DAG_LNOT:  return dag_const(d, (v == 0.0) ? 1.0 : 0.0, true);
-            case DAG_BNOT:  return dag_const(d, (double)(~(int32_t)v), false);
+            case DAG_BNOT:  return dag_const(d, (double)(~ps_i32(v)), false);
             default: break;
         }
     }
@@ -1287,9 +1296,9 @@ static int dag_make_binary(sym_dag *d, dag_op op, int a, int b) {
             case DAG_LAND:     return dag_const(d, (va != 0.0 && vb != 0.0) ? 1.0 : 0.0, true);
             case DAG_LOR:      return dag_const(d, (va != 0.0 || vb != 0.0) ? 1.0 : 0.0, true);
             case DAG_LXOR:     return dag_const(d, ((va != 0.0) != (vb != 0.0)) ? 1.0 : 0.0, true);
-            case DAG_BAND:     return dag_const(d, (double)((int32_t)va & (int32_t)vb), false);
-            case DAG_BOR:      return dag_const(d, (double)((int32_t)va | (int32_t)vb), false);
-            case DAG_BXOR:     return dag_const(d, (double)((int32_t)va ^ (int32_t)vb), false);
+            case DAG_BAND:     return dag_const(d, (double)(ps_i32(va) & ps_i32(vb)), false);
+            case DAG_BOR:      return dag_const(d, (double)(ps_i32(va) | ps_i32(vb)), false);
+            case DAG_BXOR:     return dag_const(d, (double)(ps_i32(va) ^ ps_i32(vb)), false);
             case DAG_BITSHIFT: return dag_const(d, ps_bitshift_val(va, vb), false);
             default: break;
         }
@@ -1511,7 +1520,7 @@ static bool sym_exec_items(sym_state *st, const ps_ast_node *items, int len, int
                 if (!sym_ensure(st, 1)) return false;
                 int n_id = st->stk[--st->sp];
                 if (st->dag->nodes[n_id].op != DAG_CONST) return false;
-                int n = (int)st->dag->nodes[n_id].cval;
+                int n = ps_i32(st->dag->nodes[n_id].cval);
                 if (n < 0 || n >= BP_PS_STACK_MAX - 1) return false;
                 if (!sym_ensure(st, n + 1) || st->sp >= BP_PS_STACK_MAX) return false;
                 st->stk[st->sp] = st->stk[st->sp - 1 - n];
@@ -1522,7 +1531,7 @@ static bool sym_exec_items(sym_state *st, const ps_ast_node *items, int len, int
                 if (!sym_ensure(st, 1)) return false;
                 int n_id = st->stk[--st->sp];
                 if (st->dag->nodes[n_id].op != DAG_CONST) return false;
-                int n = (int)st->dag->nodes[n_id].cval;
+                int n = ps_i32(st->dag->nodes[n_id].cval);
                 if (n < 0 || n > BP_PS_STACK_MAX / 2) return false;
                 if (!sym_ensure(st, n) || st->sp + n > BP_PS_STACK_MAX) return false;
                 for (int k = 0; k < n; k++) {
@@ -1536,8 +1545,8 @@ static bool sym_exec_items(sym_state *st, const ps_ast_node *items, int len, int
                 int j_id = st->stk[--st->sp];
                 int n_id = st->stk[--st->sp];
                 if (st->dag->nodes[n_id].op != DAG_CONST || st->dag->nodes[j_id].op != DAG_CONST) return false;
-                int n = (int)st->dag->nodes[n_id].cval;
-                int j = (int)st->dag->nodes[j_id].cval;
+                int n = ps_i32(st->dag->nodes[n_id].cval);
+                int j = ps_i32(st->dag->nodes[j_id].cval);
                 if (n < 0 || n > BP_PS_STACK_MAX) return false;
                 if (n <= 1) break;
                 if (!sym_ensure(st, n)) return false;
@@ -2341,7 +2350,8 @@ static bool estimate_straight_delta(const ps_ast_node *items, int len, int *out_
                 /* Pops n, pushes item -> net 0 */
                 break;
             case PS_OP_COPY:
-                if (i > 0 && items[i - 1].kind == PS_AST_NUM) {
+                /* Con más de lo que cabe en la pila, copy no copia nada */
+                if (i > 0 && items[i - 1].kind == PS_AST_NUM && fabs(items[i - 1].u.num) <= BP_PS_STACK_MAX) {
                     /* Previous push (+1) was n, COPY pops n (-1) and pushes n */
                     sp += (int)items[i - 1].u.num - 1;
                 } else {
@@ -2696,7 +2706,7 @@ static inline void exec_ir_range(const ir_insn *insns, int start, int end, doubl
             case IR_CEIL:     reg[in->dst] = ceil(a); break;
             case IR_ROUND:    reg[in->dst] = ps_round_val(a); break;
             case IR_TRUNC:    reg[in->dst] = trunc(a); break;
-            case IR_CVI:      reg[in->dst] = (double)(int64_t)a; break;
+            case IR_CVI:      reg[in->dst] = trunc(a); break;
             case IR_ADD:      reg[in->dst] = a + b; break;
             case IR_SUB:      reg[in->dst] = a - b; break;
             case IR_MUL:      reg[in->dst] = a * b; break;
@@ -2711,10 +2721,10 @@ static inline void exec_ir_range(const ir_insn *insns, int start, int end, doubl
             case IR_LAND:     reg[in->dst] = (a != 0.0 && b != 0.0) ? 1.0 : 0.0; break;
             case IR_LOR:      reg[in->dst] = (a != 0.0 || b != 0.0) ? 1.0 : 0.0; break;
             case IR_LXOR:     reg[in->dst] = ((a != 0.0) != (b != 0.0)) ? 1.0 : 0.0; break;
-            case IR_BNOT:     reg[in->dst] = (double)(~(int32_t)a); break;
-            case IR_BAND:     reg[in->dst] = (double)((int32_t)a & (int32_t)b); break;
-            case IR_BOR:      reg[in->dst] = (double)((int32_t)a | (int32_t)b); break;
-            case IR_BXOR:     reg[in->dst] = (double)((int32_t)a ^ (int32_t)b); break;
+            case IR_BNOT:     reg[in->dst] = (double)(~ps_i32(a)); break;
+            case IR_BAND:     reg[in->dst] = (double)(ps_i32(a) & ps_i32(b)); break;
+            case IR_BOR:      reg[in->dst] = (double)(ps_i32(a) | ps_i32(b)); break;
+            case IR_BXOR:     reg[in->dst] = (double)(ps_i32(a) ^ ps_i32(b)); break;
             case IR_BITSHIFT: reg[in->dst] = ps_bitshift_val(a, b); break;
             case IR_SELECT:   reg[in->dst] = (reg[in->a] != 0.0) ? reg[in->b] : reg[in->c]; break;
         }
@@ -2911,7 +2921,7 @@ static void ps_prog_exec_from(const bp_ps_prog *prog, int pc, double *stack, uin
                         if (sp >= 1) { stack[sp - 1] = cos(stack[sp - 1] * BP_PS_DEG_TO_RAD); is_bool[sp - 1] = 0; }
                         break;
                     case PS_OP_CVI:
-                        if (sp >= 1) { stack[sp - 1] = (double)(int64_t)stack[sp - 1]; is_bool[sp - 1] = 0; }
+                        if (sp >= 1) { stack[sp - 1] = trunc(stack[sp - 1]); is_bool[sp - 1] = 0; }
                         break;
                     case PS_OP_CVR:
                         if (sp >= 1) { is_bool[sp - 1] = 0; }
@@ -2992,7 +3002,7 @@ static void ps_prog_exec_from(const bp_ps_prog *prog, int pc, double *stack, uin
                                 stack[sp - 2] = (stack[sp - 2] != 0.0 && stack[sp - 1] != 0.0) ? 1.0 : 0.0;
                                 is_bool[sp - 2] = 1;
                             } else {
-                                stack[sp - 2] = (double)((int32_t)stack[sp - 2] & (int32_t)stack[sp - 1]);
+                                stack[sp - 2] = (double)(ps_i32(stack[sp - 2]) & ps_i32(stack[sp - 1]));
                                 is_bool[sp - 2] = 0;
                             }
                             sp--;
@@ -3004,7 +3014,7 @@ static void ps_prog_exec_from(const bp_ps_prog *prog, int pc, double *stack, uin
                                 stack[sp - 2] = (stack[sp - 2] != 0.0 || stack[sp - 1] != 0.0) ? 1.0 : 0.0;
                                 is_bool[sp - 2] = 1;
                             } else {
-                                stack[sp - 2] = (double)((int32_t)stack[sp - 2] | (int32_t)stack[sp - 1]);
+                                stack[sp - 2] = (double)(ps_i32(stack[sp - 2]) | ps_i32(stack[sp - 1]));
                                 is_bool[sp - 2] = 0;
                             }
                             sp--;
@@ -3016,7 +3026,7 @@ static void ps_prog_exec_from(const bp_ps_prog *prog, int pc, double *stack, uin
                                 stack[sp - 2] = ((stack[sp - 2] != 0.0) != (stack[sp - 1] != 0.0)) ? 1.0 : 0.0;
                                 is_bool[sp - 2] = 1;
                             } else {
-                                stack[sp - 2] = (double)((int32_t)stack[sp - 2] ^ (int32_t)stack[sp - 1]);
+                                stack[sp - 2] = (double)(ps_i32(stack[sp - 2]) ^ ps_i32(stack[sp - 1]));
                                 is_bool[sp - 2] = 0;
                             }
                             sp--;
@@ -3028,7 +3038,7 @@ static void ps_prog_exec_from(const bp_ps_prog *prog, int pc, double *stack, uin
                                 stack[sp - 1] = (stack[sp - 1] == 0.0) ? 1.0 : 0.0;
                                 is_bool[sp - 1] = 1;
                             } else {
-                                stack[sp - 1] = (double)(~(int32_t)stack[sp - 1]);
+                                stack[sp - 1] = (double)(~ps_i32(stack[sp - 1]));
                                 is_bool[sp - 1] = 0;
                             }
                         }
@@ -3104,7 +3114,7 @@ static void ps_prog_exec_from(const bp_ps_prog *prog, int pc, double *stack, uin
                         break;
                     case PS_OP_INDEX:
                         if (sp >= 1) {
-                            int n = (int)stack[--sp];
+                            int n = ps_i32(stack[--sp]);
                             if (n >= 0 && n < sp && sp < BP_PS_STACK_MAX) {
                                 stack[sp] = stack[sp - 1 - n];
                                 is_bool[sp] = is_bool[sp - 1 - n];
@@ -3114,7 +3124,7 @@ static void ps_prog_exec_from(const bp_ps_prog *prog, int pc, double *stack, uin
                         break;
                     case PS_OP_COPY:
                         if (sp >= 1) {
-                            int n = (int)stack[--sp];
+                            int n = ps_i32(stack[--sp]);
                             if (n > 0 && n <= sp && sp + n <= BP_PS_STACK_MAX) {
                                 for (int k = 0; k < n; k++) {
                                     stack[sp + k] = stack[sp - n + k];
@@ -3126,8 +3136,8 @@ static void ps_prog_exec_from(const bp_ps_prog *prog, int pc, double *stack, uin
                         break;
                     case PS_OP_ROLL:
                         if (sp >= 2) {
-                            int j = (int)stack[--sp];
-                            int n = (int)stack[--sp];
+                            int j = ps_i32(stack[--sp]);
+                            int n = ps_i32(stack[--sp]);
                             if (n > 1 && n <= sp) {
                                 int k = ((j % n) + n) % n;
                                 if (k != 0) {
@@ -4255,14 +4265,14 @@ static v4d exec_ir4_slow_val(ir_op op, v4d a, v4d b) {
         case IR_CEIL:     for (int l = 0; l < 4; l++) d[l] = ceil(a[l]); break;
         case IR_ROUND:    for (int l = 0; l < 4; l++) d[l] = ps_round_val(a[l]); break;
         case IR_TRUNC:    for (int l = 0; l < 4; l++) d[l] = trunc(a[l]); break;
-        case IR_CVI:      for (int l = 0; l < 4; l++) d[l] = (double)(int64_t)a[l]; break;
+        case IR_CVI:      for (int l = 0; l < 4; l++) d[l] = trunc(a[l]); break;
         case IR_IDIV:     for (int l = 0; l < 4; l++) d[l] = ps_idiv(a[l], b[l]); break;
         case IR_MOD:      for (int l = 0; l < 4; l++) d[l] = ps_mod(a[l], b[l]); break;
         case IR_ATAN:     for (int l = 0; l < 4; l++) d[l] = ps_atan_deg(a[l], b[l]); break;
-        case IR_BNOT:     for (int l = 0; l < 4; l++) d[l] = (double)(~(int32_t)a[l]); break;
-        case IR_BAND:     for (int l = 0; l < 4; l++) d[l] = (double)((int32_t)a[l] & (int32_t)b[l]); break;
-        case IR_BOR:      for (int l = 0; l < 4; l++) d[l] = (double)((int32_t)a[l] | (int32_t)b[l]); break;
-        case IR_BXOR:     for (int l = 0; l < 4; l++) d[l] = (double)((int32_t)a[l] ^ (int32_t)b[l]); break;
+        case IR_BNOT:     for (int l = 0; l < 4; l++) d[l] = (double)(~ps_i32(a[l])); break;
+        case IR_BAND:     for (int l = 0; l < 4; l++) d[l] = (double)(ps_i32(a[l]) & ps_i32(b[l])); break;
+        case IR_BOR:      for (int l = 0; l < 4; l++) d[l] = (double)(ps_i32(a[l]) | ps_i32(b[l])); break;
+        case IR_BXOR:     for (int l = 0; l < 4; l++) d[l] = (double)(ps_i32(a[l]) ^ ps_i32(b[l])); break;
         case IR_BITSHIFT: for (int l = 0; l < 4; l++) d[l] = ps_bitshift_val(a[l], b[l]); break;
         default: break;
     }
@@ -4602,7 +4612,7 @@ static void ps_prog_exec4(const bp_ps_prog *prog, const double in4[][4], int n_i
                         if (sp >= 1) { for (int l = 0; l < 4; l++) { stack4[sp - 1][l] = cos(stack4[sp - 1][l] * BP_PS_DEG_TO_RAD); is_bool4[sp - 1][l] = 0; } }
                         break;
                     case PS_OP_CVI:
-                        if (sp >= 1) { for (int l = 0; l < 4; l++) { stack4[sp - 1][l] = (double)(int64_t)stack4[sp - 1][l]; is_bool4[sp - 1][l] = 0; } }
+                        if (sp >= 1) { for (int l = 0; l < 4; l++) { stack4[sp - 1][l] = trunc(stack4[sp - 1][l]); is_bool4[sp - 1][l] = 0; } }
                         break;
                     case PS_OP_CVR:
                         if (sp >= 1) { is_bool4[sp - 1][0] = is_bool4[sp - 1][1] = is_bool4[sp - 1][2] = is_bool4[sp - 1][3] = 0; }
@@ -4688,7 +4698,7 @@ static void ps_prog_exec4(const bp_ps_prog *prog, const double in4[][4], int n_i
                                     stack4[sp - 2][l] = (stack4[sp - 2][l] != 0.0 && stack4[sp - 1][l] != 0.0) ? 1.0 : 0.0;
                                     is_bool4[sp - 2][l] = 1;
                                 } else {
-                                    stack4[sp - 2][l] = (double)((int32_t)stack4[sp - 2][l] & (int32_t)stack4[sp - 1][l]);
+                                    stack4[sp - 2][l] = (double)(ps_i32(stack4[sp - 2][l]) & ps_i32(stack4[sp - 1][l]));
                                     is_bool4[sp - 2][l] = 0;
                                 }
                             }
@@ -4702,7 +4712,7 @@ static void ps_prog_exec4(const bp_ps_prog *prog, const double in4[][4], int n_i
                                     stack4[sp - 2][l] = (stack4[sp - 2][l] != 0.0 || stack4[sp - 1][l] != 0.0) ? 1.0 : 0.0;
                                     is_bool4[sp - 2][l] = 1;
                                 } else {
-                                    stack4[sp - 2][l] = (double)((int32_t)stack4[sp - 2][l] | (int32_t)stack4[sp - 1][l]);
+                                    stack4[sp - 2][l] = (double)(ps_i32(stack4[sp - 2][l]) | ps_i32(stack4[sp - 1][l]));
                                     is_bool4[sp - 2][l] = 0;
                                 }
                             }
@@ -4716,7 +4726,7 @@ static void ps_prog_exec4(const bp_ps_prog *prog, const double in4[][4], int n_i
                                     stack4[sp - 2][l] = ((stack4[sp - 2][l] != 0.0) != (stack4[sp - 1][l] != 0.0)) ? 1.0 : 0.0;
                                     is_bool4[sp - 2][l] = 1;
                                 } else {
-                                    stack4[sp - 2][l] = (double)((int32_t)stack4[sp - 2][l] ^ (int32_t)stack4[sp - 1][l]);
+                                    stack4[sp - 2][l] = (double)(ps_i32(stack4[sp - 2][l]) ^ ps_i32(stack4[sp - 1][l]));
                                     is_bool4[sp - 2][l] = 0;
                                 }
                             }
@@ -4730,7 +4740,7 @@ static void ps_prog_exec4(const bp_ps_prog *prog, const double in4[][4], int n_i
                                     stack4[sp - 1][l] = (stack4[sp - 1][l] == 0.0) ? 1.0 : 0.0;
                                     is_bool4[sp - 1][l] = 1;
                                 } else {
-                                    stack4[sp - 1][l] = (double)(~(int32_t)stack4[sp - 1][l]);
+                                    stack4[sp - 1][l] = (double)(~ps_i32(stack4[sp - 1][l]));
                                     is_bool4[sp - 1][l] = 0;
                                 }
                             }
@@ -4782,8 +4792,8 @@ static void ps_prog_exec4(const bp_ps_prog *prog, const double in4[][4], int n_i
                         break;
                     case PS_OP_INDEX:
                         if (sp >= 1) {
-                            int n0 = (int)stack4[sp - 1][0];
-                            if (n0 == (int)stack4[sp - 1][1] && n0 == (int)stack4[sp - 1][2] && n0 == (int)stack4[sp - 1][3]) {
+                            int n0 = ps_i32(stack4[sp - 1][0]);
+                            if (n0 == ps_i32(stack4[sp - 1][1]) && n0 == ps_i32(stack4[sp - 1][2]) && n0 == ps_i32(stack4[sp - 1][3])) {
                                 sp--;
                                 if (n0 >= 0 && n0 < sp && sp < BP_PS_STACK_MAX) {
                                     stack4[sp] = stack4[sp - 1 - n0];
@@ -4799,8 +4809,8 @@ static void ps_prog_exec4(const bp_ps_prog *prog, const double in4[][4], int n_i
                         break;
                     case PS_OP_COPY:
                         if (sp >= 1) {
-                            int n0 = (int)stack4[sp - 1][0];
-                            if (n0 == (int)stack4[sp - 1][1] && n0 == (int)stack4[sp - 1][2] && n0 == (int)stack4[sp - 1][3]) {
+                            int n0 = ps_i32(stack4[sp - 1][0]);
+                            if (n0 == ps_i32(stack4[sp - 1][1]) && n0 == ps_i32(stack4[sp - 1][2]) && n0 == ps_i32(stack4[sp - 1][3])) {
                                 sp--;
                                 if (n0 > 0 && n0 <= sp && sp + n0 <= BP_PS_STACK_MAX) {
                                     for (int k = 0; k < n0; k++) {
@@ -4818,9 +4828,9 @@ static void ps_prog_exec4(const bp_ps_prog *prog, const double in4[][4], int n_i
                         break;
                     case PS_OP_ROLL:
                         if (sp >= 2) {
-                            int j0 = (int)stack4[sp - 1][0], n0 = (int)stack4[sp - 2][0];
-                            bool same = (j0 == (int)stack4[sp - 1][1] && j0 == (int)stack4[sp - 1][2] && j0 == (int)stack4[sp - 1][3] &&
-                                         n0 == (int)stack4[sp - 2][1] && n0 == (int)stack4[sp - 2][2] && n0 == (int)stack4[sp - 2][3]);
+                            int j0 = ps_i32(stack4[sp - 1][0]), n0 = ps_i32(stack4[sp - 2][0]);
+                            bool same = (j0 == ps_i32(stack4[sp - 1][1]) && j0 == ps_i32(stack4[sp - 1][2]) && j0 == ps_i32(stack4[sp - 1][3]) &&
+                                         n0 == ps_i32(stack4[sp - 2][1]) && n0 == ps_i32(stack4[sp - 2][2]) && n0 == ps_i32(stack4[sp - 2][3]));
                             if (same) {
                                 sp -= 2;
                                 if (n0 > 1 && n0 <= sp) {
