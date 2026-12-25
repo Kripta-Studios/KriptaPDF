@@ -1038,6 +1038,7 @@ static float *bp_fj_mascara_alineada(bp_doc *doc, bp_arena *arena, bp_func_cache
 static int bp_fj_solo_ops(bp_doc *doc, bp_arena *arena, const uint8_t *d, size_t n, const bp_val *res, bool sombras);
 #else
 #define bp_fj_sin_pixeles(surf, grabable) false
+#define BP_FJ_GRABA(prof) false
 #endif
 
 /* Máscara de composición de un formulario con recorte: smask_lum × clip_mask (o solo el recorte) en
@@ -1161,6 +1162,18 @@ static uint8_t *bp_her_contenido(bp_doc *doc, bp_arena *arena, const bp_val *stm
 }
 
 #include "kripta_formulario_capas.inc"
+
+/* Compone en (x0, y0) de surf un formulario dibujado a su tamaño, sin textura, con los bordes de sus recortes; los suelta. */
+static void bp_form_componer(bp_surface *surf, bp_surface *t, int x0, int y0, bp_rs_memoria *bordes, const float *smask_lum,
+                             const uint8_t *clip_mask, float alpha, bp_blend_mode bm, int num_threads) {
+    float *lum = clip_mask ? bp_form_lum_caja(smask_lum, clip_mask, surf->w, surf->h, x0, y0, x0 + t->w, y0 + t->h, num_threads)
+                           : NULL;
+    const bool suave = bp_rs_componer(bordes, t->rgba, t, surf, x0, y0);
+    bp_composite_surface_offset(surf, t, x0, y0, lum ? lum : smask_lum, alpha, bm, num_threads);
+    if (suave) bp_rs_patron_acabar();
+    bp_rs_memoria_soltar(bordes);
+    free(lum);
+}
 
 static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val *form_stm,
                                       const bp_val *parent_res, bp_mat ctm,
@@ -1293,6 +1306,7 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
     const bool is_full_identity = del_tamano && (size_t)surf->w * (size_t)surf->h <= 512u * 512u;
     const bool conviene_directo = (mayor * minimo > cache_tier_max && !en_grande) ||
                                   (del_tamano && !(surf->muestras > 0.0f) && !bp_form_de_varias);
+    const bool primera = !bp_form_ya_directo(obj_num);
 #if defined(KRIPTA_FIJO_FRANJAS)
     if (!(surf->muestras > 0.0f) && allow_cache && obj_num > 0 && !(her && her->capa) && !bp_form_ya_directo(obj_num)) {
         if (bp_form_sobre_pagina(doc, arena, form_stm, form_res, form_ctm, caja, sx0, sy0, sx1, sy1, her, false, smask_lum,
@@ -1339,6 +1353,7 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
             float *tmp_rgba = (float *)bp_calloc_grande(sz, sizeof(float));
             if (tmp_rgba) {
                 bp_surface tmp = {tw, th, tmp_rgba, false, NULL, surf->muestras};
+                bp_rs_memoria bordes = {0};
                 bp_mat sub_ctm = form_ctm;
                 sub_ctm.e -= (double)ix0;
                 sub_ctm.f -= (double)iy0;
@@ -1348,18 +1363,15 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
                     bp_form_marcar_directo(obj_num);
                     if (her && her->cobrar) bp_her_trabajo += BP_HER_COSTE(flen, (size_t)tw * (size_t)th);
                     bp_her_semilla = her;
+                    bp_rs_prestada = &bordes;
                     bp_exec_content_stream(doc, arena, fdata, flen, form_res,
                                            sub_ctm, &tmp, num_threads, depth + 1);
+                    bp_rs_prestada = NULL;
                 }
                 free(fdata);
                 bp_recorte rec;
                 if (bp_recorte_de_caja(caja, sub_ctm, tw, th, &rec)) bp_recorte_filas(&tmp, &rec, 0, tw, 0, th);
-                if (clip_mask) {
-                    combined_lum = bp_form_lum_caja(smask_lum, clip_mask, surf->w, surf->h, ix0, iy0, ix1, iy1,
-                                                    num_threads);
-                    if (combined_lum) eff_lum = combined_lum;
-                }
-                bp_composite_surface_offset(surf, &tmp, ix0, iy0, eff_lum, alpha, bm, num_threads);
+                bp_form_componer(surf, &tmp, ix0, iy0, &bordes, smask_lum, clip_mask, alpha, bm, num_threads);
                 free(tmp_rgba);
             }
         }
@@ -1467,6 +1479,10 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
             0.0, -(double)ch / bh,
             -region[0] * (double)cw / bw, region[3] * (double)ch / bh
         };
+        /* A su tamaño y la primera vez en la página, si tiene bordes de recortes se compone con ellos y no se guarda: con la
+         * textura, dos formularios contiguos dejarían ver lo de debajo en la junta. */
+        const bool con_bordes = is_identity && !BP_FJ_GRABA(depth) && !(her && her->capa) && primera;
+        bp_rs_memoria bordes = {0};
         size_t flen = 0;
         uint8_t *fdata = bp_her_contenido(doc, arena, form_stm, &flen);
         if (fdata && flen > 0) {
@@ -1475,12 +1491,21 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
                 !bp_capas_dibujar(doc, arena, fdata, flen, form_res, f_base, her, bp_her_usa_pagina(doc, arena, form_stm) >> 16,
                                   &fsurf, num_threads, depth + 1)) {
                 bp_her_semilla = her;
+                if (con_bordes) bp_rs_prestada = &bordes;
                 bp_exec_content_stream(doc, arena, fdata, flen, form_res,
                                        f_base, &fsurf, num_threads, depth + 1);
+                bp_rs_prestada = NULL;
             }
             if (!memchr(fdata, '/', flen)) recursos = 0; /* no nombra ninguno: vale para todas las páginas */
         }
         free(fdata);
+        if (bordes.n > 0) {
+            if (!bp_form_ya_directo(obj_num)) bp_form_marcar_directo(obj_num);
+            bp_form_componer(surf, &fsurf, 0, 0, &bordes, smask_lum, clip_mask, alpha, bm, num_threads);
+            free(frgba);
+            return;
+        }
+        bp_rs_memoria_soltar(&bordes);
 
         size_t u8_bytes = fpx * 4u;
         bool will_try_cache = (allow_cache && num_cache > 0 && u8_bytes <= BP_FORM_CACHE_MAX_ENTRY_BYTES);
@@ -3388,6 +3413,11 @@ static _Thread_local double bp_c1_pagina[4];
 #if defined(KRIPTA_C1)
 /* C1: contexto del lote diferido de recortes. */
 #include "kripta_recortes_lote.inc"
+#else
+static bool bp_rs_en_c1(const bp_gstate *gs) { (void)gs; return false; }
+static bool bp_rs_c1_vale(bp_rs_entrada *e) { (void)e; return false; }
+static void bp_rs_c1_abrir(const bp_rs_marco *m) { (void)m; }
+static bool bp_rs_activar_en_c1(bp_rs_marco *m, int j) { (void)m; (void)j; return false; }
 #endif
 /* Puntos: rachas de puntos opacos compuestas como su unión. */
 struct bp_rect_batch;
@@ -3523,6 +3553,17 @@ static void bp_paint_fill(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_fun
                           bool even_odd, bp_mat base_ctm, bp_surface *surf, int num_threads, int depth) {
     bp_path_asentar(path);
     if (path->pt_len <= 0 || !bp_t3_gastar(doc, gs, path, 0.0, surf)) return;
+    bp_rs_ante_liso(gs);
+    if (gs->fill_cs != BP_CS_PATTERN && bp_rs_de_recorte(path, gs->ctm, even_odd)) {
+        bp_gstate g = *gs;
+        bp_path toda;
+        bp_path_init(&toda);
+        bp_path_rect(&toda, 0.0, 0.0, surf->w, surf->h);
+        g.ctm = bp_mat_identity();
+        bp_paint_fill(doc, arena, rc, fc, resources, &g, &toda, false, base_ctm, surf, num_threads, depth);
+        bp_path_free(&toda);
+        return;
+    }
 #if defined(KRIPTA_C1)
     /* C1: con el lote abierto, el relleno sólido sin máscara suave se guarda; si no, se vacía. Va antes que A70:
      * con el lote abierto A70 no tiene nada encolado (se vació al abrirlo) y la máscara aún no está escrita. */
@@ -3906,10 +3947,10 @@ static void bp_oc_recortar(const bp_gstate *gs, bp_path *path, bool even_odd, in
     bp_gstate *f = bp_mc.oc_gs - 1;
     bp_oc_vaciar_lote();
     if (bp_puntos_tls) bp_puntos_cortar(bp_puntos_tls);
-    bp_rs_romper(f);
-    a70_recorte_aparte(f, w, h);
     const bp_mat ctm = f->ctm;
     f->ctm = gs->ctm;
+    bp_rs_apuntar_debajo(f, path, even_odd, w, h);
+    a70_recorte_aparte(f, w, h);
     if (bp_gstate_clip_para(f, path, w, h)) bp_recortar_mascara(f, path, even_odd, w, h, num_threads);
     f->ctm = ctm;
 }
@@ -5346,6 +5387,7 @@ static bool bp_lote_px_trazar(const bp_rect_batch *rb, const uint8_t *clip_mask,
 /* C1: relleno del lote de rectángulos al lote diferido (mismas condiciones que
  * bp_rect_batch_paint_fill; si no se cumplen, K0 lo pasa a ruta y lo ve bp_paint_fill). */
 static bool bp_c1_rects(const bp_rect_batch *rb, const bp_gstate *gs) {
+    bp_rs_ante_liso(gs);
     bp_c1_lote *c1 = bp_c1_lote_de(gs);
     if (!c1) return false;
     if (rb->len <= 0 || gs->fill_cs == BP_CS_PATTERN || gs->smask_dict != NULL || gs->bm != BP_BM_NORMAL) {
@@ -8386,6 +8428,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
         if (ctx->depth == 0 && ctx->c1.lote && bp_c1_abierto(ctx->c1.lote, NULL, NULL)) {
             const bp_gstate *c1gs = &ctx->gs_stack[ctx->gs_top];
             if (cmd->kind == BP_PBIN_TEXT_BLOCK) {
+                if (c1gs->render_mode != 3) bp_rs_ante(c1gs);
                 bp_c1_vaciar(ctx->c1.lote);
             } else if (cmd->kind == BP_PBIN_POLY_FILL) {
                 if (ctx->path.pt_len == 0 && ctx->stag_n == 0 && ctx->rbatch.len == 0 &&

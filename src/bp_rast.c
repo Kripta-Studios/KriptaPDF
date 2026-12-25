@@ -2166,6 +2166,43 @@ static inline void barrido_subfila(const bp_act_x *xs, int n_xs, int winding, bo
     *max_tx_io = max_tx;
 }
 
+/* Los tramos cubiertos de una subfila, con lo mismo que barrido_subfila, en tr; -1 si son más de COB_TRAMOS. */
+enum { COB_TRAMOS = 4 };
+static int cobertura_tramos(const bp_act_x *xs, int n_xs, int winding, bool even_odd, int w, double tr[COB_TRAMOS][2]) {
+    bool dentro = even_odd ? (winding & 1) != 0 : winding != 0;
+    double x0 = 0.0;
+    int n = 0;
+    for (int i = 0; i <= n_xs; i++) {
+        if (i < n_xs) winding += xs[i].dir;
+        const bool ahora = i < n_xs && (even_odd ? (winding & 1) != 0 : winding != 0);
+        const double x = i < n_xs ? xs[i].x : (double)w;
+        if (dentro && !ahora && x > x0) {
+            if (n == COB_TRAMOS) return -1;
+            tr[n][0] = x0;
+            tr[n++][1] = x;
+        } else if (!dentro) {
+            x0 = x;
+        }
+        dentro = ahora;
+    }
+    return n;
+}
+
+/* Suma a row_cov lo que cubre [x0, x1) en una subfila, sin contar los píxeles [a, b), que cubre enteros. */
+static void cobertura_sumar(double x0, double x1, int w, int a, int b, float *row_cov, int *min_tx, int *max_tx) {
+    const int i0 = (int)floor(x0), i1 = (int)floor(x1);
+    if (i0 < *min_tx) *min_tx = i0;
+    if ((i1 < w ? i1 : w - 1) > *max_tx) *max_tx = i1 < w ? i1 : w - 1;
+    if (i0 == i1) {
+        row_cov[i0] += (float)(x1 - x0);
+        return;
+    }
+    row_cov[i0] += (float)((double)(i0 + 1) - x0);
+    for (int px = i0 + 1; px < i1 && px < a; px++) row_cov[px] += 1.0f;
+    for (int px = b > i0 ? b : i0 + 1; px < i1; px++) row_cov[px] += 1.0f;
+    if (i1 < w) row_cov[i1] += (float)(x1 - (double)i1);
+}
+
 /* Subfilas que K0 muestrea por fila y su altura en ella: el paso es 1 / BP_K0_SUBFILAS px. */
 #define BP_K0_SUBFILAS 4
 static const double k0_sub[BP_K0_SUBFILAS] = {0.125, 0.375, 0.625, 0.875};
@@ -2223,6 +2260,8 @@ static void *scanline_fill_worker(void *arg) {
         }
 
         int min_tx = w, max_tx = -1;
+        double tr[BP_K0_SUBFILAS][COB_TRAMOS][2]; /* con t->cobertura: los tramos de cada subfila */
+        int n_tr[BP_K0_SUBFILAS];
 
         for (int sub = 0; sub < BP_K0_SUBFILAS; sub++) {
             double ys = (double)y + k0_sub[sub];
@@ -2251,6 +2290,10 @@ static void *scanline_fill_worker(void *arg) {
                 for (int i = 0; i < n_xs; i++) act[i] = xs[i].e;
                 memcpy(act + n_xs, otras, (size_t)n_otras * sizeof(int));
             }
+            if (t->cobertura) {
+                n_tr[sub] = cobertura_tramos(xs, n_xs, winding, t->even_odd, w, tr[sub]);
+                if (n_tr[sub] >= 0) continue;
+            }
             barrido_subfila(xs, n_xs, winding, t->even_odd, w, 0, w, row_cov, &min_tx, &max_tx);
         }
 
@@ -2266,21 +2309,45 @@ static void *scanline_fill_worker(void *arg) {
         size_t row_off = (size_t)y * (size_t)w;
         if (t->clip_mask_out) {
             uint8_t *cm = &t->clip_mask_out[row_off];
-            if (max_tx < min_tx) {
+            if (t->cobertura) {
+                /* Con los mismos tramos en las cuatro, lo de dentro de cada uno, [a, b), está cubierto entero: no se cuenta. */
+                int a[COB_TRAMOS], b[COB_TRAMOS];
+                const bool iguales = n_tr[0] >= 0 && n_tr[1] == n_tr[0] && n_tr[2] == n_tr[0] && n_tr[3] == n_tr[0];
+                for (int i = 0; i < COB_TRAMOS; i++) {
+                    a[i] = b[i] = w;
+                    if (!iguales || i >= n_tr[0]) continue;
+                    const double x0 = fmax(fmax(tr[0][i][0], tr[1][i][0]), fmax(tr[2][i][0], tr[3][i][0]));
+                    const double x1 = fmin(fmin(tr[0][i][1], tr[1][i][1]), fmin(tr[2][i][1], tr[3][i][1]));
+                    if ((int)floor(x0) + 1 >= (int)floor(x1)) continue;
+                    a[i] = (int)floor(x0) + 1;
+                    b[i] = (int)floor(x1);
+                }
+                for (int k = 0; k < BP_K0_SUBFILAS; k++) {
+                    for (int i = 0; i < n_tr[k]; i++) cobertura_sumar(tr[k][i][0], tr[k][i][1], w, a[i], b[i], row_cov, &min_tx, &max_tx);
+                }
                 memset(cm, 0, (size_t)w);
-            } else {
-                if (min_tx > 0) memset(cm, 0, (size_t)min_tx);
-                if (t->cobertura) {
-                    for (int px = min_tx; px <= max_tx; px++) {
+                for (int px = min_tx, i = 0; px <= max_tx; i++) {
+                    while (i < COB_TRAMOS && a[i] == w) i++;
+                    const int fin = i < COB_TRAMOS ? a[i] : max_tx + 1;
+                    for (; px < fin; px++) {
                         const float cov = row_cov[px] * 0.25f;
                         const int c = (int)((cov > 1.0f ? 1.0f : cov) * 255.0f + 0.5f);
                         row_cov[px] = 0.0f;
                         cm[px] = (uint8_t)(cov < 0.5f && c > 127 ? 127 : c);
                     }
-                } else {
-                    for (int px = min_tx; px <= max_tx; px++) {
-                        if (row_cov[px] * 0.25f < 0.5f) cm[px] = 0;
-                        row_cov[px] = 0.0f;
+                    if (i == COB_TRAMOS) break;
+                    memset(cm + px, 255, (size_t)(b[i] - px));
+                    px = b[i];
+                }
+            } else if (max_tx < min_tx) {
+                memset(cm, 0, (size_t)w);
+            } else {
+                if (min_tx > 0) memset(cm, 0, (size_t)min_tx);
+                for (int px = min_tx; px <= max_tx; px++) {
+                    float cov = row_cov[px] * 0.25f;
+                    row_cov[px] = 0.0f;
+                    if (cov < 0.5f) {
+                        cm[px] = 0;
                     }
                 }
                 if (max_tx + 1 < w) {

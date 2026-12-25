@@ -2,13 +2,23 @@
 /* Prueba del recorte con su cobertura en la página (Kripta Studios; kripta_recorte_suave.inc). Lo que se pinta dentro de un
  * trayecto y lo cubre entero tiene que verse como el trayecto relleno (ISO 32000-1, 8.5.4), también en el borde: imágenes,
  * trazos, sombreados, patrones, formularios y texto. Se prueban además los recortes anidados, los que se apuntan y no se usan,
- * las pilas hondas de q, las capas ocultas, las piezas contiguas y las transparencias. Sale con 0 si va bien. */
+ * las pilas hondas de q, las capas ocultas, las piezas contiguas, las que repiten el borde y las transparencias. Muchos recortes
+ * grandes no pueden costar mucho más que con la máscara. Sale con 0 si va bien. */
+#include <time.h>
+
 #include "prueba.h"
 
-enum { LADO = 200 };
+enum { LADO = 200, GRANDE = 1200 };
 
 #define GOTA "24 18 m 60 180 140 196 186 122 c 198 60 112 84 24 18 c h "
+#define GOTA_2 "186 122 m 198 60 112 84 24 18 c 60 180 140 196 186 122 c h " /* la misma, empezada en otro punto */
+#define ANILLO "100 20 m 150 60 170 150 100 180 c 30 150 50 60 100 20 c h 100 60 m 130 100 l 100 140 l 70 100 l h "
+#define IZQUIERDA "0 0 m 63 0 l 117 200 l 0 200 l h W n "
+#define DERECHA "63 0 m 260 0 l 260 200 l 117 200 l h W n "
+#define AGUJEROS "0 0 200 200 re 40 40 m 70 20 90 50 60 80 c 30 90 20 60 40 40 c h 130 110 m 180 100 190 160 150 170 c 110 160 110 120 130 110 c h " \
+    "60 130 m 80 120 90 160 70 180 c 40 170 40 140 60 130 c h "
 #define ESTRELLA "100 192 m 46 12 l 190 128 l 10 128 l 154 12 l h "
+#define REDONDO "100 1 m 154.6 1 199 45.4 199 100 c 199 154.6 154.6 199 100 199 c 45.4 199 1 154.6 1 100 c 1 45.4 45.4 1 100 1 c h "
 #define AZUL "0.1 0.3 0.8 rg "
 #define TODO "0 0 200 200 re f "
 #define IMAGEN "q 200 0 0 200 0 0 cm BI /W 1 /H 1 /CS /RGB /BPC 8 /F /AHx ID 1A4DCC> EI Q "
@@ -16,12 +26,17 @@ enum { LADO = 200 };
 #define REDUCIDO "0.8 0 0 0.8 3 3 cm "
 #define TRAZO "0.1 0.3 0.8 RG 400 w 0 100 m 200 100 l S "
 
-static void dibujar_contenido(const char *contenido, uint8_t *px) {
+#define RECURSOS "/Resources << /Shading << /S 5 0 R /T 6 0 R >> /Pattern << /P << /PatternType 2 /Shading 5 0 R >> /M 9 0 R >>" \
+    " /XObject << /F 7 0 R /R 10 0 R /N 11 0 R /H 12 0 R /I 13 0 R /D 14 0 R >> /Properties << /C 8 0 R >>" \
+    " /ExtGState << /A << /ca 0.5 /CA 0.5 >> /X << /BM /Multiply >> >> >>"
+static bool heredados; /* los recursos son del nodo de páginas: los formularios de su tamaño pueden ir por textura */
+
+/* Los segundos de CPU en dibujarlo; en grande, con un hilo. */
+static double dibujar_contenido(const char *contenido, int lado, uint8_t *px) {
     pdf p = {0};
-    pdf_arbol(&p, 1, 3, 1);
-    pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] /Contents 4 0 R /Resources << /Shading << /S 5 0 R /T 6 0 R >>"
-                   " /Pattern << /P << /PatternType 2 /Shading 5 0 R >> /M 9 0 R >> /XObject << /F 7 0 R /R 10 0 R /N 11 0 R /H 12 0 R >> /Properties << /C 8 0 R >>"
-                   " /ExtGState << /A << /ca 0.5 /CA 0.5 >> /X << /BM /Multiply >> >> >> >>", LADO, LADO);
+    pdf_objeto(&p, "<< /Type /Catalog /Pages 2 0 R >>");
+    pdf_objeto(&p, "<< /Type /Pages /Count 1 /Kids [3 0 R] %s >>", heredados ? RECURSOS : "");
+    pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] /Contents 4 0 R %s >>", LADO, LADO, heredados ? "" : RECURSOS);
     pdf_flujo(&p, contenido, strlen(contenido), " ");
     static const char *const color[2] = {"0.1 0.3 0.8", "0.9 0.2 0.1"};
     for (int i = 0; i < 2; i++) {
@@ -39,18 +54,24 @@ static void dibujar_contenido(const char *contenido, uint8_t *px) {
         pdf_flujo(&p, recto[i], strlen(recto[i]), "/Type /XObject /Subtype /Form /BBox [0 0 200 200] /Group << /S /Transparency >>"
                                                   " /Resources << /Shading << /S 5 0 R >> >>");
     }
+    static const char *const mitad[2] = {IZQUIERDA AZUL TODO, DERECHA AZUL TODO};
+    for (int i = 0; i < 2; i++) pdf_flujo(&p, mitad[i], strlen(mitad[i]), "/Type /XObject /Subtype /Form /BBox [0 0 200 200]");
     pdf_acabar(&p);
     bp_doc *d = pdf_abrir(&p);
-    dibujar_igual(d, 0, LADO, px);
+    const clock_t antes = clock();
+    if (lado == LADO) dibujar_igual(d, 0, lado, px);
+    else dibujar(d, 0, lado, lado, 1, px);
+    const double cpu = (double)(clock() - antes) / CLOCKS_PER_SEC;
     bp_close(d);
     pdf_liberar(&p);
+    return cpu;
 }
 
 /* La mayor diferencia entre los dos contenidos y cuántos píxeles pasan de tope niveles. */
 static int comparar(const char *a, const char *b, int tope, int *peor) {
     static uint8_t A[LADO * LADO * 4], B[LADO * LADO * 4];
-    dibujar_contenido(a, A);
-    dibujar_contenido(b, B);
+    dibujar_contenido(a, LADO, A);
+    dibujar_contenido(b, LADO, B);
     int n = 0;
     *peor = 0;
     for (int i = 0; i < LADO * LADO; i++) {
@@ -103,14 +124,37 @@ int main(void) {
         {"transparencia", "/T sh q /A gs " GOTA "W n /S sh Q", "/T sh /A gs " AZUL GOTA "f"},
         {"multiplicar", "/T sh q /X gs " GOTA "W n /S sh Q", "/T sh /X gs " AZUL GOTA "f"},
         {"capa oculta dentro", "q " GOTA "W n /OC /C BDC /T sh EMC /S sh Q", AZUL GOTA "f"},
-        {"piezas contiguas", "q 0 0 m 63 0 l 117 200 l 0 200 l h W n " IMAGEN "Q q 63 0 m 200 0 l 200 200 l 117 200 l h W n /S sh Q", AZUL TODO},
-        {"piezas contiguas sobre algo", "/T sh q 0 0 m 63 0 l 117 200 l 0 200 l h W n /S sh Q q 63 0 m 200 0 l 200 200 l 117 200 l h W n /F Do Q", AZUL TODO},
+        {"recorte en una capa oculta", "/OC /C BDC " GOTA "W n /T sh EMC /S sh", AZUL GOTA "f"},
+        {"recorte en una capa oculta, y un relleno liso", "/OC /C BDC " ESTRELLA "W n EMC " AZUL TODO, AZUL ESTRELLA "f"},
+        {"el mismo borde, empezado en otro punto", "q " GOTA "W n /T sh Q q " GOTA_2 "W n /S sh Q", AZUL GOTA "f"},
+        {"el mismo borde, con la otra regla", "q " GOTA "W n /T sh Q q " GOTA "W* n " IMAGEN "Q", AZUL GOTA "f"},
+        {"el mismo borde, un poco corrido", "q " GOTA "W n /T sh Q q 1 0 0 1 0.001 0 cm " GOTA "W n /S sh Q", AZUL GOTA "f"},
+        {"un relleno liso, con varios tramos", "q " ESTRELLA "W n " AZUL TODO "Q", AZUL ESTRELLA "f"},
+        {"un relleno liso, con un agujero", "q " ANILLO "W* n " AZUL "0 0 m 200 0 l 200 200 l 0 200 l f Q", AZUL ANILLO "f*"},
+        {"una imagen después de un relleno liso", "q " ESTRELLA "W n 1 0 0 rg " TODO IMAGEN "Q", AZUL ESTRELLA "f"},
+        {"un relleno y trazo después de un relleno liso", "q " ANILLO "W* n 1 0 0 rg " TODO AZUL "0.1 0.3 0.8 RG 0 0 200 200 re B Q", AZUL ANILLO "f*"},
+        {"un relleno liso de una caja y una imagen", "q " GOTA "W n 1 0 0 rg " TODO IMAGEN "Q", AZUL GOTA "f"},
+        {"el relleno del mismo trayecto que recorta", "q " ESTRELLA "W n " AZUL ESTRELLA "f Q", AZUL ESTRELLA "f"},
+        {"blanco y una imagen, con agujeros y algo debajo", "/T sh q " AGUJEROS "W* n q 1 1 1 rg " TODO "Q " IMAGEN "Q", "/T sh " AZUL AGUJEROS "f*"},
+        {"blanco y rellenos lisos, con agujeros y algo debajo", "/T sh q " AGUJEROS "W* n q 1 1 1 rg " TODO "Q 0 g 0 0 200 150 re f " AZUL TODO "Q",
+         "/T sh " AZUL AGUJEROS "f*"},
+        {"blanco, liso, trazo y formulario, con agujeros y algo debajo", "/T sh q " AGUJEROS "W* n q 1 1 1 rg " TODO "Q 0 g 0 0 200 150 re f " TRAZO "/F Do Q",
+         "/T sh " AZUL AGUJEROS "f*"},
+        {"piezas contiguas", "q " IZQUIERDA IMAGEN "Q q " DERECHA "/S sh Q", AZUL TODO},
+        {"piezas contiguas sobre algo", "/T sh q " IZQUIERDA "/S sh Q q " DERECHA "/F Do Q", AZUL TODO},
+        {"piezas que se pisan un poco", "/T sh q " IZQUIERDA "/S sh Q q 1 0 0 1 -0.1 0 cm " DERECHA "/S sh Q", AZUL TODO},
+        {"piezas contiguas en formularios", "/T sh /I Do /D Do", AZUL TODO},
+        {"una pieza en la página y otra en un formulario", "q " IZQUIERDA "/S sh Q /D Do", AZUL TODO},
     };
     for (size_t i = 0; i < sizeof casos / sizeof casos[0]; i++) {
         int peor;
-        const int n = comparar(casos[i].a, casos[i].b, 3, &peor);
+        const int n = comparar(casos[i].a, casos[i].b, 4, &peor);
         COMPROBAR(n == 0, "%s: %d píxeles distintos, el peor por %d niveles", casos[i].que, n, peor);
     }
+    heredados = true;
+    int junta;
+    COMPROBAR(comparar("/T sh /I Do /D Do", AZUL TODO, 4, &junta) == 0, "contiguas, con los recursos heredados: por %d niveles", junta);
+    heredados = false;
     /* En una textura, el borde de un rectángulo recortado con él mismo no cuenta dos veces, y un sombreado lleva el del recorte. */
     int doble, solo;
     comparar("q " REDUCIDO "/R Do Q", "q " REDUCIDO "/N Do Q", 3, &doble);
@@ -139,5 +183,15 @@ int main(void) {
     /* Q de más y sin cerrar. */
     n = comparar("Q Q q " GOTA "W n /S sh Q Q Q Q", AZUL GOTA "f", 3, &peor);
     COMPROBAR(n == 0, "Q de más: %d píxeles distintos, el peor por %d", n, peor);
+    /* Recortar con la cobertura no cuesta mucho más que con la máscara, que es lo que hace un recorte sin nada dentro. */
+    static uint8_t grande[GRANDE * GRANDE * 4];
+    double cpu[2] = {1e9, 1e9};
+    for (int i = 0; i < 6; i++) {
+        char *s = repetir("", i % 2 ? "q " REDONDO "W n 99 99 m 103 101 l S Q " : "q " REDONDO "W n Q ", 100, "");
+        const double t = dibujar_contenido(s, GRANDE, grande);
+        if (t < cpu[i % 2]) cpu[i % 2] = t;
+        free(s);
+    }
+    COMPROBAR(cpu[1] <= 2.0 * cpu[0], "cien recortes grandes: %.3f s de CPU, y sin nada dentro, %.3f", cpu[1], cpu[0]);
     return resultado("recorte_suave");
 }

@@ -167,6 +167,8 @@ struct bp_c1_lote {
     int bandas_cap;
     long long seq;     /* número de la última operación guardada */
     bool recortado;    /* ya hay un recorte en esta apertura del lote */
+    int sueltos;       /* los recortes de antes del primer relleno; -1 si detrás hay otro o se ha ejecutado algo */
+    int soltadas;      /* operaciones del lote que se acaba de soltar */
     long long hechas;  /* operaciones ejecutadas en todas las aperturas del lote */
     /* grupo de hilos */
     int np;            /* participantes (1 + ayudantes) */
@@ -2059,6 +2061,7 @@ static bool c1_en_serie(bp_c1_lote *l) {
 
 static void c1_ejecutar(bp_c1_lote *l) {
     if (l->nops == 0) return;
+    l->sueltos = -1;
     if (c1_en_serie(l)) {
         c1_preparar_grupo(l, false);
         c1_tanda_tomar(l, &l->x);
@@ -2175,6 +2178,7 @@ bool bp_c1_abrir(bp_c1_lote *l, const void *dueno, uint8_t *mask, const int caja
     l->arena_len = 0;
     l->filas_listas = false;
     l->recortado = false;
+    l->sueltos = 0;
     const int toda[4] = {0, 0, l->w, l->h};
     memcpy(l->caja, caja ? caja : toda, sizeof(l->caja));
     memcpy(l->pagina, pagina, sizeof(l->pagina));
@@ -2194,6 +2198,7 @@ static void c1_quizas_ejecutar(bp_c1_lote *l) {
 
 bool bp_c1_meter_recorte(bp_c1_lote *l, bp_path *path, bp_mat ctm, bool even_odd) {
     if (!l || !l->activo || !path) return false;
+    if (!l->recortado && l->nops > 0) return false; /* lo ha abierto un relleno (bp_rs_c1_abrir): este recorte abre otro */
     c1_op *o = c1_op_nueva(l);
     if (!o) return false;
     o->tipo = C1_RECORTE;
@@ -2210,6 +2215,7 @@ bool bp_c1_meter_recorte(bp_c1_lote *l, bp_path *path, bp_mat ctm, bool even_odd
         if (path->sub_len > 0 && !c1_copiar_ruta(l, o, path)) return false;
     }
     l->recortado = true;
+    l->sueltos = l->sueltos == l->nops ? l->nops + 1 : -1;
     l->nops++;
     l->seq = o->seq;
     c1_quizas_ejecutar(l);
@@ -2295,6 +2301,41 @@ bool bp_c1_meter_rects(bp_c1_lote *l, int n, float r, float g, float b, float a)
     l->seq = o->seq;
     c1_quizas_ejecutar(l);
     return true;
+}
+
+bool bp_c1_recortado(const bp_c1_lote *l) { return l->recortado; }
+
+/* Con más rellenos, C1 los hace mejor. */
+#define C1_POCOS 16
+int bp_c1_sueltos(const bp_c1_lote *l) { return l->sueltos > 0 && l->nops - l->sueltos <= C1_POCOS ? l->sueltos : 0; }
+
+void bp_c1_soltar(bp_c1_lote *l) {
+    l->soltadas = l->nops;
+    l->nops = 0;
+    bp_c1_vaciar(l);
+}
+
+void bp_c1_rellenar(bp_c1_lote *l, const uint8_t *mask, bp_surface *surf) {
+    for (int k = l->sueltos; k < l->soltadas; k++) {
+        const c1_op *o = &l->ops[k];
+        bp_path p;
+        if (o->tipo == C1_RUTA) {
+            const c1_tanda t = {.arena = l->arena};
+            c1_ruta_de(&t, o, &p);
+            bp_rast_fill_path(&p, o->ctm, o->eo, o->r, o->g, o->b, o->a, o->bm, mask, surf, l->nt);
+            continue;
+        }
+        const float *R = (const float *)(l->arena + o->o_rect);
+        bp_path_init(&p);
+        for (int i = 0; i < o->nrect; i++, R += 4) bp_path_rect(&p, R[0], R[1], R[2] - R[0], R[3] - R[1]);
+        bp_rast_fill_path(&p, bp_mat_identity(), false, o->r, o->g, o->b, o->a, o->bm, mask, surf, l->nt);
+        bp_path_free(&p);
+    }
+}
+
+/* Como c1_tarea_aristas y c1_fila_varios: con varios tramos, los de una sola subruta que no abra el lote. */
+bool bp_c1_lleva_cobertura(const bp_path *path, bp_mat ctm, bool primero) {
+    return c1_un_tramo(path, ctm) || (!primero && path->sub_len == 1);
 }
 
 void bp_c1_vaciar(bp_c1_lote *l) {

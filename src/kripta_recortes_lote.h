@@ -35,6 +35,17 @@ bool bp_c1_meter_ruta(bp_c1_lote *l, const bp_path *path, bp_mat ctm, bool even_
                       float r, float g, float b, float a, bp_blend_mode bm);
 float *bp_c1_rects_reservar(bp_c1_lote *l, int n);
 bool bp_c1_meter_rects(bp_c1_lote *l, int n, float r, float g, float b, float a);
+/* ¿Ha recibido ya algún recorte desde que se abrió? */
+bool bp_c1_recortado(const bp_c1_lote *l);
+/* Cuántos recortes hay guardados si no se ha ejecutado nada desde que se abrió y solo hay, detrás de todos, unos pocos rellenos; si
+ * no, 0. */
+int bp_c1_sueltos(const bp_c1_lote *l);
+/* Cierra un lote así sin ejecutarlo: la máscara se queda como al abrirlo. */
+void bp_c1_soltar(bp_c1_lote *l);
+/* Pinta con K0, dentro de mask, los rellenos del lote que se acaba de soltar. */
+void bp_c1_rellenar(bp_c1_lote *l, const uint8_t *mask, bp_surface *surf);
+/* ¿Llevan los rellenos la cobertura de un recorte con path? primero: abre el lote. Si no, va por píxeles enteros. */
+bool bp_c1_lleva_cobertura(const bp_path *path, bp_mat ctm, bool primero);
 /* Ejecuta todo lo guardado, materializa los rellenos pendientes y cierra el lote. */
 void bp_c1_vaciar(bp_c1_lote *l);
 

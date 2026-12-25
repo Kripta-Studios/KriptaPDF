@@ -46,6 +46,19 @@ static bool bp_rs_de_ejes(const bp_path *path, bp_mat m) {
     return true;
 }
 
+/* ¿Es el relleno de path el de un recorte activo? Entonces cubre entero lo que se ve dentro: su borde ya lo lleva el recorte. */
+static bool bp_rs_de_recorte(const bp_path *path, bp_mat ctm, bool even_odd) {
+    const bp_rs_marco *m = bp_rs_tls;
+    uint64_t firma = 0;
+    for (int k = 0; m && k < m->n; k++) {
+        const bp_rs_entrada *e = &m->e[k];
+        if (!e->activo || e->ruta.pt_len != path->pt_len || e->ruta.sub_len != path->sub_len) continue;
+        if (firma == 0) firma = bp_rs_firmar(path, ctm, even_odd);
+        if (firma == e->firma) return !bp_rs_de_ejes(path, ctm);
+    }
+    return false;
+}
+
 /* La caja de path, en caja; false si no lleva cobertura: demasiados puntos o bordes, o puntos demasiado lejos. */
 static bool bp_rs_encajar(const bp_path *path, bp_mat m, int ancho, int alto, int caja[4]) {
     if (path->pt_len <= 0 || path->pt_len > BP_RS_PUNTOS || path->sub_len <= 0) return false;
@@ -129,6 +142,8 @@ static void bp_rs_apuntar(const bp_gstate *gs, bp_path *path, bool even_odd, int
     e->even_odd = even_odd;
     e->nivel = nivel;
     e->activo = e->repetido = false;
+    e->c1 = 0;
+    e->primero = !bp_rs_en_c1(gs);
     e->n = 0;
     e->firma = 0;
     const bool cabe = bp_rs_encajar(path, gs->ctm, w, h, e->caja), ejes = bp_rs_de_ejes(path, gs->ctm);
@@ -136,6 +151,19 @@ static void bp_rs_apuntar(const bp_gstate *gs, bp_path *path, bool even_odd, int
     e->recto = ejes && cabe && m->surf->muestras > 1.0f;
     m->n++;
     if (!e->duro) m->pendientes++;
+}
+
+/* Lo mismo desde una capa oculta: gs es el estado de debajo de ella, y al lote no llega. */
+static void bp_rs_apuntar_debajo(const bp_gstate *gs, bp_path *path, bool even_odd, int w, int h) {
+    bp_rs_marco *m = bp_rs_tls;
+    const int nivel = m ? bp_rs_nivel(m, gs) : -1;
+    if (nivel < 0 || m->roto <= nivel) return;
+    const int roto = m->roto;
+    m->roto = BP_RS_SANO;
+    bp_rs_apuntar(gs, path, even_odd, w, h);
+    if (m->roto != BP_RS_SANO) return;
+    m->e[m->n - 1].c1 = -1;
+    m->roto = roto;
 }
 
 /* Lo aplazado se pinta: lo que sigue lee la superficie y cambia las máscaras. */
@@ -147,7 +175,7 @@ static void bp_rs_saldar(const bp_rs_marco *m) {
     a70_saldar();
 }
 
-static bool bp_rs_medio(bp_rs_entrada *e, uint32_t i, uint8_t c) {
+static bool bp_rs_medio(bp_rs_entrada *e, uint32_t i, float c) {
     if (e->n == e->cap) {
         if (e->n >= BP_RS_MEDIOS) return false;
         const size_t cap = e->cap ? 2u * e->cap : 256u;
@@ -157,63 +185,59 @@ static bool bp_rs_medio(bp_rs_entrada *e, uint32_t i, uint8_t c) {
         e->cap = cap;
     }
     e->px[e->n].i = i;
-    e->px[e->n++].c = (float)c / 255.0f;
+    e->px[e->n++].c = c;
     return true;
 }
 
+/* Hacia dónde crece la cobertura en el píxel x (Sobel; en la orilla de la superficie se repite la última fila o columna). */
+static void bp_rs_lado(const uint8_t *cob, int w, int h, bp_rs_px *x) {
+    const int px = (int)(x->i % (uint32_t)w), py = (int)(x->i / (uint32_t)w);
+    const int a = px > 0 ? -1 : 0, b = px + 1 < w ? 1 : 0;
+    const uint8_t *q = cob + x->i, *s = py > 0 ? q - w : q, *t = py + 1 < h ? q + w : q;
+    x->lado[0] = (float)(s[b] - s[a] + 2 * (q[b] - q[a]) + t[b] - t[a]) / 1020.0f;
+    x->lado[1] = (float)(t[a] - s[a] + 2 * (t[0] - s[0]) + t[b] - s[b]) / 1020.0f;
+}
+
 /* Barre el trayecto de e y deja en mask, con lo vivo dentro de caja, solo lo que cubre algo. Si apunta, los píxeles vivos que
- * cubre a medias van a su lista. Con false no ha tocado mask. */
+ * cubre a medias van a su lista. Con false, en mask puede faltar ya algo que no cubre. */
 static bool bp_rs_barrer(bp_rs_marco *m, bp_rs_entrada *e, const bp_path *ruta, uint8_t *mask, int caja[4], bool apunta) {
     const int w = m->surf->w, h = m->surf->h;
-    const int x0 = e->caja[0] > caja[0] ? e->caja[0] : caja[0], x1 = e->caja[2] < caja[2] ? e->caja[2] : caja[2];
-    const int y0 = e->caja[1] > caja[1] ? e->caja[1] : caja[1], y1 = e->caja[3] < caja[3] ? e->caja[3] : caja[3];
-    const bool nada = x0 >= x1 || y0 >= y1;
+    int c[4] = {e->caja[0] > caja[0] ? e->caja[0] : caja[0], e->caja[1] > caja[1] ? e->caja[1] : caja[1],
+                e->caja[2] < caja[2] ? e->caja[2] : caja[2], e->caja[3] < caja[3] ? e->caja[3] : caja[3]};
+    if (c[0] >= c[2] || c[1] >= c[3]) c[2] = c[0] = caja[0], c[3] = c[1] = caja[1];
+    if (!m->mem->cob) m->mem->cob = (uint8_t *)calloc((size_t)w * (size_t)h, 1);
+    uint8_t *cob = m->mem->cob;
+    if (!cob) return false;
+    if (c[0] < c[2]) bp_rast_cobertura(ruta, e->ctm, e->even_odd, cob, w, h, m->nt);
+    if (apunta) e->n = 0;
     bool bien = true;
-    if (!nada) {
-        if (!m->cob) m->cob = (uint8_t *)calloc((size_t)w * (size_t)h, 1);
-        if (!m->cob) return false;
-        bp_rast_cobertura(ruta, e->ctm, e->even_odd, m->cob, w, h, m->nt);
-        if (apunta) e->n = 0;
-        for (int y = y0; apunta && bien && y < y1; y++) {
-            const size_t f = (size_t)y * (size_t)w, fin = f + (size_t)x1;
-            for (size_t i = f + (size_t)x0; bien && i < fin;) {
-                uint64_t v;
-                if (i + 8 <= fin) {
-                    memcpy(&v, m->cob + i, 8);
-                    if (v == 0u || v == UINT64_MAX) {
-                        i += 8;
-                        continue;
-                    }
-                }
-                for (const size_t t = i + 8 < fin ? i + 8 : fin; bien && i < t; i++) {
-                    const uint8_t c = m->cob[i];
-                    if (c != 0 && c != 255 && mask[i]) bien = bp_rs_medio(e, (uint32_t)i, c);
-                }
+    for (int y = c[1]; bien && y < c[3]; y++) {
+        const size_t fin = (size_t)y * (size_t)w + (size_t)c[2];
+        for (size_t i = fin - (size_t)(c[2] - c[0]); bien && i < fin;) {
+            uint64_t v = 1u; /* de ocho en ocho: lo normal es que los cubra enteros o nada */
+            if (i + 8 <= fin) memcpy(&v, cob + i, 8);
+            if (v == 0u) memset(mask + i, 0, 8);
+            const size_t t = i + 8 < fin ? i + 8 : fin;
+            if (v == 0u || v == UINT64_MAX) i = t;
+            for (; bien && i < t; i++) {
+                if (cob[i] == 0) mask[i] = 0;
+                else if (apunta && cob[i] != 255 && mask[i]) bien = bp_rs_medio(e, (uint32_t)i, (float)cob[i] / 255.0f);
             }
         }
     }
     if (bien) {
+        for (size_t j = 0; apunta && j < e->n; j++) bp_rs_lado(cob, w, h, &e->px[j]);
         for (int y = caja[1]; y < caja[3]; y++) {
             uint8_t *f = mask + (size_t)y * (size_t)w;
-            if (nada || y < y0 || y >= y1) {
-                memset(f + caja[0], 0, (size_t)(caja[2] - caja[0]));
-                continue;
-            }
-            const uint8_t *c = m->cob + (size_t)y * (size_t)w;
-            memset(f + caja[0], 0, (size_t)(x0 - caja[0]));
-            for (int x = x0; x < x1; x++) f[x] = c[x] ? f[x] : 0;
-            memset(f + x1, 0, (size_t)(caja[2] - x1));
+            const bool dentro = y >= c[1] && y < c[3];
+            memset(f + caja[0], 0, (size_t)((dentro ? c[0] : caja[2]) - caja[0]));
+            if (dentro) memset(f + c[2], 0, (size_t)(caja[2] - c[2]));
         }
-        const int c[4] = {x0, y0, nada ? x0 : x1, nada ? y0 : y1};
         memcpy(caja, c, sizeof(c));
     } else {
         e->n = 0; /* solo pasa si apunta */
     }
-    if (!nada) {
-        for (int y = e->caja[1]; y < e->caja[3]; y++) {
-            memset(m->cob + (size_t)y * (size_t)w + e->caja[0], 0, (size_t)(e->caja[2] - e->caja[0]));
-        }
-    }
+    for (int y = e->caja[1]; y < e->caja[3]; y++) memset(cob + (size_t)y * (size_t)w + e->caja[0], 0, (size_t)(e->caja[2] - e->caja[0]));
     return bien;
 }
 
@@ -230,9 +254,19 @@ static inline void bp_rs_leer(const bp_surface *surf, const float *r, float p[4]
 }
 
 static bp_rs_pieza *bp_rs_pieza_de(const bp_rs_marco *m, uint32_t i, const float *r) {
-    if (!m->lugar || m->lugar[i] == 0) return NULL;
-    bp_rs_pieza *q = &m->piezas[m->lugar[i] - 1u];
+    const bp_rs_memoria *t = m->mem;
+    if (!t->lugar || t->lugar[i] == 0) return NULL;
+    bp_rs_pieza *q = &t->v[t->lugar[i] - 1u];
     return memcmp(q->queda, r, sizeof(q->queda)) == 0 ? q : NULL; /* si no, lo ha tocado otro objeto */
+}
+
+/* ¿Cubren la pieza q y el píxel x la misma parte del píxel? En un borde basta con que la cobertura crezca hacia el mismo sitio; en
+ * una punta o en algo muy fino, donde se juntan las piezas de un abanico, tiene que ser la misma. */
+static bool bp_rs_mismo_lado(const bp_rs_pieza *q, const bp_rs_px *x) {
+    const float *a = q->lado, *b = x->lado;
+    const float aa = a[0] * a[0] + a[1] * a[1], bb = b[0] * b[0] + b[1] * b[1], ab = a[0] * b[0] + a[1] * b[1];
+    if (aa > 0.25f && bb > 0.25f) return ab > 0.0f && ab * ab > 0.64f * aa * bb;
+    return aa > 0.04f && aa + bb - 2.0f * ab <= 0.0004f * aa;
 }
 
 /* Antes de pintar dentro del recorte e: guarda lo que hay en los píxeles a medias, y los deja como tiene que verlos. */
@@ -242,25 +276,34 @@ static void bp_rs_empezar(bp_rs_marco *m, bp_rs_entrada *e) {
         float *r = &m->surf->rgba[4 * (size_t)x->i];
         const float c = x->c;
         const bp_rs_pieza *q = bp_rs_pieza_de(m, x->i, r);
+        float p[4], v[4]; /* lo que hay en el píxel y, de ello, lo que hay en la parte que cubre e; premultiplicados */
+        bool hecho = false;
+        bp_rs_leer(m->surf, r, p);
         memcpy(x->orig, r, sizeof(x->orig));
-        if (q && q->firma == e->firma) {
-            memcpy(x->fondo, q->fondo, sizeof(x->fondo));
-            memcpy(x->resto, q->resto, sizeof(x->resto));
-            x->cubierto = q->cubierto;
-            memcpy(r, q->dentro, sizeof(q->dentro));
+        memcpy(x->fondo, q ? q->fondo : p, sizeof(x->fondo));
+        memcpy(v, x->fondo, sizeof(v));
+        if (q && ((e->firma != 0 && q->firma == e->firma) || bp_rs_mismo_lado(q, x))) {
+            x->cubierto = fminf(q->cubierto + fmaxf(c - q->c, 0.0f), 1.0f);
+            bp_rs_leer(m->surf, q->dentro, v);
+            hecho = c <= q->c;
+            if (hecho) memcpy(r, q->dentro, sizeof(q->dentro));
+            else for (int k = 0; k < 4; k++) v[k] = (q->c * v[k] + (c - q->c) * (p[k] - q->c * v[k]) / (1.0f - q->c)) / c;
         } else if (q && q->cubierto + c <= 1.0f + BP_RS_HOLGURA) {
-            float p[4];
-            bp_rs_leer(m->surf, r, p);
-            memcpy(x->fondo, q->fondo, sizeof(x->fondo));
-            for (int k = 0; k < 4; k++) x->resto[k] = p[k] - c * q->fondo[k];
             x->cubierto = q->cubierto + c;
-            const float a = q->fondo[3];
-            for (int k = 0; k < 3; k++) r[k] = m->surf->premul ? q->fondo[k] : a > 0.0f ? q->fondo[k] / a : 0.0f;
-            r[3] = a;
+        } else if (q && q->cubierto < 1.0f - BP_RS_HOLGURA && q->lado[0] * x->lado[0] + q->lado[1] * x->lado[1] < 0.0f) {
+            const float libre = 1.0f - q->cubierto, pisa = c - libre;
+            x->cubierto = 1.0f;
+            for (int k = 0; k < 4; k++) v[k] = (libre * v[k] + pisa * (p[k] - libre * v[k]) / q->cubierto) / c;
         } else {
-            bp_rs_leer(m->surf, r, x->fondo);
-            for (int k = 0; k < 4; k++) x->resto[k] = (1.0f - c) * x->fondo[k];
             x->cubierto = c;
+            hecho = true;
+            memcpy(x->fondo, p, sizeof(x->fondo));
+            memcpy(v, p, sizeof(v));
+        }
+        for (int k = 0; k < 4; k++) x->resto[k] = p[k] - c * v[k];
+        if (!hecho) {
+            for (int k = 0; k < 3; k++) r[k] = m->surf->premul ? v[k] : v[3] > 0.0f ? bp_clampf(v[k] / v[3], 0.0f, 1.0f) : 0.0f;
+            r[3] = v[3];
         }
         memcpy(x->ini, r, sizeof(x->ini));
     }
@@ -269,23 +312,24 @@ static void bp_rs_empezar(bp_rs_marco *m, bp_rs_entrada *e) {
 
 /* Sitio para recordar lo del píxel i; NULL si no hay memoria. */
 static bp_rs_pieza *bp_rs_recordar(bp_rs_marco *m, uint32_t i) {
-    if (!m->lugar) m->lugar = (uint32_t *)calloc((size_t)m->surf->w * (size_t)m->surf->h, sizeof(uint32_t));
-    if (!m->lugar) return NULL;
-    if (m->lugar[i]) return &m->piezas[m->lugar[i] - 1u];
-    if (m->n_piezas == BP_RS_MEDIOS) {
-        for (size_t j = 0; j < m->n_piezas; j++) m->lugar[m->piezas[j].i] = 0;
-        m->n_piezas = 0;
+    bp_rs_memoria *t = m->mem;
+    if (!t->lugar) t->lugar = (uint32_t *)calloc((size_t)m->surf->w * (size_t)m->surf->h, sizeof(uint32_t));
+    if (!t->lugar) return NULL;
+    if (t->lugar[i]) return &t->v[t->lugar[i] - 1u];
+    if (t->n == BP_RS_MEDIOS) {
+        for (size_t j = 0; j < t->n; j++) t->lugar[t->v[j].i] = 0;
+        t->n = 0;
     }
-    if (m->n_piezas == m->cap_piezas) {
-        const size_t cap = m->cap_piezas ? 2u * m->cap_piezas : 256u;
-        bp_rs_pieza *q = (bp_rs_pieza *)realloc(m->piezas, cap * sizeof(*q));
+    if (t->n == t->cap) {
+        const size_t cap = t->cap ? 2u * t->cap : 256u;
+        bp_rs_pieza *q = (bp_rs_pieza *)realloc(t->v, cap * sizeof(*q));
         if (!q) return NULL;
-        m->piezas = q;
-        m->cap_piezas = cap;
+        t->v = q;
+        t->cap = cap;
     }
-    bp_rs_pieza *q = &m->piezas[m->n_piezas++];
+    bp_rs_pieza *q = &t->v[t->n++];
     q->i = i;
-    m->lugar[i] = (uint32_t)m->n_piezas;
+    t->lugar[i] = (uint32_t)t->n;
     return q;
 }
 
@@ -310,15 +354,31 @@ static void bp_rs_acabar(bp_rs_marco *m, bp_rs_entrada *e) {
         r[3] = p[3];
         bp_rs_pieza *q = bp_rs_recordar(m, x->i);
         if (!q) continue;
+        q->c = x->c;
         q->cubierto = x->cubierto;
+        memcpy(q->lado, x->lado, sizeof(q->lado));
         q->firma = e->firma;
         memcpy(q->queda, r, sizeof(q->queda));
         memcpy(q->dentro, dentro, sizeof(q->dentro));
         memcpy(q->fondo, x->fondo, sizeof(q->fondo));
-        memcpy(q->resto, x->resto, sizeof(q->resto));
     }
     e->n = 0;
     e->activo = false;
+}
+
+/* Recorta mask, con lo vivo dentro de caja, con el k de m; si estaba pendiente, lo activa. */
+static void bp_rs_aplicar(bp_rs_marco *m, int k, uint8_t *mask, int caja[4]) {
+    bp_rs_entrada *e = &m->e[k];
+    if (!e->duro && !e->activo) {
+        m->pendientes--;
+        e->firma = bp_rs_firmar(&e->ruta, e->ctm, e->even_odd);
+        for (int q = 0; q < k; q++) e->repetido = e->repetido || (m->e[q].activo && m->e[q].firma == e->firma);
+        if (bp_rs_barrer(m, e, &e->ruta, mask, caja, !e->repetido)) bp_rs_empezar(m, e);
+        else e->duro = true;
+    } else if (e->activo && !bp_rs_barrer(m, e, &e->ruta, mask, caja, false)) {
+        bp_rs_recorte_duro(m, e, mask, caja); /* sin memoria */
+    }
+    if (e->duro) bp_rs_recorte_duro(m, e, mask, caja);
 }
 
 /* Activa los recortes pendientes, con nivel el estado actual: rehace las máscaras desde el primero de ellos. */
@@ -328,6 +388,7 @@ static void bp_rs_activar(bp_rs_marco *m, int nivel) {
     int j = 0;
     while (j < m->n && (m->e[j].duro || m->e[j].activo)) j++;
     if (j == m->n || m->e[m->n - 1].nivel > nivel) return;
+    if (bp_rs_activar_en_c1(m, j)) return;
     while (j > 0 && m->e[j - 1].nivel == m->e[j].nivel) j--;
     bp_rs_saldar(m);
     const int w = surf->w, h = surf->h;
@@ -368,19 +429,7 @@ static void bp_rs_activar(bp_rs_marco *m, int nivel) {
             if (previa) memcpy(mask + i, previa + i, n);
             else memset(mask + i, 255, n);
         }
-        for (int k = j; k < fin; k++) {
-            bp_rs_entrada *e = &m->e[k];
-            if (!e->duro && !e->activo) {
-                m->pendientes--;
-                e->firma = bp_rs_firmar(&e->ruta, e->ctm, e->even_odd);
-                for (int q = 0; q < k; q++) e->repetido = e->repetido || (m->e[q].activo && m->e[q].firma == e->firma);
-                if (bp_rs_barrer(m, e, &e->ruta, mask, c, !e->repetido)) bp_rs_empezar(m, e);
-                else e->duro = true;
-            } else if (e->activo && !bp_rs_barrer(m, e, &e->ruta, mask, c, false)) {
-                bp_rs_recorte_duro(m, e, mask, c); /* sin memoria */
-            }
-            if (e->duro) bp_rs_recorte_duro(m, e, mask, c);
-        }
+        for (int k = j; k < fin; k++) bp_rs_aplicar(m, k, mask, c);
         /* La máscara nueva, también donde se compartía la de antes. */
         const uint8_t *vieja = g->clip_mask;
         const int de = m->e[j].nivel, hasta = fin < m->n ? m->e[fin].nivel - 1 : nivel;
@@ -438,4 +487,29 @@ static void bp_rs_patron_acabar(void) {
     bp_rs_marco *m = bp_rs_tls;
     bp_rs_acabar(m, &m->patron);
     m->en_patron = false;
+}
+
+/* t, un formulario sin componer, va a ir en surf, píxel a píxel, desde (x0, y0); de es lo que se recuerda de cuando se pintó, en
+ * pintado (los mismos píxeles, aislados). Lo que ha dejado a medias un recorte se compone aquí como si el recorte fuera de surf, y
+ * así casa con las piezas de otros: t se queda con lo de dentro. Si da true, tras componerla, bp_rs_patron_acabar. */
+static bool bp_rs_componer(const bp_rs_memoria *de, const float *pintado, bp_surface *t, const bp_surface *surf, int x0, int y0) {
+    bp_rs_marco *m = bp_rs_tls;
+    if (!m || de->n == 0 || m->surf->rgba != surf->rgba || m->en_patron || t->premul) return false;
+    bp_rs_entrada *e = &m->patron;
+    e->n = 0;
+    e->firma = 0;
+    for (size_t j = 0; j < de->n; j++) {
+        const bp_rs_pieza *q = &de->v[j];
+        float *a = &t->rgba[4 * (size_t)q->i + 3];
+        if (q->fondo[3] > 0.0f || q->cubierto > 1.0f - BP_RS_HOLGURA ||
+            memcmp(q->queda, &pintado[4 * (size_t)q->i], sizeof(q->queda)) != 0) continue;
+        const uint32_t x = q->i % (uint32_t)t->w + (uint32_t)x0, y = q->i / (uint32_t)t->w + (uint32_t)y0;
+        if (!bp_rs_medio(e, y * (uint32_t)surf->w + x, q->cubierto)) break;
+        memcpy(e->px[e->n - 1].lado, q->lado, sizeof(q->lado));
+        *a = fminf(*a / q->cubierto, 1.0f);
+    }
+    if (e->n == 0) return false;
+    bp_rs_empezar(m, e);
+    m->en_patron = true;
+    return true;
 }

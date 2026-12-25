@@ -64,6 +64,9 @@ static bool bp_c1_op_diferible(uint32_t op, const bp_gstate *gs, int stag_n, con
     case BP_OP3('B', 'M', 'C'): case BP_OP3('B', 'D', 'C'): case BP_OP3('E', 'M', 'C'):
     case BP_OP2('M', 'P'): case BP_OP2('D', 'P'): case BP_OP2('B', 'X'): case BP_OP2('E', 'X'):
     case BP_OP2('f', '*'): case BP_OP1('q'):
+    case BP_OP2('B', 'T'): case BP_OP2('T', 'f'): case BP_OP2('T', 'd'): case BP_OP2('T', 'D'):
+    case BP_OP2('T', 'm'): case BP_OP2('T', '*'): case BP_OP2('T', 'c'): case BP_OP2('T', 'w'):
+    case BP_OP2('T', 'z'): case BP_OP2('T', 'L'): case BP_OP2('T', 's'): case BP_OP2('T', 'r'):
         return true;
     case BP_OP1('f'):
     case BP_OP1('F'):
@@ -77,15 +80,31 @@ static bool bp_c1_op_diferible(uint32_t op, const bp_gstate *gs, int stag_n, con
     }
 }
 
+/* ¿Pinta el operador op algo que no va al lote? */
+static bool bp_c1_op_pinta(uint32_t op, const bp_gstate *gs) {
+    switch (op) {
+    case BP_OP1('S'): case BP_OP1('s'): case BP_OP1('B'): case BP_OP2('B', '*'): case BP_OP1('b'): case BP_OP2('b', '*'):
+    case BP_OP2('s', 'h'): case BP_OP2('D', 'o'): case BP_OP2('B', 'I'):
+        return true;
+    case BP_OP2('T', 'j'): case BP_OP2('T', 'J'): case BP_OP1('\''): case BP_OP1('"'):
+        return gs->render_mode != 3;
+    default:
+        return false;
+    }
+}
+
 /* Antes de un operador: si no es diferible, se vacía el lote. Q solo lo vacía si quita el estado dueño de la
- * máscara del lote (la libera); si el lote es de un estado de debajo, sigue. */
+ * máscara del lote (la libera); si el lote es de un estado de debajo, sigue. Si pinta, antes se activa el recorte
+ * (kripta_recorte_suave.inc), que quita del lote los que haya sin nada más: no se hacen dos veces. */
 static inline void bp_c1_antes_op(bp_c1_ctx *cx, uint32_t op, const bp_gstate *gs, int stag_n,
                                   const double *stag_x, const double *stag_y, int pt_len, int rb_len,
                                   int pending_clip) {
     if (!cx || !cx->lote || !bp_c1_abierto(cx->lote, NULL, NULL)) return;
     bool sigue = op == BP_OP1('Q') ? !bp_c1_abierto(cx->lote, gs, gs->clip_mask)
                                    : bp_c1_op_diferible(op, gs, stag_n, stag_x, stag_y, pt_len, rb_len, pending_clip);
-    if (!sigue) bp_c1_vaciar(cx->lote);
+    if (sigue) return;
+    if (bp_c1_op_pinta(op, gs)) bp_rs_ante(gs);
+    bp_c1_vaciar(cx->lote);
 }
 
 static inline void bp_c1_vaciar_ctx(bp_c1_ctx *cx) {
@@ -98,4 +117,45 @@ static inline void bp_c1_cerrar_ctx(bp_c1_ctx *cx) {
         bp_c1_lote_destruir(cx->lote);
         cx->lote = NULL;
     }
+}
+
+/* Lo que sigue es para el recorte con su cobertura (kripta_recorte_suave.inc). */
+
+/* ¿Está el lote abierto sobre la máscara de gs y con algún recorte? */
+static bool bp_rs_en_c1(const bp_gstate *gs) {
+    const bp_c1_lote *l = bp_c1_tls ? bp_c1_tls->lote : NULL;
+    return gs->clip_owned && bp_c1_abierto(l, gs, gs->clip_mask) && bp_c1_recortado(l);
+}
+
+/* ¿Lleva el lote la cobertura del recorte e? */
+static bool bp_rs_c1_vale(bp_rs_entrada *e) {
+    if (e->c1 == 0) e->c1 = bp_c1_lleva_cobertura(&e->ruta, e->ctm, e->primero) ? 1 : -1;
+    return e->c1 > 0;
+}
+
+/* Abre el lote sobre la máscara del último recorte, ya activo: los rellenos lisos que siguen van mejor en él. */
+static void bp_rs_c1_abrir(const bp_rs_marco *m) {
+    const bp_c1_ctx *cx = bp_c1_tls;
+    const bp_gstate *g = bp_rs_estado(m, m->e[m->n - 1].nivel);
+    if (cx && cx->lote && cx->surf == m->surf && bp_c1_es_de(cx, g) && g->clip_owned && g->clip_caja_de == g->clip_mask)
+        bp_c1_abrir(cx->lote, g, g->clip_mask, g->clip_caja, cx->surf, cx->nt);
+}
+
+/* Si el lote tiene los recortes desde j, los pendientes, sin empezar, la máscara es la de antes de ellos: se le quitan, se
+ * recorta, y los rellenos que llevara detrás se pintan ya dentro. */
+static bool bp_rs_activar_en_c1(bp_rs_marco *m, int j) {
+    bp_gstate *g = bp_rs_estado(m, m->e[m->n - 1].nivel);
+    if (!bp_rs_en_c1(g)) return false;
+    bp_c1_lote *l = bp_c1_tls->lote;
+    const int sueltos = bp_c1_sueltos(l);
+    if (sueltos == 0 || j < m->n - sueltos) return false;
+    bp_c1_soltar(l);
+    bp_rs_saldar(m);
+    int c[4] = {0, 0, m->surf->w, m->surf->h};
+    if (g->clip_caja_de == g->clip_mask) memcpy(c, g->clip_caja, sizeof(c));
+    for (int k = m->n - sueltos; k < m->n; k++) bp_rs_aplicar(m, k, g->clip_mask, c);
+    memcpy(g->clip_caja, c, sizeof(c));
+    g->clip_caja_de = g->clip_mask;
+    bp_c1_rellenar(l, g->clip_mask, m->surf);
+    return true;
 }

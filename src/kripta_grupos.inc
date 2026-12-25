@@ -658,6 +658,7 @@ static bool bp_grupo_pintar(bp_doc *doc, bp_arena *arena, const bp_val *form_stm
     bp_mat sub_ctm = form_ctm;
     sub_ctm.e -= (double)ix0;
     sub_ctm.f -= (double)iy0;
+    bp_rs_memoria bordes = {0}; /* de la pasada aislada */
     if (hecho) {
         if (no_aislado) {
             for (int y = 0; y < th; y++) {
@@ -684,7 +685,9 @@ static bool bp_grupo_pintar(bp_doc *doc, bp_arena *arena, const bp_val *form_stm
             bp_surface iso_surf = gs_surf;
             iso_surf.rgba = iso;
             bp_her_semilla = her;
+            bp_rs_prestada = &bordes;
             bp_exec_content_stream(doc, arena, fdata, flen, form_res, sub_ctm, &iso_surf, num_threads, depth + 1);
+            bp_rs_prestada = NULL;
         }
         bp_grupo_en_pasada = dentro;
         bp_ko_actual = ko_fuera;
@@ -697,8 +700,11 @@ static bool bp_grupo_pintar(bp_doc *doc, bp_arena *arena, const bp_val *form_stm
         }
         bp_recorte rec;
         if (bp_recorte_de_caja(caja, sub_ctm, tw, th, &rec)) bp_recorte_filas(&gs_surf, &rec, 0, tw, 0, th);
+        const bool suave = bp_rs_componer(&bordes, iso, &gs_surf, surf, ix0, iy0);
         bp_composite_surface_offset(surf, &gs_surf, ix0, iy0, eff_lum, alpha, bm, num_threads);
+        if (suave) bp_rs_patron_acabar();
     }
+    bp_rs_memoria_soltar(&bordes);
     free(fdata);
     free(g);
     free(fondo);
