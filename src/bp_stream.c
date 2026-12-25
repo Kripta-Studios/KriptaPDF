@@ -124,12 +124,12 @@ static int bp_flate_run(const uint8_t *src, size_t src_len, int window_bits,
 #if defined(KRIPTA_OF1_LD) && defined(KRIPTA_K7)
 /* Devuelve 0 con *dst_out y *dst_len_out si libdeflate descomprime el flujo zlib ENTERO; 2 si pasa de tope bytes; 1
  * si no aplica o falla (el llamador sigue con zlib desde el primer byte). Solo cabecera zlib válida, método 8,
- * ventana de 32 KiB (CINFO 7) y sin diccionario; el Adler-32 se comprueba y nunca hay salida parcial. En un flujo
+ * ventana de hasta 32 KiB (la de Adobe suele ser de 4) y sin diccionario; el Adler-32 se comprueba y nunca hay salida parcial. En un flujo
  * válido zlib da los mismos bytes; los dos ignoran lo que siga al final del flujo. */
 static int of1_ld_flate(const uint8_t *src, size_t src_len, uint8_t **dst_out, size_t *dst_len_out, size_t tope) {
     if (src_len < 6) return 1;
     unsigned cmf = src[0], flg = src[1];
-    if ((cmf & 0x0Fu) != 8u || (cmf >> 4) != 7u || ((cmf << 8) | flg) % 31u != 0u || (flg & 0x20u)) return 1;
+    if ((cmf & 0x0Fu) != 8u || (cmf >> 4) > 7u || ((cmf << 8) | flg) % 31u != 0u || (flg & 0x20u)) return 1;
     size_t cap = src_len <= (SIZE_MAX / 8) ? src_len * 8 : SIZE_MAX;
     if (cap < 65536) cap = 65536;
     if (cap > (64ULL << 20)) cap = (size_t)(64ULL << 20);
