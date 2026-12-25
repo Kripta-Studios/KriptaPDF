@@ -467,23 +467,38 @@ static void probar_agotar(void) {
 }
 
 /* Un dibujo negro partido en dos piezas por una línea en zigzag, cada una con su recorte y su relleno de la página: casan
- * sin que se vea el fondo por la junta, porque fuera de una serie el recorte de varios tramos es binario. Con dentro, cada
- * pieza lleva además un recorte y un relleno en su interior, que no hacen una serie. */
+ * sin que se vea el fondo por la junta, porque fuera de una serie el recorte de varios tramos es binario. Cada pieza puede
+ * llevar además otros recortes con su relleno, que no son una serie porque no repiten su figura en otro sitio. */
+enum { SOLA, UN_RECORTE, FRANJAS, CIRCULOS, LA_MISMA, DENTROS };
+static void zigzag(texto *t, int pieza) {
+    poner(t, "-10 %d m ", pieza ? 110 : -10);
+    for (int k = 0; k <= 12; k++) poner(t, "%d %.3f l ", -10 + 10 * k, k % 2 ? 41.37 : 20.21);
+    poner(t, "110 %d l h W n 0 0 100 100 re f\n", pieza ? 110 : -10);
+}
 static void probar_piezas(int dentro) {
     texto t = {0};
     poner(&t, "0 g\n");
     for (int pieza = 0; pieza < 2; pieza++) {
-        poner(&t, "q -10 %d m ", pieza ? 110 : -10);
-        for (int k = 0; k <= 12; k++) poner(&t, "%d %.3f l ", -10 + 10 * k, k % 2 ? 41.37 : 20.21);
-        poner(&t, "110 %d l h W n 0 0 100 100 re f\n", pieza ? 110 : -10);
-        if (dentro) poner(&t, "20 %d 8 8 re W n 0 0 100 100 re f\n", pieza ? 50 : 5);
+        poner(&t, "q ");
+        zigzag(&t, pieza);
+        if (dentro == UN_RECORTE) poner(&t, "20 %d 8 8 re W n 0 0 100 100 re f\n", pieza ? 50 : 5);
+        for (int i = 1; i <= 12; i++) {
+            if (dentro == FRANJAS) poner(&t, "%d -10 200 200 re W n 0 0 100 100 re f\n", 7 * i);
+            if (dentro == LA_MISMA) zigzag(&t, pieza);
+            if (dentro != CIRCULOS) continue;
+            const double q = 90.0 - 6.0 * i, h = 4.0 / 3.0 * tan(M_PI / 8.0) * q;
+            poner(&t, "%.3f 30 m %.3f %.3f %.3f %.3f 50 %.3f c ", 50.0 + q, 50.0 + q, 30.0 + h, 50.0 + h, 30.0 + q, 30.0 + q);
+            poner(&t, "%.3f %.3f %.3f %.3f %.3f 30 c ", 50.0 - h, 30.0 + q, 50.0 - q, 30.0 + h, 50.0 - q);
+            poner(&t, "%.3f %.3f %.3f %.3f 50 %.3f c ", 50.0 - q, 30.0 - h, 50.0 - h, 30.0 - q, 30.0 - q);
+            poner(&t, "%.3f %.3f %.3f %.3f %.3f 30 c h W n 0 0 100 100 re f\n", 50.0 + h, 30.0 - q, 50.0 + q, 30.0 - h, 50.0 + q);
+        }
         poner(&t, "Q\n");
     }
     dibujar_64(t.b, px[0]);
     free(t.b);
     int malos = 0;
     for (int i = 0; i < 64 * 64; i++) malos += px[0][4 * i] != 0;
-    COMPROBAR(malos == 0, "piezas contiguas%s: %d píxeles de la junta dejan ver el fondo", dentro ? " con otro recorte dentro" : "", malos);
+    COMPROBAR(malos == 0, "piezas contiguas, dentro %d: %d píxeles de la junta dejan ver el fondo", dentro, malos);
 }
 
 /* Página cuadrada de lado ancho con una serie de 12 recortes. El relleno que sigue al primero es la página, o sus dos
@@ -576,8 +591,7 @@ static void probar_bandas(void) {
 }
 
 int main(void) {
-    probar_piezas(0);
-    probar_piezas(1);
+    for (int dentro = 0; dentro < DENTROS; dentro++) probar_piezas(dentro);
     static const double anchos[] = {100.0, 100.015, 100.22, 100.36};
     for (int v = 0; v < 16; v++) probar_teselas(v & 1, v >> 1 & 1, anchos[v >> 2]);
     probar_agotar();

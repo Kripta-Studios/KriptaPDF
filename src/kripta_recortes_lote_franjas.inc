@@ -1900,12 +1900,22 @@ static c1_tanda *c1_siguiente(bp_c1_lote *l) {
     return y;
 }
 
+/* ¿Es el recorte q la figura del recorte f en otro sitio o girada? La misma figura en el mismo sitio no lo es: así la repiten las
+ * piezas de un dibujo. */
+static bool c1_repite_figura(const c1_tanda *t, const c1_op *f, const c1_op *q) {
+    if (q->tipo != C1_RECORTE || q->redondo != f->redondo) return false;
+    if (f->redondo) return q->cx != f->cx || q->cy != f->cy || q->radio != f->radio;
+    return q->nsubs == f->nsubs && q->npts == f->npts &&
+           memcmp(t->arena + q->o_pts, t->arena + f->o_pts, (size_t)f->npts * sizeof(bp_pt)) != 0;
+}
+
 /* ¿Abre la tanda t una serie de recortes: el primero del lote, un relleno opaco de la página entera y, detrás, C1_SERIE
- * recortes más? El borde del primero es entonces el de fuera de la serie, y se dibuja con su área, como los de dentro.
- * Los demás siguen como siempre: el de varios tramos en binario, que es lo que hace que casen sin junta las piezas contiguas de
- * un dibujo, cada una con su recorte (y a veces otro dentro), y el círculo con las aristas de su ruta, como el relleno de la
- * misma ruta. La página es la del documento y no la superficie: así una tesela decide lo mismo que la página entera. Las
- * cajas pueden venir redondeadas a 1/16 px o no, según lo que se salgan (bp_rect_batch_push): se comparan en esa rejilla. */
+ * recortes más que repiten su figura? El borde del primero es entonces el de fuera de la serie, y se dibuja con su área, como los
+ * de dentro. Los demás siguen como siempre: el de varios tramos en binario, que es lo que hace que casen sin junta las piezas
+ * contiguas de un dibujo, cada una con su recorte (y a veces, dentro, un degradado hecho con otros: franjas, círculos), y el
+ * círculo con las aristas de su ruta, como el relleno de la misma ruta. La página es la del documento y no la superficie: así una
+ * tesela decide lo mismo que la página entera. Las cajas pueden venir redondeadas a 1/16 px o no, según lo que se salgan
+ * (bp_rect_batch_push): se comparan en esa rejilla. */
 enum { C1_SERIE = 8 };
 #define C1_DIECISEISAVO(v) floor((double)(v) * 16.0 + 0.5)
 static bool c1_abre_serie(const bp_c1_lote *l, const c1_tanda *t) {
@@ -1927,7 +1937,7 @@ static bool c1_abre_serie(const bp_c1_lote *l, const c1_tanda *t) {
         pagina = c1_ruta_cubre(o, &p, g, m);
     }
     int n = 0;
-    for (int k = 2; pagina && k < t->nops && n < C1_SERIE; k++) n += t->ops[k].tipo == C1_RECORTE;
+    for (int k = 2; pagina && k < t->nops && n < C1_SERIE; k++) n += c1_repite_figura(t, &t->ops[0], &t->ops[k]);
     return n == C1_SERIE;
 }
 
@@ -2240,6 +2250,9 @@ bool bp_c1_meter_ruta(bp_c1_lote *l, const bp_path *path, bp_mat ctm, bool even_
             if (dy < miny) miny = dy;
             if (dy > maxy) maxy = dy;
         }
+        /* Fuera de la superficie K0 no pinta nada (bp_rast_fill_path). Si cerrara el lote, una tesela no vería la serie que ve la
+         * página entera (c1_abre_serie). */
+        if (maxx <= 0.0 || minx >= (double)l->w || maxy <= 0.0 || miny >= (double)l->h) return true;
         /* Margen amplio: cerca de la ruta rápida 1 de K0 (fuera de la página o <= 1,2 px), K0. */
         if (maxx <= 1.0 || minx >= (double)l->w - 1.0 || maxy <= 1.0 || miny >= (double)l->h - 1.0) return false;
         if (maxx - minx <= 2.0 && maxy - miny <= 2.0) return false;
