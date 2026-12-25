@@ -3186,7 +3186,7 @@ typedef struct bp_pat_op {
 /* Figuras y lados que se miran en cada muestra. Con más, y aun con la rejilla (kripta_patron_rejilla.inc), el patrón va
  * también por kripta_patron_mosaico.inc, que pinta la celda una vez. No depende del relleno ni de lo que se pinta de él: una
  * tesela o una banda tienen que decidir lo mismo que la página. */
-#define BP_PAT_MUCHO 5000.0
+#define BP_PAT_MUCHO 1000.0
 #define BP_PAT_LEJOS 1e6    /* y a cuántos puede estar del origen de su /BBox */
 
 struct bp_pat_node {
@@ -3197,7 +3197,7 @@ struct bp_pat_node {
     double cell_x1, cell_y1;
     double tx0, ty0, tx1, ty1; /* si las celdas se pisan (!ops_within_cell), lo que pinta una, dentro de su /BBox */
     double pisadas; /* celdas en las que cae un punto, de media: las suyas por las del hijo que más tenga */
-    double peso;    /* figuras y lados que se miran en un punto, de media: los suyos y los del hijo que más tenga */
+    double peso;    /* figuras y lados que se miran en un punto, a lo más: los suyos y los del hijo que más tenga */
     const struct bp_pat_rej *rej; /* qué figuras hay cerca de un punto (kripta_patron_rejilla.inc), o NULL */
     double cutoff_pstep;
     bp_mat matrix;
@@ -4018,7 +4018,9 @@ static inline void bp_pat_celdas(double v, double a0, double a1, double inv_paso
 /* Lo que pinta en (u, v) una celda, bajo lo ya acumulado en acc (premultiplicado); true si ya tapa lo de debajo. */
 static bool bp_pat_eval_celda(const bp_pat_node *node, double u, double v, float acc[4]) {
     float acc_r = acc[0], acc_g = acc[1], acc_b = acc[2], acc_a = acc[3];
-    for (int i = bp_pat_rej_desde(node, node->n_ops - 1, u, v, u, v); i >= 0; i = bp_pat_rej_desde(node, i - 1, u, v, u, v)) {
+    bp_pat_rec rec;
+    bp_pat_rec_desde(&rec, node, node->n_ops - 1, u, v, u, v);
+    for (int i = bp_pat_rec_sigue(&rec); i >= 0; i = bp_pat_rec_sigue(&rec)) {
         const bp_pat_op *op = &node->ops[i];
         if (!bp_pat_op_hits(op, u, v)) continue;
         float rem = 1.0f - acc_a;
@@ -4810,8 +4812,9 @@ static inline bool bp_pat_eval_uniform_box(const bp_pat_node *p,
         }
 
         bool descended = false;
-        for (int i = bp_pat_rej_desde(p, p->n_ops - 1, vx0, vy0, vx1, vy1); i >= 0;
-             i = bp_pat_rej_desde(p, i - 1, vx0, vy0, vx1, vy1)) {
+        bp_pat_rec rec;
+        bp_pat_rec_desde(&rec, p, p->n_ops - 1, vx0, vy0, vx1, vy1);
+        for (int i = bp_pat_rec_sigue(&rec); i >= 0; i = bp_pat_rec_sigue(&rec)) {
             const bp_pat_op *op = &p->ops[i];
             if (vx1 < op->x0 || vx0 > op->x1 || vy1 < op->y0 || vy0 > op->y1) continue;
 
@@ -4916,8 +4919,9 @@ static void bp_pat_eval_sample(const bp_pat_node *root,
 
         if (p->ops_within_cell) {
             if (wu <= p->bx1 && wv <= p->by1) {
-                for (op_idx = bp_pat_rej_desde(p, op_idx, wu, wv, wu, wv); op_idx >= 0;
-                     op_idx = bp_pat_rej_desde(p, op_idx - 1, wu, wv, wu, wv)) {
+                bp_pat_rec rec;
+                bp_pat_rec_desde(&rec, p, op_idx, wu, wv, wu, wv);
+                for (op_idx = bp_pat_rec_sigue(&rec); op_idx >= 0; op_idx = bp_pat_rec_sigue(&rec)) {
                     const bp_pat_op *op = &p->ops[op_idx];
                     if (wu < op->x0 || wu > op->x1 || wv < op->y0 || wv > op->y1) continue;
                     if (op->kind == BP_PAT_OP_RECT_FILL) {
@@ -5011,8 +5015,9 @@ static void bp_pat_eval_sample(const bp_pat_node *root,
                 for (; kx >= kx0; kx--, op_idx = p->n_ops - 1) {
                     const double tu = wu - (double)kx * p->xstep;
                     const bp_pat_op *op = NULL;
-                    for (op_idx = bp_pat_rej_desde(p, op_idx, tu, tv, tu, tv); op_idx >= 0;
-                         op_idx = bp_pat_rej_desde(p, op_idx - 1, tu, tv, tu, tv)) {
+                    bp_pat_rec rec;
+                    bp_pat_rec_desde(&rec, p, op_idx, tu, tv, tu, tv);
+                    for (op_idx = bp_pat_rec_sigue(&rec); op_idx >= 0; op_idx = bp_pat_rec_sigue(&rec)) {
                         op = &p->ops[op_idx];
                         if (bp_pat_op_hits(op, tu, tv) && (!op->child || (op->child->has_inv && sp < 127))) break;
                     }

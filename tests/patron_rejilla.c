@@ -4,6 +4,8 @@
  *  - Una pieza partida en miles de cuadros a tope sale como la pieza entera, sin rejilla entre ellos.
  *  - Las figuras que tapa una de encima no cambian nada, sean unas pocas o las que hacen falta para que haya rejilla.
  *  - La página sale igual con poca memoria (por bandas), y no cuesta sus píxeles por todas las figuras.
+ *  - Una figura lejos de la celda no cambia nada ni la hace más lenta, y tampoco acaba tarde con todas amontonadas en una
+ *    esquina o en una tira.
  * Sale con 0 si todo va bien. */
 #include <math.h>
 #include <time.h>
@@ -109,6 +111,30 @@ int main(void) {
         COMPROBAR(peor() == 0, "figuras tapadas, matriz %d: cambian hasta %d niveles", m, peor());
         free(pocas.b);
         free(muchas.b);
+    }
+    texto cerca = {0}, lejos = {0};
+    figuras(&cerca, 2000, 5u);
+    poner(&lejos, "0 g 900000 900000 5 5 re f ");
+    figuras(&lejos, 2000, 5u);
+    relleno(&cerca, matrices[0], 0, una);
+    const double t_lejos = relleno(&lejos, matrices[0], 0, otra);
+    COMPROBAR(peor() == 0, "una figura lejos: cambian hasta %d niveles", peor());
+    COMPROBAR(t_lejos < 3.0, "una figura lejos: %.2f s de CPU", t_lejos);
+    free(cerca.b);
+    free(lejos.b);
+    for (int c = 0; c < 2; c++) { /* cada figura gira en su sitio: ninguna tapa a todas */
+        texto juntas = {0};
+        unsigned s = 3u;
+        poner(&juntas, "0 g 0 0 1 1 re 99 99 1 1 re f ");
+        for (int i = 0; i < 3000; i++) {
+            const double a = 6.2831853 * azar(&s), r = 1.5 + azar(&s), x = c ? 50.0 : 95.0, y = c ? 3.0 + 94.0 * azar(&s) : 95.0;
+            const double largo = c ? 40.0 : 1.0;
+            poner(&juntas, "%.2f 0.5 %.2f rg %.3f %.3f m %.3f %.3f l %.3f %.3f l f ", azar(&s), azar(&s), x + largo * r * cos(a) / 2.5,
+                  y + r * sin(a), x - largo * r * cos(a) / 2.5, y - r * sin(a) * 0.9, x + 0.2 * cos(a + 1.5), y + 0.2 * sin(a + 1.5));
+        }
+        const double t = relleno(&juntas, matrices[1], 0, una);
+        COMPROBAR(t < 3.0, "figuras amontonadas, %s: %.2f s de CPU", c ? "tiras" : "esquina", t);
+        free(juntas.b);
     }
     return resultado("patron_rejilla");
 }
