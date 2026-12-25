@@ -5404,6 +5404,9 @@ static inline void bp_v4_lote_vaciar(bp_v4_lote *l, bp_surface *surf, int num_th
     (void)l, (void)surf, (void)num_threads;
 }
 static inline void bp_v4_lote_liberar(bp_v4_lote *l) { (void)l; }
+static inline bool bp_v4_lote_recorte(const bp_v4_lote *l, const bp_gstate *gs, uint32_t op) {
+    return (void)l, (void)gs, (void)op, false;
+}
 static inline bool bp_v4_lote_serie(bp_v4_lote *l, const bp_gstate *gs, const bp_path *path, bp_surface *surf,
                                     int num_threads) {
     return (void)l, (void)gs, (void)path, (void)surf, (void)num_threads, false;
@@ -5936,7 +5939,8 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
         /* V4G: los trazos diferidos se pintan antes de cualquier operador no inocuo. */
         /* BG1: `S` con rectángulos en rbatch pinta en su caso (K42) antes de
          * llegar al lote, así que también vacía el lote antes (orden de K0). */
-        if (v4l.n > 0 && (es_pieza || bp_op_corta(op_code, bp_rect_batch_sin_puntos(&rbatch))))
+        if (v4l.n > 0 && (es_pieza || bp_v4_lote_recorte(&v4l, gs, op_code) ||
+                          bp_op_corta(op_code, bp_rect_batch_sin_puntos(&rbatch))))
             bp_v4_lote_vaciar(&v4l, surf, num_threads);
 #endif
 #if defined(KRIPTA_C1)
@@ -7201,7 +7205,8 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
         }
     }
 #endif
-    if (ctx->serie.n > 0 && bp_op_corta(op_code, bp_rect_batch_sin_puntos(&ctx->rbatch))) bp_pbin_serie_vaciar(ctx);
+    if (ctx->serie.n > 0 && (bp_v4_lote_recorte(&ctx->serie, gs, op_code) ||
+                             bp_op_corta(op_code, bp_rect_batch_sin_puntos(&ctx->rbatch)))) bp_pbin_serie_vaciar(ctx);
     if (bp_puntos_pendiente(&ctx->puntos) && bp_pbin_pieza(ctx, gs, op_code)) return;
     bp_puntos_antes_op(&ctx->puntos, op_code, &ctx->rbatch, bp_pbin_sin_trayecto(ctx), gs, ctx->gs_top);
 #if defined(KRIPTA_C1)
@@ -8282,7 +8287,8 @@ static bool bp_pbin_corta(const bp_pbin_ctx *ctx, const bp_pbin_cmd *cmd) {
         const bp_gstate *gs = &ctx->gs_stack[ctx->gs_top];
         return (cmd->n_args & BP_PBIN_PUNTOS_CIERRA) || (gs->stroke_alpha > 1e-7f && gs->line_cap == 1);
     }
-    default: return bp_op_corta(cmd->op_code, bp_rect_batch_sin_puntos(&ctx->rbatch));
+    default: return bp_v4_lote_recorte(&ctx->serie, &ctx->gs_stack[ctx->gs_top], cmd->op_code) ||
+                    bp_op_corta(cmd->op_code, bp_rect_batch_sin_puntos(&ctx->rbatch));
     }
 }
 

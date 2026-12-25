@@ -147,6 +147,7 @@ typedef struct a70_op_tramos {
 
 typedef struct a70_op_serie {
     a70_hdr h;
+    const uint8_t *clip;
     const bp_trama *tramas; /* its pieces are retired with the block */
     int32_t n, pad;         /* followed by bp_v4_trazo[n] */
 } a70_op_serie;
@@ -639,7 +640,7 @@ static void a70_retire(a70_reg *r, void *p, size_t bytes) {
 static void a70_retirar(void *r, void *p, size_t bytes) { a70_retire((a70_reg *)r, p, bytes); }
 
 /* Encola los n trazos de t, que forman una serie. */
-static void a70_serie_pintar(a70_reg *r, const bp_v4_trazo *t, int n, int num_threads) {
+static void a70_serie_pintar(a70_reg *r, const uint8_t *clip_mask, const bp_v4_trazo *t, int n, int num_threads) {
     const double h = (double)r->surf->h;
     double y0 = h, y1 = 0.0;
     for (int i = 0; i < n; i++) {
@@ -651,12 +652,13 @@ static void a70_serie_pintar(a70_reg *r, const bp_v4_trazo *t, int n, int num_th
     a70_op_serie *op = (a70_op_serie *)a70_begin(r, A70_SERIE, sizeof(*op) + bytes, (int)fmax(y0, 0.0), (int)ceil(fmin(y1, h)));
     if (!op) {
         a70_direct_begin(r);
-        bp_rast_v4_pintar(r->surf, t, n, num_threads);
+        bp_rast_v4_pintar(r->surf, clip_mask, t, n, num_threads);
         a70_direct_end(r);
         return;
     }
     memcpy(op + 1, t, bytes);
     bp_trama *tramas = bp_rast_v4_tramas(r->surf, (const bp_v4_trazo *)(op + 1), n, 1); /* they point to the copy */
+    op->clip = clip_mask;
     op->tramas = tramas;
     op->n = n;
     a70_commit(r, op);
@@ -782,7 +784,7 @@ static void a70_exec(a70_worker *w, const a70_hdr *h) {
         break;
     case A70_SERIE: {
         const a70_op_serie *op = (const a70_op_serie *)h;
-        bp_rast_v4_filas(surf, op->tramas, (const bp_v4_trazo *)(op + 1), op->n, by0, by1);
+        bp_rast_v4_filas(surf, op->clip, op->tramas, (const bp_v4_trazo *)(op + 1), op->n, by0, by1);
         break;
     }
     default:

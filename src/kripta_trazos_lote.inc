@@ -3,19 +3,20 @@
  * general (bp_exec_content_stream_impl). Obra derivada de Kret-PDF-Engine v0.1.0 (no0bie).
  * src/bp_render.c lo incluye solo con KRIPTA_V4G, antes de bp_exec_content_stream_impl.
  *
- * Contrato. Un `S` cuyo trazo acepta bp_rast_v4_preparar (recta sin suavizar, sin máscara de
- * recorte, sin máscara suave, sin recorte pendiente) no se pinta: se guarda en el lote con los
+ * Contrato. Un `S` cuyo trazo acepta bp_rast_v4_preparar (recta sin suavizar, sin máscara
+ * suave, sin recorte pendiente) no se pinta: se guarda en el lote con los
  * valores que K0 habría usado. Antes de cualquier operador que no esté en bp_op_inocuo, y al
  * final del contenido, el lote se pinta entero (bp_rast_v4_pintar) en su orden. Los operadores
  * inocuos no leen ni escriben la superficie: construyen caminos o cambian el estado gráfico, y los
- * trazos del lote ya llevan sus valores copiados (ni punteros a gs ni a máscaras). Si falta
+ * trazos del lote ya llevan sus valores copiados. La máscara de recorte es la misma para todo el lote y no se copia: antes de
+ * que cambie o se suelte, el lote se pinta (bp_v4_lote_recorte). Si falta
  * memoria para el lote, se vacía y se pinta como K0. Así cada píxel ve las mismas composiciones,
  * en el mismo orden, que en K0. */
 
 /* Operadores que no leen ni escriben la superficie: con ellos puede seguir pendiente el lote. `S` lo decide su
  * propio caso. Los demás cortan también la serie de rectas que se pintan juntas (kripta_trazo_trama.inc), aunque no lleguen a
  * pintar nada: así las series son las mismas en el lote, en el lienzo diferido (bp_bg1_lienzo.corta) y en el contenido por
- * trozos. ET y n solo pueden recortar, y los trazos del lote no llevan recorte. */
+ * trozos. n solo puede recortar detrás de W, que ya corta; ET y Q, bp_v4_lote_recorte. */
 static inline bool bp_op_inocuo(uint32_t op) {
     switch (op) {
     case BP_OP1('m'): case BP_OP1('l'): case BP_OP1('c'): case BP_OP1('v'): case BP_OP1('y'):
@@ -48,16 +49,22 @@ struct a70_reg;
 typedef struct bp_v4_lote {
     bp_v4_trazo *t;
     int n, cap;
+    const uint8_t *clip_mask; /* de todos, o NULL */
     /* Contenido por trozos con a70: el lote va a la cola de los trabajadores de banda. */
     struct a70_reg *a70;
-    void (*a70_pintar)(struct a70_reg *r, const bp_v4_trazo *t, int n, int num_threads);
+    void (*a70_pintar)(struct a70_reg *r, const uint8_t *clip_mask, const bp_v4_trazo *t, int n, int num_threads);
 } bp_v4_lote;
+
+/* ¿Puede el operador op cambiar o soltar la máscara de recorte de lo que hay en el lote? */
+static inline bool bp_v4_lote_recorte(const bp_v4_lote *l, const bp_gstate *gs, uint32_t op) {
+    return l->clip_mask && ((op == BP_OP1('Q') && gs->clip_owned) || op == BP_OP2('E', 'T'));
+}
 
 static inline void bp_v4_lote_init(bp_v4_lote *l) { *l = (bp_v4_lote){0}; }
 
 static void bp_v4_lote_vaciar(bp_v4_lote *l, bp_surface *surf, int num_threads) {
-    if (l->n > 0 && l->a70) l->a70_pintar(l->a70, l->t, l->n, num_threads);
-    else if (l->n > 0) bp_rast_v4_pintar(surf, l->t, l->n, num_threads);
+    if (l->n > 0 && l->a70) l->a70_pintar(l->a70, l->clip_mask, l->t, l->n, num_threads);
+    else if (l->n > 0) bp_rast_v4_pintar(surf, l->clip_mask, l->t, l->n, num_threads);
     l->n = 0;
 }
 
@@ -65,7 +72,8 @@ static void bp_v4_lote_vaciar(bp_v4_lote *l, bp_surface *surf, int num_threads) 
 static bool bp_v4_lote_meter(bp_v4_lote *l, const bp_gstate *gs, const bp_path *path,
                              const bp_surface *surf) {
     bp_v4_trazo t;
-    if (gs->line_cap != 0 || gs->clip_mask || path->sub_len != 1) return false; /* lo más frecuente, sin más cuentas */
+    if (gs->line_cap != 0 || path->sub_len != 1) return false; /* lo más frecuente, sin más cuentas */
+    if (l->n > 0 && l->clip_mask != gs->clip_mask) return false;
     if (!bp_rast_v4_preparar(path, gs->ctm, gs->line_width, gs->line_cap,
                              gs->dash_arr, gs->dash_len,
                              gs->stroke_rgb[0], gs->stroke_rgb[1], gs->stroke_rgb[2], gs->stroke_alpha,
@@ -79,6 +87,7 @@ static bool bp_v4_lote_meter(bp_v4_lote *l, const bp_gstate *gs, const bp_path *
         l->t = nt;
         l->cap = nc;
     }
+    l->clip_mask = gs->clip_mask;
     l->t[l->n++] = t;
     return true;
 }

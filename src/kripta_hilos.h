@@ -53,7 +53,7 @@ void bp_trama_pintar(const bp_trama *g, bp_surface *s, int y0, int y1, bool opac
 
 /* true si K0 dibujaría este trazo con una única llamada raster_aa_segment(surf, NULL, ...,
  * 0, surf->h, ...) por una rama cuya aritmética V4 reproduce por franjas (recta sin suavizar,
- * remate 0, semiancho >= 1, sin máscara de recorte). Rellena *t con los mismos valores que
+ * remate 0, semiancho >= 1; con máscara de recorte, solo las que van por área). Rellena *t con los mismos valores que
  * calcularía K0. No toca la superficie. */
 bool bp_rast_v4_preparar(const bp_path *path, bp_mat ctm, double line_width, int line_cap,
                          const double *dash_arr, int dash_len,
@@ -61,9 +61,10 @@ bool bp_rast_v4_preparar(const bp_path *path, bp_mat ctm, double line_width, int
                          const uint8_t *clip_mask, const bp_surface *surf, bp_v4_trazo *t);
 /* Pinta los n trazos en su orden. Cada píxel recibe las mismas composiciones, en el mismo
  * orden y con los mismos operandos que en K0; las franjas solo reparten filas. */
-void bp_rast_v4_pintar(bp_surface *surf, const bp_v4_trazo *t, int n, int num_threads);
+void bp_rast_v4_pintar(bp_surface *surf, const uint8_t *clip_mask, const bp_v4_trazo *t, int n, int num_threads);
 /* Lo mismo, por partes: las series de los n trazos, y sus filas [y0, y1). */
 bp_trama *bp_rast_v4_tramas(const bp_surface *surf, const bp_v4_trazo *t, int n, int hilos);
-void bp_rast_v4_filas(bp_surface *surf, const bp_trama *tramas, const bp_v4_trazo *t, int n, int y0, int y1);
+void bp_rast_v4_filas(bp_surface *surf, const uint8_t *clip_mask, const bp_trama *tramas, const bp_v4_trazo *t, int n, int y0,
+                      int y1);
 
 #endif /* KRIPTA_V4_H */

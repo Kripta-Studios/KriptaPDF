@@ -8,8 +8,8 @@
  * menos el alfa) de los trazos que lo cubren, que es constante en rectángulos con los lados de los trazos.
  *
  * Entran las de un píxel o más de grosor, con el alfa y el grosor de cada una, y los guiones más finos que la resolución, con
- * el alfa de su tono. No entran las que llegan con máscara de recorte, que se pintan una a una, ni las de menos de un píxel,
- * que se ensanchan a uno. Otro color, otro modo u otra operación por medio cortan la serie.
+ * el alfa de su tono. Las de dentro de un recorte se pintan igual y se dejan ver por la máscara (bp_v4g_trama_recortada).
+ * No entran las de menos de un píxel, que se ensanchan a uno. Otro color, otro modo u otra operación por medio cortan la serie.
  *
  * Las rectas de la serie que no se acercan a otra se pintan como si fueran sueltas. En las demás, los píxeles que un trazo
  * cubre enteros se componen igual que siempre (su factor sale de la media), y en los que caen bordes de varios se integra el
@@ -679,7 +679,7 @@ void bp_trama_pintar(const bp_trama *g, bp_surface *s, int y0, int y1, bool opac
                 w.recta[k] = q;
                 recta_area_medir(s, q->p0, q->p1, q->h, &w.area[k++]);
             } else if (q->t->fina) { /* suelta, o sin memoria */
-                bp_v4g_segmento(s, q->t, y, fin);
+                bp_v4g_segmento(s, NULL, q->t, y, fin);
             } else {
                 recta_area_pintar(s, NULL, q->p0, q->p1, q->h, y, fin, d->r, d->g, d->b, q->a, BP_BM_NORMAL, opaca);
             }

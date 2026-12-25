@@ -8,6 +8,8 @@
 
 enum { LADO = 200, RECTAS = 24, MIB = 1 << 20 };
 
+#define RECORTE "10 10 180 180 re 60 60 m 60 100 120 130 140 70 c h W* n"
+
 typedef struct caso {
     const char *nombre, *antes, *entre; /* al principio, y delante de cada recta */
     double grosor, paso;
@@ -62,6 +64,11 @@ int main(void) {
         {"otra recta", "/A gs", "20 100 m 180 90 l S", 1.6, 1.6},
         {"un punto", "/A gs", "1 J 100 100 m 100 100 l S 0 J", 1.6, 1.6},
         {"una pieza", "/A gs", "100 100 m 100.05 100 l S", 1.6, 1.6},
+        {"nada, en un recorte", RECORTE, "", 1.6, 1.6},
+        {"nada, translúcidas en un recorte", RECORTE " /A gs", "", 2.5, 1.7},
+        {"q y Q, en un recorte", RECORTE, "q Q", 1.6, 1.6},
+        {"otro recorte cada vez", "q", "Q q " RECORTE, 1.6, 1.6},
+        {"un recorte de más cada dos", RECORTE, "q 30 30 140 140 re W n 20 100 m 180 90 l S Q", 1.6, 1.6},
         {"otro color", "", "0 G 40 40 m 120 200 l S 1 0 0 RG", 1.6, 1.6},
     };
     static const struct { const char *nombre; size_t bytes; } largos[] = {{"por trozos", 5 * MIB}, {"por bandas", 17 * MIB}};

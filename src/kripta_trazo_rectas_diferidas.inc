@@ -111,7 +111,7 @@ void bp_rast_bg1_snap(bp_bg1_geo *g, int filas) {
 void bp_rast_bg1_franja(bp_surface *surf, const bp_v4_trazo *t, const bp_bg1_geo *g, int filas,
                         int Y0, int Y1) {
     if (g->tipo == 1) {
-        bp_v4g_segmento(surf, t, Y0, Y1);
+        bp_v4g_segmento(surf, NULL, t, Y0, Y1);
         return;
     }
     if (g->tipo == 3) {
@@ -120,7 +120,7 @@ void bp_rast_bg1_franja(bp_surface *surf, const bp_v4_trazo *t, const bp_bg1_geo
     }
     if (g->tipo != 2) return;
     if (!g->snap) { /* sin memoria para las sumas: la ruta de V4G */
-        bp_v4g_segmento(surf, t, Y0, Y1);
+        bp_v4g_segmento(surf, NULL, t, Y0, Y1);
         return;
     }
     int py = Y0 > g->by0 ? Y0 : g->by0;

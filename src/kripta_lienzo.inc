@@ -186,7 +186,7 @@ static bp_bg1_item *bp_bg1_hueco(bp_bg1_lienzo *ld) {
 /* true si el trazo ha quedado guardado (V4G lo aceptaría); no toca la superficie. */
 static bool bp_bg1_meter_trazo(bp_bg1_lienzo *ld, const bp_gstate *gs, const bp_path *path,
                                const bp_surface *surf) {
-    if (ld->hijo) return false;
+    if (ld->hijo || gs->clip_mask) return false;
     bp_v4_trazo t;
     if (!bp_rast_v4_preparar(path, gs->ctm, gs->line_width, gs->line_cap,
                              gs->dash_arr, gs->dash_len,

@@ -49,13 +49,13 @@ static int bp_v4g_rama(bp_pt p0, bp_pt p1, double half_w, int line_cap) {
 }
 
 /* El trazo t de K0 restringido a las filas [Y0, Y1). */
-static void bp_v4g_segmento(bp_surface *surf, const bp_v4_trazo *t, int Y0, int Y1) {
+static void bp_v4g_segmento(bp_surface *surf, const uint8_t *clip_mask, const bp_v4_trazo *t, int Y0, int Y1) {
     if (t->fina) { /* cada fila sale de los extremos: da lo mismo cómo se repartan */
-        raster_aa_segment(surf, NULL, NULL, 0, 0, 0, t->p0, t->p1, t->half_w, false, 0, Y0, Y1, t->r, t->g, t->b, t->a, t->bm);
+        raster_aa_segment(surf, clip_mask, NULL, 0, 0, 0, t->p0, t->p1, t->half_w, false, 0, Y0, Y1, t->r, t->g, t->b, t->a, t->bm);
         return;
     }
     if (t->area) {
-        recta_area_pintar(surf, NULL, t->p0, t->p1, t->half_w, Y0, Y1, t->r, t->g, t->b, t->a, t->bm, false);
+        recta_area_pintar(surf, clip_mask, t->p0, t->p1, t->half_w, Y0, Y1, t->r, t->g, t->b, t->a, t->bm, false);
         return;
     }
     const bp_pt p0 = t->p0, p1 = t->p1;
@@ -63,7 +63,6 @@ static void bp_v4g_segmento(bp_surface *surf, const bp_v4_trazo *t, int Y0, int 
     const int line_cap = t->line_cap;
     const float r = t->r, g = t->g, b = t->b, eff_a = t->a;
     const bp_blend_mode bm = t->bm;
-    const uint8_t *clip_mask = NULL;
     float *cov_buf = NULL;
     const int cov_x0 = 0, cov_y0 = 0, cov_w = 0;
     const int band_y0 = 0, band_y1 = surf->h; /* la banda de K0 */
@@ -165,7 +164,7 @@ bool bp_rast_v4_preparar(const bp_path *path, bp_mat ctm, double line_width, int
         surf->w <= 0 || surf->h <= 0 || a <= 1e-7f) {
         return false;
     }
-    if (clip_mask || bp_trazo_deformado(ctm, line_width, surf->muestras)) return false;
+    if (bp_trazo_deformado(ctm, line_width, surf->muestras)) return false;
 
     double scale = bp_mat_scale(ctm);
     if (scale < 1e-12) scale = 1e-12;
@@ -200,6 +199,7 @@ bool bp_rast_v4_preparar(const bp_path *path, bp_mat ctm, double line_width, int
     t->half_w = half_w;
     t->line_cap = line_cap;
     t->area = !t->fina && recta_area_vale(p0, p1, half_w, line_cap, 1.0);
+    if (clip_mask && !t->fina && !t->area) return false; /* de coordenadas enormes: K0 */
     t->r = r;
     t->g = g;
     t->b = b;
@@ -213,9 +213,49 @@ bool bp_rast_v4_preparar(const bp_path *path, bp_mat ctm, double line_width, int
 
 static const bp_v4_trazo *bp_v4g_leer(const void *p, int i) { return (const bp_v4_trazo *)p + i; }
 
+/* Las filas [y0, y1) de la trama dentro de un recorte. En cada píxel, la parte que deja pasar la máscara lleva la trama
+ * entera y el resto se queda como estaba (ISO 32000-1, 8.5.4). Es lo mismo que recortar cada trazo si solo cae uno; si se
+ * juntan varios, recortarlos por separado dejaría ver el fondo entre ellos. false, sin tocar nada, si no hay memoria. */
+#define BP_V4G_FILAS_RECORTE 64
+static bool bp_v4g_trama_recortada(bp_surface *surf, const uint8_t *clip_mask, const bp_trama *tr, int y0, int y1) {
+    if (y0 < tr->y0) y0 = tr->y0;
+    if (y1 > tr->y1) y1 = tr->y1;
+    if (y0 >= y1) return true;
+    const size_t w = (size_t)surf->w;
+    const int filas = y1 - y0 < BP_V4G_FILAS_RECORTE ? y1 - y0 : BP_V4G_FILAS_RECORTE;
+    float *antes = (float *)malloc((size_t)filas * w * 4u * sizeof(float));
+    if (!antes) return false;
+    for (int y = y0; y < y1; y += filas) {
+        const int fin = y1 - y < filas ? y1 : y + filas;
+        const size_t n = (size_t)(fin - y) * w;
+        const uint8_t *m = clip_mask + (size_t)y * w;
+        float *d = surf->rgba + (size_t)y * w * 4u;
+        memcpy(antes, d, n * 4u * sizeof(float));
+        bp_trama_pintar(tr, surf, y, fin, false);
+        for (size_t i = 0; i < n; i++) {
+            if (m[i] == 255) continue;
+            float *q = d + i * 4u;
+            const float *a = antes + i * 4u;
+            const float c = (float)m[i] * (1.0f / 255.0f);
+            if (m[i] == 0) {
+                memcpy(q, a, 4u * sizeof(float));
+            } else if (surf->premul || a[3] == q[3]) {
+                for (int e = 0; e < 4; e++) q[e] = a[e] + (q[e] - a[e]) * c;
+            } else {
+                const float pa = a[3] * (1.0f - c), pq = q[3] * c, alfa = pa + pq;
+                for (int e = 0; e < 3 && alfa > 0.0f; e++) q[e] = (a[e] * pa + q[e] * pq) / alfa;
+                q[3] = alfa;
+            }
+        }
+    }
+    free(antes);
+    return true;
+}
+
 typedef struct bp_v4g_franja {
     const bp_trama *tramas;
     bp_surface *surf;
+    const uint8_t *clip_mask;
     const bp_v4_trazo *t;
     int n;
     int y0, y1;
@@ -225,25 +265,30 @@ bp_trama *bp_rast_v4_tramas(const bp_surface *surf, const bp_v4_trazo *t, int n,
     return n > 1 ? bp_tramas_preparar(surf, t, n, bp_v4g_leer, hilos) : NULL;
 }
 
-void bp_rast_v4_filas(bp_surface *surf, const bp_trama *tr, const bp_v4_trazo *t, int n, int y0, int y1) {
+void bp_rast_v4_filas(bp_surface *surf, const uint8_t *clip_mask, const bp_trama *tr, const bp_v4_trazo *t, int n, int y0,
+                      int y1) {
     for (int k = 0; k < n; k++) {
         if (tr && tr->desde == k) {
-            bp_trama_pintar(tr, surf, y0, y1, false);
+            if (!clip_mask) {
+                bp_trama_pintar(tr, surf, y0, y1, false);
+            } else if (!bp_v4g_trama_recortada(surf, clip_mask, tr, y0, y1)) {
+                for (; k < tr->hasta; k++) bp_v4g_segmento(surf, clip_mask, &t[k], y0, y1);
+            }
             k = tr->hasta - 1;
             tr = tr->sig;
         } else {
-            bp_v4g_segmento(surf, &t[k], y0, y1);
+            bp_v4g_segmento(surf, clip_mask, &t[k], y0, y1);
         }
     }
 }
 
 static void *bp_v4g_franja_tarea(void *arg) {
     const bp_v4g_franja *f = (const bp_v4g_franja *)arg;
-    bp_rast_v4_filas(f->surf, f->tramas, f->t, f->n, f->y0, f->y1);
+    bp_rast_v4_filas(f->surf, f->clip_mask, f->tramas, f->t, f->n, f->y0, f->y1);
     return NULL;
 }
 
-void bp_rast_v4_pintar(bp_surface *surf, const bp_v4_trazo *t, int n, int num_threads) {
+void bp_rast_v4_pintar(bp_surface *surf, const uint8_t *clip_mask, const bp_v4_trazo *t, int n, int num_threads) {
     if (!surf || !t || n <= 0) return;
     int h = surf->h;
     int nb = num_threads;
@@ -252,17 +297,17 @@ void bp_rast_v4_pintar(bp_surface *surf, const bp_v4_trazo *t, int n, int num_th
     bp_trama *tramas = bp_rast_v4_tramas(surf, t, n, num_threads);
     if (n < BP_V4G_MIN_LOTE || nb < 2) {
         if (tramas) {
-            bp_rast_v4_filas(surf, tramas, t, n, 0, h);
+            bp_rast_v4_filas(surf, clip_mask, tramas, t, n, 0, h);
             bp_tramas_liberar(tramas);
             return;
         }
         /* En serie: exactamente las llamadas de K0, en su orden. */
         for (int k = 0; k < n; k++) {
             if (t[k].area) {
-                bp_v4g_segmento(surf, &t[k], 0, h);
+                bp_v4g_segmento(surf, clip_mask, &t[k], 0, h);
                 continue;
             }
-            raster_aa_segment(surf, NULL, NULL, 0, 0, 0,
+            raster_aa_segment(surf, clip_mask, NULL, 0, 0, 0,
                               t[k].p0, t[k].p1, t[k].half_w, false, t[k].line_cap, 0, h,
                               t[k].r, t[k].g, t[k].b, t[k].a, t[k].bm);
         }
@@ -272,6 +317,7 @@ void bp_rast_v4_pintar(bp_surface *surf, const bp_v4_trazo *t, int n, int num_th
     for (int i = 0; i < nb; i++) {
         fr[i].tramas = tramas;
         fr[i].surf = surf;
+        fr[i].clip_mask = clip_mask;
         fr[i].t = t;
         fr[i].n = n;
         fr[i].y0 = (int)((int64_t)h * i / nb);
