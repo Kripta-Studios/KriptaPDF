@@ -392,7 +392,7 @@ static void probar_momento(void) {
     enum { N = 64 };
     static const char *op[] = {"n", "F", "B", "s", "S"};
     static const char *otra[] = {"", "25 26 30 20 re ", "25 26 m 55 26 l 55 46 l 25 46 l "};
-    static const uint8_t azul[3] = {0, 0, 255}, blanco[3] = {255, 255, 255}, rojo[3] = {255, 0, 0}, verde[3] = {0, 255, 0};
+    static const uint8_t azul[3] = {0, 0, 255}, blanco[3] = {255, 255, 255}, rojo[3] = {255, 0, 0}, borde[3] = {23, 255, 23};
     uint8_t a[4][N * N * 4];
     for (int caso = 0; caso < 30; caso++) {
         const int k = caso / 6, extra = (caso / 2) % 3, par = caso % 2;
@@ -413,7 +413,8 @@ static void probar_momento(void) {
         comprobar_punto(a[2], N, caso, 51, 33, extra ? azul : blanco, 0);
         comprobar_punto(a[2], N, caso, 34, 33, extra && par ? fondo : azul, 0);
         comprobar_punto(a[2], N, caso, 8, 52, blanco, 0);
-        comprobar_punto(a[2], N, caso, 16, 13, k >= 2 ? verde : blanco, 0);
+        /* El borde de abajo del trazo, en 13,289 - 1,2 = 12,089: cubre 0,911 del píxel y queda 0,089 de blanco, 23 niveles. */
+        comprobar_punto(a[2], N, caso, 16, 13, k >= 2 ? borde : blanco, k >= 2 ? 8 : 0);
         /* El primer recorte también limita la pintura del segundo trayecto y la del fondo azul. */
         comprobar_punto(a[3], N, caso, 17, 24, azul, 0);
         comprobar_punto(a[3], N, caso, 17, 45, blanco, 0);
@@ -466,14 +467,28 @@ static void probar_agotar(void) {
     }
 }
 
-/* Un dibujo negro partido en dos piezas por una línea en zigzag, cada una con su recorte y su relleno de la página: casan
- * sin que se vea el fondo por la junta, porque fuera de una serie el recorte de varios tramos es binario. Cada pieza puede
- * llevar además otros recortes con su relleno, que no son una serie porque no repiten su figura en otro sitio. */
+/* Un dibujo negro partido en dos piezas por una línea en zigzag, cada una con su recorte y su relleno de la página. Cada
+ * pieza se pinta con la parte s del píxel que cubre (ISO 32000-1, 8.5.4). De la primera queda 1 - s de blanco y la segunda,
+ * que cubre 1 - s, deja s de eso: en la junta se ven 255 s (1 - s) niveles de fondo, 64 como mucho, y fuera de ella, ninguno.
+ * Cada pieza puede llevar además otros recortes con su relleno, que no son una serie porque no repiten su figura en otro
+ * sitio, y que no dejan ver más. */
 enum { SOLA, UN_RECORTE, FRANJAS, CIRCULOS, LA_MISMA, DENTROS };
+#define JUNTA_TOL 2.0
 static void zigzag(texto *t, int pieza) {
     poner(t, "-10 %d m ", pieza ? 110 : -10);
     for (int k = 0; k <= 12; k++) poner(t, "%d %.3f l ", -10 + 10 * k, k % 2 ? 41.37 : 20.21);
     poner(t, "110 %d l h W n 0 0 100 100 re f\n", pieza ? 110 : -10);
+}
+/* La parte del píxel (x, y), con la y hacia arriba, que queda debajo de la línea. */
+static double bajo_zigzag(int x, int y) {
+    enum { COLUMNAS = 256 };
+    double suma = 0.0;
+    for (int i = 0; i < COLUMNAS; i++) {
+        const double u = (x + (i + 0.5) / COLUMNAS + 10.0) / 10.0, de = u - floor(u);
+        const double a = (int)u % 2 ? 41.37 : 20.21, b = (int)u % 2 ? 20.21 : 41.37;
+        suma += fmin(fmax(a + (b - a) * de - y, 0.0), 1.0);
+    }
+    return suma / COLUMNAS;
 }
 static void probar_piezas(int dentro) {
     texto t = {0};
@@ -496,9 +511,15 @@ static void probar_piezas(int dentro) {
     }
     dibujar_64(t.b, px[0]);
     free(t.b);
-    int malos = 0;
-    for (int i = 0; i < 64 * 64; i++) malos += px[0][4 * i] != 0;
-    COMPROBAR(malos == 0, "piezas contiguas, dentro %d: %d píxeles de la junta dejan ver el fondo", dentro, malos);
+    int malos = 0, peor = 0;
+    for (int i = 0; i < 64 * 64; i++) {
+        const double s = bajo_zigzag(i % 64, 63 - i / 64);
+        const double sobra = px[0][4 * i] - 255.0 * s * (1.0 - s);
+        if (s <= 0.0 || s >= 1.0 ? px[0][4 * i] != 0 : sobra > JUNTA_TOL) malos++;
+        if (px[0][4 * i] > peor) peor = px[0][4 * i];
+    }
+    COMPROBAR(malos == 0 && peor <= 64, "piezas contiguas, dentro %d: %d píxeles dejan ver más fondo que el de la junta (hasta %d niveles)",
+              dentro, malos, peor);
 }
 
 /* Página cuadrada de lado ancho con una serie de 12 recortes. El relleno que sigue al primero es la página, o sus dos

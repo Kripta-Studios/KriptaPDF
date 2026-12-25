@@ -16,6 +16,8 @@
  *
  * Los rectángulos de ejes siguen con la máscara: es corriente recortar con el mismo que se rellena después, y su borde contaría
  * dos veces. En las texturas, que se reducen muchas veces, sí llevan su cobertura los sombreados, que no tienen borde propio.
+ * Los rectángulos girados, igual: suelen ser el marco de una imagen, que se pinta por centros, y entre las tiras de una imagen
+ * partida, cada una con el suyo, asomaría el fondo. Con un sombreado llevan su cobertura en cualquier superficie.
  *
  * Dos objetos seguidos con el mismo borde no son independientes. Si S y T cubren s y c de un píxel cuyo fondo es B, componerlos
  * como si lo fueran deja ver (1 - s)(1 - c) B. Por eso se recuerda lo que hizo la última pieza en cada píxel y, si sigue como quedó,
@@ -66,7 +68,7 @@ typedef struct {
     bp_mat ctm;
     bool even_odd;
     bool duro;     /* va con la máscara */
-    bool recto;    /* y es un rectángulo de una textura: con un sombreado, deja de ir */
+    bool recto;    /* y es un rectángulo de una textura, o girado: con un sombreado, deja de ir */
     bool repetido; /* el trayecto de otro de fuera: no añade nada */
     bool activo;
     bool primero;  /* abre el lote de C1 */

@@ -26,8 +26,12 @@ enum { LADO = 200, GRANDE = 1200 };
 #define REDUCIDO "0.8 0 0 0.8 3 3 cm "
 #define TRAZO "0.1 0.3 0.8 RG 400 w 0 100 m 200 100 l S "
 
+/* 64 rectas oblicuas que se tocan y cubren la página. */
+#define CUATRO(x) x x x x
+#define RECTAS "q 0.1 0.3 0.8 RG 5 w 0.96 0.28 -0.28 0.96 -10 -60 cm " \
+    CUATRO(CUATRO(CUATRO("0 -100 m 0 300 l S 1 0 0 1 5 0 cm "))) "Q "
 #define RECURSOS "/Resources << /Shading << /S 5 0 R /T 6 0 R >> /Pattern << /P << /PatternType 2 /Shading 5 0 R >> /M 9 0 R >>" \
-    " /XObject << /F 7 0 R /R 10 0 R /N 11 0 R /H 12 0 R /I 13 0 R /D 14 0 R >> /Properties << /C 8 0 R >>" \
+    " /XObject << /F 7 0 R /R 10 0 R /N 11 0 R /H 12 0 R /I 13 0 R /D 14 0 R /L 15 0 R /U 16 0 R /V 17 0 R >> /Properties << /C 8 0 R >>" \
     " /ExtGState << /A << /ca 0.5 /CA 0.5 >> /X << /BM /Multiply >> >> >>"
 static bool heredados; /* los recursos son del nodo de páginas: los formularios de su tamaño pueden ir por textura */
 
@@ -56,6 +60,10 @@ static double dibujar_contenido(const char *contenido, int lado, uint8_t *px) {
     }
     static const char *const mitad[2] = {IZQUIERDA AZUL TODO, DERECHA AZUL TODO};
     for (int i = 0; i < 2; i++) pdf_flujo(&p, mitad[i], strlen(mitad[i]), "/Type /XObject /Subtype /Form /BBox [0 0 200 200]");
+    static const char rectas[] = GOTA "W n " RECTAS; /* sin Q: se pintan al acabar */
+    pdf_flujo(&p, rectas, sizeof rectas - 1, "/Type /XObject /Subtype /Form /BBox [0 0 200 200]");
+    pdf_flujo(&p, "\032\115\314", 3, "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8");
+    pdf_flujo(&p, "/U Do", 5, "/Type /XObject /Subtype /Form /BBox [-9 -9 9 9] /Resources << /XObject << /U 16 0 R >> >>");
     pdf_acabar(&p);
     bp_doc *d = pdf_abrir(&p);
     const clock_t antes = clock();
@@ -98,6 +106,30 @@ static char *repetir(const char *antes, const char *q, int veces, const char *lu
     return s;
 }
 
+/* Una imagen girada en tiras, cada una recortada con su propio cuadro: en línea, con Do, tras un trazo y dentro de un
+ * formulario. Se compara con la misma imagen entera: entre las tiras no asoma el fondo.
+ * El borde de fuera va por centros en las dos, y el redondeo puede mover alguno. */
+static void probar_tiras(void) {
+    static const char *const como[] = {"0 0 1 1 re W n %s ", "0 0 m 1 0 l 1 1 l 0 1 l h W* n q %s Q ", "q 0 0 1 1 re W n %s Q "};
+    static const char *const que[] = {"BI /W 1 /H 1 /CS /RGB /BPC 8 /F /AHx ID 1A4DCC> EI", "/U Do", "BT ET 0.1 0.3 0.8 RG .1 w .1 .5 m .9 .5 l S /U Do", "/V Do"};
+    static const double m[2][6] = {{75, 27.5, -20.5, 56.5, 70.15, 40.35}, {80, 1.4, -1, 60, 60, 60}};
+    enum { TIRAS = 8 };
+    for (int k = 0; k < 24; k++) {
+        const double *q = m[k / 12];
+        char s[4096], entera[256], c[256];
+        int l = 0, peor;
+        snprintf(entera, sizeof entera, "q %.5f %.5f %.5f %.5f %.5f %.5f cm %s Q", q[0], q[1], q[2], q[3], q[4], q[5], que[0]);
+        for (int i = 0; i < TIRAS; i++) {
+            const double v = (double)i / TIRAS;
+            snprintf(c, sizeof c, como[k % 3], que[k / 3 % 4]);
+            l += snprintf(s + l, sizeof s - (size_t)l, "q %.5f %.5f %.5f %.5f %.5f %.5f cm %sQ ", q[0], q[1], q[2] / TIRAS, q[3] / TIRAS,
+                          q[4] + v * q[2], q[5] + v * q[3], c);
+        }
+        const int n = comparar(s, entera, 4, &peor);
+        COMPROBAR(n <= 4, "tiras %d: %d píxeles distintos de la imagen entera, el peor por %d niveles", k, n, peor);
+    }
+}
+
 int main(void) {
     static const struct { const char *que, *a, *b; } casos[] = {
         {"sombreado", "q " GOTA "W n /S sh Q", AZUL GOTA "f"},
@@ -108,6 +140,7 @@ int main(void) {
         {"patrón de sombreado", "/Pattern cs /P scn " GOTA "f", AZUL GOTA "f"},
         {"patrón de mosaico", "/Pattern cs /M scn " GOTA "f", AZUL GOTA "f"},
         {"patrón dentro de un recorte", "q " GOTA "W n /Pattern cs /P scn " TODO "Q", AZUL GOTA "f"},
+        {"sombreado en un rectángulo girado", "q 40 20 m 180 60 l 150 170 l 10 130 l h W n /S sh Q", AZUL "40 20 m 180 60 l 150 170 l 10 130 l h f"},
         {"sin q", GOTA "W n /S sh", AZUL GOTA "f"},
         {"varios objetos", "q " GOTA "W n /T sh " TRAZO IMAGEN "/T sh /F Do Q", AZUL GOTA "f"},
         {"un relleno liso después de una imagen", "q " GOTA "W n /T sh " AZUL TODO "Q", AZUL GOTA "f"},
@@ -134,12 +167,17 @@ int main(void) {
         {"una imagen después de un relleno liso", "q " ESTRELLA "W n 1 0 0 rg " TODO IMAGEN "Q", AZUL ESTRELLA "f"},
         {"un relleno y trazo después de un relleno liso", "q " ANILLO "W* n 1 0 0 rg " TODO AZUL "0.1 0.3 0.8 RG 0 0 200 200 re B Q", AZUL ANILLO "f*"},
         {"un relleno liso de una caja y una imagen", "q " GOTA "W n 1 0 0 rg " TODO IMAGEN "Q", AZUL GOTA "f"},
-        {"el relleno del mismo trayecto que recorta", "q " ESTRELLA "W n " AZUL ESTRELLA "f Q", AZUL ESTRELLA "f"},
         {"blanco y una imagen, con agujeros y algo debajo", "/T sh q " AGUJEROS "W* n q 1 1 1 rg " TODO "Q " IMAGEN "Q", "/T sh " AZUL AGUJEROS "f*"},
         {"blanco y rellenos lisos, con agujeros y algo debajo", "/T sh q " AGUJEROS "W* n q 1 1 1 rg " TODO "Q 0 g 0 0 200 150 re f " AZUL TODO "Q",
          "/T sh " AZUL AGUJEROS "f*"},
         {"blanco, liso, trazo y formulario, con agujeros y algo debajo", "/T sh q " AGUJEROS "W* n q 1 1 1 rg " TODO "Q 0 g 0 0 200 150 re f " TRAZO "/F Do Q",
          "/T sh " AZUL AGUJEROS "f*"},
+        {"rectas que se tocan", "/T sh q " GOTA "W n " RECTAS "Q", "/T sh " AZUL GOTA "f"},
+        {"rectas que se tocan, sin Q", "/T sh " GOTA "W n " RECTAS, "/T sh " AZUL GOTA "f"},
+        {"rectas que se tocan, sobre blanco y con agujeros", "/T sh q " AGUJEROS "W* n q 1 1 1 rg " TODO "Q " RECTAS "Q", "/T sh " AZUL AGUJEROS "f*"},
+        {"rectas que se tocan, y otro recorte", "/T sh q " GOTA "W n " RECTAS ESTRELLA "W n /T sh Q", "/T sh q " GOTA "W n /S sh " ESTRELLA "W n /T sh Q"},
+        {"rectas que se tocan, en un formulario", "/T sh /L Do", "/T sh " AZUL GOTA "f"},
+        {"rectas en una capa oculta y fuera", "/T sh q " GOTA "W n /OC /C BDC " RECTAS "EMC " RECTAS "Q", "/T sh " AZUL GOTA "f"},
         {"piezas contiguas", "q " IZQUIERDA IMAGEN "Q q " DERECHA "/S sh Q", AZUL TODO},
         {"piezas contiguas sobre algo", "/T sh q " IZQUIERDA "/S sh Q q " DERECHA "/F Do Q", AZUL TODO},
         {"piezas que se pisan un poco", "/T sh q " IZQUIERDA "/S sh Q q 1 0 0 1 -0.1 0 cm " DERECHA "/S sh Q", AZUL TODO},
@@ -151,6 +189,13 @@ int main(void) {
         const int n = comparar(casos[i].a, casos[i].b, 4, &peor);
         COMPROBAR(n == 0, "%s: %d píxeles distintos, el peor por %d niveles", casos[i].que, n, peor);
     }
+    /* El relleno liso del mismo trayecto que recorta lleva la cobertura dos veces: c² en lugar de c. Son 255 c (1 - c) niveles por
+     * lo que el color se aparta del blanco, 0,9: 58 como mucho. */
+    int gota, estrella;
+    comparar("q " GOTA "W n " AZUL GOTA "f Q", AZUL GOTA "f", 4, &gota);
+    comparar("q " ESTRELLA "W n " AZUL ESTRELLA "f Q", AZUL ESTRELLA "f", 4, &estrella);
+    COMPROBAR(gota <= 58 && estrella <= 58, "el relleno del mismo trayecto que recorta: por %d y %d niveles", gota, estrella);
+    probar_tiras();
     heredados = true;
     int junta;
     COMPROBAR(comparar("/T sh /I Do /D Do", AZUL TODO, 4, &junta) == 0, "contiguas, con los recursos heredados: por %d niveles", junta);

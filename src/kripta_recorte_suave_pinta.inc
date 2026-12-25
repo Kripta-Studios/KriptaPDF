@@ -59,6 +59,16 @@ static bool bp_rs_de_recorte(const bp_path *path, bp_mat ctm, bool even_odd) {
     return false;
 }
 
+/* ¿Es path un rectángulo girado o sesgado? Con sus esquinas a menos de medio píxel: se escriben con pocos decimales. */
+static bool bp_rs_girado(const bp_path *path, bp_mat m) {
+    int n = path->sub_len == 1 ? BP_SUB_COUNT(&path->subs[0]) : 0;
+    const bp_pt *q = path->sub_len == 1 ? &path->pts[path->subs[0].start] : NULL;
+    if (n == 5 && q[4].x == q[0].x && q[4].y == q[0].y) n = 4;
+    if (n != 4) return false;
+    const double x = q[0].x - q[1].x + q[2].x - q[3].x, y = q[0].y - q[1].y + q[2].y - q[3].y;
+    return fabs(m.a * x + m.c * y) < 0.5 && fabs(m.b * x + m.d * y) < 0.5;
+}
+
 /* La caja de path, en caja; false si no lleva cobertura: demasiados puntos o bordes, o puntos demasiado lejos. */
 static bool bp_rs_encajar(const bp_path *path, bp_mat m, int ancho, int alto, int caja[4]) {
     if (path->pt_len <= 0 || path->pt_len > BP_RS_PUNTOS || path->sub_len <= 0) return false;
@@ -147,8 +157,9 @@ static void bp_rs_apuntar(const bp_gstate *gs, bp_path *path, bool even_odd, int
     e->n = 0;
     e->firma = 0;
     const bool cabe = bp_rs_encajar(path, gs->ctm, w, h, e->caja), ejes = bp_rs_de_ejes(path, gs->ctm);
-    e->duro = ejes || !cabe;
-    e->recto = ejes && cabe && m->surf->muestras > 1.0f;
+    const bool girado = !ejes && bp_rs_girado(path, gs->ctm);
+    e->duro = ejes || girado || !cabe;
+    e->recto = cabe && (girado || (ejes && m->surf->muestras > 1.0f));
     m->n++;
     if (!e->duro) m->pendientes++;
 }
