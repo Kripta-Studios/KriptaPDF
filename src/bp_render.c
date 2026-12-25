@@ -3959,7 +3959,6 @@ static void bp_oc_recortar(const bp_gstate *gs, bp_path *path, bool even_odd, in
 static void bp_apply_pending_clip(bp_gstate *gs, bp_path *path, int pending_clip, int w, int h, int num_threads) {
     if (pending_clip == 0) return;
     bp_rs_apuntar(gs, path, pending_clip == 2, w, h);
-    bp_rc_olvidar();
     if (bp_mc.oc_mc != 0 && gs == bp_mc.oc_gs && bp_mc.hondos == 0) bp_oc_recortar(gs, path, pending_clip == 2, w, h, num_threads);
     if (bp_puntos_tls) bp_puntos_ante_recorte(bp_puntos_tls, gs); /* la racha se compone con el recorte de antes */
 #ifdef KRIPTA_A70 /* A70 */

@@ -55,9 +55,10 @@ typedef struct bp_v4_lote {
     void (*a70_pintar)(struct a70_reg *r, const uint8_t *clip_mask, const bp_v4_trazo *t, int n, int num_threads);
 } bp_v4_lote;
 
-/* ¿Puede el operador op cambiar o soltar la máscara de recorte de lo que hay en el lote? */
+/* ¿Puede el operador op cambiar o soltar la máscara de recorte de lo que hay en el lote? EMC, si cierra una capa oculta. */
 static inline bool bp_v4_lote_recorte(const bp_v4_lote *l, const bp_gstate *gs, uint32_t op) {
-    return l->clip_mask && ((op == BP_OP1('Q') && gs->clip_owned) || op == BP_OP2('E', 'T'));
+    return l->clip_mask && ((op == BP_OP1('Q') && gs->clip_owned) || op == BP_OP2('E', 'T') ||
+                            (op == BP_OP3('E', 'M', 'C') && bp_mc.oc_mc != 0));
 }
 
 static inline void bp_v4_lote_init(bp_v4_lote *l) { *l = (bp_v4_lote){0}; }
@@ -73,6 +74,7 @@ static bool bp_v4_lote_meter(bp_v4_lote *l, const bp_gstate *gs, const bp_path *
                              const bp_surface *surf) {
     bp_v4_trazo t;
     if (gs->line_cap != 0 || path->sub_len != 1) return false; /* lo más frecuente, sin más cuentas */
+    bp_rs_ante(gs); /* si activa el recorte, pinta antes el lote y cambia la máscara */
     if (l->n > 0 && l->clip_mask != gs->clip_mask) return false;
     if (!bp_rast_v4_preparar(path, gs->ctm, gs->line_width, gs->line_cap,
                              gs->dash_arr, gs->dash_len,
@@ -100,6 +102,7 @@ static void bp_v4_lote_liberar(bp_v4_lote *l) {
 /* Contenido por trozos: el lote guarda una sola serie, y lo que no la sigue la pinta antes. true si el trazo ha quedado en
  * el lote. */
 static bool bp_v4_lote_serie(bp_v4_lote *l, const bp_gstate *gs, const bp_path *path, bp_surface *surf, int num_threads) {
+    bp_rs_ante(gs);
     const int n = l->n;
     if (!bp_v4_lote_meter(l, gs, path, surf)) return false;
     if (!l->t[n].area && !l->t[n].fina) { /* de coordenadas enormes: K0 */
