@@ -121,10 +121,12 @@ typedef struct bp_arena_block {
 typedef struct bp_arena {
     bp_arena_block *head;
     size_t default_cap;
+    struct bp_lista_leida **listas; /* las listas de números leídas en ella, o NULL (kripta_listas_leidas.inc) */
 } bp_arena;
 
 static inline void bp_arena_init(bp_arena *a, size_t block_cap) {
     a->head = NULL;
+    a->listas = NULL;
     a->default_cap = block_cap ? block_cap : (64 * 1024);
 }
 
@@ -162,6 +164,7 @@ static inline void bp_arena_free(bp_arena *a) {
         b = next;
     }
     a->head = NULL;
+    a->listas = NULL;
 }
 
 /* ==================== Números ==================== */
@@ -497,6 +500,7 @@ struct bp_doc {
     int og_n;
     size_t og_bytes;
     pthread_mutex_t og_mu;
+    unsigned tabla; /* veces que se ha rehecho la tabla de referencias (kripta_reparar.inc) */
 
     bp_objstm_slot objstm_cache[BP_OBJSTM_CACHE_SLOTS];
     uint64_t objstm_tick;

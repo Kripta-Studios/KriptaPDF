@@ -285,6 +285,7 @@ static void bp_rep_vaciar(bp_doc *doc) {
     doc->xref_cap = 0;
     doc->outlines_obj_num = 0;
     doc->cifra_tr = 0;
+    doc->tabla++;
     for (int i = 0; i < BP_OBJSTM_CACHE_SLOTS; i++) free_objstm_slot(&doc->objstm_cache[i]);
 }
 
