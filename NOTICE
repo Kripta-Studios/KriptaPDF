@@ -229,6 +229,28 @@ GNU Affero General Public License v3.0 only (AGPL-3.0-only). El texto completo e
      - src/kripta_puntos_racha.inc: juntar lo que se solapa en una máscara de submuestras y componerla una
        sola vez, de modo que los solapes sean una unión. Ghostscript lo hace por operación de trazo; aquí,
        por racha de puntos opacos de la misma pintura.
+   - Legio 0.2.1
+     - Origen: https://github.com/CarlosCaoLopez/legio (commit ea4e3f5)
+     - Autor: (c) 2026 CarlosCaoLopez
+     - Licencia: AGPL-3.0-only
+     - src/kripta_recorte_suave.inc y src/kripta_recorte_suave_pinta.inc: tratar lo que hay dentro de un recorte como un
+       grupo, que se pinta entero, y mezclar los píxeles del borde una sola vez con lo de debajo al quitar el recorte (en
+       Legio, motor/pinta.c). Cuándo se hace, qué piezas contiguas o del mismo trayecto se distinguen y cómo se guarda y
+       se repone cada píxel son de Kripta Studios.
+     - src/bp_rast.c y src/kripta_trazo_cobertura.inc: el remate de una línea abierta se dibuja aunque su primer o último
+       punto esté repetido.
+   - Churro y parrocha
+     - Origen: medir/adaptadores/churro, en https://github.com/devruso-php-caca/pdf-arena (MIT), y
+       https://github.com/jesus-seijas-sp/parrocha (MIT)
+     - La cara del sistema que sustituye a una fuente sin incrustar no se estrecha por una diferencia pequeña con las
+       anchuras del PDF. El código y el margen son de Kripta Studios.
+   - Sangría 0.1.1, Legio 0.2.1 y Solstice 0.2.5
+     - Origen: https://github.com/Nsttt/sangria (MIT, (c) 2026 los autores de Sangría),
+       https://github.com/CarlosCaoLopez/legio (AGPL-3.0-only, (c) 2026 CarlosCaoLopez) y
+       https://github.com/cavearr/solstice-pdf (MIT o Apache-2.0, (c) 2026 Carlos Venegas Arrabé)
+     - Los remates de los trazos y los bordes de los recortes se rehicieron después de comparar nuestros dibujos con los
+       suyos y de leer su código de trazos y recortes. Comparadas después las partes equivalentes, no se ha encontrado en
+       estas piezas código copiado de los tres.
 
 8. Compact ICC Profiles: datos de su perfil CMYK
    - Origen: https://github.com/saucecontrol/Compact-ICC-Profiles (commit bdd8466),
