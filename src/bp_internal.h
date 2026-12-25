@@ -44,10 +44,24 @@ static inline int64_t bp_pread_fd(int fd, uint8_t *dst, size_t want, uint64_t of
     }
     return (int64_t)done;
 }
+/* Abre un fichero para leerlo, sin impedir que otros programas lo cambien, lo muevan o lo borren. `ruta`, en UTF-8 (o, si no
+ * lo es, en la página de códigos del sistema). */
+static inline HANDLE bp_abrir_lectura(const char *ruta) {
+    enum { TOPE = 32768 };
+    wchar_t *w = (wchar_t *)malloc(TOPE * sizeof(wchar_t));
+    HANDLE h = INVALID_HANDLE_VALUE;
+    if (w && (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, ruta, -1, w, TOPE) > 0 ||
+              MultiByteToWideChar(CP_ACP, 0, ruta, -1, w, TOPE) > 0)) {
+        h = CreateFileW(w, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+                        FILE_ATTRIBUTE_NORMAL, NULL);
+    }
+    free(w);
+    return h;
+}
 /* Proyecta un fichero entero en memoria, solo para leer (NULL si no existe, está vacío o pasa de `tope`). */
 static inline const uint8_t *bp_proyectar_lectura(const char *ruta, size_t tope, size_t *n_out) {
     *n_out = 0;
-    HANDLE fh = CreateFileA(ruta, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    HANDLE fh = bp_abrir_lectura(ruta);
     if (fh == INVALID_HANDLE_VALUE) return NULL;
     LARGE_INTEGER sz;
     const uint8_t *p = NULL;

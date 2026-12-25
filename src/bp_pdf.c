@@ -2834,9 +2834,10 @@ bp_doc *bp_open_file(const char *path, char *err_buf, size_t err_cap) {
         return NULL;
     }
 #ifdef _WIN32
-    int fd = open(path, O_RDONLY | O_BINARY);
+    HANDLE abierto = bp_abrir_lectura(path);
+    int fd = abierto == INVALID_HANDLE_VALUE ? -1 : _open_osfhandle((intptr_t)abierto, _O_RDONLY | _O_BINARY);
     if (fd < 0) {
-        set_err(err_buf, err_cap, strerror(errno));
+        set_err(err_buf, err_cap, "No such file or directory");
         return NULL;
     }
     struct _stat64 st;

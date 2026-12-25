@@ -43,7 +43,7 @@ def partir(t):
     return "".join(cod), com
 
 fallos = []
-ficheros = sorted(glob.glob(os.path.join(R, "src", "*")) + glob.glob(os.path.join(R, "include", "*")))
+ficheros = sorted(f for f in glob.glob(os.path.join(R, "src", "*")) + glob.glob(os.path.join(R, "include", "*")) if os.path.isfile(f))
 src = {f: partir(open(f, encoding="utf-8", errors="replace").read()) for f in ficheros}
 perfil, _ = src[PERFIL]
 i_err = perfil.find("#error")

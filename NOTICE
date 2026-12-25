@@ -266,3 +266,26 @@ GNU Affero General Public License v3.0 only (AGPL-3.0-only). El texto completo e
    - Licencia: BSD de 3 cláusulas (LICENSES/cmap-resources-BSD.txt)
    - src/kripta_cmaps.inc: los 59 de la tabla 118 de ISO 32000-1, pasados a tablas comprimidas por tools/generar_cmaps.py, de
      Kripta Studios. Los ficheros originales no se incluyen.
+
+10. Funciones matemáticas de src/windows/libm (solo se compilan en Windows)
+   - exp.c, exp2.c, log.c, log2.c, pow.c, powf.c y sus tablas (*_data.c, *_data.h): de Arm Optimized Routines, en la versión
+     de musl tomada de Emscripten (system/lib/libc/musl/src/math). Copyright (c) 2017-2018, Arm Limited. Licencia MIT.
+     Son las mismas cuentas que usa glibc. Aquí solo cambian los nombres, para tener una variante con FMA y otra sin él.
+
+     Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+     documentation files (the "Software"), to deal in the Software without restriction, including without limitation the
+     rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit
+     persons to whom the Software is furnished to do so, subject to the following conditions:
+
+     The above copyright notice and this permission notice shall be included in all copies or substantial portions of the
+     Software.
+
+     THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE
+     WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+     COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+     OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+   - kripta_libm_windows.c, de Kripta Studios. log10 usa la reducción y las constantes de fdlibm, Copyright (C) 1993 by Sun
+     Microsystems, Inc. ("Permission to use, copy, modify, and distribute this software is freely granted, provided that this
+     notice is preserved."). hypot sigue el algoritmo de C. F. Borges, «An Improved Algorithm for hypot(a,b)», ACM TOMS
+     47 (2020), que es también el de glibc; el código está escrito aquí.

@@ -37,12 +37,7 @@
  * estándar (Helvetica y Courier se sirven con Arial y Courier New, que tienen sus mismas métricas; Times, en
  * una fuente simple, con la de la reserva: ver kf_prog_times). Los ficheros se abren solo para leer. */
 enum { KF_SANS = 0, KF_SERIF = 4, KF_MONO = 8, KF_NEGRITA = 1, KF_CURSIVA = 2, KF_N_CARAS = 12 };
-#if defined(_WIN32)
-static const char *const kf_dir_sistema = "C:/Windows/Fonts";
-static const char *const kf_ficheros[KF_N_CARAS] = {
-    "arial.ttf", "arialbd.ttf", "ariali.ttf", "arialbi.ttf", "times.ttf", "timesbd.ttf",
-    "timesi.ttf", "timesbi.ttf", "cour.ttf", "courbd.ttf", "couri.ttf", "courbi.ttf"};
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
 static const char *const kf_dir_sistema = "/System/Library/Fonts/Supplemental";
 static const char *const kf_ficheros[KF_N_CARAS] = {
     "Arial.ttf", "Arial Bold.ttf", "Arial Italic.ttf", "Arial Bold Italic.ttf",
@@ -50,12 +45,18 @@ static const char *const kf_ficheros[KF_N_CARAS] = {
     "Times New Roman Bold Italic.ttf", "Courier New.ttf", "Courier New Bold.ttf",
     "Courier New Italic.ttf", "Courier New Bold Italic.ttf"};
 #else
-/* En el resto de Unix cada distribución pone las fuentes en su carpeta y no todas traen las mismas familias. Estas
+/* En Linux y otros Unix cada distribución pone las fuentes en su carpeta y no todas traen las mismas familias. Estas
  * son, por orden de preferencia, las que sirven y las carpetas (bajo kf_dir_sistema) en que las instalan los
  * paquetes de Debian, Ubuntu, Fedora, RHEL, Amazon Linux, Arch, openSUSE y Alpine. Solo están las que tienen los
  * anchos de Helvetica, Times y Courier y un 'cmap' Unicode: a falta de todas ellas, las caras de reserva del motor
  * se parecen más a lo pedido que FreeFont o DejaVu, que tienen otros anchos. */
+#if defined(_WIN32)
+static const char *const kf_dir_sistema = "C:/Windows/Fonts";
+#define KF_FAMILIA_WINDOWS {{"arial", "times", "cour"}, {"", "bd", "i", "bi"}, ".ttf", {"."}},
+#else
 static const char *const kf_dir_sistema = "/usr/share/fonts";
+#define KF_FAMILIA_WINDOWS
+#endif
 enum { KF_MAX_CARPETAS = 16 };
 static const struct {
     const char *nombre[3]; /* palo seco, con serifa y monoespaciada; NULL si va en otra fila */
@@ -82,6 +83,7 @@ static const struct {
      {"-regular", "-bold", "-italic", "-bolditalic"},
      ".otf",
      {"../texmf/fonts/opentype/public/tex-gyre", "tex-gyre", "texlive-tex-gyre"}},
+    KF_FAMILIA_WINDOWS
 };
 enum { KF_N_FAMILIAS = sizeof(kf_familias) / sizeof(kf_familias[0]) };
 /* Dónde empieza la búsqueda de cada cara (familia * KF_MAX_CARPETAS + carpeta): en la que se abrió la última vez
@@ -1411,7 +1413,7 @@ static kf_prog *kf_prog_times(struct bp_kf_cache *c, bp_doc *doc, bp_arena *aren
     return kf_prog_reserva(c, p, kf_reserva[cara].datos, kf_reserva[cara].n);
 }
 
-#if defined(_WIN32) || defined(__APPLE__)
+#if defined(__APPLE__)
 static kf_prog *kf_prog_sistema(struct bp_kf_cache *c, const char *dir, int cara) {
     if (!c->sistema_probada[cara]) {
         c->sistema_probada[cara] = true;

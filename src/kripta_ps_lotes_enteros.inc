@@ -2600,7 +2600,7 @@ static e1_prog *e1_from_ast(const ps_ast_node *root, const bp_ps_func *fn) {
  * periódicos con salto de Brent, pero los bloques fuera de tramo van punto a punto por el intérprete. E1 compensa si no
  * hay bloques o si más de 1 de cada 50 queda fuera. */
 static bool e1_cf_compensa(const bp_ps_prog *prog) {
-    long plano = 0, total = 0;
+    int64_t plano = 0, total = 0;
     if (prog->f1_mode) {
         plano = prog->f1_plano;
         total = prog->f1_bloques;
@@ -2610,7 +2610,7 @@ static bool e1_cf_compensa(const bp_ps_prog *prog) {
             if (c->kind == BC_REPEAT_IF) {
                 /* el código plano que sigue a los bloques repetidos es solo para cuando no se pueden usar */
                 const repeat_if_info *ri = &prog->repeats[c->u.repeat_idx];
-                total += (long)ri->repeat_count;
+                total += (int64_t)ri->repeat_count;
                 i = ri->fin - 1;
             } else {
                 plano += c->kind == BC_JZ;

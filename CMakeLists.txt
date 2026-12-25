@@ -5,7 +5,14 @@ option(KRET_PDF_NATIVE_ARCH "Enable host CPU tuning (-mcpu=native / -march=nativ
 option(KRET_PDF_INSTALL "Enable install rules" ON)
 
 find_package(ZLIB REQUIRED)
-find_package(Threads REQUIRED)
+if(WIN32)
+    # Con mingw-w64: el motor usa vectores y ensamblador de GNU C, que MSVC no admite. Los hilos, con src/windows/pthread.h.
+    if(NOT CMAKE_C_COMPILER_ID MATCHES "Clang|GNU" OR MSVC)
+        message(FATAL_ERROR "En Windows, KriptaPDF se compila con GCC de mingw-w64")
+    endif()
+else()
+    find_package(Threads REQUIRED)
+endif()
 
 add_library(kret_pdf_engine
     src/bp_mesh_pat.c
@@ -52,6 +59,25 @@ elseif(UNIX)
         # En C11 estricto, glibc 2.36 solo expone MAP_ANONYMOUS con las extensiones habituales.
         target_compile_definitions(kret_pdf_engine PRIVATE _DEFAULT_SOURCE)
     endif()
+elseif(WIN32)
+    target_sources(kret_pdf_engine PRIVATE src/windows/kripta_hilos_windows.c
+        src/windows/libm/kripta_libm_windows.c src/windows/libm/kripta_libm_sse2.c src/windows/libm/kripta_libm_fma.c)
+    # exp, pow, hypot… con las cuentas de glibc: mismos dibujos que en Linux. Sin -ffast-math, que las desharía. La variante con
+    # FMA solo se llama si el procesador lo tiene.
+    set_source_files_properties(src/windows/libm/kripta_libm_windows.c PROPERTIES
+        COMPILE_OPTIONS "-O2;-fno-fast-math;-ffp-contract=off;-fno-builtin")
+    set_source_files_properties(src/windows/libm/kripta_libm_sse2.c PROPERTIES
+        COMPILE_OPTIONS "-O2;-fno-fast-math;-ffp-contract=off")
+    set_source_files_properties(src/windows/libm/kripta_libm_fma.c PROPERTIES
+        COMPILE_OPTIONS "-O2;-fno-fast-math;-ffp-contract=fast;-mfma;-mavx2")
+    # PUBLIC: quien use bp_internal.h (KriptaView) tiene que ver los mismos cerrojos
+    target_include_directories(kret_pdf_engine BEFORE PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src/windows>)
+    # Windows 10; ficheros de más de 2 GiB; printf de C99; y las funciones de POSIX que -std=c11 esconde
+    target_compile_definitions(kret_pdf_engine PRIVATE
+        _WIN32_WINNT=0x0A00 _FILE_OFFSET_BITS=64 __USE_MINGW_ANSI_STDIO=1 _POSIX_C_SOURCE=200809L _POSIX_THREAD_SAFE_FUNCTIONS=200809L)
+    # GCC no alinea la pila a 32 bytes en Windows (fallo 54412): que el ensamblador use siempre la forma sin alinear, que
+    # cuesta lo mismo cuando la dirección sí lo está.
+    target_compile_options(kret_pdf_engine PRIVATE -Wa,-muse-unaligned-vector-move)
 endif()
 
 if(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
@@ -71,9 +97,9 @@ if(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
     endif()
 endif()
 
-target_link_libraries(kret_pdf_engine PRIVATE ZLIB::ZLIB Threads::Threads)
+target_link_libraries(kret_pdf_engine PRIVATE ZLIB::ZLIB)
 if(NOT WIN32)
-    target_link_libraries(kret_pdf_engine PRIVATE m)
+    target_link_libraries(kret_pdf_engine PRIVATE Threads::Threads m)
 endif()
 
 # KX (Kripta Studios, 2026-12-18): libdeflate 1.24 estática, opcional.
@@ -106,7 +132,10 @@ if(PROJECT_IS_TOP_LEVEL)
         set(prueba kripta_${nombre})
         add_executable(${prueba} tests/${nombre}.c)
         target_link_libraries(${prueba} PRIVATE kret_pdf_engine::kret_pdf_engine)
-        if(NOT WIN32)
+        if(WIN32)
+            target_include_directories(${prueba} BEFORE PRIVATE tests/windows)
+            target_link_options(${prueba} PRIVATE -static -Wl,--stack,8388608) # la pila de Linux; la de Windows es de 1 MiB
+        else()
             target_link_libraries(${prueba} PRIVATE m)
         endif()
         if(P_FUENTE_PRIVADA)
