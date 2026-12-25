@@ -85,3 +85,5 @@ La exactitud y el tiempo se validan con la puerta RGB y las mediciones en frío 
 - stb_image, © Sean Barrett, dominio público o MIT (`third_party/README.md`), heredado de kret-pdf-engine.
 - Ideas acreditadas en NOTICE a sus autores.
 - Aportaciones de Kripta Studios, AGPL-3.0-only.
+
+**Nombres y logotipos.** El código es libre bajo la AGPL-3.0: se puede usar, modificar y redistribuir según esa licencia. La licencia no concede derechos sobre los nombres «Kripta Studios», «KriptaPDF» y «KriptaView» ni sobre sus logotipos e iconos (AGPL-3.0, sección 7, apartado e). Las versiones modificadas deben usar otro nombre y no presentarse como oficiales. Sí se puede, y se agradece, decir que un proyecto deriva de KriptaPDF o es compatible con él, y hay que conservar los avisos de autoría. Los nombres y el código de terceros son de sus autores.
