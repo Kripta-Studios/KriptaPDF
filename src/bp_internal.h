@@ -131,7 +131,7 @@ typedef struct bp_arena_block {
     struct bp_arena_block *next;
     size_t used;
     size_t cap;
-    uint8_t data[];
+    _Alignas(8) uint8_t data[]; /* en 32 bits, lo de antes mide 12 bytes */
 } bp_arena_block;
 
 typedef struct bp_arena {

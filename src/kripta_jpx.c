@@ -39,7 +39,7 @@ static void kj_a_la_vez(void (*fn)(void *, int), void *ctx, int m) {
 typedef struct kj_trozo_mem {
     struct kj_trozo_mem *sig;
     size_t usado, cap;
-    _Alignas(16) uint8_t b[];
+    _Alignas(sizeof(size_t) > 4u ? 16 : 8) uint8_t b[]; /* lo que da calloc */
 } kj_trozo_mem;
 
 typedef struct kj_mem {
