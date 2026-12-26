@@ -9,8 +9,11 @@
  *  7. Lo mismo diciendo /EndOfLine, con 2304 columnas: los ceros que completan el byte y los siete con que empieza el código de
  *     1792 dan los bits de un EOL, y no lo son. Cada fila es blanca hasta la columna 1792.
  *  8. Igual, sin decirlo y con un EOL solo al principio.
- * Una muestra por píxel. Sale con 0 si todo va bien. */
+ * Una muestra por píxel. Además, una imagen con 48 MB de relleno entre dos de sus filas: el relleno no tiene límite, y saltarlo
+ * bit a bit tardaba segundos. Sale con 0 si todo va bien. */
 #include "prueba.h"
+
+#include <time.h>
 
 enum { LADO = 32, FILAS = 8, NPAG = 8, ANCHA = 2304 };
 
@@ -62,6 +65,46 @@ static bits codificar(int pag) {
     return b;
 }
 
+static void mucho_relleno(const char *par) {
+    enum { RELLENO = 48 << 20 };
+    bits b = {{0}, 0};
+    meter(&b, eol);
+    meter(&b, blanca[2]); /* la fila 0, negra desde la columna 8 */
+    meter(&b, negra[6]);
+    alinear(&b, 0);
+    texto t = {0};
+    anadir(&t, b.b, b.n / 8);
+    hacer_sitio(&t, RELLENO);
+    memset(t.b + t.n, 0, RELLENO);
+    t.n += RELLENO;
+    b = (bits){{0}, 0};
+    alinear(&b, 4);
+    meter(&b, eol);
+    meter(&b, blanca[4]); /* la 1, desde la 16 */
+    meter(&b, negra[4]);
+    alinear(&b, 0);
+    anadir(&t, b.b, b.n / 8);
+    pdf p = {0};
+    pdf_arbol(&p, 1, 3, 3);
+    pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 32 32] /Contents 4 0 R /Resources << /XObject << /I 5 0 R >> >> >>");
+    pdf_contenido(&p, "32 0 0 2 0 0 cm /I Do");
+    pdf_flujo(&p, t.b, t.n, "/Type /XObject /Subtype /Image /Width 32 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 1"
+              " /Filter /CCITTFaxDecode /DecodeParms << /Columns 32 /Rows 2 /EndOfBlock false %s >>", par);
+    pdf_acabar(&p);
+    static uint8_t px[LADO * LADO * 4];
+    bp_doc *d = pdf_abrir(&p);
+    const clock_t antes = clock();
+    dibujar(d, 0, LADO, LADO, 1, px);
+    const double s = (double)(clock() - antes) / CLOCKS_PER_SEC;
+    COMPROBAR(s < 1.5, "%s: %.2f s para saltar el relleno", par, s);
+    static const uint8_t color[2][3] = {{255, 255, 255}, {0, 0, 0}};
+    for (int y = 0; y < 2; y++)
+        for (int x = 0; x < LADO; x++) comprobar_punto(px, LADO, 0, x, 2 - y, color[x >= 8 + 8 * y], 0);
+    bp_close(d);
+    pdf_liberar(&p);
+    free(t.b);
+}
+
 int main(void) {
     static const char *const par[NPAG] = {
         "/K 0", "/K 0 /EndOfLine true /EncodedByteAlign true", "/K 0 /EncodedByteAlign true",
@@ -95,5 +138,8 @@ int main(void) {
     }
     bp_close(d);
     pdf_liberar(&p);
+    mucho_relleno("/K 0");
+    mucho_relleno("/K 0 /EndOfLine true");
+    mucho_relleno("/K 0 /EncodedByteAlign true");
     return resultado("fax_eol");
 }

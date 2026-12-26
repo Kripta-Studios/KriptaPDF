@@ -97,6 +97,46 @@ static uint32_t fax_peek12(const fax_bits *b, size_t pos) {
     return v;
 }
 
+/* El primer uno desde p, o nbits si no hay (Kripta Studios, 2026-12-26). El relleno entre filas no tiene límite en T.4: se salta de ocho
+ * en ocho bytes. */
+static size_t fax_uno(const fax_bits *b, size_t p) {
+    for (; p < b->nbits && (p & 7u) != 0; p++)
+        if (fax_bit_at(b, p)) return p;
+    size_t i = p >> 3;
+    const size_t n = b->nbits >> 3; /* nbits es de bytes enteros */
+    for (uint64_t x; i < n && n - i >= 8; i += 8) {
+        memcpy(&x, b->data + i, 8);
+        if (x) break;
+    }
+    while (i < n && b->data[i] == 0) i++;
+    if (i >= n) return b->nbits;
+    p = i << 3;
+    while (!fax_bit_at(b, p)) p++;
+    return p;
+}
+
+/* Lo mismo que fax_uno, pero de los unos que acaban un EOL: once ceros o más entre p y él. De los 57 bits de la ventana se ven 47
+ * sitios donde pueden empezar once ceros: sin ninguno, se pasan todos de una vez. */
+static size_t fax_uno_eol(const fax_bits *b, size_t p) {
+    for (;;) {
+        fax_bits q = *b;
+        uint64_t v;
+        q.pos = p;
+        while (fax_ventana(&q, &v)) {
+            uint64_t c = ~v;
+            c &= c << 1;
+            c &= c << 2;
+            c &= c << 4;
+            c &= c << 3;
+            if (c >> 17) break;
+            q.pos += 47;
+        }
+        const size_t u = fax_uno(b, q.pos);
+        if (u >= b->nbits || u - q.pos >= 11) return u;
+        p = u + 1;
+    }
+}
+
 /* ------------------------------------------------------------------------- */
 /* Huffman run decoding. */
 
@@ -354,14 +394,8 @@ static int fax_decode_2d(fax_bits *b, int columns, const int32_t *ref, int ref_n
 /* True when, after skipping zero fill bits, a 12-bit EOL pattern begins at
  * the current position. Does not move the reader. */
 static int fax_at_eol_or_after_fill(const fax_bits *b) {
-    size_t p = b->pos;
-    while (b->nbits - p >= 12) {
-        uint32_t w = fax_peek12(b, p);
-        if (w == 1) return 1;
-        if (w != 0) return 0;
-        p++;
-    }
-    return 0;
+    const size_t u = fax_uno(b, b->pos);
+    return u < b->nbits && u - b->pos >= 11;
 }
 
 /* ¿Son ceros los bits que quedan hasta el byte siguiente? */
@@ -375,9 +409,9 @@ static bool fax_relleno_cero(const fax_bits *b) {
  * Los ceros que completan un byte y los siete del principio de un código de 1792 columnas o más dan los mismos bits que un EOL.
  * Si no se sabe si las filas lo llevan (duda), es un EOL salvo que solo leyéndolo como datos salga una fila entera. */
 static bool fax_eol_sin_alinear(const fax_bits *b, bool duda, int columns, int32_t *cur, size_t cap) {
-    size_t p = b->pos;
-    while (b->nbits - p >= 12 && fax_peek12(b, p) == 0) p++;
-    if (b->nbits - p < 12 || fax_peek12(b, p) != 1 || ((p + 12u) & 7u) != 0) return false;
+    const size_t u = fax_uno(b, b->pos);
+    if (u >= b->nbits || u - b->pos < 11 || ((u + 1u) & 7u) != 0) return false;
+    const size_t p = u - 11u;
     const size_t alineado = (b->pos + 7u) & ~(size_t)7u;
     if (!duda || p + 12u - alineado != 8u) return true;
     fax_bits q = *b;
@@ -394,17 +428,15 @@ static bool fax_eol_sin_alinear(const fax_bits *b, bool duda, int columns, int32
  * not disturbed. Sets *found when an EOL was consumed. */
 static int fax_find_eol(fax_bits *b, int required, int *found) {
     *found = 0;
-    while (b->nbits - b->pos >= 12) {
-        uint32_t w = fax_peek12(b, b->pos);
-        if (w == 1) {
-            b->pos += 12;
-            *found = 1;
-            return FAX_OK;
-        }
-        if (w != 0 && !required) return FAX_OK;
-        b->pos++;
+    const size_t u = required ? fax_uno_eol(b, b->pos) : fax_uno(b, b->pos);
+    if (u < b->nbits && u - b->pos >= 11) {
+        b->pos = u + 1;
+        *found = 1;
+        return FAX_OK;
     }
-    return required ? FAX_EOF : FAX_OK;
+    if (required) return FAX_EOF;
+    if (u >= b->nbits && b->nbits - b->pos >= 12) b->pos = b->nbits - 11; /* todo era relleno */
+    return FAX_OK;
 }
 
 /* ------------------------------------------------------------------------- */
