@@ -3066,7 +3066,8 @@ bp_ld_relleno *bp_ld_relleno_preparar(const bp_path *path, bp_mat ctm, bool even
     *x0 = 0;
     *x1 = w;
     if (bx0 <= bx1 && bx0 > -1e9 && bx1 < 1e9) {
-        const double m = 0.01 + 1e-6 * (double)w, c0 = floor(bx0 - m), c1 = floor(bx1 + m) + 2.0;
+        /* las aristas llevan x y pendiente en float: el corte se desvía según lo lejos que esté el otro extremo */
+        const double m = 0.01 + 1e-6 * (double)w + 2.5e-7 * (fabs(bx0) + fabs(bx1)), c0 = floor(bx0 - m), c1 = floor(bx1 + m) + 2.0;
         if (c0 > 0.0) *x0 = c0 > (double)w ? w : (int)c0;
         if (c1 < (double)w) *x1 = c1 < 0.0 ? 0 : (int)c1;
     }

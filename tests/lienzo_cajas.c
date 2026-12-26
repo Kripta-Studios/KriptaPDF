@@ -3,7 +3,8 @@
  *  1. Un marco de cuatro rectas: en una franja de en medio solo están sus dos lados, no la página entera; arriba, la recta de arriba.
  *     Con una raya más ancha o en diagonal, su caja la contiene.
  *  2. Dos letras separadas por dos píxeles van cada una en su caja y directas a la salida; dos que se pisan, en una sola y por la tesela.
- *  3. Páginas al azar con marcos y rayas, letras juntas, pisadas y con recorte, opacas o no: con 2, 4 y 8 hilos, los bytes de 1. */
+ *  3. Un triángulo con la punta en la página y lo demás a miles o millones de píxeles no pinta fuera de su caja.
+ *  4. Páginas al azar con marcos y rayas, letras juntas, pisadas y con recorte, opacas o no: con 2, 4 y 8 hilos, los bytes de 1. */
 #include "prueba.h"
 #include "bp_render.c"
 
@@ -90,6 +91,44 @@ static void probar_letras(void) {
     }
 }
 
+static void probar_lejos(void) {
+    static float px[LADO * LADO * 4];
+    bp_surface s = {LADO, LADO, px, false, NULL, 0.0f};
+    int fuera = 0, dentro = 0;
+    double peor = 0.0;
+    for (int i = 0; i < 60000; i++) {
+        /* la punta, abajo y justo pasado el centro de una subfila: ahí el corte cae a su lado */
+        const double lejos = pow(10.0, en(3.5, 8.2)) * (i & 1 ? -1.0 : 1.0), x = floor(en(300, 700)), y = floor(en(515, 985)) + 0.375 + en(3e-5, 3.3e-5);
+        bp_path p;
+        bp_path_init(&p);
+        bp_path_move(&p, x, y);
+        bp_path_line(&p, x + lejos * en(0.5, 1), en(0.01, 3));
+        bp_path_line(&p, x + lejos * 0.7, y - 1.3);
+        bp_path_close(&p);
+        int x0 = 0, x1 = 0, y0 = 0, y1 = 0;
+        bool nada = false;
+        bp_ld_relleno *r = bp_ld_relleno_preparar(&p, bp_mat_identity(), false, 1, 1, 1, 1, BP_BM_NORMAL, LADO, LADO, 8, &x0, &x1, &nada);
+        bp_path_free(&p);
+        if (!r) continue;
+        bp_ld_relleno_aristas(r, &y0, &y1);
+        y0 = y0 > (int)y - 1 ? y0 : (int)y - 1; /* solo junto a la punta */
+        bp_ld_relleno_filas(r, &s, NULL, y0, y1);
+        for (int k = y0; k < y1; k++) {
+            float *f = px + (size_t)k * LADO * 4;
+            for (int j = 0; j < LADO; j++) {
+                if (f[4 * j + 3] <= 0.0f) continue;
+                dentro++;
+                if (j >= x0 && j < x1) continue;
+                fuera++;
+                peor = fmax(peor, fabs(lejos));
+            }
+            memset(f, 0, LADO * 4 * sizeof(*f));
+        }
+        bp_ld_relleno_liberar(r);
+    }
+    COMPROBAR(fuera == 0 && dentro > 0, "vértices lejanos: %d píxeles fuera de su caja, de %d (hasta x = %g)", fuera, dentro, peor);
+}
+
 static void color(char **c, const char *op) { *c += sprintf(*c, "%.3f %.3f %.3f %s ", en(0, 1), en(0, 1), en(0, 1), op); }
 
 /* Un marco, a veces torcido, abierto o de una raya, o varios seguidos. */
@@ -117,6 +156,7 @@ static void renglon(char **c) {
 int main(void) {
     probar_marco();
     probar_letras();
+    probar_lejos();
     pdf p = {0};
     pdf_arbol(&p, PAGINAS, 3, 2);
     static char contenido[1 << 20];
