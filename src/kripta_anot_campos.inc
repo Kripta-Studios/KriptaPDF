@@ -10,7 +10,7 @@
  * esas fuentes. Con cuerpo 0 (automático) el texto se ajusta al alto de la caja y, si no cabe, al ancho. Una anotación
  * FreeText sin apariencia (12.5.6.6) se escribe igual, como un campo de varias líneas: /Contents con su /DA y su /Q, el
  * fondo de /C y el borde de /BS. No se hace:
- * texto enriquecido (/RV y /RC), giro de /MK /R, listas desplegadas con todas sus opciones, estilos de borde biselado, ni la
+ * texto enriquecido (/RV y /RC), giro de /MK /R, las listas con todas sus opciones a la vista (se escribe solo la elegida), estilos de borde biselado, ni la
  * línea de llamada (/CL) y los márgenes /RD de una FreeText. */
 
 enum { BP_CAMPO_HELV = 0, BP_CAMPO_COUR, BP_CAMPO_TIMES, BP_CAMPO_ZADB, BP_CAMPO_FUENTES };
@@ -94,10 +94,34 @@ static double bp_campo_ancho(int fuente, const uint8_t *s, size_t n) {
     double w = 0.0;
     for (size_t i = 0; i < n; i++) {
         unsigned c = s[i];
+        if (c == 0xA0) c = ' '; /* el espacio duro mide como el espacio */
         if (c >= 0xC0) c = (unsigned char)sin_tilde[c - 0xC0];
         w += c >= 32 && c < 127 ? (double)t[c - 32] : fuente == BP_CAMPO_TIMES ? 500.0 : 556.0;
     }
     return w / 1000.0;
+}
+
+/* El texto que enseña un campo de elección cuyo valor es v (ISO 32000-1, 12.7.4.4, tabla 231): si una opción de /Opt es un
+ * par, su primer texto es el valor y el segundo es el que se ve. Con varias de ese valor, la que señale /I; sin ninguna,
+ * el propio valor (un desplegable en el que se ha escrito). */
+static const bp_val *bp_campo_opcion(bp_doc *doc, bp_arena *ar, const bp_val *an, const bp_val *v) {
+    const bp_val *opt = bp_campo_heredado(doc, ar, an, "Opt");
+    if (!v || v->type != BP_VAL_STR || !opt || opt->type != BP_VAL_ARRAY) return v;
+    const bp_val *ind = bp_campo_heredado(doc, ar, an, "I");
+    const int64_t senalada =
+        ind && ind->type == BP_VAL_ARRAY && ind->u.arr.len > 0 ? bp_val_int(bp_resolve(doc, ar, ind->u.arr.items[0]), -1) : -1;
+    const bp_val *primera = NULL;
+    const int n = opt->u.arr.len < 65536 ? opt->u.arr.len : 65536;
+    for (int i = 0; i < n; i++) {
+        const bp_val *o = bp_resolve(doc, ar, opt->u.arr.items[i]);
+        if (!o || o->type != BP_VAL_ARRAY || o->u.arr.len < 2) continue;
+        const bp_val *valor = bp_resolve(doc, ar, o->u.arr.items[0]), *visto = bp_resolve(doc, ar, o->u.arr.items[1]);
+        if (!valor || valor->type != BP_VAL_STR || !visto || visto->type != BP_VAL_STR) continue;
+        if (valor->u.str.len != v->u.str.len || (v->u.str.len > 0 && memcmp(valor->u.str.s, v->u.str.s, v->u.str.len) != 0)) continue;
+        if (i == senalada) return visto;
+        if (!primera) primera = visto;
+    }
+    return primera ? primera : v;
 }
 
 /* Escribe n bytes de s como cadena literal. */
@@ -234,6 +258,7 @@ static bool bp_anot_campo(bp_doc *doc, bp_anot_texto *t, const bp_val *an, const
     } else {
         const bp_val *v = libre ? bp_dict_get_resolved(doc, ar, an, "Contents") : bp_campo_heredado(doc, ar, an, "V");
         if (v && v->type == BP_VAL_ARRAY && v->u.arr.len > 0) v = bp_resolve(doc, ar, v->u.arr.items[0]);
+        if (eleccion) v = bp_campo_opcion(doc, ar, an, v);
         n = bp_campo_winansi(v, txt, BP_CAMPO_TEXTO);
         varias = texto && (ff & 4096) != 0;
         tope = bp_val_int(bp_campo_heredado(doc, ar, an, "MaxLen"), 0);
