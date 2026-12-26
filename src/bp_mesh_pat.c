@@ -4668,6 +4668,10 @@ static void bp_pat_cenir(bp_pat_node *node) {
 static bp_pat_node *bp_parse_pattern_node(bp_doc *doc, bp_arena *arena, const bp_val *pat_stm,
                                           const float color[3], bp_pat_cache *cache, int depth) {
     if (depth > 128 || cache->rechazado) return NULL;
+    if (!bp_pila_para_otro(doc, BP_PILA_OBJETOS)) { /* cada nivel, unos 5 KB */
+        cache->rechazado = true;
+        return NULL;
+    }
     bp_val *resolved = bp_resolve(doc, arena, (bp_val *)pat_stm);
     if (!resolved || resolved->type != BP_VAL_STREAM) return NULL;
 

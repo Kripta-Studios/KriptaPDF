@@ -448,6 +448,7 @@ typedef struct bp_cuenta {
     int64_t sueltas;      /* letras que aún puede llenar una a una un patrón (bp_kf_sueltas) */
     long pasos;           /* lo que queda para construir contornos caros (kf_glifo_de) */
     long baratas;         /* y para los demás, y para probar si uno lo es */
+    bool sin_pila;        /* no había memoria para la pila y algún formulario se ha quedado sin entrar (bp_pila_para_otro) */
     uint32_t pagina;      /* la que dibuja, con un número distinto cada vez (bp_kf_pagina) */
     uint32_t n_letras, cap_letras; /* las letras que ya ha pagado, en letras: tabla abierta, de quien abre la cuenta */
     uint64_t *letras;
@@ -1043,10 +1044,14 @@ typedef struct kripta_jpx_img {
 bool kripta_jpx(const uint8_t *datos, size_t n, const kripta_jpx_op *op, int64_t *trabajo, kripta_jpx_img *img);
 
 /* kripta_pila.c: hace f(arg) y espera; si al hilo le quedan menos de minimo bytes de pila, en otro que tiene de sobra. Dibujar y
- * sacar texto entran en formularios dentro de formularios; lo demás, solo en objetos dentro de objetos. */
-#define BP_PILA_DIBUJO ((size_t)5 << 20)
+ * sacar texto entran en formularios dentro de formularios; lo demás, solo en objetos dentro de objetos. false si no hay ni para empezar:
+ * no se ha llamado a f. bp_pila_para_otro: ¿hay n bytes de pila? Lo pregunta cada nivel antes de anidar otro; si no los hay, lo que se
+ * está dibujando o leyendo dará error (bp_cuenta.sin_pila). */
+#define BP_PILA_DIBUJO ((size_t)6 << 20)
 #define BP_PILA_OBJETOS ((size_t)384 << 10)
-void bp_con_pila(size_t minimo, void *(*f)(void *), void *arg);
+#define BP_PILA_NIVEL ((size_t)640 << 10) /* un nivel, con lo que llama hasta el siguiente: unos 290 KB, y lo que se llama a sí mismo */
+bool bp_con_pila(size_t minimo, void *(*f)(void *), void *arg);
+bool bp_pila_para_otro(bp_doc *doc, size_t n);
 
 /* bp_stream.c */
 uint8_t *bp_decode_stream(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, size_t *out_len);

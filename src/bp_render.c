@@ -6930,7 +6930,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
     const bp_sitio *const sitio = bp_sitio_semilla;
     bp_sitio_semilla = NULL;
     if (!doc || !surf || !surf->rgba) return -1;
-    if (depth >= 48) return 0;
+    if (depth >= 48 || !bp_pila_para_otro(doc, BP_PILA_NIVEL)) return 0;
     if (!cr && (!stream_data || stream_len == 0)) return 0;
     if (depth == 0) bp_formularios_pagina();
     bp_cupo.trabajo += (int64_t)stream_len;
@@ -11331,7 +11331,7 @@ static void bp_extract_stream_text(bp_doc *doc, bp_arena *arena,
                                    const uint8_t *stream_data, size_t stream_len,
                                    const bp_val *resources, bp_mat base_ctm,
                                    bp_span_vec *vec, int depth, bp_text_ctx *tctx) {
-    if (!stream_data || stream_len == 0 || depth >= 16) return;
+    if (!stream_data || stream_len == 0 || depth >= 16 || !bp_pila_para_otro(doc, BP_PILA_NIVEL)) return;
     if (tctx->budget_hit || vec->len >= BP_TEXT_MAX_SPANS) return;
 
     bp_gstate gs_stack[BP_MAX_GSTATE];
@@ -11590,6 +11590,12 @@ static void *bp_texto_leer(void *arg) {
     bp_cuenta cuenta = {0}, *const fuera = bp_cuenta_abrir(&cuenta);
     t->r = bp_extraer_texto(t->doc, t->pagina, t->spans, t->n);
     bp_cuenta_abrir(fuera);
+    if (cuenta.sin_pila) { /* a medias, no */
+        bp_free_text_spans(*t->spans, *t->n);
+        *t->spans = NULL;
+        *t->n = 0;
+        t->r = -1;
+    }
     return NULL;
 }
 
@@ -11599,7 +11605,7 @@ int bp_extract_text(bp_doc *doc, int page_idx, bp_text_span **out_spans, int *ou
     *out_count = 0;
     if (page_idx < 0 || page_idx >= doc->page_count) return -1;
     bp_lectura_pedido t = {doc, page_idx, out_spans, out_count, -1};
-    bp_con_pila(BP_PILA_DIBUJO, bp_texto_leer, &t);
+    (void)bp_con_pila(BP_PILA_DIBUJO, bp_texto_leer, &t); /* sin memoria, t.r queda en -1 */
     return t.r;
 }
 
@@ -11685,8 +11691,7 @@ int bp_search_text(bp_doc *doc, const char *query, bp_search_hit **out_hits,
     *out_hits = NULL;
     *out_count = 0;
     bp_busca_pedido b = {doc, query, out_hits, out_count, max_hits};
-    bp_con_pila(BP_PILA_DIBUJO, bp_busca_hacer, &b); /* todas las páginas en el mismo hilo */
-    return 0;
+    return bp_con_pila(BP_PILA_DIBUJO, bp_busca_hacer, &b) ? 0 : -1; /* todas las páginas en el mismo hilo */
 }
 
 void bp_free_search_hits(bp_search_hit *hits) {
@@ -11823,7 +11828,7 @@ static int bp_pagina_dibujar(bp_doc *doc, int page_idx, int wpx, int hpx,
     bp_kf_recorte_volver(recorte_fuera);
     bp_cuenta_abrir(fuera);
     free(cuenta.letras);
-    return r;
+    return cuenta.sin_pila ? -1 : r;
 }
 
 typedef struct { bp_doc *doc; int pagina, wpx, hpx; const bp_render_opts *opts; uint8_t *rgba; int r; } bp_pagina_pedido;
@@ -11842,7 +11847,7 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
     bp_memoria_entera(rgba_out, bytes);
     const bool hay_pagina = doc && page_idx >= 0 && page_idx < doc->page_count; /* si no la hay, la memoria ni se pide */
     bp_estreno_empezar(&e, rgba_out, hay_pagina && bp_get_num_threads(doc, opts) > 1 ? bytes : 0u);
-    bp_con_pila(BP_PILA_DIBUJO, bp_pagina_hacer, &p);
+    (void)bp_con_pila(BP_PILA_DIBUJO, bp_pagina_hacer, &p); /* sin memoria, p.r queda en -1 */
     bp_estreno_acabar(&e);
     return p.r;
 }

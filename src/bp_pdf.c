@@ -2955,7 +2955,11 @@ static void *bp_abrir_hacer(void *arg) {
 }
 static bp_doc *open_common(bp_doc *doc, char *err_buf, size_t err_cap) {
     bp_abrir_pedido a = {doc, err_buf, err_cap};
-    bp_con_pila(BP_PILA_OBJETOS, bp_abrir_hacer, &a);
+    if (!bp_con_pila(BP_PILA_OBJETOS, bp_abrir_hacer, &a)) {
+        set_err(err_buf, err_cap, "Out of memory");
+        bp_close(doc);
+        return NULL;
+    }
     return a.doc;
 }
 
@@ -6008,18 +6012,18 @@ static void *bp_consultar(void *arg) {
 
 int bp_page_info(bp_doc *doc, int page_idx, bp_page_box *out) {
     bp_consulta c = {BP_CAJA, doc, page_idx, out, NULL, -1};
-    bp_con_pila(BP_PILA_OBJETOS, bp_consultar, &c);
+    (void)bp_con_pila(BP_PILA_OBJETOS, bp_consultar, &c); /* sin memoria, c.r queda en -1 */
     return c.r;
 }
 
 int bp_get_outlines(bp_doc *doc, bp_outline_item **out_items, int *out_count, int max_items) {
     bp_consulta c = {BP_MARCADORES, doc, max_items, out_items, out_count, -1};
-    bp_con_pila(BP_PILA_OBJETOS, bp_consultar, &c);
+    (void)bp_con_pila(BP_PILA_OBJETOS, bp_consultar, &c); /* sin memoria, c.r queda en -1 */
     return c.r;
 }
 
 int bp_get_annotations(bp_doc *doc, int page_idx, bp_annot **out_annots, int *out_count) {
     bp_consulta c = {BP_ANOTACIONES, doc, page_idx, out_annots, out_count, -1};
-    bp_con_pila(BP_PILA_OBJETOS, bp_consultar, &c);
+    (void)bp_con_pila(BP_PILA_OBJETOS, bp_consultar, &c); /* sin memoria, c.r queda en -1 */
     return c.r;
 }

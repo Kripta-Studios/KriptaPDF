@@ -809,6 +809,7 @@ static size_t bp_dec_tope(const bp_doc *doc) {
 
 bool bp_dec_agotada(bp_doc *doc) { /* JBIG2 y JPX pueden dejar sin gastar unos bytes, por el redondeo */
     const bp_cuenta *const c = bp_cuenta_de(doc);
+    if (__atomic_load_n(&c->sin_pila, __ATOMIC_RELAXED)) return true; /* tampoco lo que se ha quedado a medias vale para otra página */
     const int64_t tope = (int64_t)bp_dec_tope(doc) - 4096;
     return __atomic_load_n(&c->dec_pagina, __ATOMIC_RELAXED) >= tope || __atomic_load_n(&c->dec_objstm, __ATOMIC_RELAXED) >= tope;
 }
