@@ -8,6 +8,7 @@
 #include "kripta_fnt_datos.h"
 #include "kripta_fnt_unicode.inc"
 
+#include <errno.h>
 #include <math.h>
 #include <stdatomic.h>
 #include <stdlib.h>

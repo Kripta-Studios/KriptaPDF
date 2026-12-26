@@ -105,6 +105,7 @@ typedef struct kf_glifo {
     float x0, y0, x1, y1;
     int32_t coste;   /* pasos que costó construirla */
     uint32_t pagina; /* la última que la pagó (bp_cuenta.pagina), con __atomic */
+    bool a_medias;   /* faltó memoria al construirla: ni ella ni su contorno aplanado se guardan */
     const struct kf_plano *ultimo; /* el último contorno de la tabla de su programa que se ha usado, o NULL; con kf_prog.mu */
     uint8_t *ops;
     float *xy;
@@ -442,7 +443,9 @@ static uint8_t *kf_leer_flujo(bp_doc *doc, bp_arena *arena, const bp_val *stm, s
     return buf;
 }
 
+/* Faltó memoria al cargar algo de la caché: queda apuntado en ella, y no en errno. */
 static void kf_falta(struct bp_kf_cache *c) {
+    errno = 0;
     if (c->faltas < KF_MAX_FALTAS) c->faltas++;
 }
 
@@ -472,8 +475,17 @@ static kf_prog *kf_prog_nuevo(struct bp_kf_cache *c, int obj_num) {
     return p;
 }
 
+/* Antes de mirar errno para otra cosa: si a la fuente que se está cargando ya le faltó memoria, que no se olvide. */
+static void kf_errno_aparte(struct bp_kf_cache *c) {
+    if (errno == ENOMEM) kf_falta(c);
+    errno = 0;
+}
+
 /* p no se abre por falta de memoria. Gastados los intentos del documento no se señala: sigue como si no la hubiera. */
-static void kf_prog_falto(kf_prog *p) { p->sin_memoria = p->doc->faltas < KF_MAX_FALTAS; }
+static void kf_prog_falto(kf_prog *p) {
+    p->sin_memoria = p->doc->faltas < KF_MAX_FALTAS;
+    errno = 0; /* la cuenta kf_prog_acabar */
+}
 
 /* Lo que pide memoria al buscar un programa va entre errno = 0 y esto. */
 static void kf_prog_mirar_memoria(kf_prog *p) {
@@ -537,7 +549,7 @@ static kf_prog *kf_prog_de(struct bp_kf_cache *c, bp_doc *doc, bp_arena *arena, 
     if (!p) return NULL;
     const size_t antes = c->bytes;
     size_t n = 0;
-    errno = 0;
+    kf_errno_aparte(c);
     uint8_t *datos = kf_leer_flujo(doc, arena, stm, KF_MAX_PROG_BYTES, &n);
     if (!datos) kf_prog_mirar_memoria(p);
     kf_prog_abrir(c, p, datos, n, false, pista);
@@ -548,7 +560,7 @@ static kf_prog *kf_prog_de(struct bp_kf_cache *c, bp_doc *doc, bp_arena *arena, 
 /* El fichero `ruta` abierto en el hueco p, o NULL. Proyectado y no leído: de casi 1 MB solo se tocan las tablas y los glifos usados. */
 static kf_prog *kf_prog_fichero(struct bp_kf_cache *c, kf_prog *p, const char *ruta, size_t tope) {
     size_t n = 0;
-    errno = 0;
+    kf_errno_aparte(c);
     const uint8_t *datos = bp_proyectar_lectura(ruta, tope, &n);
     if (!datos) kf_prog_mirar_memoria(p);
     return kf_prog_abrir(c, p, datos, n, true, KFP_PISTA_SFNT);
@@ -596,8 +608,8 @@ static bool kf_preparar(const kf_prog *p, bp_cuenta *cuenta, bool lleva) {
     return true;
 }
 
-/* El glifo `gid` ya construido, con p->mu tomado. Si la caché del programa está llena devuelve uno temporal
- * (*temporal). NULL si a la página no le quedan pasos para él. */
+/* El glifo `gid` ya construido, con p->mu tomado. Si la caché del programa está llena, o faltó memoria y puede estar a medias,
+ * devuelve uno temporal (*temporal). NULL si a la página no le quedan pasos para él. */
 static kf_glifo *kf_glifo_de(kf_prog *p, int gid, bool *temporal) {
     *temporal = false;
     if (gid < 0 || gid >= p->n_glifos) return NULL;
@@ -636,7 +648,9 @@ static kf_glifo *kf_glifo_de(kf_prog *p, int gid, bool *temporal) {
     double av = -1.0;
     long quedan = 1;
     kfp_presupuesto(p->fp, &quedan, puede ? 0 : KF_CARA); /* con pasos, una letra empezada se acaba; sin ellos, solo si es barata */
+    errno = 0;
     (void)kfp_contorno(p->fp, gid, co, &av);
+    const bool a_medias = errno == ENOMEM;
     kfp_presupuesto(p->fp, NULL, 0);
     const long coste = kfp_se_prepara(p->fp) && 1 - quedan <= KF_CARA ? KF_CARA + 1 : 1 - quedan;
     const bool cara = coste > KF_CARA;
@@ -659,6 +673,7 @@ static kf_glifo *kf_glifo_de(kf_prog *p, int gid, bool *temporal) {
         g->avance = (float)av;
         g->coste = (int32_t)coste;
         g->pagina = cuenta->pagina;
+        g->a_medias = a_medias;
         g->ultimo = NULL;
         g->xy = (float *)(g + 1);
         g->ops = (uint8_t *)(g->xy + co->n_xy);
@@ -681,7 +696,7 @@ static kf_glifo *kf_glifo_de(kf_prog *p, int gid, bool *temporal) {
         g->y0 = y0;
         g->x1 = x1;
         g->y1 = y1;
-        bool guarda = p->bytes + bytes <= KF_MAX_CACHE_GLIFOS;
+        bool guarda = !a_medias && p->bytes + bytes <= KF_MAX_CACHE_GLIFOS;
         if (guarda &&
             atomic_fetch_add_explicit(p->glifos_doc, bytes, memory_order_relaxed) + bytes > KF_MAX_CACHE_DOC) {
             atomic_fetch_sub_explicit(p->glifos_doc, bytes, memory_order_relaxed);
@@ -2324,6 +2339,7 @@ const bp_kf_fuente *bp_kf_buscar(bp_doc *doc, const bp_val *resources, const cha
     bp_arena arena;
     bp_arena_init(&arena, 16 * 1024);
     bp_kf_fuente *f = NULL;
+    errno = 0;
     bool con_recursos = resources && resources->type == BP_VAL_DICT && nombre && nombre[0];
     bp_val *fs = con_recursos ? bp_dict_get_resolved(doc, &arena, resources, "Font") : NULL;
     bp_val *crudo = NULL;
@@ -2362,8 +2378,11 @@ const bp_kf_fuente *bp_kf_buscar(bp_doc *doc, const bp_val *resources, const cha
             bp_val *fd = bp_resolve(doc, &arena, crudo);
             bool invalida = false;
             const int faltas = c->faltas;
+            kf_errno_aparte(c);
             f = kf_cargar(c, doc, &arena, fd, dir, &invalida);
             if (!f && invalida) f = kf_defecto(c, doc, &arena, dir);
+            kf_errno_aparte(c); /* también sus tablas y su diccionario, que se lee a medias */
+            const bool entera = c->faltas == faltas;
             bp_cuenta_abrir(fuera);
             bp_dec_cobrar(doc, &aparte);
             if (c->n >= c->cap) {
@@ -2374,8 +2393,8 @@ const bp_kf_fuente *bp_kf_buscar(bp_doc *doc, const bp_val *resources, const cha
                     c->cap = ncap;
                 }
             }
-            /* sin su programa por falta de memoria, tampoco se guarda: el siguiente Tf la carga otra vez */
-            if (c->faltas == faltas && c->n < c->cap && kf_indice_poner(&c->ent_ind, clave, c->n)) {
+            /* si faltó memoria no se apunta, y el siguiente Tf la carga otra vez; la que haya salido vale para este */
+            if (c->n < c->cap && (!entera || kf_indice_poner(&c->ent_ind, clave, c->n))) {
                 c->ent[c->n] = f; /* también NULL: «no se puede dibujar» se recuerda */
                 c->n++;
             } else {
@@ -2651,7 +2670,7 @@ static bp_kf_resumen kf_resumen_de(const bp_path *t) {
 }
 
 /* El contorno del glifo g aplanado con la parte lineal de m y la tolerancia `plano`, con p->mu tomado: de
- * la tabla del programa o construido ahora (*temporal si no cupo en ella: lo libera quien llama). Aplanar
+ * la tabla del programa o construido ahora (*temporal si no cupo en ella o faltó memoria: lo libera quien llama). Aplanar
  * sin la traslación hace que el resultado no dependa de dónde cae el glifo, y que valga para todas sus
  * apariciones con el mismo tamaño y giro. */
 static const kf_plano *kf_plano_de(kf_prog *p, int gid, kf_glifo *g, bp_mat m, double plano, bool *temporal) {
@@ -2666,7 +2685,9 @@ static const kf_plano *kf_plano_de(kf_prog *p, int gid, kf_glifo *g, bp_mat m, d
     if (!taller) return NULL;
     bp_path *const t = &taller->plano;
     bp_path_reset(t);
+    errno = 0;
     kf_emitir(g, (bp_mat){m.a, m.b, m.c, m.d, 0.0, 0.0}, plano, t);
+    const bool entero = !g->a_medias && errno != ENOMEM;
     size_t bytes = sizeof(kf_plano) + (size_t)t->pt_len * sizeof(bp_pt) + (size_t)t->sub_len * sizeof(uint32_t);
     kf_plano *e = (kf_plano *)malloc(bytes);
     if (e) {
@@ -2679,7 +2700,7 @@ static const kf_plano *kf_plano_de(kf_prog *p, int gid, kf_glifo *g, bp_mat m, d
         if (t->pt_len) memcpy(e->pts, t->pts, (size_t)t->pt_len * sizeof(bp_pt));
         for (int i = 0; i < t->sub_len; i++) e->subs[i] = t->subs[i].count_closed;
         e->res = kf_resumen_de(t);
-        if (kf_plano_guardar(p, e, bytes)) g->ultimo = e;
+        if (entero && kf_plano_guardar(p, e, bytes)) g->ultimo = e;
         else *temporal = true;
     }
     kf_taller_dejar(p->doc, taller);
