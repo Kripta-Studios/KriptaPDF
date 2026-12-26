@@ -139,8 +139,8 @@ static void bp_fj_op_meter(bp_doc *doc, bp_fj_rec *R, bp_fj_op o, const float *e
         R->area += fabs(o.s2d.a * o.s2d.d - o.s2d.b * o.s2d.c) * (double)o.tex.w * (double)o.tex.h;
         if (o.lum >= 0) {
             const bp_fj_lum *L = &R->lums[o.lum];
-            const int y0 = o.y0 > 0 ? o.y0 : 0, y1 = o.y1 < R->alto ? o.y1 : R->alto;
-            if (y1 > y0) R->area += (double)(y1 - y0) * (double)R->ancho * (double)(L->tipo == 1 ? L->nsh : 1);
+            const double y0 = fmax(o.y0, R->todo[1]), y1 = fmin(o.y1, R->todo[3]);
+            if (y1 > y0) R->area += (y1 - y0) * (R->todo[2] - R->todo[0]) * (double)(L->tipo == 1 ? L->nsh : 1);
         }
         if (!(R->area <= R->area_max)) R->ok = false;
     }
@@ -169,6 +169,7 @@ static float *bp_fj_mascara(bp_doc *doc, bp_arena *arena, bp_func_cache *fc, bp_
     R2.depth = depth + 1;
     R2.ok = true;
     R2.modo = 1;
+    memcpy(R2.todo, R->todo, sizeof(R2.todo));
     bp_fj_rec *prev = bp_fj_r;
     bp_fj_r = &R2;
     __atomic_add_fetch(&bp_fj_activos, 1, __ATOMIC_RELAXED);
@@ -985,17 +986,18 @@ static bool bp_fj_compone(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, 
 
 /* Desde bp_render_form_xobject_ex, un formulario colocado sobre la página. Si su contenido son al menos dos Do de
  * formularios (y q Q cm gs) con fusiones, se graba en o (con alfa y modo de fusión por poner) para componerlo a
- * BP_FORM_SOBRE muestras por píxel; caja es su /BBox y px, los píxeles a los que llega. Con no_aislado, es un grupo de
+ * BP_FORM_SOBRE muestras por píxel; caja es su /BBox, px, los píxeles a los que llega, y entera, a los que llegaría en la página
+ * entera, que es con lo que se decide: también se graban los hijos que solo se ven en ella. Con no_aislado, es un grupo de
  * transparencia que se funde con lo que tiene debajo. false, sin nada en o: el
  * contenido es otro, no cabe en los topes, o algún hijo no lleva un texel por muestra. */
 static bool bp_fj_sobremuestrear(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, const bp_val *form_res,
-                                 bp_mat form_ctm, const double caja[4], const int px[4], bool no_aislado, int num_threads,
+                                 bp_mat form_ctm, const double caja[4], const int px[4], const int entera[4], bool no_aislado, int num_threads,
                                  int depth, bp_fj_op *o) {
     const int w = px[2] - px[0], h = px[3] - px[1];
     if (w <= 0 || h <= 0 || depth + 1 >= 48 || form_stm->u.stream.data_len > 4096u ||
         !(doc->mem_budget_bytes == 0 || doc->mem_budget_bytes >= 192u * 1024u * 1024u)) return false;
-    const int s = BP_FORM_SOBRE;
-    const double muestras = (double)w * s * h * s, resto = BP_FORM_SOBRE_PAGINA - bp_form_trabajo - muestras;
+    const int s = BP_FORM_SOBRE, ew = entera[2] - entera[0], eh = entera[3] - entera[1];
+    const double muestras = (double)ew * s * eh * s, resto = BP_FORM_SOBRE_PAGINA - bp_form_trabajo - muestras;
     if (!(resto > 0.0) || !bp_fj_fusiona(doc, arena, form_res)) return false;
     size_t flen = 0;
     uint8_t *fdata = bp_her_contenido(doc, arena, form_stm, &flen);
@@ -1015,6 +1017,8 @@ static bool bp_fj_sobremuestrear(bp_doc *doc, bp_arena *arena, const bp_val *for
     b->no_aislado = no_aislado;
     b->R.depth = depth + 1;
     b->R.area_max = resto;
+    for (int i = 0; i < 4; i++) b->R.todo[i] = (double)(entera[i] - px[i & 1]) * s;
+    b->R.lado = (ew > eh ? ew : eh) * s;
     b->R.ancho = w * s;
     b->R.alto = h * s;
     b->R.aplaza = true;
@@ -1075,9 +1079,14 @@ static bool bp_form_sobre_pagina(bp_doc *doc, bp_arena *arena, const bp_val *for
                                  float alpha, bp_blend_mode bm, bp_surface *surf, int num_threads, int depth) {
     const int px[4] = {(int)floor(bp_clampd(sx0, 0.0, surf->w)), (int)floor(bp_clampd(sy0, 0.0, surf->h)),
                        (int)ceil(bp_clampd(sx1, 0.0, surf->w)), (int)ceil(bp_clampd(sy1, 0.0, surf->h))};
+    int e[4];
+    bp_vt_entera(surf, e);
+    const double ex = (double)e[0] + e[2], ey = (double)e[1] + e[3];
+    const int entera[4] = {(int)floor(bp_clampd(sx0, e[0], ex)), (int)floor(bp_clampd(sy0, e[1], ey)),
+                           (int)ceil(bp_clampd(sx1, e[0], ex)), (int)ceil(bp_clampd(sy1, e[1], ey))};
     bp_fj_op o;
     bp_her_semilla = her;
-    const bool hecho = bp_fj_sobremuestrear(doc, arena, form_stm, form_res, form_ctm, caja, px, no_aislado, num_threads,
+    const bool hecho = bp_fj_sobremuestrear(doc, arena, form_stm, form_res, form_ctm, caja, px, entera, no_aislado, num_threads,
                                             depth, &o);
     bp_her_semilla = NULL;
     if (!hecho) return false;

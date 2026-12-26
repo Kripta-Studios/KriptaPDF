@@ -8,7 +8,7 @@
 enum { LADO = 600, N = 3, VENTANA = LADO / N, TOPE = 1, CADENA = 24 };
 
 /* Los formularios: /T, de 120 puntos con texto y un cuadro; /G, uno grande, de 280; /I, con una imagen girada; /D, que pinta /T, e /J, que
- * pinta /I; /P, del tamaño de la página; /M, un grupo que funde; /L, /I en grande; /K, que pinta otro de una capa apagada; /C, una cadena; /R, una máscara con una imagen girada; /H, una hoja con un sombreado; /O, lo mismo en un grupo que funde; /Q, un grupo knockout de cuadros que se tocan; /X, /I sin grupo; /Y, un trozo de /G; /Z, trazos finos; /E, que funde /X; /N, un grupo que solo ve un trozo de /X, en un grupo; y /B, un grupo con /I y un cuadro. La página mide 300 puntos: 2 píxeles por punto. */
+ * pinta /I; /P, del tamaño de la página; /M, un grupo que funde; /L, /I en grande; /K, que pinta otro de una capa apagada; /C, una cadena; /R, una máscara con una imagen girada; /H, una hoja con un sombreado; /O, lo mismo en un grupo que funde; /Q, un grupo knockout de cuadros que se tocan; /X, /I sin grupo; /Y, un trozo de /G; /Z, trazos finos; /E, que funde /X; /N, un grupo que solo ve un trozo de /X, en un grupo; /B, un grupo con /I y un cuadro; y /F, un grupo que funde dos veces otro. La página mide 300 puntos: 2 píxeles por punto. */
 /* 200 muestras de blanco y negro en una fila */
 #define MUESTRAS "BI /W 200 /H 1 /CS /G /BPC 1 /F /AHx ID F0F0F0F0F0CCCCCCCCCCFF00FF00FFAAAAAAAAAA0FF00FF00F> EI Q "
 static const struct {
@@ -27,6 +27,7 @@ static const struct {
     {"del tamano de la pagina, reflejado y dos veces", "q 1 0 0 -1 0 300 cm /Z Do /P Do /Z Do /P Do Q"},
     {"con opacidad", "/A gs q 1 0 0 1 81.3 77.7 cm /T Do Q"},
     {"un grupo que funde", ".9 .8 .2 rg 0 0 300 150 re f q 1 0 0 1 60.3 70.2 cm /M Do Q"},
+    {"un grupo que funde otro mas grande que la ventana", ".9 .8 .2 rg 0 0 300 150 re f /F Do"},
     {"imagen girada fuera, en su recorte", "q .94 .342 -.342 .94 90 5 cm 0 0 200 180 re W n q .2 0 0 .2 5 5 cm /I Do Q .2 .3 .8 rg -9 -9 400 400 re f Q"},
     {"imagen girada fuera, dos formularios adentro", "q .94 .342 -.342 .94 90 5 cm 0 0 200 180 re W n q .2 0 0 .2 5 5 cm /J Do Q .2 .3 .8 rg -9 -9 400 400 re f Q"},
     {"imagen girada fuera, en un formulario grande", "q .94 .342 -.342 .94 90 5 cm 0 0 200 180 re W n q 1 0 0 1 -240 -250 cm /L Do Q .2 .3 .8 rg -9 -9 400 400 re f Q"},
@@ -56,6 +57,8 @@ static const struct {
     /* sin formularios: el redondeo de los rectángulos, que en la página depende de cuánto se salgan */
     {"rectangulos tras un fondo", "1 g 0 0 300 300 re f .9 .2 .1 rg 122.512 76.053 150.11 133.12 re f 0 0 1 RG 3 w 40.27 31.13 200.6 90.3 re S"},
     {"un recorte recto tras un fondo", "1 g 0 0 300 300 re f q 122.512 76.053 150.11 133.12 re W n 400 0 0 400 -9 -9 cm BI /W 1 /H 1 /CS /RGB /BPC 8 /F /AHx ID 1A4DCC> EI Q"},
+    /* de los tres de dentro, un grupo no aislado hace que no se pinte a cuatro muestras por pixel, tambien donde no se ve */
+    {"un grupo de tres formularios, y uno es otro grupo", ".9 .9 .5 rg 0 50 300 150 re f q .8 0 0 .8 92 17.5 cm /U3 Do Q"},
     {"rectangulos tras uno que se sale de la pagina", ".5 g -50 10 60 5 re f .9 .2 .1 rg 122.512 76.053 150.11 133.12 re f"},
     {"una imagen torcida justo .0001 pixeles, y mas fina que uno", "q .055 .00005 0 200 150.035 45 cm BI /W 1 /H 1 /CS /G /BPC 8 /F /AHx ID 00> EI Q q 200 0 .00005 .055 60 250.035 cm BI /W 1 /H 1 /CS /G /BPC 8 /F /AHx ID 00> EI Q"},
     /* el borde de cada pixel cae justo entre dos muestras de la imagen */
@@ -110,8 +113,8 @@ static bp_doc *documento(pdf *p, const char *pagina, int memoria) {
     pdf_objeto(p, "<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [15 0 R] /D << /OFF [15 0 R] >> >> >>");
     pdf_objeto(p, "<< /Type /Pages /Count 1 /Kids [3 0 R] >>");
     pdf_objeto(p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Resources << /XObject << /T 6 0 R /G 7 0 R /I 8 0 R"
-                  " /D 9 0 R /J 10 0 R /P 11 0 R /M 12 0 R /L 14 0 R /K 17 0 R /C 18 0 R /Q %d 0 R /X %d 0 R /Y %d 0 R /Z %d 0 R /H %d 0 R /O %d 0 R /E %d 0 R /N %d 0 R /B %d 0 R >> /ExtGState << /A << /ca .5 >> /S << /SMask << /Type /Mask /S /Luminosity /G 13 0 R >> >>"
-                  " /V << /SMask << /Type /Mask /S /Luminosity /G 9 0 R >> >> /R << /SMask << /Type /Mask /S /Alpha /G %d 0 R >> >> >> /Pattern << /W %d 0 R /U %d 0 R >> >> >>", 19 + CADENA, 20 + CADENA, 21 + CADENA, 22 + CADENA, 25 + CADENA, 26 + CADENA, 27 + CADENA, 28 + CADENA, 30 + CADENA, 18 + CADENA, 23 + CADENA, 24 + CADENA);
+                  " /D 9 0 R /J 10 0 R /P 11 0 R /M 12 0 R /L 14 0 R /K 17 0 R /C 18 0 R /Q %d 0 R /X %d 0 R /Y %d 0 R /Z %d 0 R /H %d 0 R /O %d 0 R /E %d 0 R /N %d 0 R /B %d 0 R /F %d 0 R /U3 %d 0 R >> /ExtGState << /A << /ca .5 >> /S << /SMask << /Type /Mask /S /Luminosity /G 13 0 R >> >>"
+                  " /V << /SMask << /Type /Mask /S /Luminosity /G 9 0 R >> >> /R << /SMask << /Type /Mask /S /Alpha /G %d 0 R >> >> >> /Pattern << /W %d 0 R /U %d 0 R >> >> >>", 19 + CADENA, 20 + CADENA, 21 + CADENA, 22 + CADENA, 25 + CADENA, 26 + CADENA, 27 + CADENA, 28 + CADENA, 30 + CADENA, 31 + CADENA, 33 + CADENA, 18 + CADENA, 23 + CADENA, 24 + CADENA);
     pdf_contenido(p, pagina);
     pdf_objeto(p, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
     pdf_flujo(p, texto_f, sizeof texto_f - 1, FORMA("0 0 120 120", "", ""));
@@ -147,6 +150,16 @@ static bp_doc *documento(pdf *p, const char *pagina, int memoria) {
     pdf_flujo(p, "/X Do", 5, "/Type /XObject /Subtype /Form /BBox [20 10 45 40] /Group << /S /Transparency >> " CON_X, 29 + CADENA);
     pdf_flujo(p, imagen, sizeof imagen - 1, FORMA("0 0 100 100", "/Group << /S /Transparency /I true >>", ""));
     pdf_flujo(p, "q .2 0 0 .2 5 5 cm /I Do Q .5 g 190 40 60 130 re f", 50, FORMA("0 0 280 280", "/Group << /S /Transparency >>", FUNDE));
+    static const char dos[] = "/B gs q .5 0 0 .5 5 5 cm /V Do Q q .45 .2 -.2 .45 130 20 cm /V Do Q";
+    pdf_flujo(p, dos, sizeof dos - 1, "/Type /XObject /Subtype /Form /BBox [0 0 300 300] /Group << /S /Transparency /I true >> /Resources << /XObject"
+              " << /V %d 0 R >> " FUNDE " >>", 32 + CADENA);
+    pdf_flujo(p, grande, sizeof grande - 1, FORMA("0 0 280 280", "/Group << /S /Transparency /I true >>", ""));
+    static const char tres[] = "q .427 0 0 .501 111.57 107.07 cm /A gs /W Do Q q .273 0 0 .563 167.19 174.38 cm /S gs /V Do Q q .716 0 0 .679 -13.72 10.37 cm /B gs /W Do Q";
+    pdf_flujo(p, tres, sizeof tres - 1, "/Type /XObject /Subtype /Form /BBox [0 0 300 300] /Group << /S /Transparency /I true >> /Resources << /XObject"
+              " << /V %d 0 R /W %d 0 R >> /ExtGState << /A << /ca .5 >> /B << /BM /Multiply >> /S << /BM /Screen /ca .8 >> >> >>", 34 + CADENA, 35 + CADENA);
+    pdf_flujo(p, ".2 .6 .9 rg 5.2 6.3 m 290 30 l 150 285 l f", 42, FORMA("0 0 300 300", "/Group << /S /Transparency >>", FUNDE));
+    static const char curva[] = ".9 .3 .2 rg 150 10 m 290 10 290 290 150 290 c 10 290 10 10 150 10 c f 0 g 10 w 0 0 m 300 300 l S";
+    pdf_flujo(p, curva, sizeof curva - 1, FORMA("0 0 300 300", "", FUNDE));
     pdf_acabar(p);
     bp_doc *d = pdf_abrir(p);
     if (memoria) d->mem_budget_bytes = (size_t)memoria << 20;

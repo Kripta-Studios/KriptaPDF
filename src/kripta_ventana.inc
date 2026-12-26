@@ -504,7 +504,7 @@ static void bp_vt_mirar(bp_vt_mira *m, const bp_val *stm, const bp_val *res, bp_
 static bool bp_vt_fuera(bp_doc *doc, bp_arena *arena, const bp_val *stm, const bp_val *resources, const bp_gstate *gs, bool hoja,
                         const bp_surface *surf) {
     double t[4] = {INFINITY, INFINITY, -INFINITY, -INFINITY};
-    if (bp_form_bbox_screen_bounds(doc, arena, stm->u.stream.dict, gs->ctm, surf->w, surf->h, &t[0], &t[1], &t[2], &t[3])) return false;
+    if (bp_form_bbox_screen_bounds(doc, arena, stm->u.stream.dict, gs->ctm, surf->w, surf->h, &t[0], &t[1], &t[2], &t[3]) || bp_fj_dentro(surf, t)) return false;
     int e[4];
     if (!bp_vt_entera(surf, e) || t[2] < e[0] - 1.0 || t[0] > e[0] + e[2] + 1.0 || t[3] < e[1] - 1.0 || t[1] > e[1] + e[3] + 1.0) return true;
     const unsigned hereda = (gs->fill_alpha != 1.0f ? 1u : 0u) | (gs->stroke_alpha != 1.0f ? 2u : 0u) | (gs->bm != BP_BM_NORMAL ? 4u : 0u) |

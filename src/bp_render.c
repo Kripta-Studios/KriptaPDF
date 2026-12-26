@@ -1285,8 +1285,10 @@ typedef struct bp_fj_rec {
     bp_fj_lum *lums;
     void **sh;       /* modo 2: sombreados preparados (bp_fijo_sh23_preparar) */
     size_t propias;  /* bytes de las texturas que no son de la caché, hasta BP_FJ_PROPIAS_MAX */
-    double area, area_max; /* píxeles que componen ops sobre ancho × alto: si area_max > 0, hasta area_max */
-    int ancho, alto;
+    double area, area_max; /* píxeles que componen ops sobre todo: si area_max > 0, hasta area_max */
+    double todo[4];  /* lo que abarcaría la superficie con la página entera, x0 y0 x1 y1 en la suya; ceros si no hace falta */
+    int lado;        /* el mayor de los dos con la página entera, si se dibuja una ventana */
+    int ancho, alto; /* lo que mide la superficie; solo si aplaza (bp_fj_resolver) */
     bool aplaza;     /* quien graba llama a bp_fj_resolver antes de componer */
     int naplazadas;
     struct bp_fj_textura *aplazadas; /* las texturas de un objeto que faltan por dibujar */
@@ -1317,6 +1319,7 @@ static int bp_fj_activos;
 #define BP_FJ_HAY() (__atomic_load_n(&bp_fj_activos, __ATOMIC_RELAXED) != 0)
 /* Este hilo está grabando y prof es la profundidad del contenido que graba. */
 #define BP_FJ_GRABA(prof) (BP_FJ_HAY() && bp_fj_r && bp_fj_r->depth == (prof))
+#define BP_FJ_LADO(prof) (BP_FJ_GRABA(prof) ? bp_fj_r->lado : 0)
 /* Superficie de una grabación: el tamaño del destino sin sus píxeles. Lo que no se graba no puede pintarse en
  * ella: bp_fj_sin_pixeles lo detecta, descarta la grabación (el contenido sigue por K0) y el llamador no pinta. */
 static float bp_fj_nada[16];
@@ -1326,6 +1329,13 @@ static bool bp_fj_sin_pixeles(const bp_surface *surf, bool grabable) {
         bp_fj_r->ok = false;
     }
     return true;
+}
+/* ¿Se graba en surf un formulario que en ella abarca t y se vería con la página entera? En una ventana que no lo ve puede ser el que
+ * descarte la grabación. */
+static bool bp_fj_dentro(const bp_surface *surf, const double t[4]) {
+    if (surf->rgba != bp_fj_nada || !bp_fj_r) return false;
+    const double *v = bp_fj_r->todo;
+    return v[2] > v[0] && t[2] >= v[0] - 1.0 && t[0] <= v[2] + 1.0 && t[3] >= v[1] - 1.0 && t[1] <= v[3] + 1.0;
 }
 static void bp_fj_grabar(bp_doc *doc, bp_fj_rec *R, int cw, int ch, float *temp_f32, bool is_premul,
                          uint8_t *cached_u8, bool owns_u8, int aplazada, bool is_identity, bp_mat src_to_dst,
@@ -1338,7 +1348,7 @@ static uint8_t *bp_fj_franjas(bp_doc *doc, bp_arena *arena, const bp_val *form_s
                               bp_mat f_base, int cw, int ch, float muestras, int num_threads, int depth, int pintada[4], bool *poco);
 static bool bp_fj_compone(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, const bp_val *form_res);
 static bool bp_fj_sobremuestrear(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, const bp_val *form_res,
-                                 bp_mat form_ctm, const double caja[4], const int px[4], bool no_aislado, int num_threads,
+                                 bp_mat form_ctm, const double caja[4], const int px[4], const int entera[4], bool no_aislado, int num_threads,
                                  int depth, bp_fj_op *o);
 struct bp_herencia;
 static bool bp_form_sobre_pagina(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, const bp_val *form_res, bp_mat form_ctm,
@@ -1368,7 +1378,9 @@ static int bp_fj_solo_ops(bp_doc *doc, bp_arena *arena, const uint8_t *d, size_t
 #define BP_FJ_ABRIR() NULL
 #define BP_FJ_DESCARTAR() ((void)0)
 #define bp_fj_sin_pixeles(surf, grabable) false
+#define bp_fj_dentro(surf, t) false
 #define BP_FJ_GRABA(prof) false
+#define BP_FJ_LADO(prof) 0
 #endif
 
 /* Máscara de composición de un formulario con recorte: smask_lum × clip_mask (o solo el recorte) en
@@ -1747,10 +1759,8 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
         if (py < sy0) sy0 = py;
         if (py > sy1) sy1 = py;
     }
-    if (sx1 < -1.0 || sx0 > (double)surf->w + 1.0 ||
-        sy1 < -1.0 || sy0 > (double)surf->h + 1.0) {
-        return;
-    }
+    if ((sx1 < -1.0 || sx0 > (double)surf->w + 1.0 || sy1 < -1.0 || sy0 > (double)surf->h + 1.0) &&
+        !bp_fj_dentro(surf, ((const double[4]){sx0, sy0, sx1, sy1}))) return;
     const bool en_todo = en && en->todo;
     if (en) en->todo = true; /* si no acaba componiendo su textura */
     int entera[4]; /* desde aquí, lo que se decide por el tamaño de la superficie, con el de la página */
@@ -1820,6 +1830,7 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
 
     int max_dim = ent_w > ent_h ? ent_w : ent_h;
     if (max_dim < 64) max_dim = 64;
+    if (max_dim < BP_FJ_LADO(depth)) max_dim = BP_FJ_LADO(depth);
 
     /* Whenever the projected form exceeds the 512px cache tier (or the target surface / tight budget),
      * render directly into the viewport-clipped sub-rectangle [ix0..ix1] x [iy0..iy1].
