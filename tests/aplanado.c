@@ -294,7 +294,7 @@ int main(void) {
     for (int it = 0; it < 3000; it++) {
         double ang = 6.2831853 * azar(), esc = 0.2 + 5.0 * azar();
         bp_mat m = {esc * cos(ang), esc * sin(ang), -esc * sin(ang), esc * cos(ang), 50.0, 40.0};
-        bp_vista v = {m, -2.0, -2.0, 102.0, 82.0, 0.0, false};
+        bp_vista v = {m, -2.0, -2.0, 102.0, 82.0, 0.0, false, false};
         double c[8], r[8], e = it % 4 == 0 ? 1e6 : 10.0 + 400.0 * azar();
         for (int i = 0; i < 8; i++) c[i] = (2.0 * azar() - 1.0) * (i == 0 || i == 1 || i == 6 || i == 7 ? 30.0 : e) / esc;
         for (int i = 0; i < 4; i++) {
@@ -344,7 +344,7 @@ int main(void) {
     }
     {
         bp_mat m = {5.0, 0.0, 0.0, -5.0, 0.0, 1000.0};
-        bp_vista v = {m, -2.0, -2.0, 1002.0, 1002.0, 0.0, false};
+        bp_vista v = {m, -2.0, -2.0, 1002.0, 1002.0, 0.0, false, false};
         const double c[8] = {10.0, 10.0, 1e6, 50.0, -1e6, 120.0, 150.0, 170.0};
         int n = aplanar(c, bp_aplanado(m, 0.06), a, CAP), nv = aplanar_vista(c, bp_aplanado(m, 0.06), &v, b, CAP);
         if (n != BP_CUBICA_MAX_TRAMOS || nv < 1 || nv > 16) {

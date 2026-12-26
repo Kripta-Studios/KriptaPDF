@@ -67,6 +67,11 @@ static const struct {
      "q .625 0 0 .625 0 0 cm 30 0 0 30 344 400 cm " MUESTRAS},
     {"un patron con la orilla de la celda en una fila de muestras", "/Pattern cs /W scn 45 110.4 m 47 244.2 l 81 210.7 l 81 110.4 l f 100 20 180 270 re f"},
     {"otro, que ademas se pinta por muestras de la celda", "/Pattern cs /U scn 45 110.4 m 47 244.2 l 81 210.7 l 81 110.4 l f 100 20 180 270 re f"},
+    /* desde dónde se mide el patrón lo dice el relleno entero, también lo que no se ve */
+    {"un patron con una curva que no se ve", "/Pattern cs /W scn 100 20 180 270 re 5.3 7 m 5 40 40 5 61.7 8 c h f"},
+    {"otro, por muestras de la celda", "/Pattern cs /U scn 100 20 180 270 re 5.3 7 m 5 40 40 5 61.7 8 c h f"},
+    {"un patron con una caja que no se ve", "/Pattern cs /W scn 100 20 180 270 re 5.3 7 21 17 re f"},
+    {"otro, con otra caja que no se ve", "/Pattern cs /U scn 100 20 180 270 re 5.3 7 21 17 re f"},
     /* con f*, van por filas de muestras: un borde justo en una cae a un lado o al otro por el último bit */
     {"un borde en una fila de muestras", "q .5 0 0 .5 0 0 cm 89.941 162.375 518.471 329.689 re f* 205.147 123.145 387.333 12.5 re f* Q"},
     {"otro, con otra escala", "q .45 0 0 .45 0 .5 cm 70.945 77.596 513.068 358.662 re f* Q"},

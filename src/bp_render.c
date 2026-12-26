@@ -4500,8 +4500,10 @@ static void bp_paint_fill(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_fun
         bp_path_bbox_dev(path, gs->ctm, &rx0, &ry0, &rx1, &ry1);
         bp_pat_pagina entera;
         /* Aunque se ahorre la máscara, el patrón sigue siendo el de un relleno con recorte. */
-        const bool en_ventana = !interior && !gs->clip_mask && !path->resumida &&
-                                bp_vt_patron(surf, rx0, ry0, rx1, ry1, &entera);
+        const double *f = path->fuera; /* lo que en la página entera tiene de más */
+        const bool mas = path->con_fuera, en_ventana = !interior && !gs->clip_mask && (mas || !path->resumida) &&
+            bp_vt_patron(surf, mas ? fmin(rx0, f[0]) : rx0, mas ? fmin(ry0, f[1]) : ry0, mas ? fmax(rx1, f[2]) : rx1, mas ? fmax(ry1, f[3]) : ry1,
+                         &entera);
         if (rx0 < 0.0) rx0 = 0.0;
         if (ry0 < 0.0) ry0 = 0.0;
         if (rx1 > surf->w) rx1 = (double)surf->w;
@@ -5367,7 +5369,8 @@ static double bp_curva_parametros(const bp_gstate *gs, const bp_surface *surf, d
     *con_vista = surf != NULL;
     if (*con_vista) {
         const double trazo = 0.5 * fabs(gs->line_width) * bp_mat_norma(gs->ctm) * fmax(gs->miter_limit, 1.5), m = 2.0 + trazo;
-        *v = (bp_vista){gs->ctm, -m, -m, (double)surf->w + m, (double)surf->h + m, trazo, gs->dash_len > 0};
+        *v = (bp_vista){gs->ctm, -m, -m, (double)surf->w + m, (double)surf->h + m, trazo, gs->dash_len > 0,
+                        bp_vt.w > 0 && gs->fill_cs == BP_CS_PATTERN};
     }
     return bp_aplanado(gs->ctm, px);
 }
@@ -6297,6 +6300,7 @@ static inline void bp_path_sin_cajas(bp_path *path) {
     path->faltan_cajas = 0;
     path->cajas_sin_ver = 0;
     path->caja_cierra = false;
+    path->con_fuera = false;
 }
 /* La caja [dx0, dx1] x [dy0, dy1], en píxeles, no se ve en surf ni con su margen: no se añade al trazado. Si en la superficie entera
  * (bp_c1_entera) sí se añadiría, se apunta: allí tiene un subtrayecto más (bp_c1_admite). u es la caja como la escribe el contenido, con
@@ -6319,6 +6323,7 @@ static inline bool bp_caja_sin_ver(bp_path *path, const bp_surface *surf, double
         b[3] = una ? y1 : fmax(b[3], y1);
         b[4] = (una ? 0.0 : b[4]) + (lejos ? INFINITY : y1 - y0);
         path->faltan_cajas++;
+        bp_path_fuera(path, dx0, dy0, dx1, dy1);
         path->cajas_sin_ver = bp_huella(path->cajas_sin_ver ^ (uint64_t)path->sub_len ^ (uint64_t)(recorrido + 8) << 32, u, 4 * sizeof(*u));
     }
     return true;

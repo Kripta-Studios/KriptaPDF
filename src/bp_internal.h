@@ -1273,6 +1273,8 @@ typedef struct bp_path {
      * control, porque sus vértices dependen de la vista (bp_path_sello). Lo de detrás está en pts y subs. */
     uint64_t sello;
     int sello_pts, sello_subs;
+    double fuera[4];  /* en píxeles de la ventana, la caja de los vértices y las cajas que no se ven y en la página entera sí cuentan */
+    bool con_fuera;   /* la hay: solo si se pinta con patrón, que se mide desde la caja del trazado entero (bp_vt_patron) */
     bp_curvas *curvas; /* dónde las anota el intérprete (NULL: no se anotan) */
     /* La última caja que el intérprete no ha añadido porque no se ve, mientras sea lo último del trazado: el punto actual que deja,
      * y los puntos y las cajas que había (bp_oculta_antes_op). */
@@ -1296,6 +1298,7 @@ typedef struct bp_vista {
     double x0, y0, x1, y1;
     double borde; /* lo que de su margen es del trazo: con otro grosor, la caja sería otra */
     bool entera;  /* aun así, con todos sus vértices (guiones) */
+    bool medir;   /* apunta en bp_path.fuera los vértices de las curvas que se resumen */
 } bp_vista;
 /* Puntos de control de una ruta del contenido que es solo `m` y hasta BP_CURVAS_MAX Bézier seguidas: P0 y tres por
  * curva, en unidades de usuario. El intérprete no las aplana hasta que alguien necesita los vértices: un recorte que
@@ -1322,6 +1325,15 @@ void bp_path_aplanar_curvas(bp_path *p);
 /* Antes de leer los vértices de una ruta del intérprete o de añadirle algo: aplana sus curvas si están pendientes. */
 static inline void bp_path_asentar(bp_path *p) {
     if (p->por_aplanar) bp_path_aplanar_curvas(p);
+}
+/* Amplía p->fuera con la caja [x0, x1] x [y0, y1]. */
+static inline void bp_path_fuera(bp_path *p, double x0, double y0, double x1, double y1) {
+    double *q = p->fuera;
+    q[0] = p->con_fuera && q[0] < x0 ? q[0] : x0;
+    q[1] = p->con_fuera && q[1] < y0 ? q[1] : y0;
+    q[2] = p->con_fuera && q[2] > x1 ? q[2] : x1;
+    q[3] = p->con_fuera && q[3] > y1 ? q[3] : y1;
+    p->con_fuera = true;
 }
 /* Aplana la cúbica del punto actual a P3 con tolerancia `flatness`. Con `vista`, los tramos que caen fuera de la caja
  * se resumen en cuerdas que tampoco entran en ella (el relleno, el recorte y el trazo dentro de la caja no cambian). */

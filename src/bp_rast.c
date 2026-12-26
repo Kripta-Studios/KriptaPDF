@@ -103,6 +103,7 @@ void bp_path_reset(bp_path *p) {
     p->faltan_cajas = 0;
     p->cajas_sin_ver = 0;
     p->caja_cierra = false;
+    p->con_fuera = false;
     p->sello = 0;
     p->sello_pts = p->sello_subs = 0;
     if (p->curvas) p->curvas->n = 0;
@@ -187,6 +188,7 @@ typedef struct cubica_vista {
     double ldx, ldy; /* y su punto de dispositivo */
     double ux, uy;   /* último vértice, guardado o pendiente */
     bool pend;
+    bp_path *mide;   /* con bp_vista.medir, la ruta en la que se apunta la caja de todos; si no, NULL */
 } cubica_vista;
 
 static inline bool cubica_vista_fuera(const bp_vista *v, const double r[4]) {
@@ -222,6 +224,7 @@ static inline bool cubica_vista_sumar(cubica_vista *g, double dx, double dy) {
 static void cubica_vista_paso(cubica_vista *g, bp_pt *d, int *m, double x, double y) {
     double dx, dy;
     bp_mat_apply(g->v->ctm, x, y, &dx, &dy);
+    if (g->mide) bp_path_fuera(g->mide, dx, dy, dx, dy);
     g->ux = x;
     g->uy = y;
     bool cabe = cubica_vista_sumar(g, dx, dy);
@@ -273,12 +276,31 @@ static inline double cubica_err(const double c[4]) {
     return 64.0 * DBL_EPSILON * (fabs(c[0]) + fabs(c[1]) + fabs(c[2]) + fabs(c[3]));
 }
 
+/* ¿Amplían la caja apuntada solo los extremos del bloque [ta, tb]? En cada eje del dispositivo, si el polinomio no da la vuelta en él, o
+ * si no se sale de lo que ya hay. Si no, hay que mirar sus vértices de uno en uno: pasa en dos bloques de la curva por eje. */
+static bool cubica_bloque_medido(const cubica_vista *g, const double cx[4], const double cy[4], double ta, double tb) {
+    const bp_mat *m = &g->v->ctm;
+    const double *q = g->mide->fuera;
+    for (int e = 0; e < 2; e++) {
+        const double a = e ? m->b : m->a, b = e ? m->d : m->c;
+        const double c[4] = {a * cx[0] + b * cy[0] + (e ? m->f : m->e), a * cx[1] + b * cy[1], a * cx[2] + b * cy[2], a * cx[3] + b * cy[3]};
+        const double d[4] = {c[1], 2.0 * c[2], 3.0 * c[3], 0.0};
+        double lo, hi;
+        cubica_bernstein(d, ta, tb, &lo, &hi);
+        if (lo >= 0.0 || hi <= 0.0) continue;
+        cubica_bernstein(c, ta, tb, &lo, &hi);
+        if (!g->mide->con_fuera || !(lo >= q[e] - 1e-6) || !(hi <= q[e + 2] + 1e-6)) return false;
+    }
+    return true;
+}
+
 /* ¿Caben los vértices de [ta, tb] (polinomios cx, cy, con las cotas kx, ky) en la racha pendiente sin tocar la vista?
  * Su caja: la de Bernstein de cada eje, más el último vértice (al que cubica_acotar puede pegarlos) y el error de
  * redondeo. En un eje acotado (monótono), solo si el bloque también lo es (cubica_monotona). Si caben, r crece. */
 static bool cubica_vista_bloque(cubica_vista *g, const double cx[4], const double cy[4], const cubica_cota *kx,
                                 const cubica_cota *ky, double ta, double tb, double h) {
     double ex = cubica_err(cx), ey = cubica_err(cy);
+    if (g->mide && !cubica_bloque_medido(g, cx, cy, ta, tb)) return false;
     if ((kx->dir && !cubica_monotona(cx, kx->dir, ta, tb, h, ex)) ||
         (ky->dir && !cubica_monotona(cy, ky->dir, ta, tb, h, ey))) {
         return false;
@@ -391,7 +413,7 @@ static double path_cubica(bp_path *p, double x1, double y1, double x2, double y2
     double c3x = (x3 - x0) + 3.0 * (x1 - x2), c3y = (y3 - y0) + 3.0 * (y1 - y2);
     cubica_cota kx = cubica_cota_de(x0, x1, x2, x3), ky = cubica_cota_de(y0, y1, y2, y3);
     bp_pt *d = p->pts + p->pt_len;
-    cubica_vista g = {vista, {0.0, 0.0, 0.0, 0.0}, 0.0, 0.0, 0.0, 0.0, x0, y0, false};
+    cubica_vista g = {vista, {0.0, 0.0, 0.0, 0.0}, 0.0, 0.0, 0.0, 0.0, x0, y0, false, vista && vista->medir ? p : NULL};
     const bool sella = vista && !cubica_en_vista(vista, vista->borde, x0, y0, x1, y1, x2, y2, x3, y3);
     const bool ver = sella && !vista->entera && (vista->borde == 0.0 || !cubica_en_vista(vista, 0.0, x0, y0, x1, y1, x2, y2, x3, y3));
     if (sella) { /* con otro grosor podría tener otros vértices */
@@ -404,6 +426,7 @@ static double path_cubica(bp_path *p, double x1, double y1, double x2, double y2
         double dx, dy;
         bp_mat_apply(vista->ctm, x0, y0, &dx, &dy);
         cubica_vista_caja(g.r, dx, dy);
+        if (g.mide) bp_path_fuera(p, dx, dy, dx, dy);
     }
     int m = ver ? 0 : n - 1;
     for (int i = 1; i < n; i++) {
@@ -418,6 +441,7 @@ static double path_cubica(bp_path *p, double x1, double y1, double x2, double y2
             g.lx = g.ux = vx;
             g.ly = g.uy = vy;
             bp_mat_apply(vista->ctm, vx, vy, &g.ldx, &g.ldy);
+            if (g.mide) bp_path_fuera(p, g.ldx, g.ldy, g.ldx, g.ldy);
             g.pend = true;
         } else if (ver) {
             cubica_vista_paso(&g, d, &m, vx, vy);
