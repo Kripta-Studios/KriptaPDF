@@ -911,11 +911,12 @@ static bool bp_rs_activar(bp_rs_marco *m, int nivel, int tope) {
         memcpy(t.c, c, sizeof(c));
         bp_p_repartir(bp_rs_mascara_trozo, &t, bp_rs_partir(&t, c[1], c[3]), bp_rs_nt(m, c));
         for (int k = j; k < fin && k < tope; k++) bp_rs_aplicar(m, k, mask, c);
-        /* La máscara nueva, también donde se compartía la de antes. */
+        /* La máscara nueva, también donde se compartía la de antes: hasta el nivel de dentro del todo, aunque luego lleven la suya. La de
+         * antes ya está suelta, y para la siguiente puede faltar memoria. */
         const uint8_t *vieja = g->clip_mask;
-        const int de = m->e[j].nivel, hasta = fin < m->n ? m->e[fin].nivel - 1 : nivel;
+        const int de = m->e[j].nivel;
         if (g->clip_owned) bp_gstate_clip_retirar(g);
-        for (int k = de; k <= hasta; k++) {
+        for (int k = de; k <= nivel; k++) {
             bp_gstate *s = bp_rs_estado(m, k);
             if (k > de && (s->clip_owned || s->clip_mask != vieja)) break;
             s->clip_mask = mask;
