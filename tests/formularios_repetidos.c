@@ -329,12 +329,62 @@ static void torre(void) {
     free(b);
 }
 
+/* /T lleva /X, que hizo /W; /X lleva /Z, que hizo /V, y suelto el largo /J, que dentro de /Z va directo y cuando sale suelto ya no. /M sale
+ * por primera vez en /X: en /T vale la /X de antes. Los /E expulsan las tres: al rehacer /T hay que rehacer /X, y dentro /Z, aunque /T no la lleve. */
+static void cadena_expulsada(void) {
+    enum { GRANDES = 14, VECES = 300, X0 = 10, X1 = 210, ANCHO = 90, OBJ = 5 };
+    static const char *const formas[] = {
+        ".8 .9 .7 rg 2 2 80 280 re f q 1 0 0 1 31.3 3.2 cm /X Do Q", "q 1 0 0 1 31.3 3.2 cm /X Do Q", "q 1 0 0 1 31.3 3.2 cm /U Do Q",
+        "/Z Do q 1 0 0 1 14.2 0 cm /J Do Q q 1 0 0 1 27.4 0 cm /M Do Q", "/Z Do", "/J Do",
+        "0 .3 .6 rg 1.3 37.4 9.1 37.7 re f .5 w 0 53 m 13 162 l 0 274 l S", "0 0 1 1 re f",
+        ".6 .2 .1 rg 1.3 57.4 7.1 97.7 re f"};
+    static const char *const nombres[] = {"T", "W", "V", "X", "U", "Z", "J", "L", "M"};
+    static const int ancho[] = {88, 88, 88, 40, 40, 13, 13, 7, 13}, alto[] = {300, 300, 300, 290, 290, 290, 530, 1100, 530};
+    enum { FORMAS = sizeof(formas) / sizeof(formas[0]) };
+    pdf p = {0};
+    pdf_arbol(&p, 1, 3, 1);
+    texto xo = {0}, c = {0};
+    for (int i = 0; i < FORMAS; i++) poner(&xo, "/%s %d 0 R ", nombres[i], OBJ + i);
+    for (int i = 0; i < GRANDES; i++) poner(&xo, "/E%d %d 0 R ", i, OBJ + FORMAS + i);
+    pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 408 576] /Contents 4 0 R /Resources << /XObject << %s >> >> >>", xo.b);
+    for (int k = 0; k < VECES; k++) poner(&c, "/L Do ");
+    poner(&c, "q 1 0 0 1 310.3 20.6 cm /V Do Q q 1 0 0 1 110.3 20.6 cm /W Do Q q 1 0 0 1 %d.3 20.6 cm /T Do Q ", X0);
+    for (int i = 0; i < GRANDES; i++) poner(&c, "q 1 0 0 1 .4 .3 cm /E%d Do Q ", i);
+    poner(&c, "q 1 0 0 1 %d.3 20.6 cm /T Do Q", X1);
+    pdf_contenido(&p, c.b);
+    free(c.b);
+    for (int i = 0; i < FORMAS; i++)
+        pdf_flujo(&p, formas[i], strlen(formas[i]), "/Type /XObject /Subtype /Form /BBox [0 0 %d %d] /Resources << /XObject << %s >> >>", ancho[i],
+                  alto[i], xo.b);
+    for (int i = 0; i < GRANDES; i++) {
+        char g[40];
+        snprintf(g, sizeof(g), "%d.3 1.4 3.1 2.7 re f", i % 5);
+        pdf_flujo(&p, g, strlen(g), "/Type /XObject /Subtype /Form /BBox [0 0 390 500]");
+    }
+    free(xo.b);
+    pdf_acabar(&p);
+    for (int hilos = 1; hilos <= 4; hilos *= 4) {
+        bp_doc *d = pdf_abrir(&p);
+        for (int vez = 0; vez < 2; vez++) {
+            dibujar(d, 0, W, H, hilos, vez ? otra : una);
+            if (vez) iguales("una cadena expulsada", hilos, "al repetir la página");
+            const uint8_t *px = vez ? otra : una;
+            int n = 0;
+            for (int y = H - 340; y < H; y++) n += memcmp(px + (y * W + X0) * 4, px + (y * W + X1) * 4, ANCHO * 4) != 0;
+            COMPROBAR(n == 0, "una cadena expulsada, con %d hilos, vez %d: %d filas de su copia no salen como la primera", hilos, vez + 1, n);
+        }
+        bp_close(d);
+    }
+    pdf_liberar(&p);
+}
+
 int main(void) {
     mas_de_los_que_caben();
     lista_llena();
     muchas_texturas(400, false);
     muchas_texturas(900, true);
     expulsada();
+    cadena_expulsada();
     por_turnos();
     torre();
     return resultado("formularios_repetidos");

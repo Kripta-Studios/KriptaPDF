@@ -302,13 +302,26 @@ static void bp_memo_otra_vez(const bp_form_memo *m) {
 
 /* Una textura que ya valía en la página y se ha expulsado de la caché: la página se pone como estaba cuando se dibujó, se dibuja otra vez y
  * se deja como estaba ahora. Así no importa qué se haya expulsado. */
-typedef struct {
+typedef struct bp_memo_estado {
     int directos[BP_FORM_DIRECTOS], n_directos, repetidos, n, nv;
     unsigned ini;
     bool perdida;
     bp_memo_textura v[BP_MEMO_VALIDAS];
     bp_memo_tabla *mas_v;
+    struct bp_memo_estado *fuera; /* si se rehace dentro de otra que también se rehace, lo que había al empezar aquella */
 } bp_memo_estado;
+static _Thread_local bp_memo_estado *bp_memo_aparte; /* la última que se está rehaciendo */
+
+/* La textura id, que valía al empezar alguna de las que se están rehaciendo por fuera de s, o NULL. */
+static const bp_memo_textura *bp_memo_de_fuera(const bp_memo_estado *s, unsigned id) {
+    for (s = s->fuera; s; s = s->fuera) {
+        const bp_memo_textura *v = s->mas_v ? s->mas_v->v : s->v;
+        int i = s->mas_v ? (int)*bp_memo_hueco(s->mas_v, id) - 1 : 0;
+        while (!s->mas_v && i < s->nv && v[i].id != id) i++;
+        if (i >= 0 && i < s->nv && !v[i].fuera) return &v[i];
+    }
+    return NULL;
+}
 
 static bp_memo_estado *bp_memo_repetir(const bp_form_memo *m) {
     bp_memo_estado *s = (bp_memo_estado *)malloc(sizeof(*s));
@@ -340,11 +353,19 @@ static bp_memo_estado *bp_memo_repetir(const bp_form_memo *m) {
         v[i].usa = false;
         bp_memo.v[bp_memo.nv++] = v[i]; /* no más de BP_MEMO_VALIDAS */
     }
+    s->fuera = bp_memo_aparte;
+    bp_memo_aparte = s;
+    for (int k = 0; s->fuera && k < m->nu; k++) { /* la de fuera solo tiene las que usó ella */
+        const unsigned id = (unsigned)m->lista[m->n + m->nd + k];
+        const bp_memo_textura *x = bp_memo_donde(id) < 0 ? bp_memo_de_fuera(s, id) : NULL;
+        if (x) bp_memo.v[bp_memo.nv++] = *x;
+    }
     return s;
 }
 
 static void bp_memo_reponer(bp_memo_estado *s) {
     if (!s) return;
+    bp_memo_aparte = s->fuera;
     memcpy(bp_form_directos, s->directos, sizeof(s->directos));
     memcpy(bp_memo.v, s->v, sizeof(s->v));
     bp_form_n_directos = s->n_directos;
