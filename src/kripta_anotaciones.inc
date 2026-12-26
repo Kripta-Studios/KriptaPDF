@@ -6,11 +6,13 @@
  * página con /Rotate la apariencia se queda derecha: gira alrededor de la esquina superior izquierda del /Rect. En vez de pintar a mano, se arma un contenido pequeño
  * («q a b c d e f cm /An Do Q» por anotación) con unos recursos cuyo /XObject apunta a cada apariencia, y se
  * ejecuta con el intérprete de siempre: el Do ya aplica /Matrix, recorte por /BBox, grupos y /OC de la forma. Las
- * anotaciones de dibujo sin /AP /N se escriben ahí mismo (kripta_anot_dibujadas.inc), con su /CA en un /ExtGState; las
- * demás sin él (enlaces, notas, sellos, campos…) no se dibujan.
+ * anotaciones de dibujo sin /AP /N se escriben ahí mismo (kripta_anot_dibujadas.inc), con su /CA en un /ExtGState, y los
+ * campos de formulario sin /AP /N, con su valor (kripta_anot_campos.inc) y sus fuentes en un /Font; las
+ * demás sin él (enlaces, notas, sellos…) no se dibujan.
  * Código propio de Kripta Studios. */
 
 #include "kripta_anot_dibujadas.inc"
+#include "kripta_anot_campos.inc"
 
 #define BP_ANOT_MAX 4096
 
@@ -57,6 +59,7 @@ static uint8_t *bp_anot_preparar(bp_doc *doc, bp_arena *arena, const bp_page_res
     bp_dict_kv *xkv = NULL, *ekv = NULL;
     bp_anot_texto t = {.arena = arena};
     int nx = 0, ne = 0;
+    unsigned fuentes = 0; /* las de los campos sin apariencia */
     for (int i = 0; i < n; i++) {
         bp_val *an = bp_resolve(doc, arena, annots->u.arr.items[i]);
         if (!an || an->type != BP_VAL_DICT) continue;
@@ -99,7 +102,8 @@ static uint8_t *bp_anot_preparar(bp_doc *doc, bp_arena *arena, const bp_page_res
             const bool estado = resalta || ca < 1.0;
             bp_anot_poner(&t, "q %.9g %.9g %.9g %.9g %.9g %.9g cm ", derecha.a, derecha.b, derecha.c, derecha.d, derecha.e, derecha.f);
             if (estado) bp_anot_poner(&t, "/KA%d gs ", ne);
-            const bool dibujada = bp_anot_dibujar(doc, &t, an, tipo, caja);
+            const bool dibujada = bp_val_is_name(tipo, "Widget") ? bp_anot_campo(doc, &t, an, caja, &fuentes)
+                                                                 : bp_anot_dibujar(doc, &t, an, tipo, caja);
             t.tope = 0;
             if (!dibujada || t.mal) { /* nada, o demasiado largo */
                 t.agotado = t.agotado || t.mal;
@@ -172,7 +176,7 @@ static uint8_t *bp_anot_preparar(bp_doc *doc, bp_arena *arena, const bp_page_res
     xd->u.dict.cap = n;
     const bp_val *pr = page->resources;
     int np = (pr && pr->type == BP_VAL_DICT) ? pr->u.dict.len : 0;
-    bp_dict_kv *rkv = (bp_dict_kv *)bp_arena_alloc(arena, (size_t)(np + 2) * sizeof(bp_dict_kv));
+    bp_dict_kv *rkv = (bp_dict_kv *)bp_arena_alloc(arena, (size_t)(np + 3) * sizeof(bp_dict_kv));
     bp_val *rd = (bp_val *)bp_arena_alloc(arena, sizeof(bp_val));
     if (!rkv || !rd) return NULL;
     int nr = 0;
@@ -180,7 +184,9 @@ static uint8_t *bp_anot_preparar(bp_doc *doc, bp_arena *arena, const bp_page_res
     rkv[nr].val = xd;
     nr++;
     for (int i = 0; i < np; i++) {
-        if (strcmp(pr->u.dict.kvs[i].key, "XObject") == 0 || (ne > 0 && strcmp(pr->u.dict.kvs[i].key, "ExtGState") == 0)) continue;
+        if (strcmp(pr->u.dict.kvs[i].key, "XObject") == 0 || (ne > 0 && strcmp(pr->u.dict.kvs[i].key, "ExtGState") == 0) ||
+            (fuentes && strcmp(pr->u.dict.kvs[i].key, "Font") == 0))
+            continue;
         rkv[nr++] = pr->u.dict.kvs[i];
     }
     if (ne > 0) {
@@ -194,11 +200,28 @@ static uint8_t *bp_anot_preparar(bp_doc *doc, bp_arena *arena, const bp_page_res
         rkv[nr].val = bp_anot_val(arena, (bp_val){.type = BP_VAL_DICT, .u.dict = {.kvs = kv, .len = ne + ns, .cap = ne + ns}});
         if (!rkv[nr++].val) return NULL;
     }
+    if (fuentes) { /* las de los campos, delante de las de la página */
+        const bp_val *suyas = bp_dict_get_resolved(doc, arena, pr, "Font");
+        const int ns = suyas && suyas->type == BP_VAL_DICT ? suyas->u.dict.len : 0;
+        bp_dict_kv *kv = (bp_dict_kv *)bp_arena_alloc(arena, (size_t)(BP_CAMPO_FUENTES + ns) * sizeof(bp_dict_kv));
+        if (!kv) return NULL;
+        int nf = 0;
+        for (int i = 0; i < BP_CAMPO_FUENTES; i++) {
+            if (!(fuentes & (1u << i))) continue;
+            kv[nf].key = bp_campo_nombre[i];
+            kv[nf].val = bp_campo_fuente(arena, i);
+            if (!kv[nf++].val) return NULL;
+        }
+        if (ns > 0) memcpy(kv + nf, suyas->u.dict.kvs, (size_t)ns * sizeof(bp_dict_kv));
+        rkv[nr].key = "Font";
+        rkv[nr].val = bp_anot_val(arena, (bp_val){.type = BP_VAL_DICT, .u.dict = {.kvs = kv, .len = nf + ns, .cap = nf + ns}});
+        if (!rkv[nr++].val) return NULL;
+    }
     memset(rd, 0, sizeof(*rd));
     rd->type = BP_VAL_DICT;
     rd->u.dict.kvs = rkv;
     rd->u.dict.len = nr;
-    rd->u.dict.cap = np + 2;
+    rd->u.dict.cap = np + 3;
     rd->u.dict.obj_num = -page->page_obj_num; /* no son los de la página */
     *res_out = rd;
     *len_out = t.n;

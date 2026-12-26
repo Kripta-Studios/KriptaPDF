@@ -1,0 +1,333 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Campos de formulario que no traen apariencia (ISO 32000-1, 12.7.3.3 y 12.7.4): el valor de un campo de texto o de
+ * elección, la marca de una casilla y el rótulo de un botón los pinta quien los enseña, con /DA (fuente, cuerpo y
+ * color), /Q (alineación), /Ff (varias líneas, casillas de «peine», contraseña) y /MK (fondo, borde y rótulo). Kripta
+ * Studios. Lo incluye kripta_anotaciones.inc.
+ *
+ * bp_anot_campo escribe ese contenido en el espacio de usuario de la página. La fuente es una de las catorce estándar,
+ * elegida por el nombre que da /DA (Courier, Times o, si no, Helvetica), con WinAnsiEncoding: lo que el valor tenga fuera
+ * de ese juego de caracteres no se escribe. Los anchos para centrar, alinear a la derecha y partir líneas son los de
+ * esas fuentes. Con cuerpo 0 (automático) el texto se ajusta al alto de la caja y, si no cabe, al ancho. No se hace:
+ * texto enriquecido (/RV), giro de /MK /R, listas desplegadas con todas sus opciones ni los estilos de borde biselado. */
+
+enum { BP_CAMPO_HELV = 0, BP_CAMPO_COUR, BP_CAMPO_TIMES, BP_CAMPO_ZADB, BP_CAMPO_FUENTES };
+static const char *const bp_campo_nombre[BP_CAMPO_FUENTES] = {"KFh", "KFc", "KFt", "KFz"};
+static const char *const bp_campo_base[BP_CAMPO_FUENTES] = {"Helvetica", "Courier", "Times-Roman", "ZapfDingbats"};
+
+#define BP_CAMPO_TEXTO 4096 /* bytes del valor que se escriben */
+#define BP_CAMPO_LINEAS 512
+
+/* La entrada clave del campo: la suya o la del primer antepasado que la tenga (12.7.3.1). */
+static const bp_val *bp_campo_heredado(bp_doc *doc, bp_arena *arena, const bp_val *an, const char *clave) {
+    const bp_val *d = an;
+    for (int i = 0; i < 32 && d && d->type == BP_VAL_DICT; i++) {
+        const bp_val *v = bp_dict_get_resolved(doc, arena, d, clave);
+        if (v && v->type != BP_VAL_NULL) return v;
+        d = bp_dict_get_resolved(doc, arena, d, "Parent");
+    }
+    return NULL;
+}
+
+/* Un carácter Unicode en WinAnsiEncoding, o 0 si no está. */
+static uint8_t bp_campo_a_winansi(uint32_t cp) {
+    static const uint16_t alto[32] = {0x20AC, 0, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160,
+                                      0x2039, 0x0152, 0, 0x017D, 0, 0, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013,
+                                      0x2014, 0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0, 0x017E, 0x0178};
+    if (cp == '\n' || cp == '\r' || (cp >= 0x20 && cp < 0x7F) || (cp >= 0xA0 && cp <= 0xFF)) return (uint8_t)cp;
+    if (cp == '\t') return ' ';
+    for (int i = 0; i < 32; i++)
+        if (alto[i] == cp) return (uint8_t)(0x80 + i);
+    return 0;
+}
+
+/* El valor v (cadena de texto, 7.9.2.2: PDFDocEncoding, UTF-16BE o UTF-8 con su marca) en WinAnsi; cuántos bytes. */
+static size_t bp_campo_winansi(const bp_val *v, uint8_t *o, size_t cap) {
+    static const uint16_t pdfdoc[32] = {0x2022, 0x2020, 0x2021, 0x2026, 0x2014, 0x2013, 0x0192, 0x2044, 0x2039, 0x203A, 0x2212,
+                                        0x2030, 0x201E, 0x201C, 0x201D, 0x2018, 0x2019, 0x201A, 0x2122, 0xFB01, 0xFB02, 0x0141,
+                                        0x0152, 0x0160, 0x0178, 0x017D, 0x0131, 0x0142, 0x0153, 0x0161, 0x017E, 0};
+    if (!v || (v->type != BP_VAL_STR && v->type != BP_VAL_NAME) || !v->u.str.s) return 0;
+    const uint8_t *s = (const uint8_t *)v->u.str.s;
+    const size_t n = v->u.str.len;
+    size_t k = 0;
+    if (n >= 2 && s[0] == 0xFE && s[1] == 0xFF) {
+        for (size_t i = 2; i + 1 < n && k < cap; i += 2) {
+            const uint8_t c = bp_campo_a_winansi(((uint32_t)s[i] << 8) | s[i + 1]);
+            if (c) o[k++] = c;
+        }
+    } else if (n >= 3 && s[0] == 0xEF && s[1] == 0xBB && s[2] == 0xBF) {
+        for (size_t i = 3; i < n && k < cap;) {
+            uint32_t cp = s[i++];
+            int mas = cp >= 0xF0 ? 3 : cp >= 0xE0 ? 2 : cp >= 0xC0 ? 1 : 0;
+            if (mas) cp &= 0x3Fu >> mas;
+            for (; mas > 0 && i < n && (s[i] & 0xC0) == 0x80; mas--) cp = (cp << 6) | (s[i++] & 0x3Fu);
+            const uint8_t c = bp_campo_a_winansi(cp);
+            if (c) o[k++] = c;
+        }
+    } else {
+        for (size_t i = 0; i < n && k < cap; i++) {
+            const uint32_t cp = s[i] >= 0x80 && s[i] <= 0x9F ? pdfdoc[s[i] - 0x80] : s[i] == 0xA0 ? 0x20ACu : s[i];
+            const uint8_t c = bp_campo_a_winansi(cp);
+            if (c) o[k++] = c;
+        }
+    }
+    return k;
+}
+
+/* El ancho de n bytes de s en la fuente, con cuerpo 1. */
+static double bp_campo_ancho(int fuente, const uint8_t *s, size_t n) {
+    static const uint16_t helv[95] = {278, 278, 355, 556, 556, 889, 667, 191, 333, 333, 389, 584, 278, 333, 278, 278, 556, 556, 556,
+                                      556, 556, 556, 556, 556, 556, 556, 278, 278, 584, 584, 584, 556, 1015, 667, 667, 722, 722, 667,
+                                      611, 778, 722, 278, 500, 667, 556, 833, 722, 778, 667, 778, 722, 667, 611, 722, 667, 944, 667,
+                                      667, 611, 278, 278, 278, 469, 556, 333, 556, 556, 500, 556, 556, 278, 556, 556, 222, 222, 500,
+                                      222, 833, 556, 556, 556, 556, 333, 500, 278, 556, 500, 722, 500, 500, 500, 334, 260, 334, 584};
+    static const uint16_t times[95] = {250, 333, 408, 500, 500, 833, 778, 180, 333, 333, 500, 564, 250, 333, 250, 278, 500, 500, 500,
+                                       500, 500, 500, 500, 500, 500, 500, 278, 278, 564, 564, 564, 444, 921, 722, 667, 667, 722, 611,
+                                       556, 722, 722, 333, 389, 722, 611, 889, 722, 722, 556, 722, 667, 556, 611, 722, 722, 944, 722,
+                                       722, 611, 333, 278, 333, 469, 500, 333, 444, 500, 444, 500, 444, 333, 500, 500, 278, 278, 500,
+                                       278, 778, 500, 500, 500, 500, 333, 389, 278, 500, 500, 722, 500, 500, 444, 480, 200, 480, 541};
+    static const char sin_tilde[65] = "AAAAAAACEEEEIIIIDNOOOOOxOUUUUYPsaaaaaaaceeeeiiiidnooooo/ouuuuypy";
+    if (fuente == BP_CAMPO_COUR) return 0.6 * (double)n;
+    const uint16_t *t = fuente == BP_CAMPO_TIMES ? times : helv;
+    double w = 0.0;
+    for (size_t i = 0; i < n; i++) {
+        unsigned c = s[i];
+        if (c >= 0xC0) c = (unsigned char)sin_tilde[c - 0xC0];
+        w += c >= 32 && c < 127 ? (double)t[c - 32] : fuente == BP_CAMPO_TIMES ? 500.0 : 556.0;
+    }
+    return w / 1000.0;
+}
+
+/* Escribe n bytes de s como cadena literal. */
+static void bp_campo_cadena(bp_anot_texto *t, const uint8_t *s, size_t n) {
+    bp_anot_poner(t, "(");
+    for (size_t i = 0; i < n; i++) {
+        if (s[i] == '(' || s[i] == ')' || s[i] == '\\') bp_anot_poner(t, "\\%c", s[i]);
+        else if (s[i] < 0x20 || s[i] >= 0x7F) bp_anot_poner(t, "\\%03o", (unsigned)s[i]);
+        else bp_anot_poner(t, "%c", s[i]);
+    }
+    bp_anot_poner(t, ") Tj ");
+}
+
+/* De /DA: la fuente (por su nombre), el cuerpo (0: automático) y, en color, los operandos y el operador del color de
+ * relleno (g, rg o k), ya escritos; "0 g " si no lo dice. */
+static void bp_campo_da(const bp_val *da, int *fuente, double *cuerpo, char *color, size_t cap) {
+    *fuente = BP_CAMPO_HELV;
+    *cuerpo = 0.0;
+    snprintf(color, cap, "0 g ");
+    if (!da || da->type != BP_VAL_STR || !da->u.str.s) return;
+    const char *s = da->u.str.s;
+    const size_t n = da->u.str.len < 512 ? da->u.str.len : 512;
+    char tok[6][40];
+    int nt = 0;
+    for (size_t i = 0; i < n;) {
+        while (i < n && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n' || s[i] == '\0')) i++;
+        size_t j = i;
+        while (j < n && s[j] != ' ' && s[j] != '\t' && s[j] != '\r' && s[j] != '\n' && s[j] != '\0') j++;
+        if (j == i) break;
+        if (nt == 6) {
+            memmove(tok[0], tok[1], sizeof(tok[0]) * 5);
+            nt = 5;
+        }
+        const size_t l = j - i < sizeof(tok[0]) - 1 ? j - i : sizeof(tok[0]) - 1;
+        memcpy(tok[nt], s + i, l);
+        tok[nt][l] = '\0';
+        nt++;
+        i = j;
+        const char *op = tok[nt - 1];
+        const int pide = strcmp(op, "g") == 0 ? 1 : strcmp(op, "rg") == 0 ? 3 : strcmp(op, "k") == 0 ? 4 : 0;
+        if (strcmp(op, "Tf") == 0 && nt >= 3) {
+            const char *f = tok[nt - 3];
+            const double c = strtod(tok[nt - 2], NULL);
+            *cuerpo = c > 0.0 && c <= 1000.0 ? c : 0.0;
+            *fuente = strstr(f, "Cour") ? BP_CAMPO_COUR : (strstr(f, "TiRo") || strstr(f, "Times") || strstr(f, "Serif")) ? BP_CAMPO_TIMES : BP_CAMPO_HELV;
+        } else if (pide && nt > pide) {
+            double v[4];
+            bool bien = true;
+            for (int k = 0; k < pide; k++) {
+                char *fin = NULL;
+                v[k] = strtod(tok[nt - 1 - pide + k], &fin);
+                if (!fin || *fin != '\0' || !(v[k] >= 0.0) || !(v[k] <= 1.0)) bien = false;
+            }
+            if (bien && pide == 1) snprintf(color, cap, "%.6g g ", v[0]);
+            else if (bien && pide == 3) snprintf(color, cap, "%.6g %.6g %.6g rg ", v[0], v[1], v[2]);
+            else if (bien) snprintf(color, cap, "%.6g %.6g %.6g %.6g k ", v[0], v[1], v[2], v[3]);
+        }
+    }
+}
+
+/* Escribe el dibujo del campo an (un Widget sin /AP /N), de rectángulo r (en orden); en *fuentes, las que usa. false
+ * si no hay qué pintar. */
+static bool bp_anot_campo(bp_doc *doc, bp_anot_texto *t, const bp_val *an, const double r[4], unsigned *fuentes) {
+    bp_arena *ar = t->arena;
+    const double ancho = r[2] - r[0], alto = r[3] - r[1];
+    if (!(ancho > 0.5) || !(alto > 0.5) || !(ancho <= 1e6) || !(alto <= 1e6)) return false;
+    const bp_val *ft = bp_campo_heredado(doc, ar, an, "FT");
+    const bool texto = bp_val_is_name(ft, "Tx"), eleccion = bp_val_is_name(ft, "Ch"), boton = bp_val_is_name(ft, "Btn");
+    if (!texto && !eleccion && !boton) return false;
+    const int64_t ff = bp_val_int(bp_campo_heredado(doc, ar, an, "Ff"), 0);
+    const bp_val *mk = bp_dict_get_resolved(doc, ar, an, "MK");
+    if (mk && mk->type != BP_VAL_DICT) mk = NULL;
+    bool algo = false;
+
+    /* fondo y borde de /MK */
+    double bw = 0.0;
+    if (mk) {
+        if (bp_anot_color(doc, t, mk, "BG", false)) {
+            bp_anot_poner(t, "%.9g %.9g %.9g %.9g re f ", r[0], r[1], ancho, alto);
+            algo = true;
+        }
+        const size_t antes = t->n;
+        if (bp_anot_color(doc, t, mk, "BC", true)) {
+            bw = bp_anot_borde(doc, t, an);
+            if (bw > 0.0 && 2.0 * bw < ancho && 2.0 * bw < alto) {
+                bp_anot_poner(t, "%.9g %.9g %.9g %.9g re S [] 0 d ", r[0] + 0.5 * bw, r[1] + 0.5 * bw, ancho - bw, alto - bw);
+                algo = true;
+            } else {
+                t->n = antes;
+                bw = 0.0;
+            }
+        }
+    }
+
+    /* lo que hay que escribir */
+    uint8_t txt[BP_CAMPO_TEXTO];
+    size_t n = 0;
+    int fuente;
+    double cuerpo;
+    char color[96];
+    const bp_val *da = bp_campo_heredado(doc, ar, an, "DA");
+    const bp_val *q = bp_campo_heredado(doc, ar, an, "Q");
+    if (!da || !q) { /* los del formulario entero */
+        const bp_val *cat = doc->root_obj_num > 0 ? bp_load_obj(doc, ar, doc->root_obj_num) : NULL;
+        const bp_val *af = cat && cat->type == BP_VAL_DICT ? bp_dict_get_resolved(doc, ar, cat, "AcroForm") : NULL;
+        if (af && af->type == BP_VAL_DICT) {
+            if (!da) da = bp_dict_get_resolved(doc, ar, af, "DA");
+            if (!q) q = bp_dict_get_resolved(doc, ar, af, "Q");
+        }
+    }
+    bp_campo_da(da, &fuente, &cuerpo, color, sizeof(color));
+    int alinea = (int)bp_val_int(q, 0);
+    bool varias = false, peine = false;
+    int64_t tope = 0;
+    if (boton) {
+        const bool pulsador = (ff & 65536) != 0, radio = (ff & 32768) != 0;
+        const bp_val *ca = mk ? bp_dict_get_resolved(doc, ar, mk, "CA") : NULL;
+        if (pulsador) {
+            n = bp_campo_winansi(ca, txt, BP_CAMPO_TEXTO);
+            alinea = 1;
+        } else {
+            const bp_val *as = bp_dict_get_resolved(doc, ar, an, "AS");
+            const bp_val *v = bp_campo_heredado(doc, ar, an, "V");
+            const bool marcada = as && as->type == BP_VAL_NAME ? !bp_val_is_name(as, "Off")
+                                                               : !radio && v && v->type == BP_VAL_NAME && !bp_val_is_name(v, "Off");
+            if (!marcada) return algo;
+            n = bp_campo_winansi(ca, txt, 1);
+            if (n == 0) txt[0] = radio ? 'l' : '4';
+            fuente = BP_CAMPO_ZADB;
+            /* la marca, centrada y a la medida de la caja */
+            const double lado = (ancho < alto ? ancho : alto) - 2.0 * bw;
+            const double c = cuerpo > 0.0 ? cuerpo : 0.8 * lado;
+            if (!(c > 0.0)) return algo;
+            bp_anot_poner(t, "BT /%s %.9g Tf %s%.9g %.9g Td ", bp_campo_nombre[fuente], c, color, r[0] + 0.5 * ancho - 0.4 * c,
+                          r[1] + 0.5 * alto - 0.35 * c);
+            bp_campo_cadena(t, txt, 1);
+            bp_anot_poner(t, "ET");
+            *fuentes |= 1u << fuente;
+            return true;
+        }
+    } else {
+        const bp_val *v = bp_campo_heredado(doc, ar, an, "V");
+        if (v && v->type == BP_VAL_ARRAY && v->u.arr.len > 0) v = bp_resolve(doc, ar, v->u.arr.items[0]);
+        n = bp_campo_winansi(v, txt, BP_CAMPO_TEXTO);
+        varias = texto && (ff & 4096) != 0;
+        tope = bp_val_int(bp_campo_heredado(doc, ar, an, "MaxLen"), 0);
+        peine = texto && (ff & 16777216) != 0 && !varias && !(ff & 8192) && tope > 0 && tope <= 1024;
+        if (texto && (ff & 8192))
+            for (size_t i = 0; i < n; i++) txt[i] = '*';
+    }
+    if (!varias) { /* en una línea, los saltos son espacios */
+        for (size_t i = 0; i < n; i++)
+            if (txt[i] == '\n' || txt[i] == '\r') txt[i] = ' ';
+        while (n > 0 && txt[n - 1] == ' ') n--;
+    }
+    if (n == 0) return algo;
+
+    const double margen = bw + 2.0, hueco = ancho - 2.0 * margen;
+    if (!(hueco > 0.0)) return algo;
+    bp_anot_poner(t, "%.9g %.9g %.9g %.9g re W n BT ", r[0] + bw, r[1] + bw, ancho - 2.0 * bw, alto - 2.0 * bw);
+    if (varias) {
+        const double c = cuerpo > 0.0 ? cuerpo : 12.0, salto = 1.15 * c;
+        bp_anot_poner(t, "/%s %.9g Tf %s", bp_campo_nombre[fuente], c, color);
+        double y = r[3] - margen - c;
+        size_t i = 0;
+        for (int lineas = 0; i < n && lineas < BP_CAMPO_LINEAS && y > r[1] - salto; lineas++) {
+            /* hasta el salto, o hasta el último espacio que cabe */
+            size_t j = i, corte = 0;
+            double w = 0.0;
+            while (j < n && txt[j] != '\n' && txt[j] != '\r') {
+                w += bp_campo_ancho(fuente, txt + j, 1) * c;
+                if (w > hueco && j > i) break;
+                if (txt[j] == ' ') corte = j;
+                j++;
+            }
+            size_t fin = j, sigue = j;
+            if (j < n && (txt[j] == '\n' || txt[j] == '\r')) sigue = j + 1 + (size_t)(txt[j] == '\r' && j + 1 < n && txt[j + 1] == '\n');
+            else if (j < n && corte > i) fin = corte, sigue = corte + 1;
+            const double lw = bp_campo_ancho(fuente, txt + i, fin - i) * c;
+            const double x = alinea == 1 ? r[0] + 0.5 * (ancho - lw) : alinea == 2 ? r[2] - margen - lw : r[0] + margen;
+            bp_anot_poner(t, "1 0 0 1 %.9g %.9g Tm ", x, y);
+            bp_campo_cadena(t, txt + i, fin - i);
+            i = sigue;
+            y -= salto;
+        }
+    } else {
+        double c = cuerpo;
+        const double w1 = bp_campo_ancho(fuente, txt, n);
+        if (!(c > 0.0)) { /* automático: al alto de la caja y, si no cabe, al ancho */
+            c = (alto - 2.0 * bw - 4.0) / 1.35;
+            if (!peine && w1 > 0.0 && w1 * c > hueco) c = hueco / w1;
+            c = bp_clampd(c, 4.0, 144.0);
+        }
+        const double y = r[1] + 0.5 * alto - 0.35 * c;
+        bp_anot_poner(t, "/%s %.9g Tf %s", bp_campo_nombre[fuente], c, color);
+        if (peine) { /* cada letra, en el centro de su casilla */
+            const double casilla = ancho / (double)tope;
+            for (size_t i = 0; i < n && (int64_t)i < tope; i++) {
+                const double lw = bp_campo_ancho(fuente, txt + i, 1) * c;
+                bp_anot_poner(t, "1 0 0 1 %.9g %.9g Tm ", r[0] + ((double)i + 0.5) * casilla - 0.5 * lw, y);
+                bp_campo_cadena(t, txt + i, 1);
+            }
+        } else {
+            const double lw = w1 * c;
+            const double x = alinea == 1 ? r[0] + 0.5 * (ancho - lw) : alinea == 2 ? r[2] - margen - lw : r[0] + margen;
+            bp_anot_poner(t, "%.9g %.9g Td ", x, y);
+            bp_campo_cadena(t, txt, n);
+        }
+    }
+    bp_anot_poner(t, "ET");
+    *fuentes |= 1u << fuente;
+    return true;
+}
+
+/* El diccionario de una de las fuentes de bp_anot_campo; NULL sin memoria. */
+static bp_val *bp_campo_fuente(bp_arena *arena, int fuente) {
+    const bool simbolos = fuente == BP_CAMPO_ZADB;
+    const int n = simbolos ? 3 : 4;
+    bp_dict_kv *kv = (bp_dict_kv *)bp_arena_alloc(arena, 4 * sizeof(bp_dict_kv));
+    bp_val *v = (bp_val *)bp_arena_alloc(arena, 5 * sizeof(bp_val));
+    if (!kv || !v) return NULL;
+    memset(v, 0, 5 * sizeof(bp_val));
+    v[0] = (bp_val){.type = BP_VAL_NAME, .u.str = {"Font", 4}};
+    v[1] = (bp_val){.type = BP_VAL_NAME, .u.str = {"Type1", 5}};
+    v[2] = (bp_val){.type = BP_VAL_NAME, .u.str = {bp_campo_base[fuente], strlen(bp_campo_base[fuente])}};
+    v[3] = (bp_val){.type = BP_VAL_NAME, .u.str = {"WinAnsiEncoding", 15}};
+    kv[0] = (bp_dict_kv){"Type", &v[0]};
+    kv[1] = (bp_dict_kv){"Subtype", &v[1]};
+    kv[2] = (bp_dict_kv){"BaseFont", &v[2]};
+    kv[3] = (bp_dict_kv){"Encoding", &v[3]};
+    v[4].type = BP_VAL_DICT;
+    v[4].u.dict.kvs = kv;
+    v[4].u.dict.len = n;
+    v[4].u.dict.cap = 4;
+    return &v[4];
+}
