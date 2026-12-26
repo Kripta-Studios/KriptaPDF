@@ -89,12 +89,14 @@ static uint8_t *bp_sitio_leer(bp_doc *doc, bp_arena *arena, const bp_val *stm, c
 }
 
 /* La superficie entera de un grupo que en la de fuera va de (x0, y0) a (x1, y1), en píxeles suyos: por donde no llega al borde de
- * la de fuera, la suya; por donde llega, hasta donde llegaría su /BBox, a lo sumo la de fuera entera. */
-static void bp_c1_entera_grupo(const bp_surface *surf, const bp_surface *fuera, int x0, int y0, const bp_rs_memoria *rs) {
+ * la de fuera, la suya; por donde llega, hasta donde llegaría su /BBox, a lo sumo la de fuera entera. Se da desde su fila baja, que es en
+ * la que empieza lo que se dibuja (rs también). */
+static void bp_c1_entera_grupo(const bp_surface *surf, const bp_surface *fuera, int x0, int y0, const bp_rs_memoria *rs, int baja) {
     double b[4] = {-INFINITY, -INFINITY, INFINITY, INFINITY};
     for (int i = 0; rs && rs->bbox && i < 4; i++) {
         double x, y;
         bp_mat_apply(rs->bbox_ctm, rs->bbox[i & 1 ? 2 : 0], rs->bbox[i & 2 ? 3 : 1], &x, &y);
+        y += baja;
         b[0] = i ? fmin(b[0], x) : x;
         b[1] = i ? fmin(b[1], y) : y;
         b[2] = i ? fmax(b[2], x) : x;
@@ -105,6 +107,8 @@ static void bp_c1_entera_grupo(const bp_surface *surf, const bp_surface *fuera, 
     e[1] = y0 > 0 ? 0.0 : fmin(0.0, fmax(e[1], floor(b[1]) - 1.0));
     e[2] = x0 + surf->w < fuera->w ? surf->w : fmax(surf->w, fmin(e[2] - x0, ceil(b[2]) + 1.0));
     e[3] = y0 + surf->h < fuera->h ? surf->h : fmax(surf->h, fmin(e[3] - y0, ceil(b[3]) + 1.0));
+    e[1] -= baja;
+    e[3] -= baja;
 }
 
 /* Lo que ha dado bp_sitio_leer, en surf, la superficie del grupo, que empieza en (x0, y0) de la de quien lo pinta y tiene
@@ -113,6 +117,9 @@ static void bp_sitio_grupo(bp_doc *doc, bp_arena *arena, const bp_val *stm, cons
                            bp_mat ctm, bp_surface *surf, const bp_surface *fuera, int x0, int y0, int num_threads, int depth) {
     const bp_herencia *her = bp_her_semilla;
     const bp_vt_medidas ventana = bp_vt_entrar(surf);
+    const bp_vt_filas tramo = bp_vt_tramo;
+    const bool movida = bp_vt_movida, en_tramo = bp_vt_en_tramo;
+    bp_vt_tramo = (bp_vt_filas){0, 0};
     if (her && her->capa) {
         bp_vt.w = 0;
         bp_exec_content_stream(doc, arena, datos, n, res, ctm, surf, num_threads, depth);
@@ -128,7 +135,21 @@ static void bp_sitio_grupo(bp_doc *doc, bp_arena *arena, const bp_val *stm, cons
     double pagina[4], entera[4];
     memcpy(pagina, bp_c1_pagina, sizeof(pagina));
     memcpy(entera, bp_c1_entera, sizeof(entera));
-    bp_c1_entera_grupo(surf, fuera, x0, y0, bp_rs_prestada);
+    if (tramo.y1 > 0) {
+        const bp_surface todo = {.w = surf->w, .h = tramo.y1 - tramo.y0};
+        bp_c1_entera_grupo(&todo, fuera, x0, tramo.y0, bp_rs_prestada, y0 - tramo.y0);
+        if (ventana.w == 0) { /* si no, ya se sabe cuáles son allí las matrices */
+            bp_mat m = ctm;
+            m.f += (double)(y0 - tramo.y0);
+            memset(bp_vt_pares, 0, sizeof(bp_vt_pares));
+            bp_vt_base = (bp_vt_par){ctm, m, 1};
+            bp_vt_en_tramo = true;
+        }
+        bp_vt = (bp_vt_medidas){surf->w, surf->h};
+        bp_vt_movida = true;
+    } else {
+        bp_c1_entera_grupo(surf, fuera, x0, y0, bp_rs_prestada, 0);
+    }
     bp_c1_pagina[0] -= x0;
     bp_c1_pagina[1] -= y0;
     bp_c1_pagina[2] -= x0;
@@ -144,6 +165,8 @@ static void bp_sitio_grupo(bp_doc *doc, bp_arena *arena, const bp_val *stm, cons
     memcpy(bp_c1_pagina, pagina, sizeof(pagina));
     memcpy(bp_c1_entera, entera, sizeof(entera));
     bp_vt = ventana;
+    bp_vt_movida = movida;
+    bp_vt_en_tramo = en_tramo;
 }
 
 /* Lo pintado desde que se guardó la orilla, con lo que cubre la /BBox de cada píxel: B + c (D - B), como al componer un grupo

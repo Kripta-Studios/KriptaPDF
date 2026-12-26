@@ -1710,12 +1710,12 @@ static void bp_pintado_sumar(bp_pintado *p, bool todo, const int c[4]) {
     if (c[3] > p->caja[3]) p->caja[3] = c[3];
 }
 
-static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val *form_stm,
-                                      const bp_val *parent_res, bp_mat ctm,
-                                      const float *smask_lum, const uint8_t *clip_mask,
-                                      float alpha, bp_blend_mode bm,
-                                      bp_surface *surf, int num_threads, int depth,
-                                      bool allow_cache) {
+static void bp_form_xobject_dibujar(bp_doc *doc, bp_arena *arena, const bp_val *form_stm,
+                                    const bp_val *parent_res, bp_mat ctm,
+                                    const float *smask_lum, const uint8_t *clip_mask,
+                                    float alpha, bp_blend_mode bm,
+                                    bp_surface *surf, int num_threads, int depth,
+                                    bool allow_cache) {
     const bp_her_quien *quien = bp_her_do;
     bp_her_do = NULL;
     const bool hoja = quien && quien->hoja && !quien->capa && allow_cache && !bp_form_de_varias;
@@ -1765,6 +1765,7 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
     if (en) en->todo = true; /* si no acaba componiendo su textura */
     int entera[4]; /* desde aquí, lo que se decide por el tamaño de la superficie, con el de la página */
     const bool ventana = bp_vt_entera(surf, entera);
+    if (ventana && bp_vt_en_tramo) bp_vt_anotar(bp_vt_empieza(surf, entera, sy0));
     const int ent_w = entera[2], ent_h = entera[3];
 
     const bp_val *form_res = bp_dict_get_resolved(doc, arena, fdict, "Resources");
@@ -1785,7 +1786,7 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
         bp_jt_sin_cupo = false;
         ya = true;
         bp_her_do = quien;
-        bp_render_form_xobject_ex(doc, arena, form_stm, parent_res, ctm, smask_lum, clip_mask, alpha, bm, surf, num_threads, depth, allow_cache);
+        bp_form_xobject_dibujar(doc, arena, form_stm, parent_res, ctm, smask_lum, clip_mask, alpha, bm, surf, num_threads, depth, allow_cache);
         ya = false;
         bp_rs_sin_imagenes = sin_imagenes;
         bp_jt_sin_cupo = sin_cupo;
@@ -2299,6 +2300,18 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
     else if (cached_u8) bp_form_cache_soltar(doc, cached_u8);
     free(temp_f32);
     free(combined_lum);
+}
+
+/* Y al acabar, lo que se gaste vuelve a ser de quien lo pinta (bp_vt_anotar). */
+static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val *form_stm,
+                                      const bp_val *parent_res, bp_mat ctm,
+                                      const float *smask_lum, const uint8_t *clip_mask,
+                                      float alpha, bp_blend_mode bm,
+                                      bp_surface *surf, int num_threads, int depth,
+                                      bool allow_cache) {
+    const bool suyo = bp_vt_libro.suyo;
+    bp_form_xobject_dibujar(doc, arena, form_stm, parent_res, ctm, smask_lum, clip_mask, alpha, bm, surf, num_threads, depth, allow_cache);
+    bp_vt_anotar(suyo);
 }
 
 static bool bp_form_asociativo(bp_blend_mode bm) {

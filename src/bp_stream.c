@@ -6486,11 +6486,8 @@ static void *bp_cajam_obrero(void *arg) {
 }
 
 /* ¿Vale para bp_imagen_caja_mascara una máscara de mw x mh? fina: no mide lo mismo que la imagen. */
-static bool bp_cajam_vale(const bp_doc *doc, bp_mat ctm, bool fina, int64_t mw, int64_t mh) {
-    if (fina && (!(fabs(ctm.a) <= (double)mw) || !(fabs(ctm.d) <= (double)mh) || !bp_caja_paso_vale(mw, mh, ctm))) return false;
-    /* Con la imagen entera, no con lo que se pinta de ella: la elección no puede cambiar con el recorte ni con la ventana. */
-    const double bytes = (fabs(ctm.a) + 2.0) * (fabs(ctm.d) + 2.0) * (5.0 + (fina ? 2.0 : 0.0)) * (double)sizeof(double);
-    return doc->mem_budget_bytes == 0 || bytes <= (double)(doc->mem_budget_bytes / 8u);
+static bool bp_cajam_vale(bp_mat ctm, bool fina, int64_t mw, int64_t mh) {
+    return !fina || (fabs(ctm.a) <= (double)mw && fabs(ctm.d) <= (double)mh && bp_caja_paso_vale(mw, mh, ctm));
 }
 
 /* Un plan con el color y la opacidad de cada píxel de dst_w x dst_h desde (dx0, dy0), a cero; NULL sin memoria. */
@@ -6515,13 +6512,13 @@ static bp_imagen_plan *bp_plan_de_pixeles(int dx0, int dy0, int dst_w, int dst_h
 /* bp_render_masked_worker con reducción, por áreas (bp_cajam_obrero), para una imagen de 8 bits alineada y reducida en
  * los dos ejes, como en bp_imagen_caja, con /SMask o /Mask plantilla (smask, y fina si no mide lo mismo que la imagen) y sin clave de
  * color ni tinta. false sin pintar nada si no se puede. */
-static bool bp_imagen_caja_mascara(const bp_doc *doc, const uint8_t *pixels, size_t pixels_len, size_t row_bytes,
+static bool bp_imagen_caja_mascara(const uint8_t *pixels, size_t pixels_len, size_t row_bytes,
                                    const bp_image_info *info, const bp_image_mask *smask, bool fina, bp_mat ctm,
                                    bp_mat inv, float alpha, bp_blend_mode bm, bp_surface *surf, int dx0, int dy0, int dx1,
                                    int dy1, int hilos) {
     if (!smask || !smask->raw || !bp_caja_medida_vale(info, ctm) || !bp_imagen_caja_vale(info, pixels_len, row_bytes)) return false;
     const int64_t mw = smask->info.img_w, mh = smask->info.img_h;
-    if (!bp_cajam_vale(doc, ctm, fina, mw, mh)) return false;
+    if (!bp_cajam_vale(ctm, fina, mw, mh)) return false;
     const int dst_w = dx1 - dx0, dst_h = dy1 - dy0;
     if (dst_w <= 0 || dst_h <= 0) return true;
     const int tiras = (dst_h - 1) / BP_CAJAM_TIRA + 1;
@@ -6937,7 +6934,7 @@ static int bp_pintar_imagen(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
         bp_lut_muestras(&info, info.tinta, bp_imagen_conversiones(doc, &info, mw, mh, step_x, step_y, lecturas));
         bp_mask_worker_args margs[32];
         if (bp_reducida(step_x, step_y) && smask_on && !has_colorkey && !info.tinta &&
-            bp_imagen_caja_mascara(doc, pixels, pixels_len, row_bytes, &info, &smask, fina, ctm, inv_ctm, alpha, bm, surf,
+            bp_imagen_caja_mascara(pixels, pixels_len, row_bytes, &info, &smask, fina, ctm, inv_ctm, alpha, bm, surf,
                                    dx0, dy0, dx1, dy1, num_threads)) {
             bp_free_image_mask(&smask);
             bp_func_free(info.tinta);
@@ -7126,7 +7123,7 @@ static bool bp_caja_se_espera(bp_doc *doc, bp_arena *arena, const bp_val *img_st
     if (sm && sm->type == BP_VAL_STREAM) {
         const int64_t mw = bp_val_int(bp_dict_get_resolved(doc, arena, sm->u.stream.dict, "Width"), 0);
         const int64_t mh = bp_val_int(bp_dict_get_resolved(doc, arena, sm->u.stream.dict, "Height"), 0);
-        if (!bp_cajam_vale(doc, ctm, mw != info->img_w || mh != info->img_h, mw, mh)) return false;
+        if (!bp_cajam_vale(ctm, mw != info->img_w || mh != info->img_h, mw, mh)) return false;
     }
     const size_t fila = (size_t)info->img_w * (size_t)info->comps;
     return bp_caja_medida_vale(info, ctm) && bp_imagen_caja_vale(info, fila * (size_t)info->img_h, fila);

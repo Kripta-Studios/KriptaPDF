@@ -51,6 +51,33 @@ static void bp_vt_empezar(const bp_render_opts *opts, int w, int h) {
     bp_vt_n_movidos = 0;
 }
 
+/* El grupo que se va a dibujar (bp_sitio_grupo) es un tramo de filas, desde la y0, de uno que en la superficie de fuera va de la fila y0 a la
+ * y1: se decide como en una ventana de él. y1 0: no lo es. */
+typedef struct bp_vt_filas { int y0, y1; } bp_vt_filas;
+static _Thread_local bp_vt_filas bp_vt_tramo;
+static _Thread_local bool bp_vt_en_tramo; /* se dibuja uno, y no en una ventana de la página: los grupos de dentro cobran como en el entero */
+
+/* Lo que gastan de la página los tramos de un grupo. Cada uno empieza con lo que había y cobra entero lo que ve; al acabar, lo de cada
+ * formulario de dentro queda cobrado una vez: en el tramo donde está su primera fila (suyo). */
+typedef struct bp_vt_gasto { int64_t grupos, heredados; } bp_vt_gasto;
+typedef struct bp_vt_apuntes { bp_vt_gasto suma, desde; bool suyo; } bp_vt_apuntes;
+static _Thread_local bp_vt_apuntes bp_vt_libro;
+
+/* Hasta aquí, lo gastado era del tramo si lo decía suyo; lo que sigue, si lo dice este. */
+static void bp_vt_anotar(bool suyo) {
+    if (bp_vt_libro.suyo) {
+        bp_vt_libro.suma.grupos += bp_cupo.grupos - bp_vt_libro.desde.grupos;
+        bp_vt_libro.suma.heredados += bp_cupo.heredados - bp_vt_libro.desde.heredados;
+    }
+    bp_vt_libro.desde = (bp_vt_gasto){bp_cupo.grupos, bp_cupo.heredados};
+    bp_vt_libro.suyo = suyo;
+}
+
+/* ¿Es surf, un tramo del que en ella es e (bp_vt_entera), el de la fila y, o el de esa punta si y se sale del grupo? */
+static bool bp_vt_empieza(const bp_surface *surf, const int e[4], double y) {
+    return (y >= 0.0 || e[1] >= 0) && (y < surf->h || e[1] + e[3] <= surf->h);
+}
+
 /* Lo que sigue se dibuja en surf, un trozo de la superficie en curso, o en una celda si es NULL. Devuelve lo que hay que dejar en
  * bp_vt al acabar. */
 static bp_vt_medidas bp_vt_entrar(const bp_surface *surf) {
