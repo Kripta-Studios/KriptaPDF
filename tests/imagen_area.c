@@ -3,7 +3,8 @@
  * píxel lleva la media de las muestras que pisa (bp_nitida_por_area, bp_stream.c). Con 1 hilo cada imagen se pinta entera al llegar;
  * con más va a la lista y cada franja pinta sus filas. Tiene que salir lo mismo, byte a byte, la página y sus ventanas: con
  * /Decode, con máscara de la misma medida, más fina, más gruesa o de plantilla, con clave de color, al derecho y reflejadas,
- * translúcidas, con un modo de fusión, cortadas por el borde de la página o por recortes, debajo y encima de otras cosas. */
+ * translúcidas, con un modo de fusión, cortadas por el borde de la página o por recortes, debajo y encima de otras cosas. Giradas e
+ * inclinadas, con y sin máscara, las de 1 y 8 bits, que miran antes si todo lo que pisa el píxel es igual, salen como la de 4. */
 #include "prueba.h"
 
 enum { PAGINAS = 24, ANCHO = 800, ALTO = 620, CLASES = 16, IMAGENES = 11, PASOS = 8, VENTANAS = 3 };
@@ -73,6 +74,45 @@ static void pagina(texto *t, int k) {
     }
 }
 
+enum { GL = 500, GW = 301, GH = 223, FORMAS = 5, TIPOS = 4 };
+static int trozo(int x, int y) { return ((x / 23 + y / 17) % 3 == 0) ^ (x % 37 == 5) ^ (y % 41 < 2 && x > 90); }
+static int velo(int x, int y) { return (x / 31 + y / 29) % 3 * 127 + (x % 43 == 7); }
+
+static void giradas(void) {
+    static const int bits[3] = {4, 1, 8};
+    static const char *const en[FORMAS] = {"0 420.3 -311.7 0 391.2 21.4 cm", "0 -420.3 311.7 0 61.3 455.9 cm", "-330.9 0 0 -245.1 401.7 377.3 cm",
+                                           "409.4 23.7 -17.6 303.2 31.3 27.7 cm", "211.3 209.9 -155.5 156.6 221.7 31.1 cm"};
+    static uint8_t una[GL * GL * 4], otra[GL * GL * 4], d[GW * GH];
+    pdf p = {0};
+    pdf_arbol(&p, 3 * FORMAS * TIPOS, 4, 3);
+    for (int y = 0; y < GH; y++)
+        for (int x = 0; x < GW; x++) d[y * GW + x] = (uint8_t)velo(x, y);
+    pdf_flujo(&p, d, sizeof(d), "/Type /XObject /Subtype /Image /Width %d /Height %d /BitsPerComponent 8 /ColorSpace /DeviceGray", GW, GH);
+    for (int k = 0; k < 3 * FORMAS * TIPOS; k++) {
+        const int b = bits[k % 3], tipo = k / 3 % TIPOS; /* sola, con máscara, translúcida, y las dos cosas */
+        pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] /Contents %d 0 R /Resources << /XObject << /I %d 0 R >>"
+                       " /ExtGState << /G << /ca .6 >> >> >> >>", GL, GL, 5 + 3 * k, 6 + 3 * k);
+        char t[200];
+        const int n = snprintf(t, sizeof(t), ".7 .9 .8 rg 0 0 %d 300 re f %s %s /I Do", GL, tipo & 2 ? "/G gs" : "", en[k / 3 / TIPOS]);
+        pdf_flujo(&p, t, (size_t)n, "%s", "");
+        const size_t fila = ((size_t)GW * (size_t)b + 7u) / 8u;
+        memset(d, 0, sizeof(d));
+        for (int y = 0; y < GH; y++)
+            for (int x = 0; x < GW; x++) d[(size_t)y * fila + (size_t)x * (size_t)b / 8u] |= (uint8_t)(trozo(x, y) << (8 - b - x * b % 8));
+        pdf_flujo(&p, d, fila * GH, "/Type /XObject /Subtype /Image /Width %d /Height %d /BitsPerComponent %d " PALETA2 "%s", GW, GH, b,
+                  tipo & 1 ? " /SMask 3 0 R" : "");
+    }
+    pdf_acabar(&p);
+    bp_doc *doc = pdf_abrir(&p);
+    for (int k = 0; k < 3 * FORMAS * TIPOS; k++) {
+        dibujar(doc, k, GL, GL, k % 2 ? 4 : 1, k % 3 ? otra : una);
+        COMPROBAR(k % 3 == 0 || memcmp(una, otra, sizeof(una)) == 0, "forma %d, tipo %d: la de %d bits no sale como la de 4", k / 3 / TIPOS,
+                  k / 3 % TIPOS, bits[k % 3]);
+    }
+    bp_close(doc);
+    pdf_liberar(&p);
+}
+
 int main(void) {
     pdf p = {0};
     pdf_arbol(&p, PAGINAS, 3, 2);
@@ -120,5 +160,6 @@ int main(void) {
         }
     }
     pdf_liberar(&p);
+    giradas();
     return resultado("imagen_area");
 }

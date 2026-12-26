@@ -5026,6 +5026,36 @@ static inline void bp_area_poner(bp_area_caja *c, double sx, double sy, double p
     c->sy = sy;
 }
 
+/* En una imagen de 1 u 8 bits por muestra, la muestra que son todas las que pisa el píxel de centro (sx, sy), y las que roza; -1 si no
+ * son la misma. Es lo corriente en una página escaneada o en un mapa, y ahorra las cuentas de la caja. */
+static inline int bp_area_igual(const uint8_t *raw, size_t row_bytes, int bpc, double sx, double sy, double paso_x, double paso_y, int64_t w,
+                                int64_t h) {
+    const double rx = 0.5 * paso_x + 1e-5, ry = 0.5 * paso_y + 1e-5; /* bp_area_redonda mueve una coordenada mucho menos */
+    int64_t xa = (int64_t)(sx - rx + 8.0) - 8, xb = (int64_t)(sx + rx), ya = (int64_t)(sy - ry + 8.0) - 8, yb = (int64_t)(sy + ry);
+    if (xa < 0) xa = 0;
+    if (ya < 0) ya = 0;
+    if (xb >= w) xb = w - 1;
+    if (yb >= h) yb = h - 1;
+    if (xa > xb || ya > yb || xb - xa > 7) return -1;
+    const uint8_t *q = raw + (size_t)ya * row_bytes, *const fin = raw + (size_t)yb * row_bytes;
+    if (bpc == 8) {
+        const uint8_t una = q[xa];
+        for (; q <= fin; q += row_bytes)
+            for (int64_t x = xa; x <= xb; x++)
+                if (q[x] != una) return -1;
+        return una;
+    }
+    const unsigned todas = (1u << (xb - xa + 1)) - 1u;
+    const int baja = 7 - (int)(xb & 7);
+    unsigned y_todas = todas, alguna = 0;
+    for (; q <= fin; q += row_bytes) {
+        const unsigned v = ((unsigned)q[xa >> 3] << 8 | q[xb >> 3]) >> baja & todas;
+        alguna |= v;
+        y_todas &= v;
+    }
+    return !alguna ? 0 : y_todas == todas ? 1 : -1;
+}
+
 /* La media de esa caja leyendo la tabla de info (kripta_imagen_filas.inc), si bp_indices_en_tabla. */
 static bool bp_indices_en_tabla(const bp_image_info *info, const bp_ps_func *tinta, size_t raw_len, size_t row_bytes);
 static inline void bp_area_tabla(const uint8_t *raw, size_t row_bytes, const bp_image_info *info, const bp_area_caja *c,
@@ -5091,8 +5121,13 @@ static void *bp_render_normal_worker(void *arg) {
                 }
                 bp_media(cnt, sr, sg, sb, sa, &r, &g, &b, &a);
             } else if (por_area) {
-                bp_area_poner(&caja, sx, sy, w->step_x, w->step_y, info->img_w, info->img_h);
-                if (indices) {
+                const int igual = indices && (info->bpc == 1 || info->bpc == 8)
+                    ? bp_area_igual(w->raw, w->row_bytes, info->bpc, sx, sy, w->step_x, w->step_y, info->img_w, info->img_h) : -1;
+                if (igual < 0) bp_area_poner(&caja, sx, sy, w->step_x, w->step_y, info->img_w, info->img_h);
+                if (igual >= 0) { /* lo que daría bp_area_tabla */
+                    const float *l = info->lut + 4 * igual;
+                    r = l[0], g = l[1], b = l[2], a = l[3];
+                } else if (indices) {
                     bp_area_tabla(w->raw, w->row_bytes, info, &caja, &r, &g, &b, &a);
                 } else {
                     float sr = 0, sg = 0, sb = 0, sa = 0;
@@ -5604,6 +5639,10 @@ static void *bp_render_masked_worker(void *arg) {
     bool downsample = bp_reducida(w->step_x, w->step_y);
     const bool por_area = bp_nitida_por_area(info, w->step_x, w->step_y);
     const bool indices = por_area && bp_mask_indices(w);
+    /* ¿Están la muestra de la imagen y la de su máscara, si es de su medida, en sus tablas? */
+    const bool una = por_area && !w->colorkey && (info->bpc == 1 || info->bpc == 8) && w->native_w == info->img_w && w->native_h == info->img_h &&
+                     bp_indices_en_tabla(info, info->tinta, w->raw_len, w->row_bytes) &&
+                     (!mascara || (mascara->info.img_w == w->native_w && mascara->info.img_h == w->native_h && bp_mascara_en_tabla(mascara)));
     bp_area_caja caja = {0};
     const int en_x = info->en_x, en_y = info->en_y;
     bp_pincel pincel;
@@ -5655,6 +5694,22 @@ static void *bp_render_masked_worker(void *arg) {
                 }
                 bp_media(cnt, sr, sg, sb, sa, &r, &g, &b, &a);
             } else if (por_area) {
+                if (una) { /* lo que saldría abajo: nada si no se pinta ninguna, y si son todas la misma, su color */
+                    float alfa = 1.0f;
+                    int q = 0;
+                    if (mascara) {
+                        q = bp_area_igual(mascara->raw, mascara->row_bytes, 8, sx, sy, w->step_x, w->step_y, w->native_w, w->native_h);
+                        if (q >= 0) alfa = bp_clampf(mascara->info.lut[4 * q + (mascara->stencil ? 3 : 0)], 0.0f, 1.0f);
+                        if (!(alfa > 0.0f)) continue;
+                    }
+                    const int igual = q < 0 ? -1 : bp_area_igual(w->raw, w->row_bytes, info->bpc, sx, sy, w->step_x, w->step_y, w->native_w, w->native_h);
+                    if (igual >= 0) {
+                        const float *l = info->lut + 4 * igual;
+                        r = l[0], g = l[1], b = l[2], a = l[3];
+                        a *= alfa;
+                        goto hecho;
+                    }
+                }
                 bp_area_poner(&caja, sx, sy, w->step_x, w->step_y, w->native_w, w->native_h);
                 if (indices) {
                     bp_area_tabla(w->raw, w->row_bytes, info, &caja, &r, &g, &b, &a);
@@ -5679,6 +5734,7 @@ static void *bp_render_masked_worker(void *arg) {
                         bp_media(1, sr, sg, sb, sa, &r, &g, &b, &a);
                     }
                 }
+            hecho:
                 a = fminf(a, 1.0f);
             } else if (use_nearest) {
                 int64_t ix = (int64_t)floor(sx);
