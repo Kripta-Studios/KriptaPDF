@@ -616,8 +616,18 @@ typedef struct bp_form_cache_entry {
     int *directos, n_directos;
     bp_her_lista *lista;       /* o NULL, como en una ficha */
     int8_t agotada;            /* 1: se dibujó con BP_HER_TRABAJO pasado; 0: sin pasar; -1: da igual */
+    unsigned huella;           /* de lo que tiene que coincidir (bp_form_huella) */
+    int sig, sig_px;           /* las siguientes de sus dos cubos, o -1 (bp_form_indice) */
 } bp_form_cache_entry;
+
+/* Dónde está cada textura en form_cache: por su huella y por su rgba. Las de un cubo, en el orden en que están en form_cache. */
+enum { BP_FORM_CUBOS = 1024 };
+typedef struct bp_form_indice {
+    int ini[2 * BP_FORM_CUBOS], fin[2 * BP_FORM_CUBOS]; /* -1: vacío */
+} bp_form_indice;
 size_t bp_form_bytes(const bp_form_cache_entry *e); /* lo que ocupa llena, con su lista */
+struct bp_doc;
+void bp_form_indice_rehacer(struct bp_doc *doc); /* con cache_mu, tras mover entradas de form_cache o quitarles su textura */
 
 /* Shading render cache entry (e.g. reused Type 5 mesh in SMask) */
 typedef struct bp_shading_cache_entry {
@@ -691,6 +701,9 @@ struct bp_doc {
     size_t bordes_bytes; /* de kripta_formulario_bordes.inc, en todos los hilos */
     size_t form_cache_bytes;
     unsigned form_dibujadas; /* texturas de formularios dibujadas, guardadas o no; solo lo leen las pruebas */
+    bp_form_indice *form_indice; /* o NULL: aún no hay ninguna */
+    int form_llenas;         /* las que tienen textura */
+    bool form_deben;         /* alguna puede deber (bp_form_cache_entry.debe) */
     bool form_cache_amplia; /* se han tenido que rehacer texturas expulsadas: caben más (bp_form_hacer_sitio) */
 
     bp_shading_cache_entry *sh_cache;

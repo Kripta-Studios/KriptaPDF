@@ -377,7 +377,7 @@ static void bp_form_devolver(bp_doc *doc, const bp_form_cuenta *c) {
     pthread_mutex_lock(&doc->cache_mu);
     for (int i = 0; i < doc->form_cache_len; i++) {
         bp_form_cache_entry *e = &doc->form_cache[i];
-        if (e->de_pagina == bp_cupo.pagina && e->hasta > c->hora) e->debe = true;
+        if (e->de_pagina == bp_cupo.pagina && e->hasta > c->hora) e->debe = doc->form_deben = true;
     }
     pthread_mutex_unlock(&doc->cache_mu);
 }

@@ -3131,6 +3131,7 @@ void bp_trim_caches(bp_doc *doc) {
         }
     }
     doc->form_cache_len = formularios;
+    bp_form_indice_rehacer(doc);
     int mallas = 0;
     for (int i = 0; i < doc->sh_cache_len; i++) {
         if (doc->sh_cache[i].usos > 0) doc->sh_cache[mallas++] = doc->sh_cache[i];
@@ -3187,6 +3188,7 @@ void bp_close(bp_doc *doc) {
         free(doc->form_cache[i].memo.lista);
     }
     free(doc->form_cache);
+    free(doc->form_indice);
 
     for (int i = 0; i < doc->sh_cache_len; i++) {
         free(doc->sh_cache[i].rgba);

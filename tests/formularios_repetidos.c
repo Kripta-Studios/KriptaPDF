@@ -250,11 +250,92 @@ static void expulsada(void) {
     pdf_liberar(&p);
 }
 
+/* Muchas texturas usadas por turnos: GRUPOS formularios con las mismas COLORES copias de otro, cada una de su color. La que se expulsa es la que
+ * hace falta después, así que si no caben todas se dibujan una vez por formulario. */
+static void por_turnos(void) {
+    enum { COLORES = 1000, GRUPOS = 6 };
+    pdf p = {0};
+    texto t = {0};
+    pdf_arbol(&p, 1, 3, 1);
+    pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 408 576] /Contents 4 0 R /Resources 5 0 R >>");
+    for (int v = 0; v < 2; v++)
+        for (int i = 0; i < GRUPOS; i++) poner(&t, "q 1 0 0 1 %d %d cm /A%d Do Q\n", i % 3 * 130, i / 3 * 200 + v * 20, i);
+    pdf_contenido(&p, t.b);
+    free(t.b);
+    t = (texto){0};
+    poner(&t, "<< /XObject << /B 6 0 R");
+    for (int i = 0; i < GRUPOS; i++) poner(&t, " /A%d %d 0 R", i, 7 + i);
+    poner(&t, " >> >>");
+    pdf_objeto(&p, "%s", t.b);
+    free(t.b);
+    pdf_flujo(&p, "0 0 3 3 re f", 12, "/Type /XObject /Subtype /Form /BBox [0 0 3 3]");
+    t = (texto){0};
+    for (int i = 0; i < COLORES; i++) poner(&t, "q .%02d .%02d .7 rg 1 0 0 1 %d %d cm /B Do Q\n", i % 100, i / 100, i % 40 * 3, i / 40 * 4);
+    for (int i = 0; i < GRUPOS; i++) pdf_flujo(&p, t.b, strlen(t.b), "/Type /XObject /Subtype /Form /BBox [0 0 120 160] /Resources 5 0 R");
+    free(t.b);
+    pdf_acabar(&p);
+    for (int h = 1; h <= 4; h += 3) {
+        bp_doc *d = pdf_abrir(&p);
+        dibujar(d, 0, W, H, h, una);
+        const unsigned n = __atomic_load_n(&d->form_dibujadas, __ATOMIC_RELAXED);
+        COMPROBAR(n < 2 * COLORES, "por turnos, con %d hilos: %u texturas dibujadas, y hay %d distintas", h, n, COLORES + GRUPOS);
+        dibujar(d, 0, W, H, h, otra);
+        iguales("por turnos", h, "repetida");
+        bp_close(d);
+    }
+    pdf_liberar(&p);
+}
+
+/* NIVELES formularios grandes uno dentro de otro, cada uno dos veces en el siguiente y con COLORES copias de otro, que llegan al tope de lo que
+ * hereda la página (kripta_herencia_cuenta.inc): al repetirla hay que rehacer los de debajo, que ya se han expulsado porque no caben. La que
+ * se rehace no puede ser la primera que se expulse después, o se rehace por cada copia. */
+static void torre(void) {
+    enum { NIVELES = 40, COLORES = 400, COPIAS = 9, LADO = 1000 };
+    const size_t bytes = (size_t)LADO * LADO * 4;
+    uint8_t *a = (uint8_t *)malloc(bytes), *b = (uint8_t *)malloc(bytes);
+    if (!a || !b) exit(2);
+    pdf p = {0};
+    texto t = {0};
+    pdf_arbol(&p, 1, 3, 1);
+    pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 560] /Contents 4 0 R /Resources 5 0 R >>");
+    for (int i = 0; i < COPIAS; i++) poner(&t, "q 1 0 0 1 %d %d cm /T%d Do Q\n", 7 * i, 3 * i, NIVELES - 1 - i % 3);
+    pdf_contenido(&p, t.b);
+    free(t.b);
+    t = (texto){0};
+    poner(&t, "<< /XObject << /B 6 0 R");
+    for (int i = 0; i < NIVELES; i++) poner(&t, " /T%d %d 0 R", i, 7 + i);
+    poner(&t, " >> >>");
+    pdf_objeto(&p, "%s", t.b);
+    free(t.b);
+    pdf_flujo(&p, "1 1 4 4 re f", 12, "/Type /XObject /Subtype /Form /BBox [0 0 8 8]");
+    for (int k = 0; k < NIVELES; k++) {
+        t = (texto){0};
+        for (int i = 0; i < COLORES; i++) poner(&t, "0 .%d%05d 0 rg /B Do\n", i % 9, k * COLORES + i);
+        if (k) poner(&t, "/T%d Do q 1 0 0 1 9 9 cm /T%d Do Q", k - 1, k - 1);
+        pdf_flujo(&p, t.b, strlen(t.b), "/Type /XObject /Subtype /Form /BBox [0 0 200 200] /Resources 5 0 R");
+        free(t.b);
+    }
+    pdf_acabar(&p);
+    bp_doc *d = pdf_abrir(&p);
+    dibujar(d, 0, LADO, LADO, 1, a);
+    const unsigned n = __atomic_load_n(&d->form_dibujadas, __ATOMIC_RELAXED);
+    dibujar(d, 0, LADO, LADO, 1, b);
+    const unsigned m = __atomic_load_n(&d->form_dibujadas, __ATOMIC_RELAXED) - n;
+    COMPROBAR(m <= n, "torre: %u texturas la primera vez y %u al repetir", n, m);
+    COMPROBAR(memcmp(a, b, bytes) == 0, "torre: repetida sale distinta");
+    bp_close(d);
+    pdf_liberar(&p);
+    free(a);
+    free(b);
+}
+
 int main(void) {
     mas_de_los_que_caben();
     lista_llena();
     muchas_texturas(400, false);
     muchas_texturas(900, true);
     expulsada();
+    por_turnos();
+    torre();
     return resultado("formularios_repetidos");
 }

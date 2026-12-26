@@ -709,7 +709,58 @@ static int bp_form_contexto(void) {
 
 /* Una textura que valdría, pero se ha expulsado (id 0: no la hay). repetir: ya valía en la página, y ahora podría salir de otra forma.
  * bordes: está, pero esta copia se compone con sus bordes y hay que dibujarla; igual que ella, o lo de dentro iría por otro camino. */
-typedef struct { unsigned id; bool repetir, bordes; bp_form_memo memo; } bp_form_falta;
+typedef struct { unsigned id, huella; bool repetir, bordes; bp_form_memo memo; } bp_form_falta;
+
+/* De lo que tiene que ser igual bit a bit para que valga una textura. */
+static unsigned bp_form_huella(int obj_num, int contexto, int w, int h, const uint8_t *clave, int n_clave) {
+    uint64_t r = bp_hc_mezcla(bp_hc_resumen(clave, n_clave), (uint64_t)(uint32_t)obj_num << 32 | (uint32_t)contexto);
+    r = bp_hc_mezcla(r, (uint64_t)(uint32_t)w << 32 | (uint32_t)h);
+    return (unsigned)(r >> 32);
+}
+
+static inline int bp_form_cubo_px(const uint8_t *rgba) {
+    return BP_FORM_CUBOS + (int)((bp_hc_mezcla(0, (uint64_t)(uintptr_t)rgba) >> 32) % BP_FORM_CUBOS);
+}
+
+/* La primera de form_cache con esa huella, o -1; las demás, por sig. */
+static inline int bp_form_primera(const bp_doc *doc, unsigned huella) { return doc->form_indice ? doc->form_indice->ini[huella % BP_FORM_CUBOS] : -1; }
+
+/* La que tiene rgba, o NULL. */
+static bp_form_cache_entry *bp_form_de(bp_doc *doc, const uint8_t *rgba) {
+    int i = doc->form_indice && rgba ? doc->form_indice->ini[bp_form_cubo_px(rgba)] : -1;
+    while (i >= 0 && doc->form_cache[i].rgba != rgba) i = doc->form_cache[i].sig_px;
+    return i >= 0 ? &doc->form_cache[i] : NULL;
+}
+
+/* La entrada i acaba de recibir su rgba. */
+static void bp_form_indice_px(bp_doc *doc, int i) {
+    bp_form_indice *x = doc->form_indice;
+    const int c = bp_form_cubo_px(doc->form_cache[i].rgba);
+    doc->form_cache[i].sig_px = -1;
+    if (x->ini[c] < 0) x->ini[c] = i;
+    else doc->form_cache[x->fin[c]].sig_px = i;
+    x->fin[c] = i;
+    doc->form_llenas++;
+}
+
+/* La entrada i es la última de form_cache. */
+static void bp_form_indice_poner(bp_doc *doc, int i) {
+    bp_form_indice *x = doc->form_indice;
+    const unsigned c = doc->form_cache[i].huella % BP_FORM_CUBOS;
+    doc->form_cache[i].sig = doc->form_cache[i].sig_px = -1;
+    if (x->ini[c] < 0) x->ini[c] = i;
+    else doc->form_cache[x->fin[c]].sig = i;
+    x->fin[c] = i;
+    if (doc->form_cache[i].rgba) bp_form_indice_px(doc, i);
+}
+
+/* Las entradas se han movido, o alguna ha perdido su textura. */
+void bp_form_indice_rehacer(bp_doc *doc) {
+    doc->form_llenas = 0;
+    if (!doc->form_indice) return;
+    memset(doc->form_indice, 0xff, sizeof(*doc->form_indice)); /* -1 */
+    for (int i = 0; i < doc->form_cache_len; i++) bp_form_indice_poner(doc, i);
+}
 
 /* La textura guardada de w × h del formulario obj_num, con esos recursos y esa clave, que abarca bbox (en su espacio), en uso hasta
  * bp_form_cache_soltar, o NULL. Con con_bordes a 1, solo si se sabe que no los tiene; a 2, o si no se componen. Si la que vale se ha
@@ -725,11 +776,12 @@ static uint8_t *bp_form_cache_lookup(bp_doc *doc, int obj_num, int recursos, int
     bp_form_cache_entry *vale = NULL;
     bool bordes = false;
     const int contexto = bp_form_contexto();
+    const unsigned huella = bp_form_huella(obj_num, contexto, cw, ch, clave, n_clave);
     for (int vuelta = 0; vuelta < 2 && !vale; vuelta++) { /* primero, las que ya han valido en esta página: la que valió antes */
         unsigned desde = 0;
-        for (int i = 0; i < doc->form_cache_len; i++) {
+        for (int i = bp_form_primera(doc, huella); i >= 0; i = doc->form_cache[i].sig) {
             bp_form_cache_entry *e = &doc->form_cache[i];
-            if (e->obj_num != obj_num || e->contexto != contexto || !bp_hc_toca(e) || e->w != cw || e->h != ch || e->muestras != muestras ||
+            if (e->huella != huella || e->obj_num != obj_num || e->contexto != contexto || !bp_hc_toca(e) || e->w != cw || e->h != ch || e->muestras != muestras ||
                 (e->recursos != 0 && e->recursos != recursos) || !bp_form_misma_region(e->bbox, bbox) || !bp_form_misma_clave(e, clave, n_clave)) {
                 continue;
             }
@@ -752,6 +804,7 @@ static uint8_t *bp_form_cache_lookup(bp_doc *doc, int obj_num, int recursos, int
             if (falta->memo.lista) {
                 if (n) memcpy(falta->memo.lista, vale->memo.lista, n);
                 falta->id = vale->memo.id;
+                falta->huella = huella;
                 falta->repetir = vuelta == 0;
                 falta->bordes = bordes;
                 if (!bordes && vuelta == 0) doc->form_cache_amplia = true;
@@ -776,8 +829,9 @@ static uint8_t *bp_form_cache_lookup(bp_doc *doc, int obj_num, int recursos, int
 #define BP_FORM_CACHE_MAX_ENTRY_BYTES (16u * 1024u * 1024u)
 #define BP_FORM_CACHE_MAX_TOTAL_BYTES (32u * 1024u * 1024u)
 #define BP_FORM_CACHE_AMPLIA (128u * 1024u * 1024u) /* cuando ya se ha rehecho alguna: rehacer una puede ser rehacer todas las de dentro */
-#define BP_FORM_CACHE_ENTRADAS 512 /* se busca una a una */
-#define BP_FORM_CACHE_FICHAS 2048 /* con las expulsadas */
+#define BP_FORM_CACHE_ENTRADAS 8192
+#define BP_FORM_CACHE_FICHAS 16384 /* con las expulsadas */
+#define BP_FORM_CACHE_TANDA 512 /* con más, se expulsa de golpe una de cada ocho: cada vez se recorren todas */
 /* Muestras por píxel de la página, en cada eje, con que se dibuja la textura de un formulario. */
 #define BP_FORM_MUESTRAS 2.0
 /* Los grupos cuyo contenido funde otros formularios, colocados sobre la página, se componen a BP_FORM_SOBRE muestras por
@@ -800,12 +854,8 @@ static inline bp_form_antes bp_form_empezar(void) {
 
 static void bp_form_cache_soltar(bp_doc *doc, const uint8_t *rgba) {
     pthread_mutex_lock(&doc->cache_mu);
-    for (int i = doc->form_cache_len - 1; i >= 0; i--) {
-        if (doc->form_cache[i].rgba == rgba) {
-            doc->form_cache[i].usos--;
-            break;
-        }
-    }
+    bp_form_cache_entry *e = bp_form_de(doc, rgba);
+    if (e) e->usos--;
     pthread_mutex_unlock(&doc->cache_mu);
 }
 
@@ -833,6 +883,8 @@ static bool bp_form_hacer_sitio(bp_doc *doc, size_t bytes, int nuevas) {
         }
     }
     if (bytes > max_total) return false;
+    if (doc->form_cache_len + nuevas <= BP_FORM_CACHE_FICHAS && doc->form_llenas + nuevas <= BP_FORM_CACHE_ENTRADAS &&
+        doc->form_cache_bytes + bytes <= max_total) return true;
     int sobran = doc->form_cache_len + nuevas - BP_FORM_CACHE_FICHAS, llenas = nuevas - BP_FORM_CACHE_ENTRADAS; /* de más */
     /* Las que alguien lee no se pueden echar, y no cuentan: el lienzo diferido las tiene hasta que pinta, y si llenaran la caché ninguna otra
      * se guardaría; con formularios unos dentro de otros, cada nivel dibujaría otra vez todos los de dentro. Su tope es bp_form_en_uso_llenan. */
@@ -854,6 +906,13 @@ static bool bp_form_hacer_sitio(bp_doc *doc, size_t bytes, int nuevas) {
         n_libres++;
     }
     if (n_libres < sobran || n_llenas < llenas || doc->form_cache_bytes - libres + bytes > max_total) return false;
+    if (n_libres > BP_FORM_CACHE_TANDA) {
+        if (sobran > 0) sobran = sobran + n_libres / 8 < n_libres ? sobran + n_libres / 8 : n_libres;
+        if (n_llenas > BP_FORM_CACHE_TANDA) {
+            if (llenas > 0) llenas = llenas + n_llenas / 8 < n_llenas ? llenas + n_llenas / 8 : n_llenas;
+            if (doc->form_cache_bytes + bytes > max_total) max_total -= max_total / 8 < max_total - bytes - (doc->form_cache_bytes - libres) ? max_total / 8 : 0;
+        }
+    }
     for (int i = 0; i < doc->form_cache_len; i++) {
         bp_form_cache_entry *e = &doc->form_cache[i];
         const bool sobra = e->usos == 0 && sobran > 0;
@@ -875,6 +934,7 @@ static bool bp_form_hacer_sitio(bp_doc *doc, size_t bytes, int nuevas) {
         }
     }
     doc->form_cache_len = quedan;
+    bp_form_indice_rehacer(doc);
     return true;
 }
 
@@ -892,28 +952,47 @@ static bool bp_form_en_uso_llenan(bp_doc *doc) {
     return n > tope;
 }
 
-/* rgba es la textura expulsada f, dibujada otra vez: vuelve a su sitio, en uso. NULL si no cabe o si ya no lo tiene (*ficha, false). */
+/* Dónde está la que falta, o -1. */
+static int bp_form_ficha(const bp_doc *doc, const bp_form_falta *f) {
+    int i = bp_form_primera(doc, f->huella);
+    while (i >= 0 && doc->form_cache[i].memo.id != f->id) i = doc->form_cache[i].sig;
+    return i;
+}
+
+/* La entrada i pasa a ser la más nueva: si se quedara la primera, la siguiente que se guardara la expulsaría otra vez, y con formularios unos
+ * dentro de otros habría que rehacerla por cada copia. Devuelve dónde queda. */
+static int bp_form_al_final(bp_doc *doc, int i) {
+    const int fin = doc->form_cache_len - 1;
+    if (i == fin) return i;
+    const bp_form_cache_entry e = doc->form_cache[i];
+    memmove(&doc->form_cache[i], &doc->form_cache[i + 1], (size_t)(fin - i) * sizeof(e));
+    doc->form_cache[fin] = e;
+    bp_form_indice_rehacer(doc);
+    return fin;
+}
+
+/* rgba es la textura expulsada f, dibujada otra vez: se queda en su ficha, en uso. NULL si no cabe o si ya no lo tiene (*ficha, false). */
 static uint8_t *bp_form_cache_llenar(bp_doc *doc, const bp_form_falta *f, int cw, int ch, uint8_t *rgba, bp_hc_cierre *her, bool *ficha) {
     const size_t bytes = bp_tex_bytes(cw, ch) + bp_hc_bytes(her->lista);
     uint8_t *hay = NULL;
     pthread_mutex_lock(&doc->cache_mu);
-    int i = 0;
-    while (i < doc->form_cache_len && doc->form_cache[i].memo.id != f->id) i++;
-    if (i < doc->form_cache_len && !doc->form_cache[i].rgba && bp_form_hacer_sitio(doc, bytes, 0)) {
-        i = 0; /* las de antes se han podido mover */
-        while (i < doc->form_cache_len && doc->form_cache[i].memo.id != f->id) i++;
-        if (i < doc->form_cache_len) {
+    int i = bp_form_ficha(doc, f);
+    if (i >= 0 && !doc->form_cache[i].rgba && bp_form_hacer_sitio(doc, bytes, 0)) {
+        i = bp_form_ficha(doc, f); /* las de antes se han podido mover */
+        if (i >= 0) {
+            i = bp_form_al_final(doc, i);
             doc->form_cache[i].rgba = rgba;
+            bp_form_indice_px(doc, i);
             bp_form_con_pagos(&doc->form_cache[i], her);
             doc->form_cache_bytes += bytes;
             hay = rgba;
         }
-    } else if (i < doc->form_cache_len && doc->form_cache[i].rgba) { /* otro hilo se ha adelantado */
+    } else if (i >= 0 && doc->form_cache[i].rgba) { /* otro hilo se ha adelantado */
         hay = doc->form_cache[i].rgba;
         free(rgba);
     }
     if (hay) doc->form_cache[i].usos++;
-    *ficha = i < doc->form_cache_len;
+    *ficha = i >= 0;
     pthread_mutex_unlock(&doc->cache_mu);
     return hay;
 }
@@ -937,11 +1016,13 @@ static uint8_t *bp_form_cache_insert(bp_doc *doc, int obj_num, int recursos, int
     bp_form_memo memo = {.desde = antes.orden, .hasta = bp_memo_orden()};
     const bool en_todas = bp_cupo.usos - antes.usos == bp_memo.usos - antes.usos_memo + (bp_hc.veces - antes.usos_her) && !bp_dec_a_medias(doc) &&
                           bp_memo_resumir(antes.orden, antes.directos, &memo);
+    const int contexto = bp_form_contexto();
+    const unsigned huella = bp_form_huella(obj_num, contexto, cw, ch, clave, n_clave);
     pthread_mutex_lock(&doc->cache_mu);
     /* Check if another thread inserted while we rendered; una que depende de la página, solo si ya ha valido en esta */
-    for (int i = 0; i < doc->form_cache_len; i++) {
+    for (int i = bp_form_primera(doc, huella); i >= 0; i = doc->form_cache[i].sig) {
         bp_form_cache_entry *e = &doc->form_cache[i];
-        if (e->rgba && e->obj_num == obj_num && e->contexto == bp_form_contexto() && e->w == cw && e->h == ch && e->muestras == muestras &&
+        if (e->rgba && e->huella == huella && e->obj_num == obj_num && e->contexto == contexto && e->w == cw && e->h == ch && e->muestras == muestras &&
             (e->recursos == 0 || e->recursos == recursos) && bp_form_misma_region(e->bbox, bbox) &&
             bp_form_misma_clave(e, clave, n_clave) && e->rt_gasto == gasto && e->sin_bordes == sin_bordes && e->fuera == fuera && e->agotada == her->agotada &&
             (e->memo.id == 0 ? memo.id == 0 : bp_memo_valida(e->memo.id) >= 0) && bp_form_misma_pagina(e)) {
@@ -976,7 +1057,9 @@ static uint8_t *bp_form_cache_insert(bp_doc *doc, int obj_num, int recursos, int
         doc->form_cache_cap = new_cap;
     }
     uint8_t *copia = n_clave > 0 ? (uint8_t *)malloc((size_t)n_clave) : NULL;
-    if (n_clave > 0 && !copia) {
+    if (!doc->form_indice && (doc->form_indice = (bp_form_indice *)malloc(sizeof(bp_form_indice))) != NULL) bp_form_indice_rehacer(doc);
+    if (!doc->form_indice || (n_clave > 0 && !copia)) {
+        free(copia);
         pthread_mutex_unlock(&doc->cache_mu);
         free(memo.lista);
         *owns_out = true;
@@ -995,7 +1078,8 @@ static uint8_t *bp_form_cache_insert(bp_doc *doc, int obj_num, int recursos, int
     e->usos = 1;
     e->sin_bordes = sin_bordes;
     e->alto = bp_form_alto + 1;
-    e->contexto = bp_form_contexto();
+    e->contexto = contexto;
+    e->huella = huella;
     e->fuera = fuera;
     e->pagina = en_todas ? 0u : bp_cupo.pagina;
     e->memo = memo;
@@ -1011,6 +1095,7 @@ static uint8_t *bp_form_cache_insert(bp_doc *doc, int obj_num, int recursos, int
         e->usos = 0;
         *owns_out = true;
     }
+    bp_form_indice_poner(doc, doc->form_cache_len - 1);
     pthread_mutex_unlock(&doc->cache_mu);
     return rgba;
 }
@@ -1431,9 +1516,7 @@ static void bp_form_apuntar(bp_doc *doc, const uint8_t *rgba, const bp_form_cuen
     const bp_form_cuenta ya = bp_form_cuenta_abrir();
     const bp_form_gasto *a = &ya.gasto, *b = &c->gasto;
     pthread_mutex_lock(&doc->cache_mu);
-    int k = doc->form_cache_len - 1;
-    while (k >= 0 && doc->form_cache[k].rgba != rgba) k--;
-    bp_form_cache_entry *e = k >= 0 ? &doc->form_cache[k] : NULL;
+    bp_form_cache_entry *e = bp_form_de(doc, rgba);
     if (e && !(e->debe && e->de_pagina != bp_cupo.pagina)) { /* la de otra página que la debe es suya */
         e->gasto = (bp_form_gasto){a->grupos - b->grupos, a->heredados - b->heredados, a->smask - b->smask, a->smask_tope - b->smask_tope,
                                    a->inl - b->inl, a->patrones - b->patrones, a->guiones - b->guiones, a->trabajo - b->trabajo,
@@ -1448,7 +1531,7 @@ static void bp_form_apuntar(bp_doc *doc, const uint8_t *rgba, const bp_form_cuen
         e->desde = c->hora;
         e->hasta = ++bp_form_reloj;
         const uint64_t largo = e->hasta - e->desde;
-        for (int i = 0; i < doc->form_cache_len; i++) {
+        for (int i = 0; doc->form_deben && i < doc->form_cache_len; i++) {
             bp_form_cache_entry *x = &doc->form_cache[i];
             if (!x->debe || !bp_form_entre(x, e->desde, e->hasta)) continue;
             x->desde += largo;
