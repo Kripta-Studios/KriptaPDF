@@ -142,6 +142,46 @@ static int cada_pagina_en_su_sitio(int niveles, int hojas) {
     return hechas;
 }
 
+/* Un JPEG de una tinta que sale dos veces en la página 1, y queda guardado, y una en la 2. Falle lo que falle en la 1, después la 2 sale
+ * bien: ni leído como RGB ni a medias. */
+static int jpeg_guardado(void) {
+    static const char hex[] = /* liso, de 8 x 8 y una componente (jpeg_espacios.c) */
+        "FFD8FFDB0043000101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101"
+        "0101010101010101010101010101010101FFC0000B080008000801011100FFC4001400010000000000000000000000000000000AFFC4"
+        "0014100100000000000000000000000000000000FFDA0008010100003F00480FFFD9";
+    static uint8_t bien[60 * 60 * 4], im[60 * 60 * 4];
+    uint8_t jpg[1024];
+    const size_t nj = de_hex(hex, jpg, sizeof(jpg));
+    pdf p = {0};
+    pdf_arbol(&p, 2, 4, 2);
+    pdf_flujo(&p, jpg, nj, "/Type /XObject /Subtype /Image /Width 8 /Height 8 /BitsPerComponent 8 /Filter /DCTDecode"
+              " /ColorSpace [/Separation /Tinta /DeviceRGB << /FunctionType 2 /Domain [0 1] /C0 [1 1 1] /C1 [0 0.3 0.7] /N 1 >>]");
+    for (int i = 0; i < 2; i++) {
+        pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 60 60] /Contents %d 0 R /Resources << /XObject << /I 3 0 R >> >> >>", 5 + 2 * i);
+        pdf_contenido(&p, i ? "q 50 0 0 50 5 5 cm /I Do Q" : "q 20 0 0 20 5 5 cm /I Do Q q 20 0 0 20 30 30 cm /I Do Q");
+    }
+    pdf_acabar(&p);
+    bp_doc *d = pdf_abrir(&p);
+    dibujar(d, 1, 60, 60, 1, bien);
+    bp_close(d);
+    int hechas = 0, total = 1 << 30;
+    seguidas = 0;
+    for (cual = 0; cual < total; cual++, hechas++) {
+        d = pdf_abrir(&p);
+        bp_render_opts opc = {0};
+        opc.num_threads = 1;
+        cuenta = 0;
+        __atomic_store_n(&activo, 1, __ATOMIC_RELAXED);
+        (void)bp_render_page(d, 0, 60, 60, &opc, im);
+        (void)acaba(true, &total);
+        dibujar(d, 1, 60, 60, 1, im);
+        COMPROBAR(memcmp(im, bien, sizeof(im)) == 0, "reserva %d sin memoria: el JPEG guardado queda mal para la página 2", cual);
+        bp_close(d);
+    }
+    pdf_liberar(&p);
+    return hechas;
+}
+
 int main(void) {
     /* Recortes y rellenos seguidos, que van en un lote; nombres, cadenas y listas. */
     texto c = {0};
@@ -183,6 +223,9 @@ int main(void) {
     const int arboles = cada_pagina_en_su_sitio(24, 1) + cada_pagina_en_su_sitio(24, 3) + cada_pagina_en_su_sitio(2, 90);
     printf("sin_memoria: %d índices de páginas\n", arboles);
     COMPROBAR(arboles > 20, "solo %d índices", arboles);
+    const int imagenes = jpeg_guardado();
+    printf("sin_memoria: %d veces el JPEG guardado\n", imagenes);
+    COMPROBAR(imagenes > 10, "solo %d veces", imagenes);
     free(c.b);
     pdf_liberar(&doc);
     return fallos != 0;

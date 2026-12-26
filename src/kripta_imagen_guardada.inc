@@ -74,8 +74,15 @@ static bool bp_muestras_jpeg(bp_doc *doc, bp_arena *arena, const bp_val *stm, co
          * CMYK de Adobe; si hay que invertir, lo dice el /Decode (8.9.5.2). */
         /* En Indexed, Lab, Separation o DeviceN las muestras del JPEG son las de su espacio, y no gris o RGB; y la clave
          * de color de una imagen gris es de una componente. */
-        if (info->cs_type == BP_CS_INDEXED || info->cs_type == BP_CS_LAB || info->transformacion || (clave && comps == 1))
-            m->propias = stbi_info_from_memory(d, n, &m->w, &m->h, &m->ch) && m->ch == comps;
+        if (info->cs_type == BP_CS_INDEXED || info->cs_type == BP_CS_LAB || info->transformacion || (clave && comps == 1)) {
+            if (!stbi_info_from_memory(d, n, &m->w, &m->h, &m->ch)) { /* rota, o sin memoria: no se toma por RGB ni se guarda así */
+                free(d);
+                m->px = NULL;
+                m->n = 0;
+                return false;
+            }
+            m->propias = m->ch == comps;
+        }
         pide = comps == 4 ? 4 : m->propias ? comps : 3;
         stbi__color_transform_pdf = bp_color_transform(doc, arena, stm->u.stream.dict);
     }
