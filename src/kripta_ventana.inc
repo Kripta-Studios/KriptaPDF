@@ -511,7 +511,7 @@ static bool bp_vt_fuera(bp_doc *doc, bp_arena *arena, const bp_val *stm, const b
                             (gs->smask_dict ? 8u : 0u);
     bp_vt_mira m = {doc, arena, e, bp_vt_giro(surf), false, bp_rs_tls, gs, NULL};
     bp_vt_mirar(&m, stm, resources, gs->ctm, true, hoja, NULL, hereda, 0);
-    bp_rs_ante(gs);
+    bp_rs_ante_rectos(gs, false);
     /* Objeto a objeto, en la misma superficie, no activa los de quien lo pinta: solo los del grupo en el que esté. */
     if (m.hay && bp_vt_por_objetos(doc, arena, stm, hereda)) bp_rs_tls->mem->imagen = true;
     else if (m.hay) bp_rs_imagen_dentro(gs, surf);

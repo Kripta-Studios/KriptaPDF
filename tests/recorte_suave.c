@@ -175,6 +175,7 @@ int main(void) {
         {"patrón de mosaico", "/Pattern cs /M scn " GOTA "f", AZUL GOTA "f"},
         {"patrón dentro de un recorte", "q " GOTA "W n /Pattern cs /P scn " TODO "Q", AZUL GOTA "f"},
         {"sombreado en un rectángulo girado", "q 40 20 m 180 60 l 150 170 l 10 130 l h W n /S sh Q", AZUL "40 20 m 180 60 l 150 170 l 10 130 l h f"},
+        {"formulario en un rectángulo girado", "q 40 20 m 180 60 l 150 170 l 10 130 l h W n /F Do Q", AZUL "40 20 m 180 60 l 150 170 l 10 130 l h f"},
         {"sin q", GOTA "W n /S sh", AZUL GOTA "f"},
         {"varios objetos", "q " GOTA "W n /T sh " TRAZO IMAGEN "/T sh /F Do Q", AZUL GOTA "f"},
         {"un relleno liso después de una imagen", "q " GOTA "W n /T sh " AZUL TODO "Q", AZUL GOTA "f"},

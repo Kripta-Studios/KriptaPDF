@@ -5658,7 +5658,7 @@ static inline __attribute__((always_inline)) void bp_cerrar_trayecto(bp_gstate *
 static void bp_do_formulario(bp_doc *doc, bp_arena *arena, bp_func_cache *fc, const bp_val *xobj, const bp_val *resources, const bp_gstate *gs,
                              bp_mat base_ctm, bool hoja, bp_surface *surf, int num_threads, int depth) {
     if (bp_vt_fuera(doc, arena, xobj, resources, gs, hoja, surf)) return;
-    bp_rs_ante(gs);
+    bp_rs_ante_rectos(gs, false); /* un recorte girado también lleva su cobertura */
     float *propia = NULL;
     const float *lum = NULL;
     if (gs->smask_dict) {

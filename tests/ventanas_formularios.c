@@ -37,6 +37,7 @@ static const struct {
     {"imagen girada fuera, en un grupo mas grande que el que lo pinta", "q .94 .342 -.342 .94 90 5 cm 0 0 200 180 re W n q .8 0 0 .8 5 5 cm /N Do Q .2 .3 .8 rg -9 -9 400 400 re f Q"},
     {"imagen girada fuera, en un grupo que se ve en parte", "q .94 .342 -.342 .94 90 5 cm 0 0 200 180 re W n /B Do .2 .3 .8 rg -9 -9 400 400 re f Q"},
     {"una imagen recta fuera, en un recorte girado", "q .94 .342 -.342 .94 90 5 cm 0 0 200 180 re W n q .188 -.0684 .0684 .188 5 5 cm /I Do Q .2 .3 .8 rg -9 -9 400 400 re f Q"},
+    {"un formulario sin imagenes fuera, en un recorte girado", "q .94 .342 -.342 .94 90 5 cm 0 0 200 180 re W n q .2 0 0 .2 5 5 cm /T Do Q .2 .3 .8 rg -9 -9 400 400 re f Q"},
     /* el recorte oblicuo del sombreado hace que también el de la página lleve su borde, aunque estén lejos */
     {"un sombreado fuera, en una hoja girada", "80 200 m 200 206 l 195.5 296 l 75.5 290 l h W n q .94 .342 -.342 .94 90 10 cm /H Do Q .2 .3 .8 rg -9 -9 400 400 re f"},
     {"lo mismo, en un grupo que funde", "80 200 m 200 206 l 195.5 296 l 75.5 290 l h W n q .94 .342 -.342 .94 90 10 cm /O Do Q .2 .3 .8 rg -9 -9 400 400 re f"},

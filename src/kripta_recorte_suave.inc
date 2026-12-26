@@ -204,18 +204,20 @@ static bool bp_rs_imagen_comparte(const bp_gstate *gs);
 static void bp_ib_ensanchar(bp_rs_marco *m, bp_rs_entrada *e);
 static void bp_ib_ensanchar_bbox(const bp_gstate *gs, const bp_rs_memoria *t, const bp_surface *surf, double caja[4]);
 
-/* gs va a pintar un sombreado. */
-static void bp_rs_ante_sombreado(const bp_gstate *gs) {
+/* gs va a pintar un sombreado o, si no lo es, un formulario, que solo activa los girados: los de lados rectos de una textura van por
+ * centros, como los de la página. */
+static void bp_rs_ante_rectos(const bp_gstate *gs, bool sombreado) {
     bp_rs_marco *m = bp_rs_tls;
     if (!m || m->roto != BP_RS_SANO) return;
     for (int k = m->n - 1; k >= 0 && !m->e[k].activo; k--) { /* debajo de uno activo ya no se puede */
-        if (!m->e[k].recto) continue;
+        if (!m->e[k].recto || (!sombreado && bp_rs_de_ejes(&m->e[k].ruta, m->e[k].ctm))) continue;
         bp_ib_ensanchar(m, &m->e[k]);
         m->e[k].recto = m->e[k].duro = false;
         m->pendientes++;
     }
     bp_rs_ante(gs);
 }
+static void bp_rs_ante_sombreado(const bp_gstate *gs) { bp_rs_ante_rectos(gs, true); }
 
 /* gs va a poner en surf un formulario que tiene dentro una imagen con su borde. */
 static bool bp_rs_imagen_dentro(const bp_gstate *gs, const bp_surface *surf) {
