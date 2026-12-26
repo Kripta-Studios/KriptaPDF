@@ -44,6 +44,60 @@ static const struct caso {
     {"con su apariencia", W "/FT /Tx /V (Hola) /DA (/Helv 20 Tf 0 g) /AP << /N 3 0 R >>" CAJA, "0 0 1 rg 20 30 160 40 re f"},
 };
 
+
+/* Entradas raras o enormes en campos y FreeText sin apariencia: no tienen que pintar nada concreto, solo no romper nada ni
+ * estropear el resto de la página. Con ASan y UBSan, además, que no se salgan de su sitio. */
+static void hostiles(void) {
+    texto largo = {0}, hex = {0}, basura = {0};
+    for (int i = 0; i < 20000; i++) poner(&largo, "%s", i % 97 == 96 ? "\\n" : "palabra ");
+    for (int i = 0; i < 30000; i++) poner(&hex, "%s", i % 5 == 0 ? "D83D" : i % 7 == 0 ? "0028" : "00E1");
+    for (int i = 0; i < 3000; i++)
+        poner(&basura, "%s", i % 11 == 0 ? "Tf " : i % 13 == 0 ? "rg " : i % 17 == 0 ? "/NombreLarguisimoDeFuenteQueNoCabeEnUnaFichaDeCuarentaLetras " : "1e400 ");
+    texto c[13] = {{0}};
+    poner(&c[0], "/Subtype /Widget /FT /Tx /V (%s) /DA (/Helv 0 Tf 0 g) /Rect [20 30 180 70]", largo.b);
+    poner(&c[1], "/Subtype /Widget /FT /Tx /Ff 4096 /V (%s) /DA (/Helv 0 Tf 0 g) /Rect [20 30 180 70]", largo.b);
+    poner(&c[2], "/Subtype /Widget /FT /Tx /Ff 16777216 /MaxLen 99999999 /V <FEFF%s> /DA (/Helv 12 Tf 0 g) /Rect [20 30 180 70]", hex.b);
+    poner(&c[3], "/Subtype /Widget /FT /Tx /Ff -1 /MaxLen -5 /Q 999 /V <EFBBBFE282F09FC3> /DA (%s) /Rect [20 30 180 70]", basura.b);
+    poner(&c[4], "/Subtype /Widget /FT /Tx /V (x) /DA (/Helv 1e30 Tf 2 3 4 rg) /Rect [0 0 0.6 0.6]");
+    poner(&c[5], "/Subtype /Widget /FT /Tx /V (x) /DA (Tf) /Rect [-1e9 -1e9 1e9 1e9]");
+    poner(&c[6], "/Subtype /Widget /Parent 3 0 R /V (ciclo) /Rect [20 30 180 70]");
+    poner(&c[7], "/Subtype /Widget /FT /Ch /V [[(a)] 5] /DA 7 /MK << /BG [1 2 3 4 5 6 7] /BC [1e300 0 0] /CA 12 >> /BS << /W 1e9 >>"
+                 " /Rect [20 30 180 70]");
+    poner(&c[8], "/Subtype /Widget /FT /Btn /AS /Si /MK << /CA <FEFF> /BG 3 >> /DA (/ZaDb -5 Tf) /Rect [80 30 120 70]");
+    poner(&c[9], "/Subtype /Widget /FT /Btn /Ff 65536 /MK << /CA (%s) >> /Rect [20 30 180 70]", largo.b);
+    poner(&c[10], "/Subtype /FreeText /Contents <%s> /DA (%s) /Q -3 /C [0.5] /BS << /W 30 >> /Rect [20 30 60 50]", hex.b, basura.b);
+    poner(&c[11], "/Subtype /FreeText /Contents 5 /Rect [20 30 180 70]");
+    poner(&c[12], "/Subtype /Widget /FT /Tx /V 4 0 R /DA (/Helv 12 Tf) /Rect [20 30 180 70]");
+    const int n = (int)(sizeof(c) / sizeof(c[0]));
+    pdf o = {0};
+    texto hijas = {0};
+    for (int i = 0; i < n; i++) poner(&hijas, " %d 0 R", 5 + 2 * i);
+    pdf_objeto(&o, "<< /Type /Catalog /Pages 2 0 R /AcroForm << /DA 5 /Q (x) /NeedAppearances true >> >>");
+    pdf_objeto(&o, "<< /Type /Pages /Count %d /MediaBox [0 0 200 100] /Kids [%s ] >>", n, hijas.b);
+    free(hijas.b);
+    pdf_objeto(&o, "<< /Parent 4 0 R >>");
+    pdf_objeto(&o, "<< /Parent 3 0 R >>");
+    for (int i = 0; i < n; i++) {
+        pdf_objeto(&o, "<< /Type /Page /Parent 2 0 R /Contents %d 0 R /Annots [<< /Type /Annot %s >>] >>", 6 + 2 * i, c[i].b);
+        pdf_contenido(&o, PAPEL);
+        free(c[i].b);
+    }
+    pdf_acabar(&o);
+    bp_doc *d = pdf_abrir(&o);
+    static uint8_t a[200 * 100 * 4];
+    for (int i = 0; d && i < n; i++) {
+        memset(a, 0, sizeof(a));
+        dibujar(d, i, 200, 100, 1, a);
+        COMPROBAR(a[0] == 255 && a[1] == 255 && a[2] == 204, "hostil %d: el papel de la esquina sale %d %d %d", i, a[0], a[1], a[2]);
+    }
+    COMPROBAR(d != NULL, "hostiles: el documento no abre");
+    if (d) bp_close(d);
+    pdf_liberar(&o);
+    free(largo.b);
+    free(hex.b);
+    free(basura.b);
+}
+
 int main(void) {
     const int n = (int)(sizeof(casos) / sizeof(casos[0]));
     pdf o = {0};
@@ -85,5 +139,6 @@ int main(void) {
     }
     bp_close(d);
     pdf_liberar(&o);
+    hostiles();
     return resultado("campos_sin_apariencia");
 }
