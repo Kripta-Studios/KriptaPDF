@@ -13,7 +13,8 @@
  *  7. alt_barrer deja entero, y sin empezar, lo que no es para él: un enredo, letras que se pisan, un anillo fino. Una fila de letras o un
  *     anillo grueso los acaba.
  *  9. Un relleno directo a la salida de 8 bits, sobre un fondo liso, da los bytes que salen de convertir la superficie en float: con
- *     recorte y sin él, por franjas, con letras sueltas, pisadas y enredos; y no toca nada fuera de sus columnas.
+ *     recorte y sin él, por franjas, con letras sueltas, pisadas y enredos; y no toca nada fuera de su caja, que con un recorte puede ser
+ *     menor que el relleno.
  *  8. Un recorte, que no cuenta lo cubierto del todo, deja los píxeles que un relleno cubre a medias o más, y los demás a cero. */
 #include "bp_rast.c"
 
@@ -223,20 +224,36 @@ static int directo_distinto(const bp_path *p, bool eo, const uint8_t *rec, const
     *hechos += 1;
     x0 = x0 > 0 ? x0 : 0;
     x1 = x1 < W ? x1 : W;
+    int f0 = 0, f1 = H; /* las filas de la caja */
+    static uint8_t corto[W * H];
+    if (rec && (azar() & 1u)) { /* el recorte solo deja algo en un rectángulo */
+        const int a = (int)(azar() % W), b = (int)(azar() % W), g = (int)(azar() % H), h = (int)(azar() % H);
+        x0 = x0 > (a < b ? a : b) ? x0 : (a < b ? a : b);
+        x1 = x1 < (a < b ? b : a) ? x1 : (a < b ? b : a);
+        f0 = g < h ? g : h;
+        f1 = g < h ? h : g;
+        if (x0 >= x1 || f0 >= f1) { /* una caja vacía no se pinta */
+            bp_ld_relleno_liberar(r);
+            return 0;
+        }
+        for (int i = 0; i < W * H; i++) corto[i] = i % W >= x0 && i % W < x1 && i / W >= f0 && i / W < f1 ? rec[i] : 0;
+        rec = corto;
+    }
     for (int i = 0; i < W * H * 4; i++) {
         f[i] = fondo[i & 3];
         t[i] = 7.0f; /* la tesela trae cualquier cosa */
     }
     bp_surface sf = {W, H, f, false, NULL, 0.0f}, st = {W, H, t, false, NULL, 0.0f};
-    for (int i = 0; i < W * H * 4; i++) sale[i] = bp_canal8(f[i]);
+#define FUERA(i) ((i) / 4 % W < x0 || (i) / 4 % W >= x1 || (i) / 4 / W < f0 || (i) / 4 / W >= f1)
+    for (int i = 0; i < W * H * 4; i++) sale[i] = FUERA(i) ? (uint8_t)(i * 7) : bp_canal8(f[i]); /* fuera ya hay otra cosa */
     for (int y = 0, alto = 1 + (int)(azar() % 16u); y < H; y += alto) {
         const int fin = y + alto < H ? y + alto : H;
         bp_ld_relleno_filas(r, &sf, rec, y, fin);
-        bp_ld_relleno_filas8(r, &st, rec, sale, fondo, x0, x1, y, fin);
+        bp_ld_relleno_filas8(r, &st, rec, sale, fondo, x0, x1, y > f0 ? y : f0, fin < f1 ? fin : f1);
     }
-    for (int i = 0; i < W * H * 4; i++) bien[i] = bp_canal8(f[i]);
+    for (int i = 0; i < W * H * 4; i++) bien[i] = FUERA(i) ? (uint8_t)(i * 7) : bp_canal8(f[i]);
     int mal = memcmp(bien, sale, sizeof(bien)) != 0;
-    for (int i = 0; i < W * H * 4; i++) mal |= (i / 4 % W < x0 || i / 4 % W >= x1) && t[i] != 7.0f;
+    for (int i = 0; i < W * H * 4; i++) mal |= FUERA(i) && t[i] != 7.0f;
     bp_ld_relleno_liberar(r);
     return mal;
 }

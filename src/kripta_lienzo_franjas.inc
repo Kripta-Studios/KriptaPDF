@@ -762,7 +762,7 @@ static bool bp_ld_franja_directa(bp_bg1_tub *tb, bp_ld_memoria *m, bp_surface *t
     for (int i = 0; i < ns; i++) {
         const int *c = v[suya[i]].c;
         const bp_bg1_item *it = &ld->it[solos[i]];
-        bp_ld_relleno_filas8(it->u.relleno, ts, it->rec ? bp_ld_mascara(m, 0, it->rec, ts->w, Y0, Y1) : NULL, ld->rgba_out, col, c[0], c[2], Y0, Y1);
+        bp_ld_relleno_filas8(it->u.relleno, ts, it->rec ? bp_ld_mascara(m, 0, it->rec, ts->w, Y0, Y1) : NULL, ld->rgba_out, col, c[0], c[2], c[1], c[3]);
     }
     for (int i = 0; i < n; i++) {
         const int *c = v[i].c;

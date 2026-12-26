@@ -122,11 +122,17 @@ static inline __attribute__((always_inline)) void letras_componer_de(float *px, 
             else for (int i = 0; i < 4; i++) memcpy(px + (size_t)(x + i) * 4u, opaco, sizeof(opaco));
             continue;
         }
-        if (v) {
+        if (v) { /* solo los cubiertos: los que deja fuera el recorte pueden ser de otro que ya está en la salida */
+            const uint32x4_t suyos = vcgtq_f32(sa, vdupq_n_f32(0.0f));
+            if (!C4_ALGUNO(suyos)) continue;
             float cuatro[16];
+            uint32x4_t van, estan;
             memcpy(cuatro, v->fondo, sizeof(cuatro));
             comp4_px(cuatro, color, sa, BP_BM_NORMAL);
-            directo_px(d + (size_t)x * 4u, cuatro, 4);
+            directo_px((uint8_t *)&van, cuatro, 4);
+            memcpy(&estan, d + (size_t)x * 4u, sizeof(estan));
+            van = (van & suyos) | (estan & ~suyos);
+            memcpy(d + (size_t)x * 4u, &van, sizeof(van));
         } else {
             comp4_px(px + (size_t)x * 4u, color, sa, BP_BM_NORMAL);
         }

@@ -4,7 +4,8 @@
  *     Con una raya más ancha o en diagonal, su caja la contiene.
  *  2. Dos letras separadas por dos píxeles van cada una en su caja y directas a la salida; dos que se pisan, en una sola y por la tesela.
  *  3. Un triángulo con la punta en la página y lo demás a miles o millones de píxeles no pinta fuera de su caja.
- *  4. Páginas al azar con marcos y rayas, letras juntas, pisadas y con recorte, opacas o no: con 2, 4 y 8 hilos, los bytes de 1. */
+ *  4. Un relleno con recorte que se sale de él por un lado no toca lo que hay allí, aunque vaya directo.
+ *  5. Páginas al azar con marcos y rayas, letras juntas, pisadas y con recorte, opacas o no: con 2, 4 y 8 hilos, los bytes de 1. */
 #include "prueba.h"
 #include "bp_render.c"
 
@@ -129,6 +130,36 @@ static void probar_lejos(void) {
     COMPROBAR(fuera == 0 && dentro > 0, "vértices lejanos: %d píxeles fuera de su caja, de %d (hasta x = %g)", fuera, dentro, peor);
 }
 
+/* Cuatro triángulos alrededor de un recorte y, dentro, un relleno que llega a todos. El trazo cierra el lote de rellenos: van sueltos. */
+static void probar_vecinos(void) {
+    static uint8_t una[LADO * LADO * 4], otra[LADO * LADO * 4];
+    for (int i = 0; i < 24; i++) {
+        pdf p = {0};
+        pdf_arbol(&p, 1, 3, 2);
+        pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] /Contents 4 0 R /Resources << >> >>", LADO, LADO);
+        static char c[1 << 16];
+        char *s = c + sprintf(c, "0 g 330 480 m 392 490 l 340 540 l h f 610 480 m 670 490 l 640 540 l h f 470 330 m 530 340 l 500 393 l h f "
+                                 "470 610 m 530 620 l 500 670 l h f\nq %.2f %.2f 200.3 200.6 re W n 0 0 1 RG 2 w 410 410 m 590 412 l S 1 0 0 rg ",
+                              400.0 + en(0, 1), 400.0 + en(0, 1));
+        const int n = i % 3 ? 5 + (int)en(0, 20) : 700; /* uno de cada tres, un enredo, que va por la tesela */
+        for (int k = 0; k < n; k++) {
+            const double r = i % 3 ? 160.0 : en(10, 190), a = i % 3 ? 6.2831853 * k / n : en(0, 6.2831853);
+            s += sprintf(s, "%.2f %.2f %s ", 500 + r * cos(a), 500 + r * sin(a), k ? "l" : "m");
+        }
+        sprintf(s, "h f Q\n");
+        pdf_contenido(&p, c);
+        pdf_acabar(&p);
+        bp_doc *d = pdf_abrir(&p);
+        dibujar(d, 0, LADO, LADO, 1, una);
+        for (int h = 2; h <= 8; h *= 2) {
+            dibujar(d, 0, LADO, LADO, h, otra);
+            COMPROBAR(memcmp(una, otra, sizeof(una)) == 0, "vecinos %d: con %d hilos no sale como con 1", i, h);
+        }
+        bp_close(d);
+        pdf_liberar(&p);
+    }
+}
+
 static void color(char **c, const char *op) { *c += sprintf(*c, "%.3f %.3f %.3f %s ", en(0, 1), en(0, 1), en(0, 1), op); }
 
 /* Un marco, a veces torcido, abierto o de una raya, o varios seguidos. */
@@ -157,6 +188,7 @@ int main(void) {
     probar_marco();
     probar_letras();
     probar_lejos();
+    probar_vecinos();
     pdf p = {0};
     pdf_arbol(&p, PAGINAS, 3, 2);
     static char contenido[1 << 20];
@@ -169,6 +201,7 @@ int main(void) {
             const bool recorte = en(0, 1) < 0.25;
             c += sprintf(c, "q %s ", en(0, 1) < 0.2 ? "/T gs" : "/O gs");
             if (recorte) c += sprintf(c, "%.2f %.2f %.2f %.2f re W n ", en(0, 300), en(0, 300), en(200, 700), en(200, 700));
+            if (recorte && en(0, 1) < 0.5) c += sprintf(c, "%.2f %.2f m %.2f %.2f l S ", en(0, 990), en(0, 990), en(0, 990), en(0, 990));
             if (en(0, 1) < 0.2) marcos(&c);
             else renglon(&c);
             c += sprintf(c, "Q\n");
