@@ -1019,6 +1019,8 @@ typedef struct bp_image_info {
     /* Tabla por valor de muestra (bp_lut_muestras): 0, ninguna; 1, el píxel sale de su única componente y lut[4 s] es
      * {r, g, b, a}; 3, RGB de 8 bits sin tinta ni Cal y lut[256 c + s] es la componente c. Vale solo con lut_tinta. */
     int lut_tipo;
+    /* Con lut_tipo a 0, CMYK de 8 bits sin tinta: lut[256 c + s] es el sitio de esa tinta en los nodos de kripta_cmyk.h. */
+    bool lut_cmyk;
     const bp_ps_func *lut_tinta;
     float lut[256 * 4];
 } bp_image_info;
@@ -4031,6 +4033,16 @@ static inline void bp_pixel_con_tintas(const uint8_t *raw, size_t raw_len, size_
 
     if (bpc == 8) {
         size_t p = (size_t)ix * (size_t)comps;
+        if (info->lut_cmyk && !tinta) {
+            float lugar[4], rgb[3];
+            for (size_t c = 0; c < 4; c++) lugar[c] = info->lut[256u * c + (p + c < row_avail ? row[p + c] : 0)];
+            kripta_cmyk_nodos_rgb(lugar, rgb);
+            *out_r = rgb[0];
+            *out_g = rgb[1];
+            *out_b = rgb[2];
+            *out_a = 1.0f;
+            return;
+        }
         for (int c = 0; c < comps && c < 4; c++) {
             double s = (p + (size_t)c < row_avail) ? (double)row[p + (size_t)c] : 0.0;
             vals[c] = info->dmin[c] + (s / 255.0) * (info->dmax[c] - info->dmin[c]);
@@ -4115,12 +4127,31 @@ static inline void bp_sample_decoded_pixel(const uint8_t *raw, size_t raw_len, s
     bp_pixel_con_tintas(raw, raw_len, row_bytes, info, ix, iy, out_r, out_g, out_b, out_a, NULL);
 }
 
+/* El sitio en los nodos de la muestra s de la tinta c, con 8 bits. Sin integrar: en un bucle, -ffast-math ordena de otra
+ * forma la cuenta de /Decode. */
+static __attribute__((noinline)) float bp_lut_tinta(const bp_image_info *info, int c, double s) {
+    const double v = info->dmin[c] + (s / 255.0) * (info->dmax[c] - info->dmin[c]);
+    return kripta_cmyk_lugar(c, bp_clampf((float)v, 0.0f, 1.0f));
+}
+
+/* Si cada tinta va de 0 a 1 o de 1 a 0. Con otro /Decode, una muestra puede caer justo entre dos float; entonces se ve el
+ * orden de las cuentas, y cada compilador tiene el suyo: esas imágenes van sin tabla. */
+static bool bp_decode_corriente(const bp_image_info *info) {
+    for (int c = 0; c < info->comps; c++) {
+        const double a = info->dmin[c], b = info->dmax[c];
+        if (!((a == 0.0 && b == 1.0) || (a == 1.0 && b == 0.0))) return false;
+    }
+    return true;
+}
+
 /* Llena la tabla de info para muestras leídas con tinta: con 1, 2, 4 u 8 bits y una componente, el píxel es función
- * de esa muestra (2^bpc valores); en RGB de 8 bits sin tinta ni Cal, cada canal lo es de la suya. Cada entrada sale
+ * de esa muestra (2^bpc valores); en RGB de 8 bits sin tinta ni Cal, cada canal lo es de la suya, y en CMYK, el sitio
+ * de cada tinta en los nodos (de ahí al color va kripta_cmyk_nodos_rgb, como en la cuenta). Las demás entradas salen
  * de bp_pixel_con_tintas con una fila de una muestra, así que la tabla da los mismos floats que la cuenta. Sin al menos
  * cuatro lecturas por valor no se llena: en una imagen diminuta costaría más que pintarla. */
 static void bp_lut_muestras(bp_image_info *info, const bp_ps_func *tinta, double lecturas) {
     info->lut_tipo = 0;
+    info->lut_cmyk = false;
     const int bpc = info->bpc;
     if (bpc > 8 || lecturas < 4.0 * (double)(1u << bpc)) return;
     float r, g, b, a;
@@ -4143,6 +4174,12 @@ static void bp_lut_muestras(bp_image_info *info, const bp_ps_func *tinta, double
             info->lut[512 + s] = b;
         }
         info->lut_tipo = 3;
+    } else if (info->comps == 4 && bpc == 8 && info->cs_type == BP_CS_CMYK && !tinta && !info->cal.hay && !info->is_mask &&
+               bp_decode_corriente(info)) {
+        for (int c = 0; c < 4; c++) {
+            for (int s = 0; s < 256; s++) info->lut[256 * c + s] = bp_lut_tinta(info, c, (double)s);
+        }
+        info->lut_cmyk = true;
     }
     info->lut_tinta = tinta;
 }
