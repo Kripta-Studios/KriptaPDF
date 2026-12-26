@@ -107,6 +107,35 @@ static pdf pdf_presupuesto(void) {
     return p;
 }
 
+/* Página 0: una textura cuya máscara suave es el formulario 9. Página 1: ese formulario, pintado del mismo tamaño y guardado. La página 0 sale
+ * igual se haya visto antes la otra o no. */
+static void probar_mascara_pintada(void) {
+    enum { L = 400 };
+    static uint8_t sola[L * L * 4], a[L * L * 4];
+    pdf doc = {0};
+    pdf_arbol(&doc, 2, 3, 2);
+    for (int i = 0; i < 2; i++) {
+        pdf_objeto(&doc, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents %d 0 R /Resources << /XObject << /T %d 0 R >> >> >>",
+                   4 + 2 * i, 7 + i);
+        pdf_contenido(&doc, "q .3 .4 -.4 .3 60 15 cm /T Do Q");
+    }
+    const char *con = "/S gs .1 .2 .7 rg 0 0 100 100 re f", *pinta = "/F Do",
+               *f = ".87 .43 .21 rg 3 3 m 97 20 l 60 91 l f .5 .77 .31 rg 20 30 m 90 45 l 33 80 l f";
+    pdf_flujo(&doc, con, strlen(con), "/Type /XObject /Subtype /Form /BBox [0 0 100 100]"
+                                      " /Resources << /ExtGState << /S << /SMask << /Type /Mask /S /Luminosity /G 9 0 R >> >> >> >>");
+    pdf_flujo(&doc, pinta, strlen(pinta), "/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << /XObject << /F 9 0 R >> >>");
+    pdf_flujo(&doc, f, strlen(f), "/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Group << /S /Transparency /CS /DeviceRGB >>");
+    pdf_acabar(&doc);
+    for (int antes = 0; antes < 2; antes++) {
+        bp_doc *d = pdf_abrir(&doc);
+        if (antes) dibujar(d, 1, L, L, 1, a);
+        dibujar(d, 0, L, L, 1, antes ? a : sola);
+        bp_close(d);
+    }
+    COMPROBAR(memcmp(a, sola, sizeof(a)) == 0, "una máscara sale distinta si su formulario se ha pintado antes");
+    pdf_liberar(&doc);
+}
+
 static void probar_presupuesto(void) {
     static uint8_t sola[2][LADO * LADO * 4], a[LADO * LADO * 4];
     pdf doc = pdf_presupuesto();
@@ -199,6 +228,7 @@ int main(void) {
     bp_close(d);
     pdf_liberar(&doc);
     probar_presupuesto();
+    probar_mascara_pintada();
     probar_alfa_forma();
     return resultado("grupos");
 }

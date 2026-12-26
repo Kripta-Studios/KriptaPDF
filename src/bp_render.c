@@ -2504,8 +2504,10 @@ static float *bp_render_smask_lum_g(bp_doc *doc, bp_arena *arena, bp_func_cache 
                 const bp_val *fres = bp_dict_get_resolved(doc, arena, fdict, "Resources");
                 const bool propios = fres && fres->type == BP_VAL_DICT;
                 if (!propios) fres = parent_res;
-                uint8_t *cached = bp_form_cache_lookup(doc, g_stm->u.stream.obj_num, bp_form_recursos(propios, parent_res), w, h,
-                                                       surf->muestras, region, NULL, 0, false, NULL);
+                const bool directa = bp_vt_area(surf) > 256u * 256u || surf->muestras > 0.0f; /* no se guarda: tampoco se busca, que la guardada está cuantizada */
+                uint8_t *cached = directa ? NULL
+                                          : bp_form_cache_lookup(doc, g_stm->u.stream.obj_num, bp_form_recursos(propios, parent_res), w, h,
+                                                                 surf->muestras, region, NULL, 0, false, NULL);
                 if (cached) {
                     lum = (float *)malloc(npx * sizeof(float));
                     if (!lum) {
@@ -2529,7 +2531,7 @@ static float *bp_render_smask_lum_g(bp_doc *doc, bp_arena *arena, bp_func_cache 
                     }
 #endif
                     bp_form_cache_soltar(doc, cached);
-                } else if (npx > 256u * 256u || surf->muestras > 0.0f) {
+                } else if (directa) {
                     /* En la página y pequeña, por la caché de formularios: el siguiente objeto con la misma máscara
                      * la reutiliza. La textura de un formulario se dibuja una vez: directa, sin cuantizar a u8. */
                     size_t flen = 0;
