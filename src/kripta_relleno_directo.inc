@@ -8,7 +8,8 @@
 #include "kripta_conversion_8bits.inc"
 
 typedef struct relleno_directo {
-    uint8_t *salida;   /* la de la superficie entera */
+    uint8_t *salida;   /* donde va el primer píxel de la superficie del relleno, que puede ser la de un formulario dentro de la página */
+    size_t paso;       /* píxeles por fila de la salida */
     float fondo[16];   /* cuatro píxeles */
     uint8_t tinta[16]; /* cuatro píxeles cubiertos del todo */
     int x0, x1;        /* las columnas a las que llega el relleno */
@@ -29,7 +30,7 @@ static void directo_fondo(const scanline_fill_task *t, int y0, int y1) {
 static void directo_salida(const scanline_fill_task *t, int y0, int y1) {
     const relleno_directo *v = t->directo;
     for (int y = y0; y < y1; y++) {
-        const size_t p = ((size_t)y * (size_t)t->w + (size_t)v->x0) * 4u;
-        directo_px(v->salida + p, t->surf->rgba + p, (size_t)(v->x1 - v->x0));
+        directo_px(v->salida + ((size_t)y * v->paso + (size_t)v->x0) * 4u, t->surf->rgba + ((size_t)y * (size_t)t->w + (size_t)v->x0) * 4u,
+                   (size_t)(v->x1 - v->x0));
     }
 }

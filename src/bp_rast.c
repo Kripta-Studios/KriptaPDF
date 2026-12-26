@@ -3153,10 +3153,11 @@ void bp_ld_relleno_filas(const bp_ld_relleno *f, bp_surface *surf, const uint8_t
 bool bp_ld_relleno_directo(const bp_ld_relleno *f) { return f->trayecto && !f->left_w && f->bm == BP_BM_NORMAL; }
 
 /* bp_ld_relleno_filas a la salida de 8 bits, que en las columnas [x0, x1) y las filas [Y0, Y1), a las que llega lo que clip_mask deja de f,
- * tiene el color fondo. En surf, que son las mismas filas en float, puede escribir ahí. No toca nada más: fuera puede haber otra cosa. */
-void bp_ld_relleno_filas8(const bp_ld_relleno *f, bp_surface *surf, const uint8_t *clip_mask, uint8_t *salida, const float fondo[4], int x0,
-                          int x1, int Y0, int Y1) {
-    relleno_directo v = {.salida = salida, .x0 = x0, .x1 = x1};
+ * tiene el color fondo. En surf, que son las mismas filas en float, puede escribir ahí. No toca nada más: fuera puede haber otra cosa.
+ * salida: donde va el primer píxel de surf, con paso píxeles por fila. */
+void bp_ld_relleno_filas8(const bp_ld_relleno *f, bp_surface *surf, const uint8_t *clip_mask, uint8_t *salida, size_t paso, const float fondo[4],
+                          int x0, int x1, int Y0, int Y1) {
+    relleno_directo v = {.salida = salida, .paso = paso, .x0 = x0, .x1 = x1};
     const float tinta[4] = {f->r, f->g, f->b, 1.0f};
     for (int i = 0; i < 16; i++) {
         v.fondo[i] = fondo[i & 3];

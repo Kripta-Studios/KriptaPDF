@@ -216,8 +216,8 @@ static bool alt_pintar(const scanline_fill_task *t, const uint64_t *k, uint32_t 
             }
         }
         if (a < b && t->directo) {
-            BP_X86_FN(alt_componer8)(t->directo->salida + (p + (size_t)lo) * 4u, t->directo, fila, t->clip_mask ? t->clip_mask + p + lo : NULL,
-                                     a - lo, b - lo, t->r, t->g, t->b, t->a);
+            uint8_t *const d = t->directo->salida + ((size_t)(t->band_y0 + f) * t->directo->paso + (size_t)lo) * 4u;
+            BP_X86_FN(alt_componer8)(d, t->directo, fila, t->clip_mask ? t->clip_mask + p + lo : NULL, a - lo, b - lo, t->r, t->g, t->b, t->a);
         } else if (a < b) {
             BP_X86_FN(alt_componer)(px + (size_t)lo * 4u, fila, t->clip_mask ? t->clip_mask + p + lo : NULL, a - lo, b - lo, t->r, t->g, t->b, t->a);
         }

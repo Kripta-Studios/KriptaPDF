@@ -1728,8 +1728,8 @@ void bp_ld_relleno_aristas(bp_ld_relleno *f, int *y0, int *y1);
 /* El relleno, solo en las filas [Y0, Y1) de surf (la superficie o una vista con sus coordenadas). */
 void bp_ld_relleno_filas(const bp_ld_relleno *f, bp_surface *surf, const uint8_t *clip_mask, int Y0, int Y1);
 bool bp_ld_relleno_directo(const bp_ld_relleno *f);
-void bp_ld_relleno_filas8(const bp_ld_relleno *f, bp_surface *surf, const uint8_t *clip_mask, uint8_t *salida, const float fondo[4], int x0,
-                          int x1, int Y0, int Y1);
+void bp_ld_relleno_filas8(const bp_ld_relleno *f, bp_surface *surf, const uint8_t *clip_mask, uint8_t *salida, size_t paso, const float fondo[4],
+                          int x0, int x1, int Y0, int Y1);
 /* Un recorte por franjas: sus aristas, una vez, y lo que bp_rast_clip_filas deja en las filas [Y0, Y1) de mask (la máscara de
  * w columnas, o una vista con sus coordenadas). bp_ld_borde_crear da NULL sin memoria. */
 typedef struct bp_ld_borde bp_ld_borde;
