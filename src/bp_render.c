@@ -739,7 +739,7 @@ static uint8_t *bp_form_cache_lookup(bp_doc *doc, int obj_num, int recursos, int
             if (e->fuera != 0 && e->fuera != bp_ib_fuera_recta(bp_rs_tls)) continue;
             const int k = vuelta == 0 && e->memo.id != 0 ? bp_memo_valida(e->memo.id) : 0;
             if (vuelta == 0 ? k < 0 : !bp_memo_cumple(&e->memo)) continue;
-            const unsigned orden = vuelta == 0 && e->memo.id != 0 ? bp_memo.v[k].orden : bp_memo.ini - 0x40000000u;
+            const unsigned orden = vuelta == 0 && e->memo.id != 0 ? bp_memo_texturas()[k].orden : bp_memo.ini - 0x40000000u;
             if ((vale && (int)(orden - desde) >= 0 && (vuelta == 0 || vale->rgba || !e->rgba)) || !bp_form_misma_pagina(e)) continue;
             vale = e;
             desde = orden;
@@ -6840,8 +6840,8 @@ static inline uint32_t bp_swar_val_4_digits(uint32_t sub) {
 
 /* Lo que se sabe de los formularios de una página, y lo gastado en ellos, no pasa a la siguiente. */
 static void bp_formularios_pagina(void) {
-    bp_form_n_directos = bp_form_n_repetidos = bp_memo.nv = bp_memo.rehechas = 0;
-    bp_memo_olvidar();
+    bp_form_n_directos = bp_form_n_repetidos = 0;
+    bp_memo_pagina();
     memset(bp_sitio_vistos, 0, sizeof(bp_sitio_vistos));
     bp_form_trabajo = bp_form_hojas = 0.0;
     bp_form_hojas_tramos = bp_form_hojas_cruces = bp_form_hojas_copias = 0;
@@ -11747,6 +11747,7 @@ static int bp_pagina_dibujar(bp_doc *doc, int page_idx, int wpx, int hpx,
     bp_hilo_volver(antes);
     bp_her_soltar(); /* este hilo puede no volver a dibujar */
     bp_hc_soltar();
+    bp_memo_pagina();
     bp_kf_recorte_volver(recorte_fuera);
     bp_cuenta_abrir(fuera);
     free(cuenta.letras);

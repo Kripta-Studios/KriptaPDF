@@ -140,8 +140,121 @@ static void lista_llena(void) {
     pdf_liberar(&p);
 }
 
+/* /O lleva `dentro` formularios de su tamaño, con el color de quien los pinta, tres veces cada uno; con `hondos`, son pequeños y cada uno lleva dentro uno de diez grandes, que va
+ * directo la primera vez. Las texturas y los sucesos no caben en BP_MEMO_VALIDAS ni en BP_MEMO_SUCESOS. */
+static void muchas_texturas(int dentro, bool hondos) {
+    enum { PAGS = 2, GRANDES = 10 };
+    static uint8_t sola[PAGS][BYTES];
+    static const char *const contenido[PAGS] = {"q 1 0 0 1 3.3 4.6 cm /O Do Q", "/G1 Do /G7 Do q 1 0 0 1 3.3 4.6 cm /O Do Q /G5 Do"};
+    const char *que = hondos ? "muchas texturas con grandes dentro" : "muchas texturas";
+    pdf p = {0};
+    pdf_arbol(&p, PAGS, 3, 1);
+    const int obj = 3 + 2 * PAGS;
+    texto xo = {0}, o = {0};
+    poner(&xo, "/O %d 0 R ", obj);
+    for (int i = 0; i < dentro; i++) poner(&xo, "/G%d %d 0 R ", i, obj + 1 + i);
+    for (int i = 0; i < GRANDES; i++) poner(&xo, "/E%d %d 0 R ", i, obj + 1 + dentro + i);
+    pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 408 576] /Contents %d 0 R /Resources << /XObject << %s >> >> >>", 3 + PAGS, xo.b);
+    pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 408 576] /Contents %d 0 R /Resources << /XObject << %s >> >> >>", 4 + PAGS, xo.b);
+    for (int i = 0; i < PAGS; i++) pdf_contenido(&p, contenido[i]);
+    for (int v = 0; v < (hondos ? 2 : 3); v++)
+        for (int i = 0; i < dentro; i++) {
+            if (hondos) poner(&o, "q 1 0 0 1 %d.3 %d cm /G%d Do Q ", (i * 7 + v) % 60, i % 40, i);
+            else poner(&o, "%d.%d .%d .%d rg /G%d Do ", v / 2, v * 5 % 10, i % 10, i / 10 % 10, i);
+        }
+    pdf_flujo(&p, o.b, o.n, "/Type /XObject /Subtype /Form /BBox [0 0 90 70] /Resources << /XObject << %s >> >>", xo.b);
+    free(o.b);
+    for (int i = 0; i < dentro + GRANDES; i++) {
+        char g[200];
+        int n = hondos ? snprintf(g, sizeof(g), "0 .%d .%d rg ", i % 10, i / 10 % 10) : 0;
+        n += snprintf(g + n, sizeof(g) - (size_t)n, "%d.3 %d.4 3.1 2.7 re f ", i * 7 % (hondos ? 20 : 85), i * 13 % (hondos ? 20 : 65));
+        if (hondos && i < dentro) snprintf(g + n, sizeof(g) - (size_t)n, "/E%d Do", i % GRANDES);
+        pdf_flujo(&p, g, strlen(g), i >= dentro ? "/Type /XObject /Subtype /Form /BBox [0 0 24 530]" : hondos ?
+                  "/Type /XObject /Subtype /Form /BBox [0 0 24 24] /Resources << /XObject << %s >> >>" : "/Type /XObject /Subtype /Form /BBox [0 0 90 70]",
+                  hondos ? xo.b + strcspn(xo.b, "E") - 1 : "");
+    }
+    free(xo.b);
+    pdf_acabar(&p);
+    for (int i = 0; i < PAGS; i++) {
+        bp_doc *d = pdf_abrir(&p);
+        dibujar(d, i, W, H, 1, sola[i]);
+        bp_close(d);
+    }
+    for (int hilos = 1; hilos <= 4; hilos *= 4) {
+        static const int orden[] = {0, 0, 1, 1, 0, 0};
+        bp_doc *d = pdf_abrir(&p);
+        for (int i = 0; i < 6; i++) {
+            const unsigned antes = __atomic_load_n(&d->form_dibujadas, __ATOMIC_RELAXED);
+            dibujar(d, orden[i], W, H, hilos, otra);
+            const unsigned n = __atomic_load_n(&d->form_dibujadas, __ATOMIC_RELAXED) - antes;
+            memcpy(una, sola[orden[i]], sizeof(una));
+            iguales(que, hilos, "otra vez");
+            if (i % 2) COMPROBAR(n <= 3, /* las tres sueltas de la segunda se han podido echar */ "%s, con %d hilos, paso %d: al repetir la página se dibujan %u texturas", que, hilos, i, n);
+        }
+        bp_close(d);
+    }
+    pdf_liberar(&p);
+}
+
+/* La página pasa de 512 texturas que dependen de lo que ya ha salido, /T se expulsa y se vuelve a pedir: su copia sale como la primera, aunque /K, que
+ * lleva dentro y va directo la primera vez, ya haya salido. Y la página repetida, igual. */
+static void expulsada(void) {
+    enum { VARIAS = 600, FORMAS = 20, GRANDES = 14, VECES = 300, X0 = 10, X1 = 210, ANCHO = 90, OBJ = 5, G0 = OBJ + 7 };
+    pdf p = {0};
+    pdf_arbol(&p, 1, 3, 1);
+    texto xo = {0}, c = {0};
+    poner(&xo, "/T %d 0 R /K %d 0 R /L %d 0 R /Y %d 0 R /U %d 0 R /X %d 0 R /J %d 0 R ", OBJ, OBJ + 1, OBJ + 2, OBJ + 3, OBJ + 4, OBJ + 5, OBJ + 6);
+    for (int i = 0; i < FORMAS; i++) poner(&xo, "/G%d %d 0 R ", i, G0 + i);
+    for (int i = 0; i < GRANDES; i++) poner(&xo, "/E%d %d 0 R ", i, G0 + FORMAS + i);
+    pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 408 576] /Contents 4 0 R /Resources << /XObject << %s >> >> >>", xo.b);
+    for (int k = 0; k < VECES; k++) poner(&c, "/L Do ");
+    for (int i = 0; i < VARIAS; i++) { /* una textura por forma y color, y pocas formas: la lista de directos no se llena */
+        const int color = i / FORMAS;
+        poner(&c, "q 0 .%d .%d rg 1 0 0 1 %d.3 %d.6 cm /G%d Do Q ", color % 10, color / 10, 5 + i % 38 * 10, 380 + i / 38 * 10, i % FORMAS);
+    }
+    poner(&c, "q 1 0 0 1 310.3 20.6 cm /U Do Q q 1 0 0 1 %d.3 20.6 cm /T Do Q ", X0);
+    for (int i = 0; i < GRANDES; i++) poner(&c, "q 1 0 0 1 .4 .3 cm /E%d Do Q ", i);
+    poner(&c, "q 1 0 0 1 %d.3 20.6 cm /T Do Q", X1);
+    pdf_contenido(&p, c.b);
+    free(c.b);
+    static const char t[] = ".8 .9 .7 rg 2 2 80 280 re f q 1 0 0 1 11.3 3.2 cm /K Do Q q 1 0 0 1 31.3 3.2 cm /X Do Q q 1 0 0 1 58.3 3.2 cm /J Do Q",
+                      u[] = "q 1 0 0 1 31.3 3.2 cm /X Do Q", k[] = "0 .3 .6 rg 1.3 37.4 23.1 37.7 re f .5 w 0 53 m 27 162 l 0 274 l S";
+    pdf_flujo(&p, t, sizeof(t) - 1, "/Type /XObject /Subtype /Form /BBox [0 0 88 300] /Resources << /XObject << %s >> >>", xo.b);
+    pdf_flujo(&p, k, sizeof(k) - 1, "/Type /XObject /Subtype /Form /BBox [0 0 30 %d]", 530);
+    pdf_flujo(&p, "0 0 1 1 re f", 12, "/Type /XObject /Subtype /Form /BBox [0 0 7 %d]", 1100);
+    pdf_flujo(&p, ".6 g 1 1 3 3 re f", 17, "/Type /XObject /Subtype /Form /BBox [0 0 7 %d]", 530);
+    /* /T lleva /X con la textura que hizo /U, y dentro de esa /J va directo; suelto, después, /J ya había salido. */
+    pdf_flujo(&p, u, sizeof(u) - 1, "/Type /XObject /Subtype /Form /BBox [0 0 88 300] /Resources << /XObject << %s >> >>", xo.b);
+    pdf_flujo(&p, "/J Do", 5, "/Type /XObject /Subtype /Form /BBox [0 0 27 290] /Resources << /XObject << %s >> >>", xo.b);
+    pdf_flujo(&p, k, sizeof(k) - 1, "/Type /XObject /Subtype /Form /BBox [0 0 27 %d]", 530);
+    for (int i = 0; i < FORMAS + GRANDES; i++) {
+        char g[80];
+        snprintf(g, sizeof(g), "%d.3 1.4 3.1 %d.7 re f %s", i % 5, 1 + i / 5, i < FORMAS ? "/Y Do" : "");
+        if (i < FORMAS) pdf_flujo(&p, g, strlen(g), "/Type /XObject /Subtype /Form /BBox [0 0 9 9] /Resources << /XObject << /Y %d 0 R >> >>", OBJ + 3);
+        else pdf_flujo(&p, g, strlen(g), "/Type /XObject /Subtype /Form /BBox [0 0 %d 500]", 390);
+    }
+    free(xo.b);
+    pdf_acabar(&p);
+    for (int hilos = 1; hilos <= 4; hilos *= 4) {
+        bp_doc *d = pdf_abrir(&p);
+        for (int vez = 0; vez < 3; vez++) {
+            dibujar(d, 0, W, H, hilos, vez ? otra : una);
+            if (vez) iguales("una textura expulsada", hilos, "al repetir la página");
+            const uint8_t *px = vez ? otra : una;
+            int n = 0;
+            for (int y = H - 340; y < H; y++) n += memcmp(px + (y * W + X0) * 4, px + (y * W + X1) * 4, ANCHO * 4) != 0;
+            COMPROBAR(n == 0, "una textura expulsada, con %d hilos, vez %d: %d filas de su copia no salen como la primera", hilos, vez + 1, n);
+        }
+        bp_close(d);
+    }
+    pdf_liberar(&p);
+}
+
 int main(void) {
     mas_de_los_que_caben();
     lista_llena();
+    muchas_texturas(400, false);
+    muchas_texturas(900, true);
+    expulsada();
     return resultado("formularios_repetidos");
 }

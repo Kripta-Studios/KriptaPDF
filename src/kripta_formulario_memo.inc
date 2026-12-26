@@ -5,15 +5,25 @@
  * también. */
 enum { BP_MEMO_NADA, BP_MEMO_VALE, BP_MEMO_LIBRE, BP_MEMO_YA, BP_MEMO_APUNTA, BP_MEMO_REPITE, BP_MEMO_TOPE, BP_MEMO_USA, BP_MEMO_LLENO };
 #define BP_MEMO_SUCESOS 4096
+#define BP_MEMO_SUCESOS_MAX 65536 /* los que pasen de BP_MEMO_SUCESOS, en memoria aparte: 512 KB */
 #define BP_MEMO_REPETIR 4096 /* texturas que se rehacen por página; vaciando las cachés sin parar, unas 500 en los casos de la prueba */
 #define BP_MEMO_VALIDAS 512
+#define BP_MEMO_VALIDAS_MAX 16384 /* igual, con su tabla: 256 KB */
+#define BP_MEMO_DENTRO 4096 /* las que se apuntan de una textura, si la página pasa de BP_MEMO_VALIDAS */
+typedef struct { int tipo, dato; } bp_memo_paso;
+typedef struct { unsigned id, orden; bool fuera, usa; } bp_memo_textura;
+/* Las que no caben en bp_memo.v: cabe, potencia de dos, y detrás su tabla, 2 · cabe sitios con el índice más uno por el id. */
+typedef struct bp_memo_tabla { int cabe; bp_memo_textura v[]; } bp_memo_tabla;
 static _Thread_local struct {
-    struct { int tipo, dato; } s[BP_MEMO_SUCESOS];
+    bp_memo_paso s[BP_MEMO_SUCESOS], *mas_s; /* mas_s, si no es NULL, en vez de s; caben_s */
+    int caben_s;
     int n;
     unsigned ini;  /* el número de orden de s[0]; los de antes se han olvidado */
     unsigned usos; /* cuántos de bp_cupo.usos son de aquí */
-    struct { unsigned id, orden; bool fuera; } v[BP_MEMO_VALIDAS]; /* las texturas que ya valen en esta página, y desde cuándo; fuera: aquello se descartó */
+    bp_memo_textura v[BP_MEMO_VALIDAS]; /* las texturas que ya valen en esta página, y desde cuándo; fuera: aquello se descartó */
+    bp_memo_tabla *mas_v;               /* si no es NULL, en vez de v */
     int nv;
+    bool perdida; /* alguna no ha cabido */
     int rehechas;
 } bp_memo;
 
@@ -25,42 +35,99 @@ static inline void bp_memo_olvidar(void) {
     bp_memo.n = 0;
 }
 
+static inline bp_memo_paso *bp_memo_pasos(void) { return bp_memo.mas_s ? bp_memo.mas_s : bp_memo.s; }
+static inline bp_memo_textura *bp_memo_texturas(void) { return bp_memo.mas_v ? bp_memo.mas_v->v : bp_memo.v; }
+
+/* Empieza una página, o este hilo puede no volver a dibujar. */
+static void bp_memo_pagina(void) {
+    bp_memo_olvidar();
+    free(bp_memo.mas_s);
+    free(bp_memo.mas_v);
+    bp_memo.mas_s = NULL;
+    bp_memo.mas_v = NULL;
+    bp_memo.nv = bp_memo.rehechas = 0;
+    bp_memo.perdida = false;
+}
+
+static bool bp_memo_mas_pasos(void) {
+    const int caben = 4 * (bp_memo.mas_s ? bp_memo.caben_s : BP_MEMO_SUCESOS);
+    bp_memo_paso *s = caben <= BP_MEMO_SUCESOS_MAX ? (bp_memo_paso *)realloc(bp_memo.mas_s, (size_t)caben * sizeof(*s)) : NULL;
+    if (!s) return false;
+    if (!bp_memo.mas_s) memcpy(s, bp_memo.s, sizeof(bp_memo.s));
+    bp_memo.mas_s = s;
+    bp_memo.caben_s = caben;
+    return true;
+}
+
 static void bp_memo_suceso(int tipo, int dato) {
-    if (bp_memo.n == BP_MEMO_SUCESOS) bp_memo_olvidar(); /* las que se están dibujando quedan solo para esta página */
-    bp_memo.s[bp_memo.n].tipo = tipo;
-    bp_memo.s[bp_memo.n++].dato = dato;
+    if (bp_memo.n == (bp_memo.mas_s ? bp_memo.caben_s : BP_MEMO_SUCESOS) && !bp_memo_mas_pasos())
+        bp_memo_olvidar(); /* las que se están dibujando quedan solo para esta página */
+    bp_memo_pasos()[bp_memo.n++] = (bp_memo_paso){tipo, dato};
     if (tipo <= BP_MEMO_VALE) return;
     bp_memo.usos++;
     bp_cupo.usos++;
 }
 
-static int bp_memo_valida(unsigned id) {
-    for (int i = 0; i < bp_memo.nv; i++) if (bp_memo.v[i].id == id && !bp_memo.v[i].fuera) return i;
+/* El sitio de id en la tabla: el suyo o el primero libre. */
+static uint16_t *bp_memo_hueco(bp_memo_tabla *t, unsigned id) {
+    uint16_t *const sitios = (uint16_t *)(void *)(t->v + t->cabe);
+    unsigned h = id * 2654435761u >> 16;
+    while (sitios[h &= 2u * (unsigned)t->cabe - 1u] != 0 && t->v[sitios[h] - 1].id != id) h++;
+    return &sitios[h];
+}
+
+/* Dónde está id, valga o no; -1, si no está. */
+static int bp_memo_donde(unsigned id) {
+    if (bp_memo.mas_v) return (int)*bp_memo_hueco(bp_memo.mas_v, id) - 1;
+    for (int i = 0; i < bp_memo.nv; i++) if (bp_memo.v[i].id == id) return i;
     return -1;
+}
+
+static int bp_memo_valida(unsigned id) {
+    const int i = bp_memo_donde(id);
+    return i >= 0 && !bp_memo_texturas()[i].fuera ? i : -1;
+}
+
+static bool bp_memo_mas_texturas(void) {
+    const int cabe = bp_memo.mas_v ? 2 * bp_memo.mas_v->cabe : 4 * BP_MEMO_VALIDAS;
+    if (cabe > BP_MEMO_VALIDAS_MAX) return false;
+    bp_memo_tabla *t = (bp_memo_tabla *)calloc(1, sizeof(*t) + (size_t)cabe * (sizeof(t->v[0]) + 2u * sizeof(uint16_t)));
+    if (!t) return false;
+    t->cabe = cabe;
+    memcpy(t->v, bp_memo_texturas(), (size_t)bp_memo.nv * sizeof(t->v[0]));
+    for (int i = 0; i < bp_memo.nv; i++) *bp_memo_hueco(t, t->v[i].id) = (uint16_t)(i + 1);
+    free(bp_memo.mas_v);
+    bp_memo.mas_v = t;
+    return true;
 }
 
 /* apunta: ha apuntado algo, y volver a mirarla daría otra cosa. */
 static void bp_memo_validar(unsigned id, bool apunta) {
-    int i = 0;
-    while (i < bp_memo.nv && bp_memo.v[i].id != id) i++;
-    if (i == BP_MEMO_VALIDAS || (i < bp_memo.nv && !bp_memo.v[i].fuera)) return; /* llena, se mirará cada vez */
-    if (i == bp_memo.nv) bp_memo.nv++;
-    bp_memo.v[i].id = id;
-    bp_memo.v[i].orden = bp_memo_orden();
-    bp_memo.v[i].fuera = false;
+    int i = bp_memo_donde(id);
+    if (i >= 0 && !bp_memo_texturas()[i].fuera) return;
+    if (i < 0) {
+        if (bp_memo.nv == (bp_memo.mas_v ? bp_memo.mas_v->cabe : BP_MEMO_VALIDAS) && !bp_memo_mas_texturas()) {
+            bp_memo.perdida = true; /* se mirará cada vez */
+            return;
+        }
+        i = bp_memo.nv++;
+        if (bp_memo.mas_v) *bp_memo_hueco(bp_memo.mas_v, id) = (uint16_t)bp_memo.nv;
+    }
+    bp_memo_texturas()[i] = (bp_memo_textura){.id = id, .orden = bp_memo_orden()};
     bp_memo_suceso(apunta ? BP_MEMO_VALE : BP_MEMO_NADA, (int)id);
 }
 
 /* Lo dibujado desde el orden desde no queda, o se va a dibujar otra vez: lo que valió entonces se mirará de nuevo. */
 static void bp_memo_volver(unsigned desde) {
-    for (int i = 0; i < bp_memo.nv; i++) if ((int)(bp_memo.v[i].orden - desde) >= 0) bp_memo.v[i].fuera = true;
+    bp_memo_textura *const v = bp_memo_texturas();
+    for (int i = 0; i < bp_memo.nv; i++) if ((int)(v[i].orden - desde) >= 0) v[i].fuera = true;
 }
 
 /* Se usa una textura de m, que vale solo en esta página, se dibujó en algo que se descartó y ahora paga lo suyo: las de dentro también valen. */
 static void bp_memo_recuperar(const bp_form_memo *m) {
     for (int i = 0; i < bp_memo.nv; i++) {
-        const unsigned o = bp_memo.v[i].orden;
-        if (bp_memo.v[i].fuera && (int)(o - m->desde) >= 0 && (int)(m->hasta - o) > 0) bp_memo_validar(bp_memo.v[i].id, true);
+        const bp_memo_textura v = bp_memo_texturas()[i];
+        if (v.fuera && (int)(v.orden - m->desde) >= 0 && (int)(m->hasta - v.orden) > 0) bp_memo_validar(v.id, true);
     }
 }
 
@@ -86,24 +153,28 @@ static void bp_memo_marcar(int obj, bool en_textura) {
     bp_form_marcar_directo(obj);
 }
 
-/* Lo que ha pasado desde el orden desde, cuando había habia formularios apuntados, en m, con sitio para obj, dentro y usa en BP_FORM_DIRECTOS y BP_MEMO_VALIDAS. false si no se
- * puede resumir. */
-static bool bp_memo_leer(unsigned desde, int habia, bp_form_memo *m, int *obj, int *dentro, int *usa) {
-    if ((int)(desde - bp_memo.ini) < 0 || bp_memo.nv == BP_MEMO_VALIDAS) return false;
+/* Lo que ha pasado desde el orden desde, cuando había habia formularios apuntados, en m, con sitio para BP_FORM_DIRECTOS en obj, caben en dentro y BP_MEMO_VALIDAS en usa.
+ * false si no se puede resumir. */
+static bool bp_memo_leer(unsigned desde, int habia, bp_form_memo *m, int *obj, int *dentro, int caben, int *usa) {
+    if ((int)(desde - bp_memo.ini) < 0 || bp_memo.perdida) return false;
+    const bp_memo_paso *const s = bp_memo_pasos();
     bool tope = false;
     int hay = habia;
     for (int i = (int)(desde - bp_memo.ini); i < bp_memo.n; i++) {
-        const int tipo = bp_memo.s[i].tipo, dato = bp_memo.s[i].dato;
+        const int tipo = s[i].tipo, dato = s[i].dato;
         if (tipo == BP_MEMO_NADA) continue;
         if (tipo == BP_MEMO_VALE) {
-            if (m->nd == BP_MEMO_VALIDAS) return false;
+            if (m->nd == caben) return false;
             dentro[m->nd++] = dato;
         } else if (tipo == BP_MEMO_USA) { /* una textura de antes, que ahora saldría de otra forma */
             const int v = bp_memo_valida((unsigned)dato);
             if (v < 0) return false;
             int k = 0;
             while (k < m->nu && usa[k] != dato) k++;
-            if (k == m->nu && (int)(bp_memo.v[v].orden - desde) < 0) usa[m->nu++] = dato; /* no más de BP_MEMO_VALIDAS: son distintas y valen */
+            if (k == m->nu && (int)(bp_memo_texturas()[v].orden - desde) < 0) {
+                if (k == BP_MEMO_VALIDAS) return false;
+                usa[m->nu++] = dato;
+            }
         } else if (tipo == BP_MEMO_REPITE) {
             m->rep += dato;
         } else if (tipo == BP_MEMO_TOPE) {
@@ -141,8 +212,9 @@ static bool bp_memo_leer(unsigned desde, int habia, bp_form_memo *m, int *obj, i
 static bool bp_memo_resumir(unsigned desde, int habia, bp_form_memo *m) {
     memset(m, 0, sizeof(*m));
     if (desde == bp_memo_orden()) return true;
-    int obj[BP_FORM_DIRECTOS], dentro[BP_MEMO_VALIDAS], usa[BP_MEMO_VALIDAS];
-    bool bien = bp_memo_leer(desde, habia, m, obj, dentro, usa);
+    int obj[BP_FORM_DIRECTOS], pocas[BP_MEMO_VALIDAS], usa[BP_MEMO_VALIDAS];
+    int *const muchas = bp_memo.nv > BP_MEMO_VALIDAS ? (int *)malloc(BP_MEMO_DENTRO * sizeof(int)) : NULL, *const dentro = muchas ? muchas : pocas;
+    bool bien = bp_memo_leer(desde, habia, m, obj, dentro, muchas ? BP_MEMO_DENTRO : BP_MEMO_VALIDAS, usa);
     if (bien && m->n + m->nd + m->nu > 0) {
         m->lista = (int *)malloc((size_t)(m->n + m->nd + m->nu) * sizeof(int));
         bien = m->lista != NULL;
@@ -152,6 +224,7 @@ static bool bp_memo_resumir(unsigned desde, int habia, bp_form_memo *m) {
             memcpy(m->lista + m->n + m->nd, usa, (size_t)m->nu * sizeof(int));
         }
     }
+    free(muchas);
     if (!bien) {
         *m = (bp_form_memo){.desde = desde, .hasta = bp_memo_orden()};
     } else if (m->n > 0 || m->nd > 0 || m->nu > 0 || m->rep > 0 || m->tope || m->lleno) {
@@ -232,18 +305,26 @@ static void bp_memo_otra_vez(const bp_form_memo *m) {
 typedef struct {
     int directos[BP_FORM_DIRECTOS], n_directos, repetidos, n, nv;
     unsigned ini;
-    struct { unsigned id, orden; bool fuera; } v[BP_MEMO_VALIDAS];
+    bool perdida;
+    bp_memo_textura v[BP_MEMO_VALIDAS];
+    bp_memo_tabla *mas_v;
 } bp_memo_estado;
 
 static bp_memo_estado *bp_memo_repetir(const bp_form_memo *m) {
     bp_memo_estado *s = (bp_memo_estado *)malloc(sizeof(*s));
     if (!s) return NULL;
+    for (int k = 0; k < m->nu; k++) {
+        const int i = bp_memo_donde((unsigned)m->lista[m->n + m->nd + k]);
+        if (i >= 0) bp_memo_texturas()[i].usa = true;
+    }
     memcpy(s->directos, bp_form_directos, sizeof(s->directos));
     memcpy(s->v, bp_memo.v, sizeof(s->v));
     s->n_directos = bp_form_n_directos;
     s->repetidos = bp_form_n_repetidos;
     s->n = bp_memo.n;
     s->nv = bp_memo.nv;
+    s->mas_v = bp_memo.mas_v;
+    s->perdida = bp_memo.perdida;
     s->ini = bp_memo.ini;
     bp_memo.rehechas++;
     bp_form_n_directos = 0;
@@ -251,10 +332,13 @@ static bp_memo_estado *bp_memo_repetir(const bp_form_memo *m) {
     while (m->lleno && bp_form_n_directos < m->lleno - 1) bp_form_directos[bp_form_n_directos++] = -1; /* tantos como había */
     bp_form_n_repetidos = m->tenia;
     bp_memo.nv = 0;
+    bp_memo.mas_v = NULL;
+    bp_memo.perdida = false;
+    bp_memo_textura *const v = s->mas_v ? s->mas_v->v : s->v;
     for (int i = 0; i < s->nv; i++) {
-        int k = 0;
-        while (k < m->nu && (unsigned)m->lista[m->n + m->nd + k] != s->v[i].id) k++;
-        if (k < m->nu) memcpy(&bp_memo.v[bp_memo.nv++], &s->v[i], sizeof(bp_memo.v[0]));
+        if (!v[i].usa) continue;
+        v[i].usa = false;
+        bp_memo.v[bp_memo.nv++] = v[i]; /* no más de BP_MEMO_VALIDAS */
     }
     return s;
 }
@@ -266,6 +350,9 @@ static void bp_memo_reponer(bp_memo_estado *s) {
     bp_form_n_directos = s->n_directos;
     bp_form_n_repetidos = s->repetidos;
     bp_memo.nv = s->nv;
+    free(bp_memo.mas_v);
+    bp_memo.mas_v = s->mas_v;
+    bp_memo.perdida = s->perdida;
     if (bp_memo.ini == s->ini) bp_memo.n = s->n;
     free(s);
 }
