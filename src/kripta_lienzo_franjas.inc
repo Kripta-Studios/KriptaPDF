@@ -912,6 +912,37 @@ static bool bp_ld_franja_directa(bp_bg1_tub *tb, bp_ld_memoria *m, bp_surface *t
     return true;
 }
 
+/* La franja final [Y0, Y1), que parte del color liso col y pinta desde la operación k0: si lo último que la toca es una imagen opaca de la
+ * lista (bp_imagen_plan_directa), sus filas van directas a la salida, sin rellenar la tesela, sin mezclar y sin la pasada de conversión.
+ * Si la imagen llena la franja, lo de debajo no se ve y no se pinta; si no la llena, vale solo cuando debajo no hay más que el color liso,
+ * que se escribe ya convertido a los lados. El papel de la página, que va debajo de todo, no cuenta: no cambia un píxel con alfa 1
+ * (bp_pagina_papel), y a los lados es él sobre el color liso, como en bp_ld_franja_lisa. Mismos bytes: en los píxeles de la imagen la
+ * tesela tendría su color con alfa 1, y la conversión es la misma. false sin haber dejado nada que valga: la franja sigue por el camino
+ * de siempre, que la escribe entera. */
+static bool bp_ld_franja_imagen(bp_bg1_tub *tb, bp_ld_memoria *m, int k0, const float col[4], int Y0, int Y1) {
+    const bp_bg1_lienzo *ld = tb->ld;
+    const int w = ld->surf->w;
+    if (ld->surf->premul || !m->imagen) return false;
+    int j = ld->n - 1;
+    while (j >= k0 && (ld->it[j].tipo == BP_LD_PAPEL || ld->it[j].y1 <= Y0 || ld->it[j].y0 >= Y1)) j--;
+    if (j < k0) return false;
+    const bp_bg1_item *it = &ld->it[j];
+    if (it->tipo != BP_LD_IMAGEN || it->rec || it->u.imagen.aparte || it->a != 1.0f || it->bm != BP_BM_NORMAL) return false;
+    uint8_t c8[4];
+    const uint8_t *fondo = NULL;
+    if (it->x0 > 0 || it->x1 < w || it->y0 > Y0 || it->y1 < Y1) { /* no la llena: debajo, solo el color liso */
+        for (int i = k0; i < j; i++) {
+            if (ld->it[i].tipo != BP_LD_PAPEL && ld->it[i].y1 > Y0 && ld->it[i].y0 < Y1) return false;
+        }
+        float liso[4];
+        memcpy(liso, col, sizeof(liso));
+        if (ld->papel) bp_pagina_papel(liso, ld->papel, 0, 1);
+        bp_b2_conv8(liso, c8, 1);
+        fondo = c8;
+    }
+    return bp_imagen_plan_directa(it->u.imagen.plan, ld->rgba_out, w, Y0, Y1, fondo, m->imagen, m->tesela, bp_b2_conv8);
+}
+
 static void *bp_bg1_tub_franjas(void *arg) {
     bp_bg1_tub *tb = (bp_bg1_tub *)arg;
     bp_ld_memoria memoria, *m = &memoria;
@@ -941,6 +972,7 @@ static void *bp_bg1_tub_franjas(void *arg) {
         if (kc >= 0) bp_ld_color_cubierta(&ld->it[kc], col);
         else memcpy(col, ld->bg, sizeof(col));
         if (tb->final && (kc >= 0 || nueva) && (bp_ld_franja_directa(tb, m, &ts, k0, col, Y0, Y1) ||
+                                                bp_ld_franja_imagen(tb, m, k0, col, Y0, Y1) ||
                                                 bp_ld_franja_lisa(tb, m, &ts, k0, col, Y0, Y1))) continue;
         if (kc >= 0 || nueva) bp_ld_liso(ts.rgba, (size_t)Y0 * (size_t)w, (size_t)Y1 * (size_t)w, col);
         bp_ld_pintar(ld, &ts, Y0, Y1, tb->filas, m, 0, k0);

@@ -887,6 +887,7 @@ struct bp_imagen_plan {
     bool cuarto; /* girada un cuarto de vuelta y reducida, o de 1 bit y sin sumas: la pinta bp_render_normal_worker */
     bool girada; /* girada o inclinada, sin reducir: la pinta bp_girada_obrero */
     struct bp_bits_plan *bits; /* de 1 bit y reducida: la pinta bp_bits_fila; o NULL */
+    bool opaca;  /* la pinta bp_filas_obrero con el bilineal y cada píxel sale con alfa 1 y color en [0, 1] (bp_imagen_es_opaca) */
     bp_fina_plan fina;
     int dy0, dy1;
     size_t por, bytes; /* float de trabajo; lo que ocupa */
@@ -898,6 +899,94 @@ typedef struct bp_imagen_captura {
     size_t queda; /* los bytes que puede guardar */
 } bp_imagen_captura;
 static _Thread_local bp_imagen_captura *bp_img_captura;
+
+/* ==================== La imagen opaca, directa a los bytes ==================== */
+
+/* Una imagen ampliada que tapa con alfa 1 todo lo que pinta deja en la superficie, en modo Normal y con opacidad 1, su color tal cual y alfa
+ * 1 (composite_recto_px y componer_fila4, desde 0,9999). Si además es lo último que toca una franja del lienzo, esos float solo los lee la
+ * conversión a 8 bits: aquí cada fila va de la imagen a los bytes sin pasar por la superficie, y no hace falta ni el fondo ni la mezcla.
+ *
+ * Con la cuenta de siempre (bp_bilineal4 y la conversión de la página) los bytes son los mismos por construcción. Donde hay vectores se
+ * hace otra más barata, en dos ejes: cada fila de muestras se estira a lo ancho una vez, a + tx (b - a), y cada fila de la página es la
+ * mezcla de dos de esas, h0 + ty (h1 - h0). No da los mismos float, pero casi: con muestras en [0, 1] y pesos en [0, 1], cada operación
+ * redondea como mucho u = 2^-24, así que las dos mezclas se apartan del valor exacto menos de 6 u, y bp_bilineal4 (cuatro pesos que son
+ * productos, y cuatro productos sumados) menos de 12 u; por 255, y con el redondeo de las dos conversiones, las dos cuentas difieren en
+ * menos de BP_DIRECTA_COTA = 0,0003 de byte. El byte es la parte entera de 255 v + 0,5: solo puede cambiar si entre las dos cae un entero.
+ * Por eso, si algún canal de un bloque de ocho píxeles queda a BP_DIRECTA_UMBRAL = 1/1024 de byte o menos de un entero (más de tres veces
+ * la cota), el bloque se repite con la cuenta de siempre. tests/imagen_directa.c comprueba la cota (con el umbral bajado hasta ella no
+ * cambia ningún byte) y que sin repetir sí cambian.
+ *
+ * Qué imágenes valen (bp_imagen_es_opaca): las que pinta bp_filas_obrero con el bilineal, de 8 bits con tabla de un canal o de RGB
+ * (bp_fila_color pone entonces el alfa de la tabla o 1), con todas sus filas en los datos, sin máscara, clave de color, plantilla ni capa,
+ * con opacidad 1 y en modo Normal. Y en cada franja se mira qué filas y columnas pinta de verdad, con la misma cuenta que bp_filas_obrero. */
+#define BP_DIRECTA_COTA 0.0003f
+#define BP_DIRECTA_UMBRAL (1.0f / 1024.0f)
+#define BP_DIRECTA_PASO 0.82 /* muestras por píxel hacia abajo: con más, casi cada fila de la página estrena una de la imagen y estirarla no compensa */
+
+typedef void (*bp_directa_conv)(const float *rgba, uint8_t *bytes, size_t npx);
+
+static bool bp_imagen_es_opaca(const bp_filas_tarea *t) {
+    const bp_mask_worker_args *w = &t->w;
+    const bp_image_info *i = w->info;
+    if (t->cerca || t->pesos || !t->tx || !t->cols || w->smask || w->fina || w->colorkey || w->dentro || i->capa || i->is_mask ||
+        w->alpha != 1.0f || w->bm != BP_BM_NORMAL) return false;
+    if ((i->lut_tipo != 1 && i->lut_tipo != 3) || i->tinta != i->lut_tinta || i->bpc != 8) return false;
+    if (w->native_w <= 0 || w->native_h <= 0 || w->row_bytes == 0 || (uint64_t)w->native_h > w->raw_len / w->row_bytes ||
+        (uint64_t)w->native_w > w->row_bytes / (size_t)i->lut_tipo) return false; /* una fila que no está en los datos sale transparente */
+    for (int k = 0; k < (i->lut_tipo == 3 ? 768 : 1024); k++) {
+        if (!(i->lut[k] >= 0.0f && i->lut[k] <= 1.0f)) return false;
+        if (i->lut_tipo == 1 && (k & 3) == 3 && i->lut[k] != 1.0f) return false;
+    }
+    return true;
+}
+
+/* La fila de muestras `de` estirada a lo ancho: los n píxeles de t, uno por columna. */
+static void bp_directa_estirar(const bp_filas_tarea *t, const float *restrict de, int n, float *restrict h) {
+    const int32_t *c = t->cols + 2 * (size_t)t->a;
+    const float *tx = t->tx + t->a;
+    for (int i = 0; i < n; i++) {
+        bp_v4f z, r;
+        memcpy(&z, de + 4 * (size_t)c[2 * i], sizeof(z));
+        memcpy(&r, de + 4 * (size_t)c[2 * i + 1], sizeof(r));
+        z += (r - z) * tx[i];
+        memcpy(h + 4 * (size_t)i, &z, sizeof(z));
+    }
+}
+
+/* Los píxeles [i0, i1) de una fila con la cuenta de bp_filas_obrero, y a bytes como los dejaría la superficie: su color y alfa 1. sale:
+ * 4 (i1 - i0) float de trabajo. */
+static void bp_directa_exacta(const bp_filas_tarea *t, const float *arriba, const float *abajo, float ty, int i0, int i1, float *sale,
+                              bp_directa_conv conv, uint8_t *d) {
+    const int32_t *c = t->cols + 2 * (size_t)t->a;
+    const float *tx = t->tx + t->a;
+    for (int i = i0; i < i1; i++) {
+        bp_v4f p00, p10, p01, p11;
+        memcpy(&p00, arriba + 4 * (size_t)c[2 * i], sizeof(p00));
+        memcpy(&p10, arriba + 4 * (size_t)c[2 * i + 1], sizeof(p10));
+        memcpy(&p01, abajo + 4 * (size_t)c[2 * i], sizeof(p01));
+        memcpy(&p11, abajo + 4 * (size_t)c[2 * i + 1], sizeof(p11));
+        bp_v4f r = bp_bilineal4(p00, p10, p01, p11, tx[i], ty, t->bucle);
+        r[3] = 1.0f;
+        memcpy(sale + 4 * (size_t)(i - i0), &r, sizeof(r));
+    }
+    conv(sale, d + 4 * (size_t)i0, (size_t)(i1 - i0));
+}
+
+/* Una fila de n píxeles a los bytes d. Con h0 y h1 (las dos filas de muestras ya estiradas), por bloques de ocho en dos ejes, y con la
+ * cuenta de siempre los que quedan a `umbral` o menos de un cambio de nivel y los que sobran al final; sin ellas, todos con la de siempre.
+ * cuenta: suma los píxeles que han ido por bloques y los que ha habido que repetir. */
+static void bp_directa_fila(const bp_filas_tarea *t, const float *arriba, const float *abajo, const float *h0, const float *h1, float ty,
+                            int n, float umbral, float *sale, bp_directa_conv conv, uint8_t *d, unsigned cuenta[2]) {
+    int i = 0;
+    for (; h0 && i + 8 <= n; i += 8) {
+        cuenta[0] += 8;
+        if (BP_DIRECTA_BLOQUE(h0 + 4 * (size_t)i, h1 + 4 * (size_t)i, ty, umbral, d + 4 * (size_t)i)) {
+            cuenta[1] += 8;
+            bp_directa_exacta(t, arriba, abajo, ty, i, i + 8, sale, conv, d);
+        }
+    }
+    if (i < n) bp_directa_exacta(t, arriba, abajo, ty, i, n, sale, conv, d);
+}
 
 static bool bp_imagen_guardar(const bp_filas_tarea *t, int32_t *cols, const bp_fina_plan *fina, int dy0, int dy1, size_t por) {
     bp_imagen_plan *p = (bp_imagen_plan *)calloc(1, sizeof(*p));
@@ -919,7 +1008,78 @@ static bool bp_imagen_guardar(const bp_filas_tarea *t, int32_t *cols, const bp_f
     p->dy0 = dy0;
     p->dy1 = dy1;
     p->por = por;
+    p->opaca = bp_imagen_es_opaca(&p->t);
     bp_img_captura->plan = p;
+    return true;
+}
+
+static bool bp_imagen_directa(const bp_imagen_plan *p, uint8_t *bytes, int ancho, int y0, int y1, const uint8_t *fondo, float *mem,
+                              float *aparte, bp_directa_conv conv, float umbral, bool vector) {
+    if (!p || !p->opaca || p->caja || p->px || p->cuarto || !bytes || !mem || !conv || y0 >= y1) return false;
+    const bp_filas_tarea *t = &p->t;
+    const bp_mask_worker_args *w = &t->w;
+    const int x0 = w->dx0 + t->a, n = t->b - t->a;
+    if (x0 < 0 || n < 1 || n > ancho - x0) return false;
+    const bp_mat inv = w->inv_ctm;
+    /* Las filas que pinta bp_filas_obrero, con su misma cuenta. Si no las pinta todas de lado a lado, lo demás es el fondo. */
+    bool todas = x0 == 0 && n == ancho;
+    for (int y = y0; y < y1 && todas; y++) {
+        const double v = bp_eje(inv.d, (double)(y + w->info->en_y) + 0.5, inv.f);
+        todas = y >= p->dy0 && y < p->dy1 && !(v < 0.0 || v > 1.0);
+    }
+    if (!todas && !fondo) return false;
+    const size_t m = (size_t)(t->xb - t->xa) * 4u;
+    float *fila[2] = {mem, mem + m}, *sale = mem + 2u * m, *h[2] = {aparte, aparte ? aparte + 4u * (size_t)n : NULL};
+    int64_t cual[2] = {-1, -1}, estirada[2] = {-1, -1};
+    bool ejes = vector && aparte && n >= 8 && w->step_y < BP_DIRECTA_PASO;
+    unsigned cuenta[2] = {0, 0};
+    for (int y = y0; y < y1; y++) {
+        uint8_t *d = bytes + (size_t)y * (size_t)ancho * 4u;
+        const double v = bp_eje(inv.d, (double)(y + w->info->en_y) + 0.5, inv.f);
+        if (y < p->dy0 || y >= p->dy1 || v < 0.0 || v > 1.0) {
+            for (int j = 0; j < ancho; j++) memcpy(d + 4 * (size_t)j, fondo, 4);
+            continue;
+        }
+        for (int j = 0; j < x0; j++) memcpy(d + 4 * (size_t)j, fondo, 4);
+        for (int j = x0 + n; j < ancho; j++) memcpy(d + 4 * (size_t)j, fondo, 4);
+        const double sy = bp_fija((1.0 - v) * (double)w->native_h);
+        const double fy = sy - 0.5;
+        const int64_t ya = (int64_t)floor(fy);
+        const int64_t ys[2] = {bp_sujetar(ya, w->native_h), bp_sujetar(ya + 1, w->native_h)};
+        if (cual[0] != ys[0]) {
+            if (cual[1] == ys[0]) { /* la de abajo pasa arriba, con su fila estirada */
+                float *f = fila[0], *g = h[0];
+                const int64_t e = estirada[0];
+                fila[0] = fila[1];
+                fila[1] = f;
+                h[0] = h[1];
+                h[1] = g;
+                estirada[0] = estirada[1];
+                estirada[1] = e;
+                cual[1] = cual[0];
+                cual[0] = ys[0];
+            } else {
+                bp_fila_rgba(w, ys[0], t->xa, t->xb, fila[0]);
+                cual[0] = ys[0];
+            }
+        }
+        int k = 0;
+        if (ys[1] != ys[0]) {
+            if (cual[1] != ys[1]) {
+                bp_fila_rgba(w, ys[1], t->xa, t->xb, fila[1]);
+                cual[1] = ys[1];
+            }
+            k = 1;
+        }
+        for (int j = 0; ejes && j <= k; j++) {
+            if (estirada[j] == cual[j]) continue;
+            bp_directa_estirar(t, fila[j], n, h[j]);
+            estirada[j] = cual[j];
+        }
+        bp_directa_fila(t, fila[0], fila[k], ejes ? h[0] : NULL, ejes ? h[k] : NULL, (float)(fy - (double)ya), n, umbral, sale, conv,
+                        d + 4 * (size_t)x0, cuenta);
+        if (ejes && cuenta[0] >= 256u && 4u * cuenta[1] > cuenta[0]) ejes = false; /* demasiados empates: la cuenta de siempre es más barata */
+    }
     return true;
 }
 

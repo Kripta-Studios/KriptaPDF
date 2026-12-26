@@ -2337,10 +2337,38 @@ static void bp_compute_axis_spans(int64_t img_len, double scale, double trans,
  * Solo donde se sabe en qué orden suma el compilador (abajo). */
 #define BP_CURVAS_FILA false
 #define BP_CAL_FILA(lut, m, t, p, n, o) ((void)(o))
+/* Ocho píxeles de una imagen opaca que va directa a los bytes (kripta_imagen_filas.inc). De dos filas ya estiradas a lo ancho, a y b
+ * (RGBA en float), escribe en d los 32 bytes de a + ty (b - a), con la conversión de bp_conv_bloques. Devuelve true si algún canal queda
+ * a `um` o menos (en unidades de byte) de un cambio de nivel: entonces lo escrito no vale y quien llama repite el bloque con la cuenta de
+ * siempre. Solo donde hay vectores (abajo); si no, BP_DIRECTA_VECTOR es falso y nadie la llama. */
+#define BP_DIRECTA_VECTOR false
+#define BP_DIRECTA_BLOQUE(a, b, ty, um, d) true
 #if defined(__x86_64__)
 #include <immintrin.h>
 #undef BP_FILAS_FIJAR
 #define BP_FILAS_FIJAR(x) __asm__("" : "+x"(x))
+BP_X86_AVX2 static inline __m256i bp_directa_2px(const float *a, const float *b, __m256 t, __m256 um, __m256 *cerca) {
+    const __m256 u = _mm256_loadu_ps(a);
+    __m256 v = _mm256_fmadd_ps(t, _mm256_sub_ps(_mm256_loadu_ps(b), u), u);
+    v = _mm256_min_ps(_mm256_max_ps(v, _mm256_setzero_ps()), _mm256_set1_ps(1.0f)); /* como bp_conv_2px */
+    const __m256 e = _mm256_fmadd_ps(v, _mm256_set1_ps(255.0f), _mm256_set1_ps(0.5f));
+    const __m256 lejos = _mm256_sub_ps(e, _mm256_round_ps(e, _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC));
+    *cerca = _mm256_or_ps(*cerca, _mm256_cmp_ps(_mm256_andnot_ps(_mm256_set1_ps(-0.0f), lejos), um, _CMP_LE_OQ));
+    return _mm256_cvttps_epi32(e);
+}
+BP_X86_AVX2 static inline bool bp_directa_bloque_avx2(const float *a, const float *b, float ty, float um, uint8_t *d) {
+    const __m256 t = _mm256_set1_ps(ty), u = _mm256_set1_ps(um);
+    __m256 cerca = _mm256_setzero_ps();
+    const __m256i p0 = bp_directa_2px(a, b, t, u, &cerca), p1 = bp_directa_2px(a + 8, b + 8, t, u, &cerca);
+    const __m256i p2 = bp_directa_2px(a + 16, b + 16, t, u, &cerca), p3 = bp_directa_2px(a + 24, b + 24, t, u, &cerca);
+    const __m256i v = _mm256_packus_epi16(_mm256_packs_epi32(p0, p1), _mm256_packs_epi32(p2, p3));
+    _mm256_storeu_si256((__m256i *)(void *)d, _mm256_permutevar8x32_epi32(v, _mm256_setr_epi32(0, 4, 1, 5, 2, 6, 3, 7)));
+    return _mm256_movemask_ps(cerca) != 0;
+}
+#undef BP_DIRECTA_VECTOR
+#define BP_DIRECTA_VECTOR (bp_x86_v3() != 0)
+#undef BP_DIRECTA_BLOQUE
+#define BP_DIRECTA_BLOQUE(a, b, ty, um, d) bp_directa_bloque_avx2(a, b, ty, um, d)
 #elif defined(__aarch64__)
 #include <arm_neon.h>
 #undef BP_FILAS_FIJAR
@@ -2375,6 +2403,24 @@ static void bp_cal_fila_neon(const float *restrict lut, const float m[3][3], con
         vst1q_f32(o, vfmaq_f32(desde, salto, f));
     }
 }
+static inline bool bp_directa_bloque_neon(const float *a, const float *b, float ty, float um, uint8_t *d) {
+    const float32x4_t t = vdupq_n_f32(ty), medio = vdupq_n_f32(0.5f), escala = vdupq_n_f32(255.0f), u = vdupq_n_f32(um);
+    uint32x4_t cerca = vdupq_n_u32(0), z[8];
+    for (int j = 0; j < 8; j++) {
+        const float32x4_t p = vld1q_f32(a + 4 * j);
+        const float32x4_t v = vfmaq_f32(p, t, vsubq_f32(vld1q_f32(b + 4 * j), p));
+        const float32x4_t e = vfmaq_f32(medio, v, escala); /* como bp_conv_2px: la conversión satura */
+        cerca = vorrq_u32(cerca, vcleq_f32(vabdq_f32(e, vrndnq_f32(e)), u));
+        z[j] = vcvtq_u32_f32(e);
+    }
+    vst1q_u8(d, vqmovn_high_u16(vqmovn_u16(vqmovn_high_u32(vqmovn_u32(z[0]), z[1])), vqmovn_high_u32(vqmovn_u32(z[2]), z[3])));
+    vst1q_u8(d + 16, vqmovn_high_u16(vqmovn_u16(vqmovn_high_u32(vqmovn_u32(z[4]), z[5])), vqmovn_high_u32(vqmovn_u32(z[6]), z[7])));
+    return vmaxvq_u32(cerca) != 0;
+}
+#undef BP_DIRECTA_VECTOR
+#define BP_DIRECTA_VECTOR true
+#undef BP_DIRECTA_BLOQUE
+#define BP_DIRECTA_BLOQUE(a, b, ty, um, d) bp_directa_bloque_neon(a, b, ty, um, d)
 #endif
 
 #if defined(KRIPTA_K40) && defined(__aarch64__) && !defined(__AVX2__)
@@ -7711,6 +7757,11 @@ size_t bp_imagen_plan_sumar(bp_imagen_plan *p, double tope, int num_threads) {
     const size_t menos = muestras + h * 20u - celdas; /* lo de bp_caja_guardar y bp_imagen_apartar */
     p->bytes -= menos;
     return menos;
+}
+
+bool bp_imagen_plan_directa(const bp_imagen_plan *p, uint8_t *bytes, int ancho, int y0, int y1, const uint8_t *fondo, float *mem, float *aparte,
+                            void (*convertir)(const float *rgba, uint8_t *bytes, size_t npx)) {
+    return bp_imagen_directa(p, bytes, ancho, y0, y1, fondo, mem, aparte, convertir, BP_DIRECTA_UMBRAL, BP_DIRECTA_VECTOR);
 }
 
 void bp_imagen_plan_liberar(bp_imagen_plan *p) {

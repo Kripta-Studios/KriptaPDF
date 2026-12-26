@@ -1273,6 +1273,14 @@ size_t bp_imagen_plan_sumar(bp_imagen_plan *p, double tope, int num_threads);
 size_t bp_imagen_plan_memoria(const bp_imagen_plan *p);
 void bp_imagen_plan_caja(const bp_imagen_plan *p, int caja[4]);
 void bp_imagen_plan_filas(const bp_imagen_plan *p, bp_surface *surf, float *mem, int y0, int y1);
+/* Las filas [y0, y1) de la página, enteras, a `bytes` (RGBA de 8 bits, `ancho` píxeles por fila), cuando lo último que las toca es la
+ * imagen p y p tapa con alfa 1 todo lo que pinta: lo que bp_imagen_plan_filas dejaría en una superficie y `convertir` (la conversión a 8
+ * bits de la página) sacaría de ella, sin pasar por la superficie. fondo: los 4 bytes de lo que hay debajo, para los píxeles de esas filas
+ * a los que la imagen no llega; NULL si quien llama sabe que debajo no hay un color liso, y entonces la imagen tiene que llenarlas.
+ * mem, como en bp_imagen_plan_filas; aparte, 8 float por píxel de ancho, o NULL. false, sin haber escrito nada, si la imagen no es de las
+ * que valen (kripta_imagen_filas.inc) o no las llena sin fondo: sigue haciendo falta el camino de siempre. */
+bool bp_imagen_plan_directa(const bp_imagen_plan *p, uint8_t *bytes, int ancho, int y0, int y1, const uint8_t *fondo, float *mem, float *aparte,
+                            void (*convertir)(const float *rgba, uint8_t *bytes, size_t npx));
 void bp_imagen_plan_liberar(bp_imagen_plan *p);
 /* Deja de él lo que cae en caja; false si no queda nada. */
 bool bp_imagen_plan_cortar(bp_imagen_plan *p, const int caja[4]);
