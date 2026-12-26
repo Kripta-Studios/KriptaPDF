@@ -80,7 +80,7 @@ static bp_fb_copia *bp_fb_guardar(bp_doc *doc, unsigned de, int obj_num, int rec
     const size_t bytes = (size_t)w * (size_t)h * 4u * sizeof(float) + bordes->cap * sizeof(*bordes->v);
     if (bytes > tope) return NULL;
     bp_form_memo memo = {0};
-    if (!de && !bp_memo_resumir(antes.orden, &memo)) return NULL;
+    if (!de && !bp_memo_resumir(antes.orden, antes.directos, &memo)) return NULL;
     bool repetible = memo.nd == 0;
     for (int k = 0; k < memo.n; k++) repetible = repetible && !(memo.lista[k] & 4);
     uint8_t *copia = repetible ? (uint8_t *)malloc((size_t)n_clave + 1u) : NULL;

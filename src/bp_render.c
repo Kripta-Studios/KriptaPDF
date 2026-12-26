@@ -793,9 +793,9 @@ static uint8_t *bp_form_cache_lookup(bp_doc *doc, int obj_num, int recursos, int
 
 /* La página al empezar a dibujar una textura: bp_cupo.usos, cuántos son de kripta_formulario_memo.inc y de kripta_herencia_cuenta.inc, que
  * se guardan con ella, y bp_rt_cupo.pintura. */
-typedef struct { unsigned usos, usos_memo, usos_her, orden; int64_t rt; } bp_form_antes;
+typedef struct { unsigned usos, usos_memo, usos_her, orden; int directos; int64_t rt; } bp_form_antes;
 static inline bp_form_antes bp_form_empezar(void) {
-    return (bp_form_antes){bp_cupo.usos, bp_memo.usos, bp_hc.veces, bp_memo_orden(), bp_rt_cupo.pintura};
+    return (bp_form_antes){bp_cupo.usos, bp_memo.usos, bp_hc.veces, bp_memo_orden(), bp_form_n_directos, bp_rt_cupo.pintura};
 }
 
 static void bp_form_cache_soltar(bp_doc *doc, const uint8_t *rgba) {
@@ -936,7 +936,7 @@ static uint8_t *bp_form_cache_insert(bp_doc *doc, int obj_num, int recursos, int
     }
     bp_form_memo memo = {.desde = antes.orden, .hasta = bp_memo_orden()};
     const bool en_todas = bp_cupo.usos - antes.usos == bp_memo.usos - antes.usos_memo + (bp_hc.veces - antes.usos_her) && !bp_dec_a_medias(doc) &&
-                          bp_memo_resumir(antes.orden, &memo);
+                          bp_memo_resumir(antes.orden, antes.directos, &memo);
     pthread_mutex_lock(&doc->cache_mu);
     /* Check if another thread inserted while we rendered; una que depende de la página, solo si ya ha valido en esta */
     for (int i = 0; i < doc->form_cache_len; i++) {
@@ -999,7 +999,7 @@ static uint8_t *bp_form_cache_insert(bp_doc *doc, int obj_num, int recursos, int
     e->fuera = fuera;
     e->pagina = en_todas ? 0u : bp_cupo.pagina;
     e->memo = memo;
-    if (memo.id) bp_memo_validar(memo.id, bp_memo_apunta(&memo) || memo.n > 0 || memo.nu > 0);
+    if (memo.id) bp_memo_validar(memo.id, bp_memo_apunta(&memo) || memo.n > 0 || memo.nu > 0 || memo.lleno);
     e->rt_gasto = gasto;
     memcpy(e->bbox, bbox, 4 * sizeof(double));
     e->agotada = her->agotada;
@@ -1502,7 +1502,7 @@ static uint8_t *bp_form_guardar(bp_doc *doc, const bp_form_falta *f, bool repeti
     *owns_out = !hay && (repetida || ficha);
     if (ficha && !repetida) {
         for (int k = 0; k < f->memo.nd; k++) bp_memo_validar((unsigned)f->memo.lista[f->memo.n + k], true);
-        bp_memo_validar(f->id, bp_memo_apunta(&f->memo) || f->memo.n > 0 || f->memo.nu > 0);
+        bp_memo_validar(f->id, bp_memo_apunta(&f->memo) || f->memo.n > 0 || f->memo.nu > 0 || f->memo.lleno);
     }
     if (hay || ficha || repetida) return hay ? hay : t;
     return bp_form_cache_insert(doc, obj_num, recursos, cw, ch, muestras, bbox, clave, n_clave, antes, t, sin_bordes, fuera, her, owns_out);
@@ -1968,6 +1968,7 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
     const bool abierta = hecha && bp_hc_abrir(&pago);
     bp_hc_cierre cierre = {NULL, -1, true};
     antes.orden = bp_memo_orden(); /* lo que se ha mirado de él mismo es de quien lo lleva dentro */
+    antes.directos = bp_form_n_directos;
     float *temp_f32 = NULL;
     bool owns_u8 = false;
     bool is_premul = true;

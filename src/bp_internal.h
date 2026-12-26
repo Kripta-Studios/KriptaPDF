@@ -554,6 +554,7 @@ typedef struct bp_form_memo {
     unsigned id;     /* distinto en cada textura; 0: no depende de nada ni apunta nada */
     int rep, tenia;  /* repeticiones que suma a las de la página, y cuántas había al empezar */
     int8_t tope;     /* se miró si la página llegaba a BP_FORM_REPETICIONES: 1, no llegaba; 2, ya las tenía; 3, llegó a la mitad; 0, no se miró */
+    int lleno;       /* la lista de los que ya han salido (BP_FORM_DIRECTOS) se llenó: cuántos había al empezar, más uno; 0, no */
     int n, nd, nu;   /* los formularios, y las texturas que dependen de la página: las que pasan a valer con ella y las que ya valían */
     unsigned desde, hasta; /* si vale solo en una página, cuándo se dibujó (bp_memo_orden) */
     int *lista;      /* de los formularios, número · 8 + (1: sin apuntar al empezar; 2: ya apuntado; 4: lo apunta); detrás, los id */
