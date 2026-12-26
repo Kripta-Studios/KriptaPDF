@@ -2,7 +2,7 @@
 /* Prueba de las máscaras de otras medidas que su imagen, que se leen por filas (Kripta Studios): cada caso recto contra el mismo con una
  * inclinación de una milmillonésima, que va píxel a píxel por bp_mask_fina. Tres imágenes (RGB, de paleta y plantilla de gris de 1
  * bit), máscaras de 1, 4, 8 y 16 bits, plantillas, con /Decode y con /Interpolate, de más y de menos muestras que la imagen, ampliadas,
- * algo reducidas y muy reducidas, y con un recorte encima. Con 1, 2 y 8 hilos, igual. Sale con 0 si todo va bien. */
+ * algo reducidas y muy reducidas, con un recorte encima, y reflejadas. Con 1, 2 y 8 hilos, igual. Sale con 0 si todo va bien. */
 #include "prueba.h"
 
 enum { LADO = 150, IW = 24, IH = 20 };
@@ -26,7 +26,8 @@ static void bytes(uint8_t *o, size_t n, unsigned s) {
     }
 }
 
-static bp_doc *documento(pdf *p, bool torcida, bool recorte) {
+/* caso: 1, con un recorte; 2, reflejada, y de un ancho que a 400 px deja tres píxeles en el último bloque de 32 */
+static bp_doc *documento(pdf *p, bool torcida, int caso) {
     static uint8_t d[400 * 330 * 2];
     pdf_arbol(p, NPAG, 3, 4);
     for (int k = 0; k < NPAG; k++) {
@@ -35,8 +36,9 @@ static bp_doc *documento(pdf *p, bool torcida, bool recorte) {
         pdf_objeto(p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] /Contents %d 0 R"
                       " /Resources << /XObject << /I %d 0 R >> >> >>", LADO, LADO, 4 + 4 * k, 5 + 4 * k);
         char c[300];
-        const int n = snprintf(c, sizeof(c), "0.8 0.9 1 rg 0 0 150 150 re f %s 131.3 %s 0 117.9 9.37 14.21 cm /I Do",
-                               recorte ? "75 5 m 145 75 l 75 145 l 5 75 l h W n" : "", torcida ? "0.000000001" : "0");
+        const int n = snprintf(c, sizeof(c), "0.8 0.9 1 rg 0 0 150 150 re f %s %s %s 0 117.9 %s 14.21 cm /I Do",
+                               caso == 1 ? "75 5 m 145 75 l 75 145 l 5 75 l h W n" : "", caso == 2 ? "-121.1" : "131.3",
+                               torcida ? "0.000000001" : "0", caso == 2 ? "133.6" : "9.37");
         pdf_flujo(p, c, (size_t)n, "%s", "");
         const char *cs = tipo == 0 ? "/DeviceRGB /BitsPerComponent 8" : tipo == 1
             ? "[/Indexed /DeviceRGB 3 <10C04060209FF0E015803090>] /BitsPerComponent 2" : "/DeviceGray /BitsPerComponent 1";
@@ -55,9 +57,9 @@ static bp_doc *documento(pdf *p, bool torcida, bool recorte) {
 int main(void) {
     static uint8_t a[400 * 400 * 4], b[400 * 400 * 4];
     static const int lado[NL] = {400, 150, 67};
-    for (int recorte = 0; recorte < 2; recorte++) {
+    for (int caso = 0; caso < 3; caso++) {
         pdf p = {0}, q = {0};
-        bp_doc *recta = documento(&p, false, recorte), *torcida = documento(&q, true, recorte);
+        bp_doc *recta = documento(&p, false, caso), *torcida = documento(&q, true, caso);
         for (int k = 0; k < NPAG; k++) {
             for (int l = 0; l < NL; l++) {
                 const int w = lado[l];
@@ -73,7 +75,8 @@ int main(void) {
                     const int dif = abs((int)a[i] - (int)b[i]);
                     if (dif > peor) peor = dif;
                 }
-                COMPROBAR(peor <= 1, "página %d a %d px%s: a %d niveles de la cuenta píxel a píxel", k, w, recorte ? ", con recorte" : "", peor);
+                COMPROBAR(peor <= 1, "página %d a %d px%s: a %d niveles de la cuenta píxel a píxel", k, w,
+                          caso == 1 ? ", con recorte" : caso == 2 ? ", reflejada" : "", peor);
             }
         }
         bp_close(recta);

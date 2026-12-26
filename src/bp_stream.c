@@ -5460,6 +5460,18 @@ static inline bool bp_fina_escalones(const bp_mask_worker_args *w) {
     return (i->img_w <= w->native_w && i->img_h <= w->native_h && !i->suave) || bp_ampliada_nitida(i);
 }
 
+static inline int64_t bp_sujetar(int64_t i, int64_t n) { return i < 0 ? 0 : i >= n ? n - 1 : i; }
+
+/* Las muestras [xa, xb] de la fila y de una máscara de 1 bit (m->dos), ocho como mucho: un uno por cada una que se pinta, la última
+ * en el bit 0. */
+static inline unsigned bp_fina_bits(const bp_image_mask *m, int64_t xa, int64_t xb, int64_t y) {
+    const uint8_t *q = m->raw + (size_t)y * m->row_bytes;
+    const unsigned v = ((unsigned)q[xa >> 3] << 8 | q[xb >> 3]) >> (7 - (int)(xb & 7));
+    return (m->info.lut[m->stencil ? 3 : 0] > 0.0f ? ~v : v) & ((1u << (xb - xa + 1)) - 1u);
+}
+
+static inline float bp_fina_area(const float *qx, int nx, const float *qy, int ny, const float *const fila[3]);
+
 /* El alfa en (u, v) de una máscara con otras medidas que la imagen, leída en su propia rejilla (8.9.6.3 y 11.6.5.3: las dos
  * llenan el mismo cuadrado unidad). Por las muestras de la imagen se perdería el detalle de una más fina, y los bordes de
  * una más basta caerían donde no son. */
@@ -5503,7 +5515,23 @@ static float bp_mask_fina(const bp_mask_worker_args *w, double u, double v) {
     if (bp_nitida_por_area(&m->info, paso_x, paso_y)) {
         float qx[3], qy[3], suma = 0.0f;
         int64_t x0, y0;
+        if (m->dos) { /* si no se pinta ninguna de las que pisa, ni de las que roza, no hay nada que repartir */
+            const double rx = 0.5 * paso_x + 1e-5, ry = 0.5 * paso_y + 1e-5;
+            const int64_t xa = bp_sujetar((int64_t)floor(sx - rx), mw), xb = bp_sujetar((int64_t)floor(sx + rx), mw);
+            const int64_t yb = bp_sujetar((int64_t)floor(sy + ry), mh);
+            unsigned hay = 0;
+            for (int64_t y = bp_sujetar((int64_t)floor(sy - ry), mh); y <= yb; y++) hay |= bp_fina_bits(m, xa, xb, y);
+            if (!hay) return 0.0f;
+        }
         const int nx = bp_area_eje(sx, paso_x, mw, &x0, qx), ny = bp_area_eje(sy, paso_y, mh, &y0, qy);
+        if (m->dos && BP_SUMA4_ORDEN != 0) {
+            float f[3][3];
+            for (int j = 0; j < ny; j++) {
+                const unsigned b = bp_fina_bits(m, x0, x0 + nx - 1, y0 + j);
+                for (int i = 0; i < nx; i++) f[j][i] = (float)(b >> (nx - 1 - i) & 1u);
+            }
+            return bp_fina_area(qx, nx, qy, ny, (const float *const[3]){f[0], f[1], f[2]});
+        }
         for (int i = 0; i < nx * ny; i++) suma += qx[i % nx] * qy[i / nx] * bp_smask_alpha(m, mw, mh, x0 + i % nx, y0 + i / nx);
         return fminf(suma, 1.0f);
     }

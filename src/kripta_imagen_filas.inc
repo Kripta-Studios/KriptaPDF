@@ -333,7 +333,6 @@ static bool bp_paleta_reducida(const bp_mask_worker_args *comun, bp_bucle bucle,
 
 /* ==================== Ampliadas, o casi a su tamaño ==================== */
 
-static inline int64_t bp_sujetar(int64_t i, int64_t n) { return i < 0 ? 0 : i >= n ? n - 1 : i; }
 
 /* s + p * w, ya redondeado: en un paso si la CPU los funde y en dos si no, como el resto de la biblioteca. Se pide a las
  * claras: con p * w en dos sumas, GCC lo calcula una vez y ya no lo funde. */
@@ -405,6 +404,8 @@ typedef struct bp_fina_hilo {
     float *mem;             /* bp_fina_por: tres filas de la máscara y una de alfa ya hecha */
     int64_t cual[3], hecha; /* la fila de la que sale ella sola la de alfa; -1, ninguna */
 } bp_fina_hilo;
+
+enum { BP_FINA_BLOQUE = 32 }; /* píxeles que se miran juntos para saltar los que la máscara no deja ver; múltiplo de 4 */
 
 static inline size_t bp_fina_por(const bp_fina_plan *p) { return p->clase ? 3u * (size_t)(p->xb - p->xa) + (size_t)p->n : 0u; }
 
@@ -514,17 +515,18 @@ static inline float bp_fina_bilineal(float a00, float a10, float a01, float a11,
     return __builtin_fmaf(ty, b, a);
 }
 
-/* Multiplica por bp_mask_fina(w, u, v) el alfa de los n píxeles RGBA de o, desde dx0 + a, que no lo tienen a
- * cero. En un mismo hilo, siempre los mismos. */
-static void bp_fina_fila(bp_fina_hilo *h, const bp_mask_worker_args *w, int a, int n, double v, float *restrict o) {
+/* ¿Son cero las n muestras de f? Ninguna es negativa. */
+static inline bool bp_fina_cero(const float *f, int n) {
+    float suma = 0.0f;
+    for (int i = 0; i < n; i++) suma += f[i];
+    return !(suma > 0.0f);
+}
+
+/* bp_mask_fina(w, u, v) de los n píxeles desde dx0 + a, siempre los mismos en un hilo; NULL si se cuenta píxel a píxel. */
+static const float *bp_fina_alfa(bp_fina_hilo *h, const bp_mask_worker_args *w, int a, int n, double v) {
     const bp_fina_plan *p = h->plan;
     const bp_image_mask *m = w->fina;
-    if (p->clase == BP_FINA_NO) {
-        for (int i = 0; i < n; i++)
-            if (o[4 * (size_t)i + 3] > 0.0f)
-                o[4 * (size_t)i + 3] *= bp_mask_fina(w, bp_eje(w->inv_ctm.a, (double)(w->dx0 + w->info->en_x + a + i) + 0.5, w->inv_ctm.e), v);
-        return;
-    }
+    if (!m || p->clase == BP_FINA_NO) return NULL;
     const int64_t mh = m->info.img_h;
     const double sy = bp_fija((1.0 - v) * (double)mh);
     float *alfa = h->mem + 3u * (size_t)(p->xb - p->xa);
@@ -542,16 +544,49 @@ static void bp_fina_fila(bp_fina_hilo *h, const bp_mask_worker_args *w, int a, i
         if (ny > 1 || h->hecha != y) {
             const float *f[3] = {NULL, NULL, NULL};
             for (int k = 0; k < ny; k++) f[k] = bp_fina_leer(h, m, y + k);
-            for (int i = 0; i < n; i++) {
-                const int32_t x = c[i].x;
-                if (ny == 1 && (p->clase == BP_FINA_UNA || c[i].n == 1)) alfa[i] = f[0][x]; /* pesa uno */
-                else alfa[i] = bp_fina_area(c[i].q, c[i].n, qy, ny, (const float *const[3]){f[0] + x, ny > 1 ? f[1] + x : NULL, ny > 2 ? f[2] + x : NULL});
+            for (int b = 0; b < n; b += BP_FINA_BLOQUE) {
+                const int e = n - b < BP_FINA_BLOQUE ? n : b + BP_FINA_BLOQUE;
+                if (p->clase == BP_FINA_AREA) { /* las muestras del bloque van seguidas, en un sentido o, reflejada, en el otro */
+                    const int32_t ini = c[b].x < c[e - 1].x ? c[b].x : c[e - 1].x;
+                    const int32_t fin0 = c[b].x + c[b].n, fin1 = c[e - 1].x + c[e - 1].n, fin = fin0 > fin1 ? fin0 : fin1;
+                    bool cero = true;
+                    for (int k = 0; cero && k < ny; k++) cero = bp_fina_cero(f[k] + ini, fin - ini);
+                    if (cero) {
+                        memset(alfa + b, 0, (size_t)(e - b) * sizeof(*alfa));
+                        continue;
+                    }
+                }
+                for (int i = b; i < e; i++) {
+                    const int32_t x = c[i].x;
+                    if (ny == 1 && (p->clase == BP_FINA_UNA || c[i].n == 1)) alfa[i] = f[0][x]; /* pesa uno */
+                    else alfa[i] = bp_fina_area(c[i].q, c[i].n, qy, ny, (const float *const[3]){f[0] + x, ny > 1 ? f[1] + x : NULL, ny > 2 ? f[2] + x : NULL});
+                }
             }
             h->hecha = ny == 1 ? y : -1;
         }
     }
-    for (int i = 0; i < n; i++)
-        if (o[4 * (size_t)i + 3] > 0.0f) o[4 * (size_t)i + 3] *= alfa[i];
+    return alfa;
+}
+
+/* El tramo [*x0, *x1) que sigue a *x1 de los n píxeles en los que se pinta algo: bloques enteros, para que bp_componer_fila haga los
+ * mismos grupos de cuatro. Sin alfa, o en una capa, que lleva sus trozos, la fila entera. */
+static inline bool bp_fina_tramo(const float *alfa, const bp_mask_worker_args *w, int n, int *x0, int *x1) {
+    int x = *x1;
+    if (alfa && !w->info->capa)
+        while (x < n && bp_fina_cero(alfa + x, n - x < BP_FINA_BLOQUE ? n - x : BP_FINA_BLOQUE)) x += BP_FINA_BLOQUE;
+    if (x >= n) return false;
+    *x0 = x;
+    if (!alfa || w->info->capa) x = n;
+    while (x < n && !bp_fina_cero(alfa + x, n - x < BP_FINA_BLOQUE ? n - x : BP_FINA_BLOQUE)) x += BP_FINA_BLOQUE;
+    *x1 = x < n ? x : n;
+    return true;
+}
+
+/* Multiplica por la máscara el alfa de los píxeles RGBA [x0, x1) de o, que empieza en dx0 + a, que no lo tienen a cero. */
+static inline void bp_fina_poner(const float *alfa, const bp_mask_worker_args *w, int a, int x0, int x1, double v, float *restrict o) {
+    for (int i = x0; i < x1; i++)
+        if (o[4 * (size_t)i + 3] > 0.0f)
+            o[4 * (size_t)i + 3] *= alfa ? alfa[i] : bp_mask_fina(w, bp_eje(w->inv_ctm.a, (double)(w->dx0 + w->info->en_x + a + i) + 0.5, w->inv_ctm.e), v);
 }
 
 typedef struct bp_filas_tarea {
@@ -585,7 +620,7 @@ static void *bp_area_obrero(void *arg) {
         const double v = bp_eje(inv.d, (double)(dy + w->info->en_y) + 0.5, inv.f);
         if (v < 0.0 || v > 1.0) continue;
         int64_t y0;
-        float qy[3];
+        float qy[3] = {1.0f, 0.0f, 0.0f};
         const int ny = bp_area_eje(bp_fija((1.0 - v) * (double)w->native_h), w->step_y, w->native_h, &y0, qy);
         const bool una = ny == 1 && !w->fina;
         if (una && y0 == hecha) {
@@ -593,6 +628,9 @@ static void *bp_area_obrero(void *arg) {
             continue;
         }
         hecha = una ? y0 : -1;
+        const float *mascara = bp_fina_alfa(&t->fina, w, t->a, n, v);
+        int i0 = 0, i1 = 0;
+        if (!bp_fina_tramo(mascara, w, n, &i0, &i1)) continue;
         for (int k = 0; k < ny; k++) {
             const int64_t y = y0 + k;
             if (cual[y % 3] == y) continue;
@@ -640,22 +678,24 @@ static void *bp_area_obrero(void *arg) {
                 memcpy(sale + 4 * (size_t)i, &s, sizeof(s));
             }
         }
-        for (int i = 0; pone == sale && !(ny == 2 && todas) && i < n; i++) {
-            bp_v4f m, s;
-            memcpy(&m, junta + 4u * ((size_t)n * (size_t)(y0 % 3) + (size_t)i), sizeof(m));
-            s = bp_por4(m, qy[0]);
-            for (int k = 1; k < ny; k++) {
-                memcpy(&m, junta + 4u * ((size_t)n * (size_t)((y0 + k) % 3) + (size_t)i), sizeof(m));
-                s = bp_mas4(s, m, qy[k]);
+        do {
+            for (int i = i0; pone == sale && !(ny == 2 && todas) && i < i1; i++) {
+                bp_v4f m, s;
+                memcpy(&m, junta + 4u * ((size_t)n * (size_t)(y0 % 3) + (size_t)i), sizeof(m));
+                s = bp_por4(m, qy[0]);
+                for (int k = 1; k < ny; k++) {
+                    memcpy(&m, junta + 4u * ((size_t)n * (size_t)((y0 + k) % 3) + (size_t)i), sizeof(m));
+                    s = bp_mas4(s, m, qy[k]);
+                }
+                float a = s[3];
+                if (a > 0.0f) s /= (bp_v4f){a, a, a, 1.0f};
+                a = fminf(a, 1.0f);
+                s[3] = a;
+                memcpy(sale + 4 * (size_t)i, &s, sizeof(s));
             }
-            float a = s[3];
-            if (a > 0.0f) s /= (bp_v4f){a, a, a, 1.0f};
-            a = fminf(a, 1.0f);
-            s[3] = a;
-            memcpy(sale + 4 * (size_t)i, &s, sizeof(s));
-        }
-        if (w->fina) bp_fina_fila(&t->fina, w, t->a, n, v, sale);
-        bp_poner_fila(w, t->a, dy, n, pone);
+            if (w->fina) bp_fina_poner(mascara, w, t->a, i0, i1, v, sale);
+            bp_poner_fila(w, t->a + i0, dy, i1 - i0, pone + 4 * (size_t)i0);
+        } while (bp_fina_tramo(mascara, w, n, &i0, &i1));
     }
     return NULL;
 }
@@ -671,6 +711,9 @@ static void *bp_filas_obrero(void *arg) {
     for (int dy = w->y_start; dy < w->y_end; dy++) {
         const double v = bp_eje(inv.d, (double)(dy + w->info->en_y) + 0.5, inv.f);
         if (v < 0.0 || v > 1.0) continue;
+        const float *mascara = bp_fina_alfa(&t->fina, w, t->a, n, v);
+        int i0 = 0, i1 = 0;
+        if (!bp_fina_tramo(mascara, w, n, &i0, &i1)) continue;
         const double sy = bp_fija((1.0 - v) * (double)w->native_h);
         const double fy = sy - 0.5;
         const int64_t y0 = (int64_t)floor(t->cerca ? sy : fy);
@@ -696,23 +739,25 @@ static void *bp_filas_obrero(void *arg) {
             abajo = fila[1];
         }
         const int32_t *c = t->cols + 2 * (size_t)t->a;
-        if (t->cerca) {
-            for (int i = 0; i < n; i++) memcpy(sale + 4 * (size_t)i, arriba + 4 * (size_t)c[2 * i], 4u * sizeof(float));
-        } else {
-            const float ty = (float)(fy - (double)y0);
-            const float *tx = t->tx + t->a;
-            for (int i = 0; i < n; i++) {
-                bp_v4f p00, p10, p01, p11;
-                memcpy(&p00, arriba + 4 * (size_t)c[2 * i], sizeof(p00));
-                memcpy(&p10, arriba + 4 * (size_t)c[2 * i + 1], sizeof(p10));
-                memcpy(&p01, abajo + 4 * (size_t)c[2 * i], sizeof(p01));
-                memcpy(&p11, abajo + 4 * (size_t)c[2 * i + 1], sizeof(p11));
-                const bp_v4f r = bp_bilineal4(p00, p10, p01, p11, tx[i], ty, t->bucle);
-                memcpy(sale + 4 * (size_t)i, &r, sizeof(r));
+        do {
+            if (t->cerca) {
+                for (int i = i0; i < i1; i++) memcpy(sale + 4 * (size_t)i, arriba + 4 * (size_t)c[2 * i], 4u * sizeof(float));
+            } else {
+                const float ty = (float)(fy - (double)y0);
+                const float *tx = t->tx + t->a;
+                for (int i = i0; i < i1; i++) {
+                    bp_v4f p00, p10, p01, p11;
+                    memcpy(&p00, arriba + 4 * (size_t)c[2 * i], sizeof(p00));
+                    memcpy(&p10, arriba + 4 * (size_t)c[2 * i + 1], sizeof(p10));
+                    memcpy(&p01, abajo + 4 * (size_t)c[2 * i], sizeof(p01));
+                    memcpy(&p11, abajo + 4 * (size_t)c[2 * i + 1], sizeof(p11));
+                    const bp_v4f r = bp_bilineal4(p00, p10, p01, p11, tx[i], ty, t->bucle);
+                    memcpy(sale + 4 * (size_t)i, &r, sizeof(r));
+                }
             }
-        }
-        if (w->fina) bp_fina_fila(&t->fina, w, t->a, n, v, sale);
-        bp_poner_fila(w, t->a, dy, n, sale);
+            if (w->fina) bp_fina_poner(mascara, w, t->a, i0, i1, v, sale);
+            bp_poner_fila(w, t->a + i0, dy, i1 - i0, sale + 4 * (size_t)i0);
+        } while (bp_fina_tramo(mascara, w, n, &i0, &i1));
     }
     return NULL;
 }
@@ -943,6 +988,11 @@ static void *bp_girada_obrero(void *arg) {
                 hay = 0;
                 continue;
             }
+            const float mascara = w->fina ? bp_mask_fina(w, u, v) : 1.0f;
+            if (!(mascara > 0.0f)) { /* no se ve: ocupa su sitio, para que bp_componer_fila haga los mismos grupos de cuatro */
+                memset(t->mem + 4 * (size_t)hay++, 0, 4u * sizeof(float));
+                continue;
+            }
             const double sx = bp_fija(u * (double)iw), sy = bp_fija((1.0 - v) * (double)ih);
             const double fx = t->cerca ? sx : sx - 0.5, fy = t->cerca ? sy : sy - 0.5;
             const int64_t x0 = (int64_t)floor(fx), y0 = (int64_t)floor(fy);
@@ -959,7 +1009,7 @@ static void *bp_girada_obrero(void *arg) {
                 memcpy(&p11, abajo + c1, sizeof(p11));
                 r = bp_bilineal4(r, p10, p01, p11, (float)(fx - (double)x0), (float)(fy - (double)y0), t->bucle);
             }
-            if (w->fina && r[3] > 0.0f) r[3] *= bp_mask_fina(w, u, v);
+            if (w->fina && r[3] > 0.0f) r[3] *= mascara;
             memcpy(t->mem + 4 * (size_t)hay++, &r, sizeof(r));
         }
     }
