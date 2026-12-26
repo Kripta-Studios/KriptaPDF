@@ -7,7 +7,7 @@
  * («q a b c d e f cm /An Do Q» por anotación) con unos recursos cuyo /XObject apunta a cada apariencia, y se
  * ejecuta con el intérprete de siempre: el Do ya aplica /Matrix, recorte por /BBox, grupos y /OC de la forma. Las
  * anotaciones de dibujo sin /AP /N se escriben ahí mismo (kripta_anot_dibujadas.inc), con su /CA en un /ExtGState, y los
- * campos de formulario sin /AP /N, con su valor (kripta_anot_campos.inc) y sus fuentes en un /Font; las
+ * campos de formulario y las FreeText sin /AP /N, con su texto (kripta_anot_campos.inc) y sus fuentes en un /Font; las
  * demás sin él (enlaces, notas, sellos…) no se dibujan.
  * Código propio de Kripta Studios. */
 
@@ -102,8 +102,9 @@ static uint8_t *bp_anot_preparar(bp_doc *doc, bp_arena *arena, const bp_page_res
             const bool estado = resalta || ca < 1.0;
             bp_anot_poner(&t, "q %.9g %.9g %.9g %.9g %.9g %.9g cm ", derecha.a, derecha.b, derecha.c, derecha.d, derecha.e, derecha.f);
             if (estado) bp_anot_poner(&t, "/KA%d gs ", ne);
-            const bool dibujada = bp_val_is_name(tipo, "Widget") ? bp_anot_campo(doc, &t, an, caja, &fuentes)
-                                                                 : bp_anot_dibujar(doc, &t, an, tipo, caja);
+            const bool campo = bp_val_is_name(tipo, "Widget"), libre = bp_val_is_name(tipo, "FreeText");
+            const bool dibujada = campo || libre ? bp_anot_campo(doc, &t, an, caja, &fuentes, libre)
+                                                   : bp_anot_dibujar(doc, &t, an, tipo, caja);
             t.tope = 0;
             if (!dibujada || t.mal) { /* nada, o demasiado largo */
                 t.agotado = t.agotado || t.mal;

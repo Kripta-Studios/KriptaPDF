@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* Los campos de formulario sin apariencia (Kripta Studios; ISO 32000-1, 12.7.3.3 y 12.7.4): el valor, la marca o el
+/* Los campos de formulario y las FreeText sin apariencia (Kripta Studios; ISO 32000-1, 12.5.6.6, 12.7.3.3 y 12.7.4): el valor, la marca o el
  * rótulo que pinta kripta_anot_campos.inc, cada uno contra lo mismo puesto a mano en el contenido de la página. Sale con
  * 0 si va bien. */
 #include "prueba.h"
@@ -7,35 +7,41 @@
 #define PAPEL "1 1 0.8 rg 0 0 200 100 re f "
 #define CAJA " /Rect [20 30 180 70] "
 #define RECORTE "20 30 160 40 re W n "
+#define W "/Subtype /Widget "
 
 static const struct caso {
     const char *nombre, *anot, *dibujo; /* el campo y lo que tiene que salir */
 } casos[] = {
-    {"texto a la izquierda", "/FT /Tx /V (Hola) /DA (/Helv 20 Tf 0 0 1 rg) /Q 0" CAJA,
+    {"texto a la izquierda", W "/FT /Tx /V (Hola) /DA (/Helv 20 Tf 0 0 1 rg) /Q 0" CAJA,
      RECORTE "BT /Fh 20 Tf 0 0 1 rg 22 43 Td (Hola) Tj ET"},
-    {"centrado, con fondo y borde", "/FT /Tx /V (HOLA) /DA (/Helv 10 Tf 0 g) /Q 1 /MK << /BG [0.8 1 0.8] /BC [1 0 0] >> /BS << /W 2 >>" CAJA,
+    {"centrado, con fondo y borde", W "/FT /Tx /V (HOLA) /DA (/Helv 10 Tf 0 g) /Q 1 /MK << /BG [0.8 1 0.8] /BC [1 0 0] >> /BS << /W 2 >>" CAJA,
      "0.8 1 0.8 rg 20 30 160 40 re f 1 0 0 RG 2 w 21 31 158 38 re S 22 32 156 36 re W n BT /Fh 10 Tf 0 g 86.385 46.5 Td (HOLA) Tj ET"},
-    {"a la derecha, heredado del padre", "/Parent 4 0 R" CAJA, RECORTE "BT /Fc 10 Tf 1 0 0 rg 160 46.5 Td (abc) Tj ET"},
-    {"cuerpo automático y /DA del formulario", "/FT /Tx /V (Hi) /Q 0" CAJA,
+    {"a la derecha, heredado del padre", W "/Parent 4 0 R" CAJA, RECORTE "BT /Fc 10 Tf 1 0 0 rg 160 46.5 Td (abc) Tj ET"},
+    {"cuerpo automático y /DA del formulario", W "/FT /Tx /V (Hi) /Q 0" CAJA,
      RECORTE "BT /Ft 26.6666667 Tf 0 0.5 0 rg 22 40.6666667 Td (Hi) Tj ET"},
-    {"peine", "/FT /Tx /Ff 16777216 /MaxLen 4 /V (AB) /DA (/Helv 20 Tf 0 g) /Q 0" CAJA,
+    {"peine", W "/FT /Tx /Ff 16777216 /MaxLen 4 /V (AB) /DA (/Helv 20 Tf 0 g) /Q 0" CAJA,
      RECORTE "BT /Fh 20 Tf 0 g 1 0 0 1 33.33 43 Tm (A) Tj 1 0 0 1 73.33 43 Tm (B) Tj ET"},
-    {"varias líneas con salto", "/FT /Tx /Ff 4096 /V (uno dos\\ntres) /DA (/Helv 10 Tf 0 g) /Q 0" CAJA,
+    {"varias líneas con salto", W "/FT /Tx /Ff 4096 /V (uno dos\\ntres) /DA (/Helv 10 Tf 0 g) /Q 0" CAJA,
      RECORTE "BT /Fh 10 Tf 0 g 1 0 0 1 22 58 Tm (uno dos) Tj 1 0 0 1 22 46.5 Tm (tres) Tj ET"},
-    {"varias líneas partidas por el ancho", "/FT /Tx /Ff 4096 /V (uno dos tres) /DA (/Helv 10 Tf 0 g) /Q 0 /Rect [20 30 70 70]",
+    {"varias líneas partidas por el ancho", W "/FT /Tx /Ff 4096 /V (uno dos tres) /DA (/Helv 10 Tf 0 g) /Q 0 /Rect [20 30 70 70]",
      "20 30 50 40 re W n BT /Fh 10 Tf 0 g 1 0 0 1 22 58 Tm (uno dos) Tj 1 0 0 1 22 46.5 Tm (tres) Tj ET"},
-    {"contraseña", "/FT /Tx /Ff 8192 /V (abc) /DA (/Helv 20 Tf 0 g) /Q 0" CAJA, RECORTE "BT /Fh 20 Tf 0 g 22 43 Td (***) Tj ET"},
-    {"UTF-16 con letras de fuera de WinAnsi", "/FT /Tx /V <FEFF004100F120AC4E2D> /DA (/Helv 20 Tf 0 g) /Q 0" CAJA,
+    {"contraseña", W "/FT /Tx /Ff 8192 /V (abc) /DA (/Helv 20 Tf 0 g) /Q 0" CAJA, RECORTE "BT /Fh 20 Tf 0 g 22 43 Td (***) Tj ET"},
+    {"UTF-16 con letras de fuera de WinAnsi", W "/FT /Tx /V <FEFF004100F120AC4E2D> /DA (/Helv 20 Tf 0 g) /Q 0" CAJA,
      RECORTE "BT /Fh 20 Tf 0 g 22 43 Td (A\\361\\200) Tj ET"},
-    {"casilla marcada", "/FT /Btn /AS /Si /MK << /CA (8) >> /DA (/ZaDb 0 Tf 0 g) /Rect [80 30 120 70]",
+    {"casilla marcada", W "/FT /Btn /AS /Si /MK << /CA (8) >> /DA (/ZaDb 0 Tf 0 g) /Rect [80 30 120 70]",
      "BT /Fz 32 Tf 0 g 87.2 38.8 Td (8) Tj ET"},
-    {"casilla sin marcar", "/FT /Btn /AS /Off /MK << /CA (8) >> /DA (/ZaDb 0 Tf 0 g) /Rect [80 30 120 70]", ""},
-    {"pulsador", "/FT /Btn /Ff 65536 /MK << /CA (OK) /BG [0.8 0.8 1] >> /DA (/Helv 12 Tf 0 g)" CAJA,
+    {"casilla sin marcar", W "/FT /Btn /AS /Off /MK << /CA (8) >> /DA (/ZaDb 0 Tf 0 g) /Rect [80 30 120 70]", ""},
+    {"pulsador", W "/FT /Btn /Ff 65536 /MK << /CA (OK) /BG [0.8 0.8 1] >> /DA (/Helv 12 Tf 0 g)" CAJA,
      "0.8 0.8 1 rg 20 30 160 40 re f " RECORTE "BT /Fh 12 Tf 0 g 91.33 45.8 Td (OK) Tj ET"},
-    {"elección", "/FT /Ch /V (dos) /Opt [(uno) (dos)] /DA (/Helv 12 Tf 0 g) /Q 0" CAJA, RECORTE "BT /Fh 12 Tf 0 g 22 45.8 Td (dos) Tj ET"},
-    {"campo vacío", "/FT /Tx /DA (/Helv 12 Tf 0 g)" CAJA, ""},
-    {"oculto", "/FT /Tx /F 2 /V (Hola) /DA (/Helv 20 Tf 0 g)" CAJA, ""},
-    {"con su apariencia", "/FT /Tx /V (Hola) /DA (/Helv 20 Tf 0 g) /AP << /N 3 0 R >>" CAJA, "0 0 1 rg 20 30 160 40 re f"},
+    {"elección", W "/FT /Ch /V (dos) /Opt [(uno) (dos)] /DA (/Helv 12 Tf 0 g) /Q 0" CAJA, RECORTE "BT /Fh 12 Tf 0 g 22 45.8 Td (dos) Tj ET"},
+    {"campo vacío", W "/FT /Tx /DA (/Helv 12 Tf 0 g)" CAJA, ""},
+    {"oculto", W "/FT /Tx /F 2 /V (Hola) /DA (/Helv 20 Tf 0 g)" CAJA, ""},
+    {"FreeText con fondo y borde", "/Subtype /FreeText /Contents (uno dos) /DA (/Helv 10 Tf 1 0 0 rg) /C [1 1 0.6] /BS << /W 2 >>" CAJA,
+     "1 1 0.6 rg 20 30 160 40 re f 0 G 2 w 21 31 158 38 re S 22 32 156 36 re W n BT /Fh 10 Tf 1 0 0 rg 1 0 0 1 24 56 Tm (uno dos) Tj ET"},
+    {"FreeText de máquina de escribir, centrada", "/Subtype /FreeText /IT /FreeTextTypeWriter /Contents (HOLA) /DA (/Cour 10 Tf 0 g) /Q 1 /BS << /W 0 >>" CAJA,
+     RECORTE "BT /Fc 10 Tf 0 g 1 0 0 1 88 58 Tm (HOLA) Tj ET"},
+    {"FreeText vacía y sin color", "/Subtype /FreeText /DA (/Helv 10 Tf 0 g) /BS << /W 0 >>" CAJA, ""},
+    {"con su apariencia", W "/FT /Tx /V (Hola) /DA (/Helv 20 Tf 0 g) /AP << /N 3 0 R >>" CAJA, "0 0 1 rg 20 30 160 40 re f"},
 };
 
 int main(void) {
@@ -57,7 +63,7 @@ int main(void) {
         char cont[1024];
         snprintf(cont, sizeof(cont), PAPEL "q %s Q", i & 1 ? c->dibujo : "");
         pdf_objeto(&o, "<< /Type /Page /Parent 2 0 R /Contents %d 0 R %s%s%s >>", 6 + 2 * i,
-                   i & 1 ? "" : "/Annots [<< /Type /Annot /Subtype /Widget ", i & 1 ? "" : c->anot, i & 1 ? "" : " >>]");
+                   i & 1 ? "" : "/Annots [<< /Type /Annot ", i & 1 ? "" : c->anot, i & 1 ? "" : " >>]");
         pdf_contenido(&o, cont);
     }
     pdf_acabar(&o);

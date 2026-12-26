@@ -7,8 +7,11 @@
  * bp_anot_campo escribe ese contenido en el espacio de usuario de la página. La fuente es una de las catorce estándar,
  * elegida por el nombre que da /DA (Courier, Times o, si no, Helvetica), con WinAnsiEncoding: lo que el valor tenga fuera
  * de ese juego de caracteres no se escribe. Los anchos para centrar, alinear a la derecha y partir líneas son los de
- * esas fuentes. Con cuerpo 0 (automático) el texto se ajusta al alto de la caja y, si no cabe, al ancho. No se hace:
- * texto enriquecido (/RV), giro de /MK /R, listas desplegadas con todas sus opciones ni los estilos de borde biselado. */
+ * esas fuentes. Con cuerpo 0 (automático) el texto se ajusta al alto de la caja y, si no cabe, al ancho. Una anotación
+ * FreeText sin apariencia (12.5.6.6) se escribe igual, como un campo de varias líneas: /Contents con su /DA y su /Q, el
+ * fondo de /C y el borde de /BS. No se hace:
+ * texto enriquecido (/RV y /RC), giro de /MK /R, listas desplegadas con todas sus opciones, estilos de borde biselado, ni la
+ * línea de llamada (/CL) y los márgenes /RD de una FreeText. */
 
 enum { BP_CAMPO_HELV = 0, BP_CAMPO_COUR, BP_CAMPO_TIMES, BP_CAMPO_ZADB, BP_CAMPO_FUENTES };
 static const char *const bp_campo_nombre[BP_CAMPO_FUENTES] = {"KFh", "KFc", "KFt", "KFz"};
@@ -155,17 +158,17 @@ static void bp_campo_da(const bp_val *da, int *fuente, double *cuerpo, char *col
     }
 }
 
-/* Escribe el dibujo del campo an (un Widget sin /AP /N), de rectángulo r (en orden); en *fuentes, las que usa. false
+/* Escribe el dibujo del campo an (un Widget sin /AP /N o, con libre, una FreeText), de rectángulo r (en orden); en *fuentes, las que usa. false
  * si no hay qué pintar. */
-static bool bp_anot_campo(bp_doc *doc, bp_anot_texto *t, const bp_val *an, const double r[4], unsigned *fuentes) {
+static bool bp_anot_campo(bp_doc *doc, bp_anot_texto *t, const bp_val *an, const double r[4], unsigned *fuentes, bool libre) {
     bp_arena *ar = t->arena;
     const double ancho = r[2] - r[0], alto = r[3] - r[1];
     if (!(ancho > 0.5) || !(alto > 0.5) || !(ancho <= 1e6) || !(alto <= 1e6)) return false;
     const bp_val *ft = bp_campo_heredado(doc, ar, an, "FT");
-    const bool texto = bp_val_is_name(ft, "Tx"), eleccion = bp_val_is_name(ft, "Ch"), boton = bp_val_is_name(ft, "Btn");
+    const bool texto = libre || bp_val_is_name(ft, "Tx"), eleccion = !libre && bp_val_is_name(ft, "Ch"), boton = !libre && bp_val_is_name(ft, "Btn");
     if (!texto && !eleccion && !boton) return false;
-    const int64_t ff = bp_val_int(bp_campo_heredado(doc, ar, an, "Ff"), 0);
-    const bp_val *mk = bp_dict_get_resolved(doc, ar, an, "MK");
+    const int64_t ff = libre ? 4096 : bp_val_int(bp_campo_heredado(doc, ar, an, "Ff"), 0);
+    const bp_val *mk = libre ? NULL : bp_dict_get_resolved(doc, ar, an, "MK");
     if (mk && mk->type != BP_VAL_DICT) mk = NULL;
     bool algo = false;
 
@@ -186,6 +189,23 @@ static bool bp_anot_campo(bp_doc *doc, bp_anot_texto *t, const bp_val *an, const
                 t->n = antes;
                 bw = 0.0;
             }
+        }
+    }
+
+    if (libre) { /* FreeText (12.5.6.6): /C es el fondo, y el borde va en negro con el grueso de /BS o /Border */
+        if (bp_anot_color(doc, t, an, "C", false)) {
+            bp_anot_poner(t, "%.9g %.9g %.9g %.9g re f ", r[0], r[1], ancho, alto);
+            algo = true;
+        }
+        const size_t antes = t->n;
+        bp_anot_poner(t, "0 G ");
+        bw = bp_anot_borde(doc, t, an);
+        if (bw > 0.0 && 2.0 * bw < ancho && 2.0 * bw < alto) {
+            bp_anot_poner(t, "%.9g %.9g %.9g %.9g re S [] 0 d ", r[0] + 0.5 * bw, r[1] + 0.5 * bw, ancho - bw, alto - bw);
+            algo = true;
+        } else {
+            t->n = antes;
+            bw = 0.0;
         }
     }
 
@@ -236,7 +256,7 @@ static bool bp_anot_campo(bp_doc *doc, bp_anot_texto *t, const bp_val *an, const
             return true;
         }
     } else {
-        const bp_val *v = bp_campo_heredado(doc, ar, an, "V");
+        const bp_val *v = libre ? bp_dict_get_resolved(doc, ar, an, "Contents") : bp_campo_heredado(doc, ar, an, "V");
         if (v && v->type == BP_VAL_ARRAY && v->u.arr.len > 0) v = bp_resolve(doc, ar, v->u.arr.items[0]);
         n = bp_campo_winansi(v, txt, BP_CAMPO_TEXTO);
         varias = texto && (ff & 4096) != 0;
