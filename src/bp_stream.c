@@ -221,6 +221,7 @@ struct bp_flate_stream {
     size_t len;
     size_t in_pos;
     size_t total_out;
+    size_t tope; /* no da más */
     uint8_t *in_buf;
     bool use_pread;
     bool raw_tried;
@@ -270,6 +271,7 @@ bp_flate_stream *bp_flate_stream_open(bp_doc *doc, size_t off, size_t len) {
     fs->doc = doc;
     fs->off = off;
     fs->len = len;
+    fs->tope = SIZE_MAX;
     fs->use_pread = (doc->owns_mmap && doc->fd >= 0);
     if (fs->use_pread && len > 0) {
         size_t cap = len < BP_FLATE_IN_CHUNK ? len : BP_FLATE_IN_CHUNK;
@@ -292,6 +294,8 @@ bp_flate_stream *bp_flate_stream_open(bp_doc *doc, size_t off, size_t len) {
     return fs;
 }
 
+void bp_flate_stream_tope(bp_flate_stream *fs, size_t tope) { fs->tope = tope; }
+
 int64_t bp_flate_stream_read(bp_flate_stream *fs, uint8_t *dst, size_t dst_cap, bool *eof_out) {
     if (eof_out) *eof_out = true;
     if (!fs || !dst || dst_cap == 0) return 0;
@@ -301,6 +305,9 @@ int64_t bp_flate_stream_read(bp_flate_stream *fs, uint8_t *dst, size_t dst_cap, 
     }
 
     size_t produced = 0;
+    const size_t queda = fs->tope - fs->total_out;
+    const bool acaba = queda <= dst_cap;
+    if (acaba) dst_cap = queda;
     while (produced < dst_cap) {
         if (fs->zs.avail_in == 0 && fs->in_pos < fs->len) {
             size_t rem = fs->len - fs->in_pos;
@@ -366,6 +373,7 @@ int64_t bp_flate_stream_read(bp_flate_stream *fs, uint8_t *dst, size_t dst_cap, 
         break;
     }
 
+    if (acaba && produced == dst_cap) fs->eof = true;
     if (eof_out) *eof_out = fs->eof;
     return (int64_t)produced;
 }
@@ -772,6 +780,16 @@ static bp_val bp_fax_parms(bp_doc *doc, bp_arena *arena, const bp_val *p, bp_dic
 #define BP_DEC_MAX ((size_t)((uint64_t)8 << (sizeof(size_t) > 4u ? 30 : 28))) /* 8 GiB; en 32 bits, 2 */
 #define BP_DEC_FLUJO ((size_t)2 << 30)
 
+/* Lo que se saca de un flujo que no es una imagen, o de uno de los filtros de antes del último: 512 MiB, o 32 veces lo que ocupa
+ * si es más, sin pasar de BP_DEC_FLUJO. Lo que siga no se saca, y se usa lo leído. De 3.329 PDF, el que más
+ * da son 70 MiB, en una prueba hecha para eso; en los 1.000 de internet, 52 MiB. */
+#define BP_DEC_OTRO_MIN ((size_t)512 << 20)
+#define BP_DEC_OTRO_POR 32u
+size_t bp_dec_otro(uint64_t len) {
+    const uint64_t n = len < BP_DEC_FLUJO / BP_DEC_OTRO_POR ? len * BP_DEC_OTRO_POR : BP_DEC_FLUJO;
+    return n > BP_DEC_OTRO_MIN ? (size_t)n : BP_DEC_OTRO_MIN;
+}
+
 _Thread_local bp_cuenta *bp_cuenta_hilo;
 
 void bp_dec_pagina(bp_doc *doc) {
@@ -1167,8 +1185,13 @@ uint8_t *bp_decode_stream(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, s
         uint8_t *next = NULL;
         size_t next_len = 0;
         debe = ascii && apuntado < cur_len ? cur_len - apuntado : 0;
-        const bool corta = i == ultimo && basta < tope;
-        const size_t hasta = corta ? basta : tope;
+        size_t da = basta; /* con cuánto sobra de este filtro */
+        if (i != ultimo || basta == SIZE_MAX) {
+            da = bp_dec_otro(cur_len);
+            if (basta != SIZE_MAX && basta > da) da = basta;
+        }
+        const bool corta = da < tope;
+        const size_t hasta = corta ? da : tope;
 
         if (bp_name_eq(f, "FlateDecode", "Fl")) {
             int rf = bp_inflar(cur, cur_len, &next, &next_len, hasta, cabe > 0 ? bp_dec_medida(doc, arena, dict) : 0, corta);

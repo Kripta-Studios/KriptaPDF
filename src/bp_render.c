@@ -3311,6 +3311,7 @@ typedef struct bp_content_reader {
     size_t raw_off;
     size_t raw_rem;
     bp_flate_stream *flate;
+    size_t queda; /* lo que aún se puede inflar, entre todos (bp_dec_otro) */
     uint8_t *mem_buf;
     size_t mem_pos;
     size_t mem_len;
@@ -3357,6 +3358,7 @@ static bool bp_cr_open_next(bp_content_reader *cr) {
         if (seg->mode == BP_CR_FLATE) {
             cr->flate = bp_flate_stream_open(cr->doc, seg->off, seg->len);
             if (cr->flate) {
+                bp_flate_stream_tope(cr->flate, cr->queda);
                 cr->mode = BP_CR_FLATE;
                 return true;
             }
@@ -3410,7 +3412,10 @@ static size_t bp_cr_fill_chunk(bp_content_reader *cr, uint8_t *dst, size_t dst_c
         } else if (cr->mode == BP_CR_FLATE) {
             bool seof = false;
             int64_t r = bp_flate_stream_read(cr->flate, dst + pos, want, &seof);
-            if (r > 0) pos += (size_t)r;
+            if (r > 0) {
+                pos += (size_t)r;
+                cr->queda -= (size_t)r;
+            }
             if (seof || r <= 0) {
                 bp_cr_close_cur(cr);
                 if (cr->cur_idx < cr->n_segs) cr->need_sep = true;
@@ -3482,6 +3487,7 @@ static bool bp_cr_init(bp_content_reader *cr, bp_doc *doc, bp_arena *arena,
     }
 
     /* Pre-resolve stream descriptors on main thread so producer never touches arena */
+    uint64_t flate_bytes = 0;
     for (int i = 0; i < n_streams; i++) {
         const bp_val *stm = streams[i];
         if (!stm || stm->type != BP_VAL_STREAM) continue;
@@ -3531,6 +3537,7 @@ static bool bp_cr_init(bp_content_reader *cr, bp_doc *doc, bp_arena *arena,
             seg->mode = BP_CR_FLATE;
             seg->off = off;
             seg->len = len;
+            flate_bytes += len;
             cr->n_segs++;
         } else {
             size_t mlen = 0;
@@ -3545,6 +3552,8 @@ static bool bp_cr_init(bp_content_reader *cr, bp_doc *doc, bp_arena *arena,
             }
         }
     }
+
+    cr->queda = bp_dec_otro(flate_bytes);
 
     if (cr->n_segs == 0) {
         cr->eof = true;
@@ -10557,6 +10566,8 @@ static int bp_try_exec_content_stream_parallel(bp_doc *doc, bp_arena *arena,
 typedef struct bp_k5_ctx {
     bp_pbin_ctx base;      /* MUST stay first: pbin callbacks receive &base */
     uint64_t consumed;     /* bytes of the current segment absorbed by the interpreter */
+    uint64_t queda;        /* lo que se podía inflar al empezar el segmento: como en bp_content_reader */
+    bool cortado;          /* el segmento ha llegado ahí */
     size_t scan_gate;      /* amortises seam rescans while feeding sequentially */
     size_t wave_gate;      /* K5_TOPE: lo mismo en las olas */
     bool fatal;            /* allocation failure: conservative stop, no repaint */
@@ -10578,10 +10589,17 @@ static inline void bp_k5_tope_fija(bp_k5_ctx *k) {
 #define bp_k5_tope_salta(k) false
 #define bp_k5_tope_fija(k) ((void)0)
 #endif /* KRIPTA_K5_TOPE */
+static void bp_k5_feed(bp_k5_ctx *k, const uint8_t *data, size_t len);
 /* Absorbe una ranura contigua a lo consumido: costura, y sus órdenes si la costura queda cerrada. -1: sin memoria
- * (k->fatal). La costura se reserva entera antes de ejecutar nada. */
+ * (k->fatal), o no se puede inflar más (k->cortado). La costura se reserva entera antes de ejecutar nada. */
 static inline __attribute__((always_inline)) int bp_k5_absorbe(bp_k5_ctx *k, const bp_pbin_slot *s) {
     bp_pbin_ctx *ctx = &k->base;
+    if (s->raw_len > k->queda - k->consumed) {
+        bp_k5_feed(k, s->raw, (size_t)(k->queda - k->consumed));
+        k->consumed = k->queda;
+        k->cortado = true;
+        return -1;
+    }
     size_t need = ctx->seam_len + s->raw_len;
     if (need < ctx->seam_len || !bp_pbin_seam_reserve(ctx, need)) {
         k->fatal = true;
@@ -10698,12 +10716,15 @@ static bool bp_k5_seq_segment(bp_k5_ctx *k, const bp_cr_seg *seg, uint8_t *blk,
     if (!fs) {
         return opened_already;
     }
+    bp_flate_stream_tope(fs, (size_t)k->queda);
+    uint64_t leido = 0;
     while (!k->fatal) {
         bool seof = false;
         int64_t r = bp_flate_stream_read(fs, blk, BP_K5_SEQ_BLOCK, &seof);
         if (r > 0) {
             size_t got = ((uint64_t)r > (uint64_t)BP_K5_SEQ_BLOCK) ? BP_K5_SEQ_BLOCK : (size_t)r;
             const uint8_t *src = blk;
+            leido += got;
             if (skip > 0) {
                 size_t d = (skip < (uint64_t)got) ? (size_t)skip : got;
                 skip -= d;
@@ -10715,6 +10736,7 @@ static bool bp_k5_seq_segment(bp_k5_ctx *k, const bp_cr_seg *seg, uint8_t *blk,
         if (seof || r <= 0) break;
     }
     bp_flate_stream_close(fs);
+    if (leido > k->consumed) k->consumed = leido;
     return true;
 }
 
@@ -10738,6 +10760,7 @@ static int bp_k5_exec_contenido(bp_doc *doc, bp_arena *arena, const bp_val **stm
     if (!segs) return 1;
     int nseg = 0;
     size_t par_bytes = 0;
+    uint64_t flate_bytes = 0;
     bool vale = true;
     /* Preflight: mirror of bp_cr_init's segment classification, without decoding. */
     for (int i = 0; i < n_stms; i++) {
@@ -10777,6 +10800,7 @@ static int bp_k5_exec_contenido(bp_doc *doc, bp_arena *arena, const bp_val **stm
         segs[nseg].off = off;
         segs[nseg].len = len;
         nseg++;
+        if (is_flate) flate_bytes += len;
         if (is_flate && len >= 2u * chunk) par_bytes += len;
     }
     if (!vale || nseg == 0 || par_bytes < 2u * 1024u * 1024u) {
@@ -10792,6 +10816,7 @@ static int bp_k5_exec_contenido(bp_doc *doc, bp_arena *arena, const bp_val **stm
         free(segs);
         return 1;
     }
+    k->queda = bp_dec_otro(flate_bytes);
     bp_pbin_ctx *ctx = &k->base;
     ctx->doc = doc;
     ctx->arena = arena;
@@ -10829,6 +10854,7 @@ static int bp_k5_exec_contenido(bp_doc *doc, bp_arena *arena, const bp_val **stm
         bool opened = false;
         bool need_seq = true;
         uint64_t skip = 0;
+        k->consumed = 0;
         /* AO_TUB: 0 completo; 1 no aplicable (sigue K5); 2 parcial: se reanuda en serie desde consumed. */
         bool ao_hecho = false;
         if (sg->mode == BP_CR_FLATE) {
@@ -10880,9 +10906,15 @@ static int bp_k5_exec_contenido(bp_doc *doc, bp_arena *arena, const bp_val **stm
                 skip = k->consumed;
             }
         }
+        if (k->cortado) {
+            opened = true;
+            need_seq = false;
+            k->cortado = false;
+        }
         if (need_seq && !k->fatal) {
             opened = bp_k5_seq_segment(k, sg, blk, skip, opened);
         }
+        k->queda -= k->consumed;
         if (opened && i + 1 < nseg) {
             static const uint8_t sep = ' ';
             bp_k5_feed(k, &sep, 1);

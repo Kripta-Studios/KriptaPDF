@@ -198,7 +198,7 @@ if(PROJECT_IS_TOP_LEVEL)
             imagen_una_vez jbig2_guardados formularios_pagina recorte_omitido knockout_opaco formulario_suelto
             patron_una_celda ramas_repetidas color_heredado memoria_estrenada capas_formulario pinturas_pequenas
             recorte_tandas listas_releidas recorte_capas pila_sin_memoria texto_fuentes campos_sin_apariencia
-            imagen_sobra)
+            imagen_sobra flujos_sin_fin)
         kripta_prueba(${nombre})
     endforeach()
     foreach(nombre IN ITEMS
