@@ -265,18 +265,17 @@ static bool bp_memo_cumple(const bp_form_memo *m) {
     return nuevos == 0 || m->lleno || bp_form_n_directos + nuevos < BP_FORM_DIRECTOS;
 }
 
-/* Se usa: si es la primera vez en la página, pasa lo mismo que al dibujarla. Si ya valía, no; y si ahora saldría de otra forma, queda dicho. */
+/* Se usa: si es la primera vez en la página, pasa lo mismo que al dibujarla. Si ya valía, no; y queda dicho cuál es: en otra página podría valer
+ * otra versión, y se usaría aquella aunque esta también se cumpliera. */
 static void bp_memo_usar(const bp_form_memo *m) {
     if (m->id == 0) return;
-    const int v = bp_memo_valida(m->id);
-    const bool apunta = bp_memo_apunta(m);
-    if (v >= 0 && (apunta || !bp_memo_cumple(m))) {
+    if (bp_memo_valida(m->id) >= 0) {
         bp_memo_suceso(BP_MEMO_USA, (int)m->id);
         return;
     }
-    for (int k = 0; v < 0 && k < m->nd; k++) bp_memo_validar((unsigned)m->lista[m->n + k], true);
+    for (int k = 0; k < m->nd; k++) bp_memo_validar((unsigned)m->lista[m->n + k], true);
     for (int k = 0; k < m->nu; k++) bp_memo_suceso(BP_MEMO_USA, m->lista[m->n + m->nd + k]);
-    if (v < 0) bp_memo_validar(m->id, apunta || m->n > 0 || m->nu > 0 || m->lleno);
+    bp_memo_validar(m->id, bp_memo_apunta(m) || m->n > 0 || m->nu > 0 || m->lleno);
     if (m->tope) bp_memo_suceso(BP_MEMO_TOPE, 0);
     if (m->lleno) bp_memo_suceso(BP_MEMO_LLENO, 0);
     for (int k = 0; k < m->n; k++) {

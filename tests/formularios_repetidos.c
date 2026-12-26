@@ -378,9 +378,52 @@ static void cadena_expulsada(void) {
     pdf_liberar(&p);
 }
 
+/* /T lleva copias del largo /L, que van directas hasta BP_FORM_REPETICIONES en la página y después por su textura, y /O lleva /T. En la página 0 ya
+ * se ha llegado: /T sale entera de texturas, y /O la usa. En la 1 se llega a la mitad de /T, y /O lleva esa otra versión, no la de la página 0. */
+static void otra_version(void) {
+    enum { PAGS = 2, COPIAS = 20, OBJ = 3 + 2 * PAGS };
+    static const char l[] = "0 .3 .6 rg 1.3 37.4 3.1 37.7 re f .5 w 0 53 m 7 62 l 0 274 l S";
+    pdf p = {0};
+    pdf_arbol(&p, PAGS, 3, 1);
+    texto t = {0};
+    char xo[80];
+    snprintf(xo, sizeof(xo), "/XObject << /T %d 0 R /O %d 0 R /L %d 0 R >>", OBJ, OBJ + 1, OBJ + 2);
+    for (int i = 0; i < PAGS; i++)
+        pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 408 576] /Contents %d 0 R /Resources << %s >> >>", 3 + PAGS + i, xo);
+    for (int i = 0; i < PAGS; i++) {
+        texto c = {0};
+        for (int k = 0; k < (i ? 256 - COPIAS / 2 : 300); k++) poner(&c, "/L Do ");
+        poner(&c, "q 1 0 0 1 3.3 4.6 cm /T Do Q q 1 0 0 1 9.3 60.6 cm /O Do Q");
+        pdf_contenido(&p, c.b);
+        free(c.b);
+    }
+    for (int i = 0; i < COPIAS; i++) poner(&t, "q 1 0 0 1 %d.%d %d cm /L Do Q ", 12 + 18 * i, i % 10, i % 9 - 12);
+    pdf_flujo(&p, t.b, t.n, "/Type /XObject /Subtype /Form /BBox [0 0 390 500] /Resources << %s >>", xo);
+    free(t.b);
+    pdf_flujo(&p, "/T Do .3 .2 .1 rg 9 9 30 20 re f", 32, "/Type /XObject /Subtype /Form /BBox [0 0 391 501] /Resources << %s >>", xo);
+    pdf_flujo(&p, l, sizeof(l) - 1, "/Type /XObject /Subtype /Form /BBox [0 0 7 %d]", 1100);
+    pdf_acabar(&p);
+    for (int hilos = 1; hilos <= 4; hilos *= 4) {
+        bp_doc *d = pdf_abrir(&p);
+        for (int i = 0; i < 2 * PAGS; i++) {
+            const unsigned antes = __atomic_load_n(&d->form_dibujadas, __ATOMIC_RELAXED);
+            dibujar(d, i % PAGS, W, H, hilos, otra);
+            const unsigned n = __atomic_load_n(&d->form_dibujadas, __ATOMIC_RELAXED) - antes;
+            bp_doc *solo = pdf_abrir(&p);
+            dibujar(solo, i % PAGS, W, H, 1, una);
+            bp_close(solo);
+            iguales("otra versión de la de dentro", hilos, i % PAGS ? "la página 1" : "la página 0");
+            if (i >= PAGS) COMPROBAR(n == 0, "otra versión de la de dentro, con %d hilos: al repetir la página %d se dibujan %u texturas", hilos, i % PAGS, n);
+        }
+        bp_close(d);
+    }
+    pdf_liberar(&p);
+}
+
 int main(void) {
     mas_de_los_que_caben();
     lista_llena();
+    otra_version();
     muchas_texturas(400, false);
     muchas_texturas(900, true);
     expulsada();
