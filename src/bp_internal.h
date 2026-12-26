@@ -698,6 +698,7 @@ struct bp_doc {
     pthread_mutex_t cache_mu;
 
     bp_page_tree_index tree_idx;
+    int indice_faltas; /* las veces que el índice se ha tirado por un nodo que no se pudo leer sin memoria */
 
     /* Per-document caches for rendering */
     bp_form_cache_entry *form_cache;

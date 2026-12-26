@@ -100,6 +100,48 @@ static int de_principio_a_fin(void) {
     return hechas;
 }
 
+/* Un árbol con una hoja y otro nodo en cada nivel, y uno ancho: falla una sola reserva al hacer el índice y después, con memoria,
+ * cada página tiene que ser la suya. */
+static int cada_pagina_en_su_sitio(int niveles, int hojas) {
+    pdf p = {0};
+    const int paso = hojas + 1, total = niveles * hojas;
+    pdf_objeto(&p, "<< /Type /Catalog /Pages 2 0 R >>");
+    for (int i = 0; i < niveles; i++) {
+        texto k = {0};
+        const int yo = 2 + i * paso;
+        for (int h = 0; h < hojas; h++) poner(&k, "%d 0 R ", yo + 1 + h);
+        if (i + 1 < niveles) poner(&k, "%d 0 R", yo + paso);
+        poner(&k, "] /Count %d /MediaBox [0 0 %d 50] /CropBox [0 0 %d 45] >>", total - i * hojas, 2000 + i, 1000 + i);
+        pdf_objeto(&p, "<< /Type /Pages /Kids [%s", k.b);
+        free(k.b);
+        for (int h = 0; h < hojas; h++) pdf_objeto(&p, "<< /Type /Page /Parent %d 0 R /Rotate %d >>", yo, (i * hojas + h) % 4 * 90);
+    }
+    pdf_acabar(&p);
+    int hechas = 0;
+    for (cual = 0, seguidas = 0;; cual++) {
+        char err[128];
+        bp_page_box c;
+        bp_doc *d = bp_open_memory((const uint8_t *)p.t.b, p.t.n, err, sizeof(err));
+        if (!d) break;
+        cuenta = 0;
+        __atomic_store_n(&activo, 1, __ATOMIC_RELAXED);
+        (void)bp_page_info(d, total - 1, &c);
+        int t;
+        const bool fin = acaba(true, &t);
+        int mal = 0;
+        for (int i = 0; i < total; i++) {
+            memset(&c, 0, sizeof(c));
+            mal += bp_page_info(d, i, &c) != 0 || c.x1 != 1000 + i / hojas || c.rotate != i % 4 * 90;
+        }
+        COMPROBAR(!mal, "%d niveles de %d hojas, reserva %d sin memoria: %d páginas de %d no son la suya", niveles, hojas, cual, mal, total);
+        bp_close(d);
+        hechas++;
+        if (fin) break;
+    }
+    pdf_liberar(&p);
+    return hechas;
+}
+
 int main(void) {
     /* Recortes y rellenos seguidos, que van en un lote; nombres, cadenas y listas. */
     texto c = {0};
@@ -138,6 +180,9 @@ int main(void) {
     const int enteras = de_principio_a_fin();
     printf("sin_memoria: %d veces de principio a fin\n", enteras);
     COMPROBAR(enteras > 100, "solo %d veces", enteras);
+    const int arboles = cada_pagina_en_su_sitio(24, 1) + cada_pagina_en_su_sitio(24, 3) + cada_pagina_en_su_sitio(2, 90);
+    printf("sin_memoria: %d índices de páginas\n", arboles);
+    COMPROBAR(arboles > 20, "solo %d índices", arboles);
     free(c.b);
     pdf_liberar(&doc);
     return fallos != 0;

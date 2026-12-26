@@ -147,7 +147,9 @@ void *bp_calloc_grande(size_t n, size_t tam) {
 static void *bp_vm_alloc(size_t sz) {
     if (sz == 0) sz = 4096;
 #ifdef _WIN32
-    return VirtualAlloc(NULL, sz, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    void *p = VirtualAlloc(NULL, sz, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    if (!p) errno = ENOMEM; /* como mmap: lo mira resolve_unscanned_tree_node */
+    return p;
 #else
     void *p = mmap(NULL, sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     return (p == MAP_FAILED) ? NULL : p;
@@ -3674,7 +3676,7 @@ static void scan_page_or_pages_dict(pt_scan_ctx *ctx, int tid, pt_worker_out *w,
                                         (p2 + 1 >= len || (k_pdf_cls[buf[p2 + 1]] & BP_CC_SEP))) {
                                         pos = p2 + 1;
                                         if (rn > 0 && rn < (uint64_t)xref_cap) {
-                                            worker_push_kid(&local_kids, &lk_len, &lk_cap, (int32_t)rn);
+                                            if (!worker_push_kid(&local_kids, &lk_len, &lk_cap, (int32_t)rn)) w->sin_mem = true;
                                         }
                                         continue;
                                     }
@@ -3694,7 +3696,7 @@ static void scan_page_or_pages_dict(pt_scan_ctx *ctx, int tid, pt_worker_out *w,
                             if (pos < len && buf[pos] == 'R' && (pos + 1 >= len || (k_pdf_cls[buf[pos + 1]] & BP_CC_SEP))) {
                                 pos++;
                                 if (ref_n > 0 && ref_n < (int64_t)xref_cap) {
-                                    worker_push_kid(&local_kids, &lk_len, &lk_cap, (int32_t)ref_n);
+                                    if (!worker_push_kid(&local_kids, &lk_len, &lk_cap, (int32_t)ref_n)) w->sin_mem = true;
                                 }
                                 continue;
                             }
@@ -4538,6 +4540,8 @@ typedef struct dfs_frame {
     uint8_t pushed_flags;
 } dfs_frame;
 
+enum { BP_INDICE_INTENTOS = 8 };
+
 typedef struct res_stack_entry {
     int res_obj;
     int node_obj;
@@ -4550,7 +4554,7 @@ typedef struct crop_marco {
 
 /* Índice de los /CropBox heredados, con los nodos /Pages que apuntaron los lectores. Son raros: si no hay ninguno, no
  * cuesta nada; si los hay, recorre el árbol ya leído, en el mismo orden en que se numeraron las páginas. */
-static void pt_indice_crop(pt_scan_ctx *ctx, bp_page_tree_index *idx) {
+static void pt_indice_crop(pt_scan_ctx *ctx, bp_page_tree_index *idx, bool *nodo_sin_mem) {
     bp_doc *doc = ctx->doc;
     int n = 0, cap = 0;
     for (int t = 0; t < ctx->num_workers; t++) cap += ctx->workers[t].crop_len;
@@ -4560,6 +4564,7 @@ static void pt_indice_crop(pt_scan_ctx *ctx, bp_page_tree_index *idx) {
     crop_marco *pila = (crop_marco *)malloc((size_t)marcos_cap * sizeof(*pila));
     idx->sin_mem = idx->sin_mem || !crops || !pila;
     if (!crops || !pila) goto fin;
+    errno = 0;
     for (int t = 0; t < ctx->num_workers; t++) {
         for (int i = 0; i < ctx->workers[t].crop_len; i++) {
             bp_arena tmp;
@@ -4571,6 +4576,7 @@ static void pt_indice_crop(pt_scan_ctx *ctx, bp_page_tree_index *idx) {
             bp_arena_free(&tmp);
         }
     }
+    if (errno == ENOMEM) *nodo_sin_mem = true;
     if (n == 0) goto fin;
     qsort(crops, (size_t)n, sizeof(*crops), cmp_mb_rec);
     idx->crop_rects = (double (*)[4])malloc((size_t)n * sizeof(*idx->crop_rects));
@@ -4695,7 +4701,7 @@ typedef struct od_node_info {
     int32_t res_obj;
 } od_node_info;
 
-static bool resolve_unscanned_tree_node(bp_doc *doc, pt_scan_ctx *ctx, int node, od_node_info *info) {
+static bool leer_nodo_suelto(bp_doc *doc, pt_scan_ctx *ctx, int node, od_node_info *info) {
     memset(info, 0, sizeof(*info));
     if (node <= 0 || node >= doc->xref_cap) return false;
     if (pt_node_od_checked(ctx->nodes[node])) return false;
@@ -4813,6 +4819,14 @@ static bool resolve_unscanned_tree_node(bp_doc *doc, pt_scan_ctx *ctx, int node,
 
     bp_arena_free(&tmp);
     return true;
+}
+
+/* En *sin_mem, si por el camino ha fallado una reserva: un nodo que no se puede leer no es lo mismo que uno que no lo es. */
+static bool resolve_unscanned_tree_node(bp_doc *doc, pt_scan_ctx *ctx, int node, od_node_info *info, bool *sin_mem) {
+    errno = 0;
+    const bool es = leer_nodo_suelto(doc, ctx, node, info);
+    if (errno == ENOMEM) *sin_mem = true;
+    return es;
 }
 
 #ifdef KRIPTA_K3
@@ -5120,6 +5134,7 @@ static bool bp_build_page_tree_index(bp_doc *doc) {
     memset(&tidx, 0, sizeof(tidx));
     int tidx_mb_cap = 0, tidx_rot_cap = 0, tidx_res_cap = 0;
     tidx.sin_mem = sin_mem || !page_objs || !stack || !mb_stack || !rot_stack || !res_stack;
+    bool nodo_sin_mem = false;
 
 #ifdef KRIPTA_K3
     const bool ranked = !tidx.sin_mem && k3_index(&ctx, page_objs, &tidx,
@@ -5138,7 +5153,7 @@ static bool bp_build_page_tree_index(bp_doc *doc) {
         uint64_t rnr = ctx.nodes[root_obj];
         uint8_t rk = pt_node_kind(rnr);
         if (rk == 0) {
-            is_od = resolve_unscanned_tree_node(doc, &ctx, root_obj, &od);
+            is_od = resolve_unscanned_tree_node(doc, &ctx, root_obj, &od, &nodo_sin_mem);
             rnr = ctx.nodes[root_obj];
             rk = pt_node_kind(rnr);
         }
@@ -5240,7 +5255,7 @@ static bool bp_build_page_tree_index(bp_doc *doc) {
             uint64_t cnr = ctx.nodes[child];
             uint8_t ck = pt_node_kind(cnr);
             if (__builtin_expect(ck == 0, 0)) {
-                is_od = resolve_unscanned_tree_node(doc, &ctx, child, &od);
+                is_od = resolve_unscanned_tree_node(doc, &ctx, child, &od, &nodo_sin_mem);
                 cnr = ctx.nodes[child];
                 ck = pt_node_kind(cnr);
             }
@@ -5364,7 +5379,12 @@ static bool bp_build_page_tree_index(bp_doc *doc) {
 k3_complete:
 #endif
     tidx.count = out_count;
-    if (!tidx.sin_mem) pt_indice_crop(&ctx, &tidx);
+    if (!tidx.sin_mem) pt_indice_crop(&ctx, &tidx, &nodo_sin_mem);
+    /* Un nodo que no cabe nunca no puede dejar al documento sin índice: tras unos intentos vale lo que haya. */
+    if (nodo_sin_mem && doc->indice_faltas < BP_INDICE_INTENTOS) {
+        doc->indice_faltas++;
+        tidx.sin_mem = true;
+    }
     for (int t = 0; t < num_workers; t++) {
         free(ctx.workers[t].crops);
         bp_vm_free(ctx.workers[t].kids_pool, (size_t)ctx.workers[t].kids_cap * sizeof(int32_t));
