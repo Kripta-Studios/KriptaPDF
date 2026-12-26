@@ -14,9 +14,8 @@
 #pragma GCC optimize("signed-zeros")
 #endif
 #include "bp_internal.h"
-#if defined(KRIPTA_OF1_SH1P)
-/* OF1_SH1P (Kripta Studios, 2026-12-18): el sombreado tipo 1 se reparte con bp_p_repartir (grupo persistente de
- * hilos). */
+#if defined(KRIPTA_P6)
+/* Los sombreados de tipo 1 se reparten con bp_p_repartir (grupo persistente de hilos). */
 #include "kripta_hilos_trozos.h"
 #endif
 

@@ -2033,6 +2033,7 @@ static void bp_sh5_bin_rows_range(bp_sh5_pool *pool, const bp_sh5_ctx *ctx, int 
         const float *dx1 = dx0 ? (dx0 + (size_t)vpr) : NULL;
         const float *dy0 = ctx->chunk_dy ? (ctx->chunk_dy + (size_t)r * (size_t)vpr) : NULL;
         const float *dy1 = dy0 ? (dy0 + (size_t)vpr) : NULL;
+        (void)dx1, (void)dy1; /* solo los usan los vectores */
         const bp_mesh_vert *vrow0 = ctx->chunk_verts + (size_t)r * (size_t)vpr;
         const bp_mesh_vert *vrow1 = vrow0 + (size_t)vpr;
         const uint32_t r_packed = (uint32_t)r << 20;

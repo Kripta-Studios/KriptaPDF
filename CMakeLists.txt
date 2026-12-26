@@ -103,6 +103,10 @@ if(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
             target_compile_options(kret_pdf_engine PRIVATE -fno-associative-math)
             set_source_files_properties(src/kripta_fnt_prog.c PROPERTIES COMPILE_OPTIONS -fassociative-math)
         endif()
+    elseif(CMAKE_SIZEOF_VOID_P EQUAL 4)
+        # Sin las barreras de src/kripta_x86.h, que allí no hacen nada: que no reordene ni funda, y el dibujo sea el mismo con
+        # cualquier número de hilos.
+        target_compile_options(kret_pdf_engine PRIVATE -ffp-contract=off -fno-associative-math)
     elseif(CMAKE_C_COMPILER_ID STREQUAL "GNU" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64|ARM64)$")
         # Tampoco el color calibrado, como en x86-64: la tabla de una imagen grande y la cuenta de una pequeña casi siempre dan el
         # mismo nivel, y fundidas se separaban en otros sitios (tests/color_tabla.c).

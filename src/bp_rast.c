@@ -2740,6 +2740,10 @@ static void k0_barrer(const scanline_fill_task *t, int num_threads) {
 
 #ifdef KRIPTA_KR_LS
 #include "kripta_relleno_rejilla.inc"
+#define BP_V4G_REG "+x" /* para BP_V4G_OPACO; en arm64, "+w" */
+#else
+#define BP_V4G_REG "+m" /* puede no haber registro de coma flotante */
+static inline bool bp_path_caro(const bp_path *path, bp_mat m, int h) { return (void)path, (void)m, (void)h, false; }
 #endif
 /* El polígono de como mucho 1,2 x 1,2 píxeles, que se pinta en un píxel: el del centro de su caja, con su área. 0: no lo es;
  * 1: lo es, o está fuera de la superficie, y no pinta nada; 2: pinta el píxel (*px, *py) con *cov. */
@@ -3714,7 +3718,7 @@ static inline __attribute__((always_inline)) bool oblicua_columnas(double xt, do
 #if defined(__aarch64__)
 #define BP_V4G_OPACO(x) __asm__ __volatile__("" : "+w"(x))
 #else
-#define BP_V4G_OPACO(x) __asm__ __volatile__("" : "+x"(x))
+#define BP_V4G_OPACO(x) __asm__ __volatile__("" : BP_V4G_REG(x))
 #endif
 
 /* Avanza xt y xn las filas dadas sin pintar, con una suma por fila, como si se hubieran pintado. Un centro que cae justo

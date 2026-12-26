@@ -105,12 +105,10 @@
 /* Puntos (trazos de longitud cero con remate redondo) de menos de un píxel, en todas las plataformas: su cobertura
  * real y no un disco de un píxel atenuado, y los seguidos de la misma pintura opaca compuestos como su unión. */
 #define KRIPTA_PUNTOS 1
-#endif
 
-#if defined(KRIPTA_BASELINE)
-/* K0: intervención desactivada. */
-#elif (defined(__APPLE__) && defined(__aarch64__)) || \
-    (defined(__linux__) && (defined(__x86_64__) || defined(__aarch64__))) || \
+/* Con KRIPTA_BASELINE, o en otra plataforma, K0: intervención desactivada. */
+#if (defined(__APPLE__) && defined(__aarch64__)) || \
+    (defined(__linux__) && (defined(__x86_64__) || defined(__aarch64__) || defined(__arm__))) || \
     (defined(_WIN32) && defined(__x86_64__) && defined(__GNUC__))
 /* Deflate paralelo: buscador de comienzos de bloque (K8) y CONSUME por filas (K25, cambia la ABI de
  * bp_par_flate_opts) */
@@ -145,17 +143,13 @@
 #define KRIPTA_A70_MAXT 4
 #define KRIPTA_A70_MAX_MIB 96
 #define KRIPTA_A70_MIN_COMP_MIB 16
-/* Rasterizado: rectángulos por bandas (K42), Bézier rectas (A2), relleno de los paths caros por rejilla de vueltas
- * (KR_MIN_ACT: aristas activas de media por fila desde las que un path es caro; KR_LS: log2 de las subcolumnas por
- * píxel), grupo de hilos persistente (V4P) y reparto por trozos (P6), trazos por franjas (V4G, GU1), lienzo diferido
- * con patrones (B1, B2), lote de recortes (C1, KP2_CEB), formularios por franjas (FIJO_FRANJAS), texturas
- * (Q1_TEXBIL) */
+/* Rasterizado: rectángulos por bandas (K42), Bézier rectas (A2), grupo de hilos persistente (V4P) y reparto por
+ * trozos (P6), trazos por franjas (V4G, GU1), lienzo diferido con patrones (B1, B2), lote de recortes (C1, KP2_CEB) y
+ * formularios por franjas (FIJO_FRANJAS) */
 #define KRIPTA_K42 1
 #define KRIPTA_K42_MAXT 6
 #define KRIPTA_K42_MIN_WORK 2000000u
 #define KRIPTA_A2 1
-#define KRIPTA_KR_MIN_ACT 8192
-#define KRIPTA_KR_LS 8
 #define KRIPTA_V4P 1
 #define KRIPTA_P6 1
 #define KRIPTA_P6_FM 1
@@ -169,7 +163,6 @@
 #define KRIPTA_C1_FILAS 16
 #define KRIPTA_KP2_CEB 1
 #define KRIPTA_FIJO_FRANJAS 1
-#define KRIPTA_Q1_TEXBIL 1
 /* Mallas tipo 5 (malla): descompresión por tickets (K31) solapada con el rasterizado (K36), cuadriláteros en
  * punto fijo (G2_FIJO) fusionados (G2_FUSION) y oclusión (G4_OCLU) */
 #define KRIPTA_K31 1
@@ -186,6 +179,14 @@
 #define KRIPTA_G4_OCLU_FRANJA_LOG2 4
 #define KRIPTA_G4_OCLU_MAX_MIB 512u
 #define KRIPTA_G4_OCLU_TESELA_LOG2 3
+
+/* Las que usan vectores de 128 bits con double o las operaciones de NEON de AArch64: en ARM de 32 bits, sin ellas. */
+#if defined(__x86_64__) || defined(__aarch64__)
+/* Relleno de los paths caros por rejilla de vueltas (KR_MIN_ACT: aristas activas de media por fila desde las que un path
+ * es caro; KR_LS: log2 de las subcolumnas por píxel) y texturas (Q1_TEXBIL) */
+#define KRIPTA_KR_MIN_ACT 8192
+#define KRIPTA_KR_LS 8
+#define KRIPTA_Q1_TEXBIL 1
 /* Funciones PostScript tipo 4 (fractal, oráculo, firmamento, enigma): compilador y ejecución por lotes (F1,
  * F2_BLOQUE), núcleos E1 y cadena perezosa (KP_CADENA, en carriles de 16 bits cuando el módulo cabe en 15),
  * memoria del AST (OF1_PS, Q1_PSMEM), sombreado tipo 1 repartido (OF1_SH1P), Brent exacto (R2_BRENT), JIT (R2_JIT,
@@ -201,6 +202,8 @@
 #define KRIPTA_R2_JIT 1
 #define KRIPTA_R2_P1 1
 #define KRIPTA_KP2_FIRM 1
+#endif
+#endif
 #endif
 
 #if defined(KRIPTA_KX) && !defined(__APPLE__)
