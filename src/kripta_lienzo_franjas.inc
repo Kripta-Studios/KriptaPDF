@@ -469,6 +469,35 @@ static void bp_ld_papel_filas(const bp_bg1_lienzo *ld, bp_surface *ts, int Y0, i
     }
 }
 
+/* ¿Deja r como están todos los píxeles de [x0, x1) x [y0, y1)? */
+static bool bp_ld_recorte_dentro(const bp_recorte *r, int x0, int x1, int y0, int y1) {
+    for (int i = 0; i < 4; i++) {
+        const double x = r->nx[i] < 0.0 ? x1 - 0.5 : x0 + 0.5, y = r->ny[i] < 0.0 ? y1 - 0.5 : y0 + 0.5;
+        if (!(r->nx[i] * x + r->ny[i] * y + r->d[i] >= 0.5 + 1e-6)) return false;
+    }
+    return true;
+}
+
+/* El formulario que es lo único de c y que, compuesto en su superficie vacía, la deja como la suya: del mismo tamaño y en el mismo sitio,
+ * opaco, Normal y sin máscara. NULL: no lo hay. */
+static bp_bg1_lienzo *bp_ld_envuelto(const bp_bg1_lienzo *c, int cy0, int cy1) {
+    const bp_bg1_item *it = c->it;
+    if (c->n != 1 || it->tipo != BP_LD_GRUPO || it->a != 1.0f || it->bm != BP_BM_NORMAL || it->rec || c->papel || c->surf->premul) return NULL;
+    if (it->u.grupo.lum || it->u.grupo.clip || it->u.grupo.dx0 != 0 || it->u.grupo.dy0 != 0) return NULL;
+    bp_bg1_lienzo *h = it->u.grupo.hijo;
+    return h->surf->w == c->surf->w && h->surf->h == c->surf->h && !h->surf->premul && !bp_ld_hay_hechas(h, cy0, cy1) ? h : NULL;
+}
+
+/* Lo que hace al alfa de los píxeles [x0, x1) x [y0, y1) componerlos sobre nada (comp_surf_worker): lo que casi tapa, tapa. */
+static void bp_ld_tapar(bp_surface *s, int x0, int x1, int y0, int y1) {
+    for (int y = y0; y < y1; y++) {
+        float *px = s->rgba + (size_t)y * (size_t)s->w * 4u;
+        for (int x = x0; x < x1; x++) {
+            if (px[(size_t)x * 4u + 3u] >= 0.9999f) px[(size_t)x * 4u + 3u] = 1.0f;
+        }
+    }
+}
+
 /* Un lienzo hijo en sus filas [cy0, cy1), sobre ts: su tesela (a cero, con su cubierta o, si ya tiene hecho operaciones
  * pintadas en su superficie, con esas filas de ella), sus operaciones y la composición de bp_composite_surface_offset, solo
  * en las columnas a las que llegan. La superficie solo se lee: otro vaciado por partes del padre puede volver a pasar. */
@@ -476,6 +505,13 @@ static void bp_ld_pintar_grupo_filas(const bp_bg1_item *it, bp_surface *ts, int 
                                      bp_ld_memoria *m, int nivel) {
     bp_bg1_lienzo *c = it->u.grupo.hijo;
     const int cw = c->surf->w;
+    const bp_recorte *fuera[BP_LD_NIVELES]; /* los recortes de los que solo envuelven a otro: se pinta el de dentro, una vez */
+    int nf = 0;
+    if (hecho < 0 && it->a == 1.0f && it->bm == BP_BM_NORMAL && !it->u.grupo.lum && !it->u.grupo.clip && !ts->premul) {
+        for (bp_bg1_lienzo *h; (h = bp_ld_envuelto(c, cy0, cy1)) != NULL; c = h, nivel++) {
+            if (c->recortado) fuera[nf++] = &c->recorte;
+        }
+    }
     int kc = bp_ld_cubierta(c, cy0, cy1);
     if (kc < hecho) kc = -1;
     bp_ld_tramos s = {0, {{0}}};
@@ -511,6 +547,11 @@ static void bp_ld_pintar_grupo_filas(const bp_bg1_item *it, bp_surface *ts, int 
     bp_ld_pintar(c, &cs, cy0, cy1, filas, m, nivel + 1, kc >= 0 ? kc + 1 : hecho > 0 ? hecho : 0);
     for (int i = 0; i < s.n; i++) {
         if (c->recortado) bp_recorte_filas(&cs, &c->recorte, s.t[i][0], s.t[i][1], f[0], f[1]);
+        for (int j = nf; j-- > 0;) {
+            if (bp_ld_recorte_dentro(fuera[j], s.t[i][0], s.t[i][1], f[0], f[1])) continue;
+            bp_ld_tapar(&cs, s.t[i][0], s.t[i][1], f[0], f[1]);
+            bp_recorte_filas(&cs, fuera[j], s.t[i][0], s.t[i][1], f[0], f[1]);
+        }
         bp_ld_componer_filas(ts, &cs, it->u.grupo.dx0, it->u.grupo.dy0, it->u.grupo.lum, it->u.grupo.clip, it->a, it->bm,
                              f[0] + it->u.grupo.dy0, f[1] + it->u.grupo.dy0, s.t[i][0], s.t[i][1]);
     }
@@ -732,15 +773,6 @@ static bool bp_ld_caja_mas(bp_ld_cajas_ya *s, bp_ld_caja j) {
     x1[u] = j.c[2];
     y1[u] = j.c[3];
     s->v[u] = j;
-    return true;
-}
-
-/* ¿Deja r como están todos los píxeles de [x0, x1) x [y0, y1)? */
-static bool bp_ld_recorte_dentro(const bp_recorte *r, int x0, int x1, int y0, int y1) {
-    for (int i = 0; i < 4; i++) {
-        const double x = r->nx[i] < 0.0 ? x1 - 0.5 : x0 + 0.5, y = r->ny[i] < 0.0 ? y1 - 0.5 : y0 + 0.5;
-        if (!(r->nx[i] * x + r->ny[i] * y + r->d[i] >= 0.5 + 1e-6)) return false;
-    }
     return true;
 }
 
