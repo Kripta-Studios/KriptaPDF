@@ -132,6 +132,7 @@ typedef struct bp_bg1_lienzo {
     struct bp_bg1_lienzo *pagina; /* el lienzo de la página (él mismo, si lo es) */
     size_t copias;     /* página: bytes de lo que guardan sus listas (y las de sus hijos) desde que se vació */
     bool con_grande;   /* página: hay en la lista una imagen que no cabía (bp_ld_cabe_grande) */
+    bool llena;        /* página: algo no ha cabido, con más de la mitad del tope ocupado */
     bool sin_memoria;  /* página: una franja no tuvo memoria de trabajo y no se pintó */
     int puntos;        /* de los rellenos de la lista; desde BP_LD_PTS_REPARTO deja de contar */
     int vanas, saltar; /* veces seguidas que se ha vuelto a abrir para casi nada; las próximas que no se abre (bp_ld_reabre) */
@@ -177,7 +178,10 @@ static inline bool bp_ld_quedan(const struct bp_bg1_lienzo *ld, size_t n) {
 
 /* Cuenta n bytes más en el presupuesto de la página; false si no caben. */
 static inline bool bp_ld_cabe(struct bp_bg1_lienzo *ld, size_t n) {
-    if (!bp_ld_quedan(ld, n)) return false;
+    if (!bp_ld_quedan(ld, n)) {
+        if (ld->pagina->copias > bp_ld_copias_max / 2u) ld->pagina->llena = true;
+        return false;
+    }
     ld->pagina->copias += n;
     return true;
 }

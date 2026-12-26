@@ -1256,7 +1256,7 @@ static void bp_bg1_vaciar(bp_bg1_lienzo *ld, bool final) {
     ld->clip_bytes = 0;
     if (ld->pagina == ld) {
         ld->copias = 0;
-        ld->con_grande = false;
+        ld->con_grande = ld->llena = false;
     }
     ld->pendiente = ld->fondo = false;
     if (final && ld->rgba_out && pintada) ld->convertido = true;

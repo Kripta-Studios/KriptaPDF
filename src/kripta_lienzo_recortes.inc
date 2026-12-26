@@ -490,7 +490,13 @@ static bool bp_ld_mano_empezar(bp_ld_mano *a, const bp_gstate *actual, const bp_
     if (!ld->fondo && ld->n == 0) return false; /* vuelto a abrir y sin nada: cerrarlo cuesta menos que pintar aparte */
     if (r && !bp_ld_mano_reservar(ld, r)) return false;
     (void)bp_ld_usar(r);
-    if (!bp_bg1_vaciar_filas(ld, v[1], v[3])) return false;
+    if (ld->llena && !r && !ld->lote_de) {
+        /* Nada más cabe: vaciarla por filas repasaría, con cada formulario que venga, todo lo que hay en ella y en sus hijos. Se vacía entera
+         * y lo que sigue va otra vez a la lista. */
+        bp_bg1_vaciar(ld, false);
+        ld->pendiente = ld->corta = true;
+    }
+    if (!bp_bg1_vaciar_filas(ld, v[1], v[3])) return false; /* también vacía: quien pinte puede mirar otras filas (bp_ld_leer_filas) */
     uint8_t *mascara = r ? bp_ld_mano_filas(ld, r, v[1], v[3]) : NULL;
     *a = (bp_ld_mano){ld, r, gs->aplazado_suyo, mascara, {0}, gs->clip_caja_de, bp_rs_tls ? bp_rs_tls->n : 0,
                       bp_rs_tls ? bp_rs_tls->roto : 0, bp_ld_quieto_tls};
