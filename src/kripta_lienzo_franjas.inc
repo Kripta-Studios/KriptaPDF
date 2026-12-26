@@ -360,9 +360,35 @@ static void bp_ld_filas_mas(int filas[2], int y0, int y1) {
     if (y1 > filas[1]) filas[1] = y1;
 }
 
+/* Los píxeles a los que puede llegar un trazo recto: sus extremos y medio grosor (en diagonal, el de un remate cuadrado), con holgura. */
+static void bp_ld_trazo_caja(const bp_v4_trazo *t, int w, int h, int c[4]) {
+    const double m = t->half_w * 1.41421356237 + 2.0;
+    const bool vale = isfinite(t->p0.x + t->p1.x) && isfinite(t->p0.y + t->p1.y) && isfinite(m); /* si no, toda la superficie */
+    c[0] = vale ? (int)bp_clampd(fmin(t->p0.x, t->p1.x) - m, 0.0, w) : 0;
+    c[1] = vale ? (int)bp_clampd(fmin(t->p0.y, t->p1.y) - m, 0.0, h) : 0;
+    c[2] = vale ? (int)bp_clampd(fmax(t->p0.x, t->p1.x) + m + 1.0, 0.0, w) : w;
+    c[3] = vale ? (int)bp_clampd(fmax(t->p0.y, t->p1.y) + m + 1.0, 0.0, h) : h;
+}
+
+/* Las cajas en que cabe lo que pinta la operación k de ld, que no es un grupo: la suya o, si es una serie corta de trazos rectos, la de cada
+ * uno. La de los cuatro lados de un marco sería la página entera, y en casi todas las franjas solo hay dos rayas. tr: la primera serie sin
+ * pasar. */
+enum { BP_LD_SERIE = 8 };
+static int bp_ld_item_cajas(const bp_bg1_lienzo *ld, int k, const bp_trama **tr, int c[BP_LD_SERIE][4]) {
+    const bp_bg1_item *it = &ld->it[k];
+    while (*tr && (*tr)->hasta <= k) *tr = (*tr)->sig;
+    if (*tr && (*tr)->desde == k && (*tr)->hasta - k <= BP_LD_SERIE) {
+        for (int j = k; j < (*tr)->hasta; j++) bp_ld_trazo_caja(&ld->it[j].u.trazo.t, ld->surf->w, ld->surf->h, c[j - k]);
+        return (*tr)->hasta - k;
+    }
+    memcpy(c[0], (const int[4]){it->x0, it->y0, it->x1, it->y1}, sizeof(c[0]));
+    return 1;
+}
+
 /* Añade a s las columnas a las que llegan las operaciones de ld desde la k0 en sus filas [Y0, Y1), desplazadas xoff y recortadas a
  * [0, wmax), y a filas, sus filas en ld. false: no se sabe (los patrones y los formularios en caché pueden llegar a toda la anchura). */
 static bool bp_ld_tramos_de(const bp_bg1_lienzo *ld, int k0, int Y0, int Y1, int xoff, int wmax, bp_ld_tramos *s, int filas[2]) {
+    const bp_trama *tr = ld->tramas;
     for (int k = k0; k < ld->n; k++) {
         const bp_bg1_item *it = &ld->it[k];
         if (it->y1 <= Y0 || it->y0 >= Y1) continue;
@@ -389,11 +415,15 @@ static bool bp_ld_tramos_de(const bp_bg1_lienzo *ld, int k0, int Y0, int Y1, int
             if (cf[0] < cf[1]) bp_ld_filas_mas(filas, cf[0] + it->u.grupo.dy0, cf[1] + it->u.grupo.dy0);
             continue;
         }
-        bp_ld_filas_mas(filas, it->y0, it->y1);
-        int a0 = it->x0 + xoff, a1 = it->x1 + xoff;
-        if (a0 < 0) a0 = 0;
-        if (a1 > wmax) a1 = wmax;
-        if (a0 < a1) bp_ld_tramo_mas(s, a0, a1);
+        int c[BP_LD_SERIE][4];
+        for (int i = bp_ld_item_cajas(ld, k, &tr, c) - 1; i >= 0; i--) {
+            if (c[i][3] <= Y0 || c[i][1] >= Y1) continue;
+            bp_ld_filas_mas(filas, c[i][1], c[i][3]);
+            int a0 = c[i][0] + xoff, a1 = c[i][2] + xoff;
+            if (a0 < 0) a0 = 0;
+            if (a1 > wmax) a1 = wmax;
+            if (a0 < a1) bp_ld_tramo_mas(s, a0, a1);
+        }
     }
     return true;
 }
@@ -642,40 +672,58 @@ static bool bp_ld_franja_lisa(bp_bg1_tub *tb, bp_ld_memoria *m, bp_surface *ts, 
 /* Una franja de fondo liso, col, en que lo pintado cae en cajas que no se pisan: la salida se llena del fondo, y los rellenos que están
  * solos en la suya van directos a ella (kripta_relleno_directo.inc). Lo demás, en la tesela, solo en su caja. false, sin hacer nada, si no
  * hay ninguno de esos o no se sabe adónde llega algo. */
-enum { BP_LD_CAJAS = 64 };
+enum { BP_LD_CAJAS = 128 };
 typedef struct bp_ld_caja {
     int c[4];
     int solo; /* el relleno que va directo, o -1 */
 } bp_ld_caja;
 
 static int bp_ld_cajas(const bp_bg1_lienzo *ld, int k0, int w, int Y0, int Y1, bp_ld_caja v[BP_LD_CAJAS]) {
-    int n = 0;
+    int n = 0, x0[BP_LD_CAJAS], x1[BP_LD_CAJAS], y0[BP_LD_CAJAS], y1[BP_LD_CAJAS]; /* las de v, por columnas, para mirarlas deprisa */
+    const bp_trama *tr = ld->tramas;
     for (int k = k0; k < ld->n; k++) {
         const bp_bg1_item *it = &ld->it[k];
         if (it->y1 <= Y0 || it->y0 >= Y1) continue;
         if (it->rec && (it->rec->vivo[3] <= Y0 || it->rec->vivo[1] >= Y1)) continue;
         if (it->tipo == BP_BG1_PATRON || it->tipo == BP_LD_FORMULARIO || it->tipo == BP_LD_PAPEL) return -1;
-        const bool grupo = it->tipo == BP_LD_GRUPO; /* un lienzo hijo, su superficie entera */
-        const int x0 = grupo ? it->u.grupo.dx0 : it->x0, x1 = grupo ? x0 + it->u.grupo.hijo->surf->w : it->x1;
-        bp_ld_caja j = {{x0 > 0 ? x0 : 0, it->y0 > Y0 ? it->y0 : Y0, x1 < w ? x1 : w, it->y1 < Y1 ? it->y1 : Y1},
-                        it->tipo == BP_LD_RELLENO && bp_ld_relleno_directo(it->u.relleno) ? k : -1};
-        if (j.c[0] >= j.c[2]) continue;
-        for (int i = 0; i < n;) {
-            const int *c = v[i].c;
-            if (c[0] >= j.c[2] || c[2] <= j.c[0] || c[1] >= j.c[3] || c[3] <= j.c[1]) {
-                i++;
-                continue;
-            }
-            for (int l = 0; l < 2; l++) {
-                if (c[l] < j.c[l]) j.c[l] = c[l];
-                if (c[l + 2] > j.c[l + 2]) j.c[l + 2] = c[l + 2];
-            }
-            j.solo = -1;
-            v[i] = v[--n];
-            i = 0; /* la caja ha crecido */
+        int c[BP_LD_SERIE][4], nc = 1;
+        if (it->tipo == BP_LD_GRUPO) { /* un lienzo hijo, su superficie entera */
+            memcpy(c[0], (const int[4]){it->u.grupo.dx0, it->y0, it->u.grupo.dx0 + it->u.grupo.hijo->surf->w, it->y1}, sizeof(c[0]));
+        } else {
+            nc = bp_ld_item_cajas(ld, k, &tr, c);
         }
-        if (n == BP_LD_CAJAS) return -1;
-        v[n++] = j;
+        for (int q = 0; q < nc; q++) {
+            bp_ld_caja j = {{c[q][0] > 0 ? c[q][0] : 0, c[q][1] > Y0 ? c[q][1] : Y0, c[q][2] < w ? c[q][2] : w, c[q][3] < Y1 ? c[q][3] : Y1},
+                            it->tipo == BP_LD_RELLENO && bp_ld_relleno_directo(it->u.relleno) ? k : -1};
+            if (j.c[0] >= j.c[2] || j.c[1] >= j.c[3]) continue;
+            for (;;) {
+                int pisa = 0;
+                for (int i = 0; i < n; i++) pisa |= (x0[i] < j.c[2]) & (x1[i] > j.c[0]) & (y0[i] < j.c[3]) & (y1[i] > j.c[1]);
+                if (!pisa) break;
+                for (int i = 0; i < n;) {
+                    if (x0[i] >= j.c[2] || x1[i] <= j.c[0] || y0[i] >= j.c[3] || y1[i] <= j.c[1]) {
+                        i++;
+                        continue;
+                    }
+                    if (x0[i] < j.c[0]) j.c[0] = x0[i];
+                    if (y0[i] < j.c[1]) j.c[1] = y0[i];
+                    if (x1[i] > j.c[2]) j.c[2] = x1[i];
+                    if (y1[i] > j.c[3]) j.c[3] = y1[i];
+                    j.solo = -1;
+                    v[i] = v[--n];
+                    x0[i] = x0[n];
+                    y0[i] = y0[n];
+                    x1[i] = x1[n];
+                    y1[i] = y1[n];
+                } /* ha crecido: otra vuelta */
+            }
+            if (n == BP_LD_CAJAS) return -1;
+            x0[n] = j.c[0];
+            y0[n] = j.c[1];
+            x1[n] = j.c[2];
+            y1[n] = j.c[3];
+            v[n++] = j;
+        }
     }
     return n;
 }
@@ -773,13 +821,12 @@ static const bp_v4_trazo *bp_ld_leer_trazo(const void *p, int i) {
     return it->tipo == BP_BG1_TRAZO ? &it->u.trazo.t : NULL;
 }
 
-/* Las columnas a las que puede llegar un trazo recto: sus extremos y medio grosor (en diagonal, el de un remate cuadrado), con holgura. */
+/* Las columnas a las que puede llegar un trazo recto. */
 static void bp_ld_trazo_columnas(bp_bg1_item *it, int w) {
-    const bp_v4_trazo *t = &it->u.trazo.t;
-    const double m = t->half_w * 1.41421356237 + 2.0, a = fmin(t->p0.x, t->p1.x) - m, b = fmax(t->p0.x, t->p1.x) + m;
-    const bool vale = isfinite(t->p0.x + t->p1.x) && isfinite(m); /* si no, toda la anchura */
-    it->x0 = vale && a > 0.0 ? (a < (double)w ? (int)a : w) : 0;
-    it->x1 = vale && b < (double)w ? (b > 0.0 ? (int)b + 1 : 0) : w;
+    int c[4];
+    bp_ld_trazo_caja(&it->u.trazo.t, w, 1, c);
+    it->x0 = c[0];
+    it->x1 = c[2];
 }
 
 /* Las series de trazos de ld y la geometría de cada uno, en serie, que es poco; y lo mismo en sus lienzos hijos. opaca: debajo todo es

@@ -3025,7 +3025,7 @@ bp_ld_relleno *bp_ld_relleno_preparar(const bp_path *path, bp_mat ctm, bool even
     if (h <= 65535 && w <= (1 << 26) && bp_path_caro(path, ctm, h)) return NULL; /* lo pinta KR */
     if (path->pt_len >= 200000 && h >= 256 && num_threads <= 2) return NULL;  /* bandas de aristas */
     if (path->pt_len > (1 << 20)) return NULL;
-    /* columnas a las que puede llegar: la caja de los puntos con holgura; y si todos caen dentro, como en aristas_dentro */
+    /* columnas a las que puede llegar: la caja de los puntos con lo que redondeen las aristas, y el píxel de detrás de cada corte; y si todos caen dentro, como en aristas_dentro */
     const aristas_d2 ab = {ctm.a, ctm.b}, cd = {ctm.c, ctm.d}, ef = {ctm.e, ctm.f}, menos = {0.0, -1e-300}, mas = {(double)w, (double)h};
     double bx0 = 1e300, bx1 = -1e300;
     aristas_i2 dentro = {-1, -1};
@@ -3066,7 +3066,7 @@ bp_ld_relleno *bp_ld_relleno_preparar(const bp_path *path, bp_mat ctm, bool even
     *x0 = 0;
     *x1 = w;
     if (bx0 <= bx1 && bx0 > -1e9 && bx1 < 1e9) {
-        double c0 = floor(bx0) - 2.0, c1 = ceil(bx1) + 3.0;
+        const double m = 0.01 + 1e-6 * (double)w, c0 = floor(bx0 - m), c1 = floor(bx1 + m) + 2.0;
         if (c0 > 0.0) *x0 = c0 > (double)w ? w : (int)c0;
         if (c1 < (double)w) *x1 = c1 < 0.0 ? 0 : (int)c1;
     }
