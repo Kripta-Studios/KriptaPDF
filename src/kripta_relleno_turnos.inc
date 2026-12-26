@@ -194,7 +194,7 @@ static bool alt_pintar(const scanline_fill_task *t, const uint64_t *k, uint32_t 
     if (!fila) return false;
     memset(fila, 0, ancho * sizeof(*fila));
     /* una raya larga e inclinada: la caja es toda la página, y cada fila, unos pocos píxeles */
-    const bool hueca = (uint64_t)ancho * (uint64_t)(f1 - f0) > (uint64_t)ALT_HUECO * n + ALT_PILA, grande = t->w >= ALT_GRANDE;
+    const bool hueca = (uint64_t)ancho * (uint64_t)(f1 - f0) > (uint64_t)ALT_HUECO * n + ALT_PILA, grande = t->w >= ALT_GRANDE && !t->directo;
     uint32_t va[2] = {f0 ? acaba[8 * f0 - 2] : 0u, f0 ? acaba[8 * f0 - 1] : n};
     for (int f = f0; f < f1; f++) {
         const size_t p = (size_t)(t->band_y0 + f) * (size_t)t->w;
@@ -215,7 +215,10 @@ static bool alt_pintar(const scanline_fill_task *t, const uint64_t *k, uint32_t 
                 alt_cortes(fila, (uint32_t)lo, k + i, cuantos, false);
             }
         }
-        if (a < b) {
+        if (a < b && t->directo) {
+            BP_X86_FN(alt_componer8)(t->directo->salida + (p + (size_t)lo) * 4u, t->directo, fila, t->clip_mask ? t->clip_mask + p + lo : NULL,
+                                     a - lo, b - lo, t->r, t->g, t->b, t->a);
+        } else if (a < b) {
             BP_X86_FN(alt_componer)(px + (size_t)lo * 4u, fila, t->clip_mask ? t->clip_mask + p + lo : NULL, a - lo, b - lo, t->r, t->g, t->b, t->a);
         }
         fila[hi - lo] = 0;
@@ -341,7 +344,9 @@ static int alt_barrer(const scanline_fill_task *t) {
         scanline_fill_task u = *t;
         u.band_y0 = t->band_y0 + f1;
         u.band_y1 = t->band_y0 + malas[1] + 1;
+        if (t->directo) directo_fondo(t, u.band_y0, u.band_y1);
         const int y = letras_barrer(&u);
+        if (t->directo) directo_salida(t, u.band_y0, y);
         if (y < u.band_y1) hasta = y;
         f = malas[1] + 1;
     }

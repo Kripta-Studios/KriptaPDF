@@ -46,6 +46,7 @@ typedef struct bp_ld_memoria {
     float *imagen;                       /* lo que pide cada imagen (bp_ld_imagen_memoria) */
     const struct bp_ld_tramos *tramos;   /* las únicas columnas en que hay algo, o NULL (bp_ld_franja_lisa) */
     int con_algo[2]; /* con tramos, las filas de la franja con algo; las demás están sin rellenar */
+    const int *fuera; /* las operaciones que bp_ld_pintar se salta en el nivel 0, en orden, y el tope; o NULL */
 } bp_ld_memoria;
 
 typedef struct bp_ld_medidas {
@@ -494,8 +495,13 @@ static void bp_ld_pintar(bp_bg1_lienzo *ld, bp_surface *ts, int Y0, int Y1, int 
                          int k0) {
     const int w = ts->w;
     const bp_trama *tr = ld->tramas;
+    const int *fuera = nivel == 0 ? m->fuera : NULL;
     for (int k = k0; k < ld->n; k++) {
         bp_bg1_item *it = &ld->it[k];
+        if (fuera && *fuera == k) {
+            fuera++;
+            continue;
+        }
         while (tr && tr->hasta <= k) tr = tr->sig;
         if (tr && tr->desde == k) {
             if (!it->rec) {
@@ -581,6 +587,15 @@ static void bp_ld_pintar(bp_bg1_lienzo *ld, bp_surface *ts, int Y0, int Y1, int 
     }
 }
 
+/* Los píxeles [i0, i1) de la salida, del color c8. */
+static void bp_ld_liso8(uint8_t *salida, size_t i0, size_t i1, const uint8_t c8[4]) {
+    if (c8[0] == c8[1] && c8[0] == c8[2] && c8[0] == c8[3]) { /* el papel blanco */
+        if (i0 < i1) memset(salida + i0 * 4u, c8[0], (i1 - i0) * 4u);
+        return;
+    }
+    for (size_t i = i0; i < i1; i++) memcpy(salida + i * 4u, c8, 4);
+}
+
 /* Liso, al final del contenido: las filas y las columnas de [Y0, Y1) a las que no llega ninguna operación desde la k0
  * terminan en bp_conv_worker(col): se escriben en la salida sin rellenar ni convertir; el resto, por tramos.
  * false si no se saben las columnas (la franja sigue por el camino general). */
@@ -608,17 +623,104 @@ static bool bp_ld_franja_lisa(bp_bg1_tub *tb, bp_ld_memoria *m, bp_surface *ts, 
     m->tramos = NULL;
     for (int y = Y0; y < Y1; y++) {
         size_t f0 = (size_t)y * (size_t)w;
-        uint8_t *fila = ld->rgba_out + f0 * 4u;
         const int n = y >= f[0] && y < f[1] ? s.n : 0;
         int x = 0;
         for (int i = 0; i <= n; i++) {
             int fin = i < n ? s.t[i][0] : w;
-            for (; x < fin; x++) memcpy(fila + (size_t)x * 4u, c8, 4);
+            if (x < fin) bp_ld_liso8(ld->rgba_out, f0 + (size_t)x, f0 + (size_t)fin, c8);
+            x = fin;
             if (i < n) {
                 bp_conv_job job = {ts->rgba, ld->rgba_out, f0 + (size_t)s.t[i][0], f0 + (size_t)s.t[i][1]};
                 bp_conv_worker(&job);
                 x = s.t[i][1];
             }
+        }
+    }
+    return true;
+}
+
+/* Una franja de fondo liso, col, en que lo pintado cae en cajas que no se pisan: la salida se llena del fondo, y los rellenos que están
+ * solos en la suya van directos a ella (kripta_relleno_directo.inc). Lo demás, en la tesela, solo en su caja. false, sin hacer nada, si no
+ * hay ninguno de esos o no se sabe adónde llega algo. */
+enum { BP_LD_CAJAS = 64 };
+typedef struct bp_ld_caja {
+    int c[4];
+    int solo; /* el relleno que va directo, o -1 */
+} bp_ld_caja;
+
+static int bp_ld_cajas(const bp_bg1_lienzo *ld, int k0, int w, int Y0, int Y1, bp_ld_caja v[BP_LD_CAJAS]) {
+    int n = 0;
+    for (int k = k0; k < ld->n; k++) {
+        const bp_bg1_item *it = &ld->it[k];
+        if (it->y1 <= Y0 || it->y0 >= Y1) continue;
+        if (it->rec && (it->rec->vivo[3] <= Y0 || it->rec->vivo[1] >= Y1)) continue;
+        if (it->tipo == BP_BG1_PATRON || it->tipo == BP_LD_FORMULARIO || it->tipo == BP_LD_PAPEL) return -1;
+        const bool grupo = it->tipo == BP_LD_GRUPO; /* un lienzo hijo, su superficie entera */
+        const int x0 = grupo ? it->u.grupo.dx0 : it->x0, x1 = grupo ? x0 + it->u.grupo.hijo->surf->w : it->x1;
+        bp_ld_caja j = {{x0 > 0 ? x0 : 0, it->y0 > Y0 ? it->y0 : Y0, x1 < w ? x1 : w, it->y1 < Y1 ? it->y1 : Y1},
+                        it->tipo == BP_LD_RELLENO && bp_ld_relleno_directo(it->u.relleno) ? k : -1};
+        if (j.c[0] >= j.c[2]) continue;
+        for (int i = 0; i < n;) {
+            const int *c = v[i].c;
+            if (c[0] >= j.c[2] || c[2] <= j.c[0] || c[1] >= j.c[3] || c[3] <= j.c[1]) {
+                i++;
+                continue;
+            }
+            for (int l = 0; l < 2; l++) {
+                if (c[l] < j.c[l]) j.c[l] = c[l];
+                if (c[l + 2] > j.c[l + 2]) j.c[l + 2] = c[l + 2];
+            }
+            j.solo = -1;
+            v[i] = v[--n];
+            i = 0; /* la caja ha crecido */
+        }
+        if (n == BP_LD_CAJAS) return -1;
+        v[n++] = j;
+    }
+    return n;
+}
+
+static bool bp_ld_franja_directa(bp_bg1_tub *tb, bp_ld_memoria *m, bp_surface *ts, int k0, const float col[4], int Y0, int Y1) {
+    bp_bg1_lienzo *ld = tb->ld;
+    const size_t w = (size_t)ts->w;
+    bp_ld_caja v[BP_LD_CAJAS];
+    if (ld->papel || ts->premul) return false;
+    const int n = bp_ld_cajas(ld, k0, ts->w, Y0, Y1, v);
+    int solos[BP_LD_CAJAS + 1], suya[BP_LD_CAJAS], ns = 0; /* en el orden de la lista: sus recortes van seguidos */
+    for (int i = 0; i < n; i++) {
+        if (v[i].solo < 0) continue;
+        int j = ns++;
+        for (; j > 0 && solos[j - 1] > v[i].solo; j--) {
+            solos[j] = solos[j - 1];
+            suya[j] = suya[j - 1];
+        }
+        solos[j] = v[i].solo;
+        suya[j] = i;
+    }
+    if (ns == 0) return false;
+    solos[ns] = -1;
+    uint8_t c8[4];
+    bp_b2_conv8(col, c8, 1);
+    bp_ld_liso8(ld->rgba_out, (size_t)Y0 * w, (size_t)Y1 * w, c8);
+    if (ns < n) {
+        for (int i = 0; i < n; i++) {
+            const int *c = v[i].c;
+            for (int y = c[1]; v[i].solo < 0 && y < c[3]; y++) bp_ld_liso(ts->rgba, (size_t)y * w + (size_t)c[0], (size_t)y * w + (size_t)c[2], col);
+        }
+        m->fuera = solos;
+        bp_ld_pintar(ld, ts, Y0, Y1, tb->filas, m, 0, k0);
+        m->fuera = NULL;
+    }
+    for (int i = 0; i < ns; i++) {
+        const int *c = v[suya[i]].c;
+        const bp_bg1_item *it = &ld->it[solos[i]];
+        bp_ld_relleno_filas8(it->u.relleno, ts, it->rec ? bp_ld_mascara(m, 0, it->rec, ts->w, Y0, Y1) : NULL, ld->rgba_out, col, c[0], c[2], Y0, Y1);
+    }
+    for (int i = 0; i < n; i++) {
+        const int *c = v[i].c;
+        for (int y = c[1]; v[i].solo < 0 && y < c[3]; y++) {
+            bp_conv_job job = {ts->rgba, ld->rgba_out, (size_t)y * w + (size_t)c[0], (size_t)y * w + (size_t)c[2]};
+            bp_conv_worker(&job);
         }
     }
     return true;
@@ -652,7 +754,8 @@ static void *bp_bg1_tub_franjas(void *arg) {
         float col[4];
         if (kc >= 0) bp_ld_color_cubierta(&ld->it[kc], col);
         else memcpy(col, ld->bg, sizeof(col));
-        if (tb->final && (kc >= 0 || nueva) && bp_ld_franja_lisa(tb, m, &ts, k0, col, Y0, Y1)) continue;
+        if (tb->final && (kc >= 0 || nueva) && (bp_ld_franja_directa(tb, m, &ts, k0, col, Y0, Y1) ||
+                                                bp_ld_franja_lisa(tb, m, &ts, k0, col, Y0, Y1))) continue;
         if (kc >= 0 || nueva) bp_ld_liso(ts.rgba, (size_t)Y0 * (size_t)w, (size_t)Y1 * (size_t)w, col);
         bp_ld_pintar(ld, &ts, Y0, Y1, tb->filas, m, 0, k0);
         if (tb->parte) ld->hechas[b] = ld->n;

@@ -76,9 +76,10 @@ enum { ALT_PIXEL = 1 << 22 }; /* un píxel cubierto en una subfila, en kripta_re
 typedef uint32_t alt_u32 __attribute__((may_alias)); /* la cobertura, que puede ser de enteros o de floats */
 
 /* Los píxeles [x0, x1) de una fila con la cobertura cov, en cuartos, que queda a cero: lo que hace scanline_fill_worker con ella.
- * Con saltos, cov lleva enteros, en partes de ALT_PIXEL: lo que cambia cada píxel respecto al de su izquierda. */
-static inline __attribute__((always_inline)) void letras_componer_de(float *px, float *cov, bool saltos, const uint8_t *recorte, int x0,
-                                                                     int x1, float r, float g, float b, float a) {
+ * Con saltos, cov lleva enteros, en partes de ALT_PIXEL: lo que cambia cada píxel respecto al de su izquierda. Con v no se tocan los
+ * de px: sobre el fondo de v, y a la fila d de su salida de 8 bits. */
+static inline __attribute__((always_inline)) void letras_componer_de(float *px, uint8_t *d, const relleno_directo *v, float *cov, bool saltos,
+                                                                     const uint8_t *recorte, int x0, int x1, float r, float g, float b, float a) {
     int x = x0;
     uint32_t suma = 0;
 #if defined(KRIPTA_COMP4)
@@ -87,25 +88,28 @@ static inline __attribute__((always_inline)) void letras_componer_de(float *px, 
     for (; x + 4 <= x1; x += 4) {
         uint64_t hay[2];
         memcpy(hay, cov + x, sizeof(hay));
+        uint32_t dentro = UINT32_MAX;
+        if (recorte) memcpy(&dentro, recorte + x, sizeof(dentro));
         if (saltos) {
             if ((hay[0] | hay[1]) == 0) {
                 if (suma == 0) continue;
-                if (suma == 4u * ALT_PIXEL && a >= 0.9999f && !recorte) { /* el interior */
-                    for (int i = 0; i < 4; i++) memcpy(px + (size_t)(x + i) * 4u, opaco, sizeof(opaco));
+                if (suma == 4u * ALT_PIXEL && a >= 0.9999f && dentro == UINT32_MAX) { /* el interior */
+                    if (v) memcpy(d + (size_t)x * 4u, v->tinta, sizeof(v->tinta));
+                    else for (int i = 0; i < 4; i++) memcpy(px + (size_t)(x + i) * 4u, opaco, sizeof(opaco));
                     continue;
                 }
             }
-            uint32x4_t v;
-            memcpy(&v, hay, sizeof(v));
-            v = v + C4_CORRER(v, 1);
-            v = v + C4_CORRER(v, 2) + vdupq_n_u32(suma);
-            suma = v[3];
-            const float32x4_t c = vcvtq_f32_u32(v) * vdupq_n_f32(1.0f / (float)ALT_PIXEL);
+            uint32x4_t s;
+            memcpy(&s, hay, sizeof(s));
+            s = s + C4_CORRER(s, 1);
+            s = s + C4_CORRER(s, 2) + vdupq_n_u32(suma);
+            suma = s[3];
+            const float32x4_t c = vcvtq_f32_u32(s) * vdupq_n_f32(1.0f / (float)ALT_PIXEL);
             memcpy(cov + x, &c, sizeof(c));
         } else if ((hay[0] | hay[1]) == 0) {
             continue;
         }
-        if (recorte) {
+        if (dentro != UINT32_MAX) {
             for (int i = 0; i < 4; i++) {
                 if (!recorte[x + i]) cov[x + i] = 0.0f;
             }
@@ -114,10 +118,18 @@ static inline __attribute__((always_inline)) void letras_componer_de(float *px, 
         memset(cov + x, 0, 4 * sizeof(*cov));
         const float32x4_t sa = c4_fijo(vminq_f32(vbslq_f32(vcgtq_f32(c, vdupq_n_f32(1e-6f)), c, vdupq_n_f32(0.0f)), uno) * vdupq_n_f32(a));
         if (C4_TODOS(vcgeq_f32(sa, vdupq_n_f32(0.9999f)))) {
-            for (int i = 0; i < 4; i++) memcpy(px + (size_t)(x + i) * 4u, opaco, sizeof(opaco));
+            if (v) memcpy(d + (size_t)x * 4u, v->tinta, sizeof(v->tinta));
+            else for (int i = 0; i < 4; i++) memcpy(px + (size_t)(x + i) * 4u, opaco, sizeof(opaco));
             continue;
         }
-        comp4_px(px + (size_t)x * 4u, color, sa, BP_BM_NORMAL);
+        if (v) {
+            float cuatro[16];
+            memcpy(cuatro, v->fondo, sizeof(cuatro));
+            comp4_px(cuatro, color, sa, BP_BM_NORMAL);
+            directo_px(d + (size_t)x * 4u, cuatro, 4);
+        } else {
+            comp4_px(px + (size_t)x * 4u, color, sa, BP_BM_NORMAL);
+        }
     }
 #endif
     for (; x < x1; x++) {
@@ -129,15 +141,29 @@ static inline __attribute__((always_inline)) void letras_componer_de(float *px, 
         cov[x] = 0.0f;
         if (c <= 1e-6f || (recorte && !recorte[x])) continue;
         if (c > 1.0f) c = 1.0f;
-        composite_straight_px(px + (size_t)x * 4u, r, g, b, a * c, BP_BM_NORMAL);
+        if (v) {
+            float uno_solo[4];
+            memcpy(uno_solo, v->fondo, sizeof(uno_solo));
+            composite_straight_px(uno_solo, r, g, b, a * c, BP_BM_NORMAL);
+            directo_px(d + (size_t)x * 4u, uno_solo, 1);
+        } else {
+            composite_straight_px(px + (size_t)x * 4u, r, g, b, a * c, BP_BM_NORMAL);
+        }
     }
 }
 static void letras_componer(float *px, float *cov, const uint8_t *recorte, int x0, int x1, float r, float g, float b, float a) {
-    letras_componer_de(px, cov, false, recorte, x0, x1, r, g, b, a);
+    letras_componer_de(px, NULL, NULL, cov, false, recorte, x0, x1, r, g, b, a);
 }
 static void alt_componer(float *px, alt_u32 *acum, const uint8_t *recorte, int x0, int x1, float r, float g, float b, float a) {
-    letras_componer_de(px, (float *)(void *)acum, true, recorte, x0, x1, r, g, b, a);
+    letras_componer_de(px, NULL, NULL, (float *)(void *)acum, true, recorte, x0, x1, r, g, b, a);
 }
+static void alt_componer8(uint8_t *d, const relleno_directo *v, alt_u32 *acum, const uint8_t *recorte, int x0, int x1, float r, float g, float b,
+                          float a) {
+    letras_componer_de(NULL, d, v, (float *)(void *)acum, true, recorte, x0, x1, r, g, b, a);
+}
+BP_X86_VERSION(void, alt_componer8, (uint8_t *d, const relleno_directo *v, alt_u32 *acum, const uint8_t *recorte, int x0, int x1, float r, float g,
+                                    float b, float a),
+               (d, v, acum, recorte, x0, x1, r, g, b, a))
 BP_X86_VERSION(void, alt_componer, (float *px, alt_u32 *acum, const uint8_t *recorte, int x0, int x1, float r, float g, float b, float a),
                (px, acum, recorte, x0, x1, r, g, b, a))
 BP_X86_VERSION(void, letras_componer, (float *px, float *cov, const uint8_t *recorte, int x0, int x1, float r, float g, float b, float a),

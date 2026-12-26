@@ -2391,6 +2391,7 @@ static bp_edge *build_clipped_edges(const bp_path *path, bp_mat ctm, int w, int 
     return build_clipped_edges_band(path, ctm, w, h, 0, h, out_len, out_y0, out_y1, out_left_w, ARISTAS_FILAS);
 }
 
+struct relleno_directo;
 typedef struct scanline_fill_task {
     const bp_edge *edges;
     int num_edges;
@@ -2407,6 +2408,7 @@ typedef struct scanline_fill_task {
     bp_blend_mode bm;
     bool trayecto;  /* las aristas, sin ordenar: en el orden del trayecto (kripta_relleno_letras.inc) */
     bool cobertura; /* clip_mask_out recibe la cobertura en vez de quedarse con los píxeles cubiertos a medias o más */
+    const struct relleno_directo *directo; /* con trayecto: a la salida de 8 bits (kripta_relleno_directo.inc), o NULL */
 } scanline_fill_task;
 
 /* Listas del barrido en un solo bloque de capacidad *cap (0 la primera vez): xs (cortes de una subfila), aux y cub
@@ -2564,6 +2566,7 @@ static void cobertura_fila(double tr[BP_K0_SUBFILAS][COB_TRAMOS][2], const int n
 }
 static const double k0_sub[BP_K0_SUBFILAS] = {0.125, 0.375, 0.625, 0.875};
 
+#include "kripta_relleno_directo.inc"
 #include "kripta_relleno_letras.inc"
 #include "kripta_relleno_turnos.inc"
 /* El orden en que un relleno pide sus aristas. */
@@ -2576,7 +2579,16 @@ static void *scanline_fill_worker(void *arg) {
     if (t->trayecto) {
         scanline_fill_task u = *t;
         u.band_y0 = alt_barrer(t);
-        if (u.band_y0 < t->band_y1) u.band_y0 = letras_barrer(&u);
+        if (u.band_y0 >= t->band_y1) return NULL;
+        if (t->directo) { /* lo que falta, en la superficie */
+            const int y0 = u.band_y0;
+            directo_fondo(t, y0, t->band_y1);
+            u.directo = NULL;
+            scanline_fill_worker(&u);
+            directo_salida(t, y0, t->band_y1);
+            return NULL;
+        }
+        u.band_y0 = letras_barrer(&u);
         if (u.band_y0 >= t->band_y1) return NULL;
         bp_edge *copia = (bp_edge *)malloc(((size_t)t->num_edges + 1) * sizeof(*copia));
         if (!copia) return NULL;
@@ -2909,7 +2921,7 @@ void bp_rast_fill_path(const bp_path *path, bp_mat ctm, bool even_odd,
         }
 
         k0_barrer(&(scanline_fill_task){edges, ne, left_w, clip_y0, even_odd, y0, y1, surf->w,
-                                        surf, clip_mask, NULL, r, g, b, a, bm, orden == ARISTAS_LETRAS, false}, num_threads);
+                                        surf, clip_mask, NULL, r, g, b, a, bm, orden == ARISTAS_LETRAS, false, NULL}, num_threads);
         free(edges);
         free(left_w);
     }
@@ -2962,7 +2974,7 @@ void bp_a70_fill_band(const bp_path *path, bp_mat ctm, bool even_odd,
     if (ty0 < ty1) {
         scanline_fill_task t = {
             edges, ne, left_w, 0, even_odd, ty0, ty1, surf->w,
-            surf, clip_mask, NULL, r, g, b, a, bm, orden == ARISTAS_LETRAS, false
+            surf, clip_mask, NULL, r, g, b, a, bm, orden == ARISTAS_LETRAS, false, NULL
         };
         scanline_fill_worker(&t);
     }
@@ -3106,13 +3118,13 @@ void bp_ld_relleno_aristas(bp_ld_relleno *f, int *y0, int *y1) {
     *y1 = f->y1;
 }
 
-void bp_ld_relleno_filas(const bp_ld_relleno *f, bp_surface *surf, const uint8_t *clip_mask, int Y0, int Y1) {
+static void relleno_filas(const bp_ld_relleno *f, bp_surface *surf, const uint8_t *clip_mask, const relleno_directo *directo, int Y0, int Y1) {
     int ty0 = f->y0 > Y0 ? f->y0 : Y0;
     int ty1 = f->y1 < Y1 ? f->y1 : Y1;
     if (ty0 >= ty1) return;
     scanline_fill_task t = {
         f->edges, f->ne, f->left_w, 0, f->even_odd, ty0, ty1, surf->w,
-        surf, clip_mask, NULL, f->r, f->g, f->b, f->a, f->bm, f->trayecto, false
+        surf, clip_mask, NULL, f->r, f->g, f->b, f->a, f->bm, f->trayecto, false, directo
     };
     /* en el orden del trayecto, las de estas filas están repartidas por toda la lista: se apartan, y en el mismo orden */
     enum { CABEN = 256 };
@@ -3130,6 +3142,26 @@ void bp_ld_relleno_filas(const bp_ld_relleno *f, bp_surface *surf, const uint8_t
     }
     scanline_fill_worker(&t);
     if (suyas != pila) free(suyas);
+}
+
+void bp_ld_relleno_filas(const bp_ld_relleno *f, bp_surface *surf, const uint8_t *clip_mask, int Y0, int Y1) {
+    relleno_filas(f, surf, clip_mask, NULL, Y0, Y1);
+}
+
+/* ¿Puede ir directo a la salida? */
+bool bp_ld_relleno_directo(const bp_ld_relleno *f) { return f->trayecto && !f->left_w && f->bm == BP_BM_NORMAL; }
+
+/* bp_ld_relleno_filas a la salida de 8 bits, que en las columnas [x0, x1), a las que llega f, tiene el color fondo. En surf, que son las
+ * mismas filas en float, puede escribir en esas columnas. */
+void bp_ld_relleno_filas8(const bp_ld_relleno *f, bp_surface *surf, const uint8_t *clip_mask, uint8_t *salida, const float fondo[4], int x0,
+                          int x1, int Y0, int Y1) {
+    relleno_directo v = {.salida = salida, .x0 = x0, .x1 = x1};
+    const float tinta[4] = {f->r, f->g, f->b, 1.0f};
+    for (int i = 0; i < 16; i++) {
+        v.fondo[i] = fondo[i & 3];
+        v.tinta[i] = bp_canal8(tinta[i & 3]);
+    }
+    relleno_filas(f, surf, clip_mask, &v, Y0, Y1);
 }
 
 struct bp_ld_borde {
@@ -3291,7 +3323,7 @@ void bp_rast_clip_filas(const bp_path *path, bp_mat ctm, bool even_odd, uint8_t 
     memset(&clip_mask[(size_t)f0 * (size_t)w], 0, (size_t)(y0 - f0) * (size_t)w);
     memset(&clip_mask[(size_t)y1 * (size_t)w], 0, (size_t)(f1 - y1) * (size_t)w);
     k0_barrer(&(scanline_fill_task){edges, ne, left_w, 0, even_odd, y0, y1, w,
-                                    NULL, NULL, clip_mask, 0, 0, 0, 0, BP_BM_NORMAL, false, false}, num_threads);
+                                    NULL, NULL, clip_mask, 0, 0, 0, 0, BP_BM_NORMAL, false, false, NULL}, num_threads);
     free(edges);
     free(left_w);
 }

@@ -12,6 +12,8 @@
  *  5. Una raya fina de lado a lado de una página ancha no cuesta mucho más que por letras_barrer.
  *  7. alt_barrer deja entero, y sin empezar, lo que no es para él: un enredo, letras que se pisan, un anillo fino. Una fila de letras o un
  *     anillo grueso los acaba.
+ *  9. Un relleno directo a la salida de 8 bits, sobre un fondo liso, da los bytes que salen de convertir la superficie en float: con
+ *     recorte y sin él, por franjas, con letras sueltas, pisadas y enredos; y no toca nada fuera de sus columnas.
  *  8. Un recorte, que no cuenta lo cubierto del todo, deja los píxeles que un relleno cubre a medias o más, y los demás a cero. */
 #include "bp_rast.c"
 
@@ -47,7 +49,7 @@ static void pintar(const bp_path *p, int orden, bool eo, const uint8_t *rec, bp_
     bp_edge *e = build_clipped_edges_band(p, bp_mat_identity(), W, H, 0, H, &ne, &y0, &y1, &izq, orden);
     for (int y = y0; y < y1; y += banda) {
         scanline_fill_task t = {e, ne, izq, 0, eo, y, y + banda < y1 ? y + banda : y1, W, s, rec, NULL, c[0], c[1], c[2], c[3], bm,
-                                orden == ARISTAS_LETRAS, false};
+                                orden == ARISTAS_LETRAS, false, NULL};
         scanline_fill_worker(&t);
     }
     free(e);
@@ -59,7 +61,7 @@ static int por(int (*barrer)(const scanline_fill_task *), const bp_path *p, bool
                bp_blend_mode bm) {
     int ne = 0, y0 = 0, y1 = 0, *izq = NULL;
     bp_edge *e = build_clipped_edges_band(p, bp_mat_identity(), W, H, 0, H, &ne, &y0, &y1, &izq, ARISTAS_LETRAS);
-    const int faltan = y1 - barrer(&(scanline_fill_task){e, ne, izq, 0, eo, y0, y1, W, s, rec, NULL, c[0], c[1], c[2], c[3], bm, true, false});
+    const int faltan = y1 - barrer(&(scanline_fill_task){e, ne, izq, 0, eo, y0, y1, W, s, rec, NULL, c[0], c[1], c[2], c[3], bm, true, false, NULL});
     free(e);
     free(izq);
     return faltan;
@@ -101,7 +103,7 @@ static int guardado_distinto(const bp_path *p, bp_mat m, int *juntos, int *por_f
     static float de_una[W * H * 4], franjas[W * H * 4];
     for (int i = 0; i < W * H * 4; i++) de_una[i] = franjas[i] = 1.0f;
     bp_surface su = {W, H, de_una, false, NULL, 0.0f}, sf = {W, H, franjas, false, NULL, 0.0f};
-    scanline_fill_task t = {e, ne, izq, 0, false, y0, y1, W, &su, NULL, NULL, 0.0f, 0.0f, 0.0f, 1.0f, BP_BM_NORMAL, true, false};
+    scanline_fill_task t = {e, ne, izq, 0, false, y0, y1, W, &su, NULL, NULL, 0.0f, 0.0f, 0.0f, 1.0f, BP_BM_NORMAL, true, false, NULL};
     if (ne > 0 || izq) scanline_fill_worker(&t);
     for (int y = 0, alto = 1 + (int)(azar() % 9u); y < H; y += alto) bp_ld_relleno_filas(f, &sf, NULL, y, y + alto < H ? y + alto : H);
     mal |= memcmp(de_una, franjas, sizeof(de_una)) != 0;
@@ -124,7 +126,7 @@ static double raya(int (*barrer)(const scanline_fill_task *), bp_surface *s) {
     for (int i = 0; i < 5; i++) {
         int ne = 0, y0 = 0, y1 = 0, *izq = NULL;
         bp_edge *e = build_clipped_edges_band(&p, bp_mat_identity(), s->w, s->h, 0, s->h, &ne, &y0, &y1, &izq, ARISTAS_LETRAS);
-        const scanline_fill_task t = {e, ne, izq, 0, false, y0, y1, s->w, s, NULL, NULL, 0.0f, 0.0f, 0.0f, 1.0f, BP_BM_NORMAL, true, false};
+        const scanline_fill_task t = {e, ne, izq, 0, false, y0, y1, s->w, s, NULL, NULL, 0.0f, 0.0f, 0.0f, 1.0f, BP_BM_NORMAL, true, false, NULL};
         const clock_t antes = clock();
         const int hasta = barrer(&t);
         const double ms = 1e3 * (double)(clock() - antes) / CLOCKS_PER_SEC;
@@ -174,7 +176,7 @@ static int mal_repartidos(void) {
         }
         int ne = 0, y0 = 0, y1 = 0, *izq = NULL;
         bp_edge *e = build_clipped_edges_band(&p, bp_mat_identity(), L, L, 0, L, &ne, &y0, &y1, &izq, ARISTAS_LETRAS);
-        const scanline_fill_task t = {e, ne, izq, 0, false, y0, y1, L, &s, NULL, NULL, 0.0f, 0.0f, 0.0f, 1.0f, BP_BM_NORMAL, true, false};
+        const scanline_fill_task t = {e, ne, izq, 0, false, y0, y1, L, &s, NULL, NULL, 0.0f, 0.0f, 0.0f, 1.0f, BP_BM_NORMAL, true, false, NULL};
         mal += y0 >= y1 || alt_barrer(&t) != (toca[caso] ? y1 : y0);
         free(e);
         free(izq);
@@ -202,6 +204,40 @@ static int recorte_distinto(const bp_path *p, bool eo, int *dentro) {
         *dentro += medio;
         mal |= m[i] != (medio && i % 7 ? 1 + i % 255 : 0) || (cob[i] > 127) != medio;
     }
+    return mal;
+}
+
+/* 1 si el relleno de p directo a 8 bits no da lo mismo que en float y convertido. En hechos, si admite ir directo. */
+static int directo_distinto(const bp_path *p, bool eo, const uint8_t *rec, const float fondo[4], const float c[4], int *hechos) {
+    static float f[W * H * 4], t[W * H * 4];
+    static uint8_t bien[W * H * 4], sale[W * H * 4];
+    int x0, x1, y0 = 0, y1 = 0;
+    bool nada = false;
+    bp_ld_relleno *r = bp_ld_relleno_preparar(p, bp_mat_identity(), eo, c[0], c[1], c[2], c[3], BP_BM_NORMAL, W, H, 8, &x0, &x1, &nada);
+    if (!r) return 0;
+    bp_ld_relleno_aristas(r, &y0, &y1);
+    if (!bp_ld_relleno_directo(r) || y0 >= y1) {
+        bp_ld_relleno_liberar(r);
+        return 0;
+    }
+    *hechos += 1;
+    x0 = x0 > 0 ? x0 : 0;
+    x1 = x1 < W ? x1 : W;
+    for (int i = 0; i < W * H * 4; i++) {
+        f[i] = fondo[i & 3];
+        t[i] = 7.0f; /* la tesela trae cualquier cosa */
+    }
+    bp_surface sf = {W, H, f, false, NULL, 0.0f}, st = {W, H, t, false, NULL, 0.0f};
+    for (int i = 0; i < W * H * 4; i++) sale[i] = bp_canal8(f[i]);
+    for (int y = 0, alto = 1 + (int)(azar() % 16u); y < H; y += alto) {
+        const int fin = y + alto < H ? y + alto : H;
+        bp_ld_relleno_filas(r, &sf, rec, y, fin);
+        bp_ld_relleno_filas8(r, &st, rec, sale, fondo, x0, x1, y, fin);
+    }
+    for (int i = 0; i < W * H * 4; i++) bien[i] = bp_canal8(f[i]);
+    int mal = memcmp(bien, sale, sizeof(bien)) != 0;
+    for (int i = 0; i < W * H * 4; i++) mal |= (i / 4 % W < x0 || i / 4 % W >= x1) && t[i] != 7.0f;
+    bp_ld_relleno_liberar(r);
     return mal;
 }
 
@@ -250,6 +286,20 @@ int main(void) {
             poligono(&p, x, 0.5 * H, (n & 8) ? 40.0 : 0.6 * W / k, 0.7 * H, 3 + (int)(azar() % 5u), (n % 5) == 0);
         }
         recortes += recorte_distinto(&p, (n & 16) != 0, &dentro);
+        bp_path_free(&p);
+    }
+    int directos = 0, no_directos = 0;
+    for (int n = 0; n < 20000; n++) { /* letras sueltas, pisadas, y uno de cada diez con un enredo */
+        bp_path p;
+        bp_path_init(&p);
+        const int k = 1 + (int)(azar() % 8u);
+        const double y = en(5.0, H - 5.0), alto = en(2.0, 25.0);
+        for (int i = 0; i < k; i++) poligono(&p, 6.0 + 10.0 * i, y, (n & 1) ? 4.5 : 9.0, alto, 3 + (int)(azar() % 9u), (n % 5) == 0);
+        if (n % 10 == 0) poligono(&p, 0.5 * W, 0.5 * H, 0.4 * W, 0.4 * H, 60 + (int)(azar() % 200u), false);
+        if (n % 4 == 1) for (int i = 0; i < W * H; i++) rec[i] = (azar() & 7u) ? (uint8_t)(1u + azar() % 255u) : 0u;
+        const float blanco[4] = {1.0f, 1.0f, 1.0f, 1.0f}, otro[4] = {valor(), valor(), valor(), valor()};
+        const float c[4] = {valor(), valor(), valor(), (n & 4) ? 1.0f : valor()};
+        no_directos += directo_distinto(&p, (n & 2) != 0, n % 4 == 1 ? rec : NULL, (n % 3) ? blanco : otro, c, &directos);
         bp_path_free(&p);
     }
     int torcidas = 0, hechas = 0, guardados = 0, juntos = 0, por_filas = 0;
@@ -333,7 +383,7 @@ int main(void) {
         int ne = 0, y0 = 0, y1 = 0, *izq = NULL;
         bp_edge *e = build_clipped_edges_band(&p, bp_mat_identity(), W, H, 0, H, &ne, &y0, &y1, &izq, ARISTAS_LETRAS);
         const int hasta = letras_barrer(&(scanline_fill_task){e, ne, izq, 0, (n & 2) != 0, y0, y1, W, &sb, NULL, NULL, c[0], c[1], c[2], c[3],
-                                                              BP_BM_NORMAL, true, false});
+                                                              BP_BM_NORMAL, true, false, NULL});
         cedidos += hasta > y0 && hasta < y1;
         free(e);
         free(izq);
@@ -359,6 +409,7 @@ int main(void) {
     pintar(&p, ARISTAS_LETRAS, false, NULL, &sb, c, BP_BM_NORMAL, 7);
     const bool topes = memcmp(a, b, sizeof(a)) == 0;
     bp_path_free(&p);
+    printf("directos a 8 bits: %d de 20000, distintos: %d\n", directos, no_directos);
     printf("por turnos, enteros: %d; aristas: %d, figuras con alguna distinta: %d\n", solos, hechas, torcidas);
     printf("rellenos distintos: %d de 36800; con tinta: %s; a medias: %d de 400; por encima de los topes: %s\n", malos,
            tinta > 100000 ? "bien" : "MAL", cedidos, topes ? "igual" : "DISTINTO");
@@ -368,5 +419,5 @@ int main(void) {
     printf("por el camino que no les toca: %d de 5\n", cambiados);
     printf("recortes distintos: %d de 6000, con %d píxeles dentro\n", recortes, dentro);
     printf("raya fina: %.3f ms, y por letras_barrer %.3f: %s\n", fina, fina_letras, angosta ? "bien" : "MAL");
-    return malos || al_borde < 2000 || recortes || dentro < 1000000 || cambiados || guardados || juntos < 3000 || por_filas < 10 || medios > 30 || torcidas || !angosta || solos < 2500 || hechas < 100000 || !topes || tinta <= 100000 || cedidos < 100;
+    return malos || no_directos || directos < 15000 || al_borde < 2000 || recortes || dentro < 1000000 || cambiados || guardados || juntos < 3000 || por_filas < 10 || medios > 30 || torcidas || !angosta || solos < 2500 || hechas < 100000 || !topes || tinta <= 100000 || cedidos < 100;
 }
