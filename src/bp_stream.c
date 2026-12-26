@@ -30,8 +30,9 @@
 
 /* ==================== Flate Decompression ==================== */
 
+/* Con corta, al llegar a tope se queda con lo que lleva, y no es un fallo. */
 static int bp_flate_run(const uint8_t *src, size_t src_len, int window_bits,
-                        uint8_t **dst_out, size_t *dst_len_out, size_t tope) {
+                        uint8_t **dst_out, size_t *dst_len_out, size_t tope, bool corta) {
     bp_zstream zs;
     memset(&zs, 0, sizeof(zs));
 
@@ -67,7 +68,7 @@ static int bp_flate_run(const uint8_t *src, size_t src_len, int window_bits,
 
         if (out_pos == cap) {
             if (cap >= tope || cap > SIZE_MAX / 2) { /* más de lo que cabe: el flujo no se usa */
-                status = -3;
+                status = corta && cap >= tope ? 0 : -3;
                 break;
             }
             size_t new_cap = cap * 2 < tope ? cap * 2 : tope;
@@ -176,8 +177,9 @@ static int of1_ld_flate(const uint8_t *src, size_t src_len, uint8_t **dst_out, s
 #endif
 
 /* Inflado entero de src: 0, -3 si la salida pasa de tope bytes (ya se inflaron tope) o -1 si el flujo no vale. En pista, los
- * bytes que se espera que dé, o 0: solo cambia cuánto se tarda. */
-static int bp_inflar(const uint8_t *src, size_t src_len, uint8_t **dst_out, size_t *dst_len_out, size_t tope, uint64_t pista) {
+ * bytes que se espera que dé, o 0: solo cambia cuánto se tarda. Con corta, si pasa de tope da los tope primeros. */
+static int bp_inflar(const uint8_t *src, size_t src_len, uint8_t **dst_out, size_t *dst_len_out, size_t tope, uint64_t pista,
+                     bool corta) {
     if (!dst_out || !dst_len_out) return -1;
     *dst_out = NULL;
     *dst_len_out = 0;
@@ -194,19 +196,19 @@ static int bp_inflar(const uint8_t *src, size_t src_len, uint8_t **dst_out, size
 #if defined(KRIPTA_OF1_LD) && defined(KRIPTA_K7)
     int ld = of1_ld_flate(src, src_len, dst_out, dst_len_out, tope, pista);
     if (ld == 0) return 0;
-    if (ld == 2) return -3;
+    if (ld == 2 && !corta) return -3;
 #else
     (void)pista;
 #endif
-    int rc = bp_flate_run(src, src_len, 0, dst_out, dst_len_out, tope);
+    int rc = bp_flate_run(src, src_len, 0, dst_out, dst_len_out, tope, corta);
     if (rc == -2) {
-        rc = bp_flate_run(src, src_len, -15, dst_out, dst_len_out, tope);
+        rc = bp_flate_run(src, src_len, -15, dst_out, dst_len_out, tope, corta);
     }
     return rc == 0 || rc == -3 ? rc : -1;
 }
 
 int bp_flate_decompress(const uint8_t *src, size_t src_len, uint8_t **dst_out, size_t *dst_len_out, size_t tope) {
-    return bp_inflar(src, src_len, dst_out, dst_len_out, tope, 0);
+    return bp_inflar(src, src_len, dst_out, dst_len_out, tope, 0, false);
 }
 
 /* ==================== Streaming Flate Reader ==================== */
@@ -473,7 +475,8 @@ static uint8_t *bp_decode_ascii85(const uint8_t *src, size_t src_len, size_t *ou
     return dst;
 }
 
-static uint8_t *bp_decode_run_length(const uint8_t *src, size_t src_len, size_t *out_len, size_t tope) {
+/* Este y el siguiente: NULL si dan más de tope bytes; con corta, los que quepan. */
+static uint8_t *bp_decode_run_length(const uint8_t *src, size_t src_len, size_t *out_len, size_t tope, bool corta) {
     size_t cap = src_len * 2 + 16;
     if (cap < 256) cap = 256;
     uint8_t *dst = (uint8_t *)malloc(cap);
@@ -487,7 +490,11 @@ static uint8_t *bp_decode_run_length(const uint8_t *src, size_t src_len, size_t 
         if (b < 128) {
             size_t count = (size_t)b + 1;
             if (i + count > src_len) count = src_len - i;
-            if (n + count > tope) { free(dst); return NULL; }
+            if (n + count > tope) {
+                if (corta) break;
+                free(dst);
+                return NULL;
+            }
             if (n + count > cap) {
                 size_t ncap = (cap * 2 > n + count) ? cap * 2 : n + count + 256;
                 uint8_t *nd = (uint8_t *)realloc(dst, ncap);
@@ -501,7 +508,11 @@ static uint8_t *bp_decode_run_length(const uint8_t *src, size_t src_len, size_t 
             if (i >= src_len) break;
             uint8_t val = src[i++];
             size_t count = (size_t)(257 - b);
-            if (n + count > tope) { free(dst); return NULL; }
+            if (n + count > tope) {
+                if (corta) break;
+                free(dst);
+                return NULL;
+            }
             if (n + count > cap) {
                 size_t ncap = (cap * 2 > n + count) ? cap * 2 : n + count + 256;
                 uint8_t *nd = (uint8_t *)realloc(dst, ncap);
@@ -516,7 +527,7 @@ static uint8_t *bp_decode_run_length(const uint8_t *src, size_t src_len, size_t 
     return dst;
 }
 
-static uint8_t *bp_decode_lzw(const uint8_t *src, size_t src_len, int early_change, size_t *out_len, size_t tope) {
+static uint8_t *bp_decode_lzw(const uint8_t *src, size_t src_len, int early_change, size_t *out_len, size_t tope, bool corta) {
     size_t cap = src_len * 3 + 256;
     if (cap < 4096) cap = 4096;
     uint8_t *dst = (uint8_t *)malloc(cap);
@@ -561,7 +572,11 @@ static uint8_t *bp_decode_lzw(const uint8_t *src, size_t src_len, int early_chan
 
         if (prev_code < 0) {
             if (code >= 256) break;
-            if (out_pos + 1 > tope) { free(dst); return NULL; }
+            if (out_pos + 1 > tope) {
+                if (corta) break;
+                free(dst);
+                return NULL;
+            }
             if (out_pos + 1 > cap) {
                 size_t ncap = cap * 2;
                 uint8_t *nd = (uint8_t *)realloc(dst, ncap);
@@ -594,7 +609,11 @@ static uint8_t *bp_decode_lzw(const uint8_t *src, size_t src_len, int early_chan
             break;
         }
 
-        if (out_pos + (size_t)sp > tope) { free(dst); return NULL; }
+        if (out_pos + (size_t)sp > tope) {
+            if (corta) break;
+            free(dst);
+            return NULL;
+        }
         if (out_pos + (size_t)sp > cap) {
             size_t ncap = cap * 2;
             while (ncap < out_pos + (size_t)sp) ncap *= 2;
@@ -793,6 +812,23 @@ static uint64_t bp_dec_medida(bp_doc *doc, bp_arena *arena, const bp_val *dict) 
         if (comps < 1 || comps > BP_CS_ESPECIAL_MAX) comps = 4;
     }
     return (((uint64_t)w * (uint64_t)comps * (uint64_t)bpc + 7u) / 8u + 1u) * (uint64_t)h + 64u;
+}
+
+/* Con cuántos bytes del último filtro sobra para la imagen de este diccionario: lo que siga no se mira, y no hace falta sacarlo. Dos
+ * por cada uno que cabe, que un predictor con filas de un byte lleva otro en cada una, y dos filas del predictor, que pueden no ser
+ * las de la imagen. Por debajo de BP_DEC_SOBRA da igual sacarlo todo. SIZE_MAX si no se sabe. */
+#define BP_DEC_SOBRA ((uint64_t)16 << 20)
+static size_t bp_dec_basta(bp_doc *doc, bp_arena *arena, const bp_val *dict, const bp_val *parms) {
+    uint64_t n = 2u * bp_dec_cabe(doc, arena, dict);
+    if (n == 0) return SIZE_MAX;
+    if (parms) {
+        const int64_t cols = bp_val_int(bp_dict_get_resolved(doc, arena, parms, "Columns"), 1);
+        const int64_t colores = bp_val_int(bp_dict_get_resolved(doc, arena, parms, "Colors"), 1);
+        const int64_t bpc = bp_val_int(bp_dict_get_resolved(doc, arena, parms, "BitsPerComponent"), 8);
+        if (cols > INT32_MAX || colores > 255 || bpc > 16) return SIZE_MAX;
+        if (cols > 0 && colores > 0 && bpc > 0) n += ((uint64_t)(cols * colores * bpc) + 7u) / 4u + 2u;
+    }
+    return n > BP_DEC_SOBRA ? (size_t)n : (size_t)BP_DEC_SOBRA;
 }
 
 /* Apunta n bytes descodificados: los primeros cabe a la cuenta de las imágenes, y el resto a la de la página. */
@@ -1088,6 +1124,9 @@ uint8_t *bp_decode_stream(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, s
 
     const bp_val *sub = dict ? bp_dict_get_resolved(doc, arena, dict, "Subtype") : NULL;
     bool imagen = sub && bp_name_eq(sub, "Image", NULL);
+    int ultimo = n_filters - 1; /* el que da los píxeles de una imagen */
+    while (ultimo >= 0 && bp_name_eq(filters[ultimo], "Crypt", NULL)) ultimo--;
+    const size_t basta = imagen && ultimo >= 0 ? bp_dec_basta(doc, arena, dict, parms[ultimo]) : SIZE_MAX;
     for (int i = 0; i < n_filters; i++)
         imagen = imagen && (bp_name_eq(filters[i], "FlateDecode", "Fl") || bp_name_eq(filters[i], "Crypt", NULL));
     const uint64_t cabe = imagen ? bp_dec_cabe(doc, arena, dict) : 0;
@@ -1128,9 +1167,11 @@ uint8_t *bp_decode_stream(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, s
         uint8_t *next = NULL;
         size_t next_len = 0;
         debe = ascii && apuntado < cur_len ? cur_len - apuntado : 0;
+        const bool corta = i == ultimo && basta < tope;
+        const size_t hasta = corta ? basta : tope;
 
         if (bp_name_eq(f, "FlateDecode", "Fl")) {
-            int rf = bp_inflar(cur, cur_len, &next, &next_len, tope, cabe > 0 ? bp_dec_medida(doc, arena, dict) : 0);
+            int rf = bp_inflar(cur, cur_len, &next, &next_len, hasta, cabe > 0 ? bp_dec_medida(doc, arena, dict) : 0, corta);
             if (rf != 0) {
                 if (rf == -3) bp_dec_apuntar(doc, tope, cabe); /* el trabajo hecho */
                 free(cur);
@@ -1160,7 +1201,7 @@ uint8_t *bp_decode_stream(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, s
             cur = next;
             cur_len = next_len;
         } else if (bp_name_eq(f, "RunLengthDecode", "RL")) {
-            next = bp_decode_run_length(cur, cur_len, &next_len, tope);
+            next = bp_decode_run_length(cur, cur_len, &next_len, hasta, corta);
             free(cur);
             if (!next) {
                 __atomic_add_fetch(&bp_cuenta_de(doc)->dec_pagina, (int64_t)tope, __ATOMIC_RELAXED);
@@ -1175,7 +1216,7 @@ uint8_t *bp_decode_stream(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, s
             if (p) {
                 early = (int)bp_val_int(bp_dict_get_resolved(doc, arena, p, "EarlyChange"), 1);
             }
-            next = bp_decode_lzw(cur, cur_len, early != 0, &next_len, tope);
+            next = bp_decode_lzw(cur, cur_len, early != 0, &next_len, hasta, corta);
             free(cur);
             if (!next) {
                 __atomic_add_fetch(&bp_cuenta_de(doc)->dec_pagina, (int64_t)tope, __ATOMIC_RELAXED);

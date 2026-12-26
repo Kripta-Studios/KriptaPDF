@@ -66,7 +66,8 @@ static pdf documento(void) {
     for (int i = 0; i < OTRAS; i++) poner(&c, " /x%d %d 0 R", i, L2 + i);
     pdf_objeto(&p, "%s >> >>", c.b);
     /* cuatro veces 500 MB que la imagen no necesita: quedan 50 MB, que son 839 letras G de las 1000 */
-    pdf_flujo(&p, z.b, z.n, "/Type /XObject /Subtype /Image /Width 10 /Height 10 /BitsPerComponent 8 /ColorSpace /DeviceGray /Filter /FlateDecode");
+    /* Con otro filtro detrás, los blancos se sacan todos: de una imagen, el último solo da lo que cabe en sus medidas. */
+    pdf_flujo(&p, z.b, z.n, "/Type /XObject /Subtype /Image /Width 10 /Height 10 /BitsPerComponent 8 /ColorSpace /DeviceGray /Filter [/FlateDecode /DCTDecode]");
     for (int i = 0; i < LETRAS + OTRAS; i++) {
         c.n = 0;
         poner(&c, "1000 0 0 0 1000 1000 d1 %d 0 %d 900 re f", 10 * (i % 40), 200 + 5 * (i % 97));
