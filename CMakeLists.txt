@@ -25,6 +25,7 @@ add_library(kret_pdf_engine
     src/bp_fax.c
     src/kripta_fnt_prog.c
     src/kripta_fuentes.c
+    src/kripta_axial.c
     src/kripta_cal.c
     src/kripta_cifra.c
     src/kripta_cmyk.c
@@ -159,7 +160,7 @@ if(PROJECT_IS_TOP_LEVEL)
     foreach(nombre IN ITEMS
             tipo4_diferencial tipo4_cadenas16 patron_area patron_piezas composicion cifrado puntos aplanado piezas
             predictores indice_paginas fichas pagina_grupo ventanas patron_periodo jbig2_cuotas plantillas_contenido inflado conversion paginas_encadenadas minimos
-            jpeg_lectores prioridad_hilos)
+            jpeg_lectores prioridad_hilos tablas_color)
         kripta_prueba(${nombre} FUENTE_PRIVADA)
     endforeach()
     target_link_libraries(kripta_reduccion PRIVATE ZLIB::ZLIB)

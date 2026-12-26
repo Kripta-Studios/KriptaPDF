@@ -866,6 +866,10 @@ typedef struct kripta_cal_tabla kripta_cal_tabla;
 kripta_cal_tabla *kripta_cal_tabla_nueva(const kripta_cal *cal); /* con free; NULL sin memoria */
 void kripta_cal_tabla_rgb(const kripta_cal_tabla *t, float rgb[3]);
 
+/* kripta_axial.c */
+bool kripta_axial_entradas(const double coords[4], bp_mat ctm, const uint8_t *clip_mask, int w, int y0, int y1,
+                           int entradas, bool *usa);
+
 /* bp_mesh_pat.c */
 int bp_render_shading_type2_3(bp_doc *doc, bp_arena *arena, const bp_val *sh_dict,
                               bp_mat ctm, const uint8_t *clip_mask,

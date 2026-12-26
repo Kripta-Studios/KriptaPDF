@@ -755,7 +755,12 @@ int bp_render_shading_type2_3(bp_doc *doc, bp_arena *arena, const bp_val *sh_dic
     }
 
     float rgb_lut[BP_SH23_LUT_N][3];
+    /* Miles de degradados recortados a dos o tres píxeles no pagan cada uno la tabla entera. */
+    bool usa[BP_SH23_LUT_N + 1];
+    const bool parte = sh_type == 2 && (size_t)surf->w * (size_t)(y1 - y0) < 65536u &&
+                       kripta_axial_entradas(coords, ctm, clip_mask, surf->w, y0, y1, BP_SH23_LUT_N, usa);
     for (int i = 0; i < BP_SH23_LUT_N; i++) {
+        if (parte && !usa[i]) continue;
         double sv = (double)i / (double)(BP_SH23_LUT_N - 1);
         double t = domain[0] + sv * (domain[1] - domain[0]);
         double comps[BP_CS_MAX_COMPS] = {0};
