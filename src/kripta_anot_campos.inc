@@ -209,51 +209,27 @@ static bool bp_anot_campo(bp_doc *doc, bp_anot_texto *t, const bp_val *an, const
         }
     }
 
-    /* lo que hay que escribir */
+    /* lo que hay que escribir. /DA y /Q se buscan después, y solo si hay algo: en un impreso en blanco, con cientos de
+     * campos vacíos, no se lee el catálogo ni una vez */
     uint8_t txt[BP_CAMPO_TEXTO];
     size_t n = 0;
-    int fuente;
-    double cuerpo;
-    char color[96];
-    const bp_val *da = bp_campo_heredado(doc, ar, an, "DA");
-    const bp_val *q = bp_campo_heredado(doc, ar, an, "Q");
-    if (!da || !q) { /* los del formulario entero */
-        const bp_val *cat = doc->root_obj_num > 0 ? bp_load_obj(doc, ar, doc->root_obj_num) : NULL;
-        const bp_val *af = cat && cat->type == BP_VAL_DICT ? bp_dict_get_resolved(doc, ar, cat, "AcroForm") : NULL;
-        if (af && af->type == BP_VAL_DICT) {
-            if (!da) da = bp_dict_get_resolved(doc, ar, af, "DA");
-            if (!q) q = bp_dict_get_resolved(doc, ar, af, "Q");
-        }
-    }
-    bp_campo_da(da, &fuente, &cuerpo, color, sizeof(color));
-    int alinea = (int)bp_val_int(q, 0);
-    bool varias = false, peine = false;
+    bool varias = false, peine = false, marca = false, pulsador = false;
     int64_t tope = 0;
     if (boton) {
-        const bool pulsador = (ff & 65536) != 0, radio = (ff & 32768) != 0;
+        const bool radio = (ff & 32768) != 0;
         const bp_val *ca = mk ? bp_dict_get_resolved(doc, ar, mk, "CA") : NULL;
+        pulsador = (ff & 65536) != 0;
         if (pulsador) {
             n = bp_campo_winansi(ca, txt, BP_CAMPO_TEXTO);
-            alinea = 1;
         } else {
             const bp_val *as = bp_dict_get_resolved(doc, ar, an, "AS");
             const bp_val *v = bp_campo_heredado(doc, ar, an, "V");
             const bool marcada = as && as->type == BP_VAL_NAME ? !bp_val_is_name(as, "Off")
                                                                : !radio && v && v->type == BP_VAL_NAME && !bp_val_is_name(v, "Off");
             if (!marcada) return algo;
-            n = bp_campo_winansi(ca, txt, 1);
-            if (n == 0) txt[0] = radio ? 'l' : '4';
-            fuente = BP_CAMPO_ZADB;
-            /* la marca, centrada y a la medida de la caja */
-            const double lado = (ancho < alto ? ancho : alto) - 2.0 * bw;
-            const double c = cuerpo > 0.0 ? cuerpo : 0.8 * lado;
-            if (!(c > 0.0)) return algo;
-            bp_anot_poner(t, "BT /%s %.9g Tf %s%.9g %.9g Td ", bp_campo_nombre[fuente], c, color, r[0] + 0.5 * ancho - 0.4 * c,
-                          r[1] + 0.5 * alto - 0.35 * c);
-            bp_campo_cadena(t, txt, 1);
-            bp_anot_poner(t, "ET");
-            *fuentes |= 1u << fuente;
-            return true;
+            if (bp_campo_winansi(ca, txt, 1) == 0) txt[0] = radio ? 'l' : '4';
+            n = 1;
+            marca = true;
         }
     } else {
         const bp_val *v = libre ? bp_dict_get_resolved(doc, ar, an, "Contents") : bp_campo_heredado(doc, ar, an, "V");
@@ -271,6 +247,33 @@ static bool bp_anot_campo(bp_doc *doc, bp_anot_texto *t, const bp_val *an, const
         while (n > 0 && txt[n - 1] == ' ') n--;
     }
     if (n == 0) return algo;
+
+    int fuente;
+    double cuerpo;
+    char color[96];
+    const bp_val *da = bp_campo_heredado(doc, ar, an, "DA");
+    const bp_val *q = bp_campo_heredado(doc, ar, an, "Q");
+    if (!da || !q) { /* los del formulario entero */
+        const bp_val *cat = doc->root_obj_num > 0 ? bp_load_obj(doc, ar, doc->root_obj_num) : NULL;
+        const bp_val *af = cat && cat->type == BP_VAL_DICT ? bp_dict_get_resolved(doc, ar, cat, "AcroForm") : NULL;
+        if (af && af->type == BP_VAL_DICT) {
+            if (!da) da = bp_dict_get_resolved(doc, ar, af, "DA");
+            if (!q) q = bp_dict_get_resolved(doc, ar, af, "Q");
+        }
+    }
+    bp_campo_da(da, &fuente, &cuerpo, color, sizeof(color));
+    const int alinea = pulsador ? 1 : (int)bp_val_int(q, 0);
+    if (marca) { /* la marca de una casilla, centrada y a la medida de la caja */
+        const double lado = (ancho < alto ? ancho : alto) - 2.0 * bw;
+        const double c = cuerpo > 0.0 ? cuerpo : 0.8 * lado;
+        if (!(c > 0.0)) return algo;
+        bp_anot_poner(t, "BT /%s %.9g Tf %s%.9g %.9g Td ", bp_campo_nombre[BP_CAMPO_ZADB], c, color, r[0] + 0.5 * ancho - 0.4 * c,
+                      r[1] + 0.5 * alto - 0.35 * c);
+        bp_campo_cadena(t, txt, 1);
+        bp_anot_poner(t, "ET");
+        *fuentes |= 1u << BP_CAMPO_ZADB;
+        return true;
+    }
 
     const double margen = bw + 2.0, hueco = ancho - 2.0 * margen;
     if (!(hueco > 0.0)) return algo;
