@@ -15,7 +15,8 @@ static void iguales(const char *que, int hilos, const char *cuando) {
 }
 
 /* /O va por textura y lleva más formularios que BP_FORM_DIRECTOS y BP_FORM_REPETICIONES juntos, que no caben en una: sola, detrás de otros
- * cinco, detrás de uno (de los suyos o no), con la lista llena desde antes, dentro de otra (/N), y repetida cuando ya se ha expulsado. Como cada página sola, y la que se repite, sin dibujarla. */
+ * cinco, detrás de uno (de los suyos o no), con la lista llena desde antes, dentro de otra (/N), y repetida cuando ya se ha expulsado. Como cada página sola; al repetirla se
+ * dibuja otra vez /O y nada más: la que llena la lista vale solo en ese dibujo, porque en otro la llenaría en otro sitio. */
 static void mas_de_los_que_caben(void) {
     enum { DENTRO = 530, OTROS = 5, GRANDES = 10, PAGS = 8, MUCHOS = 300 };
     static const char *contenido[PAGS] = {"q 1 0 0 1 3.3 4.6 cm /O Do Q", "/H0 Do /H1 Do /H2 Do /H3 Do /H4 Do q 1 0 0 1 3.3 4.6 cm /O Do Q",
@@ -66,7 +67,7 @@ static void mas_de_los_que_caben(void) {
             char cuando[48];
             snprintf(cuando, sizeof(cuando), "la página %d, en el paso %d", orden[i], (int)i);
             iguales("más formularios de los que se apuntan", hilos, cuando);
-            if (i == 14) COMPROBAR(n == 0, "más formularios de los que se apuntan, con %d hilos: al repetir la página se dibujan %u texturas", hilos, n);
+            if (i == 14) COMPROBAR(n <= 1, "más formularios de los que se apuntan, con %d hilos: al repetir la página se dibujan %u texturas", hilos, n);
         }
         bp_close(d);
     }
@@ -459,7 +460,66 @@ static void otra_version(void) {
     pdf_liberar(&p);
 }
 
+/* La página se empieza a grabar, y al llegar a /B, que lleva un grupo, lo grabado se descarta y se dibuja desde el principio. /T lleva más
+ * formularios de los BP_FORM_DIRECTOS que se apuntan y ya está hecha: vale, pero si los apuntara otra vez llenaría la lista antes de tiempo y
+ * los que salen después irían por su textura, borrosos. La página se queda cerca de la misma sin formularios (página 1), y repetirla no la cambia. */
+static void descartada(void) {
+    enum { DENTRO = 257, NL = DENTRO + 6, T = NL, B, OBJ = 7 };
+    pdf p = {0};
+    texto xo = {0}, f[NL + 2] = {{0}}, en[NL + 2] = {{0}}, c[2] = {{0}};
+    pdf_arbol(&p, 2, 3, 1);
+    for (int i = 0; i < NL + 2; i++) poner(&xo, "/F%d %d 0 R ", i, OBJ + i);
+    for (int i = 0; i < 2; i++)
+        pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 408 576] /Contents %d 0 R /Resources << /XObject << %s >> >> >>", 5 + i, xo.b);
+    for (int i = 0; i < NL; i++) {
+        const int y = 5 + i * 37 % 470;
+        poner(&f[i], ".%d .%d .4 rg 1.3 %d.4 3.1 7.7 re f .5 w 0 %d m 7 %d l 0 %d l S", i % 10, i / 10 % 10, y, y + 9, y + 20, y + 31);
+        poner(&en[i], "0 0 7 1500 re W n %s", f[i].b);
+        texto *de = i < DENTRO ? f : f + 1, *a = i < DENTRO ? en : en + 1;
+        if (i == DENTRO + 5) continue; /* ese, solo en la página */
+        const int x = i * 97 % 3890, dy = i % 9 - 4;
+        poner(&de[NL], "q 1 0 0 1 %d.%d %d cm /F%d Do Q ", x / 10, x % 10, dy, i);
+        poner(&a[NL], "q 1 0 0 1 %d.%d %d cm %s Q ", x / 10, x % 10, dy, en[i].b);
+    }
+    poner(&f[B], "/F%d Do", T);
+    poner(&en[B], "q 0 0 397 560 re W n %s Q", en[T].b);
+    const int va[3] = {T, B, T};
+    static const char *const donde[3] = {"3.3 4.6", "0 0", "1.3 60.6"};
+    poner(&c[0], "q 1 0 0 1 116.3 5 cm /F%d Do Q ", NL - 1);
+    poner(&c[1], "q 1 0 0 1 116.3 5 cm %s Q ", en[NL - 1].b);
+    for (int k = 0; k < 3; k++) {
+        poner(&c[0], "q 1 0 0 1 %s cm /F%d Do Q ", donde[k], va[k]);
+        poner(&c[1], "q 1 0 0 1 %s cm 0 0 %d 560 re W n %s Q ", donde[k], va[k] == T ? 397 : 396, en[va[k]].b);
+    }
+    for (int i = 0; i < 2; i++) pdf_contenido(&p, c[i].b);
+    for (int i = 0; i < NL + 2; i++) {
+        if (i < NL) pdf_flujo(&p, f[i].b, f[i].n, "/Type /XObject /Subtype /Form /BBox [0 0 7 1500]");
+        else pdf_flujo(&p, f[i].b, f[i].n, "/Type /XObject /Subtype /Form /BBox [0 0 %d 560] /Resources << /XObject << %s >> >>%s", i == T ? 397 : 396, xo.b,
+                       i == B ? " /Group << /S /Transparency >>" : "");
+        free(f[i].b);
+        free(en[i].b);
+    }
+    free(xo.b);
+    free(c[0].b);
+    free(c[1].b);
+    pdf_acabar(&p);
+    for (int hilos = 1; hilos <= 4; hilos *= 4) {
+        bp_doc *d = pdf_abrir(&p);
+        dibujar(d, 1, W, H, hilos, otra);
+        dibujar(d, 0, W, H, hilos, una);
+        double lejos = 0;
+        for (int i = 0; i < BYTES; i++) lejos += abs(una[i] - otra[i]);
+        lejos /= W * H * 3.0;
+        COMPROBAR(lejos < 4.8, "la que llena la lista en algo descartado, con %d hilos: a %.2f niveles de la página sin formularios", hilos, lejos);
+        dibujar(d, 0, W, H, hilos, otra);
+        iguales("la que llena la lista en algo descartado", hilos, "repetida");
+        bp_close(d);
+    }
+    pdf_liberar(&p);
+}
+
 int main(void) {
+    descartada();
     mas_de_los_que_caben();
     lista_llena();
     otra_version();

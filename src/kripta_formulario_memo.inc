@@ -3,7 +3,7 @@
  * mirado y apuntado mientras se dibujaba cada textura, y qué otras ha usado: en otra página vale si allí se miraría lo mismo, y entonces apunta lo mismo.
  * Así reutilizarla es igual que volver a dibujarla. En la página en que se dibujó, o en que ya valió, vale siempre, y las que lleva dentro
  * también. */
-enum { BP_MEMO_NADA, BP_MEMO_VALE, BP_MEMO_LIBRE, BP_MEMO_YA, BP_MEMO_APUNTA, BP_MEMO_REPITE, BP_MEMO_TOPE, BP_MEMO_USA, BP_MEMO_LLENO };
+enum { BP_MEMO_NADA, BP_MEMO_VALE, BP_MEMO_LIBRE, BP_MEMO_YA, BP_MEMO_APUNTA, BP_MEMO_REPITE, BP_MEMO_TOPE, BP_MEMO_USA };
 #define BP_MEMO_SUCESOS 4096
 #define BP_MEMO_SUCESOS_MAX 65536 /* los que pasen de BP_MEMO_SUCESOS, en memoria aparte: 512 KB */
 #define BP_MEMO_REPETIR 4096 /* texturas que se rehacen por página; vaciando las cachés sin parar, unas 500 en los casos de la prueba */
@@ -186,13 +186,12 @@ static void bp_memo_marcar(int obj, bool en_textura) {
     bp_form_marcar_directo(obj);
 }
 
-/* Lo que ha pasado desde el orden desde, cuando había habia formularios apuntados, en m, con sitio para BP_FORM_DIRECTOS en obj, caben en dentro y BP_MEMO_VALIDAS en usa.
+/* Lo que ha pasado desde el orden desde, en m, con sitio para BP_FORM_DIRECTOS en obj, caben en dentro y BP_MEMO_VALIDAS en usa.
  * false si no se puede resumir. */
-static bool bp_memo_leer(unsigned desde, int habia, bp_form_memo *m, int *obj, int *dentro, int caben, int *usa) {
+static bool bp_memo_leer(unsigned desde, bp_form_memo *m, int *obj, int *dentro, int caben, int *usa) {
     if ((int)(desde - bp_memo.ini) < 0 || bp_memo.perdida) return false;
     const bp_memo_paso *const s = bp_memo_pasos();
     bool tope = false;
-    int hay = habia;
     for (int i = (int)(desde - bp_memo.ini); i < bp_memo.n; i++) {
         const int tipo = s[i].tipo, dato = s[i].dato;
         if (tipo == BP_MEMO_NADA) continue;
@@ -212,16 +211,9 @@ static bool bp_memo_leer(unsigned desde, int habia, bp_form_memo *m, int *obj, i
             m->rep += dato;
         } else if (tipo == BP_MEMO_TOPE) {
             tope = true;
-        } else if (tipo == BP_MEMO_LLENO) { /* una de dentro, ya hecha, que se llena: solo si empieza igual */
-            m->lleno = habia + 1;
         } else {
             int k = 0;
             while (k < m->n && obj[k] >> 3 != dato) k++;
-            if (hay == BP_FORM_DIRECTOS && tipo == BP_MEMO_YA && (k == m->n || !(obj[k] & 6))) { /* lleno: cuentan todos, hayan salido o no */
-                m->lleno = habia + 1;
-                continue;
-            }
-            hay += tipo == BP_MEMO_APUNTA;
             if (k == m->n) {
                 if (k == BP_FORM_DIRECTOS || dato <= 0 || dato > INT_MAX / 8) return false;
                 obj[m->n++] = dato * 8 + (tipo == BP_MEMO_YA ? 2 : 1);
@@ -231,7 +223,6 @@ static bool bp_memo_leer(unsigned desde, int habia, bp_form_memo *m, int *obj, i
             if (tipo == BP_MEMO_APUNTA) obj[k] |= 4;
         }
     }
-    if (m->lleno && hay != bp_form_n_directos) return false; /* algo de esto se descartó y se ha dibujado otra vez: no se sabe cuándo se llenó */
     m->tenia = bp_form_n_repetidos - m->rep;
     if (tope) {
         if (bp_form_n_repetidos < BP_FORM_REPETICIONES) m->tope = 1;
@@ -242,12 +233,12 @@ static bool bp_memo_leer(unsigned desde, int habia, bp_form_memo *m, int *obj, i
 }
 
 /* Lo mismo, en m. false: la textura vale solo en esta página. */
-static bool bp_memo_resumir(unsigned desde, int habia, bp_form_memo *m) {
+static bool bp_memo_resumir(unsigned desde, bp_form_memo *m) {
     memset(m, 0, sizeof(*m));
     if (desde == bp_memo_orden()) return true;
     int obj[BP_FORM_DIRECTOS], pocas[BP_MEMO_VALIDAS], usa[BP_MEMO_VALIDAS];
     int *const muchas = bp_memo.nv > BP_MEMO_VALIDAS ? (int *)malloc(BP_MEMO_DENTRO * sizeof(int)) : NULL, *const dentro = muchas ? muchas : pocas;
-    bool bien = bp_memo_leer(desde, habia, m, obj, dentro, muchas ? BP_MEMO_DENTRO : BP_MEMO_VALIDAS, usa);
+    bool bien = bp_memo_leer(desde, m, obj, dentro, muchas ? BP_MEMO_DENTRO : BP_MEMO_VALIDAS, usa);
     if (bien && m->n + m->nd + m->nu > 0) {
         m->lista = (int *)malloc((size_t)(m->n + 2 * (m->nd + m->nu)) * sizeof(int));
         bien = m->lista != NULL;
@@ -267,7 +258,7 @@ static bool bp_memo_resumir(unsigned desde, int habia, bp_form_memo *m) {
     free(muchas);
     if (!bien) {
         *m = (bp_form_memo){.desde = desde, .hasta = bp_memo_orden()};
-    } else if (m->n > 0 || m->nd > 0 || m->nu > 0 || m->rep > 0 || m->tope || m->lleno) {
+    } else if (m->n > 0 || m->nd > 0 || m->nu > 0 || m->rep > 0 || m->tope) {
         static unsigned ids;
         do m->id = __atomic_add_fetch(&ids, 1u, __ATOMIC_RELAXED);
         while (m->id == 0u);
@@ -297,13 +288,12 @@ static bool bp_memo_cumple(const bp_form_memo *m) {
         const int *const id = &m->lista[m->n + k], v = bp_memo_version((unsigned)id[m->nd + m->nu]);
         if (k < m->nd ? v >= 0 : v < 0 || bp_memo_texturas()[v].id != (unsigned)*id) return false;
     }
-    if (m->lleno && bp_form_n_directos != m->lleno - 1) return false; /* se llenaría en otro */
     int nuevos = 0;
     for (int k = 0; k < m->n; k++) {
         if (bp_form_ya_directo(m->lista[k] >> 3) != ((m->lista[k] & 2) != 0)) return false;
         nuevos += (m->lista[k] & 4) != 0;
     }
-    return nuevos == 0 || m->lleno || bp_form_n_directos + nuevos < BP_FORM_DIRECTOS;
+    return nuevos == 0 || bp_form_n_directos + nuevos < BP_FORM_DIRECTOS;
 }
 
 /* Se usa: si es la primera vez en la página, pasa lo mismo que al dibujarla. Si ya valía, no; y si ahora saldría de otra forma, queda dicho. */
@@ -315,9 +305,8 @@ static void bp_memo_usar(const bp_form_memo *m) {
     }
     bp_memo_validar_dentro(m);
     for (int k = 0; k < m->nu; k++) bp_memo_suceso(BP_MEMO_USA, m->lista[m->n + m->nd + k]);
-    bp_memo_validar(m->id, m->huella, bp_memo_apunta(m) || m->n > 0 || m->nu > 0 || m->lleno);
+    bp_memo_validar(m->id, m->huella, bp_memo_apunta(m) || m->n > 0 || m->nu > 0);
     if (m->tope) bp_memo_suceso(BP_MEMO_TOPE, 0);
-    if (m->lleno) bp_memo_suceso(BP_MEMO_LLENO, 0);
     for (int k = 0; k < m->n; k++) {
         const int obj = m->lista[k] >> 3;
         bp_memo_suceso(m->lista[k] & 2 ? BP_MEMO_YA : BP_MEMO_LIBRE, obj);
@@ -333,7 +322,6 @@ static void bp_memo_usar(const bp_form_memo *m) {
 static void bp_memo_otra_vez(const bp_form_memo *m) {
     for (int k = 0; k < m->nu; k++) bp_memo_suceso(BP_MEMO_USA, m->lista[m->n + m->nd + k]);
     if (m->tope) bp_memo_suceso(BP_MEMO_TOPE, 0);
-    if (m->lleno) bp_memo_suceso(BP_MEMO_LLENO, 0);
     for (int k = 0; k < m->n; k++) bp_memo_suceso(m->lista[k] & 2 ? BP_MEMO_YA : BP_MEMO_LIBRE, m->lista[k] >> 3);
     if (m->rep) bp_memo_suceso(BP_MEMO_REPITE, m->rep);
     bp_form_n_repetidos += m->rep;
@@ -381,7 +369,6 @@ static bp_memo_estado *bp_memo_repetir(const bp_form_memo *m) {
     bp_memo.rehechas++;
     bp_form_n_directos = 0;
     for (int k = 0; k < m->n; k++) if (m->lista[k] & 2) bp_form_directos[bp_form_n_directos++] = m->lista[k] >> 3;
-    while (m->lleno && bp_form_n_directos < m->lleno - 1) bp_form_directos[bp_form_n_directos++] = -1; /* tantos como había */
     bp_form_n_repetidos = m->tenia;
     bp_memo.nv = 0;
     bp_memo.mas_v = NULL;
