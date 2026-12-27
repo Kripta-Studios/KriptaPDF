@@ -6935,6 +6935,17 @@ static bool bp_eje_fino(double *escala, double *origen) {
     return true;
 }
 
+/* La tira cuya fila ya es de las anteriores: si no tiene dentro ningún centro, no pinta. Con el borde justo en uno decidiría el último
+ * bit, distinto en una ventana que en la página; con su mitad en el borde de un píxel, los centros le quedan lejos. El margen es solo
+ * para ese bit, y no es una medida redonda: la que pisa un centro, aunque sea por una milésima, lo tapa, que se pinta después. */
+static bool bp_eje_vacio(double *escala, double *origen) {
+    const double nada = 1.0703e-6, a = fmin(*origen, *origen + *escala), b = fmax(*origen, *origen + *escala);
+    if (!(b - a < 1.0 - nada) || !(fabs(a) < 1e6) || ceil(a - 0.5 + nada) <= b - 0.5 - nada) return false;
+    const double mitad = *origen + 0.5 * *escala;
+    *origen += floor(mitad + 0.5) - mitad;
+    return true;
+}
+
 static void bp_tira_caja(bp_mat m, double v[4]) {
     v[0] = m.e + fmin(m.a, 0.0) + fmin(m.c, 0.0);
     v[1] = m.f + fmin(m.b, 0.0) + fmin(m.d, 0.0);
@@ -6961,6 +6972,7 @@ static bool bp_tira_pintada(const bp_tiras *t, const double v[4], int i) {
 }
 
 bp_mat bp_imagen_fina(bp_doc *doc, bp_arena *arena, const bp_val *img_stm, bp_mat ctm, bp_tiras *tiras) {
+    if (bp_cs_sin_marca(doc, arena, bp_dict_get_resolved(doc, arena, img_stm->u.stream.dict, "ColorSpace"))) return ctm; /* no pinta: ni tapa ni corta */
     double v[4];
     bp_tira_caja(ctm, v);
     if (!tiras->hay || memcmp(&tiras->ultima, &ctm, sizeof(ctm)) != 0) { /* puede llegar dos veces: al lienzo, y a pintarse si no cabe */
@@ -6980,19 +6992,24 @@ bp_mat bp_imagen_fina(bp_doc *doc, bp_arena *arena, const bp_val *img_stm, bp_ma
     const bool de_x = !bp_tira_pintada(tiras, v, 0), de_y = !bp_tira_pintada(tiras, v, 1);
     const double nada = 1.0 / 1024.0; /* píxeles que se tuerce como mucho una recta */
     bp_mat m = ctm;
-    bool fina = false;
+    bool fina = false, vacia = false;
     /* la que no llega a un píxel ni a lo largo es una pieza de un dibujo (el módulo de un código QR), no una raya, y llenando cada una un
      * píxel saldría todo negro; las hechas de tiras largas, muy juntas, sí se oscurecen, igual o menos que en MuPDF, PDFium y Poppler */
     if (fmax(fmax(fabs(m.a), fabs(m.b)), fmax(fabs(m.c), fabs(m.d))) < 1.0 - 1e-6) return ctm;
     if (fabs(m.b) <= nada && fabs(m.c) <= nada) {
+        vacia = !de_x && bp_eje_vacio(&m.a, &m.e);
+        vacia |= !de_y && bp_eje_vacio(&m.d, &m.f);
         fina = de_x && bp_eje_fino(&m.a, &m.e);
         fina |= de_y && bp_eje_fino(&m.d, &m.f);
         m.b = m.c = 0.0;
     } else if (fabs(m.a) <= nada && fabs(m.d) <= nada) {
+        vacia = !de_x && bp_eje_vacio(&m.c, &m.e);
+        vacia |= !de_y && bp_eje_vacio(&m.b, &m.f);
         fina = de_x && bp_eje_fino(&m.c, &m.e);
         fina |= de_y && bp_eje_fino(&m.b, &m.f);
         m.a = m.d = 0.0;
     }
+    if (vacia) return bp_imagen_a_trozos(doc, arena, img_stm) ? ctm : m; /* las que se leen a trozos no van por centros */
     return fina && bp_imagen_maciza(doc, arena, img_stm) ? m : ctm;
 }
 
