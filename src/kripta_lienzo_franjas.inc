@@ -498,6 +498,13 @@ static void bp_ld_tapar(bp_surface *s, int x0, int x1, int y0, int y1) {
     }
 }
 
+/* Las columnas del tramo t en que se pone el fondo: 3 más por cada lado. comp4_px compone de cuatro en cuatro píxeles y, para elegir la
+ * cuenta, mira también los que no pinta. */
+static void bp_ld_tramo_fondo(const int t[2], int w, size_t c[2]) {
+    c[0] = (size_t)(t[0] > 3 ? t[0] - 3 : 0);
+    c[1] = (size_t)(t[1] < w - 3 ? t[1] + 3 : w);
+}
+
 /* Un lienzo hijo en sus filas [cy0, cy1), sobre ts: su tesela (a cero, con su cubierta o, si ya tiene hecho operaciones
  * pintadas en su superficie, con esas filas de ella), sus operaciones y la composición de bp_composite_surface_offset, solo
  * en las columnas a las que llegan. La superficie solo se lee: otro vaciado por partes del padre puede volver a pasar. */
@@ -539,8 +546,9 @@ static void bp_ld_pintar_grupo_filas(const bp_bg1_item *it, bp_surface *ts, int 
     } else {
         for (int y = f[0]; y < f[1]; y++) { /* la superficie a cero de K0, donde se va a leer */
             for (int i = 0; i < s.n; i++) {
-                memset(cs.rgba + ((size_t)y * (size_t)cw + (size_t)s.t[i][0]) * 4u, 0,
-                       (size_t)(s.t[i][1] - s.t[i][0]) * 4u * sizeof(float));
+                size_t v[2];
+                bp_ld_tramo_fondo(s.t[i], cw, v);
+                memset(cs.rgba + ((size_t)y * (size_t)cw + v[0]) * 4u, 0, (v[1] - v[0]) * 4u * sizeof(float));
             }
         }
     }
@@ -698,7 +706,11 @@ static bool bp_ld_franja_lisa(bp_bg1_tub *tb, bp_ld_memoria *m, bp_surface *ts, 
     bp_b2_conv8(liso, c8, 1);
     for (int y = f[0]; y < f[1]; y++) {
         size_t f0 = (size_t)y * (size_t)w;
-        for (int i = 0; i < s.n; i++) bp_ld_liso(ts->rgba, f0 + (size_t)s.t[i][0], f0 + (size_t)s.t[i][1], col);
+        for (int i = 0; i < s.n; i++) {
+            size_t v[2];
+            bp_ld_tramo_fondo(s.t[i], w, v);
+            bp_ld_liso(ts->rgba, f0 + v[0], f0 + v[1], col);
+        }
     }
     m->tramos = &s;
     memcpy(m->con_algo, f, sizeof(m->con_algo));
