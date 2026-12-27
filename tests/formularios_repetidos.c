@@ -287,11 +287,11 @@ static void por_turnos(void) {
     pdf_liberar(&p);
 }
 
-/* NIVELES formularios grandes uno dentro de otro, cada uno dos veces en el siguiente y con COLORES copias de otro, que llegan al tope de lo que
+/* Formularios grandes uno dentro de otro, cada uno dos veces en el siguiente y con unas copias de otro (colores), que llegan al tope de lo que
  * hereda la página (kripta_herencia_cuenta.inc): al repetirla hay que rehacer los de debajo, que ya se han expulsado porque no caben. La que
  * se rehace no puede ser la primera que se expulse después, o se rehace por cada copia. */
-static void torre(void) {
-    enum { NIVELES = 40, COLORES = 400, COPIAS = 9, LADO = 1000 };
+static void torre(int niveles, int colores, int copias, size_t memoria) {
+    enum { LADO = 1000 };
     const size_t bytes = (size_t)LADO * LADO * 4;
     uint8_t *a = (uint8_t *)malloc(bytes), *b = (uint8_t *)malloc(bytes);
     if (!a || !b) exit(2);
@@ -299,32 +299,32 @@ static void torre(void) {
     texto t = {0};
     pdf_arbol(&p, 1, 3, 1);
     pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 560] /Contents 4 0 R /Resources 5 0 R >>");
-    for (int i = 0; i < COPIAS; i++) poner(&t, "q 1 0 0 1 %d %d cm /T%d Do Q\n", 7 * i, 3 * i, NIVELES - 1 - i % 3);
+    for (int i = 0; i < copias; i++) poner(&t, "q 1 0 0 1 %d %d cm /T%d Do Q\n", 7 * i, 3 * i, niveles - 1 - i % 3);
     pdf_contenido(&p, t.b);
     free(t.b);
     t = (texto){0};
     poner(&t, "<< /XObject << /B 6 0 R");
-    for (int i = 0; i < NIVELES; i++) poner(&t, " /T%d %d 0 R", i, 7 + i);
+    for (int i = 0; i < niveles; i++) poner(&t, " /T%d %d 0 R", i, 7 + i);
     poner(&t, " >> >>");
     pdf_objeto(&p, "%s", t.b);
     free(t.b);
     pdf_flujo(&p, "1 1 4 4 re f", 12, "/Type /XObject /Subtype /Form /BBox [0 0 8 8]");
-    for (int k = 0; k < NIVELES; k++) {
+    for (int k = 0; k < niveles; k++) {
         t = (texto){0};
-        for (int i = 0; i < COLORES; i++) poner(&t, "0 .%d%05d 0 rg /B Do\n", i % 9, k * COLORES + i);
+        for (int i = 0; i < colores; i++) poner(&t, "0 .%d%05d 0 rg /B Do\n", i % 9, k * colores + i);
         if (k) poner(&t, "/T%d Do q 1 0 0 1 9 9 cm /T%d Do Q", k - 1, k - 1);
         pdf_flujo(&p, t.b, strlen(t.b), "/Type /XObject /Subtype /Form /BBox [0 0 200 200] /Resources 5 0 R");
         free(t.b);
     }
     pdf_acabar(&p);
     bp_doc *d = pdf_abrir(&p);
+    if (memoria) d->mem_budget_bytes = memoria;
     dibujar(d, 0, LADO, LADO, 1, a);
     const unsigned n = __atomic_load_n(&d->form_dibujadas, __ATOMIC_RELAXED);
     dibujar(d, 0, LADO, LADO, 1, b);
     const unsigned m = __atomic_load_n(&d->form_dibujadas, __ATOMIC_RELAXED) - n;
-    /* Lo que se rehace se queda en su sitio de la caché, y algo se dibuja otra vez: hasta un 2 % más. Expulsando de una en una era un 3,4 %. */
-    COMPROBAR(m <= n + n / 50, "torre: %u texturas la primera vez y %u al repetir", n, m);
-    COMPROBAR(memcmp(a, b, bytes) == 0, "torre: repetida sale distinta");
+    COMPROBAR(m <= n + n / 50, "torre de %d, %u MB: %u texturas la primera vez y %u al repetir", niveles, (unsigned)(memoria >> 20), n, m);
+    COMPROBAR(memcmp(a, b, bytes) == 0, "torre de %d, %u MB: repetida sale distinta", niveles, (unsigned)(memoria >> 20));
     bp_close(d);
     pdf_liberar(&p);
     free(a);
@@ -592,6 +592,10 @@ int main(void) {
     expulsada();
     cadena_expulsada();
     por_turnos();
-    torre();
+    torre(40, 400, 9, 0);
+    torre(12, 300, 32, 0);
+    torre(30, 200, 9, 0);
+    torre(100, 100, 5, 0);
+    torre(12, 100, 6, (size_t)200 << 20);
     return resultado("formularios_repetidos");
 }

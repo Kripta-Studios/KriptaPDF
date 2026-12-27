@@ -807,7 +807,39 @@ void bp_form_indice_rehacer(bp_doc *doc) {
     doc->form_llenas = doc->form_llena = 0;
     if (!doc->form_indice) return;
     memset(doc->form_indice, 0xff, sizeof(*doc->form_indice)); /* -1 */
-    for (int i = 0; i < doc->form_cache_len; i++) bp_form_indice_poner(doc, i);
+    for (int i = 0; i < doc->form_cache_len; i++) {
+        if (doc->form_cache[i].obj_num != 0) bp_form_indice_poner(doc, i);
+    }
+}
+
+/* La entrada i, que no tiene textura ni la lee nadie, pasa a ser la más nueva: si se quedara donde está sería la primera que se expulsa, y con
+ * formularios unos dentro de otros se reharía por cada copia, y con ella todas las de dentro. En su sitio queda un hueco, para no mover las
+ * demás ni rehacer el índice cada vez. Devuelve dónde queda. */
+static int bp_form_al_final(bp_doc *doc, int i) {
+    const int n = doc->form_cache_len;
+    bp_form_cache_entry *const c = doc->form_cache;
+    if (i == n - 1) return i;
+    const bp_form_cache_entry e = c[i];
+    if (n < doc->form_cache_cap && doc->form_huecos <= n / 8) {
+        int *k = &doc->form_indice->ini[e.huella % BP_FORM_CUBOS], antes = -1;
+        for (; *k != i; k = &c[*k].sig) antes = *k;
+        *k = e.sig;
+        if (e.sig < 0) doc->form_indice->fin[e.huella % BP_FORM_CUBOS] = antes;
+        memset(&c[i], 0, sizeof(c[i]));
+        doc->form_huecos++;
+        c[doc->form_cache_len++] = e;
+        bp_form_indice_poner(doc, n);
+        return n;
+    }
+    int quedan = 0;
+    for (int k = 0; k < n; k++) {
+        if (k != i && c[k].obj_num != 0) c[quedan++] = c[k];
+    }
+    c[quedan++] = e;
+    doc->form_cache_len = quedan;
+    doc->form_huecos = 0;
+    bp_form_indice_rehacer(doc);
+    return quedan - 1;
 }
 
 /* La textura guardada de w × h del formulario obj_num, con esos recursos y esa clave, que abarca bbox (en su espacio), en uso hasta
@@ -931,12 +963,13 @@ static bool bp_form_hacer_sitio(bp_doc *doc, size_t bytes, int nuevas) {
         }
     }
     if (bytes > max_total) return false;
-    if (doc->form_cache_len + nuevas <= BP_FORM_CACHE_FICHAS && doc->form_llenas + nuevas <= BP_FORM_CACHE_ENTRADAS &&
+    const int hay = doc->form_cache_len - doc->form_huecos;
+    if (hay + nuevas <= BP_FORM_CACHE_FICHAS && doc->form_llenas + nuevas <= BP_FORM_CACHE_ENTRADAS &&
         doc->form_cache_bytes + bytes <= max_total) return true;
-    int sobran = doc->form_cache_len + nuevas - BP_FORM_CACHE_FICHAS, llenas = nuevas - BP_FORM_CACHE_ENTRADAS; /* de más */
+    int sobran = hay + nuevas - BP_FORM_CACHE_FICHAS, llenas = nuevas - BP_FORM_CACHE_ENTRADAS; /* de más */
     /* Las que alguien lee no se pueden echar, y no cuentan: el lienzo diferido las tiene hasta que pinta, y si llenaran la caché ninguna otra
      * se guardaría; con formularios unos dentro de otros, cada nivel dibujaría otra vez todos los de dentro. Su tope es bp_form_en_uso_llenan. */
-    int n_libres = doc->form_cache_len - doc->form_leidas, n_llenas = doc->form_llenas - doc->form_leidas;
+    int n_libres = hay - doc->form_leidas, n_llenas = doc->form_llenas - doc->form_leidas;
     max_total += doc->form_leidas_bytes;
     llenas += n_llenas;
     if (sobran <= 0 && llenas <= 0 && doc->form_cache_bytes + bytes <= max_total) return true;
@@ -952,6 +985,10 @@ static bool bp_form_hacer_sitio(bp_doc *doc, size_t bytes, int nuevas) {
     int i = sobran > 0 ? 0 : doc->form_llena, quedan = i, llena = -1;
     for (; i < doc->form_cache_len && (sobran > 0 || llenas > 0 || doc->form_cache_bytes + bytes > max_total); i++) {
         bp_form_cache_entry *e = &c[i];
+        if (e->obj_num == 0 && (sobran > 0 || quedan != i)) {
+            doc->form_huecos--;
+            continue;
+        }
         const bool sobra = e->usos == 0 && sobran > 0;
         bool vaciada = false;
         if (e->rgba && e->usos == 0) {
@@ -1002,7 +1039,7 @@ static int bp_form_ficha(const bp_doc *doc, const bp_form_falta *f) {
     return i;
 }
 
-/* rgba es la textura expulsada f, dibujada otra vez: se queda en su ficha, en uso. NULL si no cabe o si ya no lo tiene (*ficha, false). */
+/* rgba es la textura expulsada f, dibujada otra vez: se queda en su ficha, en uso, y la más nueva. NULL si no cabe o si ya no lo tiene (*ficha, false). */
 static uint8_t *bp_form_cache_llenar(bp_doc *doc, const bp_form_falta *f, int cw, int ch, uint8_t *rgba, bp_hc_cierre *her, bool *ficha) {
     const size_t bytes = bp_tex_bytes(cw, ch) + bp_hc_bytes(her->lista);
     uint8_t *hay = NULL;
@@ -1011,6 +1048,7 @@ static uint8_t *bp_form_cache_llenar(bp_doc *doc, const bp_form_falta *f, int cw
     if (i >= 0 && !doc->form_cache[i].rgba && bp_form_hacer_sitio(doc, bytes, 0)) {
         i = bp_form_ficha(doc, f); /* las de antes se han podido mover */
         if (i >= 0) {
+            i = bp_form_al_final(doc, i);
             doc->form_cache[i].rgba = rgba;
             bp_form_indice_px(doc, i);
             bp_form_con_pagos(&doc->form_cache[i], her);
