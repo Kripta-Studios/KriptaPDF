@@ -35,6 +35,7 @@ typedef struct icc_perfil {
 struct kripta_icc {
     size_t bytes;
     int n;              /* objetos del documento al leer el primero */
+    int dudas;          /* flujos que no se pudieron leer sin saber si fue por la memoria */
     icc_perfil *todos;  /* en lista: para soltarlos, y para los de un número mayor, que solo da un fichero reparado después */
     icc_perfil *de[];   /* por el número de su objeto */
 };
@@ -224,7 +225,8 @@ static void icc_tablas_lineal(const struct kripta_icc_tablas *t, const float rgb
         lineal[q] = (float)icc_a_rgb[q][0] * v[0] + (float)icc_a_rgb[q][1] * v[1] + (float)icc_a_rgb[q][2] * v[2];
 }
 
-/* El perfil RGB d, si lleva tablas que se entienden, listo para guardar, de `bytes`; NULL si no, o si ocupa más de tope. */
+/* El perfil RGB d, si lleva tablas que se entienden, listo para guardar, de `bytes`; NULL si no, o si ocupa más de tope. Si es que faltó
+ * memoria, `bytes` son los que pedía, que no pasan de tope; en otro caso, son 0 o pasan. */
 static icc_perfil *icc_de_tablas(const uint8_t *d, size_t largo, size_t tope, size_t *bytes) {
     size_t l;
     const bool lab = memcmp(d + 20, "Lab ", 4) == 0;
@@ -233,6 +235,7 @@ static icc_perfil *icc_de_tablas(const uint8_t *d, size_t largo, size_t tope, si
     if (!e) e = icc_etiqueta(d, largo, "A2B0", &l);
     const size_t las = 9u * (CAL_CURVA + 2) * sizeof(float);
     float *curvas = e ? (float *)calloc(1, las) : NULL;
+    if (e && !curvas) *bytes = 1;
     struct kripta_icc_tablas t;
     icc_perfil *p = NULL;
     if (curvas && icc_tablas_leer(e, l, curvas, &t)) {
@@ -327,7 +330,8 @@ static uint8_t *icc_bytes(bp_doc *doc, bp_arena *arena, const bp_val *s, size_t 
     return d;
 }
 
-/* Lee el perfil del flujo s y lo guarda. Con doc->icc_mu. */
+/* Lee el perfil del flujo s y lo guarda. Uno que no vale se guarda también, para no volver a leerlo, pero no si pudo ser por falta de
+ * memoria: el documento entero se quedaría sin él. Con doc->icc_mu. */
 static const icc_perfil *icc_nuevo(bp_doc *doc, bp_arena *arena, const bp_val *s, int n) {
     struct kripta_icc *t = doc->icc;
     if (!t) {
@@ -345,8 +349,9 @@ static const icc_perfil *icc_nuevo(bp_doc *doc, bp_arena *arena, const bp_val *s
         uint8_t *d = icc_bytes(doc, arena, s, &largo);
         const bool vale = d && icc_vale(d, largo, n);
         const size_t tope = ICC_TOPE + 4 * doc->data_len, queda = t->bytes < tope ? tope - t->bytes : 0;
-        const size_t suyo = ICC_SUELTOS + (size_t)ICC_VECES * s->u.stream.data_len;
-        if (vale && n == 3) p = icc_de_tablas(d, largo, suyo < queda ? suyo : queda, &bytes);
+        const size_t suyo = ICC_SUELTOS + (size_t)ICC_VECES * s->u.stream.data_len, cabe = suyo < queda ? suyo : queda;
+        if (vale && n == 3) p = icc_de_tablas(d, largo, cabe, &bytes);
+        const bool falta = !p && (arena->falta || (bytes > 0 && bytes <= cabe) || (!d && t->dudas++ < 2));
         if (p) {
             p->cal.hay = true;
             if (icc_es_srgb(&p->cal)) {
@@ -361,7 +366,7 @@ static const icc_perfil *icc_nuevo(bp_doc *doc, bp_arena *arena, const bp_val *s
         }
         free(d);
         const size_t lc = cal.hay ? (size_t)distintas * (CAL_CURVA + 2) * sizeof(float) : 0;
-        if (!p && (p = (icc_perfil *)malloc(sizeof(*p) + lc))) {
+        if (!p && !falta && (p = (icc_perfil *)malloc(sizeof(*p) + lc))) {
             memcpy(p->curva, curva, lc);
             for (int c = 0; c < 3; c++) cal.curva[c] = cal.hay ? p->curva + (distintas == 3 ? c : 0) * (CAL_CURVA + 2) : NULL;
             p->cal = cal;
