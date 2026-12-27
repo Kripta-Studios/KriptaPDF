@@ -496,6 +496,21 @@ typedef struct bp_surface {
 } bp_surface;
 #define BP_MUESTRAS_HOJA (-1.0f) /* una por píxel, como 0, y es una hoja directa (bp_form_hoja_directa) */
 
+/* Mientras se dibuja una máscara suave de la que solo se van a mirar unas filas (bp_render_smask_lum_g): en la superficie de w x h
+ * que empieza en rgba solo cuentan las [y0, y1); en las demás da igual lo que quede. NULL: en ninguna sobra nada. */
+typedef struct bp_filas_utiles {
+    const float *rgba;
+    int w, h, y0, y1;
+} bp_filas_utiles;
+extern _Thread_local bp_filas_utiles bp_utiles;
+
+/* Deja en [*y0, *y1) solo las que cuentan de surf. */
+static inline void bp_utiles_de(const bp_surface *surf, int *y0, int *y1) {
+    if (!bp_utiles.rgba || bp_utiles.rgba != surf->rgba || bp_utiles.w != surf->w || bp_utiles.h != surf->h) return;
+    if (*y0 < bp_utiles.y0) *y0 = bp_utiles.y0;
+    if (*y1 > bp_utiles.y1) *y1 = bp_utiles.y1;
+}
+
 /* Tramo de la fila y de la caja [x0, y0, x1, y1) en un vector de n píxeles de ancho w: la fila de la caja ampliada a
  * múltiplos de 64 píxeles desde el índice 0, sin lo que ya cubre el tramo de la fila anterior de la caja: [*a, *b),
  * vacío si *a >= *b. Las filas de la caja, en orden, dan tramos disjuntos que la cubren; un bucle por píxel hecho

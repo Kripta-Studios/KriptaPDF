@@ -978,6 +978,31 @@ static void bp_rs_patron_acabar(void) {
     m->en_patron = false;
 }
 
+/* ¿Pinta d tan pocas cosas que lo que se recuerda de sus bordes no llega al tope (bp_rs_recordar)? Entonces da igual que falten
+ * algunos: no se olvida ninguno. Cada recorte o relleno deja como mucho BP_RS_MEDIOS. */
+static bool bp_rs_pocas(const bp_doc *doc, const uint8_t *d, size_t n) {
+    if (doc->mem_budget_bytes != 0 || n > 4096u) return false;
+    int cosas = 0;
+    for (size_t p = 0; p < n;) {
+        const size_t p0 = p;
+        while (p < n && !(bp_cc[d[p]] & BP_CC_STOP)) p++;
+        if (p == p0) {
+            if (d[p] == '(' || d[p] == '%') return false;
+            if (d[p++] == '/') while (p < n && !(bp_cc[d[p]] & BP_CC_STOP)) p++;
+            continue;
+        }
+        const uint32_t op = p - p0 > 2u ? 0u : (uint32_t)d[p0] | (p - p0 == 2u ? (uint32_t)d[p0 + 1u] << 8 : 0u);
+        switch (op) {
+        case BP_OP1('q'): case BP_OP1('Q'): case BP_OP2('c', 'm'): case BP_OP2('g', 's'): case BP_OP2('s', 'h'): case BP_OP2('r', 'e'):
+        case BP_OP1('m'): case BP_OP1('l'): case BP_OP1('c'): case BP_OP1('v'): case BP_OP1('y'): case BP_OP1('h'): case BP_OP1('n'):
+        case BP_OP1('g'): case BP_OP2('r', 'g'): case BP_OP1('k'): break;
+        case BP_OP2('D', 'o'): return false; /* un formulario puede traer cualquier cosa */
+        default: cosas += !(bp_cc[d[p0]] & (BP_CC_DIGIT | BP_CC_SIGN | BP_CC_DOT)); break;
+        }
+    }
+    return cosas < BP_RS_RECUERDA / BP_RS_MEDIOS;
+}
+
 /* t, un formulario sin componer, va a ir en surf, píxel a píxel, desde (x0, y0); de es lo que se recuerda de cuando se pintó, en
  * pintado (los mismos píxeles, aislados). Lo que ha dejado a medias un recorte se compone aquí como si el recorte fuera de surf, y
  * así casa con las piezas de otros: t se queda con lo de dentro. Si da true, tras componerla, bp_rs_patron_acabar. */
@@ -988,12 +1013,20 @@ static bool bp_rs_componer(const bp_rs_memoria *de, const float *pintado, bp_sur
     e->suelto = true;
     e->n = 0;
     e->firma = 0;
+    int f0 = 0, f1 = surf->h;
+    size_t otras = 0; /* las que no hacen falta (bp_utiles) cuentan igual para el tope */
+    bp_utiles_de(surf, &f0, &f1);
     for (size_t j = 0; j < de->n; j++) {
         const bp_rs_pieza *q = &de->v[j];
         float *a = &t->rgba[4 * (size_t)q->i + 3];
         if (q->fondo[3] > 0.0f || q->cubierto > 1.0f - BP_RS_HOLGURA ||
             memcmp(q->queda, &pintado[4 * (size_t)q->i], sizeof(q->queda)) != 0) continue;
         const uint32_t x = q->i % (uint32_t)t->w + (uint32_t)x0, y = q->i / (uint32_t)t->w + (uint32_t)y0;
+        if (e->n + otras >= BP_RS_MEDIOS) break;
+        if (y < (uint32_t)f0 || y >= (uint32_t)f1) {
+            otras++;
+            continue;
+        }
         if (!bp_rs_medio(e, y * (uint32_t)surf->w + x, q->cubierto)) break;
         memcpy(e->px[e->n - 1].lado, q->lado, sizeof(q->lado));
         *a = fminf(*a / q->cubierto, 1.0f);

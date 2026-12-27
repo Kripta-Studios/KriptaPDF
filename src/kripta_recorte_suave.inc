@@ -176,6 +176,7 @@ static void bp_rs_saldar(const bp_rs_marco *m);
 static void bp_rs_aplicar(bp_rs_marco *m, int k, uint8_t *mask, int caja[4]);
 static void bp_rs_recorte_duro(const bp_rs_marco *m, const bp_rs_entrada *e, uint8_t *mask, int caja[4]);
 static bool bp_rs_componer(const bp_rs_memoria *de, const float *pintado, bp_surface *t, const bp_surface *surf, int x0, int y0);
+static bool bp_rs_pocas(const bp_doc *doc, const uint8_t *d, size_t n);
 
 /* gs va a pintar algo que no lleva la cobertura de su recorte. */
 static inline void bp_rs_ante(const bp_gstate *gs) {

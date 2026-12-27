@@ -241,6 +241,8 @@ static bool bp_ld_suelto_cerrar(bp_bg1_lienzo *c, bp_surface *dst, int x0, int y
     it.tipo = BP_LD_GRUPO;
     it.x0 = x0; it.x1 = x0 + c->surf->w;
     it.y0 = y0; it.y1 = y0 + c->surf->h;
+    bp_utiles_de(dst, &it.y0, &it.y1);
+    if (it.y0 >= it.y1) return true;
     it.a = alpha;
     it.bm = bm;
     it.u.grupo.hijo = c;

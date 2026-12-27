@@ -1654,7 +1654,14 @@ static void bp_form_componer(bp_surface *surf, bp_surface *t, int x0, int y0, bp
                              const uint8_t *clip_mask, float alpha, bp_blend_mode bm, int num_threads) {
     clip_mask = bp_form_clip_de(surf, bordes, quien, clip_mask);
     const bool suave = bp_rs_componer(bordes, t->rgba, t, surf, x0, y0);
-    bp_form_poner(surf, t, x0, y0, smask_lum, clip_mask, alpha, bm, num_threads);
+    int f0 = y0, f1 = y0 + t->h;
+    bp_utiles_de(surf, &f0, &f1);
+    if (f0 < f1) {
+        bp_surface parte = *t;
+        parte.rgba += (size_t)(f0 - y0) * (size_t)t->w * 4u;
+        parte.h = f1 - f0;
+        bp_form_poner(surf, &parte, x0, f0, smask_lum, clip_mask, alpha, bm, num_threads);
+    }
     if (suave) bp_rs_patron_acabar();
     bp_rs_memoria_soltar(bordes);
 }
@@ -1930,6 +1937,12 @@ static void bp_form_xobject_dibujar(bp_doc *doc, bp_arena *arena, const bp_val *
             float *tmp_rgba = suelto ? NULL : (float *)bp_calloc_grande(sz, sizeof(float));
             if (suelto || tmp_rgba) {
                 bp_surface propia = {tw, th, tmp_rgba, false, NULL, muestras}, *tmp = suelto ? bp_ld_suelto_surf(suelto) : &propia;
+                /* las filas de tmp que caen en las que cuentan de surf */
+                const bp_filas_utiles fuera = bp_utiles;
+                int f0 = iy0, f1 = iy1;
+                bp_utiles_de(surf, &f0, &f1);
+                f0 -= iy0;
+                f1 = f1 > f0 + iy0 ? f1 - iy0 : f0;
                 bp_mat sub_ctm = form_ctm;
                 sub_ctm.e -= (double)ix0;
                 sub_ctm.f -= (double)iy0;
@@ -1950,7 +1963,9 @@ static void bp_form_xobject_dibujar(bp_doc *doc, bp_arena *arena, const bp_val *
                     bp_form_alto = 0;
                     bp_her_semilla = her;
                     bp_rs_prestada = &bordes;
+                    if (f1 - f0 < th && bp_rs_pocas(doc, fdata, flen)) bp_utiles = (bp_filas_utiles){tmp->rgba, tw, th, f0, f1};
                     bp_sitio_grupo(doc, arena, form_stm, fdata, flen, form_res, sub_ctm, tmp, surf, ix0, iy0, num_threads, depth + 1);
+                    bp_utiles = fuera;
                     bp_rs_prestada = NULL;
                     if (antes_de) {
                         memcpy(bp_form_directos, antes_de, sizeof(bp_form_directos));
@@ -1973,7 +1988,7 @@ static void bp_form_xobject_dibujar(bp_doc *doc, bp_arena *arena, const bp_val *
                                                   clip_mask, alpha, bm, num_threads)) {
                     bp_rs_memoria_soltar(&bordes);
                 } else {
-                    if (recorta) bp_recorte_filas(tmp, &rec, 0, tw, 0, th);
+                    if (recorta) bp_recorte_filas(tmp, &rec, 0, tw, f0, f1);
                     bp_form_componer(surf, tmp, ix0, iy0, &bordes, quien, smask_lum, clip_mask, alpha, bm, num_threads);
                 }
                 if (suelto) bp_ld_suelto_liberar(suelto);
@@ -2440,6 +2455,10 @@ BP_X86_VERSION(void, bp_lum_rgba8, (float *restrict lum, const uint8_t *restrict
  * en un vector del tamaño de surf; NULL si no hay ni máscara (g_stm NULL) ni recorte. Solo se calcula en la caja
  * [x0, y0, x1, y1) (y en los píxeles que la redondean, bp_caja_tramo), con los mismos valores que en toda la
  * superficie: el llamador no lee fuera. */
+_Thread_local bp_filas_utiles bp_utiles;
+#define BP_SMASK_VECINAS 16
+#define BP_SMASK_AHORRO ((size_t)1 << 20)
+
 static float *bp_render_smask_lum_g(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
                                     const bp_val *smask_dict, const bp_val *g_stm, const bp_val *parent_res,
                                     bp_mat smask_ctm, const uint8_t *clip_mask,
@@ -2707,13 +2726,21 @@ static float *bp_render_smask_lum_g(bp_doc *doc, bp_arena *arena, bp_func_cache 
                                  is_alpha, has_bc, bc_rgb, surf, num_threads, depth);
 #endif
         int max_bh = (h + nb - 1) / nb;
-        float *mrgba = (float *)malloc((size_t)w * (size_t)max_bh * 4u * sizeof(float));
+        /* Las filas que cuentan: las de la caja y otras BP_SMASK_VECINAS a cada lado, por si un borde suave mira las de al lado. Si se
+         * ahorra algo, la superficie sale a cero del sistema: donde no se pinta, no cuesta. */
+        const size_t bytes = (size_t)w * (size_t)max_bh * 4u * sizeof(float);
+        const int u0 = cj[1] > BP_SMASK_VECINAS ? cj[1] - BP_SMASK_VECINAS : 0, u1 = h - cj[3] > BP_SMASK_VECINAS ? cj[3] + BP_SMASK_VECINAS : h;
+        const bool pocas = nb == 1 && !has_bc && cj[1] < cj[3] && (size_t)(h - (u1 - u0)) * (size_t)w * 4u * sizeof(float) >= BP_SMASK_AHORRO;
+        float *mrgba = (float *)(pocas ? bp_ceros_pedir(bytes) : malloc(bytes));
         lum = (float *)malloc(npx * sizeof(float));
         if (!mrgba || !lum) {
-            free(mrgba);
+            if (pocas && mrgba) bp_ceros_soltar(mrgba, bytes);
+            else free(mrgba);
             free(lum);
             return NULL;
         }
+        const bp_filas_utiles fuera = bp_utiles;
+        bp_utiles = pocas ? (bp_filas_utiles){mrgba, w, h, u0, u1} : (bp_filas_utiles){NULL, 0, 0, 0, 0};
         bp_filas_partir(lum, w, cj[1], cj[3], sizeof(float));
         /* Cada banda se pinta entera, pero la superficie de la máscara solo se prepara (el fondo /BC, o transparente)
          * en la caja pedida y en la del formulario G, donde escribe, y la luminancia solo se calcula en la caja. */
@@ -2732,6 +2759,7 @@ static float *bp_render_smask_lum_g(bp_doc *doc, bp_arena *arena, bp_func_cache 
             int cg[4];
             bp_caja_formulario(doc, arena, g_stm, bctm, w, bh, cg);
             bool cb_en_cg = bp_caja_dentro(cb, cg); /* si una caja contiene a la otra, basta con prepararla */
+            if (pocas) cb_en_cg = true, memset(cg, 0, sizeof(cg)); /* ya está */
             if (!cb_en_cg) bp_caja_poner(mrgba, bpx, w, cb, fondo, num_threads);
             if (cb_en_cg || !bp_caja_dentro(cg, cb)) bp_caja_poner(mrgba, bpx, w, cg, fondo, num_threads);
             bp_surface msurf = {w, bh, mrgba, false, NULL, surf->muestras};
@@ -2760,7 +2788,9 @@ static float *bp_render_smask_lum_g(bp_doc *doc, bp_arena *arena, bp_func_cache 
             }
 #endif
         }
-        free(mrgba);
+        bp_utiles = fuera;
+        if (pocas) bp_ceros_soltar(mrgba, bytes);
+        else free(mrgba);
     }
 
     /* Optional transfer function /TR */
@@ -3151,6 +3181,12 @@ static void bp_render_shading(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
             bp_path_free(&caja);
             clip_mask = dentro;
         }
+    }
+    int y0 = limite[1], y1 = limite[3];
+    bp_utiles_de(surf, &y0, &y1);
+    if (y0 < y1) {
+        limite[1] = y0;
+        limite[3] = y1;
     }
     bp_sombrear(doc, arena, fc, sh_val, resources, ctm, smask_ctm, smask_dict, clip_mask, limite, viva, alpha, bm, surf,
                 num_threads, depth);

@@ -721,6 +721,8 @@ int bp_render_shading_type2_3(bp_doc *doc, bp_arena *arena, const bp_val *sh_dic
     }
 
     int y0 = 0, y1 = surf->h, x0 = 0, x1 = surf->w;
+    bp_utiles_de(surf, &y0, &y1);
+    if (y0 >= y1) return 0;
     if (clip_mask) {
         if (viva) {
             if (viva[0] > x0) x0 = viva[0];
