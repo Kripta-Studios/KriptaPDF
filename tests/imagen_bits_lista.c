@@ -30,8 +30,17 @@ static const struct { int w, h, tanto; const char *resto; } clases[CLASES] = {
     {6000, 6000, 100, "/ColorSpace /DeviceGray"},
 };
 
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+#define CON_SANEADOR 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+#define CON_SANEADOR 1
+#endif
+#endif
+
+/* 0 con un saneador, que pone su propia memoria: ahí no se mira. */
 static double pico_mib(void) {
-#if defined(_WIN32)
+#if defined(_WIN32) || defined(CON_SANEADOR)
     return 0.0;
 #else
     struct rusage r;

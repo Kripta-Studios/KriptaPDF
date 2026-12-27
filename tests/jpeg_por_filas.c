@@ -215,8 +215,17 @@ static void sin_sitio(void) {
     }
 }
 
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+#define CON_SANEADOR 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+#define CON_SANEADOR 1
+#endif
+#endif
+
+/* 0 con un saneador, que pone su propia memoria: ahí no se mira. */
 static double pico_mib(void) {
-#if defined(_WIN32)
+#if defined(_WIN32) || defined(CON_SANEADOR)
     return 0.0;
 #else
     struct rusage r;
@@ -258,14 +267,6 @@ static void en_la_lista(int sitio) {
     free(px);
     pdf_liberar(&p);
 }
-
-#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
-#define CON_SANEADOR 1
-#elif defined(__has_feature)
-#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
-#define CON_SANEADOR 1
-#endif
-#endif
 
 /* Dos grises de 9.000 x 9.000, de 77 MiB de planos, con sitio para 8 en la lista. Entra el primero, y antes de leer el otro, llegue por
  * donde llegue, se suelta: no están los dos a la vez. Un caso por camino; quien cambie la regla (bp_ld_admite_grande) o añada otro, aquí. */
@@ -341,10 +342,7 @@ static void dos_grandes(void) {
         const char *que = i < 0 ? "dos páginas" : GRANDES[i].que;
         const double tope = i < 0 ? 300.0 : GRANDES[i].tope, pico = pico_mib();
         printf("dos grandes, %s: %.0f MiB\n", que, pico);
-#ifndef CON_SANEADOR /* lo soltado sigue contando en la cuarentena de ASan */
         COMPROBAR(pico < tope, "dos JPEG de 9000 x 9000, %s: %.0f MiB", que, pico);
-#endif
-        (void)tope;
     }
     free(px);
     pdf_liberar(&p);
