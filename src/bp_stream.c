@@ -5056,6 +5056,33 @@ static inline int bp_area_igual(const uint8_t *raw, size_t row_bytes, int bpc, d
     return !alguna ? 0 : y_todas == todas ? 1 : -1;
 }
 
+/* En una imagen de 1 bit, cuántos píxeles seguidos, desde el de centro (sx, sy) y a (dx, dy) muestras uno de otro, dx más de media, pisan
+ * solo muestras iguales, que son *una: los que caben en 57 columnas, mirando en todas las filas que tocan entre el primero y el último.
+ * 0 si no se sabe. */
+static inline int bp_area_tramo(const uint8_t *raw, size_t row_bytes, double sx, double sy, double dx, double dy, double paso_x, double paso_y,
+                                int64_t w, int64_t h, int *una) {
+    const double rx = 0.5 * paso_x + 2e-5, ry = 0.5 * paso_y + 2e-5, fin_y = sy + dy * (57.0 / dx);
+    const double y0 = (sy < fin_y ? sy : fin_y) - ry, y1 = (sy < fin_y ? fin_y : sy) + ry;
+    if (!(sx - rx >= 0.0 && y0 >= 0.0 && y1 < (double)h)) return 0;
+    const int64_t xa = (int64_t)(sx - rx);
+    const size_t en = (size_t)(xa >> 3);
+    if (en + 8 > row_bytes) return 0;
+    const uint8_t *q = raw + (size_t)(int64_t)y0 * row_bytes + en, *const ultima = raw + (size_t)(int64_t)y1 * row_bytes + en;
+    *una = q[0] >> (7 - (xa & 7)) & 1;
+    uint64_t otras = 0;
+    for (; q <= ultima; q += row_bytes) {
+        uint64_t v = 0;
+        for (int i = 0; i < 8; i++) v = v << 8 | q[i];
+        otras |= *una ? ~v : v;
+    }
+    otras <<= xa & 7;
+    int64_t iguales = otras ? __builtin_clzll(otras) : 64;
+    if (iguales > 57) iguales = 57;
+    if (iguales > w - xa) iguales = w - xa;
+    const double caben = (double)(xa + iguales) - rx - sx;
+    return caben < 0.0 ? 0 : (int)(caben / dx) + 1;
+}
+
 /* La media de esa caja leyendo la tabla de info (kripta_imagen_filas.inc), si bp_indices_en_tabla. */
 static bool bp_indices_en_tabla(const bp_image_info *info, const bp_ps_func *tinta, size_t raw_len, size_t row_bytes);
 static inline void bp_area_tabla(const uint8_t *raw, size_t row_bytes, const bp_image_info *info, const bp_area_caja *c,
@@ -5071,6 +5098,8 @@ static void *bp_render_normal_worker(void *arg) {
     bool downsample = bp_reducida(w->step_x, w->step_y);
     const bool por_area = bp_nitida_por_area(info, w->step_x, w->step_y);
     const bool indices = por_area && bp_indices_en_tabla(info, NULL, w->raw_len, w->row_bytes);
+    const double dsx = inv.a * (double)info->img_w, dsy = -inv.b * (double)info->img_h;
+    const bool tramos = !downsample && indices && info->bpc == 1 && dsx > 0.5 && fabs(dsy) < 0.05;
     bp_area_caja caja = {0};
     const int en_x = info->en_x, en_y = info->en_y;
     bp_pincel pincel;
@@ -5093,6 +5122,18 @@ static void *bp_render_normal_worker(void *arg) {
             double sx = u * (double)info->img_w;
             double sy = (1.0 - v) * (double)info->img_h;
             float r = 0.0f, g = 0.0f, b = 0.0f, a = 0.0f;
+
+            int una = 0;
+            const int seguidos = tramos ? bp_area_tramo(w->raw, w->row_bytes, sx, sy, dsx, dsy, w->step_x, w->step_y, info->img_w, info->img_h, &una) : 0;
+            if (seguidos > 1) { /* cada uno, lo que daría bp_area_igual */
+                const float *l = info->lut + 4 * una, sa = fminf(l[3], 1.0f) * w->alpha;
+                const int hasta = seguidos < w->dx1 - dx ? dx + seguidos : w->dx1;
+                const size_t fila = (size_t)dy * (size_t)w->surf->w;
+                for (int x = dx; sa > 0.0f && x < hasta; x++)
+                    if (!w->dentro || w->dentro[fila + (size_t)x]) bp_pincel_pixel(&pincel, (int)fila + x, l[0], l[1], l[2], sa, w->bm);
+                dx = hasta - 1;
+                continue;
+            }
 
             if (downsample) {
                 bp_caja_muestras c = bp_caja_de(sx, sy, w->step_x, w->step_y, info->img_w, info->img_h);
