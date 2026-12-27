@@ -4,7 +4,9 @@
  * pintadas, varios hilos con el mismo documento, y cerrándolo cuando aún queda alguna a medias. Y no se gasta en lo que no se sabe si
  * se usa: ni se infla un object stream para mirar una imagen que solo sale en un comentario, ni un flujo que da más de lo que dice.
  * Un JPEG de cuatro componentes se adelanta como lo va a pedir quien lo pinta, diga lo que diga su /ColorSpace, y no se lee dos veces.
- * El que va dentro de Flate se adelanta igual, si no se infla mucho más de lo que ocupa. Muchas pequeñas, también. */
+ * El que va dentro de Flate se adelanta igual, si no se infla mucho más de lo que ocupa. Muchas pequeñas, también.
+ * Al dibujar una página, que llegue antes un hilo u otro depende de la máquina: ahí solo se mira que salga lo mismo. Que se adelanta
+ * se comprueba aparte, esperando a los hilos antes de pintar la primera imagen (comprobar_adelanto). */
 #include "prueba.h"
 #include "bp_internal.h"
 #include <pthread.h>
@@ -57,6 +59,64 @@ static void crear(pdf *p) {
         pdf_flujo(p, o, n, "%s", "");
     }
     pdf_acabar(p);
+}
+
+/* Empieza con el contenido de la página, que es el objeto hoja, como quien la dibuja; espera a que los hilos acaben, y entonces pinta sus
+ * imágenes una a una. Se han de usar justo usadas y tirar tiradas, no puede quedar ninguna, y sale lo mismo que sin adelantar. */
+static void comprobar_adelanto(const pdf *p, int hoja, const char *que, uint64_t usadas, uint64_t tiradas) {
+    static float una[LADO * LADO * 4], otra[LADO * LADO * 4];
+    for (int hilos = 1; hilos <= 8; hilos *= 2) {
+        bp_doc *d = pdf_abrir(p);
+        d->mem_budget_bytes = (size_t)2 << 30; /* con poca no se adelanta, y aquí no se mira la de la máquina */
+        bp_arena arena;
+        bp_arena_init(&arena, 65536);
+        const bp_val *pag = bp_load_obj(d, &arena, hoja), *res = bp_dict_get_resolved(d, &arena, pag, "Resources");
+        const bp_val *xo = bp_dict_get_resolved(d, &arena, res, "XObject");
+        size_t n = 0;
+        uint8_t *c = bp_decode_stream(d, &arena, bp_dict_get_resolved(d, &arena, pag, "Contents"), &n);
+        if (!c || !xo || xo->type != BP_VAL_DICT) {
+            fprintf(stderr, "FALLO: %s: no se lee la página\n", que);
+            exit(1);
+        }
+        struct bp_adelanto *antes, *const a = bp_adelanto_empezar(d, &arena, c, n, res, hilos, &antes);
+        bp_adelanto_esperar(d);
+        float *px = hilos == 1 ? una : otra;
+        for (size_t i = 0; i < LADO * LADO * 4; i++) px[i] = 1.0f;
+        bp_surface s = {LADO, LADO, px, false, NULL, 0.0f};
+        for (int i = 0; i < xo->u.dict.len; i++) {
+            const bp_val *im = bp_resolve(d, &arena, xo->u.dict.kvs[i].val);
+            if (!bp_val_is_name(bp_dict_get_resolved(d, &arena, im->u.stream.dict, "Subtype"), "Image")) continue;
+            const bp_mat m = {70.0, 0.0, 0.0, 60.0, i * 37 % 230, i * 53 % 240};
+            COMPROBAR(bp_render_image_xobject(d, &arena, im, m, 1.0f, BP_BM_NORMAL, &s, 1) == 0, "%s: no se pinta la %d", que, i);
+        }
+        bp_adelanto_acabar(a, antes);
+        COMPROBAR(d->adl_cogidas == (hilos == 1 ? 0u : usadas) && d->adl_tiradas == (hilos == 1 ? 0u : tiradas) && d->adl_vivos == 0,
+                  "%s, objeto %d, %d hilos: se usan %d adelantadas, se tiran %d y quedan %d bytes", que, hoja, hilos,
+                  (int)d->adl_cogidas, (int)d->adl_tiradas, (int)d->adl_vivos);
+        COMPROBAR(hilos == 1 || memcmp(una, otra, sizeof(una)) == 0, "%s, %d hilos: sale otra cosa", que, hilos);
+        free(c);
+        bp_arena_free(&arena);
+        bp_close(d);
+    }
+}
+
+/* Quien dibuja una página empieza el adelanto con los hilos que le dan. Al volver, o queda algún hilo por acabar, o ha leído algo; solo
+ * si acaba justo entonces sin leer nada no se nota, y se dibuja otra vez. */
+static void comprobar_pagina(const pdf *p) {
+    static uint8_t px[LADO * LADO * 4];
+    bool visto = false;
+    for (int v = 0; v < 300 && !visto; v++) {
+        bp_doc *d = pdf_abrir(p);
+        d->mem_budget_bytes = (size_t)2 << 30;
+        dibujar(d, 0, LADO, LADO, 8, px);
+        pthread_mutex_lock(&d->ig_mu);
+        visto = d->adl_hilos > 0;
+        pthread_mutex_unlock(&d->ig_mu);
+        bp_adelanto_esperar(d);
+        visto |= d->adl_cogidas + d->adl_tiradas > 0;
+        bp_close(d);
+    }
+    COMPROBAR(visto, "al dibujar la página no se adelanta nada");
 }
 
 static void entrada(texto *x, int tipo, size_t donde) {
@@ -157,17 +217,15 @@ static void comprobar_cmyk(const char *cs) {
     pdf_flujo(&p, "", 0, "/N 3 /Alternate /DeviceRGB");  /* 6 y 7: perfiles vacíos; cuenta /N */
     pdf_flujo(&p, "", 0, "/N 4 /Alternate /DeviceCMYK");
     pdf_acabar(&p);
-    uint64_t cogidas = 0;
     for (int v = 0; v < 13; v++) {
         bp_doc *d = pdf_abrir(&p);
         dibujar(d, 0, LADO, LADO, v ? 1 + v % 8 : 1, v ? otra : una);
         bp_adelanto_esperar(d);
-        cogidas += d->adl_cogidas;
         COMPROBAR(d->adl_tiradas == 0, "JPEG de cuatro con %s: se lee dos veces con %d hilos", cs, 1 + v % 8);
         COMPROBAR(v == 0 || memcmp(una, otra, sizeof(una)) == 0, "JPEG de cuatro con %s: distinto con %d hilos", cs, 1 + v % 8);
         bp_close(d);
     }
-    COMPROBAR(cogidas > 0, "JPEG de cuatro con %s: no se coge nunca el adelantado", cs);
+    comprobar_adelanto(&p, 3, cs, 1, 0);
     pdf_liberar(&p);
 }
 
@@ -221,18 +279,17 @@ static void comprobar_envuelto(void) {
             pdf_flujo(&p, z.b, z.n, "/Type /XObject /Subtype /Image /Width %d /Height %d /BitsPerComponent 8 /ColorSpace /Device%s"
                       " /Filter [/FlateDecode /DCTDecode]", W, H, m ? "Gray" : "RGB /SMask 6 0 R");
         pdf_acabar(&p);
-        uint64_t cogidas = 0;
         for (int v = 0; v < 13; v++) {
             bp_doc *d = pdf_abrir(&p);
             dibujar(d, 0, LADO, LADO, v ? 1 + v % 8 : 1, v ? otra : una);
             bp_adelanto_esperar(d);
-            cogidas += d->adl_cogidas;
+            COMPROBAR(k == 0 || d->adl_cogidas == 0, "JPEG dentro de Flate: se adelanta el que se infla mucho");
             COMPROBAR(k == 1 || d->adl_tiradas == 0, "JPEG dentro de Flate: se lee dos veces con %d hilos", 1 + v % 8);
             COMPROBAR(d->adl_vivos == 0, "JPEG dentro de Flate: quedan %d bytes apartados", (int)d->adl_vivos);
             COMPROBAR(v == 0 || memcmp(una, otra, sizeof(una)) == 0, "JPEG dentro de Flate, %d: distinto con %d hilos", k, 1 + v % 8);
             bp_close(d);
         }
-        COMPROBAR((cogidas > 0) == (k == 0), "JPEG dentro de Flate, %d: se cogen %d adelantados", k, (int)cogidas);
+        if (k == 0) comprobar_adelanto(&p, 3, "JPEG dentro de Flate", 2, 0);
         if (k == 0) memcpy(primera, una, sizeof(una));
         else COMPROBAR(memcmp(primera, una, sizeof(una)) == 0, "JPEG dentro de Flate: con ceros detrás sale otra cosa");
         pdf_liberar(&p);
@@ -266,17 +323,15 @@ static void comprobar_pequenas(void) {
         free(z.b);
     }
     pdf_acabar(&p);
-    uint64_t cogidas = 0;
     for (int v = 0; v < 15; v++) {
         bp_doc *d = pdf_abrir(&p);
         dibujar(d, 0, LADO, LADO, 1 + v % 8, v ? otra : una);
         bp_adelanto_esperar(d);
-        cogidas += d->adl_cogidas;
         COMPROBAR(d->adl_vivos == 0, "pequeñas: quedan %d bytes apartados", (int)d->adl_vivos);
         COMPROBAR(v == 0 || memcmp(una, otra, sizeof(una)) == 0, "pequeñas: distinto con %d hilos", 1 + v % 8);
         bp_close(d);
     }
-    COMPROBAR(cogidas > 0, "pequeñas: no se adelanta ninguna");
+    comprobar_adelanto(&p, 3, "pequeñas", CUANTAS, 0);
     pdf_liberar(&p);
 }
 
@@ -307,17 +362,17 @@ int main(void) {
         bp_close(doc);
     }
     COMPROBAR(memcmp(sola[0], sola[1], sizeof(sola[0])) != 0 && memcmp(sola[1], sola[2], sizeof(sola[0])) != 0, "páginas iguales");
-    uint64_t cogidas = 0;
     for (int vuelta = 0; vuelta < 12; vuelta++) {
         for (int i = 0; i < PAGINAS; i++) {
             bp_doc *doc = pdf_abrir(&p);
             dibujar(doc, i, LADO, LADO, 2 + vuelta % 7, otra);
-            cogidas += doc->adl_cogidas;
             bp_close(doc); /* quizá con alguna a medias */
             COMPROBAR(memcmp(otra, sola[i], sizeof(otra)) == 0, "página %d, %d hilos: distinta", i, 2 + vuelta % 7);
         }
     }
-    COMPROBAR(cogidas > 0, "no se ha adelantado ninguna");
+    static const uint64_t usadas[PAGINAS] = {5, 5, 1, 5}, tiradas[PAGINAS] = {1, 0, 0, 1}; /* la máscara de /D da más de lo que dice */
+    for (int i = 0; i < PAGINAS; i++) comprobar_adelanto(&p, 7 + IMAGENES + 2 * i, "página de varias", usadas[i], tiradas[i]);
+    comprobar_pagina(&p);
     bp_doc *doc = pdf_abrir(&p);
     quien q[4];
     pthread_t t[4];
