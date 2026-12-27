@@ -12,6 +12,7 @@
 #pragma once
 
 #include <pthread.h>
+#include "kripta_reserva.h" /* bp_hilo_lanzar */
 
 #if defined(__APPLE__)
 #include <pthread/qos.h>
@@ -40,9 +41,9 @@ static inline void bp_hilo_ir_detras(void) { (void)pthread_set_qos_class_self_np
 /* pthread_create con la clase del que llama. attr: NULL o los atributos que pide el sitio. */
 static inline int bp_hilo_crear(pthread_t *th, pthread_attr_t *attr, void *(*fn)(void *), void *arg) {
     pthread_attr_t propio, *a = attr ? attr : &propio;
-    if (attr == NULL && pthread_attr_init(&propio) != 0) return pthread_create(th, NULL, fn, arg);
+    if (attr == NULL && pthread_attr_init(&propio) != 0) return bp_hilo_lanzar(th, NULL, fn, arg);
     (void)pthread_attr_set_qos_class_np(a, qos_class_self(), 0);
-    int rc = pthread_create(th, a, fn, arg);
+    int rc = bp_hilo_lanzar(th, a, fn, arg);
     if (attr == NULL) pthread_attr_destroy(&propio);
     return rc;
 }
@@ -59,7 +60,7 @@ static inline bp_hilo_antes bp_hilo_subir(void) { return 0; }
 static inline void bp_hilo_volver(bp_hilo_antes a) { (void)a; }
 static inline void bp_hilo_ir_detras(void) {}
 static inline int bp_hilo_crear(pthread_t *th, pthread_attr_t *attr, void *(*fn)(void *), void *arg) {
-    return pthread_create(th, attr, fn, arg);
+    return bp_hilo_lanzar(th, attr, fn, arg);
 }
 static inline void kp16_qos_alta(void) {}
 #endif

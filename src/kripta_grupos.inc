@@ -173,7 +173,7 @@ static bool bp_grupo_funde(bp_doc *doc, bp_arena *arena, const bp_val *res, int 
                 break;
             }
             /* con unos /Resources que ahora no se pueden leer no se sabe */
-            if (!sub && num && !(c && bp_dict_get(od, "Resources")) && !bp_dec_agotada(doc))
+            if (!sub && num && !(c && bp_dict_get(od, "Resources")) && !bp_dec_dudar(doc))
                 __atomic_fetch_or(&hojas[num], (uint8_t)(1u << c), __ATOMIC_RELAXED);
             if (sub && bp_grupo_funde(doc, arena, sub, presupuesto, prof + 1, patrones)) return true;
         }
@@ -282,7 +282,7 @@ static bool bp_grupo_gs_funde(bp_doc *doc, bp_arena *arena, bp_val *v) {
     if (antes) return antes == 16u;
     const bp_val *o = bp_resolve(doc, arena, v);
     const bool funde = o && o->type == BP_VAL_DICT && bp_grupo_bm_funde(bp_dict_get_resolved(doc, arena, o, "BM"));
-    if (memo && o && !bp_dec_agotada(doc)) __atomic_fetch_or(&memo[v->u.ref.num], (uint8_t)(funde ? 16u : 1u), __ATOMIC_RELAXED);
+    if (memo && o && !bp_dec_dudar(doc)) __atomic_fetch_or(&memo[v->u.ref.num], (uint8_t)(funde ? 16u : 1u), __ATOMIC_RELAXED);
     return funde;
 }
 
@@ -360,7 +360,7 @@ static bool bp_patron_funde(bp_doc *doc, const bp_val *stm) {
     bp_arena_init(&t, 4096);
     const bool r = bp_patron_funde_dentro(doc, &t, bp_dict_get_resolved(doc, &t, stm->u.stream.dict, "Resources"), &presupuesto, 0);
     bp_arena_free(&t);
-    if (memo && !bp_dec_agotada(doc)) bp_grupo_apuntar(memo, num, 0xf0, r ? BP_PATRON_SI : BP_PATRON_NO);
+    if (memo && !bp_dec_dudar(doc)) bp_grupo_apuntar(memo, num, 0xf0, r ? BP_PATRON_SI : BP_PATRON_NO);
     return r;
 }
 
@@ -376,7 +376,7 @@ static bool bp_patron_citado(bp_doc *doc, bp_val *v) {
     const bool mosaico = o && o->type == BP_VAL_STREAM;
     const bool r = mosaico && bp_patron_funde(doc, o);
     bp_arena_free(&t);
-    if (memo && o && !mosaico) bp_grupo_apuntar(memo, num, 0xf0, BP_PATRON_NO);
+    if (memo && o && !mosaico && !bp_dec_dudar(doc)) bp_grupo_apuntar(memo, num, 0xf0, BP_PATRON_NO);
     return r;
 }
 
@@ -428,7 +428,7 @@ static bool bp_grupo_knockout_sobra(bp_doc *doc, const bp_val *form_stm) {
     bp_arena_init(&t, 4096);
     const bool sobra = bp_grupo_opaco(doc, &t, bp_dict_get_resolved(doc, &t, form_stm->u.stream.dict, "Resources"), &presupuesto, 0);
     bp_arena_free(&t);
-    if (memo && !bp_dec_agotada(doc)) bp_grupo_apuntar(memo, num, NO | SI, sobra ? SI : NO);
+    if (memo && !bp_dec_dudar(doc)) bp_grupo_apuntar(memo, num, NO | SI, sobra ? SI : NO);
     return sobra;
 }
 
@@ -464,7 +464,7 @@ static int bp_grupo_modo(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, c
             int presupuesto = BP_GRUPO_MAX_RECURSOS;
             visto = bp_grupo_funde(doc, arena, form_res, &presupuesto, 0, NULL) ? MUCHOS_SI : MUCHOS_NO;
         }
-        if (memo && visto != antes && !bp_dec_agotada(doc)) bp_grupo_apuntar(memo, num, 0x0f, visto);
+        if (memo && visto != antes && !bp_dec_dudar(doc)) bp_grupo_apuntar(memo, num, 0x0f, visto);
         funde = visto == SI || (g && visto == MUCHOS_SI);
     }
     return (funde ? BP_GRUPO_NO_AISLADO : 0) | (knockout ? BP_GRUPO_KNOCKOUT : 0);

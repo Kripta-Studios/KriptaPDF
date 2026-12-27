@@ -17,7 +17,7 @@
 #if (defined(__GLIBC__) || defined(__APPLE__)) && !defined(ANALIZADOR)
 #define FALLA_MEMORIA 1
 #include <errno.h>
-
+/* Los nombres van entre paréntesis porque son macros en kripta_reserva.h. */
 #if defined(__APPLE__)
 #include <malloc/malloc.h>
 #define PEDIR(n) malloc_zone_malloc(malloc_default_zone(), n)
@@ -41,9 +41,9 @@ static bool falla(size_t n) {
     return true;
 }
 
-void *malloc(size_t n) { return falla(n) ? NULL : PEDIR(n); }
-void *calloc(size_t a, size_t b) { return falla(a * b) ? NULL : LIMPIO(a, b); }
-void *realloc(void *p, size_t n) { return falla(n) ? NULL : OTRO(p, n); }
+void *(malloc)(size_t n) { return falla(n) ? NULL : PEDIR(n); }
+void *(calloc)(size_t a, size_t b) { return falla(a * b) ? NULL : LIMPIO(a, b); }
+void *(realloc)(void *p, size_t n) { return falla(n) ? NULL : OTRO(p, n); }
 #else
 #define FALLA_MEMORIA 0
 #endif

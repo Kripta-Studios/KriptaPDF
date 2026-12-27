@@ -264,6 +264,7 @@ static bool bp_muestras_de(bp_doc *doc, bp_arena *arena, const bp_val *stm, cons
     const bool cogida = holgada && bp_adl_coger(doc, &k, info->is_dct, m, &aparte);
     if (!cogida && (!repetida || !holgada)) return bp_muestras_leer(doc, arena, stm, info, mascara, clave, hilos, filas, m);
     bool vale = cogida;
+    const unsigned reservas = bp_reserva_faltas();
     if (!cogida) {
         bp_cuenta *const antes = bp_cuenta_hilo;
         bp_cuenta_hilo = &aparte;
@@ -277,7 +278,7 @@ static bool bp_muestras_de(bp_doc *doc, bp_arena *arena, const bp_val *stm, cons
     bp_dec_cobrar(doc, &aparte);
     k.de_pagina = aparte.dec_pagina;
     k.de_imagenes = aparte.dec_imagenes;
-    if (vale && repetida && !bp_cuenta_perdida(doc)) bp_img_guardar(doc, &k, m);
+    if (vale && repetida && !bp_cuenta_perdida(doc) && (cogida ? !bp_reserva_a_medias() : bp_reserva_faltas() == reservas)) bp_img_guardar(doc, &k, m);
     return vale;
 }
 

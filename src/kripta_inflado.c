@@ -19,6 +19,7 @@
 #include "kripta_x86.h"
 #ifdef KRIPTA_K7
 #include <libdeflate.h>
+#include "kripta_reserva.h"
 #define INF_ADLER(a, p, n) libdeflate_adler32((a), (p), (n))
 #define INF_LISTO() ((void)bp_libdeflate_lista())
 #else

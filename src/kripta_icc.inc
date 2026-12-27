@@ -37,7 +37,7 @@ typedef struct icc_perfil {
 struct kripta_icc {
     size_t bytes;
     int n;              /* objetos del documento al leer el primero */
-    int dudas;          /* flujos que no se pudieron leer sin saber si fue por la memoria */
+    unsigned falla;     /* la última página (bp_reserva.pagina) a la que le ha faltado memoria para uno: no intenta más. Con doc->icc_mu */
     icc_perfil *todos;  /* en lista: para soltarlos, y para los de un número mayor, que solo da un fichero reparado después */
     icc_perfil *de[];   /* por el número de su objeto */
 };
@@ -426,6 +426,8 @@ static const icc_perfil *icc_nuevo(bp_doc *doc, bp_arena *arena, const bp_val *s
         if (t) t->n = n_obj;
     }
     float *curva = (float *)malloc(3u * (CAL_CURVA + 2) * sizeof(float));
+    const unsigned reservas = bp_reserva_faltas();
+    const size_t antes = t ? t->bytes : 0;
     icc_perfil *p = NULL;
     if (t && curva) {
         kripta_cal cal;
@@ -438,7 +440,7 @@ static const icc_perfil *icc_nuevo(bp_doc *doc, bp_arena *arena, const bp_val *s
         const size_t suyo = ICC_SUELTOS + (size_t)ICC_VECES * s->u.stream.data_len, cabe = suyo < queda ? suyo : queda;
         if (vale && n == 3) p = icc_de_tablas(d, largo, cabe, &bytes);
         if (vale && n == 4) p = icc_de_tintas(d, largo, cabe, &bytes);
-        const bool falta = !p && (arena->falta || (bytes > 0 && bytes <= cabe) || (!d && t->dudas++ < 2));
+        const bool falta = !p && (bp_reserva_faltas() != reservas || bp_cuenta_perdida(doc));
         if (p && n == 4) {
             t->bytes += bytes;
         } else if (p) {
@@ -461,6 +463,12 @@ static const icc_perfil *icc_nuevo(bp_doc *doc, bp_arena *arena, const bp_val *s
             p->cal = cal;
             t->bytes += sizeof(*p) + lc;
         }
+        if (p && bp_reserva_faltas() != reservas) { /* puede no ser el suyo: esta página se queda sin él, y la siguiente lo vuelve a leer */
+            t->bytes = antes;
+            free(p);
+            p = NULL;
+        }
+        if (!p) t->falla = bp_reserva_hilo.pagina;
         if (p) {
             p->obj = s->u.stream.obj_num;
             p->sig = t->todos;
@@ -468,6 +476,7 @@ static const icc_perfil *icc_nuevo(bp_doc *doc, bp_arena *arena, const bp_val *s
             if (p->obj < t->n) __atomic_store_n(&t->de[p->obj], p, __ATOMIC_RELEASE);
         }
     }
+    if (t && !curva) t->falla = bp_reserva_hilo.pagina;
     free(curva);
     __atomic_store_n(&doc->icc, t, __ATOMIC_RELEASE);
     return p;
@@ -496,7 +505,8 @@ static const icc_perfil *icc_de(bp_doc *doc, bp_arena *arena, const bp_val *cs) 
     if (!p && !bp_dec_agotada(doc)) { /* si lo está, esta página se queda sin él, y las demás lo leerán */
         pthread_mutex_lock(&doc->icc_mu);
         p = icc_buscar(doc->icc, s->u.stream.obj_num);
-        if (!p) p = icc_nuevo(doc, arena, s, n);
+        if (!p && doc->icc && doc->icc->falla && doc->icc->falla == bp_reserva_hilo.pagina) bp_reserva_falto(); /* lo que se esté haciendo con él, tampoco vale para otra */
+        else if (!p) p = icc_nuevo(doc, arena, s, n);
         pthread_mutex_unlock(&doc->icc_mu);
     }
     return p;

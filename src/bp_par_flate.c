@@ -42,6 +42,7 @@
 #endif
 
 #include "kripta_inflado.h"
+#include "kripta_reserva.h"
 #include "kripta_prioridad.h"
 
 #define PF_MAX_THREADS        32

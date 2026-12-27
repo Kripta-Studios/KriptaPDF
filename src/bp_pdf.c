@@ -148,11 +148,15 @@ static void *bp_vm_alloc(size_t sz) {
     if (sz == 0) sz = 4096;
 #ifdef _WIN32
     void *p = VirtualAlloc(NULL, sz, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-    if (!p) errno = ENOMEM; /* como mmap: lo mira resolve_unscanned_tree_node */
+    if (!p) {
+        errno = ENOMEM; /* como mmap: lo mira resolve_unscanned_tree_node */
+        bp_reserva_falto();
+    }
     return p;
 #else
     void *p = mmap(NULL, sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    return (p == MAP_FAILED) ? NULL : p;
+    if (p == MAP_FAILED) { bp_reserva_falto(); return NULL; }
+    return p;
 #endif
 }
 
@@ -1060,7 +1064,12 @@ static bool decode_objstm(bp_doc *doc, int stm_num, int hasta, bp_objstm_slot *o
     bp_cuenta *const cuenta = bp_cuenta_de(doc);
     const int64_t antes = __atomic_load_n(&cuenta->dec_objstm, __ATOMIC_RELAXED);
     bp_cuenta aparte = {.dec_pagina = antes, .dec_objstm = antes}, *const fuera = bp_cuenta_abrir(&aparte);
-    const bool bien = decode_objstm_cobrado(doc, stm_num, hasta, out_slot);
+    const unsigned faltas = bp_faltas;
+    bool bien = decode_objstm_cobrado(doc, stm_num, hasta, out_slot);
+    if (bien && bp_faltas != faltas) { /* se queda guardado, y puede estar a medias */
+        free_objstm_slot(out_slot);
+        bien = false;
+    }
     bp_cuenta_abrir(fuera);
     __atomic_add_fetch(&cuenta->dec_objstm, aparte.dec_pagina - antes + aparte.dec_objstm - antes, __ATOMIC_RELAXED);
     bp_cuenta_pasar(&aparte);
@@ -6080,10 +6089,12 @@ typedef struct { enum { BP_CAJA, BP_MARCADORES, BP_ANOTACIONES } que; bp_doc *do
 static void *bp_consultar(void *arg) {
     bp_consulta *c = arg;
     bp_cuenta cuenta = {0}, *const fuera = bp_cuenta_abrir(&cuenta);
+    const bp_reserva reserva = bp_reserva_pagina(); /* lo que se recuerde en el documento mira si le ha faltado memoria */
     if (c->doc && !bp_fichero_entero(c->doc)) c->r = -1;
     else if (c->que == BP_CAJA) c->r = bp_pagina_caja(c->doc, c->num, c->salida);
     else if (c->que == BP_MARCADORES) c->r = bp_pagina_marcadores(c->doc, c->salida, c->n, c->num);
     else c->r = bp_pagina_anotaciones(c->doc, c->num, c->salida, c->n);
+    bp_reserva_hilo = reserva;
     bp_cuenta_abrir(fuera);
     if (cuenta.sin_pila && c->r == 0) { /* a medias, no */
         if (c->que == BP_MARCADORES) bp_free_outlines(*(bp_outline_item **)c->salida, *c->n);

@@ -47,14 +47,14 @@ bool bp_path_grow_pts(bp_path *p, int extra) {
         size_t map_bytes = (new_bytes + page_sz - 1u) & ~(page_sz - 1u);
         if (p->pts_mmap_bytes > 0) {
             void *np = mremap(p->pts, p->pts_mmap_bytes, map_bytes, MREMAP_MAYMOVE);
-            if (np == MAP_FAILED) return false;
+            if (np == MAP_FAILED) { bp_reserva_falto(); return false; }
             p->pts = (bp_pt *)np;
             p->pts_mmap_bytes = map_bytes;
             p->pt_cap = (int)(map_bytes / sizeof(bp_pt));
             return true;
         } else {
             void *np = mmap(NULL, map_bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-            if (np == MAP_FAILED) return false;
+            if (np == MAP_FAILED) { bp_reserva_falto(); return false; }
             if (p->pts && p->pt_len > 0) {
                 memcpy(np, p->pts, (size_t)p->pt_len * sizeof(bp_pt));
             }

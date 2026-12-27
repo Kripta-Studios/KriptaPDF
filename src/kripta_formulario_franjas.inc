@@ -979,7 +979,7 @@ static bool bp_fj_compone(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, 
     const bool si = datos && n > 0 && bp_fj_solo_ops(doc, arena, datos, n, form_res, false) >= 2;
     bool hay_do = !datos;
     for (size_t i = 0; !hay_do && i + 1 < n; i++) hay_do = datos[i] == 'D' && datos[i + 1] == 'o';
-    if (memo && !hay_do && !bp_dec_agotada(doc)) __atomic_fetch_or(&memo[num], 32u, __ATOMIC_RELAXED);
+    if (memo && !hay_do && !bp_dec_dudar(doc)) __atomic_fetch_or(&memo[num], 32u, __ATOMIC_RELAXED);
     free(datos);
     return si;
 }

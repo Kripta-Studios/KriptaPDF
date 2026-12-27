@@ -12,6 +12,7 @@
 #include <math.h>
 #include <stdatomic.h>
 #include <stdlib.h>
+#include "kripta_reserva.h"
 #include <string.h>
 
 /* ------------------------------------------------------------------------------------------ topes */

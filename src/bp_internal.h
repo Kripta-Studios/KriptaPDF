@@ -20,6 +20,7 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <errno.h>
 #include <io.h>
 #include <fcntl.h>
 static inline int64_t bp_pread_fd(int fd, uint8_t *dst, size_t want, uint64_t off) {
@@ -60,12 +61,22 @@ static inline HANDLE bp_abrir_lectura(const char *ruta) {
     SetLastError(e);
     return h;
 }
-/* Proyecta un fichero entero en memoria, solo para leer (NULL si no existe, está vacío o pasa de `tope`). */
+/* Proyecta un fichero entero en memoria, solo para leer (NULL si no existe, está vacío o pasa de `tope`). Si no se puede porque al proceso le
+ * faltan memoria o descriptores, lo cuenta como una reserva fallida y deja errno en ENOMEM: con ellos puede estar. */
 static inline const uint8_t *bp_proyectar_lectura(const char *ruta, size_t tope, size_t *n_out) {
     *n_out = 0;
     HANDLE fh = bp_abrir_lectura(ruta);
-    if (fh == INVALID_HANDLE_VALUE) return NULL;
+    if (fh == INVALID_HANDLE_VALUE) {
+        const DWORD e = GetLastError();
+        if (e == ERROR_TOO_MANY_OPEN_FILES || e == ERROR_NOT_ENOUGH_MEMORY || e == ERROR_OUTOFMEMORY || e == ERROR_NO_SYSTEM_RESOURCES ||
+            e == ERROR_COMMITMENT_LIMIT || e == ERROR_NOT_ENOUGH_QUOTA) {
+            errno = ENOMEM;
+            bp_reserva_falto();
+        }
+        return NULL;
+    }
     LARGE_INTEGER sz;
+    bool falto = false;
     const uint8_t *p = NULL;
     if (GetFileSizeEx(fh, &sz) && sz.QuadPart > 0 && (uint64_t)sz.QuadPart <= (uint64_t)tope) {
         HANDLE hmap = CreateFileMappingA(fh, NULL, PAGE_READONLY, 0, 0, NULL);
@@ -74,8 +85,13 @@ static inline const uint8_t *bp_proyectar_lectura(const char *ruta, size_t tope,
             CloseHandle(hmap);
         }
         if (p) *n_out = (size_t)sz.QuadPart;
+        else falto = true;
     }
     CloseHandle(fh);
+    if (falto) {
+        errno = ENOMEM;
+        bp_reserva_falto();
+    }
     return p;
 }
 static inline void bp_soltar_proyeccion(const uint8_t *p, size_t n) {
@@ -101,18 +117,34 @@ static inline int64_t bp_pread_fd(int fd, uint8_t *dst, size_t want, uint64_t of
     }
     return (int64_t)done;
 }
-/* Proyecta un fichero entero en memoria, solo para leer (NULL si no existe, está vacío o pasa de `tope`). */
+/* Proyecta un fichero entero en memoria, solo para leer (NULL si no existe, está vacío o pasa de `tope`). Si no se puede porque al proceso le
+ * faltan memoria o descriptores, lo cuenta como una reserva fallida y deja errno en ENOMEM: con ellos puede estar. */
 static inline const uint8_t *bp_proyectar_lectura(const char *ruta, size_t tope, size_t *n_out) {
     *n_out = 0;
     int fd = open(ruta, O_RDONLY);
-    if (fd < 0) return NULL;
+    if (fd < 0) {
+        if (errno == ENOMEM || errno == EMFILE || errno == ENFILE || errno == EAGAIN) {
+            errno = ENOMEM;
+            bp_reserva_falto();
+        }
+        return NULL;
+    }
     struct stat st;
     void *p = MAP_FAILED;
+    errno = 0;
     if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0 && (uint64_t)st.st_size <= (uint64_t)tope) {
         p = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
     }
+    const int fallo = errno;
     close(fd);
-    if (p == MAP_FAILED) return NULL;
+    errno = fallo;
+    if (p == MAP_FAILED) {
+        if (errno == ENOMEM || errno == EAGAIN || errno == ENFILE) {
+            errno = ENOMEM;
+            bp_reserva_falto();
+        }
+        return NULL;
+    }
     *n_out = (size_t)st.st_size;
     return (const uint8_t *)p;
 }
@@ -127,6 +159,7 @@ static inline void bp_soltar_proyeccion(const uint8_t *p, size_t n) {
 
 /* ==================== Arena / Memory Helpers ==================== */
 
+#include "kripta_reserva.h" /* malloc, calloc y realloc que cuentan lo que falla */
 typedef struct bp_arena_block {
     struct bp_arena_block *next;
     size_t used;
@@ -1129,6 +1162,9 @@ bool bp_dec_repetir(bp_doc *doc, size_t n);
 void bp_dec_cobrar(bp_doc *doc, const bp_cuenta *aparte);
 /* Como bp_dec_agotada, contando también las imágenes, que tienen su propio tope. */
 bool bp_dec_a_medias(bp_doc *doc);
+/* ¿Puede estar a medias lo que esta página averigua del documento? Entonces no se recuerda para las demás: ha gastado lo que puede
+ * descodificar, o le ha fallado una reserva (kripta_reserva.h). Con lo segundo se sigue leyendo. */
+static inline bool bp_dec_dudar(bp_doc *doc) { return bp_dec_agotada(doc) || bp_reserva_a_medias(); }
 /* El dec_pagina con que empieza una cuenta aparte que puede dar puede bytes. */
 int64_t bp_dec_para(const bp_doc *doc, int64_t puede);
 /* La cuenta de la página en la que trabaja este hilo, o NULL. La abre quien empieza la página, con una suya a cero, y al acabar
@@ -1162,6 +1198,13 @@ static inline void bp_cuenta_pasar(const bp_cuenta *aparte) {
 static inline bp_cuenta *bp_cuenta_de(bp_doc *doc) { return bp_cuenta_hilo ? bp_cuenta_hilo : &doc->cuenta; }
 /* ¿Ha faltado algo ya en esta cuenta? Lo que se carga con ella no se guarda para otras páginas. */
 static inline bool bp_cuenta_perdida(bp_doc *doc) { return __atomic_load_n(&bp_cuenta_de(doc)->sin_pila, __ATOMIC_RELAXED); }
+/* ¿Le ha faltado ya algo a la página de este hilo: una reserva, en él o en otro que trabaje para ella, o algo que se haya quedado sin pintar?
+ * Lo que se guarda para otra vez lo pregunta antes. Vale mientras dura la página, en cualquier hilo de los suyos; al acabarla lo dice
+ * bp_pagina_pedido.falta. Fuera de una página, false. */
+static inline bool bp_pagina_a_medias(void) {
+    const bp_cuenta *const c = bp_cuenta_hilo;
+    return bp_reserva_a_medias() || (c && (__atomic_load_n(&c->sin_pila, __ATOMIC_RELAXED) || __atomic_load_n(&c->dudosa, __ATOMIC_RELAXED)));
+}
 /* El principio de un flujo (kripta_flujo_inicio.inc). */
 typedef struct bp_inicio bp_inicio;
 bp_inicio *bp_inicio_abrir(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, size_t minimo);

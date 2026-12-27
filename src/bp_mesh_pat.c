@@ -4783,7 +4783,7 @@ static bp_pat_node *bp_parse_pattern_node(bp_doc *doc, bp_arena *arena, const bp
         if (!bp_pat_contenido(&L, stm_data, stm_len, res, &ini, 0)) cache->rechazado = true;
         free(stm_data);
         if (cache->rechazado) {
-            if (rechazado && bp_pat_culpa(cache, arena, depth) && !bp_dec_agotada(doc))
+            if (rechazado && bp_pat_culpa(cache, arena, depth) && !bp_dec_dudar(doc))
                 __atomic_store_n(rechazado, obj_num, __ATOMIC_RELAXED);
             return NULL;
         }
@@ -4806,7 +4806,7 @@ static bp_pat_node *bp_parse_pattern_node(bp_doc *doc, bp_arena *arena, const bp
     }
     if (!(node->pisadas <= BP_PAT_PISADAS) || bp_pat_lejos(node)) {
         cache->rechazado = true; /* demasiadas en cada punto, o demasiado lejos: mejor pintarlas una vez */
-        if (rechazado && bp_pat_culpa(cache, arena, depth) && !bp_dec_agotada(doc))
+        if (rechazado && bp_pat_culpa(cache, arena, depth) && !bp_dec_dudar(doc))
             __atomic_store_n(rechazado, obj_num, __ATOMIC_RELAXED);
         return NULL;
     }

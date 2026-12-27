@@ -35,6 +35,8 @@ const bp_kf_fuente *bp_kf_buscar(bp_doc *doc, const bp_val *resources, const cha
 /* Al empezar a dibujar una página de wpx x hpx píxeles: repone los presupuestos de la página (pasos para
  * construir contornos y pintura de texto). */
 void bp_kf_pagina(bp_doc *doc, int wpx, int hpx);
+/* Vuelve a dejar que se intente cargar lo que no se ha podido por falta de memoria. bp_kf_pagina ya lo hace. */
+void bp_kf_reintentar(bp_doc *doc);
 /* Pintura de texto por página, en unidades de trabajo del rasterizador: una unidad es lo que cuesta componer
  * un píxel de relleno en un hilo (unos 12 ns en un núcleo de eficiencia). Una cadena cuesta los
  * píxeles de su caja en el lienzo, BP_KF_COSTE_ARISTA por cada fila que cruza una de sus aristas y por el

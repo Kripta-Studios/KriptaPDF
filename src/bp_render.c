@@ -1628,7 +1628,7 @@ static uint8_t *bp_form_guardar(bp_doc *doc, const bp_form_falta *f, bool repeti
                                 int fuera, bp_hc_cierre *her, bool *owns_out) {
     __atomic_add_fetch(&doc->form_dibujadas, 1u, __ATOMIC_RELAXED);
     bool ficha = false;
-    uint8_t *hay = f->id && her->guardar ? bp_form_cache_llenar(doc, f, cw, ch, t, her, &ficha) : NULL;
+    uint8_t *hay = f->id && her->guardar && !bp_dec_a_medias(doc) ? bp_form_cache_llenar(doc, f, cw, ch, t, her, &ficha) : NULL;
     *owns_out = !hay && (repetida || ficha);
     if (ficha && !repetida) {
         bp_memo_validar_dentro(&f->memo);
@@ -3114,8 +3114,9 @@ static void bp_sombrear(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
                 return;
             }
             bp_surface ts = {surf->w, surf->h, srgba, false, NULL, surf->muestras};
+            const unsigned reservas = bp_reserva_faltas();
             bp_render_shading_type5(doc, arena, sh_val, ctm, NULL, 1.0f, BP_BM_NORMAL, &ts, num_threads);
-            if (obj_num > 0 && !tight_mem && !bp_dec_agotada(doc)) {
+            if (obj_num > 0 && !tight_mem && !bp_dec_agotada(doc) && bp_reserva_faltas() == reservas) {
                 cached = bp_sh_cache_insert(doc, obj_num, surf->w, surf->h, ctm, srgba, &owns);
             } else {
                 cached = srgba;
@@ -11365,7 +11366,11 @@ static int bp_k5_exec_contenido(bp_doc *doc, bp_arena *arena, const bp_val **stm
 static void bp_pedir_font_dir(bp_doc *doc, const bp_render_opts *opts) {
     if (!opts || !opts->font_dir || !opts->font_dir[0] || __atomic_load_n(&doc->font_dir, __ATOMIC_ACQUIRE)) return;
     pthread_mutex_lock(&doc->cache_mu);
-    if (!doc->font_dir) __atomic_store_n(&doc->font_dir, strdup(opts->font_dir), __ATOMIC_RELEASE);
+    if (!doc->font_dir) {
+        char *dir = strdup(opts->font_dir);
+        if (!dir) bp_reserva_falto(); /* serían otras fuentes */
+        __atomic_store_n(&doc->font_dir, dir, __ATOMIC_RELEASE);
+    }
     pthread_mutex_unlock(&doc->cache_mu);
 }
 
@@ -12154,9 +12159,13 @@ typedef struct { bp_doc *doc; bp_kf_lector *lector; int pagina; bp_text_span **s
 static void *bp_texto_leer(void *arg) {
     bp_lectura_pedido *t = arg;
     bp_cuenta cuenta = {0}, *const fuera = bp_cuenta_abrir(&cuenta);
+    const bp_reserva reserva = bp_reserva_pagina();
+    bp_kf_reintentar(t->doc);
     t->r = bp_extraer_texto(t->doc, t->lector, t->pagina, t->spans, t->n);
+    const bool falto = bp_reserva_a_medias(); /* un /ToUnicode sin leer, por ejemplo: saldría otro texto */
+    bp_reserva_hilo = reserva;
     bp_cuenta_abrir(fuera);
-    if (cuenta.sin_pila) { /* a medias, no */
+    if (cuenta.sin_pila || falto) { /* a medias, no */
         bp_free_text_spans(*t->spans, *t->n);
         *t->spans = NULL;
         *t->n = 0;
@@ -12377,6 +12386,7 @@ static int bp_pagina_dibujar(bp_doc *doc, int page_idx, int wpx, int hpx,
     bp_arena fa;
     bp_cuenta cuenta = {0}, *const fuera = bp_cuenta_abrir(&cuenta);
     const unsigned faltas = bp_faltas;
+    const bp_reserva reserva = bp_reserva_pagina();
     const bp_kf_recorte recorte_fuera = bp_kf_recorte_apartar();
     if (valida) {
         bp_kf_pagina(doc, wpx, hpx);
@@ -12406,15 +12416,27 @@ static int bp_pagina_dibujar(bp_doc *doc, int page_idx, int wpx, int hpx,
     bp_kf_recorte_volver(recorte_fuera);
     bp_cuenta_abrir(fuera);
     free(cuenta.letras);
-    *falta = cuenta.sin_pila || bp_faltas != faltas ? 2 : cuenta.dudosa ? 1 : 0;
+    *falta = cuenta.sin_pila || bp_faltas != faltas ? 2
+           : cuenta.dudosa || bp_reserva_a_medias() ? 1 : 0;
+    bp_reserva_hilo = reserva;
     return *falta == 2 ? -1 : r;
 }
 
+/* Lo que puede tardar repetirla con un hilo, en segundos: la primera vez, por sus hilos. Si es más, se queda como está y se dice: un
+ * documento hecho para tardar no cuesta el doble. */
+#define BP_REPETIR_HASTA 2.0
+static double bp_reloj(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (double)t.tv_sec + (double)t.tv_nsec * 1e-9;
+}
 typedef struct { bp_doc *doc; int pagina, wpx, hpx; const bp_render_opts *opts; uint8_t *rgba; int r, falta; } bp_pagina_pedido;
 static void *bp_pagina_hacer(void *arg) {
     bp_pagina_pedido *p = arg;
+    const double empieza = bp_reloj();
     p->r = bp_pagina_dibujar(p->doc, p->pagina, p->wpx, p->hpx, p->opts, p->rgba, &p->falta);
-    if (p->falta && bp_get_num_threads(p->doc, p->opts) > 1) { /* cada hilo pide lo suyo: con uno puede caber */
+    const int hilos = p->falta ? bp_get_num_threads(p->doc, p->opts) : 1;
+    if (hilos > 1 && (bp_reloj() - empieza) * hilos <= BP_REPETIR_HASTA) { /* cada hilo pide lo suyo: con uno puede caber */
         bp_render_opts uno = {0};
         if (p->opts) uno = *p->opts;
         uno.num_threads = 1;

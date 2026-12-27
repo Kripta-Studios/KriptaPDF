@@ -216,7 +216,7 @@ static bool bp_form_hoja_directa(bp_doc *doc, bp_arena *arena, const bp_val *stm
         v = hoja ? (uint64_t)h->cruces << 40 | (uint64_t)h->tramos << 20 | (uint64_t)(n + 1u) : 1u;
         free(h);
         free(d);
-        if (!bp_dec_agotada(doc)) __atomic_store_n(&tabla[num], v, __ATOMIC_RELAXED); /* si lo está, puede no haberlo leído entero */
+        if (!bp_dec_dudar(doc)) __atomic_store_n(&tabla[num], v, __ATOMIC_RELAXED); /* si lo está, puede no haberlo leído entero */
     }
     if (v == 1u) return false;
     const double parte = w * h / pagina + (double)((v & 0xFFFFFu) - 1u) / BP_FORM_HOJAS_BYTES;

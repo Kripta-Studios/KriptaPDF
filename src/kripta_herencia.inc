@@ -210,13 +210,13 @@ static unsigned bp_her_usa(bp_doc *doc, bp_arena *arena, const bp_val *stm, int 
             free(d);
         }
         l->alto++;
-        if (v && l->cabe && !bp_dec_agotada(doc))
+        if (v && l->cabe && !bp_dec_dudar(doc))
             __atomic_store_n(v, (uint64_t)num << BP_HER_NUM | (uint64_t)usa << 16 | (uint64_t)l->alto << 12 | (uint64_t)(l->coste - antes),
                              __ATOMIC_RELAXED);
     }
     if (nivel + l->alto > BP_HER_NIVELES || l->coste > BP_HER_LEER_TOTAL) l->cabe = false;
     if (l->cabe) return usa;
-    if (v && nivel == 0 && !(u && u >> BP_HER_NUM == (uint64_t)num) && !bp_dec_agotada(doc)) /* ni él ni quien lo incluya caben */
+    if (v && nivel == 0 && !(u && u >> BP_HER_NUM == (uint64_t)num) && !bp_dec_dudar(doc)) /* ni él ni quien lo incluya caben */
         __atomic_store_n(v, (uint64_t)num << BP_HER_NUM | (uint64_t)BP_HER_TODO << 16 | BP_HER_NO_CABE << 12, __ATOMIC_RELAXED);
     return BP_HER_TODO;
 }

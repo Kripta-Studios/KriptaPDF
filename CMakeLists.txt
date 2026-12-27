@@ -34,6 +34,7 @@ add_library(kret_pdf_engine
     src/kripta_jbig2.c
     src/kripta_jpx.c
     src/kripta_pila.c
+    src/kripta_reserva.c
     src/kripta_x86.c
 )
 add_library(kret_pdf_engine::kret_pdf_engine ALIAS kret_pdf_engine)

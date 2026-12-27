@@ -48,6 +48,7 @@ static void *(*bp_v4p_fn)(void *);
 static char *bp_v4p_base;
 static size_t bp_v4p_tam;
 static int bp_v4p_n, bp_v4p_sig, bp_v4p_pend;
+static bp_reserva bp_v4p_reserva; /* la página de quien reparte (kripta_reserva.h) */
 static int bp_v4p_clase;              /* prioridad del hilo que reparte (bp_hilo_clase) */
 
 static void *bp_v4p_trabajador(void *arg);
@@ -95,6 +96,7 @@ static void *bp_v4p_trabajador(void *arg) {
         void *a = bp_v4p_base + (size_t)i * bp_v4p_tam;
         int avisos = despierta ? bp_v4p_avisos(BP_V4P_CADENA) : 0;
         const int pide = bp_v4p_clase;
+        bp_reserva_hilo = bp_v4p_reserva;
         pthread_mutex_unlock(&bp_v4p_mu);
         while (avisos-- > 0) pthread_cond_signal(&bp_v4p_cv_hay);
         /* Cada reparto corre con la prioridad de quien lo pide, sea más alta o más baja. Se mira la que tiene el hilo: una
@@ -156,6 +158,7 @@ void bp_v4_lanzar(void *(*fn)(void *), void *base, size_t tam, int n) {
         return;
     }
     bp_v4p_clase = clase;
+    bp_v4p_reserva = bp_reserva_hilo;
     bp_v4p_fn = fn;
     bp_v4p_base = b;
     bp_v4p_tam = tam;

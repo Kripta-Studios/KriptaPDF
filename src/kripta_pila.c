@@ -84,7 +84,7 @@ static bool bp_pila_crecer(size_t n) {
     }
     const size_t prueba = n + (n < (size_t)256 << 10 ? n : (size_t)256 << 10);
     void *p = mmap(NULL, prueba, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (p == MAP_FAILED) return false;
+    if (p == MAP_FAILED) { bp_reserva_falto(); return false; }
     munmap(p, prueba);
     bp_pila_tocar(n);
     hasta = aqui - n;
@@ -114,6 +114,7 @@ static bool bp_pila_cabe(size_t n) {
 bool bp_pila_para_objetos(void) {
     if (bp_pila_cabe(BP_PILA_HOJA)) return true;
     bp_pila_falta = true;
+    bp_faltas++;
     if (bp_cuenta_hilo) __atomic_store_n(&bp_cuenta_hilo->sin_pila, true, __ATOMIC_RELAXED);
     return false;
 }

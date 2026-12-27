@@ -197,7 +197,7 @@ static bool bp_oc_nunca(const bp_doc *doc, const bp_val *v) {
 
 static void bp_oc_apuntar(bp_doc *doc, const bp_val *v, int bits) {
     const int num = bp_oc_numero(doc, v);
-    if (num && !bp_dec_agotada(doc)) __atomic_or_fetch(&doc->oc_memo[num], (uint8_t)bits, __ATOMIC_RELAXED);
+    if (num && !bp_dec_dudar(doc)) __atomic_or_fetch(&doc->oc_memo[num], (uint8_t)bits, __ATOMIC_RELAXED);
 }
 
 /* ¿Está el nombre s en /Intent, que es un nombre o una lista? Si falta, es /View. */
@@ -375,6 +375,6 @@ void bp_oc_revisar(bp_doc *doc, bp_arena *arena, const bp_val *resources) {
         __atomic_store_n(&doc->oc_activo, true, __ATOMIC_RELAXED);
         return;
     }
-    if (memo && BP_OC_PUEDE(cuenta)) __atomic_or_fetch(memo, (uint8_t)BP_OC_VISTO, __ATOMIC_RELAXED);
+    if (memo && BP_OC_PUEDE(cuenta) && !bp_reserva_a_medias()) __atomic_or_fetch(memo, (uint8_t)BP_OC_VISTO, __ATOMIC_RELAXED);
 #undef BP_OC_PUEDE
 }

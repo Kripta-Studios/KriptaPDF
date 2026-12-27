@@ -169,12 +169,12 @@ static size_t bp_rep_rescatar(bp_doc *doc, int num) {
     if (doc->cifra || !doc->abierto) return SIZE_MAX;
     pthread_mutex_lock(&uno);
     if (!doc->rescatado) {
-        doc->rescatado = true;
         bp_rep r = {0};
-        r.rescate = (uint64_t *)calloc((size_t)doc->xref_cap, sizeof(uint64_t));
+        r.rescate = (uint64_t *)bp_o_falta(calloc((size_t)doc->xref_cap, sizeof(uint64_t)));
         r.rescate_n = doc->xref_cap;
         if (r.rescate) {
             bp_rep_recorrer(doc, &r);
+            doc->rescatado = true; /* sin memoria, se intenta la próxima vez */
             doc->rescate = r.rescate;
             doc->rescate_n = r.rescate_n;
         }
@@ -319,7 +319,7 @@ static const bp_rep_lista *bp_rep_vivos(bp_doc *doc) {
         }
     }
     pthread_mutex_unlock(&uno);
-    return l;
+    return (const bp_rep_lista *)bp_o_falta(l);
 }
 
 /* f sin el salto de línea que tenga justo delante. */

@@ -1142,14 +1142,14 @@ static const tt_maquina *tt_maquina_de(const kfp_fuente *f) {
     const tt_maquina *m = __atomic_load_n(&w->maq, __ATOMIC_ACQUIRE);
     if (!m) {
         long quedan = TT_MAX_INSTR_MIRAR;
-        errno = 0;
+        const unsigned reservas = bp_reserva_faltas();
         tt_maquina *n = tt_maquina_nueva(f, &quedan);
         const bool vale = n && tt_se_monta(f, n, &quedan);
-        __atomic_store_n(&w->preparar, TT_MAX_INSTR_MIRAR - quedan, __ATOMIC_RELAXED); /* a todos les sale lo mismo */
-        if (!vale && errno == ENOMEM) { /* no se sabe: la siguiente letra la vuelve a pedir */
+        if (bp_reserva_faltas() != reservas) { /* no se recuerda: con memoria puede tenerla */
             tt_maquina_liberar(n);
             return NULL;
         }
+        __atomic_store_n(&w->preparar, TT_MAX_INSTR_MIRAR - quedan, __ATOMIC_RELAXED); /* a todos les sale lo mismo */
         const tt_maquina *nueva = vale ? n : &TT_NINGUNA;
         if (__atomic_compare_exchange_n(&w->maq, &m, nueva, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
             m = nueva;

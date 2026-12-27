@@ -18,7 +18,8 @@
 #define KF_MAX_TOTAL_BYTES ((size_t)256u << 20)
 #define KF_TOTAL_POR_BYTE 4u
 #define KF_MAX_TOTAL_TOPE ((size_t)2u << 30)
-#define KF_MAX_FALTAS 64 /* pasadas estas, lo que no se carga por falta de memoria no se intenta más en el documento */
+#define KF_MAX_MEDIAS ((size_t)32 << 20) /* lo que guarda un documento de las que se quedaron a medias, que solo valen en su página; pasado, ni en ella */
+#define KF_MAX_FALTAS 64 /* pasadas estas en una página, no intenta cargar más: se queda sin ello, y lo dice */
 #define KF_LIBRE_INSTRUCCIONES ((size_t)64u << 20)
 #define KF_MAX_CACHE_GLIFOS ((size_t)48u << 20) /* contornos guardados por programa */
 #define KF_MAX_CACHE_PLANOS ((size_t)32u << 20) /* contornos aplanados guardados por documento */
@@ -105,7 +106,7 @@ typedef struct kf_glifo {
     float x0, y0, x1, y1;
     int32_t coste;   /* pasos que costó construirla */
     uint32_t pagina; /* la última que la pagó (bp_cuenta.pagina), con __atomic */
-    bool a_medias;   /* faltó memoria al construirla: ni ella ni su contorno aplanado se guardan */
+    bool a_medias;   /* le faltó memoria: no se guarda, ni su contorno aplanado */
     const struct kf_plano *ultimo; /* el último contorno de la tabla de su programa que se ha usado, o NULL; con kf_prog.mu */
     uint8_t *ops;
     float *xy;
@@ -124,6 +125,7 @@ typedef struct kf_plano {
 
 typedef struct kf_prog {
     int obj_num;
+    unsigned reservas; /* bp_reserva_faltas al pedir el hueco */
     const uint8_t *datos;
     size_t n;
     bool proyectado; /* datos proyectados de un fichero (cara del sistema), no en el montón */
@@ -263,6 +265,11 @@ static bool kf_indice_poner(kf_indice *t, uint64_t k, int v) {
     return true;
 }
 
+static void kf_indice_vaciar(kf_indice *t) {
+    if (t->n > 0) memset(t->k, 0, t->cap * sizeof(*t->k));
+    t->n = 0;
+}
+
 static void kf_indice_liberar(kf_indice *t) {
     free(t->k);
     free(t->v);
@@ -287,7 +294,11 @@ struct bp_kf_cache {
     bool sistema_probada[KF_N_CARAS];
     bp_kf_fuente *defecto; /* para un Tf sin fuente en los recursos */
     bool defecto_probada;
-    int faltas; /* veces que no se ha cargado algo por falta de memoria, hasta KF_MAX_FALTAS */
+    unsigned defecto_falla; /* la última página (bp_reserva.pagina) a la que le ha faltado memoria para ella */
+    kf_indice fallan[2];    /* lo que se quedó a medias en una página (kf_fallo) -> posición en ent ([0]) o en progs ([1]), o -1 */
+    size_t medias;          /* bytes de eso, hasta KF_MAX_MEDIAS */
+    size_t antes_bytes, antes_instr; /* bytes y bytes_instr antes del último kf_prog_nuevo */
+    int faltas; /* veces que a la página no se le ha cargado algo por falta de memoria, hasta KF_MAX_FALTAS */
     bp_cuenta *cuenta; /* la del documento, para quien no está en una página (bp_cuenta_de) */
     struct kf_adelanto *ade; /* kripta_fuentes_adelantadas.inc; NULL si no hubo memoria */
 };
@@ -450,9 +461,48 @@ static void kf_falta(struct bp_kf_cache *c) {
     if (c->faltas < KF_MAX_FALTAS) c->faltas++;
 }
 
+/* Lo que se queda a medias, o no se carga, por falta de memoria, vale para la página que lo pidió y no se vuelve a intentar en ella: cada
+ * intento lo leería entero. Otra página no lo ve, y lo carga de nuevo. La clave lleva el número de la página. */
+static uint64_t kf_fallan_clave(uint64_t clave) {
+    const uint64_t k = clave ^ (uint64_t)bp_reserva_hilo.pagina << 33; /* las de los programas llegan al bit 32, y las de por nombre llevan el 63 */
+    return k ? k : 1u;
+}
+
+/* ¿Le ha fallado ya a esta página? En *v, dónde está lo que hay, o -1. */
+static bool kf_fallo(const kf_indice *t, uint64_t clave, int *v) {
+    if (t->n == 0 || bp_reserva_hilo.pagina == 0) return false;
+    const uint64_t k = kf_fallan_clave(clave);
+    const size_t i = kf_indice_hueco(t, k);
+    if (t->k[i] != k) return false;
+    *v = t->v[i];
+    return true;
+}
+
+static void kf_fallan_poner(struct bp_kf_cache *c, kf_indice *t, uint64_t clave, int v) {
+    if (bp_reserva_hilo.pagina == 0) return;
+    if (t->n >= 4096) kf_indice_vaciar(t);
+    if (!kf_indice_poner(t, kf_fallan_clave(clave), v)) c->faltas = KF_MAX_FALTAS; /* ni para apuntarlo: la página no carga ninguna más */
+}
+
+/* ¿Se ha buscado ya el programa de esa clave? En *p, el que hay, o NULL. */
+static bool kf_prog_ya(struct bp_kf_cache *c, uint64_t clave, kf_prog **p) {
+    int i = kf_indice_buscar(&c->prog_ind, clave);
+    if (i < 0) {
+        if (!kf_fallo(&c->fallan[1], clave, &i)) return false;
+        bp_reserva_falto(); /* la fuente que lo use también está a medias */
+        if (i < 0) kf_falta(c);
+    }
+    *p = i >= 0 && c->progs[i]->fp ? c->progs[i] : NULL;
+    return true;
+}
+
 /* Hueco nuevo en la lista de programas del documento (obj_num 0: no viene de un flujo). Quien lo pide acaba con kf_prog_acabar. */
 static kf_prog *kf_prog_nuevo(struct bp_kf_cache *c, int obj_num) {
     if (c->n_progs >= INT32_MAX / 2) return NULL;
+    if (c->faltas >= KF_MAX_FALTAS) {
+        bp_reserva_falto();
+        return NULL;
+    }
     if (c->n_progs >= c->cap_progs) {
         int nc = c->cap_progs ? c->cap_progs * 2 : 16;
         kf_prog **np = (kf_prog **)realloc(c->progs, (size_t)nc * sizeof(*np));
@@ -470,23 +520,17 @@ static kf_prog *kf_prog_nuevo(struct bp_kf_cache *c, int obj_num) {
     }
     p->obj_num = obj_num;
     p->doc = c;
+    p->reservas = bp_reserva_faltas();
     pthread_mutex_init(&p->mu, NULL);
+    c->antes_bytes = c->bytes;
+    c->antes_instr = c->bytes_instr;
     c->bytes += sizeof(kf_prog);
     c->progs[c->n_progs++] = p;
     return p;
 }
 
-/* Antes de mirar errno para otra cosa: si a la fuente que se está cargando ya le faltó memoria, que no se olvide. */
-static void kf_errno_aparte(struct bp_kf_cache *c) {
-    if (errno == ENOMEM) kf_falta(c);
-    errno = 0;
-}
-
-/* p no se abre por falta de memoria. Gastados los intentos del documento no se señala: sigue como si no la hubiera. */
-static void kf_prog_falto(kf_prog *p) {
-    p->sin_memoria = p->doc->faltas < KF_MAX_FALTAS;
-    errno = 0; /* la cuenta kf_prog_acabar */
-}
+/* p no se abre por falta de memoria. */
+static void kf_prog_falto(kf_prog *p) { p->sin_memoria = true; }
 
 /* Lo que pide memoria al buscar un programa va entre errno = 0 y esto. */
 static void kf_prog_mirar_memoria(kf_prog *p) {
@@ -494,16 +538,26 @@ static void kf_prog_mirar_memoria(kf_prog *p) {
 }
 
 /* Acaba la búsqueda que empezó con kf_prog_nuevo: el resultado se apunta en `clave` (0: en ningún sitio), también que no lo hay, para
- * no buscarlo otra vez. Si lo que faltó fue memoria se olvida, y la siguiente fuente que lo pida vuelve a buscarlo; a un documento que
- * lo provoque sin parar se le acaban los intentos. Devuelve p, o NULL si no se abrió. */
+ * no buscarlo otra vez. Si lo que faltó fue memoria, o si se abrió con alguna reserva fallida, vale solo para esta página (kf_fallo), y no
+ * suma en bytes: otra lo volverá a leer y a contar. Devuelve p, o NULL. */
 static kf_prog *kf_prog_acabar(struct bp_kf_cache *c, kf_prog *p, uint64_t clave) {
-    if (p->fp || !p->sin_memoria) {
-        if (clave) (void)kf_indice_poner(&c->prog_ind, clave, c->n_progs - 1); /* sin sitio, se volverá a abrir */
+    const bool a_medias = p->sin_memoria || bp_reserva_faltas() != p->reservas;
+    if (!a_medias) {
+        if (clave && !kf_indice_poner(&c->prog_ind, clave, c->n_progs - 1)) kf_fallan_poner(c, &c->fallan[1], clave, c->n_progs - 1);
+        return p->fp ? p : NULL;
+    }
+    c->bytes = c->antes_bytes;
+    c->bytes_instr = c->antes_instr;
+    const size_t suyo = sizeof(kf_prog) + (p->proyectado ? 0u : p->n) + (size_t)p->n_glifos * sizeof(kf_glifo *);
+    if (!p->sin_memoria && c->medias + suyo <= KF_MAX_MEDIAS) {
+        c->medias += suyo;
+        if (clave) kf_fallan_poner(c, &c->fallan[1], clave, c->n_progs - 1);
         return p->fp ? p : NULL;
     }
     kf_falta(c);
+    bp_reserva_falto(); /* una proyección que no cabe no se cuenta sola */
+    if (clave) kf_fallan_poner(c, &c->fallan[1], clave, -1);
     c->n_progs--; /* es el último */
-    c->bytes -= sizeof(kf_prog);
     kf_prog_liberar(p);
     return NULL;
 }
@@ -544,25 +598,23 @@ static kf_prog *kf_prog_abrir(struct bp_kf_cache *c, kf_prog *p, const uint8_t *
 
 static kf_prog *kf_prog_de(struct bp_kf_cache *c, bp_doc *doc, bp_arena *arena, const bp_val *stm, int pista) {
     int num = stm->u.stream.obj_num;
-    int i = num > 0 ? kf_indice_buscar(&c->prog_ind, (uint64_t)num) : -1;
-    if (i >= 0) return c->progs[i]->fp ? c->progs[i] : NULL;
-    kf_prog *p = kf_prog_nuevo(c, num);
+    kf_prog *p;
+    if (num > 0 && kf_prog_ya(c, (uint64_t)num, &p)) return p;
+    p = kf_prog_nuevo(c, num);
     if (!p) return NULL;
-    const size_t antes = c->bytes;
     size_t n = 0;
-    kf_errno_aparte(c);
+    errno = 0;
     uint8_t *datos = kf_leer_flujo(doc, arena, stm, KF_MAX_PROG_BYTES, &n);
     if (!datos) kf_prog_mirar_memoria(p);
     kf_prog_abrir(c, p, datos, n, false, pista);
     if (!p->fp && bp_cuenta_perdida(doc)) kf_prog_falto(p); /* el fichero ha encogido: puede que sí haya programa */
-    if (p->sin_memoria) c->bytes = antes; /* se volverá a leer y a contar: kf_tope_total solo la cuenta una vez */
     return kf_prog_acabar(c, p, num > 0 ? (uint64_t)num : 0u);
 }
 
 /* El fichero `ruta` abierto en el hueco p, o NULL. Proyectado y no leído: de casi 1 MB solo se tocan las tablas y los glifos usados. */
 static kf_prog *kf_prog_fichero(struct bp_kf_cache *c, kf_prog *p, const char *ruta, size_t tope) {
     size_t n = 0;
-    kf_errno_aparte(c);
+    errno = 0;
     const uint8_t *datos = bp_proyectar_lectura(ruta, tope, &n);
     if (!datos) kf_prog_mirar_memoria(p);
     return kf_prog_abrir(c, p, datos, n, true, KFP_PISTA_SFNT);
@@ -643,6 +695,7 @@ static kf_glifo *kf_glifo_de(kf_prog *p, int gid, bool *temporal) {
         bp_cupo.usos++;
         return NULL;
     }
+    const unsigned reservas = bp_reserva_faltas();
     kf_taller *const taller = kf_taller_tomar(p->doc);
     if (!taller) return NULL;
     kfp_contorno_t *const co = &taller->contorno;
@@ -650,13 +703,11 @@ static kf_glifo *kf_glifo_de(kf_prog *p, int gid, bool *temporal) {
     double av = -1.0;
     long quedan = 1;
     kfp_presupuesto(p->fp, &quedan, puede ? 0 : KF_CARA); /* con pasos, una letra empezada se acaba; sin ellos, solo si es barata */
-    errno = 0;
     (void)kfp_contorno(p->fp, gid, co, &av);
-    const bool a_medias = errno == ENOMEM;
     kfp_presupuesto(p->fp, NULL, 0);
     const long coste = kfp_se_prepara(p->fp) && 1 - quedan <= KF_CARA ? KF_CARA + 1 : 1 - quedan;
-    const bool cara = coste > KF_CARA;
-    if (cara) {
+    const bool cara = coste > KF_CARA, a_medias = bp_reserva_faltas() != reservas;
+    if (cara && !a_medias) {
         bp_cupo.usos++;
         if (!p->caras) p->caras = (uint8_t *)calloc((size_t)p->n_glifos / 8u + 1u, 1);
         if (p->caras) p->caras[gid >> 3] |= (uint8_t)(1u << (gid & 7));
@@ -1710,9 +1761,9 @@ static kf_prog *kf_prog_simbolos(struct bp_kf_cache *c, bp_doc *doc, bp_arena *a
     int k = strncmp(nm, "Symbol", 6) == 0 ? 0 : (strncmp(nm, "ZapfDingbats", 12) == 0 ? 1 : -1);
     if (k < 0) return NULL;
     const uint64_t clave = ((uint64_t)1 << 32) + (uint64_t)k; /* mayor que cualquier número de objeto */
-    int i = kf_indice_buscar(&c->prog_ind, clave);
-    if (i >= 0) return c->progs[i]->fp ? c->progs[i] : NULL;
-    kf_prog *p = kf_prog_nuevo(c, -1 - k);
+    kf_prog *p;
+    if (kf_prog_ya(c, clave, &p)) return p;
+    p = kf_prog_nuevo(c, -1 - k);
     if (!p) return NULL;
     kf_prog_reserva(c, p, kf_simbolos[k].datos, kf_simbolos[k].n);
     return kf_prog_acabar(c, p, clave);
@@ -1741,26 +1792,30 @@ static kf_prog *kf_prog_times(struct bp_kf_cache *c, bp_doc *doc, bp_arena *aren
     if ((cara & ~(KF_NEGRITA | KF_CURSIVA)) != KF_SERIF || strncmp(nm, "Times", 5) != 0 || strstr(nm, "New")) return NULL;
     if (!kf_familia_estandar(nm)) return NULL;
     const uint64_t clave = ((uint64_t)1 << 32) + 2u + (uint64_t)cara; /* tras las de kf_prog_simbolos */
-    int i = kf_indice_buscar(&c->prog_ind, clave);
-    if (i >= 0) return c->progs[i]->fp ? c->progs[i] : NULL;
-    kf_prog *p = kf_prog_nuevo(c, 0);
+    kf_prog *p;
+    if (kf_prog_ya(c, clave, &p)) return p;
+    p = kf_prog_nuevo(c, 0);
     if (!p) return NULL;
     kf_prog_reserva(c, p, kf_reserva[cara].datos, kf_reserva[cara].n);
     return kf_prog_acabar(c, p, clave);
 }
 
+#define KF_CLAVE_SISTEMA(cara) (((uint64_t)1 << 32) + 1024u + (uint64_t)(cara)) /* tras las de kf_prog_asia */
 /* kf_prog_acabar para la cara del sistema `cara`. */
 static kf_prog *kf_prog_sistema_acabar(struct bp_kf_cache *c, kf_prog *p, int cara) {
     const int antes = c->faltas;
-    p = kf_prog_acabar(c, p, 0);
-    c->sistema_probada[cara] = c->faltas == antes;
+    const unsigned reservas = p->reservas;
+    p = kf_prog_acabar(c, p, KF_CLAVE_SISTEMA(cara));
+    c->sistema_probada[cara] = c->faltas == antes && bp_reserva_faltas() == reservas;
     return c->sistema[cara] = p;
 }
 
 #if defined(__APPLE__)
 static kf_prog *kf_prog_sistema(struct bp_kf_cache *c, const char *dir, int cara) {
     if (c->sistema_probada[cara]) return c->sistema[cara];
-    kf_prog *p = kf_prog_nuevo(c, 0), *r = NULL;
+    kf_prog *p, *r = NULL;
+    if (kf_prog_ya(c, KF_CLAVE_SISTEMA(cara), &p)) return p;
+    p = kf_prog_nuevo(c, 0);
     if (!p) return NULL;
     /* en la carpeta que pide quien llama; si no la tiene, vale la del sistema */
     for (const char *d = dir; d && !r && !p->sin_memoria; d = d != kf_dir_sistema ? kf_dir_sistema : NULL) {
@@ -1777,7 +1832,9 @@ static kf_prog *kf_prog_sistema(struct bp_kf_cache *c, const char *dir, int cara
     if (c->sistema_probada[cara]) return c->sistema[cara];
     const int grupo = cara / 4, estilo = cara % 4;
     char ruta[1024];
-    kf_prog *p = kf_prog_nuevo(c, 0), *r = NULL;
+    kf_prog *p, *r = NULL;
+    if (kf_prog_ya(c, KF_CLAVE_SISTEMA(cara), &p)) return p;
+    p = kf_prog_nuevo(c, 0);
     if (!p) return NULL;
     /* en la carpeta que pide quien llama las caras están sueltas; si no las tiene, valen las del sistema */
     for (int i = 0; dir != kf_dir_sistema && i < KF_N_FAMILIAS && !r && !p->sin_memoria; i++) {
@@ -1825,9 +1882,9 @@ static kf_prog *kf_prog_llamado(struct bp_kf_cache *c, bp_doc *doc, bp_arena *ar
     if (n == 0) return NULL;
     junto[n] = suelto[m] = '\0';
     const uint64_t clave = h | ((uint64_t)1 << 63); /* mayor que las de kf_prog_simbolos y kf_prog_times */
-    int i = kf_indice_buscar(&c->prog_ind, clave);
-    if (i >= 0) return c->progs[i]->fp ? c->progs[i] : NULL;
-    kf_prog *p = kf_prog_nuevo(c, 0);
+    kf_prog *p;
+    if (kf_prog_ya(c, clave, &p)) return p;
+    p = kf_prog_nuevo(c, 0);
     if (!p) return NULL;
     const char *const nombres[] = {junto, suelto};
     for (int k = 0; k < (strcmp(junto, suelto) ? 2 : 1) && !p->fp && !p->sin_memoria; k++) {
@@ -1987,9 +2044,9 @@ static kf_prog *kf_prog_asia(struct bp_kf_cache *c, const char *dir, int escritu
                             (kf_alguna(nombre, serifa) || (!kf_alguna(nombre, palo) && (cara & ~3) == KF_SERIF));
     const int estilo = (con_serifa ? KF_SERIF : KF_SANS) | (cara & KF_NEGRITA);
     const uint64_t clave = ((uint64_t)1 << 32) + 64u + 16u * (uint64_t)escritura + (uint64_t)estilo; /* tras kf_prog_times */
-    int i = kf_indice_buscar(&c->prog_ind, clave);
-    if (i >= 0) return c->progs[i]->fp ? c->progs[i] : NULL;
-    kf_prog *p = kf_prog_nuevo(c, 0);
+    kf_prog *p;
+    if (kf_prog_ya(c, clave, &p)) return p;
+    p = kf_prog_nuevo(c, 0);
     if (!p) return NULL;
     for (int busca = dir == kf_dir_sistema ? 3 : 0; busca < 6; busca++) { /* antes en esa carpeta que en las del sistema */
         for (int k = 0; k < KF_N_CARAS_ASIA; k++) {
@@ -2013,8 +2070,13 @@ static kf_prog *kf_prog_asia(struct bp_kf_cache *c, const char *dir, int escritu
 
 /* La fuente de un Tf que no lleva a ningún diccionario de fuente válido: Helvetica, como PDFium. */
 static bp_kf_fuente *kf_defecto(struct bp_kf_cache *c, bp_doc *doc, bp_arena *arena, const char *dir) {
-    if (!c->defecto_probada) {
+    const unsigned pagina = bp_reserva_hilo.pagina;
+    if (!c->defecto_probada && pagina && c->defecto_falla == pagina) {
+        bp_reserva_falto(); /* quien la use en vez de la suya también está a medias */
+        kf_falta(c);
+    } else if (!c->defecto_probada) {
         const int antes = c->faltas;
+        const unsigned reservas = bp_reserva_faltas();
         kf_prog *prog = kf_sustituto(c, dir, KF_SANS);
         bp_kf_fuente *f = prog ? (bp_kf_fuente *)calloc(1, sizeof(bp_kf_fuente)) : NULL;
         if (f) {
@@ -2023,12 +2085,14 @@ static bp_kf_fuente *kf_defecto(struct bp_kf_cache *c, bp_doc *doc, bp_arena *ar
             kfp_matriz(prog->fp, f->fm);
             kf_cargar_simple(doc, arena, NULL, NULL, f, false);
         }
-        if (f && c->faltas != antes) { /* con otra cara, porque faltó memoria para la suya */
+        if (c->faltas == antes && bp_reserva_faltas() != reservas) kf_falta(c);
+        if (f && c->faltas != antes) { /* con otra cara, o a medias, porque faltó memoria para la suya */
             kf_fuente_liberar(f);
             f = NULL;
         }
         c->defecto = f;
         c->defecto_probada = f || (!prog && c->faltas == antes);
+        if (!c->defecto_probada) c->defecto_falla = pagina;
     }
     return c->defecto;
 }
@@ -2045,6 +2109,7 @@ static bool kf_cid_es_glifo(bp_doc *doc, bp_arena *arena, const bp_val *cidf) {
  * por defecto); una Type3 no es de este módulo. Sin programa incrustado utilizable, cara del sistema. */
 static bp_kf_fuente *kf_cargar(struct bp_kf_cache *c, bp_doc *doc, bp_arena *arena, const bp_val *fd,
                                const char *dir, bool *invalida) {
+    const unsigned reservas = bp_reserva_faltas();
     *invalida = true;
     if (!fd || fd->type != BP_VAL_DICT || c->bytes >= kf_tope_total(doc)) return NULL;
     bp_val *st = bp_dict_get_resolved(doc, arena, fd, "Subtype");
@@ -2118,6 +2183,7 @@ static bp_kf_fuente *kf_cargar(struct bp_kf_cache *c, bp_doc *doc, bp_arena *are
     f->la_suya = la_suya;
     kfp_matriz(prog->fp, f->fm);
     f->sin_tablas = c->tablas >= KF_MAX_TABLAS;
+    const size_t antes = c->bytes;
     if (compuesta) kf_cargar_compuesta(c, doc, arena, fd, cidf, f, tipo2);
     if (tipo2 && kf_cid_es_glifo(doc, arena, cidf)) f->por_glifo = (uint8_t)por_glifo;
     if (cara_asia >= 0) {
@@ -2132,9 +2198,15 @@ static bp_kf_fuente *kf_cargar(struct bp_kf_cache *c, bp_doc *doc, bp_arena *are
     if (!compuesta) kf_cargar_simple(doc, arena, fd, desc, f, es_tt);
     /* cada diccionario lee su CMap, su /W y su /W2 aunque los comparta con otros: cuentan en el tope */
     const size_t rangos = ((size_t)f->cmap.n + (size_t)f->notdef.n + (size_t)f->unicode.n) * sizeof(kf_rango);
+    const size_t suyo = sizeof(bp_kf_fuente) + (f->con_tablas ? 0 : rangos) + (size_t)f->n_anchos * sizeof(kf_ancho) +
+                        (size_t)f->n_verts * sizeof(kf_vert) + f->n_c2g * sizeof(uint16_t);
+    if (bp_reserva_faltas() != reservas || bp_cuenta_perdida(doc)) { /* vale solo para esta página: otra la volverá a leer y a contar */
+        c->bytes = antes;
+        c->medias += suyo + (f->con_tablas ? rangos : 0u);
+        return f;
+    }
     if (f->con_tablas) c->tablas += rangos;
-    c->bytes += sizeof(bp_kf_fuente) + (f->con_tablas ? 0 : rangos) + (size_t)f->n_anchos * sizeof(kf_ancho) +
-                (size_t)f->n_verts * sizeof(kf_vert) + f->n_c2g * sizeof(uint16_t);
+    c->bytes += suyo;
     return f;
 }
 
@@ -2199,9 +2271,18 @@ static struct bp_kf_cache *kf_cache(bp_doc *doc) {
     return c;
 }
 
+void bp_kf_reintentar(bp_doc *doc) {
+    struct bp_kf_cache *c = doc ? kf_cache(doc) : NULL;
+    if (!c) return;
+    pthread_mutex_lock(&c->mu);
+    c->faltas = 0;
+    pthread_mutex_unlock(&c->mu);
+}
+
 void bp_kf_pagina(bp_doc *doc, int wpx, int hpx) {
     struct bp_kf_cache *c = doc ? kf_cache(doc) : NULL;
     if (!c) return;
+    bp_kf_reintentar(doc);
     static uint32_t paginas;
     bp_cuenta *const cuenta = bp_cuenta_de(doc);
     kf_presupuestos(cuenta, wpx, hpx);
@@ -2378,18 +2459,18 @@ const bp_kf_fuente *bp_kf_buscar(bp_doc *doc, const bp_val *resources, const cha
         if (clave == 0) clave = 1; /* el 0 marca un hueco libre del índice */
         pthread_mutex_lock(&c->mu);
         int i = kf_indice_buscar(&c->ent_ind, clave);
+        const bool falla = i < 0 && kf_fallo(&c->fallan[0], clave, &i);
         if (i >= 0) f = c->ent[i];
-        else if (!bp_dec_agotada(doc)) { /* si lo está, esta página se queda sin ella, y las demás la leerán */
+        else if (!falla && c->faltas >= KF_MAX_FALTAS) bp_reserva_falto();
+        else if (!falla && !bp_dec_agotada(doc)) { /* si lo está, esta página se queda sin ella, y las demás la leerán */
             bp_cuenta aparte = {0}, *const fuera = bp_cuenta_abrir(&aparte);
             kf_presupuestos(&aparte, 0, 0);
+            const unsigned reservas = bp_reserva_faltas();
             bp_val *fd = bp_resolve(doc, &arena, crudo);
             bool invalida = false;
             const int faltas = c->faltas;
-            kf_errno_aparte(c);
             f = kf_cargar(c, doc, &arena, fd, dir, &invalida);
             if (!f && invalida) f = kf_defecto(c, doc, &arena, dir);
-            kf_errno_aparte(c); /* también sus tablas y su diccionario, que se lee a medias */
-            const bool entera = c->faltas == faltas;
             bp_cuenta_abrir(fuera);
             bp_dec_cobrar(doc, &aparte);
             if (c->n >= c->cap) {
@@ -2400,14 +2481,20 @@ const bp_kf_fuente *bp_kf_buscar(bp_doc *doc, const bp_val *resources, const cha
                     c->cap = ncap;
                 }
             }
-            /* si faltó memoria no se apunta, y el siguiente Tf la carga otra vez; la que haya salido vale para este. Con algo sin leer no
-             * vale: la página da error */
-            if (!aparte.sin_pila && c->n < c->cap && (!entera || kf_indice_poner(&c->ent_ind, clave, c->n))) {
+            /* sin su programa por falta de memoria, la página se queda sin ella. Si le ha fallado otra cosa, sirve en esta. */
+            const bool a_medias = bp_reserva_faltas() != reservas || aparte.sin_pila;
+            if (a_medias && c->faltas == faltas && f && c->n < c->cap && c->medias <= KF_MAX_MEDIAS) {
+                kf_falta(c);
+                c->ent[c->n] = f;
+                kf_fallan_poner(c, &c->fallan[0], clave, c->n);
+                c->n++;
+            } else if (!a_medias && c->faltas == faltas && c->n < c->cap && kf_indice_poner(&c->ent_ind, clave, c->n)) {
                 c->ent[c->n] = f; /* también NULL: «no se puede dibujar» se recuerda */
                 c->n++;
             } else {
                 if (f != c->defecto) kf_fuente_liberar(f);
                 f = NULL;
+                if (c->faltas != faltas || bp_reserva_faltas() != reservas) kf_fallan_poner(c, &c->fallan[0], clave, -1);
             }
         }
         pthread_mutex_unlock(&c->mu);
@@ -2446,6 +2533,8 @@ void bp_kf_cache_liberar(struct bp_kf_cache *c) {
     kf_fuente_liberar(c->defecto);
     free(c->ent);
     kf_indice_liberar(&c->ent_ind);
+    kf_indice_liberar(&c->fallan[0]);
+    kf_indice_liberar(&c->fallan[1]);
     kf_indice_liberar(&c->prog_ind);
     for (int i = 0; i < c->n_progs; i++) kf_prog_liberar(c->progs[i]);
     free(c->progs);
@@ -2689,13 +2778,12 @@ static const kf_plano *kf_plano_de(kf_prog *p, int gid, kf_glifo *g, bp_mat m, d
         const kf_plano *e = p->planos[kf_plano_hueco(p, gid, clave)];
         if (e) return g->ultimo = e;
     }
+    const unsigned reservas = bp_reserva_faltas();
     kf_taller *const taller = kf_taller_tomar(p->doc);
     if (!taller) return NULL;
     bp_path *const t = &taller->plano;
     bp_path_reset(t);
-    errno = 0;
     kf_emitir(g, (bp_mat){m.a, m.b, m.c, m.d, 0.0, 0.0}, plano, t);
-    const bool entero = !g->a_medias && errno != ENOMEM;
     size_t bytes = sizeof(kf_plano) + (size_t)t->pt_len * sizeof(bp_pt) + (size_t)t->sub_len * sizeof(uint32_t);
     kf_plano *e = (kf_plano *)malloc(bytes);
     if (e) {
@@ -2708,7 +2796,7 @@ static const kf_plano *kf_plano_de(kf_prog *p, int gid, kf_glifo *g, bp_mat m, d
         if (t->pt_len) memcpy(e->pts, t->pts, (size_t)t->pt_len * sizeof(bp_pt));
         for (int i = 0; i < t->sub_len; i++) e->subs[i] = t->subs[i].count_closed;
         e->res = kf_resumen_de(t);
-        if (entero && kf_plano_guardar(p, e, bytes)) g->ultimo = e;
+        if (!g->a_medias && bp_reserva_faltas() == reservas && kf_plano_guardar(p, e, bytes)) g->ultimo = e;
         else *temporal = true;
     }
     kf_taller_dejar(p->doc, taller);

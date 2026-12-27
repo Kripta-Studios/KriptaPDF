@@ -11,6 +11,7 @@
  * code consumes input bits, so malformed data cannot cause unbounded work.
  * See bp_fax.h for the API contract and parameter semantics. */
 #include "bp_fax.h"
+#include "kripta_reserva.h"
 
 /* ------------------------------------------------------------------------- */
 /* T.4 white and black run-length Huffman trees.

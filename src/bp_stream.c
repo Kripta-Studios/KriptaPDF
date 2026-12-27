@@ -39,6 +39,7 @@ static int bp_flate_run(const uint8_t *src, size_t src_len, int window_bits,
     int init_rc = (window_bits == 0) ? bp_inflateInit(&zs) : bp_inflateInit2(&zs, window_bits);
     if (init_rc != Z_OK) {
         bp_faltas++; /* solo puede ser memoria */
+        bp_reserva_falto();
         return -1;
     }
 
@@ -115,7 +116,7 @@ static int bp_flate_run(const uint8_t *src, size_t src_len, int window_bits,
             status = (window_bits == 0 && out_pos == 0) ? -2 : (out_pos > 0 ? 0 : -1);
             break;
         }
-        if (ret == Z_MEM_ERROR) bp_faltas++; /* la ventana de zlib */
+        if (ret == Z_MEM_ERROR) { bp_faltas++; bp_reserva_falto(); } /* la ventana de zlib */
         status = -1;
         break;
     }
@@ -873,7 +874,7 @@ bool bp_dec_agotada(bp_doc *doc) { /* JBIG2 y JPX pueden dejar sin gastar unos b
 }
 
 bool bp_dec_a_medias(bp_doc *doc) {
-    return bp_dec_agotada(doc) || __atomic_load_n(&bp_cuenta_de(doc)->dudosa, __ATOMIC_RELAXED) || __atomic_load_n(&bp_cuenta_de(doc)->dec_imagenes, __ATOMIC_RELAXED) >= (int64_t)BP_DEC_MAX;
+    return bp_dec_dudar(doc) || __atomic_load_n(&bp_cuenta_de(doc)->dudosa, __ATOMIC_RELAXED) || __atomic_load_n(&bp_cuenta_de(doc)->dec_imagenes, __ATOMIC_RELAXED) >= (int64_t)BP_DEC_MAX;
 }
 
 bool bp_dec_repetir(bp_doc *doc, size_t n) {
@@ -1028,6 +1029,7 @@ static uint8_t *bp_jbig2(bp_doc *doc, bp_arena *arena, const bp_val *dict, const
         pthread_mutex_unlock(&doc->cache_mu);
     }
     struct kripta_jbig2_glob *nuevo = NULL;
+    const unsigned reservas = bp_reserva_faltas();
     uint8_t *px = trabajo > 0 ? kripta_jbig2_g(datos, n, glob, n_glob, (int)w, (int)h, &trabajo, x ? x->g : NULL,
                                                guardable && !x ? &nuevo : NULL)
                               : NULL;
@@ -1035,7 +1037,7 @@ static uint8_t *bp_jbig2(bp_doc *doc, bp_arena *arena, const bp_val *dict, const
     bp_jb2_dejar(x);
     if (nuevo) {
         const size_t parte = doc->mem_budget_bytes / 64u, cabe = doc->mem_budget_bytes == 0 || parte > BP_JB2_GUARDA ? BP_JB2_GUARDA : parte;
-        bp_jb2_glob *y = kripta_jbig2_glob_bytes(nuevo) <= cabe ? (bp_jb2_glob *)malloc(sizeof(*y)) : NULL;
+        bp_jb2_glob *y = kripta_jbig2_glob_bytes(nuevo) <= cabe && bp_reserva_faltas() == reservas ? (bp_jb2_glob *)malloc(sizeof(*y)) : NULL;
         if (y) {
             *y = (bp_jb2_glob){1, g->u.stream.obj_num, g->u.stream.data_off, g->u.stream.data_len, n_glob, resumen, nuevo};
             pthread_mutex_lock(&doc->cache_mu);
