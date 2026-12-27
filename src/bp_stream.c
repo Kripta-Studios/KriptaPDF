@@ -6183,18 +6183,21 @@ static inline bool bp_caja_paso_vale(int64_t w, int64_t h, bp_mat ctm) {
     return (double)w <= BP_CAJA_MAX_PASO * fabs(ctm.a) && (double)h <= BP_CAJA_MAX_PASO * fabs(ctm.d);
 }
 /* Alineada y reducida en los dos ejes. */
+static inline bool bp_caja_ejes_vale(const bp_image_info *info, bp_mat ctm) {
+    return BP_CTM_ALINEADA(ctm) && fabs(ctm.a) <= (double)info->img_w && fabs(ctm.d) <= (double)info->img_h;
+}
 static inline bool bp_caja_medida_vale(const bp_image_info *info, bp_mat ctm) {
-    return BP_CTM_ALINEADA(ctm) && fabs(ctm.a) <= (double)info->img_w && fabs(ctm.d) <= (double)info->img_h &&
-           bp_caja_paso_vale(info->img_w, info->img_h, ctm);
+    return bp_caja_ejes_vale(info, ctm) && bp_caja_paso_vale(info->img_w, info->img_h, ctm);
 }
 /* Desde cuántas muestras se lee por filas un JPEG que va a la caja: por debajo, entero son 12 MiB, y puede venir ya descodificado
  * por otro hilo (kripta_imagen_adelantada.inc) o guardado. */
 #define BP_FILAS_MIN ((int64_t)4 << 20)
-/* ¿Es un JPEG que bp_pintar_imagen lee por filas, si no lleva máscara ni clave de color? */
-static bool bp_por_filas_vale(const bp_image_info *info, bp_mat ctm) {
+/* ¿Es un JPEG que bp_pintar_imagen lee por filas, si no lleva máscara ni clave de color? Con lejos, también el que por reducirse
+ * mucho no es de la caja exacta y lo pinta bp_imagen_lejos. */
+static bool bp_por_filas_vale(const bp_image_info *info, bp_mat ctm, bool lejos) {
     return info->is_dct && !info->is_mask && !info->transformacion && !info->cal.hay && info->is_default_decode &&
            (info->cs_type == BP_CS_RGB || info->cs_type == BP_CS_GRAY) && info->comps == (info->cs_type == BP_CS_RGB ? 3 : 1) &&
-           info->img_w * info->img_h >= BP_FILAS_MIN && bp_caja_medida_vale(info, ctm) &&
+           info->img_w * info->img_h >= BP_FILAS_MIN && (lejos ? bp_caja_ejes_vale(info, ctm) : bp_caja_medida_vale(info, ctm)) &&
            bp_reducida((double)info->img_w / fabs(ctm.a), (double)info->img_h / fabs(ctm.d));
 }
 static bool bp_imagen_caja_vale(const bp_image_info *info, size_t pixels_len, size_t row_bytes) {
@@ -6981,8 +6984,9 @@ static int bp_pintar_imagen(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
     const int hilos = previa.dict && num_threads > 2 ? num_threads - 1 : num_threads; /* para la imagen */
     /* El JPEG grande en gris o RGB, sin máscara, tinta ni Cal, reducido y con los ejes de la página es de bp_imagen_caja, que suma sus
      * filas una a una: se le dan los planos y va pidiendo las filas (bp_caja_obrero), y la imagen entera, que son tres bytes por
-     * muestra, no llega a existir. Si al final no va por la caja, se convierte entera más abajo y sigue como siempre. */
-    const size_t por_filas = has_smask || has_colorkey || !bp_por_filas_vale(&info, ctm) ? 0 : bp_img_captura ? bp_img_captura->queda : SIZE_MAX;
+     * muestra, no llega a existir. Más reducido, que en la lista no entra, es de bp_imagen_lejos. Si al final no va por ninguna de
+     * las dos, se convierte entera más abajo y sigue como siempre. */
+    const size_t por_filas = has_smask || has_colorkey || !bp_por_filas_vale(&info, ctm, !bp_img_captura) ? 0 : bp_img_captura ? bp_img_captura->queda : SIZE_MAX;
     bp_muestras m;
     if (!bp_muestras_de(doc, arena, img_stm, &info, false, has_colorkey, hilos, por_filas, &m)) {
         if (m.no_cabe) bp_img_captura->no = true; /* solo se mide con una captura en marcha */
@@ -7160,7 +7164,17 @@ static int bp_pintar_imagen(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
         bp_muestras_soltar(&m);
         return 0;
     }
-    if (m.jpeg) { /* no ha ido por la caja: la imagen entera, como si se hubiera leído así */
+    bp_lut_muestras(&info, NULL, bp_imagen_conversiones(doc, &info, dst_w, dst_h, step_x, step_y, lecturas));
+    if (m.jpeg && !bp_img_captura) {
+        const bp_norm_worker_args lejos = {.raw_len = pixels_len, .row_bytes = row_bytes, .info = &info, .dentro = dentro, .inv_ctm = inv_ctm,
+                                           .alpha = alpha, .bm = bm, .surf = surf, .dx0 = dx0, .dx1 = dx1, .y_start = dy0, .y_end = dy1,
+                                           .step_x = step_x, .step_y = step_y};
+        if (bp_imagen_lejos(&lejos, (const stbi_kripta_planos *)m.jpeg, num_threads, lecturas)) {
+            bp_muestras_soltar(&m);
+            return 0;
+        }
+    }
+    if (m.jpeg) { /* no ha ido por filas: la imagen entera, como si se hubiera leído así */
         uint8_t *todo = (uint8_t *)malloc(pixels_len + 8u);
         if (!todo || !stbi_kripta_todo((const stbi_kripta_planos *)m.jpeg, todo)) {
             free(todo);
@@ -7172,7 +7186,6 @@ static int bp_pintar_imagen(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
         info.jpeg = NULL;
         m.px = pixels = todo;
     }
-    bp_lut_muestras(&info, NULL, bp_imagen_conversiones(doc, &info, dst_w, dst_h, step_x, step_y, lecturas));
 
     const bp_mask_worker_args filas = {.raw = pixels, .raw_len = pixels_len, .row_bytes = row_bytes, .info = &info,
                                        .native_w = info.img_w, .native_h = info.img_h, .dentro = dentro, .inv_ctm = inv_ctm, .alpha = alpha,
@@ -7346,7 +7359,7 @@ static double bp_imagen_plan_espera(bp_doc *doc, bp_arena *arena, const bp_val *
         h = fmin(h, 2.0 / fabs(inv.d));
     }
     /* con los planos de un JPEG basta: como poco un byte por muestra, y lo que miden lo dice su cabecera (bp_muestras_leer) */
-    if (!(sm && (sm->type == BP_VAL_STREAM || sm->type == BP_VAL_ARRAY)) && bp_por_filas_vale(info, ctm)) return w * h;
+    if (!(sm && (sm->type == BP_VAL_STREAM || sm->type == BP_VAL_ARRAY)) && bp_por_filas_vale(info, ctm, false)) return w * h;
     const int comps = info->is_dct && info->cs_type == BP_CS_GRAY && !info->transformacion ? 3 : info->comps; /* sale en RGB */
     return w * h * (double)comps * (double)info->bpc / 8.0 + mascara;
 }

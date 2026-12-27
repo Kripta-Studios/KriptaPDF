@@ -1205,3 +1205,84 @@ static bool bp_imagen_girada(const bp_mask_worker_args *comun, bp_bucle bucle, i
     free(mem);
     return true;
 }
+
+/* ==================== Un JPEG muy reducido, por filas ==================== */
+
+/* Con más muestras por píxel que BP_CAJA_MAX_PASO la imagen es de bp_render_normal_worker, que lee unas pocas de cada caja. Las de una
+ * fila de la página están en unas filas seguidas de la imagen: se convierten esas de los planos, se pinta la fila, y a la siguiente. */
+typedef struct bp_lejos_tarea {
+    bp_norm_worker_args w; /* sin raw */
+    const stbi_kripta_planos *jpeg;
+    uint8_t *mem;          /* las filas, y detrás lo que pide stbi_kripta_filas */
+    size_t filas;          /* lo que ocupan */
+} bp_lejos_tarea;
+
+/* Las filas [r[0], r[1]) de la imagen que puede leer la fila dy de la página. A saltos se lee hasta un salto más allá de la caja
+ * (bp_corrimiento). Con una matriz casi alineada v cambia a lo largo de la fila: se miran sus dos puntas. Y una fila más por cada lado,
+ * por si el último bit de v sale otro. */
+static void bp_lejos_filas(const bp_norm_worker_args *w, int dy, int64_t r[2]) {
+    const int64_t iw = w->info->img_w, ih = w->info->img_h;
+    r[0] = ih;
+    r[1] = 0;
+    for (int i = 0; i < 2; i++) {
+        double u, v;
+        bp_mat_apply(w->inv_ctm, (double)((i ? w->dx1 - 1 : w->dx0) + w->info->en_x) + 0.5, (double)(dy + w->info->en_y) + 0.5, &u, &v);
+        const bp_caja_muestras c = bp_caja_de(0.0, (1.0 - bp_clampd(v, 0.0, 1.0)) * (double)ih, w->step_x, w->step_y, iw, ih);
+        const int64_t a = c.y0 - 1, b = c.y1 + c.paso_y + 1;
+        if (a < r[0]) r[0] = a < 0 ? 0 : a;
+        if (b > r[1]) r[1] = b > ih ? ih : b;
+    }
+}
+
+static void *bp_lejos_obrero(void *arg) {
+    const bp_lejos_tarea *t = (const bp_lejos_tarea *)arg;
+    const size_t fila = t->w.row_bytes;
+    const int n = t->w.y_end - t->w.y_start;
+    int64_t hay0 = 0, hay1 = 0; /* las que están en mem */
+    for (int k = 0; k < n; k++) { /* hacia abajo en la imagen, y así las que comparte con la fila de antes no se convierten otra vez */
+        const int dy = t->w.inv_ctm.d < 0.0 ? t->w.y_start + k : t->w.y_end - 1 - k;
+        int64_t r[2];
+        bp_lejos_filas(&t->w, dy, r);
+        if (r[0] >= hay0 && r[0] < hay1) memmove(t->mem, t->mem + (size_t)(r[0] - hay0) * fila, (size_t)(hay1 - r[0]) * fila);
+        else hay1 = r[0];
+        hay0 = r[0];
+        if (r[1] > hay1) {
+            stbi_kripta_filas(t->jpeg, (int)hay1, (int)r[1], t->mem + (size_t)(hay1 - hay0) * fila, t->mem + t->filas);
+            hay1 = r[1];
+        }
+        bp_norm_worker_args w = t->w;
+        w.raw = (const uint8_t *)((uintptr_t)t->mem - (uintptr_t)hay0 * (uintptr_t)fila); /* donde empezaría la imagen */
+        w.y_start = dy;
+        w.y_end = dy + 1;
+        bp_render_normal_worker(&w);
+    }
+    return NULL;
+}
+
+/* Pinta w, sin raw, de los planos de su JPEG: lo mismo que bp_render_normal_worker con la imagen entera. false sin pintar nada si no
+ * se puede. */
+static bool bp_imagen_lejos(const bp_norm_worker_args *w, const stbi_kripta_planos *jpeg, int hilos, double lecturas) {
+    const int64_t ih = w->info->img_h;
+    const int dst_h = w->y_end - w->y_start;
+    if (!bp_reducida(w->step_x, w->step_y) || dst_h <= 0 || w->dx1 <= w->dx0) return false;
+    int64_t caben = 0; /* filas de la imagen a la vez, como mucho */
+    for (int dy = w->y_start; dy < w->y_end; dy++) {
+        int64_t r[2];
+        bp_lejos_filas(w, dy, r);
+        if (r[1] - r[0] > caben) caben = r[1] - r[0];
+    }
+    int nt = bp_imagen_hilos(hilos, dst_h, lecturas + (double)w->info->img_w * (double)ih);
+    while (nt > 1 && 2 * nt * caben > ih) nt--; /* entre todos, media imagen */
+    const size_t filas = (size_t)caben * w->row_bytes + 8u, sitio = (filas + stbi_kripta_sitio(jpeg) + 63u) & ~(size_t)63u;
+    uint8_t *mem = (uint8_t *)malloc((size_t)nt * sitio);
+    if (!mem) return false;
+    bp_lejos_tarea ta[32];
+    for (int t = 0; t < nt; t++) {
+        ta[t] = (bp_lejos_tarea){*w, jpeg, mem + (size_t)t * sitio, filas};
+        ta[t].w.y_start = w->y_start + (int)((int64_t)dst_h * t / nt);
+        ta[t].w.y_end = w->y_start + (int)((int64_t)dst_h * (t + 1) / nt);
+    }
+    bp_lanzar(bp_lejos_obrero, ta, sizeof(ta[0]), nt);
+    free(mem);
+    return true;
+}

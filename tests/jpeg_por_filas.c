@@ -15,7 +15,7 @@
 
 extern size_t bp_ld_copias_max; /* kripta_lienzo.inc: lo que puede guardar la lista */
 
-enum { MEDIDA = 2064, LADO = 600, PAGINAS = 10, IMAGENES = 5 }; /* 4,26 millones de muestras, 3,44 por píxel y eje */
+enum { MEDIDA = 2064, LADO = 600, PAGINAS = 12, IMAGENES = 5 }; /* 4,26 millones de muestras, 3,44 por píxel y eje */
 
 typedef struct salida {
     texto t;
@@ -94,6 +94,12 @@ static pdf documento(void) {
         "q 400 0 0 400 0 200 cm /B Do Q 1 0 0 rg 50 250 300 60 re f q 380 0 0 380 150 20 cm /A Do Q 0 0.5 0 RG 5 w 20 20 m 580 560 l S",
         "q 380 0 0 380 150 20 cm /C Do Q 0 0 1 rg 300 300 90 200 re f q 400 0 0 400 0 200 cm /B Do Q q 250 0 0 250 300 300 cm /E Do Q",
         "q 600 0 0 600 0 0 cm /B Do Q q 100 100 m 500 200 l 300 550 l h W n 0.9 0.8 0.1 rg 0 0 600 600 re f 380 0 0 380 100 100 cm /A Do Q",
+        /* más de 16 muestras por píxel, que ya no es de la caja exacta sino de bp_imagen_lejos: en espejo de un lado y del otro, con un eje
+         * a más y el otro a menos, bajo un recorte curvo y en unos pocos píxeles */
+        "0.9 0.8 0.3 rg 0 0 600 600 re f q 100 0 0 100 20 480 cm /A Do Q q -90.5 0 0 -71.3 300.2 500.7 cm /B Do Q q 400 0 0 33.4 150 400 cm /C Do Q"
+        " 60 200 m 60 280 200 280 200 200 c h W n 120 0 0 -110 70 290 cm /E Do",
+        "0.2 0.8 0.3 rg 0 0 600 600 re f q 7 0 0 5 100.5 100.25 cm /A Do Q q 40 0 0 500 300 50 cm /B Do Q q 0.4 0 0 90 500 300 cm /C Do Q"
+        " 125 0 0 119 -30 540 cm /E Do",
     };
     pdf p = {0};
     pdf_arbol(&p, PAGINAS, 3, 2);
@@ -268,6 +274,28 @@ static void en_la_lista(int sitio) {
     pdf_liberar(&p);
 }
 
+/* Un gris de 9.000 x 9.000 en 300 x 300, 30 muestras por píxel: 77 MiB de planos y poco más. Entero en RGB serían otros 232. */
+static void muy_reducido(void) {
+    static uint8_t px[LADO / 2 * (LADO / 2) * 4];
+    pdf p = {0};
+    pdf_arbol(&p, 1, 3, 2);
+    pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 600] /Contents 4 0 R /Resources << /XObject << /A 5 0 R >> >> >>");
+    pdf_contenido(&p, "600 0 0 600 0 0 cm /A Do");
+    texto j = jpeg_corto(9000);
+    pdf_flujo(&p, j.b, j.n, "/Type /XObject /Subtype /Image /ColorSpace /DeviceGray /Width 9000 /Height 9000 /BitsPerComponent 8 /Filter /DCTDecode");
+    free(j.b);
+    pdf_acabar(&p);
+    memset(px, 255, sizeof(px));
+    bp_doc *d = pdf_abrir(&p);
+    dibujar(d, 0, LADO / 2, LADO / 2, 4, px);
+    bp_close(d);
+    const double pico = pico_mib();
+    printf("muy reducido: %.0f MiB\n", pico);
+    COMPROBAR(pico < 200.0, "el JPEG de 9000 x 9000 en 300 x 300 pide %.0f MiB", pico);
+    COMPROBAR(px[0] != 255 && px[sizeof(px) - 4u] != 255, "el JPEG de 9000 x 9000 no se pinta entero");
+    pdf_liberar(&p);
+}
+
 /* Dos grises de 9.000 x 9.000, de 77 MiB de planos, con sitio para 8 en la lista. Entra el primero, y antes de leer el otro, llegue por
  * donde llegue, se suelta: no están los dos a la vez. Un caso por camino; quien cambie la regla (bp_ld_admite_grande) o añada otro, aquí. */
 #define ROMBO "0.5 0 m 1 0.5 l 0.5 1 l 0 0.5 l h W n "
@@ -368,6 +396,7 @@ static void con_poco_sitio(const pdf *p) {
 int main(void) {
     en_la_lista(64);
     en_la_lista(8);
+    muy_reducido();
     dos_grandes();
     pdf p = documento();
     for (int i = 0; i < PAGINAS; i++) caso(&p, i);
