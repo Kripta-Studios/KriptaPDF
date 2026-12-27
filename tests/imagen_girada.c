@@ -2,8 +2,9 @@
 /* Prueba de las imágenes giradas o inclinadas sin reducir, que se pintan por filas desde una tabla de sus muestras (Kripta Studios).
  * Cada una, girada un cuarto de vuelta, contra otra recta que ya trae las muestras giradas; inclinada una milmillonésima, contra la
  * recta; e inclinada tres grados, con 1, 2 y 8 hilos, igual. RGB, de paleta y de gris con máscara de su medida, opacas y con alfa y
- * modo de fusión, enteras y con la página cortada por una ventana. Y con 1, 2 y 4 bits por muestra, recta e inclinada, igual que la misma
- * con 8. Sale con 0 si todo va bien. */
+ * modo de fusión, enteras y con la página cortada por una ventana. Con 1, 2 y 4 bits por muestra, recta e inclinada, igual que la misma
+ * con 8. Y una que no cabe en la tabla y va por franjas: también igual que con 8, y a un nivel como mucho de la misma en cuatro trozos,
+ * que sí caben. Sale con 0 si todo va bien. */
 #include "prueba.h"
 
 enum { LADO = 120, IW = 37, IH = 26, NT = 3, NL = 3 };
@@ -87,6 +88,50 @@ static void profundidades(void) {
     pdf_liberar(&p);
 }
 
+/* Una página por profundidad, y otra vez en cuatro trozos: la imagen, de 4,6 millones de muestras, inclinada. */
+enum { GW = 2304, GH = 2000, GL = 1700, NB = 4 };
+static void grandes(void) {
+    static uint8_t d[GW * GH], a[GL * GL * 4], b[GL * GL * 4];
+    static const int bits[NB] = {8, 4, 2, 1};
+    const size_t n = sizeof(a);
+    pdf p = {0};
+    pdf_arbol(&p, NB * 2, 3, 3);
+    for (int k = 0; k < NB * 2; k++) {
+        const int bpc = bits[k % NB];
+        pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 120 120] /Contents %d 0 R /Resources << /XObject << /I %d 0 R >> >> >>",
+                   4 + 3 * k, 5 + 3 * k);
+        const char *im = "109.93 3.84 -3.35 95.94 7 9 cm /I Do Q";
+        char c[600];
+        const int m = k < NB ? snprintf(c, sizeof(c), "0.8 0.9 1 rg 0 0 120 120 re f q %s", im)
+                             : snprintf(c, sizeof(c), "0.8 0.9 1 rg 0 0 120 120 re f q 0 0 60 60 re W n %s q 60 0 60 60 re W n %s"
+                                        " q 0 60 60 60 re W n %s q 60 60 60 60 re W n %s", im, im, im, im);
+        pdf_flujo(&p, c, (size_t)m, "%s", "");
+        const size_t fila = (size_t)GW * (size_t)bpc / 8u;
+        memset(d, 0, sizeof(d));
+        for (int y = 0; y < GH; y++)
+            for (int x = 0; x < GW; x++)
+                d[(size_t)y * fila + (size_t)x * (size_t)bpc / 8u] |= (uint8_t)((muestra(1, x, y, 0) & 1u) << (8 - bpc - x * bpc % 8));
+        pdf_flujo(&p, d, fila * GH, "/Type /XObject /Subtype /Image /Width %d /Height %d /BitsPerComponent %d /Interpolate true"
+                  " /ColorSpace [/Indexed /DeviceRGB 1 <10C040F0E015>]", GW, GH, bpc);
+    }
+    pdf_acabar(&p);
+    bp_doc *doc = pdf_abrir(&p);
+    dibujar(doc, 0, GL, GL, 1, a);
+    for (int k = 0; k < NB * 2; k++) {
+        for (int h = 1; h <= 8; h *= 8) {
+            dibujar(doc, k, GL, GL, h, b);
+            int peor = 0;
+            for (size_t i = 0; i < n; i++) {
+                const int dif = abs((int)a[i] - (int)b[i]);
+                if (dif > peor) peor = dif;
+            }
+            COMPROBAR(peor <= (k < NB ? 0 : 1), "la grande de %d bits%s, con %d hilos: a %d niveles", bits[k % NB], k < NB ? "" : ", a trozos", h, peor);
+        }
+    }
+    bp_close(doc);
+    pdf_liberar(&p);
+}
+
 int main(void) {
     static uint8_t a[700 * 700 * 4], b[700 * 700 * 4];
     static const int lado[NL] = {700, 120, 59};
@@ -115,5 +160,6 @@ int main(void) {
     bp_close(doc);
     pdf_liberar(&p);
     profundidades();
+    grandes();
     return resultado("imagen_girada");
 }
