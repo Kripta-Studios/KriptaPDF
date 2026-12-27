@@ -5572,7 +5572,8 @@ typedef enum sh_cs_kind {
     SH_CS_RGB  = 3,
     SH_CS_CMYK = 4,
     SH_CS_CALGRAY = 8 | 1,
-    SH_CS_CALRGB = 8 | 3
+    SH_CS_CALRGB = 8 | 3,
+    SH_CS_TINTAS = 8 | 4 /* un ICCBased de cuatro tintas, con su perfil */
 } sh_cs_kind;
 #define SH_COMPS(cs) ((int)(cs) & 7) /* sus componentes */
 
@@ -5589,7 +5590,7 @@ typedef struct sh_type1_ctx {
     double bbox[4];
     double dom[4];
     sh_cs_kind cs_kind;
-    kripta_cal cal; /* si es CalGray o CalRGB */
+    kripta_cal cal; /* si es CalGray o CalRGB, o un ICCBased con perfil */
     int n_funcs;
     bp_ps_func *funcs[4];
     float alpha;
@@ -5602,6 +5603,13 @@ typedef struct sh_type1_ctx {
 } sh_type1_ctx;
 
 static __attribute__((noinline)) void sh_cal_rgb(const sh_type1_ctx *ctx, const double *comp, float *r, float *g, float *b) {
+    if (ctx->cs_kind == SH_CS_TINTAS) {
+        const float tintas[4] = {(float)comp[0], (float)comp[1], (float)comp[2], (float)comp[3]};
+        float v[3];
+        kripta_cmyk_perfil_rgb(ctx->cal.tintas, tintas, v);
+        *r = v[0]; *g = v[1]; *b = v[2];
+        return;
+    }
     const int k = ctx->cs_kind == SH_CS_CALRGB;
     float rgb[3] = {(float)comp[0], (float)comp[k], (float)comp[2 * k]};
     kripta_cal_rgb(&ctx->cal, rgb);
@@ -5917,7 +5925,10 @@ static sh_cs_kind parse_shading_colorspace(bp_doc *doc, bp_arena *arena, bp_val 
                     return n == 1 ? SH_CS_CALGRAY : SH_CS_CALRGB;
                 }
                 if (n == 1) return SH_CS_GRAY;
-                if (n == 4) return SH_CS_CMYK;
+                if (n == 4) {
+                    cal->tintas = kripta_icc_tintas(doc, arena, cs_val);
+                    return cal->tintas ? SH_CS_TINTAS : SH_CS_CMYK;
+                }
             }
         }
     }

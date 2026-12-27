@@ -1217,17 +1217,20 @@ int bp_render_shading_type1(bp_doc *doc, bp_arena *arena, const bp_val *sh_dict,
                             bp_mat ctm, const uint8_t *clip_mask, int clip_w, int clip_h,
                             float alpha, bp_blend_mode bm, bp_surface *surf, int num_threads);
 
-/* kripta_cal.c: CalGray, CalRGB e ICCBased con un perfil de matriz, de gris o de tablas */
+/* kripta_cal.c: CalGray, CalRGB e ICCBased con un perfil de matriz, de gris, de tablas o de cuatro tintas */
 typedef struct kripta_cal {
     bool hay, gris;
     float gamma[3], m[3][3];
     const float *curva[3]; /* las de un perfil ICC, que viven con el documento; NULL: con gamma */
     const struct kripta_icc_tablas *tablas; /* las de un perfil ICC, igual; NULL: con curvas y matriz */
+    const kripta_cmyk_perfil *tintas; /* las de un ICCBased de cuatro tintas, igual, y entonces sin hay; NULL: las del dispositivo */
 } kripta_cal;
 void kripta_cal_leer(bp_doc *doc, bp_arena *arena, const bp_val *cs, kripta_cal *cal); /* cs ya resuelto */
 /* El color del perfil de cs, un ICCBased ya resuelto; NULL si hay que tratarlo como el espacio de dispositivo de sus
  * componentes. Vive con el documento. */
 const kripta_cal *kripta_icc_cal(bp_doc *doc, bp_arena *arena, const bp_val *cs);
+/* Lo mismo con uno de cuatro tintas. */
+const kripta_cmyk_perfil *kripta_icc_tintas(bp_doc *doc, bp_arena *arena, const bp_val *cs);
 void kripta_icc_liberar(struct kripta_icc *t);
 void kripta_cal_rgb(const kripta_cal *cal, float rgb[3]); /* entran sus componentes (la primera si es CalGray) y sale RGB */
 /* Lo mismo con las dos curvas en tablas, para las muestras de una imagen: a menos de una décima de nivel de 8 bits. */

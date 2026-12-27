@@ -21,6 +21,7 @@ void kripta_cal_leer(bp_doc *doc, bp_arena *arena, const bp_val *cs, kripta_cal 
     if (bp_val_is_name(bp_resolve(doc, arena, cs->u.arr.items[0]), "ICCBased")) {
         const kripta_cal *p = kripta_icc_cal(doc, arena, cs);
         if (p) *cal = *p;
+        else cal->tintas = kripta_icc_tintas(doc, arena, cs);
         return;
     }
     const bool gris = bp_val_is_name(bp_resolve(doc, arena, cs->u.arr.items[0]), "CalGray");

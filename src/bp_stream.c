@@ -1323,7 +1323,7 @@ typedef struct bp_image_info {
     bool sin_tinta;
     bp_ps_func *tinta;
     int n_alt;
-    kripta_cal cal; /* si él o el alternativo de sus tintas son CalGray o CalRGB; en un Indexed ya va en la paleta */
+    kripta_cal cal; /* si él o el alternativo de sus tintas son CalGray o CalRGB, o un ICCBased con perfil; en un Indexed ya va en la paleta */
     const kripta_cal_tabla *cal_tabla; /* NULL: con cal */
     bool is_mask;
     float mask_rgb[3]; /* color con que pinta una ImageMask (el de relleno; negro si no se da) */
@@ -1354,10 +1354,11 @@ typedef struct bp_image_info {
     const void *jpeg;    /* los planos del JPEG que se lee por filas (stbi_kripta_planos), o NULL; con ellos no hay imagen entera */
 } bp_image_info;
 
-static void bp_cmyk_to_rgb(float c, float m, float y, float k, float *r, float *g, float *b) {
+static void bp_cmyk_to_rgb(const kripta_cmyk_perfil *t, float c, float m, float y, float k, float *r, float *g, float *b) {
     const float tintas[4] = {c, m, y, k};
     float rgb[3];
-    kripta_cmyk_rgb(tintas, rgb);
+    if (t) kripta_cmyk_perfil_rgb(t, tintas, rgb);
+    else kripta_cmyk_rgb(tintas, rgb);
     *r = rgb[0]; *g = rgb[1]; *b = rgb[2];
 }
 
@@ -1381,7 +1382,7 @@ static void bp_lab_to_rgb(float L, float a, float b_ch, float *r, float *g, floa
 
 static void bp_parse_base_cs(bp_doc *doc, bp_arena *arena, bp_val *cs,
                              bp_cs_type *out_type, int *out_comps, kripta_cal *cal) {
-    cal->hay = false;
+    memset(cal, 0, sizeof(*cal));
     *out_type = BP_CS_RGB;
     *out_comps = 3;
     if (!cs) return;
@@ -1498,7 +1499,7 @@ static void bp_color_de_tintas(const bp_ps_func *fn, const uint8_t *entrada, int
     for (int i = 0; i < n; i++) t[i] = entrada[i] / 255.0;
     bp_func_eval(fn, t, n, v, n_alt);
     if (alt == BP_CS_CMYK) {
-        bp_cmyk_to_rgb((float)v[0], (float)v[1], (float)v[2], (float)v[3], &c[0], &c[1], &c[2]);
+        bp_cmyk_to_rgb(cal->tintas, (float)v[0], (float)v[1], (float)v[2], (float)v[3], &c[0], &c[1], &c[2]);
     } else if (alt == BP_CS_LAB) {
         bp_lab_to_rgb((float)v[0], (float)v[1], (float)v[2], &c[0], &c[1], &c[2]);
     } else {
@@ -1559,7 +1560,7 @@ static void bp_parse_indexed_cs(bp_doc *doc, bp_arena *arena, bp_val *cs, bp_ima
                 r = tbl[off]; g = tbl[off + 1]; b = tbl[off + 2];
             } else if (info->base_cs == BP_CS_CMYK) {
                 float fr, fg, fb;
-                bp_cmyk_to_rgb(tbl[off] / 255.0f, tbl[off + 1] / 255.0f,
+                bp_cmyk_to_rgb(cal.tintas, tbl[off] / 255.0f, tbl[off + 1] / 255.0f,
                                tbl[off + 2] / 255.0f, tbl[off + 3] / 255.0f, &fr, &fg, &fb);
                 r = (uint8_t)(fr * 255.0f + 0.5f);
                 g = (uint8_t)(fg * 255.0f + 0.5f);
@@ -1759,6 +1760,7 @@ static uint8_t *bp_jpx(bp_doc *doc, bp_arena *arena, const bp_val *dict, const u
         info->transformacion = NULL; /* la de Separation o DeviceN es para otras componentes */
         info->sin_tinta = false;
         info->cal.hay = false;
+        info->cal.tintas = NULL;
         info->is_default_decode = true;
         const bp_val *dec = bp_dict_get_resolved(doc, arena, dict, "Decode");
         const bool hay = info->sin_cs && dec && dec->type == BP_VAL_ARRAY && dec->u.arr.len >= 2 * img.comps;
@@ -2793,7 +2795,7 @@ static bool bp_reparto_iniciar(bp_reparto *rp, const bp_image_info *info, bp_mat
 
 /* Suma cada una de las n primeras columnas de la fila en su {r, g, b, cuántas}. */
 static void bp_sumar_columnas(const uint8_t *fila, int n, const bp_image_info *info, uint64_t *sumas) {
-    kripta_cmyk8 cmyk = {0};
+    kripta_cmyk8 cmyk = {.perfil = info->cal.tintas};
     for (int c = 0; c < n; c++) bp_accum_span_rgb(fila, c, c + 1, sumas + (size_t)c * 4u, info->cs_type, info->palette, &cmyk);
 }
 
@@ -2840,7 +2842,7 @@ static void bp_reparto_sumar(const bp_reparto *rp, const uint8_t *fila, int dst_
         bp_sumar_columnas(fila, rp->sumas, info, celdas);
         return;
     }
-    kripta_cmyk8 cmyk = {0};
+    kripta_cmyk8 cmyk = {.perfil = info->cal.tintas};
     for (int dx = 0; dx < dst_w; dx++) {
         const bp_reparto_col *c = &rp->cols[dx];
         uint64_t t[4] = {0, 0, 0, 0}, borde[4] = {0, 0, 0, 0}, *d = celdas + (size_t)dx * 4u;
@@ -2920,7 +2922,7 @@ static void bp_girada_fila(const bp_girada *g, double px, const uint8_t *fila, i
         bp_sumar_columnas(fila, g->sumas, g->info, sumas);
         return;
     }
-    kripta_cmyk8 cmyk = {0};
+    kripta_cmyk8 cmyk = {.perfil = g->info->cal.tintas};
     for (int dy = 0; dy < g->dst_h; dy++)
         if (g->s[dy] < g->e[dy])
             bp_accum_span_rgb(fila, g->s[dy], g->e[dy], sumas + (size_t)dy * 4u, g->info->cs_type, g->info->palette, &cmyk);
@@ -3206,7 +3208,7 @@ typedef struct bp_amp_mano {
 /* Añade las sumas de los bloques de columnas [c0, c1) de una fila. */
 static void bp_amp_bloques(const bp_ampliada *A, const uint8_t *fila, int64_t c0, int64_t c1, uint64_t *tmp) {
     const bp_image_info *info = A->info;
-    kripta_cmyk8 cmyk = {0};
+    kripta_cmyk8 cmyk = {.perfil = info->cal.tintas};
     for (int64_t c = c0; c < c1; c++) {
         const int64_t a = c * A->junta_c, b = a + A->junta_c < info->img_w ? a + A->junta_c : info->img_w;
         bp_accum_span_rgb(fila, (int)a, (int)b, tmp + (size_t)(c - c0) * 4u, info->cs_type, info->palette, &cmyk);
@@ -3336,7 +3338,7 @@ static void bp_ampliada_fila(bp_ampliada *A, int64_t r, const uint8_t *fila, uin
     if (i0 >= i1) return;
 
     const bp_image_info *info = A->info;
-    kripta_cmyk8 cmyk = {0};
+    kripta_cmyk8 cmyk = {.perfil = info->cal.tintas};
     memset(tmp, 0, (size_t)A->largo * 4u * sizeof(uint64_t));
     for (int j = 0; j < A->largo; j++) {
         const int *c = A->cols + 3 * j;
@@ -3529,7 +3531,7 @@ static void bp_par_process_row(bp_par_render_ctx *c, int64_t r, const uint8_t *r
     double v = 1.0 - ((double)r + 0.5) / (double)c->info->img_h;
     int dst_w = c->dst_w;
     int dst_h = c->dst_h;
-    kripta_cmyk8 cmyk = {0};
+    kripta_cmyk8 cmyk = {.perfil = c->info->cal.tintas};
 
     if (c->single_row_accum) {
         const size_t n_u64 = (size_t)c->reparto.sumas * 4u;
@@ -4182,6 +4184,7 @@ static void bp_serie_iniciar(bp_serie *s, int64_t filas, int nt, uint64_t *celda
         bp_serie_mano *m = &s->mano[s->manos];
         m->celdas = s->manos ? (uint64_t *)malloc((size_t)s->dst_w * 4u * sizeof(uint64_t)) : celdas;
         if (m->celdas) bp_suma_iniciar(&m->suma, s->reparto, s->info, s->dst_w);
+        m->cmyk.perfil = s->info->cal.tintas;
         if (m->suma.sumas) {
             s->manos++;
             continue;
@@ -4399,7 +4402,7 @@ static int bp_render_giant_serie(bp_doc *doc, size_t off, size_t src_len, const 
                     continue;
                 }
                 double v = 1.0 - ((double)r + 0.5) / (double)info->img_h;
-                kripta_cmyk8 cmyk = {0};
+                kripta_cmyk8 cmyk = {.perfil = info->cal.tintas};
 
                 if (axis_aligned) {
                     const size_t n_u64 = (size_t)reparto.sumas * 4u;
@@ -4602,7 +4605,10 @@ static void bp_pixel_muchas_tintas(const uint8_t *fila, size_t n, const bp_image
 
 /* El RGB de una muestra de CMYK con las curvas de la tabla. Una sola copia, para todos los que la suman o la mezclan: metida en otro
  * bucle, el compilador agrupa la cuenta de otra forma y no redondea igual. */
-static __attribute__((noinline)) void bp_cmyk_color(const float lugar[4], float rgb[3]) { kripta_cmyk_nodos_rgb(lugar, rgb); }
+static __attribute__((noinline)) void bp_cmyk_color(const bp_image_info *info, const float lugar[4], float rgb[3]) {
+    if (info->cal.tintas) kripta_cmyk_perfil_nodos_rgb(info->cal.tintas, lugar, rgb);
+    else kripta_cmyk_nodos_rgb(lugar, rgb);
+}
 
 static inline void bp_pixel_con_tintas(const uint8_t *raw, size_t raw_len, size_t row_bytes,
                                        const bp_image_info *info, int64_t ix, int64_t iy,
@@ -4643,7 +4649,7 @@ static inline void bp_pixel_con_tintas(const uint8_t *raw, size_t raw_len, size_
             const size_t p = (size_t)ix * (size_t)n;
             float v[4], rgb[3];
             for (int c = 0; c < n; c++) v[c] = info->lut[256 * c + (p + (size_t)c < row_avail ? row[p + (size_t)c] : 0)];
-            if (n == 4) bp_cmyk_color(v, rgb);
+            if (n == 4) bp_cmyk_color(info, v, rgb);
             else kripta_cal_tabla_de_lineal(info->cal_tabla, v, rgb);
             *out_r = rgb[0];
             *out_g = rgb[1];
@@ -4719,7 +4725,7 @@ static inline void bp_pixel_con_tintas(const uint8_t *raw, size_t raw_len, size_
             *out_b = bp_clampf((float)vals[2], 0.0f, 1.0f);
             break;
         case BP_CS_CMYK:
-            bp_cmyk_to_rgb(bp_clampf((float)vals[0], 0.0f, 1.0f),
+            bp_cmyk_to_rgb(info->cal.tintas, bp_clampf((float)vals[0], 0.0f, 1.0f),
                            bp_clampf((float)vals[1], 0.0f, 1.0f),
                            bp_clampf((float)vals[2], 0.0f, 1.0f),
                            bp_clampf((float)vals[3], 0.0f, 1.0f),
@@ -4753,6 +4759,7 @@ static inline void bp_sample_decoded_pixel(const uint8_t *raw, size_t raw_len, s
 static __attribute__((noinline)) float bp_lut_curva(const bp_image_info *info, int c, double s) {
     const double d = info->dmin[c] + (s / 255.0) * (info->dmax[c] - info->dmin[c]);
     const float v = bp_clampf((float)d, 0.0f, 1.0f);
+    if (info->cal.tintas) return kripta_cmyk_perfil_lugar(info->cal.tintas, c, v);
     return info->comps == 4 ? kripta_cmyk_lugar(c, v) : kripta_cal_tabla_lineal(info->cal_tabla, c, v);
 }
 
@@ -4822,7 +4829,8 @@ static void bp_fila_curvas(const bp_image_info *info, const uint8_t *p, size_t n
         }
         float v[4];
         for (int c = 0; c < 4; c++) v[c] = info->lut[256 * c + p[c]];
-        kripta_cmyk_nodos_rgb(v, o);
+        if (info->cal.tintas) kripta_cmyk_perfil_nodos_rgb(info->cal.tintas, v, o);
+        else kripta_cmyk_nodos_rgb(v, o);
         o[3] = 1.0f;
     }
 }
@@ -5150,7 +5158,7 @@ typedef struct bp_cmyk_visto {
 } bp_cmyk_visto;
 enum { BP_CMYK_VISTOS = 256 };
 
-static int bp_caja_cmyk(const uint8_t *raw, size_t row_bytes, const float *lut, bp_cmyk_visto *vistos, const bp_caja_muestras *c, float suma[4]);
+static int bp_caja_cmyk(const uint8_t *raw, size_t row_bytes, const bp_image_info *info, bp_cmyk_visto *vistos, const bp_caja_muestras *c, float suma[4]);
 
 /* Las filas de un obrero de una imagen reducida y girada un cuarto de vuelta (kripta_imagen_filas.inc). false sin pintar nada si no se puede. */
 static bool bp_cuarto_filas(const bp_norm_worker_args *n, bp_cmyk_visto *vistos, bool perfil);
@@ -5216,7 +5224,7 @@ static void *bp_render_normal_worker(void *arg) {
                     cnt = bp_norm_saltos(w, &c, &sr, &sg, &sb, &sa);
                 } else if (cmyk || en_tabla) {
                     float s[4];
-                    cnt = cmyk ? bp_caja_cmyk(w->raw, w->row_bytes, info->lut, vistos, &c, s)
+                    cnt = cmyk ? bp_caja_cmyk(w->raw, w->row_bytes, info, vistos, &c, s)
                           : w->bits ? bp_bits_caja(w->bits, w->raw, w->row_bytes, &c, s)
                           : perfil ? bp_caja_perfil(w->raw, w->row_bytes, info, NULL, &c, s)
                                   : bp_caja_tabla(w->raw, w->row_bytes, info, NULL, &c, s);
@@ -6161,7 +6169,7 @@ static const uint8_t *bp_caja_fila_rgb(const bp_caja_tarea *t, const uint8_t *fi
     if (t->info->cs_type == BP_CS_GRAY) return fila + t->xa;
     if (t->info->cs_type == BP_CS_CMYK) {
         for (int x = 0; x < m; x++) {
-            const uint32_t v = kripta_cmyk8_en(cmyk, CMYK_BITS_IMAGEN, fila + (size_t)(t->xa + x) * 4u);
+            const uint32_t v = kripta_cmyk8_en(t->info->cal.tintas, cmyk, CMYK_BITS_IMAGEN, fila + (size_t)(t->xa + x) * 4u);
             rgb[3 * x] = (uint8_t)v;
             rgb[3 * x + 1] = (uint8_t)(v >> 8);
             rgb[3 * x + 2] = (uint8_t)(v >> 16);

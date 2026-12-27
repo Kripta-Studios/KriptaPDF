@@ -97,13 +97,13 @@ static void bp_cs_defecto_leer(bp_doc *doc, bp_arena *arena, const bp_val *resou
         if (!v || v->type != BP_VAL_ARRAY) continue; /* con un nombre solo puede ser uno de dispositivo */
         bp_val *obj = NULL;
         const bp_cs_kind k = bp_classify_cs(doc, arena, v, &obj);
-        if (k == propio[i] || k == BP_CS_LAB || k == BP_CS_INDEXED || k == BP_CS_PATTERN) continue;
+        if ((k == propio[i] && !obj) || k == BP_CS_LAB || k == BP_CS_INDEXED || k == BP_CS_PATTERN) continue;
         if (k == BP_CS_SEPARATION && comps[i] != 1) continue;
         if (k == BP_CS_DEVICEN) {
             const bp_val *t = v->u.arr.len > 1 ? bp_resolve(doc, arena, v->u.arr.items[1]) : NULL;
             if (!t || t->type != BP_VAL_ARRAY || t->u.arr.len != comps[i]) continue;
         }
-        if (k == BP_CS_GRAY || k == BP_CS_RGB || k == BP_CS_CMYK || (k == BP_CS_CALGRAY && comps[i] != 1) ||
+        if (k == BP_CS_GRAY || k == BP_CS_RGB || (k == BP_CS_CMYK && comps[i] != 4) || (k == BP_CS_CALGRAY && comps[i] != 1) ||
             (k == BP_CS_CALRGB && comps[i] != 3)) continue; /* de otro número de componentes */
         d->v[i] = v;
         d->hay = true;

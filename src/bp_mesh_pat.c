@@ -42,7 +42,7 @@ typedef struct bp_cs_info {
     int hival;
     uint8_t *lookup;
     size_t lookup_len;
-    kripta_cal cal; /* si él, su alternativo o su base son CalGray o CalRGB */
+    kripta_cal cal; /* si él, su alternativo o su base son CalGray o CalRGB, o un ICCBased con perfil */
     double lab[4]; /* el /Range de Lab, si lo es él, su alternativo o su base */
 } bp_cs_info;
 
@@ -116,6 +116,8 @@ static bool bp_cs_parse_basic(bp_doc *doc, bp_arena *arena, bp_val *cs_val,
                     *comps_out = perfil->gris ? 1 : 3;
                     return true;
                 }
+                cal->tintas = kripta_icc_tintas(doc, arena, cs_val);
+                if (cal->tintas) { *kind_out = BP_CS_CMYK; *comps_out = 4; return true; }
                 bp_val *alt = bp_dict_get_resolved(doc, arena, icc->u.stream.dict, "Alternate");
                 if (alt && bp_cs_parse_basic(doc, arena, alt, kind_out, comps_out, cal, depth + 1)) {
                     return true;
@@ -247,8 +249,16 @@ static void bp_cs_lab(const bp_cs_info *cs, const double *c, float *r, float *g,
 
 /* Un color del propio espacio, o del alternativo, o de la base. */
 static inline void bp_cs_base_rgb(const bp_cs_info *cs, bp_cs_kind kind, const double *c, float *r, float *g, float *b) {
-    if (kind == BP_CS_LAB) bp_cs_lab(cs, c, r, g, b);
-    else bp_basic_to_rgb(kind, c, r, g, b);
+    if (kind == BP_CS_LAB) {
+        bp_cs_lab(cs, c, r, g, b);
+    } else if (kind == BP_CS_CMYK && cs->cal.tintas) {
+        const float tintas[4] = {(float)c[0], (float)c[1], (float)c[2], (float)c[3]};
+        float rgb[3];
+        kripta_cmyk_perfil_rgb(cs->cal.tintas, tintas, rgb);
+        *r = rgb[0]; *g = rgb[1]; *b = rgb[2];
+    } else {
+        bp_basic_to_rgb(kind, c, r, g, b);
+    }
 }
 
 /* La entrada v de la paleta de un Indexed, en componentes de su base. */

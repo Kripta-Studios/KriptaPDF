@@ -186,7 +186,7 @@ static int bp_pred_sumar(bp_pred *p, int hilo, int64_t r, const uint8_t *x) {
         uint8_t *d = p->rgb[hilo];
         const size_t w = (size_t)c->info->img_w;
         if (c->info->cs_type == BP_CS_CMYK) {
-            kripta_cmyk8 cmyk = {0};
+            kripta_cmyk8 cmyk = {.perfil = c->info->cal.tintas};
             for (size_t i = 0; i < w; i++) {
                 const uint32_t rgb = kripta_cmyk8_rgb(&cmyk, x + 4 * i);
                 for (int k = 0; k < 3; k++) d[3 * i + k] = (uint8_t)(rgb >> 8 * k);

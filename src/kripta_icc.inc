@@ -6,6 +6,8 @@
  * blanco D50) y de ahí a sRGB (ICC.1:2010, 8.3 a 8.5, F.2 y F.3). Y los RGB de tablas (los de impresoras y escáneres, y
  * alguno de sRGB): curvas, tabla de tres entradas y curvas al espacio de conexión, Lab o XYZ (10.10 a 10.12). De ellas, las
  * colorimétricas relativas (A2B1), que son las de la intención por defecto (8.6.5.8), o si faltan las perceptuales (A2B0).
+ * Y los de cuatro tintas (imprentas) que dan Lab con tablas lut8 o lut16: de ellos queda una rejilla para la cuenta de kripta_cmyk.h, con
+ * el negro del perfil llevado al de la pantalla (la compensación de punto negro, ISO 18619), como en MuPDF y Poppler.
  * El perfil manda sobre /Alternate. Los que dan los mismos colores que sRGB, que son casi todos, no cuentan: su espacio
  * sigue siendo el del dispositivo, con sus vías rápidas. Tampoco los que no se entienden.
  *
@@ -19,7 +21,7 @@ enum { ICC_SUELTOS = 1 << 16, ICC_FLUJO = 1 << 20, ICC_PERFIL = 8 << 20, ICC_TOP
 
 struct kripta_icc_tablas {
     const uint8_t *entra, *nodos, *sale; /* lut8 y lut16: n_entra y n_sale valores por canal */
-    int n_entra, n_sale, lado[3], ancho; /* ancho: bytes de cada valor */
+    int n_entra, n_sale, lado[4], ancho; /* ancho: bytes de cada valor */
     const float *curvas;                 /* «mAB »: A, M y B, de CAL_CURVA + 2 valores por canal; si no, NULL */
     bool hay_m, lab;
     float matriz[12], luz, tinte;        /* lo que multiplica a L y a a y b */
@@ -29,7 +31,7 @@ typedef struct icc_perfil {
     struct icc_perfil *sig;
     int obj;
     kripta_cal cal; /* !hay: el del dispositivo */
-    float curva[];  /* una de CAL_CURVA + 2 por canal, o una para los tres si son iguales; o struct kripta_icc_tablas y lo suyo */
+    float curva[];  /* una de CAL_CURVA + 2 por canal, o una para los tres si son iguales; o struct kripta_icc_tablas y lo suyo; o kripta_cmyk_perfil */
 } icc_perfil;
 
 struct kripta_icc {
@@ -125,27 +127,35 @@ static bool icc_tres(const uint8_t *e, size_t l, float *t) {
     return true;
 }
 
+/* Una etiqueta lut8 o lut16 (10.10 y 10.11) de l bytes, de ni entradas, 3 o 4, y no salidas: curvas, tabla y curvas. */
+static bool icc_lut_leer(const uint8_t *e, size_t l, int ni, int no, struct kripta_icc_tablas *t) {
+    memset(t, 0, sizeof(*t));
+    if (l < 52 || e[8] != ni || e[9] != no || (memcmp(e, "mft1", 4) != 0 && memcmp(e, "mft2", 4) != 0)) return false;
+    t->ancho = e[3] == '1' ? 1 : 2;
+    const size_t cab = t->ancho == 1 ? 48 : 52, g = e[10];
+    if (g < 2) return false;
+    t->n_entra = t->ancho == 1 ? 256 : e[48] * 256 + e[49];
+    t->n_sale = t->ancho == 1 ? 256 : e[50] * 256 + e[51];
+    if (t->n_entra < 2 || t->n_sale < 2) return false;
+    const size_t entra = (size_t)ni * (size_t)t->n_entra, sale = (size_t)no * (size_t)t->n_sale;
+    size_t nodos = (size_t)no;
+    for (int i = 0; i < ni; i++) {
+        t->lado[i] = (int)g;
+        if (__builtin_mul_overflow(nodos, g, &nodos) || nodos > l) return false;
+    }
+    if ((entra + nodos + sale) * (size_t)t->ancho > l - cab) return false;
+    t->entra = e + cab;
+    t->nodos = t->entra + entra * (size_t)t->ancho;
+    t->sale = t->nodos + nodos * (size_t)t->ancho;
+    return true;
+}
+
 /* Las tablas de un perfil de tres entradas, de su etiqueta e, de l bytes: curvas, tabla y, en las «mAB », matriz y más curvas.
  * curvas: sitio para 9. */
 static bool icc_tablas_leer(const uint8_t *e, size_t l, float *curvas, struct kripta_icc_tablas *t) {
+    if (icc_lut_leer(e, l, 3, 3, t)) return true;
     memset(t, 0, sizeof(*t));
-    if (l < 32 || e[8] != 3 || e[9] != 3) return false;
-    if (memcmp(e, "mft1", 4) == 0 || memcmp(e, "mft2", 4) == 0) {
-        t->ancho = e[3] == '1' ? 1 : 2;
-        const size_t cab = t->ancho == 1 ? 48 : 52, g = e[10];
-        if (l < cab || g < 2) return false;
-        t->n_entra = t->ancho == 1 ? 256 : e[48] * 256 + e[49];
-        t->n_sale = t->ancho == 1 ? 256 : e[50] * 256 + e[51];
-        if (t->n_entra < 2 || t->n_sale < 2) return false;
-        const size_t entra = 3 * (size_t)t->n_entra, nodos = 3 * g * g * g, sale = 3 * (size_t)t->n_sale;
-        if ((entra + nodos + sale) * (size_t)t->ancho > l - cab) return false;
-        t->entra = e + cab;
-        t->nodos = t->entra + entra * (size_t)t->ancho;
-        t->sale = t->nodos + nodos * (size_t)t->ancho;
-        for (int i = 0; i < 3; i++) t->lado[i] = (int)g;
-        return true;
-    }
-    if (memcmp(e, "mAB ", 4) != 0) return false;
+    if (l < 32 || e[8] != 3 || e[9] != 3 || memcmp(e, "mAB ", 4) != 0) return false;
     const size_t b = icc_u32(e + 12), m = icc_u32(e + 16), cm = icc_u32(e + 20), n = icc_u32(e + 24), a = icc_u32(e + 28);
     t->curvas = curvas;
     if (!b || b > l || !icc_tres(e + b, l - b, curvas + 6 * (CAL_CURVA + 2))) return false;
@@ -264,6 +274,82 @@ static icc_perfil *icc_de_tablas(const uint8_t *d, size_t largo, size_t tope, si
     return p;
 }
 
+/* Las cuatro tintas con las que el perfil imprime el negro (Lab 0, 0, 0), de su tabla B2A0, lut8 o lut16. */
+static bool icc_tintas_negro(const uint8_t *d, size_t largo, float v[4]) {
+    struct kripta_icc_tablas t;
+    size_t l;
+    const uint8_t *e = icc_etiqueta(d, largo, "B2A0", &l);
+    if (!e || !icc_lut_leer(e, l, 3, 4, &t)) return false;
+    const float cero = t.ancho == 1 ? 128.0f / 255.0f : 32768.0f / 65535.0f; /* el de a y b */
+    size_t base = 0;
+    float f[3], w[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    const size_t g = (size_t)t.lado[0], salto[3] = {4 * g * g, 4 * g, 4};
+    for (int i = 0; i < 3; i++) {
+        const float s = icc_tramo(t.entra + (size_t)i * (size_t)t.n_entra * (size_t)t.ancho, t.n_entra, t.ancho, i ? cero : 0.0f) * (float)(g - 1);
+        const size_t j = s < (float)(g - 1) ? (size_t)s : g - 2;
+        f[i] = s - (float)j;
+        base += j * salto[i];
+    }
+    for (int k = 0; k < 8; k++) {
+        const float p = (k & 1 ? f[0] : 1.0f - f[0]) * (k & 2 ? f[1] : 1.0f - f[1]) * (k & 4 ? f[2] : 1.0f - f[2]);
+        const size_t en = base + (k & 1 ? salto[0] : 0) + (k & 2 ? salto[1] : 0) + (k & 4 ? salto[2] : 0);
+        for (int q = 0; q < 4; q++) w[q] += p * icc_valor(t.nodos, en + (size_t)q, t.ancho);
+    }
+    for (int q = 0; q < 4; q++) v[q] = icc_tramo(t.sale + (size_t)q * (size_t)t.n_sale * (size_t)t.ancho, t.n_sale, t.ancho, w[q]);
+    return true;
+}
+
+/* El perfil de cuatro tintas d, listo para guardar, de `bytes`; NULL si no se entiende, o si ocupa más de tope, o como icc_de_tablas. */
+static icc_perfil *icc_de_tintas(const uint8_t *d, size_t largo, size_t tope, size_t *bytes) {
+    struct kripta_icc_tablas t;
+    size_t l;
+    if (memcmp(d + 20, "Lab ", 4) != 0) return NULL;
+    const uint8_t *e = icc_etiqueta(d, largo, "A2B1", &l);
+    if (!e) e = icc_etiqueta(d, largo, "A2B0", &l);
+    if (!e || !icc_lut_leer(e, l, 4, 3, &t)) return NULL;
+    const size_t g = (size_t)t.lado[0], nodos = g * g * g * g; /* 3 * nodos cabe en el perfil */
+    *bytes = sizeof(icc_perfil) + sizeof(kripta_cmyk_perfil) + nodos * 4u * sizeof(float);
+    icc_perfil *p = *bytes <= tope ? (icc_perfil *)malloc(*bytes) : NULL;
+    if (!p) return NULL;
+    memset(&p->cal, 0, sizeof(p->cal));
+    kripta_cmyk_perfil *q = (kripta_cmyk_perfil *)(void *)p->curva;
+    p->cal.tintas = q;
+    q->lado = (int)g;
+    q->negro = 0.0f;
+    for (int i = 0; i < 4; i++)
+        for (int v = 0; v < 256; v++)
+            q->lugar8[i][v] = icc_tramo(t.entra + (size_t)i * (size_t)t.n_entra * (size_t)t.ancho, t.n_entra, t.ancho, (float)v / 255.0f) * (float)(g - 1);
+    const float luz = t.ancho == 2 ? 100.0f * 65535.0f / 65280.0f : 100.0f, tinte = t.ancho == 2 ? 65535.0f / 256.0f : 255.0f; /* como en icc_de_tablas */
+    for (size_t i = 0; i < nodos; i++) {
+        float v[3];
+        for (size_t c = 0; c < 3; c++)
+            v[c] = icc_tramo(t.sale + c * (size_t)t.n_sale * (size_t)t.ancho, t.n_sale, t.ancho, icc_valor(t.nodos, 3 * i + c, t.ancho));
+        const float y = (luz * v[0] + 16.0f) / 116.0f;
+        q->nodos[i][0] = y + (tinte * v[1] - 128.0f) / 500.0f;
+        q->nodos[i][1] = y;
+        q->nodos[i][2] = y - (tinte * v[2] - 128.0f) / 200.0f;
+        q->nodos[i][3] = 0.0f;
+    }
+    /* El negro, a lo sumo de claridad 50; sin la tabla que lo dice, el de las cuatro tintas enteras. */
+    float negro[4] = {1.0f, 1.0f, 1.0f, 1.0f}, parte[4], y = 0.0f;
+    size_t base = 0;
+    icc_tintas_negro(d, largo, negro);
+    for (int i = 0; i < 4; i++) {
+        const float s = kripta_cmyk_perfil_lugar(q, i, negro[i]);
+        const size_t j = s < (float)(g - 1) ? (size_t)s : g - 2;
+        parte[i] = s - (float)j;
+        base = base * g + j;
+    }
+    for (int k = 0; k < 16; k++) {
+        float w = 1.0f;
+        for (int i = 0; i < 4; i++) w *= k >> (3 - i) & 1 ? parte[i] : 1.0f - parte[i];
+        y += w * q->nodos[base + (k & 8 ? g * g * g : 0) + (k & 4 ? g * g : 0) + (k & 2 ? g : 0) + (size_t)(k & 1)][1];
+    }
+    y = bp_clampf(y, 16.0f / 116.0f, 66.0f / 116.0f);
+    q->negro = y > 6.0f / 29.0f ? y * y * y : (y - 4.0f / 29.0f) * (108.0f / 841.0f);
+    return p;
+}
+
 /* El perfil d, que vale (icc_vale), para un espacio de n componentes; las curvas quedan en curva, y *distintas dice cuántas son. */
 static bool icc_leer(const uint8_t *d, size_t largo, int n, float *curva, int *distintas, kripta_cal *cal) {
     size_t l;
@@ -315,7 +401,7 @@ static bool icc_es_srgb(const kripta_cal *cal) {
 }
 
 static bool icc_vale(const uint8_t *d, size_t largo, int n) {
-    return largo >= 132 && memcmp(d + 36, "acsp", 4) == 0 && memcmp(d + 16, n == 1 ? "GRAY" : "RGB ", 4) == 0;
+    return largo >= 132 && memcmp(d + 36, "acsp", 4) == 0 && memcmp(d + 16, n == 1 ? "GRAY" : n == 3 ? "RGB " : "CMYK", 4) == 0;
 }
 
 /* Los bytes del perfil del flujo s, con una cuenta aparte que da siempre lo mismo; NULL si no se puede o es muy grande. */
@@ -351,8 +437,11 @@ static const icc_perfil *icc_nuevo(bp_doc *doc, bp_arena *arena, const bp_val *s
         const size_t tope = ICC_TOPE + 4 * doc->data_len, queda = t->bytes < tope ? tope - t->bytes : 0;
         const size_t suyo = ICC_SUELTOS + (size_t)ICC_VECES * s->u.stream.data_len, cabe = suyo < queda ? suyo : queda;
         if (vale && n == 3) p = icc_de_tablas(d, largo, cabe, &bytes);
+        if (vale && n == 4) p = icc_de_tintas(d, largo, cabe, &bytes);
         const bool falta = !p && (arena->falta || (bytes > 0 && bytes <= cabe) || (!d && t->dudas++ < 2));
-        if (p) {
+        if (p && n == 4) {
+            t->bytes += bytes;
+        } else if (p) {
             p->cal.hay = true;
             if (icc_es_srgb(&p->cal)) {
                 free(p);
@@ -360,7 +449,7 @@ static const icc_perfil *icc_nuevo(bp_doc *doc, bp_arena *arena, const bp_val *s
             } else {
                 t->bytes += bytes;
             }
-        } else if (vale && queda > 0 && !icc_con_tablas(d, largo) && icc_leer(d, largo, n, curva, &distintas, &cal)) {
+        } else if (vale && n != 4 && queda > 0 && !icc_con_tablas(d, largo) && icc_leer(d, largo, n, curva, &distintas, &cal)) {
             for (int c = 0; c < 3; c++) cal.curva[c] = curva + (distintas == 3 ? c : 0) * (CAL_CURVA + 2);
             cal.hay = !icc_es_srgb(&cal);
         }
@@ -392,17 +481,17 @@ static const icc_perfil *icc_buscar(const struct kripta_icc *t, int obj) {
     return p;
 }
 
-const kripta_cal *kripta_icc_cal(bp_doc *doc, bp_arena *arena, const bp_val *cs) {
+static const icc_perfil *icc_de(bp_doc *doc, bp_arena *arena, const bp_val *cs) {
     if (!cs || cs->type != BP_VAL_ARRAY || cs->u.arr.len < 2) return NULL;
     const bp_val *s = cs->u.arr.items[1];
     if (s && s->type == BP_VAL_REF) { /* ya leído: sin volver a traer el flujo, que se quedaría en la arena en cada scn */
         const icc_perfil *ya = icc_buscar(__atomic_load_n(&doc->icc, __ATOMIC_ACQUIRE), s->u.ref.num);
-        if (ya) return ya->cal.hay ? &ya->cal : NULL;
+        if (ya) return ya;
     }
     s = bp_resolve(doc, arena, cs->u.arr.items[1]);
     if (!s || s->type != BP_VAL_STREAM || s->u.stream.obj_num <= 0) return NULL;
     const int n = (int)bp_val_int(bp_dict_get_resolved(doc, arena, s->u.stream.dict, "N"), 3);
-    if (n != 1 && n != 3) return NULL;
+    if (n != 1 && n != 3 && n != 4) return NULL;
     const icc_perfil *p = icc_buscar(__atomic_load_n(&doc->icc, __ATOMIC_ACQUIRE), s->u.stream.obj_num);
     if (!p && !bp_dec_agotada(doc)) { /* si lo está, esta página se queda sin él, y las demás lo leerán */
         pthread_mutex_lock(&doc->icc_mu);
@@ -410,7 +499,17 @@ const kripta_cal *kripta_icc_cal(bp_doc *doc, bp_arena *arena, const bp_val *cs)
         if (!p) p = icc_nuevo(doc, arena, s, n);
         pthread_mutex_unlock(&doc->icc_mu);
     }
+    return p;
+}
+
+const kripta_cal *kripta_icc_cal(bp_doc *doc, bp_arena *arena, const bp_val *cs) {
+    const icc_perfil *p = icc_de(doc, arena, cs);
     return p && p->cal.hay ? &p->cal : NULL;
+}
+
+const kripta_cmyk_perfil *kripta_icc_tintas(bp_doc *doc, bp_arena *arena, const bp_val *cs) {
+    const icc_perfil *p = icc_de(doc, arena, cs);
+    return p ? p->cal.tintas : NULL;
 }
 
 void kripta_icc_liberar(struct kripta_icc *t) {
