@@ -2884,7 +2884,12 @@ static bool bp_abrir_raiz(bp_doc *doc, char *err_buf, size_t err_cap) {
     }
     doc->pages_root_obj_num = pages_ref->u.ref.num;
 
+    const unsigned faltas = bp_faltas;
     bp_oc_cargar(doc, catalog);
+    if (bp_faltas != faltas) { /* se vería lo que el documento oculta */
+        set_err(err_buf, err_cap, "Out of memory");
+        return false;
+    }
 
     bp_val *outlines_ref = bp_dict_get(catalog, "Outlines");
     if (outlines_ref && outlines_ref->type == BP_VAL_REF) {

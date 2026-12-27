@@ -15,6 +15,7 @@ static void bp_sitio_ejecutar(bp_doc *doc, bp_arena *arena, const bp_val **stms,
         !bp_cs_hay_defecto(doc, arena, res) &&
         (doc->mem_budget_bytes == 0 || doc->mem_budget_bytes >= 192u * 1024u * 1024u)) {
         const bool en_pagina_antes = bp_en_pagina;
+        const bp_mc_estado mc_antes = bp_mc_entrar();
         bp_sitio_lienzo(surf, depth, -1);
         struct bp_bg1_lienzo *const ld = bp_sitio_sin_lienzo(surf);
 #ifdef KRIPTA_K5
@@ -26,6 +27,7 @@ static void bp_sitio_ejecutar(bp_doc *doc, bp_arena *arena, const bp_val **stms,
 #endif
         bp_sitio_con_lienzo(ld);
         bp_en_pagina = en_pagina_antes;
+        bp_mc_salir(mc_antes);
         if (hecho) return;
     }
     if (total_raw > BP_SITIO_A_TROZOS) {

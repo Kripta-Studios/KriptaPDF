@@ -5153,8 +5153,87 @@ typedef struct bp_mc_estado {
     bp_gstate *oc_gs; /* el estado de ese nivel; el de debajo es el que queda tras el EMC */
     unsigned cierres; /* los EMC que han quitado niveles de la pila */
     int64_t hondos;   /* q abiertos que no caben en la pila (bp_gs_hondos): con alguno, gs no es de ese nivel */
+    uint8_t *tapa;    /* la máscara de ese nivel (bp_oc_tapar) */
+    size_t tapa_n;
 } bp_mc_estado;
 static _Thread_local bp_mc_estado bp_mc;
+
+/* Una máscara toda a cero, del hilo, para lo que se oculta: recortarla la deja igual, y ponerla a cero en cada secuencia, con una
+ * página grande y cien mil capas, son minutos. Dura lo que el intérprete de más fuera. */
+typedef struct bp_oc_cero {
+    uint8_t *px;
+    size_t n;
+    int interpretes;
+} bp_oc_cero;
+static _Thread_local bp_oc_cero bp_cero;
+
+/* Que nada de lo que se pinte en gs, que no tiene máscara suya, se vea. */
+static void bp_oc_tapar(bp_gstate *gs, const bp_surface *surf) {
+    const size_t n = (size_t)surf->w * (size_t)surf->h;
+    bp_mc.tapa = NULL;
+    if (!bp_cero.px || bp_cero.n < n) {
+        uint8_t *px = (uint8_t *)calloc(n, 1);
+        if (!px) {
+            bp_pintura_perdida(); /* se vería */
+            return;
+        }
+        free(bp_cero.px);
+        bp_cero.px = px;
+        bp_cero.n = n;
+    }
+    bp_mc.tapa = bp_cero.px;
+    bp_mc.tapa_n = bp_cero.n;
+    bp_cero.px = NULL;
+    gs->clip_mask = bp_mc.tapa;
+    gs->clip_owned = true;
+    gs->clip_grupo = NULL;
+    memset(gs->clip_caja, 0, sizeof(gs->clip_caja));
+    gs->clip_caja_de = gs->clip_mask;
+}
+
+/* Un intérprete empieza con lo suyo y, al acabar, deja lo del que lo llama como estaba. Siempre: las capas pueden activarse a mitad, y lo
+ * que quedara oculto en una secuencia sin cerrar taparía lo de fuera. */
+static bp_mc_estado bp_mc_entrar(void) {
+    const bp_mc_estado antes = bp_mc;
+    bp_mc = (bp_mc_estado){0};
+    bp_cero.interpretes++;
+    return antes;
+}
+static void bp_mc_salir(bp_mc_estado antes) {
+    bp_mc = antes;
+    if (--bp_cero.interpretes > 0) return;
+    free(bp_cero.px);
+    bp_cero.px = NULL;
+}
+
+/* Lo que hay que hacer en vez de op: en una secuencia oculta, los trayectos solo se acaban (y recortan), y Do y sh no hacen nada (0). El
+ * texto y las imágenes en línea se ejecutan igual: el primero avanza, y las otras llevan sus datos detrás. */
+static inline uint32_t bp_oc_op(uint32_t op) {
+    switch (op) {
+    case BP_OP1('f'): case BP_OP1('F'): case BP_OP2('f', '*'): case BP_OP1('S'): case BP_OP1('s'):
+    case BP_OP1('B'): case BP_OP2('B', '*'): case BP_OP1('b'): case BP_OP2('b', '*'):
+        return BP_OP1('n');
+    case BP_OP2('s', 'h'): case BP_OP2('D', 'o'):
+        return 0;
+    default:
+        return op;
+    }
+}
+
+/* Se deja de ocultar: la máscara de gs, si es la de bp_oc_tapar, para la siguiente. */
+static void bp_oc_destapar(bp_gstate *gs) {
+    if (!bp_mc.tapa || gs->clip_mask != bp_mc.tapa || !gs->clip_owned || gs->clip_grupo) return;
+    gs->clip_mask = NULL;
+    gs->clip_owned = false;
+    if (bp_cero.px && bp_cero.n >= bp_mc.tapa_n) {
+        free(bp_mc.tapa);
+    } else {
+        free(bp_cero.px);
+        bp_cero.px = bp_mc.tapa;
+        bp_cero.n = bp_mc.tapa_n;
+    }
+    bp_mc.tapa = NULL;
+}
 
 static inline void bp_oc_vaciar_lote(void) {
 #if defined(KRIPTA_C1)
@@ -5260,6 +5339,7 @@ static void bp_apply_pending_clip(bp_gstate *gs, bp_path *path, int pending_clip
     }
     if (!bp_rs_apuntar(gs, path, pending_clip == 2, w, h)) return;
     if (bp_mc.oc_mc != 0 && gs == bp_mc.oc_gs && bp_mc.hondos == 0) bp_oc_recortar(gs, path, pending_clip == 2, w, h, num_threads);
+    if (gs->clip_mask && gs->clip_mask == bp_mc.tapa) return; /* ya no deja ver nada */
     if (bp_puntos_tls) bp_puntos_ante_recorte(bp_puntos_tls, gs); /* la racha se compone con el recorte de antes */
 #ifdef KRIPTA_A70 /* A70 */
     /* Con el lote de C1 abierto A70 no tiene nada encolado y la máscara la escribe C1. Si no, un recorte que no quita
@@ -5532,8 +5612,7 @@ static void bp_oc_marca(bp_doc *doc, bp_arena *arena, const bp_val *resources, b
         gs_stack[gs_top + 1].clip_owned = false;
         gs_top++;
         bp_rs_romper(&gs_stack[gs_top]);
-        if (bp_gstate_ensure_clip_owned(&gs_stack[gs_top], surf->w, surf->h))
-            memset(gs_stack[gs_top].clip_mask, 0, (size_t)surf->w * (size_t)surf->h);
+        bp_oc_tapar(&gs_stack[gs_top], surf);
         bp_mc.oc_mc = bp_mc.mc;
         bp_mc.oc_nivel = gs_top;
         bp_mc.oc_gs = &gs_stack[gs_top];
@@ -5552,6 +5631,7 @@ static void bp_oc_marca(bp_doc *doc, bp_arena *arena, const bp_val *resources, b
             bp_mc.hondos = 0; /* los que hubiera eran de dentro (bp_gs_hondos_podar) */
             if (bp_rs_tls) bp_rs_cerrar_desde(bp_rs_tls, lvl);
             for (; gs_top >= lvl; gs_top--) {
+                if (gs_top == lvl) bp_oc_destapar(&gs_stack[lvl]);
                 bp_gstate_clip_soltar(&gs_stack[gs_top]);
             }
             const bp_gstate fuera = gs_stack[lvl - 1];
@@ -5564,6 +5644,7 @@ static void bp_oc_marca(bp_doc *doc, bp_arena *arena, const bp_val *resources, b
             g->clip_caja_de = fuera.clip_caja_de;
             *gs_top_io = gs_top;
         }
+        bp_mc.tapa = NULL; /* si es de un q que no cupo en la pila, la suelta bp_gs_hondos_podar */
         bp_mc.oc_mc = 0;
         bp_mc.oc_nivel = 0;
         bp_mc.oc_gs = NULL;
@@ -5581,12 +5662,13 @@ static bool bp_oc_restaurar(bp_gstate *gs_stack, int *gs_top_io, const bp_surfac
     if (bp_puntos_tls) bp_puntos_cerrar(bp_puntos_tls);
     bp_rs_cerrar(&gs_stack[lvl - 1]);
     bp_rs_romper(&gs_stack[lvl - 1]); /* oculto hasta el EMC */
+    a70_saldar(); /* puede leer la que se guarda para otra vez */
+    bp_oc_destapar(&gs_stack[lvl]);
     bp_gstate_clip_retirar(&gs_stack[lvl]);
     bp_gstate_clip_retirar(&gs_stack[lvl - 1]);
     gs_stack[lvl - 1] = gs_stack[lvl - 2];
     gs_stack[lvl - 1].clip_owned = false;
-    if (bp_gstate_ensure_clip_owned(&gs_stack[lvl - 1], surf->w, surf->h))
-        memset(gs_stack[lvl - 1].clip_mask, 0, (size_t)surf->w * (size_t)surf->h);
+    bp_oc_tapar(&gs_stack[lvl - 1], surf);
     bp_mc.oc_nivel = *gs_top_io = lvl - 1;
     bp_mc.oc_gs = &gs_stack[lvl - 1];
     return true;
@@ -7365,13 +7447,9 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
     const bool en_glifo = bp_t3_ancho != NULL || incoloro; /* es un CharProc: tras d1 no cambia de color */
     bp_ko *ko = bp_ko_semilla; /* contenido de un grupo knockout (kripta_grupos.inc) */
     bp_ko_semilla = NULL;
-    bp_mc_estado mc_prev = {0, 0, 0, NULL, 0, 0}; /* contenido marcado del intérprete que llama (bp_oc_marca) */
-    if (bp_oc_activo(doc)) {
-        mc_prev = bp_mc;
-        memset(&bp_mc, 0, sizeof(bp_mc));
-        /* la máscara que hereda es la vacía de una capa oculta; sin ella pinta en su propia superficie, que se guarda y puede verse después */
-        if (mc_prev.oc_mc != 0 && gs_stack[0].clip_mask) gs_stack[0].clip_otro = true;
-    }
+    const bp_mc_estado mc_prev = bp_mc_entrar(); /* contenido marcado del intérprete que llama (bp_oc_marca) */
+    /* la máscara que hereda es la vacía de una capa oculta; sin ella pinta en su propia superficie, que se guarda y puede verse después */
+    if (mc_prev.oc_mc != 0 && gs_stack[0].clip_mask) gs_stack[0].clip_otro = true;
 #if defined(KRIPTA_C1)
     /* C1: el lote es de lo que pinta en la página; los demás intérpretes anidados no lo ven. */
     bp_c1_ctx c1x;
@@ -7662,6 +7740,11 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
             op_code = BP_OP1('n');
         }
         bp_tiras_op(&fc.tiras, op_code);
+        if (bp_mc.tapa && (op_code = bp_oc_op(op_code)) == 0) {
+            n_ops = 0;
+            bp_tok_buf_reset(&tb);
+            continue;
+        }
         if (en_glifo && (incoloro || bp_t3_sin_color) && bp_op_de_color(op_code)) {
             n_ops = 0;
             bp_tok_buf_reset(&tb);
@@ -8296,6 +8379,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
 #endif
     bp_en_pagina = en_pagina_antes;
     bp_gs_hondos_liberar(&hondos);
+    if (bp_mc.oc_mc != 0 && bp_mc.oc_nivel <= gs_top) bp_oc_destapar(&gs_stack[bp_mc.oc_nivel]);
     while (gs_top >= 0) {
         bp_gstate_clip_soltar(&gs_stack[gs_top]);
         gs_top--;
@@ -8304,7 +8388,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
     if (!mascaras_prev) bp_mascaras_liberar(&mascaras);
     bp_mascaras_tls = mascaras_prev;
 
-    if (bp_oc_activo(doc)) bp_mc = mc_prev;
+    bp_mc_salir(mc_prev);
     bp_kf_recorte_volver(recorte_fuera);
 
     bp_func_cache_destroy(&fc);
@@ -9096,6 +9180,7 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
                                 const bp_op_val *ops, int n_ops,
                                 const uint8_t **pp, const uint8_t *end, const uint8_t *vista) {
     bp_tiras_op(&ctx->fc.tiras, op_code);
+    if (bp_mc.tapa && (op_code = bp_oc_op(op_code)) == 0) return;
     if (ctx->path.oculta && bp_oculta_antes_op(&ctx->path, &ctx->rbatch, ctx->stag_n, op_code)) return;
     bp_gstate *gs = &ctx->gs_stack[ctx->gs_top];
 #if defined(KRIPTA_A2)
@@ -10234,6 +10319,10 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
     bp_jt_estado *const jt = &bp_jt;
     for (size_t ci = 0; ci < n_cmds; ci++) {
         const bp_pbin_cmd *cmd = &cmds[ci];
+        if (bp_mc.tapa && (cmd->kind == BP_PBIN_NUMS || cmd->kind == BP_PBIN_NAME) && bp_oc_op(cmd->op_code) != cmd->op_code) {
+            bp_pbin_exec_one_op(ctx, cmd->op_code, NULL, 0, NULL, NULL, NULL);
+            continue;
+        }
         if (cmd->kind != BP_PBIN_RAW_SEQ) bp_tiras_op(&ctx->fc.tiras, cmd->op_code);
         if (ctx->path.oculta && cmd->kind != BP_PBIN_RAW_SEQ && /* la secuencia cruda lo mira orden a orden */
             bp_oculta_antes_op(&ctx->path, &ctx->rbatch, ctx->stag_n, cmd->op_code)) continue;
@@ -10388,7 +10477,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
             bp_path_move(&ctx->path, v[0], v[1]);
             for (int k = 1; k < nv; k++) bp_path_line(&ctx->path, v[k * 2], v[k * 2 + 1]);
             if (cerrado) bp_path_close(&ctx->path);
-            if (gs->fill_alpha > 1e-7f || gs->fill_cs == BP_CS_PATTERN) {
+            if (!bp_mc.tapa && (gs->fill_alpha > 1e-7f || gs->fill_cs == BP_CS_PATTERN)) {
                 bp_jt_rellenar(ctx->pending_clip);
                 bp_paint_fill(ctx->doc, ctx->arena, &ctx->rc, &ctx->fc, ctx->resources, gs,
                               &ctx->path, false, ctx->base_ctm, ctx->surf, ctx->num_threads, ctx->depth);

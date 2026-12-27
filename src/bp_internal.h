@@ -785,8 +785,7 @@ struct bp_doc {
     int oc_n_off;
     bool oc_hay, oc_activo;
     const bp_val *oc_intencion; /* /Intent de esa configuración, o NULL */
-    uint32_t *oc_memo;         /* por número de objeto: lo que dio bp_oc_vis (bits 0-1), bp_oc_ve (2-3) y bp_oc_estado (4-5), y más
-                                * (kripta_contenido_opcional.inc) */
+    uint8_t *oc_memo;          /* por número de objeto, lo que se sabe de él (kripta_contenido_opcional.inc) */
     int oc_memo_n;
     struct bp_kf_cache *kf;    /* caché de fuentes incrustadas (NULL hasta el primer uso) */
     unsigned grupos_pagina;    /* cuenta las páginas dibujadas, sin el 0 */

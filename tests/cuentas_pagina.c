@@ -7,7 +7,7 @@
  *  2. Una capa oculta sigue oculta aunque otra página haya gastado los pasos que tiene para decidir cuáles se ven.
  *  3. Un texto que recorta y no acaba (sin ET) no recorta la página siguiente, tampoco la de otro documento, ni lo que va detrás
  *     del formulario que lo lleva.
- *  4. Una expresión de capas con más niveles de los que se miran da lo mismo se pregunte antes o después por una de las de dentro.
+ *  4. Una expresión de capas con muchos niveles da lo mismo se pregunte antes o después por una de las de dentro.
  *  5. Un documento que lleva mucho tiempo abierto sigue diciendo cuánto miden sus páginas. Sale con 0 si todo va bien. */
 #include "bp_internal.h"
 #include "prueba.h"
@@ -197,8 +197,8 @@ static void probar_recorte(void) {
     pdf_liberar(&p);
 }
 
-/* Unas expresiones, cada una la contraria de la siguiente, y la última, de un grupo apagado. La página 1 pregunta por la primera,
- * que pasa de los niveles que se miran, y la 2 por la que está diez más adentro, que no. */
+/* Unas expresiones, cada una la contraria de la siguiente, y la última, de un grupo apagado. La página 1 pregunta por la primera
+ * y la 2 por la que está diez más adentro. */
 static void probar_expresiones(const int niveles) {
     enum { PRIMERA = 5, DENTRO = 10 };
     const int grupo = PRIMERA + niveles;
@@ -221,7 +221,7 @@ static void probar_expresiones(const int niveles) {
         bp_close(d);
     }
     static const uint8_t rojo[3] = {255, 0, 0}, blanco[3] = {255, 255, 255};
-    comprobar_punto(sola[0], LADO, 0, 50, 50, rojo, 0);   /* no se sabe: se ve */
+    comprobar_punto(sola[0], LADO, 0, 50, 50, niveles % 2 ? rojo : blanco, 0);
     comprobar_punto(sola[1], LADO, 1, 50, 50, (niveles - DENTRO) % 2 ? rojo : blanco, 0);
     for (int i = 0; i < 2; i++) {
         bp_doc *d = pdf_abrir(&p);
@@ -255,8 +255,8 @@ int main(void) {
     probar_letras();
     probar_capas();
     probar_recorte();
-    probar_expresiones(20);
-    probar_expresiones(21);
+    static const int niveles[] = {16, 17, 20, 21, 5000, 5001}; /* sin tope de niveles: acierta siempre */
+    for (int i = 0; i < 6; i++) probar_expresiones(niveles[i]);
     probar_consultas();
     return resultado("cuentas_pagina");
 }
