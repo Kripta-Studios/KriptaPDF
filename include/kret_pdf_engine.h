@@ -77,7 +77,11 @@ int bp_page_count(const bp_doc *doc);
 int bp_page_info(bp_doc *doc, int page_idx, bp_page_box *out);
 
 /* Render page (0-based) into caller-allocated RGBA8888 buffer (wpx * hpx * 4 bytes).
- * Returns 0 on success, non-zero on error. */
+ * Returns 0 on success, non-zero on error.
+ * If memory runs out while drawing, the page is drawn again on a single thread. If part of the content still cannot be painted, the
+ * call fails and the buffer holds everything that could be: a page with something missing, or what was in it before if not even
+ * the canvas could be allocated. If everything was painted but something had to be done in a simpler way (a transparency group as
+ * plain objects, a hard clip edge), it returns 0; the result is often identical, but not always. */
 int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
                    const bp_render_opts *opts, uint8_t *rgba_out);
 
@@ -87,6 +91,10 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
  * an appearance. It applies to the pages rendered from then on; it can be called at any time, and a page being rendered meanwhile may
  * come out either way. */
 void bp_hide_field_values(bp_doc *doc, int hide);
+
+/* 1 if the last bp_render_page of the calling thread ran out of memory and its page may not be as it should, whether it returned
+ * 0 or an error; 0 otherwise. Drawing the page again later, with more memory, may give a better result. */
+int bp_render_incomplete(void);
 
 /* Text extraction & search */
 /* One span per run of shown text (or more, if it is long), in the order of the page contents, as UTF-8. U+FFFD stands for a code whose

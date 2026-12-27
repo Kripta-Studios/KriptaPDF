@@ -1428,7 +1428,10 @@ static int bp_fj_solo_ops(bp_doc *doc, bp_arena *arena, const uint8_t *d, size_t
 static float *bp_form_lum_caja(const float *smask_lum, const uint8_t *clip_mask, int w, int h,
                                int x0, int y0, int x1, int y1, int num_threads) {
     float *lum = (float *)malloc((size_t)w * (size_t)h * sizeof(float));
-    if (!lum) return NULL;
+    if (!lum) {
+        bp_pintura_perdida();
+        return NULL;
+    }
     bp_filas_partir(lum, w, y0, y1, sizeof(float));
 #if defined(KRIPTA_P6_FM)
     bp_p6_arg pa = {lum, smask_lum, clip_mask, NULL, NULL};
@@ -2029,6 +2032,8 @@ static void bp_form_xobject_dibujar(bp_doc *doc, bp_arena *arena, const bp_val *
                 }
                 if (suelto) bp_ld_suelto_liberar(suelto);
                 free(tmp_rgba);
+            } else {
+                bp_pintura_perdida();
             }
         }
         free(fdata);
@@ -2176,6 +2181,7 @@ static void bp_form_xobject_dibujar(bp_doc *doc, bp_arena *arena, const bp_val *
         if (her && her->cobrar) bp_her_cobrar(BP_HER_COSTE(0, fpx));
         float *frgba = bp_ceros_tomar(fpx * 4u);
         if (!frgba) {
+            bp_pintura_perdida();
             if (abierta) cierre = bp_hc_cerrar(recursos);
             bp_hc_tirar(&cierre);
             bp_form_reponer(ahora, &cuenta, &falta);
@@ -2505,7 +2511,10 @@ static float *bp_render_smask_lum_g(bp_doc *doc, bp_arena *arena, bp_func_cache 
         if (!clip_mask) return NULL;
         size_t n = (size_t)w * (size_t)h;
         float *lum = (float *)malloc(n * sizeof(float));
-        if (!lum) return NULL;
+        if (!lum) {
+            bp_pintura_perdida();
+            return NULL;
+        }
 #if defined(KRIPTA_P6)
         bp_p6_arg pa = {lum, NULL, clip_mask, NULL, NULL};
         bp_p6_mapa_caja(bp_p6_k_clip, &pa, n, w, caja, num_threads);
@@ -2580,6 +2589,7 @@ static float *bp_render_smask_lum_g(bp_doc *doc, bp_arena *arena, bp_func_cache 
                 if (cached) {
                     lum = (float *)malloc(npx * sizeof(float));
                     if (!lum) {
+                        bp_pintura_perdida();
                         bp_form_cache_soltar(doc, cached);
                         return NULL;
                     }
@@ -2695,13 +2705,18 @@ static float *bp_render_smask_lum_g(bp_doc *doc, bp_arena *arena, bp_func_cache 
 #endif
                     if (!lum && !tight_sm) {
                         float *mrgba = (float *)bp_calloc_grande(npx * 4u, sizeof(float));
-                        if (!mrgba) { free(fdata); return NULL; }
+                        if (!mrgba) {
+                            bp_pintura_perdida();
+                            free(fdata);
+                            return NULL;
+                        }
                         bp_surface msurf = {w, h, mrgba, false, NULL, surf->muestras};
                         if (fdata && flen > 0) {
                             bp_exec_content_stream(doc, arena, fdata, flen, fres,
                                                    form_ctm, &msurf, num_threads, depth + 2);
                         }
                         lum = (float *)malloc(npx * sizeof(float));
+                        if (!lum) bp_pintura_perdida();
                         if (lum) {
 #if defined(KRIPTA_P6_FM)
                             if (is_alpha || BP_P6_LUM_SUP) {
@@ -2771,6 +2786,7 @@ static float *bp_render_smask_lum_g(bp_doc *doc, bp_arena *arena, bp_func_cache 
         float *mrgba = (float *)(pocas ? bp_ceros_pedir(bytes) : malloc(bytes));
         lum = (float *)malloc(npx * sizeof(float));
         if (!mrgba || !lum) {
+            bp_pintura_perdida();
             if (pocas && mrgba) bp_ceros_soltar(mrgba, bytes);
             else free(mrgba);
             free(lum);
@@ -3060,7 +3076,11 @@ static void bp_sombrear(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
         if (!cached && tight_mem) {
             size_t npx = (size_t)surf->w * (size_t)surf->h;
             uint8_t *srgba8 = (uint8_t *)bp_calloc_grande(npx * 4u, 1);
-            if (!srgba8) { free(propia); return; }
+            if (!srgba8) {
+                bp_pintura_perdida();
+                free(propia);
+                return;
+            }
             bp_render_shading_type5_rgba8(doc, arena, sh_val, ctm, surf->w, surf->h, srgba8, num_threads);
             const float inv255 = 1.0f / 255.0f;
             for (size_t i = 0; i < npx; i++) {
@@ -3085,7 +3105,11 @@ static void bp_sombrear(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
         if (!cached) {
             size_t npx = (size_t)surf->w * (size_t)surf->h;
             float *srgba = (float *)bp_calloc_grande(npx * 4u, sizeof(float));
-            if (!srgba) { free(propia); return; }
+            if (!srgba) {
+                bp_pintura_perdida();
+                free(propia);
+                return;
+            }
             bp_surface ts = {surf->w, surf->h, srgba, false, NULL, surf->muestras};
             bp_render_shading_type5(doc, arena, sh_val, ctm, NULL, 1.0f, BP_BM_NORMAL, &ts, num_threads);
             if (obj_num > 0 && !tight_mem && !bp_dec_agotada(doc)) {
@@ -3109,7 +3133,10 @@ static void bp_sombrear(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
         if (smask_dict != NULL) {
             size_t npx = (size_t)surf->w * (size_t)surf->h;
             float *srgba = (float *)bp_calloc_grande(npx * 4u, sizeof(float));
-            if (!srgba) return;
+            if (!srgba) {
+                bp_pintura_perdida();
+                return;
+            }
             bp_surface ts = {surf->w, surf->h, srgba, false, NULL, surf->muestras};
             bp_render_shading_mesh(doc, arena, sh_val, ctm, NULL, NULL, 1.0f, BP_BM_NORMAL, &ts);
             const float *lum = bp_mascara_suave(doc, arena, fc, smask_dict, smask_ctm, resources, clip_mask, surf, caja,
@@ -3138,6 +3165,7 @@ static void bp_sombrear(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
         float *srgba = (float *)malloc(npx * 4u * sizeof(float));
         uint8_t *dentro = clip_mask ? (uint8_t *)calloc(npx, 1) : NULL;
         if (!srgba || (clip_mask && !dentro)) {
+            bp_pintura_perdida();
             free(srgba);
             free(dentro);
             return;
@@ -3208,6 +3236,7 @@ static void bp_render_shading(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
             }
             dentro = (uint8_t *)malloc(npx);
             if (!dentro) {
+                bp_pintura_perdida();
                 bp_path_free(&caja);
                 return;
             }
@@ -4354,7 +4383,10 @@ static bool bp_patron_con_fondo(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
 
     size_t npx = (size_t)surf->w * (size_t)surf->h;
     float *trgba = (float *)bp_calloc_grande(npx * 4u, sizeof(float));
-    if (!trgba) return true;
+    if (!trgba) {
+        bp_pintura_perdida();
+        return true;
+    }
     bp_surface ts = {surf->w, surf->h, trgba, false, NULL, surf->muestras};
     double bb[4];
     if (bp_read_rect(doc, arena, bp_dict_get_resolved(doc, arena, sh_dict, "BBox"), bb)) {
@@ -4389,7 +4421,10 @@ static int bp_mosaico_con_mascara(bp_doc *doc, bp_arena *arena, bp_func_cache *f
                                   const int caja[4], bp_surface *surf, int num_threads, int depth) {
     const size_t npx = (size_t)surf->w * (size_t)surf->h;
     float *rgba = (float *)malloc(npx * 4u * sizeof(float));
-    if (!rgba) return 0;
+    if (!rgba) {
+        bp_pintura_perdida();
+        return 0;
+    }
     static const float transparente[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     bp_caja_poner(rgba, npx, surf->w, caja, transparente, num_threads);
     bp_surface ts = {surf->w, surf->h, rgba, false, NULL, surf->muestras};
@@ -4659,7 +4694,10 @@ static void bp_paint_fill(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_fun
         if (bp_mascaras_sirven(surf->w, surf->h) && (size_t)(cj[2] - cj[0]) * (size_t)(cj[3] - cj[1]) <= npx / 4u)
             prestada = bp_mascara_tomar(cj);
         uint8_t *pat_clip = prestada ? prestada->px : (uint8_t *)calloc(npx, 1);
-        if (!pat_clip) return;
+        if (!pat_clip) {
+            bp_pintura_perdida();
+            return;
+        }
         for (int y = cj[1]; y < cj[3]; y++) {
             const size_t i = (size_t)y * (size_t)surf->w + (size_t)cj[0], n = (size_t)(cj[2] - cj[0]);
             if (gs->clip_mask) memcpy(pat_clip + i, gs->clip_mask + i, n);
@@ -4748,7 +4786,10 @@ static void bp_paint_fill(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_fun
          * en la caja de la ruta, fuera de la cual el relleno no escribe. */
         size_t npx = (size_t)surf->w * (size_t)surf->h;
         float *srgba = (float *)malloc(npx * 4u * sizeof(float));
-        if (!srgba) return;
+        if (!srgba) {
+            bp_pintura_perdida();
+            return;
+        }
         int caja[4];
         bp_caja_ruta(path, gs->ctm, surf->w, surf->h, caja);
         if (caja[0] >= caja[2]) {
@@ -4836,7 +4877,10 @@ static bool bp_patron_mascara(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp
     const bool cabe = toda[0] < toda[2] && toda[1] < toda[3] && (size_t)(toda[2] - toda[0]) * (size_t)(toda[3] - toda[1]) <= n / 4u;
     bp_mascara *prestada = cabe && bp_mascaras_sirven(surf->w, surf->h) ? bp_mascara_tomar(toda) : NULL;
     uint8_t *clip = prestada ? prestada->px : (uint8_t *)calloc(n, 1);
-    if (!clip) return !plan;
+    if (!clip) {
+        if (!plan) bp_pintura_perdida(); /* con plan, quien llama lo pinta de la otra manera */
+        return !plan;
+    }
     int lim[4] = {surf->w, surf->h, 0, 0};
     bool bien = true;
     if (plan) {
@@ -4902,7 +4946,10 @@ static void bp_paint_stroke(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
         if (caja[0] >= caja[2]) return;
         size_t npx = (size_t)surf->w * (size_t)surf->h;
         float *srgba = (float *)malloc(npx * 4u * sizeof(float));
-        if (!srgba) return;
+        if (!srgba) {
+            bp_pintura_perdida();
+            return;
+        }
         static const float transparente[4] = {0.0f, 0.0f, 0.0f, 0.0f};
         bp_caja_poner(srgba, npx, surf->w, caja, transparente, num_threads);
         bp_surface ts = {surf->w, surf->h, srgba, false, NULL, surf->muestras};
@@ -5017,7 +5064,10 @@ static void bp_trazo_patron(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
     bp_cupo.guiones = guiones; /* se vuelven a cobrar al pintarlo */
     size_t npx = (size_t)surf->w * (size_t)surf->h;
     float *rgba = (float *)malloc(npx * 4u * sizeof(float));
-    if (!rgba) return;
+    if (!rgba) {
+        bp_pintura_perdida();
+        return;
+    }
     static const float transparente[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     bp_caja_poner(rgba, npx, surf->w, caja_px, transparente, num_threads);
     ts.rgba = rgba;
@@ -5402,7 +5452,10 @@ static bp_mascara_imagen bp_pintar_imagen(bp_doc *doc, bp_arena *arena, bp_func_
     if (patron) {
         size_t npx = (size_t)surf->w * (size_t)surf->h;
         float *irgba = (float *)malloc(npx * 4u * sizeof(float));
-        if (!irgba) return BP_IM_SIN_MASCARA;
+        if (!irgba) {
+            bp_pintura_perdida();
+            return BP_IM_SIN_MASCARA;
+        }
         static const float transparente[4] = {0.0f, 0.0f, 0.0f, 0.0f};
         bp_caja_poner(irgba, npx, surf->w, caja, transparente, num_threads);
         bp_surface isurf = {surf->w, surf->h, irgba, false, NULL, surf->muestras};
@@ -5430,6 +5483,8 @@ static bp_mascara_imagen bp_pintar_imagen(bp_doc *doc, bp_arena *arena, bp_func_
             bp_composite_surface_caja(surf, &isurf, caja, lum, gs->fill_alpha, gs->bm, num_threads);
             free(propia);
             free(irgba);
+        } else {
+            bp_pintura_perdida();
         }
     } else {
         bp_render_image_xobject_fill(doc, arena, xobj, ctm, gs->fill_alpha, gs->bm, surf, num_threads,
@@ -11431,6 +11486,7 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
     int max_band_h = (hpx + n_bands - 1) / n_bands;
     bp_lienzo lienzo;
     if (!bp_lienzo_tomar(doc, wpx, max_band_h, &lienzo)) {
+        bp_pintura_perdida();
         free(stm_heap);
         bp_arena_free(&arena);
         return -1;
@@ -11549,11 +11605,7 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
     bp_ceros_soltar(bg1ld.otra, bg1ld.otra_n);
     if (bg1_on && bg1ld.pendiente) bp_bg1_vaciar(&bg1ld, true);
     free(bg1ld.it);
-    if (bg1ld.sin_memoria) { /* alguna franja no tuvo memoria de trabajo: la página no está entera */
-        bp_arena_free(&arena);
-        bp_lienzo_dejar(doc, &lienzo);
-        return -1;
-    }
+    if (bg1ld.sin_memoria) bp_pintura_perdida(); /* alguna franja no tuvo memoria de trabajo: la página no está entera */
     if (bg1ld.convertido) {
         /* BG1: la última franja ya dejó la página en rgba_out. */
     } else
@@ -12222,14 +12274,16 @@ static int bp_fj_pagina(bp_doc *doc, int page_idx, int wpx, int hpx, const bp_re
     return hecho ? 0 : 1;
 }
 
+/* En *falta, si ha faltado memoria o pila: 2, algo no se ha pintado, y es un error; 1, algo se ha pintado de otra manera. */
 static int bp_pagina_dibujar(bp_doc *doc, int page_idx, int wpx, int hpx,
-                             const bp_render_opts *opts, uint8_t *rgba_out) {
+                             const bp_render_opts *opts, uint8_t *rgba_out, int *falta) {
     bool valida = (doc && rgba_out && wpx > 0 && hpx > 0 && page_idx >= 0 && page_idx < doc->page_count &&
                    BP_MEDIDAS_CABEN(wpx, hpx));
     const bp_hilo_antes antes = bp_hilo_subir();
     void *ex = NULL;
     bp_arena fa;
     bp_cuenta cuenta = {0}, *const fuera = bp_cuenta_abrir(&cuenta);
+    const unsigned faltas = bp_faltas;
     const bp_kf_recorte recorte_fuera = bp_kf_recorte_apartar();
     if (valida) {
         bp_kf_pagina(doc, wpx, hpx);
@@ -12259,27 +12313,38 @@ static int bp_pagina_dibujar(bp_doc *doc, int page_idx, int wpx, int hpx,
     bp_kf_recorte_volver(recorte_fuera);
     bp_cuenta_abrir(fuera);
     free(cuenta.letras);
-    return cuenta.sin_pila ? -1 : r;
+    *falta = cuenta.sin_pila || bp_faltas != faltas ? 2 : cuenta.dudosa ? 1 : 0;
+    return *falta == 2 ? -1 : r;
 }
 
-typedef struct { bp_doc *doc; int pagina, wpx, hpx; const bp_render_opts *opts; uint8_t *rgba; int r; } bp_pagina_pedido;
+typedef struct { bp_doc *doc; int pagina, wpx, hpx; const bp_render_opts *opts; uint8_t *rgba; int r, falta; } bp_pagina_pedido;
 static void *bp_pagina_hacer(void *arg) {
     bp_pagina_pedido *p = arg;
-    p->r = bp_pagina_dibujar(p->doc, p->pagina, p->wpx, p->hpx, p->opts, p->rgba);
+    p->r = bp_pagina_dibujar(p->doc, p->pagina, p->wpx, p->hpx, p->opts, p->rgba, &p->falta);
+    if (p->falta && bp_get_num_threads(p->doc, p->opts) > 1) { /* cada hilo pide lo suyo: con uno puede caber */
+        bp_render_opts uno = {0};
+        if (p->opts) uno = *p->opts;
+        uno.num_threads = 1;
+        p->r = bp_pagina_dibujar(p->doc, p->pagina, p->wpx, p->hpx, &uno, p->rgba, &p->falta);
+    }
     return NULL;
 }
 
+static _Thread_local bool bp_a_medias; /* bp_render_incomplete */
+int bp_render_incomplete(void) { return bp_a_medias; }
+
 int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
                    const bp_render_opts *opts, uint8_t *rgba_out) {
-    bp_pagina_pedido p = {doc, page_idx, wpx, hpx, opts, rgba_out, -1};
+    bp_pagina_pedido p = {doc, page_idx, wpx, hpx, opts, rgba_out, -1, 0};
     const size_t bytes = wpx > 0 && hpx > 0 ? (size_t)wpx * (size_t)hpx * 4u : 0u;
     bp_estreno e;
     bp_memoria_partir(rgba_out, bytes);
     bp_memoria_entera(rgba_out, bytes);
     const bool hay_pagina = doc && page_idx >= 0 && page_idx < doc->page_count; /* si no la hay, la memoria ni se pide */
     bp_estreno_empezar(&e, rgba_out, hay_pagina && bp_get_num_threads(doc, opts) > 1 ? bytes : 0u);
-    (void)bp_con_pila(BP_PILA_DIBUJO, bp_pagina_hacer, &p); /* sin memoria, p.r queda en -1 */
+    const bool hecha = bp_con_pila(BP_PILA_DIBUJO, bp_pagina_hacer, &p); /* sin memoria, p.r queda en -1 */
     bp_estreno_acabar(&e);
+    bp_a_medias = !hecha || p.falta != 0;
     return p.r;
 }
 #endif

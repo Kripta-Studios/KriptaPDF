@@ -339,7 +339,10 @@ static bool bp_rs_medio(bp_rs_entrada *e, uint32_t i, float c) {
         if (e->n >= BP_RS_MEDIOS) return false;
         const size_t cap = e->cap ? 2u * e->cap : 256u;
         bp_rs_px *q = (bp_rs_px *)realloc(e->px, cap * sizeof(*q));
-        if (!q) return false;
+        if (!q) {
+            bp_pintura_dudosa();
+            return false;
+        }
         e->px = q;
         e->cap = cap;
     }
@@ -353,7 +356,10 @@ static bool bp_rs_medio(bp_rs_entrada *e, uint32_t i, float c) {
 static const uint8_t *bp_rs_orla(bp_rs_marco *m, const bp_rs_entrada *e, const bp_path *ruta, bool abajo) {
     const size_t w = (size_t)m->surf->w;
     if (!m->mem->orla) m->mem->orla = (uint8_t *)malloc(2u * w);
-    if (!m->mem->orla) return NULL;
+    if (!m->mem->orla) {
+        bp_pintura_dudosa();
+        return NULL;
+    }
     uint8_t *fila = m->mem->orla + (abajo ? w : 0u);
     bp_mat a = e->ctm;
     a.f -= abajo ? (double)m->surf->h : -1.0;
@@ -568,7 +574,10 @@ static bool bp_rs_barrer(bp_rs_marco *m, bp_rs_entrada *e, const bp_path *ruta, 
     if (c[0] >= c[2] || c[1] >= c[3]) c[2] = c[0] = caja[0], c[3] = c[1] = caja[1];
     if (!m->mem->cob) m->mem->cob = (uint8_t *)calloc((size_t)w * (size_t)h, 1);
     uint8_t *cob = m->mem->cob;
-    if (!cob) return false;
+    if (!cob) {
+        bp_pintura_dudosa();
+        return false;
+    }
     if (c[0] < c[2]) bp_rast_cobertura(ruta, e->ctm, e->even_odd, cob, w, h, m->nt);
     if (apunta) e->n = 0;
     bp_rs_tajo t;
@@ -634,7 +643,10 @@ static void bp_rs_mapa(const bp_rs_marco *m) {
     bp_rs_memoria *t = m->mem;
     if (t->lugar) return;
     t->lugar = (uint32_t *)calloc((size_t)m->surf->w * (size_t)m->surf->h, sizeof(uint32_t));
-    if (!t->lugar) t->n = 0;
+    if (!t->lugar) {
+        t->n = 0;
+        bp_pintura_dudosa();
+    }
     for (size_t j = 0; j < t->n; j++) t->lugar[t->v[j].i] = (uint32_t)j + 1u;
     t->ntandas = 0;
 }
@@ -741,7 +753,10 @@ static bp_rs_pieza *bp_rs_recordar(bp_rs_marco *m, uint32_t i) {
     if (t->n == t->cap) {
         const size_t cap = t->cap ? 2u * t->cap : 256u;
         bp_rs_pieza *q = (bp_rs_pieza *)realloc(t->v, cap * sizeof(*q));
-        if (!q) return NULL;
+        if (!q) {
+            bp_pintura_dudosa();
+            return NULL;
+        }
         t->v = q;
         t->cap = cap;
     }
@@ -901,6 +916,7 @@ static bool bp_rs_activar(bp_rs_marco *m, int nivel, int tope) {
             del_grupo = bp_mascara_tomar(c);
         uint8_t *mask = del_grupo ? del_grupo->px : (uint8_t *)calloc((size_t)w * (size_t)h, 1);
         if (!mask) {
+            bp_pintura_dudosa();
             if (m->e[j].nivel < m->roto) m->roto = m->e[j].nivel;
             return false;
         }

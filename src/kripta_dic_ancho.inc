@@ -25,8 +25,8 @@ static int bp_dic_comparar(const void *a, const void *b) {
 int bp_dict_juntar(bp_arena *arena, bp_dict_kv *kvs, int n, int **orden) {
     *orden = NULL;
     if (n <= 0) return 0;
-    bp_dic_clave *c = (bp_dic_clave *)malloc((size_t)n * sizeof(*c));
-    int *nuevo = (int *)malloc((size_t)n * sizeof(*nuevo)); /* sitio final de cada clave, o -1 si sobra */
+    bp_dic_clave *c = (bp_dic_clave *)bp_o_falta(malloc((size_t)n * sizeof(*c)));
+    int *nuevo = (int *)bp_o_falta(malloc((size_t)n * sizeof(*nuevo))); /* sitio final de cada clave, o -1 si sobra */
     if (!c || !nuevo) {
         free(c);
         free(nuevo);

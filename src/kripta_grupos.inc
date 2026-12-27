@@ -756,6 +756,7 @@ static bool bp_grupo_tramo(bp_doc *doc, bp_arena *arena, const bp_val *form_stm,
     float *alfa_g = no_aislado && knockout ? (float *)calloc(n, sizeof(float)) : NULL;
     float *iso = no_aislado && !knockout ? (float *)calloc(n * 4u, sizeof(float)) : NULL;
     bool hecho = g && (!no_aislado || (knockout ? fondo && alfa_g : iso != NULL)) && (!knockout || elem);
+    if (!hecho) bp_pintura_dudosa(); /* se pintará sin ser un grupo */
     bp_surface gs_surf = *surf; /* con sus muestras por píxel */
     gs_surf.w = tw;
     gs_surf.h = th;

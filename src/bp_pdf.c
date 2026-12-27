@@ -343,6 +343,8 @@ static double safe_parse_double(const uint8_t *buf, size_t len, size_t *pos) {
 
 /* ==================== PDF Value Allocation & Parsing ==================== */
 
+_Thread_local unsigned bp_faltas;
+
 static bp_val *alloc_val(bp_arena *arena, bp_val_type type) {
     bp_val *v = (bp_val *)bp_arena_alloc(arena, sizeof(bp_val));
     if (!v) return NULL;
@@ -471,7 +473,7 @@ static bp_val *parse_literal_string(bp_arena *arena, const uint8_t *buf, size_t 
         if (do_emit) {
             if (out_len == out_cap) {
                 size_t new_cap = out_cap * 2;
-                uint8_t *nb = (uint8_t *)malloc(new_cap);
+                uint8_t *nb = (uint8_t *)bp_o_falta(malloc(new_cap));
                 if (!nb) {
                     if (heap_alloc) free(out);
                     return NULL;
@@ -519,7 +521,7 @@ static bp_val *parse_hex_string(bp_arena *arena, const uint8_t *buf, size_t len,
             hi = -1;
             if (out_len == out_cap) {
                 size_t new_cap = out_cap * 2;
-                uint8_t *nb = (uint8_t *)malloc(new_cap);
+                uint8_t *nb = (uint8_t *)bp_o_falta(malloc(new_cap));
                 if (!nb) {
                     if (heap_alloc) free(out);
                     return NULL;
@@ -535,7 +537,7 @@ static bp_val *parse_hex_string(bp_arena *arena, const uint8_t *buf, size_t len,
     }
     if (hi >= 0) {
         if (out_len == out_cap) {
-            uint8_t *nb = (uint8_t *)malloc(out_cap + 1);
+            uint8_t *nb = (uint8_t *)bp_o_falta(malloc(out_cap + 1));
             if (!nb) {
                 if (heap_alloc) free(out);
                 return NULL;
@@ -583,7 +585,7 @@ static bp_val *parse_array(bp_doc *doc, bp_arena *arena, const uint8_t *buf,
         }
         if (count == cap) {
             int new_cap = cap * 2;
-            bp_val **ni = (bp_val **)malloc((size_t)new_cap * sizeof(bp_val *));
+            bp_val **ni = (bp_val **)bp_o_falta(malloc((size_t)new_cap * sizeof(bp_val *)));
             if (!ni) {
                 if (heap_alloc) free(items);
                 return NULL;
@@ -685,7 +687,7 @@ static bp_val *parse_dict_and_stream(bp_doc *doc, bp_arena *arena, const uint8_t
         } else {
             if (count == cap) {
                 int new_cap = cap * 2;
-                bp_dict_kv *nk = (bp_dict_kv *)malloc((size_t)new_cap * sizeof(bp_dict_kv));
+                bp_dict_kv *nk = (bp_dict_kv *)bp_o_falta(malloc((size_t)new_cap * sizeof(bp_dict_kv)));
                 if (!nk) {
                     if (heap_alloc) free(kvs);
                     return NULL;
@@ -953,8 +955,8 @@ static void free_objstm_slot(bp_objstm_slot *s) {
 
 /* La tabla del principio de un object stream: n parejas (número, posición) en los first primeros bytes de buf. */
 static bool objstm_tabla(const uint8_t *buf, size_t first, int n, int **nums, size_t **offs) {
-    int *obj_nums = (int *)malloc((size_t)n * sizeof(int));
-    size_t *obj_offs = (size_t *)malloc((size_t)n * sizeof(size_t));
+    int *obj_nums = (int *)bp_o_falta(malloc((size_t)n * sizeof(int)));
+    size_t *obj_offs = (size_t *)bp_o_falta(malloc((size_t)n * sizeof(size_t)));
     bool bien = obj_nums && obj_offs;
     size_t pos = 0;
     for (int i = 0; bien && i < n; i++) {

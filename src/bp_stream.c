@@ -37,7 +37,10 @@ static int bp_flate_run(const uint8_t *src, size_t src_len, int window_bits,
     memset(&zs, 0, sizeof(zs));
 
     int init_rc = (window_bits == 0) ? bp_inflateInit(&zs) : bp_inflateInit2(&zs, window_bits);
-    if (init_rc != Z_OK) return -1;
+    if (init_rc != Z_OK) {
+        bp_faltas++; /* solo puede ser memoria */
+        return -1;
+    }
 
     size_t cap = 4096;
     if (src_len > 1024) {
@@ -47,7 +50,7 @@ static int bp_flate_run(const uint8_t *src, size_t src_len, int window_bits,
     }
     if (cap > tope) cap = tope > 0 ? tope : 1;
 
-    uint8_t *dst = (uint8_t *)malloc(cap);
+    uint8_t *dst = (uint8_t *)bp_o_falta(malloc(cap));
     if (!dst) {
         bp_inflateEnd(&zs);
         return -1;
@@ -72,7 +75,7 @@ static int bp_flate_run(const uint8_t *src, size_t src_len, int window_bits,
                 break;
             }
             size_t new_cap = cap * 2 < tope ? cap * 2 : tope;
-            uint8_t *ndst = (uint8_t *)realloc(dst, new_cap);
+            uint8_t *ndst = (uint8_t *)bp_o_falta(realloc(dst, new_cap));
             if (!ndst) {
                 status = -1;
                 break;
@@ -185,7 +188,7 @@ static int bp_inflar(const uint8_t *src, size_t src_len, uint8_t **dst_out, size
     *dst_len_out = 0;
 
     if (!src || src_len == 0) {
-        uint8_t *empty = (uint8_t *)malloc(1);
+        uint8_t *empty = (uint8_t *)bp_o_falta(malloc(1));
         if (!empty) return -1;
         empty[0] = 0;
         *dst_out = empty;
@@ -395,7 +398,7 @@ static int bp_hex_val(uint8_t c) {
 }
 
 static uint8_t *bp_decode_ascii_hex(const uint8_t *src, size_t src_len, size_t *out_len) {
-    uint8_t *dst = (uint8_t *)malloc(src_len / 2 + 1);
+    uint8_t *dst = (uint8_t *)bp_o_falta(malloc(src_len / 2 + 1));
     if (!dst) return NULL;
 
     size_t n = 0;
@@ -421,7 +424,7 @@ static uint8_t *bp_decode_ascii_hex(const uint8_t *src, size_t src_len, size_t *
 
 static uint8_t *bp_decode_ascii85(const uint8_t *src, size_t src_len, size_t *out_len) {
     size_t cap = (src_len / 5 + 1) * 4 + 4;
-    uint8_t *dst = (uint8_t *)malloc(cap);
+    uint8_t *dst = (uint8_t *)bp_o_falta(malloc(cap));
     if (!dst) return NULL;
 
     size_t n = 0;
@@ -439,7 +442,7 @@ static uint8_t *bp_decode_ascii85(const uint8_t *src, size_t src_len, size_t *ou
             if (n + 4 > cap) {
                 size_t ncap = cap * 2 + 4;
                 uint8_t *nd = (uint8_t *)realloc(dst, ncap);
-                if (!nd) { free(dst); return NULL; }
+                if (!nd) { bp_faltas++; free(dst); return NULL; }
                 dst = nd; cap = ncap;
             }
             dst[n++] = 0; dst[n++] = 0; dst[n++] = 0; dst[n++] = 0;
@@ -453,7 +456,7 @@ static uint8_t *bp_decode_ascii85(const uint8_t *src, size_t src_len, size_t *ou
             if (n + 4 > cap) {
                 size_t ncap = cap * 2 + 4;
                 uint8_t *nd = (uint8_t *)realloc(dst, ncap);
-                if (!nd) { free(dst); return NULL; }
+                if (!nd) { bp_faltas++; free(dst); return NULL; }
                 dst = nd; cap = ncap;
             }
             dst[n++] = (uint8_t)(val >> 24);
@@ -471,7 +474,7 @@ static uint8_t *bp_decode_ascii85(const uint8_t *src, size_t src_len, size_t *ou
         if (n + 4 > cap) {
             size_t ncap = cap + 8;
             uint8_t *nd = (uint8_t *)realloc(dst, ncap);
-            if (!nd) { free(dst); return NULL; }
+            if (!nd) { bp_faltas++; free(dst); return NULL; }
             dst = nd; cap = ncap;
         }
         for (int k = 0; k < count - 1; k++) {
@@ -487,7 +490,7 @@ static uint8_t *bp_decode_ascii85(const uint8_t *src, size_t src_len, size_t *ou
 static uint8_t *bp_decode_run_length(const uint8_t *src, size_t src_len, size_t *out_len, size_t tope, bool corta) {
     size_t cap = src_len * 2 + 16;
     if (cap < 256) cap = 256;
-    uint8_t *dst = (uint8_t *)malloc(cap);
+    uint8_t *dst = (uint8_t *)bp_o_falta(malloc(cap));
     if (!dst) return NULL;
 
     size_t n = 0;
@@ -506,7 +509,7 @@ static uint8_t *bp_decode_run_length(const uint8_t *src, size_t src_len, size_t 
             if (n + count > cap) {
                 size_t ncap = (cap * 2 > n + count) ? cap * 2 : n + count + 256;
                 uint8_t *nd = (uint8_t *)realloc(dst, ncap);
-                if (!nd) { free(dst); return NULL; }
+                if (!nd) { bp_faltas++; free(dst); return NULL; }
                 dst = nd; cap = ncap;
             }
             memcpy(dst + n, src + i, count);
@@ -524,7 +527,7 @@ static uint8_t *bp_decode_run_length(const uint8_t *src, size_t src_len, size_t 
             if (n + count > cap) {
                 size_t ncap = (cap * 2 > n + count) ? cap * 2 : n + count + 256;
                 uint8_t *nd = (uint8_t *)realloc(dst, ncap);
-                if (!nd) { free(dst); return NULL; }
+                if (!nd) { bp_faltas++; free(dst); return NULL; }
                 dst = nd; cap = ncap;
             }
             memset(dst + n, val, count);
@@ -538,7 +541,7 @@ static uint8_t *bp_decode_run_length(const uint8_t *src, size_t src_len, size_t 
 static uint8_t *bp_decode_lzw(const uint8_t *src, size_t src_len, int early_change, size_t *out_len, size_t tope, bool corta) {
     size_t cap = src_len * 3 + 256;
     if (cap < 4096) cap = 4096;
-    uint8_t *dst = (uint8_t *)malloc(cap);
+    uint8_t *dst = (uint8_t *)bp_o_falta(malloc(cap));
     if (!dst) return NULL;
 
     int16_t prefix[4096];
@@ -588,7 +591,7 @@ static uint8_t *bp_decode_lzw(const uint8_t *src, size_t src_len, int early_chan
             if (out_pos + 1 > cap) {
                 size_t ncap = cap * 2;
                 uint8_t *nd = (uint8_t *)realloc(dst, ncap);
-                if (!nd) { free(dst); return NULL; }
+                if (!nd) { bp_faltas++; free(dst); return NULL; }
                 dst = nd; cap = ncap;
             }
             dst[out_pos++] = (uint8_t)code;
@@ -626,7 +629,7 @@ static uint8_t *bp_decode_lzw(const uint8_t *src, size_t src_len, int early_chan
             size_t ncap = cap * 2;
             while (ncap < out_pos + (size_t)sp) ncap *= 2;
             uint8_t *nd = (uint8_t *)realloc(dst, ncap);
-            if (!nd) { free(dst); return NULL; }
+            if (!nd) { bp_faltas++; free(dst); return NULL; }
             dst = nd; cap = ncap;
         }
         for (int k = sp - 1; k >= 0; k--) {
@@ -869,7 +872,7 @@ bool bp_dec_agotada(bp_doc *doc) { /* JBIG2 y JPX pueden dejar sin gastar unos b
 }
 
 bool bp_dec_a_medias(bp_doc *doc) {
-    return bp_dec_agotada(doc) || __atomic_load_n(&bp_cuenta_de(doc)->dec_imagenes, __ATOMIC_RELAXED) >= (int64_t)BP_DEC_MAX;
+    return bp_dec_agotada(doc) || __atomic_load_n(&bp_cuenta_de(doc)->dudosa, __ATOMIC_RELAXED) || __atomic_load_n(&bp_cuenta_de(doc)->dec_imagenes, __ATOMIC_RELAXED) >= (int64_t)BP_DEC_MAX;
 }
 
 bool bp_dec_repetir(bp_doc *doc, size_t n) {
@@ -1161,7 +1164,7 @@ uint8_t *bp_decode_stream(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, s
     const size_t tope = queda < BP_DEC_FLUJO ? queda : BP_DEC_FLUJO;
     size_t apuntado = 0; /* lo de cur que ya está en su cuenta */
 
-    uint8_t *cur = (uint8_t *)malloc(len ? len : 1);
+    uint8_t *cur = (uint8_t *)bp_o_falta(malloc(len ? len : 1));
     if (!cur) return NULL;
     if (len > 0 && mem) {
         memcpy(cur, mem, len);

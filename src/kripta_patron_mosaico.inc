@@ -214,7 +214,10 @@ static bool bp_patron_pintar(bp_doc *doc, bp_arena *arena, const bp_patron_celda
             const double tol = 1e-6;
             if (!(ejes && b[0] <= tol && b[1] <= tol && b[2] >= s->w - tol && b[3] >= s->h - tol)) {
                 mascara = (uint8_t *)malloc(npx);
-                if (!mascara) goto fin;
+                if (!mascara) {
+                    bp_pintura_perdida();
+                    goto fin;
+                }
                 memset(mascara, 255, npx);
                 bp_rast_clip_path(&borde, gs.ctm, false, mascara, s->w, s->h, num_threads);
                 gs.clip_mask = mascara;
@@ -289,6 +292,7 @@ static const bp_patron_sup *bp_patron_superficie(bp_doc *doc, bp_arena *arena, c
     bp_patron_px *px = (bp_patron_px *)calloc(1, sizeof(*px) + n * 4u * sizeof(float));
     bp_surface s = {w, h, px ? px->rgba : NULL, false, NULL, muestras};
     bool bien = px != NULL;
+    if (!bien) bp_pintura_dudosa();
     if (bien && datos && len > 0) {
         /* Las filas de la celda se estrenan a la vez, como las de la página. */
         if (num_threads > 1) bp_memoria_partir(s.rgba, n * 4u * sizeof(float));
@@ -1001,8 +1005,9 @@ static bool bp_patron_fundido(bp_doc *doc, bp_arena *arena, const bp_patron_celd
     float *t = NULL, *t0 = NULL, *suma = NULL;
     uint8_t *mascara = NULL;
     bool bien = !(doc->mem_budget_bytes > 0 && (double)(2u * nt + n) * 4.0 * sizeof(float) > (double)doc->mem_budget_bytes / 4.0) &&
-                (sizeof(size_t) > 4u || nt <= SIZE_MAX / 16u) && coste < 1e15 && bp_grupos_cobrar_si_cabe((size_t)coste) &&
-                (t = (float *)malloc(nt * 4u * sizeof(float))) != NULL;
+                (sizeof(size_t) > 4u || nt <= SIZE_MAX / 16u) && coste < 1e15 && bp_grupos_cobrar_si_cabe((size_t)coste);
+    const bool cobrado = bien;
+    if (bien) bien = (t = (float *)malloc(nt * 4u * sizeof(float))) != NULL;
     if (bien && en_sitio) bien = enteros || (mascara = (uint8_t *)malloc(nt)) != NULL;
     if (bien && !en_sitio) {
         t0 = (float *)malloc(nt * 4u * sizeof(float));
@@ -1014,7 +1019,10 @@ static bool bp_patron_fundido(bp_doc *doc, bp_arena *arena, const bp_patron_celd
             suma[i * 4u + 3u] = q[3];
         }
     }
-    if (!bien) goto fin;
+    if (!bien) {
+        if (cobrado) bp_pintura_dudosa();
+        goto fin;
+    }
 
     const bp_patron_en_curso yo = {c->stm->u.stream.obj_num, bp_patron_pila};
     bp_patron_pila = &yo;
@@ -1221,6 +1229,7 @@ static void bp_patron_general(bp_doc *doc, bp_arena *arena, bp_func_cache *fc, c
     if (fina && surf->rgba && !surf->premul && bp_patron_funde(doc, pat_stm)) {
         bp_ld_leer(surf, depth);
         sobre.rgba = (float *)malloc(npx * 4u * sizeof(float));
+        if (!sobre.rgba) bp_pintura_dudosa();
         for (int y = 0; sobre.rgba && y < zona.h; y++) {
             memcpy(sobre.rgba + (size_t)y * (size_t)zona.w * 4u, surf->rgba + ((size_t)(y0 + y) * (size_t)surf->w + (size_t)x0) * 4u,
                    (size_t)zona.w * 4u * sizeof(float));
@@ -1247,6 +1256,7 @@ static void bp_patron_general(bp_doc *doc, bp_arena *arena, bp_func_cache *fc, c
     if (fina && !por_filas && !directo) {
         r.zona = zona.rgba = (float *)malloc(npx * 4u * sizeof(float));
         fina = zona.rgba != NULL;
+        if (!fina) bp_pintura_dudosa();
     }
     const bool guardado = fina && bp_patron_guardar(surf, depth, por_filas, &filas, clip, gs->fill_alpha, gs->bm);
     if (!guardado) {

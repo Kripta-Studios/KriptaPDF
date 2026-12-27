@@ -133,6 +133,7 @@ static bool bp_rt_preparar(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_fu
     t->px = (float *)calloc(bytes, 1);
     uint8_t *clip = gs->clip_mask ? (uint8_t *)malloc(n) : NULL;
     if (!t->px || (gs->clip_mask && !clip)) {
+        bp_pintura_dudosa();
         free(t->px);
         free(clip);
         return false;

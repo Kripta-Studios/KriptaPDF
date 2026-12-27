@@ -146,6 +146,14 @@ typedef struct bp_arena {
     bool falta;               /* alguna petición se quedó sin memoria */
 } bp_arena;
 
+/* Las veces que a este hilo le ha faltado memoria al leer objetos. Lo leído mientras cambia puede estar a medias (un diccionario sin sus
+ * últimas claves, una lista más corta), y la página que lo use, también. */
+extern _Thread_local unsigned bp_faltas;
+static inline void *bp_o_falta(void *p) {
+    if (!p) bp_faltas++;
+    return p;
+}
+
 static inline void bp_arena_init(bp_arena *a, size_t block_cap) {
     a->head = NULL;
     a->leidos = NULL;
@@ -163,7 +171,7 @@ static inline void *bp_arena_alloc(bp_arena *a, size_t size) {
     if (!b || b->used + size > b->cap) {
         size_t cap = a->default_cap;
         if (size > cap) cap = size;
-        b = (bp_arena_block *)malloc(sizeof(bp_arena_block) + cap);
+        b = (bp_arena_block *)bp_o_falta(malloc(sizeof(bp_arena_block) + cap));
         if (!b) {
             a->falta = true;
             return NULL;
@@ -470,7 +478,8 @@ typedef struct bp_cuenta {
     int64_t sueltas;      /* letras que aún puede llenar una a una un patrón (bp_kf_sueltas) */
     long pasos;           /* lo que queda para construir contornos caros (kf_glifo_de) */
     long baratas;         /* y para los demás, y para probar si uno lo es */
-    bool sin_pila;        /* no había memoria para la pila y algún formulario se ha quedado sin entrar (bp_pila_para_otro) */
+    bool sin_pila;        /* no había memoria para la pila y algún formulario se ha quedado sin entrar (bp_pila_para_otro), o para pintar algo (bp_pintura_perdida) */
+    bool dudosa;          /* sin memoria, algo se ha pintado de otra manera (bp_pintura_dudosa) */
     uint32_t color_hilos; /* imágenes repartidas en hilos solo por su color (bp_imagen_hilos_color) */
     uint32_t pagina;      /* la que dibuja, con un número distinto cada vez (bp_kf_pagina) */
     uint32_t n_letras, cap_letras; /* las letras que ya ha pagado, en letras: tabla abierta, de quien abre la cuenta */
@@ -1135,6 +1144,15 @@ static inline bp_cuenta *bp_cuenta_abrir(bp_cuenta *c) {
     bp_cuenta *antes = bp_cuenta_hilo;
     bp_cuenta_hilo = c;
     return antes;
+}
+/* Quien deja algo sin pintar porque no hay memoria lo dice con bp_pintura_perdida; quien lo pinta de otra manera, que puede salir igual o
+ * no, con bp_pintura_dudosa. Con cualquiera de las dos la página se repite con un hilo, que pide menos. Si vuelve a pasar, la primera da
+ * error y la segunda queda en bp_render_incomplete. Lo que tiene recambio y sale igual no se dice. */
+static inline void bp_pintura_perdida(void) {
+    if (bp_cuenta_hilo) __atomic_store_n(&bp_cuenta_hilo->sin_pila, true, __ATOMIC_RELAXED);
+}
+static inline void bp_pintura_dudosa(void) {
+    if (bp_cuenta_hilo) __atomic_store_n(&bp_cuenta_hilo->dudosa, true, __ATOMIC_RELAXED);
 }
 static inline bp_cuenta *bp_cuenta_de(bp_doc *doc) { return bp_cuenta_hilo ? bp_cuenta_hilo : &doc->cuenta; }
 /* El principio de un flujo (kripta_flujo_inicio.inc). */
