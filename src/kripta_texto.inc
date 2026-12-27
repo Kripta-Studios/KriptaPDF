@@ -47,20 +47,22 @@ static void bp_kf_fin_texto(bp_gstate *gs, bp_surface *surf, int num_threads) {
  * que hay que pintar como un solo objeto (bp_rt_aparte), lo hace bp_relleno_trazo, como B. Con máscara suave (11.6.4.3),
  * lo que sigue también va como un trayecto. */
 static void bp_kf_pintar(bp_doc *doc, const bp_gstate *gs, const bp_relleno_ctx *rel, bp_path *ruta,
-                         bool rellena, bool traza, double grosor, bp_surface *surf, int depth) {
+                         bool rellena, bool traza, double grosor, bp_surface *surf, int depth, bp_pt *extremos) {
     const bool objeto = rellena && traza && bp_rt_aparte(gs);
     if (gs->aplazado && (objeto || gs->smask_dict || (rellena && gs->fill_cs == BP_CS_PATTERN) ||
                          (traza && gs->stroke_cs == BP_CS_PATTERN))) {
         bp_ld_sin_aplazar(gs, surf, depth);
     } else if (gs->aplazado && (rellena || traza)) {
         int c[4];
+        const bp_path corta = {.pts = extremos, .pt_len = 2};
+        const bp_path *para_caja = extremos ? &corta : ruta;
         if (traza) {
             const bp_mat m = gs->ctm;
             const double inglete = gs->miter_limit > 0.0 ? gs->miter_limit : 10.0;
             const double medio = 0.5 * fmax(1.0, grosor * sqrt(m.a * m.a + m.b * m.b + m.c * m.c + m.d * m.d));
-            bp_caja_ruta_margen(ruta, m, medio * fmax(1.5, inglete) + 2.0, surf->w, surf->h, c);
+            bp_caja_ruta_margen(para_caja, m, medio * fmax(1.5, inglete) + 2.0, surf->w, surf->h, c);
         } else {
-            bp_caja_ruta(ruta, gs->ctm, surf->w, surf->h, c);
+            bp_caja_ruta(para_caja, gs->ctm, surf->w, surf->h, c);
         }
         if (bp_ld_ante(gs, surf, depth, c, BP_LD_DURO)) {
             if (!traza || gs->dash_len <= 0) return;
@@ -74,7 +76,7 @@ static void bp_kf_pintar(bp_doc *doc, const bp_gstate *gs, const bp_relleno_ctx 
         if (!traza) return;
     }
     if (!objeto && traza && gs->stroke_cs == BP_CS_PATTERN) {
-        if (rellena) bp_kf_pintar(doc, gs, rel, ruta, true, false, grosor, surf, depth);
+        if (rellena) bp_kf_pintar(doc, gs, rel, ruta, true, false, grosor, surf, depth, extremos);
         bp_gstate g = *gs; /* el trazo con el grosor de glifo */
         g.line_width = grosor;
         bp_trazo_patron(doc, rel->arena, rel->rc, rel->fc, rel->resources, &g, ruta, rel->base_ctm, surf,
@@ -92,7 +94,7 @@ static void bp_kf_pintar(bp_doc *doc, const bp_gstate *gs, const bp_relleno_ctx 
         }
         if (!rellena && !traza) return;
         a70_direct_begin(r);
-        bp_kf_pintar(doc, gs, rel, ruta, rellena, traza, grosor, surf, depth);
+        bp_kf_pintar(doc, gs, rel, ruta, rellena, traza, grosor, surf, depth, extremos);
         a70_direct_end(r);
         return;
     }
@@ -114,7 +116,7 @@ static void bp_kf_pintar(bp_doc *doc, const bp_gstate *gs, const bp_relleno_ctx 
         return;
     }
     const bool recorta = bp_kf_rec_tls.activo || (gs->render_mode >= 4 && gs->render_mode <= 7);
-    bp_ld_texto(gs, ruta, &rellena, &traza, grosor, recorta, surf, depth);
+    bp_ld_texto(gs, ruta, &rellena, &traza, grosor, recorta, surf, depth, extremos);
     if (rellena) {
         bp_rast_fill_path(ruta, gs->ctm, false, gs->fill_rgb[0], gs->fill_rgb[1], gs->fill_rgb[2], gs->fill_alpha,
                           gs->bm, gs->clip_mask, surf, 1);
@@ -336,7 +338,15 @@ static void bp_kf_dibujar(bp_doc *doc, bp_gstate *gs, const bp_relleno_ctx *rel,
         bp_path parte = ruta;
         parte.sub_len = bp_kf_gastar_ruta(doc, gs->ctm, &ruta, &res, traza ? margen : 0.0, surf->w, surf->h);
         if (parte.sub_len < ruta.sub_len) parte.pt_len = ruta.subs[parte.sub_len].start;
-        if (parte.sub_len > 0) bp_kf_pintar(doc, gs, rel, &parte, rellena, traza, grosor, surf, depth);
+        if (parte.sub_len > 0) {
+            /* Cuando cada eje depende solo de una coordenada, los extremos de la caja de la cadena
+             * dan los de los puntos ya colocados, también si se invierten o se intercambian los ejes. */
+            const bp_mat m = gs->ctm;
+            const bool recta = (m.b == 0.0 && m.c == 0.0) || (m.a == 0.0 && m.d == 0.0);
+            const bool entera = parte.sub_len == ruta.sub_len && res.puntos == ruta.pt_len && !res.suelto && isfinite(res.area);
+            bp_pt extremos[2] = {{res.x0, res.y0}, {res.x1, res.y1}};
+            bp_kf_pintar(doc, gs, rel, &parte, rellena, traza, grosor, surf, depth, recta && entera ? extremos : NULL);
+        }
     }
     if (recorta && lienzo && hubo) {
         bp_kf_recorte *r = &bp_kf_rec_tls;

@@ -1747,7 +1747,7 @@ typedef struct bp_ld_relleno bp_ld_relleno;
 int bp_rast_un_pixel(const bp_path *path, bp_mat ctm, int w, int h, int *px, int *py, float *cov);
 bp_ld_relleno *bp_ld_relleno_preparar(const bp_path *path, bp_mat ctm, bool even_odd,
                                       float r, float g, float b, float a, bp_blend_mode bm,
-                                      int w, int h, int num_threads, int *x0, int *x1, bool *nada);
+                                      int w, int h, int num_threads, int *x0, int *x1, bool *nada, const bp_pt *extremos);
 bool bp_ld_relleno_blanco(const bp_ld_relleno *f);
 /* Las aristas (una vez, en cualquier hilo) y las filas [*y0, *y1) a las que llega el relleno. */
 void bp_ld_relleno_aristas(bp_ld_relleno *f, int *y0, int *y1);

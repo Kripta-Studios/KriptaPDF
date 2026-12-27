@@ -93,7 +93,7 @@ static int aristas_distintas(const bp_path *p, bp_mat m, int *hechas) {
 static int guardado_distinto(const bp_path *p, bp_mat m, int *juntos, int *por_filas) {
     int ne = 0, y0 = 0, y1 = 0, a0 = 0, a1 = 0, x0, x1, *izq = NULL;
     bool nada = false;
-    bp_ld_relleno *f = bp_ld_relleno_preparar(p, m, false, 0.0f, 0.0f, 0.0f, 1.0f, BP_BM_NORMAL, W, H, 8, &x0, &x1, &nada);
+    bp_ld_relleno *f = bp_ld_relleno_preparar(p, m, false, 0.0f, 0.0f, 0.0f, 1.0f, BP_BM_NORMAL, W, H, 8, &x0, &x1, &nada, NULL);
     if (!f) return 0;
     bp_edge *e = build_clipped_edges_band(p, m, W, H, 0, H, &ne, &y0, &y1, &izq, ARISTAS_LETRAS);
     *juntos += f->junto;

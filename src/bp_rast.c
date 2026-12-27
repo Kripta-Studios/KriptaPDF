@@ -3028,7 +3028,7 @@ bool bp_ld_relleno_blanco(const bp_ld_relleno *f) {
 
 bp_ld_relleno *bp_ld_relleno_preparar(const bp_path *path, bp_mat ctm, bool even_odd,
                                       float r, float g, float b, float a, bp_blend_mode bm,
-                                      int w, int h, int num_threads, int *x0, int *x1, bool *nada) {
+                                      int w, int h, int num_threads, int *x0, int *x1, bool *nada, const bp_pt *extremos) {
     *nada = false;
     if (path->sub_len == 0 || w <= 0 || h <= 0 || a <= 1e-7f) {
         *nada = true;
@@ -3049,8 +3049,10 @@ bp_ld_relleno *bp_ld_relleno_preparar(const bp_path *path, bp_mat ctm, bool even
     const aristas_d2 ab = {ctm.a, ctm.b}, cd = {ctm.c, ctm.d}, ef = {ctm.e, ctm.f}, menos = {0.0, -1e-300}, mas = {(double)w, (double)h};
     double bx0 = 1e300, bx1 = -1e300;
     aristas_i2 dentro = {-1, -1};
-    for (int i = 0; i < path->pt_len; i++) {
-        const aristas_d2 p = aristas_vertice(ab, cd, ef, path->pts[i].x, path->pts[i].y);
+    const bp_pt *pts = extremos ? extremos : path->pts;
+    const int n = extremos ? 2 : path->pt_len;
+    for (int i = 0; i < n; i++) {
+        const aristas_d2 p = aristas_vertice(ab, cd, ef, pts[i].x, pts[i].y);
         dentro &= (p > menos) & (p < mas);
         bx0 = p[0] < bx0 ? p[0] : bx0;
         bx1 = p[0] > bx1 ? p[0] : bx1;

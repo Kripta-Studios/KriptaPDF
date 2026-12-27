@@ -4161,7 +4161,8 @@ static inline struct bp_bg1_lienzo *bp_sitio_sin_lienzo(const bp_surface *surf) 
 static inline void bp_sitio_con_lienzo(struct bp_bg1_lienzo *ld) { (void)ld; }
 /* Sin lienzo diferido, el texto se pinta siempre en su sitio. */
 static inline void bp_ld_texto(const bp_gstate *gs, const bp_path *ruta, bool *rellena, bool *traza, double grosor,
-                               bool recorta, bp_surface *surf, int depth) {
+                               bool recorta, bp_surface *surf, int depth, const bp_pt *extremos) {
+    (void)extremos;
     (void)gs; (void)ruta; (void)rellena; (void)traza; (void)grosor; (void)recorta; (void)surf; (void)depth;
 }
 static inline void bp_ld_leer(const bp_surface *surf, int depth) { (void)surf; (void)depth; }
@@ -4555,7 +4556,7 @@ static void bp_paint_fill(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_fun
     if (!(gs->fill_cs == BP_CS_PATTERN && gs->fill_pat_name[0])) {
         bp_bg1_lienzo *ld = bp_bg1_activo(surf, depth);
         if (ld) {
-            if (bp_ld_meter_relleno(ld, gs, path, even_odd, num_threads)) return;
+            if (bp_ld_meter_relleno(ld, gs, path, even_odd, num_threads, NULL)) return;
             bp_ld_mano mano;
             int caja[4];
             bp_caja_ruta(path, gs->ctm, surf->w, surf->h, caja);

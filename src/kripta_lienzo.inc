@@ -477,7 +477,7 @@ static void bp_ld_compensa(bp_bg1_lienzo *ld, bool ha_servido) {
  * pintaría nada; false: el llamador vacía el lienzo y sigue la ruta de K0. Las aristas se construyen al
  * vaciar, en paralelo (kripta_lienzo_franjas.inc); hasta entonces el relleno puede llegar a todas las filas. */
 static bool bp_ld_meter_relleno(bp_bg1_lienzo *ld, const bp_gstate *gs, const bp_path *path, bool even_odd,
-                                int num_threads) {
+                                int num_threads, const bp_pt *extremos) {
     if (gs->clip_mask != bp_ld_mascara_tls || gs->smask_dict) return false;
     int px, py;
     float cov;
@@ -490,7 +490,7 @@ static bool bp_ld_meter_relleno(bp_bg1_lienzo *ld, const bp_gstate *gs, const bp
     bool nada = false;
     bp_ld_relleno *f = bp_ld_relleno_preparar(path, gs->ctm, even_odd, gs->fill_rgb[0], gs->fill_rgb[1],
                                               gs->fill_rgb[2], gs->fill_alpha, gs->bm, ld->surf->w, ld->surf->h,
-                                              num_threads, &x0, &x1, &nada);
+                                              num_threads, &x0, &x1, &nada, extremos);
     if (!f) return nada;
     /* la copia del camino y, al vaciar, sus aristas (del mismo orden) */
     if (!bp_ld_cabe(ld, 2u * ((size_t)path->pt_len * sizeof(bp_pt) + (size_t)path->sub_len * sizeof(bp_subpath)))) {
@@ -607,7 +607,7 @@ static bool bp_ld_meter_linea(bp_bg1_lienzo *ld, const bp_gstate *gs, const bp_p
  * Dentro de un recorte que ya tiene máscara también se abre: cada cadena lleva esa máscara, que K0 no cambia ni suelta sin pasar por
  * bp_ld_ante_mascara. Mientras tanto a la lista solo va texto (bp_ld_pinta_figura). */
 static void bp_ld_texto(const bp_gstate *gs, const bp_path *ruta, bool *rellena, bool *traza, double grosor,
-                        bool recorta, bp_surface *surf, int depth) {
+                        bool recorta, bp_surface *surf, int depth, const bp_pt *extremos) {
     bp_bg1_lienzo *ld = bp_bg1_ld;
     if (!ld || depth != ld->prof || surf != ld->surf) return;
     if (!ld->pendiente) {
@@ -616,7 +616,7 @@ static void bp_ld_texto(const bp_gstate *gs, const bp_path *ruta, bool *rellena,
         else if (!bp_ld_reabre(ld)) return;
         bp_ld_mascara_tls = gs->clip_mask;
     }
-    if (*rellena && bp_ld_meter_relleno(ld, gs, ruta, false, 1)) *rellena = false;
+    if (*rellena && bp_ld_meter_relleno(ld, gs, ruta, false, 1, extremos)) *rellena = false;
     if (*traza && !*rellena) {
         bp_gstate g = *gs;
         g.line_width = grosor;
