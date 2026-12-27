@@ -8,6 +8,12 @@
  * escribir detrás de lo que da, siempre dentro de avail_out. */
 #ifndef KRIPTA_INFLADO_H
 #define KRIPTA_INFLADO_H
+#include <stdbool.h>
+
+/* libdeflate elige sus funciones para esta CPU en la primera llamada, y las apunta sin cerrojo: dos hilos a la vez serían una
+ * carrera. Aquí las elige una sola vez, y hay que llamar a esto antes que a ella. false: no había memoria, y se sigue sin ella (su
+ * libdeflate_adler32 sí se puede usar). Solo con KRIPTA_K7. */
+bool bp_libdeflate_lista(void);
 
 #ifdef BP_USE_ZLIB_NG
 #include <zlib-ng.h>

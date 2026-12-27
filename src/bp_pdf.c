@@ -4091,6 +4091,22 @@ static bool parse_direct_uint_not_ref(const uint8_t *buf, size_t len, size_t *po
 /* K7: libdeflate decoder for the ObjStm pread path, once its dictionary is
  * validated. false means zlib has to decode the stream. */
 #ifdef KRIPTA_K7
+static pthread_once_t ld_una = PTHREAD_ONCE_INIT;
+static bool ld_lista;
+static void ld_elegir(void) {
+    static const uint8_t vacio[2] = {3, 0}; /* un bloque sin nada */
+    uint8_t nada[1];
+    size_t n = 0;
+    (void)libdeflate_adler32(1, vacio, 0);
+    struct libdeflate_decompressor *d = libdeflate_alloc_decompressor();
+    ld_lista = d && libdeflate_deflate_decompress(d, vacio, sizeof(vacio), nada, sizeof(nada), &n) == LIBDEFLATE_SUCCESS;
+    libdeflate_free_decompressor(d);
+}
+bool bp_libdeflate_lista(void) {
+    pthread_once(&ld_una, ld_elegir);
+    return ld_lista;
+}
+
 static bool kripta_k7_try(pt_worker_scratch *sc, size_t budget,
                           const uint8_t *input, size_t len,
                           uint64_t first, uint64_t count, size_t *written) {
@@ -4105,7 +4121,7 @@ static bool kripta_k7_try(pt_worker_scratch *sc, size_t budget,
         return false;
     }
     if (!sc->k7_decoder) {
-        sc->k7_decoder = libdeflate_alloc_decompressor();
+        sc->k7_decoder = bp_libdeflate_lista() ? libdeflate_alloc_decompressor() : NULL;
         if (!sc->k7_decoder) {
             return false;
         }

@@ -214,7 +214,8 @@ if(PROJECT_IS_TOP_LEVEL)
             jbig2_globales imagen_adelantada papel_blanco trazo_columnas jbig2_hostil imagen_cuarto formularios_en_uso
             cuenta_heredada formularios_repetidos recorte_ventana textura_cajas ventanas_letras orden_paralelo
             franja_filas tipo4_recta formularios_pintado formularios_guardados lienzo_cajas formularios_envueltos
-            mascara_caja imagen_girada lote_fuera_vano texto_mascara mosaico_sin_memoria fondo_tramos caja_letras)
+            mascara_caja imagen_girada lote_fuera_vano texto_mascara mosaico_sin_memoria fondo_tramos caja_letras
+            primera_descompresion)
         kripta_prueba(${nombre} FUENTE_PRIVADA)
     endforeach()
     target_link_libraries(kripta_reduccion PRIVATE ZLIB::ZLIB)
@@ -228,6 +229,7 @@ if(PROJECT_IS_TOP_LEVEL)
     target_link_libraries(kripta_contenido_solapado PRIVATE ZLIB::ZLIB Threads::Threads)
     target_link_libraries(kripta_avisos_contenido PRIVATE ZLIB::ZLIB Threads::Threads ${CMAKE_DL_LIBS})
     target_link_libraries(kripta_inflado PRIVATE ZLIB::ZLIB)
+    target_link_libraries(kripta_primera_descompresion PRIVATE ZLIB::ZLIB)
     target_link_libraries(kripta_fuentes_adelantadas PRIVATE ZLIB::ZLIB Threads::Threads)
     kripta_prueba(relleno_repeticiones FUENTE_PRIVADA)
     kripta_prueba(mosaico_tramos FUENTE_PRIVADA)

@@ -20,8 +20,10 @@
 #ifdef KRIPTA_K7
 #include <libdeflate.h>
 #define INF_ADLER(a, p, n) libdeflate_adler32((a), (p), (n))
+#define INF_LISTO() ((void)bp_libdeflate_lista())
 #else
 #define INF_ADLER(a, p, n) (uint32_t)adler32_z((a), (p), (n))
+#define INF_LISTO() ((void)0)
 #endif
 
 #define INF_VENT 32768u
@@ -427,6 +429,7 @@ static void inf_a_cero(inf_estado *e) {
 
 int bp_inflateInit2(z_stream *s, int window_bits) {
     if (window_bits != 15 && window_bits != -15) return Z_STREAM_ERROR;
+    INF_LISTO();
     inf_estado *e = (inf_estado *)malloc(sizeof(*e));
     if (!e) return Z_MEM_ERROR;
     e->envuelto = window_bits > 0;

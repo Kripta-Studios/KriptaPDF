@@ -142,7 +142,7 @@ static int of1_ld_flate(const uint8_t *src, size_t src_len, uint8_t **dst_out, s
     if (pista > cap && pista <= (64ULL << 20) && pista / 1032u <= src_len) cap = (size_t)pista;
     if (cap > (64ULL << 20)) cap = (size_t)(64ULL << 20);
     if (cap > tope) cap = tope;
-    struct libdeflate_decompressor *d = libdeflate_alloc_decompressor();
+    struct libdeflate_decompressor *d = bp_libdeflate_lista() ? libdeflate_alloc_decompressor() : NULL;
     if (!d) return 1;
     for (int intento = 0; intento < 8; intento++) {
         uint8_t *dst = (uint8_t *)malloc(cap);
