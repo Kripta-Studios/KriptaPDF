@@ -32,6 +32,10 @@ static void cuenta_free(void *p) {
 }
 
 #define kripta_jbig2 jbig2_de_prueba
+#define kripta_jbig2_g jbig2_g_de_prueba
+#define kripta_jbig2_glob_vale glob_vale_de_prueba
+#define kripta_jbig2_glob_bytes glob_bytes_de_prueba
+#define kripta_jbig2_glob_soltar glob_soltar_de_prueba
 #define malloc cuenta_malloc
 #define calloc cuenta_calloc
 #define free cuenta_free

@@ -82,8 +82,15 @@ static inline float kripta_cal_lineal(const kripta_cal *cal, int c, float v) {
     return cal->curva[c] ? kripta_cal_leer_tabla(cal->curva[c], CAL_CURVA, v) : powf(bp_clampf(v, 0.0f, 1.0f), cal->gamma[c]);
 }
 
+static void icc_tablas_lineal(const struct kripta_icc_tablas *t, const float rgb[3], float lineal[3]);
+
 void kripta_cal_rgb(const kripta_cal *cal, float rgb[3]) {
     float v[3];
+    if (cal->tablas) {
+        icc_tablas_lineal(cal->tablas, rgb, v);
+        for (int i = 0; i < 3; i++) rgb[i] = kripta_cal_srgb(v[i]);
+        return;
+    }
     if (cal->gris) {
         rgb[0] = rgb[1] = rgb[2] = kripta_cal_srgb(kripta_cal_lineal(cal, 0, rgb[0]));
         return;
@@ -93,20 +100,35 @@ void kripta_cal_rgb(const kripta_cal *cal, float rgb[3]) {
 }
 
 /* Las curvas, a trozos lineales. Una gamma menor que 1 crece sin límite junto al 0: esa se calcula. */
-enum { CAL_TRAMOS = 4096 };
+enum { CAL_TRAMOS = BP_CAL_TRAMOS };
+/* Un color de un perfil de tablas cuesta mucho más que los demás, y en una imagen los vecinos se parecen: el que se convierte se guarda en
+ * el sitio que dicen los bits bajos de sus tres canales de 8 bits, y los altos son su marca. Lo comparten los hilos sin cerrojos: el
+ * color va en dos palabras de 64 bits, cada una con la marca entera, que con el sitio dice qué color es. Como un color sale siempre igual,
+ * dos palabras con la marca que se busca valen aunque las escribieran hilos distintos. */
+enum { CAL_SITIOS = 1 << 14 };
 struct kripta_cal_tabla {
     kripta_cal cal;
+    uint64_t *sabidos; /* 2 * CAL_SITIOS, detrás, con perfil de tablas; o NULL */
+    float de8[256];    /* lo que vale una muestra de 8 bits */
     bool curva[3];
     float gamma[3][CAL_TRAMOS + 2], srgb[CAL_TRAMOS + 2];
 };
 
+static size_t cal_tabla_mide(const kripta_cal *cal) {
+    return sizeof(kripta_cal_tabla) + (cal->tablas ? 2u * CAL_SITIOS * sizeof(uint64_t) : 0u);
+}
+
+size_t kripta_cal_tabla_bytes(const kripta_cal_tabla *t) { return cal_tabla_mide(&t->cal); }
+
 kripta_cal_tabla *kripta_cal_tabla_nueva(const kripta_cal *cal) {
-    kripta_cal_tabla *t = (kripta_cal_tabla *)malloc(sizeof(*t));
+    kripta_cal_tabla *t = (kripta_cal_tabla *)calloc(1, cal_tabla_mide(cal));
     if (!t) return NULL;
     t->cal = *cal;
+    t->sabidos = cal->tablas ? (uint64_t *)(void *)(t + 1) : NULL;
+    for (int i = 0; i < 256; i++) t->de8[i] = (float)((double)i / 255.0);
     for (int i = 0; i <= CAL_TRAMOS + 1; i++) t->srgb[i] = kripta_cal_srgb((float)i / CAL_TRAMOS);
     for (int c = 0; c < (cal->gris ? 1 : 3); c++) {
-        t->curva[c] = !cal->curva[c] && cal->gamma[c] >= 1.0f;
+        t->curva[c] = !cal->tablas && !cal->curva[c] && cal->gamma[c] >= 1.0f;
         for (int i = 0; t->curva[c] && i <= CAL_TRAMOS + 1; i++) t->gamma[c][i] = powf((float)i / CAL_TRAMOS, cal->gamma[c]);
     }
     return t;
@@ -116,17 +138,55 @@ static inline float kripta_cal_gamma(const kripta_cal_tabla *t, int c, float v) 
     return t->curva[c] ? kripta_cal_leer_tabla(t->gamma[c], CAL_TRAMOS, v) : kripta_cal_lineal(&t->cal, c, v);
 }
 
+/* La cuenta, en un solo sitio: guardada o no, sale igual. */
+static __attribute__((noinline)) void cal_de_tablas(const kripta_cal_tabla *t, const float en[3], float rgb[3]) {
+    float v[3];
+    icc_tablas_lineal(t->cal.tablas, en, v);
+    for (int i = 0; i < 3; i++) rgb[i] = kripta_cal_leer_tabla(t->srgb, CAL_TRAMOS, v[i]);
+}
+
+void kripta_cal_tabla_de8(const kripta_cal_tabla *t, unsigned r, unsigned g, unsigned b, float rgb[3]) {
+    const uint64_t marca = (uint64_t)((r >> 5) + ((g >> 5) << 3) + ((b >> 4) << 6) + 1u) << 48; /* cero, vacío */
+    uint64_t *s = t->sabidos + 2u * ((r & 31u) + ((g & 31u) << 5) + ((b & 15u) << 10));
+    const uint64_t s0 = __atomic_load_n(&s[0], __ATOMIC_RELAXED), s1 = __atomic_load_n(&s[1], __ATOMIC_RELAXED);
+    uint32_t c[3];
+    if ((s0 ^ marca) >> 48 == 0 && (s1 ^ marca) >> 48 == 0) {
+        c[0] = (uint32_t)(s0 >> 16);
+        c[1] = (uint32_t)(s0 << 16) | (uint32_t)(s1 >> 32 & 0xffffu);
+        c[2] = (uint32_t)s1;
+        memcpy(rgb, c, sizeof(c));
+        return;
+    }
+    const float en[3] = {t->de8[r], t->de8[g], t->de8[b]};
+    cal_de_tablas(t, en, rgb);
+    memcpy(c, rgb, sizeof(c));
+    __atomic_store_n(&s[0], marca | (uint64_t)c[0] << 16 | c[1] >> 16, __ATOMIC_RELAXED);
+    __atomic_store_n(&s[1], marca | (uint64_t)(c[1] & 0xffffu) << 32 | c[2], __ATOMIC_RELAXED);
+}
+
 void kripta_cal_tabla_rgb(const kripta_cal_tabla *t, float rgb[3]) {
+    float v[3];
+    if (t->cal.tablas) {
+        cal_de_tablas(t, rgb, rgb);
+        return;
+    }
     if (t->cal.gris) {
         rgb[0] = rgb[1] = rgb[2] = kripta_cal_leer_tabla(t->srgb, CAL_TRAMOS, kripta_cal_gamma(t, 0, rgb[0]));
         return;
     }
-    float v[3];
     for (int i = 0; i < 3; i++) v[i] = kripta_cal_gamma(t, i, rgb[i]);
+    kripta_cal_tabla_de_lineal(t, v, rgb);
+}
+
+float kripta_cal_tabla_lineal(const kripta_cal_tabla *t, int c, float v) { return kripta_cal_gamma(t, c, v); }
+
+void kripta_cal_tabla_de_lineal(const kripta_cal_tabla *t, const float v[3], float rgb[3]) {
     for (int i = 0; i < 3; i++) {
         const float *m = t->cal.m[i];
         rgb[i] = kripta_cal_leer_tabla(t->srgb, CAL_TRAMOS, m[0] * v[0] + m[1] * v[1] + m[2] * v[2]);
     }
 }
+
+const float *kripta_cal_tabla_srgb(const kripta_cal_tabla *t) { return t->srgb; }
 
 #include "kripta_icc.inc" /* el perfil de un ICCBased */

@@ -47,10 +47,10 @@
 #define KP3_APLAZADO UINT32_MAX /* en lugar de la cuenta */
 #define KP3_DUDA 48             /* desde esta cuenta se comprueba si la cuenta depende del redondeo */
 #define KP3_DUDA_TOPE 10000     /* y hasta esta: más allá quedan pocos puntos */
-#define KP3_COPIA_TOPE 4096     /* vueltas de la repetición, como mucho: pocas pasan de aquí, y llenan mal los vectores */
 #define KP3_CERCA 3             /* si las dos cuentas se llevan esto o menos, vale la primera */
 #define KP3_CUANTILES 16        /* cuentas con las que se resume la distribución de un punto dudoso */
 #define KP3_LOTES 64            /* como los hilos de bp_render_shading_type1 */
+#define KP3_REPASO_MAX (1 << 19) /* puntos del repaso, como mucho: 24 MB, y otros tantos al juntarlos */
 #define KP3_COLORES 65536       /* cuentas con casilla en la tabla de colores */
 #define KP3_L1 ((1.0 - 0x1.03p-13) * (1.0 - 0x1.03p-13))    /* |λ|² máximo con periodo 1 */
 #define KP3_L2 ((1.0 - 0x1.03p-12) * (1.0 - 0x1.03p-12))    /* y con periodo 2 */
@@ -107,6 +107,11 @@ typedef struct kp3_plan {
     kp3_resto *resto;           /* lo aplazado por la primera */
     kp3_lote *lotes[KP3_LOTES]; /* libres; uno está reservado desde el principio */
     kp3_resto **tarea;          /* segunda pasada: la tarea k son los restos encadenados en tarea[k] */
+    struct kp3_dudosos *dudosos; /* para el repaso (kripta_ps_cuadratica_vecinos.inc) */
+    int n_dudosos;
+    uint64_t dudosas;           /* vueltas que dan entre todos en una ronda de copias, más o menos */
+    uint64_t puntos;            /* los que se han pintado */
+    bool sin_repaso;            /* ha faltado memoria para alguno */
 } kp3_plan;
 
 /* ---- plan ---- */
@@ -226,6 +231,38 @@ static bool kp3_planear(kp3_plan *P) {
     return true;
 }
 
+/* Puntos cuya cuenta depende del redondeo, para el repaso (kripta_ps_cuadratica_vecinos.inc). */
+typedef struct kp3_dudoso {
+    double t[2];                /* las entradas del paso (kp3_termino) */
+    float antes[4];             /* lo que había en el píxel, para volver a componerlo */
+    uint32_t n0, n1;            /* las dos primeras cuentas */
+    int idx;
+    uint8_t mask;
+} kp3_dudoso;
+
+typedef struct kp3_dudosos {
+    struct kp3_dudosos *sig;
+    int n;
+    kp3_dudoso d[];
+} kp3_dudosos;
+
+/* Sitio para apartar n puntos más, o NULL si no caben o no hay memoria. */
+static kp3_dudosos *kp3_sitio(kp3_plan *P, int n) {
+    if (n == 0 || __atomic_load_n(&P->n_dudosos, __ATOMIC_RELAXED) > KP3_REPASO_MAX ||
+        __atomic_add_fetch(&P->n_dudosos, n, __ATOMIC_RELAXED) > KP3_REPASO_MAX) return NULL;
+    kp3_dudosos *L = (kp3_dudosos *)malloc(sizeof(kp3_dudosos) + (size_t)n * sizeof(kp3_dudoso));
+    if (L) L->n = 0;
+    else __atomic_store_n(&P->sin_repaso, true, __ATOMIC_RELAXED);
+    return L;
+}
+
+/* Aparta para el repaso los puntos dudosos de un lote, que dan entre todos vueltas. */
+static void kp3_apartar(kp3_plan *P, kp3_dudosos *L, uint64_t vueltas) {
+    __atomic_fetch_add(&P->dudosas, vueltas, __ATOMIC_RELAXED);
+    L->sig = __atomic_load_n(&P->dudosos, __ATOMIC_RELAXED);
+    while (!__atomic_compare_exchange_n(&P->dudosos, &L->sig, L, true, __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {}
+}
+
 /* Pone las constantes del tramo en los registros del intérprete de F1. */
 static void kp3_constantes(kp2_ctx *c, double *reg) {
     c->reg = reg;
@@ -259,6 +296,10 @@ static kp3_plan *kp3_nuevo(const sh_type1_ctx *sh) {
 
 static void kp3_liberar(kp3_plan *P) {
     for (int i = 0; P && i < KP3_LOTES; i++) free(P->lotes[i]);
+    for (kp3_dudosos *L = P ? P->dudosos : NULL, *sig; L; L = sig) {
+        sig = L->sig;
+        free(L);
+    }
     if (P) free(P->col);
     free(P);
 }
@@ -475,8 +516,9 @@ static double kp3_termino(const kp3_plan *P, const kp3_lote *B, int i, int h, do
  * distribución se pinta el color medio, que se acerca más al exacto que el de una muestra.
  *
  * Cada punto que escapa entre KP3_DUDA y KP3_DUDA_TOPE vueltas se repite con la entrada movida en la última cifra, que ya
- * venía redondeada de la matriz, hasta KP3_COPIA_TOPE vueltas. La copia de un punto cuesta de media lo que él. Con las dos
- * cuentas:
+ * venía redondeada de la matriz, hasta KP3_DUDA_TOPE vueltas. La copia de un punto cuesta de media lo que él. Los que dan otra
+ * cuenta se apartan, y al acabar el sombreado se repasan con más copias (kripta_ps_cuadratica_vecinos.inc). Si son tantos que el
+ * repaso saldría caro, se quedan con el color que se deduce de las dos primeras:
  *  - Si se llevan KP3_CERCA o menos, vale la primera: a la entrada aún le quedan cifras, y la primera parte de más cerca.
  *    Contra 1500 bits o más acierta el 65 % de las que se llevan una vuelta.
  *  - Si la copia es del interior, la media de los dos colores.
@@ -509,15 +551,21 @@ static kp3_color kp3_esperado(const kp3_plan *P, uint32_t n0, uint32_t n1) {
 }
 
 /* La entrada h del paso (kp3_termino) para la copia. Lo que no viene redondeado de la matriz no se mueve: ni una constante
- * del programa ni un borde del dominio de la función, donde se recorta. */
-static double kp3_mover(const kp3_plan *P, int h, double v) {
+ * del programa ni un borde del dominio de la función, donde se recorta. Lo demás, eps épsilons. */
+static double kp3_mover(const kp3_plan *P, int h, double v, int eps) {
     const int k = h < 0 ? -1 : P->de[P->sp - 1 - h];
     if (k < 0) return v;
     const double *dom = P->fn->domain + 2 * k, e = fabs(v);
-    return e == fabs(dom[0]) || e == fabs(dom[1]) ? v : v * (1.0 + 0x1p-52);
+    return e == fabs(dom[0]) || e == fabs(dom[1]) ? v : v * (1.0 + eps * 0x1p-52);
 }
 
-static void kp3_horizonte(const kp3_plan *P, kp3_lote *B, int nd, bool junto) {
+/* Vueltas de una copia, como mucho: las del primer tramo o KP3_DUDA_TOPE. */
+static uint32_t kp3_tope(const kp3_plan *P) {
+    const uint64_t reps0 = P->c[0].s->reps;
+    return reps0 < KP3_DUDA_TOPE ? (uint32_t)reps0 : KP3_DUDA_TOPE;
+}
+
+static void kp3_horizonte(kp3_plan *P, kp3_lote *B, int nd, bool junto) {
     const sh_type1_ctx *sh = P->sh;
     const kp2_plan *p = &P->c[0].p;
     bool fast_opaque = (sh->alpha == 1.0f && sh->bm == BP_BM_NORMAL);
@@ -525,31 +573,48 @@ static void kp3_horizonte(const kp3_plan *P, kp3_lote *B, int nd, bool junto) {
         int i = B->duda[j];
         B->v[0][j] = P->x0;
         B->v[1][j] = P->y0;
-        B->v[2][j] = kp3_mover(P, p->cu, junto ? B->u[0][i] : kp3_termino(P, B, i, p->cu, p->cuc, p->su));
-        B->v[3][j] = kp3_mover(P, p->cv, junto ? B->u[1][i] : kp3_termino(P, B, i, p->cv, p->cvc, p->sv));
+        B->v[2][j] = kp3_mover(P, p->cu, junto ? B->u[0][i] : kp3_termino(P, B, i, p->cu, p->cuc, p->su), 1);
+        B->v[3][j] = kp3_mover(P, p->cv, junto ? B->u[1][i] : kp3_termino(P, B, i, p->cv, p->cvc, p->sv), 1);
         B->lista[j] = j;
     }
     /* Sin trampa (kp3_nuevo): las de kp3_tandas son las mismas cuentas que daría kp3_acabar. */
-    const uint64_t reps0 = P->c[0].s->reps, tope = reps0 < KP3_COPIA_TOPE ? reps0 : KP3_COPIA_TOPE;
-    uint64_t hechas = 0;
+    const uint32_t tope = kp3_tope(P);
+    uint64_t hechas = 0, vueltas = 0;
     kp3_tandas(P, B, nd, &hechas, tope);
+#define KP3_CORTA(n0, n1) ((n1) == tope && tope < P->total && (n0) >= tope)  /* la copia se ha parado antes: no dice nada */
+    int distintas = 0;
+    for (int j = 0; j < nd; j++) distintas += B->primera[j] != B->cuenta[j] && !KP3_CORTA(B->primera[j], B->cuenta[j]);
+    kp3_dudosos *L = kp3_sitio(P, distintas);
     for (int j = 0; j < nd; j++) {
         const uint32_t n0 = B->primera[j], n1 = B->cuenta[j];
-        const bool corta = n1 == tope && tope < P->total && n0 >= tope;   /* la copia se ha parado antes: no dice nada */
+        const bool corta = KP3_CORTA(n0, n1);
         const kp3_color c = corta ? kp3_de_cuenta(P, n0) : kp3_esperado(P, n0, n1);
-        const f1_pt *pt = &B->pt[B->duda[j]];
+        const int i = B->duda[j];
+        const f1_pt *pt = &B->pt[i];
+        if (L && n0 != n1 && !corta) {
+            kp3_dudoso *d = &L->d[L->n++];
+            *d = (kp3_dudoso){.n0 = n0, .n1 = n1, .idx = pt->idx, .mask = pt->mask};
+            d->t[0] = junto ? B->u[0][i] : kp3_termino(P, B, i, p->cu, p->cuc, p->su);
+            d->t[1] = junto ? B->u[1][i] : kp3_termino(P, B, i, p->cv, p->cvc, p->sv);
+            memcpy(d->antes, &sh->surf->rgba[(size_t)pt->idx * 4], sizeof(d->antes));
+            vueltas += n1 < tope ? n1 : tope;
+        }
         sh_write_pixel(sh->surf, pt->idx, c.r, c.g, c.b, pt->mask, fast_opaque, sh->alpha, sh->bm);
     }
+#undef KP3_CORTA
+    if (L) kp3_apartar(P, L, vueltas);
 }
 
-static void kp3_volcar(const kp3_plan *P, kp3_lote *B, bool junto) {
+static void kp3_volcar(kp3_plan *P, kp3_lote *B, bool junto) {
     const sh_type1_ctx *sh = P->sh;
     bool fast_opaque = (sh->alpha == 1.0f && sh->bm == BP_BM_NORMAL);
     uint32_t ult = KP3_APLAZADO;
+    uint64_t puntos = 0;
     int nd = 0;
     kp3_color c = {0.0f, 0.0f, 0.0f, 0};
     for (int i = 0; i < B->n; i++) {
         if (B->cuenta[i] == KP3_APLAZADO) continue;
+        puntos++;
         if (B->cuenta[i] >= KP3_DUDA && B->cuenta[i] < P->duda) {
             B->primera[nd] = B->cuenta[i];
             B->duda[nd++] = i;
@@ -559,6 +624,7 @@ static void kp3_volcar(const kp3_plan *P, kp3_lote *B, bool junto) {
         sh_write_pixel(sh->surf, B->pt[i].idx, c.r, c.g, c.b, B->pt[i].mask, fast_opaque, sh->alpha, sh->bm);
     }
     if (nd) kp3_horizonte(P, B, nd, junto);
+    __atomic_fetch_add(&P->puntos, puntos, __ATOMIC_RELAXED);
     B->n = 0;
 }
 
@@ -593,6 +659,8 @@ static void kp3_devolver(kp3_plan *P, kp3_lote *B) {
     }
     free(B);
 }
+
+#include "kripta_ps_cuadratica_vecinos.inc"
 
 #define KP3_FILAS 4             /* filas por trozo de reparto */
 
@@ -704,8 +772,8 @@ static void kp3_por_bloques(kp3_plan *P) {
     free(cuantos);
 }
 
-/* Pinta el sombreado entero con nt hilos. */
-static void kp3_pagina(kp3_plan *P, int nt) {
+/* Las dos pasadas, con nt hilos. */
+static void kp3_pasadas(kp3_plan *P, int nt) {
     int trozos = (P->sh->surf->h + KP3_FILAS - 1) / KP3_FILAS;
     bool uno = nt <= 1 || P->sh->surf->h < 32;
     if (uno) for (int k = 0; k < trozos; k++) kp3_trozo(P, k);
@@ -742,4 +810,10 @@ static void kp3_pagina(kp3_plan *P, int nt) {
     else bp_p_repartir(kp3_trozo2, P, nk, nt);
     free(P->tarea);
     P->tarea = NULL;
+}
+
+/* Pinta el sombreado entero con nt hilos. */
+static void kp3_pagina(kp3_plan *P, int nt) {
+    kp3_pasadas(P, nt);
+    kp3_repasar_pagina(P, nt);
 }

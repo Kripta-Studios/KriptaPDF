@@ -60,8 +60,11 @@ static inline uint32x4_t tramo4_recortar(uint32x4_t v, uint32_t m) {
 static inline float32x4_t tramo4_alfa(float32x4_t cob, float eff_a, uint32x4_t pinta) {
     return vreinterpretq_f32_u32(vandq_u32(vreinterpretq_u32_f32(vmulq_n_f32(cob, eff_a)), pinta));
 }
+#include "kripta_trazo_bucle_corto.inc" /* define BP_BUCLE4 y BUCLE4_LADOS */
 #else
 #include <immintrin.h>
+#define BP_BUCLE4(...) false
+#define BUCLE4_LADOS 0
 #define BP_TRAMO4(...) (bp_x86_v3() && tramo4(__VA_ARGS__))
 #define TRAMO4_FN BP_X86_AVX2
 /* Sin NaN: una instrucción, y no una llamada a libm. */

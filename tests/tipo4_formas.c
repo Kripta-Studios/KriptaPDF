@@ -6,7 +6,8 @@
  * y exch exch, mezcladas al azar vuelta a vuelta. Una de las formas lleva además en cada vuelta un if anidado que
  * nunca se cumple, para que no haya tramos y la evalúe el camino general. Con 1 y con 8 hilos. Y una órbita caótica de
  * vueltas todas distintas, que amplifica el último bit de las coordenadas, sale igual con 1, 2 y 8 hilos. Los números que
- * no caben en un entero se acotan igual en todas las máquinas, y un grupo ampliado mucho más allá de int se pinta. Sale
+ * no caben en un entero se acotan igual en todas las máquinas, también en bloques repetidos, y el signo de un cero no se
+ * pierde en ellos. Un grupo ampliado mucho más allá de int se pinta. Sale
  * con 0 si va bien. */
 #include "prueba.h"
 
@@ -96,7 +97,7 @@ static pdf pdf_caos(void) {
  * va tal cual (se pliega al compilar), sumado a 0x (se calcula, igual en los cuatro carriles) o a x (uno por carril). */
 static void enteros_desmesurados(void) {
     static const struct { int hondo; const char *f; } caso[] = { /* hondo: dónde está x con el número recién puesto */
-        {1, "3000000000 %s cvi 3000000000 eq"}, {1, "3000000000 %s 1 and 1 eq"}, {1, "-3000000000 %s 1 and 0 eq"},
+        {1, "3000000000 %s cvi 3000000000 eq"}, {1, "10000000000000000000 %s cvi 10000000000000000000 eq"}, {1, "3000000000 %s 1 and 1 eq"}, {1, "-3000000000 %s 1 and 0 eq"},
         {1, "3000000000 %s 0 or 2147483647 eq"}, {1, "-3000000000 %s 0 xor -2147483648 eq"},
         {1, "3000000000 %s not -2147483648 eq"}, {1, "3000000000 %s 1 bitshift -2 eq"}, {2, "1 -3000000000 %s bitshift 0 eq"},
         {2, "1 3000000000 %s bitshift 0 eq"}, {1, "10000000000000000000 %s 2 idiv 4611686018427387904 eq"},
@@ -107,7 +108,7 @@ static void enteros_desmesurados(void) {
     uint8_t b[L * L * 4];
     for (int i = 0; i < (int)(sizeof(caso) / sizeof(*caso)); i++) {
         for (int modo = 0; modo < 3; modo++) {
-            if (i == 0 && modo == 2) continue; /* cvi conserva la x sumada */
+            if (i < 2 && modo == 2) continue; /* cvi conserva la x sumada */
             char suma[32] = "";
             if (modo > 0) snprintf(suma, sizeof(suma), "%d index %s add", caso[i].hondo, modo == 1 ? "0 mul" : "cvi");
             texto f = {0};
@@ -132,6 +133,93 @@ static void enteros_desmesurados(void) {
             pdf_liberar(&p);
             free(f.b);
         }
+    }
+}
+
+/* El programa f pinta de blanco toda la página, con 1 y con 8 hilos. */
+static void sale_blanco(const texto *f, const char *que) {
+    enum { L = 16 };
+    uint8_t b[L * L * 4];
+    pdf p = {0};
+    pdf_arbol(&p, 1, 3, 1);
+    pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] /Contents 4 0 R"
+                   " /Resources << /Shading << /S1 5 0 R >> >> >>", L, L);
+    pdf_contenido(&p, "/S1 sh");
+    pdf_objeto(&p, "<< /ShadingType 1 /ColorSpace /DeviceGray /Domain [0 %d 0 %d] /Function 6 0 R >>", L, L);
+    pdf_flujo(&p, f->b, f->n, "/FunctionType 4 /Domain [0 %d 0 %d] /Range [0 1]", L, L);
+    pdf_acabar(&p);
+    bp_doc *d = pdf_abrir(&p);
+    for (int hilos = 1; hilos <= 8; hilos += 7) {
+        memset(b, 0, sizeof(b));
+        dibujar(d, 0, L, L, hilos, b);
+        int mal = 0;
+        for (int j = 0; j < L * L; j++) mal += b[4 * j] != 255;
+        COMPROBAR(mal == 0, "%s, %d hilos: %d píxeles mal", que, hilos, mal);
+    }
+    bp_close(d);
+    pdf_liberar(&p);
+}
+
+/* Las mismas cuentas en bloques «if» repetidos, que se resumen en tramos: x r pasa a x f(x). Y un cero negativo que pasa
+ * por «0 add», que lo hace positivo, y por cvi, que conserva el signo. */
+static void bloques_repetidos(void) {
+    static const struct { const char *f, *sale; } caso[] = {
+        {"3000000000 add 1 and", "1"}, {"3000000000 sub 1 and", "0"}, {"3000000000 add 0 or", "2147483647"},
+        {"3000000000 sub 0 xor", "-2147483648"}, {"3000000000 add not", "-2147483648"},
+        {"3000000000 add 1 bitshift", "-2"}, {"3000000000 sub 1 exch bitshift", "0"},
+        {"10000000000000000000 add 2 idiv", "4611686018427387904"}, {"10000000000000000000 add 2 mod", "1"},
+        {"10000000000000000000 add cvi", "10000000000000000000"}};
+    for (int i = 0; i < (int)(sizeof(caso) / sizeof(*caso)); i++) {
+        for (int constante = 0; constante < 2; constante++) {
+            texto f = {0};
+            poner(&f, "{ pop 5\n");
+            for (int k = 0; k < 64; k++) {
+                poner(&f, "dup 1e300 lt { pop %s %s } if\n", constante ? "0" : "dup", caso[i].f);
+            }
+            poner(&f, "%s eq { 1 } { 0 } ifelse exch pop }", caso[i].sale);
+            sale_blanco(&f, caso[i].f);
+            free(f.b);
+        }
+    }
+    for (int n = 63; n <= 303; n += 120) {
+        texto f = {0};
+        poner(&f, "{ pop\n");
+        for (int k = 0; k < n; k++) poner(&f, "dup 1000 lt { -0.5 mul 0 add cvi } if\n");
+        poner(&f, "0 exch atan 90 gt { 0 } { 1 } ifelse }");
+        sale_blanco(&f, "signo del cero");
+        free(f.b);
+    }
+    /* El cero sale de «cvi abs» o «cvi abs neg», pasa por otra serie de bloques y llega a la que le cambia el signo escrita de forma
+     * que se simplifica (-(-x + 0) y x + 0 son x salvo en el signo de un cero): en el hueco que cambia, en otro más hondo o cuando
+     * la condición no se cumple. */
+    static const struct { const char *antes, *serie, *despues; bool negativo; } serie[] = {
+        {"", "dup 1000 lt { neg 0 add neg ceiling } if", "", true}, {"", "dup 1000 lt { neg 0 add -1 mul floor } if", "", true},
+        {"", "dup 1000 lt { neg 0 add -3 mul } if", "", true},
+        {"", "dup 1000 lt { neg 0 add neg } if dup 1000 lt { floor } if", "", true},
+        {"5", "dup 1000 lt { exch neg 0 add neg exch 0.5 mul } if", "pop", true},
+        {"neg 5", "dup 1000 lt { exch 0 add exch 0.5 mul } if", "pop", false},
+        {"neg", "dup 0 gt { 0.5 mul } { 0 add } ifelse", "", false}, {"neg", "0 add dup 0 gt { pop 5 } if", "", false}};
+    for (int i = 0; i < (int)(sizeof(serie) / sizeof(*serie)); i++) {
+        texto f = {0};
+        poner(&f, "{ pop 100 div 1 sub cvi abs %s\n", serie[i].antes);
+        for (int k = 0; k < 10; k++) poner(&f, "dup 1000 lt { cvi } if\n");
+        for (int k = 0; k < 1500; k++) poner(&f, "%s\n", serie[i].serie);
+        poner(&f, "%s 0 exch atan 90 gt { %d } { %d } ifelse }", serie[i].despues, serie[i].negativo, !serie[i].negativo);
+        sale_blanco(&f, serie[i].serie);
+        free(f.b);
+    }
+}
+
+/* x / 100 - 1 cae en (-1, 0) en toda la página: al quitarle los decimales queda -0, que atan distingue de 0. */
+static void signo_del_cero(void) {
+    static const struct { const char *f; bool negativo; } caso[] = {
+        {"truncate", true}, {"cvi", true}, {"ceiling", true}, {"truncate 1 mul", true}, {"truncate neg", false},
+        {"truncate 0 add", false}, {"truncate -0.0 sub", false}, {"truncate 90 exch div", false}, {"truncate dup sub", false}};
+    for (int i = 0; i < (int)(sizeof(caso) / sizeof(*caso)); i++) {
+        texto f = {0};
+        poner(&f, "{ pop 100 div 1 sub %s 0 exch atan 90 gt { %d } { %d } ifelse }", caso[i].f, caso[i].negativo, !caso[i].negativo);
+        sale_blanco(&f, caso[i].f);
+        free(f.b);
     }
 }
 
@@ -165,6 +253,8 @@ static void grupo_desmesurado(void) {
 
 int main(void) {
     enteros_desmesurados();
+    bloques_repetidos();
+    signo_del_cero();
     grupo_desmesurado();
     size_t tam = (size_t)LADO * LADO * 4;
     uint8_t *ref = (uint8_t *)malloc(tam), *b = (uint8_t *)malloc(tam);

@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* pthread.h de esta carpeta sobre Windows (Kripta Studios), y las dos funciones de reloj que el motor pide a POSIX. */
+/* pthread.h de esta carpeta sobre Windows (Kripta Studios). clock_gettime es la del compilador: mingw-w64 con hilos POSIX. */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <process.h>

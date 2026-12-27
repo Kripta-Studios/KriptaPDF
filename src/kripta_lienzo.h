@@ -44,8 +44,8 @@ void bp_rast_bg1_franja(bp_surface *surf, const bp_v4_trazo *t, const bp_bg1_geo
 typedef struct bp_bg1_patron bp_bg1_patron;
 /* Hace lo mismo que bp_render_tiling_pattern_fill hasta el reparto de filas, sin tocar la
  * superficie. Devuelve 1 y *out si hay que pintar (las filas de la página a las que llega van en
- * y0 e y1), 0 si K0 no pintaría nada (devuelve antes de repartir) o -1 sin memoria o si el patrón no va por
- * el árbol de celdas (el llamador sigue la ruta de K0). */
+ * y0 e y1), 0 si K0 no pintaría nada (devuelve antes de repartir), -1 sin memoria (el llamador sigue la ruta de K0) o -2 si el
+ * patrón no va por el árbol de celdas (bp_patron_general). */
 int bp_bg1_patron_preparar(bp_doc *doc, bp_arena *arena, const bp_val *pat_stm, const float color[3],
                            bp_mat page_ctm, bp_mat fill_ctm,
                            double rx0, double ry0, double rx1, double ry1,
@@ -57,6 +57,7 @@ void bp_bg1_patron_franja(bp_bg1_patron *pj, bp_surface *surf, int Y0, int Y1);
 /* Lo que ocupan las tablas del relleno (kripta_patron_media_area.inc) hasta que se libera. */
 size_t bp_bg1_patron_bytes(const bp_bg1_patron *pj);
 void bp_bg1_patron_liberar(bp_bg1_patron *pj);
+void bp_bg1_patron_recorte(bp_bg1_patron *pj, const uint8_t *clip_mask);
 /* B2: prepara el periodo del relleno, si lo tiene; sus trozos se calculan al pintar las franjas. conv8 es la
  * conversión a RGBA8 de la página. */
 void bp_b2_patron_periodo(bp_bg1_patron *pj, void (*conv8)(const float *, uint8_t *, size_t));

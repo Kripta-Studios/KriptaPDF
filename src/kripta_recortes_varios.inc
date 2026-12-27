@@ -382,14 +382,14 @@ static bool c1_fila_entera(bp_c1_lote *l, int y, const c1_op *o, c1_sueltos *X, 
 /* Recorte de varios tramos sobre las filas vivas [lo, hi) de la franja, con los sueltos X (una por fila de la franja, ya
  * saldados) si los deja (*debe). false si ninguna fila ha cambiado. Sin integrar en c1_tarea_franja: es larga y le
  * quitaría registros al bucle de las operaciones que se saltan. */
-static __attribute__((noinline)) bool c1_franja_varios(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int lo, int hi,
-                                                       c1_sueltos *X, bool *debe, const float viva[4]) {
+static BP_X86_SUELTA bool c1_franja_varios(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int lo, int hi,
+                                           c1_sueltos *X, bool *debe, const float viva[4]) {
     int ya = lo > o->y0 ? lo : o->y0, yb = hi < o->y1 ? hi : o->y1;
     bool cambio = ya > lo || yb < hi || ya >= yb;
     for (int y = lo; y < hi && (y < ya || ya >= yb); y++) c1_matar_fila(l, y);
     for (int y = yb > lo ? yb : lo; y < hi; y++) c1_matar_fila(l, y);
     if (ya >= yb || !c1_tmp_asegurar(t, o->ne + 1, l->w)) return cambio; /* como en c1_franja_barrido */
-    bool contorno = o->nsubs == 1;
+    bool contorno = o->nsubs == 1 && !o->varios;
     if (!contorno) {
         for (int y = ya; y < yb; y++) cambio |= c1_fila_entera(l, y, o, X, debe);
     }
@@ -519,3 +519,6 @@ static __attribute__((noinline)) bool c1_franja_varios(bp_c1_lote *l, c1_tmp *t,
     }
     return cambio;
 }
+BP_X86_VERSION(bool, c1_franja_varios,
+               (bp_c1_lote *l, c1_tmp *t, const c1_op *o, int lo, int hi, c1_sueltos *X, bool *debe, const float viva[4]),
+               (l, t, o, lo, hi, X, debe, viva))

@@ -1,6 +1,6 @@
 /* Copyright (c) 2026 Kripta Studios
  * SPDX-License-Identifier: AGPL-3.0-only */
-/* KX: las de Arm con FMA: GCC junta multiplicación y suma, como en la variante de glibc. */
+/* KX: las de Arm y el seno de glibc con FMA: GCC junta multiplicación y suma, como en la variante de glibc. */
 #define KW_VARIANTE _fma
 #include "libm.h"
 
@@ -43,3 +43,6 @@
 #define checkint kw_checkint_powf
 #define zeroinfnan kw_zeroinfnan_powf
 #include "powf.c"
+
+#include "kw_limpia.h"
+#include "sin.c"

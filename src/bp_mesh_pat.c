@@ -16,7 +16,7 @@
 #include <float.h>
 #if defined(__x86_64__)
 #include <immintrin.h>
-#elif defined(__ARM_NEON) || defined(__aarch64__)
+#elif defined(__aarch64__)
 #include <arm_neon.h>
 #endif
 
@@ -428,6 +428,7 @@ static bool bp_read_num_array(bp_doc *doc, bp_arena *arena, bp_val *arr,
 
 typedef struct bp_sh23_job {
     int y0, y1;
+    int px0, px1; /* las columnas que deja ver el recorte; las dos a cero, todas */
     int sh_type;
     bp_mat inv_ctm;
     bool has_bbox;
@@ -475,6 +476,7 @@ static void *bp_sh23_worker(void *arg) {
     const int n_comps = j->cs->n_comps;
     const float (*lut)[3] = j->rgb_lut;
     const bool opaque_normal = (!j->clip_mask && j->alpha >= 0.9999f && j->bm == BP_BM_NORMAL);
+    const int ini = j->px1 > 0 ? j->px0 : 0, fin = j->px1 > 0 ? j->px1 : w;
 
     if (j->sh_type == 2) {
         const double inv_den = 1.0 / j->denom_axial;
@@ -487,9 +489,15 @@ static void *bp_sh23_worker(void *arg) {
             double sx = inv.a * 0.5 + inv.c * cy + inv.e;
             double sy = inv.b * 0.5 + inv.d * cy + inv.f;
             double s = s_base + 0.5 * ds_dx + cy * ds_dy;
-            int idx = py * w;
+            int idx = py * w + ini;
+            const int tope = py * w + fin;
 
-            for (int px = 0; px < w; px++, idx++, sx += inv.a, sy += inv.b, s += ds_dx) {
+            if (ini > 0) { /* hasta donde no se ve, solo las sumas: así llegan con el mismo redondeo */
+                double v[3] = {sx, sy, s};
+                bp_sumar_veces(v, (const double[3]){inv.a, inv.b, ds_dx}, ini);
+                sx = v[0], sy = v[1], s = v[2];
+            }
+            for (; idx < tope; idx++, sx += inv.a, sy += inv.b, s += ds_dx) {
                 float ca = j->alpha;
                 if (j->clip_mask) {
                     uint8_t cm = j->clip_mask[idx];
@@ -538,8 +546,14 @@ static void *bp_sh23_worker(void *arg) {
                 const double cy = (double)py + 0.5;
                 double qx = inv.a * 0.5 + inv.c * cy + inv.e - j->x0;
                 double qy = inv.b * 0.5 + inv.d * cy + inv.f - j->y0_c;
-                int idx = py * w;
-                for (int px = 0; px < w; px++, idx++, qx += inv.a, qy += inv.b) {
+                int idx = py * w + ini;
+                const int tope = py * w + fin;
+                if (ini > 0) {
+                    double v[3] = {qx, qy, 0.0};
+                    bp_sumar_veces(v, (const double[3]){inv.a, inv.b, 0.0}, ini);
+                    qx = v[0], qy = v[1];
+                }
+                for (; idx < tope; idx++, qx += inv.a, qy += inv.b) {
                     float ca = j->alpha;
                     if (j->clip_mask) {
                         uint8_t cm = j->clip_mask[idx];
@@ -582,9 +596,15 @@ static void *bp_sh23_worker(void *arg) {
             const double cy = (double)py + 0.5;
             double sx = inv.a * 0.5 + inv.c * cy + inv.e;
             double sy = inv.b * 0.5 + inv.d * cy + inv.f;
-            int idx = py * w;
+            int idx = py * w + ini;
+            const int tope = py * w + fin;
 
-            for (int px = 0; px < w; px++, idx++, sx += inv.a, sy += inv.b) {
+            if (ini > 0) {
+                double v[3] = {sx, sy, 0.0};
+                bp_sumar_veces(v, (const double[3]){inv.a, inv.b, 0.0}, ini);
+                sx = v[0], sy = v[1];
+            }
+            for (; idx < tope; idx++, sx += inv.a, sy += inv.b) {
                 float ca = j->alpha;
                 if (j->clip_mask) {
                     uint8_t cm = j->clip_mask[idx];
@@ -688,22 +708,29 @@ static void bp_p_sh23_trozo(void *ctx, int k) {
 /* Un sombreado que solo se ve por el recorte puede ocupar unas pocas filas.
  * Con el primer byte a cero, comparar con la fila desplazada una posición
  * comprueba que todos son cero. El paso de una fila no depende de la anterior. */
-static bool bp_fila_sin_tinta(const uint8_t *clip, int w, int y) {
-    const uint8_t *fila = clip + (size_t)y * (size_t)w;
-    return !fila[0] && memcmp(fila, fila + 1, (size_t)w - 1) == 0;
+static bool bp_fila_sin_tinta(const uint8_t *clip, int w, int x0, int x1, int y) {
+    const uint8_t *fila = clip + (size_t)y * (size_t)w + (size_t)x0;
+    return !fila[0] && memcmp(fila, fila + 1, (size_t)(x1 - x0) - 1) == 0;
 }
 
 int bp_render_shading_type2_3(bp_doc *doc, bp_arena *arena, const bp_val *sh_dict,
-                              bp_mat ctm, const uint8_t *clip_mask,
+                              bp_mat ctm, const uint8_t *clip_mask, const int *viva,
                               float alpha, bp_blend_mode bm, bp_surface *surf, int num_threads) {
     if (!doc || !arena || !sh_dict || !surf || !surf->rgba || surf->w <= 0 || surf->h <= 0) {
         return -1;
     }
 
-    int y0 = 0, y1 = surf->h;
+    int y0 = 0, y1 = surf->h, x0 = 0, x1 = surf->w;
     if (clip_mask) {
-        while (y0 < y1 && bp_fila_sin_tinta(clip_mask, surf->w, y0)) y0++;
-        while (y0 < y1 && bp_fila_sin_tinta(clip_mask, surf->w, y1 - 1)) y1--;
+        if (viva) {
+            if (viva[0] > x0) x0 = viva[0];
+            if (viva[1] > y0) y0 = viva[1];
+            if (viva[2] < x1) x1 = viva[2];
+            if (viva[3] < y1) y1 = viva[3];
+            if (x0 >= x1 || y0 >= y1) return 0;
+        }
+        while (y0 < y1 && bp_fila_sin_tinta(clip_mask, surf->w, x0, x1, y0)) y0++;
+        while (y0 < y1 && bp_fila_sin_tinta(clip_mask, surf->w, x0, x1, y1 - 1)) y1--;
         if (y0 == y1) return 0;
     }
     bp_val *resolved = bp_resolve(doc, arena, (bp_val *)sh_dict);
@@ -820,6 +847,8 @@ int bp_render_shading_type2_3(bp_doc *doc, bp_arena *arena, const bp_val *sh_dic
 
     base_job.y0 = y0;
     base_job.y1 = y1;
+    base_job.px0 = x0;
+    base_job.px1 = x1;
     if (nt <= 1) {
         BP_X86_FN(bp_sh23_worker)(&base_job);
     } else {
@@ -1250,9 +1279,9 @@ static inline void bp_sh5_write_px(float *out_f, uint8_t *out_u8, size_t px_idx,
         p[0] = r; p[1] = g; p[2] = b; p[3] = 1.0f;
     } else {
         uint8_t *p = out_u8 + px_idx * 4u;
-        p[0] = (uint8_t)(r * 255.0f + 0.5f);
-        p[1] = (uint8_t)(g * 255.0f + 0.5f);
-        p[2] = (uint8_t)(b * 255.0f + 0.5f);
+        p[0] = (uint8_t)BP_MASF(r, 255.0f, 0.5f);
+        p[1] = (uint8_t)BP_MASF(g, 255.0f, 0.5f);
+        p[2] = (uint8_t)BP_MASF(b, 255.0f, 0.5f);
         p[3] = 255u;
     }
 }
@@ -1262,7 +1291,7 @@ static inline void bp_rasterize_tri_band(const bp_mesh_vert *pa,
                                          const bp_mesh_vert *pc,
                                          int w, int band_y0, int band_y1,
                                          int out_y_base, float *out_rgba, uint8_t *out_rgba8) {
-    float area2 = (pb->dx - pa->dx) * (pc->dy - pa->dy) - (pb->dy - pa->dy) * (pc->dx - pa->dx);
+    float area2 = BP_RESTAF((pb->dx - pa->dx) * (pc->dy - pa->dy), pb->dy - pa->dy, pc->dx - pa->dx);
     if (fabsf(area2) < 1e-8f) return;
     if (area2 < 0.0f) {
         const bp_mesh_vert *tmp = pb;
@@ -1305,13 +1334,13 @@ static inline void bp_rasterize_tri_band(const bp_mesh_vert *pa,
         const float cx = (float)ix0 + 0.5f;
         const float cy = (float)iy0 + 0.5f;
         const float eps0 = -1e-4f * (fabsf(a0_dx) + fabsf(a0_dy));
-        float e0 = a0_dy * (cy - b.dy) + a0_dx * (cx - b.dx);
+        float e0 = BP_SP2F(a0_dy, cy - b.dy, a0_dx, cx - b.dx);
         if (e0 < eps0) return;
         const float eps1 = -1e-4f * (fabsf(a1_dx) + fabsf(a1_dy));
-        float e1 = a1_dy * (cy - c.dy) + a1_dx * (cx - c.dx);
+        float e1 = BP_SP2F(a1_dy, cy - c.dy, a1_dx, cx - c.dx);
         if (e1 < eps1) return;
         const float eps2 = -1e-4f * (fabsf(a2_dx) + fabsf(a2_dy));
-        float e2 = a2_dy * (cy - a.dy) + a2_dx * (cx - a.dx);
+        float e2 = BP_SP2F(a2_dy, cy - a.dy, a2_dx, cx - a.dx);
         if (e2 < eps2) return;
 
         const float inv_area2 = 1.0f / area2;
@@ -1319,9 +1348,9 @@ static inline void bp_rasterize_tri_band(const bp_mesh_vert *pa,
         float w1 = e1 * inv_area2;
         size_t px_idx = (size_t)(iy0 - out_y_base) * (size_t)w + (size_t)ix0;
         bp_sh5_write_px(out_rgba, out_rgba8, px_idx,
-                        bp_clampf(c.r + w0 * (a.r - c.r) + w1 * (b.r - c.r), 0.0f, 1.0f),
-                        bp_clampf(c.g + w0 * (a.g - c.g) + w1 * (b.g - c.g), 0.0f, 1.0f),
-                        bp_clampf(c.b + w0 * (a.b - c.b) + w1 * (b.b - c.b), 0.0f, 1.0f));
+                        bp_clampf(BP_SUMAF(BP_SUMAF(c.r, w0, a.r - c.r), w1, b.r - c.r), 0.0f, 1.0f),
+                        bp_clampf(BP_SUMAF(BP_SUMAF(c.g, w0, a.g - c.g), w1, b.g - c.g), 0.0f, 1.0f),
+                        bp_clampf(BP_SUMAF(BP_SUMAF(c.b, w0, a.b - c.b), w1, b.b - c.b), 0.0f, 1.0f));
         return;
     }
 
@@ -1334,25 +1363,9 @@ static inline void bp_rasterize_tri_band(const bp_mesh_vert *pa,
     const float db0 = (a.b - c.b) * inv_area2, db1 = (b.b - c.b) * inv_area2;
     const float start_x = (float)ix0 + 0.5f;
 
-#ifdef __AVX2__
-    const bool use_avx2 = (ix1 - ix0 >= 7);
-    const __m256 v_step = _mm256_setr_ps(0.0f, 1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f, 7.0f);
-    const __m256 va0_dx = _mm256_set1_ps(a0_dx);
-    const __m256 va1_dx = _mm256_set1_ps(a1_dx);
-    const __m256 va2_dx = _mm256_set1_ps(a2_dx);
-    const __m256 va0_step8 = _mm256_set1_ps(a0_dx * 8.0f);
-    const __m256 va1_step8 = _mm256_set1_ps(a1_dx * 8.0f);
-    const __m256 va2_step8 = _mm256_set1_ps(a2_dx * 8.0f);
-    const __m256 veps0 = _mm256_set1_ps(eps0);
-    const __m256 veps1 = _mm256_set1_ps(eps1);
-    const __m256 veps2 = _mm256_set1_ps(eps2);
-    const __m256 vcr = _mm256_set1_ps(c.r), vcg = _mm256_set1_ps(c.g), vcb = _mm256_set1_ps(c.b);
-    const __m256 vdr0 = _mm256_set1_ps(dr0), vdr1 = _mm256_set1_ps(dr1);
-    const __m256 vdg0 = _mm256_set1_ps(dg0), vdg1 = _mm256_set1_ps(dg1);
-    const __m256 vdb0 = _mm256_set1_ps(db0), vdb1 = _mm256_set1_ps(db1);
-    const __m256 vzero = _mm256_setzero_ps();
-    const __m256 vone  = _mm256_set1_ps(1.0f);
-#elif defined(__ARM_NEON) || defined(__aarch64__)
+#if defined(__x86_64__)
+    const bool en_cuatro = ix1 - ix0 >= 3;
+#elif defined(__aarch64__)
     const bool use_neon = (ix1 - ix0 >= 3);
     static const float s_step4[4] = {0.0f, 1.0f, 2.0f, 3.0f};
     static const uint32_t s_bits4[4] = {1u, 2u, 4u, 8u};
@@ -1377,57 +1390,47 @@ static inline void bp_rasterize_tri_band(const bp_mesh_vert *pa,
 
     for (int py = iy0; py <= iy1; py++) {
         const float cy = (float)py + 0.5f;
-        float e0 = a0_dy * (cy - b.dy) + a0_dx * (start_x - b.dx);
-        float e1 = a1_dy * (cy - c.dy) + a1_dx * (start_x - c.dx);
-        float e2 = a2_dy * (cy - a.dy) + a2_dx * (start_x - a.dx);
+        float e0 = BP_SP2F(a0_dy, cy - b.dy, a0_dx, start_x - b.dx);
+        float e1 = BP_SP2F(a1_dy, cy - c.dy, a1_dx, start_x - c.dx);
+        float e2 = BP_SP2F(a2_dy, cy - a.dy, a2_dx, start_x - a.dx);
         size_t px_idx = (size_t)(py - out_y_base) * (size_t)w + (size_t)ix0;
         int px = ix0;
 
-#ifdef __AVX2__
-        if (use_avx2) {
-            __m256 ve0 = _mm256_add_ps(_mm256_set1_ps(e0), _mm256_mul_ps(v_step, va0_dx));
-            __m256 ve1 = _mm256_add_ps(_mm256_set1_ps(e1), _mm256_mul_ps(v_step, va1_dx));
-            __m256 ve2 = _mm256_add_ps(_mm256_set1_ps(e2), _mm256_mul_ps(v_step, va2_dx));
-            for (; px + 7 <= ix1; px += 8, px_idx += 8) {
-                __m256 m0 = _mm256_cmp_ps(ve0, veps0, _CMP_GE_OQ);
-                __m256 m1 = _mm256_cmp_ps(ve1, veps1, _CMP_GE_OQ);
-                __m256 m2 = _mm256_cmp_ps(ve2, veps2, _CMP_GE_OQ);
-                int mask = _mm256_movemask_ps(_mm256_and_ps(_mm256_and_ps(m0, m1), m2));
-                if (mask) {
-                    __m256 vr = _mm256_min_ps(vone, _mm256_max_ps(vzero,
-                                _mm256_add_ps(vcr, _mm256_add_ps(_mm256_mul_ps(ve0, vdr0), _mm256_mul_ps(ve1, vdr1)))));
-                    __m256 vg = _mm256_min_ps(vone, _mm256_max_ps(vzero,
-                                _mm256_add_ps(vcg, _mm256_add_ps(_mm256_mul_ps(ve0, vdg0), _mm256_mul_ps(ve1, vdg1)))));
-                    __m256 vb = _mm256_min_ps(vone, _mm256_max_ps(vzero,
-                                _mm256_add_ps(vcb, _mm256_add_ps(_mm256_mul_ps(ve0, vdb0), _mm256_mul_ps(ve1, vdb1)))));
-                    float rb[8], gb[8], bb[8];
-                    _mm256_storeu_ps(rb, vr);
-                    _mm256_storeu_ps(gb, vg);
-                    _mm256_storeu_ps(bb, vb);
-                    if (mask == 0xFF && out_rgba) {
-                        float *dst = out_rgba + px_idx * 4u;
-                        for (int k = 0; k < 8; k++, dst += 4) {
-                            dst[0] = rb[k]; dst[1] = gb[k]; dst[2] = bb[k]; dst[3] = 1.0f;
-                        }
-                    } else {
-                        unsigned um = (unsigned)mask;
-                        while (um) {
-                            int k = __builtin_ctz(um);
-                            um &= um - 1u;
-                            bp_sh5_write_px(out_rgba, out_rgba8, px_idx + (size_t)k, rb[k], gb[k], bb[k]);
-                        }
+#if defined(__x86_64__)
+        if (en_cuatro) { /* las mismas cuentas que en arm64; el compilador las hace de cuatro en cuatro */
+            float v0[4], v1[4], v2[4];
+            for (int k = 0; k < 4; k++) {
+                v0[k] = BP_MASF((float)k, a0_dx, e0);
+                v1[k] = BP_MASF((float)k, a1_dx, e1);
+                v2[k] = BP_MASF((float)k, a2_dx, e2);
+            }
+            for (; px + 3 <= ix1; px += 4, px_idx += 4) {
+                unsigned um = 0;
+                for (int k = 0; k < 4; k++) um |= (unsigned)((v0[k] >= eps0) & (v1[k] >= eps1) & (v2[k] >= eps2)) << k;
+                if (um) {
+                    float rb[4], gb[4], bb[4];
+                    for (int k = 0; k < 4; k++) {
+                        rb[k] = bp_clampf(BP_MASF(v1[k], dr1, BP_MASF(v0[k], dr0, c.r)), 0.0f, 1.0f);
+                        gb[k] = bp_clampf(BP_MASF(v1[k], dg1, BP_MASF(v0[k], dg0, c.g)), 0.0f, 1.0f);
+                        bb[k] = bp_clampf(BP_MASF(v1[k], db1, BP_MASF(v0[k], db0, c.b)), 0.0f, 1.0f);
+                    }
+                    for (; um; um &= um - 1u) {
+                        const int k = __builtin_ctz(um);
+                        bp_sh5_write_px(out_rgba, out_rgba8, px_idx + (size_t)k, rb[k], gb[k], bb[k]);
                     }
                 }
-                ve0 = _mm256_add_ps(ve0, va0_step8);
-                ve1 = _mm256_add_ps(ve1, va1_step8);
-                ve2 = _mm256_add_ps(ve2, va2_step8);
+                for (int k = 0; k < 4; k++) {
+                    v0[k] = BP_FIJOF(v0[k] + a0_dx * 4.0f);
+                    v1[k] = BP_FIJOF(v1[k] + a1_dx * 4.0f);
+                    v2[k] = BP_FIJOF(v2[k] + a2_dx * 4.0f);
+                }
             }
-            int adv = px - ix0;
-            e0 += a0_dx * (float)adv;
-            e1 += a1_dx * (float)adv;
-            e2 += a2_dx * (float)adv;
+            const float adv = (float)(px - ix0);
+            e0 = BP_SUMAF(e0, a0_dx, adv);
+            e1 = BP_SUMAF(e1, a1_dx, adv);
+            e2 = BP_SUMAF(e2, a2_dx, adv);
         }
-#elif defined(__ARM_NEON) || defined(__aarch64__)
+#elif defined(__aarch64__)
         if (use_neon) {
             float32x4_t ve0 = vfmaq_f32(vdupq_n_f32(e0), v_step, va0_dx);
             float32x4_t ve1 = vfmaq_f32(vdupq_n_f32(e1), v_step, va1_dx);
@@ -1475,9 +1478,9 @@ static inline void bp_rasterize_tri_band(const bp_mesh_vert *pa,
         for (; px <= ix1; px++, px_idx++) {
             if (e0 >= eps0 && e1 >= eps1 && e2 >= eps2) {
                 bp_sh5_write_px(out_rgba, out_rgba8, px_idx,
-                                bp_clampf(c.r + e0 * dr0 + e1 * dr1, 0.0f, 1.0f),
-                                bp_clampf(c.g + e0 * dg0 + e1 * dg1, 0.0f, 1.0f),
-                                bp_clampf(c.b + e0 * db0 + e1 * db1, 0.0f, 1.0f));
+                                bp_clampf(BP_SUMAF(BP_SUMAF(c.r, e0, dr0), e1, dr1), 0.0f, 1.0f),
+                                bp_clampf(BP_SUMAF(BP_SUMAF(c.g, e0, dg0), e1, dg1), 0.0f, 1.0f),
+                                bp_clampf(BP_SUMAF(BP_SUMAF(c.b, e0, db0), e1, db1), 0.0f, 1.0f));
             }
             e0 += a0_dx;
             e1 += a1_dx;
@@ -1491,20 +1494,20 @@ static inline bool bp_tri_hit_1px(const bp_mesh_vert * restrict a,
                                   const bp_mesh_vert * restrict c,
                                   float cx, float cy,
                                   float * restrict out_f, uint8_t * restrict out_u8, size_t px_idx) {
-    float area2 = (b->dx - a->dx) * (c->dy - a->dy) - (b->dy - a->dy) * (c->dx - a->dx);
+    float area2 = BP_RESTAF((b->dx - a->dx) * (c->dy - a->dy), b->dy - a->dy, c->dx - a->dx);
     if (fabsf(area2) < 1e-8f) return false;
     float sign = (area2 > 0.0f) ? 1.0f : -1.0f;
 
     float a0_dx = b->dy - c->dy, a0_dy = c->dx - b->dx;
-    float e0 = sign * (a0_dy * (cy - b->dy) + a0_dx * (cx - b->dx));
+    float e0 = sign * BP_SP2F(a0_dy, cy - b->dy, a0_dx, cx - b->dx);
     if (e0 < -1e-4f * (fabsf(a0_dx) + fabsf(a0_dy))) return false;
 
     float a1_dx = c->dy - a->dy, a1_dy = a->dx - c->dx;
-    float e1 = sign * (a1_dy * (cy - c->dy) + a1_dx * (cx - c->dx));
+    float e1 = sign * BP_SP2F(a1_dy, cy - c->dy, a1_dx, cx - c->dx);
     if (e1 < -1e-4f * (fabsf(a1_dx) + fabsf(a1_dy))) return false;
 
     float a2_dx = a->dy - b->dy, a2_dy = b->dx - a->dx;
-    float e2 = sign * (a2_dy * (cy - a->dy) + a2_dx * (cx - a->dx));
+    float e2 = sign * BP_SP2F(a2_dy, cy - a->dy, a2_dx, cx - a->dx);
     if (e2 < -1e-4f * (fabsf(a2_dx) + fabsf(a2_dy))) return false;
 
     float inv_abs_area2 = 1.0f / fabsf(area2);
@@ -1512,9 +1515,9 @@ static inline bool bp_tri_hit_1px(const bp_mesh_vert * restrict a,
     float w1 = e1 * inv_abs_area2;
     float w2 = 1.0f - w0 - w1;
     bp_sh5_write_px(out_f, out_u8, px_idx,
-                    bp_clampf(w0 * a->r + w1 * b->r + w2 * c->r, 0.0f, 1.0f),
-                    bp_clampf(w0 * a->g + w1 * b->g + w2 * c->g, 0.0f, 1.0f),
-                    bp_clampf(w0 * a->b + w1 * b->b + w2 * c->b, 0.0f, 1.0f));
+                    bp_clampf(BP_SP3F(w0, a->r, w1, b->r, w2, c->r), 0.0f, 1.0f),
+                    bp_clampf(BP_SP3F(w0, a->g, w1, b->g, w2, c->g), 0.0f, 1.0f),
+                    bp_clampf(BP_SP3F(w0, a->b, w1, b->b, w2, c->b), 0.0f, 1.0f));
     return true;
 }
 
@@ -1615,7 +1618,7 @@ static void bp_sh5_raster_band_chunk_verts(const bp_sh5_ctx *ctx, int band_y0, i
     const float fw = (float)w;
     const float *row_ymin = ctx->row_ymin;
     const float *row_ymax = ctx->row_ymax;
-#if defined(__ARM_NEON) || defined(__aarch64__)
+#if defined(__aarch64__)
     static const uint32_t s_qbits4[4] = {1u, 2u, 4u, 8u};
     const uint32x4_t v_qbits = vld1q_u32(s_qbits4);
     const float32x4_t v_y0_lo   = vdupq_n_f32(f_by0 + 0.499f);
@@ -1642,7 +1645,7 @@ static void bp_sh5_raster_band_chunk_verts(const bp_sh5_ctx *ctx, int band_y0, i
         const float *bxmax0 = ctx->blk_xmax + (size_t)r * (size_t)n_blks;
         const float *bxmin1 = bxmin0 + (size_t)n_blks;
         const float *bxmax1 = bxmax0 + (size_t)n_blks;
-#if defined(__x86_64__) || defined(__ARM_NEON) || defined(__aarch64__)
+#if defined(__x86_64__) || defined(__aarch64__)
         const float *dx0 = ctx->chunk_dx ? (ctx->chunk_dx + (size_t)r * (size_t)vpr) : NULL;
         const float *dx1 = dx0 ? (dx0 + (size_t)vpr) : NULL;
         const float *dy0 = ctx->chunk_dy ? (ctx->chunk_dy + (size_t)r * (size_t)vpr) : NULL;
@@ -1675,7 +1678,7 @@ static void bp_sh5_raster_band_chunk_verts(const bp_sh5_ctx *ctx, int band_y0, i
                     }
                 }
             }
-#elif defined(__ARM_NEON) || defined(__aarch64__)
+#elif defined(__aarch64__)
             if (dy0 && dx0) {
                 for (; c + 4 <= c1; c += 4) {
                     float32x4_t y00 = vld1q_f32(dy0 + c);
@@ -2001,7 +2004,7 @@ static void bp_sh5_bin_rows_range(bp_sh5_pool *pool, const bp_sh5_ctx *ctx, int 
 
     for (int jb = 0; jb < nj; jb++) my_bins[jb].len = 0;
 
-#if defined(__ARM_NEON) || defined(__aarch64__)
+#if defined(__aarch64__)
     static const uint32_t s_qbits4[4] = {1u, 2u, 4u, 8u};
     const uint32x4_t v_qbits = vld1q_u32(s_qbits4);
     const float32x4_t v_y0_lo   = vdupq_n_f32(f_cy0 + 0.499f);
@@ -2069,7 +2072,7 @@ static void bp_sh5_bin_rows_range(bp_sh5_pool *pool, const bp_sh5_ctx *ctx, int 
                     }
                 }
             }
-#elif defined(__ARM_NEON) || defined(__aarch64__)
+#elif defined(__aarch64__)
             if (dy0 && dx0) {
                 for (; c + 4 <= c1; c += 4) {
                     float32x4_t y00 = vld1q_f32(dy0 + c);
@@ -3216,6 +3219,7 @@ struct bp_pat_node {
     bool has_transparency;
     float mean_rgb[3];
     float mean_a;
+    bool sin_media; /* mean_* y has_transparency, por calcular (bp_pat_vale) */
     bool computing;
     /* Media exacta por área (kripta_patron_media_area.inc): árbol de cortes de la celda y su media premultiplicada. */
     bool pa_ok;
@@ -3244,6 +3248,13 @@ typedef struct bp_pat_cache {
     int formularios;  /* formularios leídos dentro de las celdas */
     bool rechazado;   /* alguna celda pinta algo que el árbol no representa: el patrón va por kripta_patron_mosaico.inc */
 } bp_pat_cache;
+
+/* Lo que puede ocupar el árbol de un mosaico. Un formulario citado miles de veces en la celda, o un patrón sin color que se usa con miles
+ * de colores, lo multiplican; con más, el patrón va por kripta_patron_mosaico.inc, que pinta la celda una vez. */
+#define BP_PAT_ARBOL_MAX ((size_t)64 << 20)
+
+/* ¿Es de este patrón, y no de quien lo usa, el motivo de que el árbol no lo represente? */
+static bool bp_pat_culpa(const bp_pat_cache *c, const bp_arena *arena, int depth);
 
 static bp_pat_node *bp_pat_cache_find(const bp_pat_cache *c, int obj_num, const float color[3]) {
     if (obj_num <= 0) return NULL;
@@ -4014,8 +4025,8 @@ static inline bool bp_pat_op_hits(const bp_pat_op *op, double u, double v) {
 
 /* Celdas [*k0, *k1], contadas desde la de v, cuya parte pintada [a0, a1] contiene v: las que se pisan ahí. */
 static inline void bp_pat_celdas(double v, double a0, double a1, double inv_paso, int *k0, int *k1) {
-    *k0 = (int)ceil((v - a1) * inv_paso - 1e-9);
-    *k1 = (int)floor((v - a0) * inv_paso + 1e-9);
+    *k0 = bp_ent(ceil((v - a1) * inv_paso - 1e-9));
+    *k1 = bp_ent(floor((v - a0) * inv_paso + 1e-9));
 }
 
 #include "kripta_patron_rejilla.inc"
@@ -4583,6 +4594,7 @@ static bool bp_pat_contenido(bp_pat_lector *L, const uint8_t *stm_data, size_t s
             if (bien && recorte) bien = bp_pat_recortar(&path, gs);
             recorte = false;
             bp_pp_reset(&path);
+            if (arena->total > BP_PAT_ARBOL_MAX) bien = false;
         } else {
             bien = bp_pat_sin_efecto(doc, kw);
         }
@@ -4594,6 +4606,63 @@ static bool bp_pat_contenido(bp_pat_lector *L, const uint8_t *stm_data, size_t s
     bp_pp_free(&path);
     free(pila);
     return bien;
+}
+
+static bool bp_pat_culpa(const bp_pat_cache *c, const bp_arena *arena, int depth) {
+    return (c->formularios < BP_PAT_FORM_MAX && arena->total <= BP_PAT_ARBOL_MAX) || depth == 0;
+}
+
+/* Lo que pinta una celda, dentro de su /BBox, y si se queda en su paso. */
+static void bp_pat_tinta(bp_pat_node *node) {
+    node->ops_within_cell = true;
+    node->tx0 = node->ty0 = 1e300;
+    node->tx1 = node->ty1 = -1e300;
+    for (int i = 0; i < node->n_ops; i++) {
+        const bp_pat_op *op = &node->ops[i];
+        if (op->x0 < node->bx0 - 1e-6 || op->x1 > node->bx0 + node->xstep + 1e-6 ||
+            op->y0 < node->by0 - 1e-6 || op->y1 > node->by0 + node->ystep + 1e-6) {
+            node->ops_within_cell = false;
+        }
+        node->tx0 = fmin(node->tx0, fmax(op->x0, node->bx0));
+        node->ty0 = fmin(node->ty0, fmax(op->y0, node->by0));
+        node->tx1 = fmax(node->tx1, fmin(op->x1, node->bx1));
+        node->ty1 = fmax(node->ty1, fmin(op->y1, node->by1));
+    }
+}
+
+/* ¿Está lo que pinta a demasiadas celdas del origen de su /BBox? */
+static bool bp_pat_lejos(const bp_pat_node *node) {
+    return !node->ops_within_cell && (!(fabs(node->tx0 - node->bx0) * node->inv_xstep <= BP_PAT_LEJOS) ||
+                                      !(fabs(node->ty0 - node->by0) * node->inv_ystep <= BP_PAT_LEJOS));
+}
+
+/* La /BBox solo recorta: el mosaico es el mismo con la caja de lo que la celda pinta dentro de ella. Con una desmesurada, de
+ * otro modo cada punto cae en millones de celdas, casi todas vacías en él. */
+static void bp_pat_cenir(bp_pat_node *node) {
+    double c[4] = {1e300, 1e300, -1e300, -1e300};
+    for (int i = 0; i < node->n_ops; i++) {
+        const bp_pat_op *op = &node->ops[i];
+        const double x0 = fmax(op->x0, node->bx0), y0 = fmax(op->y0, node->by0);
+        const double x1 = fmin(op->x1, node->bx1), y1 = fmin(op->y1, node->by1);
+        if (!(x0 <= x1) || !(y0 <= y1)) continue; /* fuera de la /BBox */
+        c[0] = fmin(c[0], x0);
+        c[1] = fmin(c[1], y0);
+        c[2] = fmax(c[2], x1);
+        c[3] = fmax(c[3], y1);
+    }
+    if (!(c[0] <= c[2])) { /* no pinta nada */
+        node->n_ops = 0;
+        c[0] = c[1] = 0.0;
+        c[2] = node->xstep;
+        c[3] = node->ystep;
+    }
+    node->bx0 = c[0];
+    node->by0 = c[1];
+    node->bx1 = c[2];
+    node->by1 = c[3];
+    node->cell_x1 = c[0] + node->xstep;
+    node->cell_y1 = c[1] + node->ystep;
+    bp_pat_tinta(node);
 }
 
 static bp_pat_node *bp_parse_pattern_node(bp_doc *doc, bp_arena *arena, const bp_val *pat_stm,
@@ -4637,6 +4706,7 @@ static bp_pat_node *bp_parse_pattern_node(bp_doc *doc, bp_arena *arena, const bp
     bp_mat mat = bp_mat_identity();
     bp_val *mat_val = bp_dict_get_resolved(doc, arena, dict, "Matrix");
     if (mat_val) bp_read_matrix(doc, arena, mat_val, &mat);
+    mat = bp_pat_acercar(mat, xstep, ystep);
 
     bp_pat_node *node = (bp_pat_node *)bp_arena_alloc(arena, sizeof(bp_pat_node));
     if (!node) return NULL;
@@ -4682,27 +4752,19 @@ static bp_pat_node *bp_parse_pattern_node(bp_doc *doc, bp_arena *arena, const bp
         if (!bp_pat_contenido(&L, stm_data, stm_len, res, &ini, 0)) cache->rechazado = true;
         free(stm_data);
         if (cache->rechazado) {
-            /* con el tope de formularios gastado, el motivo puede ser de quien lo usa y no suyo */
-            if (rechazado && cache->formularios < BP_PAT_FORM_MAX) __atomic_store_n(rechazado, obj_num, __ATOMIC_RELAXED);
+            if (rechazado && bp_pat_culpa(cache, arena, depth) && !bp_dec_agotada(doc))
+                __atomic_store_n(rechazado, obj_num, __ATOMIC_RELAXED);
             return NULL;
         }
     }
 
     /* Las celdas se pisan si lo que pinta una, y no solo su /BBox, sale del paso. */
-    node->tx0 = node->ty0 = 1e300;
-    node->tx1 = node->ty1 = -1e300;
+    bp_pat_tinta(node);
+    if (bp_pat_lejos(node)) bp_pat_cenir(node);
     double hijo = 0.0;
     for (int i = 0; i < node->n_ops; i++) {
         const bp_pat_op *op = &node->ops[i];
         if (op->child) hijo = fmax(hijo, op->child->peso);
-        if (op->x0 < node->bx0 - 1e-6 || op->x1 > node->bx0 + node->xstep + 1e-6 ||
-            op->y0 < node->by0 - 1e-6 || op->y1 > node->by0 + node->ystep + 1e-6) {
-            node->ops_within_cell = false;
-        }
-        node->tx0 = fmin(node->tx0, fmax(op->x0, node->bx0));
-        node->ty0 = fmin(node->ty0, fmax(op->y0, node->by0));
-        node->tx1 = fmax(node->tx1, fmin(op->x1, node->bx1));
-        node->ty1 = fmax(node->ty1, fmin(op->y1, node->by1));
         if (op->child) node->pisadas = fmax(node->pisadas, op->child->pisadas);
     }
     bp_pat_rej_hacer(node, arena);
@@ -4711,11 +4773,10 @@ static bp_pat_node *bp_parse_pattern_node(bp_doc *doc, bp_arena *arena, const bp
         node->pisadas *= fmax((node->tx1 - node->tx0) * node->inv_xstep, 1.0) *
                          fmax((node->ty1 - node->ty0) * node->inv_ystep, 1.0);
     }
-    if (!(node->pisadas <= BP_PAT_PISADAS) ||
-        (!node->ops_within_cell && (!(fabs(node->tx0 - node->bx0) * node->inv_xstep <= BP_PAT_LEJOS) ||
-                                    !(fabs(node->ty0 - node->by0) * node->inv_ystep <= BP_PAT_LEJOS)))) {
+    if (!(node->pisadas <= BP_PAT_PISADAS) || bp_pat_lejos(node)) {
         cache->rechazado = true; /* demasiadas en cada punto, o demasiado lejos: mejor pintarlas una vez */
-        if (rechazado && cache->formularios < BP_PAT_FORM_MAX) __atomic_store_n(rechazado, obj_num, __ATOMIC_RELAXED);
+        if (rechazado && bp_pat_culpa(cache, arena, depth) && !bp_dec_agotada(doc))
+            __atomic_store_n(rechazado, obj_num, __ATOMIC_RELAXED);
         return NULL;
     }
 
@@ -4723,7 +4784,8 @@ static bp_pat_node *bp_parse_pattern_node(bp_doc *doc, bp_arena *arena, const bp
     node->pa_moldes = cache->moldes;
     bp_pa_preparar(node, arena);
     if (node->pa_piezas) bp_pa_dar_media(node);
-    else bp_pat_compute_mean(node);
+    else if (depth > 0) bp_pat_compute_mean(node);
+    else node->sin_media = true; /* cuesta diez mil muestras, y puede que no se pinte con él */
 
     node->computing = false;
     return node;
@@ -5103,7 +5165,6 @@ typedef struct bp_pat_job {
     bp_surface *surf;
     int hilos;             /* con los que se pinta */
     struct bp_pa_plan *pa; /* media por área (kripta_patron_media_area.inc), o NULL */
-    double pieza;          /* bp_pa_pieza, del patrón del relleno */
 #if defined(KRIPTA_B2)
     /* B2: periodo del relleno (kripta_patron_periodo.inc), compartido por los trabajos, o NULL. */
     struct bp_b2_per *b2;
@@ -5359,11 +5420,53 @@ static bool bp_pat_demasiado(const bp_pat_job *j) {
     return !j->solid_fill && !j->pa && j->cur_pat->peso * j->cur_pat->pisadas > BP_PAT_MUCHO;
 }
 
-int bp_render_tiling_pattern_fill(bp_doc *doc, bp_arena *arena, const bp_val *pat_stm, const float color[3],
-                                  bp_mat page_ctm, bp_mat fill_ctm,
-                                  double rx0, double ry0, double rx1, double ry1,
-                                  const uint8_t *clip_mask, float alpha, bp_blend_mode bm,
-                                  bp_surface *surf, int num_threads) {
+/* ¿Se pinta el relleno de j con el árbol de root? Si es que sí, con su media calculada. */
+static bool bp_pat_vale(const bp_pat_job *j, bp_pat_node *root) {
+    if (bp_pat_demasiado(j)) return false;
+    if (!root->sin_media || j->solid_fill) return true;
+    bp_pat_compute_mean(root);
+    root->sin_media = false;
+    if (j->cur_pat->sin_media) { /* root afinado, que se copió antes; es de este relleno */
+        bp_pat_node *n = (bp_pat_node *)j->cur_pat;
+        memcpy(n->mean_rgb, root->mean_rgb, sizeof(n->mean_rgb));
+        n->mean_a = root->mean_a;
+        n->has_transparency = root->has_transparency;
+        n->sin_media = false;
+    }
+    return true;
+}
+
+_Thread_local const bp_pat_pagina *bp_pat_entera;
+
+/* Desde dónde se mide el patrón: (*scx, *scy), el centro del relleno, que en el espacio de la página es (*page_x, *page_y); *rw y *rh,
+ * lo que llega a cada lado. En una ventana, los de la página entera: las muestras que caen justo en la orilla de una celda se van a
+ * un lado o al otro según el último bit, y así es el mismo. Map device -> page -> root pattern space in 2 steps to avoid
+ * translation cancellation. */
+static bool bp_pat_ancla(bp_mat page_ctm, int ix0, int iy0, int ix1, int iy1, bp_mat *inv_page, double *scx, double *scy, double *rw,
+                         double *rh, double *page_x, double *page_y) {
+    const bp_pat_pagina *p = bp_pat_entera;
+    const double ex = p ? p->ex : 0.0, ey = p ? p->ey : 0.0;
+    const double x0 = p ? floor(p->x0) - ex : (double)ix0, x1 = p ? ceil(p->x1) - ex : (double)ix1;
+    const double y0 = p ? floor(p->y0) - ey : (double)iy0, y1 = p ? ceil(p->y1) - ey : (double)iy1;
+    page_ctm.e -= ex;
+    page_ctm.f -= ey;
+    if (!bp_mat_invert(page_ctm, inv_page)) return false;
+    *scx = 0.5 * (x0 + x1);
+    *scy = 0.5 * (y0 + y1);
+    bp_mat_apply(*inv_page, *scx, *scy, page_x, page_y);
+    *scx += ex;
+    *scy += ey;
+    *rw = 0.5 * (x1 - x0);
+    *rh = 0.5 * (y1 - y0);
+    return true;
+}
+
+#define BP_PAT_ARENA ((size_t)16 << 10)
+static int bp_pat_pintar(bp_doc *doc, bp_arena *arena, const bp_val *pat_stm, const float color[3],
+                         bp_mat page_ctm, bp_mat fill_ctm,
+                         double rx0, double ry0, double rx1, double ry1,
+                         const uint8_t *clip_mask, float alpha, bp_blend_mode bm,
+                         bp_surface *surf, int num_threads) {
     (void)fill_ctm;
     if (!doc || !arena || !pat_stm || !surf || !surf->rgba || surf->w <= 0 || surf->h <= 0) {
         return -1;
@@ -5389,24 +5492,16 @@ int bp_render_tiling_pattern_fill(bp_doc *doc, bp_arena *arena, const bp_val *pa
     if (!root || !root->has_inv) return -1;
 
     bp_mat inv_page;
-    if (!bp_mat_invert(page_ctm, &inv_page)) return 0;
-
-    double scx = 0.5 * ((double)ix0 + (double)ix1);
-    double scy = 0.5 * ((double)iy0 + (double)iy1);
-    /* Map device -> page -> root pattern space in 2 steps to avoid translation cancellation */
-    double page_x, page_y;
-    bp_mat_apply(inv_page, scx, scy, &page_x, &page_y);
+    double scx, scy, rw, rh, page_x, page_y;
+    if (!bp_pat_ancla(page_ctm, ix0, iy0, ix1, iy1, &inv_page, &scx, &scy, &rw, &rh, &page_x, &page_y)) return 0;
     double ox, oy;
     bp_mat_apply(root->inv_matrix, page_x, page_y, &ox, &oy);
 
     bp_mat dev_to_pat = bp_mat_mul(inv_page, root->inv_matrix);
     double ux = dev_to_pat.a, uy = dev_to_pat.b;
     double vx = dev_to_pat.c, vy = dev_to_pat.d;
-    double rw = 0.5 * ((double)ix1 - (double)ix0);
-    double rh = 0.5 * ((double)iy1 - (double)iy0);
 
     const bp_pat_node *cur_pat = root;
-    const double pieza = bp_pa_pieza(root, ux, uy, vx, vy);
     double wx = bp_wrap_cell(ox, cur_pat->bx0, cur_pat->cell_x1, cur_pat->xstep, cur_pat->inv_xstep);
     double wy = bp_wrap_cell(oy, cur_pat->by0, cur_pat->cell_y1, cur_pat->ystep, cur_pat->inv_ystep);
 
@@ -5498,7 +5593,6 @@ int bp_render_tiling_pattern_fill(bp_doc *doc, bp_arena *arena, const bp_val *pa
     base_job.solid_fill = solid_fill;
     memcpy(base_job.solid_rgb, solid_rgb, sizeof(solid_rgb));
     base_job.cur_pat = solid_fill ? cur_pat : bp_pat_afinar_vista(cur_pat, wx, wy, rw, rh, ux, uy, vx, vy);
-    base_job.pieza = pieza;
     base_job.scx = scx; base_job.scy = scy;
     base_job.wx = wx; base_job.wy = wy;
     base_job.ux = ux; base_job.uy = uy;
@@ -5509,7 +5603,7 @@ int bp_render_tiling_pattern_fill(bp_doc *doc, bp_arena *arena, const bp_val *pa
     base_job.surf = surf;
     base_job.hilos = num_threads;
     base_job.pa = bp_pa_elegir(&base_job, iy0, iy1, (size_t)(ix1 - ix0) * (size_t)(iy1 - iy0));
-    if (bp_pat_demasiado(&base_job)) return 1;
+    if (!bp_pat_vale(&base_job, root)) return 1;
 #if defined(KRIPTA_B2)
     bp_b2_periodo(&base_job, iy0, iy1);
 #endif
@@ -5558,6 +5652,24 @@ int bp_render_tiling_pattern_fill(bp_doc *doc, bp_arena *arena, const bp_val *pa
 #endif
     bp_pa_plan_liberar(base_job.pa);
     return 0;
+}
+
+/* El árbol de la celda dura lo que tarda en pintarse: un mosaico que se usa miles de veces no lo deja en la arena de la página. Los
+ * objetos que lee sí se quedan en ella, para no leerlos otra vez. */
+int bp_render_tiling_pattern_fill(bp_doc *doc, bp_arena *arena, const bp_val *pat_stm, const float color[3],
+                                  bp_mat page_ctm, bp_mat fill_ctm,
+                                  double rx0, double ry0, double rx1, double ry1,
+                                  const uint8_t *clip_mask, float alpha, bp_blend_mode bm,
+                                  bp_surface *surf, int num_threads) {
+    bp_arena a, sueltos;
+    bp_arena_init(&a, BP_PAT_ARENA);
+    bp_arena_init(&sueltos, BP_PAT_ARENA);
+    a.lee = arena;
+    a.sueltos = &sueltos;
+    const int r = bp_pat_pintar(doc, &a, pat_stm, color, page_ctm, fill_ctm, rx0, ry0, rx1, ry1, clip_mask, alpha, bm, surf, num_threads);
+    bp_arena_free(&a);
+    bp_arena_free(&sueltos);
+    return r;
 }
 
 #if defined(KRIPTA_B1)

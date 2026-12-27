@@ -17,6 +17,7 @@
  * Las salidas deben ser idénticas bit a bit (dos NaN cuentan como iguales). Uso: kripta_tipo4_diferencial
  * [PROGRAMAS [SEMILLA [-v]]]; sale con 0 si no hay ninguna diferencia. */
 #include "bp_ps.c"
+#include "nivel.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -559,7 +560,7 @@ static void cubre(const bp_ps_prog *k0, const bp_ps_prog *f1, const bp_ps_prog *
     for (int i = 0; f1 && i < f1->f1_n; i++) {
         const f1_seq *q = &f1->f1_seqs[i];
         c[C_F1_BRENT] |= q->n_cnt > 0 && q->n_state > 0;
-#if defined(KRIPTA_R2_JIT) && BP_PS_HAVE_JIT_A64
+#if defined(KRIPTA_R2_JIT) && BP_PS_HAVE_JIT
         c[C_R2_JIT] |= q->r2_jit != NULL;
 #endif
         c[C_KP2] |= q->kp2_estado == 1;
@@ -1389,6 +1390,13 @@ int main(int argc, char **argv) {
         total += fallidos[r];
     }
     for (int k = 0; k < N_COB; k++) printf("cobertura: %-22s %5ld programas\n", COB[k], cobertura[k]);
+#if BP_PS_HAVE_JIT
+    /* Un JIT que falla su propia comprobación se descarta sin decir nada: aquí tiene que haberse usado. */
+    if (BP_PS_JIT_CPU && n >= 1000 && (cobertura[C_K0_JIT] == 0 || cobertura[C_R2_JIT] == 0)) {
+        printf("FALLO: algún JIT no se ha usado nunca\n");
+        fallos_internos++;
+    }
+#endif
     printf("tipo4_diferencial: %d programas, %s\n", n, (total || fallos_internos) ? "FALLA" : "ok");
     return (total || fallos_internos) ? 1 : 0;
 }

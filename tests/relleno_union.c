@@ -4,6 +4,7 @@
  * ocupan media celda: su contribución es 1/4 aunque se repitan. Un haz de tiras mucho más finas
  * que una subcolumna, oblicuas y casi horizontales, se compara con el área que cubre. */
 #include "bp_rast.c"
+#include "nivel.h"
 
 #ifdef KRIPTA_KR_LS
 enum { W = 19, H = 11 };

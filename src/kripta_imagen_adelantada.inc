@@ -1,0 +1,290 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Las imágenes de un contenido, por adelantado (Kripta Studios, 2026-12-26). Incluido por kripta_imagen_guardada.inc.
+ *
+ * Antes de ejecutar un contenido que ya está entero en memoria, unos hilos descodifican las imágenes Flate y JPEG que nombra, y sus
+ * máscaras, en el orden en que salen, mientras el que dibuja hace lo demás. Al llegar a una, si está, la coge; si está a medias, la
+ * espera; y si nadie ha empezado con ella, la descodifica él como siempre. Solo cambia quién descodifica y cuándo.
+ *
+ * Un contenido puede nombrar imágenes que luego no se ven, y un flujo dar mucho más de lo que dice su diccionario. Por eso aquí solo se
+ * mira lo que ya está leído (bp_leer_leido); lo que da cada flujo se apunta en la cuenta de la página al cogerlo, y no si no se usa; el
+ * que da más de lo que se apartó para él se deja, y lo lee quien dibuja; y lo apartado y los hilos se cuentan por documento. Si se tiran
+ * más de unas pocas, como al ver una página de fotos por ventanas, el documento deja de adelantar. Al acabar no se espera a quien siga
+ * descodificando: lo hace bp_close. */
+
+#define BP_ADL_MAX 32                              /* flujos de un contenido */
+#define BP_ADL_HILOS 3
+#define BP_ADL_HILOS_DOC 8
+#define BP_ADL_UNO ((uint64_t)12u * 1024u * 1024u) /* lo que da como mucho uno; y lo que hay a la vez sin coger, por documento */
+#define BP_ADL_TODOS ((uint64_t)24u * 1024u * 1024u)
+#define BP_ADL_MEMORIA ((size_t)1 << 30)           /* con menos en la máquina, no */
+#define BP_ADL_TIRADAS 3u                          /* y una más por cada ocho que se usan */
+#define BP_ADL_DE_MAS 65536                        /* un flujo puede traer alguna fila más */
+#define BP_ADL_LEJOS 600u                          /* bytes de contenido; antes, quien dibuja llega enseguida */
+
+typedef struct bp_adl_uno {
+    bp_img_guardada k; /* qué es, cómo se ha leído y lo que ha costado */
+    bool jpeg;
+    bool reparte;      /* quien dibuja lo descodificaría entre todos sus hilos */
+    enum { BP_ADL_ESPERA, BP_ADL_EN_ELLO, BP_ADL_HECHO, BP_ADL_FUERA } estado;
+    uint64_t mide;     /* lo que dará como mucho */
+    uint64_t ocupa;    /* con lo que hay que leer; está en doc->adl_vivos de EN_ELLO a HECHO */
+    double ms;         /* más o menos */
+    size_t lejos;      /* dónde está su primer Do */
+    bp_muestras m;
+} bp_adl_uno;
+
+struct bp_adelanto {
+    pthread_mutex_t mu;
+    pthread_cond_t cv;
+    bp_doc *doc;
+    int quedan; /* los que lo usan: quien dibuja y los hilos */
+    bool acabar;
+    int n;
+    bp_adl_uno u[BP_ADL_MAX];
+};
+
+static _Thread_local struct bp_adelanto *bp_adl_tls;
+
+static void bp_adl_devolver(bp_doc *doc, uint64_t n) { __atomic_sub_fetch(&doc->adl_vivos, n, __ATOMIC_RELAXED); }
+
+static bool bp_adl_apartar(bp_doc *doc, uint64_t n) {
+    if (__atomic_add_fetch(&doc->adl_vivos, n, __ATOMIC_RELAXED) <= BP_ADL_TODOS) return true;
+    bp_adl_devolver(doc, n);
+    return false;
+}
+
+static void bp_adl_tirar(bp_doc *doc, uint64_t n) {
+    bp_adl_devolver(doc, n);
+    __atomic_add_fetch(&doc->adl_tiradas, 1, __ATOMIC_RELAXED);
+}
+
+static bool bp_adl_acierta(const bp_doc *doc) {
+    return __atomic_load_n(&doc->adl_tiradas, __ATOMIC_RELAXED) <= BP_ADL_TIRADAS + __atomic_load_n(&doc->adl_cogidas, __ATOMIC_RELAXED) / 8u;
+}
+
+static void bp_adl_soltar(struct bp_adelanto *a) { /* con mu */
+    const bool ultimo = --a->quedan == 0;
+    pthread_mutex_unlock(&a->mu);
+    if (!ultimo) return;
+    for (int i = 0; i < a->n; i++) {
+        if (a->u[i].estado != BP_ADL_HECHO) continue;
+        free(a->u[i].m.px);
+        bp_adl_tirar(a->doc, a->u[i].ocupa);
+    }
+    pthread_cond_destroy(&a->cv);
+    pthread_mutex_destroy(&a->mu);
+    free(a);
+}
+
+/* Descodifica u, que ya es de este hilo; en k, cómo se ha leído: en u lo pone quien llama, con mu, que otros lo miran. */
+static bool bp_adl_hacer(bp_doc *doc, bp_adl_uno *u, bp_img_guardada *k) {
+    /* una cuenta a la que solo le queda lo apartado: el flujo que da más no se acaba de inflar */
+    const int64_t pagina = bp_dec_para(doc, BP_ADL_DE_MAS), imagenes = (int64_t)(BP_DEC_MAX - u->mide);
+    bp_cuenta cuenta = {.dec_pagina = pagina, .dec_imagenes = imagenes}, *const antes = bp_cuenta_abrir(&cuenta);
+    bp_arena arena;
+    bp_arena_init(&arena, 8 * 1024);
+    bp_leer_leido();
+    const bp_val *stm = bp_load_obj(doc, &arena, u->k.num);
+    bp_image_info info = {.is_dct = u->jpeg, .cs_type = BP_CS_RGB};
+    bool vale = stm && stm->type == BP_VAL_STREAM && !stm->u.stream.en_memoria && stm->u.stream.data_len == u->k.len &&
+                stm->u.stream.data_off <= doc->data_len && u->k.len <= doc->data_len - stm->u.stream.data_off;
+    if (vale && u->jpeg) { /* las medidas que valen son las del JPEG */
+        int w = 0, h = 0;
+        vale = stbi_info_from_memory(doc->data + stm->u.stream.data_off, (int)u->k.len, &w, &h, &info.comps) && w > 0 && h > 0 &&
+               (uint64_t)w * (uint64_t)h * (u->k.mascara ? 1u : 4u) <= u->mide;
+    }
+    vale = vale && bp_muestras_leer(doc, &arena, stm, &info, u->k.mascara, false, 1, &u->m);
+    if (!bp_leer_todo() && vale) {
+        free(u->m.px);
+        vale = false;
+    }
+    if (vale) {
+        bp_img_clave(k, stm, &info, u->k.mascara, false);
+        k->de_pagina = cuenta.dec_pagina - pagina;
+        k->de_imagenes = cuenta.dec_imagenes - imagenes;
+    }
+    bp_cuenta_abrir(antes);
+    bp_arena_free(&arena);
+    return vale;
+}
+
+/* ¿Valen las muestras de a, leídas por adelantado, para quien pide k? De un JPEG se da lo que sale si no se pide nada especial. */
+static bool bp_adl_vale(const bp_img_guardada *a, const bp_img_guardada *k, bool jpeg) {
+    if (a->num != k->num || a->off != k->off || a->len != k->len) return false;
+    if (!jpeg) return true;
+    if (a->mascara || k->mascara) return a->mascara && k->mascara;
+    return !k->clave && !k->tinta && k->cs != BP_CS_INDEXED && k->cs != BP_CS_LAB && (a->comps == 4) == (k->comps == 4);
+}
+
+static void *bp_adl_hilo(void *arg) {
+    struct bp_adelanto *a = (struct bp_adelanto *)arg;
+    bp_doc *doc = a->doc;
+    pthread_mutex_lock(&a->mu);
+    for (int i = 0; i < a->n && !a->acabar && bp_adl_acierta(doc); i++) {
+        bp_adl_uno *u = &a->u[i];
+        if (u->estado != BP_ADL_ESPERA || !bp_adl_apartar(doc, u->ocupa)) continue;
+        u->estado = BP_ADL_EN_ELLO;
+        pthread_mutex_unlock(&a->mu);
+        bp_img_guardada k;
+        const bool vale = bp_adl_hacer(doc, u, &k);
+        pthread_mutex_lock(&a->mu);
+        u->estado = vale ? BP_ADL_HECHO : BP_ADL_FUERA;
+        if (vale) u->k = k;
+        else bp_adl_tirar(doc, u->ocupa);
+        pthread_cond_broadcast(&a->cv);
+    }
+    bp_adl_soltar(a);
+    pthread_mutex_lock(&doc->ig_mu);
+    if (--doc->adl_hilos == 0) pthread_cond_broadcast(&doc->adl_cv);
+    pthread_mutex_unlock(&doc->ig_mu);
+    return NULL;
+}
+
+void bp_adelanto_esperar(bp_doc *doc) {
+    pthread_mutex_lock(&doc->ig_mu);
+    while (doc->adl_hilos > 0) pthread_cond_wait(&doc->adl_cv, &doc->ig_mu);
+    pthread_mutex_unlock(&doc->ig_mu);
+}
+
+/* ¿Reparte kripta_jpeg_hilos.inc este JPEG? Los progresivos y los pequeños, no. */
+static bool bp_adl_se_reparte(const uint8_t *d, size_t n) {
+    size_t p = 2;
+    for (int i = 0; i < 64 && p + 4 <= n && d[p] == 0xFF; i++) {
+        const int m = d[p + 1];
+        if (m == 0xC0 || m == 0xC1) return n >= 2u * JH_TROZO_BYTES;
+        if ((m > 0xC1 && m < 0xD0 && m != 0xC4 && m != 0xC8 && m != 0xCC) || m == 0xDA) return false;
+        p += m == 0xFF ? 1u : 2u + ((size_t)d[p + 2] << 8 | d[p + 3]);
+    }
+    return true;
+}
+
+/* Apunta en a la imagen stm, o la máscara de una, si es de las que se adelantan. Entre bp_leer_leido y bp_leer_todo. */
+static void bp_adl_apuntar(struct bp_adelanto *a, bp_arena *arena, const bp_val *stm, bool mascara, size_t lejos) {
+    if (a->n == BP_ADL_MAX || !stm || stm->type != BP_VAL_STREAM || !stm->u.stream.dict || stm->u.stream.obj_num <= 0) return;
+    bp_doc *doc = a->doc;
+    const bp_val *dict = stm->u.stream.dict, *f = bp_dict_get_resolved(doc, arena, dict, "Filter");
+    if (f && f->type == BP_VAL_ARRAY && f->u.arr.len == 1) f = bp_resolve(doc, arena, f->u.arr.items[0]);
+    if (!f || !bp_val_is_name(bp_dict_get_resolved(doc, arena, dict, "Subtype"), "Image")) return;
+    bp_adl_uno u = {.k = {.num = stm->u.stream.obj_num, .len = stm->u.stream.data_len, .mascara = mascara},
+                    .jpeg = bp_name_eq(f, "DCTDecode", "DCT"), .lejos = lejos};
+    if (!u.jpeg && !bp_name_eq(f, "FlateDecode", "Fl")) return;
+    for (int i = 0; i < a->n; i++) if (a->u[i].k.num == u.k.num && (!u.jpeg || a->u[i].k.mascara == mascara)) return;
+    const double px = bp_val_num(bp_dict_get_resolved(doc, arena, dict, "Width"), 0.0) *
+                      bp_val_num(bp_dict_get_resolved(doc, arena, dict, "Height"), 0.0);
+    if (!u.jpeg) u.mide = bp_dec_medida(doc, arena, dict);
+    else if (px > 0.0 && px < 1e9) u.mide = (uint64_t)px * (mascara ? 1u : 4u);
+    u.ocupa = u.mide + u.k.len;
+    if (u.mide == 0 || u.mide > BP_ADL_UNO || u.k.len > BP_ADL_UNO || bp_img_hay(doc, u.k.num)) return;
+    if (u.jpeg && !mascara) { /* con estos no se piden las muestras corrientes */
+        const bp_val *cs = bp_dict_get_resolved(doc, arena, dict, "ColorSpace");
+        const bp_val *de = cs && cs->type == BP_VAL_ARRAY && cs->u.arr.len > 0 ? bp_resolve(doc, arena, cs->u.arr.items[0]) : NULL;
+        if (de && (bp_val_is_name(de, "Indexed") || bp_val_is_name(de, "Lab") || bp_val_is_name(de, "Separation") ||
+                   bp_val_is_name(de, "DeviceN"))) return;
+    }
+    u.ms = (double)stm->u.stream.data_len / 250e3 + (u.jpeg ? px / 200e3 : (double)u.mide / 4e6);
+    const size_t off = stm->u.stream.data_off;
+    u.reparte = u.jpeg && !mascara && !stm->u.stream.en_memoria && off <= doc->data_len && u.k.len <= doc->data_len - off &&
+                bp_adl_se_reparte(doc->data + off, u.k.len);
+    a->u[a->n++] = u;
+}
+
+/* Empieza con las n imágenes de v, que las pinta quien llama, con hilos hilos. NULL si no compensa. En *antes, lo que hay que dar a
+ * bp_adelanto_acabar. */
+static struct bp_adelanto *bp_adl_lanzar(bp_doc *doc, bp_arena *arena, const bp_img_do *v, int n, int hilos) {
+    if (hilos < 2 || n == 0 || !bp_adl_acierta(doc) || (doc->mem_budget_bytes > 0 && doc->mem_budget_bytes < BP_ADL_MEMORIA)) return NULL;
+    struct bp_adelanto t = {.doc = doc, .quedan = 1}, *a = &t; /* casi nunca compensa: aún sin pedir memoria */
+    for (int i = 0; i < n && a->n < BP_ADL_MAX; i++) {
+        const int antes = a->n;
+        bp_leer_leido();
+        const bp_val *stm = bp_resolve(doc, arena, v[i].ref);
+        if (stm && stm->type == BP_VAL_STREAM && stm->u.stream.dict) {
+            const bp_val *masc = bp_dict_get_resolved(doc, arena, stm->u.stream.dict, "SMask");
+            if (!masc) masc = bp_dict_get_resolved(doc, arena, stm->u.stream.dict, "Mask");
+            bp_adl_apuntar(a, arena, stm, false, v[i].lejos);
+            if (a->n > antes && a->u[antes].jpeg && masc && masc->type == BP_VAL_ARRAY) a->n = antes; /* con clave se lee de otra forma */
+            bp_adl_apuntar(a, arena, masc, true, v[i].lejos);
+        }
+        if (!bp_leer_todo()) a->n = antes;
+    }
+    /* Los que no compensan los hace quien dibuja: los baratos; el primero, si llega enseguida; y el JPEG que acaba él antes, aunque
+     * empiece al llegar, porque lo reparte entre todos: en la cuarta parte, más o menos. */
+    double ms = 0.0, llega = 0.0;
+    int m = 0;
+    for (int i = 0; i < a->n; i++) {
+        bp_adl_uno *u = &a->u[i];
+        const double cuando = llega + (double)u->lejos / 5000.0;
+        const double solo = u->reparte ? u->ms / (hilos < 4 ? hilos : 4) : u->ms;
+        const bool suyo = (i == 0 && u->lejos < BP_ADL_LEJOS) || (solo < u->ms && u->ms > cuando + solo + 0.5);
+        if (suyo) llega += solo;
+        if (suyo || u->ms < 0.15) u->estado = BP_ADL_FUERA;
+        else ms += u->ms, m++;
+    }
+    if (m == 0 || ms < 0.6) return NULL;
+    a = (struct bp_adelanto *)malloc(sizeof(*a));
+    if (!a) return NULL;
+    *a = t;
+    if (pthread_mutex_init(&a->mu, NULL) != 0) {
+        free(a);
+        return NULL;
+    }
+    pthread_cond_init(&a->cv, NULL);
+    const int h = m < BP_ADL_HILOS ? m : BP_ADL_HILOS;
+    for (int i = 0; i < h && i < hilos - 1; i++) {
+        pthread_t hilo;
+        pthread_mutex_lock(&doc->ig_mu);
+        const bool cabe = doc->adl_hilos < BP_ADL_HILOS_DOC;
+        if (cabe) doc->adl_hilos++;
+        pthread_mutex_unlock(&doc->ig_mu);
+        if (!cabe) break;
+        pthread_mutex_lock(&a->mu);
+        a->quedan++;
+        pthread_mutex_unlock(&a->mu);
+        if (bp_pthread_create_small(&hilo, bp_adl_hilo, a) == 0) {
+            pthread_detach(hilo);
+            continue;
+        }
+        pthread_mutex_lock(&a->mu);
+        a->quedan--;
+        pthread_mutex_unlock(&a->mu);
+        pthread_mutex_lock(&doc->ig_mu);
+        doc->adl_hilos--;
+        pthread_mutex_unlock(&doc->ig_mu);
+        break;
+    }
+    return a;
+}
+
+void bp_adelanto_acabar(struct bp_adelanto *a, struct bp_adelanto *antes) {
+    bp_adl_tls = antes;
+    if (!a) return;
+    pthread_mutex_lock(&a->mu);
+    a->acabar = true;
+    bp_adl_soltar(a);
+}
+
+/* Las muestras de la imagen k, que son de quien las pide, y lo que han costado; false si le toca hacerlas a él. */
+static bool bp_adl_coger(bp_doc *doc, const bp_img_guardada *k, bool jpeg, bp_muestras *m, bp_cuenta *coste) {
+    struct bp_adelanto *a = bp_adl_tls;
+    if (!a || a->doc != doc) return false;
+    bool hecho = false;
+    pthread_mutex_lock(&a->mu);
+    for (int i = 0; i < a->n && !hecho; i++) {
+        bp_adl_uno *u = &a->u[i];
+        if (u->k.num != k->num || u->jpeg != jpeg || u->estado == BP_ADL_FUERA) continue;
+        if (jpeg && u->k.mascara != k->mascara) continue;
+        while (u->estado == BP_ADL_EN_ELLO) pthread_cond_wait(&a->cv, &a->mu);
+        if (u->estado == BP_ADL_ESPERA) u->estado = BP_ADL_FUERA; /* la hace quien la pide */
+        if (u->estado == BP_ADL_HECHO && bp_adl_vale(&u->k, k, jpeg)) {
+            *m = u->m;
+            coste->dec_pagina = u->k.de_pagina;
+            coste->dec_imagenes = u->k.de_imagenes;
+            u->m.px = NULL;
+            bp_adl_devolver(doc, u->ocupa);
+            u->estado = BP_ADL_FUERA;
+            hecho = true;
+        }
+    }
+    pthread_mutex_unlock(&a->mu);
+    if (hecho) __atomic_add_fetch(&doc->adl_cogidas, 1, __ATOMIC_RELAXED);
+    return hecho;
+}

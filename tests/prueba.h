@@ -11,6 +11,7 @@
 #include <string.h>
 
 #include "kret_pdf_engine.h"
+#include "nivel.h"
 
 #if defined(__GNUC__)
 #define COMO_PRINTF(formato, datos) __attribute__((format(printf, formato, datos)))
@@ -167,14 +168,24 @@ static inline void pdf_liberar(pdf *p) {
     *p = (pdf){0};
 }
 
-/* Lo abre; si no se puede, la prueba acaba. El documento lee del pdf: se cierra antes de liberarlo. */
-static inline bp_doc *pdf_abrir(const pdf *p) {
+static struct { const bp_doc *d; const uint8_t *datos; size_t n; } ultimo_abierto;
+
+static inline bp_doc *abrir_datos(const uint8_t *datos, size_t n) {
     char err[256] = "";
-    bp_doc *d = bp_open_memory((const uint8_t *)p->t.b, p->t.n, err, sizeof(err));
+    bp_doc *d = bp_open_memory(datos, n, err, sizeof(err));
     if (!d) {
         fprintf(stderr, "FALLO: bp_open_memory: %s\n", err);
         exit(1);
     }
+    return d;
+}
+
+/* Lo abre; si no se puede, la prueba acaba. El documento lee del pdf: se cierra antes de liberarlo. */
+static inline bp_doc *pdf_abrir(const pdf *p) {
+    ultimo_abierto.datos = (const uint8_t *)p->t.b;
+    ultimo_abierto.n = p->t.n;
+    bp_doc *d = abrir_datos(ultimo_abierto.datos, ultimo_abierto.n);
+    ultimo_abierto.d = d;
     return d;
 }
 
@@ -186,14 +197,33 @@ static inline void dibujar(bp_doc *d, int pagina, int ancho, int alto, int hilos
               ancho, alto, hilos);
 }
 
-/* La página en px (lado x lado) con 1 hilo, que tiene que salir idéntica byte a byte con 8. */
-static inline void dibujar_igual(bp_doc *d, int pagina, int lado, uint8_t *px) {
+/* Dibuja la página en px con 1 hilo y comprueba que sale igual con 8. */
+static inline void dibujar_hilos(bp_doc *d, int pagina, int lado, uint8_t *px) {
     const size_t bytes = (size_t)lado * (size_t)lado * 4u;
     uint8_t *otra = (uint8_t *)malloc(bytes);
     if (!otra) exit(2);
     dibujar(d, pagina, lado, lado, 1, px);
     dibujar(d, pagina, lado, lado, 8, otra);
-    COMPROBAR(memcmp(px, otra, bytes) == 0, "página %d distinta con 1 y con 8 hilos", pagina + 1);
+    COMPROBAR(memcmp(px, otra, bytes) == 0, "página %d distinta con 1 hilo y con 8", pagina + 1);
+    free(otra);
+}
+
+/* Lo mismo, y que sale igual con cada nivel de instrucciones (nivel.h). En los niveles más bajos, el último documento se
+ * abre otra vez: en el de quien llama ya hay cosas hechas y guardadas. */
+static inline void dibujar_igual(bp_doc *d, int pagina, int lado, uint8_t *px) {
+    dibujar_hilos(d, pagina, lado, px);
+    const size_t bytes = (size_t)lado * (size_t)lado * 4u;
+    uint8_t *otra = (uint8_t *)malloc(bytes);
+    if (!otra) exit(2);
+    const int cpu = PRUEBA_NIVEL;
+    EN_CADA_NIVEL {
+        if (PRUEBA_NIVEL == cpu) continue;
+        const bool nuevo = d == ultimo_abierto.d;
+        bp_doc *e = nuevo ? abrir_datos(ultimo_abierto.datos, ultimo_abierto.n) : d;
+        dibujar(e, pagina, lado, lado, 8, otra);
+        if (nuevo) bp_close(e);
+        COMPROBAR(memcmp(px, otra, bytes) == 0, "página %d distinta con nivel %d y con nivel %d", pagina + 1, cpu, PRUEBA_NIVEL);
+    }
     free(otra);
 }
 
@@ -204,6 +234,28 @@ static inline void comprobar_punto(const uint8_t *px, int lado, int pagina, int 
     for (int j = 0; j < 3; j++) bien = bien && abs((int)c[j] - (int)e[j]) <= tol;
     COMPROBAR(bien, "página %d, punto (%d, %d) = (%d, %d, %d), se esperaba (%d, %d, %d)", pagina + 1, x, y, c[0], c[1], c[2],
               e[0], e[1], e[2]);
+}
+
+/* Los píxeles de la fila y0 en adelante, pedidos aparte, contra los de la página, de lado x lado. */
+static inline void comprobar_ventanas(bp_doc *d, int pagina, int lado, int alto) {
+    const size_t fila = (size_t)lado * 4u;
+    uint8_t *px = (uint8_t *)malloc(fila * (size_t)lado), *trozo = (uint8_t *)malloc(fila * (size_t)alto);
+    if (!px || !trozo) exit(2);
+    dibujar(d, pagina, lado, lado, 1, px);
+    int distintas = 0;
+    for (int y0 = 0; y0 + alto <= lado; y0 += alto) {
+        bp_render_opts o = {0};
+        o.num_threads = 1;
+        o.use_viewport = 1;
+        o.vx1 = 1.0;
+        o.vy0 = (double)y0 / lado;
+        o.vy1 = (double)(y0 + alto) / lado;
+        COMPROBAR(bp_render_page(d, pagina, lado, alto, &o, trozo) == 0, "no dibuja la ventana %d", y0);
+        distintas += memcmp(trozo, px + fila * (size_t)y0, fila * (size_t)alto) != 0;
+    }
+    COMPROBAR(distintas == 0, "página %d a %d: %d ventanas distintas", pagina + 1, lado, distintas);
+    free(px);
+    free(trozo);
 }
 
 #endif /* KRIPTA_PRUEBA_H */

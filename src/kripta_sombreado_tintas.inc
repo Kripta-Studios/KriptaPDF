@@ -36,6 +36,7 @@ static void sh1_tintas_filas(void *arg, int k) {
         }
     }
 }
+BP_X86_VERSION(void, sh1_tintas_filas, (void *arg, int k), (arg, k))
 
 /* Los cuatro números de sh /clave en v, ordenados por pares (a, a + paso); false si no están. */
 static bool sh1_tintas_cuatro(bp_doc *doc, bp_arena *arena, const bp_val *sh, const char *clave, int paso, double v[4]) {
@@ -84,7 +85,7 @@ static int sh1_tintas_pintar(bp_doc *doc, bp_arena *arena, const bp_val *sh, con
         if (fn) t.fn[t.n_fn++] = fn;
         ok = fn && (fn->kind == BP_FUNC_IDENTITY || fn->n_in == 2); /* son de dos entradas (8.7.4.5.2) */
     }
-    if (ok) bp_p_repartir(sh1_tintas_filas, &t, (surf->h + 1) / 2, hilos < 1 || surf->h < 32 ? 1 : hilos < 64 ? hilos : 64);
+    if (ok) bp_p_repartir(BP_X86_FN(sh1_tintas_filas), &t, (surf->h + 1) / 2, hilos < 1 || surf->h < 32 ? 1 : hilos < 64 ? hilos : 64);
     for (int i = 0; i < t.n_fn; i++) bp_func_free(t.fn[i]);
     return ok ? 0 : -1;
 }

@@ -176,6 +176,92 @@ static bp_val *bp_t3_find_charproc(bp_doc *doc, bp_arena *arena, bp_val *charpro
     return (cp && cp->type == BP_VAL_STREAM) ? cp : NULL;
 }
 
+/* CharProcs ya descodificados, por el número de su objeto: el texto repite las mismas letras y las páginas, la misma fuente. Solo los
+ * que cuestan a la página lo que ocupan (sin filtro o con Flate a secas, y sin object streams de por medio), y usar uno le cuesta lo mismo que descodificarlo otra vez:
+ * esté guardado o no, el dibujo es el mismo. Lleno, no entra ninguno más. */
+enum { BP_T3_HUECOS = 8192, BP_T3_SONDEO = 16 };
+#define BP_T3_GUARDA (4u << 20)
+#define BP_T3_GUARDA_UNO (64u << 10)
+struct bp_t3_cache {
+    size_t bytes;
+    struct { int num; uint32_t n; uint8_t *d; } v[BP_T3_HUECOS]; /* num 0: libre */
+};
+
+void bp_t3_cache_liberar(struct bp_t3_cache *c) {
+    if (!c) return;
+    for (int i = 0; i < BP_T3_HUECOS; i++) free(c->v[i].d);
+    free(c);
+}
+
+/* Con cache_mu: el hueco de num o, si no está, uno libre; -1 si no hay ninguno cerca. */
+static int bp_t3_hueco(const struct bp_t3_cache *c, int num) {
+    const uint32_t h = ((uint32_t)num * 2654435761u) >> 19;
+    for (uint32_t k = 0; k < BP_T3_SONDEO; k++) {
+        const int i = (int)((h + k) % BP_T3_HUECOS);
+        if (c->v[i].num == num || c->v[i].num == 0) return i;
+    }
+    return -1;
+}
+
+/* Copia del CharProc num, si está; se libera con free. */
+static uint8_t *bp_t3_guardado(bp_doc *doc, int num, size_t *n) {
+    uint8_t *d = NULL;
+    pthread_mutex_lock(&doc->cache_mu);
+    const int i = doc->t3 ? bp_t3_hueco(doc->t3, num) : -1;
+    if (i >= 0 && doc->t3->v[i].num == num) {
+        *n = doc->t3->v[i].n;
+        d = (uint8_t *)malloc(*n);
+        if (d && bp_dec_repetir(doc, *n)) { /* se cobra con la memoria ya en la mano: si no la hay, lo cobra quien lo descodifique */
+            memcpy(d, doc->t3->v[i].d, *n);
+        } else {
+            free(d);
+            d = NULL;
+        }
+    }
+    pthread_mutex_unlock(&doc->cache_mu);
+    return d;
+}
+
+static void bp_t3_guardar(bp_doc *doc, const bp_val *cp, int num, const uint8_t *d, size_t n) {
+    const bp_val *dic = cp->u.stream.dict;
+    if (n == 0 || n > BP_T3_GUARDA_UNO || !dic || cp->u.stream.en_memoria) return;
+    if (bp_dict_get(dic, "DecodeParms") || bp_dict_get(dic, "DP") || bp_dict_get(dic, "Subtype")) return;
+    const bp_val *f = bp_dict_get(dic, "Filter");
+    if (f && f->type == BP_VAL_ARRAY && f->u.arr.len == 1) f = f->u.arr.items[0];
+    if (f && !bp_val_is_name(f, "FlateDecode") && !bp_val_is_name(f, "Fl")) return;
+    if (!bp_flujo_a_mano(doc, num, cp)) return;
+    uint8_t *q = (uint8_t *)malloc(n);
+    if (!q) return;
+    memcpy(q, d, n);
+    pthread_mutex_lock(&doc->cache_mu);
+    if (!doc->t3) doc->t3 = (struct bp_t3_cache *)calloc(1, sizeof(struct bp_t3_cache));
+    struct bp_t3_cache *const c = doc->t3;
+    const int i = c && c->bytes + n <= BP_T3_GUARDA ? bp_t3_hueco(c, num) : -1;
+    if (i >= 0 && c->v[i].num == 0) {
+        c->v[i].num = num;
+        c->v[i].n = (uint32_t)n;
+        c->v[i].d = q;
+        c->bytes += n;
+        q = NULL;
+    }
+    pthread_mutex_unlock(&doc->cache_mu);
+    free(q);
+}
+
+/* El CharProc de un nombre, descodificado (se libera con free), o NULL. */
+static uint8_t *bp_t3_leer(bp_doc *doc, bp_arena *arena, bp_val *charprocs, const char *name, size_t *n) {
+    const bp_val *ref = name && name[0] ? bp_dict_get(charprocs, name) : NULL;
+    const int num = ref && ref->type == BP_VAL_REF ? ref->u.ref.num : 0;
+    uint8_t *d = num > 0 ? bp_t3_guardado(doc, num, n) : NULL;
+    if (d) return d;
+    *n = 0;
+    const bp_val *cp = bp_t3_find_charproc(doc, arena, charprocs, name);
+    if (!cp) return NULL;
+    d = bp_decode_stream(doc, arena, cp, n);
+    if (d && num > 0) bp_t3_guardar(doc, cp, num, d, *n);
+    return d;
+}
+
 static bool bp_t3_font_usable(bp_doc *doc, bp_arena *arena, bp_val *fdict) {
     if (!fdict || fdict->type != BP_VAL_DICT) return false;
     if (!bp_val_is_name(bp_dict_get_resolved(doc, arena, fdict, "Subtype"), "Type3")) return false;
@@ -277,13 +363,12 @@ static void bp_t3_show(bp_doc *doc, bp_gstate *gs, const bp_relleno_ctx *rel, co
         }
         bool anidado = bp_t3_nivel > 0;
         if (may_paint && (!anidado || budget->glifos > 0) && fs != 0.0 && bp_finito(fs) && bp_kf_queda(doc)) {
-            bp_val *cp = bp_t3_find_charproc(doc, &arena, charprocs, enc[code]);
-            if (cp) {
-                size_t clen = 0;
-                uint8_t *cdata = bp_decode_stream(doc, &arena, cp, &clen);
+            size_t clen = 0;
+            uint8_t *cdata = bp_t3_leer(doc, &arena, charprocs, enc[code], &clen);
+            if (cdata) {
                 /* el glifo cuesta lo que se interpreta de su CharProc más el fijo de una cadena; lo que
                  * rellene o trace, aparte (bp_t3_gastar) */
-                if (cdata && clen > 0 && (!anidado || clen <= budget->bytes) &&
+                if (clen > 0 && (!anidado || clen <= budget->bytes) &&
                     bp_kf_gastar(doc, BP_KF_PINTURA_FIJO + (double)clen)) {
                     if (anidado) {
                         budget->glifos--;

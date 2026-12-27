@@ -529,49 +529,49 @@ typedef struct kp2_io {
 
 #undef kp3_dentro
 static void kp3_dentro(double s, double L1, double L2, int n, const double *CU, const double *CV, uint8_t *si) {
-    if (__builtin_cpu_supports("avx512f")) kp3_dentro_8(s, L1, L2, n, CU, CV, si);
-    else if (__builtin_cpu_supports("avx2")) kp3_dentro_4(s, L1, L2, n, CU, CV, si);
+    if (bp_x86_v4()) kp3_dentro_8(s, L1, L2, n, CU, CV, si);
+    else if (bp_x86_v3()) kp3_dentro_4(s, L1, L2, n, CU, CV, si);
     else kp3_dentro_2(s, L1, L2, n, CU, CV, si);
 }
 #undef kp3_cerca
 static void kp3_cerca(const kp2_plan *p, double d2max, int qmax, int n, const double *X, const double *Y,
                       const double *CU, const double *CV, uint8_t *si) {
-    if (__builtin_cpu_supports("avx512f")) kp3_cerca_8(p, d2max, qmax, n, X, Y, CU, CV, si);
-    else if (__builtin_cpu_supports("avx2")) kp3_cerca_4(p, d2max, qmax, n, X, Y, CU, CV, si);
+    if (bp_x86_v4()) kp3_cerca_8(p, d2max, qmax, n, X, Y, CU, CV, si);
+    else if (bp_x86_v3()) kp3_cerca_4(p, d2max, qmax, n, X, Y, CU, CV, si);
     else kp3_cerca_2(p, d2max, qmax, n, X, Y, CU, CV, si);
 }
 static void kp3_revisar(const kp2_plan *p, const kp2_plan *tr, uint64_t n, int m, const double *cu, const double *cv,
                         const double *ix, const double *iy, int8_t *dec) {
-    if (__builtin_cpu_supports("avx512f")) kp3_revisar_8(p, tr, n, m, cu, cv, ix, iy, dec);
-    else if (__builtin_cpu_supports("avx2")) kp3_revisar_4(p, tr, n, m, cu, cv, ix, iy, dec);
+    if (bp_x86_v4()) kp3_revisar_8(p, tr, n, m, cu, cv, ix, iy, dec);
+    else if (bp_x86_v3()) kp3_revisar_4(p, tr, n, m, cu, cv, ix, iy, dec);
     else kp3_revisar_2(p, tr, n, m, cu, cv, ix, iy, dec);
 }
 
 #undef kp3_decidir
 static void kp3_decidir(const kp2_plan *p, const kp2_plan *tr, uint64_t n, int m, const double *cu, const double *cv,
                         int8_t *dec) {
-    if (__builtin_cpu_supports("avx512f")) kp3_decidir_8(p, tr, n, m, cu, cv, dec);
-    else if (__builtin_cpu_supports("avx2")) kp3_decidir_4(p, tr, n, m, cu, cv, dec);
+    if (bp_x86_v4()) kp3_decidir_8(p, tr, n, m, cu, cv, dec);
+    else if (bp_x86_v3()) kp3_decidir_4(p, tr, n, m, cu, cv, dec);
     else kp3_decidir_2(p, tr, n, m, cu, cv, dec);
 }
 #undef kp3_fijo_v
 static void kp3_fijo_v(const kp2_plan *p, const kp2_plan *tr, uint64_t n, int m, const double *cu, const double *cv,
                        const double *ix, const double *iy, int8_t *dec, bool sondeo) {
-    if (__builtin_cpu_supports("avx512f")) kp3_fijo_v_8(p, tr, n, m, cu, cv, ix, iy, dec, sondeo);
-    else if (__builtin_cpu_supports("avx2")) kp3_fijo_v_4(p, tr, n, m, cu, cv, ix, iy, dec, sondeo);
+    if (bp_x86_v4()) kp3_fijo_v_8(p, tr, n, m, cu, cv, ix, iy, dec, sondeo);
+    else if (bp_x86_v3()) kp3_fijo_v_4(p, tr, n, m, cu, cv, ix, iy, dec, sondeo);
     else kp3_fijo_v_2(p, tr, n, m, cu, cv, ix, iy, dec, sondeo);
 }
 #undef kp3_escapar
 static void kp3_escapar(const kp2_plan *p, int K, int n, double *X, double *Y, const double *CU, const double *CV,
                         uint64_t *adv) {
-    if (__builtin_cpu_supports("avx512f")) kp3_escapar_8(p, K, n, X, Y, CU, CV, adv);
-    else if (__builtin_cpu_supports("avx2")) kp3_escapar_4(p, K, n, X, Y, CU, CV, adv);
+    if (bp_x86_v4()) kp3_escapar_8(p, K, n, X, Y, CU, CV, adv);
+    else if (bp_x86_v3()) kp3_escapar_4(p, K, n, X, Y, CU, CV, adv);
     else kp3_escapar_2(p, K, n, X, Y, CU, CV, adv);
 }
 #undef kp2_correr
 static void kp2_correr(const kp2_ctx *c, kp2_io *io) {
-    if (__builtin_cpu_supports("avx512f")) kp2_correr_8(c, io);
-    else if (__builtin_cpu_supports("avx2")) kp2_correr_4(c, io);
+    if (bp_x86_v4()) kp2_correr_8(c, io);
+    else if (bp_x86_v3()) kp2_correr_4(c, io);
     else kp2_correr_2(c, io);
 }
 #endif

@@ -3,26 +3,40 @@
  *
  * Se leen los de matriz (RGB, con rXYZ, gXYZ, bXYZ y una curva por canal) y los de gris (con kTRC), que son los que un
  * lector pasa a la pantalla con la misma cuenta que CalRGB y CalGray: curva, matriz al espacio de conexión (XYZ con
- * blanco D50) y de ahí a sRGB (ICC.1:2010, 8.3 a 8.5, F.2 y F.3). El perfil manda sobre /Alternate. Los que dan los
- * mismos colores que sRGB, que son casi todos, no cuentan: su espacio sigue siendo el del dispositivo, con sus vías
- * rápidas. Tampoco los que llevan tablas (A2B0), los de otro espacio de conexión y los que no se entienden.
+ * blanco D50) y de ahí a sRGB (ICC.1:2010, 8.3 a 8.5, F.2 y F.3). Y los RGB de tablas (los de impresoras y escáneres, y
+ * alguno de sRGB): curvas, tabla de tres entradas y curvas al espacio de conexión, Lab o XYZ (10.10 a 10.12). De ellas, las
+ * colorimétricas relativas (A2B1), que son las de la intención por defecto (8.6.5.8), o si faltan las perceptuales (A2B0).
+ * El perfil manda sobre /Alternate. Los que dan los mismos colores que sRGB, que son casi todos, no cuentan: su espacio
+ * sigue siendo el del dispositivo, con sus vías rápidas. Tampoco los que no se entienden.
  *
- * Cada perfil se lee una vez por documento y se guarda por el número de su objeto, valga o no. */
+ * Cada perfil se lee una vez por documento y se guarda por el número de su objeto, valga o no. De los de tablas se guardan
+ * ellas, y cada color se saca de ahí: no hay nada que preparar que cueste más que leerlo. */
 
-/* ICC_FLUJO: bytes de un perfil en el fichero; uno mayor lleva tablas. ICC_TOPE: los de las curvas de un documento; de
- * ahí en adelante, sin perfil. */
-enum { ICC_CUBOS = 64, ICC_FLUJO = 1 << 18, ICC_TOPE = 64 << 20 };
+/* ICC_FLUJO e ICC_PERFIL: bytes de un perfil en el fichero y descomprimido; tampoco pasa de ICC_SUELTOS y ICC_VECES por cada uno
+ * del fichero, que muchos muy inflados costarían segundos. Lo mismo, lo que se guarda de uno de tablas; si no cabe, sin perfil. Y entre
+ * todos los de un documento, ICC_TOPE y cuatro veces el fichero: solo llegan los que hacen que miles de perfiles compartan sus bytes. */
+enum { ICC_SUELTOS = 1 << 16, ICC_FLUJO = 1 << 20, ICC_PERFIL = 8 << 20, ICC_TOPE = 64 << 20, ICC_VECES = 16 };
+
+struct kripta_icc_tablas {
+    const uint8_t *entra, *nodos, *sale; /* lut8 y lut16: n_entra y n_sale valores por canal */
+    int n_entra, n_sale, lado[3], ancho; /* ancho: bytes de cada valor */
+    const float *curvas;                 /* «mAB »: A, M y B, de CAL_CURVA + 2 valores por canal; si no, NULL */
+    bool hay_m, lab;
+    float matriz[12], luz, tinte;        /* lo que multiplica a L y a a y b */
+};
 
 typedef struct icc_perfil {
     struct icc_perfil *sig;
     int obj;
     kripta_cal cal; /* !hay: el del dispositivo */
-    float curva[];  /* una de CAL_CURVA + 2 por canal, o una para los tres si son iguales */
+    float curva[];  /* una de CAL_CURVA + 2 por canal, o una para los tres si son iguales; o struct kripta_icc_tablas y lo suyo */
 } icc_perfil;
 
 struct kripta_icc {
-    icc_perfil *cubo[ICC_CUBOS];
     size_t bytes;
+    int n;              /* objetos del documento al leer el primero */
+    icc_perfil *todos;  /* en lista: para soltarlos, y para los de un número mayor, que solo da un fichero reparado después */
+    icc_perfil *de[];   /* por el número de su objeto */
 };
 
 static uint32_t icc_u32(const uint8_t *p) {
@@ -90,11 +104,167 @@ static bool icc_curva(const uint8_t *e, size_t l, float *t) {
     return true;
 }
 
-/* El perfil d para un espacio de n componentes; las curvas quedan en curva, y *distintas dice cuántas son. */
+static const double icc_a_rgb[3][3] = {{3.1338561, -1.6168667, -0.4906146}, {-0.9787684, 1.9161415, 0.0334540},
+                                       {0.0719453, -0.2289914, 1.4052427}}; /* de XYZ con blanco D50 */
+
+/* Tres curvas seguidas, cada una en un múltiplo de 4 bytes, de las que quedan l en e. */
+static bool icc_tres(const uint8_t *e, size_t l, float *t) {
+    static const int cuantos[5] = {1, 3, 4, 5, 7};
+    for (int c = 0; c < 3; c++) {
+        if (!icc_curva(e, l, t + c * (CAL_CURVA + 2))) return false;
+        size_t es = e[0] == 'c' ? 12 + 2 * (size_t)icc_u32(e + 8) : 12 + 4 * (size_t)cuantos[e[8] * 256 + e[9]];
+        es = (es + 3) & ~(size_t)3;
+        if (es > l) {
+            if (c < 2) return false;
+            es = l;
+        }
+        e += es;
+        l -= es;
+    }
+    return true;
+}
+
+/* Las tablas de un perfil de tres entradas, de su etiqueta e, de l bytes: curvas, tabla y, en las «mAB », matriz y más curvas.
+ * curvas: sitio para 9. */
+static bool icc_tablas_leer(const uint8_t *e, size_t l, float *curvas, struct kripta_icc_tablas *t) {
+    memset(t, 0, sizeof(*t));
+    if (l < 32 || e[8] != 3 || e[9] != 3) return false;
+    if (memcmp(e, "mft1", 4) == 0 || memcmp(e, "mft2", 4) == 0) {
+        t->ancho = e[3] == '1' ? 1 : 2;
+        const size_t cab = t->ancho == 1 ? 48 : 52, g = e[10];
+        if (l < cab || g < 2) return false;
+        t->n_entra = t->ancho == 1 ? 256 : e[48] * 256 + e[49];
+        t->n_sale = t->ancho == 1 ? 256 : e[50] * 256 + e[51];
+        if (t->n_entra < 2 || t->n_sale < 2) return false;
+        const size_t entra = 3 * (size_t)t->n_entra, nodos = 3 * g * g * g, sale = 3 * (size_t)t->n_sale;
+        if ((entra + nodos + sale) * (size_t)t->ancho > l - cab) return false;
+        t->entra = e + cab;
+        t->nodos = t->entra + entra * (size_t)t->ancho;
+        t->sale = t->nodos + nodos * (size_t)t->ancho;
+        for (int i = 0; i < 3; i++) t->lado[i] = (int)g;
+        return true;
+    }
+    if (memcmp(e, "mAB ", 4) != 0) return false;
+    const size_t b = icc_u32(e + 12), m = icc_u32(e + 16), cm = icc_u32(e + 20), n = icc_u32(e + 24), a = icc_u32(e + 28);
+    t->curvas = curvas;
+    if (!b || b > l || !icc_tres(e + b, l - b, curvas + 6 * (CAL_CURVA + 2))) return false;
+    t->hay_m = m != 0 && cm != 0;
+    if (t->hay_m) {
+        if (m > l || l - m < 48 || cm > l || !icc_tres(e + cm, l - cm, curvas + 3 * (CAL_CURVA + 2))) return false;
+        for (int i = 0; i < 12; i++) t->matriz[i] = (float)icc_fijo(e + m + 4 * (size_t)i);
+    }
+    if (a != 0 && n != 0) {
+        if (a > l || !icc_tres(e + a, l - a, curvas) || n > l || l - n < 20) return false;
+        size_t valores = 3;
+        for (int i = 0; i < 3; i++) {
+            t->lado[i] = e[n + (size_t)i];
+            if (t->lado[i] < 2) return false;
+            valores *= (size_t)t->lado[i];
+        }
+        t->ancho = e[n + 16];
+        if ((t->ancho != 1 && t->ancho != 2) || valores * (size_t)t->ancho > l - n - 20) return false;
+        t->nodos = e + n + 20;
+    }
+    return true;
+}
+
+static inline float icc_valor(const uint8_t *p, size_t i, int ancho) {
+    return ancho == 1 ? (float)p[i] / 255.0f : (float)(p[2 * i] << 8 | p[2 * i + 1]) / 65535.0f;
+}
+
+static inline float icc_tramo(const uint8_t *t, int n, int ancho, float x) {
+    const float s = bp_clampf(x, 0.0f, 1.0f) * (float)(n - 1);
+    const int j = s < (float)(n - 1) ? (int)s : n - 2;
+    const float a = icc_valor(t, (size_t)j, ancho);
+    return a + (icc_valor(t, (size_t)j + 1, ancho) - a) * (s - (float)j);
+}
+
+/* El color rgb, de 0 a 1, en el RGB lineal de la pantalla, sin recortar. */
+static void icc_tablas_lineal(const struct kripta_icc_tablas *t, const float rgb[3], float lineal[3]) {
+    enum { UNA = CAL_CURVA + 2 };
+    float v[3] = {rgb[0], rgb[1], rgb[2]};
+    if (t->nodos) {
+        size_t base = 0;
+        float f[3], w[3] = {0.0f, 0.0f, 0.0f};
+        const size_t salto[3] = {3 * (size_t)t->lado[1] * (size_t)t->lado[2], 3 * (size_t)t->lado[2], 3};
+        for (int i = 0; i < 3; i++) {
+            const float x = t->curvas ? kripta_cal_leer_tabla(t->curvas + i * UNA, CAL_CURVA, v[i])
+                                      : icc_tramo(t->entra + (size_t)i * (size_t)t->n_entra * (size_t)t->ancho, t->n_entra, t->ancho, v[i]);
+            const float s = x * (float)(t->lado[i] - 1);
+            const int j = s < (float)(t->lado[i] - 1) ? (int)s : t->lado[i] - 2;
+            f[i] = s - (float)j;
+            base += (size_t)j * salto[i];
+        }
+        for (int k = 0; k < 8; k++) {
+            const float p = (k & 1 ? f[0] : 1.0f - f[0]) * (k & 2 ? f[1] : 1.0f - f[1]) * (k & 4 ? f[2] : 1.0f - f[2]);
+            const size_t en = base + (k & 1 ? salto[0] : 0) + (k & 2 ? salto[1] : 0) + (k & 4 ? salto[2] : 0);
+            for (int q = 0; q < 3; q++) w[q] += p * icc_valor(t->nodos, en + (size_t)q, t->ancho);
+        }
+        memcpy(v, w, sizeof(w));
+    }
+    if (t->hay_m) {
+        float w[3];
+        for (int i = 0; i < 3; i++) w[i] = kripta_cal_leer_tabla(t->curvas + (3 + i) * UNA, CAL_CURVA, v[i]);
+        for (int i = 0; i < 3; i++)
+            v[i] = t->matriz[3 * i] * w[0] + t->matriz[3 * i + 1] * w[1] + t->matriz[3 * i + 2] * w[2] + t->matriz[9 + i];
+    }
+    for (int i = 0; i < 3; i++)
+        v[i] = t->curvas ? kripta_cal_leer_tabla(t->curvas + (6 + i) * UNA, CAL_CURVA, v[i])
+                         : icc_tramo(t->sale + (size_t)i * (size_t)t->n_sale * (size_t)t->ancho, t->n_sale, t->ancho, v[i]);
+    if (t->lab) {
+        static const float d50[3] = {0.9642f, 1.0f, 0.8249f};
+        const float y = (t->luz * v[0] + 16.0f) / 116.0f;
+        const float g[3] = {y + (t->tinte * v[1] - 128.0f) / 500.0f, y, y - (t->tinte * v[2] - 128.0f) / 200.0f};
+        for (int q = 0; q < 3; q++)
+            v[q] = d50[q] * (g[q] > 6.0f / 29.0f ? g[q] * g[q] * g[q] : (g[q] - 4.0f / 29.0f) * (108.0f / 841.0f));
+    } else {
+        for (int q = 0; q < 3; q++) v[q] *= 65535.0f / 32768.0f;
+    }
+    for (int q = 0; q < 3; q++)
+        lineal[q] = (float)icc_a_rgb[q][0] * v[0] + (float)icc_a_rgb[q][1] * v[1] + (float)icc_a_rgb[q][2] * v[2];
+}
+
+/* El perfil RGB d, si lleva tablas que se entienden, listo para guardar, de `bytes`; NULL si no, o si ocupa más de tope. */
+static icc_perfil *icc_de_tablas(const uint8_t *d, size_t largo, size_t tope, size_t *bytes) {
+    size_t l;
+    const bool lab = memcmp(d + 20, "Lab ", 4) == 0;
+    if (!lab && memcmp(d + 20, "XYZ ", 4) != 0) return NULL;
+    const uint8_t *e = icc_etiqueta(d, largo, "A2B1", &l);
+    if (!e) e = icc_etiqueta(d, largo, "A2B0", &l);
+    const size_t las = 9u * (CAL_CURVA + 2) * sizeof(float);
+    float *curvas = e ? (float *)calloc(1, las) : NULL;
+    struct kripta_icc_tablas t;
+    icc_perfil *p = NULL;
+    if (curvas && icc_tablas_leer(e, l, curvas, &t)) {
+        t.lab = lab; /* en lut16, 100 es FF00 y el cero de a y b, 8000 (10.10); en las demás, 100 es el máximo y el cero, 128 de 255 */
+        t.luz = !t.curvas && t.ancho == 2 ? 100.0f * 65535.0f / 65280.0f : 100.0f;
+        t.tinte = !t.curvas && t.ancho == 2 ? 65535.0f / 256.0f : 255.0f;
+        const size_t nodos = t.nodos ? 3 * (size_t)t.lado[0] * (size_t)t.lado[1] * (size_t)t.lado[2] : 0;
+        const size_t lc = t.curvas ? las : 0, crudo = (nodos + 3 * (size_t)t.n_entra + 3 * (size_t)t.n_sale) * (size_t)t.ancho;
+        *bytes = sizeof(*p) + sizeof(t) + lc + crudo;
+        p = *bytes <= tope ? (icc_perfil *)malloc(*bytes) : NULL;
+        if (p) {
+            memset(&p->cal, 0, sizeof(p->cal));
+            struct kripta_icc_tablas *q = (struct kripta_icc_tablas *)(void *)p->curva;
+            uint8_t *resto = (uint8_t *)(q + 1);
+            memcpy(resto, curvas, lc);
+            if (t.curvas) t.curvas = (const float *)(const void *)resto;
+            if (crudo) memcpy(resto + lc, t.curvas ? t.nodos : t.entra, crudo);
+            if (t.nodos) t.nodos = resto + lc + 3 * (size_t)t.n_entra * (size_t)t.ancho;
+            t.entra = resto + lc;
+            t.sale = resto + lc + (3 * (size_t)t.n_entra + nodos) * (size_t)t.ancho;
+            *q = t;
+            p->cal.tablas = q;
+        }
+    }
+    free(curvas);
+    return p;
+}
+
+/* El perfil d, que vale (icc_vale), para un espacio de n componentes; las curvas quedan en curva, y *distintas dice cuántas son. */
 static bool icc_leer(const uint8_t *d, size_t largo, int n, float *curva, int *distintas, kripta_cal *cal) {
     size_t l;
-    if (largo < 132 || memcmp(d + 36, "acsp", 4) != 0 || memcmp(d + 16, n == 1 ? "GRAY" : "RGB ", 4) != 0 ||
-        memcmp(d + 20, "XYZ ", 4) != 0 || icc_etiqueta(d, largo, "A2B0", &l)) return false;
+    if (memcmp(d + 20, "XYZ ", 4) != 0) return false;
     cal->gris = n == 1;
     if (n == 1) {
         const uint8_t *e = icc_etiqueta(d, largo, "kTRC", &l);
@@ -102,8 +272,6 @@ static bool icc_leer(const uint8_t *d, size_t largo, int n, float *curva, int *d
         return e && icc_curva(e, l, curva);
     }
     static const char *const color[3] = {"rXYZ", "gXYZ", "bXYZ"}, *const trc[3] = {"rTRC", "gTRC", "bTRC"};
-    static const double a_rgb[3][3] = {{3.1338561, -1.6168667, -0.4906146}, {-0.9787684, 1.9161415, 0.0334540},
-                                       {0.0719453, -0.2289914, 1.4052427}}; /* de XYZ con blanco D50 */
     const uint8_t *e[3];
     size_t le[3];
     for (int c = 0; c < 3; c++) {
@@ -111,13 +279,19 @@ static bool icc_leer(const uint8_t *d, size_t largo, int n, float *curva, int *d
         e[c] = icc_etiqueta(d, largo, trc[c], &le[c]);
         if (!x || l < 20 || !e[c]) return false;
         for (int i = 0; i < 3; i++)
-            cal->m[i][c] = (float)(a_rgb[i][0] * icc_fijo(x + 8) + a_rgb[i][1] * icc_fijo(x + 12) + a_rgb[i][2] * icc_fijo(x + 16));
+            cal->m[i][c] = (float)(icc_a_rgb[i][0] * icc_fijo(x + 8) + icc_a_rgb[i][1] * icc_fijo(x + 12) +
+                                   icc_a_rgb[i][2] * icc_fijo(x + 16));
     }
     const bool una = le[0] == le[1] && le[0] == le[2] && memcmp(e[0], e[1], le[0]) == 0 && memcmp(e[0], e[2], le[0]) == 0;
     *distintas = una ? 1 : 3;
     for (int c = 0; c < *distintas; c++)
         if (!icc_curva(e[c], le[c], curva + c * (CAL_CURVA + 2))) return false;
     return true;
+}
+
+static bool icc_con_tablas(const uint8_t *d, size_t largo) {
+    size_t l;
+    return icc_etiqueta(d, largo, "A2B1", &l) || icc_etiqueta(d, largo, "A2B0", &l);
 }
 
 /* Si da los colores de sRGB, a menos de dos niveles de 8 bits: es el espacio de la pantalla. */
@@ -137,34 +311,67 @@ static bool icc_es_srgb(const kripta_cal *cal) {
     return true;
 }
 
+static bool icc_vale(const uint8_t *d, size_t largo, int n) {
+    return largo >= 132 && memcmp(d + 36, "acsp", 4) == 0 && memcmp(d + 16, n == 1 ? "GRAY" : "RGB ", 4) == 0;
+}
+
+/* Los bytes del perfil del flujo s, con una cuenta aparte que da siempre lo mismo; NULL si no se puede o es muy grande. */
+static uint8_t *icc_bytes(bp_doc *doc, bp_arena *arena, const bp_val *s, size_t *largo) {
+    if (s->u.stream.data_len > ICC_FLUJO) return NULL;
+    const int64_t cabe = ICC_SUELTOS + (int64_t)ICC_VECES * (int64_t)s->u.stream.data_len, de = bp_dec_para(doc, cabe < ICC_PERFIL ? cabe : ICC_PERFIL);
+    bp_cuenta aparte = {.dec_pagina = de}, *const fuera = bp_cuenta_abrir(&aparte);
+    uint8_t *d = bp_decode_stream(doc, arena, s, largo);
+    bp_cuenta_abrir(fuera);
+    aparte.dec_pagina -= de;
+    bp_dec_cobrar(doc, &aparte);
+    return d;
+}
+
 /* Lee el perfil del flujo s y lo guarda. Con doc->icc_mu. */
 static const icc_perfil *icc_nuevo(bp_doc *doc, bp_arena *arena, const bp_val *s, int n) {
     struct kripta_icc *t = doc->icc;
-    if (!t) t = (struct kripta_icc *)calloc(1, sizeof(*t));
+    if (!t) {
+        const int n_obj = doc->xref_cap > 0 ? doc->xref_cap : 0;
+        t = (struct kripta_icc *)calloc(1, sizeof(*t) + (size_t)n_obj * sizeof(t->de[0]));
+        if (t) t->n = n_obj;
+    }
     float *curva = (float *)malloc(3u * (CAL_CURVA + 2) * sizeof(float));
     icc_perfil *p = NULL;
     if (t && curva) {
         kripta_cal cal;
         memset(&cal, 0, sizeof(cal));
-        size_t largo = 0;
+        size_t largo = 0, bytes = 0;
         int distintas = 1;
-        uint8_t *d = t->bytes < ICC_TOPE && s->u.stream.data_len <= ICC_FLUJO ? bp_decode_stream(doc, arena, s, &largo) : NULL;
-        if (d && icc_leer(d, largo, n, curva, &distintas, &cal)) {
+        uint8_t *d = icc_bytes(doc, arena, s, &largo);
+        const bool vale = d && icc_vale(d, largo, n);
+        const size_t tope = ICC_TOPE + 4 * doc->data_len, queda = t->bytes < tope ? tope - t->bytes : 0;
+        const size_t suyo = ICC_SUELTOS + (size_t)ICC_VECES * s->u.stream.data_len;
+        if (vale && n == 3) p = icc_de_tablas(d, largo, suyo < queda ? suyo : queda, &bytes);
+        if (p) {
+            p->cal.hay = true;
+            if (icc_es_srgb(&p->cal)) {
+                free(p);
+                p = NULL;
+            } else {
+                t->bytes += bytes;
+            }
+        } else if (vale && queda > 0 && !icc_con_tablas(d, largo) && icc_leer(d, largo, n, curva, &distintas, &cal)) {
             for (int c = 0; c < 3; c++) cal.curva[c] = curva + (distintas == 3 ? c : 0) * (CAL_CURVA + 2);
             cal.hay = !icc_es_srgb(&cal);
         }
         free(d);
         const size_t lc = cal.hay ? (size_t)distintas * (CAL_CURVA + 2) * sizeof(float) : 0;
-        p = (icc_perfil *)malloc(sizeof(*p) + lc);
-        if (p) {
+        if (!p && (p = (icc_perfil *)malloc(sizeof(*p) + lc))) {
             memcpy(p->curva, curva, lc);
             for (int c = 0; c < 3; c++) cal.curva[c] = cal.hay ? p->curva + (distintas == 3 ? c : 0) * (CAL_CURVA + 2) : NULL;
             p->cal = cal;
-            p->obj = s->u.stream.obj_num;
             t->bytes += sizeof(*p) + lc;
-            icc_perfil **cubo = &t->cubo[(unsigned)p->obj % ICC_CUBOS];
-            p->sig = *cubo;
-            __atomic_store_n(cubo, p, __ATOMIC_RELEASE);
+        }
+        if (p) {
+            p->obj = s->u.stream.obj_num;
+            p->sig = t->todos;
+            __atomic_store_n(&t->todos, p, __ATOMIC_RELEASE);
+            if (p->obj < t->n) __atomic_store_n(&t->de[p->obj], p, __ATOMIC_RELEASE);
         }
     }
     free(curva);
@@ -173,7 +380,9 @@ static const icc_perfil *icc_nuevo(bp_doc *doc, bp_arena *arena, const bp_val *s
 }
 
 static const icc_perfil *icc_buscar(const struct kripta_icc *t, int obj) {
-    const icc_perfil *p = t ? __atomic_load_n(&t->cubo[(unsigned)obj % ICC_CUBOS], __ATOMIC_ACQUIRE) : NULL;
+    if (!t || obj < 0) return NULL;
+    if (obj < t->n) return __atomic_load_n(&t->de[obj], __ATOMIC_ACQUIRE);
+    const icc_perfil *p = __atomic_load_n(&t->todos, __ATOMIC_ACQUIRE);
     while (p && p->obj != obj) p = p->sig;
     return p;
 }
@@ -190,7 +399,7 @@ const kripta_cal *kripta_icc_cal(bp_doc *doc, bp_arena *arena, const bp_val *cs)
     const int n = (int)bp_val_int(bp_dict_get_resolved(doc, arena, s->u.stream.dict, "N"), 3);
     if (n != 1 && n != 3) return NULL;
     const icc_perfil *p = icc_buscar(__atomic_load_n(&doc->icc, __ATOMIC_ACQUIRE), s->u.stream.obj_num);
-    if (!p) {
+    if (!p && !bp_dec_agotada(doc)) { /* si lo está, esta página se queda sin él, y las demás lo leerán */
         pthread_mutex_lock(&doc->icc_mu);
         p = icc_buscar(doc->icc, s->u.stream.obj_num);
         if (!p) p = icc_nuevo(doc, arena, s, n);
@@ -200,11 +409,9 @@ const kripta_cal *kripta_icc_cal(bp_doc *doc, bp_arena *arena, const bp_val *cs)
 }
 
 void kripta_icc_liberar(struct kripta_icc *t) {
-    for (int i = 0; t && i < ICC_CUBOS; i++) {
-        for (icc_perfil *p = t->cubo[i], *sig; p; p = sig) {
-            sig = p->sig;
-            free(p);
-        }
+    for (icc_perfil *p = t ? t->todos : NULL, *sig; p; p = sig) {
+        sig = p->sig;
+        free(p);
     }
     free(t);
 }

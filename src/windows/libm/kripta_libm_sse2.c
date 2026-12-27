@@ -1,6 +1,6 @@
 /* Copyright (c) 2026 Kripta Studios
  * SPDX-License-Identifier: AGPL-3.0-only */
-/* KX: las de Arm sin FMA, para procesadores que no lo tienen, y las tablas de las dos variantes. */
+/* KX: las de Arm y el seno de glibc sin FMA, para procesadores que no lo tienen, y las tablas de las dos variantes. */
 #define KW_VARIANTE _sse2
 #include "libm.h"
 
@@ -51,6 +51,9 @@
 #define checkint kw_checkint_powf
 #define zeroinfnan kw_zeroinfnan_powf
 #include "powf.c"
+
+#include "kw_limpia.h"
+#include "sin.c"
 
 #include "kw_limpia.h"
 #include "exp_data.c"

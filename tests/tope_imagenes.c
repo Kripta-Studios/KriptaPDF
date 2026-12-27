@@ -5,7 +5,7 @@
  * pequeña o entre dos filtros, no se infla cada vez que se pinta. Una página agotada por otras imágenes sigue pintando las
  * Flate, aunque traigan una fila de más. Y de una ASCII85 y Flate no se cuenta dos veces lo que da,
  * pero sí lo que da ASCII85 si Flate no saca nada; lo
- * que lee uno roto detrás de Crypt, no. Sale con 0 si todo va bien. */
+ * que lee uno roto detrás de Crypt, no. Con varios hilos, que pintan por franjas, se cuenta lo mismo que con uno. Sale con 0 si todo va bien. */
 #include <time.h>
 #include <zlib.h>
 
@@ -214,6 +214,74 @@ static double a85_sin_flate(int veces) {
     return t;
 }
 
+/* Una página de w x h pinta lo mismo con 1 hilo y con 4. /R es una imagen de 64 x 48 cuyo primer filtro da 200 MB: caben diez en
+ * la página. /P, una de dos colores con los datos de /R de paleta; solo entra en la lista a su tamaño. /G, un grupo tan grande
+ * como la página. */
+static void como_con_uno(const char *que, int w, int h, const char *pagina) {
+    enum { LARGO = 200 << 20, FILAS = 24 };
+    uint8_t *llano = (uint8_t *)calloc(LARGO, 1);
+    uLongf n = compressBound(LARGO);
+    uint8_t *z = (uint8_t *)malloc(n);
+    if (!llano || !z) exit(2);
+    for (int i = 0; i < FILAS; i++) { /* RunLength: 128 veces el mismo byte */
+        llano[2 * i] = 129;
+        llano[2 * i + 1] = (uint8_t)(250 - 10 * i); /* sin paleta sale negro */
+    }
+    llano[2 * FILAS] = 128;
+    if (compress2(z, &n, llano, LARGO, 1) != Z_OK) exit(2);
+    free(llano);
+    pdf p = {0};
+    pdf_arbol(&p, 1, 3, 1);
+    pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] /Contents 4 0 R /Resources << /XObject << /R 5 0 R /G 6 0 R /P 7 0 R >> "
+                   "/ExtGState << /A << /ca .5 >> /N << /ca 0 >> >> >> >>", w, h);
+    pdf_contenido(&p, pagina);
+    pdf_flujo(&p, z, n, "/Type /XObject /Subtype /Image /Width 64 /Height 48 /ColorSpace /DeviceGray"
+                        " /BitsPerComponent 8 /Filter [/FlateDecode /RunLengthDecode]");
+    free(z);
+    pdf_flujo(&p, "0 .5 1 rg 10 10 4000 4000 re f", 30, "/Type /XObject /Subtype /Form /BBox [0 0 %d %d] /Group << /S /Transparency >>", w, h);
+    uint8_t puntos[8 * 48];
+    for (size_t i = 0; i < sizeof(puntos); i++) puntos[i] = (uint8_t)(i * 37u);
+    pdf_flujo(&p, puntos, sizeof(puntos), "/Type /XObject /Subtype /Image /Width 64 /Height 48 /ColorSpace [/Indexed /DeviceGray 255 5 0 R]"
+                                          " /BitsPerComponent 1");
+    pdf_acabar(&p);
+    const size_t px = (size_t)w * (size_t)h * 4u;
+    uint8_t *v[2] = {(uint8_t *)malloc(px), (uint8_t *)malloc(px)};
+    for (int k = 0; k < 2 && v[0] && v[1]; k++) {
+        bp_doc *d = pdf_abrir(&p);
+        dibujar(d, 0, w, h, k ? 4 : 1, v[k]);
+        bp_close(d);
+    }
+    COMPROBAR(v[0] && v[1] && memcmp(v[0], v[1], px) == 0, "%s: distinto con 4 hilos", que);
+    free(v[0]);
+    free(v[1]);
+    pdf_liberar(&p);
+}
+
+/* Lo que se descodifica cuenta igual si la página se pinta por franjas: también lo que tapa un recorte grande, y una sola vez. */
+static void por_franjas(void) {
+    texto t = {0};
+    poner(&t, "q 5 5 600 500 re W n\n");
+    for (int i = 0; i < 11; i++) poner(&t, "q 60 0 0 60 640 550 cm /R Do Q\n");
+    poner(&t, "Q q 300 0 0 250 20 20 cm /R Do Q\n");
+    como_con_uno("imágenes tapadas por un recorte", 700, 640, t.b);
+    free(t.b);
+    t = (texto){0};
+    poner(&t, "q /A gs /G Do Q\n");
+    for (int i = 0; i < 9; i++) poner(&t, "q 600 0 0 600 %d 100 cm /R Do Q\n", 20 * i);
+    poner(&t, "q 1000 0 0 900 100 2000 cm /R Do Q\n");
+    como_con_uno("imágenes que no caben en la lista", 4096, 4095, t.b);
+    free(t.b);
+    t = (texto){0};
+    for (int i = 0; i < 7; i++) poner(&t, "q 64 0 0 48 %d 550 cm /P Do Q\n", 90 * i);
+    como_con_uno("imágenes con una paleta grande", 700, 640, t.b);
+    t.n = 0;
+    poner(&t, "q /N gs\n");
+    for (int i = 0; i < 11; i++) poner(&t, "q 64 0 0 48 %d 400 cm /P Do Q\n", 50 * i);
+    poner(&t, "Q q 64 0 0 48 20 20 cm /P Do Q\n");
+    como_con_uno("imágenes que no se ven", 700, 640, t.b);
+    free(t.b);
+}
+
 int main(void) {
     pdf p = {0};
     pdf_arbol(&p, 2, 3, 1);
@@ -267,5 +335,6 @@ int main(void) {
     tras_agotar();
     tras_crypt();
     a85_y_flate();
+    por_franjas();
     return resultado("tope_imagenes");
 }

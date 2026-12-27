@@ -22,10 +22,18 @@
  *     simbólica y haya /Encoding, salvo el código al que /Differences llama .notdef; y las de plataforma 0, que son
  *     Unicode, con /Encoding y sin él, pero no una que no da ningún glifo de los corrientes. Con una (1,0) además, el código
  *     de un carácter que no está no se busca en ella.
+ * 14. Una TrueType simbólica con (3,0) y con nombres en /Differences: manda el código (9.6.6.4). Por el nombre saldría de la
+ *     (1,0) otro glifo, uno vacío.
+ * 15. Letras japonesas sin incrustar: salen de la cara japonesa, por la colección de sus CID (Japan1) o, si no la dicen, por
+ *     lo que diga /ToUnicode; una fuente que solo lleva a letras latinas no la usa. También los CID que el CMap horizontal de
+ *     UTF-16 no menciona: las formas verticales y los que solo están en el de UCS-2.
+ * 16. Una CIDFontType2 sin incrustar, de colección Identity y sin /ToUnicode, o con uno que no dice nada de ese código: el CID es
+ *     el número del glifo en la cara que se llama como ella, y en Arial, el que tiene en Arial aunque la cara numere de otra
+ *     forma. Nada, si la cara es otra, si la colección no es ésa, si hay /CIDToGIDMap o si no hay tal glifo.
  * Cada página, igual con 1 y con 8 hilos. Sale con 0 si todo va bien. */
 #include "prueba.h"
 
-enum { LADO = 100, NPAG = 26 };
+enum { LADO = 100, NPAG = 27 };
 
 static void be(texto *t, unsigned v, int bytes) {
     for (int i = bytes - 1; i >= 0; i--) anadir(t, &(uint8_t){(uint8_t)(v >> (8 * i))}, 1);
@@ -33,12 +41,15 @@ static void be(texto *t, unsigned v, int bytes) {
 
 /* La TrueType: el glifo 1, la caja, con el nombre «greater»; el 2, compuesto de él, con el nombre «question». Sin
  * 'cmap', o con una subtabla de esa plataforma y codificación que lleva a la caja el carácter «primero» y a nada el
- * siguiente; con otra, la (1,0), si es romana, que lleva a la caja el código C1. En la cabecera, la caja del 2 empieza en 300 y su margen es 0. */
+ * siguiente; con otra, la (1,0), si es romana, que lleva a la caja el código C1 y al glifo 3, vacío, el C2. En la cabecera, la caja del 2 empieza en 300 y su margen es 0.
+ * Si «primero» pasa de 16 bits son dos caracteres, el menor en los de abajo, y los dos llevan a la caja. Con `con_vert`, el menor
+ * lleva al glifo 3, y en vertical ése se cambia por la caja: 'GSUB', con la sustitución detrás de una de extensión. */
+static bool con_vert;
 static texto truetype(bool cabecera_rota, unsigned plataforma, unsigned codificacion, unsigned primero,
                       bool romana) {
-    static const char *const nombres[] = {"glyf", "head", "hhea", "hmtx", "loca", "maxp", "post", "cmap"};
+    static const char *const nombres[] = {"glyf", "head", "hhea", "hmtx", "loca", "maxp", "post", "cmap", "GSUB"};
     enum { MAX = sizeof(nombres) / sizeof(nombres[0]) };
-    const int N = primero ? MAX : MAX - 1;
+    const int N = primero ? MAX - !con_vert : MAX - 2;
     texto tabla[MAX] = {{0}};
     texto *glyf = &tabla[0], *head = &tabla[1], *hhea = &tabla[2], *hmtx = &tabla[3], *loca = &tabla[4];
     texto *maxp = &tabla[5], *post = &tabla[6];
@@ -52,8 +63,8 @@ static texto truetype(bool cabecera_rota, unsigned plataforma, unsigned codifica
     const unsigned fin1 = (unsigned)glyf->n;
     static const unsigned compuesto[] = {0xFFFF, 300, 0, 800, 1000, 0x0202, 1, 0}; /* USE_MY_METRICS, el glifo 1 */
     for (int i = 0; i < 8; i++) be(glyf, compuesto[i], 2);
-    const unsigned fines[] = {0, 0, fin1, (unsigned)glyf->n};
-    for (int i = 0; i < 4; i++) be(loca, fines[i], 4);
+    const unsigned fines[] = {0, 0, fin1, (unsigned)glyf->n, (unsigned)glyf->n};
+    for (int i = 0; i < 5; i++) be(loca, fines[i], 4);
     be(head, 0x00010000u, 4);
     be(head, 0, 4);
     be(head, 0, 4);
@@ -66,15 +77,27 @@ static texto truetype(bool cabecera_rota, unsigned plataforma, unsigned codifica
     be(hhea, 3, 2);
     for (int i = 0; i < 3; i++) be(hmtx, 1000u << 16, 4);
     be(maxp, 0x00010000u, 4);
-    be(maxp, 3, 2);
+    be(maxp, 4, 2);
     for (int i = 0; i < 13; i++) be(maxp, 0, 2);
     be(post, 0x00020000u, 4);
     for (int i = 0; i < 7; i++) be(post, 0, 4);
-    static const unsigned indices[] = {3, 0, 33, 34}; /* tres glifos: .notdef, greater y question */
-    for (int i = 0; i < 4; i++) be(post, indices[i], 2);
+    static const unsigned indices[] = {4, 0, 33, 34, 1}; /* cuatro glifos: .notdef, greater, question y .null */
+    for (int i = 0; i < 5; i++) be(post, indices[i], 2);
     const unsigned cmap[] = {0, 1, plataforma, codificacion, 0, 12, 6, 14, 0, primero, 2, 1, 0}; /* de formato 6 */
-    const unsigned otra[] = {0, 2, plataforma, codificacion, 0, 20, 1, 0, 0, 34, 6, 14, 0, primero, 2, 1, 0, 6, 14, 0, 0xC1, 2, 1, 0};
+    const unsigned otra[] = {0, 2, plataforma, codificacion, 0, 20, 1, 0, 0, 34, 6, 14, 0, primero, 2, 1, 0, 6, 14, 0, 0xC1, 2, 1, 3};
     for (int i = 0; primero && i < (romana ? 24 : 13); i++) be(&tabla[7], romana ? otra[i] : cmap[i], 2);
+
+    if (primero > 0xFFFFu) { /* de formato 4, con un tramo para cada uno */
+        const unsigned a = primero & 0xFFFFu, b = primero >> 16;
+        const unsigned dos[] = {0, 1, plataforma, codificacion, 0, 12, 4, 40, 0, 6, 4, 1, 2, a, b, 0xFFFF, 0, a, b, 0xFFFF,
+                                ((con_vert ? 3 : 1) - a) & 0xFFFFu, (1 - b) & 0xFFFFu, 1, 0, 0, 0};
+        tabla[7].n = 0;
+        for (int i = 0; i < 26; i++) be(&tabla[7], dos[i], 2);
+    }
+
+    static const unsigned gsub[] = {1, 0, 0, 10, 24, 1, 0x7665, 0x7274, 8, 0, 1, 0,        /* un rasgo, 'vert' */
+                                    1, 4, 7, 0, 1, 8, 1, 1, 0, 8, 2, 8, 1, 1, 2, 1, 3, 3, 0}; /* el 3 (tramo 3 a 3), por el 1 */
+    for (int i = 0; con_vert && i < 31; i++) be(&tabla[8], gsub[i], 2);
 
     texto t = {0};
     be(&t, 0x00010000u, 4);
@@ -177,6 +200,7 @@ static pdf pdf_de_prueba(void) {
         {"\\301", "/TrueType /BaseFont /Caja /Encoding /WinAnsiEncoding", 23},
         {"\\001", "/TrueType /BaseFont /Caja", 25},
         {"\\001", "/TrueType /BaseFont /Caja", 27},
+        {"A", "/TrueType /BaseFont /Caja /Encoding << /BaseEncoding /WinAnsiEncoding /Differences [65 /logicalnot] >>", 29},
     };
     enum { D = 3 + 3 * NPAG }; /* primer descriptor */
     pdf p = {0};
@@ -223,10 +247,10 @@ static pdf pdf_de_prueba(void) {
                    "/CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> >>", D + 11, D + 14);
     pdf_flujo(&p, "\0\0\0\0\0\0\0\0\0\0\0\2", 12, "%s", "");
     pdf_flujo(&p, cff, n, "%s", "");
-    static const unsigned cmap[][3] = {{3, 0, 0xF041}, {0, 1, 'A'}, {0, 6, 'A'}, {3, 0, 0xF041}, {0, 3, 0x3000}, {0, 3, 0x0410}};
-    for (int k = 0; k < 6; k++) {
-        texto t = truetype(false, cmap[k][0], cmap[k][1], cmap[k][2], k == 3);
-        pdf_objeto(&p, "<< /Type /FontDescriptor /FontName /Caja /Flags 32 /FontFile2 %d 0 R >>", D + 17 + 2 * k);
+    static const unsigned cmap[][3] = {{3, 0, 0xF041}, {0, 1, 'A'}, {0, 6, 'A'}, {3, 0, 0xF041}, {0, 3, 0x3000}, {0, 3, 0x0410}, {3, 0, 0xF041}};
+    for (int k = 0; k < 7; k++) {
+        texto t = truetype(false, cmap[k][0], cmap[k][1], cmap[k][2], k == 3 || k == 6);
+        pdf_objeto(&p, "<< /Type /FontDescriptor /FontName /Caja /Flags %d /FontFile2 %d 0 R >>", k == 6 ? 4 : 32, D + 17 + 2 * k);
         pdf_flujo(&p, t.b, t.n, "/Length1 %zu", t.n);
         free(t.b);
     }
@@ -287,6 +311,222 @@ static void sin_incrustar(void) {
     for (int i = 0; i < NF; i++) remove(ficheros[i]);
 }
 
+/* Una colección con esas dos caras: el índice y las dos fuentes, con sus tablas contadas desde el principio del fichero. */
+static texto coleccion(texto a, texto b) {
+    texto t = {0};
+    const unsigned base[2] = {20, 20 + (unsigned)a.n};
+    anadir(&t, "ttcf", 4);
+    be(&t, 0x00010000u, 4);
+    be(&t, 2, 4);
+    for (int i = 0; i < 2; i++) be(&t, base[i], 4);
+    anadir(&t, a.b, a.n);
+    anadir(&t, b.b, b.n);
+    for (int i = 0; i < 2; i++) {
+        uint8_t *f = (uint8_t *)t.b + base[i];
+        for (int k = 0; k < f[5]; k++) {
+            uint8_t *q = f + 12 + 16 * k + 8;
+            const unsigned v = ((unsigned)q[0] << 24 | (unsigned)q[1] << 16 | (unsigned)q[2] << 8 | q[3]) + base[i];
+            for (int j = 0; j < 4; j++) q[j] = (uint8_t)(v >> (24 - 8 * j));
+        }
+    }
+    free(a.b);
+    free(b.b);
+    return t;
+}
+
+/* Los ficheros de las japonesas. En Windows fopen no entiende UTF-8: con el nombre de las suyas. */
+#ifdef _WIN32
+#define JAPONESA "YuGothR.ttc"
+#define MINCHO "msmincho.ttc"
+#else
+#define JAPONESA "ヒラギノ角ゴシック W3.ttc"
+#define MINCHO "ヒラギノ明朝 ProN.ttc"
+#endif
+
+/* Las de Asia oriental, en la carpeta de trabajo: la caja es cada uno de los caracteres de su fichero, que se llama como una
+ * de las caras del sistema. */
+static void asia_sin_incrustar(void) {
+    static const struct {
+        const char *nombre;
+        unsigned caracteres, segunda; /* si hay segunda, colección: con estos en la cara 0 y ese en la 1 */
+    } ficheros[] = {
+        {JAPONESA, 0x30420041, 0},
+        {MINCHO, 0x30443042, 0}, /* las hiraganas A e I */
+        {"STHeiti Light.ttc", 0x0041, 0x752856FD},
+        {"msjh.ttc", 0x570B2550, 0},
+        {"AppleSDGothicNeo.ttc", 0xD55C3001, 0},
+        {"Arial.ttf", 0x0041, 0},
+        {"arial.ttf", 0x0041, 0},
+        {"LiberationSans-Regular.ttf", 0x0041, 0},
+    };
+    static const char fila[] = "3 beginbfrange <0000> <00FF> <0000> <3000> <30FF> <3000> <AC00> <ACFF> <AC00> endbfrange";
+    static const struct {
+        const char *fuente, *codificacion, *orden, *cadena, *a_unicode;
+    } pag[] = {
+        {"MS-Gothic", "UniJIS-UTF16-H", "Japan1", "3042", NULL},
+        {"MS-Gothic", "90ms-RKSJ-H", "Japan1", "82A0", NULL},
+        {"MS-Gothic", "Identity-H", "Identity", "0007", "1 beginbfchar <0007> <3042> endbfchar"},
+        {"MS-Gothic", "Identity-H", "Identity", "0007", "1 beginbfchar <0007> <0041> endbfchar"},
+        {"MS-Gothic", "90ms-RKSJ-H", "Japan1", "41", NULL},      /* de media anchura */
+        {"ArialMT", "Identity-H", "Identity", "0041", fila},     /* filas enteras: no es coreana */
+        {"HeiseiMin-W3", "UniJIS-UTF16-H", "Japan1", "3044", NULL}, /* solo está en la que lleva serifa */
+        {"SimHei", "UniGB-UTF16-H", "GB1", "56FD", NULL},        /* en la segunda cara de la colección */
+        {"MHei", "UniCNS-UTF16-H", "CNS1", "570B", NULL},        /* la primera colección no la tiene; la siguiente, sí */
+        {"MHei", "UniCNS-UCS2-H", "CNS1", "2550", NULL},         /* su CID no está en UniCNS-UTF16-H */
+        {"HYGoThic", "Identity-H", "Korea1", "1F78", NULL},      /* la coma, en su forma vertical ('vert') */
+        {"SimHei", "UniGB-UTF16-H", "GB1", "7528", NULL},        /* su CID es también el del radical 2F64 */
+    };
+    enum { N = sizeof(pag) / sizeof(pag[0]), NF = sizeof(ficheros) / sizeof(ficheros[0]) };
+    for (int i = 0; i < NF; i++) {
+        con_vert = strncmp(ficheros[i].nombre, "Apple", 5) == 0;
+        texto t = truetype(false, 3, 1, ficheros[i].caracteres, false);
+        con_vert = false;
+        if (ficheros[i].segunda) t = coleccion(t, truetype(false, 3, 1, ficheros[i].segunda, false));
+        FILE *f = fopen(ficheros[i].nombre, "wb");
+        COMPROBAR(f && fwrite(t.b, 1, t.n, f) == t.n, "no se puede escribir %s", ficheros[i].nombre);
+        if (f) fclose(f);
+        free(t.b);
+    }
+    pdf p = {0};
+    pdf_arbol(&p, N, 3, 5);
+    for (int i = 0; i < N; i++) {
+        char c[256];
+        snprintf(c, sizeof(c), "BT /F1 100 Tf <%s> Tj ET", pag[i].cadena);
+        pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents %d 0 R"
+                       " /Resources << /Font << /F1 %d 0 R >> >> >>", 4 + 5 * i, 5 + 5 * i);
+        pdf_contenido(&p, c);
+        pdf_objeto(&p, "<< /Type /Font /Subtype /Type0 /BaseFont /%s /Encoding /%s /DescendantFonts [%d 0 R]%s%.0d%s >>",
+                   pag[i].fuente, pag[i].codificacion, 6 + 5 * i, pag[i].a_unicode ? " /ToUnicode " : "",
+                   pag[i].a_unicode ? 7 + 5 * i : 0, pag[i].a_unicode ? " 0 R" : "");
+        pdf_objeto(&p, "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /%s /CIDSystemInfo << /Registry (Adobe)"
+                       " /Ordering (%s) /Supplement 2 >> >>", pag[i].fuente, pag[i].orden);
+        snprintf(c, sizeof(c), "1 begincodespacerange <0000> <FFFF> endcodespacerange %s",
+                 pag[i].a_unicode ? pag[i].a_unicode : "");
+        pdf_contenido(&p, c);
+    }
+    pdf_acabar(&p);
+    bp_doc *d = pdf_abrir(&p);
+    for (int i = 0; i < N; i++) {
+        static uint8_t px[LADO * LADO * 4];
+        bp_render_opts o;
+        memset(&o, 0, sizeof(o));
+        o.num_threads = 1;
+        o.font_dir = ".";
+        COMPROBAR(bp_render_page(d, i, LADO, LADO, &o, px) == 0, "bp_render_page de %s", pag[i].codificacion);
+        int tinta = 0;
+        for (int k = 0; k < LADO * LADO; k++) tinta += px[4 * k] < 128;
+        COMPROBAR(tinta == LADO * LADO / 2, "la página %d de Asia (%s) no es la caja (%d píxeles)", i + 1, pag[i].fuente, tinta);
+    }
+    bp_close(d);
+    pdf_liberar(&p);
+    for (int i = 0; i < NF; i++) remove(ficheros[i].nombre);
+}
+
+/* La caja es el glifo 1 y la letra A en todas las caras. */
+static void por_numero(void) {
+    static const char *const ficheros[] = {"Verdana.ttf", "Arial.ttf", "arial.ttf", "LiberationSans-Regular.ttf",
+                                           JAPONESA, "STHeiti Light.ttc"};
+    static const char suelto[] = "/ToUnicode 3 0 R", kana[] = "/ToUnicode 4 0 R", ideograma[] = "/ToUnicode 5 0 R",
+                      mapa[] = "/CIDToGIDMap 3 0 R";
+    static const struct {
+        const char *fuente, *orden, *cadena, *fd, *cidf;
+        bool caja;
+    } pag[] = {
+        {"Verdana", "Identity", "0001", "", "", true},
+        {"ABCDEF+Verdana", "Identity", "0001", suelto, "", true}, /* lleva el 0001 a una letra que la cara no tiene */
+        {"Verdana", "Identity", "0009", "", "", false},
+        {"Verdana", "UCS", "0001", "", "", false},
+        {"Verdana", "Identity", "0001", "", mapa, false},
+        {"Verdana", "Identity", "0001", "", "/W [1 [999]]", true}, /* la cara da 1000 */
+        {"Verdana", "Identity", "0001", "", "/W [1 [600]]", false}, /* no es el glifo del documento */
+        {"Verdana", "Identity", "0001", "", "/DW 600", false},
+        {"ArialMT", "Identity", "0024", "", "", true}, /* el 36 de Arial es la A */
+        {"ArialMT", "Identity", "0001", "", "", false},
+        {"ArialMT", "Identity", "FFFF", "", "", false},
+        {"Helvetica", "Identity", "0024", "", "", false},
+        {"NoEsta", "Identity", "0001", "", "", false},
+        {"ArialMT", "Identity", "0400", kana, "", true}, /* por /ToUnicode, se dibuja con una cara japonesa */
+        {"ArialMT", "Identity", "0024", kana, "", true}, /* y la A de Arial es la A */
+        {"ArialMT", "Identity", "0001", kana, "", false},
+        {"ArialMT", "Identity", "0400", ideograma, "", true},
+        {"ArialMT", "Identity", "0024", ideograma, "", true},
+        {"ArialMT", "Identity", "0003", kana, "", false}, /* con las del sistema: el espacio de Arial, y no el glifo 3 de la japonesa */
+    };
+    enum { N = sizeof(pag) / sizeof(pag[0]), NF = sizeof(ficheros) / sizeof(ficheros[0]) };
+    for (int i = 0; i < NF; i++) {
+        texto t = truetype(false, 3, 1, i < 4 ? 0x0041 : i == 4 ? 0x30420041 : 0x56FD0041, false);
+        if (i == 5) t = coleccion(truetype(false, 3, 1, 0x0041, false), t);
+        FILE *f = fopen(ficheros[i], "wb");
+        COMPROBAR(f && fwrite(t.b, 1, t.n, f) == t.n, "no se puede escribir %s", ficheros[i]);
+        if (f) fclose(f);
+        free(t.b);
+    }
+    pdf p = {0};
+    pdf_arbol(&p, N, 6, 3);
+    pdf_contenido(&p, "1 begincodespacerange <0000> <FFFF> endcodespacerange 1 beginbfchar <0001> <03A9> endbfchar");
+    pdf_contenido(&p, "1 begincodespacerange <0000> <FFFF> endcodespacerange 1 beginbfchar <0400> <3042> endbfchar");
+    pdf_contenido(&p, "1 begincodespacerange <0000> <FFFF> endcodespacerange 1 beginbfchar <0400> <56FD> endbfchar");
+    for (int i = 0; i < N; i++) {
+        char c[64];
+        snprintf(c, sizeof(c), "BT /F1 100 Tf <%s> Tj ET", pag[i].cadena);
+        pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents %d 0 R"
+                       " /Resources << /Font << /F1 %d 0 R >> >> >>", 7 + 3 * i, 8 + 3 * i);
+        pdf_contenido(&p, c);
+        pdf_objeto(&p, "<< /Type /Font /Subtype /Type0 /BaseFont /%s /Encoding /Identity-H %s /DescendantFonts [<< /Type /Font"
+                       " /Subtype /CIDFontType2 /BaseFont /%s %s /CIDSystemInfo << /Registry (Adobe) /Ordering (%s) /Supplement 0 >>"
+                       " >>] >>", pag[i].fuente, pag[i].fd, pag[i].fuente, pag[i].cidf, pag[i].orden);
+    }
+    pdf_acabar(&p);
+    bp_doc *d = pdf_abrir(&p);
+    for (int i = 0; i < N; i++) {
+        static uint8_t px[LADO * LADO * 4];
+        if (i == N - 1) { /* otro documento, que no se acuerde de las caras de la carpeta */
+            bp_close(d);
+            d = pdf_abrir(&p);
+        }
+        bp_render_opts o;
+        memset(&o, 0, sizeof(o));
+        o.num_threads = 1;
+        o.font_dir = i < N - 1 ? "." : NULL;
+        COMPROBAR(bp_render_page(d, i, LADO, LADO, &o, px) == 0, "bp_render_page de %s por número", pag[i].fuente);
+        int tinta = 0;
+        for (int k = 0; k < LADO * LADO; k++) tinta += px[4 * k] < 128;
+        COMPROBAR(tinta == (pag[i].caja ? LADO * LADO / 2 : 0), "por número, página %d (%s <%s>): %d píxeles", i + 1, pag[i].fuente,
+                  pag[i].cadena, tinta);
+    }
+    bp_close(d);
+    pdf_liberar(&p);
+    for (int i = 0; i < NF; i++) remove(ficheros[i]);
+}
+
+/* 17. Una carpeta de fuentes sin las caras que hacen falta: valen las del sistema o las propias, y no sale en blanco. */
+static void sin_cara(void) {
+    static const char *const fuentes[] = {"Helvetica", "Times-Bold", "Courier"};
+    pdf p = {0};
+    pdf_arbol(&p, 3, 3, 3);
+    for (int i = 0; i < 3; i++) {
+        pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents %d 0 R"
+                       " /Resources << /Font << /F1 %d 0 R >> >> >>", 4 + 3 * i, 5 + 3 * i);
+        pdf_contenido(&p, "BT /F1 100 Tf 10 10 Td (A) Tj ET");
+        pdf_objeto(&p, "<< /Type /Font /Subtype /Type1 /BaseFont /%s >>", fuentes[i]);
+    }
+    pdf_acabar(&p);
+    bp_doc *d = pdf_abrir(&p);
+    for (int i = 0; i < 3; i++) {
+        static uint8_t px[LADO * LADO * 4];
+        bp_render_opts o;
+        memset(&o, 0, sizeof(o));
+        o.num_threads = 1;
+        o.font_dir = ".";
+        COMPROBAR(bp_render_page(d, i, LADO, LADO, &o, px) == 0, "bp_render_page de %s sin su cara", fuentes[i]);
+        int tinta = 0;
+        for (int k = 0; k < LADO * LADO; k++) tinta += px[4 * k] < 128;
+        COMPROBAR(tinta > LADO * LADO / 50, "%s sin su cara en la carpeta: %d píxeles", fuentes[i], tinta);
+    }
+    bp_close(d);
+    pdf_liberar(&p);
+}
+
 int main(void) {
     static const uint8_t negro[3] = {0, 0, 0}, blanco[3] = {255, 255, 255};
     static uint8_t px[NPAG][LADO * LADO * 4];
@@ -312,8 +552,8 @@ int main(void) {
         comprobar_punto(px[i], LADO, i, 60, 50, blanco, 0);
     }
     for (int i = 17; i < NPAG; i++) {
-        comprobar_punto(px[i], LADO, i, 5, 95, i < 21 || i == 24 ? negro : blanco, 0); /* una esquina de la caja: no es una letra */
-        comprobar_punto(px[i], LADO, i, 25, 50, i < 21 || i == 24 ? negro : blanco, 0);
+        comprobar_punto(px[i], LADO, i, 5, 95, i < 21 || i == 24 || i == 26 ? negro : blanco, 0); /* una esquina de la caja: no es una letra */
+        comprobar_punto(px[i], LADO, i, 25, 50, i < 21 || i == 24 || i == 26 ? negro : blanco, 0);
         comprobar_punto(px[i], LADO, i, 60, 50, blanco, 0);
     }
     int dentro[2] = {0}, fuera[2] = {0};
@@ -327,5 +567,8 @@ int main(void) {
     bp_close(d);
     pdf_liberar(&p);
     sin_incrustar();
+    asia_sin_incrustar();
+    por_numero();
+    sin_cara();
     return resultado("fuentes");
 }

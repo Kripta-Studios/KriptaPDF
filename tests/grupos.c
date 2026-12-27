@@ -83,8 +83,9 @@ static pdf pdf_de_prueba(void) {
     return p;
 }
 
-/* Página 0: un grupo knockout de 500 objetos agota el presupuesto (cada uno cuesta la página entera) y detrás el
- * formulario 7, a la mitad para que vaya por su textura. Página 1: solo el formulario 7. */
+/* Página 0: un grupo knockout de 500 objetos agota el presupuesto (cada uno cuesta la página entera; si no
+ * hubiera ningún estado con alfa, no se pintaría como knockout) y detrás el formulario 7, a la mitad para que vaya por su textura.
+ * Página 1: solo el formulario 7. */
 static pdf pdf_presupuesto(void) {
     pdf p = {0};
     texto caro = {0};
@@ -100,7 +101,7 @@ static pdf pdf_presupuesto(void) {
     pdf_flujo(&p, fm, strlen(fm), "/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Group << /S /Transparency >>"
                                   " /Resources << " MULT " >>");
     pdf_flujo(&p, caro.b, caro.n, "/Type /XObject /Subtype /Form /BBox [0 0 100 100]"
-                                  " /Group << /S /Transparency /I true /K true >> /Resources << >>");
+                                  " /Group << /S /Transparency /I true /K true >> /Resources << /ExtGState << /A << /ca .5 >> >> >>");
     free(caro.b);
     pdf_acabar(&p);
     return p;

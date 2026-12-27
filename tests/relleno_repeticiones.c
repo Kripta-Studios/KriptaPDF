@@ -3,6 +3,7 @@
  * con una cuenta directa de todos los cortes antes de compactar. Incluye vueltas mayores que un byte,
  * lados coincidentes, sentidos distintos, tramos parcialmente activos y salidas por ambos bordes. */
 #include "bp_rast.c"
+#include "nivel.h"
 
 #ifdef KRIPTA_KR_LS
 enum { FILAS = 3, BLOQUES = KR_GRUPO + 1, N = BLOQUES * KR_BLQ - 19 };
@@ -98,9 +99,9 @@ fin:
 
 int main(void) {
 #ifdef KRIPTA_KR_LS
-    for (int i = 0; i < 3; i++)
+    EN_CADA_NIVEL for (int i = 0; i < 3; i++)
         if (comprobar(i)) {
-            fprintf(stderr, "La compactación de aristas ha cambiado las vueltas (caso %d)\n", i);
+            fprintf(stderr, "La compactación de aristas ha cambiado las vueltas (caso %d, nivel %d)\n", i, PRUEBA_NIVEL);
             return 1;
         }
 #endif

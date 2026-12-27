@@ -56,6 +56,17 @@ typedef struct bp_annot {
 /* Version string */
 const char *bp_version(void);
 
+/* Threads. Once open, a document can be used from several threads at once: any of the functions below may run on the same
+ * bp_doc at the same time, on the same page or on different ones, including bp_trim_caches. Each call needs its own output
+ * buffers. Results do not depend on the number of threads or on the order of the calls, with two exceptions: files that
+ * exceed the engine's limits (per page, on decoded data, 2 GB or more, on painted text, on the work to build glyph outlines, to
+ * decide which optional content is visible and to draw forms that inherit their colours; and, per document, on font programs,
+ * glyph outlines and colour profiles) are drawn incomplete, and what is missing may depend on the other calls;
+ * and bp_search_text has a time limit (below).
+ * Different documents are independent. bp_close is the exception: it frees everything, so every other call on that
+ * document must have returned, and none may start afterwards. When the calling thread has little stack left, the work is
+ * done on a thread of the engine's own while the caller waits. */
+
 /* Document lifecycle */
 bp_doc *bp_open_file(const char *path, char *err_buf, size_t err_cap);
 bp_doc *bp_open_memory(const uint8_t *data, size_t len, char *err_buf, size_t err_cap);
@@ -74,6 +85,7 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
 int bp_extract_text(bp_doc *doc, int page_idx, bp_text_span **out_spans, int *out_count);
 void bp_free_text_spans(bp_text_span *spans, int count);
 
+/* Looks at the first 5000 pages, in order, and stops after about 2.5 s: it then returns 0 and the hits found so far. */
 int bp_search_text(bp_doc *doc, const char *query, bp_search_hit **out_hits,
                    int *out_count, int max_hits);
 void bp_free_search_hits(bp_search_hit *hits);

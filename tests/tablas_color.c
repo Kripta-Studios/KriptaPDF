@@ -11,13 +11,13 @@
 #include "prueba.h"
 
 #if defined(__has_feature)
-#if __has_feature(address_sanitizer)
-#define CON_ASAN 1
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+#define CON_SANEADOR 1
 #endif
 #endif
-#if defined(__SANITIZE_ADDRESS__) || defined(CON_ASAN)
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__) || defined(CON_SANEADOR)
 #define TOPE 20.0 /* segundos de CPU */
-#define MUCHOS 600 /* con ASan, la función de tinta va entre 10 y 30 veces más despacio */
+#define MUCHOS 600 /* con ASan o TSan, la función de tinta va entre 10 y 30 veces más despacio */
 #else
 #define TOPE 2.0
 #define MUCHOS 6000

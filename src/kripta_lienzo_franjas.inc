@@ -25,6 +25,7 @@ typedef struct bp_bg1_tub {
     bp_bg1_lienzo *ld;
     int filas, nb;
     bool fondo, final;
+    bool parte; /* bp_bg1_vaciar_filas: el lienzo sigue pendiente */
     int sig;   /* siguiente franja (atómico) */
     int sig_t; /* siguiente trazo de las sumas previas (atómico) */
     const struct bp_ld_medidas *md; /* tamaños de la memoria de trabajo de cada tarea */
@@ -36,18 +37,41 @@ typedef struct bp_ld_memoria {
     uint16_t *cobertura[BP_LD_NIVELES];  /* plano de los lotes de rectángulos del nivel, filas x anchura, a cero */
     float *grupo[BP_LD_NIVELES];         /* tesela del lienzo hijo del nivel, filas x anchura x 4 */
     float *formulario[BP_LD_NIVELES];    /* composiciones de los formularios del nivel (bp_fj_rec_floats) */
+    /* Las máscaras del nivel, filas x anchura cada una, en las filas desde mascara_y: una llena y, encima, la de cada uno de los
+     * mascara_n recortes de mascara_de, de fuera a dentro, con los de debajo. */
+    uint8_t *mascara[BP_LD_NIVELES];
+    const bp_ld_recorte *mascara_de[BP_LD_NIVELES][BP_LD_RECORTES_MAX];
+    int mascara_n[BP_LD_NIVELES], mascara_y[BP_LD_NIVELES], mascara_y1[BP_LD_NIVELES], mascara_w[BP_LD_NIVELES];
+    bp_c1_hilo *lote;                    /* para los lotes de C1 */
+    float *imagen;                       /* lo que pide cada imagen (bp_ld_imagen_memoria) */
+    const struct bp_ld_tramos *tramos;   /* las únicas columnas en que hay algo, o NULL (bp_ld_franja_lisa) */
+    int con_algo[2]; /* con tramos, las filas de la franja con algo; las demás están sin rellenar */
 } bp_ld_memoria;
 
 typedef struct bp_ld_medidas {
-    size_t cobertura[BP_LD_NIVELES], grupo[BP_LD_NIVELES], formulario[BP_LD_NIVELES]; /* elementos */
+    size_t cobertura[BP_LD_NIVELES], grupo[BP_LD_NIVELES], formulario[BP_LD_NIVELES], mascara[BP_LD_NIVELES], imagen; /* elementos */
+    int lote; /* bp_c1_guardado_ancho; 0: no hay lotes de C1 */
 } bp_ld_medidas;
+
+static size_t bp_ld_imagen_memoria(const bp_bg1_item *it, size_t filas, size_t w);
+static void bp_ld_imagen_filas(const bp_bg1_item *it, bp_surface *ts, const uint8_t *clip, float *mem, int filas, int Y0, int Y1);
 
 static void bp_ld_medir(const bp_bg1_lienzo *ld, int nivel, size_t filas, bp_ld_medidas *m) {
     for (int k = 0; k < ld->n; k++) {
         const bp_bg1_item *it = &ld->it[k];
+        if (it->rec || (it->tipo == BP_LD_RECTS && it->u.rects.llena)) {
+            const size_t n = filas * (size_t)ld->surf->w * (it->rec ? (size_t)it->rec->largo + 1u : 1u);
+            if (n > m->mascara[nivel]) m->mascara[nivel] = n;
+        }
         if (it->tipo == BP_LD_RECTS) {
             size_t n = filas * (size_t)ld->surf->w;
             if (n > m->cobertura[nivel]) m->cobertura[nivel] = n;
+        } else if (it->tipo == BP_LD_LOTE) {
+            const int n = bp_c1_guardado_ancho(it->u.lote.lote);
+            if (n > m->lote) m->lote = n;
+        } else if (it->tipo == BP_LD_IMAGEN) {
+            size_t n = bp_ld_imagen_memoria(it, filas, (size_t)ld->surf->w);
+            if (n > m->imagen) m->imagen = n;
         } else if (it->tipo == BP_LD_FORMULARIO) {
             size_t n = bp_fj_rec_floats(it->u.formulario, ld->surf->w, (int)filas);
             if (n > m->formulario[nivel]) m->formulario[nivel] = n;
@@ -62,11 +86,41 @@ static void bp_ld_medir(const bp_bg1_lienzo *ld, int nivel, size_t filas, bp_ld_
 
 static void bp_ld_memoria_liberar(bp_ld_memoria *m) {
     free(m->tesela);
+    free(m->imagen);
+    bp_c1_hilo_liberar(m->lote);
     for (int i = 0; i < BP_LD_NIVELES; i++) {
         free(m->cobertura[i]);
         free(m->grupo[i]);
         free(m->formulario[i]);
+        free(m->mascara[i]);
     }
+}
+
+/* La máscara de K0 con el recorte r (NULL: ninguno, y está llena), y los de fuera, en las filas [Y0, Y1) de una superficie de w
+ * columnas, con sus coordenadas. Se guardan las de todos los de fuera: los recortes van en pila (q y Q), así que al volver a uno la suya
+ * sigue ahí, y en cada franja ninguna se hace dos veces. Dos lienzos del mismo nivel pueden no tener ninguno y empezar en la misma
+ * fila: valen sus filas y su ancho. */
+static const uint8_t *bp_ld_mascara(bp_ld_memoria *m, int nivel, const bp_ld_recorte *r, int w, int Y0, int Y1) {
+    const size_t paso = (size_t)(Y1 - Y0) * (size_t)w;
+    const bp_ld_recorte **de = m->mascara_de[nivel], *v[BP_LD_RECORTES_MAX];
+    const int n = r ? r->largo : 0;
+    int k = n;
+    if (m->mascara_y[nivel] != Y0 || m->mascara_y1[nivel] != Y1 || m->mascara_w[nivel] != w) {
+        memset(m->mascara[nivel], 255, paso);
+        m->mascara_n[nivel] = 0;
+        m->mascara_y[nivel] = Y0;
+        m->mascara_y1[nivel] = Y1;
+        m->mascara_w[nivel] = w;
+    }
+    for (; k > 0 && !(k <= m->mascara_n[nivel] && de[k - 1] == r); r = r->fuera) v[--k] = r;
+    for (; k < n; k++) {
+        uint8_t *px = m->mascara[nivel] + (size_t)k * paso;
+        memcpy(px + paso, px, paso);
+        bp_ld_borde_filas(v[k]->borde, (uint8_t *)bp_fj_virtual(px + paso, Y0, w, 1u), Y0, Y1);
+        de[k] = v[k];
+        m->mascara_n[nivel] = k + 1;
+    }
+    return (uint8_t *)bp_fj_virtual(m->mascara[nivel] + (size_t)n * paso, Y0, w, 1u);
 }
 
 static bool bp_ld_memoria_reservar(bp_ld_memoria *m, bp_bg1_tub *tb, const bp_ld_medidas *md) {
@@ -75,6 +129,14 @@ static bool bp_ld_memoria_reservar(bp_ld_memoria *m, bp_bg1_tub *tb, const bp_ld
     if (tb->final && tb->fondo) {
         m->tesela = (float *)malloc((size_t)tb->filas * (size_t)tb->ld->surf->w * 4u * sizeof(float));
         ok = m->tesela != NULL;
+    }
+    if (ok && md->lote) {
+        m->lote = bp_c1_hilo_crear(md->lote, tb->ld->surf->w);
+        ok = m->lote != NULL;
+    }
+    if (ok && md->imagen) {
+        m->imagen = (float *)malloc(md->imagen * sizeof(float));
+        ok = m->imagen != NULL;
     }
     for (int i = 0; ok && i < BP_LD_NIVELES; i++) {
         if (md->cobertura[i]) {
@@ -89,6 +151,11 @@ static bool bp_ld_memoria_reservar(bp_ld_memoria *m, bp_bg1_tub *tb, const bp_ld
             m->formulario[i] = (float *)malloc(md->formulario[i] * sizeof(float));
             ok = m->formulario[i] != NULL;
         }
+        if (ok && md->mascara[i]) {
+            m->mascara[i] = (uint8_t *)malloc(md->mascara[i]);
+            m->mascara_y[i] = -1;
+            ok = m->mascara[i] != NULL;
+        }
     }
     if (!ok) bp_ld_memoria_liberar(m);
     return ok;
@@ -98,6 +165,7 @@ static bool bp_ld_memoria_reservar(bp_ld_memoria *m, bp_bg1_tub *tb, const bp_ld
 static int bp_ld_rellenos(bp_bg1_lienzo *ld, bp_bg1_item **v, int n) {
     for (int k = 0; k < ld->n; k++) {
         if (ld->it[k].tipo == BP_LD_RELLENO) {
+            if (ld->it[k].listo) continue;
             if (v) v[n] = &ld->it[k];
             n++;
         } else if (ld->it[k].tipo == BP_LD_GRUPO) {
@@ -113,6 +181,37 @@ typedef struct bp_ld_aristas_rep {
     int sig; /* siguiente relleno (atómico) */
 } bp_ld_aristas_rep;
 
+/* Las filas de un trazo con recorte, solo donde este deja algo. */
+static void bp_ld_filas_vivas(bp_bg1_item *it) {
+    if (!it->rec) return;
+    if (it->y0 < it->rec->vivo[1]) it->y0 = it->rec->vivo[1];
+    if (it->y1 > it->rec->vivo[3]) it->y1 = it->rec->vivo[3];
+}
+
+/* Con un recorte, además, solo donde este deja algo. */
+static void bp_ld_item_aristas(bp_bg1_item *it) {
+    if (it->listo) return;
+    it->listo = true;
+    bp_ld_relleno_aristas(it->u.relleno, &it->y0, &it->y1);
+    if (!it->rec) return;
+    int c[4] = {it->x0, it->y0, it->x1, it->y1};
+    bp_ld_caja_cortar(c, it->rec->vivo);
+    it->x0 = c[0]; it->y0 = c[1]; it->x1 = c[2]; it->y1 = c[3];
+}
+
+/* Las aristas de los recortes que lleva alguna operación de ld o de sus lienzos hijos. false: sin memoria. */
+static bool bp_ld_bordes(bp_bg1_lienzo *ld) {
+    for (bp_ld_recorte *r = ld->recortes; r; r = r->otro) {
+        if (!r->usado || r->borde) continue;
+        r->borde = bp_ld_borde_crear(&r->ruta, r->ctm, r->even_odd, ld->surf->w, ld->surf->h);
+        if (!r->borde) return false;
+    }
+    for (int k = 0; k < ld->n; k++) {
+        if (ld->it[k].tipo == BP_LD_GRUPO && !bp_ld_bordes(ld->it[k].u.grupo.hijo)) return false;
+    }
+    return true;
+}
+
 /* Las aristas de cada relleno, una vez, en el primer hilo libre; quedan fijadas sus filas. */
 static void *bp_ld_aristas_tarea(void *arg) {
     bp_ld_aristas_rep *rep = (bp_ld_aristas_rep *)arg;
@@ -120,7 +219,7 @@ static void *bp_ld_aristas_tarea(void *arg) {
         int i = __atomic_fetch_add(&rep->sig, 1, __ATOMIC_RELAXED);
         if (i >= rep->n) break;
         bp_bg1_item *it = rep->v[i];
-        bp_ld_relleno_aristas(it->u.relleno, &it->y0, &it->y1);
+        bp_ld_item_aristas(it);
     }
     return NULL;
 }
@@ -132,7 +231,7 @@ static void bp_ld_aristas(bp_bg1_lienzo *ld) {
     if (!rep.v) { /* en este hilo */
         for (int k = 0; k < ld->n; k++) {
             bp_bg1_item *it = &ld->it[k];
-            if (it->tipo == BP_LD_RELLENO) bp_ld_relleno_aristas(it->u.relleno, &it->y0, &it->y1);
+            if (it->tipo == BP_LD_RELLENO) bp_ld_item_aristas(it);
             else if (it->tipo == BP_LD_GRUPO) bp_ld_aristas(it->u.grupo.hijo);
         }
         return;
@@ -174,6 +273,7 @@ static bool bp_b2_franja_directa(bp_bg1_tub *tb, int Y0, int Y1) {
     int k = ld->n - 1;
     while (k >= 0 && (ld->it[k].y1 <= Y0 || ld->it[k].y0 >= Y1)) k--;
     if (k < 0 || ld->it[k].tipo != BP_BG1_PATRON) return false;
+    if (ld->hechas && k < ld->hechas[Y0 / tb->filas]) return false; /* ya está en la superficie, quizá con algo pintado a mano encima */
     int px0, py0, P, Q;
     const uint8_t *per8 = bp_b2_patron_opaco(ld->it[k].u.patron.pj, surf, Y0, Y1, &px0, &py0, &P, &Q);
     if (!per8) return false;
@@ -218,7 +318,7 @@ typedef struct bp_ld_tramos {
     int t[BP_LD_TRAMOS][2];
 } bp_ld_tramos;
 
-static bool bp_ld_tramo_mas(bp_ld_tramos *s, int a0, int a1) {
+static void bp_ld_tramo_mas(bp_ld_tramos *s, int a0, int a1) {
     int n = s->n, i = 0;
     while (i < n && s->t[i][1] < a0) i++;
     int j = i;
@@ -227,8 +327,12 @@ static bool bp_ld_tramo_mas(bp_ld_tramos *s, int a0, int a1) {
         if (s->t[j][1] > a1) a1 = s->t[j][1];
         j++;
     }
+    if (j == i && n == BP_LD_TRAMOS) { /* no caben más: se une al vecino más cercano */
+        if (i == n || (i > 0 && a0 - s->t[i - 1][1] < s->t[i][0] - a1)) s->t[i - 1][1] = a1;
+        else s->t[i][0] = a0;
+        return;
+    }
     if (j == i) {
-        if (n == BP_LD_TRAMOS) return false;
         memmove(&s->t[i + 1], &s->t[i], (size_t)(n - i) * sizeof(s->t[0]));
         n++;
     } else if (j > i + 1) {
@@ -238,19 +342,33 @@ static bool bp_ld_tramo_mas(bp_ld_tramos *s, int a0, int a1) {
     s->t[i][0] = a0;
     s->t[i][1] = a1;
     s->n = n;
-    return true;
 }
 
-/* Añade a s las columnas a las que llegan las operaciones de ld desde la k0 en sus filas [Y0, Y1),
- * desplazadas xoff y recortadas a [0, wmax). false: no se sabe (trazos, patrones y formularios en caché
- * pueden llegar a toda la anchura, o hay demasiados tramos). */
-static bool bp_ld_tramos_de(const bp_bg1_lienzo *ld, int k0, int Y0, int Y1, int xoff, int wmax, bp_ld_tramos *s) {
+/* ¿Hay en la superficie de ld algo ya pintado de sus filas [Y0, Y1)? (bp_bg1_vaciar_filas) */
+static bool bp_ld_hay_hechas(const bp_bg1_lienzo *ld, int Y0, int Y1) {
+    if (!ld->hechas) return false;
+    for (int b = Y0 / KRIPTA_BG1_FILAS; b * KRIPTA_BG1_FILAS < Y1; b++) {
+        if (ld->hechas[b] >= 0) return true;
+    }
+    return false;
+}
+
+/* filas crece hasta [y0, y1). */
+static void bp_ld_filas_mas(int filas[2], int y0, int y1) {
+    if (y0 < filas[0]) filas[0] = y0;
+    if (y1 > filas[1]) filas[1] = y1;
+}
+
+/* Añade a s las columnas a las que llegan las operaciones de ld desde la k0 en sus filas [Y0, Y1), desplazadas xoff y recortadas a
+ * [0, wmax), y a filas, sus filas en ld. false: no se sabe (los patrones y los formularios en caché pueden llegar a toda la anchura). */
+static bool bp_ld_tramos_de(const bp_bg1_lienzo *ld, int k0, int Y0, int Y1, int xoff, int wmax, bp_ld_tramos *s, int filas[2]) {
     for (int k = k0; k < ld->n; k++) {
         const bp_bg1_item *it = &ld->it[k];
         if (it->y1 <= Y0 || it->y0 >= Y1) continue;
-        if (it->tipo == BP_BG1_TRAZO || it->tipo == BP_BG1_PATRON || it->tipo == BP_LD_FORMULARIO) return false;
+        if (it->tipo == BP_LD_PAPEL) continue; /* donde no hay nada más lo pone bp_ld_franja_lisa */
+        if (it->tipo == BP_BG1_PATRON || it->tipo == BP_LD_FORMULARIO) return false;
         if (it->tipo == BP_LD_GRUPO) {
-            /* las columnas del grupo son las de sus operaciones, o toda su anchura si tiene cubierta */
+            /* las columnas del grupo son las de sus operaciones, o toda su anchura si tiene cubierta o algo ya pintado */
             const bp_bg1_lienzo *c = it->u.grupo.hijo;
             int cy0 = Y0 - it->u.grupo.dy0, cy1 = Y1 - it->u.grupo.dy0;
             if (cy0 < 0) cy0 = 0;
@@ -258,19 +376,23 @@ static bool bp_ld_tramos_de(const bp_bg1_lienzo *ld, int k0, int Y0, int Y1, int
             if (cy0 >= cy1) continue;
             int lim = xoff + it->u.grupo.dx0 + c->surf->w;
             if (lim > wmax) lim = wmax;
-            if (bp_ld_cubierta(c, cy0, cy1) >= 0) {
+            int cf[2] = {cy1, cy0};
+            if (bp_ld_cubierta(c, cy0, cy1) >= 0 || bp_ld_hay_hechas(c, cy0, cy1)) {
+                bp_ld_filas_mas(cf, cy0, cy1);
                 int a0 = xoff + it->u.grupo.dx0;
                 if (a0 < 0) a0 = 0;
-                if (a0 < lim && !bp_ld_tramo_mas(s, a0, lim)) return false;
-            } else if (!bp_ld_tramos_de(c, 0, cy0, cy1, xoff + it->u.grupo.dx0, lim, s)) {
+                if (a0 < lim) bp_ld_tramo_mas(s, a0, lim);
+            } else if (!bp_ld_tramos_de(c, 0, cy0, cy1, xoff + it->u.grupo.dx0, lim, s, cf)) {
                 return false;
             }
+            if (cf[0] < cf[1]) bp_ld_filas_mas(filas, cf[0] + it->u.grupo.dy0, cf[1] + it->u.grupo.dy0);
             continue;
         }
+        bp_ld_filas_mas(filas, it->y0, it->y1);
         int a0 = it->x0 + xoff, a1 = it->x1 + xoff;
         if (a0 < 0) a0 = 0;
         if (a1 > wmax) a1 = wmax;
-        if (a0 < a1 && !bp_ld_tramo_mas(s, a0, a1)) return false;
+        if (a0 < a1) bp_ld_tramo_mas(s, a0, a1);
     }
     return true;
 }
@@ -294,43 +416,75 @@ static void bp_ld_color_cubierta(const bp_bg1_item *it, float c[4]) {
 static void bp_ld_pintar(bp_bg1_lienzo *ld, bp_surface *ts, int Y0, int Y1, int filas, bp_ld_memoria *m, int nivel,
                          int k0);
 
-/* Un lienzo hijo en las filas [Y0, Y1) de ts: su tesela (a cero, o con su cubierta), sus operaciones y la
- * composición de bp_composite_surface_offset, solo en las columnas a las que llegan. */
-static void bp_ld_pintar_grupo(const bp_bg1_item *it, bp_surface *ts, int Y0, int Y1, int filas, bp_ld_memoria *m,
-                               int nivel) {
+/* El papel, debajo de lo pintado en las filas [Y0, Y1) de ts; con s, solo en sus columnas. */
+static void bp_ld_papel_filas(const bp_bg1_lienzo *ld, bp_surface *ts, int Y0, int Y1, const bp_ld_tramos *s) {
+    const size_t w = (size_t)ts->w;
+    for (int y = Y0; y < Y1; y++) {
+        const size_t f0 = (size_t)y * w;
+        if (!s) bp_pagina_papel(ts->rgba, ld->papel, f0, f0 + w);
+        for (int i = 0; s && i < s->n; i++) bp_pagina_papel(ts->rgba, ld->papel, f0 + (size_t)s->t[i][0], f0 + (size_t)s->t[i][1]);
+    }
+}
+
+/* Un lienzo hijo en sus filas [cy0, cy1), sobre ts: su tesela (a cero, con su cubierta o, si ya tiene hecho operaciones
+ * pintadas en su superficie, con esas filas de ella), sus operaciones y la composición de bp_composite_surface_offset, solo
+ * en las columnas a las que llegan. La superficie solo se lee: otro vaciado por partes del padre puede volver a pasar. */
+static void bp_ld_pintar_grupo_filas(const bp_bg1_item *it, bp_surface *ts, int cy0, int cy1, int hecho, int filas,
+                                     bp_ld_memoria *m, int nivel) {
     bp_bg1_lienzo *c = it->u.grupo.hijo;
     const int cw = c->surf->w;
-    int cy0 = Y0 - it->u.grupo.dy0, cy1 = Y1 - it->u.grupo.dy0;
-    if (cy0 < 0) cy0 = 0;
-    if (cy1 > c->surf->h) cy1 = c->surf->h;
-    if (cy0 >= cy1) return;
     int kc = bp_ld_cubierta(c, cy0, cy1);
+    if (kc < hecho) kc = -1;
     bp_ld_tramos s = {0, {{0}}};
-    if (kc >= 0 || !bp_ld_tramos_de(c, 0, cy0, cy1, 0, cw, &s)) {
+    int f[2] = {cy1, cy0}; /* las filas con algo */
+    if (kc >= 0 || hecho >= 0 || !bp_ld_tramos_de(c, 0, cy0, cy1, 0, cw, &s, f)) {
+        f[0] = cy0;
+        f[1] = cy1;
         s.n = 1;
         s.t[0][0] = 0;
         s.t[0][1] = cw;
         if (c->recortado) bp_recorte_columnas(&c->recorte, cy0, cy1, &s.t[0][0], &s.t[0][1]);
     }
-    if (s.n == 0) return;
+    if (f[0] < cy0) f[0] = cy0;
+    if (f[1] > cy1) f[1] = cy1;
+    if (s.n == 0 || f[0] >= f[1]) return;
     bp_surface cs = *c->surf;
     cs.rgba = (float *)bp_fj_virtual(m->grupo[nivel + 1], cy0, cw, 16u);
     if (kc >= 0) {
         float col[4];
         bp_ld_color_cubierta(&c->it[kc], col);
         bp_ld_liso(cs.rgba, (size_t)cy0 * (size_t)cw, (size_t)cy1 * (size_t)cw, col);
+    } else if (hecho >= 0) {
+        const size_t i0 = (size_t)cy0 * (size_t)cw * 4u;
+        memcpy(cs.rgba + i0, c->surf->rgba + i0, (size_t)(cy1 - cy0) * (size_t)cw * 4u * sizeof(float));
     } else {
-        for (int y = cy0; y < cy1; y++) { /* la superficie a cero de K0, donde se va a leer */
+        for (int y = f[0]; y < f[1]; y++) { /* la superficie a cero de K0, donde se va a leer */
             for (int i = 0; i < s.n; i++) {
                 memset(cs.rgba + ((size_t)y * (size_t)cw + (size_t)s.t[i][0]) * 4u, 0,
                        (size_t)(s.t[i][1] - s.t[i][0]) * 4u * sizeof(float));
             }
         }
     }
-    bp_ld_pintar(c, &cs, cy0, cy1, filas, m, nivel + 1, kc + 1);
+    bp_ld_pintar(c, &cs, cy0, cy1, filas, m, nivel + 1, kc >= 0 ? kc + 1 : hecho > 0 ? hecho : 0);
     for (int i = 0; i < s.n; i++) {
-        if (c->recortado) bp_recorte_filas(&cs, &c->recorte, s.t[i][0], s.t[i][1], cy0, cy1);
-        bp_ld_componer_filas(ts, &cs, it->u.grupo.dx0, it->u.grupo.dy0, it->a, it->bm, Y0, Y1, s.t[i][0], s.t[i][1]);
+        if (c->recortado) bp_recorte_filas(&cs, &c->recorte, s.t[i][0], s.t[i][1], f[0], f[1]);
+        bp_ld_componer_filas(ts, &cs, it->u.grupo.dx0, it->u.grupo.dy0, it->u.grupo.lum, it->u.grupo.clip, it->a, it->bm,
+                             f[0] + it->u.grupo.dy0, f[1] + it->u.grupo.dy0, s.t[i][0], s.t[i][1]);
+    }
+}
+
+/* Un lienzo hijo en las filas [Y0, Y1) de ts. Con parte ya pintada, franja a franja de las suyas: cada una va por donde va. */
+static void bp_ld_pintar_grupo(const bp_bg1_item *it, bp_surface *ts, int Y0, int Y1, int filas, bp_ld_memoria *m,
+                               int nivel) {
+    const bp_bg1_lienzo *c = it->u.grupo.hijo;
+    int cy0 = Y0 - it->u.grupo.dy0, cy1 = Y1 - it->u.grupo.dy0;
+    if (cy0 < 0) cy0 = 0;
+    if (cy1 > c->surf->h) cy1 = c->surf->h;
+    const bool junto = !bp_ld_hay_hechas(c, cy0, cy1);
+    while (cy0 < cy1) {
+        const int b = cy0 / KRIPTA_BG1_FILAS, corte = (b + 1) * KRIPTA_BG1_FILAS, y1 = junto || corte > cy1 ? cy1 : corte;
+        bp_ld_pintar_grupo_filas(it, ts, cy0, y1, junto ? -1 : c->hechas[b], filas, m, nivel);
+        cy0 = y1;
     }
 }
 
@@ -344,23 +498,35 @@ static void bp_ld_pintar(bp_bg1_lienzo *ld, bp_surface *ts, int Y0, int Y1, int 
         bp_bg1_item *it = &ld->it[k];
         while (tr && tr->hasta <= k) tr = tr->sig;
         if (tr && tr->desde == k) {
-            bp_trama_pintar(tr, ts, Y0, Y1, it->u.trazo.g.opaca);
+            if (!it->rec) {
+                bp_trama_pintar(tr, ts, Y0, Y1, it->u.trazo.g.opaca);
+            } else if (it->y1 > Y0 && it->y0 < Y1 && it->rec->vivo[3] > Y0 && it->rec->vivo[1] < Y1) { /* como en bp_rast_v4_filas */
+                const uint8_t *clip = bp_ld_mascara(m, nivel, it->rec, w, Y0, Y1);
+                const int y = bp_rast_v4_trama_recortada(ts, clip, tr, Y0, Y1);
+                for (int j = k; y < Y1 && y < tr->y1 && j < tr->hasta; j++) bp_rast_v4_filas(ts, clip, NULL, &ld->it[j].u.trazo.t, 1, y, Y1);
+            }
             k = tr->hasta - 1;
             continue;
         }
         if (it->y1 <= Y0 || it->y0 >= Y1) continue;
+        if (it->rec && (it->rec->vivo[3] <= Y0 || it->rec->vivo[1] >= Y1)) continue;
+        const uint8_t *clip = it->rec ? bp_ld_mascara(m, nivel, it->rec, w, Y0, Y1) : NULL;
         switch (it->tipo) {
         case BP_BG1_TRAZO:
-            bp_rast_bg1_franja(ts, &it->u.trazo.t, &it->u.trazo.g, filas, Y0, Y1);
+            if (clip) bp_rast_v4_filas(ts, clip, NULL, &it->u.trazo.t, 1, Y0, Y1);
+            else bp_rast_bg1_franja(ts, &it->u.trazo.t, &it->u.trazo.g, filas, Y0, Y1);
             break;
         case BP_BG1_PATRON:
             bp_bg1_patron_franja(it->u.patron.pj, ts, Y0, Y1);
             break;
+        case BP_LD_MOSAICO:
+            bp_patron_pintar_filas(it->u.mosaico.q, it->u.mosaico.clip, (size_t)(it->x1 - it->x0), it->a, it->bm, ts, Y0, Y1);
+            break;
         case BP_LD_RELLENO:
-            bp_ld_relleno_filas(it->u.relleno, ts, Y0, Y1);
+            bp_ld_relleno_filas(it->u.relleno, ts, clip, Y0, Y1);
             break;
         case BP_LD_CONTORNO:
-            (void)bp_ld_contorno_filas(it->u.contorno, ts, Y0, Y1, false, NULL);
+            (void)bp_ld_contorno_filas(it->u.contorno, ts, clip, Y0, Y1, false, NULL);
             break;
         case BP_LD_RECTS: {
             uint16_t *cov = m->cobertura[nivel];
@@ -372,12 +538,12 @@ static void bp_ld_pintar(bp_bg1_lienzo *ld, bp_surface *ts, int Y0, int Y1, int 
             rb.len = rb.cap = it->u.rects.n;
             rb.surf_h = ts->h;
             bp_k42_job job = {
-                .rb = &rb, .surf = ts, .clip_mask = NULL,
+                .rb = &rb, .surf = ts, .clip_mask = clip || !it->u.rects.llena ? clip : bp_ld_mascara(m, nivel, NULL, w, Y0, Y1),
                 .cov = cov, .paso = (size_t)w, .fila0 = Y0, .col0 = 0, .col1 = w,
                 .r = it->r, .g = it->g, .b = it->b, .alpha = it->a,
                 .half_w = it->u.rects.half_w, .stroke = it->u.rects.trazo, .row0 = Y0, .row1 = Y1
             };
-            bp_k42_worker(&job);
+            BP_X86_FN(bp_k42_worker)(&job);
             /* el plano vuelve a cero: solo la caja del lote tiene cobertura */
             int f0 = it->y0 > Y0 ? it->y0 : Y0, f1 = it->y1 < Y1 ? it->y1 : Y1;
             for (int y = f0; y < f1; y++) {
@@ -387,7 +553,16 @@ static void bp_ld_pintar(bp_bg1_lienzo *ld, bp_surface *ts, int Y0, int Y1, int 
             break;
         }
         case BP_LD_PIXEL:
-            bp_composite_pixel(ts, it->u.pixel, it->r, it->g, it->b, it->a, it->bm);
+            if (!clip || clip[it->u.pixel]) bp_composite_pixel(ts, it->u.pixel, it->r, it->g, it->b, it->a, it->bm);
+            break;
+        case BP_LD_LINEA:
+            if (!bp_trazo_plan_filas(it->u.linea, ts, clip, Y0, Y1)) __atomic_store_n(&ld->pagina->sin_memoria, true, __ATOMIC_RELAXED);
+            break;
+        case BP_LD_LOTE:
+            bp_c1_guardado_filas(it->u.lote.lote, m->lote, clip, ts->rgba, it->u.lote.caja, Y0, Y1);
+            break;
+        case BP_LD_IMAGEN:
+            bp_ld_imagen_filas(it, ts, clip, m->imagen, filas, Y0, Y1);
             break;
         case BP_LD_FORMULARIO:
             bp_fj_componer_ops(it->u.formulario, ts, m->formulario[nivel], Y0, Y1);
@@ -395,9 +570,10 @@ static void bp_ld_pintar(bp_bg1_lienzo *ld, bp_surface *ts, int Y0, int Y1, int 
         case BP_LD_GRUPO:
             bp_ld_pintar_grupo(it, ts, Y0, Y1, filas, m, nivel);
             break;
+        case BP_LD_PAPEL: bp_ld_papel_filas(ld, ts, m->tramos ? m->con_algo[0] : Y0, m->tramos ? m->con_algo[1] : Y1, m->tramos); break;
         case BP_LD_SUPERFICIE: {
             bp_surface src = {it->u.superficie.w, it->u.superficie.h, it->u.superficie.rgba, false, NULL, 0.0f};
-            bp_ld_componer_filas(ts, &src, it->u.superficie.dx0, it->u.superficie.dy0, it->a, it->bm, Y0, Y1,
+            bp_ld_componer_filas(ts, &src, it->u.superficie.dx0, it->u.superficie.dy0, NULL, NULL, it->a, it->bm, Y0, Y1,
                                  0, it->u.superficie.w);
             break;
         }
@@ -405,7 +581,7 @@ static void bp_ld_pintar(bp_bg1_lienzo *ld, bp_surface *ts, int Y0, int Y1, int 
     }
 }
 
-/* Liso, al final del contenido: las columnas de [Y0, Y1) a las que no llega ninguna operación desde la k0
+/* Liso, al final del contenido: las filas y las columnas de [Y0, Y1) a las que no llega ninguna operación desde la k0
  * terminan en bp_conv_worker(col): se escriben en la salida sin rellenar ni convertir; el resto, por tramos.
  * false si no se saben las columnas (la franja sigue por el camino general). */
 static bool bp_ld_franja_lisa(bp_bg1_tub *tb, bp_ld_memoria *m, bp_surface *ts, int k0, const float col[4],
@@ -413,22 +589,32 @@ static bool bp_ld_franja_lisa(bp_bg1_tub *tb, bp_ld_memoria *m, bp_surface *ts, 
     bp_bg1_lienzo *ld = tb->ld;
     const int w = ts->w;
     bp_ld_tramos s = {0, {{0}}};
-    if (!bp_ld_tramos_de(ld, k0, Y0, Y1, 0, w, &s)) return false;
+    int f[2] = {Y1, Y0}; /* las filas con algo */
+    if (!bp_ld_tramos_de(ld, k0, Y0, Y1, 0, w, &s, f)) return false;
+    if (f[0] < Y0) f[0] = Y0;
+    if (f[1] > Y1) f[1] = Y1;
     uint8_t c8[4];
-    bp_b2_conv8(col, c8, 1);
-    for (int y = Y0; y < Y1; y++) {
+    float liso[4]; /* como queda donde no llega nada: el fondo transparente, con el papel debajo */
+    memcpy(liso, col, sizeof(liso));
+    if (ld->papel) bp_pagina_papel(liso, ld->papel, 0, 1);
+    bp_b2_conv8(liso, c8, 1);
+    for (int y = f[0]; y < f[1]; y++) {
         size_t f0 = (size_t)y * (size_t)w;
         for (int i = 0; i < s.n; i++) bp_ld_liso(ts->rgba, f0 + (size_t)s.t[i][0], f0 + (size_t)s.t[i][1], col);
     }
+    m->tramos = &s;
+    memcpy(m->con_algo, f, sizeof(m->con_algo));
     bp_ld_pintar(ld, ts, Y0, Y1, tb->filas, m, 0, k0);
+    m->tramos = NULL;
     for (int y = Y0; y < Y1; y++) {
         size_t f0 = (size_t)y * (size_t)w;
         uint8_t *fila = ld->rgba_out + f0 * 4u;
+        const int n = y >= f[0] && y < f[1] ? s.n : 0;
         int x = 0;
-        for (int i = 0; i <= s.n; i++) {
-            int fin = i < s.n ? s.t[i][0] : w;
+        for (int i = 0; i <= n; i++) {
+            int fin = i < n ? s.t[i][0] : w;
             for (; x < fin; x++) memcpy(fila + (size_t)x * 4u, c8, 4);
-            if (i < s.n) {
+            if (i < n) {
                 bp_conv_job job = {ts->rgba, ld->rgba_out, f0 + (size_t)s.t[i][0], f0 + (size_t)s.t[i][1]};
                 bp_conv_worker(&job);
                 x = s.t[i][1];
@@ -456,14 +642,20 @@ static void *bp_bg1_tub_franjas(void *arg) {
         int Y1 = Y0 + tb->filas < h ? Y0 + tb->filas : h;
         if (tb->final && bp_b2_franja_directa(tb, Y0, Y1)) continue;
         bp_surface ts = *surf;
-        if (tb->final && tb->fondo) ts.rgba = (float *)bp_fj_virtual(m->tesela, Y0, w, 16u);
+        if (tb->final && tb->fondo && !(ld->hechas && ld->hechas[b] >= 0)) ts.rgba = (float *)bp_fj_virtual(m->tesela, Y0, w, 16u);
+        const int hecho = ld->hechas ? ld->hechas[b] : -1;
+        const bool nueva = tb->fondo && hecho < 0; /* nada suyo hay aún en la superficie */
+        if (tb->parte && hecho == ld->n) continue;
         int kc = bp_ld_cubierta(ld, Y0, Y1);
+        if (kc < hecho) kc = -1;
+        const int k0 = kc >= 0 ? kc + 1 : hecho > 0 ? hecho : 0;
         float col[4];
         if (kc >= 0) bp_ld_color_cubierta(&ld->it[kc], col);
         else memcpy(col, ld->bg, sizeof(col));
-        if (tb->final && (kc >= 0 || tb->fondo) && bp_ld_franja_lisa(tb, m, &ts, kc + 1, col, Y0, Y1)) continue;
-        if (kc >= 0 || tb->fondo) bp_ld_liso(ts.rgba, (size_t)Y0 * (size_t)w, (size_t)Y1 * (size_t)w, col);
-        bp_ld_pintar(ld, &ts, Y0, Y1, tb->filas, m, 0, kc + 1);
+        if (tb->final && (kc >= 0 || nueva) && bp_ld_franja_lisa(tb, m, &ts, k0, col, Y0, Y1)) continue;
+        if (kc >= 0 || nueva) bp_ld_liso(ts.rgba, (size_t)Y0 * (size_t)w, (size_t)Y1 * (size_t)w, col);
+        bp_ld_pintar(ld, &ts, Y0, Y1, tb->filas, m, 0, k0);
+        if (tb->parte) ld->hechas[b] = ld->n;
         if (tb->final) {
             bp_conv_job job = {ts.rgba, ld->rgba_out, (size_t)Y0 * (size_t)w, (size_t)Y1 * (size_t)w};
             bp_conv_worker(&job);
@@ -478,44 +670,50 @@ static const bp_v4_trazo *bp_ld_leer_trazo(const void *p, int i) {
     return it->tipo == BP_BG1_TRAZO ? &it->u.trazo.t : NULL;
 }
 
-static void bp_bg1_vaciar(bp_bg1_lienzo *ld, bool final) {
+/* Las columnas a las que puede llegar un trazo recto: sus extremos y medio grosor (en diagonal, el de un remate cuadrado), con holgura. */
+static void bp_ld_trazo_columnas(bp_bg1_item *it, int w) {
+    const bp_v4_trazo *t = &it->u.trazo.t;
+    const double m = t->half_w * 1.41421356237 + 2.0, a = fmin(t->p0.x, t->p1.x) - m, b = fmax(t->p0.x, t->p1.x) + m;
+    const bool vale = isfinite(t->p0.x + t->p1.x) && isfinite(m); /* si no, toda la anchura */
+    it->x0 = vale && a > 0.0 ? (a < (double)w ? (int)a : w) : 0;
+    it->x1 = vale && b < (double)w ? (b > 0.0 ? (int)b + 1 : 0) : w;
+}
+
+/* Las series de trazos de ld y la geometría de cada uno, en serie, que es poco; y lo mismo en sus lienzos hijos. opaca: debajo todo es
+ * opaco. Lo de un hijo se hace una vez, aunque el padre se pinte por partes. Devuelve los double que piden las sumas por fila de los
+ * de ld (los de un hijo las repiten en cada franja, que no empieza donde
+ * las de su superficie). */
+static size_t bp_ld_trazos_geo(bp_bg1_lienzo *ld, bool opaca, int filas) {
     bp_surface *surf = ld->surf;
-    const int filas = KRIPTA_BG1_FILAS;
-    bp_bg1_tub tb;
-    memset(&tb, 0, sizeof(tb));
-    tb.ld = ld;
-    tb.filas = filas;
-    tb.nb = (surf->h + filas - 1) / filas;
-    tb.fondo = ld->fondo; /* la superficie de un hijo ya está a cero, como en K0 */
-    tb.final = final && ld->rgba_out != NULL;
-    int nt = ld->num_threads;
-    if (nt > 64) nt = 64; /* el tope de bp_v4_lanzar */
-    if (nt > tb.nb) nt = tb.nb;
-    if (nt < 1) nt = 1;
-
-    /* Aristas de los rellenos, repartidas entre a lo sumo 16 tareas (dos rellenos por tarea como mínimo). */
-    bp_ld_aristas(ld);
-
-    double *snaps = NULL;
-    /* Geometría de cada trazo (en serie, es poco) y sus sumas por fila (en paralelo por trazos). */
     size_t nsnap = 0;
+    bp_tramas_liberar(ld->tramas); /* las de un hijo, si ya se ha pintado parte del padre */
+    ld->tramas = NULL;
     if (ld->trazos > 1) ld->tramas = bp_tramas_preparar(surf, ld->it, ld->n, bp_ld_leer_trazo, ld->num_threads);
     const bp_trama *tr = ld->tramas;
-    /* Un trazo normal sobre un píxel opaco conserva su alfa. Mientras sea así en todo el lienzo no hay
-     * que comprobarlo en cada píxel. Al reabrir el lienzo ya no se sabe qué hay en la superficie. */
-    bool opaca = ld->fondo && !surf->premul && ld->bg[3] == 1.0f;
     for (int k = 0; k < ld->n; k++) {
         bp_bg1_item *it = &ld->it[k];
         if (it->tipo != BP_BG1_TRAZO) {
             opaca = false;
+            if (it->tipo == BP_LD_GRUPO && !it->u.grupo.hijo->con_geo) {
+                (void)bp_ld_trazos_geo(it->u.grupo.hijo, false, filas);
+                it->u.grupo.hijo->con_geo = true;
+            }
             continue;
         }
+        bp_ld_trazo_columnas(it, surf->w);
         if (tr && tr->desde == k) { /* sus trazos son de modo Normal: opaca no cambia */
             it->u.trazo.g.opaca = opaca;
             it->y0 = tr->y0;
             it->y1 = tr->y1;
-            for (k++; k < tr->hasta; k++) ld->it[k].y0 = ld->it[k].y1 = 0;
+            for (k++; k < tr->hasta; k++) {
+                ld->it[k].y0 = ld->it[k].y1 = 0;
+                bp_ld_trazo_columnas(&ld->it[k], surf->w);
+                if (it->x0 > ld->it[k].x0) it->x0 = ld->it[k].x0;
+                if (it->x1 < ld->it[k].x1) it->x1 = ld->it[k].x1;
+                if (!it->rec) it->rec = ld->it[k].rec; /* todos van dentro del mismo recorte */
+            }
             k--;
+            bp_ld_filas_vivas(it);
             tr = tr->sig;
             continue;
         }
@@ -528,8 +726,126 @@ static void bp_bg1_vaciar(bp_bg1_lienzo *ld, bool final) {
         } else if (it->u.trazo.g.tipo == 0) {
             it->y0 = it->y1 = 0;
         }
+        bp_ld_filas_vivas(it);
         nsnap += (size_t)ns * 2u;
     }
+    return nsnap;
+}
+
+/* El lienzo ld ya no está pendiente: los recortes aplazados de la pila de estados del intérprete que lo llenaba, en su orden, como
+ * los habría hecho K0. Si K0 habría cerrado el lote de C1 tras alguno, se cierra. sombra: al lote abierto se le pasan los rellenos
+ * que se han quitado de la lista, que van tras el último. */
+static void bp_ld_hacer_recortes(bp_bg1_lienzo *ld, bool sombra) {
+    const bp_ld_marco *mc = bp_ld_marco_tls;
+    if (!ld->recortes || !mc || mc->surf != ld->surf || mc->depth != ld->prof) return;
+    bp_ld_recorte *v[BP_LD_RECORTES_MAX];
+    bp_ld_recorte *r = mc->pila[*mc->tope].aplazado;
+    const int n = r ? r->largo : 0;
+    for (int i = n - 1; i >= 0; i--, r = r->fuera) v[i] = r;
+    bp_puntos_lote *puntos = bp_puntos_tls;
+    bp_puntos_tls = NULL; /* la racha ya se cerró al apuntarlos */
+    for (int k = 0, i = 0; k <= *mc->tope; k++) {
+        bp_gstate *g = &mc->pila[k];
+        if (!g->aplazado) continue;
+        const uint8_t *era = (const uint8_t *)g->aplazado;
+        g->aplazado = NULL;
+        g->aplazado_suyo = false;
+        if (k > 0) {
+            const bp_gstate *f = g - 1;
+            g->clip_mask = f->clip_mask;
+            memcpy(g->clip_caja, f->clip_caja, sizeof(g->clip_caja));
+            g->clip_caja_de = f->clip_caja_de;
+        }
+        for (; i < n && v[i]->nivel == k; i++) {
+            const bp_mat ctm = g->ctm;
+            g->ctm = v[i]->ctm;
+            bp_apply_pending_clip(g, &v[i]->ruta, v[i]->even_odd ? 2 : 1, ld->surf->w, ld->surf->h, ld->num_threads);
+            g->ctm = ctm;
+            if (v[i]->cerrado) bp_c1_vaciar_ctx(bp_c1_tls);
+            else if (sombra && v[i] == ld->lote_de) {
+                bp_c1_lote *l = bp_c1_tls ? bp_c1_tls->lote : NULL;
+                bp_c1_faltan(l, ld->sombra_faltan, ld->sombra_falta);
+                bp_c1_guardado_pasar(ld->sombra, l, g->clip_mask, ld->surf, ld->num_threads);
+            } else if (v[i]->faltan && bp_c1_tls) bp_c1_faltan(bp_c1_tls->lote, v[i]->faltan, v[i]->falta);
+        }
+        if (puntos && puntos->clip == era) puntos->clip = g->clip_mask;
+    }
+    bp_puntos_tls = puntos;
+}
+
+static bool bp_ld_lote_abierto(const bp_bg1_lienzo *ld);
+static bp_c1_lote *bp_ld_lote_sacar(bp_bg1_lienzo *ld);
+static void bp_ld_lote_pasar(bp_bg1_lienzo *ld, bp_c1_lote *l);
+static bool bp_ld_sombra_quitar(bp_bg1_lienzo *ld, int n);
+static void bp_ld_lotes_aristas(bp_bg1_lienzo *ld);
+
+/* Pintar de blanco opaco y Normal en papel blanco sin tocar no cambia nada: con sa en (0, 1], sa + (1 - sa) da 1 exacto al redondear,
+ * así que el alfa y los tres colores quedan como estaban, con cualquier cobertura y cualquier recorte. Muchos programas empiezan la
+ * página con ese relleno (los que imprimen desde un navegador, dentro de un recorte). */
+static bool bp_ld_item_blanco(const bp_bg1_item *it) {
+    switch (it->tipo) {
+    case BP_LD_RELLENO: return bp_ld_relleno_blanco(it->u.relleno);
+    case BP_LD_LOTE: return bp_c1_guardado_blanco(it->u.lote.lote);
+    case BP_LD_PIXEL:
+        if (it->bm != BP_BM_NORMAL) return false;
+        /* fallthrough */
+    case BP_LD_RECTS: return it->r == 1.0f && it->g == 1.0f && it->b == 1.0f && it->a >= 0.0f && it->a <= 1.0f;
+    default: return false;
+    }
+}
+
+/* Deja sin filas las operaciones de ld que pintan de blanco donde aún no ha llegado ninguna otra. caja: lo que cubren las demás. */
+static void bp_ld_quitar_blancos(bp_bg1_lienzo *ld) {
+    if (!ld->fondo || ld->hechas || ld->hijo || ld->surf->premul) return;
+    for (int i = 0; i < 4; i++) if (ld->bg[i] != 1.0f) return;
+    const int w = ld->surf->w, h = ld->surf->h;
+    int caja[4] = {w, h, 0, 0};
+    for (int k = 0; k < ld->n && (caja[0] > 0 || caja[1] > 0 || caja[2] < w || caja[3] < h); k++) {
+        bp_bg1_item *it = &ld->it[k];
+        if (it->y0 >= it->y1) continue;
+        const bool fuera = it->x1 <= caja[0] || it->x0 >= caja[2] || it->y1 <= caja[1] || it->y0 >= caja[3];
+        if (fuera && bp_ld_item_blanco(it)) {
+            it->y0 = it->y1 = 0;
+            if (it->tipo == BP_LD_RELLENO) it->listo = true; /* sin aristas: al hacerlas volvería a tener filas */
+            continue;
+        }
+        const bool suya = it->tipo == BP_LD_RELLENO || it->tipo == BP_LD_LOTE || it->tipo == BP_LD_PIXEL || it->tipo == BP_LD_RECTS;
+        const int c[4] = {suya ? it->x0 : 0, suya ? it->y0 : 0, suya ? it->x1 : w, suya ? it->y1 : h}; /* de las demás, sin mirar */
+        for (int i = 0; i < 2; i++) {
+            if (c[i] < caja[i]) caja[i] = c[i];
+            if (c[i + 2] > caja[i + 2]) caja[i + 2] = c[i + 2];
+        }
+    }
+}
+
+/* Pinta lo guardado en ld. Con parte, solo en las filas [parte[0], parte[1]) redondeadas a franjas, y la lista sigue. false: hubo
+ * alguna franja que nadie pudo pintar. */
+static bool bp_bg1_volcar(bp_bg1_lienzo *ld, bool final, const int parte[2]) {
+    bp_surface *surf = ld->surf;
+    const int filas = KRIPTA_BG1_FILAS;
+    bp_bg1_tub tb;
+    memset(&tb, 0, sizeof(tb));
+    tb.ld = ld;
+    tb.filas = filas;
+    tb.nb = (surf->h + filas - 1) / filas;
+    tb.fondo = ld->fondo; /* la superficie de un hijo ya está a cero, como en K0 */
+    tb.final = final && ld->rgba_out != NULL;
+    tb.parte = parte != NULL;
+    int nt = ld->num_threads;
+    if (nt > 64) nt = 64; /* el tope de bp_v4_lanzar */
+    if (nt > tb.nb) nt = tb.nb;
+    if (nt < 1) nt = 1;
+
+    if (!parte) bp_ld_quitar_blancos(ld);
+    const bool bordes = bp_ld_bordes(ld);
+    /* Aristas de los rellenos, repartidas entre a lo sumo 16 tareas (dos rellenos por tarea como mínimo). */
+    bp_ld_aristas(ld);
+    bp_ld_lotes_aristas(ld);
+
+    double *snaps = NULL; /* las sumas por fila de los trazos, en paralelo por trazos */
+    /* Un trazo normal sobre un píxel opaco conserva su alfa. Mientras sea así en todo el lienzo no hay
+     * que comprobarlo en cada píxel. Al reabrir el lienzo, o si algo ha pintado en ella, ya no se sabe qué hay en la superficie. */
+    const size_t nsnap = bp_ld_trazos_geo(ld, ld->fondo && !surf->premul && ld->bg[3] == 1.0f && !ld->hechas, filas);
     if (nsnap > 0) {
         /* Sin memoria para las sumas, snap queda a NULL y cada franja repite las sumas como V4G
          * (bp_v4g_segmento): la misma salida, más lenta. */
@@ -550,9 +866,9 @@ static void bp_bg1_vaciar(bp_bg1_lienzo *ld, bool final) {
     memset(&md, 0, sizeof(md));
     bp_ld_medir(ld, 0, (size_t)filas, &md);
     tb.md = &md;
-    if (!tb.fondo && !tb.final) { /* solo las franjas con alguna operación */
-        int f0 = surf->h, f1 = 0;
-        for (int k = 0; k < ld->n; k++) {
+    if (parte || (!tb.fondo && !tb.final)) { /* solo las que se piden, o las franjas con alguna operación */
+        int f0 = parte ? parte[0] : surf->h, f1 = parte ? parte[1] : 0;
+        for (int k = 0; k < ld->n && !parte; k++) {
             if (ld->it[k].y0 >= ld->it[k].y1) continue;
             if (ld->it[k].y0 < f0) f0 = ld->it[k].y0;
             if (ld->it[k].y1 > f1) f1 = ld->it[k].y1;
@@ -563,7 +879,9 @@ static void bp_bg1_vaciar(bp_bg1_lienzo *ld, bool final) {
         tb.sig = f0 / filas < tb.nb ? f0 / filas : tb.nb;
         if (nt > tb.nb - tb.sig) nt = tb.nb - tb.sig;
     }
-    bp_v4_lanzar(bp_bg1_tub_franjas, &tb, 0, nt);
+    if (ld->estreno && !(tb.final && tb.fondo)) bp_lienzo_estrenar(ld->estreno);
+    if (bordes) bp_v4_lanzar(bp_bg1_tub_franjas, &tb, 0, nt);
+    else tb.sig = 0; /* sin memoria para los recortes: como si ninguna tarea la tuviera */
     /* Si ninguna tarea tuvo memoria de trabajo, ninguna franja se tomó: la página fallará (bp_render_page
      * devuelve -1), y la superficie queda con valores definidos para lo que siga. */
     bool pintada = __atomic_load_n(&tb.sig, __ATOMIC_RELAXED) >= tb.nb;
@@ -575,6 +893,44 @@ static void bp_bg1_vaciar(bp_bg1_lienzo *ld, bool final) {
     free(snaps);
     bp_tramas_liberar(ld->tramas);
     ld->tramas = NULL;
+    return pintada;
+}
+
+/* bp_bg1_vaciar_filas, cuando ya se sabe que puede ser. */
+static void bp_bg1_filas(bp_bg1_lienzo *ld, int f0, int f1) {
+    bp_ld_escribir(ld);
+    ld->corta = true;
+    if (f0 < 0) f0 = 0;
+    if (f1 > ld->surf->h) f1 = ld->surf->h;
+    if (f0 >= f1) return;
+    ld->partes++;
+    ld->repaso += (size_t)ld->n;
+    (void)bp_bg1_volcar(ld, false, (const int[2]){f0, f1});
+}
+
+/* Lo guardado, en las franjas de las filas [f0, f1): quien llama va a pintar en ellas, y solo en ellas, y lo que venga después sigue
+ * yendo a la lista. Cada franja recuerda por dónde va; al vaciar el lienzo sigue desde ahí. false, sin hacer nada, si no puede ser:
+ * con el lote de C1 abierto, que pintaría más tarde, y cuando ya van muchas veces y sale más barato vaciarlo. */
+enum { BP_LD_PARTES_MAX = 64, BP_LD_REPASO_MAX = 65536 };
+static bool bp_bg1_vaciar_filas(bp_bg1_lienzo *ld, int f0, int f1) {
+    if (ld->partes >= BP_LD_PARTES_MAX || ld->repaso > BP_LD_REPASO_MAX ||
+        bp_ld_lote_abierto(ld) || ld->lote_de) return false;
+    const int nb = (ld->surf->h + KRIPTA_BG1_FILAS - 1) / KRIPTA_BG1_FILAS;
+    if (!ld->hechas) {
+        ld->hechas = (int *)malloc((size_t)nb * sizeof(int));
+        if (!ld->hechas) return false;
+        for (int b = 0; b < nb; b++) ld->hechas[b] = -1;
+    }
+    bp_bg1_filas(ld, f0, f1);
+    return true;
+}
+
+static void bp_bg1_vaciar(bp_bg1_lienzo *ld, bool final) {
+    bp_ld_escribir(ld);
+    const int n = ld->n;
+    bp_c1_lote *abierto = final ? NULL : bp_ld_lote_sacar(ld);
+    const bool sombra = !final && bp_ld_sombra_quitar(ld, n);
+    const bool pintada = bp_bg1_volcar(ld, final, NULL);
     ld->trazos = 0;
     for (int k = 0; k < ld->n; k++) bp_bg1_item_liberar(ld, &ld->it[k]);
     ld->n = 0;
@@ -582,6 +938,14 @@ static void bp_bg1_vaciar(bp_bg1_lienzo *ld, bool final) {
     ld->clip_bytes = 0;
     if (ld->pagina == ld) ld->copias = 0;
     ld->pendiente = ld->fondo = false;
-    if (tb.final && pintada) ld->convertido = true;
+    if (final && ld->rgba_out && pintada) ld->convertido = true;
+    if (!final) bp_ld_hacer_recortes(ld, sombra);
+    bp_ld_lote_pasar(ld, abierto);
+    bp_ld_recortes_liberar(ld);
+    ld->trazo_en = NULL;
+    free(ld->hechas);
+    ld->hechas = NULL;
+    ld->partes = 0;
+    ld->repaso = 0;
 }
 

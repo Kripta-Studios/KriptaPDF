@@ -3,12 +3,25 @@
  * trayecto y lo cubre entero tiene que verse como el trayecto relleno (ISO 32000-1, 8.5.4), también en el borde: imágenes,
  * trazos, sombreados, patrones, formularios y texto. Se prueban además los recortes anidados, los que se apuntan y no se usan,
  * las pilas hondas de q, las capas ocultas, las piezas contiguas, las que repiten el borde y las transparencias. Muchos recortes
- * grandes no pueden costar mucho más que con la máscara. Sale con 0 si va bien. */
+ * grandes no pueden costar mucho más que repasar sus píxeles uno a uno. Sale con 0 si va bien. */
 #include <time.h>
 
 #include "prueba.h"
 
 enum { LADO = 200, GRANDE = 1200 };
+
+/* Lo que pueden costar cien recortes grandes, en repasos de sus píxeles. Sin optimizar o con sanitizadores se encarece el motor, y el
+ * repaso no. */
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__) || !defined(__OPTIMIZE__)
+#define VECES 20.0
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer) || __has_feature(memory_sanitizer)
+#define VECES 20.0
+#endif
+#endif
+#ifndef VECES
+#define VECES 2.0
+#endif
 
 #define GOTA "24 18 m 60 180 140 196 186 122 c 198 60 112 84 24 18 c h "
 #define GOTA_2 "186 122 m 198 60 112 84 24 18 c 60 180 140 196 186 122 c h " /* la misma, empezada en otro punto */
@@ -75,6 +88,23 @@ static double dibujar_contenido(const char *contenido, int lado, uint8_t *px) {
     return cpu;
 }
 
+/* Los segundos de CPU en hacer n veces la suma de control de los píxeles de px, de GRANDE x GRANDE. Cada paso espera al anterior, así
+ * que cuesta lo mismo con cualquier compilador; y no llama al motor: no cambia cuando el motor mejora. */
+static double repasar(const uint8_t *px, int n) {
+    static volatile uint32_t suma;
+    uint32_t h = suma;
+    const clock_t antes = clock();
+    for (int i = 0; i < n; i++) {
+        for (size_t j = 0; j < (size_t)GRANDE * GRANDE * 4; j += 4) {
+            uint32_t v;
+            memcpy(&v, px + j, 4);
+            h = h * 16777619u + v;
+        }
+    }
+    suma = h;
+    return (double)(clock() - antes) / CLOCKS_PER_SEC;
+}
+
 /* La mayor diferencia entre los dos contenidos y cuántos píxeles pasan de tope niveles. */
 static int comparar(const char *a, const char *b, int tope, int *peor) {
     static uint8_t A[LADO * LADO * 4], B[LADO * LADO * 4];
@@ -108,7 +138,8 @@ static char *repetir(const char *antes, const char *q, int veces, const char *lu
 
 /* Una imagen girada en tiras, cada una recortada con su propio cuadro: en línea, con Do, tras un trazo y dentro de un
  * formulario. Se compara con la misma imagen entera: entre las tiras no asoma el fondo.
- * El borde de fuera va por centros en las dos, y el redondeo puede mover alguno. */
+ * En un formulario recortado con el cuadro de la imagen, el borde de fuera va por centros (kripta_imagen_borde.inc): la entera, igual,
+ * y el redondeo puede mover alguno. */
 static void probar_tiras(void) {
     static const char *const como[] = {"0 0 1 1 re W n %s ", "0 0 m 1 0 l 1 1 l 0 1 l h W* n q %s Q ", "q 0 0 1 1 re W n %s Q ",
                                        "0 0 1 1 re 0 0 .5 1 re W n %s "};
@@ -120,7 +151,8 @@ static void probar_tiras(void) {
         const double *q = m[k / 16];
         char s[4096], entera[256], c[256];
         int l = 0, peor;
-        snprintf(entera, sizeof entera, "q %.5f %.5f %.5f %.5f %.5f %.5f cm %s Q", q[0], q[1], q[2], q[3], q[4], q[5], que[0]);
+        snprintf(entera, sizeof entera, "q %.5f %.5f %.5f %.5f %.5f %.5f cm %s Q", q[0], q[1], q[2], q[3], q[4], q[5],
+                 k / 4 % 4 == 3 ? "0 0 1 1 re W n /V Do" : que[0]);
         for (int i = 0; i < TIRAS; i++) {
             const double v = (double)i / TIRAS;
             snprintf(c, sizeof c, como[k % 4], que[k / 4 % 4]);
@@ -230,15 +262,15 @@ int main(void) {
     /* Q de más y sin cerrar. */
     n = comparar("Q Q q " GOTA "W n /S sh Q Q Q Q", AZUL GOTA "f", 3, &peor);
     COMPROBAR(n == 0, "Q de más: %d píxeles distintos, el peor por %d", n, peor);
-    /* Recortar con la cobertura no cuesta mucho más que con la máscara, que es lo que hace un recorte sin nada dentro. */
+    /* Recortar con la cobertura no cuesta mucho más que repasar los píxeles de la página. */
     static uint8_t grande[GRANDE * GRANDE * 4];
     double cpu[2] = {1e9, 1e9};
-    for (int i = 0; i < 6; i++) {
-        char *s = repetir("", i % 2 ? "q " REDONDO "W n 99 99 m 103 101 l S Q " : "q " REDONDO "W n Q ", 100, "");
-        const double t = dibujar_contenido(s, GRANDE, grande);
+    char *cien = repetir("", "q " REDONDO "W n 99 99 m 103 101 l S Q ", 100, "");
+    for (int i = 0; i < 20; i++) {
+        const double t = i % 2 ? repasar(grande, 100) : dibujar_contenido(cien, GRANDE, grande);
         if (t < cpu[i % 2]) cpu[i % 2] = t;
-        free(s);
     }
-    COMPROBAR(cpu[1] <= 2.0 * cpu[0], "cien recortes grandes: %.3f s de CPU, y sin nada dentro, %.3f", cpu[1], cpu[0]);
+    free(cien);
+    COMPROBAR(cpu[0] <= VECES * cpu[1], "cien recortes grandes: %.3f s de CPU, y repasar sus píxeles, %.3f", cpu[0], cpu[1]);
     return resultado("recorte_suave");
 }

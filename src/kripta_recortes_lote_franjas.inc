@@ -65,6 +65,7 @@ typedef struct c1_op {
     double cx, cy, radio;
     bool redondo;      /* el primer recorte del lote, con su ruta: es el círculo (cx, cy, radio) (c1_abre_serie) */
     bool un_tramo;     /* recorte: un solo tramo por subfila (fase A) */
+    bool varios;       /* recorte: en la página entera tiene más cajas (bp_path.faltan_cajas) */
     bool k0;           /* recorte de varios tramos que va por K0 sobre la máscara (c1_recorte_k0) */
     int nu;            /* recorte de un solo tramo: edges[0, nu) cadena de subida y [nu, ne) de bajada (c1_cadenas) */
     float kp2_hmax;    /* KP2_CEB, rellenos y recortes de varios tramos: alto máximo de las aristas; 0: no se sabe */
@@ -125,6 +126,8 @@ typedef struct c1_tmp {
     bool q_ok;
     float *rc;         /* row_cov de K0 (w) */
     uint16_t *cov;     /* cobertura de rectángulos (w) */
+    int *sel;          /* rectángulos de la operación que tocan la franja */
+    int cap_sel;
     char relleno[128]; /* que dos participantes no compartan línea de caché */
 } c1_tmp;
 
@@ -142,6 +145,7 @@ typedef struct c1_tanda {
 
 struct bp_c1_lote {
     bool activo, filas_listas;
+    bool guarda; /* solo guarda las operaciones (kripta_recortes_lote_guardado.inc) */
     const void *dueno;
     uint8_t *mask;
     float *rgba;
@@ -167,11 +171,16 @@ struct bp_c1_lote {
     int bandas_cap;
     long long seq;     /* número de la última operación guardada */
     bool recortado;    /* ya hay un recorte en esta apertura del lote */
+    bp_c1_fija *fija;  /* bp_c1_sobre_fija, mientras el recorte sea lo único que se ha metido */
     int sueltos;       /* los recortes de antes del primer relleno; -1 si detrás hay otro o se ha ejecutado algo */
     int soltadas;      /* operaciones del lote que se acaba de soltar */
+    int faltan;        /* rellenos que llevaría y no lleva (bp_c1_faltan), y lo que ocuparían en la arena */
+    size_t falta;
     long long hechas;  /* operaciones ejecutadas en todas las aperturas del lote */
     /* grupo de hilos */
     int np;            /* participantes (1 + ayudantes) */
+    bool en_v4;        /* sin grupo propio, los np salen de bp_v4_lanzar: pocas operaciones, pero de mucha superficie */
+    double coste;      /* c1_en_serie: píxeles que pintan las operaciones guardadas, más lo que cuestan sus aristas */
     pthread_t th[C1_MAX_PART];
     bool th_ok[C1_MAX_PART];
     int n_th;
@@ -192,6 +201,8 @@ struct bp_c1_lote {
     int xk0, xk1;      /* operaciones [xk0, xk1) de la tanda que ejecutan las franjas */
     long long seq_cierre; /* materialización al cerrar las filas */
     double pagina[4];  /* la caja de la página en la superficie, que en una tesela se sale de ella; vacía: no se sabe */
+    double entera[4];  /* la superficie entera (bp_c1_entera); vacía, ésta */
+    uint32_t numero;   /* cuántas veces se ha abierto */
     int caja[4];       /* con las filas sin preparar, todo píxel vivo de la máscara está en [x0, x1) x [y0, y1) */
     /* cauce: un hilo coordinador ejecuta la tanda anterior mientras se guarda la siguiente */
     pthread_t coord;
@@ -237,23 +248,23 @@ static bool c1_tmp_asegurar(c1_tmp *t, int act_need, int w) {
         t->Q = nq;
         t->cap_e = need_e;
     }
-    if (!t->rc) {
-        t->rc = (float *)calloc((size_t)w, sizeof(float));
-        t->cov = (uint16_t *)malloc((size_t)w * sizeof(uint16_t));
-        if (!t->rc || !t->cov) return false;
-    }
-    return true;
+    if (!t->rc) t->rc = (float *)calloc((size_t)w, sizeof(float));
+    if (!t->cov) t->cov = (uint16_t *)malloc((size_t)w * sizeof(uint16_t));
+    return t->rc && t->cov;
 }
 
 static void c1_tmp_liberar(c1_tmp *t) {
-    free(t->act); free(t->xs); free(t->E); free(t->bp); free(t->S); free(t->Q); free(t->rc); free(t->cov);
+    free(t->act); free(t->xs); free(t->E); free(t->bp); free(t->S); free(t->Q); free(t->rc); free(t->cov); free(t->sel);
     memset(t, 0, sizeof(*t));
 }
+
+/* Lo primero que reserva un lote guardado: puede haber miles, casi todos de un relleno. */
+enum { C1_GUARDA_BYTES = 1024, C1_GUARDA_OPS = 4 };
 
 static void *c1_arena_reservar(bp_c1_lote *l, size_t n, size_t *off) {
     size_t a = (l->arena_len + 15u) & ~(size_t)15u;
     if (a + n > l->arena_cap) {
-        size_t nc = l->arena_cap ? l->arena_cap : ((size_t)1u << 20);
+        size_t nc = l->arena_cap ? l->arena_cap : l->guarda ? C1_GUARDA_BYTES : ((size_t)1u << 20);
         while (nc < a + n) nc *= 2;
         uint8_t *na = (uint8_t *)realloc(l->arena, nc);
         if (!na) return NULL;
@@ -267,7 +278,7 @@ static void *c1_arena_reservar(bp_c1_lote *l, size_t n, size_t *off) {
 
 static c1_op *c1_op_nueva(bp_c1_lote *l) {
     if (l->nops == l->cap_ops) {
-        int nc = l->cap_ops ? l->cap_ops * 2 : 64;
+        int nc = l->cap_ops ? l->cap_ops * 2 : l->guarda ? C1_GUARDA_OPS : 64;
         c1_op *no = (c1_op *)realloc(l->ops, (size_t)nc * sizeof(c1_op));
         if (!no) return NULL;
         l->ops = no;
@@ -300,7 +311,7 @@ static bool c1_copiar_ruta(bp_c1_lote *l, c1_op *o, const bp_path *path) {
 
 /* ---------------------------------------------------------------- grupo de hilos */
 
-static void c1_tarea_aristas(bp_c1_lote *l, int part, int k);
+static void c1_aristas(bp_c1_lote *l, int part, int k);
 
 static void c1_trabajar(bp_c1_lote *l, int part) {
     for (;;) {
@@ -314,7 +325,7 @@ static void c1_trabajar(bp_c1_lote *l, int part) {
         int i = atomic_fetch_add(&l->sig_a, l->trozo_a);
         if (i >= l->na) break;
         int fin = l->na - i > l->trozo_a ? i + l->trozo_a : l->na;
-        for (; i < fin; i++) c1_tarea_aristas(l, part, i);
+        for (; i < fin; i++) c1_aristas(l, part, i);
     }
 }
 
@@ -389,6 +400,13 @@ static void c1_grupo_destruir(bp_c1_lote *l) {
     l->n_th = 0;
 }
 
+typedef struct { bp_c1_lote *l; atomic_int part; } c1_reparto;
+static void *c1_repartido(void *arg) {
+    c1_reparto *r = (c1_reparto *)arg;
+    c1_trabajar(r->l, atomic_fetch_add(&r->part, 1));
+    return NULL;
+}
+
 /* Ejecuta fn(l, part, i) para i en [0, n) y, con a, la fase A de las operaciones de a, repartido; vuelve cuando
  * han acabado todas. */
 static void c1_correr(bp_c1_lote *l, void (*fn)(bp_c1_lote *, int, int), int n, c1_tanda *a, bool en_grupo) {
@@ -404,6 +422,11 @@ static void c1_correr(bp_c1_lote *l, void (*fn)(bp_c1_lote *, int, int), int n, 
     if (l->trozo_a < 1) l->trozo_a = 1;
     atomic_store(&l->sig, 0);
     atomic_store(&l->sig_a, 0);
+    if (l->en_v4 && l->np > 1 && n > 1) {
+        c1_reparto rep = {.l = l};
+        bp_v4_lanzar(c1_repartido, &rep, 0, l->np);
+        return;
+    }
     if (!en_grupo || !l->grupo_ok || l->n_th == 0) {
         c1_trabajar(l, 0);
         return;
@@ -546,8 +569,57 @@ static inline float c1_suma(const c1_ent *E, int n, int p) {
     return s;
 }
 
+/* c1_segmentos con muchas aportaciones: los bordes de los tramos, en un mapa de bits, salen ordenados y sin repetir, y cada
+ * aportación se suma solo a los tramos que cubre. Cada tramo recibe las suyas en el mismo orden que en c1_suma. */
+#define C1_MAPA_PIXELES 16384
+#define C1_MAPA_DESDE 16 /* con menos aportaciones cuesta menos comparar todas */
+static inline int c1_mapa_puesto(const uint64_t *mapa, const uint16_t *antes, int p) {
+    return antes[p >> 6] + __builtin_popcountll(mapa[p >> 6] & ((UINT64_C(1) << (p & 63)) - 1));
+}
+
+static int c1_segmentos_mapa(const c1_ent *E, int n, int lx0, int lx1, c1_seg *S) {
+    uint64_t mapa[C1_MAPA_PIXELES / 64 + 1];
+    uint16_t antes[C1_MAPA_PIXELES / 64 + 1];
+    const int ancho = lx1 - lx0, np = ancho / 64 + 1;
+    memset(mapa, 0, (size_t)np * sizeof(mapa[0]));
+    mapa[0] = 1;
+    mapa[ancho >> 6] |= UINT64_C(1) << (ancho & 63);
+    for (int i = 0; i < n; i++) {
+        const int a = (E[i].a > lx0 ? E[i].a : lx0) - lx0;
+        const int z = E[i].b < 0 ? E[i].a + 1 : E[i].b, b = (z < lx1 ? z : lx1) - lx0;
+        if (a >= b) continue;
+        mapa[a >> 6] |= UINT64_C(1) << (a & 63);
+        mapa[b >> 6] |= UINT64_C(1) << (b & 63);
+    }
+    int ns = 0;
+    for (int k = 0; k < np; k++) {
+        antes[k] = (uint16_t)ns;
+        for (uint64_t v = mapa[k]; v; v &= v - 1) {
+            const int p = lx0 + 64 * k + __builtin_ctzll(v);
+            if (ns > 0) S[ns - 1].e = p;
+            if (p == lx1) break;
+            S[ns].s = p;
+            S[ns++].suma = 0.0f;
+        }
+    }
+    for (int i = 0; i < n; i++) {
+        const int a = (E[i].a > lx0 ? E[i].a : lx0) - lx0;
+        const int z = E[i].b < 0 ? E[i].a + 1 : E[i].b, b = (z < lx1 ? z : lx1) - lx0;
+        if (a >= b) continue;
+        const int k0 = c1_mapa_puesto(mapa, antes, a);
+        if (E[i].b < 0) {
+            S[k0].suma += E[i].v;
+            continue;
+        }
+        const int k1 = c1_mapa_puesto(mapa, antes, b);
+        for (int k = k0; k < k1; k++) S[k].suma += 1.0f;
+    }
+    return ns;
+}
+
 /* Tramos de [lx0, lx1) con la misma suma en todos sus píxeles. */
 static int c1_segmentos(const c1_ent *E, int n, int lx0, int lx1, int *bp, c1_seg *S) {
+    if (n >= C1_MAPA_DESDE && lx1 > lx0 && lx1 - lx0 <= C1_MAPA_PIXELES) return c1_segmentos_mapa(E, n, lx0, lx1, S);
     int nb = 0;
     bp[nb++] = lx0;
     bp[nb++] = lx1;
@@ -1140,17 +1212,7 @@ static inline void c1_rect_fila(uint16_t *cov, int xa, int xb, int w, int h, int
     float wy = bp_caja_fila(oy);
     int pa = ix0 > xa ? ix0 : xa;
     int pb = ix1 < xb ? ix1 : xb;
-    for (int px = pa; px < pb; px++) {
-        uint16_t *cel = &cov[px - xa];
-        if (*cel == 65535u) continue;
-        float cx0 = (float)px;
-        float cx1 = cx0 + 1.0f;
-        float ox = (x1 < cx1 ? x1 : cx1) - (x0 > cx0 ? x0 : cx0);
-        if (ox <= 0.0f) continue;
-        uint32_t add = bp_caja_parte(ox, wy);
-        uint32_t sum = (uint32_t)*cel + add;
-        *cel = sum > 65535u ? 65535u : (uint16_t)sum;
-    }
+    if (pa < pb) bp_caja_sumar_fila(cov, xa, x0, x1, ix0, ix1, pa, pb, wy);
 }
 
 /* ¿Cubre el rectángulo (tras las sujeciones de K0) por completo los píxeles [lx0, lx1) de las filas
@@ -1175,22 +1237,75 @@ static inline bool c1_rect_cubre(int w, int h, int y, int yz, int lx0, int lx1,
     return (float)(lx0 + 1) - x0 >= 1.0f && (float)lx1 <= x1;
 }
 
-static void c1_fila_rects(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int y) {
+/* Cuántos de los n primeros píxeles, al menos 1, tienen la cobertura y la máscara del primero. */
+static inline int c1_iguales(const uint16_t *cov, const uint8_t *mask, int n) {
+    int k = 1;
+    for (; n - k >= 8; k += 8) { /* cada uno, igual que el de antes */
+        uint64_t a[2], b[2], m, o;
+        memcpy(a, cov + k, sizeof(a));
+        memcpy(b, cov + k - 1, sizeof(b));
+        memcpy(&m, mask + k, sizeof(m));
+        memcpy(&o, mask + k - 1, sizeof(o));
+        if ((a[0] ^ b[0]) | (a[1] ^ b[1]) | (m ^ o)) break;
+    }
+    while (k < n && cov[k] == cov[0] && mask[k] == mask[0]) k++;
+    return k;
+}
+
+/* Los *cuantos rectángulos de o que tocan las filas [ya, yb) y las columnas [*xa, *xb) que abarcan. Así cada fila mira los de su
+ * franja y no los del lote entero, que pueden ser miles. Devuelve sus índices, o NULL sin memoria: van todos. */
+static const int *c1_rects_franja(const bp_c1_lote *l, c1_tmp *t, const c1_op *o, int ya, int yb, int *cuantos, int *xa, int *xb) {
+    *cuantos = o->nrect;
+    *xa = 0;
+    *xb = l->w;
     const float *R = (const float *)(l->x.arena + o->o_rect);
+    float a = (float)l->w, z = 0.0f;
+    int n = 0;
+    for (int i = 0; i < o->nrect; i++) {
+        const float *q = R + (size_t)i * 4u;
+        if (!(q[3] > (float)ya) || !(q[1] < (float)yb) || !(q[2] > 0.0f) || !(q[0] < (float)l->w)) continue;
+        if (n == t->cap_sel) {
+            const int nc = n ? n * 2 : 64;
+            int *ns = (int *)realloc(t->sel, (size_t)nc * sizeof(int));
+            if (!ns) return NULL;
+            t->sel = ns;
+            t->cap_sel = nc;
+        }
+        t->sel[n++] = i;
+        if (q[0] < a) a = q[0];
+        if (q[2] > z) z = q[2];
+    }
+    if (a < 0.0f) a = 0.0f;
+    if (z > (float)l->w) z = (float)l->w;
+    *xa = (int)a;
+    *xb = (int)z;
+    if ((float)*xb < z) ++*xb;
+    *cuantos = n;
+    return t->sel;
+}
+
+/* Los n rectángulos de sel (NULL: los n primeros), todos en las columnas [xa, xb), sobre la fila y. */
+static void c1_fila_rects(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int y, const int *sel, int n, int xa, int xb) {
+    const float *R0 = (const float *)(l->x.arena + o->o_rect);
     int lx0 = l->F[y].lx0, lx1 = l->F[y].lx1;
     if (o->rect_opaco) {
-        for (int i = 0; i < o->nrect; i++) {
-            if (c1_rect_cubre(l->w, l->h, y, y + 1, lx0, lx1, R[i * 4], R[i * 4 + 1], R[i * 4 + 2], R[i * 4 + 3])) {
+        for (int i = 0; i < n; i++) {
+            const float *R = R0 + (size_t)(sel ? sel[i] : i) * 4u;
+            if (c1_rect_cubre(l->w, l->h, y, y + 1, lx0, lx1, R[0], R[1], R[2], R[3])) {
                 c1_pendiente(l, y, o);
                 return;
             }
         }
     }
+    if (lx0 < xa) lx0 = xa;
+    if (lx1 > xb) lx1 = xb;
+    if (lx0 >= lx1) return;
     uint16_t *cov = t->cov;
     memset(cov, 0, (size_t)(lx1 - lx0) * sizeof(uint16_t));
     bool alguno = false;
-    for (int i = 0; i < o->nrect; i++) {
-        c1_rect_fila(cov, lx0, lx1, l->w, l->h, y, R[i * 4], R[i * 4 + 1], R[i * 4 + 2], R[i * 4 + 3]);
+    for (int i = 0; i < n; i++) {
+        const float *R = R0 + (size_t)(sel ? sel[i] : i) * 4u;
+        c1_rect_fila(cov, lx0, lx1, l->w, l->h, y, R[0], R[1], R[2], R[3]);
     }
     for (int px = lx0; px < lx1; px++) {
         if (cov[px - lx0]) { alguno = true; break; }
@@ -1207,25 +1322,30 @@ static void c1_fila_rects(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int y) {
         size_t i = row_off + (size_t)px;
         uint16_t cv = cov[px - lx0];
         if (cv == 0u) continue;
-        float c = (float)cv * inv65535;
+        float c = BP_FIJOF((float)cv * inv65535);
         uint8_t cm = l->mask[i];
         if (cm == 0) continue;
-        c *= c1_lleno(l, y, px, &q) ? (float)cm * (1.0f / 255.0f) : c1_area_viva(l, y, px, &q);
+        c *= BP_FIJOF(c1_lleno(l, y, px, &q) ? (float)cm * (1.0f / 255.0f) : c1_area_viva(l, y, px, &q));
         float sa = c * alpha;
         if (sa <= 0.0f) continue;
         toca = true;
         float *d = l->rgba + i * 4u;
         float da = d[3];
         if (sa >= 0.9999f) {
-            d[0] = r; d[1] = g; d[2] = b; d[3] = 1.0f;
+            /* y los que siguen con la misma cobertura y la misma máscara, si también están llenos */
+            const int tope = px < q.fa ? px + 1 : q.fb < lx1 ? q.fb : lx1;
+            const int fin = px + c1_iguales(cov + (px - lx0), l->mask + i, tope - px);
+            const float rgba[4] = {r, g, b, 1.0f};
+            for (; px < fin; px++, d += 4) memcpy(d, rgba, sizeof(rgba));
+            px--;
         } else {
             float inv = 1.0f - sa;
             float oa = sa + da * inv;
             if (oa > 1e-7f) {
-                float inv_oa = 1.0f / oa;
-                d[0] = (r * sa + d[0] * da * inv) * inv_oa;
-                d[1] = (g * sa + d[1] * da * inv) * inv_oa;
-                d[2] = (b * sa + d[2] * da * inv) * inv_oa;
+                float inv_oa = BP_FIJOF(1.0f / oa);
+                d[0] = BP_SP23F(r, sa, d[0], da, inv) * inv_oa;
+                d[1] = BP_SP23F(g, sa, d[1], da, inv) * inv_oa;
+                d[2] = BP_SP23F(b, sa, d[2], da, inv) * inv_oa;
                 d[3] = oa;
             }
         }
@@ -1516,6 +1636,7 @@ static bool c1_ruta_caja(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int lo, int h
     if (o->vacio || o->bm != BP_BM_NORMAL || lo < o->y0 || hi > o->y1 || bx0 >= bx1) return false;
     const bp_edge *edges = o->edges;
     int ne = o->ne;
+    if (!c1_tmp_asegurar(t, ne + 1, l->w)) return false;
     int *act = t->act;
     int act_len = 0, next_e = 0;
     while (next_e < ne && edges[next_e].ymin < (double)lo) {
@@ -1553,6 +1674,7 @@ static bool c1_ruta_caja(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int lo, int h
 /* La ruta guardada de o (en la tanda t). */
 static void c1_ruta_de(const c1_tanda *t, const c1_op *o, bp_path *p) {
     memset(p, 0, sizeof(*p));
+    if (o->npts == 0) return; /* la arena puede no existir todavía */
     p->pts = (bp_pt *)(t->arena + o->o_pts);
     p->pt_len = p->pt_cap = o->npts;
     p->subs = (bp_subpath *)(t->arena + o->o_subs);
@@ -1637,7 +1759,7 @@ static void c1_tarea_franja(bp_c1_lote *l, int part, int bi) {
         const c1_op *o = &l->x.ops[k];
         if (o->tipo == C1_RECORTE) {
             bool cambio = o->un_tramo ? c1_franja_recorte(l, t, o, lo, hi, probar) 
-                                      : c1_franja_varios(l, t, o, lo, hi, X, &debe, viva);
+                                      : BP_X86_FN(c1_franja_varios)(l, t, o, lo, hi, X, &debe, viva);
             probar = !cambio;
             if (cambio) {
                 c1_vivas(l, lo, hi, &lo, &hi);
@@ -1674,8 +1796,11 @@ static void c1_tarea_franja(bp_c1_lote *l, int part, int bi) {
         if (o->tipo == C1_RECTS) {
             int ya = lo > o->y0 ? lo : o->y0;
             int yb = hi < o->y1 ? hi : o->y1;
-            for (int y = ya; y < yb; y++) {
-                if (l->F[y].lx0 < l->F[y].lx1) c1_fila_rects(l, t, o, y);
+            const bool hay = c1_tmp_asegurar(t, 0, l->w); /* si no, como en c1_franja_barrido */
+            int n = 0, xa = 0, xb = 0;
+            const int *sel = hay ? c1_rects_franja(l, t, o, ya, yb, &n, &xa, &xb) : NULL;
+            for (int y = ya; n > 0 && y < yb; y++) {
+                if (l->F[y].lx0 < l->F[y].lx1) c1_fila_rects(l, t, o, y, sel, n, xa, xb);
             }
         } else {
             c1_franja_barrido(l, t, o, lo, hi);
@@ -1838,7 +1963,7 @@ static void c1_tarea_aristas(bp_c1_lote *l, int part, int k) {
         return;
     }
     bool recorte = o->tipo == C1_RECORTE;
-    bool cadenas = recorte && c1_un_tramo(&p, o->ctm);
+    bool cadenas = recorte && !o->varios && c1_un_tramo(&p, o->ctm);
     if (recorte && !cadenas) {
         o->un_tramo = false;
         o->k0 = bp_path_caro(&p, o->ctm, l->h); /* kr_recortar, que hace las suyas */
@@ -1846,7 +1971,7 @@ static void c1_tarea_aristas(bp_c1_lote *l, int part, int k) {
     }
     int ne = 0, y0 = 0, y1 = 0;
     int *left_w = NULL;
-    bp_edge *edges = build_clipped_edges_band(&p, o->ctm, l->w, l->h, 0, l->h, &ne, &y0, &y1, &left_w, !cadenas);
+    bp_edge *edges = build_clipped_edges_band(&p, o->ctm, l->w, l->h, 0, l->h, &ne, &y0, &y1, &left_w, cadenas ? ARISTAS_TRAYECTO : ARISTAS_FILAS);
     if ((!edges && !left_w) || y0 >= y1) {
         free(edges);
         free(left_w);
@@ -1866,6 +1991,8 @@ static void c1_tarea_aristas(bp_c1_lote *l, int part, int k) {
     o->y0 = y0;
     o->y1 = y1;
 }
+BP_X86_VERSION(void, c1_tarea_aristas, (bp_c1_lote *l, int part, int k), (l, part, k))
+static void c1_aristas(bp_c1_lote *l, int part, int k) { BP_X86_FN(c1_tarea_aristas)(l, part, k); }
 
 /* crear: si aún no hay grupo, se crea (solo con trabajo suficiente, en esta tanda o en todas las aperturas del lote:
  * crear los hilos cuesta más que ejecutar en serie un lote de pocas operaciones, pero cada apertura y cada cierre
@@ -1879,6 +2006,16 @@ static void c1_preparar_grupo(bp_c1_lote *l, bool crear) {
         c1_grupo_crear(l);
     }
     if (!l->grupo_ok) l->np = 1;
+    l->en_v4 = false;
+}
+
+/* Sin grupo propio, para pintar unos coste píxeles: con pocos, este hilo solo. */
+#define C1_PX_POR_HILO 262144.0
+static void c1_sin_grupo(bp_c1_lote *l, double coste) {
+    if (l->grupo_ok || l->nt < 2 || !(coste >= 2.0 * C1_PX_POR_HILO)) return;
+    const int tope = l->nt > C1_MAX_PART ? C1_MAX_PART : l->nt;
+    l->np = coste >= tope * C1_PX_POR_HILO ? tope : (int)(coste / C1_PX_POR_HILO);
+    l->en_v4 = true;
 }
 
 /* Libera las aristas de la tanda t y la deja vacía. */
@@ -1953,13 +2090,22 @@ static void c1_ejecutar_x(bp_c1_lote *l, bool grupo) {
         /* Un recorte solo, con las filas sin preparar: C1 daría la máscara de K0 (área >= 0,5 de un solo recorte
          * es su regla) después de preparar todas las filas; K0 la da sin ese coste. */
         c1_recorte_k0(l, x, &x->ops[0]);
+        if (l->fija) {
+            l->fija->estado = BP_FIJA_HECHA;
+            memcpy(l->fija->caja, l->caja, sizeof(l->caja));
+            l->fija = NULL;
+        }
         c1_tanda_liberar(x);
         return;
     }
+    if (l->fija) { /* con más de una operación ya es NULL: quien llama puede estar leyéndolo */
+        l->fija->estado = BP_FIJA_ROTA;
+        l->fija = NULL;
+    }
     for (int i = 0; i < l->np; i++) {
         if (!c1_tmp_asegurar(&l->tmp[i], 256, l->w)) {
-            /* Sin memoria para el trabajo por fila de este participante: siguen los anteriores. */
-            l->np = i;
+            /* Sin memoria para el trabajo por fila de este participante: siguen los anteriores, y siempre quien llama. */
+            l->np = i > 0 ? i : 1;
             break;
         }
     }
@@ -1977,7 +2123,7 @@ static void c1_ejecutar_x(bp_c1_lote *l, bool grupo) {
     }
     /* El primer recorte del lote, si es de varios tramos, va con K0 sobre la máscara antes de preparar las filas, salvo que abra
      * una serie y sea de un solo contorno: c1_franja_varios guarda su área (la de varios trayectos no). */
-    if (!l->filas_listas && x->ops[0].tipo == C1_RECORTE && !x->ops[0].un_tramo && x->ops[0].nsubs != 1) {
+    if (!l->filas_listas && x->ops[0].tipo == C1_RECORTE && !x->ops[0].un_tramo && (x->ops[0].nsubs != 1 || x->ops[0].varios)) {
         x->ops[0].k0 = true;
     }
     /* Las operaciones se ejecutan por franjas hasta cada recorte que va por K0 sobre la máscara una vez cerradas las
@@ -2055,23 +2201,84 @@ static void c1_tanda_tomar(bp_c1_lote *l, c1_tanda *t) {
     l->arena_len = 0;
 }
 
-/* ¿Cuesta menos ejecutar la tanda guardada en el hilo que llama que repartirla? Pocas operaciones sobre pocos píxeles
- * vivos, sin nada en ejecución ni en espera (si no, el estado del lote es del coordinador). */
-#define C1_PX_SERIE 16384
+/* ¿Cuesta menos ejecutar la tanda guardada en el hilo que llama que repartirla? Pocas operaciones, de pocos puntos, que pintan
+ * pocos píxeles, sin nada en ejecución ni en espera (si no, el estado del lote es del coordinador). Los recortes cuentan por sus
+ * puntos y por las filas que cruzan sus lados: con la cobertura por tramos, una fila de la máscara cuesta casi nada, y despertar al
+ * grupo son decenas de microsegundos. */
+#define C1_PX_SERIE 65536
+#define C1_PTS_SERIE 1024
+#define C1_CRUCES_SERIE 8192
 static bool c1_en_serie(bp_c1_lote *l) {
-    if (l->nops >= C1_MIN_GRUPO) return false;
+    l->coste = 0.0;
+    if (l->nops >= C1_MIN_GRUPO || l->filas_listas) return false;
     if (l->coord_ok) {
         pthread_mutex_lock(&l->mu);
         bool ocupado = l->trabajo || l->hay_y;
         pthread_mutex_unlock(&l->mu);
         if (ocupado) return false;
     }
-    return !l->filas_listas && (int64_t)(l->caja[2] - l->caja[0]) * (l->caja[3] - l->caja[1]) <= C1_PX_SERIE;
+    if ((int64_t)(l->caja[2] - l->caja[0]) * (l->caja[3] - l->caja[1]) <= C1_PX_SERIE / 4) return true;
+    int64_t puntos = 0;
+    double px = 0.0, cruces = 0.0;
+    for (int i = 0; i < l->nops; i++) {
+        const c1_op *o = &l->ops[i];
+        puntos += o->npts + (o->tipo == C1_RECTS ? o->nrect : 0);
+        if (puntos > C1_PTS_SERIE) {
+            l->coste = px + 16.0 * cruces;
+            return false;
+        }
+        double x0 = l->w, y0 = l->h, x1 = 0.0, y1 = 0.0;
+        if (o->tipo == C1_RECTS) {
+            const float *r = (const float *)(l->arena + o->o_rect);
+            for (int k = 0; k < o->nrect; k++, r += 4) {
+                px += fmax(fmin(fmaxf(r[0], r[2]), l->caja[2]) - fmax(fminf(r[0], r[2]), l->caja[0]), 0.0) *
+                      fmax(fmin(fmaxf(r[1], r[3]), l->caja[3]) - fmax(fminf(r[1], r[3]), l->caja[1]), 0.0);
+            }
+            continue;
+        }
+        if (o->npts == 0) continue; /* no cuesta nada, y la arena puede no existir todavía */
+        const bp_pt *p = (const bp_pt *)(l->arena + o->o_pts);
+        double antes = 0.0;
+        for (int k = 0; k < o->npts; k++) {
+            double x, y;
+            bp_mat_apply(o->ctm, p[k].x, p[k].y, &x, &y);
+            x0 = fmin(x0, x), x1 = fmax(x1, x), y0 = fmin(y0, y), y1 = fmax(y1, y);
+            y = fmin(fmax(y, l->caja[1]), l->caja[3]);
+            if (k > 0) cruces += fabs(y - antes);
+            antes = y;
+        }
+        if (o->tipo == C1_RECORTE) continue;
+        px += fmax(fmin(x1, l->caja[2]) - fmax(x0, l->caja[0]), 0.0) * fmax(fmin(y1, l->caja[3]) - fmax(y0, l->caja[1]), 0.0);
+    }
+    l->coste = px + 16.0 * cruces; /* por cada subfila que cruza una arista, lo que unos 16 píxeles */
+    return px <= C1_PX_SERIE && cruces <= C1_CRUCES_SERIE;
+}
+
+/* La máscara vuelve a estar como antes de su recorte. */
+static void c1_deshacer(bp_c1_lote *l) {
+    if (!l->fija) return;
+    if (l->fija->estado == BP_FIJA_HECHA) memset(l->mask, 255, (size_t)l->w * (size_t)l->h);
+    l->fija->estado = BP_FIJA_ROTA;
+    l->fija = NULL;
+}
+
+void bp_c1_sobre_fija(bp_c1_lote *l, bp_c1_fija *e) {
+    if (l->nops == 1) l->fija = e;
+    else e->estado = BP_FIJA_ROTA; /* ya se ha ejecutado */
 }
 
 static void c1_ejecutar(bp_c1_lote *l) {
     if (l->nops == 0) return;
     l->sueltos = -1;
+    if (l->nops > 1) {
+        c1_deshacer(l); /* aquí, no en el coordinador: a l->fija y a su estado solo les escribe este hilo */
+    } else if (l->fija && l->fija->estado == BP_FIJA_HECHA) {
+        memcpy(l->caja, l->fija->caja, sizeof(l->caja));
+        l->fija = NULL;
+        l->nops = 0;
+        l->arena_len = 0;
+        return;
+    }
     if (c1_en_serie(l)) {
         c1_preparar_grupo(l, false);
         c1_tanda_tomar(l, &l->x);
@@ -2094,6 +2301,7 @@ static void c1_ejecutar(bp_c1_lote *l) {
         }
     }
     if (!l->coord_ok) {
+        c1_sin_grupo(l, l->coste);
         c1_tanda_tomar(l, &l->x);
         c1_ejecutar_x(l, grupo);
         return;
@@ -2105,6 +2313,13 @@ static void c1_ejecutar(bp_c1_lote *l) {
     l->hay_y = true;
     pthread_cond_signal(&l->cv_trabajo);
     pthread_mutex_unlock(&l->mu);
+}
+
+/* Píxeles que escribe cerrar las filas: los de las que esperan con un color. */
+static double c1_por_cerrar(const bp_c1_lote *l) {
+    double px = 0.0;
+    for (int y = l->b0 * l->bh; y < (l->b0 + l->nb) * l->bh && y < l->h; y++) if (l->F[y].uni) px += l->F[y].lx1 - l->F[y].lx0;
+    return px;
 }
 
 /* ---------------------------------------------------------------- API */
@@ -2136,8 +2351,8 @@ void bp_c1_lote_destruir(bp_c1_lote *l) {
     free(l);
 }
 
-bool bp_c1_abrir(bp_c1_lote *l, const void *dueno, uint8_t *mask, const int caja[4], const double pagina[4], bp_surface *surf,
-                 int num_threads) {
+bool bp_c1_abrir(bp_c1_lote *l, const void *dueno, uint8_t *mask, const int caja[4], const double pagina[4],
+                 const double entera[4], bp_surface *surf, int num_threads) {
     if (!l || !mask || !surf || !surf->rgba || surf->premul || surf->w <= 0 || surf->h <= 0) return false;
     if (l->activo) bp_c1_vaciar(l);
     if (l->tmp[0].rc && l->w != surf->w) {
@@ -2186,13 +2401,17 @@ bool bp_c1_abrir(bp_c1_lote *l, const void *dueno, uint8_t *mask, const int caja
     }
     l->nops = 0;
     l->arena_len = 0;
+    l->fija = NULL;
     l->filas_listas = false;
     l->recortado = false;
-    l->sueltos = 0;
+    l->sueltos = l->faltan = 0;
+    l->falta = 0;
     const int toda[4] = {0, 0, l->w, l->h};
     memcpy(l->caja, caja ? caja : toda, sizeof(l->caja));
     memcpy(l->pagina, pagina, sizeof(l->pagina));
+    memcpy(l->entera, entera, sizeof(l->entera));
     l->activo = true;
+    if (++l->numero == 0) l->numero = 1;
     return true;
 }
 
@@ -2203,12 +2422,12 @@ bool bp_c1_abierto(const bp_c1_lote *l, const void *dueno, const uint8_t *mask) 
 }
 
 static void c1_quizas_ejecutar(bp_c1_lote *l) {
-    if (l->nops >= KRIPTA_C1_OPS || l->arena_len >= C1_ARENA_MAX) c1_ejecutar(l);
+    if (!l->guarda && (l->nops >= KRIPTA_C1_OPS || l->arena_len >= C1_ARENA_MAX)) c1_ejecutar(l);
 }
 
 bool bp_c1_meter_recorte(bp_c1_lote *l, bp_path *path, bp_mat ctm, bool even_odd) {
     if (!l || !l->activo || !path) return false;
-    if (!l->recortado && l->nops > 0) return false; /* lo ha abierto un relleno (bp_rs_c1_abrir): este recorte abre otro */
+    if (!l->recortado && l->nops + l->faltan > 0) return false; /* lo ha abierto un relleno (bp_rs_c1_abrir): este recorte abre otro */
     c1_op *o = c1_op_nueva(l);
     if (!o) return false;
     o->tipo = C1_RECORTE;
@@ -2218,48 +2437,114 @@ bool bp_c1_meter_recorte(bp_c1_lote *l, bp_path *path, bp_mat ctm, bool even_odd
      * abra una serie (c1_abre_serie); los que se cortan con él, con la curva si es un círculo. La primera operación de una tanda
      * lleva siempre su ruta: si es la única puede ir por K0 (c1_ejecutar_x). */
     const bp_curvas *q = bp_path_curvas(path);
-    o->redondo = q && c1_circulo(q, ctm, &o->cx, &o->cy, &o->radio);
+    o->varios = path->sub_len > 0 && path->faltan_cajas > 0;
+    o->redondo = !o->varios && q && BP_X86_FN(c1_circulo)(q, ctm, &o->cx, &o->cy, &o->radio);
     o->circulo = o->redondo && l->recortado;
     if (!(o->circulo && l->nops > 0)) {
         bp_path_asentar(path);
         if (path->sub_len > 0 && !c1_copiar_ruta(l, o, path)) return false;
     }
     l->recortado = true;
-    l->sueltos = l->sueltos == l->nops ? l->nops + 1 : -1;
+    l->sueltos = l->sueltos == l->nops && l->faltan == 0 ? l->nops + 1 : -1;
     l->nops++;
     l->seq = o->seq;
     c1_quizas_ejecutar(l);
     return true;
 }
 
+/* La caja de n puntos en píxeles: [x0, y0, x1, y1]. */
+static void c1_caja_puntos(const bp_pt *p, int n, bp_mat ctm, double c[4]) {
+    c[0] = c[1] = 1e300;
+    c[2] = c[3] = -1e300;
+    for (int i = 0; i < n; i++) {
+        double x, y;
+        bp_mat_apply(ctm, p[i].x, p[i].y, &x, &y);
+        if (x < c[0]) c[0] = x;
+        if (x > c[2]) c[2] = x;
+        if (y < c[1]) c[1] = y;
+        if (y > c[3]) c[3] = y;
+    }
+}
+
+/* Las curvas de path, que esta superficie no ve enteras, con los puntos que tienen en la superficie entera g (t). false si con ellos tampoco
+ * iría K0: ni empiezan en un borde de g ni son menudas (la caja de los controles mide hasta 5 veces la de la curva). */
+static bool c1_como_en_pagina(const bp_curvas *q, bp_mat ctm, const double g[4], bp_path *t) {
+    double c[4], x, y;
+    c1_caja_puntos(q->p, 3 * q->n + 1, ctm, c);
+    bp_mat_apply(ctm, q->p[0].x, q->p[0].y, &x, &y);
+    if (x > g[0] + 1.0 && x < g[2] - 1.0 && y > g[1] + 1.0 && y < g[3] - 1.0 && (c[2] - c[0] > 10.0 || c[3] - c[1] > 10.0)) return false;
+    const double m = -q->vista.x0;
+    const bp_vista v = {q->vista.ctm, g[0] - m, g[1] - m, g[2] + m, g[3] + m, q->vista.borde, q->vista.entera};
+    bp_path_move(t, q->p[0].x, q->p[0].y);
+    for (int i = 0; i < q->n; i++) {
+        const bp_pt *d = &q->p[3 * i + 1];
+        bp_path_cubic(t, d[0].x, d[0].y, d[1].x, d[1].y, d[2].x, d[2].y, q->tol, q->con_vista ? &v : NULL);
+    }
+    return true;
+}
+
+/* La ruta estándar de K0 (una banda de aristas): 0 si no pinta nada (1 con menos de 3 puntos, que no es de esas); -1 si va por K0,
+ * que cierra el lote y deja su recorte sin cobertura para lo que siga; 1 si va en el lote. Una tesela lo cierra donde lo cierra
+ * la página entera. */
+static int c1_admite_corta(const bp_path *path, bp_mat ctm, int w, int h, const double entera[4]) {
+    const double toda[4] = {0.0, 0.0, w, h};
+    const double *g = entera[0] < entera[2] && entera[1] < entera[3] ? entera : toda;
+    double c[4];
+    int n = BP_SUB_COUNT(&path->subs[0]);
+    c1_caja_puntos(path->pts + path->subs[0].start, n, ctm, c);
+    const int nada = n < 3; /* fuera de la superficie */
+    const bool fuera = c[2] <= 0.0 || c[0] >= (double)w || c[3] <= 0.0 || c[1] >= (double)h;
+    const bp_curvas *q = path->resumida ? bp_path_curvas(path) : NULL;
+    if (q) {
+        bp_path t;
+        bp_path_init(&t);
+        if (c1_como_en_pagina(q, ctm, g, &t)) {
+            n = t.pt_len;
+            c1_caja_puntos(t.pts, n, ctm, c);
+        } else {
+            n = 0;
+        }
+        bp_path_free(&t);
+    }
+    /* Margen amplio: cerca de la ruta rápida 1 de K0 (fuera de la página o <= 1,2 px), K0. */
+    const bool menuda = c[2] - c[0] <= 2.0 && c[3] - c[1] <= 2.0;
+    const bool orilla = c[2] <= g[0] + 1.0 || c[0] >= g[2] - 1.0 || c[3] <= g[1] + 1.0 || c[1] >= g[3] - 1.0;
+    const bool k0 = n >= 3 && n <= 16 && (menuda || orilla);
+    if (!fuera) return k0 ? -1 : 1;
+    if (path->resumida && !q && !menuda) return nada; /* no se sabe con cuántos puntos saldría en la página */
+    return k0 && c[2] > g[0] && c[0] < g[2] && c[3] > g[1] && c[1] < g[3] ? -1 : nada;
+}
+
+int bp_c1_admite(const bp_path *path, bp_mat ctm, int w, int h, const double entera[4], int nt) {
+    if (path->sub_len == 0) return 0;
+    if (path->sub_len == 1 && !path->faltan_cajas && BP_SUB_COUNT(&path->subs[0]) <= 16 && (BP_SUB_COUNT(&path->subs[0]) >= 3 || path->resumida)) {
+        const int va = c1_admite_corta(path, ctm, w, h, entera);
+        if (va <= 0) return va;
+    }
+    if (path->sub_len >= 1000) return -1;                    /* 1000 subpaths o más: bp_rast_fill_path */
+    if (h <= 65535 && w <= (1 << 26) && bp_path_caro(path, ctm, h)) return -1; /* lo pinta KR */
+    if (path->pt_len >= 200000 && h >= 256 && nt <= 2) return -1; /* bandas de aristas */
+    if ((int64_t)path->pt_len + path->sub_len >= C1_MAX_ARISTAS) return -1;
+    return 1;
+}
+
+/* Lo que hay en c no se ve en esta superficie: ¿se ve en la entera? */
+bool bp_c1_fuera(const double entera[4], const double c[4]) {
+    return entera[0] < entera[2] && entera[1] < entera[3] && c[2] > entera[0] && c[0] < entera[2] && c[3] > entera[1] && c[1] < entera[3];
+}
+
 bool bp_c1_meter_ruta(bp_c1_lote *l, const bp_path *path, bp_mat ctm, bool even_odd,
                       float r, float g, float b, float a, bp_blend_mode bm) {
     if (!l || !l->activo || !path) return false;
     /* bp_rast_fill_path: sin nada que pintar, K0 vuelve sin tocar la superficie. */
-    if (path->sub_len == 0 || a <= 1e-7f) return true;
-    /* Solo la ruta estándar de K0 (una banda de aristas); las demás, con K0. */
-    if (path->sub_len == 1 && BP_SUB_COUNT(&path->subs[0]) >= 3 && BP_SUB_COUNT(&path->subs[0]) <= 16) {
-        int n = BP_SUB_COUNT(&path->subs[0]);
-        double minx = 1e300, miny = 1e300, maxx = -1e300, maxy = -1e300;
-        for (int i = 0; i < n; i++) {
-            bp_pt sp = path->pts[path->subs[0].start + i];
-            double dx, dy;
-            bp_mat_apply(ctm, sp.x, sp.y, &dx, &dy);
-            if (dx < minx) minx = dx;
-            if (dx > maxx) maxx = dx;
-            if (dy < miny) miny = dy;
-            if (dy > maxy) maxy = dy;
-        }
-        /* Fuera de la superficie K0 no pinta nada (bp_rast_fill_path). Si cerrara el lote, una tesela no vería la serie que ve la
-         * página entera (c1_abre_serie). */
-        if (maxx <= 0.0 || minx >= (double)l->w || maxy <= 0.0 || miny >= (double)l->h) return true;
-        /* Margen amplio: cerca de la ruta rápida 1 de K0 (fuera de la página o <= 1,2 px), K0. */
-        if (maxx <= 1.0 || minx >= (double)l->w - 1.0 || maxy <= 1.0 || miny >= (double)l->h - 1.0) return false;
-        if (maxx - minx <= 2.0 && maxy - miny <= 2.0) return false;
+    if (a <= 1e-7f) return true;
+    const int va = bp_c1_admite(path, ctm, l->w, l->h, l->entera, l->nt);
+    if (va == 0) {
+        double c[4];
+        c1_caja_puntos(path->pts, path->pt_len, ctm, c);
+        if (bp_c1_fuera(l->entera, c)) bp_c1_faltan(l, 1, bp_c1_arena_de(path, 0));
     }
-    if (path->sub_len >= 1000) return false;                    /* 1000 subpaths o más: bp_rast_fill_path */
-    if (l->h <= 65535 && l->w <= (1 << 26) && bp_path_caro(path, ctm, l->h)) return false; /* lo pinta KR */
-    if (path->pt_len >= 200000 && l->h >= 256 && l->nt <= 2) return false; /* bandas de aristas */
+    if (va <= 0) return va == 0;
     c1_op *o = c1_op_nueva(l);
     if (!o) return false;
     o->tipo = C1_RUTA;
@@ -2318,11 +2603,35 @@ bool bp_c1_meter_rects(bp_c1_lote *l, int n, float r, float g, float b, float a)
 
 bool bp_c1_recortado(const bp_c1_lote *l) { return l->recortado; }
 
+uint32_t bp_c1_numero(const bp_c1_lote *l) { return l->numero; }
+
 /* Con más rellenos, C1 los hace mejor. */
 #define C1_POCOS 16
-int bp_c1_sueltos(const bp_c1_lote *l) { return l->sueltos > 0 && l->nops - l->sueltos <= C1_POCOS ? l->sueltos : 0; }
+int bp_c1_sueltos(const bp_c1_lote *l) {
+    return l->sueltos > 0 && l->nops + l->faltan - l->sueltos <= C1_POCOS && l->arena_len + l->falta < C1_ARENA_MAX ? l->sueltos : 0;
+}
+
+size_t bp_c1_arena_de(const bp_path *path, int cajas) {
+    const size_t n = path ? (size_t)path->pt_len * sizeof(bp_pt) : (size_t)cajas * 4u * sizeof(float);
+    return ((n + 15u) & ~(size_t)15u) + (path ? ((size_t)path->sub_len * sizeof(bp_subpath) + 15u) & ~(size_t)15u : 0);
+}
+
+void bp_c1_faltan(bp_c1_lote *l, int n, size_t arena) {
+    if (!l || !l->activo) return;
+    l->faltan += n;
+    l->falta += arena;
+}
+
+/* ¿Lleva algún relleno, o puede que lo haya llevado? También los que no se ven. */
+bool bp_c1_con_rellenos(const bp_c1_lote *l) { return l->nops + l->faltan > l->sueltos; }
+
+/* Se vuelve a recortar con uno de los del lote: no se mete, pero cuenta como otro detrás de los rellenos. */
+void bp_c1_otro_recorte(bp_c1_lote *l) {
+    if (bp_c1_con_rellenos(l)) l->sueltos = -1;
+}
 
 void bp_c1_soltar(bp_c1_lote *l) {
+    c1_deshacer(l);
     l->soltadas = l->nops;
     l->nops = 0;
     bp_c1_vaciar(l);
@@ -2346,10 +2655,15 @@ void bp_c1_rellenar(bp_c1_lote *l, const uint8_t *mask, bp_surface *surf) {
     }
 }
 
+/* ¿Recorta path lo mismo con W* que con W? Si cada horizontal lo corta en un solo tramo, sí. Con una curva que ondula, o si falta algo,
+ * una ventana podría ver menos vueltas que la página: no. */
+bool bp_c1_misma_regla(const bp_path *path, bp_mat ctm) { return path->faltan_cajas == 0 && !path->ondula && c1_un_tramo(path, ctm); }
+
 /* Como c1_tarea_aristas y c1_fila_varios: con varios tramos, los de una sola subruta que no abra el lote. */
 bool bp_c1_lleva_cobertura(const bp_path *path, bp_mat ctm, bool primero) {
     (void)primero;
-    return c1_un_tramo(path, ctm) || path->sub_len == 1;
+    (void)ctm;
+    return path->sub_len + path->faltan_cajas <= 1; /* los que tiene en la página entera */
 }
 
 void bp_c1_vaciar(bp_c1_lote *l) {
@@ -2359,6 +2673,7 @@ void bp_c1_vaciar(bp_c1_lote *l) {
     if (l->filas_listas) {
         c1_preparar_grupo(l, false);
         l->seq_cierre = l->seq + 1;
+        c1_sin_grupo(l, c1_por_cerrar(l));
         c1_correr(l, BP_X86_FN(c1_tarea_cerrar), l->nb, NULL, l->grupo_ok && l->nb > C1_FRANJAS_SERIE);
     }
     l->activo = false;
@@ -2368,3 +2683,5 @@ void bp_c1_vaciar(bp_c1_lote *l) {
     l->mask = NULL;
     l->dueno = NULL;
 }
+
+#include "kripta_recortes_lote_guardado.inc"

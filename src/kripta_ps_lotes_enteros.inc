@@ -1851,7 +1851,7 @@ static e1_prog *e1_lower(e1_build *B, const e1_ent *stk, int sp, int n_in, int n
             uint32_t par = 0; int modo = kp16_prueba(P->pasos + z->k, z->k2, P->kp16c + z->k, &par);
             if (modo) { z->pad = (uint16_t)modo; z->m = par; continue; }
 #if defined(__x86_64__)
-            if (!__builtin_cpu_supports("ssse3")) continue;     /* los núcleos de kp16m_run */
+            if (!bp_x86_v2()) continue;     /* los núcleos de kp16m_run */
 #else
             if (KP16M_CARR == 1) continue;      /* sin carriles vectoriales, el núcleo de 32 bits es más rápido */
 #endif
@@ -1978,11 +1978,11 @@ KP_X86(kp_cadena_avx512, "avx512f", __m512i, 16, 6, KP_OP512, si512, KP_ALTAS512
  * desenrollado completo: adaptados de kret-pdf-engine arena-5f0974a (commit 5f0974a), src/bp_int_shade.h
  * (ps_int_shade_row), © no0bie, AGPL-3.0-only. Aquí la ronda impar también es perezosa y la corrección final es
  * vminq_u32(x, x - D). Validez: kp_cadena. Los carriles de relleno repiten el primer punto del bloque. */
-static void kp_cadena_run(const int32_t *E1_R r0, const int32_t *E1_R l0, int32_t *E1_R dr, int32_t *E1_R dl,
+BP_X86_APARTE static void kp_cadena_run(const int32_t *E1_R r0, const int32_t *E1_R l0, int32_t *E1_R dr, int32_t *E1_R dl,
                           int n, const e1_paso *ps, int np) {
 #if defined(__x86_64__)
-    if (__builtin_cpu_supports("avx512f")) { kp_cadena_avx512(r0, l0, dr, dl, n, ps, np); return; }
-    if (__builtin_cpu_supports("avx2")) { kp_cadena_avx2(r0, l0, dr, dl, n, ps, np); return; }
+    if (bp_x86_v4()) { kp_cadena_avx512(r0, l0, dr, dl, n, ps, np); return; }
+    if (bp_x86_v3()) { kp_cadena_avx2(r0, l0, dr, dl, n, ps, np); return; }
 #endif
     const uint32_t Du = ps[0].D;
     const int32_t inv0 = (int32_t)(2147483648u / Du);
@@ -2204,19 +2204,19 @@ KP_CANON_TODOS_X86
 KZ_TODOS_X86
 /* Con la CPU de ahora; sin SSSE3 no hay cadenas canónicas (ver e1_lower). */
 static bool kp_canon_bloque(int16_t *restrict a, int16_t *restrict b, int n, const kp_canon_ronda *t, int np, int32_t p) {
-    if (__builtin_cpu_supports("avx512bw")) return kp_canon_bloque512(a, b, n, t, np, p);
-    if (__builtin_cpu_supports("avx2")) return kp_canon_bloque256(a, b, n, t, np, p);
+    if (bp_x86_v4()) return kp_canon_bloque512(a, b, n, t, np, p);
+    if (bp_x86_v3()) return kp_canon_bloque256(a, b, n, t, np, p);
     return kp_canon_bloque128(a, b, n, t, np, p);
 }
 #else
 KP_CANON_KP16_V
 static kz_nucleo kz_elige(void) { return kz_bloque; }
 #endif
-static void kp16_run(const int32_t *E1_R r0, const int32_t *E1_R l0, int32_t *E1_R dr, int32_t *E1_R dl,
+BP_X86_APARTE static void kp16_run(const int32_t *E1_R r0, const int32_t *E1_R l0, int32_t *E1_R dr, int32_t *E1_R dl,
                      int n, const e1_paso *ps, int np, const int16_t *cs, uint32_t par, int modo) {
 #if defined(__x86_64__)
-    if (__builtin_cpu_supports("avx512bw")) { kp16_run_avx512(r0, l0, dr, dl, n, ps, np, cs, par); return; }
-    if (__builtin_cpu_supports("avx2")) { kp16_run_avx2(r0, l0, dr, dl, n, ps, np, cs, par); return; }
+    if (bp_x86_v4()) { kp16_run_avx512(r0, l0, dr, dl, n, ps, np, cs, par); return; }
+    if (bp_x86_v3()) { kp16_run_avx2(r0, l0, dr, dl, n, ps, np, cs, par); return; }
 #endif
     const int32_t p = (int32_t)ps[0].D;
     const int16_t R = (int16_t)(uint16_t)(par & 0xFFFFu), nM = (int16_t)(uint16_t)(par >> 16);
@@ -2283,12 +2283,12 @@ static void kp16_run(const int32_t *E1_R r0, const int32_t *E1_R l0, int32_t *E1
  * bloques van en memoria, en la caché de datos: caben enteros y el cambio de bucle de cada dos rondas se reparte entre
  * más puntos que si fueran en registros. Relleno: el primer punto del bloque. */
 #define KP16M_G 384
-static void kp16m_run(const int32_t *E1_R r0, const int32_t *E1_R l0, int32_t *E1_R dr, int32_t *E1_R dl, int n,
+BP_X86_APARTE static void kp16m_run(const int32_t *E1_R r0, const int32_t *E1_R l0, int32_t *E1_R dr, int32_t *E1_R dl, int n,
                       const kp16m_ronda *u, kp16m_despl z, int np, int32_t p) {
 #if defined(__x86_64__)
-    if (__builtin_cpu_supports("avx512bw")) { kp16m_run_avx512(r0, l0, dr, dl, n, u, z, np, p); return; }
-    if (__builtin_cpu_supports("avx2")) { kp16m_run_avx2(r0, l0, dr, dl, n, u, z, np, p); return; }
-    if (__builtin_cpu_supports("ssse3")) { kp16m_run_ssse3(r0, l0, dr, dl, n, u, z, np, p); return; }
+    if (bp_x86_v4()) { kp16m_run_avx512(r0, l0, dr, dl, n, u, z, np, p); return; }
+    if (bp_x86_v3()) { kp16m_run_avx2(r0, l0, dr, dl, n, u, z, np, p); return; }
+    if (bp_x86_v2()) { kp16m_run_ssse3(r0, l0, dr, dl, n, u, z, np, p); return; }
 #endif
     _Alignas(64) int16_t x[KP16M_G], y[KP16M_G];
     for (int i0 = 0; i0 < n; i0 += KP16M_G) {
@@ -2321,19 +2321,16 @@ static bool e1_run(const e1_prog *P, int32_t *I, double *F, int n, int L, struct
         const double *E1_R af = F + (size_t)q->a * L;
         const double *E1_R bf = F + (size_t)q->b * L;
         const uint32_t k = (uint32_t)q->k, k2 = (uint32_t)q->k2;
-#if defined(__aarch64__)
-        const uint32_t m = q->m;    /* parte alta de 32x32: umull/umull2 + uzp2 */
-#else
-        const uint64_t m = q->m;    /* gcc x86: así elige el producto de 64 bits en AVX-512 (medido) */
-#endif
         const int sh = q->sh;
         const uint32_t D = (q->k < 0) ? 0u - (uint32_t)q->k : (uint32_t)q->k;
         const uint32_t sk = (q->k < 0) ? 0xFFFFFFFFu : 0u;
 #define LOOP for (int i = 0; i < n; i++)
 #define U(x) ((uint32_t)(x))
 #if defined(__aarch64__)
+        const uint32_t m = q->m;    /* parte alta de 32x32: umull/umull2 + uzp2 */
 #define MAGQ(t) (((uint32_t)(((uint64_t)(uint32_t)(t) * m) >> 32)) >> sh)
 #else
+        const uint64_t m = q->m;    /* gcc x86: así elige el producto de 64 bits en AVX-512 (medido) */
 #define MAGQ(t) ((uint32_t)(((uint64_t)(uint32_t)(t) * m) >> (sh + 32)))
 #endif
         switch (q->op) {
@@ -2483,6 +2480,7 @@ static bool e1_run(const e1_prog *P, int32_t *I, double *F, int n, int L, struct
     }
     return true;
 }
+BP_X86_VERSION_512(bool, e1_run, (const e1_prog *P, int32_t *I, double *F, int n, int L, struct kp_gpu_lote *gpu), (P, I, F, n, L, gpu))
 
 typedef struct e1_ws {
     int32_t *I;
@@ -2546,7 +2544,7 @@ static bool e1_eval_batch(const bp_ps_func *fn, int n, const double *uin, const 
             }
         }
         if (w->gpu && hay_malo) return false;
-        if (!e1_run(P, w->I, w->F, np, L, w->gpu)) return false;
+        if (!BP_X86_FN_512(e1_run)(P, w->I, w->F, np, L, w->gpu)) return false;
         for (int i = 0; i < cn; i++) {
             double cout[16];
             if (malo[i]) {

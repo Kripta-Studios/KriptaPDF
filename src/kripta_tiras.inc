@@ -198,6 +198,15 @@ static bool bp_rellenar_cajas(const bp_rect_batch *rb, const bp_gstate *gs, bp_s
     }
     bool ok;
 #ifdef KRIPTA_K42
+    if (gs->aplazado && gs->fill_cs != BP_CS_PATTERN && !gs->smask_dict && gs->bm == BP_BM_NORMAL && rb->len > 0) {
+        int c[4];
+        if (!bp_k42_caja_lote(rb, 0.0f, surf, c)) memset(c, 0, sizeof(c));
+        if (bp_ld_al_lote(gs, surf, depth, c, NULL, false, rb, true) || c[0] >= c[2] ||
+            bp_ld_ante(gs, surf, depth, c, BP_LD_LISO)) {
+            free(piezas);
+            return true;
+        }
+    }
     if (nt) ok = bp_c1_rects(rb, gs) || bp_k42_paint_fill(rb, gs, surf, nt, depth);
     else ok = bp_rect_batch_paint_fill(rb, gs, surf);
 #else

@@ -44,7 +44,7 @@ static inline void G60_N(g60_copia)(G60_SIM *dst, size_t dist, size_t largo) {
     }
 #elif defined(KRIPTA_G63_NUCLEO) && G60_X86
     const size_t db = dist * sizeof(G60_SIM);
-    if (db - 1u < 15u && __builtin_cpu_supports("ssse3")) { /* 1..15 bytes, como en NEON */
+    if (db - 1u < 15u && bp_x86_v2()) { /* 1..15 bytes, como en NEON */
         g63_patron_ssse3((uint8_t *)dst, (const uint8_t *)(dst + largo), (unsigned)db);
         return;
     }

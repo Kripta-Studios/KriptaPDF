@@ -30,7 +30,8 @@ static inline void cara_caja(texto *glyf, int w, int h) {
     cara_be(glyf, 0, 2);
 }
 
-static inline texto cara_truetype(void) {
+/* La cara con esos n contornos de cuatro puntos, en unidades de 0 a 1000, en el glifo A; con n = 0, la caja de arriba. */
+static inline texto cara_con(const int (*c)[4][2], int n) {
     static const char *const nombres[] = {"cmap", "glyf", "head", "hhea", "hmtx", "loca", "maxp", "post"};
     enum { N = sizeof(nombres) / sizeof(nombres[0]), GLIFOS = 4, TRAMOS = 4 };
     texto tabla[N] = {{0}};
@@ -60,7 +61,23 @@ static inline texto cara_truetype(void) {
     for (int i = 0; i < TRAMOS; i++) cara_be(cmap, codigo[i], 2);                           /* startCode */
     for (int i = 0; i < TRAMOS; i++) cara_be(cmap, (glifo[i] - codigo[i]) & 0xFFFFu, 2); /* idDelta */
     for (int i = 0; i < TRAMOS; i++) cara_be(cmap, 0, 2);                                   /* idRangeOffset */
-    cara_caja(glyf, CARA_ANCHO_A, 1000);
+    if (n) {
+        const unsigned cabeza[] = {(unsigned)n, 0, 0, 1000, 1000};
+        for (int i = 0; i < 5; i++) cara_be(glyf, cabeza[i], 2);
+        for (int i = 0; i < n; i++) cara_be(glyf, (unsigned)(4 * i + 3), 2);
+        cara_be(glyf, 0, 2);
+        for (int i = 0; i < 4 * n; i++) cara_be(glyf, 1, 1);
+        for (int eje = 0; eje < 2; eje++) {
+            int antes = 0;
+            for (int i = 0; i < 4 * n; i++) {
+                cara_be(glyf, (unsigned)(c[i / 4][i % 4][eje] - antes) & 0xFFFFu, 2);
+                antes = c[i / 4][i % 4][eje];
+            }
+        }
+        while (glyf->n & 3u) cara_be(glyf, 0, 1);
+    } else {
+        cara_caja(glyf, CARA_ANCHO_A, 1000);
+    }
     const unsigned fin2 = (unsigned)glyf->n;
     cara_caja(glyf, 1000, CARA_ALTO_OTRO);
     const unsigned fines[GLIFOS + 1] = {0, 0, 0, fin2, (unsigned)glyf->n};
@@ -103,6 +120,8 @@ static inline texto cara_truetype(void) {
     }
     return t;
 }
+
+static inline texto cara_truetype(void) { return cara_con(NULL, 0); }
 
 /* Escribe la cara en fichero, en la carpeta de trabajo. */
 static inline void cara_escribir(const char *fichero) {

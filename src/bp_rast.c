@@ -13,9 +13,8 @@
 #include <float.h>
 
 #include "bp_internal.h"
-#if defined(KRIPTA_P6)
+#include "kripta_arm.h"
 #include "kripta_hilos_trozos.h"
-#endif
 #if defined(KRIPTA_V4P)
 /* V4P (Kripta Studios, 2026-12-18): grupo de hilos persistente. */
 #include "kripta_hilos_grupo.inc"
@@ -95,7 +94,17 @@ void bp_path_reset(bp_path *p) {
     p->cur_x = 0.0;
     p->cur_y = 0.0;
     p->has_cur = false;
+    p->oculta = false;
+    p->falta = false;
     p->por_aplanar = false;
+    p->resumida = false;
+    p->curva_fuera = false;
+    p->ondula = false;
+    p->faltan_cajas = 0;
+    p->cajas_sin_ver = 0;
+    p->caja_cierra = false;
+    p->sello = 0;
+    p->sello_pts = p->sello_subs = 0;
     if (p->curvas) p->curvas->n = 0;
 }
 
@@ -184,14 +193,14 @@ static inline bool cubica_vista_fuera(const bp_vista *v, const double r[4]) {
     return r[2] < v->x0 || r[0] > v->x1 || r[3] < v->y0 || r[1] > v->y1;
 }
 
-/* ¿Están los cuatro puntos de control dentro de la caja de la vista? Entonces la curva entera también. */
-static bool cubica_en_vista(const bp_vista *v, double x0, double y0, double x1, double y1, double x2, double y2,
+/* ¿Están los cuatro puntos de control dentro de la caja de la vista, menos borde por cada lado? Entonces la curva entera también. */
+static bool cubica_en_vista(const bp_vista *v, double borde, double x0, double y0, double x1, double y1, double x2, double y2,
                             double x3, double y3) {
     const double px[4] = {x0, x1, x2, x3}, py[4] = {y0, y1, y2, y3};
     for (int k = 0; k < 4; k++) {
         double dx, dy;
         bp_mat_apply(v->ctm, px[k], py[k], &dx, &dy);
-        if (!(dx >= v->x0 && dx <= v->x1 && dy >= v->y0 && dy <= v->y1)) return false;
+        if (!(dx >= v->x0 + borde && dx <= v->x1 - borde && dy >= v->y0 + borde && dy <= v->y1 - borde)) return false;
     }
     return true;
 }
@@ -383,7 +392,13 @@ static double path_cubica(bp_path *p, double x1, double y1, double x2, double y2
     cubica_cota kx = cubica_cota_de(x0, x1, x2, x3), ky = cubica_cota_de(y0, y1, y2, y3);
     bp_pt *d = p->pts + p->pt_len;
     cubica_vista g = {vista, {0.0, 0.0, 0.0, 0.0}, 0.0, 0.0, 0.0, 0.0, x0, y0, false};
-    bool ver = vista && !cubica_en_vista(vista, x0, y0, x1, y1, x2, y2, x3, y3);
+    const bool sella = vista && !cubica_en_vista(vista, vista->borde, x0, y0, x1, y1, x2, y2, x3, y3);
+    const bool ver = sella && !vista->entera && (vista->borde == 0.0 || !cubica_en_vista(vista, 0.0, x0, y0, x1, y1, x2, y2, x3, y3));
+    if (sella) { /* con otro grosor podría tener otros vértices */
+        const double de[8] = {x0, y0, x1, y1, x2, y2, x3, y3};
+        p->sello = bp_huella(bp_path_sello(p) ^ (uint64_t)rev, de, sizeof(de));
+        p->sello_subs = p->sub_len;
+    }
     const double cx[4] = {c0x, c1x, c2x, c3x}, cy[4] = {c0y, c1y, c2y, c3y};
     if (ver) {
         double dx, dy;
@@ -414,6 +429,7 @@ static double path_cubica(bp_path *p, double x1, double y1, double x2, double y2
         double dx, dy;
         bp_mat_apply(vista->ctm, x3, y3, &dx, &dy);
         cubica_vista_fin(&g, d, &m, dx, dy);
+        if (m < n - 1) p->resumida = true;
         for (int i = 0; rev && i < m / 2; i++) {
             bp_pt t = d[i];
             d[i] = d[m - 1 - i];
@@ -423,6 +439,7 @@ static double path_cubica(bp_path *p, double x1, double y1, double x2, double y2
     d[m].x = ex;
     d[m].y = ey;
     p->pt_len += m + 1;
+    if (sella) p->sello_pts = p->pt_len;
     p->subs[p->sub_len - 1].count_closed += (uint32_t)(m + 1);
     p->cur_x = ex;
     p->cur_y = ey;
@@ -585,10 +602,10 @@ BP_X86_INTEGRAR static inline float blend_sep_chan(bp_blend_mode bm, float cb, f
         return (cs <= 0.5f) ? (2.0f * cb * cs) : BP_RESTAF(1.0f, 2.0f * (1.0f - cb), 1.0f - cs);
     case BP_BM_SOFT_LIGHT:
         if (cs <= 0.5f) {
-            return cb - (1.0f - 2.0f * cs) * cb * (1.0f - cb);
+            return BP_SUMAF(cb, (cb - 1.0f) * cb, 1.0f - 2.0f * cs);
         } else {
-            float d = (cb <= 0.25f) ? (((16.0f * cb - 12.0f) * cb + 4.0f) * cb) : sqrtf(cb);
-            return cb + (2.0f * cs - 1.0f) * (d - cb);
+            const float d = (cb <= 0.25f) ? BP_MASF(BP_MASF(16.0f, cb, -12.0f), cb, 4.0f) * cb : sqrtf(cb);
+            return BP_SUMAF(cb, d - cb, 2.0f * cs - 1.0f);
         }
     case BP_BM_DIFFERENCE:
         return fabsf(cb - cs);
@@ -658,7 +675,7 @@ BP_X86_VERSION(void, blend_rgb_inline, (bp_blend_mode bm, float br, float bg, fl
 
 void bp_blend_rgb(bp_blend_mode bm, float br, float bg, float bb,
                   float sr, float sg, float sb, float *or_, float *og, float *ob) {
-    BP_X86_LLAMAR(blend_rgb_inline, (bm, br, bg, bb, sr, sg, sb, or_, og, ob));
+    BP_X86_FN(blend_rgb_inline)(bm, br, bg, bb, sr, sg, sb, or_, og, ob);
 }
 
 static inline void composite_recto_px(float *dst, float sr, float sg, float sb,
@@ -733,7 +750,7 @@ BP_X86_VERSION(void, composite_recto_px, (float *dst, float sr, float sg, float 
                (dst, sr, sg, sb, sa, bm))
 static inline void composite_straight_px(float *dst, float sr, float sg, float sb,
                                          float sa, bp_blend_mode bm) {
-    BP_X86_LLAMAR(composite_recto_px, (dst, sr, sg, sb, sa, bm));
+    BP_X86_FN(composite_recto_px)(dst, sr, sg, sb, sa, bm);
 }
 
 void bp_composite_pixel(bp_surface *surf, int idx, float sr, float sg, float sb,
@@ -761,7 +778,7 @@ void bp_composite_pixel(bp_surface *surf, int idx, float sr, float sg, float sb,
 
 #if defined(KRIPTA_Q1_TEXBIL)
 #include "kripta_componer_4px.inc" /* define KRIPTA_COMP4 */
-#include "kripta_trazo_tramo_corto.inc" /* define BP_TRAMO4 */
+#include "kripta_trazo_tramo_corto.inc" /* define BP_TRAMO4, BP_BUCLE4 y BUCLE4_LADOS */
 /* componer_fila, de cuatro en cuatro. */
 static inline __attribute__((always_inline)) bool componer_fila4(float *d, int n, const float *rgba, float alpha) {
     const float32x4_t eps = vdupq_n_f32(1e-7f), casi = vdupq_n_f32(0.9999f);
@@ -788,6 +805,9 @@ static inline __attribute__((always_inline)) bool componer_fila4(float *d, int n
 #else
 #define BP_TRAMO4(...) false
 #define BP_FILA4(...) false
+#define BP_BUCLE4(...) false
+#define BUCLE4_LADOS 0
+#define BP_FIJAR_D2(x) ((void)0)
 #endif
 
 typedef struct comp_surf_task {
@@ -798,6 +818,7 @@ typedef struct comp_surf_task {
     bp_blend_mode bm;
     int dx0, dy0;
     int w, y0, y1;
+    const uint8_t *clip; /* además de smask_lum y con sus índices: el recorte (comp_surf_filas). NULL: ninguno */
 } comp_surf_task;
 
 static void *comp_surf_worker(void *arg) {
@@ -824,6 +845,14 @@ static void *comp_surf_worker(void *arg) {
                 const float32x4x4_t f = vld4q_f32(sp);
                 float32x4_t sa = vbslq_f32(vcgtq_f32(f.val[3], eps), f.val[3], cero) * t->group_alpha;
                 if (lum) sa = sa * comp4_01(comp4_leer(lum + x, n));
+                if (n == 4) { /* lo corriente: ninguno se ve, o todos tapan */
+                    if (!C4_ALGUNO(vcgtq_f32(sa, eps))) continue;
+                    if (t->bm == BP_BM_NORMAL && C4_TODOS(vcgeq_f32(sa, vdupq_n_f32(0.9999f)))) {
+                        const float32x4x4_t r = {{f.val[0], f.val[1], f.val[2], vdupq_n_f32(1.0f)}};
+                        vst4q_f32(&t->dst->rgba[(row_off + (size_t)x) * 4u], r);
+                        continue;
+                    }
+                }
                 comp4_px_n(&t->dst->rgba[(row_off + (size_t)x) * 4u], n, f.val, sa, t->bm);
             }
             continue;
@@ -874,6 +903,52 @@ static void *comp_surf_worker(void *arg) {
 }
 BP_X86_VERSION(void *, comp_surf_worker, (void *arg), (arg))
 
+/* Los n píxeles desde la columna x de la fila y de t, con esa máscara (lum[0], la del primero). */
+static void comp_surf_trozo(const comp_surf_task *t, int y, int x, int n, const float *lum) {
+    const size_t i = ((size_t)(t->dy0 + y) * (size_t)t->dst->w + (size_t)(t->dx0 + x)) * 4u;
+    const size_t j = ((size_t)y * (size_t)t->src->w + (size_t)x) * 4u;
+    bp_surface dst = {n, 1, t->dst->rgba + i, t->dst->premul, NULL, 0.0f};
+    const bp_surface src = {n, 1, t->src->rgba ? t->src->rgba + j : NULL, t->src->premul,
+                            t->src->rgba ? NULL : t->src->rgba8_direct + j, 0.0f};
+    comp_surf_task u = {&dst, &src, lum, t->group_alpha, t->bm, 0, 0, n, 0, 1, NULL};
+    BP_X86_FN(comp_surf_worker)(&u);
+}
+
+/* comp_surf_worker con el recorte t->clip. Solo se pasa a float donde corta: lo que tapa entero no se mira, y lo que deja pasar
+ * entero va como sin él, porque multiplicar por 1 no cambia nada. */
+static void *comp_surf_filas(void *arg) {
+    const comp_surf_task *t = (const comp_surf_task *)arg;
+    if (!t->clip) return BP_X86_FN(comp_surf_worker)(arg);
+    enum { TROZO = 64 }; /* múltiplo de cuatro, como los pasos de comp_surf_worker */
+    for (int y = t->y0; y < t->y1; y++) {
+        const size_t i = (size_t)(t->dy0 + y) * (size_t)t->dst->w + (size_t)t->dx0;
+        const uint8_t *clip = t->clip + i;
+        const float *lum = t->smask_lum ? t->smask_lum + i : NULL;
+        int llenos = 0; /* cuántos hay seguidos justo antes de x, sin componer todavía */
+        for (int x = 0; x < t->w; x += TROZO) {
+            const int n = t->w - x < TROZO ? t->w - x : TROZO;
+            uint8_t todos = 255, alguno = 0;
+            for (int k = 0; k < n; k++) {
+                todos &= clip[x + k];
+                alguno |= clip[x + k];
+            }
+            if (todos == 255) {
+                llenos += n;
+                continue;
+            }
+            if (llenos > 0) comp_surf_trozo(t, y, x - llenos, llenos, lum ? lum + x - llenos : NULL);
+            llenos = 0;
+            if (alguno == 0) continue;
+            float v[TROZO];
+            for (int k = 0; k < n; k++) v[k] = (float)clip[x + k] * (1.0f / 255.0f);
+            for (int k = 0; lum && k < n; k++) v[k] = lum[x + k] * v[k];
+            comp_surf_trozo(t, y, x, n, v);
+        }
+        if (llenos > 0) comp_surf_trozo(t, y, t->w - llenos, llenos, lum ? lum + t->w - llenos : NULL);
+    }
+    return NULL;
+}
+
 #if defined(KRIPTA_P6)
 /* P6: la misma tarea de K0 con las filas del trozo k. */
 typedef struct bp_p_comp_surf {
@@ -885,7 +960,7 @@ static void bp_p_comp_surf_trozo(void *ctx, int k) {
     const bp_p_comp_surf *c = (const bp_p_comp_surf *)ctx;
     comp_surf_task t = c->base;
     bp_p_banda(0, c->h, c->m, k, &t.y0, &t.y1);
-    BP_X86_FN(comp_surf_worker)(&t);
+    comp_surf_filas(&t);
 }
 #endif
 
@@ -901,24 +976,24 @@ static void componer_fila(float *d, int n, const float *rgba, float alpha) {
 }
 BP_X86_VERSION(void, componer_fila, (float *d, int n, const float *rgba, float alpha), (d, n, rgba, alpha))
 
-void bp_componer_fila(float *d, int n, const float *rgba, float alpha) { BP_X86_LLAMAR(componer_fila, (d, n, rgba, alpha)); }
+void bp_componer_fila(float *d, int n, const float *rgba, float alpha) { BP_X86_FN(componer_fila)(d, n, rgba, alpha); }
 
 /* Las filas [0, h) y columnas [0, w) de src sobre dst desde (dx0, dy0), en hilos por bandas de filas. */
 static void comp_surf_lanzar(bp_surface *dst, const bp_surface *src, int dx0, int dy0, int w, int h,
-                             const float *smask_lum, float group_alpha, bp_blend_mode bm, int num_threads) {
+                             const float *smask_lum, const uint8_t *clip, float group_alpha, bp_blend_mode bm, int num_threads) {
     int nt = num_threads > 1 ? num_threads : 1;
     if (nt > h) nt = h;
     if (h < 64 || (size_t)w * h < 16384) nt = 1;
 
     if (nt == 1) {
-        comp_surf_task t = {dst, src, smask_lum, group_alpha, bm, dx0, dy0, w, 0, h};
-        BP_X86_FN(comp_surf_worker)(&t);
+        comp_surf_task t = {dst, src, smask_lum, group_alpha, bm, dx0, dy0, w, 0, h, clip};
+        comp_surf_filas(&t);
         return;
     }
 
     if (nt > 64) nt = 64;
 #if defined(KRIPTA_P6)
-    bp_p_comp_surf c = {{dst, src, smask_lum, group_alpha, bm, dx0, dy0, w, 0, h}, h, bp_p_trozos(h, nt)};
+    bp_p_comp_surf c = {{dst, src, smask_lum, group_alpha, bm, dx0, dy0, w, 0, h, clip}, h, bp_p_trozos(h, nt)};
     bp_p_repartir(bp_p_comp_surf_trozo, &c, c.m, nt);
 #else
     pthread_t threads[64];
@@ -927,16 +1002,16 @@ static void comp_surf_lanzar(bp_surface *dst, const bp_surface *src, int dx0, in
     for (int i = 0; i < nt; i++) {
         int y0 = (int)((int64_t)h * i / nt);
         int y1 = (int)((int64_t)h * (i + 1) / nt);
-        tasks[i] = (comp_surf_task){dst, src, smask_lum, group_alpha, bm, dx0, dy0, w, y0, y1};
+        tasks[i] = (comp_surf_task){dst, src, smask_lum, group_alpha, bm, dx0, dy0, w, y0, y1, clip};
     }
     for (int i = 1; i < nt; i++) {
-        if (bp_pthread_create_small(&threads[i], BP_X86_FN(comp_surf_worker), &tasks[i]) == 0) {
+        if (bp_pthread_create_small(&threads[i], comp_surf_filas, &tasks[i]) == 0) {
             thread_ok[i] = true;
         } else {
-            BP_X86_FN(comp_surf_worker)(&tasks[i]);
+            comp_surf_filas(&tasks[i]);
         }
     }
-    BP_X86_FN(comp_surf_worker)(&tasks[0]);
+    comp_surf_filas(&tasks[0]);
     for (int i = 1; i < nt; i++) {
         if (thread_ok[i]) pthread_join(threads[i], NULL);
     }
@@ -946,6 +1021,11 @@ static void comp_surf_lanzar(bp_surface *dst, const bp_surface *src, int dx0, in
 void bp_composite_surface_offset(bp_surface *dst, const bp_surface *src, int dx0, int dy0,
                                  const float *smask_lum, float group_alpha,
                                  bp_blend_mode bm, int num_threads) {
+    bp_composite_surface_recorte(dst, src, dx0, dy0, smask_lum, NULL, group_alpha, bm, num_threads);
+}
+
+void bp_composite_surface_recorte(bp_surface *dst, const bp_surface *src, int dx0, int dy0, const float *smask_lum,
+                                  const uint8_t *clip, float group_alpha, bp_blend_mode bm, int num_threads) {
     if (!dst || !src || !dst->rgba || (!src->rgba && !src->rgba8_direct) || group_alpha <= 1e-7f) return;
     if (dx0 < 0 || dy0 < 0 || dx0 >= dst->w || dy0 >= dst->h) return;
     int max_w = dst->w - dx0;
@@ -953,7 +1033,7 @@ void bp_composite_surface_offset(bp_surface *dst, const bp_surface *src, int dx0
     int w = max_w < src->w ? max_w : src->w;
     int h = max_h < src->h ? max_h : src->h;
     if (w <= 0 || h <= 0) return;
-    comp_surf_lanzar(dst, src, dx0, dy0, w, h, smask_lum, group_alpha, bm, num_threads);
+    comp_surf_lanzar(dst, src, dx0, dy0, w, h, smask_lum, clip, group_alpha, bm, num_threads);
 }
 
 void bp_composite_surface_caja(bp_surface *dst, const bp_surface *src, const int caja[4], const float *smask_lum,
@@ -967,7 +1047,17 @@ void bp_composite_surface_caja(bp_surface *dst, const bp_surface *src, const int
     size_t ini = (size_t)y0 * (size_t)src->w + (size_t)x0;
     bp_surface vista = {src->w, y1 - y0, src->rgba ? src->rgba + ini * 4u : NULL, src->premul,
                         src->rgba ? NULL : src->rgba8_direct + ini * 4u, 0.0f};
-    comp_surf_lanzar(dst, &vista, x0, y0, x1 - x0, y1 - y0, smask_lum, group_alpha, bm, num_threads);
+    comp_surf_lanzar(dst, &vista, x0, y0, x1 - x0, y1 - y0, smask_lum, NULL, group_alpha, bm, num_threads);
+}
+
+void bp_capa_componer(bp_surface *surf, int i, int n, const float *fila, const bp_capa *capa) {
+    float lum[BP_CAPA_TROZO];
+    const uint8_t *clip = capa->clip + i;
+    for (int x = 0; x < n; x++) lum[x] = (float)clip[x] * (1.0f / 255.0f);
+    bp_surface dst = {n, 1, surf->rgba + (size_t)i * 4u, surf->premul, NULL, 0.0f};
+    const bp_surface src = {n, 1, (float *)(uintptr_t)fila, false, NULL, 0.0f};
+    comp_surf_task t = {&dst, &src, lum, capa->alpha, capa->bm, 0, 0, n, 0, 1, NULL};
+    BP_X86_FN(comp_surf_worker)(&t);
 }
 
 void bp_composite_surface(bp_surface *dst, const bp_surface *src, const float *smask_lum,
@@ -978,6 +1068,7 @@ void bp_composite_surface(bp_surface *dst, const bp_surface *src, const float *s
 /* El recorte a caja (x0, y0, x1, y1) por la matriz m. false si m la degenera. */
 bool bp_recorte_de(const double caja[4], bp_mat m, bp_recorte *r) {
     bp_mat inv;
+    r->junto = false;
     if (!bp_mat_invert(m, &inv)) return false;
     /* En la caja, x = inv.a·X + inv.c·Y + inv.e e y = inv.b·X + inv.d·Y + inv.f; x - x0 entre el módulo de su
      * gradiente es la distancia en píxeles al lado x = x0. */
@@ -1039,7 +1130,8 @@ void bp_recorte_columnas(const bp_recorte *r, int y0, int y1, int *x0, int *x1) 
 }
 
 /* Multiplica el alfa de los píxeles [x0, x1) × [y0, y1) de s (float, sin premultiplicar) por lo que r cubre de cada
- * uno: el producto de sus cuatro lados, cada uno por la distancia del centro. */
+ * uno: el producto de sus cuatro lados, cada uno por la distancia del centro. Con r->junto, lo deja en esa parte como mucho: lo que
+ * acaba en el mismo borde que r (un marco en su caja) ya lleva la suya, y multiplicada contaría dos veces. */
 void bp_recorte_filas(bp_surface *s, const bp_recorte *r, int x0, int x1, int y0, int y1) {
     for (int y = y0; y < y1; y++) {
         float *fila = s->rgba + (size_t)y * (size_t)s->w * 4u;
@@ -1057,9 +1149,44 @@ void bp_recorte_filas(bp_surface *s, const bp_recorte *r, int x0, int x1, int y0
             if (x >= f1) break;
             double cob = 1.0;
             for (int i = 0; i < 4; i++) cob *= bp_clampd(r->nx[i] * ((double)x + 0.5) + k[i] + 0.5, 0.0, 1.0);
-            fila[(size_t)x * 4u + 3u] *= (float)cob;
+            float *alfa = &fila[(size_t)x * 4u + 3u];
+            *alfa = r->junto ? fminf(*alfa, (float)cob) : *alfa * (float)cob;
         }
     }
+}
+
+/* Los píxeles de una superficie de w x h con el centro entre medio píxel hacia dentro de r y dos hacia fuera, y lo que cubre de
+ * cada uno (bp_recorte_filas). NULL sin memoria; los suelta quien llama. */
+bp_recorte_px *bp_recorte_orilla(const bp_recorte *r, int w, int h, size_t *n) {
+    size_t cap = 1024;
+    bp_recorte_px *v = (bp_recorte_px *)malloc(cap * sizeof(*v));
+    *n = 0;
+    for (int y = 0; v && y < h; y++) {
+        double k[4], a, b, fa, fb;
+        bp_recorte_tramo(r, y, 0.5, k, &a, &b);
+        bp_recorte_tramo(r, y, -2.0, k, &fa, &fb);
+        if (!(fa < fb)) continue;
+        const int f0 = (int)bp_clampd(fa, 0.0, w), f1 = (int)bp_clampd(fb, (double)f0, w);
+        const int d0 = a < b ? (int)bp_clampd(a, (double)f0, (double)f1) : f1;
+        const int d1 = a < b ? (int)bp_clampd(b, (double)d0, (double)f1) : f1;
+        const size_t faltan = (size_t)(d0 - f0) + (size_t)(f1 - d1);
+        if (*n + faltan > cap) {
+            cap = 2 * (*n + faltan);
+            bp_recorte_px *q = (bp_recorte_px *)realloc(v, cap * sizeof(*v));
+            if (!q) free(v);
+            v = q;
+            if (!v) break;
+        }
+        for (int x = f0; x < f1; x++) {
+            if (x == d0) x = d1;
+            if (x >= f1) break;
+            double cob = 1.0;
+            for (int i = 0; i < 4; i++) cob *= bp_clampd(r->nx[i] * ((double)x + 0.5) + k[i] + 0.5, 0.0, 1.0);
+            v[*n].i = (uint32_t)((size_t)y * (size_t)w + (size_t)x);
+            v[(*n)++].c = (float)cob;
+        }
+    }
+    return v;
 }
 
 typedef struct comp_affine_task {
@@ -1250,8 +1377,6 @@ static inline float bp_tex_borde(double *s, double r, double n) {
     *s = 0.5 * (a + b);
     return (float)((b - a) / (2.0 * r));
 }
-
-static inline int64_t bp_min64(int64_t a, int64_t b) { return a < b ? a : b; }
 
 static inline int bp_tex_lim(int v, int n) { return v < 0 ? 0 : (v >= n ? n - 1 : v); }
 
@@ -1737,7 +1862,7 @@ BP_X86_VERSION(void, componer_media, (bp_surface *dst, const float *src, int sw,
 
 void bp_componer_media(bp_surface *dst, const float *src, int sw, int s, int dx0, int y, int x0, int x1,
                        const float *smask_lum, float alpha, bp_blend_mode bm) {
-    BP_X86_LLAMAR(componer_media, (dst, src, sw, s, dx0, y, x0, x1, smask_lum, alpha, bm));
+    BP_X86_FN(componer_media)(dst, src, sw, s, dx0, y, x0, x1, smask_lum, alpha, bm);
 }
 
 void bp_fijo_comp_surf_filas(bp_surface *dst, const bp_surface *src, const float *smask_lum,
@@ -1749,7 +1874,7 @@ void bp_fijo_comp_surf_filas(bp_surface *dst, const bp_surface *src, const float
     int y0 = r0 > 0 ? r0 : 0;
     int y1 = r1 < h ? r1 : h;
     if (y0 >= y1) return;
-    comp_surf_task t = {dst, src, smask_lum, group_alpha, bm, 0, 0, w, y0, y1};
+    comp_surf_task t = {dst, src, smask_lum, group_alpha, bm, 0, 0, w, y0, y1, NULL};
     BP_X86_FN(comp_surf_worker)(&t);
 }
 #endif
@@ -1897,13 +2022,80 @@ static inline void sort_act_x(bp_act_x *arr, int n) { sort_act_x_aux(arr, n, NUL
 static inline double arista_subfila(float y) { return ceil(4.0 * (double)y - 0.5); }
 
 /* Aristas de path en las filas [clip_y0, clip_y1): por filas (ordenar_aristas) y sin las que no cortan ninguna subfila,
- * que no cuentan en el barrido, si ordenar; si no, todas y en el orden del trayecto. Cada arista se recorta a la
+ * que no cuentan en el barrido, con ARISTAS_FILAS; esas mismas en el orden del trayecto, con ARISTAS_LETRAS, o todas, con
+ * ARISTAS_TRAYECTO. Cada arista se recorta a la
  * superficie (surf_w x surf_h) y no a esas filas: así es la misma, bit a bit, con cualquier reparto en bandas, y también
  * lo son sus cortes. */
+enum { ARISTAS_TRAYECTO, ARISTAS_FILAS, ARISTAS_LETRAS };
+
+/* Las aristas de ARISTAS_LETRAS de una figura que cae entera dentro de la superficie, con las cuentas de build_clipped_edges_band, que
+ * entonces no recorta nada. Sin saltos por vértice: cuál de los dos va arriba y si la arista corta alguna subfila no se pueden predecir.
+ * Deja en y las alturas que tocan los vértices. -1 si alguno cae fuera. edges puede ser el sitio de los puntos, si queda delante de cada
+ * uno al menos una arista libre: nunca hay más aristas que vértices leídos. */
+enum { ARISTAS_BLOQUE = 64 };
+typedef double __attribute__((may_alias)) aristas_num; /* de un double: GCC no lo aplica a un struct ya definido */
+typedef double aristas_d2 __attribute__((vector_size(16)));
+typedef int64_t aristas_i2 __attribute__((vector_size(16)));
+/* El vértice (x, y) en la página, con el orden de las sumas fijado: con -ffast-math, GCC elige uno u otro según la CPU de destino, y las
+ * aristas de aristas_dentro y las de build_clipped_edges_band tienen que ser las mismas, bit a bit. */
+static inline __attribute__((always_inline)) aristas_d2 aristas_vertice(aristas_d2 ab, aristas_d2 cd, aristas_d2 ef, double x, double y) {
+    const bool al_reves = BP_SUMA4_ORDEN == 3; /* GCC en arm64 funde a * x sobre c * y */
+    aristas_d2 p = al_reves ? cd * y : ab * x;
+    BP_FIJAR_D2(p);
+    p = p + (al_reves ? ab * x : cd * y);
+    BP_FIJAR_D2(p);
+    p = p + ef;
+    BP_FIJAR_D2(p);
+    return p;
+}
+static int aristas_dentro(const bp_path *path, bp_mat ctm, double dw, double dh, bp_edge *edges, double y[2]) {
+    const aristas_d2 ab = {ctm.a, ctm.b}, cd = {ctm.c, ctm.d}, ef = {ctm.e, ctm.f}, menos = {0.0, -1e-300}, mas = {dw, dh};
+    int ne = 0;
+    double y0 = dh, y1 = 0.0;
+    for (int si = 0; si < path->sub_len; si++) {
+        const bp_subpath *sub = &path->subs[si];
+        const int cnt = BP_SUB_COUNT(sub);
+        if (cnt < 2) continue;
+        const aristas_num *pts = (const aristas_num *)(path->pts + sub->start); /* x, y */
+        aristas_d2 p[ARISTAS_BLOQUE + 1], primero = ef;
+        double fila[ARISTAS_BLOQUE + 1];
+        float pend[ARISTAS_BLOQUE];
+        for (int hechas = 0; hechas < cnt; hechas += ARISTAS_BLOQUE) {
+            const int n = cnt - hechas < ARISTAS_BLOQUE ? cnt - hechas : ARISTAS_BLOQUE;
+            const bool cierra = hechas + n == cnt;
+            const int np = n + !cierra;
+            aristas_i2 dentro = {-1, -1};
+            for (int i = 0; i < np; i++) {
+                p[i] = aristas_vertice(ab, cd, ef, pts[2 * (hechas + i)], pts[2 * (hechas + i) + 1]);
+                dentro &= (p[i] > menos) & (p[i] < mas);
+            }
+            if (!(dentro[0] & dentro[1])) return -1;
+            if (hechas == 0) primero = p[0];
+            if (cierra) p[n] = primero;
+            for (int i = 0; i <= n; i++) {
+                const double py = p[i][1];
+                fila[i] = arista_subfila((float)py);
+                y0 = py < y0 ? py : y0;
+                y1 = py > y1 ? py : y1;
+            }
+            for (int i = 0; i < n; i++) pend[i] = (float)((p[i + 1][0] - p[i][0]) / (p[i + 1][1] - p[i][1]));
+            for (int i = 0; i < n; i++) {
+                const int sube = p[i][1] >= p[i + 1][1]; /* el de arriba es el i + sube */
+                const float abajo = (float)p[i + !sube][1];
+                edges[ne] = (bp_edge){(float)p[i + sube][1], sube ? -abajo : abajo, (float)p[i + sube][0], pend[i]};
+                ne += (fila[i] != fila[i + 1]) & (fabs(p[i][1] - p[i + 1][1]) >= 1e-12);
+            }
+        }
+    }
+    y[0] = y0;
+    y[1] = y1;
+    return ne;
+}
+
 static bp_edge *build_clipped_edges_band(const bp_path *path, bp_mat ctm,
                                          int surf_w, int surf_h, int clip_y0, int clip_y1,
                                          int *out_len, int *out_y0, int *out_y1,
-                                         int **out_left_w, bool ordenar) {
+                                         int **out_left_w, int orden) {
     if (out_left_w) *out_left_w = NULL;
     int max_edges = path->pt_len + path->sub_len;
     if (max_edges <= 0 || clip_y0 >= clip_y1 || surf_w <= 0) {
@@ -1913,6 +2105,22 @@ static bp_edge *build_clipped_edges_band(const bp_path *path, bp_mat ctm,
         return NULL;
     }
     int edge_cap = max_edges;
+    if (orden == ARISTAS_LETRAS && clip_y0 == 0 && clip_y1 == surf_h) {
+        bp_edge *const todas = (bp_edge *)malloc(((size_t)max_edges + 1) * sizeof(bp_edge));
+        double y[2];
+        const int n = todas ? aristas_dentro(path, ctm, (double)surf_w, (double)surf_h, todas, y) : -1;
+        if (n > 0) {
+            *out_len = n;
+            *out_y0 = (int)floor(y[0]);
+            *out_y1 = (int)ceil(y[1]);
+            return todas;
+        }
+        free(todas);
+        if (n == 0) {
+            *out_len = *out_y0 = *out_y1 = 0;
+            return NULL;
+        }
+    }
     if (clip_y0 > 0 || (clip_y1 - clip_y0) < 512) {
         int est = max_edges / 4 + 4096;
         if (est < edge_cap) edge_cap = est;
@@ -1931,6 +2139,7 @@ static bp_edge *build_clipped_edges_band(const bp_path *path, bp_mat ctm,
     double cy0 = (double)clip_y0;
     double cy1 = (double)clip_y1;
     double dw = (double)surf_w, dh = (double)surf_h;
+    const aristas_d2 ab = {ctm.a, ctm.b}, cd = {ctm.c, ctm.d}, ef = {ctm.e, ctm.f};
     double global_ymin = cy1, global_ymax = cy0;
 
     for (int si = 0; si < path->sub_len; si++) {
@@ -1939,8 +2148,8 @@ static bp_edge *build_clipped_edges_band(const bp_path *path, bp_mat ctm,
         if (cnt < 2) continue;
 
         bp_pt sp0 = path->pts[sub->start];
-        double first_x = ctm.a * sp0.x + ctm.c * sp0.y + ctm.e;
-        double first_y = ctm.b * sp0.x + ctm.d * sp0.y + ctm.f;
+        const aristas_d2 primero = aristas_vertice(ab, cd, ef, sp0.x, sp0.y);
+        const double first_x = primero[0], first_y = primero[1];
         double p0x = first_x, p0y = first_y, s0y = arista_subfila((float)first_y);
 
         for (int i = 0; i < cnt; i++) {
@@ -1950,12 +2159,13 @@ static bp_edge *build_clipped_edges_band(const bp_path *path, bp_mat ctm,
                 p1y = first_y;
             } else {
                 bp_pt sp1 = path->pts[sub->start + i + 1];
-                p1x = ctm.a * sp1.x + ctm.c * sp1.y + ctm.e;
-                p1y = ctm.b * sp1.x + ctm.d * sp1.y + ctm.f;
+                const aristas_d2 p1 = aristas_vertice(ab, cd, ef, sp1.x, sp1.y);
+                p1x = p1[0];
+                p1y = p1[1];
             }
             const double s1y = arista_subfila((float)p1y);
-            /* Con x <= 0 o y < 0 puede ir a left_diff, que redondea de otra manera: esas siguen. */
-            const bool sin_cortes = ordenar && s0y == s1y && p0x > 0.0 && p1x > 0.0 && p0y >= 0.0 && p1y >= 0.0;
+            /* Con x <= 0 o y < 0 puede ir a left_diff: esas siguen. */
+            const bool sin_cortes = orden != ARISTAS_TRAYECTO && s0y == s1y && p0x > 0.0 && p1x > 0.0 && p0y >= 0.0 && p1y >= 0.0;
             if (!sin_cortes && fabs(p0y - p1y) >= 1e-12) {
                 double ymin, ymax, x0, x1;
                 int8_t dir;
@@ -1983,8 +2193,9 @@ static bp_edge *build_clipped_edges_band(const bp_path *path, bp_mat ctm,
                         if (x0 >= dw && x_end >= dw) {
                             /* drop */
                         } else if (x0 <= 0.0 && x_end <= 0.0) {
-                            int s0 = (int)ceil(4.0 * (ymin - cy0) - 0.5);
-                            int s1 = (int)ceil(4.0 * (ymax - cy0) - 0.5);
+                            /* con el redondeo de las demás: en un rectángulo, los dos lados han de cortar las mismas */
+                            int s0 = (int)arista_subfila((float)ymin) - 4 * clip_y0;
+                            int s1 = (int)arista_subfila((float)ymax) - 4 * clip_y0;
                             if (s0 < 0) s0 = 0;
                             if (s1 > n_sub) s1 = n_sub;
                             if (s0 < s1) {
@@ -2062,7 +2273,7 @@ static bp_edge *build_clipped_edges_band(const bp_path *path, bp_mat ctm,
     }
 
     if (ne > 1) {
-        bp_edge *o = ordenar ? ordenar_aristas(edges, ne) : edges;
+        bp_edge *o = orden == ARISTAS_FILAS ? ordenar_aristas(edges, ne) : edges;
         if (!o) {
             free(edges);
             free(left_diff);
@@ -2089,7 +2300,7 @@ static bp_edge *build_clipped_edges_band(const bp_path *path, bp_mat ctm,
 static bp_edge *build_clipped_edges(const bp_path *path, bp_mat ctm, int w, int h,
                                     int *out_len, int *out_y0, int *out_y1,
                                     int **out_left_w) {
-    return build_clipped_edges_band(path, ctm, w, h, 0, h, out_len, out_y0, out_y1, out_left_w, true);
+    return build_clipped_edges_band(path, ctm, w, h, 0, h, out_len, out_y0, out_y1, out_left_w, ARISTAS_FILAS);
 }
 
 typedef struct scanline_fill_task {
@@ -2106,6 +2317,7 @@ typedef struct scanline_fill_task {
     uint8_t *clip_mask_out;
     float r, g, b, a;
     bp_blend_mode bm;
+    bool trayecto;  /* las aristas, sin ordenar: en el orden del trayecto (kripta_relleno_letras.inc) */
     bool cobertura; /* clip_mask_out recibe la cobertura en vez de quedarse con los píxeles cubiertos a medias o más */
 } scanline_fill_task;
 
@@ -2243,10 +2455,54 @@ static void cobertura_sumar(double x0, double x1, int w, int a, int b, float *ro
 
 /* Subfilas que K0 muestrea por fila y su altura en ella: el paso es 1 / BP_K0_SUBFILAS px. */
 #define BP_K0_SUBFILAS 4
+
+/* Con los mismos tramos en las subfilas de una fila, lo de dentro de cada uno, [a, b), está cubierto entero, y no hace falta contarlo: a = b = w
+ * si no hay nada así. Suma a row_cov lo demás, en el orden de barrido_subfila. */
+static void cobertura_fila(double tr[BP_K0_SUBFILAS][COB_TRAMOS][2], const int n_tr[BP_K0_SUBFILAS], int w, int a[COB_TRAMOS], int b[COB_TRAMOS],
+                           float *row_cov, int *min_tx, int *max_tx) {
+    const bool iguales = n_tr[0] >= 0 && n_tr[1] == n_tr[0] && n_tr[2] == n_tr[0] && n_tr[3] == n_tr[0];
+    for (int i = 0; i < COB_TRAMOS; i++) {
+        a[i] = b[i] = w;
+        if (!iguales || i >= n_tr[0]) continue;
+        const double x0 = fmax(fmax(tr[0][i][0], tr[1][i][0]), fmax(tr[2][i][0], tr[3][i][0]));
+        const double x1 = fmin(fmin(tr[0][i][1], tr[1][i][1]), fmin(tr[2][i][1], tr[3][i][1]));
+        if ((int)floor(x0) + 1 >= (int)floor(x1)) continue;
+        a[i] = (int)floor(x0) + 1;
+        b[i] = (int)floor(x1);
+    }
+    for (int k = 0; k < BP_K0_SUBFILAS; k++) {
+        for (int i = 0; i < n_tr[k]; i++) cobertura_sumar(tr[k][i][0], tr[k][i][1], w, a[i], b[i], row_cov, min_tx, max_tx);
+    }
+}
 static const double k0_sub[BP_K0_SUBFILAS] = {0.125, 0.375, 0.625, 0.875};
+
+#include "kripta_relleno_letras.inc"
+#include "kripta_relleno_turnos.inc"
+/* El orden en que un relleno pide sus aristas. */
+static inline int orden_relleno(const bp_path *path) {
+    return path->pt_len + path->sub_len <= LETRAS_ARISTAS ? ARISTAS_LETRAS : ARISTAS_FILAS;
+}
 
 static void *scanline_fill_worker(void *arg) {
     scanline_fill_task *t = (scanline_fill_task *)arg;
+    if (t->trayecto) {
+        scanline_fill_task u = *t;
+        u.band_y0 = alt_barrer(t);
+        if (u.band_y0 < t->band_y1) u.band_y0 = letras_barrer(&u);
+        if (u.band_y0 >= t->band_y1) return NULL;
+        bp_edge *copia = (bp_edge *)malloc(((size_t)t->num_edges + 1) * sizeof(*copia));
+        if (!copia) return NULL;
+        u.num_edges = 0;
+        for (int i = 0; i < t->num_edges; i++) { /* las que llegan a las filas que quedan */
+            if (bp_edge_ymax(&t->edges[i]) > (float)u.band_y0 && t->edges[i].ymin < (float)t->band_y1) copia[u.num_edges++] = t->edges[i];
+        }
+        bp_edge *filas = u.num_edges > 1 ? ordenar_aristas(copia, u.num_edges) : copia;
+        u.edges = filas;
+        u.trayecto = false;
+        if (filas) scanline_fill_worker(&u);
+        free(filas ? filas : copia);
+        return NULL;
+    }
     int w = t->w;
     const bp_edge *edges = t->edges;
     int ne = t->num_edges;
@@ -2298,8 +2554,9 @@ static void *scanline_fill_worker(void *arg) {
         }
 
         int min_tx = w, max_tx = -1;
-        double tr[BP_K0_SUBFILAS][COB_TRAMOS][2]; /* con t->cobertura: los tramos de cada subfila */
-        int n_tr[BP_K0_SUBFILAS];
+        double tr[BP_K0_SUBFILAS][COB_TRAMOS][2]; /* con clip_mask_out: los tramos de cada subfila */
+        int n_tr[BP_K0_SUBFILAS], a[COB_TRAMOS], b[COB_TRAMOS];
+        bool por_tramos = t->clip_mask_out != NULL;
 
         for (int sub = 0; sub < BP_K0_SUBFILAS; sub++) {
             double ys = (double)y + k0_sub[sub];
@@ -2328,9 +2585,13 @@ static void *scanline_fill_worker(void *arg) {
                 for (int i = 0; i < n_xs; i++) act[i] = xs[i].e;
                 memcpy(act + n_xs, otras, (size_t)n_otras * sizeof(int));
             }
-            if (t->cobertura) {
+            if (por_tramos || t->cobertura) {
                 n_tr[sub] = cobertura_tramos(xs, n_xs, winding, t->even_odd, w, tr[sub]);
                 if (n_tr[sub] >= 0) continue;
+                /* demasiados: en un recorte, las que van delante se suman ya, porque el orden cambia el último bit */
+                for (int k = sub; !t->cobertura && k < BP_K0_SUBFILAS; k++) n_tr[k] = 0;
+                if (!t->cobertura) cobertura_fila(tr, n_tr, w, a, b, row_cov, &min_tx, &max_tx);
+                por_tramos = false;
             }
             barrido_subfila(xs, n_xs, winding, t->even_odd, w, 0, w, row_cov, &min_tx, &max_tx);
         }
@@ -2345,24 +2606,11 @@ static void *scanline_fill_worker(void *arg) {
         act_len = keep;
 
         size_t row_off = (size_t)y * (size_t)w;
+        if (por_tramos && !t->cobertura) cobertura_fila(tr, n_tr, w, a, b, row_cov, &min_tx, &max_tx);
         if (t->clip_mask_out) {
             uint8_t *cm = &t->clip_mask_out[row_off];
             if (t->cobertura) {
-                /* Con los mismos tramos en las cuatro, lo de dentro de cada uno, [a, b), está cubierto entero: no se cuenta. */
-                int a[COB_TRAMOS], b[COB_TRAMOS];
-                const bool iguales = n_tr[0] >= 0 && n_tr[1] == n_tr[0] && n_tr[2] == n_tr[0] && n_tr[3] == n_tr[0];
-                for (int i = 0; i < COB_TRAMOS; i++) {
-                    a[i] = b[i] = w;
-                    if (!iguales || i >= n_tr[0]) continue;
-                    const double x0 = fmax(fmax(tr[0][i][0], tr[1][i][0]), fmax(tr[2][i][0], tr[3][i][0]));
-                    const double x1 = fmin(fmin(tr[0][i][1], tr[1][i][1]), fmin(tr[2][i][1], tr[3][i][1]));
-                    if ((int)floor(x0) + 1 >= (int)floor(x1)) continue;
-                    a[i] = (int)floor(x0) + 1;
-                    b[i] = (int)floor(x1);
-                }
-                for (int k = 0; k < BP_K0_SUBFILAS; k++) {
-                    for (int i = 0; i < n_tr[k]; i++) cobertura_sumar(tr[k][i][0], tr[k][i][1], w, a[i], b[i], row_cov, &min_tx, &max_tx);
-                }
+                cobertura_fila(tr, n_tr, w, a, b, row_cov, &min_tx, &max_tx);
                 memset(cm, 0, (size_t)w);
                 for (int px = min_tx, i = 0; px <= max_tx; i++) {
                     while (i < COB_TRAMOS && a[i] == w) i++;
@@ -2381,17 +2629,26 @@ static void *scanline_fill_worker(void *arg) {
                 memset(cm, 0, (size_t)w);
             } else {
                 if (min_tx > 0) memset(cm, 0, (size_t)min_tx);
-                for (int px = min_tx; px <= max_tx; px++) {
-                    float cov = row_cov[px] * 0.25f;
-                    row_cov[px] = 0.0f;
-                    if (cov < 0.5f) {
-                        cm[px] = 0;
+                for (int px = min_tx, i = 0; px <= max_tx;) {
+                    while (por_tramos && i < COB_TRAMOS && a[i] == w) i++;
+                    const int fin = por_tramos && i < COB_TRAMOS ? a[i] : max_tx + 1;
+                    for (; px < fin; px++) {
+                        float cov = row_cov[px] * 0.25f;
+                        row_cov[px] = 0.0f;
+                        if (cov < 0.5f) {
+                            cm[px] = 0;
+                        }
                     }
+                    if (fin <= max_tx) px = b[i++]; /* lo de dentro se queda como está */
                 }
                 if (max_tx + 1 < w) {
                     memset(&cm[max_tx + 1], 0, (size_t)(w - (max_tx + 1)));
                 }
             }
+        } else if (max_tx >= min_tx && t->bm == BP_BM_NORMAL && !t->surf->premul) {
+            /* la misma función que letras_barrer: un relleno puede empezar allí y acabar aquí, y los bits no dependen de dónde */
+            BP_X86_FN(letras_componer)(&t->surf->rgba[row_off * 4], row_cov, t->clip_mask ? t->clip_mask + row_off : NULL,
+                                       min_tx, max_tx + 1, t->r, t->g, t->b, t->a);
         } else if (max_tx >= min_tx) {
             for (int px = min_tx; px <= max_tx; px++) {
                 float cov = row_cov[px] * 0.25f;
@@ -2484,6 +2741,35 @@ static void k0_barrer(const scanline_fill_task *t, int num_threads) {
 #ifdef KRIPTA_KR_LS
 #include "kripta_relleno_rejilla.inc"
 #endif
+/* El polígono de como mucho 1,2 x 1,2 píxeles, que se pinta en un píxel: el del centro de su caja, con su área. 0: no lo es;
+ * 1: lo es, o está fuera de la superficie, y no pinta nada; 2: pinta el píxel (*px, *py) con *cov. */
+int bp_rast_un_pixel(const bp_path *path, bp_mat ctm, int w, int h, int *px, int *py, float *cov) {
+    if (path->sub_len != 1 || BP_SUB_COUNT(&path->subs[0]) < 3 || BP_SUB_COUNT(&path->subs[0]) > 16) return 0;
+    const int n = BP_SUB_COUNT(&path->subs[0]);
+    bp_pt dpts[16];
+    double minx = 1e300, miny = 1e300, maxx = -1e300, maxy = -1e300;
+    for (int i = 0; i < n; i++) {
+        bp_pt sp = path->pts[path->subs[0].start + i];
+        bp_mat_apply(ctm, sp.x, sp.y, &dpts[i].x, &dpts[i].y);
+        if (dpts[i].x < minx) minx = dpts[i].x;
+        if (dpts[i].x > maxx) maxx = dpts[i].x;
+        if (dpts[i].y < miny) miny = dpts[i].y;
+        if (dpts[i].y > maxy) maxy = dpts[i].y;
+    }
+    if (maxx <= 0.0 || minx >= (double)w || maxy <= 0.0 || miny >= (double)h) return 1;
+    if (!(maxx - minx <= 1.2 && maxy - miny <= 1.2)) return 0;
+    double area2 = 0.0;
+    for (int i = 0; i < n; i++) {
+        int j = (i + 1 == n) ? 0 : (i + 1);
+        area2 += dpts[i].x * dpts[j].y - dpts[j].x * dpts[i].y;
+    }
+    const double area = 0.5 * fabs(area2);
+    *px = (int)floor(0.5 * (minx + maxx));
+    *py = (int)floor(0.5 * (miny + maxy));
+    *cov = (float)(area > 1.0 ? 1.0 : area);
+    return *px >= 0 && *px < w && *py >= 0 && *py < h && *cov > 1e-6f ? 2 : 1;
+}
+
 void bp_rast_fill_path(const bp_path *path, bp_mat ctm, bool even_odd,
                        float r, float g, float b, float a, bp_blend_mode bm,
                        const uint8_t *clip_mask, bp_surface *surf, int num_threads) {
@@ -2493,43 +2779,13 @@ void bp_rast_fill_path(const bp_path *path, bp_mat ctm, bool even_odd,
     }
 
     /* Fast Path 1: single small/sub-pixel polygon */
-    if (path->sub_len == 1 && BP_SUB_COUNT(&path->subs[0]) >= 3 && BP_SUB_COUNT(&path->subs[0]) <= 16) {
-        int n = BP_SUB_COUNT(&path->subs[0]);
-        bp_pt dpts[16];
-        double minx = 1e300, miny = 1e300, maxx = -1e300, maxy = -1e300;
-        for (int i = 0; i < n; i++) {
-            bp_pt sp = path->pts[path->subs[0].start + i];
-            bp_mat_apply(ctm, sp.x, sp.y, &dpts[i].x, &dpts[i].y);
-            if (dpts[i].x < minx) minx = dpts[i].x;
-            if (dpts[i].x > maxx) maxx = dpts[i].x;
-            if (dpts[i].y < miny) miny = dpts[i].y;
-            if (dpts[i].y > maxy) maxy = dpts[i].y;
-        }
-        if (maxx <= 0.0 || minx >= (double)surf->w || maxy <= 0.0 || miny >= (double)surf->h) {
-            return;
-        }
-        if (maxx - minx <= 1.2 && maxy - miny <= 1.2) {
-            double area2 = 0.0;
-            for (int i = 0; i < n; i++) {
-                int j = (i + 1 == n) ? 0 : (i + 1);
-                area2 += dpts[i].x * dpts[j].y - dpts[j].x * dpts[i].y;
-            }
-            double area = 0.5 * fabs(area2);
-            double cx = 0.5 * (minx + maxx);
-            double cy = 0.5 * (miny + maxy);
-            int px = (int)floor(cx);
-            int py = (int)floor(cy);
-            if (px >= 0 && px < surf->w && py >= 0 && py < surf->h) {
-                int idx = py * surf->w + px;
-                if (!clip_mask || clip_mask[idx]) {
-                    float cov = (float)(area > 1.0 ? 1.0 : area);
-                    if (cov > 1e-6f) {
-                        bp_composite_pixel(surf, idx, r, g, b, a * cov, bm);
-                    }
-                }
-            }
-            return;
-        }
+    int px, py;
+    float cov;
+    const int uno = bp_rast_un_pixel(path, ctm, surf->w, surf->h, &px, &py, &cov);
+    if (uno) {
+        const size_t idx = uno > 1 ? (size_t)py * (size_t)surf->w + (size_t)px : 0u;
+        if (uno > 1 && (!clip_mask || clip_mask[idx])) bp_composite_pixel(surf, (int)idx, r, g, b, a * cov, bm);
+        return;
     }
 
 #ifdef KRIPTA_KR_LS
@@ -2551,8 +2807,9 @@ void bp_rast_fill_path(const bp_path *path, bp_mat ctm, bool even_odd,
         int clip_y1 = (surf->h * (eb + 1)) / n_edge_bands;
         int ne = 0, y0 = 0, y1 = 0;
         int *left_w = NULL;
+        const int orden = orden_relleno(path);
         bp_edge *edges = build_clipped_edges_band(path, ctm, surf->w, surf->h, clip_y0, clip_y1,
-                                                  &ne, &y0, &y1, &left_w, true);
+                                                  &ne, &y0, &y1, &left_w, orden);
         if ((!edges && !left_w) || y0 >= y1) {
             free(edges);
             free(left_w);
@@ -2560,7 +2817,7 @@ void bp_rast_fill_path(const bp_path *path, bp_mat ctm, bool even_odd,
         }
 
         k0_barrer(&(scanline_fill_task){edges, ne, left_w, clip_y0, even_odd, y0, y1, surf->w,
-                                        surf, clip_mask, NULL, r, g, b, a, bm, false}, num_threads);
+                                        surf, clip_mask, NULL, r, g, b, a, bm, orden == ARISTAS_LETRAS, false}, num_threads);
         free(edges);
         free(left_w);
     }
@@ -2588,50 +2845,21 @@ void bp_a70_fill_band(const bp_path *path, bp_mat ctm, bool even_odd,
     if (band_y1 > surf->h) band_y1 = surf->h;
     if (band_y0 >= band_y1) return;
 
-    if (path->sub_len == 1 && BP_SUB_COUNT(&path->subs[0]) >= 3 && BP_SUB_COUNT(&path->subs[0]) <= 16) {
-        int n = BP_SUB_COUNT(&path->subs[0]);
-        bp_pt dpts[16];
-        double minx = 1e300, miny = 1e300, maxx = -1e300, maxy = -1e300;
-        for (int i = 0; i < n; i++) {
-            bp_pt sp = path->pts[path->subs[0].start + i];
-            bp_mat_apply(ctm, sp.x, sp.y, &dpts[i].x, &dpts[i].y);
-            if (dpts[i].x < minx) minx = dpts[i].x;
-            if (dpts[i].x > maxx) maxx = dpts[i].x;
-            if (dpts[i].y < miny) miny = dpts[i].y;
-            if (dpts[i].y > maxy) maxy = dpts[i].y;
-        }
-        if (maxx <= 0.0 || minx >= (double)surf->w || maxy <= 0.0 || miny >= (double)surf->h) {
-            return;
-        }
-        if (maxx - minx <= 1.2 && maxy - miny <= 1.2) {
-            double area2 = 0.0;
-            for (int i = 0; i < n; i++) {
-                int j = (i + 1 == n) ? 0 : (i + 1);
-                area2 += dpts[i].x * dpts[j].y - dpts[j].x * dpts[i].y;
-            }
-            double area = 0.5 * fabs(area2);
-            double cx = 0.5 * (minx + maxx);
-            double cy = 0.5 * (miny + maxy);
-            int px = (int)floor(cx);
-            int py = (int)floor(cy);
-            if (px >= 0 && px < surf->w && py >= band_y0 && py < band_y1) {
-                int idx = py * surf->w + px;
-                if (!clip_mask || clip_mask[idx]) {
-                    float cov = (float)(area > 1.0 ? 1.0 : area);
-                    if (cov > 1e-6f) {
-                        bp_composite_pixel(surf, idx, r, g, b, a * cov, bm);
-                    }
-                }
-            }
-            return;
-        }
+    int px, py;
+    float cov;
+    const int uno = bp_rast_un_pixel(path, ctm, surf->w, surf->h, &px, &py, &cov);
+    if (uno) {
+        const size_t idx = uno > 1 ? (size_t)py * (size_t)surf->w + (size_t)px : 0u;
+        if (uno > 1 && py >= band_y0 && py < band_y1 && (!clip_mask || clip_mask[idx])) bp_composite_pixel(surf, (int)idx, r, g, b, a * cov, bm);
+        return;
     }
     if (path->sub_len >= 1000) return; /* precondition violated: never queued */
 
     int ne = 0, y0 = 0, y1 = 0;
     int *left_w = NULL;
+    const int orden = orden_relleno(path);
     bp_edge *edges = build_clipped_edges_band(path, ctm, surf->w, surf->h, 0, surf->h,
-                                              &ne, &y0, &y1, &left_w, true);
+                                              &ne, &y0, &y1, &left_w, orden);
     if ((!edges && !left_w) || y0 >= y1) {
         free(edges);
         free(left_w);
@@ -2642,7 +2870,7 @@ void bp_a70_fill_band(const bp_path *path, bp_mat ctm, bool even_odd,
     if (ty0 < ty1) {
         scanline_fill_task t = {
             edges, ne, left_w, 0, even_odd, ty0, ty1, surf->w,
-            surf, clip_mask, NULL, r, g, b, a, bm, false
+            surf, clip_mask, NULL, r, g, b, a, bm, orden == ARISTAS_LETRAS, false
         };
         scanline_fill_worker(&t);
     }
@@ -2665,7 +2893,14 @@ struct bp_ld_relleno {
     bp_edge *edges;
     int ne, y0, y1;
     int *left_w;
+    bool trayecto; /* edges, en el orden del trayecto */
+    bool junto;    /* los puntos, los trayectos y luego las aristas, en el mismo bloque que la ficha: la figura cae entera dentro */
 };
+
+/* Blanco, opaco o no, y Normal (bp_ld_quitar_blancos). */
+bool bp_ld_relleno_blanco(const bp_ld_relleno *f) {
+    return f->r == 1.0f && f->g == 1.0f && f->b == 1.0f && f->a >= 0.0f && f->a <= 1.0f && f->bm == BP_BM_NORMAL;
+}
 
 bp_ld_relleno *bp_ld_relleno_preparar(const bp_path *path, bp_mat ctm, bool even_odd,
                                       float r, float g, float b, float a, bp_blend_mode bm,
@@ -2675,32 +2910,41 @@ bp_ld_relleno *bp_ld_relleno_preparar(const bp_path *path, bp_mat ctm, bool even
         *nada = true;
         return NULL;
     }
-    if (path->sub_len == 1 && BP_SUB_COUNT(&path->subs[0]) >= 3 && BP_SUB_COUNT(&path->subs[0]) <= 16) {
-        int n = BP_SUB_COUNT(&path->subs[0]);
-        double minx = 1e300, miny = 1e300, maxx = -1e300, maxy = -1e300;
-        for (int i = 0; i < n; i++) {
-            bp_pt sp = path->pts[path->subs[0].start + i];
-            double dx, dy;
-            bp_mat_apply(ctm, sp.x, sp.y, &dx, &dy);
-            if (dx < minx) minx = dx;
-            if (dx > maxx) maxx = dx;
-            if (dy < miny) miny = dy;
-            if (dy > maxy) maxy = dy;
-        }
-        if (maxx <= 0.0 || minx >= (double)w || maxy <= 0.0 || miny >= (double)h) {
-            *nada = true;
-            return NULL;
-        }
-        if (maxx - minx <= 1.2 && maxy - miny <= 1.2) return NULL; /* polígono de un píxel */
+    int px, py;
+    float cov;
+    const int uno = bp_rast_un_pixel(path, ctm, w, h, &px, &py, &cov); /* si pinta, es de bp_ld_meter_relleno */
+    if (uno) {
+        *nada = uno == 1;
+        return NULL;
     }
     if (path->sub_len >= 1000) return NULL;                       /* 1000 subpaths o más: bp_rast_fill_path */
     if (h <= 65535 && w <= (1 << 26) && bp_path_caro(path, ctm, h)) return NULL; /* lo pinta KR */
     if (path->pt_len >= 200000 && h >= 256 && num_threads <= 2) return NULL;  /* bandas de aristas */
     if (path->pt_len > (1 << 20)) return NULL;
-    bp_ld_relleno *f = (bp_ld_relleno *)calloc(1, sizeof(*f));
+    /* columnas a las que puede llegar: la caja de los puntos con holgura; y si todos caen dentro, como en aristas_dentro */
+    const aristas_d2 ab = {ctm.a, ctm.b}, cd = {ctm.c, ctm.d}, ef = {ctm.e, ctm.f}, menos = {0.0, -1e-300}, mas = {(double)w, (double)h};
+    double bx0 = 1e300, bx1 = -1e300;
+    aristas_i2 dentro = {-1, -1};
+    for (int i = 0; i < path->pt_len; i++) {
+        const aristas_d2 p = aristas_vertice(ab, cd, ef, path->pts[i].x, path->pts[i].y);
+        dentro &= (p > menos) & (p < mas);
+        bx0 = p[0] < bx0 ? p[0] : bx0;
+        bx1 = p[0] > bx1 ? p[0] : bx1;
+    }
+    bool junto = (dentro[0] & dentro[1]) != 0 && orden_relleno(path) == ARISTAS_LETRAS;
+    for (int i = 0, fin = 0; i < path->sub_len; i++) { /* seguidos: ninguna arista pisa un punto por leer */
+        junto = junto && path->subs[i].start >= fin;
+        fin = path->subs[i].start + BP_SUB_COUNT(&path->subs[i]);
+    }
+    _Static_assert(sizeof(bp_edge) == sizeof(bp_pt), "las aristas van en el sitio de los puntos");
+    const size_t ficha = (sizeof(bp_ld_relleno) + 15u) & ~(size_t)15u, sitio = ((size_t)path->pt_len + (size_t)path->sub_len) * sizeof(bp_pt);
+    bp_ld_relleno *f = (bp_ld_relleno *)malloc(junto ? ficha + sitio + (size_t)path->sub_len * sizeof(bp_subpath) : sizeof(*f));
     if (!f) return NULL;
-    f->path.pts = (bp_pt *)malloc((size_t)(path->pt_len > 0 ? path->pt_len : 1) * sizeof(bp_pt));
-    f->path.subs = (bp_subpath *)malloc((size_t)path->sub_len * sizeof(bp_subpath));
+    memset(f, 0, sizeof(*f));
+    f->junto = junto;
+    f->path.pts = junto ? (bp_pt *)(void *)((char *)f + ficha) + path->sub_len
+                        : (bp_pt *)malloc((size_t)(path->pt_len > 0 ? path->pt_len : 1) * sizeof(bp_pt));
+    f->path.subs = junto ? (bp_subpath *)(void *)((char *)f + ficha + sitio) : (bp_subpath *)malloc((size_t)path->sub_len * sizeof(bp_subpath));
     if (!f->path.pts || !f->path.subs) {
         bp_ld_relleno_liberar(f);
         return NULL;
@@ -2715,13 +2959,6 @@ bp_ld_relleno *bp_ld_relleno_preparar(const bp_path *path, bp_mat ctm, bool even
     f->even_odd = even_odd;
     f->r = r; f->g = g; f->b = b; f->a = a;
     f->bm = bm;
-    /* columnas a las que puede llegar: la caja de los puntos con holgura */
-    double bx0 = 1e300, bx1 = -1e300;
-    for (int i = 0; i < path->pt_len; i++) {
-        double dx = ctm.a * path->pts[i].x + ctm.c * path->pts[i].y + ctm.e;
-        if (dx < bx0) bx0 = dx;
-        if (dx > bx1) bx1 = dx;
-    }
     *x0 = 0;
     *x1 = w;
     if (bx0 <= bx1 && bx0 > -1e9 && bx1 < 1e9) {
@@ -2732,14 +2969,42 @@ bp_ld_relleno *bp_ld_relleno_preparar(const bp_path *path, bp_mat ctm, bool even
     return f;
 }
 
+/* Las aristas del bloque de la ficha, que no se sueltan aparte. */
+static inline bp_edge *relleno_sitio(bp_ld_relleno *f) { return (bp_edge *)(void *)((char *)f + ((sizeof(*f) + 15u) & ~(size_t)15u)); }
+
 void bp_ld_relleno_aristas(bp_ld_relleno *f, int *y0, int *y1) {
-    f->edges = build_clipped_edges_band(&f->path, f->ctm, f->w, f->h, 0, f->h, &f->ne, &f->y0, &f->y1, &f->left_w, true);
+    f->trayecto = f->junto || orden_relleno(&f->path) == ARISTAS_LETRAS;
+    if (f->junto) {
+        double y[2];
+        f->ne = aristas_dentro(&f->path, f->ctm, (double)f->w, (double)f->h, relleno_sitio(f), y);
+        f->path.pts = NULL;
+        f->path.subs = NULL;
+        if (f->ne > 0) {
+            f->edges = relleno_sitio(f);
+            f->y0 = (int)floor(y[0]);
+            f->y1 = (int)ceil(y[1]);
+        }
+    } else {
+        f->edges = build_clipped_edges_band(&f->path, f->ctm, f->w, f->h, 0, f->h, &f->ne, &f->y0, &f->y1, &f->left_w,
+                                            orden_relleno(&f->path));
+    }
     if ((!f->edges && !f->left_w) || f->y0 >= f->y1) {
-        free(f->edges);
+        if (!f->junto) free(f->edges);
         free(f->left_w);
         f->edges = NULL;
         f->left_w = NULL;
         f->y0 = f->y1 = 0;
+    }
+    float cubre;
+    if (f->trayecto && (int64_t)f->ne * (f->y1 - f->y0) > 1 << 15 &&
+        (f->left_w || !alt_sonda(f->edges, NULL, NULL, f->ne, f->y0, 4 * (f->y1 - f->y0), f->w, false, (uint64_t)2 << 22, &cubre))) { /* un enredo: por filas, y al barrido general */
+        bp_edge *copia = f->junto ? (bp_edge *)malloc((size_t)f->ne * sizeof(*copia)) : f->edges;
+        if (copia && f->junto) memcpy(copia, f->edges, (size_t)f->ne * sizeof(*copia));
+        bp_edge *filas = copia ? ordenar_aristas(copia, f->ne) : NULL; /* si puede, suelta la que recibe */
+        if (filas && !f->junto) f->edges = filas;
+        if (filas && f->junto) memcpy(f->edges, filas, (size_t)f->ne * sizeof(*filas));
+        if (f->junto) free(filas ? filas : copia);
+        f->trayecto = !filas;
     }
     free(f->path.pts);
     free(f->path.subs);
@@ -2749,30 +3014,136 @@ void bp_ld_relleno_aristas(bp_ld_relleno *f, int *y0, int *y1) {
     *y1 = f->y1;
 }
 
-void bp_ld_relleno_filas(const bp_ld_relleno *f, bp_surface *surf, int Y0, int Y1) {
+void bp_ld_relleno_filas(const bp_ld_relleno *f, bp_surface *surf, const uint8_t *clip_mask, int Y0, int Y1) {
     int ty0 = f->y0 > Y0 ? f->y0 : Y0;
     int ty1 = f->y1 < Y1 ? f->y1 : Y1;
     if (ty0 >= ty1) return;
     scanline_fill_task t = {
         f->edges, f->ne, f->left_w, 0, f->even_odd, ty0, ty1, surf->w,
-        surf, NULL, NULL, f->r, f->g, f->b, f->a, f->bm, false
+        surf, clip_mask, NULL, f->r, f->g, f->b, f->a, f->bm, f->trayecto, false
     };
+    /* en el orden del trayecto, las de estas filas están repartidas por toda la lista: se apartan, y en el mismo orden */
+    enum { CABEN = 256 };
+    bp_edge pila[CABEN + 1], *suyas = NULL;
+    if (f->trayecto && f->ne > 16 && 2 * (ty1 - ty0) < f->y1 - f->y0) {
+        suyas = f->ne <= CABEN ? pila : (bp_edge *)malloc(((size_t)f->ne + 1) * sizeof(*suyas));
+        if (suyas) {
+            t.edges = suyas;
+            t.num_edges = 0;
+            for (int i = 0; i < f->ne; i++) {
+                suyas[t.num_edges] = f->edges[i];
+                t.num_edges += (bp_edge_ymax(&f->edges[i]) > (float)ty0) & (f->edges[i].ymin < (float)ty1);
+            }
+        }
+    }
     scanline_fill_worker(&t);
+    if (suyas != pila) free(suyas);
+}
+
+struct bp_ld_borde {
+    bp_edge *edges;
+    int *left_w;
+    int ne, y0, y1, w;
+    bool even_odd;
+    int f0, f1, c0, c1; /* en las filas [f0, f1) solo quedan vivas, como estén, las columnas [c0, c1) */
+};
+
+static void bp_ld_borde_barrer(const bp_ld_borde *b, uint8_t *mask, int y0, int y1) {
+    if (y0 >= y1) return;
+    scanline_fill_worker(&(scanline_fill_task){.edges = b->edges, .num_edges = b->ne, .left_w = b->left_w, .even_odd = b->even_odd,
+                                               .band_y0 = y0, .band_y1 = y1, .w = b->w, .clip_mask_out = mask, .bm = BP_BM_NORMAL});
+}
+
+/* Con todas las aristas verticales, las filas cuyas cuatro subfilas cruzan todas salen iguales: se barre una. */
+static void bp_ld_borde_iguales(bp_ld_borde *b) {
+    int f0 = b->y0, f1 = b->y1;
+    for (int i = 0; i < b->ne; i++) {
+        const bp_edge *e = &b->edges[i];
+        if (e->dx_dy != 0.0f) return;
+        while (f0 < f1 && !(e->ymin <= (double)f0 + 0.125)) f0++;
+        while (f0 < f1 && !(bp_edge_ymax(e) > (double)(f1 - 1) + 0.875)) f1--;
+    }
+    if (b->left_w && f0 < f1) { /* y las que tienen lo mismo a la izquierda que la del medio */
+        const int m = f0 + (f1 - f0) / 2;
+        const int *v = &b->left_w[(size_t)m * 4u];
+        int a = m, z = m + 1;
+        while (a > f0 && memcmp(&b->left_w[(size_t)(a - 1) * 4u], v, 4u * sizeof(int)) == 0) a--;
+        while (z < f1 && memcmp(&b->left_w[(size_t)z * 4u], v, 4u * sizeof(int)) == 0) z++;
+        f0 = a;
+        f1 = z;
+    }
+    if (f1 - f0 < 2) return;
+    const size_t w = (size_t)b->w;
+    uint8_t *fila = (uint8_t *)malloc(w);
+    if (!fila) return;
+    memset(fila, 255, w);
+    bp_ld_borde_barrer(b, (uint8_t *)((uintptr_t)fila - (uintptr_t)f0 * w), f0, f0 + 1);
+    size_t c0 = 0, c1 = w;
+    while (c0 < w && !fila[c0]) c0++;
+    while (c1 > c0 && !fila[c1 - 1]) c1--;
+    if (!memchr(fila + c0, 0, c1 - c0)) {
+        b->f0 = f0;
+        b->f1 = f1;
+        b->c0 = (int)c0;
+        b->c1 = (int)c1;
+    }
+    free(fila);
+}
+
+bp_ld_borde *bp_ld_borde_crear(const bp_path *path, bp_mat ctm, bool even_odd, int w, int h) {
+    bp_ld_borde *b = (bp_ld_borde *)calloc(1, sizeof(*b));
+    if (!b) return NULL;
+    b->w = w;
+    b->even_odd = even_odd;
+    if (path->sub_len > 0) b->edges = build_clipped_edges(path, ctm, w, h, &b->ne, &b->y0, &b->y1, &b->left_w);
+    if (!b->edges && !b->left_w) b->y0 = b->y1 = 0; /* nada vivo */
+    bp_ld_borde_iguales(b);
+    return b;
+}
+
+void bp_ld_borde_filas(const bp_ld_borde *b, uint8_t *mask, int Y0, int Y1) {
+    const size_t w = (size_t)b->w;
+    int y0 = b->y0 > Y0 ? b->y0 : Y0, y1 = b->y1 < Y1 ? b->y1 : Y1;
+    if (y0 >= y1) y0 = y1 = Y1;
+    memset(mask + (size_t)Y0 * w, 0, (size_t)(y0 - Y0) * w);
+    memset(mask + (size_t)y1 * w, 0, (size_t)(Y1 - y1) * w);
+    if (y0 >= y1) return;
+    const int f0 = b->f0 > y0 ? b->f0 : y0, f1 = b->f1 < y1 ? b->f1 : y1;
+    if (f0 >= f1) {
+        bp_ld_borde_barrer(b, mask, y0, y1);
+        return;
+    }
+    bp_ld_borde_barrer(b, mask, y0, f0);
+    for (int y = f0; y < f1; y++) {
+        memset(mask + (size_t)y * w, 0, (size_t)b->c0);
+        memset(mask + (size_t)y * w + (size_t)b->c1, 0, w - (size_t)b->c1);
+    }
+    bp_ld_borde_barrer(b, mask, f1, y1);
+}
+
+void bp_ld_borde_liberar(bp_ld_borde *b) {
+    if (!b) return;
+    free(b->edges);
+    free(b->left_w);
+    free(b);
 }
 
 void bp_ld_relleno_liberar(bp_ld_relleno *f) {
     if (!f) return;
-    free(f->edges);
     free(f->left_w);
-    free(f->path.pts);
-    free(f->path.subs);
+    if (!f->junto) {
+        free(f->edges);
+        free(f->path.pts);
+        free(f->path.subs);
+    }
     free(f);
 }
 
 /* Filas [r0, r1) del destino de bp_composite_surface_offset(dst, src, dx0, dy0, NULL, alpha, bm) con las
  * mismas comprobaciones y el mismo trabajador de fila, solo en las columnas [c0, c1) de src (float): fuera
  * de ellas la fuente es transparente y el trabajador no haría nada. */
-void bp_ld_componer_filas(bp_surface *dst, const bp_surface *src, int dx0, int dy0, float alpha, bp_blend_mode bm,
+void bp_ld_componer_filas(bp_surface *dst, const bp_surface *src, int dx0, int dy0, const float *lum, const uint8_t *clip,
+                          float alpha, bp_blend_mode bm,
                           int r0, int r1, int c0, int c1) {
     if (!dst || !src || !dst->rgba || !src->rgba || alpha <= 1e-7f) return;
     if (dx0 < 0 || dy0 < 0 || dx0 >= dst->w || dy0 >= dst->h) return;
@@ -2788,8 +3159,8 @@ void bp_ld_componer_filas(bp_surface *dst, const bp_surface *src, int dx0, int d
     if (y0 >= y1 || c0 >= c1) return;
     bp_surface vista = *src;
     vista.rgba = src->rgba + (size_t)c0 * 4u;
-    comp_surf_task t = {dst, &vista, NULL, alpha, bm, dx0 + c0, dy0, c1 - c0, y0, y1};
-    BP_X86_FN(comp_surf_worker)(&t);
+    comp_surf_task t = {dst, &vista, lum, alpha, bm, dx0 + c0, dy0, c1 - c0, y0, y1, clip};
+    comp_surf_filas(&t);
 }
 #endif /* KRIPTA_A70 */
 
@@ -2805,6 +3176,12 @@ void bp_rast_clip_filas(const bp_path *path, bp_mat ctm, bool even_odd, uint8_t 
     int *left_w = NULL;
     bp_edge *edges = NULL;
     if (path && path->sub_len > 0) {
+        /* Las filas del recorte de un rectángulo de ejes solo cambian en sus extremos.
+         * La caja es la banda pedida. Fuera de ella la máscara debe quedar como estaba. */
+        if (path->sub_len == 1 && path->pt_len <= 5 && !path->por_aplanar && f1 - f0 >= 16) {
+            int caja[4] = {0, f0, w, f1};
+            if (bp_rast_clip_caja(path, ctm, even_odd, clip_mask, w, h, caja, true) >= 0) return;
+        }
 #ifdef KRIPTA_KR_LS
         if (kr_recortar(path, ctm, even_odd, clip_mask, w, h, f0, f1, num_threads)) return;
 #endif
@@ -2822,7 +3199,7 @@ void bp_rast_clip_filas(const bp_path *path, bp_mat ctm, bool even_odd, uint8_t 
     memset(&clip_mask[(size_t)f0 * (size_t)w], 0, (size_t)(y0 - f0) * (size_t)w);
     memset(&clip_mask[(size_t)y1 * (size_t)w], 0, (size_t)(f1 - y1) * (size_t)w);
     k0_barrer(&(scanline_fill_task){edges, ne, left_w, 0, even_odd, y0, y1, w,
-                                    NULL, NULL, clip_mask, 0, 0, 0, 0, BP_BM_NORMAL, false}, num_threads);
+                                    NULL, NULL, clip_mask, 0, 0, 0, 0, BP_BM_NORMAL, false, false}, num_threads);
     free(edges);
     free(left_w);
 }
@@ -2854,7 +3231,7 @@ bool bp_rast_recorte_caja(const bp_path *path, bp_mat ctm, int w, int h, int caj
     if (path->pt_len > RECORTE_CAJA_MAX_PTS) return false;
     int ne = 0, y0 = 0, y1 = 0;
     int *left_w = NULL;
-    bp_edge *edges = build_clipped_edges_band(path, ctm, w, h, 0, h, &ne, &y0, &y1, &left_w, false);
+    bp_edge *edges = build_clipped_edges_band(path, ctm, w, h, 0, h, &ne, &y0, &y1, &left_w, ARISTAS_TRAYECTO);
     if ((!edges && !left_w) || y0 >= y1) {
         free(edges);
         free(left_w);
@@ -2938,11 +3315,10 @@ static bool caja_oblicua(const bp_path *path, bp_mat m, int w, int h) {
 
 /* Ver bp_internal.h. Los píxeles fuera de la caja ya son 0, así que basta mirar la caja; dentro, la cobertura de un
  * rectángulo de ejes solo cambia en unas pocas filas y columnas. */
-int bp_rast_clip_caja(const bp_path *path, bp_mat ctm, bool even_odd, uint8_t *mask, int w, int h, int caja[4],
-                      bool aplicar) {
+static int clip_caja(const bp_path *path, bp_mat ctm, bool even_odd, uint8_t *mask, int w, int h, int caja[4], bool aplicar) {
     int bx0 = caja[0] > 0 ? caja[0] : 0, by0 = caja[1] > 0 ? caja[1] : 0;
     int bx1 = caja[2] < w ? caja[2] : w, by1 = caja[3] < h ? caja[3] : h;
-    if (!mask || w <= 0 || h <= 0 || bx0 >= bx1 || by0 >= by1) {
+    if (w <= 0 || h <= 0 || bx0 >= bx1 || by0 >= by1) {
         caja[0] = caja[1] = caja[2] = caja[3] = 0;
         return 0;
     }
@@ -3036,7 +3412,7 @@ int bp_rast_clip_caja(const bp_path *path, bp_mat ctm, bool even_odd, uint8_t *m
                 if (rb > ky1) ky1 = rb;
                 continue;
             }
-            for (int y = ra; y < rb && (aplicar || !cambia); y++) {
+            for (int y = ra; mask && y < rb && (aplicar || !cambia); y++) {
                 uint8_t *m = mask + (size_t)y * (size_t)w;
                 if (aplicar) {
                     memset(m + a, 0, (size_t)(b - a));
@@ -3058,6 +3434,16 @@ int bp_rast_clip_caja(const bp_path *path, bp_mat ctm, bool even_odd, uint8_t *m
     caja[2] = kx1;
     caja[3] = ky1;
     return cambia;
+}
+
+int bp_rast_clip_caja(const bp_path *path, bp_mat ctm, bool even_odd, uint8_t *mask, int w, int h, int caja[4], bool aplicar) {
+    if (mask) return clip_caja(path, ctm, even_odd, mask, w, h, caja, aplicar);
+    caja[0] = caja[1] = caja[2] = caja[3] = 0;
+    return 0;
+}
+
+void bp_rast_clip_queda(const bp_path *path, bp_mat ctm, bool even_odd, int w, int h, int caja[4]) {
+    (void)clip_caja(path, ctm, even_odd, NULL, w, h, caja, true);
 }
 
 /* ============================================================================
@@ -3373,11 +3759,11 @@ static void raster_aa_capsula(bp_surface *surf, const uint8_t *clip_mask, float 
     }
 }
 
-static void raster_aa_segment(bp_surface *surf, const uint8_t *clip_mask,
-                              float *cov_buf, int cov_x0, int cov_y0, int cov_w,
-                              bp_pt p0, bp_pt p1, double half_w, bool fino, int line_cap,
-                              int band_y0, int band_y1,
-                              float r, float g, float b, float eff_a, bp_blend_mode bm) {
+static void aa_segmento(bp_surface *surf, const uint8_t *clip_mask,
+                        float *cov_buf, int cov_x0, int cov_y0, int cov_w,
+                        bp_pt p0, bp_pt p1, double half_w, bool fino, int line_cap,
+                        int band_y0, int band_y1,
+                        float r, float g, float b, float eff_a, bp_blend_mode bm) {
     double dx = p1.x - p0.x;
     double dy = p1.y - p0.y;
     double len2 = dx * dx + dy * dy;
@@ -3625,6 +4011,19 @@ static void raster_aa_segment(bp_surface *surf, const uint8_t *clip_mask,
         }
     }
 }
+BP_X86_VERSION(void, aa_segmento,
+               (bp_surface *surf, const uint8_t *clip_mask, float *cov_buf, int cov_x0, int cov_y0, int cov_w, bp_pt p0,
+               bp_pt p1, double half_w, bool fino, int line_cap, int band_y0, int band_y1, float r, float g, float b,
+               float eff_a, bp_blend_mode bm),
+               (surf, clip_mask, cov_buf, cov_x0, cov_y0, cov_w, p0, p1, half_w, fino, line_cap, band_y0, band_y1, r, g, b, eff_a, bm))
+static void raster_aa_segment(bp_surface *surf, const uint8_t *clip_mask,
+                              float *cov_buf, int cov_x0, int cov_y0, int cov_w,
+                              bp_pt p0, bp_pt p1, double half_w, bool fino, int line_cap,
+                              int band_y0, int band_y1,
+                              float r, float g, float b, float eff_a, bp_blend_mode bm) {
+    BP_X86_FN(aa_segmento)(surf, clip_mask, cov_buf, cov_x0, cov_y0, cov_w, p0, p1, half_w, fino, line_cap,
+                                band_y0, band_y1, r, g, b, eff_a, bm);
+}
 
 /* Parte de un hueco de largo g entre dos guiones que dejan sin cubrir sus remates, en un trazo de medio grosor h: la
  * media a lo ancho, en las unidades de g. Cada remate alarga su guion h (cuadrado) o sqrt(h² - v²) a la distancia v
@@ -3686,7 +4085,7 @@ static int bp_guion_efectivo(const double *dash_arr, int dash_len, double scale,
 }
 
 /* fn con cada una de las n tareas de base (como mucho 64), a la vez. */
-static void trazo_lanzar(void *(*fn)(void *), void *base, size_t tam, int n) {
+void bp_lanzar(void *(*fn)(void *), void *base, size_t tam, int n) {
 #if defined(KRIPTA_V4P)
     bp_v4_lanzar(fn, base, tam, n); /* en el grupo persistente */
 #else
@@ -3702,6 +4101,9 @@ static void trazo_lanzar(void *(*fn)(void *), void *base, size_t tam, int n) {
     }
 #endif
 }
+
+/* ¿Es surf una textura que se va a remuestrear? Con un téxel por píxel, no. */
+static bool bp_trazo_en_textura(const bp_surface *surf) { return surf->muestras > 0.0f && surf->muestras != 1.0f; }
 
 #if defined(KRIPTA_V4G)
 /* V4G (Kripta Studios, 2026-12-18): trazos rectos por franjas. */
@@ -3934,6 +4336,8 @@ static void *stroke_path_worker(void *arg) {
     int heap_cap = 0;
 
     const double pad = stroke_pad(t);
+    /* Con esto, un subtrayecto cerrado es solo sus lados, sin remates ni uniones. */
+    const bool bucles = t->half_w < 1.0 && !t->fino && !t->surf->premul && t->bm == BP_BM_NORMAL;
     const int n_subs = t->lista ? t->n_lista : path->sub_len;
     for (int k = 0; k < n_subs; k++) {
         const bp_subpath *sub = &path->subs[t->lista ? (int)t->lista[k] : k];
@@ -3974,6 +4378,10 @@ static void *stroke_path_worker(void *arg) {
             continue;
         }
         if (cnt == 1) continue;
+        if (bucles && closed && cnt <= BUCLE4_LADOS &&
+            BP_BUCLE4(t->surf, t->clip_mask, dpts, cnt, miny, maxy, t->half_w, t->band_y0, t->band_y1, t->r, t->g, t->b, t->eff_a)) {
+            continue;
+        }
         if (!closed) { /* un extremo repetido no tiene dirección: el remate es el del primer o el último tramo que la tenga */
             while (cnt > 2 && dpts[cnt - 1].x == dpts[cnt - 2].x && dpts[cnt - 1].y == dpts[cnt - 2].y) cnt--;
             while (cnt > 2 && dpts[0].x == dpts[1].x && dpts[0].y == dpts[1].y) dpts++, cnt--;
@@ -4075,6 +4483,39 @@ static bool bp_dash_poner(bp_seg **segs, int *len, int *cap, bp_mat ctm, bp_pt s
     return true;
 }
 
+/* Guiones que sus remates juntan (Kripta Studios, 2026-12-25). Con remate cuadrado, dos guiones seguidos de una arista a los
+ * que no separa más que el grosor son un solo rectángulo. Con remate redondo queda entre ellos una muesca en cada borde: si
+ * no es más honda que 1/256 de píxel, no llega a un nivel de 8 bits. En los dos casos se ponen como uno solo; por separado, un
+ * trazo ancho de guiones cortos los pinta todos en los mismos píxeles. El que dobla un vértice va aparte: en él no tiene remate, y
+ * el de al lado sí, que puede pasar del vértice. */
+typedef struct guion_fusion {
+    double hueco; /* el mayor que tapan los remates, en unidades de usuario; negativo, ninguno */
+    double fin;   /* dónde acaba en la arista en curso el último guion puesto; -INFINITY, ninguno en ella */
+} guion_fusion;
+
+/* lw_px: el grosor en píxeles. Un trazo de menos de uno se pinta a uno con menos alfa, y sus remates no son los suyos, salvo
+ * los que rellenan el contorno que deja la pluma (elipse). */
+static guion_fusion guion_fusion_de(bp_mat ctm, double line_width, double lw_px, bool elipse, int line_cap) {
+    guion_fusion f = {-1.0, -INFINITY};
+    if (line_cap == 0 || !(line_width > 0.0) || (lw_px < 1.0 && !elipse)) return f;
+    if (line_cap == 2) {
+        f.hueco = line_width * (1.0 + 1e-9); /* si son iguales se tocan: el margen es el redondeo de las distancias */
+    } else {
+        const double e = 1.0 / 256.0 / sqrt(ctm.a * ctm.a + ctm.b * ctm.b + ctm.c * ctm.c + ctm.d * ctm.d); /* la muesca */
+        f.hueco = line_width > 2.0 * e ? 2.0 * sqrt(e * (line_width - e)) : -1.0;
+    }
+    return f;
+}
+
+/* Si los remates juntan el guion que va de la distancia desde a la hasta de la arista con el último puesto, lo alarga. dobla: viene
+ * de la arista anterior o sigue en la siguiente. */
+static bool guion_fundir(guion_fusion *f, bp_seg *segs, int len, bp_mat ctm, bp_pt fin, double desde, double hasta, bool dobla) {
+    const bool junta = !dobla && len > 0 && desde - f->fin <= f->hueco;
+    if (junta) bp_mat_apply(ctm, fin.x, fin.y, &segs[len - 1].p1.x, &segs[len - 1].p1.y);
+    f->fin = dobla ? -INFINITY : hasta;
+    return junta;
+}
+
 /* Un guion de longitud 0 en el punto t de la arista de u0 a u0 + (dx, dy), con remate redondo (un punto: segmento de
  * extremos iguales) o cuadrado (un segmento de 1/1024 px, que da la dirección del cuadrado). */
 static bool bp_dash_poner_punto(bp_seg **segs, int *len, int *cap, bp_mat ctm, bp_pt u0, double dx, double dy, double t,
@@ -4094,8 +4535,10 @@ static bool bp_dash_poner_punto(bp_seg **segs, int *len, int *cap, bp_mat ctm, b
 }
 
 /* Entre qué distancias desde u0 puede verse el trazo de la arista de largo L que va de p0 a p1 en el dispositivo: las que
- * dejan su eje a menos de m de la superficie de w x h. */
-static void bp_arista_visible(bp_pt p0, bp_pt p1, double L, double w, double h, double m, double *desde, double *hasta) {
+ * dejan su eje a menos de m de la superficie de w x h y, además, su corte a lo ancho a menos de `remate`, en unidades de
+ * usuario, de ella: un trazo muy ancho la alcanza desde muy lejos, pero cada guion solo cubre la franja de sus dos cortes. */
+static void bp_arista_visible(bp_pt p0, bp_pt p1, double L, bp_mat ctm, double dx, double dy, double remate, double w, double h,
+                              double m, double *desde, double *hasta) {
     double t0 = 0.0, t1 = 1.0;
     const double p[2] = {p0.x, p0.y}, d[2] = {p1.x - p0.x, p1.y - p0.y}, lado[2] = {w, h};
     for (int k = 0; k < 2; k++) {
@@ -4109,6 +4552,20 @@ static void bp_arista_visible(bp_pt p0, bp_pt p1, double L, double w, double h, 
     }
     *desde = t0 < t1 ? t0 * L : L;
     *hasta = t0 < t1 ? t1 * L : L;
+    /* El corte pasa por p con la dirección n, la de la normal de usuario: el punto q cae en el de la distancia (q - p0) x n / det. */
+    const bp_pt n = {(ctm.c * dx - ctm.a * dy) / L, (ctm.d * dx - ctm.b * dy) / L};
+    const double det = ctm.a * ctm.d - ctm.b * ctm.c, ln = hypot(n.x, n.y);
+    if (!(t0 < t1) || !(fabs(det) > 1e-9 * ln * hypot(d[0], d[1]) / L) || !bp_finito(p0.x) || !bp_finito(p0.y) || !bp_finito(ln / det)) return;
+    double s0 = INFINITY, s1 = -INFINITY;
+    for (int k = 0; k < 4; k++) {
+        const double s = (((k & 1 ? w : 0.0) - p0.x) * n.y - ((k & 2 ? h : 0.0) - p0.y) * n.x) / det;
+        s0 = fmin(s0, s);
+        s1 = fmax(s1, s);
+    }
+    const double pad = remate + (2.0 + 1e-14 * (fabs(p0.x) + fabs(p0.y))) * ln / fabs(det); /* y el redondeo de p0 */
+    *desde = fmin(fmax(*desde, s0 - pad), L);
+    *hasta = fmax(fmin(*hasta, s1 + pad), 0.0);
+    if (!(*desde < *hasta)) *desde = *hasta = L;
 }
 
 /* Periodos seguidos fuera de la superficie desde los que se saltan de una vez: por debajo cuesta poco darlos y pos sale
@@ -4135,8 +4592,8 @@ static bool bp_guiones_se_componen(const bp_path *path, const double *dash_arr, 
  * margen píxeles de la superficie de w x h pueden faltar. */
 static bp_seg *expand_dashed_segments(const bp_path *path, bp_mat ctm,
                                       const double *dash_arr, int dash_len,
-                                      double dash_phase, int line_cap, double w, double h, double margen,
-                                      int *out_len) {
+                                      double dash_phase, int line_cap, double line_width, guion_fusion fus,
+                                      double w, double h, double margen, int *out_len) {
     int pat_len = (dash_len % 2 == 1) ? (dash_len * 2) : dash_len;
     double *pat = (double *)malloc((size_t)pat_len * sizeof(double));
     if (!pat) { *out_len = 0; return NULL; }
@@ -4147,6 +4604,8 @@ static bp_seg *expand_dashed_segments(const bp_path *path, bp_mat ctm,
         pat[i] = v > 0.0 ? v : 0.0;
         period += pat[i];
     }
+    bool seguido = fus.hueco > 0.0; /* los remates tapan todos los huecos: en una arista, un solo guion */
+    for (int i = 1; i < pat_len; i += 2) seguido = seguido && pat[i] <= fus.hueco;
     if (period <= 1e-12) {
         free(pat);
         *out_len = 0;
@@ -4193,6 +4652,7 @@ static bp_seg *expand_dashed_segments(const bp_path *path, bp_mat ctm,
             double dy = u1.y - u0.y;
             double seg_len = hypot(dx, dy);
             if (seg_len < 1e-12) continue;
+            fus.fin = punto ? 0.0 : -INFINITY;
             if (punto && !bp_dash_poner_punto(&segs, &len, &cap, ctm, u0, dx, dy, 0.0, line_cap)) {
                 free(segs);
                 free(pat);
@@ -4205,20 +4665,25 @@ static bp_seg *expand_dashed_segments(const bp_path *path, bp_mat ctm,
             bp_pt p0, p1;
             bp_mat_apply(ctm, u0.x, u0.y, &p0.x, &p0.y);
             bp_mat_apply(ctm, u1.x, u1.y, &p1.x, &p1.y);
-            bp_arista_visible(p0, p1, seg_len, w, h, margen, &desde, &hasta);
+            bp_arista_visible(p0, p1, seg_len, ctm, dx, dy, line_cap != 0 ? 0.5 * line_width : 0.0, w, h, margen, &desde, &hasta);
             while (pos < seg_len - 1e-12) {
-                if (pos < desde || pos >= hasta) { /* periodos enteros que no se ven: el patrón queda como estaba */
+                if ((pos < desde || pos >= hasta) && !a_medias) { /* periodos enteros que no se ven: el patrón queda como estaba */
                     const double vueltas = floor(((pos < desde ? desde : seg_len) - pos) / period) - 1.0;
-                    if (vueltas >= BP_DASH_SALTO) {
-                        pos += vueltas * period;
-                        a_medias = false;
-                    }
+                    if (vueltas >= BP_DASH_SALTO) pos += vueltas * period;
                     if (!(pos + period > pos)) pasos = BP_DASH_MAX_PASOS; /* coordenadas en las que un periodo no se nota */
+                } else if (seguido && fus.fin == pos) { /* lo que se ve, de una vez */
+                    const double vueltas = floor((fmin(hasta, seg_len) - pos) / period) - 1.0;
+                    if (vueltas >= BP_DASH_SALTO) {
+                        const double t = (pos + vueltas * period) / seg_len;
+                        (void)guion_fundir(&fus, segs, len, ctm, (bp_pt){u0.x + dx * t, u0.y + dy * t}, pos, pos + vueltas * period, false);
+                        pos = fus.fin;
+                    }
                 }
                 if (pasos >= BP_DASH_MAX_PASOS) { /* agotados: lo que queda de la arista, continuo */
                     double t0 = pos / seg_len;
                     bp_pt s0 = {u0.x + dx * t0, u0.y + dy * t0};
-                    if (!bp_dash_poner(&segs, &len, &cap, ctm, s0, u1, a_medias)) { free(segs); free(pat); *out_len = 0; return NULL; }
+                    if (!guion_fundir(&fus, segs, len, ctm, u1, pos, seg_len, true) &&
+                        !bp_dash_poner(&segs, &len, &cap, ctm, s0, u1, a_medias)) { free(segs); free(pat); *out_len = 0; return NULL; }
                     a_medias = true;
                     break;
                 }
@@ -4229,7 +4694,9 @@ static bp_seg *expand_dashed_segments(const bp_path *path, bp_mat ctm,
                     double t1 = (pos + step) / seg_len;
                     bp_pt s0 = {u0.x + dx * t0, u0.y + dy * t0};
                     bp_pt s1 = {u0.x + dx * t1, u0.y + dy * t1};
-                    if (!bp_dash_poner(&segs, &len, &cap, ctm, s0, s1, a_medias)) { free(segs); free(pat); *out_len = 0; return NULL; }
+                    const bool dobla = a_medias || d_left - step > 1e-12;
+                    if (!guion_fundir(&fus, segs, len, ctm, s1, pos, pos + step, dobla) &&
+                        !bp_dash_poner(&segs, &len, &cap, ctm, s0, s1, a_medias)) { free(segs); free(pat); *out_len = 0; return NULL; }
                     a_medias = true;
                 }
                 pos += step;
@@ -4243,7 +4710,9 @@ static bp_seg *expand_dashed_segments(const bp_path *path, bp_mat ctm,
                         d_on = ((d_idx & 1) == 0);
                         if (line_cap == 0 || !d_on || d_left > 1e-12) continue;
                         pasos++;
-                        if (!bp_dash_poner_punto(&segs, &len, &cap, ctm, u0, dx, dy, pos / seg_len, line_cap)) {
+                        const double t = fmin(pos / seg_len, 1.0);
+                        if (!guion_fundir(&fus, segs, len, ctm, (bp_pt){u0.x + dx * t, u0.y + dy * t}, pos, pos, false) &&
+                            !bp_dash_poner_punto(&segs, &len, &cap, ctm, u0, dx, dy, t, line_cap)) {
                             free(segs);
                             free(pat);
                             *out_len = 0;
@@ -4284,7 +4753,8 @@ static int bp_guiones_tramo(const bp_guiones_largo *g, double s, int i) {
  * superficie de w x h se salta. false sin memoria. */
 #define BP_GUION_TONOS 64
 static bool bp_guiones_largo_tender(const bp_path *path, bp_mat ctm, const bp_guiones_largo *g, double fase, double scale,
-                                    int line_cap, double w, double h, double margen, bp_seg **segs_out, int *len_out, bp_path tonos[BP_GUION_TONOS]) {
+                                    int line_cap, double line_width, guion_fusion fus, double w, double h, double margen, bp_seg **segs_out,
+                                    int *len_out, bp_path tonos[BP_GUION_TONOS]) {
     const double P = g->suma[g->n], fino = 0.25 / scale, ventana = 1.0 / scale;
     int cap = path->pt_len * 2 + 64, len = 0, pasos = 0;
     bp_seg *segs = (bp_seg *)malloc((size_t)cap * sizeof(bp_seg));
@@ -4316,10 +4786,13 @@ static bool bp_guiones_largo_tender(const bp_path *path, bp_mat ctm, const bp_gu
             bp_pt p0, p1;
             bp_mat_apply(ctm, u0.x, u0.y, &p0.x, &p0.y);
             bp_mat_apply(ctm, u1.x, u1.y, &p1.x, &p1.y);
-            bp_arista_visible(p0, p1, L, w, h, margen, &desde, &hasta);
+            bp_arista_visible(p0, p1, L, ctm, dx, dy, line_cap != 0 ? 0.5 * line_width : 0.0, w, h, margen, &desde, &hasta);
+            fus.fin = -INFINITY;
+            /* El último píxel antes de un vértice y el primero después no se saltan: el guion que lo dobla lleva en él su unión. */
+            const double orilla = fmin(ventana, L);
             for (;;) {
-                if (pos < desde || (pos >= hasta && pos < L)) { /* hasta donde se vuelve a ver, o el final */
-                    const double fin = pos < desde ? desde : L;
+                if ((pos < desde || pos >= hasta) && pos >= orilla && pos < L - orilla) { /* hasta donde se vuelve a ver, o el final */
+                    const double fin = fmin(pos < desde ? desde : L, L - orilla);
                     s = fmod(s + (fin - pos), P);
                     if (!(s >= 0.0 && s < P)) s = 0.0;
                     i = bp_guiones_tramo(g, s, 0);
@@ -4328,7 +4801,8 @@ static bool bp_guiones_largo_tender(const bp_path *path, bp_mat ctm, const bp_gu
                     resto = 0.0;
                     fina = punto = false;
                 }
-                if (punto && !bp_dash_poner_punto(&segs, &len, &cap, ctm, u0, dx, dy, pos / L, line_cap)) goto sin_memoria;
+                if (punto && !guion_fundir(&fus, segs, len, ctm, (bp_pt){u0.x + dx * fmin(pos / L, 1.0), u0.y + dy * fmin(pos / L, 1.0)}, pos, pos, false) &&
+                    !bp_dash_poner_punto(&segs, &len, &cap, ctm, u0, dx, dy, pos / L, line_cap)) goto sin_memoria;
                 if (punto) previo = 0;
                 punto = false;
                 if (!(pos < L - 1e-12)) break;
@@ -4403,8 +4877,11 @@ static bool bp_guiones_largo_tender(const bp_path *path, bp_mat ctm, const bp_gu
                     const bp_pt a = {u0.x + dx * t0, u0.y + dy * t0}, b = {u0.x + dx * t1, u0.y + dy * t1};
                     const bool sigue = tono == previo, misma = sigue && pos > 0.0; /* mismo tono: el mismo trazo */
                     if (tono == BP_GUION_TONOS) {
-                        if (misma) bp_mat_apply(ctm, b.x, b.y, &segs[len - 1].p1.x, &segs[len - 1].p1.y);
-                        else if (!bp_dash_poner(&segs, &len, &cap, ctm, a, b, sigue && !otro)) goto sin_memoria;
+                        if (misma) {
+                            bp_mat_apply(ctm, b.x, b.y, &segs[len - 1].p1.x, &segs[len - 1].p1.y);
+                            fus.fin = fus.fin == pos && (acabado || pos + paso < L - 1e-12) ? pos + paso : -INFINITY;
+                        } else if (!guion_fundir(&fus, segs, len, ctm, b, pos, pos + paso, (sigue && !otro) || (!acabado && pos + paso >= L - 1e-12)) &&
+                                   !bp_dash_poner(&segs, &len, &cap, ctm, a, b, sigue && !otro)) goto sin_memoria;
                     } else {
                         bp_path *r = &tonos[tono];
                         if (!sigue) bp_path_move(r, a.x, a.y);
@@ -4427,6 +4904,7 @@ sin_memoria:
 }
 
 #include "kripta_trazo_area.inc" /* el relleno del contorno de un trazo, por área exacta */
+#include "kripta_trazo_diferido.inc"
 #include "kripta_trazo_elipse.inc" /* trazos con una CTM que deforma la pluma */
 #include "kripta_trazo_cobertura.inc" /* la cobertura de un trazo que no es opaco, para componerlo de una vez */
 #include "kripta_trazo_fino.inc" /* lo mismo con los de menos de un píxel, que son su área */
@@ -4448,6 +4926,20 @@ static int bp_guiones_apartar(bp_seg *segs, int num, bp_seg **doblan, int *num_d
         else segs[rectos++] = segs[i];
     }
     return rectos;
+}
+
+/* ¿Cubre el guion de p0 a p1, él solo, toda la superficie de w x h? Entonces los demás no cambian nada. */
+static bool guion_cubre_todo(bp_pt p0, bp_pt p1, double half_w, int line_cap, double w, double h) {
+    const double dx = p1.x - p0.x, dy = p1.y - p0.y, len = hypot(dx, dy);
+    if (!bp_finito(len) || (len < 1e-9 && line_cap != 1)) return false;
+    const double ux = len < 1e-9 ? 1.0 : dx / len, uy = len < 1e-9 ? 0.0 : dy / len;
+    const double r = half_w - 1.0 - 1e-14 * (fabs(p0.x) + fabs(p0.y) + fabs(p1.x) + fabs(p1.y)); /* con un píxel de margen */
+    for (int k = 0; k < 4; k++) {
+        const double x = (k & 1 ? w : 0.0) - p0.x, y = (k & 2 ? h : 0.0) - p0.y, t = x * ux + y * uy, v = fabs(y * ux - x * uy);
+        const double fuera = fmax(fmax(-t, t - len), 0.0);
+        if (line_cap == 1 ? !(hypot(fuera, v) <= r) : !(v <= r) || !(line_cap == 2 ? fuera <= r : t >= half_w - r && len - t >= half_w - r)) return false;
+    }
+    return true;
 }
 
 /* ¿Hay algún guion que no sea un punto? */
@@ -4493,11 +4985,21 @@ static bool bp_trazo_en_rejilla(const bp_path *path, bp_mat ctm, double half_w, 
  * aristas por franjas en las 2048 filas seguidas que más piden, que es más de lo que suele medir una superficie, y a 50 ns
  * por unidad TRAZO_AREA_TRABAJO son dos décimas de segundo. Un trazo normal queda muy por debajo (una trama de 700 rectas que
  * cruzan la página pide 1,5 millones); 100.000 tramos al azar que la cruzan, mil: 13 s, que por tramos son menos de uno.
- * Se cuenta con el trazo entero, no con lo que se ve, para que la ruta no cambie con la ventana. */
+ * Se cuenta con el trazo entero, no con lo que se ve, para que la ruta no cambie con la ventana.
+ * En un trazo ancho de tramos cortos, cada tramo es un rectángulo tan alto como el grosor, no como el tramo: con margen (medio
+ * grosor, en píxeles) se cuentan esas filas de más, con un tope TRAZO_AREA_ANCHO veces mayor. */
 #define TRAZO_AREA_TRABAJO 4194304.0
+#define TRAZO_AREA_ANCHO 16.0
 enum { TRAZO_AREA_FILAS = 2048, TRAZO_AREA_CAJAS = 1024 };
 
-static bool bp_trazo_area_cabe(const bp_path *path, bp_mat ctm) {
+static inline int trazo_area_caja(double y, double y0, double filas) {
+    return (int)bp_clampd((y - y0) / filas, 0.0, TRAZO_AREA_CAJAS - 1);
+}
+
+static bool bp_trazo_area_cabe(const bp_path *path, bp_mat ctm, double margen) {
+    if (margen > 1.0 && !bp_trazo_area_cabe(path, ctm, 0.0)) return false;
+    if (!(margen > 1.0)) margen = 0.0;
+    const double tope = margen > 0.0 ? TRAZO_AREA_TRABAJO * TRAZO_AREA_ANCHO : TRAZO_AREA_TRABAJO;
     if ((double)path->pt_len * 2.0 * 9.0 * (TRAZO_AREA_FILAS + 2) <= TRAZO_AREA_TRABAJO) return true;
     double y0 = 1e300, y1 = -1e300;
     for (int i = 0; i < path->pt_len; i++) {
@@ -4505,22 +5007,30 @@ static bool bp_trazo_area_cabe(const bp_path *path, bp_mat ctm) {
         y0 = fmin(y0, y);
         y1 = fmax(y1, y);
     }
+    y0 -= margen;
+    y1 += margen;
     /* El alto, en cajas de una fila o más: vértices en cada una y tramos que empiezan (menos los que han acabado). */
     int vertices[TRAZO_AREA_CAJAS] = {0}, tramos[TRAZO_AREA_CAJAS + 1] = {0};
     const double filas = fmax((y1 - y0) / TRAZO_AREA_CAJAS, 1.0);
     for (int i = 0; i < path->sub_len; i++) {
         const bp_subpath *sub = &path->subs[i];
         const int n = BP_SUB_COUNT(sub);
-        int antes = 0;
+        double xa = 0.0, ya = 0.0;
         for (int k = 0; k < n + (BP_SUB_CLOSED(sub) ? 1 : 0); k++) {
             const bp_pt p = path->pts[sub->start + (k < n ? k : 0)];
-            const int c = (int)bp_clampd((ctm.b * p.x + ctm.d * p.y - y0) / filas, 0.0, TRAZO_AREA_CAJAS - 1);
-            if (k < n) vertices[c]++;
-            if (k > 0) {
-                tramos[c < antes ? c : antes]++;
-                tramos[(c > antes ? c : antes) + 1]--;
+            const double x = ctm.a * p.x + ctm.c * p.y, y = ctm.b * p.x + ctm.d * p.y;
+            double e = 0.0; /* lo que el rectángulo del tramo sube y baja de sus dos puntos */
+            if (margen > 0.0 && k > 0) {
+                const double largo = hypot(x - xa, y - ya);
+                e = largo > 0.0 ? margen * fabs(x - xa) / largo : 0.0;
             }
-            antes = c;
+            if (k < n) vertices[trazo_area_caja(y, y0, filas)]++;
+            if (k > 0) {
+                tramos[trazo_area_caja(fmin(y, ya) - e, y0, filas)]++;
+                tramos[trazo_area_caja(fmax(y, ya) + e, y0, filas) + 1]--;
+            }
+            xa = x;
+            ya = y;
         }
     }
     const int cajas = (int)fmax(TRAZO_AREA_FILAS / filas, 1.0);
@@ -4531,9 +5041,108 @@ static bool bp_trazo_area_cabe(const bp_path *path, bp_mat ctm) {
         activos += tramos[c];
         pide[c] = alto * 2.0 * activos * (1.0 + fmin(4.0 * vertices[c] / filas, 8.0));
         suma += pide[c] - (c >= cajas ? pide[c - cajas] : 0.0);
-        if (suma > TRAZO_AREA_TRABAJO) return false;
+        if (suma > tope) return false;
     }
     return true;
+}
+
+/* Una línea de miles de puntos más juntos que un píxel (una curva muestreada de más, una gráfica) pinta lo mismo sin casi todos
+ * ellos, y con un trazo ancho cada uno es un rectángulo que cruza todas las filas del grosor. En out, el subtrayecto con los que
+ * se notan: ninguno de los que faltan se aparta TRAZO_JUNTOS píxeles de la cuerda que lo sustituye, y la dirección de la línea,
+ * medida cada cuarto de píxel, no gira en cada cuerda más de lo que movería el borde, a h píxeles, eso mismo. El primer
+ * tramo y el último, que orientan los extremos, quedan como están. Donde la línea da la vuelta poco a poco en menos de un píxel,
+ * se dejan todos los de alrededor: en una sola esquina, la unión sería otra (un inglete, por ejemplo). Se cuenta desde el primer
+ * punto, para que dé igual la ventana. */
+#define TRAZO_JUNTOS (1.0 / 256.0)
+static void trazo_sin_juntos_uno(const bp_path *path, const bp_subpath *sub, bp_mat ctm, double h, uint8_t *queda, bp_path *out) {
+    const bp_pt *p = path->pts + sub->start;
+    const int n = BP_SUB_COUNT(sub);
+    const bool cerrado = BP_SUB_CLOSED(sub);
+    const double giro = fmin(sqrt(8.0 * TRAZO_JUNTOS / fmax(h, 1.0)), 0.5), tan_giro = tan(0.5 * giro);
+    bp_path_move(out, p[0].x, p[0].y);
+    if (n < 16) {
+        for (int i = 1; i < n; i++) bp_path_line(out, p[i].x, p[i].y);
+        if (cerrado) bp_path_close(out);
+        return;
+    }
+#define TRAZO_PUNTO(q) (bp_pt){ctm.a * ((q).x - p[0].x) + ctm.c * ((q).y - p[0].y), ctm.b * ((q).x - p[0].x) + ctm.d * ((q).y - p[0].y)}
+    memset(queda, 0, (size_t)n);
+    queda[0] = queda[1] = queda[n - 2] = queda[n - 1] = 1;
+    int a = 1; /* el último que ha quedado */
+    while (a < n - 2) {
+        const bp_pt o = TRAZO_PUNTO(p[a]);
+        bp_pt antes = o, izq = {0.0, 0.0}, der = {0.0, 0.0}; /* de dónde sale la medida de la dirección, y los lados del cono */
+        bp_pt giros[2] = {{0.0, 0.0}, {0.0, 0.0}};           /* las direcciones medidas más a un lado y más al otro */
+        bool cono = false, medida = false;
+        double lejos = 0.0;
+        int b = a + 1, vale = a + 1;
+        for (; b <= n - 2; b++) {
+            const bp_pt q = TRAZO_PUNTO(p[b]);
+            const bp_pt v = {q.x - o.x, q.y - o.y};
+            const double d = hypot(v.x, v.y);
+            if (d < lejos - TRAZO_JUNTOS) break; /* vuelve hacia atrás */
+            lejos = fmax(lejos, d);
+            if (cono && (izq.x * v.y - izq.y * v.x > 0.0 || der.x * v.y - der.y * v.x < 0.0)) break;
+            const bp_pt u = {q.x - antes.x, q.y - antes.y};
+            if (hypot(u.x, u.y) >= 0.25) { /* otra medida de la dirección */
+                if (!medida || giros[0].x * u.y - giros[0].y * u.x > 0.0) giros[0] = u;
+                if (!medida || giros[1].x * u.y - giros[1].y * u.x < 0.0) giros[1] = u;
+                medida = true;
+                antes = q;
+            }
+            bool recta = true;
+            for (int k = 0; k < 2 && medida; k++) {
+                const double e = giros[k].x * v.x + giros[k].y * v.y;
+                recta = recta && e > 0.0 && fabs(giros[k].x * v.y - giros[k].y * v.x) <= tan_giro * e;
+            }
+            if (!recta) break;
+            vale = b;
+            if (d > TRAZO_JUNTOS) { /* la cuerda pasa a menos de TRAZO_JUNTOS de este punto */
+                const double s = TRAZO_JUNTOS / d, c = sqrt(1.0 - s * s);
+                const bp_pt i = {c * v.x - s * v.y, s * v.x + c * v.y}, r = {c * v.x + s * v.y, -s * v.x + c * v.y};
+                if (!cono || i.x * izq.y - i.y * izq.x > 0.0) izq = i;
+                if (!cono || r.x * der.y - r.y * der.x < 0.0) der = r;
+                cono = true;
+            }
+        }
+        a = vale;
+        queda[a] = 1;
+    }
+    for (int i = 0, j = 1; j < n - 1; ) { /* i, j y k, tres seguidos de los que quedan */
+        int k = j + 1;
+        while (!(queda[k] & 1)) k++;
+        const bp_pt o = TRAZO_PUNTO(p[j]), x = TRAZO_PUNTO(p[i]), y = TRAZO_PUNTO(p[k]);
+        const bp_pt u = {o.x - x.x, o.y - x.y}, v = {y.x - o.x, y.y - o.y};
+        if (k - i > 2 && fabs(atan2(u.x * v.y - u.y * v.x, u.x * v.x + u.y * v.y)) > 1.5 * giro) {
+            for (int paso = -1; paso <= 1; paso += 2) {
+                for (int m = j + paso; m > i && m < k; m += paso) {
+                    const bp_pt q = TRAZO_PUNTO(p[m]);
+                    queda[m] |= 2;
+                    if (hypot(q.x - o.x, q.y - o.y) > 0.5) break;
+                }
+            }
+        }
+        i = j;
+        j = k;
+    }
+#undef TRAZO_PUNTO
+    for (int i = 1; i < n; i++) {
+        if (queda[i]) bp_path_line(out, p[i].x, p[i].y);
+    }
+    if (cerrado) bp_path_close(out);
+}
+
+/* path sin los puntos que no se notan, si con eso queda en menos de la mitad; si no, el mismo. */
+static const bp_path *trazo_sin_juntos(const bp_path *path, bp_mat ctm, double line_width, bp_path *out) {
+    if (path->pt_len < 1024) return path;
+    const double h = 0.5 * line_width * fmax(hypot(ctm.a, ctm.b), hypot(ctm.c, ctm.d));
+    uint8_t *queda = (uint8_t *)malloc((size_t)path->pt_len);
+    if (!queda) return path;
+    for (int i = 0; i < path->sub_len && out->pt_len <= path->pt_len / 2; i++) {
+        if (BP_SUB_COUNT(&path->subs[i]) > 0) trazo_sin_juntos_uno(path, &path->subs[i], ctm, h, queda, out);
+    }
+    free(queda);
+    return out->pt_len > 0 && out->pt_len <= path->pt_len / 2 ? out : path;
 }
 
 /* ¿Tiene path algún subtrayecto abierto de más de un tramo? No se mira si sus extremos se ven: la ruta de un trazo depende
@@ -4590,6 +5199,73 @@ static bool guiones_area_caben(double n) {
     return false;
 }
 
+/* ¿Va por su área exacta un trazo continuo de menos de dos píxeles? Por tramos (raster_aa_segment), uno de menos de un píxel se
+ * pinta de un píxel de ancho con la opacidad por su grosor, y uno algo mayor pierde los picos: la tinta es la suya, pero no cae
+ * donde le toca. Solo en la página: la textura de un formulario se vuelve a leer, y ahí conviene el borde ancho, salvo que lleve un téxel
+ * por píxel, que es del tamaño de la página y se copia (bp_trazo_en_textura). Van así las rectas
+ * sueltas, que cuestan lo mismo de las dos formas, y dentro de las hojas directas (bp_form_hoja_directa), que son pocas, también
+ * los demás: montar el contorno de los miles de polilíneas de un plano cuesta más que todo lo otro. */
+#define TRAZO_FINO_PUNTOS 16384
+static bool bp_trazo_fino_por_area(const bp_path *path, bp_mat ctm, double half_w, const bp_surface *surf) {
+    return half_w < 1.0 && surf->muestras < 0.0f && path->pt_len <= TRAZO_FINO_PUNTOS && bp_trazo_area_cabe(path, ctm, 0.0);
+}
+
+/* Si ese trazo es una recta suelta: sus extremos y su medio grosor, en el dispositivo. Su contorno es un rectángulo, y
+ * recta_area_pintar da la misma área sin montarlo; en dibujos técnicos, casi todos son así. Un remate redondo de medio píxel de
+ * radio o menos cuenta como el rectángulo de su misma área: a esa escala solo mueve unas centésimas de un píxel a otro. */
+static bool bp_trazo_recta_fina(const bp_path *path, bp_mat ctm, double ancho, int line_cap, const bp_surface *surf, bp_pt *p0,
+                                bp_pt *p1, double *medio) {
+    if (bp_trazo_en_textura(surf) || path->sub_len != 1 || BP_SUB_CLOSED(&path->subs[0]) || BP_SUB_COUNT(&path->subs[0]) != 2) return false;
+    if (bp_trazo_deformado(ctm, ancho, 0.0f)) return false;
+    const bp_pt a = path->pts[path->subs[0].start], b = path->pts[path->subs[0].start + 1];
+    bp_mat_apply(ctm, a.x, a.y, &p0->x, &p0->y);
+    bp_mat_apply(ctm, b.x, b.y, &p1->x, &p1->y);
+    *medio = 0.5 * ancho * bp_mat_scale(ctm);
+    if (line_cap == 1) {
+        if (*medio > 0.5 + 1e-9) return false; /* grosor 0 da medio píxel, salvo el redondeo de la escala */
+        const double x = p1->x - p0->x, y = p1->y - p0->y, l = sqrt(x * x + y * y);
+        if (!(l >= 1e-9)) return false;
+        const double k = 0.25 * M_PI * *medio / l;
+        *p0 = (bp_pt){p0->x - x * k, p0->y - y * k};
+        *p1 = (bp_pt){p1->x + x * k, p1->y + y * k};
+        line_cap = 0;
+    }
+    line_cap = recta_area_remate(p0, p1, *medio, line_cap); /* mueve los extremos */
+    return *medio > 0.0 && recta_area_vale(*p0, *p1, *medio, line_cap, 0.0);
+}
+
+/* Las filas [y0, y1) de esa recta. Si va por un eje, que es lo normal, la parte de cada píxel es el producto de lo que cubre en cada
+ * uno. */
+static void recta_fina_pintar(bp_surface *surf, const uint8_t *clip_mask, bp_pt p0, bp_pt p1, double medio, int y0, int y1, float r,
+                              float g, float b, float a, bp_blend_mode bm) {
+    const bool vertical = p0.x == p1.x;
+    if (!vertical && p0.y != p1.y) {
+        recta_area_pintar(surf, clip_mask, p0, p1, medio, y0, y1, r, g, b, a, bm, false);
+        return;
+    }
+    const double w = (double)surf->w, mx = vertical ? medio : 0.0, my = vertical ? 0.0 : medio;
+    const double xa = bp_clampd(fmin(p0.x, p1.x) - mx, 0.0, w), xb = bp_clampd(fmax(p0.x, p1.x) + mx, 0.0, w);
+    const double ya = fmax(fmin(p0.y, p1.y) - my, (double)y0), yb = fmin(fmax(p0.y, p1.y) + my, (double)y1);
+    if (!(xb > xa) || !(yb > ya)) return;
+    const int c0 = (int)xa, c1 = (int)ceil(xb), f1 = (int)ceil(yb);
+    const int s0 = (double)c0 < xa ? c0 + 1 : c0, s1 = (int)xb; /* las columnas enteras */
+    for (int y = (int)ya; y < f1; y++) {
+        const double alto = fmin(yb, (double)y + 1.0) - fmax(ya, (double)y);
+        if (alto <= RECTA_AREA_NADA) continue;
+        for (int x = c0; x < c1; x++) {
+            if (x == s0 && s1 - s0 > 1) {
+                recta_area_tramo(surf, clip_mask, y, s0, s1, r, g, b, alto >= 1.0 - RECTA_AREA_NADA ? a : a * (float)alto, bm, false);
+                x = s1 - 1;
+                continue;
+            }
+            const double cob = alto * (fmin(xb, (double)x + 1.0) - fmax(xa, (double)x));
+            if (cob > RECTA_AREA_NADA) {
+                stroke_put_px(surf, clip_mask, NULL, 0, 0, 0, x, y, cob >= 1.0 - RECTA_AREA_NADA ? 1.0f : (float)cob, r, g, b, a, bm);
+            }
+        }
+    }
+}
+
 static void trazo_pintar(const bp_path *path, bp_mat ctm,
                          double line_width, int line_cap, int line_join, double miter_limit,
                          const double *dash_arr, int dash_len, double dash_phase, const bp_guiones_largo *largo,
@@ -4626,11 +5302,12 @@ static void trazo_pintar(const bp_path *path, bp_mat ctm,
     bp_seg *dash_segs = NULL;
     int num_dash_segs = 0;
     if (eff_dash_len > 0) {
+        const guion_fusion fus = guion_fusion_de(ctm, line_width, lw_px, elipse, line_cap);
         const double margen = elipse ? trazo_elipse_margen(ctm, line_width, line_join, miter_limit) : 2.0 * half_w + 2.0;
         if (largo) {
             bp_path tonos[BP_GUION_TONOS];
             for (int k = 0; k < BP_GUION_TONOS; k++) bp_path_init(&tonos[k]);
-            if (bp_guiones_largo_tender(path, ctm, largo, dash_phase, scale, line_cap, surf->w, surf->h, margen,
+            if (bp_guiones_largo_tender(path, ctm, largo, dash_phase, scale, line_cap, line_width, fus, surf->w, surf->h, margen,
                                         &dash_segs, &num_dash_segs, tonos)) {
                 int partes = num_dash_segs;
                 for (int k = 1; k < BP_GUION_TONOS; k++) partes += tonos[k].sub_len;
@@ -4651,10 +5328,17 @@ static void trazo_pintar(const bp_path *path, bp_mat ctm,
             }
             for (int k = 0; k < BP_GUION_TONOS; k++) bp_path_free(&tonos[k]);
         } else {
-            dash_segs = expand_dashed_segments(path, ctm, dash_arr, eff_dash_len, dash_phase, line_cap,
+            dash_segs = expand_dashed_segments(path, ctm, dash_arr, eff_dash_len, dash_phase, line_cap, line_width, fus,
                                                surf->w, surf->h, margen, &num_dash_segs);
         }
         if (!dash_segs || num_dash_segs == 0) {
+            free(dash_segs);
+            return;
+        }
+        for (int i = 0; i < num_dash_segs && !elipse && half_w > 4.0; i++) {
+            const bool dobla = dash_segs[i].sigue || (i + 1 < num_dash_segs && dash_segs[i + 1].sigue); /* en el vértice no hay remate */
+            if (!guion_cubre_todo(dash_segs[i].p0, dash_segs[i].p1, half_w, dobla ? 0 : line_cap, surf->w, surf->h)) continue;
+            if (!trazo_no_captura()) raster_solid_rect(surf, clip_mask, NULL, 0, 0, 0, 0.0, 0.0, surf->w, surf->h, 0, surf->h, r, g, b, eff_a, bm);
             free(dash_segs);
             return;
         }
@@ -4686,8 +5370,14 @@ static void trazo_pintar(const bp_path *path, bp_mat ctm,
     if (finos ||
         (dash_segs && num_dash_segs > 1 &&
          bp_guiones_se_componen(path, dash_arr, eff_dash_len, largo, scale, half_w, line_cap, punto_a, bm))) {
-        if (!(lw_px < 1.0) || !trazo_fino_pintar(path, dash_segs, num_dash_segs, ctm, lw_px, line_cap, &pt, r, g, b, punto_a, bm, clip_mask,
-                                                 surf, 0, surf->h, num_threads)) {
+        if (trazo_cap && lw_px < 1.0 && num_dash_segs <= TRAZO_TRAMOS) {
+            const stroke_path_task t = {.path = path, .segs = dash_segs, .num_segs = num_dash_segs, .ctm = ctm, .half_w = lw_px, .line_cap = line_cap,
+                                        .surf = surf, .r = r, .g = g, .b = b, .eff_a = punto_a, .bm = bm, .pt = &pt};
+            trazo_capturar_tramos(&t, dash_segs, true, 3.0);
+            return;
+        }
+        if (!(lw_px < 1.0) || !(trazo_no_captura() || trazo_fino_pintar(path, dash_segs, num_dash_segs, ctm, lw_px, line_cap, &pt, r, g, b, punto_a, bm, clip_mask,
+                                                                         surf, 0, surf->h, num_threads))) {
             trazo_elipse_pintar(path, dash_segs, num_dash_segs, ctm, fmax(line_width, 1.0 / scale), line_cap, line_join, miter_limit,
                                 r, g, b, eff_a, bm, clip_mask, surf, num_threads, finos ? AREA_CORTES_GUIONES : half_w <= 1.0 ? AREA_CORTES : 0);
         }
@@ -4720,6 +5410,21 @@ static void trazo_pintar(const bp_path *path, bp_mat ctm,
         }
     }
 
+    if (!dash_segs && half_w < 1.0 && !stroke_solo_puntos(&pt, path)) {
+        const double ancho = line_width > 0.0 ? line_width : 1.0 / scale;
+        bp_pt p0, p1;
+        double medio;
+        if (bp_trazo_recta_fina(path, ctm, ancho, line_cap, surf, &p0, &p1, &medio)) {
+            if (!trazo_no_captura()) recta_fina_pintar(surf, clip_mask, p0, p1, medio, 0, surf->h, r, g, b, punto_a, bm);
+            return;
+        }
+    }
+    if (!dash_segs && !stroke_solo_puntos(&pt, path) && bp_trazo_fino_por_area(path, ctm, half_w, surf)) {
+        trazo_elipse_pintar(path, NULL, 0, ctm, line_width > 0.0 ? line_width : 1.0 / scale, line_cap, line_join, miter_limit,
+                            r, g, b, punto_a, bm, clip_mask, surf, num_threads, AREA_CORTES);
+        return;
+    }
+
     /* Fast path for single open straight segment (cannot self-overlap: zero allocation!) */
     if (!dash_segs && path->sub_len == 1 && !BP_SUB_CLOSED(&path->subs[0]) && BP_SUB_COUNT(&path->subs[0]) == 2) {
         bp_pt sp0 = path->pts[path->subs[0].start];
@@ -4728,18 +5433,30 @@ static void trazo_pintar(const bp_path *path, bp_mat ctm,
         bp_mat_apply(ctm, sp0.x, sp0.y, &p0.x, &p0.y);
         bp_mat_apply(ctm, sp1.x, sp1.y, &p1.x, &p1.y);
         if (stroke_es_punto(&pt, path, &path->subs[0])) {
-            if (line_cap == 1) stroke_punto(&pt, surf, clip_mask, p0, half_w, 0, surf->h, r, g, b, eff_a, bm);
+            if (line_cap == 1 && !trazo_no_captura()) stroke_punto(&pt, surf, clip_mask, p0, half_w, 0, surf->h, r, g, b, eff_a, bm);
             return;
         }
         bp_pt q0 = p0, q1 = p1;
         const int cap = recta_area_remate(&q0, &q1, half_w, line_cap);
         if (recta_area_vale(q0, q1, half_w, cap, 1.0)) {
-            recta_area_pintar(surf, clip_mask, q0, q1, half_w, 0, surf->h, r, g, b, eff_a, bm, false);
+            if (trazo_cap) trazo_capturar_recta(surf, q0, q1, half_w, r, g, b, eff_a, bm);
+            else recta_area_pintar(surf, clip_mask, q0, q1, half_w, 0, surf->h, r, g, b, eff_a, bm, false);
             return;
         }
         if (line_cap == 1 && half_w >= 1.0) { /* con remate redondo, su contorno */
             trazo_elipse_pintar(path, NULL, 0, ctm, line_width, line_cap, line_join, miter_limit,
                                 r, g, b, eff_a, bm, clip_mask, surf, num_threads, AREA_CORTES);
+            return;
+        }
+        if (trazo_cap) { /* como un guion suelto */
+            bp_seg *uno = (bp_seg *)malloc(sizeof(*uno));
+            if (!uno) {
+                trazo_cap->no = true;
+                return;
+            }
+            *uno = (bp_seg){p0, p1, false};
+            const stroke_path_task t = {path, uno, 1, ctm, half_w, fino, line_cap, line_join, miter_limit, surf, NULL, r, g, b, eff_a, bm, 0, 0, &pt, NULL, 0};
+            trazo_capturar_tramos(&t, uno, false, stroke_pad(&t));
             return;
         }
         raster_aa_segment(surf, clip_mask, NULL, 0, 0, 0,
@@ -4748,22 +5465,28 @@ static void trazo_pintar(const bp_path *path, bp_mat ctm,
         return;
     }
 
+    bp_path sin_juntos;
+    bp_path_init(&sin_juntos);
+    const bp_path *contorno = !dash_segs && half_w >= 1.0 ? trazo_sin_juntos(path, ctm, line_width, &sin_juntos) : path;
     if (!dash_segs && half_w >= 1.0 && !(half_w > 1.0 && bp_trazo_en_rejilla(path, ctm, half_w, line_cap, line_join)) &&
-        !stroke_solo_puntos(&pt, path) && bp_trazo_area_cabe(path, ctm)) {
+        !stroke_solo_puntos(&pt, path) && bp_trazo_area_cabe(contorno, ctm, half_w)) {
         /* El trazo es el relleno de su contorno: los bordes llevan la cobertura de su área, como los de
          * cualquier relleno, y sus tramos y uniones se componen de una vez (ISO 32000-1, 8.5.3.2 y 11.7.4.4). */
-        trazo_elipse_pintar(path, NULL, 0, ctm, line_width, line_cap, line_join, miter_limit,
+        trazo_elipse_pintar(contorno, NULL, 0, ctm, line_width, line_cap, line_join, miter_limit,
                             r, g, b, eff_a, bm, clip_mask, surf, num_threads, AREA_CORTES);
+        bp_path_free(&sin_juntos);
         return;
     }
 
     if (!dash_segs && line_join == 1 && line_cap != 1 && half_w > 1.0 && bp_trazo_con_extremos(path)) {
         /* Con unión redonda, los tramos llevan un círculo en cada punto, que en un extremo sin remate redondo sobresale del
          * corte (ISO 32000-1, 8.4.3.3): se rellena el contorno. */
-        trazo_elipse_pintar(path, NULL, 0, ctm, line_width, line_cap, line_join, miter_limit,
+        trazo_elipse_pintar(contorno, NULL, 0, ctm, line_width, line_cap, line_join, miter_limit,
                             r, g, b, eff_a, bm, clip_mask, surf, num_threads, 0);
+        bp_path_free(&sin_juntos);
         return;
     }
+    bp_path_free(&sin_juntos);
 
     bool single_pt = (path->sub_len == 1 && BP_SUB_COUNT(&path->subs[0]) <= 1);
 
@@ -4771,20 +5494,37 @@ static void trazo_pintar(const bp_path *path, bp_mat ctm,
      * sus tramos, uniones y remates se pisan no se compone dos veces. Se junta la cobertura de todos y se compone una vez,
      * tenga los puntos que tenga. Cuenta la opacidad del trazo, no la que se le quita por medir menos de un píxel. */
     if (!dash_segs && lw_px < 1.0) {
-        if (trazo_fino_junto(path, punto_a, bm) &&
-            trazo_fino_pintar(path, NULL, 0, ctm, lw_px, line_cap, &pt, r, g, b, punto_a, bm, clip_mask, surf, 0, surf->h, num_threads)) {
+        const bool junto = trazo_fino_junto(path, punto_a, bm);
+        if (junto && trazo_cap && path->pt_len <= TRAZO_TRAMOS) {
+            const stroke_path_task t = {.path = path, .ctm = ctm, .half_w = lw_px, .line_cap = line_cap, .surf = surf, .r = r, .g = g, .b = b,
+                                        .eff_a = punto_a, .bm = bm, .pt = &pt};
+            trazo_capturar_tramos(&t, NULL, true, 3.0);
+            return;
+        }
+        if (junto && (trazo_no_captura() || trazo_fino_pintar(path, NULL, 0, ctm, lw_px, line_cap, &pt, r, g, b, punto_a, bm, clip_mask, surf, 0, surf->h, num_threads))) {
             return;
         }
     } else if (!dash_segs && !single_pt && (punto_a < 0.999f || bm != BP_BM_NORMAL)) {
-        if (half_w <= 1.0 && bp_trazo_area_cabe(path, ctm)) { /* su contorno, con las uniones y los extremos que le tocan */
+        if (half_w <= 1.0 && bp_trazo_area_cabe(path, ctm, 0.0)) { /* su contorno, con las uniones y los extremos que le tocan */
             trazo_elipse_pintar(path, NULL, 0, ctm, eff_w / scale, line_cap, line_join, miter_limit,
                                 r, g, b, eff_a, bm, clip_mask, surf, num_threads, AREA_CORTES);
             return;
         }
-        if (trazo_cobertura_pintar(path, ctm, half_w, fino, line_cap, line_join, miter_limit, r, g, b, eff_a, bm, clip_mask, surf,
+        if (trazo_no_captura() || trazo_cobertura_pintar(path, ctm, half_w, fino, line_cap, line_join, miter_limit, r, g, b, eff_a, bm, clip_mask, surf,
                                    num_threads)) return;
     }
 
+    if (trazo_cap && (dash_segs ? num_dash_segs : path->pt_len) > TRAZO_TRAMOS) {
+        trazo_cap->no = true;
+        free(dash_segs);
+        return;
+    }
+    if (trazo_cap) {
+        const stroke_path_task t = {path, dash_segs, num_dash_segs, ctm, half_w, fino, line_cap, line_join, miter_limit,
+                                    surf, NULL, r, g, b, eff_a, bm, 0, 0, &pt, NULL, 0};
+        trazo_capturar_tramos(&t, dash_segs, false, stroke_pad(&t));
+        return;
+    }
     int h = surf->h;
     int nt = num_threads > 1 ? num_threads : 1;
     bool many = dash_segs ? (num_dash_segs >= 512)
@@ -4813,7 +5553,7 @@ static void trazo_pintar(const bp_path *path, bp_mat ctm,
                 surf, clip_mask, r, g, b, eff_a, bm, y0, y1, &pt, NULL, 0
             };
         }
-        trazo_lanzar(stroke_path_worker, tasks, sizeof(tasks[0]), nt);
+        bp_lanzar(stroke_path_worker, tasks, sizeof(tasks[0]), nt);
     }
 
     free(dash_segs);
@@ -4940,11 +5680,34 @@ bool bp_a70_stroke_band(const bp_path *path, bp_mat ctm,
     punto_a *= (float)tono;
     if (eff_a <= 1e-6f) return true;
 
+    stroke_puntos pt;
+    stroke_puntos_de(&pt, ctm, line_width, lw_px, line_cap, line_join, punto_a);
+    if (eff_dash_len == 0 && !stroke_solo_puntos(&pt, path)) { /* como K0 */
+        const double ancho = line_width > 0.0 ? line_width : 1.0 / scale;
+        bp_pt p0, p1;
+        double medio;
+        const bool recta = bp_trazo_recta_fina(path, ctm, ancho, line_cap, surf, &p0, &p1, &medio);
+        if (recta || bp_trazo_fino_por_area(path, ctm, half_w, surf)) {
+            if (half_w_out) *half_w_out = recta ? half_w : fmax(half_w, 0.5 * trazo_elipse_margen(ctm, ancho, line_join, miter_limit)); /* con los picos */
+            if (check_only) return true;
+            if (band_y0 < 0) band_y0 = 0;
+            if (band_y1 > surf->h) band_y1 = surf->h;
+            if (band_y0 >= band_y1) return true;
+            if (recta) {
+                recta_fina_pintar(surf, clip_mask, p0, p1, medio, band_y0, band_y1, r, g, b, punto_a, bm);
+                return true;
+            }
+            if (trazo_elipse_filas(path, NULL, 0, ctm, ancho, line_cap, line_join, miter_limit, r, g, b, punto_a, bm, clip_mask, surf,
+                                   band_y0, band_y1, 1, AREA_CORTES)) return true;
+            /* sin memoria, por tramos */
+        }
+    }
+
     bool single_pt = (path->sub_len == 1 && BP_SUB_COUNT(&path->subs[0]) <= 1);
     bool single_seg = (eff_dash_len == 0 && path->sub_len == 1 && !BP_SUB_CLOSED(&path->subs[0]) &&
                        BP_SUB_COUNT(&path->subs[0]) == 2);
     const bool junto = lw_px < 1.0 && eff_dash_len == 0 && trazo_fino_junto(path, punto_a, bm);
-    if (!single_seg && eff_dash_len == 0 && !single_pt && (punto_a < 0.999f || bm != BP_BM_NORMAL) && !junto) {
+    if (check_only && !single_seg && eff_dash_len == 0 && !single_pt && (punto_a < 0.999f || bm != BP_BM_NORMAL) && !junto) {
         return false; /* coverage-union route */
     }
     if (eff_dash_len > 0 && bp_guiones_se_componen(path, dash_arr, eff_dash_len, NULL, scale, half_w, line_cap, punto_a, bm)) {
@@ -4957,16 +5720,14 @@ bool bp_a70_stroke_band(const bp_path *path, bp_mat ctm,
     if (band_y0 < 0) band_y0 = 0;
     if (band_y1 > surf->h) band_y1 = surf->h;
     if (band_y0 >= band_y1) return true;
-    stroke_puntos pt;
-    stroke_puntos_de(&pt, ctm, line_width, lw_px, line_cap, line_join, punto_a);
 
     if (junto && trazo_fino_pintar(path, NULL, 0, ctm, lw_px, line_cap, &pt, r, g, b, punto_a, bm, clip_mask, surf, band_y0, band_y1, 1)) return true;
 
     bp_seg *dash_segs = NULL;
     int num_dash_segs = 0;
     if (eff_dash_len > 0) {
-        dash_segs = expand_dashed_segments(path, ctm, dash_arr, eff_dash_len, dash_phase, line_cap,
-                                               surf->w, surf->h, 2.0 * half_w + 2.0, &num_dash_segs);
+        dash_segs = expand_dashed_segments(path, ctm, dash_arr, eff_dash_len, dash_phase, line_cap, line_width,
+                                               guion_fusion_de(ctm, line_width, lw_px, false, line_cap), surf->w, surf->h, 2.0 * half_w + 2.0, &num_dash_segs);
         if (!dash_segs || num_dash_segs == 0) {
             free(dash_segs);
             return true;

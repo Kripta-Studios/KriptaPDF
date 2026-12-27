@@ -70,21 +70,21 @@ typedef struct f1_seq {
     int kp2_estado;                 /* KP2_FIRM: 0 sin probar, 2 en autoprueba, 1 núcleo en flujo verificado, -1 no encaja */
     int kp2_sp;                     /* huecos de la pila con los que se sabe que X e Y no llegan a las salidas, o 0 */
     int kp2_solo;                   /* 1 + el contador, si con kp2_sp huecos las salidas solo dependen de él; o 0 */
-#if BP_PS_HAVE_JIT_A64
+#if BP_PS_HAVE_JIT
     void *r2_jit;                   /* R2_JIT (kripta_ps_tramos_ejecuta.inc): vueltas compiladas, o NULL */
     size_t r2_jit_cap;
-    int r2_jit_w;                   /* pares de carriles por vuelta del JIT (1 o 2) */
+    int r2_jit_w;                   /* vectores por vuelta del JIT (1 o 2) */
 #endif
 } f1_seq;
 
-#if BP_PS_HAVE_JIT_A64
+#if BP_PS_HAVE_JIT
 static void r2_jit_compilar(f1_seq *s);
 static void r2_jit_liberar(f1_seq *s);
 #endif
 
 static void f1_free_seqs(bp_ps_prog *p) {
     for (int i = 0; i < p->f1_n; i++) {
-#if BP_PS_HAVE_JIT_A64
+#if BP_PS_HAVE_JIT
         r2_jit_liberar(&p->f1_seqs[i]);
 #endif
         free(p->f1_seqs[i].consts);
@@ -178,8 +178,8 @@ alto:
 
 /* Guardas de cero: -(p + -q) y -p + q (el nodo de f1_cero) solo difieren en el signo de un resultado cero.
  * Esa diferencia sigue siendo solo de signo de cero tras -, +, *, / (numerador), sqrt, sin, floor, ceiling,
- * truncate y select (valores), y desaparece en abs, cos, round, cvi, idiv, mod, ln, log, / (divisor) y las
- * comparaciones (+0 = -0; las de PostScript no la ven). Un hueco de salida que la arrastra lleva guarda: si sale
+ * truncate, cvi (que es trunc) y select (valores), y desaparece en abs, cos, round, idiv, mod, ln, log, / (divisor)
+ * y las comparaciones (+0 = -0; las de PostScript no la ven). Un hueco de salida que la arrastra lleva guarda: si sale
  * cero, el ejecutor rehace la vuelta. En exp y atan sí se vería (pow(-0, -1) = -inf; atan(0, -0) = 180): no se
  * admite. Devuelve 1 si el valor de id puede llevar el signo cambiado; *mal si llega a exp o atan. */
 static int f1_cero_visita(const sym_dag *d, int id, uint8_t *est, bool *mal, int prof) {
@@ -195,6 +195,7 @@ static int f1_cero_visita(const sym_dag *d, int id, uint8_t *est, bool *mal, int
         int tc = (n->op == DAG_SELECT) ? f1_cero_visita(d, n->c, est, mal, prof + 1) : 0;
         switch (n->op) {
             case DAG_NEG: case DAG_SQRT: case DAG_SIN: case DAG_FLOOR: case DAG_CEIL: case DAG_TRUNC:
+            case DAG_CVI:
                 t |= ta; break;
             case DAG_ADD: case DAG_MUL:
                 t |= ta | tb; break;
@@ -202,7 +203,7 @@ static int f1_cero_visita(const sym_dag *d, int id, uint8_t *est, bool *mal, int
                 t |= ta; break;
             case DAG_SELECT:
                 t |= tb | tc; break;
-            case DAG_ABS: case DAG_COS: case DAG_ROUND: case DAG_CVI: case DAG_IDIV: case DAG_MOD:
+            case DAG_ABS: case DAG_COS: case DAG_ROUND: case DAG_IDIV: case DAG_MOD:
             case DAG_LN: case DAG_LOG: case DAG_EQ: case DAG_LT: case DAG_LE: case DAG_LNOT:
                 break;
             default:
@@ -214,7 +215,8 @@ static int f1_cero_visita(const sym_dag *d, int id, uint8_t *est, bool *mal, int
     return t;
 }
 
-/* Pasa las guardas del DAG al resumen; false si alguna no se puede vigilar (entonces se resume sin guardas). */
+/* Pasa las guardas del DAG al resumen; false si alguna no se puede vigilar (entonces se resume sin guardas). La de un hueco que se
+ * queda como está no tiene salida en la que mirarla: la comprueba f1_summarize. */
 static bool f1_guardas_resumen(const sym_dag *dag, if_summary *sum) {
     for (int k = 0; k < dag->f1_n_nan; k++) {
         int x = dag->f1_nan[k], dup = 0;
@@ -222,12 +224,16 @@ static bool f1_guardas_resumen(const sym_dag *dag, if_summary *sum) {
         if (!dup) sum->nan_nodes[sum->n_nan++] = x;
     }
     if (dag->f1_n_cero == 0) return true;
+    if (dag->f1_cero_lleno) return false;
     uint8_t *est = (uint8_t *)calloc((size_t)dag->len, 1);
     if (!est) return false;
     bool mal = false;
     f1_cero_visita(dag, sum->cond_expr, est, &mal, 0);
     for (int j = 0; j < sum->K; j++) {
-        if (f1_cero_visita(dag, sum->out_exprs[j], est, &mal, 0)) sum->cero_slots |= 1ull << j;
+        if (!f1_cero_visita(dag, sum->out_exprs[j], est, &mal, 0)) continue;
+        const dag_node *n = &dag->nodes[sum->out_exprs[j]];
+        if (n->op == DAG_SLOT && n->a == j) continue;
+        sum->cero_slots |= 1ull << j;
     }
     free(est);
     return !mal;
@@ -288,20 +294,41 @@ static int f1_resumen_tramo(sym_dag *dag, const ps_ast_node *items, int len, if_
     return 1;
 }
 
+/* El hueco j se queda como está en el resumen s, de resultado r (1 bloque, 2 neutro). */
+static bool f1_hueco_igual(const sym_dag *d, const if_summary *s, int r, int j) {
+    if (r == 2 || j >= s->K) return true;
+    const dag_node *n = &d->nodes[s->out_exprs[j]];
+    return n->op == DAG_SLOT && n->a == j;
+}
+
 /* Resumen estricto del trozo [cs,e). Primero con las reescrituras con guarda (así las formas equivalentes de un
- * mismo paso dan la misma clase) y, si no se pueden vigilar, sin ellas. 1 bloque, 2 neutro, 0 ninguno. */
+ * mismo paso dan la misma clase) y, si no se pueden vigilar, sin ellas. Tampoco se puede si un hueco apuntado en f1_cero parece
+ * quedarse como está y sin ellas cambia (x 0 add), o si sin ellas no sale un bloque (c {A} {0 add} ifelse): la guarda solo se mira en
+ * las salidas de las vueltas que cumplen la condición. 1 bloque, 2 neutro, 0 ninguno. */
 static int f1_summarize(sym_dag *dag, const ps_ast_node *items, int cs, int e, if_summary *sum, int *low, int *high) {
-    int r = 0;
-    for (int intento = 0; intento < 2; intento++) {
-        dag->f1_strict = true;
-        dag->f1_sel = true;
-        dag->f1_bad = false;
-        dag->f1_guardas = intento == 0;
-        dag->f1_n_nan = dag->f1_n_cero = 0;
-        r = f1_resumen_tramo(dag, items + cs, e - cs, sum);
-        if (r == 0 || dag->f1_bad) return 0;
-        if (r == 2 || f1_guardas_resumen(dag, sum)) break;
-        if (intento == 1) return 0;
+    dag->f1_strict = true;
+    dag->f1_sel = true;
+    dag->f1_bad = false;
+    dag->f1_guardas = true;
+    dag->f1_n_nan = dag->f1_n_cero = 0;
+    dag->f1_cero_lleno = false;
+    int r = f1_resumen_tramo(dag, items + cs, e - cs, sum);
+    if (r == 0 || dag->f1_bad) return 0;
+    bool vale = r == 2 ? !dag->f1_cero_lleno : f1_guardas_resumen(dag, sum), hueco = false;
+    for (int k = 0; k < dag->f1_n_cero; k++) hueco |= dag->nodes[dag->f1_cero[k]].op == DAG_SLOT;
+    if (!vale || hueco) {
+        if_summary exacto;
+        dag->f1_guardas = false;
+        const int re = f1_resumen_tramo(dag, items + cs, e - cs, &exacto);
+        if (re == 0 || dag->f1_bad) return 0;
+        for (int k = 0; vale && k < dag->f1_n_cero; k++) {
+            const dag_node *n = &dag->nodes[dag->f1_cero[k]];
+            if (n->op == DAG_SLOT && f1_hueco_igual(dag, sum, r, n->a)) vale = f1_hueco_igual(dag, &exacto, re, n->a);
+        }
+        if (!vale) {
+            *sum = exacto;
+            r = re;
+        }
     }
     int h = 0, lo = 0, hi = 0;
     if (!f1_sim(items + cs, e - cs, &h, &lo, &hi, 0) || h != 0) return 0;
@@ -663,14 +690,14 @@ static int f1_build_seq(f1_cc *cc, bp_ps_prog *prog, const int *cls, int P, uint
     sq.insns = b.insns;
     sq.n_insns = b.n_insns;
     sq.n_regs = b.next_reg;
-#if BP_PS_HAVE_JIT_A64
+#if BP_PS_HAVE_JIT
     r2_jit_compilar(&sq);
 #endif
     if (prog->f1_n >= prog->f1_cap) {
         int nc = prog->f1_cap ? prog->f1_cap * 2 : 4;
         f1_seq *ns = (f1_seq *)realloc(prog->f1_seqs, (size_t)nc * sizeof(f1_seq));
         if (!ns) {
-#if BP_PS_HAVE_JIT_A64
+#if BP_PS_HAVE_JIT
             r2_jit_liberar(&sq);
 #endif
             free(sq.consts);

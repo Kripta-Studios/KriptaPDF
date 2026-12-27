@@ -57,6 +57,9 @@ elseif(KRIPTA_LIBDEFLATE_VENDOR AND EXISTS "${_kx_ld}/CMakeLists.txt" AND EXISTS
   if(NOT TARGET libdeflate::libdeflate_static)
     message(FATAL_ERROR "KX: la copia de libdeflate no definió libdeflate::libdeflate_static")
   endif()
+  if(MINGW) # como el motor: GCC no alinea la pila a 32 bytes en Windows
+    target_compile_options(libdeflate_static PRIVATE -Wa,-muse-unaligned-vector-move)
+  endif()
   set(_kx_have 1)
   set(_kx_modo "copia")
 elseif(KRIPTA_REQUIRE_LIBDEFLATE)

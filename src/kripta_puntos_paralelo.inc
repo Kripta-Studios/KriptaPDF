@@ -426,7 +426,7 @@ static size_t bp_pbin_racha(bp_pbin_ctx *ctx, const bp_pbin_slot *s, size_t ci, 
                 hay_pend = true;
             }
         } else if (cmd->op_code == BP_OP1('q')) {
-            if (nivel == BP_PBIN_PUNTOS_NIVELES || ctx->gs_top + nivel + 1 >= BP_MAX_GSTATE) break;
+            if (nivel == BP_PBIN_PUNTOS_NIVELES || ctx->gs_top + nivel + 1 >= BP_PAGINA_GSTATE) break;
             pila[nivel++] = m;
         } else if (nivel > 0 && cmd->op_code == BP_OP1('Q')) {
             m = pila[--nivel];

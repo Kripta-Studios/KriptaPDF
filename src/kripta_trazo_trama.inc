@@ -345,7 +345,7 @@ bp_trama *bp_tramas_preparar(const bp_surface *s, const void *items, int n, bp_t
     }
     /* cada serie es independiente de las demás */
     const int nt = rectas < TRAMA_REPARTO ? 1 : (hilos < r.n ? hilos : r.n);
-    if (nt > 1) trazo_lanzar(trama_tarea, &r, 0, nt < 64 ? nt : 64);
+    if (nt > 1) bp_lanzar(trama_tarea, &r, 0, nt < 64 ? nt : 64);
     else (void)trama_tarea(&r);
     bp_trama *primera = NULL, **cola = &primera;
     for (int i = 0; i < r.n; i++) {
@@ -646,7 +646,7 @@ static void trama_pintar_perfil(const struct bp_trama_datos *d, bp_surface *s, i
 }
 
 /* Las filas [y0, y1) de la trama. opaca: como en recta_area_pintar. */
-void bp_trama_pintar(const bp_trama *g, bp_surface *s, int y0, int y1, bool opaca) {
+static void trama_pintar(const bp_trama *g, bp_surface *s, int y0, int y1, bool opaca) {
     const struct bp_trama_datos *d = g->datos;
     if (y0 < g->y0) y0 = g->y0;
     if (y1 > g->y1) y1 = g->y1;
@@ -687,4 +687,8 @@ void bp_trama_pintar(const bp_trama *g, bp_surface *s, int y0, int y1, bool opac
         for (int py = y; k && py < fin; py++) trama_fila(d, &w, k, s, py, opaca);
         free(sitio);
     }
+}
+BP_X86_VERSION(void, trama_pintar, (const bp_trama *g, bp_surface *s, int y0, int y1, bool opaca), (g, s, y0, y1, opaca))
+void bp_trama_pintar(const bp_trama *g, bp_surface *s, int y0, int y1, bool opaca) {
+    BP_X86_FN(trama_pintar)(g, s, y0, y1, opaca);
 }

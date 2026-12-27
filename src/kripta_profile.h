@@ -2,8 +2,8 @@
 /* Perfil de compilación de KriptaPDF (Kripta Studios). Obra derivada de Kret-PDF-Engine v0.1.0 (no0bie).
  * Es la única fuente de las macros KRIPTA_*: cada capa se activa aquí, por plataforma, y en ningún otro sitio.
  *   - Mac arm64 (la build de PDF Arena), Linux x86_64, Linux arm64 y Windows x86_64 (con GCC de mingw-w64): todas las capas. Los núcleos vectoriales
- *     tienen su versión NEON, la de x86 (SSE4.1 o AVX2, según la capa) o la portable en C; el JIT de R2_JIT solo
- *     existe en arm64 (en Linux, sin MAP_JIT: páginas RW que pasan a RX con mprotect antes de ejecutarse).
+ *     tienen su versión NEON, la de x86 (SSE4.1 o AVX2, según la capa) o la portable en C; el JIT de R2_JIT
+ *     existe en arm64 y, si la CPU tiene AVX2, en x86_64 (salvo en el Mac, páginas RW que pasan a RX antes de ejecutarse).
  *   - En las cuatro, si cmake/kripta_kx.cmake encuentra libdeflate 1.24: índice K3/K7/K20.
  *   - Otras plataformas: solo PUNTOS, que está en todas.
  *   - -DKRIPTA_BASELINE: kret-pdf-engine v0.1.0 sin cambios.

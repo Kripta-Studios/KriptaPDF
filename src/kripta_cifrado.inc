@@ -363,16 +363,91 @@ static int bp_cifra_metodo_flujo(bp_doc *doc, bp_arena *ar, const bp_val *enc, c
     return cm < 0 ? BP_CM_NADA : cm;
 }
 
+/* Un flujo por descifrar. */
+typedef struct bp_cifra_flujo {
+    size_t off, n, m; /* sus datos y, al acabar, su longitud en claro */
+    size_t turno;     /* en el orden de la tabla de objetos */
+    int cm, num, gen;
+} bp_cifra_flujo;
+
+typedef struct bp_cifra_faena {
+    const bp_cifra *c;
+    const uint8_t *de; /* el fichero */
+    bp_cifra_flujo *f;
+    size_t n, sig;
+} bp_cifra_faena;
+
+static void bp_cifra_un_flujo(const bp_cifra *c, bp_cifra_flujo *f) {
+    uint8_t k[32];
+    const int nk = bp_cifra_clave_obj(c, f->cm, f->num, f->gen, k);
+    f->m = bp_cifra_datos(f->cm, k, nk, c->copia + f->off, f->n);
+    memset(c->copia + f->off + f->m, 0, f->n - f->m);
+}
+
+enum { BP_CIFRA_BANDA = 1 << 19, BP_CIFRA_MIN = 1 << 16 }; /* lo que copia cada tarea; con menos de MIN no compensan los hilos */
+
+static void bp_cifra_copia_banda(void *arg, int k) {
+    const bp_cifra_faena *t = (const bp_cifra_faena *)arg;
+    const size_t de = (size_t)k * BP_CIFRA_BANDA, hay = t->c->copia_len - de;
+    memcpy(t->c->copia + de, t->de + de, hay < BP_CIFRA_BANDA ? hay : BP_CIFRA_BANDA);
+}
+
+static void bp_cifra_hilo(void *arg, int sin_uso) {
+    (void)sin_uso;
+    bp_cifra_faena *t = (bp_cifra_faena *)arg;
+    for (size_t i; (i = __atomic_fetch_add(&t->sig, 1, __ATOMIC_RELAXED)) < t->n;) bp_cifra_un_flujo(t->c, &t->f[i]);
+}
+
+static int bp_cifra_cmp_sitio(const void *a, const void *b) {
+    const bp_cifra_flujo *x = (const bp_cifra_flujo *)a, *y = (const bp_cifra_flujo *)b;
+    return x->off != y->off ? (x->off > y->off) - (x->off < y->off) : (x->turno > y->turno) - (x->turno < y->turno);
+}
+
+static int bp_cifra_cmp_turno(const void *a, const void *b) {
+    const size_t x = ((const bp_cifra_flujo *)a)->turno, y = ((const bp_cifra_flujo *)b)->turno;
+    return (x > y) - (x < y);
+}
+
+/* Descifra en la copia los n flujos, cada uno en su sitio: entre hilos, y en el orden de la tabla si dos se pisan, que solo pasa
+ * en un PDF roto y ahí el orden se nota. Apunta las longitudes que cambian. */
+static bool bp_cifra_flujos(const bp_doc *doc, bp_cifra *c, bp_cifra_flujo *f, size_t n) {
+    size_t total = 0, cambian = 0;
+    bool aparte = true;
+    qsort(f, n, sizeof(*f), bp_cifra_cmp_sitio);
+    for (size_t i = 0; i < n; i++) {
+        total += f[i].n;
+        if (i + 1 < n && f[i].n > f[i + 1].off - f[i].off) aparte = false;
+    }
+    if (!aparte) qsort(f, n, sizeof(*f), bp_cifra_cmp_turno);
+    bp_cifra_faena t = {.c = c, .f = f, .n = n};
+    int hilos = aparte && total >= BP_CIFRA_MIN ? doc->num_threads : 1;
+    if ((size_t)hilos > n) hilos = (int)n;
+    if (hilos > 1) bp_p_repartir(bp_cifra_hilo, &t, hilos, hilos);
+    else bp_cifra_hilo(&t, 0);
+    for (size_t i = 0; i < n; i++) cambian += f[i].m != f[i].n;
+    if (!cambian) return true;
+    c->largos = (bp_cifra_largo_t *)malloc(cambian * sizeof(*c->largos));
+    if (!c->largos) return false;
+    for (size_t i = 0; i < n; i++)
+        if (f[i].m != f[i].n) c->largos[c->n_largos++] = (bp_cifra_largo_t){f[i].off, f[i].m};
+    qsort(c->largos, c->n_largos, sizeof(*c->largos), bp_cifra_cmp_largo);
+    return true;
+}
+
 /* Copia el fichero con los flujos de todos los objetos sueltos ya descifrados en su sitio. */
 static bool bp_cifra_copiar(bp_doc *doc, const bp_val *enc, bp_cifra *c) {
     const uint8_t *buf = doc->data;
     size_t len = doc->data_len;
     uint8_t *cp = (uint8_t *)bp_vm_alloc(len);
     if (!cp) return false;
-    memcpy(cp, buf, len);
     c->copia = cp;
     c->copia_len = len;
-    size_t cap = 0;
+    bp_cifra_faena copia = {.c = c, .de = buf};
+    const size_t bandas = (len + BP_CIFRA_BANDA - 1) / BP_CIFRA_BANDA;
+    if (bandas > 1 && bandas <= INT_MAX) bp_p_repartir(bp_cifra_copia_banda, &copia, (int)bandas, doc->num_threads);
+    else memcpy(cp, buf, len);
+    size_t cap = 0, n_flujos = 0;
+    bp_cifra_flujo *flujos = NULL;
     uint8_t *ajenos = NULL; /* un bit por posición del fichero: las de los ya descifrados cuya cabecera lleva otro número */
     for (int num = 1; num < doc->xref_cap; num++) {
         bp_xref_entry e = bp_xref_get(doc, num);
@@ -388,7 +463,10 @@ static bool bp_cifra_copiar(bp_doc *doc, const bp_val *enc, bp_cifra *c) {
             size_t p = BP_XREF_TYPE(suya) == 1 ? (size_t)BP_XREF_HIGH(suya) : len;
             if (p < len) skip_ws_comments(buf, len, &p);
             if (onum > 0 && onum < doc->xref_cap && p == cab) continue;
-            if (!ajenos && !(ajenos = (uint8_t *)calloc(len / 8u + 1u, 1))) return false;
+            if (!ajenos && !(ajenos = (uint8_t *)calloc(len / 8u + 1u, 1))) {
+                free(flujos);
+                return false;
+            }
             if (ajenos[cab / 8u] & (1u << (cab % 8u))) continue;
             ajenos[cab / 8u] |= (uint8_t)(1u << (cab % 8u));
         }
@@ -403,31 +481,28 @@ static bool bp_cifra_copiar(bp_doc *doc, const bp_val *enc, bp_cifra *c) {
         int cm = (v && v->type == BP_VAL_STREAM) ? bp_cifra_metodo_flujo(doc, &t, enc, c, v->u.stream.dict)
                                                  : BP_CM_NADA;
         if (cm != BP_CM_NADA) {
-            size_t off = v->u.stream.data_off, n = v->u.stream.data_len;
-            uint8_t k[32];
-            int nk = bp_cifra_clave_obj(c, cm, num, (int)ogen, k);
-            size_t m = bp_cifra_datos(cm, k, nk, cp + off, n);
-            memset(cp + off + m, 0, n - m);
-            if (m != n) {
-                if (c->n_largos == cap) {
-                    size_t nc = cap ? cap * 2 : 64;
-                    bp_cifra_largo_t *nl = (bp_cifra_largo_t *)realloc(c->largos, nc * sizeof(*nl));
-                    if (!nl) {
-                        bp_arena_free(&t);
-                        free(ajenos);
-                        return false;
-                    }
-                    c->largos = nl;
-                    cap = nc;
+            if (n_flujos == cap) {
+                const size_t nc = cap ? cap * 2 : 64;
+                bp_cifra_flujo *nf = (bp_cifra_flujo *)realloc(flujos, nc * sizeof(*nf));
+                if (!nf) {
+                    bp_arena_free(&t);
+                    free(ajenos);
+                    free(flujos);
+                    return false;
                 }
-                c->largos[c->n_largos++] = (bp_cifra_largo_t){off, m};
+                flujos = nf;
+                cap = nc;
             }
+            flujos[n_flujos] = (bp_cifra_flujo){.off = v->u.stream.data_off, .n = v->u.stream.data_len, .turno = n_flujos,
+                                                .cm = cm, .num = num, .gen = (int)ogen};
+            n_flujos++;
         }
         bp_arena_free(&t);
     }
     free(ajenos);
-    if (c->n_largos > 1) qsort(c->largos, c->n_largos, sizeof(*c->largos), bp_cifra_cmp_largo);
-    return true;
+    const bool bien = !n_flujos || bp_cifra_flujos(doc, c, flujos, n_flujos);
+    free(flujos);
+    return bien;
 }
 
 /* Tras load_xref: si el documento va cifrado y sabemos abrirlo, pasa a leerse de la copia en claro. */

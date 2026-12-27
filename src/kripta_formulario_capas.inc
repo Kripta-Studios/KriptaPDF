@@ -22,7 +22,6 @@ typedef struct bp_capas_trazos {
 
 /* El trazo que el intérprete acaba de dibujar, en los demás lienzos. Solo una línea larga: las cortas pueden ir por rutas
  * que dependen de lo que hay alrededor, y leerlas otra vez cuesta poco. */
-static _Thread_local int bp_t3_nivel;
 static void bp_capas_trazar(bp_capas_trazos *o, const bp_gstate *gs, const bp_path *path, int num_threads) {
     if (bp_t3_nivel > 0 || o->hecho || gs->smask_dict || gs->stroke_cs == BP_CS_PATTERN || path->sub_len != 1 ||
         path->pt_len < BP_CAPAS_VERTICES) return;

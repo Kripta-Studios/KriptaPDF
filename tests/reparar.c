@@ -149,7 +149,44 @@ static void desmesuradas(void) {
     COMPROBAR(mb < 1500.0, "tablas desmesuradas: %.0f MB", mb); /* sin tope, 8 GB cada una */
 }
 
+/* Dos object streams con las entradas cambiadas en la tabla: el árbol se lee del que no es antes de rehacerla, y (flujo, índice) sigue
+ * siendo la misma entrada en la tabla nueva. Con relleno, los objetos pasan de lo que guarda el documento para todas las arenas. */
+static void flujos_cambiados(int relleno) {
+    enum { CAT, FALSO, N };
+    texto t = {0}, o[N] = {{0}}, aire = {0};
+    size_t pos[7] = {0};
+    for (int i = 0; i < relleno; i++) poner(&aire, " ");
+    for (int q = 0; q < N; q++) {
+        texto a = {0};
+        poner(&a, q == CAT ? "<< /Type /Catalog /Pages 2 0 R %s>> " : "<< /A 1 %s>> ", aire.b ? aire.b : "");
+        char cab[32];
+        snprintf(cab, sizeof(cab), "%d 0 %d %zu ", q == CAT ? 1 : 7, q == CAT ? 2 : 8, a.n);
+        poner(&o[q], "%-20s%s%s", cab, a.b, q == CAT ? "<< /Type /Pages /Count 1 /Kids [3 0 R] >>" : "<< /B 1 >>");
+        free(a.b);
+    }
+    poner(&t, "%s", CABECERA);
+    pos[5] = t.n; flujo(&t, 5, "/Type /ObjStm /N 2 /First 20", o[CAT].b, o[CAT].n);
+    pos[6] = t.n; flujo(&t, 6, "/Type /ObjStm /N 2 /First 20", o[FALSO].b, o[FALSO].n);
+    pos[3] = t.n; poner(&t, "3 0 obj\n%s\nendobj\n", PAGINA);
+    pos[4] = t.n; contenido(&t, VERDE);
+    const size_t xref = t.n;
+    const int e[10][3] = {{0, 0, 0}, {2, 5, 0}, {2, 5, 1}, {1, (int)pos[3], 0}, {1, (int)pos[4], 0}, {1, (int)pos[6], 0},
+                          {1, (int)pos[5], 0}, {2, 6, 0}, {2, 6, 1}, {1, (int)xref, 0}};
+    char datos[50];
+    for (int i = 0; i < 10; i++) {
+        const char b[5] = {(char)e[i][0], (char)(e[i][1] >> 16), (char)(e[i][1] >> 8), (char)e[i][1], (char)e[i][2]};
+        memcpy(datos + 5 * i, b, 5);
+    }
+    flujo(&t, 9, "/Type /XRef /Size 10 /W [1 3 1] /Root 1 0 R", datos, sizeof(datos));
+    poner(&t, "startxref\n%zu\n%%%%EOF\n", xref);
+    sale_verde(relleno ? "object streams grandes cambiados" : "object streams cambiados", &t);
+    for (int q = 0; q < N; q++) free(o[q].b);
+    free(aire.b);
+}
+
 int main(void) {
+    flujos_cambiados(0);
+    flujos_cambiados(40000);
     primera_libre(true);
     primera_libre(false);
     tabla_corrida(true);

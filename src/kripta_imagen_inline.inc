@@ -250,7 +250,7 @@ static bp_val *bp_inl_cs(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, const b
             memcpy(items, cs->u.arr.items, (size_t)cs->u.arr.len * sizeof(bp_val *));
             copia->u.arr.items = items;
             copia->u.arr.cap = cs->u.arr.len;
-            items[0] = bp_inl_nombre(arena, "Indexed");
+            if (!(items[0] = bp_inl_nombre(arena, "Indexed"))) return cs;
             if (cs->u.arr.len >= 2) {
                 bp_val *base = bp_resolve(doc, arena, cs->u.arr.items[1]);
                 if (base && base->type == BP_VAL_NAME) {
@@ -262,6 +262,42 @@ static bp_val *bp_inl_cs(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, const b
         }
     }
     return cs;
+}
+
+/* Copia en arena de v, de otra que se va a soltar. De lo que hay directamente en el diccionario, solo las claves que se miran y, de las
+ * listas, los primeros elementos: ninguna tiene más, y un espacio de color, cinco como mucho. Lo de dentro (paletas, funciones), entero. */
+#define BP_INL_CORTO 512 /* bytes de un diccionario que se lee en la arena, sin copia */
+#define BP_INL_LISTA_MAX 512
+#define BP_INL_ESPACIO_MAX 5
+static bp_val *bp_inl_copiar(bp_arena *arena, const bp_val *v, int prof, int lista_max) {
+    bp_val *c = v ? (bp_val *)bp_arena_alloc(arena, sizeof(*c)) : NULL;
+    if (!c) return NULL;
+    *c = *v;
+    if (v->type == BP_VAL_NAME || v->type == BP_VAL_STR) {
+        if (!(c->u.str.s = bp_arena_strdup(arena, v->u.str.s, v->u.str.len))) return NULL;
+    } else if (v->type == BP_VAL_ARRAY) {
+        const int n = v->u.arr.len < lista_max ? v->u.arr.len : lista_max;
+        c->u.arr.len = c->u.arr.cap = n;
+        if (!(c->u.arr.items = (bp_val **)bp_arena_alloc(arena, (size_t)(n ? n : 1) * sizeof(bp_val *)))) return NULL;
+        for (int i = 0; i < n; i++)
+            if (!(c->u.arr.items[i] = bp_inl_copiar(arena, v->u.arr.items[i], prof + 1, INT_MAX))) return NULL;
+    } else if (v->type == BP_VAL_DICT) {
+        int n = 0;
+        for (int i = 0; i < v->u.dict.len; i++) n += prof || bp_dic_de_pintar(v->u.dict.kvs[i].key);
+        c->u.dict.len = c->u.dict.cap = 0;
+        c->u.dict.orden = NULL;
+        if (!(c->u.dict.kvs = (bp_dict_kv *)bp_arena_alloc(arena, (size_t)(n ? n : 1) * sizeof(bp_dict_kv)))) return NULL;
+        for (int i = 0; c->u.dict.len < n; i++) {
+            const bp_dict_kv *q = &v->u.dict.kvs[i];
+            if (!prof && !bp_dic_de_pintar(q->key)) continue;
+            const bool espacio = !prof && (strcmp(q->key, "CS") == 0 || strcmp(q->key, "ColorSpace") == 0);
+            bp_dict_kv k = {bp_arena_strdup(arena, q->key, strlen(q->key)),
+                            bp_inl_copiar(arena, q->val, prof + 1, prof ? INT_MAX : espacio ? BP_INL_ESPACIO_MAX : BP_INL_LISTA_MAX)};
+            if (!k.key || !k.val) return NULL;
+            c->u.dict.kvs[c->u.dict.len++] = k;
+        }
+    }
+    return c;
 }
 
 /* Diccionario de la imagen con las claves completas y /ColorSpace resuelto. La última repetida gana, y las abreviadas van
@@ -391,7 +427,15 @@ static void bp_inline_image_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, b
     bp_val *dict = NULL;
     if (!db.roto && bp_inl_put(&db, ' ') && bp_inl_put(&db, '>') && bp_inl_put(&db, '>')) {
         size_t pos = 0;
-        dict = bp_inl_canon(doc, arena, rc, resources, bp_parse_obj_at(doc, arena, db.d, db.n, &pos));
+        if (db.n <= BP_INL_CORTO) {
+            dict = bp_inl_canon(doc, arena, rc, resources, bp_parse_obj_at(doc, arena, db.d, db.n, &pos));
+        } else {
+            bp_arena t; /* lo que no sirve para pintarla no se queda en la memoria de la página */
+            bp_arena_init(&t, 4096);
+            const bp_val *raw = bp_parse_obj_at(doc, &t, db.d, db.n, &pos);
+            dict = raw && raw->type == BP_VAL_DICT ? bp_inl_canon(doc, arena, rc, resources, bp_inl_copiar(arena, raw, 0, 0)) : NULL;
+            bp_arena_free(&t);
+        }
     }
     free(db.d);
     size_t n = 0;
@@ -415,7 +459,9 @@ static void bp_inline_image_op(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, b
         a70_reg *a70r = a70_tls;
         if (a70r) a70_direct_begin(a70r);
 #endif
-        bp_pintar_imagen(doc, arena, fc, resources, gs, &stm, surf, num_threads, depth, base_ctm, rc);
+        bp_mascara_imagen guardada;
+        if (!bp_ld_imagen(doc, arena, fc, resources, gs, &stm, surf, num_threads, depth, base_ctm, rc, &guardada))
+            bp_pintar_imagen(doc, arena, fc, resources, gs, &stm, surf, num_threads, depth, base_ctm, rc);
 #ifdef KRIPTA_A70
         if (a70r) a70_direct_end(a70r);
 #endif

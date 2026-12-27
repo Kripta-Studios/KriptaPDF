@@ -55,7 +55,9 @@ static inline HANDLE bp_abrir_lectura(const char *ruta) {
         h = CreateFileW(w, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
                         FILE_ATTRIBUTE_NORMAL, NULL);
     }
+    const DWORD e = GetLastError(); /* free puede cambiarlo */
     free(w);
+    SetLastError(e);
     return h;
 }
 /* Proyecta un fichero entero en memoria, solo para leer (NULL si no existe, está vacío o pasa de `tope`). */
@@ -135,12 +137,21 @@ typedef struct bp_arena_block {
 typedef struct bp_arena {
     bp_arena_block *head;
     size_t default_cap;
-    struct bp_lista_leida **listas; /* las listas de números leídas en ella, o NULL (kripta_listas_leidas.inc) */
+    size_t total; /* bytes de sus bloques */
+    struct bp_guiones_pagina *guiones; /* los patrones de guiones largos que hay en ella (bp_guiones_largos) */
+    struct bp_leidos *leidos; /* los objetos que ya se han leído en ella (kripta_objetos_grandes.inc) */
+    struct bp_arena *lee;     /* otra que dura más y donde se leen los objetos, o NULL si es en ella */
+    struct bp_arena *sueltos; /* con lee: donde van las lecturas que no se recuerdan, para que en esta no quede nada que dependa de ellas */
+    size_t leido;             /* bytes que se han leído en ella por ser la lee de otra */
 } bp_arena;
 
 static inline void bp_arena_init(bp_arena *a, size_t block_cap) {
     a->head = NULL;
-    a->listas = NULL;
+    a->leidos = NULL;
+    a->guiones = NULL;
+    a->lee = a->sueltos = NULL;
+    a->leido = 0;
+    a->total = 0;
     a->default_cap = block_cap ? block_cap : (64 * 1024);
 }
 
@@ -156,6 +167,7 @@ static inline void *bp_arena_alloc(bp_arena *a, size_t size) {
         b->used = 0;
         b->cap = cap;
         a->head = b;
+        a->total += cap;
     }
     void *p = b->data + b->used;
     b->used += size;
@@ -178,7 +190,9 @@ static inline void bp_arena_free(bp_arena *a) {
         b = next;
     }
     a->head = NULL;
-    a->listas = NULL;
+    a->leidos = NULL;
+    a->guiones = NULL;
+    a->total = 0;
 }
 
 /* ==================== Números ==================== */
@@ -210,6 +224,9 @@ static inline bp_mat bp_mat_mul(bp_mat m1, bp_mat m2) {
     return r;
 }
 
+/* ¿Tiene los ejes en los de la página, tal cual o girados un cuarto de vuelta? */
+static inline bool bp_mat_de_cuartos(bp_mat m) { return (m.b == 0.0 && m.c == 0.0) || (m.a == 0.0 && m.d == 0.0); }
+
 static inline void bp_mat_apply(bp_mat m, double x, double y, double *ox, double *oy) {
     *ox = m.a * x + m.c * y + m.e;
     *oy = m.b * x + m.d * y + m.f;
@@ -228,6 +245,39 @@ static inline bool bp_mat_invert(bp_mat m, bp_mat *inv) {
     /* con una matriz infinita, o casi singular, la inversa no es finita: tampoco hay inversa útil */
     return isfinite(inv->a) && isfinite(inv->b) && isfinite(inv->c) && isfinite(inv->d) && isfinite(inv->e) &&
            isfinite(inv->f);
+}
+
+/* s += n p q, con s en dos partes que no se solapan: n p q son enteros por un paso y por la matriz, y lo que se resta al ancla se
+ * anula casi entero. volatile: con las opciones del motor el compilador reordena las sumas, y clang cambia fma por un producto y una
+ * suma si la máquina no la tiene. */
+static inline void bp_pat_sumar(double s[2], double n, double p, double q) {
+    double (*volatile exacta)(double, double, double) = fma;
+    volatile double a = n * p, b = a * q, t = s[0] + b, v = t - s[0], r = t - v;
+    const double ea = exacta(n, p, -a), eb = exacta(a, q, -b);
+    volatile double u = s[0] - r, w = b - v;
+    s[0] = t;
+    s[1] += u + w + eb + ea * q;
+}
+
+/* La red de un mosaico es la misma desde cualquiera de sus celdas. Con el ancla a más de 2^40 celdas no quedan bits para contarlas:
+ * se lleva a la celda del origen de la superficie, en pasos enteros y sin perder los bits que tuviera. */
+static inline bp_mat bp_pat_acercar(bp_mat m, double xs, double ys) {
+    bp_mat inv;
+    if (!bp_mat_invert(m, &inv)) return m;
+    if (!(fmax(fabs(inv.e) / xs, fabs(inv.f) / ys) >= 1099511627776.0)) return m;
+    for (int k = 0; k < 4; k++) { /* el número de la celda se redondea: la primera vez se queda cerca */
+        const double i = floor(inv.e / xs), j = floor(inv.f / ys);
+        if (!(fabs(i) + fabs(j) >= 1.0)) break;
+        double e[2] = {m.e, 0.0}, f[2] = {m.f, 0.0};
+        bp_pat_sumar(e, i, xs, m.a);
+        bp_pat_sumar(e, j, ys, m.c);
+        bp_pat_sumar(f, i, xs, m.b);
+        bp_pat_sumar(f, j, ys, m.d);
+        m.e = e[0] + e[1];
+        m.f = f[0] + f[1];
+        if (!bp_mat_invert(m, &inv)) break;
+    }
+    return m;
 }
 
 static inline double bp_mat_scale(bp_mat m) {
@@ -382,7 +432,26 @@ typedef struct bp_page_tree_index {
     int *crop_ind;
     double (*crop_rects)[4];
     int crop_count;
+    bool sin_mem; /* falta algo por memoria: no vale, y se vuelve a intentar con la siguiente página */
 } bp_page_tree_index;
+
+/* Lo que lleva gastado una página de lo que puede descodificar y pintar. Cada bp_render_page y cada bp_extract_text llevan la
+ * suya (bp_cuenta_abrir): con varias a la vez en un documento, lo que gasta o repone una no cambia las demás. Con __atomic,
+ * porque los hilos que adelantan trabajo de la página (kripta_objstm_adelantado.inc) gastan de la misma. */
+typedef struct bp_cuenta {
+    int64_t dec_pagina;   /* bytes que ha dado bp_decode_stream (bp_dec_pagina) */
+    int64_t dec_imagenes; /* los de las imágenes Flate o sin comprimir, que llevan su propia cuenta */
+    int64_t dec_objstm;   /* los de los object streams: también los infla el explorador, que va por su lado (decode_objstm) */
+    int64_t dec_capas;    /* los que ha dado para decidir qué capas se ven (bp_oc_visible) */
+    int64_t pasos_capas;  /* y sus pasos */
+    int64_t pintura;      /* lo que queda de pintura de texto (bp_kf_gastar) */
+    int64_t sueltas;      /* letras que aún puede llenar una a una un patrón (bp_kf_sueltas) */
+    long pasos;           /* lo que queda para construir contornos caros (kf_glifo_de) */
+    long baratas;         /* y para los demás, y para probar si uno lo es */
+    uint32_t pagina;      /* la que dibuja, con un número distinto cada vez (bp_kf_pagina) */
+    uint32_t n_letras, cap_letras; /* las letras que ya ha pagado, en letras: tabla abierta, de quien abre la cuenta */
+    uint64_t *letras;
+} bp_cuenta;
 
 /* Resolved page handle */
 typedef struct bp_page_resolved {
@@ -422,8 +491,9 @@ typedef struct bp_surface {
     float *rgba;               /* Straight RGBA float [0..1], 4 floats per pixel (or premultiplied during group compositing) */
     bool premul;
     uint8_t *rgba8_direct;     /* Optional direct-to-RGBA8888 output (zero float surface for giant images on tiny RAM) */
-    float muestras;            /* muestras por píxel de la página en cada eje (0 equivale a 1) */
+    float muestras;            /* muestras por píxel de la página en cada eje (0 equivale a 1), o BP_MUESTRAS_HOJA */
 } bp_surface;
+#define BP_MUESTRAS_HOJA (-1.0f) /* una por píxel, como 0, y es una hoja directa (bp_form_hoja_directa) */
 
 /* Tramo de la fila y de la caja [x0, y0, x1, y1) en un vector de n píxeles de ancho w: la fila de la caja ampliada a
  * múltiplos de 64 píxeles desde el índice 0, sin lo que ya cubre el tramo de la fila anterior de la caja: [*a, *b),
@@ -446,11 +516,20 @@ static inline void bp_caja_tramo(size_t n, int w, const int caja[4], int y, size
  * n·p + d positiva hacia dentro, en píxeles. */
 typedef struct bp_recorte {
     double nx[4], ny[4], d[4];
+    bool junto; /* lo de dentro llega como mucho hasta él: su cobertura no se multiplica (bp_recorte_filas) */
 } bp_recorte;
+
+/* Un píxel de la orilla de un recorte: cuál es, lo que cubre el recorte de él y sitio para lo que haya en él. */
+typedef struct bp_recorte_px {
+    uint32_t i;
+    float c;
+    float antes[4];
+} bp_recorte_px;
 bool bp_recorte_de(const double caja[4], bp_mat m, bp_recorte *r);
 bool bp_recorte_de_caja(const double caja[4], bp_mat m, int w, int h, bp_recorte *r);
 void bp_recorte_columnas(const bp_recorte *r, int y0, int y1, int *x0, int *x1);
 void bp_recorte_filas(bp_surface *s, const bp_recorte *r, int x0, int x1, int y0, int y1);
+bp_recorte_px *bp_recorte_orilla(const bp_recorte *r, int w, int h, size_t *n);
 
 /* Las texturas u8 premultiplicadas de los formularios (bp_surface sin rgba y con premul) llevan detrás, si son pequeñas
  * (bp_tex_con_piramide), su pirámide de reducción: el nivel l + 1 mide ceil(w_l / 2) × ceil(h_l / 2) y cada texel es la
@@ -463,6 +542,50 @@ void bp_tex_piramide(uint8_t *tex, int w, int h);
 #define BP_FORM_AJENOS INT_MIN
 enum { BP_HER_VISTOS = 4096 }; /* formularios de los que se recuerda qué usan: 12 bits de bp_her_usa */
 
+/* De los presupuestos de una página, lo que gasta dibujar un formulario (bp_form_cuenta, en bp_render.c). */
+typedef struct bp_form_gasto {
+    int64_t grupos, heredados, smask, smask_tope, inl, patrones;
+    double guiones, trabajo;
+    int repetidos;
+} bp_form_gasto;
+
+/* De qué formularios ya dibujados directos en la página dependió una textura, y cuáles apunta ella (kripta_formulario_memo.inc). */
+typedef struct bp_form_memo {
+    unsigned id;     /* distinto en cada textura; 0: no depende de nada ni apunta nada */
+    int rep, tenia;  /* repeticiones que suma a las de la página, y cuántas había al empezar */
+    int8_t tope;     /* se miró si la página llegaba a BP_FORM_REPETICIONES: 1, no llegaba; 2, ya las tenía; 3, llegó a la mitad; 0, no se miró */
+    int n, nd, nu;   /* los formularios, y las texturas que dependen de la página: las que pasan a valer con ella y las que ya valían */
+    unsigned desde, hasta; /* si vale solo en una página, cuándo se dibujó (bp_memo_orden) */
+    int *lista;      /* de los formularios, número · 8 + (1: sin apuntar al empezar; 2: ya apuntado; 4: lo apunta); detrás, los id */
+} bp_form_memo;
+
+/* Lo que ha costado dibujar una textura con el estado heredado, sin lo de dentro (kripta_herencia_cuenta.inc). Los demás campos dicen cuál es,
+ * como en bp_form_cache_entry; clave, el resumen de la suya. */
+typedef struct bp_her_pago {
+    int num, recursos, w, h, contexto;
+    float muestras;
+    double bbox[4];
+    uint64_t clave;
+    int64_t coste;
+    uint64_t lista; /* el resumen de su lista, y cuántas tiene */
+    int n;
+} bp_her_pago;
+
+/* Las que se usaron al dibujar una textura, y ella al final. No cambia: la comparten la caché y las páginas que se están dibujando. */
+typedef struct bp_her_lista {
+    int usos, n;
+    bp_her_pago p[];
+} bp_her_lista;
+
+static inline bp_her_lista *bp_her_lista_coger(bp_her_lista *l) {
+    if (l) __atomic_add_fetch(&l->usos, 1, __ATOMIC_RELAXED);
+    return l;
+}
+
+static inline void bp_her_lista_soltar(bp_her_lista *l) {
+    if (l && __atomic_sub_fetch(&l->usos, 1, __ATOMIC_ACQ_REL) == 0) free(l);
+}
+
 typedef struct bp_form_cache_entry {
     int obj_num;
     int recursos;              /* el objeto de los /Resources que toma del contenido que lo llama; 0: no depende de ellos;
@@ -470,13 +593,30 @@ typedef struct bp_form_cache_entry {
     int w, h;
     float muestras;            /* las de la superficie del formulario (parte de la clave: lo que ven sus hijos) */
     int usos;                  /* quién la está leyendo (bp_form_cache_soltar); con alguno no se expulsa */
-    unsigned pagina;           /* la única página en la que vale (bp_cupo.pagina); 0: en todas */
+    int fuera;                 /* se dibujó mirando los recortes de quien la pinta: lo que daba bp_ib_fuera_recta, o 0 */
+    int contexto;              /* dónde se dibujó, si allí lo de dentro sale de otra forma (bp_form_contexto) */
+    int sin_bordes;            /* 1: se ha comprobado que no tiene bordes que componer aparte (con_bordes, en bp_render_form_xobject_ex);
+                                * 2: dentro de otra textura no se componen (BP_FORM_ALTO); 0: los tiene, o no se sabe */
+    int alto;                  /* niveles de formularios que tiene, con el suyo */
+    unsigned pagina;           /* la única página en la que vale (bp_cupo.pagina); 0: en todas las que cumplan memo */
+    struct bp_form_memo memo;
     int64_t rt_gasto;          /* de qué presupuesto de rellenos con trazo depende (bp_rt_gasto) */
     double bbox[4];
     uint8_t *clave;            /* lo que heredó el formulario al dibujarse (kripta_herencia.inc); n_clave 0 si nada */
     int n_clave;
-    uint8_t *rgba;             /* Premultiplied RGBA8 [0..255] (4x smaller than float32), con su pirámide */
+    uint8_t *rgba;             /* Premultiplied RGBA8 [0..255] (4x smaller than float32), con su pirámide;
+                                * NULL: se ha expulsado, y queda la ficha para dibujarla igual */
+    /* Lo que gastó la página que la dibujó, los formularios que salieron directos dentro, y cuándo fue (bp_form_reloj). Si aquello se
+     * descartó, lo debe: lo paga la primera vez que se vuelva a usar en esa página. */
+    unsigned de_pagina;
+    bool debe;
+    bp_form_gasto gasto;
+    uint64_t desde, hasta;
+    int *directos, n_directos;
+    bp_her_lista *lista;       /* o NULL, como en una ficha */
+    int8_t agotada;            /* 1: se dibujó con BP_HER_TRABAJO pasado; 0: sin pasar; -1: da igual */
 } bp_form_cache_entry;
+size_t bp_form_bytes(const bp_form_cache_entry *e); /* lo que ocupa llena, con su lista */
 
 /* Shading render cache entry (e.g. reused Type 5 mesh in SMask) */
 typedef struct bp_shading_cache_entry {
@@ -488,8 +628,20 @@ typedef struct bp_shading_cache_entry {
 } bp_shading_cache_entry;
 
 struct bp_kf_cache; /* fuentes del documento (src/kripta_fuentes.c) */
+struct bp_t3_cache;
+void bp_t3_cache_liberar(struct bp_t3_cache *c);
 void bp_kf_cache_liberar(struct bp_kf_cache *c);
 void bp_kf_cache_recortar(struct bp_kf_cache *c);
+
+#define BP_IMG_SITIOS 32
+#define BP_IMG_VISTAS 512
+
+/* La superficie float de una página (bp_lienzo_tomar). */
+typedef struct bp_lienzo {
+    float *px;
+    size_t cap;  /* píxeles que caben */
+    bool entero; /* aún no ha pasado por bp_memoria_partir (bp_lienzo_estrenar) */
+} bp_lienzo;
 
 struct bp_doc {
     const uint8_t *data;
@@ -514,7 +666,16 @@ struct bp_doc {
     int og_n;
     size_t og_bytes;
     pthread_mutex_t og_mu;
-    unsigned tabla; /* veces que se ha rehecho la tabla de referencias (kripta_reparar.inc) */
+
+    struct bp_img_guardada *ig[BP_IMG_SITIOS]; /* kripta_imagen_guardada.inc; todo, bajo ig_mu */
+    int ig_vistas[BP_IMG_VISTAS]; /* los objetos de las que ya se han pintado, o se van a pintar dos veces */
+    size_t ig_bytes;
+    uint64_t ig_veces, ig_aciertos;
+    pthread_mutex_t ig_mu;
+    pthread_cond_t adl_cv;
+    uint64_t adl_cogidas, adl_tiradas; /* con __atomic; las leídas por adelantado que se usan, y las que no */
+    uint64_t adl_vivos; /* bytes apartados para lo que nadie ha cogido aún; con __atomic */
+    int adl_hilos; /* los de kripta_imagen_adelantada.inc que aún leen del documento */
 
     bp_objstm_slot objstm_cache[BP_OBJSTM_CACHE_SLOTS];
     uint64_t objstm_tick;
@@ -526,7 +687,10 @@ struct bp_doc {
     bp_form_cache_entry *form_cache;
     int form_cache_len;
     int form_cache_cap;
+    size_t bordes_bytes; /* de kripta_formulario_bordes.inc, en todos los hilos */
     size_t form_cache_bytes;
+    unsigned form_dibujadas; /* texturas de formularios dibujadas, guardadas o no; solo lo leen las pruebas */
+    bool form_cache_amplia; /* se han tenido que rehacer texturas expulsadas: caben más (bp_form_hacer_sitio) */
 
     bp_shading_cache_entry *sh_cache;
     int sh_cache_len;
@@ -536,8 +700,8 @@ struct bp_doc {
      * (16), objetos que pinta (9), niveles (4) y lo que cuesta leerlo (12). 0 si no hay. */
     uint64_t her_usa[BP_HER_VISTOS];
 
-    float *lienzo;             /* superficie float que dejó la última página (bajo cache_mu), NULL si no hay */
-    size_t lienzo_px;          /* píxeles que caben en lienzo */
+    bp_lienzo lienzo;          /* el que dejó la última página (bajo cache_mu); px NULL si no hay */
+    struct bp_jb2_glob *jb2;   /* los /JBIG2Globals ya descodificados (bp_jbig2), bajo cache_mu; NULL si no hay */
 
     char *font_dir;            /* carpeta de fuentes del sistema pedida en bp_render_opts; NULL = la de siempre */
     int num_threads;
@@ -550,9 +714,9 @@ struct bp_doc {
     int oc_n_off;
     bool oc_hay, oc_activo;
     const bp_val *oc_intencion; /* /Intent de esa configuración, o NULL */
-    uint8_t *oc_memo;          /* por número de objeto: lo que dio bp_oc_vis (bits 0-1), bp_oc_ve (2-3) y bp_oc_estado (4-5) */
+    uint32_t *oc_memo;         /* por número de objeto: lo que dio bp_oc_vis (bits 0-1), bp_oc_ve (2-3) y bp_oc_estado (4-5), y más
+                                * (kripta_contenido_opcional.inc) */
     int oc_memo_n;
-    int64_t oc_pasos;          /* pasos de evaluación de visibilidad gastados en el documento */
     struct bp_kf_cache *kf;    /* caché de fuentes incrustadas (NULL hasta el primer uso) */
     unsigned grupos_pagina;    /* cuenta las páginas dibujadas, sin el 0 */
     struct kripta_icc *icc;    /* perfiles ICC ya leídos (kripta_icc.inc), con __atomic; se añaden bajo icc_mu */
@@ -561,15 +725,20 @@ struct bp_doc {
     int grupo_memo_n;
     uint64_t *rescate; /* por número de objeto, 1 + dónde está su última cabecera, o 0 (bp_rep_rescatar) */
     int rescate_n;
+    struct bp_rep_marcas *marcas; /* dónde están los endstream y los endobj (bp_rep_indice), con __atomic */
+    struct bp_rep_lista *vivos;   /* dónde empiezan los objetos sueltos (bp_rep_vivos), con __atomic */
+    uint64_t marcas_gasto;        /* bytes recorridos buscándolos sin el índice, con __atomic */
     bool abierto;   /* open_common ha acabado */
     bool rescatado; /* ya se ha buscado, con memoria para la tabla o sin ella */
     void *grupo_hojas;         /* por número de objeto: en qué clases de recurso (bits 0-3) no funde ni lleva otros debajo */
     int grupo_hojas_n;
+    struct bp_t3_cache *t3;    /* CharProcs descodificados (kripta_fuente_type3.inc), con cache_mu; NULL hasta el primero */
+    void *form_hojas;          /* por número de objeto: si un formulario es una hoja (bp_form_hoja_directa) */
+    int form_hojas_n;
     void *grupo_gs;            /* char * por número de objeto de un formulario: los nombres que pone con gs (bp_grupo_gs) */
     int grupo_gs_n;
     int pat_rechazados[4096];  /* patrones que el árbol de bp_mesh_pat.c no representa, por su número módulo 4096 */
-    int64_t dec_pagina;        /* bytes que ha dado bp_decode_stream en la página en curso (bp_dec_pagina) */
-    int64_t dec_imagenes;      /* los de las imágenes Flate o sin comprimir, que llevan su propia cuenta */
+    bp_cuenta cuenta;          /* la de quien no está dibujando ni leyendo una página: abrir, el índice, las anotaciones */
     /* Cifrado (kripta_cifrado.inc) */
     size_t cifra_tr;           /* posición + 1 del diccionario del tráiler más nuevo con /Encrypt; 0: no hay */
     struct bp_cifra *cifra;    /* no NULL: documento descifrado; data es entonces una copia propia en claro */
@@ -604,6 +773,29 @@ static inline uint32_t bp_caja_celda(float ancho, float alto) {
 }
 static inline float bp_caja_fila(float alto) { return BP_FIJOF(alto * 65535.0f); }
 static inline uint32_t bp_caja_parte(float ancho, float fila) { return (uint32_t)BP_SUMAF(0.5f, ancho, fila); }
+
+/* Suma a la fila las columnas [qa, qb) de una caja que va de x0 a x1 y toca [ix0, ix1); row[0] es la columna c0. Solo se
+ * calcula lo que ocupa de ancho en las dos de los extremos: en las de dentro es 1, y todas suman lo mismo. */
+static inline void bp_caja_sumar_fila(uint16_t *row, int c0, float x0, float x1, int ix0, int ix1, int qa, int qb, float wy) {
+    const uint32_t llena = bp_caja_parte(1.0f, wy);
+    int a = ix0 + ((float)ix0 < x0), b = ix1 - (x1 < (float)ix1);
+    if (a < qa) a = qa;
+    if (b > qb) b = qb;
+    for (int px = a; px < b; px++) {
+        const uint32_t sum = (uint32_t)row[px - c0] + llena;
+        row[px - c0] = sum > 65535u ? 65535u : (uint16_t)sum;
+    }
+    const int borde[2] = {ix0, ix1 - 1};
+    for (int i = 0; i < 2 && (i == 0 || borde[1] != borde[0]); i++) {
+        const int px = borde[i];
+        if (px < qa || px >= qb || (px >= a && px < b)) continue;
+        const float cx0 = (float)px, cx1 = cx0 + 1.0f;
+        const float ox = (x1 < cx1 ? x1 : cx1) - (x0 > cx0 ? x0 : cx0);
+        if (ox <= 0.0f) continue;
+        const uint32_t sum = (uint32_t)row[px - c0] + bp_caja_parte(ox, wy);
+        row[px - c0] = sum > 65535u ? 65535u : (uint16_t)sum;
+    }
+}
 
 /* ¿Es finito v? Mirando los bits del exponente: con -ffast-math isfinite() se da por cierto siempre. */
 static inline bool bp_finito(double v) {
@@ -727,6 +919,9 @@ static inline int bp_get_num_threads(const bp_doc *doc, const bp_render_opts *op
 /* bp_pdf.c */
 bp_val *bp_parse_obj_at(bp_doc *doc, bp_arena *arena, const uint8_t *buf, size_t len, size_t *pos);
 bp_val *bp_load_obj(bp_doc *doc, bp_arena *arena, int obj_num);
+/* ¿Se llega a stm desde el objeto num sin inflar nada? Es ese objeto, y no otro al que lleve, y su /Length tampoco está en un object
+ * stream: si no, leerlo lo paga la página cada vez. */
+bool bp_flujo_a_mano(bp_doc *doc, int num, const bp_val *stm);
 bp_val *bp_resolve(bp_doc *doc, bp_arena *arena, bp_val *v);
 /* Contenido opcional (kripta_contenido_opcional.inc): ¿es visible el OCG u OCMD v (sin resolver: una referencia o un
  * diccionario)? Siempre true si el documento no apaga ningún OCG. */
@@ -740,9 +935,34 @@ bool bp_read_rect(bp_doc *doc, bp_arena *arena, bp_val *arr, double out[4]);
 bool bp_read_matrix(bp_doc *doc, bp_arena *arena, bp_val *arr, bp_mat *out);
 /* malloc y calloc para superficies que se escriben enteras: en páginas grandes si se puede. */
 void *bp_malloc_grande(size_t n);
+/* malloc en páginas grandes si se puede, para lo que estrena un solo hilo: en macOS es malloc y nada más. */
+void *bp_malloc_paginas(size_t n);
 void *bp_calloc_grande(size_t n, size_t tam);
-float *bp_lienzo_tomar(bp_doc *doc, int w, int h, size_t *cap);
-void bp_lienzo_dejar(bp_doc *doc, float *p, size_t cap);
+/* Que varios hilos puedan estrenar esta memoria a la vez sin estorbarse (macOS). No toca el contenido. */
+void bp_memoria_partir(void *p, size_t n);
+/* Otro hilo pide al sistema las páginas de p, que se va a escribir entera (macOS). No toca el contenido; p tiene que seguir ahí
+ * hasta bp_estreno_acabar. */
+typedef struct bp_estreno { void *p; size_t n; pthread_t hilo; bool hay; } bp_estreno;
+void bp_estreno_empezar(bp_estreno *e, void *p, size_t n);
+void bp_estreno_acabar(bp_estreno *e);
+/* Memoria que se va a escribir entera, en páginas grandes si se puede (Linux con ARM). No toca el contenido. */
+void bp_memoria_entera(void *p, size_t n);
+/* Lo mismo, con las filas [y0, y1) de una imagen de ancho w y tam bytes por píxel. */
+static inline void bp_filas_partir(void *p, int w, int y0, int y1, size_t tam) {
+    if (y0 < y1) bp_memoria_partir((char *)p + (size_t)y0 * (size_t)w * tam, (size_t)(y1 - y0) * (size_t)w * tam);
+}
+/* n bytes a 0 que quizá no se toquen; se sueltan con el mismo n. Si son muchos, páginas nuevas del sistema: un calloc grande que
+ * reutiliza memoria la borra entera, en un hilo, aunque luego no se use. */
+void *bp_ceros_pedir(size_t n);
+void bp_ceros_soltar(void *p, size_t n);
+bool bp_lienzo_tomar(bp_doc *doc, int w, int h, bp_lienzo *l);
+void bp_lienzo_dejar(bp_doc *doc, const bp_lienzo *l);
+/* Antes de escribir en él: bp_memoria_partir, si falta. Una página que cabe en la lista del lienzo diferido no llega a tocarlo, y
+ * partirlo son cientos de llamadas al sistema. */
+static inline void bp_lienzo_estrenar(bp_lienzo *l) {
+    if (l->entero) bp_memoria_partir(l->px, l->cap * 4u * sizeof(float));
+    l->entero = false;
+}
 
 /* kripta_cifra.c: MD5, SHA-256/384/512, RC4 y AES-128/256 en CBC, para el manejador de seguridad estándar */
 typedef struct bp_cf_md5_ctx {
@@ -777,6 +997,15 @@ void bp_cf_aes_cbc_descifra(const bp_cf_aes *a, const uint8_t iv[16], uint8_t *d
  * orden de un píxel descodificado cada unidad); sale lo que quedó. */
 uint8_t *kripta_jbig2(const uint8_t *datos, size_t n, const uint8_t *globales, size_t n_glob, int w, int h,
                       int64_t *trabajo);
+/* Lo mismo, con los /JBIG2Globals ya descodificados de otra imagen del documento (usar), o dejándolos en *guardar. */
+struct kripta_jbig2_glob;
+uint8_t *kripta_jbig2_g(const uint8_t *datos, size_t n, const uint8_t *globales, size_t n_glob, int w, int h, int64_t *trabajo,
+                        const struct kripta_jbig2_glob *usar, struct kripta_jbig2_glob **guardar);
+bool kripta_jbig2_glob_vale(const struct kripta_jbig2_glob *g, int64_t trabajo);
+size_t kripta_jbig2_glob_bytes(const struct kripta_jbig2_glob *g);
+void kripta_jbig2_glob_soltar(struct kripta_jbig2_glob *g);
+/* bp_stream.c: suelta los /JBIG2Globals guardados del documento. */
+void bp_jb2_vaciar(bp_doc *doc);
 
 /* kripta_jpx.c: una imagen JPXDecode, en muestras de 8 bits. */
 typedef struct kripta_jpx_op {
@@ -799,10 +1028,42 @@ typedef struct kripta_jpx_img {
 } kripta_jpx_img;
 bool kripta_jpx(const uint8_t *datos, size_t n, const kripta_jpx_op *op, int64_t *trabajo, kripta_jpx_img *img);
 
+/* kripta_pila.c: hace f(arg) y espera; si al hilo le quedan menos de minimo bytes de pila, en otro que tiene de sobra. Dibujar y
+ * sacar texto entran en formularios dentro de formularios; lo demás, solo en objetos dentro de objetos. */
+#define BP_PILA_DIBUJO ((size_t)5 << 20)
+#define BP_PILA_OBJETOS ((size_t)384 << 10)
+void bp_con_pila(size_t minimo, void *(*f)(void *), void *arg);
+
 /* bp_stream.c */
 uint8_t *bp_decode_stream(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, size_t *out_len);
 int bp_flate_decompress(const uint8_t *src, size_t src_len, uint8_t **dst_out, size_t *dst_len_out, size_t tope);
 void bp_dec_pagina(bp_doc *doc);
+/* La página ya no puede descodificar más: lo que lea desde ahora puede faltar, y no se recuerda para las demás. Lo que se guarda para
+ * todo el documento (fuentes, perfiles ICC) se lee con una cuenta aparte, que da siempre lo mismo, y después se le cobra. */
+bool bp_dec_agotada(bp_doc *doc);
+/* Cobra a la página los n bytes que daría descodificar otra vez un flujo que ya está guardado. false, sin cobrar nada, si puede
+ * que no le quepan: entonces hay que descodificarlo. */
+bool bp_dec_repetir(bp_doc *doc, size_t n);
+void bp_dec_cobrar(bp_doc *doc, const bp_cuenta *aparte);
+/* Como bp_dec_agotada, contando también las imágenes, que tienen su propio tope. */
+bool bp_dec_a_medias(bp_doc *doc);
+/* El dec_pagina con que empieza una cuenta aparte que puede dar puede bytes. */
+int64_t bp_dec_para(const bp_doc *doc, int64_t puede);
+/* La cuenta de la página en la que trabaja este hilo, o NULL. La abre quien empieza la página, con una suya a cero, y al acabar
+ * deja la que había; un hilo que trabaja para ella pone la de quien lo creó. */
+extern _Thread_local bp_cuenta *bp_cuenta_hilo;
+
+/* Para lo que se mira por si acaso, que no ha de gastar en lo que quizá no se use: desde bp_leer_leido, este hilo solo lee lo que no
+ * pide inflar un object stream ni buscar por el fichero, y no deja apuntado nada fuera de su arena. bp_leer_todo vuelve a lo de
+ * siempre; si da false, faltaba algo y lo leído no vale. No se anidan. */
+void bp_leer_leido(void);
+bool bp_leer_todo(void);
+static inline bp_cuenta *bp_cuenta_abrir(bp_cuenta *c) {
+    bp_cuenta *antes = bp_cuenta_hilo;
+    bp_cuenta_hilo = c;
+    return antes;
+}
+static inline bp_cuenta *bp_cuenta_de(bp_doc *doc) { return bp_cuenta_hilo ? bp_cuenta_hilo : &doc->cuenta; }
 /* El principio de un flujo (kripta_flujo_inicio.inc). */
 typedef struct bp_inicio bp_inicio;
 bp_inicio *bp_inicio_abrir(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, size_t minimo);
@@ -811,6 +1072,9 @@ const uint8_t *bp_inicio_datos(const bp_inicio *h, size_t *len);
 uint8_t *bp_inicio_cerrar(bp_doc *doc, bp_inicio *h, size_t *len);
 
 typedef struct bp_flate_stream bp_flate_stream;
+/* Los len bytes de zlib que hay en off del documento, de una pasada; false si no están enteros y bien o no caben en tope bytes: entonces
+ * hay que leerlos con bp_flate_stream, que da lo que haya. */
+bool bp_flate_doc(bp_doc *doc, size_t off, size_t len, uint8_t **dst_out, size_t *dst_len_out, size_t tope);
 bp_flate_stream *bp_flate_stream_open(bp_doc *doc, size_t off, size_t len);
 int64_t bp_flate_stream_read(bp_flate_stream *fs, uint8_t *dst, size_t dst_cap, bool *eof_out);
 void bp_flate_stream_close(bp_flate_stream *fs);
@@ -823,12 +1087,52 @@ typedef enum bp_mascara_imagen { BP_IM_SIN_MASCARA, BP_IM_FORMA, BP_IM_ALFA } bp
 int bp_render_image_xobject_fill(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
                                  bp_mat ctm, float alpha, bp_blend_mode bm,
                                  bp_surface *surf, int num_threads, const float *fill_rgb, bp_mascara_imagen *mascara,
-                                 const int *caja);
+                                 const int *caja, const uint8_t *dentro);
+/* Una imagen recta de menos de un píxel de alto o de ancho puede no tener dentro el centro de ninguno, y por centros no se vería: una
+ * raya hecha con una imagen, o con muchas en fila, estaría o no según dónde caiga. Da la matriz con la que llena la fila o la
+ * columna en la que está su mitad. La que tiene un centro dentro se queda como está, y la que no pinta del todo, también: es una
+ * tira de una imagen mayor, y juntas en la misma fila pesarían varias veces. Por lo mismo, solo para las que se pintan opacas y
+ * miden un píxel o más a lo largo. Tampoco la que cae en una fila que ya han pintado las tiras anteriores de su figura. */
+typedef struct bp_tiras {
+    bool hay;                  /* desde la última imagen opaca nada ha pintado encima, ni ha cambiado el recorte */
+    int nivel;                 /* q sin cerrar desde lo último que hizo olvidar: por debajo, un Q puede deshacer un W */
+    bp_mat ultima;             /* esa imagen */
+    double caja[4];            /* la suya, si es una tira que pinta todo lo que ocupa; si no, a cero */
+    double previa[4], tramo[4]; /* la de la anterior a ella, y la de las tiras seguidas que acaban en esa */
+} bp_tiras;
+static inline void bp_tiras_olvidar(bp_tiras *t) { t->hay = false, t->nivel = 0; }
+bp_mat bp_imagen_fina(bp_doc *doc, bp_arena *arena, const bp_val *img_stm, bp_mat ctm, bp_tiras *tiras);
+/* Las imágenes que salen varias veces (kripta_imagen_guardada.inc). */
+struct bp_adelanto *bp_adelanto_empezar(bp_doc *doc, bp_arena *arena, const uint8_t *s, size_t n, const bp_val *res, int hilos,
+                                        struct bp_adelanto **antes);
+void bp_adelanto_acabar(struct bp_adelanto *a, struct bp_adelanto *antes);
+void bp_adelanto_esperar(bp_doc *doc); /* a que nadie lea del documento */
+void bp_img_vaciar(bp_doc *doc);
+/* ¿Se lee a trozos, sin decodificarla entera (bp_render_giant_streaming)? */
+bool bp_imagen_a_trozos(bp_doc *doc, bp_arena *arena, const bp_val *img_stm);
+/* kripta_ventana.inc: la matriz con que la página entera pinta lo que en su ventana surf va con ctm, y dónde empieza surf en ella. */
+bool bp_vt_pagina(const bp_surface *surf, bp_mat *ctm, int *x, int *y);
+
+/* bp_render_image_xobject_fill en dos partes: la imagen leída y preparada, y sus filas, que se pueden pintar en cualquier orden y desde
+ * varios hilos, cada uno con bp_imagen_plan_memoria float de trabajo. NULL con *cabe si no pinta nada; sin él, si no se puede, y si se
+ * ve por su diccionario que no cabe en queda bytes, sin leerla. */
+typedef struct bp_imagen_plan bp_imagen_plan;
+bp_imagen_plan *bp_imagen_diferir(bp_doc *doc, bp_arena *arena, const bp_val *img_stm, bp_mat ctm, float alpha, bp_blend_mode bm,
+                                  bp_surface *surf, int num_threads, const float *fill_rgb, bp_mascara_imagen *mascara,
+                                  const int *caja, size_t queda, bool *cabe);
+size_t bp_imagen_plan_bytes(const bp_imagen_plan *p);
+size_t bp_imagen_plan_memoria(const bp_imagen_plan *p);
+void bp_imagen_plan_caja(const bp_imagen_plan *p, int caja[4]);
+void bp_imagen_plan_filas(const bp_imagen_plan *p, bp_surface *surf, float *mem, int y0, int y1);
+void bp_imagen_plan_liberar(bp_imagen_plan *p);
+/* Deja de él lo que cae en caja; false si no queda nada. */
+bool bp_imagen_plan_cortar(bp_imagen_plan *p, const int caja[4]);
 
 /* bp_ps.c */
 typedef struct bp_ps_func bp_ps_func;
 bp_ps_func *bp_func_compile(bp_doc *doc, bp_arena *arena, bp_val *func_val);
 void bp_func_free(bp_ps_func *fn);
+size_t bp_func_bytes(const bp_ps_func *fn); /* lo que ocupa, más o menos */
 int bp_func_entradas(const bp_ps_func *fn); /* pares de /Domain */
 void bp_func_dominio(const bp_ps_func *fn, double d[2]); /* el primero: fuera de él, la función vale lo que en el borde */
 void bp_func_eval(const bp_ps_func *fn, const double *in, int n_in, double *out, int n_out);
@@ -849,11 +1153,12 @@ int bp_render_shading_type1(bp_doc *doc, bp_arena *arena, const bp_val *sh_dict,
                             bp_mat ctm, const uint8_t *clip_mask, int clip_w, int clip_h,
                             float alpha, bp_blend_mode bm, bp_surface *surf, int num_threads);
 
-/* kripta_cal.c: CalGray, CalRGB e ICCBased con un perfil de matriz o de gris */
+/* kripta_cal.c: CalGray, CalRGB e ICCBased con un perfil de matriz, de gris o de tablas */
 typedef struct kripta_cal {
     bool hay, gris;
     float gamma[3], m[3][3];
     const float *curva[3]; /* las de un perfil ICC, que viven con el documento; NULL: con gamma */
+    const struct kripta_icc_tablas *tablas; /* las de un perfil ICC, igual; NULL: con curvas y matriz */
 } kripta_cal;
 void kripta_cal_leer(bp_doc *doc, bp_arena *arena, const bp_val *cs, kripta_cal *cal); /* cs ya resuelto */
 /* El color del perfil de cs, un ICCBased ya resuelto; NULL si hay que tratarlo como el espacio de dispositivo de sus
@@ -864,15 +1169,24 @@ void kripta_cal_rgb(const kripta_cal *cal, float rgb[3]); /* entran sus componen
 /* Lo mismo con las dos curvas en tablas, para las muestras de una imagen: a menos de una décima de nivel de 8 bits. */
 typedef struct kripta_cal_tabla kripta_cal_tabla;
 kripta_cal_tabla *kripta_cal_tabla_nueva(const kripta_cal *cal); /* con free; NULL sin memoria */
+size_t kripta_cal_tabla_bytes(const kripta_cal_tabla *t);
 void kripta_cal_tabla_rgb(const kripta_cal_tabla *t, float rgb[3]);
+void kripta_cal_tabla_de8(const kripta_cal_tabla *t, unsigned r, unsigned g, unsigned b, float rgb[3]); /* con perfil de tablas, muestras de 8 bits */
+/* Los dos pasos de la anterior si no es de grises: la curva de cada componente y, de las tres, el color. */
+float kripta_cal_tabla_lineal(const kripta_cal_tabla *t, int c, float v);
+void kripta_cal_tabla_de_lineal(const kripta_cal_tabla *t, const float v[3], float rgb[3]);
+enum { BP_CAL_TRAMOS = 4096 };
+const float *kripta_cal_tabla_srgb(const kripta_cal_tabla *t); /* la segunda curva, en BP_CAL_TRAMOS + 2 valores */
 
 /* kripta_axial.c */
 bool kripta_axial_entradas(const double coords[4], bp_mat ctm, const uint8_t *clip_mask, int w, int y0, int y1,
                            int entradas, bool *usa);
 
 /* bp_mesh_pat.c */
+void bp_sumar_veces(double v[3], const double d[3], int n);
+/* viva: caja [x0, y0, x1, y1) con todos los píxeles vivos de clip_mask, o NULL. */
 int bp_render_shading_type2_3(bp_doc *doc, bp_arena *arena, const bp_val *sh_dict,
-                              bp_mat ctm, const uint8_t *clip_mask,
+                              bp_mat ctm, const uint8_t *clip_mask, const int *viva,
                               float alpha, bp_blend_mode bm, bp_surface *surf, int num_threads);
 int bp_render_shading_type5(bp_doc *doc, bp_arena *arena, const bp_val *sh_stm,
                             bp_mat ctm, const uint8_t *clip_mask,
@@ -886,6 +1200,13 @@ int bp_render_shading_type5_rgba8(bp_doc *doc, bp_arena *arena, const bp_val *sh
 /* Relleno con el patrón de mosaico pat_stm, con el árbol de sus celdas; color es el de un patrón incoloro. 0 si pintó
  * (o no hay nada que pintar), 1 si el árbol no puede representar la celda (kripta_patron_mosaico.inc) y -1 si el patrón
  * no vale. */
+/* Un relleno con patrón en una ventana de la página (kripta_ventana.inc): su caja con la página entera, en píxeles de la ventana, y la
+ * esquina de la página. NULL si no la hay o no se sabe. */
+typedef struct bp_pat_pagina {
+    double x0, y0, x1, y1, ex, ey;
+} bp_pat_pagina;
+extern _Thread_local const bp_pat_pagina *bp_pat_entera;
+
 int bp_render_tiling_pattern_fill(bp_doc *doc, bp_arena *arena, const bp_val *pat_stm, const float color[3],
                                   bp_mat page_ctm, bp_mat fill_ctm,
                                   double rx0, double ry0, double rx1, double ry1,
@@ -916,8 +1237,25 @@ typedef struct bp_path {
     int sub_len, sub_cap;
     double cur_x, cur_y;
     bool has_cur;
+    bool falta;        /* se le ha quitado un rectángulo porque cae lejos de la superficie */
     bool por_aplanar;  /* de sus curvas (curvas) solo está el punto de partida: bp_path_asentar */
+    bool resumida;     /* alguna curva tiene menos puntos porque no se ve entera (bp_vista) */
+    bool curva_fuera;  /* alguna curva pasa por la página entera, y en la ventana que se pinta no se ve entera (bp_curva_en_pagina) */
+    bool ondula;       /* alguna curva sube y baja en la superficie: resumida, puede tener menos vueltas (bp_c1_misma_regla) */
+    int faltan_cajas;  /* las que no se han añadido porque no se ven, y en la página entera sí se verían, y su huella */
+    uint64_t cajas_sin_ver;
+    double cajas_borde[5]; /* si faltan, en píxeles y dentro de la página entera: lo que las abarca y la suma de sus altos (bp_rs_encajar) */
+    bool caja_cierra;  /* solo falta una, y en la página entera la pinta K0, que cierra el lote de recortes: menuda, o en el borde */
+    /* Lo que ha escrito el contenido hasta el punto sello_pts y el subtrayecto sello_subs: las curvas que asoman, por sus puntos de
+     * control, porque sus vértices dependen de la vista (bp_path_sello). Lo de detrás está en pts y subs. */
+    uint64_t sello;
+    int sello_pts, sello_subs;
     bp_curvas *curvas; /* dónde las anota el intérprete (NULL: no se anotan) */
+    /* La última caja que el intérprete no ha añadido porque no se ve, mientras sea lo último del trazado: el punto actual que deja,
+     * y los puntos y las cajas que había (bp_oculta_antes_op). */
+    double oculta_x, oculta_y;
+    int oculta_puntos, oculta_cajas;
+    bool oculta;
 } bp_path;
 
 void bp_path_init(bp_path *p);
@@ -933,6 +1271,8 @@ bool bp_path_grow_subs(bp_path *p, int extra);
 typedef struct bp_vista {
     bp_mat ctm;
     double x0, y0, x1, y1;
+    double borde; /* lo que de su margen es del trazo: con otro grosor, la caja sería otra */
+    bool entera;  /* aun así, con todos sus vértices (guiones) */
 } bp_vista;
 /* Puntos de control de una ruta del contenido que es solo `m` y hasta BP_CURVAS_MAX Bézier seguidas: P0 y tres por
  * curva, en unidades de usuario. El intérprete no las aplana hasta que alguien necesita los vértices: un recorte que
@@ -971,6 +1311,28 @@ double bp_path_cubic_area(bp_path *p, double x1, double y1, double x2, double y2
 /* Tope de tramos por cúbica en bp_path_cubic. */
 #define BP_CUBICA_MAX_TRAMOS 1024
 
+static inline uint64_t bp_huella(uint64_t f, const void *p, size_t n) {
+    uint64_t v;
+    for (size_t i = 0; i + 8 <= n; i += 8) {
+        memcpy(&v, (const uint8_t *)p + i, 8);
+        f = (f ^ v) * 0x9E3779B97F4A7C15u;
+        f ^= f >> 32;
+    }
+    return f;
+}
+
+/* Huella de lo que ha escrito el contenido en p, ya asentada: no depende de la vista con la que se han aplanado sus curvas. Dos con la
+ * misma, y la misma matriz, cubren lo mismo de la superficie. */
+static inline uint64_t bp_path_sello(const bp_path *p) {
+    const int n = p->pt_len - p->sello_pts;
+    uint64_t f = bp_huella(p->sello ^ (uint64_t)n, p->pts + p->sello_pts, (size_t)n * sizeof(bp_pt));
+    for (int k = p->sello_subs > 0 ? p->sello_subs - 1 : 0; k < p->sub_len; k++) { /* desde el que estaba abierto */
+        const uint64_t s[1] = {(uint64_t)(k < p->sello_subs ? 0 : p->subs[k].start - p->sello_pts + 1) << 1 | BP_SUB_CLOSED(&p->subs[k])};
+        f = bp_huella(f, s, sizeof(s));
+    }
+    return f;
+}
+
 static inline void bp_path_move(bp_path *p, double x, double y) {
     bp_path_asentar(p);
     if (p->sub_len > 0) {
@@ -981,6 +1343,7 @@ static inline void bp_path_move(bp_path *p, double x, double y) {
             p->cur_x = x;
             p->cur_y = y;
             p->has_cur = true;
+            p->oculta = false;
             return;
         }
     }
@@ -1018,7 +1381,7 @@ static inline void bp_path_line(bp_path *p, double x, double y) {
 static inline void bp_path_close(bp_path *p) {
     if (p->sub_len == 0) return;
     bp_subpath *sub = &p->subs[p->sub_len - 1];
-    if (BP_SUB_COUNT(sub) > 0) {
+    if (BP_SUB_COUNT(sub) > 0 && !BP_SUB_CLOSED(sub)) { /* cerrado ya, el punto actual es el que dejó */
         sub->count_closed |= BP_SUB_CLOSED_BIT;
         p->cur_x = p->pts[sub->start].x;
         p->cur_y = p->pts[sub->start].y;
@@ -1189,11 +1552,16 @@ void bp_blend_rgb(bp_blend_mode bm, float br, float bg, float bb,
                   float sr, float sg, float sb, float *or_, float *og, float *ob);
 void bp_composite_pixel(bp_surface *surf, int idx, float sr, float sg, float sb, float sa, bp_blend_mode bm);
 void bp_componer_fila(float *d, int n, const float *rgba, float alpha);
+/* fn con cada una de las n tareas de base (como mucho 64), a la vez. */
+void bp_lanzar(void *(*fn)(void *), void *base, size_t tam, int n);
 void bp_composite_surface(bp_surface *dst, const bp_surface *src, const float *smask_lum,
                           float group_alpha, bp_blend_mode bm, int num_threads);
 void bp_composite_surface_offset(bp_surface *dst, const bp_surface *src, int dx0, int dy0,
                                  const float *smask_lum, float group_alpha,
                                  bp_blend_mode bm, int num_threads);
+/* Lo mismo con un recorte, clip (NULL: ninguno), del tamaño de dst, además de smask_lum. */
+void bp_composite_surface_recorte(bp_surface *dst, const bp_surface *src, int dx0, int dy0, const float *smask_lum,
+                                  const uint8_t *clip, float group_alpha, bp_blend_mode bm, int num_threads);
 void bp_composite_surface_affine(bp_surface *dst, const bp_surface *src,
                                  bp_mat src_to_dst, const float *smask_lum,
                                  float alpha, bp_blend_mode bm, int num_threads);
@@ -1201,6 +1569,21 @@ void bp_composite_surface_affine(bp_surface *dst, const bp_surface *src,
  * cambian y de src y smask_lum solo se leen los de la caja. */
 void bp_composite_surface_caja(bp_surface *dst, const bp_surface *src, const int caja[4], const float *smask_lum,
                                float group_alpha, bp_blend_mode bm, int num_threads);
+
+/* Una imagen con recorte: se pinta en una capa transparente, con alfa 1 y en modo Normal, y la capa va a la superficie con el
+ * recorte, el alfa y el modo del estado gráfico. Cada píxel de la imagen se pinta una vez, así que basta con un trozo de la capa. */
+#define BP_CAPA_TROZO 512
+typedef struct bp_capa {
+    const uint8_t *clip; /* w x h de la superficie */
+    float alpha;
+    bp_blend_mode bm;
+} bp_capa;
+/* Los n píxeles (hasta BP_CAPA_TROZO) de fila, un trozo de la capa, sobre los de surf desde el i. */
+void bp_capa_componer(bp_surface *surf, int i, int n, const float *fila, const bp_capa *capa);
+/* bp_render_image_xobject_fill así, sobre una superficie en float. */
+int bp_render_image_xobject_capa(bp_doc *doc, bp_arena *arena, const bp_val *img_stm, bp_mat ctm, const bp_capa *capa,
+                                 bp_surface *surf, int num_threads, const float *fill_rgb, bp_mascara_imagen *mascara,
+                                 const int *caja, const uint8_t *dentro);
 
 /* Rasterizers */
 void bp_rast_fill_path(const bp_path *path, bp_mat ctm, bool even_odd,
@@ -1223,6 +1606,13 @@ bool bp_rast_recorte_caja(const bp_path *path, bp_mat ctm, int w, int h, int caj
  * escrita). Con 0, o con 1 y aplicar, la caja pasa a ser la de lo que puede quedar vivo. */
 int bp_rast_clip_caja(const bp_path *path, bp_mat ctm, bool even_odd, uint8_t *mask, int w, int h, int caja[4],
                       bool aplicar);
+/* Qué hay en una máscara de recorte guardada (kripta_mascaras_recorte.inc y bp_c1_sobre_fija). */
+typedef struct bp_c1_fija {
+    enum { BP_FIJA_ROTA, BP_FIJA_PENDIENTE, BP_FIJA_HECHA } estado; /* ROTA: no se sabe qué hay en la máscara */
+    int caja[4]; /* HECHA: la de lo vivo */
+} bp_c1_fija;
+/* Lo que hace bp_rast_clip_caja con caja al recortar, sin máscara. Donde no aplica, la deja igual. */
+void bp_rast_clip_queda(const bp_path *path, bp_mat ctm, bool even_odd, int w, int h, int caja[4]);
 #if defined(KRIPTA_C1)
 #include "kripta_recortes_lote.h" /* lote de recortes y rellenos */
 #endif
@@ -1273,23 +1663,49 @@ bool bp_a70_stroke_band(const bp_path *path, bp_mat ctm,
                         float r, float g, float b, float a, bp_blend_mode bm,
                         const uint8_t *clip_mask, bp_surface *surf, int band_y0, int band_y1,
                         bool check_only, double *half_w_out);
+/* Un trazo enorme que se queda con su ruta y se pinta por bandas en otros hilos (bp_rast.c). */
+typedef struct bp_trazo_cedido bp_trazo_cedido;
+bp_trazo_cedido *bp_trazo_ceder(bp_path *path, bp_mat ctm, double line_width, int line_cap, int line_join, double miter_limit,
+                                float r, float g, float b, float a, const uint8_t *clip_mask, bp_surface *surf, int bandas,
+                                int hilos);
+void bp_trazo_cedido_pintar(const bp_trazo_cedido *t, int banda);
+void bp_trazo_cedido_soltar(bp_trazo_cedido *t);
 /* LD1: piezas por franjas de la lista de dibujo de BG1 (kripta_lienzo.inc).
  * bp_ld_relleno_preparar decide, sin pintar, lo que haría bp_rast_fill_path con estos argumentos: si
  * iría por la ruta estándar con una banda de aristas, copia el path y devuelve el relleno (y en *x0, *x1
  * las columnas a las que puede llegar); si no pintaría nada, NULL con *nada = true; si iría por otra
- * ruta (polígono de un píxel, 1000 subpaths o más, path caro (KR), bandas de aristas) o falta memoria, NULL. */
+ * ruta (polígono de un píxel: bp_rast_un_pixel; 1000 subpaths o más, path caro (KR), bandas de aristas) o falta memoria, NULL. */
 typedef struct bp_ld_relleno bp_ld_relleno;
+int bp_rast_un_pixel(const bp_path *path, bp_mat ctm, int w, int h, int *px, int *py, float *cov);
 bp_ld_relleno *bp_ld_relleno_preparar(const bp_path *path, bp_mat ctm, bool even_odd,
                                       float r, float g, float b, float a, bp_blend_mode bm,
                                       int w, int h, int num_threads, int *x0, int *x1, bool *nada);
+bool bp_ld_relleno_blanco(const bp_ld_relleno *f);
 /* Las aristas (una vez, en cualquier hilo) y las filas [*y0, *y1) a las que llega el relleno. */
 void bp_ld_relleno_aristas(bp_ld_relleno *f, int *y0, int *y1);
 /* El relleno, solo en las filas [Y0, Y1) de surf (la superficie o una vista con sus coordenadas). */
-void bp_ld_relleno_filas(const bp_ld_relleno *f, bp_surface *surf, int Y0, int Y1);
+void bp_ld_relleno_filas(const bp_ld_relleno *f, bp_surface *surf, const uint8_t *clip_mask, int Y0, int Y1);
+/* Un recorte por franjas: sus aristas, una vez, y lo que bp_rast_clip_filas deja en las filas [Y0, Y1) de mask (la máscara de
+ * w columnas, o una vista con sus coordenadas). bp_ld_borde_crear da NULL sin memoria. */
+typedef struct bp_ld_borde bp_ld_borde;
+bp_ld_borde *bp_ld_borde_crear(const bp_path *path, bp_mat ctm, bool even_odd, int w, int h);
+void bp_ld_borde_filas(const bp_ld_borde *b, uint8_t *mask, int Y0, int Y1);
+void bp_ld_borde_liberar(bp_ld_borde *b);
 void bp_ld_relleno_liberar(bp_ld_relleno *f);
-void bp_ld_componer_filas(bp_surface *dst, const bp_surface *src, int dx0, int dy0, float alpha, bp_blend_mode bm,
+void bp_ld_componer_filas(bp_surface *dst, const bp_surface *src, int dx0, int dy0, const float *lum, const uint8_t *clip,
+                          float alpha, bp_blend_mode bm,
                           int r0, int r1, int c0, int c1);
 #endif /* A70 */
+/* bp_rast_stroke_path en dos partes (kripta_trazo_diferido.inc): el trazo preparado, y sus filas, que se pueden pintar en cualquier
+ * orden y desde varios hilos. NULL con *cabe si no pinta nada; sin él, si no se puede. bp_trazo_plan_filas da false sin memoria. */
+typedef struct bp_trazo_plan bp_trazo_plan;
+bp_trazo_plan *bp_trazo_diferir(const bp_path *path, bp_mat ctm, double line_width, int line_cap, int line_join, double miter_limit,
+                                const double *dash_arr, int dash_len, double dash_phase, const bp_guiones_largo *largo, float r, float g,
+                                float b, float a, bp_blend_mode bm, bp_surface *surf, int num_threads, bool *cabe);
+void bp_trazo_plan_caja(const bp_trazo_plan *p, int caja[4]);
+size_t bp_trazo_plan_bytes(const bp_trazo_plan *p);
+bool bp_trazo_plan_filas(const bp_trazo_plan *p, bp_surface *surf, const uint8_t *clip_mask, int y0, int y1);
+void bp_trazo_plan_liberar(bp_trazo_plan *p);
 /* bp_render.c */
 int bp_exec_content_stream(bp_doc *doc, bp_arena *arena,
                            const uint8_t *stream_data, size_t stream_len,
@@ -1323,4 +1739,7 @@ void bp_fijo_comp_surf_filas(bp_surface *dst, const bp_surface *src, const float
 void *bp_fijo_explorar_ini(bp_doc *doc, const bp_val *resources, int num_threads);
 void bp_fijo_explorar_fin(void *ex);
 #endif
+/* Bytes que puede guardar la lista de dibujo de una página (kripta_lienzo.inc). */
+extern size_t bp_ld_copias_max;
+
 #endif /* BP_INTERNAL_H */

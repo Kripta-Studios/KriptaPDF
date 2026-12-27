@@ -107,8 +107,8 @@ static void bp_rt_fila(float *k, float *fs, int tramo[2], const float *b, const 
 }
 
 /* Prepara en t el trazo de path sobre lo que hay en surf. false si no pinta nada o no cabe.
- * En surf ya tiene que estar pintado todo lo anterior. En B, B*, b y b* lo asegura quien los despacha: no están entre los
- * operadores que pueden esperar con el lienzo pendiente (bp_bg1_diferible), con trazos en su lote (bp_op_inocuo) ni con el
+ * En surf ya tiene que estar pintado todo lo anterior. Con el lienzo pendiente lo hace bp_relleno_trazo. Lo demás, en B, B*, b y b*, lo
+ * asegura quien los despacha: no están entre los operadores que pueden esperar con trazos en su lote (bp_op_inocuo) ni con el
  * lote de recortes abierto (bp_c1_op_diferible), cierran la racha de puntos y piezas (bp_puntos_antes_op) y, con A70,
  * bp_exec_cold_op espera a las bandas. El texto sí puede esperar con el lienzo pendiente: bp_kf_pintar lo vacía antes
  * (bp_ld_leer). */
@@ -190,10 +190,27 @@ static void bp_ko_relleno_trazo(bp_res_cache *rc, const bp_val *resources, const
                                 bool even_odd, bp_mat base_ctm);
 
 /* Rellena y traza path como un solo objeto. Con A70 activo, solo desde una sección directa; con un lienzo pendiente,
- * después de vaciarlo. */
+ * van a su lista, o a la superficie si leen lo que hay en ella. */
 static void bp_relleno_trazo(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_func_cache *fc, const bp_val *resources,
                              const bp_gstate *gs, bp_path *path, bool even_odd, bp_mat base_ctm, bp_surface *surf,
                              int num_threads, int depth) {
+    if (bp_ld_pendiente() && bp_rt_aparte(gs)) { /* lee lo que hay debajo */
+        bp_ld_mano mano;
+        int c[4], r[4];
+        bp_path_asentar(path);
+        bp_caja_trazo(path, gs, surf->w, surf->h, c);
+        bp_caja_ruta(path, gs->ctm, surf->w, surf->h, r);
+        for (int i = 0; i < 2; i++) {
+            if (r[i] < c[i]) c[i] = r[i];
+            if (r[i + 2] > c[i + 2]) c[i + 2] = r[i + 2];
+        }
+        if (bp_ld_mano_empezar(&mano, gs, surf, depth, c)) {
+            bp_relleno_trazo(doc, arena, rc, fc, resources, gs, path, even_odd, base_ctm, surf, num_threads, depth);
+            bp_ld_mano_acabar(&mano);
+            return;
+        }
+        bp_ld_leer(surf, depth);
+    }
     bp_rs_ante(gs);
     bp_rt_trazo t;
     const bool aparte = bp_rt_aparte(gs);
@@ -205,5 +222,5 @@ static void bp_relleno_trazo(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_
                                                 depth, &t);
     bp_paint_fill(doc, arena, rc, fc, resources, gs, path, even_odd, base_ctm, surf, num_threads, depth);
     if (listo) bp_rt_componer(&t, surf);
-    else bp_trazo_color(doc, arena, rc, fc, resources, gs, path, &base_ctm, surf, num_threads, depth);
+    else if (!bp_ld_trazo(gs, path, surf, num_threads, depth)) bp_trazo_color(doc, arena, rc, fc, resources, gs, path, &base_ctm, surf, num_threads, depth);
 }

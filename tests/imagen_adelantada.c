@@ -1,0 +1,188 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Las imágenes de un contenido se descodifican en otros hilos mientras se dibuja lo de antes (kripta_imagen_adelantada.inc): ha de
+ * salir lo mismo que con un hilo, que no adelanta nada. Con máscaras, repetidas, dentro de un formulario, rotas, nombradas y no
+ * pintadas, varios hilos con el mismo documento, y cerrándolo cuando aún queda alguna a medias. Y no se gasta en lo que no se sabe si
+ * se usa: ni se infla un object stream para mirar una imagen que solo sale en un comentario, ni un flujo que da más de lo que dice. */
+#include "prueba.h"
+#include "bp_internal.h"
+#include <pthread.h>
+
+enum { LADO = 300, W = 700, H = 500, IMAGENES = 6, PAGINAS = 4 };
+
+static void crear(pdf *p) {
+    static const char *const clases[IMAGENES] = {
+        "/ColorSpace /DeviceRGB", "/ColorSpace /DeviceRGB /SMask 5 0 R", "/ColorSpace /DeviceGray /Mask [10 90]",
+        "/ColorSpace /DeviceRGB /Mask 6 0 R", "/ColorSpace /DeviceCMYK", "/ColorSpace /DeviceRGB",
+    };
+    static const int comps[IMAGENES] = {3, 3, 1, 3, 4, 3};
+    static char d[W * H * 4], a[W * H];
+    for (size_t i = 0; i < sizeof(d); i++) d[i] = (char)((i * 2654435769u) >> 21);
+    for (size_t i = 0; i < sizeof(a); i++) a[i] = (char)(i / 97);
+    pdf_arbol(p, PAGINAS, 7 + IMAGENES, 2);
+    static char o[60000];
+    size_t n = 0;
+    for (int i = 0; i < 1200; i++)
+        n += (size_t)snprintf(o + n, sizeof(o) - n, "%d.%d 0 0 rg %d %d 9 7 re f\n", i % 2, i % 9, i * 7 % 290, i * 13 % 290);
+    const size_t antes = n;
+    static const char dentro[] = "q 0.7 0 0 0.7 20 30 cm /C Do 0.5 0 0 0.5 0 0 cm /B Do Q";
+    pdf_flujo(p, dentro, sizeof(dentro) - 1, "/Type /XObject /Subtype /Form /BBox [0 0 1 1] /Resources"
+              " << /XObject << /B 8 0 R /C 9 0 R >> >>"); /* 3 */
+    pdf_objeto(p, "%s", "<< >>"); /* 4 */
+    texto z = zlib_sin_comprimir(a, sizeof(a));
+    pdf_flujo(p, z.b, z.n, "/Type /XObject /Subtype /Image /Width %d /Height %d /BitsPerComponent 8 /ColorSpace /DeviceGray"
+              " /Filter /FlateDecode", W, H);
+    pdf_flujo(p, z.b, z.n, "/Type /XObject /Subtype /Image /Width %d /Height %d /BitsPerComponent 1 /ImageMask true"
+              " /Filter /FlateDecode", W, H);
+    free(z.b);
+    for (int c = 0; c < IMAGENES; c++) {
+        z = zlib_sin_comprimir(d, (size_t)(W * H * comps[c]));
+        if (c == 5) memset(z.b + z.n / 2, 0x7F, z.n / 4); /* rota a la mitad */
+        pdf_flujo(p, z.b, z.n, "/Type /XObject /Subtype /Image /Width %d /Height %d /BitsPerComponent 8 %s /Filter /FlateDecode", W, H,
+                  clases[c]);
+        free(z.b);
+    }
+    static const char *const que[PAGINAS] = {
+        "q 200 0 0 140 10 10 cm /A Do Q q 90 0 0 150 200 20 cm /B Do Q q 120 0 0 60 30 200 cm /C Do Q q 80 0 0 80 170 200 cm /D Do Q",
+        ("q 100 0 0 90 5 5 cm /A Do Q q 100 20 -10 90 100 5 cm /A Do Q q 60 0 0 90 220 5 cm /E Do Q q 150 0 0 90 5 150 cm /F Do Q"
+         " q 90 0 0 90 190 180 cm /B Do Q"),
+        "q 260 0 0 260 10 10 cm /X Do Q q 50 0 0 50 240 240 cm /E Do Q", /* con un formulario */
+        "q 10 0 0 10 900 900 cm /A Do Q q 0 0 0 0 re W n 100 0 0 100 0 0 cm /B Do Q false /C Do BX EX /D Do", /* no se ven */
+    };
+    for (int i = 0; i < PAGINAS; i++) {
+        n = antes + (size_t)snprintf(o + antes, sizeof(o) - antes, "%s\n", que[i]);
+        pdf_objeto(p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] /Contents %d 0 R /Resources << /XObject << /A 7 0 R /B 8 0 R"
+                      " /C 9 0 R /D 10 0 R /E 11 0 R /F 12 0 R /X 3 0 R >> >> >>", LADO, LADO, 8 + IMAGENES + 2 * i);
+        pdf_flujo(p, o, n, "%s", "");
+    }
+    pdf_acabar(p);
+}
+
+static void entrada(texto *x, int tipo, size_t donde) {
+    const uint8_t e[7] = {(uint8_t)tipo, (uint8_t)(donde >> 24), (uint8_t)(donde >> 16), (uint8_t)(donde >> 8), (uint8_t)donde, 0, 0};
+    anadir(x, e, sizeof(e));
+}
+
+/* La página nombra en un comentario /A, con su /Width en un object stream, y pinta /B, que da cuatro veces lo que dice; o al revés. */
+enum { OBJSTM = 5, IMG_A, IMG_B, XREF, ANCHO, TAMANO };
+static pdf con_trampas(bool pinta_a) {
+    static uint8_t d[W * H * 4];
+    static char o[60000];
+    for (size_t i = 0; i < sizeof(d); i++) d[i] = (uint8_t)(i / 911);
+    pdf p = {0};
+    pdf_arbol(&p, 1, 3, 1);
+    pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] /Contents 4 0 R /Resources << /XObject << /A %d 0 R /B %d 0 R >> >> >>",
+               LADO, LADO, IMG_A, IMG_B);
+    size_t n = 0;
+    for (int i = 0; i < 1200; i++)
+        n += (size_t)snprintf(o + n, sizeof(o) - n, "%d.%d 0 0 rg %d %d 9 7 re f\n", i % 2, i % 9, i * 7 % 290, i * 13 % 290);
+    n += (size_t)snprintf(o + n, sizeof(o) - n, "q 200 0 0 200 20 20 cm /%c Do Q\n%% /%c Do \n", pinta_a ? 'A' : 'B', pinta_a ? 'B' : 'A');
+    pdf_flujo(&p, o, n, "%s", "");
+    char dentro[40];
+    const int cabecera = snprintf(dentro, sizeof(dentro), "%d 0 ", ANCHO);
+    snprintf(dentro + cabecera, sizeof(dentro) - (size_t)cabecera, "%d ", W);
+    pdf_flujo(&p, dentro, strlen(dentro), "/Type /ObjStm /N 1 /First %d", cabecera);
+    static const char *const ancho[2] = {"9 0 R", "700"};
+    for (int i = 0; i < 2; i++) {
+        texto z = zlib_sin_comprimir((const char *)d, (size_t)W * H * (i ? 4 : 1));
+        pdf_flujo(&p, z.b, z.n, "/Type /XObject /Subtype /Image /Width %s /Height %d /BitsPerComponent 8 /ColorSpace /DeviceGray"
+                  " /Filter /FlateDecode", ancho[i], H);
+        free(z.b);
+    }
+    texto x = {0};
+    const size_t xref = p.t.n;
+    for (int i = 0; i < TAMANO; i++) entrada(&x, i == 0 ? 0 : i == ANCHO ? 2 : 1, i == 0 ? 0 : i == ANCHO ? OBJSTM : i == XREF ? xref : p.pos[i - 1]);
+    pdf_flujo(&p, x.b, x.n, "/Type /XRef /Size %d /W [1 4 2] /Root 1 0 R", (int)TAMANO);
+    poner(&p.t, "startxref\n%zu\n%%%%EOF\n", xref);
+    free(x.b);
+    return p;
+}
+
+static void comprobar_trampas(void) {
+    static uint8_t una[LADO * LADO * 4], otra[LADO * LADO * 4];
+    for (int k = 0; k < 2; k++) {
+        pdf p = con_trampas(k == 1);
+        for (int v = 0; v < 6; v++) {
+            bp_doc *d = pdf_abrir(&p);
+            dibujar(d, 0, LADO, LADO, v ? 8 : 1, v ? otra : una);
+            bool leido = false;
+            for (int i = 0; i < BP_OBJSTM_CACHE_SLOTS; i++) leido |= d->objstm_cache[i].stm_obj_num == OBJSTM;
+            COMPROBAR(leido == (k == 1), "trampa %d: el object stream %s", k, leido ? "se lee sin hacer falta" : "no se ha leído");
+            COMPROBAR(d->adl_cogidas == 0, "trampa %d: se adelanta un flujo que da de más, o sin leer su /Width", k);
+            COMPROBAR(v == 0 || memcmp(una, otra, sizeof(una)) == 0, "trampa %d: distinta con 8 hilos", k);
+            bp_close(d);
+        }
+        const uint8_t blanco[3] = {255, 255, 255};
+        COMPROBAR(memcmp(una + (LADO * 150 + 150) * 4, blanco, 3) != 0, "trampa %d: no sale la imagen", k);
+        pdf_liberar(&p);
+    }
+}
+
+/* Una página que nombra imágenes que no se ven, dibujada muchas veces: se deja de adelantar. */
+static void comprobar_tiradas(void) {
+    static uint8_t px[LADO * LADO * 4];
+    pdf p = {0};
+    crear(&p);
+    bp_doc *d = pdf_abrir(&p);
+    for (int v = 0; v < 60; v++) dibujar(d, PAGINAS - 1, LADO, LADO, 8, px);
+    bp_adelanto_esperar(d);
+    COMPROBAR(d->adl_tiradas <= 3 + 2 * IMAGENES, "se han leído %d imágenes para nada", (int)d->adl_tiradas);
+    COMPROBAR(d->adl_vivos == 0, "quedan %d bytes apartados", (int)d->adl_vivos);
+    bp_close(d);
+    pdf_liberar(&p);
+}
+
+static uint8_t sola[PAGINAS][LADO * LADO * 4];
+typedef struct { bp_doc *doc; int desde, mal; } quien;
+
+static void *varias(void *arg) {
+    quien *q = (quien *)arg;
+    uint8_t *px = (uint8_t *)malloc(LADO * LADO * 4);
+    if (!px) exit(2);
+    for (int v = 0; v < 2 * PAGINAS; v++) {
+        const int i = (q->desde + v) % PAGINAS;
+        dibujar(q->doc, i, LADO, LADO, 4, px);
+        q->mal += memcmp(px, sola[i], LADO * LADO * 4) != 0;
+    }
+    free(px);
+    return NULL;
+}
+
+int main(void) {
+    static uint8_t otra[LADO * LADO * 4];
+    pdf p = {0};
+    crear(&p);
+    for (int i = 0; i < PAGINAS; i++) {
+        bp_doc *doc = pdf_abrir(&p);
+        dibujar(doc, i, LADO, LADO, 1, sola[i]);
+        COMPROBAR(doc->adl_cogidas == 0, "con un hilo también se adelanta");
+        bp_close(doc);
+    }
+    COMPROBAR(memcmp(sola[0], sola[1], sizeof(sola[0])) != 0 && memcmp(sola[1], sola[2], sizeof(sola[0])) != 0, "páginas iguales");
+    uint64_t cogidas = 0;
+    for (int vuelta = 0; vuelta < 12; vuelta++) {
+        for (int i = 0; i < PAGINAS; i++) {
+            bp_doc *doc = pdf_abrir(&p);
+            dibujar(doc, i, LADO, LADO, 2 + vuelta % 7, otra);
+            cogidas += doc->adl_cogidas;
+            bp_close(doc); /* quizá con alguna a medias */
+            COMPROBAR(memcmp(otra, sola[i], sizeof(otra)) == 0, "página %d, %d hilos: distinta", i, 2 + vuelta % 7);
+        }
+    }
+    COMPROBAR(cogidas > 0, "no se ha adelantado ninguna");
+    bp_doc *doc = pdf_abrir(&p);
+    quien q[4];
+    pthread_t t[4];
+    for (int i = 0; i < 4; i++) {
+        q[i] = (quien){doc, i, 0};
+        if (pthread_create(&t[i], NULL, varias, &q[i]) != 0) exit(2);
+    }
+    for (int i = 0; i < 4; i++) {
+        pthread_join(t[i], NULL);
+        COMPROBAR(q[i].mal == 0, "varios hilos con el mismo documento: %d páginas distintas", q[i].mal);
+    }
+    bp_close(doc);
+    pdf_liberar(&p);
+    comprobar_trampas();
+    comprobar_tiradas();
+    return resultado("imagen_adelantada");
+}

@@ -3,7 +3,12 @@
  * que llama: si la aplicación dibuja en un hilo con prioridad alta, los nuestros nacerían con la normal y, con la máquina
  * ocupada, harían esperar al suyo. Aquí la heredan. Lo contrario también cuenta: una miniatura que se dibuja en segundo
  * plano no debe quitar núcleos a lo que mira el usuario. Solo cambia dónde y cuándo corren los hilos, no qué calculan. En
- * los demás sistemas no hace nada: en Linux el hilo nuevo ya hereda la política y la prioridad. */
+ * los demás sistemas no hace nada: en Linux el hilo nuevo ya hereda la política y la prioridad.
+ *
+ * bp_render_page dibuja con la clase «lo ha pedido el usuario y espera el resultado» (USER_INITIATED) si quien llama tiene la
+ * normal, que es no haber dicho nada: con la máquina ocupada, con la normal una página enorme tardaba diez veces más, y una
+ * corriente, el doble. Nunca pasa de ahí, no toca la de quien ha elegido otra (una de segundo plano, tampoco) y se deshace al
+ * acabar. */
 #pragma once
 
 #include <pthread.h>
@@ -13,6 +18,25 @@
 static inline int bp_hilo_clase(void) { return (int)qos_class_self(); }
 /* Pone la clase en el hilo que llama. La de un hilo sin clase (QOS_CLASS_UNSPECIFIED) no se puede poner: se queda como está. */
 static inline void bp_hilo_poner_clase(int clase) { (void)pthread_set_qos_class_self_np((qos_class_t)clase, 0); }
+/* Lo de arriba: bp_hilo_subir al empezar y bp_hilo_volver, con lo que ha devuelto, al acabar. */
+typedef struct bp_hilo_antes {
+    qos_class_t clase; /* QOS_CLASS_UNSPECIFIED: no se ha tocado */
+    int relativa;
+} bp_hilo_antes;
+static inline bp_hilo_antes bp_hilo_subir(void) {
+    bp_hilo_antes a = {QOS_CLASS_UNSPECIFIED, 0};
+    if (pthread_get_qos_class_np(pthread_self(), &a.clase, &a.relativa) != 0 || a.clase != QOS_CLASS_DEFAULT ||
+        pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0) != 0) {
+        a.clase = QOS_CLASS_UNSPECIFIED;
+    }
+    return a;
+}
+static inline void bp_hilo_volver(bp_hilo_antes a) {
+    if (a.clase != QOS_CLASS_UNSPECIFIED) (void)pthread_set_qos_class_self_np(a.clase, a.relativa);
+}
+/* Para un hilo nuestro que ayuda con un trabajo largo y se puede retrasar: va detrás de los demás de su clase. Con más hilos que
+ * núcleos, si no, puede parar durante milisegundos al que tiene lo que esperan todos. */
+static inline void bp_hilo_ir_detras(void) { (void)pthread_set_qos_class_self_np(qos_class_self(), -10); }
 /* pthread_create con la clase del que llama. attr: NULL o los atributos que pide el sitio. */
 static inline int bp_hilo_crear(pthread_t *th, pthread_attr_t *attr, void *(*fn)(void *), void *arg) {
     pthread_attr_t propio, *a = attr ? attr : &propio;
@@ -30,6 +54,10 @@ static inline void kp16_qos_alta(void) {
 #else
 static inline int bp_hilo_clase(void) { return 0; }
 static inline void bp_hilo_poner_clase(int clase) { (void)clase; }
+typedef int bp_hilo_antes;
+static inline bp_hilo_antes bp_hilo_subir(void) { return 0; }
+static inline void bp_hilo_volver(bp_hilo_antes a) { (void)a; }
+static inline void bp_hilo_ir_detras(void) {}
 static inline int bp_hilo_crear(pthread_t *th, pthread_attr_t *attr, void *(*fn)(void *), void *arg) {
     return pthread_create(th, attr, fn, arg);
 }

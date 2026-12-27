@@ -16,6 +16,7 @@
 #include <string.h>
 
 #include "kripta_inflado.h"
+#include "kripta_x86.h"
 #ifdef KRIPTA_K7
 #include <libdeflate.h>
 #define INF_ADLER(a, p, n) libdeflate_adler32((a), (p), (n))
@@ -410,16 +411,9 @@ static void inf_rapido(inf_estado *e, z_stream *s, const uint8_t *out_ini) {
     if (e->tp) inf_bucle(e, s, out_ini, true);
     else inf_bucle(e, s, out_ini, false);
 }
-#if defined(__x86_64__) && !defined(__BMI2__)
 /* Con BMI2, los desplazamientos variables cuestan una instrucción y no tres. */
-__attribute__((target("bmi,bmi2"))) static void inf_rapido_bmi2(inf_estado *e, z_stream *s, const uint8_t *out_ini) {
-    if (e->tp) inf_bucle(e, s, out_ini, true);
-    else inf_bucle(e, s, out_ini, false);
-}
-#define INF_RAPIDO(e, s, o) (__builtin_cpu_supports("bmi2") ? inf_rapido_bmi2 : inf_rapido)((e), (s), (o))
-#else
-#define INF_RAPIDO(e, s, o) inf_rapido((e), (s), (o))
-#endif
+BP_X86_VERSION(void, inf_rapido, (inf_estado *e, z_stream *s, const uint8_t *out_ini), (e, s, out_ini))
+#define INF_RAPIDO(e, s, o) BP_X86_FN(inf_rapido)((e), (s), (o))
 
 /* ==================== Contrato de zlib ==================== */
 

@@ -122,12 +122,19 @@ static bool cabe_en_32(const e1_paso *ps, int np) {
 typedef void (*nucleo16)(const int32_t *, const int32_t *, int32_t *, int32_t *, int, const kp16m_ronda *, kp16m_despl, int, int32_t);
 static struct { const char *nombre; nucleo16 f; } nucleos[4] = {{"kp16m_run", kp16m_run}};
 static int n_nucleos = 1;
-static bool hay_carriles = KP16M_CARR > 1;      /* si no, las cadenas mixtas se quedan en 32 bits */
+
+/* Si no los hay, o en el nivel que se prueba no se usan, las cadenas mixtas se quedan en 32 bits. */
+static bool hay_carriles(void) {
+#if defined(__x86_64__)
+    return bp_x86_v2();
+#else
+    return KP16M_CARR > 1;
+#endif
+}
 
 static void lista_nucleos(void) {
 #if defined(__x86_64__)
-    hay_carriles = __builtin_cpu_supports("ssse3");
-    if (hay_carriles) { nucleos[n_nucleos].nombre = "SSSE3"; nucleos[n_nucleos++].f = kp16m_run_ssse3; }
+    if (__builtin_cpu_supports("ssse3")) { nucleos[n_nucleos].nombre = "SSSE3"; nucleos[n_nucleos++].f = kp16m_run_ssse3; }
     if (__builtin_cpu_supports("avx2")) { nucleos[n_nucleos].nombre = "AVX2"; nucleos[n_nucleos++].f = kp16m_run_avx2; }
     if (__builtin_cpu_supports("avx512bw")) { nucleos[n_nucleos].nombre = "AVX-512BW"; nucleos[n_nucleos++].f = kp16m_run_avx512; }
 #endif
@@ -317,7 +324,7 @@ static void prueba_canon(void) {
         }
         if (!kp_canon_plan(ps, m, t)) continue;
         planes++;
-        if (!hay_carriles) continue;
+        if (!hay_carriles()) continue;
         kp_canon_run(r, l, b, a, n, t, &Z, m, (int32_t)p);
         if (memcmp(a, lx, (size_t)n * sizeof(*a)) || memcmp(b, rx, (size_t)n * sizeof(*b)))
             falla("canónica 16 bits: p=%u np=%d n=%d", p, np, n);
@@ -439,7 +446,7 @@ static void prueba_programas(void) {
             const usados s = prueba_programa(src, 0, 40);
             const bool usa = s.kp16m || s.canon;
             if (usa && !(D & 1)) falla("plan de 16 bits con D=%u par", D);
-            if (!usa && (D & 1) && D > 50 && hay_carriles) falla("D=%u, np=%d, resto %d: la cadena no usa 16 bits", D, np, r);
+            if (!usa && (D & 1) && D > 50 && hay_carriles()) falla("D=%u, np=%d, resto %d: la cadena no usa 16 bits", D, np, r);
             con += s.kp16m;
             canon += s.canon;
             total++;
@@ -465,7 +472,7 @@ static void programas_canon(void) {
         }
         snprintf(src + t, sizeof(src) - t, " }");
         const usados s = prueba_programa(src, 0, p - 1);
-        if (hay_carriles && !s.canon) falla("D=%d, np=%d: sin cadena canónica", p, np);
+        if (hay_carriles() && !s.canon) falla("D=%d, np=%d: sin cadena canónica", p, np);
         con += s.canon;
     }
     printf("programas con cambios de origen: 6 comparados con el intérprete, %d por KP_CANON\n", con);
@@ -692,10 +699,52 @@ static void prueba_anillo_gpu(void) {
     printf("anillo en la GPU: %d cadenas\n", casos);
 }
 
+/* KP16: cadenas y^2 + x + k con todos los primeros divisores, a saltos los demás y los que suman con vuelta (modo 1; cada uno
+ * lo hace solo con esa clave), contra la cuenta exacta. Entradas: restos y enteros de 32 bits cualesquiera. */
+static void prueba_kp16(void) {
+    static const uint32_t vuelta[][2] = {{895, 548}, {1433, 1242}, {2983, 2938}, {5463, 5453}, {6555, 6548}, {10923, 10922}};
+    enum { VUELTA = sizeof vuelta / sizeof vuelta[0] };
+    static e1_paso ps[MAX_RONDAS];
+    static int16_t c[MAX_RONDAS];
+    static int32_t r0[MAX_PUNTOS], l0[MAX_PUNTOS], r[MAX_PUNTOS + 1], l[MAX_PUNTOS + 1];
+    int chicos = 0, grandes = 0, con_vuelta = 0;
+    uint32_t sigue = 3;
+    for (int caso = 0; caso < VUELTA || sigue <= 32767; caso++) {
+        const uint32_t D = caso < VUELTA ? vuelta[caso][0] : sigue;
+        if (caso >= VUELTA) sigue += D < 300 ? 2 : 50;
+        const int np = entre(1, MAX_RONDAS), n = entre(1, MAX_PUNTOS);
+        for (int i = 0; i < np; i++) ps[i] = (e1_paso){.a2 = 1, .b1 = 1, .k2 = extremo(D), .D = D};
+        if (caso < VUELTA) for (int i = 0; i < np; i += 2) ps[i].k2 = vuelta[caso][1];
+        uint32_t par = 0;
+        const int modo = kp16_prueba(ps, np, c, &par);
+        if (!modo) continue;
+        if (modo == 1) con_vuelta++;
+        else if (D < 300) chicos++;
+        else grandes++;
+        for (int j = 0; j < n; j++) {
+            r0[j] = (int32_t)(azar() & 1 ? extremo(D) : azar());
+            l0[j] = (int32_t)(azar() & 1 ? extremo(D) : azar());
+        }
+        r0[0] = INT32_MIN; l0[0] = INT32_MAX;
+        r[n] = l[n] = -7;
+        kp16_run(r0, l0, r, l, n, ps, np, c, par, modo);
+        if (r[n] != -7 || l[n] != -7) falla("KP16, D=%u n=%d: escribe fuera del lote", D, n);
+        for (int j = 0; j < n; j++) {
+            const int64_t d = D;
+            int64_t y = (r0[j] % d + d) % d, x = (l0[j] % d + d) % d;
+            for (int i = 0; i < np; i++) { const int64_t t = (y * y + x + ps[i].k2) % d; x = y; y = t; }
+            if (r[j] != y || l[j] != x) { falla("KP16, D=%u np=%d n=%d modo %d: no es el resto exacto", D, np, n, modo); break; }
+        }
+    }
+    printf("KP16: %d cadenas con D < 300, %d mayores y %d con vuelta\n", chicos, grandes, con_vuelta);
+    if (chicos < 140 || grandes < 10 || con_vuelta < VUELTA) falla("KP16: faltan cadenas (%d, %d y %d)", chicos, grandes, con_vuelta);
+}
+
 int main(void) {
     lista_nucleos();
-    prueba_cadenas();
     prueba_rechazos();
+    prueba_cadenas();
+    prueba_kp16();
     prueba_programas();
     prueba_restos();
     programas_canon();

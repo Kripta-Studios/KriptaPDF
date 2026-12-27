@@ -2081,6 +2081,8 @@ typedef struct
 
    int scan_n, order[4];
    int restart_interval, todo;
+   int hilos;       // KriptaPDF: threads it may use
+   int por_rellenar; // KriptaPDF: the planes of a sequential image still hold whatever the allocator returned
 
 // kernels
    void (*idct_block_kernel)(stbi_uc *out, int out_stride, short data[64]);
@@ -3341,7 +3343,15 @@ static int stbi__parse_entropy_coded_data_(stbi__jpeg *z)
                // coding depends on the coefficients already known (G.1.2.3). The data is over
                // only when those bits are used up.
                int tail = z->nomore;
-               if (!tail || z->code_bits > z->pad_bits) {
+               if (tail && z->code_bits <= z->pad_bits && z->todo > 1) {
+                  // KriptaPDF: no bits left: nothing changes until the end of the restart interval, so go
+                  // straight to its last block. A scan costs what its data costs, not what the image does.
+                  stbi__uint64 q = (stbi__uint64) j * w + i + (z->todo - 1);
+                  if (q >= (stbi__uint64) w * h) return 1;
+                  j = (int) (q / w);
+                  i = (int) (q % w);
+                  z->todo = 1;
+               } else if (!tail || z->code_bits > z->pad_bits) {
                   short kept[64];
                   int ok;
                   if (tail) memcpy(kept, data, sizeof(kept));
@@ -3375,6 +3385,9 @@ static int stbi__parse_entropy_coded_data_(stbi__jpeg *z)
          int i,j,k,x,y;
          for (j=0; j < z->img_mcu_y; ++j) {
             for (i=0; i < z->img_mcu_x; ++i) {
+               // KriptaPDF: a DC refinement scan (G.1.2.1) that has run out of data only reads zeros,
+               // and a zero leaves the coefficient as it was
+               if (z->succ_high != 0 && z->spec_end == 0 && z->nomore && z->code_buffer == 0 && !z->restart_interval) return 1;
                // scan an interleaved mcu... process scan_n components in order
                for (k=0; k < z->scan_n; ++k) {
                   int n = z->order[k];
@@ -3404,6 +3417,23 @@ static int stbi__parse_entropy_coded_data_(stbi__jpeg *z)
    }
 }
 
+// KriptaPDF: a sequential scan writes each block as it decodes it, so the blocks that a truncated or missing scan never
+// reaches would show whatever the allocator returned. Give them the samples of a block with no coefficients: the level
+// shift alone, 128 (T.81 A.3.1). A progressive image gets the same from its zeroed coefficients.
+static void stbi__rellenar(stbi__jpeg *z)
+{
+   int i;
+   for (i=0; z->por_rellenar && i < z->s->img_n; ++i)
+      memset(z->img_comp[i].raw_data, 128, (size_t) z->img_comp[i].w2 * z->img_comp[i].h2 + 15);
+   z->por_rellenar = 0;
+}
+
+#ifdef STBI__REPARTIR
+#include "../src/kripta_jpeg_hilos.inc" // KriptaPDF: the scans of one image among several threads
+// threads for the JPEG images of this thread
+static STBI_THREAD_LOCAL int stbi__hilos;
+#endif
+
 static int stbi__parse_entropy_coded_data(stbi__jpeg *z)
 {
    int r, k;
@@ -3412,6 +3442,14 @@ static int stbi__parse_entropy_coded_data(stbi__jpeg *z)
       if (z->rapida)
          for (k=0; k < z->scan_n; ++k) stbi__build_rapida(z->rapida[z->img_comp[z->order[k]].ha], z->huff_ac + z->img_comp[z->order[k]].ha);
    }
+#ifdef STBI__REPARTIR
+   // all the blocks of the image at once, or nothing: what a failed attempt leaves in the planes is filled over
+   if (z->por_rellenar && z->scan_n == z->s->img_n && stbi__barrido_hilos(z)) {
+      z->por_rellenar = 0;
+      return 1;
+   }
+#endif
+   stbi__rellenar(z);
    r = stbi__parse_entropy_coded_data_(z);
    stbi__rap_salir(z);
    return r;
@@ -3422,6 +3460,16 @@ static void stbi__jpeg_dequantize(short *data, stbi__uint16 *dequant)
    int i;
    for (i=0; i < 64; ++i)
       data[i] *= dequant[i];
+}
+
+// KriptaPDF: are the 63 AC coefficients of the block all zero?
+static int stbi__solo_dc(const short *data)
+{
+   int i, otro = 0;
+   for (i=1; i < 8; ++i) otro |= data[i];
+   if (otro) return 0;
+   for (i=8; i < 64; ++i) otro |= data[i];
+   return otro == 0;
 }
 
 static void stbi__jpeg_finish(stbi__jpeg *z)
@@ -3435,8 +3483,17 @@ static void stbi__jpeg_finish(stbi__jpeg *z)
          for (j=0; j < h; ++j) {
             for (i=0; i < w; ++i) {
                short *data = z->img_comp[n].coeff + 64 * (i + j * z->img_comp[n].coeff_w);
+               stbi_uc *out = z->img_comp[n].data+z->img_comp[n].w2*j*8+i*8;
+               // KriptaPDF: a block with only its DC, as in the sequential scans
+               if (stbi__solo_dc(data)) {
+                  short dc = (short) (data[0] * z->dequant[z->img_comp[n].tq][0]);
+                  if (STBI__PLANO(dc)) {
+                     stbi__idct_plano(out, z->img_comp[n].w2, dc);
+                     continue;
+                  }
+               }
                stbi__jpeg_dequantize(data, z->dequant[z->img_comp[n].tq]);
-               z->idct_block_kernel(z->img_comp[n].data+z->img_comp[n].w2*j*8+i*8, z->img_comp[n].w2, data);
+               z->idct_block_kernel(out, z->img_comp[n].w2, data);
             }
          }
       }
@@ -3665,6 +3722,7 @@ static int stbi__process_frame_header(stbi__jpeg *z, int scan)
    // these sizes can't be more than 17 bits
    z->img_mcu_x = (s->img_x + z->img_mcu_w-1) / z->img_mcu_w;
    z->img_mcu_y = (s->img_y + z->img_mcu_h-1) / z->img_mcu_h;
+   z->por_rellenar = !z->progressive;
 
    for (i=0; i < s->img_n; ++i) {
       // number of effective pixels (e.g. for non-interleaved MCU)
@@ -3687,12 +3745,6 @@ static int stbi__process_frame_header(stbi__jpeg *z, int scan)
          return stbi__free_jpeg_components(z, i+1, stbi__err("outofmem", "Out of memory"));
       // align blocks for idct using mmx/sse
       z->img_comp[i].data = (stbi_uc*) (((size_t) z->img_comp[i].raw_data + 15) & ~15);
-      // KriptaPDF: a sequential scan writes each block as it decodes it, so the blocks that a
-      // truncated or missing scan never reaches would show whatever the allocator returned.
-      // Give them the samples of a block with no coefficients: the level shift alone, 128
-      // (T.81 A.3.1). A progressive image gets the same from its zeroed coefficients.
-      if (!z->progressive)
-         memset(z->img_comp[i].raw_data, 128, (size_t) z->img_comp[i].w2 * z->img_comp[i].h2 + 15);
       if (z->progressive) {
          // w2, h2 are multiples of 8 (see above)
          z->img_comp[i].coeff_w = z->img_comp[i].w2 / 8;
@@ -3765,10 +3817,13 @@ static stbi_uc stbi__skip_jpeg_junk_at_end(stbi__jpeg *j)
 }
 
 // decode image to YCbCr format
+#define STBI__MAX_SCANS        200
+#define STBI__MAX_SCAN_PIXELS  ((stbi__uint64) 1 << 32)
 static int stbi__decode_jpeg_image(stbi__jpeg *j)
 {
    int m;
    int got_data = 0;
+   int scans = 0;
    for (m = 0; m < 4; m++) {
       j->img_comp[m].raw_data = NULL;
       j->img_comp[m].raw_coeff = NULL;
@@ -3780,6 +3835,9 @@ static int stbi__decode_jpeg_image(stbi__jpeg *j)
       if (stbi__SOS(m)) {
          got_data = 1;
          if (!stbi__process_scan_header(j)) return 0;
+         // KriptaPDF: no encoder needs hundreds of scans, and in a large image each one can cost a pass over
+         // all its blocks: from there on, the image is what the previous ones left
+         if (j->progressive && ++scans > STBI__MAX_SCANS && (stbi__uint64) j->s->img_x * j->s->img_y * scans > STBI__MAX_SCAN_PIXELS) break;
          if (!stbi__parse_entropy_coded_data(j)) return 0;
          if (j->marker == STBI__MARKER_none ) {
             j->marker = stbi__skip_jpeg_junk_at_end(j);
@@ -4302,6 +4360,173 @@ static stbi_uc stbi__blinn_8x8(stbi_uc x, stbi_uc y)
 // KriptaPDF: the /ColorTransform of the PDF's DecodeParms (0 or 1), or -1. An Adobe marker overrides it.
 static STBI_THREAD_LOCAL int stbi__color_transform_pdf = -1;
 
+// KriptaPDF: the rows of the output, in bands: the loop of load_jpeg_image, which may start at any row
+typedef struct
+{
+   stbi__jpeg *z;
+   stbi_uc *output, *lineas; // for each band, decode_n upsampled rows and one of the output, in pieces of img_x + 3 bytes
+   int n, decode_n, is_rgb, bandas;
+   resample_row_func resample[4];
+} stbi__conversion;
+
+static void stbi__convertir(void *ctx, int banda)
+{
+   const stbi__conversion *v = (const stbi__conversion *) ctx;
+   stbi__jpeg *z = v->z;
+   const int n = v->n, decode_n = v->decode_n, is_rgb = v->is_rgb;
+   stbi_uc *output = v->output;
+   stbi_uc *lineas = v->lineas + (size_t) banda * (decode_n + n) * (z->s->img_x + 3);
+   stbi_uc *aparte = lineas + (size_t) decode_n * (z->s->img_x + 3);
+   const unsigned int j0 = (unsigned int) ((stbi__uint64) z->s->img_y * banda / v->bandas);
+   const unsigned int j1 = (unsigned int) ((stbi__uint64) z->s->img_y * (banda + 1) / v->bandas);
+   int k;
+   unsigned int i,j;
+   stbi_uc *coutput[4] = { NULL, NULL, NULL, NULL };
+   stbi__resample res_comp[4];
+
+   for (k=0; k < decode_n; ++k) {
+      stbi__resample *r = &res_comp[k];
+      int pasos, ultima = z->img_comp[k].y - 1;
+      r->hs      = z->img_h_max / z->img_comp[k].h;
+      r->vs      = z->img_v_max / z->img_comp[k].v;
+      r->w_lores = (z->s->img_x + r->hs-1) / r->hs;
+      r->resample = v->resample[k];
+      // after j0 rows from ystep = vs >> 1, ypos = 0 and both lines in the first row
+      pasos      = (int) j0 + (r->vs >> 1);
+      r->ystep   = pasos % r->vs;
+      r->ypos    = pasos / r->vs;
+      r->line0   = z->img_comp[k].data + (size_t) z->img_comp[k].w2 * (r->ypos == 0 ? 0 : r->ypos - 1 < ultima ? r->ypos - 1 : ultima);
+      r->line1   = z->img_comp[k].data + (size_t) z->img_comp[k].w2 * (r->ypos < ultima ? r->ypos : ultima);
+   }
+
+   // now go ahead and resample
+   for (j=j0; j < j1; ++j) {
+      // the last pixel of a row may spill one byte, which here belongs to another band
+      const int ultima = j + 1 == j1 && j1 < z->s->img_y;
+      stbi_uc *out = ultima ? aparte : output + n * z->s->img_x * j;
+      for (k=0; k < decode_n; ++k) {
+         stbi__resample *r = &res_comp[k];
+         int y_bot = r->ystep >= (r->vs >> 1);
+         coutput[k] = r->resample(lineas + (size_t) k * (z->s->img_x + 3),
+                                  y_bot ? r->line1 : r->line0,
+                                  y_bot ? r->line0 : r->line1,
+                                  r->w_lores, r->hs);
+         if (++r->ystep >= r->vs) {
+            r->ystep = 0;
+            r->line0 = r->line1;
+            if (++r->ypos < z->img_comp[k].y)
+               r->line1 += z->img_comp[k].w2;
+         }
+      }
+      if (n >= 3) {
+         stbi_uc *y = coutput[0];
+         if (z->s->img_n == 3) {
+            if (is_rgb) {
+               i = n == 3 ? (unsigned int) stbi__juntar_rgb(out, y, coutput[1], coutput[2], (int) z->s->img_x) : 0;
+               out += n * i;
+               for (; i < z->s->img_x; ++i) {
+                  out[0] = y[i];
+                  out[1] = coutput[1][i];
+                  out[2] = coutput[2][i];
+                  out[3] = 255;
+                  out += n;
+               }
+            } else {
+               z->YCbCr_to_RGB_kernel(out, y, coutput[1], coutput[2], z->s->img_x, n);
+            }
+         } else if (z->s->img_n == 4 && n == 4) {
+            // KriptaPDF: with req_comp 4, the four components as they are, like libjpeg's JCS_CMYK output:
+            // YCCK (Adobe transform other than 0) becomes CMYK, nothing is inverted or converted to RGB.
+            if (z->app14_color_transform > 0) {
+               z->YCbCr_to_RGB_kernel(out, y, coutput[1], coutput[2], z->s->img_x, n);
+               for (i=0; i < z->s->img_x; ++i) {
+                  out[0] = 255 - out[0];
+                  out[1] = 255 - out[1];
+                  out[2] = 255 - out[2];
+                  out[3] = coutput[3][i];
+                  out += n;
+               }
+            } else {
+               for (i=0; i < z->s->img_x; ++i) {
+                  out[0] = y[i];
+                  out[1] = coutput[1][i];
+                  out[2] = coutput[2][i];
+                  out[3] = coutput[3][i];
+                  out += n;
+               }
+            }
+         } else if (z->s->img_n == 4) {
+            if (z->app14_color_transform == 0) { // CMYK
+               for (i=0; i < z->s->img_x; ++i) {
+                  stbi_uc m = coutput[3][i];
+                  out[0] = stbi__blinn_8x8(coutput[0][i], m);
+                  out[1] = stbi__blinn_8x8(coutput[1][i], m);
+                  out[2] = stbi__blinn_8x8(coutput[2][i], m);
+                  out[3] = 255;
+                  out += n;
+               }
+            } else if (z->app14_color_transform == 2) { // YCCK
+               z->YCbCr_to_RGB_kernel(out, y, coutput[1], coutput[2], z->s->img_x, n);
+               for (i=0; i < z->s->img_x; ++i) {
+                  stbi_uc m = coutput[3][i];
+                  out[0] = stbi__blinn_8x8(255 - out[0], m);
+                  out[1] = stbi__blinn_8x8(255 - out[1], m);
+                  out[2] = stbi__blinn_8x8(255 - out[2], m);
+                  out += n;
+               }
+            } else { // YCbCr + alpha?  Ignore the fourth channel for now
+               z->YCbCr_to_RGB_kernel(out, y, coutput[1], coutput[2], z->s->img_x, n);
+            }
+         } else {
+            i = n == 3 ? (unsigned int) stbi__juntar_rgb(out, y, y, y, (int) z->s->img_x) : 0;
+            out += n * i;
+            for (; i < z->s->img_x; ++i) {
+               out[0] = out[1] = out[2] = y[i];
+               out[3] = 255; // not used if n==3
+               out += n;
+            }
+         }
+      } else {
+         if (is_rgb) {
+            if (n == 1)
+               for (i=0; i < z->s->img_x; ++i)
+                  *out++ = stbi__compute_y(coutput[0][i], coutput[1][i], coutput[2][i]);
+            else {
+               for (i=0; i < z->s->img_x; ++i, out += 2) {
+                  out[0] = stbi__compute_y(coutput[0][i], coutput[1][i], coutput[2][i]);
+                  out[1] = 255;
+               }
+            }
+         } else if (z->s->img_n == 4 && z->app14_color_transform == 0) {
+            for (i=0; i < z->s->img_x; ++i) {
+               stbi_uc m = coutput[3][i];
+               stbi_uc r = stbi__blinn_8x8(coutput[0][i], m);
+               stbi_uc g = stbi__blinn_8x8(coutput[1][i], m);
+               stbi_uc b = stbi__blinn_8x8(coutput[2][i], m);
+               out[0] = stbi__compute_y(r, g, b);
+               out[1] = 255;
+               out += n;
+            }
+         } else if (z->s->img_n == 4 && z->app14_color_transform == 2) {
+            for (i=0; i < z->s->img_x; ++i) {
+               out[0] = stbi__blinn_8x8(255 - coutput[0][i], coutput[3][i]);
+               out[1] = 255;
+               out += n;
+            }
+         } else {
+            stbi_uc *y = coutput[0];
+            if (n == 1)
+               for (i=0; i < z->s->img_x; ++i) out[i] = y[i];
+            else if (z->s->img_n == 2) // KriptaPDF: the two components as they are
+               for (i=0; i < z->s->img_x; ++i) { *out++ = y[i]; *out++ = coutput[1][i]; }
+            else
+               for (i=0; i < z->s->img_x; ++i) { *out++ = y[i]; *out++ = 255; }
+         }
+      }
+      if (ultima) memcpy(output + n * z->s->img_x * j, aparte, (size_t) n * z->s->img_x);
+   }
+}
+
 static stbi_uc *load_jpeg_image(stbi__jpeg *z, int *out_x, int *out_y, int *comp, int req_comp)
 {
    int n, decode_n, is_rgb;
@@ -4335,161 +4560,43 @@ static stbi_uc *load_jpeg_image(stbi__jpeg *z, int *out_x, int *out_y, int *comp
    // resample and color-convert
    {
       int k;
-      unsigned int i,j;
       stbi_uc *output;
-      stbi_uc *coutput[4] = { NULL, NULL, NULL, NULL };
+      stbi__conversion v;
 
-      stbi__resample res_comp[4];
-
-      for (k=0; k < decode_n; ++k) {
-         stbi__resample *r = &res_comp[k];
-
-         // allocate line buffer big enough for upsampling off the edges
-         // with upsample factor of 4
-         z->img_comp[k].linebuf = (stbi_uc *) stbi__malloc(z->s->img_x + 3);
-         if (!z->img_comp[k].linebuf) { stbi__cleanup_jpeg(z); return stbi__errpuc("outofmem", "Out of memory"); }
-
-         r->hs      = z->img_h_max / z->img_comp[k].h;
-         r->vs      = z->img_v_max / z->img_comp[k].v;
-         r->ystep   = r->vs >> 1;
-         r->w_lores = (z->s->img_x + r->hs-1) / r->hs;
-         r->ypos    = 0;
-         r->line0   = r->line1 = z->img_comp[k].data;
-
-         if      (r->hs == 1 && r->vs == 1) r->resample = resample_row_1;
-         else if (r->hs == 1 && r->vs == 2) r->resample = stbi__resample_row_v_2;
-         else if (r->hs == 2 && r->vs == 1) r->resample = stbi__resample_row_h_2;
-         else if (r->hs == 2 && r->vs == 2) r->resample = z->resample_row_hv_2_kernel;
-         else                               r->resample = stbi__resample_row_generic;
+      v.z = z;
+      v.n = n;
+      v.decode_n = decode_n;
+      v.is_rgb = is_rgb;
+      v.bandas = 1;
+#ifdef STBI__REPARTIR
+      if (z->hilos > 1 && (stbi__uint64) z->s->img_x * z->s->img_y >= 1 << 17) {
+         v.bandas = 2 * z->hilos;
+         if (v.bandas > (int) (z->s->img_y / 16) + 1) v.bandas = (int) (z->s->img_y / 16) + 1;
       }
+#endif
+      for (k=0; k < decode_n; ++k) {
+         const int hs = z->img_h_max / z->img_comp[k].h, vs = z->img_v_max / z->img_comp[k].v;
+         if      (hs == 1 && vs == 1) v.resample[k] = resample_row_1;
+         else if (hs == 1 && vs == 2) v.resample[k] = stbi__resample_row_v_2;
+         else if (hs == 2 && vs == 1) v.resample[k] = stbi__resample_row_h_2;
+         else if (hs == 2 && vs == 2) v.resample[k] = z->resample_row_hv_2_kernel;
+         else                         v.resample[k] = stbi__resample_row_generic;
+      }
+
+      // line buffers big enough for upsampling off the edges with upsample factor of 4
+      v.lineas = (stbi_uc *) stbi__malloc_mad3(v.bandas, decode_n + n, z->s->img_x + 3, 0);
+      if (!v.lineas) { stbi__cleanup_jpeg(z); return stbi__errpuc("outofmem", "Out of memory"); }
+      z->img_comp[0].linebuf = v.lineas; // stbi__cleanup_jpeg frees it
 
       // can't error after this so, this is safe
-      output = (stbi_uc *) stbi__malloc_mad3(n, z->s->img_x, z->s->img_y, 1);
+      v.output = output = (stbi_uc *) stbi__malloc_mad3(n, z->s->img_x, z->s->img_y, 1);
       if (!output) { stbi__cleanup_jpeg(z); return stbi__errpuc("outofmem", "Out of memory"); }
 
-      // now go ahead and resample
-      for (j=0; j < z->s->img_y; ++j) {
-         stbi_uc *out = output + n * z->s->img_x * j;
-         for (k=0; k < decode_n; ++k) {
-            stbi__resample *r = &res_comp[k];
-            int y_bot = r->ystep >= (r->vs >> 1);
-            coutput[k] = r->resample(z->img_comp[k].linebuf,
-                                     y_bot ? r->line1 : r->line0,
-                                     y_bot ? r->line0 : r->line1,
-                                     r->w_lores, r->hs);
-            if (++r->ystep >= r->vs) {
-               r->ystep = 0;
-               r->line0 = r->line1;
-               if (++r->ypos < z->img_comp[k].y)
-                  r->line1 += z->img_comp[k].w2;
-            }
-         }
-         if (n >= 3) {
-            stbi_uc *y = coutput[0];
-            if (z->s->img_n == 3) {
-               if (is_rgb) {
-                  i = n == 3 ? (unsigned int) stbi__juntar_rgb(out, y, coutput[1], coutput[2], (int) z->s->img_x) : 0;
-                  out += n * i;
-                  for (; i < z->s->img_x; ++i) {
-                     out[0] = y[i];
-                     out[1] = coutput[1][i];
-                     out[2] = coutput[2][i];
-                     out[3] = 255;
-                     out += n;
-                  }
-               } else {
-                  z->YCbCr_to_RGB_kernel(out, y, coutput[1], coutput[2], z->s->img_x, n);
-               }
-            } else if (z->s->img_n == 4 && n == 4) {
-               // KriptaPDF: with req_comp 4, the four components as they are, like libjpeg's JCS_CMYK output:
-               // YCCK (Adobe transform other than 0) becomes CMYK, nothing is inverted or converted to RGB.
-               if (z->app14_color_transform > 0) {
-                  z->YCbCr_to_RGB_kernel(out, y, coutput[1], coutput[2], z->s->img_x, n);
-                  for (i=0; i < z->s->img_x; ++i) {
-                     out[0] = 255 - out[0];
-                     out[1] = 255 - out[1];
-                     out[2] = 255 - out[2];
-                     out[3] = coutput[3][i];
-                     out += n;
-                  }
-               } else {
-                  for (i=0; i < z->s->img_x; ++i) {
-                     out[0] = y[i];
-                     out[1] = coutput[1][i];
-                     out[2] = coutput[2][i];
-                     out[3] = coutput[3][i];
-                     out += n;
-                  }
-               }
-            } else if (z->s->img_n == 4) {
-               if (z->app14_color_transform == 0) { // CMYK
-                  for (i=0; i < z->s->img_x; ++i) {
-                     stbi_uc m = coutput[3][i];
-                     out[0] = stbi__blinn_8x8(coutput[0][i], m);
-                     out[1] = stbi__blinn_8x8(coutput[1][i], m);
-                     out[2] = stbi__blinn_8x8(coutput[2][i], m);
-                     out[3] = 255;
-                     out += n;
-                  }
-               } else if (z->app14_color_transform == 2) { // YCCK
-                  z->YCbCr_to_RGB_kernel(out, y, coutput[1], coutput[2], z->s->img_x, n);
-                  for (i=0; i < z->s->img_x; ++i) {
-                     stbi_uc m = coutput[3][i];
-                     out[0] = stbi__blinn_8x8(255 - out[0], m);
-                     out[1] = stbi__blinn_8x8(255 - out[1], m);
-                     out[2] = stbi__blinn_8x8(255 - out[2], m);
-                     out += n;
-                  }
-               } else { // YCbCr + alpha?  Ignore the fourth channel for now
-                  z->YCbCr_to_RGB_kernel(out, y, coutput[1], coutput[2], z->s->img_x, n);
-               }
-            } else {
-               i = n == 3 ? (unsigned int) stbi__juntar_rgb(out, y, y, y, (int) z->s->img_x) : 0;
-               out += n * i;
-               for (; i < z->s->img_x; ++i) {
-                  out[0] = out[1] = out[2] = y[i];
-                  out[3] = 255; // not used if n==3
-                  out += n;
-               }
-            }
-         } else {
-            if (is_rgb) {
-               if (n == 1)
-                  for (i=0; i < z->s->img_x; ++i)
-                     *out++ = stbi__compute_y(coutput[0][i], coutput[1][i], coutput[2][i]);
-               else {
-                  for (i=0; i < z->s->img_x; ++i, out += 2) {
-                     out[0] = stbi__compute_y(coutput[0][i], coutput[1][i], coutput[2][i]);
-                     out[1] = 255;
-                  }
-               }
-            } else if (z->s->img_n == 4 && z->app14_color_transform == 0) {
-               for (i=0; i < z->s->img_x; ++i) {
-                  stbi_uc m = coutput[3][i];
-                  stbi_uc r = stbi__blinn_8x8(coutput[0][i], m);
-                  stbi_uc g = stbi__blinn_8x8(coutput[1][i], m);
-                  stbi_uc b = stbi__blinn_8x8(coutput[2][i], m);
-                  out[0] = stbi__compute_y(r, g, b);
-                  out[1] = 255;
-                  out += n;
-               }
-            } else if (z->s->img_n == 4 && z->app14_color_transform == 2) {
-               for (i=0; i < z->s->img_x; ++i) {
-                  out[0] = stbi__blinn_8x8(255 - coutput[0][i], coutput[3][i]);
-                  out[1] = 255;
-                  out += n;
-               }
-            } else {
-               stbi_uc *y = coutput[0];
-               if (n == 1)
-                  for (i=0; i < z->s->img_x; ++i) out[i] = y[i];
-               else if (z->s->img_n == 2) // KriptaPDF: the two components as they are
-                  for (i=0; i < z->s->img_x; ++i) { *out++ = y[i]; *out++ = coutput[1][i]; }
-               else
-                  for (i=0; i < z->s->img_x; ++i) { *out++ = y[i]; *out++ = 255; }
-            }
-         }
-      }
+#ifdef STBI__REPARTIR
+      if (v.bandas > 1) STBI__REPARTIR(stbi__convertir, &v, v.bandas, z->hilos);
+      else
+#endif
+      stbi__convertir(&v, 0);
       stbi__cleanup_jpeg(z);
       *out_x = z->s->img_x;
       *out_y = z->s->img_y;
@@ -4507,6 +4614,9 @@ static void *stbi__jpeg_load(stbi__context *s, int *x, int *y, int *comp, int re
    STBI_NOTUSED(ri);
    j->s = s;
    stbi__setup_jpeg(j);
+#ifdef STBI__REPARTIR
+   j->hilos = stbi__hilos;
+#endif
    result = load_jpeg_image(j, x,y,comp,req_comp);
    STBI_FREE(j);
    return result;

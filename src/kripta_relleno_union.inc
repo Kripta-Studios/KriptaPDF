@@ -275,6 +275,7 @@ static void ku_extraer(void *arg, int k) {
         cub[kr_cubo(c, p)]++;
     }
 }
+BP_X86_VERSION(void, ku_extraer, (void *arg, int k), (arg, k))
 
 /* Las muestras [a, b) de una subfila, por palabras. */
 static inline void ku_marcar(uint8_t *d, uint32_t a, uint32_t b) {
@@ -351,7 +352,7 @@ static void ku_bloque(const kr_bloque *b, uint8_t *d, size_t salto, int t, bool 
         if (todas) ku_cortar(b, d + (size_t)s * salto, salto, t + s, true);
         else ku_cortar(b, d + (size_t)s * salto, salto, t + s, false);
 }
-BP_X86_VERSION(void, ku_bloque, (const kr_bloque *b, uint8_t *d, size_t salto, int t, bool todas), (b, d, salto, t, todas))
+BP_X86_VERSION_512(void, ku_bloque, (const kr_bloque *b, uint8_t *d, size_t salto, int t, bool todas), (b, d, salto, t, todas))
 
 /* Octetos de una subfila, con una palabra de guarda. */
 static inline size_t ku_salto(const kr_ctx *c) { return (size_t)c->ws / 8 + 8; }
@@ -365,7 +366,7 @@ static void ku_fila(const kr_ctx *c, int y, uint8_t *d, uint16_t *cnt) {
         if (t0 >= m->hi || t0 + KU_NSUB <= m->lo) continue;
         const kr_bloque *b = &c->blq[j];
         if (m->tipo == KR_DOS) {
-            BP_X86_LLAMAR(ku_bloque, (b, d, salto, t0, t0 >= m->lo2 && t0 + KU_NSUB <= m->hi2));
+            BP_X86_FN_512(ku_bloque)(b, d, salto, t0, t0 >= m->lo2 && t0 + KU_NSUB <= m->hi2);
         } else {
             const int n = kr_llenas(c, j, m->tipo);
             const int *dt = c->desfases + (j - c->fin[KR_DOS]) * KR_BLQ;
@@ -383,7 +384,7 @@ static void ku_fila(const kr_ctx *c, int y, uint8_t *d, uint16_t *cnt) {
         }
     }
     for (int s = 0; c->resto && s < KU_NSUB; s++) ku_marcar_resto(c->resto, t0 + s, d + (size_t)s * salto);
-    ku_contar(d, salto, c->w, np, KU_NSUB, cnt);
+    BP_X86_FN_512(ku_contar)(d, salto, c->w, np, KU_NSUB, cnt);
     kr_pintar_fila(c, cnt, KU_NSUB, y);
 }
 
@@ -491,7 +492,7 @@ static bool ku_barrer(kr_ctx c, int h, int64_t total, int nt, int f0, int f1) {
             c.tr[k].si = inicio;
             inicio = fin;
         }
-        bp_p_repartir(ku_extraer, &ctx, c.ntr, nt);
+        bp_p_repartir(BP_X86_FN(ku_extraer), &ctx, c.ntr, nt);
         ok = !atomic_load(&c.fallo);
     }
     int dispares = 0;

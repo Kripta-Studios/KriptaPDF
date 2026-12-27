@@ -8,7 +8,7 @@
  * objetos que llevan dentro. El catálogo es el del tráiler (o flujo XRef) más nuevo que sirva o, si no hay ninguno, el
  * último objeto con /Catalog. El recorrido es lineal en el tamaño del fichero, sea lo que sea. 
  *
- * Aparte, para cualquier documento, bp_rep_corregir_largo: la /Length de un flujo que no lleva a su endstream; y
+ * Aparte, para cualquier documento, bp_rep_largo: lo que ocupa un flujo cuya /Length falta o no lleva a su endstream; y
  * bp_rep_rescatar: una entrada de la tabla que no lleva a su objeto. */
 
 #define BP_REP_MAX_OBJ 8388607 /* objetos de un PDF (ISO 32000-1, anexo C) */
@@ -72,20 +72,6 @@ static bool bp_rep_largo_bien(const uint8_t *buf, size_t len, size_t datos, size
     size_t f = datos + n;
     for (int k = 0; k < 16 && f < len && is_pdf_ws(buf[f]); k++) f++;
     return bp_rep_es(buf, len, f, "endstream", 9);
-}
-
-/* La /Length *n de los datos que empiezan en datos, si no los sigue un endstream, pasa a ser la distancia al primero que
- * haya. Con un endobj antes que ese endstream se deja como está: al flujo le falta el suyo. */
-static void bp_rep_corregir_largo(const uint8_t *buf, size_t len, size_t datos, size_t *n) {
-    if (datos > len || bp_rep_largo_bien(buf, len, datos, *n)) return;
-    size_t f = bp_rep_buscar(buf, datos, len, "end", 3);
-    while (f < len && !bp_rep_es(buf, len, f, "endstream", 9) && !bp_rep_es(buf, len, f, "endobj", 6)) {
-        f = bp_rep_buscar(buf, f + 1, len, "end", 3);
-    }
-    if (f == len || buf[f + 3] == 'o') return;
-    if (f > datos && buf[f - 1] == '\n') f--;
-    if (f > datos && buf[f - 1] == '\r') f--;
-    *n = f - datos;
 }
 
 /* Dónde acaban los datos que empiezan en datos: según la /Length del diccionario [dic, fin_dic) si detrás hay un
@@ -198,6 +184,188 @@ static size_t bp_rep_rescatar(bp_doc *doc, int num) {
     return v ? (size_t)(v - 1u) : SIZE_MAX;
 }
 
+/* Una lista de posiciones del fichero, en orden. */
+typedef struct bp_rep_lista {
+    size_t *pos, n, cap;
+} bp_rep_lista;
+
+/* Lo que se busca para saber dónde acaba un flujo que no lo dice, y todos los que hay en el fichero. */
+struct bp_rep_marcas {
+    bp_rep_lista crudo; /* los endstream, los siga lo que los siga */
+    bp_rep_lista fin;   /* los endstream y endobj que son una palabra suelta */
+};
+#define BP_REP_TRAGADOS 8 /* objetos que se dejan pasar dentro de un flujo sin final */
+
+static bool bp_rep_anadir(bp_rep_lista *l, size_t pos) {
+    if (l->n == l->cap) {
+        const size_t nc = l->cap ? 2 * l->cap : 256;
+        size_t *np = (size_t *)realloc(l->pos, nc * sizeof(*np));
+        if (!np) return false;
+        l->pos = np;
+        l->cap = nc;
+    }
+    l->pos[l->n++] = pos;
+    return true;
+}
+
+/* El índice de la primera que no está antes de desde. */
+static size_t bp_rep_primera(const bp_rep_lista *l, size_t desde) {
+    size_t a = 0, b = l->n;
+    while (a < b) {
+        const size_t c = a + (b - a) / 2;
+        if (l->pos[c] < desde) a = c + 1;
+        else b = c;
+    }
+    return a;
+}
+
+static void bp_rep_marcas_liberar(struct bp_rep_marcas *m) {
+    if (m) {
+        free(m->crudo.pos);
+        free(m->fin.pos);
+    }
+    free(m);
+}
+
+static void bp_rep_vivos_liberar(struct bp_rep_lista *l) {
+    if (l) free(l->pos);
+    free(l);
+}
+
+/* ¿Empieza en p un endstream o un endobj? *crudo: un endstream, lo siga lo que lo siga. */
+static inline bool bp_rep_es_fin(const uint8_t *buf, size_t len, size_t p, bool *crudo) {
+    *crudo = len - p >= 9 && memcmp(buf + p, "endstream", 9) == 0;
+    return *crudo ? bp_rep_es(buf, len, p, "endstream", 9) : bp_rep_es(buf, len, p, "endobj", 6);
+}
+
+/* Las marcas del documento, o NULL mientras no merezca la pena: buscar cada final por su cuenta es más rápido si son pocos,
+ * y con miles cuesta el cuadrado. Con ellas o sin ellas se encuentra lo mismo. */
+static const struct bp_rep_marcas *bp_rep_indice(bp_doc *doc, const uint8_t *buf, size_t len) {
+    static pthread_mutex_t uno = PTHREAD_MUTEX_INITIALIZER;
+    if (!doc->abierto || buf != doc->data || len != doc->data_len) return NULL;
+    struct bp_rep_marcas *m = __atomic_load_n(&doc->marcas, __ATOMIC_ACQUIRE);
+    if (m || __atomic_load_n(&doc->marcas_gasto, __ATOMIC_RELAXED) <= (uint64_t)len + (1u << 20)) return m;
+    pthread_mutex_lock(&uno);
+    m = __atomic_load_n(&doc->marcas, __ATOMIC_ACQUIRE);
+    if (!m && (m = (struct bp_rep_marcas *)calloc(1, sizeof(*m)))) {
+        bool bien = true, crudo;
+        for (size_t p = 0; bien && (p = bp_rep_buscar(buf, p, len, "end", 3)) < len; p++) {
+            const bool fin = bp_rep_es_fin(buf, len, p, &crudo);
+            bien = (!crudo || bp_rep_anadir(&m->crudo, p)) && (!fin || bp_rep_anadir(&m->fin, p));
+        }
+        if (bien) {
+            __atomic_store_n(&doc->marcas, m, __ATOMIC_RELEASE);
+        } else {
+            bp_rep_marcas_liberar(m);
+            m = NULL;
+        }
+    }
+    pthread_mutex_unlock(&uno);
+    return m;
+}
+
+/* El primer endstream desde datos (crudo), o el primer endstream o endobj sueltos; len si no hay. */
+static size_t bp_rep_marca(bp_doc *doc, const uint8_t *buf, size_t len, size_t datos, bool crudo) {
+    const struct bp_rep_marcas *m = bp_rep_indice(doc, buf, len);
+    if (m) {
+        const bp_rep_lista *l = crudo ? &m->crudo : &m->fin;
+        const size_t k = bp_rep_primera(l, datos);
+        return k < l->n ? l->pos[k] : len;
+    }
+    size_t p = datos;
+    bool c;
+    while ((p = bp_rep_buscar(buf, p, len, "end", 3)) < len && !(bp_rep_es_fin(buf, len, p, &c) && !crudo) && !(c && crudo)) p++;
+    __atomic_fetch_add(&doc->marcas_gasto, (uint64_t)(p - datos), __ATOMIC_RELAXED);
+    return p;
+}
+
+static int bp_rep_antes(const void *a, const void *b) {
+    const size_t x = *(const size_t *)a, y = *(const size_t *)b;
+    return x < y ? -1 : x > y;
+}
+
+/* Dónde empiezan los objetos sueltos del documento, según su tabla. No cuentan las entradas que no llevan al suyo, ni lo que
+ * parezca un objeto sin estar en ella, como los comentarios que pone pdfTeX en sus object streams. NULL: sin memoria. */
+static const bp_rep_lista *bp_rep_vivos(bp_doc *doc) {
+    static pthread_mutex_t uno = PTHREAD_MUTEX_INITIALIZER;
+    bp_rep_lista *l = __atomic_load_n(&doc->vivos, __ATOMIC_ACQUIRE);
+    if (l) return l;
+    pthread_mutex_lock(&uno);
+    l = __atomic_load_n(&doc->vivos, __ATOMIC_ACQUIRE);
+    if (!l && (l = (bp_rep_lista *)calloc(1, sizeof(*l)))) {
+        bool bien = true;
+        for (int num = 1; bien && num < doc->xref_cap; num++) {
+            const bp_xref_entry e = bp_xref_get(doc, num);
+            if (BP_XREF_TYPE(e) != 1) continue;
+            const size_t pos = (size_t)BP_XREF_HIGH(e);
+            size_t p = pos;
+            int64_t n = 0;
+            if (pos >= doc->data_len) continue;
+            const size_t cerca = doc->data_len - pos < 64 ? doc->data_len : pos + 64;
+            skip_ws_comments(doc->data, cerca, &p);
+            if (parse_uint_token(doc->data, cerca, &p, &n) && n == num) bien = bp_rep_anadir(l, pos);
+        }
+        if (bien) {
+            if (l->n > 1) qsort(l->pos, l->n, sizeof(*l->pos), bp_rep_antes);
+            size_t k = 0;
+            for (size_t i = 0; i < l->n; i++) {
+                if (k == 0 || l->pos[i] != l->pos[k - 1]) l->pos[k++] = l->pos[i];
+            }
+            l->n = k;
+            __atomic_store_n(&doc->vivos, l, __ATOMIC_RELEASE);
+        } else {
+            bp_rep_vivos_liberar(l);
+            l = NULL;
+        }
+    }
+    pthread_mutex_unlock(&uno);
+    return l;
+}
+
+/* f sin el salto de línea que tenga justo delante. */
+static size_t bp_rep_sin_eol(const uint8_t *buf, size_t datos, size_t f) {
+    if (f > datos && buf[f - 1] == '\n') f--;
+    if (f > datos && buf[f - 1] == '\r') f--;
+    return f;
+}
+
+/* Lo que ocupan los datos de un flujo que empiezan en datos. Si su /Length (dado, n) lleva a un endstream, eso. Si no, o si
+ * no la tiene, hasta el primer endstream (sin ninguno, hasta casi el final del fichero: el último %%EOF abriría un comentario
+ * que se comería el contenido siguiente); con un endobj antes, al flujo le falta el suyo y se queda con su /Length. El que así
+ * se mete en más de BP_REP_TRAGADOS objetos del documento acaba donde empieza el primero: con miles, cada uno se
+ * llevaría el resto del fichero. Al abrir, sin la tabla entera, eso último no se mira. */
+static size_t bp_rep_largo(bp_doc *doc, const uint8_t *buf, size_t len, size_t datos, bool dado, size_t n) {
+    if (datos >= len || (dado && bp_rep_largo_bien(buf, len, datos, n))) return n;
+    if (bp_lee != BP_LEE_TODO) {
+        bp_lee = BP_LEE_FALTA;
+        return n;
+    }
+    size_t fin = bp_rep_marca(doc, buf, len, datos, !dado);
+    if (dado && (fin == len || buf[fin + 3] == 'o')) {
+        fin = n < len - datos ? datos + n : len;
+        size_t p = fin;
+        for (int i = 0; i < 16 && p < len && is_pdf_ws(buf[p]); i++) p++;
+        if (bp_rep_es(buf, len, p, "endobj", 6)) return n; /* solo le falta el endstream */
+    } else {
+        if (fin == len) fin = len - datos > 8 ? len - 8 : datos;
+        fin = bp_rep_sin_eol(buf, datos, fin);
+        n = fin - datos;
+    }
+    if (!doc->abierto || buf != doc->data || len != doc->data_len || fin - datos < 8 * BP_REP_TRAGADOS) return n;
+    const bp_rep_lista *l = bp_rep_vivos(doc);
+    const size_t k = l ? bp_rep_primera(l, datos) : 0;
+    if (!l || l->n - k <= BP_REP_TRAGADOS || l->pos[k + BP_REP_TRAGADOS] >= fin) return n;
+    fin = l->pos[k];
+    size_t p = fin;
+    while (p > datos && is_pdf_ws(buf[p - 1])) p--;
+    if (p - datos >= 6 && memcmp(buf + p - 6, "endobj", 6) == 0) {
+        fin = p -= 6;
+        while (p > datos && is_pdf_ws(buf[p - 1])) p--;
+        if (p - datos >= 9 && memcmp(buf + p - 9, "endstream", 9) == 0) fin = p - 9; /* pegado a lo que lo sigue */
+    }
+    return bp_rep_sin_eol(buf, datos, fin) - datos;
+}
+
 static bool bp_rep_sin_refs(const bp_val *v) {
     if (v->type == BP_VAL_REF) return false;
     if (v->type == BP_VAL_ARRAY) {
@@ -285,8 +453,11 @@ static void bp_rep_vaciar(bp_doc *doc) {
     doc->xref_cap = 0;
     doc->outlines_obj_num = 0;
     doc->cifra_tr = 0;
-    doc->tabla++;
     for (int i = 0; i < BP_OBJSTM_CACHE_SLOTS; i++) free_objstm_slot(&doc->objstm_cache[i]);
+    /* La entrada de un objeto comprimido, (flujo, índice), puede ser la misma en la tabla nueva y llevar a otro sitio: lo leído con la
+     * vieja no vale. */
+    doc->meta_arena.leidos = NULL;
+    for (int i = 0; i < doc->og_n; i++) doc->og[i].obj_num = 0; /* su memoria la suelta bp_og_liberar */
 }
 
 static bool bp_abrir_raiz(bp_doc *doc, char *err_buf, size_t err_cap);

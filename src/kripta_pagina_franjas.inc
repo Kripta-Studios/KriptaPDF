@@ -32,6 +32,8 @@
  *     is closed before any other paint is queued, so FIN always follows its dots directly.
  *   - SERIE: straight butt strokes of one ink that are painted together (kripta_trazo_trama.inc),
  *     whatever their width, or a loose one; each row is worked out on its own.
+ *   - CEDIDO: a huge thin opaque stroke that keeps its path (see "trazos cedidos"); each worker
+ *     paints the pieces of its band, helped by a few extra threads, before going on.
  * Text outlines are queued as FILL and STROKE like any path.
  * Anything else that reaches the surface (patterns, soft masks, shadings, XObjects, wide
  * strokes, huge paths, other surfaces) takes the direct route: drain the log (every worker
@@ -48,7 +50,7 @@
  * Memory: log blocks of 1 MiB, bounded by KRIPTA_A70_MAX_MIB (backpressure: the
  * coordinator waits for the workers), plus one w*h uint16 coverage plane per worker and,
  * from the first dot run on, the dot mask tiles of each band (at most the lote's cap,
- * BP_PUNTOS_MAX_TESELAS, per worker).
+ * BP_PUNTOS_MAX_TESELAS, per worker). The paths of the CEDIDO strokes have a limit of their own.
  * Activation (a70_start): pbin page with at least KRIPTA_A70_MIN_COMP_MIB of compressed
  * content, num_threads >= 4, enough rows per band (A70_MIN_ROWS). */
 #ifndef KRIPTA_K42
@@ -68,6 +70,7 @@
 #endif
 
 #define A70_BLOCK_BYTES ((size_t)1 << 20)
+#define A70_BLK_SOBRAN  16 /* bloques ya pintados que se guardan: usar otra vez su memoria no cuesta fallos de página */
 #define A70_PUB_OPS     64u   /* operaciones por publicación mientras todos los trabajadores pintan */
 /* ... y como mucho, mientras haya que despertar a alguno. Solo crece en Linux, donde despertar a un hilo cuesta
  * decenas de microsegundos; donde es barato (macOS) compensa más que el trabajador empiece cuanto antes. */
@@ -82,9 +85,13 @@
 #define A70_MAX_PTS     65536
 #define A70_MIN_ROWS    64
 #define A70_COV_MAX     ((size_t)128 << 20)
+/* Trazos cedidos: trozos en que se parte la banda de cada trabajador, hilos de más y memoria de sus rutas. */
+#define A70_CED_TROZOS  12
+#define A70_CED_HILOS   8
+#define A70_CED_BYTES   ((size_t)192 << 20)
 #define A70_AL(n)       (((size_t)(n) + 7u) & ~(size_t)7u)
 
-enum { A70_PIX = 1, A70_FILL, A70_STROKE, A70_RECTS, A70_PUNTOS, A70_TRAMOS, A70_PUNTOS_FIN, A70_SERIE };
+enum { A70_PIX = 1, A70_FILL, A70_STROKE, A70_RECTS, A70_PUNTOS, A70_TRAMOS, A70_PUNTOS_FIN, A70_SERIE, A70_CEDIDO, A70_CONTORNO };
 
 typedef struct a70_hdr {
     uint32_t kind;
@@ -110,6 +117,19 @@ typedef struct a70_op_fill {
     float r, g, b, a;
     int32_t bm, eo, pt_len, sub_len; /* followed by bp_pt[pt_len], bp_subpath[sub_len] */
 } a70_op_fill;
+
+/* Un contorno que se rellena de un color y no está en el registro: es de un trozo, y se retira con un bloque de después
+ * (bp_texto_retirar). */
+typedef struct a70_contorno {
+    bp_mat ctm;
+    int32_t pt_len, sub_len; /* followed by bp_pt[pt_len], bp_subpath[sub_len] */
+} a70_contorno;
+typedef struct a70_op_contorno {
+    a70_hdr h;
+    const a70_contorno *c;
+    const uint8_t *clip;
+    float r, g, b, a;
+} a70_op_contorno;
 
 typedef struct a70_op_stroke {
     a70_hdr h;
@@ -152,6 +172,22 @@ typedef struct a70_op_serie {
     int32_t n, pad;         /* followed by bp_v4_trazo[n] */
 } a70_op_serie;
 
+/* Un trazo cedido: los trozos i*trozos .. (i+1)*trozos-1 son la banda del trabajador i. Todo, bajo mu_ced. */
+typedef struct a70_cedido {
+    struct a70_cedido *sig;
+    bp_trazo_cedido *t;
+    size_t bytes;
+    int trozos;
+    int prox[KRIPTA_A70_MAXT], hechos[KRIPTA_A70_MAXT];
+    bool abierta[KRIPTA_A70_MAXT]; /* su trabajador ha llegado: lo anterior de esa banda ya está pintado */
+    int pasados;                   /* trabajadores que han acabado su banda */
+} a70_cedido;
+
+typedef struct a70_op_cedido {
+    a70_hdr h;
+    a70_cedido *c;
+} a70_op_cedido;
+
 typedef struct a70_blk {
     struct a70_blk *next;
     size_t cap, used, sealed, acct;
@@ -193,7 +229,17 @@ struct a70_reg {
     uint64_t tail_seq;
     size_t bytes_live, budget;
     int n_live_blocks, n_waiting;
+    a70_blk *sobran; /* de A70_BLOCK_BYTES */
+    int n_sobran;
     bool closing, coord_waiting;
+    /* trazos cedidos */
+    int hilos, n_ayuda; /* coordinator only */
+    pthread_t ayuda[A70_CED_HILOS];
+    pthread_mutex_t mu_ced;
+    pthread_cond_t cv_trozos, cv_ced; /* hay trozos que tomar; se ha acabado una banda o un trazo */
+    a70_cedido *cedidos;              /* en el orden del registro */
+    size_t ced_bytes, ced_max;
+    bool ced_fin;
 };
 
 static void a70_blk_free_locked(a70_reg *r, a70_blk *bk) {
@@ -201,6 +247,12 @@ static void a70_blk_free_locked(a70_reg *r, a70_blk *bk) {
     free(bk->frees);
     r->bytes_live -= bk->acct + bk->frees_bytes;
     r->n_live_blocks--;
+    if (bk->cap == A70_BLOCK_BYTES && r->n_sobran < A70_BLK_SOBRAN) {
+        bk->next = r->sobran;
+        r->sobran = bk;
+        r->n_sobran++;
+        return;
+    }
     free(bk);
 }
 
@@ -259,8 +311,13 @@ static bool a70_new_block(a70_reg *r, size_t sz) {
         }
         r->coord_waiting = false;
     }
+    a70_blk *nb = cap == A70_BLOCK_BYTES ? r->sobran : NULL;
+    if (nb) {
+        r->sobran = nb->next;
+        r->n_sobran--;
+    }
     pthread_mutex_unlock(&r->mu);
-    a70_blk *nb = (a70_blk *)malloc(acct);
+    if (!nb) nb = (a70_blk *)malloc(acct);
     if (!nb) return false;
     memset(nb, 0, sizeof(*nb));
     nb->cap = cap;
@@ -444,6 +501,122 @@ static bool a70_try_stroke(a70_reg *r, const bp_gstate *gs, const bp_path *path,
     op->sub_len = path->sub_len;
     a70_copy_path((uint8_t *)op + A70_AL(sizeof(a70_op_stroke)), path);
     a70_commit(r, op);
+    return true;
+}
+
+/* ---- trazos cedidos (Kripta Studios, 2026-12-25) ----
+ * Un trazo de cientos de miles de tramos no se copia al registro, y por la ruta directa el coordinador esperaba a los
+ * trabajadores y luego a que se pintara. Aquí la ruta cambia de dueño: el coordinador apunta qué subtrayectos tocan cada
+ * trozo, encola el trazo y sigue con el contenido. Cada trabajador, al llegar a él, abre su banda, y sus trozos los toman él,
+ * los demás que estén en el trazo y unos hilos de ayuda; no sigue hasta que su banda está entera, así que en cada píxel el
+ * orden es el del registro. El último en acabar suelta la ruta. La máscara de recorte no se libera antes: el trazo está en
+ * un bloque que ningún trabajador ha dejado. */
+
+/* El primer trozo por tomar de una banda abierta, empezando por la banda pref. Bajo mu_ced. */
+static a70_cedido *a70_ced_buscar(const a70_reg *r, int pref, int *banda) {
+    for (a70_cedido *c = r->cedidos; c; c = c->sig) {
+        for (int k = 0; k < r->nw; k++) {
+            const int i = (pref + k) % r->nw;
+            if (c->abierta[i] && c->prox[i] < c->trozos) {
+                *banda = i;
+                return c;
+            }
+        }
+    }
+    return NULL;
+}
+
+/* Pinta el siguiente trozo de la banda i. Entra y sale con mu_ced tomado. */
+static void a70_ced_trozo(a70_reg *r, a70_cedido *c, int i) {
+    const int q = i * c->trozos + c->prox[i]++;
+    pthread_mutex_unlock(&r->mu_ced);
+    bp_trazo_cedido_pintar(c->t, q);
+    pthread_mutex_lock(&r->mu_ced);
+    if (++c->hechos[i] == c->trozos) pthread_cond_broadcast(&r->cv_ced);
+}
+
+static void *a70_ced_ayudar(void *arg) {
+    bp_hilo_ir_detras();
+    a70_reg *r = (a70_reg *)arg;
+    pthread_mutex_lock(&r->mu_ced);
+    while (!r->ced_fin) {
+        int i;
+        a70_cedido *c = a70_ced_buscar(r, 0, &i);
+        if (c) a70_ced_trozo(r, c, i);
+        else pthread_cond_wait(&r->cv_trozos, &r->mu_ced);
+    }
+    pthread_mutex_unlock(&r->mu_ced);
+    return NULL;
+}
+
+/* El trabajador yo llega al trazo c: vuelve con su banda pintada. */
+static void a70_ced_pasar(a70_reg *r, a70_cedido *c, int yo) {
+    pthread_mutex_lock(&r->mu_ced);
+    c->abierta[yo] = true;
+    pthread_cond_broadcast(&r->cv_trozos);
+    while (c->hechos[yo] < c->trozos) {
+        int i = yo;
+        a70_cedido *o = c->prox[yo] < c->trozos ? c : a70_ced_buscar(r, yo, &i);
+        if (o) a70_ced_trozo(r, o, i);
+        else pthread_cond_wait(&r->cv_ced, &r->mu_ced);
+    }
+    const bool ultimo = ++c->pasados == r->nw;
+    if (ultimo) {
+        a70_cedido **p = &r->cedidos;
+        while (*p != c) p = &(*p)->sig;
+        *p = c->sig;
+    }
+    pthread_mutex_unlock(&r->mu_ced);
+    if (!ultimo) return;
+    const size_t bytes = c->bytes;
+    bp_trazo_cedido_soltar(c->t);
+    free(c);
+    pthread_mutex_lock(&r->mu_ced);
+    r->ced_bytes -= bytes;
+    pthread_cond_broadcast(&r->cv_ced);
+    pthread_mutex_unlock(&r->mu_ced);
+}
+
+/* true si el trazo ha quedado encolado con su ruta, que entonces está vacía. false: ruta directa, con path como estaba. */
+static bool a70_ceder_trazo(a70_reg *r, const bp_gstate *gs, bp_path *path, bp_surface *surf) {
+    if (bp_ruta_suelta != path || surf != r->surf || gs->smask_dict || gs->dash_len != 0 || gs->bm != BP_BM_NORMAL) return false;
+    /* La ruta y las listas de sus trozos (trazo_bandas_preparar: dos bytes y hasta cuatro índices por subtrayecto). */
+    const size_t bytes = a70_path_bytes(path) + (size_t)path->sub_len * (2u + 4u * sizeof(uint32_t));
+    if (bytes > r->ced_max) return false;
+    int trozos = surf->h / r->nw / 8;
+    if (trozos > A70_CED_TROZOS) trozos = A70_CED_TROZOS;
+    a70_op_cedido *op = (a70_op_cedido *)a70_begin(r, A70_CEDIDO, sizeof(*op), 0, surf->h);
+    a70_cedido *c = op ? (a70_cedido *)calloc(1, sizeof(*c)) : NULL;
+    if (!c) return false;
+    /* Los anteriores están publicados: se acaban sin que haga falta nada más del coordinador. */
+    pthread_mutex_lock(&r->mu_ced);
+    while (r->ced_bytes + bytes > r->ced_max) pthread_cond_wait(&r->cv_ced, &r->mu_ced);
+    r->ced_bytes += bytes;
+    pthread_mutex_unlock(&r->mu_ced);
+    c->t = bp_trazo_ceder(path, gs->ctm, gs->line_width, gs->line_cap, gs->line_join, gs->miter_limit, gs->stroke_rgb[0],
+                          gs->stroke_rgb[1], gs->stroke_rgb[2], gs->stroke_alpha, gs->clip_mask, surf, r->nw * trozos, r->hilos);
+    c->bytes = bytes;
+    c->trozos = trozos;
+    pthread_mutex_lock(&r->mu_ced);
+    if (c->t) {
+        a70_cedido **p = &r->cedidos;
+        while (*p) p = &(*p)->sig;
+        *p = c;
+    } else {
+        r->ced_bytes -= bytes;
+    }
+    pthread_mutex_unlock(&r->mu_ced);
+    if (!c->t) {
+        free(c);
+        return false;
+    }
+    /* Los hilos de ayuda, con el primero. Si alguno no arranca, los trozos los pintan los demás. */
+    int ayuda = r->hilos - 1 - r->nw;
+    if (ayuda > A70_CED_HILOS) ayuda = A70_CED_HILOS;
+    while (r->n_ayuda < ayuda && bp_pthread_create_small(&r->ayuda[r->n_ayuda], a70_ced_ayudar, r) == 0) r->n_ayuda++;
+    op->c = c;
+    a70_commit(r, op);
+    a70_publish(r);
     return true;
 }
 
@@ -639,6 +812,44 @@ static void a70_retire(a70_reg *r, void *p, size_t bytes) {
 
 static void a70_retirar(void *r, void *p, size_t bytes) { a70_retire((a70_reg *)r, p, bytes); }
 
+/* ---- Contornos adelantados (kripta_texto_adelantado.inc) ---- */
+
+/* true si lo que se pinta en surf se encola. */
+static inline bool bp_bandas_en(const bp_surface *surf) { return a70_tls && a70_tls->surf == surf; }
+
+/* Bytes de ruta guardada. */
+static size_t bp_bandas_contorno_bytes(const bp_path *ruta) { return A70_AL(sizeof(a70_contorno)) + a70_path_bytes(ruta); }
+
+/* Guarda en d la ruta, que se rellena con ctm en h filas, y dice las que toca. */
+static void bp_bandas_contorno_guardar(uint8_t *d, const bp_path *ruta, bp_mat ctm, int h, int *y0, int *y1) {
+    const a70_contorno c = {.ctm = ctm, .pt_len = ruta->pt_len, .sub_len = ruta->sub_len};
+    a70_path_rows(ruta, ctm, 0.0, h, y0, y1);
+    memcpy(d, &c, sizeof(c));
+    a70_copy_path(d + A70_AL(sizeof(a70_contorno)), ruta);
+}
+
+/* Encola lo guardado en d con el color y el recorte de gs, si doc tiene con qué pagarlo; false, sin gastar nada, si no. */
+static bool bp_bandas_contorno_pintar(bp_doc *doc, const bp_gstate *gs, const uint8_t *d, double coste, int y0, int y1) {
+    a70_op_contorno *op = NULL;
+    if (y0 < y1 && !(op = (a70_op_contorno *)a70_begin(a70_tls, A70_CONTORNO, sizeof(*op), y0, y1))) return false;
+    if (!bp_kf_gastar(doc, coste)) return false; /* sin a70_commit, op no cuenta */
+    if (!op) return true;
+    op->c = (const a70_contorno *)d;
+    op->clip = gs->clip_mask;
+    op->r = gs->fill_rgb[0];
+    op->g = gs->fill_rgb[1];
+    op->b = gs->fill_rgb[2];
+    op->a = gs->fill_alpha;
+    a70_commit(a70_tls, op);
+    return true;
+}
+
+/* Libera p, de bytes bytes, cuando nada encolado pueda leerlo. */
+static void bp_bandas_soltar(void *p, size_t bytes) {
+    if (a70_tls) a70_retire(a70_tls, p, bytes);
+    else free(p);
+}
+
 /* Encola los n trazos de t, que forman una serie. */
 static void a70_serie_pintar(a70_reg *r, const uint8_t *clip_mask, const bp_v4_trazo *t, int n, int num_threads) {
     const double h = (double)r->surf->h;
@@ -728,6 +939,18 @@ static void a70_exec(a70_worker *w, const a70_hdr *h) {
                          op->clip, surf, by0, by1);
         break;
     }
+    case A70_CONTORNO: {
+        const a70_op_contorno *op = (const a70_op_contorno *)h;
+        const uint8_t *p = (const uint8_t *)op->c + A70_AL(sizeof(a70_contorno));
+        bp_path path;
+        memset(&path, 0, sizeof(path));
+        path.pts = (bp_pt *)p;
+        path.pt_len = path.pt_cap = op->c->pt_len;
+        path.subs = (bp_subpath *)(p + A70_AL((size_t)op->c->pt_len * sizeof(bp_pt)));
+        path.sub_len = path.sub_cap = op->c->sub_len;
+        bp_a70_fill_band(&path, op->c->ctm, false, op->r, op->g, op->b, op->a, BP_BM_NORMAL, op->clip, surf, by0, by1);
+        break;
+    }
     case A70_STROKE: {
         const a70_op_stroke *op = (const a70_op_stroke *)h;
         const uint8_t *p = (const uint8_t *)op + A70_AL(sizeof(a70_op_stroke));
@@ -759,7 +982,7 @@ static void a70_exec(a70_worker *w, const a70_hdr *h) {
             .half_w = op->half_w, .stroke = op->stroke != 0,
             .row0 = by0, .row1 = by1
         };
-        bp_k42_worker(&job);
+        BP_X86_FN(bp_k42_worker)(&job);
         for (int y = h->y0 > by0 ? h->y0 : by0; y < h->y1 && y < by1; y++) {
             memset(w->cov + (size_t)y * (size_t)surf->w, 0, (size_t)(op->x1 - op->x0) * sizeof(uint16_t));
         }
@@ -786,6 +1009,9 @@ static void a70_exec(a70_worker *w, const a70_hdr *h) {
         bp_rast_v4_filas(surf, op->clip, op->tramas, (const bp_v4_trazo *)(op + 1), op->n, by0, by1);
         break;
     }
+    case A70_CEDIDO:
+        a70_ced_pasar(r, ((const a70_op_cedido *)h)->c, (int)(w - r->w));
+        break;
     default:
         break;
     }
@@ -849,6 +1075,11 @@ static void *a70_worker_main(void *arg) {
 }
 
 static void a70_destroy(a70_reg *r) {
+    while (r->sobran) {
+        a70_blk *sig = r->sobran->next;
+        free(r->sobran);
+        r->sobran = sig;
+    }
     for (int i = 0; i < r->nw; i++) {
         free(r->w[i].cov);
         bp_puntos_plano_liberar(&r->w[i].puntos);
@@ -856,6 +1087,9 @@ static void a70_destroy(a70_reg *r) {
     pthread_cond_destroy(&r->cv_work);
     pthread_cond_destroy(&r->cv_prog);
     pthread_mutex_destroy(&r->mu);
+    pthread_cond_destroy(&r->cv_trozos);
+    pthread_cond_destroy(&r->cv_ced);
+    pthread_mutex_destroy(&r->mu_ced);
     free(r);
 }
 
@@ -886,6 +1120,12 @@ static a70_reg *a70_start(bp_doc *doc, bp_surface *surf, int num_threads, uint64
     pthread_mutex_init(&r->mu, NULL);
     pthread_cond_init(&r->cv_work, NULL);
     pthread_cond_init(&r->cv_prog, NULL);
+    r->hilos = num_threads;
+    r->ced_max = A70_CED_BYTES;
+    if (doc && doc->mem_budget_bytes > 0 && r->ced_max > doc->mem_budget_bytes / 8u) r->ced_max = doc->mem_budget_bytes / 8u;
+    pthread_mutex_init(&r->mu_ced, NULL);
+    pthread_cond_init(&r->cv_trozos, NULL);
+    pthread_cond_init(&r->cv_ced, NULL);
     for (int i = 0; i < nw; i++) {
         r->w[i].reg = r;
         r->w[i].y0 = (int)(((int64_t)surf->h * i) / nw);
@@ -937,6 +1177,11 @@ static void a70_stop(a70_reg *r) {
     for (int i = 0; i < r->nw; i++) {
         if (r->w[i].started) pthread_join(r->w[i].tid, NULL);
     }
+    pthread_mutex_lock(&r->mu_ced);
+    r->ced_fin = true;
+    pthread_cond_broadcast(&r->cv_trozos);
+    pthread_mutex_unlock(&r->mu_ced);
+    for (int i = 0; i < r->n_ayuda; i++) pthread_join(r->ayuda[i], NULL);
     a70_tls = NULL;
     /* Every worker is at the tail: all earlier blocks are gone; free what is left. */
     a70_blk *bk = r->cur;

@@ -143,8 +143,8 @@ KR8_V3 static uint32_t kr8_tramo_avx2(uint8_t *c, int np, int ls, uint32_t wnd, 
     return wnd;
 }
 static kr8_tramo_fn kr8_tramo_elegir(void) {
-    if (__builtin_cpu_supports("avx512bw")) return kr8_tramo_avx512;
-    if (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("popcnt")) return kr8_tramo_avx2;
+    if (bp_x86_v4()) return kr8_tramo_avx512;
+    if (bp_x86_v3()) return kr8_tramo_avx2;
     return kr8_tramo_esc;
 }
 #else

@@ -20,16 +20,19 @@ static size_t pico_mb(void) {
 #endif
 }
 
-/* Dibuja la página, que acaba en un cuadro rojo, y mira cuánto ha crecido el pico. */
+static bool medir = true;
+
+/* Dibuja la página, que acaba en un cuadro rojo, y mira cuánto ha crecido el pico. Sin medir, la compara en cada nivel. */
 static void ver(const char *caso, pdf *p, int lado, size_t tope_mb) {
     pdf_acabar(p);
     bp_doc *d = pdf_abrir(p);
     uint8_t *px = (uint8_t *)malloc((size_t)lado * (size_t)lado * 4u);
     if (!px) exit(2);
     const size_t antes = pico_mb();
-    dibujar_igual(d, 0, lado, px);
+    if (medir) dibujar_hilos(d, 0, lado, px);
+    else dibujar_igual(d, 0, lado, px);
     const size_t crece = pico_mb() - antes;
-    COMPROBAR(crece <= tope_mb, "%s: %zu MB más", caso, crece);
+    COMPROBAR(!medir || crece <= tope_mb, "%s: %zu MB más", caso, crece);
     const uint8_t *c = px + ((size_t)(lado / 2) * (size_t)lado + (size_t)(lado / 2)) * 4u;
     COMPROBAR(c[0] == 255 && c[1] == 0 && c[2] == 0, "%s: el centro es (%d, %d, %d)", caso, c[0], c[1], c[2]);
     free(px);
@@ -44,7 +47,7 @@ static texto repetir(const char *s, int n, const char *final) {
     return t;
 }
 
-int main(void) {
+static void casos(void) {
     pdf p = {0};
     texto r = {0}, c = repetir("/F Do ", VECES, "1 0 0 rg 100 100 200 200 re f");
     for (int i = 0; i < ESTADOS; i++) poner(&r, " /G%d %d 0 R", i, 6 + i);
@@ -99,5 +102,12 @@ int main(void) {
     pdf_flujo(&p, c.b, c.n, "%s", "");
     free(c.b);
     ver("q con recorte", &p, 1000, 900);
+}
+
+/* Los niveles, después: cada uno abre el documento otra vez, y el pico no baja. */
+int main(void) {
+    casos();
+    medir = false;
+    if (PRUEBA_NIVEL > 0) casos();
     return resultado("limites_estado");
 }

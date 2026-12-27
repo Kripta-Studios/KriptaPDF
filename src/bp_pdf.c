@@ -26,6 +26,7 @@
 #endif
 
 #include "bp_internal.h"
+#include "kripta_fuentes.h"
 #include "bp_par_flate.h"
 
 #ifdef KRIPTA_K7
@@ -41,9 +42,6 @@
 #ifndef _WIN32
 #include <sys/mman.h>
 #endif
-#ifdef __APPLE__
-#include <sys/sysctl.h>
-#endif
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -54,25 +52,92 @@
 #define BP_PAG_GRANDE ((size_t)2u << 20)
 static atomic_bool bp_hay_grandes;
 
-void *bp_malloc_grande(size_t n) {
 #ifdef MADV_HUGEPAGE
+static void bp_pedir_grandes(void *p, size_t n) { (void)madvise(p, n, MADV_HUGEPAGE); }
+static void *bp_alineada_grande(size_t n) {
+    void *p = NULL;
+    return posix_memalign(&p, BP_PAG_GRANDE, n) == 0 ? p : NULL;
+}
+#else
+static void bp_pedir_grandes(void *p, size_t n) { (void)p; (void)n; }
+static void *bp_alineada_grande(size_t n) { (void)n; return NULL; }
+#endif
+
+#ifdef __APPLE__
+#include <sys/sysctl.h>
+/* Prepara una zona grande que van a estrenar varios hilos a la vez. En macOS, cada página que se toca por primera vez entra
+ * en el núcleo con el cerrojo de su objeto de memoria, y una reserva es un solo objeto, por grande que sea: los hilos
+ * hacen cola, y con doce cada página cuesta unas diez veces más que con uno. El objeto no se crea hasta que se toca la
+ * primera página, así que basta con que antes no todos los trozos tengan el mismo aviso para que cada uno tenga el suyo.
+ * MADV_RANDOM solo cambia cuánto se lee por adelantado del disco. El contenido no se toca: vale también para memoria de
+ * quien llama y para la que ya está en uso, donde no hace nada. */
+void bp_memoria_partir(void *p, size_t n) {
+    if (!p || n < ((size_t)2u << 20)) return;
+    size_t trozo = (size_t)512u << 10;
+    while (n / trozo > 512u) trozo *= 2u;
+    const uintptr_t fin = (uintptr_t)p + n;
+    for (uintptr_t a = ((uintptr_t)p + 2u * trozo - 1u) & ~(uintptr_t)(2u * trozo - 1u); a < fin && fin - a >= trozo; a += 2u * trozo)
+        (void)madvise((void *)a, trozo, MADV_RANDOM);
+}
+/* Mientras un hilo interpreta la página los demás esperan: uno pide ya al sistema las páginas de la imagen, que si no estrenan
+ * todos a la vez al pintar. Es solo un aviso, y el contenido no se toca. Por debajo de 8 MB no compensa crear el hilo; por encima de
+ * 256 estrenarla se nota menos que pintarla. La idea es de GraimitoPDF (MIT o Apache-2.0). */
+#define BP_ESTRENO_MIN ((size_t)8u << 20)
+#define BP_ESTRENO_MAX ((size_t)256u << 20)
+static void *bp_estreno_hilo(void *arg) {
+    const bp_estreno *e = (const bp_estreno *)arg;
+    const uintptr_t a = ((uintptr_t)e->p + 16383u) & ~(uintptr_t)16383u, z = ((uintptr_t)e->p + e->n) & ~(uintptr_t)16383u;
+    (void)madvise((void *)a, z - a, MADV_WILLNEED);
+    return NULL;
+}
+void bp_estreno_empezar(bp_estreno *e, void *p, size_t n) {
+    e->p = p;
+    e->n = n;
+    e->hay = p && n >= BP_ESTRENO_MIN && n <= BP_ESTRENO_MAX && bp_pthread_create_small(&e->hilo, bp_estreno_hilo, e) == 0;
+}
+#else
+void bp_memoria_partir(void *p, size_t n) { (void)p; (void)n; }
+void bp_estreno_empezar(bp_estreno *e, void *p, size_t n) { (void)p; (void)n; e->hay = false; }
+#endif
+void bp_estreno_acabar(bp_estreno *e) {
+    if (e->hay) pthread_join(e->hilo, NULL);
+    e->hay = false;
+}
+
+/* La imagen de quien llama, que se escribe entera: en Linux con ARM, los trozos de 2 MiB que caben en ella, en páginas grandes.
+ * Solo desde el tamaño que glibc casi siempre pide y devuelve al sistema de una vez (M_MMAP_THRESHOLD, en bp_detect_hw_limits):
+ * el aviso se queda puesto en la zona, y en una menor lo heredaría lo que se reserve ahí después. Si una mayor sale de lo que
+ * queda libre en la cima del montón (M_TOP_PAD), también se queda, hasta que esa cima vuelve al sistema. */
+void bp_memoria_entera(void *p, size_t n) {
+    const uintptr_t m = BP_PAG_GRANDE - 1u, ini = ((uintptr_t)p + m) & ~m, fin = ((uintptr_t)p + n) & ~m;
+    if (p && n > ((size_t)32u << 20) && ini < fin && atomic_load_explicit(&bp_hay_grandes, memory_order_relaxed)) bp_pedir_grandes((void *)ini, fin - ini);
+}
+
+void *bp_malloc_paginas(size_t n) {
     if (n >= BP_PAG_GRANDE && n <= SIZE_MAX / 2u && atomic_load_explicit(&bp_hay_grandes, memory_order_relaxed)) {
         size_t r = (n + BP_PAG_GRANDE - 1u) & ~(BP_PAG_GRANDE - 1u);
         if (r - n > n / 16u) r = n; /* la cola se queda en páginas normales */
-        void *p = NULL;
-        if (posix_memalign(&p, BP_PAG_GRANDE, r) == 0) {
-            (void)madvise(p, r & ~(BP_PAG_GRANDE - 1u), MADV_HUGEPAGE);
+        void *p = bp_alineada_grande(r);
+        if (p) {
+            bp_pedir_grandes(p, r & ~(BP_PAG_GRANDE - 1u));
             return p;
         }
     }
-#endif
     return malloc(n);
+}
+
+void *bp_malloc_grande(size_t n) {
+    void *p = bp_malloc_paginas(n);
+    bp_memoria_partir(p, n);
+    return p;
 }
 
 void *bp_calloc_grande(size_t n, size_t tam) {
     if (tam == 0 || n > SIZE_MAX / 2u / tam || n * tam < BP_PAG_GRANDE ||
         !atomic_load_explicit(&bp_hay_grandes, memory_order_relaxed)) {
-        return calloc(n, tam);
+        void *z = calloc(n, tam);
+        if (z) bp_memoria_partir(z, n * tam);
+        return z;
     }
     void *p = bp_malloc_grande(n * tam);
     if (p) memset(p, 0, n * tam);
@@ -96,6 +161,13 @@ static void bp_vm_free(void *p, size_t sz) {
 #else
     if (p && sz > 0) munmap(p, sz);
 #endif
+}
+
+#define BP_CEROS_VM ((size_t)1 << 20)
+void *bp_ceros_pedir(size_t n) { return n < BP_CEROS_VM ? calloc(n ? n : 1u, 1) : bp_vm_alloc(n); }
+void bp_ceros_soltar(void *p, size_t n) {
+    if (n < BP_CEROS_VM) free(p);
+    else bp_vm_free(p, n);
 }
 
 static void *bp_vm_realloc(void *p, size_t old_sz, size_t new_sz) {
@@ -305,7 +377,7 @@ static bp_val *parse_name(bp_arena *arena, const uint8_t *buf, size_t len, size_
     if (!has_hex) {
         v->u.str.s = bp_arena_strdup(arena, (const char *)(buf + start), raw_len);
         v->u.str.len = raw_len;
-        return v;
+        return v->u.str.s ? v : NULL; /* quien lee un nombre o una cadena no vuelve a mirar si hay letras */
     }
 
     char *dst = (char *)bp_arena_alloc(arena, raw_len + 1);
@@ -411,6 +483,7 @@ static bp_val *parse_literal_string(bp_arena *arena, const uint8_t *buf, size_t 
     if (v) {
         v->u.str.s = bp_arena_strdup(arena, (const char *)out, out_len);
         v->u.str.len = out_len;
+        if (!v->u.str.s) v = NULL;
     }
     if (heap_alloc) free(out);
     return v;
@@ -472,6 +545,7 @@ static bp_val *parse_hex_string(bp_arena *arena, const uint8_t *buf, size_t len,
     if (v) {
         v->u.str.s = bp_arena_strdup(arena, (const char *)out, out_len);
         v->u.str.len = out_len;
+        if (!v->u.str.s) v = NULL;
     }
     if (heap_alloc) free(out);
     return v;
@@ -533,12 +607,17 @@ static bp_val *parse_array(bp_doc *doc, bp_arena *arena, const uint8_t *buf,
 }
 
 static bp_val *cargar_objeto(bp_doc *doc, bp_arena *arena, int obj_num, bool numero);
+/* Entre bp_leer_leido y bp_leer_todo; y si ha faltado algo, no vale nada de lo que se esté leyendo. */
+static _Thread_local enum { BP_LEE_TODO, BP_LEE_LEIDO, BP_LEE_FALTA } bp_lee;
 /* kripta_cifrado.inc */
 static void bp_cifra_largo(const struct bp_cifra *c, size_t data_off, size_t *len);
 static void bp_cifra_cadenas(const struct bp_cifra *c, bp_val *v, int num, int gen);
 /* kripta_reparar.inc */
-static void bp_rep_corregir_largo(const uint8_t *buf, size_t len, size_t datos, size_t *n);
+static size_t bp_rep_largo(bp_doc *doc, const uint8_t *buf, size_t len, size_t datos, bool dado, size_t n);
+static void bp_rep_marcas_liberar(struct bp_rep_marcas *m);
+static void bp_rep_vivos_liberar(struct bp_rep_lista *l);
 static size_t bp_rep_rescatar(bp_doc *doc, int num);
+static bool bp_rep_largo_bien(const uint8_t *buf, size_t len, size_t datos, size_t n);
 
 #include "kripta_dic_ancho.inc"
 
@@ -579,7 +658,7 @@ static bp_val *parse_dict_and_stream(bp_doc *doc, bp_arena *arena, const uint8_t
         size_t before = *pos;
         bp_val *val = parse_obj_depth(doc, arena, buf, len, pos, depth + 1, cur_obj_num);
         if (!val) {
-            if (*pos == before) *pos += 1;
+            if (*pos == before && *pos < len) *pos += 1; /* una clave cortada por el final: pasarse la daría por entera (objstm_leer) */
             continue;
         }
         /* Una entrada con valor null es como si no estuviera (7.3.7): ni se guarda, ni tapa lo que se hereda. */
@@ -674,23 +753,9 @@ static bp_val *parse_dict_and_stream(bp_doc *doc, bp_arena *arena, const uint8_t
                 }
             }
 
-            if (have_len) {
-                bp_rep_corregir_largo(buf, len, eol, &slen);
-                if (data_off + slen > doc->data_len) {
-                    slen = (data_off < doc->data_len) ? (doc->data_len - data_off) : 0;
-                }
-            } else {
-                /* Fallback scan for endstream */
-                size_t scan = eol;
-                while (scan + 9 <= len) {
-                    if (memcmp(buf + scan, "endstream", 9) == 0) break;
-                    scan++;
-                }
-                size_t end_data = scan;
-                if (end_data > eol && buf[end_data - 1] == '\n') end_data--;
-                if (end_data > eol && buf[end_data - 1] == '\r') end_data--;
-                slen = end_data - eol;
-            }
+            if (bp_lee == BP_LEE_FALTA) return dict_val;
+            slen = bp_rep_largo(doc, buf, len, eol, have_len, slen);
+            if (data_off + slen > doc->data_len) slen = (data_off < doc->data_len) ? (doc->data_len - data_off) : 0;
             if (doc->cifra) bp_cifra_largo(doc->cifra, data_off, &slen);
 
             *pos = eol + slen;
@@ -939,8 +1004,7 @@ static bool objstm_hasta(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, in
     return true;
 }
 
-/* Lee el object stream stm_num en *out_slot: con hasta >= 0 basta con que llegue al objeto de ese índice. */
-static bool decode_objstm(bp_doc *doc, int stm_num, int hasta, bp_objstm_slot *out_slot) {
+static bool decode_objstm_cobrado(bp_doc *doc, int stm_num, int hasta, bp_objstm_slot *out_slot) {
     memset(out_slot, 0, sizeof(*out_slot));
     out_slot->stm_obj_num = -1;
 
@@ -976,6 +1040,19 @@ static bool decode_objstm(bp_doc *doc, int stm_num, int hasta, bp_objstm_slot *o
     out_slot->n_objs = n_objs;
     out_slot->first_off = (size_t)first_off;
     return true;
+}
+
+/* Lee el object stream stm_num en *out_slot: con hasta >= 0 basta con que llegue al objeto de ese índice. Lo que infla va en una cuenta
+ * aparte, con el mismo tope: el explorador (kripta_objstm_adelantado.inc) infla también los que la página no llega a usar, cuando le toca,
+ * y lo que se dibuja no puede depender de eso. */
+static bool decode_objstm(bp_doc *doc, int stm_num, int hasta, bp_objstm_slot *out_slot) {
+    bp_cuenta *const cuenta = bp_cuenta_de(doc);
+    const int64_t antes = __atomic_load_n(&cuenta->dec_objstm, __ATOMIC_RELAXED);
+    bp_cuenta aparte = {.dec_pagina = antes, .dec_objstm = antes}, *const fuera = bp_cuenta_abrir(&aparte);
+    const bool bien = decode_objstm_cobrado(doc, stm_num, hasta, out_slot);
+    bp_cuenta_abrir(fuera);
+    __atomic_add_fetch(&cuenta->dec_objstm, aparte.dec_pagina - antes + aparte.dec_objstm - antes, __ATOMIC_RELAXED);
+    return bien;
 }
 
 /* Mete *nuevo en la caché, en la ranura libre o en la menos usada, o lo suelta si otro hilo ya ha metido ese object
@@ -1052,7 +1129,7 @@ static bp_val *load_from_objstm(bp_doc *doc, bp_arena *arena, int stm_num, uint3
     for (int i = 0; i < BP_OBJSTM_CACHE_SLOTS; i++) {
         bp_objstm_slot *hit = &doc->objstm_cache[i];
         if (hit->stm_obj_num != stm_num) continue;
-        hit->lru_tick = ++doc->objstm_tick;
+        if (bp_lee == BP_LEE_TODO) hit->lru_tick = ++doc->objstm_tick;
         if (objstm_leer(doc, arena, hit, idx, &res, largo)) {
             pthread_mutex_unlock(&doc->cache_mu);
             return res;
@@ -1062,6 +1139,10 @@ static bp_val *load_from_objstm(bp_doc *doc, bp_arena *arena, int stm_num, uint3
     }
     pthread_mutex_unlock(&doc->cache_mu);
 
+    if (bp_lee != BP_LEE_TODO) {
+        bp_lee = BP_LEE_FALTA;
+        return NULL;
+    }
     if (objstm_nivel >= BP_OBJSTM_NIVELES) return NULL;
     for (;; hasta = -1) {
         bp_objstm_slot nuevo;
@@ -1093,17 +1174,17 @@ static inline bp_xref_entry bp_xref_get(const bp_doc *doc, int obj_num) {
 
 #include "kripta_objetos_grandes.inc"
 
-/* Lee «n g obj» en off; en *pos, lo que sigue. false si no lo hay. */
-static bool cabecera_objeto(const bp_doc *doc, size_t off, size_t *pos, int64_t *num, int64_t *gen) {
-    if (off >= doc->data_len) return false;
+/* Lee «n g obj» en off, sin pasar de fin; en *pos, lo que sigue. false si no lo hay. */
+static bool cabecera_objeto(const bp_doc *doc, size_t off, size_t fin, size_t *pos, int64_t *num, int64_t *gen) {
+    if (off >= fin) return false;
     size_t p = off;
-    skip_ws_comments(doc->data, doc->data_len, &p);
-    if (!parse_uint_token(doc->data, doc->data_len, &p, num)) return false;
-    skip_ws_comments(doc->data, doc->data_len, &p);
-    if (!parse_uint_token(doc->data, doc->data_len, &p, gen)) return false;
-    skip_ws_comments(doc->data, doc->data_len, &p);
-    if (p + 3 > doc->data_len || memcmp(doc->data + p, "obj", 3) != 0) return false;
-    if (p + 3 < doc->data_len && !is_pdf_sep(doc->data[p + 3])) return false;
+    skip_ws_comments(doc->data, fin, &p);
+    if (!parse_uint_token(doc->data, fin, &p, num)) return false;
+    skip_ws_comments(doc->data, fin, &p);
+    if (!parse_uint_token(doc->data, fin, &p, gen)) return false;
+    skip_ws_comments(doc->data, fin, &p);
+    if (p + 3 > fin || memcmp(doc->data + p, "obj", 3) != 0) return false;
+    if (p + 3 < fin && !is_pdf_sep(doc->data[p + 3])) return false;
     *pos = p + 3;
     return true;
 }
@@ -1121,10 +1202,14 @@ static bp_val *cargar_objeto_en(bp_doc *doc, bp_arena *arena, int obj_num, bool 
     if (type == 1) {
         size_t off = (size_t)BP_XREF_HIGH(e), pos = 0;
         int64_t onum = 0, ogen = 0;
-        const bool hay = cabecera_objeto(doc, off, &pos, &onum, &ogen);
+        const bool hay = cabecera_objeto(doc, off, doc->data_len, &pos, &onum, &ogen);
+        if ((!hay || onum != obj_num) && bp_lee != BP_LEE_TODO) {
+            bp_lee = BP_LEE_FALTA;
+            return NULL;
+        }
         if (!hay || onum != obj_num) { /* la entrada no lleva a su objeto */
             const size_t otro = bp_rep_rescatar(doc, obj_num);
-            if (otro != SIZE_MAX && cabecera_objeto(doc, otro, &pos, &onum, &ogen)) off = otro;
+            if (otro != SIZE_MAX && cabecera_objeto(doc, otro, doc->data_len, &pos, &onum, &ogen)) off = otro;
             else if (!hay) return NULL;
         }
 
@@ -1149,6 +1234,31 @@ static bp_val *cargar_objeto_en(bp_doc *doc, bp_arena *arena, int obj_num, bool 
     return NULL;
 }
 
+/* Dónde empieza lo que hay en el objeto num si la tabla lleva a él y no está en un object stream; si no, 0. */
+static size_t bp_a_mano(bp_doc *doc, int num) {
+    pthread_mutex_lock(&doc->cache_mu);
+    const bp_xref_entry e = num > 0 && num < doc->xref_cap ? bp_xref_get(doc, num) : (bp_xref_entry){0};
+    pthread_mutex_unlock(&doc->cache_mu);
+    size_t p = 0;
+    int64_t n = 0, gen = 0;
+    if (BP_XREF_TYPE(e) != 1 || !cabecera_objeto(doc, (size_t)BP_XREF_HIGH(e), doc->data_len, &p, &n, &gen) || n != num) return 0;
+    skip_ws_comments(doc->data, doc->data_len, &p);
+    return p;
+}
+
+bool bp_flujo_a_mano(bp_doc *doc, int num, const bp_val *stm) {
+    const uint8_t *const b = doc->data;
+    size_t p = bp_a_mano(doc, num);
+    if (p == 0 || p + 2 > doc->data_len || memcmp(b + p, "<<", 2) != 0) return false; /* una referencia a otro, por ejemplo */
+    const bp_val *l = bp_dict_get(stm->u.stream.dict, "Length");
+    if (!l || l->type != BP_VAL_REF) return l && l->type == BP_VAL_INT;
+    int64_t n;
+    p = bp_a_mano(doc, l->u.ref.num);
+    if (p == 0 || !parse_uint_token(b, doc->data_len, &p, &n)) return false;
+    skip_ws_comments(b, doc->data_len, &p);
+    return p + 6 <= doc->data_len && memcmp(b + p, "endobj", 6) == 0;
+}
+
 bp_val *bp_load_obj(bp_doc *doc, bp_arena *arena, int obj_num) {
     return cargar_objeto(doc, arena, obj_num, false);
 }
@@ -1162,6 +1272,14 @@ bp_val *bp_resolve(bp_doc *doc, bp_arena *arena, bp_val *v) {
     /* Una referencia a un objeto que es null vale lo mismo que null (7.3.10), y null, lo mismo que no estar (7.3.7). */
     if (v && (v->type == BP_VAL_REF || v->type == BP_VAL_NULL)) return NULL;
     return v;
+}
+
+void bp_leer_leido(void) { bp_lee = BP_LEE_LEIDO; }
+
+bool bp_leer_todo(void) {
+    const bool vale = bp_lee != BP_LEE_FALTA;
+    bp_lee = BP_LEE_TODO;
+    return vale;
 }
 
 bp_val *bp_dict_get_resolved(bp_doc *doc, bp_arena *arena, const bp_val *d, const char *key) {
@@ -2552,6 +2670,8 @@ static bool load_xref(bp_doc *doc, char *err_buf, size_t err_cap) {
 
 /* ==================== Cgroup & Affinity Hardware Detection ==================== */
 
+/* v en un size_t: en 32 bits, como mucho lo que cabe */
+#define BP_EN_SIZE(v) ((size_t)(sizeof(size_t) > 4u || (v) < SIZE_MAX ? (v) : SIZE_MAX))
 static void bp_detect_hw_limits(int *threads_out, size_t *mem_budget_out) {
     int cpus = 0;
 #ifdef __linux__
@@ -2622,14 +2742,14 @@ static void bp_detect_hw_limits(int *threads_out, size_t *mem_budget_out) {
         char mbuf[64] = {0};
         if (fscanf(f, "%63s", mbuf) == 1 && strcmp(mbuf, "max") != 0) {
             unsigned long long v = strtoull(mbuf, NULL, 10);
-            if (v > 0 && v < (1ULL << 50)) mem_limit = (size_t)v;
+            if (v > 0 && v < (1ULL << 50)) mem_limit = BP_EN_SIZE(v);
         }
         fclose(f);
     } else {
         f = fopen("/sys/fs/cgroup/memory/memory.limit_in_bytes", "r");
         if (f) {
             unsigned long long v = 0;
-            if (fscanf(f, "%llu", &v) == 1 && v > 0 && v < (1ULL << 50)) mem_limit = (size_t)v;
+            if (fscanf(f, "%llu", &v) == 1 && v > 0 && v < (1ULL << 50)) mem_limit = BP_EN_SIZE(v);
             fclose(f);
         }
     }
@@ -2641,7 +2761,7 @@ static void bp_detect_hw_limits(int *threads_out, size_t *mem_budget_out) {
         while (fgets(line, sizeof(line), f)) {
             unsigned long long kb = 0;
             if (sscanf(line, "MemTotal: %llu kB", &kb) == 1 && kb > 0) {
-                size_t total_b = (size_t)kb * 1024u;
+                size_t total_b = BP_EN_SIZE(kb * 1024u);
                 if (mem_limit == 0 || total_b < mem_limit) mem_limit = total_b;
                 break;
             }
@@ -2653,7 +2773,7 @@ static void bp_detect_hw_limits(int *threads_out, size_t *mem_budget_out) {
     const char *env_mem = getenv("KRET_PDF_MEM_MB");
     if (env_mem && env_mem[0]) {
         long mb = strtol(env_mem, NULL, 10);
-        if (mb >= 8) mem_limit = (size_t)mb * 1024u * 1024u;
+        if (mb >= 8) mem_limit = BP_EN_SIZE((unsigned long long)mb * 1024u * 1024u);
     }
 
 #if defined(__linux__) && defined(__GLIBC__)
@@ -2725,6 +2845,7 @@ static void bp_soltar_fichero(bp_doc *doc) {
     doc->fd = -1;
 }
 
+#include "kripta_hilos_trozos.h"
 #include "kripta_cifrado.inc" /* manejador de seguridad estándar */
 #include "kripta_reparar.inc" /* abrir un fichero con la tabla de referencias rota */
 
@@ -2785,7 +2906,7 @@ static bool bp_abrir_raiz(bp_doc *doc, char *err_buf, size_t err_cap) {
     return true;
 }
 
-static bp_doc *open_common(bp_doc *doc, char *err_buf, size_t err_cap) {
+static bp_doc *bp_abrir(bp_doc *doc, char *err_buf, size_t err_cap) {
     /* Verify %PDF- header within first 1024 bytes */
     size_t hdr_limit = doc->data_len < 1024 ? doc->data_len : 1024;
     bool has_hdr = false;
@@ -2806,6 +2927,8 @@ static bp_doc *open_common(bp_doc *doc, char *err_buf, size_t err_cap) {
     bp_arena_init(&doc->meta_arena, 64 * 1024);
     pthread_mutex_init(&doc->cache_mu, NULL);
     pthread_mutex_init(&doc->og_mu, NULL);
+    pthread_mutex_init(&doc->ig_mu, NULL);
+    pthread_cond_init(&doc->adl_cv, NULL);
     pthread_mutex_init(&doc->icc_mu, NULL);
     for (int i = 0; i < BP_OBJSTM_CACHE_SLOTS; i++) {
         doc->objstm_cache[i].stm_obj_num = -1;
@@ -2824,6 +2947,18 @@ static bp_doc *open_common(bp_doc *doc, char *err_buf, size_t err_cap) {
     return doc;
 }
 
+typedef struct { bp_doc *doc; char *err; size_t cap; } bp_abrir_pedido;
+static void *bp_abrir_hacer(void *arg) {
+    bp_abrir_pedido *a = arg;
+    a->doc = bp_abrir(a->doc, a->err, a->cap);
+    return NULL;
+}
+static bp_doc *open_common(bp_doc *doc, char *err_buf, size_t err_cap) {
+    bp_abrir_pedido a = {doc, err_buf, err_cap};
+    bp_con_pila(BP_PILA_OBJETOS, bp_abrir_hacer, &a);
+    return a.doc;
+}
+
 const char *bp_version(void) {
     return KRET_PDF_ENGINE_VERSION;
 }
@@ -2837,7 +2972,10 @@ bp_doc *bp_open_file(const char *path, char *err_buf, size_t err_cap) {
     HANDLE abierto = bp_abrir_lectura(path);
     int fd = abierto == INVALID_HANDLE_VALUE ? -1 : _open_osfhandle((intptr_t)abierto, _O_RDONLY | _O_BINARY);
     if (fd < 0) {
-        set_err(err_buf, err_cap, "No such file or directory");
+        const DWORD e = GetLastError();
+        if (abierto != INVALID_HANDLE_VALUE) CloseHandle(abierto);
+        set_err(err_buf, err_cap, abierto != INVALID_HANDLE_VALUE ? "Too many open files" :
+                e == ERROR_ACCESS_DENIED || e == ERROR_SHARING_VIOLATION ? "Permission denied" : "No such file or directory");
         return NULL;
     }
     struct _stat64 st;
@@ -2928,33 +3066,33 @@ static bool bp_lienzo_guardable(const bp_doc *doc, size_t npx) {
  * dibujada a la vez pide la suya) y no puede dar por hecho nada de su contenido. Si se va a guardar, se pide para
  * el cuadrado del lado mayor (como mucho, el doble de lo necesario): así sirve aunque la página siguiente cambie
  * de formato u orientación, y lo que sobra no se toca ni ocupa memoria. */
-float *bp_lienzo_tomar(bp_doc *doc, int w, int h, size_t *cap) {
+bool bp_lienzo_tomar(bp_doc *doc, int w, int h, bp_lienzo *l) {
     size_t npx = (size_t)w * (size_t)h;
     pthread_mutex_lock(&doc->cache_mu);
-    float *p = doc->lienzo;
-    *cap = doc->lienzo_px;
-    doc->lienzo = NULL;
-    doc->lienzo_px = 0;
+    *l = doc->lienzo;
+    doc->lienzo = (bp_lienzo){NULL, 0, false};
     pthread_mutex_unlock(&doc->cache_mu);
-    if (p && *cap >= npx) return p;
-    free(p);
+    if (l->px && l->cap >= npx) return true;
+    free(l->px);
+    l->entero = true;
     size_t lado = (size_t)(w > h ? w : h);
     size_t holgado = lado * lado < npx * 2u ? lado * lado : npx * 2u;
     if (bp_lienzo_guardable(doc, holgado)) {
-        *cap = holgado;
-        p = (float *)bp_malloc_grande(holgado * 4u * sizeof(float));
-        if (p) return p;
+        l->cap = holgado;
+        l->px = (float *)bp_malloc_paginas(holgado * 4u * sizeof(float));
+        if (l->px) return true;
     }
-    *cap = npx;
-    return (float *)bp_malloc_grande(npx * 4u * sizeof(float));
+    l->cap = npx;
+    l->px = (float *)bp_malloc_paginas(npx * 4u * sizeof(float));
+    return l->px != NULL;
 }
 
-void bp_lienzo_dejar(bp_doc *doc, float *p, size_t cap) {
-    if (bp_lienzo_guardable(doc, cap)) {
+void bp_lienzo_dejar(bp_doc *doc, const bp_lienzo *l) {
+    float *p = l->px;
+    if (bp_lienzo_guardable(doc, l->cap)) {
         pthread_mutex_lock(&doc->cache_mu);
-        if (!doc->lienzo) {
-            doc->lienzo = p;
-            doc->lienzo_px = cap;
+        if (!doc->lienzo.px) {
+            doc->lienzo = *l;
             p = NULL;
         }
         pthread_mutex_unlock(&doc->cache_mu);
@@ -2964,25 +3102,45 @@ void bp_lienzo_dejar(bp_doc *doc, float *p, size_t cap) {
 
 void bp_trim_caches(bp_doc *doc) {
     if (!doc) return;
+    bp_img_vaciar(doc);
+    bp_jb2_vaciar(doc);
     pthread_mutex_lock(&doc->cache_mu);
     for (int i = 0; i < BP_OBJSTM_CACHE_SLOTS; i++) {
         free_objstm_slot(&doc->objstm_cache[i]);
     }
-    for (int i = 0; i < doc->form_cache_len; i++) {
-        free(doc->form_cache[i].rgba);
-        free(doc->form_cache[i].clave);
-    }
-    doc->form_cache_len = 0;
+    int formularios = 0; /* el que se está pintando en otra página, se queda; las mallas, igual */
     doc->form_cache_bytes = 0;
+    doc->form_cache_amplia = false;
+    for (int i = 0; i < doc->form_cache_len; i++) {
+        bp_form_cache_entry *e = &doc->form_cache[i];
+        if (e->usos > 0) {
+            if (e->rgba) doc->form_cache_bytes += bp_form_bytes(e);
+            doc->form_cache[formularios++] = *e;
+        } else {
+            free(e->rgba);
+            e->rgba = NULL;
+            bp_her_lista_soltar(e->lista);
+            e->lista = NULL;
+            if (e->memo.id != 0 && e->rt_gasto == 0) { /* la ficha: una página a medias la puede necesitar (bp_form_hacer_sitio) */
+                doc->form_cache[formularios++] = *e;
+                continue;
+            }
+            free(e->directos);
+            free(e->clave);
+            free(e->memo.lista);
+        }
+    }
+    doc->form_cache_len = formularios;
     int mallas = 0;
-    for (int i = 0; i < doc->sh_cache_len; i++) { /* la que se está pintando en otra página, se queda */
+    for (int i = 0; i < doc->sh_cache_len; i++) {
         if (doc->sh_cache[i].usos > 0) doc->sh_cache[mallas++] = doc->sh_cache[i];
         else free(doc->sh_cache[i].rgba);
     }
     doc->sh_cache_len = mallas;
-    free(doc->lienzo);
-    doc->lienzo = NULL;
-    doc->lienzo_px = 0;
+    free(doc->lienzo.px);
+    doc->lienzo = (bp_lienzo){NULL, 0, false};
+    bp_t3_cache_liberar(doc->t3);
+    doc->t3 = NULL;
     pthread_mutex_unlock(&doc->cache_mu);
     /* Fuera de cache_mu: cargar una fuente toma el cerrojo de la caché de fuentes y, dentro, cache_mu (al resolver
      * su diccionario o leer su programa); el orden es siempre ese. */
@@ -3008,17 +3166,25 @@ static void bp_indice_liberar(bp_page_tree_index *t) {
 
 void bp_close(bp_doc *doc) {
     if (!doc) return;
+    bp_adelanto_esperar(doc);
+    bp_jb2_vaciar(doc);
 
     for (int i = 0; i < BP_OBJSTM_CACHE_SLOTS; i++) {
         free_objstm_slot(&doc->objstm_cache[i]);
     }
     pthread_mutex_destroy(&doc->cache_mu);
+    bp_img_vaciar(doc);
+    pthread_mutex_destroy(&doc->ig_mu);
+    pthread_cond_destroy(&doc->adl_cv);
 
     bp_indice_liberar(&doc->tree_idx);
 
     for (int i = 0; i < doc->form_cache_len; i++) {
         free(doc->form_cache[i].rgba);
+        free(doc->form_cache[i].directos);
+        bp_her_lista_soltar(doc->form_cache[i].lista);
         free(doc->form_cache[i].clave);
+        free(doc->form_cache[i].memo.lista);
     }
     free(doc->form_cache);
 
@@ -3026,12 +3192,16 @@ void bp_close(bp_doc *doc) {
         free(doc->sh_cache[i].rgba);
     }
     free(doc->sh_cache);
-    free(doc->lienzo);
+    free(doc->lienzo.px);
 
     free(doc->font_dir);
     free(doc->grupo_memo);
     free(doc->rescate);
+    bp_rep_marcas_liberar(doc->marcas);
+    bp_rep_vivos_liberar(doc->vivos);
     free(doc->grupo_hojas);
+    free(doc->form_hojas);
+    bp_t3_cache_liberar(doc->t3);
     for (int i = 0; doc->grupo_gs && i < doc->grupo_gs_n; i++) free(((char **)doc->grupo_gs)[i]);
     free(doc->grupo_gs);
     kripta_icc_liberar(doc->icc);
@@ -3089,21 +3259,29 @@ typedef struct pt_worker_out {
 
     int32_t *crops; /* nodos /Pages con /CropBox */
     int crop_len, crop_cap;
+    bool sin_mem; /* falta algo de lo de arriba: no vale el índice */
 #ifdef KRIPTA_K3
     bool k3_reject;
     int k3_starts;
 #endif
 } pt_worker_out;
 
+/* Sitio para uno más en v, con n de *cap ocupados. Sin memoria, false y v y *cap como estaban. */
+static bool pt_crecer(void *v, int n, int *cap, size_t tam) {
+    if (n < *cap) return true;
+    if (*cap > INT_MAX / 2) return false;
+    const int nc = *cap ? *cap * 2 : 64;
+    void *p;
+    memcpy(&p, v, sizeof(p));
+    if (!(p = realloc(p, (size_t)nc * tam))) return false;
+    memcpy(v, &p, sizeof(p));
+    *cap = nc;
+    return true;
+}
+
 static void pt_apuntar_crop(pt_worker_out *w, int32_t obj) {
-    if (w->crop_len == w->crop_cap) {
-        const int cap = w->crop_cap ? w->crop_cap * 2 : 64;
-        int32_t *p = (int32_t *)realloc(w->crops, (size_t)cap * sizeof(*p));
-        if (!p) return;
-        w->crops = p;
-        w->crop_cap = cap;
-    }
-    w->crops[w->crop_len++] = obj;
+    if (pt_crecer(&w->crops, w->crop_len, &w->crop_cap, sizeof(*w->crops))) w->crops[w->crop_len++] = obj;
+    else w->sin_mem = true;
 }
 
 #define PT_F_INLINE2 (1ULL << 63)
@@ -3657,33 +3835,27 @@ static void scan_page_or_pages_dict(pt_scan_ctx *ctx, int tid, pt_worker_out *w,
         }
 
         if (has_mb) {
-            if (w->mb_len == w->mb_cap) {
-                w->mb_cap = w->mb_cap ? w->mb_cap * 2 : 64;
-                w->mbs = (mb_rec *)realloc(w->mbs, (size_t)w->mb_cap * sizeof(mb_rec));
-            }
-            if (w->mbs) {
+            if (!pt_crecer(&w->mbs, w->mb_len, &w->mb_cap, sizeof(*w->mbs))) {
+                w->sin_mem = true;
+            } else {
                 w->mbs[w->mb_len].obj_num = obj_num;
                 memcpy(w->mbs[w->mb_len].rect, mb, sizeof(mb));
                 w->mb_len++;
             }
         }
         if (has_rot) {
-            if (w->rot_len == w->rot_cap) {
-                w->rot_cap = w->rot_cap ? w->rot_cap * 2 : 64;
-                w->rots = (rot_rec *)realloc(w->rots, (size_t)w->rot_cap * sizeof(rot_rec));
-            }
-            if (w->rots) {
+            if (!pt_crecer(&w->rots, w->rot_len, &w->rot_cap, sizeof(*w->rots))) {
+                w->sin_mem = true;
+            } else {
                 w->rots[w->rot_len].obj_num = obj_num;
                 w->rots[w->rot_len].rot = rot;
                 w->rot_len++;
             }
         }
         if (has_res) {
-            if (w->res_len == w->res_cap) {
-                w->res_cap = w->res_cap ? w->res_cap * 2 : 64;
-                w->ress = (res_rec *)realloc(w->ress, (size_t)w->res_cap * sizeof(res_rec));
-            }
-            if (w->ress) {
+            if (!pt_crecer(&w->ress, w->res_len, &w->res_cap, sizeof(*w->ress))) {
+                w->sin_mem = true;
+            } else {
                 w->ress[w->res_len].obj_num = obj_num;
                 w->ress[w->res_len].res_obj = res_obj;
                 w->res_len++;
@@ -4380,6 +4552,7 @@ static void pt_indice_crop(pt_scan_ctx *ctx, bp_page_tree_index *idx) {
     mb_rec *crops = (mb_rec *)malloc((size_t)cap * sizeof(*crops));
     int marcos_cap = 256, sp = 0, cambios_cap = 0, pag = 0, visitas = 0;
     crop_marco *pila = (crop_marco *)malloc((size_t)marcos_cap * sizeof(*pila));
+    idx->sin_mem = idx->sin_mem || !crops || !pila;
     if (!crops || !pila) goto fin;
     for (int t = 0; t < ctx->num_workers; t++) {
         for (int i = 0; i < ctx->workers[t].crop_len; i++) {
@@ -4395,7 +4568,10 @@ static void pt_indice_crop(pt_scan_ctx *ctx, bp_page_tree_index *idx) {
     if (n == 0) goto fin;
     qsort(crops, (size_t)n, sizeof(*crops), cmp_mb_rec);
     idx->crop_rects = (double (*)[4])malloc((size_t)n * sizeof(*idx->crop_rects));
-    if (!idx->crop_rects) goto fin;
+    if (!idx->crop_rects) {
+        idx->sin_mem = true;
+        goto fin;
+    }
     for (int i = 0; i < n; i++) memcpy(idx->crop_rects[i], crops[i].rect, sizeof(crops[i].rect));
 
     const mb_rec *raiz = find_mb_rec(crops, n, doc->pages_root_obj_num);
@@ -4411,13 +4587,11 @@ static void pt_indice_crop(pt_scan_ctx *ctx, bp_page_tree_index *idx) {
         const int ind = f->ind;
         if (tipo == 2) {
             if (ind != ultimo) {
-                if (idx->crop_count == cambios_cap) {
-                    cambios_cap = cambios_cap ? cambios_cap * 2 : 64;
-                    int *p = (int *)realloc(idx->crop_pages, (size_t)cambios_cap * sizeof(int));
-                    if (p) idx->crop_pages = p;
-                    int *q = (int *)realloc(idx->crop_ind, (size_t)cambios_cap * sizeof(int));
-                    if (q) idx->crop_ind = q;
-                    if (!p || !q) goto fin;
+                int otra = cambios_cap;
+                if (!pt_crecer(&idx->crop_pages, idx->crop_count, &otra, sizeof(int)) ||
+                    !pt_crecer(&idx->crop_ind, idx->crop_count, &cambios_cap, sizeof(int))) {
+                    idx->sin_mem = true;
+                    goto fin;
                 }
                 idx->crop_pages[idx->crop_count] = pag;
                 idx->crop_ind[idx->crop_count++] = ind;
@@ -4428,11 +4602,9 @@ static void pt_indice_crop(pt_scan_ctx *ctx, bp_page_tree_index *idx) {
             if (++visitas > doc->xref_cap) break;
             const mb_rec *c = find_mb_rec(crops, n, h);
             if (f->hijo >= pt_node_klen(nodo)) sp--; /* el último hijo no necesita volver: las cadenas no apilan */
-            if (sp == marcos_cap) {
-                crop_marco *p = (crop_marco *)realloc(pila, (size_t)marcos_cap * 2 * sizeof(*pila));
-                if (!p) goto fin;
-                pila = p;
-                marcos_cap *= 2;
+            if (!pt_crecer(&pila, sp, &marcos_cap, sizeof(*pila))) {
+                idx->sin_mem = true;
+                goto fin;
             }
             pila[sp++] = (crop_marco){h, 0, c ? (int)(c - crops) : ind};
         }
@@ -4447,10 +4619,11 @@ static void record_mb_override(bp_page_tree_index *idx, int *cap, int page_idx, 
         memcpy(idx->mb_rects[idx->mb_count - 1], r, 4 * sizeof(double));
         return;
     }
-    if (idx->mb_count == *cap) {
-        *cap = (*cap) ? (*cap) * 2 : 64;
-        idx->mb_pages = (int *)realloc(idx->mb_pages, (size_t)(*cap) * sizeof(int));
-        idx->mb_rects = (double (*)[4])realloc(idx->mb_rects, (size_t)(*cap) * sizeof(*idx->mb_rects));
+    int otra = *cap;
+    if (!pt_crecer(&idx->mb_pages, idx->mb_count, &otra, sizeof(int)) ||
+        !pt_crecer(&idx->mb_rects, idx->mb_count, cap, sizeof(*idx->mb_rects))) {
+        idx->sin_mem = true;
+        return;
     }
     idx->mb_pages[idx->mb_count] = page_idx;
     memcpy(idx->mb_rects[idx->mb_count], r, 4 * sizeof(double));
@@ -4462,10 +4635,11 @@ static void record_rot_override(bp_page_tree_index *idx, int *cap, int page_idx,
         idx->rot_vals[idx->rot_count - 1] = rot;
         return;
     }
-    if (idx->rot_count == *cap) {
-        *cap = (*cap) ? (*cap) * 2 : 64;
-        idx->rot_pages = (int *)realloc(idx->rot_pages, (size_t)(*cap) * sizeof(int));
-        idx->rot_vals = (int *)realloc(idx->rot_vals, (size_t)(*cap) * sizeof(int));
+    int otra = *cap;
+    if (!pt_crecer(&idx->rot_pages, idx->rot_count, &otra, sizeof(int)) ||
+        !pt_crecer(&idx->rot_vals, idx->rot_count, cap, sizeof(int))) {
+        idx->sin_mem = true;
+        return;
     }
     idx->rot_pages[idx->rot_count] = page_idx;
     idx->rot_vals[idx->rot_count] = rot;
@@ -4478,11 +4652,12 @@ static void record_res_override(bp_page_tree_index *idx, int *cap, int page_idx,
         idx->res_node_objs[idx->res_count - 1] = node_obj;
         return;
     }
-    if (idx->res_count == *cap) {
-        *cap = (*cap) ? (*cap) * 2 : 64;
-        idx->res_pages = (int *)realloc(idx->res_pages, (size_t)(*cap) * sizeof(int));
-        idx->res_objs = (int *)realloc(idx->res_objs, (size_t)(*cap) * sizeof(int));
-        idx->res_node_objs = (int *)realloc(idx->res_node_objs, (size_t)(*cap) * sizeof(int));
+    int otra = *cap, y_otra = *cap;
+    if (!pt_crecer(&idx->res_pages, idx->res_count, &otra, sizeof(int)) ||
+        !pt_crecer(&idx->res_objs, idx->res_count, &y_otra, sizeof(int)) ||
+        !pt_crecer(&idx->res_node_objs, idx->res_count, cap, sizeof(int))) {
+        idx->sin_mem = true;
+        return;
     }
     idx->res_pages[idx->res_count] = page_idx;
     idx->res_objs[idx->res_count] = res_obj;
@@ -4768,8 +4943,11 @@ reject:
 }
 #endif
 
+/* Otra página puede estar construyéndolo: se mira así antes de leer nada más de él. */
+static inline bool bp_indice_hecho(const bp_doc *doc) { return __atomic_load_n(&doc->tree_idx.built, __ATOMIC_ACQUIRE); }
+
 static bool bp_build_page_tree_index(bp_doc *doc) {
-    if (doc->tree_idx.built) return true;
+    if (bp_indice_hecho(doc)) return true;
     int cap = doc->xref_cap;
     if (cap <= 0 || cap >= (1 << 30) || doc->pages_root_obj_num <= 0) return false;
 
@@ -4891,8 +5069,10 @@ static bool bp_build_page_tree_index(bp_doc *doc) {
     rot_rec *all_rot = total_rot ? (rot_rec *)malloc((size_t)total_rot * sizeof(rot_rec)) : NULL;
     res_rec *all_res = total_res ? (res_rec *)malloc((size_t)total_res * sizeof(res_rec)) : NULL;
 
+    bool sin_mem = (total_mb && !all_mb) || (total_rot && !all_rot) || (total_res && !all_res);
     int mb_pos = 0, rot_pos = 0, res_pos = 0;
     for (int t = 0; t < num_workers; t++) {
+        sin_mem = sin_mem || ctx.workers[t].sin_mem;
         if (ctx.workers[t].mb_len && all_mb) {
             memcpy(all_mb + mb_pos, ctx.workers[t].mbs, (size_t)ctx.workers[t].mb_len * sizeof(mb_rec));
             mb_pos += ctx.workers[t].mb_len;
@@ -4910,9 +5090,9 @@ static bool bp_build_page_tree_index(bp_doc *doc) {
         free(ctx.workers[t].ress);
     }
 
-    if (total_mb > 1) qsort(all_mb, (size_t)total_mb, sizeof(mb_rec), cmp_mb_rec);
-    if (total_rot > 1) qsort(all_rot, (size_t)total_rot, sizeof(rot_rec), cmp_rot_rec);
-    if (total_res > 1) qsort(all_res, (size_t)total_res, sizeof(res_rec), cmp_res_rec);
+    if (total_mb > 1 && all_mb) qsort(all_mb, (size_t)total_mb, sizeof(mb_rec), cmp_mb_rec);
+    if (total_rot > 1 && all_rot) qsort(all_rot, (size_t)total_rot, sizeof(rot_rec), cmp_rot_rec);
+    if (total_res > 1 && all_res) qsort(all_res, (size_t)total_res, sizeof(res_rec), cmp_res_rec);
 
     /* Iterative DFS from pages_root_obj_num */
     int out_cap = doc->page_count > 0 ? doc->page_count : 64;
@@ -4933,10 +5113,11 @@ static bool bp_build_page_tree_index(bp_doc *doc) {
     bp_page_tree_index tidx;
     memset(&tidx, 0, sizeof(tidx));
     int tidx_mb_cap = 0, tidx_rot_cap = 0, tidx_res_cap = 0;
+    tidx.sin_mem = sin_mem || !page_objs || !stack || !mb_stack || !rot_stack || !res_stack;
 
 #ifdef KRIPTA_K3
-    const bool ranked = k3_index(&ctx, page_objs, &tidx,
-                                all_mb, total_mb, all_rot, total_rot, all_res, total_res);
+    const bool ranked = !tidx.sin_mem && k3_index(&ctx, page_objs, &tidx,
+                                                   all_mb, total_mb, all_rot, total_rot, all_res, total_res);
     free(ctx.k3_rank);
     ctx.k3_rank = NULL;
     if (ranked) {
@@ -4945,7 +5126,7 @@ static bool bp_build_page_tree_index(bp_doc *doc) {
     }
 #endif
     int root_obj = doc->pages_root_obj_num;
-    if (root_obj > 0 && root_obj < cap && page_objs && stack && mb_stack && rot_stack && res_stack) {
+    if (root_obj > 0 && root_obj < cap && !tidx.sin_mem) {
         od_node_info od;
         bool is_od = false;
         uint64_t rnr = ctx.nodes[root_obj];
@@ -5027,10 +5208,10 @@ static bool bp_build_page_tree_index(bp_doc *doc) {
                         uint64_t c1 = ctx.nodes[pk1];
                         if (__builtin_expect(pt_node_kind(c0) == 2 && pt_node_kind(c1) == 1 && pt_node_attr(c1) == 0, 1)) {
                             if (__builtin_expect(out_count == out_cap, 0)) {
-                                out_cap *= 2;
-                                int *np = (int *)realloc(page_objs, (size_t)out_cap * sizeof(int));
-                                if (!np) break;
-                                page_objs = np;
+                                if (!pt_crecer(&page_objs, out_count, &out_cap, sizeof(int))) {
+                                    tidx.sin_mem = true;
+                                    break;
+                                }
                             }
                             page_objs[out_count++] = pk0;
                             if (__builtin_expect(++visits > (size_t)cap, 0)) break;
@@ -5060,10 +5241,10 @@ static bool bp_build_page_tree_index(bp_doc *doc) {
 
             if (ck == 2) {
                 if (__builtin_expect(out_count == out_cap, 0)) {
-                    out_cap *= 2;
-                    int *np = (int *)realloc(page_objs, (size_t)out_cap * sizeof(int));
-                    if (!np) break;
-                    page_objs = np;
+                    if (!pt_crecer(&page_objs, out_count, &out_cap, sizeof(int))) {
+                        tidx.sin_mem = true;
+                        break;
+                    }
                 }
                 page_objs[out_count++] = child;
                 if (last_kid && f->pushed_flags == 0) sp--;
@@ -5082,11 +5263,9 @@ static bool bp_build_page_tree_index(bp_doc *doc) {
                             if (mr) rptr = mr->rect;
                         }
                         if (rptr) {
-                            if (mb_sp == mb_scap) {
-                                mb_scap *= 2;
-                                mb_stack = (double (*)[4])realloc(mb_stack, (size_t)mb_scap * sizeof(*mb_stack));
-                            }
-                            if (mb_stack) {
+                            if (!pt_crecer(&mb_stack, mb_sp, &mb_scap, sizeof(*mb_stack))) {
+                                tidx.sin_mem = true;
+                            } else {
                                 memcpy(mb_stack[mb_sp++], rptr, 4 * sizeof(double));
                                 pflags |= 1;
                                 record_mb_override(&tidx, &tidx_mb_cap, out_count, rptr);
@@ -5102,11 +5281,9 @@ static bool bp_build_page_tree_index(bp_doc *doc) {
                             if (rr) { have = true; rv = rr->rot; }
                         }
                         if (have) {
-                            if (rot_sp == rot_scap) {
-                                rot_scap *= 2;
-                                rot_stack = (int *)realloc(rot_stack, (size_t)rot_scap * sizeof(int));
-                            }
-                            if (rot_stack) {
+                            if (!pt_crecer(&rot_stack, rot_sp, &rot_scap, sizeof(*rot_stack))) {
+                                tidx.sin_mem = true;
+                            } else {
                                 rot_stack[rot_sp++] = rv;
                                 pflags |= 2;
                                 record_rot_override(&tidx, &tidx_rot_cap, out_count, rv);
@@ -5122,11 +5299,9 @@ static bool bp_build_page_tree_index(bp_doc *doc) {
                             if (sr) { have = true; ro = sr->res_obj; }
                         }
                         if (have) {
-                            if (res_sp == res_scap) {
-                                res_scap *= 2;
-                                res_stack = (res_stack_entry *)realloc(res_stack, (size_t)res_scap * sizeof(res_stack_entry));
-                            }
-                            if (res_stack) {
+                            if (!pt_crecer(&res_stack, res_sp, &res_scap, sizeof(*res_stack))) {
+                                tidx.sin_mem = true;
+                            } else {
                                 res_stack[res_sp++] = (res_stack_entry){ro, child};
                                 pflags |= 4;
                                 record_res_override(&tidx, &tidx_res_cap, out_count, ro, child);
@@ -5142,11 +5317,10 @@ static bool bp_build_page_tree_index(bp_doc *doc) {
                     f->pushed_flags = pflags;
                 } else {
                     if (__builtin_expect(sp == stack_cap, 0)) {
-                        int new_scap = stack_cap * 2;
-                        dfs_frame *ns = (dfs_frame *)realloc(stack, (size_t)new_scap * sizeof(dfs_frame));
-                        if (!ns) break;
-                        stack = ns;
-                        stack_cap = new_scap;
+                        if (!pt_crecer(&stack, sp, &stack_cap, sizeof(*stack))) {
+                            tidx.sin_mem = true;
+                            break;
+                        }
                     }
                     stack[sp++] = (dfs_frame){child, 0, pflags};
                 }
@@ -5184,7 +5358,7 @@ static bool bp_build_page_tree_index(bp_doc *doc) {
 k3_complete:
 #endif
     tidx.count = out_count;
-    pt_indice_crop(&ctx, &tidx);
+    if (!tidx.sin_mem) pt_indice_crop(&ctx, &tidx);
     for (int t = 0; t < num_workers; t++) {
         free(ctx.workers[t].crops);
         bp_vm_free(ctx.workers[t].kids_pool, (size_t)ctx.workers[t].kids_cap * sizeof(int32_t));
@@ -5200,13 +5374,16 @@ k3_complete:
     free(res_stack);
 
     tidx.page_objs = page_objs;
-    tidx.built = (out_count > 0);
-    if (!tidx.built) { /* un árbol sin páginas: se volverá a intentar con la siguiente que se pida */
+    tidx.built = out_count > 0 && !tidx.sin_mem;
+    if (!tidx.built) { /* un árbol sin páginas o sin memoria: se volverá a intentar con la siguiente que se pida */
         bp_indice_liberar(&tidx);
         memset(&tidx, 0, sizeof(tidx));
     }
-    doc->tree_idx = tidx;
-    return tidx.built;
+    const bool hecho = tidx.built;
+    tidx.built = false; /* se dice al final, con todo lo demás ya en su sitio */
+    memcpy(&doc->tree_idx.count, &tidx.count, sizeof(tidx) - offsetof(bp_page_tree_index, count));
+    __atomic_store_n(&doc->tree_idx.built, hecho, __ATOMIC_RELEASE);
+    return hecho;
 }
 
 /* ==================== Page Resolution ==================== */
@@ -5270,11 +5447,15 @@ static int resolve_page_from_index(bp_doc *doc, bp_arena *arena, int page_idx, b
     return 0;
 }
 
+/* Los hijos que se leen, como mucho, en los nodos que llevan a una página. En un árbol bien hecho cada uno es un objeto distinto; de más,
+ * es que las ramas se repiten, y unas dentro de otras un fichero de 300 KB pide gigas. Una sola lista se lee entera. */
+static inline int64_t bp_hijos_tope(const bp_doc *doc) { return (int64_t)doc->xref_cap + (1 << 20); }
+
 static int bp_resolver_pagina(bp_doc *doc, bp_arena *arena, int page_idx, bp_page_resolved *out) {
     if (!doc || !arena || !out || page_idx < 0 || page_idx >= doc->page_count) return -1;
     memset(out, 0, sizeof(*out));
 
-    if (doc->tree_idx.built) {
+    if (bp_indice_hecho(doc)) {
         return resolve_page_from_index(doc, arena, page_idx, out);
     }
 
@@ -5288,7 +5469,7 @@ static int bp_resolver_pagina(bp_doc *doc, bp_arena *arena, int page_idx, bp_pag
     int cur_obj = doc->pages_root_obj_num;
     int target = page_idx;
     int depth = 0;
-    int64_t cur_kc = doc->page_count;
+    int64_t cur_kc = doc->page_count, hijos = 0;
 
     while (cur_obj > 0) {
         if (depth > 16 || (depth >= 3 && doc->page_count > 4096 && cur_kc > (int64_t)doc->page_count - 128)) {
@@ -5336,6 +5517,8 @@ static int bp_resolver_pagina(bp_doc *doc, bp_arena *arena, int page_idx, bp_pag
             out->rotate = ((inh_rot % 360) + 360) % 360;
             return 0;
         }
+        hijos += kids->u.arr.len;
+        if (depth > 0 && hijos > bp_hijos_tope(doc)) return -1;
 
         int next_obj = -1;
         int64_t next_kc = 0;
@@ -5423,7 +5606,7 @@ int bp_resolve_page(bp_doc *doc, bp_arena *arena, int page_idx, bp_page_resolved
     return r;
 }
 
-int bp_page_info(bp_doc *doc, int page_idx, bp_page_box *out) {
+static int bp_pagina_caja(bp_doc *doc, int page_idx, bp_page_box *out) {
     if (!doc || !out || page_idx < 0 || page_idx >= doc->page_count) return -1;
     bp_arena arena;
     bp_arena_init(&arena, 8192);
@@ -5525,7 +5708,7 @@ typedef struct outline_stack_item {
 
 static int find_page_idx_by_obj(bp_doc *doc, int page_obj_num) {
     if (page_obj_num <= 0) return -1;
-    if (doc->tree_idx.built) {
+    if (bp_indice_hecho(doc)) {
         for (int i = 0; i < doc->tree_idx.count; i++) {
             if (doc->tree_idx.page_objs[i] == page_obj_num) return i;
         }
@@ -5536,6 +5719,7 @@ static int find_page_idx_by_obj(bp_doc *doc, int page_obj_num) {
     bp_arena_init(&tmp, 4096);
     int cur = page_obj_num;
     int idx = 0;
+    int64_t hijos = 0;
     for (int depth = 0; depth < 64; depth++) {
         bp_val *d = bp_load_obj(doc, &tmp, cur);
         if (!d || d->type != BP_VAL_DICT) { idx = -1; break; }
@@ -5545,6 +5729,8 @@ static int find_page_idx_by_obj(bp_doc *doc, int page_obj_num) {
         bp_val *par = bp_load_obj(doc, &tmp, par_obj);
         bp_val *kids = bp_dict_get_resolved(doc, &tmp, par, "Kids");
         if (!kids || kids->type != BP_VAL_ARRAY) { idx = -1; break; }
+        hijos += kids->u.arr.len;
+        if (depth > 0 && hijos > bp_hijos_tope(doc)) { idx = -1; break; }
         bool found = false;
         for (int i = 0; i < kids->u.arr.len; i++) {
             bp_val *kr = kids->u.arr.items[i];
@@ -5564,7 +5750,7 @@ static int find_page_idx_by_obj(bp_doc *doc, int page_obj_num) {
     return idx;
 }
 
-int bp_get_outlines(bp_doc *doc, bp_outline_item **out_items, int *out_count, int max_items) {
+static int bp_pagina_marcadores(bp_doc *doc, bp_outline_item **out_items, int *out_count, int max_items) {
     if (!doc || !out_items || !out_count) return -1;
     *out_items = NULL;
     *out_count = 0;
@@ -5586,10 +5772,15 @@ int bp_get_outlines(bp_doc *doc, bp_outline_item **out_items, int *out_count, in
     int stack_cap = 256;
     outline_stack_item *stack = (outline_stack_item *)malloc((size_t)stack_cap * sizeof(outline_stack_item));
     int sp = 0;
-    stack[sp++] = (outline_stack_item){first_ref->u.ref.num, 0};
-
     int res_cap = max_items < 256 ? max_items : 256;
     bp_outline_item *items = (bp_outline_item *)calloc((size_t)res_cap, sizeof(bp_outline_item));
+    if (!stack || !items) {
+        free(stack);
+        free(items);
+        bp_arena_free(&tmp);
+        return -1;
+    }
+    stack[sp++] = (outline_stack_item){first_ref->u.ref.num, 0};
     int count = 0;
     int ops = 0;
 
@@ -5715,7 +5906,7 @@ static void normalize_annot_rect(const double box[4], int rotate, const double r
     *oy1 = bp_clampd(ty[0] > ty[1] ? ty[0] : ty[1], 0.0, 1.0);
 }
 
-int bp_get_annotations(bp_doc *doc, int page_idx, bp_annot **out_annots, int *out_count) {
+static int bp_pagina_anotaciones(bp_doc *doc, int page_idx, bp_annot **out_annots, int *out_count) {
     if (!doc || !out_annots || !out_count || page_idx < 0 || page_idx >= doc->page_count) return -1;
     *out_annots = NULL;
     *out_count = 0;
@@ -5797,4 +5988,36 @@ void bp_free_annotations(bp_annot *annots, int count) {
         free(annots[i].contents);
     }
     free(annots);
+}
+
+/* ==================== Lo que se pregunta de un documento ==================== */
+
+/* Cada llamada lleva su cuenta, como cada página: con la del documento, que nadie repone, dejarían de contestar. */
+typedef struct { enum { BP_CAJA, BP_MARCADORES, BP_ANOTACIONES } que; bp_doc *doc; int num; void *salida; int *n, r; } bp_consulta;
+static void *bp_consultar(void *arg) {
+    bp_consulta *c = arg;
+    bp_cuenta cuenta = {0}, *const fuera = bp_cuenta_abrir(&cuenta);
+    if (c->que == BP_CAJA) c->r = bp_pagina_caja(c->doc, c->num, c->salida);
+    else if (c->que == BP_MARCADORES) c->r = bp_pagina_marcadores(c->doc, c->salida, c->n, c->num);
+    else c->r = bp_pagina_anotaciones(c->doc, c->num, c->salida, c->n);
+    bp_cuenta_abrir(fuera);
+    return NULL;
+}
+
+int bp_page_info(bp_doc *doc, int page_idx, bp_page_box *out) {
+    bp_consulta c = {BP_CAJA, doc, page_idx, out, NULL, -1};
+    bp_con_pila(BP_PILA_OBJETOS, bp_consultar, &c);
+    return c.r;
+}
+
+int bp_get_outlines(bp_doc *doc, bp_outline_item **out_items, int *out_count, int max_items) {
+    bp_consulta c = {BP_MARCADORES, doc, max_items, out_items, out_count, -1};
+    bp_con_pila(BP_PILA_OBJETOS, bp_consultar, &c);
+    return c.r;
+}
+
+int bp_get_annotations(bp_doc *doc, int page_idx, bp_annot **out_annots, int *out_count) {
+    bp_consulta c = {BP_ANOTACIONES, doc, page_idx, out_annots, out_count, -1};
+    bp_con_pila(BP_PILA_OBJETOS, bp_consultar, &c);
+    return c.r;
 }

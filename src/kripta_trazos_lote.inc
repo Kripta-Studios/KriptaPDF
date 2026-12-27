@@ -13,33 +13,6 @@
  * memoria para el lote, se vacía y se pinta como K0. Así cada píxel ve las mismas composiciones,
  * en el mismo orden, que en K0. */
 
-/* Operadores que no leen ni escriben la superficie: con ellos puede seguir pendiente el lote. `S` lo decide su
- * propio caso. Los demás cortan también la serie de rectas que se pintan juntas (kripta_trazo_trama.inc), aunque no lleguen a
- * pintar nada: así las series son las mismas en el lote, en el lienzo diferido (bp_bg1_lienzo.corta) y en el contenido por
- * trozos. n solo puede recortar detrás de W, que ya corta; ET y Q, bp_v4_lote_recorte. */
-static inline bool bp_op_inocuo(uint32_t op) {
-    switch (op) {
-    case BP_OP1('m'): case BP_OP1('l'): case BP_OP1('c'): case BP_OP1('v'): case BP_OP1('y'):
-    case BP_OP1('h'): case BP_OP2('r', 'e'):
-    case BP_OP1('S'): case BP_OP1('n'):
-    case BP_OP1('q'): case BP_OP1('Q'): case BP_OP2('c', 'm'):
-    case BP_OP1('w'): case BP_OP1('J'): case BP_OP1('j'): case BP_OP1('M'): case BP_OP1('d'):
-    case BP_OP1('i'): case BP_OP2('r', 'i'): case BP_OP2('g', 's'):
-    case BP_OP1('g'): case BP_OP1('G'): case BP_OP2('r', 'g'): case BP_OP2('R', 'G'):
-    case BP_OP1('k'): case BP_OP1('K'): case BP_OP2('c', 's'): case BP_OP2('C', 'S'):
-    case BP_OP2('s', 'c'): case BP_OP2('S', 'C'): case BP_OP3('s', 'c', 'n'): case BP_OP3('S', 'C', 'N'):
-    case BP_OP3('B', 'M', 'C'): case BP_OP3('B', 'D', 'C'): case BP_OP3('E', 'M', 'C'):
-    case BP_OP2('M', 'P'): case BP_OP2('D', 'P'): case BP_OP2('B', 'X'): case BP_OP2('E', 'X'):
-    case BP_OP2('B', 'T'): case BP_OP2('E', 'T'): case BP_OP2('T', 'f'): case BP_OP2('T', 'd'):
-    case BP_OP2('T', 'D'): case BP_OP2('T', 'm'): case BP_OP2('T', '*'): case BP_OP2('T', 'c'):
-    case BP_OP2('T', 'w'): case BP_OP2('T', 'z'): case BP_OP2('T', 'L'): case BP_OP2('T', 's'):
-    case BP_OP2('T', 'r'):
-        return true;
-    default:
-        return false;
-    }
-}
-
 /* ¿Corta la serie el operador op, con rects rectángulos no degenerados en el lote de K42 (que `S` pinta en su caso)? */
 static inline bool bp_op_corta(uint32_t op, int rects) {
     return !bp_op_inocuo(op) || (op == BP_OP1('S') && rects > 0);

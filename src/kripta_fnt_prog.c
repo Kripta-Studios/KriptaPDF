@@ -9,6 +9,7 @@
 #include "kripta_fnt_unicode.inc"
 
 #include <math.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -168,12 +169,16 @@ struct kfp_fuente {
     int clase;
     kfp_buf todo; /* el búfer prestado */
     long *presupuesto; /* ver kfp_presupuesto; se descuenta con atómicos */
+    long tope;         /* pasos de una letra */
     int n_glifos;
     double fmat[6];
 
     /* sfnt */
     bool sfnt;
-    kfp_buf glyf, loca, hmtx, cmap, post;
+    kfp_buf glyf, loca, hmtx, cmap, post, gsub;
+    kfp_buf maxp, fpgm, prep, cvt;    /* para ejecutar sus instrucciones */
+    const struct tt_maquina *maq;     /* ver tt_maquina_de */
+    long preparar;                    /* ver kfp_preparar */
     int loca_largo, n_hm;
     struct {
         uint16_t plat, cod;
@@ -223,7 +228,8 @@ uint32_t kfp_unicode_de_nombre(const char *nombre) {
     size_t lo = 0, hi = KFD_N_AGL;
     while (lo < hi) {
         size_t mid = (lo + hi) / 2;
-        int c = strcmp(k, kfd_agl[mid].nombre);
+        const char *const nm = kfd_agl[mid].nombre;
+        const int c = k[0] != nm[0] ? (int)(unsigned char)k[0] - (int)(unsigned char)nm[0] : strcmp(k, nm);
         if (c == 0) return kfd_agl[mid].cp;
         if (c < 0) hi = mid;
         else lo = mid + 1;
@@ -269,7 +275,7 @@ static const struct { unsigned char codigo; const char *nombre; } kfp_mac[] = {
 
 int kfp_codigo_mac(const char *nombre) {
     for (int c = 0; c < 256; c++)
-        if (strcmp(kfd_macroman[c], nombre) == 0) return c;
+        if (kfd_macroman[c][0] == nombre[0] && strcmp(kfd_macroman[c], nombre) == 0) return c;
     for (size_t i = 0; i < sizeof(kfp_mac) / sizeof(kfp_mac[0]); i++)
         if (strcmp(kfp_mac[i].nombre, nombre) == 0) return kfp_mac[i].codigo;
     return -1;
@@ -284,17 +290,26 @@ uint32_t kfp_unicode_base(int tabla, int codigo) {
 /* ================================================================================ índices de nombres */
 /* Buscar un glifo por su nombre recorre la tabla entera, y una fuente simple puede hacer 256 búsquedas (más las de
  * seac): miles de diccionarios de fuente sobre un programa de 65.535 glifos tardarían minutos. Pasadas KFP_LINEALES
- * búsquedas en una fuente, se ordenan una vez los nombres (GID de cada CharString de Type 1, SID de cada cadena
- * estándar y propia de CFF, índice de cada nombre de 'post') y los GID por SID o por índice de nombre, y las
- * búsquedas son binarias. No se hace al abrir porque las fuentes del sistema casi nunca buscan por nombre.
+ * búsquedas en una fuente, se hacen una vez una tabla de dispersión con los nombres (GID de cada CharString de Type 1, SID de cada
+ * cadena estándar y propia de CFF, índice de cada nombre de 'post') y otra con el GID de cada SID o índice de nombre. Si los
+ * nombres chocan demasiado (KFP_CHOQUES), que solo pasa adrede, se ordenan y la búsqueda es binaria. No se hace al abrir porque las fuentes del sistema casi nunca buscan por nombre.
  * A igual nombre gana el valor menor, que es el que da el recorrido. */
-enum { KFP_LINEALES = 8 };
+enum { KFP_LINEALES = 8, KFP_CHOQUES = 8 /* pasos por nombre, de media, para hacer la tabla */ };
+
+typedef struct kfp_ent { /* un kfp_nom del índice: valores y posiciones caben en 16 bits (KFP_MAX_GLIFOS) */
+    const uint8_t *s;
+    uint32_t n;
+    uint16_t v, sig; /* sig: posición + 1 del siguiente de su lista, o 0 */
+} kfp_ent;
 
 typedef struct kfp_indice {
-    kfp_nom *noms; /* nombre -> valor, ordenados */
+    kfp_ent *noms; /* nombre -> valor, de menor a mayor valor; ordenados por nombre si no hay tabla */
     int n_noms;
-    uint32_t *claves; /* (clave << 16) | GID, ordenados */
-    int n_claves;
+    uint16_t *tabla; /* posición + 1 en noms del primero de cada lista, o 0: potencia de dos, con dos nombres por lista como mucho, de media */
+    uint32_t tapa;   /* su tamaño menos uno */
+    uint16_t *gids;  /* de cada clave menor que n_claves, su GID menor más uno, o 0 */
+    uint32_t *sueltas; /* o esto, si las claves son pocas para lo grandes que son: (clave << 16) | GID, ordenados */
+    uint32_t n_claves;
 } kfp_indice;
 
 static kfp_buf cff_elem(const kfp_buf *b, const cff_idx *ix, uint32_t i);
@@ -303,7 +318,7 @@ typedef bool (*kfp_visita_nom)(void *ctx, const uint8_t *s, uint32_t n, int32_t 
 typedef bool (*kfp_visita_clave)(void *ctx, uint32_t clave, int gid);
 
 /* Cada nombre con su valor, de valor menor a mayor, hasta que fn devuelve false: glifos de Type 1 (GID), cadenas
- * de una CFF sin clave CID (SID) o nombres propios de 'post' formato 2.0 (índice, >= 258). */
+ * propias de una CFF sin clave CID (SID; las estándar, en kfp_sid_estandar) o nombres propios de 'post' formato 2.0 (índice, >= 258). */
 static void kfp_recorrer_nombres(const kfp_fuente *f, kfp_visita_nom fn, void *ctx) {
     if (f->clase == KFP_TYPE1) {
         for (int i = 0; i < f->n_glifos; i++) {
@@ -311,9 +326,6 @@ static void kfp_recorrer_nombres(const kfp_fuente *f, kfp_visita_nom fn, void *c
         }
     } else if (f->clase == KFP_CFF) {
         if (f->cid) return;
-        for (int i = 0; i < KFD_N_CFF_STD; i++) {
-            if (!fn(ctx, (const uint8_t *)kfd_cff_std[i], (uint32_t)strlen(kfd_cff_std[i]), i)) return;
-        }
         uint32_t nc = f->cadenas.n < 65535u - KFD_N_CFF_STD ? f->cadenas.n : 65535u - KFD_N_CFF_STD;
         for (uint32_t i = 0; i < nc; i++) {
             kfp_buf c = cff_elem(&f->cff, &f->cadenas, i);
@@ -349,12 +361,14 @@ static void kfp_recorrer_claves(const kfp_fuente *f, kfp_visita_clave fn, void *
     }
 }
 
-static int kfp_nom_cmp(const void *pa, const void *pb) {
-    const kfp_nom *a = (const kfp_nom *)pa, *b = (const kfp_nom *)pb;
-    int c = memcmp(a->s, b->s, a->n < b->n ? a->n : b->n);
-    if (c) return c;
-    if (a->n != b->n) return a->n < b->n ? -1 : 1;
-    return a->v < b->v ? -1 : (a->v > b->v ? 1 : 0);
+static int kfp_letras_cmp(const uint8_t *a, uint32_t na, const uint8_t *b, uint32_t nb) {
+    int c = memcmp(a, b, na < nb ? na : nb);
+    return c ? c : (na > nb) - (na < nb);
+}
+static int kfp_ent_cmp(const void *pa, const void *pb) {
+    const kfp_ent *a = (const kfp_ent *)pa, *b = (const kfp_ent *)pb;
+    int c = kfp_letras_cmp(a->s, a->n, b->s, b->n);
+    return c ? c : (int)a->v - (int)b->v;
 }
 
 static int kfp_u32_cmp(const void *pa, const void *pb) {
@@ -368,44 +382,99 @@ static bool kfp_contar_nom(void *ctx, const uint8_t *s, uint32_t n, int32_t v) {
     return true;
 }
 static bool kfp_contar_clave(void *ctx, uint32_t clave, int gid) {
-    (void)clave, (void)gid;
-    ++*(int *)ctx;
+    uint32_t *const n = (uint32_t *)ctx; /* cuántas y la mayor más una */
+    (void)gid;
+    n[0]++;
+    if (clave >= n[1]) n[1] = clave + 1u;
     return true;
 }
 static bool kfp_poner_nom(void *ctx, const uint8_t *s, uint32_t n, int32_t v) {
     kfp_indice *ix = (kfp_indice *)ctx;
-    ix->noms[ix->n_noms++] = (kfp_nom){s, n, v};
+    ix->noms[ix->n_noms++] = (kfp_ent){s, n, (uint16_t)v, 0};
     return true;
 }
 static bool kfp_poner_clave(void *ctx, uint32_t clave, int gid) {
     kfp_indice *ix = (kfp_indice *)ctx;
-    ix->claves[ix->n_claves++] = (clave << 16) | (uint32_t)gid;
+    if (ix->sueltas) ix->sueltas[ix->n_claves++] = (clave << 16) | (uint32_t)gid;
+    else if (ix->gids[clave] == 0) ix->gids[clave] = (uint16_t)(gid + 1);
     return true;
 }
 
 static void kfp_indice_liberar(kfp_indice *ix) {
     if (!ix) return;
     free(ix->noms);
-    free(ix->claves);
+    free(ix->tabla);
+    free(ix->gids);
+    free(ix->sueltas);
     free(ix);
 }
 
+/* Del largo, los 16 primeros bytes y los 8 últimos: los nombres de una CFF pueden ser enormes y solaparse. */
+static uint32_t kfp_nom_huella(const uint8_t *s, uint32_t n) {
+    uint32_t h = 2166136261u ^ n;
+    const uint32_t m = n < 16u ? n : 16u;
+    for (uint32_t i = 0; i < m; i++) h = (h ^ s[i]) * 16777619u;
+    for (uint32_t i = n < 24u ? m : n - 8u; i < n; i++) h = (h ^ s[i]) * 16777619u;
+    return h ^ (h >> 15);
+}
+
+/* Posición + 1 de un nombre en noms, o 0; en *lista, la suya. Suma a *pasos los nombres que mira y no son. */
+static uint32_t kfp_nom_sitio(const kfp_indice *ix, const uint8_t *s, uint32_t n, uint32_t *lista, size_t *pasos) {
+    *lista = kfp_nom_huella(s, n) & ix->tapa;
+    uint32_t i = ix->tabla[*lista];
+    for (; i != 0; i = ix->noms[i - 1u].sig) {
+        const kfp_ent *k = &ix->noms[i - 1u];
+        if (k->n == n && memcmp(k->s, s, n) == 0) break;
+        ++*pasos;
+    }
+    return i;
+}
+
+/* false si no hay memoria o si los nombres chocan demasiado. */
+static bool kfp_tabular(kfp_indice *ix) {
+    uint32_t cap = 16;
+    if (ix->n_noms > 65535) return false; /* posición + 1, en 16 bits */
+    while (2u * cap < (uint32_t)ix->n_noms) cap *= 2u;
+    ix->tabla = (uint16_t *)calloc(cap, sizeof(*ix->tabla));
+    if (!ix->tabla) return false;
+    ix->tapa = cap - 1u;
+    size_t pasos = 0;
+    const size_t tope = (size_t)KFP_CHOQUES * (size_t)ix->n_noms + 256u;
+    for (int i = 0; i < ix->n_noms; i++) {
+        uint32_t h;
+        if (kfp_nom_sitio(ix, ix->noms[i].s, ix->noms[i].n, &h, &pasos) == 0) {
+            ix->noms[i].sig = ix->tabla[h];
+            ix->tabla[h] = (uint16_t)(i + 1);
+        }
+        if (pasos > tope) {
+            free(ix->tabla);
+            ix->tabla = NULL;
+            return false;
+        }
+    }
+    return true;
+}
+
 static kfp_indice *kfp_indexar(const kfp_fuente *f) {
-    int nn = 0, nc = 0;
+    int nn = 0;
+    uint32_t nc[2] = {0, 0};
     kfp_recorrer_nombres(f, kfp_contar_nom, &nn);
-    kfp_recorrer_claves(f, kfp_contar_clave, &nc);
+    kfp_recorrer_claves(f, kfp_contar_clave, nc);
     kfp_indice *ix = (kfp_indice *)calloc(1, sizeof(kfp_indice));
     if (!ix) return NULL;
-    ix->noms = (kfp_nom *)malloc((size_t)(nn ? nn : 1) * sizeof(kfp_nom));
-    ix->claves = (uint32_t *)malloc((size_t)(nc ? nc : 1) * sizeof(uint32_t));
-    if (!ix->noms || !ix->claves) {
+    ix->noms = (kfp_ent *)malloc((size_t)(nn ? nn : 1) * sizeof(kfp_ent));
+    const bool sueltas = nc[1] > 2u * nc[0] + 512u; /* directa ocuparía mucho más que la fuente */
+    if (sueltas) ix->sueltas = (uint32_t *)malloc((size_t)(nc[0] + 1u) * sizeof(uint32_t));
+    else ix->gids = (uint16_t *)calloc(nc[1] + 1u, sizeof(uint16_t));
+    ix->n_claves = sueltas ? 0u : nc[1];
+    if (!ix->noms || (!ix->gids && !ix->sueltas)) {
         kfp_indice_liberar(ix);
         return NULL;
     }
     kfp_recorrer_nombres(f, kfp_poner_nom, ix);
     kfp_recorrer_claves(f, kfp_poner_clave, ix);
-    qsort(ix->noms, (size_t)ix->n_noms, sizeof(kfp_nom), kfp_nom_cmp);
-    qsort(ix->claves, (size_t)ix->n_claves, sizeof(uint32_t), kfp_u32_cmp);
+    if (ix->sueltas) qsort(ix->sueltas, ix->n_claves, sizeof(uint32_t), kfp_u32_cmp);
+    if (!kfp_tabular(ix)) qsort(ix->noms, (size_t)ix->n_noms, sizeof(kfp_ent), kfp_ent_cmp);
     return ix;
 }
 
@@ -432,19 +501,40 @@ static bool kfp_igual_nom(void *ctx, const uint8_t *s, uint32_t n, int32_t v) {
     return false;
 }
 
+/* El SID de una de las cadenas estándar de CFF (nota 5176, apéndice A), o -1. */
+static int kfp_sid_estandar(const char *nombre) {
+    int lo = 0, hi = KFD_N_CFF_STD - 1;
+    while (lo <= hi) {
+        const int mid = (lo + hi) / 2, sid = kfd_cff_std_orden[mid], c = strcmp(nombre, kfd_cff_std[sid]);
+        if (c == 0) return sid;
+        if (c < 0) hi = mid - 1;
+        else lo = mid + 1;
+    }
+    return -1;
+}
+
 /* valor de un nombre, o -1 */
 static int kfp_nom_buscar(const kfp_fuente *f, const char *nombre) {
+    if (f->clase == KFP_CFF) {
+        const int sid = f->cid ? -1 : kfp_sid_estandar(nombre);
+        if (f->cid || sid >= 0 || f->cadenas.n == 0) return sid;
+    }
     kfp_nom k = {(const uint8_t *)nombre, (uint32_t)strlen(nombre), -1};
     const kfp_indice *ix = kfp_indice_de(f);
     if (!ix) {
         kfp_recorrer_nombres(f, kfp_igual_nom, &k);
         return k.v;
     }
-    k.v = INT32_MIN;
+    if (ix->tabla) {
+        size_t pasos = 0;
+        uint32_t h;
+        const uint32_t i = kfp_nom_sitio(ix, k.s, k.n, &h, &pasos);
+        return i ? ix->noms[i - 1u].v : -1;
+    }
     int lo = 0, hi = ix->n_noms;
-    while (lo < hi) { /* primera entrada >= (nombre, INT32_MIN) */
+    while (lo < hi) { /* la primera que no va antes que el nombre */
         int mid = lo + (hi - lo) / 2;
-        if (kfp_nom_cmp(&ix->noms[mid], &k) < 0) lo = mid + 1;
+        if (kfp_letras_cmp(ix->noms[mid].s, ix->noms[mid].n, k.s, k.n) < 0) lo = mid + 1;
         else hi = mid;
     }
     if (lo < ix->n_noms && ix->noms[lo].n == k.n && memcmp(ix->noms[lo].s, k.s, k.n) == 0) return ix->noms[lo].v;
@@ -471,13 +561,14 @@ static int kfp_clave_gid(const kfp_fuente *f, uint32_t clave) {
         kfp_recorrer_claves(f, kfp_igual_clave, &k);
         return k.gid;
     }
-    int lo = 0, hi = ix->n_claves;
+    if (!ix->sueltas) return clave < ix->n_claves ? (int)ix->gids[clave] - 1 : -1;
+    uint32_t lo = 0, hi = ix->n_claves;
     while (lo < hi) {
-        int mid = lo + (hi - lo) / 2;
-        if ((ix->claves[mid] >> 16) < clave) lo = mid + 1;
+        const uint32_t mid = lo + (hi - lo) / 2u;
+        if ((ix->sueltas[mid] >> 16) < clave) lo = mid + 1u;
         else hi = mid;
     }
-    return (lo < ix->n_claves && (ix->claves[lo] >> 16) == clave) ? (int)(ix->claves[lo] & 0xFFFFu) : -1;
+    return lo < ix->n_claves && (ix->sueltas[lo] >> 16) == clave ? (int)(ix->sueltas[lo] & 0xFFFFu) : -1;
 }
 
 /* ========================================================================================== sfnt */
@@ -499,22 +590,27 @@ static kfp_buf sfnt_tabla(const kfp_buf *b, size_t base, const char *tag) {
     return r;
 }
 
-static bool sfnt_abrir(kfp_fuente *f, bool *tiene_cff) {
+/* `cara` es la que se abre de una colección (0, la primera; también si no tiene tantas). */
+static bool sfnt_abrir(kfp_fuente *f, int cara, bool *tiene_cff) {
     const kfp_buf *b = &f->todo;
     size_t base = 0;
     if (cabe(b, 0, 12) && memcmp(b->d, "ttcf", 4) == 0) {
-        base = r32(b, 12); /* primera fuente de la colección */
+        base = r32(b, 12 + 4 * (size_t)(cara > 0 && (uint32_t)cara < r32(b, 8) ? cara : 0));
         if (!cabe(b, base, 12)) return false;
     }
     if (!cabe(b, base, 12)) return false;
     kfp_buf head = sfnt_tabla(b, base, "head");
-    kfp_buf maxp = sfnt_tabla(b, base, "maxp");
+    f->maxp = sfnt_tabla(b, base, "maxp");
+    f->fpgm = sfnt_tabla(b, base, "fpgm");
+    f->prep = sfnt_tabla(b, base, "prep");
+    f->cvt = sfnt_tabla(b, base, "cvt ");
     kfp_buf hhea = sfnt_tabla(b, base, "hhea");
     f->glyf = sfnt_tabla(b, base, "glyf");
     f->loca = sfnt_tabla(b, base, "loca");
     f->hmtx = sfnt_tabla(b, base, "hmtx");
     f->cmap = sfnt_tabla(b, base, "cmap");
     f->post = sfnt_tabla(b, base, "post");
+    f->gsub = sfnt_tabla(b, base, "GSUB");
     f->cff = sfnt_tabla(b, base, "CFF ");
     int upem = (int)r16(&head, 18);
     /* sin su número mágico y con 0 unidades por em la cabecera no está donde dice el directorio (un programa al que
@@ -522,7 +618,7 @@ static bool sfnt_abrir(kfp_fuente *f, bool *tiene_cff) {
     if (cabe(&head, 0, 54) && upem == 0 && r32(&head, 12) != 0x5F0F3CF5u) return false;
     if (upem < 16 || upem > 16384) upem = 1000;
     f->loca_largo = rs16(&head, 50) != 0;
-    f->n_glifos = (int)r16(&maxp, 4);
+    f->n_glifos = (int)r16(&f->maxp, 4);
     f->n_hm = (int)r16(&hhea, 34);
     f->sfnt = true;
     *tiene_cff = f->cff.n >= 4;
@@ -616,6 +712,54 @@ int kfp_cmap(const kfp_fuente *f, int plat, int cod, uint32_t code) {
         }
     }
     return -1;
+}
+
+/* El puesto de un glifo en una tabla de cobertura de OpenType, o -1. */
+static int gsub_puesto(const kfp_buf *g, size_t o, unsigned gid) {
+    const unsigned forma = r16(g, o), paso = forma == 2 ? 6u : 2u; /* tramos (primero, último, puesto) o glifos, en orden */
+    unsigned lo = 0, hi = r16(g, o + 2);
+    if (forma != 1 && forma != 2) return -1;
+    while (lo < hi) {
+        const unsigned mid = (lo + hi) / 2;
+        const size_t e = o + 4 + (size_t)mid * paso;
+        const unsigned a = r16(g, e), b = forma == 2 ? r16(g, e + 2) : a;
+        if (gid < a) hi = mid;
+        else if (gid > b) lo = mid + 1;
+        else return (int)(forma == 2 ? r16(g, e + 4) + (gid - a) : mid);
+    }
+    return -1;
+}
+
+int kfp_vertical(const kfp_fuente *f, int gid) {
+    const kfp_buf *g = f ? &f->gsub : NULL;
+    if (!g || g->n < 10 || gid <= 0 || gid >= f->n_glifos) return gid;
+    const size_t rasgos = r16(g, 6), listas = r16(g, 8);
+    const unsigned nr = r16(g, rasgos), nl = r16(g, listas);
+    for (unsigned i = 0, vistos = 0; i < nr && vistos < 4; i++) { /* suele ser el mismo en todas las escrituras */
+        const size_t e = rasgos + 2 + 6 * (size_t)i;
+        if (!cabe(g, e, 6)) break;
+        if (memcmp(g->d + e, "vert", 4) != 0) continue;
+        vistos++;
+        const size_t r = rasgos + r16(g, e + 4);
+        for (unsigned k = 0; k < r16(g, r + 2) && k < 8; k++) {
+            const unsigned cual = r16(g, r + 4 + 2 * (size_t)k);
+            if (cual >= nl) continue;
+            const size_t l = listas + r16(g, listas + 2 + 2 * (size_t)cual);
+            const unsigned tipo = r16(g, l);
+            for (unsigned s = 0; s < r16(g, l + 4) && s < 32; s++) {
+                size_t t = l + r16(g, l + 6 + 2 * (size_t)s);
+                if (tipo == 7 && r16(g, t) == 1 && r16(g, t + 2) == 1) t += r32(g, t + 4); /* la misma, más lejos */
+                else if (tipo != 1) break;
+                const int c = gsub_puesto(g, t + r16(g, t + 2), (unsigned)gid);
+                if (c < 0) continue;
+                const unsigned forma = r16(g, t);
+                const int q = forma == 1 ? (int)(((unsigned)gid + r16(g, t + 4)) & 0xFFFFu)
+                              : forma == 2 && (unsigned)c < r16(g, t + 4) ? (int)r16(g, t + 6 + 2 * (size_t)c) : 0;
+                return q > 0 && q < f->n_glifos ? q : gid;
+            }
+        }
+    }
+    return gid;
 }
 
 static double sfnt_avance(const kfp_fuente *f, int gid) {
@@ -848,7 +992,7 @@ static void tt_puntos(const kfp_fuente *f, int gid, kfp_xf t, tt_lista *l, int h
                       int *presu, long *pasos) {
     if (*presu <= 0 || l->err) return;
     (*presu)--; /* también lo que queda demasiado hondo: lo gasta quien lo pide */
-    if (++*pasos > KFP_MAX_PASOS) {
+    if (++*pasos > f->tope) {
         l->err = true;
         return;
     }
@@ -860,7 +1004,7 @@ static void tt_puntos(const kfp_fuente *f, int gid, kfp_xf t, tt_lista *l, int h
         if (nc == 0 || !cabe(&g, 10, (size_t)nc * 2u + 2u)) return;
         const int npts = (int)r16(&g, 10 + 2u * (size_t)(nc - 1)) + 1;
         *pasos += npts;
-        if (*pasos > KFP_MAX_PASOS) {
+        if (*pasos > f->tope) {
             l->err = true;
             return;
         }
@@ -919,7 +1063,7 @@ static void tt_glifo(const kfp_fuente *f, int gid, kfp_xf t, kfp_contorno_t *o, 
                      long *pasos) {
     if (prof > KFP_MAX_COMP || *presu <= 0 || o->err) return;
     (*presu)--;
-    if (++*pasos > KFP_MAX_PASOS) {
+    if (++*pasos > f->tope) {
         o->err = true;
         return;
     }
@@ -931,7 +1075,7 @@ static void tt_glifo(const kfp_fuente *f, int gid, kfp_xf t, kfp_contorno_t *o, 
         if (!cabe(&g, 10, (size_t)nc * 2u + 2u)) return;
         int npts = (int)r16(&g, 10 + 2u * (size_t)(nc - 1)) + 1;
         *pasos += npts; /* cada componente vuelve a leer los puntos de su glifo */
-        if (*pasos > KFP_MAX_PASOS) {
+        if (*pasos > f->tope) {
             o->err = true;
             return;
         }
@@ -969,6 +1113,8 @@ static void tt_glifo(const kfp_fuente *f, int gid, kfp_xf t, kfp_contorno_t *o, 
         if (!(c.fl & 0x20u)) return;
     }
 }
+
+#include "kripta_fnt_instr.inc"
 
 /* Índice de un nombre en el orden estándar de los 258 glifos de Macintosh (tabla 'post' de TrueType), o -1: desde el 3,
  * los de MacRoman por código (0x20 a 0x7E y 0x80 a 0xFF, el 0xCA es un espacio) y, desde el 226, los de aquí. */
@@ -1377,13 +1523,12 @@ static bool cff_abrir(kfp_fuente *f) {
             /* Predefinidas (nota 5176, 12 y apéndice B): Standard (0) y Expert (1). Van de código a SID, valgan para
              * el charset que valgan: código -> SID -> glifo. Un desplazamiento que no vale se queda en Standard. */
             const bool expert = top.encoding == 1.0;
-            for (int c = 0; c < 256; c++) {
-                int sid = kfd_cff_expert_cod[c];
-                if (!expert) {
-                    const char *nm = kfd_standard[c];
-                    sid = nm[0] ? kfp_nom_buscar(f, nm) : 0;
-                }
-                int g = cff_gid_de_sid(f, sid > 0 && sid < KFD_N_CFF_STD ? sid : -1);
+            int gid[KFD_N_CFF_STD] = {0}; /* el primer glifo de cada SID estándar */
+            for (int g = f->n_glifos - 1; g > 0; g--)
+                if (f->gid_sid[g] < KFD_N_CFF_STD) gid[f->gid_sid[g]] = g;
+            for (int c = 0, orden = 0; c < 256; c++) { /* en Standard, los SID van seguidos en el orden de los códigos */
+                const int sid = expert ? kfd_cff_expert_cod[c] : kfd_standard[c][0] ? ++orden : 0;
+                const int g = sid > 0 && sid < KFD_N_CFF_STD ? gid[sid] : 0;
                 if (g > 0 && g <= 32767) f->cod_gid[c] = (int16_t)g;
             }
         }
@@ -1461,7 +1606,7 @@ static void t2_correr(t2_est *s, kfp_buf cs, int prof) {
     const uint8_t *p = cs.d, *e = cs.d + cs.n;
     double *st = s->st;
     while (p < e && !s->fin && !s->mal) {
-        if (++s->pasos > KFP_MAX_PASOS || s->o->err) {
+        if (++s->pasos > s->f->tope || s->o->err) {
             s->mal = true;
             return;
         }
@@ -2164,7 +2309,7 @@ static void t1_correr(t1_est *s, const uint8_t *p, size_t n, int prof) {
     const uint8_t *e = p + n;
     double *st = s->st;
     while (p < e && !s->fin && !s->mal) {
-        if (++s->pasos > KFP_MAX_PASOS || s->o->err) {
+        if (++s->pasos > s->f->tope || s->o->err) {
             s->mal = true;
             return;
         }
@@ -2433,9 +2578,12 @@ static void t1_glifo(const kfp_fuente *f, int gid, kfp_xf t, double ox, double o
 }
 
 /* ====================================================================================== interfaz */
-kfp_fuente *kfp_abrir(const uint8_t *datos, size_t n, int pista) {
+kfp_fuente *kfp_abrir(const uint8_t *datos, size_t n, int pista) { return kfp_abrir_cara(datos, n, pista, 0); }
+
+kfp_fuente *kfp_abrir_cara(const uint8_t *datos, size_t n, int pista, int cara) {
     if (!datos || n < 4 || n > ((size_t)1 << 30)) return NULL;
     kfp_fuente *f = (kfp_fuente *)calloc(1, sizeof(kfp_fuente));
+    if (f) f->tope = KFP_MAX_PASOS;
     if (!f) return NULL;
     f->todo.d = datos;
     f->todo.n = n;
@@ -2449,7 +2597,7 @@ kfp_fuente *kfp_abrir(const uint8_t *datos, size_t n, int pista) {
     bool ok = false;
     if (es_sfnt) {
         bool con_cff = false;
-        if (sfnt_abrir(f, &con_cff)) {
+        if (sfnt_abrir(f, cara, &con_cff)) {
             if (con_cff) {
                 f->clase = KFP_CFF; /* antes de abrirlo: su codificación ya busca glifos por el nombre */
                 ok = cff_abrir(f);  /* n_glifos y la matriz pasan a ser los del CFF */
@@ -2488,6 +2636,7 @@ void kfp_cerrar(kfp_fuente *f) {
     free(f->t1_cs);
     free(f->t1_subrs);
     kfp_indice_liberar(f->ind);
+    tt_maquina_soltar(f);
     free(f);
 }
 
@@ -2496,8 +2645,23 @@ int kfp_n_glifos(const kfp_fuente *f) { return f ? f->n_glifos : 0; }
 void kfp_matriz(const kfp_fuente *f, double m[6]) { memcpy(m, f->fmat, 6 * sizeof(double)); }
 bool kfp_es_cid(const kfp_fuente *f) { return f && f->clase == KFP_CFF && f->cid; }
 
-void kfp_presupuesto(kfp_fuente *f, long *pasos) {
-    if (f) f->presupuesto = pasos;
+void kfp_presupuesto(kfp_fuente *f, long *pasos, long tope) {
+    if (!f) return;
+    f->presupuesto = pasos;
+    f->tope = tope > 0 && tope < KFP_MAX_PASOS ? tope : KFP_MAX_PASOS;
+}
+
+bool kfp_se_prepara(const kfp_fuente *f) { return f && tt_puede_montar(f); }
+size_t kfp_memoria(const kfp_fuente *f) {
+    tt_maquina m = {0};
+    if (kfp_se_prepara(f)) tt_medidas(f, &m);
+    return m.bytes;
+}
+
+long kfp_preparar(const kfp_fuente *f, bool *ahora) {
+    *ahora = __atomic_load_n(&f->maq, __ATOMIC_ACQUIRE) == NULL;
+    (void)tt_maquina_de(f);
+    return __atomic_load_n(&f->preparar, __ATOMIC_RELAXED);
 }
 
 bool kfp_contorno(const kfp_fuente *f, int gid, kfp_contorno_t *c, double *avance) {
@@ -2509,9 +2673,13 @@ bool kfp_contorno(const kfp_fuente *f, int gid, kfp_contorno_t *c, double *avanc
     long pasos = 0;
     if (f->clase == KFP_GLYF) {
         int presu[2] = {KFP_MAX_COMP_TOTAL, 4 * KFP_MAX_COMP_TOTAL};
-        kfp_xf t = KFP_XF_ID;
-        t.e = sfnt_desplazamiento(f, gid);
-        tt_glifo(f, gid, t, c, 0, presu, &pasos);
+        const tt_maquina *m = tt_maquina_de(f);
+        if (!m || !tt_glifo_montado(f, m, gid, c, &pasos) || c->err) {
+            kfp_contorno_vaciar(c);
+            kfp_xf t = KFP_XF_ID;
+            t.e = sfnt_desplazamiento(f, gid);
+            tt_glifo(f, gid, t, c, 0, presu, &pasos);
+        }
         a = sfnt_avance(f, gid);
     } else if (f->clase == KFP_CFF) {
         t2_glifo(f, gid, KFP_XF_ID, c, &a, 0, &pasos);

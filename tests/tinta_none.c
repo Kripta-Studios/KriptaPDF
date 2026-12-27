@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* Pintar en Separation /None, o en DeviceN con todas las tintas /None, no deja marca (Kripta Studios; ISO 32000-1, 8.6.6.4 y
- * 8.6.6.5): ni con el espacio alternativo ni con el color de antes. */
+ * 8.6.6.5): ni con el espacio alternativo ni con el color de antes. Tampoco en /Pattern antes del primer scn (8.6.6.2). */
 #include "pares.h"
 
 #define FONDO "0 0 1 rg 0 0 100 100 re f 1 0 0 rg 0 1 0 RG "
@@ -38,6 +38,10 @@ int main(void) {
         {"sombreado", FONDO, FONDO "/X sh", 100, 0},
         {"heredado por un formulario", FONDO, FONDO "/S cs 1 scn /N CS 1 1 SCN /F Do", 100, 0},
         {"en una celda", FONDO, FONDO "/Pattern cs /P scn 0 0 100 100 re f", 100, 0},
+        {"patrón, sin scn", FONDO, FONDO "/Pattern cs /Pattern CS " TODO, 100, 0},
+        {"patrón, sin scn y con otro antes", FONDO, FONDO "/Pattern cs /P scn /Pattern cs /Pattern CS /P SCN /Pattern CS " TODO, 100, 0},
+        {"patrón, y luego un color", FONDO TODO, FONDO "/Pattern cs /Pattern CS 1 0 0 rg 0 1 0 RG " TODO, 100, 0},
+        {"patrón, sin scn, heredado por un formulario", FONDO, FONDO "/Pattern cs /Pattern CS /F Do", 100, 0},
         {"contenido largo", FONDO, largo.b, 100, 0},
     };
     pares_correr("tinta_none", recursos, objetos, (int)(sizeof(objetos) / sizeof(objetos[0])), pares, (int)(sizeof(pares) / sizeof(pares[0])));

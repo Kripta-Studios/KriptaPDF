@@ -12,7 +12,7 @@
 #include <stdint.h>
 #include <string.h>
 
-enum { CMYK_CURVA = 48, CMYK_NODOS = 6 * 6 * 6 * 6, CMYK_SRGB = 737, CMYK_VISTOS = 32 };
+enum { CMYK_CURVA = 48, CMYK_NODOS = 6 * 6 * 6 * 6, CMYK_SRGB = 737, CMYK_BITS = 5, CMYK_BITS_IMAGEN = 10 };
 
 typedef float kripta_cmyk4 __attribute__((vector_size(16)));
 typedef int32_t kripta_cmyk4i __attribute__((vector_size(16)));
@@ -100,20 +100,25 @@ static __attribute__((noinline, unused)) uint32_t kripta_cmyk8_convertir(const u
 
 /* Los últimos colores convertidos, que en una imagen se repiten: cada uno en el sitio que le toca. Se empieza con {0}, que
  * no es ningún resultado. */
+typedef struct kripta_cmyk8_visto {
+    uint32_t de, a;
+} kripta_cmyk8_visto;
 typedef struct kripta_cmyk8 {
-    struct { uint32_t de, a; } visto[CMYK_VISTOS];
+    kripta_cmyk8_visto visto[1 << CMYK_BITS];
 } kripta_cmyk8;
 
-/* Los bytes 0, 1 y 2 son r, g y b. */
-static inline uint32_t kripta_cmyk8_rgb(kripta_cmyk8 *m, const uint8_t p[4]) {
+/* Los bytes 0, 1 y 2 son r, g y b. visto tiene 1 << bits sitios. */
+static inline uint32_t kripta_cmyk8_en(kripta_cmyk8_visto *visto, int bits, const uint8_t p[4]) {
     uint32_t de;
     memcpy(&de, p, 4);
-    const uint32_t i = de * 2654435769u >> 27;
-    if (m->visto[i].de != de || !m->visto[i].a) {
-        m->visto[i].de = de;
-        m->visto[i].a = kripta_cmyk8_convertir(p);
+    kripta_cmyk8_visto *v = &visto[de * 2654435769u >> (32 - bits)];
+    if (v->de != de || !v->a) {
+        v->de = de;
+        v->a = kripta_cmyk8_convertir(p);
     }
-    return m->visto[i].a;
+    return v->a;
 }
+
+static inline uint32_t kripta_cmyk8_rgb(kripta_cmyk8 *m, const uint8_t p[4]) { return kripta_cmyk8_en(m->visto, CMYK_BITS, p); }
 
 #endif /* KRIPTA_CMYK_H */

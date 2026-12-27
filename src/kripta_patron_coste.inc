@@ -144,10 +144,10 @@ static bp_pa_plan *bp_pa_barato(const bp_pat_job *j, int y0, int y1, size_t npx)
     return NULL;
 }
 
-/* El plan con el que se pinta j, o NULL. El tope de las piezas se pone después: las cuentas de antes son por píxel, y el
- * fino es para los que se calculan una vez y se copian. */
+/* El plan con el que se pinta j, o NULL. Se elige con el tope BP_PA_PIEZA_COSTE y se pinta con BP_PA_PIEZA: el dibujo fino
+ * cuesta algo más, y contarlo mandaría a las muestras patrones que con la media por área salen mucho mejor. */
 static bp_pa_plan *bp_pa_elegir(const bp_pat_job *j, int y0, int y1, size_t npx) {
     bp_pa_plan *pl = bp_pa_barato(j, y0, y1, npx);
-    for (int i = 0; pl && i < pl->n; i++) pl->est[i].pieza = j->pieza;
+    for (int i = 0; pl && i < pl->n; i++) pl->est[i].pieza = BP_PA_PIEZA;
     return pl;
 }

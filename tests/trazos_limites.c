@@ -4,7 +4,8 @@
  *  2. un trazo sale igual en la página entera y en cada ventana: a lo sumo un nivel, por el redondeo de las aristas;
  *  3. un vértice en medio de una recta, o repetido, no cambia nada;
  *  4. un trazo de muchos tramos que se cruzan no cuesta mucho más que por la ruta de los segmentos, y los guiones
- *     translúcidos con la pluma ancha no guardan todos sus contornos a la vez.
+ *     translúcidos con la pluma ancha no guardan todos sus contornos a la vez;
+ *  5. una curva con miles de puntos en cada píxel cuesta y pinta como con los que se notan.
  * Todo, igual con 1 y con 8 hilos. Sale con 0 si todo va bien. */
 #include "pares.h"
 
@@ -203,10 +204,63 @@ static void probar_muchos(void) {
     COMPROBAR(peor <= 1, "guiones por tandas: hasta %d niveles", peor);
 }
 
+/* Una curva muestreada de más: con un trazo ancho cuesta y pinta lo mismo que con los puntos que se notan. */
+static void probar_juntos(void) {
+    static const int puntos[2] = {1200, 120000};
+    static const char *const union_[4] = {"0 j 60 w", "1 j 30 w", "2 j 90 w", "0 j 30 w"};
+    for (int u = 0; u < 4; u++) { /* la última, una horquilla que da la vuelta poco a poco en menos de un píxel */
+        for (int k = 0; k < 2; k++) {
+            texto t = {0};
+            poner(&t, "%s ", union_[u]);
+            for (int i = 0; i < puntos[k]; i++) {
+                const double g = 6.283185307 * i / puntos[k];
+                const double v = 10.0 * i / (puntos[k] - 1), q = 1.570796327 * (fmin(fmax(v, 4.0), 6.0) - 5.0);
+                const double x = u < 3 ? 100.0 + 90.0 * cos(g) : v < 4.0 ? 40.0 + 27.5 * v : v > 6.0 ? 315.0 - 27.5 * v : 150.0 + 0.15 * cos(q);
+                poner(&t, "%.8f %.8f %s ", x, u < 3 ? 100.0 + 60.0 * sin(2.0 * g) : 100.0 + 0.15 * sin(q), i ? "l" : "m");
+            }
+            poner(&t, "s");
+            const double s = pagina(t.b);
+            free(t.b);
+            COMPROBAR(s < 1.0, "%s, %d puntos: %.1f s", union_[u], puntos[k], s);
+            memcpy(im[1 + k], im[0], sizeof(im[0]));
+        }
+        int peor = 0;
+        for (size_t i = 0; i < sizeof(im[0]); i++) peor = abs(im[1][i] - im[2][i]) > peor ? abs(im[1][i] - im[2][i]) : peor;
+        COMPROBAR(peor <= 20, "%s: hasta %d niveles entre muchos puntos y pocos", union_[u], peor);
+    }
+}
+
+/* Lo mismo en una recta abierta, con los tres remates: decenas de miles de puntos no le quitan el suavizado al borde. */
+static void probar_juntos_remates(void) {
+    static const int puntos[2] = {3, 120000};
+    for (int remate = 0; remate < 3; remate++) {
+        for (int k = 0; k < 2; k++) {
+            texto t = {0};
+            poner(&t, "%d J 90 w ", remate);
+            for (int i = 0; i < puntos[k]; i++) {
+                const double v = (double)i / (puntos[k] - 1);
+                poner(&t, "%.4f %.4f %s ", 45.0 + 110.0 * v, 80.0 + 37.0 * v, i ? "l" : "m");
+            }
+            poner(&t, "S");
+            const double s = pagina(t.b);
+            free(t.b);
+            COMPROBAR(s < 1.0, "remate %d, %d puntos: %.1f s", remate, puntos[k], s);
+            memcpy(im[1 + k], im[0], sizeof(im[0]));
+        }
+        int peor = 0;
+        for (int i = 0; i < LADO * LADO * 4; i++) { /* menos los extremos, que se orientan con el último tramo */
+            if (i / 4 % LADO >= LADO * 2 / 5 && i / 4 % LADO < LADO * 3 / 5) peor = (int)fmax(peor, abs(im[1][i] - im[2][i]));
+        }
+        COMPROBAR(peor <= 3, "remate %d: hasta %d niveles entre muchos puntos y pocos", remate, peor);
+    }
+}
+
 int main(void) {
     probar_grosor();
     probar_ventanas();
     pares_correr("vértices en una recta", "/ExtGState << /A << /CA .6 >> >>", NULL, 0, pares, sizeof(pares) / sizeof(pares[0]));
     probar_muchos();
+    probar_juntos();
+    probar_juntos_remates();
     return resultado("trazos_limites");
 }

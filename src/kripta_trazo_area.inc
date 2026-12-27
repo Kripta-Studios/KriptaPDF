@@ -40,11 +40,14 @@ typedef struct area_tarea {
 typedef struct area_cruce {
     double x, xa, xb; /* x, la suma de los dos */
     int signo;
+    int cual;         /* la arista: a igual x, por orden, para que no dependa de en qué fila se empieza */
 } area_cruce;
 
+static inline bool area_despues(const area_cruce *a, const area_cruce *b) { return a->x > b->x || (a->x == b->x && a->cual > b->cual); }
+
 static int area_por_x(const void *a, const void *b) {
-    const double x = ((const area_cruce *)a)->x, y = ((const area_cruce *)b)->x;
-    return (x > y) - (x < y);
+    const area_cruce *p = (const area_cruce *)a, *q = (const area_cruce *)b;
+    return area_despues(p, q) ? 1 : -1;
 }
 
 static inline void area_dejar(double *celda, uint64_t *marca, int c, double x, double d) {
@@ -104,25 +107,24 @@ static void area_franja(area_tarea *t, int n, double ya, double yb, int cruces) 
         c.xb = e->x + (fmin(yb, e->y1) - e->y0) * e->dx;
         c.x = c.xa + c.xb;
         c.signo = e->signo;
+        c.cual = t->activas[j];
         int i = k++;
         if (n <= 32) {
-            for (; i > 0 && q[i - 1].x > c.x; i--) q[i] = q[i - 1];
+            for (; i > 0 && area_despues(&q[i - 1], &c); i--) q[i] = q[i - 1];
         }
         q[i] = c;
     }
-    if (n > 32) { /* los guiones de una recta ya vienen en orden, o al revés */
-        int sube = 1, baja = 1;
-        while (sube < k && q[sube - 1].x <= q[sube].x) sube++;
-        while (sube < k && baja < k && q[baja - 1].x >= q[baja].x) baja++;
-        if (sube < k && baja >= k) {
-            for (int i = 0, j = k - 1; i < j; i++, j--) {
-                const area_cruce c = q[i];
-                q[i] = q[j];
-                q[j] = c;
-            }
-        } else if (sube < k) {
-            qsort(q, (size_t)k, sizeof(*q), area_por_x);
+    if (n > 32) { /* quedan ordenadas para la siguiente, que cambia poco */
+        int pasos = 8 * k;
+        for (int j = 1; j < k && pasos >= 0; j++) {
+            const area_cruce c = q[j];
+            int i = j;
+            for (; i > 0 && area_despues(&q[i - 1], &c); i--) q[i] = q[i - 1];
+            q[i] = c;
+            pasos -= j - i;
         }
+        if (pasos < 0) qsort(q, (size_t)k, sizeof(*q), area_por_x);
+        for (int i = 0; k == n && i < k; i++) t->activas[i] = q[i].cual;
     }
     for (int i = 0, vueltas = 0; cruces > 0 && i + 1 < k; vueltas += q[i++].signo) {
         const double da = q[i + 1].xa - q[i].xa, db = q[i + 1].xb - q[i].xb;
@@ -235,9 +237,9 @@ static void *area_pintar_filas(void *arg) {
 
 static double area_coordenada(double v) { return fabs(v) < 1e9 ? v : (v > 0.0 ? 1e9 : -1e9); } /* también NaN */
 
-/* Rellena los polígonos de out, ya en el dispositivo. false, sin pintar nada, si no hay memoria. */
+/* Rellena los polígonos de out, ya en el dispositivo, en las filas [b0, b1). false, sin pintar nada, si no hay memoria. */
 static bool trazo_area_pintar(const bp_path *out, float r, float g, float b, float a, bp_blend_mode bm,
-                              const uint8_t *clip_mask, bp_surface *surf, int num_threads, int cortes) {
+                              const uint8_t *clip_mask, bp_surface *surf, int b0, int b1, int num_threads, int cortes) {
     if (out->pt_len <= 0) return true;
     area_arista *ar = (area_arista *)malloc((size_t)out->pt_len * sizeof(area_arista));
     if (!ar) return false;
@@ -266,7 +268,7 @@ static bool trazo_area_pintar(const bp_path *out, float r, float g, float b, flo
             e->y0 = fmax(y0, 0.0);
             e->y1 = fmin(y1, alto);
             e->signo = signo;
-            if (!(e->y1 > e->y0)) continue;
+            if (!(e->y1 > e->y0) || !(e->y1 > (double)b0) || !(e->y0 < (double)b1)) continue;
             f0 = (int)e->y0 < f0 ? (int)e->y0 : f0;
             f1 = (int)ceil(e->y1) > f1 ? (int)ceil(e->y1) : f1;
             n++;
@@ -287,22 +289,23 @@ static bool trazo_area_pintar(const bp_path *out, float r, float g, float b, flo
         ar[i].sig = primera[y];
         primera[y] = i;
     }
+    const int p0 = f0 > b0 ? f0 : b0, p1 = f1 < b1 ? f1 : b1; /* las filas que se pintan */
     int nt = n >= 4096 && num_threads > 1 ? num_threads : 1;
-    if (nt > (f1 - f0) / 16) nt = (f1 - f0) / 16;
+    if (nt > (p1 - p0) / 16) nt = (p1 - p0) / 16;
     if (nt > 16) nt = 16;
     if (nt < 1) nt = 1;
     const size_t celdas = (size_t)surf->w + 2u;
     area_tarea t[16];
     bool ok = true;
     for (int i = 0; i < nt; i++) {
-        t[i] = (area_tarea){ar, primera, f0, f0 + (int)((int64_t)(f1 - f0) * i / nt),
-                            f0 + (int)((int64_t)(f1 - f0) * (i + 1) / nt), cortes, surf, clip_mask, r, g, b, a, bm,
+        t[i] = (area_tarea){ar, primera, f0, p0 + (int)((int64_t)(p1 - p0) * i / nt),
+                            p0 + (int)((int64_t)(p1 - p0) * (i + 1) / nt), cortes, surf, clip_mask, r, g, b, a, bm,
                             (double *)calloc(celdas, sizeof(double)), (uint64_t *)calloc((celdas + 63u) / 64u, sizeof(uint64_t)), 0, 0,
                             (int *)malloc((size_t)n * sizeof(int)), (area_cruce *)malloc((size_t)n * sizeof(area_cruce))};
         ok = ok && t[i].celda && t[i].marca && t[i].activas && t[i].cruce;
     }
     if (ok) {
-        if (nt > 1) trazo_lanzar(area_pintar_filas, t, sizeof(t[0]), nt);
+        if (nt > 1) bp_lanzar(area_pintar_filas, t, sizeof(t[0]), nt);
         else area_pintar_filas(&t[0]);
     }
     for (int i = 0; i < nt; i++) {

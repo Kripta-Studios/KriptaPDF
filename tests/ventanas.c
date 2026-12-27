@@ -4,7 +4,8 @@
  * entera tiene que salir como sus dos mitades por ventana. Las otras dos llevan el mismo grupo, sin nada debajo y sobre un
  * rectángulo blanco como el papel: con Multiply, el dibujo es el mismo. Más grande ya no se sobremuestrea, y con poca memoria
  * tiene que salir igual: su color y su alfa se dibujan en dos pasadas, con los mismos bordes. Cada una, igual con 1 y con 8
- * hilos. Sale con 0 si todo va bien. */
+ * hilos. Al final, un recorte y un relleno con la misma figura y, entre los dos, una figura que solo se ve en una esquina: el
+ * borde sale igual en las ventanas que no la ven. Sale con 0 si todo va bien. */
 #include "bp_internal.h"
 #include "prueba.h"
 
@@ -42,6 +43,70 @@ static void comparar(const uint8_t *a, const uint8_t *b, size_t n, int tol, cons
     COMPROBAR(mayor <= tol, "%s: hasta %d niveles de diferencia, y se admiten %d", que, mayor, tol);
 }
 
+/* Dentro de un formulario pesado, que se ejecuta en la página, y en la propia página, corta y tan larga que se lee por trozos entre varios hilos: la figura de en medio cierra el lote de recortes, y tiene que
+ * cerrarlo también en la ventana que no la ve. Si no, el borde del relleno de detrás se junta con el de su recorte en una y no
+ * en la otra. */
+static void borde_repetido(void) {
+    /* Todas con curva, a la derecha de la ventana: menos de 2 puntos, en el borde de la página, menuda de una sola curva,
+     * alta y pegada al borde, fuera de la página y una corriente; y la pegada al borde, con una caja que solo ve la página y con otra que no ve nadie.
+     * Al final, la pegada al borde sin curvas: se puede saltar antes de llegar al lote. */
+    static const char *const medio[] = {"300 400 m 300.5 400.6 301 400.6 301.4 400 c 301.2 399.5 300.4 399.6 300 400 c f",
+                                        "530 400 m 540 410 550 410 565 400 c 565 390 559.5 380 559.5 370 c 558 380 540 390 530 400 c f",
+                                        "300 400 m 302 401.5 299.5 401.5 300.3 400 c f",
+                                        "559.5 20 m 900 200 900 400 559.5 540 c f",
+                                        "570 400 m 580 410 590 410 600 400 c 590 390 580 390 570 400 c f",
+                                        "300 400 m 310 410 330 410 340 400 c 330 390 310 390 300 400 c f",
+                                        "559.5 20 m 900 200 900 400 559.5 540 c 400 310 5 5 re f",
+                                        "559.5 20 m 900 200 900 400 559.5 540 c 900 310 5 5 re f",
+                                        "559.5 20 m 900 200 l 900 400 l 559.5 540 l f",
+                                        "559.5 20 m 900 200 l 900 400 l 559.5 540 l h q Q f",
+                                        "400 310 .6 1 re f*",
+                                        "400 310 1 .6 re 450 310 1 .6 re f*",
+                                        "559.5 310 5 5 re f*",
+                                        "100 40 .6 1 re f*",
+                                        "400 310 m 401.5 310 l 401.5 311 l f",
+                                        "400 310 m 401 310 l 401 311 l f*"};
+    enum { FIGURAS = (int)(sizeof(medio) / sizeof(medio[0])) };
+    static uint8_t entera[BYTES], cuarto[BYTES / 4], trozo[BYTES / 4];
+    for (int i = 0; i < 3 * FIGURAS; i++) {
+        const int donde = i / FIGURAS; /* 0, en el formulario; 1 y 2, en la página */
+        pdf doc = {0};
+        pdf_arbol(&doc, 1, 3, 1);
+        pdf_objeto(&doc, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 560 560] /Contents 4 0 R"
+                         " /Resources << /XObject << /F 5 0 R >> >> >>");
+        if (donde == 0) pdf_contenido(&doc, "/F Do");
+        texto c = {0};
+        for (int k = 0; donde != 1 && k < (donde ? 28000 : 1200); k++) poner(&c, "%s%080d%s\n", donde == 2 ? "" : "%", 0, donde == 2 ? " g" : "");
+        poner(&c, "q 40.3 300.3 500 200.4 re W n 1 0 0 rg %s 0 0 1 rg 10 520 m", medio[i % FIGURAS]);
+        for (int k = 1; k < 40; k++) poner(&c, " %d %d l", 10 + 13 * k, k % 2 ? 530 : 520);
+        poner(&c, " 530 280 l 20 280 l h 100 400 5 5 re 120 400 5 5 re f Q\n");
+        for (int k = 0; donde == 2 && k < 28000; k++) poner(&c, "%080d g\n", 0); /* que quede en medio */
+        if (donde == 2) {
+            texto z = zlib_sin_comprimir(c.b, c.n);
+            pdf_flujo(&doc, z.b, z.n, "/Filter /FlateDecode");
+            free(z.b);
+        } else {
+            pdf_flujo(&doc, c.b, c.n, donde ? "" : "/Type /XObject /Subtype /Form /BBox [0 -50 560 560]");
+        }
+        free(c.b);
+        pdf_acabar(&doc);
+        bp_doc *d = pdf_abrir(&doc);
+        dibujar_igual(d, 0, LADO, entera);
+        bp_render_opts o;
+        memset(&o, 0, sizeof(o));
+        o.num_threads = donde == 2 ? 8 : 1;
+        o.use_viewport = 1;
+        o.vx1 = o.vy1 = 0.5;
+        COMPROBAR(bp_render_page(d, 0, LADO / 2, LADO / 2, &o, cuarto) == 0, "bp_render_page(borde %d)", i);
+        for (int y = 0; y < LADO / 2; y++) memcpy(trozo + y * LADO * 2, entera + y * LADO * 4, LADO * 2);
+        char que[40];
+        snprintf(que, sizeof(que), "borde repetido, caso %d", i);
+        comparar(trozo, cuarto, sizeof(trozo), 3, que);
+        bp_close(d);
+        pdf_liberar(&doc);
+    }
+}
+
 int main(void) {
     pdf doc = pdf_de_prueba();
     bp_doc *d = pdf_abrir(&doc);
@@ -66,5 +131,6 @@ int main(void) {
     comparar(mucha, poca, sizeof(mucha), 1, "con 100 MiB");
     bp_close(d);
     pdf_liberar(&doc);
+    borde_repetido();
     return resultado("ventanas");
 }

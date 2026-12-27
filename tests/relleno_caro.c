@@ -18,7 +18,7 @@
  *  15. Una coordenada enorme, que la rejilla no admite: la pinta K0.
  * Los de las páginas 1, 2, 3, 5, 8, 9 y 10, también como recorte (W, W*) de un cuadro verde que llena la página: deja lo
  * mismo que el relleno, también dentro de otro recorte que solo deja vivas las filas de en medio.
- * Cada página, igual con 1, 2, 3 y 8 hilos. Sale con 0 si todo va bien. */
+ * Cada página, igual con 1, 2, 3 y 8 hilos y con cada nivel de la CPU (nivel.h). Sale con 0 si todo va bien. */
 #include <math.h>
 
 #include "prueba.h"
@@ -146,9 +146,10 @@ int main(void) {
     static const int hilos[] = {2, 3, 8};
     for (int p = 0; p < NPAG; p++) {
         dibujar(d, p, LADO, LADO, 1, px[p]);
-        for (int h = 0; (p < UNA || p >= RECORTES) && h < 3; h++) {
+        if (p < UNA || p >= RECORTES) EN_CADA_NIVEL for (int h = 0; h < 3; h++) {
             dibujar(d, p, LADO, LADO, hilos[h], otro);
-            COMPROBAR(memcmp(px[p], otro, sizeof(otro)) == 0, "página %d: distinta con %d hilos", p + 1, hilos[h]);
+            COMPROBAR(memcmp(px[p], otro, sizeof(otro)) == 0, "página %d: distinta con %d hilos y nivel %d", p + 1, hilos[h],
+                      PRUEBA_NIVEL);
         }
         int malos = 0;
         for (int i = 0; i < LADO * LADO; i++) {

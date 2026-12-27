@@ -36,7 +36,8 @@ static inline float __math_invalidf(float x) { return isnan(x) ? x : asfloat(0xf
 
 #define KW_LISTA(v) \
     double kw_exp##v(double); double kw_log##v(double); double kw_log2##v(double); \
-    double kw_pow##v(double, double); float kw_powf##v(float, float);
+    double kw_pow##v(double, double); float kw_powf##v(float, float); \
+    double kw_sin##v(double); double kw_cos##v(double); void kw_sincos##v(double, double *, double *);
 KW_LISTA(_sse2)
 KW_LISTA(_fma)
 double kw_exp2_sse2(double);

@@ -13,9 +13,21 @@
 #include "bp_par_flate.h"
 #include <ctype.h>
 #include <limits.h>
+#include <stdatomic.h>
 #include "kripta_conversion_8bits.inc"
 #if defined(KRIPTA_P6)
 #include "kripta_bucles_pixel.inc"
+#else
+/* bp_caja_poner de kripta_bucles_pixel.inc, en un solo hilo. */
+static void bp_caja_poner(float *rgba, size_t n, int w, const int caja[4], const float v[4], int num_threads) {
+    (void)num_threads;
+    if (caja[0] >= caja[2]) return;
+    for (int y = caja[1]; y < caja[3]; y++) {
+        size_t a, b;
+        bp_caja_tramo(n, w, caja, y, &a, &b);
+        for (size_t i = a; i < b; i++) memcpy(rgba + i * 4u, v, 4u * sizeof(float));
+    }
+}
 #endif
 
 /* ==================== Color Space Helpers ==================== */
@@ -85,6 +97,8 @@ typedef struct bp_func_cache {
     bp_mascara_vista mascaras[BP_MASCARAS_VISTAS];
     int mascara_sig;
     struct bp_cs_defecto *defecto; /* espacios por defecto de los recursos (kripta_cs_defecto.inc) */
+    struct bp_cs_cambios *mascaras_gs; /* la /SMask de cada ExtGState que la lleva dentro (bp_gs_mascara) */
+    bp_tiras tiras;
 } bp_func_cache;
 
 static bp_ps_func *bp_func_cache_get(bp_func_cache *fc, bp_doc *doc, bp_arena *arena, bp_val *fn_val) {
@@ -370,6 +384,8 @@ static void bp_eval_color_incoloro(bp_doc *doc, bp_arena *arena, bp_func_cache *
 /* ==================== Graphics State ==================== */
 
 #define BP_MAX_GSTATE 64
+/* Los de lo que pinta en la página, que aplaza trabajo apuntando a su nivel: así un q de más no lo corta. */
+#define BP_PAGINA_GSTATE 1024
 #define BP_MAX_OPS    64
 
 #include "kripta_mascaras_recorte.inc" /* máscaras de recorte reutilizables */
@@ -414,6 +430,11 @@ typedef struct bp_gstate {
      * recortes solo quitan píxeles, así que sigue valiendo después de cualquiera. */
     int clip_caja[4];
     const uint8_t *clip_caja_de;
+    /* Con el lienzo diferido pendiente: el recorte que aún no tiene máscara (kripta_lienzo_recortes.inc); entonces clip_mask es
+     * NULL. suyo: se ha hecho en este nivel de la pila. */
+    struct bp_ld_recorte *aplazado;
+    bool aplazado_suyo;
+    double clip_ruta[4]; /* donde dejan pintar los recortes rectangulares, sin cortarlos a la superficie (bp_patron_una) */
 
     /* Text state */
     char font_name[KF_NOMBRE_MAX + 1];
@@ -438,8 +459,18 @@ typedef struct bp_gstate {
     char kf_nombre[KF_NOMBRE_MAX + 1];
 } bp_gstate;
 
+/* Deja en a lo que tienen en común a y b, [x0, y0, x1, y1]. */
+static inline void bp_caja_comun(double a[4], const double b[4]) {
+    for (int i = 0; i < 2; i++) {
+        if (a[i] < b[i]) a[i] = b[i];
+        if (a[i + 2] > b[i + 2]) a[i + 2] = b[i + 2];
+    }
+}
+
 static void bp_gstate_init_default(bp_gstate *gs, bp_mat base_ctm) {
     memset(gs, 0, sizeof(*gs));
+    gs->clip_ruta[0] = gs->clip_ruta[1] = -1e30;
+    gs->clip_ruta[2] = gs->clip_ruta[3] = 1e30;
     gs->ctm = base_ctm;
     gs->fill_cs = BP_CS_GRAY;
     gs->stroke_cs = BP_CS_GRAY;
@@ -453,16 +484,51 @@ static void bp_gstate_init_default(bp_gstate *gs, bp_mat base_ctm) {
     gs->h_scale = 100.0;
 }
 
-static bool bp_gstate_ensure_clip_owned(bp_gstate *gs, int w, int h) {
-    if (gs->clip_owned && gs->clip_mask) return true;
+/* La máscara de gs, que es suya, va a cambiar: si era de un recorte guardado, ya no lo es. */
+static inline void bp_gstate_clip_cambia(const bp_gstate *gs) {
+    if (gs->clip_grupo && gs->clip_grupo->fija) gs->clip_grupo->fija->e.estado = BP_FIJA_ROTA;
+}
+
+/* Lo que distingue el recorte de gs del de otro estado: su máscara, o el recorte aplazado. */
+static inline const uint8_t *bp_gs_recorte(const bp_gstate *gs) {
+    return gs->clip_mask ? gs->clip_mask : (const uint8_t *)gs->aplazado;
+}
+
+/* ¿Lo ha hecho este nivel de la pila? */
+static inline bool bp_gs_recorte_suyo(const bp_gstate *gs) {
+    return gs->clip_mask ? gs->clip_owned : gs->aplazado && gs->aplazado_suyo;
+}
+
+/* Una máscara de w x h que empieza como de o, sin ella, toda viva. Si es grande, por trozos de filas en varios hilos. */
+typedef struct bp_mascara_copia {
+    uint8_t *px;
+    const uint8_t *de;
+    size_t n, trozo;
+} bp_mascara_copia;
+static void bp_mascara_copiar_trozo(void *arg, int k) {
+    const bp_mascara_copia *c = (const bp_mascara_copia *)arg;
+    const size_t i = (size_t)k * c->trozo, n = c->n - i < c->trozo ? c->n - i : c->trozo;
+    if (c->de) memcpy(c->px + i, c->de + i, n);
+    else memset(c->px + i, 255, n);
+}
+static void bp_mascara_copiar(uint8_t *px, const uint8_t *de, size_t n, int nt) {
+    bp_mascara_copia c = {px, de, n, (size_t)1 << 18};
+    if (n < 8u * c.trozo) nt = 1;
+    if (nt > 1) bp_memoria_partir(px, n);
+    bp_p_repartir(bp_mascara_copiar_trozo, &c, (int)((n + c.trozo - 1u) / c.trozo), nt);
+}
+
+static bool bp_gstate_clip_propia(bp_gstate *gs, int w, int h, int nt) {
+    if (gs->clip_owned && gs->clip_mask) {
+        bp_gstate_clip_cambia(gs);
+        return true;
+    }
     size_t sz = (size_t)w * (size_t)h;
     uint8_t *buf = (uint8_t *)malloc(sz);
     if (!buf) return false;
     bool caja = gs->clip_mask && gs->clip_caja_de == gs->clip_mask;
-    if (gs->clip_mask) {
-        memcpy(buf, gs->clip_mask, sz);
-    } else {
-        memset(buf, 255, sz);
+    bp_mascara_copiar(buf, gs->clip_mask, sz, nt);
+    if (!gs->clip_mask) {
         gs->clip_caja[0] = gs->clip_caja[1] = 0;
         gs->clip_caja[2] = w;
         gs->clip_caja[3] = h;
@@ -474,6 +540,7 @@ static bool bp_gstate_ensure_clip_owned(bp_gstate *gs, int w, int h) {
     gs->clip_grupo = NULL;
     return true;
 }
+static bool bp_gstate_ensure_clip_owned(bp_gstate *gs, int w, int h) { return bp_gstate_clip_propia(gs, w, h, 1); }
 
 #include "kripta_recorte_suave.inc"
 
@@ -543,12 +610,12 @@ static bool bp_form_misma_region(const double a[4], const double b[4]) {
     return fabs(a[0] - b[0]) <= tx && fabs(a[2] - b[2]) <= tx && fabs(a[1] - b[1]) <= ty && fabs(a[3] - b[3]) <= ty;
 }
 
-/* De qué /Resources depende un formulario que dibuja con res (bp_form_cache_entry.recursos): de ninguno de fuera si trae
- * los suyos; si no, de los del contenido que lo llama, parent_res, donde los mismos nombres pueden ser otra cosa en cada
+/* De qué /Resources depende un formulario (bp_form_cache_entry.recursos): de ninguno de fuera si trae los suyos,
+ * propios; si no, de los del contenido que lo llama, parent_res, donde los mismos nombres pueden ser otra cosa en cada
  * página. */
-static int bp_form_recursos(const bp_val *res, const bp_val *parent_res) {
-    if (res != parent_res) return 0;
-    return res && res->type == BP_VAL_DICT && res->u.dict.obj_num != 0 ? res->u.dict.obj_num : BP_FORM_AJENOS;
+static int bp_form_recursos(bool propios, const bp_val *parent_res) {
+    if (propios) return 0;
+    return parent_res && parent_res->type == BP_VAL_DICT && parent_res->u.dict.obj_num != 0 ? parent_res->u.dict.obj_num : BP_FORM_AJENOS;
 }
 
 /* clave: lo que el formulario heredó al dibujarse (bp_herencia), vacía si nada. */
@@ -583,6 +650,38 @@ static inline bool bp_rt_reutilizar(int64_t gasto) {
     return true;
 }
 
+/* Formularios dibujados directos por el intérprete de este hilo en la página en curso (los vacía el contenido de
+ * profundidad 0). Lleno, los nuevos cuentan como dibujados. */
+#define BP_FORM_DIRECTOS 256
+static _Thread_local int bp_form_directos[BP_FORM_DIRECTOS];
+static _Thread_local int bp_form_n_directos;
+/* Los que no caben en la caché ni a su tamaño se dibujan directos siempre, hasta este número de repeticiones en la
+ * página; después, por la textura más grande que quepa. Los del tamaño del lienzo con bordes de recortes o de imágenes
+ * se componen con ellos, también hasta aquí. */
+#define BP_FORM_REPETICIONES 256
+static _Thread_local int bp_form_n_repetidos;
+
+/* Dentro de una textura, los que tienen más de estos niveles de formularios, con el suyo, van siempre por la suya: con sus bordes, cada
+ * copia volvería a dibujar todos los de debajo. */
+#define BP_FORM_ALTO 3
+static _Thread_local int bp_form_alto; /* los niveles de lo dibujado hasta ahora en el formulario en curso */
+
+static void bp_form_subir_alto(int niveles) { if (niveles > bp_form_alto) bp_form_alto = niveles; }
+
+static bool bp_form_ya_directo(int obj_num) {
+    for (int i = 0; i < bp_form_n_directos; i++) {
+        if (bp_form_directos[i] == obj_num) return true;
+    }
+    return bp_form_n_directos == BP_FORM_DIRECTOS;
+}
+
+static void bp_form_marcar_directo(int obj_num) {
+    if (bp_form_ya_directo(obj_num)) bp_form_n_repetidos++;
+    else bp_form_directos[bp_form_n_directos++] = obj_num;
+}
+
+#include "kripta_formulario_memo.inc"
+
 /* ¿Vale la textura en la página en curso? Si es solo de ella, lo que se dibuje con ella también lo será. */
 static bool bp_form_misma_pagina(const bp_form_cache_entry *e) {
     if (e->pagina == 0) return true;
@@ -591,22 +690,84 @@ static bool bp_form_misma_pagina(const bp_form_cache_entry *e) {
     return true;
 }
 
+#include "kripta_herencia_cuenta.inc"
+struct bp_fj_rec;
+static int bp_fj_aplazada_recursos(const struct bp_fj_rec *R, int i);
+
+static void bp_form_pagar(bp_doc *doc, bp_form_cache_entry *e);
+static int bp_ib_fuera_recta(const bp_rs_marco *f); /* kripta_imagen_borde.inc */
+static bool bp_vt_hay(void); /* kripta_ventana.inc */
+static _Thread_local bool bp_t3_sin_color; /* tras d1, el glifo se pinta con el color del texto (9.6.5) */
+static _Thread_local int bp_t3_nivel;
+
+/* Lo que no está en la clave de una textura ni en los recursos y cambia cómo sale: con una ventana de la página se deciden de otra forma
+ * su región y sus bordes; dentro de un grupo knockout, las imágenes giradas van sin borde, y sin cupo no hay juntas; en un glifo de una
+ * fuente Type3 no todos los trazos van por el mismo camino, y tras d1 no valen los colores. */
+static int bp_form_contexto(void) {
+    return (bp_vt_hay() ? 1 : 0) | (bp_rs_sin_imagenes ? 2 : 0) | (bp_jt_sin_cupo ? 4 : 0) | (bp_t3_nivel > 0 ? 8 : 0) | (bp_t3_sin_color ? 16 : 0);
+}
+
+/* Una textura que valdría, pero se ha expulsado (id 0: no la hay). repetir: ya valía en la página, y ahora podría salir de otra forma.
+ * bordes: está, pero esta copia se compone con sus bordes y hay que dibujarla; igual que ella, o lo de dentro iría por otro camino. */
+typedef struct { unsigned id; bool repetir, bordes; bp_form_memo memo; } bp_form_falta;
+
 /* La textura guardada de w × h del formulario obj_num, con esos recursos y esa clave, que abarca bbox (en su espacio), en uso hasta
- * bp_form_cache_soltar, o NULL. */
+ * bp_form_cache_soltar, o NULL. Con con_bordes a 1, solo si se sabe que no los tiene; a 2, o si no se componen. Si la que vale se ha
+ * expulsado, NULL y su ficha en falta. */
 static uint8_t *bp_form_cache_lookup(bp_doc *doc, int obj_num, int recursos, int cw, int ch, float muestras,
-                                     const double bbox[4], const uint8_t *clave, int n_clave) {
+                                     const double bbox[4], const uint8_t *clave, int n_clave, int con_bordes, bp_form_falta *falta) {
+    if (falta) {
+        falta->id = 0;
+        falta->bordes = false;
+    }
     if (obj_num <= 0) return NULL;
     pthread_mutex_lock(&doc->cache_mu);
-    for (int i = 0; i < doc->form_cache_len; i++) {
-        bp_form_cache_entry *e = &doc->form_cache[i];
-        if (e->obj_num == obj_num && e->w == cw && e->h == ch && e->muestras == muestras &&
-            (e->recursos == 0 || e->recursos == recursos) && bp_form_misma_region(e->bbox, bbox) &&
-            bp_form_misma_clave(e, clave, n_clave) && bp_form_misma_pagina(e) && bp_rt_reutilizar(e->rt_gasto)) {
-            e->usos++;
-            uint8_t *rgba = e->rgba;
-            pthread_mutex_unlock(&doc->cache_mu);
-            return rgba;
+    bp_form_cache_entry *vale = NULL;
+    bool bordes = false;
+    const int contexto = bp_form_contexto();
+    for (int vuelta = 0; vuelta < 2 && !vale; vuelta++) { /* primero, las que ya han valido en esta página: la que valió antes */
+        unsigned desde = 0;
+        for (int i = 0; i < doc->form_cache_len; i++) {
+            bp_form_cache_entry *e = &doc->form_cache[i];
+            if (e->obj_num != obj_num || e->contexto != contexto || !bp_hc_toca(e) || e->w != cw || e->h != ch || e->muestras != muestras ||
+                (e->recursos != 0 && e->recursos != recursos) || !bp_form_misma_region(e->bbox, bbox) || !bp_form_misma_clave(e, clave, n_clave)) {
+                continue;
+            }
+            const bool con = con_bordes && (e->sin_bordes == 0 || e->sin_bordes > con_bordes); /* tiene bordes */
+            if (con && (!falta || vuelta != 0 || e->memo.id == 0 || e->rt_gasto != 0 || !bp_memo_directos(&e->memo))) continue;
+            if ((!e->rgba || con) && (!falta || bp_memo.rehechas >= BP_MEMO_REPETIR)) continue;
+            if (e->fuera != 0 && e->fuera != bp_ib_fuera_recta(bp_rs_tls)) continue;
+            const int k = vuelta == 0 && e->memo.id != 0 ? bp_memo_valida(e->memo.id) : 0;
+            if (vuelta == 0 ? k < 0 : !bp_memo_cumple(&e->memo)) continue;
+            const unsigned orden = vuelta == 0 && e->memo.id != 0 ? bp_memo.v[k].orden : bp_memo.ini - 0x40000000u;
+            if ((vale && (int)(orden - desde) >= 0 && (vuelta == 0 || vale->rgba || !e->rgba)) || !bp_form_misma_pagina(e)) continue;
+            vale = e;
+            desde = orden;
+            bordes = con;
         }
+        if (vale && (!vale->rgba || bordes)) {
+            const size_t n = (size_t)(vale->memo.n + vale->memo.nd + vale->memo.nu) * sizeof(int);
+            falta->memo = vale->memo;
+            falta->memo.lista = (int *)malloc(n + 1u);
+            if (falta->memo.lista) {
+                if (n) memcpy(falta->memo.lista, vale->memo.lista, n);
+                falta->id = vale->memo.id;
+                falta->repetir = vuelta == 0;
+                falta->bordes = bordes;
+                if (!bordes && vuelta == 0) doc->form_cache_amplia = true;
+            }
+            break;
+        }
+    }
+    if (vale && vale->rgba && !bordes && bp_hc_vale(vale) && bp_rt_reutilizar(vale->rt_gasto)) {
+        bp_memo_usar(&vale->memo);
+        bp_hc_pagar(vale);
+        vale->usos++;
+        bp_form_subir_alto(vale->alto);
+        bp_form_pagar(doc, vale);
+        uint8_t *rgba = vale->rgba;
+        pthread_mutex_unlock(&doc->cache_mu);
+        return rgba;
     }
     pthread_mutex_unlock(&doc->cache_mu);
     return NULL;
@@ -614,7 +775,9 @@ static uint8_t *bp_form_cache_lookup(bp_doc *doc, int obj_num, int recursos, int
 
 #define BP_FORM_CACHE_MAX_ENTRY_BYTES (16u * 1024u * 1024u)
 #define BP_FORM_CACHE_MAX_TOTAL_BYTES (32u * 1024u * 1024u)
+#define BP_FORM_CACHE_AMPLIA (128u * 1024u * 1024u) /* cuando ya se ha rehecho alguna: rehacer una puede ser rehacer todas las de dentro */
 #define BP_FORM_CACHE_ENTRADAS 512 /* se busca una a una */
+#define BP_FORM_CACHE_FICHAS 2048 /* con las expulsadas */
 /* Muestras por píxel de la página, en cada eje, con que se dibuja la textura de un formulario. */
 #define BP_FORM_MUESTRAS 2.0
 /* Los grupos cuyo contenido funde otros formularios, colocados sobre la página, se componen a BP_FORM_SOBRE muestras por
@@ -628,6 +791,13 @@ static uint8_t *bp_form_cache_lookup(bp_doc *doc, int obj_num, int recursos, int
  * los siguientes, se dibujan sin sobremuestrear. */
 #define BP_FORM_SOBRE_PAGINA (128.0 * 1024.0 * 1024.0)
 
+/* La página al empezar a dibujar una textura: bp_cupo.usos, cuántos son de kripta_formulario_memo.inc y de kripta_herencia_cuenta.inc, que
+ * se guardan con ella, y bp_rt_cupo.pintura. */
+typedef struct { unsigned usos, usos_memo, usos_her, orden; int64_t rt; } bp_form_antes;
+static inline bp_form_antes bp_form_empezar(void) {
+    return (bp_form_antes){bp_cupo.usos, bp_memo.usos, bp_hc.veces, bp_memo_orden(), bp_rt_cupo.pintura};
+}
+
 static void bp_form_cache_soltar(bp_doc *doc, const uint8_t *rgba) {
     pthread_mutex_lock(&doc->cache_mu);
     for (int i = doc->form_cache_len - 1; i >= 0; i--) {
@@ -639,38 +809,20 @@ static void bp_form_cache_soltar(bp_doc *doc, const uint8_t *rgba) {
     pthread_mutex_unlock(&doc->cache_mu);
 }
 
-/* Guarda rgba (de bp_tex_bytes(cw, ch)) y la devuelve en uso, como bp_form_cache_lookup (o la que otro hilo guardó
- * antes); si no se guarda, con *owns_out a true: es del llamador. usos y rt: el bp_cupo.usos y el bp_rt_cupo.pintura de
- * antes de dibujarla. */
-static uint8_t *bp_form_cache_insert(bp_doc *doc, int obj_num, int recursos, int cw, int ch, float muestras,
-                                     const double bbox[4], const uint8_t *clave, int n_clave, unsigned usos,
-                                     int64_t rt, uint8_t *rgba, bool *owns_out) {
-    *owns_out = false;
-    const int64_t gasto = bp_rt_gasto(rt);
-    if (obj_num <= 0 || recursos == BP_FORM_AJENOS || gasto == BP_RT_A_MEDIAS) {
-        *owns_out = true;
-        return rgba;
-    }
-    size_t bytes = bp_tex_bytes(cw, ch);
-    if ((size_t)cw * (size_t)ch * 4u > BP_FORM_CACHE_MAX_ENTRY_BYTES) {
-        *owns_out = true;
-        return rgba;
-    }
-    pthread_mutex_lock(&doc->cache_mu);
-    /* Check if another thread inserted while we rendered */
-    for (int i = 0; i < doc->form_cache_len; i++) {
-        bp_form_cache_entry *e = &doc->form_cache[i];
-        if (e->obj_num == obj_num && e->w == cw && e->h == ch && e->muestras == muestras &&
-            (e->recursos == 0 || e->recursos == recursos) && bp_form_misma_region(e->bbox, bbox) &&
-            bp_form_misma_clave(e, clave, n_clave) && e->rt_gasto == gasto && bp_form_misma_pagina(e)) {
-            uint8_t *existing = e->rgba;
-            e->usos++;
-            pthread_mutex_unlock(&doc->cache_mu);
-            free(rgba);
-            return existing;
-        }
-    }
-    size_t max_total = BP_FORM_CACHE_MAX_TOTAL_BYTES;
+/* Lo que ocupa una entrada llena. */
+size_t bp_form_bytes(const bp_form_cache_entry *e) { return bp_tex_bytes(e->w, e->h) + bp_hc_bytes(e->lista); }
+
+/* La entrada e, que se acaba de llenar, se queda con lo de c. */
+static void bp_form_con_pagos(bp_form_cache_entry *e, bp_hc_cierre *c) {
+    e->lista = c->lista;
+    e->agotada = c->agotada;
+    c->lista = NULL;
+}
+
+/* Hace sitio en la caché para bytes y nuevas entradas más, con doc->cache_mu. Se expulsan las más antiguas que nadie está leyendo; de las que
+ * dependen de lo que haya salido en la página queda la ficha. false: ni aun así. */
+static bool bp_form_hacer_sitio(bp_doc *doc, size_t bytes, int nuevas) {
+    size_t max_total = doc->form_cache_amplia && doc->mem_budget_bytes == 0 ? BP_FORM_CACHE_AMPLIA : BP_FORM_CACHE_MAX_TOTAL_BYTES;
     if (doc->mem_budget_bytes > 0) {
         if (doc->mem_budget_bytes <= 40u * 1024u * 1024u) {
             max_total = 1u * 1024u * 1024u;
@@ -680,39 +832,135 @@ static uint8_t *bp_form_cache_insert(bp_doc *doc, int obj_num, int recursos, int
             max_total = 4u * 1024u * 1024u;
         }
     }
-    if (bytes > max_total) {
-        pthread_mutex_unlock(&doc->cache_mu);
+    if (bytes > max_total) return false;
+    int sobran = doc->form_cache_len + nuevas - BP_FORM_CACHE_FICHAS, llenas = nuevas - BP_FORM_CACHE_ENTRADAS; /* de más */
+    /* Las que alguien lee no se pueden echar, y no cuentan: el lienzo diferido las tiene hasta que pinta, y si llenaran la caché ninguna otra
+     * se guardaría; con formularios unos dentro de otros, cada nivel dibujaría otra vez todos los de dentro. Su tope es bp_form_en_uso_llenan. */
+    for (int i = 0; i < doc->form_cache_len; i++) {
+        const bp_form_cache_entry *e = &doc->form_cache[i];
+        if (e->rgba && e->usos > 0) max_total += bp_form_bytes(e);
+        else llenas += e->rgba != NULL;
+    }
+    if (sobran <= 0 && llenas <= 0 && doc->form_cache_bytes + bytes <= max_total) return true;
+    size_t libres = 0;
+    int n_libres = 0, n_llenas = 0, quedan = 0;
+    for (int i = 0; i < doc->form_cache_len; i++) {
+        const bp_form_cache_entry *e = &doc->form_cache[i];
+        if (e->usos > 0) continue;
+        if (e->rgba) {
+            libres += bp_form_bytes(e);
+            n_llenas++;
+        }
+        n_libres++;
+    }
+    if (n_libres < sobran || n_llenas < llenas || doc->form_cache_bytes - libres + bytes > max_total) return false;
+    for (int i = 0; i < doc->form_cache_len; i++) {
+        bp_form_cache_entry *e = &doc->form_cache[i];
+        const bool sobra = e->usos == 0 && sobran > 0;
+        if (e->rgba && e->usos == 0 && (sobra || llenas > 0 || doc->form_cache_bytes + bytes > max_total)) {
+            llenas--;
+            doc->form_cache_bytes -= bp_form_bytes(e);
+            free(e->rgba);
+            bp_her_lista_soltar(e->lista);
+            e->rgba = NULL;
+            e->lista = NULL;
+        }
+        if (sobra || (!e->rgba && (e->memo.id == 0 || e->rt_gasto != 0))) {
+            free(e->clave);
+            free(e->directos);
+            free(e->memo.lista);
+            sobran--;
+        } else {
+            doc->form_cache[quedan++] = *e;
+        }
+    }
+    doc->form_cache_len = quedan;
+    return true;
+}
+
+/* ¿Ocupan demasiado las texturas en uso? El lienzo diferido pinta entonces lo que tiene, y las suelta. */
+#define BP_FORM_EN_USO_MAX (64u * 1024u * 1024u)
+static bool bp_form_en_uso_llenan(bp_doc *doc) {
+    size_t tope = BP_FORM_EN_USO_MAX, n = 0;
+    if (doc->mem_budget_bytes > 0 && doc->mem_budget_bytes / 4u < tope) tope = doc->mem_budget_bytes / 4u;
+    pthread_mutex_lock(&doc->cache_mu);
+    for (int i = 0; doc->form_cache_bytes > tope && i < doc->form_cache_len; i++) {
+        const bp_form_cache_entry *e = &doc->form_cache[i];
+        if (e->rgba && e->usos > 0) n += bp_form_bytes(e);
+    }
+    pthread_mutex_unlock(&doc->cache_mu);
+    return n > tope;
+}
+
+/* rgba es la textura expulsada f, dibujada otra vez: vuelve a su sitio, en uso. NULL si no cabe o si ya no lo tiene (*ficha, false). */
+static uint8_t *bp_form_cache_llenar(bp_doc *doc, const bp_form_falta *f, int cw, int ch, uint8_t *rgba, bp_hc_cierre *her, bool *ficha) {
+    const size_t bytes = bp_tex_bytes(cw, ch) + bp_hc_bytes(her->lista);
+    uint8_t *hay = NULL;
+    pthread_mutex_lock(&doc->cache_mu);
+    int i = 0;
+    while (i < doc->form_cache_len && doc->form_cache[i].memo.id != f->id) i++;
+    if (i < doc->form_cache_len && !doc->form_cache[i].rgba && bp_form_hacer_sitio(doc, bytes, 0)) {
+        i = 0; /* las de antes se han podido mover */
+        while (i < doc->form_cache_len && doc->form_cache[i].memo.id != f->id) i++;
+        if (i < doc->form_cache_len) {
+            doc->form_cache[i].rgba = rgba;
+            bp_form_con_pagos(&doc->form_cache[i], her);
+            doc->form_cache_bytes += bytes;
+            hay = rgba;
+        }
+    } else if (i < doc->form_cache_len && doc->form_cache[i].rgba) { /* otro hilo se ha adelantado */
+        hay = doc->form_cache[i].rgba;
+        free(rgba);
+    }
+    if (hay) doc->form_cache[i].usos++;
+    *ficha = i < doc->form_cache_len;
+    pthread_mutex_unlock(&doc->cache_mu);
+    return hay;
+}
+
+/* Guarda rgba (de bp_tex_bytes(cw, ch)) y la devuelve en uso, como bp_form_cache_lookup (o la que otro hilo guardó
+ * antes); si no se guarda, con *owns_out a true: es del llamador. antes: cómo estaba la página al empezar a dibujarla. */
+static uint8_t *bp_form_cache_insert(bp_doc *doc, int obj_num, int recursos, int cw, int ch, float muestras,
+                                     const double bbox[4], const uint8_t *clave, int n_clave, bp_form_antes antes,
+                                     uint8_t *rgba, int sin_bordes, int fuera, bp_hc_cierre *her, bool *owns_out) {
+    *owns_out = false;
+    const int64_t gasto = bp_rt_gasto(antes.rt);
+    if (obj_num <= 0 || recursos == BP_FORM_AJENOS || gasto == BP_RT_A_MEDIAS || !her->guardar) {
         *owns_out = true;
         return rgba;
     }
-    /* Se expulsan las más antiguas que nadie está leyendo; si aun así no cabe, la textura es de quien la pidió. */
-    int sobran = doc->form_cache_len + 1 - BP_FORM_CACHE_ENTRADAS;
-    if (sobran > 0 || doc->form_cache_bytes + bytes > max_total) {
-        size_t libres = 0;
-        int n_libres = 0, quedan = 0;
-        for (int i = 0; i < doc->form_cache_len; i++) {
-            const bp_form_cache_entry *e = &doc->form_cache[i];
-            if (e->usos > 0) continue;
-            libres += bp_tex_bytes(e->w, e->h);
-            n_libres++;
-        }
-        if (n_libres < sobran || doc->form_cache_bytes - libres + bytes > max_total) {
+    size_t bytes = bp_tex_bytes(cw, ch) + bp_hc_bytes(her->lista);
+    if ((size_t)cw * (size_t)ch * 4u > BP_FORM_CACHE_MAX_ENTRY_BYTES) {
+        *owns_out = true;
+        return rgba;
+    }
+    bp_form_memo memo = {.desde = antes.orden, .hasta = bp_memo_orden()};
+    const bool en_todas = bp_cupo.usos - antes.usos == bp_memo.usos - antes.usos_memo + (bp_hc.veces - antes.usos_her) && !bp_dec_a_medias(doc) &&
+                          bp_memo_resumir(antes.orden, &memo);
+    pthread_mutex_lock(&doc->cache_mu);
+    /* Check if another thread inserted while we rendered; una que depende de la página, solo si ya ha valido en esta */
+    for (int i = 0; i < doc->form_cache_len; i++) {
+        bp_form_cache_entry *e = &doc->form_cache[i];
+        if (e->rgba && e->obj_num == obj_num && e->contexto == bp_form_contexto() && e->w == cw && e->h == ch && e->muestras == muestras &&
+            (e->recursos == 0 || e->recursos == recursos) && bp_form_misma_region(e->bbox, bbox) &&
+            bp_form_misma_clave(e, clave, n_clave) && e->rt_gasto == gasto && e->sin_bordes == sin_bordes && e->fuera == fuera && e->agotada == her->agotada &&
+            (e->memo.id == 0 ? memo.id == 0 : bp_memo_valida(e->memo.id) >= 0) && bp_form_misma_pagina(e)) {
+            uint8_t *existing = e->rgba;
+            bp_memo_usar(&e->memo);
+            e->usos++;
             pthread_mutex_unlock(&doc->cache_mu);
-            *owns_out = true;
-            return rgba;
+            free(memo.lista);
+            free(rgba);
+            return existing;
         }
-        for (int i = 0; i < doc->form_cache_len; i++) {
-            bp_form_cache_entry *e = &doc->form_cache[i];
-            if (e->usos == 0 && (sobran > 0 || doc->form_cache_bytes + bytes > max_total)) {
-                doc->form_cache_bytes -= bp_tex_bytes(e->w, e->h);
-                free(e->rgba);
-                free(e->clave);
-                sobran--;
-            } else {
-                doc->form_cache[quedan++] = *e;
-            }
-        }
-        doc->form_cache_len = quedan;
+    }
+    /* Si no cabe, queda la ficha: la próxima copia saldrá como esta. */
+    const bool cabe = bp_form_hacer_sitio(doc, bytes, 1);
+    if (!cabe && (memo.id == 0 || gasto != 0 || !bp_form_hacer_sitio(doc, 0, 1))) {
+        pthread_mutex_unlock(&doc->cache_mu);
+        free(memo.lista);
+        *owns_out = true;
+        return rgba;
     }
     if (doc->form_cache_len >= doc->form_cache_cap) {
         int new_cap = doc->form_cache_cap ? doc->form_cache_cap * 2 : 64;
@@ -720,6 +968,7 @@ static uint8_t *bp_form_cache_insert(bp_doc *doc, int obj_num, int recursos, int
             doc->form_cache, (size_t)new_cap * sizeof(bp_form_cache_entry));
         if (!na) {
             pthread_mutex_unlock(&doc->cache_mu);
+            free(memo.lista);
             *owns_out = true;
             return rgba;
         }
@@ -729,11 +978,13 @@ static uint8_t *bp_form_cache_insert(bp_doc *doc, int obj_num, int recursos, int
     uint8_t *copia = n_clave > 0 ? (uint8_t *)malloc((size_t)n_clave) : NULL;
     if (n_clave > 0 && !copia) {
         pthread_mutex_unlock(&doc->cache_mu);
-        if (owns_out) *owns_out = true;
+        free(memo.lista);
+        *owns_out = true;
         return rgba;
     }
     if (copia) memcpy(copia, clave, (size_t)n_clave);
     bp_form_cache_entry *e = &doc->form_cache[doc->form_cache_len++];
+    memset(e, 0, sizeof(*e));
     e->clave = copia;
     e->n_clave = n_clave;
     e->obj_num = obj_num;
@@ -742,12 +993,24 @@ static uint8_t *bp_form_cache_insert(bp_doc *doc, int obj_num, int recursos, int
     e->h = ch;
     e->muestras = muestras;
     e->usos = 1;
-    e->pagina = usos == bp_cupo.usos
-                    ? 0u : bp_cupo.pagina;
+    e->sin_bordes = sin_bordes;
+    e->alto = bp_form_alto + 1;
+    e->contexto = bp_form_contexto();
+    e->fuera = fuera;
+    e->pagina = en_todas ? 0u : bp_cupo.pagina;
+    e->memo = memo;
+    if (memo.id) bp_memo_validar(memo.id, bp_memo_apunta(&memo) || memo.n > 0 || memo.nu > 0);
     e->rt_gasto = gasto;
     memcpy(e->bbox, bbox, 4 * sizeof(double));
-    e->rgba = rgba;
-    doc->form_cache_bytes += bytes;
+    e->agotada = her->agotada;
+    if (cabe) {
+        e->rgba = rgba;
+        bp_form_con_pagos(e, her);
+        doc->form_cache_bytes += bytes;
+    } else {
+        e->usos = 0;
+        *owns_out = true;
+    }
     pthread_mutex_unlock(&doc->cache_mu);
     return rgba;
 }
@@ -872,27 +1135,6 @@ static bool bp_form_bbox_screen_bounds(bp_doc *doc, bp_arena *arena, const bp_va
              sy1 < -1.0 || sy0 > (double)surf_h + 1.0);
 }
 
-/* Pone v en los píxeles RGBA float de los tramos de la caja (bp_caja_tramo) de un vector de n píxeles de ancho w. */
-static void bp_caja_poner(float *rgba, size_t n, int w, const int caja[4], const float v[4]) {
-    if (caja[0] >= caja[2]) return;
-    bool cero = v[0] == 0.0f && v[1] == 0.0f && v[2] == 0.0f && v[3] == 0.0f;
-    for (int y = caja[1]; y < caja[3]; y++) {
-        size_t a, b;
-        bp_caja_tramo(n, w, caja, y, &a, &b);
-        if (a >= b) continue;
-        if (cero) {
-            memset(rgba + a * 4u, 0, (b - a) * 4u * sizeof(float));
-            continue;
-        }
-        for (size_t i = a; i < b; i++) {
-            rgba[i * 4u + 0u] = v[0];
-            rgba[i * 4u + 1u] = v[1];
-            rgba[i * 4u + 2u] = v[2];
-            rgba[i * 4u + 3u] = v[3];
-        }
-    }
-}
-
 /* La caja a está dentro de b; entonces los tramos de a (bp_caja_tramo) también están en los de b. */
 static bool bp_caja_dentro(const int a[4], const int b[4]) {
     return a[0] >= b[0] && a[1] >= b[1] && a[2] <= b[2] && a[3] <= b[3];
@@ -959,6 +1201,7 @@ typedef struct bp_fj_lum {
     bool recortado;     /* 1: recorte a la /BBox del formulario, si no es la superficie */
     bp_recorte recorte;
 } bp_fj_lum;
+struct bp_her_quien;
 typedef struct bp_fj_rec {
     int depth, modo; /* modo 1: máscara (una sola composición) */
     bool ok;
@@ -975,10 +1218,15 @@ typedef struct bp_fj_rec {
     /* LD1: grabación de un Do para la lista de dibujo de BG1 (bp_ld_meter_formulario). En la ruta ajustada,
      * capturar convierte el formulario en un lienzo hijo de lienzo (bp_ld_capturar_grupo); capturado: hecho. */
     struct bp_bg1_lienzo *lienzo;
+    bool hoja; /* el que se captura es una hoja directa (bp_form_hoja_directa) */
+    bool cobrar; /* lo que capturar dibuje gasta de BP_HER_TRABAJO */
     bool (*capturar)(struct bp_fj_rec *R, bp_doc *doc, bp_arena *arena, const bp_val *form_stm,
                      const bp_val *form_res, bp_mat form_ctm, const double caja[4], int ix0, int iy0, int tw, int th,
-                     float alpha, bp_blend_mode bm, int num_threads, int depth);
+                     float alpha, bp_blend_mode bm, const struct bp_her_quien *quien, int num_threads, int depth);
+    /* Vacía lienzo y da su superficie, para componer ya en ella lo que no se guarda (bp_ld_abrir); capturado: hecho. */
+    bp_surface *(*abrir)(struct bp_fj_rec *R);
     bool capturado;
+    bool mascara_vista; /* la máscara del Do que se graba ya está en bp_mascara_suave (bp_fj_mascara) */
 } bp_fj_rec;
 /* Un formulario colocado sobre la página cuyo contenido son composiciones de otros (bp_fj_sobremuestrear): su caja
  * x0, y0, w, h en píxeles del destino, y su contenido grabado para una superficie de w·s × h·s muestras. */
@@ -1036,7 +1284,14 @@ static float *bp_fj_mascara_alineada(bp_doc *doc, bp_arena *arena, bp_func_cache
                                      const uint8_t *clip_mask, bool is_alpha,
                                      const bp_surface *surf, int num_threads, int depth);
 static int bp_fj_solo_ops(bp_doc *doc, bp_arena *arena, const uint8_t *d, size_t n, const bp_val *res, bool sombras);
+/* El Do que se graba a esa profundidad es para la lista de dibujo de una superficie (R->abrir). */
+#define BP_FJ_LISTA(prof) (BP_FJ_GRABA(prof) && bp_fj_r->abrir)
+#define BP_FJ_ABRIR() (bp_fj_r->ok = false, bp_fj_r->abrir(bp_fj_r))
+#define BP_FJ_DESCARTAR() ((void)(bp_fj_r->ok = false))
 #else
+#define BP_FJ_LISTA(prof) false
+#define BP_FJ_ABRIR() NULL
+#define BP_FJ_DESCARTAR() ((void)0)
 #define bp_fj_sin_pixeles(surf, grabable) false
 #define BP_FJ_GRABA(prof) false
 #endif
@@ -1048,6 +1303,7 @@ static float *bp_form_lum_caja(const float *smask_lum, const uint8_t *clip_mask,
                                int x0, int y0, int x1, int y1, int num_threads) {
     float *lum = (float *)malloc((size_t)w * (size_t)h * sizeof(float));
     if (!lum) return NULL;
+    bp_filas_partir(lum, w, y0, y1, sizeof(float));
 #if defined(KRIPTA_P6_FM)
     bp_p6_arg pa = {lum, smask_lum, clip_mask, NULL, NULL};
     const int caja[4] = {x0, y0, x1, y1};
@@ -1074,21 +1330,16 @@ static float *bp_form_lum_caja(const float *smask_lum, const uint8_t *clip_mask,
 /* Grupos de transparencia no aislados y knockout (kripta_grupos.inc). */
 enum { BP_GRUPO_NO_AISLADO = 1, BP_GRUPO_KNOCKOUT = 2 }; /* de bp_grupo_modo */
 static int bp_grupo_modo(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, const bp_val *form_res);
+static bool bp_grupo_knockout_sobra(bp_doc *doc, const bp_val *form_stm);
+static _Thread_local bool bp_ko_dentro; /* se está pintando el contenido de un grupo como knockout */
 static int bp_grupo_sin_fondo(const bp_surface *surf, double sx0, double sy0, double sx1, double sy1, int modo);
 static inline void bp_grupo_quitar_fondo_px(float g[4], const float fondo[4], float a);
+struct bp_her_quien;
 static bool bp_grupo_pintar(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, const bp_val *form_res,
                             bp_mat form_ctm, const double caja[4], double sx0, double sy0, double sx1, double sy1,
-                            const float *eff_lum, float alpha, bp_blend_mode bm, bp_surface *surf, int num_threads, int depth, int modo);
+                            const struct bp_her_quien *quien, const float *smask_lum, const uint8_t *clip_mask,
+                            float alpha, bp_blend_mode bm, bp_surface *surf, int num_threads, int depth, int modo);
 
-/* Formularios dibujados directos por el intérprete de este hilo en la página en curso (los vacía el contenido de
- * profundidad 0). Lleno, los nuevos cuentan como dibujados. */
-#define BP_FORM_DIRECTOS 256
-static _Thread_local int bp_form_directos[BP_FORM_DIRECTOS];
-static _Thread_local int bp_form_n_directos;
-/* Los que no caben en la caché ni a su tamaño se dibujan directos siempre, hasta este número de repeticiones en la
- * página; después, por la textura más grande que quepa. */
-#define BP_FORM_REPETICIONES 256
-static _Thread_local int bp_form_n_repetidos;
 static _Thread_local double bp_form_trabajo; /* de los grupos sobremuestreados de la página (BP_FORM_SOBRE_PAGINA) */
 
 /* Los recursos de la página en curso son de un nodo del árbol de páginas, no suyos: sus formularios (un marco, un
@@ -1096,16 +1347,13 @@ static _Thread_local double bp_form_trabajo; /* de los grupos sobremuestreados d
  * siguiente. */
 static _Thread_local bool bp_form_de_varias;
 
-static bool bp_form_ya_directo(int obj_num) {
-    for (int i = 0; i < bp_form_n_directos; i++) {
-        if (bp_form_directos[i] == obj_num) return true;
-    }
-    return bp_form_n_directos == BP_FORM_DIRECTOS;
-}
-
-static void bp_form_marcar_directo(int obj_num) {
-    if (bp_form_ya_directo(obj_num)) bp_form_n_repetidos++;
-    else bp_form_directos[bp_form_n_directos++] = obj_num;
+/* ¿Se dibuja sin su /K el grupo knockout form_stm, que mide mayor píxeles y hereda el estado de (o nada)? Con todo opaco da lo mismo que un grupo
+ * corriente a la escala de la página, que es donde este lo pintaría si no cabe en una textura; con ella cambiarían sus muestras. Sus
+ * demás copias en la página van igual, con los bordes suavizados de la textura. Un patrón o una Type 3 heredados pueden no ser opacos, y
+ * dentro de un knockout que hace falta todo sigue como estaba. */
+static bool bp_form_sobra_k(bp_doc *doc, const bp_val *form_stm, const bp_gstate *de, double mayor) {
+    return !bp_ko_dentro && (mayor > 1024.5 || bp_form_ya_directo(form_stm->u.stream.obj_num)) && bp_form_n_repetidos < BP_FORM_REPETICIONES &&
+           !(de && (de->fill_cs == BP_CS_PATTERN || de->stroke_cs == BP_CS_PATTERN || de->t3_font)) && bp_grupo_knockout_sobra(doc, form_stm);
 }
 
 /* Herencia del estado gráfico en los formularios (kripta_herencia.inc). */
@@ -1116,6 +1364,7 @@ typedef struct bp_her_quien {
     const bp_val *resources;
     bp_mat base_ctm; /* la de sus patrones */
     int capa;        /* positivo para el objeto de ese orden, negativo para todos con su opacidad */
+    bool hoja;      /* el Do coloca una hoja que va directa (bp_form_hoja_directa) */
 } bp_her_quien;
 
 typedef struct bp_herencia {
@@ -1132,15 +1381,132 @@ typedef struct bp_herencia {
 /* El estado con que empieza el siguiente bp_exec_content_stream, el de un CharProc, una celda de patrón
  * (kripta_patron_mosaico.inc) o un formulario pintado objeto a objeto; lo recoge y lo borra el intérprete. */
 static _Thread_local const bp_gstate *bp_t3_semilla;
+/* El formulario cuyo contenido se ejecuta donde está (kripta_en_sitio.inc); lo recoge y lo borra el intérprete. */
+static _Thread_local const struct bp_sitio *bp_sitio_semilla;
+/* El intérprete en marcha pinta en la superficie de la página, con lo que solo tiene ella (el lote de recortes, el lienzo). */
+static _Thread_local bool bp_en_pagina;
 /* El Do que va a dibujar un formulario; lo recoge y lo borra el que lo dibuja. */
 static _Thread_local const bp_her_quien *bp_her_do;
 /* El estado del siguiente bp_exec_content_stream; lo recoge y lo borra el intérprete, como bp_t3_semilla. */
 static _Thread_local const bp_herencia *bp_her_semilla;
-/* Lo que cuestan los formularios de una página dibujados con estado heredado, en ns aproximados: uno cualquiera, por byte
- * de contenido y por píxel. Pasado el tope se dibujan sin heredar, que no depende de quién los llama y vuelve a salir de la caché. */
-#define BP_HER_COSTE(bytes, px) (5e4 + 64.0 * (double)(bytes) + 16.0 * (double)(px))
-#define BP_HER_TRABAJO 1e9
-static _Thread_local double bp_her_trabajo;
+
+/* Lo gastado de los presupuestos de la página, los formularios directos que han salido y la hora, en un momento de su dibujo. */
+typedef struct bp_form_cuenta {
+    bp_form_gasto gasto;
+    int directos;
+    unsigned memo; /* bp_memo_orden */
+    uint64_t hora;
+    bp_hc_estado her;
+} bp_form_cuenta;
+/* Avanza con cada textura que se guarda o se paga en este hilo. */
+static _Thread_local uint64_t bp_form_reloj;
+
+static bp_form_cuenta bp_form_cuenta_abrir(void) {
+    return (bp_form_cuenta){{bp_cupo.grupos, bp_cupo.heredados, bp_cupo.smask, bp_cupo.smask_tope, bp_cupo.inl, bp_cupo.patrones,
+                             bp_cupo.guiones, bp_form_trabajo, bp_form_n_repetidos}, bp_form_n_directos, bp_memo_orden(), bp_form_reloj, bp_hc_ahora()};
+}
+
+/* Deja los presupuestos en g; con mas, les suma g. */
+static void bp_form_gasto_poner(const bp_form_gasto *g, bool mas) {
+    const bp_form_gasto a = mas ? bp_form_cuenta_abrir().gasto : (bp_form_gasto){0};
+    bp_cupo.grupos = a.grupos + g->grupos;
+    bp_cupo.heredados = a.heredados + g->heredados;
+    bp_cupo.smask = a.smask + g->smask;
+    bp_cupo.smask_tope = a.smask_tope + g->smask_tope;
+    bp_cupo.inl = a.inl + g->inl;
+    bp_cupo.patrones = a.patrones + g->patrones;
+    bp_cupo.guiones = a.guiones + g->guiones;
+    bp_form_trabajo = a.trabajo + g->trabajo;
+    bp_form_n_repetidos = a.repetidos + g->repetidos;
+}
+
+/* ¿Se dibujó o se pagó e en esta página mientras se dibujaba la que va de desde a hasta? Su gasto está en el de ella. */
+static bool bp_form_entre(const bp_form_cache_entry *e, uint64_t desde, uint64_t hasta) {
+    return e->de_pagina == bp_cupo.pagina && e->hasta > desde && e->hasta < hasta;
+}
+
+/* La textura rgba, que se ha empezado a dibujar en c, se ha quedado en la caché: se apunta lo que ha gastado. Las que se dibujaron en
+ * medio y aún deben, por haberse descartado, no están en su gasto: pasan a después de ella. */
+static void bp_form_apuntar(bp_doc *doc, const uint8_t *rgba, const bp_form_cuenta *c) {
+    const bp_form_cuenta ya = bp_form_cuenta_abrir();
+    const bp_form_gasto *a = &ya.gasto, *b = &c->gasto;
+    pthread_mutex_lock(&doc->cache_mu);
+    int k = doc->form_cache_len - 1;
+    while (k >= 0 && doc->form_cache[k].rgba != rgba) k--;
+    bp_form_cache_entry *e = k >= 0 ? &doc->form_cache[k] : NULL;
+    if (e && !(e->debe && e->de_pagina != bp_cupo.pagina)) { /* la de otra página que la debe es suya */
+        e->gasto = (bp_form_gasto){a->grupos - b->grupos, a->heredados - b->heredados, a->smask - b->smask, a->smask_tope - b->smask_tope,
+                                   a->inl - b->inl, a->patrones - b->patrones, a->guiones - b->guiones, a->trabajo - b->trabajo,
+                                   a->repetidos - b->repetidos};
+        const int n = ya.directos > c->directos ? ya.directos - c->directos : 0;
+        free(e->directos);
+        e->directos = n ? (int *)malloc((size_t)n * sizeof(int)) : NULL;
+        e->n_directos = e->directos ? n : 0;
+        if (e->directos) memcpy(e->directos, bp_form_directos + c->directos, (size_t)n * sizeof(int));
+        e->de_pagina = bp_cupo.pagina;
+        e->debe = false;
+        e->desde = c->hora;
+        e->hasta = ++bp_form_reloj;
+        const uint64_t largo = e->hasta - e->desde;
+        for (int i = 0; i < doc->form_cache_len; i++) {
+            bp_form_cache_entry *x = &doc->form_cache[i];
+            if (!x->debe || !bp_form_entre(x, e->desde, e->hasta)) continue;
+            x->desde += largo;
+            x->hasta += largo;
+            bp_form_reloj = e->hasta + largo;
+        }
+    }
+    pthread_mutex_unlock(&doc->cache_mu);
+}
+
+/* Se vuelve a usar e, con doc->cache_mu: si debe lo que costó a esta página, lo gasta ahora, como si se dibujara, y con ella quedan
+ * pagadas las que se dibujaron dentro. */
+static void bp_form_pagar(bp_doc *doc, bp_form_cache_entry *e) {
+    if (!e->debe || e->de_pagina != bp_cupo.pagina) return;
+    bp_form_gasto gasto = e->gasto;
+    if (e->pagina == 0) gasto.repetidos = 0; /* las repeticiones y los directos, con bp_memo_usar */
+    bp_form_gasto_poner(&gasto, true);
+    for (int i = 0; e->pagina != 0 && i < e->n_directos; i++) {
+        if (!bp_form_ya_directo(e->directos[i])) bp_form_directos[bp_form_n_directos++] = e->directos[i];
+    }
+    if (e->pagina != 0) bp_memo_recuperar(&e->memo);
+    const uint64_t desde = e->desde, hasta = e->hasta, pasa = bp_form_reloj - desde;
+    for (int i = 0; i < doc->form_cache_len; i++) {
+        bp_form_cache_entry *x = &doc->form_cache[i];
+        if (x != e && !bp_form_entre(x, desde, hasta)) continue;
+        x->desde += pasa;
+        x->hasta += pasa;
+        x->debe = false;
+    }
+    bp_form_reloj = e->hasta;
+}
+
+/* Al acabar de dibujar una textura que faltaba, f: si se ha rehecho, la página queda como estaba, con ella usada una vez más. */
+static void bp_form_reponer(bp_memo_estado *s, const bp_form_cuenta *c, bp_form_falta *f) {
+    if (s) {
+        bp_form_gasto_poner(&c->gasto, false);
+        bp_memo_reponer(s);
+        bp_memo_usar(&f->memo);
+    }
+    if (f->id) free(f->memo.lista);
+    f->id = 0;
+}
+
+/* Guarda la textura t recién dibujada: en su ficha, si faltaba, o en una nueva. */
+static uint8_t *bp_form_guardar(bp_doc *doc, const bp_form_falta *f, bool repetida, int obj_num, int recursos, int cw, int ch, float muestras,
+                                const double bbox[4], const uint8_t *clave, int n_clave, bp_form_antes antes, uint8_t *t, int sin_bordes,
+                                int fuera, bp_hc_cierre *her, bool *owns_out) {
+    __atomic_add_fetch(&doc->form_dibujadas, 1u, __ATOMIC_RELAXED);
+    bool ficha = false;
+    uint8_t *hay = f->id && her->guardar ? bp_form_cache_llenar(doc, f, cw, ch, t, her, &ficha) : NULL;
+    *owns_out = !hay && (repetida || ficha);
+    if (ficha && !repetida) {
+        for (int k = 0; k < f->memo.nd; k++) bp_memo_validar((unsigned)f->memo.lista[f->memo.n + k], true);
+        bp_memo_validar(f->id, bp_memo_apunta(&f->memo) || f->memo.n > 0 || f->memo.nu > 0);
+    }
+    if (hay || ficha || repetida) return hay ? hay : t;
+    return bp_form_cache_insert(doc, obj_num, recursos, cw, ch, muestras, bbox, clave, n_clave, antes, t, sin_bordes, fuera, her, owns_out);
+}
 static unsigned bp_her_usa_pagina(bp_doc *doc, bp_arena *arena, const bp_val *stm);
 static const bp_herencia *bp_heredar(bp_doc *doc, bp_arena *arena, const bp_val *stm, bp_mat form_ctm,
                                      const bp_her_quien *q, bp_herencia *h);
@@ -1161,19 +1527,77 @@ static uint8_t *bp_her_contenido(bp_doc *doc, bp_arena *arena, const bp_val *stm
     return d;
 }
 
+static uint8_t *bp_sitio_leer(bp_doc *doc, bp_arena *arena, const bp_val *stm, const bp_herencia *her, size_t *n);
+static void bp_sitio_grupo(bp_doc *doc, bp_arena *arena, const bp_val *stm, const uint8_t *datos, size_t n, const bp_val *res,
+                           bp_mat ctm, bp_surface *surf, const bp_surface *fuera, int x0, int y0, int num_threads, int depth);
 #include "kripta_formulario_capas.inc"
+static void *bp_grupo_tabla(bp_doc *doc, void **tabla, int *n, size_t tam);
+/* La caja visible de la página que dibuja el hilo, [x0, y0, x1, y1) en píxeles de la superficie: con una tesela se sale de
+ * ella. Vacía, no se sabe. */
+static _Thread_local double bp_c1_pagina[4];
+/* La superficie entera, en píxeles de ésta: la de la página sin ventana ni bandas, o la del grupo si no la cortaran. */
+static _Thread_local double bp_c1_entera[4];
+/* La caja [x0, x1] x [y0, y1], en píxeles, no se ve en surf. ¿Está en el borde de la superficie entera? Allí la pinta K0, que cierra el
+ * lote de recortes (bp_c1_admite): un relleno así no se salta. Sin ventana ni bandas no lo hay. */
+static inline bool bp_c1_en_la_orilla(double x0, double y0, double x1, double y1) {
+    const double *e = bp_c1_entera;
+    return x1 > e[0] && x0 < e[2] && y1 > e[1] && y0 < e[3] &&
+           (x1 <= e[0] + 1.0 || x0 >= e[2] - 1.0 || y1 <= e[1] + 1.0 || y0 >= e[3] - 1.0);
+}
+#include "kripta_ventana.inc" /* las decisiones de un formulario, con la página entera aunque se dibuje por ventanas */
+#include "kripta_formulario_hoja.inc"
 
-/* Compone en (x0, y0) de surf un formulario dibujado a su tamaño, sin textura, con los bordes de sus recortes; los suelta. */
-static void bp_form_componer(bp_surface *surf, bp_surface *t, int x0, int y0, bp_rs_memoria *bordes, const float *smask_lum,
-                             const uint8_t *clip_mask, float alpha, bp_blend_mode bm, int num_threads) {
-    float *lum = clip_mask ? bp_form_lum_caja(smask_lum, clip_mask, surf->w, surf->h, x0, y0, x0 + t->w, y0 + t->h, num_threads)
-                           : NULL;
-    const bool suave = bp_rs_componer(bordes, t->rgba, t, surf, x0, y0);
-    bp_composite_surface_offset(surf, t, x0, y0, lum ? lum : smask_lum, alpha, bm, num_threads);
-    if (suave) bp_rs_patron_acabar();
-    bp_rs_memoria_soltar(bordes);
+/* El recorte para componer en surf un formulario dibujado aparte. Si dentro hay una imagen con su borde, los recortes girados de
+ * quien lo pinta también llevan su cobertura: pueden ser su marco. */
+static const uint8_t *bp_form_clip_de(bp_surface *surf, const bp_rs_memoria *bordes, const bp_her_quien *quien, const uint8_t *clip_mask) {
+    if (bordes->imagen && quien && bp_rs_imagen_dentro(quien->gs, surf) && clip_mask) clip_mask = quien->gs->clip_mask;
+    return clip_mask;
+}
+
+/* bp_composite_surface_recorte. Con máscara suave además del recorte, antes su producto, con la cuenta de los demás formularios: son
+ * tres factores, y con -ffast-math otro bucle los puede multiplicar en otro orden y redondear distinto. */
+static void bp_form_poner(bp_surface *surf, const bp_surface *t, int x0, int y0, const float *smask_lum, const uint8_t *clip_mask,
+                          float alpha, bp_blend_mode bm, int num_threads) {
+    float *lum = smask_lum && clip_mask ? bp_form_lum_caja(smask_lum, clip_mask, surf->w, surf->h, x0, y0, x0 + t->w, y0 + t->h, num_threads) : NULL;
+    bp_composite_surface_recorte(surf, t, x0, y0, lum ? lum : smask_lum, lum ? NULL : clip_mask, alpha, bm, num_threads);
     free(lum);
 }
+
+/* Compone en (x0, y0) de surf un formulario dibujado a su tamaño, sin textura, con los bordes de sus recortes; los suelta. */
+static void bp_form_componer(bp_surface *surf, bp_surface *t, int x0, int y0, bp_rs_memoria *bordes, const bp_her_quien *quien,
+                             const float *smask_lum,
+                             const uint8_t *clip_mask, float alpha, bp_blend_mode bm, int num_threads) {
+    clip_mask = bp_form_clip_de(surf, bordes, quien, clip_mask);
+    const bool suave = bp_rs_componer(bordes, t->rgba, t, surf, x0, y0);
+    bp_form_poner(surf, t, x0, y0, smask_lum, clip_mask, alpha, bm, num_threads);
+    if (suave) bp_rs_patron_acabar();
+    bp_rs_memoria_soltar(bordes);
+}
+#include "kripta_formulario_bordes.inc"
+
+/* bp_form_componer en (0, 0) con lo guardado en c, que se queda como estaba: bp_rs_componer cambia la opacidad de los bordes. */
+static void bp_fb_componer(bp_surface *surf, bp_fb_copia *c, const bp_her_quien *quien, const float *smask_lum, const uint8_t *clip_mask,
+                           float alpha, bp_blend_mode bm, int num_threads) {
+    bp_surface t = {c->w, c->h, c->rgba, false, NULL, c->muestras};
+    const size_t n = c->bordes.n;
+    float *a = (float *)malloc(n * sizeof(float) + 1u);
+    bp_rs_memoria b = c->bordes;
+    b.v = (bp_rs_pieza *)malloc(n * sizeof(*b.v) + 1u);
+    if (!a || !b.v) b.n = 0; /* sin memoria, sin suavizar */
+    else memcpy(b.v, c->bordes.v, n * sizeof(*b.v));
+    for (size_t i = 0; i < b.n; i++) a[i] = c->rgba[4 * (size_t)b.v[i].i + 3];
+    const size_t hay = b.n;
+    bp_form_componer(surf, &t, 0, 0, &b, quien, smask_lum, clip_mask, alpha, bm, num_threads);
+    for (size_t i = hay; i-- > 0;) c->rgba[4 * (size_t)c->bordes.v[i].i + 3] = a[i];
+    free(a);
+}
+
+/* En kripta_lienzo_grabar.inc. */
+static struct bp_bg1_lienzo *bp_ld_suelto_abrir(bp_doc *doc, const bp_surface *dst, int w, int h, float muestras, int num_threads, int depth);
+static bp_surface *bp_ld_suelto_surf(struct bp_bg1_lienzo *c);
+static bool bp_ld_suelto_cerrar(struct bp_bg1_lienzo *c, bp_surface *dst, int x0, int y0, bool bordes, const bp_recorte *rec, const float *lum,
+                                const uint8_t *clip, float alpha, bp_blend_mode bm, int num_threads);
+static void bp_ld_suelto_liberar(struct bp_bg1_lienzo *c);
 
 static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val *form_stm,
                                       const bp_val *parent_res, bp_mat ctm,
@@ -1183,9 +1607,12 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
                                       bool allow_cache) {
     const bp_her_quien *quien = bp_her_do;
     bp_her_do = NULL;
+    const bool hoja = quien && quien->hoja && !quien->capa && allow_cache && !bp_form_de_varias;
     if (!form_stm || form_stm->type != BP_VAL_STREAM || depth >= 48) return;
     bp_val *fdict = form_stm->u.stream.dict;
 
+    /* Antes de cobrar el grupo: la textura que lo sustituye cuando ya no cabe en el presupuesto es solo de esta página. */
+    bp_form_antes antes = bp_form_empezar();
     double raw_bbox[4] = {0.0, 0.0, 1000.0, 1000.0};
     bp_val *bbox_val = bp_dict_get_resolved(doc, arena, fdict, "BBox");
     if (bbox_val) bp_read_rect(doc, arena, bbox_val, raw_bbox);
@@ -1201,7 +1628,7 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
     bp_val *mat_val = bp_dict_get_resolved(doc, arena, fdict, "Matrix");
     if (mat_val) bp_read_matrix(doc, arena, mat_val, &form_matrix);
 
-    bp_mat form_ctm = bp_mat_mul(form_matrix, ctm);
+    bp_mat form_ctm = bp_vt_mul(form_matrix, ctm, false);
     double edge_w = hypot(form_ctm.a * bw, form_ctm.b * bw);
     double edge_h = hypot(form_ctm.c * bh, form_ctm.d * bh);
     if (edge_w <= 0.0 || edge_h <= 0.0) return;
@@ -1224,10 +1651,35 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
         sy1 < -1.0 || sy0 > (double)surf->h + 1.0) {
         return;
     }
+    int entera[4]; /* desde aquí, lo que se decide por el tamaño de la superficie, con el de la página */
+    const bool ventana = bp_vt_entera(surf, entera);
+    const int ent_w = entera[2], ent_h = entera[3];
 
     const bp_val *form_res = bp_dict_get_resolved(doc, arena, fdict, "Resources");
-    if (!form_res || form_res->type != BP_VAL_DICT) form_res = parent_res;
+    const bool propios = form_res && form_res->type == BP_VAL_DICT;
+    if (!propios) form_res = parent_res;
     int grupo = quien && quien->capa ? 0 : bp_grupo_modo(doc, arena, form_stm, form_res);
+    /* bp_rs_sin_imagenes: sus imágenes, como en el otro. */
+    if ((grupo & BP_GRUPO_KNOCKOUT) && bp_rs_sin_imagenes && !(surf->muestras > 0.0f) &&
+        bp_form_sobra_k(doc, form_stm, quien ? quien->gs : NULL, fmax(edge_w, edge_h))) {
+        grupo &= ~BP_GRUPO_KNOCKOUT;
+    }
+    static _Thread_local bool ya; /* es la llamada de aquí abajo */
+    /* Igual con cupo para el grupo que sin él: sin él, lo suyo va sin juntas, pero lo de los formularios de dentro sí las lleva. Al acabar,
+     * todo como estaba. */
+    if (((grupo & BP_GRUPO_KNOCKOUT) || bp_jt_sin_cupo) && !ya) {
+        const bool sin_imagenes = bp_rs_sin_imagenes, sin_cupo = bp_jt_sin_cupo;
+        bp_rs_sin_imagenes = sin_imagenes || (grupo & BP_GRUPO_KNOCKOUT);
+        bp_jt_sin_cupo = false;
+        ya = true;
+        bp_her_do = quien;
+        bp_render_form_xobject_ex(doc, arena, form_stm, parent_res, ctm, smask_lum, clip_mask, alpha, bm, surf, num_threads, depth, allow_cache);
+        ya = false;
+        bp_rs_sin_imagenes = sin_imagenes;
+        bp_jt_sin_cupo = sin_cupo;
+        return;
+    }
+    ya = false;
     bp_herencia her_datos;
     const bp_herencia *her = bp_heredar(doc, arena, form_stm, form_ctm, quien, &her_datos);
     const int num_cache = her && !her->guardable ? 0 : form_stm->u.stream.obj_num;
@@ -1256,19 +1708,15 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
     const float *eff_lum = smask_lum;
 
     if (grupo) {
-        /* El grupo se compone en toda su caja: con recorte, la máscara combinada de la superficie entera. */
-        float *lum_grupo = clip_mask ? bp_form_lum_caja(smask_lum, clip_mask, surf->w, surf->h, 0, 0, surf->w, surf->h,
-                                                        num_threads)
-                                     : NULL;
         bp_her_semilla = her;
         bool hecho = bp_grupo_pintar(doc, arena, form_stm, form_res, form_ctm, caja, sx0, sy0, sx1, sy1,
-                                     lum_grupo ? lum_grupo : eff_lum, alpha, bm, surf, num_threads, depth, grupo);
+                                     quien, smask_lum, clip_mask, alpha, bm, surf, num_threads, depth, grupo);
         bp_her_semilla = NULL;
-        free(lum_grupo);
         if (hecho) return;
+        if (grupo & BP_GRUPO_KNOCKOUT) bp_jt_sin_cupo = true;
     }
 
-    int max_dim = surf->w > surf->h ? surf->w : surf->h;
+    int max_dim = ent_w > ent_h ? ent_w : ent_h;
     if (max_dim < 64) max_dim = 64;
 
     /* Whenever the projected form exceeds the 512px cache tier (or the target surface / tight budget),
@@ -1277,13 +1725,9 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
      * and avoids allocating or rasterizing offscreen pixels or uncacheable >4 MiB temporary buffers. */
     bool tight_crop_to_surf = (doc->mem_budget_bytes > 0 &&
                                doc->mem_budget_bytes <= 80u * 1024u * 1024u &&
-                               edge_w * edge_h > (double)surf->w * (double)surf->h * 1.15 &&
+                               edge_w * edge_h > (double)ent_w * (double)ent_h * 1.15 &&
                                edge_w * edge_h > 256.0 * 256.0);
-    double cache_tier_max = 1024.5;
-    if (doc->mem_budget_bytes > 0) {
-        if (doc->mem_budget_bytes <= 80u * 1024u * 1024u) cache_tier_max = 512.5;
-        else if (doc->mem_budget_bytes <= 160u * 1024u * 1024u) cache_tier_max = 768.5;
-    }
+    double cache_tier_max = bp_form_tope_textura(doc);
     /* La textura lleva al menos BP_FORM_MUESTRAS muestras por píxel de la página en cada eje: sobre la página se
      * sobremuestrea; sobre la textura de otro formulario, que ya las tiene, basta un texel por píxel suyo. Si así no
      * cabe en el tramo de la caché, se dibuja directo, a la densidad de la superficie y sin remuestrear; también si es
@@ -1297,30 +1741,44 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
     /* La textura de uno de esos otros, si pasa del tope de las demás, lleva más de 2 · BP_FORM_MUESTRAS por píxel: lo que
      * se coloca en ella tiene las que hacen falta con el tope de siempre. */
     const bool en_grande = surf->muestras > 0.0f && !en_sobre && max_dim > 1024;
-    const bool del_tamano = !en_sobre && !en_grande && fabs(edge_w - (double)surf->w) <= 1.5 && fabs(edge_h - (double)surf->h) <= 1.5;
+    const bool del_tamano = !en_sobre && !en_grande && fabs(edge_w - (double)ent_w) <= 1.5 && fabs(edge_h - (double)ent_h) <= 1.5;
     if (en_sobre) cache_tier_max = BP_FORM_SOBRE_LADO + 0.5;
     const double sobre = en_sobre ? BP_FORM_HOLGURA
                          : dens < BP_FORM_MUESTRAS && !del_tamano ? BP_FORM_MUESTRAS / dens : 1.0;
     const double mayor = fmax(edge_w, edge_h);
     const double minimo = en_sobre ? 1.0 : sobre; /* la holgura, si cabe */
-    const bool is_full_identity = del_tamano && (size_t)surf->w * (size_t)surf->h <= 512u * 512u;
+    const bool is_full_identity = del_tamano && (size_t)ent_w * (size_t)ent_h <= 512u * 512u;
     const bool conviene_directo = (mayor * minimo > cache_tier_max && !en_grande) ||
                                   (del_tamano && !(surf->muestras > 0.0f) && !bp_form_de_varias);
-    const bool primera = !bp_form_ya_directo(obj_num);
+    const bool en_textura = surf->muestras > 0.0f;
+    if (!en_textura) bp_memo_olvidar();
+    /* Va por un camino u otro según lo que ya haya salido en la página, y deja dicho que ha salido. */
+    const bool primera = !bp_memo_mirar(obj_num, en_textura && conviene_directo);
 #if defined(KRIPTA_FIJO_FRANJAS)
+    if (ventana && primera && del_tamano && !conviene_directo && bp_vt_llena(caja, form_ctm, entera) != BP_FORM_IGUAL) bp_vt_mover(obj_num);
     if (!(surf->muestras > 0.0f) && allow_cache && obj_num > 0 && !(her && her->capa) && !bp_form_ya_directo(obj_num)) {
         if (bp_form_sobre_pagina(doc, arena, form_stm, form_res, form_ctm, caja, sx0, sy0, sx1, sy1, her, false, smask_lum,
                                  clip_mask, alpha, bm, surf, num_threads, depth)) return;
         if (!conviene_directo) bp_form_marcar_directo(obj_num); /* irá siempre por su textura: no se vuelve a intentar */
     }
 #endif
+    const double caja_form[4] = {bx0, by0, bx1, by1};
+    /* La textura de uno que llena la página tiene un téxel por píxel: en una ventana, lo mismo es dibujar solo su trozo. Unas cuantas
+     * veces: si se pintan unos dentro de otros, sin textura el trabajo crece en exponencial. Girado no es lo mismo, que las
+     * subfilas de la textura van por el otro eje: como la página. */
+    const int en_entera = ventana ? bp_vt_llena(caja_form, form_ctm, entera) : BP_FORM_OTRO;
+    const bool a_trozos = en_entera == BP_FORM_IGUAL && bp_vt_trozos < BP_VT_TROZOS;
+    const bool otro_trozo = a_trozos && !primera;
+    if (otro_trozo) bp_vt_trozos++;
+    const int movido = otro_trozo ? bp_vt_movido(obj_num) : -1; /* no se graba: va con otro estado */
+    const bool como_movido = movido >= 0 && movido < bp_form_n_directos;
     const bool sin_textura = (mayor > cache_tier_max && !is_full_identity && !en_grande) ||
                              mayor > (double)max_dim + 1.5 || tight_crop_to_surf;
-    const bool acotada = sin_textura && !en_sobre && bp_form_n_repetidos >= BP_FORM_REPETICIONES;
+    const bool acotada = sin_textura && !en_sobre && bp_memo_repetidos(en_textura);
     /* Cada capa se muestrea igual en todas las apariciones que caben. Si los recortes de dos copias
      * no se solapan, da igual el orden en que se pinten. */
     const bool por_textura = her && her->capa && !sin_textura;
-    if ((sin_textura && !acotada) || (conviene_directo && !por_textura && !bp_form_ya_directo(obj_num))) {
+    if (a_trozos || (sin_textura && !acotada) || (conviene_directo && !por_textura && !bp_form_ya_directo(obj_num)) || (hoja && !por_textura && !del_tamano)) {
         int ix0 = (int)floor(bp_clampd(sx0, -2.0, surf->w + 2.0)) - 1;
         int iy0 = (int)floor(bp_clampd(sy0, -2.0, surf->h + 2.0)) - 1;
         int ix1 = (int)ceil(bp_clampd(sx1, -2.0, surf->w + 2.0)) + 1;
@@ -1337,41 +1795,74 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
              * lienzo hijo (sin superficie que componer, K0 no pinta nada). */
             bp_fj_rec *R = bp_fj_r;
             R->ok = false;
-            if (R->capturar && !eff_lum && !(her && her->capa)) {
+            R->hoja = hoja && !her;
+            R->cobrar = her && her->cobrar && !primera;
+            if (R->capturar && !eff_lum && !(her && her->capa) && !como_movido) {
                 bp_her_semilla = her;
                 R->capturado = tw <= 0 || th <= 0 ||
-                               R->capturar(R, doc, arena, form_stm, form_res, form_ctm, caja, ix0, iy0, tw, th, alpha, bm,
+                               R->capturar(R, doc, arena, form_stm, form_res, form_ctm, caja, ix0, iy0, tw, th, alpha, bm, quien,
                                            num_threads, depth);
                 bp_her_semilla = NULL;
             }
+            if (otro_trozo && !R->capturado) bp_vt_trozos--; /* K0 vuelve a pasar por aquí */
             free(combined_lum);
             return;
         }
 #endif
         if (tw > 0 && th > 0) {
             size_t sz = (size_t)tw * (size_t)th * 4u;
-            float *tmp_rgba = (float *)bp_calloc_grande(sz, sizeof(float));
-            if (tmp_rgba) {
-                bp_surface tmp = {tw, th, tmp_rgba, false, NULL, surf->muestras};
-                bp_rs_memoria bordes = {0};
+            const float muestras = hoja && !her ? BP_MUESTRAS_HOJA : surf->muestras;
+            struct bp_bg1_lienzo *suelto = her && her->capa ? NULL : bp_ld_suelto_abrir(doc, surf, tw, th, muestras, num_threads, depth);
+            float *tmp_rgba = suelto ? NULL : (float *)bp_calloc_grande(sz, sizeof(float));
+            if (suelto || tmp_rgba) {
+                bp_surface propia = {tw, th, tmp_rgba, false, NULL, muestras}, *tmp = suelto ? bp_ld_suelto_surf(suelto) : &propia;
                 bp_mat sub_ctm = form_ctm;
                 sub_ctm.e -= (double)ix0;
                 sub_ctm.f -= (double)iy0;
+                bp_rs_memoria bordes = {.en_sitio = true, .x0 = ix0, .y0 = iy0, .bbox = caja, .bbox_ctm = sub_ctm};
                 size_t flen = 0;
-                uint8_t *fdata = bp_her_contenido(doc, arena, form_stm, &flen);
-                if (fdata && flen > 0) {
-                    bp_form_marcar_directo(obj_num);
-                    if (her && her->cobrar) bp_her_trabajo += BP_HER_COSTE(flen, (size_t)tw * (size_t)th);
+                uint8_t *fdata = bp_sitio_leer(doc, arena, form_stm, her, &flen);
+                if (flen > 0) {
+                    const int directos = bp_form_n_directos, repetidos = bp_form_n_repetidos;
+                    int *const antes_de = como_movido ? (int *)malloc(sizeof(bp_form_directos)) : NULL;
+                    if (antes_de) { /* como la copia movida (bp_vt_movidos) */
+                        memcpy(antes_de, bp_form_directos, sizeof(bp_form_directos));
+                        bp_form_n_directos = movido;
+                    } else {
+                        bp_memo_marcar(obj_num, en_textura);
+                    }
+                    if (her && her->cobrar && !primera) bp_her_cobrar(BP_HER_COSTE(flen, (size_t)tw * (size_t)th));
+                    const int alto = bp_form_alto;
+                    bp_form_alto = 0;
                     bp_her_semilla = her;
                     bp_rs_prestada = &bordes;
-                    bp_exec_content_stream(doc, arena, fdata, flen, form_res,
-                                           sub_ctm, &tmp, num_threads, depth + 1);
+                    bp_sitio_grupo(doc, arena, form_stm, fdata, flen, form_res, sub_ctm, tmp, surf, ix0, iy0, num_threads, depth + 1);
                     bp_rs_prestada = NULL;
+                    if (antes_de) {
+                        memcpy(bp_form_directos, antes_de, sizeof(bp_form_directos));
+                        bp_form_n_directos = directos;
+                        bp_form_n_repetidos = repetidos;
+                        free(antes_de);
+                        bp_memo_marcar(obj_num, en_textura);
+                    }
+                    bp_form_alto++;
+                    bp_form_subir_alto(alto);
                 }
                 free(fdata);
                 bp_recorte rec;
-                if (bp_recorte_de_caja(caja, sub_ctm, tw, th, &rec)) bp_recorte_filas(&tmp, &rec, 0, tw, 0, th);
-                bp_form_componer(surf, &tmp, ix0, iy0, &bordes, smask_lum, clip_mask, alpha, bm, num_threads);
+                double borde[4];
+                memcpy(borde, caja, sizeof(borde));
+                if (bordes.imagen && quien) bp_ib_ensanchar_bbox(quien->gs, &bordes, surf, borde);
+                const bool recorta = bp_recorte_de_caja(borde, sub_ctm, tw, th, &rec);
+                if (recorta) rec.junto = hoja && !her; /* lo que hereda, una opacidad por ejemplo, puede cruzar la caja sin ser opaco */
+                if (suelto && bp_ld_suelto_cerrar(suelto, surf, ix0, iy0, bordes.imagen || bordes.n > 0, recorta ? &rec : NULL, smask_lum,
+                                                  clip_mask, alpha, bm, num_threads)) {
+                    bp_rs_memoria_soltar(&bordes);
+                } else {
+                    if (recorta) bp_recorte_filas(tmp, &rec, 0, tw, 0, th);
+                    bp_form_componer(surf, tmp, ix0, iy0, &bordes, quien, smask_lum, clip_mask, alpha, bm, num_threads);
+                }
+                if (suelto) bp_ld_suelto_liberar(suelto);
                 free(tmp_rgba);
             }
         }
@@ -1381,12 +1872,14 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
 
     /* Quantize cache size (cw, ch) preserving aspect ratio, >= 64 on major axis; region: lo que abarca la textura en el
      * espacio del formulario, su /BBox o, si llena el lienzo, el lienzo (con el sobremuestreo de arriba). */
-    const double caja_form[4] = {bx0, by0, bx1, by1};
     double region[4];
     double mtex = dens;
     int cw, ch;
-    int llena = bp_form_llena_lienzo(caja_form, form_ctm, surf->w, surf->h, region, &cw, &ch);
-    if (en_sobre || en_grande || acotada) { /* su textura no es la del lienzo */
+    bp_mat ent_ctm = form_ctm;
+    ent_ctm.e -= entera[0];
+    ent_ctm.f -= entera[1];
+    int llena = bp_form_llena_lienzo(caja_form, ent_ctm, ent_w, ent_h, region, &cw, &ch);
+    if (en_sobre || en_grande || acotada || (ventana && llena == BP_FORM_IGUAL)) { /* su textura no es la del lienzo */
         llena = BP_FORM_OTRO;
         memcpy(region, caja_form, sizeof(region));
     }
@@ -1395,14 +1888,15 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
         bw = region[2] - region[0];
         bh = region[3] - region[1];
     } else if (del_tamano && !acotada) {
-        cw = surf->w;
-        ch = surf->h;
+        cw = ent_w;
+        ch = ent_h;
     } else {
         double major = edge_w >= edge_h ? edge_w : edge_h;
         int B;
         if (doc->mem_budget_bytes > 0 && doc->mem_budget_bytes <= 96u * 1024u * 1024u && major > 512.0) {
             B = (int)ceil(major);
-            if (B > max_dim) B = max_dim;
+            const int tope = !ventana || !acotada ? max_dim : surf->w > surf->h ? surf->w : surf->h; /* no se guarda: se rehace cada vez */
+            if (B > tope) B = tope;
         } else {
             B = bp_tex_lado(major * sobre, sobre > 1.0 || en_grande || acotada ? (int)cache_tier_max : max_dim);
         }
@@ -1432,10 +1926,48 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
      * que el contenido de la textura tampoco dependa de qué copia se encuentre primero. */
     if (surf->muestras > 0.0f && mtex >= BP_FORM_MUESTRAS * (1.0 - 1e-6)) mtex = BP_FORM_MUESTRAS;
     const float muestras = mtex >= BP_FORM_MUESTRAS ? (float)BP_FORM_MUESTRAS : (float)mtex;
-    int recursos = bp_form_recursos(form_res, parent_res);
-    const unsigned usos_antes = bp_cupo.usos;
-    const int64_t rt_antes = bp_rt_cupo.pintura, trabajo_antes = bp_cupo.trabajo;
-    uint8_t *cached_u8 = bp_form_cache_lookup(doc, num_cache, recursos, cw, ch, muestras, region, clave, n_clave);
+    int recursos = bp_form_recursos(propios, parent_res);
+    antes.rt = bp_rt_cupo.pintura;
+    const int64_t trabajo_antes = bp_cupo.trabajo;
+    /* A su tamaño y hasta BP_FORM_REPETICIONES en la página, si tiene bordes de recortes se compone con ellos y no se
+     * guarda: con la textura, dos formularios contiguos dejarían ver lo de debajo en la junta. Otra copia de ese tamaño, un poco
+     * movida, sí guarda la suya: aquí no vale, o el dibujo cambiaría con lo que se haya dibujado antes. Si el
+     * Do es para la lista de dibujo, igual, y se compone ya; con una máscara suave, que está grabada, va por K0 antes de dibujar nada. En las
+     * demás grabaciones de la página no se puede: K0, o saldría distinto con varios hilos que con uno. */
+    const bool graba = BP_FJ_GRABA(depth);
+    const bool quiza = is_identity && !(her && her->capa) && !(graba && en_textura) && !bp_memo_repetidos(en_textura);
+    const bool en_lista = BP_FJ_LISTA(depth), con_bordes = quiza && (en_lista || !graba);
+    const bp_form_cuenta cuenta = bp_form_cuenta_abrir();
+    bp_form_falta falta;
+    uint8_t *cached_u8 = bp_form_cache_lookup(doc, num_cache, recursos, cw, ch, muestras, region, clave, n_clave,
+                                              !quiza ? 0 : en_textura ? 2 : 1, &falta);
+    if (graba && quiza && (!en_lista || smask_lum) && !cached_u8) { /* FRANJAS: con sus bordes, si los tiene, K0 */
+        BP_FJ_DESCARTAR();
+        if (falta.id) free(falta.memo.lista);
+        free(combined_lum);
+        return;
+    }
+    if (con_bordes && en_textura && !cached_u8 && !graba && (!falta.id || !falta.repetir || falta.bordes)) {
+        bp_fb_copia *c = bp_fb_buscar(falta.bordes ? falta.id : 0, num_cache, recursos, cw, ch, muestras, region, clave, n_clave);
+        if (c) {
+            if (falta.bordes) bp_memo_usar(&falta.memo);
+            bp_form_reponer(NULL, &cuenta, &falta);
+            bp_form_subir_alto(c->alto);
+            if (primera == !bp_form_ya_directo(obj_num)) bp_memo_marcar(obj_num, en_textura);
+            bp_fb_componer(surf, c, quien, smask_lum, clip_mask, alpha, bm, num_threads);
+            return;
+        }
+    }
+    bp_memo_estado *ahora = falta.id && falta.repetir ? bp_memo_repetir(&falta.memo) : NULL;
+    const int alto = bp_form_alto;
+    const bool hecha = !cached_u8;
+    if (hecha) bp_form_alto = 0;
+    /* Lo que se herede desde aquí es de esta textura (kripta_herencia_cuenta.inc). */
+    bp_her_pago pago = {num_cache, recursos, cw, ch, bp_form_contexto(), muestras, {region[0], region[1], region[2], region[3]}, 0, 0, 0, 0};
+    if (hecha) pago.clave = bp_hc_resumen(clave, n_clave);
+    const bool abierta = hecha && bp_hc_abrir(&pago);
+    bp_hc_cierre cierre = {NULL, -1, true};
+    antes.orden = bp_memo_orden(); /* lo que se ha mirado de él mismo es de quien lo lleva dentro */
     float *temp_f32 = NULL;
     bool owns_u8 = false;
     bool is_premul = true;
@@ -1451,25 +1983,35 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
             0.0, -(double)ch / bh,
             -region[0] * (double)cw / bw, region[3] * (double)ch / bh
         };
+        const bp_hc_estado sin_franjas = bp_hc_ahora();
         bp_her_semilla = her;
         uint8_t *fj_u8 = bp_fj_franjas(doc, arena, form_stm, form_res, fj_base, cw, ch, muestras,
                                        num_threads, depth + 1);
         bp_her_semilla = NULL;
-        if (fj_u8) {
-            cached_u8 = bp_form_cache_insert(doc, num_cache, recursos, cw, ch, muestras, region, clave, n_clave,
-                                             usos_antes, rt_antes, fj_u8, &owns_u8);
+        if (!fj_u8) {
+            bp_hc_volver(&sin_franjas);
+        } else {
+            if (abierta) cierre = bp_hc_cerrar(recursos);
+            cached_u8 = bp_form_guardar(doc, &falta, ahora != NULL, num_cache, recursos, cw, ch, muestras, region, clave, n_clave,
+                                        antes, fj_u8, true, 0, &cierre, &owns_u8);
+            if (!owns_u8 && !ahora) bp_form_apuntar(doc, cached_u8, &cuenta);
         }
     }
-    if (!cached_u8 && her && her->capa && allow_cache && num_threads > 1 && BP_FJ_GRABA(depth) && bp_fj_r->aplaza) {
+    if (!cached_u8 && !ahora && her && her->capa && allow_cache && num_threads > 1 && BP_FJ_GRABA(depth) && bp_fj_r->aplaza) {
         aplazada = bp_fj_aplazar(doc, arena, bp_fj_r, form_stm, form_res, num_cache, recursos, cw, ch, muestras, region, her,
                                  depth);
+        if (aplazada && abierta) cierre = bp_hc_cerrar(bp_fj_aplazada_recursos(bp_fj_r, aplazada));
     }
 #endif
     if (!cached_u8 && !aplazada) {
         size_t fpx = (size_t)cw * (size_t)ch;
-        if (her && her->cobrar) bp_her_trabajo += BP_HER_COSTE(0, fpx);
+        if (her && her->cobrar) bp_her_cobrar(BP_HER_COSTE(0, fpx));
         float *frgba = (float *)bp_calloc_grande(fpx * 4u, sizeof(float));
         if (!frgba) {
+            if (abierta) cierre = bp_hc_cerrar(recursos);
+            bp_hc_tirar(&cierre);
+            bp_form_reponer(ahora, &cuenta, &falta);
+            bp_form_subir_alto(alto);
             free(combined_lum);
             return;
         }
@@ -1479,29 +2021,46 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
             0.0, -(double)ch / bh,
             -region[0] * (double)cw / bw, region[3] * (double)ch / bh
         };
-        /* A su tamaño y la primera vez en la página, si tiene bordes de recortes se compone con ellos y no se guarda: con la
-         * textura, dos formularios contiguos dejarían ver lo de debajo en la junta. */
-        const bool con_bordes = is_identity && !BP_FJ_GRABA(depth) && !(her && her->capa) && primera;
-        bp_rs_memoria bordes = {0};
+        bp_rs_memoria bordes = {.en_sitio = con_bordes};
+        int sin_bordes = con_bordes;
         size_t flen = 0;
         uint8_t *fdata = bp_her_contenido(doc, arena, form_stm, &flen);
         if (fdata && flen > 0) {
-            if (her && her->cobrar) bp_her_trabajo += BP_HER_COSTE(flen, 0);
+            if (her && her->cobrar) bp_her_cobrar(BP_HER_COSTE(flen, 0));
+            const bp_vt_cajas cajas = bp_vt_aparte(&fsurf);
             if (!(her && her->capa < 0) ||
                 !bp_capas_dibujar(doc, arena, fdata, flen, form_res, f_base, her, bp_her_usa_pagina(doc, arena, form_stm) >> 16,
                                   &fsurf, num_threads, depth + 1)) {
+                const bool abre = bp_fb_abrir();
                 bp_her_semilla = her;
-                if (con_bordes) bp_rs_prestada = &bordes;
+                bp_rs_prestada = &bordes;
                 bp_exec_content_stream(doc, arena, fdata, flen, form_res,
                                        f_base, &fsurf, num_threads, depth + 1);
                 bp_rs_prestada = NULL;
+                if (abre) bp_fb_cerrar(doc);
+                sin_bordes = bordes.imagen || bordes.fuera != 0 ? 0 : bordes.n == 0 ? 1 : bp_form_alto + 1 > BP_FORM_ALTO ? 2 : 0;
             }
+            bp_vt_volver(&cajas);
             if (!memchr(fdata, '/', flen)) recursos = 0; /* no nombra ninguno: vale para todas las páginas */
         }
         free(fdata);
-        if (bordes.n > 0) {
-            if (!bp_form_ya_directo(obj_num)) bp_form_marcar_directo(obj_num);
-            bp_form_componer(surf, &fsurf, 0, 0, &bordes, smask_lum, clip_mask, alpha, bm, num_threads);
+        if (abierta) cierre = bp_hc_cerrar(recursos);
+        if (con_bordes && (bordes.n > 0 || bordes.imagen) && !(en_textura && sin_bordes == 2)) {
+            bp_surface *destino = en_lista ? BP_FJ_ABRIR() : surf;
+            bp_fb_copia *c = en_textura && !graba && (!ahora || falta.bordes) && allow_cache && num_cache > 0 && cierre.agotada < 0
+                                 ? bp_fb_guardar(doc, falta.bordes ? falta.id : 0, num_cache, bp_form_recursos(propios, parent_res), cw, ch,
+                                                 muestras, region, clave, n_clave, antes, &cuenta, trabajo_antes, frgba, &bordes)
+                                 : NULL;
+            bp_hc_tirar(&cierre);
+            bp_form_reponer(ahora, &cuenta, &falta);
+            bp_form_alto++;
+            bp_form_subir_alto(alto);
+            if (primera == !bp_form_ya_directo(obj_num)) bp_memo_marcar(obj_num, en_textura);
+            if (c) {
+                bp_fb_componer(destino, c, quien, smask_lum, clip_mask, alpha, bm, num_threads);
+                return;
+            }
+            bp_form_componer(destino, &fsurf, 0, 0, &bordes, quien, smask_lum, clip_mask, alpha, bm, num_threads);
             free(frgba);
             return;
         }
@@ -1529,8 +2088,10 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
 #endif
                 free(frgba);
                 if (bp_tex_con_piramide(cw, ch)) bp_tex_piramide(u8, cw, ch);
-                cached_u8 = bp_form_cache_insert(doc, num_cache, recursos, cw, ch, muestras, region, clave, n_clave,
-                                                 usos_antes, rt_antes, u8, &owns_u8);
+                owns_u8 = con_bordes && bordes.fuera != 0; /* solo vale con estos recortes y en este sitio */
+                cached_u8 = owns_u8 ? u8 : bp_form_guardar(doc, &falta, ahora != NULL, num_cache, recursos, cw, ch, muestras, region, clave,
+                                                           n_clave, antes, u8, sin_bordes, bordes.fuera, &cierre, &owns_u8);
+                if (!owns_u8 && !ahora) bp_form_apuntar(doc, cached_u8, &cuenta);
             } else {
                 temp_f32 = frgba;
                 is_premul = false;
@@ -1553,6 +2114,10 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
             is_premul = false;
         }
     }
+    bp_hc_tirar(&cierre);
+    bp_form_reponer(ahora, &cuenta, &falta);
+    if (hecha) bp_form_alto++;
+    bp_form_subir_alto(alto);
 
 #if defined(KRIPTA_FIJO_FRANJAS)
     if (BP_FJ_GRABA(depth)) { /* FRANJAS: se graba la composición (y se queda la textura) */
@@ -1625,9 +2190,7 @@ static bool bp_form_tinta_unica(bp_doc *doc, bp_arena *arena, const bp_her_quien
     return coincide;
 }
 
-static void bp_path_bbox_dev(const bp_path *p, bp_mat ctm, double *ox0, double *oy0, double *ox1, double *oy1);
-static bool bp_gstate_clip_para(bp_gstate *gs, bp_path *path, int w, int h);
-static void bp_recortar_mascara(bp_gstate *gs, bp_path *path, bool even_odd, int w, int h, int num_threads);
+#include "kripta_en_sitio.inc"
 /* Pinta en surf, uno a uno, los objetos de un formulario sin /Group, que empieza con el estado de quien lo llama (8.10.1):
  * cada uno se compone con la opacidad, la fusión y la máscara del Do. false, sin pintar nada, sin memoria o si la página ya
  * ha gastado BP_HER_TRABAJO, y entonces se compone el formulario entero. Es un límite conocido: aquí no queda textura que
@@ -1635,55 +2198,20 @@ static void bp_recortar_mascara(bp_gstate *gs, bp_path *path, bool even_odd, int
 static bool bp_form_por_objetos(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, const bp_val *parent_res,
                                 const bp_her_quien *q, bp_surface *surf, int num_threads, int depth) {
     if (bp_fj_sin_pixeles(surf, false)) return true; /* FRANJAS: aquí no se graba */
-    if (bp_her_trabajo >= BP_HER_TRABAJO || !surf->rgba) return false;
+    if (!surf->rgba || !bp_her_queda()) return false;
     const bp_val *dic = form_stm->u.stream.dict;
     double c[4] = {0.0, 0.0, 1000.0, 1000.0};
     bp_val *v = bp_dict_get_resolved(doc, arena, dic, "BBox");
     if (v) bp_read_rect(doc, arena, v, c);
-    bp_mat m = bp_mat_identity();
-    v = bp_dict_get_resolved(doc, arena, dic, "Matrix");
-    if (v) bp_read_matrix(doc, arena, v, &m);
     const bp_val *res = bp_dict_get_resolved(doc, arena, dic, "Resources");
     if (!res || res->type != BP_VAL_DICT) res = parent_res;
-    bp_gstate g = *q->gs;
-    g.ctm = bp_mat_mul(m, q->gs->ctm);
-    g.clip_owned = false;
-    g.clip_grupo = NULL;
-    if (g.t3_font) g.t3_depth = depth + 1;
-    if (g.fill_cs == BP_CS_PATTERN && !g.pat_res) { /* un patrón heredado es de quien lo eligió */
-        g.pat_res = q->resources;
-        g.pat_ctm = q->base_ctm;
-    }
-    g.stroke_pat_name[0] = '\0'; /* un trazo con patrón no se hereda, como en bp_heredar */
-    double x0, y0, x1, y1;
-    bp_path borde;
-    bp_path_init(&borde);
-    bp_path_rect(&borde, fmin(c[0], c[2]), fmin(c[1], c[3]), fabs(c[2] - c[0]), fabs(c[3] - c[1]));
-    bp_path_bbox_dev(&borde, g.ctm, &x0, &y0, &x1, &y1);
-    const double w = surf->w, h = surf->h;
-    const bool ejes = (g.ctm.b == 0.0 && g.ctm.c == 0.0) || (g.ctm.a == 0.0 && g.ctm.d == 0.0);
-    bp_gstate dueno = {0}; /* de la máscara, si el recorte de la /BBox necesita una */
-    if (!(ejes && x0 <= 1e-6 && y0 <= 1e-6 && x1 >= w - 1e-6 && y1 >= h - 1e-6)) {
-        if (!bp_gstate_clip_para(&g, &borde, surf->w, surf->h)) {
-            bp_path_free(&borde);
-            return false;
-        }
-        bp_recortar_mascara(&g, &borde, false, surf->w, surf->h, num_threads);
-        dueno = g;
-        g.clip_owned = false;
-    }
-    bp_path_free(&borde);
-    size_t n = 0;
-    uint8_t *datos = bp_her_contenido(doc, arena, form_stm, &n);
-    const double area = fmax(fmin(x1, w) - fmax(x0, 0.0), 0.0) * fmax(fmin(y1, h) - fmax(y0, 0.0), 0.0);
-    bp_her_trabajo += BP_HER_COSTE(n, area) - 4.5e4; /* sin textura */
-    if (datos && n > 0) {
-        bp_t3_semilla = &g;
-        bp_exec_content_stream(doc, arena, datos, n, res, g.ctm, surf, num_threads, depth + 1);
-        bp_t3_semilla = NULL;
-    }
-    bp_gstate_clip_soltar(&dueno);
-    free(datos);
+    const bp_gstate g = bp_sitio_estado(doc, arena, dic, q->gs, q->resources, q->base_ctm, depth);
+    double zona[4];
+    bp_sitio sitio = bp_sitio_de(&g, c, res, surf, zona);
+    bp_her_cobrar(BP_HER_COSTE(0, fmax(zona[2] - zona[0], 0.0) * fmax(zona[3] - zona[1], 0.0)) - 4.5e4); /* sin textura */
+    sitio.cobra = true;
+    sitio.lote = sitio.en_pagina && bp_sitio_pesa_pagina(doc, arena, form_stm);
+    bp_sitio_ejecutar(doc, arena, &form_stm, 1, form_stm->u.stream.data_len, &sitio, surf, num_threads, depth + 1);
     return true;
 }
 
@@ -1826,9 +2354,10 @@ static float *bp_render_smask_lum_g(bp_doc *doc, bp_arena *arena, bp_func_cache 
             int tw, th;
             if (bp_form_llena_lienzo(caja_form, form_ctm, w, h, region, &tw, &th) == BP_FORM_IGUAL) {
                 const bp_val *fres = bp_dict_get_resolved(doc, arena, fdict, "Resources");
-                if (!fres || fres->type != BP_VAL_DICT) fres = parent_res;
-                uint8_t *cached = bp_form_cache_lookup(doc, g_stm->u.stream.obj_num, bp_form_recursos(fres, parent_res), w, h,
-                                                       surf->muestras, region, NULL, 0);
+                const bool propios = fres && fres->type == BP_VAL_DICT;
+                if (!propios) fres = parent_res;
+                uint8_t *cached = bp_form_cache_lookup(doc, g_stm->u.stream.obj_num, bp_form_recursos(propios, parent_res), w, h,
+                                                       surf->muestras, region, NULL, 0, false, NULL);
                 if (cached) {
                     lum = (float *)malloc(npx * sizeof(float));
                     if (!lum) {
@@ -2022,6 +2551,7 @@ static float *bp_render_smask_lum_g(bp_doc *doc, bp_arena *arena, bp_func_cache 
             free(lum);
             return NULL;
         }
+        bp_filas_partir(lum, w, cj[1], cj[3], sizeof(float));
         /* Cada banda se pinta entera, pero la superficie de la máscara solo se prepara (el fondo /BC, o transparente)
          * en la caja pedida y en la del formulario G, donde escribe, y la luminancia solo se calcula en la caja. */
         const float fondo[4] = {has_bc ? bc_rgb[0] : 0.0f, has_bc ? bc_rgb[1] : 0.0f, has_bc ? bc_rgb[2] : 0.0f,
@@ -2039,12 +2569,12 @@ static float *bp_render_smask_lum_g(bp_doc *doc, bp_arena *arena, bp_func_cache 
             int cg[4];
             bp_caja_formulario(doc, arena, g_stm, bctm, w, bh, cg);
             bool cb_en_cg = bp_caja_dentro(cb, cg); /* si una caja contiene a la otra, basta con prepararla */
-            if (!cb_en_cg) bp_caja_poner(mrgba, bpx, w, cb, fondo);
-            if (cb_en_cg || !bp_caja_dentro(cg, cb)) bp_caja_poner(mrgba, bpx, w, cg, fondo);
+            if (!cb_en_cg) bp_caja_poner(mrgba, bpx, w, cb, fondo, num_threads);
+            if (cb_en_cg || !bp_caja_dentro(cg, cb)) bp_caja_poner(mrgba, bpx, w, cg, fondo, num_threads);
             bp_surface msurf = {w, bh, mrgba, false, NULL, surf->muestras};
             bp_render_form_xobject_ex(doc, arena, g_stm, parent_res, bctm,
                                       NULL, NULL, 1.0f, BP_BM_NORMAL, &msurf, num_threads, depth + 1,
-                                      bpx <= 256u * 256u);
+                                      bp_vt_area(&msurf) <= 256u * 256u);
             float *ldst = lum + (size_t)by0 * (size_t)w;
 #if defined(KRIPTA_P6_FM)
             bp_p6_arg pa = {ldst, mrgba, NULL, NULL, NULL};
@@ -2145,10 +2675,25 @@ static float *bp_render_smask_lum(bp_doc *doc, bp_arena *arena, bp_func_cache *f
         if ((bp_cupo.smask += coste) > bp_cupo.smask_tope) g_stm = NULL;
     }
     if (g_stm) bp_smask_pila[bp_smask_n++] = obj;
+    /* Los recortes de quien la usa no son del grupo, y puede servir luego sin ellos: sus imágenes giradas, con su borde entero. */
+    bp_rs_marco *const fuera = bp_rs_tls;
+    bp_rs_tls = NULL;
     float *lum = bp_render_smask_lum_g(doc, arena, fc, smask_dict, g_stm, parent_res, smask_ctm, clip_mask, surf,
                                        caja, num_threads, depth);
+    bp_rs_tls = fuera;
     if (g_stm) bp_smask_n--;
     return lum;
+}
+
+/* La que se pidió antes con ese diccionario, esa matriz y esos recursos para una superficie como surf, o NULL. */
+static bp_mascara_vista *bp_mascara_buscar(bp_func_cache *fc, const bp_val *dic, const bp_mat *ctm, const bp_val *recursos,
+                                           const bp_surface *surf, int depth) {
+    for (int i = 0; i < BP_MASCARAS_VISTAS; i++) {
+        bp_mascara_vista *v = &fc->mascaras[i];
+        if (v->dic == dic && v->recursos == recursos && v->w == surf->w && v->h == surf->h && v->depth == depth &&
+            v->muestras == surf->muestras && memcmp(&v->ctm, ctm, sizeof(bp_mat)) == 0) return v;
+    }
+    return NULL;
 }
 
 /* La máscara con la que se compone un objeto en la caja: la suave de dic y ctm por el recorte clip, como la de
@@ -2165,12 +2710,7 @@ static const float *bp_mascara_suave(bp_doc *doc, bp_arena *arena, bp_func_cache
     if (BP_FJ_GRABA(depth)) guardar = false; /* FRANJAS: lo que vuelve es la ficha de una máscara grabada */
 #endif
     *propia = NULL;
-    bp_mascara_vista *m = NULL;
-    for (int i = 0; guardar && i < BP_MASCARAS_VISTAS && !m; i++) {
-        bp_mascara_vista *v = &fc->mascaras[i];
-        if (v->dic == dic && v->recursos == recursos && v->w == w && v->h == h && v->depth == depth &&
-            v->muestras == surf->muestras && memcmp(&v->ctm, &ctm, sizeof(bp_mat)) == 0) m = v;
-    }
+    bp_mascara_vista *m = guardar ? bp_mascara_buscar(fc, dic, &ctm, recursos, surf, depth) : NULL;
     if (!m) {
         if (guardar) {
             m = &fc->mascaras[fc->mascara_sig];
@@ -2246,11 +2786,12 @@ static int64_t bp_malla5_repetir(int obj, const bp_surface *surf, bp_mat m, size
     return coste;
 }
 
-/* limite: caja [x0, y0, x1, y1) fuera de la cual los tipos 4, 6 y 7 sin máscara suave no pintan ni miran clip_mask. */
+/* limite: caja [x0, y0, x1, y1) fuera de la cual los tipos 4, 6 y 7 sin máscara suave no pintan ni miran clip_mask. viva: otra con
+ * todos los píxeles vivos de clip_mask, si se sabe; con ella, un degradado pequeño no recorre la página. */
 static void bp_sombrear(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
                         const bp_val *sh_val, const bp_val *resources,
                         bp_mat ctm, bp_mat smask_ctm, const bp_val *smask_dict,
-                        const uint8_t *clip_mask, const int limite[4], float alpha, bp_blend_mode bm,
+                        const uint8_t *clip_mask, const int limite[4], const int *viva, float alpha, bp_blend_mode bm,
                         bp_surface *surf, int num_threads, int depth) {
     if (!sh_val) return;
     const bp_val *sh_dict = (sh_val->type == BP_VAL_STREAM) ? sh_val->u.stream.dict : sh_val;
@@ -2317,7 +2858,7 @@ static void bp_sombrear(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
             if (!srgba) { free(propia); return; }
             bp_surface ts = {surf->w, surf->h, srgba, false, NULL, surf->muestras};
             bp_render_shading_type5(doc, arena, sh_val, ctm, NULL, 1.0f, BP_BM_NORMAL, &ts, num_threads);
-            if (obj_num > 0 && !tight_mem) {
+            if (obj_num > 0 && !tight_mem && !bp_dec_agotada(doc)) {
                 cached = bp_sh_cache_insert(doc, obj_num, surf->w, surf->h, ctm, srgba, &owns);
             } else {
                 cached = srgba;
@@ -2374,13 +2915,13 @@ static void bp_sombrear(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
         for (int y = caja[1]; dentro && y < caja[3]; y++)
             memset(dentro + (size_t)y * (size_t)surf->w + (size_t)caja[0], 255, (size_t)(caja[2] - caja[0]));
         static const float transparente[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-        bp_caja_poner(srgba, npx, surf->w, caja, transparente);
+        bp_caja_poner(srgba, npx, surf->w, caja, transparente, num_threads);
         bp_surface ts = {surf->w, surf->h, srgba, false, NULL, surf->muestras};
         if (sh_type == 1) {
             bp_render_shading_type1(doc, arena, sh_dict, ctm, dentro, surf->w, surf->h,
                                     1.0f, BP_BM_NORMAL, &ts, num_threads);
         } else if (sh_type == 2 || sh_type == 3) {
-            bp_render_shading_type2_3(doc, arena, sh_dict, ctm, dentro,
+            bp_render_shading_type2_3(doc, arena, sh_dict, ctm, dentro, caja,
                                       1.0f, BP_BM_NORMAL, &ts, num_threads);
         }
         free(dentro);
@@ -2394,7 +2935,7 @@ static void bp_sombrear(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
             bp_render_shading_type1(doc, arena, sh_dict, ctm, clip_mask, surf->w, surf->h,
                                     alpha, bm, surf, num_threads);
         } else if (sh_type == 2 || sh_type == 3) {
-            bp_render_shading_type2_3(doc, arena, sh_dict, ctm, clip_mask,
+            bp_render_shading_type2_3(doc, arena, sh_dict, ctm, clip_mask, viva,
                                       alpha, bm, surf, num_threads);
         }
     }
@@ -2405,7 +2946,7 @@ static void bp_sombrear(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
 static void bp_render_shading(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
                               const bp_val *sh_val, const bp_val *resources,
                               bp_mat ctm, bp_mat smask_ctm, const bp_val *smask_dict,
-                              const uint8_t *clip_mask, float alpha, bp_blend_mode bm,
+                              const uint8_t *clip_mask, const int *viva, float alpha, bp_blend_mode bm,
                               bp_surface *surf, int num_threads, int depth) {
     uint8_t *dentro = NULL;
     int limite[4] = {0, 0, surf->w, surf->h};
@@ -2448,7 +2989,7 @@ static void bp_render_shading(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
             clip_mask = dentro;
         }
     }
-    bp_sombrear(doc, arena, fc, sh_val, resources, ctm, smask_ctm, smask_dict, clip_mask, limite, alpha, bm, surf,
+    bp_sombrear(doc, arena, fc, sh_val, resources, ctm, smask_ctm, smask_dict, clip_mask, limite, viva, alpha, bm, surf,
                 num_threads, depth);
     free(dentro);
 }
@@ -2518,16 +3059,18 @@ typedef struct bp_tok_buf {
 } bp_tok_buf;
 
 static inline const char *bp_op_name(const bp_tok_buf *tb, const bp_op_val *v) {
-    return (const char *)(tb->str_buf + v->u.str.off);
+    return v->u.str.off < tb->str_len ? (const char *)(tb->str_buf + v->u.str.off) : ""; /* sin memoria no se guardó */
 }
 
 static void bp_tok_buf_init(bp_tok_buf *tb) {
     tb->str_cap = 4096;
     tb->str_buf = (uint8_t *)malloc(tb->str_cap);
+    if (!tb->str_buf) tb->str_cap = 0; /* sin memoria: se vuelve a pedir al añadir */
     tb->str_len = 0;
 
     tb->arr_cap = 256;
     tb->arr_buf = (bp_op_val *)malloc(tb->arr_cap * sizeof(bp_op_val));
+    if (!tb->arr_buf) tb->arr_cap = 0;
     tb->arr_len = 0;
 }
 
@@ -2956,11 +3499,29 @@ static void bp_cr_refill(bp_content_reader *cr, const uint8_t **pp, const uint8_
     *pend = cr->buf + rem + got;
 }
 
+/* Una racha larga de blancos, de 64 en 64 (el compilador vectoriza el bucle de dentro). Aparte, para no cargar con ella
+ * el salto de siempre, que es de uno o dos. */
+static __attribute__((noinline)) const uint8_t *bp_saltar_racha_ws(const uint8_t *p, const uint8_t *end) {
+    while (end - p >= 64) {
+        uint8_t otro = 0;
+        for (int i = 0; i < 64; i++) {
+            const uint8_t c = p[i];
+            otro |= (uint8_t)!((c == ' ') | (c == '\0') | (c == '\n') | (c == '\r') | (c == '\t') | (c == '\f'));
+        }
+        if (otro) break;
+        p += 64;
+    }
+    while (p < end && (bp_cc[*p] & BP_CC_WS)) p++;
+    return p;
+}
+
 static inline void bp_skip_ws_comments_cr(const uint8_t **pp, const uint8_t **pend, bp_content_reader *cr) {
     const uint8_t *p = *pp;
     const uint8_t *end = *pend;
     for (;;) {
-        while (p < end && (bp_cc[*p] & BP_CC_WS)) p++;
+        const uint8_t *racha = end - p > 16 ? p + 16 : end;
+        while (p < racha && (bp_cc[*p] & BP_CC_WS)) p++;
+        if (p == racha && p < end) p = bp_saltar_racha_ws(p, end);
         if (p < end && *p == '%') {
             p++;
             for (;;) {
@@ -3061,9 +3622,10 @@ retry:
             bp_tok_append_byte(tb, ch);
         }
         size_t n = tb->str_len - start;
-        bp_tok_append_byte(tb, '\0');
+        const bool entero = bp_tok_append_byte(tb, '\0');
+        if (!entero) n = 0;
         tok.kind = TOK_NAME;
-        tok.u.str.off = start;
+        tok.u.str.off = entero ? start : SIZE_MAX; /* sin memoria, el nombre vacío (bp_op_name) */
         tok.u.str.len = n;
         *pp = p;
         *pend = end;
@@ -3190,8 +3752,7 @@ retry:
             bp_op_val item = bp_next_token_cr_n(&p, &end, cr, tb, sub_op, nivel + 1);
             if (item.kind == TOK_NONE) break;
             if (item.kind != TOK_OP && item.kind != TOK_ARRAY) {
-                bp_tok_append_arr(tb, &item);
-                count++;
+                if (bp_tok_append_arr(tb, &item)) count++;
             }
         }
         tok.kind = TOK_ARRAY;
@@ -3263,6 +3824,9 @@ static inline double bp_op_num(const bp_op_val *ops, int n_ops, int idx, double 
     return ops[idx].kind == TOK_NUM ? ops[idx].u.num : def;
 }
 
+/* La ruta que su dueño no va a usar después del trazo en curso: quien lo pinte puede quedársela (a70_ceder_trazo). */
+static _Thread_local const bp_path *bp_ruta_suelta;
+
 #ifdef KRIPTA_A70 /* A70 */
 /* A70 (Kripta Studios, 2026-12-18): row-band painting of the pbin replay. Definitions in
  * kripta_pagina_franjas.inc, included after kripta_rects_franjas.inc. a70_tls is non-NULL only on the coordinating
@@ -3277,6 +3841,7 @@ static void a70_drain(a70_reg *r);
 static bool a70_try_rects(a70_reg *r, const struct bp_rect_batch *rb, const bp_gstate *gs,
                           bp_surface *surf, bool stroke);
 static void a70_direct_begin(a70_reg *r);
+static bool a70_ceder_trazo(a70_reg *r, const bp_gstate *gs, bp_path *path, bp_surface *surf);
 static void a70_direct_end(a70_reg *r);
 static void a70_clip_cow(a70_reg *r, bp_gstate *gs, int w, int h);
 /* Antes de recortar la máscara de un estado que no es el de quien pinta: una copia propia y nada encolado. */
@@ -3358,16 +3923,80 @@ static void bp_caja_trazo(const bp_path *p, const bp_gstate *gs, int w, int h, i
     bp_caja_ruta_margen(p, m, medio * (gs->line_join == 0 ? fmax(1.5, inglete) : 1.5) + 2.0, w, h, caja);
 }
 
+/* La pila de estados del intérprete en curso, que hace los recortes aplazados si el lienzo se vacía. */
+typedef struct bp_ld_marco {
+    bp_gstate *pila;
+    const int *tope;
+    const bp_surface *surf;
+    int depth;
+} bp_ld_marco;
+static _Thread_local const bp_ld_marco *bp_ld_marco_tls;
+enum { BP_LD_LISO,   /* relleno liso de un trayecto o de un lote de rectángulos: con C1 abierto, va a su lote */
+       BP_LD_DURO }; /* con la máscara: texto, trazos y el polígono de un píxel */
 #if defined(KRIPTA_B1) || defined(KRIPTA_GU1)
 /* BG1: lienzo diferido de la página. */
 #include "kripta_lienzo.inc"
+/* Vuelve a la lista apartada, con lo que el intérprete tenga a medias ya pintado. */
+#define BP_LD_VOLVER() (bp_v4_lote_vaciar(&v4l, surf, num_threads), bp_c1_vaciar_ctx(bp_c1_tls), bp_ld_volver())
 #else
+static inline bool bp_sitio_lienzo(const bp_surface *surf, int de, int a) { return (void)surf, (void)de, (void)a, false; }
 /* Sin lienzo diferido, el texto se pinta siempre en su sitio. */
 static inline void bp_ld_texto(const bp_gstate *gs, const bp_path *ruta, bool *rellena, bool *traza, double grosor,
                                bool recorta, bp_surface *surf, int depth) {
     (void)gs; (void)ruta; (void)rellena; (void)traza; (void)grosor; (void)recorta; (void)surf; (void)depth;
 }
 static inline void bp_ld_leer(const bp_surface *surf, int depth) { (void)surf; (void)depth; }
+static inline bool bp_ld_leer_filas(const bp_surface *surf, int depth, int f0, int f1) { return (void)surf, (void)depth, (void)f0, (void)f1, true; }
+static inline bool bp_ld_lote_suyo(const bp_gstate *gs) { return (void)gs, false; }
+/* Ni hay lienzo suelto que abrir: el formulario va a su superficie. */
+static struct bp_bg1_lienzo *bp_ld_suelto_abrir(bp_doc *doc, const bp_surface *dst, int w, int h, float muestras, int num_threads, int depth) {
+    return (void)doc, (void)dst, (void)w, (void)h, (void)muestras, (void)num_threads, (void)depth, NULL;
+}
+static bp_surface *bp_ld_suelto_surf(struct bp_bg1_lienzo *c) { return (void)c, NULL; }
+static bool bp_ld_suelto_cerrar(struct bp_bg1_lienzo *c, bp_surface *dst, int x0, int y0, bool bordes, const bp_recorte *rec, const float *lum,
+                                const uint8_t *clip, float alpha, bp_blend_mode bm, int num_threads) {
+    (void)c; (void)dst; (void)x0; (void)y0; (void)bordes; (void)rec; (void)lum; (void)clip; (void)alpha; (void)bm; (void)num_threads;
+    return false;
+}
+static void bp_ld_suelto_liberar(struct bp_bg1_lienzo *c) { (void)c; }
+static inline void bp_ld_sin_aplazar(const bp_gstate *gs, const bp_surface *surf, int depth) { (void)gs; (void)surf; (void)depth; }
+static inline bool bp_ld_ante(const bp_gstate *gs, const bp_surface *surf, int depth, const int c[4], int que) {
+    return (void)gs, (void)surf, (void)depth, (void)c, (void)que, false;
+}
+static inline bool bp_ld_ante_relleno(const bp_gstate *gs, const bp_path *path, bool even_odd, const bp_surface *surf, int depth) {
+    return (void)gs, (void)path, (void)even_odd, (void)surf, (void)depth, false;
+}
+static inline bool bp_ld_pendiente(void) { return false; }
+static inline bool bp_ld_ante_patron(const bp_surface *surf, int depth, const bp_gstate *gs, const bp_path *p, const int c[4]) {
+    return (void)surf, (void)depth, (void)gs, (void)p, (void)c, false;
+}
+static inline bool bp_ld_omitido(const bp_path *path, const bp_mat *ctm, bool even_odd) { return (void)path, (void)ctm, (void)even_odd, false; }
+static inline void bp_ld_sin_lote(const bp_surface *surf, int depth) { (void)surf; (void)depth; }
+static inline bool bp_ld_toca_volver(const bp_ld_marco *m, bool fin) { return (void)m, (void)fin, false; }
+#define BP_LD_VOLVER() ((void)0)
+typedef struct bp_ld_mano { int nada; } bp_ld_mano;
+static inline bool bp_ld_mano_empezar(bp_ld_mano *a, const bp_gstate *gs, const bp_surface *surf, int depth, const int c[4]) {
+    return a->nada = 0, (void)gs, (void)surf, (void)depth, (void)c, false;
+}
+static inline void bp_ld_mano_acabar(const bp_ld_mano *a) { (void)a; }
+static inline bool bp_ld_trazo(const bp_gstate *gs, bp_path *path, bp_surface *surf, int num_threads, int depth) {
+    return (void)gs, (void)path, (void)surf, (void)num_threads, (void)depth, false;
+}
+static inline bool bp_ld_imagen(bp_doc *doc, bp_arena *arena, bp_func_cache *fc, const bp_val *resources, const bp_gstate *gs, const bp_val *xobj,
+                                bp_surface *surf, int num_threads, int depth, bp_mat base_ctm, bp_res_cache *rc, bp_mascara_imagen *mascara) {
+    (void)base_ctm; (void)rc;
+    (void)doc; (void)arena; (void)fc; (void)resources; (void)gs; (void)xobj; (void)surf; (void)num_threads; (void)depth; (void)mascara;
+    return false;
+}
+static inline bool bp_ld_contenido_leido(bool anotaciones) { return (void)anotaciones, false; }
+struct bp_patron_filas;
+static inline bool bp_patron_guardar(const bp_surface *surf, int depth, bool por_filas, const struct bp_patron_filas *z, const uint8_t *clip,
+                                     float alfa, bp_blend_mode bm) {
+    return (void)surf, (void)depth, (void)por_filas, (void)z, (void)clip, (void)alfa, (void)bm, false;
+}
+static inline bool bp_ld_recortar(bp_gstate *gs, const bp_path *path, bool even_odd, int w, int h, bool oculta) {
+    return (void)gs, (void)path, (void)even_odd, (void)w, (void)h, (void)oculta, false;
+}
 #endif
 /* Vértices de un polígono de n <= 16 puntos en píxeles (dx, dy) y su caja; xs e ys, de paso en paso. Con ejes, si la
  * matriz no gira no se suman sus términos nulos. */
@@ -3406,18 +4035,32 @@ BP_X86_VERSION(void, bp_poli_px, (const bp_mat *m, const double *xs, const doubl
                                   double *dx, double *dy, double *x0, double *y0, double *x1, double *y1),
                (m, xs, ys, paso, n, ejes, dx, dy, x0, y0, x1, y1))
 
-/* La caja visible de la página que dibuja el hilo, [x0, y0, x1, y1) en píxeles de la superficie: con una tesela se sale de
- * ella. Vacía, no se sabe. */
-static _Thread_local double bp_c1_pagina[4];
-
 #if defined(KRIPTA_C1)
 /* C1: contexto del lote diferido de recortes. */
 #include "kripta_recortes_lote.inc"
+#include "kripta_lienzo_recortes.inc" /* recortes rectangulares sin máscara */
+#include "kripta_lienzo_imagen.inc"
 #else
+static inline void bp_c1_cerrar(const bp_gstate *gs) { (void)gs; }
+static inline bool bp_c1_hay(void) { return false; }
+static inline void bp_relleno_sin_ver(const bp_gstate *gs, const bp_surface *surf, int depth, const bp_path *path, int cajas) {
+    (void)gs; (void)surf; (void)depth; (void)path; (void)cajas;
+}
+static inline void bp_poli_sin_ver(const bp_gstate *gs, const bp_surface *surf, int depth, double x0, double y0, double x1, double y1) {
+    (void)gs; (void)surf; (void)depth; (void)x0; (void)y0; (void)x1; (void)y1;
+}
 static bool bp_rs_en_c1(const bp_gstate *gs) { (void)gs; return false; }
 static bool bp_rs_c1_vale(bp_rs_entrada *e) { (void)e; return false; }
+static bool bp_rs_misma_regla(const bp_path *path, bp_mat ctm) { (void)path; (void)ctm; return false; }
+static bool bp_rs_c1_lleva(bp_rs_marco *m, const bp_gstate *gs) { (void)m; (void)gs; return false; }
+static void bp_rs_c1_ante_otro(bp_rs_marco *m, const bp_gstate *gs) { (void)m; (void)gs; }
+static void bp_rs_c1_repite(bp_rs_marco *m, const bp_gstate *gs, bp_rs_entrada *e, bool oculta) {
+    (void)m; (void)gs; (void)e; (void)oculta;
+}
+static void bp_rs_c1_ajeno(bp_rs_marco *m, const bp_gstate *gs) { (void)m; (void)gs; }
 static void bp_rs_c1_abrir(const bp_rs_marco *m) { (void)m; }
 static bool bp_rs_activar_en_c1(bp_rs_marco *m, int j) { (void)m; (void)j; return false; }
+static bool bp_rs_ante_junta(const bp_gstate *gs) { (void)gs; return true; }
 #endif
 /* Puntos: rachas de puntos opacos compuestas como su unión. */
 struct bp_rect_batch;
@@ -3426,10 +4069,9 @@ static inline int bp_rect_batch_sin_puntos(const struct bp_rect_batch *rb);
 /* Anidamiento de CharProcs Type3 en este hilo (kripta_fuente_type3.inc). Lo que pinta un CharProc gasta de la pintura
  * de texto de la página como una cadena más: un glifo de cien mil puntos repetido en cada byte de una cadena no
  * puede rellenarse millones de veces. */
-static _Thread_local int bp_t3_nivel;
 static inline bool bp_t3_gastar(bp_doc *doc, const bp_gstate *gs, const bp_path *path, double margen,
                                 const bp_surface *surf) {
-    return bp_t3_nivel <= 0 || !surf || bp_kf_gastar(doc, bp_kf_coste(gs->ctm, path, margen, surf->w, surf->h));
+    return bp_t3_nivel <= 0 || !surf || bp_kf_gastar(doc, bp_kf_coste(gs->ctm, path, NULL, margen, surf->w, surf->h));
 }
 
 /* Patrón de sombreado cuyo sombreado tiene /Background (ISO 32000-1, 8.7.4.3, tabla 78): el fondo llena lo que el
@@ -3476,7 +4118,7 @@ static bool bp_patron_con_fondo(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
             trgba[i * 4u + 3u] = 1.0f;
         }
     }
-    bp_render_shading(doc, arena, fc, sh_val, resources, sh_ctm, gs->smask_ctm, NULL, NULL, 1.0f, BP_BM_NORMAL,
+    bp_render_shading(doc, arena, fc, sh_val, resources, sh_ctm, gs->smask_ctm, NULL, NULL, NULL, 1.0f, BP_BM_NORMAL,
                       &ts, num_threads, depth);
     const int toda[4] = {0, 0, surf->w, surf->h};
     float *lum = bp_render_smask_lum(doc, arena, fc, gs->smask_dict, resources, gs->smask_ctm, clip,
@@ -3496,7 +4138,7 @@ static int bp_mosaico_con_mascara(bp_doc *doc, bp_arena *arena, bp_func_cache *f
     float *rgba = (float *)malloc(npx * 4u * sizeof(float));
     if (!rgba) return 0;
     static const float transparente[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-    bp_caja_poner(rgba, npx, surf->w, caja, transparente);
+    bp_caja_poner(rgba, npx, surf->w, caja, transparente, num_threads);
     bp_surface ts = {surf->w, surf->h, rgba, false, NULL, surf->muestras};
     const int r = bp_render_tiling_pattern_fill(doc, arena, pat_stm, gs->fill_rgb, base_ctm, gs->ctm, caja[0], caja[1],
                                                 caja[2], caja[3], clip, 1.0f, BP_BM_NORMAL, &ts, num_threads);
@@ -3511,6 +4153,12 @@ static int bp_mosaico_con_mascara(bp_doc *doc, bp_arena *arena, bp_func_cache *f
     return r;
 }
 
+/* Un patrón que no existe: no pinta nada en ninguna de las vías. */
+static void bp_sin_patron(bool trazo, bp_gstate *gs) {
+    snprintf(trazo ? gs->stroke_pat_name : gs->fill_pat_name, sizeof(gs->fill_pat_name), "%s", "\001None");
+    *(trazo ? &gs->trz_res : &gs->pat_res) = NULL;
+}
+
 /* Si el espacio *cs no deja marca (bp_cs_sin_marca), el relleno o el trazo de gs queda con un patrón que no existe, que es lo
  * que no pinta nada en ninguna de las vías; los sc y scn siguientes no lo cambian. */
 static void bp_cs_no_pinta(bp_doc *doc, bp_arena *arena, bool trazo, bp_gstate *gs) {
@@ -3519,8 +4167,7 @@ static void bp_cs_no_pinta(bp_doc *doc, bp_arena *arena, bool trazo, bp_gstate *
     if ((*cs != BP_CS_SEPARATION && *cs != BP_CS_DEVICEN) || !bp_cs_sin_marca(doc, arena, *obj)) return;
     *cs = BP_CS_PATTERN;
     *obj = NULL;
-    snprintf(trazo ? gs->stroke_pat_name : gs->fill_pat_name, sizeof(gs->fill_pat_name), "%s", "\001None");
-    *(trazo ? &gs->trz_res : &gs->pat_res) = NULL;
+    bp_sin_patron(trazo, gs);
 }
 
 /* cs y CS (8.6.8): el espacio de ese nombre y su color inicial. */
@@ -3540,19 +4187,120 @@ static void bp_cs_operador(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_fu
     }
     *(trazo ? &gs->stroke_cs : &gs->fill_cs) = cs;
     *(trazo ? &gs->stroke_cs_obj : &gs->fill_cs_obj) = obj;
+    if (cs == BP_CS_PATTERN) { /* el patrón inicial no pinta nada (8.6.6.2) */
+        bp_sin_patron(trazo, gs);
+        return;
+    }
     bp_color_inicial(doc, arena, fc, cs, obj, icc, trazo ? gs->stroke_rgb : gs->fill_rgb);
     bp_cs_no_pinta(doc, arena, trazo, gs);
 }
 
+static bool bp_patron_rectangulo(const bp_path *path, bp_mat m, double c[4]);
+/* Cuántos rellenos de la página que dibuja el hilo usan cada patrón (kripta_patron_usos.inc). */
+typedef struct bp_patron_uso {
+    int obj, n;
+} bp_patron_uso;
+typedef struct bp_patron_usos_de {
+    const bp_val *dicc, *res; /* la página y sus recursos */
+    bp_patron_uso *t;         /* por objeto, de cap sitios; NULL si no se sabe */
+    uint32_t cap;
+    bool hecho;
+} bp_patron_usos_de;
+static _Thread_local bp_patron_usos_de bp_patron_usos;
+static bool bp_patron_uso_unico(bp_doc *doc, bp_arena *arena, const bp_val *resources, int obj);
+/* La ruta que se rellena no es del contenido: la caja de lo que se ve de una máscara. */
+static _Thread_local bool bp_patron_de_mascara;
 static void bp_patron_general(bp_doc *doc, bp_arena *arena, bp_func_cache *fc, const bp_val *pat_stm,
                               const bp_val *resources, bp_mat base_ctm, const bp_gstate *gs, const uint8_t *clip,
-                              const int caja[4], bp_surface *surf, int num_threads, int depth); /* kripta_patron_mosaico.inc */
+                              const int caja[4], const double *rect, bp_surface *surf, int num_threads, int depth); /* kripta_patron_mosaico.inc */
+
+/* Ajusta la caja c [x0, y0, x1, y1) a los píxeles vivos de la máscara. La caja sabida de un recorte puede ser más ancha, o no
+ * saberse, según cómo se haya pintado la página, y el mosaico elige su camino con ella: con esta, el dibujo es siempre el mismo.
+ * Sin ninguno vivo, la deja vacía. */
+static void bp_caja_viva(const uint8_t *m, int w, int c[4]) {
+    int x0 = c[2], x1 = c[0], y0 = c[3], y1 = c[1];
+    for (int y = c[1]; y < c[3]; y++) {
+        const uint8_t *f = m + (size_t)y * (size_t)w;
+        int x = c[0];
+        uint64_t v;
+        while (x + 8 <= c[2] && (memcpy(&v, f + x, 8), v == 0)) x += 8;
+        while (x < c[2] && !f[x]) x++;
+        if (x == c[2]) continue;
+        if (x < x0) x0 = x;
+        int fin = c[2];
+        while (fin > x1 && !f[fin - 1]) fin--;
+        if (fin > x1) x1 = fin;
+        if (y < y0) y0 = y;
+        y1 = y + 1;
+    }
+    c[0] = x0;
+    c[1] = y0;
+    c[2] = x1;
+    c[3] = y1;
+}
+
+#include "kripta_relleno_junta.inc"
+
+static void bp_paint_fill(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_func_cache *fc,
+                          const bp_val *resources, const bp_gstate *gs, bp_path *path,
+                          bool even_odd, bp_mat base_ctm, bp_surface *surf, int num_threads, int depth);
+
+/* El relleno de la orden en curso, si junta con el anterior. */
+static bool bp_pintar_junta(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_func_cache *fc,
+                                                      const bp_val *resources, const bp_gstate *gs, const bp_path *path,
+                                                      bp_mat base_ctm, bp_surface *surf, int num_threads, int depth) {
+    bp_path mas, orilla;
+    bp_path_init(&mas);
+    bp_path_init(&orilla);
+    float rgb[3];
+    const bool junta = bp_jt_relleno(gs, path, surf, &mas, &orilla, rgb) && bp_rs_ante_junta(gs);
+    if (junta) { /* con el mismo estado, que está en la pila: por su sitio en ella se saben sus recortes */
+        bp_gstate *g = (bp_gstate *)gs;
+        const bp_mat ctm = g->ctm;
+        float suyo[3];
+        memcpy(suyo, g->fill_rgb, sizeof(suyo));
+        g->ctm = bp_mat_identity();
+        bp_paint_fill(doc, arena, rc, fc, resources, g, &mas, false, base_ctm, surf, num_threads, depth);
+        memcpy(g->fill_rgb, rgb, sizeof(rgb));
+        bp_paint_fill(doc, arena, rc, fc, resources, g, &orilla, false, base_ctm, surf, num_threads, depth);
+        memcpy(g->fill_rgb, suyo, sizeof(suyo));
+        g->ctm = ctm;
+    }
+    bp_path_free(&mas);
+    bp_path_free(&orilla);
+    return junta;
+}
 
 static void bp_paint_fill(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_func_cache *fc,
                           const bp_val *resources, const bp_gstate *gs, bp_path *path,
                           bool even_odd, bp_mat base_ctm, bp_surface *surf, int num_threads, int depth) {
     bp_path_asentar(path);
-    if (path->pt_len <= 0 || !bp_t3_gastar(doc, gs, path, 0.0, surf)) return;
+    if (path->pt_len <= 0) {
+        /* Solo cajas que no se ven. Si en la página entera la pinta K0, que cierra el lote de recortes, aquí también se cierra; si va al
+         * lote, cuenta en él. */
+        if (path->caja_cierra && gs->fill_alpha > 1e-7f && (even_odd || gs->bm != BP_BM_NORMAL)) {
+            bp_ld_sin_lote(surf, depth);
+            bp_c1_cerrar(gs);
+        } else if (path->faltan_cajas) {
+            bp_relleno_sin_ver(gs, surf, depth, NULL, 1);
+        }
+        return;
+    }
+    const bool con_patron = gs->fill_cs == BP_CS_PATTERN && gs->fill_pat_name[0];
+    bool interior = false;
+    if (bp_ld_pendiente() && (gs->smask_dict || (con_patron && gs->aplazado))) {
+        bp_ld_mano mano;
+        int caja[4];
+        bp_caja_ruta(path, gs->ctm, surf->w, surf->h, caja);
+        bp_ld_sin_lote(surf, depth); /* como K0 con lo que no va al lote de C1 */
+        interior = bp_ld_ante_patron(surf, depth, gs, path, caja);
+        if (!interior && bp_ld_mano_empezar(&mano, gs, surf, depth, caja)) {
+            bp_paint_fill(doc, arena, rc, fc, resources, gs, path, even_odd, base_ctm, surf, num_threads, depth);
+            bp_ld_mano_acabar(&mano);
+            return;
+        }
+    }
+    if (!bp_t3_gastar(doc, gs, path, 0.0, surf)) return;
     bp_rs_ante_liso(gs);
     if (gs->fill_cs != BP_CS_PATTERN && bp_rs_de_recorte(path, gs->ctm, even_odd)) {
         bp_gstate g = *gs;
@@ -3564,20 +4312,10 @@ static void bp_paint_fill(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_fun
         bp_path_free(&toda);
         return;
     }
+    if ((bp_jt.que & BP_JT_ESPERA) && bp_pintar_junta(doc, arena, rc, fc, resources, gs, path, base_ctm, surf, num_threads, depth)) return;
+    if (gs->aplazado && !interior && bp_ld_ante_relleno(gs, path, even_odd, surf, depth)) return;
 #if defined(KRIPTA_C1)
-    /* C1: con el lote abierto, el relleno sólido sin máscara suave se guarda; si no, se vacía. Va antes que A70:
-     * con el lote abierto A70 no tiene nada encolado (se vació al abrirlo) y la máscara aún no está escrita. */
-    {
-        bp_c1_lote *c1 = bp_c1_lote_de(gs);
-        if (c1) {
-            if (!(gs->fill_cs == BP_CS_PATTERN && gs->fill_pat_name[0]) && gs->smask_dict == NULL &&
-                bp_c1_meter_ruta(c1, path, gs->ctm, even_odd, gs->fill_rgb[0], gs->fill_rgb[1],
-                                 gs->fill_rgb[2], gs->fill_alpha, gs->bm)) {
-                return;
-            }
-            bp_c1_vaciar(c1);
-        }
-    }
+    if (bp_c1_relleno(gs, path, even_odd)) return;
 #endif
     bp_rs_ante(gs);
 #ifdef KRIPTA_A70 /* A70 */
@@ -3596,7 +4334,17 @@ static void bp_paint_fill(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_fun
         bp_bg1_lienzo *ld = bp_bg1_activo(surf, depth);
         if (ld) {
             if (bp_ld_meter_relleno(ld, gs, path, even_odd, num_threads)) return;
-            bp_bg1_vaciar(ld, false);
+            bp_ld_mano mano;
+            int caja[4];
+            bp_caja_ruta(path, gs->ctm, surf->w, surf->h, caja);
+            if (!gs->smask_dict && bp_ld_mano_empezar(&mano, gs, surf, depth, caja)) { /* uno que solo sabe pintar bp_rast_fill_path */
+                bp_rast_fill_path(path, gs->ctm, even_odd, gs->fill_rgb[0], gs->fill_rgb[1], gs->fill_rgb[2], gs->fill_alpha, gs->bm,
+                                  gs->clip_mask, surf, num_threads);
+                bp_ld_mano_acabar(&mano);
+                return;
+            }
+            bp_ld_vaciar_para(ld, gs);
+            if (bp_c1_relleno(gs, path, even_odd)) return; /* con los recortes hechos, el lote puede estar abierto */
         }
     }
 #endif
@@ -3607,44 +4355,97 @@ static void bp_paint_fill(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_fun
         }
         bp_val *pat_val = bp_res_lookup(rc, doc, arena, resources, "Pattern", gs->fill_pat_name);
         if (!pat_val) return;
-        double rx0, ry0, rx1, ry1;
+        double rx0, ry0, rx1, ry1, de_ruta[4];
+        const double *const rect = !bp_patron_de_mascara && bp_patron_rectangulo(path, gs->ctm, de_ruta) ? de_ruta : NULL;
+        if (rect) bp_caja_comun(de_ruta, gs->clip_ruta);
         bp_path_bbox_dev(path, gs->ctm, &rx0, &ry0, &rx1, &ry1);
+        bp_pat_pagina entera;
+        /* Aunque se ahorre la máscara, el patrón sigue siendo el de un relleno con recorte. */
+        const bool en_ventana = !interior && !gs->clip_mask && !path->resumida &&
+                                bp_vt_patron(surf, rx0, ry0, rx1, ry1, &entera);
         if (rx0 < 0.0) rx0 = 0.0;
         if (ry0 < 0.0) ry0 = 0.0;
         if (rx1 > surf->w) rx1 = (double)surf->w;
         if (ry1 > surf->h) ry1 = (double)surf->h;
         if (rx0 >= rx1 || ry0 >= ry1) return;
+        /* Con un borde inclinado, el relleno lleva su cobertura y necesita la máscara entera. */
+        const bool en_caja = gs->clip_mask && bp_rs_de_ejes(path, gs->ctm);
+        bool suave = false;
+        if (en_caja) { /* fuera de su caja no se pinta nada */
+            int cj[4] = {(int)floor(rx0), (int)floor(ry0), (int)ceil(rx1), (int)ceil(ry1)};
+            if (gs->clip_caja_de == gs->clip_mask) {
+                for (int i = 0; i < 2; i++) {
+                    if (cj[i] < gs->clip_caja[i]) cj[i] = gs->clip_caja[i];
+                    if (cj[i + 2] > gs->clip_caja[i + 2]) cj[i + 2] = gs->clip_caja[i + 2];
+                }
+            }
+            bp_caja_viva(gs->clip_mask, surf->w, cj);
+            if (rx0 < cj[0]) rx0 = cj[0];
+            if (ry0 < cj[1]) ry0 = cj[1];
+            if (rx1 > cj[2]) rx1 = cj[2];
+            if (ry1 > cj[3]) ry1 = cj[3];
+        }
+        if (rx0 >= rx1 || ry0 >= ry1) return;
 
-        size_t npx = (size_t)surf->w * (size_t)surf->h;
-        uint8_t *pat_clip = (uint8_t *)malloc(npx);
+        /* La máscara solo se escribe en cj: fuera, el recorte la dejaría a 0 y ya lo está. Miles de rellenos pequeños no cuestan miles de
+         * páginas. Sin saber qué deja vivo el recorte (muchos puntos), entera. */
+        int cj[4] = {(int)floor(rx0), (int)floor(ry0), (int)ceil(rx1), (int)ceil(ry1)}, suya[4], viva[4];
+        if (!en_caja) {
+            const bool sabe = bp_rast_recorte_caja(path, gs->ctm, surf->w, surf->h, viva);
+            for (int i = 0; i < 2; i++) { /* con margen para el borde suave */
+                const int lado = i ? surf->h : surf->w;
+                cj[i] = !sabe ? 0 : cj[i] - 2 < viva[i] ? (cj[i] > 2 ? cj[i] - 2 : 0) : viva[i];
+                cj[i + 2] = !sabe ? lado : cj[i + 2] + 2 > viva[i + 2] ? (cj[i + 2] + 2 < lado ? cj[i + 2] + 2 : lado) : viva[i + 2];
+            }
+        }
+        const size_t npx = (size_t)surf->w * (size_t)surf->h;
+        bp_mascara *prestada = NULL;
+        if (bp_mascaras_sirven(surf->w, surf->h) && (size_t)(cj[2] - cj[0]) * (size_t)(cj[3] - cj[1]) <= npx / 4u)
+            prestada = bp_mascara_tomar(cj);
+        uint8_t *pat_clip = prestada ? prestada->px : (uint8_t *)calloc(npx, 1);
         if (!pat_clip) return;
-        if (gs->clip_mask) memcpy(pat_clip, gs->clip_mask, npx);
-        else memset(pat_clip, 255, npx);
-        const bool suave = bp_rs_patron(path, gs->ctm, even_odd, pat_clip, surf);
-        if (suave) { /* el borde ya lleva su parte: el mosaico, en píxeles enteros */
-            rx0 = floor(rx0);
+        for (int y = cj[1]; y < cj[3]; y++) {
+            const size_t i = (size_t)y * (size_t)surf->w + (size_t)cj[0], n = (size_t)(cj[2] - cj[0]);
+            if (gs->clip_mask) memcpy(pat_clip + i, gs->clip_mask + i, n);
+            else memset(pat_clip + i, 255, n);
+        }
+        memcpy(suya, cj, sizeof(suya));
+        if (!en_caja && bp_rs_patron_en(path, gs->ctm, even_odd, pat_clip, surf, suya)) {
+            rx0 = floor(rx0); /* el borde ya lleva su parte: el mosaico, en píxeles enteros */
             ry0 = floor(ry0);
             rx1 = ceil(rx1);
             ry1 = ceil(ry1);
+            suave = true;
         } else {
-            bp_rast_clip_path(path, gs->ctm, even_odd, pat_clip, surf->w, surf->h, num_threads);
+            bp_rast_clip_filas(path, gs->ctm, even_odd, pat_clip, surf->w, surf->h, cj[1], cj[3], num_threads);
         }
 
+        bp_ld_mano mano;
+        bool a_mano = false;
 #if defined(KRIPTA_B1)
         /* B1: con el lienzo pendiente, el relleno con patrón de mosaico se prepara y se guarda; si no se puede, y
-         * con un patrón de sombreado (que pinta en su sitio), antes se vacía el lienzo. */
+         * con un patrón de sombreado (que pinta en su sitio), se pinta en sus filas o se vacía el lienzo. */
         bp_bg1_lienzo *bg1 = bp_bg1_activo(surf, depth);
         if (bg1) {
+            bp_pat_entera = en_ventana ? &entera : NULL;
             int bg1r = pat_val->type != BP_VAL_STREAM || gs->smask_dict ? -1 :
                        bp_bg1_meter_patron(bg1, doc, arena, pat_val, gs->fill_rgb, base_ctm, gs->ctm,
-                                           rx0, ry0, rx1, ry1, pat_clip,
+                                           rx0, ry0, rx1, ry1, pat_clip, prestada,
                                            gs->fill_alpha, gs->bm, surf);
+            bp_pat_entera = NULL;
             if (bg1r > 0) return; /* pat_clip es ahora del lienzo */
-            if (bg1r == 0) {
-                free(pat_clip);
+            if (bg1r == -2) {
+                bp_pat_entera = en_ventana ? &entera : NULL;
+                const int caja[4] = {(int)floor(rx0), (int)floor(ry0), (int)ceil(rx1), (int)ceil(ry1)};
+                bp_patron_general(doc, arena, fc, pat_val, resources, base_ctm, gs, pat_clip, caja, rect, surf, num_threads, depth);
+            }
+            if (bg1r == 0 || bg1r == -2) {
+                bp_mascara_dejar(prestada, pat_clip);
                 return;
             }
-            bp_bg1_vaciar(bg1, false);
+            const int caja[4] = {(int)floor(rx0), (int)floor(ry0), (int)ceil(rx1), (int)ceil(ry1)};
+            a_mano = bp_ld_mano_empezar(&mano, gs, surf, depth, caja);
+            if (!a_mano) bp_bg1_vaciar(bg1, false);
         }
 #endif
         if (pat_val->type == BP_VAL_STREAM) {
@@ -3654,12 +4455,14 @@ static void bp_paint_fill(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_fun
                 no = bp_mosaico_con_mascara(doc, arena, fc, pat_val, resources, base_ctm, gs, pat_clip, caja, surf,
                                             num_threads, depth);
             } else {
+                bp_pat_entera = en_ventana ? &entera : NULL;
                 no = bp_render_tiling_pattern_fill(doc, arena, pat_val, gs->fill_rgb, base_ctm, gs->ctm, rx0, ry0, rx1, ry1,
                                                    pat_clip, gs->fill_alpha, gs->bm, surf, num_threads);
+                bp_pat_entera = NULL;
             }
             if (no > 0) {
-                bp_patron_general(doc, arena, fc, pat_val, resources, base_ctm, gs, pat_clip, caja, surf,
-                                  num_threads, depth);
+                bp_pat_entera = en_ventana ? &entera : NULL;
+                bp_patron_general(doc, arena, fc, pat_val, resources, base_ctm, gs, pat_clip, caja, rect, surf, num_threads, depth);
             }
         } else if (pat_val->type == BP_VAL_DICT) {
             int ptype = (int)bp_val_int(bp_dict_get_resolved(doc, arena, pat_val, "PatternType"), 0);
@@ -3671,14 +4474,16 @@ static void bp_paint_fill(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_fun
                 bp_val *mval = bp_dict_get_resolved(doc, arena, pat_val, "Matrix");
                 if (mval) bp_read_matrix(doc, arena, mval, &pmat);
                 bp_mat sh_ctm = bp_mat_mul(pmat, base_ctm);
+                const int caja[4] = {(int)floor(rx0), (int)floor(ry0), (int)ceil(rx1), (int)ceil(ry1)};
                 if (!bp_patron_con_fondo(doc, arena, fc, sh_val, resources, sh_ctm, gs, pat_clip, surf,
                                          num_threads, depth))
                     bp_render_shading(doc, arena, fc, sh_val, resources, sh_ctm, gs->smask_ctm,
-                                      gs->smask_dict, pat_clip, gs->fill_alpha, gs->bm, surf, num_threads, depth);
+                                      gs->smask_dict, pat_clip, caja, gs->fill_alpha, gs->bm, surf, num_threads, depth);
             }
         }
         if (suave) bp_rs_patron_acabar();
-        free(pat_clip);
+        bp_mascara_dejar(prestada, pat_clip);
+        if (a_mano) bp_ld_mano_acabar(&mano);
         return;
     }
 
@@ -3695,7 +4500,7 @@ static void bp_paint_fill(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_fun
             return;
         }
         static const float transparente[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-        bp_caja_poner(srgba, npx, surf->w, caja, transparente);
+        bp_caja_poner(srgba, npx, surf->w, caja, transparente, num_threads);
         bp_surface ts = {surf->w, surf->h, srgba, false, NULL, surf->muestras};
         bp_rast_fill_path(path, gs->ctm, even_odd,
                           gs->fill_rgb[0], gs->fill_rgb[1], gs->fill_rgb[2], 1.0f,
@@ -3720,12 +4525,16 @@ static void bp_patron_mascara(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp
                               const bp_gstate *gs, bp_mat base_ctm, const float *rgba,
                               const int toda[4], bp_surface *surf, int num_threads, int depth) {
     size_t n = (size_t)surf->w * (size_t)surf->h;
-    uint8_t *clip = (uint8_t *)calloc(n, 1);
+    /* Como en bp_paint_fill: miles de trazos pequeños no piden ni borran miles de máscaras del tamaño de la página. */
+    const bool cabe = toda[0] < toda[2] && toda[1] < toda[3] && (size_t)(toda[2] - toda[0]) * (size_t)(toda[3] - toda[1]) <= n / 4u;
+    bp_mascara *prestada = cabe && bp_mascaras_sirven(surf->w, surf->h) ? bp_mascara_tomar(toda) : NULL;
+    uint8_t *clip = prestada ? prestada->px : (uint8_t *)calloc(n, 1);
     if (!clip) return;
     int x0 = surf->w, y0 = surf->h, x1 = 0, y1 = 0;
     for (int y = toda[1]; y < toda[3]; y++) {
         for (int x = toda[0]; x < toda[2]; x++) {
             size_t i = (size_t)y * (size_t)surf->w + (size_t)x;
+            if (!(rgba[i * 4 + 3] > 0.0f)) continue; /* casi toda la caja de un trazo */
             float a = bp_clampf(rgba[i * 4 + 3], 0.0f, 1.0f);
             clip[i] = (uint8_t)(a * (gs->clip_mask ? gs->clip_mask[i] : 255) + 0.5f);
             if (!clip[i]) continue;
@@ -3745,10 +4554,12 @@ static void bp_patron_mascara(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp
         g.clip_owned = false;
         g.clip_caja_de = NULL;
         g.clip_grupo = NULL;
+        bp_patron_de_mascara = true;
         bp_paint_fill(doc, arena, rc, fc, resources, &g, &caja, false, base_ctm, surf, num_threads, depth);
+        bp_patron_de_mascara = false;
         bp_path_free(&caja);
     }
-    free(clip);
+    bp_mascara_dejar(prestada, clip);
 }
 
 static void bp_paint_stroke(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
@@ -3762,7 +4573,7 @@ static void bp_paint_stroke(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
 #ifdef KRIPTA_A70 /* A70 */
     if (a70_tls) {
         a70_reg *a70r = a70_tls;
-        if (a70_try_stroke(a70r, gs, path, surf)) return;
+        if (a70_try_stroke(a70r, gs, path, surf) || a70_ceder_trazo(a70r, gs, path, surf)) return;
         a70_direct_begin(a70r);
         bp_paint_stroke(doc, arena, fc, resources, gs, path, surf, num_threads, depth);
         a70_direct_end(a70r);
@@ -3778,7 +4589,7 @@ static void bp_paint_stroke(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
         float *srgba = (float *)malloc(npx * 4u * sizeof(float));
         if (!srgba) return;
         static const float transparente[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-        bp_caja_poner(srgba, npx, surf->w, caja, transparente);
+        bp_caja_poner(srgba, npx, surf->w, caja, transparente, num_threads);
         bp_surface ts = {surf->w, surf->h, srgba, false, NULL, surf->muestras};
         bp_rast_stroke_path(path, gs->ctm,
                             gs->line_width, gs->line_cap, gs->line_join, gs->miter_limit,
@@ -3866,7 +4677,7 @@ static void bp_trazo_patron(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
     float *rgba = (float *)malloc(npx * 4u * sizeof(float));
     if (!rgba) return;
     static const float transparente[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-    bp_caja_poner(rgba, npx, surf->w, caja_px, transparente);
+    bp_caja_poner(rgba, npx, surf->w, caja_px, transparente, num_threads);
     bp_surface ts = {surf->w, surf->h, rgba, false, NULL, surf->muestras};
     bp_rast_stroke_path(path, gs->ctm, gs->line_width, gs->line_cap, gs->line_join, gs->miter_limit,
                         gs->dash_arr, gs->dash_len, gs->dash_phase, gs->dash_largo,
@@ -3888,23 +4699,30 @@ static inline void bp_trazo_color(bp_doc *doc, bp_arena *arena, bp_res_cache *rc
 
 /* Como bp_gstate_ensure_clip_owned, para recortar a continuación con path: si el recorte solo puede dejar viva una
  * caja pequeña, la máscara sale del grupo del hilo con esa caja copiada y el resto, que el recorte mataría, ya a 0. */
-static bool bp_gstate_clip_para(bp_gstate *gs, bp_path *path, int w, int h) {
-    if (gs->clip_owned && gs->clip_mask) return true;
+static bool bp_gstate_clip_para(bp_gstate *gs, bp_path *path, bool par_impar, int w, int h, int nt) {
+    if (gs->clip_owned && gs->clip_mask) return bp_gstate_ensure_clip_owned(gs, w, h);
     int c[4];
     bp_mascara *m = NULL;
     if (bp_mascaras_sirven(w, h)) {
         bp_path_asentar(path);
-        if (bp_rast_recorte_caja(path, gs->ctm, w, h, c) &&
+        if (!gs->clip_mask) m = bp_mascara_fija_tomar(path, gs->ctm, par_impar, false);
+        if (!m && bp_rast_recorte_caja(path, gs->ctm, w, h, c) &&
             (size_t)(c[2] - c[0]) * (size_t)(c[3] - c[1]) <= (size_t)w * (size_t)h / 4u) {
             m = bp_mascara_tomar(c);
         }
+        if (!m && !gs->clip_mask) m = bp_mascara_fija_tomar(path, gs->ctm, par_impar, true);
     }
-    if (!m) return bp_gstate_ensure_clip_owned(gs, w, h);
+    if (!m) return bp_gstate_clip_propia(gs, w, h, nt);
+    if (m->fija) { /* mientras no se recorte, su caja es toda */
+        c[0] = c[1] = c[3] = 0;
+        c[2] = w;
+    }
     for (int y = c[1]; y < c[3]; y++) {
         size_t i = (size_t)y * (size_t)w + (size_t)c[0], n = (size_t)(c[2] - c[0]);
         if (gs->clip_mask) memcpy(m->px + i, gs->clip_mask + i, n);
         else memset(m->px + i, 255, n);
     }
+    if (m->fija) c[3] = h;
     memcpy(gs->clip_caja, c, sizeof(c));
     gs->clip_caja_de = m->px;
     gs->clip_mask = m->px;
@@ -3916,13 +4734,21 @@ static bool bp_gstate_clip_para(bp_gstate *gs, bp_path *path, int w, int h) {
 /* Recorte de K0 sobre la máscara propia de gs; con su caja, por bp_rast_clip_caja si aplica (los mismos bytes). */
 static void bp_recortar_mascara(bp_gstate *gs, bp_path *path, bool even_odd, int w, int h, int num_threads) {
     bp_path_asentar(path);
-    if (gs->clip_caja_de == gs->clip_mask &&
-        bp_rast_clip_caja(path, gs->ctm, even_odd, gs->clip_mask, w, h, gs->clip_caja, true) >= 0) {
+    bp_c1_fija *f = gs->clip_owned && gs->clip_grupo && gs->clip_grupo->fija ? &gs->clip_grupo->fija->e : NULL;
+    if (f && f->estado == BP_FIJA_HECHA) {
+        memcpy(gs->clip_caja, f->caja, sizeof(f->caja));
         return;
     }
-    bool caja = gs->clip_caja_de == gs->clip_mask;
-    bp_rast_clip_filas(path, gs->ctm, even_odd, gs->clip_mask, w, h, caja ? gs->clip_caja[1] : 0,
-                       caja ? gs->clip_caja[3] : h, num_threads);
+    if (gs->clip_caja_de != gs->clip_mask ||
+        bp_rast_clip_caja(path, gs->ctm, even_odd, gs->clip_mask, w, h, gs->clip_caja, true) < 0) {
+        bool caja = gs->clip_caja_de == gs->clip_mask;
+        bp_rast_clip_filas(path, gs->ctm, even_odd, gs->clip_mask, w, h, caja ? gs->clip_caja[1] : 0,
+                           caja ? gs->clip_caja[3] : h, num_threads);
+    }
+    if (f && f->estado == BP_FIJA_PENDIENTE) {
+        f->estado = BP_FIJA_HECHA;
+        memcpy(f->caja, gs->clip_caja, sizeof(f->caja));
+    }
 }
 
 typedef struct bp_mc_estado {
@@ -3949,16 +4775,24 @@ static void bp_oc_recortar(const bp_gstate *gs, bp_path *path, bool even_odd, in
     if (bp_puntos_tls) bp_puntos_cortar(bp_puntos_tls);
     const bp_mat ctm = f->ctm;
     f->ctm = gs->ctm;
-    bp_rs_apuntar_debajo(f, path, even_odd, w, h);
-    a70_recorte_aparte(f, w, h);
-    if (bp_gstate_clip_para(f, path, w, h)) bp_recortar_mascara(f, path, even_odd, w, h, num_threads);
+    if (bp_rs_apuntar_debajo(f, path, even_odd, w, h)) {
+        a70_recorte_aparte(f, w, h);
+        if (bp_gstate_clip_para(f, path, even_odd, w, h, num_threads)) bp_recortar_mascara(f, path, even_odd, w, h, num_threads);
+    }
     f->ctm = ctm;
 }
 
 /* Una ruta vacía (también la de un rectángulo que el intérprete descarta por caer fuera de la página) recorta todo. */
 static void bp_apply_pending_clip(bp_gstate *gs, bp_path *path, int pending_clip, int w, int h, int num_threads) {
     if (pending_clip == 0) return;
-    bp_rs_apuntar(gs, path, pending_clip == 2, w, h);
+    double r[4];
+    if (bp_patron_rectangulo(path, gs->ctm, r)) bp_caja_comun(gs->clip_ruta, r);
+    if (bp_ld_pendiente()) {
+        if (bp_puntos_tls) bp_puntos_ante_recorte(bp_puntos_tls, gs);
+        bp_path_asentar(path);
+        if (bp_ld_recortar(gs, path, pending_clip == 2, w, h, bp_mc.oc_mc != 0)) return;
+    }
+    if (!bp_rs_apuntar(gs, path, pending_clip == 2, w, h)) return;
     if (bp_mc.oc_mc != 0 && gs == bp_mc.oc_gs && bp_mc.hondos == 0) bp_oc_recortar(gs, path, pending_clip == 2, w, h, num_threads);
     if (bp_puntos_tls) bp_puntos_ante_recorte(bp_puntos_tls, gs); /* la racha se compone con el recorte de antes */
 #ifdef KRIPTA_A70 /* A70 */
@@ -3982,15 +4816,19 @@ static void bp_apply_pending_clip(bp_gstate *gs, bp_path *path, int pending_clip
             if (cx->lote && bp_c1_abierto(cx->lote, NULL, NULL)) {
                 if (gs->clip_owned && bp_c1_abierto(cx->lote, gs, gs->clip_mask) &&
                     bp_c1_meter_recorte(cx->lote, path, gs->ctm, pending_clip == 2)) {
+                    bp_rs_en_lote(gs, cx->lote);
                     return;
                 }
                 bp_c1_vaciar(cx->lote);
             }
-            if (bp_gstate_clip_para(gs, path, w, h)) {
+            if (bp_gstate_clip_para(gs, path, pending_clip == 2, w, h, num_threads)) {
                 if (!cx->lote) cx->lote = bp_c1_lote_crear();
                 const int *caja = gs->clip_caja_de == gs->clip_mask ? gs->clip_caja : NULL;
-                if (cx->lote && bp_c1_abrir(cx->lote, gs, gs->clip_mask, caja, bp_c1_pagina, cx->surf, cx->nt) &&
+                if (cx->lote && bp_c1_abrir(cx->lote, gs, gs->clip_mask, caja, bp_c1_pagina, bp_c1_entera, cx->surf, cx->nt) &&
                     bp_c1_meter_recorte(cx->lote, path, gs->ctm, pending_clip == 2)) {
+                    if (gs->clip_grupo && gs->clip_grupo->fija && gs->clip_grupo->fija->e.estado != BP_FIJA_ROTA)
+                        bp_c1_sobre_fija(cx->lote, &gs->clip_grupo->fija->e);
+                    bp_rs_en_lote(gs, cx->lote);
                     return;
                 }
                 if (cx->lote) bp_c1_vaciar(cx->lote);
@@ -4000,7 +4838,7 @@ static void bp_apply_pending_clip(bp_gstate *gs, bp_path *path, int pending_clip
         }
     }
 #endif
-    if (bp_gstate_clip_para(gs, path, w, h)) {
+    if (bp_gstate_clip_para(gs, path, pending_clip == 2, w, h, num_threads)) {
         bp_recortar_mascara(gs, path, pending_clip == 2, w, h, num_threads);
     }
 }
@@ -4034,21 +4872,24 @@ static bool bp_next_op_is_ET_cr(const uint8_t **pp, const uint8_t **pend, bp_con
     }
 }
 
+static inline bool bp_texto_subpixel(const bp_mat *tm, const bp_mat *ctm, double font_size) {
+    if (font_size == 0.0) return true;
+    double c = tm->c * ctm->a + tm->d * ctm->c;
+    double d = tm->c * ctm->b + tm->d * ctm->d;
+    return (c * c + d * d) * (font_size * font_size) < BP_KF_ALTO_MINIMO * BP_KF_ALTO_MINIMO;
+}
+
 static inline bool bp_text_is_subpixel(const bp_gstate *gs) {
     if (gs->t3_font) return false; /* un CharProc puede pintar fuera del cuerpo nominal */
     if (gs->render_mode >= 4) return false; /* aunque no se vea, recorta */
     /* Un cuerpo negativo invierte ambos ejes al dibujar los glifos (ISO 32000-1, 9.4.4). */
     if (gs->render_mode >= 4) return false; /* aunque no deje tinta, recorta lo que sigue a su ET (9.3.6) */
-    if (gs->font_size == 0.0) return true;
-    double c = gs->tm.c * gs->ctm.a + gs->tm.d * gs->ctm.c;
-    double d = gs->tm.c * gs->ctm.b + gs->tm.d * gs->ctm.d;
-    return (c * c + d * d) * (gs->font_size * gs->font_size) < BP_KF_ALTO_MINIMO * BP_KF_ALTO_MINIMO;
+    return bp_texto_subpixel(&gs->tm, &gs->ctm, gs->font_size);
 }
 
 static void bp_t3_show(bp_doc *doc, bp_gstate *gs, const bp_relleno_ctx *rel, const uint8_t *bytes, size_t len, bp_surface *surf);
 /* Estado con que arranca el próximo intérprete (lo consume y lo borra), y anchura d0/d1 del CharProc en curso. */
 static _Thread_local double *bp_t3_ancho;
-static _Thread_local bool bp_t3_sin_color; /* tras d1, el glifo se pinta con el color del texto (9.6.5) */
 static void bp_t3_tf(bp_doc *doc, bp_arena *arena, bp_gstate *gs, const bp_val *fdict,
                      const bp_val *resources, int depth);
 
@@ -4104,6 +4945,8 @@ static void bp_skip_inline_image(const uint8_t **pp, const uint8_t **pend, bp_co
     *pend = end;
 }
 
+#include "kripta_imagen_borde.inc"
+
 /* Pinta un XObject imagen (o una imagen en línea) como Do: con recorte o máscara suave, en una superficie
  * aparte que luego se compone; si no, directamente. Una ImageMask pinta con el color de relleno.
  * Devuelve qué máscara de la imagen se usó. Si la hay, se omite la del estado gráfico, también
@@ -4113,17 +4956,26 @@ static bp_mascara_imagen bp_pintar_imagen(bp_doc *doc, bp_arena *arena, bp_func_
                              int depth, bp_mat base_ctm, bp_res_cache *rc) {
     bp_val xobj_cs;
     xobj = bp_objeto_con_defecto(doc, arena, fc, resources, xobj, &xobj_cs);
-    bp_rs_ante_imagen(gs);
     const bp_val *im = gs->fill_cs == BP_CS_PATTERN && gs->fill_pat_name[0] ?
                        bp_dict_get_resolved(doc, arena, xobj->u.stream.dict, "ImageMask") : NULL;
     bool patron = im && im->type == BP_VAL_BOOL && im->u.b;
     bp_mascara_imagen mascara = BP_IM_SIN_MASCARA;
+    const bool opaca = gs->fill_alpha >= 1.0f && gs->bm == BP_BM_NORMAL && !gs->smask_dict;
+    /* antes de mirar si se ve: en una ventana en la que no cae, lo de después tiene que salir como en la página */
+    if (!opaca || !bp_mat_de_cuartos(gs->ctm)) bp_tiras_olvidar(&fc->tiras);
+    bp_ib_borde borde = {0};
+    const bool suave = bp_ib_empezar(doc, arena, gs, xobj, surf, &borde);
+    if (borde.vacio) return mascara;
+    if (!suave) bp_rs_ante_imagen(gs);
+    const bp_mat ctm = opaca && !suave ? bp_imagen_fina(doc, arena, xobj, gs->ctm, &fc->tiras) : gs->ctm;
     int caja[4];
-    if (patron || gs->clip_mask || gs->smask_dict) {
+    if (suave) {
+        memcpy(caja, borde.caja, sizeof(caja));
+    } else if (patron || gs->clip_mask || gs->smask_dict) {
         bp_path cuadro;
         bp_path_init(&cuadro);
         bp_path_rect(&cuadro, 0.0, 0.0, 1.0, 1.0);
-        bp_caja_ruta(&cuadro, gs->ctm, surf->w, surf->h, caja);
+        bp_caja_ruta(&cuadro, ctm, surf->w, surf->h, caja);
         bp_path_free(&cuadro);
         /* fuera de la caja del recorte no se vería: un trozo de una imagen grande cuesta lo que el trozo */
         if (gs->clip_mask && gs->clip_caja_de == gs->clip_mask) {
@@ -4139,21 +4991,25 @@ static bp_mascara_imagen bp_pintar_imagen(bp_doc *doc, bp_arena *arena, bp_func_
         float *irgba = (float *)malloc(npx * 4u * sizeof(float));
         if (!irgba) return BP_IM_SIN_MASCARA;
         static const float transparente[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-        bp_caja_poner(irgba, npx, surf->w, caja, transparente);
+        bp_caja_poner(irgba, npx, surf->w, caja, transparente, num_threads);
         bp_surface isurf = {surf->w, surf->h, irgba, false, NULL, surf->muestras};
-        bp_render_image_xobject_fill(doc, arena, xobj, gs->ctm, 1.0f, BP_BM_NORMAL, &isurf, num_threads, gs->fill_rgb, NULL,
-                                     caja);
+        bp_render_image_xobject_fill(doc, arena, xobj, ctm, 1.0f, BP_BM_NORMAL, &isurf, num_threads, gs->fill_rgb, NULL,
+                                     caja, borde.dentro);
         bp_patron_mascara(doc, arena, rc, fc, resources, gs, base_ctm, irgba, caja, surf, num_threads, depth);
         free(irgba);
+    } else if (gs->clip_mask && !gs->smask_dict && surf->rgba && gs->fill_alpha > 1e-7f) {
+        const bp_capa capa = {gs->clip_mask, gs->fill_alpha, gs->bm};
+        bp_render_image_xobject_capa(doc, arena, xobj, ctm, &capa, surf, num_threads, gs->fill_rgb, &mascara, caja,
+                                     borde.dentro);
     } else if (gs->clip_mask || gs->smask_dict) {
         size_t npx = (size_t)surf->w * (size_t)surf->h;
         float *irgba = (float *)malloc(npx * 4u * sizeof(float));
         if (irgba) {
             static const float transparente[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-            bp_caja_poner(irgba, npx, surf->w, caja, transparente);
+            bp_caja_poner(irgba, npx, surf->w, caja, transparente, num_threads);
             bp_surface isurf = {surf->w, surf->h, irgba, false, NULL, surf->muestras};
-            bp_render_image_xobject_fill(doc, arena, xobj, gs->ctm, 1.0f, BP_BM_NORMAL, &isurf, num_threads,
-                                         gs->fill_rgb, &mascara, caja);
+            bp_render_image_xobject_fill(doc, arena, xobj, ctm, 1.0f, BP_BM_NORMAL, &isurf, num_threads,
+                                         gs->fill_rgb, &mascara, caja, borde.dentro);
             float *propia;
             const bp_val *dic = mascara ? NULL : gs->smask_dict;
             const float *lum = bp_mascara_suave(doc, arena, fc, dic, gs->smask_ctm, resources, gs->clip_mask, surf,
@@ -4163,9 +5019,10 @@ static bp_mascara_imagen bp_pintar_imagen(bp_doc *doc, bp_arena *arena, bp_func_
             free(irgba);
         }
     } else {
-        bp_render_image_xobject_fill(doc, arena, xobj, gs->ctm, gs->fill_alpha, gs->bm, surf, num_threads,
-                                     gs->fill_rgb, &mascara, NULL);
+        bp_render_image_xobject_fill(doc, arena, xobj, ctm, gs->fill_alpha, gs->bm, surf, num_threads,
+                                     gs->fill_rgb, &mascara, suave ? caja : NULL, borde.dentro);
     }
+    if (suave) bp_rs_patron_acabar();
     return mascara;
 }
 
@@ -4270,6 +5127,7 @@ enum { BP_GS_HONDOS_MAX = 1024 };
 typedef struct bp_gs_hondos {
     bp_gstate *v;
     int n, cap, mascaras;
+    int nivel; /* con alguno, el nivel de la pila que comparten */
     uint64_t sobran;
     unsigned cierres; /* bp_mc.cierres al abrir el primero */
 } bp_gs_hondos;
@@ -4288,7 +5146,7 @@ static void bp_gs_hondos_podar(bp_gs_hondos *h) {
     h->mascaras = 0;
     h->sobran = 0;
     bp_mc.hondos = 0;
-    bp_rs_podar();
+    bp_rs_podar(h->nivel);
 }
 
 static void bp_gs_hondos_q(bp_gs_hondos *h, bp_gstate *gs) {
@@ -4331,21 +5189,45 @@ static bool bp_gs_hondos_Q(bp_gs_hondos *h, bp_gstate *gs) {
     return true;
 }
 
+/* ¿Cabe otro q en la pila? Desde BP_MAX_GSTATE, con no más de otros tantos recortes propios, que son máscaras enteras. */
+static bool bp_gs_cabe(const bp_gstate *pila, int tope, int niveles) {
+    if (tope + 1 < BP_MAX_GSTATE) return true;
+    if (tope + 1 >= niveles) return false;
+    int n = 0;
+    if (pila[tope].clip_owned) {
+        for (int i = BP_MAX_GSTATE - 1; i <= tope; i++) n += pila[i].clip_owned;
+    }
+    return n <= BP_MAX_GSTATE;
+}
+
+/* q, con una pila de tantos niveles. */
+static inline void bp_gs_q(bp_gstate *pila, int *tope, int niveles, bp_gs_hondos *h) {
+    const bool hay = h->n > 0 || h->sobran > 0;
+    if (hay || !bp_gs_cabe(pila, *tope, niveles)) {
+        if (!hay) h->nivel = *tope;
+        bp_gs_hondos_q(h, &pila[*tope]);
+        return;
+    }
+    pila[*tope + 1] = pila[*tope];
+    pila[++*tope].clip_owned = false;
+    pila[*tope].aplazado_suyo = false;
+}
+
 static void bp_gs_hondos_liberar(bp_gs_hondos *h) {
     while (h->n > 0) bp_gstate_clip_soltar(&h->v[--h->n]);
     free(h->v);
     h->v = NULL;
 }
 
-/* Tolerancia (BP_APLANADO_PX) y vista de las curvas del contenido con el estado gs en la superficie surf: la de surf
+/* Tolerancia (BP_APLANADO_PX) y, con surf, vista de las curvas del contenido con el estado gs en la superficie surf: la de surf
  * ampliada 2 px por el antialias más lo que el trazo puede sobresalir de la ruta (media anchura por el límite de
- * inglete, o 1,5 por las puntas cuadradas). Con guiones no hay vista: la longitud de lo que cae fuera mueve los guiones
+ * inglete, o 1,5 por las puntas cuadradas). Con guiones, con todos los vértices: la longitud de lo que cae fuera mueve los guiones
  * de dentro. */
 static double bp_curva_parametros(const bp_gstate *gs, const bp_surface *surf, double px, bool *con_vista, bp_vista *v) {
-    *con_vista = surf && gs->dash_len <= 0;
+    *con_vista = surf != NULL;
     if (*con_vista) {
-        double m = 2.0 + 0.5 * fabs(gs->line_width) * bp_mat_norma(gs->ctm) * fmax(gs->miter_limit, 1.5);
-        *v = (bp_vista){gs->ctm, -m, -m, (double)surf->w + m, (double)surf->h + m};
+        const double trazo = 0.5 * fabs(gs->line_width) * bp_mat_norma(gs->ctm) * fmax(gs->miter_limit, 1.5), m = 2.0 + trazo;
+        *v = (bp_vista){gs->ctm, -m, -m, (double)surf->w + m, (double)surf->h + m, trazo, gs->dash_len > 0};
     }
     return bp_aplanado(gs->ctm, px);
 }
@@ -4380,10 +5262,34 @@ static bool bp_curva_anotar(bp_path *path, const bp_gstate *gs, const bp_surface
     return true;
 }
 
+/* ¿Pasa por la página entera la curva de path que va por x e y desde el punto actual, y no se ve entera en la ventana? Ahí saldrá
+ * resumida en su cuerda, que puede hacer pasar el trayecto por un rectángulo. */
+static bool bp_curva_en_pagina(const bp_path *path, const bp_gstate *gs, const bp_surface *surf, const double x[3], const double y[3]) {
+    const double *e = bp_c1_entera;
+    if (!(e[0] < e[2] && e[1] < e[3]) || !surf || !path->has_cur) return false;
+    bp_pt p[4];
+    bp_mat_apply(gs->ctm, path->cur_x, path->cur_y, &p[0].x, &p[0].y);
+    for (int i = 0; i < 3; i++) bp_mat_apply(gs->ctm, x[i], y[i], &p[i + 1].x, &p[i + 1].y);
+    bool dentro = true;
+    for (int i = 0; i < 4; i++) dentro = dentro && p[i].x >= 0.0 && p[i].x <= surf->w && p[i].y >= 0.0 && p[i].y <= surf->h;
+    for (int k = 0; !dentro && k <= 32; k++) {
+        const double t = k / 32.0, s = 1.0 - t, a = s * s * s, b = 3.0 * s * s * t, c = 3.0 * s * t * t, d = t * t * t;
+        const double px = a * p[0].x + b * p[1].x + c * p[2].x + d * p[3].x, py = a * p[0].y + b * p[1].y + c * p[2].y + d * p[3].y;
+        if (px > e[0] && px < e[2] && py > e[1] && py < e[3]) return true;
+    }
+    return false;
+}
+
 /* Bézier del contenido (c, v, y) en la ruta, con la CTM de gs y para la superficie surf: tolerancia BP_APLANADO_PX,
  * o BP_APLANADO_PX_HOLGADO si la ruta ya tiene BP_RUTA_PUNTOS_FINOS puntos. */
 static void bp_contenido_cubica(bp_path *path, const bp_gstate *gs, const bp_surface *surf, double x1, double y1,
                                 double x2, double y2, double x3, double y3) {
+    if (!path->curva_fuera) path->curva_fuera = bp_curva_en_pagina(path, gs, surf, (const double[3]){x1, x2, x3}, (const double[3]){y1, y2, y3});
+    if (!path->ondula) {
+        const bp_mat *m = &gs->ctm;
+        const double a = m->b * path->cur_x + m->d * path->cur_y, b = m->b * x1 + m->d * y1, c = m->b * x2 + m->d * y2, d = m->b * x3 + m->d * y3;
+        path->ondula = !((a <= b && b <= c && c <= d) || (a >= b && b >= c && c >= d));
+    }
     if (bp_curva_anotar(path, gs, surf, x1, y1, x2, y2, x3, y3)) return;
     bool con_vista;
     bp_vista v;
@@ -4410,6 +5316,42 @@ typedef struct bp_guiones_fuente {
     const bp_val *array;
 } bp_guiones_fuente;
 
+/* Los de toda la página: un formulario que se dibuja miles de veces lee el suyo en cada una. */
+typedef struct bp_guiones_nota {
+    struct bp_guiones_nota *sig;
+    const bp_guiones_largo *g;
+    bp_val *const *lista; /* la lista de donde salió, que no cambia de sitio, o NULL si es de `d` */
+    uint64_t huella;      /* de sus longitudes, si es de `d` */
+} bp_guiones_nota;
+typedef struct bp_guiones_pagina {
+    unsigned n, cubos; /* una potencia de dos */
+    bp_guiones_nota **cubo;
+    bp_guiones_nota *pocos[16];
+} bp_guiones_pagina;
+
+static bp_guiones_nota **bp_guiones_cubo(const bp_guiones_pagina *t, const bp_guiones_nota *a) {
+    const uint64_t h = (a->lista ? (uint64_t)(uintptr_t)a->lista : a->huella) * 0x9E3779B97F4A7C15ull;
+    return &t->cubo[(h >> 32) & (t->cubos - 1u)];
+}
+
+/* Cuatro veces más cubos cuando hay dos notas en cada uno. Sin memoria, se queda como está. */
+static void bp_guiones_crecer(bp_arena *arena, bp_guiones_pagina *t) {
+    if (t->n < 2u * t->cubos || t->cubos >= 1u << 24) return;
+    bp_guiones_pagina m = {t->n, 4u * t->cubos, NULL, {NULL}};
+    if (!(m.cubo = (bp_guiones_nota **)bp_arena_alloc(arena, m.cubos * sizeof(*m.cubo)))) return;
+    memset(m.cubo, 0, m.cubos * sizeof(*m.cubo));
+    for (unsigned i = 0; i < t->cubos; i++) {
+        for (bp_guiones_nota *q = t->cubo[i], *sig; q; q = sig) {
+            bp_guiones_nota **c = bp_guiones_cubo(&m, q);
+            sig = q->sig;
+            q->sig = *c;
+            *c = q;
+        }
+    }
+    t->cubo = m.cubo;
+    t->cubos = m.cubos;
+}
+
 static double bp_guiones_leer(const bp_guiones_fuente *f, int k) {
     const double v = f->ops ? (f->ops[k].kind == TOK_NUM ? f->ops[k].u.num : 0.0)
                             : bp_val_num(bp_resolve(f->doc, f->arena, f->array->u.arr.items[k]), 0.0);
@@ -4434,6 +5376,58 @@ static int bp_guiones_vuelta(const bp_guiones_fuente *f, size_t n) {
     return 0;
 }
 
+/* ¿Son de g las n longitudes de f? */
+static bool bp_guiones_iguales(const bp_guiones_largo *g, const bp_guiones_fuente *f, size_t n) {
+    if ((size_t)g->n != n * (1 + (n & 1))) return false;
+    double suma = 0.0;
+    size_t k = 0;
+    while (k < n && g->suma[k] == suma) suma += bp_guiones_leer(f, (int)k++);
+    return k == n && g->suma[n] == suma;
+}
+
+/* Las n longitudes de f preparadas para trazar, o NULL sin memoria o si no se pueden sumar. Quedan en la arena una sola vez. */
+static const bp_guiones_largo *bp_guiones_preparar(const bp_guiones_fuente *f, size_t n) {
+    bp_guiones_pagina *t = f->arena->guiones;
+    if (!t && (t = (bp_guiones_pagina *)bp_arena_alloc(f->arena, sizeof(*t)))) {
+        memset(t, 0, sizeof(*t));
+        t->cubos = sizeof(t->pocos) / sizeof(t->pocos[0]);
+        t->cubo = t->pocos;
+        f->arena->guiones = t;
+    }
+    bp_guiones_nota a = {.lista = f->array ? f->array->u.arr.items : NULL, .huella = n};
+    for (size_t k = 0; !a.lista && k < n; k++) {
+        const double l = bp_guiones_leer(f, (int)k);
+        uint64_t b;
+        memcpy(&b, &l, sizeof(b));
+        a.huella = (a.huella ^ b) * 0x9E3779B97F4A7C15ull;
+        a.huella ^= a.huella >> 29;
+    }
+    for (const bp_guiones_nota *q = t ? *bp_guiones_cubo(t, &a) : NULL; q; q = q->sig)
+        if (q->lista == a.lista && q->huella == a.huella && (a.lista || bp_guiones_iguales(q->g, f, n))) return q->g;
+    const size_t tramos = n * (1 + (n & 1));
+    bp_guiones_largo *v = (bp_guiones_largo *)bp_arena_alloc(f->arena, sizeof(*v));
+    double *m = (double *)bp_arena_alloc(f->arena, 2u * (tramos + 1u) * sizeof(double));
+    if (!v || !m) return NULL;
+    *v = (bp_guiones_largo){(int)tramos, m, m + tramos + 1u};
+    m[0] = v->tinta[0] = 0.0;
+    for (size_t k = 0; k < tramos; k++) {
+        const double l = bp_guiones_leer(f, (int)(k < n ? k : k - n));
+        v->suma[k + 1] = v->suma[k] + l;
+        v->tinta[k + 1] = v->tinta[k] + ((k & 1) == 0 ? l : 0.0);
+    }
+    bp_guiones_nota *nota = t ? (bp_guiones_nota *)bp_arena_alloc(f->arena, sizeof(*nota)) : NULL;
+    if (nota) {
+        bp_guiones_crecer(f->arena, t);
+        bp_guiones_nota **cubo = bp_guiones_cubo(t, &a);
+        a.sig = *cubo;
+        a.g = v;
+        *nota = a;
+        *cubo = nota;
+        t->n++;
+    }
+    return v;
+}
+
 /* Pone en gs las n longitudes de f, más de BP_GUIONES_CORTO. Si repiten un patrón corto, son ese: quien llama copia las
  * primeras en dash_arr. */
 static void bp_guiones_largos(bp_res_cache *rc, bp_gstate *gs, const bp_guiones_fuente *f, size_t n, const bp_val *origen) {
@@ -4452,26 +5446,13 @@ static void bp_guiones_largos(bp_res_cache *rc, bp_gstate *gs, const bp_guiones_
         if (c->origen[i] == origen) g = c->g[i];
     }
     for (int i = 0; i < BP_GUIONES_VISTOS && !g; i++) {
-        const bp_guiones_largo *v = c->g[i];
-        if (!v || (size_t)v->n != tramos) continue;
-        double suma = 0.0;
-        size_t k = 0;
-        while (k < n && v->suma[k] == suma) suma += bp_guiones_leer(f, (int)k++);
-        if (k == n && v->suma[n] == suma) g = v;
+        if (c->g[i] && bp_guiones_iguales(c->g[i], f, n)) g = c->g[i];
     }
     if (!g) {
         if (tramos > (size_t)(BP_GUIONES_MAX - c->usados)) return;
-        bp_guiones_largo *v = (bp_guiones_largo *)bp_arena_alloc(f->arena, sizeof(*v));
-        double *m = (double *)bp_arena_alloc(f->arena, 2u * (tramos + 1u) * sizeof(double));
-        if (!v || !m) return;
+        const bp_guiones_largo *v = bp_guiones_preparar(f, n);
+        if (!v) return;
         c->usados += (int)tramos;
-        *v = (bp_guiones_largo){(int)tramos, m, m + tramos + 1u};
-        m[0] = v->tinta[0] = 0.0;
-        for (size_t k = 0; k < tramos; k++) {
-            const double l = bp_guiones_leer(f, (int)(k < n ? k : k - n));
-            v->suma[k + 1] = v->suma[k] + l;
-            v->tinta[k + 1] = v->tinta[k] + ((k & 1) == 0 ? l : 0.0);
-        }
         if (!bp_finito(v->suma[tramos])) return;
         c->g[c->turno] = g = v;
         c->origen[c->turno] = origen;
@@ -4515,6 +5496,33 @@ static inline __attribute__((always_inline)) void bp_cerrar_trayecto(bp_gstate *
         *pending_clip = 0;
     }
     bp_path_reset(path);
+}
+
+/* El Do del formulario xobj con el estado gs, por su textura o su superficie. */
+static void bp_do_formulario(bp_doc *doc, bp_arena *arena, bp_func_cache *fc, const bp_val *xobj, const bp_val *resources, const bp_gstate *gs,
+                             bp_mat base_ctm, bool hoja, bp_surface *surf, int num_threads, int depth) {
+    if (bp_vt_fuera(doc, arena, xobj, resources, gs, hoja, surf)) return;
+    bp_rs_ante(gs);
+    float *propia = NULL;
+    const float *lum = NULL;
+    if (gs->smask_dict) {
+        /* La composición del formulario solo lee la máscara en su caja. */
+        int caja[4];
+        bp_caja_formulario(doc, arena, xobj, gs->ctm, surf->w, surf->h, caja);
+        lum = bp_mascara_suave(doc, arena, fc, gs->smask_dict, gs->smask_ctm, resources, NULL, surf, caja, num_threads, depth, &propia);
+    }
+    const bp_her_quien quien = {gs, resources, base_ctm, 0, hoja};
+    bp_her_do = &quien;
+    bp_render_form_xobject(doc, arena, xobj, resources, gs->ctm, lum, gs->clip_mask, gs->fill_alpha, gs->bm, surf, num_threads, depth);
+    free(propia);
+}
+
+/* Antes de cada operador: entre dos tiras de una figura solo van los de colocar la imagen. Con cualquier otro, o con un Q que puede
+ * deshacer un recorte, no se sabe si lo que pintó la anterior sigue a la vista. */
+static inline void bp_tiras_op(bp_tiras *t, uint32_t op) {
+    if (op == BP_OP1('q')) t->nivel++;
+    else if (op == BP_OP1('Q') && t->nivel > 0) t->nivel--;
+    else if (op != BP_OP2('c', 'm') && op != BP_OP2('D', 'o') && op != BP_OP2('g', 's') && op != BP_OP2('B', 'I')) bp_tiras_olvidar(t);
 }
 
 /* Cold operator handler (kept out-of-line so hot interpreter loop keeps locals in registers).
@@ -4580,13 +5588,14 @@ static bp_mascara_imagen bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_ca
         break;
     case BP_OP2('f', '*'):
         if (gs->fill_alpha > 1e-7f || gs->fill_cs == BP_CS_PATTERN) {
+            bp_jt_rellenar(*pending_clip_io);
             bp_paint_fill(doc, arena, rc, fc, resources, gs, path, true, base_ctm, surf, num_threads, depth);
         }
         bp_cerrar_trayecto(gs, path, pending_clip_io, surf, num_threads);
         break;
     case BP_OP1('s'):
-        bp_path_close(path);
-        if (gs->stroke_alpha > 1e-7f) {
+        if (!path->oculta) bp_path_close(path);
+        if (gs->stroke_alpha > 1e-7f && !bp_ld_trazo(gs, path, surf, num_threads, depth)) {
             bp_trazo_color(doc, arena, rc, fc, resources, gs, path, &base_ctm, surf, num_threads, depth);
         }
         bp_cerrar_trayecto(gs, path, pending_clip_io, surf, num_threads);
@@ -4600,12 +5609,12 @@ static bp_mascara_imagen bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_ca
         bp_cerrar_trayecto(gs, path, pending_clip_io, surf, num_threads);
         break;
     case BP_OP1('b'):
-        bp_path_close(path);
+        if (!path->oculta) bp_path_close(path);
         bp_relleno_trazo(doc, arena, rc, fc, resources, gs, path, false, base_ctm, surf, num_threads, depth);
         bp_cerrar_trayecto(gs, path, pending_clip_io, surf, num_threads);
         break;
     case BP_OP2('b', '*'):
-        bp_path_close(path);
+        if (!path->oculta) bp_path_close(path);
         bp_relleno_trazo(doc, arena, rc, fc, resources, gs, path, true, base_ctm, surf, num_threads, depth);
         bp_cerrar_trayecto(gs, path, pending_clip_io, surf, num_threads);
         break;
@@ -4736,7 +5745,7 @@ static bp_mascara_imagen bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_ca
                     if (bp_val_is_name(v, "None")) {
                         gs->smask_dict = NULL;
                     } else if (v->type == BP_VAL_DICT) {
-                        gs->smask_dict = v;
+                        gs->smask_dict = bp_gs_mascara(arena, fc, gsd, v);
                         gs->smask_ctm = gs->ctm;
                     }
                 }
@@ -4843,10 +5852,15 @@ static bp_mascara_imagen bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_ca
             bp_val sh_cs;
             const bp_val *sh_val = bp_objeto_con_defecto(
                 doc, arena, fc, resources, bp_res_lookup(rc, doc, arena, resources, "Shading", bp_op_name(tb, &ops[n_ops - 1])), &sh_cs);
+            bp_ld_mano mano;
+            const int toda[4] = {0, 0, surf->w, surf->h};
+            const bool a_mano = bp_ld_mano_empezar(&mano, gs, surf, depth, toda);
+            if (!a_mano) bp_ld_leer(surf, depth);
             bp_rs_ante_sombreado(gs);
             bp_render_shading(doc, arena, fc, sh_val, resources, gs->ctm, gs->smask_ctm,
-                              gs->smask_dict, gs->clip_mask, gs->fill_alpha, gs->bm,
-                              surf, num_threads, depth);
+                              gs->smask_dict, gs->clip_mask, gs->clip_caja_de == gs->clip_mask ? gs->clip_caja : NULL,
+                              gs->fill_alpha, gs->bm, surf, num_threads, depth);
+            if (a_mano) bp_ld_mano_acabar(&mano);
         }
         break;
     case BP_OP2('D', 'o'):
@@ -4858,15 +5872,40 @@ static bp_mascara_imagen bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_ca
             }
             if (xobj && xobj->type == BP_VAL_STREAM) {
                 bp_val *sub = bp_dict_get_resolved(doc, arena, xobj->u.stream.dict, "Subtype");
+                bp_mascara_imagen guardada = BP_IM_SIN_MASCARA;
+                if (!bp_val_is_name(sub, "Image")) bp_tiras_olvidar(&fc->tiras);
+                if (bp_val_is_name(sub, "Image") &&
+                    bp_ld_imagen(doc, arena, fc, resources, gs, xobj, surf, num_threads, depth, base_ctm, rc, &guardada)) return guardada;
+                const bool hoja = bp_val_is_name(sub, "Form") && bp_form_hoja_directa(doc, arena, xobj, gs, surf);
+                bp_ld_mano mano;
+                int zona[4] = {0, 0, 0, 0};
+                if (bp_val_is_name(sub, "Form")) bp_caja_formulario(doc, arena, xobj, gs->ctm, surf->w, surf->h, zona);
+                /* un formulario no se guarda con un recorte aplazado */
+                if (gs->aplazado && bp_val_is_name(sub, "Form") && bp_ld_mano_empezar(&mano, gs, surf, depth, zona)) {
+                    if (hoja || !bp_form_en_sitio(doc, arena, xobj, resources, gs, base_ctm, surf, num_threads, depth))
+                        bp_do_formulario(doc, arena, fc, xobj, resources, gs, base_ctm, hoja, surf, num_threads, depth);
+                    bp_ld_mano_acabar(&mano);
+                    break;
+                }
+                bp_ld_sin_aplazar(gs, surf, depth);
+                if (!hoja && bp_val_is_name(sub, "Form") &&
+                    bp_form_en_sitio(doc, arena, xobj, resources, gs, base_ctm, surf, num_threads, depth)) {
+                    break;
+                }
 #if defined(KRIPTA_B1) || defined(KRIPTA_GU1)
                 /* LD1: con el lienzo pendiente, un formulario va a la lista de dibujo si se puede (o K0 no
                  * pinta nada); si no, y con una imagen, antes se vacía el lienzo. */
+                if (bp_val_is_name(sub, "Form")) bp_ld_reabrir_formulario(gs, surf, depth, zona);
                 bp_bg1_lienzo *ld = bp_bg1_activo(surf, depth);
                 if (ld) {
                     if (bp_val_is_name(sub, "Form") &&
-                        (!bp_form_bbox_screen_bounds(doc, arena, xobj->u.stream.dict, gs->ctm, surf->w, surf->h,
-                                                     NULL, NULL, NULL, NULL) ||
-                         bp_ld_meter_formulario(ld, doc, arena, fc, xobj, resources, base_ctm, gs, num_threads, depth))) {
+                        (bp_vt_fuera(doc, arena, xobj, resources, gs, hoja, surf) ||
+                         bp_ld_meter_formulario(ld, doc, arena, fc, xobj, resources, base_ctm, gs, hoja, num_threads, depth))) {
+                        break;
+                    }
+                    if (bp_val_is_name(sub, "Form") && bp_ld_mano_empezar(&mano, gs, surf, depth, zona)) {
+                        bp_do_formulario(doc, arena, fc, xobj, resources, gs, base_ctm, hoja, surf, num_threads, depth);
+                        bp_ld_mano_acabar(&mano);
                         break;
                     }
                     bp_bg1_vaciar(ld, false);
@@ -4876,25 +5915,7 @@ static bp_mascara_imagen bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_ca
                 if (bp_val_is_name(sub, "Image")) {
                     return bp_pintar_imagen(doc, arena, fc, resources, gs, xobj, surf, num_threads, depth, base_ctm, rc);
                 } else if (bp_val_is_name(sub, "Form")) {
-                    if (bp_form_bbox_screen_bounds(doc, arena, xobj->u.stream.dict, gs->ctm,
-                                                   surf->w, surf->h, NULL, NULL, NULL, NULL)) {
-                        bp_rs_ante(gs);
-                        float *propia = NULL;
-                        const float *lum = NULL;
-                        if (gs->smask_dict) {
-                            /* La composición del formulario solo lee la máscara en su caja. */
-                            int caja[4];
-                            bp_caja_formulario(doc, arena, xobj, gs->ctm, surf->w, surf->h, caja);
-                            lum = bp_mascara_suave(doc, arena, fc, gs->smask_dict, gs->smask_ctm, resources, NULL, surf,
-                                                   caja, num_threads, depth, &propia);
-                        }
-                        const bp_her_quien quien = {gs, resources, base_ctm, 0};
-                        bp_her_do = &quien;
-                        bp_render_form_xobject(doc, arena, xobj, resources, gs->ctm,
-                                               lum, gs->clip_mask, gs->fill_alpha, gs->bm,
-                                               surf, num_threads, depth);
-                        free(propia);
-                    }
+                    bp_do_formulario(doc, arena, fc, xobj, resources, gs, base_ctm, hoja, surf, num_threads, depth);
                 }
             }
         }
@@ -4940,8 +5961,28 @@ typedef struct bp_rect_batch {
     int8_t *recorridos; /* de cada caja, en el espacio de usuario: bp_recorrido */
     int rec_cap;
     double exacta[4];  /* la primera caja, sin redondear, en el espacio de usuario: x y w h */
+    double fin_x, fin_y; /* el punto actual que deja la última: el primero de los suyos, sin redondear */
     bool mixto;        /* hay cajas de los dos sentidos: con la regla no nula, su unión no es el relleno */
+    bool ventana;      /* se pinta una ventana: van en f32, con el redondeo que tendrían en la página entera, vt (bp_vt_entera) */
+    bool vt_exactas;   /* en ella ya irían sin redondear */
+    int vt[4];
 } bp_rect_batch;
+
+static inline void bp_rect_batch_iniciar(bp_rect_batch *rb, const bp_surface *surf) {
+    rb->surf_h = surf->h;
+    rb->ventana = rb->use_f32 = bp_vt_entera(surf, rb->vt);
+}
+
+/* La caja, en píxeles de la ventana, tal como se guarda con la página entera: una que se sale mucho va sin redondear, y desde ella
+ * todas (bp_rect_batch_push). El recorte de una columna de píxeles depende de ese redondeo. */
+static void bp_rect_batch_ventana(bp_rect_batch *rb, float c[4]) {
+    const float dx = (float)rb->vt[0], dy = (float)rb->vt[1];
+    const float p[4] = {c[0] - dx, c[1] - dy, c[2] - dx, c[3] - dy};
+    if (p[3] < -64.0f || p[1] > (float)rb->vt[3] + 64.0f) return;
+    if (p[0] < -63.0f || p[1] < -63.0f || p[2] > 4030.0f || p[3] > 4030.0f) rb->vt_exactas = true;
+    if (rb->vt_exactas) return;
+    for (int i = 0; i < 4; i++) c[i] = floorf(p[i] * BP_RB_SCALE + 0.5f) * BP_RB_INV_SCALE + ((i & 1) ? dy : dx);
+}
 
 /* Los rectángulos del lote si ninguno es degenerado; 0 si hay alguno, porque entonces el trazo va a K0. */
 static inline int bp_rect_batch_sin_puntos(const bp_rect_batch *rb) {
@@ -4994,6 +6035,14 @@ static void bp_rect_batch_push(bp_rect_batch *rb, float x0, float y0, float x1, 
         if (!ns) return;
         rb->recorridos = ns;
         rb->rec_cap = ncap;
+    }
+    if (rb->ventana) {
+        float c[4] = {x0, y0, x1, y1};
+        bp_rect_batch_ventana(rb, c);
+        x0 = c[0];
+        y0 = c[1];
+        x1 = c[2];
+        y1 = c[3];
     }
     if (rb->surf_h > 0 && (y1 < -64.0f || y0 > (float)rb->surf_h + 64.0f)) {
         return;
@@ -5100,13 +6149,102 @@ static inline bool bp_rect_batch_admite(bp_rect_batch *rb, const bp_mat *ctm) {
     return memcmp(&rb->ctm, ctm, sizeof(bp_mat)) == 0;
 }
 
-/* La primera caja del lote, antes de meterla. */
-static inline void bp_rect_batch_exacta(bp_rect_batch *rb, double x, double y, double w, double h) {
+static void bp_rect_batch_flush_to_path(bp_rect_batch *rb, bp_path *path);
+/* Se ha acabado un trayecto que no estaba en path, sin bp_path_reset: lo que faltara era suyo, no del siguiente. */
+static inline void bp_path_sin_cajas(bp_path *path) {
+    path->falta = false;
+    if (path->faltan_cajas == 0) return;
+    path->faltan_cajas = 0;
+    path->cajas_sin_ver = 0;
+    path->caja_cierra = false;
+}
+/* La caja [dx0, dx1] x [dy0, dy1], en píxeles, no se ve en surf ni con su margen: no se añade al trazado. Si en la superficie entera
+ * (bp_c1_entera) sí se añadiría, se apunta: allí tiene un subtrayecto más (bp_c1_admite). u es la caja como la escribe el contenido, con
+ * ese recorrido: la matriz se compara aparte, y con margen (bp_rs_misma_matriz). */
+static inline bool bp_caja_sin_ver(bp_path *path, const bp_surface *surf, double dx0, double dy0, double dx1, double dy1, double pad,
+                                   const double u[4], int recorrido) {
+    if (!(dx1 < -pad || dx0 > (double)surf->w + pad || dy1 < -pad || dy0 > (double)surf->h + pad)) return false;
+    path->falta = true;
+    const double *e = bp_c1_entera;
+    if (e[0] < e[2] && e[1] < e[3] && dx1 >= e[0] - pad && dx0 <= e[2] + pad && dy1 >= e[1] - pad && dy0 <= e[3] + pad) {
+        const bool menuda = dx1 - dx0 <= 2.0 && dy1 - dy0 <= 2.0;
+        path->caja_cierra = !path->faltan_cajas && path->pt_len == 0 &&
+                            (menuda ? dx1 > e[0] && dx0 < e[2] && dy1 > e[1] && dy0 < e[3] : bp_c1_en_la_orilla(dx0, dy0, dx1, dy1));
+        double *b = path->cajas_borde;
+        const double x0 = bp_clampd(dx0, e[0], e[2]), y0 = bp_clampd(dy0, e[1], e[3]), x1 = bp_clampd(dx1, e[0], e[2]), y1 = bp_clampd(dy1, e[1], e[3]);
+        const bool una = path->faltan_cajas == 0, lejos = !(fmax(fmax(-dx0, dx1), fmax(-dy0, dy1)) <= BP_RS_LEJOS);
+        b[0] = una ? x0 : fmin(b[0], x0);
+        b[1] = una ? y0 : fmin(b[1], y0);
+        b[2] = una ? x1 : fmax(b[2], x1);
+        b[3] = una ? y1 : fmax(b[3], y1);
+        b[4] = (una ? 0.0 : b[4]) + (lejos ? INFINITY : y1 - y0);
+        path->faltan_cajas++;
+        path->cajas_sin_ver = bp_huella(path->cajas_sin_ver ^ (uint64_t)path->sub_len ^ (uint64_t)(recorrido + 8) << 32, u, 4 * sizeof(*u));
+    }
+    return true;
+}
+/* Una caja que no se ve en la ventana, a más de pad píxeles, y que iría al lote: si con la página entera sí se ve, cuenta para el
+ * redondeo de las siguientes. */
+static inline void bp_caja_fuera(bp_rect_batch *rb, int puntos, double x0, double y0, double x1, double y1, double pad) {
+    if (!rb->ventana || rb->vt_exactas || puntos > 0) return;
+    const double px = rb->vt[0], py = rb->vt[1];
+    if (x1 < px - pad || x0 > px + rb->vt[2] + pad || y1 < py - pad || y0 > py + rb->vt[3] + pad) return;
+    bp_rect_batch_ventana(rb, (float[4]){(float)x0, (float)y0, (float)x1, (float)y1});
+}
+/* Una caja que empieza en (x, y) no se ve (o el lote no la guarda por lo alta o baja que queda): no se añade ni al lote ni a la ruta, pero deja ahí el punto actual. */
+static inline void bp_caja_oculta(bp_path *path, const bp_rect_batch *rb, double x, double y) {
+    path->oculta_x = x;
+    path->oculta_y = y;
+    path->oculta_puntos = path->pt_len;
+    path->oculta_cajas = rb->len;
+    path->oculta = true;
+}
+/* Tras ofrecer al lote una caja que empieza en (x, y). Aunque no la guarde, es la última: la oculta de antes ya no cuenta. Con otras
+ * cajas en el lote, su punto lo lleva fin_x, fin_y. */
+static inline void bp_caja_al_lote(bp_path *path, const bp_rect_batch *rb, double x, double y) {
+    path->oculta = false;
+    if (rb->len == 0) bp_caja_oculta(path, rb, x, y);
+}
+/* Antes de op, con path->oculta. Si lo último del trazado es esa caja, `l` y las curvas siguen desde ella; `h`, `s`, `b` y `b*` no
+ * cierran nada, porque ella ya lo está. Devuelve si op está hecho. */
+static bool bp_oculta_antes_op(bp_path *path, bp_rect_batch *rb, int stag_n, uint32_t op) {
+    const bool ultima = stag_n == 0 && path->oculta_puntos == path->pt_len && path->oculta_cajas == rb->len;
+    switch (op) {
+    case BP_OP1('l'): case BP_OP1('c'): case BP_OP1('v'): case BP_OP1('y'):
+        path->oculta = false;
+        if (ultima && rb->len > 0) bp_rect_batch_flush_to_path(rb, path);
+        if (ultima) bp_path_move(path, path->oculta_x, path->oculta_y);
+        return false;
+    case BP_OP1('h'): case BP_OP1('s'): case BP_OP1('b'): case BP_OP2('b', '*'):
+        path->oculta = ultima; /* bp_exec_cold_op la mira antes de cerrar */
+        if (!ultima) return false;
+        if (rb->len > 0) bp_rect_batch_flush_to_path(rb, path);
+        path->oculta_puntos = path->pt_len;
+        path->oculta_cajas = 0;
+        return op == BP_OP1('h');
+    case BP_OP1('S'): case BP_OP1('f'): case BP_OP1('F'): case BP_OP2('f', '*'): case BP_OP1('B'): case BP_OP2('B', '*'):
+    case BP_OP1('n'):
+        path->oculta = false;
+    }
+    return false;
+}
+
+/* Una caja del lote, antes de meterla: la primera, entera, y de todas, el punto (px, py) en el que empieza. */
+static inline void bp_rect_batch_exacta(bp_rect_batch *rb, double x, double y, double w, double h, double px, double py) {
+    rb->fin_x = px;
+    rb->fin_y = py;
     if (rb->len > 0) return;
     rb->exacta[0] = x;
     rb->exacta[1] = y;
     rb->exacta[2] = w;
     rb->exacta[3] = h;
+}
+
+/* La última caja de la ruta empieza en (x, y): de ahí sale lo que siga sin `m` (ISO 32000-1, 8.5.2.1). */
+static inline void bp_path_sigue_en(bp_path *path, double x, double y) {
+    if (!path->has_cur) return;
+    path->cur_x = x;
+    path->cur_y = y;
 }
 
 /* Pasa el lote al trayecto en el espacio de usuario y lo vacía. */
@@ -5132,6 +6270,7 @@ static inline __attribute__((always_inline)) void bp_rect_batch_al_trayecto(bp_r
                 bp_path_rect(path, ux0, uy0, ux1 - ux0, uy1 - uy0);
             }
         }
+        bp_path_sigue_en(path, rb->fin_x, rb->fin_y);
     }
     rb->len = 0;
     rb->degenerados = 0;
@@ -5153,7 +6292,7 @@ static void bp_rect_batch_antes_op(bp_rect_batch *rb, bp_path *path, uint32_t op
 #if defined(KRIPTA_C1)
     if (rb->len == 1 && !stag_n && !path->pt_len &&
         (op == BP_OP1('W') || op == BP_OP2('W', '*') || (op == BP_OP1('n') && pendiente)) &&
-        bp_c1_tls && gs->clip_owned && bp_c1_abierto(bp_c1_tls->lote, gs, gs->clip_mask)) {
+        bp_c1_tls && ((gs->clip_owned && bp_c1_abierto(bp_c1_tls->lote, gs, gs->clip_mask)) || bp_ld_lote_suyo(gs))) {
         if (op != BP_OP1('n')) return;
         const double *r = rb->exacta;
         double x = r[0] + r[2], y = r[1] + r[3];
@@ -5213,17 +6352,7 @@ static inline void bp_rect_batch_add_box_cov(uint16_t *cov, int w, int h, float 
         float oy = (y1 < cy1 ? y1 : cy1) - (y0 > cy0 ? y0 : cy0);
         if (oy <= 0.0f) continue;
         float wy = bp_caja_fila(oy);
-        uint16_t *row = cov + (size_t)py * (size_t)w;
-        for (int px = ix0; px < ix1; px++) {
-            if (row[px] == 65535u) continue;
-            float cx0 = (float)px;
-            float cx1 = cx0 + 1.0f;
-            float ox = (x1 < cx1 ? x1 : cx1) - (x0 > cx0 ? x0 : cx0);
-            if (ox <= 0.0f) continue;
-            uint32_t add = bp_caja_parte(ox, wy);
-            uint32_t sum = (uint32_t)row[px] + add;
-            row[px] = sum > 65535u ? 65535u : (uint16_t)sum;
-        }
+        bp_caja_sumar_fila(cov + (size_t)py * (size_t)w, 0, x0, x1, ix0, ix1, ix0, ix1, wy);
     }
 }
 
@@ -5232,30 +6361,54 @@ static void bp_rect_batch_composite(bp_surface *surf, const uint8_t *clip_mask,
     size_t npx = (size_t)surf->w * (size_t)surf->h;
     float *dst = surf->rgba;
     const float inv65535 = 1.0f / 65535.0f;
-    for (size_t i = 0; i < npx; i++) {
-        uint16_t cv = cov[i];
-        if (cv == 0u) continue;
-        float c = BP_FIJOF((float)cv * inv65535); /* si no, GCC multiplica antes inv65535 por alpha */
-        if (clip_mask) {
-            uint8_t cm = clip_mask[i];
-            if (cm == 0) continue;
-            c *= (float)cm * (1.0f / 255.0f);
+    const bool opaco = alpha >= 0.99995f; /* con holgura: la cuenta de abajo pasa de 0.9999 con cobertura y recorte llenos */
+    for (size_t i = 0; i < npx;) {
+        /* De cuatro en cuatro. Los vacíos, y los llenos y opacos, sin cuentas: en una caja son casi todos. */
+        const size_t e = npx - i > 4u ? i + 4u : npx;
+        if (e == i + 4u) {
+            uint64_t v;
+            uint32_t m = UINT32_MAX;
+            memcpy(&v, cov + i, sizeof(v));
+            if (v == 0u) {
+                i = e;
+                continue;
+            }
+            if (v == UINT64_MAX && opaco && clip_mask) memcpy(&m, clip_mask + i, sizeof(m));
+            if (v == UINT64_MAX && opaco && m == UINT32_MAX) {
+                for (; i < e; i++) {
+                    dst[i * 4u] = r;
+                    dst[i * 4u + 1u] = g;
+                    dst[i * 4u + 2u] = b;
+                    dst[i * 4u + 3u] = 1.0f;
+                }
+                continue;
+            }
         }
-        float sa = c * alpha;
-        if (sa <= 0.0f) continue;
-        float *d = dst + i * 4u;
-        float da = d[3];
-        if (sa >= 0.9999f) {
-            d[0] = r; d[1] = g; d[2] = b; d[3] = 1.0f;
-        } else {
-            float inv = 1.0f - sa;
-            float oa = sa + da * inv;
-            if (oa > 1e-7f) {
-                float inv_oa = BP_FIJOF(1.0f / oa);
-                d[0] = BP_SP23F(r, sa, d[0], da, inv) * inv_oa;
-                d[1] = BP_SP23F(g, sa, d[1], da, inv) * inv_oa;
-                d[2] = BP_SP23F(b, sa, d[2], da, inv) * inv_oa;
-                d[3] = oa;
+        for (; i < e; i++) {
+            uint16_t cv = cov[i];
+            if (cv == 0u) continue;
+            float c = BP_FIJOF((float)cv * inv65535); /* si no, GCC multiplica antes inv65535 por alpha */
+            if (clip_mask) {
+                uint8_t cm = clip_mask[i];
+                if (cm == 0) continue;
+                c *= BP_FIJOF((float)cm * (1.0f / 255.0f)); /* y así 255 es como no llevar máscara */
+            }
+            float sa = c * alpha;
+            if (sa <= 0.0f) continue;
+            float *d = dst + i * 4u;
+            float da = d[3];
+            if (sa >= 0.9999f) {
+                d[0] = r; d[1] = g; d[2] = b; d[3] = 1.0f;
+            } else {
+                float inv = 1.0f - sa;
+                float oa = sa + da * inv;
+                if (oa > 1e-7f) {
+                    float inv_oa = BP_FIJOF(1.0f / oa);
+                    d[0] = BP_SP23F(r, sa, d[0], da, inv) * inv_oa;
+                    d[1] = BP_SP23F(g, sa, d[1], da, inv) * inv_oa;
+                    d[2] = BP_SP23F(b, sa, d[2], da, inv) * inv_oa;
+                    d[3] = oa;
+                }
             }
         }
     }
@@ -5332,9 +6485,25 @@ static inline void bp_lote_px_caja(bp_lote_px *z, float x0, float y0, float x1, 
     bp_rect_batch_add_box_cov(z->cov, z->w, z->n_filas, x0 - ox, y0, x1 - ox, y1);
 }
 
-static void bp_lote_px_cerrar(bp_lote_px *z, const uint8_t *clip_mask, const bp_surface *surf, const float rgb[3], float alpha) {
-    const int paso = z->w == surf->w && !z->fila ? z->h : 1;
-    for (int y = 0; y < z->h; y += paso) {
+typedef struct bp_lote_px_tajo {
+    const bp_lote_px *z;
+    const uint8_t *clip_mask;
+    const bp_surface *surf;
+    const float *rgb;
+    float alpha;
+} bp_lote_px_tajo;
+
+#define BP_LOTE_PX_FILAS 64
+/* Compone las filas del trozo k. */
+static void bp_lote_px_trozo(void *arg, int k) {
+    const bp_lote_px_tajo *t = (const bp_lote_px_tajo *)arg;
+    const bp_lote_px *z = t->z;
+    const bp_surface *surf = t->surf;
+    const uint8_t *clip_mask = t->clip_mask;
+    const float *rgb = t->rgb, alpha = t->alpha;
+    const int fin = (k + 1) * BP_LOTE_PX_FILAS < z->h ? (k + 1) * BP_LOTE_PX_FILAS : z->h;
+    const int paso = z->w == surf->w && !z->fila ? fin - k * BP_LOTE_PX_FILAS : 1;
+    for (int y = k * BP_LOTE_PX_FILAS; y < fin; y += paso) {
         const int f = z->fila ? z->fila[y] : y;
         if (f < 0) continue;
         const size_t off = (size_t)(z->y0 + y) * (size_t)surf->w + (size_t)z->x0;
@@ -5345,12 +6514,18 @@ static void bp_lote_px_cerrar(bp_lote_px *z, const uint8_t *clip_mask, const bp_
         BP_X86_FN(bp_rect_batch_composite)(&filas, clip_mask ? clip_mask + off : NULL, z->cov + (size_t)f * (size_t)z->w,
                                            rgb[0], rgb[1], rgb[2], alpha);
     }
+}
+
+static void bp_lote_px_cerrar(bp_lote_px *z, const uint8_t *clip_mask, const bp_surface *surf, const float rgb[3], float alpha, int nt) {
+    bp_lote_px_tajo t = {z, clip_mask, surf, rgb, alpha};
+    if ((int64_t)z->w * z->n_filas < 1 << 18) nt = 1;
+    bp_p_repartir(bp_lote_px_trozo, &t, (z->h + BP_LOTE_PX_FILAS - 1) / BP_LOTE_PX_FILAS, nt);
     free(z->cov);
     free(z->fila);
 }
 
 static bool bp_lote_px_rellenar(const bp_rect_batch *rb, const uint8_t *clip_mask, const bp_surface *surf, const float rgb[3],
-                                float alpha) {
+                                float alpha, int nt) {
     bp_lote_px z;
     if (!bp_lote_px_abrir(&z, rb, surf, 0.0f)) return false;
     for (int i = 0; i < rb->len && z.h > 0; i++) {
@@ -5358,12 +6533,15 @@ static bool bp_lote_px_rellenar(const bp_rect_batch *rb, const uint8_t *clip_mas
         bp_rect_batch_get(rb, i, &x0, &y0, &x1, &y1);
         bp_lote_px_caja(&z, x0, y0, x1, y1);
     }
-    bp_lote_px_cerrar(&z, clip_mask, surf, rgb, alpha);
+    bp_lote_px_cerrar(&z, clip_mask, surf, rgb, alpha, nt);
     return true;
 }
+BP_X86_VERSION(bool, bp_lote_px_rellenar,
+               (const bp_rect_batch *rb, const uint8_t *clip_mask, const bp_surface *surf, const float rgb[3], float alpha, int nt),
+               (rb, clip_mask, surf, rgb, alpha, nt))
 
 static bool bp_lote_px_trazar(const bp_rect_batch *rb, const uint8_t *clip_mask, const bp_surface *surf, const float rgb[3],
-                              float alpha, float half_w) {
+                              float alpha, float half_w, int nt) {
     bp_lote_px z;
     if (!bp_lote_px_abrir(&z, rb, surf, half_w)) return false;
     for (int i = 0; i < rb->len && z.h > 0; i++) {
@@ -5378,9 +6556,12 @@ static bool bp_lote_px_trazar(const bp_rect_batch *rb, const uint8_t *clip_mask,
             bp_lote_px_caja(&z, x1 - half_w, y0 + half_w, x1 + half_w, y1 - half_w);
         }
     }
-    bp_lote_px_cerrar(&z, clip_mask, surf, rgb, alpha);
+    bp_lote_px_cerrar(&z, clip_mask, surf, rgb, alpha, nt);
     return true;
 }
+BP_X86_VERSION(bool, bp_lote_px_trazar,
+               (const bp_rect_batch *rb, const uint8_t *clip_mask, const bp_surface *surf, const float rgb[3], float alpha, float half_w, int nt),
+               (rb, clip_mask, surf, rgb, alpha, half_w, nt))
 
 #if defined(KRIPTA_C1)
 /* C1: relleno del lote de rectángulos al lote diferido (mismas condiciones que
@@ -5416,7 +6597,7 @@ static bool bp_rect_batch_paint_fill(const bp_rect_batch *rb, const bp_gstate *g
     if (rb->len <= 0 || gs->fill_cs == BP_CS_PATTERN || gs->smask_dict != NULL || gs->bm != BP_BM_NORMAL) {
         return false;
     }
-    return bp_lote_px_rellenar(rb, gs->clip_mask, surf, gs->fill_rgb, gs->fill_alpha);
+    return BP_X86_FN(bp_lote_px_rellenar)(rb, gs->clip_mask, surf, gs->fill_rgb, gs->fill_alpha, 1);
 }
 
 /* Mitad del grosor en píxeles y opacidad de un trazo: por debajo de medio píxel, medio píxel con menos opacidad. */
@@ -5447,7 +6628,7 @@ static bool bp_rect_batch_paint_stroke(const bp_rect_batch *rb, const bp_gstate 
     bp_trazo_grosor(gs, &half_w, &eff_alpha);
     if (eff_alpha <= 1e-6f) return true;
 
-    return bp_lote_px_trazar(rb, gs->clip_mask, surf, gs->stroke_rgb, eff_alpha, half_w);
+    return BP_X86_FN(bp_lote_px_trazar)(rb, gs->clip_mask, surf, gs->stroke_rgb, eff_alpha, half_w, 1);
 }
 #ifdef KRIPTA_K42 /* K42 */
 /* Row-band flush of the rectangle batch for the serial interpreter. */
@@ -5478,6 +6659,19 @@ static inline bool bp_v4_lote_serie(bp_v4_lote *l, const bp_gstate *gs, const bp
 #else /* A70 */
 static void bp_gstate_clip_retirar(bp_gstate *gs) {
     bp_gstate_clip_soltar(gs);
+}
+/* Sin bandas no se guarda ningún contorno. */
+static inline bool bp_bandas_en(const bp_surface *surf) { return (void)surf, false; }
+static inline size_t bp_bandas_contorno_bytes(const bp_path *ruta) { return (void)ruta, SIZE_MAX; }
+static inline void bp_bandas_contorno_guardar(uint8_t *d, const bp_path *ruta, bp_mat ctm, int h, int *y0, int *y1) {
+    (void)d, (void)ruta, (void)ctm, (void)h, (void)y0, (void)y1;
+}
+static inline bool bp_bandas_contorno_pintar(bp_doc *doc, const bp_gstate *gs, const uint8_t *d, double coste, int y0, int y1) {
+    return (void)doc, (void)gs, (void)d, (void)coste, (void)y0, (void)y1, false;
+}
+static inline void bp_bandas_soltar(void *p, size_t bytes) {
+    (void)bytes;
+    free(p);
 }
 #endif /* A70 */
 
@@ -5549,6 +6743,7 @@ static inline bool bp_pieza_cerca(const bp_mat *m, bool trazo, int n, double x1,
  * path; 0, no lo es. */
 static inline int bp_pieza_construida(const bp_mat *m, bool trazo, int stag_n, bool stag_closed, const double *stag_x,
                                       const double *stag_y, const bp_rect_batch *rb, const bp_path *path) {
+    if (path->faltan_cajas > 0) return 0; /* y las que no se ven */
     if (stag_n > 0) {
         if (rb->len > 0 || path->pt_len > 0 ||
             !(trazo ? stag_n == 2 && !stag_closed : stag_n > 2 && stag_n <= BP_PIEZA_VERT)) {
@@ -5643,8 +6838,11 @@ static inline uint32_t bp_swar_val_4_digits(uint32_t sub) {
 
 /* Lo que se sabe de los formularios de una página, y lo gastado en ellos, no pasa a la siguiente. */
 static void bp_formularios_pagina(void) {
-    bp_form_n_directos = bp_form_n_repetidos = 0;
-    bp_form_trabajo = 0.0;
+    bp_form_n_directos = bp_form_n_repetidos = bp_memo.nv = bp_memo.rehechas = 0;
+    bp_memo_olvidar();
+    memset(bp_sitio_vistos, 0, sizeof(bp_sitio_vistos));
+    bp_form_trabajo = bp_form_hojas = 0.0;
+    bp_form_hojas_tramos = bp_form_hojas_cruces = bp_form_hojas_copias = 0;
     bp_her_pagina_nueva();
 }
 
@@ -5655,14 +6853,22 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                                        bp_surface *surf, int num_threads, int depth) {
     const bp_herencia *heredado = bp_her_semilla; /* antes de volver por nada: está en la pila de quien llama */
     bp_her_semilla = NULL;
+    const bp_sitio *const sitio = bp_sitio_semilla;
+    bp_sitio_semilla = NULL;
     if (!doc || !surf || !surf->rgba) return -1;
     if (depth >= 48) return 0;
     if (!cr && (!stream_data || stream_len == 0)) return 0;
     if (depth == 0) bp_formularios_pagina();
     bp_cupo.trabajo += (int64_t)stream_len;
     bp_oc_revisar(doc, arena, resources);
+    const bp_kf_recorte recorte_fuera = bp_kf_recorte_apartar();
 
-    bp_gstate gs_stack[BP_MAX_GSTATE];
+    const bool en_pagina_antes = bp_en_pagina;
+    bp_en_pagina = depth == 0 || (sitio && sitio->en_pagina);
+    bp_gstate gs_propia[BP_MAX_GSTATE];
+    bp_gstate *const gs_grande = bp_en_pagina ? (bp_gstate *)malloc(BP_PAGINA_GSTATE * sizeof(bp_gstate)) : NULL;
+    bp_gstate *const gs_stack = gs_grande ? gs_grande : gs_propia;
+    const int niveles = gs_grande ? BP_PAGINA_GSTATE : BP_MAX_GSTATE;
     int gs_top = 0;
     bp_gs_hondos hondos = {0};
     bp_gstate_init_default(&gs_stack[0], base_ctm);
@@ -5671,6 +6877,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
         bp_t3_semilla = NULL;
     }
     if (heredado) bp_her_empezar(&gs_stack[0], heredado, base_ctm, depth);
+    if (sitio) gs_stack[0] = *sitio->gs;
     const int capa = heredado && heredado->capa > 0 ? heredado->capa : 0;
     bp_capas_trazos *otros = capa ? heredado->otros : NULL;
     int ordinal = 0;
@@ -5684,24 +6891,25 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
         memset(&bp_mc, 0, sizeof(bp_mc));
     }
 #if defined(KRIPTA_C1)
-    /* C1: el lote es de la página; los intérpretes anidados no lo ven. */
+    /* C1: el lote es de lo que pinta en la página; los demás intérpretes anidados no lo ven. */
     bp_c1_ctx c1x;
     memset(&c1x, 0, sizeof(c1x));
     c1x.surf = surf;
     c1x.base = gs_stack;
+    c1x.niveles = niveles;
     c1x.nt = num_threads;
     bp_c1_ctx *c1_prev = bp_c1_tls;
-    bp_c1_tls = depth == 0 ? &c1x : NULL;
+    bp_c1_tls = depth == 0 || (sitio && sitio->lote) ? &c1x : NULL;
 #endif
 
     bp_path path;
     bp_curvas curvas; /* C1 las usa en los recortes de la página */
     curvas.n = 0;
     bp_path_init(&path);
-    if (depth == 0) path.curvas = &curvas;
+    if (depth == 0 || (sitio && sitio->lote)) path.curvas = &curvas;
     bp_rect_batch rbatch;
     memset(&rbatch, 0, sizeof(rbatch));
-    rbatch.surf_h = surf->h;
+    bp_rect_batch_iniciar(&rbatch, surf);
     bp_puntos_lote puntos;
     bp_puntos_iniciar(&puntos, surf);
     bp_puntos_lote *puntos_prev = bp_puntos_tls;
@@ -5711,6 +6919,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
     bp_mascaras *mascaras_prev = bp_mascaras_tls;
     if (!mascaras_prev) {
         bp_mascaras_iniciar(&mascaras, surf);
+        mascaras.hilos = num_threads;
         bp_mascaras_tls = &mascaras;
     }
     double stag_x[16], stag_y[16];
@@ -5719,13 +6928,24 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
     int pending_clip = 0;
     bp_rs_marco suaves;
     bp_rs_marco *const suaves_prev = bp_rs_tls;
-    bp_rs_iniciar(&suaves, gs_stack, &hondos, surf, NULL, num_threads, depth);
+    bp_rs_iniciar(&suaves, gs_stack, niveles, &hondos, surf, NULL, num_threads, depth, doc->mem_budget_bytes);
+    bp_jt_estado *const jt = &bp_jt;
+    jt->que = 0u;
 #if defined(KRIPTA_V4G)
     bp_v4_lote v4l;
     bp_v4_lote_init(&v4l);
     suaves.rectas = &v4l;
 #endif
     bp_rs_tls = ko || otros ? NULL : &suaves; /* pintan en varias superficies */
+    const bp_ld_marco ld_marco = {gs_stack, &gs_top, surf, depth};
+    const bp_ld_marco *const ld_marco_prev = bp_ld_marco_tls;
+    bp_ld_marco_tls = &ld_marco;
+    if (sitio && sitio->recorta) {
+        bp_sitio_lienzo(surf, depth, -1); /* como delante de un W */
+        bp_path_rect(&path, sitio->caja[0], sitio->caja[1], sitio->caja[2], sitio->caja[3]);
+        bp_apply_pending_clip(&gs_stack[0], &path, 1, surf->w, surf->h, num_threads);
+        bp_path_reset(&path);
+    }
 
 #define BP_FLUSH_STAG() do { \
     if (stag_n > 0) { \
@@ -5959,12 +7179,22 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
             }
             op_code = BP_OP1('n');
         }
+        bp_tiras_op(&fc.tiras, op_code);
         if (en_glifo && (incoloro || bp_t3_sin_color) && bp_op_de_color(op_code)) {
             n_ops = 0;
             bp_tok_buf_reset(&tb);
             continue;
         }
+        if (path.oculta && bp_oculta_antes_op(&path, &rbatch, stag_n, op_code)) {
+            n_ops = 0;
+            bp_tok_buf_reset(&tb);
+            continue;
+        }
         bp_gstate *gs = &gs_stack[gs_top];
+        if (bp_ld_toca_volver(&ld_marco, false)) {
+            bp_puntos_cerrar(&puntos);
+            BP_LD_VOLVER();
+        }
 #if defined(KRIPTA_A2)
         /* A2 (kripta_path_normalizar.inc): una Bézier recta es exactamente `x3 y3 l`. */
         if (a2_es_curva(op_code)) {
@@ -5985,6 +7215,10 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                                    gs_top);
             }
         }
+        if (jt->que != 0u) {
+            if (es_pieza) jt->que = 0u;
+            else bp_jt_orden(jt, doc, op_code, gs_stack, gs_top, !ko && pending_clip == 0);
+        }
 #if defined(KRIPTA_B1) || defined(KRIPTA_GU1)
         /* En la superficie de una grabación (FIJO_FRANJAS, que BG1 requiere) solo caben los operadores de
          * bp_fj_solo_ops; con cualquier otro la grabación se descarta y no se sigue leyendo. */
@@ -5997,8 +7231,16 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
         /* BG1: con el lienzo pendiente, todo operador que no sea diferible lo vacía antes. */
         {
             bp_bg1_lienzo *bg1 = bp_bg1_activo(surf, depth);
-            if (bg1 && (es_pieza || !bp_bg1_diferible(gs, op_code))) bp_bg1_vaciar(bg1, false);
-            else if (bg1 && bp_op_corta(op_code, bp_rect_batch_sin_puntos(&rbatch))) bg1->corta = true;
+            if (bg1) bg1->rec = bg1->visto = NULL;
+            if (bg1 && (es_pieza || !bp_bg1_diferible(gs, op_code) ||
+                        (gs->aplazado && op_code == BP_OP1('q') && gs_top + 2 >= BP_MAX_GSTATE))) {
+                bp_bg1_vaciar(bg1, false);
+            } else if (bg1) {
+                /* con recorte, lo mismo que corta el lote de V4G (bp_v4_lote_recorte) */
+                if (bp_op_corta(op_code, bp_rect_batch_sin_puntos(&rbatch)) ||
+                    (gs->aplazado && ((op_code == BP_OP1('Q') && gs->aplazado_suyo) || op_code == BP_OP2('E', 'T')))) bg1->corta = true;
+                bp_ld_lote_antes_op(bg1, op_code, gs, stag_n, stag_x, stag_y, path.pt_len, rbatch.len, pending_clip);
+            }
         }
 #endif
 #if defined(KRIPTA_V4G)
@@ -6092,14 +7334,17 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                     if (dy0 > dy1) { double t = dy0; dy0 = dy1; dy1 = t; }
                     double pad = gs->line_width * bp_mat_scale(gs->ctm) * 2.0 + 4.0;
                     if (pad < 8.0) pad = 8.0;
-                    if (dx1 < -pad || dx0 > (double)surf->w + pad ||
-                        dy1 < -pad || dy0 > (double)surf->h + pad) {
+                    const double u[4] = {w < 0.0 ? x + w : x, h < 0.0 ? y + h : y, w < 0.0 ? x : x + w, h < 0.0 ? y : y + h};
+                    if (bp_caja_sin_ver(&path, surf, dx0, dy0, dx1, dy1, pad, u, bp_recorrido_re(gs, w, h))) {
+                        bp_caja_fuera(&rbatch, path.pt_len, dx0, dy0, dx1, dy1, pad);
+                        bp_caja_oculta(&path, &rbatch, x, y);
                         break;
                     }
                     if (path.pt_len == 0 && bp_rect_batch_admite(&rbatch, &gs->ctm)) {
-                        bp_rect_batch_exacta(&rbatch, x, y, w, h);
+                        bp_rect_batch_exacta(&rbatch, x, y, w, h, x, y);
                         bp_rect_batch_push(&rbatch, (float)dx0, (float)dy0, (float)dx1, (float)dy1,
                                            bp_recorrido_re(gs, w, h), w == 0.0 && h == 0.0 ? (const double[2]){x, y} : NULL);
+                        bp_caja_al_lote(&path, &rbatch, x, y);
                         break;
                     }
                 }
@@ -6108,7 +7353,8 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                 bp_path_rect(&path, x, y, w, h);
             }
             break;
-        case BP_OP1('h'):
+        case BP_OP1('h'): {
+            const double px = stag_n ? stag_x[0] : 0.0, py = stag_n ? stag_y[0] : 0.0; /* A2 puede quitar el primer vértice */
 #if defined(KRIPTA_A2)
             /* A2: vértices colineales de un rectángulo de ejes fuera; queda el de 4 vértices de K0. */
             if (stag_n > 4 && !stag_closed && path.pt_len == 0 &&
@@ -6147,19 +7393,22 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                     stag_closed = false;
                     double pad = gs->line_width * bp_mat_scale(gs->ctm) * 2.0 + 4.0;
                     if (pad < 8.0) pad = 8.0;
-                    if (dx1 < -pad || dx0 > (double)surf->w + pad ||
-                        dy1 < -pad || dy0 > (double)surf->h + pad) {
+                    if (bp_caja_sin_ver(&path, surf, dx0, dy0, dx1, dy1, pad, (const double[4]){ux0, uy0, ux1, uy1}, recorrido)) {
+                        bp_caja_fuera(&rbatch, path.pt_len, dx0, dy0, dx1, dy1, pad);
+                        bp_caja_oculta(&path, &rbatch, px, py);
                         break;
                     }
                     if (bp_rect_batch_admite(&rbatch, &gs->ctm)) {
-                        bp_rect_batch_exacta(&rbatch, ux0, uy0, ux1 - ux0, uy1 - uy0);
+                        bp_rect_batch_exacta(&rbatch, ux0, uy0, ux1 - ux0, uy1 - uy0, px, py);
                         bp_rect_batch_push(&rbatch, (float)dx0, (float)dy0, (float)dx1, (float)dy1,
                                            recorrido,
                                            bp_cuatro_iguales(stag_x, stag_y) ? (const double[2]){ux0, uy0} : NULL);
+                        bp_caja_al_lote(&path, &rbatch, px, py);
                         break;
                     }
                     bp_rect_batch_flush_to_path(&rbatch, &path);
                     bp_path_caja(&path, ux0, uy0, ux1, uy1, recorrido);
+                    bp_path_sigue_en(&path, px, py);
                     break;
                 }
             }
@@ -6171,6 +7420,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
             BP_FLUSH_STAG();
             bp_path_close(&path);
             break;
+        }
 
         /* ---- Hot Path Painting ---- */
         case BP_OP1('f'):
@@ -6182,24 +7432,29 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                 (gs->fill_alpha <= 1e-7f || bp_rellenar_cajas(&rbatch, gs, surf, num_threads, depth))) {
                 rbatch.len = 0;
                 rbatch.degenerados = 0;
+                bp_path_sin_cajas(&path);
                 break;
             }
-            if (stag_n >= 3 && path.pt_len == 0 && rbatch.len == 0 && pending_clip == 0 &&
+            if (stag_n >= 3 && path.pt_len == 0 && path.faltan_cajas == 0 && rbatch.len == 0 && pending_clip == 0 &&
                 !gs->smask_dict && gs->fill_cs != BP_CS_PATTERN) {
                 if (gs->fill_alpha <= 1e-7f) {
                     stag_n = 0;
                     stag_closed = false;
+                    path.falta = false;
                     break;
                 }
                 double dx[16], dy[16];
                 double minx, miny, maxx, maxy;
-                BP_X86_LLAMAR(bp_poli_px, (&gs->ctm, stag_x, stag_y, 1, stag_n, false, dx, dy, &minx, &miny, &maxx, &maxy));
-                if (maxx <= 0.0 || minx >= (double)surf->w || maxy <= 0.0 || miny >= (double)surf->h) {
+                BP_X86_FN(bp_poli_px)(&gs->ctm, stag_x, stag_y, 1, stag_n, false, dx, dy, &minx, &miny, &maxx, &maxy);
+                const bool fuera = maxx <= 0.0 || minx >= (double)surf->w || maxy <= 0.0 || miny >= (double)surf->h;
+                if (fuera && !bp_c1_en_la_orilla(minx, miny, maxx, maxy)) {
+                    bp_poli_sin_ver(gs, surf, depth, minx, miny, maxx, maxy);
                     stag_n = 0;
                     stag_closed = false;
+                    path.falta = false;
                     break;
                 }
-                if (maxx - minx <= 1.2 && maxy - miny <= 1.2) {
+                if (!fuera && maxx - minx <= 1.2 && maxy - miny <= 1.2) {
                     double area2 = 0.0;
                     for (int k = 0; k < stag_n; k++) {
                         int j = (k + 1 == stag_n) ? 0 : (k + 1);
@@ -6210,19 +7465,21 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                     int iy = (int)floor(0.5 * (miny + maxy));
                     if (ix >= 0 && ix < surf->w && iy >= 0 && iy < surf->h) {
                         int idx = iy * surf->w + ix;
-                        if (!gs->clip_mask || gs->clip_mask[idx]) {
+                        const bool tapado = bp_ld_ante(gs, surf, depth, (const int[4]){ix, iy, ix + 1, iy + 1}, BP_LD_DURO);
+                        if (!tapado && (!gs->clip_mask || gs->clip_mask[idx])) {
                             float cov = (float)(area > 1.0 ? 1.0 : area);
                             if (cov > 1e-6f) {
 #if defined(KRIPTA_B1) || defined(KRIPTA_GU1)
                                 /* LD1: con el lienzo pendiente, el píxel va a la lista de dibujo; si no cabe,
                                  * antes se vacía. */
                                 bp_bg1_lienzo *ld = bp_bg1_activo(surf, depth);
+                                bool pinta = !ld;
                                 if (ld && !bp_ld_meter_pixel(ld, idx, gs->fill_rgb[0], gs->fill_rgb[1],
                                                              gs->fill_rgb[2], gs->fill_alpha * cov, gs->bm)) {
-                                    bp_bg1_vaciar(ld, false);
-                                    ld = NULL;
+                                    bp_ld_vaciar_para(ld, gs);
+                                    pinta = !gs->clip_mask || gs->clip_mask[idx]; /* la que se acaba de hacer */
                                 }
-                                if (!ld)
+                                if (pinta)
 #endif
                                 bp_composite_pixel(surf, idx,
                                                    gs->fill_rgb[0], gs->fill_rgb[1], gs->fill_rgb[2],
@@ -6232,12 +7489,14 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                     }
                     stag_n = 0;
                     stag_closed = false;
+                    path.falta = false;
                     break;
                 }
             }
             if (rbatch.len > 0) bp_rect_batch_flush_to_path(&rbatch, &path);
             BP_FLUSH_STAG();
             if (gs->fill_alpha > 1e-7f || gs->fill_cs == BP_CS_PATTERN) {
+                bp_jt_rellenar(pending_clip);
                 bp_paint_fill(doc, arena, &rc, &fc, resources, gs, &path, false, base_ctm, surf, num_threads, depth);
             }
             if (pending_clip != 0) {
@@ -6259,6 +7518,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
 #endif /* K42 */
                 rbatch.len = 0;
                 rbatch.degenerados = 0;
+                bp_path_sin_cajas(&path);
                 break;
             }
             bp_rect_batch_flush_trazo(&rbatch, &path, pending_clip != 0 || gs->dash_len > 0);
@@ -6268,34 +7528,29 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                 bp_punto_forma pf;
                 bp_puntos_ante_trazo(&puntos, gs, &path, surf, &pf);
             }
+            bool hecho = gs->stroke_alpha <= 1e-7f;
 #if defined(KRIPTA_GU1)
-            bp_bg1_lienzo *bg1 = bp_bg1_activo(surf, depth);
+            bp_bg1_lienzo *bg1 = hecho ? NULL : bp_bg1_activo(surf, depth);
             if (bg1) {
-                /* GU1: con el lienzo pendiente, el trazo que V4G aceptaría va al lienzo; si no,
-                 * se vacía el lienzo y K0 (el lote de V4G está vacío mientras el lienzo espera). */
-                if (gs->stroke_alpha > 1e-7f &&
-                    !(pending_clip == 0 && !gs->smask_dict && path.pt_len > 0 &&
-                      gs->stroke_cs != BP_CS_PATTERN && bp_bg1_meter_trazo(bg1, gs, &path, surf)) &&
-                    !bp_trazo_nada(&puntos, gs, &path, surf)) {
-                    bp_bg1_vaciar(bg1, false);
-                    bp_trazo_color(doc, arena, &rc, &fc, resources, gs, &path, &base_ctm, surf, num_threads, depth);
-                }
-            } else
+                /* GU1: con el lienzo pendiente, el trazo que V4G aceptaría va al lienzo; si no, se vacía y sigue como sin él: en un
+                 * formulario, que no guarda trazos, el primero puede empezar una serie de rectas (kripta_trazo_trama.inc). */
+                hecho = (pending_clip == 0 && !gs->smask_dict && path.pt_len > 0 &&
+                         gs->stroke_cs != BP_CS_PATTERN && bp_bg1_meter_trazo(bg1, gs, &path, surf)) ||
+                        bp_trazo_nada(&puntos, gs, &path, surf) ||
+                        (pending_clip == 0 && bp_ld_meter_linea(bg1, gs, &path, surf, num_threads, depth));
+                if (!hecho) bp_bg1_vaciar(bg1, false);
+            }
 #endif
 #if defined(KRIPTA_V4G)
-            if (gs->stroke_alpha > 1e-7f) {
-                /* V4G: recta sin suavizar y sin recortes al lote; si no, K0 tras vaciarlo. */
-                if (!(!ko && pending_clip == 0 && !gs->smask_dict && path.pt_len > 0 &&
-                      gs->stroke_cs != BP_CS_PATTERN && bp_v4_lote_meter(&v4l, gs, &path, surf))) {
-                    if (v4l.n > 0 && !bp_trazo_nada(&puntos, gs, &path, surf)) bp_v4_lote_vaciar(&v4l, surf, num_threads);
-                    bp_trazo_color(doc, arena, &rc, &fc, resources, gs, &path, &base_ctm, surf, num_threads, depth);
-                    if (otros) bp_capas_trazar(otros, gs, &path, num_threads);
-                }
+            /* V4G: recta sin suavizar y sin recortes al lote; si no, K0 tras vaciarlo. */
+            if (!hecho && !(!ko && pending_clip == 0 && !gs->smask_dict && path.pt_len > 0 &&
+                            gs->stroke_cs != BP_CS_PATTERN && bp_v4_lote_meter(&v4l, gs, &path, surf))) {
+                if (v4l.n > 0 && !bp_trazo_nada(&puntos, gs, &path, surf)) bp_v4_lote_vaciar(&v4l, surf, num_threads);
+                bp_trazo_color(doc, arena, &rc, &fc, resources, gs, &path, &base_ctm, surf, num_threads, depth);
+                if (otros) bp_capas_trazar(otros, gs, &path, num_threads);
             }
 #else
-            if (gs->stroke_alpha > 1e-7f) {
-                bp_trazo_color(doc, arena, &rc, &fc, resources, gs, &path, &base_ctm, surf, num_threads, depth);
-            }
+            if (!hecho) bp_trazo_color(doc, arena, &rc, &fc, resources, gs, &path, &base_ctm, surf, num_threads, depth);
 #endif
             if (pending_clip != 0) {
                 bp_apply_pending_clip(gs, &path, pending_clip, surf->w, surf->h, num_threads);
@@ -6306,13 +7561,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
 
         /* ---- Hot GState Operators ---- */
         case BP_OP1('q'):
-            if (gs_top + 1 < BP_MAX_GSTATE) {
-                gs_stack[gs_top + 1] = *gs;
-                gs_stack[gs_top + 1].clip_owned = false;
-                gs_top++;
-            } else {
-                bp_gs_hondos_q(&hondos, gs);
-            }
+            bp_gs_q(gs_stack, &gs_top, niveles, &hondos);
             break;
         case BP_OP1('Q'):
             if (bp_gs_hondos_Q(&hondos, gs)) break;
@@ -6332,7 +7581,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                     bp_op_num(ops, n_ops, n_ops - 2, 0.0),
                     bp_op_num(ops, n_ops, n_ops - 1, 0.0)
                 };
-                gs->ctm = bp_mat_mul(m, gs->ctm);
+                gs->ctm = bp_vt_mul(m, gs->ctm, true);
             }
             break;
         case BP_OP1('w'): {
@@ -6532,19 +7781,22 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
     }
 
 #undef BP_FLUSH_STAG
+    jt->que = 0u;
     bp_rs_cerrar(gs_stack);
     bp_rs_tls = suaves_prev;
     bp_rs_liberar(&suaves);
     bp_puntos_liberar(&puntos); /* compone la racha abierta */
     bp_puntos_tls = puntos_prev;
+    if (bp_ld_toca_volver(&ld_marco, true)) BP_LD_VOLVER();
 #if defined(KRIPTA_B1) || defined(KRIPTA_GU1)
     /* BG1: final del contenido de la página: fondo, operaciones guardadas y conversión. El de un lienzo hijo
      * sigue pendiente: lo pinta su padre (bp_ld_capturar_grupo). */
     {
         bp_bg1_lienzo *bg1 = bp_bg1_activo(surf, depth);
-        if (bg1 && !bg1->hijo) bp_bg1_vaciar(bg1, true);
+        if (bg1 && !bg1->hijo && !sitio && !bg1->sigue) bp_bg1_vaciar(bg1, true);
     }
 #endif
+    bp_ld_marco_tls = ld_marco_prev;
 #if defined(KRIPTA_V4G)
     bp_v4_lote_vaciar(&v4l, surf, num_threads);
     bp_v4_lote_liberar(&v4l);
@@ -6555,15 +7807,18 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
     bp_c1_cerrar_ctx(&c1x);
     bp_c1_tls = c1_prev;
 #endif
+    bp_en_pagina = en_pagina_antes;
     bp_gs_hondos_liberar(&hondos);
     while (gs_top >= 0) {
         bp_gstate_clip_soltar(&gs_stack[gs_top]);
         gs_top--;
     }
+    free(gs_grande);
     if (!mascaras_prev) bp_mascaras_liberar(&mascaras);
     bp_mascaras_tls = mascaras_prev;
 
     if (bp_oc_activo(doc)) bp_mc = mc_prev;
+    bp_kf_recorte_volver(recorte_fuera);
 
     bp_func_cache_destroy(&fc);
     free(rbatch.rects);
@@ -6656,8 +7911,24 @@ static bp_mat bp_compute_page_ctm(const bp_page_resolved *page, int wpx, int hpx
     return bp_page_ctm_medidas(page, mw, mh, opts);
 }
 
-/* Apunta la caja de la página para los recortes en serie (c1_abre_serie). */
-static void bp_c1_pagina_de(const bp_page_resolved *page, bp_mat m) {
+/* Apunta la caja de la página para los recortes en serie (c1_abre_serie), y la superficie entera, de la que se pinta la ventana de
+ * opts en w x h, desde la fila y. */
+static void bp_patron_usos_pagina(const bp_page_resolved *page);
+static void bp_c1_pagina_de(const bp_page_resolved *page, bp_mat m, const bp_render_opts *opts, int w, int h, int y) {
+    bp_patron_usos_pagina(page);
+    double vx = 0.0, vy = 0.0, tw = w, th = h;
+    if (opts && opts->use_viewport && opts->vx1 > opts->vx0 && opts->vy1 > opts->vy0) {
+        tw = w / (opts->vx1 - opts->vx0);
+        th = h / (opts->vy1 - opts->vy0);
+        vx = opts->vx0 * tw;
+        vy = opts->vy0 * th;
+    }
+    vx = floor(vx + 0.5 + 1e-6); /* medio píxel, siempre hacia el mismo lado: todas las ventanas ven la página en el mismo sitio */
+    vy = floor(vy + 0.5 + 1e-6);
+    bp_c1_entera[0] = -vx;
+    bp_c1_entera[1] = -vy - y;
+    bp_c1_entera[2] = nearbyint(tw) - vx;
+    bp_c1_entera[3] = nearbyint(th) - vy - y;
     double x0, y0, x1, y1;
     bp_caja_visible(page, &x0, &y0, &x1, &y1);
     const double ax = BP_AFIN(m.a, x0, m.c, y0, m.e), ay = BP_AFIN(m.b, x0, m.d, y0, m.f);
@@ -6668,43 +7939,67 @@ static void bp_c1_pagina_de(const bp_page_resolved *page, bp_mat m) {
     bp_c1_pagina[3] = ay < by ? by : ay;
 }
 
+/* La matriz con que empieza la ventana de la página page, que es m: la de la página entera, bit a bit en la escala, movida los píxeles
+ * que toque. Si el último bit no es el mismo, una comparación justa cae al otro lado. m, si no son la misma escala. */
+static bp_mat bp_vt_matriz(const bp_page_resolved *page, bp_mat m) {
+    const double *e = bp_c1_entera, ancho = e[2] - e[0], alto = e[3] - e[1];
+    if (bp_vt.w <= 0 || !(ancho >= 1.0 && ancho < 1e6 && alto >= 1.0 && alto < 1e6)) return m;
+    bp_mat p = bp_compute_page_ctm(page, (int)ancho, (int)alto, NULL);
+    bp_vt_base.pagina = p;
+    p.e += e[0];
+    p.f += e[1];
+    if (!(fabs(p.a - m.a) + fabs(p.b - m.b) + fabs(p.c - m.c) + fabs(p.d - m.d) < 1e-9 && fabs(p.e - m.e) + fabs(p.f - m.f) < 1e-6)) return m;
+    bp_vt_base.ventana = p;
+    bp_vt_base.uso = 1;
+    return p;
+}
+
+static uint8_t *bp_unir_flujos(bp_doc *doc, bp_arena *arena, const bp_val **stms, int n_stms, size_t *out_len) {
+    *out_len = 0;
+    if (n_stms == 1) return bp_decode_stream(doc, arena, stms[0], out_len);
+    size_t total = 0, cap = 0;
+    uint8_t *buf = NULL;
+    for (int i = 0; i < n_stms; i++) {
+        size_t clen = 0;
+        uint8_t *chunk = bp_decode_stream(doc, arena, stms[i], &clen);
+        if (!chunk || clen == 0) { free(chunk); continue; }
+        size_t need = total + clen + 2u;
+        if (need > cap) {
+            size_t ncap = cap ? cap * 2 : 4096;
+            while (ncap < need) ncap *= 2;
+            uint8_t *nb = (uint8_t *)realloc(buf, ncap);
+            if (!nb) { free(chunk); free(buf); return NULL; }
+            buf = nb;
+            cap = ncap;
+        }
+        if (total > 0) buf[total++] = ' ';
+        memcpy(buf + total, chunk, clen);
+        total += clen;
+        free(chunk);
+    }
+    *out_len = total;
+    return buf;
+}
+
 static uint8_t *bp_load_page_contents(bp_doc *doc, bp_arena *arena, const bp_val *page_dict, size_t *out_len) {
     *out_len = 0;
-    bp_val *contents = bp_dict_get_resolved(doc, arena, page_dict, "Contents");
+    const bp_val *contents = bp_dict_get_resolved(doc, arena, page_dict, "Contents");
     if (!contents) return NULL;
-
-    if (contents->type == BP_VAL_STREAM) {
-        return bp_decode_stream(doc, arena, contents, out_len);
+    if (contents->type == BP_VAL_STREAM) return bp_unir_flujos(doc, arena, &contents, 1, out_len);
+    if (contents->type != BP_VAL_ARRAY || contents->u.arr.len <= 0) return NULL;
+    const bp_val **stms = (const bp_val **)malloc((size_t)contents->u.arr.len * sizeof(*stms));
+    if (!stms) return NULL;
+    int n = 0;
+    for (int i = 0; i < contents->u.arr.len; i++) {
+        const bp_val *item = bp_resolve(doc, arena, contents->u.arr.items[i]);
+        if (item && item->type == BP_VAL_STREAM) stms[n++] = item;
     }
-
-    if (contents->type == BP_VAL_ARRAY) {
-        size_t total = 0, cap = 0;
-        uint8_t *buf = NULL;
-        for (int i = 0; i < contents->u.arr.len; i++) {
-            bp_val *item = bp_resolve(doc, arena, contents->u.arr.items[i]);
-            if (!item || item->type != BP_VAL_STREAM) continue;
-            size_t clen = 0;
-            uint8_t *chunk = bp_decode_stream(doc, arena, item, &clen);
-            if (!chunk || clen == 0) { free(chunk); continue; }
-            size_t need = total + clen + 2u;
-            if (need > cap) {
-                size_t ncap = cap ? cap * 2 : 4096;
-                while (ncap < need) ncap *= 2;
-                uint8_t *nb = (uint8_t *)realloc(buf, ncap);
-                if (!nb) { free(chunk); free(buf); return NULL; }
-                buf = nb;
-                cap = ncap;
-            }
-            if (total > 0) buf[total++] = ' ';
-            memcpy(buf + total, chunk, clen);
-            total += clen;
-            free(chunk);
-        }
-        *out_len = total;
-        return buf;
-    }
-    return NULL;
+    uint8_t *buf = bp_unir_flujos(doc, arena, stms, n, out_len);
+    free(stms);
+    return buf;
 }
+
+#include "kripta_patron_usos.inc"
 
 /* ==================== Float -> RGBA8888 Conversion ==================== */
 
@@ -6739,6 +8034,8 @@ BP_X86_VERSION(void *, bp_conv_worker, (void *arg), (arg))
 #if defined(KRIPTA_B1) || defined(KRIPTA_GU1)
 /* BG1: lo que graba la lista de dibujo (LD1) y la tubería por franjas del lienzo. */
 #include "kripta_lienzo_grabar.inc"
+#include "kripta_lienzo_lote.inc"
+#include "kripta_lienzo_aparte.inc" /* recortes que no se pueden apuntar */
 #include "kripta_lienzo_franjas.inc"
 #endif
 
@@ -6826,6 +8123,27 @@ typedef struct bp_pbin_cmd {
     uint8_t  kind;
 } bp_pbin_cmd;
 
+/* Cómo se ve el texto que solo se rellena (kripta_texto_adelantado.inc), sin bytes de relleno a medio escribir. */
+typedef struct bp_texto_vista {
+    const struct bp_kf_fuente *kf;
+    bp_mat ctm;
+    double tc, tw, th, subida;
+    uint64_t pagina; /* la que dibuja (bp_cuenta.pagina) */
+} bp_texto_vista;
+/* Lo que comparten la repetición y quien adelanta texto. */
+typedef struct bp_textos {
+    pthread_mutex_t m;
+    pthread_cond_t c;         /* la repetición espera una pieza */
+    bool espera;
+    bp_texto_vista v;         /* la que se supone, si hay */
+    bool hay;
+    bool no;                  /* no ha compensado: no se adelanta más */
+    _Atomic int pendientes;   /* trozos con piezas por tomar */
+    _Atomic bool abierto;     /* hay y no no, para mirarlo sin m */
+    _Atomic size_t bytes;     /* de contornos de trozos sin repetir */
+    size_t hechos, usados;    /* rótulos de los trozos ya repetidos (solo de la repetición) */
+} bp_textos;
+
 typedef struct bp_pbin_slot {
     bp_pbin_cmd *cmds;
     size_t cmds_len;
@@ -6849,6 +8167,16 @@ typedef struct bp_pbin_slot {
     size_t pz_len, pz_cap;
     int pz_salto, pz_saltar; /* bp_pbin_tras_pintar */
     bp_puntos_vista vista;
+    bool anotado; /* bp_pbin_anotar */
+    struct bp_poli_visto *polis; /* de atrás adelante */
+    size_t polis_len, polis_cap;
+    bp_mat ctm; /* con la que se han visto */
+    bool con_rotulos; /* con anotado: tiene algún BP_PBIN_TEXT_BLOCK */
+    struct bp_texto_pieza *piezas; /* su texto adelantado; piezas_n, piezas_de y piezas_curso, bajo bp_textos.m */
+    size_t piezas_n, piezas_cap;
+    size_t piezas_de;  /* la primera que no ha tomado nadie */
+    int piezas_curso;  /* las que se están haciendo */
+    uint64_t piezas_j; /* el número del trozo: van antes las del primero */
 } bp_pbin_slot;
 
 typedef struct bp_pbin_ctx {
@@ -6860,7 +8188,7 @@ typedef struct bp_pbin_ctx {
     int num_threads;
     int depth;
 
-    bp_gstate gs_stack[BP_MAX_GSTATE];
+    bp_gstate gs_stack[BP_PAGINA_GSTATE]; /* el contexto se pide a cero: solo ocupa memoria lo que se usa */
     int gs_top;
     bp_gs_hondos hondos; /* los q que no caben en ella */
     bp_path path;
@@ -6877,6 +8205,7 @@ typedef struct bp_pbin_ctx {
 
     bp_pbin_slot slots[BP_PBIN_MAX_SLOTS];
     int n_slots;
+    bool en_pagina; /* como bp_en_pagina */
 
     uint8_t *seam_buf;
     size_t seam_len;
@@ -6891,6 +8220,8 @@ typedef struct bp_pbin_ctx {
     bp_puntos_vista vista; /* cómo se veían los últimos que ha llevado a la racha bp_pbin_puntos */
     bool hay_vista;        /* la ha puesto el trozo que se reproduce */
     bool vista_firme;      /* AO_TUB: dos trozos seguidos han dejado la misma */
+    bp_path ruta_texto;    /* bp_kf_ruta_tls */
+    bp_textos textos;
 } bp_pbin_ctx;
 
 static inline bp_relleno_ctx bp_pbin_relleno(bp_pbin_ctx *ctx) {
@@ -7113,10 +8444,10 @@ static inline void bp_pbin_l(bp_pbin_ctx *ctx, double x, double y) {
     bp_path_line(&ctx->path, x, y);
 }
 
-/* Subtrayecto cerrado que es la caja de ejes [ux0, ux1] x [uy0, uy1]: al lote de rectángulos. admitida: ya se ha
+/* Subtrayecto cerrado que es la caja de ejes [ux0, ux1] x [uy0, uy1] y empieza en (px, py): al lote de rectángulos. admitida: ya se ha
  * comprobado que el lote la admite. */
 static inline void bp_pbin_caja(bp_pbin_ctx *ctx, const bp_gstate *gs, double ux0, double uy0, double ux1, double uy1,
-                                int recorrido, bool degenerada, bool admitida) {
+                                int recorrido, bool degenerada, bool admitida, double px, double py) {
     double dx0 = gs->ctm.a * ux0 + gs->ctm.e;
     double dx1 = gs->ctm.a * ux1 + gs->ctm.e;
     double dy0 = gs->ctm.d * uy0 + gs->ctm.f;
@@ -7125,22 +8456,26 @@ static inline void bp_pbin_caja(bp_pbin_ctx *ctx, const bp_gstate *gs, double ux
     if (dy0 > dy1) { double t = dy0; dy0 = dy1; dy1 = t; }
     double pad = gs->line_width * bp_mat_scale(gs->ctm) * 2.0 + 4.0;
     if (pad < 8.0) pad = 8.0;
-    if (dx1 < -pad || dx0 > (double)ctx->surf->w + pad ||
-        dy1 < -pad || dy0 > (double)ctx->surf->h + pad) {
+    if (bp_caja_sin_ver(&ctx->path, ctx->surf, dx0, dy0, dx1, dy1, pad, (const double[4]){ux0, uy0, ux1, uy1}, recorrido)) {
+        bp_caja_fuera(&ctx->rbatch, ctx->path.pt_len, dx0, dy0, dx1, dy1, pad);
+        bp_caja_oculta(&ctx->path, &ctx->rbatch, px, py);
         return;
     }
     if (admitida || bp_rect_batch_admite(&ctx->rbatch, &gs->ctm)) {
-        bp_rect_batch_exacta(&ctx->rbatch, ux0, uy0, ux1 - ux0, uy1 - uy0);
+        bp_rect_batch_exacta(&ctx->rbatch, ux0, uy0, ux1 - ux0, uy1 - uy0, px, py);
         bp_rect_batch_push(&ctx->rbatch, (float)dx0, (float)dy0, (float)dx1, (float)dy1, recorrido,
                            degenerada ? (const double[2]){ux0, uy0} : NULL);
+        bp_caja_al_lote(&ctx->path, &ctx->rbatch, px, py);
         return;
     }
     bp_rect_batch_flush_to_path(&ctx->rbatch, &ctx->path);
     bp_path_caja(&ctx->path, ux0, uy0, ux1, uy1, recorrido);
+    bp_path_sigue_en(&ctx->path, px, py);
 }
 
 static void bp_pbin_h(bp_pbin_ctx *ctx, const bp_gstate *gs) {
     double *x = ctx->stag_x, *y = ctx->stag_y;
+    const double px = ctx->stag_n ? x[0] : 0.0, py = ctx->stag_n ? y[0] : 0.0; /* A2 puede quitar el primer vértice */
     if (!ctx->stag_closed && ctx->path.pt_len == 0 && fabs(gs->ctm.b) < 1e-12 && fabs(gs->ctm.c) < 1e-12) {
 #if defined(KRIPTA_A2)
         /* A2: vértices colineales de un rectángulo de ejes fuera; queda el de 4 vértices de K0. */
@@ -7150,7 +8485,7 @@ static void bp_pbin_h(bp_pbin_ctx *ctx, const bp_gstate *gs) {
         if (ctx->stag_n == 4 && bp_cuatro_de_ejes(x, y)) {
             ctx->stag_n = 0;
             bp_pbin_caja(ctx, gs, x[0] < x[2] ? x[0] : x[2], y[0] < y[2] ? y[0] : y[2], x[0] > x[2] ? x[0] : x[2],
-                         y[0] > y[2] ? y[0] : y[2], bp_recorrido_cuadrilatero(gs, x, y), bp_cuatro_iguales(x, y), false);
+                         y[0] > y[2] ? y[0] : y[2], bp_recorrido_cuadrilatero(gs, x, y), bp_cuatro_iguales(x, y), false, px, py);
             return;
         }
     }
@@ -7169,24 +8504,29 @@ static void bp_pbin_f(bp_pbin_ctx *ctx, bp_gstate *gs) {
         (gs->fill_alpha <= 1e-7f || bp_rellenar_cajas(&ctx->rbatch, gs, ctx->surf, 0, ctx->depth))) {
         ctx->rbatch.len = 0;
         ctx->rbatch.degenerados = 0;
+        bp_path_sin_cajas(&ctx->path);
         return;
     }
-    if (ctx->stag_n >= 3 && ctx->path.pt_len == 0 && ctx->rbatch.len == 0 && ctx->pending_clip == 0 &&
+    if (ctx->stag_n >= 3 && ctx->path.pt_len == 0 && ctx->path.faltan_cajas == 0 && ctx->rbatch.len == 0 && ctx->pending_clip == 0 &&
         !gs->smask_dict && gs->fill_cs != BP_CS_PATTERN) {
         if (gs->fill_alpha <= 1e-7f) {
             ctx->stag_n = 0;
             ctx->stag_closed = false;
+            ctx->path.falta = false;
             return;
         }
         double dx[16], dy[16];
         double minx, miny, maxx, maxy;
-        BP_X86_LLAMAR(bp_poli_px, (&gs->ctm, ctx->stag_x, ctx->stag_y, 1, ctx->stag_n, false, dx, dy, &minx, &miny, &maxx, &maxy));
-        if (maxx <= 0.0 || minx >= (double)ctx->surf->w || maxy <= 0.0 || miny >= (double)ctx->surf->h) {
+        BP_X86_FN(bp_poli_px)(&gs->ctm, ctx->stag_x, ctx->stag_y, 1, ctx->stag_n, false, dx, dy, &minx, &miny, &maxx, &maxy);
+        const bool fuera = maxx <= 0.0 || minx >= (double)ctx->surf->w || maxy <= 0.0 || miny >= (double)ctx->surf->h;
+        if (fuera && !bp_c1_en_la_orilla(minx, miny, maxx, maxy)) {
+            bp_poli_sin_ver(gs, ctx->surf, ctx->depth, minx, miny, maxx, maxy);
             ctx->stag_n = 0;
             ctx->stag_closed = false;
+            ctx->path.falta = false;
             return;
         }
-        if (maxx - minx <= 1.2 && maxy - miny <= 1.2) {
+        if (!fuera && maxx - minx <= 1.2 && maxy - miny <= 1.2) {
             double area2 = 0.0;
             for (int k = 0; k < ctx->stag_n; k++) {
                 int j = (k + 1 == ctx->stag_n) ? 0 : (k + 1);
@@ -7214,12 +8554,14 @@ static void bp_pbin_f(bp_pbin_ctx *ctx, bp_gstate *gs) {
             }
             ctx->stag_n = 0;
             ctx->stag_closed = false;
+            ctx->path.falta = false;
             return;
         }
     }
     if (ctx->rbatch.len > 0) bp_rect_batch_flush_to_path(&ctx->rbatch, &ctx->path);
     bp_pbin_flush_stag(ctx);
     if (gs->fill_alpha > 1e-7f || gs->fill_cs == BP_CS_PATTERN) {
+        bp_jt_rellenar(ctx->pending_clip);
         bp_paint_fill(ctx->doc, ctx->arena, &ctx->rc, &ctx->fc, ctx->resources, gs,
                       &ctx->path, false, ctx->base_ctm, ctx->surf, ctx->num_threads, ctx->depth);
     }
@@ -7247,8 +8589,10 @@ static void bp_pbin_trazar(bp_pbin_ctx *ctx) {
     bp_path_asentar(&ctx->path);
     if (gs->stroke_alpha > 1e-7f && !bp_pbin_en_serie(ctx, gs)) {
         if (ctx->serie.n > 0 && !bp_trazo_nada(&ctx->puntos, gs, &ctx->path, ctx->surf)) bp_pbin_serie_vaciar(ctx);
+        if (ctx->pending_clip == 0) bp_ruta_suelta = &ctx->path; /* con W o W*, aún hay que recortar con ella */
         bp_trazo_color(ctx->doc, ctx->arena, &ctx->rc, &ctx->fc, ctx->resources, gs,
                        &ctx->path, &ctx->base_ctm, ctx->surf, ctx->num_threads, ctx->depth);
+        bp_ruta_suelta = NULL;
     }
     if (ctx->pending_clip != 0) {
         bp_apply_pending_clip(gs, &ctx->path, ctx->pending_clip, ctx->surf->w, ctx->surf->h, ctx->num_threads);
@@ -7262,6 +8606,8 @@ static void bp_pbin_trazar(bp_pbin_ctx *ctx) {
 static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
                                 const bp_op_val *ops, int n_ops,
                                 const uint8_t **pp, const uint8_t *end, const uint8_t *vista) {
+    bp_tiras_op(&ctx->fc.tiras, op_code);
+    if (ctx->path.oculta && bp_oculta_antes_op(&ctx->path, &ctx->rbatch, ctx->stag_n, op_code)) return;
     bp_gstate *gs = &ctx->gs_stack[ctx->gs_top];
 #if defined(KRIPTA_A2)
     /* A2 (kripta_path_normalizar.inc): una Bézier recta es exactamente `x3 y3 l`. */
@@ -7275,10 +8621,14 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
 #endif
     if (ctx->serie.n > 0 && (bp_v4_lote_recorte(&ctx->serie, gs, op_code) ||
                              bp_op_corta(op_code, bp_rect_batch_sin_puntos(&ctx->rbatch)))) bp_pbin_serie_vaciar(ctx);
-    if (bp_puntos_pendiente(&ctx->puntos) && bp_pbin_pieza(ctx, gs, op_code)) return;
+    if (bp_jt.que != 0u) bp_jt_orden(&bp_jt, ctx->doc, op_code, ctx->gs_stack, ctx->gs_top, ctx->pending_clip == 0);
+    if (bp_puntos_pendiente(&ctx->puntos) && bp_pbin_pieza(ctx, gs, op_code)) {
+        bp_jt.que = 0u;
+        return;
+    }
     bp_puntos_antes_op(&ctx->puntos, op_code, &ctx->rbatch, bp_pbin_sin_trayecto(ctx), gs, ctx->gs_top);
 #if defined(KRIPTA_C1)
-    if (ctx->depth == 0 && ctx->c1.lote) {
+    if (ctx->en_pagina && ctx->c1.lote) {
         bp_c1_antes_op(&ctx->c1, op_code, gs, ctx->stag_n, ctx->stag_x, ctx->stag_y, ctx->path.pt_len,
                        ctx->rbatch.len, ctx->pending_clip);
     }
@@ -7308,14 +8658,17 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
                 if (dy0 > dy1) { double t = dy0; dy0 = dy1; dy1 = t; }
                 double pad = gs->line_width * bp_mat_scale(gs->ctm) * 2.0 + 4.0;
                 if (pad < 8.0) pad = 8.0;
-                if (dx1 < -pad || dx0 > (double)ctx->surf->w + pad ||
-                    dy1 < -pad || dy0 > (double)ctx->surf->h + pad) {
+                const double u[4] = {w < 0.0 ? x + w : x, h < 0.0 ? y + h : y, w < 0.0 ? x : x + w, h < 0.0 ? y : y + h};
+                if (bp_caja_sin_ver(&ctx->path, ctx->surf, dx0, dy0, dx1, dy1, pad, u, bp_recorrido_re(gs, w, h))) {
+                    bp_caja_fuera(&ctx->rbatch, ctx->path.pt_len, dx0, dy0, dx1, dy1, pad);
+                    bp_caja_oculta(&ctx->path, &ctx->rbatch, x, y);
                     return;
                 }
                 if (ctx->path.pt_len == 0 && bp_rect_batch_admite(&ctx->rbatch, &gs->ctm)) {
-                    bp_rect_batch_exacta(&ctx->rbatch, x, y, w, h);
+                    bp_rect_batch_exacta(&ctx->rbatch, x, y, w, h, x, y);
                     bp_rect_batch_push(&ctx->rbatch, (float)dx0, (float)dy0, (float)dx1, (float)dy1,
                                        bp_recorrido_re(gs, w, h), w == 0.0 && h == 0.0 ? (const double[2]){x, y} : NULL);
+                    bp_caja_al_lote(&ctx->path, &ctx->rbatch, x, y);
                     return;
                 }
             }
@@ -7337,18 +8690,13 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
             (gs->stroke_alpha <= 1e-7f || bp_rect_batch_paint_stroke(&ctx->rbatch, gs, ctx->surf))) {
             ctx->rbatch.len = 0;
             ctx->rbatch.degenerados = 0;
+            bp_path_sin_cajas(&ctx->path);
             return;
         }
         bp_pbin_trazar(ctx);
         return;
     case BP_OP1('q'):
-        if (ctx->gs_top + 1 < BP_MAX_GSTATE) {
-            ctx->gs_stack[ctx->gs_top + 1] = *gs;
-            ctx->gs_stack[ctx->gs_top + 1].clip_owned = false;
-            ctx->gs_top++;
-        } else {
-            bp_gs_hondos_q(&ctx->hondos, gs);
-        }
+        bp_gs_q(ctx->gs_stack, &ctx->gs_top, BP_PAGINA_GSTATE, &ctx->hondos);
         return;
     case BP_OP1('Q'):
         if (bp_gs_hondos_Q(&ctx->hondos, gs)) return;
@@ -7366,7 +8714,7 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
                 bp_op_num(ops, n_ops, n_ops - 4, 0.0), bp_op_num(ops, n_ops, n_ops - 3, 1.0),
                 bp_op_num(ops, n_ops, n_ops - 2, 0.0), bp_op_num(ops, n_ops, n_ops - 1, 0.0)
             };
-            gs->ctm = bp_mat_mul(m, gs->ctm);
+            gs->ctm = bp_vt_mul(m, gs->ctm, true);
         }
         return;
     case BP_OP1('w'): {
@@ -7491,12 +8839,14 @@ static void bp_pbin_exec_one_op(bp_pbin_ctx *ctx, uint32_t op_code,
 }
 
 #if defined(KRIPTA_C1)
-/* C1 solo trabaja con el contenido de la página (profundidad 0). Devuelve el contexto anterior del hilo. */
+/* C1 solo trabaja con lo que pinta en la página. Devuelve el contexto anterior del hilo. */
 static inline bp_c1_ctx *bp_pbin_c1_poner(bp_pbin_ctx *ctx) {
     bp_c1_ctx *previo = bp_c1_tls;
-    if (ctx->depth == 0) {
+    bp_en_pagina = ctx->en_pagina;
+    if (ctx->en_pagina) {
         ctx->c1.surf = ctx->surf;
         ctx->c1.base = ctx->gs_stack;
+        ctx->c1.niveles = BP_PAGINA_GSTATE;
         ctx->c1.nt = ctx->num_threads;
         bp_c1_tls = &ctx->c1;
     } else {
@@ -7505,7 +8855,7 @@ static inline bp_c1_ctx *bp_pbin_c1_poner(bp_pbin_ctx *ctx) {
     return previo;
 }
 static inline void bp_pbin_c1_vaciar(bp_pbin_ctx *ctx) {
-    if (ctx->depth == 0) bp_c1_vaciar_ctx(&ctx->c1);
+    if (ctx->en_pagina) bp_c1_vaciar_ctx(&ctx->c1);
 }
 #else
 static inline void bp_pbin_c1_vaciar(bp_pbin_ctx *ctx) { (void)ctx; }
@@ -7846,6 +9196,7 @@ static int bp_pbin_leer_trozo(int tid, uint64_t global_off, const uint8_t *data,
     s->tail_off = 0;
     s->active = true;
     s->ok = false;
+    s->anotado = false;
 
     if (len < 128u) return 0;
 
@@ -8315,6 +9666,14 @@ static int bp_pbin_on_chunk(int tid, uint64_t global_off, const uint8_t *data, s
     return bp_pbin_leer_trozo(tid, global_off, data, len, (bp_pbin_ctx *)vctx, true);
 }
 
+/* La matriz de texto de cmd, BP_PBIN_TEXT_BLOCK, con sus números v. */
+static inline bp_mat bp_pbin_tm(const bp_pbin_cmd *cmd, const double *v) {
+    return cmd->op_code == BP_OP2('T', 'm') ? (bp_mat){v[1], v[2], v[3], v[4], v[5], v[6]} : (bp_mat){1.0, 0.0, 0.0, 1.0, v[1], v[2]};
+}
+
+#include "kripta_ordenes_anotadas.inc"
+#include "kripta_texto_adelantado.inc"
+
 /* Las BP_PBIN_CAJA seguidas desde cmds[*ci] detrás de una ruta ya empezada (la rejilla de un plano girado, en un solo
  * trayecto): cada una, el subtrayecto cerrado que dejarían bp_pbin_m, bp_pbin_l y bp_pbin_h, copiado entero. No cambia nada
  * más que la ruta, así que lo que se mira antes de cada orden sigue igual para la siguiente. false, sin hacer nada, si la
@@ -8326,7 +9685,7 @@ static bool bp_pbin_cajas_a_ruta(bp_pbin_ctx *ctx, const bp_pbin_cmd *cmds, size
         return false;
     }
 #if defined(KRIPTA_C1)
-    if (ctx->depth == 0 && ctx->c1.lote && bp_c1_abierto(ctx->c1.lote, NULL, NULL)) return false;
+    if (ctx->en_pagina && ctx->c1.lote && bp_c1_abierto(ctx->c1.lote, NULL, NULL)) return false;
 #endif
     _Static_assert(sizeof(bp_pt) == 2 * sizeof(double), "un punto son dos números seguidos");
     size_t i = *ci;
@@ -8376,17 +9735,28 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
     bp_mascaras_tls = &ctx->mascaras;
     bp_rs_marco *const suaves_prev = bp_rs_tls;
     bp_rs_tls = &ctx->suaves;
+    bp_path *const ruta_prev = bp_kf_ruta_tls;
+    bp_kf_ruta_tls = &ctx->ruta_texto;
+    bp_texto_lector lector = {0};
 #if defined(KRIPTA_C1)
     bp_c1_ctx *c1_prev = bp_pbin_c1_poner(ctx);
 #endif
 
+    bp_jt_estado *const jt = &bp_jt;
     for (size_t ci = 0; ci < n_cmds; ci++) {
         const bp_pbin_cmd *cmd = &cmds[ci];
+        if (cmd->kind != BP_PBIN_RAW_SEQ) bp_tiras_op(&ctx->fc.tiras, cmd->op_code);
+        if (ctx->path.oculta && cmd->kind != BP_PBIN_RAW_SEQ && /* la secuencia cruda lo mira orden a orden */
+            bp_oculta_antes_op(&ctx->path, &ctx->rbatch, ctx->stag_n, cmd->op_code)) continue;
         if (ctx->serie.n > 0 && bp_pbin_corta(ctx, cmd)) bp_pbin_serie_vaciar(ctx);
+        /* Las cajas solo construyen, la secuencia cruda lo mira orden a orden y el texto, los puntos y las piezas pintan. */
+        const unsigned jt_antes = jt->que;
+        if (jt_antes != 0u && cmd->kind != BP_PBIN_CAJA && cmd->kind != BP_PBIN_RAW_SEQ) jt->que = 0u;
 #if defined(KRIPTA_PUNTOS)
         if (ctx->puntos.vigila && ctx->serie.n == 0 && cmd->op_code == BP_OP1('q')) {
             const size_t sig = bp_pbin_puntos(ctx, s, ci);
             if (sig > ci) {
+                bp_tiras_olvidar(&ctx->fc.tiras);
                 ci = sig - 1;
                 continue;
             }
@@ -8422,9 +9792,13 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                                    &ctx->gs_stack[ctx->gs_top], ctx->gs_top);
             }
         }
+        if (jt_antes != 0u && cmd->kind != BP_PBIN_CAJA && cmd->kind != BP_PBIN_RAW_SEQ && cmd->kind != BP_PBIN_TEXT_BLOCK) {
+            jt->que = jt_antes;
+            bp_jt_orden(jt, ctx->doc, cmd->op_code, ctx->gs_stack, ctx->gs_top, ctx->pending_clip == 0);
+        }
 #if defined(KRIPTA_C1)
         /* C1: texto, polígono diminuto u operador no diferible vacían antes el lote. */
-        if (ctx->depth == 0 && ctx->c1.lote && bp_c1_abierto(ctx->c1.lote, NULL, NULL)) {
+        if (ctx->en_pagina && ctx->c1.lote && bp_c1_abierto(ctx->c1.lote, NULL, NULL)) {
             const bp_gstate *c1gs = &ctx->gs_stack[ctx->gs_top];
             if (cmd->kind == BP_PBIN_TEXT_BLOCK) {
                 if (c1gs->render_mode != 3) bp_rs_ante(c1gs);
@@ -8446,12 +9820,22 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
             bp_gstate *gs = &ctx->gs_stack[ctx->gs_top];
             const double *v = nums + cmd->arg_off;
             gs->font_size = v[0];
-            gs->tm = cmd->op_code == BP_OP2('T', 'm') ? (bp_mat){v[1], v[2], v[3], v[4], v[5], v[6]}
-                                                      : (bp_mat){1.0, 0.0, 0.0, 1.0, v[1], v[2]};
+            gs->tm = bp_pbin_tm(cmd, v);
             gs->tlm = gs->tm;
+            if (s->piezas_n > 0 && !bp_text_is_subpixel(gs) && bp_texto_usar(ctx, (bp_pbin_slot *)s, gs, ci, &lector)) {
+                bp_kf_fin_texto(gs, ctx->surf, ctx->num_threads);
+                continue;
+            }
             if (!bp_text_is_subpixel(gs)) {
                 const bp_relleno_ctx rel = bp_pbin_relleno(ctx);
                 bp_draw_text_bytes(ctx->doc, gs, &rel, raw + cmd->str_off, cmd->str_len, ctx->surf, ctx->depth);
+            } else if (s->anotado && cmd->n_args > 0) { /* los que siguen tampoco se ven */
+                ci += cmd->n_args;
+                v = nums + cmds[ci].arg_off;
+                if (cmd->op_code == BP_OP2('T', 'm')) v += 4;
+                gs->tm.e = v[1];
+                gs->tm.f = v[2];
+                gs->tlm = gs->tm;
             }
             bp_kf_fin_texto(gs, ctx->surf, ctx->num_threads); /* el bloque lleva su ET */
             continue;
@@ -8463,7 +9847,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                 fabs(gs->ctm.c) < 1e-12 && bp_rect_batch_admite(&ctx->rbatch, &gs->ctm)) {
                 bp_pbin_caja(ctx, gs, v[0], v[1], v[2], v[3],
                              bp_recorrido(gs, (cmd->str_len & BP_CAJA_HORARIA) != 0, false, false),
-                             (cmd->str_len & BP_CAJA_DEGENERADA) != 0, true);
+                             (cmd->str_len & BP_CAJA_DEGENERADA) != 0, true, v[-2 * cmd->n_args], v[1 - 2 * cmd->n_args]);
             } else { /* sus vértices, como están escritos (el discontinuo empieza en el primero) */
                 if (bp_pbin_cajas_a_ruta(ctx, cmds, &ci, n_cmds, nums)) continue;
                 v -= 2 * cmd->n_args;
@@ -8477,47 +9861,35 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
             bp_gstate *gs = &ctx->gs_stack[ctx->gs_top];
             const double *v = nums + cmd->arg_off;
             int nv = cmd->n_args;
-            const bool cerrado = cmd->str_len != BP_POLI_ABIERTO;
-            if (!bp_puntos_pendiente(&ctx->puntos) && nv > 2 && nv <= BP_PIEZA_VERT && bp_pbin_sin_trayecto(ctx) &&
-                ctx->pending_clip == 0 && bp_t3_nivel <= 0 &&
-                bp_pieza_cerca(&gs->ctm, false, nv, v[2] - v[0], v[3] - v[1], v[4] - v[0], v[5] - v[1]) &&
+            const bool cerrado = !(cmd->str_len & BP_POLI_ABIERTO);
+            /* lo que se ha visto al leerlo, si la CTM es la que se suponía */
+            const bp_poli_visto *visto = s->anotado && cmd->str_off != 0 && memcmp(&gs->ctm, &s->ctm, sizeof(bp_mat)) == 0
+                                             ? &s->polis[cmd->str_off - 1] : NULL;
+            if (!bp_puntos_pendiente(&ctx->puntos) && bp_pbin_sin_trayecto(ctx) && ctx->pending_clip == 0 && bp_t3_nivel <= 0 &&
+                (visto ? (cmd->str_len & BP_POLI_CERCA) != 0 : bp_poli_cerca(&gs->ctm, v, nv)) &&
                 bp_piezas_pintura(&ctx->puntos, gs, false, ctx->surf)) {
                 bp_pieza_primera(&ctx->puntos, gs, gs->fill_rgb);
             }
-            if (ctx->path.pt_len == 0 && ctx->stag_n == 0 && ctx->rbatch.len == 0 &&
+            if (ctx->path.pt_len == 0 && ctx->path.faltan_cajas == 0 && ctx->stag_n == 0 && ctx->rbatch.len == 0 &&
                 ctx->pending_clip == 0 && !gs->smask_dict && gs->fill_cs != BP_CS_PATTERN) {
                 if (gs->fill_alpha <= 1e-7f) continue;
-                double dx[16], dy[16];
-                double minx, miny, maxx, maxy;
-                BP_X86_LLAMAR(bp_poli_px, (&gs->ctm, v, v + 1, 2, nv, cerrado, dx, dy, &minx, &miny, &maxx, &maxy));
-                if (maxx <= 0.0 || minx >= (double)ctx->surf->w || maxy <= 0.0 || miny >= (double)ctx->surf->h) {
-                    continue;
-                }
-                if (maxx - minx <= 1.2 && maxy - miny <= 1.2) {
-                    double area2 = 0.0;
-                    for (int k = 0; k < nv; k++) {
-                        int j = (k + 1 == nv) ? 0 : (k + 1);
-                        area2 += dx[k] * dy[j] - dx[j] * dy[k];
-                    }
-                    double area = 0.5 * fabs(area2);
-                    int ix = (int)floor(0.5 * (minx + maxx));
-                    int iy = (int)floor(0.5 * (miny + maxy));
-                    if (ix >= 0 && ix < ctx->surf->w && iy >= 0 && iy < ctx->surf->h) {
-                        int idx = iy * ctx->surf->w + ix;
-                        if (!gs->clip_mask || gs->clip_mask[idx]) {
-                            float cov = (float)(area > 1.0 ? 1.0 : area);
-                            if (cov > 1e-6f) {
+                const bp_poli_visto pv = visto ? *visto : bp_poli_ver(&gs->ctm, v, nv, cerrado, ctx->surf);
+                if (pv.idx >= 0 && (!gs->clip_mask || gs->clip_mask[pv.idx])) {
 #ifdef KRIPTA_A70 /* A70 */
-                                if (a70_tls) {
-                                    a70_pix(a70_tls, idx, gs->fill_rgb[0], gs->fill_rgb[1], gs->fill_rgb[2],
-                                            gs->fill_alpha * cov, gs->bm);
-                                } else
+                    if (a70_tls) {
+                        a70_pix(a70_tls, pv.idx, gs->fill_rgb[0], gs->fill_rgb[1], gs->fill_rgb[2],
+                                gs->fill_alpha * pv.cov, gs->bm);
+                    } else
 #endif /* A70 */
-                                bp_composite_pixel(ctx->surf, idx,
-                                                   gs->fill_rgb[0], gs->fill_rgb[1], gs->fill_rgb[2],
-                                                   gs->fill_alpha * cov, gs->bm);
-                            }
-                        }
+                    bp_composite_pixel(ctx->surf, pv.idx,
+                                       gs->fill_rgb[0], gs->fill_rgb[1], gs->fill_rgb[2],
+                                       gs->fill_alpha * pv.cov, gs->bm);
+                }
+                if (pv.idx != BP_POLI_GRANDE && !(pv.idx == BP_POLI_FUERA && bp_poli_en_la_orilla(&gs->ctm, v, nv, cerrado, ctx->surf))) {
+                    if (pv.idx == BP_POLI_FUERA && bp_c1_hay()) {
+                        double dx[16], dy[16], x0, y0, x1, y1;
+                        BP_X86_FN(bp_poli_px)(&gs->ctm, v, v + 1, 2, nv, cerrado, dx, dy, &x0, &y0, &x1, &y1);
+                        bp_poli_sin_ver(gs, ctx->surf, ctx->depth, x0, y0, x1, y1);
                     }
                     continue;
                 }
@@ -8528,6 +9900,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
             for (int k = 1; k < nv; k++) bp_path_line(&ctx->path, v[k * 2], v[k * 2 + 1]);
             if (cerrado) bp_path_close(&ctx->path);
             if (gs->fill_alpha > 1e-7f || gs->fill_cs == BP_CS_PATTERN) {
+                bp_jt_rellenar(ctx->pending_clip);
                 bp_paint_fill(ctx->doc, ctx->arena, &ctx->rc, &ctx->fc, ctx->resources, gs,
                               &ctx->path, false, ctx->base_ctm, ctx->surf, ctx->num_threads, ctx->depth);
             }
@@ -8587,14 +9960,17 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                     if (dy0 > dy1) { double t = dy0; dy0 = dy1; dy1 = t; }
                     double pad = gs->line_width * bp_mat_scale(gs->ctm) * 2.0 + 4.0;
                     if (pad < 8.0) pad = 8.0;
-                    if (dx1 < -pad || dx0 > (double)ctx->surf->w + pad ||
-                        dy1 < -pad || dy0 > (double)ctx->surf->h + pad) {
+                    const double u[4] = {w < 0.0 ? x + w : x, h < 0.0 ? y + h : y, w < 0.0 ? x : x + w, h < 0.0 ? y : y + h};
+                    if (bp_caja_sin_ver(&ctx->path, ctx->surf, dx0, dy0, dx1, dy1, pad, u, bp_recorrido_re(gs, w, h))) {
+                        bp_caja_fuera(&ctx->rbatch, ctx->path.pt_len, dx0, dy0, dx1, dy1, pad);
+                        bp_caja_oculta(&ctx->path, &ctx->rbatch, x, y);
                         break;
                     }
                     if (ctx->path.pt_len == 0 && bp_rect_batch_admite(&ctx->rbatch, &gs->ctm)) {
-                        bp_rect_batch_exacta(&ctx->rbatch, x, y, w, h);
+                        bp_rect_batch_exacta(&ctx->rbatch, x, y, w, h, x, y);
                         bp_rect_batch_push(&ctx->rbatch, (float)dx0, (float)dy0, (float)dx1, (float)dy1,
                                            bp_recorrido_re(gs, w, h), w == 0.0 && h == 0.0 ? (const double[2]){x, y} : NULL);
+                        bp_caja_al_lote(&ctx->path, &ctx->rbatch, x, y);
                         break;
                     }
                 }
@@ -8616,18 +9992,13 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
                 (gs->stroke_alpha <= 1e-7f || bp_rect_batch_paint_stroke(&ctx->rbatch, gs, ctx->surf))) {
                 ctx->rbatch.len = 0;
                 ctx->rbatch.degenerados = 0;
+                bp_path_sin_cajas(&ctx->path);
                 break;
             }
             bp_pbin_trazar(ctx);
             break;
         case BP_OP1('q'):
-            if (ctx->gs_top + 1 < BP_MAX_GSTATE) {
-                ctx->gs_stack[ctx->gs_top + 1] = *gs;
-                ctx->gs_stack[ctx->gs_top + 1].clip_owned = false;
-                ctx->gs_top++;
-            } else {
-                bp_gs_hondos_q(&ctx->hondos, gs);
-            }
+            bp_gs_q(ctx->gs_stack, &ctx->gs_top, BP_PAGINA_GSTATE, &ctx->hondos);
             break;
         case BP_OP1('Q'):
             if (bp_gs_hondos_Q(&ctx->hondos, gs)) break;
@@ -8641,7 +10012,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
         case BP_OP2('c', 'm'):
             if (na >= 6) {
                 bp_mat m = {a[na - 6], a[na - 5], a[na - 4], a[na - 3], a[na - 2], a[na - 1]};
-                gs->ctm = bp_mat_mul(m, gs->ctm);
+                gs->ctm = bp_vt_mul(m, gs->ctm, false);
             }
             break;
         case BP_OP1('w'):
@@ -8679,7 +10050,13 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
             break;
         case BP_OP2('c', 's'):
         case BP_OP2('C', 'S'):
-            if (cmd->kind == BP_PBIN_NAME) {
+            if (cmd->kind == BP_PBIN_NAME && s->anotado && cmd->arg_off != 0) { /* como bp_cs_operador */
+                const bool trazo = cmd->op_code == BP_OP2('C', 'S');
+                *(trazo ? &gs->stroke_cs : &gs->fill_cs) = (bp_cs_kind)(cmd->arg_off - 1u);
+                *(trazo ? &gs->stroke_cs_obj : &gs->fill_cs_obj) = NULL;
+                float *const rgb = trazo ? gs->stroke_rgb : gs->fill_rgb;
+                rgb[0] = rgb[1] = rgb[2] = 0.0f;
+            } else if (cmd->kind == BP_PBIN_NAME) {
                 char nombre[64];
                 const size_t n = cmd->str_len < sizeof(nombre) - 1 ? cmd->str_len : sizeof(nombre) - 1;
                 memcpy(nombre, raw + cmd->str_off, n);
@@ -8828,6 +10205,7 @@ static void bp_pbin_replay_slot(bp_pbin_ctx *ctx, const bp_pbin_slot *s) {
     bp_puntos_tls = puntos_prev;
     bp_mascaras_tls = mascaras_prev;
     bp_rs_tls = suaves_prev;
+    bp_kf_ruta_tls = ruta_prev;
 }
 
 /* Lo que ctx tiene en memoria, salvo sus ranuras y él mismo. */
@@ -8847,6 +10225,7 @@ static inline __attribute__((always_inline)) void bp_pbin_soltar(bp_pbin_ctx *ct
     free(ctx->rbatch.recorridos);
     free(ctx->rbatch.deg);
     bp_path_free(&ctx->path);
+    bp_path_free(&ctx->ruta_texto);
     bp_tok_buf_free(&ctx->tb);
 }
 
@@ -8950,15 +10329,17 @@ static int bp_try_exec_content_stream_parallel(bp_doc *doc, bp_arena *arena,
     ctx->surf = surf;
     ctx->num_threads = num_threads;
     ctx->depth = depth;
+    ctx->en_pagina = depth == 0;
     ctx->n_slots = nt;
     bp_gstate_init_default(&ctx->gs_stack[0], base_ctm);
     bp_path_init(&ctx->path);
     ctx->path.curvas = &ctx->curvas;
-    ctx->rbatch.surf_h = surf->h;
+    bp_rect_batch_iniciar(&ctx->rbatch, surf);
     bp_tok_buf_init(&ctx->tb);
     bp_puntos_iniciar(&ctx->puntos, surf);
     bp_mascaras_iniciar(&ctx->mascaras, surf);
-    bp_rs_iniciar(&ctx->suaves, ctx->gs_stack, &ctx->hondos, surf, &ctx->serie, num_threads, ctx->depth);
+    bp_rs_iniciar(&ctx->suaves, ctx->gs_stack, BP_PAGINA_GSTATE, &ctx->hondos, surf, &ctx->serie, num_threads, ctx->depth, doc->mem_budget_bytes);
+    bp_jt.que = 0u;
 
     bp_par_flate_opts o;
     memset(&o, 0, sizeof(o));
@@ -9186,8 +10567,7 @@ static bool bp_k5_seq_segment(bp_k5_ctx *k, const bp_cr_seg *seg, uint8_t *blk,
 /* Returns 1 if declined before drawing anything (caller runs the original path),
  * 0 once it has taken ownership of the page content (success or conservative stop). */
 static int bp_k5_exec_contenido(bp_doc *doc, bp_arena *arena, const bp_val **stms, int n_stms,
-                                const bp_val *resources, bp_mat base_ctm, bp_surface *surf,
-                                int num_threads) {
+                                const bp_sitio *sitio, bp_surface *surf, int num_threads, int depth) {
     if (!doc || !stms || n_stms < 1 || !surf || !surf->rgba) return 1;
 # if KRIPTA_K5B_SLOTS < 4 || KRIPTA_K5B_SLOTS > 14 || KRIPTA_K5B_CHUNK_KIB < 128 || KRIPTA_K5B_CHUNK_KIB > 320
 #  error "Unsupported K5b scheduling limits"
@@ -9257,27 +10637,35 @@ static int bp_k5_exec_contenido(bp_doc *doc, bp_arena *arena, const bp_val **stm
     bp_pbin_ctx *ctx = &k->base;
     ctx->doc = doc;
     ctx->arena = arena;
-    ctx->resources = resources;
-    ctx->base_ctm = base_ctm;
+    ctx->resources = sitio->resources;
+    ctx->base_ctm = sitio->gs->ctm;
     ctx->surf = surf;
     ctx->num_threads = num_threads;
-    ctx->depth = 0;
+    ctx->depth = depth;
+    ctx->en_pagina = true;
     ctx->n_slots = nt;
-    bp_gstate_init_default(&ctx->gs_stack[0], base_ctm);
+    ctx->gs_stack[0] = *sitio->gs;
     bp_path_init(&ctx->path);
     ctx->path.curvas = &ctx->curvas;
-    ctx->rbatch.surf_h = surf->h;
+    bp_rect_batch_iniciar(&ctx->rbatch, surf);
     bp_tok_buf_init(&ctx->tb);
     uint64_t a70_bytes = 0;
     for (int i = 0; i < nseg; i++) a70_bytes += segs[i].len;
     a70_reg *a70r = a70_start(doc, surf, num_threads, a70_bytes);
     bp_puntos_iniciar(&ctx->puntos, surf);
     bp_mascaras_iniciar(&ctx->mascaras, surf);
-    bp_rs_iniciar(&ctx->suaves, ctx->gs_stack, &ctx->hondos, surf, &ctx->serie, num_threads, ctx->depth);
+    bp_rs_iniciar(&ctx->suaves, ctx->gs_stack, BP_PAGINA_GSTATE, &ctx->hondos, surf, &ctx->serie, num_threads, ctx->depth, doc->mem_budget_bytes);
+    bp_jt.que = 0u;
     a70_puntos_destino(&ctx->puntos, a70r);
     a70_series_destino(&ctx->serie, a70r);
     if (a70r) bp_mascaras_liberar(&ctx->mascaras); /* lo encolado puede leer una máscara después de su Q */
 
+    if (sitio->recorta) {
+        char recorte[256];
+        const int n = bp_sitio_recorte(sitio, recorte, sizeof(recorte));
+        bp_k5_feed(k, (const uint8_t *)recorte, (size_t)n);
+    }
+    ao_tub *tub = ao_tub_abrir(k, doc, segs, 0, nseg, num_threads);
     for (int i = 0; i < nseg && !k->fatal; i++) {
         const bp_cr_seg *sg = &segs[i];
         bool opened = false;
@@ -9286,7 +10674,11 @@ static int bp_k5_exec_contenido(bp_doc *doc, bp_arena *arena, const bp_val **stm
         /* AO_TUB: 0 completo; 1 no aplicable (sigue K5); 2 parcial: se reanuda en serie desde consumed. */
         bool ao_hecho = false;
         if (sg->mode == BP_CR_FLATE) {
-            int ao = ao_tub_segmento(k, doc, sg, num_threads);
+            int ao = tub ? ao_tub_segmento(tub, i) : 1;
+            if (ao != 0 && ao_admite(doc, sg)) { /* sin la tubería hasta acabar con este */
+                ao_tub_cerrar(tub);
+                tub = NULL;
+            }
             if (ao == 0) {
                 opened = true;
                 need_seq = false;
@@ -9338,7 +10730,9 @@ static int bp_k5_exec_contenido(bp_doc *doc, bp_arena *arena, const bp_val **stm
             bp_k5_feed(k, &sep, 1);
         }
         bp_k5_drain(k, true);
+        if (!tub && ao_admite(doc, sg)) tub = ao_tub_abrir(k, doc, segs, i + 1, nseg, num_threads);
     }
+    ao_tub_cerrar(tub);
     bp_pbin_exec_seam(ctx, ctx->seam_len);
     bp_pbin_serie_vaciar(ctx);
     bp_v4_lote_liberar(&ctx->serie);
@@ -9352,6 +10746,7 @@ static int bp_k5_exec_contenido(bp_doc *doc, bp_arena *arena, const bp_val **stm
         free(ctx->slots[t].centros);
         free(ctx->slots[t].tramos);
         free(ctx->slots[t].pz_tramos);
+        free(ctx->slots[t].polis);
     }
     bp_pbin_soltar(ctx);
     free(k);
@@ -9361,24 +10756,52 @@ static int bp_k5_exec_contenido(bp_doc *doc, bp_arena *arena, const bp_val **stm
 }
 #endif /* KRIPTA_K5 */
 
+#include "kripta_en_sitio_do.inc"
+
 /* ==================== Public Render API ==================== */
 
 /* Carpeta de fuentes del sistema pedida por quien llama; vale la primera que se pida. */
 static void bp_pedir_font_dir(bp_doc *doc, const bp_render_opts *opts) {
-    if (!opts || !opts->font_dir || !opts->font_dir[0] || doc->font_dir) return;
+    if (!opts || !opts->font_dir || !opts->font_dir[0] || __atomic_load_n(&doc->font_dir, __ATOMIC_ACQUIRE)) return;
     pthread_mutex_lock(&doc->cache_mu);
-    if (!doc->font_dir) doc->font_dir = strdup(opts->font_dir);
+    if (!doc->font_dir) __atomic_store_n(&doc->font_dir, strdup(opts->font_dir), __ATOMIC_RELEASE);
     pthread_mutex_unlock(&doc->cache_mu);
 }
+
+/* En 32 bits, la superficie (16 bytes por píxel) y el cuadrado de su lado mayor tienen que caber en un size_t. */
+#define BP_MEDIDAS_CABEN(w, h) (sizeof(size_t) > 4u || ((w) <= 65535 && (h) <= 65535 && (uint64_t)(w) * (uint64_t)(h) <= (uint64_t)1 << 26))
 
 #if defined(KRIPTA_FIJO_OBJSTM) || defined(KRIPTA_FIJO_FRANJAS) /* La envoltura, con el bp_render_page de verdad, va al final. */
 #define bp_render_page bp_render_page_k0
 int bp_render_page_k0(bp_doc *doc, int page_idx, int wpx, int hpx,
                       const bp_render_opts *opts, uint8_t *rgba_out);
 #endif
+/* Banded low-RAM rendering for worst-case Android / tight memory budgets (<= 80 MiB).
+ * Cuts float surface & group RAM by 2x-8x with bit-exact pixel parity. */
+static int bp_n_franjas(const bp_doc *doc, int n_stms, int hpx, size_t total_raw) {
+    int n = 1;
+    if (doc->mem_budget_bytes > 0 && n_stms > 0 && hpx >= 512) {
+        if (doc->mem_budget_bytes <= 40u * 1024u * 1024u) {
+            if (total_raw <= 64u * 1024u && (doc->xref_cap > 500000 || doc->data_len <= 2u * 1024u * 1024u)) {
+                n = 8;
+            } else if (total_raw <= 12u * 1024u * 1024u && doc->data_len <= 16u * 1024u * 1024u) {
+                n = 4;
+            } else if (doc->mem_budget_bytes <= 28u * 1024u * 1024u &&
+                       total_raw > 12u * 1024u * 1024u && doc->data_len <= 200u * 1024u * 1024u) {
+                n = 4;
+            }
+        } else if (doc->mem_budget_bytes <= 80u * 1024u * 1024u &&
+                   total_raw <= 64u * 1024u &&
+                   (doc->xref_cap > 500000 || doc->data_len <= 1024u * 1024u)) {
+            n = (doc->xref_cap > 500000 || doc->mem_budget_bytes <= 56u * 1024u * 1024u) ? 4 : 2;
+        }
+    }
+    return n;
+}
+
 int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
                    const bp_render_opts *opts, uint8_t *rgba_out) {
-    if (!doc || !rgba_out || wpx <= 0 || hpx <= 0) return -1;
+    if (!doc || !rgba_out || wpx <= 0 || hpx <= 0 || !BP_MEDIDAS_CABEN(wpx, hpx)) return -1;
     if (page_idx < 0 || page_idx >= doc->page_count) return -1;
     bp_kf_pagina(doc, wpx, hpx);
     bp_inl_pagina();
@@ -9401,7 +10824,9 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
     bp_form_de_varias = !bp_dict_get(page.page_dict, "Resources");
 
     bp_mat base_ctm = bp_compute_page_ctm(&page, wpx, hpx, opts);
-    bp_c1_pagina_de(&page, base_ctm);
+    bp_c1_pagina_de(&page, base_ctm, opts, wpx, hpx, 0);
+    bp_vt_empezar(opts, wpx, hpx);
+    base_ctm = bp_vt_matriz(&page, base_ctm);
 
     float bg[4] = {1.0f, 1.0f, 1.0f, 1.0f};
     if (opts && opts->bg_rgba != 0) {
@@ -9540,25 +10965,9 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
         free(sdata);
     }
 
-    /* Banded low-RAM rendering for worst-case Android / tight memory budgets (<= 80 MiB).
-     * Cuts float surface & group RAM by 2x-8x with bit-exact pixel parity. */
-    int n_bands = 1;
-    if (doc->mem_budget_bytes > 0 && n_stms > 0 && hpx >= 512) {
-        if (doc->mem_budget_bytes <= 40u * 1024u * 1024u) {
-            if (total_raw <= 64u * 1024u && (doc->xref_cap > 500000 || doc->data_len <= 2u * 1024u * 1024u)) {
-                n_bands = 8;
-            } else if (total_raw <= 12u * 1024u * 1024u && doc->data_len <= 16u * 1024u * 1024u) {
-                n_bands = 4;
-            } else if (doc->mem_budget_bytes <= 28u * 1024u * 1024u &&
-                       total_raw > 12u * 1024u * 1024u && doc->data_len <= 200u * 1024u * 1024u) {
-                n_bands = 4;
-            }
-        } else if (doc->mem_budget_bytes <= 80u * 1024u * 1024u &&
-                   total_raw <= 64u * 1024u &&
-                   (doc->xref_cap > 500000 || doc->data_len <= 1024u * 1024u)) {
-            n_bands = (doc->xref_cap > 500000 || doc->mem_budget_bytes <= 56u * 1024u * 1024u) ? 4 : 2;
-        }
-    }
+    const int n_bands = bp_n_franjas(doc, n_stms, hpx, total_raw);
+    /* Si la página entera iría por franjas, cada formulario se decide con la suya: aquí, con la ventana. */
+    if (bp_vt.w > 0 && bp_n_franjas(doc, n_stms, (int)(bp_c1_entera[3] - bp_c1_entera[1]), total_raw) > 1) bp_vt.w = 0;
 
     /* Con modos de fusión, el contenido se pinta sobre transparente y el papel se pone después (bp_pagina_funde). */
     const bool funde = n_stms > 0 && bp_pagina_funde(doc, &arena, page.resources);
@@ -9566,15 +10975,16 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
     if (funde) memset(bg, 0, sizeof(bg));
 
     int max_band_h = (hpx + n_bands - 1) / n_bands;
-    size_t rgba_cap = 0;
-    float *rgba_f = bp_lienzo_tomar(doc, wpx, max_band_h, &rgba_cap);
-    if (!rgba_f) {
+    bp_lienzo lienzo;
+    if (!bp_lienzo_tomar(doc, wpx, max_band_h, &lienzo)) {
         free(stm_heap);
         bp_arena_free(&arena);
         return -1;
     }
 
+    float *rgba_f = lienzo.px;
     if (n_bands > 1) {
+        bp_lienzo_estrenar(&lienzo);
         bool use_stream_cr = (total_raw > 512u * 1024u);
         size_t stream_len = 0;
         uint8_t *stream_data = use_stream_cr ? NULL : bp_load_page_contents(doc, &arena, page.page_dict, &stream_len);
@@ -9592,7 +11002,8 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
             }
             bp_mat band_ctm = base_ctm;
             band_ctm.f -= (double)y0;
-            bp_c1_pagina_de(&page, band_ctm);
+            bp_c1_pagina_de(&page, band_ctm, opts, wpx, hpx, y0);
+            bp_vt.w = 0;
             bp_surface bsurf = {wpx, bh, rgba_f, false, NULL, 0.0f};
             bp_arena band_arena;
             bp_arena_init(&band_arena, 16 * 1024);
@@ -9617,7 +11028,7 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
         free(stream_data);
         free(stm_heap);
         bp_arena_free(&arena);
-        bp_lienzo_dejar(doc, rgba_f, rgba_cap);
+        bp_lienzo_dejar(doc, &lienzo);
         if (doc->mem_budget_bytes > 0 && doc->mem_budget_bytes <= 48u * 1024u * 1024u) {
             bp_trim_caches(doc);
         }
@@ -9632,9 +11043,10 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
      * se escribe ahora. */
     bp_bg1_lienzo bg1ld;
     memset(&bg1ld, 0, sizeof(bg1ld));
-    bool bg1_on = (n_stms > 0 && !an_data && !funde && total_raw < 4u * 1024u * 1024u && num_threads >= 2 &&
+    bool bg1_on = (n_stms > 0 && total_raw < 4u * 1024u * 1024u && num_threads >= 2 &&
                    npx >= 262144u &&
                    (doc->mem_budget_bytes == 0 || doc->mem_budget_bytes >= 192u * 1024u * 1024u));
+    if (!bg1_on) bp_lienzo_estrenar(&lienzo); /* se escribe ya */
     if (bg1_on) {
         bg1ld.pendiente = bg1ld.fondo = true;
         memcpy(bg1ld.bg, bg, sizeof(bg1ld.bg));
@@ -9642,6 +11054,9 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
         bg1ld.num_threads = num_threads;
         bg1ld.doc = doc;
         bg1ld.pagina = &bg1ld;
+        bg1ld.sigue = an_data || funde;
+        bg1ld.papel = funde ? papel : NULL;
+        bg1ld.estreno = &lienzo;
     } else
 #endif
 #if defined(KRIPTA_V4P)
@@ -9659,55 +11074,29 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
     bp_surface surf = {wpx, hpx, rgba_f, false, NULL, 0.0f};
 #if defined(KRIPTA_B1) || defined(KRIPTA_GU1)
     bg1ld.surf = &surf;
-    bp_bg1_ld = bg1_on ? &bg1ld : NULL;
+    bp_bg1_ld = bp_bg1_pagina = bg1_on ? &bg1ld : NULL;
 #endif
 
     if (n_stms > 0) {
-        bool done_par = false;
-        /* Con capas apagadas (contenido opcional), solo el intérprete en serie sabe ocultarlas; tampoco los otros saben de
-         * espacios de color por defecto. */
-        if (total_raw >= 4u * 1024u * 1024u && num_threads >= 4 && !bp_oc_activo(doc) &&
-            !bp_cs_hay_defecto(doc, &arena, page.resources) &&
-            (doc->mem_budget_bytes == 0 || doc->mem_budget_bytes >= 192u * 1024u * 1024u)) {
-#ifdef KRIPTA_K5
-            /* 0: dibujado; 1: rechazado antes de pintar nada. */
-            done_par = bp_k5_exec_contenido(doc, &arena, stm_list, n_stms, page.resources, base_ctm, &surf,
-                                            num_threads) == 0;
-#else
-            done_par = n_stms == 1 && bp_try_exec_content_stream_parallel(doc, &arena, stm_list[0], page.resources,
-                                                                          base_ctm, &surf, num_threads, 0) == 0;
-#endif
-        }
-        if (!done_par && total_raw > 512u * 1024u) {
-            bp_content_reader cr;
-            if (bp_cr_init(&cr, doc, &arena, stm_list, n_stms)) {
-                bp_exec_content_stream_impl(doc, &arena, &cr, NULL, 0,
-                                            page.resources, base_ctm, &surf, num_threads, 0);
-                bp_cr_destroy(&cr);
-            }
-        } else if (!done_par) {
-            size_t stream_len = 0;
-            uint8_t *stream_data = bp_load_page_contents(doc, &arena, page.page_dict, &stream_len);
-            if (stream_data && stream_len > 0) {
-                bp_exec_content_stream_impl(doc, &arena, NULL, stream_data, stream_len,
-                                            page.resources, base_ctm, &surf, num_threads, 0);
-            }
-            free(stream_data);
-        }
+        bp_gstate g;
+        bp_gstate_init_default(&g, base_ctm);
+        const bp_sitio sitio = {&g, page.resources, {0.0, 0.0, 0.0, 0.0}, false, true, true, false};
+        bp_sitio_ejecutar(doc, &arena, stm_list, n_stms, total_raw, &sitio, &surf, num_threads, 0);
     }
     free(stm_heap);
-    const bool convertida = funde && !an_data;
-    if (funde) bp_poner_papel(&surf, papel, convertida ? rgba_out : NULL, num_threads);
+    const bool en_lista = bp_ld_contenido_leido(an_data != NULL); /* el papel, detrás del contenido */
+    const bool convertida = funde && !an_data && !en_lista;
+    if (funde && !en_lista) bp_poner_papel(&surf, papel, convertida ? rgba_out : NULL, num_threads);
     if (an_data)
         bp_exec_content_stream_impl(doc, &arena, NULL, an_data, an_len, an_res, base_ctm, &surf, num_threads, 0);
 #if defined(KRIPTA_B1) || defined(KRIPTA_GU1)
-    /* BG1: si el contenido no llegó a vaciar el lienzo (vacío, o sin intérprete), fondo ahora. */
-    bp_bg1_ld = NULL;
-    if (bg1_on && bg1ld.pendiente) bp_bg1_vaciar(&bg1ld, false);
+    /* BG1: si las anotaciones no llegaron a vaciar el lienzo (vacías, o sin intérprete), ahora. */
+    bp_bg1_ld = bp_bg1_pagina = NULL;
+    if (bg1_on && bg1ld.pendiente) bp_bg1_vaciar(&bg1ld, true);
     free(bg1ld.it);
     if (bg1ld.sin_memoria) { /* alguna franja no tuvo memoria de trabajo: la página no está entera */
         bp_arena_free(&arena);
-        bp_lienzo_dejar(doc, rgba_f, rgba_cap);
+        bp_lienzo_dejar(doc, &lienzo);
         return -1;
     }
     if (bg1ld.convertido) {
@@ -9719,7 +11108,7 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
     } else if (num_threads > 1 && npx >= 262144u) {
         int nt = num_threads > 16 ? 16 : num_threads;
 #if defined(KRIPTA_P6)
-        bp_p_conv c = {rgba_f, rgba_out, npx, nt};
+        bp_p_conv c = {rgba_f, rgba_out, npx, 4 * nt}; /* trozos de sobra: los núcleos no son iguales */
         bp_p_repartir(bp_p_conv_trozo, &c, c.m, nt);
 #else
         pthread_t tids[16];
@@ -9752,7 +11141,7 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
     }
 
     bp_arena_free(&arena);
-    bp_lienzo_dejar(doc, rgba_f, rgba_cap);
+    bp_lienzo_dejar(doc, &lienzo);
     if (doc->mem_budget_bytes > 0 && doc->mem_budget_bytes <= 48u * 1024u * 1024u) {
         bp_trim_caches(doc);
     }
@@ -9912,7 +11301,7 @@ static void bp_extract_stream_text(bp_doc *doc, bp_arena *arena,
                 bp_op_num(ops, n_ops, n_ops - 4, 0.0), bp_op_num(ops, n_ops, n_ops - 3, 1.0),
                 bp_op_num(ops, n_ops, n_ops - 2, 0.0), bp_op_num(ops, n_ops, n_ops - 1, 0.0)
             };
-            gs->ctm = bp_mat_mul(m, gs->ctm);
+            gs->ctm = bp_vt_mul(m, gs->ctm, true);
         } else if (strcmp(op, "BT") == 0) {
             gs->tm = bp_mat_identity();
             gs->tlm = bp_mat_identity();
@@ -10067,13 +11456,7 @@ static void bp_extract_stream_text(bp_doc *doc, bp_arena *arena,
     bp_tok_buf_free(&tb);
 }
 
-int bp_extract_text(bp_doc *doc, int page_idx, bp_text_span **out_spans, int *out_count) {
-    if (!doc || !out_spans || !out_count) return -1;
-    *out_spans = NULL;
-    *out_count = 0;
-    if (page_idx < 0 || page_idx >= doc->page_count) return -1;
-    bp_dec_pagina(doc);
-
+static int bp_extraer_texto(bp_doc *doc, int page_idx, bp_text_span **out_spans, int *out_count) {
     bp_arena arena;
     bp_arena_init(&arena, 32 * 1024);
 
@@ -10127,6 +11510,25 @@ int bp_extract_text(bp_doc *doc, int page_idx, bp_text_span **out_spans, int *ou
     return 0;
 }
 
+typedef struct { bp_doc *doc; int pagina; bp_text_span **spans; int *n, r; } bp_lectura_pedido;
+static void *bp_texto_leer(void *arg) {
+    bp_lectura_pedido *t = arg;
+    bp_cuenta cuenta = {0}, *const fuera = bp_cuenta_abrir(&cuenta);
+    t->r = bp_extraer_texto(t->doc, t->pagina, t->spans, t->n);
+    bp_cuenta_abrir(fuera);
+    return NULL;
+}
+
+int bp_extract_text(bp_doc *doc, int page_idx, bp_text_span **out_spans, int *out_count) {
+    if (!doc || !out_spans || !out_count) return -1;
+    *out_spans = NULL;
+    *out_count = 0;
+    if (page_idx < 0 || page_idx >= doc->page_count) return -1;
+    bp_lectura_pedido t = {doc, page_idx, out_spans, out_count, -1};
+    bp_con_pila(BP_PILA_DIBUJO, bp_texto_leer, &t);
+    return t.r;
+}
+
 void bp_free_text_spans(bp_text_span *spans, int count) {
     if (!spans) return;
     for (int i = 0; i < count; i++) free(spans[i].text);
@@ -10147,12 +11549,7 @@ static const char *bp_strcasestr_ascii(const char *hay, const char *needle) {
     return NULL;
 }
 
-int bp_search_text(bp_doc *doc, const char *query, bp_search_hit **out_hits,
-                   int *out_count, int max_hits) {
-    if (!doc || !query || !*query || !out_hits || !out_count || max_hits <= 0) return -1;
-    *out_hits = NULL;
-    *out_count = 0;
-
+static void bp_buscar_texto(bp_doc *doc, const char *query, bp_search_hit **out_hits, int *out_count, int max_hits) {
     int page_limit = doc->page_count;
     if (page_limit > 5000) page_limit = 5000;
 
@@ -10199,6 +11596,22 @@ int bp_search_text(bp_doc *doc, const char *query, bp_search_hit **out_hits,
 
     *out_hits = hits;
     *out_count = hit_len;
+}
+
+typedef struct { bp_doc *doc; const char *que; bp_search_hit **hits; int *n, max; } bp_busca_pedido;
+static void *bp_busca_hacer(void *arg) {
+    const bp_busca_pedido *b = arg;
+    bp_buscar_texto(b->doc, b->que, b->hits, b->n, b->max);
+    return NULL;
+}
+
+int bp_search_text(bp_doc *doc, const char *query, bp_search_hit **out_hits,
+                   int *out_count, int max_hits) {
+    if (!doc || !query || !*query || !out_hits || !out_count || max_hits <= 0) return -1;
+    *out_hits = NULL;
+    *out_count = 0;
+    bp_busca_pedido b = {doc, query, out_hits, out_count, max_hits};
+    bp_con_pila(BP_PILA_DIBUJO, bp_busca_hacer, &b); /* todas las páginas en el mismo hilo */
     return 0;
 }
 
@@ -10271,7 +11684,9 @@ static int bp_fj_pagina(bp_doc *doc, int page_idx, int wpx, int hpx, const bp_re
     /* el prólogo de bp_render_page: fuentes si se pidió carpeta, matriz y fondo */
     bp_pedir_font_dir(doc, opts);
     bp_mat base_ctm = bp_compute_page_ctm(&page, wpx, hpx, opts);
-    bp_c1_pagina_de(&page, base_ctm);
+    bp_c1_pagina_de(&page, base_ctm, opts, wpx, hpx, 0);
+    bp_vt_empezar(opts, wpx, hpx);
+    base_ctm = bp_vt_matriz(&page, base_ctm);
     float bg[4] = {1.0f, 1.0f, 1.0f, 1.0f};
     if (opts && opts->bg_rgba != 0) {
         bg[0] = ((opts->bg_rgba >> 24) & 0xFFu) / 255.0f;
@@ -10297,11 +11712,15 @@ static int bp_fj_pagina(bp_doc *doc, int page_idx, int wpx, int hpx, const bp_re
     return hecho ? 0 : 1;
 }
 
-int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
-                   const bp_render_opts *opts, uint8_t *rgba_out) {
-    bool valida = (doc && rgba_out && wpx > 0 && hpx > 0 && page_idx >= 0 && page_idx < doc->page_count);
+static int bp_pagina_dibujar(bp_doc *doc, int page_idx, int wpx, int hpx,
+                             const bp_render_opts *opts, uint8_t *rgba_out) {
+    bool valida = (doc && rgba_out && wpx > 0 && hpx > 0 && page_idx >= 0 && page_idx < doc->page_count &&
+                   BP_MEDIDAS_CABEN(wpx, hpx));
+    const bp_hilo_antes antes = bp_hilo_subir();
     void *ex = NULL;
     bp_arena fa;
+    bp_cuenta cuenta = {0}, *const fuera = bp_cuenta_abrir(&cuenta);
+    const bp_kf_recorte recorte_fuera = bp_kf_recorte_apartar();
     if (valida) {
         bp_kf_pagina(doc, wpx, hpx);
         bp_inl_pagina();
@@ -10316,11 +11735,40 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
             ex = bp_fijo_explorar_ini(doc, pg.resources, bp_get_num_threads(doc, opts));
     }
     int r;
+    if (valida) bp_patron_abrir();
     if (valida && bp_fj_pagina(doc, page_idx, wpx, hpx, opts, rgba_out) == 0) r = 0;
     else
     r = bp_render_page_k0(doc, page_idx, wpx, hpx, opts, rgba_out);
     bp_fijo_explorar_fin(ex);
+    if (valida) bp_patron_cerrar();
     if (valida) bp_arena_free(&fa);
+    bp_hilo_volver(antes);
+    bp_her_soltar(); /* este hilo puede no volver a dibujar */
+    bp_hc_soltar();
+    bp_kf_recorte_volver(recorte_fuera);
+    bp_cuenta_abrir(fuera);
+    free(cuenta.letras);
     return r;
+}
+
+typedef struct { bp_doc *doc; int pagina, wpx, hpx; const bp_render_opts *opts; uint8_t *rgba; int r; } bp_pagina_pedido;
+static void *bp_pagina_hacer(void *arg) {
+    bp_pagina_pedido *p = arg;
+    p->r = bp_pagina_dibujar(p->doc, p->pagina, p->wpx, p->hpx, p->opts, p->rgba);
+    return NULL;
+}
+
+int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
+                   const bp_render_opts *opts, uint8_t *rgba_out) {
+    bp_pagina_pedido p = {doc, page_idx, wpx, hpx, opts, rgba_out, -1};
+    const size_t bytes = wpx > 0 && hpx > 0 ? (size_t)wpx * (size_t)hpx * 4u : 0u;
+    bp_estreno e;
+    bp_memoria_partir(rgba_out, bytes);
+    bp_memoria_entera(rgba_out, bytes);
+    const bool hay_pagina = doc && page_idx >= 0 && page_idx < doc->page_count; /* si no la hay, la memoria ni se pide */
+    bp_estreno_empezar(&e, rgba_out, hay_pagina && bp_get_num_threads(doc, opts) > 1 ? bytes : 0u);
+    bp_con_pila(BP_PILA_DIBUJO, bp_pagina_hacer, &p);
+    bp_estreno_acabar(&e);
+    return p.r;
 }
 #endif

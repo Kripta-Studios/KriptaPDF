@@ -117,6 +117,7 @@ static void *bp_grupo_tabla(bp_doc *doc, void **tabla, int *n, size_t tam) {
  * profundidad o el presupuesto de objetos, responde que sí: el camino de los grupos no aislados vale siempre. Con pagina
  * no entra en los grupos aislados, que se pintan aparte: lo que se funde dentro no ve la página; y de cada patrón mira lo
  * que dice bp_patron_funde, hasta los *patrones que se citen en toda la página: los demás se dan por aislados.
+ * Unos recursos que se citan a sí mismos se miran hasta BP_GRUPO_MAX_PROF, y no se ha mirado todo.
  * Los recursos que ni funden ni llevan otros debajo se recuerdan por objeto y clase (doc->grupo_hojas, un bit por clase)
  * para no volver a leerlos: hay documentos con cientos de formularios que citan todos la misma lista. Gastan el mismo
  * presupuesto, así que la respuesta es la misma. */
@@ -172,8 +173,9 @@ static bool bp_grupo_funde(bp_doc *doc, bp_arena *arena, const bp_val *res, int 
                 break;
             }
             /* con unos /Resources que ahora no se pueden leer no se sabe */
-            if (!sub && num && !(c && bp_dict_get(od, "Resources"))) __atomic_fetch_or(&hojas[num], (uint8_t)(1u << c), __ATOMIC_RELAXED);
-            if (sub && sub != res && bp_grupo_funde(doc, arena, sub, presupuesto, prof + 1, patrones)) return true;
+            if (!sub && num && !(c && bp_dict_get(od, "Resources")) && !bp_dec_agotada(doc))
+                __atomic_fetch_or(&hojas[num], (uint8_t)(1u << c), __ATOMIC_RELAXED);
+            if (sub && bp_grupo_funde(doc, arena, sub, presupuesto, prof + 1, patrones)) return true;
         }
     }
     return false;
@@ -280,7 +282,7 @@ static bool bp_grupo_gs_funde(bp_doc *doc, bp_arena *arena, bp_val *v) {
     if (antes) return antes == 16u;
     const bp_val *o = bp_resolve(doc, arena, v);
     const bool funde = o && o->type == BP_VAL_DICT && bp_grupo_bm_funde(bp_dict_get_resolved(doc, arena, o, "BM"));
-    if (memo && o) __atomic_fetch_or(&memo[v->u.ref.num], (uint8_t)(funde ? 16u : 1u), __ATOMIC_RELAXED);
+    if (memo && o && !bp_dec_agotada(doc)) __atomic_fetch_or(&memo[v->u.ref.num], (uint8_t)(funde ? 16u : 1u), __ATOMIC_RELAXED);
     return funde;
 }
 
@@ -339,7 +341,7 @@ static bool bp_patron_funde_dentro(bp_doc *doc, bp_arena *arena, const bp_val *r
                            bp_grupo_aislado(doc, arena, od))) continue;
             if (c == 3 && !bp_val_is_name(bp_dict_get_resolved(doc, arena, od, "Subtype"), "Type3")) continue;
             const bp_val *sub = bp_dict_get_resolved(doc, arena, od, "Resources");
-            if (sub && sub != res && bp_patron_funde_dentro(doc, arena, sub, presupuesto, prof + 1)) return true;
+            if (sub && bp_patron_funde_dentro(doc, arena, sub, presupuesto, prof + 1)) return true;
             if (*presupuesto < 0) return false;
         }
     }
@@ -358,7 +360,7 @@ static bool bp_patron_funde(bp_doc *doc, const bp_val *stm) {
     bp_arena_init(&t, 4096);
     const bool r = bp_patron_funde_dentro(doc, &t, bp_dict_get_resolved(doc, &t, stm->u.stream.dict, "Resources"), &presupuesto, 0);
     bp_arena_free(&t);
-    if (memo) bp_grupo_apuntar(memo, num, 0xf0, r ? BP_PATRON_SI : BP_PATRON_NO);
+    if (memo && !bp_dec_agotada(doc)) bp_grupo_apuntar(memo, num, 0xf0, r ? BP_PATRON_SI : BP_PATRON_NO);
     return r;
 }
 
@@ -376,6 +378,58 @@ static bool bp_patron_citado(bp_doc *doc, bp_val *v) {
     bp_arena_free(&t);
     if (memo && o && !mosaico) bp_grupo_apuntar(memo, num, 0xf0, BP_PATRON_NO);
     return r;
+}
+
+/* ¿Es opaco todo lo que se puede pintar con los recursos res? Ni /ca ni /CA distintos de 1, ni máscaras suaves, ni modos de fusión, ni
+ * imágenes con alfa, ni letra puesta por un estado; por debajo, lo mismo. En la duda (recursos que faltan, demasiados o demasiado hondos), que no. */
+static bool bp_grupo_opaco(bp_doc *doc, bp_arena *arena, const bp_val *res, int *presupuesto, int prof) {
+    if (!res || res->type != BP_VAL_DICT || prof > BP_GRUPO_MAX_PROF) return false;
+    static const char *const claves[] = {"ExtGState", "XObject", "Pattern", "Font"};
+    for (int c = 0; c < 4; c++) {
+        const bp_val *d = bp_dict_get_resolved(doc, arena, res, claves[c]);
+        for (int i = 0; d && d->type == BP_VAL_DICT && i < d->u.dict.len; i++) {
+            if (--*presupuesto < 0) return false;
+            const bp_val *o = bp_resolve(doc, arena, d->u.dict.kvs[i].val);
+            const bp_val *od = o && o->type == BP_VAL_STREAM ? o->u.stream.dict : o;
+            if (!od || od->type != BP_VAL_DICT) return false;
+            const bp_val *gs = c == 0 ? od : c == 2 ? bp_dict_get_resolved(doc, arena, od, "ExtGState") : NULL;
+            if (gs && gs->type == BP_VAL_DICT) {
+                const bp_val *sm = bp_dict_get_resolved(doc, arena, gs, "SMask");
+                if (bp_dict_get(gs, "Font") || /* puede ser una Type 3, con lo suyo */
+                    (sm && !bp_val_is_name(sm, "None")) || bp_grupo_bm_funde(bp_dict_get_resolved(doc, arena, gs, "BM")) ||
+                    bp_val_num(bp_dict_get_resolved(doc, arena, gs, "ca"), 1.0) != 1.0 ||
+                    bp_val_num(bp_dict_get_resolved(doc, arena, gs, "CA"), 1.0) != 1.0) return false;
+            }
+            const bp_val *sub = bp_dict_get_resolved(doc, arena, od, "Resources");
+            bool mira = c == 2 && o->type == BP_VAL_STREAM; /* de quién se miran los recursos; sin ellos, no se sabe */
+            if (c == 1) {
+                mira = bp_val_is_name(bp_dict_get_resolved(doc, arena, od, "Subtype"), "Form");
+                if (!mira && (!bp_val_is_name(bp_dict_get_resolved(doc, arena, od, "Subtype"), "Image") || bp_dict_get(od, "SMask") ||
+                              bp_dict_get(od, "SMaskInData"))) return false;
+            } else if (c == 3) {
+                mira = bp_val_is_name(bp_dict_get_resolved(doc, arena, od, "Subtype"), "Type3");
+            }
+            if (mira && !bp_grupo_opaco(doc, arena, sub, presupuesto, prof + 1)) return false;
+        }
+    }
+    return true;
+}
+
+/* ¿Sobra el /K del formulario form_stm? Con todos sus objetos opacos, sustituir a los de debajo o ponerse encima es lo mismo,
+ * R = (1 - fs) * R + fs * C. Se recuerda por objeto, en los dos bits altos de la tabla de bp_grupo_modo. */
+static bool bp_grupo_knockout_sobra(bp_doc *doc, const bp_val *form_stm) {
+    enum { NO = 0x40, SI = 0x80 };
+    const int num = form_stm->u.stream.obj_num;
+    uint8_t *memo = bp_grupo_memo(doc, num);
+    const int antes = memo ? __atomic_load_n(&memo[num], __ATOMIC_RELAXED) & (NO | SI) : 0;
+    if (antes) return antes == SI;
+    int presupuesto = BP_GRUPO_MAX_RECURSOS_SIN;
+    bp_arena t;
+    bp_arena_init(&t, 4096);
+    const bool sobra = bp_grupo_opaco(doc, &t, bp_dict_get_resolved(doc, &t, form_stm->u.stream.dict, "Resources"), &presupuesto, 0);
+    bp_arena_free(&t);
+    if (memo && !bp_dec_agotada(doc)) bp_grupo_apuntar(memo, num, NO | SI, sobra ? SI : NO);
+    return sobra;
 }
 
 /* Qué pide el /Group del formulario form_stm: 0 (el camino de siempre) o BP_GRUPO_NO_AISLADO | BP_GRUPO_KNOCKOUT. Un
@@ -410,7 +464,7 @@ static int bp_grupo_modo(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, c
             int presupuesto = BP_GRUPO_MAX_RECURSOS;
             visto = bp_grupo_funde(doc, arena, form_res, &presupuesto, 0, NULL) ? MUCHOS_SI : MUCHOS_NO;
         }
-        if (memo && visto != antes) bp_grupo_apuntar(memo, num, 0x0f, visto);
+        if (memo && visto != antes && !bp_dec_agotada(doc)) bp_grupo_apuntar(memo, num, 0x0f, visto);
         funde = visto == SI || (g && visto == MUCHOS_SI);
     }
     return (funde ? BP_GRUPO_NO_AISLADO : 0) | (knockout ? BP_GRUPO_KNOCKOUT : 0);
@@ -494,38 +548,41 @@ static void bp_ko_forma(bp_ko *ko, bp_gstate *gs, uint32_t op, bp_surface *grupo
     gs->smask_dict = NULL;
 }
 
-/* Compone en el grupo, con la constante q_obj, lo pintado en ko->elem con el estado gs, que no sale de la caja, y lo deja
- * limpio. mascara: la propia del objeto, si es una imagen; entonces la caja es todo el grupo. false si se acabó el
- * presupuesto (ko->agotado). */
-static bool bp_ko_fundir(bp_ko *ko, const bp_gstate *gs, float q_obj, const int caja[4], const bp_val *res,
-                         bp_mascara_imagen mascara) {
-    bp_surface *grupo = ko->grupo;
-    if (caja[0] >= caja[2] || caja[1] >= caja[3]) return true;
-    if (ko->agotado || !bp_grupos_cobrar((size_t)(caja[2] - caja[0]) * (size_t)(caja[3] - caja[1]))) {
-        ko->agotado = true;
-        return false;
-    }
-    float *lum = NULL;
-    if (ko->smask && mascara == BP_IM_SIN_MASCARA) {
-        lum = bp_render_smask_lum(ko->doc, ko->arena, ko->fc, ko->smask, res, ko->smask_ctm, NULL, grupo, caja,
-                                  ko->num_threads, ko->depth);
-    }
-    /* Un /Mask explícito o por color ya forma parte de fs. Con /SMask o alfa JPX y /AIS false, en cambio,
-     * e[3] es el producto de la forma por la máscara. Reconstruye la forma en esta misma pasada, sin otra
-     * superficie: el rectángulo de la imagen (mismos centros que bp_render_masked_worker) por el recorte.
-     * También donde el alfa es cero se quita la contribución del objeto anterior. */
-    bp_mat inv = {0};
-    const bool opacidad_imagen = mascara == BP_IM_ALFA && !gs->alfa_forma && bp_mat_invert(gs->ctm, &inv);
-    for (int y = caja[1]; y < caja[3]; y++) {
+/* Las filas de bp_ko_fundir, que se reparten entre los hilos: cada píxel sale solo de los suyos. */
+typedef struct bp_ko_filas {
+    const bp_ko *ko;
+    const bp_gstate *gs;
+    const float *lum; /* la máscara suave del objeto, o NULL */
+    const int *caja;
+    float q_obj;
+    bool opacidad_imagen;
+    bp_mat inv;
+} bp_ko_filas;
+enum { BP_KO_TROZO = 32 }; /* filas */
+
+static void bp_ko_trozo(void *ctx, int trozo) {
+    const bp_ko_filas *t = (const bp_ko_filas *)ctx;
+    const bp_ko *ko = t->ko;
+    const bp_gstate *gs = t->gs;
+    const bp_surface *grupo = ko->grupo;
+    const float *lum = t->lum;
+    const int *caja = t->caja;
+    const bool opacidad_imagen = t->opacidad_imagen;
+    const int y0 = caja[1] + trozo * BP_KO_TROZO, y1 = caja[3] - y0 > BP_KO_TROZO ? y0 + BP_KO_TROZO : caja[3];
+    for (int y = y0; y < y1; y++) {
         size_t i = (size_t)y * (size_t)grupo->w + (size_t)caja[0];
         float *e = ko->elem.rgba + i * 4u, *r = grupo->rgba + i * 4u;
         for (int x = caja[0]; x < caja[2]; x++, i++, e += 4, r += 4) {
+            if (!opacidad_imagen && caja[2] - x >= 4 && e[3] <= 0.0f && e[7] <= 0.0f && e[11] <= 0.0f && e[15] <= 0.0f) { /* nada en estos cuatro */
+                x += 3, i += 3, e += 12, r += 12;
+                continue;
+            }
             float fs = e[3];
-            float q = lum ? q_obj * lum[i] : q_obj;
+            float q = lum ? t->q_obj * lum[i] : t->q_obj;
             if (opacidad_imagen) {
                 if (fs <= 0.0f) {
                     double u, v;
-                    bp_mat_apply(inv, (double)x + 0.5, (double)y + 0.5, &u, &v);
+                    bp_mat_apply(t->inv, (double)x + 0.5, (double)y + 0.5, &u, &v);
                     if (u < 0.0 || u > 1.0 || v < 0.0 || v > 1.0) continue;
                 }
                 fs = gs->clip_mask ? gs->clip_mask[i] * (1.0f / 255.0f) : 1.0f;
@@ -550,6 +607,32 @@ static bool bp_ko_fundir(bp_ko *ko, const bp_gstate *gs, float q_obj, const int 
             e[0] = e[1] = e[2] = e[3] = 0.0f;
         }
     }
+}
+
+/* Compone en el grupo, con la constante q_obj, lo pintado en ko->elem con el estado gs, que no sale de la caja, y lo deja
+ * limpio. mascara: la propia del objeto, si es una imagen; entonces la caja es todo el grupo. false si se acabó el
+ * presupuesto (ko->agotado). */
+static bool bp_ko_fundir(bp_ko *ko, const bp_gstate *gs, float q_obj, const int caja[4], const bp_val *res,
+                         bp_mascara_imagen mascara) {
+    bp_surface *grupo = ko->grupo;
+    if (caja[0] >= caja[2] || caja[1] >= caja[3]) return true;
+    if (ko->agotado || !bp_grupos_cobrar((size_t)(caja[2] - caja[0]) * (size_t)(caja[3] - caja[1]))) {
+        ko->agotado = true;
+        return false;
+    }
+    float *lum = NULL;
+    if (ko->smask && mascara == BP_IM_SIN_MASCARA) {
+        lum = bp_render_smask_lum(ko->doc, ko->arena, ko->fc, ko->smask, res, ko->smask_ctm, NULL, grupo, caja,
+                                  ko->num_threads, ko->depth);
+    }
+    /* Un /Mask explícito o por color ya forma parte de fs. Con /SMask o alfa JPX y /AIS false, en cambio,
+     * e[3] es el producto de la forma por la máscara. Reconstruye la forma en esta misma pasada, sin otra
+     * superficie: el rectángulo de la imagen (mismos centros que bp_render_masked_worker) por el recorte.
+     * También donde el alfa es cero se quita la contribución del objeto anterior. */
+    bp_ko_filas t = {.ko = ko, .gs = gs, .lum = lum, .caja = caja, .q_obj = q_obj};
+    t.opacidad_imagen = mascara == BP_IM_ALFA && !gs->alfa_forma && bp_mat_invert(gs->ctm, &t.inv);
+    const int filas = caja[3] - caja[1], nt = (size_t)filas * (size_t)(caja[2] - caja[0]) < 1u << 15 ? 1 : ko->num_threads;
+    bp_p_repartir(bp_ko_trozo, &t, (filas + BP_KO_TROZO - 1) / BP_KO_TROZO, nt);
     free(lum);
     return true;
 }
@@ -603,16 +686,50 @@ static void bp_grupo_quitar_fondo(float *g, const float *fondo, const float *ag,
     }
 }
 
+/* Lo que se hace con todos los píxeles de un grupo no aislado de tw x th antes y después de dibujarlo, por trozos de filas. */
+typedef struct bp_grupo_filas {
+    float *g;
+    const float *fondo; /* su primer píxel, de paso píxeles por fila */
+    size_t paso;
+    float *copia;    /* antes: otra copia del fondo, sin huecos entre filas, o NULL */
+    const float *ag; /* después: como en bp_grupo_quitar_fondo; NULL, antes */
+    size_t paso_ag;
+    int tw, th;
+} bp_grupo_filas;
+enum { BP_GRUPO_TROZO = 32 }; /* filas */
+
+static void bp_grupo_filas_trozo(void *arg, int k) {
+    const bp_grupo_filas *f = (const bp_grupo_filas *)arg;
+    const size_t tw = (size_t)f->tw;
+    const int y0 = k * BP_GRUPO_TROZO, y1 = y0 + BP_GRUPO_TROZO < f->th ? y0 + BP_GRUPO_TROZO : f->th;
+    for (int y = y0; y < y1; y++) {
+        const float *de = f->fondo + (size_t)y * f->paso * 4u;
+        const size_t en = (size_t)y * tw;
+        if (f->ag) {
+            bp_grupo_quitar_fondo(f->g + 4u * en, de, f->ag + en * f->paso_ag, f->paso_ag, tw);
+            continue;
+        }
+        if (f->copia) memcpy(f->copia + 4u * en, de, tw * 4u * sizeof(float));
+        memcpy(f->g + 4u * en, de, tw * 4u * sizeof(float));
+    }
+}
+
+static void bp_grupo_por_filas(bp_grupo_filas *f, int num_threads) {
+    const int nt = (size_t)f->tw * (size_t)f->th < 65536u ? 1 : num_threads;
+    bp_p_repartir(bp_grupo_filas_trozo, f, (f->th + BP_GRUPO_TROZO - 1) / BP_GRUPO_TROZO, nt);
+}
+
 /* Este hilo está en una de las dos pasadas de un grupo no aislado. */
 static _Thread_local bool bp_grupo_en_pasada;
 
 /* Dibuja el formulario form_stm como grupo no aislado o knockout (modo de bp_grupo_modo) y lo compone en surf con
- * eff_lum, alpha y bm. Se dibuja en el rectángulo de surf que cubre su /BBox (caja; en surf, sx0..sy1) y se recorta a
+ * smask_lum, clip_mask, alpha y bm. Se dibuja en el rectángulo de surf que cubre su /BBox (caja; en surf, sx0..sy1) y se recorta a
  * ella, como la ruta directa de bp_render_form_xobject_ex. false si no se ha hecho nada (sin presupuesto o sin
  * memoria): el llamador sigue por el camino de siempre. */
 static bool bp_grupo_pintar(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, const bp_val *form_res,
                             bp_mat form_ctm, const double caja[4], double sx0, double sy0, double sx1, double sy1,
-                            const float *eff_lum, float alpha, bp_blend_mode bm, bp_surface *surf, int num_threads, int depth, int modo) {
+                            const bp_her_quien *quien, const float *smask_lum, const uint8_t *clip_mask,
+                            float alpha, bp_blend_mode bm, bp_surface *surf, int num_threads, int depth, int modo) {
     if (!surf->rgba || surf->premul) return false;
     int ix0 = (int)floor(bp_clampd(sx0, -2.0, surf->w + 2.0)) - 1;
     int iy0 = (int)floor(bp_clampd(sy0, -2.0, surf->h + 2.0)) - 1;
@@ -635,8 +752,8 @@ static bool bp_grupo_pintar(bp_doc *doc, bp_arena *arena, const bp_val *form_stm
         ? &bp_cupo.grupos : &bp_cupo.heredados;
     if (!bp_grupos_cobrar_de(cuenta, pasadas * n)) return false;
     size_t flen = 0;
-    uint8_t *fdata = bp_her_contenido(doc, arena, form_stm, &flen);
-    if (!fdata || flen == 0) { /* sin contenido el grupo es transparente */
+    uint8_t *fdata = bp_sitio_leer(doc, arena, form_stm, bp_her_semilla, &flen);
+    if (flen == 0) { /* sin contenido el grupo es transparente */
         free(fdata);
         return true;
     }
@@ -646,11 +763,13 @@ static bool bp_grupo_pintar(bp_doc *doc, bp_arena *arena, const bp_val *form_stm
     }
 
     float *g = (float *)calloc(n * 4u, sizeof(float));
-    float *fondo = no_aislado ? (float *)malloc(n * 4u * sizeof(float)) : NULL;
+    /* Nadie escribe en surf mientras se dibuja el grupo: su fondo se lee de ahí. El knockout lo quiere del tamaño del grupo. */
+    const float *const en_surf = surf->rgba + ((size_t)iy0 * (size_t)surf->w + (size_t)ix0) * 4u;
+    float *fondo = no_aislado && knockout ? (float *)malloc(n * 4u * sizeof(float)) : NULL;
     float *elem = knockout ? (float *)calloc(n * 4u, sizeof(float)) : NULL;
     float *alfa_g = no_aislado && knockout ? (float *)calloc(n, sizeof(float)) : NULL;
     float *iso = no_aislado && !knockout ? (float *)calloc(n * 4u, sizeof(float)) : NULL;
-    bool hecho = g && (!no_aislado || (fondo && (knockout ? alfa_g != NULL : iso != NULL))) && (!knockout || elem);
+    bool hecho = g && (!no_aislado || (knockout ? fondo && alfa_g : iso != NULL)) && (!knockout || elem);
     bp_surface gs_surf = *surf; /* con sus muestras por píxel */
     gs_surf.w = tw;
     gs_surf.h = th;
@@ -658,53 +777,65 @@ static bool bp_grupo_pintar(bp_doc *doc, bp_arena *arena, const bp_val *form_stm
     bp_mat sub_ctm = form_ctm;
     sub_ctm.e -= (double)ix0;
     sub_ctm.f -= (double)iy0;
-    bp_rs_memoria bordes = {0}; /* de la pasada aislada */
+    bp_rs_memoria bordes = {.en_sitio = true, .x0 = ix0, .y0 = iy0, .bbox = caja, .bbox_ctm = sub_ctm}, primeros = bordes; /* de la pasada aislada y de la primera */
     if (hecho) {
         if (no_aislado) {
-            for (int y = 0; y < th; y++) {
-                memcpy(fondo + (size_t)y * (size_t)tw * 4u,
-                       surf->rgba + ((size_t)(iy0 + y) * (size_t)surf->w + (size_t)ix0) * 4u,
-                       (size_t)tw * 4u * sizeof(float));
-            }
-            memcpy(g, fondo, n * 4u * sizeof(float));
+            bp_grupo_filas f = {.g = g, .fondo = en_surf, .paso = (size_t)surf->w, .copia = fondo, .tw = tw, .th = th};
+            bp_grupo_por_filas(&f, num_threads);
         }
         bp_ko ko = {.doc = doc, .arena = arena, .elem = gs_surf, .fondo = fondo, .alfa_g = alfa_g};
         ko.elem.rgba = elem;
         const bp_herencia *her = bp_her_semilla; /* lo recoge cada pasada */
         const int directos = bp_form_n_directos;
+        const unsigned memo = bp_memo_orden();
         const bool dentro = bp_grupo_en_pasada;
         bp_ko *const ko_fuera = bp_ko_actual;
+        const bool en_ko = bp_ko_dentro;
+        bp_ko_dentro |= knockout;
         bp_grupo_en_pasada = dentro || iso;
         bp_ko_semilla = knockout ? &ko : NULL;
-        bp_exec_content_stream(doc, arena, fdata, flen, form_res, sub_ctm, &gs_surf, num_threads, depth + 1);
+        bp_rs_prestada = &primeros;
+        bp_sitio_grupo(doc, arena, form_stm, fdata, flen, form_res, sub_ctm, &gs_surf, surf, ix0, iy0, num_threads, depth + 1);
+        bp_rs_prestada = NULL;
         bp_ko_semilla = NULL;
         if (iso && !ko.agotado) { /* el mismo contenido aislado: su alfa es el del grupo sin el fondo */
             /* Con los bordes de la otra pasada: un formulario que allí se dibujó directo, aquí también. En un grupo dentro de
              * otro no se repite, porque el trabajo se doblaría con cada nivel. */
-            if (!dentro) bp_form_n_directos = directos;
+            if (!dentro) {
+                bp_form_n_directos = directos;
+                bp_memo_volver(memo);
+            }
             bp_surface iso_surf = gs_surf;
             iso_surf.rgba = iso;
             bp_her_semilla = her;
             bp_rs_prestada = &bordes;
-            bp_exec_content_stream(doc, arena, fdata, flen, form_res, sub_ctm, &iso_surf, num_threads, depth + 1);
+            bp_sitio_grupo(doc, arena, form_stm, fdata, flen, form_res, sub_ctm, &iso_surf, surf, ix0, iy0, num_threads, depth + 1);
             bp_rs_prestada = NULL;
         }
         bp_grupo_en_pasada = dentro;
         bp_ko_actual = ko_fuera;
+        bp_ko_dentro = en_ko;
         hecho = !ko.agotado;
     }
     if (hecho) {
         if (no_aislado) {
-            if (knockout) bp_grupo_quitar_fondo(g, fondo, alfa_g, 1, n);
-            else bp_grupo_quitar_fondo(g, fondo, iso + 3, 4, n);
+            bp_grupo_filas f = {.g = g, .fondo = en_surf, .paso = (size_t)surf->w, .tw = tw, .th = th,
+                                .ag = knockout ? alfa_g : iso + 3, .paso_ag = knockout ? 1u : 4u};
+            bp_grupo_por_filas(&f, num_threads);
         }
+        bordes.imagen |= primeros.imagen;
         bp_recorte rec;
-        if (bp_recorte_de_caja(caja, sub_ctm, tw, th, &rec)) bp_recorte_filas(&gs_surf, &rec, 0, tw, 0, th);
+        double borde[4];
+        memcpy(borde, caja, sizeof(borde));
+        if (bordes.imagen && quien) bp_ib_ensanchar_bbox(quien->gs, &bordes, surf, borde);
+        if (bp_recorte_de_caja(borde, sub_ctm, tw, th, &rec)) bp_recorte_filas(&gs_surf, &rec, 0, tw, 0, th);
+        clip_mask = bp_form_clip_de(surf, &bordes, quien, clip_mask);
         const bool suave = bp_rs_componer(&bordes, iso, &gs_surf, surf, ix0, iy0);
-        bp_composite_surface_offset(surf, &gs_surf, ix0, iy0, eff_lum, alpha, bm, num_threads);
+        bp_form_poner(surf, &gs_surf, ix0, iy0, smask_lum, clip_mask, alpha, bm, num_threads);
         if (suave) bp_rs_patron_acabar();
     }
     bp_rs_memoria_soltar(&bordes);
+    bp_rs_memoria_soltar(&primeros);
     free(fdata);
     free(g);
     free(fondo);

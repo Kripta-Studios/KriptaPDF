@@ -38,7 +38,7 @@ static _Thread_local int bp_her_leido;                          /* y lo que suma
 static void bp_her_pagina_nueva(void) {
     memset(bp_her_vistos, 0, sizeof(bp_her_vistos));
     bp_her_leido = 0;
-    bp_her_trabajo = 0.0;
+    bp_hc_pagina();
 }
 
 /* Una lectura en marcha. */
@@ -210,13 +210,13 @@ static unsigned bp_her_usa(bp_doc *doc, bp_arena *arena, const bp_val *stm, int 
             free(d);
         }
         l->alto++;
-        if (v && l->cabe)
+        if (v && l->cabe && !bp_dec_agotada(doc))
             __atomic_store_n(v, (uint64_t)num << BP_HER_NUM | (uint64_t)usa << 16 | (uint64_t)l->alto << 12 | (uint64_t)(l->coste - antes),
                              __ATOMIC_RELAXED);
     }
     if (nivel + l->alto > BP_HER_NIVELES || l->coste > BP_HER_LEER_TOTAL) l->cabe = false;
     if (l->cabe) return usa;
-    if (v && nivel == 0 && !(u && u >> BP_HER_NUM == (uint64_t)num)) /* ni él ni quien lo incluya caben */
+    if (v && nivel == 0 && !(u && u >> BP_HER_NUM == (uint64_t)num) && !bp_dec_agotada(doc)) /* ni él ni quien lo incluya caben */
         __atomic_store_n(v, (uint64_t)num << BP_HER_NUM | (uint64_t)BP_HER_TODO << 16 | BP_HER_NO_CABE << 12, __ATOMIC_RELAXED);
     return BP_HER_TODO;
 }
@@ -282,13 +282,17 @@ static const bp_herencia *bp_heredar(bp_doc *doc, bp_arena *arena, const bp_val 
     if (!q) return NULL;
     const bp_gstate *g = q->gs;
     unsigned e = bp_her_distinto(g);
-    if (bp_her_trabajo < BP_HER_TRABAJO) {
+    bool algo = e || g->alfa_forma || g->sin_color;
+    if (algo && !bp_her_agotado()) {
         if (e) e &= bp_her_usa_pagina(doc, arena, stm);
         if (g->alfa_forma) e |= BP_HER_AIS;
-    } else {
-        e = 0;
+        algo = e || g->sin_color;
     }
-    if (!e && !q->capa && !(g->sin_color && bp_her_trabajo < BP_HER_TRABAJO)) return NULL;
+    if (algo && !bp_her_queda()) {
+        e = 0;
+        algo = false;
+    }
+    if (!algo && !q->capa) return NULL;
     bp_gstate_init_default(&h->gs, bp_mat_identity());
     h->gs.alfa_forma = g->alfa_forma;
     h->patron = h->patron_trz = bp_mat_identity();

@@ -26,13 +26,7 @@
 
 #define KZ_REGS 32          /* registros de 16 bits por tramo */
 #define KZ_PUERTOS 8        /* entradas y salidas de un tramo, como mucho */
-#if defined(__APPLE__)
-#define KZ_G 384            /* puntos por bloque como mucho */
-#define KZ_JUNTA false      /* las cadenas simples, de tres en tres instrucciones (kz_de_tres) */
-#else
-#define KZ_G 1024           /* más: aquí pesa el salto mal predicho de cada instrucción */
-#define KZ_JUNTA true
-#endif
+#define KZ_G 1024           /* puntos por bloque como mucho: pesa el salto mal predicho de cada instrucción */
 #define KZ_L1 12288         /* carriles de todos los registros de un bloque, para que quepan en la caché de datos */
 #define KZ_MIN 16           /* nodos de un tramo como mínimo, y KZ_POR_PUERTO más por cada entrada y salida */
 #define KZ_POR_PUERTO 4
@@ -510,14 +504,15 @@ static inline __attribute__((always_inline)) void kz_codigo(uint16_t (*r)[KZ_G],
 
 /* Las instrucciones de una KZ_CADENA_SIMPLE, de tres en tres en la misma pasada: (x, y) -> (z2, z3). z1 no llega a la memoria,
  * porque ya no lo lee nadie, y hay un salto difícil de predecir cada tres instrucciones y no en cada una. Tipo de una
- * instrucción: 1 si multiplica por kb y no por y, más 2 si combina con xor. Las que sobran, en kz_codigo. */
-#define KZ_Z(T, x, y, i) ((T) & 2 ? (x) ^ ((y) * ((T) & 1 ? f##i : (y)) + k##i) : (x) + (y) * ((T) & 1 ? f##i : (y)) + k##i)
+ * instrucción: 1 si multiplica por kb y no por y, más 2 si combina con xor. Las que sobran, en kz_codigo. Los valores
+ * intermedios, en uint16_t: si no, clang hace las cuentas en carriles de 32 bits, con el doble de instrucciones. */
+#define KZ_Z(T, x, y, i) ((T) & 2 ? (x) ^ ((uint32_t)(y) * ((T) & 1 ? f##i : (y)) + k##i) : (x) + (uint32_t)(y) * ((T) & 1 ? f##i : (y)) + k##i)
 #define KZ_TRES(A, B, C) \
     case (A) | ((B) << 2) | ((C) << 4): \
         E1_SIN_CRUCES \
         for (int l = 0; l < n; l++) { \
-            const uint32_t x = a[l], y = b[l], z1 = KZ_Z(A, x, y, 1), z2 = KZ_Z(B, y, z1, 2), z3 = KZ_Z(C, z1, z2, 3); \
-            c[l] = (uint16_t)z2; d[l] = (uint16_t)z3; \
+            const uint16_t x = a[l], y = b[l], z1 = (uint16_t)KZ_Z(A, x, y, 1), z2 = (uint16_t)KZ_Z(B, y, z1, 2); \
+            c[l] = z2; d[l] = (uint16_t)KZ_Z(C, z1, z2, 3); \
         } \
         break;
 #define KZ_TRES_4(B, C) KZ_TRES(0, B, C) KZ_TRES(1, B, C) KZ_TRES(2, B, C) KZ_TRES(3, B, C)
@@ -543,7 +538,7 @@ static inline __attribute__((always_inline)) const kz_ins *kz_de_tres(uint16_t (
 typedef void (*kz_nucleo)(uint16_t (*)[KZ_G], int, const kz_ins *, const kz_ins *, bool);
 #define KZ_NUCLEO(NOMBRE) \
 static void NOMBRE(uint16_t (*r)[KZ_G], int n, const kz_ins *q, const kz_ins *fin, bool simple) { \
-    if (KZ_JUNTA && simple) q = kz_de_tres(r, n, q, fin); \
+    if (simple) q = kz_de_tres(r, n, q, fin); \
     kz_codigo(r, n, q, fin); \
 }
 KZ_NUCLEO(kz_bloque)
@@ -559,8 +554,8 @@ KZ_NUCLEO(kz_bloque##N)
     KZ_X86(512, "avx512bw") \
     static int kz_ancho; \
     static kz_nucleo kz_elige(void) { \
-        if (kz_ancho ? kz_ancho == 512 : __builtin_cpu_supports("avx512bw")) return kz_bloque512; \
-        if (kz_ancho ? kz_ancho == 256 : __builtin_cpu_supports("avx2")) return kz_bloque256; \
+        if (kz_ancho ? kz_ancho == 512 : bp_x86_v4()) return kz_bloque512; \
+        if (kz_ancho ? kz_ancho == 256 : bp_x86_v3()) return kz_bloque256; \
         return kz_bloque; \
     }
 

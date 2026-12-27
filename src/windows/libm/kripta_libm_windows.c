@@ -4,8 +4,8 @@
  * un degradado o de una curva. Aquí están las que usa el motor, con las cuentas de glibc 2.28 en adelante, para que un
  * documento se dibuje igual en Windows y en Linux x86-64, bit a bit. exp, exp2, log, log2, pow y powf son las de Arm, que son
  * las de glibc, y como allí hay dos variantes: con FMA y sin él, según el procesador. hypot y log10 repiten sus cuentas.
- * sin, cos, tan, asin, acos y atan2 se calculan con 64 bits de mantisa y se redondean: coinciden con glibc salvo en uno de
- * cada mil valores, en el último bit.
+ * sin, cos y sincos son las de glibc, también con sus dos variantes. tan, asin, acos y atan2 se calculan con 64 bits de mantisa
+ * y se redondean: coinciden con glibc salvo en uno de cada mil valores, en el último bit.
  *
  * Tienen el nombre de siempre a propósito: el enlazador las prefiere a las del sistema y el motor no cambia. Se compilan sin
  * -ffast-math (CMakeLists.txt), que desharía las compensaciones. */
@@ -73,13 +73,10 @@ double hypot(double x, double y) {
     return b <= a * 0x1p-54 ? a + b : kw_hypot(a, b);
 }
 
-double sin(double x) { return (double)sinl(x); }
-double cos(double x) { return (double)cosl(x); }
+double sin(double x) { return KW_ELIGE(sin)(x); }
+double cos(double x) { return KW_ELIGE(cos)(x); }
+void sincos(double x, double *s, double *c) { KW_ELIGE(sincos)(x, s, c); }
 double tan(double x) { return (double)tanl(x); }
 double asin(double x) { return (double)asinl(x); }
 double acos(double x) { return (double)acosl(x); }
 double atan2(double y, double x) { return (double)atan2l(y, x); }
-void sincos(double x, double *s, double *c) {
-    *s = (double)sinl(x);
-    *c = (double)cosl(x);
-}

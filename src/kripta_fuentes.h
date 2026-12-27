@@ -48,17 +48,48 @@ bool bp_kf_gastar(bp_doc *doc, double unidades);
 bool bp_kf_queda(bp_doc *doc);
 /* Letra a letra, un patrón se pinta entero en cada una: por página, como mucho en 512. */
 bool bp_kf_sueltas(bp_doc *doc, size_t n);
+/* Lo que se sabe de los contornos de una cadena sin volver a mirar sus puntos, que ya se miraron al aplanar cada glifo. */
+typedef struct bp_kf_resumen {
+    double x0, y0, x1, y1; /* caja en el espacio de usuario; x0 > x1 si no hay ninguno */
+    double alto;           /* lo que suben y bajan en y todas las aristas, también las que cierran */
+    double area;           /* la de todos, con signo */
+    double largo;          /* de cada uno, sus puntos por el ancho y el alto de su caja, sumados */
+    double error;          /* lo que puede bailar `area` por el redondeo de sus cuentas, sin contar el de colocar los puntos */
+    double firme;          /* el menor cociente de un área, quitado su redondeo, y ese producto suyo: su signo no cambia si los puntos se mueven menos */
+    int64_t puntos;        /* los que son: si la ruta no lleva los mismos (no hubo memoria, o llegó a su tope), el resumen no es el suyo */
+    bool suelto;           /* alguno es un punto solo, que está en la ruta o no según lo que venga detrás */
+    bool huecos[2];        /* [0]: todos los de área negativa son huecos (bp_kf_del_reves) de otro de su glifo; [1]: los de positiva */
+} bp_kf_resumen;
+/* ¿Dice el resumen que lo que gira al revés que el conjunto de los contornos de ruta son huecos? Con las áreas de los puntos ya colocados,
+ * que es donde se miran: colocarlos redondea cada uno a su posición, y si el signo de un área puede depender de eso, false. */
+static inline bool bp_kf_solo_huecos(const bp_kf_resumen *r, const bp_path *ruta) {
+    if ((!r->huecos[0] && !r->huecos[1]) || r->suelto || r->puntos != ruta->pt_len) return false;
+    const double lejos = fmax(fmax(fabs(r->x0), fabs(r->x1)), fmax(fabs(r->y0), fabs(r->y1))), baile = 0x1p-48 * lejos;
+    if (!(r->firme > baile)) return false;
+    if (r->huecos[0] && r->huecos[1]) return true;
+    return fabs(r->area) > baile * r->largo + (1.0 + (double)ruta->sub_len) * r->error && r->huecos[r->area < 0.0];
+}
 /* Coste de pintar `ruta` (en el espacio de usuario, con la CTM `ctm`) en un lienzo de w x h; `margen` es la
- * mitad del trazo en píxeles (0 para un relleno). */
-double bp_kf_coste(bp_mat ctm, const bp_path *ruta, double margen, int w, int h);
+ * mitad del trazo en píxeles (0 para un relleno). Con su resumen (o NULL) no siempre hay que recorrerla: lo
+ * que se cobra, su parte entera, es siempre lo que saldría de recorrerla. */
+double bp_kf_coste(bp_mat ctm, const bp_path *ruta, const bp_kf_resumen *res, double margen, int w, int h);
 /* Cobra la pintura de `ruta` y dice cuántos de sus primeros subcaminos se pueden pintar: todos si cabe entera; si
  * no, los primeros que quepan en lo que queda (sin cobrar el resto), o 0. Una cadena que apila millones de glifos
  * en el mismo sitio se ve igual con los primeros. */
-int bp_kf_gastar_ruta(bp_doc *doc, bp_mat ctm, const bp_path *ruta, double margen, int w, int h);
+int bp_kf_gastar_ruta(bp_doc *doc, bp_mat ctm, const bp_path *ruta, const bp_kf_resumen *res, double margen, int w, int h);
 
 /* Libera la caché de fuentes del documento (bp_close) o solo los contornos guardados (bp_trim_caches). */
 void bp_kf_cache_liberar(struct bp_kf_cache *c);
 void bp_kf_cache_recortar(struct bp_kf_cache *c);
+
+/* Inflar en otros hilos los programas de las fuentes de una página (kripta_fuentes_adelantadas.inc). De lo que hay en
+ * fuentes (un diccionario /Font, o una referencia a él o a una fuente), bp_kf_faltan deja en num los objetos que ni son fuentes ya
+ * cargadas ni ha dado antes, como mucho max, y dice cuántos son. Entre bp_kf_adelanto_abrir, si da
+ * true, y bp_kf_adelanto_cerrar, bp_kf_adelantar encarga el flujo de un programa; no hace falta que stm siga vivo. */
+int bp_kf_faltan(bp_doc *doc, const bp_val *fuentes, int *num, int max);
+bool bp_kf_adelanto_abrir(bp_doc *doc, int hilos);
+void bp_kf_adelantar(bp_doc *doc, const bp_val *stm);
+void bp_kf_adelanto_cerrar(bp_doc *doc);
 
 /* Puntos como mucho en la ruta de una cadena y en el recorte de texto acumulado: una cadena de millones de
  * glifos sobre el lienzo no puede pedir gigas de ruta (lo que pase del tope no se pinta). */
@@ -72,7 +103,22 @@ typedef struct bp_kf_estado {
     double subida;    /* Ts */
     int w, h;         /* lienzo, para descartar glifos que caen fuera */
     double margen;    /* margen de descarte en píxeles (medio grosor del trazo) */
+    struct bp_kf_memo *memo; /* de quien llama, a cero al empezar, o NULL */
+    uint32_t pagina; /* la que dibuja (bp_cuenta.pagina); 0: nadie lleva la cuenta de las letras que paga */
+    bool *falta; /* NULL, o de quien llama y en false: si hace falta un glifo sin construir, o caro y sin pagar, se deja en true y no se sigue.
+                  * Gasta pasos de la página (KF_MAX_PASOS), y quién se queda sin ellos depende del orden */
+    bp_kf_resumen *res; /* NULL, o donde dejar el de los contornos añadidos */
 } bp_kf_estado;
+
+/* Los últimos contornos que ha usado un hilo: los que encuentra aquí no necesitan el cerrojo de la fuente, así que varios pueden
+ * trazar texto a la vez. Mientras apunta a una fuente (prog), bp_kf_cache_recortar no toca sus cachés: hay que acabar con
+ * bp_kf_memo_soltar. */
+enum { BP_KF_MEMO = 256 };
+typedef struct bp_kf_memo {
+    struct kf_prog *prog;
+    const void *plano[BP_KF_MEMO]; /* por el resto de su glifo */
+} bp_kf_memo;
+void bp_kf_memo_soltar(bp_kf_memo *memo);
 
 /* Alto, en píxeles, por debajo del cual el texto no se dibuja: no deja tinta apreciable. */
 #define BP_KF_ALTO_MINIMO 0.25

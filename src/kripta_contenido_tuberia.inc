@@ -25,9 +25,16 @@
  * interbloqueo. Si el coordinador abandona (memoria, discontinuidad), los productores salen con -1
  * y g60_flujo termina.
  *
+ * Varios segmentos (un /Contents de varios flujos) comparten la tubería: se descomprimen sin esperar a que se reproduzcan, y
+ * sus trozos siguen la misma numeración en la misma ventana. Cada uno empieza un trozo. Con dos conductores, uno empieza
+ * cuando el anterior ya ha repartido toda su entrada, para que no haya hilos parados entre los dos; lo que descomprima espera a
+ * saber en qué trozo empieza (con_j0). Los que no son para la tubería los lee el coordinador cuando les toca. Si uno falla, no se
+ * empieza ninguno más, y el coordinador abandona al llegar a él: hasta entonces, los que lo siguen esperan.
+ *
  * Resultado de ao_tub_segmento: 0 segmento completo; 1 no aplicable y nada consumido (sigue la
  * ruta original); 2 parcial: k->consumed es exacto y el llamador reanuda en serie desde ahí, como
- * la reanudación de K5 tras un fallo de bp_par_flate_run. */
+ * la reanudación de K5 tras un fallo de bp_par_flate_run. Tras un 1 o un 2 hay que cerrar la tubería; con otra
+ * se puede seguir desde el segmento siguiente. */
 
 #if !defined(KRIPTA_K5) || !defined(KRIPTA_G60)
 #error "KRIPTA_AO_TUB requiere KRIPTA_K5 y KRIPTA_G60"
@@ -61,6 +68,25 @@
 #error "KRIPTA_AO_VENT fuera de [2, BP_PBIN_MAX_SLOTS]"
 #endif
 
+enum { AO_CONDUCTORES = 2 };
+
+/* Un segmento (bajo m, salvo lo atómico). */
+typedef struct ao_segmento {
+    const bp_cr_seg *sg; /* NULL: no va por la tubería */
+    struct ao_tub *t;
+    uint64_t j0, j1;     /* sus trozos: [j0, j1) */
+    _Atomic int con_j0;  /* j0 ya vale y no cambia */
+    uint64_t total;
+    bool con_total;      /* antes de entregar lo último */
+    bool con_j1;         /* con_j0 y con_total: j1 vale */
+    _Atomic size_t resto; /* bytes del último trozo, si no es entero */
+    _Atomic uint64_t ultimo;
+    bool leido;          /* ese trozo ya está tokenizado (solo de quien lo completa y, después, de su conductor) */
+    int fin;             /* su conductor ha terminado con él */
+    int rc;              /* de g60_flujo */
+    g60_cfg cfg;
+} ao_segmento;
+
 typedef struct ao_tub {
     bp_k5_ctx *k;
     size_t T;
@@ -74,16 +100,23 @@ typedef struct ao_tub {
     pthread_cond_t cv;              /* los productores esperan sitio en la ventana (sig o parar) */
     bool coord_espera;              /* el coordinador está en c (bajo m) */
     int prod_esperan;               /* productores en cv (bajo m) */
+    unsigned avisos;                /* los dados a cv (bajo m) */
     uint64_t aviso;                 /* valor de sig en el último aviso a cv (bajo m) */
     int parar;                      /* el coordinador abandona */
-    int fin;                        /* el conductor ha terminado */
-    int rc;                         /* de g60_flujo */
     int err;                        /* fallo al tokenizar (memoria) */
-    uint64_t total;
+    ao_segmento *seg;               /* los de la página */
+    int n_seg;
+    ao_segmento *turno;             /* el que toma el próximo conductor libre, cuando reparte sea NULL; NULL, ninguno (bajo m) */
+    ao_segmento *reparte;           /* el último que ha empezado, si le queda entrada por repartir (bajo m) */
+    int hilos;                      /* de cada segmento, como mucho */
+    uint64_t j;                     /* siguiente que mira el coordinador (solo suyo) */
+    pthread_t conductor[AO_CONDUCTORES];
+    int conductores;
     bool adelantar;                 /* los puntos van a las bandas: compensa adelantarlos */
     bp_puntos_vista vista;          /* las del intérprete al acabar el último trozo reproducido (bajo m) */
     bool vista_firme;
-    g60_cfg cfg;
+    bp_mat ctm;                     /* como vista, con la CTM */
+    bool ctm_firme;
 } ao_tub;
 
 /* Los tramos de la orden cmd de piezas vista como v, para bp_pbin_piezas. En f y k, la forma de la anterior. */
@@ -162,37 +195,72 @@ static void ao_adelantar(bp_pbin_slot *s, const bp_puntos_vista *v, const bp_sur
     }
 }
 
-static int ao_tokenizar(ao_tub *t, uint64_t j, size_t n) {
+/* Con m: despierta a quien espera en cv. */
+static void ao_avisar(ao_tub *t) {
+    t->avisos++;
+    pthread_cond_broadcast(&t->cv);
+}
+
+static int ao_tokenizar(const ao_segmento *sg, uint64_t j, size_t n) {
+    ao_tub *const t = sg->t;
     unsigned r = (unsigned)(j % t->W);
     bp_pbin_ctx *ctx = &t->k->base;
-    int e = bp_pbin_on_chunk((int)r, j * (uint64_t)t->T, t->buf[r], n, ctx);
-    if (!e && t->adelantar) {
+    int e = bp_pbin_on_chunk((int)r, (j - sg->j0) * (uint64_t)t->T, t->buf[r], n, ctx);
+    bool texto = false;
+    if (!e) {
         pthread_mutex_lock(&t->m);
         const bp_puntos_vista vista = t->vista;
-        const bool firme = t->vista_firme;
+        const bp_mat ctm = t->ctm;
+        const bool firme = t->adelantar && t->vista_firme, ctm_firme = t->ctm_firme;
         pthread_mutex_unlock(&t->m);
         if (firme) ao_adelantar(&ctx->slots[r], &vista, ctx->surf);
+        bp_pbin_anotar(&ctx->slots[r], ctm_firme ? &ctm : NULL, ctx->surf);
+        texto = bp_texto_partir(&ctx->textos, &ctx->slots[r], j, ctx->surf);
     }
     pthread_mutex_lock(&t->m);
     if (e) t->err = 1;
     else t->listo[r] = j + 1u;
     if (t->coord_espera) pthread_cond_signal(&t->c);
+    if (texto && bp_texto_hay_piezas(&ctx->textos)) ao_avisar(t);
     pthread_mutex_unlock(&t->m);
+    bp_texto_ayudar(ctx, false);
     return e;
+}
+
+/* Con m: duerme en cv, o antes adelanta una pieza de texto si hay. Mientras ayuda no tiene m: si entretanto ha habido un aviso,
+ * no duerme, porque podía ser el último. */
+static void ao_esperar(ao_tub *t) {
+    bp_pbin_ctx *const ctx = &t->k->base;
+    if (bp_texto_hay_piezas(&ctx->textos)) {
+        const unsigned avisos = t->avisos;
+        pthread_mutex_unlock(&t->m);
+        const bool algo = bp_texto_ayudar(ctx, true);
+        pthread_mutex_lock(&t->m);
+        if (algo || t->avisos != avisos) return;
+    }
+    pthread_cond_wait(&t->cv, &t->m);
 }
 
 /* Productores (cualquier hilo de G60): partes cosidas, en orden dentro de cada parte. Sitio en su trozo para los bytes desde
  * pos, hasta el final del trozo; espera a que entre en la ventana. NULL si el coordinador abandona. */
 static uint8_t *ao_hueco(void *vc, uint64_t pos, size_t *n) {
-    ao_tub *t = (ao_tub *)vc;
-    const uint64_t j = pos / t->T;
+    ao_segmento *const sg = (ao_segmento *)vc;
+    ao_tub *const t = sg->t;
+    if (!atomic_load_explicit(&sg->con_j0, memory_order_acquire)) {
+        pthread_mutex_lock(&t->m);
+        while (!t->parar && !sg->con_j0) ao_esperar(t);
+        const int sal = t->parar;
+        pthread_mutex_unlock(&t->m);
+        if (sal) return NULL;
+    }
+    const uint64_t j = sg->j0 + pos / t->T;
     const size_t off = (size_t)(pos % t->T);
     if (*n > t->T - off) *n = t->T - off;
     if (j >= atomic_load_explicit(&t->sig, memory_order_acquire) + t->W) {
         pthread_mutex_lock(&t->m);
         while (!t->parar && j >= atomic_load_explicit(&t->sig, memory_order_acquire) + t->W) {
             t->prod_esperan++;
-            pthread_cond_wait(&t->cv, &t->m);
+            ao_esperar(t);
             t->prod_esperan--;
         }
         int sal = t->parar;
@@ -204,10 +272,70 @@ static uint8_t *ao_hueco(void *vc, uint64_t pos, size_t *n) {
 
 /* Los n bytes desde pos, de un solo trozo, ya están en su sitio; quien lo completa lo tokeniza. */
 static int ao_puesto(void *vc, uint64_t pos, size_t n) {
-    ao_tub *t = (ao_tub *)vc;
-    const uint64_t j = pos / t->T;
-    size_t antes = atomic_fetch_add_explicit(&t->lleno[j % t->W], n, memory_order_acq_rel);
-    return antes + n == t->T && ao_tokenizar(t, j, t->T) ? -1 : 0;
+    ao_segmento *const sg = (ao_segmento *)vc;
+    ao_tub *const t = sg->t;
+    const uint64_t j = sg->j0 + pos / t->T;
+    const size_t hay = n + atomic_fetch_add_explicit(&t->lleno[j % t->W], n, memory_order_acq_rel);
+    if (hay == t->T) return ao_tokenizar(sg, j, hay) ? -1 : 0;
+    /* El último, incompleto: ao_total es anterior a la entrega de sus últimos bytes, y esta suma, a quien los puso. */
+    if (hay != atomic_load_explicit(&sg->resto, memory_order_acquire) ||
+        j != atomic_load_explicit(&sg->ultimo, memory_order_relaxed)) {
+        return 0;
+    }
+    sg->leido = true;
+    return ao_tokenizar(sg, j, hay) ? -1 : 0;
+}
+
+static ao_segmento *ao_siguiente(const ao_tub *t, const ao_segmento *sg) {
+    for (int i = (int)(sg - t->seg) + 1; i < t->n_seg; i++) {
+        if (t->seg[i].sg) return &t->seg[i];
+    }
+    return NULL;
+}
+
+/* Al segmento sg no le queda entrada por repartir: puede empezar el siguiente. */
+static void ao_sin_zonas(void *vc) {
+    ao_segmento *const sg = (ao_segmento *)vc;
+    ao_tub *const t = sg->t;
+    pthread_mutex_lock(&t->m);
+    if (t->reparte == sg) {
+        t->reparte = NULL;
+        ao_avisar(t);
+    }
+    pthread_mutex_unlock(&t->m);
+}
+
+/* sg->j0 y sg->total ya se saben (con m): dónde acaba, y dónde empieza el siguiente. */
+static void ao_enlazar(ao_tub *t, ao_segmento *sg) {
+    for (;;) {
+        const uint64_t enteros = sg->total / t->T;
+        const size_t resto = (size_t)(sg->total % t->T);
+        sg->j1 = sg->j0 + enteros + (resto != 0);
+        sg->con_j1 = true;
+        atomic_store_explicit(&sg->ultimo, sg->j0 + enteros, memory_order_relaxed);
+        atomic_store_explicit(&sg->resto, resto, memory_order_release);
+        atomic_store_explicit(&sg->con_j0, 1, memory_order_release);
+        ao_segmento *sig = ao_siguiente(t, sg);
+        if (!sig) break;
+        sig->j0 = sg->j1;
+        if (!sig->con_total) {
+            atomic_store_explicit(&sig->con_j0, 1, memory_order_release);
+            break;
+        }
+        sg = sig;
+    }
+    ao_avisar(t);
+}
+
+/* El segmento sg tiene n bytes. */
+static void ao_total(void *vc, uint64_t n) {
+    ao_segmento *const sg = (ao_segmento *)vc;
+    ao_tub *const t = sg->t;
+    pthread_mutex_lock(&t->m);
+    sg->total = n;
+    sg->con_total = true;
+    if (sg->con_j0) ao_enlazar(t, sg);
+    pthread_mutex_unlock(&t->m);
 }
 
 static int ao_mapa8(void *vc, int hilo, uint64_t pos, const uint8_t *p, size_t n) {
@@ -222,19 +350,61 @@ static int ao_mapa8(void *vc, int hilo, uint64_t pos, const uint8_t *p, size_t n
     return 0;
 }
 
+/* La tubería de G60 para el segmento s. */
+static void ao_configurar(ao_segmento *s) {
+    ao_tub *const t = s->t;
+    const bp_doc *const doc = t->k->base.doc;
+    const bp_cr_seg *const sg = s->sg;
+    g60_cfg *const cfg = &s->cfg;
+    /* Uno pequeño no da trabajo a todos, y crearlos cuesta. */
+    const int h = sg->len / AO_MIN < (size_t)t->hilos ? 1 + (int)(sg->len / AO_MIN) : t->hilos;
+    /* Varias zonas por hilo. Con la zona base de 1 MiB, G60 la acorta a 2 MiB / razón y las partes caben en
+     * 4 * zona base, así que g60_recortar no libera las ranuras en cada parte (con una zona base menor lo haría, y
+     * cada parte volvería a fallar sus páginas de memoria). */
+    size_t zona = sg->len / ((size_t)h * 4u);
+    if (zona > AO_ZONA) zona = AO_ZONA;
+    if (zona < 64u * 1024u) zona = 64u * 1024u;
+    cfg->fd = (doc->owns_mmap && doc->fd >= 0) ? doc->fd : -1;
+    cfg->src = doc->data;
+    cfg->pos = (int64_t)sg->off;
+    cfg->len = (int64_t)sg->len;
+    cfg->hilos = h;
+    cfg->zona = zona;
+    cfg->zona_ini = zona < AO_ZONA_INI ? zona : AO_ZONA_INI;
+    cfg->fichas = 1; /* los marcadores casi nunca desaparecen de un contenido */
+    cfg->parar = 0;
+    cfg->mapa8 = ao_mapa8;
+    cfg->hueco = ao_hueco;
+    cfg->puesto = ao_puesto;
+    cfg->fin_parte = NULL;
+    cfg->sin_zonas = ao_sin_zonas;
+    cfg->total = ao_total;
+    cfg->ctx = s;
+}
+
 static void *ao_conductor(void *a) {
-    ao_tub *t = (ao_tub *)a;
-    uint64_t tot = 0;
-    int rc = g60_flujo(&t->cfg, &tot);
-    if (rc == 0 && (tot % t->T) != 0) {
-        /* Último trozo, incompleto: ya está copiado entero (g60_flujo ha vuelto). */
-        if (ao_tokenizar(t, tot / t->T, (size_t)(tot % t->T))) rc = -1;
-    }
+    ao_tub *const t = (ao_tub *)a;
     pthread_mutex_lock(&t->m);
-    t->rc = rc;
-    t->total = tot;
-    t->fin = 1;
-    pthread_cond_signal(&t->c);
+    for (;;) {
+        while (t->turno && t->reparte && !t->parar && !t->err) pthread_cond_wait(&t->cv, &t->m);
+        ao_segmento *const sg = t->turno;
+        if (!sg || t->parar || t->err) break;
+        t->turno = ao_siguiente(t, sg);
+        t->reparte = sg;
+        pthread_mutex_unlock(&t->m);
+        ao_configurar(sg);
+        uint64_t tot = 0;
+        int rc = g60_flujo(&sg->cfg, &tot);
+        /* Si el último trozo es incompleto y lo que venía detrás no traía bytes, nadie lo ha visto completo. */
+        if (rc == 0 && (tot % t->T) != 0 && !sg->leido && ao_tokenizar(sg, sg->j0 + tot / t->T, (size_t)(tot % t->T))) rc = -1;
+        ao_sin_zonas(sg); /* por si no ha llegado a repartir */
+        pthread_mutex_lock(&t->m);
+        sg->rc = rc;
+        sg->fin = 1;
+        if (rc != 0) t->turno = NULL;
+        pthread_cond_signal(&t->c);
+    }
+    ao_avisar(t); /* el otro conductor puede estar esperando para nada */
     pthread_mutex_unlock(&t->m);
     return NULL;
 }
@@ -250,9 +420,32 @@ static int ao_un_trozo(bp_k5_ctx *k, bp_pbin_slot *s) {
     return bp_k5_absorbe(k, s);
 }
 
-static int ao_tub_segmento(bp_k5_ctx *k, bp_doc *doc, const bp_cr_seg *sg, int num_threads) {
-    if (sg->mode != BP_CR_FLATE || sg->len < AO_MIN) return 1;
-    if (doc->mem_budget_bytes != 0 && doc->mem_budget_bytes < AO_MEM_MIN) return 1;
+static bool ao_admite(const bp_doc *doc, const bp_cr_seg *sg) {
+    return sg->mode == BP_CR_FLATE && sg->len >= AO_MIN && (doc->mem_budget_bytes == 0 || doc->mem_budget_bytes >= AO_MEM_MIN);
+}
+
+/* Todos los hilos de la tubería han acabado, o van a hacerlo sin esperar al coordinador. NULL-safe. */
+static void ao_tub_cerrar(ao_tub *t) {
+    if (!t) return;
+    pthread_mutex_lock(&t->m);
+    t->parar = 1;
+    ao_avisar(t);
+    pthread_mutex_unlock(&t->m);
+    for (int i = 0; i < t->conductores; i++) pthread_join(t->conductor[i], NULL);
+    for (int q = 0; q < BP_PBIN_MAX_SLOTS; q++) t->k->base.slots[q].active = false;
+    bp_textos_cerrar(&t->k->base);
+    pthread_cond_destroy(&t->c);
+    pthread_cond_destroy(&t->cv);
+    pthread_mutex_destroy(&t->m);
+    for (unsigned r = 0; r < t->W; r++) free(t->buf[r]);
+    free(t->seg);
+    free(t);
+}
+
+/* Empieza a leer los segmentos desde..n - 1 de segs que admite la tubería. NULL si no hay ninguno o si no se puede. */
+static ao_tub *ao_tub_abrir(bp_k5_ctx *k, bp_doc *doc, const bp_cr_seg *segs, int desde, int n, int num_threads) {
+    while (desde < n && !ao_admite(doc, &segs[desde])) desde++;
+    if (desde >= n) return NULL;
     /* Con A70 leen tantos hilos como tiene la página: leer es casi todo el trabajo (descomprimir, tokenizar y adelantar
      * los puntos), y el coordinador y las bandas pasan dormidos la mayor parte del tiempo. Restarlos dejaba núcleos
      * parados: con 4 hilos, dos de cuatro. Si pintar cuesta más que leer, la ventana frena a los que leen. */
@@ -260,88 +453,110 @@ static int ao_tub_segmento(bp_k5_ctx *k, bp_doc *doc, const bp_cr_seg *sg, int n
     if (h < 2) h = 2;
     if (h > G60_MAX_HILOS) h = G60_MAX_HILOS;
     ao_tub *t = (ao_tub *)calloc(1, sizeof(ao_tub));
-    if (!t) return 1;
+    if (!t) return NULL;
+    t->seg = (ao_segmento *)calloc((size_t)n, sizeof(*t->seg));
+    if (!t->seg) {
+        free(t);
+        return NULL;
+    }
+    t->n_seg = n;
+    int admitidos = 0;
+    for (int i = desde; i < n; i++) {
+        t->seg[i].t = t;
+        if (!ao_admite(doc, &segs[i])) continue;
+        t->seg[i].sg = &segs[i];
+        admitidos++;
+    }
+    t->turno = &t->seg[desde];
+    atomic_init(&t->turno->con_j0, 1); /* j0 = 0 */
     t->k = k;
     t->T = AO_TROZO;
     t->W = AO_VENTANA(h);
-    for (unsigned r = 0; r < t->W; r++) {
-        if (!(t->buf[r] = (uint8_t *)malloc(t->T))) {
-            for (unsigned q = 0; q < r; q++) free(t->buf[q]);
-            free(t);
-            return 1;
-        }
+    t->hilos = h;
+    bool ok = true;
+    for (unsigned r = 0; r < t->W && ok; r++) {
+        ok = (t->buf[r] = (uint8_t *)malloc(t->T)) != NULL;
         atomic_init(&t->lleno[r], 0);
     }
     atomic_init(&t->sig, 0);
-    if (pthread_mutex_init(&t->m, NULL) != 0) {
-        for (unsigned r = 0; r < t->W; r++) free(t->buf[r]);
-        free(t);
-        return 1;
+    ok = ok && bp_textos_abrir(&k->base.textos);
+    if (ok && pthread_mutex_init(&t->m, NULL) != 0) {
+        bp_textos_cerrar(&k->base);
+        ok = false;
     }
-    pthread_cond_init(&t->c, NULL);
-    pthread_cond_init(&t->cv, NULL);
-    /* Varias zonas por hilo. Con la zona base de 1 MiB, G60 la acorta a 2 MiB / razón y las partes caben en
-     * 4 * zona base, así que g60_recortar no libera las ranuras en cada parte (con una zona base menor lo haría, y
-     * cada parte volvería a fallar sus páginas de memoria). */
-    size_t zona = sg->len / ((size_t)h * 4u);
-    if (zona > AO_ZONA) zona = AO_ZONA;
-    if (zona < 64u * 1024u) zona = 64u * 1024u;
-    t->cfg.fd = (doc->owns_mmap && doc->fd >= 0) ? doc->fd : -1;
-    t->cfg.src = doc->data;
-    t->cfg.pos = (int64_t)sg->off;
-    t->cfg.len = (int64_t)sg->len;
-    t->cfg.hilos = h;
-    t->cfg.zona = zona;
-    t->cfg.zona_ini = zona < AO_ZONA_INI ? zona : AO_ZONA_INI;
-    t->cfg.fichas = 1; /* los marcadores casi nunca desaparecen de un contenido */
-    t->cfg.parar = 0;
-    t->cfg.mapa8 = ao_mapa8;
-    t->cfg.hueco = ao_hueco;
-    t->cfg.puesto = ao_puesto;
-    t->cfg.fin_parte = NULL;
-    t->cfg.ctx = t;
+    if (ok) {
+        k->base.textos.no = !k->base.puntos.a70;
+        pthread_cond_init(&t->c, NULL);
+        pthread_cond_init(&t->cv, NULL);
+        bp_pbin_ctx *ctx = &k->base;
+        for (int q = 0; q < BP_PBIN_MAX_SLOTS; q++) ctx->slots[q].active = false;
+        t->adelantar = ctx->puntos.a70 && !ctx->puntos.contar;
+        t->vista = ctx->vista;
+        t->vista_firme = ctx->vista_firme;
+        pthread_attr_t at;
+        pthread_attr_init(&at);
+        pthread_attr_setstacksize(&at, 1024u * 1024u);
+        while (t->conductores < AO_CONDUCTORES && t->conductores < admitidos &&
+               bp_hilo_crear(&t->conductor[t->conductores], &at, ao_conductor, t) == 0) {
+            t->conductores++;
+        }
+        ok = t->conductores > 0;
+        pthread_attr_destroy(&at);
+        if (!ok) {
+            bp_textos_cerrar(ctx);
+            pthread_cond_destroy(&t->c);
+            pthread_cond_destroy(&t->cv);
+            pthread_mutex_destroy(&t->m);
+        }
+    }
+    if (!ok) {
+        for (unsigned r = 0; r < t->W; r++) free(t->buf[r]);
+        free(t->seg);
+        free(t);
+        return NULL;
+    }
+    return t;
+}
 
-    bp_pbin_ctx *ctx = &k->base;
-    for (int q = 0; q < BP_PBIN_MAX_SLOTS; q++) ctx->slots[q].active = false;
+/* Reproduce el segmento i de los que se abrieron con t. */
+static int ao_tub_segmento(ao_tub *t, int i) {
+    bp_k5_ctx *const k = t->k;
+    bp_pbin_ctx *const ctx = &k->base;
+    ao_segmento *const sg = &t->seg[i];
+    if (!sg->sg) return 1;
     k->consumed = 0;
-    t->adelantar = ctx->puntos.a70 && !ctx->puntos.contar;
-    t->vista = ctx->vista;
-    t->vista_firme = ctx->vista_firme;
-
-    pthread_t cond;
-    pthread_attr_t at;
-    pthread_attr_init(&at);
-    pthread_attr_setstacksize(&at, 1024u * 1024u);
-    int lanz = bp_hilo_crear(&cond, &at, ao_conductor, t);
-    pthread_attr_destroy(&at);
-    if (lanz != 0) {
-        pthread_cond_destroy(&t->c);
-        pthread_cond_destroy(&t->cv);
-        pthread_mutex_destroy(&t->m);
-        for (unsigned r = 0; r < t->W; r++) free(t->buf[r]);
-        free(t);
-        return 1;
+    if (t->j == 0) { /* lo que se ve al empezar: lo que haya dejado el contenido de antes */
+        pthread_mutex_lock(&t->m);
+        t->ctm = ctx->gs_stack[ctx->gs_top].ctm;
+        t->ctm_firme = true;
+        if (bp_texto_publicar(&ctx->textos, &ctx->gs_stack[ctx->gs_top], true)) ao_avisar(t);
+        pthread_mutex_unlock(&t->m);
     }
-
     int rc_rep = 0;
-    for (uint64_t j = 0;; j++) {
+    bool completo = false;
+    for (;; t->j++) {
+        const uint64_t j = t->j;
         unsigned r = (unsigned)(j % t->W);
         pthread_mutex_lock(&t->m);
-        while (t->listo[r] != j + 1u && !t->fin && !t->err) {
+        /* Tras el último trozo del segmento, el j es ya del siguiente: solo falta que acabe su conductor. */
+        while ((t->listo[r] != j + 1u || (sg->con_j1 && j == sg->j1)) && !sg->fin && !t->err) {
             /* Antes de dormir, que sigan los productores a los que la ventana ya deja pasar. */
             if (t->prod_esperan > 0 && t->aviso != j) {
                 t->aviso = j;
-                pthread_cond_broadcast(&t->cv);
+                ao_avisar(t);
             }
             t->coord_espera = true;
             pthread_cond_wait(&t->c, &t->m);
             t->coord_espera = false;
         }
-        bool hay = t->listo[r] == j + 1u;
+        const bool todos = sg->con_j1 && j == sg->j1;
+        completo = todos && sg->fin && sg->rc == 0;
+        bool hay = !todos && t->listo[r] == j + 1u;
         pthread_mutex_unlock(&t->m);
         if (!hay) break;
         ctx->hay_vista = false;
         rc_rep = ao_un_trozo(k, &ctx->slots[r]);
+        bp_texto_retirar(&ctx->textos, &ctx->slots[r]);
         /* Solo este hilo escribe t->vista: aquí la lee sin m. */
         ctx->vista_firme = ctx->hay_vista && memcmp(&t->vista, &ctx->vista, sizeof(t->vista)) == 0;
         atomic_store_explicit(&t->lleno[r], 0, memory_order_relaxed);
@@ -349,32 +564,28 @@ static int ao_tub_segmento(bp_k5_ctx *k, bp_doc *doc, const bp_cr_seg *sg, int n
         t->listo[r] = 0;
         t->vista = ctx->vista;
         t->vista_firme = ctx->vista_firme;
+        const bp_mat *const ctm = &ctx->gs_stack[ctx->gs_top].ctm;
+        t->ctm_firme = memcmp(&t->ctm, ctm, sizeof(*ctm)) == 0;
+        t->ctm = *ctm;
+        if (bp_texto_publicar(&ctx->textos, &ctx->gs_stack[ctx->gs_top], t->ctm_firme)) ao_avisar(t);
         atomic_store_explicit(&t->sig, j + 1u, memory_order_release);
         if (rc_rep != 0) t->parar = 1;
         /* Un productor parado por la ventana va W trozos por delante: donde despertarlo cuesta una llamada al
          * sistema cara no se le avisa a cada trozo, sino cada AO_AVISO (y al abandonar). */
         if (rc_rep != 0 || (t->prod_esperan > 0 && j + 1u - t->aviso >= AO_AVISO(t->W))) {
             t->aviso = j + 1u;
-            pthread_cond_broadcast(&t->cv);
+            ao_avisar(t);
         }
         pthread_mutex_unlock(&t->m);
         if (rc_rep != 0) break;
     }
     pthread_mutex_lock(&t->m);
-    t->parar = 1;
-    pthread_cond_broadcast(&t->cv);
+    const bool bien = completo && k->consumed == sg->total;
+    const bool rechazado = sg->fin && sg->rc == 1;
+    if (!bien) {
+        t->parar = 1;
+        ao_avisar(t);
+    }
     pthread_mutex_unlock(&t->m);
-    pthread_join(cond, NULL);
-
-    for (int q = 0; q < BP_PBIN_MAX_SLOTS; q++) ctx->slots[q].active = false;
-    int res;
-    if (t->rc == 0 && !t->err && rc_rep == 0 && k->consumed == t->total) res = 0;
-    else if (k->consumed == 0 && t->rc == 1) res = 1;
-    else res = 2;
-    pthread_cond_destroy(&t->c);
-    pthread_cond_destroy(&t->cv);
-    pthread_mutex_destroy(&t->m);
-    for (unsigned r = 0; r < t->W; r++) free(t->buf[r]);
-    free(t);
-    return res;
+    return bien ? 0 : k->consumed == 0 && rechazado ? 1 : 2;
 }

@@ -25,6 +25,7 @@ add_library(kret_pdf_engine
     src/bp_fax.c
     src/kripta_fnt_prog.c
     src/kripta_fuentes.c
+    src/kripta_arm.c
     src/kripta_axial.c
     src/kripta_cal.c
     src/kripta_cifra.c
@@ -32,6 +33,8 @@ add_library(kret_pdf_engine
     src/kripta_inflado.c
     src/kripta_jbig2.c
     src/kripta_jpx.c
+    src/kripta_pila.c
+    src/kripta_x86.c
 )
 add_library(kret_pdf_engine::kret_pdf_engine ALIAS kret_pdf_engine)
 
@@ -62,12 +65,13 @@ elseif(UNIX)
     endif()
 elseif(WIN32)
     target_sources(kret_pdf_engine PRIVATE src/windows/kripta_hilos_windows.c
-        src/windows/libm/kripta_libm_windows.c src/windows/libm/kripta_libm_sse2.c src/windows/libm/kripta_libm_fma.c)
+        src/windows/libm/kripta_libm_windows.c src/windows/libm/kripta_libm_sse2.c src/windows/libm/kripta_libm_fma.c
+        src/windows/libm/sin_data.c)
     # exp, pow, hypot… con las cuentas de glibc: mismos dibujos que en Linux. Sin -ffast-math, que las desharía. La variante con
     # FMA solo se llama si el procesador lo tiene.
     set_source_files_properties(src/windows/libm/kripta_libm_windows.c PROPERTIES
         COMPILE_OPTIONS "-O2;-fno-fast-math;-ffp-contract=off;-fno-builtin")
-    set_source_files_properties(src/windows/libm/kripta_libm_sse2.c PROPERTIES
+    set_source_files_properties(src/windows/libm/kripta_libm_sse2.c src/windows/libm/sin_data.c PROPERTIES
         COMPILE_OPTIONS "-O2;-fno-fast-math;-ffp-contract=off")
     set_source_files_properties(src/windows/libm/kripta_libm_fma.c PROPERTIES
         COMPILE_OPTIONS "-O2;-fno-fast-math;-ffp-contract=fast;-mfma;-mavx2")
@@ -89,6 +93,21 @@ if(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
         $<$<CONFIG:Release>:-ffast-math>
         $<$<CONFIG:Release>:-fno-finite-math-only>
     )
+    # Sin fundir a * b + c por su cuenta: solo lo haría en las copias para AVX2 (src/kripta_x86.h), y el mismo programa
+    # dibujaría distinto en una CPU sin ellas. Donde conviene fundir está escrito (BP_MAS y las demás).
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
+        target_compile_options(kret_pdf_engine PRIVATE -ffp-contract=off)
+        # Clang parte las sumas fundidas en un producto y una suma donde no hay FMA si las puede reordenar. Con esta opción, no;
+        # las demás sumas sí se reordenan: lo pide src/kripta_x86.h, que kripta_fnt_prog.c no lleva.
+        if(CMAKE_C_COMPILER_ID MATCHES "Clang")
+            target_compile_options(kret_pdf_engine PRIVATE -fno-associative-math)
+            set_source_files_properties(src/kripta_fnt_prog.c PROPERTIES COMPILE_OPTIONS -fassociative-math)
+        endif()
+    elseif(CMAKE_C_COMPILER_ID STREQUAL "GNU" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64|ARM64)$")
+        # Tampoco el color calibrado, como en x86-64: la tabla de una imagen grande y la cuenta de una pequeña casi siempre dan el
+        # mismo nivel, y fundidas se separaban en otros sitios (tests/color_tabla.c).
+        set_source_files_properties(src/kripta_cal.c PROPERTIES COMPILE_OPTIONS -ffp-contract=off)
+    endif()
     if(KRET_PDF_NATIVE_ARCH)
         if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64|ARM64)$")
             target_compile_options(kret_pdf_engine PRIVATE $<$<CONFIG:Release>:-mcpu=native>)
@@ -149,18 +168,44 @@ if(PROJECT_IS_TOP_LEVEL)
     endfunction()
 
     foreach(nombre IN ITEMS
-            humo cadenas comentarios extgstate herencia tipo4_formas contornos trayectos relleno_caro fondo jpeg_cmyk jpeg_fin
-            texto_patron texto_trazado patrones patrones_torre patron_curvas numeros ingletes guiones estandar grupos formularios reduccion
-            medidas_pagina recortes contenido_grande recortes_curvos funciones objstm objstm_parte ciclos reparar guiones_largos guiones_lejanos mascaras_repetidas
-            herencia_formulario color_inicial tintas_imagen recortes_varios recortes_pisos jbig2 jpx documentos
-            fuentes mascara_fina origen_sombreado mascara_imagen trazo_deformado cmyk cal guiones_esquinas remates rectas_sueltas plano
-            trazos_a_tope trazos_remates patron_moldes patron_fino tramas tramas_grandes trazos_limites patron_pisadas patron_moldes_coste trazo_bandas diccionarios_anchos limites_paginas jpx_tintas jbig2_pdf espacios_defecto tinta_none espacio_lab sombreado_funcion jpeg_espacios matte imagen_linea filtro_desconocido capas_recorte texturas_al_acabar type3_patron relleno_trazo listas_releidas caja_sin_area cff_predefinidos codigo_sin_nombre tounicode_identidad jpeg_progresivo clave_color jpeg_cortado lienzo_fuera trazo_un_objeto sombreado_caja imagen_ampliada imagen_azar imagen_enorme imagen_filas imagen_recorte tope_imagenes mallas5 pila_honda grupos_recursos limites_estado limites_repetidos recorte_sombreado horizonte programas_fuente type3_faltas cmap_incrustado cmap_predefinido texto_modos texto_diminuto trazo_fino_alfa trazo_vuelta trazos_ejes guiones_finos patron_fundido patron_rejilla capas_estado anot_banderas anot_dibujadas tipo4_hondo mallas_banderas perfil_icc devicen_tintas estructura fax_eol muestras_filtro imagen_nitida imagen_tramas topes_norma borde_caja recorte_suave)
+            humo cadenas comentarios extgstate herencia tipo4_formas contornos trayectos relleno_caro fondo jpeg_cmyk
+            jpeg_fin texto_patron texto_trazado patrones patrones_torre patron_curvas numeros ingletes guiones
+            estandar grupos formularios reduccion medidas_pagina recortes contenido_grande recortes_curvos funciones
+            objstm objstm_parte ciclos reparar guiones_largos guiones_lejanos mascaras_repetidas herencia_formulario
+            color_inicial tintas_imagen recortes_varios recortes_pisos jbig2 jpx documentos fuentes mascara_fina
+            mascara_filas imagen_girada origen_sombreado mascara_imagen trazo_deformado cmyk cal guiones_esquinas
+            remates rectas_sueltas plano trazos_a_tope trazos_remates patron_moldes patron_fino tramas tramas_grandes
+            trazos_limites patron_pisadas patron_moldes_coste trazo_bandas diccionarios_anchos limites_paginas
+            jpx_tintas jbig2_pdf espacios_defecto tinta_none espacio_lab sombreado_funcion jpeg_espacios matte
+            imagen_linea filtro_desconocido capas_recorte texturas_al_acabar type3_patron relleno_trazo caja_sin_area
+            cff_predefinidos codigo_sin_nombre tounicode_identidad jpeg_progresivo clave_color jpeg_cortado
+            lienzo_fuera trazo_un_objeto sombreado_caja imagen_ampliada imagen_azar imagen_enorme imagen_recorte
+            tope_imagenes mallas5 pila_honda grupos_recursos limites_estado limites_repetidos recorte_sombreado
+            horizonte programas_fuente type3_faltas cmap_incrustado cmap_predefinido texto_modos texto_diminuto
+            trazo_fino_alfa trazo_vuelta trazos_ejes guiones_finos patron_fundido patron_rejilla capas_estado
+            anot_banderas anot_dibujadas tipo4_hondo mallas_banderas perfil_icc devicen_tintas estructura fax_eol
+            muestras_filtro imagen_nitida imagen_tramas topes_norma borde_caja recorte_suave letras_opuestas
+            hostil_costes sin_memoria recorte_hilos guiones_anchos imagen_filas juntas_oblicuas hoja_directa
+            contenido_solapado envoltorios trazo_tramos memoria_por_uso mosaico_repetido imagen_sumas recorte_repetido
+            mascara_niveles imagen_giradas recortes_lienzo imagen_lista pocas_cajas avisos_contenido instrucciones_ttf
+            imagen_bits imagen_fina imagen_raya perfil_icc_muchos imagen_capa mosaico_franjas lote_superficie
+            trazos_formulario recorte_grande mosaicos_memoria color_tabla mascara_bits mascara_adelantada
+            degradado_recorte cid_sin_memoria numeros_salteados grupo_imagenes lienzo_hijo trazos_tramos imagen_area
+            imagen_una_vez jbig2_guardados formularios_pagina recorte_omitido knockout_opaco formulario_suelto
+            patron_una_celda ramas_repetidas color_heredado memoria_estrenada capas_formulario pinturas_pequenas
+            recorte_tandas listas_releidas)
         kripta_prueba(${nombre})
     endforeach()
     foreach(nombre IN ITEMS
-            tipo4_diferencial tipo4_cadenas16 patron_area patron_piezas composicion cifrado puntos aplanado piezas
-            predictores indice_paginas fichas pagina_grupo ventanas patron_periodo jbig2_cuotas plantillas_contenido inflado conversion paginas_encadenadas minimos
-            jpeg_lectores prioridad_hilos tablas_color)
+            trazo_cedido patron_recorte_hilos tipo4_diferencial tipo4_cadenas16 patron_area patron_piezas composicion
+            cifrado puntos aplanado piezas predictores indice_paginas fichas pagina_grupo ventanas patron_periodo
+            jbig2_cuotas plantillas_contenido inflado conversion paginas_encadenadas minimos jpeg_lectores
+            prioridad_hilos vaciar_dibujando lecturas_repetidas varios_hilos hilos_iguales formularios_paginas
+            cuentas_pagina pagina_agotada marcas_deflate coste_letras relleno_letras jpx_teselas aes_seguido
+            fax_ida_vuelta cajas tablas_color ventanas_formularios grupo_recorte resumen_letras fuentes_adelantadas
+            type3_guardado nombres_fuente jbig2_filas jpx_nucleos cifrado_flujos imagen_guardada ventanas_imagenes
+            jbig2_globales imagen_adelantada papel_blanco trazo_columnas jbig2_hostil imagen_cuarto formularios_en_uso
+            cuenta_heredada recorte_ventana textura_cajas ventanas_letras)
         kripta_prueba(${nombre} FUENTE_PRIVADA)
     endforeach()
     target_link_libraries(kripta_reduccion PRIVATE ZLIB::ZLIB)
@@ -170,9 +215,34 @@ if(PROJECT_IS_TOP_LEVEL)
     target_link_libraries(kripta_imagen_filas PRIVATE ZLIB::ZLIB)
     target_link_libraries(kripta_limites_repetidos PRIVATE ZLIB::ZLIB)
     target_link_libraries(kripta_fichas PRIVATE ZLIB::ZLIB)
+    find_package(Threads REQUIRED)
+    target_link_libraries(kripta_contenido_solapado PRIVATE ZLIB::ZLIB Threads::Threads)
+    target_link_libraries(kripta_avisos_contenido PRIVATE ZLIB::ZLIB Threads::Threads ${CMAKE_DL_LIBS})
     target_link_libraries(kripta_inflado PRIVATE ZLIB::ZLIB)
+    target_link_libraries(kripta_fuentes_adelantadas PRIVATE ZLIB::ZLIB Threads::Threads)
     kripta_prueba(relleno_repeticiones FUENTE_PRIVADA)
+    kripta_prueba(mosaico_tramos FUENTE_PRIVADA)
+    kripta_prueba(mosaico_memoria_celda FUENTE_PRIVADA)
+    kripta_prueba(patron_interior FUENTE_PRIVADA)
+    kripta_prueba(recorte_rectangular FUENTE_PRIVADA)
     kripta_prueba(relleno_union FUENTE_PRIVADA)
+    kripta_prueba(punto_actual_oculto FUENTE_PRIVADA)
+    kripta_prueba(mosaico_desmedido)
+    if(WIN32)
+        kripta_prueba(seno_windows FUENTE_PRIVADA)
+    endif()
+    add_test(NAME tipo4_diferencial_ceros COMMAND kripta_tipo4_diferencial 1200 7) # floor, ceiling, truncate y cvi que dan -0
+    # dibujar_igual ya compara lo dibujado con cada nivel de instrucciones de x86-64. Estas, que prueban cuentas o lo que
+    # queda guardado al abrir, se repiten enteras sin AVX-512 y solo con SSE2 (tests/nivel.h).
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
+        foreach(nombre IN ITEMS
+            tipo4_diferencial inflado fichas predictores conversion contenido_grande indice_paginas relleno_union)
+            foreach(nivel IN ITEMS 0 2)
+                add_test(NAME ${nombre}_nivel${nivel} COMMAND kripta_${nombre})
+                set_tests_properties(${nombre}_nivel${nivel} PROPERTIES ENVIRONMENT PRUEBA_NIVEL=${nivel})
+            endforeach()
+        endforeach()
+    endif()
     set_tests_properties(formularios PROPERTIES TIMEOUT 300)
     set_tests_properties(diccionarios_anchos PROPERTIES TIMEOUT 60)
     # Con ASan, que lo liberado se rellene entero: la malla de la caché se lee con instrucciones que ASan no mira.

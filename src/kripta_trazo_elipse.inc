@@ -179,10 +179,12 @@ static bool elipse_tanda(elipse_tandas *t, bp_path *out, const bp_surface *surf,
 }
 
 /* El trazo de path, o el de los guiones segs, que ya vienen en el dispositivo; con `cortes`
- * (AREA_CORTES o AREA_CORTES_GUIONES), por su área exacta y no por el barrido de los rellenos. */
-static void trazo_elipse_pintar(const bp_path *path, const bp_seg *segs, int n_segs, bp_mat ctm, double line_width, int cap,
-                                int join, double miter, float r, float g, float b, float a, bp_blend_mode bm,
-                                const uint8_t *clip_mask, bp_surface *surf, int num_threads, int cortes) {
+ * (AREA_CORTES o AREA_CORTES_GUIONES), por su área exacta y no por el barrido de los rellenos. Solo las filas [y0, y1), que
+ * salen igual que en la superficie entera; sin ser todas, únicamente un trazo continuo con `cortes`, y false, sin pintar nada, si
+ * no hay memoria. */
+static bool trazo_elipse_filas(const bp_path *path, const bp_seg *segs, int n_segs, bp_mat ctm, double line_width, int cap,
+                               int join, double miter, float r, float g, float b, float a, bp_blend_mode bm,
+                               const uint8_t *clip_mask, bp_surface *surf, int fila0, int fila1, int num_threads, int cortes) {
     bp_mat lineal = ctm;
     lineal.e = lineal.f = 0.0;
     bp_path out;
@@ -190,7 +192,7 @@ static void trazo_elipse_pintar(const bp_path *path, const bp_seg *segs, int n_s
     const double radio = fmax(trazo_elipse_radio(ctm, line_width), 1e-300);
     trazo_elipse e = {.out = &out, .m = lineal, .inv = bp_mat_identity(), .hw = 0.5 * line_width * fmin(1.0, ELIPSE_RADIO_MAX / radio),
                       .w = surf->w, .h = surf->h, .cap = cap, .join = join, .miter = miter};
-    if (!bp_mat_invert(lineal, &e.inv)) return;
+    if (!bp_mat_invert(lineal, &e.inv)) return true;
     /* la flecha de cada arco, 0,03 px */
     e.paso = fmin(sqrt(0.24 / fmax(radio, 0.24)), 0.25 * M_PI);
     const double margen = trazo_elipse_margen(ctm, line_width, join, miter);
@@ -230,9 +232,12 @@ static void trazo_elipse_pintar(const bp_path *path, const bp_seg *segs, int n_s
             y1 = fmax(y1, p[k].y);
         }
         i += segs ? n - 1 : 1;
-        if (n <= 0 || x1 + margen < 0.0 || y1 + margen < 0.0 || x0 - margen > surf->w || y0 - margen > surf->h) continue;
+        if (n <= 0 || x1 + margen < 0.0 || y1 + margen < fila0 || x0 - margen > surf->w || y0 - margen > fila1) continue;
         elipse_poligonal(&e, p, n, cerrada);
-        if (segs && out.pt_len >= ELIPSE_TANDA) elipse_tanda(&tandas, &out, surf, num_threads);
+        if (segs && out.pt_len >= ELIPSE_TANDA) {
+            if (trazo_no_captura()) break;
+            elipse_tanda(&tandas, &out, surf, num_threads);
+        }
     }
     free(p);
     if (tandas.cob && elipse_tanda(&tandas, &out, surf, num_threads)) {
@@ -244,10 +249,25 @@ static void trazo_elipse_pintar(const bp_path *path, const bp_seg *segs, int n_s
         free(tandas.cob);
         free(tandas.una.rgba);
         bp_path_free(&out);
-        return;
+        return true;
     }
-    if (!cortes || !trazo_area_pintar(&out, r, g, b, a, bm, clip_mask, surf, num_threads, cortes)) {
-        bp_rast_fill_path(&out, bp_mat_identity(), false, r, g, b, a, bm, clip_mask, surf, num_threads);
+    if (trazo_cap) {
+        trazo_capturar_contorno(&out, r, g, b, a, bm, surf, cortes);
+        bp_path_free(&out);
+        return true;
+    }
+    bool hecho = true;
+    if (!cortes || !trazo_area_pintar(&out, r, g, b, a, bm, clip_mask, surf, fila0, fila1, num_threads, cortes)) {
+        hecho = fila0 <= 0 && fila1 >= surf->h;
+        if (hecho) bp_rast_fill_path(&out, bp_mat_identity(), false, r, g, b, a, bm, clip_mask, surf, num_threads);
     }
     bp_path_free(&out);
+    return hecho;
+}
+
+static void trazo_elipse_pintar(const bp_path *path, const bp_seg *segs, int n_segs, bp_mat ctm, double line_width, int cap,
+                                int join, double miter, float r, float g, float b, float a, bp_blend_mode bm,
+                                const uint8_t *clip_mask, bp_surface *surf, int num_threads, int cortes) {
+    (void)trazo_elipse_filas(path, segs, n_segs, ctm, line_width, cap, join, miter, r, g, b, a, bm, clip_mask, surf, 0, surf->h,
+                             num_threads, cortes);
 }

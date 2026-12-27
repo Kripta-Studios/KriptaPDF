@@ -10,6 +10,7 @@ This directory contains single-header libraries vendored into `kret-pdf-engine`:
   the final EOI marker. Zero padding used for Huffman lookahead does not count as input.
   Local changes for speed (same output, bit for bit; `tests/jpeg_lectores.c`): baseline scans are read with a 64-bit
   buffer and a wider AC table, blocks with only a DC coefficient skip the IDCT,
-  and the conversion to three components is also vectorised.
+  and the conversion to three components is also vectorised. With `STBI__REPARTIR` defined, a complete sequential scan
+  and the conversion to RGB are split among threads (`src/kripta_jpeg_hilos.inc`).
 
 At link time, `kret-pdf-engine` also links against the system `zlib` library (zlib license), `libm`, and `pthreads`.

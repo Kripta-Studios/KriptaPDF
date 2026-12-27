@@ -439,6 +439,7 @@ static void f2_vuelta(const f1_seq *s, f1_lanes *L, double *reg, int nact, uint8
         for (int q = 0; q < k; q++) fired[idx[q]] = 1;
     }
 }
+BP_X86_VERSION(void, f2_vuelta, (const f1_seq *s, f1_lanes *L, double *reg, int nact, uint8_t *fired), (s, L, reg, nact, fired))
 
 /* Fin de un bloque de kb vueltas: igualdad, máscaras, instantáneas y saltos. fin[l]: el carril acabó. */
 static int f2_cierre(const f1_seq *s, f1_lanes *L, double *reg, int nact, uint64_t kb,
@@ -523,8 +524,9 @@ static void f2_lane_load(const f1_seq *s, f1_lanes *L, f1_ws *ws, int l, int px,
     if (rem) L->endg[l] = L->g + rem[px];
 }
 
-#if BP_PS_HAVE_JIT_A64
-/* R2_JIT (Kripta Studios, 2026-12-19). JIT ARM64 (NEON, 2 carriles por registro) de las kb vueltas
+#if BP_PS_HAVE_JIT
+/* R2_JIT (Kripta Studios, 2026-12-19). JIT ARM64 (NEON, 2 carriles por registro; en x86-64, AVX2 y 4 carriles:
+ * kripta_ps_tramos_jit_x64.inc) de las kb vueltas
  * de un bloque F2. Hace lo mismo que kb llamadas a f2_vuelta, carril a carril y con las mismas operaciones IEEE
  * (sin FMA; LT y EQ dan 1.0 o +0.0; la condición es «valor != 0»), con el estado en registros: por cada par de
  * carriles carga los huecos, hace kb vueltas y los guarda. Salidas y contadores se mezclan con la máscara de la
@@ -547,22 +549,8 @@ static bool r2_jit_op_ok(ir_op op) {
     }
 }
 
+/* npares: vectores de R2_CARR carriles, múltiplo de W. */
 typedef void (*r2_jit_fn)(double *reg, int64_t npares, int64_t kb, uint64_t *fired, const f1_seq *s);
-
-static void r2_a64_bit(a64_buf *j, int d, int n, int m) { a64_emit(j, 0x6EA01C00u | ((uint32_t)m << 16) | ((uint32_t)n << 5) | (uint32_t)d); }
-static void r2_a64_not(a64_buf *j, int d, int n) { a64_emit(j, 0x6E205800u | ((uint32_t)n << 5) | (uint32_t)d); }
-static void r2_a64_fcmeq0(a64_buf *j, int d, int n) { a64_emit(j, 0x4EE0D800u | ((uint32_t)n << 5) | (uint32_t)d); }
-static void r2_a64_fcvtzs(a64_buf *j, int d, int n) { a64_emit(j, 0x4EE1B800u | ((uint32_t)n << 5) | (uint32_t)d); }
-static void r2_a64_frintm(a64_buf *j, int d, int n) { a64_emit(j, 0x4E619800u | ((uint32_t)n << 5) | (uint32_t)d); }
-static void r2_a64_ldr_x(a64_buf *j, int t, int n, int off) { a64_emit(j, 0xF9400000u | (((uint32_t)off >> 3) << 10) | ((uint32_t)n << 5) | (uint32_t)t); }
-
-/* Intérprete para los carriles del par con la cota pasada (m0, m1 != 0): lo mismo que hace f2_vuelta. */
-static void r2_jit_cb(const f1_seq *s, int64_t r, double *base, uint64_t m0, uint64_t m1) {
-    int idx[2], k = 0;
-    if (m0) idx[k++] = 0;
-    if (m1) idx[k++] = 1;
-    f1_ir_list(s->insns, s->u[r].preA, s->u[r].post1, base, idx, k);
-}
 
 /* Unidades admitidas; operandos definidos antes en la misma unidad (o huecos y constantes). */
 static bool r2_jit_apto(const f1_seq *s) {
@@ -609,6 +597,22 @@ static bool r2_jit_apto(const f1_seq *s) {
     return true;
 }
 
+#if BP_PS_HAVE_JIT_A64
+#define R2_CARR 2
+static void r2_a64_bit(a64_buf *j, int d, int n, int m) { a64_emit(j, 0x6EA01C00u | ((uint32_t)m << 16) | ((uint32_t)n << 5) | (uint32_t)d); }
+static void r2_a64_not(a64_buf *j, int d, int n) { a64_emit(j, 0x6E205800u | ((uint32_t)n << 5) | (uint32_t)d); }
+static void r2_a64_fcmeq0(a64_buf *j, int d, int n) { a64_emit(j, 0x4EE0D800u | ((uint32_t)n << 5) | (uint32_t)d); }
+static void r2_a64_fcvtzs(a64_buf *j, int d, int n) { a64_emit(j, 0x4EE1B800u | ((uint32_t)n << 5) | (uint32_t)d); }
+static void r2_a64_frintm(a64_buf *j, int d, int n) { a64_emit(j, 0x4E619800u | ((uint32_t)n << 5) | (uint32_t)d); }
+static void r2_a64_ldr_x(a64_buf *j, int t, int n, int off) { a64_emit(j, 0xF9400000u | (((uint32_t)off >> 3) << 10) | ((uint32_t)n << 5) | (uint32_t)t); }
+
+/* Intérprete para los carriles del par con la cota pasada (m0, m1 != 0): lo mismo que hace f2_vuelta. */
+static void r2_jit_cb(const f1_seq *s, int64_t r, double *base, uint64_t m0, uint64_t m1) {
+    int idx[2], k = 0;
+    if (m0) idx[k++] = 0;
+    if (m1) idx[k++] = 1;
+    f1_ir_list(s->insns, s->u[r].preA, s->u[r].post1, base, idx, k);
+}
 /* Registros: los 32 (v8..v15 se guardan en el prólogo). W pares de carriles por vuelta del bucle (W = 2: dos
  * pares independientes intercalados, para que la ejecución fuera de orden solape sus cadenas). Huecos de cada
  * par y constantes, fijos; temporales de cada unidad por intervalos de vida, compartidos entre los pares (el
@@ -953,6 +957,10 @@ static void *r2_jit_emitir(const f1_seq *s, int W, size_t *cap_out) {
     *cap_out = cap;
     return code;
 }
+#else
+#define R2_CARR 4
+#include "kripta_ps_tramos_jit_x64.inc"
+#endif
 
 /* Referencia: kb vueltas de f2_vuelta en un carril, sin cota (la condición exacta de todas las unidades). */
 static uint8_t r2_jit_ref(const f1_seq *s, double *reg, int l, int kb) {
@@ -978,24 +986,24 @@ static uint8_t r2_jit_ref(const f1_seq *s, double *reg, int l, int kb) {
 
 static bool r2_jit_probar(f1_seq *s, int W);
 
-/* Compila y comprueba contra la referencia, primero con dos pares por vuelta; deja s->r2_jit a NULL si no es apto o no
+/* Compila y comprueba contra la referencia, primero con dos vectores por vuelta; deja s->r2_jit a NULL si no es apto o no
  * coincide. */
 static void r2_jit_compilar(f1_seq *s) {
     s->r2_jit = NULL;
     s->r2_jit_cap = 0;
-    if (!r2_jit_apto(s)) return;
-    for (int W = (F1_L % 4 == 0) ? 2 : 1; W >= 1; W--) {
+    if (!BP_PS_JIT_CPU || !r2_jit_apto(s)) return;
+    for (int W = (F1_L % (2 * R2_CARR) == 0) ? 2 : 1; W >= 1; W--) {
         if (r2_jit_probar(s, W)) return;
     }
 }
 
-/* Compila con W pares por vuelta y compara con la referencia en todos los carriles (escalas variadas, para que
+/* Compila con W vectores por vuelta y compara con la referencia en todos los carriles (escalas variadas, para que
  * haya escapes, trampas que pasan la cota y trampas ciertas). */
 static bool r2_jit_probar(f1_seq *s, int W) {
     size_t cap = 0;
     void *code = r2_jit_emitir(s, W, &cap);
     if (!code) return false;
-    enum { NL = F1_L & ~3, KB = 9 };
+    enum { NL = F1_L & ~(2 * R2_CARR - 1), KB = 9 };
     double *reg = (double *)calloc((size_t)s->n_regs * F1_L, sizeof(double));
     double *ref = (double *)calloc((size_t)s->n_regs * F1_L, sizeof(double));
     uint64_t fq[F1_L];
@@ -1017,7 +1025,7 @@ static bool r2_jit_probar(f1_seq *s, int W) {
     for (int c = 0; ok && c < s->n_consts; c++)
         for (int l = 0; l < F1_L; l++) reg[(size_t)(s->R + c) * F1_L + l] = ref[(size_t)(s->R + c) * F1_L + l] = s->consts[c];
     if (ok) {
-        ((r2_jit_fn)(uintptr_t)code)(reg, NL / 2, KB, fq, s);
+        ((r2_jit_fn)(uintptr_t)code)(reg, NL / R2_CARR, KB, fq, s);
         for (int l = 0; l < NL; l++) {
             uint8_t f = r2_jit_ref(s, ref, l, KB);
             if ((fq[l] != 0) != (f != 0)) ok = false;
@@ -1027,7 +1035,7 @@ static bool r2_jit_probar(f1_seq *s, int W) {
     }
     free(reg);
     free(ref);
-    if (!ok) { munmap(code, cap); return false; }
+    if (!ok) { jit_mem_soltar(code, cap); return false; }
     s->r2_jit = code;
     s->r2_jit_cap = cap;
     s->r2_jit_w = W;
@@ -1035,7 +1043,7 @@ static bool r2_jit_probar(f1_seq *s, int W) {
 }
 
 static void r2_jit_liberar(f1_seq *s) {
-    if (s->r2_jit) munmap(s->r2_jit, s->r2_jit_cap);
+    if (s->r2_jit) jit_mem_soltar(s->r2_jit, s->r2_jit_cap);
     s->r2_jit = NULL;
 }
 
@@ -1049,16 +1057,16 @@ static bool r2_jit_vueltas(const f1_seq *s, f1_lanes *L, double *reg, int nact, 
         if (o) return false;
     }
     uint64_t fq[F1_L];
-    /* Pares redondeados a W; los carriles de más (libres) se ponen a 0 para no calcular sobre basura. */
+    /* Vectores redondeados a W; los carriles de más (libres) se ponen a 0 para no calcular sobre basura. */
     const int W = s->r2_jit_w;
-    const int np = ((nact + 1) / 2 + W - 1) / W * W;
+    const int np = ((nact + R2_CARR - 1) / R2_CARR + W - 1) / W * W;
     for (int q = 0; q < s->R; q++)
-        for (int l = nact; l < 2 * np; l++) reg[(size_t)q * F1_L + l] = 0.0;
+        for (int l = nact; l < R2_CARR * np; l++) reg[(size_t)q * F1_L + l] = 0.0;
     ((r2_jit_fn)(uintptr_t)s->r2_jit)(reg, np, (int64_t)kb, fq, s);
     for (int l = 0; l < nact; l++) fired[l] = (uint8_t)(fq[l] != 0);
     return true;
 }
-#endif /* BP_PS_HAVE_JIT_A64 */
+#endif /* BP_PS_HAVE_JIT */
 
 #include "kripta_ps_cuadratica.inc"
 
@@ -1071,10 +1079,10 @@ static void f2_vueltas(const bp_ps_prog *prog, const f1_seq *s, f1_ws *ws, f1_la
                        uint8_t *fired, const int *spv) {
     double *reg = ws->reg;
     if (!s->guardas) {
-#if BP_PS_HAVE_JIT_A64
+#if BP_PS_HAVE_JIT
         if (r2_jit_vueltas(s, L, reg, nact, kb, fired)) return;
 #endif
-        for (uint64_t j = 0; j < kb; j++) f2_vuelta(s, L, reg, nact, fired);
+        for (uint64_t j = 0; j < kb; j++) BP_X86_FN(f2_vuelta)(s, L, reg, nact, fired);
         return;
     }
     for (int j = 0; j < s->R; j++) {
@@ -1082,7 +1090,7 @@ static void f2_vueltas(const bp_ps_prog *prog, const f1_seq *s, f1_ws *ws, f1_la
         memcpy(L->bakf[j], L->flg[j], (size_t)nact);
     }
     memset(L->ev, 0, (size_t)nact);
-    for (uint64_t j = 0; j < kb; j++) f2_vuelta(s, L, reg, nact, fired);
+    for (uint64_t j = 0; j < kb; j++) BP_X86_FN(f2_vuelta)(s, L, reg, nact, fired);
     for (int l = 0; l < nact; l++) {
         if (!L->ev[l]) continue;
         /* En la pila entera del hilo: la del punto está guardada a ws->paso huecos y el código puede pasar de ahí.

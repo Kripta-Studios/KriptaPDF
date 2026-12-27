@@ -54,6 +54,23 @@ static void bp_cs_cambio_apuntar(bp_arena *arena, bp_cs_cambios *t, const bp_val
     t->n++;
 }
 
+/* La máscara suave m que pone el ExtGState gsd, para bp_mascara_suave, que la reconoce por la dirección. Si va escrita dentro, la
+ * comparten todas las lecturas de gsd, y cada una tiene que ser otra: la que se guarda para toda la superficie no da los mismos bordes que
+ * la de la caja de un objeto. La misma lectura da siempre la misma. */
+static bp_val *bp_gs_mascara(bp_arena *arena, bp_func_cache *fc, const bp_val *gsd, bp_val *m) {
+    if (bp_dict_get(gsd, "SMask") != m) return m; /* citada: ya es otra en cada gs */
+    if (!fc->mascaras_gs) {
+        fc->mascaras_gs = (bp_cs_cambios *)bp_arena_alloc(arena, sizeof(*fc->mascaras_gs));
+        if (!fc->mascaras_gs) return m;
+        memset(fc->mascaras_gs, 0, sizeof(*fc->mascaras_gs));
+    }
+    bp_val *c = bp_cs_cambio(fc->mascaras_gs, gsd);
+    if (c || !(c = (bp_val *)bp_arena_alloc(arena, sizeof(*c)))) return c ? c : m;
+    *c = *m;
+    bp_cs_cambio_apuntar(arena, fc->mascaras_gs, gsd, c);
+    return c;
+}
+
 /* 0, 1 o 2 si es DeviceGray, DeviceRGB o DeviceCMYK (o su abreviatura en una imagen en línea); si no, -1. */
 static int bp_cs_dispositivo(const bp_val *v) {
     static const char *const n[3][2] = {{"DeviceGray", "G"}, {"DeviceRGB", "RGB"}, {"DeviceCMYK", "CMYK"}};
@@ -111,14 +128,15 @@ static bp_val *bp_cs_con_defecto(bp_doc *doc, bp_arena *arena, const bp_cs_defec
     if (base == 0 || base >= v->u.arr.len) return cs;
     bp_val *nueva = bp_cs_con_defecto(doc, arena, d, v->u.arr.items[base], prof + 1);
     if (nueva == v->u.arr.items[base]) return cs;
+    const int n = v->u.arr.len < 5 ? v->u.arr.len : 5; /* DeviceN, el que más lleva; lo que venga detrás sobra */
     bp_val *copia = (bp_val *)bp_arena_alloc(arena, sizeof(bp_val));
-    bp_val **items = (bp_val **)bp_arena_alloc(arena, (size_t)v->u.arr.len * sizeof(bp_val *));
+    bp_val **items = (bp_val **)bp_arena_alloc(arena, (size_t)n * sizeof(bp_val *));
     if (!copia || !items) return cs;
     *copia = *v;
-    memcpy(items, v->u.arr.items, (size_t)v->u.arr.len * sizeof(bp_val *));
+    memcpy(items, v->u.arr.items, (size_t)n * sizeof(bp_val *));
     items[base] = nueva;
     copia->u.arr.items = items;
-    copia->u.arr.cap = v->u.arr.len;
+    copia->u.arr.len = copia->u.arr.cap = n;
     return copia;
 }
 
@@ -147,19 +165,37 @@ static bp_cs_defecto *bp_cs_defecto_de(bp_doc *doc, bp_arena *arena, bp_func_cac
     return fc->defecto;
 }
 
-/* dict con nuevo en vez de cs, o él mismo si son iguales. */
+/* ¿Se mira la clave k al pintar una imagen o un sombreado? */
+static bool bp_dic_de_pintar(const char *k) {
+    static const char *const n[] = {
+        "Type", "Subtype", "Width", "Height", "BitsPerComponent", "ColorSpace", "Decode", "DecodeParms", "Filter", "ImageMask", "Interpolate",
+        "Intent", "Length", "Mask", "SMask", "SMaskInData", "Matte", "OC", "Alternates", "Metadata", "Name", "DP", "F", "W", "H", "BPC", "CS",
+        "D", "IM", "I", "L", "ShadingType", "Background", "BBox", "AntiAlias", "Function", "Coords", "Domain", "Extend", "Matrix",
+        "BitsPerCoordinate", "BitsPerFlag", "VerticesPerRow"};
+    for (size_t i = 0; i < sizeof(n) / sizeof(n[0]); i++)
+        if (strcmp(k, n[i]) == 0) return true;
+    return false;
+}
+
+/* dict con nuevo en vez de cs, o él mismo si son iguales. De uno ancho, que se copia en cada uso, solo lo que se mira. */
 static const bp_val *bp_dic_con_espacio(bp_arena *arena, const bp_val *dict, const bp_val *cs, bp_val *nuevo) {
     if (nuevo == cs) return dict;
-    const int n = dict->u.dict.len;
+    const bool ancho = dict->u.dict.len > BP_DIC_CORTO;
+    int n = ancho ? 0 : dict->u.dict.len;
+    for (int i = 0; ancho && i < dict->u.dict.len; i++) n += bp_dic_de_pintar(dict->u.dict.kvs[i].key);
     bp_val *nd = (bp_val *)bp_arena_alloc(arena, sizeof(bp_val));
     bp_dict_kv *kvs = (bp_dict_kv *)bp_arena_alloc(arena, (size_t)n * sizeof(bp_dict_kv));
     if (!nd || !kvs) return dict;
     *nd = *dict;
-    memcpy(kvs, dict->u.dict.kvs, (size_t)n * sizeof(bp_dict_kv));
-    for (int i = 0; i < n; i++)
-        if (kvs[i].val == cs) kvs[i].val = nuevo;
+    for (int i = 0, q = 0; i < dict->u.dict.len; i++) {
+        if (ancho && !bp_dic_de_pintar(dict->u.dict.kvs[i].key)) continue;
+        kvs[q] = dict->u.dict.kvs[i];
+        if (kvs[q].val == cs) kvs[q].val = nuevo;
+        q++;
+    }
     nd->u.dict.kvs = kvs;
-    nd->u.dict.cap = n;
+    nd->u.dict.len = nd->u.dict.cap = n;
+    if (ancho) nd->u.dict.orden = NULL;
     nd->u.dict.obj_num = 0;
     return nd;
 }

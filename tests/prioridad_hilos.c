@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* Prueba de la prioridad de los hilos (Kripta Studios). En macOS pthread_create no pasa la clase QoS del que llama: los
  * hilos del motor tienen que tomarla de él, también los del grupo persistente, que se crean una vez y sirven a repartos de
- * hilos con prioridades distintas, y un reparto dentro de otro. En los demás sistemas solo comprueba que cada tarea se hace
+ * hilos con prioridades distintas, y un reparto dentro de otro. La de quien pide una página solo sube si es la normal, y vuelve
+ * a la suya (bp_hilo_subir), también con una página que no existe. En los demás sistemas solo comprueba que cada tarea se hace
  * una vez. Sale con 0 si todo va bien. */
 #include "bp_internal.h"
 #include <stdio.h>
@@ -56,6 +57,37 @@ static void probar(const char *que, int clase, int dentro, int sube) {
     if (distintos) { printf("FALLO: %s: hilos con otra prioridad\n", que); mal++; }
 }
 
+static void probar_subir(const char *que, int clase, int espera) {
+    bp_hilo_poner_clase(clase);
+    const bp_hilo_antes antes = bp_hilo_subir();
+    const int dentro = bp_hilo_clase();
+    bp_hilo_volver(antes);
+    const int fuera = bp_hilo_clase();
+    if (dentro != espera || fuera != clase) {
+        printf("FALLO: %s: con la clase %d sube a %d (se esperaba %d) y vuelve a %d\n", que, clase, dentro, espera, fuera);
+        mal++;
+    }
+}
+
+/* Quien dibuja una página acaba con la prioridad con la que ha llamado. */
+static void probar_pagina(const char *que, int clase) {
+    static const char pdf[] = "%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n"
+        "3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 40 40]/Resources<<>>/Contents 4 0 R>>endobj\n"
+        "4 0 obj<</Length 23>>stream\n1 0 0 rg 0 0 40 40 re f\nendstream endobj\ntrailer<</Root 1 0 R/Size 5>>\n%%EOF\n";
+    static uint8_t px[40 * 40 * 4];
+    char err[200] = "";
+    bp_doc *doc = bp_open_memory((const uint8_t *)pdf, sizeof pdf - 1, err, sizeof err);
+    if (!doc) { printf("FALLO: %s: no se abre: %s\n", que, err); mal++; return; }
+    bp_hilo_poner_clase(clase);
+    const int bien = bp_render_page(doc, 0, 40, 40, NULL, px), fuera = bp_hilo_clase();
+    const int sin = bp_render_page(doc, 7, 40, 40, NULL, px), fuera2 = bp_hilo_clase();
+    if (bien != 0 || px[0] != 255 || px[1] != 0 || sin == 0 || fuera != clase || fuera2 != clase) {
+        printf("FALLO: %s: con la clase %d vuelve con %d y %d (%d, %d, rojo %d)\n", que, clase, fuera, fuera2, bien, sin, px[0]);
+        mal++;
+    }
+    bp_close(doc);
+}
+
 int main(void) {
 #if defined(__APPLE__)
     const int alta = QOS_CLASS_USER_INITIATED, baja = QOS_CLASS_UTILITY, normal = QOS_CLASS_DEFAULT;
@@ -67,5 +99,11 @@ int main(void) {
     probar("baja, detrás de tareas que suben la suya", baja, 0, 0);
     probar("alta otra vez, con repartos dentro", alta, 1, 0);
     probar("normal", normal, 0, 0);
+    probar_subir("quien espera, normal", normal, alta);
+    probar_subir("quien espera, alta", alta, alta);
+    probar_subir("quien espera, en segundo plano", baja, baja);
+    probar_pagina("página, normal", normal);
+    probar_pagina("página, alta", alta);
+    probar_pagina("página, en segundo plano", baja);
     return mal != 0;
 }

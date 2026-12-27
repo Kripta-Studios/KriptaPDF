@@ -58,11 +58,26 @@ static const int16_t bp_fax_black_tree[208] = {
  * data[0]. Reads past the end of the buffer fail; peeks pad with zero bits
  * but are only used after checking the remaining bit count where the
  * difference matters. */
+#define FAX_CORTO 9
 typedef struct fax_bits {
     const uint8_t *data;
     size_t nbits;
     size_t pos;
+    /* Lo que dan los FAX_CORTO bits siguientes si ahí acaba un código de tramo, blanco o negro: tramo << 4 | bits. 0: es más largo o no
+     * es código, y lo dice el árbol. Se llena con el primer tramo que se lee. */
+    bool cortos;
+    uint16_t corto[2][1 << FAX_CORTO];
 } fax_bits;
+
+/* Los bits que siguen a b->pos, el primero en el más alto: al menos 57 buenos. false si quedan pocos: se leen de uno en uno. */
+static inline bool fax_ventana(const fax_bits *b, uint64_t *v) {
+    if (b->nbits < 72 || b->pos > b->nbits - 72) return false;
+    const uint8_t *p = b->data + (b->pos >> 3);
+    uint64_t x = 0;
+    for (int i = 0; i < 8; i++) x = x << 8 | p[i];
+    *v = x << (b->pos & 7);
+    return true;
+}
 
 static int fax_bit_at(const fax_bits *b, size_t i) {
     if (i >= b->nbits) return 0;
@@ -85,9 +100,31 @@ static uint32_t fax_peek12(const fax_bits *b, size_t pos) {
 /* ------------------------------------------------------------------------- */
 /* Huffman run decoding. */
 
+static void fax_llenar_cortos(fax_bits *b) {
+    for (int c = 0; c < 2; c++) {
+        const int16_t *tree = c ? bp_fax_black_tree : bp_fax_white_tree;
+        for (int v = 0; v < 1 << FAX_CORTO; v++) {
+            int node = 0, n = 0;
+            while (n < FAX_CORTO && node >= 0) node = tree[node * 2 + ((v >> (FAX_CORTO - 1 - n++)) & 1)];
+            b->corto[c][v] = node >= 0 || node == INT16_MIN ? 0 : (uint16_t)((unsigned)(-node - 1) << 4 | (unsigned)n);
+        }
+    }
+    b->cortos = true;
+}
+
 static int fax_read_run(fax_bits *b, int black, uint32_t *run) {
     const int16_t *tree = black ? bp_fax_black_tree : bp_fax_white_tree;
     int node = 0;
+    uint64_t v;
+    if (fax_ventana(b, &v)) {
+        if (!b->cortos) fax_llenar_cortos(b);
+        const unsigned e = b->corto[black != 0][v >> (64 - FAX_CORTO)];
+        if (e) {
+            b->pos += e & 15u;
+            *run = e >> 4;
+            return FAX_OK;
+        }
+    }
     for (int depth = 0; depth < 13; depth++) {
         int bit = fax_get_bit(b);
         if (bit < 0) return FAX_EOF;
@@ -143,6 +180,15 @@ enum {
 static const int8_t fax_v_off[7] = { 0, 1, -1, 2, -2, 3, -3 };
 
 static int fax_read_2d_mode(fax_bits *b, int *mode) {
+    uint64_t v;
+    if (fax_ventana(b, &v) && v >> 58) { /* los ceros que lleva delante dicen el código; tras ellos, el signo */
+        static const uint8_t bits[6] = {1, 3, 3, 4, 6, 7}, sin_signo[6] = {FAX_MODE_V0, FAX_MODE_VL1, FAX_MODE_HORIZ, FAX_MODE_PASS, FAX_MODE_VL2, FAX_MODE_VL3};
+        const int z = __builtin_clzll(v);
+        const bool con = z == 1 || z >= 4;
+        *mode = sin_signo[z] - (con && (v << (z + 1)) >> 63);
+        b->pos += bits[z];
+        return FAX_OK;
+    }
     int bit = fax_get_bit(b);
     if (bit < 0) return FAX_EOF;
     if (bit) {
@@ -199,28 +245,21 @@ static int fax_read_2d_mode(fax_bits *b, int *mode) {
  * decoded run terminates at or before the line end. Zero-length runs are
  * allowed and appear as repeated positions. */
 
-static int fax_ref_b1(const int32_t *ref, int ref_n, int a0, int white) {
+static int fax_ref_b1(const int32_t *ref, int ref_n, int a0, int white, int *desde) {
     /* First reference change strictly right of a0 whose colour after the
      * change is opposite to the current run colour (T.4/T.6 definition of
      * b1). At the start of a line a0 sits before the first pixel, so the
      * first change of the wanted parity is already to its right even when it
      * lies at position 0. Returns the index in ref[], or -1 when b1 is past
-     * the reference line. */
-    int parity = white ? 0 : 1;
-    int count, lo = 0, hi;
-    if (ref_n <= parity) return -1;
-    count = (ref_n - parity + 1) / 2;
-    hi = count;
-    while (lo < hi) {
-        int mid = lo + (hi - lo) / 2;
-        int k = 2 * mid + parity;
-        if (a0 == 0 || ref[k] > a0) hi = mid;
-        else lo = mid + 1;
+     * the reference line.
+     * a0 no retrocede en una fila: en *desde queda hasta dónde se ha mirado, y todo lo anterior está en a0 o a su izquierda. */
+    int k = white ? 0 : 1;
+    if (a0 > 0) {
+        if (k < *desde) k = *desde + ((*desde ^ k) & 1);
+        while (k < ref_n && ref[k] <= a0) k += 2;
+        *desde = k > 0 ? k - 1 : 0; /* k - 2 ya no pasaba de a0 */
     }
-    {
-        int k = 2 * lo + parity;
-        return k < ref_n ? k : -1;
-    }
+    return k < ref_n ? k : -1;
 }
 
 static int fax_decode_1d(fax_bits *b, int columns, int32_t *cur, size_t cap, int *out_n) {
@@ -244,7 +283,7 @@ static int fax_decode_2d(fax_bits *b, int columns, const int32_t *ref, int ref_n
                          int32_t *cur, size_t cap, int *out_n) {
     int index = 0; /* a0: start of the run currently being decoded, in [0, columns] */
     int white = 1;
-    int n = 0;
+    int n = 0, desde = 0;
     while (index < columns) {
         int mode = 0;
         int rc = fax_read_2d_mode(b, &mode);
@@ -252,7 +291,7 @@ static int fax_decode_2d(fax_bits *b, int columns, const int32_t *ref, int ref_n
         if (mode == FAX_MODE_PASS) {
             /* a0 moves to b2 (the change after b1); no changing element is
              * produced, the current run colour continues. */
-            int k = fax_ref_b1(ref, ref_n, index, white);
+            int k = fax_ref_b1(ref, ref_n, index, white, &desde);
             int next;
             if (k < 0 || k + 1 >= ref_n) next = columns;
             else next = ref[k + 1];
@@ -286,7 +325,7 @@ static int fax_decode_2d(fax_bits *b, int columns, const int32_t *ref, int ref_n
         } else {
             /* Vertical mode: a1 sits at b1 plus a signed offset of -3..3. When
              * b1 is past the reference line it is taken at columns. */
-            int k = fax_ref_b1(ref, ref_n, index, white);
+            int k = fax_ref_b1(ref, ref_n, index, white, &desde);
             int delta = fax_v_off[mode - FAX_MODE_V0];
             int64_t t;
             int next;
@@ -373,16 +412,16 @@ static int fax_find_eol(fax_bits *b, int required, int *found) {
 
 static void fax_paint_bits(uint8_t *dst, int x0, int x1) {
     /* Set output bits [x0, x1) to 1, most significant bit of each byte first.
-     * The destination row is zeroed before painting; ranges are clipped. */
-    int first = x0 >> 3;
-    int last = (x1 - 1) >> 3;
-    for (int bi = first; bi <= last; bi++) {
-        int base = bi << 3;
-        int lo = x0 > base ? x0 - base : 0;
-        int hi = x1 < base + 8 ? x1 - base : 8;
-        uint8_t mask = (uint8_t)((0xFFu << (8 - hi)) & (0xFFu >> lo));
-        dst[bi] |= mask;
+     * The destination row is zeroed before painting; x0 < x1. */
+    const int first = x0 >> 3, last = (x1 - 1) >> 3;
+    const uint8_t a = (uint8_t)(0xFFu >> (x0 & 7)), b = (uint8_t)(0xFFu << (7 - ((x1 - 1) & 7)));
+    if (first == last) {
+        dst[first] |= a & b;
+        return;
     }
+    dst[first] |= a;
+    if (last - first > 1) memset(dst + first + 1, 0xFF, (size_t)(last - first - 1));
+    dst[last] |= b;
 }
 
 static void fax_emit_row(uint8_t *dst, int width, int columns, const int32_t *chg, int n,
@@ -486,6 +525,7 @@ uint8_t *bp_fax_decode(const uint8_t *data, size_t len, int width, int height,
     bits.data = data;
     bits.nbits = nbits;
     bits.pos = 0;
+    bits.cortos = false;
     int sin_ref = 0;
     int con_eol = eol_required; /* las filas llevan EOL: lo dice /EndOfLine o ya se ha leído alguno */
     bool alguna_con = false, alguna_sin = false; /* de las filas que siguen a la primera, las que empiezan con EOL y sin él */
@@ -608,7 +648,7 @@ size_t bp_fax_t6(const uint8_t *data, size_t len, int w, int h, uint8_t *out, si
     const size_t cap = (size_t)w + 2u;
     int32_t *ref = (int32_t *)malloc(cap * sizeof(*ref)), *cur = (int32_t *)malloc(cap * sizeof(*cur));
     int ref_n = 0, cur_n = 0;
-    fax_bits b = {data, len * 8u, 0};
+    fax_bits b = {.data = data, .nbits = len * 8u};
     for (int y = 0; ref && cur && y < h; y++) {
         if (fax_decode_2d(&b, w, ref, ref_n, cur, cap, &cur_n) != FAX_OK) break;
         fax_emit_row(out + (size_t)y * paso, w, w, cur, cur_n, 1);

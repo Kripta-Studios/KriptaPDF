@@ -148,7 +148,8 @@ static float *bp_fj_mascara(bp_doc *doc, bp_arena *arena, bp_func_cache *fc, bp_
                             const bp_val *smask_dict, const bp_val *g_stm, const bp_val *parent_res,
                             bp_mat smask_ctm, const uint8_t *clip_mask, int nb, bool is_alpha, bool has_bc,
                             const float bc_rgb[3], const bp_surface *surf, int num_threads, int depth) {
-    if (nb != 1 || clip_mask || !bp_fj_crecer((void **)&R->lums, &R->cap_lum, R->nlum, sizeof(bp_fj_lum))) {
+    /* La que ya se ha pedido al pintar a mano está en bp_mascara_suave. Grabada otra vez, su formulario puede ir ya por otro camino. */
+    if (R->mascara_vista || nb != 1 || clip_mask || !bp_fj_crecer((void **)&R->lums, &R->cap_lum, R->nlum, sizeof(bp_fj_lum))) {
         R->ok = false;
         return NULL;
     }
@@ -160,11 +161,10 @@ static float *bp_fj_mascara(bp_doc *doc, bp_arena *arena, bp_func_cache *fc, bp_
     bp_fj_rec *prev = bp_fj_r;
     bp_fj_r = &R2;
     __atomic_add_fetch(&bp_fj_activos, 1, __ATOMIC_RELAXED);
-    size_t bpx = (size_t)surf->w * (size_t)surf->h;
     bp_surface msurf = {surf->w, surf->h, bp_fj_nada, false, NULL, surf->muestras};
     bp_render_form_xobject_ex(doc, arena, g_stm, parent_res, smask_ctm,
                               NULL, NULL, 1.0f, BP_BM_NORMAL, &msurf, num_threads, depth + 1,
-                              bpx <= 256u * 256u);
+                              bp_vt_area(&msurf) <= 256u * 256u);
     bp_fj_r = prev;
     __atomic_sub_fetch(&bp_fj_activos, 1, __ATOMIC_RELAXED);
     if (!R2.ok || R2.nops > 1) {
@@ -622,6 +622,8 @@ typedef struct bp_fj_textura {
     bp_herencia her;
     float *rgba;       /* el lienzo, hasta que pasa a u8 */
     uint8_t *u8;       /* la textura, ya dibujada */
+    double coste;      /* cobrado al apuntarla (bp_her_cobrar) */
+    int contexto;      /* bp_form_contexto() entonces */
     int rellenos[BP_HER_CAPAS]; /* con por_capas, las texturas de cada relleno y sombreado, en orden */
     bool por_capas, trazada;
 } bp_fj_textura;
@@ -653,15 +655,18 @@ static int bp_fj_aplazar(bp_doc *doc, bp_arena *arena, bp_fj_rec *R, const bp_va
         free(datos);
         return 0;
     }
-    if (her->cobrar) bp_her_trabajo += BP_HER_COSTE(0, npx) + BP_HER_COSTE(n, 0);
+    const double coste = her->cobrar ? BP_HER_COSTE(0, npx) + BP_HER_COSTE(n, 0) : 0.0;
+    if (coste > 0.0) bp_her_cobrar(coste);
     bp_fj_textura *t = &R->aplazadas[R->naplazadas++];
     *t = (bp_fj_textura){.res = form_res, .datos = datos, .n = n, .duena = duena, .num = num,
                          .recursos = memchr(datos, '/', n) ? recursos : 0, .cw = cw, .ch = ch, .depth = depth,
-                         .muestras = muestras, .her = *her,
+                         .muestras = muestras, .her = *her, .coste = coste, .contexto = bp_form_contexto(),
                          .objetos = bp_her_usa_pagina(doc, arena, form_stm) >> 16};
     memcpy(t->region, region, sizeof(t->region));
     return R->naplazadas;
 }
+
+static int bp_fj_aplazada_recursos(const bp_fj_rec *R, int i) { return R->aplazadas[i - 1].recursos; }
 
 static bool bp_fj_mismas(const bp_fj_textura *a, const bp_fj_textura *b) {
     return a->num == b->num && a->cw == b->cw && a->ch == b->ch && a->muestras == b->muestras && a->recursos == b->recursos &&
@@ -701,11 +706,13 @@ static void bp_fj_textura_dibujar(bp_doc *doc, bp_fj_textura *t, const bp_herenc
     bp_arena_init(&arena, 8192);
     bp_fj_rec *prev = bp_fj_r;
     bp_fj_r = NULL;
+    const bp_vt_cajas cajas = bp_vt_aparte(&s);
     if (her->capa > 0 || !bp_capas_dibujar(doc, &arena, t->datos, t->n, t->res, base, her, t->objetos, &s, num_threads,
                                            t->depth + 1)) {
         bp_her_semilla = her;
         bp_exec_content_stream(doc, &arena, t->datos, t->n, t->res, base, &s, num_threads, t->depth + 1);
     }
+    bp_vt_volver(&cajas);
     bp_fj_r = prev;
     bp_arena_free(&arena);
 }
@@ -788,15 +795,29 @@ static void bp_fj_lienzos(bp_doc *doc, bp_fj_rec *R, int num_threads) {
 /* Dibuja lo que se apuntó en R al grabarlo, lo guarda en la caché y se lo da a sus composiciones. */
 static void bp_fj_resolver(bp_doc *doc, bp_fj_rec *R, int num_threads) {
     const int n = R->naplazadas;
-    const unsigned usos = bp_cupo.usos;
+    bp_form_antes antes = bp_form_empezar();
     bp_fj_lienzos(doc, R, num_threads);
     for (int i = 0; i < n; i++) {
         bp_fj_textura *t = &R->aplazadas[i];
         const size_t bytes = bp_tex_bytes(t->cw, t->ch);
         bool suya = false, usada = false;
+        antes.rt = bp_rt_cupo.pintura;
+        bp_form_alto = 0; /* son objetos sueltos */
+        bp_hc_cierre her = {NULL, (int8_t)(t->coste > 0.0 ? 0 : -1), true};
+        if (t->coste > 0.0) {
+            const bp_her_pago p = {t->num, t->recursos, t->cw, t->ch, t->contexto, t->muestras, {t->region[0], t->region[1], t->region[2], t->region[3]},
+                                   bp_hc_resumen(t->her.clave, t->her.n), 0, 0, 0};
+            her.lista = bp_hc_suelta(p, t->coste);
+            her.guardar = her.lista != NULL;
+        }
         uint8_t *u8 = t->u8 ? bp_form_cache_insert(doc, t->num, t->recursos, t->cw, t->ch, t->muestras, t->region, t->her.clave,
-                                                   t->her.n, usos, bp_rt_cupo.pintura, t->u8, &suya)
+                                                   t->her.n, antes, t->u8, false, 0, &her, &suya)
                             : NULL;
+        if (u8 && !suya) {
+            const bp_form_cuenta c = bp_form_cuenta_abrir();
+            bp_form_apuntar(doc, u8, &c);
+        }
+        bp_hc_tirar(&her);
         for (int k = 0; k < R->nops; k++) {
             bp_fj_op *o = &R->ops[k];
             if (o->aplazada != i + 1) continue;
@@ -807,7 +828,7 @@ static void bp_fj_resolver(bp_doc *doc, bp_fj_rec *R, int num_threads) {
                 if (p) memcpy(p, u8, bytes);
             } else if (usada && u8) {
                 p = bp_form_cache_lookup(doc, t->num, t->recursos, t->cw, t->ch, t->muestras, t->region, t->her.clave,
-                                         t->her.n);
+                                         t->her.n, false, NULL);
             }
             usada = true;
             o->tex.rgba8_direct = p;
@@ -832,9 +853,18 @@ static uint8_t *bp_fj_franjas(bp_doc *doc, bp_arena *arena, const bp_val *form_s
     size_t flen = 0;
     uint8_t *fdata = bp_her_contenido(doc, arena, form_stm, &flen);
     if (!fdata || flen == 0 || !bp_fj_solo_ops(doc, arena, fdata, flen, form_res, false)) {
-        free(fdata);
+        if (fdata && form_stm->u.stream.obj_num > 0) { /* lo va a pedir quien lo dibuje de la otra manera */
+            bp_her_soltar();
+            bp_her_abierto.doc = doc;
+            bp_her_abierto.num = form_stm->u.stream.obj_num;
+            bp_her_abierto.d = fdata;
+            bp_her_abierto.n = flen;
+        } else {
+            free(fdata);
+        }
         return NULL;
     }
+    if (bp_her_semilla && bp_her_semilla->cobrar) bp_her_cobrar(BP_HER_COSTE(0, (size_t)cw * (size_t)ch) + BP_HER_COSTE(flen, 0));
     const int64_t rt_antes = bp_rt_cupo.pintura;
     bp_fj_rec R;
     memset(&R, 0, sizeof(R));
@@ -845,7 +875,9 @@ static uint8_t *bp_fj_franjas(bp_doc *doc, bp_arena *arena, const bp_val *form_s
     bp_fj_r = &R;
     __atomic_add_fetch(&bp_fj_activos, 1, __ATOMIC_RELAXED);
     bp_surface fs = {cw, ch, bp_fj_nada, false, NULL, muestras};
+    const bp_vt_cajas cajas = bp_vt_aparte(&fs);
     bp_exec_content_stream(doc, arena, fdata, flen, form_res, f_base, &fs, num_threads, depth);
+    bp_vt_volver(&cajas);
     bp_fj_r = prev;
     __atomic_sub_fetch(&bp_fj_activos, 1, __ATOMIC_RELAXED);
     bp_fj_resolver(doc, &R, num_threads);
@@ -902,7 +934,7 @@ static bool bp_fj_compone(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, 
     const bool si = datos && n > 0 && bp_fj_solo_ops(doc, arena, datos, n, form_res, false) >= 2;
     bool hay_do = !datos;
     for (size_t i = 0; !hay_do && i + 1 < n; i++) hay_do = datos[i] == 'D' && datos[i + 1] == 'o';
-    if (memo && !hay_do) __atomic_fetch_or(&memo[num], 32u, __ATOMIC_RELAXED);
+    if (memo && !hay_do && !bp_dec_agotada(doc)) __atomic_fetch_or(&memo[num], 32u, __ATOMIC_RELAXED);
     free(datos);
     return si;
 }
@@ -950,7 +982,9 @@ static bool bp_fj_sobremuestrear(bp_doc *doc, bp_arena *arena, const bp_val *for
     bp_fj_r = &b->R;
     __atomic_add_fetch(&bp_fj_activos, 1, __ATOMIC_RELAXED);
     bp_surface fs = {w * s, h * s, bp_fj_nada, false, NULL, (float)s};
+    const bp_vt_cajas cajas = bp_vt_aparte(NULL);
     if (b->R.ok) bp_exec_content_stream(doc, arena, fdata, flen, form_res, m, &fs, num_threads, depth + 1);
+    bp_vt_volver(&cajas);
     bp_fj_r = prev;
     __atomic_sub_fetch(&bp_fj_activos, 1, __ATOMIC_RELAXED);
     bp_fj_resolver(doc, &b->R, num_threads);

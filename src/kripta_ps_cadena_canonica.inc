@@ -287,12 +287,12 @@ KP_CANON_BLOQUE(kp_canon_bloque##N, __attribute__((target(OBJETIVO))), VEC, CARR
 #define KP_CANON_KP16_V
 /* Como KP_CANON_BLOQUE, con nv vectores en a y b y KP_CANON_ESC carriles escalares por vector en ea y eb. Cada vuelta lleva un
  * vector y sus escalares, para que los productos de unos y otros salgan a la vez; la barrera impide que el compilador haga
- * dos bucles. */
+ * dos bucles. En función aparte: integrada en quien la llama, GCC 13 con el -mcpu genérico la hace un 9 % más lenta (Neoverse-V3). */
 #define KP_CANON_ESC_RONDA(v, u, q) do { uint64_t w_ = (uint64_t)(u) * (u) * (q)->e + (q)->c; \
         w_ = (w_ >> 32) * p + p; (v) += (uint32_t)(w_ >> 32); } while (0)
 #define KP_CANON_BARRERA(x, v, u) __asm__("" : "+w"(x), "+r"(v), "+r"(u))
 #define KP_CANON_ESCALARES E1_DESENROLLA for (int i = 0; i < KP_CANON_ESC; i++)
-static bool kp_canon_mixto(int16_t *restrict a, int16_t *restrict b, uint32_t *restrict ea, uint32_t *restrict eb, int nv,
+__attribute__((noinline)) static bool kp_canon_mixto(int16_t *restrict a, int16_t *restrict b, uint32_t *restrict ea, uint32_t *restrict eb, int nv,
                            const kp_canon_ronda *t, int np, uint64_t p) {
     const kp16m_mod M = kp16m_mod_de((int64_t)p);
     const kp16_v vP = kp16_v_dup((int16_t)p), vH = kp16_v_dup((int16_t)-M.mh), vX = kp16_v_dup((int16_t)-M.mx), vS = kp16_v_dup((int16_t)M.s);
@@ -347,7 +347,7 @@ static bool kp_canon_mixto(int16_t *restrict a, int16_t *restrict b, uint32_t *r
 
 /* La cadena de n puntos. Entradas y salidas como en kp_cadena_run. De cada 8 + KP_CANON_ESC puntos, los 8 primeros van en un
  * vector. Relleno: el primer punto del bloque en los vectores y 0 en los escalares. */
-static void kp_canon_run(const int32_t *restrict r0, const int32_t *restrict l0, int32_t *restrict dr, int32_t *restrict dl, int n,
+BP_X86_APARTE static void kp_canon_run(const int32_t *restrict r0, const int32_t *restrict l0, int32_t *restrict dr, int32_t *restrict dl, int n,
                          const kp_canon_ronda *t, const kp_canon_mapa *Z, int np, int32_t p) {
     enum { NV = KP_CANON_G / 8, G = NV * (8 + KP_CANON_ESC) };
     _Alignas(64) int16_t x[8 * NV], y[8 * NV];
@@ -377,7 +377,7 @@ static void kp_canon_run(const int32_t *restrict r0, const int32_t *restrict l0,
 static bool kp_canon_bloque(int16_t *restrict a, int16_t *restrict b, int n, const kp_canon_ronda *t, int np, int32_t p);
 
 /* La cadena de n puntos. Entradas y salidas como en kp_cadena_run. Relleno: el primer punto del bloque. */
-static void kp_canon_run(const int32_t *restrict r0, const int32_t *restrict l0, int32_t *restrict dr, int32_t *restrict dl, int n,
+BP_X86_APARTE static void kp_canon_run(const int32_t *restrict r0, const int32_t *restrict l0, int32_t *restrict dr, int32_t *restrict dl, int n,
                          const kp_canon_ronda *t, const kp_canon_mapa *Z, int np, int32_t p) {
     _Alignas(64) int16_t x[KP_CANON_G], y[KP_CANON_G];
     for (int i0 = 0; i0 < n; i0 += KP_CANON_G) {

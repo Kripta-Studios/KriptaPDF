@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* Prueba del aplanado de cúbicas, bp_path_cubic (Kripta Studios), compilado como el motor:
  *  1. Error: en curvas al azar (con bucles y cúspides), arcos de círculo y curvas con controles repetidos, ningún
- *     punto de la curva (muestreo denso en long double) dista de la poligonal más que la tolerancia, salvo si llegó
+ *     punto de la curva (muestreo denso) dista de la poligonal más que la tolerancia, salvo si llegó
  *     al tope de tramos.
  *  2. Monotonía: en cada eje en que el polígono de control es monótono, los vértices también lo son.
  *  3. Sentido: la misma curva recorrida al revés da exactamente los mismos puntos en orden inverso.
@@ -76,46 +76,46 @@ static int vueltas(const bp_pt *q, int n, bp_mat m, double x, double y) {
 
 /* Área con signo entre la poligonal q[0..n] y la cuerda que la cierra. */
 static double area_poligono(const bp_pt *q, int n) {
-    long double s = 0.0L;
+    double s = 0.0;
     for (int i = 0; i <= n; i++) {
         const bp_pt *u = &q[i], *v = &q[i < n ? i + 1 : 0];
-        s += (long double)u->x * v->y - (long double)v->x * u->y;
+        s += u->x * v->y - v->x * u->y;
     }
-    return (double)(s / 2.0L);
+    return s / 2.0;
 }
 
-/* Área con signo entre la curva y su cuerda, con muestreo denso en long double. */
+/* Área con signo entre la curva y su cuerda, con muestreo denso. */
 static double area_curva(const double *c) {
-    long double s = 0.0L, px = c[0], py = c[1];
+    double s = 0.0, px = c[0], py = c[1];
     for (int k = 1; k <= 20000; k++) {
-        long double t = k / 20000.0L, u = 1.0L - t;
-        long double x = u * u * u * c[0] + 3 * u * u * t * c[2] + 3 * u * t * t * c[4] + t * t * t * c[6];
-        long double y = u * u * u * c[1] + 3 * u * u * t * c[3] + 3 * u * t * t * c[5] + t * t * t * c[7];
+        double t = k / 20000.0, u = 1.0 - t;
+        double x = u * u * u * c[0] + 3 * u * u * t * c[2] + 3 * u * t * t * c[4] + t * t * t * c[6];
+        double y = u * u * u * c[1] + 3 * u * u * t * c[3] + 3 * u * t * t * c[5] + t * t * t * c[7];
         s += px * y - x * py;
         px = x;
         py = y;
     }
-    s += px * c[1] - (long double)c[0] * py;
-    return (double)(s / 2.0L);
+    s += px * c[1] - c[0] * py;
+    return s / 2.0;
 }
 
-static double dist_tramo(long double px, long double py, bp_pt a, bp_pt b) {
-    long double dx = (long double)b.x - a.x, dy = (long double)b.y - a.y, l2 = dx * dx + dy * dy, t = 0.0L;
-    if (l2 > 0.0L) {
+static double dist_tramo(double px, double py, bp_pt a, bp_pt b) {
+    double dx = b.x - a.x, dy = b.y - a.y, l2 = dx * dx + dy * dy, t = 0.0;
+    if (l2 > 0.0) {
         t = ((px - a.x) * dx + (py - a.y) * dy) / l2;
-        t = t < 0.0L ? 0.0L : (t > 1.0L ? 1.0L : t);
+        t = t < 0.0 ? 0.0 : (t > 1.0 ? 1.0 : t);
     }
-    long double ex = a.x + t * dx - px, ey = a.y + t * dy - py;
-    return (double)sqrtl(ex * ex + ey * ey);
+    double ex = a.x + t * dx - px, ey = a.y + t * dy - py;
+    return sqrt(ex * ex + ey * ey);
 }
 
 /* Distancia máxima de la curva a la poligonal q[0..n]. */
 static double error_max(const double *c, const bp_pt *q, int n) {
     double peor = 0.0;
     for (int k = 0; k <= 1000; k++) {
-        long double t = k / 1000.0L, s = 1.0L - t;
-        long double x = s * s * s * c[0] + 3 * s * s * t * c[2] + 3 * s * t * t * c[4] + t * t * t * c[6];
-        long double y = s * s * s * c[1] + 3 * s * s * t * c[3] + 3 * s * t * t * c[5] + t * t * t * c[7];
+        double t = k / 1000.0, s = 1.0 - t;
+        double x = s * s * s * c[0] + 3 * s * s * t * c[2] + 3 * s * t * t * c[4] + t * t * t * c[6];
+        double y = s * s * s * c[1] + 3 * s * s * t * c[3] + 3 * s * t * t * c[5] + t * t * t * c[7];
         double b = INFINITY;
         for (int i = 0; i < n; i++) {
             double d = dist_tramo(x, y, q[i], q[i + 1]);
@@ -294,7 +294,7 @@ int main(void) {
     for (int it = 0; it < 3000; it++) {
         double ang = 6.2831853 * azar(), esc = 0.2 + 5.0 * azar();
         bp_mat m = {esc * cos(ang), esc * sin(ang), -esc * sin(ang), esc * cos(ang), 50.0, 40.0};
-        bp_vista v = {m, -2.0, -2.0, 102.0, 82.0};
+        bp_vista v = {m, -2.0, -2.0, 102.0, 82.0, 0.0, false};
         double c[8], r[8], e = it % 4 == 0 ? 1e6 : 10.0 + 400.0 * azar();
         for (int i = 0; i < 8; i++) c[i] = (2.0 * azar() - 1.0) * (i == 0 || i == 1 || i == 6 || i == 7 ? 30.0 : e) / esc;
         for (int i = 0; i < 4; i++) {
@@ -344,7 +344,7 @@ int main(void) {
     }
     {
         bp_mat m = {5.0, 0.0, 0.0, -5.0, 0.0, 1000.0};
-        bp_vista v = {m, -2.0, -2.0, 1002.0, 1002.0};
+        bp_vista v = {m, -2.0, -2.0, 1002.0, 1002.0, 0.0, false};
         const double c[8] = {10.0, 10.0, 1e6, 50.0, -1e6, 120.0, 150.0, 170.0};
         int n = aplanar(c, bp_aplanado(m, 0.06), a, CAP), nv = aplanar_vista(c, bp_aplanado(m, 0.06), &v, b, CAP);
         if (n != BP_CUBICA_MAX_TRAMOS || nv < 1 || nv > 16) {

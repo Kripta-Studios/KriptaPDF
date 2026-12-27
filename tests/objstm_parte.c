@@ -3,10 +3,12 @@
  * página pinta de negro con el /ca de un objeto del mismo flujo: el primero, un número seguido de blancos, uno que está al
  * final del flujo aunque en la cabecera vaya de los primeros, uno dentro del cual empieza otro, y uno lejano. La última los
  * usa todos. Se abre el documento de nuevo para cada página, para que ninguna encuentre el flujo ya leído. Y se
- * repite: con varios hilos, una de cada mil o dos mil salía en blanco. */
+ * repite: con varios hilos, una de cada mil o dos mil salía en blanco.
+ *
+ * Al leer un objeto queda inflado un poco del siguiente, que puede cortarse en cualquier letra: aun así hay que notar que falta. */
 #include "prueba.h"
 
-enum { OBJETOS = 4000, LADO = 60, PAGINAS = 6, FLUJO = 3 + 2 * PAGINAS, XREF, PRIMERO = 100, TAMANO = 200, REPETIR = 1200 };
+enum { OBJETOS = 4000, LADO = 60, PAGINAS = 6, PRIMERO = 100, TAMANO = 200, REPETIR = 1200 };
 static const int indice[PAGINAS - 1] = {0, 1, 2, 3, 3000};
 static const int gris[PAGINAS - 1] = {128, 191, 204, 64, 230}; /* 255 (1 - ca) */
 
@@ -14,6 +16,55 @@ static void entrada(texto *x, int tipo, size_t donde, int cual) {
     const uint8_t e[7] = {(uint8_t)tipo, (uint8_t)(donde >> 24), (uint8_t)(donde >> 16), (uint8_t)(donde >> 8),
                           (uint8_t)donde, (uint8_t)(cual >> 8), (uint8_t)cual};
     anadir(x, e, sizeof(e));
+}
+
+/* El object stream (cabecera cab y objetos t) y la tabla de referencias; PRIMERO + i es su objeto cual[i]. */
+static void acabar(pdf *p, texto *cab, const texto *t, const int *cual, int n) {
+    const size_t cabecera = cab->n;
+    anadir(cab, t->b, t->n);
+    texto z = zlib_sin_comprimir(cab->b, cab->n);
+    pdf_flujo(p, z.b, z.n, "/Type /ObjStm /N %d /First %zu /Filter /FlateDecode", (int)OBJETOS, cabecera);
+    free(z.b);
+    texto x = {0};
+    const size_t xref = p->t.n;
+    const int flujo = p->n;
+    for (int i = 0; i < TAMANO; i++) {
+        if (i >= 1 && i <= flujo) entrada(&x, 1, p->pos[i - 1], 0);
+        else if (i == flujo + 1) entrada(&x, 1, xref, 0);
+        else if (i >= PRIMERO && i < PRIMERO + n) entrada(&x, 2, (size_t)flujo, cual[i - PRIMERO]);
+        else entrada(&x, 0, 0, 0);
+    }
+    pdf_flujo(p, x.b, x.n, "/Type /XRef /Size %d /W [1 4 2] /Root 1 0 R", (int)TAMANO);
+    poner(&p->t, "startxref\n%zu\n%%%%EOF\n", xref);
+    free(x.b);
+}
+
+/* Una página que usa dos objetos seguidos, el segundo con blancos delante de su /ca. */
+static void probar_corte(int blancos) {
+    enum { A = 500 };
+    static const int cual[] = {A, A + 1};
+    static uint8_t px[LADO * LADO * 4];
+    pdf p = {0};
+    texto cab = {0}, t = {0};
+    pdf_arbol(&p, 1, 3, 1);
+    pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 60 60] /Contents 4 0 R /Resources << /ExtGState << /A %d 0 R /B %d 0 R >> >> >>",
+               (int)PRIMERO, PRIMERO + 1);
+    pdf_contenido(&p, "q /A gs 0 0 30 60 re f Q q /B gs 30 0 30 60 re f Q");
+    for (int i = 0; i < OBJETOS; i++) {
+        poner(&cab, "%d %zu ", i == A || i == A + 1 ? PRIMERO + i - A : 900, t.n);
+        if (i == A) poner(&t, "<< /ca .25 >>");
+        else if (i == A + 1) poner(&t, "<<%*s/ca .5 /Type /ExtGState >>", blancos, "");
+        else poner(&t, "<< /Nada %d >> ", i);
+    }
+    acabar(&p, &cab, &t, cual, 2);
+    free(cab.b);
+    free(t.b);
+    bp_doc *d = pdf_abrir(&p);
+    dibujar(d, 0, LADO, LADO, 1, px);
+    comprobar_punto(px, LADO, blancos, 15, 30, (const uint8_t[]){191, 191, 191}, 1);
+    comprobar_punto(px, LADO, blancos, 45, 30, (const uint8_t[]){128, 128, 128}, 1);
+    bp_close(d);
+    pdf_liberar(&p);
 }
 
 static pdf pdf_de_prueba(void) {
@@ -52,25 +103,9 @@ static pdf pdf_de_prueba(void) {
         for (int k = 0; k < PAGINAS - 1; k++) num = i == indice[k] ? PRIMERO + k : num;
         poner(&cab, "%d %zu ", num, pos[i]);
     }
-    const size_t cabecera = cab.n;
-    anadir(&cab, t.b, t.n);
-    texto z = zlib_sin_comprimir(cab.b, cab.n);
-    pdf_flujo(&p, z.b, z.n, "/Type /ObjStm /N %d /First %zu /Filter /FlateDecode", (int)OBJETOS, cabecera);
-    free(z.b);
+    acabar(&p, &cab, &t, indice, PAGINAS - 1);
     free(cab.b);
     free(t.b);
-    COMPROBAR(p.n == FLUJO, "el flujo es el objeto %d", p.n);
-    texto x = {0};
-    const size_t xref = p.t.n;
-    for (int i = 0; i < TAMANO; i++) {
-        if (i >= 1 && i <= FLUJO) entrada(&x, 1, p.pos[i - 1], 0);
-        else if (i == XREF) entrada(&x, 1, xref, 0);
-        else if (i >= PRIMERO && i < PRIMERO + PAGINAS - 1) entrada(&x, 2, FLUJO, indice[i - PRIMERO]);
-        else entrada(&x, 0, 0, 0);
-    }
-    pdf_flujo(&p, x.b, x.n, "/Type /XRef /Size %d /W [1 4 2] /Root 1 0 R", (int)TAMANO);
-    poner(&p.t, "startxref\n%zu\n%%%%EOF\n", xref);
-    free(x.b);
     return p;
 }
 
@@ -88,5 +123,6 @@ int main(void) {
         bp_close(d);
     }
     pdf_liberar(&doc);
+    for (int blancos = 0; blancos < 80; blancos++) probar_corte(blancos);
     return resultado("objstm_parte");
 }

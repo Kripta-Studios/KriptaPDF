@@ -26,6 +26,7 @@ static size_t j2_mem = (size_t)1 << 30; /* bytes pedidos a la vez, de todo; test
 typedef struct j2_ctx {
     size_t mem;       /* lo que queda de cada cuota */
     int64_t trabajo;
+    bool falta;       /* el sistema ha negado memoria: lo hecho hasta aquí no es lo que saldría otra vez */
 } j2_ctx;
 
 static bool j2_gasta(j2_ctx *c, int64_t n) {
@@ -46,7 +47,10 @@ static void *j2_pedir(j2_ctx *c, size_t n, size_t tam) {
     const size_t bytes = sizeof(j2_bloque) + n * tam;
     if (bytes > c->mem || !j2_gasta(c, 64 + (int64_t)(bytes >> 6))) return NULL;
     j2_bloque *b = (j2_bloque *)calloc(1, bytes);
-    if (!b) return NULL;
+    if (!b) {
+        c->falta = true;
+        return NULL;
+    }
     c->mem -= bytes;
     b->bytes = bytes;
     return b + 1;
@@ -106,6 +110,41 @@ static inline uint8_t j2_op(int op, uint8_t d, uint8_t s) {
     }
 }
 
+/* Los ocho píxeles de la fila fs de s desde sx; los que caen fuera de ella, 0. */
+static inline uint8_t j2_ocho(const j2_bm *s, const uint8_t *fs, int64_t sx) {
+    const int64_t sb = sx >> 3;
+    const uint32_t v = ((sb >= 0 && sb < (int64_t)s->paso ? (uint32_t)fs[sb] : 0u) << 8) |
+                       (sb + 1 >= 0 && sb + 1 < (int64_t)s->paso ? (uint32_t)fs[sb + 1] : 0u);
+    return (uint8_t)(v >> (8 - (int)(sx & 7)));
+}
+
+static inline uint8_t j2_mezcla(int op, uint8_t d, uint8_t s, uint8_t m) {
+    return (uint8_t)((d & ~m) | (j2_op(op, d, s) & m));
+}
+
+/* Las filas [y0, y1) de d, en los bytes b0 a b1, los dos incluidos: m0 y m1, lo que se toca de cada uno. Los de en medio caen
+ * enteros dentro de s. */
+static inline void j2_componer_filas(j2_bm *d, const j2_bm *s, int64_t x, int64_t y, int64_t y0, int64_t y1, int64_t b0,
+                                     int64_t b1, uint8_t m0, uint8_t m1, int op) {
+    const int64_t n = b1 - b0 - 1, sx = (b0 + 1) * 8 - x;
+    const int r = (int)(sx & 7);
+    for (int64_t fy = y0; fy < y1; fy++) {
+        uint8_t *fd = d->b + (size_t)fy * d->paso + b0;
+        const uint8_t *fs = s->b + (size_t)(fy - y) * s->paso;
+        fd[0] = j2_mezcla(op, fd[0], j2_ocho(s, fs, sx - 8), m0);
+        if (n < 0) continue;
+        fd[n + 1] = j2_mezcla(op, fd[n + 1], j2_ocho(s, fs, sx + n * 8), m1);
+        if (n == 0) continue;
+        fs += sx >> 3;
+        fd++;
+        if (r == 0) {
+            for (int64_t i = 0; i < n; i++) fd[i] = j2_op(op, fd[i], fs[i]);
+        } else {
+            for (int64_t i = 0; i < n; i++) fd[i] = j2_op(op, fd[i], (uint8_t)(fs[i] << r | fs[i + 1] >> (8 - r)));
+        }
+    }
+}
+
 /* Compone s en d con su esquina en (x, y). false si se acaba el trabajo. */
 static bool j2_componer(j2_ctx *c, j2_bm *d, const j2_bm *s, int64_t x, int64_t y, int op) {
     int64_t x0 = x < 0 ? 0 : x, x1 = x + s->w < d->w ? x + s->w : d->w;
@@ -113,21 +152,15 @@ static bool j2_componer(j2_ctx *c, j2_bm *d, const j2_bm *s, int64_t x, int64_t 
     if (x0 >= x1 || y0 >= y1) return j2_gasta(c, 1);
     const int64_t b0 = x0 >> 3, b1 = (x1 - 1) >> 3;
     if (!j2_gasta(c, (y1 - y0) * ((b1 - b0) / 4 + 3))) return false;
-    const uint8_t m0 = (uint8_t)(0xFFu >> (x0 & 7)), m1 = (uint8_t)(0xFF00u >> (((x1 - 1) & 7) + 1));
-    for (int64_t fy = y0; fy < y1; fy++) {
-        uint8_t *fd = d->b + (size_t)fy * d->paso;
-        const uint8_t *fs = s->b + (size_t)(fy - y) * s->paso;
-        for (int64_t b = b0; b <= b1; b++) {
-            const int64_t sx = b * 8 - x; /* el bit de s que cae en el primero de este byte; puede ser negativo */
-            const int64_t sb = sx >> 3;
-            const int r = (int)(sx & 7);
-            const uint32_t v = ((sb >= 0 && sb < (int64_t)s->paso ? (uint32_t)fs[sb] : 0u) << 8) |
-                               (sb + 1 >= 0 && sb + 1 < (int64_t)s->paso ? (uint32_t)fs[sb + 1] : 0u);
-            uint8_t m = 0xFF;
-            if (b == b0) m &= m0;
-            if (b == b1) m &= m1;
-            fd[b] = (uint8_t)((fd[b] & ~m) | (j2_op(op, fd[b], (uint8_t)(v >> (8 - r))) & m));
-        }
+    uint8_t m0 = (uint8_t)(0xFFu >> (x0 & 7));
+    const uint8_t m1 = (uint8_t)(0xFF00u >> (((x1 - 1) & 7) + 1));
+    if (b0 == b1) m0 &= m1;
+    switch (op) { /* el compilador hace un bucle para cada operador */
+        case J2_OR: j2_componer_filas(d, s, x, y, y0, y1, b0, b1, m0, m1, J2_OR); break;
+        case J2_AND: j2_componer_filas(d, s, x, y, y0, y1, b0, b1, m0, m1, J2_AND); break;
+        case J2_XOR: j2_componer_filas(d, s, x, y, y0, y1, b0, b1, m0, m1, J2_XOR); break;
+        case J2_XNOR: j2_componer_filas(d, s, x, y, y0, y1, b0, b1, m0, m1, J2_XNOR); break;
+        default: j2_componer_filas(d, s, x, y, y0, y1, b0, b1, m0, m1, J2_REPLACE); break;
     }
     return true;
 }
@@ -394,6 +427,77 @@ static inline void j2_gen_fila(mq_dec *mq, uint8_t *cx, const j2_plantilla *pl, 
 #undef J2_EN
 }
 
+/* Lo mismo con los adaptativos en su sitio y sin salto, que es lo corriente. El contexto entero va en k y entra un píxel
+ * de cada fila de arriba por vez. Mientras A no baje de 0x8000 y C no caiga en el intervalo del menos probable, sale el
+ * más probable y solo cambian A y C, que van aparte. Y con el contexto a cero, blanco lo más probable y blanco también lo
+ * que viene por arriba, de cada píxel solo queda restar Qe a los dos: se restan de una vez los que quepan.
+ * El píxel entra en k con un salto y no con una cuenta (J2_SALTO: que el compilador no lo vuelva a juntar): casi siempre se
+ * acierta, y el siguiente no tiene que esperar a que se lea el contexto de este. */
+#define J2_SALTO(x) __asm__ volatile("" : "+r"(x))
+static inline void j2_gen_norma(mq_dec *mq, uint8_t *cx, const j2_plantilla *pl, const j2_bm *m, uint8_t *f,
+                                const uint8_t *f1, const uint8_t *f2) {
+    const int s1 = pl->n0, s2 = pl->n0 + pl->n1, enteros = m->w >> 3;
+    const uint32_t entra1 = 1u << s1, entra2 = pl->n2 ? 1u << s2 : 0u;
+    const uint32_t queda = ((1u << (s2 + pl->n2)) - 1u) & ~(1u | 1u << s1 | 1u << s2);
+    uint32_t a = mq->a, c = mq->c, k = (uint32_t)(f1[0] >> (7 - pl->a1)) << s1;
+    if (pl->n2) k |= (uint32_t)(f2[0] >> (7 - pl->a2)) << s2;
+    size_t limpio = 0; /* hasta qué byte están a cero las dos filas de arriba, desde el último en que se miró */
+    for (int b = 0; b * 8 < m->w; b++) {
+        if (k == 0 && b < enteros && !(cx[0] & 1u)) {
+            if (limpio <= (size_t)b) {
+                uint64_t v1, v2;
+                for (limpio = (size_t)b; limpio + 8 <= m->paso; limpio += 8) {
+                    memcpy(&v1, f1 + limpio, 8);
+                    memcpy(&v2, f2 + limpio, 8);
+                    if (v1 | v2) break;
+                }
+                while (limpio < m->paso && !(f1[limpio] | f2[limpio])) limpio++;
+            }
+            const uint32_t qe = mq_tabla[cx[0]].qe, ha = a - 0x8000u, hc = c >> 16;
+            const int caben = (int)((ha < hc ? ha : hc) / qe >> 3);
+            int n = (int)limpio - 1 - b; /* el byte siguiente también a cero: de él ya se ha visto algo */
+            if (n > enteros - b) n = enteros - b;
+            if (n > caben) n = caben;
+            if (n > 0) {
+                const uint32_t quita = 8u * (uint32_t)n * qe;
+                a -= quita;
+                c -= quita << 16;
+                b += n;
+                if (b * 8 >= m->w) break;
+            }
+        }
+        const int n = m->w - b * 8 < 8 ? m->w - b * 8 : 8;
+        const uint32_t v1 = (uint32_t)(f1[b] << 8 | f1[b + 1]) << (9 + pl->a1);
+        const uint32_t v2 = (uint32_t)(f2[b] << 8 | f2[b + 1]) << (9 + pl->a2);
+        uint32_t o = 0;
+        for (int i = 0; i < n; i++) {
+            const uint32_t antes = k, e = cx[k], qe = mq_tabla[e].qe;
+            k = (k << 1 & queda) | (v1 >> (23 - i - s1) & entra1) | (v2 >> (23 - i - s2) & entra2);
+            o <<= 1;
+            if (__builtin_expect(c >> 16 >= qe && a - qe >= 0x8000u, 1)) {
+                a -= qe;
+                c -= qe << 16;
+                if (e & 1u) {
+                    J2_SALTO(o);
+                    o |= 1u;
+                    k |= 1u;
+                }
+            } else {
+                mq->a = a;
+                mq->c = c;
+                const uint32_t d = mq_bit(mq, &cx[antes]);
+                a = mq->a;
+                c = mq->c;
+                o |= d;
+                k |= d;
+            }
+        }
+        f[b] = (uint8_t)(o << (8 - n));
+    }
+    mq->a = a;
+    mq->c = c;
+}
+
 /* Descodifica en m (a cero). false si se acaba el trabajo: quedan las filas hechas. */
 static bool j2_generica(j2_ctx *c, mq_dec *mq, uint8_t *cx, int t, bool tpgd, const int16_t *at, const j2_bm *salto,
                         j2_bm *m) {
@@ -419,10 +523,10 @@ static bool j2_generica(j2_ctx *c, mq_dec *mq, uint8_t *cx, int t, bool tpgd, co
         }
         if (norma && !salto) { /* lo corriente: el compilador hace un bucle para cada plantilla */
             switch (t) {
-                case 0: j2_gen_fila(mq, cx, &j2_gen[0], m, y, f, f1, f2, at, true, NULL); break;
-                case 1: j2_gen_fila(mq, cx, &j2_gen[1], m, y, f, f1, f2, at, true, NULL); break;
-                case 2: j2_gen_fila(mq, cx, &j2_gen[2], m, y, f, f1, f2, at, true, NULL); break;
-                default: j2_gen_fila(mq, cx, &j2_gen[3], m, y, f, f1, f2, at, true, NULL); break;
+                case 0: j2_gen_norma(mq, cx, &j2_gen[0], m, f, f1, f2); break;
+                case 1: j2_gen_norma(mq, cx, &j2_gen[1], m, f, f1, f2); break;
+                case 2: j2_gen_norma(mq, cx, &j2_gen[2], m, f, f1, f2); break;
+                default: j2_gen_norma(mq, cx, &j2_gen[3], m, f, f1, f2); break;
             }
         } else {
             j2_gen_fila(mq, cx, pl, m, y, f, f1, f2, at, norma, salto);
@@ -1356,7 +1460,10 @@ static size_t j2_datos(j2 *j, const j2_cab *cab, const uint8_t *p, size_t n) {
         largo = j2_largo_desconocido(p, n, &filas);
         if (filas != UINT32_MAX) { /* con la altura de verdad en la región */
             uint8_t *q = (uint8_t *)malloc(largo);
-            if (!q) return largo;
+            if (!q) {
+                j->c.falta = true;
+                return largo;
+            }
             memcpy(q, p, largo);
             if (filas < j2_be(q + 4, 4)) memcpy(q + 4, p + largo - 4, 4);
             j2_segmento(j, cab, q, largo - 4);
@@ -1405,8 +1512,40 @@ static void j2_flujo(j2 *j, const uint8_t *p, size_t n) {
     }
 }
 
-uint8_t *kripta_jbig2(const uint8_t *datos, size_t n, const uint8_t *globales, size_t n_glob, int w, int h,
-                      int64_t *trabajo) {
+/* Los segmentos de /JBIG2Globals ya descodificados: lo que queda guardado tras leerlos, para no repetirlo en cada
+ * página del mismo documento. Un libro escaneado suele llevar un solo diccionario con todos los símbolos, y descodificarlo
+ * cuesta mucho más que la página. Lo guardado no se toca: quien lo cita copia sus contextos (j2_dic_simbolos) y solo lee sus
+ * mapas. Vale para otra imagen si con su trabajo no se habría cortado a medias (kripta_jbig2_glob_vale): entonces el estado
+ * del descodificador al empezar los datos es el mismo, cuotas incluidas. No se guardan si se cortaron por trabajo ni si el
+ * sistema negó memoria a medias (j2_ctx.falta): eso no se repite igual, y lo que saliera incompleto se quedaría para todo el
+ * documento. Quedarse sin la cuota j2_mem sí se repite igual, y se guarda. */
+struct kripta_jbig2_glob {
+    j2_seg *seg;       /* suyos, en un bloque de malloc */
+    size_t n_seg, cap_seg;
+    size_t mem, cuota; /* lo que ocupaban de la cuota de memoria, lista de segmentos incluida, y la cuota */
+    size_t bytes;      /* lo que ocupa lo guardado */
+    int64_t trabajo;   /* lo que costó descodificarlos */
+};
+
+size_t kripta_jbig2_glob_bytes(const struct kripta_jbig2_glob *g) { return g->bytes; }
+
+bool kripta_jbig2_glob_vale(const struct kripta_jbig2_glob *g, int64_t trabajo) {
+    return g->cuota == j2_mem && trabajo > g->trabajo;
+}
+
+void kripta_jbig2_glob_soltar(struct kripta_jbig2_glob *g) {
+    if (!g) return;
+    j2_ctx c = {0, 0, false};
+    for (size_t k = 0; k < g->n_seg; k++) j2_seg_libre(&c, &g->seg[k]);
+    free(g->seg);
+    free(g);
+}
+
+/* kripta_jbig2 con los globales guardados. usar: en vez de descodificar globales (que entonces no se miran); quien llama ha
+ * comprobado kripta_jbig2_glob_vale con *trabajo. guardar: si los globales se descodifican enteros, deja ahí lo guardado,
+ * que es de quien llama. */
+uint8_t *kripta_jbig2_g(const uint8_t *datos, size_t n, const uint8_t *globales, size_t n_glob, int w, int h, int64_t *trabajo,
+                        const struct kripta_jbig2_glob *usar, struct kripta_jbig2_glob **guardar) {
     if (!datos || w <= 0 || h <= 0 || w > J2_MAX_LADO || h > J2_MAX_LADO) return NULL;
     const size_t fila = ((size_t)w + 7u) / 8u;
     if ((size_t)h > j2_mem / fila) return NULL;
@@ -1416,7 +1555,36 @@ uint8_t *kripta_jbig2(const uint8_t *datos, size_t n, const uint8_t *globales, s
     j.c.trabajo = *trabajo;
     j.w = w;
     j.h = h;
-    if (globales) j2_flujo(&j, globales, n_glob);
+    size_t ajenos = 0; /* los primeros segmentos de j.seg son de lo guardado: no se sueltan aquí */
+    if (usar) {
+        /* la lista de segmentos, como quedó: del mismo tamaño y ya contada en usar->mem */
+        const size_t bytes = sizeof(j2_bloque) + usar->cap_seg * sizeof(j2_seg);
+        j2_bloque *b = (j2_bloque *)calloc(1, bytes);
+        if (!b) return NULL;
+        b->bytes = bytes;
+        j.seg = (j2_seg *)(b + 1);
+        memcpy(j.seg, usar->seg, usar->n_seg * sizeof(j2_seg));
+        j.n_seg = ajenos = usar->n_seg;
+        j.cap_seg = usar->cap_seg;
+        j.c.mem = j2_mem - usar->mem;
+        j.c.trabajo -= usar->trabajo;
+    } else if (globales) {
+        j2_flujo(&j, globales, n_glob);
+        if (guardar && j.c.trabajo > 0 && !j.c.falta && !j.pag && j.n_seg > 0) {
+            struct kripta_jbig2_glob *g = (struct kripta_jbig2_glob *)malloc(sizeof(*g));
+            j2_seg *copia = g ? (j2_seg *)malloc(j.n_seg * sizeof(j2_seg)) : NULL;
+            if (copia) {
+                memcpy(copia, j.seg, j.n_seg * sizeof(j2_seg));
+                const size_t mem = j2_mem - j.c.mem, lista = sizeof(j2_bloque) + j.cap_seg * sizeof(j2_seg);
+                *g = (struct kripta_jbig2_glob){copia, j.n_seg, j.cap_seg, mem, j2_mem, mem - lista + j.n_seg * sizeof(j2_seg) + sizeof(*g),
+                                                *trabajo - j.c.trabajo};
+                *guardar = g;
+                ajenos = j.n_seg;
+            } else {
+                free(g);
+            }
+        }
+    }
     j2_flujo(&j, datos, n);
     uint8_t *out = j.pag ? (uint8_t *)malloc(fila * (size_t)h) : NULL;
     if (out) {
@@ -1428,8 +1596,13 @@ uint8_t *kripta_jbig2(const uint8_t *datos, size_t n, const uint8_t *globales, s
         }
     }
     j2_soltar(&j.c, j.pag);
-    for (size_t k = 0; k < j.n_seg; k++) j2_seg_libre(&j.c, &j.seg[k]);
+    for (size_t k = ajenos; k < j.n_seg; k++) j2_seg_libre(&j.c, &j.seg[k]);
     j2_soltar(&j.c, j.seg);
     *trabajo = j.c.trabajo;
     return out;
+}
+
+uint8_t *kripta_jbig2(const uint8_t *datos, size_t n, const uint8_t *globales, size_t n_glob, int w, int h,
+                      int64_t *trabajo) {
+    return kripta_jbig2_g(datos, n, globales, n_glob, w, h, trabajo, NULL, NULL);
 }

@@ -157,8 +157,8 @@ static pdf pdf_de_prueba(bool repetidos) {
     pdf_arbol(&p, NPAG, 3, 2);
     for (int i = 0; i < NPAG + 3; i++) {
         texto c = {0};
-        /* El contenido del grupo va siempre tal cual: el motor lo dibuja de otra forma según lo que ocupa. */
-        lento = repetidos && i != NPAG + 1;
+        /* El contenido del formulario y del grupo va siempre tal cual: el motor los dibuja de otra forma según lo que ocupa. */
+        lento = repetidos && (i < NPAG || i == NPAG + 2);
         if (i < NPAG) paginas[i](&c);
         else formulario(&c, i - NPAG);
         if (i < NPAG) {

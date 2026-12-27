@@ -265,3 +265,22 @@ static void bp_p6_mapa_caja(bp_p6_nucleo k, const bp_p6_arg *a, size_t n, int w,
     int nt = num_threads > 16 ? 16 : num_threads;
     bp_p_repartir(bp_p6_caja_trozo, &c, m, nt);
 }
+
+/* Un color en cada píxel RGBA float */
+static BP_P6_NOINLINE void bp_p6_k_color(const bp_p6_arg *p, size_t i0, size_t i1) {
+    const float *v = p->lut;
+    if (v[0] == 0.0f && v[1] == 0.0f && v[2] == 0.0f && v[3] == 0.0f) {
+        memset(p->f + i0 * 4u, 0, (i1 - i0) * 4u * sizeof(float));
+        return;
+    }
+    for (size_t i = i0; i < i1; i++) memcpy(p->f + i * 4u, v, 4u * sizeof(float));
+}
+
+/* Pone v en los píxeles RGBA float de los tramos de la caja (bp_caja_tramo) de un vector de n píxeles de ancho w. Suele
+ * ser lo primero que se escribe en una superficie recién pedida, y a mucho aumento es de lo que más cuesta de una imagen con
+ * máscara: va repartido. */
+static void bp_caja_poner(float *rgba, size_t n, int w, const int caja[4], const float v[4], int num_threads) {
+    const bp_p6_arg pa = {rgba, NULL, NULL, NULL, v};
+    if (caja[0] < caja[2]) bp_filas_partir(rgba, w, caja[1], caja[3], 4u * sizeof(float));
+    bp_p6_mapa_caja(bp_p6_k_color, &pa, n, w, caja, num_threads);
+}

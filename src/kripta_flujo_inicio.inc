@@ -37,7 +37,7 @@ bp_inicio *bp_inicio_abrir(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, 
 /* Infla hasta tener al menos n bytes. false si el flujo no los da, no hay memoria o la página ya ha gastado lo suyo. */
 bool bp_inicio_hasta(bp_doc *doc, bp_inicio *h, size_t n) {
     if (h->len >= n) return true;
-    const int64_t usado = __atomic_load_n(&doc->dec_pagina, __ATOMIC_RELAXED);
+    const int64_t usado = __atomic_load_n(&bp_cuenta_de(doc)->dec_pagina, __ATOMIC_RELAXED);
     const size_t tope = bp_dec_tope(doc);
     if (n > 0x40000000u || usado < 0 || (size_t)usado >= tope || n > tope - (size_t)usado) return false;
     if (n > h->cap) {
@@ -51,7 +51,7 @@ bool bp_inicio_hasta(bp_doc *doc, bp_inicio *h, size_t n) {
     const int r = bp_inflate(&h->zs, Z_NO_FLUSH);
     const size_t da = n - h->len - h->zs.avail_out;
     h->len += da;
-    __atomic_add_fetch(&doc->dec_pagina, (int64_t)da, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&bp_cuenta_de(doc)->dec_pagina, (int64_t)da, __ATOMIC_RELAXED);
     return (r == Z_OK || r == Z_STREAM_END) && h->len >= n;
 }
 
@@ -70,8 +70,8 @@ uint8_t *bp_inicio_cerrar(bp_doc *doc, bp_inicio *h, size_t *len) {
     else {
         /* sin bajar de cero: el explorador (kripta_objstm_adelantado.inc) puede haberlos gastado antes de que la página
          * pusiera la cuenta a cero, y en negativo no se descodifica nada más y sale en blanco */
-        int64_t v = __atomic_load_n(&doc->dec_pagina, __ATOMIC_RELAXED);
-        while (v > 0 && !__atomic_compare_exchange_n(&doc->dec_pagina, &v, v > (int64_t)h->len ? v - (int64_t)h->len : 0, true,
+        int64_t v = __atomic_load_n(&bp_cuenta_de(doc)->dec_pagina, __ATOMIC_RELAXED);
+        while (v > 0 && !__atomic_compare_exchange_n(&bp_cuenta_de(doc)->dec_pagina, &v, v > (int64_t)h->len ? v - (int64_t)h->len : 0, true,
                                                      __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {}
         free(b);
         b = NULL;

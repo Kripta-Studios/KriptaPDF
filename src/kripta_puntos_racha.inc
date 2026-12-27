@@ -197,7 +197,7 @@ static inline void bp_puntos_antes_op(bp_puntos_lote *l, uint32_t op, const stru
         cierra = true;
         break;
     case BP_OP1('Q'):
-        cierra = gs_top > 0 && gs->clip_owned && gs->clip_mask && gs->clip_mask == l->clip;
+        cierra = gs_top > 0 && bp_gs_recorte_suyo(gs) && bp_gs_recorte(gs) == l->clip;
         if (cierra) l->propia = false;
         break;
     default:
@@ -210,7 +210,7 @@ static inline void bp_puntos_antes_op(bp_puntos_lote *l, uint32_t op, const stru
 /* Antes de recortar con el estado gs: si se va a escribir en la máscara de la racha, la cierra. Si gs no es dueño de su
  * máscara, el recorte va a una copia. */
 static inline void bp_puntos_ante_recorte(bp_puntos_lote *l, const bp_gstate *gs) {
-    if (gs->clip_owned && gs->clip_mask && gs->clip_mask == l->clip) bp_puntos_cortar(l);
+    if (bp_gs_recorte_suyo(gs) && bp_gs_recorte(gs) == l->clip) bp_puntos_cortar(l);
 }
 
 /* ¿Son de racha los puntos de grosor y CTM los de gs? En f, su forma. La CTM lineal y el grosor cambian poco: la
@@ -260,6 +260,12 @@ static bp_trazo_clase bp_puntos_clase(bp_puntos_lote *l, const bp_gstate *gs, co
 static inline bool bp_trazo_nada(bp_puntos_lote *l, const bp_gstate *gs, const bp_path *path, const bp_surface *surf) {
     bp_punto_forma f;
     return bp_puntos_clase(l, gs, path, surf, &f) == BP_TRAZO_NADA;
+}
+
+/* ¿Son puntos de la racha que lleva el intérprete? */
+static inline bool bp_trazo_racha(const bp_gstate *gs, const bp_path *path, const bp_surface *surf) {
+    bp_punto_forma f;
+    return bp_puntos_tls && bp_puntos_clase(bp_puntos_tls, gs, path, surf, &f) == BP_TRAZO_RACHA;
 }
 
 /* Las teselas (de toda la superficie) que toca la caja de centro (fx, fy) y medio ancho y alto ex y ey; false si cae
@@ -365,11 +371,11 @@ static void bp_puntos_poner(bp_puntos_lote *l, const float *c, uint32_t n) {
 
 /* ¿Es la pintura de lo pendiente la del recorte de gs y el color rgb? */
 static inline bool bp_puntos_misma(const bp_puntos_lote *l, const bp_gstate *gs, const float *rgb) {
-    return l->clip == gs->clip_mask && l->r == rgb[0] && l->g == rgb[1] && l->b == rgb[2];
+    return l->clip == bp_gs_recorte(gs) && l->r == rgb[0] && l->g == rgb[1] && l->b == rgb[2];
 }
 
 static void bp_puntos_pintura_de(bp_puntos_lote *l, const bp_gstate *gs, const float *rgb) {
-    l->clip = gs->clip_mask;
+    l->clip = bp_gs_recorte(gs);
     l->r = rgb[0];
     l->g = rgb[1];
     l->b = rgb[2];

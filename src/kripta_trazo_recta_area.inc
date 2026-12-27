@@ -162,8 +162,8 @@ static inline void recta_area_tramo(bp_surface *surf, const uint8_t *clip_mask, 
 }
 
 /* Las filas [Y0, Y1) de la recta, que cumple recta_area_vale. opaca: el fondo de esas filas tiene alfa 1 y bm es Normal. */
-static void recta_area_pintar(bp_surface *surf, const uint8_t *clip_mask, bp_pt p0, bp_pt p1, double half_w, int Y0, int Y1,
-                              float r, float g, float b, float eff_a, bp_blend_mode bm, bool opaca) {
+static void recta_area_por_filas(bp_surface *surf, const uint8_t *clip_mask, bp_pt p0, bp_pt p1, double half_w, int Y0, int Y1,
+                                 float r, float g, float b, float eff_a, bp_blend_mode bm, bool opaca) {
     recta_area a;
     recta_area_medir(surf, p0, p1, half_w, &a);
     const int y0 = a.y0 > Y0 ? a.y0 : Y0, y1 = a.y1 < Y1 ? a.y1 : Y1;
@@ -178,4 +178,12 @@ static void recta_area_pintar(bp_surface *surf, const uint8_t *clip_mask, bp_pt 
         }
         recta_area_borde(surf, clip_mask, f.q + f.der, 4 - f.der, f.alto, py, f.s1, f.c1, r, g, b, eff_a, bm);
     }
+}
+BP_X86_VERSION(void, recta_area_por_filas,
+              (bp_surface *surf, const uint8_t *clip_mask, bp_pt p0, bp_pt p1, double half_w, int Y0, int Y1, float r,
+               float g, float b, float eff_a, bp_blend_mode bm, bool opaca),
+              (surf, clip_mask, p0, p1, half_w, Y0, Y1, r, g, b, eff_a, bm, opaca))
+static void recta_area_pintar(bp_surface *surf, const uint8_t *clip_mask, bp_pt p0, bp_pt p1, double half_w, int Y0, int Y1, float r,
+                              float g, float b, float eff_a, bp_blend_mode bm, bool opaca) {
+    BP_X86_FN(recta_area_por_filas)(surf, clip_mask, p0, p1, half_w, Y0, Y1, r, g, b, eff_a, bm, opaca);
 }

@@ -46,7 +46,7 @@ typedef struct c1_vaiven {
 
 /* Añade el recorte o a g. false si no puede ir en un bloque con los que ya hay. */
 static bool c1_vaiven_recorte(c1_vaiven *g, const c1_tanda *t, const c1_op *o) {
-    if (o->circulo || o->nsubs != 1) return false;
+    if (o->circulo || o->nsubs != 1 || o->varios) return false;
     bp_path p;
     c1_ruta_de(t, o, &p);
     const int n = BP_SUB_COUNT(&p.subs[0]);
@@ -158,7 +158,7 @@ static bool c1_piso_pagina(const bp_c1_lote *l, const c1_tanda *t, const c1_op *
     if (o->tipo == C1_RECTS) {
         return o->nrect <= 4 && c1_rects_cubren(l, o, (const float *)(t->arena + o->o_rect), 0, l->h, 0, l->w);
     }
-    if (o->nsubs != 1) return false;
+    if (o->nsubs != 1 || o->varios) return false;
     bp_path p;
     c1_ruta_de(t, o, &p);
     return c1_ruta_pagina(l, o, &p);

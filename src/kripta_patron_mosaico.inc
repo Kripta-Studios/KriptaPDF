@@ -14,7 +14,8 @@
  *   - si la celda es tan grande que esa superficie no cabe, se pinta cada celda visible en su sitio.
  *
  * Con patrones dentro de patrones, cada superficie se pinta una vez y se guarda mientras dura el relleno de fuera: N
- * niveles son del orden de N superficies, y no una por cada camino de uso. Agotados el presupuesto o la profundidad, el
+ * niveles son del orden de N superficies, y no una por cada camino de uso. Las de fuera de todo patrón, si caben, se quedan
+ * hasta el final de la página. Agotados el presupuesto o la profundidad, el
  * patrón se dibuja con su celda reducida a BP_PATRON_REDUCIDA píxeles de lado: menos fina, con su color medio. */
 
 #define BP_PATRON_MUESTRAS 4.0
@@ -40,6 +41,7 @@ typedef struct bp_patron_celda {
     double bx0, by0, bx1, by1, xs, ys;
     bool incoloro;
     float color[3]; /* el de un patrón incoloro */
+    bool una;       /* de bp_patron_una: una sola, sin el recorte por su /BBox */
 } bp_patron_celda;
 
 /* Patrones que se están pintando en este hilo: uno que se usa a sí mismo no pinta nada. */
@@ -49,19 +51,33 @@ typedef struct bp_patron_en_curso {
 } bp_patron_en_curso;
 static _Thread_local const bp_patron_en_curso *bp_patron_pila;
 
+/* Los píxeles de una superficie: de la mesa y de los mosaicos que el lienzo diferido tiene guardados con ella. */
+typedef struct bp_patron_px {
+    int usos;      /* quién los tiene */
+    int en_lienzo; /* cuántos de ellos son del lienzo: se cuentan en su tope una vez */
+    float rgba[];
+} bp_patron_px;
+
+static void bp_patron_px_soltar(bp_patron_px *p) {
+    if (p && --p->usos == 0) free(p);
+}
+
 /* Una celda pintada: el contenido depende solo de lo de aquí. */
 typedef struct bp_patron_sup {
     int obj_num, w, h;
     const bp_val *res; /* los heredados, o NULL */
     bp_mat m; /* del espacio del patrón a la superficie */
     float muestras, color[3];
-    float *rgba;
-    float media[4]; /* premultiplicada */
+    bp_patron_px *px;
     int64_t rt_gasto; /* bp_rt_gasto */
     uint64_t uso;
+    int depth;
+    bool sola;    /* pintada fuera de cualquier otro patrón, y sin que le faltara o le contara ningún presupuesto de la página */
+    bool quedada; /* de otro relleno de la página */
+    bool una, orillas; /* de bp_patron_una, y con los bordes ya corregidos */
 } bp_patron_sup;
 
-/* Las del relleno de fuera, que las crea y las libera. */
+/* Las del relleno de fuera. */
 typedef struct bp_patron_guardadas {
     bp_patron_sup *s;
     int n, cap;
@@ -72,8 +88,52 @@ typedef struct bp_patron_guardadas {
 } bp_patron_guardadas;
 static _Thread_local bp_patron_guardadas *bp_patron_mesa;
 
+/* Las que se quedan entre rellenos de una página: un mosaico que se usa miles de veces se pinta una. Solo las de patrones con sus propios
+ * recursos y fuera de otro patrón, que no dependen de quien los usa, y que no han dependido de lo que quedara de los presupuestos de la
+ * página: pintada otra vez saldría distinta, y lo que se guarde con ella solo valdría en esta página. */
+#define BP_PATRON_QUEDAN_BYTES 16777216u
+#define BP_PATRON_QUEDAN       64
+static _Thread_local struct {
+    bp_patron_guardadas g;
+    bool abierta;
+} bp_patron_entre;
+
+static void bp_patron_quitar(bp_patron_guardadas *g, int i);
+
+/* Al acabar un relleno: fuera las que no se quedan, y las que hace más que no se usan si no caben. */
+static void bp_patron_recoger(bp_patron_guardadas *g, bool quedan) {
+    for (int i = g->n - 1; i >= 0; i--) {
+        bp_patron_sup *s = &g->s[i];
+        s->quedada = quedan && s->sola && s->depth < BP_PATRON_PROF;
+        if (!s->quedada) bp_patron_quitar(g, i);
+    }
+    while (g->n > BP_PATRON_QUEDAN || g->bytes > BP_PATRON_QUEDAN_BYTES) {
+        int peor = 0;
+        for (int i = 1; i < g->n; i++)
+            if (g->s[i].uso < g->s[peor].uso) peor = i;
+        bp_patron_quitar(g, peor);
+    }
+    free(g->recorridos);
+    g->recorridos = NULL;
+    g->n_recorridos = 0;
+    if (g->n > 0) return;
+    free(g->s);
+    *g = (bp_patron_guardadas){0};
+}
+
 static void bp_patron_pagina(void) {
     bp_cupo.patrones = 0;
+    bp_patron_recoger(&bp_patron_entre.g, false);
+}
+
+/* Desde aquí hasta bp_patron_cerrar, en este hilo, las celdas se quedan entre rellenos. */
+static void bp_patron_abrir(void) {
+    bp_patron_entre.abierta = true;
+}
+
+static void bp_patron_cerrar(void) {
+    bp_patron_recoger(&bp_patron_entre.g, false);
+    bp_patron_entre.abierta = false;
 }
 
 /* Las celdas reducidas (y lo que se dibuja con ellas) tienen el doble de límite. */
@@ -108,6 +168,16 @@ static void bp_patron_celdas(double lo, double hi, double b0, double b1, double 
     *k1 = ceil((hi - tol - b0) / paso) - 1.0;
 }
 
+/* Las celdas [i0, i1] que se pintan en un eje: como mucho BP_PATRON_TESELAS, las últimas. Devuelve cuántas y deja en *i0 la
+ * primera. Con una /BBox o una matriz desmesuradas sus números pasan de 2^53: sumarles uno no los cambia, así que contar con
+ * ellos no acaba, y dos vecinas son la misma. */
+static int bp_patron_cuantas(double *i0, double i1) {
+    if (!(*i0 <= i1) || !bp_finito(*i0) || !bp_finito(i1)) return 0;
+    const int n = fmax(fabs(*i0), fabs(i1)) < 9007199254740992.0 ? (int)fmin(i1 - *i0, BP_PATRON_TESELAS - 1) + 1 : 1;
+    *i0 = i1 - (n - 1);
+    return n;
+}
+
 /* Pinta en s, con m del espacio del patrón al de s, las celdas que caen en ella, cada una recortada a su /BBox. Con más
  * de BP_PATRON_TESELAS por eje, las últimas (las que quedan encima). false si se agota el presupuesto. */
 static bool bp_patron_pintar(bp_doc *doc, bp_arena *arena, const bp_patron_celda *c, const uint8_t *datos, size_t len,
@@ -119,15 +189,16 @@ static bool bp_patron_pintar(bp_doc *doc, bp_arena *arena, const bp_patron_celda
     bp_patron_caja_dev(inv, 0.0, 0.0, s->w, s->h, u);
     bp_patron_celdas(u[0], u[2], c->bx0, c->bx1, c->xs, &i0, &i1);
     bp_patron_celdas(u[1], u[3], c->by0, c->by1, c->ys, &j0, &j1);
-    i0 = fmax(i0, i1 - (BP_PATRON_TESELAS - 1));
-    j0 = fmax(j0, j1 - (BP_PATRON_TESELAS - 1));
+    const int ni = bp_patron_cuantas(&i0, i1), nj = bp_patron_cuantas(&j0, j1);
     const size_t npx = (size_t)s->w * (size_t)s->h;
     const bool ejes = (m.b == 0.0 && m.c == 0.0) || (m.a == 0.0 && m.d == 0.0);
     bp_path borde;
     bp_path_init(&borde);
     bp_path_rect(&borde, c->bx0, c->by0, c->bx1 - c->bx0, c->by1 - c->by0);
-    for (double j = j0; j <= j1; j += 1.0) {
-        for (double i = i0; i <= i1; i += 1.0) {
+    for (int fila = 0; fila < nj; fila++) {
+        const double j = j0 + fila;
+        for (int col = 0; col < ni; col++) {
+            const double i = i0 + col;
             const bp_mat t = {1.0, 0.0, 0.0, 1.0, i * c->xs, j * c->ys};
             bp_gstate gs;
             bp_gstate_init_default(&gs, bp_mat_mul(t, m));
@@ -149,7 +220,11 @@ static bool bp_patron_pintar(bp_doc *doc, bp_arena *arena, const bp_patron_celda
                 gs.clip_mask = mascara;
             }
             bp_t3_semilla = &gs;
+            const bp_vt_cajas cajas = c->una ? (bp_vt_cajas){{0.0}, {0.0}} : bp_vt_aparte(NULL); /* una: s es un trozo de ella, como en una ventana */
+            const bp_vt_medidas ventana = bp_vt_entrar(c->una ? s : NULL);
             bp_exec_content_stream(doc, arena, datos, len, c->res, gs.ctm, s, num_threads, depth + 1);
+            bp_vt = ventana;
+            if (!c->una) bp_vt_volver(&cajas);
             bp_t3_semilla = NULL;
             free(mascara);
         }
@@ -161,7 +236,7 @@ fin:
 
 static void bp_patron_quitar(bp_patron_guardadas *g, int i) {
     g->bytes -= (size_t)g->s[i].w * (size_t)g->s[i].h * 4u * sizeof(float);
-    free(g->s[i].rgba);
+    bp_patron_px_soltar(g->s[i].px);
     g->s[i] = g->s[--g->n];
 }
 
@@ -197,20 +272,25 @@ static const bp_patron_sup *bp_patron_superficie(bp_doc *doc, bp_arena *arena, c
     const bp_val *res = c->heredados ? c->res : NULL;
     for (int i = g->n - 1; i >= 0 && obj > 0; i--) {
         bp_patron_sup *s = &g->s[i];
-        if (s->obj_num == obj && s->w == w && s->h == h && s->res == res && s->muestras == muestras &&
+        if (s->obj_num == obj && s->w == w && s->h == h && s->res == res && s->muestras == muestras && s->una == c->una &&
             s->m.a == m.a && s->m.b == m.b && s->m.c == m.c && s->m.d == m.d && s->m.e == m.e && s->m.f == m.f &&
-            memcmp(s->color, c->color, sizeof(s->color)) == 0 && bp_rt_reutilizar(s->rt_gasto)) {
+            memcmp(s->color, c->color, sizeof(s->color)) == 0 && (!s->quedada || (!bp_patron_pila && s->depth == depth)) &&
+            bp_rt_reutilizar(s->rt_gasto)) {
             s->uso = ++g->uso;
             return s;
         }
     }
     const int64_t rt_antes = bp_rt_cupo.pintura;
+    const unsigned usos = bp_cupo.usos;
     const size_t n = (size_t)w * (size_t)h;
     size_t len = 0;
     uint8_t *datos = bp_decode_stream(doc, arena, c->stm, &len);
-    bp_surface s = {w, h, (float *)calloc(n * 4u, sizeof(float)), false, NULL, muestras};
-    bool bien = s.rgba != NULL;
+    bp_patron_px *px = (bp_patron_px *)calloc(1, sizeof(*px) + n * 4u * sizeof(float));
+    bp_surface s = {w, h, px ? px->rgba : NULL, false, NULL, muestras};
+    bool bien = px != NULL;
     if (bien && datos && len > 0) {
+        /* Las filas de la celda se estrenan a la vez, como las de la página. */
+        if (num_threads > 1) bp_memoria_partir(s.rgba, n * 4u * sizeof(float));
         const bp_patron_en_curso yo = {obj, bp_patron_pila};
         bp_patron_pila = &yo;
         bien = bp_patron_pintar(doc, arena, c, datos, len, m, &s, reducida, num_threads, depth);
@@ -218,21 +298,27 @@ static const bp_patron_sup *bp_patron_superficie(bp_doc *doc, bp_arena *arena, c
     }
     free(datos);
     if (!bien || !bp_patron_sitio(g, n * 4u * sizeof(float))) {
-        free(s.rgba);
+        free(px);
         return NULL;
     }
+    px->usos = 1;
     bp_patron_sup *r = &g->s[g->n++];
-    *r = (bp_patron_sup){obj, w, h, res, m, muestras, {c->color[0], c->color[1], c->color[2]}, s.rgba, {0},
-                         bp_rt_gasto(rt_antes), ++g->uso};
+    *r = (bp_patron_sup){obj, w, h, res, m, muestras, {c->color[0], c->color[1], c->color[2]}, px,
+                         bp_rt_gasto(rt_antes), ++g->uso, depth, obj > 0 && !c->heredados && !bp_patron_pila && usos == bp_cupo.usos, false, c->una, false};
     g->bytes += n * 4u * sizeof(float);
+    return r;
+}
+
+/* El color medio de una superficie, premultiplicado. */
+static void bp_patron_color_medio(const bp_patron_sup *s, float media[4]) {
+    const size_t n = (size_t)s->w * (size_t)s->h;
     double t[4] = {0.0, 0.0, 0.0, 0.0};
     for (size_t i = 0; i < n; i++) {
-        const float *p = s.rgba + i * 4u;
+        const float *p = s->px->rgba + i * 4u;
         for (int e = 0; e < 3; e++) t[e] += (double)p[e] * (double)p[3];
         t[3] += (double)p[3];
     }
-    for (int e = 0; e < 4; e++) r->media[e] = (float)(t[e] / (double)n);
-    return r;
+    for (int e = 0; e < 4; e++) media[e] = (float)(t[e] / (double)n);
 }
 
 /* v en píxeles enteros, sin que el error se note tras n repeticiones; 0 si no lo es. */
@@ -241,50 +327,275 @@ static int bp_patron_entero(double v, double n) {
     return r >= 1.0 && r < 1e9 && fabs(v - r) * n < 0.01 ? (int)r : 0;
 }
 
-/* Rejilla de píxeles enteros en los ejes: pinta un periodo (o, en un eje cuyo periodo no cabe en la zona, la zona) y lo
- * repite en dst, que es la zona del dispositivo que empieza en (x0, y0). false si la rejilla no es así o no se puede. */
-static bool bp_patron_periodo(bp_doc *doc, bp_arena *arena, const bp_patron_celda *c, bp_mat m, bp_surface *dst, int x0,
-                              int y0, int num_threads, int depth) {
+/* Un mosaico listo para pintarse por filas en la zona [x0, x1) x [y0, y1) del dispositivo: qué píxeles o qué muestras de su superficie
+ * tocan a cada uno. Cada fila se puede hacer en un hilo distinto y sin las demás. */
+typedef struct bp_patron_filas {
+    bp_patron_px *px;  /* los de la superficie, de w x h */
+    const float *rgba;
+    int w, h;
+    int x0, y0, x1, y1;
+    bool copia;        /* el píxel (x0 + i, y0 + j) es el (fx + i, fy + j) de la superficie, que se repite; si no, media de muestras */
+    int fx, fy;
+    int lado;          /* lado x lado muestras por píxel */
+    bool lisa;         /* todas valen media */
+    float media[4];
+    uint32_t dux, dvx; /* vueltas de la superficie por píxel de la fila, en u y en v */
+    uint32_t *fases;   /* por fila de la zona, las vueltas de las muestras de su primer píxel: las u y luego las v */
+    uint32_t *col;     /* con la rejilla en los ejes, dónde empieza en la fila de la superficie cada muestra de cada columna; o NULL */
+} bp_patron_filas;
+
+/* Fracción de vuelta de v en 32 bits: las sumas dan la vuelta solas. */
+static inline uint32_t bp_patron_fase(double v) {
+    return (uint32_t)(uint64_t)((v - floor(v)) * 4294967296.0);
+}
+
+static inline uint32_t bp_patron_texel(uint32_t fase, int n) {
+    return (uint32_t)(((uint64_t)fase * (uint64_t)n) >> 32);
+}
+
+typedef float bp_patron_v4 __attribute__((vector_size(16)));
+
+/* Suma a a el texel p, premultiplicado: una muestra detrás de otra, sin que el compilador las agrupe según el bucle de quien llama. */
+static inline __attribute__((always_inline)) void bp_patron_sumar(bp_patron_v4 *a, const float *p) {
+    bp_patron_v4 t;
+    memcpy(&t, p, sizeof(t));
+    const bp_patron_v4 m = {p[3], p[3], p[3], 1.0f};
+    bp_patron_v4 u = t * m;
+    BP_PRODUCTO_SUELTO(u);
+    *a += u;
+    BP_FIJARF(*a);
+}
+
+/* La media de las muestras de un píxel, con los colores sin premultiplicar. */
+static inline __attribute__((always_inline)) void bp_patron_media(const bp_patron_v4 *a, int nq, float *d) {
+    float s[4];
+    memcpy(s, a, sizeof(s));
+    if (s[3] <= 1e-6f) {
+        memset(d, 0, 4u * sizeof(float));
+        return;
+    }
+    const float inv = BP_INVERSOF(s[3]);
+    d[0] = BP_ENTREF(s[0], inv);
+    d[1] = BP_ENTREF(s[1], inv);
+    d[2] = BP_ENTREF(s[2], inv);
+    d[3] = s[3] * (1.0f / (float)nq);
+}
+
+/* En d, los n píxeles desde el x de la fila y de la zona, RGBA recto. */
+static void bp_patron_fila(const bp_patron_filas *q, int y, int x, int n, float *d) {
+    if (q->copia) {
+        const float *fila = q->rgba + (size_t)(((int64_t)q->fy + y) % q->h) * (size_t)q->w * 4u;
+        for (int k = (int)(((int64_t)q->fx + x) % q->w); n > 0; k = 0) {
+            const int m = q->w - k < n ? q->w - k : n;
+            memcpy(d, fila + (size_t)k * 4u, (size_t)m * 4u * sizeof(float));
+            d += (size_t)m * 4u;
+            n -= m;
+        }
+        return;
+    }
+    const int lado = q->lado, nq = lado * lado;
+    if (q->lisa) {
+        const float t = (float)nq;
+        const bp_patron_v4 a = {t * q->media[0], t * q->media[1], t * q->media[2], t * q->media[3]};
+        for (int i = 0; i < n; i++, d += 4) bp_patron_media(&a, nq, d);
+        return;
+    }
+    const uint32_t *fase = q->fases + (size_t)y * (size_t)(2 * nq);
+    if (q->col) {
+        const float *fila[4];
+        for (int k = 0; k < lado; k++) fila[k] = q->rgba + (size_t)bp_patron_texel(fase[nq + k * lado], q->h) * (size_t)q->w * 4u;
+        const uint32_t *c = q->col + (size_t)x * (size_t)lado;
+        for (int i = 0; i < n; i++, d += 4, c += lado) {
+            bp_patron_v4 a = {0.0f, 0.0f, 0.0f, 0.0f};
+            for (int k = 0; k < lado; k++) {
+                for (int e = 0; e < lado; e++) bp_patron_sumar(&a, fila[k] + c[e]);
+            }
+            bp_patron_media(&a, nq, d);
+        }
+        return;
+    }
+    uint32_t fu[16], fv[16];
+    for (int k = 0; k < nq; k++) {
+        fu[k] = fase[k] + (uint32_t)x * q->dux;
+        fv[k] = fase[nq + k] + (uint32_t)x * q->dvx;
+    }
+    for (int i = 0; i < n; i++, d += 4) {
+        bp_patron_v4 a = {0.0f, 0.0f, 0.0f, 0.0f};
+        for (int k = 0; k < nq; k++) {
+            bp_patron_sumar(&a, q->rgba + ((size_t)bp_patron_texel(fv[k], q->h) * (size_t)q->w + bp_patron_texel(fu[k], q->w)) * 4u);
+            fu[k] += q->dux;
+            fv[k] += q->dvx;
+        }
+        bp_patron_media(&a, nq, d);
+    }
+}
+
+#define BP_PATRON_TRAMO 256 /* píxeles de una fila que se hacen y se componen juntos; múltiplo de 4, como el compositor */
+
+/* En una rejilla alineada, toda la fila lee las mismas cuatro filas de la celda. Si se van a leer varias
+ * veces, mirar sus alfas una vez: -1 si están vacías, 1 si son opacas y 0 si hace falta el cálculo normal. */
+static int bp_patron_alfas(const bp_patron_filas *q, int y, const float *f[4]) {
+    if (!q->col || q->lado != 4 || (unsigned)q->w > 2u * (unsigned)(q->x1 - q->x0)) return 0;
+    const uint32_t *fv = q->fases + (size_t)y * 32u + 16u;
+    for (int k = 0; k < 4; k++)
+        f[k] = q->rgba + (size_t)bp_patron_texel(fv[4 * k], q->h) * (size_t)q->w * 4u;
+    const float a = f[0][3];
+    if (a != 0.0f && a != 1.0f) return 0;
+    for (int k = 0; k < 4; k++) {
+        int igual = 1;
+        for (int i = 0; i < q->w; i++) igual &= f[k][4 * i + 3] == a;
+        if (!igual) return 0;
+    }
+    return a == 0.0f ? -1 : 1;
+}
+
+/* La misma suma que en bp_patron_fila, de izquierda a derecha y de arriba abajo. Con alfa uno se
+ * puede omitir el producto de cada muestra. Ni al desenrollar el bucle se pueden reagrupar las sumas. */
+static void bp_patron_opaca(const float *const f[4], const uint32_t *c, int n, float *d) {
+    for (int i = 0; i < n; i++, d += 4, c += 4) {
+        bp_patron_v4 a = {0.0f, 0.0f, 0.0f, 0.0f};
+        for (int k = 0; k < 4; k++) {
+            for (int e = 0; e < 4; e++) {
+                bp_patron_v4 t;
+                memcpy(&t, f[k] + c[e], sizeof(t));
+                a += t;
+                BP_FIJARF(a);
+                BP_PRODUCTO_SUELTO(a);
+            }
+        }
+        a *= 1.0f / 16.0f;
+        memcpy(d, &a, sizeof(a));
+    }
+}
+
+/* De dieciséis en dieciséis para no partir ningún grupo de cuatro del compositor. Los bordes se
+ * componen con su máscara, los interiores sin ella y fuera del recorte no se toman muestras. */
+static inline int bp_patron_cobertura(const uint8_t *c, int n) {
+    if (n >= 16) {
+        uint64_t a, b;
+        memcpy(&a, c, sizeof(a));
+        memcpy(&b, c + 8, sizeof(b));
+        return !(a | b) ? 0 : (a & b) == UINT64_MAX ? 1 : 2;
+    }
+    unsigned todo = 255, algo = 0;
+    for (int i = 0; i < n; i++) {
+        todo &= c[i];
+        algo |= c[i];
+    }
+    return !algo ? 0 : todo == 255 ? 1 : 2;
+}
+
+/* Las filas [Y0, Y1) de surf con el mosaico q encima: con lo que deja clip, el alfa y el modo de fusión. clip
+ * empieza en la esquina de la zona de q y tiene paso bytes por fila; NULL: lo deja todo. */
+static void bp_patron_pintar_filas(const bp_patron_filas *q, const uint8_t *clip, size_t paso, float alfa, bp_blend_mode bm, bp_surface *surf,
+                                   int Y0, int Y1) {
+    float px[BP_PATRON_TRAMO * 4], lum[BP_PATRON_TRAMO];
+    if (Y0 < q->y0) Y0 = q->y0;
+    if (Y1 > q->y1) Y1 = q->y1;
+    for (int y = Y0; y < Y1; y++) {
+        const float *filas[4];
+        int clase = 0;
+        bool mirada = false;
+        for (int sig = q->x0; sig < q->x1;) {
+            const int x = sig;
+            int n = q->x1 - x < BP_PATRON_TRAMO ? q->x1 - x : BP_PATRON_TRAMO;
+            const size_t i = (size_t)y * (size_t)surf->w + (size_t)x;
+            const uint8_t *c = clip ? clip + (size_t)(y - q->y0) * paso + (size_t)(x - q->x0) : NULL;
+            const int cobertura = c ? bp_patron_cobertura(c, n) : 1;
+            for (int k = 16; c && k < n; k += 16) {
+                if (bp_patron_cobertura(c + k, n - k) != cobertura) n = k;
+            }
+            sig += n;
+            if (!cobertura) continue;
+            if (!mirada) {
+                clase = bp_patron_alfas(q, y - q->y0, filas);
+                if (clase < 0) break;
+                mirada = true;
+            }
+            if (clase > 0) {
+                const bool tapa = cobertura == 1 && alfa == 1.0f && bm == BP_BM_NORMAL && !surf->premul;
+                bp_patron_opaca(filas, q->col + (size_t)(x - q->x0) * 4u, n, tapa ? surf->rgba + i * 4u : px);
+                if (tapa) continue;
+            } else {
+                bp_patron_fila(q, y - q->y0, x - q->x0, n, px);
+            }
+            for (int k = 0; k < n && cobertura == 2; k++) lum[k] = (float)c[k] * (1.0f / 255.0f);
+            bp_surface d = *surf;
+            d.w = n;
+            d.h = 1;
+            d.rgba = surf->rgba + i * 4u;
+            const bp_surface s = {n, 1, px, false, NULL, 0.0f};
+            bp_composite_surface_offset(&d, &s, 0, 0, cobertura == 1 ? NULL : lum, alfa, bm, 1);
+        }
+    }
+}
+
+typedef struct bp_patron_reparto {
+    const bp_patron_filas *q;
+    float *zona; /* o las filas sin componer */
+    const uint8_t *clip; /* desde la esquina de la zona, con el paso de surf */
+    float alfa;
+    bp_blend_mode bm;
+    bp_surface *surf;
+    int sig; /* la siguiente fila de la zona */
+} bp_patron_reparto;
+
+static void *bp_patron_obrero(void *arg) {
+    bp_patron_reparto *r = (bp_patron_reparto *)arg;
+    const bp_patron_filas *q = r->q;
+    const int w = q->x1 - q->x0, h = q->y1 - q->y0;
+    for (;;) {
+        const int y0 = __atomic_fetch_add(&r->sig, 16, __ATOMIC_RELAXED), y1 = h - y0 < 16 ? h : y0 + 16;
+        if (y0 >= h) return NULL;
+        if (!r->zona) bp_patron_pintar_filas(q, r->clip, (size_t)r->surf->w, r->alfa, r->bm, r->surf, q->y0 + y0, q->y0 + y1);
+        for (int y = y0; r->zona && y < y1; y++) bp_patron_fila(q, y, 0, w, r->zona + (size_t)y * (size_t)w * 4u);
+    }
+}
+
+/* Todas las filas de q, entre los hilos: en r->zona o, sin ella, compuestas en r->surf. */
+static void bp_patron_repartir(bp_patron_reparto *r, int num_threads) {
+    const int w = r->q->x1 - r->q->x0, h = r->q->y1 - r->q->y0;
+    int nt = (size_t)w * (size_t)h < 16384u ? 1 : num_threads;
+    if (nt > (h + 15) / 16) nt = (h + 15) / 16;
+    if (nt > 64) nt = 64;
+    if (nt > 1) bp_lanzar(bp_patron_obrero, r, 0, nt);
+    else (void)bp_patron_obrero(r);
+}
+
+/* Rejilla de píxeles enteros en los ejes: pinta un periodo (o, en un eje cuyo periodo no cabe en la zona de q, la zona), que se
+ * repite. false si la rejilla no es así o no se puede. */
+static bool bp_patron_periodo(bp_doc *doc, bp_arena *arena, const bp_patron_celda *c, bp_mat m, float muestras, bp_patron_filas *q,
+                              int num_threads, int depth) {
     const bool recta = m.b == 0.0 && m.c == 0.0, girada = m.a == 0.0 && m.d == 0.0;
     if (!recta && !girada) return false;
+    const int dw = q->x1 - q->x0, dh = q->y1 - q->y0;
     const double px = recta ? fabs(m.a) * c->xs : fabs(m.c) * c->ys;
     const double py = recta ? fabs(m.d) * c->ys : fabs(m.b) * c->xs;
     double b[4];
     bp_patron_caja_dev(m, c->bx0, c->by0, c->bx0 + c->xs, c->by0 + c->ys, b);
-    const double lejos_x = (fabs(b[0]) + x0 + dst->w) / px + 1.0, lejos_y = (fabs(b[1]) + y0 + dst->h) / py + 1.0;
+    const double lejos_x = (fabs(b[0]) + q->x0 + dw) / px + 1.0, lejos_y = (fabs(b[1]) + q->y0 + dh) / py + 1.0;
     const int P = bp_patron_entero(px, lejos_x), Q = bp_patron_entero(py, lejos_y);
     if (P == 0 || Q == 0 || fabs(b[0]) > 1e9 || fabs(b[1]) > 1e9) return false;
     const double ox = floor(b[0] + 0.5), oy = floor(b[1] + 0.5);
     if (fabs(b[0] - ox) > 1e-3 || fabs(b[1] - oy) > 1e-3) return false;
 
-    const bool rep_x = P < dst->w, rep_y = Q < dst->h;
-    const int zx = rep_x ? (int)ox : x0, zy = rep_y ? (int)oy : y0;
+    const bool rep_x = P < dw, rep_y = Q < dh;
+    const int zx = rep_x ? (int)ox : q->x0, zy = rep_y ? (int)oy : q->y0;
     bp_mat ms = m;
     ms.e -= (double)zx;
     ms.f -= (double)zy;
-    const bp_patron_sup *s = bp_patron_superficie(doc, arena, c, ms, rep_x ? P : dst->w, rep_y ? Q : dst->h, dst->muestras,
-                                                  false, num_threads, depth);
+    const bp_patron_sup *s = bp_patron_superficie(doc, arena, c, ms, rep_x ? P : dw, rep_y ? Q : dh, muestras, false, num_threads, depth);
     if (!s) return false;
-    int fx = (int)(((int64_t)x0 - zx) % s->w);
-    if (fx < 0) fx += s->w;
-    for (int y = 0; y < dst->h; y++) {
-        int fy = (int)(((int64_t)y0 + y - zy) % s->h);
-        if (fy < 0) fy += s->h;
-        const float *fila = s->rgba + (size_t)fy * (size_t)s->w * 4u;
-        float *d = dst->rgba + (size_t)y * (size_t)dst->w * 4u;
-        for (int x = 0, q = fx; x < dst->w;) {
-            int n = s->w - q < dst->w - x ? s->w - q : dst->w - x;
-            memcpy(d + (size_t)x * 4u, fila + (size_t)q * 4u, (size_t)n * 4u * sizeof(float));
-            x += n;
-            q = 0;
-        }
-    }
+    q->copia = true;
+    q->px = s->px;
+    q->rgba = s->px->rgba;
+    q->w = s->w;
+    q->h = s->h;
+    q->fx = (int)(((int64_t)q->x0 - zx) % s->w);
+    if (q->fx < 0) q->fx += s->w;
+    q->fy = (int)(((int64_t)q->y0 - zy) % s->h);
+    if (q->fy < 0) q->fy += s->h;
     return true;
-}
-
-/* Fracción de vuelta de v en 32 bits: las sumas dan la vuelta solas. */
-static inline uint32_t bp_patron_fase(double v) {
-    return (uint32_t)(uint64_t)((v - floor(v)) * 4294967296.0);
 }
 
 /* Medida de una superficie dentro de otro patrón: con cuatro cifras binarias, para que las de los distintos caminos por los
@@ -295,14 +606,15 @@ static int bp_patron_redonda(int n) {
     return (n + p - 1) / p * p;
 }
 
-/* Cualquier rejilla: un periodo ampliado (o la celda reducida), por muestras. false si la superficie ampliada no cabe o no
- * se puede pintar. */
-static bool bp_patron_muestreo(bp_doc *doc, bp_arena *arena, const bp_patron_celda *c, bp_mat m, bp_mat inv,
-                               bp_surface *dst, int x0, int y0, bool reducida, int num_threads, int depth) {
+/* Cualquier rejilla: un periodo ampliado (o la celda reducida), por muestras. En desde, la columna en la que empieza el relleno,
+ * que en una ventana es otra que la de z. false si la superficie ampliada no cabe o no se puede pintar. */
+static bool bp_patron_muestreo(bp_doc *doc, bp_arena *arena, const bp_patron_celda *c, bp_mat m, bp_mat inv, float muestras,
+                               bp_patron_filas *z, int desde, bool reducida, int num_threads, int depth) {
+    BP_EN_ORDEN
     const double cw = c->xs * hypot(m.a, m.b), ch = c->ys * hypot(m.c, m.d);
     int w = BP_PATRON_REDUCIDA, h = BP_PATRON_REDUCIDA;
     if (!reducida) {
-        const double quiero = fmax(BP_PATRON_MUESTRAS / fmax((double)dst->muestras, 1.0), 1.0);
+        const double quiero = fmax(BP_PATRON_MUESTRAS / fmax((double)muestras, 1.0), 1.0);
         const double k = fmin(quiero, sqrt((bp_patron_pila ? 0.0625 : 1.0) * BP_PATRON_TEXELES / (cw * ch)));
         if (!(k >= 0.5 * quiero) || k * cw > BP_PATRON_LADO || k * ch > BP_PATRON_LADO) return false;
         w = (int)fmax(ceil(k * cw * (1.0 - 1e-9)), w); /* sin que el redondeo haga crecer las de una cadena */
@@ -321,51 +633,171 @@ static bool bp_patron_muestreo(bp_doc *doc, bp_arena *arena, const bp_patron_cel
     const bp_patron_sup *s = bp_patron_superficie(doc, arena, c, ms, w, h, (float)BP_PATRON_MUESTRAS, reducida, num_threads,
                                                   depth);
     if (!s) return false;
+    bp_patron_filas q = *z;
+    const int dw = q.x1 - q.x0, dh = q.y1 - q.y0;
+    q.copia = false;
+    q.px = s->px;
+    q.rgba = s->px->rgba;
+    q.w = w;
+    q.h = h;
     /* del dispositivo a vueltas de la superficie */
-    const double ux = sx * inv.a / c->xs, uy = sx * inv.c / c->xs, vx = sy * inv.b / c->ys, vy = sy * inv.d / c->ys;
-    const uint32_t dux = bp_patron_fase(ux), dvx = bp_patron_fase(vx);
-    const bool lisa = cw <= 0.5 && ch <= 0.5; /* varias celdas por píxel: las muestras podrían caer todas en un sitio */
+    const double ixs = BP_INVERSO(c->xs), iys = BP_INVERSO(c->ys);
+    const double ux = BP_ENTRE(sx * inv.a, c->xs, ixs), uy = BP_ENTRE(sx * inv.c, c->xs, ixs);
+    const double vx = BP_ENTRE(sy * inv.b, c->ys, iys), vy = BP_ENTRE(sy * inv.d, c->ys, iys);
+    q.dux = bp_patron_fase(ux);
+    q.dvx = bp_patron_fase(vx);
+    q.lisa = cw <= 0.5 && ch <= 0.5; /* varias celdas por píxel: las muestras podrían caer todas en un sitio */
+    if (q.lisa) bp_patron_color_medio(s, q.media);
     /* en una grande que ya se va a promediar basta con 2 x 2 */
-    const int lado = dst->muestras > 1.0f && (double)dst->w * dst->h > BP_PATRON_TEXELES / 16.0 ? 2 : 4, nq = lado * lado;
-    for (int y = 0; y < dst->h; y++) {
-        uint32_t fu[16], fv[16];
-        for (int q = 0; q < nq; q++) {
-            double px = x0 + (q % lado + 0.5) / lado, py = y0 + y + (q / lado + 0.5) / lado;
-            fu[q] = bp_patron_fase(ux * px + uy * py + sx * (inv.e - c->bx0) / c->xs);
-            fv[q] = bp_patron_fase(vx * px + vy * py + sy * (inv.f - c->by0) / c->ys);
-        }
-        float *d = dst->rgba + (size_t)y * (size_t)dst->w * 4u;
-        for (int x = 0; x < dst->w; x++, d += 4) {
-            float a[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-            for (int q = 0; q < nq && !lisa; q++) {
-                const size_t tx = (size_t)(((uint64_t)fu[q] * (uint64_t)w) >> 32);
-                const size_t ty = (size_t)(((uint64_t)fv[q] * (uint64_t)h) >> 32);
-                const float *p = s->rgba + (ty * (size_t)w + tx) * 4u;
-                for (int e = 0; e < 3; e++) a[e] += p[e] * p[3];
-                a[3] += p[3];
-                fu[q] += dux;
-                fv[q] += dvx;
-            }
-            for (int e = 0; e < 4 && lisa; e++) a[e] = (float)nq * s->media[e];
-            if (a[3] <= 1e-6f) continue;
-            d[0] = a[0] / a[3];
-            d[1] = a[1] / a[3];
-            d[2] = a[2] / a[3];
-            d[3] = a[3] * (1.0f / (float)nq);
+    q.lado = muestras > 1.0f && (double)dw * dh > BP_PATRON_TEXELES / 16.0 ? 2 : 4;
+    const int lado = q.lado, nq = lado * lado;
+    q.fases = !q.lisa && dh > 0 ? (uint32_t *)malloc((size_t)dh * (size_t)(2 * nq) * sizeof(uint32_t)) : NULL;
+    const int filas = q.fases ? dh : 0;
+    /* Todas aquí, en este orden y sin salir antes: con una muestra justo entre dos téxeles elige el último bit, y con -ffast-math este
+     * depende de los bucles y las salidas que haya alrededor de la cuenta. */
+    for (int y = 0; y < filas; y++) {
+        uint32_t *fu = q.fases + (size_t)y * (size_t)(2 * nq), *fv = fu + nq;
+        for (int k = 0; k < nq; k++) {
+            double px = desde + (k % lado + 0.5) / lado, py = q.y0 + y + (k / lado + 0.5) / lado;
+            fu[k] = bp_patron_fase(ux * px + uy * py + BP_ENTRE(sx * (inv.e - c->bx0), c->xs, ixs));
+            fv[k] = bp_patron_fase(vx * px + vy * py + BP_ENTRE(sy * (inv.f - c->by0), c->ys, iys));
         }
     }
+    if (!q.lisa && filas < dh) return false;
+    for (int y = 0; y < filas && q.x0 != desde; y++) {
+        uint32_t *fu = q.fases + (size_t)y * (size_t)(2 * nq);
+        for (int k = 0; k < nq; k++) {
+            fu[k] += (uint32_t)(q.x0 - desde) * q.dux;
+            fu[nq + k] += (uint32_t)(q.x0 - desde) * q.dvx;
+        }
+    }
+    /* con la rejilla en los ejes, la columna no depende de la fila, ni la fila de la columna */
+    q.col = q.fases && uy == 0.0 && vx == 0.0 && dw > 0 ? (uint32_t *)malloc((size_t)dw * (size_t)lado * sizeof(uint32_t)) : NULL;
+    for (int e = 0; e < lado && q.col; e++) {
+        for (int x = 0; x < dw; x++) q.col[(size_t)x * (size_t)lado + (size_t)e] = bp_patron_texel(q.fases[e] + (uint32_t)x * q.dux, w) * 4u;
+    }
+    *z = q;
     return true;
 }
 
 /* Sin rejilla que repetir: cada celda visible en su sitio. */
-static bool bp_patron_directo(bp_doc *doc, bp_arena *arena, const bp_patron_celda *c, bp_mat m, bp_surface *dst, int x0,
-                              int y0, int num_threads, int depth) {
-    m.e -= (double)x0;
-    m.f -= (double)y0;
-    const bp_patron_sup *s = bp_patron_superficie(doc, arena, c, m, dst->w, dst->h, dst->muestras, false, num_threads,
-                                                  depth);
+static bool bp_patron_directo(bp_doc *doc, bp_arena *arena, const bp_patron_celda *c, bp_mat m, float muestras, bp_patron_filas *q,
+                              int num_threads, int depth) {
+    m.e -= (double)q->x0;
+    m.f -= (double)q->y0;
+    const bp_patron_sup *s = bp_patron_superficie(doc, arena, c, m, q->x1 - q->x0, q->y1 - q->y0, muestras, false, num_threads, depth);
     if (!s) return false;
-    memcpy(dst->rgba, s->rgba, (size_t)dst->w * (size_t)dst->h * 4u * sizeof(float));
+    q->copia = true;
+    q->px = s->px;
+    q->rgba = s->px->rgba;
+    q->w = s->w;
+    q->h = s->h;
+    q->fx = q->fy = 0;
+    return true;
+}
+
+/* La caja en el dispositivo de path, por m, si es un solo rectángulo en los ejes y nada más: tampoco algo que se haya quitado por
+ * caer fuera de la superficie, que en una ventana mayor estaría. */
+static bool bp_patron_rectangulo(const bp_path *path, bp_mat m, double c[4]) {
+    if (path->sub_len != 1 || path->pt_len > 5 || path->falta || path->por_aplanar) return false;
+    const bp_pt *q = &path->pts[path->subs[0].start];
+    const int n = BP_SUB_COUNT(&path->subs[0]);
+    if (n != 4 && !(n == 5 && q[4].x == q[0].x && q[4].y == q[0].y)) return false;
+    if (!bp_rs_de_ejes(path, m)) return false;
+    bp_path_bbox_dev(path, m, &c[0], &c[1], &c[2], &c[3]);
+    return true;
+}
+
+/* Devuelve a los píxeles que parten los lados de la celda, de caja d en la superficie, la opacidad que les quita el dibujo si acaba
+ * justo ahí: el relleno no sale de la celda y ya cuenta lo que cubre de ellos. Con a en un píxel cubierto en c, es la del vecino de
+ * dentro si está entre a (el dibujo sigue fuera) y a / c (acaba en el lado). */
+static void bp_patron_orillas(float *rgba, int w, int h, const double d[4]) {
+    for (int k = 0; k < 4; k++) {
+        const bool filas = k & 1;
+        const double e = floor(d[k]), c = k < 2 ? e + 1.0 - d[k] : d[k] - e;
+        const int n = filas ? h : w, otros = filas ? w : h;
+        if (!(c > 1e-3 && c < 1.0 - 1e-6) || !(e >= 0.0 && e < (double)n)) continue;
+        const ptrdiff_t paso = filas ? (ptrdiff_t)w * 4 : 4, sigue = filas ? 4 : (ptrdiff_t)w * 4;
+        const int j = (int)e, v = k < 2 ? j + 1 : j - 1;
+        if (v < 0 || v >= n) continue;
+        float *p = rgba + (ptrdiff_t)j * paso + 3;
+        for (int q = 0; q < otros; q++, p += sigue) *p = bp_clampf(p[(v - j) * paso], *p, fminf(*p / (float)c, 1.0f));
+    }
+}
+
+/* Un rectángulo, de caja f en el dispositivo (con los recortes rectangulares, y sin cortarla a la superficie), dentro de una sola celda
+ * y con buena parte de ella, de un patrón que la página no usa en más rellenos: no hay rejilla que repetir ni junta que cuidar, y su
+ * contenido se pinta a la resolución de la página en vez de ampliado. Lo que decide no depende de la superficie, para que una ventana
+ * dé lo mismo que la página; los límites no son números redondos por lo mismo, que ningún redondeo caiga a un lado en una y al otro en
+ * la otra. En rellenos pequeños compensa pintar la celda una vez y guardarla; con imágenes o formularios, siempre ampliada. Las celdas
+ * más grandes ya se pintan en su sitio (bp_patron_directo). m, f y q se miden desde la esquina de la página, que en surf cae en esq. */
+#define BP_PATRON_UNA_LADO  61.7
+#define BP_PATRON_UNA_PARTE 0.2371
+#define BP_PATRON_UNA_SALE  0.045 /* px: los re cercanos a la superficie llegan en dieciseisavos */
+#define BP_PATRON_UNA_CANTO 1.37e-6 /* px: lo que baila en el redondeo un lado que cae en el canto de un píxel */
+static bool bp_patron_una(bp_doc *doc, bp_arena *arena, const bp_patron_celda *c, bp_mat m, bp_mat inv, const double *f,
+                          const int esq[2], const bp_val *resources, const bp_surface *surf, bp_patron_filas *q, int num_threads, int depth) {
+    if (!f || depth != 0 || bp_patron_pila || m.b != 0.0 || m.c != 0.0) return false;
+    const double cw = c->xs * fabs(m.a), ch = c->ys * fabs(m.d);
+    if (!(cw >= BP_PATRON_UNA_LADO) || !(ch >= BP_PATRON_UNA_LADO) || !(4.0 * cw * ch <= BP_PATRON_TEXELES) ||
+        !(fabs(c->bx1 - c->bx0 - c->xs) <= 1e-6 * c->xs) || !(fabs(c->by1 - c->by0 - c->ys) <= 1e-6 * c->ys) ||
+        !((f[2] - f[0]) * (f[3] - f[1]) >= BP_PATRON_UNA_PARTE * cw * ch))
+        return false;
+    const bp_val *xo = c->res ? bp_dict_get_resolved(doc, arena, c->res, "XObject") : NULL;
+    if (xo && xo->type == BP_VAL_DICT && xo->u.dict.len > 0) return false;
+    double x, y, d[4];
+    bp_mat_apply(inv, 0.5 * (f[0] + f[2]), 0.5 * (f[1] + f[3]), &x, &y);
+    x = floor((x - c->bx0) / c->xs) * c->xs;
+    y = floor((y - c->by0) / c->ys) * c->ys;
+    bp_patron_caja_dev(m, c->bx0 + x, c->by0 + y, c->bx1 + x, c->by1 + y, d);
+    for (int k = 0; k < 2; k++)
+        if (!(f[k] >= d[k] - BP_PATRON_UNA_SALE) || !(f[k + 2] <= d[k + 2] + BP_PATRON_UNA_SALE)) return false;
+    if (!bp_patron_uso_unico(doc, arena, resources, c->stm->u.stream.obj_num)) return false;
+
+    /* la celda y, si el rectángulo se sale por el redondeo, sus píxeles; de la superficie, uno más para bp_patron_orillas. La caja de q sale de
+     * los mismos lados medidos en la superficie, que en una ventana pueden caer al otro lado del canto. */
+    const double u = BP_PATRON_UNA_CANTO;
+    const double e[4] = {floor(fmin(d[0] + 1e-3, f[0] - u)), floor(fmin(d[1] + 1e-3, f[1] - u)), ceil(fmax(d[2] - 1e-3, f[2] + u)),
+                         ceil(fmax(d[3] - 1e-3, f[3] + u))};
+    const int x0 = (int)fmax(e[0], -1.0 - esq[0]), x1 = (int)fmin(e[2], surf->w + 1.0 - esq[0]);
+    const int y0 = (int)fmax(e[1], -1.0 - esq[1]), y1 = (int)fmin(e[3], surf->h + 1.0 - esq[1]);
+    if (q->x0 < x0 || q->y0 < y0 || q->x1 > x1 || q->y1 > y1) return false;
+    const bp_mat ms = {m.a, 0.0, 0.0, m.d, m.e + x * m.a - x0, m.f + y * m.d - y0};
+    bp_patron_celda sola = *c; /* sin vecinas, y su /BBox un píxel más allá: el borde ya lo pone el relleno */
+    sola.una = true;
+    sola.xs *= 1e6;
+    sola.ys *= 1e6;
+    sola.bx0 -= 1.0 / fabs(m.a);
+    sola.bx1 += 1.0 / fabs(m.a);
+    sola.by0 -= 1.0 / fabs(m.d);
+    sola.by1 += 1.0 / fabs(m.d);
+    /* lo que la superficie corta de la celda no cambia lo que queda: se dibuja como un trozo de la celda entera */
+    double pagina[4], entera[4];
+    const bp_vt_medidas ventana = bp_vt;
+    memcpy(pagina, bp_c1_pagina, sizeof(pagina));
+    memcpy(entera, bp_c1_entera, sizeof(entera));
+    for (int k = 0; k < 4; k++) {
+        bp_c1_pagina[k] -= k & 1 ? y0 + esq[1] : x0 + esq[0];
+        bp_c1_entera[k] = e[k] - (k & 1 ? y0 : x0);
+    }
+    bp_vt = (bp_vt_medidas){x1 - x0, y1 - y0};
+    bp_patron_sup *s = (bp_patron_sup *)bp_patron_superficie(doc, arena, &sola, ms, x1 - x0, y1 - y0, surf->muestras, false, num_threads, depth);
+    bp_vt = ventana;
+    memcpy(bp_c1_pagina, pagina, sizeof(pagina));
+    memcpy(bp_c1_entera, entera, sizeof(entera));
+    if (!s) return false;
+    if (!s->orillas) {
+        for (int k = 0; k < 4; k++) d[k] -= k & 1 ? y0 : x0;
+        bp_patron_orillas(s->px->rgba, s->w, s->h, d);
+        s->orillas = true;
+    }
+    q->copia = true;
+    q->px = s->px;
+    q->rgba = s->px->rgba;
+    q->w = s->w;
+    q->h = s->h;
+    q->fx = q->x0 - x0;
+    q->fy = q->y0 - y0;
     return true;
 }
 
@@ -389,7 +821,7 @@ static bool bp_patron_leer(bp_doc *doc, bp_arena *arena, const bp_val *stm, cons
     *m = bp_mat_identity();
     bp_val *mv = bp_dict_get_resolved(doc, arena, dict, "Matrix");
     if (mv) bp_read_matrix(doc, arena, mv, m);
-    *m = bp_mat_mul(*m, base);
+    *m = bp_mat_mul(bp_pat_acercar(*m, c->xs, c->ys), base);
     c->incoloro = bp_val_int(bp_dict_get_resolved(doc, arena, dict, "PaintType"), 1) == 2;
     if (c->incoloro) memcpy(c->color, color, sizeof(c->color));
     const bp_val *res = bp_dict_get_resolved(doc, arena, dict, "Resources");
@@ -486,8 +918,8 @@ static void bp_patron_reducidas(bp_doc *doc, bp_arena *arena, const bp_val *stm,
         bp_mat m;
         if (!q->patron || !bp_patron_leer(doc, arena, q->stm, q->res, bp_mat_identity(), negro, &c, &m)) continue;
         if (bp_val_int(bp_dict_get_resolved(doc, arena, q->stm->u.stream.dict, "PaintType"), 1) == 2) continue;
-        bp_surface nada = {0, 0, NULL, false, NULL, 0.0f};
-        (void)bp_patron_muestreo(doc, arena, &c, m, m, &nada, 0, 0, true, num_threads, depth);
+        bp_patron_filas nada = {0};
+        (void)bp_patron_muestreo(doc, arena, &c, m, m, 0.0f, &nada, 0, true, num_threads, depth);
     }
     free(vistos);
     free(orden);
@@ -568,7 +1000,7 @@ static bool bp_patron_fundido(bp_doc *doc, bp_arena *arena, const bp_patron_celd
     float *t = NULL, *t0 = NULL, *suma = NULL;
     uint8_t *mascara = NULL;
     bool bien = !(doc->mem_budget_bytes > 0 && (double)(2u * nt + n) * 4.0 * sizeof(float) > (double)doc->mem_budget_bytes / 4.0) &&
-                coste < 1e15 && bp_grupos_cobrar_si_cabe((size_t)coste) &&
+                (sizeof(size_t) > 4u || nt <= SIZE_MAX / 16u) && coste < 1e15 && bp_grupos_cobrar_si_cabe((size_t)coste) &&
                 (t = (float *)malloc(nt * 4u * sizeof(float))) != NULL;
     if (bien && en_sitio) bien = enteros || (mascara = (uint8_t *)malloc(nt)) != NULL;
     if (bien && !en_sitio) {
@@ -651,7 +1083,11 @@ static bool bp_patron_fundido(bp_doc *doc, bp_arena *arena, const bp_patron_celd
             if (una) bp_malla5_primera = (bp_malla5_medida){.espera = true};
             if (hechas == cual) bp_cupo.midiendo = true;
             bp_t3_semilla = &gs;
+            const bp_vt_cajas cajas = bp_vt_aparte(NULL);
+            const bp_vt_medidas ventana = bp_vt_entrar(NULL);
             bp_exec_content_stream(doc, arena, datos, len, c->res, gs.ctm, &s, num_threads, depth + 1);
+            bp_vt = ventana;
+            bp_vt_volver(&cajas);
             bp_t3_semilla = NULL;
             bp_cupo.midiendo = midiendo;
             if (hechas == cual) { /* len ya está cobrado */
@@ -739,13 +1175,26 @@ static void bp_patron_sustituir(bp_surface *surf, const bp_surface *s, int x0, i
     }
 }
 
-/* Rellena con el patrón pat_stm lo que deja clip (el recorte por la ruta) en la caja [x0, y0, x1, y1) de surf. */
+/* Rellena con el patrón pat_stm lo que deja clip (el recorte por la ruta) en la caja [x0, y0, x1, y1) de surf. Con el lienzo de surf
+ * pendiente se guarda en él, si se puede; si no, lo vacía. rect: la caja del relleno sin cortarla a surf, si es un rectángulo del
+ * contenido; si no, NULL. */
 static void bp_patron_general(bp_doc *doc, bp_arena *arena, bp_func_cache *fc, const bp_val *pat_stm,
                               const bp_val *resources, bp_mat base_ctm, const bp_gstate *gs, const uint8_t *clip,
-                              const int caja[4], bp_surface *surf, int num_threads, int depth) {
+                              const int caja[4], const double *rect, bp_surface *surf, int num_threads, int depth) {
     const int x0 = caja[0] > 0 ? caja[0] : 0, y0 = caja[1] > 0 ? caja[1] : 0;
     const int x1 = caja[2] < surf->w ? caja[2] : surf->w, y1 = caja[3] < surf->h ? caja[3] : surf->h;
+    const bp_pat_pagina *entera = bp_pat_entera;
+    bp_pat_entera = NULL;
     if (x0 >= x1 || y0 >= y1 || depth >= BP_PATRON_PROF_MAX) return;
+    /* En una ventana, la rejilla se mide desde la esquina de la página: con otro origen, el último bit manda a la celda de al lado las
+     * muestras que caen justo en la orilla. */
+    int e[4];
+    if (!bp_vt_entera(surf, e) || e[2] > BP_VT_LADO || e[3] > BP_VT_LADO) e[0] = e[1] = 0;
+    const int px0 = x0 - e[0], py0 = y0 - e[1], desde = entera ? (int)floor(entera->x0) - e[0] : px0;
+    base_ctm.e -= e[0];
+    base_ctm.f -= e[1];
+    double de_pagina[4];
+    for (int k = 0; rect && k < 4; k++) de_pagina[k] = rect[k] - e[k & 1];
     const int obj = pat_stm->u.stream.obj_num;
     for (const bp_patron_en_curso *p = bp_patron_pila; p && obj > 0; p = p->padre) {
         if (p->obj_num == obj) return;
@@ -760,31 +1209,50 @@ static void bp_patron_general(bp_doc *doc, bp_arena *arena, bp_func_cache *fc, c
     const size_t npx = (size_t)zona.w * (size_t)zona.h;
     bool fina = depth < BP_PATRON_PROF && bp_patron_gastar((double)npx, false);
     if (!fina && !bp_patron_gastar((double)npx, true)) return;
-    zona.rgba = (float *)calloc(npx * 4u, sizeof(float));
-    if (!zona.rgba) return;
+    bp_patron_filas filas = {.x0 = px0, .y0 = py0, .x1 = px0 + x1 - x0, .y1 = py0 + y1 - y0}; /* hasta que se compone, desde la página */
     bp_patron_guardadas mesa = {0};
     const bool fuera = bp_patron_mesa == NULL;
-    if (fuera) bp_patron_mesa = &mesa;
+    if (fuera) bp_patron_mesa = bp_patron_entre.abierta ? &bp_patron_entre.g : &mesa;
     /* Con un modo de fusión dentro: el mosaico pintado sobre lo que ya hay, aparte. */
     bp_surface sobre = zona;
     sobre.rgba = NULL;
     if (fina && surf->rgba && !surf->premul && bp_patron_funde(doc, pat_stm)) {
+        bp_ld_leer(surf, depth);
         sobre.rgba = (float *)malloc(npx * 4u * sizeof(float));
         for (int y = 0; sobre.rgba && y < zona.h; y++) {
             memcpy(sobre.rgba + (size_t)y * (size_t)zona.w * 4u, surf->rgba + ((size_t)(y0 + y) * (size_t)surf->w + (size_t)x0) * 4u,
                    (size_t)zona.w * 4u * sizeof(float));
         }
-        if (sobre.rgba && !bp_patron_fundido(doc, arena, &c, m, &sobre, x0, y0, num_threads, depth, 4.0)) {
+        if (sobre.rgba && !bp_patron_fundido(doc, arena, &c, m, &sobre, px0, py0, num_threads, depth, 4.0)) {
             free(sobre.rgba);
             sobre.rgba = NULL;
         }
     }
     const bool directo = sobre.rgba && gs->bm == BP_BM_NORMAL; /* no hace falta el alfa del grupo */
     if (depth >= BP_PATRON_PROF && obj > 0) bp_patron_reducidas(doc, arena, pat_stm, resources, num_threads, depth);
-    fina = fina && (directo || bp_patron_periodo(doc, arena, &c, m, &zona, x0, y0, num_threads, depth) ||
-                    bp_patron_muestreo(doc, arena, &c, m, inv, &zona, x0, y0, false, num_threads, depth) ||
-                    bp_patron_directo(doc, arena, &c, m, &zona, x0, y0, num_threads, depth));
-    if (fina || bp_patron_muestreo(doc, arena, &c, m, inv, &zona, x0, y0, true, num_threads, depth)) {
+    fina = fina && (directo || bp_patron_periodo(doc, arena, &c, m, zona.muestras, &filas, num_threads, depth) ||
+                    bp_patron_una(doc, arena, &c, m, inv, rect ? de_pagina : NULL, e, resources, surf, &filas, num_threads, depth) ||
+                    bp_patron_muestreo(doc, arena, &c, m, inv, zona.muestras, &filas, desde, false, num_threads, depth) ||
+                    bp_patron_directo(doc, arena, &c, m, zona.muestras, &filas, num_threads, depth));
+    fina = fina || bp_patron_muestreo(doc, arena, &c, m, inv, zona.muestras, &filas, desde, true, num_threads, depth);
+    filas.x0 = x0;
+    filas.y0 = y0;
+    filas.x1 = x1;
+    filas.y1 = y1;
+    /* Sin máscara suave ni fondo que quitar, cada fila se compone al hacerla. */
+    const bool por_filas = fina && !sobre.rgba && !gs->smask_dict;
+    bp_patron_reparto r = {&filas, NULL, clip + (size_t)y0 * (size_t)surf->w + (size_t)x0, gs->fill_alpha, gs->bm, surf, 0};
+    if (fina && !por_filas && !directo) {
+        r.zona = zona.rgba = (float *)malloc(npx * 4u * sizeof(float));
+        fina = zona.rgba != NULL;
+    }
+    const bool guardado = fina && bp_patron_guardar(surf, depth, por_filas, &filas, clip, gs->fill_alpha, gs->bm);
+    if (!guardado) {
+        if (por_filas || (fina && !directo)) bp_patron_repartir(&r, num_threads);
+        free(filas.col);
+        free(filas.fases);
+    }
+    if (fina && !por_filas) {
         float *mascara = NULL;
         if (gs->smask_dict)
             mascara = bp_render_smask_lum(doc, arena, fc, gs->smask_dict, resources, gs->smask_ctm, NULL, surf, caja,
@@ -807,9 +1275,7 @@ static void bp_patron_general(bp_doc *doc, bp_arena *arena, bp_func_cache *fc, c
         free(mascara);
     }
     if (fuera) {
-        while (mesa.n > 0) bp_patron_quitar(&mesa, mesa.n - 1);
-        free(mesa.s);
-        free(mesa.recorridos);
+        bp_patron_recoger(bp_patron_mesa, bp_patron_mesa != &mesa);
         bp_patron_mesa = NULL;
     }
     free(sobre.rgba);

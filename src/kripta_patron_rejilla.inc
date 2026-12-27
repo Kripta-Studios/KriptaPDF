@@ -119,6 +119,7 @@ typedef struct {
 static inline void bp_pat_rec_desde(bp_pat_rec *t, const bp_pat_node *node, int i, double x0, double y0, double x1, double y1) {
     const struct bp_pat_rej *r = node->rej;
     t->cual = NULL;
+    t->n = 0; /* sin cual no se lee, pero GCC avisa */
     t->i = i;
     if (!r || i < 0) return;
     if (x1 < r->fx0 || x0 > r->fx1 || y1 < r->fy0 || y0 > r->fy1) {

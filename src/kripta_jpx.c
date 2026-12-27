@@ -17,12 +17,22 @@
  * descodificador. Dos ideas son de OpenJPEG (BSD de 2 cláusulas; NOTICE): llevar las magnitudes por dos, con la media
  * unidad de la reconstrucción en el bit bajo, y guardar con los coeficientes qué vecinos son significativos. */
 #include "bp_internal.h"
+#include "kripta_hilos_trozos.h"
 #include "kripta_mq.inc"
 
 #define KJ_MAX_COMP 64
 #define KJ_MAX_PREC 24                /* bits por muestra: por encima no hay imágenes de verdad */
 #define KJ_FIJO 13                    /* bits de fracción de la 9/7 con muestras de hasta KJ_FIJO bits */
-#define KJ_HILOS_MIN ((int64_t)1 << 19) /* coeficientes por pasada a partir de los que compensa lanzar hilos */
+#define KJ_HILOS_MIN ((int64_t)1 << 15) /* coeficientes por pasada a partir de los que compensa repartir: algo menos de 1 ms */
+#define KJ_MUESTRAS_HILOS ((int64_t)1 << 16) /* lo mismo, en muestras: por muestra salen unas ocho pasadas */
+#define KJ_HILOS_MAX 32
+#define KJ_FILAS_MIN 96 /* por trozo, al sintetizar una tesela entre hilos */
+
+/* fn(ctx, k) para k = 0..m-1, entre los hilos del motor. */
+static void kj_a_la_vez(void (*fn)(void *, int), void *ctx, int m) {
+    if (m > 1) bp_p_repartir(fn, ctx, m, m);
+    else if (m == 1) fn(ctx, 0);
+}
 
 /* ==================== Memoria ==================== */
 
@@ -35,17 +45,18 @@ typedef struct kj_trozo_mem {
 typedef struct kj_mem {
     kj_trozo_mem *t;
     size_t queda; /* de la cuota */
+    bool corta;   /* algo no cupo */
 } kj_mem;
 
 /* n objetos de tam bytes, a cero; NULL si no hay memoria o cuota. */
 static void *kj_pedir(kj_mem *m, size_t n, size_t tam) {
-    if (n > m->queda / tam) return NULL;
+    if (n > m->queda / tam) goto no;
     size_t k = (n * tam + 15u) & ~(size_t)15u;
     if (!m->t || k > m->t->cap - m->t->usado) {
         const size_t cap = k > 65536u ? k : 65536u;
-        if (cap > m->queda) return NULL;
+        if (cap > m->queda) goto no;
         kj_trozo_mem *t = (kj_trozo_mem *)calloc(1, sizeof(*t) + cap);
-        if (!t) return NULL;
+        if (!t) goto no;
         m->queda -= cap;
         t->cap = cap;
         t->sig = m->t;
@@ -54,6 +65,9 @@ static void *kj_pedir(kj_mem *m, size_t n, size_t tam) {
     void *p = m->t->b + m->t->usado;
     m->t->usado += k;
     return p;
+no:
+    m->corta = true;
+    return NULL;
 }
 
 static void kj_soltar(kj_mem *m) {
@@ -140,6 +154,11 @@ typedef struct kj_dec {
     kj_mem mem;
     int64_t trabajo;
     int hilos;
+    bool lote; /* copia de un hilo que hace teselas enteras (kj_lote) */
+    uint64_t *hechas; /* sin llenar antes: las muestras escritas de cada tesela y componente (o canal, con px); si no, NULL */
+    /* Con todos los canales de 8 bits y de la medida de la imagen no hacen falta planos: los octetos, y la componente de cada uno. */
+    uint8_t *px;
+    int nk, canal[4];
 } kj_dec;
 
 static bool kj_gasta(kj_dec *d, int64_t n) {
@@ -343,6 +362,16 @@ typedef struct kj_dato { /* lo que un paquete trae para un bloque, de un solo se
     bool nuevo;          /* empieza segmento */
 } kj_dato;
 
+/* Los bloques de una banda, en su rejilla. Los coeficientes de cada uno van seguidos, por filas de su ancho: antes, los de los bloques
+ * de encima y los de su izquierda, que son tantos como en la banda entera por filas. Así, de lo que no trae el flujo ni se toca la
+ * memoria. */
+typedef struct kj_rejilla {
+    uint32_t x0, y0, x1, y1; /* la banda */
+    size_t desde;            /* en coef de su componente */
+    uint8_t *hay;            /* por bloque, si trae algo; NULL: puede que todos */
+    uint8_t xcb, ycb;
+} kj_rejilla;
+
 typedef struct kj_banda {
     uint8_t orient;      /* 0 LL, 1 HL, 2 LH, 3 HH */
     uint8_t roi, estilo;
@@ -350,15 +379,16 @@ typedef struct kj_banda {
     int planos;          /* Mb, con la región de interés */
     int32_t mant;        /* el paso de cuantización: mant * 2^desp */
     int desp;
-    int64_t rx0, ry0, rx1, ry1; /* los coeficientes que hacen falta, en coef */
-    int32_t *coef;       /* la componente entera de la tesela y el ancho de sus filas */
-    size_t paso;
+    int64_t rx0, ry0, rx1, ry1; /* los coeficientes que hacen falta */
+    int32_t *coef;       /* los suyos, o NULL */
+    kj_rejilla *g;
 } kj_banda;
+_Static_assert(sizeof(void *) != 8 || sizeof(kj_banda) == 64, "kj_banda cuenta en la cuota: si crece, algunas imágenes dejan de caber");
 
 typedef struct kj_bloque {
     const kj_banda *banda;
     kj_dato *primero, *ultimo, *pend;
-    uint32_t x, y;       /* en banda->coef */
+    uint32_t x, y;       /* en la banda */
     uint16_t w, h;
     uint32_t pasadas;    /* las que llegan enteras */
     uint8_t planos;      /* los que trae; 0 si no puede ser */
@@ -392,6 +422,8 @@ typedef struct kj_tcomp { /* componente de una tesela, a la resolución que se d
     int niveles;         /* los que se sintetizan */
     int faltan;          /* los que habría que haber descartado y no tiene */
     int fijo;            /* bits de fracción */
+    kj_rejilla *g;       /* tres por nivel: HL, LH y HH; en el 0, LL */
+    uint8_t *hay;        /* las de sus rejillas, seguidas */
     kj_caja r[33];
 } kj_tcomp;
 
@@ -403,6 +435,7 @@ typedef struct kj_tesela {
     kj_prec **orden;     /* todos los precintos */
     size_t n_orden, cap_orden;
     uint32_t x0, y0;     /* su esquina */
+    uint32_t cual;       /* su número */
     int prog;            /* la progresión en que están ordenados, o -1 */
     kj_bloque **bloque;  /* los que hay que descodificar */
     size_t n_bloque, cap_bloque;
@@ -431,10 +464,9 @@ static kj_nodo *kj_arbol(kj_mem *m, uint32_t w, uint32_t h) {
     return a;
 }
 
-/* Los precintos y bloques de la resolución r (de esquinas res) de la componente c. Sus nb bandas ocupan bc y van en pos
- * dentro de los coeficientes de la componente. */
+/* Los precintos y bloques de la resolución r (de esquinas res) de la componente c. Sus nb bandas ocupan bc. */
 static bool kj_resolucion(kj_tesela *t, int c, int r, const kj_caja *res, int nb, kj_banda *const *banda,
-                          const kj_caja *bc, const uint32_t (*pos)[2]) {
+                          const kj_caja *bc) {
     kj_dec *d = t->d;
     const kj_cod *cod = &t->a->cod[c];
     const int ppx = cod->prec[r] & 15, ppy = cod->prec[r] >> 4, nl = cod->niveles - r;
@@ -443,8 +475,16 @@ static bool kj_resolucion(kj_tesela *t, int c, int r, const kj_caja *res, int nb
     const int sx = r > 0 ? ppx - 1 : ppx, sy = r > 0 ? ppy - 1 : ppy; /* precinto en la banda */
     const int xcb = cod->xcb < sx ? cod->xcb : sx, ycb = cod->ycb < sy ? cod->ycb : sy;
     const bool util = d->c[c].util && nl >= d->red - t->c[c].faltan;
+    for (int b = 0; b < nb && banda[b]->g; b++) {
+        banda[b]->g->xcb = (uint8_t)xcb;
+        banda[b]->g->ycb = (uint8_t)ycb;
+    }
     const uint64_t np = (uint64_t)(px1 - px0) * (py1 - py0);
-    if (np > t->mem.queda / sizeof(kj_prec) || !kj_gasta(d, (int64_t)np * 16)) return false;
+    if (np > t->mem.queda / sizeof(kj_prec)) {
+        t->mem.corta = true;
+        return false;
+    }
+    if (!kj_gasta(d, (int64_t)np * 16)) return false;
     kj_prec *p = (kj_prec *)kj_pedir(&t->mem, (size_t)np, sizeof(*p));
     if (!p) return false;
     if (np > t->cap_orden - t->n_orden) {
@@ -486,8 +526,8 @@ static bool kj_resolucion(kj_tesela *t, int c, int r, const kj_caja *res, int nb
                         const uint32_t bx1 = i + 1 < cw ? (cx0 + i + 1) << xcb : x1;
                         const uint32_t by1 = j + 1 < ch ? (cy0 + j + 1) << ycb : y1;
                         q->banda = banda[b];
-                        q->x = bx0 - bc[b].x0 + pos[b][0];
-                        q->y = by0 - bc[b].y0 + pos[b][1];
+                        q->x = bx0 - bc[b].x0;
+                        q->y = by0 - bc[b].y0;
                         q->w = (uint16_t)(bx1 - bx0);
                         q->h = (uint16_t)(by1 - by0);
                     }
@@ -517,15 +557,15 @@ static bool kj_componente(kj_tesela *t, int c, uint32_t x0, uint32_t y0, uint32_
     if (d->c[c].util && tc->w && tc->h) {
         if (!kj_gasta(d, (int64_t)tc->w * tc->h)) return false;
         tc->coef = (int32_t *)kj_pedir(&t->mem, (size_t)tc->w * tc->h, sizeof(int32_t));
-        if (!tc->coef) return false;
+        tc->g = tc->coef ? (kj_rejilla *)calloc((size_t)tc->niveles + 1, 3 * sizeof(kj_rejilla)) : NULL;
+        if (!tc->g) return false;
     }
-    kj_caja ant = {0, 0, 0, 0};
+    size_t desde = 0;
     for (int r = 0; r <= nl; r++) {
         const int n = nl - r;
         const kj_caja res = {kj_techo2(cx0, n), kj_techo2(cy0, n), kj_techo2(cx1, n), kj_techo2(cy1, n)};
         kj_caja bc[3];
         kj_banda *banda[3];
-        uint32_t pos[3][2];
         const int nb = r ? 3 : 1;
         for (int b = 0; b < nb; b++) {
             const int o = r ? b + 1 : 0, nivel = r ? n + 1 : nl;
@@ -533,8 +573,6 @@ static bool kj_componente(kj_tesela *t, int c, uint32_t x0, uint32_t y0, uint32_
 #define KJ_B(v, m) ((v) > (m) ? kj_techo2((v) - (m), nivel) : 0u)
             bc[b] = (kj_caja){KJ_B(cx0, mx), KJ_B(cy0, my), KJ_B(cx1, mx), KJ_B(cy1, my)};
 #undef KJ_B
-            pos[b][0] = (o & 1) ? ant.x1 - ant.x0 : 0;
-            pos[b][1] = (o & 2) ? ant.y1 - ant.y0 : 0;
             const int i = r ? 3 * (r - 1) + o : 0;
             const uint16_t q = cua->estilo == 1 ? cua->paso[0] : i < cua->n ? cua->paso[i] : 0;
             int eps = q >> 11;
@@ -550,22 +588,25 @@ static bool kj_componente(kj_tesela *t, int c, uint32_t x0, uint32_t y0, uint32_
              * de los bloques por dos: de ahí el - 1. */
             z->mant = 2048 + (q & 2047);
             z->desp = prec + (o == 0 ? 0 : o == 3 ? 2 : 1) - eps - 11 + tc->fijo - 1;
-            z->coef = tc->coef;
+            if (tc->g && r <= tc->niveles) {
+                z->g = &tc->g[3 * r + b];
+                *z->g = (kj_rejilla){.x0 = bc[b].x0, .y0 = bc[b].y0, .x1 = bc[b].x1, .y1 = bc[b].y1, .desde = desde};
+                z->coef = tc->coef + desde;
+                desde += (size_t)(bc[b].x1 - bc[b].x0) * (bc[b].y1 - bc[b].y0);
+            }
             const int baja = nivel - descarta;
             if (tc->faltan || baja < 0) {
                 z->rx1 = z->ry1 = INT64_MAX;
             } else {
-                const int64_t ox = (int64_t)pos[b][0] - bc[b].x0, oy = (int64_t)pos[b][1] - bc[b].y0;
+                const int64_t ox = -(int64_t)bc[b].x0, oy = -(int64_t)bc[b].y0;
                 z->rx0 = kj_desde(d->plano[c].rx0, baja) + ox;
                 z->ry0 = kj_desde(d->plano[c].ry0, baja) + oy;
                 z->rx1 = kj_hasta(d->plano[c].rx1, baja) + ox;
                 z->ry1 = kj_hasta(d->plano[c].ry1, baja) + oy;
             }
-            z->paso = tc->w;
         }
         tc->r[r] = res;
-        if (!kj_resolucion(t, c, r, &res, nb, banda, bc, (const uint32_t (*)[2])pos)) return false;
-        ant = res;
+        if (!kj_resolucion(t, c, r, &res, nb, banda, bc)) return false;
     }
     return true;
 }
@@ -1133,7 +1174,7 @@ static void kj_bloque_descodificar(kj_t1 *t, const kj_bloque *q) {
     const bool roi = z->roi && z->roi < 31;
     const uint32_t *f = t->f + t->w + 3, *v = t->v;
     for (int y = 0; y < t->h; y += 4, f += 2) {
-        int32_t *o = z->coef + ((size_t)q->y + (size_t)y) * z->paso + q->x;
+        int32_t *o = z->coef + (size_t)q->y * (z->g->x1 - z->g->x0) + (size_t)q->x * q->h + (size_t)y * q->w;
         for (int x = 0; x < t->w; x++, f++, v += 4, o++) {
             for (uint32_t van = *f >> 4 & KJ_LOS4; van; van &= van - 1u) {
                 const int i = __builtin_ctz(van) * 11 >> 5;
@@ -1146,7 +1187,7 @@ static void kj_bloque_descodificar(kj_t1 *t, const kj_bloque *q) {
                     else r = z->desp < -62 ? 0 : (r + ((int64_t)1 << (-z->desp - 1))) >> -z->desp;
                     if (r > (1 << 28)) r = 1 << 28;
                 }
-                o[(size_t)i * z->paso] = (int32_t)(v[i] >> 31 ? -r : r);
+                o[(size_t)i * q->w] = (int32_t)(v[i] >> 31 ? -r : r);
             }
         }
     }
@@ -1156,13 +1197,16 @@ typedef struct kj_faena { /* tareas que se reparten los hilos */
     void (*hacer)(struct kj_faena *f, size_t i, kj_t1 *t);
     size_t n, sig;
     kj_tesela *t;
+    int trozos;        /* de kj_tarea_acabar */
+    kj_bloque **cola;  /* de kj_fase_bloque */
     kj_tablas tab;
 } kj_faena;
 
-static void *kj_obrero(void *arg) {
+static void kj_obrero(void *arg, int sin_uso) {
+    (void)sin_uso;
     kj_faena *f = (kj_faena *)arg;
     kj_t1 *t = (kj_t1 *)malloc(sizeof(*t));
-    if (!t) return NULL;
+    if (!t) return;
     memset(&t->buf, 0, sizeof(t->buf));
     t->tab = &f->tab;
     for (;;) {
@@ -1172,224 +1216,253 @@ static void *kj_obrero(void *arg) {
     }
     free(t->buf.p);
     free(t);
-    return NULL;
 }
 
 /* Hace las n tareas, con hilos si el trabajo lo merece; cada una escribe en su sitio. */
 static void kj_repartir(kj_faena *f, int hilos, int64_t trabajo) {
-    pthread_t h[32];
-    bool va[32] = {0};
     f->sig = 0;
-    if (hilos > 32) hilos = 32;
+    if (hilos > KJ_HILOS_MAX) hilos = KJ_HILOS_MAX;
     if ((size_t)hilos > f->n) hilos = (int)f->n;
-    if (trabajo < KJ_HILOS_MIN) hilos = 1;
-    for (int i = 1; i < hilos; i++) va[i] = bp_pthread_create_small(&h[i], kj_obrero, f) == 0;
-    kj_obrero(f);
-    for (int i = 1; i < hilos; i++)
-        if (va[i]) pthread_join(h[i], NULL);
+    if (trabajo < KJ_HILOS_MIN || hilos < 1) hilos = 1;
+    kj_a_la_vez(kj_obrero, f, hilos);
 }
 
 static void kj_tarea_bloque(kj_faena *f, size_t i, kj_t1 *t) { kj_bloque_descodificar(t, f->t->bloque[i]); }
 
 /* ==================== Transformada inversa (anexo F) ==================== */
 
-/* Sumas que con datos rotos pueden dar la vuelta. */
-static inline int32_t kj_mas(int32_t a, int32_t b) { return (int32_t)((uint32_t)a + (uint32_t)b); }
-static inline int32_t kj_menos(int32_t a, int32_t b) { return (int32_t)((uint32_t)a - (uint32_t)b); }
-/* a * c, con c en 1/65536. Solo quedan los 32 bits bajos: da igual que el desplazamiento no arrastre el signo. */
-static inline int32_t kj_por(int32_t a, int32_t c) { return (int32_t)((uint64_t)((int64_t)a * c + 32768) >> 16); }
+#include "kripta_jpx_nucleos.inc"
 
-/* Las constantes de la 9/7: K = 1,230174105 y 1/K; delta = 0,443506852; gamma = 0,882911075; beta = -0,052980118;
- * alfa = -1,586134342. */
-enum { KJ_K = 80621, KJ_K1 = 53274, KJ_DELTA = 29066, KJ_GAMMA = 57862, KJ_BETA = -3472, KJ_ALFA = -103949 };
+static inline uint32_t kj_rejilla_ancho(const kj_rejilla *g) { return g->x1 > g->x0 ? kj_techo2(g->x1, g->xcb) - (g->x0 >> g->xcb) : 0; }
+static inline uint32_t kj_rejilla_alto(const kj_rejilla *g) { return g->y1 > g->y0 ? kj_techo2(g->y1, g->ycb) - (g->y0 >> g->ycb) : 0; }
 
-/* Los pasos de elevación: lo que pasa a valer m entre sus vecinas a y b. */
-static inline int32_t kj_53_par(int32_t m, int32_t a, int32_t b, int32_t c) {
-    (void)c;
-    return kj_menos(m, kj_mas(kj_mas(a, b), 2) >> 2);
-}
-static inline int32_t kj_53_impar(int32_t m, int32_t a, int32_t b, int32_t c) {
-    (void)c;
-    return kj_mas(m, kj_mas(a, b) >> 1);
-}
-static inline int32_t kj_97(int32_t m, int32_t a, int32_t b, int32_t c) { return kj_menos(m, kj_por(kj_mas(a, b), c)); }
-
-/* paso##_cols: sobre las muestras i0, i0 + 2... de n, en KJ_COLS columnas intercaladas, con extensión simétrica.
- * paso##_fila: en una fila con las muestras de cada paridad seguidas: las n de m, con las nv (n - 1, n o n + 1) de la otra.
- * par: las de m están en los sitios pares. La extensión simétrica es aquí repetir la primera y la última. */
-enum { KJ_COLS = 16 };
-#define KJ_PASOS(paso) \
-    static inline void paso##_cols(int32_t *restrict t, int n, int i0, int32_t c) { \
-        for (int i = i0; i < n; i += 2) { \
-            int32_t *restrict m = t + (size_t)i * KJ_COLS; \
-            const int32_t *a = t + (size_t)(i > 0 ? i - 1 : 1) * KJ_COLS; \
-            const int32_t *b = t + (size_t)(i + 1 < n ? i + 1 : n - 2) * KJ_COLS; \
-            for (int j = 0; j < KJ_COLS; j++) m[j] = paso(m[j], a[j], b[j], c); \
-        } \
-    } \
-    static void paso##_fila(int32_t *restrict m, int n, const int32_t *restrict v, int nv, bool par, int32_t c) { \
-        if (par) { \
-            const int fin = nv < n ? nv : n; \
-            m[0] = paso(m[0], v[0], v[0], c); \
-            for (int j = 1; j < fin; j++) m[j] = paso(m[j], v[j - 1], v[j], c); \
-            if (fin < n) m[n - 1] = paso(m[n - 1], v[nv - 1], v[nv - 1], c); \
-        } else { \
-            const int fin = nv - 1 < n ? nv - 1 : n; \
-            for (int j = 0; j < fin; j++) m[j] = paso(m[j], v[j], v[j + 1], c); \
-            if (fin < n) m[n - 1] = paso(m[n - 1], v[nv - 1], v[nv - 1], c); \
-        } \
+/* La fila y de una banda, que no está vacía, en o. Si no le llega ningún bloque, false, y no toca o. */
+static bool kj_banda_fila(const kj_rejilla *g, const int32_t *coef, uint32_t y, int32_t *restrict o) {
+    const uint32_t j = (g->y0 + y) >> g->ycb, nx = kj_rejilla_ancho(g);
+    const uint8_t *hay = g->hay ? g->hay + (size_t)(j - (g->y0 >> g->ycb)) * nx : NULL;
+    if (hay && !memchr(hay, 1, nx)) return false;
+    const uint64_t a = (uint64_t)j << g->ycb, b = a + ((uint64_t)1 << g->ycb);
+    const uint32_t y0 = a > g->y0 ? (uint32_t)a - g->y0 : 0, y1 = (b < g->y1 ? (uint32_t)b : g->y1) - g->y0, w = g->x1 - g->x0;
+    const int32_t *de = coef + g->desde + (size_t)y0 * w;
+    for (uint32_t i = 0, x = 0; x < w; i++) {
+        const uint64_t fin = (((uint64_t)(g->x0 >> g->xcb) + i + 1) << g->xcb) - g->x0;
+        const uint32_t n = (fin < w ? (uint32_t)fin : w) - x;
+        if (!hay || hay[i]) memcpy(o + x, de + (size_t)(y - y0) * n, n * sizeof(int32_t));
+        else memset(o + x, 0, n * sizeof(int32_t));
+        de += (size_t)n * (y1 - y0);
+        x += n;
     }
-KJ_PASOS(kj_53_par)
-KJ_PASOS(kj_53_impar)
-KJ_PASOS(kj_97)
-#undef KJ_PASOS
+    return true;
+}
 
-/* Síntesis de una fila: b, las nb bajas; a, las na altas; p, la paridad de la primera muestra. Queda en o. */
-static void kj_sintesis_fila(int32_t *restrict o, int32_t *restrict b, int nb, int32_t *restrict a, int na, int p, bool rev) {
-    if (nb + na == 1) {
-        o[0] = p ? a[0] / 2 : b[0];
+/* Da en orden las filas de un nivel de una componente: a cada una de las bajas, le pide la suya al nivel de abajo. No escribe en coef,
+ * así que cada hilo puede hacer las que le tocan, y de ningún nivel hay más que unas filas. */
+typedef struct kj_lector {
+    kj_ventana v; /* en el nivel 0, solo y */
+    const kj_tcomp *c;
+    int r, w, lw, lh, px, py;
+    int32_t *b, *a;
+} kj_lector;
+
+/* La fila siguiente, como kj_ventana_dar. */
+static int32_t *kj_lector_dar(kj_lector *l) {
+    if (l->r > 0) return kj_ventana_dar(&l->v);
+    if (!kj_banda_fila(l->c->g, l->c->coef, (uint32_t)l->v.y++, l->b)) memset(l->b, 0, (size_t)l->w * sizeof(int32_t));
+    return l->b;
+}
+
+/* La fila k del nivel, sintetizada a lo ancho. */
+static bool kj_lector_traer(void *de, int k, int32_t *o) {
+    kj_lector *l = (kj_lector *)de;
+    const kj_tcomp *c = l->c;
+    const kj_rejilla *g = c->g + 3 * l->r;
+    const bool alta = (k & 1) != l->py;
+    const int j = (k - (alta ? 1 - l->py : l->py)) / 2, nb = l->lw, na = l->w - l->lw;
+    int32_t *b = l->b;
+    const bool hay_a = na && kj_banda_fila(&g[alta ? 2 : 0], c->coef, (uint32_t)j, l->a);
+    if (!alta) {
+        if (nb) b = kj_lector_dar(l - 1);
+    } else if (!nb || !kj_banda_fila(&g[1], c->coef, (uint32_t)j, b)) {
+        if (!hay_a) return false;
+        memset(b, 0, (size_t)nb * sizeof(int32_t));
+    }
+    if (!hay_a) memset(l->a, 0, (size_t)na * sizeof(int32_t));
+    kj_sintesis_fila(o, b, nb, l->a, na, l->px, l->v.rev);
+    return true;
+}
+
+static inline size_t kj_redondo(size_t n) { return (n + KJ_BORDE - 1) / KJ_BORDE * KJ_BORDE; }
+
+/* Los lectores de todos los niveles de la componente ic, uno detrás de otro, para dar las filas del último desde la y. Devuelve el
+ * último, o NULL sin memoria; luego, kj_lector_soltar. */
+static kj_lector *kj_lector_abrir(const kj_tesela *t, size_t ic, int y) {
+    const kj_tcomp *c = &t->c[ic];
+    size_t suma = 0;
+    for (int r = 0; r <= c->niveles; r++) suma += (r ? 10u : 1u) * kj_redondo(c->r[r].x1 - c->r[r].x0);
+    kj_lector *uno = (kj_lector *)calloc(1, ((size_t)c->niveles + 1) * sizeof(*uno) + suma * sizeof(int32_t));
+    if (!uno) return NULL;
+    int32_t *sitio = (int32_t *)(uno + c->niveles + 1);
+    for (int r = c->niveles; r >= 0; r--) {
+        kj_lector *l = uno + r;
+        const kj_caja *z = &c->r[r], *b = &c->r[r > 0 ? r - 1 : 0];
+        const int n = (int)(z->y1 - z->y0), p = z->y0 & 1;
+        const size_t w = kj_redondo(z->x1 - z->x0);
+        *l = (kj_lector){.c = c, .r = r, .w = (int)(z->x1 - z->x0), .lw = (int)(b->x1 - b->x0), .lh = (int)(b->y1 - b->y0), .px = z->x0 & 1, .py = p};
+        l->b = sitio;
+        l->v.y = y;
+        sitio += w;
+        if (r == 0) break;
+        l->a = sitio;
+        kj_ventana_abrir(&l->v, n, p, t->a->cod[ic].rev, (int)w, sitio + w, y);
+        l->v.traer = kj_lector_traer;
+        l->v.de = l;
+        sitio += 9u * w;
+        const int k = n > 1 && l->v.i > 1 ? l->v.i - 1 : 0; /* la primera que va a traer; y de ahí, la primera de las bajas */
+        y = (k + ((k & 1) != p) - p) / 2;
+    }
+    return uno + c->niveles;
+}
+
+static void kj_lector_soltar(kj_lector *l) {
+    if (l) free(l - l->r);
+}
+
+/* ==================== De los coeficientes a las muestras ==================== */
+
+/* Dónde va en hechas la componente o el canal i de la tesela t. */
+static inline size_t kj_cuenta(const kj_dec *d, size_t t, int i) { return t * (size_t)(d->nc > 4 ? d->nc : 4) + (size_t)i; }
+
+static void kj_hecho(const kj_tesela *t, int i, uint64_t n) {
+    if (t->d->hechas) __atomic_add_fetch(&t->d->hechas[kj_cuenta(t->d, t->cual, i)], n, __ATOMIC_RELAXED);
+}
+
+/* ¿Se cambian las tres primeras componentes (anexo G)? */
+static bool kj_con_mct(const kj_tesela *t) {
+    const kj_tcomp *c = t->c;
+    if (!t->a->mct || t->d->nc < 3 || !c[0].coef) return false;
+    for (int i = 1; i < 3; i++)
+        if (!c[i].coef || c[i].w != c[0].w || c[i].h != c[0].h || c[i].fijo != c[0].fijo) return false;
+    return true;
+}
+
+/* ¿Salen los canales de la imagen de las nk primeras componentes de la tesela, por su orden y todas con la misma caja? */
+static bool kj_juntas(const kj_tesela *t) {
+    const kj_dec *d = t->d;
+    if (!d->px || (d->nk == 1 && kj_con_mct(t))) return false;
+    const kj_tcomp *a = &t->c[0];
+    if (a->x0 < d->plano[0].x0 || a->y0 < d->plano[0].y0 || a->x0 - d->plano[0].x0 + a->w > d->plano[0].w ||
+        a->y0 - d->plano[0].y0 + a->h > d->plano[0].h) return false;
+    for (int i = 0; i < d->nk; i++) {
+        const kj_tcomp *b = &t->c[i];
+        if (d->canal[i] != i || !b->coef || b->faltan || b->x0 != a->x0 || b->y0 != a->y0 || b->w != a->w || b->h != a->h) return false;
+    }
+    return true;
+}
+
+/* La fila y de la componente c de la tesela, en su plano o en los octetos de su canal. Devuelve cuántas muestras ha puesto. */
+static uint64_t kj_poner_fila(const kj_tesela *t, int c, int y, const int32_t *a) {
+    const kj_dec *d = t->d;
+    const kj_tcomp *tc = &t->c[c];
+    const uint32_t px = d->plano[c].x0, pw = d->plano[c].w, ay = tc->y0 + (uint32_t)y, resto = (1u << tc->faltan) - 1u;
+    if (ay & resto) return 0; /* más resolución de la pedida: se toma una de cada 2^falta */
+    const uint32_t oy = (ay >> tc->faltan) - d->plano[c].y0;
+    if (oy >= d->plano[c].h) return 0;
+    uint16_t *o = d->px ? NULL : d->plano[c].v + (size_t)oy * pw;
+    if (o && !tc->faltan && tc->x0 >= px && tc->x0 - px + tc->w <= pw) {
+        kj_muestras(o + (tc->x0 - px), a, tc->w, tc->fijo, d->c[c].prec);
+        return tc->w;
+    }
+    uint64_t puestas = 0;
+    for (uint32_t x = 0; x < tc->w; x++) {
+        const uint32_t ax = tc->x0 + x, ox = (ax >> tc->faltan) - px;
+        uint16_t v;
+        if ((ax & resto) || ox >= pw) continue;
+        kj_muestras(&v, a + x, 1, tc->fijo, d->c[c].prec);
+        if (o) o[ox] = v;
+        for (int i = 0; !o && i < d->nk; i++)
+            if (d->canal[i] == c) d->px[((size_t)oy * pw + ox) * (size_t)d->nk + (size_t)i] = (uint8_t)v;
+        puestas++;
+    }
+    return puestas;
+}
+
+/* Las filas de la componente c de la tesela que hacen falta, de y0 a y1. */
+static bool kj_filas_que(const kj_tesela *t, int c, int *y0, int *y1) {
+    const kj_tcomp *tc = &t->c[c];
+    if (!tc->coef) return false;
+    const int64_t h = tc->h, a = t->d->plano[c].ry0 - tc->y0 - 2, b = t->d->plano[c].ry1 - tc->y0 + 3; /* dos de más por cada lado */
+    *y0 = tc->faltan || a < 0 ? 0 : (int)(a < h ? a : h);
+    *y1 = tc->faltan || b > h ? (int)h : (int)(b < 0 ? 0 : b);
+    return *y1 > *y0;
+}
+
+/* El trozo k de m de las filas de las n componentes desde la c, todas de la misma medida: las sintetiza, cambia las tres primeras si mct,
+ * redondea y las deja en la imagen. juntas: lo que dice kj_juntas. */
+static void kj_acabar_filas(const kj_tesela *t, int c, int n, bool mct, bool juntas, int k, int m) {
+    enum { LOTE = 256 };
+    const kj_dec *d = t->d;
+    const int w = (int)t->c[c].w;
+    int a = 0, b = 0, y0, y1;
+    if (!kj_filas_que(t, c, &a, &b)) return;
+    bp_p_banda(a, b - a, m, k, &y0, &y1);
+    kj_lector *l[4] = {NULL, NULL, NULL, NULL};
+    bool hay = y1 > y0;
+    for (int i = 0; hay && i < n; i++) hay = (l[i] = kj_lector_abrir(t, (size_t)(c + i), y0)) != NULL;
+    uint64_t puestas[4] = {0};
+    for (int y = y0; hay && y < y1; y++) {
+        int32_t *v[4];
+        for (int i = 0; i < n; i++) v[i] = kj_lector_dar(l[i]);
+        uint8_t *o = juntas ? d->px + ((size_t)(t->c[0].y0 - d->plano[0].y0 + (uint32_t)y) * d->plano[0].w + (t->c[0].x0 - d->plano[0].x0)) * (size_t)n : NULL;
+        for (int x = 0; x < w && (mct || juntas); x += LOTE) {
+            uint16_t u[4][LOTE];
+            const uint16_t *const fila[4] = {u[0], u[1], u[2], u[3]};
+            const size_t son = (size_t)(w - x < LOTE ? w - x : LOTE);
+            if (mct) (t->a->cod[0].rev ? kj_rct : kj_ict)(v[0] + x, v[1] + x, v[2] + x, son);
+            for (int i = 0; juntas && i < n; i++) kj_muestras(u[i], v[i] + x, son, t->c[i].fijo, 8);
+            if (juntas) kj_octetos(o + (size_t)x * (size_t)n, fila, n, son);
+        }
+        for (int i = 0; i < n; i++) puestas[i] += juntas ? (uint64_t)w : kj_poner_fila(t, c + i, y, v[i]);
+    }
+    for (int i = 0; i < n; i++) {
+        kj_lector_soltar(l[i]);
+        if (!d->px || juntas) kj_hecho(t, c + i, puestas[i]);
+        for (int j = 0; d->px && !juntas && j < d->nk; j++)
+            if (d->canal[j] == c + i) kj_hecho(t, j, puestas[i]);
+    }
+}
+
+/* El trozo k de m de la tesela. */
+static void kj_acabar(const kj_tesela *t, int k, int m) {
+    const bool mct = kj_con_mct(t);
+    if (kj_juntas(t)) {
+        kj_acabar_filas(t, 0, t->d->nk, mct, true, k, m);
         return;
     }
-    if (rev) {
-        kj_53_par_fila(b, nb, a, na, !p, 0);
-        kj_53_impar_fila(a, na, b, nb, p, 0);
-    } else {
-        for (int j = 0; j < nb; j++) b[j] = kj_por(b[j], KJ_K);
-        for (int j = 0; j < na; j++) a[j] = kj_por(a[j], KJ_K1);
-        kj_97_fila(b, nb, a, na, !p, KJ_DELTA);
-        kj_97_fila(a, na, b, nb, p, KJ_GAMMA);
-        kj_97_fila(b, nb, a, na, !p, KJ_BETA);
-        kj_97_fila(a, na, b, nb, p, KJ_ALFA);
-    }
-    const int32_t *x = p ? a : b, *y = p ? b : a;
-    const int ny = p ? nb : na;
-    for (int j = 0; j < ny; j++) {
-        o[2 * j] = x[j];
-        o[2 * j + 1] = y[j];
-    }
-    if ((nb + na) & 1) o[2 * ny] = x[ny];
+    if (mct) kj_acabar_filas(t, 0, 3, true, false, k, m);
+    for (int c = mct ? 3 : 0; c < t->d->nc; c++)
+        if (t->c[c].coef) kj_acabar_filas(t, c, 1, false, false, k, m);
 }
 
-/* Síntesis de n filas (las de índice par, contando desde p, son las bajas) de KJ_COLS columnas. */
-static void kj_sintesis_cols(int32_t *t, int n, int p, bool rev) {
-    if (n == 1) {
-        for (int j = 0; p && j < KJ_COLS; j++) t[j] /= 2;
-    } else if (rev) {
-        kj_53_par_cols(t, n, p, 0);
-        kj_53_impar_cols(t, n, 1 - p, 0);
-    } else {
-        for (int i = 0; i < n; i++, t += KJ_COLS) {
-            const int32_t c = ((i + p) & 1) ? KJ_K1 : KJ_K;
-            for (int j = 0; j < KJ_COLS; j++) t[j] = kj_por(t[j], c);
-        }
-        t -= (size_t)n * KJ_COLS;
-        kj_97_cols(t, n, p, KJ_DELTA);
-        kj_97_cols(t, n, 1 - p, KJ_GAMMA);
-        kj_97_cols(t, n, p, KJ_BETA);
-        kj_97_cols(t, n, 1 - p, KJ_ALFA);
-    }
-}
-
-static void kj_tarea_dwt(kj_faena *f, size_t ic, kj_t1 *sin_uso) {
+static void kj_tarea_acabar(kj_faena *f, size_t i, kj_t1 *sin_uso) {
     (void)sin_uso;
-    kj_tesela *t = f->t;
-    kj_tcomp *c = &t->c[ic];
-    if (!c->coef || c->niveles == 0) return;
-    const bool rev = t->a->cod[ic].rev;
-    const size_t lado = c->w > c->h ? c->w : c->h;
-    int32_t *tmp = (int32_t *)malloc((lado + 1) * KJ_COLS * sizeof(int32_t));
-    if (!tmp) return;
-    for (int r = 1; r <= c->niveles; r++) {
-        const int w = (int)(c->r[r].x1 - c->r[r].x0), h = (int)(c->r[r].y1 - c->r[r].y0);
-        const int lw = (int)(c->r[r - 1].x1 - c->r[r - 1].x0), lh = (int)(c->r[r - 1].y1 - c->r[r - 1].y0);
-        const int px = c->r[r].x0 & 1, py = c->r[r].y0 & 1;
-        if (w == 0 || h == 0) continue;
-        /* De lo que sale solo hacen falta las columnas [ax, bx) y las filas [ay, by). */
-        const int baja = c->niveles - r;
-        int64_t ax = 0, bx = w, ay = 0, by = h;
-        if (!c->faltan) {
-            ax = kj_desde(t->d->plano[ic].rx0, baja) - c->r[r].x0;
-            bx = kj_hasta(t->d->plano[ic].rx1, baja) - c->r[r].x0;
-            ay = kj_desde(t->d->plano[ic].ry0, baja) - c->r[r].y0;
-            by = kj_hasta(t->d->plano[ic].ry1, baja) - c->r[r].y0;
-        }
-        for (int y = 0; y < h; y++) {
-            const int64_t sale = y < lh ? 2 * (int64_t)y + py : 2 * ((int64_t)y - lh) + 1 - py;
-            if (sale < ay - 4 || sale >= by + 4) continue;
-            int32_t *a = c->coef + (size_t)y * c->w;
-            kj_sintesis_fila(tmp, a, lw, a + lw, w - lw, px, rev);
-            memcpy(a, tmp, (size_t)w * sizeof(int32_t));
-        }
-        for (int x = ax > 0 ? (int)(ax < w ? ax : w) & ~(KJ_COLS - 1) : 0; x < w && x < bx; x += KJ_COLS) {
-            const size_t n = (size_t)(w - x < KJ_COLS ? w - x : KJ_COLS) * sizeof(int32_t);
-            if (n < KJ_COLS * sizeof(int32_t)) memset(tmp, 0, (size_t)h * KJ_COLS * sizeof(int32_t));
-            for (int i = 0; i < h; i++) {
-                const int j = i < lh ? 2 * i + py : 2 * (i - lh) + 1 - py;
-                memcpy(tmp + (size_t)j * KJ_COLS, c->coef + (size_t)i * c->w + x, n);
-            }
-            kj_sintesis_cols(tmp, h, py, rev);
-            for (int i = 0; i < h; i++) memcpy(c->coef + (size_t)i * c->w + x, tmp + (size_t)i * KJ_COLS, n);
-        }
-    }
-    free(tmp);
+    kj_acabar(f->t, (int)i, f->trozos);
 }
 
-/* ==================== Una tesela entera ==================== */
-
-/* Las transformadas de componentes (anexo G) sobre las tres primeras. */
-static void kj_mct(kj_tesela *t) {
-    kj_tcomp *c = t->c;
-    if (!c[0].coef || !c[1].coef || !c[2].coef || c[1].w != c[0].w || c[2].w != c[0].w || c[1].h != c[0].h ||
-        c[2].h != c[0].h || c[1].fijo != c[0].fijo || c[2].fijo != c[0].fijo)
-        return;
-    const size_t n = (size_t)c[0].w * c[0].h;
-    int32_t *restrict a = c[0].coef, *restrict b = c[1].coef, *restrict e = c[2].coef;
-    if (t->a->cod[0].rev) {
-        for (size_t i = 0; i < n; i++) {
-            const int32_t g = kj_menos(a[i], kj_mas(b[i], e[i]) >> 2);
-            a[i] = kj_mas(e[i], g);
-            e[i] = kj_mas(b[i], g);
-            b[i] = g;
-        }
-    } else {
-        for (size_t i = 0; i < n; i++) {
-            const int32_t y = a[i], cb = b[i], cr = e[i];
-            a[i] = kj_mas(y, kj_por(cr, 91881));                                     /* 1,402 */
-            b[i] = kj_menos(kj_menos(y, kj_por(cb, 22554)), kj_por(cr, 46802));      /* 0,344136 y 0,714136 */
-            e[i] = kj_mas(y, kj_por(cb, 116130));                                    /* 1,772 */
-        }
+/* De los coeficientes de la tesela a la imagen, por trozos de filas. Cada uno empieza unas filas antes: con pocas, no compensa. */
+static void kj_sintetizar(kj_tesela *t, kj_faena *f, int hilos) {
+    int64_t suma = 0;
+    int filas = 0;
+    for (int c = 0; c < t->d->nc; c++) {
+        int y0, y1;
+        if (!kj_filas_que(t, c, &y0, &y1)) continue;
+        suma += (int64_t)t->c[c].w * (y1 - y0);
+        if (y1 - y0 > filas) filas = y1 - y0;
     }
-}
-
-/* Redondea, suma el nivel de continua y deja la componente en su plano. */
-static void kj_a_plano(kj_dec *d, const kj_tcomp *tc, int c) {
-    const int prec = d->c[c].prec, baja = prec > 16 ? prec - 16 : 0, f = tc->fijo, falta = tc->faltan;
-    const int64_t medio = (int64_t)1 << (prec - 1), max = ((int64_t)1 << prec) - 1, redondeo = f ? (int64_t)1 << (f - 1) : 0;
-    const uint32_t px = d->plano[c].x0, py = d->plano[c].y0, pw = d->plano[c].w, ph = d->plano[c].h;
-    for (uint32_t y = 0; y < tc->h; y++) {
-        const uint32_t ay = tc->y0 + y;
-        if (falta && (ay & ((1u << falta) - 1u))) continue; /* más resolución de la pedida: se toma una de cada 2^falta */
-        const uint32_t oy = (ay >> falta) - py;
-        if (oy >= ph || (int64_t)(ay >> falta) < d->plano[c].ry0 - 2 || (int64_t)(ay >> falta) > d->plano[c].ry1 + 2) continue;
-        const int32_t *a = tc->coef + (size_t)y * tc->w;
-        uint16_t *o = d->plano[c].v + (size_t)oy * pw;
-        if (!falta && tc->x0 >= px && tc->x0 - px + tc->w <= pw) {
-            o += tc->x0 - px;
-            for (uint32_t x = 0; x < tc->w; x++) {
-                int64_t v = (((int64_t)a[x] + redondeo) >> f) + medio;
-                v = v < 0 ? 0 : v > max ? max : v;
-                o[x] = (uint16_t)(v >> baja);
-            }
-            continue;
-        }
-        for (uint32_t x = 0; x < tc->w; x++) {
-            const uint32_t ax = tc->x0 + x, ox = (ax >> falta) - px;
-            if ((ax & ((1u << falta) - 1u)) || ox >= pw) continue;
-            int64_t v = (((int64_t)a[x] + redondeo) >> f) + medio;
-            v = v < 0 ? 0 : v > max ? max : v;
-            o[ox] = (uint16_t)(v >> baja);
-        }
-    }
+    f->hacer = kj_tarea_acabar;
+    f->trozos = hilos > 1 && suma >= KJ_HILOS_MIN ? 3 * hilos : 1;
+    if (f->trozos > filas / KJ_FILAS_MIN) f->trozos = filas / KJ_FILAS_MIN + 1;
+    f->n = (size_t)f->trozos;
+    kj_repartir(f, hilos, suma);
 }
 
 /* Los bloques con algo que descodificar y que hacen falta, mientras quede trabajo. Devuelve cuánto suman. */
@@ -1423,16 +1496,62 @@ static int64_t kj_elegir_bloques(kj_tesela *t) {
         if (!kj_gasta(t->d, k)) break;
         suma += k;
     }
+    for (int c = 0; c < t->d->nc; c++) {
+        kj_tcomp *tc = &t->c[c];
+        const int n = tc->g ? 3 * (tc->niveles + 1) : 0;
+        size_t son = 0;
+        for (int i = 0; i < n; i++) son += (size_t)kj_rejilla_ancho(&tc->g[i]) * kj_rejilla_alto(&tc->g[i]);
+        uint8_t *p = tc->hay = son ? (uint8_t *)calloc(son, 1) : NULL;
+        for (int i = 0; p && i < n; i++) {
+            tc->g[i].hay = p;
+            p += (size_t)kj_rejilla_ancho(&tc->g[i]) * kj_rejilla_alto(&tc->g[i]);
+        }
+    }
+    for (size_t i = 0; i < t->n_bloque; i++) {
+        const kj_bloque *q = t->bloque[i];
+        const kj_rejilla *g = q->banda->g;
+        const uint32_t x = ((g->x0 + q->x) >> g->xcb) - (g->x0 >> g->xcb), y = ((g->y0 + q->y) >> g->ycb) - (g->y0 >> g->ycb);
+        if (g->hay) g->hay[(size_t)y * kj_rejilla_ancho(g) + x] = 1;
+    }
     return suma;
 }
 
-/* Descodifica la tesela cuyas partes son parte[0..n). */
-static void kj_hacer_tesela(kj_dec *d, const kj_parte *parte, size_t n) {
-    kj_tesela *t = (kj_tesela *)calloc(1, sizeof(*t));
-    kj_param *a = (kj_param *)malloc(sizeof(*a));
-    kj_faena *f = (kj_faena *)malloc(sizeof(*f));
-    kj_buf datos = {0}, cabs = {0};
-    if (!t || !a || !f) goto fin;
+/* Una tesela con lo suyo, entre sus tres pasos: preparar, descodificar los bloques y acabar. */
+typedef struct kj_obra {
+    kj_tesela *t; /* NULL: no hay nada que hacer */
+    kj_param *a;
+    kj_buf datos, cabs;
+    int64_t suma; /* lo que pesan sus bloques */
+} kj_obra;
+
+/* false si algo no cupo en la cuota de memoria. */
+static bool kj_obra_soltar(kj_obra *o) {
+    bool cabe = true;
+    if (o->t) {
+        cabe = !o->t->mem.corta;
+        kj_soltar(&o->t->mem);
+        free(o->t->orden);
+        free(o->t->bloque);
+        for (int c = 0; o->t->d && c < o->t->d->nc; c++) {
+            free(o->t->c[c].hay);
+            free(o->t->c[c].g);
+        }
+    }
+    free(o->datos.p);
+    free(o->cabs.p);
+    free(o->a);
+    free(o->t);
+    *o = (kj_obra){0};
+    return cabe;
+}
+
+/* Lee los paquetes de la tesela cuyas partes son parte[0..n) y elige sus bloques. false si algo no cupo en la cuota de memoria;
+ * si no se puede hacer, o->t queda a NULL. */
+static bool kj_preparar(kj_obra *o, kj_dec *d, const kj_parte *parte, size_t n) {
+    *o = (kj_obra){.t = (kj_tesela *)calloc(1, sizeof(kj_tesela)), .a = (kj_param *)malloc(sizeof(kj_param))};
+    kj_tesela *const t = o->t;
+    kj_param *const a = o->a;
+    if (!t || !a) goto nada;
     *a = d->par;
     memset(a->coc, 0, sizeof(a->coc));
     memset(a->qcc, 0, sizeof(a->qcc));
@@ -1442,7 +1561,7 @@ static void kj_hacer_tesela(kj_dec *d, const kj_parte *parte, size_t n) {
     t->prog = -1;
     bool poc = false, aparte = d->ppm.n > 0;
     for (size_t i = 0; i < n; i++) {
-        if (aparte && !kj_buf_mas(&cabs, d->ppm.p + parte[i].ppm, parte[i].ppm_n)) goto fin;
+        if (aparte && !kj_buf_mas(&o->cabs, d->ppm.p + parte[i].ppm, parte[i].ppm_n)) goto nada;
         for (const uint8_t *p = parte[i].cab; parte[i].cab_fin - p >= 4;) {
             const size_t l = kj_be(p + 2, 2);
             if (p[1] == 0x5F && !poc) { /* el POC de la tesela sustituye al principal */
@@ -1451,20 +1570,20 @@ static void kj_hacer_tesela(kj_dec *d, const kj_parte *parte, size_t n) {
             }
             if (p[1] == 0x61) {
                 aparte = true;
-                if (l > 3 && !kj_buf_mas(&cabs, p + 5, l - 3)) goto fin;
+                if (l > 3 && !kj_buf_mas(&o->cabs, p + 5, l - 3)) goto nada;
             } else if (!kj_marcador(d, a, p[1], p + 4, l - 2)) {
-                goto fin;
+                goto nada;
             }
             p += 2 + l;
         }
-        if (n > 1 && !kj_buf_mas(&datos, parte[i].p, (size_t)(parte[i].fin - parte[i].p))) goto fin;
+        if (n > 1 && !kj_buf_mas(&o->datos, parte[i].p, (size_t)(parte[i].fin - parte[i].p))) goto nada;
     }
-    t->p = n > 1 ? datos.p : parte[0].p;
-    t->fin = n > 1 ? datos.p + datos.n : parte[0].fin;
-    static const uint8_t nada[1] = {0};
+    t->p = n > 1 ? o->datos.p : parte[0].p;
+    t->fin = n > 1 ? o->datos.p + o->datos.n : parte[0].fin;
+    static const uint8_t vacio[1] = {0};
     if (aparte) {
-        t->hp = cabs.p ? cabs.p : nada;
-        t->hfin = t->hp + cabs.n;
+        t->hp = o->cabs.p ? o->cabs.p : vacio;
+        t->hfin = t->hp + o->cabs.n;
     }
     const uint32_t tx = parte[0].tesela % d->n_tx, ty = parte[0].tesela / d->n_tx;
     const uint64_t x0 = d->tx0 + (uint64_t)tx * d->tw, y0 = d->ty0 + (uint64_t)ty * d->th;
@@ -1472,8 +1591,9 @@ static void kj_hacer_tesela(kj_dec *d, const kj_parte *parte, size_t n) {
     const uint32_t ay0 = y0 > d->y0 ? (uint32_t)y0 : d->y0, ay1 = y0 + d->th < d->y1 ? (uint32_t)(y0 + d->th) : d->y1;
     t->x0 = ax0;
     t->y0 = ay0;
+    t->cual = parte[0].tesela;
     for (int c = 0; c < d->nc; c++)
-        if (!kj_componente(t, c, ax0, ay0, ax1, ay1)) goto fin;
+        if (!kj_componente(t, c, ax0, ay0, ax1, ay1)) goto nada;
 
     if (a->n_poc == 0) {
         kj_progresion(t, &(kj_poc){0, KJ_MAX_COMP, a->capas, 0, 33, a->prog});
@@ -1481,32 +1601,29 @@ static void kj_hacer_tesela(kj_dec *d, const kj_parte *parte, size_t n) {
         for (int i = 0; i < a->n_poc; i++)
             if (!kj_progresion(t, &a->poc[i])) break;
     }
-    f->t = t;
-    kj_hacer_tablas(&f->tab);
-    const int64_t suma = kj_elegir_bloques(t);
-    f->hacer = kj_tarea_bloque;
-    f->n = t->n_bloque;
-    if (f->n) kj_repartir(f, d->hilos, suma);
-    int64_t area = 0;
-    for (int c = 0; c < d->nc; c++)
-        if (t->c[c].coef) area += (int64_t)t->c[c].w * t->c[c].h;
-    f->hacer = kj_tarea_dwt;
-    f->n = (size_t)d->nc;
-    kj_repartir(f, d->hilos, area * 4);
-    if (a->mct && d->nc >= 3) kj_mct(t);
-    for (int c = 0; c < d->nc; c++)
-        if (t->c[c].coef) kj_a_plano(d, &t->c[c], c);
-fin:
-    if (t) {
-        kj_soltar(&t->mem);
-        free(t->orden);
-        free(t->bloque);
+    o->suma = kj_elegir_bloques(t);
+    if (d->lote && d->trabajo <= 0) goto nada; /* se va a repetir todo */
+    return !t->mem.corta;
+nada:
+    return kj_obra_soltar(o);
+}
+
+/* Descodifica la tesela cuyas partes son parte[0..n). false si algo no cupo en la cuota de memoria. */
+static bool kj_hacer_tesela(kj_dec *d, const kj_parte *parte, size_t n) {
+    kj_obra o;
+    const bool cabe = kj_preparar(&o, d, parte, n);
+    kj_faena *f = o.t ? (kj_faena *)malloc(sizeof(*f)) : NULL;
+    if (f) {
+        f->t = o.t;
+        kj_hacer_tablas(&f->tab);
+        f->hacer = kj_tarea_bloque;
+        f->n = o.t->n_bloque;
+        if (f->n) kj_repartir(f, d->hilos, o.suma);
+        kj_sintetizar(o.t, f, d->hilos < KJ_HILOS_MAX ? d->hilos : KJ_HILOS_MAX);
     }
-    free(datos.p);
-    free(cabs.p);
     free(f);
-    free(a);
-    free(t);
+    kj_obra_soltar(&o);
+    return cabe;
 }
 
 static int kj_cmp_parte(const void *u, const void *v) {
@@ -1515,23 +1632,246 @@ static int kj_cmp_parte(const void *u, const void *v) {
     return a->orden < b->orden ? -1 : a->orden > b->orden;
 }
 
+/* Lo que no traiga el flujo queda a media escala, como unos coeficientes a cero. */
+typedef struct kj_medio { uint16_t *v, medio; uint8_t *px; uint32_t w, h; int m; } kj_medio;
+
+static void kj_medio_banda(void *ctx, int k) {
+    const kj_medio *q = (const kj_medio *)ctx;
+    int y0, y1;
+    bp_p_banda(0, (int)q->h, q->m, k, &y0, &y1);
+    if (q->px) memset(q->px + (size_t)y0 * q->w, 128, (size_t)(y1 - y0) * q->w);
+    for (size_t i = (size_t)y0 * q->w, n = (size_t)y1 * q->w; !q->px && i < n; i++) q->v[i] = q->medio;
+}
+
+/* En cuántas bandas de filas se reparten las muestras de h filas. */
+static int kj_bandas(const kj_dec *d, uint64_t muestras, uint32_t h) {
+    return muestras < 2u * (uint64_t)KJ_MUESTRAS_HILOS ? 1 : bp_p_trozos((int)h, d->hilos < KJ_HILOS_MAX ? d->hilos : KJ_HILOS_MAX);
+}
+
+static void kj_a_medio(kj_dec *d) {
+    if (d->px) {
+        kj_medio q = {NULL, 0, d->px, d->plano[d->canal[0]].w * (uint32_t)d->nk, d->plano[d->canal[0]].h, 1};
+        q.m = kj_bandas(d, (uint64_t)q.w * q.h, q.h);
+        kj_a_la_vez(kj_medio_banda, &q, q.m);
+        return;
+    }
+    for (int c = 0; c < d->nc; c++) {
+        if (!d->c[c].util) continue;
+        kj_medio q = {d->plano[c].v, (uint16_t)(1u << ((d->c[c].prec > 16 ? 16 : d->c[c].prec) - 1)), NULL, d->plano[c].w, d->plano[c].h, 1};
+        q.m = kj_bandas(d, (uint64_t)q.w * q.h, q.h);
+        kj_a_la_vez(kj_medio_banda, &q, q.m);
+    }
+}
+
+/* Lo corriente es que las teselas llenen los planos: llenarlos antes sería tocar toda su memoria dos veces. true si basta con
+ * mirar al final qué falta (kj_huecos): cuando de la imagen hacen falta todas las filas. */
+static bool kj_sin_medio(kj_dec *d) {
+    for (int c = 0; c < d->nc; c++)
+        if (d->c[c].util && (d->plano[c].ry0 > (int64_t)d->plano[c].y0 ||
+                             d->plano[c].ry1 < (int64_t)d->plano[c].y0 + d->plano[c].h)) return false;
+    const size_t n = kj_cuenta(d, (size_t)d->n_tx * d->n_ty, 0);
+    d->hechas = n <= (size_t)1 << 18 ? (uint64_t *)calloc(n, sizeof(*d->hechas)) : NULL;
+    return d->hechas != NULL;
+}
+
+/* A media escala, el sitio de cada tesela que no se ha escrito entero. */
+static void kj_huecos(kj_dec *d) {
+    if (!d->hechas) return;
+    for (uint32_t t = 0; t < d->n_tx * d->n_ty; t++) {
+        const uint64_t tx = d->tx0 + (uint64_t)(t % d->n_tx) * d->tw, ty = d->ty0 + (uint64_t)(t / d->n_tx) * d->th;
+        const uint64_t x0 = tx > d->x0 ? tx : d->x0, x1 = tx + d->tw < d->x1 ? tx + d->tw : d->x1;
+        const uint64_t y0 = ty > d->y0 ? ty : d->y0, y1 = ty + d->th < d->y1 ? ty + d->th : d->y1;
+        for (int i = 0; i < (d->px ? d->nk : d->nc); i++) {
+            const int c = d->px ? d->canal[i] : i;
+            if (!d->c[c].util) continue;
+            const uint32_t dx = d->c[c].dx, dy = d->c[c].dy, px = d->plano[c].x0, py = d->plano[c].y0;
+            const uint32_t a = kj_techo2(kj_techo_div(x0, dx), d->red) - px, b = kj_techo2(kj_techo_div(x1, dx), d->red) - px;
+            const uint32_t e = kj_techo2(kj_techo_div(y0, dy), d->red) - py, h = kj_techo2(kj_techo_div(y1, dy), d->red) - py;
+            if (d->hechas[kj_cuenta(d, t, i)] == (uint64_t)(h - e) * (b - a)) continue;
+            const uint16_t medio = (uint16_t)(1u << ((d->c[c].prec > 16 ? 16 : d->c[c].prec) - 1));
+            for (size_t y = e; y < h; y++)
+                for (size_t x = a; x < b; x++) {
+                    const size_t o = y * d->plano[c].w + x;
+                    if (d->px) d->px[o * (size_t)d->nk + (size_t)i] = 128;
+                    else d->plano[c].v[o] = medio;
+                }
+        }
+    }
+    free(d->hechas);
+    d->hechas = NULL;
+}
+
+/* Varias teselas a la vez, una por hilo: cada una escribe en su rectángulo de los planos y no depende de las demás. Lo
+ * único común son los topes. Cada hilo tiene una parte del trabajo y de la memoria; si todas las teselas caben y la suma
+ * del trabajo también, en serie habrían salido igual. Si no, se repiten en serie, que es lo que dice dónde se corta. */
+typedef struct kj_lote {
+    kj_dec *d;
+    const size_t *desde; /* la primera parte de cada tesela, y el total */
+    size_t n, sig;
+    int64_t gastado;
+    int hilos;
+    bool no;
+} kj_lote;
+
+static void kj_lote_hilo(void *ctx, int sin_uso) {
+    (void)sin_uso;
+    kj_lote *l = (kj_lote *)ctx;
+    kj_dec *d = (kj_dec *)malloc(sizeof(*d));
+    if (!d) { /* sin memoria: las teselas las hacen los demás, o la vuelta en serie */
+        __atomic_store_n(&l->no, true, __ATOMIC_RELAXED);
+        return;
+    }
+    *d = *l->d;
+    const int64_t tope = d->trabajo / l->hilos;
+    d->hilos = 1;
+    d->lote = true;
+    d->mem.t = NULL;
+    d->mem.queda /= (size_t)l->hilos;
+    while (!__atomic_load_n(&l->no, __ATOMIC_RELAXED)) {
+        const size_t i = __atomic_fetch_add(&l->sig, 1, __ATOMIC_RELAXED);
+        if (i >= l->n) break;
+        d->trabajo = tope;
+        const bool cabe = kj_gasta(d, 4096) && kj_hacer_tesela(d, l->d->parte + l->desde[i], l->desde[i + 1] - l->desde[i]);
+        const int64_t suma = __atomic_add_fetch(&l->gastado, tope - d->trabajo, __ATOMIC_RELAXED);
+        if (!cabe || d->trabajo <= 0 || suma >= l->d->trabajo) __atomic_store_n(&l->no, true, __ATOMIC_RELAXED);
+    }
+    free(d);
+}
+
+/* Pocas teselas: no dan para una por hilo, y una detrás de otra los hilos se juntarían varias veces en cada una. Van por fases: se
+ * preparan todas; los bloques de todas, en una sola cola; y las componentes de todas, con el último de cada tesela llevándola a los
+ * planos. Los topes, como en kj_lote. Tras la primera fase ya se sabe si caben, y no se ha escrito en los planos. */
+typedef struct kj_fases {
+    kj_dec *d;
+    const size_t *desde;
+    size_t n;
+    kj_dec *copia;     /* de cada tesela, con su parte de los topes */
+    kj_obra *obra;
+    kj_faena f;
+    kj_bloque **cola;  /* los de todas */
+    int *faltan;       /* componentes por sintetizar de cada tesela */
+    int64_t gastado;
+    bool no;
+} kj_fases;
+
+static void kj_fase_preparar(void *ctx, int k) {
+    kj_fases *l = (kj_fases *)ctx;
+    kj_dec *d = &l->copia[k];
+    *d = *l->d;
+    const int64_t tope = d->trabajo / (int64_t)l->n;
+    d->hilos = 1;
+    d->lote = true;
+    d->mem.t = NULL;
+    d->mem.queda /= l->n;
+    d->trabajo = tope;
+    const bool cabe = kj_gasta(d, 4096) && kj_preparar(&l->obra[k], d, l->d->parte + l->desde[k], l->desde[k + 1] - l->desde[k]);
+    const int64_t suma = __atomic_add_fetch(&l->gastado, tope - d->trabajo, __ATOMIC_RELAXED);
+    if (!cabe || d->trabajo <= 0 || suma >= l->d->trabajo) __atomic_store_n(&l->no, true, __ATOMIC_RELAXED);
+}
+
+static void kj_fase_bloque(kj_faena *f, size_t i, kj_t1 *t) { kj_bloque_descodificar(t, f->cola[i]); }
+
+enum { KJ_FASE_TROZOS = 2 }; /* en los que se acaba cada tesela */
+static void kj_fase_acabar(void *ctx, int k) {
+    kj_fases *l = (kj_fases *)ctx;
+    kj_obra *o = &l->obra[k / KJ_FASE_TROZOS];
+    if (!o->t) return;
+    kj_acabar(o->t, k % KJ_FASE_TROZOS, KJ_FASE_TROZOS);
+    if (__atomic_sub_fetch(&l->faltan[k / KJ_FASE_TROZOS], 1, __ATOMIC_ACQ_REL) == 0) kj_obra_soltar(o);
+}
+
+/* true si ha hecho las n teselas; si no, no ha tocado nada. */
+static bool kj_por_fases(kj_dec *d, const size_t *desde, size_t n, int hilos) {
+    kj_fases *l = (kj_fases *)calloc(1, sizeof(*l));
+    if (!l) return false;
+    *l = (kj_fases){.d = d, .desde = desde, .n = n, .copia = (kj_dec *)malloc(n * sizeof(kj_dec)),
+                    .obra = (kj_obra *)calloc(n, sizeof(kj_obra)), .faltan = (int *)malloc(n * sizeof(int))};
+    bool hecho = l->copia && l->obra && l->faltan;
+    if (hecho) {
+        bp_p_repartir(kj_fase_preparar, l, (int)n, hilos);
+        size_t bloques = 0;
+        for (size_t i = 0; i < n; i++) {
+            l->faltan[i] = KJ_FASE_TROZOS;
+            bloques += l->obra[i].t ? l->obra[i].t->n_bloque : 0;
+        }
+        l->cola = l->no ? NULL : (kj_bloque **)malloc((bloques + 1) * sizeof(*l->cola));
+        hecho = l->cola != NULL;
+        for (size_t i = 0, k = 0; hecho && i < n; i++) {
+            const kj_tesela *t = l->obra[i].t;
+            if (!t || !t->n_bloque) continue;
+            memcpy(l->cola + k, t->bloque, t->n_bloque * sizeof(*l->cola));
+            k += t->n_bloque;
+        }
+        if (hecho) {
+            kj_hacer_tablas(&l->f.tab);
+            l->f.hacer = kj_fase_bloque;
+            l->f.cola = l->cola;
+            l->f.n = bloques;
+            if (bloques) kj_repartir(&l->f, hilos, KJ_HILOS_MIN);
+            bp_p_repartir(kj_fase_acabar, l, (int)n * KJ_FASE_TROZOS, hilos);
+            d->trabajo -= l->gastado;
+        }
+        for (size_t i = 0; i < n; i++) kj_obra_soltar(&l->obra[i]);
+    }
+    free(l->copia);
+    free(l->obra);
+    free(l->faltan);
+    free(l->cola);
+    free(l);
+    return hecho;
+}
+
+/* true si ha hecho las n teselas. */
+static bool kj_hacer_lote(kj_dec *d, const size_t *desde, size_t n, int64_t muestras) {
+    int hilos = d->hilos < KJ_HILOS_MAX ? d->hilos : KJ_HILOS_MAX;
+    if (hilos < 2 || n < 2 || muestras < KJ_MUESTRAS_HILOS) return false;
+    if (n <= 2 * (size_t)hilos && n * (size_t)d->nc >= (size_t)hilos && kj_por_fases(d, desde, n, hilos)) return true;
+    /* Pocas teselas y grandes: rinde más repartir cada una por dentro. */
+    if (n < (size_t)hilos && muestras / (int64_t)n >= KJ_MUESTRAS_HILOS) return false;
+    if ((size_t)hilos > n) hilos = (int)n;
+    kj_lote l = {.d = d, .desde = desde, .n = n, .hilos = hilos};
+    kj_a_la_vez(kj_lote_hilo, &l, hilos);
+    if (l.no) {
+        free(d->hechas);
+        d->hechas = NULL;
+        kj_a_medio(d);
+        return false;
+    }
+    d->trabajo -= l.gastado;
+    return true;
+}
+
 /* Reserva los planos y descodifica las teselas. */
 static bool kj_teselas(kj_dec *d) {
     qsort(d->parte, d->n_parte, sizeof(*d->parte), kj_cmp_parte);
+    int64_t muestras = 0;
     for (int c = 0; c < d->nc; c++) {
         if (!d->c[c].util) continue;
         const size_t n = (size_t)d->plano[c].w * d->plano[c].h;
         if (n == 0 || !kj_gasta(d, (int64_t)n)) return false;
-        d->plano[c].v = (uint16_t *)kj_pedir(&d->mem, n, sizeof(uint16_t));
-        if (!d->plano[c].v) return false;
-        /* Lo que no traiga el flujo queda a media escala, como unos coeficientes a cero. */
-        const uint16_t medio = (uint16_t)(1u << ((d->c[c].prec > 16 ? 16 : d->c[c].prec) - 1));
-        for (size_t i = 0; i < n; i++) d->plano[c].v[i] = medio;
+        if (d->px && 2u * n > 65536u) { /* no hace falta, pero cuenta: una imagen no puede caber o no según cómo se haga */
+            const size_t k = (2u * n + 15u) & ~(size_t)15u;
+            if (n > d->mem.queda / 2u || k > d->mem.queda) return false;
+            d->mem.queda -= k;
+        } else {
+            d->plano[c].v = (uint16_t *)kj_pedir(&d->mem, n, sizeof(uint16_t));
+            if (!d->plano[c].v) return false;
+        }
+        muestras += (int64_t)n;
     }
-    for (size_t i = 0, j; i < d->n_parte && kj_gasta(d, 4096); i = j) {
-        for (j = i + 1; j < d->n_parte && d->parte[j].tesela == d->parte[i].tesela;) j++;
-        kj_hacer_tesela(d, d->parte + i, j - i);
+    if (!d->n_parte || !kj_sin_medio(d)) kj_a_medio(d);
+    size_t *desde = d->n_parte ? (size_t *)malloc((d->n_parte + 1) * sizeof(*desde)) : NULL, n = 0;
+    if (!desde) {
+        kj_huecos(d);
+        return d->n_parte == 0;
     }
+    for (size_t i = 0; i < d->n_parte; i++)
+        if (i == 0 || d->parte[i].tesela != d->parte[i - 1].tesela) desde[n++] = i;
+    desde[n] = d->n_parte;
+    if (!kj_hacer_lote(d, desde, n, muestras))
+        for (size_t i = 0; i < n && kj_gasta(d, 4096); i++) (void)kj_hacer_tesela(d, d->parte + desde[i], desde[i + 1] - desde[i]);
+    kj_huecos(d);
+    free(desde);
     return true;
 }
 
@@ -1640,6 +1980,43 @@ static void kj_sycc(uint8_t *p, size_t n) {
         p[1] = kj_u8(y - ((22554 * cb + 46802 * cr + 32768) >> 16));
         p[2] = kj_u8(y + ((116130 * cb + 32768) >> 16));
     }
+}
+
+/* De los planos a los octetos que salen, por bandas de filas. */
+typedef struct kj_salida {
+    const kj_dec *d;
+    const uint8_t *luts;
+    const uint32_t *cols;
+    const int *comp; /* la componente de cada canal */
+    uint8_t *px, *alfa;
+    uint32_t w, h;
+    int n_sal, nk, m;
+    bool sycc;
+} kj_salida;
+
+static void kj_sycc_banda(void *ctx, int k) {
+    const kj_salida *s = (const kj_salida *)ctx;
+    int y0, y1;
+    bp_p_banda(0, (int)s->h, s->m, k, &y0, &y1);
+    kj_sycc(s->px + (size_t)y0 * s->w * 3u, (size_t)(y1 - y0) * s->w);
+}
+
+static void kj_salida_banda(void *ctx, int k) {
+    const kj_salida *s = (const kj_salida *)ctx;
+    int y0, y1;
+    bp_p_banda(0, (int)s->h, s->m, k, &y0, &y1);
+    for (int i = 0; i < s->n_sal; i++) {
+        const int c = s->comp[i];
+        const uint32_t pw = s->d->plano[c].w, ph = s->d->plano[c].h, *cols = s->cols + (size_t)i * s->w;
+        const uint8_t *lut = s->luts + (size_t)i * 65536u;
+        const size_t salto = i < s->nk ? (size_t)s->nk : 1u;
+        uint8_t *o = (i < s->nk ? s->px + i : s->alfa) + (size_t)y0 * s->w * salto;
+        for (int y = y0; y < y1; y++) {
+            const uint16_t *f = s->d->plano[c].v + (size_t)((uint64_t)y * ph / s->h) * pw;
+            for (uint32_t x = 0; x < s->w; x++, o += salto) *o = lut[f[cols[x]]];
+        }
+    }
+    if (s->sycc) kj_sycc(s->px + (size_t)y0 * s->w * 3u, (size_t)(y1 - y0) * s->w);
 }
 
 /* Reduce la imagen mientras siga teniendo al menos min_w x min_h muestras o hasta que quepa en la cuota de memoria, y
@@ -1758,7 +2135,7 @@ bool kripta_jpx(const uint8_t *datos, size_t n, const kripta_jpx_op *op, int64_t
     if (nk < 1) goto fin;
     if (opaco < 0 && op->opacidad && nk < tope && color[nk] >= 0 && mayor == nk + 1) opaco = color[nk]; /* sin cdef: la que sobra */
     if (!op->opacidad) opaco = -1;
-    int can[KJ_MAX_COMP + 1], n_sal = nk;
+    int can[KJ_MAX_COMP + 1], comp_sal[KJ_MAX_COMP + 1], n_sal = nk;
     for (int i = 0; i < nk; i++) {
         if (color[i] < 0) goto fin;
         can[i] = color[i];
@@ -1769,8 +2146,6 @@ bool kripta_jpx(const uint8_t *datos, size_t n, const kripta_jpx_op *op, int64_t
         d->c[0].util = d->c[1].util = d->c[2].util = true;
 
     if (!kj_medidas(d, op, op->indices || paleta, n_sal)) goto fin;
-    if (!kj_teselas(d)) goto fin;
-
     uint32_t w = 0, h = 0;
     for (int i = 0; i < n_sal; i++) {
         const int c = comp[can[i]];
@@ -1778,6 +2153,21 @@ bool kripta_jpx(const uint8_t *datos, size_t n, const kripta_jpx_op *op, int64_t
         if (d->plano[c].h > h) h = d->plano[c].h;
     }
     const size_t np = (size_t)w * h;
+    bool directa = !paleta && n_sal == nk && (nk == 1 || nk == 3 || nk == 4);
+    for (int i = 0; directa && i < nk; i++) {
+        d->canal[i] = comp[can[i]];
+        directa = d->c[d->canal[i]].prec == 8 && d->plano[d->canal[i]].w == w && d->plano[d->canal[i]].h == h;
+    }
+    if (directa) {
+        d->nk = nk;
+        d->px = px = (uint8_t *)malloc(np * (size_t)nk);
+        if (!px || !kj_teselas(d)) goto fin;
+        kj_salida s = {.px = px, .w = w, .h = h, .m = 1};
+        s.m = kj_bandas(d, (uint64_t)np * 3u, h);
+        if (j.cs == 18 && nk == 3) kj_a_la_vez(kj_sycc_banda, &s, s.m);
+        goto bien;
+    }
+    if (!kj_teselas(d)) goto fin;
     luts = (uint8_t *)malloc((size_t)n_sal * 65536u);
     cols = (uint32_t *)malloc((size_t)n_sal * w * sizeof(*cols));
     px = (uint8_t *)malloc(np * (size_t)nk);
@@ -1793,14 +2183,12 @@ bool kripta_jpx(const uint8_t *datos, size_t n, const kripta_jpx_op *op, int64_t
             for (uint32_t v = 0; v < valores; v++) lut[v] = op->indices ? (uint8_t)(v < 255u ? v : 255u) : kj_a8(v, prec);
         }
         for (uint32_t x = 0; x < w; x++) cols[(size_t)i * w + x] = (uint32_t)((uint64_t)x * d->plano[c].w / w);
-        uint8_t *o = i < nk ? px + i : alfa;
-        const size_t salto = i < nk ? (size_t)nk : 1u;
-        for (uint32_t y = 0; y < h; y++) {
-            const uint16_t *f = d->plano[c].v + (size_t)((uint64_t)y * d->plano[c].h / h) * d->plano[c].w;
-            for (uint32_t x = 0; x < w; x++, o += salto) *o = lut[f[cols[(size_t)i * w + x]]];
-        }
+        comp_sal[i] = c;
     }
-    if (j.cs == 18 && nk == 3 && !paleta) kj_sycc(px, np);
+    kj_salida s = {d, luts, cols, comp_sal, px, alfa, w, h, n_sal, nk, 1, j.cs == 18 && nk == 3 && !paleta};
+    s.m = kj_bandas(d, (uint64_t)np * (uint64_t)n_sal, h);
+    kj_a_la_vez(kj_salida_banda, &s, s.m);
+bien:
     img->w = (int)w;
     img->h = (int)h;
     img->comps = nk;

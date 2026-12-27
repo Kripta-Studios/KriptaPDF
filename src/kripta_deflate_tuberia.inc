@@ -41,7 +41,9 @@
  *   que ya están escritos.
  *   Con parte en lugar de mapa8, cada parte llega entera en una llamada: su número (desde 0, sin huecos), su posición y
  *   sus bytes en dos tramos seguidos, a y b, que el llamador puede cambiar. Las partes se reparten en orden: cuando
- *   empieza una llamada, las de todas las partes anteriores han empezado o han acabado, así que puede esperarlas. */
+ *   empieza una llamada, las de todas las partes anteriores han empezado o han acabado, así que puede esperarlas.
+ *   Opcionales, una vez como mucho y con el cerrojo de la tubería (no pueden esperar): sin_zonas, cuando ya no queda entrada por
+ *   repartir; total, los bytes del flujo, en cuanto se saben y antes de entregar los últimos. */
 #ifndef BP_G60_FLUJO_INC
 #define BP_G60_FLUJO_INC
 
@@ -54,13 +56,15 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "kripta_x86.h"
+
 #if defined(__aarch64__) && !defined(__AVX2__)
 #define G60_NEON 1
 #include <arm_neon.h>
 #else
 #define G60_NEON 0
 #endif
-/* x86-64: SSE2 siempre; lo demás (SSSE3) solo tras __builtin_cpu_supports. */
+/* x86-64: SSE2 siempre; lo demás (SSSE3) solo tras bp_x86_v2(). */
 #if defined(__x86_64__)
 #define G60_X86 1
 #include <immintrin.h>
@@ -529,7 +533,7 @@ static inline void g60_copia_16(uint8_t *q, const uint8_t *fin, size_t db) {
     } while (q < fin);
 }
 #if G60_X86
-/* El mismo patrón con pshufb (SSSE3; quien llama lo comprueba con __builtin_cpu_supports). */
+/* El mismo patrón con pshufb (SSSE3; quien llama lo comprueba con bp_x86_v2()). */
 __attribute__((target("ssse3"))) static void g63_patron_ssse3(uint8_t *q, const uint8_t *fin, unsigned db) {
     const __m128i pat = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(const void *)(q - db)),
                                          _mm_loadu_si128((const __m128i *)(const void *)g63_perm[db]));
@@ -553,6 +557,10 @@ __attribute__((target("ssse3"))) static void g63_patron_ssse3(uint8_t *q, const 
 #undef G60_SIM
 #undef G60_N
 #include "kripta_deflate_fichas.inc"
+/* Con BMI2, los desplazamientos variables cuestan una instrucción y no tres, como en kripta_inflado.c. */
+BP_X86_VERSION(int, g60_nucleo8, (g60_inf *z, uint8_t **pout, uint8_t *lim, const uint8_t *base, uint64_t meta), (z, pout, lim, base, meta))
+BP_X86_VERSION(int, g60_nucleo16, (g60_inf *z, uint16_t **pout, uint16_t *lim, const uint16_t *base, uint64_t meta), (z, pout, lim, base, meta))
+BP_X86_VERSION(int, g60_leer_fichas, (g60_inf *z, g60_fichas *f, size_t lim), (z, f, lim))
 
 /* Sitúa el lector en un bit del flujo dentro de la entrada cargada (conserva fase y tablas). */
 static void g60_situar(g60_inf *z, const uint8_t *buf, size_t n, int64_t pos0, uint64_t bit, int parcial) {
@@ -786,6 +794,8 @@ typedef struct g60_cfg {
     uint8_t *(*hueco)(void *ctx, uint64_t pos, size_t *n); /* opcional, con puesto */
     int (*puesto)(void *ctx, uint64_t pos, size_t n);
     void (*fin_parte)(void *ctx, int hilo); /* opcional: tras cada parte, en el mismo hilo */
+    void (*sin_zonas)(void *ctx);
+    void (*total)(void *ctx, uint64_t n);
     void *ctx;
 } g60_cfg;
 
@@ -836,6 +846,7 @@ typedef struct g60_tub {
     size_t hist;
     uint64_t bits, salida;
     int fin_flujo;
+    int repartida;            /* ya se ha llamado a sin_zonas */
     int activos, error, fin;
     uint8_t *pieza[G60_MAX_HILOS];
 } g60_tub;
@@ -990,15 +1001,15 @@ static void g60_decodificar(g60_tub *t, g60_ranura *r) {
         int res, abandono = 0;
         for (;;) {
             if (t->cfg->fichas) {
-                res = g60_leer_fichas(z, &r->f, G60_SAL_TOPE);
+                res = BP_X86_FN(g60_leer_fichas)(z, &r->f, G60_SAL_TOPE);
                 o8 = r->f.sal;
             } else if (r->cambio) {
                 uint8_t *o = r->b8 + G60_VENT + o8;
-                res = g60_nucleo8(z, &o, r->b8 + G60_VENT + r->cap8, r->b8, meta);
+                res = BP_X86_FN(g60_nucleo8)(z, &o, r->b8 + G60_VENT + r->cap8, r->b8, meta);
                 o8 = (size_t)(o - (r->b8 + G60_VENT));
             } else {
                 uint16_t *o = r->b16 + G60_VENT + o16;
-                res = g60_nucleo16(z, &o, r->b16 + G60_VENT + r->cap16, r->b16, 0);
+                res = BP_X86_FN(g60_nucleo16)(z, &o, r->b16 + G60_VENT + r->cap16, r->b16, 0);
                 o16 = (size_t)(o - (r->b16 + G60_VENT));
             }
             if (res == G60_R_LLENO) {
@@ -1145,7 +1156,7 @@ static int g60_seguir(g60_tub *t, g60_ranura *s, uint64_t meta) {
     int res;
     for (;;) {
         uint8_t *o = s->b8 + G60_VENT + o8;
-        res = g60_nucleo8(z, &o, s->b8 + G60_VENT + s->cap8, s->b8 + G60_VENT - t->hist, meta);
+        res = BP_X86_FN(g60_nucleo8)(z, &o, s->b8 + G60_VENT + s->cap8, s->b8 + G60_VENT - t->hist, meta);
         o8 = (size_t)(o - (s->b8 + G60_VENT));
         if (res == G60_R_LLENO) {
             if (o8 >= G60_SAL_TOPE) break; /* entrega a mitad de bloque */
@@ -1342,10 +1353,26 @@ static int64_t g60_zona_plan(const g60_tub *t, unsigned k) {
 }
 #endif
 
+/* Dónde acaba la zona que empieza en pos, de z bytes. Las últimas son cada vez más cortas, un hilo-ésimo de lo que queda con
+ * 128 KiB como mínimo: así todos los hilos acaban a la vez, y no esperan a la de uno lento. */
+static int64_t g60_fin_zona(const g60_tub *t, int64_t pos, int64_t z) {
+    const int64_t queda = t->cfg->len - pos, parte = queda / t->hilos;
+    if (parte < z) z = parte > 128 * 1024 ? parte : z < 128 * 1024 ? z : 128 * 1024;
+    return z < queda ? pos + z : t->cfg->len;
+}
+
+/* Con el cerrojo. */
+static void g60_ver_zonas(g60_tub *t) {
+    if (t->repartida || (t->especular && !t->fin_flujo && t->plan_pos + 2048 < t->cfg->len)) return;
+    t->repartida = 1;
+    if (t->cfg->sin_zonas) t->cfg->sin_zonas(t->cfg->ctx);
+}
+
 static void g60_trabajar(g60_tub *t, int hilo) {
     const g60_cfg *cfg = t->cfg;
     pthread_mutex_lock(&t->m);
     for (;;) {
+        g60_ver_zonas(t);
         if (t->fin) break;
         if (!t->error) {
             if (!t->cosiendo && t->coser_pend && !t->fin_flujo) {
@@ -1353,6 +1380,7 @@ static void g60_trabajar(g60_tub *t, int hilo) {
                 t->cosiendo = 1;
                 t->activos++;
                 g60_coser(t);
+                if (t->fin_flujo && !t->error && cfg->total) cfg->total(cfg->ctx, t->salida);
                 t->activos--;
                 t->cosiendo = 0;
                 pthread_cond_broadcast(&t->c);
@@ -1379,13 +1407,13 @@ static void g60_trabajar(g60_tub *t, int hilo) {
                 r->k = t->plan_fin;
                 r->nominal = t->plan_pos;
 #if G60_X86
-                const int64_t zk = g60_zona_plan(t, r->k + 1u);
-                r->fin_zona = t->plan_pos + zk < cfg->len ? t->plan_pos + zk : cfg->len;
+                r->fin_zona = g60_fin_zona(t, t->plan_pos, g60_zona_plan(t, r->k + 1u));
 #else
-                r->fin_zona = t->plan_pos + (int64_t)t->zona < cfg->len ? t->plan_pos + (int64_t)t->zona : cfg->len;
+                r->fin_zona = g60_fin_zona(t, t->plan_pos, (int64_t)t->zona);
 #endif
                 if (cfg->len - r->fin_zona < 4096) r->fin_zona = cfg->len;
                 t->plan_pos = r->fin_zona;
+                g60_ver_zonas(t);
                 atomic_store(&r->ini, G60_INI_PEND);
                 t->plan[t->plan_fin++ % G60_RANURAS] = (int)(r - t->ran);
                 t->coser_pend = 1;

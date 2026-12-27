@@ -1,0 +1,119 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Prueba de las imágenes giradas o inclinadas sin reducir, que se pintan por filas desde una tabla de sus muestras (Kripta Studios).
+ * Cada una, girada un cuarto de vuelta, contra otra recta que ya trae las muestras giradas; inclinada una milmillonésima, contra la
+ * recta; e inclinada tres grados, con 1, 2 y 8 hilos, igual. RGB, de paleta y de gris con máscara de su medida, opacas y con alfa y
+ * modo de fusión, enteras y con la página cortada por una ventana. Y con 1, 2 y 4 bits por muestra, recta e inclinada, igual que la misma
+ * con 8. Sale con 0 si todo va bien. */
+#include "prueba.h"
+
+enum { LADO = 120, IW = 37, IH = 26, NT = 3, NL = 3 };
+typedef enum forma { RECTA, CASI, CUARTO, YA_GIRADA, INCLINADA, NF } forma;
+
+static uint8_t muestra(int tipo, int x, int y, int c) {
+    unsigned s = (unsigned)(x / 3 * 7919 + y / 2 * 104729 + c * 31 + tipo * 17 + 5) * 1103515245u + 12345u;
+    return tipo == 1 ? (uint8_t)((s >> 20) & 3u) : (uint8_t)(s >> 16);
+}
+
+/* Las muestras, de comps componentes, tal cual o con el cuarto de vuelta ya dado. */
+static size_t llenar(uint8_t *o, int tipo, int comps, bool girada) {
+    const int w = girada ? IH : IW, h = girada ? IW : IH;
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++)
+            for (int c = 0; c < comps; c++) o[(y * w + x) * comps + c] = girada ? muestra(tipo, IW - 1 - y, x, c) : muestra(tipo, x, y, c);
+    return (size_t)w * (size_t)h * (size_t)comps;
+}
+
+/* Una página por tipo de imagen y forma, y otra vez con alfa y Multiply. */
+static bp_doc *documento(pdf *p) {
+    static uint8_t d[IW * IH * 3];
+    static const char *const en[NF] = {
+        "91.3 0 0 67.9 9.37 14.21 cm", "91.3 0.000000001 0 67.9 9.37 14.21 cm", "0 91.3 -67.9 0 81.27 14.21 cm",
+        "67.9 0 0 91.3 13.37 14.21 cm", "91.174880 4.778277 -3.553609 67.806946 15.37 14.21 cm"};
+    pdf_arbol(p, NT * NF * 2, 3, 4);
+    for (int k = 0; k < NT * NF * 2; k++) {
+        const int tipo = k % NT, f = k / NT % NF;
+        const bool mezcla = k >= NT * NF, girada = f == YA_GIRADA;
+        pdf_objeto(p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] /Contents %d 0 R /Resources << /XObject << /I %d 0 R >>"
+                      " /ExtGState << /G << /ca 0.6 /BM /Multiply >> >> >> >>", LADO, LADO, 4 + 4 * k, 5 + 4 * k);
+        char c[200];
+        const int n = snprintf(c, sizeof(c), "0.8 0.9 1 rg 0 0 120 120 re f %s %s /I Do", mezcla ? "/G gs" : "", en[f]);
+        pdf_flujo(p, c, (size_t)n, "%s", "");
+        const size_t bytes = llenar(d, tipo, tipo == 0 ? 3 : 1, girada);
+        char mas[40] = "";
+        if (tipo == 2) snprintf(mas, sizeof(mas), "/SMask %d 0 R", 6 + 4 * k);
+        pdf_flujo(p, d, bytes, "/Type /XObject /Subtype /Image /Width %d /Height %d /BitsPerComponent 8 /Interpolate true /ColorSpace %s %s",
+                  girada ? IH : IW, girada ? IW : IH,
+                  tipo == 0 ? "/DeviceRGB" : tipo == 1 ? "[/Indexed /DeviceRGB 3 <10C04060209FF0E015803090>]" : "/DeviceGray", mas);
+        const size_t mascara = llenar(d, 3, 1, girada);
+        pdf_flujo(p, d, mascara, "/Type /XObject /Subtype /Image /Width %d /Height %d /BitsPerComponent 8 /Interpolate true"
+                  " /ColorSpace /DeviceGray", girada ? IH : IW, girada ? IW : IH);
+    }
+    pdf_acabar(p);
+    return pdf_abrir(p);
+}
+
+static void profundidades(void) {
+    enum { PW = 203, PH = 141, PL = 500, NB = 4, FORMAS = 3 };
+    static const int bits[NB] = {8, 4, 2, 1};
+    static const char *const en[FORMAS] = {"109.93 0 0 95.94 5 9 cm", "-109.93 0 0 95.94 115.2 -11.7 cm", "109.93 3.84 -3.35 95.94 7 9 cm"};
+    static uint8_t d[PW * PH], a[PL * PL * 4], b[PL * PL * 4];
+    pdf p = {0};
+    pdf_arbol(&p, NB * FORMAS, 3, 3);
+    for (int k = 0; k < NB * FORMAS; k++) {
+        const int bpc = bits[k % NB];
+        pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 120 120] /Contents %d 0 R /Resources << /XObject << /I %d 0 R >> >> >>",
+                   4 + 3 * k, 5 + 3 * k);
+        char c[200];
+        const int m = snprintf(c, sizeof(c), "0.8 0.9 1 rg 0 0 120 120 re f %s /I Do", en[k / NB]);
+        pdf_flujo(&p, c, (size_t)m, "%s", "");
+        const size_t fila = ((size_t)PW * (size_t)bpc + 7u) / 8u;
+        memset(d, 0, sizeof(d));
+        for (int y = 0; y < PH; y++)
+            for (int x = 0; x < PW; x++)
+                d[(size_t)y * fila + (size_t)x * (size_t)bpc / 8u] |= (uint8_t)((muestra(1, x, y, 0) & 1u) << (8 - bpc - x * bpc % 8));
+        pdf_flujo(&p, d, fila * PH, "/Type /XObject /Subtype /Image /Width %d /Height %d /BitsPerComponent %d /Interpolate true"
+                  " /ColorSpace [/Indexed /DeviceRGB 1 <10C040F0E015>]", PW, PH, bpc);
+    }
+    pdf_acabar(&p);
+    bp_doc *doc = pdf_abrir(&p);
+    for (int k = 0; k < NB * FORMAS; k++) {
+        for (int h = 1; h <= 8; h *= 8) {
+            dibujar(doc, k, PL, PL, h, k % NB || h > 1 ? b : a);
+            COMPROBAR((k % NB == 0 && h == 1) || memcmp(a, b, sizeof(a)) == 0, "de %d bits, forma %d, con %d hilos: no sale como la de 8",
+                      bits[k % NB], k / NB, h);
+        }
+    }
+    bp_close(doc);
+    pdf_liberar(&p);
+}
+
+int main(void) {
+    static uint8_t a[700 * 700 * 4], b[700 * 700 * 4];
+    static const int lado[NL] = {700, 120, 59};
+    pdf p = {0};
+    bp_doc *doc = documento(&p);
+    for (int k = 0; k < NT * NF * 2; k++) {
+        const int tipo = k % NT, f = k / NT % NF, base = k - f * NT;
+        for (int l = 0; l < NL; l++) {
+            const int w = lado[l];
+            const size_t n = (size_t)w * (size_t)w * 4u;
+            dibujar(doc, k, w, w, 1, a);
+            for (int h = 2; h <= 8; h *= 4) {
+                dibujar(doc, k, w, w, h, b);
+                COMPROBAR(memcmp(a, b, n) == 0, "página %d a %d px: con %d hilos sale otra cosa", k, w, h);
+            }
+            if (f != CASI && f != CUARTO) continue;
+            dibujar(doc, base + NT * (f == CASI ? RECTA : YA_GIRADA), w, w, 1, b);
+            int peor = 0;
+            for (size_t i = 0; i < n; i++) {
+                const int dif = abs((int)a[i] - (int)b[i]);
+                if (dif > peor) peor = dif;
+            }
+            COMPROBAR(peor <= 1, "imagen %d, %s, a %d px: a %d niveles de la recta", tipo, f == CASI ? "casi recta" : "un cuarto de vuelta", w, peor);
+        }
+    }
+    bp_close(doc);
+    pdf_liberar(&p);
+    profundidades();
+    return resultado("imagen_girada");
+}

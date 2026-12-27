@@ -16,16 +16,16 @@
 struct bp_bg1_patron {
     bp_pat_job base_job;
     int iy0, iy1;
+    bp_arena arena; /* la celda y su árbol */
 };
 
-int bp_bg1_patron_preparar(bp_doc *doc, bp_arena *arena, const bp_val *pat_stm, const float color[3],
-                           bp_mat page_ctm, bp_mat fill_ctm,
-                           double rx0, double ry0, double rx1, double ry1,
-                           const uint8_t *clip_mask, float alpha, bp_blend_mode bm,
-                           bp_surface *surf, int num_threads, bp_bg1_patron **out, int *oy0, int *oy1) {
-    *out = NULL;
-    (void)fill_ctm;
-    if (!doc || !arena || !pat_stm || !surf || !surf->rgba || surf->w <= 0 || surf->h <= 0) {
+static int bp_bg1_montar(bp_doc *doc, bp_bg1_patron *pj, const bp_val *pat_stm, const float color[3],
+                         bp_mat page_ctm,
+                         double rx0, double ry0, double rx1, double ry1,
+                         const uint8_t *clip_mask, float alpha, bp_blend_mode bm,
+                         bp_surface *surf, int num_threads) {
+    bp_arena *arena = &pj->arena;
+    if (!doc || !pat_stm || !surf || !surf->rgba || surf->w <= 0 || surf->h <= 0) {
         return 0;
     }
 
@@ -45,28 +45,20 @@ int bp_bg1_patron_preparar(bp_doc *doc, bp_arena *arena, const bp_val *pat_stm, 
     bp_pat_cache cache;
     memset(&cache, 0, sizeof(cache));
     bp_pat_node *root = bp_parse_pattern_node(doc, arena, pat_stm, color, &cache, 0);
-    if (cache.rechazado) return -1;
+    if (cache.rechazado) return -2;
     if (!root || !root->has_inv) return 0;
 
     bp_mat inv_page;
-    if (!bp_mat_invert(page_ctm, &inv_page)) return 0;
-
-    double scx = 0.5 * ((double)ix0 + (double)ix1);
-    double scy = 0.5 * ((double)iy0 + (double)iy1);
-    /* Map device -> page -> root pattern space in 2 steps to avoid translation cancellation */
-    double page_x, page_y;
-    bp_mat_apply(inv_page, scx, scy, &page_x, &page_y);
+    double scx, scy, rw, rh, page_x, page_y;
+    if (!bp_pat_ancla(page_ctm, ix0, iy0, ix1, iy1, &inv_page, &scx, &scy, &rw, &rh, &page_x, &page_y)) return 0;
     double ox, oy;
     bp_mat_apply(root->inv_matrix, page_x, page_y, &ox, &oy);
 
     bp_mat dev_to_pat = bp_mat_mul(inv_page, root->inv_matrix);
     double ux = dev_to_pat.a, uy = dev_to_pat.b;
     double vx = dev_to_pat.c, vy = dev_to_pat.d;
-    double rw = 0.5 * ((double)ix1 - (double)ix0);
-    double rh = 0.5 * ((double)iy1 - (double)iy0);
 
     const bp_pat_node *cur_pat = root;
-    const double pieza = bp_pa_pieza(root, ux, uy, vx, vy);
     double wx = bp_wrap_cell(ox, cur_pat->bx0, cur_pat->cell_x1, cur_pat->xstep, cur_pat->inv_xstep);
     double wy = bp_wrap_cell(oy, cur_pat->by0, cur_pat->cell_y1, cur_pat->ystep, cur_pat->inv_ystep);
 
@@ -149,8 +141,6 @@ int bp_bg1_patron_preparar(bp_doc *doc, bp_arena *arena, const bp_val *pat_stm, 
     bool exact_int_rect = (fabs(rx0 - (double)ix0) < 1e-6 && fabs(rx1 - (double)ix1) < 1e-6 &&
                            fabs(ry0 - (double)iy0) < 1e-6 && fabs(ry1 - (double)iy1) < 1e-6);
 
-    bp_bg1_patron *pj = (bp_bg1_patron *)malloc(sizeof(*pj));
-    if (!pj) return -1;
     bp_pat_job base_job;
     memset(&base_job, 0, sizeof(base_job));
     base_job.ix0 = ix0; base_job.ix1 = ix1;
@@ -160,7 +150,6 @@ int bp_bg1_patron_preparar(bp_doc *doc, bp_arena *arena, const bp_val *pat_stm, 
     base_job.solid_fill = solid_fill;
     memcpy(base_job.solid_rgb, solid_rgb, sizeof(solid_rgb));
     base_job.cur_pat = solid_fill ? cur_pat : bp_pat_afinar_vista(cur_pat, wx, wy, rw, rh, ux, uy, vx, vy);
-    base_job.pieza = pieza;
     base_job.scx = scx; base_job.scy = scy;
     base_job.wx = wx; base_job.wy = wy;
     base_job.ux = ux; base_job.uy = uy;
@@ -171,17 +160,36 @@ int bp_bg1_patron_preparar(bp_doc *doc, bp_arena *arena, const bp_val *pat_stm, 
     base_job.surf = surf;
     base_job.hilos = num_threads;
     base_job.pa = bp_pa_elegir(&base_job, iy0, iy1, (size_t)(ix1 - ix0) * (size_t)(iy1 - iy0));
-    if (bp_pat_demasiado(&base_job)) {
-        free(pj);
-        return -1;
-    }
-
     pj->base_job = base_job;
     pj->iy0 = iy0;
     pj->iy1 = iy1;
+    return bp_pat_vale(&base_job, root) ? 1 : -2;
+}
+
+int bp_bg1_patron_preparar(bp_doc *doc, bp_arena *arena, const bp_val *pat_stm, const float color[3],
+                           bp_mat page_ctm, bp_mat fill_ctm,
+                           double rx0, double ry0, double rx1, double ry1,
+                           const uint8_t *clip_mask, float alpha, bp_blend_mode bm,
+                           bp_surface *surf, int num_threads, bp_bg1_patron **out, int *oy0, int *oy1) {
+    (void)fill_ctm;
+    *out = NULL;
+    bp_bg1_patron *pj = (bp_bg1_patron *)calloc(1, sizeof(*pj));
+    if (!pj) return -1;
+    bp_arena_init(&pj->arena, BP_PAT_ARENA);
+    bp_arena sueltos; /* el árbol no apunta a nada de lo que lee: no hace falta para pintarlo */
+    bp_arena_init(&sueltos, BP_PAT_ARENA);
+    pj->arena.lee = arena;
+    pj->arena.sueltos = &sueltos;
+    const int r = bp_bg1_montar(doc, pj, pat_stm, color, page_ctm, rx0, ry0, rx1, ry1, clip_mask, alpha, bm, surf, num_threads);
+    pj->arena.lee = pj->arena.sueltos = NULL;
+    bp_arena_free(&sueltos);
+    if (r != 1) {
+        bp_bg1_patron_liberar(pj);
+        return r;
+    }
     *out = pj;
-    *oy0 = iy0;
-    *oy1 = iy1;
+    *oy0 = pj->iy0;
+    *oy1 = pj->iy1;
     return 1;
 }
 
@@ -232,13 +240,21 @@ const uint8_t *bp_b2_patron_opaco(bp_bg1_patron *pj, const bp_surface *surf, int
 }
 
 size_t bp_bg1_patron_bytes(const bp_bg1_patron *pj) {
-    return pj->base_job.pa ? pj->base_job.pa->bytes : 0;
+    size_t n = pj->base_job.pa ? pj->base_job.pa->bytes : 0;
+    for (const bp_arena_block *b = pj->arena.head; b; b = b->next) n += b->cap;
+    return n;
+}
+
+/* Los mismos bytes en otro sitio. */
+void bp_bg1_patron_recorte(bp_bg1_patron *pj, const uint8_t *clip_mask) {
+    pj->base_job.clip_mask = clip_mask;
 }
 
 void bp_bg1_patron_liberar(bp_bg1_patron *pj) {
     if (!pj) return;
     bp_b2_per_liberar(pj->base_job.b2);
     bp_pa_plan_liberar(pj->base_job.pa);
+    bp_arena_free(&pj->arena);
     free(pj);
 }
 

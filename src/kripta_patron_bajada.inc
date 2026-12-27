@@ -155,9 +155,11 @@ static __attribute__((noinline)) void BP_PA_N(por_celdas)(const bp_pa_est *e, co
     BP_PA_N(pol) col[2], fila[2], franja;
     const BP_PA_N(pol) *resto = q;
     int rc = 0;
-    for (double fi = fi0; fi <= fi1; fi += 1.0) {
-        const double ox = fi * p->xstep;
-        if (fi < fi1) {
+    /* Se cuentan con enteros, que son pocas (BP_PA_N_TOPE): lejos del origen, sumarle uno a una celda no la cambia. */
+    const int nfi = (int)(fi1 - fi0) + 1, nfj = (int)(fj1 - fj0) + 1;
+    for (int i = 0; i < nfi; i++) {
+        const double ox = (fi0 + i) * p->xstep;
+        if (i + 1 < nfi) {
             BP_PA_N(partir)(resto, false, p->bx0 + ox + p->xstep, &franja, &col[rc]);
             resto = &col[rc];
             rc ^= 1;
@@ -167,9 +169,9 @@ static __attribute__((noinline)) void BP_PA_N(por_celdas)(const bp_pa_est *e, co
         if (franja.n >= 3) {
             const BP_PA_N(pol) *resto2 = &franja;
             int rf = 0;
-            for (double fj = fj0; fj <= fj1; fj += 1.0) {
-                const double oy = fj * p->ystep;
-                if (fj < fj1) {
+            for (int j = 0; j < nfj; j++) {
+                const double oy = (fj0 + j) * p->ystep;
+                if (j + 1 < nfj) {
                     BP_PA_N(partir)(resto2, true, p->by0 + oy + p->ystep, &celda, &fila[rf]);
                     resto2 = &fila[rf];
                     rf ^= 1;

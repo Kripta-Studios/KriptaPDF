@@ -4,6 +4,7 @@
  *     bp_p6_k_u8: valores repartidos por todos los exponentes, los del borde de cada nivel y sus vecinos, infinitos y NaN.
  *  2. La suma de un tramo RGB de bp_accum_span_rgb, con todos los largos hasta 200 y uno grande, es la de sus bytes. */
 #include "bp_stream.c"
+#include "nivel.h"
 #include "kripta_conversion_8bits.inc"
 
 #include <stdio.h>

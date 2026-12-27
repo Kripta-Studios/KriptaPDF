@@ -332,9 +332,143 @@ void bp_cf_aes_cbc_cifra(const bp_cf_aes *a, const uint8_t iv[16], uint8_t *dato
     }
 }
 
+/* Descifrado seguido de muchos bloques: la «equivalent inverse cipher» de FIPS 197, 5.3.5 (las claves de ronda, pasadas por
+ * InvMixColumns), con las instrucciones de la CPU si las tiene y, si no, con una tabla que junta InvSubBytes e InvMixColumns.
+ * Hacen los bloques enteros de datos[0..n) y dejan en prev el último cifrado. */
+/* En arm64 son opcionales: en Linux y Android se mira al arrancar (kripta_arm.c); en lo demás, solo si el compilador ya cuenta
+ * con ellas. En ensamblador, porque pedirlas para una sola función se escribe distinto en cada compilador y versión. */
+#if defined(__aarch64__) && !defined(__AARCH64EB__) && (defined(__linux__) || defined(__ARM_FEATURE_AES))
+#include <arm_neon.h>
+#include "kripta_arm.h"
+#define AES_CPU() (bp_arm_aes != 0)
+static inline uint8x16_t aes_imc(uint8x16_t v) {
+    __asm__(".arch_extension aes\n\taesimc %0.16b, %1.16b" : "=w"(v) : "w"(v));
+    return v;
+}
+static inline uint8x16_t aes_d(uint8x16_t v, uint8x16_t k) {
+    __asm__(".arch_extension aes\n\taesd %0.16b, %1.16b" : "+w"(v) : "w"(k));
+    return v;
+}
+static inline uint8x16_t aes_d_imc(uint8x16_t v, uint8x16_t k) { /* seguidas: muchas CPU las hacen como una */
+    __asm__(".arch_extension aes\n\taesd %0.16b, %1.16b\n\taesimc %0.16b, %0.16b" : "+w"(v) : "w"(k));
+    return v;
+}
+__attribute__((noinline)) static void aes_cbc_cpu(const bp_cf_aes *a, uint8_t prev[16], uint8_t *datos, size_t n) {
+    uint8x16_t k[15], ant = vld1q_u8(prev);
+    const int nr = a->rondas;
+    for (int r = 0; r <= nr; r++) {
+        k[r] = vld1q_u8(a->rk + 16 * r);
+        if (r > 0 && r < nr) k[r] = aes_imc(k[r]);
+    }
+    while (n >= 16) {
+        const size_t m = n >= 128 ? 8 : 1; /* cada bloque depende del cifrado anterior, no del descifrado: de ocho en ocho */
+        uint8x16_t c[8], v[8];
+        for (size_t i = 0; i < m; i++) c[i] = v[i] = vld1q_u8(datos + 16 * i);
+        for (int r = nr; r > 1; r--)
+            for (size_t i = 0; i < m; i++) v[i] = aes_d_imc(v[i], k[r]);
+        for (size_t i = 0; i < m; i++) {
+            vst1q_u8(datos + 16 * i, veorq_u8(veorq_u8(aes_d(v[i], k[1]), k[0]), ant));
+            ant = c[i];
+        }
+        datos += 16 * m;
+        n -= 16 * m;
+    }
+    vst1q_u8(prev, ant);
+}
+#elif defined(__x86_64__) && defined(__GNUC__)
+#include <immintrin.h>
+#define AES_CPU() __builtin_cpu_supports("aes")
+__attribute__((target("aes,sse2"))) static void aes_cbc_cpu(const bp_cf_aes *a, uint8_t prev[16], uint8_t *datos, size_t n) {
+    __m128i k[15], ant = _mm_loadu_si128((const __m128i *)(const void *)prev);
+    const int nr = a->rondas;
+    for (int r = 0; r <= nr; r++) {
+        k[r] = _mm_loadu_si128((const __m128i *)(const void *)(a->rk + 16 * r));
+        if (r > 0 && r < nr) k[r] = _mm_aesimc_si128(k[r]);
+    }
+    while (n >= 16) {
+        const size_t m = n >= 128 ? 8 : 1;
+        __m128i c[8], v[8];
+        for (size_t i = 0; i < m; i++) {
+            c[i] = _mm_loadu_si128((const __m128i *)(const void *)(datos + 16 * i));
+            v[i] = _mm_xor_si128(c[i], k[nr]);
+        }
+        for (int r = nr - 1; r > 0; r--)
+            for (size_t i = 0; i < m; i++) v[i] = _mm_aesdec_si128(v[i], k[r]);
+        for (size_t i = 0; i < m; i++) {
+            _mm_storeu_si128((__m128i *)(void *)(datos + 16 * i), _mm_xor_si128(_mm_aesdeclast_si128(v[i], k[0]), ant));
+            ant = c[i];
+        }
+        datos += 16 * m;
+        n -= 16 * m;
+    }
+    _mm_storeu_si128((__m128i *)(void *)prev, ant);
+}
+#else
+#define AES_CPU() false
+static void aes_cbc_cpu(const bp_cf_aes *a, uint8_t prev[16], uint8_t *datos, size_t n) {
+    (void)a, (void)prev, (void)datos, (void)n;
+}
+#endif
+
+static inline uint32_t aes_lee(const uint8_t *p) {
+    return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+}
+
+static inline uint32_t aes_gira(uint32_t v, int n) { return v << n | v >> (32 - n); }
+
+static void aes_cbc_tabla(const bp_cf_aes *a, uint8_t prev[16], uint8_t *datos, size_t n) {
+    uint32_t t[256], k[15][4], ant[4];
+    const int nr = a->rondas;
+    for (int i = 0; i < 256; i++) { /* lo que da a su columna un octeto de la fila 0; en la fila f, girado f octetos */
+        const uint8_t b = a->isb[i], b2 = xtime(b), b4 = xtime(b2), b8 = xtime(b4);
+        t[i] = (uint32_t)(uint8_t)(b8 ^ b4 ^ b2) | (uint32_t)(uint8_t)(b8 ^ b) << 8 | (uint32_t)(uint8_t)(b8 ^ b4 ^ b) << 16 |
+               (uint32_t)(uint8_t)(b8 ^ b2 ^ b) << 24;
+    }
+    for (int r = 0; r <= nr; r++)
+        for (int c = 0; c < 4; c++) {
+            const uint8_t *q = a->rk + 16 * r + 4 * c;
+            k[r][c] = r == 0 || r == nr ? aes_lee(q)
+                                        : t[a->sb[q[0]]] ^ aes_gira(t[a->sb[q[1]]], 8) ^ aes_gira(t[a->sb[q[2]]], 16) ^
+                                              aes_gira(t[a->sb[q[3]]], 24);
+        }
+    for (int c = 0; c < 4; c++) ant[c] = aes_lee(prev + 4 * c);
+    for (; n >= 16; datos += 16, n -= 16) {
+        uint32_t e[4], s[4], u[4];
+        for (int c = 0; c < 4; c++) {
+            e[c] = aes_lee(datos + 4 * c);
+            s[c] = e[c] ^ k[nr][c];
+        }
+        for (int r = nr - 1; r > 0; r--) {
+            for (int c = 0; c < 4; c++)
+                u[c] = t[s[c] & 255u] ^ aes_gira(t[s[(c + 3) & 3] >> 8 & 255u], 8) ^ aes_gira(t[s[(c + 2) & 3] >> 16 & 255u], 16) ^
+                       aes_gira(t[s[(c + 1) & 3] >> 24], 24) ^ k[r][c];
+            memcpy(s, u, sizeof(s));
+        }
+        for (int c = 0; c < 4; c++) {
+            const uint32_t v = ((uint32_t)a->isb[s[c] & 255u] | (uint32_t)a->isb[s[(c + 3) & 3] >> 8 & 255u] << 8 |
+                                (uint32_t)a->isb[s[(c + 2) & 3] >> 16 & 255u] << 16 | (uint32_t)a->isb[s[(c + 1) & 3] >> 24] << 24) ^
+                               k[0][c] ^ ant[c];
+            for (int f = 0; f < 4; f++) datos[4 * c + f] = (uint8_t)(v >> (8 * f));
+        }
+        memcpy(ant, e, sizeof(ant));
+    }
+    for (int c = 0; c < 4; c++)
+        for (int f = 0; f < 4; f++) prev[4 * c + f] = (uint8_t)(ant[c] >> (8 * f));
+}
+
+#define AES_TABLA_MIN 1024 /* octetos desde los que compensa hacer la tabla */
+
 void bp_cf_aes_cbc_descifra(const bp_cf_aes *a, const uint8_t iv[16], uint8_t *datos, size_t n) {
     uint8_t prev[16], cif[16];
     memcpy(prev, iv, 16);
+    if (AES_CPU()) {
+        aes_cbc_cpu(a, prev, datos, n);
+        return;
+    }
+    if (n >= AES_TABLA_MIN) {
+        aes_cbc_tabla(a, prev, datos, n);
+        return;
+    }
     for (size_t k = 0; k + 16 <= n; k += 16) {
         memcpy(cif, datos + k, 16);
         bp_cf_aes_descifra(a, cif, datos + k);

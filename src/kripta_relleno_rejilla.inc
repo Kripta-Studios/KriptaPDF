@@ -312,7 +312,7 @@ static inline void kr_extraer_(kr_ctx *c, int k) {
     for (int j = 0; j < t->n; j++) cub[kr_cubo(c, &t->p[j])]++;
 }
 BP_X86_VERSION(void, kr_extraer_, (kr_ctx *c, int k), (c, k))
-static void kr_extraer(void *vctx, int k) { BP_X86_LLAMAR(kr_extraer_, ((kr_ctx *)vctx, k)); }
+static void kr_extraer(void *vctx, int k) { BP_X86_FN(kr_extraer_)((kr_ctx *)vctx, k); }
 
 static void kr_contar_casillas(void *vctx, int k) {
     kr_ctx *c = (kr_ctx *)vctx;
@@ -507,6 +507,7 @@ static void ku_contar(const uint8_t *d, size_t salto, int w, int np, int nsub, u
         }
     }
 }
+BP_X86_VERSION_512(void, ku_contar, (const uint8_t *d, size_t salto, int w, int np, int nsub, uint16_t *cnt), (d, salto, w, np, nsub, cnt))
 
 #else
 /* Lo mismo que en x86-64, 16 octetos de una vez. */
@@ -560,7 +561,6 @@ KR_NUCLEO(, kr_cortes_neon)
 #pragma GCC push_options
 #pragma GCC target("+sve")
 #include <arm_sve.h>
-#include <sys/auxv.h>
 static inline __attribute__((always_inline)) void kr_cortes_sve_(KR_PARAMS) {
     (void)lut;
     const svbool_t pg = svptrue_b32();
@@ -612,11 +612,11 @@ static void kr_tabla(uint8_t (*lut)[16]) {
 
 static kr_cortes_fn kr_cortes_elegir(void) {
 #if defined(__x86_64__)
-    if (__builtin_cpu_supports("avx512f")) return kr_cortes_avx512;
-    if (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma")) return kr_cortes_avx2;
+    if (bp_x86_v4()) return kr_cortes_avx512;
+    if (bp_x86_v3()) return kr_cortes_avx2;
 #else
 #if defined(KR_SVE)
-    if (getauxval(AT_HWCAP) & HWCAP_SVE) return kr_cortes_sve;
+    if (bp_arm_nivel >= 1) return kr_cortes_sve;
 #endif
     return kr_cortes_neon;
 #endif

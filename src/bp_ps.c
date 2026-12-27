@@ -3,14 +3,15 @@
  * omisión) y el resultado cambia en el último bit. En esta unidad eso mueve las coordenadas de los sombreados y, con
  * ellas, píxeles enteros en las funciones tipo 4 caóticas (un punto del borde de un conjunto escapa o no). Sin fundir,
  * x86-64 da los mismos bits que arm64, donde clang no funde nada aquí. */
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC optimize("fp-contract=off")
-#endif
-#if defined(__x86_64__) && defined(__GNUC__)
-#pragma GCC diagnostic ignored "-Wpsabi" /* v4d por valor, solo entre funciones estáticas */
-#endif
 #ifndef _POSIX_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
+#endif
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC optimize("fp-contract=off")
+/* Con el signo de los ceros, que cambia el cuadrante de atan: con -ffast-math, GCC da por iguales cuentas que solo se distinguen
+ * en él (x - -0 y x) y, sin SSE4.1, imita floor, ceil y trunc sin el de -0. */
+#include "kripta_cmyk.h" /* antes: la misma cuenta que en los demás ficheros */
+#pragma GCC optimize("signed-zeros")
 #endif
 #include "bp_internal.h"
 #if defined(KRIPTA_OF1_SH1P)
@@ -26,38 +27,36 @@
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
-#if defined(__x86_64__) && (defined(__linux__) || defined(_WIN32)) && defined(__AVX2__)
+#if defined(__x86_64__) && ((defined(__linux__) && !defined(__ANDROID__)) || defined(_WIN32)) /* AVX2, si la CPU lo tiene */
+/* Memoria del código: se pide para escribir y luego se pasa a ejecutar, nunca las dos cosas a la vez. */
 #ifdef _WIN32
-#define BP_SYSV_ABI __attribute__((sysv_abi))
+static void *jit_mem_pedir(size_t n) { return VirtualAlloc(NULL, n, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE); }
+static bool jit_mem_ejecutar(void *p, size_t n) { DWORD antes = 0; return VirtualProtect(p, n, PAGE_EXECUTE_READ, &antes) != 0; }
+static void jit_mem_soltar(void *p, size_t n) { (void)n; VirtualFree(p, 0, MEM_RELEASE); }
 #else
 #include <sys/mman.h>
-#define BP_SYSV_ABI
+static void *jit_mem_pedir(size_t n) {
+    void *p = mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    return p == MAP_FAILED ? NULL : p;
+}
+static bool jit_mem_ejecutar(void *p, size_t n) { return mprotect(p, n, PROT_READ | PROT_EXEC) == 0; }
+#define jit_mem_soltar munmap
 #endif
-#include <cpuid.h>
 #define BP_PS_HAVE_JIT 1
+#define BP_PS_JIT_CPU bp_x86_v3() /* el JIT de x86-64 escribe AVX2 */
 #define BP_PS_HAVE_JIT_X64 1
 #define BP_PS_HAVE_JIT_A64 0
-static bool bp_cpu_has_avx2(void) {
-    unsigned int eax, ebx, ecx, edx;
-    if (!__get_cpuid(1, &eax, &ebx, &ecx, &edx)) return false;
-    if ((ecx & ((1u << 27) | (1u << 28))) != ((1u << 27) | (1u << 28))) return false;
-    unsigned int xcr0_lo = 0, xcr0_hi = 0;
-    __asm__ volatile("xgetbv" : "=a"(xcr0_lo), "=d"(xcr0_hi) : "c"(0));
-    if ((xcr0_lo & 6u) != 6u) return false;
-    if (__get_cpuid_max(0, NULL) < 7) return false;
-    __cpuid_count(7, 0, eax, ebx, ecx, edx);
-    return (ebx & (1u << 5)) != 0;
-}
-#elif defined(__aarch64__) && (defined(__APPLE__) || defined(__linux__)) && !defined(__ANDROID__)
+#elif defined(__aarch64__) && (defined(__APPLE__) || defined(__linux__))
 #include <sys/mman.h>
 #ifdef __APPLE__
 #include <libkern/OSCacheControl.h>
 #endif
+#define jit_mem_soltar munmap
 #define BP_PS_HAVE_JIT 1
+#define BP_PS_JIT_CPU 1
 #define BP_PS_HAVE_JIT_X64 0
 #define BP_PS_HAVE_JIT_A64 1
 #else
-#define BP_SYSV_ABI
 #define BP_PS_HAVE_JIT 0
 #define BP_PS_HAVE_JIT_X64 0
 #define BP_PS_HAVE_JIT_A64 0
@@ -65,6 +64,7 @@ static bool bp_cpu_has_avx2(void) {
 
 #if defined(__GNUC__) || defined(__clang__)
 typedef double v4d __attribute__((vector_size(32)));
+#pragma GCC diagnostic ignored "-Wpsabi" /* v4d por valor, solo entre funciones estáticas */
 #endif
 
 /* =========================================================================
@@ -131,7 +131,11 @@ struct bp_ps_func {
 /* Un número de la calculadora en int32 o int64. Convertir en C un double que no cabe es indefinido (x86 y ARM dan
  * valores distintos): se acota a los extremos y un NaN da 0, como en ARM. cvi no pasa por aquí: es trunc(). */
 static inline int32_t ps_i32(double v) {
-    return v >= 2147483647.0 ? INT32_MAX : v > -2147483649.0 ? (int32_t)v : v < 0.0 ? INT32_MIN : 0;
+    /* sin saltos: los bucles de cuatro y ocho en ocho se vectorizan */
+    v = v == v ? v : 0.0;
+    v = v > -2147483648.0 ? v : -2147483648.0;
+    v = v < 2147483647.0 ? v : 2147483647.0;
+    return (int32_t)v;
 }
 
 static inline int64_t ps_i64(double v) {
@@ -805,6 +809,7 @@ typedef struct sym_dag {
     int f1_n_nan, f1_n_cero;
     int f1_nan[F1_GUARDAS_MAX];    /* operandos que no pueden ser NaN */
     int f1_cero[F1_GUARDAS_MAX];   /* nodos que pueden diferir en el signo de un cero */
+    bool f1_cero_lleno;            /* faltó sitio en f1_cero: el resumen con guardas no vale */
 } sym_dag;
 
 static inline uint64_t hash_mix64(uint64_t x) {
@@ -1121,6 +1126,25 @@ static int f1_strict_unary(sym_dag *d, dag_op op, int a) {
     return dag_intern(d, n);
 }
 
+static bool f1_cero_esta(const sym_dag *d, int x) {
+    for (int k = 0; k < d->f1_n_cero; k++) if (d->f1_cero[k] == x) return true;
+    return false;
+}
+
+/* r es lo que queda de op(a, b), b = -1 si solo hay a. Si a o b están en f1_cero y r ya no los usa (-(-x) -> x, -(k*x) -> (-k)*x,
+ * -x * -y -> x*y), r también puede diferir en el signo de un cero: se apunta. */
+static int f1_cero_hereda(sym_dag *d, int r, dag_op op, int a, int b) {
+    if (r < 0 || d->f1_n_cero == 0 || (op != DAG_NEG && op != DAG_MUL)) return r;
+    const dag_node *n = &d->nodes[r];
+    const bool dentro = n->op != DAG_CONST && n->op != DAG_SLOT;
+    const bool salta_a = f1_cero_esta(d, a) && r != a && !(dentro && (n->a == a || n->b == a));
+    const bool salta_b = b >= 0 && f1_cero_esta(d, b) && r != b && !(dentro && (n->a == b || n->b == b));
+    if ((!salta_a && !salta_b) || f1_cero_esta(d, r)) return r;
+    if (d->f1_n_cero < F1_GUARDAS_MAX) d->f1_cero[d->f1_n_cero++] = r;
+    else d->f1_cero_lleno = true;
+    return r;
+}
+
 static int f1_strict_binary(sym_dag *d, dag_op op, int a, int b) {
     const dag_node *na = &d->nodes[a];
     const dag_node *nb = &d->nodes[b];
@@ -1221,7 +1245,7 @@ static int f1_strict_binary(sym_dag *d, dag_op op, int a, int b) {
 static int dag_make_unary(sym_dag *d, dag_op op, int a) {
     if (a < 0) return -1;
 #if defined(KRIPTA_F1)
-    if (d->f1_strict) return f1_strict_unary(d, op, a);
+    if (d->f1_strict) return f1_cero_hereda(d, f1_strict_unary(d, op, a), op, a, -1);
 #endif
     const dag_node *na = &d->nodes[a];
     if (na->op == DAG_CONST) {
@@ -1275,7 +1299,7 @@ static int dag_make_unary(sym_dag *d, dag_op op, int a) {
 static int dag_make_binary(sym_dag *d, dag_op op, int a, int b) {
     if (a < 0 || b < 0) return -1;
 #if defined(KRIPTA_F1)
-    if (d->f1_strict) return f1_strict_binary(d, op, a, b);
+    if (d->f1_strict) return f1_cero_hereda(d, f1_strict_binary(d, op, a, b), op, a, b);
 #endif
     const dag_node *na = &d->nodes[a];
     const dag_node *nb = &d->nodes[b];
@@ -1797,7 +1821,7 @@ typedef struct ir_insn {
 #if BP_PS_HAVE_JIT_A64
 typedef void (*bp_jit_repeat2_fn)(double (*reg2)[2], double (*out2)[2], const void *ri);
 #else
-typedef void (BP_SYSV_ABI *bp_jit_repeat4_fn)(v4d *reg, v4d *out_slots, const void *ri);
+typedef void (*bp_jit_repeat4_fn)(v4d *reg, v4d *out_slots, const void *ri);
 #endif
 #endif
 
@@ -1890,13 +1914,7 @@ static void ps_prog_free(bp_ps_prog *p) {
         free(p->repeats[i].consts);
         free(p->repeats[i].insns);
 #if BP_PS_HAVE_JIT
-        if (p->repeats[i].jit_mem) {
-#ifdef _WIN32
-            VirtualFree(p->repeats[i].jit_mem, 0, MEM_RELEASE);
-#else
-            munmap(p->repeats[i].jit_mem, p->repeats[i].jit_size);
-#endif
-        }
+        if (p->repeats[i].jit_mem) jit_mem_soltar(p->repeats[i].jit_mem, p->repeats[i].jit_size);
 #endif
     }
     free(p->repeats);
@@ -2223,7 +2241,7 @@ static bool build_repeat_if_info(const sym_dag *dag, const if_summary *sum, uint
     out->cond_reg = cond_reg;
     out->total_regs = b.next_reg;
 #if BP_PS_HAVE_JIT_X64
-    if (bp_cpu_has_avx2()) {
+    if (bp_x86_v3()) {
         jit_compile_repeat4(out);
     }
 #elif BP_PS_HAVE_JIT_A64
@@ -3199,7 +3217,7 @@ static void ps_prog_exec(const bp_ps_prog *prog, const double *in, int n_in, dou
 #if defined(__GNUC__) || defined(__clang__)
 
 #if BP_PS_HAVE_JIT_X64
-static void BP_SYSV_ABI jit_handle_exit4(const repeat_if_info *ri, const v4d *reg, v4d *out_slots, uint32_t exited, uint64_t it) {
+static void jit_handle_exit4(const repeat_if_info *ri, const v4d *reg, v4d *out_slots, uint32_t exited, uint64_t it) {
     for (int l = 0; l < 4; l++) {
         if (exited & (1u << l)) {
             for (int j = 0; j < ri->K; j++) {
@@ -3213,7 +3231,7 @@ static void BP_SYSV_ABI jit_handle_exit4(const repeat_if_info *ri, const v4d *re
     }
 }
 
-static uint32_t BP_SYSV_ABI jit_handle_brent4(const repeat_if_info *ri, const v4d *reg, v4d *out_slots,
+static uint32_t jit_handle_brent4(const repeat_if_info *ri, const v4d *reg, v4d *out_slots,
                                   uint32_t masks, uint64_t it, uint64_t brent_lam) {
     uint32_t bmask = masks & 0xFu;
     uint32_t active = (masks >> 8) & 0xFu;
@@ -3274,6 +3292,41 @@ static void jb_patch8(jit_buf *j, size_t at, int64_t v) {
     j->buf[at] = (uint8_t)(int8_t)v;
 }
 
+static void jb_bytes(jit_buf *j, const char *b, size_t n) { for (size_t i = 0; i < n; i++) jb_u8(j, (uint8_t)b[i]); }
+#define JB_COD(j, b) jb_bytes((j), (b), sizeof(b) - 1)
+/* El código generado sigue la convención de SysV; en Windows, un puente a la entrada y otro en cada llamada a C. Escritos
+ * aquí y no con el atributo sysv_abi: GCC 15 para Windows no compila un fichero de este tamaño que lo use. jit_llama
+ * empieza con vzeroupper: C está compilado para SSE2, y quien llama tiene a salvo todos los ymm que necesita. */
+#ifdef _WIN32
+static void jb_xmm(jit_buf *j, uint8_t op) {           /* movups de xmm6-xmm15, que en Windows son de quien llama */
+    for (int k = 6; k < 16; k++) {
+        if (k >= 8) jb_u8(j, 0x44);
+        jb_u8(j, 0x0F); jb_u8(j, op); jb_u8(j, (uint8_t)(0x84 | (k & 7) << 3)); jb_u8(j, 0x24);
+        jb_u32(j, (uint32_t)(16 * (k - 6)));
+    }
+}
+static void jit_entrada(jit_buf *j) {
+    JB_COD(j, "\x57\x56\x48\x81\xEC\xA8\0\0\0");           /* push rdi; push rsi; sub rsp, 168 */
+    jb_xmm(j, 0x11);
+    JB_COD(j, "\x48\x89\xCF\x48\x89\xD6\x4C\x89\xC2\x4C\x89\xC9");      /* mov rdi, rcx; rsi, rdx; rdx, r8; rcx, r9 */
+    JB_COD(j, "\x4C\x8B\x84\x24\xE0\0\0\0\xE8");            /* mov r8, [rsp + 224]; call lo que sigue al puente */
+    const size_t salto = j->len;
+    jb_u32(j, 0);
+    jb_xmm(j, 0x10);
+    JB_COD(j, "\x48\x81\xC4\xA8\0\0\0\x5E\x5F\xC3");         /* add rsp, 168; pop rsi; pop rdi; ret */
+    jb_patch32(j, salto, (int64_t)j->len - (int64_t)(salto + 4));
+}
+static void jit_llama(jit_buf *j, uintptr_t f) {
+    JB_COD(j, "\xC5\xF8\x77\x48\x83\xEC\x30\x4C\x89\x44\x24\x20\x4C\x89\x4C\x24\x28");   /* vzeroupper; sub rsp, 48; mov [rsp + 32], r8; [rsp + 40], r9 */
+    JB_COD(j, "\x49\x89\xC9\x49\x89\xD0\x48\x89\xF2\x48\x89\xF9\x48\xB8");   /* mov r9, rcx; r8, rdx; rdx, rsi; rcx, rdi; rax, f */
+    jb_u64(j, f);
+    JB_COD(j, "\xFF\xD0\x48\x83\xC4\x30");                  /* call rax; add rsp, 48 */
+}
+#else
+#define jit_entrada(j) ((void)0)
+static void jit_llama(jit_buf *j, uintptr_t f) { JB_COD(j, "\xC5\xF8\x77\x48\xB8"); jb_u64(j, f); JB_COD(j, "\xFF\xD0"); }
+#endif
+
 static void vex3(jit_buf *j, int reg, int rm, int vvvv, int L, int pp, int mmmmm, int W, uint8_t op) {
     uint8_t R = (reg & 8) ? 0 : 1;
     uint8_t B = (rm & 8) ? 0 : 1;
@@ -3303,8 +3356,9 @@ static void emit_vbroadcast_r9_d8(jit_buf *j, int dst, int8_t disp8) {
 }
 
 static void emit_vmovapd_rr(jit_buf *j, int dst, int src) { if (dst != src) vex_rr(j, dst, 0, src, 1, 1, 0, 0x28); }
-static void emit_vmovapd_load(jit_buf *j, int dst, int base, int32_t disp) { vex_rm_disp32(j, dst, 0, base, disp, 1, 1, 0, 0x28); }
-static void emit_vmovapd_store(jit_buf *j, int base, int32_t disp, int src) { vex_rm_disp32(j, src, 0, base, disp, 1, 1, 0, 0x29); }
+/* Sin exigir alineación: los v4d de quien llama están en su pila, y GCC para Windows no la alinea a 32 bytes (fallo 54412). */
+static void emit_vmovupd_load(jit_buf *j, int dst, int base, int32_t disp) { vex_rm_disp32(j, dst, 0, base, disp, 1, 1, 0, 0x10); }
+static void emit_vmovupd_store(jit_buf *j, int base, int32_t disp, int src) { vex_rm_disp32(j, src, 0, base, disp, 1, 1, 0, 0x11); }
 static void emit_vmovapd_rsp_load(jit_buf *j, int dst, int32_t disp) { vex_rsp_disp32(j, dst, 0, disp, 1, 1, 0, 0x28); }
 static void emit_vmovapd_rsp_store(jit_buf *j, int32_t disp, int src) { vex_rsp_disp32(j, src, 0, disp, 1, 1, 0, 0x29); }
 
@@ -3324,12 +3378,12 @@ static void emit_vmovmskpd(jit_buf *j, int src) { vex_rr(j, 0, 0, src, 1, 1, 0, 
 
 static int jit_load_reg(jit_buf *j, const int *loc, int r, int scratch_ymm) {
     if (loc[r] >= 0) return loc[r];
-    emit_vmovapd_load(j, scratch_ymm, 14, r * 32);
+    emit_vmovupd_load(j, scratch_ymm, 14, r * 32);
     return scratch_ymm;
 }
 static int jit_dst_reg(const int *loc, int r, int scratch_ymm) { return (loc[r] >= 0) ? loc[r] : scratch_ymm; }
 static void jit_store_if_spill(jit_buf *j, const int *loc, int r, int ymm_used) {
-    if (loc[r] < 0) emit_vmovapd_store(j, 14, r * 32, ymm_used);
+    if (loc[r] < 0) emit_vmovupd_store(j, 14, r * 32, ymm_used);
 }
 
 static bool jit_op_supported(ir_op op) {
@@ -3451,15 +3505,11 @@ static bool jit_compile_repeat4(repeat_if_info *ri) {
     }
 
     size_t cap = ((size_t)ri->n_insns * 64 + 2048 + 4095) & ~(size_t)4095;
-#ifdef _WIN32
-    uint8_t *code = (uint8_t *)VirtualAlloc(NULL, cap, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    uint8_t *code = (uint8_t *)jit_mem_pedir(cap);
     if (!code) return false;
-#else
-    uint8_t *code = (uint8_t *)mmap(NULL, cap, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (code == MAP_FAILED) return false;
-#endif
     jit_buf jb = { code, 0, cap, false };
     jit_buf *j = &jb;
+    jit_entrada(j);
 
     int snap_off = 32;
     int nctmp_off = snap_off + ri->n_nc * 32;
@@ -3483,7 +3533,7 @@ static bool jit_compile_repeat4(repeat_if_info *ri) {
 
     emit_vxorpd(j, 12, 12, 12);
     for (int r = 0; r < ri->R + ri->n_consts; r++) {
-        if (loc[r] >= 0) emit_vmovapd_load(j, loc[r], 14, r * 32);
+        if (loc[r] >= 0) emit_vmovupd_load(j, loc[r], 14, r * 32);
     }
 
     if (use_brent) {
@@ -3606,18 +3656,18 @@ static bool jit_compile_repeat4(repeat_if_info *ri) {
     jb_u32(j, (uint32_t)(int32_t)((int64_t)loop_top - (int64_t)(j->len + 4)));
 
     jb_u8(j, 0x45); jb_u8(j, 0x85); jb_u8(j, 0xED);
-    jb_u8(j, 0x74); size_t jz_done = j->len; jb_u8(j, 0);
-    for (int r = 0; r < ri->K; r++) if (loc[r] >= 0) emit_vmovapd_store(j, 14, r * 32, loc[r]);
+    jb_u8(j, 0x0F); jb_u8(j, 0x84); size_t jz_done = j->len; jb_u32(j, 0);
+    for (int r = 0; r < ri->K; r++) if (loc[r] >= 0) emit_vmovupd_store(j, 14, r * 32, loc[r]);
     jb_u8(j, 0x4C); jb_u8(j, 0x89); jb_u8(j, 0xE7);
     jb_u8(j, 0x4C); jb_u8(j, 0x89); jb_u8(j, 0xF6);
     jb_u8(j, 0x4C); jb_u8(j, 0x89); jb_u8(j, 0xFA);
     jb_u8(j, 0x44); jb_u8(j, 0x89); jb_u8(j, 0xE9);
     jb_u8(j, 0x4D); jb_u8(j, 0x89); jb_u8(j, 0xC0); /* mov r8, r8 (r8 is repeat_count) */
-    jb_u8(j, 0x48); jb_u8(j, 0xB8); jb_u64(j, (uint64_t)(uintptr_t)jit_handle_exit4);
-    jb_u8(j, 0xFF); jb_u8(j, 0xD0);
+    jit_llama(j, (uintptr_t)jit_handle_exit4);
 
     size_t l_done = j->len;
-    jb_patch8(j, jz_done, (int64_t)l_done - (int64_t)(jz_done + 1));
+    jb_patch32(j, jz_done, (int64_t)l_done - (int64_t)(jz_done + 4));
+    JB_COD(j, "\xC5\xF8\x77");                                    /* vzeroupper */
     jb_u8(j, 0x48); jb_u8(j, 0x89); jb_u8(j, 0xEC);
     jb_u8(j, 0x41); jb_u8(j, 0x5F); jb_u8(j, 0x41); jb_u8(j, 0x5E);
     jb_u8(j, 0x41); jb_u8(j, 0x5D); jb_u8(j, 0x41); jb_u8(j, 0x5C);
@@ -3628,7 +3678,7 @@ static bool jit_compile_repeat4(repeat_if_info *ri) {
     jb_u8(j, 0xF7); jb_u8(j, 0xD1);
     jb_u8(j, 0x41); jb_u8(j, 0x21); jb_u8(j, 0xCD);
     for (int y = 0; y < max_ymm_used; y++) emit_vmovapd_rsp_store(j, ysave_off + y * 32, y);
-    for (int r = 0; r < ri->K; r++) if (loc[r] >= 0) emit_vmovapd_store(j, 14, r * 32, loc[r]);
+    for (int r = 0; r < ri->K; r++) if (loc[r] >= 0) emit_vmovupd_store(j, 14, r * 32, loc[r]);
     jb_u8(j, 0x48); jb_u8(j, 0x89); jb_u8(j, 0x74); jb_u8(j, 0x24); jb_u8(j, 8);
     jb_u8(j, 0x48); jb_u8(j, 0x89); jb_u8(j, 0x7C); jb_u8(j, 0x24); jb_u8(j, 16);
     jb_u8(j, 0x89); jb_u8(j, 0xC1);
@@ -3636,8 +3686,7 @@ static bool jit_compile_repeat4(repeat_if_info *ri) {
     jb_u8(j, 0x4C); jb_u8(j, 0x89); jb_u8(j, 0xF6);
     jb_u8(j, 0x4C); jb_u8(j, 0x89); jb_u8(j, 0xFA);
     jb_u8(j, 0x49); jb_u8(j, 0x89); jb_u8(j, 0xD8); /* mov r8, rbx (it) */
-    jb_u8(j, 0x48); jb_u8(j, 0xB8); jb_u64(j, (uint64_t)(uintptr_t)jit_handle_exit4);
-    jb_u8(j, 0xFF); jb_u8(j, 0xD0);
+    jit_llama(j, (uintptr_t)jit_handle_exit4);
     jb_u8(j, 0x45); jb_u8(j, 0x85); jb_u8(j, 0xED);
     jb_u8(j, 0x0F); jb_u8(j, 0x84); jb_u32(j, (uint32_t)(int32_t)((int64_t)l_done - (int64_t)(j->len + 4)));
     jb_u8(j, 0x48); jb_u8(j, 0x8B); jb_u8(j, 0x74); jb_u8(j, 0x24); jb_u8(j, 8);
@@ -3652,7 +3701,7 @@ static bool jit_compile_repeat4(repeat_if_info *ri) {
         jb_patch32(j, jnz_brent_patch, (int64_t)j->len - (int64_t)(jnz_brent_patch + 4));
         jb_u8(j, 0x44); jb_u8(j, 0x21); jb_u8(j, 0xE9);
         for (int y = 0; y < max_ymm_used; y++) emit_vmovapd_rsp_store(j, ysave_off + y * 32, y);
-        for (int r = 0; r < ri->R + ri->n_consts; r++) if (loc[r] >= 0) emit_vmovapd_store(j, 14, r * 32, loc[r]);
+        for (int r = 0; r < ri->R + ri->n_consts; r++) if (loc[r] >= 0) emit_vmovupd_store(j, 14, r * 32, loc[r]);
         jb_u8(j, 0x48); jb_u8(j, 0x89); jb_u8(j, 0x74); jb_u8(j, 0x24); jb_u8(j, 8);
         jb_u8(j, 0x48); jb_u8(j, 0x89); jb_u8(j, 0x7C); jb_u8(j, 0x24); jb_u8(j, 16);
         jb_u8(j, 0x45); jb_u8(j, 0xC1); jb_u8(j, 0xE5); jb_u8(j, 0x08);
@@ -3662,8 +3711,7 @@ static bool jit_compile_repeat4(repeat_if_info *ri) {
         jb_u8(j, 0x4C); jb_u8(j, 0x89); jb_u8(j, 0xFA);
         jb_u8(j, 0x49); jb_u8(j, 0x89); jb_u8(j, 0xD8);
         jb_u8(j, 0x4C); jb_u8(j, 0x8B); jb_u8(j, 0x4C); jb_u8(j, 0x24); jb_u8(j, 8);
-        jb_u8(j, 0x48); jb_u8(j, 0xB8); jb_u64(j, (uint64_t)(uintptr_t)jit_handle_brent4);
-        jb_u8(j, 0xFF); jb_u8(j, 0xD0);
+        jit_llama(j, (uintptr_t)jit_handle_brent4);
         jb_u8(j, 0x41); jb_u8(j, 0x89); jb_u8(j, 0xC5);
         jb_u8(j, 0x45); jb_u8(j, 0x85); jb_u8(j, 0xED);
         jb_u8(j, 0x0F); jb_u8(j, 0x84); jb_u32(j, (uint32_t)(int32_t)((int64_t)l_done - (int64_t)(j->len + 4)));
@@ -3676,15 +3724,7 @@ static bool jit_compile_repeat4(repeat_if_info *ri) {
         jb_u8(j, 0xE9); jb_u32(j, (uint32_t)(int32_t)((int64_t)after_brent_ret - (int64_t)(j->len + 4)));
     }
 
-#ifdef _WIN32
-    DWORD old_prot = 0;
-    if (j->err || !VirtualProtect(code, cap, PAGE_EXECUTE_READ, &old_prot)) {
-        VirtualFree(code, 0, MEM_RELEASE);
-        return false;
-    }
-#else
-    if (j->err || mprotect(code, cap, PROT_READ | PROT_EXEC) != 0) { munmap(code, cap); return false; }
-#endif
+    if (j->err || !jit_mem_ejecutar(code, cap)) { jit_mem_soltar(code, cap); return false; }
     ri->jit_fn = (bp_jit_repeat4_fn)(uintptr_t)code;
     ri->jit_mem = code;
     ri->jit_size = cap;
@@ -4252,8 +4292,9 @@ static bool jit_compile_repeat2_a64(repeat_if_info *ri) {
 }
 #endif /* BP_PS_HAVE_JIT_X64, BP_PS_HAVE_JIT_A64 */
 
-__attribute__((noinline))
-static v4d exec_ir4_slow_val(ir_op op, v4d a, v4d b) {
+/* Los vectores, por dirección: la llama la copia AVX2 de ps_prog_exec4, que por valor los pasaría de otra manera. */
+BP_X86_FIRMA static void exec_ir4_slow_val(ir_op op, const v4d *pa, const v4d *pb, v4d *pd) {
+    const v4d a = *pa, b = *pb;
     v4d d = {0, 0, 0, 0};
     switch (op) {
         case IR_SIN:      for (int l = 0; l < 4; l++) d[l] = sin(a[l] * BP_PS_DEG_TO_RAD); break;
@@ -4276,7 +4317,7 @@ static v4d exec_ir4_slow_val(ir_op op, v4d a, v4d b) {
         case IR_BITSHIFT: for (int l = 0; l < 4; l++) d[l] = ps_bitshift_val(a[l], b[l]); break;
         default: break;
     }
-    return d;
+    *pd = d;
 }
 
 static inline void exec_ir4_range(const ir_insn * restrict insns, int start, int end, v4d * restrict reg) {
@@ -4304,7 +4345,7 @@ static inline void exec_ir4_range(const ir_insn * restrict insns, int start, int
                 for (int l = 0; l < 4; l++) reg[in.dst][l] = (a[l] != 0.0) ? b[l] : c[l];
                 break;
             }
-            default:        reg[in.dst] = exec_ir4_slow_val(in.op, a, b); break;
+            default:        exec_ir4_slow_val(in.op, &a, &b, &reg[in.dst]); break;
         }
     }
 }
@@ -4872,6 +4913,8 @@ static void ps_prog_exec4(const bp_ps_prog *prog, const double in4[][4], int n_i
         }
     }
 }
+BP_X86_VERSION(void, ps_prog_exec4, (const bp_ps_prog *prog, const double in4[][4], int n_in, double out4[][4], int n_out),
+               (prog, in4, n_in, out4, n_out))
 #endif /* __GNUC__ || __clang__ */
 
 /* =========================================================================
@@ -5253,6 +5296,27 @@ void bp_func_dominio(const bp_ps_func *fn, double d[2]) {
     d[1] = fn->domain[1];
 }
 
+static size_t func_bytes(const bp_ps_func *fn, int *quedan) {
+    if (!fn) return 0;
+    /* se repiten unas dentro de otras: como si no cupiera */
+    if (--*quedan < 0) return (size_t)((uint64_t)1 << (sizeof(size_t) > 4u ? 40 : 30));
+    size_t n = sizeof(*fn) + 256u + ((size_t)fn->n_in + (size_t)fn->n_out) * 64u;
+    if (fn->kind == BP_FUNC_TYPE0) n += fn->u.t0.samples_len;
+    if (fn->kind == BP_FUNC_TYPE4 && fn->u.t4.prog) { /* el código, y otro tanto por cada forma en la que se ejecuta */
+        n += 4u * (size_t)fn->u.t4.prog->code_cap * sizeof(bc_insn) + 4u * (size_t)fn->u.t4.prog->repeats_cap * sizeof(repeat_if_info);
+    }
+    for (int i = 0; fn->kind == BP_FUNC_TYPE3 && fn->u.t3.funcs && i < fn->u.t3.k; i++) {
+        n += func_bytes(fn->u.t3.funcs[i], quedan);
+        if (*quedan < 0) break;
+    }
+    return n;
+}
+
+size_t bp_func_bytes(const bp_ps_func *fn) {
+    int quedan = 4096;
+    return func_bytes(fn, &quedan);
+}
+
 void bp_func_free(bp_ps_func *fn) {
     if (!fn || fn->usos-- > 0) return;
     free(fn->domain);
@@ -5465,7 +5529,7 @@ static void bp_func_eval4(const bp_ps_func *fn, const double in4[][4], int n_in,
                 cin4[i][l] = bp_clampd(v, lo, hi);
             }
         }
-        ps_prog_exec4(fn->u.t4.prog, cin4, m, cout4, n);
+        BP_X86_FN(ps_prog_exec4)(fn->u.t4.prog, cin4, m, cout4, n);
         if (fn->range) {
             for (int j = 0; j < n; j++) {
                 double r0 = fn->range[2 * j];
@@ -5573,7 +5637,7 @@ static inline void sh_write_pixel(bp_surface *surf, int idx, float sr, float sg,
 /* Diferencia de productos compensada. El término c*d se redondea una vez y se recupera su error con fma. */
 static inline double sh1_dif_productos(double a, double b, double c, double d) {
     volatile double cd = c * d;
-    return fma(a, b, -cd) + fma(-c, d, cd);
+    return bp_fma(a, b, -cd) + bp_fma(-c, d, cd);
 }
 
 /* Resta compensada (FastTwoSum). Se conserva aparte la fracción de la traslación que desaparece al

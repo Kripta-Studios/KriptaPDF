@@ -5,6 +5,7 @@
  *     arm64, a menos de 1e-4), con colores, alfas y fondos al azar y en los bordes de cada rama.
  *     tramo4 (en x86-64, con AVX2 y FMA) deja los mismos bits que el camino de un píxel de raster_aa_segment, que con un
  *     búfer de cobertura da la del tramo: tramos cortos al azar, con recorte y sin él, dentro y en los bordes de la superficie.
+ *     bucle4 (en arm64), los mismos que sus lados de uno en uno por ese camino.
  *  2. bp_tex_piramide: cada texel es la media redondeada de los 2 x 2 del nivel anterior (los de fuera, cero).
  *  3. q1t_muestra: la suma de los cuatro vecinos por sus pesos de 8 bits, dentro, en los bordes y fuera.
  *  4. q1t_pesar: los cuatro canales con todos los pesos.
@@ -87,6 +88,54 @@ static int probar_tramos(int *pintados) {
         }
         malos += memcmp(a, b, sizeof(a)) != 0;
     }
+    return malos;
+}
+
+static int probar_bucles(int *pintados) {
+    int malos = 0;
+#if defined(__aarch64__)
+    static float a[TW * TH * 4], b[TW * TH * 4], cob[TW * TH];
+    static uint8_t rec[TW * TH];
+    bp_surface sa = {TW, TH, a, false, NULL, 0.0f};
+    for (int n = 0; n < 400000; n++) {
+        for (int i = 0; i < TW * TH; i++) rec[i] = (azar() & 7u) != 0;
+        for (int i = 0; i < TW * TH * 4; i++) a[i] = (i & 3) == 3 ? 1.0f : valor();
+        memcpy(b, a, sizeof(a));
+        const double radio = azar_d(0.0, 1.6), cx = azar_d(-1.0, TW + 1.0), cy = azar_d(-1.0, TH + 1.0), medio = azar_d(0.3, 0.9999);
+        const int lados = 2 + (int)(azar() % (BUCLE4_LADOS - 1u));
+        bp_pt p[BUCLE4_LADOS];
+        double miny = 1e300, maxy = -1e300;
+        for (int i = 0; i < lados; i++) {
+            p[i].x = cx + azar_d(-radio, radio);
+            p[i].y = cy + azar_d(-radio, radio);
+            const uint32_t caso = azar() & 63u;
+            if (i && caso == 0) p[i] = p[i - 1];
+            if (i && caso == 1) p[i].y = p[i - 1].y;
+            if (caso == 2) p[i].x = (double)(int)p[i].x + 0.5;
+            miny = fmin(miny, p[i].y);
+            maxy = fmax(maxy, p[i].y);
+        }
+        const float r = valor(), g = valor(), bl = valor(), alfa = valor();
+        const uint8_t *m = n & 2 ? rec : NULL;
+        const int y0 = n & 4 ? 5 : 0, y1 = n & 8 ? 9 : TH;
+        if (!BP_BUCLE4(&sa, m, p, lados, miny, maxy, medio, y0, y1, r, g, bl, alfa)) {
+            malos += memcmp(a, b, sizeof(a)) != 0; /* sin pintar nada */
+            continue;
+        }
+        ++*pintados;
+        for (int k = 0; k < lados; k++) {
+            memset(cob, 0, sizeof(cob));
+            raster_aa_segment(&sa, m, cob, 0, 0, TW, p[k], p[k + 1 == lados ? 0 : k + 1], medio, false, 0, y0, y1, r, g, bl, alfa,
+                              BP_BM_NORMAL);
+            for (int i = 0; i < TW * TH; i++) {
+                if (cob[i] > 0.0f) composite_straight_px(&b[4 * i], r, g, bl, alfa * cob[i], BP_BM_NORMAL);
+            }
+        }
+        malos += memcmp(a, b, sizeof(a)) != 0;
+    }
+#else
+    (void)pintados;
+#endif
     return malos;
 }
 
@@ -259,6 +308,10 @@ int main(void) {
     const int tramos = probar_tramos(&pintados);
     printf("tramos: %d distintos de %d\n", tramos, pintados);
     fallos += tramos + (hay && pintados < 100000);
+    int cerrados = 0;
+    const int bucles = probar_bucles(&cerrados);
+    printf("subtrayectos cerrados: %d distintos de %d\n", bucles, cerrados);
+    fallos += bucles + (BUCLE4_LADOS > 0 && cerrados < 100000);
     static uint8_t t[LADO * ALTO * 8];
     for (int i = 0; i < LADO * ALTO * 4; i++) t[i] = (uint8_t)azar();
     const int piramide = probar_piramide(t), muestras = probar_muestras(t);

@@ -137,6 +137,7 @@ static BP_PL_DENTRO int bp_pl_enteras(const bp_pl_tabla *T, int n, double (*p)[2
         desde[e] = ceil(menor[e] * T->inv[e] - BP_PL_HOLGURA);
         hasta[e] = floor(mayor[e] * T->inv[e] + BP_PL_HOLGURA);
         if (hasta[e] - desde[e] < 1.0) return 0;
+        if (fmax(fabs(desde[e]), fabs(hasta[e])) >= 9007199254740992.0) return -1; /* sumarles uno puede no cambiarlas */
     }
     if (desde[1] < menor[1] * T->inv[1] + BP_PL_HOLGURA || hasta[1] > mayor[1] * T->inv[1] - BP_PL_HOLGURA) return -1;
     int total = 0;

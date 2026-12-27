@@ -3,7 +3,8 @@
  * z -> z^2 + c junto al borde del conjunto de Mandelbrot. Aquí se calcula aparte cada píxel MUESTRAS veces, moviendo el punto
  * de partida en su última cifra. Donde todas dan la misma cuenta, el color tiene que ser el suyo; donde se llevan tres
  * vueltas como mucho, el de una de ellas, no una mezcla. En los demás, lo que se dibuja tiene que quedar bastante más cerca
- * de la media que un cálculo suelto, y también más que la media de dos. Con otra paleta, blanco fuera y negro dentro, los
+ * de la media que un cálculo suelto, y también que la media de dos. A media opacidad sobre un fondo, lo mismo mezclado una
+ * sola vez, aunque esos puntos se pinten dos veces. Con otra paleta, blanco fuera y negro dentro, los
  * puntos que escapan siempre salen blancos aunque su cuenta baile; también con un programa más largo que el tope de la
  * repetición. Una entrada exacta (u = -2, constante o recortada por el dominio) no se mueve: la cuenta es la de siempre.
  * Y todo, igual con 1 y con 8 hilos. Sale con 0 si va bien. */
@@ -34,7 +35,7 @@ static double onda(int n, int k) {
 
 static double canal(int n, int k) { return n == VUELTAS ? 0 : onda(n, k); }
 
-static pdf hacer(bool dos_colores) {
+static pdf hacer(bool dos_colores, bool velo) {
     texto f = {0};
     poner(&f, "{ 0 0 0\n");
     for (int i = 0; i < VUELTAS; i++)
@@ -46,8 +47,8 @@ static pdf hacer(bool dos_colores) {
     pdf p = {0};
     pdf_arbol(&p, 1, 3, 1);
     pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] /Contents 4 0 R"
-                   " /Resources << /Shading << /S1 5 0 R >> >> >>", LADO, LADO);
-    pdf_contenido(&p, "/S1 sh");
+                   " /Resources << /Shading << /S1 5 0 R >> /ExtGState << /V << /ca 0.5 >> >> >> >>", LADO, LADO);
+    pdf_contenido(&p, velo ? "0.2 0.6 1 rg 0 0 1000 1000 re f /V gs /S1 sh" : "/S1 sh");
     pdf_objeto(&p, "<< /ShadingType 1 /ColorSpace /DeviceRGB /Domain [-0.75 -0.74 0.13 0.14]"
                    " /Matrix [%.12f 0 0 %.12f %.12f %.12f] /Function 6 0 R >>", 1 / ESCALA, 1 / ESCALA, -X0 / ESCALA, -Y0 / ESCALA);
     pdf_flujo(&p, f.b, f.n, "/FunctionType 4 /Domain [-3 3 -3 3] /Range [0 1 0 1 0 1]");
@@ -157,14 +158,22 @@ static void entrada_exacta(void) {
 int main(void) {
     uint8_t *px = (uint8_t *)malloc((size_t)LADO * LADO * 4);
     uint8_t *bn = (uint8_t *)malloc((size_t)LADO * LADO * 4);
-    if (!px || !bn) return 1;
-    for (int k = 0; k < 2; k++) {
-        pdf p = hacer(k == 1);
+    uint8_t *ve = (uint8_t *)malloc((size_t)LADO * LADO * 4);
+    if (!px || !bn || !ve) return 1;
+    for (int k = 0; k < 3; k++) {
+        pdf p = hacer(k == 1, k == 2);
         bp_doc *d = pdf_abrir(&p);
-        dibujar_igual(d, 0, LADO, k ? bn : px);
+        dibujar_igual(d, 0, LADO, k == 0 ? px : k == 1 ? bn : ve);
         bp_close(d);
         pdf_liberar(&p);
     }
+
+    int sin_velo = 0;
+    for (int i = 0; i < LADO * LADO * 4; i++) {
+        static const double fondo[4] = {51, 153, 255, 255};
+        sin_velo += fabs(ve[i] - (px[i] + fondo[i % 4]) / 2) > 1.01;
+    }
+    COMPROBAR(sin_velo == 0, "a media opacidad, %d valores no son la mezcla con el fondo", sin_velo);
 
     int firmes = 0, mal = 0, dudosos = 0, fuera = 0, manchados = 0, cerca = 0, mezclas = 0;
     double suelto = 0, pareja = 0, dibujado = 0;
@@ -224,9 +233,10 @@ int main(void) {
     COMPROBAR(fuera > 100 && manchados * 50 <= fuera, "%d de %d que siempre escapan, sin su blanco", manchados, fuera);
     printf("con cuentas a tres vueltas o menos: %d, %d con un color que no es de ninguna\n", cerca, mezclas);
     COMPROBAR(cerca > 20 && mezclas * 50 <= cerca, "%d de %d mezclan cuentas casi iguales", mezclas, cerca);
-    COMPROBAR(dibujado < 0.95 * pareja, "con dos cálculos, no mejor que su media");
+    COMPROBAR(dibujado < 0.7 * pareja, "con el repaso, no bastante mejor que la media de dos");
     free(px);
     free(bn);
+    free(ve);
     programa_largo();
     entrada_exacta();
     return resultado("horizonte");

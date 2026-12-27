@@ -15,11 +15,15 @@
 #if defined(__aarch64__)
 #include <arm_neon.h>
 #define C4_ALGUNO(m) vmaxvq_u32(m)
+#define BP_FIJAR_D2(x) __asm__("" : "+w"(x))
+#define C4_CORRER(v, n) vextq_u32(vdupq_n_u32(0), (v), 4 - (n)) /* n carriles hacia arriba, y ceros */
 #define C4_TODOS(m) vminvq_u32(m)
 static inline float32x4_t c4_fijo(float32x4_t v) { __asm__("" : "+w"(v)); return v; }
 #else
 #include "kripta_neon_x86.h"
 #define C4_ALGUNO(m) nx_alguno(m)
+#define BP_FIJAR_D2(x) __asm__("" : "+x"(x))
+#define C4_CORRER(v, n) ((uint32x4_t)_mm_slli_si128((__m128i)(v), 4 * (n)))
 #define C4_TODOS(m) nx_todos(m)
 #define c4_fijo nx_fijo
 #endif

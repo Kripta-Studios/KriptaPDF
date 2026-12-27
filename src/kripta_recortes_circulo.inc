@@ -73,6 +73,9 @@ static bool c1_circulo(const bp_curvas *q, bp_mat m, double *pcx, double *pcy, d
     *pr = 0.5 * (r0 + r1);
     return true;
 }
+BP_X86_VERSION(bool, c1_circulo,
+               (const bp_curvas *q, bp_mat m, double *pcx, double *pcy, double *pr),
+               (q, m, pcx, pcy, pr))
 
 /* La elipse de semiejes a y b, encogida KP2_M y el redondeo de c1_breve_contiene y c1_fila_circulos en float. Con
  * semiejes muy distintos encoger los dos lo mismo no basta, y no se usa. */

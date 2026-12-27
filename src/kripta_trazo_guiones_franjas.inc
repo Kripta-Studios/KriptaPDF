@@ -50,11 +50,11 @@ static int bp_v4g_rama(bp_pt p0, bp_pt p1, double half_w, int line_cap) {
 
 /* El trazo t de K0 restringido a las filas [Y0, Y1). */
 static void bp_v4g_segmento(bp_surface *surf, const uint8_t *clip_mask, const bp_v4_trazo *t, int Y0, int Y1) {
-    if (t->fina) { /* cada fila sale de los extremos: da lo mismo cómo se repartan */
+    if (t->fina && bp_trazo_en_textura(surf)) { /* cada fila sale de los extremos: da lo mismo cómo se repartan */
         raster_aa_segment(surf, clip_mask, NULL, 0, 0, 0, t->p0, t->p1, t->half_w, false, 0, Y0, Y1, t->r, t->g, t->b, t->a, t->bm);
         return;
     }
-    if (t->area) {
+    if (t->fina || t->area) {
         recta_area_pintar(surf, clip_mask, t->p0, t->p1, t->half_w, Y0, Y1, t->r, t->g, t->b, t->a, t->bm, false);
         return;
     }
@@ -260,7 +260,7 @@ static bool bp_v4g_trama_tramo(const uint8_t *toca, int w, int *x0, int *x1) {
  * entera y el resto se queda como estaba (ISO 32000-1, 8.5.4). Es lo mismo que recortar cada trazo si solo cae uno; si se
  * juntan varios, recortarlos por separado dejaría ver el fondo entre ellos. Va por trozos de filas y solo por las columnas a
  * las que llega la serie en cada uno. Devuelve la fila en la que se queda: y1, o menos si no hay memoria. */
-static int bp_v4g_trama_recortada(bp_surface *surf, const uint8_t *clip_mask, const bp_trama *tr, int y0, int y1) {
+int bp_rast_v4_trama_recortada(bp_surface *surf, const uint8_t *clip_mask, const bp_trama *tr, int y0, int y1) {
     if (y0 < tr->y0) y0 = tr->y0;
     if (y1 > tr->y1) y1 = tr->y1;
     if (y0 >= y1) return y1;
@@ -335,7 +335,7 @@ void bp_rast_v4_filas(bp_surface *surf, const uint8_t *clip_mask, const bp_trama
             if (!clip_mask) {
                 bp_trama_pintar(tr, surf, y0, y1, false);
             } else {
-                const int y = bp_v4g_trama_recortada(surf, clip_mask, tr, y0, y1);
+                const int y = bp_rast_v4_trama_recortada(surf, clip_mask, tr, y0, y1);
                 for (; y < y1 && y < tr->y1 && k < tr->hasta; k++) bp_v4g_segmento(surf, clip_mask, &t[k], y, y1);
             }
             k = tr->hasta - 1;
@@ -367,7 +367,7 @@ void bp_rast_v4_pintar(bp_surface *surf, const uint8_t *clip_mask, const bp_v4_t
         }
         /* En serie: exactamente las llamadas de K0, en su orden. */
         for (int k = 0; k < n; k++) {
-            if (t[k].area) {
+            if (t[k].area || t[k].fina) {
                 bp_v4g_segmento(surf, clip_mask, &t[k], 0, h);
                 continue;
             }

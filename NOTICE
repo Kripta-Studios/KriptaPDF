@@ -1,7 +1,7 @@
 KriptaPDF: motor de PDF de Kripta Studios para PDF Arena
 ==========================================================
 
-Versión «The Two Towers».
+Versión «The Return of the King».
 
 Este motor es una obra derivada de kret-pdf-engine, de no0bie, y se distribuye bajo la misma licencia,
 GNU Affero General Public License v3.0 only (AGPL-3.0-only). El texto completo está en LICENSE.
@@ -27,8 +27,9 @@ kept. Third-party names and code belong to their authors.
      de la cabecera. Cambios locales de KriptaPDF: salida CMYK para JPEG de cuatro componentes,
      recuperación de una pasada secuencial completa sin el marcador EOI al final del flujo en memoria,
      en los JPEG progresivos, descodificación de los últimos bloques de cada barrido (los que quedaban
-     por leer al ver el marcador siguiente) y, en los secuenciales, valor definido (128) para los bloques
-     que el flujo no trae.
+     por leer al ver el marcador siguiente), salto hasta el final del intervalo cuando un barrido se queda
+     sin datos, un tope de barridos en las imágenes enormes y un atajo para los bloques que solo tienen DC,
+     y, en los secuenciales, valor definido (128) para los bloques que el flujo no trae.
 
 2. Código adaptado de una versión posterior de kret-pdf-engine
    - Origen: kret-pdf-engine, etiqueta arena-5f0974a (commit 5f0974a)
@@ -301,3 +302,7 @@ kept. Third-party names and code belong to their authors.
      Microsystems, Inc. ("Permission to use, copy, modify, and distribute this software is freely granted, provided that this
      notice is preserved."). hypot sigue el algoritmo de C. F. Borges, «An Improved Algorithm for hypot(a,b)», ACM TOMS
      47 (2020), que es también el de glibc; el código está escrito aquí.
+   - sin.c y sin_data.c: sin, cos y sincos de glibc 2.39 (sysdeps/ieee754/dbl-64: s_sin.c, s_sincos.c, usncs.h, branred.c,
+     branred.h y sincostab.c), de la IBM Accurate Mathematical Library. Copyright (C) 2001-2024 Free Software Foundation, Inc.
+     Licencia LGPL, versión 2.1 o posterior: LICENSES/LGPL-2.1.txt. Aquí se usan con la versión 3, compatible con la AGPL-3.0.
+     Las cuentas no cambian; cada fichero dice qué se ha quitado.

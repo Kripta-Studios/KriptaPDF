@@ -5,6 +5,7 @@
  * /BitsPerComponent o con uno que no es 1; y una imagen dañada, que no quita lo que se pinta después. Sale con 0 si todo
  * va bien. */
 #include "prueba.h"
+#include <pthread.h>
 
 enum { LADO = 40, FILAS = 32, BYTES = FILAS * LADO / 8 };
 
@@ -147,6 +148,22 @@ static pdf pdf_de_prueba(void) {
     return p;
 }
 
+/* Todas las páginas, cada hilo empezando por una distinta, con un hilo del motor. */
+typedef struct a_la_vez {
+    bp_doc *d;
+    int desde;
+    uint8_t (*px)[LADO * LADO * 4];
+} a_la_vez;
+
+static void *dibujar_todas(void *arg) {
+    const a_la_vez *v = (const a_la_vez *)arg;
+    for (int k = 0; k < N; k++) {
+        const int p = (v->desde * 3 + k) % N;
+        dibujar(v->d, p, LADO, LADO, 1, v->px[p]);
+    }
+    return NULL;
+}
+
 int main(void) {
     pdf doc = pdf_de_prueba();
     bp_doc *d = pdf_abrir(&doc);
@@ -164,6 +181,40 @@ int main(void) {
             const uint8_t e = simbolos[rejilla[y / 8][x / 8]][y % 8][x % 8] == '0' ? 255 : 0;
             comprobar_punto(px[0], LADO, 0, x, FILAS - y, (const uint8_t[3]){e, e, e}, 1);
         }
+    /* Los /JBIG2Globals quedan guardados de una imagen a la siguiente (bp_jbig2). Las páginas otra vez, hacia atrás y
+     * salteadas, que alternan los dos flujos de globales, con 1, 2 y 4 hilos: como la primera vez. */
+    static uint8_t otra[LADO * LADO * 4];
+    for (int vuelta = 0; vuelta < 3; vuelta++)
+        for (int k = 0; k < N; k++) {
+            const int p = vuelta == 0 ? N - 1 - k : (k * 5 + vuelta) % N;
+            dibujar(d, p, LADO, LADO, 1 << vuelta, otra);
+            COMPROBAR(memcmp(otra, px[p], sizeof(otra)) == 0, "%s (página %d), repetida con %d hilos: no sale como la primera vez",
+                      paginas[p].nombre, p + 1, 1 << vuelta);
+        }
+    /* Varios hilos del programa dibujando a la vez el mismo documento: unos guardan los globales mientras otros los usan. */
+    enum { A_LA_VEZ = 4 };
+    static uint8_t suyas[A_LA_VEZ][N][LADO * LADO * 4];
+    a_la_vez v[A_LA_VEZ];
+    pthread_t hilo[A_LA_VEZ];
+    bool lanzado[A_LA_VEZ] = {false};
+    for (int i = 0; i < A_LA_VEZ; i++) {
+        v[i] = (a_la_vez){d, i, suyas[i]};
+        lanzado[i] = pthread_create(&hilo[i], NULL, dibujar_todas, &v[i]) == 0;
+        if (!lanzado[i]) dibujar_todas(&v[i]);
+    }
+    for (int i = 0; i < A_LA_VEZ; i++)
+        if (lanzado[i]) pthread_join(hilo[i], NULL);
+    for (int i = 0; i < A_LA_VEZ; i++)
+        for (int p = 0; p < N; p++)
+            COMPROBAR(memcmp(suyas[i][p], px[p], sizeof(otra)) == 0, "%s (página %d), con %d dibujando a la vez: no sale igual",
+                      paginas[p].nombre, p + 1, A_LA_VEZ);
+    /* Y al soltar lo guardado (bp_trim_caches) se vuelve a hacer. */
+    bp_trim_caches(d);
+    for (int p = N - 1; p >= 0; p--) {
+        dibujar(d, p, LADO, LADO, 8, otra);
+        COMPROBAR(memcmp(otra, px[p], sizeof(otra)) == 0, "%s (página %d), tras soltar lo guardado: no sale igual", paginas[p].nombre,
+                  p + 1);
+    }
     bp_close(d);
     pdf_liberar(&doc);
     return resultado("jbig2_pdf");

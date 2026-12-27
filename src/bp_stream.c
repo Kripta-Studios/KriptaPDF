@@ -19,6 +19,10 @@
 
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_NO_STDIO
+#include "kripta_hilos_trozos.h"
+#define STBI__REPARTIR bp_p_repartir /* y lo que pide kripta_jpeg_hilos.inc */
+#define JH_TROZO_BYTES 8192
+#define JH_HECHO() ((void)0)
 #include "../third_party/stb_image.h"
 #if defined(KRIPTA_OF1_LD) && defined(KRIPTA_K7)
 #include <libdeflate.h> /* OF1_LD: FlateDecode de una pasada */
@@ -126,12 +130,15 @@ static int bp_flate_run(const uint8_t *src, size_t src_len, int window_bits,
  * si no aplica o falla (el llamador sigue con zlib desde el primer byte). Solo cabecera zlib válida, método 8,
  * ventana de hasta 32 KiB (la de Adobe suele ser de 4) y sin diccionario; el Adler-32 se comprueba y nunca hay salida parcial. En un flujo
  * válido zlib da los mismos bytes; los dos ignoran lo que siga al final del flujo. */
-static int of1_ld_flate(const uint8_t *src, size_t src_len, uint8_t **dst_out, size_t *dst_len_out, size_t tope) {
+static int of1_ld_flate(const uint8_t *src, size_t src_len, uint8_t **dst_out, size_t *dst_len_out, size_t tope, uint64_t pista) {
     if (src_len < 6) return 1;
     unsigned cmf = src[0], flg = src[1];
     if ((cmf & 0x0Fu) != 8u || (cmf >> 4) > 7u || ((cmf << 8) | flg) % 31u != 0u || (flg & 0x20u)) return 1;
     size_t cap = src_len <= (SIZE_MAX / 8) ? src_len * 8 : SIZE_MAX;
     if (cap < 65536) cap = 65536;
+    /* Si no cabe hay que empezar de nuevo. Deflate no da más de 1032 bytes por byte, diga lo que diga la pista; y si promete más de
+     * 64 MiB no se le hace caso: con 2 MB de flujo se reservarían 2 GB para nada. */
+    if (pista > cap && pista <= (64ULL << 20) && pista / 1032u <= src_len) cap = (size_t)pista;
     if (cap > (64ULL << 20)) cap = (size_t)(64ULL << 20);
     if (cap > tope) cap = tope;
     struct libdeflate_decompressor *d = libdeflate_alloc_decompressor();
@@ -162,10 +169,15 @@ static int of1_ld_flate(const uint8_t *src, size_t src_len, uint8_t **dst_out, s
     libdeflate_free_decompressor(d);
     return 1;
 }
+#else
+static int of1_ld_flate(const uint8_t *src, size_t src_len, uint8_t **dst_out, size_t *dst_len_out, size_t tope, uint64_t pista) {
+    return (void)src, (void)src_len, (void)dst_out, (void)dst_len_out, (void)tope, (void)pista, 1; /* sin libdeflate, todo lo infla zlib */
+}
 #endif
 
-/* Inflado entero de src: 0, -3 si la salida pasa de tope bytes (ya se inflaron tope) o -1 si el flujo no vale. */
-int bp_flate_decompress(const uint8_t *src, size_t src_len, uint8_t **dst_out, size_t *dst_len_out, size_t tope) {
+/* Inflado entero de src: 0, -3 si la salida pasa de tope bytes (ya se inflaron tope) o -1 si el flujo no vale. En pista, los
+ * bytes que se espera que dé, o 0: solo cambia cuánto se tarda. */
+static int bp_inflar(const uint8_t *src, size_t src_len, uint8_t **dst_out, size_t *dst_len_out, size_t tope, uint64_t pista) {
     if (!dst_out || !dst_len_out) return -1;
     *dst_out = NULL;
     *dst_len_out = 0;
@@ -180,15 +192,21 @@ int bp_flate_decompress(const uint8_t *src, size_t src_len, uint8_t **dst_out, s
     }
 
 #if defined(KRIPTA_OF1_LD) && defined(KRIPTA_K7)
-    int ld = of1_ld_flate(src, src_len, dst_out, dst_len_out, tope);
+    int ld = of1_ld_flate(src, src_len, dst_out, dst_len_out, tope, pista);
     if (ld == 0) return 0;
     if (ld == 2) return -3;
+#else
+    (void)pista;
 #endif
     int rc = bp_flate_run(src, src_len, 0, dst_out, dst_len_out, tope);
     if (rc == -2) {
         rc = bp_flate_run(src, src_len, -15, dst_out, dst_len_out, tope);
     }
     return rc == 0 || rc == -3 ? rc : -1;
+}
+
+int bp_flate_decompress(const uint8_t *src, size_t src_len, uint8_t **dst_out, size_t *dst_len_out, size_t tope) {
+    return bp_inflar(src, src_len, dst_out, dst_len_out, tope, 0);
 }
 
 /* ==================== Streaming Flate Reader ==================== */
@@ -221,6 +239,26 @@ int64_t bp_doc_read_bytes(bp_doc *doc, uint8_t *dst, size_t want, size_t off) {
     }
     memcpy(dst, doc->data + off, want);
     return (int64_t)want;
+}
+
+bool bp_flate_doc(bp_doc *doc, size_t off, size_t len, uint8_t **dst_out, size_t *dst_len_out, size_t tope) {
+    if (!doc || off > doc->data_len || len > doc->data_len - off || len == 0 || len > ((size_t)16 << 20)) return false;
+    uint8_t *leido = NULL;
+    const uint8_t *src = doc->data + off;
+    if (doc->owns_mmap && doc->fd >= 0) { /* como bp_flate_stream: si el fichero se acorta, falla la lectura y no el proceso */
+        leido = (uint8_t *)malloc(len);
+        if (!leido || bp_doc_read_bytes(doc, leido, len, off) != (int64_t)len) {
+            free(leido);
+            return false;
+        }
+        src = leido;
+    }
+    const bool ok = of1_ld_flate(src, len, dst_out, dst_len_out, tope, 0) == 0;
+    free(leido);
+    if (!ok) return false;
+    uint8_t *justo = (uint8_t *)realloc(*dst_out, *dst_len_out); /* se queda guardado: sin lo que sobra */
+    if (justo) *dst_out = justo;
+    return true;
 }
 
 bp_flate_stream *bp_flate_stream_open(bp_doc *doc, size_t off, size_t len) {
@@ -687,21 +725,16 @@ static bool bp_name_eq(const bp_val *v, const char *a, const char *b) {
     return strcmp(v->u.str.s, a) == 0 || (b && strcmp(v->u.str.s, b) == 0);
 }
 
-/* /DecodeParms de CCITTFaxDecode con los valores resueltos (bp_fax_decode lee con bp_dict_get). */
-static const bp_val *bp_fax_parms(bp_doc *doc, bp_arena *arena, const bp_val *p) {
-    if (!p || p->type != BP_VAL_DICT || p->u.dict.len <= 0) return p;
-    bp_val *copia = (bp_val *)bp_arena_alloc(arena, sizeof(bp_val));
-    bp_dict_kv *kvs = (bp_dict_kv *)bp_arena_alloc(arena, (size_t)p->u.dict.len * sizeof(bp_dict_kv));
-    if (!copia || !kvs) return p;
-    *copia = *p;
-    copia->u.dict.kvs = kvs;
-    copia->u.dict.cap = p->u.dict.len;
-    for (int i = 0; i < p->u.dict.len; i++) {
-        kvs[i].key = p->u.dict.kvs[i].key;
-        bp_val *rv = bp_resolve(doc, arena, p->u.dict.kvs[i].val);
-        kvs[i].val = rv ? rv : p->u.dict.kvs[i].val;
+/* Lo que bp_fax_decode, que lee con bp_dict_get, mira en p, el /DecodeParms de CCITTFaxDecode: con los valores resueltos y en kvs. */
+#define BP_FAX_CLAVES 7
+static bp_val bp_fax_parms(bp_doc *doc, bp_arena *arena, const bp_val *p, bp_dict_kv kvs[BP_FAX_CLAVES]) {
+    static const char *const clave[BP_FAX_CLAVES] = {"K", "Columns", "Rows", "EndOfLine", "EncodedByteAlign", "EndOfBlock", "BlackIs1"};
+    bp_val d = {.type = BP_VAL_DICT, .u.dict = {.kvs = kvs, .cap = BP_FAX_CLAVES}};
+    for (int i = 0; i < BP_FAX_CLAVES; i++) {
+        bp_val *v = bp_dict_get_resolved(doc, arena, p, clave[i]);
+        if (v) kvs[d.u.dict.len++] = (bp_dict_kv){clave[i], v};
     }
-    return copia;
+    return d;
 }
 
 /* Lo que bp_decode_stream da en una página, sumando todos sus flujos (formularios, CharProcs, máscaras, patrones,
@@ -717,13 +750,16 @@ static const bp_val *bp_fax_parms(bp_doc *doc, bp_arena *arena, const bp_val *p)
  * ASCIIHexDecode o de ASCII85Decode hay otro, lo que dé más de los dos: el mismo contenido no se cuenta dos veces. */
 #define BP_DEC_POR_BYTE 16u
 #define BP_DEC_MIN ((size_t)2 << 30)
-#define BP_DEC_MAX ((size_t)8 << 30)
+#define BP_DEC_MAX ((size_t)((uint64_t)8 << (sizeof(size_t) > 4u ? 30 : 28))) /* 8 GiB; en 32 bits, 2 */
 #define BP_DEC_FLUJO ((size_t)2 << 30)
+
+_Thread_local bp_cuenta *bp_cuenta_hilo;
 
 void bp_dec_pagina(bp_doc *doc) {
     if (!doc) return;
-    __atomic_store_n(&doc->dec_pagina, 0, __ATOMIC_RELAXED);
-    __atomic_store_n(&doc->dec_imagenes, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&bp_cuenta_de(doc)->dec_pagina, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&bp_cuenta_de(doc)->dec_imagenes, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&bp_cuenta_de(doc)->dec_objstm, 0, __ATOMIC_RELAXED);
 }
 
 /* Bytes que pueden llegar a hacer falta de la imagen de este diccionario, con el byte de predictor de cada fila y una fila
@@ -739,16 +775,61 @@ static uint64_t bp_dec_cabe(bp_doc *doc, bp_arena *arena, const bp_val *dict) {
     return fila > BP_DEC_MAX / ((uint64_t)h + 1u) ? BP_DEC_MAX : fila * ((uint64_t)h + 1u);
 }
 
+/* Los bytes que da una imagen Flate de este diccionario si está bien, con el byte de predictor de cada fila, o alguno más. */
+static uint64_t bp_dec_medida(bp_doc *doc, bp_arena *arena, const bp_val *dict) {
+    const int64_t w = bp_val_int(bp_dict_get_resolved(doc, arena, dict, "Width"), 0);
+    const int64_t h = bp_val_int(bp_dict_get_resolved(doc, arena, dict, "Height"), 0);
+    const int64_t bpc = bp_val_int(bp_dict_get_resolved(doc, arena, dict, "BitsPerComponent"), 1);
+    if (w <= 0 || h <= 0 || w > INT32_MAX || h > INT32_MAX || bpc <= 0 || bpc > 16) return 0;
+    const bp_val *cs = bp_dict_get_resolved(doc, arena, dict, "ColorSpace");
+    int64_t comps = !cs || bp_val_is_name(cs, "DeviceGray") ? 1 : bp_val_is_name(cs, "DeviceRGB") ? 3 : 4;
+    if (cs && cs->type == BP_VAL_ARRAY && cs->u.arr.len > 0) {
+        const bp_val *de = bp_resolve(doc, arena, cs->u.arr.items[0]);
+        const bp_val *que = cs->u.arr.len > 1 ? bp_resolve(doc, arena, cs->u.arr.items[1]) : NULL;
+        if (bp_val_is_name(de, "Indexed") || bp_val_is_name(de, "Separation") || bp_val_is_name(de, "CalGray")) comps = 1;
+        else if (bp_val_is_name(de, "CalRGB") || bp_val_is_name(de, "Lab")) comps = 3;
+        else if (bp_val_is_name(de, "DeviceN") && que && que->type == BP_VAL_ARRAY) comps = que->u.arr.len;
+        else if (que && que->type == BP_VAL_STREAM) comps = bp_val_int(bp_dict_get_resolved(doc, arena, que->u.stream.dict, "N"), 4);
+        if (comps < 1 || comps > BP_CS_ESPECIAL_MAX) comps = 4;
+    }
+    return (((uint64_t)w * (uint64_t)comps * (uint64_t)bpc + 7u) / 8u + 1u) * (uint64_t)h + 64u;
+}
+
 /* Apunta n bytes descodificados: los primeros cabe a la cuenta de las imágenes, y el resto a la de la página. */
 static void bp_dec_apuntar(bp_doc *doc, size_t n, uint64_t cabe) {
     const size_t suyo = (uint64_t)n < cabe ? n : (size_t)cabe;
-    if (suyo > 0) __atomic_add_fetch(&doc->dec_imagenes, (int64_t)suyo, __ATOMIC_RELAXED);
-    if (n > suyo) __atomic_add_fetch(&doc->dec_pagina, (int64_t)(n - suyo), __ATOMIC_RELAXED);
+    if (suyo > 0) __atomic_add_fetch(&bp_cuenta_de(doc)->dec_imagenes, (int64_t)suyo, __ATOMIC_RELAXED);
+    if (n > suyo) __atomic_add_fetch(&bp_cuenta_de(doc)->dec_pagina, (int64_t)(n - suyo), __ATOMIC_RELAXED);
 }
 
 static size_t bp_dec_tope(const bp_doc *doc) {
     size_t t = doc->data_len < BP_DEC_MAX / BP_DEC_POR_BYTE ? doc->data_len * BP_DEC_POR_BYTE : BP_DEC_MAX;
     return t < BP_DEC_MIN ? BP_DEC_MIN : t;
+}
+
+bool bp_dec_agotada(bp_doc *doc) { /* JBIG2 y JPX pueden dejar sin gastar unos bytes, por el redondeo */
+    const bp_cuenta *const c = bp_cuenta_de(doc);
+    const int64_t tope = (int64_t)bp_dec_tope(doc) - 4096;
+    return __atomic_load_n(&c->dec_pagina, __ATOMIC_RELAXED) >= tope || __atomic_load_n(&c->dec_objstm, __ATOMIC_RELAXED) >= tope;
+}
+
+bool bp_dec_a_medias(bp_doc *doc) {
+    return bp_dec_agotada(doc) || __atomic_load_n(&bp_cuenta_de(doc)->dec_imagenes, __ATOMIC_RELAXED) >= (int64_t)BP_DEC_MAX;
+}
+
+bool bp_dec_repetir(bp_doc *doc, size_t n) {
+    const int64_t gastado = __atomic_load_n(&bp_cuenta_de(doc)->dec_pagina, __ATOMIC_RELAXED);
+    if (gastado < 0 || (uint64_t)gastado + n + 4096u >= bp_dec_tope(doc)) return false;
+    bp_dec_apuntar(doc, n, 0);
+    return true;
+}
+
+int64_t bp_dec_para(const bp_doc *doc, int64_t puede) { return (int64_t)bp_dec_tope(doc) - puede; }
+
+void bp_dec_cobrar(bp_doc *doc, const bp_cuenta *aparte) {
+    __atomic_add_fetch(&bp_cuenta_de(doc)->dec_pagina, aparte->dec_pagina, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&bp_cuenta_de(doc)->dec_imagenes, aparte->dec_imagenes, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&bp_cuenta_de(doc)->dec_objstm, aparte->dec_objstm, __ATOMIC_RELAXED);
 }
 
 /* JBIG2Decode (7.4.7; kripta_jbig2.c): la imagen de /Width x /Height del diccionario. Su trabajo se descuenta también
@@ -759,26 +840,206 @@ static size_t bp_dec_tope(const bp_doc *doc) {
 #define BP_JBIG2_POR_PIXEL 256 /* capas a toda página */
 #define BP_JBIG2_POR_DATO 256
 #define BP_JBIG2_MIN ((int64_t)1 << 26)
+static int64_t bp_jbig2_pide(int64_t w, int64_t h, size_t datos) {
+    return BP_JBIG2_MIN + BP_JBIG2_POR_PIXEL * w * h + BP_JBIG2_POR_DATO * (int64_t)datos;
+}
+
+/* La máscara JBIG2 de una imagen, que un hilo descodifica mientras otros leen la imagen (bp_jbig2_adelantar). bp_jbig2 la
+ * recoge cuando le toca, con el gasto que habría hecho entonces; si con lo que queda no habría podido acabarla, no vale. */
+typedef struct bp_jbig2_previa {
+    const bp_val *dict; /* el de la máscara; NULL si no hay nada en marcha */
+    uint8_t *datos, *glob, *px;
+    size_t n, n_glob;
+    int w, h;
+    int64_t tope, trabajo;
+    bp_cuenta gasto; /* el de los /JBIG2Globals */
+    pthread_t hilo;
+} bp_jbig2_previa;
+static _Thread_local bp_jbig2_previa *bp_jbig2_en_marcha;
+
+static void *bp_jbig2_hilo(void *arg) {
+    bp_jbig2_previa *a = arg;
+    a->px = kripta_jbig2(a->datos, a->n, a->glob, a->n_glob, a->w, a->h, &a->trabajo);
+    return NULL;
+}
+
+/* Espera al hilo de a y suelta lo que quede. */
+static void bp_jbig2_dejar(bp_jbig2_previa *a) {
+    if (!a->dict) return;
+    pthread_join(a->hilo, NULL);
+    a->dict = NULL;
+    bp_jbig2_en_marcha = NULL;
+    free(a->datos);
+    free(a->glob);
+    free(a->px);
+}
+
+/* La máscara (dict, de n bytes) que se adelantó, o NULL. */
+static uint8_t *bp_jbig2_recoger(bp_doc *doc, const bp_val *dict, size_t n) {
+    bp_jbig2_previa *a = bp_jbig2_en_marcha;
+    if (!a || a->dict != dict || a->n != n) return NULL;
+    uint8_t *px = NULL;
+    pthread_join(a->hilo, NULL);
+    const int64_t queda = (int64_t)bp_dec_tope(doc) - a->gasto.dec_pagina -
+                          __atomic_load_n(&bp_cuenta_de(doc)->dec_pagina, __ATOMIC_RELAXED);
+    if (a->trabajo > 0 && a->tope - a->trabajo < queda / BP_JBIG2_BYTES) {
+        px = a->px;
+        a->px = NULL;
+        a->gasto.dec_pagina += (a->tope - a->trabajo) * BP_JBIG2_BYTES;
+        if (px) bp_dec_cobrar(doc, &a->gasto);
+    }
+    a->dict = NULL;
+    bp_jbig2_en_marcha = NULL;
+    free(a->datos);
+    free(a->glob);
+    free(a->px);
+    return px;
+}
+
+/* Los /JBIG2Globals de un documento, ya descodificados: el último flujo que se usó. Un libro escaneado con un diccionario de
+ * símbolos común lo descodificaba entero en cada página. El flujo se sigue leyendo cada vez (es poco, y así se apunta y falla
+ * igual que siempre); lo que no se repite es descodificar sus segmentos. */
+#define BP_JB2_GUARDA ((size_t)64 << 20) /* bytes, y no más de 1/64 de la memoria */
+typedef struct bp_jb2_glob {
+    int usan; /* el documento y quien lo está usando; con __atomic */
+    int num;  /* el flujo */
+    size_t off, len, n_glob;
+    uint64_t resumen; /* de sus bytes ya leídos: si el flujo sale cortado o distinto, no es este */
+    struct kripta_jbig2_glob *g;
+} bp_jb2_glob;
+
+static uint64_t bp_jb2_resumen(const uint8_t *p, size_t n) {
+    uint64_t r = 0x9E3779B97F4A7C15u ^ (uint64_t)n;
+    size_t i = 0;
+    for (; i + 8 <= n; i += 8) {
+        uint64_t v;
+        memcpy(&v, p + i, 8);
+        r = (r ^ v) * 0xFF51AFD7ED558CCDu;
+        r ^= r >> 29;
+    }
+    for (; i < n; i++) r = (r ^ p[i]) * 0x100000001B3u;
+    return r;
+}
+
+static void bp_jb2_dejar(bp_jb2_glob *x) {
+    if (!x || __atomic_sub_fetch(&x->usan, 1, __ATOMIC_ACQ_REL) > 0) return;
+    kripta_jbig2_glob_soltar(x->g);
+    free(x);
+}
+
+void bp_jb2_vaciar(bp_doc *doc) {
+    pthread_mutex_lock(&doc->cache_mu);
+    bp_jb2_glob *x = doc->jb2;
+    doc->jb2 = NULL;
+    pthread_mutex_unlock(&doc->cache_mu);
+    bp_jb2_dejar(x);
+}
+
 static uint8_t *bp_jbig2(bp_doc *doc, bp_arena *arena, const bp_val *dict, const bp_val *parms, const uint8_t *datos,
                          size_t n, size_t *out_len) {
     static _Thread_local bool dentro;
     const int64_t w = bp_val_int(dict ? bp_dict_get_resolved(doc, arena, dict, "Width") : NULL, 0);
     const int64_t h = bp_val_int(dict ? bp_dict_get_resolved(doc, arena, dict, "Height") : NULL, 0);
     if (dentro || w <= 0 || h <= 0 || w > BP_IMG_MAX_LADO || h > BP_IMG_MAX_LADO) return NULL;
+    *out_len = (((size_t)w + 7u) >> 3) * (size_t)h;
+    uint8_t *previa = bp_jbig2_recoger(doc, dict, n);
+    if (previa) return previa;
     const bp_val *g = parms ? bp_dict_get_resolved(doc, arena, parms, "JBIG2Globals") : NULL;
     size_t n_glob = 0;
     dentro = true;
     uint8_t *glob = g && g->type == BP_VAL_STREAM ? bp_decode_stream(doc, arena, g, &n_glob) : NULL;
     dentro = false;
-    const int64_t queda = (int64_t)bp_dec_tope(doc) - __atomic_load_n(&doc->dec_pagina, __ATOMIC_RELAXED);
-    const int64_t pide = BP_JBIG2_MIN + BP_JBIG2_POR_PIXEL * w * h + BP_JBIG2_POR_DATO * (int64_t)(n + n_glob);
+    const int64_t queda = (int64_t)bp_dec_tope(doc) - __atomic_load_n(&bp_cuenta_de(doc)->dec_pagina, __ATOMIC_RELAXED);
+    const int64_t pide = bp_jbig2_pide(w, h, n + n_glob);
     const int64_t tope = pide < queda / BP_JBIG2_BYTES ? pide : queda / BP_JBIG2_BYTES;
     int64_t trabajo = tope;
-    uint8_t *px = trabajo > 0 ? kripta_jbig2(datos, n, glob, n_glob, (int)w, (int)h, &trabajo) : NULL;
+    /* ¿Están ya descodificados estos globales, y con este trabajo saldría lo mismo descodificándolos? */
+    const bool guardable = glob && g->u.stream.obj_num > 0 && !g->u.stream.en_memoria;
+    const uint64_t resumen = guardable && trabajo > 0 ? bp_jb2_resumen(glob, n_glob) : 0;
+    bp_jb2_glob *x = NULL;
+    if (guardable && trabajo > 0) {
+        pthread_mutex_lock(&doc->cache_mu);
+        x = doc->jb2;
+        if (x && x->num == g->u.stream.obj_num && x->off == g->u.stream.data_off && x->len == g->u.stream.data_len &&
+            x->n_glob == n_glob && x->resumen == resumen && kripta_jbig2_glob_vale(x->g, trabajo))
+            __atomic_add_fetch(&x->usan, 1, __ATOMIC_RELAXED);
+        else
+            x = NULL;
+        pthread_mutex_unlock(&doc->cache_mu);
+    }
+    struct kripta_jbig2_glob *nuevo = NULL;
+    uint8_t *px = trabajo > 0 ? kripta_jbig2_g(datos, n, glob, n_glob, (int)w, (int)h, &trabajo, x ? x->g : NULL,
+                                               guardable && !x ? &nuevo : NULL)
+                              : NULL;
     free(glob);
-    if (tope > 0) __atomic_add_fetch(&doc->dec_pagina, (tope - trabajo) * BP_JBIG2_BYTES, __ATOMIC_RELAXED);
-    *out_len = (((size_t)w + 7u) >> 3) * (size_t)h;
+    bp_jb2_dejar(x);
+    if (nuevo) {
+        const size_t parte = doc->mem_budget_bytes / 64u, cabe = doc->mem_budget_bytes == 0 || parte > BP_JB2_GUARDA ? BP_JB2_GUARDA : parte;
+        bp_jb2_glob *y = kripta_jbig2_glob_bytes(nuevo) <= cabe ? (bp_jb2_glob *)malloc(sizeof(*y)) : NULL;
+        if (y) {
+            *y = (bp_jb2_glob){1, g->u.stream.obj_num, g->u.stream.data_off, g->u.stream.data_len, n_glob, resumen, nuevo};
+            pthread_mutex_lock(&doc->cache_mu);
+            bp_jb2_glob *viejo = doc->jb2;
+            doc->jb2 = y;
+            pthread_mutex_unlock(&doc->cache_mu);
+            bp_jb2_dejar(viejo);
+        } else {
+            kripta_jbig2_glob_soltar(nuevo);
+        }
+    }
+    if (tope > 0) __atomic_add_fetch(&bp_cuenta_de(doc)->dec_pagina, (tope - trabajo) * BP_JBIG2_BYTES, __ATOMIC_RELAXED);
     return px;
+}
+
+/* Empieza a descodificar la máscara stm en otro hilo, si es JBIG2 sin más filtros y grande. En un escaneo por capas tarda tanto
+ * como la imagen que recorta, y va en un hilo solo. */
+#define BP_JBIG2_PREVIA (1 << 20)
+static void bp_jbig2_adelantar(bp_doc *doc, bp_arena *arena, const bp_val *stm, bp_jbig2_previa *a) {
+    const bp_val *dict = stm->u.stream.dict;
+    const size_t off = stm->u.stream.data_off, n = stm->u.stream.data_len;
+    const bp_val *f = dict ? bp_dict_get_resolved(doc, arena, dict, "Filter") : NULL;
+    if (f && f->type == BP_VAL_ARRAY) f = f->u.arr.len == 1 ? bp_resolve(doc, arena, f->u.arr.items[0]) : NULL;
+    if (bp_jbig2_en_marcha || !f || !bp_name_eq(f, "JBIG2Decode", NULL) || n == 0) return;
+    if (!stm->u.stream.en_memoria && (off > doc->data_len || n > doc->data_len - off)) return;
+    const int64_t w = bp_val_int(bp_dict_get_resolved(doc, arena, dict, "Width"), 0);
+    const int64_t h = bp_val_int(bp_dict_get_resolved(doc, arena, dict, "Height"), 0);
+    if (w <= 0 || h <= 0 || w > BP_IMG_MAX_LADO || h > BP_IMG_MAX_LADO || w * h < BP_JBIG2_PREVIA) return;
+    const bp_val *p = bp_dict_get_resolved(doc, arena, dict, "DecodeParms");
+    if (!p) p = bp_dict_get_resolved(doc, arena, dict, "DP");
+    if (p && p->type == BP_VAL_ARRAY) p = p->u.arr.len > 0 ? bp_resolve(doc, arena, p->u.arr.items[0]) : NULL;
+    const bp_val *g = p && p->type == BP_VAL_DICT ? bp_dict_get_resolved(doc, arena, p, "JBIG2Globals") : NULL;
+    bp_cuenta *const suya = bp_cuenta_hilo;
+    const int64_t pagina = __atomic_load_n(&bp_cuenta_de(doc)->dec_pagina, __ATOMIC_RELAXED);
+    const int64_t imagenes = __atomic_load_n(&bp_cuenta_de(doc)->dec_imagenes, __ATOMIC_RELAXED);
+    a->gasto.dec_pagina = pagina;
+    a->gasto.dec_imagenes = imagenes;
+    if (g && g->type == BP_VAL_STREAM) {
+        const bp_val *gf = bp_dict_get_resolved(doc, arena, g->u.stream.dict, "Filter");
+        if (gf && !bp_name_eq(gf, "FlateDecode", "Fl")) return; /* ni otro JBIG2 ni una cadena */
+        bp_cuenta_hilo = &a->gasto; /* lo pagará quien recoja la máscara */
+        a->glob = bp_decode_stream(doc, arena, g, &a->n_glob);
+        bp_cuenta_hilo = suya;
+        if (!a->glob) return;
+    }
+    const int64_t pide = bp_jbig2_pide(w, h, n + a->n_glob);
+    const int64_t queda = ((int64_t)bp_dec_tope(doc) - a->gasto.dec_pagina) / BP_JBIG2_BYTES;
+    a->gasto.dec_pagina -= pagina;
+    a->gasto.dec_imagenes -= imagenes;
+    a->tope = a->trabajo = pide < queda ? pide : queda;
+    a->n = n;
+    a->w = (int)w;
+    a->h = (int)h;
+    a->datos = a->tope > 0 ? malloc(n) : NULL;
+    if (a->datos) {
+        memcpy(a->datos, stm->u.stream.en_memoria ? (const uint8_t *)(uintptr_t)off : doc->data + off, n);
+        if (bp_pthread_create_small(&a->hilo, bp_jbig2_hilo, a) == 0) {
+            a->dict = dict;
+            bp_jbig2_en_marcha = a;
+            return;
+        }
+    }
+    free(a->datos);
+    free(a->glob);
 }
 
 uint8_t *bp_decode_stream(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, size_t *out_len) {
@@ -829,13 +1090,13 @@ uint8_t *bp_decode_stream(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, s
     for (int i = 0; i < n_filters; i++)
         imagen = imagen && (bp_name_eq(filters[i], "FlateDecode", "Fl") || bp_name_eq(filters[i], "Crypt", NULL));
     const uint64_t cabe = imagen ? bp_dec_cabe(doc, arena, dict) : 0;
-    const int64_t gastado = __atomic_load_n(&doc->dec_pagina, __ATOMIC_RELAXED);
+    const int64_t gastado = __atomic_load_n(&bp_cuenta_de(doc)->dec_pagina, __ATOMIC_RELAXED);
     const size_t tope_pag = bp_dec_tope(doc);
     if (gastado < 0) return NULL;
     size_t queda = (size_t)gastado < tope_pag ? tope_pag - (size_t)gastado : 0;
     if (queda == 0 && cabe == 0) return NULL;
     if (cabe > 0) { /* lo que cabe, de la cuenta de las imágenes, aunque la página esté agotada; lo de más, de la página */
-        const size_t usado = (size_t)__atomic_load_n(&doc->dec_imagenes, __ATOMIC_RELAXED);
+        const size_t usado = (size_t)__atomic_load_n(&bp_cuenta_de(doc)->dec_imagenes, __ATOMIC_RELAXED);
         if (usado >= BP_DEC_MAX) return NULL;
         queda += cabe < BP_DEC_MAX - usado ? (size_t)cabe : BP_DEC_MAX - usado;
     }
@@ -868,7 +1129,7 @@ uint8_t *bp_decode_stream(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, s
         debe = ascii && apuntado < cur_len ? cur_len - apuntado : 0;
 
         if (bp_name_eq(f, "FlateDecode", "Fl")) {
-            int rf = bp_flate_decompress(cur, cur_len, &next, &next_len, tope);
+            int rf = bp_inflar(cur, cur_len, &next, &next_len, tope, cabe > 0 ? bp_dec_medida(doc, arena, dict) : 0);
             if (rf != 0) {
                 if (rf == -3) bp_dec_apuntar(doc, tope, cabe); /* el trabajo hecho */
                 free(cur);
@@ -901,7 +1162,7 @@ uint8_t *bp_decode_stream(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, s
             next = bp_decode_run_length(cur, cur_len, &next_len, tope);
             free(cur);
             if (!next) {
-                __atomic_add_fetch(&doc->dec_pagina, (int64_t)tope, __ATOMIC_RELAXED);
+                __atomic_add_fetch(&bp_cuenta_de(doc)->dec_pagina, (int64_t)tope, __ATOMIC_RELAXED);
                 goto roto;
             }
             bp_dec_apuntar(doc, next_len, 0);
@@ -916,7 +1177,7 @@ uint8_t *bp_decode_stream(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, s
             next = bp_decode_lzw(cur, cur_len, early != 0, &next_len, tope);
             free(cur);
             if (!next) {
-                __atomic_add_fetch(&doc->dec_pagina, (int64_t)tope, __ATOMIC_RELAXED);
+                __atomic_add_fetch(&bp_cuenta_de(doc)->dec_pagina, (int64_t)tope, __ATOMIC_RELAXED);
                 goto roto;
             }
             bp_dec_apuntar(doc, next_len, 0);
@@ -928,7 +1189,8 @@ uint8_t *bp_decode_stream(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, s
             continue;
         } else if (bp_name_eq(f, "CCITTFaxDecode", "CCF")) {
             /* CCITT G3/G4 (bp_fax.c, de kret arena-5f0974a): a 1 bit por muestra, filas alineadas a byte. */
-            const bp_val *rp = bp_fax_parms(doc, arena, p);
+            bp_dict_kv claves[BP_FAX_CLAVES];
+            const bp_val resueltos = bp_fax_parms(doc, arena, p, claves), *rp = &resueltos;
             int64_t fw = bp_val_int(dict ? bp_dict_get_resolved(doc, arena, dict, "Width") : NULL, 0);
             int64_t fh = bp_val_int(dict ? bp_dict_get_resolved(doc, arena, dict, "Height") : NULL, 0);
             if (fw <= 0) fw = bp_val_int(bp_dict_get(rp, "Columns"), 1728);
@@ -987,6 +1249,7 @@ typedef enum bp_cs_type {
 typedef struct bp_image_info {
     int64_t img_w;
     int64_t img_h;
+    int en_x, en_y; /* el píxel de la página que es el primero de la superficie, si es una ventana y la matriz es la de la página */
     int bpc;
     int comps;
     bp_cs_type cs_type;
@@ -1017,12 +1280,12 @@ typedef struct bp_image_info {
     int pred_bpc;
     int64_t pred_cols;
     /* Tabla por valor de muestra (bp_lut_muestras): 0, ninguna; 1, el píxel sale de su única componente y lut[4 s] es
-     * {r, g, b, a}; 3, RGB de 8 bits sin tinta ni Cal y lut[256 c + s] es la componente c. Vale solo con lut_tinta. */
+     * {r, g, b, a}; 3, RGB de 8 bits sin tinta ni Cal y lut[256 c + s] es la componente c. Con 4 (CMYK de 8 bits) y 5 (RGB de 8
+     * bits con Cal), lut[256 c + s] es la componente c pasada por su curva y falta mezclarlas. Vale solo con lut_tinta. */
     int lut_tipo;
-    /* Con lut_tipo a 0, CMYK de 8 bits sin tinta: lut[256 c + s] es el sitio de esa tinta en los nodos de kripta_cmyk.h. */
-    bool lut_cmyk;
     const bp_ps_func *lut_tinta;
     float lut[256 * 4];
+    const bp_capa *capa; /* si va con recorte (bp_render_image_xobject_capa) */
 } bp_image_info;
 
 static void bp_cmyk_to_rgb(float c, float m, float y, float k, float *r, float *g, float *b) {
@@ -1414,12 +1677,12 @@ static uint8_t *bp_jpx(bp_doc *doc, bp_arena *arena, const bp_val *dict, const u
         .hilos = hilos,
         .mem = doc->mem_budget_bytes > 0 && doc->mem_budget_bytes / 4u < BP_DEC_FLUJO ? doc->mem_budget_bytes / 4u : BP_DEC_FLUJO
     };
-    const int64_t queda = (int64_t)bp_dec_tope(doc) - __atomic_load_n(&doc->dec_pagina, __ATOMIC_RELAXED);
+    const int64_t queda = (int64_t)bp_dec_tope(doc) - __atomic_load_n(&bp_cuenta_de(doc)->dec_pagina, __ATOMIC_RELAXED);
     if (queda <= 0) return NULL;
     int64_t trabajo = queda * BP_JPX_POR_BYTE;
     kripta_jpx_img img;
     const bool ok = kripta_jpx(datos, n, &op, &trabajo, &img);
-    __atomic_add_fetch(&doc->dec_pagina, queda - trabajo / BP_JPX_POR_BYTE, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&bp_cuenta_de(doc)->dec_pagina, queda - trabajo / BP_JPX_POR_BYTE, __ATOMIC_RELAXED);
     if (!ok) return NULL;
     info->img_w = img.w;
     info->img_h = img.h;
@@ -1506,6 +1769,8 @@ typedef struct bp_producer_args {
     bool is_flate;
     int predictor;
     int comps;
+    uint8_t *arriba; /* con predictor PNG, la última fila de la ranura anterior; NULL: el filtro lo deshace quien lee la ranura */
+    bool hay_arriba;
 } bp_producer_args;
 
 static void *bp_reader_thread(void *arg) {
@@ -1767,6 +2032,29 @@ static void bp_ring_finish_producer(bp_row_ring *ring, int error) {
     pthread_mutex_unlock(&ring->mu);
 }
 
+/* Deshace, en su sitio, el filtro PNG de n filas seguidas de `ancho` bytes, el primero el filtro. arriba es la de antes, ya
+ * deshecha, o NULL. Devuelve la última. */
+static const uint8_t *bp_filas_sin_png(uint8_t *fila, int64_t n, size_t ancho, size_t bpp, const uint8_t *arriba) {
+    for (int64_t i = 0; i < n; i++, fila += ancho) {
+        bp_png_tramo(fila[0], fila + 1, arriba, fila + 1, 0, ancho - 1u, bpp);
+        arriba = fila + 1;
+    }
+    return arriba;
+}
+
+/* Deshace el predictor de las n primeras filas de una ranura; el de PNG, solo si no lo deja para quien las lee. */
+static void bp_ranura_sin_predictor(bp_producer_args *p, uint8_t *filas, int64_t n) {
+    const size_t ancho = p->ring->row_bytes;
+    if (p->predictor == 2) {
+        for (int64_t i = 0; i < n; i++)
+            bp_apply_tiff_row(filas + (size_t)i * ancho, ancho, ancho / (size_t)p->comps, p->comps, 8);
+    } else if (p->arriba && n > 0) {
+        const uint8_t *u = bp_filas_sin_png(filas, n, ancho, (size_t)p->comps, p->hay_arriba ? p->arriba : NULL);
+        memcpy(p->arriba, u, ancho - 1u);
+        p->hay_arriba = true;
+    }
+}
+
 static void *bp_stream_producer_thread(void *arg) {
     bp_producer_args *p = (bp_producer_args *)arg;
     bp_row_ring *ring = p->ring;
@@ -1812,29 +2100,6 @@ static void *bp_stream_producer_thread(void *arg) {
         return NULL;
     }
 
-    bool use_png_pred = (p->predictor >= 10);
-    size_t raw_stride = use_png_pred ? (row_bytes + 1u) : row_bytes;
-    size_t stage_cap = 0;
-    uint8_t *stage_buf = NULL;
-    uint8_t *prev_row = NULL;
-    if (use_png_pred) {
-        stage_cap = raw_stride * (size_t)ring->chunk_rows;
-        if (stage_cap < 2u * 1024u * 1024u) {
-            size_t mult = (2u * 1024u * 1024u + raw_stride - 1u) / raw_stride;
-            stage_cap = raw_stride * mult;
-        }
-        if (stage_cap < raw_stride) stage_cap = raw_stride;
-        stage_buf = (uint8_t *)malloc(stage_cap);
-        prev_row = (uint8_t *)malloc(row_bytes);
-        if (!stage_buf || !prev_row) {
-            free(stage_buf);
-            free(prev_row);
-            bp_pin_destroy(&pin);
-            bp_ring_finish_producer(ring, -1);
-            return NULL;
-        }
-    }
-
     int window_bits = 0;
     int err = 0;
 
@@ -1844,16 +2109,12 @@ retry_raw:
         memset(&zs, 0, sizeof(zs));
         int rc = (window_bits == 0) ? bp_inflateInit(&zs) : bp_inflateInit2(&zs, window_bits);
         if (rc != Z_OK) {
-            free(stage_buf);
-            free(prev_row);
             bp_pin_destroy(&pin);
             bp_ring_finish_producer(ring, -1);
             return NULL;
         }
 
         int64_t rows_done = 0;
-        size_t stage_len = 0;
-        bool has_prev = false;
         bp_chunk_slot *slot = NULL;
         size_t slot_fill = 0;
         size_t slot_cap_bytes = 0;
@@ -1866,134 +2127,60 @@ retry_raw:
                 if (pin.err != 0) { err = -1; break; }
             }
 
-            if (use_png_pred) {
-                size_t avail_out = stage_cap - stage_len;
-                uint32_t out_chunk = avail_out > 0x40000000u ? 0x40000000u : (uint32_t)avail_out;
-                zs.next_out = (Bytef *)(stage_buf + stage_len);
-                zs.avail_out = out_chunk;
+            if (!slot) {
+                slot = bp_ring_acquire_slot(ring);
+                int64_t rem_rows = ring->total_rows - rows_done;
+                int64_t want_rows = rem_rows < ring->chunk_rows ? rem_rows : ring->chunk_rows;
+                slot_cap_bytes = (size_t)want_rows * row_bytes;
+                slot_fill = 0;
+            }
+            size_t need = slot_cap_bytes - slot_fill;
+            uint32_t out_chunk = need > 0x40000000u ? 0x40000000u : (uint32_t)need;
+            zs.next_out = (Bytef *)(slot->data + slot_fill);
+            zs.avail_out = out_chunk;
 
-                int ret = bp_inflate(&zs, Z_NO_FLUSH);
-                size_t got = (size_t)(out_chunk - zs.avail_out);
-                stage_len += got;
+            int ret = bp_inflate(&zs, Z_NO_FLUSH);
+            size_t got = (size_t)(out_chunk - zs.avail_out);
+            slot_fill += got;
 
-                int64_t avail_rows = (int64_t)(stage_len / raw_stride);
-                int64_t rem_total = ring->total_rows - rows_done;
-                if (avail_rows > rem_total) avail_rows = rem_total;
+            if (slot_fill == slot_cap_bytes) {
+                int64_t n_rows = (int64_t)(slot_fill / row_bytes);
+                bp_ranura_sin_predictor(p, slot->data, n_rows);
+                slot->row_count = n_rows;
+                bp_ring_commit_slot(ring);
+                slot = NULL;
+                rows_done += n_rows;
+                slot_fill = 0;
+                if (rows_done >= ring->total_rows) break;
+            }
 
-                size_t pos = 0;
-                while (avail_rows > 0) {
-                    bp_chunk_slot *pslot = bp_ring_acquire_slot(ring);
-                    int64_t batch = avail_rows < ring->chunk_rows ? avail_rows : ring->chunk_rows;
-                    for (int64_t i = 0; i < batch; i++) {
-                        const uint8_t *prev = (i > 0)
-                            ? (pslot->data + (size_t)(i - 1) * row_bytes)
-                            : (has_prev ? prev_row : NULL);
-                        bp_png_tramo(stage_buf[pos], stage_buf + pos + 1, prev,
-                                     pslot->data + (size_t)i * row_bytes, 0, row_bytes, (size_t)p->comps);
-                        pos += raw_stride;
-                    }
-                    memcpy(prev_row, pslot->data + (size_t)(batch - 1) * row_bytes, row_bytes);
-                    has_prev = true;
-                    pslot->row_count = batch;
-                    bp_ring_commit_slot(ring);
-                    rows_done += batch;
-                    avail_rows -= batch;
-                }
-                if (pos > 0) {
-                    size_t rem = stage_len - pos;
-                    if (rem > 0) memmove(stage_buf, stage_buf + pos, rem);
-                    stage_len = rem;
-                }
-
-                /* Con todas las filas, la imagen está completa aunque lo que sigue (el Adler-32) esté mal, como en
-                 * las rutas con varios hilos. */
-                if (ret == Z_STREAM_END || rows_done >= ring->total_rows) break;
-                if (ret == Z_DATA_ERROR && window_bits == 0 && rows_done == 0 && stage_len == 0) {
-                    need_retry = true;
-                    break;
-                }
-                if (ret != Z_OK && ret != Z_BUF_ERROR) {
-                    err = -1;
-                    break;
-                }
-                if (ret == Z_BUF_ERROR && zs.avail_in == 0 && pin.eof && got == 0) {
-                    err = (rows_done > 0) ? 0 : -1;
-                    break;
-                }
-            } else {
-                if (!slot) {
-                    slot = bp_ring_acquire_slot(ring);
-                    int64_t rem_rows = ring->total_rows - rows_done;
-                    int64_t want_rows = rem_rows < ring->chunk_rows ? rem_rows : ring->chunk_rows;
-                    slot_cap_bytes = (size_t)want_rows * row_bytes;
-                    slot_fill = 0;
-                }
-                size_t need = slot_cap_bytes - slot_fill;
-                uint32_t out_chunk = need > 0x40000000u ? 0x40000000u : (uint32_t)need;
-                zs.next_out = (Bytef *)(slot->data + slot_fill);
-                zs.avail_out = out_chunk;
-
-                int ret = bp_inflate(&zs, Z_NO_FLUSH);
-                size_t got = (size_t)(out_chunk - zs.avail_out);
-                slot_fill += got;
-
-                if (slot_fill == slot_cap_bytes) {
+            if (ret == Z_STREAM_END) {
+                if (slot && slot_fill >= row_bytes) {
                     int64_t n_rows = (int64_t)(slot_fill / row_bytes);
-                    if (p->predictor == 2) {
-                        size_t cols = row_bytes / (size_t)p->comps;
-                        for (int64_t i = 0; i < n_rows; i++) {
-                            bp_apply_tiff_row(slot->data + (size_t)i * row_bytes,
-                                              row_bytes, cols, p->comps, 8);
-                        }
-                    }
+                    bp_ranura_sin_predictor(p, slot->data, n_rows);
                     slot->row_count = n_rows;
                     bp_ring_commit_slot(ring);
                     slot = NULL;
                     rows_done += n_rows;
-                    slot_fill = 0;
-                    if (rows_done >= ring->total_rows) break;
                 }
-
-                if (ret == Z_STREAM_END) {
-                    if (slot && slot_fill >= row_bytes) {
-                        int64_t n_rows = (int64_t)(slot_fill / row_bytes);
-                        if (p->predictor == 2) {
-                            size_t cols = row_bytes / (size_t)p->comps;
-                            for (int64_t i = 0; i < n_rows; i++) {
-                                bp_apply_tiff_row(slot->data + (size_t)i * row_bytes,
-                                                  row_bytes, cols, p->comps, 8);
-                            }
-                        }
-                        slot->row_count = n_rows;
-                        bp_ring_commit_slot(ring);
-                        slot = NULL;
-                        rows_done += n_rows;
-                    }
-                    break;
+                break;
+            }
+            if (ret == Z_DATA_ERROR && window_bits == 0 && rows_done == 0 && slot_fill == 0) {
+                need_retry = true;
+                break;
+            }
+            const bool roto = ret != Z_OK && ret != Z_BUF_ERROR;
+            if (roto || (ret == Z_BUF_ERROR && zs.avail_in == 0 && pin.eof && got == 0)) {
+                if (slot && slot_fill >= row_bytes) {
+                    int64_t n_rows = (int64_t)(slot_fill / row_bytes);
+                    bp_ranura_sin_predictor(p, slot->data, n_rows);
+                    slot->row_count = n_rows;
+                    bp_ring_commit_slot(ring);
+                    slot = NULL;
+                    rows_done += n_rows;
                 }
-                if (ret == Z_DATA_ERROR && window_bits == 0 && rows_done == 0 && slot_fill == 0) {
-                    need_retry = true;
-                    break;
-                }
-                const bool roto = ret != Z_OK && ret != Z_BUF_ERROR;
-                if (roto || (ret == Z_BUF_ERROR && zs.avail_in == 0 && pin.eof && got == 0)) {
-                    if (slot && slot_fill >= row_bytes) {
-                        int64_t n_rows = (int64_t)(slot_fill / row_bytes);
-                        if (p->predictor == 2) {
-                            size_t cols = row_bytes / (size_t)p->comps;
-                            for (int64_t i = 0; i < n_rows; i++) {
-                                bp_apply_tiff_row(slot->data + (size_t)i * row_bytes,
-                                                  row_bytes, cols, p->comps, 8);
-                            }
-                        }
-                        slot->row_count = n_rows;
-                        bp_ring_commit_slot(ring);
-                        slot = NULL;
-                        rows_done += n_rows;
-                    }
-                    err = (rows_done > 0) ? 0 : -1;
-                    break;
-                }
+                err = (rows_done > 0) ? 0 : -1;
+                break;
             }
         }
 
@@ -2007,8 +2194,6 @@ retry_raw:
     }
 
     bp_pin_destroy(&pin);
-    free(stage_buf);
-    free(prev_row);
     bp_ring_finish_producer(ring, err);
     return NULL;
 }
@@ -2072,17 +2257,49 @@ static void bp_compute_axis_spans(int64_t img_len, double scale, double trans,
 }
 
 /* Deja x (float o vector) ya redondeado: el compilador no puede reasociarlo ni fundirlo con lo que sigue. */
-#define BP_FILAS_FIJAR(x) ((void)0)
+#define BP_FILAS_FIJAR(x) __asm__("" : "+m"(x))
+/* n muestras RGB seguidas a RGBA opaco, con kripta_cal_tabla_de_lineal: de las curvas ya leídas en lut, la matriz m y la curva t.
+ * Solo donde se sabe en qué orden suma el compilador (abajo). */
+#define BP_CURVAS_FILA false
+#define BP_CAL_FILA(lut, m, t, p, n, o) ((void)(o))
 #if defined(__x86_64__)
 #include <immintrin.h>
 #undef BP_FILAS_FIJAR
 #define BP_FILAS_FIJAR(x) __asm__("" : "+x"(x))
-#elif defined(__ARM_NEON) || defined(__aarch64__)
+#elif defined(__aarch64__)
 #include <arm_neon.h>
 #undef BP_FILAS_FIJAR
 #define BP_FILAS_FIJAR(x) __asm__("" : "+w"(x))
 #undef BP_MAS4
 #define BP_MAS4(s, p, w) ((s) = (bp_v4f)vfmaq_n_f32((float32x4_t)(s), (float32x4_t)(p), (w)))
+#undef BP_CURVAS_FILA
+#undef BP_CAL_FILA
+#define BP_CURVAS_FILA (BP_SUMA4_ORDEN == 1) /* el orden de clang en arm64 */
+#define BP_CAL_FILA bp_cal_fila_neon
+static void bp_cal_fila_neon(const float *restrict lut, const float m[3][3], const float *restrict t, const uint8_t *restrict p, size_t n,
+                             float *restrict o) {
+    const float32x4_t c0 = {m[0][0], m[1][0], m[2][0], 0.0f}, c1 = {m[0][1], m[1][1], m[2][1], 0.0f},
+                      c2 = {m[0][2], m[1][2], m[2][2], 0.0f};
+    for (size_t i = 0; i < n; i++, p += 3, o += 4) {
+        float32x4_t a = vmulq_n_f32(c0, lut[p[0]]), b = vmulq_n_f32(c1, lut[256 + p[1]]), c = vmulq_n_f32(c2, lut[512 + p[2]]);
+        BP_FILAS_FIJAR(a); /* cada producto y cada suma, redondeados y en este orden */
+        BP_FILAS_FIJAR(b);
+        BP_FILAS_FIJAR(c);
+        a = vaddq_f32(a, b);
+        BP_FILAS_FIJAR(a);
+        a = vaddq_f32(a, c);
+        BP_FILAS_FIJAR(a);
+        a = vmulq_n_f32(vminq_f32(vmaxq_f32(a, vdupq_n_f32(0.0f)), vdupq_n_f32(1.0f)), (float)BP_CAL_TRAMOS);
+        const int32x4_t k = vcvtq_s32_f32(a);
+        const float32x4_t f = vsubq_f32(a, vcvtq_f32_s32(k)); /* exacta */
+        const float32x4_t rg = vcombine_f32(vld1_f32(t + vgetq_lane_s32(k, 0)), vld1_f32(t + vgetq_lane_s32(k, 1)));
+        const float32x4_t ba = vcombine_f32(vld1_f32(t + vgetq_lane_s32(k, 2)), vdup_n_f32(1.0f));
+        const float32x4_t desde = vuzp1q_f32(rg, ba);
+        float32x4_t salto = vsubq_f32(vuzp2q_f32(rg, ba), desde);
+        BP_FILAS_FIJAR(salto);
+        vst1q_f32(o, vfmaq_f32(desde, salto, f));
+    }
+}
 #endif
 
 #if defined(KRIPTA_K40) && defined(__aarch64__) && !defined(__AVX2__)
@@ -2214,31 +2431,6 @@ static inline void bp_accum_span_rgb(const uint8_t * restrict row_ptr, int sx0, 
             BP_K40_SUMAR(p, n, &sr64, &sg64, &sb64);
             sx = n; /* la cola escalar de abajo queda vacia */
         }
-#elif defined(__ARM_NEON) || defined(__aarch64__)
-        if (n >= 16) {
-            uint64x2_t acc_r = vdupq_n_u64(0);
-            uint64x2_t acc_g = vdupq_n_u64(0);
-            uint64x2_t acc_b = vdupq_n_u64(0);
-            while (sx + 16 <= n) {
-                int chunk_end = n - ((n - sx) & 15);
-                if (chunk_end - sx > 1048576) chunk_end = sx + 1048576;
-                uint32x4_t r32 = vdupq_n_u32(0);
-                uint32x4_t g32 = vdupq_n_u32(0);
-                uint32x4_t b32 = vdupq_n_u32(0);
-                for (; sx < chunk_end; sx += 16, p += 48) {
-                    uint8x16x3_t rgb = vld3q_u8(p);
-                    r32 = vpadalq_u16(r32, vpaddlq_u8(rgb.val[0]));
-                    g32 = vpadalq_u16(g32, vpaddlq_u8(rgb.val[1]));
-                    b32 = vpadalq_u16(b32, vpaddlq_u8(rgb.val[2]));
-                }
-                acc_r = vpadalq_u32(acc_r, r32);
-                acc_g = vpadalq_u32(acc_g, g32);
-                acc_b = vpadalq_u32(acc_b, b32);
-            }
-            sr64 = vaddvq_u64(acc_r);
-            sg64 = vaddvq_u64(acc_g);
-            sb64 = vaddvq_u64(acc_b);
-        }
 #endif
         if (n - sx <= 16000000) {
             uint32_t sr = 0, sg = 0, sb = 0;
@@ -2301,10 +2493,10 @@ static inline void bp_imagen_cal(const bp_image_info *info, float *r, float *g, 
 
 /* Compone una fila de celdas {r, g, b, peso}: el color es la suma entre el peso. Con cob > 0, el peso por cob es la
  * parte del píxel que cubre la imagen (menos de 1 en sus bordes) y multiplica al alfa; con 0, el píxel es entero. */
-static inline void bp_composite_accum_row(bp_surface *surf, int sy, int dx0, int dst_w,
-                                          const uint64_t * restrict row_acc,
-                                          const bp_image_info *info, float alpha,
-                                          bp_blend_mode bm, bool apply_decode, double cob) {
+static inline void bp_componer_celdas(bp_surface *surf, int sy, int dx0, int dst_w,
+                                      const uint64_t * restrict row_acc,
+                                      const bp_image_info *info, float alpha,
+                                      bp_blend_mode bm, bool apply_decode, double cob) {
     int base = sy * surf->w + dx0;
     for (int dx = 0; dx < dst_w; dx++) {
         const uint64_t *cell = row_acc + (size_t)dx * 4u;
@@ -2349,6 +2541,65 @@ static inline void bp_composite_accum_row(bp_surface *surf, int sy, int dx0, int
             bp_composite_pixel(surf, base + dx, r, g, b, a, bm);
         }
     }
+}
+
+static inline void bp_composite_accum_row(bp_surface *surf, int sy, int dx0, int dst_w, const uint64_t *row_acc,
+                                          const bp_image_info *info, float alpha, bp_blend_mode bm, bool apply_decode,
+                                          double cob) {
+    if (!info->capa) {
+        bp_componer_celdas(surf, sy, dx0, dst_w, row_acc, info, alpha, bm, apply_decode, cob);
+        return;
+    }
+    float px[4 * BP_CAPA_TROZO];
+    for (int x = 0; x < dst_w; x += BP_CAPA_TROZO) {
+        const int n = dst_w - x < BP_CAPA_TROZO ? dst_w - x : BP_CAPA_TROZO;
+        bp_surface trozo = {n, 1, px, false, NULL, 0.0f};
+        memset(px, 0, (size_t)n * 4u * sizeof(float));
+        bp_componer_celdas(&trozo, 0, 0, n, row_acc + (size_t)x * 4u, info, alpha, bm, apply_decode, cob);
+        bp_capa_componer(surf, sy * surf->w + dx0 + x, n, px, info->capa);
+    }
+}
+
+/* Los píxeles de una imagen que se pinta de uno en uno, en orden: a la superficie o, si lleva capa, por trozos. */
+typedef struct bp_pincel {
+    bp_surface *surf;
+    const bp_capa *capa;
+    int i, n; /* el trozo de la capa: n píxeles desde el i de surf */
+    int limpios; /* los primeros de px que están a cero o pintados */
+    float px[4 * BP_CAPA_TROZO];
+} bp_pincel;
+
+static inline void bp_pincel_iniciar(bp_pincel *p, bp_surface *surf, const bp_image_info *info) {
+    p->surf = surf;
+    p->capa = info->capa;
+    p->i = p->n = p->limpios = 0;
+}
+
+static void bp_pincel_vaciar(bp_pincel *p) {
+    if (p->n > 0) bp_capa_componer(p->surf, p->i, p->n, p->px, p->capa);
+    p->n = 0;
+}
+
+static inline void bp_pincel_pixel(bp_pincel *p, int i, float r, float g, float b, float a, bp_blend_mode bm) {
+    if (!p->capa) {
+        bp_composite_pixel(p->surf, i, r, g, b, a, bm);
+        return;
+    }
+    if (p->n == 0 || i - p->i >= BP_CAPA_TROZO) {
+        bp_pincel_vaciar(p);
+        p->i = i;
+        p->limpios = 0;
+    }
+    /* a cero, solo lo que se va a componer: una imagen estrecha estrena trozo en cada fila */
+    const int n = i - p->i + 1;
+    if (n > p->limpios) {
+        const int hasta = n + 31 < BP_CAPA_TROZO ? n + 31 : BP_CAPA_TROZO;
+        memset(p->px + (size_t)p->limpios * 4u, 0, (size_t)(hasta - p->limpios) * 4u * sizeof(float));
+        p->limpios = hasta;
+    }
+    p->n = n;
+    bp_surface trozo = {BP_CAPA_TROZO, 1, p->px, false, NULL, 0.0f};
+    bp_composite_pixel(&trozo, i - p->i, r, g, b, a, bm);
 }
 
 /* ==================== Reparto por área ==================== */
@@ -2416,6 +2667,8 @@ static int bp_reparto_fila(const bp_reparto *rp, int64_t r, uint32_t *sig) {
 static bool bp_reparto_iniciar(bp_reparto *rp, const bp_image_info *info, bp_mat ctm, int dx0, int dy0, int dst_w) {
     const int64_t w = info->img_w, h = info->img_h;
     memset(rp, 0, sizeof(*rp));
+    dx0 += info->en_x;
+    dy0 += info->en_y;
     rp->ctm = ctm;
     rp->img_h = h;
     rp->dy0 = dy0;
@@ -3637,13 +3890,239 @@ oom:
     return -1;
 }
 
+/* Las filas de la imagen que caen en una fila de salida, sumadas muestra a muestra antes de repartirlas por columnas: se reparte
+ * una vez por fila de salida y no una por fila de la imagen. Son enteros y sale lo mismo que con bp_reparto_sumar y
+ * bp_reparto_acumular. Las filas enteras se suman en 16 bits y las partidas, por su peso, en 32: con BP_SUMA_FILAS caben. */
+#define BP_SUMA_FILAS 250
+_Static_assert((BP_SUMA_FILAS + 4) * 255 < 65536 && (BP_SUMA_FILAS + 4) * 255.0 * (1 << BP_REPARTO_BITS) < 4294967296.0, "bp_suma_filas");
+typedef struct bp_suma_filas {
+    uint32_t *sumas; /* NULL: no se usa */
+    uint16_t *enteras;
+    uint8_t *rgb;    /* la fila en RGB, si no está en gris ni en RGB */
+    int xa, xb;      /* las columnas de la imagen que usan las celdas */
+    int canales;
+    uint32_t peso;
+    bool corta;      /* las sumas de una celda caben en 32 bits */
+} bp_suma_filas;
+
+typedef uint32_t bp_suma_v4 __attribute__((vector_size(16)));
+
+static size_t bp_suma_n(const bp_suma_filas *u) { return (size_t)(u->xb - u->xa) * (size_t)u->canales; }
+
+/* La prepara si la imagen cabe en ella; si no, o sin memoria, deja sumas a NULL. */
+static void bp_suma_iniciar(bp_suma_filas *u, const bp_reparto *rp, const bp_image_info *info, int dst_w) {
+    memset(u, 0, sizeof(*u));
+    const double filas = (double)info->img_h / fabs(rp->ctm.d), cols = (double)info->img_w / fabs(rp->ctm.a);
+    if (rp->estrecha || !(filas <= BP_SUMA_FILAS)) return;
+    u->xa = (int)info->img_w;
+    for (int dx = 0; dx < dst_w; dx++) {
+        const bp_reparto_col *c = &rp->cols[dx];
+        const int de[3] = {c->s < c->e ? c->s : -1, c->izq, c->der}, a[3] = {c->e, c->izq + 1, c->der + 1};
+        for (int k = 0; k < 3; k++) {
+            if (de[k] < 0) continue;
+            if (de[k] < u->xa) u->xa = de[k];
+            if (a[k] > u->xb) u->xb = a[k];
+        }
+    }
+    if (u->xb <= u->xa) return;
+    u->canales = info->cs_type == BP_CS_GRAY ? 1 : 3;
+    u->corta = (filas + 4.0) * (cols + 4.0) * 255.0 * ldexp(1.0, rp->bits) < 4294967296.0;
+    const size_t n = bp_suma_n(u) + 4u; /* se lee de cuatro en cuatro */
+    u->sumas = (uint32_t *)calloc(n, sizeof(uint32_t) + sizeof(uint16_t) + 1u);
+    if (!u->sumas) return;
+    u->enteras = (uint16_t *)(void *)(u->sumas + n);
+    u->rgb = (uint8_t *)(void *)(u->enteras + n);
+}
+
+/* Las columnas que se usan de la fila, en gris o en RGB. */
+static const uint8_t *bp_suma_muestras(const bp_suma_filas *u, const uint8_t *fila, const bp_image_info *info, kripta_cmyk8 *cmyk) {
+    if (info->cs_type == BP_CS_GRAY || info->cs_type == BP_CS_RGB) return fila + (size_t)u->xa * (size_t)u->canales;
+    uint8_t *d = u->rgb;
+    for (int x = u->xa; x < u->xb; x++, d += 3) {
+        if (info->cs_type == BP_CS_CMYK) {
+            const uint32_t v = kripta_cmyk8_rgb(cmyk, fila + (size_t)x * 4u);
+            d[0] = (uint8_t)v;
+            d[1] = (uint8_t)(v >> 8);
+            d[2] = (uint8_t)(v >> 16);
+        } else {
+            memcpy(d, info->palette + (size_t)fila[x] * 3u, 3);
+        }
+    }
+    return u->rgb;
+}
+
+static void bp_suma_mas(bp_suma_filas *u, const uint8_t * restrict f, uint32_t peso, uint32_t uno) {
+    const size_t n = bp_suma_n(u);
+    u->peso += peso;
+    if (peso == uno) {
+        uint16_t * restrict e = u->enteras;
+        for (size_t i = 0; i < n; i++) e[i] = (uint16_t)(e[i] + f[i]);
+    } else {
+        uint32_t * restrict q = u->sumas;
+        for (size_t i = 0; i < n; i++) q[i] += (uint32_t)f[i] * peso;
+    }
+}
+
+/* Reparte lo sumado entre las celdas {r, g, b, peso} de la fila de salida, y vuelve a cero. */
+static void bp_suma_volcar(bp_suma_filas *u, const bp_reparto *rp, int dst_w, uint64_t * restrict celdas) {
+    const size_t n = bp_suma_n(u);
+    uint32_t * restrict q = u->sumas;
+    const uint16_t * restrict ent = u->enteras;
+    for (size_t i = 0; i < n; i++) q[i] += (uint32_t)ent[i] << rp->bits;
+    for (int dx = 0; dx < dst_w; dx++) {
+        const bp_reparto_col *c = &rp->cols[dx];
+        uint64_t *d = celdas + (size_t)dx * 4u, t[3] = {0, 0, 0}, cols = c->s < c->e ? (uint64_t)(c->e - c->s) << rp->bits : 0u;
+        if (u->canales == 1) {
+            for (int x = c->s; x < c->e; x++) t[0] += q[x - u->xa];
+        } else if (u->corta) {
+            bp_suma_v4 v = {0, 0, 0, 0}, w;
+            for (int x = c->s; x < c->e; x++) {
+                memcpy(&w, q + (size_t)(x - u->xa) * 3u, sizeof(w));
+                v += w;
+            }
+            for (int k = 0; k < 3; k++) t[k] = v[k];
+        } else {
+            for (int x = c->s; x < c->e; x++)
+                for (int k = 0; k < 3; k++) t[k] += q[(size_t)(x - u->xa) * 3u + (size_t)k];
+        }
+        for (int k = 0; k < u->canales; k++) {
+            t[k] <<= rp->bits;
+            if (c->izq >= 0) t[k] += (uint64_t)q[(size_t)(c->izq - u->xa) * (size_t)u->canales + (size_t)k] * c->peso_izq;
+            if (c->der >= 0) t[k] += (uint64_t)q[(size_t)(c->der - u->xa) * (size_t)u->canales + (size_t)k] * c->peso_der;
+        }
+        if (c->izq >= 0) cols += c->peso_izq;
+        if (c->der >= 0) cols += c->peso_der;
+        d[0] = t[0];
+        d[1] = u->canales == 1 ? t[0] : t[1];
+        d[2] = u->canales == 1 ? t[0] : t[2];
+        d[3] = cols * u->peso;
+    }
+    memset(u->sumas, 0, n * sizeof(uint32_t));
+    memset(u->enteras, 0, n * sizeof(uint16_t));
+    u->peso = 0;
+}
+
+/* Las filas de la imagen que hay en el anillo, para pintarlas por filas de salida: las que ya están enteras, entre hilos, y la
+ * última, a la que pueden faltarle filas, en la suma del primero, que sigue con ella en la vuelta siguiente. */
+typedef struct bp_serie_trozo { int dy; int64_t a, b; } bp_serie_trozo; /* las filas [a, b) de la imagen caen en la dy de salida */
+typedef struct bp_serie_mano {
+    bp_suma_filas suma;
+    uint64_t *celdas;
+    kripta_cmyk8 cmyk;
+} bp_serie_mano;
+typedef struct bp_serie {
+    const bp_image_info *info;
+    const bp_reparto *reparto;
+    bp_surface *surf;
+    bool *pintadas;
+    float alpha;
+    bp_blend_mode bm;
+    bool apply_decode;
+    int dx0, dy0, dst_w, dst_h, manos;
+    bp_serie_mano mano[16];
+    const uint8_t **filas; /* las del anillo; la primera es la r0 de la imagen */
+    int64_t r0;
+    bp_serie_trozo *trozos;
+    int n, tareas; /* los trozos que se reparten y entre cuántas tareas */
+} bp_serie;
+
+static void bp_serie_sumar(const bp_serie *s, bp_serie_mano *m, const bp_serie_trozo *t, int n, bool pintar) {
+    const uint8_t *f = NULL;
+    for (int64_t de = -1; n > 0; n--, t++) {
+        for (int64_t r = t->a; r < t->b; r++) {
+            int dy[2];
+            uint32_t peso[2];
+            const int k = bp_reparto_filas(s->reparto, r, s->dst_h, dy, peso);
+            if (r != de) f = bp_suma_muestras(&m->suma, s->filas[r - s->r0], s->info, &m->cmyk); /* puede caer en dos */
+            de = r;
+            for (int i = 0; i < k; i++)
+                if (dy[i] == t->dy) bp_suma_mas(&m->suma, f, peso[i], 1u << s->reparto->bits);
+        }
+        if (!pintar) continue;
+        bp_suma_volcar(&m->suma, s->reparto, s->dst_w, m->celdas);
+        if (bp_fila_sin_pintar(s->pintadas, t->dy))
+            bp_composite_accum_row(s->surf, s->dy0 + t->dy, s->dx0, s->dst_w, m->celdas, s->info, s->alpha, s->bm, s->apply_decode,
+                                   s->reparto->cob);
+    }
+}
+
+static void bp_serie_tarea(void *arg, int k) {
+    bp_serie *s = (bp_serie *)arg;
+    const int a = (int)((int64_t)s->n * k / s->tareas), b = (int)((int64_t)s->n * (k + 1) / s->tareas);
+    bp_serie_sumar(s, &s->mano[k], s->trozos + a, b - a, true);
+}
+
+/* Las filas [r0, r0 + n) de la imagen, que siguen a las de la llamada anterior; *dy es la fila de salida a medias, o -1. */
+static void bp_serie_filas(bp_serie *s, int64_t n, int *dy) {
+    bp_serie_trozo *const todos = s->trozos;
+    int m = 0;
+    for (int64_t r = s->r0; r < s->r0 + n; r++) {
+        int d[2];
+        uint32_t peso[2];
+        const int k = bp_reparto_filas(s->reparto, r, s->dst_h, d, peso);
+        for (int i = 0; i < k; i++) {
+            if (m == 0 || todos[m - 1].dy != d[i]) todos[m++] = (bp_serie_trozo){d[i], r, r};
+            todos[m - 1].b = r + 1;
+        }
+    }
+    if (m == 0) return;
+    int i = 0;
+    if (*dy >= 0) { /* la que estaba a medias, que puede acabar justo antes de estas filas */
+        if (todos[0].dy != *dy) {
+            const bp_serie_trozo nada = {*dy, 0, 0};
+            bp_serie_sumar(s, &s->mano[0], &nada, 1, true);
+        } else if (m > 1) {
+            bp_serie_sumar(s, &s->mano[0], todos, 1, true);
+            i = 1;
+        }
+    }
+    s->trozos = todos + i;
+    s->n = m - 1 - i;
+    s->tareas = s->n < s->manos ? s->n : s->manos;
+    if (s->n > 0) bp_p_repartir(bp_serie_tarea, s, s->tareas, s->tareas);
+    bp_serie_sumar(s, &s->mano[0], todos + m - 1, 1, false);
+    s->trozos = todos;
+    *dy = todos[m - 1].dy;
+}
+
+static void bp_serie_soltar(bp_serie *s) {
+    for (int i = 0; i < s->manos; i++) {
+        free(s->mano[i].suma.sumas);
+        if (i > 0) free(s->mano[i].celdas);
+    }
+    free(s->filas);
+    free(s->trozos);
+}
+
+enum { BP_SERIE_MAX = 32 << 20 }; /* bytes de las manos de más */
+
+/* La prepara para vueltas de hasta `filas` filas y hasta nt hilos. Sin manos, si no se puede sumar así o falta memoria. */
+static void bp_serie_iniciar(bp_serie *s, int64_t filas, int nt, uint64_t *celdas) {
+    s->filas = (const uint8_t **)malloc((size_t)filas * sizeof(*s->filas));
+    s->trozos = (bp_serie_trozo *)malloc((size_t)filas * 2u * sizeof(*s->trozos));
+    const size_t una = (size_t)s->info->img_w * 3u * (sizeof(uint32_t) + sizeof(uint16_t) + 1u) + (size_t)s->dst_w * 4u * sizeof(uint64_t);
+    const size_t caben = 1u + BP_SERIE_MAX / una;
+    while (s->filas && s->trozos && s->manos < 16 && (size_t)s->manos < caben && s->manos < nt) {
+        bp_serie_mano *m = &s->mano[s->manos];
+        m->celdas = s->manos ? (uint64_t *)malloc((size_t)s->dst_w * 4u * sizeof(uint64_t)) : celdas;
+        if (m->celdas) bp_suma_iniciar(&m->suma, s->reparto, s->info, s->dst_w);
+        if (m->suma.sumas) {
+            s->manos++;
+            continue;
+        }
+        if (s->manos) free(m->celdas);
+        break;
+    }
+}
+
 /* La imagen, de fila en fila con un hilo que la infla. amp, si está ampliada; si no, NULL. decode, 256 bytes por componente
  * con lo que vale cada muestra, o NULL. Si el flujo está roto, sale lo que haya antes. */
 static int bp_render_giant_serie(bp_doc *doc, size_t off, size_t src_len, const bp_image_info *info,
                                  bp_mat ctm, float alpha, bp_blend_mode bm,
                                  bp_surface *surf, int dx0, int dy0, int dst_w, int dst_h, bp_ampliada *amp, bool *pintadas,
-                                 const uint8_t *decode) {
+                                 const uint8_t *decode, int num_threads) {
     size_t row_bytes = (size_t)info->img_w * (size_t)info->comps;
+    const size_t png = info->is_flate && info->predictor >= 10 ? 1u : 0u, ancho = row_bytes + png; /* con el byte del filtro */
 
     /* Geometry classification for O(1) span lookup */
     bool axis_aligned = BP_CTM_ALINEADA(ctm);
@@ -3680,11 +4159,11 @@ static int bp_render_giant_serie(bp_doc *doc, size_t off, size_t src_len, const 
     bool tight_mem = (doc->mem_budget_bytes > 0 && doc->mem_budget_bytes <= 128u * 1024u * 1024u);
     size_t target_slot_bytes = ultra_tight ? (256u * 1024u) : (tight_mem ? (512u * 1024u) : (1024u * 1024u));
     size_t max_ring_bytes = ultra_tight ? (1u * 1024u * 1024u) : (tight_mem ? (2u * 1024u * 1024u) : (8u * 1024u * 1024u));
-    int64_t chunk_rows = (int64_t)(target_slot_bytes / row_bytes);
+    int64_t chunk_rows = (int64_t)(target_slot_bytes / ancho);
     if (chunk_rows < 1) chunk_rows = 1;
     if (chunk_rows > 512) chunk_rows = 512;
     if (chunk_rows > info->img_h) chunk_rows = info->img_h;
-    size_t slot_bytes = (size_t)chunk_rows * row_bytes;
+    size_t slot_bytes = (size_t)chunk_rows * ancho;
 
     int num_slots = ultra_tight ? 2 : (tight_mem ? 3 : BP_MAX_RING_SLOTS);
     while (num_slots > 2 && (size_t)num_slots * slot_bytes > max_ring_bytes) {
@@ -3695,13 +4174,13 @@ static int bp_render_giant_serie(bp_doc *doc, size_t off, size_t src_len, const 
     memset(&ring, 0, sizeof(ring));
     ring.num_slots = num_slots;
     ring.chunk_rows = chunk_rows;
-    ring.row_bytes = row_bytes;
+    ring.row_bytes = ancho;
     ring.total_rows = info->img_h;
     pthread_mutex_init(&ring.mu, NULL);
     pthread_cond_init(&ring.can_push, NULL);
     pthread_cond_init(&ring.can_pop, NULL);
 
-    uint8_t *ring_mem = (uint8_t *)malloc((size_t)num_slots * slot_bytes);
+    uint8_t *ring_mem = (uint8_t *)malloc((size_t)num_slots * slot_bytes + row_bytes); /* y la fila de antes */
     if (!ring_mem) {
         free(accum); free(row_acc_buf); bp_reparto_soltar(&reparto);
         pthread_mutex_destroy(&ring.mu);
@@ -3746,8 +4225,18 @@ static int bp_render_giant_serie(bp_doc *doc, size_t off, size_t src_len, const 
         .comps = info->comps
     };
 
+    const bool apply_decode = !info->is_default_decode && (info->cs_type == BP_CS_RGB || info->cs_type == BP_CS_GRAY);
+    bp_serie serie = {.info = info, .reparto = &reparto, .surf = surf, .pintadas = pintadas, .alpha = alpha, .bm = bm,
+                      .apply_decode = apply_decode, .dx0 = dx0, .dy0 = dy0, .dst_w = dst_w, .dst_h = dst_h};
+    if (axis_aligned && !amp) bp_serie_iniciar(&serie, num_slots * chunk_rows, tight_mem ? 1 : num_threads, row_acc_buf);
+    /* Si pintan varios, el que infla no hace más; si no, deshace también el filtro. */
+    uint8_t *const arriba = ring_mem + (size_t)num_slots * slot_bytes;
+    const bool filtro_aqui = png && serie.manos > 1;
+    if (png && !filtro_aqui) pargs.arriba = arriba;
+
     pthread_t prod_tid;
     if (bp_hilo_crear(&prod_tid, NULL, bp_stream_producer_thread, &pargs) != 0) {
+        bp_serie_soltar(&serie);
         free(span_s); free(span_e); free(ring_mem); free(accum); free(row_acc_buf); bp_reparto_soltar(&reparto);
         pthread_mutex_destroy(&ring.mu);
         pthread_cond_destroy(&ring.can_push);
@@ -3755,8 +4244,6 @@ static int bp_render_giant_serie(bp_doc *doc, size_t off, size_t src_len, const 
         return -1;
     }
 
-    bool apply_decode = (!info->is_default_decode &&
-                         (info->cs_type == BP_CS_RGB || info->cs_type == BP_CS_GRAY));
     int cur_dy = -1;
     int64_t r = 0;
     bp_amp_mano mano = BP_AMP_MANO;
@@ -3778,16 +4265,24 @@ static int bp_render_giant_serie(bp_doc *doc, size_t off, size_t src_len, const 
             continue;
         }
 
+        serie.r0 = r;
         for (int64_t c = avail_tail; c < avail_head; c++) {
             const bp_chunk_slot *slot = &ring.slots[c % num_slots];
             int64_t slot_rows = slot->row_count;
+            if (filtro_aqui && slot_rows > 0) { /* la última se guarda: aquí va a cambiar con decode y luego se llena otra vez */
+                memcpy(arriba, bp_filas_sin_png(slot->data, slot_rows, ancho, (size_t)info->comps, r > 0 ? arriba : NULL), row_bytes);
+            }
 
             for (int64_t sr_idx = 0; sr_idx < slot_rows; sr_idx++, r++) {
-                uint8_t *row_ptr = slot->data + (size_t)sr_idx * row_bytes;
+                uint8_t *row_ptr = slot->data + (size_t)sr_idx * ancho + png;
                 for (size_t i = 0; decode && i < row_bytes; i++) /* la ranura es suya: quien la llena no vuelve a leerla */
                     row_ptr[i] = decode[i % (size_t)info->comps * 256u + row_ptr[i]];
                 if (amp) {
                     bp_ampliada_fila(amp, r, row_ptr, row_acc_buf, &mano);
+                    continue;
+                }
+                if (serie.manos) {
+                    serie.filas[r - serie.r0] = row_ptr;
                     continue;
                 }
                 double v = 1.0 - ((double)r + 0.5) / (double)info->img_h;
@@ -3851,6 +4346,8 @@ static int bp_render_giant_serie(bp_doc *doc, size_t off, size_t src_len, const 
             }
         }
 
+        if (serie.manos) bp_serie_filas(&serie, r - serie.r0, &cur_dy);
+
         pthread_mutex_lock(&ring.mu);
         bool was_full = (ring.head - ring.tail) >= num_slots;
         ring.tail = avail_head;
@@ -3869,6 +4366,9 @@ static int bp_render_giant_serie(bp_doc *doc, size_t off, size_t src_len, const 
     pthread_mutex_destroy(&ring.mu);
     pthread_cond_destroy(&ring.can_push);
     pthread_cond_destroy(&ring.can_pop);
+
+    if (serie.manos && cur_dy >= 0) bp_suma_volcar(&serie.mano[0].suma, &reparto, dst_w, row_acc_buf);
+    bp_serie_soltar(&serie);
 
     if (prod_err != 0 && r == 0) {
         free(accum);
@@ -3955,7 +4455,7 @@ static int bp_render_giant_streaming(bp_doc *doc, const bp_val *img_stm, bp_imag
         bp_ampliada amp;
         const int hay = bp_ampliada_iniciar(&amp, info, ctm, alpha, bm, surf, dx0, dy0, dx1 - dx0, dy1 - dy0, pintadas);
         rc = hay < 0 ? -1 : bp_render_giant_serie(doc, off, src_len, info, ctm, alpha, bm, surf, dx0, dy0, dx1 - dx0,
-                                                  dy1 - dy0, hay > 0 ? &amp : NULL, pintadas, decode);
+                                                  dy1 - dy0, hay > 0 ? &amp : NULL, pintadas, decode, num_threads);
         bp_ampliada_soltar(&amp);
     }
     free(pintadas);
@@ -4018,6 +4518,17 @@ static inline void bp_pixel_con_tintas(const uint8_t *raw, size_t raw_len, size_
             *out_g = l[1];
             *out_b = l[2];
             *out_a = l[3];
+        } else if (info->lut_tipo >= 4) {
+            const int n = info->lut_tipo == 4 ? 4 : 3;
+            const size_t p = (size_t)ix * (size_t)n;
+            float v[4], rgb[3];
+            for (int c = 0; c < n; c++) v[c] = info->lut[256 * c + (p + (size_t)c < row_avail ? row[p + (size_t)c] : 0)];
+            if (n == 4) kripta_cmyk_nodos_rgb(v, rgb);
+            else kripta_cal_tabla_de_lineal(info->cal_tabla, v, rgb);
+            *out_r = rgb[0];
+            *out_g = rgb[1];
+            *out_b = rgb[2];
+            *out_a = 1.0f;
         } else {
             const size_t p = (size_t)ix * 3u;
             *out_r = info->lut[p < row_avail ? row[p] : 0];
@@ -4033,16 +4544,6 @@ static inline void bp_pixel_con_tintas(const uint8_t *raw, size_t raw_len, size_
 
     if (bpc == 8) {
         size_t p = (size_t)ix * (size_t)comps;
-        if (info->lut_cmyk && !tinta) {
-            float lugar[4], rgb[3];
-            for (size_t c = 0; c < 4; c++) lugar[c] = info->lut[256u * c + (p + c < row_avail ? row[p + c] : 0)];
-            kripta_cmyk_nodos_rgb(lugar, rgb);
-            *out_r = rgb[0];
-            *out_g = rgb[1];
-            *out_b = rgb[2];
-            *out_a = 1.0f;
-            return;
-        }
         for (int c = 0; c < comps && c < 4; c++) {
             double s = (p + (size_t)c < row_avail) ? (double)row[p + (size_t)c] : 0.0;
             vals[c] = info->dmin[c] + (s / 255.0) * (info->dmax[c] - info->dmin[c]);
@@ -4127,31 +4628,33 @@ static inline void bp_sample_decoded_pixel(const uint8_t *raw, size_t raw_len, s
     bp_pixel_con_tintas(raw, raw_len, row_bytes, info, ix, iy, out_r, out_g, out_b, out_a, NULL);
 }
 
-/* El sitio en los nodos de la muestra s de la tinta c, con 8 bits. Sin integrar: en un bucle, -ffast-math ordena de otra
- * forma la cuenta de /Decode. */
-static __attribute__((noinline)) float bp_lut_tinta(const bp_image_info *info, int c, double s) {
-    const double v = info->dmin[c] + (s / 255.0) * (info->dmax[c] - info->dmin[c]);
-    return kripta_cmyk_lugar(c, bp_clampf((float)v, 0.0f, 1.0f));
+/* La muestra s, de 8 bits, de la componente c, pasada por la curva de su canal en CMYK o con Cal. Sin integrar: en un bucle,
+ * -ffast-math ordenaría de otra forma la cuenta de /Decode. */
+static __attribute__((noinline)) float bp_lut_curva(const bp_image_info *info, int c, double s) {
+    const double d = info->dmin[c] + (s / 255.0) * (info->dmax[c] - info->dmin[c]);
+    const float v = bp_clampf((float)d, 0.0f, 1.0f);
+    return info->comps == 4 ? kripta_cmyk_lugar(c, v) : kripta_cal_tabla_lineal(info->cal_tabla, c, v);
 }
 
-/* Si cada tinta va de 0 a 1 o de 1 a 0. Con otro /Decode, una muestra puede caer justo entre dos float; entonces se ve el
- * orden de las cuentas, y cada compilador tiene el suyo: esas imágenes van sin tabla. */
+/* Si cada componente va de 0 a 1 o de 1 a 0. Con otro /Decode una muestra puede caer justo entre dos float; ahí se ve el orden
+ * de las cuentas, que cada compilador elige en cada sitio, así que esas imágenes van sin tabla. Y de 1 a 0, la última muestra es 0
+ * o casi, según ese orden, y una gamma menor que 1 lo aumenta: tampoco. */
 static bool bp_decode_corriente(const bp_image_info *info) {
     for (int c = 0; c < info->comps; c++) {
         const double a = info->dmin[c], b = info->dmax[c];
-        if (!((a == 0.0 && b == 1.0) || (a == 1.0 && b == 0.0))) return false;
+        const bool empinada = info->cal.hay && !info->cal.curva[c] && info->cal.gamma[c] < 1.0f;
+        if (!((a == 0.0 && b == 1.0) || (a == 1.0 && b == 0.0 && !empinada))) return false;
     }
     return true;
 }
 
 /* Llena la tabla de info para muestras leídas con tinta: con 1, 2, 4 u 8 bits y una componente, el píxel es función
- * de esa muestra (2^bpc valores); en RGB de 8 bits sin tinta ni Cal, cada canal lo es de la suya, y en CMYK, el sitio
- * de cada tinta en los nodos (de ahí al color va kripta_cmyk_nodos_rgb, como en la cuenta). Las demás entradas salen
+ * de esa muestra (2^bpc valores); en RGB de 8 bits sin tinta ni Cal, cada canal lo es de la suya, y en CMYK o con Cal lo es la
+ * curva de cada canal, que es casi toda la cuenta. Cada entrada sale
  * de bp_pixel_con_tintas con una fila de una muestra, así que la tabla da los mismos floats que la cuenta. Sin al menos
  * cuatro lecturas por valor no se llena: en una imagen diminuta costaría más que pintarla. */
 static void bp_lut_muestras(bp_image_info *info, const bp_ps_func *tinta, double lecturas) {
     info->lut_tipo = 0;
-    info->lut_cmyk = false;
     const int bpc = info->bpc;
     if (bpc > 8 || lecturas < 4.0 * (double)(1u << bpc)) return;
     float r, g, b, a;
@@ -4174,14 +4677,69 @@ static void bp_lut_muestras(bp_image_info *info, const bp_ps_func *tinta, double
             info->lut[512 + s] = b;
         }
         info->lut_tipo = 3;
-    } else if (info->comps == 4 && bpc == 8 && info->cs_type == BP_CS_CMYK && !tinta && !info->cal.hay && !info->is_mask &&
-               bp_decode_corriente(info)) {
-        for (int c = 0; c < 4; c++) {
-            for (int s = 0; s < 256; s++) info->lut[256 * c + s] = bp_lut_tinta(info, c, (double)s);
+    } else if (bpc == 8 && !tinta && !info->is_mask && bp_decode_corriente(info) &&
+               ((info->comps == 4 && info->cs_type == BP_CS_CMYK && !info->cal.hay) ||
+                (info->comps == 3 && info->cs_type == BP_CS_RGB && info->cal.hay && !info->cal.gris &&
+                 !info->cal.tablas && info->cal_tabla))) { /* un perfil de tablas no tiene curva por canal */
+        for (int c = 0; c < info->comps; c++) {
+            for (int m = 0; m < 256; m++) info->lut[256 * c + m] = bp_lut_curva(info, c, (double)m);
         }
-        info->lut_cmyk = true;
+        info->lut_tipo = info->comps == 4 ? 4 : 5;
     }
     info->lut_tinta = tinta;
+}
+
+/* n muestras seguidas de una imagen con las curvas de sus canales en la tabla (lut_tipo 4 y 5), a RGBA opaco. */
+static void bp_fila_curvas(const bp_image_info *info, const uint8_t *p, size_t n, float *restrict o) {
+    if (info->lut_tipo == 5) {
+        BP_CAL_FILA(info->lut, info->cal.m, kripta_cal_tabla_srgb(info->cal_tabla), p, n, o);
+        return;
+    }
+    for (size_t i = 0; i < n; i++, p += 4, o += 4) {
+        if (i > 0 && memcmp(p, p - 4, 4) == 0) {
+            memcpy(o, o - 4, 4u * sizeof(float));
+            continue;
+        }
+        float v[4];
+        for (int c = 0; c < 4; c++) v[c] = info->lut[256 * c + p[c]];
+        kripta_cmyk_nodos_rgb(v, o);
+        o[3] = 1.0f;
+    }
+}
+
+/* bp_pixel_con_tintas de las muestras [xa, xb) de la fila iy, que están en la imagen. La que es igual que la anterior, como en
+ * los fondos y los dibujos, no se vuelve a calcular. */
+static void bp_fila_color(const uint8_t *raw, size_t raw_len, size_t row_bytes, const bp_image_info *info, const bp_ps_func *tinta,
+                          int64_t iy, int64_t xa, int64_t xb, float *restrict o) {
+    const size_t off = (size_t)iy * row_bytes, hay = off < raw_len ? raw_len - off : 0, n = (size_t)info->comps;
+    const uint8_t *p = raw + (hay ? off : 0);
+    const bool de_tabla = info->lut_tipo && tinta == info->lut_tinta, lut = de_tabla && info->bpc == 8;
+    if (de_tabla && info->lut_tipo == 1 && info->bpc < 8 && ((size_t)xb * (size_t)info->bpc + 7u) / 8u <= hay) {
+        const unsigned bpc = (unsigned)info->bpc, tope = (1u << bpc) - 1u;
+        for (size_t x = (size_t)xa, bit = x * bpc; x < (size_t)xb; x++, bit += bpc, o += 4)
+            memcpy(o, info->lut + 4u * ((unsigned)p[bit >> 3] >> (8u - bpc - (bit & 7u)) & tope), 4u * sizeof(float));
+    } else if (lut && info->lut_tipo == 1 && (size_t)xb <= hay) {
+        for (int64_t x = xa; x < xb; x++) memcpy(o + 4 * (x - xa), info->lut + 4u * p[x], 4u * sizeof(float));
+    } else if (lut && info->lut_tipo == 3 && (size_t)xb * 3u <= hay) {
+        for (int64_t x = xa; x < xb; x++) {
+            float *d = o + 4 * (x - xa);
+            d[0] = info->lut[p[3 * x]];
+            d[1] = info->lut[256 + p[3 * x + 1]];
+            d[2] = info->lut[512 + p[3 * x + 2]];
+            d[3] = 1.0f;
+        }
+    } else if (BP_CURVAS_FILA && lut && info->lut_tipo >= 4 && (size_t)xb * n <= hay) {
+        bp_fila_curvas(info, p + (size_t)xa * n, (size_t)(xb - xa), o);
+    } else {
+        const bool mirar = info->bpc == 8 && (size_t)xb * n <= hay;
+        for (int64_t x = xa; x < xb; x++) {
+            float *d = o + 4 * (x - xa);
+            bool igual = mirar && x > xa;
+            for (size_t k = (size_t)x * n; igual && k < ((size_t)x + 1) * n; k++) igual = p[k] == p[k - n];
+            if (igual) memcpy(d, d - 4, 4u * sizeof(float));
+            else bp_pixel_con_tintas(raw, raw_len, row_bytes, info, x, iy, &d[0], &d[1], &d[2], &d[3], tinta);
+        }
+    }
 }
 
 /* Muestras que lee bp_caja_de en un eje con ese paso: todas hasta 15, y desde 16, saltando, de 8 a 9. */
@@ -4191,9 +4749,13 @@ static double bp_caja_lecturas(double paso) {
     return (double)((n + salto - 1) / salto);
 }
 
+/* ¿Se promedia la caja de muestras de cada píxel? Desde 1,5 por píxel, con margen: 300 puntos por pulgada vistos a 200 son justo esas,
+ * con matrices de pocos decimales, y por el último bit un trozo de la página iría por un camino y la página entera por otro. Los que no son números, también. */
+static inline bool bp_reducida(double step_x, double step_y) { return !(step_x <= 1.5001 && step_y <= 1.5001); }
+
 /* Muestras que se leen, más o menos, para pintar mw x mh píxeles de una imagen con pasos (step_x, step_y). */
 static double bp_imagen_lecturas(int mw, int mh, double step_x, double step_y) {
-    const double por_px = step_x > 1.5 || step_y > 1.5 ? bp_caja_lecturas(step_x) * bp_caja_lecturas(step_y) : 1.0;
+    const double por_px = bp_reducida(step_x, step_y) ? bp_caja_lecturas(step_x) * bp_caja_lecturas(step_y) : 1.0;
     return (double)mw * (double)mh * por_px;
 }
 
@@ -4227,6 +4789,8 @@ typedef struct bp_norm_worker_args {
     int dx0, dx1;
     int y_start, y_end;
     double step_x, step_y;
+    const uint8_t *dentro; /* w x h de surf: los píxeles que se pintan; NULL, los de centro en la imagen */
+    const struct bp_bits *bits; /* las sumas de una imagen de 1 bit (kripta_imagen_bits.inc), o NULL */
 } bp_norm_worker_args;
 
 /* bp_sample_decoded_pixel, leído de la tabla si la hay: la misma sujeción de (ix, iy) y los mismos valores. */
@@ -4253,11 +4817,8 @@ static void *bp_norm_tabla_worker(void *arg) {
     bp_norm_worker_args *w = (bp_norm_worker_args *)arg;
     const bp_image_info *info = w->info;
     float *t = w->tabla + (size_t)w->y_start * (size_t)info->img_w * 4u;
-    for (int64_t iy = w->y_start; iy < w->y_end; iy++) {
-        for (int64_t ix = 0; ix < info->img_w; ix++, t += 4) {
-            bp_sample_decoded_pixel(w->raw, w->raw_len, w->row_bytes, info, ix, iy, &t[0], &t[1], &t[2], &t[3]);
-        }
-    }
+    for (int64_t iy = w->y_start; iy < w->y_end; iy++, t += 4 * info->img_w)
+        bp_fila_color(w->raw, w->raw_len, w->row_bytes, info, NULL, iy, 0, info->img_w, t);
     return NULL;
 }
 
@@ -4283,11 +4844,17 @@ typedef struct bp_caja_muestras {
  * k con la fila y la columna, distinta en cada eje: ni la novena fila ni un ajedrez repiten el corrimiento de otra. */
 static inline int64_t bp_corrimiento(int k, int64_t paso) { return (int64_t)((unsigned)k * 5u & 7u) * paso >> 3; }
 
+/* Una muestra que el píxel solo roza no cuenta: con el borde justo entre dos, contarla o no dependería del último bit, que en una
+ * ventana de la página puede ser otro. */
+#define BP_CAJA_ROCE 1e-6
+
 static inline bp_caja_muestras bp_caja_de(double sx, double sy, double step_x, double step_y, int64_t w, int64_t h) {
-    int64_t ix0 = (int64_t)floor(sx - 0.5 * step_x);
-    int64_t ix1 = (int64_t)ceil(sx + 0.5 * step_x);
-    int64_t iy0 = (int64_t)floor(sy - 0.5 * step_y);
-    int64_t iy1 = (int64_t)ceil(sy + 0.5 * step_y);
+    /* Una matriz casi degenerada da cajas que no caben en int64_t: se acotan un poco más allá de la imagen. */
+    const double tw = (double)w + 1.0, th = (double)h + 1.0;
+    int64_t ix0 = (int64_t)floor(bp_clampd(sx - 0.5 * step_x, -1.0, tw) + BP_CAJA_ROCE);
+    int64_t ix1 = (int64_t)ceil(bp_clampd(sx + 0.5 * step_x, -1.0, tw) - BP_CAJA_ROCE);
+    int64_t iy0 = (int64_t)floor(bp_clampd(sy - 0.5 * step_y, -1.0, th) + BP_CAJA_ROCE);
+    int64_t iy1 = (int64_t)ceil(bp_clampd(sy + 0.5 * step_y, -1.0, th) - BP_CAJA_ROCE);
     if (ix0 < 0) ix0 = 0;
     if (iy0 < 0) iy0 = 0;
     if (ix1 > w) ix1 = w;
@@ -4302,6 +4869,37 @@ static inline bp_caja_muestras bp_caja_de(double sx, double sy, double step_x, d
  * de paleta llevan el de la muestra en la que caen; las demás se reparten siempre. */
 static inline bool bp_ampliada_nitida(const bp_image_info *info) {
     return !info->suave && (info->is_mask || info->cs_type == BP_CS_INDEXED);
+}
+
+/* Cada muestra es un rectángulo de su color (8.9.5.3), y cada píxel lleva la media de las que pisa, cada una por la parte que
+ * pisa. Con la muestra en la que cae su centro, reducidas se perderían filas y columnas enteras, y con ellas las rayas finas de una
+ * tabla o de un plano; y ampliadas, unas rayas saldrían más gordas que otras. A su tamaño da igual, y se copian. Más reducidas (de
+ * 1,5 muestras por píxel) las promedia la caja. */
+static inline bool bp_nitida_por_area(const bp_image_info *info, double step_x, double step_y) {
+    return bp_ampliada_nitida(info) && (fabs(step_x - 1.0) > 0.001 || fabs(step_y - 1.0) > 0.001);
+}
+
+/* Una coordenada, a una millonésima de muestra: un trozo de la página la saca de otra matriz, y sin esto, con el último bit distinto,
+ * un color a medio camino entre dos niveles caería en uno o en otro. */
+static inline double bp_area_redonda(double x) { return floor(x * 1048576.0 + 0.5) / 1048576.0; }
+
+/* Las muestras que pisa en un eje el píxel de centro s, de `paso` muestras (1,5 como mucho): desde *i0, y cuántas; en p, lo que
+ * pesa cada una. */
+static inline int bp_area_eje(double s, double paso, int64_t n, int64_t *i0, float p[3]) {
+    s = bp_area_redonda(s);
+    paso = bp_area_redonda(paso);
+    const double a = bp_clampd(s - 0.5 * paso, 0.0, (double)n), b = bp_clampd(s + 0.5 * paso, 0.0, (double)n);
+    if (!(b > a)) {
+        const int64_t i = (int64_t)floor(bp_clampd(s, 0.0, (double)n));
+        *i0 = i < n ? i : n - 1;
+        p[0] = 1.0f;
+        return 1;
+    }
+    int k = 0;
+    *i0 = (int64_t)floor(a);
+    for (int64_t i = *i0; (double)i < b && k < 3; i++, k++)
+        p[k] = (float)((fmin(b, (double)(i + 1)) - fmax(a, (double)i)) / (b - a));
+    return k;
 }
 
 /* La caja c a saltos: las muestras que lee, y su suma. Aparte, para que el bucle sin saltos siga siendo el corto. */
@@ -4330,20 +4928,72 @@ static __attribute__((noinline)) int bp_norm_saltos(const bp_norm_worker_args *w
     return cnt;
 }
 
+/* La suma de una caja sin saltos leyendo la tabla de muestras (kripta_imagen_filas.inc), si bp_muestras_en_tabla. */
+typedef struct bp_image_mask bp_image_mask;
+static inline bool bp_muestras_en_tabla(const bp_image_info *info, const bp_ps_func *tinta, size_t raw_len, size_t row_bytes);
+static int bp_caja_tabla(const uint8_t *raw, size_t row_bytes, const bp_image_info *info, const bp_image_mask *mascara,
+                         const bp_caja_muestras *c, float suma[4]);
+/* La suma de una caja, con saltos o sin ellos, si bp_muestras_con_perfil. */
+static inline bool bp_muestras_con_perfil(const bp_image_info *info, const bp_ps_func *tinta, size_t raw_len, size_t row_bytes);
+static int bp_caja_perfil(const uint8_t *raw, size_t row_bytes, const bp_image_info *info, const bp_image_mask *mascara,
+                          const bp_caja_muestras *c, float suma[4]);
+
+/* La suma de una caja sin saltos de una imagen de 1 bit (kripta_imagen_bits.inc). */
+typedef struct bp_bits bp_bits;
+static int bp_bits_caja(const bp_bits *t, const uint8_t *raw, size_t row_bytes, const bp_caja_muestras *c, float suma[4]);
+static int bp_bits_unos(const uint8_t *raw, size_t row_bytes, const bp_caja_muestras *c, int *unos);
+
+/* Las muestras que pisa un píxel de bp_nitida_por_area y lo que pesa cada una. Se guarda de un píxel a otro: en una imagen
+ * derecha, o girada un cuarto de vuelta, uno de los dos ejes no cambia en toda la fila. */
+typedef struct bp_area_caja {
+    double sx, sy;
+    int64_t x0, y0;
+    int nx, ny;
+    float qx[3], qy[3];
+} bp_area_caja;
+
+static inline void bp_area_poner(bp_area_caja *c, double sx, double sy, double paso_x, double paso_y, int64_t w, int64_t h) {
+    sx = bp_area_redonda(sx);
+    sy = bp_area_redonda(sy);
+    if (c->nx == 0 || sx != c->sx) c->nx = bp_area_eje(sx, paso_x, w, &c->x0, c->qx);
+    if (c->ny == 0 || sy != c->sy) c->ny = bp_area_eje(sy, paso_y, h, &c->y0, c->qy);
+    c->sx = sx;
+    c->sy = sy;
+}
+
+/* La media de esa caja leyendo la tabla de info (kripta_imagen_filas.inc), si bp_indices_en_tabla. */
+static bool bp_indices_en_tabla(const bp_image_info *info, const bp_ps_func *tinta, size_t raw_len, size_t row_bytes);
+static inline void bp_area_tabla(const uint8_t *raw, size_t row_bytes, const bp_image_info *info, const bp_area_caja *c,
+                                 float *r, float *g, float *b, float *a);
+
 static void *bp_render_normal_worker(void *arg) {
     bp_norm_worker_args *w = (bp_norm_worker_args *)arg;
     const bp_image_info *info = w->info;
+    const bool perfil = !w->bits && !w->tabla && bp_muestras_con_perfil(info, NULL, w->raw_len, w->row_bytes);
+    const bool en_tabla = w->bits || perfil || (!w->tabla && bp_muestras_en_tabla(info, NULL, w->raw_len, w->row_bytes));
     bp_mat inv = w->inv_ctm;
     bool use_nearest = bp_ampliada_nitida(info);
-    bool downsample = (w->step_x > 1.5 || w->step_y > 1.5);
+    bool downsample = bp_reducida(w->step_x, w->step_y);
+    const bool por_area = bp_nitida_por_area(info, w->step_x, w->step_y);
+    const bool indices = por_area && bp_indices_en_tabla(info, NULL, w->raw_len, w->row_bytes);
+    bp_area_caja caja = {0};
+    const int en_x = info->en_x, en_y = info->en_y;
+    bp_pincel pincel;
+    bp_pincel_iniciar(&pincel, w->surf, info);
 
     for (int dy = w->y_start; dy < w->y_end; dy++) {
-        double py = (double)dy + 0.5;
+        double py = (double)(dy + en_y) + 0.5;
         for (int dx = w->dx0; dx < w->dx1; dx++) {
-            double px = (double)dx + 0.5;
+            double px = (double)(dx + en_x) + 0.5;
             double u, v;
             bp_mat_apply(inv, px, py, &u, &v);
-            if (u < 0.0 || u > 1.0 || v < 0.0 || v > 1.0) continue;
+            if (w->dentro) {
+                if (!w->dentro[(size_t)dy * (size_t)w->surf->w + (size_t)dx]) continue;
+                u = bp_clampd(u, 0.0, 1.0);
+                v = bp_clampd(v, 0.0, 1.0);
+            } else if (u < 0.0 || u > 1.0 || v < 0.0 || v > 1.0) {
+                continue;
+            }
 
             double sx = u * (double)info->img_w;
             double sy = (1.0 - v) * (double)info->img_h;
@@ -4354,8 +5004,16 @@ static void *bp_render_normal_worker(void *arg) {
                 float sr = 0, sg = 0, sb = 0, sa = 0;
                 int cnt = 0;
                 const bool salta = c.paso_x > 1 || c.paso_y > 1;
-                if (salta) cnt = bp_norm_saltos(w, &c, &sr, &sg, &sb, &sa);
-                for (int64_t iy = c.y0; !salta && iy < c.y1; iy++) {
+                if (salta && !perfil) {
+                    cnt = bp_norm_saltos(w, &c, &sr, &sg, &sb, &sa);
+                } else if (en_tabla) {
+                    float s[4];
+                    cnt = w->bits ? bp_bits_caja(w->bits, w->raw, w->row_bytes, &c, s)
+                          : perfil ? bp_caja_perfil(w->raw, w->row_bytes, info, NULL, &c, s)
+                                  : bp_caja_tabla(w->raw, w->row_bytes, info, NULL, &c, s);
+                    sr = s[0], sg = s[1], sb = s[2], sa = s[3];
+                }
+                for (int64_t iy = c.y0; !salta && !en_tabla && iy < c.y1; iy++) {
                     for (int64_t ix = c.x0; ix < c.x1; ix++) {
                         float pr = 0.0f, pg = 0.0f, pb = 0.0f, pa = 0.0f;
                         bp_norm_sample(w, ix, iy, &pr, &pg, &pb, &pa);
@@ -4367,6 +5025,31 @@ static void *bp_render_normal_worker(void *arg) {
                     }
                 }
                 bp_media(cnt, sr, sg, sb, sa, &r, &g, &b, &a);
+            } else if (por_area) {
+                bp_area_poner(&caja, sx, sy, w->step_x, w->step_y, info->img_w, info->img_h);
+                if (indices) {
+                    bp_area_tabla(w->raw, w->row_bytes, info, &caja, &r, &g, &b, &a);
+                } else {
+                    float sr = 0, sg = 0, sb = 0, sa = 0;
+                    bool distintas = false; /* si son todas la misma, es su color, como en bp_area_tabla */
+                    for (int i = 0; i < caja.nx * caja.ny; i++) {
+                        const int kx = i % caja.nx, ky = i / caja.nx;
+                        float pr = 0.0f, pg = 0.0f, pb = 0.0f, pa = 0.0f;
+                        bp_norm_sample(w, caja.x0 + kx, caja.y0 + ky, &pr, &pg, &pb, &pa);
+                        if (i == 0) r = pr, g = pg, b = pb, a = pa;
+                        distintas |= pr != r || pg != g || pb != b || pa != a;
+                        pa *= caja.qx[kx] * caja.qy[ky];
+                        sr += pr * pa;
+                        sg += pg * pa;
+                        sb += pb * pa;
+                        sa += pa;
+                    }
+                    if (distintas) {
+                        a = 0.0f;
+                        bp_media(1, sr, sg, sb, sa, &r, &g, &b, &a);
+                    }
+                }
+                a = fminf(a, 1.0f);
             } else if (use_nearest) {
                 int64_t ix = (int64_t)floor(sx);
                 int64_t iy = (int64_t)floor(sy);
@@ -4398,10 +5081,11 @@ static void *bp_render_normal_worker(void *arg) {
 
             float sa = a * w->alpha;
             if (sa > 0.0f) {
-                bp_composite_pixel(w->surf, dy * w->surf->w + dx, r, g, b, sa, w->bm);
+                bp_pincel_pixel(&pincel, dy * w->surf->w + dx, r, g, b, sa, w->bm);
             }
         }
     }
+    bp_pincel_vaciar(&pincel);
     return NULL;
 }
 
@@ -4413,18 +5097,21 @@ static void *bp_render_normal_worker(void *arg) {
  * suave sin /ColorSpace se lee como DeviceGray de una componente; las imágenes sin máscara van por
  * bp_render_normal_worker. */
 
-typedef struct bp_image_mask {
+#include "kripta_imagen_guardada.inc"
+
+struct bp_image_mask {
     uint8_t *raw;
     size_t raw_len;
     size_t row_bytes;
     bp_image_info info;
-    bool free_stbi;
+    struct bp_img_guardada *de; /* de quién es raw, si no es suya */
     bool stencil;      /* true for an /ImageMask stencil: alpha = 1 - sample */
-} bp_image_mask;
+    bool dos; /* de 1 bit, entera, y sus dos valores son 0 y 1: el alfa de una caja es contar bits */
+};
 
 static void bp_free_image_mask(bp_image_mask *mask) {
     if (!mask || !mask->raw) return;
-    if (mask->free_stbi) stbi_image_free(mask->raw);
+    if (mask->de) bp_img_dejar(mask->de);
     else free(mask->raw);
     mask->raw = NULL;
 }
@@ -4432,40 +5119,27 @@ static void bp_free_image_mask(bp_image_mask *mask) {
 /* Decode and normalize an image mask stream. Returns false (leaving the mask empty) if the stream is missing,
  * malformed or undecodable, in which case the image is rendered unmasked. Only the samples in caja are needed. */
 static bool bp_load_image_mask(bp_doc *doc, bp_arena *arena, const bp_val *mask_stm,
-                               bool stencil, const double caja[4], bp_image_mask *mask) {
+                               bool stencil, const double caja[4], int hilos, bp_image_mask *mask) {
     memset(mask, 0, sizeof(*mask));
     if (!mask_stm || mask_stm->type != BP_VAL_STREAM) return false;
     bp_image_info mi;
     if (!bp_parse_image_info(doc, arena, mask_stm, &mi)) return false;
     mi.cal.hay = false; /* una máscara no lleva color */
     bool use_stencil = stencil && mi.is_mask;
-    size_t dlen = 0;
-    uint8_t *dec = bp_decode_stream(doc, arena, mask_stm, &dlen);
-    if (!dec) return false;
-    uint8_t *pixels = dec;
-    bool free_stbi = false;
+    bp_muestras m;
+    if (!bp_muestras_de(doc, arena, mask_stm, &mi, true, false, hilos, &m)) return false;
     if (mi.is_dct) {
-        int jw = 0, jh = 0, jch = 0;
-        stbi_uc *gray = stbi_load_from_memory(dec, (int)dlen, &jw, &jh, &jch, 1);
-        free(dec);
-        if (!gray || jw <= 0 || jh <= 0) {
-            if (gray) stbi_image_free(gray);
-            return false;
-        }
-        mi.img_w = jw;
-        mi.img_h = jh;
+        mi.img_w = m.w;
+        mi.img_h = m.h;
         mi.bpc = 8;
-        pixels = gray;
-        dlen = (size_t)jw * (size_t)jh;
-        free_stbi = true;
     } else if (mi.is_jpx) {
         mi.sin_cs = false; /* una componente, diga lo que diga */
         mi.comps = 1;
         mi.cs_type = BP_CS_GRAY;
-        pixels = bp_jpx(doc, arena, mask_stm->u.stream.dict, dec, dlen, &mi, UINT32_MAX, UINT32_MAX, caja, 1, NULL);
-        free(dec);
-        if (!pixels) return false;
-        dlen = (size_t)mi.img_w * (size_t)mi.img_h;
+        uint8_t *px = bp_jpx(doc, arena, mask_stm->u.stream.dict, m.px, m.n, &mi, UINT32_MAX, UINT32_MAX, caja, hilos, NULL);
+        bp_muestras_soltar(&m);
+        if (!px) return false;
+        m = (bp_muestras){.px = px, .n = (size_t)mi.img_w * (size_t)mi.img_h};
     }
     if (!use_stencil) { /* soft masks are single-component DeviceGray images */
         mi.is_mask = false;
@@ -4479,13 +5153,16 @@ static bool bp_load_image_mask(bp_doc *doc, bp_arena *arena, const bp_val *mask_
             mi.dmax[0] = bp_val_num(bp_resolve(doc, arena, dv->u.arr.items[1]), 1.0);
         }
     }
-    mask->raw = pixels;
-    mask->raw_len = dlen;
+    mask->raw = m.px;
+    mask->raw_len = m.n;
+    mask->de = m.de;
     mask->row_bytes = ((size_t)mi.img_w * (size_t)mi.comps * (size_t)mi.bpc + 7u) / 8u;
     bp_lut_muestras(&mi, NULL, (double)mi.img_w * (double)mi.img_h); /* bp_smask_alpha la lee sin tinta */
     mask->info = mi;
-    mask->free_stbi = free_stbi;
     mask->stencil = use_stencil;
+    const float *l = mi.lut + (use_stencil ? 3 : 0);
+    mask->dos = mi.bpc == 1 && mi.comps == 1 && mi.lut_tipo == 1 && mi.img_h > 0 && mask->row_bytes > 0 &&
+                (uint64_t)mi.img_h <= mask->raw_len / mask->row_bytes && ((l[0] <= 0.0f && l[4] >= 1.0f) || (l[0] >= 1.0f && l[4] <= 0.0f));
     return true;
 }
 
@@ -4511,10 +5188,59 @@ static inline float bp_smask_alpha(const bp_image_mask *mask,
     return bp_clampf(mask->stencil ? a : r, 0.0f, 1.0f);
 }
 
+/* ¿Está el alfa de todas las muestras de la máscara en su tabla? */
+static inline bool bp_mascara_en_tabla(const bp_image_mask *m) {
+    const bp_image_info *i = &m->info;
+    return m->raw && i->lut_tipo == 1 && !i->lut_tinta && i->bpc == 8 && i->img_w > 0 && m->row_bytes >= (size_t)i->img_w &&
+           (uint64_t)i->img_h <= m->raw_len / m->row_bytes;
+}
+
+/* Las filas [y0, y1) de bp_quitar_matte. */
+typedef struct bp_matte_tarea {
+    uint8_t *px;
+    size_t hay; /* píxeles que trae la imagen */
+    const bp_image_mask *mask;
+    const double *mezcla;
+    int64_t w, h, y0, y1;
+    int comps;
+} bp_matte_tarea;
+
+static void *bp_matte_obrero(void *arg) {
+    const bp_matte_tarea *t = (const bp_matte_tarea *)arg;
+    const bp_image_mask *mask = t->mask;
+    const double *mezcla = t->mezcla;
+    const int comps = t->comps;
+    const bool tabla = bp_mascara_en_tabla(mask);
+    float alfa[256];
+    for (int s = 0; tabla && s < 256; s++) alfa[s] = bp_clampf(mask->info.lut[4 * s + (mask->stencil ? 3 : 0)], 0.0f, 1.0f);
+    /* lo corriente es que casi todo sea opaco o no se vea, y ahí no hay nada que quitar: se pasa de ocho en ocho */
+    const bool nada0 = tabla && (alfa[0] <= 0.0f || alfa[0] >= 1.0f), nada255 = tabla && (alfa[255] <= 0.0f || alfa[255] >= 1.0f);
+    for (int64_t y = t->y0; y < t->y1; y++) {
+        const size_t antes = (size_t)y * (size_t)t->w;
+        if (antes >= t->hay) break;
+        const int64_t n = t->hay - antes < (size_t)t->w ? (int64_t)(t->hay - antes) : t->w;
+        const uint8_t *q = tabla ? mask->raw + (size_t)y * mask->row_bytes : NULL;
+        for (int64_t x = 0; x < n; x++) {
+            if (q) {
+                uint64_t ocho;
+                while (x + 8 <= n && (memcpy(&ocho, q + x, sizeof(ocho)), (ocho == 0 && nada0) || (ocho == UINT64_MAX && nada255))) x += 8;
+                if (x >= n) break;
+            }
+            const float a = q ? alfa[q[x]] : bp_smask_alpha(mask, t->w, t->h, x, y);
+            if (a <= 0.0f || a >= 1.0f) continue;
+            uint8_t *p = t->px + (antes + (size_t)x) * (size_t)comps;
+            for (int c = 0; c < comps; c++)
+                p[c] = (uint8_t)(bp_clampd(mezcla[c] + (p[c] - mezcla[c]) / a, 0.0, 255.0) + 0.5);
+        }
+    }
+    return NULL;
+}
+
 /* Una imagen cuya /SMask trae /Matte viene ya mezclada con ese color: c' = m + alfa * (c - m). Deja en sus muestras el color
  * sin mezclar (ISO 32000-1, 11.6.5.3), en 8 bits; *pixels cambia de memoria si venía en otros. m son las n componentes de
  * /Matte. La norma pide que imagen y máscara midan lo mismo: si no, no se toca, ni tampoco en Indexed, donde no se puede. */
-static void bp_quitar_matte(bp_image_info *info, uint8_t **pixels, size_t *len, const bp_image_mask *mask, const double *m, int n) {
+static void bp_quitar_matte(bp_image_info *info, uint8_t **pixels, size_t *len, const bp_image_mask *mask, const double *m, int n,
+                            int num_threads) {
     const int64_t w = info->img_w, h = info->img_h;
     const int comps = info->comps;
     if (mask->info.img_w != w || mask->info.img_h != h || info->cs_type == BP_CS_INDEXED || (n != comps && n != 1)) return;
@@ -4538,16 +5264,11 @@ static void bp_quitar_matte(bp_image_info *info, uint8_t **pixels, size_t *len, 
         if (ancho == 0.0) return;
         mezcla[c] = (m[n == 1 ? 0 : c] - info->dmin[c]) / ancho * 255.0;
     }
-    uint8_t *p = *pixels;
-    size_t queda = *len / (size_t)comps;
-    for (int64_t y = 0; y < h; y++) {
-        for (int64_t x = 0; x < w && queda > 0; x++, queda--, p += comps) {
-            const float a = bp_smask_alpha(mask, w, h, x, y);
-            if (a <= 0.0f || a >= 1.0f) continue;
-            for (int c = 0; c < comps; c++)
-                p[c] = (uint8_t)(bp_clampd(mezcla[c] + (p[c] - mezcla[c]) / a, 0.0, 255.0) + 0.5);
-        }
-    }
+    bp_matte_tarea ta[32];
+    const int nt = bp_imagen_hilos(num_threads, h < 32 ? (int)h : 32, (double)w * (double)h);
+    for (int t = 0; t < nt; t++)
+        ta[t] = (bp_matte_tarea){*pixels, *len / (size_t)comps, mask, mezcla, w, h, h * t / nt, h * (t + 1) / nt, comps};
+    bp_lanzar(bp_matte_obrero, ta, sizeof(ta[0]), nt);
 }
 
 /* True when the source sample at (ix, iy) matches a colour-key /Mask array. Ranges are compared with raw
@@ -4619,6 +5340,7 @@ typedef struct bp_mask_worker_args {
     int dx0, dx1;
     int y_start, y_end;
     double step_x, step_y;
+    const uint8_t *dentro; /* w x h de surf: los píxeles que se pintan; NULL, los de centro en la imagen */
 } bp_mask_worker_args;
 
 static inline void bp_mask_sample(const bp_mask_worker_args *w, int64_t ix, int64_t iy,
@@ -4650,6 +5372,12 @@ static inline void bp_mask_tabla_leer(const bp_mask_worker_args *w, int64_t ix, 
     *a = t[3];
 }
 
+/* ¿Es cada píxel una entrada de la tabla de info, sin máscara de ninguna clase? */
+static bool bp_mask_indices(const bp_mask_worker_args *w) {
+    return !w->smask && !w->colorkey && !w->fina && w->native_w == w->info->img_w && w->native_h == w->info->img_h &&
+           bp_indices_en_tabla(w->info, w->info->tinta, w->raw_len, w->row_bytes);
+}
+
 /* Las filas [y_start, y_end) de la tabla de w->tabla. */
 static void *bp_mask_tabla_worker(void *arg) {
     bp_mask_worker_args *w = (bp_mask_worker_args *)arg;
@@ -4658,6 +5386,13 @@ static void *bp_mask_tabla_worker(void *arg) {
         for (int64_t ix = 0; ix < w->native_w; ix++, t += 4) bp_mask_muestra(w, ix, iy, &t[0], &t[1], &t[2], &t[3]);
     }
     return NULL;
+}
+
+/* La máscara de otras medidas, sin reducir, ¿da en cada píxel la muestra en la que cae? Una más basta que la imagen va a escalones, como
+ * cuando se leía por las muestras de la imagen. */
+static inline bool bp_fina_escalones(const bp_mask_worker_args *w) {
+    const bp_image_info *i = &w->fina->info;
+    return (i->img_w <= w->native_w && i->img_h <= w->native_h && !i->suave) || bp_ampliada_nitida(i);
 }
 
 /* El alfa en (u, v) de una máscara con otras medidas que la imagen, leída en su propia rejilla (8.9.6.3 y 11.6.5.3: las dos
@@ -4669,11 +5404,28 @@ static float bp_mask_fina(const bp_mask_worker_args *w, double u, double v) {
     const double sx = u * (double)mw, sy = (1.0 - v) * (double)mh;
     const double paso_x = w->step_x * (double)mw / (double)w->native_w;
     const double paso_y = w->step_y * (double)mh / (double)w->native_h;
-    if (paso_x > 1.5 || paso_y > 1.5) {
+    if (bp_reducida(paso_x, paso_y)) {
         const bp_caja_muestras c = bp_caja_de(sx, sy, paso_x, paso_y, mw, mh);
         float suma = 0.0f;
         const bool salta = c.paso_x > 1 || c.paso_y > 1;
         int cnt = 0, fila = 0;
+        if (!salta && m->dos) { /* la suma de unos y ceros es exacta */
+            int unos;
+            cnt = bp_bits_unos(m->raw, m->row_bytes, &c, &unos);
+            if (m->info.lut[m->stencil ? 3 : 0] > 0.0f) unos = cnt - unos;
+            return cnt ? (float)unos / (float)cnt : 0.0f;
+        }
+        if (!salta && bp_mascara_en_tabla(m)) { /* las mismas sumas y en su orden, sin mirar en cada muestra lo que vale para todas */
+            const float *alfa = m->info.lut + (m->stencil ? 3 : 0);
+            for (int64_t iy = c.y0; iy < c.y1; iy++) {
+                const uint8_t *q = m->raw + (size_t)iy * m->row_bytes;
+                for (int64_t ix = c.x0; ix < c.x1; ix++, cnt++) {
+                    suma += bp_clampf(alfa[4u * q[ix]], 0.0f, 1.0f);
+                    BP_FILAS_FIJAR(suma);
+                }
+            }
+            return cnt ? suma / (float)cnt : 0.0f;
+        }
         for (int64_t iy = c.y0; iy < c.y1; iy += c.paso_y, fila++) {
             int col = 0;
             for (int64_t ix = c.x0; ix < c.x1; ix += c.paso_x, cnt++, col++)
@@ -4683,9 +5435,14 @@ static float bp_mask_fina(const bp_mask_worker_args *w, double u, double v) {
         }
         return cnt ? suma / (float)cnt : 0.0f;
     }
-    /* una más basta que la imagen va a escalones, como cuando se leía por las muestras de la imagen */
-    const bool basta = mw <= w->native_w && mh <= w->native_h && !m->info.suave;
-    if (basta || bp_ampliada_nitida(&m->info)) return bp_smask_alpha(m, mw, mh, (int64_t)floor(sx), (int64_t)floor(sy));
+    if (bp_nitida_por_area(&m->info, paso_x, paso_y)) {
+        float qx[3], qy[3], suma = 0.0f;
+        int64_t x0, y0;
+        const int nx = bp_area_eje(sx, paso_x, mw, &x0, qx), ny = bp_area_eje(sy, paso_y, mh, &y0, qy);
+        for (int i = 0; i < nx * ny; i++) suma += qx[i % nx] * qy[i / nx] * bp_smask_alpha(m, mw, mh, x0 + i % nx, y0 + i / nx);
+        return fminf(suma, 1.0f);
+    }
+    if (bp_fina_escalones(w)) return bp_smask_alpha(m, mw, mh, (int64_t)floor(sx), (int64_t)floor(sy));
     const double fx = sx - 0.5, fy = sy - 0.5;
     const int64_t x0 = (int64_t)floor(fx), y0 = (int64_t)floor(fy);
     const float tx = (float)(fx - (double)x0), ty = (float)(fy - (double)y0);
@@ -4741,17 +5498,37 @@ static __attribute__((noinline)) int bp_mask_saltos(const bp_mask_worker_args *w
 static void *bp_render_masked_worker(void *arg) {
     bp_mask_worker_args *w = (bp_mask_worker_args *)arg;
     const bp_image_info *info = w->info;
+    const bp_image_mask *mascara = w->smask && w->smask->raw ? w->smask : NULL;
+    /* Con las curvas de CMYK y Cal, no: aquí el compilador junta el alfa con la cuenta del color, y no saldría lo mismo. */
+    const bool con_perfil = bp_muestras_con_perfil(info, info->tinta, w->raw_len, w->row_bytes);
+    const bool en_tabla = !w->colorkey &&
+                          (con_perfil || (info->lut_tipo <= 3 && bp_muestras_en_tabla(info, info->tinta, w->raw_len, w->row_bytes))) &&
+                          (!mascara || (mascara->info.img_w == w->native_w && mascara->info.img_h == w->native_h &&
+                                        bp_mascara_en_tabla(mascara)));
+    const bool perfil = con_perfil && en_tabla;
     bp_mat inv = w->inv_ctm;
     bool use_nearest = bp_ampliada_nitida(info);
-    bool downsample = (w->step_x > 1.5 || w->step_y > 1.5);
+    bool downsample = bp_reducida(w->step_x, w->step_y);
+    const bool por_area = bp_nitida_por_area(info, w->step_x, w->step_y);
+    const bool indices = por_area && bp_mask_indices(w);
+    bp_area_caja caja = {0};
+    const int en_x = info->en_x, en_y = info->en_y;
+    bp_pincel pincel;
+    bp_pincel_iniciar(&pincel, w->surf, info);
 
     for (int dy = w->y_start; dy < w->y_end; dy++) {
-        double py = (double)dy + 0.5;
+        double py = (double)(dy + en_y) + 0.5;
         for (int dx = w->dx0; dx < w->dx1; dx++) {
-            double px = (double)dx + 0.5;
+            double px = (double)(dx + en_x) + 0.5;
             double u, v;
             bp_mat_apply(inv, px, py, &u, &v);
-            if (u < 0.0 || u > 1.0 || v < 0.0 || v > 1.0) continue;
+            if (w->dentro) {
+                if (!w->dentro[(size_t)dy * (size_t)w->surf->w + (size_t)dx]) continue;
+                u = bp_clampd(u, 0.0, 1.0);
+                v = bp_clampd(v, 0.0, 1.0);
+            } else if (u < 0.0 || u > 1.0 || v < 0.0 || v > 1.0) {
+                continue;
+            }
 
             double sx = u * (double)w->native_w;
             double sy = (1.0 - v) * (double)w->native_h;
@@ -4762,8 +5539,14 @@ static void *bp_render_masked_worker(void *arg) {
                 float sr = 0, sg = 0, sb = 0, sa = 0;
                 int cnt = 0;
                 const bool salta = c.paso_x > 1 || c.paso_y > 1;
-                if (salta) cnt = bp_mask_saltos(w, &c, &sr, &sg, &sb, &sa);
-                for (int64_t iy = c.y0; !salta && iy < c.y1; iy++) {
+                if (salta && !perfil) {
+                    cnt = bp_mask_saltos(w, &c, &sr, &sg, &sb, &sa);
+                } else if (en_tabla) {
+                    float s[4];
+                    cnt = (perfil ? bp_caja_perfil : bp_caja_tabla)(w->raw, w->row_bytes, info, mascara, &c, s);
+                    sr = s[0], sg = s[1], sb = s[2], sa = s[3];
+                }
+                for (int64_t iy = c.y0; !salta && !en_tabla && iy < c.y1; iy++) {
                     for (int64_t ix = c.x0; ix < c.x1; ix++) {
                         float pr = 0.0f, pg = 0.0f, pb = 0.0f, pa = 0.0f;
                         bp_mask_sample(w, ix, iy, &pr, &pg, &pb, &pa);
@@ -4778,6 +5561,32 @@ static void *bp_render_masked_worker(void *arg) {
                     }
                 }
                 bp_media(cnt, sr, sg, sb, sa, &r, &g, &b, &a);
+            } else if (por_area) {
+                bp_area_poner(&caja, sx, sy, w->step_x, w->step_y, w->native_w, w->native_h);
+                if (indices) {
+                    bp_area_tabla(w->raw, w->row_bytes, info, &caja, &r, &g, &b, &a);
+                } else {
+                    float sr = 0, sg = 0, sb = 0, sa = 0;
+                    bool distintas = false; /* si son todas la misma, es su color, como en bp_area_tabla */
+                    for (int i = 0; i < caja.nx * caja.ny; i++) {
+                        const int kx = i % caja.nx, ky = i / caja.nx;
+                        float pr = 0.0f, pg = 0.0f, pb = 0.0f, pa = 0.0f;
+                        if (w->tabla) bp_mask_tabla_leer(w, caja.x0 + kx, caja.y0 + ky, &pr, &pg, &pb, &pa);
+                        else bp_mask_muestra(w, caja.x0 + kx, caja.y0 + ky, &pr, &pg, &pb, &pa);
+                        if (i == 0) r = pr, g = pg, b = pb, a = pa;
+                        distintas |= pr != r || pg != g || pb != b || pa != a;
+                        pa *= caja.qx[kx] * caja.qy[ky];
+                        sr += pr * pa;
+                        sg += pg * pa;
+                        sb += pb * pa;
+                        sa += pa;
+                    }
+                    if (distintas) {
+                        a = 0.0f;
+                        bp_media(1, sr, sg, sb, sa, &r, &g, &b, &a);
+                    }
+                }
+                a = fminf(a, 1.0f);
             } else if (use_nearest) {
                 int64_t ix = (int64_t)floor(sx);
                 int64_t iy = (int64_t)floor(sy);
@@ -4864,10 +5673,11 @@ static void *bp_render_masked_worker(void *arg) {
             if (w->fina && a > 0.0f) a *= bp_mask_fina(w, u, v);
             float sa = a * w->alpha;
             if (sa > 0.0f) {
-                bp_composite_pixel(w->surf, dy * w->surf->w + dx, r, g, b, sa, w->bm);
+                bp_pincel_pixel(&pincel, dy * w->surf->w + dx, r, g, b, sa, w->bm);
             }
         }
     }
+    bp_pincel_vaciar(&pincel);
     return NULL;
 }
 
@@ -4882,7 +5692,7 @@ static void *bp_render_masked_worker(void *arg) {
  * tope o de un octavo del presupuesto de memoria del documento. */
 static size_t bp_tabla_bytes(const bp_doc *doc, int64_t img_w, int64_t img_h, double step_x, double step_y,
                              uint64_t dst_px) {
-    if (!(step_x <= 1.5 && step_y <= 1.5) || img_w <= 0 || img_h <= 0) return 0;
+    if (bp_reducida(step_x, step_y) || img_w <= 0 || img_h <= 0) return 0;
     uint64_t src_px = (uint64_t)img_w * (uint64_t)img_h;
     if (src_px > BP_TABLA_MAX_PX || src_px > 4u * dst_px) return 0;
     size_t bytes = (size_t)src_px * 4u * sizeof(float);
@@ -4903,23 +5713,20 @@ static int bp_tabla_tareas(int img_h, int64_t src_px, int nt, int y0[32], int y1
     return nt;
 }
 
-/* fn sobre las n tareas de base (tam bytes cada una): la 0 en quien llama y las demás en hilos, como los
- * trabajadores de imagen (en quien llama si no se puede crear el hilo). */
-static void bp_tabla_lanzar(void *(*fn)(void *), void *base, size_t tam, int n) {
-    pthread_t tids[32];
-    bool tok[32] = {0};
-    for (int t = 1; t < n; t++) {
-        void *a = (char *)base + (size_t)t * tam;
-        if (bp_pthread_create_small(&tids[t], fn, a) == 0) tok[t] = true;
-        else fn(a);
+/* n sumas seguidas de cada d a su v, redondeadas de una en una: con -ffast-math, en un bucle suelto el compilador las agrupa. */
+void bp_sumar_veces(double v[3], const double d[3], int n) {
+    double a = v[0], b = v[1], c = v[2];
+    for (int i = 0; i < n; i++) {
+        a += d[0], b += d[1], c += d[2];
+        BP_FILAS_FIJAR(a);
+        BP_FILAS_FIJAR(b);
+        BP_FILAS_FIJAR(c);
     }
-    fn(base);
-    for (int t = 1; t < n; t++) {
-        if (tok[t]) pthread_join(tids[t], NULL);
-    }
+    v[0] = a, v[1] = b, v[2] = c;
 }
 
 #include "kripta_imagen_filas.inc"
+#include "kripta_imagen_bits.inc"
 
 /* La caja exacta de una imagen ya decodificada, alineada con los ejes y reducida en los dos: lo que hace
  * bp_render_giant_streaming con bp_reparto (cada muestra, con pesos enteros, a las celdas que pisa, y el color de la
@@ -4940,47 +5747,216 @@ typedef struct bp_caja_tarea {
     bp_mat inv;        /* la inversa del ctm: el píxel es de la imagen si su centro cae en ella, como en bp_render_normal_worker */
     const int *dy;     /* de cada fila de la imagen, sus celdas (bp_reparto_filas): n, dy[0], dy[1] */
     const uint32_t *peso;
-    uint64_t *acc;     /* 8 dst_w: la fila de salida en curso y la de la imagen */
+    int xa, xb;        /* las columnas de la imagen que usan las celdas */
+    const uint8_t *vale; /* de cada columna de salida, si su centro cae en la imagen; NULL: se mira píxel a píxel */
+    uint8_t *sitio;    /* bp_caja_sitio bytes, alineados a 16 */
 } bp_caja_tarea;
 
 /* Pinta la fila de salida dy con la cobertura entera, solo en las celdas cuyo centro cae en la imagen. */
 static void bp_caja_pintar(const bp_caja_tarea *t, int dy, uint64_t *acc) {
-    const double py = (double)(t->dy0 + dy) + 0.5;
+    const double py = (double)(t->dy0 + t->info->en_y + dy) + 0.5;
+    const int en_x = t->dx0 + t->info->en_x;
     for (int dx = 0; dx < t->dst_w; dx++) {
         double u, v;
-        bp_mat_apply(t->inv, (double)(t->dx0 + dx) + 0.5, py, &u, &v);
+        if (t->vale && dx > 0) { /* con los ejes de la página, v es la de la primera */
+            if (!t->vale[dx]) acc[(size_t)dx * 4u + 3u] = 0;
+            continue;
+        }
+        bp_mat_apply(t->inv, (double)(en_x + dx) + 0.5, py, &u, &v);
+        if (t->vale && (v < 0.0 || v > 1.0)) return;
         if (u < 0.0 || u > 1.0 || v < 0.0 || v > 1.0) acc[(size_t)dx * 4u + 3u] = 0;
     }
     bp_composite_accum_row(t->surf, t->dy0 + dy, t->dx0, t->dst_w, acc, t->info, t->alpha, t->bm, t->apply_decode, 0.0);
 }
 
+/* Una imagen de bp_imagen_caja lista para pintarla más tarde por filas (bp_imagen_plan). Es suyo todo lo que lleva. */
+struct bp_caja_plan {
+    bp_caja_tarea t; /* sin superficie ni memoria de trabajo */
+    bp_reparto rp;
+    bp_reparto_col *cols;
+    int *dy;
+    uint32_t *peso;
+    uint8_t *vale;
+    int32_t *filas; /* las de la imagen que tocan cada una de salida: de filas[2 * y] a filas[2 * y + 1] */
+};
+
+typedef uint32_t bp_v4u __attribute__((vector_size(16)));
+
+static inline int bp_caja_canales(const bp_image_info *info) { return info->cs_type == BP_CS_GRAY ? 1 : 3; }
+
+/* Lo que usa cada tarea: una fila de celdas, las sumas de las filas enteras de la imagen (enteras, en 16 bits) y de las partidas (por
+ * su peso), y la fila en RGB si no lo está. Con lo que sobra al final para leer de cuatro en cuatro. */
+static size_t bp_caja_sitio(const bp_image_info *info, int m, int dst_w) {
+    const size_t n = ((size_t)m * (size_t)bp_caja_canales(info) + 19u) & ~(size_t)15u;
+    return (size_t)dst_w * 4u * sizeof(uint64_t) + n * (sizeof(uint32_t) + sizeof(uint16_t) + 1u);
+}
+
+/* La media de cada celda es una suma de enteros: da lo mismo sumar antes las filas, que va de muchas en muchas muestras, y repartir
+ * por columnas una sola vez por fila de salida. Con BP_CAJA_MAX_PASO, todo cabe: 18 filas y 18 columnas de 255 por 1 << 15 no llegan
+ * a 2^32, y 18 filas de 255, a 2^16. */
+_Static_assert(BP_REPARTO_BITS <= 15 && 18.0 * 18.0 * 255.0 * (1 << BP_REPARTO_BITS) < 4294967296.0, "sumas de bp_caja_obrero");
+
+static void bp_caja_volcar(const bp_caja_tarea *t, int dy, const uint16_t *enteras, uint32_t *sumas, uint32_t peso, uint64_t *acc) {
+    const int bits = t->rp->bits, canales = bp_caja_canales(t->info);
+    const size_t n = (size_t)(t->xb - t->xa) * (size_t)canales;
+    for (size_t i = 0; i < n; i++) sumas[i] += (uint32_t)enteras[i] << bits;
+    for (int dx = 0; dx < t->dst_w; dx++) {
+        const bp_reparto_col *c = &t->rp->cols[dx];
+        uint64_t *d = acc + (size_t)dx * 4u;
+        uint64_t cols = c->e > c->s ? (uint64_t)(c->e - c->s) << bits : 0u;
+        if (canales == 1) {
+            uint32_t v = 0;
+            for (int x = c->s; x < c->e; x++) v += sumas[x - t->xa];
+            uint64_t g = (uint64_t)v << bits;
+            if (c->izq >= 0) g += (uint64_t)sumas[c->izq - t->xa] * c->peso_izq;
+            if (c->der >= 0) g += (uint64_t)sumas[c->der - t->xa] * c->peso_der;
+            d[0] = d[1] = d[2] = g;
+        } else {
+            bp_v4u v = {0, 0, 0, 0}, w;
+            for (int x = c->s; x < c->e; x++) {
+                memcpy(&w, sumas + (size_t)(x - t->xa) * 3u, sizeof(w));
+                v += w;
+            }
+            for (int k = 0; k < 3; k++) d[k] = (uint64_t)v[k] << bits;
+            if (c->izq >= 0) for (int k = 0; k < 3; k++) d[k] += (uint64_t)sumas[(size_t)(c->izq - t->xa) * 3u + (size_t)k] * c->peso_izq;
+            if (c->der >= 0) for (int k = 0; k < 3; k++) d[k] += (uint64_t)sumas[(size_t)(c->der - t->xa) * 3u + (size_t)k] * c->peso_der;
+        }
+        if (c->izq >= 0) cols += c->peso_izq;
+        if (c->der >= 0) cols += c->peso_der;
+        d[3] = cols * peso;
+    }
+    bp_caja_pintar(t, dy, acc);
+}
+
+/* Las columnas [xa, xb) de la fila en gris o RGB: tal cual, o pasadas a RGB en rgb. */
+static const uint8_t *bp_caja_fila_rgb(const bp_caja_tarea *t, const uint8_t *fila, uint8_t *rgb, kripta_cmyk8_visto *cmyk) {
+    const int m = t->xb - t->xa;
+    if (t->info->cs_type == BP_CS_RGB) return fila + (size_t)t->xa * 3u;
+    if (t->info->cs_type == BP_CS_GRAY) return fila + t->xa;
+    if (t->info->cs_type == BP_CS_CMYK) {
+        for (int x = 0; x < m; x++) {
+            const uint32_t v = kripta_cmyk8_en(cmyk, CMYK_BITS_IMAGEN, fila + (size_t)(t->xa + x) * 4u);
+            rgb[3 * x] = (uint8_t)v;
+            rgb[3 * x + 1] = (uint8_t)(v >> 8);
+            rgb[3 * x + 2] = (uint8_t)(v >> 16);
+        }
+        return rgb;
+    }
+    for (int x = 0; x < m; x++) memcpy(rgb + 3 * x, t->info->palette + (size_t)fila[t->xa + x] * 3u, 3);
+    return rgb;
+}
+
 static void *bp_caja_obrero(void *arg) {
     bp_caja_tarea *t = (bp_caja_tarea *)arg;
-    const size_t n_u64 = (size_t)t->dst_w * 4u;
-    uint64_t *acc = t->acc;
+    const size_t m = (size_t)(t->xb - t->xa) * (size_t)bp_caja_canales(t->info), n = (m + 19u) & ~(size_t)15u;
+    uint64_t *acc = (uint64_t *)(void *)t->sitio;
+    uint32_t *sumas = (uint32_t *)(void *)(acc + (size_t)t->dst_w * 4u);
+    uint16_t *enteras = (uint16_t *)(void *)(sumas + n);
+    uint8_t *rgb = (uint8_t *)(void *)(enteras + n);
+    kripta_cmyk8_visto cmyk[1 << CMYK_BITS_IMAGEN]; /* para todas las filas del hilo, y por eso con más sitio */
+    if (t->info->cs_type == BP_CS_CMYK) memset(cmyk, 0, sizeof(cmyk));
+    const uint32_t uno = 1u << t->rp->bits;
+    memset(sumas, 0, n * (sizeof(uint32_t) + sizeof(uint16_t)));
     int cur = -1;
+    uint32_t peso = 0; /* de lo sumado en cur */
     for (int64_t r = t->r0; r < t->r1; r++) {
-        const int n = t->dy[3 * r], *dy = t->dy + 3 * r + 1;
-        const uint32_t *peso = t->peso + 2 * r;
-        bool mia = false;
-        for (int k = 0; k < n; k++) mia |= dy[k] >= t->y0 && dy[k] < t->y1;
-        if (!mia) continue;
-        memset(acc + n_u64, 0, n_u64 * sizeof(uint64_t));
-        bp_reparto_sumar(t->rp, t->pixels + (size_t)r * t->row_bytes, t->dst_w, t->info, acc + n_u64);
-        for (int k = 0; k < n; k++) {
+        const int nd = t->dy[3 * r], *dy = t->dy + 3 * r + 1;
+        const uint8_t *fila = NULL;
+        for (int k = 0; k < nd; k++) {
             if (dy[k] < t->y0 || dy[k] >= t->y1) continue;
             if (dy[k] != cur) {
                 if (cur >= 0) {
-                    bp_caja_pintar(t, cur, acc);
-                    memset(acc, 0, n_u64 * sizeof(uint64_t));
+                    bp_caja_volcar(t, cur, enteras, sumas, peso, acc);
+                    memset(sumas, 0, n * (sizeof(uint32_t) + sizeof(uint16_t)));
                 }
                 cur = dy[k];
+                peso = 0;
             }
-            bp_reparto_acumular(acc, acc + n_u64, n_u64, peso[k]);
+            if (!fila) fila = bp_caja_fila_rgb(t, t->pixels + (size_t)r * t->row_bytes, rgb, cmyk);
+            const uint32_t p = t->peso[2 * r + k];
+            peso += p;
+            if (p == uno) for (size_t i = 0; i < m; i++) enteras[i] = (uint16_t)(enteras[i] + fila[i]);
+            else for (size_t i = 0; i < m; i++) sumas[i] += (uint32_t)fila[i] * p;
         }
     }
-    if (cur >= 0) bp_caja_pintar(t, cur, acc);
+    if (cur >= 0) bp_caja_volcar(t, cur, enteras, sumas, peso, acc);
     return NULL;
+}
+
+static void bp_caja_plan_liberar(struct bp_caja_plan *c) {
+    if (!c) return;
+    free(c->cols);
+    free(c->dy);
+    free(c->peso);
+    free(c->vale);
+    free(c->filas);
+    free(c);
+}
+
+/* La tarea t, que son todas las filas, pasa a la captura con dy, peso y las columnas de su reparto. sitio: bytes de trabajo. false, sin
+ * quedarse nada, si no hay memoria. */
+static bool bp_caja_guardar(const bp_caja_tarea *t, size_t sitio, int *dy, uint32_t *peso) {
+    bp_imagen_plan *p = (bp_imagen_plan *)calloc(1, sizeof(*p));
+    struct bp_caja_plan *c = (struct bp_caja_plan *)calloc(1, sizeof(*c));
+    int32_t *filas = (int32_t *)calloc((size_t)t->dst_h, 2u * sizeof(int32_t));
+    uint8_t *vale = (uint8_t *)malloc((size_t)t->dst_w);
+    if (!p || !c || !filas || !vale) {
+        free(p);
+        free(c);
+        free(filas);
+        free(vale);
+        return false;
+    }
+    p->info = *t->info;
+    *c = (struct bp_caja_plan){*t, *t->rp, t->rp->cols, dy, peso, vale, filas};
+    c->t.info = &p->info;
+    c->t.rp = &c->rp;
+    c->t.surf = NULL;
+    c->t.sitio = NULL;
+    if (t->vale) c->t.vale = (const uint8_t *)memcpy(vale, t->vale, (size_t)t->dst_w);
+    for (int64_t r = t->r0; r < t->r1; r++) {
+        for (int k = 0; k < dy[3 * r]; k++) {
+            int32_t *f = filas + 2 * dy[3 * r + 1 + k];
+            if (f[1] == 0) f[0] = (int32_t)r;
+            f[1] = (int32_t)r + 1;
+        }
+    }
+    p->caja = c;
+    p->dy0 = t->dy0;
+    p->dy1 = t->dy0 + t->dst_h;
+    p->por = (sitio + 15u) / sizeof(float) + 1u;
+    p->bytes = sizeof(*c) + (size_t)t->info->img_h * 20u + (size_t)t->dst_h * 8u + (size_t)t->dst_w * (sizeof(bp_reparto_col) + 1u);
+    bp_img_captura->plan = p;
+    return true;
+}
+
+/* Las filas [y0, y1) de la superficie, que son de la imagen. */
+static void bp_caja_plan_filas(const struct bp_caja_plan *c, bp_surface *surf, float *mem, int y0, int y1) {
+    bp_caja_tarea t = c->t;
+    t.surf = surf;
+    t.sitio = (uint8_t *)(((uintptr_t)mem + 15u) & ~(uintptr_t)15u);
+    t.y0 = y0 - t.dy0;
+    t.y1 = y1 - t.dy0;
+    t.r0 = t.info->img_h;
+    t.r1 = 0;
+    for (int y = t.y0; y < t.y1; y++) {
+        const int32_t *f = c->filas + 2 * y;
+        if (f[1] > 0 && f[0] < t.r0) t.r0 = f[0];
+        if (f[1] > t.r1) t.r1 = f[1];
+    }
+    bp_caja_obrero(&t);
+}
+
+/* Solo las columnas [x0, x1) de la superficie. false: no queda ninguna. */
+static bool bp_caja_plan_cortar(struct bp_caja_plan *c, int x0, int x1) {
+    bp_caja_tarea *t = &c->t;
+    const int d = x0 > t->dx0 ? x0 - t->dx0 : 0, n = x1 < t->dx0 + t->dst_w ? x1 - t->dx0 : t->dst_w;
+    if (d >= n) return false;
+    c->rp.cols += d;
+    if (t->vale) t->vale += d;
+    t->dx0 += d;
+    t->dst_w = n - d;
+    return true;
 }
 
 /* Pinta con la caja exacta (bp_caja_obrero) la imagen de 8 bits reducida en los dos ejes y alineada con ellos, si su
@@ -4994,6 +5970,11 @@ static void *bp_caja_obrero(void *arg) {
 #define BP_CAJA_MAX_PASO 16.0
 static inline bool bp_caja_paso_vale(int64_t w, int64_t h, bp_mat ctm) {
     return (double)w <= BP_CAJA_MAX_PASO * fabs(ctm.a) && (double)h <= BP_CAJA_MAX_PASO * fabs(ctm.d);
+}
+/* Alineada y reducida en los dos ejes. */
+static inline bool bp_caja_medida_vale(const bp_image_info *info, bp_mat ctm) {
+    return BP_CTM_ALINEADA(ctm) && fabs(ctm.a) <= (double)info->img_w && fabs(ctm.d) <= (double)info->img_h &&
+           bp_caja_paso_vale(info->img_w, info->img_h, ctm);
 }
 static bool bp_imagen_caja_vale(const bp_image_info *info, size_t pixels_len, size_t row_bytes) {
     if (info->bpc != 8 || info->is_mask || info->transformacion || info->tinta || info->cal.hay) return false;
@@ -5022,8 +6003,7 @@ static double bp_caja_leidas(const bp_image_info *info, bp_mat ctm, int dst_w, i
 static bool bp_imagen_caja(const uint8_t *pixels, size_t pixels_len, size_t row_bytes, const bp_image_info *info,
                            bp_mat ctm, bp_mat inv, float alpha, bp_blend_mode bm, bp_surface *surf, int dx0, int dy0, int dx1,
                            int dy1, int hilos) {
-    if (!BP_CTM_ALINEADA(ctm) || !(fabs(ctm.a) <= (double)info->img_w) || !(fabs(ctm.d) <= (double)info->img_h)) return false;
-    if (!bp_caja_paso_vale(info->img_w, info->img_h, ctm) || !bp_imagen_caja_vale(info, pixels_len, row_bytes)) return false;
+    if (!bp_caja_medida_vale(info, ctm) || !bp_imagen_caja_vale(info, pixels_len, row_bytes)) return false;
     const int dst_w = dx1 - dx0, dst_h = dy1 - dy0;
     if (dst_w <= 0 || dst_h <= 0) return true;
     bp_reparto rp;
@@ -5036,18 +6016,33 @@ static bool bp_imagen_caja(const uint8_t *pixels, size_t pixels_len, size_t row_
         return false;
     }
     int nt = hilos < 1 ? 1 : hilos > 32 ? 32 : hilos;
-    if (bp_caja_leidas(info, ctm, dst_w, dst_h) < BP_CAJA_MIN_HILOS) nt = 1;
+    if (bp_img_captura || bp_caja_leidas(info, ctm, dst_w, dst_h) < BP_CAJA_MIN_HILOS) nt = 1;
     if (nt > dst_h) nt = dst_h;
     const int64_t h = info->img_h;
-    uint64_t *acc = (uint64_t *)calloc((size_t)nt * 8u * (size_t)dst_w, sizeof(uint64_t));
+    int xa = (int)info->img_w, xb = 0;
+    for (int dx = 0; dx < dst_w; dx++) {
+        const bp_reparto_col *c = &rp.cols[dx];
+        if (c->e > c->s) xa = c->s < xa ? c->s : xa, xb = c->e > xb ? c->e : xb;
+        if (c->izq >= 0) xa = c->izq < xa ? c->izq : xa, xb = c->izq >= xb ? c->izq + 1 : xb;
+        if (c->der >= 0) xa = c->der < xa ? c->der : xa, xb = c->der >= xb ? c->der + 1 : xb;
+    }
+    if (xb < xa) xb = xa;
+    const size_t sitio = (bp_caja_sitio(info, xb - xa, dst_w) + 63u) & ~(size_t)63u;
+    uint8_t *mem = (uint8_t *)malloc((size_t)nt * sitio + (size_t)dst_w);
     int *dy = (int *)malloc((size_t)h * 3u * sizeof(int));
     uint32_t *peso = (uint32_t *)malloc((size_t)h * 2u * sizeof(uint32_t));
-    if (!acc || !dy || !peso) {
-        free(acc);
+    if (!mem || !dy || !peso) {
+        free(mem);
         free(dy);
         free(peso);
         free(rp.cols);
         return false;
+    }
+    uint8_t *vale = inv.b == 0.0 && inv.c == 0.0 ? mem + (size_t)nt * sitio : NULL;
+    for (int dx = 0; vale && dx < dst_w; dx++) {
+        double u, v;
+        bp_mat_apply(inv, (double)(dx0 + info->en_x + dx) + 0.5, 0.5, &u, &v);
+        vale[dx] = !(u < 0.0 || u > 1.0);
     }
     for (int64_t r = 0; r < h; r++) dy[3 * r] = bp_reparto_filas(&rp, r, dst_h, dy + 3 * r + 1, peso + 2 * r);
     bp_caja_tarea ta[32];
@@ -5055,7 +6050,7 @@ static bool bp_imagen_caja(const uint8_t *pixels, size_t pixels_len, size_t row_
         ta[t] = (bp_caja_tarea){pixels, row_bytes, info, &rp, surf, alpha, bm,
                                 !info->is_default_decode && (info->cs_type == BP_CS_RGB || info->cs_type == BP_CS_GRAY),
                                 dx0, dy0, dst_w, dst_h, (int)((int64_t)dst_h * t / nt), (int)((int64_t)dst_h * (t + 1) / nt),
-                                0, 0, inv, dy, peso, acc + (size_t)t * 8u * (size_t)dst_w};
+                                0, 0, inv, dy, peso, xa, xb, vale, mem + (size_t)t * sitio};
     /* Las filas de la imagen de cada tarea: de la primera a la última que toca alguna de sus filas de salida. */
     for (int t = 0; t < nt; t++) {
         int64_t r0 = h, r1 = 0;
@@ -5068,8 +6063,17 @@ static bool bp_imagen_caja(const uint8_t *pixels, size_t pixels_len, size_t row_
         ta[t].r0 = r0;
         ta[t].r1 = r1 > r0 ? r1 : r0;
     }
-    bp_tabla_lanzar(bp_caja_obrero, ta, sizeof(ta[0]), nt);
-    free(acc);
+    if (bp_img_captura) {
+        const bool guardada = bp_caja_guardar(ta, sitio, dy, peso);
+        free(mem);
+        if (guardada) return true;
+        free(dy);
+        free(peso);
+        free(rp.cols);
+        return false;
+    }
+    bp_lanzar(bp_caja_obrero, ta, sizeof(ta[0]), nt);
+    free(mem);
     free(dy);
     free(peso);
     free(rp.cols);
@@ -5077,43 +6081,163 @@ static bool bp_imagen_caja(const uint8_t *pixels, size_t pixels_len, size_t row_
 }
 
 /* La caja exacta de una imagen con máscara (/SMask o /Mask plantilla) reducida y alineada, en dos pasadas por áreas como
- * bp_imagen_caja. Si la máscara va en la rejilla de la imagen o en una más gruesa (bp_smask_alpha, por muestra), cada
- * muestra pesa lo que cae en la celda por su alfa, como las que promedia bp_render_masked_worker: el color es el de las
- * que se ven y el alfa, su media. Si es más fina (bp_mask_fina), la imagen y la máscara se promedian cada una en su
- * rejilla y se encuentran en la celda: el color de la una y el alfa de la otra. Sumas en double. */
+ * bp_imagen_caja. Si la máscara mide lo que la imagen, cada muestra pesa lo que cae en la celda por su alfa, como las que
+ * promedia bp_render_masked_worker: el color es el de las que se ven y el alfa, su media. Si no (fina), la imagen y la máscara
+ * se promedian cada una en su rejilla y se encuentran en la celda: el color de la una y el alfa de la otra. Sumas en double.
+ *
+ * Los hilos cogen tiras de BP_CAJAM_TIRA filas de salida, y el que promedia una la pinta: no hace falta sitio para las celdas
+ * de toda la imagen. De la imagen solo se convierten los tramos que la máscara deja ver: lo que tapa sumaría ceros. En un
+ * escaneo por capas, el color de la tinta es una imagen del tamaño de la página de la que se ve una de cada veinte muestras. */
+#define BP_CAJAM_TIRA 16
+
+/* Una rejilla (la de la imagen o la de la máscara fina) repartida entre las celdas. */
+typedef struct bp_cajam_rejilla {
+    bp_reparto rp;
+    int *dy;                /* por fila r: en cuántas filas de celdas cae y cuáles (bp_reparto_filas) */
+    uint32_t *peso;         /* lo que pesa en cada una */
+    int64_t *filas;         /* por fila de celdas: [desde, hasta) de la rejilla */
+    int64_t xa, xb;         /* las columnas de la rejilla que usan las celdas */
+    int *celda;             /* de cada una de esas columnas, la primera celda en la que cae y la última */
+    double *ancho, *alto;   /* lo que pesa entera una columna de celdas, y una fila */
+} bp_cajam_rejilla;
+
 typedef struct bp_cajam_tarea {
     const uint8_t *raw;
     size_t raw_len, row_bytes;
     const bp_image_info *info;
-    const bp_image_mask *mascara; /* la de la imagen: misma rejilla o más gruesa; o NULL */
-    const bp_image_mask *fina;    /* la de otra medida, en la segunda pasada; o NULL */
-    const bp_reparto *rp;
-    const int *dy;
-    const uint32_t *peso;
-    int64_t r0, r1, filas;
-    int dst_w, y0, y1, campos;    /* campos: 5 (r, g, b, alfa, peso) en la imagen, 2 (alfa, peso) en la máscara fina */
-    double *fila, *celdas;        /* la fila de la imagen; las celdas de las filas de salida [y0, y1) */
-    int64_t xa, xb;               /* las columnas de la imagen que usan las celdas */
-    double *muestras;             /* bp_cajam_fila */
+    const bp_image_mask *mascara, *fina; /* la de la misma medida o la de otra; la que no sea, NULL */
+    const bp_cajam_rejilla *im, *ma;     /* ma, la de la máscara fina */
+    bp_mat inv;
+    float alpha;
+    bp_blend_mode bm;
+    bp_surface *surf;
+    int dx0, dy0, dst_w, dst_h;
+    int *tira;                           /* la siguiente sin coger */
+    double *celdas;                      /* de una tira: {r, g, b, alfa} */
+    double *alfas, *fila;                /* con máscara fina: {alfa, peso} de la tira y de una fila suya */
+    double *muestras;                    /* de una fila de la rejilla */
     float *rgba;
+    int64_t *vista;                      /* por celda, la última fila que la visitó */
+    int *tramos;
+    float *plan; /* si es para la lista: aquí, en vez de pintar */
 } bp_cajam_tarea;
 
-/* Las muestras de la fila r de la imagen que usan las celdas, en t->muestras: {r, g, b, 1} por su alfa, o solo el alfa en la
- * máscara fina. Los productos de dos floats son exactos en double, y también por el peso (menos de 2^29): da lo mismo pesar
- * la muestra antes o después del alfa. */
-static void bp_cajam_fila(const bp_cajam_tarea *t, int64_t r) {
-    if (t->fina) {
-        const bp_image_mask *m = t->fina;
-        for (int64_t x = t->xa; x < t->xb; x++)
-            t->muestras[x - t->xa] = (double)bp_smask_alpha(m, m->info.img_w, m->info.img_h, x, r);
-        return;
+static void bp_cajam_soltar(bp_cajam_rejilla *g) {
+    free(g->rp.cols);
+    free(g->dy);
+    free(g->peso);
+    free(g->filas);
+    free(g->celda);
+    free(g->ancho);
+}
+
+/* false sin memoria; en todo caso, luego bp_cajam_soltar. */
+static bool bp_cajam_repartir(bp_cajam_rejilla *g, const bp_image_info *info, bp_mat ctm, int dx0, int dy0, int dst_w, int dst_h) {
+    memset(g, 0, sizeof(*g));
+    if (!bp_reparto_iniciar(&g->rp, info, ctm, dx0, dy0, dst_w) || g->rp.bits <= 0) return false;
+    const int64_t h = info->img_h;
+    const double uno = (double)(1u << g->rp.bits);
+    g->dy = (int *)malloc((size_t)h * 3u * sizeof(int));
+    g->peso = (uint32_t *)malloc((size_t)h * 2u * sizeof(uint32_t));
+    g->filas = (int64_t *)malloc((size_t)dst_h * 2u * sizeof(int64_t));
+    g->ancho = (double *)calloc((size_t)dst_w + (size_t)dst_h, sizeof(double));
+    if (!g->dy || !g->peso || !g->filas || !g->ancho) return false;
+    g->alto = g->ancho + dst_w;
+    for (int y = 0; y < dst_h; y++) {
+        g->filas[2 * y] = h;
+        g->filas[2 * y + 1] = 0;
     }
+    for (int64_t r = 0; r < h; r++) {
+        const int *dy = g->dy + 3 * r + 1, n = g->dy[3 * r] = bp_reparto_filas(&g->rp, r, dst_h, g->dy + 3 * r + 1, g->peso + 2 * r);
+        for (int q = 0; q < n; q++) {
+            int64_t *f = g->filas + 2 * (size_t)dy[q];
+            if (r < f[0]) f[0] = r;
+            f[1] = r + 1;
+            g->alto[dy[q]] += (double)g->peso[2 * r + q];
+        }
+    }
+    g->xa = info->img_w;
+    for (int pasada = 0; pasada < 2; pasada++) {
+        for (int dx = 0; dx < dst_w; dx++) {
+            const bp_reparto_col *c = &g->rp.cols[dx];
+            const int de[3] = {c->s, c->izq, c->der}, a[3] = {c->e, c->izq + 1, c->der + 1};
+            for (int i = 0; i < 3; i++) {
+                if (de[i] < 0 || a[i] <= de[i]) continue;
+                if (pasada == 0) {
+                    if (de[i] < g->xa) g->xa = de[i];
+                    if (a[i] > g->xb) g->xb = a[i];
+                    g->ancho[dx] += i == 0 ? uno * (double)(a[i] - de[i]) : (double)(i == 1 ? c->peso_izq : c->peso_der);
+                    continue;
+                }
+                for (int64_t x = de[i] - g->xa; x < a[i] - g->xa; x++) {
+                    if (dx < g->celda[2 * x]) g->celda[2 * x] = dx;
+                    if (dx > g->celda[2 * x + 1]) g->celda[2 * x + 1] = dx;
+                }
+            }
+        }
+        if (pasada == 1) break;
+        if (g->xb < g->xa) g->xb = g->xa;
+        const size_t m = (size_t)(g->xb - g->xa);
+        g->celda = (int *)malloc((m + 1u) * 2u * sizeof(int));
+        if (!g->celda) return false;
+        for (size_t x = 0; x < m; x++) {
+            g->celda[2 * x] = dst_w;
+            g->celda[2 * x + 1] = -1;
+        }
+    }
+    return true;
+}
+
+/* Los tramos [desde, hasta) de la fila r de la imagen fuera de los cuales la máscara lo tapa todo, en t->tramos; cuántos. Van
+ * por bytes de la máscara, y dos con poco en medio son uno. */
+static int bp_cajam_tramos(const bp_cajam_tarea *t, int64_t r) {
+    const int xa = (int)t->im->xa, xb = (int)t->im->xb;
+    const bp_image_mask *m = t->mascara;
+    int *o = t->tramos, n = 0;
+    if (xb <= xa) return 0;
+    if (m && (m->dos || bp_mascara_en_tabla(m))) {
+        const float *alfa = m->info.lut + (m->stencil ? 3 : 0);
+        const int por = m->dos ? 8 : 1, hueco = 16 / por; /* muestras por byte; bytes tapados que separan dos tramos */
+        const int ultimo = m->dos ? 1 : 255;
+        const bool cero = alfa[0] <= 0.0f;
+        if (cero || alfa[4 * ultimo] <= 0.0f) {
+            const uint8_t *q = m->raw + (size_t)r * m->row_bytes, nada = cero ? 0 : 255;
+            const uint64_t nadas = cero ? 0 : UINT64_MAX;
+            const int fin = (xb - 1) / por + 1;
+            int i = xa / por, hasta = -1;
+            while (i < fin) {
+                uint64_t ocho;
+                if (i + 8 <= fin && (memcpy(&ocho, q + i, sizeof(ocho)), ocho == nadas)) {
+                    i += 8;
+                    continue;
+                }
+                if (q[i] != nada) {
+                    if (n == 0 || i - hasta >= hueco) o[2 * n++] = i;
+                    hasta = i + 1;
+                    o[2 * n - 1] = hasta;
+                }
+                i++;
+            }
+            for (int k = 0; k < 2 * n; k++) o[k] *= por;
+            if (n > 0 && o[0] < xa) o[0] = xa;
+            if (n > 0 && o[2 * n - 1] > xb) o[2 * n - 1] = xb;
+            return n;
+        }
+    }
+    o[0] = xa;
+    o[1] = xb;
+    return 1;
+}
+
+/* Las muestras [xa, xb) de la fila r de la imagen, en t->muestras: {r, g, b, 1} por su alfa. */
+static void bp_cajam_muestras(const bp_cajam_tarea *t, int64_t r, int xa, int xb) {
     const bp_mask_worker_args w = {.raw = t->raw, .raw_len = t->raw_len, .row_bytes = t->row_bytes, .info = t->info,
                                    .native_w = t->info->img_w, .native_h = t->info->img_h, .smask = t->mascara};
-    bp_fila_rgba(&w, r, t->xa, t->xb, t->rgba);
-    for (int64_t i = 0; i < t->xb - t->xa; i++) {
+    bp_fila_rgba(&w, r, xa, xb, t->rgba);
+    double *o = t->muestras + 4 * (xa - t->im->xa);
+    for (int64_t i = 0; i < xb - xa; i++) {
         const float *s = t->rgba + 4 * i;
-        double *d = t->muestras + 4 * i;
+        double *d = o + 4 * i;
         const double a = (double)s[3];
         d[0] = a * (double)s[0];
         d[1] = a * (double)s[1];
@@ -5123,14 +6247,7 @@ static void bp_cajam_fila(const bp_cajam_tarea *t, int64_t r) {
 }
 
 /* Suma a la celda d las n muestras desde p, de peso w cada una. */
-static inline void bp_cajam_sumar(const bp_cajam_tarea *t, const double *p, int n, double w, double *d) {
-    if (t->fina) {
-        for (int i = 0; i < n; i++) {
-            d[0] += w * p[i];
-            d[1] += w;
-        }
-        return;
-    }
+static inline void bp_cajam_sumar(const double *p, int n, double w, double *d) {
     bp_v2d a, b, u, v;
     memcpy(&a, d, sizeof(a));
     memcpy(&b, d + 2, sizeof(b));
@@ -5144,96 +6261,190 @@ static inline void bp_cajam_sumar(const bp_cajam_tarea *t, const double *p, int 
     }
     memcpy(d, &a, sizeof(a));
     memcpy(d + 2, &b, sizeof(b));
-    d[4] += (double)n * w; /* enteros: exacto */
+}
+
+/* La fila r de la imagen, en las filas de celdas [y0, y1). vuelta: distinta en cada llamada. */
+static void bp_cajam_fila(const bp_cajam_tarea *t, int64_t r, int y0, int y1, int64_t vuelta) {
+    const bp_cajam_rejilla *g = t->im;
+    const int nt = bp_cajam_tramos(t, r), *tr = t->tramos, xa = (int)g->xa;
+    const double uno = (double)(1u << g->rp.bits), *mu = t->muestras;
+    for (int k = 0; k < nt; k++) bp_cajam_muestras(t, r, tr[2 * k], tr[2 * k + 1]);
+    for (int k = 0; k < nt; k++) {
+        const int *p = g->celda + 2 * (tr[2 * k] - xa), *u = g->celda + 2 * (tr[2 * k + 1] - 1 - xa);
+        const int de = p[0] < u[0] ? p[0] : u[0], a = p[1] > u[1] ? p[1] : u[1];
+        for (int dx = de; dx <= a; dx++) {
+            if (t->vista[dx] == vuelta) continue; /* ya, con un tramo anterior */
+            t->vista[dx] = vuelta;
+            const bp_reparto_col *c = &g->rp.cols[dx];
+            double d[4] = {0.0, 0.0, 0.0, 0.0};
+            for (int j = k; j < nt && tr[2 * j] < c->e; j++) {
+                const int s = tr[2 * j] > c->s ? tr[2 * j] : c->s, e = tr[2 * j + 1] < c->e ? tr[2 * j + 1] : c->e;
+                if (e > s) bp_cajam_sumar(mu + (size_t)(s - xa) * 4u, e - s, uno, d);
+            }
+            const int suelta[2] = {c->izq, c->der};
+            for (int i = 0; i < 2; i++) {
+                int j = k;
+                while (j < nt && tr[2 * j + 1] <= suelta[i]) j++;
+                if (suelta[i] < 0 || j >= nt || tr[2 * j] > suelta[i]) continue;
+                bp_cajam_sumar(mu + (size_t)(suelta[i] - xa) * 4u, 1, (double)(i == 0 ? c->peso_izq : c->peso_der), d);
+            }
+            for (int q = 0; q < g->dy[3 * r]; q++) {
+                const int y = g->dy[3 * r + 1 + q];
+                if (y < y0 || y >= y1) continue;
+                double *o = t->celdas + ((size_t)(y - y0) * (size_t)t->dst_w + (size_t)dx) * 4u;
+                const double peso = (double)g->peso[2 * r + q];
+                for (int i = 0; i < 4; i++) o[i] += peso * d[i];
+            }
+        }
+    }
+}
+
+/* Los unos de la fila q entre las muestras de 1 bit a y b, a < b. */
+static inline int bp_bits_tramo(const uint8_t *q, int a, int b) {
+    int i = a >> 3;
+    const int fin = (b - 1) >> 3;
+    const unsigned de = 0xFFu >> (a & 7), hasta = 0xFF00u >> (((b - 1) & 7) + 1) & 0xFFu;
+    if (i == fin) return __builtin_popcount(q[i] & de & hasta);
+    int n = __builtin_popcount(q[i] & de) + __builtin_popcount(q[fin] & hasta);
+    for (i++; i + 8 <= fin; i += 8) {
+        uint64_t ocho;
+        memcpy(&ocho, q + i, sizeof(ocho));
+        n += __builtin_popcountll(ocho);
+    }
+    for (; i < fin; i++) n += __builtin_popcount(q[i]);
+    return n;
+}
+
+/* La fila r de la máscara fina en t->fila. */
+static void bp_cajam_alfas(const bp_cajam_tarea *t, int64_t r) {
+    const bp_image_mask *m = t->fina;
+    const bp_cajam_rejilla *g = t->ma;
+    const double uno = (double)(1u << g->rp.bits);
+    if (m->dos) { /* de 1 bit y con valores 0 y 1: se cuentan. Son sumas de enteros, exactas en double */
+        const uint8_t *q = m->raw + (size_t)r * m->row_bytes;
+        const int cero = m->info.lut[m->stencil ? 3 : 0] > 0.0f; /* un bit a cero, ¿se ve? */
+        for (int dx = 0; dx < t->dst_w; dx++) {
+            const bp_reparto_col *c = &g->rp.cols[dx];
+            double d = 0.0;
+            if (c->e > c->s) {
+                const int n = c->e - c->s, unos = bp_bits_tramo(q, c->s, c->e);
+                d = uno * (double)(cero ? n - unos : unos);
+            }
+            if (c->izq >= 0 && (q[c->izq >> 3] >> (7 - (c->izq & 7)) & 1) != cero) d += (double)c->peso_izq;
+            if (c->der >= 0 && (q[c->der >> 3] >> (7 - (c->der & 7)) & 1) != cero) d += (double)c->peso_der;
+            t->fila[dx] = d;
+        }
+        return;
+    }
+    double *mu = t->muestras;
+    if (bp_mascara_en_tabla(m)) {
+        const uint8_t *q = m->raw + (size_t)r * m->row_bytes;
+        const float *alfa = m->info.lut + (m->stencil ? 3 : 0);
+        for (int64_t x = g->xa; x < g->xb; x++) mu[x - g->xa] = (double)bp_clampf(alfa[4u * q[x]], 0.0f, 1.0f);
+    } else {
+        for (int64_t x = g->xa; x < g->xb; x++) mu[x - g->xa] = (double)bp_smask_alpha(m, m->info.img_w, m->info.img_h, x, r);
+    }
+    for (int dx = 0; dx < t->dst_w; dx++) {
+        const bp_reparto_col *c = &g->rp.cols[dx];
+        double d = 0.0;
+        for (int x = c->s; x < c->e; x++) d += uno * mu[x - g->xa];
+        if (c->izq >= 0) d += (double)c->peso_izq * mu[c->izq - g->xa];
+        if (c->der >= 0) d += (double)c->peso_der * mu[c->der - g->xa];
+        t->fila[dx] = d;
+    }
+}
+
+/* Las filas de la rejilla que caen en las de celdas [y0, y1). */
+static void bp_cajam_filas_de(const bp_cajam_rejilla *g, int y0, int y1, int64_t *r0, int64_t *r1) {
+    *r0 = g->filas[2 * y0];
+    *r1 = g->filas[2 * y0 + 1];
+    for (int y = y0 + 1; y < y1; y++) {
+        if (g->filas[2 * y] < *r0) *r0 = g->filas[2 * y];
+        if (g->filas[2 * y + 1] > *r1) *r1 = g->filas[2 * y + 1];
+    }
+}
+
+static void bp_cajam_pintar(const bp_cajam_tarea *t, int y0, int y1) {
+    bp_pincel pincel;
+    bp_pincel_iniciar(&pincel, t->surf, t->info);
+    for (int dy = y0; dy < y1; dy++) {
+        const double py = (double)(t->dy0 + t->info->en_y + dy) + 0.5;
+        for (int dx = 0; dx < t->dst_w; dx++) {
+            const size_t i = (size_t)(dy - y0) * (size_t)t->dst_w + (size_t)dx;
+            const double *c = t->celdas + i * 4u, peso = t->im->ancho[dx] * t->im->alto[dy];
+            if (!(c[3] > 0.0) || !(peso > 0.0)) continue;
+            double u, v;
+            bp_mat_apply(t->inv, (double)(t->dx0 + t->info->en_x + dx) + 0.5, py, &u, &v);
+            if (u < 0.0 || u > 1.0 || v < 0.0 || v > 1.0) continue;
+            float a = (float)(c[3] / peso);
+            if (t->fina) {
+                const double suma = t->ma->ancho[dx] * t->ma->alto[dy];
+                a *= suma > 0.0 ? (float)(t->alfas[i] / suma) : 0.0f;
+            }
+            const float sa = a * t->alpha, rgb[3] = {(float)(c[0] / c[3]), (float)(c[1] / c[3]), (float)(c[2] / c[3])};
+            if (t->plan) memcpy(t->plan + ((size_t)dy * (size_t)t->dst_w + (size_t)dx) * 4u, (const float[4]){rgb[0], rgb[1], rgb[2], sa}, 16u);
+            else if (sa > 0.0f) bp_pincel_pixel(&pincel, (t->dy0 + dy) * t->surf->w + t->dx0 + dx, rgb[0], rgb[1], rgb[2], sa, t->bm);
+        }
+    }
+    bp_pincel_vaciar(&pincel);
 }
 
 static void *bp_cajam_obrero(void *arg) {
-    bp_cajam_tarea *t = (bp_cajam_tarea *)arg;
-    const int k = t->campos;
-    const size_t n = (size_t)t->dst_w * (size_t)k;
-    const double uno = (double)(1u << t->rp->bits);
-    const size_t por = t->fina ? 1u : 4u; /* doubles por muestra */
-    for (int64_t r = t->r0; r < t->r1; r++) {
-        const int nd = t->dy[3 * r], *dy = t->dy + 3 * r + 1;
-        const uint32_t *peso = t->peso + 2 * r;
-        bool mia = false;
-        for (int q = 0; q < nd; q++) mia |= dy[q] >= t->y0 && dy[q] < t->y1;
-        if (!mia) continue;
-        memset(t->fila, 0, n * sizeof(double));
-        bp_cajam_fila(t, r);
-        for (int dx = 0; dx < t->dst_w; dx++) {
-            const bp_reparto_col *c = &t->rp->cols[dx];
-            double *d = t->fila + (size_t)dx * (size_t)k;
-            if (c->e > c->s) bp_cajam_sumar(t, t->muestras + (size_t)(c->s - t->xa) * por, c->e - c->s, uno, d);
-            if (c->izq >= 0) bp_cajam_sumar(t, t->muestras + (size_t)(c->izq - t->xa) * por, 1, (double)c->peso_izq, d);
-            if (c->der >= 0) bp_cajam_sumar(t, t->muestras + (size_t)(c->der - t->xa) * por, 1, (double)c->peso_der, d);
+    const bp_cajam_tarea *t = (const bp_cajam_tarea *)arg;
+    const size_t n = (size_t)t->dst_w;
+    int64_t vuelta = 0, r0, r1;
+    memset(t->vista, 0, n * sizeof(t->vista[0]));
+    for (;;) {
+        const int y0 = __atomic_fetch_add(t->tira, 1, __ATOMIC_RELAXED) * BP_CAJAM_TIRA;
+        if (y0 >= t->dst_h) return NULL;
+        const int y1 = y0 + BP_CAJAM_TIRA < t->dst_h ? y0 + BP_CAJAM_TIRA : t->dst_h;
+        memset(t->celdas, 0, (size_t)(y1 - y0) * n * 4u * sizeof(double));
+        bp_cajam_filas_de(t->im, y0, y1, &r0, &r1);
+        for (int64_t r = r0; r < r1; r++) bp_cajam_fila(t, r, y0, y1, ++vuelta);
+        if (t->fina) {
+            const bp_cajam_rejilla *g = t->ma;
+            memset(t->alfas, 0, (size_t)(y1 - y0) * n * sizeof(double));
+            bp_cajam_filas_de(g, y0, y1, &r0, &r1);
+            for (int64_t r = r0; r < r1; r++) {
+                bp_cajam_alfas(t, r);
+                for (int q = 0; q < g->dy[3 * r]; q++) {
+                    const int y = g->dy[3 * r + 1 + q];
+                    if (y < y0 || y >= y1) continue;
+                    double *o = t->alfas + (size_t)(y - y0) * n;
+                    const double peso = (double)g->peso[2 * r + q];
+                    for (size_t i = 0; i < n; i++) o[i] += peso * t->fila[i];
+                }
+            }
         }
-        for (int q = 0; q < nd; q++) {
-            if (dy[q] < t->y0 || dy[q] >= t->y1) continue;
-            double *o = t->celdas + (size_t)(dy[q] - t->y0) * n;
-            const double p = (double)peso[q];
-            for (size_t i = 0; i < n; i++) o[i] += p * t->fila[i];
-        }
+        bp_cajam_pintar(t, y0, y1);
     }
-    return NULL;
 }
 
-/* Una pasada de bp_cajam_obrero por las filas de una imagen (o máscara) de info, en nt tareas; celdas, de dst_h filas de
- * dst_w celdas de k campos, a cero. false sin memoria (y sin haber tocado celdas). */
-static bool bp_cajam_pasada(const uint8_t *raw, size_t raw_len, size_t row_bytes, const bp_image_info *info,
-                            const bp_image_mask *mascara, const bp_image_mask *fina, bp_mat ctm, int dx0, int dy0,
-                            int dst_w, int dst_h, int k, int nt, double *celdas) {
-    bp_reparto rp;
-    if (!bp_reparto_iniciar(&rp, info, ctm, dx0, dy0, dst_w) || rp.bits <= 0) {
-        free(rp.cols);
-        return false;
+/* ¿Vale para bp_imagen_caja_mascara una máscara de mw x mh? fina: no mide lo mismo que la imagen. */
+static bool bp_cajam_vale(const bp_doc *doc, bp_mat ctm, bool fina, int64_t mw, int64_t mh) {
+    if (fina && (!(fabs(ctm.a) <= (double)mw) || !(fabs(ctm.d) <= (double)mh) || !bp_caja_paso_vale(mw, mh, ctm))) return false;
+    /* Con la imagen entera, no con lo que se pinta de ella: la elección no puede cambiar con el recorte ni con la ventana. */
+    const double bytes = (fabs(ctm.a) + 2.0) * (fabs(ctm.d) + 2.0) * (5.0 + (fina ? 2.0 : 0.0)) * (double)sizeof(double);
+    return doc->mem_budget_bytes == 0 || bytes <= (double)(doc->mem_budget_bytes / 8u);
+}
+
+/* Un plan con el color y la opacidad de cada píxel de dst_w x dst_h desde (dx0, dy0), a cero; NULL sin memoria. */
+static bp_imagen_plan *bp_plan_de_pixeles(int dx0, int dy0, int dst_w, int dst_h, bp_blend_mode bm) {
+    const size_t bytes = (size_t)dst_w * (size_t)dst_h * 4u * sizeof(float);
+    bp_imagen_plan *p = (bp_imagen_plan *)calloc(1, sizeof(*p));
+    if (p) p->px = (float *)calloc(1, bytes);
+    if (!p || !p->px) {
+        free(p);
+        return NULL;
     }
-    const int64_t h = info->img_h;
-    int *dy = (int *)malloc((size_t)h * 3u * sizeof(int));
-    uint32_t *peso = (uint32_t *)malloc((size_t)h * 2u * sizeof(uint32_t));
-    int64_t xa = info->img_w, xb = 0;
-    for (int dx = 0; dx < dst_w; dx++) {
-        const bp_reparto_col *c = &rp.cols[dx];
-        const int de[3] = {c->e > c->s ? c->s : -1, c->izq, c->der}, a[3] = {c->e, c->izq + 1, c->der + 1};
-        for (int i = 0; i < 3; i++) {
-            if (de[i] < 0) continue;
-            if (de[i] < xa) xa = de[i];
-            if (a[i] > xb) xb = a[i];
-        }
-    }
-    if (xb < xa) xb = xa;
-    const size_t m = (size_t)(xb - xa), sitio = (size_t)dst_w * (size_t)k + 6u * m; /* la fila, 4 m doubles y 4 m floats */
-    double *filas = (double *)malloc((size_t)nt * sitio * sizeof(double));
-    if (!dy || !peso || !filas) {
-        free(dy);
-        free(peso);
-        free(filas);
-        free(rp.cols);
-        return false;
-    }
-    for (int64_t r = 0; r < h; r++) dy[3 * r] = bp_reparto_filas(&rp, r, dst_h, dy + 3 * r + 1, peso + 2 * r);
-    bp_cajam_tarea ta[32];
-    for (int t = 0; t < nt; t++) {
-        const int y0 = (int)((int64_t)dst_h * t / nt), y1 = (int)((int64_t)dst_h * (t + 1) / nt);
-        int64_t r0 = h, r1 = 0;
-        for (int64_t r = 0; r < h; r++)
-            for (int q = 0; q < dy[3 * r]; q++)
-                if (dy[3 * r + 1 + q] >= y0 && dy[3 * r + 1 + q] < y1) {
-                    if (r < r0) r0 = r;
-                    r1 = r + 1;
-                }
-        ta[t] = (bp_cajam_tarea){raw, raw_len, row_bytes, info, mascara, fina, &rp, dy, peso, r0, r1 > r0 ? r1 : r0, h,
-                                 dst_w, y0, y1, k, filas + (size_t)t * sitio,
-                                 celdas + (size_t)y0 * (size_t)dst_w * (size_t)k, xa, xb,
-                                 filas + (size_t)t * sitio + (size_t)dst_w * (size_t)k,
-                                 (float *)(void *)(filas + (size_t)t * sitio + (size_t)dst_w * (size_t)k + 4u * m)};
-    }
-    bp_tabla_lanzar(bp_cajam_obrero, ta, sizeof(ta[0]), nt);
-    free(dy);
-    free(peso);
-    free(filas);
-    free(rp.cols);
-    return true;
+    p->t.w.dx0 = p->px_x = dx0;
+    p->t.w.bm = bm;
+    p->t.b = p->px_w = dst_w;
+    p->dy0 = p->px_y = dy0;
+    p->dy1 = dy0 + dst_h;
+    p->por = 1;
+    p->bytes = sizeof(*p) + bytes;
+    return p;
 }
 
 /* bp_render_masked_worker con reducción, por áreas (bp_cajam_obrero), para una imagen de 8 bits alineada y reducida en
@@ -5243,57 +6454,59 @@ static bool bp_imagen_caja_mascara(const bp_doc *doc, const uint8_t *pixels, siz
                                    const bp_image_info *info, const bp_image_mask *smask, bool fina, bp_mat ctm,
                                    bp_mat inv, float alpha, bp_blend_mode bm, bp_surface *surf, int dx0, int dy0, int dx1,
                                    int dy1, int hilos) {
-    if (!smask || !smask->raw || !BP_CTM_ALINEADA(ctm) || !(fabs(ctm.a) <= (double)info->img_w) ||
-        !(fabs(ctm.d) <= (double)info->img_h) || !bp_caja_paso_vale(info->img_w, info->img_h, ctm) ||
-        !bp_imagen_caja_vale(info, pixels_len, row_bytes))
-        return false;
+    if (!smask || !smask->raw || !bp_caja_medida_vale(info, ctm) || !bp_imagen_caja_vale(info, pixels_len, row_bytes)) return false;
     const int64_t mw = smask->info.img_w, mh = smask->info.img_h;
-    if (fina && (!(fabs(ctm.a) <= (double)mw) || !(fabs(ctm.d) <= (double)mh) || !bp_caja_paso_vale(mw, mh, ctm))) return false;
+    if (!bp_cajam_vale(doc, ctm, fina, mw, mh)) return false;
     const int dst_w = dx1 - dx0, dst_h = dy1 - dy0;
     if (dst_w <= 0 || dst_h <= 0) return true;
-    const size_t celdas = (size_t)dst_w * (size_t)dst_h;
-    /* Con la imagen entera, no con lo que se pinta de ella: la elección no puede cambiar con el recorte ni con la ventana. */
-    const double bytes = (fabs(ctm.a) + 2.0) * (fabs(ctm.d) + 2.0) * (5.0 + (fina ? 2.0 : 0.0)) * (double)sizeof(double);
-    if (doc->mem_budget_bytes > 0 && bytes > (double)(doc->mem_budget_bytes / 8u)) return false;
-    int nt = hilos < 1 ? 1 : hilos > 32 ? 32 : hilos;
-    if (bp_caja_leidas(info, ctm, dst_w, dst_h) < 65536.0) nt = 1;
-    if (nt > dst_h) nt = dst_h;
-    double *im = (double *)calloc(celdas * 5u, sizeof(double)), *ma = fina ? (double *)calloc(celdas * 2u, sizeof(double)) : NULL;
-    if (!im || (fina && !ma) ||
-        !bp_cajam_pasada(pixels, pixels_len, row_bytes, info, fina ? NULL : smask, NULL, ctm, dx0, dy0, dst_w, dst_h, 5, nt, im) ||
-        (fina && !bp_cajam_pasada(NULL, 0, 0, &smask->info, NULL, smask, ctm, dx0, dy0, dst_w, dst_h, 2, nt, ma))) {
-        free(im);
-        free(ma);
-        return false;
-    }
-    for (int dy = 0; dy < dst_h; dy++) {
-        const double py = (double)(dy0 + dy) + 0.5;
-        for (int dx = 0; dx < dst_w; dx++) {
-            double u, v;
-            bp_mat_apply(inv, (double)(dx0 + dx) + 0.5, py, &u, &v);
-            if (u < 0.0 || u > 1.0 || v < 0.0 || v > 1.0) continue;
-            const double *c = im + ((size_t)dy * (size_t)dst_w + (size_t)dx) * 5u;
-            if (!(c[3] > 0.0) || !(c[4] > 0.0)) continue;
-            float a = (float)(c[3] / c[4]);
+    const int tiras = (dst_h - 1) / BP_CAJAM_TIRA + 1;
+    int nt = hilos < 1 ? 1 : hilos > 32 ? 32 : hilos, tira = 0;
+    if (bp_caja_leidas(info, ctm, dst_w, dst_h) + (fina ? bp_caja_leidas(&smask->info, ctm, dst_w, dst_h) : 0.0) < 65536.0) nt = 1;
+    if (nt > tiras) nt = tiras;
+    bp_cajam_rejilla im, ma = {0};
+    bool ok = bp_cajam_repartir(&im, info, ctm, dx0, dy0, dst_w, dst_h);
+    if (ok && fina) ok = bp_cajam_repartir(&ma, &smask->info, ctm, dx0, dy0, dst_w, dst_h);
+    double *sitio = NULL;
+    if (ok) {
+        const size_t w = (size_t)dst_w, alto = (size_t)(dst_h < BP_CAJAM_TIRA ? dst_h : BP_CAJAM_TIRA), m = (size_t)(im.xb - im.xa);
+        const size_t mf = (size_t)(ma.xb - ma.xa), mu = 4u * m > mf ? 4u * m : mf;
+        /* celdas, alfas, fila, muestras, rgba (4 m floats), vista y tramos (a lo sumo m + 2 enteros) */
+        const size_t por = 4u * w * alto + (fina ? w * alto + w : 0u) + mu + 2u * m + w + m / 2u + 2u;
+        sitio = (double *)malloc((size_t)nt * por * sizeof(double));
+        ok = sitio != NULL;
+        bp_imagen_plan *plan = ok && bp_img_captura ? bp_plan_de_pixeles(dx0, dy0, dst_w, dst_h, bm) : NULL;
+        if (plan) bp_img_captura->plan = plan;
+        else if (bp_img_captura) ok = false;
+        bp_cajam_tarea ta[32];
+        for (int i = 0; ok && i < nt; i++) {
+            double *p = sitio + (size_t)i * por;
+            ta[i] = (bp_cajam_tarea){.raw = pixels, .raw_len = pixels_len, .row_bytes = row_bytes, .info = info,
+                                     .mascara = fina ? NULL : smask, .fina = fina ? smask : NULL, .im = &im, .ma = &ma, .inv = inv,
+                                     .alpha = alpha, .bm = bm, .surf = surf, .dx0 = dx0, .dy0 = dy0, .dst_w = dst_w, .dst_h = dst_h,
+                                     .tira = &tira, .celdas = p, .plan = plan ? plan->px : NULL};
+            p += 4u * w * alto;
             if (fina) {
-                const double *m = ma + ((size_t)dy * (size_t)dst_w + (size_t)dx) * 2u;
-                a *= m[1] > 0.0 ? (float)(m[0] / m[1]) : 0.0f;
+                ta[i].alfas = p;
+                ta[i].fila = p + w * alto;
+                p += w * alto + w;
             }
-            const float sa = a * alpha;
-            if (sa > 0.0f)
-                bp_composite_pixel(surf, (dy0 + dy) * surf->w + dx0 + dx, (float)(c[0] / c[3]), (float)(c[1] / c[3]),
-                                   (float)(c[2] / c[3]), sa, bm);
+            ta[i].muestras = p;
+            ta[i].rgba = (float *)(void *)(p + mu);
+            ta[i].vista = (int64_t *)(void *)(p + mu + 2u * m);
+            ta[i].tramos = (int *)(void *)(p + mu + 2u * m + w);
         }
+        if (ok) bp_lanzar(bp_cajam_obrero, ta, sizeof(ta[0]), nt);
     }
-    free(im);
-    free(ma);
-    return true;
+    free(sitio);
+    bp_cajam_soltar(&im);
+    bp_cajam_soltar(&ma);
+    return ok;
 }
 
 int bp_render_image_xobject(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
                             bp_mat ctm, float alpha, bp_blend_mode bm,
                             bp_surface *surf, int num_threads) {
-    return bp_render_image_xobject_fill(doc, arena, img_stm, ctm, alpha, bm, surf, num_threads, NULL, NULL, NULL);
+    return bp_render_image_xobject_fill(doc, arena, img_stm, ctm, alpha, bm, surf, num_threads, NULL, NULL, NULL, NULL);
 }
 
 /* El /ColorTransform del filtro DCTDecode de la imagen, el último (ISO 32000-1, tabla 13): 0, 1, o -1 si no lo da. */
@@ -5310,10 +6523,161 @@ static int bp_color_transform(bp_doc *doc, bp_arena *arena, const bp_val *dict) 
     return v == 0 || v == 1 ? (int)v : -1;
 }
 
+/* CRITICAL STREAMING GIANT-IMAGE FAST PATH: ¿va por bp_render_giant_streaming? */
+static bool bp_se_lee_a_trozos(const bp_image_info *info, const bp_val *img_stm, bool enmascarada) {
+    if (info->img_w <= 0 || info->img_h <= 0 || info->comps <= 0) return false;
+    /* Overflow-safe 64-bit byte count check */
+    uint64_t total = UINT64_MAX;
+    if ((uint64_t)info->img_w <= UINT64_MAX / (uint64_t)info->img_h) {
+        const uint64_t px = (uint64_t)info->img_w * (uint64_t)info->img_h;
+        if (px <= UINT64_MAX / (uint64_t)info->comps) total = px * (uint64_t)info->comps;
+    }
+    const bool pred_ok = info->predictor <= 1 || ((info->predictor == 2 || info->predictor >= 10) && info->pred_cols == info->img_w &&
+                                                  info->pred_colors == info->comps && info->pred_bpc == 8);
+    return (info->is_flate || info->is_raw) && info->bpc == 8 && !img_stm->u.stream.en_memoria && !enmascarada && !info->is_mask &&
+           !info->transformacion && info->cs_type != BP_CS_LAB && pred_ok && total > 16ULL * 1024ULL * 1024ULL;
+}
+
+bool bp_imagen_a_trozos(bp_doc *doc, bp_arena *arena, const bp_val *img_stm) {
+    if (!img_stm || img_stm->type != BP_VAL_STREAM) return false;
+    const bp_val *dict = img_stm->u.stream.dict;
+    const double w = bp_val_num(bp_dict_get_resolved(doc, arena, dict, "Width"), 0.0);
+    const double h = bp_val_num(bp_dict_get_resolved(doc, arena, dict, "Height"), 0.0);
+    bp_image_info info;
+    /* lo corriente es que no lo sea, y sin leer el resto se sabe; de una con máscara o clave se dice que sí, por si no valen */
+    return w * h * BP_CS_ESPECIAL_MAX > 16.0 * 1024.0 * 1024.0 && bp_parse_image_info(doc, arena, img_stm, &info) &&
+           bp_se_lee_a_trozos(&info, img_stm, false);
+}
+
+/* ¿Pintan del todo todas las muestras de la imagen? Las de su máscara se miran, si son pocas; con muchas, o con clave de color,
+ * que no. */
+static bool bp_imagen_maciza(bp_doc *doc, bp_arena *arena, const bp_val *img_stm) {
+    enum { POCAS = 4096 };
+    const bp_val *dict = img_stm->u.stream.dict, *im = bp_dict_get_resolved(doc, arena, dict, "ImageMask"), *m = img_stm;
+    bool plantilla = im && im->type == BP_VAL_BOOL && im->u.b;
+    if (!plantilla) {
+        if (bp_val_int(bp_dict_get_resolved(doc, arena, dict, "SMaskInData"), 0) > 0) return false;
+        m = bp_dict_get_resolved(doc, arena, dict, "SMask");
+        if (!m || m->type != BP_VAL_STREAM) {
+            m = bp_dict_get_resolved(doc, arena, dict, "Mask");
+            if (!m || m->type != BP_VAL_STREAM) return !m || m->type != BP_VAL_ARRAY;
+            plantilla = true;
+        }
+    }
+    const double w = bp_val_num(bp_dict_get_resolved(doc, arena, m->u.stream.dict, "Width"), 0.0);
+    const double h = bp_val_num(bp_dict_get_resolved(doc, arena, m->u.stream.dict, "Height"), 0.0);
+    static const double entera[4] = {0.0, 0.0, 1.0, 1.0};
+    bp_image_mask mascara;
+    if (!(w * h <= POCAS) || !bp_load_image_mask(doc, arena, m, plantilla, entera, 1, &mascara)) return false;
+    const int64_t mw = mascara.info.img_w, mh = mascara.info.img_h;
+    bool maciza = mw > 0 && mh > 0 && mw <= POCAS / mh;
+    for (int64_t i = 0; maciza && i < mw * mh; i++) maciza = bp_smask_alpha(&mascara, mw, mh, i % mw, i / mw) >= 1.0f;
+    bp_free_image_mask(&mascara);
+    return maciza;
+}
+
+/* ¿Lleva la imagen alguna máscara, aunque no tape nada? */
+static bool bp_imagen_con_mascara(bp_doc *doc, bp_arena *arena, const bp_val *dict) {
+    static const char *const claves[] = {"ImageMask", "SMask", "Mask", "SMaskInData"};
+    for (int i = 0; i < 4; i++) {
+        const bp_val *m = bp_dict_get_resolved(doc, arena, dict, claves[i]);
+        if (m && (m->type == BP_VAL_BOOL ? m->u.b : m->type != BP_VAL_NULL)) return true;
+    }
+    return false;
+}
+
+/* true si entre a y a + escala, menos de un píxel, no hay ningún centro: la fila (o la columna) en la que está su mitad. */
+static bool bp_eje_fino(double *escala, double *origen) {
+    const double a = fmin(*origen, *origen + *escala), b = fmax(*origen, *origen + *escala);
+    /* con margen: uno en el borde puede quedar fuera */
+    if (!(b - a > 1e-6) || !(b - a < 1.0) || !(fabs(a) < 1e6) || ceil(a - 0.499) <= b - 0.501) return false;
+    const double p = floor(0.5 * (a + b) + 1e-6);
+    *origen = *escala > 0.0 ? p : p + 1.0;
+    *escala = *escala > 0.0 ? 1.0 : -1.0;
+    return true;
+}
+
+static void bp_tira_caja(bp_mat m, double v[4]) {
+    v[0] = m.e + fmin(m.a, 0.0) + fmin(m.c, 0.0);
+    v[1] = m.f + fmin(m.b, 0.0) + fmin(m.d, 0.0);
+    v[2] = m.e + fmax(m.a, 0.0) + fmax(m.c, 0.0);
+    v[3] = m.f + fmax(m.b, 0.0) + fmax(m.d, 0.0);
+}
+
+/* ¿Sigue v a t en el eje i (0, x; 1, y)? Igual de largas en el otro, y tocándose o montadas, sin que una caiga dentro de la otra. */
+static bool bp_tira_sigue(const double t[4], const double v[4], int i) {
+    const double nada = 0.010003, algo = 1e-6; /* que no son medidas redondas: lo que coincide no depende del último bit */
+    const int j = 1 - i;
+    if (!(fabs(t[j] - v[j]) < nada) || !(fabs(t[j + 2] - v[j + 2]) < nada)) return false;
+    if (t[i] < v[i] - algo) return t[i + 2] < v[i + 2] - algo && t[i + 2] > v[i] - nada;
+    return t[i] > v[i] + algo && t[i + 2] > v[i + 2] + algo && t[i] < v[i + 2] + nada;
+}
+
+/* La figura cortada en tiras de menos de un píxel: ¿tienen ya las anteriores a v el centro de la fila (o de la columna) que le daría
+ * bp_eje_fino? Entonces la fila es de ellas, y rellenándola con v se perdería lo que hay. Una raya sobre un fondo cae dentro de él, y
+ * bajo una foto, no es una tira más: es mucho más fina. */
+static bool bp_tira_pintada(const bp_tiras *t, const double v[4], int i) {
+    const double centro = floor(0.5 * (v[i] + v[i + 2]) + 1e-6) + 0.5;
+    return bp_tira_sigue(t->tramo, v, i) && t->previa[i + 2] - t->previa[i] < 4.0 * (v[i + 2] - v[i]) + 1e-6 &&
+           t->tramo[i] < centro - 1e-3 && t->tramo[i + 2] > centro + 1e-3;
+}
+
+bp_mat bp_imagen_fina(bp_doc *doc, bp_arena *arena, const bp_val *img_stm, bp_mat ctm, bp_tiras *tiras) {
+    double v[4];
+    bp_tira_caja(ctm, v);
+    if (!tiras->hay || memcmp(&tiras->ultima, &ctm, sizeof(ctm)) != 0) { /* puede llegar dos veces: al lienzo, y a pintarse si no cabe */
+        double *t = tiras->tramo, *p = tiras->previa;
+        for (int k = 0; k < 4; k++) {
+            if (!tiras->hay) t[k] = 0.0;
+            p[k] = tiras->hay ? tiras->caja[k] : 0.0;
+        }
+        const bool sigue = bp_tira_sigue(t, p, 0) || bp_tira_sigue(t, p, 1);
+        for (int k = 0; k < 4; k++) t[k] = !sigue ? p[k] : k < 2 ? fmin(t[k], p[k]) : fmax(t[k], p[k]);
+        const bool pinta = bp_mat_de_cuartos(ctm) && fmin(v[2] - v[0], v[3] - v[1]) < 4.0 + 1e-6 &&
+                           !bp_imagen_con_mascara(doc, arena, img_stm->u.stream.dict);
+        for (int k = 0; k < 4; k++) tiras->caja[k] = pinta ? v[k] : 0.0;
+        tiras->hay = true;
+        tiras->ultima = ctm;
+    }
+    const bool de_x = !bp_tira_pintada(tiras, v, 0), de_y = !bp_tira_pintada(tiras, v, 1);
+    const double nada = 1.0 / 1024.0; /* píxeles que se tuerce como mucho una recta */
+    bp_mat m = ctm;
+    bool fina = false;
+    /* la que no llega a un píxel ni a lo largo es una pieza de un dibujo (el módulo de un código QR), no una raya, y llenando cada una un
+     * píxel saldría todo negro; las hechas de tiras largas, muy juntas, sí se oscurecen, igual o menos que en MuPDF, PDFium y Poppler */
+    if (fmax(fmax(fabs(m.a), fabs(m.b)), fmax(fabs(m.c), fabs(m.d))) < 1.0 - 1e-6) return ctm;
+    if (fabs(m.b) <= nada && fabs(m.c) <= nada) {
+        fina = de_x && bp_eje_fino(&m.a, &m.e);
+        fina |= de_y && bp_eje_fino(&m.d, &m.f);
+        m.b = m.c = 0.0;
+    } else if (fabs(m.a) <= nada && fabs(m.d) <= nada) {
+        fina = de_x && bp_eje_fino(&m.c, &m.e);
+        fina |= de_y && bp_eje_fino(&m.b, &m.f);
+        m.a = m.d = 0.0;
+    }
+    return fina && bp_imagen_maciza(doc, arena, img_stm) ? m : ctm;
+}
+
+/* Acaba bp_pintar_imagen con una captura en marcha: lo leído pasa al plan, si lo hay; si no, se suelta. */
+static int bp_imagen_apartar(bool hecho, const bp_image_info *info, bp_muestras *m, size_t len, bp_image_mask *smask) {
+    bp_imagen_plan *p = bp_img_captura->plan;
+    if (hecho && p) {
+        p->pixeles = *m;
+        p->bytes += sizeof(*p) + len + p->mascara.raw_len + (size_t)(p->t.w.dx1 - p->t.w.dx0) * (p->t.pesos ? 20u : 12u) + bp_func_bytes(info->tinta) +
+                    (p->fina.cols ? (size_t)p->fina.n * sizeof(*p->fina.cols) : 0u);
+        return 0;
+    }
+    if (!hecho) bp_img_captura->no = true;
+    if (smask) bp_free_image_mask(smask);
+    bp_func_free(info->tinta);
+    bp_muestras_soltar(m);
+    return 0;
+}
+
 /* bp_render_image_xobject_fill con el diccionario ya leído en info. */
 static int bp_pintar_imagen(bp_doc *doc, bp_arena *arena, const bp_val *img_stm, bp_image_info info,
                             bp_mat ctm, float alpha, bp_blend_mode bm,
-                            bp_surface *surf, int num_threads, bp_mascara_imagen *mascara, const int *caja) {
+                            bp_surface *surf, int num_threads, bp_mascara_imagen *mascara, const int *caja, const uint8_t *dentro) {
     /* Máscaras de la imagen (8.9.6): /SMask (luminancia = alfa), /Mask flujo (plantilla: alfa = 1 - muestra) o
      * /Mask matriz (clave de color). La opacidad embebida de un JPX tiene prioridad sobre /Mask y /SMask
      * (ISO 32000-2, tabla 87 y 11.6.4.3). /SMaskInData 0 deja vigentes las máscaras externas. */
@@ -5360,10 +6724,10 @@ static int bp_pintar_imagen(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
         if (ys[i] > maxy) maxy = ys[i];
     }
 
-    int dx0 = bp_ent(floor(minx));
-    int dy0 = bp_ent(floor(miny));
-    int dx1 = bp_ent(ceil(maxx));
-    int dy1 = bp_ent(ceil(maxy));
+    int dx0 = dentro ? caja[0] : bp_ent(floor(minx));
+    int dy0 = dentro ? caja[1] : bp_ent(floor(miny));
+    int dx1 = dentro ? caja[2] : bp_ent(ceil(maxx));
+    int dy1 = dentro ? caja[3] : bp_ent(ceil(maxy));
     if (dx0 < 0) dx0 = 0;
     if (dy0 < 0) dy0 = 0;
     if (dx1 > surf->w) dx1 = surf->w;
@@ -5376,85 +6740,49 @@ static int bp_pintar_imagen(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
     }
     if (dx0 >= dx1 || dy0 >= dy1) return 0;
 
-    /* Overflow-safe 64-bit byte count check */
-    uint64_t total_px = 0;
-    uint64_t total_bytes = 0;
-    if ((uint64_t)info.img_w <= UINT64_MAX / (uint64_t)info.img_h) {
-        total_px = (uint64_t)info.img_w * (uint64_t)info.img_h;
-        if (total_px <= UINT64_MAX / (uint64_t)info.comps) {
-            total_bytes = total_px * (uint64_t)info.comps;
-        } else {
-            total_bytes = UINT64_MAX;
+    if (bp_se_lee_a_trozos(&info, img_stm, has_smask || has_colorkey)) {
+        if (bp_img_captura) {
+            bp_img_captura->no = true;
+            return 0;
         }
-    } else {
-        total_bytes = UINT64_MAX;
-    }
-
-    /* CRITICAL STREAMING GIANT-IMAGE FAST PATH */
-    bool pred_ok = (info.predictor <= 1) ||
-                   ((info.predictor == 2 || info.predictor >= 10) &&
-                    info.pred_cols == info.img_w &&
-                    info.pred_colors == info.comps &&
-                    info.pred_bpc == 8);
-
-    if ((info.is_flate || info.is_raw) && info.bpc == 8 && !img_stm->u.stream.en_memoria &&
-        !has_smask && !has_colorkey &&
-        !info.is_mask && !info.transformacion && info.cs_type != BP_CS_LAB && pred_ok &&
-        total_bytes > 16ULL * 1024ULL * 1024ULL) {
         return bp_render_giant_streaming(doc, img_stm, &info, ctm, alpha, bm,
                                          surf, dx0, dy0, dx1, dy1, num_threads);
     }
 
     /* Normal-sized image path requires float surface */
     if (!surf->rgba) return -2;
+    bp_vt_pagina(surf, &ctm, &info.en_x, &info.en_y);
     bp_mat inv_ctm;
     if (!bp_mat_invert(ctm, &inv_ctm)) return 0;
     double vista[4]; /* de la imagen */
-    bp_caja_vista(inv_ctm, dx0, dy0, dx1, dy1, vista);
+    bp_caja_vista(inv_ctm, dx0 + info.en_x, dy0 + info.en_y, dx1 + info.en_x, dy1 + info.en_y, vista);
 
-    size_t decoded_len = 0;
-    uint8_t *decoded = bp_decode_stream(doc, arena, img_stm, &decoded_len);
-    if (!decoded) return -1;
-
-    uint8_t *pixels = decoded;
-    size_t pixels_len = decoded_len;
-    bool free_stbi = false;
+    __attribute__((cleanup(bp_jbig2_dejar))) bp_jbig2_previa previa = {0};
+    if (has_smask && num_threads > 1 && (info.is_jpx || info.is_dct)) bp_jbig2_adelantar(doc, arena, smask_val, &previa);
+    const int hilos = previa.dict && num_threads > 2 ? num_threads - 1 : num_threads; /* para la imagen */
+    bp_muestras m;
+    if (!bp_muestras_de(doc, arena, img_stm, &info, false, has_colorkey, hilos, &m)) return -1;
+    uint8_t *pixels = m.px;
+    size_t pixels_len = m.n;
 
     if (info.is_dct) {
-        int jw = 0, jh = 0, jch = 0;
-        int jpeg_comps = info.comps; /* los del /ColorSpace del diccionario */
-        /* Un JPEG de cuatro componentes da sus valores tal cual (YCCK pasado a CMYK según el APP14 de Adobe) y se
-         * pinta como cualquier imagen CMYK, con su /Decode: en PDF el decodificador no invierte por su cuenta el
-         * CMYK de Adobe; si hay que invertir, lo dice el /Decode (8.9.5.2). */
-        /* En Indexed, Lab, Separation o DeviceN las muestras del JPEG son las de su espacio, y no gris o RGB; y la clave
-         * de color de una imagen gris es de una componente. */
-        bool propias = info.cs_type == BP_CS_INDEXED || info.cs_type == BP_CS_LAB || info.transformacion ||
-                       (has_colorkey && jpeg_comps == 1);
-        if (propias) {
-            propias = stbi_info_from_memory(decoded, (int)decoded_len, &jw, &jh, &jch) && jch == jpeg_comps;
-        }
-        stbi__color_transform_pdf = bp_color_transform(doc, arena, dict);
-        stbi_uc *jpeg_px = stbi_load_from_memory(decoded, (int)decoded_len, &jw, &jh, &jch,
-                                                 jpeg_comps == 4 ? 4 : propias ? jpeg_comps : 3);
-        stbi__color_transform_pdf = -1;
-        free(decoded);
-        if (!jpeg_px || jw <= 0 || jh <= 0) {
-            if (jpeg_px) stbi_image_free(jpeg_px);
-            return -1;
-        }
-        size_t npx = (size_t)jw * (size_t)jh;
-        info.img_w = jw;
-        info.img_h = jh;
+        const int jpeg_comps = info.comps; /* los del /ColorSpace del diccionario */
+        const size_t npx = (size_t)m.w * (size_t)m.h;
+        info.img_w = m.w;
+        info.img_h = m.h;
         info.bpc = 8;
-        pixels = jpeg_px;
-        free_stbi = true;
-        if (propias || (jpeg_comps == 4 && jch == 4)) {
+        if (m.propias || (jpeg_comps == 4 && m.ch == 4)) {
             pixels_len = npx * (size_t)jpeg_comps;
         } else {
             info.transformacion = NULL; /* es para otras componentes */
             if (jpeg_comps == 4) {
                 /* El /ColorSpace dice cuatro y el JPEG trae menos: su RGB (sin el alfa de stbi). */
-                for (size_t i = 0; i < npx; i++) memmove(jpeg_px + 3 * i, jpeg_px + 4 * i, 3);
+                if (!bp_muestras_propias(&m)) {
+                    bp_muestras_soltar(&m);
+                    return -1;
+                }
+                pixels = m.px;
+                for (size_t i = 0; i < npx; i++) memmove(pixels + 3 * i, pixels + 4 * i, 3);
             }
             bool jdec = !info.is_default_decode && (jpeg_comps == 1 || jpeg_comps == 3);
             double jdmin[3], jdmax[3];
@@ -5478,10 +6806,10 @@ static int bp_pintar_imagen(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
         const bool entera = has_smask || has_colorkey || info.transformacion;
         const uint32_t min_w = !entera && pw < (double)BP_IMG_MAX_LADO ? (uint32_t)pw + 1u : UINT32_MAX;
         const uint32_t min_h = !entera && ph < (double)BP_IMG_MAX_LADO ? (uint32_t)ph + 1u : UINT32_MAX;
-        pixels = bp_jpx(doc, arena, dict, decoded, decoded_len, &info, min_w, min_h, vista, num_threads,
-                        en_datos ? &alfa : NULL);
-        free(decoded);
+        pixels = bp_jpx(doc, arena, dict, m.px, m.n, &info, min_w, min_h, vista, hilos, en_datos ? &alfa : NULL);
+        bp_muestras_soltar(&m);
         if (!pixels) return -1;
+        m.px = pixels;
         pixels_len = (size_t)info.img_w * (size_t)info.img_h * (size_t)info.comps;
     }
 
@@ -5492,7 +6820,7 @@ static int bp_pintar_imagen(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
     if (info.transformacion) {
         info.tinta = bp_func_compile(doc, arena, info.transformacion);
         if (!info.tinta) {
-            free(pixels);
+            bp_muestras_soltar(&m);
             return -1;
         }
     }
@@ -5505,7 +6833,7 @@ static int bp_pintar_imagen(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
     }
     bp_image_mask smask;
     memset(&smask, 0, sizeof(smask));
-    bool smask_on = has_smask && bp_load_image_mask(doc, arena, smask_val, mask_is_stencil, vista, &smask);
+    bool smask_on = has_smask && bp_load_image_mask(doc, arena, smask_val, mask_is_stencil, vista, num_threads, &smask);
     if (alfa) {
         smask = (bp_image_mask){.raw = alfa, .raw_len = (size_t)info.img_w * (size_t)info.img_h, .row_bytes = (size_t)info.img_w,
                                 .info = {.img_w = info.img_w, .img_h = info.img_h, .bpc = 8, .comps = 1,
@@ -5516,12 +6844,18 @@ static int bp_pintar_imagen(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
         if (smask_on && (alfa || !mask_is_stencil)) *mascara = BP_IM_ALFA;
         else if (smask_on || has_colorkey) *mascara = BP_IM_FORMA;
     }
+    smask.info.en_x = info.en_x;
+    smask.info.en_y = info.en_y;
     const bp_val *matte = smask_on && !alfa && !mask_is_stencil
         ? bp_dict_get_resolved(doc, arena, smask_val->u.stream.dict, "Matte") : NULL;
     if (matte && matte->type == BP_VAL_ARRAY && matte->u.arr.len >= 1 && matte->u.arr.len <= BP_CS_ESPECIAL_MAX) {
-        double m[BP_CS_ESPECIAL_MAX];
-        for (int i = 0; i < matte->u.arr.len; i++) m[i] = bp_val_num(bp_resolve(doc, arena, matte->u.arr.items[i]), 0.0);
-        bp_quitar_matte(&info, &pixels, &pixels_len, &smask, m, matte->u.arr.len);
+        double color[BP_CS_ESPECIAL_MAX];
+        for (int i = 0; i < matte->u.arr.len; i++) color[i] = bp_val_num(bp_resolve(doc, arena, matte->u.arr.items[i]), 0.0);
+        if (bp_muestras_propias(&m)) {
+            pixels = m.px;
+            bp_quitar_matte(&info, &pixels, &pixels_len, &smask, color, matte->u.arr.len, num_threads);
+            m.px = pixels;
+        }
         row_bytes = ((size_t)info.img_w * (size_t)info.comps * (size_t)info.bpc + 7u) / 8u;
     }
     /* La ruta con máscara trata cada muestra en su espacio de origen antes
@@ -5530,19 +6864,19 @@ static int bp_pintar_imagen(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
         /* Con máscara: bp_render_masked_worker (de kret), por filas y en hilos como abajo. */
         int mh = dy1 - dy0, mw = dx1 - dx0;
         const double lecturas = bp_imagen_lecturas(mw, mh, step_x, step_y);
-        int mt = bp_imagen_hilos(num_threads, mh, lecturas);
-        bp_lut_muestras(&info, info.tinta, bp_imagen_conversiones(doc, &info, mw, mh, step_x, step_y, lecturas));
-        pthread_t mtid[32];
-        bool mok[32] = {0};
-        bp_mask_worker_args margs[32];
         const bool fina = smask_on && (smask.info.img_w != info.img_w || smask.info.img_h != info.img_h);
-        if ((step_x > 1.5 || step_y > 1.5) && smask_on && !has_colorkey && !info.tinta &&
+        /* la máscara de otra medida se lee aparte, y en un escaneo por capas es lo que más cuesta */
+        const double de_mascara = fina ? bp_imagen_lecturas(mw, mh, step_x * (double)smask.info.img_w / (double)info.img_w,
+                                                            step_y * (double)smask.info.img_h / (double)info.img_h) : 0.0;
+        int mt = bp_imagen_hilos(num_threads, mh, lecturas + de_mascara);
+        bp_lut_muestras(&info, info.tinta, bp_imagen_conversiones(doc, &info, mw, mh, step_x, step_y, lecturas));
+        bp_mask_worker_args margs[32];
+        if (bp_reducida(step_x, step_y) && smask_on && !has_colorkey && !info.tinta &&
             bp_imagen_caja_mascara(doc, pixels, pixels_len, row_bytes, &info, &smask, fina, ctm, inv_ctm, alpha, bm, surf,
                                    dx0, dy0, dx1, dy1, num_threads)) {
             bp_free_image_mask(&smask);
             bp_func_free(info.tinta);
-            if (free_stbi) stbi_image_free(pixels);
-            else free(pixels);
+            bp_muestras_soltar(&m);
             return 0;
         }
         const bp_mask_worker_args comun = {
@@ -5550,13 +6884,16 @@ static int bp_pintar_imagen(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
             .native_w = info.img_w, .native_h = info.img_h,
             .smask = smask_on && !fina ? &smask : NULL, .fina = fina ? &smask : NULL,
             .colorkey = has_colorkey ? colorkey_vals : NULL,
-            .inv_ctm = inv_ctm, .alpha = alpha, .bm = bm, .surf = surf, .dx0 = dx0, .dx1 = dx1,
+            .dentro = dentro, .inv_ctm = inv_ctm, .alpha = alpha, .bm = bm, .surf = surf, .dx0 = dx0, .dx1 = dx1,
             .step_x = step_x, .step_y = step_y
         };
         const bool con_tabla = bp_tabla_bytes(doc, info.img_w, info.img_h, step_x, step_y, (uint64_t)mw * (uint64_t)mh) > 0;
-        const bool filas = bp_imagen_filas(&comun, con_tabla ? BP_BUCLE_TABLA : BP_BUCLE_MASCARA, dy0, dy1, mt);
+        const bp_bucle bucle = con_tabla ? BP_BUCLE_TABLA : BP_BUCLE_MASCARA;
+        const bool filas = bp_imagen_filas(&comun, bucle, dy0, dy1, mt) || bp_imagen_girada(doc, &comun, bucle, dy0, dy1, mt);
+        if (bp_img_captura) return bp_imagen_apartar(filas, &info, &m, pixels_len, &smask);
         /* La tabla de muestras ya enmascaradas, como en bp_render_normal_worker. */
-        size_t tabla_bytes = filas ? 0 : bp_tabla_bytes(doc, info.img_w, info.img_h, step_x, step_y, (uint64_t)mw * (uint64_t)mh);
+        const bool sobra = filas || (bp_nitida_por_area(&info, step_x, step_y) && bp_mask_indices(&comun));
+        size_t tabla_bytes = sobra ? 0 : bp_tabla_bytes(doc, info.img_w, info.img_h, step_x, step_y, (uint64_t)mw * (uint64_t)mh);
         float *tabla = tabla_bytes ? (float *)malloc(tabla_bytes) : NULL;
         if (tabla) {
             int ty0[32], ty1[32];
@@ -5567,7 +6904,7 @@ static int bp_pintar_imagen(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
                 margs[t].y_start = ty0[t];
                 margs[t].y_end = ty1[t];
             }
-            bp_tabla_lanzar(bp_mask_tabla_worker, margs, sizeof(margs[0]), nt);
+            bp_lanzar(bp_mask_tabla_worker, margs, sizeof(margs[0]), nt);
         }
         int per = mh / mt, rem2 = mh % mt, y = dy0;
         for (int t = 0; !filas && t < mt; t++) {
@@ -5577,19 +6914,12 @@ static int bp_pintar_imagen(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
             margs[t].y_start = y;
             margs[t].y_end = y + span;
             y += span;
-            if (t > 0) {
-                if (bp_pthread_create_small(&mtid[t], bp_render_masked_worker, &margs[t]) == 0) mok[t] = true;
-                else bp_render_masked_worker(&margs[t]);
-            }
         }
-        if (!filas) bp_render_masked_worker(&margs[0]);
-        for (int t = 1; t < mt; t++)
-            if (mok[t]) pthread_join(mtid[t], NULL);
+        if (!filas) bp_lanzar(bp_render_masked_worker, margs, sizeof(margs[0]), mt);
         free(tabla);
         bp_free_image_mask(&smask);
         bp_func_free(info.tinta);
-        if (free_stbi) stbi_image_free(pixels);
-        else free(pixels);
+        bp_muestras_soltar(&m);
         return 0;
     }
 
@@ -5597,27 +6927,34 @@ static int bp_pintar_imagen(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
     int dst_w = dx1 - dx0;
     const double lecturas = bp_imagen_lecturas(dst_w, dst_h, step_x, step_y);
     int nthreads = bp_imagen_hilos(num_threads, dst_h, lecturas);
-    if ((step_x > 1.5 || step_y > 1.5) &&
+    if (bp_reducida(step_x, step_y) &&
         bp_imagen_caja(pixels, pixels_len, row_bytes, &info, ctm, inv_ctm, alpha, bm, surf, dx0, dy0, dx1, dy1, num_threads)) {
-        if (free_stbi) stbi_image_free(pixels);
-        else free(pixels);
+        if (bp_img_captura) return bp_imagen_apartar(true, &info, &m, pixels_len, NULL);
+        bp_muestras_soltar(&m);
         return 0;
     }
     bp_lut_muestras(&info, NULL, bp_imagen_conversiones(doc, &info, dst_w, dst_h, step_x, step_y, lecturas));
 
     const bp_mask_worker_args filas = {.raw = pixels, .raw_len = pixels_len, .row_bytes = row_bytes, .info = &info,
-                                       .native_w = info.img_w, .native_h = info.img_h, .inv_ctm = inv_ctm, .alpha = alpha,
+                                       .native_w = info.img_w, .native_h = info.img_h, .dentro = dentro, .inv_ctm = inv_ctm, .alpha = alpha,
                                        .bm = bm, .surf = surf, .dx0 = dx0, .dx1 = dx1, .step_x = step_x, .step_y = step_y};
-    if (bp_imagen_filas(&filas, BP_BUCLE_NORMAL, dy0, dy1, nthreads)) {
-        if (free_stbi) stbi_image_free(pixels);
-        else free(pixels);
+    bp_bits sumas;
+    const bp_bits *bits = bp_reducida(step_x, step_y) && !bp_img_captura && bp_bits_iniciar(&sumas, &info, pixels_len, row_bytes) ? &sumas : NULL;
+    const bool hecho = (bits && !dentro && !info.is_mask && bp_bits_reducida(&filas, bits, dy0, dy1, nthreads)) ||
+                       bp_imagen_filas(&filas, BP_BUCLE_NORMAL, dy0, dy1, nthreads) ||
+                       bp_imagen_girada(doc, &filas, BP_BUCLE_NORMAL, dy0, dy1, nthreads) ||
+                       (bp_img_captura && bp_cuarto_guardar(&filas, dy0, dy1));
+    if (bp_img_captura) return bp_imagen_apartar(hecho, &info, &m, pixels_len, NULL);
+    if (hecho) {
+        bp_muestras_soltar(&m);
         return 0;
     }
 
     /* Sin la media de la reducción (pasos de hasta 1,5 muestras por píxel), cada muestra se lee para varios
      * píxeles (cuatro veces cada una en el bilineal): si la imagen no es mucho mayor que lo que se pinta, se
      * decodifica una sola vez en una tabla, repartida por filas. */
-    size_t tabla_bytes = bp_tabla_bytes(doc, info.img_w, info.img_h, step_x, step_y, (uint64_t)dst_w * (uint64_t)dst_h);
+    const bool sobra = bp_nitida_por_area(&info, step_x, step_y) && bp_indices_en_tabla(&info, NULL, pixels_len, row_bytes);
+    size_t tabla_bytes = bits || sobra ? 0 : bp_tabla_bytes(doc, info.img_w, info.img_h, step_x, step_y, (uint64_t)dst_w * (uint64_t)dst_h);
     float *tabla = tabla_bytes ? (float *)malloc(tabla_bytes) : NULL;
     if (tabla) {
         int ty0[32], ty1[32];
@@ -5629,20 +6966,18 @@ static int bp_pintar_imagen(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
                 .y_start = ty0[t], .y_end = ty1[t]
             };
         }
-        bp_tabla_lanzar(bp_norm_tabla_worker, ta, sizeof(ta[0]), nt);
+        bp_lanzar(bp_norm_tabla_worker, ta, sizeof(ta[0]), nt);
     }
 
     if (nthreads <= 1) {
         bp_norm_worker_args args = {
             .raw = pixels, .raw_len = pixels_len, .row_bytes = row_bytes, .tabla = tabla,
-            .info = &info, .inv_ctm = inv_ctm, .alpha = alpha, .bm = bm,
+            .info = &info, .dentro = dentro, .bits = bits, .inv_ctm = inv_ctm, .alpha = alpha, .bm = bm,
             .surf = surf, .dx0 = dx0, .dx1 = dx1, .y_start = dy0, .y_end = dy1,
             .step_x = step_x, .step_y = step_y
         };
         bp_render_normal_worker(&args);
     } else {
-        pthread_t tids[32];
-        bool tok[32] = {0};
         bp_norm_worker_args wargs[32];
         int rows_per = dst_h / nthreads;
         int rem = dst_h % nthreads;
@@ -5651,54 +6986,215 @@ static int bp_pintar_imagen(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
             int span = rows_per + (t < rem ? 1 : 0);
             wargs[t] = (bp_norm_worker_args){
                 .raw = pixels, .raw_len = pixels_len, .row_bytes = row_bytes, .tabla = tabla,
-                .info = &info, .inv_ctm = inv_ctm, .alpha = alpha, .bm = bm,
+                .info = &info, .dentro = dentro, .bits = bits, .inv_ctm = inv_ctm, .alpha = alpha, .bm = bm,
                 .surf = surf, .dx0 = dx0, .dx1 = dx1,
                 .y_start = cur_y, .y_end = cur_y + span,
                 .step_x = step_x, .step_y = step_y
             };
             cur_y += span;
-            if (t > 0) {
-                if (bp_pthread_create_small(&tids[t], bp_render_normal_worker, &wargs[t]) == 0) {
-                    tok[t] = true;
-                } else {
-                    bp_render_normal_worker(&wargs[t]);
-                }
-            }
         }
-        bp_render_normal_worker(&wargs[0]);
-        for (int t = 1; t < nthreads; t++) {
-            if (tok[t]) pthread_join(tids[t], NULL);
-        }
+        bp_lanzar(bp_render_normal_worker, wargs, sizeof(wargs[0]), nthreads);
     }
 
     free(tabla);
-    if (free_stbi) stbi_image_free(pixels);
-    else free(pixels);
+    bp_muestras_soltar(&m);
 
     return 0;
 }
 
-/* Como bp_render_image_xobject. Una ImageMask (stencil) pinta con fill_rgb (ISO 32000-1, 8.9.6.2).
- * mascara indica qué máscara de la propia imagen se aplicó, incluida la del JPX. Con caja [x0, y0, x1, y1), solo se
- * pinta dentro; NULL, en toda la superficie. */
-int bp_render_image_xobject_fill(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
-                                 bp_mat ctm, float alpha, bp_blend_mode bm,
-                                 bp_surface *surf, int num_threads, const float *fill_rgb, bp_mascara_imagen *mascara,
-                                 const int *caja) {
-    if (mascara) *mascara = BP_IM_SIN_MASCARA;
-    if (!doc || !img_stm || !surf || (!surf->rgba && !surf->rgba8_direct) || surf->w <= 0 || surf->h <= 0) return -1;
-    if (alpha <= 0.0f) return 0;
-
-    bp_image_info info;
-    if (!bp_parse_image_info(doc, arena, img_stm, &info)) return -1;
+/* bp_imagen_en con el diccionario ya leído en info. */
+static int bp_imagen_leida(bp_doc *doc, bp_arena *arena, const bp_val *img_stm, bp_image_info info, bp_mat ctm, float alpha,
+                           bp_blend_mode bm, const bp_capa *capa, bp_surface *surf, int num_threads, const float *fill_rgb,
+                           bp_mascara_imagen *mascara, const int *caja, const uint8_t *dentro) {
     if (info.sin_tinta) return 0;
+    info.capa = capa;
     if (info.is_mask && fill_rgb) {
         for (int c = 0; c < 3; c++) info.mask_rgb[c] = bp_clampf(fill_rgb[c], 0.0f, 1.0f);
     }
     /* Hacer las tablas cuesta como unas tres mil muestras. */
     kripta_cal_tabla *tabla = info.cal.hay && info.img_w * info.img_h > 4096 ? kripta_cal_tabla_nueva(&info.cal) : NULL;
     info.cal_tabla = tabla;
-    const int r = bp_pintar_imagen(doc, arena, img_stm, info, ctm, alpha, bm, surf, num_threads, mascara, caja);
-    free(tabla);
+    const int r = bp_pintar_imagen(doc, arena, img_stm, info, ctm, alpha, bm, surf, num_threads, mascara, caja, dentro);
+    if (bp_img_captura && bp_img_captura->plan) {
+        bp_img_captura->plan->cal = tabla;
+        if (tabla) bp_img_captura->plan->bytes += kripta_cal_tabla_bytes(tabla);
+    } else {
+        free(tabla);
+    }
     return r;
+}
+
+/* Como bp_render_image_xobject. Una ImageMask (stencil) pinta con fill_rgb (ISO 32000-1, 8.9.6.2).
+ * mascara indica qué máscara de la propia imagen se aplicó, incluida la del JPX. Con caja [x0, y0, x1, y1), solo se
+ * pinta dentro; NULL, en toda la superficie. Con dentro, de w x h, que pide una caja y no vale para las que se leen a trozos, se
+ * pintan sus píxeles, y no los que tienen el centro en la imagen. */
+static int bp_imagen_en(bp_doc *doc, bp_arena *arena, const bp_val *img_stm, bp_mat ctm, float alpha, bp_blend_mode bm,
+                        const bp_capa *capa, bp_surface *surf, int num_threads, const float *fill_rgb,
+                        bp_mascara_imagen *mascara, const int *caja, const uint8_t *dentro) {
+    if (mascara) *mascara = BP_IM_SIN_MASCARA;
+    if (!doc || !img_stm || !surf || (!surf->rgba && !surf->rgba8_direct) || surf->w <= 0 || surf->h <= 0) return -1;
+    if (alpha <= 0.0f) return 0;
+
+    bp_image_info info;
+    if (!bp_parse_image_info(doc, arena, img_stm, &info)) return -1;
+    return bp_imagen_leida(doc, arena, img_stm, info, ctm, alpha, bm, capa, surf, num_threads, fill_rgb, mascara, caja, dentro);
+}
+
+int bp_render_image_xobject_fill(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
+                                 bp_mat ctm, float alpha, bp_blend_mode bm,
+                                 bp_surface *surf, int num_threads, const float *fill_rgb, bp_mascara_imagen *mascara,
+                                 const int *caja, const uint8_t *dentro) {
+    return bp_imagen_en(doc, arena, img_stm, ctm, alpha, bm, NULL, surf, num_threads, fill_rgb, mascara, caja, dentro);
+}
+
+int bp_render_image_xobject_capa(bp_doc *doc, bp_arena *arena, const bp_val *img_stm, bp_mat ctm, const bp_capa *capa,
+                                 bp_surface *surf, int num_threads, const float *fill_rgb, bp_mascara_imagen *mascara,
+                                 const int *caja, const uint8_t *dentro) {
+    return bp_imagen_en(doc, arena, img_stm, ctm, 1.0f, BP_BM_NORMAL, capa, surf, num_threads, fill_rgb, mascara, caja, dentro);
+}
+
+/* ¿La pintará bp_imagen_caja? Con lo que dice el diccionario, antes de leerla. */
+static bool bp_caja_se_espera(bp_doc *doc, bp_arena *arena, const bp_val *img_stm, const bp_image_info *info, bp_mat ctm) {
+    const bp_val *dict = img_stm->u.stream.dict, *sm = bp_dict_get_resolved(doc, arena, dict, "SMask"), *ma = bp_dict_get_resolved(doc, arena, dict, "Mask");
+    if (!(sm && sm->type == BP_VAL_STREAM)) sm = ma;
+    if ((sm && sm->type == BP_VAL_ARRAY) || (info->is_jpx && bp_val_int(bp_dict_get_resolved(doc, arena, dict, "SMaskInData"), 0) > 0)) return false;
+    if (sm && sm->type == BP_VAL_STREAM) {
+        const int64_t mw = bp_val_int(bp_dict_get_resolved(doc, arena, sm->u.stream.dict, "Width"), 0);
+        const int64_t mh = bp_val_int(bp_dict_get_resolved(doc, arena, sm->u.stream.dict, "Height"), 0);
+        if (!bp_cajam_vale(doc, ctm, mw != info->img_w || mh != info->img_h, mw, mh)) return false;
+    }
+    const size_t fila = (size_t)info->img_w * (size_t)info->comps;
+    return bp_caja_medida_vale(info, ctm) && bp_imagen_caja_vale(info, fila * (size_t)info->img_h, fila);
+}
+
+/* ¿Vale para el lienzo una reducida y girada un cuarto de vuelta? Las que lee sin más bp_render_normal_worker: ni máscara, ni tintas, ni 1 bit
+ * (que lleva aparte sus sumas), ni un JPX, que puede salir de otra medida. */
+static bool bp_cuarto_vale(bp_doc *doc, bp_arena *arena, const bp_val *img_stm, const bp_image_info *info) {
+    const bp_val *dict = img_stm->u.stream.dict, *sm = bp_dict_get_resolved(doc, arena, dict, "SMask"), *ma = bp_dict_get_resolved(doc, arena, dict, "Mask");
+    if ((sm && sm->type == BP_VAL_STREAM) || (ma && (ma->type == BP_VAL_STREAM || ma->type == BP_VAL_ARRAY))) return false;
+    return !info->is_mask && !info->is_jpx && !info->transformacion && info->bpc > 1;
+}
+
+/* Los bytes que guardará su plan, con lo que dicen los diccionarios: las muestras de la imagen y de su máscara; o, si va reducida con
+ * máscara (bp_imagen_caja_mascara), los píxeles ya hechos. De un JPX, que puede salir reducido (bp_jpx), los que tendrá al menos. */
+static double bp_imagen_plan_espera(bp_doc *doc, bp_arena *arena, const bp_val *img_stm, const bp_image_info *info, bp_mat ctm, bp_mat inv,
+                                    bool reducida, const bp_surface *surf) {
+    const bp_val *dict = img_stm->u.stream.dict, *sm = bp_dict_get_resolved(doc, arena, dict, "SMask");
+    if (!(sm && sm->type == BP_VAL_STREAM)) sm = bp_dict_get_resolved(doc, arena, dict, "Mask");
+    double w = (double)info->img_w, h = (double)info->img_h, mascara = 0.0;
+    if (sm && sm->type == BP_VAL_STREAM) {
+        if (reducida) return fmin(fabs(ctm.a) + 2.0, (double)surf->w) * fmin(fabs(ctm.d) + 2.0, (double)surf->h) * 16.0;
+        const bp_val *d = sm->u.stream.dict;
+        mascara = (double)bp_val_int(bp_dict_get_resolved(doc, arena, d, "Width"), 0) *
+                  (double)bp_val_int(bp_dict_get_resolved(doc, arena, d, "Height"), 0) *
+                  (double)bp_val_int(bp_dict_get_resolved(doc, arena, d, "BitsPerComponent"), 1) / 8.0;
+    } else if (info->is_jpx && !info->transformacion) {
+        w = fmin(w, 2.0 / fabs(inv.a));
+        h = fmin(h, 2.0 / fabs(inv.d));
+    }
+    const int comps = info->is_dct && info->cs_type == BP_CS_GRAY && !info->transformacion ? 3 : info->comps; /* sale en RGB */
+    return w * h * (double)comps * (double)info->bpc / 8.0 + mascara;
+}
+
+bp_imagen_plan *bp_imagen_diferir(bp_doc *doc, bp_arena *arena, const bp_val *img_stm, bp_mat ctm, float alpha, bp_blend_mode bm,
+                                  bp_surface *surf, int num_threads, const float *fill_rgb, bp_mascara_imagen *mascara,
+                                  const int *caja, size_t queda, bool *cabe) {
+    *cabe = false;
+    *mascara = BP_IM_SIN_MASCARA;
+    if (alpha <= 0.0f) { /* ni se lee */
+        *cabe = true;
+        return NULL;
+    }
+    bp_mat inv;
+    bp_image_info info;
+    /* lo que se sabe sin leerla: si no va a poder ser, no se lee dos veces. El diccionario, que puede llevar una paleta, una sola: se
+     * cobra lo que da */
+    if (!bp_mat_de_cuartos(ctm) || !bp_mat_invert(ctm, &inv) || !bp_parse_image_info(doc, arena, img_stm, &info) ||
+        bp_se_lee_a_trozos(&info, img_stm, false)) return NULL;
+    const bool cuarto = inv.a == 0.0 && inv.d == 0.0;
+    const double paso_x = fabs(cuarto ? inv.c : inv.a) * (double)info.img_w, paso_y = fabs(cuarto ? inv.b : inv.d) * (double)info.img_h;
+    const bool reducida = bp_reducida(paso_x, paso_y);
+    if (cuarto) {
+        if (!reducida || !bp_cuarto_vale(doc, arena, img_stm, &info)) return NULL;
+    } else if (reducida ? !bp_caja_se_espera(doc, arena, img_stm, &info, ctm) : !bp_ampliada_nitida(&info)) {
+        const bp_val *clave = bp_dict_get_resolved(doc, arena, img_stm->u.stream.dict, "Mask");
+        if (reducida || BP_SUMA4_ORDEN == 0 || (clave && clave->type == BP_VAL_ARRAY)) return NULL;
+    }
+    /* si no va a caber, tampoco: quien la pinte la leería otra vez. Con holgura para lo que se guarda además de las muestras */
+    if (bp_imagen_plan_espera(doc, arena, img_stm, &info, ctm, inv, reducida, surf) * (65.0 / 64.0) + 65536.0 > (double)queda) return NULL;
+    bp_imagen_captura c = {NULL, false};
+    bp_img_captura = &c;
+    bp_imagen_leida(doc, arena, img_stm, info, ctm, alpha, bm, NULL, surf, num_threads, fill_rgb, mascara, caja, NULL);
+    bp_img_captura = NULL;
+    *cabe = !c.no;
+    return c.plan;
+}
+
+size_t bp_imagen_plan_bytes(const bp_imagen_plan *p) { return p->bytes; }
+
+size_t bp_imagen_plan_memoria(const bp_imagen_plan *p) { return p->por; }
+
+void bp_imagen_plan_caja(const bp_imagen_plan *p, int caja[4]) {
+    if (p->caja) {
+        const bp_caja_tarea *t = &p->caja->t;
+        memcpy(caja, (const int[4]){t->dx0, p->dy0, t->dx0 + t->dst_w, p->dy1}, 4u * sizeof(int));
+        return;
+    }
+    caja[0] = p->t.w.dx0 + p->t.a;
+    caja[1] = p->dy0;
+    caja[2] = p->t.w.dx0 + p->t.b;
+    caja[3] = p->dy1;
+}
+
+bool bp_imagen_plan_cortar(bp_imagen_plan *p, const int caja[4]) {
+    const int x0 = p->t.w.dx0;
+    if (p->t.a < caja[0] - x0) p->t.a = caja[0] - x0;
+    if (p->t.b > caja[2] - x0) p->t.b = caja[2] - x0;
+    if (p->dy0 < caja[1]) p->dy0 = caja[1];
+    if (p->dy1 > caja[3]) p->dy1 = caja[3];
+    if (p->caja) return p->dy0 < p->dy1 && bp_caja_plan_cortar(p->caja, caja[0], caja[2]);
+    return p->t.a < p->t.b && p->dy0 < p->dy1;
+}
+
+void bp_imagen_plan_filas(const bp_imagen_plan *p, bp_surface *surf, float *mem, int y0, int y1) {
+    bp_filas_tarea t = p->t;
+    t.w.surf = surf;
+    t.w.y_start = y0 > p->dy0 ? y0 : p->dy0;
+    t.w.y_end = y1 < p->dy1 ? y1 : p->dy1;
+    if (t.w.y_start >= t.w.y_end) return;
+    for (int y = t.w.y_start; p->px && y < t.w.y_end; y++) {
+        const float *f = p->px + (size_t)(y - p->px_y) * (size_t)p->px_w * 4u;
+        for (int x = t.w.dx0 + t.a; x < t.w.dx0 + t.b; x++) {
+            const float *c = f + (size_t)(x - p->px_x) * 4u;
+            if (c[3] > 0.0f) bp_composite_pixel(surf, y * surf->w + x, c[0], c[1], c[2], c[3], t.w.bm);
+        }
+    }
+    if (p->px) return;
+    if (p->cuarto) {
+        bp_norm_worker_args n = {.raw = t.w.raw, .raw_len = t.w.raw_len, .row_bytes = t.w.row_bytes, .info = t.w.info, .inv_ctm = t.w.inv_ctm,
+                                 .alpha = t.w.alpha, .bm = t.w.bm, .surf = surf, .dx0 = t.w.dx0 + t.a, .dx1 = t.w.dx0 + t.b,
+                                 .y_start = t.w.y_start, .y_end = t.w.y_end, .step_x = t.w.step_x, .step_y = t.w.step_y};
+        bp_render_normal_worker(&n);
+        return;
+    }
+    if (p->caja) {
+        bp_caja_plan_filas(p->caja, surf, mem, t.w.y_start, t.w.y_end);
+        return;
+    }
+    t.mem = mem; /* solo aquí: las demás no lo piden, y puede ser NULL */
+    t.fina = bp_fina_del_hilo(&p->fina, mem ? mem + (p->por - bp_fina_por(&p->fina)) : NULL);
+    (t.pesos ? bp_area_obrero : bp_filas_obrero)(&t);
+}
+
+void bp_imagen_plan_liberar(bp_imagen_plan *p) {
+    if (!p) return;
+    bp_free_image_mask(&p->mascara);
+    bp_func_free(p->info.tinta);
+    bp_muestras_soltar(&p->pixeles);
+    bp_caja_plan_liberar(p->caja);
+    free(p->px);
+    free(p->cal);
+    free(p->cols);
+    free(p->fina.cols);
+    free(p);
 }

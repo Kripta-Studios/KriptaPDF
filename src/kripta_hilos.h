@@ -67,4 +67,7 @@ bp_trama *bp_rast_v4_tramas(const bp_surface *surf, const bp_v4_trazo *t, int n,
 void bp_rast_v4_filas(bp_surface *surf, const uint8_t *clip_mask, const bp_trama *tramas, const bp_v4_trazo *t, int n, int y0,
                       int y1);
 
+/* Las filas [y0, y1) de una serie dentro de un recorte; devuelve la fila en la que se queda: y1, o menos si falta memoria. */
+int bp_rast_v4_trama_recortada(bp_surface *surf, const uint8_t *clip_mask, const bp_trama *tr, int y0, int y1);
+
 #endif /* KRIPTA_V4_H */

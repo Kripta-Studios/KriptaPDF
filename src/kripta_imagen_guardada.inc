@@ -1,0 +1,288 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Las muestras de una imagen, y las de las que salen varias veces, guardadas (Kripta Studios, 2026-12-26). Incluido por bp_stream.c.
+ *
+ * El logotipo de cada página, el fondo de unas diapositivas, la viñeta repetida o la imagen de una página que se dibuja por ventanas
+ * se descodificaban cada vez. Ahora se guardan por documento, pero solo si se sabe que se repiten: porque ya se pintaron antes, o
+ * porque el contenido que se va a ejecutar las nombra dos veces (bp_img_mirar). Un libro escaneado no guarda ninguna.
+ *
+ * Guardada o no, sale lo mismo: son las muestras del flujo, antes de convertir el color, y a la cuenta de la página se le apunta lo
+ * que costaría descodificarlas (BP_DEC_POR_BYTE). Con la cuenta a medio gastar no se guarda nada, y se lee como siempre. */
+
+#define BP_IMG_GUARDADAS ((size_t)48 << 20) /* bytes por documento, y no más de 1/64 de la memoria */
+
+typedef struct bp_img_guardada {
+    int usan;             /* la lista y cada quien la está pintando; con __atomic */
+    int num;              /* el objeto, y dónde está su flujo */
+    size_t off, len;
+    bool mascara, clave;  /* para qué se leyó: de un JPEG no sale lo mismo */
+    int comps;
+    bp_cs_type cs;
+    bool tinta;
+    uint8_t *px;
+    size_t n;
+    int w, h, ch;
+    bool propias;
+    int64_t de_pagina, de_imagenes; /* lo que cuesta en cada cuenta */
+    uint64_t usada;
+} bp_img_guardada;
+
+/* Las muestras de una imagen: de quien las pide o de una guardada, y entonces no se tocan (bp_muestras_propias). */
+typedef struct bp_muestras {
+    uint8_t *px;
+    size_t n;
+    int w, h, ch;  /* si es JPEG: sus medidas y las componentes que trae */
+    bool propias;  /* las muestras del JPEG van como vienen, y no en RGB */
+    bp_img_guardada *de;
+} bp_muestras;
+
+static void bp_img_dejar(bp_img_guardada *g) {
+    if (!g || __atomic_sub_fetch(&g->usan, 1, __ATOMIC_ACQ_REL) > 0) return;
+    free(g->px);
+    free(g);
+}
+
+static void bp_muestras_soltar(bp_muestras *m) {
+    if (m->de) bp_img_dejar(m->de);
+    else free(m->px);
+    m->px = NULL;
+    m->de = NULL;
+}
+
+/* Deja en m unas muestras que se puedan cambiar. */
+static bool bp_muestras_propias(bp_muestras *m) {
+    if (!m->de) return true;
+    uint8_t *px = (uint8_t *)malloc(m->n ? m->n : 1);
+    if (!px) return false;
+    memcpy(px, m->px, m->n);
+    bp_img_dejar(m->de);
+    m->px = px;
+    m->de = NULL;
+    return true;
+}
+
+static int bp_color_transform(bp_doc *doc, bp_arena *arena, const bp_val *dict);
+
+/* Descodifica el flujo stm, de info: las muestras o, si es JPEG 2000, su flujo. Las de una máscara JPEG, en gris. */
+static bool bp_muestras_leer(bp_doc *doc, bp_arena *arena, const bp_val *stm, const bp_image_info *info, bool mascara, bool clave,
+                             int hilos, bp_muestras *m) {
+    *m = (bp_muestras){0};
+    m->px = bp_decode_stream(doc, arena, stm, &m->n);
+    if (!m->px || !info->is_dct) return m->px != NULL;
+    uint8_t *const d = m->px;
+    const int n = (int)m->n, comps = info->comps; /* los del /ColorSpace del diccionario */
+    int pide = 1;
+    if (!mascara) {
+        /* Un JPEG de cuatro componentes da sus valores tal cual (YCCK pasado a CMYK según el APP14 de Adobe) y se
+         * pinta como cualquier imagen CMYK, con su /Decode: en PDF el decodificador no invierte por su cuenta el
+         * CMYK de Adobe; si hay que invertir, lo dice el /Decode (8.9.5.2). */
+        /* En Indexed, Lab, Separation o DeviceN las muestras del JPEG son las de su espacio, y no gris o RGB; y la clave
+         * de color de una imagen gris es de una componente. */
+        if (info->cs_type == BP_CS_INDEXED || info->cs_type == BP_CS_LAB || info->transformacion || (clave && comps == 1))
+            m->propias = stbi_info_from_memory(d, n, &m->w, &m->h, &m->ch) && m->ch == comps;
+        pide = comps == 4 ? 4 : m->propias ? comps : 3;
+        stbi__color_transform_pdf = bp_color_transform(doc, arena, stm->u.stream.dict);
+    }
+    stbi__hilos = hilos;
+    m->px = stbi_load_from_memory(d, n, &m->w, &m->h, &m->ch, pide);
+    stbi__color_transform_pdf = -1;
+    stbi__hilos = 1;
+    free(d);
+    if (m->px && (m->w <= 0 || m->h <= 0)) {
+        free(m->px);
+        m->px = NULL;
+    }
+    m->n = m->px ? (size_t)m->w * (size_t)m->h * (size_t)pide : 0;
+    return m->px != NULL;
+}
+
+static size_t bp_img_tope(const bp_doc *doc) {
+    const size_t parte = doc->mem_budget_bytes / 64u;
+    return doc->mem_budget_bytes == 0 || parte > BP_IMG_GUARDADAS ? BP_IMG_GUARDADAS : parte;
+}
+
+/* Qué se lee, y cómo, en k. */
+static void bp_img_clave(bp_img_guardada *k, const bp_val *stm, const bp_image_info *info, bool mascara, bool clave) {
+    *k = (bp_img_guardada){.num = stm->u.stream.obj_num, .off = stm->u.stream.data_off, .len = stm->u.stream.data_len};
+    if (!info->is_dct) return;
+    k->mascara = mascara;
+    k->clave = clave;
+    k->comps = info->comps;
+    k->cs = info->cs_type;
+    k->tinta = info->transformacion != NULL;
+}
+
+static bool bp_img_misma(const bp_img_guardada *a, const bp_img_guardada *b) {
+    return a->num == b->num && a->off == b->off && a->len == b->len && a->mascara == b->mascara && a->clave == b->clave &&
+           a->comps == b->comps && a->cs == b->cs && a->tinta == b->tinta;
+}
+
+/* La guardada que se leyó como k, o NULL. Con ig_mu. */
+static bp_img_guardada *bp_img_buscar(bp_doc *doc, const bp_img_guardada *k) {
+    for (int i = 0; i < BP_IMG_SITIOS; i++) if (doc->ig[i] && bp_img_misma(doc->ig[i], k)) return doc->ig[i];
+    return NULL;
+}
+
+/* ¿Está guardada la del objeto num, leída de alguna forma? */
+static bool bp_img_hay(bp_doc *doc, int num) {
+    bool hay = false;
+    pthread_mutex_lock(&doc->ig_mu);
+    for (int i = 0; i < BP_IMG_SITIOS && !hay; i++) hay = doc->ig[i] && doc->ig[i]->num == num;
+    pthread_mutex_unlock(&doc->ig_mu);
+    return hay;
+}
+
+/* Una imagen que nombra un contenido: su referencia, y dónde está el Do. */
+typedef struct bp_img_do {
+    bp_val *ref;
+    size_t lejos;
+} bp_img_do;
+
+#include "kripta_imagen_adelantada.inc"
+
+/* Guarda las muestras de m, leídas como k, quitando las que hace más que no se usan. */
+static void bp_img_guardar(bp_doc *doc, const bp_img_guardada *k, bp_muestras *m) {
+    const size_t tope = bp_img_tope(doc);
+    if (m->n == 0 || m->n > tope) return;
+    bp_img_guardada *g = (bp_img_guardada *)malloc(sizeof(*g));
+    if (!g) return;
+    uint8_t *justo = (uint8_t *)realloc(m->px, m->n); /* sin lo que sobra, que es lo que se cuenta */
+    if (!justo) {
+        free(g);
+        return;
+    }
+    m->px = justo;
+    *g = *k;
+    g->px = m->px;
+    g->n = m->n;
+    g->w = m->w;
+    g->h = m->h;
+    g->ch = m->ch;
+    g->propias = m->propias;
+    g->usan = 2;
+    pthread_mutex_lock(&doc->ig_mu);
+    int sitio = bp_img_buscar(doc, k) ? -1 : 0; /* otro hilo ha llegado antes */
+    while (sitio >= 0) {
+        int vieja = -1;
+        sitio = -1;
+        for (int i = 0; i < BP_IMG_SITIOS; i++) {
+            if (!doc->ig[i]) sitio = i;
+            else if (vieja < 0 || doc->ig[i]->usada < doc->ig[vieja]->usada) vieja = i;
+        }
+        if (sitio >= 0 && doc->ig_bytes + m->n <= tope) break;
+        doc->ig_bytes -= doc->ig[vieja]->n; /* n cabe en tope: si no hay sitio, hay alguna */
+        bp_img_dejar(doc->ig[vieja]);
+        doc->ig[vieja] = NULL;
+        sitio = vieja;
+    }
+    if (sitio >= 0) {
+        g->usada = ++doc->ig_veces;
+        doc->ig_bytes += m->n;
+        doc->ig[sitio] = g;
+        m->de = g;
+    }
+    pthread_mutex_unlock(&doc->ig_mu);
+    if (sitio < 0) free(g);
+}
+
+/* Las muestras de la imagen stm, de info; clave: con clave de color; mascara: es la de otra. false si no valen. */
+static bool bp_muestras_de(bp_doc *doc, bp_arena *arena, const bp_val *stm, const bp_image_info *info, bool mascara, bool clave,
+                           int hilos, bp_muestras *m) {
+    const int num = stm->u.stream.obj_num;
+    if (num <= 0 || stm->u.stream.en_memoria || info->is_raw || info->is_jpx)
+        return bp_muestras_leer(doc, arena, stm, info, mascara, clave, hilos, m);
+    bp_img_guardada k;
+    bp_img_clave(&k, stm, info, mascara, clave);
+    pthread_mutex_lock(&doc->ig_mu);
+    bp_img_guardada *g = bp_img_buscar(doc, &k);
+    int *visto = &doc->ig_vistas[(unsigned)num % BP_IMG_VISTAS];
+    bool repetida = *visto == num;
+    *visto = num;
+    if (g) {
+        __atomic_add_fetch(&g->usan, 1, __ATOMIC_RELAXED);
+        g->usada = ++doc->ig_veces;
+        doc->ig_aciertos++;
+    }
+    pthread_mutex_unlock(&doc->ig_mu);
+    const bp_cuenta *c = bp_cuenta_de(doc);
+    const int64_t pagina = __atomic_load_n(&c->dec_pagina, __ATOMIC_RELAXED), imagenes = __atomic_load_n(&c->dec_imagenes, __ATOMIC_RELAXED);
+    /* A media cuenta queda 1 GiB como poco: lo que gasta menos sale entero, y lo mismo que con la cuenta a cero. */
+    const bool holgada = pagina >= 0 && pagina < (int64_t)(bp_dec_tope(doc) / 2u) && imagenes < (int64_t)(BP_DEC_MAX / 2u);
+    bp_cuenta aparte = {0};
+    if (g && holgada) {
+        aparte.dec_pagina = g->de_pagina;
+        aparte.dec_imagenes = g->de_imagenes;
+        bp_dec_cobrar(doc, &aparte);
+        *m = (bp_muestras){g->px, g->n, g->w, g->h, g->ch, g->propias, g};
+        return true;
+    }
+    bp_img_dejar(g);
+    /* la que no va a caber guardada se lee sin más: si gasta mucho, abajo habría que leerla otra vez */
+    if (repetida && holgada && !info->is_dct && bp_dec_medida(doc, arena, stm->u.stream.dict) > bp_img_tope(doc)) repetida = false;
+    const bool cogida = holgada && bp_adl_coger(doc, &k, info->is_dct, m, &aparte);
+    if (!cogida && (!repetida || !holgada)) return bp_muestras_leer(doc, arena, stm, info, mascara, clave, hilos, m);
+    bool vale = cogida;
+    if (!cogida) {
+        bp_cuenta *const antes = bp_cuenta_hilo;
+        bp_cuenta_hilo = &aparte;
+        vale = bp_muestras_leer(doc, arena, stm, info, mascara, clave, hilos, m);
+        bp_cuenta_hilo = antes;
+    }
+    if (aparte.dec_pagina + aparte.dec_imagenes >= (int64_t)(BP_DEC_MIN / 2u)) {
+        free(m->px);
+        return bp_muestras_leer(doc, arena, stm, info, mascara, clave, hilos, m);
+    }
+    bp_dec_cobrar(doc, &aparte);
+    k.de_pagina = aparte.dec_pagina;
+    k.de_imagenes = aparte.dec_imagenes;
+    if (vale && repetida) bp_img_guardar(doc, &k, m);
+    return vale;
+}
+
+static inline bool bp_img_blanco(uint8_t c) { return c == ' ' || c == '\n' || c == '\r' || c == '\t' || c == '\f' || c == 0; }
+
+/* Antes de ejecutar el contenido s, de recursos res, con hilos hilos: apunta como vistas las imágenes que nombra más de una vez, que
+ * así ya se guarda la primera, y empieza a descodificar por adelantado. Al acabar, bp_adelanto_acabar con lo que da y *antes. */
+struct bp_adelanto *bp_adelanto_empezar(bp_doc *doc, bp_arena *arena, const uint8_t *s, size_t n, const bp_val *res, int hilos,
+                                        struct bp_adelanto **antes) {
+    *antes = bp_adl_tls;
+    bp_adl_tls = NULL;
+    const bp_val *xo = res && res->type == BP_VAL_DICT ? bp_dict_get_resolved(doc, arena, res, "XObject") : NULL;
+    if (!s || !xo || xo->type != BP_VAL_DICT || xo->u.dict.len == 0) return NULL;
+    bp_img_do v[BP_ADL_MAX];
+    int hay[64] = {0}, nv = 0;
+    const uint8_t *p = s, *const fin = s + n;
+    for (int vistos = 0; vistos < 256 && fin - p > 1 && (p = (const uint8_t *)memchr(p, 'D', (size_t)(fin - p - 1))) != NULL; p++) {
+        if (p[1] != 'o' || p == s || !bp_img_blanco(p[-1]) || (fin - p > 2 && !bp_img_blanco(p[2]))) continue;
+        const uint8_t *e = p;
+        while (e > s && bp_img_blanco(e[-1])) e--;
+        const uint8_t *b = e;
+        while (b > s && e - b < 64 && !bp_img_blanco(b[-1]) && b[-1] != '/') b--;
+        char nombre[64];
+        if (b == s || b[-1] != '/' || bp_nombre_pdf(b, (size_t)(e - b), nombre, sizeof(nombre)) <= 0) continue;
+        vistos++;
+        bp_val *ref = bp_dict_get(xo, nombre);
+        if (!ref || ref->type != BP_VAL_REF || ref->u.ref.num <= 0) continue;
+        const int num = ref->u.ref.num;
+        int *h = &hay[(unsigned)num % 64u];
+        if (*h == num) {
+            pthread_mutex_lock(&doc->ig_mu);
+            doc->ig_vistas[(unsigned)num % BP_IMG_VISTAS] = num;
+            pthread_mutex_unlock(&doc->ig_mu);
+        } else if (nv < BP_ADL_MAX) {
+            v[nv++] = (bp_img_do){ref, (size_t)(p - s)};
+        }
+        *h = num;
+    }
+    return bp_adl_tls = bp_adl_lanzar(doc, arena, v, nv, hilos);
+}
+
+/* Suelta las guardadas; las que alguien está pintando, cuando acabe. */
+void bp_img_vaciar(bp_doc *doc) {
+    pthread_mutex_lock(&doc->ig_mu);
+    for (int i = 0; i < BP_IMG_SITIOS; i++) {
+        bp_img_dejar(doc->ig[i]);
+        doc->ig[i] = NULL;
+    }
+    doc->ig_bytes = 0;
+    pthread_mutex_unlock(&doc->ig_mu);
+}

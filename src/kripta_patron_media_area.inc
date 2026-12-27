@@ -16,10 +16,10 @@
  * Una celda cuyos dos lados miden en el dispositivo menos de BP_PA_CELDA px vale su media (que ya pondera lo
  * que se ve de cada hijo): solo cambia lo que cae en las celdas que corta un borde de la pieza, con errores de
  * signo cualquiera que casi se anulan. Una pieza de menos de BP_PA_PIEZA px² que cae en un patrón hijo vale la
- * media del hijo: su error es a lo sumo BP_PA_PIEZA por el rango de color del hijo (1/16 de ese rango en un
- * píxel). Si el patrón se repite cada pocos píxeles enteros, el tope es BP_PA_PIEZA_FINA. Los topes (profundidad, vértices de una pieza y trabajo por píxel: celdas,
- * cortes y hojas) hacen lo mismo con lo que quede, con la media de la celda o del subárbol de cortes en el que
- * esté la pieza, así que el coste por píxel y la pila están acotados.
+ * media del hijo: su error es a lo sumo BP_PA_PIEZA por el rango de color del hijo, menos de un nivel de 8 bits. Los
+ * topes (profundidad, vértices de una pieza y trabajo por píxel: celdas, cortes y hojas) hacen lo mismo con lo que
+ * quede, con la media de la celda o del subárbol de cortes en el que esté la pieza, así que el coste por píxel y la
+ * pila están acotados.
  *
  * Eso es bp_pa_exacta. La ruta rápida da el mismo color bit a bit con menos trabajo:
  *   - los nodos que se ven desde el relleno, con su escala, se calculan una vez (bp_pa_planear);
@@ -63,9 +63,8 @@
 #define BP_PA_COSTE_PIEZA 185   /* una pieza que podría tocar la huella */
 #define BP_PA_COSTE_RECORTE 365 /* y que hay que recortar */
 #define BP_PA_COSTE_CUNA 1080   /* o que se recorta por unos pocos de sus lados */
-#define BP_PA_PIEZA (1.0 / 16.0) /* pieza (px²) por debajo de la cual un patrón hijo vale su media */
-#define BP_PA_PIEZA_FINA (1.0 / 256.0) /* lo mismo, si el patrón se repite cada pocos píxeles (bp_pa_pieza) */
-#define BP_PA_PERIODO_FINO 65536.0     /* píxeles de ese periodo, a lo más */
+#define BP_PA_PIEZA (1.0 / 256.0) /* pieza (px²) por debajo de la cual un patrón hijo vale su media */
+#define BP_PA_PIEZA_COSTE (1.0 / 16.0) /* lo mismo, mientras se elige el plan (bp_pa_elegir) */
 
 /* Nodo del árbol de cortes de una celda. Interno (eje 0: corte en x; 1: en y): bajo y alto son los índices de
  * las dos mitades. Hoja (eje -1): lo que se ve (un color o el patrón hijo). pm (color premultiplicado) y a
@@ -583,24 +582,6 @@ static void bp_pa_plan_liberar(bp_pa_plan *pl) {
     free(pl);
 }
 
-/* El tope de las piezas de los hijos en un relleno con root, si un píxel mide (ux, uy) y (vx, vy) en él. Con una red de
- * píxeles enteros en los ejes y pocos por periodo, lo normal es calcular uno y copiarlo (kripta_patron_periodo.inc), y
- * hilar más fino sale barato. Depende solo del patrón y su escala: un relleno en trozos o visto por una ventana tiene
- * que salir igual, así que no cuenta cuántos periodos se ven. */
-static double bp_pa_pieza(const bp_pat_node *root, double ux, double uy, double vx, double vy) {
-    const double det = ux * vy - vx * uy;
-    /* (xstep, 0) y (0, ystep) en el dispositivo */
-    const double a[2] = {vy * root->xstep / det, -uy * root->xstep / det};
-    const double b[2] = {-vx * root->ystep / det, ux * root->ystep / det};
-    const double area = fabs(a[0] * b[1] - a[1] * b[0]);
-    if (!(area >= 1.0 && area <= BP_PA_PERIODO_FINO)) return BP_PA_PIEZA;
-    for (int k = 0; k < 2; k++) {
-        if (!(fabs(a[k] - floor(a[k] + 0.5)) <= 1e-9) || !(fabs(b[k] - floor(b[k] + 0.5)) <= 1e-9)) return BP_PA_PIEZA;
-    }
-    const bool recta = fabs(a[1]) < 0.5 && fabs(b[0]) < 0.5, girada = fabs(a[0]) < 0.5 && fabs(b[1]) < 0.5;
-    return recta || girada ? BP_PA_PIEZA_FINA : BP_PA_PIEZA;
-}
-
 /* El plan del relleno de j, de npx píxeles, o NULL si su patrón no va por la media por área, sus ejes no se pueden
  * invertir o no hay memoria. Los nodos se recorren por niveles, hasta BP_PA_MAX_EST; si no caben todos, sin ruta
  * rápida. */
@@ -617,7 +598,7 @@ static bp_pa_plan *bp_pa_planear(const bp_pat_job *j, size_t npx, double celda) 
     bp_pa_est *est = plan->est;
     memcpy(est[0].D, D, sizeof(D));
     est[0].corta = celda * celda;
-    est[0].pieza = BP_PA_PIEZA;
+    est[0].pieza = BP_PA_PIEZA_COSTE;
     bp_pa_est_iniciar(&est[0], j->cur_pat, 0, (double)(j->surf->w + j->surf->h), j->wx, j->wy);
     int n = 1;
     plan->piezas = false;

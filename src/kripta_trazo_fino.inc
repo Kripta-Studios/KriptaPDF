@@ -173,6 +173,7 @@ static void trazo_fino_filas(void *ctx, int k) {
     free(c.tinta);
     free(c.lim);
 }
+BP_X86_VERSION(void, trazo_fino_filas, (void *ctx, int k), (ctx, k))
 
 /* El trazo de path, o el de los guiones segs, en las filas [y0, y1). false, sin pintar nada, si no hay memoria. */
 static bool trazo_fino_pintar(const bp_path *path, const bp_seg *segs, int n_segs, bp_mat ctm, double grosor, int line_cap,
@@ -184,7 +185,7 @@ static bool trazo_fino_pintar(const bp_path *path, const bp_seg *segs, int n_seg
     if (nt > 32) nt = 32;
     if ((segs ? n_segs >= 512 : path->sub_len >= 512 || path->pt_len >= 2048) && y1 - y0 >= 32 && nt > 1)
         t.m = 2 * nt < (y1 - y0) / 8 ? 2 * nt : (y1 - y0) / 8;
-    bp_p_repartir(trazo_fino_filas, &t, t.m, nt);
+    bp_p_repartir(BP_X86_FN(trazo_fino_filas), &t, t.m, nt);
     for (int k = 0; k < t.m; k++) {
         if (!t.falla[k]) continue;
         if (t.m == 1) return false;
@@ -194,7 +195,7 @@ static bool trazo_fino_pintar(const bp_path *path, const bp_seg *segs, int n_seg
         s.y0 = y0 + (int)(f * k / t.m);
         s.y1 = y0 + (int)(f * (k + 1) / t.m);
         s.m = s.y1 - s.y0 < 64 ? s.y1 - s.y0 : 64;
-        for (int j = 0; j < s.m; j++) trazo_fino_filas(&s, j);
+        for (int j = 0; j < s.m; j++) BP_X86_FN(trazo_fino_filas)(&s, j);
     }
     return true;
 }

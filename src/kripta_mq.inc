@@ -88,11 +88,13 @@ static inline uint32_t mq_bit(mq_dec *m, uint8_t *cx) {
             *cx = e->mps;
         }
     }
-    do {
+    for (int n = __builtin_clz(m->a) - 16; n > 0;) { /* hasta que A vuelva a 0x8000 */
         if (m->ct == 0) mq_bytein(m);
-        m->a <<= 1;
-        m->c <<= 1;
-        m->ct--;
-    } while (!(m->a & 0x8000u));
+        const int k = n < m->ct ? n : m->ct;
+        m->a <<= k;
+        m->c <<= k;
+        m->ct -= k;
+        n -= k;
+    }
     return d;
 }

@@ -9,12 +9,19 @@
  * de texto son un solo trayecto, con la regla no nula. Donde se solapan dos glifos de sentidos opuestos no queda nada
  * (9.3.6, nota 2 de ISO 32000-2), y eso es cosa de las fuentes del PDF; en las que no trae, el sentido lo pone la cara
  * sustituta, y se les da a todas el mismo (bp_kf_antihoraria). */
-typedef struct bp_kf_recorte {
-    bp_path ruta; /* en píxeles */
-    bool activo;
-    int w, h;
-} bp_kf_recorte;
-static _Thread_local bp_kf_recorte bp_kf_rec_tls;
+typedef struct bp_kf_giro { double x0, y0, x1, y1, area; } bp_kf_giro; /* caja y área con signo de un contorno */
+
+/* El recorte pendiente es del contenido que lo empezó: si acaba sin ET, no pasa al que lo llama ni a la página siguiente, y lo
+ * que se dibuja dentro (un glifo Type3) no toca el de fuera. */
+static bp_kf_recorte bp_kf_recorte_apartar(void) {
+    const bp_kf_recorte fuera = bp_kf_rec_tls;
+    memset(&bp_kf_rec_tls, 0, sizeof(bp_kf_rec_tls));
+    return fuera;
+}
+static void bp_kf_recorte_volver(bp_kf_recorte fuera) {
+    bp_path_free(&bp_kf_rec_tls.ruta);
+    bp_kf_rec_tls = fuera;
+}
 
 /* ET: aplica el recorte de texto que haya quedado pendiente. */
 static void bp_kf_fin_texto(bp_gstate *gs, bp_surface *surf, int num_threads) {
@@ -42,6 +49,24 @@ static void bp_kf_fin_texto(bp_gstate *gs, bp_surface *surf, int num_threads) {
 static void bp_kf_pintar(bp_doc *doc, const bp_gstate *gs, const bp_relleno_ctx *rel, bp_path *ruta,
                          bool rellena, bool traza, double grosor, bp_surface *surf, int depth) {
     const bool objeto = rellena && traza && bp_rt_aparte(gs);
+    if (gs->aplazado && (objeto || gs->smask_dict || (rellena && gs->fill_cs == BP_CS_PATTERN) ||
+                         (traza && gs->stroke_cs == BP_CS_PATTERN))) {
+        bp_ld_sin_aplazar(gs, surf, depth);
+    } else if (gs->aplazado && (rellena || traza)) {
+        int c[4];
+        if (traza) {
+            const bp_mat m = gs->ctm;
+            const double inglete = gs->miter_limit > 0.0 ? gs->miter_limit : 10.0;
+            const double medio = 0.5 * fmax(1.0, grosor * sqrt(m.a * m.a + m.b * m.b + m.c * m.c + m.d * m.d));
+            bp_caja_ruta_margen(ruta, m, medio * fmax(1.5, inglete) + 2.0, surf->w, surf->h, c);
+        } else {
+            bp_caja_ruta(ruta, gs->ctm, surf->w, surf->h, c);
+        }
+        if (bp_ld_ante(gs, surf, depth, c, BP_LD_DURO)) {
+            if (!traza || gs->dash_len <= 0) return;
+            rellena = false; /* sus guiones se cobran aunque no se vean (bp_ld_meter_linea) */
+        }
+    }
     if (!objeto && rellena && gs->fill_cs == BP_CS_PATTERN && gs->fill_pat_name[0]) {
         bp_paint_fill(doc, rel->arena, rel->rc, rel->fc, rel->resources, gs, ruta, false, rel->base_ctm, surf,
                       rel->num_threads, depth);
@@ -132,11 +157,93 @@ static bool bp_kf_antihoraria(const bp_path *ruta, const bp_kf_estado *e) {
     return espejo ? area < 0.0 : area > 0.0;
 }
 
+/* ¿Hay algún contorno que gira al revés que los demás, sin ser el hueco de otro, y que se pueda pisar con uno de ellos? La cadena
+ * se pinta como un solo trayecto con la regla no nula, y donde se pisen no quedaría nada, cuando cada glifo se pinta aparte
+ * (9.4). Un hueco no da problemas: lo que otra letra tenga encima suma. Hueco es el que cae en la caja de otro del sentido
+ * contrario, y se pueden pisar los que tienen cajas que se cortan. */
+static bool bp_kf_del_reves(const bp_path *ruta, const bp_kf_resumen *res) {
+    enum { CERCA = 64 };
+    const int n = ruta->sub_len;
+    if (bp_kf_solo_huecos(res, ruta)) return false;
+    int mas = 0, menos = 0;
+    double total = 0.0;
+    bp_kf_giro *g = NULL, corto[CERCA];
+    if (n < 2) return false;
+    g = n <= CERCA ? corto : (bp_kf_giro *)malloc((size_t)n * sizeof(*g));
+    if (!g) return false;
+    for (int si = 0; si < n; si++) {
+        const bp_pt *p = ruta->pts + ruta->subs[si].start;
+        const int m = BP_SUB_COUNT(&ruta->subs[si]);
+        bp_kf_giro c = {0.0, 0.0, 0.0, 0.0, 0.0};
+        if (m > 0) {
+            c.x0 = c.x1 = p[0].x;
+            c.y0 = c.y1 = p[0].y;
+        }
+        for (int k = 1; k < m; k++) {
+            if (p[k].x < c.x0) c.x0 = p[k].x;
+            if (p[k].x > c.x1) c.x1 = p[k].x;
+            if (p[k].y < c.y0) c.y0 = p[k].y;
+            if (p[k].y > c.y1) c.y1 = p[k].y;
+            c.area += (p[k - 1].x - p[0].x) * (p[k].y - p[0].y) - (p[k].x - p[0].x) * (p[k - 1].y - p[0].y);
+        }
+        total += c.area;
+        if (c.area > 0.0) mas++;
+        else if (c.area < 0.0) menos++;
+        g[si] = c;
+    }
+    bool hay = false;
+    if (mas && menos) {
+        for (int si = 0; si < n && !hay; si++) {
+            const bp_kf_giro *c = &g[si];
+            if (c->area == 0.0 || (c->area > 0.0) == (total > 0.0)) continue;
+            bool hueco = false, pisa = false;
+            for (int d = 1; d < CERCA && !hueco && (si - d >= 0 || si + d < n); d++) {
+                for (int s = -1; s <= 1 && !hueco; s += 2) {
+                    const int j = si + s * d;
+                    if (j < 0 || j >= n || (g[j].area > 0.0) == (c->area > 0.0) || g[j].area == 0.0) continue;
+                    hueco = c->x0 >= g[j].x0 && c->x1 <= g[j].x1 && c->y0 >= g[j].y0 && c->y1 <= g[j].y1;
+                    pisa = pisa || (c->x0 < g[j].x1 && c->x1 > g[j].x0 && c->y0 < g[j].y1 && c->y1 > g[j].y0);
+                }
+            }
+            hay = pisa && !hueco;
+        }
+    }
+    if (g != corto) free(g);
+    return hay;
+}
+
 /* ¿Se ve si el relleno de una letra va antes o después del trazo de la anterior? No, si son del mismo color; y lo que se
  * compone como un solo objeto (bp_rt_aparte) es toda la cadena. */
 static inline bool bp_kf_letra_a_letra(const bp_gstate *gs) {
     return (gs->fill_cs == BP_CS_PATTERN || gs->stroke_cs == BP_CS_PATTERN ||
             memcmp(gs->fill_rgb, gs->stroke_rgb, sizeof(gs->fill_rgb)) != 0) && !bp_rt_aparte(gs);
+}
+
+/* Memoria para el contorno de las cadenas, de una a otra: la pone el intérprete por trozos (bp_pbin_replay_slot). */
+static _Thread_local bp_path *bp_kf_ruta_tls;
+
+static void bp_kf_ruta_soltar(bp_path *prestada, bp_path *ruta) {
+    enum { GUARDAR = 1 << 16 }; /* puntos */
+    if (!prestada || ruta->pt_cap > GUARDAR || ruta->sub_cap > GUARDAR) {
+        bp_path_free(ruta);
+    } else {
+        bp_path_reset(ruta);
+    }
+    if (prestada) {
+        *prestada = *ruta;
+        bp_kf_ruta_tls = prestada;
+    }
+}
+
+/* ¿Llega el subtrayecto sp de ruta a la caja c? */
+static bool bp_kf_toca(const bp_path *ruta, const bp_subpath *sp, bp_mat m, const double c[4]) {
+    double x0 = INFINITY, y0 = INFINITY, x1 = -INFINITY, y1 = -INFINITY;
+    for (int k = 0; k < BP_SUB_COUNT(sp); k++) {
+        double x, y;
+        bp_mat_apply(m, ruta->pts[sp->start + k].x, ruta->pts[sp->start + k].y, &x, &y);
+        x0 = fmin(x0, x), x1 = fmax(x1, x), y0 = fmin(y0, y), y1 = fmax(y1, y);
+    }
+    return x1 >= c[0] - 1.0 && x0 <= c[2] + 1.0 && y1 >= c[1] - 1.0 && y0 <= c[3] + 1.0;
 }
 
 /* Dibuja la cadena con la fuente actual (su programa incrustado o una cara del sistema) y avanza Tm. */
@@ -173,6 +280,11 @@ static void bp_kf_dibujar(bp_doc *doc, bp_gstate *gs, const bp_relleno_ctx *rel,
     e.w = lienzo ? surf->w : 0;
     e.h = lienzo ? surf->h : 0;
     e.margen = 0.0;
+    e.memo = NULL;
+    e.pagina = bp_cuenta_hilo ? bp_cuenta_hilo->pagina : 0u;
+    e.falta = NULL;
+    bp_kf_resumen res;
+    e.res = &res;
     double grosor = gs->line_width;
     if (traza) {
         /* el contorno de un glifo nunca se traza más fino que un píxel de dispositivo, como hace PDFium (con
@@ -188,19 +300,41 @@ static void bp_kf_dibujar(bp_doc *doc, bp_gstate *gs, const bp_relleno_ctx *rel,
         e.margen = (m < 1e6) ? m : 1e6;
     }
 
+    /* En una ventana, el recorte lleva también las letras que solo se ven en la página entera: sin ninguna sería otro, un rectángulo. En
+     * una celda o una textura no: su superficie no es un trozo de la página, y la caja de ésta no dice qué letras se ven en ella. */
+    int trozo[4];
+    const double margen = e.margen, *const toda = bp_c1_entera;
+    const bool aparte = recorta && lienzo && bp_vt_entera(surf, trozo);
+    if (aparte) e.margen = fmax(margen, fmin(1e6, fmax(fmax(-toda[0], -toda[1]), fmax(toda[2] - surf->w, toda[3] - surf->h))));
+
     /* agotada la pintura de texto de la página, la cadena solo avanza la pluma (y recorta, si toca) */
     if ((rellena || traza) && !bp_kf_queda(doc)) rellena = traza = false;
 
+    bp_path *const prestada = bp_kf_ruta_tls; /* mientras se pinta esta, otra no la tiene */
     bp_path ruta;
-    bp_path_init(&ruta);
+    bp_kf_ruta_tls = NULL;
+    if (prestada) ruta = *prestada;
+    else bp_path_init(&ruta);
     double dx = 0.0, dy = 0.0;
     bool hubo = false;
     bp_kf_trazar(gs->kf, bytes, len, &e, (lienzo && (rellena || traza || recorta)) ? &ruta : NULL, &dx, &dy, &hubo);
 
+    if (ruta.pt_len > 0 && rellena) {
+        const size_t una = bp_kf_primer_codigo(gs->kf, bytes, len);
+        if (una < len && !gs->smask_dict && gs->bm == BP_BM_NORMAL && !(traza && bp_rt_aparte(gs)) && bp_kf_del_reves(&ruta, &res) &&
+            (gs->fill_cs != BP_CS_PATTERN || bp_kf_sueltas(doc, len / una))) { /* letra a letra */
+            bp_kf_ruta_soltar(prestada, &ruta);
+            for (size_t n = una; len > 0; bytes += n, len -= n) {
+                n = bp_kf_primer_codigo(gs->kf, bytes, len);
+                bp_kf_dibujar(doc, gs, rel, bytes, n, surf, depth);
+            }
+            return;
+        }
+    }
     if (ruta.pt_len > 0 && (rellena || traza)) {
         /* se pintan los subcaminos que caben en la pintura que queda: todos, los primeros o ninguno */
         bp_path parte = ruta;
-        parte.sub_len = bp_kf_gastar_ruta(doc, gs->ctm, &ruta, traza ? e.margen : 0.0, surf->w, surf->h);
+        parte.sub_len = bp_kf_gastar_ruta(doc, gs->ctm, &ruta, &res, traza ? margen : 0.0, surf->w, surf->h);
         if (parte.sub_len < ruta.sub_len) parte.pt_len = ruta.subs[parte.sub_len].start;
         if (parte.sub_len > 0) bp_kf_pintar(doc, gs, rel, &parte, rellena, traza, grosor, surf, depth);
     }
@@ -213,10 +347,12 @@ static void bp_kf_dibujar(bp_doc *doc, bp_gstate *gs, const bp_relleno_ctx *rel,
             r->w = surf->w;
             r->h = surf->h;
         }
+        const double propia[4] = {0.0, 0.0, surf->w, surf->h};
         const bool reves = bp_kf_es_sustituta(gs->kf) && bp_kf_antihoraria(&ruta, &e);
         for (int si = 0; si < ruta.sub_len && r->ruta.pt_len < BP_KF_MAX_PUNTOS; si++) {
             const bp_subpath *sp = &ruta.subs[si];
             int n = BP_SUB_COUNT(sp);
+            if (aparte && !bp_kf_toca(&ruta, sp, gs->ctm, toda) && !bp_kf_toca(&ruta, sp, gs->ctm, propia)) continue;
             for (int k = 0; k < n; k++) {
                 double px, py;
                 const bp_pt *p = &ruta.pts[sp->start + (reves && k > 0 ? n - k : k)];
@@ -227,7 +363,7 @@ static void bp_kf_dibujar(bp_doc *doc, bp_gstate *gs, const bp_relleno_ctx *rel,
             if (n > 0) bp_path_close(&r->ruta);
         }
     }
-    bp_path_free(&ruta);
+    bp_kf_ruta_soltar(prestada, &ruta);
 
     bp_mat avance = {1.0, 0.0, 0.0, 1.0, dx, dy};
     gs->tm = bp_mat_mul(avance, gs->tm);

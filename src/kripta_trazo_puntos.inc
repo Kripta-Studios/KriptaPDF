@@ -269,7 +269,7 @@ static inline void tramos_unir(tramos_abiertos *t, int64_t s, int64_t k0, int64_
 #include "kripta_trazo_piezas.inc" /* las piezas subpíxel, en el mismo plano */
 
 /* OR de n tramos en el plano, los de sus filas (sin memoria para una tesela, esas muestras se componen en su sitio). */
-void bp_puntos_plano_sumar(bp_puntos_plano *p, const bp_punto_tramo *v, size_t n) {
+static void plano_sumar(bp_puntos_plano *p, const bp_punto_tramo *v, size_t n) {
     for (; n > 0; v++, n--) {
         const int py = bp_tramo_fila(v);
         if (py < p->y0 || py >= p->y1) continue;
@@ -293,6 +293,8 @@ void bp_puntos_plano_sumar(bp_puntos_plano *p, const bp_punto_tramo *v, size_t n
         }
     }
 }
+BP_X86_VERSION(void, plano_sumar, (bp_puntos_plano *p, const bp_punto_tramo *v, size_t n), (p, v, n))
+void bp_puntos_plano_sumar(bp_puntos_plano *p, const bp_punto_tramo *v, size_t n) { BP_X86_FN(plano_sumar)(p, v, n); }
 
 /* En v[TRAMOS_MAX], los tramos en las columnas [0, w) y las filas [y0, y1) de los primeros de los n puntos de centros c;
  * en hechos, cuántos puntos son (todos, si caben). Los puntos seguidos suelen solaparse: en cada fila de muestras, los
@@ -372,7 +374,7 @@ void bp_puntos_plano_poner(bp_puntos_plano *p, const bp_punto_forma *f, const fl
     }
 }
 
-void bp_puntos_plano_componer(bp_puntos_plano *p) {
+static void plano_componer(bp_puntos_plano *p) {
     for (int k = 0; k < p->n_usadas; k++) {
         int ti = p->usadas[k];
         uint64_t *t = p->tes[ti];
@@ -394,6 +396,8 @@ void bp_puntos_plano_componer(bp_puntos_plano *p) {
     }
     p->n_usadas = 0;
 }
+BP_X86_VERSION(void, plano_componer, (bp_puntos_plano *p), (p))
+void bp_puntos_plano_componer(bp_puntos_plano *p) { BP_X86_FN(plano_componer)(p); }
 
 void bp_puntos_plano_liberar(bp_puntos_plano *p) {
     for (int k = 0; k < p->n_usadas; k++) free(p->tes[p->usadas[k]]);

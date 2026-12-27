@@ -72,18 +72,7 @@ static inline void bp_k42_add_box_cov(uint16_t *cov, size_t paso, int f0, int c0
         float oy = (y1 < cy1 ? y1 : cy1) - (y0 > cy0 ? y0 : cy0);
         if (oy <= 0.0f) continue;
         float wy = bp_caja_fila(oy);
-        uint16_t *row = cov + (size_t)(py - f0) * paso;
-        for (int px = qa; px < qb; px++) {
-            uint16_t *cell = row + (px - c0);
-            if (*cell == 65535u) continue;
-            float cx0 = (float)px;
-            float cx1 = cx0 + 1.0f;
-            float ox = (x1 < cx1 ? x1 : cx1) - (x0 > cx0 ? x0 : cx0);
-            if (ox <= 0.0f) continue;
-            uint32_t add = bp_caja_parte(ox, wy);
-            uint32_t sum = (uint32_t)*cell + add;
-            *cell = sum > 65535u ? 65535u : (uint16_t)sum;
-        }
+        bp_caja_sumar_fila(cov + (size_t)(py - f0) * paso, c0, x0, x1, ix0, ix1, qa, qb, wy);
     }
 }
 
@@ -189,6 +178,7 @@ static void *bp_k42_worker(void *arg) {
     }
     return NULL;
 }
+BP_X86_VERSION(void *, bp_k42_worker, (void *arg), (arg))
 
 /* Number of bands for a flush whose coverage box is bw x bh pixels (1: a single band on the caller). */
 static int bp_k42_plan(const bp_rect_batch *rb, int bw, int bh, int num_threads) {
@@ -203,20 +193,48 @@ static int bp_k42_plan(const bp_rect_batch *rb, int bw, int bh, int num_threads)
     return nt < 2 ? 1 : nt;
 }
 
+/* La caja del dispositivo a la que llega el lote; false si no llega a ninguna. */
+static bool bp_k42_caja_lote(const bp_rect_batch *rb, float half_w, const bp_surface *surf, int c[4]) {
+    bp_k42_caja caja;
+    bp_k42_caja_ini(&caja);
+    for (int i = 0; i < rb->len; i++) {
+        float x0, y0, x1, y1;
+        bp_rect_batch_get(rb, i, &x0, &y0, &x1, &y1);
+        bp_k42_caja_mas(&caja, x0, y0, x1, y1);
+    }
+    return bp_k42_caja_px(&caja, half_w, surf->w, surf->h, &c[0], &c[1], &c[2], &c[3]);
+}
+
+/* Los píxeles que recorre el lote pieza a pieza, sin mirar el recorte. Si el recorte corta la caja, ir así solo sale a cuenta cuando no
+ * son más que los de la caja cortada: unas líneas largas y separadas, sí; un fondo de página recortado a algo pequeño, no. */
+static double bp_k42_suelto(const bp_rect_batch *rb, bool stroke, float half_w, const bp_surface *surf) {
+    const double borde = 2.0 * half_w, grueso = borde + 2.0;
+    double n = 0.0;
+    for (int i = 0; i < rb->len; i++) {
+        float x0, y0, x1, y1;
+        bp_rect_batch_get(rb, i, &x0, &y0, &x1, &y1);
+        const double w = fmin(fabs((double)x1 - x0) + borde, surf->w) + 2.0, h = fmin(fabs((double)y1 - y0) + borde, surf->h) + 2.0;
+        n += stroke ? fmin(2.0 * grueso * (w + h), w * h) : w * h;
+    }
+    return n;
+}
+
 /* Returns false only when the coverage plane cannot be allocated, as K0 does. With the deferred canvas of
  * this interpreter pending (BG1), the batch goes to its display list instead; if it cannot, the canvas is
  * painted first. The plane covers only the device box of the batch (bp_k42_caja_px), which holds every cell
  * the rectangles reach, and the bands split the rows of that box. */
-static bool bp_k42_run(const bp_rect_batch *rb, const bp_surface *surf, const uint8_t *clip_mask,
+static bool bp_k42_run(const bp_rect_batch *rb, const bp_surface *surf, const bp_gstate *gs,
                        bool stroke, float half_w, float r, float g, float b, float alpha, int num_threads,
                        int depth) {
 #if defined(KRIPTA_B1) || defined(KRIPTA_GU1)
     bp_bg1_lienzo *ld = bp_bg1_activo(surf, depth);
     if (ld) {
-        if (bp_ld_meter_rects(ld, rb, clip_mask, stroke, half_w, r, g, b, alpha)) return true;
-        bp_bg1_vaciar(ld, false);
+        if (bp_ld_meter_rects(ld, rb, gs->clip_mask, stroke, half_w, r, g, b, alpha)) return true;
+        bp_ld_vaciar_para(ld, gs);
+        if (!stroke && bp_c1_rects(rb, gs)) return true; /* con los recortes hechos, el lote puede estar abierto */
     }
 #endif
+    const uint8_t *const clip_mask = gs->clip_mask; /* al vaciar el lienzo pueden haberse hecho sus recortes */
     bp_k42_caja caja;
     bp_k42_caja_ini(&caja);
     for (int i = 0; i < rb->len; i++) {
@@ -226,11 +244,23 @@ static bool bp_k42_run(const bp_rect_batch *rb, const bp_surface *surf, const ui
     }
     int bx0, by0, bx1, by1;
     if (!bp_k42_caja_px(&caja, half_w, surf->w, surf->h, &bx0, &by0, &bx1, &by1)) return true;
+    bool corta = false; /* fuera de la caja del recorte la máscara es 0: un fondo de página recortado a algo pequeño cuesta lo pequeño */
+    if (clip_mask && gs->clip_caja_de == clip_mask) {
+        const int *c = gs->clip_caja;
+        corta = c[0] > bx0 || c[1] > by0 || c[2] < bx1 || c[3] < by1;
+        if (bx0 < c[0]) bx0 = c[0];
+        if (by0 < c[1]) by0 = c[1];
+        if (bx1 > c[2]) bx1 = c[2];
+        if (by1 > c[3]) by1 = c[3];
+        if (bx0 >= bx1 || by0 >= by1) return true;
+    }
     int bw = bx1 - bx0, bh = by1 - by0;
     int nt = bp_k42_plan(rb, bw, bh, num_threads);
-    if (nt == 1 && rb->len <= bh / 8) { /* pocas piezas y quizá lejos unas de otras: solo sus filas */
+    /* Pocas piezas y quizá lejos unas de otras: solo sus filas. */
+    if (nt == 1 && rb->len <= bh / 8 && (!corta || bp_k42_suelto(rb, stroke, half_w, surf) <= (double)bw * (double)bh)) {
         const float rgb[3] = {r, g, b};
-        return stroke ? bp_lote_px_trazar(rb, clip_mask, surf, rgb, alpha, half_w) : bp_lote_px_rellenar(rb, clip_mask, surf, rgb, alpha);
+        return stroke ? BP_X86_FN(bp_lote_px_trazar)(rb, clip_mask, surf, rgb, alpha, half_w, num_threads)
+                      : BP_X86_FN(bp_lote_px_rellenar)(rb, clip_mask, surf, rgb, alpha, num_threads);
     }
     uint16_t *cov = (uint16_t *)calloc((size_t)bw * (size_t)bh, sizeof(uint16_t));
     if (!cov) return false;
@@ -248,13 +278,13 @@ static bool bp_k42_run(const bp_rect_batch *rb, const bp_surface *surf, const ui
         };
     }
     for (int t = 1; t < nt; t++) {
-        if (bp_pthread_create_small(&tids[t], bp_k42_worker, &jobs[t]) == 0) {
+        if (bp_pthread_create_small(&tids[t], BP_X86_FN(bp_k42_worker), &jobs[t]) == 0) {
             tok[t] = true;
         } else {
-            bp_k42_worker(&jobs[t]); /* Same result, this band just runs on the caller. */
+            BP_X86_FN(bp_k42_worker)(&jobs[t]); /* Same result, this band just runs on the caller. */
         }
     }
-    bp_k42_worker(&jobs[0]);
+    BP_X86_FN(bp_k42_worker)(&jobs[0]);
     for (int t = 1; t < nt; t++) {
         if (tok[t]) pthread_join(tids[t], NULL);
     }
@@ -270,7 +300,7 @@ static bool bp_k42_paint_fill(const bp_rect_batch *rb, const bp_gstate *gs, bp_s
         return bp_rect_batch_paint_fill(rb, gs, surf);
     }
     bp_rs_ante(gs);
-    return bp_k42_run(rb, surf, gs->clip_mask, false, 0.0f,
+    return bp_k42_run(rb, surf, gs, false, 0.0f,
                       gs->fill_rgb[0], gs->fill_rgb[1], gs->fill_rgb[2], gs->fill_alpha, num_threads, depth);
 }
 
@@ -283,7 +313,11 @@ static bool bp_k42_paint_stroke(const bp_rect_batch *rb, const bp_gstate *gs, bp
     float half_w, eff_alpha;
     bp_trazo_grosor(gs, &half_w, &eff_alpha);
     if (eff_alpha <= 1e-6f) return true;
+    if (gs->aplazado) {
+        int c[4];
+        if (!bp_k42_caja_lote(rb, half_w, surf, c) || bp_ld_ante(gs, surf, depth, c, BP_LD_DURO)) return true;
+    }
     bp_rs_ante(gs);
-    return bp_k42_run(rb, surf, gs->clip_mask, true, half_w,
+    return bp_k42_run(rb, surf, gs, true, half_w,
                       gs->stroke_rgb[0], gs->stroke_rgb[1], gs->stroke_rgb[2], eff_alpha, num_threads, depth);
 }

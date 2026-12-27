@@ -130,6 +130,8 @@ COMP4_INLINE uint32x4_t q1t_muestra(const q1_tex *q, int64_t u, int64_t v, bool 
     return q1t_pesar(vld1_u8(f), vld1_u8(f + 8), fu, fv);
 }
 
+static inline int64_t bp_min64(int64_t a, int64_t b) { return a < b ? a : b; }
+
 /* Con el tamaño y la huella puestos, los límites de q1t_interior. */
 static inline void q1t_limites(q1_tex *q) {
     q->u0 = q->ru > 32768 ? q->ru : 32768;

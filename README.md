@@ -1,6 +1,6 @@
 # KriptaPDF
 
-**Versión «The Two Towers».**
+**Versión «The Return of the King».**
 
 Motor de renderizado de PDF en C11, de Kripta Studios, preparado para [PDF Arena](https://github.com/devruso-php-caca/pdf-arena).
 
@@ -20,6 +20,31 @@ Todas las aportaciones van detrás de macros `KRIPTA_*`. Se activan por platafor
 - lista de dibujo por franjas: la página se anota primero y se pinta repartida en franjas pequeñas entre los hilos, con el mismo resultado bit a bit (zoom y desplazamiento mucho más rápidos);
 - fuentes incrustadas con un lector propio de TrueType, CFF/Type 2, Type 1 y Type0/CID (sin FreeType ni stb_truetype), y una sola ruta para todo el texto;
 - más cobertura de ISO 32000: fuentes Type3, imágenes en línea, CCITTFax (Grupos 3 y 4), JBIG2 y JPEG 2000 (descodificadores propios), contenido opcional, sombreados de malla 4, 6 y 7, máscaras de imagen (`/SMask`, `/Mask`), `/Decode` en JPEG y apariencias de anotaciones (`/AP /N`).
+
+### Novedades de «The Return of the King»
+
+- dibujo entre hilos: imágenes, trazos, texto, formularios, grupos, mosaicos y lo que va dentro de un recorte se anotan y se pintan por franjas, también en las páginas con modos de fusión o anotaciones. Los topes de trabajo se gastan casi siempre como con un solo hilo; las excepciones están en los fallos conocidos;
+- ventanas: al pedir un trozo de la página, los formularios, los patrones, las imágenes y los recortes se deciden con la página entera, para que el trozo salga como en ella;
+- volver a una página: la textura de un formulario sirve también para otras páginas del documento; las imágenes que se repiten se descodifican una vez, y las letras Type 3, una vez por documento;
+- primera página: las fuentes y las imágenes se preparan en otros hilos mientras se empieza a dibujar; JPEG, JPEG 2000, JBIG2, CCITTFax, el cifrado AES y los CMap cuestan menos, y un JPEG o un JPEG 2000 grande se reparte entre los hilos;
+- varias páginas a la vez del mismo documento: cada una lleva sus propios topes de trabajo, y vaciar las cachés no suelta lo que otra está usando;
+- imágenes: las giradas o sesgadas llevan en el borde la cobertura de cada píxel, sin que asome nada entre las tiras o baldosas de una imagen partida; en las de paleta y las plantillas, cada píxel es la media de las muestras que pisa; las rayas hechas con imágenes de menos de un píxel se ven caigan donde caigan; y los perfiles ICC de RGB con tablas dan su color;
+- rellenos y trazos: donde se pisan letras de sentidos opuestos hay tinta; entre dos cuadriláteros oblicuos, opacos y seguidos que comparten un lado no asoma el fondo; y en un trazo ancho no cuentan los puntos que no se notan;
+- formularios y grupos: si el borde de un formulario va suave o a escalones ya no depende de la página en que se dibujó primero, y en los grupos que funden formularios cada muestra lee el área que cubre;
+- fuentes: las TrueType simbólicas toman la letra del código, también con `/Differences`; el japonés, el chino y el coreano sin incrustar se dibujan con la cara del sistema que tiene esas letras, también en vertical; y las TrueType que montan sus letras con instrucciones las ejecutan, con el trabajo acotado;
+- estabilidad: más trabajo y memoria en proporción a los datos en guiones, mosaicos, recortes, lecturas repetidas, árboles de páginas, flujos sin final y JPEG progresivos; un object stream cortado no se da por entero; y si falta memoria a mitad de una fuente, una tabla o una máscara, lo que queda a medias no se guarda para las páginas siguientes;
+- plataformas: Windows x86-64; en x86-64 y en arm64, las rutas se eligen al ejecutar según la CPU.
+
+### Fallos conocidos de «The Return of the King»
+
+Salvo donde se dice, solo los hemos visto en PDF fabricados para buscar fallos.
+
+- **un solo hilo y muchos formularios de colores:** con un solo hilo, un PDF con formularios anidados de muchos colores distintos puede tardar varios minutos por página, contra alrededor de un segundo en la versión anterior; en uno de los medidos, de 0,7 a 49 segundos. El tiempo crece con las veces que se repite el dibujo, y no se puede cancelar a mitad. Con cuatro hilos o más no ocurre en los que hemos probado. El número de hilos se elige con `num_threads` o con `KRET_PDF_THREADS`;
+- **miles de colores o de formularios distintos:** si un formulario se repite con miles de colores, la página es más lenta que en la versión anterior también con varios hilos: de 1-2 a 10-13 segundos en los PDF medidos. Con miles de formularios distintos en una página pasa igual: con cuatro hilos, unas cinco veces más lenta (de 2,5-2,9 a 12-14 segundos con 9.000);
+- **volver a una página:** si reúne cientos de formularios, volver a ella puede costar lo mismo que la primera vez; en la versión anterior era casi inmediato. Pasa en PDF reales: lo hemos visto en dos artículos científicos; con cuatro hilos, uno pasa de 0,01 a 0,6 segundos y el otro, de menos de 0,01 a 0,3;
+- **el orden de las páginas:** en PDF con más de 512 texturas de formularios, o con unos 250 formularios dentro de otros, una página puede salir distinta según cuáles se hayan dibujado antes. La diferencia puede verse. Es menos frecuente que en la versión anterior, pero hay algún PDF que antes salía siempre igual y ahora no;
+- **líneas finas en formularios:** en páginas con más de unos 250 formularios repetidos, los de líneas finas pueden salir más borrosos que en la versión anterior. Visto en 16 de 192 PDF fabricados para esta prueba, a 400 píxeles; en ninguno real por ahora;
+- **uno o varios hilos:** las páginas que agotan el presupuesto de trabajo de los grupos de transparencia pueden salir distintas con un hilo que con varios. Lo hemos visto en un PDF de las pruebas de PDF.js, que sale mejor con varios.
 
 ### Novedades de «The Two Towers»
 
