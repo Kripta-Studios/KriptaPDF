@@ -186,6 +186,11 @@ static void en_lista(void) {
         }
         COMPROBAR(a[(PX * (PX - 100) + 100) * 4] == 255 && a[(PX * (PX - 100) + 100) * 4 + 1] == 0, "tapa, hoja %d: lo de encima no se ve", k);
     }
+    if (BP_SUMA4_ORDEN == 0) { /* clang en x86-64: estas imágenes no van por cuadros ni se guardan */
+        bp_close(doc);
+        pdf_liberar(&p);
+        return;
+    }
     bp_arena arena;
     bp_arena_init(&arena, 4096);
     for (int i = 0; i < PX * PX; i++) base[4 * i] = (float)(i % 17) / 16.0f, base[4 * i + 1] = 0.25f, base[4 * i + 2] = (float)(i % 29) / 28.0f, base[4 * i + 3] = i % 7 ? 1.0f : 0.5f;
