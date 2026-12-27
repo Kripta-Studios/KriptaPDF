@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* Un trazo con color de patrón no pide una superficie del tamaño de la página (Kripta Studios): los contornos de un plano, rellenos de una
  * trama, son miles de trazos de unos pocos píxeles. Se cuentan los bytes que se piden al dibujar una página con 60 trazos pequeños y otra con uno.
- * Y uno grande, que se pinta por franjas, sale igual con uno y con ocho hilos. Con glibc y macOS, y sin los analizadores, que traen sus
+ * Y uno grande, que se pinta por franjas, sale igual con uno y con ocho hilos. Los guiones finos de cada trazo se cobran una vez del cupo de
+ * la página: el último de muchos sale como si estuviera solo. Con glibc y macOS, y sin los analizadores, que traen sus
  * propias reservas. */
 #if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
 #define ANALIZADOR 1
@@ -36,14 +37,14 @@ void *calloc(size_t a, size_t b) {
     return LIMPIO(a, b);
 }
 
-enum { LADO = 1200, TRAZOS = 60 };
+enum { LADO = 1200, TRAZOS = 60, GUIONES = 100 };
 static uint8_t px[LADO * LADO * 4], otra[LADO * LADO * 4];
 
 int main(void) {
     pdf p = {0};
-    pdf_arbol(&p, 3, 3, 2);
-    for (int k = 0; k < 3; k++) {
-        pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] /Contents %d 0 R /Resources << /Pattern << /P 9 0 R >> >> >>", LADO, LADO, 4 + 2 * k);
+    pdf_arbol(&p, 5, 3, 2);
+    for (int k = 0; k < 5; k++) {
+        pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] /Contents %d 0 R /Resources << /Pattern << /P 13 0 R >> >> >>", LADO, LADO, 4 + 2 * k);
         texto t = {0};
         poner(&t, "/Pattern CS /P SCN 1.7 w 1 j 1 J ");
         for (int i = 0; k < 2 && i < (k ? TRAZOS : 1); i++) {
@@ -51,6 +52,12 @@ int main(void) {
             poner(&t, "%d %d m %d %d l %d %d l S ", x, y, x + 5, y + 7, x + 9, y + 1);
         }
         if (k == 2) poner(&t, "9 w 100 90 m 1100 160 l 900 1100 200 900 150 700 c h S 3 w 60 60 m 1150 1130 l 60 1100 l S");
+        for (int i = k == 4 ? GUIONES - 1 : 0; k > 2 && i < GUIONES; i++) { /* quebradas de unos 9.500 guiones; la última, aparte */
+            poner(&t, "%s", i ? "" : "[.7 .7] 0 d .8 w 0 J ");
+            if (i == GUIONES - 1) poner(&t, "[.7 .7] 0 d .8 w 0 J ");
+            for (int j = 0; j < 12; j++) poner(&t, "%d %d %c ", j % 2 ? 1150 : 50, i == GUIONES - 1 ? 1100 + 7 * j : 20 + i * 9 + 7 * j, j ? 'l' : 'm');
+            poner(&t, "S ");
+        }
         pdf_contenido(&p, t.b);
         free(t.b);
     }
@@ -74,6 +81,13 @@ int main(void) {
     dibujar(d, 2, LADO, LADO, 1, px);
     dibujar(d, 2, LADO, LADO, 8, otra);
     COMPROBAR(memcmp(px, otra, sizeof(px)) == 0, "el trazo grande cambia con ocho hilos");
+    dibujar(d, 3, LADO, LADO, 8, px);
+    dibujar(d, 4, LADO, LADO, 8, otra);
+    const size_t franja = (size_t)LADO * 4 * 100; /* arriba, solo está el último */
+    size_t pintados = 0;
+    for (size_t i = 0; i < franja; i += 4) pintados += otra[i] != 255 || otra[i + 1] != 255;
+    COMPROBAR(pintados > 5000, "solo %zu píxeles del trazo de guiones", pintados);
+    COMPROBAR(memcmp(px, otra, franja) == 0, "el último de %d trazos de guiones no sale como solo", GUIONES);
     bp_close(d);
     pdf_liberar(&p);
     return resultado("trazo_patron_memoria");
