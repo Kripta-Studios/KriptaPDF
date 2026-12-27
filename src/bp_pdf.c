@@ -1063,6 +1063,7 @@ static bool decode_objstm(bp_doc *doc, int stm_num, int hasta, bp_objstm_slot *o
     const bool bien = decode_objstm_cobrado(doc, stm_num, hasta, out_slot);
     bp_cuenta_abrir(fuera);
     __atomic_add_fetch(&cuenta->dec_objstm, aparte.dec_pagina - antes + aparte.dec_objstm - antes, __ATOMIC_RELAXED);
+    bp_cuenta_pasar(&aparte);
     return bien;
 }
 
@@ -2844,15 +2845,24 @@ static pthread_mutex_t g_tree_build_mu = PTHREAD_MUTEX_INITIALIZER; /* protege l
 
 #include "kripta_contenido_opcional.inc" /* contenido opcional: OCG apagados y visibilidad de OCG/OCMD */
 
+/* false: el fichero proyectado ha encogido, porque otro programa lo guarda encima o lo vuelve a descargar. Leer lo que ya
+ * no está es un SIGBUS, que cierra el proceso: se mira al abrir y antes de cada llamada, que da error. Límite conocido: si
+ * encoge mientras se está dibujando, el SIGBUS llega igual. En Windows el sistema no deja acortar un fichero proyectado. */
+#ifdef _WIN32
+bool bp_fichero_entero(const bp_doc *doc) { (void)doc; return true; }
+static void bp_vista_soltar(const void *p, size_t n) { (void)n; UnmapViewOfFile(p); }
+#else
+bool bp_fichero_entero(const bp_doc *doc) {
+    struct stat st;
+    const int fd = doc->owns_mmap ? doc->fd : -1; /* de uno cifrado hay una copia entera */
+    return fd < 0 || (fstat(fd, &st) == 0 && (uint64_t)st.st_size >= (uint64_t)doc->data_len);
+}
+static void bp_vista_soltar(const void *p, size_t n) { munmap((void *)p, n); }
+#endif
+
 /* Deja de usar el fichero abierto por bp_open_file (proyección y descriptor); doc->data queda colgando. */
 static void bp_soltar_fichero(bp_doc *doc) {
-    if (doc->owns_mmap && doc->data) {
-#ifdef _WIN32
-        UnmapViewOfFile((const void *)doc->data);
-#else
-        munmap((void *)doc->data, doc->data_len);
-#endif
-    }
+    if (doc->owns_mmap && doc->data) bp_vista_soltar(doc->data, doc->data_len);
     doc->owns_mmap = false;
     if (doc->fd >= 0) {
         close(doc->fd);
@@ -3062,6 +3072,12 @@ bp_doc *bp_open_file(const char *path, char *err_buf, size_t err_cap) {
     doc->data_len = len;
     doc->owns_mmap = true;
     doc->fd = fd;
+    if (!bp_fichero_entero(doc)) {
+        bp_soltar_fichero(doc);
+        free(doc);
+        set_err(err_buf, err_cap, "Invalid or too-small file");
+        return NULL;
+    }
     return open_common(doc, err_buf, err_cap);
 }
 
@@ -5645,6 +5661,7 @@ static bool bp_caja_sin_area(const double c[4]) {
 }
 
 int bp_resolve_page(bp_doc *doc, bp_arena *arena, int page_idx, bp_page_resolved *out) {
+    if (doc && !bp_fichero_entero(doc)) return -1;
     const int r = bp_resolver_pagina(doc, arena, page_idx, out);
     if (r != 0) return r;
     bp_oc_revisar(doc, arena, out->resources);
@@ -6063,7 +6080,8 @@ typedef struct { enum { BP_CAJA, BP_MARCADORES, BP_ANOTACIONES } que; bp_doc *do
 static void *bp_consultar(void *arg) {
     bp_consulta *c = arg;
     bp_cuenta cuenta = {0}, *const fuera = bp_cuenta_abrir(&cuenta);
-    if (c->que == BP_CAJA) c->r = bp_pagina_caja(c->doc, c->num, c->salida);
+    if (c->doc && !bp_fichero_entero(c->doc)) c->r = -1;
+    else if (c->que == BP_CAJA) c->r = bp_pagina_caja(c->doc, c->num, c->salida);
     else if (c->que == BP_MARCADORES) c->r = bp_pagina_marcadores(c->doc, c->salida, c->n, c->num);
     else c->r = bp_pagina_anotaciones(c->doc, c->num, c->salida, c->n);
     bp_cuenta_abrir(fuera);

@@ -889,6 +889,7 @@ void bp_dec_cobrar(bp_doc *doc, const bp_cuenta *aparte) {
     __atomic_add_fetch(&bp_cuenta_de(doc)->dec_pagina, aparte->dec_pagina, __ATOMIC_RELAXED);
     __atomic_add_fetch(&bp_cuenta_de(doc)->dec_imagenes, aparte->dec_imagenes, __ATOMIC_RELAXED);
     __atomic_add_fetch(&bp_cuenta_de(doc)->dec_objstm, aparte->dec_objstm, __ATOMIC_RELAXED);
+    bp_cuenta_pasar(aparte);
 }
 
 /* JBIG2Decode (7.4.7; kripta_jbig2.c): la imagen de /Width x /Height del diccionario. Su trabajo se descuenta también

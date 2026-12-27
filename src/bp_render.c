@@ -11404,6 +11404,7 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
                    const bp_render_opts *opts, uint8_t *rgba_out) {
     if (!doc || !rgba_out || wpx <= 0 || hpx <= 0 || !BP_MEDIDAS_CABEN(wpx, hpx)) return -1;
     if (page_idx < 0 || page_idx >= doc->page_count) return -1;
+    if (!bp_fichero_entero(doc)) return -1;
     bp_kf_pagina(doc, wpx, hpx);
     bp_inl_pagina();
     bp_grupos_pagina(doc, wpx, hpx);

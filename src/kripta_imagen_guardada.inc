@@ -277,7 +277,7 @@ static bool bp_muestras_de(bp_doc *doc, bp_arena *arena, const bp_val *stm, cons
     bp_dec_cobrar(doc, &aparte);
     k.de_pagina = aparte.dec_pagina;
     k.de_imagenes = aparte.dec_imagenes;
-    if (vale && repetida) bp_img_guardar(doc, &k, m);
+    if (vale && repetida && !bp_cuenta_perdida(doc)) bp_img_guardar(doc, &k, m);
     return vale;
 }
 

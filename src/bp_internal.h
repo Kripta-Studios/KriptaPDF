@@ -1001,6 +1001,7 @@ void bp_oc_revisar(bp_doc *doc, bp_arena *arena, const bp_val *resources);
 static inline bool bp_oc_activo(const bp_doc *doc) { return __atomic_load_n(&doc->oc_activo, __ATOMIC_RELAXED); }
 bp_val *bp_dict_get_resolved(bp_doc *doc, bp_arena *arena, const bp_val *d, const char *key);
 int bp_resolve_page(bp_doc *doc, bp_arena *arena, int page_idx, bp_page_resolved *out);
+bool bp_fichero_entero(const bp_doc *doc);
 bool bp_read_rect(bp_doc *doc, bp_arena *arena, bp_val *arr, double out[4]);
 bool bp_read_matrix(bp_doc *doc, bp_arena *arena, bp_val *arr, bp_mat *out);
 /* malloc y calloc para superficies que se escriben enteras: en páginas grandes si se puede. */
@@ -1153,7 +1154,14 @@ static inline void bp_pintura_perdida(void) {
 static inline void bp_pintura_dudosa(void) {
     if (bp_cuenta_hilo) __atomic_store_n(&bp_cuenta_hilo->dudosa, true, __ATOMIC_RELAXED);
 }
+/* Lo que ha faltado mientras se trabajaba con una cuenta aparte, ya cerrada, también le falta a la página. */
+static inline void bp_cuenta_pasar(const bp_cuenta *aparte) {
+    if (__atomic_load_n(&aparte->sin_pila, __ATOMIC_RELAXED)) bp_pintura_perdida();
+    if (__atomic_load_n(&aparte->dudosa, __ATOMIC_RELAXED)) bp_pintura_dudosa();
+}
 static inline bp_cuenta *bp_cuenta_de(bp_doc *doc) { return bp_cuenta_hilo ? bp_cuenta_hilo : &doc->cuenta; }
+/* ¿Ha faltado algo ya en esta cuenta? Lo que se carga con ella no se guarda para otras páginas. */
+static inline bool bp_cuenta_perdida(bp_doc *doc) { return __atomic_load_n(&bp_cuenta_de(doc)->sin_pila, __ATOMIC_RELAXED); }
 /* El principio de un flujo (kripta_flujo_inicio.inc). */
 typedef struct bp_inicio bp_inicio;
 bp_inicio *bp_inicio_abrir(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, size_t minimo);

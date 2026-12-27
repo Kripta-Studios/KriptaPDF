@@ -357,6 +357,7 @@ bool bp_oc_visible(bp_doc *doc, bp_arena *arena, const bp_val *v) {
     bp_cuenta_abrir(fuera);
     __atomic_add_fetch(&cuenta->dec_capas, aparte.dec_pagina - dec, __ATOMIC_RELAXED);
     __atomic_add_fetch(&cuenta->pasos_capas, aparte.pasos_capas - pasos, __ATOMIC_RELAXED);
+    bp_cuenta_pasar(&aparte);
     return r != BP_OC_NO;
 }
 

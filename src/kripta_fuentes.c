@@ -554,6 +554,7 @@ static kf_prog *kf_prog_de(struct bp_kf_cache *c, bp_doc *doc, bp_arena *arena, 
     uint8_t *datos = kf_leer_flujo(doc, arena, stm, KF_MAX_PROG_BYTES, &n);
     if (!datos) kf_prog_mirar_memoria(p);
     kf_prog_abrir(c, p, datos, n, false, pista);
+    if (!p->fp && bp_cuenta_perdida(doc)) kf_prog_falto(p); /* el fichero ha encogido: puede que sí haya programa */
     if (p->sin_memoria) c->bytes = antes; /* se volverá a leer y a contar: kf_tope_total solo la cuenta una vez */
     return kf_prog_acabar(c, p, num > 0 ? (uint64_t)num : 0u);
 }
@@ -2399,8 +2400,9 @@ const bp_kf_fuente *bp_kf_buscar(bp_doc *doc, const bp_val *resources, const cha
                     c->cap = ncap;
                 }
             }
-            /* si faltó memoria no se apunta, y el siguiente Tf la carga otra vez; la que haya salido vale para este */
-            if (c->n < c->cap && (!entera || kf_indice_poner(&c->ent_ind, clave, c->n))) {
+            /* si faltó memoria no se apunta, y el siguiente Tf la carga otra vez; la que haya salido vale para este. Con algo sin leer no
+             * vale: la página da error */
+            if (!aparte.sin_pila && c->n < c->cap && (!entera || kf_indice_poner(&c->ent_ind, clave, c->n))) {
                 c->ent[c->n] = f; /* también NULL: «no se puede dibujar» se recuerda */
                 c->n++;
             } else {
