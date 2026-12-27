@@ -81,6 +81,13 @@ int bp_page_info(bp_doc *doc, int page_idx, bp_page_box *out);
 int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
                    const bp_render_opts *opts, uint8_t *rgba_out);
 
+/* Form fields without an appearance (no /AP /N). By default (hide = 0) the engine draws them: background, border, and the value of text
+ * and choice fields or the mark of check boxes and radio buttons. With hide != 0 it leaves the values and marks out, for programs that
+ * draw them on top of the page themselves. It never changes FreeText annotations, the captions of push buttons, or fields that do have
+ * an appearance. It applies to the pages rendered from then on; it can be called at any time, and a page being rendered meanwhile may
+ * come out either way. */
+void bp_hide_field_values(bp_doc *doc, int hide);
+
 /* Text extraction & search */
 /* One span per run of shown text (or more, if it is long), in the order of the page contents, as UTF-8. U+FFFD stands for a code whose
  * character the file does not tell. The work on one page is limited: past the limit, the rest of its text is missing. */

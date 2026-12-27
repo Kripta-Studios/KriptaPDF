@@ -322,6 +322,56 @@ static void todas_las_letras(void) {
     pdf_liberar(&o);
 }
 
+/* bp_hide_field_values: con 0 no cambia nada; con 1 salen el fondo, el borde, los rótulos, las FreeText y los campos con apariencia, y no los
+ * valores ni las marcas; y se puede cambiar con el documento abierto. La última anotación (de 220 filas para abajo) es una apariencia sin
+ * /Resources que usa un nombre de fuente que pone el motor para los valores: no se queda con la textura del otro modo. */
+static void sin_valores(void) {
+#define CAMPO(caja, resto) "<< /Type /Annot /Subtype /Widget /Rect [" caja "] /DA (/TiRo 12 Tf 0 g) " resto " >> "
+#define FONDO " /MK << /BG [0.8 1 0.8] /BC [1 0 0] >>"
+    static const char *const valores[] = {"/V (Hola)", "/V (dos)", "/AS /Si", "/AS /Si"}, *const nada[] = {"", "", "/AS /Off", "/AS /Off"};
+    pdf o = {0};
+    pdf_arbol(&o, 2, 3, 1);
+    for (int p = 0; p < 2; p++) {
+        const char *const *v = p ? nada : valores;
+        pdf_objeto(&o, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [" CAMPO("10 170 90 190", "/FT /Tx %s" FONDO) CAMPO("110 170 190 190", "/FT /Ch %s")
+                       CAMPO("10 140 30 160", "/FT /Btn %s" FONDO) CAMPO("40 140 60 160", "/FT /Btn /Ff 32768 %s")
+                       "<< /Type /Annot /Subtype /Widget /FT /Btn /Ff 65536 /Rect [110 140 190 160] /DA (/Helv 12 Tf 0 g) /MK << /CA (OK) /BG [0.8 0.8 1] >> >> "
+                       "<< /Type /Annot /Subtype /FreeText /Rect [10 100 90 130] /Contents (nota) /DA (/Cour 12 Tf 0 g) >> "
+                       CAMPO("110 100 190 130", "/FT /Tx /V (Hola) /AP << /N 5 0 R >>") CAMPO("10 10 190 90", "/FT /Tx /V (x) /AP << /N %d 0 R >>") "] >>",
+                   v[0], v[1], v[2], v[3], 6 + p);
+    }
+    pdf_flujo(&o, "0 0 1 rg 0 0 1 1 re f", 21, "/Type /XObject /Subtype /Form /BBox [0 0 1 1] /Resources << >>");
+    static const char usa[] = "1 0 0 rg 0 0 40 40 re f BT /KFt 40 Tf 0 g 50 10 Td (AB) Tj ET", solo[] = "1 0 0 rg 0 0 40 40 re f";
+    pdf_flujo(&o, usa, sizeof(usa) - 1, "/Type /XObject /Subtype /Form /BBox [0 0 180 80]");
+    pdf_flujo(&o, solo, sizeof(solo) - 1, "/Type /XObject /Subtype /Form /BBox [0 0 180 80]");
+    pdf_acabar(&o);
+    static uint8_t con[400 * 400 * 4], sin[400 * 400 * 4], limpia[400 * 400 * 4], px[400 * 400 * 4];
+    bp_doc *d = pdf_abrir(&o);
+    bp_hide_field_values(d, 7); /* encendida antes de dibujar nada */
+    dibujar(d, 0, 400, 400, 1, limpia);
+    bp_close(d);
+    d = pdf_abrir(&o);
+    dibujar(d, 0, 400, 400, 1, con);
+    dibujar(d, 1, 400, 400, 1, sin);
+    COMPROBAR(memcmp(limpia, sin, 220 * 400 * 4) == 0, "sin valores: no sale lo mismo que en unos campos vacíos");
+    int distintos = 0;
+    for (int i = 0; i < 220 * 400 * 4; i++) distintos += con[i] != sin[i];
+    COMPROBAR(distintos > 300, "sin valores: la página con ellos y la que no los tiene son casi iguales (%d)", distintos);
+    for (int hilos = 1; hilos <= 8; hilos += 7) {
+        for (int vez = 0; vez < 3; vez++) {
+            bp_hide_field_values(d, 1);
+            dibujar(d, 0, 400, 400, hilos, px);
+            COMPROBAR(memcmp(px, limpia, sizeof(px)) == 0, "sin valores, vez %d, %d hilos: no sale lo mismo que en un documento recién abierto", vez, hilos);
+            bp_hide_field_values(d, 0);
+            dibujar(d, 0, 400, 400, hilos, px);
+            COMPROBAR(memcmp(px, con, sizeof(px)) == 0, "con valores otra vez, vez %d, %d hilos: no sale lo mismo que al principio", vez, hilos);
+        }
+    }
+    bp_close(d);
+    bp_hide_field_values(NULL, 1);
+    pdf_liberar(&o);
+}
+
 int main(void) {
     const int n = (int)(sizeof(casos) / sizeof(casos[0]));
     pdf o = {0};
@@ -366,6 +416,7 @@ int main(void) {
     bp_close(d);
     pdf_liberar(&o);
     todas_las_letras();
+    sin_valores();
     hostiles();
     listas_largas();
     opciones_repetidas();

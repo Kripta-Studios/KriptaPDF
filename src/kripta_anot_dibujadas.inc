@@ -26,6 +26,7 @@ typedef struct bp_anot_texto {
     bool agotado;
     struct bp_campo_listas *listas; /* lo apuntado de las /Opt de la página (kripta_anot_campos.inc), o NULL */
     size_t comparado; /* bytes de sus valores ya comparados */
+    bool sin_valores, callado; /* no se escriben los valores de los campos, y alguno se ha dejado sin escribir */
 } bp_anot_texto;
 
 static __attribute__((format(printf, 2, 3))) void bp_anot_poner(bp_anot_texto *t, const char *fmt, ...) {

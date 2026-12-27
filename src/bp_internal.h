@@ -764,6 +764,7 @@ struct bp_doc {
     struct bp_jb2_glob *jb2;   /* los /JBIG2Globals ya descodificados (bp_jbig2), bajo cache_mu; NULL si no hay */
 
     char *font_dir;            /* carpeta de fuentes del sistema pedida en bp_render_opts; NULL = la de siempre */
+    int sin_valores;           /* bp_hide_field_values, con __atomic */
     int num_threads;
     size_t mem_budget_bytes;   /* Effective RAM budget (cgroup memory.max or host MemTotal) */
 

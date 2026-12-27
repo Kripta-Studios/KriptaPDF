@@ -3119,6 +3119,10 @@ void bp_lienzo_dejar(bp_doc *doc, const bp_lienzo *l) {
     free(p);
 }
 
+void bp_hide_field_values(bp_doc *doc, int hide) {
+    if (doc) __atomic_store_n(&doc->sin_valores, hide != 0, __ATOMIC_RELAXED);
+}
+
 void bp_trim_caches(bp_doc *doc) {
     if (!doc) return;
     bp_img_vaciar(doc);

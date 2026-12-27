@@ -57,7 +57,7 @@ static uint8_t *bp_anot_preparar(bp_doc *doc, bp_arena *arena, const bp_page_res
     if (n > BP_ANOT_MAX) n = BP_ANOT_MAX;
 
     bp_dict_kv *xkv = NULL, *ekv = NULL;
-    bp_anot_texto t = {.arena = arena};
+    bp_anot_texto t = {.arena = arena, .sin_valores = __atomic_load_n(&doc->sin_valores, __ATOMIC_RELAXED) != 0};
     int nx = 0, ne = 0;
     unsigned fuentes = 0; /* las de los campos sin apariencia */
     for (int i = 0; i < n; i++) {
@@ -223,7 +223,7 @@ static uint8_t *bp_anot_preparar(bp_doc *doc, bp_arena *arena, const bp_page_res
     rd->u.dict.kvs = rkv;
     rd->u.dict.len = nr;
     rd->u.dict.cap = np + 3;
-    rd->u.dict.obj_num = -page->page_obj_num; /* no son los de la página */
+    rd->u.dict.obj_num = t.callado ? 0 : -page->page_obj_num; /* no son los de la página; ni, sin los valores, los mismos que con ellos */
     *res_out = rd;
     *len_out = t.n;
     return (uint8_t *)t.b;

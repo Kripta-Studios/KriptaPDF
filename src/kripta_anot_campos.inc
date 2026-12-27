@@ -563,6 +563,10 @@ static bool bp_anot_campo(bp_doc *doc, bp_anot_texto *t, const bp_val *an, const
             if (txt[i] == '\n' || txt[i] == '\r') txt[i] = ' ';
         while (n > 0 && txt[n - 1] == ' ') n--;
     }
+    if (n > 0 && t->sin_valores && !libre && !pulsador) { /* bp_hide_field_values */
+        t->callado = true;
+        return algo;
+    }
     if (n == 0) return algo;
 
     double girada[4];
