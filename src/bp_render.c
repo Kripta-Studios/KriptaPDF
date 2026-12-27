@@ -2255,6 +2255,7 @@ static void bp_render_form_xobject(bp_doc *doc, bp_arena *arena, const bp_val *f
             bp_her_do = &uno;
             bp_render_form_xobject_ex(doc, arena, form_stm, parent_res, ctm, smask_lum, clip_mask,
                                        (objetos & 1) ? q->gs->stroke_alpha : alpha, bm, surf, num_threads, depth, true);
+            if (clip_mask) clip_mask = q->gs->clip_mask; /* componer una capa puede rehacerla y soltar la de antes (bp_form_clip_de) */
             objetos >>= 1;
         }
     } else {
