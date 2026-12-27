@@ -205,7 +205,7 @@ COMP4_INLINE bool q1t_vacio(const q1_tex *q, int64_t u, int64_t v, int64_t du, i
 #endif
 
 static bool q1_tex_fila(bp_surface *dst, const bp_surface *src, bp_mat m, const float *smask_lum, float alpha,
-                        bp_blend_mode bm, int py, int rx0, int rx1, bp_reduccion red) {
+                        bp_blend_mode bm, int py, int rx0, int rx1, bp_reduccion red, const int *solo) {
     if (src->rgba || !src->rgba8_direct || !src->premul) return false;
     if (src->w > (1 << 15) || src->h > (1 << 15)) return false;
     q1_tex q = {.t = src->rgba8_direct, .w = src->w, .h = src->h};
@@ -237,6 +237,15 @@ static bool q1_tex_fila(bp_surface *dst, const bp_surface *src, bp_mat m, const 
             if (!(fabs(u0) < 4.0e15 && fabs(v0) < 4.0e15)) return false;
             u[k] = llrint(u0);
             v[k] = llrint(v0);
+        }
+    }
+    if (solo) { /* de cuatro en cuatro desde rx0, y las coordenadas son enteras: las mismas muestras que sin él */
+        const int salto = solo[0] > rx0 ? (solo[0] - rx0) & ~3 : 0;
+        if (solo[2] < rx1) rx1 = rx0 + ((solo[2] - rx0 + 3) & ~3) < rx1 ? rx0 + ((solo[2] - rx0 + 3) & ~3) : rx1;
+        rx0 += salto;
+        for (int k = 0; k < nt; k++) {
+            u[k] += salto * du;
+            v[k] += salto * dv;
         }
     }
     const float *lum = smask_lum ? smask_lum + (size_t)py * (size_t)dst->w : NULL;
@@ -289,7 +298,7 @@ static bool q1_tex_fila(bp_surface *dst, const bp_surface *src, bp_mat m, const 
     return true;
 }
 BP_X86_VERSION(bool, q1_tex_fila, (bp_surface *dst, const bp_surface *src, bp_mat m, const float *smask_lum, float alpha,
-                                   bp_blend_mode bm, int py, int rx0, int rx1, bp_reduccion red),
-               (dst, src, m, smask_lum, alpha, bm, py, rx0, rx1, red))
+                                   bp_blend_mode bm, int py, int rx0, int rx1, bp_reduccion red, const int *solo),
+               (dst, src, m, smask_lum, alpha, bm, py, rx0, rx1, red, solo))
 
 #endif

@@ -1261,6 +1261,8 @@ typedef struct bp_fj_op {
     int x0, y0, x1, y1; /* píxeles a los que llega (bp_fj_op_caja) */
     struct bp_fj_sobre *sobre; /* en lugar de tex: el contenido de un formulario, sobremuestreado, o NULL */
     int aplazada; /* si no es 0, los píxeles de tex son los de aplazadas[aplazada - 1] y aún no están */
+    bool poco;    /* tex es transparente fuera de una caja (bp_pintado): y0, y1 son sus filas, y px0, px1, sus columnas */
+    int px0, px1;
 } bp_fj_op;
 typedef struct bp_fj_lum {
     void *token;
@@ -1327,13 +1329,13 @@ static bool bp_fj_sin_pixeles(const bp_surface *surf, bool grabable) {
 }
 static void bp_fj_grabar(bp_doc *doc, bp_fj_rec *R, int cw, int ch, float *temp_f32, bool is_premul,
                          uint8_t *cached_u8, bool owns_u8, int aplazada, bool is_identity, bp_mat src_to_dst,
-                         const float *eff_lum, float alpha, bp_blend_mode bm);
+                         const float *eff_lum, float alpha, bp_blend_mode bm, const int *solo);
 static float *bp_fj_mascara(bp_doc *doc, bp_arena *arena, bp_func_cache *fc, bp_fj_rec *R,
                             const bp_val *smask_dict, const bp_val *g_stm, const bp_val *parent_res,
                             bp_mat smask_ctm, const uint8_t *clip_mask, int nb, bool is_alpha, bool has_bc,
                             const float bc_rgb[3], const bp_surface *surf, int num_threads, int depth);
 static uint8_t *bp_fj_franjas(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, const bp_val *form_res,
-                              bp_mat f_base, int cw, int ch, float muestras, int num_threads, int depth);
+                              bp_mat f_base, int cw, int ch, float muestras, int num_threads, int depth, int pintada[4], bool *poco);
 static bool bp_fj_compone(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, const bp_val *form_res);
 static bool bp_fj_sobremuestrear(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, const bp_val *form_res,
                                  bp_mat form_ctm, const double caja[4], const int px[4], bool no_aislado, int num_threads,
@@ -1670,6 +1672,32 @@ static bool bp_ld_suelto_cerrar(struct bp_bg1_lienzo *c, bp_surface *dst, int x0
                                 const uint8_t *clip, float alpha, bp_blend_mode bm, int num_threads);
 static void bp_ld_suelto_liberar(struct bp_bg1_lienzo *c);
 
+/* Lo que se pinta en la textura en curso de este hilo, rgba (kripta_formulario_pintado.inc). */
+typedef struct bp_pintado {
+    const float *rgba;
+    int caja[4];
+    int vistos; /* los Do de formulario de su contenido que han llegado a ella */
+    int nivel;  /* la profundidad de su contenido: los de dentro de otro formulario o de un patrón no cuentan */
+    bool todo;  /* no se sabe: puede ser toda */
+} bp_pintado;
+static _Thread_local bp_pintado *bp_pintado_tls;
+static bool bp_pintado_leer(bp_doc *doc, bp_arena *arena, const bp_val *res, const uint8_t *d, size_t n, bp_mat base, int w, int h,
+                            int caja[4], int *formularios);
+
+static bp_pintado *bp_pintado_en(const bp_surface *surf) {
+    return bp_pintado_tls && bp_pintado_tls->rgba == surf->rgba ? bp_pintado_tls : NULL;
+}
+
+/* Un formulario compuesto en ella solo ha tocado c; todo, lo que se sabía antes de él. */
+static void bp_pintado_sumar(bp_pintado *p, bool todo, const int c[4]) {
+    p->todo = todo;
+    if (c[0] >= c[2] || c[1] >= c[3]) return;
+    if (c[0] < p->caja[0]) p->caja[0] = c[0];
+    if (c[1] < p->caja[1]) p->caja[1] = c[1];
+    if (c[2] > p->caja[2]) p->caja[2] = c[2];
+    if (c[3] > p->caja[3]) p->caja[3] = c[3];
+}
+
 static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val *form_stm,
                                       const bp_val *parent_res, bp_mat ctm,
                                       const float *smask_lum, const uint8_t *clip_mask,
@@ -1679,6 +1707,7 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
     const bp_her_quien *quien = bp_her_do;
     bp_her_do = NULL;
     const bool hoja = quien && quien->hoja && !quien->capa && allow_cache && !bp_form_de_varias;
+    bp_pintado *const en = bp_pintado_en(surf);
     if (!form_stm || form_stm->type != BP_VAL_STREAM || depth >= 48) return;
     bp_val *fdict = form_stm->u.stream.dict;
 
@@ -1722,6 +1751,8 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
         sy1 < -1.0 || sy0 > (double)surf->h + 1.0) {
         return;
     }
+    const bool en_todo = en && en->todo;
+    if (en) en->todo = true; /* si no acaba componiendo su textura */
     int entera[4]; /* desde aquí, lo que se decide por el tamaño de la superficie, con el de la página */
     const bool ventana = bp_vt_entera(surf, entera);
     const int ent_w = entera[2], ent_h = entera[3];
@@ -2042,6 +2073,8 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
     float *temp_f32 = NULL;
     bool owns_u8 = false;
     bool is_premul = true;
+    int pintada[4] = {0, 0, cw, ch};
+    bool poco = false; /* la textura, transparente fuera de pintada */
 
     int aplazada = 0; /* no 0: la textura se dibuja al acabar de grabar (bp_fj_resolver) */
 #if defined(KRIPTA_FIJO_FRANJAS)
@@ -2057,7 +2090,7 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
         const bp_hc_estado sin_franjas = bp_hc_ahora();
         bp_her_semilla = her;
         uint8_t *fj_u8 = bp_fj_franjas(doc, arena, form_stm, form_res, fj_base, cw, ch, muestras,
-                                       num_threads, depth + 1);
+                                       num_threads, depth + 1, pintada, &poco);
         bp_her_semilla = NULL;
         if (!fj_u8) {
             bp_hc_volver(&sin_franjas);
@@ -2077,7 +2110,7 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
     if (!cached_u8 && !aplazada) {
         size_t fpx = (size_t)cw * (size_t)ch;
         if (her && her->cobrar) bp_her_cobrar(BP_HER_COSTE(0, fpx));
-        float *frgba = (float *)bp_calloc_grande(fpx * 4u, sizeof(float));
+        float *frgba = bp_ceros_tomar(fpx * 4u);
         if (!frgba) {
             if (abierta) cierre = bp_hc_cerrar(recursos);
             bp_hc_tirar(&cierre);
@@ -2092,6 +2125,7 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
             0.0, -(double)ch / bh,
             -region[0] * (double)cw / bw, region[3] * (double)ch / bh
         };
+        bp_pintado aqui = {frgba, {0, 0, cw, ch}, 0, depth + 1, true}, *const fuera_de = bp_pintado_tls;
         bp_rs_memoria bordes = {.en_sitio = con_bordes};
         int sin_bordes = con_bordes;
         size_t flen = 0;
@@ -2103,11 +2137,17 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
                 !bp_capas_dibujar(doc, arena, fdata, flen, form_res, f_base, her, bp_her_usa_pagina(doc, arena, form_stm) >> 16,
                                   &fsurf, num_threads, depth + 1)) {
                 const bool abre = bp_fb_abrir();
+                int dentro = 0;
+                aqui.todo = her || bp_tex_con_piramide(cw, ch) ||
+                            !bp_pintado_leer(doc, arena, form_res, fdata, flen, f_base, cw, ch, aqui.caja, &dentro);
+                bp_pintado_tls = &aqui;
                 bp_her_semilla = her;
                 bp_rs_prestada = &bordes;
                 bp_exec_content_stream(doc, arena, fdata, flen, form_res,
                                        f_base, &fsurf, num_threads, depth + 1);
                 bp_rs_prestada = NULL;
+                bp_pintado_tls = fuera_de;
+                if (aqui.vistos != dentro) aqui.todo = true;
                 if (abre) bp_fb_cerrar(doc);
                 sin_bordes = bordes.imagen || bordes.fuera != 0 ? 0 : bordes.n == 0 ? 1 : bp_form_alto + 1 > BP_FORM_ALTO ? 2 : 0;
             }
@@ -2140,11 +2180,14 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
         size_t u8_bytes = fpx * 4u;
         bool will_try_cache = (allow_cache && num_cache > 0 && u8_bytes <= BP_FORM_CACHE_MAX_ENTRY_BYTES);
         if (will_try_cache) {
-            uint8_t *u8 = (uint8_t *)malloc(bp_tex_bytes(cw, ch));
+            uint8_t *u8 = (uint8_t *)(aqui.todo ? malloc(bp_tex_bytes(cw, ch)) : calloc(bp_tex_bytes(cw, ch), 1));
             if (u8) {
 #if defined(KRIPTA_P6_FM)
                 bp_p6_arg pa = {NULL, frgba, NULL, u8, NULL};
-                bp_p6_mapa(BP_X86_FN(bp_p6_k_u8), &pa, fpx, num_threads);
+                if (aqui.todo) bp_p6_mapa(BP_X86_FN(bp_p6_k_u8), &pa, fpx, num_threads);
+                else bp_p6_mapa_caja(BP_X86_FN(bp_p6_k_u8), &pa, fpx, cw, aqui.caja, num_threads);
+                memcpy(pintada, aqui.caja, sizeof(pintada));
+                poco = !aqui.todo;
 #else
                 for (size_t i = 0; i < fpx; i++) {
                     float a = bp_clampf(frgba[i * 4u + 3u], 0.0f, 1.0f);
@@ -2157,7 +2200,8 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
                     u8[i * 4u + 3u] = (uint8_t)(a  * 255.0f + 0.5f);
                 }
 #endif
-                free(frgba);
+                if (aqui.todo) free(frgba);
+                else bp_ceros_dejar(frgba, cw, ch, aqui.caja[0] < aqui.caja[2] ? aqui.caja : (const int[4]){0, 0, 0, 0});
                 if (bp_tex_con_piramide(cw, ch)) bp_tex_piramide(u8, cw, ch);
                 owns_u8 = con_bordes && bordes.fuera != 0; /* solo vale con estos recortes y en este sitio */
                 cached_u8 = owns_u8 ? u8 : bp_form_guardar(doc, &falta, ahora != NULL, num_cache, recursos, cw, ch, muestras, region, clave,
@@ -2190,16 +2234,28 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
     if (hecha) bp_form_alto++;
     bp_form_subir_alto(alto);
 
+    int solo[4] = {0, 0, surf->w, surf->h};
+    if (is_identity && (cw != surf->w || ch != surf->h)) poco = false;
+    if (poco && is_identity) memcpy(solo, pintada, sizeof(solo));
+    else if (poco && pintada[0] < pintada[2]) bp_textura_caja(src_to_dst, pintada, surf->w, surf->h, solo);
+    else if (poco) solo[2] = 0;
 #if defined(KRIPTA_FIJO_FRANJAS)
     if (BP_FJ_GRABA(depth)) { /* FRANJAS: se graba la composición (y se queda la textura) */
         bp_fj_grabar(doc, bp_fj_r, cw, ch, temp_f32, is_premul, cached_u8, owns_u8, aplazada, is_identity, src_to_dst,
-                     eff_lum, alpha, bm);
+                     eff_lum, alpha, bm, poco ? solo : NULL);
         free(combined_lum);
         return;
     }
 #endif
     if (cached_u8 && !owns_u8) bp_cupo.trabajo = trabajo_antes; /* se queda guardada */
     bp_surface cached_surf = {cw, ch, temp_f32, is_premul, cached_u8, 0.0f};
+    if (en) bp_pintado_sumar(en, en_todo || !poco, solo);
+    if (poco && (solo[0] >= solo[2] || solo[1] >= solo[3])) { /* no se ve */
+        if (owns_u8) free(cached_u8);
+        else bp_form_cache_soltar(doc, cached_u8);
+        free(combined_lum);
+        return;
+    }
     if (clip_mask) {
         /* bp_composite_surface_affine solo recorre la caja de las esquinas transformadas con un píxel de
          * margen; aquí, con tres, por si su redondeo difiere del de este cálculo. */
@@ -2214,13 +2270,16 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
             if (lx1 > surf->w) lx1 = surf->w;
             if (ly1 > surf->h) ly1 = surf->h;
         }
+        if (solo[1] > ly0) ly0 = solo[1];
+        if (solo[3] < ly1) ly1 = solo[3];
         combined_lum = bp_form_lum_caja(smask_lum, clip_mask, surf->w, surf->h, lx0, ly0, lx1, ly1, num_threads);
         if (combined_lum) eff_lum = combined_lum;
     }
     if (is_identity) {
-        bp_composite_surface(surf, &cached_surf, eff_lum, alpha, bm, num_threads);
+        if (poco) bp_composite_surface_caja(surf, &cached_surf, solo, eff_lum, alpha, bm, num_threads);
+        else bp_composite_surface(surf, &cached_surf, eff_lum, alpha, bm, num_threads);
     } else {
-        bp_composite_surface_affine(surf, &cached_surf, src_to_dst, eff_lum, alpha, bm, num_threads);
+        bp_composite_surface_affine(surf, &cached_surf, src_to_dst, eff_lum, alpha, bm, poco ? solo : NULL, num_threads);
     }
 
     if (owns_u8) free(cached_u8);
@@ -2282,6 +2341,8 @@ static bool bp_form_por_objetos(bp_doc *doc, bp_arena *arena, const bp_val *form
     bp_her_cobrar(BP_HER_COSTE(0, fmax(zona[2] - zona[0], 0.0) * fmax(zona[3] - zona[1], 0.0)) - 4.5e4); /* sin textura */
     sitio.cobra = true;
     sitio.lote = sitio.en_pagina && bp_sitio_pesa_pagina(doc, arena, form_stm);
+    bp_pintado *const en = bp_pintado_en(surf);
+    if (en) en->todo = true; /* pinta en ella sin pasar por su textura */
     bp_sitio_ejecutar(doc, arena, &form_stm, 1, form_stm->u.stream.data_len, &sitio, surf, num_threads, depth + 1);
     return true;
 }
@@ -2291,6 +2352,8 @@ static void bp_render_form_xobject(bp_doc *doc, bp_arena *arena, const bp_val *f
                                    const float *smask_lum, const uint8_t *clip_mask,
                                    float alpha, bp_blend_mode bm,
                                    bp_surface *surf, int num_threads, int depth) {
+    bp_pintado *const en = bp_pintado_en(surf);
+    if (en && depth == en->nivel) en->vistos++;
     /* Sin /Group cada objeto hereda la opacidad, la máscara y el modo de fusión del Do. */
     const bp_her_quien *q = bp_her_do;
     unsigned objetos = 0;
@@ -5102,6 +5165,7 @@ static bp_mascara_imagen bp_pintar_imagen(bp_doc *doc, bp_arena *arena, bp_func_
 
 #include "kripta_imagen_inline.inc" /* imágenes en línea BI/ID/EI */
 #include "kripta_herencia.inc" /* lo que un formulario hereda de quien lo pinta */
+#include "kripta_formulario_pintado.inc"
 
 /* Contenido opcional (kripta_contenido_opcional.inc): con algún OCG apagado en el documento, BMC/BDC/EMC llevan la
  * cuenta del contenido marcado de este intérprete (bp_mc, por hilo; cada intérprete guarda y repone la del que lo

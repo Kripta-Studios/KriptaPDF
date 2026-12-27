@@ -8,7 +8,7 @@
  * Con A70 el grupo de la página queda vacío y todas salen de malloc: lo encolado puede leer una máscara después de su
  * Q, y A70 las libera cuando ya nadie la lee. */
 
-enum { BP_MASCARAS_MAX = 8 };
+enum { BP_MASCARAS_MAX = 8, BP_CEROS_MAX = 2 };
 
 /* Las de los recortes sobre la superficie entera se quedan hechas hasta que hace falta su sitio: muchos programas ponen antes de cada
  * palabra el mismo rectángulo, el de la celda o el de la caja de texto. */
@@ -37,6 +37,8 @@ typedef struct bp_mascaras {
     bp_mascara m[BP_MASCARAS_MAX];
     bp_mascara_fija fijas[BP_FIJAS_MAX];
     uint64_t uso;
+    float *ceros[BP_CEROS_MAX]; /* superficies float enteras a 0, de n_ceros números cada una */
+    size_t n_ceros[BP_CEROS_MAX];
     int hilos; /* para estrenar una de fijas; 0: solo quien llama */
 } bp_mascaras;
 
@@ -52,12 +54,40 @@ static void bp_mascaras_iniciar(bp_mascaras *g, const bp_surface *surf) {
 static void bp_mascaras_liberar(bp_mascaras *g) {
     for (int i = 0; i < BP_MASCARAS_MAX; i++) free(g->m[i].px);
     for (int i = 0; i < BP_FIJAS_MAX; i++) free(g->fijas[i].m.px);
+    for (int i = 0; i < BP_CEROS_MAX; i++) free(g->ceros[i]);
     memset(g, 0, sizeof(*g));
 }
 
 /* ¿Hay grupo en este hilo para una superficie de w x h? */
 static inline bool bp_mascaras_sirven(int w, int h) {
     return bp_mascaras_tls && bp_mascaras_tls->w == w && bp_mascaras_tls->h == h;
+}
+
+/* n números a 0: una de las superficies del grupo del hilo, o memoria nueva. Se suelta con bp_ceros_dejar o con free. */
+static float *bp_ceros_tomar(size_t n) {
+    bp_mascaras *g = bp_mascaras_tls;
+    for (int i = 0; g && i < BP_CEROS_MAX; i++) {
+        float *const p = g->ceros[i];
+        if (!p || g->n_ceros[i] != n) continue;
+        g->ceros[i] = NULL;
+        return p;
+    }
+    return (float *)bp_calloc_grande(n, sizeof(float));
+}
+
+/* p, de w x h píxeles y a 0 fuera de caja: se queda en el grupo, otra vez a 0, si es de las que compensa y cabe. */
+static void bp_ceros_dejar(float *p, int w, int h, const int caja[4]) {
+    const size_t n = (size_t)w * (size_t)h * 4u;
+    bp_mascaras *g = n >= 1u << 18 && (size_t)(caja[2] - caja[0]) * (size_t)(caja[3] - caja[1]) <= n / 16u ? bp_mascaras_tls : NULL;
+    for (int i = 0; g && i < BP_CEROS_MAX; i++) {
+        if (g->ceros[i]) continue;
+        for (int y = caja[1]; y < caja[3]; y++)
+            memset(p + ((size_t)y * (size_t)w + (size_t)caja[0]) * 4u, 0, (size_t)(caja[2] - caja[0]) * 4u * sizeof(float));
+        g->ceros[i] = p;
+        g->n_ceros[i] = n;
+        return;
+    }
+    free(p);
 }
 
 /* Una máscara del grupo del hilo (bp_mascaras_sirven) entera a 0, en la que quien llama solo escribirá dentro de caja;

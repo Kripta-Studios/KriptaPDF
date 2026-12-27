@@ -97,7 +97,7 @@ static size_t bp_fj_rec_propias(const bp_fj_rec *R) {
 /* Desde bp_render_form_xobject_ex, en lugar de componer (hijo directo del contenido que se graba). */
 static void bp_fj_grabar(bp_doc *doc, bp_fj_rec *R, int cw, int ch, float *temp_f32, bool is_premul,
                          uint8_t *cached_u8, bool owns_u8, int aplazada, bool is_identity, bp_mat src_to_dst,
-                         const float *eff_lum, float alpha, bp_blend_mode bm) {
+                         const float *eff_lum, float alpha, bp_blend_mode bm, const int *solo) {
     bp_fj_op o;
     memset(&o, 0, sizeof(o));
     o.tex = (bp_surface){cw, ch, temp_f32, is_premul, cached_u8, 0.0f};
@@ -109,6 +109,14 @@ static void bp_fj_grabar(bp_doc *doc, bp_fj_rec *R, int cw, int ch, float *temp_
     o.alpha = alpha;
     o.bm = bm;
     bp_fj_op_caja(&o);
+    if (solo) { /* fuera de esa caja la textura no pinta */
+        const bool nada = solo[0] >= solo[2];
+        o.poco = true;
+        o.px0 = solo[0];
+        o.px1 = solo[2];
+        o.y0 = nada ? 0 : solo[1] > o.y0 ? solo[1] : o.y0;
+        o.y1 = nada ? 0 : solo[3] < o.y1 ? solo[3] : o.y1;
+    }
     bp_fj_op_meter(doc, R, o, eff_lum);
 }
 
@@ -345,6 +353,8 @@ typedef struct bp_fj_tub {
     const float *lum;
     int tareas;          /* siguiente tesela (atómico) */
     uint8_t *u8;         /* textura: la cuantización de la caché */
+    int f0, f1;          /* con u8, las filas que pinta R; las demás son transparentes */
+    bool a_cero;         /* u8 ya está a 0 */
     /* página (u8 == NULL): las filas empiezan con el fondo y acaban en bp_conv_worker sobre la salida */
     float bg[4];
     uint8_t *salida;
@@ -546,6 +556,10 @@ static void *bp_fj_tarea(void *arg) {
             continue;
         }
         size_t i0 = (size_t)y0 * cw, i1 = (size_t)y1 * cw, n = i1 - i0;
+        if (tb->u8 && (y1 <= tb->f0 || y0 >= tb->f1)) {
+            if (!tb->a_cero) memset(tb->u8 + i0 * 4u, 0, n * 4u);
+            continue;
+        }
         if (tb->u8) {
             memset(ft, 0, n * 16u); /* el calloc de frgba de K0 */
         } else {
@@ -849,7 +863,7 @@ static void bp_fj_resolver(bp_doc *doc, bp_fj_rec *R, int num_threads) {
 
 /* Textura u8 premultiplicada (la que K0 metería en la caché) o NULL para seguir por K0. */
 static uint8_t *bp_fj_franjas(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, const bp_val *form_res,
-                              bp_mat f_base, int cw, int ch, float muestras, int num_threads, int depth) {
+                              bp_mat f_base, int cw, int ch, float muestras, int num_threads, int depth, int pintada[4], bool *poco) {
     size_t flen = 0;
     uint8_t *fdata = bp_her_contenido(doc, arena, form_stm, &flen);
     if (!fdata || flen == 0 || !bp_fj_solo_ops(doc, arena, fdata, flen, form_res, false)) {
@@ -882,7 +896,19 @@ static uint8_t *bp_fj_franjas(bp_doc *doc, bp_arena *arena, const bp_val *form_s
     __atomic_sub_fetch(&bp_fj_activos, 1, __ATOMIC_RELAXED);
     bp_fj_resolver(doc, &R, num_threads);
     free(fdata);
-    uint8_t *u8 = R.ok ? (uint8_t *)malloc(bp_tex_bytes(cw, ch)) : NULL;
+    /* Lo que puede no ser transparente: la caja de lo que pinta cada uno, si se sabe de todos. */
+    int caja[4] = {cw, ch, 0, 0};
+    bool sabe = !bp_tex_con_piramide(cw, ch);
+    for (int k = 0; k < R.nops && sabe; k++) {
+        const bp_fj_op *o = &R.ops[k];
+        sabe = o->poco;
+        if (o->y0 >= o->y1 || o->px0 >= o->px1) continue;
+        caja[0] = o->px0 < caja[0] ? o->px0 : caja[0];
+        caja[1] = o->y0 < caja[1] ? o->y0 : caja[1];
+        caja[2] = o->px1 > caja[2] ? o->px1 : caja[2];
+        caja[3] = o->y1 > caja[3] ? o->y1 : caja[3];
+    }
+    uint8_t *u8 = !R.ok ? NULL : (uint8_t *)(sabe ? calloc(bp_tex_bytes(cw, ch), 1) : malloc(bp_tex_bytes(cw, ch)));
     if (u8) {
         bp_fj_tub tb;
         memset(&tb, 0, sizeof(tb));
@@ -890,10 +916,16 @@ static uint8_t *bp_fj_franjas(bp_doc *doc, bp_arena *arena, const bp_val *form_s
         tb.cw = cw;
         tb.ch = ch;
         tb.u8 = u8;
+        tb.a_cero = sabe;
+        tb.f0 = sabe ? caja[1] : 0;
+        tb.f1 = sabe ? caja[3] : ch;
         tb.muestras = muestras;
+        *poco = sabe;
+        memcpy(pintada, caja, sizeof(caja));
         if (!bp_fj_tubo(&tb, num_threads)) {
             free(u8);
             u8 = NULL;
+            *poco = false;
         } else if (bp_tex_con_piramide(cw, ch)) {
             bp_tex_piramide(u8, cw, ch);
         }

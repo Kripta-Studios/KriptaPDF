@@ -1197,6 +1197,7 @@ typedef struct comp_affine_task {
     float alpha;
     bp_blend_mode bm;
     int x0, x1, y0, y1;
+    const int *solo; /* las únicas columnas en las que src puede no ser transparente, o NULL */
 } comp_affine_task;
 
 static inline void fetch_premul_tap(const bp_surface *src, int x, int y, float out[4]) {
@@ -1628,7 +1629,7 @@ static void *comp_affine_worker(void *arg) {
         for (int py = t->y0; py < t->y1; py++) {
             int rx0, rx1;
             if (!comp_affine_rango(m, src->w, src->h, py, t->x0, t->x1, q.nx * q.ny == 1, &rx0, &rx1) ||
-                BP_X86_FN(q1_tex_fila)(dst, src, m, smask, alpha, bm, py, rx0, rx1, q)) {
+                BP_X86_FN(q1_tex_fila)(dst, src, m, smask, alpha, bm, py, rx0, rx1, q, t->solo)) {
                 continue;
             }
             comp_affine_fila_reducida(dst, src, m, smask, alpha, bm, py, t->x0, t->x1, q);
@@ -1683,9 +1684,32 @@ static void bp_p_comp_aff_trozo(void *ctx, int k) {
 }
 #endif
 
-void bp_composite_surface_affine(bp_surface *dst, const bp_surface *src,
-                                 bp_mat src_to_dst, const float *smask_lum,
-                                 float alpha, bp_blend_mode bm, int num_threads) {
+void bp_textura_caja(bp_mat src_to_dst, const int caja[4], int w, int h, int d[4]) {
+    d[0] = d[1] = 0;
+    d[2] = w;
+    d[3] = h;
+    bp_mat inv;
+    if (!bp_mat_invert(src_to_dst, &inv)) return;
+    /* Lo más lejos que lee un píxel: su huella y el vecino de la muestra bilineal. */
+    const double mu = 2.0 + 2.0 * (fabs(inv.a) + fabs(inv.c)), mv = 2.0 + 2.0 * (fabs(inv.b) + fabs(inv.d));
+    double x0 = 1e300, y0 = 1e300, x1 = -1e300, y1 = -1e300;
+    for (int i = 0; i < 4; i++) {
+        double x, y;
+        bp_mat_apply(src_to_dst, i & 1 ? caja[2] + mu : caja[0] - mu, i & 2 ? caja[3] + mv : caja[1] - mv, &x, &y);
+        x0 = fmin(x0, x);
+        y0 = fmin(y0, y);
+        x1 = fmax(x1, x);
+        y1 = fmax(y1, y);
+    }
+    if (!(x0 > -1e9 && y0 > -1e9 && x1 < 1e9 && y1 < 1e9)) return;
+    d[0] = (int)bp_clampd(floor(x0) - 2.0, 0.0, w);
+    d[1] = (int)bp_clampd(floor(y0) - 2.0, 0.0, h);
+    d[2] = (int)bp_clampd(ceil(x1) + 2.0, 0.0, w);
+    d[3] = (int)bp_clampd(ceil(y1) + 2.0, 0.0, h);
+}
+
+void bp_composite_surface_affine(bp_surface *dst, const bp_surface *src, bp_mat src_to_dst, const float *smask_lum,
+                                 float alpha, bp_blend_mode bm, const int solo[4], int num_threads) {
     if (!dst || !src || !dst->rgba || (!src->rgba && !src->rgba8_direct) ||
         src->w <= 0 || src->h <= 0 || dst->w <= 0 || dst->h <= 0 || alpha <= 1e-7f) {
         return;
@@ -1717,23 +1741,25 @@ void bp_composite_surface_affine(bp_surface *dst, const bp_surface *src,
     if (y0 < 0) y0 = 0;
     if (x1 > dst->w) x1 = dst->w;
     if (y1 > dst->h) y1 = dst->h;
+    if (solo && solo[1] > y0) y0 = solo[1];
+    if (solo && solo[3] < y1) y1 = solo[3];
     if (x0 >= x1 || y0 >= y1) return;
 
     int bh = y1 - y0;
-    int bw = x1 - x0;
+    int bw = solo ? solo[2] - solo[0] : x1 - x0;
     int nt = num_threads > 1 ? num_threads : 1;
     if (nt > bh) nt = bh;
     if (bh < 64 || (size_t)bw * bh < 65536) nt = 1;
 
     if (nt == 1) {
-        comp_affine_task t = {dst, src, dst_to_src, smask_lum, alpha, bm, x0, x1, y0, y1};
+        comp_affine_task t = {dst, src, dst_to_src, smask_lum, alpha, bm, x0, x1, y0, y1, solo};
         comp_affine_worker(&t);
         return;
     }
 
     if (nt > 64) nt = 64;
 #if defined(KRIPTA_P6)
-    bp_p_comp_aff c = {{dst, src, dst_to_src, smask_lum, alpha, bm, x0, x1, y0, y1}, y0, bh, bp_p_trozos(bh, nt)};
+    bp_p_comp_aff c = {{dst, src, dst_to_src, smask_lum, alpha, bm, x0, x1, y0, y1, solo}, y0, bh, bp_p_trozos(bh, nt)};
     bp_p_repartir(bp_p_comp_aff_trozo, &c, c.m, nt);
 #else
     pthread_t threads[64];
@@ -1742,7 +1768,7 @@ void bp_composite_surface_affine(bp_surface *dst, const bp_surface *src,
     for (int i = 0; i < nt; i++) {
         int ty0 = y0 + (int)((int64_t)bh * i / nt);
         int ty1 = y0 + (int)((int64_t)bh * (i + 1) / nt);
-        tasks[i] = (comp_affine_task){dst, src, dst_to_src, smask_lum, alpha, bm, x0, x1, ty0, ty1};
+        tasks[i] = (comp_affine_task){dst, src, dst_to_src, smask_lum, alpha, bm, x0, x1, ty0, ty1, solo};
     }
     for (int i = 1; i < nt; i++) {
         if (bp_pthread_create_small(&threads[i], comp_affine_worker, &tasks[i]) == 0) {
@@ -1796,7 +1822,7 @@ void bp_fijo_comp_affine_filas(bp_surface *dst, const bp_surface *src, bp_mat sr
     if (y0 < r0) y0 = r0;
     if (y1 > r1) y1 = r1;
     if (y0 >= y1) return;
-    comp_affine_task t = {dst, src, dst_to_src, smask_lum, alpha, bm, x0, x1, y0, y1};
+    comp_affine_task t = {dst, src, dst_to_src, smask_lum, alpha, bm, x0, x1, y0, y1, NULL};
     comp_affine_worker(&t);
 }
 

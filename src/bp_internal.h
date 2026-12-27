@@ -1581,9 +1581,11 @@ void bp_composite_surface_offset(bp_surface *dst, const bp_surface *src, int dx0
 /* Lo mismo con un recorte, clip (NULL: ninguno), del tamaño de dst, además de smask_lum. */
 void bp_composite_surface_recorte(bp_surface *dst, const bp_surface *src, int dx0, int dy0, const float *smask_lum,
                                   const uint8_t *clip, float group_alpha, bp_blend_mode bm, int num_threads);
-void bp_composite_surface_affine(bp_surface *dst, const bp_surface *src,
-                                 bp_mat src_to_dst, const float *smask_lum,
-                                 float alpha, bp_blend_mode bm, int num_threads);
+/* solo, si no es NULL, la caja de dst en la que src puede no ser transparente (bp_textura_caja). */
+void bp_composite_surface_affine(bp_surface *dst, const bp_surface *src, bp_mat src_to_dst, const float *smask_lum,
+                                 float alpha, bp_blend_mode bm, const int solo[4], int num_threads);
+/* En d, los píxeles de una superficie de w x h a los que llega la caja de una textura que se compone con src_to_dst. */
+void bp_textura_caja(bp_mat src_to_dst, const int caja[4], int w, int h, int d[4]);
 /* bp_composite_surface (src del tamaño de dst) solo en los píxeles de caja [x0, y0, x1, y1): los demás de dst no
  * cambian y de src y smask_lum solo se leen los de la caja. */
 void bp_composite_surface_caja(bp_surface *dst, const bp_surface *src, const int caja[4], const float *smask_lum,
