@@ -1164,6 +1164,9 @@ bp_imagen_plan *bp_imagen_diferir(bp_doc *doc, bp_arena *arena, const bp_val *im
                                   bp_surface *surf, int num_threads, const float *fill_rgb, bp_mascara_imagen *mascara,
                                   const int *caja, size_t queda, bool leida, bool *cabe);
 size_t bp_imagen_plan_bytes(const bp_imagen_plan *p);
+/* Si p guarda las muestras de una imagen reducida con la caja exacta y sus celdas ya sumadas ocupan menos, y no más de tope, se queda
+ * con las celdas: se pinta lo mismo. Devuelve los bytes que suelta. */
+size_t bp_imagen_plan_sumar(bp_imagen_plan *p, double tope, int num_threads);
 size_t bp_imagen_plan_memoria(const bp_imagen_plan *p);
 void bp_imagen_plan_caja(const bp_imagen_plan *p, int caja[4]);
 void bp_imagen_plan_filas(const bp_imagen_plan *p, bp_surface *surf, float *mem, int y0, int y1);

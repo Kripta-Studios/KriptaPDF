@@ -25,6 +25,29 @@ static bool bp_ld_imagen_tapa(bp_mat m, const bp_surface *surf) {
     return true;
 }
 
+/* Se va a leer la imagen xobj: las de antes que pesen menos ya sumadas (bp_imagen_plan_sumar) sueltan sus muestras, y no están enteras a
+ * la vez todas las de una página. Al sumar una están sus muestras y sus celdas: solo si son menos que lo que va a ocupar xobj, y el pico
+ * no sube. Una que va sola, o la última, las suma cada franja al pintar. */
+static void bp_ld_sumar_imagenes(bp_bg1_lienzo *ld, bp_doc *doc, bp_arena *arena, const bp_val *xobj, int num_threads) {
+    enum { CABEN = sizeof(ld->con_muestras) / sizeof(ld->con_muestras[0]) };
+    if (ld->pagina->con_grande) return;
+    double tope = -1.0;
+    for (int i = 0; i < CABEN; i++) {
+        const int k = ld->con_muestras[i] - 1;
+        if (k < 0 || k >= ld->n || ld->it[k].tipo != BP_LD_IMAGEN) continue;
+        if (tope < 0.0) {
+            const bp_val *dict = xobj->u.stream.dict;
+            const int64_t bits = bp_val_int(bp_dict_get_resolved(doc, arena, dict, "BitsPerComponent"), 1);
+            tope = (double)bp_val_int(bp_dict_get_resolved(doc, arena, dict, "Width"), 0) *
+                   (double)bp_val_int(bp_dict_get_resolved(doc, arena, dict, "Height"), 0) * (double)bits / 8.0;
+        }
+        const size_t menos = bp_imagen_plan_sumar(ld->it[k].u.imagen.plan, tope, num_threads);
+        if (menos == 0) continue;
+        ld->pagina->copias -= menos < ld->pagina->copias ? menos : ld->pagina->copias;
+        ld->con_muestras[i] = 0;
+    }
+}
+
 /* Lo que bp_pintar_imagen pintaría con gs, a la lista. false, sin hacer nada, si no se puede. */
 static bool bp_ld_meter_imagen(bp_bg1_lienzo *ld, bp_doc *doc, bp_arena *arena, bp_func_cache *fc, const bp_val *resources,
                                const bp_gstate *gs, const bp_val *xobj, bp_surface *surf, int num_threads,
@@ -66,6 +89,7 @@ static bool bp_ld_meter_imagen(bp_bg1_lienzo *ld, bp_doc *doc, bp_arena *arena, 
             return true;
         }
     }
+    bp_ld_sumar_imagenes(ld, doc, arena, xobj, num_threads);
     const bool grande = bp_ld_admite_grande(ld);
     const size_t queda = ld->pagina->copias < bp_ld_copias_max ? bp_ld_copias_max - ld->pagina->copias : 0u;
     bool cabe;
@@ -111,6 +135,8 @@ static bool bp_ld_meter_imagen(bp_bg1_lienzo *ld, bp_doc *doc, bp_arena *arena, 
     it->a = gs->fill_alpha;
     it->bm = gs->bm;
     ld->n++;
+    memmove(ld->con_muestras + 1, ld->con_muestras, sizeof(ld->con_muestras) - sizeof(ld->con_muestras[0]));
+    ld->con_muestras[0] = ld->n;
     return true;
 }
 

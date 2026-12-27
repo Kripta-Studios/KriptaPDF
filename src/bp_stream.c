@@ -5924,6 +5924,10 @@ void bp_sumar_veces(double v[3], const double d[3], int n) {
  * media una vez por celda), pero con las filas en memoria y repartiendo entre hilos las de salida [y0, y1). Los bordes,
  * como en bp_render_normal_worker: la celda es de la imagen si lo es su centro, y entonces va entera; con la cobertura
  * de cada borde, dos imágenes que se tocan dejarían entre ellas una costura clara. */
+/* Desde cuántas muestras compensa repartirlas en hilos: aquí cada una son unas sumas de enteros, y arrancarlos cuesta como leer
+ * decenas de miles. */
+#define BP_CAJA_MIN_HILOS (4.0 * 65536.0)
+
 typedef struct bp_caja_tarea {
     const uint8_t *pixels;
     size_t row_bytes;
@@ -5941,10 +5945,63 @@ typedef struct bp_caja_tarea {
     int xa, xb;        /* las columnas de la imagen que usan las celdas */
     const uint8_t *vale; /* de cada columna de salida, si su centro cae en la imagen; NULL: se mira píxel a píxel */
     uint8_t *sitio;    /* bp_caja_sitio bytes, alineados a 16 */
+    struct bp_celdas *celdas; /* aquí, en vez de pintar (bp_caja_plan_sumar) */
 } bp_caja_tarea;
 
-/* Pinta la fila de salida dy con la cobertura entera, solo en las celdas cuyo centro cae en la imagen. */
-static void bp_caja_pintar(const bp_caja_tarea *t, int dy, uint64_t *acc) {
+static inline int bp_caja_canales(const bp_image_info *info) { return info->cs_type == BP_CS_GRAY ? 1 : 3; }
+
+/* Las sumas de una imagen reducida, para pintarla más tarde sin sus muestras. Son de enteros y no llegan a 2^47 (bp_caja_obrero): van
+ * en 6 bytes, y lo que se pinta es lo mismo. Lo que pesa una celda es lo de su columna (bp_reparto_col) por lo de su fila. */
+typedef struct bp_celdas {
+    int w, y0;      /* celdas por fila, y la fila de salida de la primera */
+    uint32_t *peso; /* de cada fila; 0, no se pinta */
+    uint8_t *suma;  /* de cada celda, sus canales; con BP_CELDA_FUERA, no se pinta */
+} bp_celdas;
+#define BP_CELDA_BYTES 6u
+#define BP_CELDA_FUERA (((uint64_t)1 << 48) - 1u)
+
+static inline size_t bp_celdas_bytes(int canales, int w, int h) {
+    return ((size_t)w * BP_CELDA_BYTES * (size_t)canales + sizeof(uint32_t)) * (size_t)h + sizeof(bp_celdas);
+}
+
+static void bp_celdas_poner(bp_celdas *c, int canales, int dy, uint32_t peso, const uint64_t *acc) {
+    uint8_t *d = c->suma + (size_t)(dy - c->y0) * (size_t)c->w * (size_t)canales * BP_CELDA_BYTES;
+    c->peso[dy - c->y0] = peso;
+    for (int dx = 0; dx < c->w; dx++, acc += 4) {
+        for (int k = 0; k < canales; k++, d += BP_CELDA_BYTES) {
+            const uint64_t v = acc[3] ? acc[k] : BP_CELDA_FUERA;
+            const uint32_t bajo = (uint32_t)v;
+            const uint16_t alto = (uint16_t)(v >> 32);
+            memcpy(d, &bajo, 4);
+            memcpy(d + 4, &alto, 2);
+        }
+    }
+}
+
+/* La fila de salida dy, de columnas cols, como la dejó bp_caja_volcar. false si no se pinta. */
+static bool bp_celdas_leer(const bp_celdas *c, int canales, int bits, const bp_reparto_col *cols, int dy, uint64_t *acc) {
+    const uint32_t peso = c->peso[dy - c->y0];
+    const uint8_t *d = c->suma + (size_t)(dy - c->y0) * (size_t)c->w * (size_t)canales * BP_CELDA_BYTES;
+    if (peso == 0) return false;
+    for (int dx = 0; dx < c->w; dx++, cols++, acc += 4) {
+        for (int k = 0; k < canales; k++, d += BP_CELDA_BYTES) {
+            uint32_t bajo;
+            uint16_t alto;
+            memcpy(&bajo, d, 4);
+            memcpy(&alto, d + 4, 2);
+            acc[k] = (uint64_t)alto << 32 | bajo;
+        }
+        uint64_t ancho = cols->e > cols->s ? (uint64_t)(cols->e - cols->s) << bits : 0u;
+        if (cols->izq >= 0) ancho += cols->peso_izq;
+        if (cols->der >= 0) ancho += cols->peso_der;
+        acc[3] = acc[0] == BP_CELDA_FUERA ? 0u : ancho * peso;
+        if (canales == 1) acc[1] = acc[2] = acc[0];
+    }
+    return true;
+}
+
+/* Pinta la fila de salida dy, que pesa peso, con la cobertura entera, solo en las celdas cuyo centro cae en la imagen. */
+static void bp_caja_pintar(const bp_caja_tarea *t, int dy, uint32_t peso, uint64_t *acc) {
     const double py = (double)(t->dy0 + t->info->en_y + dy) + 0.5;
     const int en_x = t->dx0 + t->info->en_x;
     for (int dx = 0; dx < t->dst_w; dx++) {
@@ -5957,7 +6014,8 @@ static void bp_caja_pintar(const bp_caja_tarea *t, int dy, uint64_t *acc) {
         if (t->vale && (v < 0.0 || v > 1.0)) return;
         if (u < 0.0 || u > 1.0 || v < 0.0 || v > 1.0) acc[(size_t)dx * 4u + 3u] = 0;
     }
-    bp_composite_accum_row(t->surf, t->dy0 + dy, t->dx0, t->dst_w, acc, t->info, t->alpha, t->bm, t->apply_decode, 0.0);
+    if (t->celdas) bp_celdas_poner(t->celdas, bp_caja_canales(t->info), dy, peso, acc);
+    else bp_composite_accum_row(t->surf, t->dy0 + dy, t->dx0, t->dst_w, acc, t->info, t->alpha, t->bm, t->apply_decode, 0.0);
 }
 
 /* Una imagen de bp_imagen_caja lista para pintarla más tarde por filas (bp_imagen_plan). Es suyo todo lo que lleva. */
@@ -5972,8 +6030,6 @@ struct bp_caja_plan {
 };
 
 typedef uint32_t bp_v4u __attribute__((vector_size(16)));
-
-static inline int bp_caja_canales(const bp_image_info *info) { return info->cs_type == BP_CS_GRAY ? 1 : 3; }
 
 /* Lo que usa cada tarea: una fila de celdas, las sumas de las filas enteras de la imagen (enteras, en 16 bits) y de las partidas (por
  * su peso), y la fila en RGB si no lo está. Con lo que sobra al final para leer de cuatro en cuatro. */
@@ -6023,7 +6079,7 @@ static void bp_caja_volcar(const bp_caja_tarea *t, int dy, const uint16_t *enter
         if (c->der >= 0) cols += c->peso_der;
         d[3] = cols * peso;
     }
-    bp_caja_pintar(t, dy, acc);
+    bp_caja_pintar(t, dy, peso, acc);
 }
 
 /* Las columnas [xa, xb) de la fila en gris o RGB: tal cual, o pasadas a RGB en rgb. */
@@ -6096,6 +6152,7 @@ static void *bp_caja_obrero(void *arg) {
 
 static void bp_caja_plan_liberar(struct bp_caja_plan *c) {
     if (!c) return;
+    free(c->t.celdas);
     free(c->cols);
     free(c->dy);
     free(c->peso);
@@ -6141,21 +6198,67 @@ static bool bp_caja_guardar(const bp_caja_tarea *t, size_t sitio, int *dy, uint3
     return true;
 }
 
-/* Las filas [y0, y1) de la superficie, que son de la imagen. */
-static void bp_caja_plan_filas(const struct bp_caja_plan *c, bp_surface *surf, float *mem, int y0, int y1) {
+/* La tarea de las filas [y0, y1) de la superficie, que son de la imagen. */
+static bp_caja_tarea bp_caja_plan_tarea(const struct bp_caja_plan *c, void *mem, int y0, int y1) {
     bp_caja_tarea t = c->t;
-    t.surf = surf;
     t.sitio = (uint8_t *)(((uintptr_t)mem + 15u) & ~(uintptr_t)15u);
     t.y0 = y0 - t.dy0;
     t.y1 = y1 - t.dy0;
     t.r0 = t.info->img_h;
     t.r1 = 0;
-    for (int y = t.y0; y < t.y1; y++) {
+    for (int y = t.y0; c->filas && y < t.y1; y++) {
         const int32_t *f = c->filas + 2 * y;
         if (f[1] > 0 && f[0] < t.r0) t.r0 = f[0];
         if (f[1] > t.r1) t.r1 = f[1];
     }
-    bp_caja_obrero(&t);
+    return t;
+}
+
+/* Las filas [y0, y1) de la superficie, que son de la imagen. */
+static void bp_caja_plan_filas(const struct bp_caja_plan *c, bp_surface *surf, float *mem, int y0, int y1) {
+    bp_caja_tarea t = bp_caja_plan_tarea(c, mem, y0, y1);
+    t.surf = surf;
+    if (!t.celdas) {
+        bp_caja_obrero(&t);
+        return;
+    }
+    uint64_t *acc = (uint64_t *)(void *)t.sitio;
+    for (int y = t.y0; y < t.y1; y++)
+        if (bp_celdas_leer(t.celdas, bp_caja_canales(t.info), t.rp->bits, t.rp->cols, y, acc))
+            bp_composite_accum_row(surf, t.dy0 + y, t.dx0, t.dst_w, acc, t.info, t.alpha, t.bm, t.apply_decode, 0.0);
+}
+
+/* Suma ya las filas [y0, y1), todas las que se pintan, y las guarda en c: sus muestras dejan de hacer falta. por: lo que trabaja cada
+ * hilo. false, sin tocar nada, si no hay memoria. */
+static bool bp_caja_plan_sumar(struct bp_caja_plan *c, int y0, int y1, size_t por, int hilos) {
+    const int h = y1 - y0, canales = bp_caja_canales(c->t.info);
+    int nt = (double)c->t.info->img_w * (double)c->t.info->img_h < BP_CAJA_MIN_HILOS || hilos < 1 ? 1 : hilos > 32 ? 32 : hilos;
+    if (nt > h) nt = h;
+    por = (por + 63u) & ~(size_t)63u;
+    bp_celdas *s = (bp_celdas *)malloc(bp_celdas_bytes(canales, c->t.dst_w, h));
+    uint8_t *mem = (uint8_t *)malloc((size_t)nt * por);
+    if (!s || !mem) {
+        free(s);
+        free(mem);
+        return false;
+    }
+    *s = (bp_celdas){c->t.dst_w, y0 - c->t.dy0, (uint32_t *)(void *)(s + 1), (uint8_t *)((uint32_t *)(void *)(s + 1) + h)};
+    memset(s->peso, 0, (size_t)h * sizeof(uint32_t));
+    bp_caja_tarea ta[32];
+    for (int t = 0; t < nt; t++) {
+        ta[t] = bp_caja_plan_tarea(c, mem + (size_t)t * por, y0 + (int)((int64_t)h * t / nt), y0 + (int)((int64_t)h * (t + 1) / nt));
+        ta[t].celdas = s;
+    }
+    bp_lanzar(bp_caja_obrero, ta, sizeof(ta[0]), nt);
+    free(mem);
+    free(c->dy);
+    free(c->peso);
+    free(c->filas);
+    c->dy = NULL;
+    c->peso = NULL;
+    c->filas = NULL;
+    c->t.celdas = s;
+    return true;
 }
 
 /* Solo las columnas [x0, x1) de la superficie. false: no queda ninguna. */
@@ -6220,10 +6323,6 @@ static double bp_caja_leidas(const bp_image_info *info, bp_mat ctm, int dst_w, i
     return (double)dst_w * ((double)info->img_w / fabs(ctm.a)) * (double)dst_h * ((double)info->img_h / fabs(ctm.d));
 }
 
-/* Desde cuántas compensa repartirlas en hilos: aquí cada una son unas sumas de enteros, y arrancarlos cuesta como leer
- * decenas de miles. */
-#define BP_CAJA_MIN_HILOS (4.0 * 65536.0)
-
 static bool bp_imagen_caja(const uint8_t *pixels, size_t pixels_len, size_t row_bytes, const bp_image_info *info,
                            bp_mat ctm, bp_mat inv, float alpha, bp_blend_mode bm, bp_surface *surf, int dx0, int dy0, int dx1,
                            int dy1, int hilos) {
@@ -6274,7 +6373,7 @@ static bool bp_imagen_caja(const uint8_t *pixels, size_t pixels_len, size_t row_
         ta[t] = (bp_caja_tarea){pixels, row_bytes, info, &rp, surf, alpha, bm,
                                 !info->is_default_decode && (info->cs_type == BP_CS_RGB || info->cs_type == BP_CS_GRAY),
                                 dx0, dy0, dst_w, dst_h, (int)((int64_t)dst_h * t / nt), (int)((int64_t)dst_h * (t + 1) / nt),
-                                0, 0, inv, dy, peso, xa, xb, vale, mem + (size_t)t * sitio};
+                                0, 0, inv, dy, peso, xa, xb, vale, mem + (size_t)t * sitio, NULL};
     /* Las filas de la imagen de cada tarea: de la primera a la última que toca alguna de sus filas de salida. */
     for (int t = 0; t < nt; t++) {
         int64_t r0 = h, r1 = 0;
@@ -7463,6 +7562,21 @@ void bp_imagen_plan_filas(const bp_imagen_plan *p, bp_surface *surf, float *mem,
     t.mem = mem; /* solo aquí: las demás no lo piden, y puede ser NULL */
     t.fina = bp_fina_del_hilo(&p->fina, mem ? mem + (p->por - bp_fina_por(&p->fina)) : NULL);
     (t.pesos ? bp_area_obrero : bp_filas_obrero)(&t);
+}
+
+size_t bp_imagen_plan_sumar(bp_imagen_plan *p, double tope, int num_threads) {
+    struct bp_caja_plan *c = p->caja;
+    if (!c || c->t.celdas || p->pixeles.de) return 0; /* las guardadas (de) son de más dibujos */
+    const size_t celdas = bp_celdas_bytes(bp_caja_canales(&p->info), c->t.dst_w, p->dy1 - p->dy0), h = (size_t)p->info.img_h;
+    const size_t muestras = p->info.jpeg ? stbi_kripta_ocupa((const stbi_kripta_planos *)p->info.jpeg) : p->pixeles.n;
+    if ((double)celdas > tope || celdas >= muestras || p->bytes < muestras) return 0;
+    if (!bp_caja_plan_sumar(c, p->dy0, p->dy1, p->por * sizeof(float), num_threads)) return 0;
+    bp_muestras_soltar(&p->pixeles);
+    p->info.jpeg = NULL;
+    p->por = ((size_t)c->t.dst_w * 4u * sizeof(uint64_t) + 15u) / sizeof(float) + 1u;
+    const size_t menos = muestras + h * 20u - celdas; /* lo de bp_caja_guardar y bp_imagen_apartar */
+    p->bytes -= menos;
+    return menos;
 }
 
 void bp_imagen_plan_liberar(bp_imagen_plan *p) {
