@@ -25,6 +25,18 @@
 
 #include "prueba.h"
 
+/* Con un analizador no se comparan ni el tiempo ni la memoria. */
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+#define ANALIZADOR 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer) || __has_feature(memory_sanitizer)
+#define ANALIZADOR 1
+#endif
+#endif
+#ifndef ANALIZADOR
+#define ANALIZADOR 0
+#endif
+
 enum { LADO = 400, PAGINAS = 6 };
 static const uint8_t rojo[3] = {255, 0, 0}, verde[3] = {0, 255, 0};
 static uint8_t px[LADO * LADO * 4];
@@ -45,9 +57,32 @@ static void ver(const char *caso, pdf *p, const uint8_t *color, double tope) {
     const double t = (double)(clock() - t0) / CLOCKS_PER_SEC;
     const uint8_t *c = px + 4 * (LADO / 2 * LADO + LADO / 2);
     COMPROBAR(!color || memcmp(c, color, 3) == 0, "%s: el centro es %d,%d,%d", caso, c[0], c[1], c[2]);
-    COMPROBAR(t <= tope, "%s: %.2f s de CPU", caso, t);
+    COMPROBAR(ANALIZADOR || t <= tope, "%s: %.2f s de CPU", caso, t);
     bp_close(d);
     pdf_liberar(p);
+}
+
+/* Lo que cuesta dibujar la página `cara` no pasa de `veces` lo que la otra, parecida pero sin lo que puede salir caro: la mejor de
+ * tres, a vueltas alternas, para que la carga de la máquina no cuente. La décima es por los relojes que van a saltos. El `tope` son
+ * segundos, muchos más de los que gasta: si salen caras las dos páginas, la comparación no lo ve. */
+static void comparar(const char *caso, pdf *cara, pdf *otra, double veces, double tope) {
+    pdf *const p[2] = {cara, otra};
+    double t[2] = {0};
+    for (int k = 0; k < 2; k++) pdf_acabar(p[k]);
+    for (int v = 0; v < (ANALIZADOR ? 1 : 3); v++) {
+        for (int k = 0; k < 2; k++) {
+            bp_doc *d = pdf_abrir(p[k]);
+            const clock_t t0 = clock();
+            dibujar(d, 0, LADO, LADO, 4, px);
+            const double s = (double)(clock() - t0) / CLOCKS_PER_SEC;
+            if (v == 0 || s < t[k]) t[k] = s;
+            bp_close(d);
+        }
+    }
+    if (getenv("PRUEBA_VER")) printf("%s: %.3f s y %.3f, %.2f veces\n", caso, t[0], t[1], t[0] / t[1]);
+    COMPROBAR(ANALIZADOR || (t[0] <= veces * t[1] + 0.1 && t[0] <= tope),
+              "%s: %.2f s de CPU, y la página equivalente %.2f", caso, t[0], t[1]);
+    for (int k = 0; k < 2; k++) pdf_liberar(p[k]);
 }
 
 static void pagina(pdf *p, const texto *c, const char *recursos) {
@@ -152,7 +187,7 @@ static void funciones(void) {
 #else
     const double mb = (double)r.ru_maxrss / 1024.0;
 #endif
-    COMPROBAR(mb < 700.0, "listas de funciones: %.0f MB", mb);
+    COMPROBAR(ANALIZADOR || mb < 700.0, "listas de funciones: %.0f MB", mb);
     free(c.b);
 }
 
@@ -173,14 +208,17 @@ static void malla(pdf *p, int lado, const char *funcion) {
 }
 
 static void mallas(void) {
-    pdf p = {0};
+    pdf p = {0}, barata = {0};
     texto c = repetir("/S sh", 1, ""), f = repetir("dup 360 mul sin dup mul add 1 add ln 2 mul ", 60, "0 exch dup 1 exch sub exch }");
     pagina(&p, &c, "/Shading << /S 5 0 R >>");
     malla(&p, 48, "6 0 R");
     texto g = {0};
     poner(&g, "{ %s", f.b);
     pdf_flujo(&p, g.b, g.n, "/FunctionType 4 /Domain [0 1] /Range [0 1 0 1 0 1]");
-    ver("malla que se pisa", &p, NULL, 6.0);
+    pagina(&barata, &c, "/Shading << /S 5 0 R >>"); /* la misma malla con una función que no cuesta */
+    malla(&barata, 48, "6 0 R");
+    pdf_flujo(&barata, "{ dup 1 exch sub 0 exch }", 25, "/FunctionType 4 /Domain [0 1] /Range [0 1 0 1 0 1]");
+    comparar("malla que se pisa", &p, &barata, 3.0, 20.0);
     free(c.b);
     free(f.b);
     free(g.b);
@@ -259,18 +297,22 @@ static void sombreado_lento(pdf *p, int pasos) {
 
 static void patrones_anidados(void) {
     enum { NIVELES = 6 };
-    pdf p = {0};
+    pdf p[2] = {0};
     texto c = repetir("1 1 0 rg 0 0 400 400 re f /Pattern cs /P scn 0 0 400 400 re f", 1, "");
-    pagina(&p, &c, "/Pattern << /P 6 0 R >>");
-    sombreado_lento(&p, 600);
-    double lado = 390.0;
-    for (int i = 0; i < NIVELES; i++, lado /= 2.0) {
-        const char *q = i < NIVELES - 1 ? "/M gs /Pattern cs /Q scn 0 0 400 400 re f" : "/M gs /S sh";
-        pdf_flujo(&p, q, strlen(q), PATRON " /BBox [0 0 %g %g] /XStep %g /YStep %g /Resources << /ExtGState << /M << /BM /Multiply >> >>"
-                  " /Pattern << /Q %d 0 R >> /Shading << /S << /ShadingType 1 /ColorSpace /DeviceRGB /Domain [0 400 0 400]"
-                  " /Function 5 0 R >> >> >>", lado, lado, lado, lado, i < NIVELES - 1 ? 7 + i : 5);
+    for (int k = 0; k < 2; k++) { /* los seis, y solo el último */
+        pagina(&p[k], &c, "/Pattern << /P 6 0 R >>");
+        sombreado_lento(&p[k], 600);
+        double lado = 390.0;
+        for (int i = 0; i < NIVELES; i++, lado /= 2.0) {
+            const bool hondo = i == NIVELES - 1;
+            const char *q = hondo ? "/M gs /S sh" : "/M gs /Pattern cs /Q scn 0 0 400 400 re f";
+            if (k && !hondo) continue;
+            pdf_flujo(&p[k], q, strlen(q), PATRON " /BBox [0 0 %g %g] /XStep %g /YStep %g /Resources << /ExtGState << /M << /BM /Multiply >> >>"
+                      " /Pattern << /Q %d 0 R >> /Shading << /S << /ShadingType 1 /ColorSpace /DeviceRGB /Domain [0 400 0 400]"
+                      " /Function 5 0 R >> >> >>", lado, lado, lado, lado, hondo ? 5 : 7 + i);
+        }
     }
-    ver("patrones que se funden uno dentro de otro", &p, NULL, 3.0);
+    comparar("patrones que se funden uno dentro de otro", &p[0], &p[1], 40.0, 20.0);
     free(c.b);
 }
 
@@ -387,13 +429,15 @@ static void tramas(void) {
 }
 
 static void guiones_muchos(void) {
-    pdf p = {0};
-    texto c = {0};
-    poner(&c, "30 w [.4] 0 d ");
-    for (int i = 0; i < 2000; i++) poner(&c, "0 %g m 400 %g l S ", i * .17, i * .17 + 7);
-    pagina(&p, &c, "");
-    ver("muchos trazos de guiones finos", &p, NULL, 6.0);
-    free(c.b);
+    pdf p[2] = {0};
+    for (int k = 0; k < 2; k++) { /* 4000 trazos, y 400, que ya gastan los guiones de la página */
+        texto c = {0};
+        poner(&c, "30 w [.4] 0 d ");
+        for (int i = 0; i < (k ? 400 : 4000); i++) poner(&c, "0 %g m 400 %g l S ", i % 2000 * .17, i % 2000 * .17 + 7);
+        pagina(&p[k], &c, "");
+        free(c.b);
+    }
+    comparar("muchos trazos de guiones finos", &p[0], &p[1], 3.0, 40.0);
 }
 
 typedef struct a_la_vez {

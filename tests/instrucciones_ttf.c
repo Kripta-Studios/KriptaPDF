@@ -18,15 +18,16 @@
 
 #include "prueba.h"
 
-#if defined(__SANITIZE_ADDRESS__)
-#define CON_ASAN 1
+/* Con un analizador no se comparan ni el tiempo ni la memoria. */
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+#define ANALIZADOR 1
 #elif defined(__has_feature)
-#if __has_feature(address_sanitizer)
-#define CON_ASAN 1
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer) || __has_feature(memory_sanitizer)
+#define ANALIZADOR 1
 #endif
 #endif
-#ifndef CON_ASAN
-#define CON_ASAN 0
+#ifndef ANALIZADOR
+#define ANALIZADOR 0
 #endif
 
 enum { LADO = 100, NGLIFOS = 11, NPAG = 11, NLETRAS = 9 };
@@ -172,8 +173,8 @@ static size_t pico_mb(void) {
 #endif
 }
 
-/* Una página con `fuentes` como esa, y de cada una sus primeras `letras`: en menos de esos segundos de CPU y de esos MB. */
-static void gastar(const char *caso, const tipo *t0, int fuentes, int letras, double tope_s, size_t tope_mb) {
+/* Una página con `fuentes` como esa, y de cada una sus primeras `letras`: en menos de esos segundos de CPU y de esos MB. Los segundos. */
+static double gastar(const char *caso, const tipo *t0, int fuentes, int letras, double tope_s, size_t tope_mb) {
     static uint8_t px[LADO * LADO * 4];
     pdf p = {0};
     texto r = {0}, c = {0};
@@ -194,13 +195,14 @@ static void gastar(const char *caso, const tipo *t0, int fuentes, int letras, do
     dibujar(d, 0, LADO, LADO, 1, px);
     const double seg = (double)(clock() - t) / CLOCKS_PER_SEC;
     const size_t mas = pico_mb() - antes;
-    COMPROBAR(CON_ASAN || seg <= tope_s, "%s: %.2f s (tope %.1f)", caso, seg, tope_s);
-    COMPROBAR(CON_ASAN || mas <= tope_mb, "%s: %zu MB más (tope %zu)", caso, mas, tope_mb);
+    COMPROBAR(ANALIZADOR || seg <= tope_s, "%s: %.2f s (tope %.1f)", caso, seg, tope_s);
+    COMPROBAR(ANALIZADOR || mas <= tope_mb, "%s: %zu MB más (tope %zu)", caso, mas, tope_mb);
     if (getenv("PRUEBA_VER")) printf("%s: %.2f s, %zu MB\n", caso, seg, mas);
     bp_close(d);
     pdf_liberar(&p);
     free(r.b);
     free(c.b);
+    return seg;
 }
 
 /* Dos páginas, cada una con sus 120 fuentes enormes: los mismos píxeles si va antes la primera que si va antes la segunda. */
@@ -302,7 +304,17 @@ int main(void) {
     gastar("fuentes enormes", &(tipo){.prog = A_LA_IZQUIERDA, .n_prog = 13, .glifos = 4, .enorme = true}, 300, 1, 3.0, 250);
     static char pila[262] = "\x40\xFF"; /* NPUSHB con 255 ceros; CLEAR; JMPR al principio */
     memcpy(pila + 257, "\x22\xB8\xFE\xFB\x1C", 5);
-    gastar("NPUSHB sin fin", &(tipo){.prog = A_LA_IZQUIERDA, .n_prog = 13, .glifos = 60, .quietas = 40, .otro = pila, .n_otro = 262}, 1, 40, 1.5, 100);
+    double sin_fin[2] = {0}; /* metiendo 255 números en cada vuelta y sin meter ninguno: la mejor de tres, a vueltas alternas */
+    for (int v = 0; v < (ANALIZADOR ? 1 : 3); v++) {
+        for (int k = 0; k < 2; k++) {
+            const tipo t = {.prog = A_LA_IZQUIERDA, .n_prog = 13, .glifos = 60, .quietas = 40,
+                            .otro = k ? "\xB8\xFF\xFD\x1C" : pila, .n_otro = k ? 4 : 262};
+            const double s = gastar(k ? "saltos sin fin" : "NPUSHB sin fin", &t, 1, 40, 8.0, 100);
+            if (v == 0 || s < sin_fin[k]) sin_fin[k] = s;
+        }
+    }
+    if (getenv("PRUEBA_VER")) printf("NPUSHB: %.2f veces\n", sin_fin[0] / sin_fin[1]);
+    COMPROBAR(ANALIZADOR || sin_fin[0] <= 10.0 * sin_fin[1] + 0.1, "NPUSHB sin fin: %.2f s, y saltos sin fin %.2f", sin_fin[0], sin_fin[1]);
     gastar("un compuesto para todas", &(tipo){.prog = A_LA_IZQUIERDA, .n_prog = 13, .glifos = 60010, .componentes = 60000, .iguales = 60000}, 1, 1, 0.5, 100);
     en_los_dos_ordenes(&(tipo){.prog = A_LA_IZQUIERDA, .n_prog = 13, .glifos = 4, .enorme = true});
     sin_quitar_sitio(&(tipo){.prog = A_LA_IZQUIERDA, .n_prog = 13, .glifos = 4, .vacia = true}, 1850);

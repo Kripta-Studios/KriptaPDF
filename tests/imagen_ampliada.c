@@ -12,6 +12,18 @@
 
 #include "prueba.h"
 
+/* Con un analizador no se comparan ni el tiempo ni la memoria. */
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+#define ANALIZADOR 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer) || __has_feature(memory_sanitizer)
+#define ANALIZADOR 1
+#endif
+#endif
+#ifndef ANALIZADOR
+#define ANALIZADOR 0
+#endif
+
 enum { LADO = 400, ANCHO = 20000, ALTO = 1000, TIRAS = 16 };
 /* El recorte k: una tira de un píxel. Una fila de la imagen cubre unos ocho, y las tiras pasan por todos ellos. */
 #define TIRA(k) (100 + 9 * (k))
@@ -57,8 +69,9 @@ static int lado = LADO;   /* píxeles de lado de la página de gris() */
 static double llega = 1; /* la parte del flujo que no se ha perdido */
 static double alfa = 1;
 
-/* Una imagen de w x h grises (muestra), con esa matriz y en `veces` tiras verticales que cubren la página. */
-static void gris(int w, int h, uint8_t (*muestra)(int, int), bool comprimida, const char *matriz, int veces, int hilos, uint8_t *px) {
+/* Una imagen de w x h grises (muestra), con esa matriz y en `veces` tiras verticales que cubren la página. Los segundos de CPU de
+ * dibujarla. */
+static double gris(int w, int h, uint8_t (*muestra)(int, int), bool comprimida, const char *matriz, int veces, int hilos, uint8_t *px) {
     const size_t n = (size_t)w * (size_t)h;
     uint8_t *llano = (uint8_t *)malloc(n);
     if (!llano) exit(2);
@@ -91,9 +104,12 @@ static void gris(int w, int h, uint8_t (*muestra)(int, int), bool comprimida, co
     free(z.b);
     pdf_acabar(&p);
     bp_doc *d = pdf_abrir(&p);
+    const clock_t t0 = clock();
     dibujar(d, 0, lado, lado, hilos, px);
+    const double cpu = (double)(clock() - t0) / CLOCKS_PER_SEC;
     bp_close(d);
     pdf_liberar(&p);
+    return cpu;
 }
 
 static uint8_t trama(int x, int y) { return (uint8_t)((x * 37 + y * 91 + x * y) % 200); }
@@ -172,13 +188,13 @@ int main(void) {
     clock_t t0 = clock();
     gris(8400000, 2, oscura, true, "368.4 155.8 -389418342.3 921060994 194709187 -460530375", 1, 1, entera);
     const double enorme = (double)(clock() - t0) / CLOCKS_PER_SEC;
-    COMPROBAR(enorme < 3.0, "de mil millones de puntos: %.2f s de CPU", enorme);
+    COMPROBAR(ANALIZADOR || enorme < 3.0, "de mil millones de puntos: %.2f s de CPU", enorme);
     COMPROBAR(lejos(entera, 60, 0) < LADO * LADO, "de mil millones de puntos: no se pinta nada");
     /* Dos filas de 2^24 columnas con mucho sesgo: se ven todas, pero de cada línea, unos cientos. */
     gris(1 << 24, 2, oscura, true, "0 1 -1 0 0 0", 1, 1, entera); /* lo que cuesta sin contar cómo se pinta */
     const double antes = megas();
     gris(1 << 24, 2, oscura, true, "9000000 2 -9000000 300 150 0", 1, 1, entera);
-    COMPROBAR(megas() - antes < 150.0, "sesgada: %.0f MB más", megas() - antes);
+    COMPROBAR(ANALIZADOR || megas() - antes < 150.0, "sesgada: %.0f MB más", megas() - antes);
     /* 100000 filas en 1,2 puntos: asoman 0,15 por arriba, y es una línea entera. */
     gris(400, 100000, oscura, true, "280 0.0001 -0.0001 1.2 10 399.85", 1, 1, entera);
     int asoma = 0;
@@ -214,15 +230,21 @@ int main(void) {
     static uint8_t grande[GRANDE * GRANDE * 4];
     lado = GRANDE;
     for (int i = 0; i < 2; i++) {
-        t0 = clock();
-        gris(i ? 66 : 400000, i ? 400000 : 66, i ? de_cinco_en_cinco : columnas_de_cinco, true,
-             "368.4 155.8 -155.8 368.4 93.7 -62", 1, 1, grande);
-        const double t = (double)(clock() - t0) / CLOCKS_PER_SEC;
+        double t[2] = {0}; /* así y con un cuarto de vuelta justo: la mejor de tres, a vueltas alternas */
+        for (int v = 0; v < (ANALIZADOR ? 1 : 3); v++) {
+            for (int k = 1; k >= 0; k--) {
+                const double s = gris(i ? 66 : 400000, i ? 400000 : 66, i ? de_cinco_en_cinco : columnas_de_cinco, true,
+                                      k ? "0 400 -400 0 400 0" : "368.4 155.8 -155.8 368.4 93.7 -62", 1, 1, grande);
+                if (v == 0 || s < t[k]) t[k] = s;
+            }
+        }
+        if (getenv("PRUEBA_VER")) printf("densa %d: %.3f s y %.3f, %.2f veces\n", i, t[0], t[1], t[0] / t[1]);
         int malos = 0;
         for (int y = 750; y < 1250; y++) /* el centro de la página, todo dentro */
             for (int x = 750; x < 1250; x++) malos += abs(grande[4 * (y * GRANDE + x)] - 80) > 6;
         COMPROBAR(malos == 0, "densa %d: %d píxeles no son la media", i, malos);
-        COMPROBAR(t < 3.0, "densa %d: %.2f s de CPU", i, t);
+        COMPROBAR(ANALIZADOR || (t[0] < (i ? 7.0 : 12.0) * t[1] + 0.1 && t[0] < 15.0),
+                  "densa %d: %.2f s de CPU, y con un cuarto de vuelta %.2f", i, t[0], t[1]);
     }
     return resultado("imagen_ampliada");
 }

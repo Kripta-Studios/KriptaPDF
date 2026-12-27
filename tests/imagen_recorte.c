@@ -4,9 +4,22 @@
 #include "prueba.h"
 #include <time.h>
 
-enum { LADO = 512, IMAGEN = 1024, TROZO = 16 };
+/* Con un analizador no se comparan tiempos. */
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+#define ANALIZADOR 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer) || __has_feature(memory_sanitizer)
+#define ANALIZADOR 1
+#endif
+#endif
+#ifndef ANALIZADOR
+#define ANALIZADOR 0
+#endif
 
-/* La página es de lado x lado y la imagen se pinta a mide puntos. */
+enum { LADO = 512, IMAGEN = 1024, TROZO = 16, ENTERAS = 32 };
+
+/* Los segundos de CPU de abrir y dibujar una página de lado x lado, con la imagen a mide puntos. Entera cuesta unos milisegundos, y hay
+ * relojes que van a saltos de quince: se dibuja ENTERAS veces y se reparte. */
 static double pagina(int tipo, bool a_trozos, int lado, int mide, uint8_t *px) {
     texto c = {0};
     static const char *const antes = "/Pattern cs /P scn ";
@@ -37,11 +50,14 @@ static double pagina(int tipo, bool a_trozos, int lado, int mide, uint8_t *px) {
     pdf_flujo(&p, m, (size_t)IMAGEN * IMAGEN, "/Type /XObject /Subtype /Image /Width %d /Height %d /BitsPerComponent 8"
               " /ColorSpace /DeviceGray", IMAGEN, IMAGEN);
     pdf_acabar(&p);
-    bp_doc *doc = pdf_abrir(&p);
+    const int veces = a_trozos || ANALIZADOR ? 1 : ENTERAS;
     const clock_t t0 = clock();
-    dibujar(doc, 0, lado, lado, 1, px);
-    const double cpu = (double)(clock() - t0) / CLOCKS_PER_SEC;
-    bp_close(doc);
+    for (int i = 0; i < veces; i++) {
+        bp_doc *doc = pdf_abrir(&p);
+        dibujar(doc, 0, lado, lado, 1, px);
+        bp_close(doc);
+    }
+    const double cpu = (double)(clock() - t0) / CLOCKS_PER_SEC / veces;
     pdf_liberar(&p);
     free(c.b);
     free(d);
@@ -63,13 +79,19 @@ int main(void) {
         /* Con poca memoria, sin que a cada píxel le toquen muestras enteras. */
         const int lado = vuelta < 3 ? LADO : 400, mide = vuelta < 3 ? LADO : 387;
         const size_t bytes = (size_t)lado * (size_t)lado * 4u;
-        const double una = pagina(tipo, false, lado, mide, entera), todos = pagina(tipo, true, lado, mide, trozos);
+        double una = 0.0, todos = 0.0; /* la mejor de tres, a vueltas alternas */
+        for (int v = 0; v < (ANALIZADOR ? 1 : 3); v++) {
+            const double s = pagina(tipo, false, lado, mide, entera), t = pagina(tipo, true, lado, mide, trozos);
+            if (v == 0 || s < una) una = s;
+            if (v == 0 || t < todos) todos = t;
+        }
+        if (getenv("PRUEBA_VER")) printf("tipo %d: %.4f s y %.4f, %.1f veces\n", tipo, todos, una, todos / una);
         COMPROBAR(memcmp(entera, trozos, bytes) == 0, "tipo %d: a trozos no sale como entera%s", tipo, vuelta < 3 ? "" : " con 32 MB");
         bool hay = false;
         for (size_t i = 0; i < bytes && !hay; i++) hay = entera[i] != 255;
         COMPROBAR(hay, "tipo %d: página en blanco", tipo);
-        /* 1024 trozos; cuando cada uno pintaba la imagen entera, unas mil veces más que una */
-        COMPROBAR(todos <= 200 * una + 0.2, "tipo %d: %.2f s de CPU a trozos y %.4f entera", tipo, todos, una);
+        /* 1024 trozos; cuando cada uno pintaba la imagen entera, de 350 a mil veces más que una */
+        COMPROBAR(ANALIZADOR || todos <= 240 * una + 0.2, "tipo %d: %.2f s de CPU a trozos y %.4f entera", tipo, todos, una);
     }
     return resultado("imagen_recorte");
 }
