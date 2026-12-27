@@ -251,9 +251,27 @@ static void bp_poner_fila(const bp_mask_worker_args *w, int a, int dy, int n, co
     bp_surface *s = w->surf;
     const int i = dy * s->w + w->dx0 + a;
     if (w->info->capa) {
+        enum { PASO = 64 };
         float capa[4 * BP_CAPA_TROZO];
-        for (int x = 0; x < n; x += BP_CAPA_TROZO) {
-            const int m = n - x < BP_CAPA_TROZO ? n - x : BP_CAPA_TROZO;
+        const uint8_t *clip = w->info->capa->clip + i;
+        const bool sobra = bp_capa_sobra(w->info->capa, s);
+        int corta = bp_capa_corta(clip, n < PASO ? n : PASO);
+        for (int x = 0, m, esta; x < n; x += m) {
+            esta = corta;
+            for (m = n - x < PASO ? n - x : PASO; x + m < n; m += PASO) { /* los que siguen y van igual */
+                const int k = n - x - m < PASO ? n - x - m : PASO;
+                corta = bp_capa_corta(clip + x + m, k);
+                if (corta != esta || ((esta == 1 || !sobra) && m + k > BP_CAPA_TROZO)) break;
+                if (k < PASO) {
+                    m += k;
+                    break;
+                }
+            }
+            if (esta == 0) continue;
+            if (esta == 2 && sobra) {
+                bp_componer_fila(s->rgba + (size_t)(i + x) * 4u, m, rgba + (size_t)x * 4u, w->alpha);
+                continue;
+            }
             memset(capa, 0, (size_t)m * 4u * sizeof(float));
             bp_componer_fila(capa, m, rgba + (size_t)x * 4u, w->alpha);
             bp_capa_componer(s, i + x, m, capa, w->info->capa);

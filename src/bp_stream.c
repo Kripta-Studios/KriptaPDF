@@ -2618,7 +2618,17 @@ static inline void bp_composite_accum_row(bp_surface *surf, int sy, int dx0, int
     }
     float px[4 * BP_CAPA_TROZO];
     for (int x = 0; x < dst_w; x += BP_CAPA_TROZO) {
-        const int n = dst_w - x < BP_CAPA_TROZO ? dst_w - x : BP_CAPA_TROZO;
+        const int n = dst_w - x < BP_CAPA_TROZO ? dst_w - x : BP_CAPA_TROZO, corta = bp_capa_corta(info->capa->clip + sy * surf->w + dx0 + x, n);
+        if (corta == 0) continue;
+        bool directo = corta == 2 && alpha >= 0.9999f && bm == BP_BM_NORMAL && bp_capa_sobra(info->capa, surf);
+        for (int k = 0; directo && cob > 0.0 && k < n; k++) {
+            const uint64_t cnt = row_acc[(size_t)(x + k) * 4u + 3u];
+            directo = cnt == 0 || !((float)((double)cnt * cob) < 0.999f); /* como en bp_componer_celdas */
+        }
+        if (directo) {
+            bp_componer_celdas(surf, sy, dx0 + x, n, row_acc + (size_t)x * 4u, info, alpha, bm, apply_decode, cob);
+            continue;
+        }
         bp_surface trozo = {n, 1, px, false, NULL, 0.0f};
         memset(px, 0, (size_t)n * 4u * sizeof(float));
         bp_componer_celdas(&trozo, 0, 0, n, row_acc + (size_t)x * 4u, info, alpha, bm, apply_decode, cob);

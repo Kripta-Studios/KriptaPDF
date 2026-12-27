@@ -1097,10 +1097,12 @@ void bp_composite_surface_caja(bp_surface *dst, const bp_surface *src, const int
 void bp_capa_componer(bp_surface *surf, int i, int n, const float *fila, const bp_capa *capa) {
     float lum[BP_CAPA_TROZO];
     const uint8_t *clip = capa->clip + i;
-    for (int x = 0; x < n; x++) lum[x] = (float)clip[x] * (1.0f / 255.0f);
+    const int corta = bp_capa_corta(clip, n);
+    if (corta == 0) return;
+    for (int x = 0; corta == 1 && x < n; x++) lum[x] = (float)clip[x] * (1.0f / 255.0f);
     bp_surface dst = {n, 1, surf->rgba + (size_t)i * 4u, surf->premul, NULL, 0.0f};
     const bp_surface src = {n, 1, (float *)(uintptr_t)fila, false, NULL, 0.0f};
-    comp_surf_task t = {&dst, &src, lum, capa->alpha, capa->bm, 0, 0, n, 0, 1, NULL};
+    comp_surf_task t = {&dst, &src, corta == 1 ? lum : NULL, capa->alpha, capa->bm, 0, 0, n, 0, 1, NULL};
     BP_X86_FN(comp_surf_worker)(&t);
 }
 

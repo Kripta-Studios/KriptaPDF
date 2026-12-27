@@ -1648,6 +1648,20 @@ typedef struct bp_capa {
 } bp_capa;
 /* Los n píxeles (hasta BP_CAPA_TROZO) de fila, un trozo de la capa, sobre los de surf desde el i. */
 void bp_capa_componer(bp_surface *surf, int i, int n, const float *fila, const bp_capa *capa);
+/* Lo que deja pasar el recorte en n píxeles: 0, nada; 2, todo; 1, otra cosa. */
+static inline int bp_capa_corta(const uint8_t *clip, int n) {
+    uint8_t todos = 255, alguno = 0;
+    for (int x = 0; x < n; x++) {
+        todos &= clip[x];
+        alguno |= clip[x];
+    }
+    return alguno == 0 ? 0 : todos == 255 ? 2 : 1;
+}
+/* ¿Sobra la capa donde el recorte no quita nada? Puesto en ella, vacía, un píxel se queda con su color y su alfa, y son los que van a la
+ * superficie. */
+static inline bool bp_capa_sobra(const bp_capa *capa, const bp_surface *surf) {
+    return capa->alpha == 1.0f && capa->bm == BP_BM_NORMAL && surf->rgba && !surf->premul;
+}
 /* bp_render_image_xobject_fill así, sobre una superficie en float. */
 int bp_render_image_xobject_capa(bp_doc *doc, bp_arena *arena, const bp_val *img_stm, bp_mat ctm, const bp_capa *capa,
                                  bp_surface *surf, int num_threads, const float *fill_rgb, bp_mascara_imagen *mascara,
