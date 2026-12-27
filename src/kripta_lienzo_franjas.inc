@@ -876,7 +876,9 @@ static bool bp_ld_franja_directa(bp_bg1_tub *tb, bp_ld_memoria *m, bp_surface *t
     if (ns < n) {
         for (int i = 0; i < n; i++) {
             const int *c = v[i].c;
-            for (int y = c[1]; !v[i].solo && y < c[3]; y++) bp_ld_liso(ts->rgba, (size_t)y * w + (size_t)c[0], (size_t)y * w + (size_t)c[2], col);
+            size_t x[2];
+            bp_ld_tramo_fondo((const int[2]){c[0], c[2]}, ts->w, x);
+            for (int y = c[1]; !v[i].solo && y < c[3]; y++) bp_ld_liso(ts->rgba, (size_t)y * w + x[0], (size_t)y * w + x[1], col);
         }
         m->fuera = solos;
         bp_ld_pintar(ld, ts, Y0, Y1, tb->filas, m, 0, k0);
