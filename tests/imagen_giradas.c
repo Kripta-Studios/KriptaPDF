@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* Prueba de las imágenes reducidas que no van alineadas con los ejes (Kripta Studios). Con 8 bits, las muestras de cada píxel se
  * suman leyéndolas de una tabla; con 16, una a una. Las de 16 bits son aquí las de 8 repetidas (257 v / 65535 = v / 255), así que
- * los dos dibujos han de ser el mismo, byte a byte: en gris y RGB, sin máscara, con una de la medida de la imagen, con otra
+ * los dos dibujos han de ser el mismo, byte a byte: en gris, RGB y CMYK, sin máscara, con una de la medida de la imagen, con otra
  * más fina, con una plantilla y con una mezclada con su color (/Matte), y con uno y ocho hilos. Sale con 0 si todo va bien. */
 #include "prueba.h"
 
@@ -35,7 +35,7 @@ static bp_doc *documento(pdf *p, int n, int mascara, int bits, double lado) {
     const int k = snprintf(c, sizeof(c), "0.8 0.9 0.7 rg 0 0 %d %d re f q %.3f %.3f %.3f %.3f 60 20 cm /I Do Q", LADO, LADO, lado,
                            lado * 0.27, -lado * 0.31, lado * 0.9);
     pdf_flujo(p, c, (size_t)k, "%s", "");
-    snprintf(resto, sizeof(resto), "/ColorSpace %s%s", n == 1 ? "/DeviceGray" : "/DeviceRGB",
+    snprintf(resto, sizeof(resto), "/ColorSpace %s%s", n == 1 ? "/DeviceGray" : n == 3 ? "/DeviceRGB" : "/DeviceCMYK",
              mascara == 0 ? "" : mascara == 3 ? " /Mask 6 0 R" : " /SMask 6 0 R");
     imagen(p, 1, ANCHO, ALTO, n, bits, resto);
     if (mascara == 3) {
@@ -46,7 +46,8 @@ static bp_doc *documento(pdf *p, int n, int mascara, int bits, double lado) {
     } else {
         const int f = mascara == 2 ? 2 : 1;
         imagen(p, mascara == 4 ? 4 : 3, ANCHO * f, ALTO * f, 1, bits,
-               mascara != 4 ? "/ColorSpace /DeviceGray" : n == 1 ? "/ColorSpace /DeviceGray /Matte [0.4]" : "/ColorSpace /DeviceGray /Matte [0.2 0.5 0.9]");
+               mascara != 4 ? "/ColorSpace /DeviceGray" : n == 1 ? "/ColorSpace /DeviceGray /Matte [0.4]"
+               : n == 3 ? "/ColorSpace /DeviceGray /Matte [0.2 0.5 0.9]" : "/ColorSpace /DeviceGray /Matte [0.2 0.5 0.9 0.1]");
     }
     pdf_acabar(p);
     return pdf_abrir(p);
@@ -55,7 +56,7 @@ static bp_doc *documento(pdf *p, int n, int mascara, int bits, double lado) {
 int main(void) {
     static uint8_t px[LADO * LADO * 4], otra[LADO * LADO * 4];
     static const double lados[] = {60.0, 110.0, 150.0}; /* con saltos no, y de 1,7 a 4,5 muestras por píxel */
-    for (int n = 1; n <= 3; n += 2)
+    for (int n = 1; n <= 4; n += n == 1 ? 2 : 1)
         for (int mascara = 0; mascara < 5; mascara++)
             for (int l = 0; l < 3; l++) {
                 pdf p = {0}, q = {0};
