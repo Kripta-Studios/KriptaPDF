@@ -43,12 +43,16 @@ static inline kripta_cmyk4 kripta_cmyk_si(kripta_cmyk4i c, kripta_cmyk4 a, kript
     return (kripta_cmyk4)((c & (kripta_cmyk4i)a) | (~c & (kripta_cmyk4i)b));
 }
 
+/* El tramo i de una tabla, hasta el último. Hace falta aunque i ya venga bien: con -ffast-math, el (int)q y el q >= N de quien lo
+ * calcula pueden no hablar del mismo q (uno redondeado y otro no), y se leía un valor más allá de la tabla. */
+static inline int kripta_cmyk_tope(int i, int ultimo) { return i < ultimo ? i : ultimo; }
+
 /* El RGB, de 0 a 1, de las tintas que caen en esos lugares. Sin saltos: en una imagen no se pueden predecir. */
 static inline void kripta_cmyk_nodos_rgb(const float lugar[4], float rgb[3]) {
     int n[4];
     float t[4];
     for (int d = 0; d < 4; d++) {
-        n[d] = (int)lugar[d] - (lugar[d] >= 5.0f);
+        n[d] = kripta_cmyk_tope((int)lugar[d] - (lugar[d] >= 5.0f), 4);
         t[d] = lugar[d] - (float)n[d];
     }
     /* Lineal en C y, en las otras tres, en el tetraedro de la celda: de su origen a su extremo por la parte mayor, la
@@ -79,7 +83,7 @@ static inline void kripta_cmyk_nodos_rgb(const float lugar[4], float rgb[3]) {
     /* La curva de sRGB. */
     const kripta_cmyk4 fino = v * 4096.0f, grueso = v * 512.0f + 224.0f, q = kripta_cmyk_si(fino < grueso, fino, grueso);
     for (int j = 0; j < 3; j++) {
-        const int i = (int)q[j] - (q[j] >= (float)(CMYK_SRGB - 1));
+        const int i = kripta_cmyk_tope((int)q[j] - (q[j] >= (float)(CMYK_SRGB - 1)), CMYK_SRGB - 2);
         rgb[j] = kripta_cmyk_srgb[i] + (kripta_cmyk_srgb[i + 1] - kripta_cmyk_srgb[i]) * (q[j] - (float)i);
     }
 }
@@ -124,7 +128,7 @@ static __attribute__((noinline, unused)) void kripta_cmyk_perfil_nodos_rgb(const
     int p = 0, orden[3] = {1, 2, 3}; /* las tres últimas tintas, de mayor a menor parte */
     float parte[4];
     for (int d = 0; d < 4; d++) {
-        const int n = (int)lugar[d] - (lugar[d] >= (float)(lado - 1));
+        const int n = kripta_cmyk_tope((int)lugar[d] - (lugar[d] >= (float)(lado - 1)), lado - 2);
         parte[d] = lugar[d] - (float)n;
         p += salto[d] * n;
     }
@@ -154,7 +158,7 @@ static __attribute__((noinline, unused)) void kripta_cmyk_perfil_nodos_rgb(const
     for (int j = 0; j < 3; j++) { /* la curva de sRGB */
         const float x = v[j] > 0.0f ? (v[j] < 1.0f ? v[j] : 1.0f) : 0.0f, fino = x * 4096.0f, grueso = x * 512.0f + 224.0f;
         const float q = fino < grueso ? fino : grueso;
-        const int i = (int)q - (q >= (float)(CMYK_SRGB - 1));
+        const int i = kripta_cmyk_tope((int)q - (q >= (float)(CMYK_SRGB - 1)), CMYK_SRGB - 2);
         rgb[j] = kripta_cmyk_srgb[i] + (kripta_cmyk_srgb[i + 1] - kripta_cmyk_srgb[i]) * (q - (float)i);
     }
 }
