@@ -94,14 +94,17 @@ static void area_fila(double *celda, uint64_t *marca, int w, double xa, double x
 #define AREA_CRUCE_PX 0.02
 #define AREA_CRUCES 6
 
-/* Las aristas activas en la franja [ya, yb] de una fila. */
+/* Las aristas activas en la franja [ya, yb] de una fila. Deja delante en activas las que la cruzan, ordenadas: la siguiente cambia poco. */
 static void area_franja(area_tarea *t, int n, double ya, double yb, int cruces) {
     const double w = (double)t->surf->w, medio = 0.5 * (ya + yb);
     area_cruce *q = t->cruce;
-    int k = 0;
-    for (int j = 0; j < n; j++) {
+    int k = 0, pasos = 8 * n + 256;
+    for (int j = 0, resto = n; j < n; j++) {
         const area_arista *e = &t->a[t->activas[j]];
-        if (e->y0 > medio || e->y1 <= medio) continue;
+        if (e->y0 > medio || e->y1 <= medio) {
+            q[--resto].cual = t->activas[j]; /* al final de q, que no se llena */
+            continue;
+        }
         area_cruce c;
         c.xa = e->x + (fmax(ya, e->y0) - e->y0) * e->dx;
         c.xb = e->x + (fmin(yb, e->y1) - e->y0) * e->dx;
@@ -109,23 +112,11 @@ static void area_franja(area_tarea *t, int n, double ya, double yb, int cruces) 
         c.signo = e->signo;
         c.cual = t->activas[j];
         int i = k++;
-        if (n <= 32) {
-            for (; i > 0 && area_despues(&q[i - 1], &c); i--) q[i] = q[i - 1];
-        }
+        for (; i > 0 && pasos > 0 && area_despues(&q[i - 1], &c); i--, pasos--) q[i] = q[i - 1];
         q[i] = c;
     }
-    if (n > 32) { /* quedan ordenadas para la siguiente, que cambia poco */
-        int pasos = 8 * k;
-        for (int j = 1; j < k && pasos >= 0; j++) {
-            const area_cruce c = q[j];
-            int i = j;
-            for (; i > 0 && area_despues(&q[i - 1], &c); i--) q[i] = q[i - 1];
-            q[i] = c;
-            pasos -= j - i;
-        }
-        if (pasos < 0) qsort(q, (size_t)k, sizeof(*q), area_por_x);
-        for (int i = 0; k == n && i < k; i++) t->activas[i] = q[i].cual;
-    }
+    if (pasos <= 0) qsort(q, (size_t)k, sizeof(*q), area_por_x);
+    for (int i = 0; i < n; i++) t->activas[i] = q[i].cual;
     for (int i = 0, vueltas = 0; cruces > 0 && i + 1 < k; vueltas += q[i++].signo) {
         const double da = q[i + 1].xa - q[i].xa, db = q[i + 1].xb - q[i].xb;
         if (fmin(da, db) > -AREA_CRUCE_PX || fmax(da, db) < AREA_CRUCE_PX) continue;
