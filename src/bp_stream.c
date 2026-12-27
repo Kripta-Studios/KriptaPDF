@@ -5071,7 +5071,7 @@ static inline int bp_area_igual(const uint8_t *raw, size_t row_bytes, int bpc, d
     return !alguna ? 0 : y_todas == todas ? 1 : -1;
 }
 
-/* En una imagen de 1 bit, cuántos píxeles seguidos, desde el de centro (sx, sy) y a (dx, dy) muestras uno de otro, dx más de media, pisan
+/* En una imagen de 1 bit, cuántos píxeles seguidos, desde el de centro (sx, sy) y a (dx, dy) muestras uno de otro, dx más de un veinteavo, pisan
  * solo muestras iguales, que son *una: los que caben en 57 columnas, mirando en todas las filas que tocan entre el primero y el último.
  * 0 si no se sabe. */
 static inline int bp_area_tramo(const uint8_t *raw, size_t row_bytes, double sx, double sy, double dx, double dy, double paso_x, double paso_y,
@@ -5131,7 +5131,7 @@ static void *bp_render_normal_worker(void *arg) {
     const bool por_area = bp_nitida_por_area(info, w->step_x, w->step_y);
     const bool indices = por_area && bp_indices_en_tabla(info, NULL, w->raw_len, w->row_bytes);
     const double dsx = inv.a * (double)info->img_w, dsy = -inv.b * (double)info->img_h;
-    const bool tramos = !downsample && indices && info->bpc == 1 && dsx > 0.5 && fabs(dsy) < 0.05;
+    const bool tramos = !downsample && indices && info->bpc == 1 && dsx > 0.05 && fabs(dsy) < fmin(0.05, 0.1 * dsx);
     bp_area_caja caja = {0};
     const int en_x = info->en_x, en_y = info->en_y;
     bp_pincel pincel;

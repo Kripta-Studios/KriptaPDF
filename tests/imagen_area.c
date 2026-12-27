@@ -5,7 +5,7 @@
  * /Decode, con máscara de la misma medida, más fina, más gruesa o de plantilla, con clave de color, al derecho y reflejadas,
  * translúcidas, con un modo de fusión, cortadas por el borde de la página o por recortes, debajo y encima de otras cosas. Giradas e
  * inclinadas, con y sin máscara, las de 1 y 8 bits, que miran antes si todo lo que pisa el píxel es igual, salen como la de 4. Las de 1,
- * apenas inclinadas, por tramos de píxeles que solo pisan muestras iguales. */
+ * apenas inclinadas, por tramos de píxeles que solo pisan muestras iguales, también ampliadas. */
 #include "prueba.h"
 
 enum { PAGINAS = 24, ANCHO = 800, ALTO = 620, CLASES = 16, IMAGENES = 11, PASOS = 8, VENTANAS = 3 };
@@ -75,7 +75,7 @@ static void pagina(texto *t, int k) {
     }
 }
 
-enum { GL = 500, GW = 301, GH = 223, FORMAS = 7, TIPOS = 4 };
+enum { GL = 500, GW = 301, GH = 223, FORMAS = 9, TIPOS = 4 };
 static int trozo(int x, int y) { return ((x / 23 + y / 17) % 3 == 0) ^ (x % 37 == 5) ^ (y % 41 < 2 && x > 90); }
 static int velo(int x, int y) { return (x / 31 + y / 29) % 3 * 127 + (x % 43 == 7); }
 
@@ -83,7 +83,8 @@ static void giradas(void) {
     static const int bits[3] = {4, 1, 8};
     static const char *const en[FORMAS] = {"0 420.3 -311.7 0 391.2 21.4 cm", "0 -420.3 311.7 0 61.3 455.9 cm", "-330.9 0 0 -245.1 401.7 377.3 cm",
                                            "409.4 23.7 -17.6 303.2 31.3 27.7 cm", "211.3 209.9 -155.5 156.6 221.7 31.1 cm",
-                                           "245.3 1.1 -.8 182.1 33.3 41.7 cm", "231.9 -2.3 1.7 171.3 -40.4 390.6 cm"};
+                                           "245.3 1.1 -.8 182.1 33.3 41.7 cm", "231.9 -2.3 1.7 171.3 -40.4 390.6 cm",
+                                           "905.3 -3.9 2.8 668.7 -130.2 -88.4 cm", "3011.7 9.4 -7.1 2213.9 -1204.6 -903.3 cm"};
     static uint8_t una[GL * GL * 4], otra[GL * GL * 4], d[GW * GH];
     pdf p = {0};
     pdf_arbol(&p, 3 * FORMAS * TIPOS, 4, 3);
