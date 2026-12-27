@@ -17,12 +17,17 @@ static void sh1_tintas_filas(void *arg, int k) {
     const bool opaco = c->alpha == 1.0f && c->bm == BP_BM_NORMAL;
     for (int py = 2 * k; py < 2 * k + 2 && py < c->surf->h; py++) {
         if (c->clip_mask && py >= c->clip_h) return;
+        const sh1_fila f = sh1_fila_de(c, py);
+        double uv4[2][4]; /* los puntos del grupo de cuatro de la página que empieza en g */
+        int g = INT_MIN;
         for (int px = 0; px < c->surf->w; px++) {
             const uint8_t m = !c->clip_mask ? 255 : px < c->clip_w ? c->clip_mask[(size_t)py * (size_t)c->clip_w + (size_t)px] : 0;
             if (m == 0) continue;
             double uv[2], comp[BP_CS_ESPECIAL_MAX] = {0.0};
-            bp_mat_apply(c->inv, (double)(px + c->x0) + 0.5, (double)(py + c->y0) + 0.5, &uv[0], &uv[1]);
-            sh1_origen(c, px + c->x0, py + c->y0, &uv[0], &uv[1]);
+            const int x = px + c->x0;
+            if (g != (x & ~3)) sh1_grupo(c, &f, g = x & ~3, uv4);
+            uv[0] = uv4[0][x & 3], uv[1] = uv4[1][x & 3];
+            sh1_origen(c, x, py + c->y0, &uv[0], &uv[1]);
             if (!sh1_dentro(c, uv[0], uv[1])) continue;
             if (t->n_fn == 1) bp_func_eval(t->fn[0], uv, 2, comp, t->comps);
             else for (int i = 0; i < t->n_fn; i++) bp_func_eval(t->fn[i], uv, 2, &comp[i], 1);
