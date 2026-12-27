@@ -258,6 +258,51 @@ static void vacios(void) {
     free(z.b);
 }
 
+/* Buscar guarda las fuentes de una página para las siguientes, pero no la que se ha quedado a medias. En la primera, las tablas de otras
+ * fuentes gastan el trabajo: con la primera cantidad de ellas que no deja leer F, F tiene su /ToUnicode, y no su /Encoding. */
+static void a_medias(void) {
+    enum { RELLENO = 800000, MAXIMO = 40 };
+    texto nada = {0}, suya = {0};
+    for (int i = 0; i < RELLENO; i++) anadir(&nada, "<41>\n", 5);
+    poner(&suya, "%s 1 beginbfrange <00> <FF> <0000> endbfrange", nada.b);
+    bool cortada = false;
+    for (int otras = 1; otras <= MAXIMO && !cortada; otras++) {
+        texto f = {0}, c = {0};
+        for (int i = 0; i < otras; i++) {
+            poner(&f, "/G%d << /Type /Font /Subtype /Type0 /Encoding /Identity-H /ToUnicode 9 0 R /N %d /DescendantFonts [<< >>] >> ", i, i);
+            poner(&c, "/G%d 5 Tf ", i);
+        }
+        pdf o = {0};
+        pdf_arbol(&o, 3, 3, 2);
+        for (int p = 0; p < 3; p++) {
+            texto t = {0};
+            poner(&t, "BT 20 50 Td %s /F 10 Tf (Hola) Tj ET", p ? "" : c.b);
+            pdf_objeto(&o, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents %d 0 R /Resources << /Font << /F 10 0 R %s >> >> >>", 4 + 2 * p, p ? "" : f.b);
+            pdf_contenido(&o, t.b);
+            free(t.b);
+        }
+        pdf_contenido(&o, nada.b);
+        pdf_objeto(&o, "<< /Type /Font /Subtype /Type0 /BaseFont /Rara /Encoding 12 0 R /ToUnicode 11 0 R /DescendantFonts [<< /Type /Font /Subtype"
+                       " /CIDFontType2 /BaseFont /Rara /DW 500 >>] >>");
+        pdf_contenido(&o, suya.b);
+        pdf_contenido(&o, "begincmap 1 begincodespacerange <00> <FF> endcodespacerange 1 begincidrange <00> <FF> 0 endcidrange endcmap");
+        pdf_acabar(&o);
+        bp_doc *d = pdf_abrir(&o);
+        texto a = leer(d, 0);
+        cortada = a.n == 0;
+        const int salen = cortada ? 2 : 3;
+        bp_search_hit *h = NULL;
+        int n = 0;
+        COMPROBAR(bp_search_text(d, "hola", &h, &n, 9) == 0 && n == salen && h[n - 1].page_idx == 2, "a medias, con %d fuentes: se encuentra en %d páginas, y no en %d", otras, n, salen);
+        bp_free_search_hits(h);
+        bp_close(d);
+        pdf_liberar(&o);
+        free(f.b), free(c.b), free(a.b);
+    }
+    COMPROBAR(cortada, "a medias: %d fuentes no gastan el trabajo", MAXIMO);
+    free(nada.b), free(suya.b);
+}
+
 int main(void) {
     pdf o = {0};
     bp_doc *d = abrir_casos(&o), *otro = pdf_abrir(&o);
@@ -281,5 +326,6 @@ int main(void) {
     al_borde();
     vacios();
     hostiles();
+    a_medias();
     return resultado("texto_fuentes");
 }

@@ -38,6 +38,7 @@ struct bp_kf_lector {
     int n, cap;
     size_t guardado;
     int64_t queda;
+    bool a_medias; /* a alguna le falta algo, por el trabajo o la memoria de esta página: no valen para la siguiente */
     kf_rangos de_cid[KF_N_COLECCIONES];
     const bp_val *ult_recursos; /* el último Tf de esta página */
     const kt_fuente *ult;
@@ -95,7 +96,10 @@ static kt_valor kt_guardar(kt_fuente *t, const uint32_t *u, int n) {
     if (t->n_largos + k + 1 > t->cap_largos) {
         const size_t nc = t->cap_largos ? 2 * t->cap_largos : 1024;
         uint8_t *q = nc <= KT_LARGOS ? (uint8_t *)realloc(t->largos, nc) : NULL;
-        if (!q) return (kt_valor){0, false};
+        if (!q) {
+            t->u.falta |= nc <= KT_LARGOS;
+            return (kt_valor){0, false};
+        }
         t->largos = q;
         t->cap_largos = nc;
     }
@@ -208,6 +212,7 @@ static uint8_t *kt_flujo(struct bp_kf_lector *lec, bp_doc *doc, bp_arena *arena,
         if (n > KT_TABLA) n = KT_TABLA;
     }
     lec->queda -= (int64_t)n;
+    lec->a_medias |= !b;
     *n_out = b ? n : 0;
     return b;
 }
@@ -290,7 +295,10 @@ static void kt_anchos(struct bp_kf_lector *lec, bp_doc *doc, bp_arena *arena, co
             if (f->n_anchos + nuevos > cap) {
                 cap = 2 * (f->n_anchos + nuevos);
                 kf_ancho *q = (kf_ancho *)realloc(f->anchos, (size_t)cap * sizeof(*q));
-                if (!q) break;
+                if (!q) {
+                    lec->a_medias = true;
+                    break;
+                }
                 f->anchos = q;
             }
             for (int k = 0; k < nuevos; k++) {
@@ -360,7 +368,7 @@ static void kt_vaciar(struct bp_kf_lector *lec) {
 bp_kf_lector *bp_kf_lector_nuevo(void) { return (bp_kf_lector *)calloc(1, sizeof(bp_kf_lector)); }
 
 void bp_kf_lector_pagina(bp_kf_lector *lec) {
-    if (lec->guardado > KT_GUARDADO) kt_vaciar(lec);
+    if (lec->a_medias || lec->guardado > KT_GUARDADO) kt_vaciar(lec);
     lec->ult_recursos = NULL;
     lec->queda = KT_TRABAJO;
 }
@@ -424,6 +432,7 @@ const bp_kf_fuente *bp_kf_lector_fuente(bp_kf_lector *lec, bp_doc *doc, bp_arena
         if (bp_val_is_name(sub, "Type0")) kt_compuesta(lec, doc, arena, fd, t);
         else kt_simple(lec, doc, arena, fd, bp_val_is_name(sub, "TrueType"), bp_val_is_name(sub, "Type3"), t);
         lec->queda -= 1024;
+        lec->a_medias |= lec->queda <= 0 || bp_dec_agotada(doc) || t->u.falta || t->f.cmap.falta || t->f.notdef.falta || t->f.unicode.falta;
         lec->guardado += sizeof(*t) + ((size_t)t->u.cap + (size_t)t->f.cmap.cap + (size_t)t->f.notdef.cap) * sizeof(kf_rango) +
                          (t->f.unicode_prestado ? 0 : (size_t)t->f.unicode.cap * sizeof(kf_rango)) + t->cap_largos + (size_t)t->f.n_anchos * 2 * sizeof(kf_ancho);
     }

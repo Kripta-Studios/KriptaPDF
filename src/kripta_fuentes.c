@@ -994,6 +994,7 @@ static bool kf_cmap_tabla(bp_kf_fuente *f, size_t i) {
     size_t n = 0;
     if (bp_flate_decompress(kf_cmaps[i].datos, kf_cmaps[i].n, &d, &n, kf_cmaps[i].entero) != 0 || n != kf_cmaps[i].entero) {
         free(d);
+        f->cmap.falta = true;
         return false;
     }
     const uint8_t *p = d, *const e = d + n;
