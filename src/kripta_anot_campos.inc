@@ -6,7 +6,7 @@
  *
  * bp_anot_campo escribe ese contenido en el espacio de usuario de la página. La fuente es una de las catorce estándar,
  * elegida por el nombre que da /DA (Courier, Times o, si no, Helvetica), con WinAnsiEncoding: lo que el valor tenga fuera
- * de ese juego de caracteres no se escribe. Los anchos para centrar, alinear a la derecha y partir líneas son los de
+ * de ese juego de caracteres no se escribe, y si son la mayoría de sus letras, no se escribe nada. Los anchos para centrar, alinear a la derecha y partir líneas son los de
  * esas fuentes. Con cuerpo 0 (automático) el texto se ajusta al alto de la caja y, si no cabe, al ancho. Una anotación
  * FreeText sin apariencia (12.5.6.6) se escribe igual, como un campo de varias líneas: /Contents con su /DA y su /Q, el
  * fondo de /C y el borde de /BS. No se hace:
@@ -43,7 +43,21 @@ static uint8_t bp_campo_a_winansi(uint32_t cp) {
     return 0;
 }
 
-/* El valor v (cadena de texto, 7.9.2.2: PDFDocEncoding, UTF-16BE o UTF-8 con su marca) en WinAnsi; cuántos bytes. */
+/* Añade cp a los *k bytes de o, si está en WinAnsi. En *letras, las letras y cifras escritas menos los caracteres que faltan; la
+ * puntuación, los espacios, los controles y la primera mitad de un par de UTF-16 no cuentan. */
+static void bp_campo_anadir(uint32_t cp, uint8_t *o, size_t *k, int64_t *letras) {
+    const uint8_t c = bp_campo_a_winansi(cp);
+    if (c) {
+        o[(*k)++] = c;
+        *letras += (cp >= '0' && cp <= '9') || (cp >= 'A' && cp <= 'Z') || (cp >= 'a' && cp <= 'z') ||
+                   (cp >= 0xC0 && cp < 0x2000 && cp != 0xD7 && cp != 0xF7 && cp != 0x02C6 && cp != 0x02DC);
+    } else if (cp >= 0xA0 && !(cp >= 0x2000 && cp <= 0x206F) && !(cp >= 0xD800 && cp <= 0xDBFF) && cp != 0xFEFF) {
+        --*letras;
+    }
+}
+
+/* El valor v (cadena de texto, 7.9.2.2: PDFDocEncoding, UTF-16BE o UTF-8 con su marca) en WinAnsi; cuántos bytes. 0 si le faltan más
+ * letras de las que se escriben: de un texto en árabe o en chino solo quedarían los signos de puntuación, sueltos. */
 static size_t bp_campo_winansi(const bp_val *v, uint8_t *o, size_t cap) {
     static const uint16_t pdfdoc[32] = {0x2022, 0x2020, 0x2021, 0x2026, 0x2014, 0x2013, 0x0192, 0x2044, 0x2039, 0x203A, 0x2212,
                                         0x2030, 0x201E, 0x201C, 0x201D, 0x2018, 0x2019, 0x201A, 0x2122, 0xFB01, 0xFB02, 0x0141,
@@ -52,28 +66,24 @@ static size_t bp_campo_winansi(const bp_val *v, uint8_t *o, size_t cap) {
     const uint8_t *s = (const uint8_t *)v->u.str.s;
     const size_t n = v->u.str.len;
     size_t k = 0;
+    int64_t letras = 0;
     if (n >= 2 && s[0] == 0xFE && s[1] == 0xFF) {
-        for (size_t i = 2; i + 1 < n && k < cap; i += 2) {
-            const uint8_t c = bp_campo_a_winansi(((uint32_t)s[i] << 8) | s[i + 1]);
-            if (c) o[k++] = c;
-        }
+        for (size_t i = 2; i + 1 < n && k < cap; i += 2) bp_campo_anadir(((uint32_t)s[i] << 8) | s[i + 1], o, &k, &letras);
     } else if (n >= 3 && s[0] == 0xEF && s[1] == 0xBB && s[2] == 0xBF) {
         for (size_t i = 3; i < n && k < cap;) {
             uint32_t cp = s[i++];
             int mas = cp >= 0xF0 ? 3 : cp >= 0xE0 ? 2 : cp >= 0xC0 ? 1 : 0;
             if (mas) cp &= 0x3Fu >> mas;
             for (; mas > 0 && i < n && (s[i] & 0xC0) == 0x80; mas--) cp = (cp << 6) | (s[i++] & 0x3Fu);
-            const uint8_t c = bp_campo_a_winansi(cp);
-            if (c) o[k++] = c;
+            bp_campo_anadir(cp, o, &k, &letras);
         }
     } else {
         for (size_t i = 0; i < n && k < cap; i++) {
             const uint32_t cp = s[i] >= 0x80 && s[i] <= 0x9F ? pdfdoc[s[i] - 0x80] : s[i] == 0xA0 ? 0x20ACu : s[i];
-            const uint8_t c = bp_campo_a_winansi(cp);
-            if (c) o[k++] = c;
+            bp_campo_anadir(cp, o, &k, &letras);
         }
     }
-    return k;
+    return letras < 0 ? 0 : k;
 }
 
 /* El ancho de n bytes de s en la fuente, con cuerpo 1. */
