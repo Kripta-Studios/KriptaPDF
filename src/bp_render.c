@@ -138,8 +138,12 @@ typedef struct bp_res_cache_slot {
     bp_val *val;
 } bp_res_cache_slot;
 
+/* El hueco de un recurso sale de su tipo y su nombre, nunca de una dirección: el que choca con otro se vuelve a leer, y lo que se
+ * reconoce por el objeto leído (bp_mascara_buscar) saldría distinto según el programa, los hilos o la página de antes. */
 typedef struct bp_res_cache {
     bp_res_cache_slot slots[BP_RES_CACHE_SLOTS];
+    struct { const bp_val *dict; const char *tipo; bp_val *val; } tipos[8]; /* los subdiccionarios; tipo, un literal */
+    int n_tipos;
     struct bp_guiones_vistos *guiones; /* patrones de guiones largos de este contenido */
 } bp_res_cache;
 
@@ -147,19 +151,17 @@ static bp_val *bp_res_lookup(bp_res_cache *rc, bp_doc *doc, bp_arena *arena,
                              const bp_val *resources, const char *subdict_name, const char *name) {
     if (!resources || resources->type != BP_VAL_DICT || !name) return NULL;
     bp_val *sub = NULL;
-    /* Lookup subdict in resources */
-    uint32_t h1 = 2166136261u;
-    for (const char *p = subdict_name; *p; p++) h1 = (h1 ^ (uint8_t)*p) * 16777619u;
-    h1 ^= (uint32_t)((uintptr_t)resources >> 4);
-    bp_res_cache_slot *s1 = &rc->slots[h1 & (BP_RES_CACHE_SLOTS - 1)];
-    if (s1->dict == resources && strcmp(s1->key, subdict_name) == 0) {
-        sub = s1->val;
+    int t = 0;
+    while (t < rc->n_tipos && !(rc->tipos[t].dict == resources && strcmp(rc->tipos[t].tipo, subdict_name) == 0)) t++;
+    if (t < rc->n_tipos) {
+        sub = rc->tipos[t].val;
     } else {
         sub = bp_dict_get_resolved(doc, arena, resources, subdict_name);
-        if (strlen(subdict_name) < sizeof(s1->key)) {
-            s1->dict = resources;
-            strcpy(s1->key, subdict_name);
-            s1->val = sub;
+        if (t < (int)(sizeof(rc->tipos) / sizeof(rc->tipos[0]))) {
+            rc->tipos[t].dict = resources;
+            rc->tipos[t].tipo = subdict_name;
+            rc->tipos[t].val = sub;
+            rc->n_tipos++;
         }
     }
     if (!sub || sub->type != BP_VAL_DICT) return NULL;
@@ -170,9 +172,8 @@ static bp_val *bp_res_lookup(bp_res_cache *rc, bp_doc *doc, bp_arena *arena,
         bp_kf_nombre(corto, name);
         clave = corto;
     }
-    uint32_t h2 = 2166136261u;
+    uint32_t h2 = 2166136261u ^ (uint8_t)subdict_name[0]; /* cada tipo empieza por otra letra */
     for (const char *p = clave; *p; p++) h2 = (h2 ^ (uint8_t)*p) * 16777619u;
-    h2 ^= (uint32_t)((uintptr_t)sub >> 4);
     bp_res_cache_slot *s2 = &rc->slots[h2 & (BP_RES_CACHE_SLOTS - 1)];
     if (s2->dict == sub && strcmp(s2->key, clave) == 0) {
         return s2->val;
