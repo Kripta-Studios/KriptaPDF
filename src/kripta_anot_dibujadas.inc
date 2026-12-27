@@ -47,8 +47,9 @@ static __attribute__((format(printf, 2, 3))) void bp_anot_poner(bp_anot_texto *t
     }
     va_list ap;
     va_start(ap, fmt);
-    const int w = vsnprintf(t->b + t->n, t->cap - t->n, fmt, ap);
+    int w = vsnprintf(t->b + t->n, t->cap - t->n, fmt, ap);
     va_end(ap);
+    if (w > 0 && (size_t)w < t->cap - t->n && strstr(fmt, "%.")) w = bp_con_punto(t->b + t->n, w); /* el texto de un campo va sin números */
     if (w < 0 || (size_t)w >= t->cap - t->n) t->mal = true;
     else t->n += (size_t)w;
 }

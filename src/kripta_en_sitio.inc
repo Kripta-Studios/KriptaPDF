@@ -48,7 +48,7 @@ static void bp_sitio_ejecutar(bp_doc *doc, bp_arena *arena, const bp_val **stms,
 /* El recorte a la /BBox como lo escribiría el contenido. */
 static int bp_sitio_recorte(const bp_sitio *s, char *b, size_t n) {
     const int k = snprintf(b, n, "%.12f %.12f %.12f %.12f re W n ", s->caja[0], s->caja[1], s->caja[2], s->caja[3]);
-    return k > 0 && (size_t)k < n ? k : 0;
+    return k > 0 && (size_t)k < n ? bp_con_punto(b, k) : 0;
 }
 
 /* El contenido de caja c (dos esquinas) con el estado g, ya en su espacio. zona: x0, y0, x1, y1 de lo que puede tocar. */

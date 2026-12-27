@@ -209,6 +209,20 @@ const uint8_t *bp_leer_numero(const uint8_t *p, const uint8_t *end, double *v, b
  * el resto se salta. q es donde lo deja bp_leer_numero; devuelve dónde acaba todo, o q si lo que sigue no es un menos. */
 const uint8_t *bp_numero_resto(const uint8_t *q, const uint8_t *end);
 
+/* Los w octetos de s son contenido con números que acaba de escribir snprintf: si el programa que usa el motor tiene otro separador
+ * decimal (setlocale), lo cambia por el punto. Ese contenido no lleva comas ni nada de fuera de ASCII que no sea eso. Devuelve cuántos
+ * octetos quedan. */
+static inline int bp_con_punto(char *s, int w) {
+    int k = 0;
+    for (int i = 0; i < w; i++) {
+        const unsigned char c = (unsigned char)s[i];
+        if (c != ',' && c < 0x80) s[k++] = s[i];
+        else if (k == 0 || s[k - 1] != '.') s[k++] = '.';
+    }
+    if (k < w) s[k] = '\0';
+    return k;
+}
+
 /* ==================== 2D Double-Precision Affine Matrix ==================== */
 /* PDF matrix [a b c d e f]: x' = a*x + c*y + e, y' = b*x + d*y + f */
 typedef struct bp_mat {

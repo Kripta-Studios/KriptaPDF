@@ -344,6 +344,13 @@ static void bp_campo_cadena(bp_anot_texto *t, const uint8_t *s, size_t n) {
     bp_anot_poner(t, ") Tj ");
 }
 
+/* El número con que empieza s; false si s no es solo eso. */
+static bool bp_campo_numero(const char *s, double *v) {
+    const uint8_t *const p = (const uint8_t *)s, *const fin = p + strlen(s);
+    bool cifras = false;
+    return bp_leer_numero(p, fin, v, &cifras) == fin && cifras;
+}
+
 /* De /DA: la fuente (por su nombre), el cuerpo (0: automático) y, en color, los operandos y el operador del color de
  * relleno (g, rg o k), ya escritos; "0 g " si no lo dice. */
 static void bp_campo_da(const bp_val *da, int *fuente, double *cuerpo, char *color, size_t cap) {
@@ -373,20 +380,20 @@ static void bp_campo_da(const bp_val *da, int *fuente, double *cuerpo, char *col
         const int pide = strcmp(op, "g") == 0 ? 1 : strcmp(op, "rg") == 0 ? 3 : strcmp(op, "k") == 0 ? 4 : 0;
         if (strcmp(op, "Tf") == 0 && nt >= 3) {
             const char *f = tok[nt - 3];
-            const double c = strtod(tok[nt - 2], NULL);
+            double c;
+            (void)bp_campo_numero(tok[nt - 2], &c);
             *cuerpo = c > 0.0 && c <= 1000.0 ? c : 0.0;
             *fuente = strstr(f, "Cour") ? BP_CAMPO_COUR : (strstr(f, "TiRo") || strstr(f, "Times") || strstr(f, "Serif")) ? BP_CAMPO_TIMES : BP_CAMPO_HELV;
         } else if (pide && nt > pide) {
             double v[4];
             bool bien = true;
             for (int k = 0; k < pide; k++) {
-                char *fin = NULL;
-                v[k] = strtod(tok[nt - 1 - pide + k], &fin);
-                if (!fin || *fin != '\0' || !(v[k] >= 0.0) || !(v[k] <= 1.0)) bien = false;
+                if (!bp_campo_numero(tok[nt - 1 - pide + k], &v[k]) || !(v[k] >= 0.0) || !(v[k] <= 1.0)) bien = false;
             }
             if (bien && pide == 1) snprintf(color, cap, "%.6g g ", v[0]);
             else if (bien && pide == 3) snprintf(color, cap, "%.6g %.6g %.6g rg ", v[0], v[1], v[2]);
             else if (bien) snprintf(color, cap, "%.6g %.6g %.6g %.6g k ", v[0], v[1], v[2], v[3]);
+            (void)bp_con_punto(color, (int)strlen(color));
         }
     }
 }
