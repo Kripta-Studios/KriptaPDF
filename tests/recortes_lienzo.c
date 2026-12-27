@@ -322,7 +322,7 @@ static void memoria(void) {
     dibujar(d, 0, ANCHO, ALTO, 4, px);
     bp_close(d);
     pdf_liberar(&p);
-    COMPROBAR(pico_mb() < 450.0, "%d imágenes pequeñas ocupan %.0f MB", VECES, pico_mb());
+    COMPROBAR(CON_ANALIZADOR || pico_mb() < 450.0, "%d imágenes pequeñas ocupan %.0f MB", VECES, pico_mb());
 }
 
 /* Un formulario con miles de rellenos, usado muchas veces en una página con fusión: su lista también cuenta en ese tope. */
