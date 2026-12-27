@@ -76,6 +76,18 @@ static void bp_adl_soltar(struct bp_adelanto *a) { /* con mu */
     free(a);
 }
 
+/* La marca SOF de un JPEG; 0xDA si no la hay antes de los datos, y 0 si no se encuentra. */
+static int bp_adl_sof(const uint8_t *d, size_t n) {
+    size_t p = 2;
+    for (int i = 0; i < 64 && p + 4 <= n && d[p] == 0xFF; i++) {
+        const int m = d[p + 1];
+        if (m == 0xDA) return m;
+        if (m >= 0xC0 && m < 0xD0 && m != 0xC4 && m != 0xC8 && m != 0xCC) return m;
+        p += m == 0xFF ? 1u : 2u + ((size_t)d[p + 2] << 8 | d[p + 3]);
+    }
+    return 0;
+}
+
 /* Descodifica u, que ya es de este hilo; en k, cómo se ha leído: en u lo pone quien llama, con mu, que otros lo miran. */
 static bool bp_adl_hacer(bp_doc *doc, bp_adl_uno *u, bp_img_guardada *k) {
     /* una cuenta a la que solo le queda lo apartado: el flujo que da más no se acaba de inflar */
@@ -89,9 +101,11 @@ static bool bp_adl_hacer(bp_doc *doc, bp_adl_uno *u, bp_img_guardada *k) {
     bool vale = stm && stm->type == BP_VAL_STREAM && !stm->u.stream.en_memoria && stm->u.stream.data_len == u->k.len &&
                 stm->u.stream.data_off <= doc->data_len && u->k.len <= doc->data_len - stm->u.stream.data_off;
     if (vale && u->jpeg) { /* las medidas que valen son las del JPEG */
+        const uint8_t *d = doc->data + stm->u.stream.data_off;
         int w = 0, h = 0;
-        vale = stbi_info_from_memory(doc->data + stm->u.stream.data_off, (int)u->k.len, &w, &h, &info.comps) && w > 0 && h > 0 &&
+        vale = stbi_info_from_memory(d, (int)u->k.len, &w, &h, &info.comps) && w > 0 && h > 0 &&
                (uint64_t)w * (uint64_t)h * (u->k.mascara ? 1u : 4u) <= u->mide;
+        if (u->k.comps == 4) info.comps = 4;
     }
     vale = vale && bp_muestras_leer(doc, &arena, stm, &info, u->k.mascara, false, 1, &u->m);
     if (!bp_leer_todo() && vale) {
@@ -146,16 +160,18 @@ void bp_adelanto_esperar(bp_doc *doc) {
     pthread_mutex_unlock(&doc->ig_mu);
 }
 
+/* ¿Pide cuatro componentes quien pinta una imagen con ese /ColorSpace, de familia de? Como bp_parse_base_cs. */
+static bool bp_adl_cmyk(bp_doc *doc, bp_arena *arena, const bp_val *cs, const bp_val *de) {
+    if (!de || !bp_val_is_name(de, "ICCBased")) return bp_name_eq(de ? de : cs, "DeviceCMYK", "CMYK");
+    const bp_val *icc = cs->u.arr.len >= 2 ? bp_resolve(doc, arena, cs->u.arr.items[1]) : NULL;
+    if (icc && icc->type == BP_VAL_STREAM) icc = icc->u.stream.dict;
+    return bp_val_int(bp_dict_get_resolved(doc, arena, icc, "N"), 3) == 4;
+}
+
 /* ¿Reparte kripta_jpeg_hilos.inc este JPEG? Los progresivos y los pequeños, no. */
 static bool bp_adl_se_reparte(const uint8_t *d, size_t n) {
-    size_t p = 2;
-    for (int i = 0; i < 64 && p + 4 <= n && d[p] == 0xFF; i++) {
-        const int m = d[p + 1];
-        if (m == 0xC0 || m == 0xC1) return n >= 2u * JH_TROZO_BYTES;
-        if ((m > 0xC1 && m < 0xD0 && m != 0xC4 && m != 0xC8 && m != 0xCC) || m == 0xDA) return false;
-        p += m == 0xFF ? 1u : 2u + ((size_t)d[p + 2] << 8 | d[p + 3]);
-    }
-    return true;
+    const int m = bp_adl_sof(d, n);
+    return m == 0 || ((m == 0xC0 || m == 0xC1) && n >= 2u * JH_TROZO_BYTES);
 }
 
 /* Apunta en a la imagen stm, o la máscara de una, si es de las que se adelantan. Entre bp_leer_leido y bp_leer_todo. */
@@ -180,6 +196,7 @@ static void bp_adl_apuntar(struct bp_adelanto *a, bp_arena *arena, const bp_val 
         const bp_val *de = cs && cs->type == BP_VAL_ARRAY && cs->u.arr.len > 0 ? bp_resolve(doc, arena, cs->u.arr.items[0]) : NULL;
         if (de && (bp_val_is_name(de, "Indexed") || bp_val_is_name(de, "Lab") || bp_val_is_name(de, "Separation") ||
                    bp_val_is_name(de, "DeviceN"))) return;
+        u.k.comps = bp_adl_cmyk(doc, arena, cs, de) ? 4 : 3;
     }
     u.ms = (double)stm->u.stream.data_len / 250e3 + (u.jpeg ? px / 200e3 : (double)u.mide / 4e6);
     const size_t off = stm->u.stream.data_off;

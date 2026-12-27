@@ -2,7 +2,8 @@
 /* Las imágenes de un contenido se descodifican en otros hilos mientras se dibuja lo de antes (kripta_imagen_adelantada.inc): ha de
  * salir lo mismo que con un hilo, que no adelanta nada. Con máscaras, repetidas, dentro de un formulario, rotas, nombradas y no
  * pintadas, varios hilos con el mismo documento, y cerrándolo cuando aún queda alguna a medias. Y no se gasta en lo que no se sabe si
- * se usa: ni se infla un object stream para mirar una imagen que solo sale en un comentario, ni un flujo que da más de lo que dice. */
+ * se usa: ni se infla un object stream para mirar una imagen que solo sale en un comentario, ni un flujo que da más de lo que dice.
+ * Un JPEG de cuatro componentes se adelanta como lo va a pedir quien lo pinta, diga lo que diga su /ColorSpace, y no se lee dos veces. */
 #include "prueba.h"
 #include "bp_internal.h"
 #include <pthread.h>
@@ -131,6 +132,44 @@ static void comprobar_tiradas(void) {
     pdf_liberar(&p);
 }
 
+/* Un JPEG CMYK (jpeg_cmyk.c, cmyk0_crudo): se coge el adelantado y no se tira ninguno. */
+static void comprobar_cmyk(const char *cs) {
+    static const char hex[] =
+        "ffd8ffee000e41646f626500640000000000ffdb004300100b0c0e0c0a100e0d0e1211101318281a181616183123251d283a333d3c39"
+        "33383740485c4e404457453738506d51575f626768673e4d71797064785c656763ffc000140800100010040111000211000311000411"
+        "00ffc40014100100000000000000000000000000000000ffc400160001010100000000000000000000000000000604ffda000e040100"
+        "020003000400003f00986b44a38000001fffd9";
+    static uint8_t una[LADO * LADO * 4], otra[LADO * LADO * 4];
+    static char o[60000];
+    uint8_t jpg[512];
+    const size_t nj = de_hex(hex, jpg, sizeof(jpg));
+    size_t n = 0;
+    for (int i = 0; i < 1200; i++)
+        n += (size_t)snprintf(o + n, sizeof(o) - n, "%d.%d 0 0 rg %d %d 9 7 re f\n", i % 2, i % 9, i * 7 % 290, i * 13 % 290);
+    n += (size_t)snprintf(o + n, sizeof(o) - n, "q 200 0 0 200 20 20 cm /I Do Q\n");
+    pdf p = {0};
+    pdf_arbol(&p, 1, 3, 1);
+    pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] /Contents 4 0 R /Resources << /XObject << /I 5 0 R >> >> >>", LADO, LADO);
+    pdf_flujo(&p, o, n, "%s", "");
+    pdf_flujo(&p, jpg, nj, "/Type /XObject /Subtype /Image /Width %d /Height %d /BitsPerComponent 8 /ColorSpace %s"
+              " /Filter /DCTDecode", W, H, cs); /* con las medidas del diccionario, mayores, merece adelantarse */
+    pdf_flujo(&p, "", 0, "/N 3 /Alternate /DeviceRGB");  /* 6 y 7: perfiles vacíos; cuenta /N */
+    pdf_flujo(&p, "", 0, "/N 4 /Alternate /DeviceCMYK");
+    pdf_acabar(&p);
+    uint64_t cogidas = 0;
+    for (int v = 0; v < 13; v++) {
+        bp_doc *d = pdf_abrir(&p);
+        dibujar(d, 0, LADO, LADO, v ? 1 + v % 8 : 1, v ? otra : una);
+        bp_adelanto_esperar(d);
+        cogidas += d->adl_cogidas;
+        COMPROBAR(d->adl_tiradas == 0, "JPEG de cuatro con %s: se lee dos veces con %d hilos", cs, 1 + v % 8);
+        COMPROBAR(v == 0 || memcmp(una, otra, sizeof(una)) == 0, "JPEG de cuatro con %s: distinto con %d hilos", cs, 1 + v % 8);
+        bp_close(d);
+    }
+    COMPROBAR(cogidas > 0, "JPEG de cuatro con %s: no se coge nunca el adelantado", cs);
+    pdf_liberar(&p);
+}
+
 static uint8_t sola[PAGINAS][LADO * LADO * 4];
 typedef struct { bp_doc *doc; int desde, mal; } quien;
 
@@ -184,5 +223,7 @@ int main(void) {
     pdf_liberar(&p);
     comprobar_trampas();
     comprobar_tiradas();
+    static const char *const espacios[] = {"/DeviceCMYK", "/DeviceRGB", "/DeviceGray", "[/ICCBased 6 0 R]", "[/ICCBased 7 0 R]"};
+    for (int i = 0; i < 5; i++) comprobar_cmyk(espacios[i]);
     return resultado("imagen_adelantada");
 }
