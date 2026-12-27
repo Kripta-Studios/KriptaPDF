@@ -6192,10 +6192,10 @@ static inline bool bp_caja_medida_vale(const bp_image_info *info, bp_mat ctm) {
 /* Desde cuántas muestras se lee por filas un JPEG que va a la caja: por debajo, entero son 12 MiB, y puede venir ya descodificado
  * por otro hilo (kripta_imagen_adelantada.inc) o guardado. */
 #define BP_FILAS_MIN ((int64_t)4 << 20)
-/* ¿Es un JPEG que bp_pintar_imagen lee por filas, si no lleva máscara ni clave de color? Con lejos, también el que por reducirse
- * mucho no es de la caja exacta y lo pinta bp_imagen_lejos. */
+/* ¿Es un JPEG que bp_pintar_imagen lee por filas, si no lleva máscara ni clave de color? Con lejos, también los que no son de la
+ * caja exacta y pinta bp_imagen_lejos: los que se reducen más y los que llevan perfil o Cal. */
 static bool bp_por_filas_vale(const bp_image_info *info, bp_mat ctm, bool lejos) {
-    return info->is_dct && !info->is_mask && !info->transformacion && !info->cal.hay && info->is_default_decode &&
+    return info->is_dct && !info->is_mask && !info->transformacion && (lejos || !info->cal.hay) && info->is_default_decode &&
            (info->cs_type == BP_CS_RGB || info->cs_type == BP_CS_GRAY) && info->comps == (info->cs_type == BP_CS_RGB ? 3 : 1) &&
            info->img_w * info->img_h >= BP_FILAS_MIN && (lejos ? bp_caja_ejes_vale(info, ctm) : bp_caja_medida_vale(info, ctm)) &&
            bp_reducida((double)info->img_w / fabs(ctm.a), (double)info->img_h / fabs(ctm.d));
@@ -6984,7 +6984,7 @@ static int bp_pintar_imagen(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
     const int hilos = previa.dict && num_threads > 2 ? num_threads - 1 : num_threads; /* para la imagen */
     /* El JPEG grande en gris o RGB, sin máscara, tinta ni Cal, reducido y con los ejes de la página es de bp_imagen_caja, que suma sus
      * filas una a una: se le dan los planos y va pidiendo las filas (bp_caja_obrero), y la imagen entera, que son tres bytes por
-     * muestra, no llega a existir. Más reducido, que en la lista no entra, es de bp_imagen_lejos. Si al final no va por ninguna de
+     * muestra, no llega a existir. Más reducido, o con perfil o Cal, que en la lista no entran, es de bp_imagen_lejos. Si al final no va por ninguna de
      * las dos, se convierte entera más abajo y sigue como siempre. */
     const size_t por_filas = has_smask || has_colorkey || !bp_por_filas_vale(&info, ctm, !bp_img_captura) ? 0 : bp_img_captura ? bp_img_captura->queda : SIZE_MAX;
     bp_muestras m;

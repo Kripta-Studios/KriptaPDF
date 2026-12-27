@@ -1206,9 +1206,9 @@ static bool bp_imagen_girada(const bp_mask_worker_args *comun, bp_bucle bucle, i
     return true;
 }
 
-/* ==================== Un JPEG muy reducido, por filas ==================== */
+/* ==================== Un JPEG muy reducido o con perfil, por filas ==================== */
 
-/* Con más muestras por píxel que BP_CAJA_MAX_PASO la imagen es de bp_render_normal_worker, que lee unas pocas de cada caja. Las de una
+/* Con más muestras por píxel que BP_CAJA_MAX_PASO, o con el color de un perfil o Cal, la imagen es de bp_render_normal_worker. Las de una
  * fila de la página están en unas filas seguidas de la imagen: se convierten esas de los planos, se pinta la fila, y a la siguiente. */
 typedef struct bp_lejos_tarea {
     bp_norm_worker_args w; /* sin raw */

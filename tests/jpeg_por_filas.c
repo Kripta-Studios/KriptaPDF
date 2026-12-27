@@ -15,7 +15,7 @@
 
 extern size_t bp_ld_copias_max; /* kripta_lienzo.inc: lo que puede guardar la lista */
 
-enum { MEDIDA = 2064, LADO = 600, PAGINAS = 12, IMAGENES = 5 }; /* 4,26 millones de muestras, 3,44 por píxel y eje */
+enum { MEDIDA = 2064, LADO = 600, PAGINAS = 14, IMAGENES = 6 }; /* 4,26 millones de muestras, 3,44 por píxel y eje */
 
 typedef struct salida {
     texto t;
@@ -100,19 +100,22 @@ static pdf documento(void) {
         " 60 200 m 60 280 200 280 200 200 c h W n 120 0 0 -110 70 290 cm /E Do",
         "0.2 0.8 0.3 rg 0 0 600 600 re f q 7 0 0 5 100.5 100.25 cm /A Do Q q 40 0 0 500 300 50 cm /B Do Q q 0.4 0 0 90 500 300 cm /C Do Q"
         " 125 0 0 119 -30 540 cm /E Do",
+        /* con el color de un CalRGB, que tampoco es de la caja exacta: poco reducida y mucho */
+        "600 0 0 600 0 0 cm /F Do",
+        "0.2 0.3 0.8 rg 0 0 600 600 re f q -431.5 0 0 -300.25 520.25 410.5 cm /F Do Q 60 0 0 90 500 500 cm /F Do",
     };
     pdf p = {0};
     pdf_arbol(&p, PAGINAS, 3, 2);
     for (int i = 0; i < PAGINAS; i++) {
         pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] /Contents %d 0 R /Resources << /XObject <<"
-                       " /A %d 0 R /B %d 0 R /C %d 0 R /D %d 0 R /E %d 0 R >> >> >>", LADO, LADO, 4 + 2 * i, 3 + 2 * PAGINAS,
-                   4 + 2 * PAGINAS, 5 + 2 * PAGINAS, 6 + 2 * PAGINAS, 7 + 2 * PAGINAS);
+                       " /A %d 0 R /B %d 0 R /C %d 0 R /D %d 0 R /E %d 0 R /F %d 0 R >> >> >>", LADO, LADO, 4 + 2 * i, 3 + 2 * PAGINAS,
+                   4 + 2 * PAGINAS, 5 + 2 * PAGINAS, 6 + 2 * PAGINAS, 7 + 2 * PAGINAS, 8 + 2 * PAGINAS);
         pdf_contenido(&p, contenido[i]);
     }
     for (int i = 0; i < IMAGENES; i++) {
         texto j = jpeg(i == 2 ? 1 : 3, i != 1, i == 3 ? 600 : 1000, i == 4);
-        pdf_flujo(&p, j.b, j.n, "/Type /XObject /Subtype /Image /ColorSpace /%s /Width %d /Height %d /BitsPerComponent 8"
-                  " /Filter /DCTDecode", i == 2 ? "DeviceGray" : "DeviceRGB", MEDIDA, MEDIDA);
+        pdf_flujo(&p, j.b, j.n, "/Type /XObject /Subtype /Image /ColorSpace %s /Width %d /Height %d /BitsPerComponent 8"
+                  " /Filter /DCTDecode", i == 2 ? "/DeviceGray" : i == 5 ? "[/CalRGB << /WhitePoint [0.95 1 1.09] /Gamma [2.2 1.8 2] >>]" : "/DeviceRGB", MEDIDA, MEDIDA);
         free(j.b);
     }
     pdf_acabar(&p);
