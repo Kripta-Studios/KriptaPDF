@@ -471,6 +471,7 @@ typedef struct bp_cuenta {
     long pasos;           /* lo que queda para construir contornos caros (kf_glifo_de) */
     long baratas;         /* y para los demás, y para probar si uno lo es */
     bool sin_pila;        /* no había memoria para la pila y algún formulario se ha quedado sin entrar (bp_pila_para_otro) */
+    uint32_t color_hilos; /* imágenes repartidas en hilos solo por su color (bp_imagen_hilos_color) */
     uint32_t pagina;      /* la que dibuja, con un número distinto cada vez (bp_kf_pagina) */
     uint32_t n_letras, cap_letras; /* las letras que ya ha pagado, en letras: tabla abierta, de quien abre la cuenta */
     uint64_t *letras;

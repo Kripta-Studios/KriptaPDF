@@ -3,7 +3,8 @@
  * de 10.3.5, y es el mismo se pinte como se pinte. Cada página es un color, en ocho columnas: relleno, trazo, sombreado
  * axial y de función, imagen de 8 bits, imagen indexada, y rellenos de Separation y de ICCBased de cuatro componentes.
  * Los esperados son los del perfil de NOTICE, calculados con LittleCMS (colorimétrica relativa, sin optimizar). Cada
- * página, igual con 1 y con 8 hilos. Sale con 0 si todo va bien. */
+ * página, igual con 1 y con 8 hilos. Y una página con más imágenes pequeñas de las que se
+ * reparten en hilos por su color (bp_imagen_hilos_color), igual con cualquier número. Sale con 0 si todo va bien. */
 #include "prueba.h"
 
 enum { LADO = 160, COLUMNAS = 8, ANCHO = LADO / COLUMNAS };
@@ -66,6 +67,39 @@ static pdf pdf_de_prueba(void) {
     return d;
 }
 
+/* 45 imágenes, tantas de cada clase: a su tamaño, reducidas (bp_imagen_caja) y con máscara de color. */
+static void comprobar_muchas(void) {
+    enum { L = 600, CUANTAS = 45, GRANDE = 200 };
+    static uint8_t una[L * L * 4], otra[L * L * 4];
+    static char px[GRANDE * GRANDE * 4], o[8000];
+    static const char *const clase[3] = {"", "", " /Mask [0 40 0 255 0 255 0 255]"};
+    static const int lado[3] = {92, GRANDE, 96};
+    size_t n = 0;
+    for (int i = 0; i < CUANTAS; i++)
+        n += (size_t)snprintf(o + n, sizeof(o) - n, "q %d 0 0 %d %d %d cm /I%d Do Q\n", i % 3 == 1 ? 70 : 90, i % 3 == 1 ? 70 : 90,
+                              5 + i % 9 * 62, 5 + i / 9 * 100, i % 3);
+    pdf p = {0};
+    pdf_arbol(&p, 1, 3, 1);
+    pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] /Contents 4 0 R"
+               " /Resources << /XObject << /I0 5 0 R /I1 6 0 R /I2 7 0 R >> >> >>", L, L);
+    pdf_flujo(&p, o, n, "%s", "");
+    for (int i = 0; i < 3; i++) {
+        const size_t bytes = (size_t)lado[i] * (size_t)lado[i] * 4u;
+        for (size_t k = 0; k < bytes; k++) px[k] = (char)((k * 2654435769u + (size_t)i) >> 13);
+        pdf_flujo(&p, px, bytes, "/Type /XObject /Subtype /Image /Width %d /Height %d /BitsPerComponent 8 /ColorSpace /DeviceCMYK%s",
+                  lado[i], lado[i], clase[i]);
+    }
+    pdf_acabar(&p);
+    bp_doc *d = pdf_abrir(&p);
+    dibujar(d, 0, L, L, 1, una);
+    for (int h = 2; h <= 9; h++) {
+        dibujar(d, 0, L, L, h, otra);
+        COMPROBAR(memcmp(una, otra, sizeof(una)) == 0, "muchas imágenes: distinto con %d hilos", h);
+    }
+    bp_close(d);
+    pdf_liberar(&p);
+}
+
 int main(void) {
     pdf doc = pdf_de_prueba();
     bp_doc *d = pdf_abrir(&doc);
@@ -81,5 +115,6 @@ int main(void) {
     }
     bp_close(d);
     pdf_liberar(&doc);
+    comprobar_muchas();
     return resultado("cmyk");
 }

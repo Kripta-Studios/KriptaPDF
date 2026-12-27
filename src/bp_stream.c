@@ -4904,6 +4904,22 @@ static int bp_imagen_hilos(int num_threads, int mh, double lecturas) {
     return mt < 1 ? 1 : mt;
 }
 
+/* Pasar una muestra CMYK por las tablas de la imprenta (kripta_cmyk_nodos_rgb) cuesta como leer siete más, y con pocas lecturas ya
+ * compensa repartir la imagen. Pero arrancar los hilos gasta procesador: solo las primeras de cada página, y entre pocos. */
+#define BP_COLOR_LECTURAS 7.0
+#define BP_COLOR_IMAGENES 24u
+#define BP_COLOR_HILOS 4
+
+/* Hilos para una imagen de tantas filas que por sus lecturas no se reparte, si con su color llega a desde. Cuenta las que sí. */
+static int bp_imagen_hilos_color(const bp_image_info *info, int num_threads, int filas, double lecturas, double conversiones,
+                                 double desde) {
+    if (info->cs_type != BP_CS_CMYK || lecturas + BP_COLOR_LECTURAS * conversiones < desde) return 1;
+    const int n = num_threads < BP_COLOR_HILOS ? num_threads : BP_COLOR_HILOS, hilos = n < filas ? n : filas;
+    bp_cuenta *const c = bp_cuenta_hilo;
+    if (hilos < 2 || !c || __atomic_load_n(&c->color_hilos, __ATOMIC_RELAXED) >= BP_COLOR_IMAGENES) return 1;
+    return __atomic_fetch_add(&c->color_hilos, 1u, __ATOMIC_RELAXED) < BP_COLOR_IMAGENES ? hilos : 1;
+}
+
 typedef struct bp_norm_worker_args {
     const uint8_t *raw;
     size_t raw_len;
@@ -6419,7 +6435,9 @@ static bool bp_imagen_caja(const uint8_t *pixels, size_t pixels_len, size_t row_
         return false;
     }
     int nt = hilos < 1 ? 1 : hilos > 32 ? 32 : hilos;
-    if (bp_img_captura || bp_caja_leidas(info, ctm, dst_w, dst_h) < BP_CAJA_MIN_HILOS) nt = 1;
+    const double leidas = bp_caja_leidas(info, ctm, dst_w, dst_h);
+    if (bp_img_captura) nt = 1;
+    else if (leidas < BP_CAJA_MIN_HILOS) nt = bp_imagen_hilos_color(info, nt, dst_h, leidas, leidas, BP_CAJA_MIN_HILOS);
     if (nt > dst_h) nt = dst_h;
     const int64_t h = info->img_h;
     int xa = (int)info->img_w, xb = 0;
@@ -7301,7 +7319,8 @@ static int bp_pintar_imagen(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
         const double de_mascara = fina ? bp_imagen_lecturas(mw, mh, step_x * (double)smask.info.img_w / (double)info.img_w,
                                                             step_y * (double)smask.info.img_h / (double)info.img_h) : 0.0;
         int mt = bp_imagen_hilos(num_threads, mh, lecturas + de_mascara);
-        bp_lut_muestras(&info, info.tinta, bp_imagen_conversiones(doc, &info, mw, mh, step_x, step_y, lecturas));
+        const double conversiones = bp_imagen_conversiones(doc, &info, mw, mh, step_x, step_y, lecturas);
+        bp_lut_muestras(&info, info.tinta, conversiones);
         bp_mask_worker_args margs[32];
         if (bp_reducida(step_x, step_y) && smask_on && !has_colorkey && !info.tinta &&
             bp_imagen_caja_mascara(pixels, pixels_len, row_bytes, &info, &smask, fina, ctm, inv_ctm, alpha, bm, surf,
@@ -7311,6 +7330,7 @@ static int bp_pintar_imagen(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
             bp_muestras_soltar(&m);
             return 0;
         }
+        if (mt == 1 && !bp_img_captura) mt = bp_imagen_hilos_color(&info, num_threads, mh, lecturas + de_mascara, conversiones, 65536.0);
         const bp_mask_worker_args comun = {
             .raw = pixels, .raw_len = pixels_len, .row_bytes = row_bytes, .info = &info,
             .native_w = info.img_w, .native_h = info.img_h,
@@ -7365,7 +7385,8 @@ static int bp_pintar_imagen(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
         bp_muestras_soltar(&m);
         return 0;
     }
-    bp_lut_muestras(&info, NULL, bp_imagen_conversiones(doc, &info, dst_w, dst_h, step_x, step_y, lecturas));
+    const double conversiones = bp_imagen_conversiones(doc, &info, dst_w, dst_h, step_x, step_y, lecturas);
+    bp_lut_muestras(&info, NULL, conversiones);
     if (m.jpeg && !bp_img_captura) {
         const bp_norm_worker_args lejos = {.raw_len = pixels_len, .row_bytes = row_bytes, .info = &info, .dentro = dentro, .inv_ctm = inv_ctm,
                                            .alpha = alpha, .bm = bm, .surf = surf, .dx0 = dx0, .dx1 = dx1, .y_start = dy0, .y_end = dy1,
@@ -7387,6 +7408,7 @@ static int bp_pintar_imagen(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
         info.jpeg = NULL;
         m.px = pixels = todo;
     }
+    if (nthreads == 1 && !bp_img_captura) nthreads = bp_imagen_hilos_color(&info, num_threads, dst_h, lecturas, conversiones, 65536.0);
 
     const bp_mask_worker_args filas = {.raw = pixels, .raw_len = pixels_len, .row_bytes = row_bytes, .info = &info,
                                        .native_w = info.img_w, .native_h = info.img_h, .dentro = dentro, .inv_ctm = inv_ctm, .alpha = alpha,
