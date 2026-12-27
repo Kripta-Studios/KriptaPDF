@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* Con un programa que ha puesto coma decimal (setlocale), una página se ve igual que con punto (Kripta Studios): el contenido que
  * escribe el motor para las apariencias de las anotaciones, para las que no la traen, para los campos y para la /BBox de un formulario
- * grande es PDF, y ahí el separador es siempre el punto (ISO 32000-1, 7.3.3). Si el sistema no tiene ningún idioma con coma, no prueba
- * nada y lo dice. Sale con 0 si va bien. */
+ * grande es PDF, y ahí el separador es siempre el punto (ISO 32000-1, 7.3.3). Sale con 0 si va bien y con 77, que CTest da por
+ * saltada, si el sistema no tiene ningún idioma con coma. */
 #include <locale.h>
 #include "prueba.h"
 
@@ -57,7 +57,7 @@ int main(void) {
     if (k == sizeof(idiomas) / sizeof(idiomas[0])) {
         printf("coma_decimal: no hay ningún idioma con coma decimal; sin probar\n");
         pdf_liberar(&o);
-        return fallos != 0;
+        return fallos ? 1 : 77;
     }
     d = pdf_abrir(&o);
     for (int i = 0; i < N; i++) {

@@ -203,6 +203,7 @@ if(PROJECT_IS_TOP_LEVEL)
             formularios_llenan mascara_releida trazos_lista tope_virtual recorte_fino coma_decimal)
         kripta_prueba(${nombre})
     endforeach()
+    set_tests_properties(coma_decimal PROPERTIES SKIP_RETURN_CODE 77) # sin ningún idioma con coma decimal
     foreach(nombre IN ITEMS
             trazo_cedido patron_recorte_hilos tipo4_diferencial tipo4_cadenas16 patron_area patron_piezas composicion
             cifrado puntos aplanado piezas predictores indice_paginas fichas pagina_grupo ventanas patron_periodo
