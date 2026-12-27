@@ -145,6 +145,7 @@ static void bp_memo_validar(unsigned id, unsigned huella, bool apunta) {
 
 /* Las que lleva dentro la textura de m. */
 static void bp_memo_validar_dentro(const bp_form_memo *m) {
+    if (m->nd == 0) return; /* lista puede ser NULL */
     const int *const id = m->lista + m->n, *const huella = id + m->nd + m->nu;
     for (int k = 0; k < m->nd; k++) bp_memo_validar((unsigned)id[k], (unsigned)huella[k], true);
 }
