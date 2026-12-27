@@ -38,15 +38,14 @@ typedef struct {
     size_t nbits, pos;
 } bp_malla_bits;
 
-static bool bp_malla_leer(bp_malla_bits *b, int n, uint64_t *out) {
+static inline bool bp_malla_leer(bp_malla_bits *b, int n, uint64_t *out) {
     if (n <= 0 || n > 32 || b->pos + (size_t)n > b->nbits) return false;
+    const uint8_t *p = b->d + (b->pos >> 3);
+    const int fin = (int)(b->pos & 7u) + n; /* bits desde el principio del primer byte: 39 como mucho */
     uint64_t v = 0;
-    for (int i = 0; i < n; i++) {
-        size_t p = b->pos + (size_t)i;
-        v = (v << 1) | (uint64_t)((b->d[p >> 3] >> (7 - (p & 7))) & 1u);
-    }
+    for (int i = 0; i < fin; i += 8) v = (v << 8) | *p++;
     b->pos += (size_t)n;
-    *out = v;
+    *out = (v >> (-fin & 7)) & ((1ull << n) - 1u);
     return true;
 }
 
@@ -146,6 +145,12 @@ static void bp_malla_arista(int64_t px, int64_t py, int64_t qx, int64_t qy, int6
     a->incl = (ddy == 0 && ddx > 0) || ddy < 0;
 }
 
+/* Píxeles de la fila que quedan antes del primero que esta arista no deja fuera, si crece con x. */
+static inline int64_t bp_malla_salto(const bp_malla_ar *a) {
+    const int64_t falta = (a->incl ? 0 : 1) - a->e;
+    return a->dx > 0 && falta > 0 ? (falta + a->dx - 1) / a->dx : 0;
+}
+
 /* Apunta en pisado la caja [x0, x1) x [y0, y1) y deja a cero las filas de surf que entran con ella. */
 static void bp_malla_pisar(bp_malla_ctx *m, int x0, int y0, int x1, int y1) {
     int *p = m->pisado;
@@ -210,6 +215,14 @@ static void bp_malla_tri(bp_malla_ctx *m, const bp_malla_v *v0, const bp_malla_v
         m->t1 = fmax(m->t1, fmax(a->c[0], fmax(b->c[0], c->c[0])));
         return;
     }
+    /* Lo que cuesta se cuenta con la caja holgada; se recorren solo los centros de píxel que caben en la del triángulo. */
+    const int64_t medio = BP_MALLA_FIJO / 2;
+    if (mnx > medio && (mnx - medio + BP_MALLA_FIJO - 1) / BP_MALLA_FIJO > x0) x0 = (mnx - medio + BP_MALLA_FIJO - 1) / BP_MALLA_FIJO;
+    if (mny > medio && (mny - medio + BP_MALLA_FIJO - 1) / BP_MALLA_FIJO > y0) y0 = (mny - medio + BP_MALLA_FIJO - 1) / BP_MALLA_FIJO;
+    if (mxx < medio || mxy < medio) return;
+    if ((mxx - medio) / BP_MALLA_FIJO + 1 < x1) x1 = (mxx - medio) / BP_MALLA_FIJO + 1;
+    if ((mxy - medio) / BP_MALLA_FIJO + 1 < y1) y1 = (mxy - medio) / BP_MALLA_FIJO + 1;
+    if (x0 >= x1 || y0 >= y1) return;
     if (m->aparte) bp_malla_pisar(m, (int)x0, (int)y0, (int)x1, (int)y1);
     int64_t pcx = x0 * BP_MALLA_FIJO + BP_MALLA_FIJO / 2, pcy = y0 * BP_MALLA_FIJO + BP_MALLA_FIJO / 2;
     bp_malla_ar e0, e1, e2; /* frente a a (b->c), frente a b (c->a), frente a c (a->b) */
@@ -223,11 +236,26 @@ static void bp_malla_tri(bp_malla_ctx *m, const bp_malla_v *v0, const bp_malla_v
     float lr = 0, lg = 0, lb = 0;
     if (liso) bp_malla_rgb(m, a->c, &lr, &lg, &lb);
     double inv = 1.0 / (double)area;
+    const int64_t u0 = !e0.incl, u1 = !e1.incl, u2 = !e2.incl; /* desde qué valor está dentro */
     for (int64_t y = y0; y < y1; y++) {
-        int64_t w0 = e0.e, w1 = e1.e, w2 = e2.e;
-        for (int64_t x = x0; x < x1; x++, w0 += e0.dx, w1 += e1.dx, w2 += e2.dx) {
-            if (w0 < 0 || w1 < 0 || w2 < 0) continue;
-            if ((w0 == 0 && !e0.incl) || (w1 == 0 && !e1.incl) || (w2 == 0 && !e2.incl)) continue;
+        int64_t w0 = e0.e, w1 = e1.e, w2 = e2.e, x = x0;
+        if (x1 - x0 > 16) { /* al primero que no deja fuera ninguna arista de las que crecen */
+            int64_t s = bp_malla_salto(&e0);
+            if (bp_malla_salto(&e1) > s) s = bp_malla_salto(&e1);
+            if (bp_malla_salto(&e2) > s) s = bp_malla_salto(&e2);
+            if (s > x1 - x0) s = x1 - x0; /* puede cruzar la fila muy lejos */
+            x += s;
+            w0 += s * e0.dx;
+            w1 += s * e1.dx;
+            w2 += s * e2.dx;
+        }
+        bool dentro = false;
+        for (; x < x1; x++, w0 += e0.dx, w1 += e1.dx, w2 += e2.dx) {
+            if (w0 < u0 || w1 < u1 || w2 < u2) {
+                if (dentro) break; /* cada fila de un triángulo es un solo tramo */
+                continue;
+            }
+            dentro = true;
             int idx = (int)(y * W + x);
             float al = m->alpha;
             if (m->clip) {
@@ -299,6 +327,12 @@ static void bp_malla_parche(bp_malla_ctx *m, const double pts[16][2], bool tenso
     int n = ext > 256.0 ? 32 : (int)ceil(ext / 8.0); /* ext puede pasar de INT_MAX o ser infinito */
     if (n < 2) n = 2;
     if (n > 32) n = 32;
+    /* Fuera de la caja donde se pinta, con el margen de bp_malla_tri, ninguno de sus triángulos cuenta más que como triángulo. */
+    if ((maxx < m->caja[0] - 4.0 || maxy < m->caja[1] - 4.0 || minx > m->caja[2] + 4.0 || miny > m->caja[3] + 4.0) &&
+        m->tri + 2u * (unsigned)(n * n) <= BP_MALLA_MAX_TRI) {
+        m->tri += 2u * (unsigned)(n * n);
+        return;
+    }
     bp_malla_v fila[2][33];
     int nc = m->nc;
     for (int j = 0; j <= n; j++) {
