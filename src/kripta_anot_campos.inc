@@ -363,9 +363,9 @@ static void bp_campo_da(const bp_val *da, int *fuente, double *cuerpo, char *col
     char tok[6][40];
     int nt = 0;
     for (size_t i = 0; i < n;) {
-        while (i < n && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n' || s[i] == '\0')) i++;
+        while (i < n && (s[i] == ' ' || s[i] == '\t' || s[i] == '\f' || s[i] == '\r' || s[i] == '\n' || s[i] == '\0')) i++;
         size_t j = i;
-        while (j < n && s[j] != ' ' && s[j] != '\t' && s[j] != '\r' && s[j] != '\n' && s[j] != '\0') j++;
+        while (j < n && s[j] != ' ' && s[j] != '\t' && s[j] != '\f' && s[j] != '\r' && s[j] != '\n' && s[j] != '\0') j++;
         if (j == i) break;
         if (nt == 6) {
             memmove(tok[0], tok[1], sizeof(tok[0]) * 5);

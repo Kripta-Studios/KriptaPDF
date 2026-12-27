@@ -26,6 +26,7 @@ static const struct caso {
      RECORTE "BT /Fh 10 Tf 0 g 1 0 0 1 22 58 Tm (uno dos) Tj 1 0 0 1 22 46.5 Tm (tres) Tj ET"},
     {"varias líneas partidas por el ancho", W "/FT /Tx /Ff 4096 /V (uno dos tres) /DA (/Helv 10 Tf 0 g) /Q 0 /Rect [20 30 70 70]",
      "20 30 50 40 re W n BT /Fh 10 Tf 0 g 1 0 0 1 22 58 Tm (uno dos) Tj 1 0 0 1 22 46.5 Tm (tres) Tj ET"},
+    {"/DA separado con saltos de página", W "/FT /Tx /V (abc) /DA (\\f/Helv\\f20\\fTf\\f.5\\fg\\f) /Q 0" CAJA, RECORTE "BT /Fh 20 Tf .5 g 22 43 Td (abc) Tj ET"},
     {"contraseña", W "/FT /Tx /Ff 8192 /V (abc) /DA (/Helv 20 Tf 0 g) /Q 0" CAJA, RECORTE "BT /Fh 20 Tf 0 g 22 43 Td (***) Tj ET"},
     {"UTF-16 con letras de fuera de WinAnsi", W "/FT /Tx /V <FEFF004100F120AC4E2D> /DA (/Helv 20 Tf 0 g) /Q 0" CAJA,
      RECORTE "BT /Fh 20 Tf 0 g 22 43 Td (A\\361\\200) Tj ET"},
