@@ -4,8 +4,10 @@
  *  1. Buscar un nombre con la tabla, u ordenados si chocan demasiado, da lo mismo que recorrerlos: el valor menor o -1.
  *  2. Lo mismo con el GID de cada clave, también si son pocas y grandes, y entonces no se reserva una tabla hasta la mayor.
  *  3. Los nombres de la AGL y de la codificación de Macintosh se encuentran todos.
+ *  4. Los nombres de las letras de los campos (kripta_anot_letras.inc) dan su Unicode.
  * Sale con 0 si todo va bien. */
 #include "kripta_fnt_prog.c"
+#include "kripta_anot_letras.inc"
 
 #include <stdio.h>
 
@@ -87,6 +89,8 @@ int main(void) {
         snprintf(s, sizeof(s), "%s%s", kfd_agl[i].nombre, i % 2 ? ".alt" : "");
         if (kfp_unicode_de_nombre(s) != kfd_agl[i].cp) fprintf(stderr, "mal: %s\n", s), fallos++;
     }
+    for (size_t i = 0; i < sizeof(bp_campo_letras) / sizeof(bp_campo_letras[0]); i++)
+        if (kfp_unicode_de_nombre(bp_campo_letras[i].nombre) != bp_campo_letras[i].u) fprintf(stderr, "mal: %s\n", bp_campo_letras[i].nombre), fallos++;
     for (int c = 0; c < 256; c++) {
         int g = 0;
         while (strcmp(kfd_macroman[g], kfd_macroman[c]) != 0) g++;

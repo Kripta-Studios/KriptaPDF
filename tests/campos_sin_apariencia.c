@@ -4,11 +4,13 @@
  * 0 si va bien. */
 #include <time.h>
 #include "prueba.h"
+#include "../src/kripta_anot_letras.inc"
 
 #define PAPEL "1 1 0.8 rg 0 0 200 100 re f "
 #define CAJA " /Rect [20 30 180 70] "
 #define RECORTE "20 30 160 40 re W n "
 #define W "/Subtype /Widget "
+#define CODIGOS "/Encoding << /Differences [65 /lslash /aogonek /Lslash 69 /Alpha /theta /etatonos /nu /alpha /afii10021 /afii10065 /afii10066 /afii10093] >>"
 
 static const struct caso {
     const char *nombre, *anot, *dibujo; /* el campo y lo que tiene que salir */
@@ -28,18 +30,32 @@ static const struct caso {
      "20 30 50 40 re W n BT /Fh 10 Tf 0 g 1 0 0 1 22 58 Tm (uno dos) Tj 1 0 0 1 22 46.5 Tm (tres) Tj ET"},
     {"/DA separado con saltos de página", W "/FT /Tx /V (abc) /DA (\\f/Helv\\f20\\fTf\\f.5\\fg\\f) /Q 0" CAJA, RECORTE "BT /Fh 20 Tf .5 g 22 43 Td (abc) Tj ET"},
     {"contraseña", W "/FT /Tx /Ff 8192 /V (abc) /DA (/Helv 20 Tf 0 g) /Q 0" CAJA, RECORTE "BT /Fh 20 Tf 0 g 22 43 Td (***) Tj ET"},
-    {"UTF-16 con letras de fuera de WinAnsi", W "/FT /Tx /V <FEFF004100F120AC4E2D> /DA (/Helv 20 Tf 0 g) /Q 0" CAJA,
-     RECORTE "BT /Fh 20 Tf 0 g 22 43 Td (A\\361\\200) Tj ET"},
+    {"polaco", W "/FT /Tx /V <FEFF005A0061014201050063007A006E0069006B> /DA (/Helv 20 Tf 0 g) /Q 0" CAJA,
+     RECORTE "BT /Fh 20 Tf 0 g 22 43 Td (Za) Tj /Fhl 20 Tf (AB) Tj /Fh 20 Tf (cznik) Tj ET"},
+    {"polaco en PDFDocEncoding, centrado", W "/FT /Tx /V (\\225\\363d) /DA (/Helv 10 Tf 0 g) /Q 1" CAJA,
+     RECORTE "BT /Fhl 10 Tf 0 g 91.66 46.5 Td (C) Tj /Fh 10 Tf (\\363d) Tj ET"},
+    {"griego en UTF-8 y a la derecha", W "/FT /Tx /V <EFBBBFCE91CEB8CEAECEBDCEB1> /DA (/TiRo 20 Tf 0 0 1 rg) /Q 2" CAJA,
+     RECORTE "BT /Ftl 20 Tf 0 0 1 rg 124 43 Td (EFGHI) Tj ET"},
+    {"cirílico en varias líneas", W "/FT /Tx /Ff 4096 /V <FEFF0414043000200431044B> /DA (/Cour 10 Tf 0 g) /Q 0 /Rect [20 30 44 70]",
+     "20 30 24 40 re W n BT /Fcl 10 Tf 0 g 1 0 0 1 22 58 Tm (JK) Tj 1 0 0 1 22 46.5 Tm (LM) Tj ET"},
+    {"una sola letra que no está en ninguna fuente: no se escribe el campo", W "/FT /Tx /V <FEFF004100F120AC4E2D> /DA (/Helv 20 Tf 0 g) /Q 0" CAJA, ""},
+    {"un emoji: solo el fondo", W "/FT /Tx /V <FEFF0041D83DDE00> /DA (/Helv 20 Tf 0 g) /Q 0 /MK << /BG [0.8 1 0.8] >>" CAJA, "0.8 1 0.8 rg 20 30 160 40 re f"},
+    {"en una FreeText, un recuadro en su sitio", "/Subtype /FreeText /Contents <FEFF004100F120AC4E2D> /DA (/Helv 10 Tf 0 g) /BS << /W 0 >>" CAJA,
+     RECORTE "BT /Fh 10 Tf 0 g 0 G 1 0 0 1 22 58 Tm (A\\361\\200) Tj /Fz 10 Tf 1 Tr 0.6 w (n) Tj ET"},
+    {"una FreeText en Courier, centrada y en color, con un emoji de dos mitades y su selector", "/Subtype /FreeText /Contents <FEFF0041D83DDE00FE0F0042> /DA (/Cour 10 Tf 1 0 0 rg) /Q 1 /BS << /W 0 >>" CAJA,
+     RECORTE "BT /Fc 10 Tf 1 0 0 rg 1 0 0 RG 1 0 0 1 90.195 58 Tm (A) Tj /Fz 10 Tf 1 Tr 0.6 w (n) Tj 0 Tr /Fc 10 Tf (B) Tj ET"},
+    {"una contraseña con letras que faltan", W "/FT /Tx /Ff 8192 /V <FEFF00414E2DD83DDE00> /DA (/Helv 20 Tf 0 g) /Q 0" CAJA, RECORTE "BT /Fh 20 Tf 0 g 22 43 Td (***) Tj ET"},
+    {"un pulsador con un adorno que falta", W "/FT /Btn /Ff 65536 /MK << /CA <FEFF004F004B002025B6> >> /DA (/Helv 12 Tf 0 0 1 rg)" CAJA,
+     RECORTE "BT /Fh 12 Tf 0 0 1 rg 0 0 1 RG 85.096 45.8 Td (OK ) Tj /Fz 12 Tf 1 Tr 0.72 w (n) Tj ET"},
+    {"guion duro y espacio fino", W "/FT /Tx /V <FEFF004120110031202F0032> /DA (/Helv 20 Tf 0 g) /Q 0" CAJA, RECORTE "BT /Fh 20 Tf 0 g 22 43 Td (A-1 2) Tj ET"},
     {"árabe con puntuación: no quedan los signos sueltos", W "/FT /Tx /V <FEFF06450631062D06280627002C00200028064606350029002E> /DA (/Helv 20 Tf 0 g) /Q 0" CAJA, ""},
     {"árabe en UTF-8 y con fondo: solo el fondo", W "/FT /Tx /V <EFBBBFD985D8B1D8ADD8A8D8A72E2E2E> /DA (/Helv 20 Tf 0 g) /Q 0 /MK << /BG [0.8 1 0.8] >>" CAJA,
      "0.8 1 0.8 rg 20 30 160 40 re f"},
-    {"a una palabra le faltan dos letras: se escriben las demás", W "/FT /Tx /V <FEFF005A0061014201050063007A006E0069006B> /DA (/Helv 20 Tf 0 g) /Q 0" CAJA,
-     RECORTE "BT /Fh 20 Tf 0 g 22 43 Td (Zacznik) Tj ET"},
     {"marcas de dirección y espacios raros: no son letras que falten", W "/FT /Tx /V <FEFF200E200E200F0041200F2003> /DA (/Helv 20 Tf 0 g) /Q 0" CAJA,
      RECORTE "BT /Fh 20 Tf 0 g 22 43 Td (A) Tj ET"},
     {"un octeto nulo no es una letra", W "/FT /Tx /V (A\\000B\\000) /DA (/Helv 20 Tf 0 g) /Q 0" CAJA, RECORTE "BT /Fh 20 Tf 0 g 22 43 Td (AB) Tj ET"},
-    {"FreeText en árabe, con borde: solo el borde", "/Subtype /FreeText /Contents <FEFF0645063106620021002E002E> /DA (/Helv 10 Tf 0 g) /BS << /W 2 >>" CAJA,
-     "0 G 2 w 21 31 158 38 re S"},
+    {"FreeText en árabe, con borde: un recuadro por letra", "/Subtype /FreeText /Contents <FEFF0645063106620021002E002E> /DA (/Helv 10 Tf 0 g) /BS << /W 2 >>" CAJA,
+     "0 G 2 w 21 31 158 38 re S 22 32 156 36 re W n BT /Fz 10 Tf 0 g 0 G 1 0 0 1 24 56 Tm 1 Tr 0.6 w (nnn) Tj 0 Tr /Fh 10 Tf (!..) Tj ET"},
     {"casilla marcada", W "/FT /Btn /AS /Si /MK << /CA (8) >> /DA (/ZaDb 0 Tf 0 g) /Rect [80 30 120 70]",
      "BT /Fz 32 Tf 0 g 87.2 38.8 Td (8) Tj ET"},
     {"casilla sin marcar", W "/FT /Btn /AS /Off /MK << /CA (8) >> /DA (/ZaDb 0 Tf 0 g) /Rect [80 30 120 70]", ""},
@@ -275,6 +291,37 @@ static void valor_compartido(void) {
     if (getenv("PRUEBA_VER")) printf("valor compartido: %.2f s, y corto, %.2f\n", cpu[1], cpu[0]);
 }
 
+/* Cada letra de kripta_anot_letras.inc, sola en un campo: se ve en las tres fuentes. */
+static void todas_las_letras(void) {
+    enum { LETRAS = sizeof(bp_campo_letras) / sizeof(bp_campo_letras[0]) };
+    static const char *const fuentes[] = {"Helv", "TiRo", "Cour"};
+    static uint8_t px[400 * 400 * 4];
+    pdf o = {0};
+    pdf_arbol(&o, 3, 3, 1);
+    for (int p = 0; p < 3; p++) {
+        texto t = {0};
+        for (int i = 0; i < LETRAS; i++)
+            poner(&t, "<< /Type /Annot /Subtype /Widget /FT /Tx /Rect [%d %d %d %d] /DA (/%s 12 Tf 0 g) /V <FEFF%04X> >>", i % 20 * 20, i / 20 * 20, i % 20 * 20 + 20,
+                  i / 20 * 20 + 20, fuentes[p], (unsigned)bp_campo_letras[i].u);
+        pdf_objeto(&o, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 400] /Annots [%s] >>", t.b);
+        free(t.b);
+    }
+    pdf_acabar(&o);
+    bp_doc *d = pdf_abrir(&o);
+    for (int p = 0; d && p < 3; p++) {
+        dibujar(d, p, 400, 400, 1, px);
+        for (int i = 0; i < LETRAS; i++) {
+            int tinta = 0;
+            for (int y = 380 - i / 20 * 20; y < 400 - i / 20 * 20; y++)
+                for (int x = i % 20 * 20; x < i % 20 * 20 + 20; x++) tinta += px[(y * 400 + x) * 4] < 200;
+            COMPROBAR(tinta > 0, "U+%04X en %s: no se ve", (unsigned)bp_campo_letras[i].u, fuentes[p]);
+        }
+    }
+    COMPROBAR(d != NULL, "todas las letras: el documento no abre");
+    if (d) bp_close(d);
+    pdf_liberar(&o);
+}
+
 int main(void) {
     const int n = (int)(sizeof(casos) / sizeof(casos[0]));
     pdf o = {0};
@@ -285,6 +332,8 @@ int main(void) {
                    " /Fh << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
                    " /Fc << /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>"
                    " /Ft << /Type /Font /Subtype /Type1 /BaseFont /Times-Roman /Encoding /WinAnsiEncoding >>"
+                   " /Fhl << /Type /Font /Subtype /Type1 /BaseFont /Helvetica " CODIGOS " >> /Fcl << /Type /Font /Subtype /Type1 /BaseFont /Courier " CODIGOS " >>"
+                   " /Ftl << /Type /Font /Subtype /Type1 /BaseFont /Times-Roman " CODIGOS " >>"
                    " /Fz << /Type /Font /Subtype /Type1 /BaseFont /ZapfDingbats >> >> >> /Kids [%s ] >>", 2 * n, hijas.b);
     free(hijas.b);
     pdf_flujo(&o, "0 0 1 rg 0 0 1 1 re f", 21, "/Type /XObject /Subtype /Form /BBox [0 0 1 1]");
@@ -316,6 +365,7 @@ int main(void) {
     }
     bp_close(d);
     pdf_liberar(&o);
+    todas_las_letras();
     hostiles();
     listas_largas();
     opciones_repetidas();
