@@ -7668,7 +7668,9 @@ void bp_imagen_plan_filas(const bp_imagen_plan *p, bp_surface *surf, float *mem,
 
 size_t bp_imagen_plan_sumar(bp_imagen_plan *p, double tope, int num_threads) {
     struct bp_caja_plan *c = p->caja;
-    if (!c || c->t.celdas || p->pixeles.de) return 0; /* las guardadas (de) son de más dibujos */
+    if (!c || c->t.celdas) return 0;
+    /* una guardada (de) es de más dibujos y sigue entera; si para guardar otras ya se quitó, solo la sujeta este */
+    if (p->pixeles.de && __atomic_load_n(&p->pixeles.de->usan, __ATOMIC_ACQUIRE) > 1) return 0;
     const size_t celdas = bp_celdas_bytes(bp_caja_canales(&p->info), c->t.dst_w, p->dy1 - p->dy0), h = (size_t)p->info.img_h;
     const size_t muestras = p->info.jpeg ? stbi_kripta_ocupa((const stbi_kripta_planos *)p->info.jpeg) : p->pixeles.n;
     if ((double)celdas > tope || celdas >= muestras || p->bytes < muestras) return 0;

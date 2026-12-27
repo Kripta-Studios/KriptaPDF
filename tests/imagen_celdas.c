@@ -177,6 +177,15 @@ int main(void) {
     const double mas = pico_mib() - antes;
     printf("doce fotos: %.0f MiB\n", mas);
     COMPROBAR(mas < 110.0, "doce fotos de 4000 x 4000 en una página piden %.0f MiB", mas);
+    /* Otra vez, con el documento abierto: desde la segunda se guardan, y las que se quitan para guardar otras también sueltan sus muestras. */
+    d = pdf_abrir(&p);
+    dibujar(d, 0, LADO / 8, LADO / 8, 4, otra);
+    dibujar(d, 0, LADO, LADO, 4, otra);
+    bp_close(d);
+    const double vuelta = pico_mib() - antes;
+    printf("doce fotos otra vez: %.0f MiB\n", vuelta);
+    COMPROBAR(vuelta < 230.0, "al volver a dibujar doce fotos de 4000 x 4000 se piden %.0f MiB", vuelta);
+    COMPROBAR(memcmp(px, otra, n) == 0, "al volver a dibujar doce fotos no sale lo mismo");
     for (int i = 0; i < PAGINAS; i++) {
         d = pdf_abrir(&p);
         memset(px, 0, n);

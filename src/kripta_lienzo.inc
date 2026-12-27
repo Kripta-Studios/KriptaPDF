@@ -156,7 +156,7 @@ typedef struct bp_bg1_lienzo {
     struct bp_ld_mano_piso *mano; /* las máscaras de bp_ld_mano_empezar, una por nivel de la pila de estados con recortes */
     int partes;     /* cuántos lleva desde que se vació entero */
     size_t repaso;  /* y las operaciones que ha mirado en ellos */
-    int con_muestras[4]; /* dónde están en it, más uno, las últimas imágenes, que pueden guardar sus muestras (bp_ld_sumar_imagenes) */
+    int con_muestras[BP_IMG_SITIOS + 4]; /* dónde están en it, más uno, las últimas imágenes, que pueden guardar sus muestras (bp_ld_sumar_imagenes); también las que quita bp_img_guardar */
 } bp_bg1_lienzo;
 
 
