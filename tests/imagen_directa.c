@@ -141,7 +141,7 @@ enum { GW = 97, GH = 61, CW = 53, CH = 47, EW = 100, EH = 100 };
 typedef struct caso {
     const char *nombre, *dibujo;
     int directa; /* 1: con varios hilos alguna franja va directa; 2: alguna a 1000 px (más pequeño, el formulario va por su textura y no por la
-                  * lista); 0: ninguna; -1: no se mira */
+                  * lista); 3: ninguna a 1000 px, donde sin mirar el recorte del grupo sí iría; 0: ninguna; -1: no se mira */
     int funde;   /* la página nombra un modo de fusión: se pinta sobre transparente y el papel va debajo al final */
 } caso;
 
@@ -194,7 +194,8 @@ static void paginas(void) {
         {"con un recorte que la corta", "q 40 40 200 200 re W n " TODA("G") "Q ", 0, 0},
         {"dentro de un grupo del tamaño de la página", "/F Do ", 1, 0},
         {"dentro de un grupo, con márgenes", "/H Do ", 2, 0},
-        {"dentro de un grupo movido", "q 1 0 0 1 20 10 cm /H Do Q ", -1, 0},
+        /* a 1000 px la caja queda a un sexto de píxel del centro de la última columna de la imagen: el recorte la deja a menos de 1 */
+        {"dentro de un grupo movido, con la caja cortando la última columna", "q 1 0 0 1 20 10 cm /H Do Q ", 3, 0},
         {"dentro de un grupo que va dentro de otro", "/N Do ", 1, 0},
         {"dentro de un formulario que no es grupo", "/L Do ", -1, 0},
         {"dentro de un grupo, con papel debajo", "/F Do ", 1, 1},
@@ -273,7 +274,7 @@ static void paginas(void) {
                 dibujar(d, 0, lado, lado, hilos[h], buf);
                 COMPROBAR(memcmp(ref, buf, bytes) == 0, "%s a %d: distinta con %d hilos", casos[k].nombre, lado, hilos[h]);
                 if (casos[k].directa == 1 || (casos[k].directa == 2 && lado == 1000)) COMPROBAR(directas > 0, "%s a %d con %d hilos: ninguna franja va directa", casos[k].nombre, lado, hilos[h]);
-                if (casos[k].directa == 0) COMPROBAR(directas == 0, "%s a %d con %d hilos: %d franjas van directas", casos[k].nombre, lado, hilos[h], directas);
+                if (casos[k].directa == 0 || (casos[k].directa == 3 && lado == 1000)) COMPROBAR(directas == 0, "%s a %d con %d hilos: %d franjas van directas", casos[k].nombre, lado, hilos[h], directas);
                 for (int y = 0; y < lado; y += alto) {
                     bp_render_opts o = {0};
                     o.num_threads = hilos[h];
