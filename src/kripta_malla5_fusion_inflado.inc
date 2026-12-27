@@ -15,11 +15,12 @@
  *     entre olas (cola_buf).
  *   - La cola se limita a KRIPTA_G2_FUSION_COLA_MIB: si se llena, on_chunk espera. El pool siempre avanza: sin
  *     hilos de pool la fusión no arranca.
- *   - Un píxel es un uint64, (orden << 33) | color, que se resuelve con un máximo atómico. El orden,
+ *   - Cada píxel guarda un orden y un color, y se resuelve con un máximo atómico (bp_g2_max). El orden,
  *     1 + 2*(q*(vpr-1)+c) + t (t = 1 para el segundo triángulo), es el del pintor de K0: gana el último que
- *     escribiría K0, sea cual sea el orden de los hilos. El color va en 3 x 11 bits (bp_g2_canal).
+ *     escribiría K0, sea cual sea el orden de los hilos. El color es el de la vía serie, entero: con menos bits, lo
+ *     que se compone encima saldría a un nivel del que da con menos hilos.
  *   - La cobertura es la entera de G2_FIJO. Un cuadrilátero finito fuera del rango fijo (|d| >= 2^21 px) cuya
- *     caja toca la superficie se pinta con la prueba en float de K0 (bp_g2_tri_k0_max).
+ *     caja toca la superficie lo pinta la funcion de la via serie (bp_g2_lejos).
  *   - Con G4 (kripta_malla5_oclusion_inversa.inc) la fase 3 no pinta los trabajos de filas: los guarda con las cajas de
  *     sus bloques, y la fase 5 los recorre de atrás hacia delante con oclusión por teselas. Sin G4 (/BBox o
  *     /Background en el sombreado), o pasado su tope de memoria, los pinta la fase 3 (bp_g2_filas). El
@@ -33,7 +34,7 @@
 #ifndef KRIPTA_G2_FUSION_INC
 #define KRIPTA_G2_FUSION_INC
 
-#define BP_G2_ORDEN_MAX ((1ull << 31) - 1ull) /* 31 bits de orden y 33 de color */
+#define BP_G2_ORDEN_MAX ((1ull << 31) - 1ull) /* 31 bits de orden y el de bp_g2_max */
 #define BP_G2_BLQ 64 /* cuadrilateros por bloque del descarte por caja (bp_g2_filas) */
 
 typedef struct bp_g2_trabajo {
@@ -54,7 +55,9 @@ typedef struct bp_g2_trabajo {
 #define BP_G2_FRANJA_PX 16384u /* pixeles de caja por franja (aprox.) */
 
 typedef struct bp_g2_fus {
-    uint64_t *px;            /* w * h, 0 = sin tocar */
+    uint32_t *orden;         /* w * h; el doble del orden, 0 = sin tocar */
+    float *color;            /* 3 por píxel, o NULL con salida de 8 bits */
+    uint8_t *color8;         /* 4 por píxel, o NULL */
     int w, h, vpr;
     size_t row_bytes;
     const bp_sh5_ctx *ctx;
@@ -92,46 +95,55 @@ static inline int bp_g2_trozo(const bp_g2_fus *f) {
     return q < 1u ? 1 : (q > 1048576u ? 1048576 : (int)q);
 }
 
-/* Canal de color en 11 bits: u = floor(v*2040) = floor(8*v*255), los octavos de nivel truncados.
- * El byte que escribe la conversión final de K0 (bp_render: (uint8)(clamp(v)*255+0,5)) sale exacto de u:
- * floor(v*255 + 0,5) = (u + 4) >> 3, porque sumar la fracción de 8*v*255 a un entero no cruza un
- * múltiplo de 8 (salvo empates del redondeo float en x + 0,5, de medida nula). Al volcar se escribe el
- * centro del octavo, (u + 0,5)/2040, que la conversión final lleva al mismo byte (margen 1/16 de nivel) y
- * que para componer encima tiene un error <= 1/16 de nivel. Con salida RGBA8, (u+4) >> 3. Con 1023 niveles
- * habría doble redondeo: +-1 en algunos píxeles. */
-static inline uint32_t bp_g2_canal(float v) {
-    /* v ya pinzado a [0, 1]: trunca = suelo, 0..2040. La mascara solo protege el orden si v fuese NaN. */
-    return (uint32_t)(v * 2040.0f) & 2047u;
+/* El orden que tiene el píxel i, o 0. */
+static inline uint32_t bp_g2_orden(const bp_g2_fus *f, size_t i) {
+    return __atomic_load_n(&f->orden[i], __ATOMIC_RELAXED) >> 1;
 }
 
-static inline float bp_g2_canal_f(uint32_t u) {
-    float v = ((float)u + 0.5f) * (1.0f / 2040.0f);
-    return v > 1.0f ? 1.0f : v;
+/* El color, como lo escribe la vía serie (bp_g2_px). */
+static inline void bp_g2_color(bp_g2_fus *f, size_t i, float r, float g, float b) {
+    if (f->color) {
+        float *c = f->color + i * 3u;
+        c[0] = r; c[1] = g; c[2] = b;
+    } else {
+        uint8_t *c = f->color8 + i * 4u;
+        c[0] = (uint8_t)(r * 255.0f + 0.5f);
+        c[1] = (uint8_t)(g * 255.0f + 0.5f);
+        c[2] = (uint8_t)(b * 255.0f + 0.5f);
+    }
 }
 
-static inline uint8_t bp_g2_canal_8(uint32_t u) {
-    return (uint8_t)((u + 4u) >> 3);
-}
-
-static inline void bp_g2_max(uint64_t *p, uint64_t v) {
-    uint64_t o = __atomic_load_n(p, __ATOMIC_RELAXED);
-    while (o < v && !__atomic_compare_exchange_n(p, &o, v, true, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+/* El píxel i se queda con este color si su orden es el mayor. El bit bajo dice que otro hilo está escribiendo las tres
+ * componentes: si va a perder, no se espera; si no, son unas pocas instrucciones. */
+static inline void bp_g2_max(bp_g2_fus *f, size_t i, uint64_t orden, float r, float g, float b) {
+    uint32_t *p = &f->orden[i];
+    const uint32_t mio = (uint32_t)orden << 1;
+    uint32_t o = __atomic_load_n(p, __ATOMIC_RELAXED);
+    for (int vueltas = 0; o < mio;) {
+        if (o & 1u) {
+            if (++vueltas > 256) sched_yield();
+            o = __atomic_load_n(p, __ATOMIC_RELAXED);
+        } else if (__atomic_compare_exchange_n(p, &o, mio | 1u, true, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+            bp_g2_color(f, i, r, g, b);
+            __atomic_store_n(p, mio, __ATOMIC_RELEASE);
+            return;
+        }
     }
 }
 
 /* Mismo test entero que bp_g2_px. */
-static inline bool bp_g2_px_max(const bp_g2_tri *t, int64_t X, int64_t Y, uint64_t *px, uint64_t orden) {
+static inline bool bp_g2_px_max(const bp_g2_tri *t, int64_t X, int64_t Y, bp_g2_fus *f, size_t i, uint64_t orden) {
     int64_t e0 = t->A0 * X + t->B0 * Y + t->C0;
     int64_t e1 = t->A1 * X + t->B1 * Y + t->C1;
     int64_t e2 = t->A2 * X + t->B2 * Y + t->C2;
     if ((e0 | e1 | e2) < 0) return false;
     /* Si el pixel ya es de un triangulo posterior, este pierde: ni color ni maximo atomico. */
-    if ((__atomic_load_n(px, __ATOMIC_RELAXED) >> 33) > orden) return true;
+    if (bp_g2_orden(f, i) > orden) return true;
     float f0 = BP_FIJOF((float)e0 * t->inv), f1 = BP_FIJOF((float)e1 * t->inv), f2 = BP_RESTOF(f0, f1);
-    uint32_t r = bp_g2_canal(bp_clampf(BP_SP3F(f0, t->a->r, f1, t->b->r, f2, t->c->r), 0.0f, 1.0f));
-    uint32_t g = bp_g2_canal(bp_clampf(BP_SP3F(f0, t->a->g, f1, t->b->g, f2, t->c->g), 0.0f, 1.0f));
-    uint32_t b = bp_g2_canal(bp_clampf(BP_SP3F(f0, t->a->b, f1, t->b->b, f2, t->c->b), 0.0f, 1.0f));
-    bp_g2_max(px, (orden << 33) | ((uint64_t)r << 22) | ((uint64_t)g << 11) | b);
+    const float r = bp_clampf(BP_SP3F(f0, t->a->r, f1, t->b->r, f2, t->c->r), 0.0f, 1.0f);
+    const float g = bp_clampf(BP_SP3F(f0, t->a->g, f1, t->b->g, f2, t->c->g), 0.0f, 1.0f);
+    const float b = bp_clampf(BP_SP3F(f0, t->a->b, f1, t->b->b, f2, t->c->b), 0.0f, 1.0f);
+    bp_g2_max(f, i, orden, r, g, b);
     return true;
 }
 
@@ -141,7 +153,7 @@ static inline bool bp_g2_px_max(const bp_g2_tri *t, int64_t X, int64_t Y, uint64
  * (cuadrilateros de menos de un pixel). El color es la misma formula, pero con -ffast-math puede salir a
  * +-1 octavo de nivel del de bp_g2_px_max: que camino se toma no puede depender de los hilos. */
 static inline bool bp_g2_px1(const bp_mesh_vert *a, const bp_mesh_vert *b, const bp_mesh_vert *c, int64_t X,
-                             int64_t Y, uint64_t *px, uint64_t orden) {
+                             int64_t Y, bp_g2_fus *f, size_t i, uint64_t orden) {
     int64_t area = (int64_t)(b->fx - a->fx) * (int64_t)(c->fy - a->fy) -
                    (int64_t)(b->fy - a->fy) * (int64_t)(c->fx - a->fx);
     if (area == 0) return false;
@@ -157,85 +169,38 @@ static inline bool bp_g2_px1(const bp_mesh_vert *a, const bp_mesh_vert *b, const
     if ((e0 | e1 | e2) < 0) return false;
     float inv = 1.0f / (float)area;
     float f0 = BP_FIJOF((float)e0 * inv), f1 = BP_FIJOF((float)e1 * inv), f2 = BP_RESTOF(f0, f1);
-    uint32_t r = bp_g2_canal(bp_clampf(BP_SP3F(f0, a->r, f1, b->r, f2, c->r), 0.0f, 1.0f));
-    uint32_t g = bp_g2_canal(bp_clampf(BP_SP3F(f0, a->g, f1, b->g, f2, c->g), 0.0f, 1.0f));
-    uint32_t bl = bp_g2_canal(bp_clampf(BP_SP3F(f0, a->b, f1, b->b, f2, c->b), 0.0f, 1.0f));
-    bp_g2_max(px, (orden << 33) | ((uint64_t)r << 22) | ((uint64_t)g << 11) | bl);
+    const float r = bp_clampf(BP_SP3F(f0, a->r, f1, b->r, f2, c->r), 0.0f, 1.0f);
+    const float g = bp_clampf(BP_SP3F(f0, a->g, f1, b->g, f2, c->g), 0.0f, 1.0f);
+    const float bl = bp_clampf(BP_SP3F(f0, a->b, f1, b->b, f2, c->b), 0.0f, 1.0f);
+    bp_g2_max(f, i, orden, r, g, bl);
     return true;
 }
 
-/* Triangulo finito con algun vertice fuera del rango fijo (|d| >= 2^21 px) cuya caja toca la superficie:
- * se pinta con la prueba en float de K0 (centro de pixel, margen -1e-4, color baricentrico pinzado) sobre
- * el bufer de maximos, con su orden, en las filas [ylo, yhi] (0 <= ylo, yhi < h). Primero, una prueba de
- * separacion en double: si el rectangulo de la superficie ampliado 2 px queda entero al otro lado de una
- * arista, el triangulo no toca ningun centro (a mas de 2,5 px) y se salta sin recorrer su caja. */
-static void bp_g2_tri_k0_max(const bp_mesh_vert *pa, const bp_mesh_vert *pb, const bp_mesh_vert *pc,
-                             bp_g2_fus *f, uint64_t orden, int ylo, int yhi) {
-    float area2 = (pb->dx - pa->dx) * (pc->dy - pa->dy) - (pb->dy - pa->dy) * (pc->dx - pa->dx);
-    if (fabsf(area2) < 1e-8f) return;
-    if (area2 < 0.0f) {
-        const bp_mesh_vert *s = pb;
-        pb = pc;
-        pc = s;
-        area2 = -area2;
+/* ¿No toca el triángulo las filas [y0, y1]? Con las cuentas de bp_rasterize_tri_band. */
+static bool bp_g2_tri_fuera(const bp_mesh_vert *a, const bp_mesh_vert *b, const bp_mesh_vert *c, int w, int y0, int y1) {
+    const float area2 = BP_RESTAF((b->dx - a->dx) * (c->dy - a->dy), b->dy - a->dy, c->dx - a->dx);
+    return fabsf(area2) < 1e-8f || (area2 < 0.0f ? bp_tri_banda_fuera(a, c, b, w, y0, y1 + 1) : bp_tri_banda_fuera(a, b, c, w, y0, y1 + 1));
+}
+
+static inline bool bp_g2_cuadro_fuera(const bp_mesh_vert *v00, const bp_mesh_vert *v10, const bp_mesh_vert *v01, const bp_mesh_vert *v11, int w,
+                                      int y0, int y1) {
+    return bp_g2_tri_fuera(v00, v10, v01, w, y0, y1) && bp_g2_tri_fuera(v10, v11, v01, w, y0, y1);
+}
+
+/* Un cuadrilatero finito con algun vertice fuera del rango fijo (|d| >= 2^21 px), en las filas [y0, y1]: lo pinta aparte la misma función
+ * que en la vía serie, y sus píxeles entran con el orden del segundo triángulo, que en ella va encima del primero. */
+static int bp_g2_lejos(bp_g2_fus *f, const bp_mesh_vert v[4], uint64_t orden2, int y0, int y1) {
+    if (bp_g2_cuadro_fuera(&v[0], &v[1], &v[2], &v[3], f->w, y0, y1)) return 0;
+    const size_t n = (size_t)(y1 - y0 + 1) * (size_t)f->w, i0 = (size_t)y0 * (size_t)f->w;
+    float *px = (float *)calloc(n, 4u * sizeof(float));
+    if (!px) return -1;
+    bp_quad_raster_band(&v[0], &v[1], &v[2], &v[3], f->w, y0, y1 + 1, (float)y0, (float)(y1 + 1), (float)f->w, y0, px, NULL);
+    for (size_t i = 0; i < n; i++) {
+        const float *c = px + 4u * i;
+        if (c[3] > 0.0f) bp_g2_max(f, i0 + i, orden2, c[0], c[1], c[2]);
     }
-    const bp_mesh_vert a = *pa, b = *pb, c = *pc;
-    const int w = f->w, h = f->h;
-    const float fw = (float)w, fh = (float)h;
-    float fxmin = fminf(a.dx, fminf(b.dx, c.dx)), fxmax = fmaxf(a.dx, fmaxf(b.dx, c.dx));
-    float fymin = fminf(a.dy, fminf(b.dy, c.dy)), fymax = fmaxf(a.dy, fmaxf(b.dy, c.dy));
-    if (fxmax < 0.499f || fxmin > fw - 0.499f || fymax < 0.499f || fymin > fh - 0.499f) return;
-    {
-        const double P[3][2] = {{a.dx, a.dy}, {b.dx, b.dy}, {c.dx, c.dy}};
-        const double R[4][2] = {{-2.0, -2.0}, {(double)w + 2.0, -2.0}, {-2.0, (double)h + 2.0},
-                                {(double)w + 2.0, (double)h + 2.0}};
-        double A = (P[1][0] - P[0][0]) * (P[2][1] - P[0][1]) - (P[1][1] - P[0][1]) * (P[2][0] - P[0][0]);
-        if (A > 0.0) {
-            for (int i = 0; i < 3; i++) {
-                const double *p0 = P[i], *p1 = P[(i + 1) % 3];
-                int fuera = 0;
-                for (int k = 0; k < 4; k++) {
-                    double e = (p1[0] - p0[0]) * (R[k][1] - p0[1]) - (p1[1] - p0[1]) * (R[k][0] - p0[0]);
-                    fuera += e < 0.0;
-                }
-                if (fuera == 4) return;
-            }
-        }
-    }
-    float cxmin = fxmin > -1.0f ? fxmin : -1.0f, cxmax = fxmax < fw + 1.0f ? fxmax : fw + 1.0f;
-    float cymin = fymin > -1.0f ? fymin : -1.0f, cymax = fymax < fh + 1.0f ? fymax : fh + 1.0f;
-    int ix0 = bp_fast_floorf(cxmin - 0.5005f) + 1, ix1 = bp_fast_floorf(cxmax - 0.4995f);
-    int iy0 = bp_fast_floorf(cymin - 0.5005f) + 1, iy1 = bp_fast_floorf(cymax - 0.4995f);
-    if (ix0 < 0) ix0 = 0;
-    if (ix1 >= w) ix1 = w - 1;
-    if (iy0 < ylo) iy0 = ylo;
-    if (iy1 > yhi) iy1 = yhi;
-    if (ix0 > ix1 || iy0 > iy1) return;
-    const float a0_dx = -(c.dy - b.dy), a0_dy = (c.dx - b.dx);
-    const float a1_dx = -(a.dy - c.dy), a1_dy = (a.dx - c.dx);
-    const float a2_dx = -(b.dy - a.dy), a2_dy = (b.dx - a.dx);
-    const float eps0 = -1e-4f * (fabsf(a0_dx) + fabsf(a0_dy));
-    const float eps1 = -1e-4f * (fabsf(a1_dx) + fabsf(a1_dy));
-    const float eps2 = -1e-4f * (fabsf(a2_dx) + fabsf(a2_dy));
-    const float inv_area2 = 1.0f / area2;
-    for (int py = iy0; py <= iy1; py++) {
-        const float cy = (float)py + 0.5f;
-        uint64_t *p = f->px + (size_t)py * (size_t)w;
-        for (int px = ix0; px <= ix1; px++) {
-            const float cx = (float)px + 0.5f;
-            float e0 = a0_dy * (cy - b.dy) + a0_dx * (cx - b.dx);
-            if (e0 < eps0) continue;
-            float e1 = a1_dy * (cy - c.dy) + a1_dx * (cx - c.dx);
-            if (e1 < eps1) continue;
-            float e2 = a2_dy * (cy - a.dy) + a2_dx * (cx - a.dx);
-            if (e2 < eps2) continue;
-            float w0 = e0 * inv_area2, w1 = e1 * inv_area2;
-            uint32_t r = bp_g2_canal(bp_clampf(c.r + w0 * (a.r - c.r) + w1 * (b.r - c.r), 0.0f, 1.0f));
-            uint32_t g = bp_g2_canal(bp_clampf(c.g + w0 * (a.g - c.g) + w1 * (b.g - c.g), 0.0f, 1.0f));
-            uint32_t bl = bp_g2_canal(bp_clampf(c.b + w0 * (a.b - c.b) + w1 * (b.b - c.b), 0.0f, 1.0f));
-            bp_g2_max(p + px, (orden << 33) | ((uint64_t)r << 22) | ((uint64_t)g << 11) | bl);
-        }
-    }
+    free(px);
+    return 0;
 }
 
 static void bp_g2_partir(bp_g2_fus *f, const bp_mesh_vert *v00, const bp_mesh_vert *v10, const bp_mesh_vert *v01,
@@ -249,32 +214,28 @@ static int bp_g2_cuadro_max_y(const bp_mesh_vert *v00, const bp_mesh_vert *v10, 
                               const bp_mesh_vert *v11, bp_g2_fus *f, uint64_t orden2, int ylo, int yhi,
                               bool partir) {
     int q[4];
-    int k = bp_g2_caja(v00, v10, v01, v11, 0, f->w - 1, ylo, yhi, false, q);
+    int k = bp_g2_caja(v00, v10, v01, v11, 0, f->w - 1, ylo, yhi, q);
     if (k == 0) return 0;
     if (k < 0) {
-        /* Fuera del rango fijo y quiza en la superficie: con los cuatro vertices finitos, los dos triangulos
-         * se pintan con la prueba en float de K0; con NaN o infinito, error, y la malla va por la via serie. */
+        /* Fuera del rango fijo y quiza en la superficie: con los cuatro vertices finitos se reparte por franjas (tipo 2),
+         * que casi siempre cubre toda la pagina; con NaN o infinito, error, y la malla va por la via serie. */
         if (!(isfinite(v00->dx) && isfinite(v00->dy) && isfinite(v10->dx) && isfinite(v10->dy) &&
-              isfinite(v01->dx) && isfinite(v01->dy) && isfinite(v11->dx) && isfinite(v11->dy))) {
+              isfinite(v01->dx) && isfinite(v01->dy) && isfinite(v11->dx) && isfinite(v11->dy)) || !partir) {
             atomic_store_explicit(&f->error, 1, memory_order_relaxed);
             return 1;
         }
-        if (partir) { /* casi siempre cubren toda la pagina: se reparten por franjas (tipo 2) */
-            bp_g2_partir(f, v00, v10, v01, v11, orden2, 2, ylo, yhi);
-            return 1;
-        }
-        bp_g2_tri_k0_max(v00, v10, v01, f, orden2 - 1u, ylo, yhi);
-        bp_g2_tri_k0_max(v10, v11, v01, f, orden2, ylo, yhi);
+        if (bp_g2_cuadro_fuera(v00, v10, v01, v11, f->w, ylo, yhi)) return 0;
+        bp_g2_partir(f, v00, v10, v01, v11, orden2, 2, ylo, yhi);
         return 1;
     }
     const int w = f->w, px0 = q[0], px1 = q[1], py0 = q[2], py1 = q[3];
     bp_g2_tri t2, t1;
     if (px0 == px1 && py0 == py1) {
-        uint64_t *p = f->px + (size_t)py0 * (size_t)w + (size_t)px0;
+        const size_t i = (size_t)py0 * (size_t)w + (size_t)px0;
         /* Si el pixel ya es de un triangulo posterior, ninguno de los dos puede ganar. */
-        if ((__atomic_load_n(p, __ATOMIC_RELAXED) >> 33) > orden2) return 1;
+        if (bp_g2_orden(f, i) > orden2) return 1;
         int64_t X = (int64_t)px0 * 256 + 128, Y = (int64_t)py0 * 256 + 128;
-        if (!bp_g2_px1(v10, v11, v01, X, Y, p, orden2)) bp_g2_px1(v00, v10, v01, X, Y, p, orden2 - 1u);
+        if (!bp_g2_px1(v10, v11, v01, X, Y, f, i, orden2)) bp_g2_px1(v00, v10, v01, X, Y, f, i, orden2 - 1u);
         return 1;
     }
     if (partir && (uint64_t)(px1 - px0 + 1) * (uint64_t)(py1 - py0 + 1) > (uint64_t)KRIPTA_G2_FUSION_GRANDE_PX) {
@@ -288,11 +249,11 @@ static int bp_g2_cuadro_max_y(const bp_mesh_vert *v00, const bp_mesh_vert *v10, 
     if (!t1.ok && !t2.ok) return 1;
     for (int py = py0; py <= py1; py++) {
         int64_t Y = (int64_t)py * 256 + 128;
-        uint64_t *p = f->px + (size_t)py * (size_t)w + (size_t)px0;
-        for (int px = px0; px <= px1; px++, p++) {
+        size_t i = (size_t)py * (size_t)w + (size_t)px0;
+        for (int px = px0; px <= px1; px++, i++) {
             int64_t X = (int64_t)px * 256 + 128;
-            if (t2.ok && bp_g2_px_max(&t2, X, Y, p, orden2)) continue;
-            if (t1.ok) bp_g2_px_max(&t1, X, Y, p, orden2 - 1u);
+            if (t2.ok && bp_g2_px_max(&t2, X, Y, f, i, orden2)) continue;
+            if (t1.ok) bp_g2_px_max(&t1, X, Y, f, i, orden2 - 1u);
         }
     }
     return 1;
@@ -333,12 +294,8 @@ static void bp_g2_partir(bp_g2_fus *f, const bp_mesh_vert *v00, const bp_mesh_ve
 
 static int bp_g2_franja(bp_g2_fus *f, const bp_g2_trabajo *t) {
     const bp_mesh_vert *v = t->d.v;
-    if (t->tipo == 2) {
-        bp_g2_tri_k0_max(&v[0], &v[1], &v[2], f, t->orden2 - 1u, t->y0, t->y1);
-        bp_g2_tri_k0_max(&v[1], &v[3], &v[2], f, t->orden2, t->y0, t->y1);
-    } else {
-        bp_g2_cuadro_max_y(&v[0], &v[1], &v[2], &v[3], f, t->orden2, t->y0, t->y1, false);
-    }
+    if (t->tipo == 2) return bp_g2_lejos(f, v, t->orden2, t->y0, t->y1);
+    bp_g2_cuadro_max_y(&v[0], &v[1], &v[2], &v[3], f, t->orden2, t->y0, t->y1, false);
     return 0;
 }
 BP_X86_VERSION(int, bp_g2_franja, (bp_g2_fus *f, const bp_g2_trabajo *t), (f, t))
@@ -605,21 +562,15 @@ static void bp_g2_fus_fase(bp_sh5_pool *pool, const bp_sh5_ctx *ctx, int tid) {
     float *of = ctx->out_rgba8 ? NULL : ctx->surf->rgba;
     uint8_t *o8 = ctx->out_rgba8;
     for (int y = y0; y < y1; y++) {
-        const uint64_t *p = f->px + (size_t)y * (size_t)w;
-        for (int x = 0; x < w; x++) {
-            uint64_t v = p[x];
-            if (!v) continue;
-            size_t k = ((size_t)y * (size_t)w + (size_t)x) * 4u;
-            uint32_t r = (uint32_t)(v >> 22) & 2047u, g = (uint32_t)(v >> 11) & 2047u, b = (uint32_t)v & 2047u;
+        size_t i = (size_t)y * (size_t)w;
+        for (int x = 0; x < w; x++, i++) {
+            if (!f->orden[i]) continue;
+            const size_t k = i * 4u;
             if (of) {
-                of[k] = bp_g2_canal_f(r);
-                of[k + 1] = bp_g2_canal_f(g);
-                of[k + 2] = bp_g2_canal_f(b);
+                memcpy(of + k, f->color + i * 3u, 3u * sizeof(float));
                 of[k + 3] = 1.0f;
             } else {
-                o8[k] = bp_g2_canal_8(r);
-                o8[k + 1] = bp_g2_canal_8(g);
-                o8[k + 2] = bp_g2_canal_8(b);
+                memcpy(o8 + k, f->color8 + k, 3u);
                 o8[k + 3] = 255u;
             }
         }
@@ -643,36 +594,42 @@ static void bp_g2_pool_fase(bp_sh5_pool *pool, const bp_sh5_ctx *ctx, int fase, 
     pthread_mutex_unlock(&pool->mu);
 }
 
-/* Arranque: true si la fusion queda activa (fase 3 lanzada en el pool). */
-static bool bp_g2_fus_abrir(bp_g2_fus *f, bp_sh5_pool *pool, bp_sh5_ctx *ctx, int n_bg, int nt, size_t row_bytes) {
+static void bp_g2_fus_soltar(bp_g2_fus *f) {
+    free(f->orden);
+    free(f->color);
+    free(f->color8);
+    free(f->cola_buf);
+}
+
+/* Arranque: true si la fusion queda activa (fase 3 lanzada en el pool). tope: lo que pueden ocupar sus pixeles; sin ella el dibujo es el
+ * mismo. */
+static bool bp_g2_fus_abrir(bp_g2_fus *f, bp_sh5_pool *pool, bp_sh5_ctx *ctx, int n_bg, int nt, size_t row_bytes, size_t tope) {
     memset(f, 0, sizeof(*f));
     if (!ctx->direct_surf || ctx->vpr < 2 || row_bytes == 0 || n_bg < 1) return false;
     if (!ctx->out_rgba8 && !ctx->surf->rgba) return false;
     size_t npx = (size_t)ctx->surf->w * (size_t)ctx->surf->h;
-    if (npx == 0 || npx > KRIPTA_G2_FUSION_MAX_PX) return false;
-    f->px = (uint64_t *)calloc(npx, sizeof(uint64_t));
+    if (npx == 0 || npx > KRIPTA_G2_FUSION_MAX_PX || npx * (ctx->out_rgba8 ? 8u : 16u) > tope) return false;
+    f->orden = (uint32_t *)calloc(npx, sizeof(uint32_t));
+    if (ctx->out_rgba8) f->color8 = (uint8_t *)malloc(npx * 4u);
+    else f->color = (float *)malloc(npx * 3u * sizeof(float));
     f->cola_buf = (uint8_t *)malloc(2u * row_bytes);
-    if (!f->px || !f->cola_buf) {
-        free(f->px);
-        free(f->cola_buf);
+    if (!f->orden || (!f->color && !f->color8) || !f->cola_buf) {
+        bp_g2_fus_soltar(f);
         return false;
     }
     if (pthread_mutex_init(&f->mu, NULL) != 0) {
-        free(f->px);
-        free(f->cola_buf);
+        bp_g2_fus_soltar(f);
         return false;
     }
     if (pthread_cond_init(&f->cv, NULL) != 0) {
         pthread_mutex_destroy(&f->mu);
-        free(f->px);
-        free(f->cola_buf);
+        bp_g2_fus_soltar(f);
         return false;
     }
     if (pthread_cond_init(&f->cv_hueco, NULL) != 0) {
         pthread_cond_destroy(&f->cv);
         pthread_mutex_destroy(&f->mu);
-        free(f->px);
-        free(f->cola_buf);
+        bp_g2_fus_soltar(f);
         return false;
     }
     atomic_init(&f->error, 0);
@@ -730,8 +687,7 @@ static int bp_g2_fus_cerrar(bp_g2_fus *f, int rc) {
     pthread_cond_destroy(&f->cv_hueco);
     pthread_cond_destroy(&f->cv);
     pthread_mutex_destroy(&f->mu);
-    free(f->px);
-    free(f->cola_buf);
+    bp_g2_fus_soltar(f);
     ctx->g2_fus = NULL;
     return rc;
 }

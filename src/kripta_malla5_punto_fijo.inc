@@ -98,17 +98,17 @@ static inline bool bp_g2_px(const bp_g2_tri *t, int64_t X, int64_t Y,
 }
 
 /* Caja de pixeles del cuadrilatero dentro de [x_lo, x_hi] x [y_lo, y_hi] (centros px*256+128 dentro
- * de la caja de los vertices fijos). Con ajustar_y (raster por bandas de G2_FIJO), la primera y la
- * ultima fila se recortan a las de la caja en float de K0 cuando el centro cae a menos de 2/256 px del
- * borde: el redondeo a 1/256 px puede meter un centro que K0 deja fuera (margen 0,0005 px), y los
- * llamadores descartan filas y bloques con la caja en float por banda; sin el recorte, ese centro se
- * pintaria o no segun donde caigan las bandas, es decir, segun el numero de hilos. Lejos del borde
- * las dos cajas coinciden, asi que el float solo se calcula en esos casos raros.
+ * de la caja de los vertices fijos). La primera y la ultima fila se recortan a las de la caja en float de K0
+ * cuando el centro cae a menos de 2/256 px del borde: el redondeo a 1/256 px puede meter un centro que K0 deja
+ * fuera (margen 0,0005 px), y la vía serie descarta filas y bloques con la caja en float por banda; sin el
+ * recorte, ese centro se pintaria o no segun donde caigan las bandas, es decir, segun el numero de hilos. De las
+ * columnas, igual, la que se queda sola: es la que descarta la serie de cuatro en cuatro o de ocho en ocho. Lejos
+ * del borde las dos cajas coinciden, asi que el float solo se calcula en esos casos raros.
  * Devuelve 1 (caja en q[4] = px0, px1, py0, py1), 0 (nada que pintar) o -1 (fuera del rango fijo y
  * quiza dentro de la superficie: camino de K0). */
 static inline int bp_g2_caja(const bp_mesh_vert *v00, const bp_mesh_vert *v10, const bp_mesh_vert *v01,
                              const bp_mesh_vert *v11, int x_lo, int x_hi, int y_lo, int y_hi,
-                             bool ajustar_y, int q[4]) {
+                             int q[4]) {
     if (v00->c8[3] | v10->c8[3] | v01->c8[3] | v11->c8[3]) {
         /* Fuera de rango: si todo es finito y la caja queda fuera (mismo descarte que K0), nada. */
         float qxmin = fminf(fminf(v00->dx, v10->dx), fminf(v01->dx, v11->dx));
@@ -142,20 +142,23 @@ static inline int bp_g2_caja(const bp_mesh_vert *v00, const bp_mesh_vert *v10, c
     if (py0 < y_lo) py0 = y_lo;
     if (py1 > y_hi) py1 = y_hi;
     if (px0 > px1 || py0 > py1) return 0;
-    if (ajustar_y) {
-        if ((int64_t)py0 * 256 + 128 - ymin <= 2) { /* misma fila de inicio que K0 */
-            float qymin = fminf(fminf(v00->dy, v10->dy), fminf(v01->dy, v11->dy));
-            float c = qymin > (float)y_lo - 1.0f ? qymin : (float)y_lo - 1.0f;
-            int k = (int)floorf(c - 0.5005f) + 1;
-            if (py0 < k) py0 = k;
-        }
-        if ((int64_t)ymax - ((int64_t)py1 * 256 + 128) <= 2) { /* misma fila final que K0 */
-            float qymax = fmaxf(fmaxf(v00->dy, v10->dy), fmaxf(v01->dy, v11->dy));
-            float c = qymax < (float)y_hi + 2.0f ? qymax : (float)y_hi + 2.0f;
-            int k = (int)floorf(c - 0.4995f);
-            if (py1 > k) py1 = k;
-        }
-        if (py0 > py1) return 0;
+    if ((int64_t)py0 * 256 + 128 - ymin <= 2) { /* misma fila de inicio que K0 */
+        float qymin = fminf(fminf(v00->dy, v10->dy), fminf(v01->dy, v11->dy));
+        float c = qymin > (float)y_lo - 1.0f ? qymin : (float)y_lo - 1.0f;
+        int k = (int)floorf(c - 0.5005f) + 1;
+        if (py0 < k) py0 = k;
+    }
+    if ((int64_t)ymax - ((int64_t)py1 * 256 + 128) <= 2) { /* misma fila final que K0 */
+        float qymax = fmaxf(fmaxf(v00->dy, v10->dy), fmaxf(v01->dy, v11->dy));
+        float c = qymax < (float)y_hi + 2.0f ? qymax : (float)y_hi + 2.0f;
+        int k = (int)floorf(c - 0.4995f);
+        if (py1 > k) py1 = k;
+    }
+    if (py0 > py1) return 0;
+    if (px0 == px1 && ((int64_t)px0 * 256 + 128 - xmin <= 2 || (int64_t)xmax - ((int64_t)px1 * 256 + 128) <= 2)) {
+        float qxmin = fminf(fminf(v00->dx, v10->dx), fminf(v01->dx, v11->dx));
+        float qxmax = fmaxf(fmaxf(v00->dx, v10->dx), fmaxf(v01->dx, v11->dx));
+        if (qxmax < 0.499f || qxmin > (float)x_hi + 1.0f - 0.499f || floorf(qxmin - 0.5005f) + 1.0f > floorf(qxmax - 0.4995f)) return 0;
     }
     q[0] = px0;
     q[1] = px1;
@@ -171,7 +174,7 @@ static inline bool bp_g2_cuadro(const bp_mesh_vert * restrict v00, const bp_mesh
                                 int w, int band_y0, int band_y1, int out_y_base,
                                 float * restrict out_rgba, uint8_t * restrict out_rgba8) {
     int q[4];
-    int k = bp_g2_caja(v00, v10, v01, v11, 0, w - 1, band_y0, band_y1 - 1, true, q);
+    int k = bp_g2_caja(v00, v10, v01, v11, 0, w - 1, band_y0, band_y1 - 1, q);
     if (k < 0) return false;
     if (k == 0) return true;
     const int px0 = q[0], px1 = q[1], py0 = q[2], py1 = q[3];

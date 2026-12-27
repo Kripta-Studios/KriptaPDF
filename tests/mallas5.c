@@ -3,8 +3,10 @@
  *  - con /Function lo que se interpola es t, y la función se aplica en cada píxel: una rejilla de 2 x 2 con t de 0 a 1 y
  *    una función de tres tramos lisos son tres bandas, rojo, verde y azul. Con sh, de patrón y de máscara suave.
  *  - una malla ya pintada, otra vez con una máscara suave que pinta otra malla: sale la primera (y ASan no ve nada).
+ *  - una malla de más de 4 MB, que con 4 hilos o más se pinta mientras se descomprime, sale igual que con menos, con algo encima y sin nada.
  * Cada página, igual con 1 y con 8 hilos. Sale con 0 si todo va bien. */
 #include "prueba.h"
+#include <zlib.h>
 
 enum { LADO = 96, NPAG = 4 };
 
@@ -18,6 +20,54 @@ static void malla(pdf *p, const char *dic, int n, const char *izquierda, const c
     }
     pdf_flujo(p, t.b, t.n, "/ShadingType 5 /BitsPerCoordinate 8 /BitsPerComponent 8 /VerticesPerRow 2 %s", dic);
     free(t.b);
+}
+
+/* Vértices al azar en una rejilla que se sale de la página, y unos pocos muy lejos. */
+static void grande(void) {
+    enum { FILAS = 900, COLUMNAS = 1000, BYTES = 7, L = 512 };
+    static const char *const contenido[] = {"/S sh", "/S sh /A gs 0 0 1 rg 20 20 400 440 re f /M gs 1 .5 0 rg 160 0 200 512 re f"};
+    static uint8_t a[L * L * 4], b[L * L * 4];
+    const size_t n = (size_t)FILAS * COLUMNAS * BYTES;
+    char *v = (char *)malloc(n);
+    if (!v) exit(2);
+    uint32_t s = 12345u;
+    for (size_t i = 0; i < n; i++) v[i] = (char)((s = s * 1103515245u + 12345u) >> 16);
+    for (int f = 0; f < FILAS; f++) {
+        for (int c = 0; c < COLUMNAS; c++) { /* 91 unidades por píxel; en la primera fila, las del azar */
+            char *q = v + ((size_t)f * COLUMNAS + (size_t)c) * BYTES;
+            const int x = 5000 + c * 55 + (uint8_t)q[0], y = 5000 + f * 61 + (uint8_t)q[2];
+            if (f == 0) continue;
+            q[0] = (char)(x >> 8), q[1] = (char)x, q[2] = (char)(y >> 8), q[3] = (char)y;
+        }
+    }
+    uLongf m = compressBound((uLong)n);
+    char *z = (char *)malloc(m);
+    if (!z || compress2((Bytef *)z, &m, (const Bytef *)v, (uLong)n, 1) != Z_OK) exit(2);
+    COMPROBAR(m > 4u << 20, "malla grande: solo %lu bytes", (unsigned long)m);
+    for (int lejos = 0; lejos < 2; lejos++) {
+        pdf p = {0};
+        pdf_arbol(&p, 2, 3, 2);
+        for (int i = 0; i < 2; i++) {
+            pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 512 512] /Contents %d 0 R /Resources << /Shading << /S 7 0 R >>"
+                           " /ExtGState << /A << /ca .37 >> /M << /BM /Multiply /ca .8 >> >> >> >>", 4 + 2 * i);
+            pdf_contenido(&p, contenido[i]);
+        }
+        pdf_flujo(&p, z, m, "/Filter /FlateDecode /ShadingType 5 /BitsPerCoordinate 16 /BitsPerComponent 8 /VerticesPerRow %d"
+                                " /ColorSpace /DeviceRGB /Decode [%s 0 1 0 1 0 1]", COLUMNAS,
+                  lejos ? "-3000000 2999000 -3000000 2999000" : "-100 620 -100 620");
+        pdf_acabar(&p);
+        for (int i = 0; i < 2; i++) {
+            for (int h = 1; h <= 8; h += h < 4 ? 1 : 4) { /* cada vez en un documento nuevo, que la malla pintada se queda en él */
+                bp_doc *d = pdf_abrir(&p);
+                dibujar(d, i, L, L, h, h == 1 ? a : b);
+                bp_close(d);
+                COMPROBAR(h == 1 || memcmp(a, b, sizeof(a)) == 0, "malla grande%s, página %d: distinta con 1 hilo y con %d", lejos ? " y lejos" : "", i + 1, h);
+            }
+        }
+        pdf_liberar(&p);
+    }
+    free(z);
+    free(v);
 }
 
 int main(void) {
@@ -59,5 +109,6 @@ int main(void) {
     }
     bp_close(d);
     pdf_liberar(&p);
+    grande();
     return resultado("mallas5");
 }

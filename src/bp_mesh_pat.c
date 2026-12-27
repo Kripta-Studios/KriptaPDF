@@ -1298,6 +1298,24 @@ static inline void bp_sh5_write_px(float *out_f, uint8_t *out_u8, size_t px_idx,
     }
 }
 
+/* ¿Queda toda la banda al otro lado de una arista del triángulo, que ya va orientado como en bp_rasterize_tri_band? Pasa con los vértices muy
+ * lejos: la caja tapa la página y el triángulo no la toca. El margen, 2 px y lo que se equivocan allí las cuentas en float, que crece con la
+ * coordenada: lo que descarta no lo habría pintado. */
+static bool bp_tri_banda_fuera(const bp_mesh_vert *a, const bp_mesh_vert *b, const bp_mesh_vert *c, int w, int band_y0, int band_y1) {
+    const bp_mesh_vert *const v[4] = {a, b, c, a};
+    double m = 0.0;
+    for (int i = 0; i < 3; i++) m = fmax(m, fmax(fabs((double)v[i]->dx), fabs((double)v[i]->dy)));
+    m = 2.0 + m * (1.0 / 524288.0);
+    const double x[2] = {-m, (double)w + m}, y[2] = {(double)band_y0 - m, (double)band_y1 + m};
+    for (int i = 0; i < 3; i++) {
+        const double px = v[i]->dx, py = v[i]->dy, dx = (double)v[i + 1]->dx - px, dy = (double)v[i + 1]->dy - py;
+        int fuera = 0;
+        for (int k = 0; k < 4; k++) fuera += dx * (y[k >> 1] - py) - dy * (x[k & 1] - px) < 0.0;
+        if (fuera == 4) return true;
+    }
+    return false;
+}
+
 static inline void bp_rasterize_tri_band(const bp_mesh_vert *pa,
                                          const bp_mesh_vert *pb,
                                          const bp_mesh_vert *pc,
@@ -1336,6 +1354,7 @@ static inline void bp_rasterize_tri_band(const bp_mesh_vert *pa,
     if (iy0 < band_y0) iy0 = band_y0;
     if (iy1 >= band_y1) iy1 = band_y1 - 1;
     if (ix0 > ix1 || iy0 > iy1) return;
+    if ((int64_t)(ix1 - ix0 + 1) * (iy1 - iy0 + 1) > 256 && bp_tri_banda_fuera(&a, &b, &c, w, band_y0, band_y1)) return;
 
     const float a0_dx = -(c.dy - b.dy), a0_dy = (c.dx - b.dx);
     const float a1_dx = -(a.dy - c.dy), a1_dy = (a.dx - c.dx);
@@ -2831,7 +2850,8 @@ static int bp_render_shading_type5_impl(bp_doc *doc, bp_arena *arena, const bp_v
                     bp_g2_fus g2fus;
                     ctx.g4_veto = bp_dict_get_resolved(doc, arena, dict, "BBox") != NULL ||
                                   bp_dict_get_resolved(doc, arena, dict, "Background") != NULL;
-                    if (bp_g2_fus_abrir(&g2fus, &pool, &ctx, n_bg_total, nt, row_bytes)) pc.g2 = &g2fus;
+                    if (bp_g2_fus_abrir(&g2fus, &pool, &ctx, n_bg_total, nt, row_bytes,
+                                        doc->mem_budget_bytes > 0 ? doc->mem_budget_bytes / 4u : SIZE_MAX)) pc.g2 = &g2fus;
                     /* K36: el consumidor es un hilo nuevo, que coordina el
                      * pool del ráster (tid 0); este queda como productor
                      * (on_wave). Si no se puede crear, pc.k36 queda NULL y

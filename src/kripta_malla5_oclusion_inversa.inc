@@ -221,23 +221,24 @@ static inline void bp_g4_visto(bp_g4_loc *L, uint8_t *v, int px, int py) {
 }
 
 /* Mismo test y mismo color que bp_g2_px_max; escritura simple (el pixel es de este hilo). */
-static inline bool bp_g4_px(const bp_g2_tri *t, int64_t X, int64_t Y, uint64_t *px, uint64_t orden) {
+static inline bool bp_g4_px(const bp_g2_tri *t, int64_t X, int64_t Y, bp_g2_fus *f, size_t i, uint64_t orden) {
     int64_t e0 = t->A0 * X + t->B0 * Y + t->C0;
     int64_t e1 = t->A1 * X + t->B1 * Y + t->C1;
     int64_t e2 = t->A2 * X + t->B2 * Y + t->C2;
     if ((e0 | e1 | e2) < 0) return false;
-    if ((*px >> 33) > orden) return true;
+    if ((f->orden[i] >> 1) > orden) return true;
     float f0 = BP_FIJOF((float)e0 * t->inv), f1 = BP_FIJOF((float)e1 * t->inv), f2 = BP_RESTOF(f0, f1);
-    uint32_t r = bp_g2_canal(bp_clampf(BP_SP3F(f0, t->a->r, f1, t->b->r, f2, t->c->r), 0.0f, 1.0f));
-    uint32_t g = bp_g2_canal(bp_clampf(BP_SP3F(f0, t->a->g, f1, t->b->g, f2, t->c->g), 0.0f, 1.0f));
-    uint32_t b = bp_g2_canal(bp_clampf(BP_SP3F(f0, t->a->b, f1, t->b->b, f2, t->c->b), 0.0f, 1.0f));
-    *px = (orden << 33) | ((uint64_t)r << 22) | ((uint64_t)g << 11) | b;
+    const float r = bp_clampf(BP_SP3F(f0, t->a->r, f1, t->b->r, f2, t->c->r), 0.0f, 1.0f);
+    const float g = bp_clampf(BP_SP3F(f0, t->a->g, f1, t->b->g, f2, t->c->g), 0.0f, 1.0f);
+    const float b = bp_clampf(BP_SP3F(f0, t->a->b, f1, t->b->b, f2, t->c->b), 0.0f, 1.0f);
+    f->orden[i] = (uint32_t)orden << 1;
+    bp_g2_color(f, i, r, g, b);
     return true;
 }
 
 /* Mismo test y mismo color que bp_g2_px1; escritura simple. */
 static inline bool bp_g4_px1(const bp_mesh_vert *a, const bp_mesh_vert *b, const bp_mesh_vert *c, int64_t X,
-                             int64_t Y, uint64_t *px, uint64_t orden) {
+                             int64_t Y, bp_g2_fus *f, size_t i, uint64_t orden) {
     int64_t area = (int64_t)(b->fx - a->fx) * (int64_t)(c->fy - a->fy) -
                    (int64_t)(b->fy - a->fy) * (int64_t)(c->fx - a->fx);
     if (area == 0) return false;
@@ -251,13 +252,14 @@ static inline bool bp_g4_px1(const bp_mesh_vert *a, const bp_mesh_vert *b, const
     int64_t e1 = (int64_t)(a->fx - c->fx) * (Y - c->fy) - (int64_t)(a->fy - c->fy) * (X - c->fx);
     int64_t e2 = (int64_t)(b->fx - a->fx) * (Y - a->fy) - (int64_t)(b->fy - a->fy) * (X - a->fx);
     if ((e0 | e1 | e2) < 0) return false;
-    if ((*px >> 33) > orden) return true;
+    if ((f->orden[i] >> 1) > orden) return true;
     float inv = 1.0f / (float)area;
     float f0 = BP_FIJOF((float)e0 * inv), f1 = BP_FIJOF((float)e1 * inv), f2 = BP_RESTOF(f0, f1);
-    uint32_t r = bp_g2_canal(bp_clampf(BP_SP3F(f0, a->r, f1, b->r, f2, c->r), 0.0f, 1.0f));
-    uint32_t g = bp_g2_canal(bp_clampf(BP_SP3F(f0, a->g, f1, b->g, f2, c->g), 0.0f, 1.0f));
-    uint32_t bl = bp_g2_canal(bp_clampf(BP_SP3F(f0, a->b, f1, b->b, f2, c->b), 0.0f, 1.0f));
-    *px = (orden << 33) | ((uint64_t)r << 22) | ((uint64_t)g << 11) | bl;
+    const float r = bp_clampf(BP_SP3F(f0, a->r, f1, b->r, f2, c->r), 0.0f, 1.0f);
+    const float g = bp_clampf(BP_SP3F(f0, a->g, f1, b->g, f2, c->g), 0.0f, 1.0f);
+    const float bl = bp_clampf(BP_SP3F(f0, a->b, f1, b->b, f2, c->b), 0.0f, 1.0f);
+    f->orden[i] = (uint32_t)orden << 1;
+    bp_g2_color(f, i, r, g, bl);
     return true;
 }
 
@@ -266,10 +268,10 @@ static inline void bp_g4_uno(bp_g2_fus *f, bp_g4_loc *L, const bp_mesh_vert *v00
                              const bp_mesh_vert *v01, const bp_mesh_vert *v11, uint64_t orden2, int px0, int py0) {
     uint8_t *v = L->vis + (size_t)(py0 - L->sy0) * (size_t)L->w + (size_t)px0;
     if (*v) return;
-    uint64_t *p = f->px + (size_t)py0 * (size_t)f->w + (size_t)px0;
-    if ((*p >> 33) > orden2) return; /* de un bloque especial posterior: ninguno gana (sin marcar) */
+    const size_t i = (size_t)py0 * (size_t)f->w + (size_t)px0;
+    if ((f->orden[i] >> 1) > orden2) return; /* de un bloque especial posterior: ninguno gana (sin marcar) */
     int64_t X = (int64_t)px0 * 256 + 128, Y = (int64_t)py0 * 256 + 128;
-    if (bp_g4_px1(v10, v11, v01, X, Y, p, orden2) || bp_g4_px1(v00, v10, v01, X, Y, p, orden2 - 1u))
+    if (bp_g4_px1(v10, v11, v01, X, Y, f, i, orden2) || bp_g4_px1(v00, v10, v01, X, Y, f, i, orden2 - 1u))
         bp_g4_visto(L, v, px0, py0);
 }
 
@@ -279,12 +281,12 @@ static inline void bp_g4_rect(bp_g2_fus *f, bp_g4_loc *L, const bp_g2_tri *t2, c
     const int w = f->w;
     for (int py = y0; py <= y1; py++) {
         int64_t Y = (int64_t)py * 256 + 128;
-        uint64_t *p = f->px + (size_t)py * (size_t)w;
+        const size_t fila = (size_t)py * (size_t)w;
         uint8_t *vr = L->vis + (size_t)(py - L->sy0) * (size_t)w;
         for (int px = px0; px <= px1; px++) {
             if (vr[px]) continue;
             int64_t X = (int64_t)px * 256 + 128;
-            if ((t2->ok && bp_g4_px(t2, X, Y, p + px, orden2)) || (t1->ok && bp_g4_px(t1, X, Y, p + px, orden2 - 1u)))
+            if ((t2->ok && bp_g4_px(t2, X, Y, f, fila + (size_t)px, orden2)) || (t1->ok && bp_g4_px(t1, X, Y, f, fila + (size_t)px, orden2 - 1u)))
                 bp_g4_visto(L, vr + px, px, py);
         }
     }
@@ -294,7 +296,7 @@ static inline void bp_g4_rect(bp_g2_fus *f, bp_g4_loc *L, const bp_g2_tri *t2, c
 static void bp_g4_cuadro(bp_g2_fus *f, bp_g4_loc *L, const bp_mesh_vert *v00, const bp_mesh_vert *v10,
                          const bp_mesh_vert *v01, const bp_mesh_vert *v11, uint64_t orden2) {
     int q[4];
-    int k = bp_g2_caja(v00, v10, v01, v11, 0, f->w - 1, 0, f->h - 1, false, q);
+    int k = bp_g2_caja(v00, v10, v01, v11, 0, f->w - 1, 0, f->h - 1, q);
     if (k == 0) return;
     if (k < 0) { /* no puede pasar en un bloque no especial */
         atomic_store_explicit(&f->error, 1, memory_order_relaxed);
@@ -323,7 +325,7 @@ static void bp_g4_cuadro(bp_g2_fus *f, bp_g4_loc *L, const bp_mesh_vert *v00, co
         for (int64_t fy = ini; fy <= y1; fy += filas) {
             int fy1 = (int)(fy + filas - 1 < py1 ? fy + filas - 1 : py1);
             int q2[4];
-            if (bp_g2_caja(v00, v10, v01, v11, 0, f->w - 1, (int)fy, fy1, false, q2) <= 0) continue;
+            if (bp_g2_caja(v00, v10, v01, v11, 0, f->w - 1, (int)fy, fy1, q2) <= 0) continue;
             if (q2[0] == q2[1] && q2[2] == q2[3]) {
                 if (q2[2] >= y0 && q2[2] <= y1) bp_g4_uno(f, L, v00, v10, v01, v11, orden2, q2[0], q2[2]);
                 continue;
