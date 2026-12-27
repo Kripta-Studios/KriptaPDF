@@ -204,7 +204,7 @@ static void en_lista(void) {
         bp_mascara_imagen mascara;
         bool cabe = false;
         memcpy(trozos, base, sizeof(base));
-        bp_imagen_plan *q = bp_imagen_diferir(doc, &arena, im, m, alfa, modo, &s, 4, negro, &mascara, NULL, (size_t)1 << 30, &cabe);
+        bp_imagen_plan *q = bp_imagen_diferir(doc, &arena, im, m, alfa, modo, &s, 4, negro, &mascara, NULL, (size_t)1 << 30, false, &cabe);
         COMPROBAR(q && cabe, "girada %d: no se guarda", v);
         if (!q) continue;
         float *mem = (float *)malloc(bp_imagen_plan_memoria(q) * sizeof(float));
