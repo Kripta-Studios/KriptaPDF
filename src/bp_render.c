@@ -12251,7 +12251,8 @@ static const char *bp_strcasestr_ascii(const char *hay, const char *needle) {
     return NULL;
 }
 
-static void bp_buscar_texto(bp_doc *doc, const char *query, bp_search_hit **out_hits, int *out_count, int max_hits) {
+/* false sin memoria para el lector o para los aciertos: una lista corta parecería entera. */
+static bool bp_buscar_texto(bp_doc *doc, const char *query, bp_search_hit **out_hits, int *out_count, int max_hits) {
     int page_limit = doc->page_count;
     if (page_limit > 5000) page_limit = 5000;
 
@@ -12259,10 +12260,11 @@ static void bp_buscar_texto(bp_doc *doc, const char *query, bp_search_hit **out_
     clock_gettime(CLOCK_MONOTONIC, &ts0);
 
     bp_kf_lector *const lector = bp_kf_lector_nuevo();
+    bool cabe = lector != NULL;
     bp_search_hit *hits = NULL;
     int hit_len = 0, hit_cap = 0;
 
-    for (int p = 0; p < page_limit && hit_len < max_hits; p++) {
+    for (int p = 0; cabe && p < page_limit && hit_len < max_hits; p++) {
         if ((p & 31) == 31) {
             struct timespec ts1;
             clock_gettime(CLOCK_MONOTONIC, &ts1);
@@ -12279,7 +12281,10 @@ static void bp_buscar_texto(bp_doc *doc, const char *query, bp_search_hit **out_
                 if (hit_len >= hit_cap) {
                     int nc = hit_cap ? hit_cap * 2 : 16;
                     bp_search_hit *nh = (bp_search_hit *)realloc(hits, (size_t)nc * sizeof(bp_search_hit));
-                    if (!nh) break;
+                    if (!nh) {
+                        cabe = false;
+                        break;
+                    }
                     hits = nh;
                     hit_cap = nc;
                 }
@@ -12297,15 +12302,20 @@ static void bp_buscar_texto(bp_doc *doc, const char *query, bp_search_hit **out_
         bp_free_text_spans(spans, n_spans);
     }
     bp_kf_lector_liberar(lector);
+    if (!cabe) {
+        free(hits);
+        return false;
+    }
 
     *out_hits = hits;
     *out_count = hit_len;
+    return true;
 }
 
-typedef struct { bp_doc *doc; const char *que; bp_search_hit **hits; int *n, max; } bp_busca_pedido;
+typedef struct { bp_doc *doc; const char *que; bp_search_hit **hits; int *n, max; bool bien; } bp_busca_pedido;
 static void *bp_busca_hacer(void *arg) {
-    const bp_busca_pedido *b = arg;
-    bp_buscar_texto(b->doc, b->que, b->hits, b->n, b->max);
+    bp_busca_pedido *b = arg;
+    b->bien = bp_buscar_texto(b->doc, b->que, b->hits, b->n, b->max);
     return NULL;
 }
 
@@ -12314,8 +12324,8 @@ int bp_search_text(bp_doc *doc, const char *query, bp_search_hit **out_hits,
     if (!doc || !query || !*query || !out_hits || !out_count || max_hits <= 0) return -1;
     *out_hits = NULL;
     *out_count = 0;
-    bp_busca_pedido b = {doc, query, out_hits, out_count, max_hits};
-    return bp_con_pila(BP_PILA_DIBUJO, bp_busca_hacer, &b) ? 0 : -1; /* todas las páginas en el mismo hilo */
+    bp_busca_pedido b = {doc, query, out_hits, out_count, max_hits, false};
+    return bp_con_pila(BP_PILA_DIBUJO, bp_busca_hacer, &b) && b.bien ? 0 : -1; /* todas las páginas en el mismo hilo */
 }
 
 void bp_free_search_hits(bp_search_hit *hits) {

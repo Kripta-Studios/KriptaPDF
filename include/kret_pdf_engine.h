@@ -102,7 +102,8 @@ int bp_render_incomplete(void);
 int bp_extract_text(bp_doc *doc, int page_idx, bp_text_span **out_spans, int *out_count);
 void bp_free_text_spans(bp_text_span *spans, int count);
 
-/* Looks at the first 5000 pages, in order, and stops after about 2.5 s: it then returns 0 and the hits found so far. */
+/* Looks at the first 5000 pages, in order, and stops after about 2.5 s: it then returns 0 and the hits found so far.
+ * Without memory for the search or its hits it returns -1 and no hits; a page whose text cannot be read is skipped. */
 int bp_search_text(bp_doc *doc, const char *query, bp_search_hit **out_hits,
                    int *out_count, int max_hits);
 void bp_free_search_hits(bp_search_hit *hits);

@@ -32,9 +32,8 @@ void *malloc(size_t n) { return falla(n) ? NULL : __libc_malloc(n); }
 void *calloc(size_t a, size_t b) { return falla(a * b) ? NULL : __libc_calloc(a, b); }
 void *realloc(void *p, size_t n) { return falla(n) ? NULL : __libc_realloc(p, n); }
 
-static bool acaba(bool una_a_una, int *total) { /* ¿ya han fallado todas las que había? */
+static bool acaba(void) { /* ¿ya no ha fallado ninguna? Un fallo temprano deja menos reservas que pedir: cuántas ha habido no dice cuántas quedan */
     __atomic_store_n(&activo, 0, __ATOMIC_RELAXED);
-    if (una_a_una) *total = cuenta;
     return cuenta <= cual;
 }
 
@@ -61,8 +60,7 @@ static int de_principio_a_fin(void) {
     static uint8_t im[50 * 50 * 4];
     int hechas = 0;
     for (seguidas = 0; seguidas < 2; seguidas++) {
-        int total = 1 << 30;
-        for (cual = 0; cual < total; cual += seguidas ? 5 : 1) {
+        for (cual = 0;; cual += seguidas ? 5 : 1) {
             char err[128];
             bp_render_opts opc = {0};
             opc.num_threads = 1;
@@ -83,7 +81,7 @@ static int de_principio_a_fin(void) {
                 if (bp_extract_text(d, 0, &t, &n) == 0) bp_free_text_spans(t, n);
                 if (bp_search_text(d, "a", &e, &n, 9) == 0) bp_free_search_hits(e);
             }
-            const bool fin = acaba(!seguidas, &total);
+            const bool fin = acaba();
             if (d) {
                 bp_page_box caja = {0};
                 const int mal = bp_page_info(d, 0, &caja);
@@ -126,8 +124,7 @@ static int cada_pagina_en_su_sitio(int niveles, int hojas) {
         cuenta = 0;
         __atomic_store_n(&activo, 1, __ATOMIC_RELAXED);
         (void)bp_page_info(d, total - 1, &c);
-        int t;
-        const bool fin = acaba(true, &t);
+        const bool fin = acaba();
         int mal = 0;
         for (int i = 0; i < total; i++) {
             memset(&c, 0, sizeof(c));
@@ -164,19 +161,56 @@ static int jpeg_guardado(void) {
     bp_doc *d = pdf_abrir(&p);
     dibujar(d, 1, 60, 60, 1, bien);
     bp_close(d);
-    int hechas = 0, total = 1 << 30;
+    int hechas = 0;
     seguidas = 0;
-    for (cual = 0; cual < total; cual++, hechas++) {
+    for (cual = 0;; cual++) {
         d = pdf_abrir(&p);
         bp_render_opts opc = {0};
         opc.num_threads = 1;
         cuenta = 0;
         __atomic_store_n(&activo, 1, __ATOMIC_RELAXED);
         (void)bp_render_page(d, 0, 60, 60, &opc, im);
-        (void)acaba(true, &total);
+        const bool fin = acaba();
         dibujar(d, 1, 60, 60, 1, im);
         COMPROBAR(memcmp(im, bien, sizeof(im)) == 0, "reserva %d sin memoria: el JPEG guardado queda mal para la página 2", cual);
         bp_close(d);
+        hechas++;
+        if (fin) break;
+    }
+    pdf_liberar(&p);
+    return hechas;
+}
+
+/* Buscar cuando falla una sola reserva: da error, o falta el texto de una página como mucho. */
+static int buscar(void) {
+    enum { PAGINAS = 4, VECES = 12 };
+    pdf p = {0};
+    pdf_arbol(&p, PAGINAS, 3, 2);
+    for (int i = 0; i < PAGINAS; i++) {
+        texto c = {0};
+        for (int k = 0; k < VECES; k++) poner(&c, "BT /F 9 Tf 9 %d Td (Hola) Tj ET\n", 9 + 10 * k);
+        pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 99 200] /Contents %d 0 R /Resources << /Font << /F %d 0 R >> >> >>", 4 + 2 * i, 3 + 2 * PAGINAS);
+        pdf_contenido(&p, c.b);
+        free(c.b);
+    }
+    pdf_objeto(&p, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
+    pdf_acabar(&p);
+    int hechas = 0;
+    seguidas = 0;
+    for (cual = 0;; cual++) {
+        bp_doc *d = pdf_abrir(&p);
+        bp_search_hit *e = NULL;
+        int n = 0;
+        cuenta = 0;
+        __atomic_store_n(&activo, 1, __ATOMIC_RELAXED);
+        const int r = bp_search_text(d, "hola", &e, &n, 99);
+        const bool fin = acaba();
+        COMPROBAR(r ? !e && n == 0 : n >= (PAGINAS - 1) * VECES, "buscar con la reserva %d sin memoria: %d, con %d de %d", cual, r, n, PAGINAS * VECES);
+        if (fin) COMPROBAR(!r && n == PAGINAS * VECES, "buscar sin fallos: %d, con %d", r, n);
+        bp_free_search_hits(e);
+        bp_close(d);
+        hechas++;
+        if (fin) break;
     }
     pdf_liberar(&p);
     return hechas;
@@ -199,19 +233,17 @@ int main(void) {
     int hechas = 0;
     for (int hilos = 1; hilos <= 4; hilos += 3) {
         for (seguidas = 0; seguidas < 2; seguidas++) {
-            int total = 1 << 30;
-            for (cual = 0; cual < total; cual += seguidas ? 5 : 1) {
+            for (cual = 0;; cual += seguidas ? 5 : 1) {
                 bp_doc *d = pdf_abrir(&doc);
                 bp_render_opts opc = {0};
                 opc.num_threads = hilos;
                 cuenta = 0;
                 __atomic_store_n(&activo, 1, __ATOMIC_RELAXED);
                 (void)bp_render_page(d, 0, 100, 100, &opc, im);
-                __atomic_store_n(&activo, 0, __ATOMIC_RELAXED);
-                if (!seguidas) total = cuenta;
-                else if (cuenta <= cual) total = cual;
+                const bool fin = acaba();
                 bp_close(d);
                 hechas++;
+                if (fin) break;
             }
         }
     }
@@ -226,6 +258,9 @@ int main(void) {
     const int imagenes = jpeg_guardado();
     printf("sin_memoria: %d veces el JPEG guardado\n", imagenes);
     COMPROBAR(imagenes > 10, "solo %d veces", imagenes);
+    const int busquedas = buscar();
+    printf("sin_memoria: %d búsquedas\n", busquedas);
+    COMPROBAR(busquedas > 10, "solo %d búsquedas", busquedas);
     free(c.b);
     pdf_liberar(&doc);
     return fallos != 0;
