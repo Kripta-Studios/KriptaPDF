@@ -20,6 +20,14 @@ enum { LADO = 1000, GRANDE = 4000, CASOS = 9, FORMAS = 4 };
 #endif
 #endif
 
+/* clang en x86-64 no lleva a la lista las imágenes ampliadas (BP_SUMA4_ORDEN, en src/kripta_x86.h): las pinta a mano, y esa memoria no es
+ * del recorte. */
+#if defined(__clang__) && defined(__x86_64__)
+#define IMAGEN_EN_LISTA false
+#else
+#define IMAGEN_EN_LISTA true
+#endif
+
 /* 0 con un saneador, que pone su propia memoria: ahí no se mira. */
 static double pico_mib(void) {
 #if defined(_WIN32) || defined(CON_SANEADOR)
@@ -54,19 +62,20 @@ static bool recorte(texto *t, int c, const char *f) {
     }
 }
 
-static void dentro(texto *t) {
+static void dentro(texto *t, bool imagen) {
     poner(t, "0.9 0.2 0.1 rg 15 15 120 60 re f 0 0.4 0.8 RG 3 w 10 180 m 190 25 l S 0 g BT /F 30 Tf 20 90 Td (Recorte) Tj ET "
-             "/A gs 0.2 0.7 0.3 rg 50 50 m 180 70 l 90 190 l h f q 60 0 0 60 100 100 cm BI /W 2 /H 2 /CS /G /BPC 8 /F /AHx ID 10C0F040> EI Q "
-             "BT 3 Tr /F 12 Tf 30 30 Td (no se ve) Tj 0 Tr ET ");
+             "/A gs 0.2 0.7 0.3 rg 50 50 m 180 70 l 90 190 l h f ");
+    if (imagen) poner(t, "q 60 0 0 60 100 100 cm BI /W 2 /H 2 /CS /G /BPC 8 /F /AHx ID 10C0F040> EI Q ");
+    poner(t, "BT 3 Tr /F 12 Tf 30 30 Td (no se ve) Tj 0 Tr ET ");
 }
 
-/* con: con lo que va dentro del recorte. */
-static bool pagina(pdf *p, int caso, int forma, bool con, int medida) {
+/* con: con lo que va dentro del recorte; imagen: también la imagen. */
+static bool pagina(pdf *p, int caso, int forma, bool con, bool imagen, int medida) {
     texto t = {0};
     bool nulo = true;
     poner(&t, "0.8 0.9 1 rg 0 0 200 100 re f 0.3 g 20 20 160 30 re f q ");
     if (con || caso >= 5) nulo = recorte(&t, caso, formas[forma]);
-    if (con) dentro(&t);
+    if (con) dentro(&t, imagen);
     poner(&t, "Q 0.5 0 0.5 rg 90 5 20 190 re f 0 g BT /F 14 Tf 12 150 Td (despues) Tj ET\n");
     pdf_arbol(p, 1, 3, 1);
     pdf_objeto(p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] /Contents 4 0 R /Resources << /Font << /F << /Type /Font"
@@ -79,7 +88,7 @@ static bool pagina(pdf *p, int caso, int forma, bool con, int medida) {
 
 static void una(int caso, int forma, bool con, int lado, int hilos, uint8_t *px, bool *nulo) {
     pdf p = {0};
-    *nulo = pagina(&p, caso, forma, con, 200);
+    *nulo = pagina(&p, caso, forma, con, lado != GRANDE || IMAGEN_EN_LISTA, 200);
     bp_doc *d = pdf_abrir(&p);
     dibujar(d, 0, lado, lado, hilos, px);
     if (*nulo && lado == LADO && hilos == 4) { /* la mitad de abajo, pedida aparte: también lleva lista */
