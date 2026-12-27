@@ -527,6 +527,36 @@ static void sin_cara(void) {
     pdf_liberar(&p);
 }
 
+/* 18. Sin incrustar, una letra a la que /Differences llama por su Unicode (uni0414) sale igual que por su nombre (afii10021), también en
+ * las caras propias, que la conocen solo por uno de los dos; un Unicode que la cara no tiene no pinta nada. */
+static void por_unicode(void) {
+    static const char *const fuentes[] = {"Times-Roman", "Helvetica", "Courier-Bold"};
+    static const char *const nombres[][2] = {{"uni0414", "afii10021"}, {"u0414", "afii10021"}, {"uni0391", "Alpha"}, {"uni0141", "Lslash"},
+                                             {"uni03A3", "Sigma"}, {"uni4E2D", ".notdef"}};
+    enum { NF = sizeof(fuentes) / sizeof(fuentes[0]), NN = sizeof(nombres) / sizeof(nombres[0]) };
+    pdf p = {0};
+    pdf_arbol(&p, 2 * NF * NN, 3, 3);
+    for (int i = 0; i < 2 * NF * NN; i++) {
+        pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents %d 0 R"
+                       " /Resources << /Font << /F1 %d 0 R >> >> >>", 4 + 3 * i, 5 + 3 * i);
+        pdf_contenido(&p, "BT /F1 100 Tf 10 20 Td (A) Tj ET");
+        pdf_objeto(&p, "<< /Type /Font /Subtype /Type1 /BaseFont /%s /Encoding << /Differences [65 /%s] >> >>", fuentes[i / (2 * NN)],
+                   nombres[i / 2 % NN][i % 2]);
+    }
+    pdf_acabar(&p);
+    bp_doc *d = pdf_abrir(&p);
+    for (int i = 0; i < NF * NN; i++) {
+        static uint8_t px[2][LADO * LADO * 4];
+        for (int k = 0; k < 2; k++) dibujar_igual(d, 2 * i + k, LADO, px[k]);
+        int tinta = 0;
+        for (int k = 0; k < LADO * LADO; k++) tinta += px[0][4 * k] < 128;
+        COMPROBAR(memcmp(px[0], px[1], sizeof(px[0])) == 0, "%s: /%s no sale como /%s", fuentes[i / NN], nombres[i % NN][0], nombres[i % NN][1]);
+        COMPROBAR((tinta > LADO * LADO / 50) == (i % NN != NN - 1), "%s: /%s pinta %d píxeles", fuentes[i / NN], nombres[i % NN][0], tinta);
+    }
+    bp_close(d);
+    pdf_liberar(&p);
+}
+
 int main(void) {
     static const uint8_t negro[3] = {0, 0, 0}, blanco[3] = {255, 255, 255};
     static uint8_t px[NPAG][LADO * LADO * 4];
@@ -570,5 +600,6 @@ int main(void) {
     asia_sin_incrustar();
     por_numero();
     sin_cara();
+    por_unicode();
     return resultado("fuentes");
 }

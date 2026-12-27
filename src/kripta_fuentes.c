@@ -1454,6 +1454,9 @@ static void kf_cargar_simple(bp_doc *doc, bp_arena *arena, const bp_val *fd, con
                     const char alt[] = {'u', 'n', 'i', hex[u >> 12], hex[u >> 8 & 15u], hex[u >> 4 & 15u], hex[u & 15u], '\0'};
                     g = kfp_gid_nombre(fp, alt);
                 }
+                /* la cara sustituta puede llamar de otra forma a la letra (afii10021 a la uni0414): por su Unicode */
+                const int gu = g < 0 && f->sustituta ? kf_tt_por_unicode(fp, u) : 0;
+                if (gu > 0) g = gu;
             }
         }
         f->gid[c] = (uint16_t)((g > 0 && g < ng && g <= 65535) ? g : 0);
