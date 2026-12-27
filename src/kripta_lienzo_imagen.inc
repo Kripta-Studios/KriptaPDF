@@ -72,7 +72,7 @@ static bool bp_ld_meter_imagen(bp_bg1_lienzo *ld, bp_doc *doc, bp_arena *arena, 
     bp_cuenta_abrir(&otra);
     bp_imagen_plan *p = bp_imagen_diferir(doc, arena, xobj, ctm, aparte ? 1.0f : gs->fill_alpha, aparte ? BP_BM_NORMAL : gs->bm,
                                           surf, num_threads, gs->fill_rgb, mascara, aparte ? caja : NULL,
-                                          grande ? SIZE_MAX : queda, &cabe);
+                                          grande ? SIZE_MAX : queda, ld->pagina->con_grande, &cabe);
     bp_cuenta_abrir(fuera);
     if (!cabe) return false;
     otra.dec_pagina -= pagina;

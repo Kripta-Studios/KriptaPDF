@@ -259,6 +259,58 @@ static void en_la_lista(int sitio) {
     pdf_liberar(&p);
 }
 
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+#define CON_SANEADOR 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+#define CON_SANEADOR 1
+#endif
+#endif
+
+/* Dos grises de 9.000 x 9.000, de 77 MiB de planos, con sitio para 8 en la lista. Entra el primero, y antes de leer el otro
+ * (suelto, tras un recorte, dentro de un grupo, en un mosaico o en una máscara suave) se suelta: no llegan a estar los dos. */
+static void dos_grandes(void) {
+    enum { GRANDE = 2600, LADO_JPEG = 9000, CASOS = 6 };
+#define ROMBO "0.5 0 m 1 0.5 l 0.5 1 l 0 0.5 l h W n "
+    static const struct { const char *orden; double tope; } segundo[CASOS] = { /* de menos a más: el pico es el de todo el proceso */
+        {"/B Do", 300.0}, {ROMBO "/B Do", 300.0}, {"/F Do", 380.0}, {"/Pattern cs /P scn 0 0 1 1 re f", 390.0},
+        {ROMBO "/Pattern cs /P scn 0 0 1 1 re f", 400.0}, {"/G gs 0 0 1 1 re f", 680.0}};
+    pdf p = {0};
+    pdf_arbol(&p, CASOS, 3, 2);
+    for (int i = 0; i < CASOS; i++) {
+        char c[240];
+        pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 600] /Contents %d 0 R /Resources << /XObject << /A 15 0 R /B 16 0 R /F 17 0 R >>"
+                       " /Pattern << /P 18 0 R >> /ExtGState << /G << /SMask << /S /Luminosity /G 17 0 R >> >> >> >> >>", 4 + 2 * i);
+        snprintf(c, sizeof(c), "600 0 0 600 0 0 cm /A Do 0.9 0 0 0.9 0.05 0.05 cm %s", segundo[i].orden);
+        pdf_contenido(&p, c);
+    }
+    texto j = jpeg_corto(LADO_JPEG);
+    for (int i = 0; i < 2; i++)
+        pdf_flujo(&p, j.b, j.n, "/Type /XObject /Subtype /Image /ColorSpace /DeviceGray /Width %d /Height %d /BitsPerComponent 8 /Filter /DCTDecode %s",
+                  LADO_JPEG, LADO_JPEG, i ? "/Intent /Perceptual" : "");
+    free(j.b);
+    pdf_flujo(&p, "/B Do", 5, "%s", "/Type /XObject /Subtype /Form /BBox [0 0 1 1] /Group << /S /Transparency /I true >> /Resources << /XObject << /B 16 0 R >> >>");
+    pdf_flujo(&p, "540 0 0 540 0 0 cm /B Do", 24, "%s", "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 540 540] /XStep 540 /YStep 540"
+              " /Resources << /XObject << /B 16 0 R >> >>");
+    pdf_acabar(&p);
+    uint8_t *px = (uint8_t *)malloc((size_t)GRANDE * GRANDE * 4u);
+    if (!px) exit(2);
+    const size_t era = bp_ld_copias_max;
+    for (int i = 0; i < CASOS; i++) {
+        bp_ld_copias_max = (size_t)8 << 20;
+        bp_doc *d = pdf_abrir(&p);
+        dibujar(d, i, GRANDE, GRANDE, 4, px);
+        bp_close(d);
+        bp_ld_copias_max = era;
+        printf("dos grandes, %s: %.0f MiB\n", segundo[i].orden, pico_mib());
+#ifndef CON_SANEADOR /* lo soltado sigue contando en la cuarentena de ASan */
+        COMPROBAR(pico_mib() < segundo[i].tope, "dos JPEG de 9000 x 9000, %s: %.0f MiB", segundo[i].orden, pico_mib());
+#endif
+    }
+    free(px);
+    pdf_liberar(&p);
+}
+
 /* Con sitio para 5 MiB caben los planos del gris (4,1) y no los otros (6,1 y 12,2), que entran de uno en uno. */
 static void con_poco_sitio(const pdf *p) {
     static uint8_t px[LADO * LADO * 4], otra[LADO * LADO * 4];
@@ -279,6 +331,7 @@ static void con_poco_sitio(const pdf *p) {
 int main(void) {
     en_la_lista(64);
     en_la_lista(8);
+    dos_grandes();
     pdf p = documento();
     for (int i = 0; i < PAGINAS; i++) caso(&p, i);
     con_poco_sitio(&p);

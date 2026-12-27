@@ -153,6 +153,20 @@ static void bp_ld_vaciar_para(bp_bg1_lienzo *ld, const bp_gstate *gs) {
     g->clip_caja_de = s->clip_caja_de;
 }
 
+/* ¿Puede llevar una imagen grande este formulario o mosaico? Según sus recursos (sin recursos propios usa los de fuera: sí) y, por las que
+ * van en línea, lo que ocupa. */
+static bool bp_ld_puede_llevar_imagen(bp_doc *doc, bp_arena *arena, const bp_val *o) {
+    const bp_val *res = bp_dict_get_resolved(doc, arena, o->u.stream.dict, "Resources");
+    return !res || res->type != BP_VAL_DICT || bp_dict_get(res, "XObject") || bp_dict_get(res, "Pattern") || o->u.stream.data_len > 65536u;
+}
+
+/* Se va a dibujar el formulario o mosaico o: si en la lista hay una imagen grande (bp_ld_cabe_grande) y él, o la máscara suave de gs, puede
+ * leer otra, se vacía antes, que la suelta. */
+static void bp_ld_soltar_grande(bp_doc *doc, bp_arena *arena, const bp_val *o, const bp_gstate *gs, const bp_surface *surf, int depth) {
+    bp_bg1_lienzo *ld = bp_bg1_activo(surf, depth);
+    if (ld && ld->pagina->con_grande && (gs->smask_dict || bp_ld_puede_llevar_imagen(doc, arena, o))) bp_ld_vaciar_para(ld, gs);
+}
+
 /* Lo que sigue no puede ir a la lista con un recorte aplazado. */
 static void bp_ld_sin_aplazar(const bp_gstate *gs, const bp_surface *surf, int depth) {
     bp_bg1_lienzo *ld = gs->aplazado ? bp_bg1_activo(surf, depth) : NULL;
@@ -448,10 +462,16 @@ static uint8_t *bp_ld_mano_filas(bp_bg1_lienzo *ld, const bp_ld_recorte *r, int 
     return p->px;
 }
 
+/* Con gs, ¿se leería otra imagen con una grande en la lista? Un mosaico o una máscara suave pueden llevarla. */
+static inline bool bp_ld_estorba_grande(const bp_bg1_lienzo *ld, const bp_gstate *gs) {
+    return ld->pagina->con_grande && (gs->smask_dict || gs->fill_cs == BP_CS_PATTERN || gs->stroke_cs == BP_CS_PATTERN);
+}
+
 static bool bp_ld_mano_empezar(bp_ld_mano *a, const bp_gstate *actual, const bp_surface *surf, int depth, const int c[4]) {
     bp_bg1_lienzo *ld = bp_bg1_activo(surf, depth);
     const bp_ld_marco *m = bp_ld_marco_tls;
     if (!ld || a70_tls || !m || m->surf != surf || m->depth != depth || actual != &m->pila[*m->tope]) return false;
+    if (bp_ld_estorba_grande(ld, actual)) return false; /* quien llama la vacía entera */
     bp_gstate *gs = &m->pila[*m->tope];
     bp_ld_recorte *r = gs->aplazado;
     const int w = surf->w, h = surf->h;

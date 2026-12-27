@@ -123,7 +123,7 @@ static void plan(bp_doc *d, bp_arena *arena, int primera) {
         bp_mascara_imagen mascara;
         bool cabe = true;
         memcpy(trozos, base, sizeof(base));
-        bp_imagen_plan *p = bp_imagen_diferir(d, arena, im, m, alfa, modo, &s, 4, negro, &mascara, NULL, (size_t)1 << 30, &cabe);
+        bp_imagen_plan *p = bp_imagen_diferir(d, arena, im, m, alfa, modo, &s, 4, negro, &mascara, NULL, (size_t)1 << 30, false, &cabe);
         if (k == MASCARA) {
             COMPROBAR(!p && !cabe, "imagen %d, giro %d: con máscara, y se guarda", k, lado);
             bp_imagen_plan_liberar(p);

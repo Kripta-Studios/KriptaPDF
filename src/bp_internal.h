@@ -1162,7 +1162,7 @@ bool bp_vt_pagina(const bp_surface *surf, bp_mat *ctm, int *x, int *y);
 typedef struct bp_imagen_plan bp_imagen_plan;
 bp_imagen_plan *bp_imagen_diferir(bp_doc *doc, bp_arena *arena, const bp_val *img_stm, bp_mat ctm, float alpha, bp_blend_mode bm,
                                   bp_surface *surf, int num_threads, const float *fill_rgb, bp_mascara_imagen *mascara,
-                                  const int *caja, size_t queda, bool *cabe);
+                                  const int *caja, size_t queda, bool leida, bool *cabe);
 size_t bp_imagen_plan_bytes(const bp_imagen_plan *p);
 size_t bp_imagen_plan_memoria(const bp_imagen_plan *p);
 void bp_imagen_plan_caja(const bp_imagen_plan *p, int caja[4]);

@@ -4199,6 +4199,9 @@ static inline bool bp_ld_imagen(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
     return false;
 }
 static inline bool bp_ld_contenido_leido(bool anotaciones) { return (void)anotaciones, false; }
+static inline void bp_ld_soltar_grande(bp_doc *doc, bp_arena *arena, const bp_val *o, const bp_gstate *gs, const bp_surface *surf, int depth) {
+    (void)doc; (void)arena; (void)o; (void)gs; (void)surf; (void)depth;
+}
 struct bp_patron_filas;
 static inline bool bp_patron_guardar(const bp_surface *surf, int depth, bool por_filas, const struct bp_patron_filas *z, const uint8_t *clip,
                                      float alfa, bp_blend_mode bm) {
@@ -4565,6 +4568,7 @@ static void bp_paint_fill(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_fun
         }
         bp_val *pat_val = bp_res_lookup(rc, doc, arena, resources, "Pattern", gs->fill_pat_name);
         if (!pat_val) return;
+        if (pat_val->type == BP_VAL_STREAM) bp_ld_soltar_grande(doc, arena, pat_val, gs, surf, depth);
         double rx0, ry0, rx1, ry1, de_ruta[4];
         const double *const rect = !bp_patron_de_mascara && bp_patron_rectangulo(path, gs->ctm, de_ruta) ? de_ruta : NULL;
         if (rect) bp_caja_comun(de_ruta, gs->clip_ruta);
@@ -6087,7 +6091,10 @@ static bp_mascara_imagen bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_ca
             if (xobj && xobj->type == BP_VAL_STREAM) {
                 bp_val *sub = bp_dict_get_resolved(doc, arena, xobj->u.stream.dict, "Subtype");
                 bp_mascara_imagen guardada = BP_IM_SIN_MASCARA;
-                if (!bp_val_is_name(sub, "Image")) bp_tiras_olvidar(&fc->tiras);
+                if (!bp_val_is_name(sub, "Image")) {
+                    bp_tiras_olvidar(&fc->tiras);
+                    bp_ld_soltar_grande(doc, arena, xobj, gs, surf, depth);
+                }
                 if (bp_val_is_name(sub, "Image") &&
                     bp_ld_imagen(doc, arena, fc, resources, gs, xobj, surf, num_threads, depth, base_ctm, rc, &guardada)) return guardada;
                 const bool hoja = bp_val_is_name(sub, "Form") && bp_form_hoja_directa(doc, arena, xobj, gs, surf);

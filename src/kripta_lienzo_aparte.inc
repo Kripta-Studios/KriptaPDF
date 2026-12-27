@@ -20,7 +20,7 @@ static bool bp_ld_apartar(bp_bg1_lienzo *ld, bp_gstate *gs, const bp_path *path,
     const bp_ld_marco *m = bp_ld_marco_tls;
     bp_ld_recorte *f = gs->aplazado, *lote_de = ld->lote_de;
     const bool suyo = bp_ld_lote_suyo(gs);
-    if (suyo && bp_ld_lote_abierto(ld)) return false;
+    if (ld->pagina->con_grande || (suyo && bp_ld_lote_abierto(ld))) return false; /* lo de dentro puede leer otra imagen grande */
     int c[4];
     bp_caja_ruta(path, gs->ctm, w, h, c);
     const bool sobra = !f || (!suyo && bp_ld_caja_en(c, f->entero)); /* los de fuera no cortan nada de lo que se vea */

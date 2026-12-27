@@ -7346,7 +7346,7 @@ static double bp_imagen_plan_espera(bp_doc *doc, bp_arena *arena, const bp_val *
 
 bp_imagen_plan *bp_imagen_diferir(bp_doc *doc, bp_arena *arena, const bp_val *img_stm, bp_mat ctm, float alpha, bp_blend_mode bm,
                                   bp_surface *surf, int num_threads, const float *fill_rgb, bp_mascara_imagen *mascara,
-                                  const int *caja, size_t queda, bool *cabe) {
+                                  const int *caja, size_t queda, bool leida, bool *cabe) {
     *cabe = false;
     *mascara = BP_IM_SIN_MASCARA;
     if (alpha <= 0.0f) { /* ni se lee */
@@ -7369,7 +7369,7 @@ bp_imagen_plan *bp_imagen_diferir(bp_doc *doc, bp_arena *arena, const bp_val *im
         if (reducida || BP_SUMA4_ORDEN == 0 || (clave && clave->type == BP_VAL_ARRAY)) return NULL;
     }
     /* si no va a caber, tampoco: quien la pinte la leería otra vez. Con holgura para lo que se guarda además de las muestras */
-    if (bp_imagen_plan_espera(doc, arena, img_stm, &info, ctm, inv, reducida, surf) * (65.0 / 64.0) + 65536.0 > (double)queda) return NULL;
+    if (bp_imagen_plan_espera(doc, arena, img_stm, &info, ctm, inv, reducida && !leida, surf) * (65.0 / 64.0) + 65536.0 > (double)queda) return NULL;
     bp_imagen_captura c = {NULL, false, queda - queda / 64u - 65536u};
     bp_img_captura = &c;
     bp_imagen_leida(doc, arena, img_stm, info, ctm, alpha, bm, NULL, surf, num_threads, fill_rgb, mascara, caja, NULL);
