@@ -55,19 +55,21 @@ static void bp_cs_cambio_apuntar(bp_arena *arena, bp_cs_cambios *t, const bp_val
 }
 
 /* La máscara suave m que pone el ExtGState gsd, para bp_mascara_suave, que la reconoce por la dirección. Si va escrita dentro, la
- * comparten todas las lecturas de gsd, y cada una tiene que ser otra: la que se guarda para toda la superficie no da los mismos bordes que
- * la de la caja de un objeto. La misma lectura da siempre la misma. */
-static bp_val *bp_gs_mascara(bp_arena *arena, bp_func_cache *fc, const bp_val *gsd, bp_val *m) {
+ * comparten todas las lecturas de gsd, y cada nombre tiene que tener la suya: la que se guarda para toda la superficie no da los mismos
+ * bordes que la de la caja de un objeto. Es de cita, la entrada de los recursos que lo nombra, y no de gsd: si bp_res_lookup lo vuelve a
+ * leer, es la misma, y no se dibuja otra vez ni gasta lo que la página tiene para grupos. */
+static bp_val *bp_gs_mascara(bp_arena *arena, bp_func_cache *fc, const bp_val *cita, const bp_val *gsd, bp_val *m) {
     if (bp_dict_get(gsd, "SMask") != m) return m; /* citada: ya es otra en cada gs */
     if (!fc->mascaras_gs) {
         fc->mascaras_gs = (bp_cs_cambios *)bp_arena_alloc(arena, sizeof(*fc->mascaras_gs));
         if (!fc->mascaras_gs) return m;
         memset(fc->mascaras_gs, 0, sizeof(*fc->mascaras_gs));
     }
-    bp_val *c = bp_cs_cambio(fc->mascaras_gs, gsd);
+    if (!cita) cita = gsd;
+    bp_val *c = bp_cs_cambio(fc->mascaras_gs, cita);
     if (c || !(c = (bp_val *)bp_arena_alloc(arena, sizeof(*c)))) return c ? c : m;
     *c = *m;
-    bp_cs_cambio_apuntar(arena, fc->mascaras_gs, gsd, c);
+    bp_cs_cambio_apuntar(arena, fc->mascaras_gs, cita, c);
     return c;
 }
 

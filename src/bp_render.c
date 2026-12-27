@@ -97,7 +97,7 @@ typedef struct bp_func_cache {
     bp_mascara_vista mascaras[BP_MASCARAS_VISTAS];
     int mascara_sig;
     struct bp_cs_defecto *defecto; /* espacios por defecto de los recursos (kripta_cs_defecto.inc) */
-    struct bp_cs_cambios *mascaras_gs; /* la /SMask de cada ExtGState que la lleva dentro (bp_gs_mascara) */
+    struct bp_cs_cambios *mascaras_gs; /* la /SMask de cada nombre de ExtGState que la lleva dentro (bp_gs_mascara) */
     bp_tiras tiras;
 } bp_func_cache;
 
@@ -147,23 +147,25 @@ typedef struct bp_res_cache {
     struct bp_guiones_vistos *guiones; /* patrones de guiones largos de este contenido */
 } bp_res_cache;
 
+/* El subdiccionario de los recursos de ese tipo (un literal), o NULL. */
+static bp_val *bp_res_tipo(bp_res_cache *rc, bp_doc *doc, bp_arena *arena, const bp_val *resources, const char *tipo) {
+    int t = 0;
+    while (t < rc->n_tipos && !(rc->tipos[t].dict == resources && strcmp(rc->tipos[t].tipo, tipo) == 0)) t++;
+    if (t < rc->n_tipos) return rc->tipos[t].val;
+    bp_val *sub = bp_dict_get_resolved(doc, arena, resources, tipo);
+    if (t < (int)(sizeof(rc->tipos) / sizeof(rc->tipos[0]))) {
+        rc->tipos[t].dict = resources;
+        rc->tipos[t].tipo = tipo;
+        rc->tipos[t].val = sub;
+        rc->n_tipos++;
+    }
+    return sub;
+}
+
 static bp_val *bp_res_lookup(bp_res_cache *rc, bp_doc *doc, bp_arena *arena,
                              const bp_val *resources, const char *subdict_name, const char *name) {
     if (!resources || resources->type != BP_VAL_DICT || !name) return NULL;
-    bp_val *sub = NULL;
-    int t = 0;
-    while (t < rc->n_tipos && !(rc->tipos[t].dict == resources && strcmp(rc->tipos[t].tipo, subdict_name) == 0)) t++;
-    if (t < rc->n_tipos) {
-        sub = rc->tipos[t].val;
-    } else {
-        sub = bp_dict_get_resolved(doc, arena, resources, subdict_name);
-        if (t < (int)(sizeof(rc->tipos) / sizeof(rc->tipos[0]))) {
-            rc->tipos[t].dict = resources;
-            rc->tipos[t].tipo = subdict_name;
-            rc->tipos[t].val = sub;
-            rc->n_tipos++;
-        }
-    }
+    bp_val *sub = bp_res_tipo(rc, doc, arena, resources, subdict_name);
     if (!sub || sub->type != BP_VAL_DICT) return NULL;
 
     char corto[KF_NOMBRE_MAX + 1]; /* con qué se guarda: un nombre que no cabe, con su huella */
@@ -6054,7 +6056,8 @@ static bp_mascara_imagen bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_ca
                     if (bp_val_is_name(v, "None")) {
                         gs->smask_dict = NULL;
                     } else if (v->type == BP_VAL_DICT) {
-                        gs->smask_dict = bp_gs_mascara(arena, fc, gsd, v);
+                        gs->smask_dict = bp_gs_mascara(arena, fc, bp_dict_get(bp_res_tipo(rc, doc, arena, resources, "ExtGState"),
+                                                                              bp_op_name(tb, &ops[n_ops - 1])), gsd, v);
                         gs->smask_ctm = gs->ctm;
                     }
                 }
