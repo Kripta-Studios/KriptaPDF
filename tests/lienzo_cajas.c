@@ -68,7 +68,7 @@ static bool letra(bp_bg1_item *it, double x0, double x1) {
     memset(it, 0, sizeof(*it));
     it->tipo = BP_LD_RELLENO;
     bool nada = false;
-    it->u.relleno = bp_ld_relleno_preparar(&p, bp_mat_identity(), false, 0, 0, 0, 1, BP_BM_NORMAL, LADO, LADO, 8, &it->x0, &it->x1, &nada);
+    it->u.relleno = bp_ld_relleno_preparar(&p, bp_mat_identity(), false, 0, 0, 0, 1, BP_BM_NORMAL, LADO, LADO, 8, &it->x0, &it->x1, &nada, NULL);
     if (it->u.relleno) bp_ld_relleno_aristas(it->u.relleno, &it->y0, &it->y1);
     bp_path_free(&p);
     return it->u.relleno != NULL;
@@ -111,7 +111,7 @@ static void probar_lejos(void) {
         bp_path_close(&p);
         int x0 = 0, x1 = 0, y0 = 0, y1 = 0;
         bool nada = false;
-        bp_ld_relleno *r = bp_ld_relleno_preparar(&p, bp_mat_identity(), false, 1, 1, 1, 1, BP_BM_NORMAL, LADO, LADO, 8, &x0, &x1, &nada);
+        bp_ld_relleno *r = bp_ld_relleno_preparar(&p, bp_mat_identity(), false, 1, 1, 1, 1, BP_BM_NORMAL, LADO, LADO, 8, &x0, &x1, &nada, NULL);
         bp_path_free(&p);
         if (!r) continue;
         bp_ld_relleno_aristas(r, &y0, &y1);

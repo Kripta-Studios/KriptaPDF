@@ -215,7 +215,7 @@ static int directo_distinto(const bp_path *p, bool eo, const uint8_t *rec, const
     static uint8_t bien[W * H * 4], sale[W * H * 4], ancha[W2 * (H + DY) * 4];
     int x0, x1, y0 = 0, y1 = 0;
     bool nada = false;
-    bp_ld_relleno *r = bp_ld_relleno_preparar(p, bp_mat_identity(), eo, c[0], c[1], c[2], c[3], BP_BM_NORMAL, W, H, 8, &x0, &x1, &nada);
+    bp_ld_relleno *r = bp_ld_relleno_preparar(p, bp_mat_identity(), eo, c[0], c[1], c[2], c[3], BP_BM_NORMAL, W, H, 8, &x0, &x1, &nada, NULL);
     if (!r) return 0;
     bp_ld_relleno_aristas(r, &y0, &y1);
     if (!bp_ld_relleno_directo(r) || y0 >= y1) {
