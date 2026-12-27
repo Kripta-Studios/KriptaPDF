@@ -101,27 +101,221 @@ static double bp_campo_ancho(int fuente, const uint8_t *s, size_t n) {
     return w / 1000.0;
 }
 
+/* La opción i de opt, si es un par de cadenas: su valor, y en *visto la que se ve. NULL si no. */
+static const bp_val *bp_campo_par(bp_doc *doc, bp_arena *ar, const bp_val *opt, int i, const bp_val **visto) {
+    const bp_val *o = bp_resolve(doc, ar, opt->u.arr.items[i]);
+    if (!o || o->type != BP_VAL_ARRAY || o->u.arr.len < 2) return NULL;
+    const bp_val *valor = bp_resolve(doc, ar, o->u.arr.items[0]);
+    *visto = bp_resolve(doc, ar, o->u.arr.items[1]);
+    return valor && valor->type == BP_VAL_STR && *visto && (*visto)->type == BP_VAL_STR ? valor : NULL;
+}
+
+/* Un impreso puede llevar miles de desplegables con la misma lista de miles de opciones, y recorrerla en cada uno cuesta campos por
+ * opciones: a la segunda vez que se busca en una lista larga se le hace un índice. Y una lista puede ser de miles de referencias a los
+ * mismos valores largos: pasado BP_CAMPO_COMPARADO, cada cadena larga de la página se lee una vez, se apunta a cuál es igual, y desde ahí
+ * se comparan direcciones. Nada de esto cambia lo que se encuentra, solo lo que se tarda, y sin memoria se recorre la lista. */
+enum { BP_CAMPO_LARGA = 64, BP_CAMPO_LISTAS = 256, BP_CAMPO_CORTA = 32 };
+#define BP_CAMPO_COMPARADO ((size_t)1 << 20)
+
+typedef struct bp_campo_valor { /* una cadena; si es larga, s es la primera de la página igual que ella */
+    const char *s;
+    size_t len;
+    uint64_t huella;
+} bp_campo_valor;
+
+/* lugar, de mascara + 1 sitios: 1 + la primera opción de cada valor, y encima media huella suya; 0, vacío. NULL hasta que se hace. */
+typedef struct bp_campo_indice {
+    const bp_val *opt;
+    uint32_t mascara;
+    bool mal; /* no hubo memoria */
+    uint64_t *lugar;
+    struct bp_campo_indice *otro;
+} bp_campo_indice;
+
+typedef struct bp_campo_larga { /* leida: la dirección de una cadena, con lo que vale; NULL, la primera de su valor */
+    uint64_t clave;
+    const char *leida;
+    bp_campo_valor v;
+} bp_campo_larga;
+
+struct bp_campo_listas {
+    uint64_t semilla;
+    bp_campo_indice *lista[BP_CAMPO_LISTAS];
+    bp_campo_larga *larga; /* de sitios sitios, una potencia de dos, con n ocupados */
+    size_t sitios, n;
+};
+
+static struct bp_campo_listas *bp_campo_listas_de(bp_anot_texto *t) {
+    if (!t->listas && (t->listas = (struct bp_campo_listas *)bp_arena_alloc(t->arena, sizeof(*t->listas)))) {
+        memset(t->listas, 0, sizeof(*t->listas));
+        t->listas->semilla = (uint64_t)(uintptr_t)t->listas * 0x9E3779B97F4A7C15u;
+    }
+    return t->listas;
+}
+
+/* La semilla es de esta vez, y a y b, los factores, salen de ella pero no son sus mitades: con ellas, el primer producto solo dependería
+ * de la cadena, y un PDF podría traer los choques hechos. */
+static uint64_t bp_campo_huella(const char *s, size_t n, uint64_t semilla) {
+    uint64_t k = (semilla ^ semilla >> 29) * 0xBF58476D1CE4E5B9u;
+    k = (k ^ k >> 32) * 0x94D049BB133111EBu;
+    const uint32_t a = (uint32_t)(k >> 32), b = (uint32_t)(k ^ k >> 31);
+    uint64_t h = semilla ^ n;
+    for (size_t i = 0; i < n; i += 8) {
+        uint64_t p = 0;
+        memcpy(&p, s + i, n - i < 8 ? n - i : 8);
+        h ^= p;
+        h = (h << 23 | h >> 41) + (uint64_t)((uint32_t)h ^ a) * ((uint32_t)(h >> 32) ^ b);
+    }
+    h = (h ^ h >> 32) * 0x9E3779B97F4A7C15u;
+    return h ^ h >> 32;
+}
+
+/* El sitio de una cadena larga: por su dirección o, sin ella, por lo que dice. */
+static bp_campo_larga *bp_campo_larga_en(const struct bp_campo_listas *l, uint64_t clave, const char *leida, const bp_campo_valor *v) {
+    for (size_t i = (size_t)clave & (l->sitios - 1);; i = (i + 1) & (l->sitios - 1)) {
+        bp_campo_larga *q = &l->larga[i];
+        if (!q->v.s) return q;
+        if (q->clave == clave && q->leida == leida && q->v.len == v->len && (leida || memcmp(q->v.s, v->s, v->len) == 0)) return q;
+    }
+}
+
+static bool bp_campo_crecer(bp_arena *ar, struct bp_campo_listas *l) {
+    const size_t sitios = l->sitios ? 2 * l->sitios : 256;
+    bp_campo_larga *q = (bp_campo_larga *)bp_arena_alloc(ar, sitios * sizeof(*q));
+    if (!q) return false;
+    memset(q, 0, sitios * sizeof(*q));
+    for (size_t k = 0; k < l->sitios; k++) {
+        if (!l->larga[k].v.s) continue;
+        size_t i = (size_t)l->larga[k].clave & (sitios - 1);
+        while (q[i].v.s) i = (i + 1) & (sitios - 1);
+        q[i] = l->larga[k];
+    }
+    l->larga = q;
+    l->sitios = sitios;
+    return true;
+}
+
+/* Qué cadena es v. false sin memoria. */
+static bool bp_campo_cual(bp_arena *ar, struct bp_campo_listas *l, const bp_val *v, bp_campo_valor *o) {
+    *o = (bp_campo_valor){.s = v->u.str.s, .len = v->u.str.len};
+    if (o->len <= BP_CAMPO_CORTA) {
+        o->huella = bp_campo_huella(o->s, o->len, l->semilla);
+        return true;
+    }
+    if (2 * (l->n + 2) > l->sitios && !bp_campo_crecer(ar, l)) return false;
+    const char *const leida = o->s;
+    uint64_t clave = ((uint64_t)(uintptr_t)leida ^ l->semilla) * 0x9E3779B97F4A7C15u;
+    clave ^= clave >> 32;
+    bp_campo_larga *q = bp_campo_larga_en(l, clave, leida, o);
+    if (!q->v.s) {
+        o->huella = bp_campo_huella(o->s, o->len, l->semilla);
+        q = bp_campo_larga_en(l, o->huella, NULL, o);
+        if (!q->v.s) {
+            *q = (bp_campo_larga){.clave = o->huella, .v = *o};
+            l->n++;
+        }
+        const bp_campo_valor primera = q->v;
+        q = bp_campo_larga_en(l, clave, leida, o); /* otra vez: puede haberse ocupado el sitio */
+        *q = (bp_campo_larga){.clave = clave, .leida = leida, .v = primera};
+        l->n++;
+    }
+    *o = q->v;
+    return true;
+}
+
+static bool bp_campo_mismo(const bp_campo_valor *a, const bp_campo_valor *b) {
+    return a->huella == b->huella && a->len == b->len &&
+           (a->s == b->s || a->len == 0 || (a->len <= BP_CAMPO_CORTA && memcmp(a->s, b->s, a->len) == 0));
+}
+
+static bool bp_campo_iguales(bp_anot_texto *t, const bp_val *a, const bp_val *b) {
+    const size_t n = a->u.str.len;
+    if (n != b->u.str.len) return false;
+    if (n == 0 || a->u.str.s == b->u.str.s) return true;
+    if (n > BP_CAMPO_CORTA && t->comparado > BP_CAMPO_COMPARADO) {
+        struct bp_campo_listas *l = bp_campo_listas_de(t);
+        bp_campo_valor x, y;
+        if (l && bp_campo_cual(t->arena, l, a, &x) && bp_campo_cual(t->arena, l, b, &y)) return bp_campo_mismo(&x, &y);
+    }
+    t->comparado += n;
+    return memcmp(a->u.str.s, b->u.str.s, n) == 0;
+}
+
+/* El sitio de v en el índice: el de su primera opción, con lo que se ve en *visto, o uno vacío. NULL sin memoria. */
+static uint64_t *bp_campo_sitio(bp_doc *doc, bp_arena *ar, struct bp_campo_listas *l, const bp_campo_indice *x, const bp_campo_valor *v,
+                                const bp_val **visto) {
+    uint32_t i = (uint32_t)v->huella & x->mascara;
+    for (; x->lugar[i]; i = (i + 1u) & x->mascara) {
+        if ((x->lugar[i] ^ v->huella) >> 32) continue;
+        const bp_val *valor = bp_campo_par(doc, ar, x->opt, (int)((uint32_t)x->lugar[i] - 1u), visto);
+        bp_campo_valor suyo;
+        if (!valor || !bp_campo_cual(ar, l, valor, &suyo)) return NULL;
+        if (bp_campo_mismo(&suyo, v)) break;
+    }
+    return &x->lugar[i];
+}
+
+static bool bp_campo_indice_hacer(bp_doc *doc, bp_arena *ar, struct bp_campo_listas *l, bp_campo_indice *x, int n) {
+    uint32_t sitios = 2u * BP_CAMPO_LARGA;
+    while (sitios < 2u * (uint32_t)n) sitios *= 2u;
+    x->mascara = sitios - 1u;
+    x->lugar = (uint64_t *)bp_arena_alloc(ar, sitios * sizeof(*x->lugar));
+    if (!x->lugar) return false;
+    memset(x->lugar, 0, sitios * sizeof(*x->lugar));
+    for (int i = 0; i < n; i++) {
+        const bp_val *visto, *valor = bp_campo_par(doc, ar, x->opt, i, &visto);
+        if (!valor) continue;
+        bp_campo_valor v;
+        uint64_t *s = bp_campo_cual(ar, l, valor, &v) ? bp_campo_sitio(doc, ar, l, x, &v, &visto) : NULL;
+        if (!s) return false;
+        if (!*s) *s = (v.huella >> 32 << 32) | ((uint32_t)i + 1u);
+    }
+    return true;
+}
+
+/* El índice de las n primeras opciones de opt; NULL la primera vez que se pide, o sin memoria. */
+static const bp_campo_indice *bp_campo_indice_de(bp_doc *doc, bp_anot_texto *t, const bp_val *opt, int n) {
+    struct bp_campo_listas *l = bp_campo_listas_de(t);
+    if (!l) return NULL;
+    bp_campo_indice **lista = &l->lista[((uint64_t)(uintptr_t)opt * 0x9E3779B97F4A7C15u) >> 56], *x = *lista;
+    while (x && x->opt != opt) x = x->otro;
+    if (!x) {
+        if ((x = (bp_campo_indice *)bp_arena_alloc(t->arena, sizeof(*x)))) {
+            *x = (bp_campo_indice){.opt = opt, .otro = *lista};
+            *lista = x;
+        }
+        return NULL;
+    }
+    if (!x->lugar && !x->mal) x->mal = !bp_campo_indice_hacer(doc, t->arena, l, x, n);
+    return x->mal ? NULL : x;
+}
+
 /* El texto que enseña un campo de elección cuyo valor es v (ISO 32000-1, 12.7.4.4, tabla 231): si una opción de /Opt es un
  * par, su primer texto es el valor y el segundo es el que se ve. Con varias de ese valor, la que señale /I; sin ninguna,
  * el propio valor (un desplegable en el que se ha escrito). */
-static const bp_val *bp_campo_opcion(bp_doc *doc, bp_arena *ar, const bp_val *an, const bp_val *v) {
-    const bp_val *opt = bp_campo_heredado(doc, ar, an, "Opt");
+static const bp_val *bp_campo_opcion(bp_doc *doc, bp_anot_texto *t, const bp_val *an, const bp_val *v) {
+    bp_arena *ar = t->arena;
+    const bp_val *opt = bp_campo_heredado(doc, ar, an, "Opt"), *visto = NULL;
     if (!v || v->type != BP_VAL_STR || !opt || opt->type != BP_VAL_ARRAY) return v;
+    const int n = opt->u.arr.len < 65536 ? opt->u.arr.len : 65536;
     const bp_val *ind = bp_campo_heredado(doc, ar, an, "I");
     const int64_t senalada =
         ind && ind->type == BP_VAL_ARRAY && ind->u.arr.len > 0 ? bp_val_int(bp_resolve(doc, ar, ind->u.arr.items[0]), -1) : -1;
-    const bp_val *primera = NULL;
-    const int n = opt->u.arr.len < 65536 ? opt->u.arr.len : 65536;
-    for (int i = 0; i < n; i++) {
-        const bp_val *o = bp_resolve(doc, ar, opt->u.arr.items[i]);
-        if (!o || o->type != BP_VAL_ARRAY || o->u.arr.len < 2) continue;
-        const bp_val *valor = bp_resolve(doc, ar, o->u.arr.items[0]), *visto = bp_resolve(doc, ar, o->u.arr.items[1]);
-        if (!valor || valor->type != BP_VAL_STR || !visto || visto->type != BP_VAL_STR) continue;
-        if (valor->u.str.len != v->u.str.len || (v->u.str.len > 0 && memcmp(valor->u.str.s, v->u.str.s, v->u.str.len) != 0)) continue;
-        if (i == senalada) return visto;
-        if (!primera) primera = visto;
+    if (senalada >= 0 && senalada < n) {
+        const bp_val *valor = bp_campo_par(doc, ar, opt, (int)senalada, &visto);
+        if (valor && bp_campo_iguales(t, valor, v)) return visto;
     }
-    return primera ? primera : v;
+    const bp_campo_indice *x = n > BP_CAMPO_LARGA ? bp_campo_indice_de(doc, t, opt, n) : NULL;
+    bp_campo_valor suyo;
+    if (x && bp_campo_cual(ar, t->listas, v, &suyo)) {
+        const uint64_t *s = bp_campo_sitio(doc, ar, t->listas, x, &suyo, &visto);
+        if (s) return *s ? visto : v;
+    }
+    for (int i = 0; i < n; i++) {
+        const bp_val *valor = bp_campo_par(doc, ar, opt, i, &visto);
+        if (valor && bp_campo_iguales(t, valor, v)) return visto;
+    }
+    return v;
 }
 
 /* Escribe n bytes de s como cadena literal. */
@@ -258,7 +452,7 @@ static bool bp_anot_campo(bp_doc *doc, bp_anot_texto *t, const bp_val *an, const
     } else {
         const bp_val *v = libre ? bp_dict_get_resolved(doc, ar, an, "Contents") : bp_campo_heredado(doc, ar, an, "V");
         if (v && v->type == BP_VAL_ARRAY && v->u.arr.len > 0) v = bp_resolve(doc, ar, v->u.arr.items[0]);
-        if (eleccion) v = bp_campo_opcion(doc, ar, an, v);
+        if (eleccion) v = bp_campo_opcion(doc, t, an, v);
         n = bp_campo_winansi(v, txt, BP_CAMPO_TEXTO);
         varias = texto && (ff & 4096) != 0;
         tope = bp_val_int(bp_campo_heredado(doc, ar, an, "MaxLen"), 0);

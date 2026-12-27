@@ -24,6 +24,8 @@ typedef struct bp_anot_texto {
     size_t dibujado; /* lo que han escrito las dibujadas */
     int64_t numeros; /* y lo que han leído */
     bool agotado;
+    struct bp_campo_listas *listas; /* lo apuntado de las /Opt de la página (kripta_anot_campos.inc), o NULL */
+    size_t comparado; /* bytes de sus valores ya comparados */
 } bp_anot_texto;
 
 static __attribute__((format(printf, 2, 3))) void bp_anot_poner(bp_anot_texto *t, const char *fmt, ...) {

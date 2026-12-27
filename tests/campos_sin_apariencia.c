@@ -2,6 +2,7 @@
 /* Los campos de formulario y las FreeText sin apariencia (Kripta Studios; ISO 32000-1, 12.5.6.6, 12.7.3.3 y 12.7.4): el valor, la marca o el
  * rótulo que pinta kripta_anot_campos.inc, cada uno contra lo mismo puesto a mano en el contenido de la página. Sale con
  * 0 si va bien. */
+#include <time.h>
 #include "prueba.h"
 
 #define PAPEL "1 1 0.8 rg 0 0 200 100 re f "
@@ -106,6 +107,117 @@ static void hostiles(void) {
     free(basura.b);
 }
 
+/* Una /Opt larga que comparten varios campos: cada uno enseña lo mismo que con una corta que solo lleva lo suyo. Y con miles de campos y
+ * decenas de miles de opciones, sin recorrerlas en cada campo. */
+static void listas_largas(void) {
+    static const struct { const char *largo, *corto; } pares[] = {
+        {"/V (v777)", "/V (a) /Opt [[(a) (texto 777)]]"},                /* una del final */
+        {"/V (v3)", "/V (a) /Opt [[(a) (texto 3)]]"},
+        {"/V (doble)", "/V (a) /Opt [[(a) (texto 100)]]"},               /* repetida: la primera */
+        {"/V (doble) /I [600]", "/V (a) /Opt [[(a) (texto 600)]]"},      /* y la señalada */
+        {"/V (doble) /I [5]", "/V (a) /Opt [[(a) (texto 100)]]"},        /* señala otra */
+        {"/V (doble) /I [90000]", "/V (a) /Opt [[(a) (texto 100)]]"},
+        {"/V (ninguna)", "/V (ninguna) /Opt [(a)]"},
+        {"/V (suelta)", "/V (suelta) /Opt [(a)]"},                       /* una opción que no es un par */
+    };
+    enum { PARES = sizeof(pares) / sizeof(pares[0]), OPCIONES = 60000, CAMPOS = 3000 };
+    pdf o = {0};
+    texto opt = {0};
+    pdf_arbol(&o, 2, 3, 1);
+    for (int p = 0; p < 2; p++) {
+        texto t = {0};
+        for (int i = 0; i < PARES; i++)
+            poner(&t, "<< /Type /Annot /Subtype /Widget /FT /Ch /Rect [10 %d 190 %d] /DA (/Helv 9 Tf 0 g) %s %s >>", 180 - 20 * i, 196 - 20 * i,
+                  p ? pares[i].corto : pares[i].largo, p ? "" : "/Opt 5 0 R");
+        pdf_objeto(&o, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [%s] >>", t.b);
+        free(t.b);
+    }
+    for (int i = 0; i < 800; i++) {
+        if (i == 100 || i == 400 || i == 600) poner(&opt, "[(doble) (texto %d)]", i);
+        else if (i == 50) poner(&opt, "(suelta)");
+        else poner(&opt, "[(v%d) (texto %d)]", i, i);
+    }
+    pdf_objeto(&o, "[%s]", opt.b);
+    pdf_acabar(&o);
+    bp_doc *d = pdf_abrir(&o);
+    static uint8_t a[400 * 400 * 4], b[400 * 400 * 4];
+    dibujar(d, 0, 400, 400, 1, a);
+    dibujar(d, 1, 400, 400, 1, b);
+    COMPROBAR(memcmp(a, b, sizeof(a)) == 0, "una /Opt larga no enseña lo mismo que una corta");
+    for (int i = 0; i < PARES; i++) {
+        int tinta = 0;
+        for (int j = (8 + 40 * i) * 400 * 4; j < (40 + 40 * i) * 400 * 4; j++) tinta += b[j] != 255;
+        COMPROBAR(tinta > 20, "listas largas, campo %d: no se ve", i);
+    }
+    bp_close(d);
+    pdf_liberar(&o);
+    opt.n = 0;
+    for (int i = 0; i < OPCIONES; i++) poner(&opt, "[(v%d) (t%d)]", i, i);
+    double cpu[2];
+    for (int k = 0; k < 2; k++) { /* con su texto en /V y sin opciones, y buscándolo en la lista: sale lo mismo */
+        pdf q = {0};
+        texto t = {0};
+        for (int i = 0; i < CAMPOS; i++)
+            poner(&t, "<< /Type /Annot /Subtype /Widget /FT /Ch /Rect [%d %d %d %d] /DA (/Helv 5 Tf 0 g) /V (%c%d) %s >>",
+                  i % 30 * 20, i / 30 * 8, i % 30 * 20 + 19, i / 30 * 8 + 7, k ? 'v' : 't', OPCIONES - 1 - i, k ? "/Opt 4 0 R" : "");
+        pdf_arbol(&q, 1, 3, 1);
+        pdf_objeto(&q, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Annots [%s] >>", t.b);
+        pdf_objeto(&q, "[%s]", opt.b);
+        pdf_acabar(&q);
+        d = pdf_abrir(&q);
+        const clock_t c0 = clock();
+        dibujar(d, 0, 300, 400, 1, k ? b : a);
+        cpu[k] = (double)(clock() - c0) / CLOCKS_PER_SEC;
+        bp_close(d);
+        pdf_liberar(&q);
+        free(t.b);
+    }
+    COMPROBAR(memcmp(a, b, 300 * 400 * 4) == 0, "%d campos con %d opciones: no enseñan su texto", CAMPOS, OPCIONES);
+    COMPROBAR(cpu[1] < 5.0 * cpu[0] + 0.4, "%d campos con %d opciones: %.2f s de procesador, y sin ellas, %.2f", CAMPOS, OPCIONES, cpu[1], cpu[0]);
+    free(opt.b);
+}
+
+/* Ocho listas de 65.536 referencias a dos opciones con el valor largo e igual hasta el último byte, menos la última, que es la que buscan
+ * los 200 campos. El fichero no llega a 5 MB, y leer el valor en cada referencia son 2 GB; hacerlo en cada campo, 50. Sale lo mismo que
+ * con el texto puesto en /V, y no cuesta mucho más que con un valor corto. */
+static void opciones_repetidas(void) {
+    enum { LISTAS = 8, REFERENCIAS = 65536, CAMPOS = 200 };
+    static uint8_t px[3][300 * 400 * 4];
+    double cpu[3];
+    texto refs = {0};
+    for (int i = 1; i < REFERENCIAS; i++) poner(&refs, "%d 0 R ", 4 + (i & 1));
+    for (int k = 0; k < 3; k++) { /* sin opciones, con un valor corto y con uno largo */
+        pdf o = {0};
+        texto t = {0};
+        char valor[4096];
+        const int largo = k == 2 ? 4095 : 10;
+        memset(valor, 'z', sizeof(valor));
+        valor[largo] = 0;
+        for (int i = 0; i < CAMPOS; i++) {
+            poner(&t, "<< /Type /Annot /Subtype /Widget /FT /Ch /Rect [%d %d %d %d] /DA (/Helv 9 Tf 0 g) ", i % 10 * 60, i / 10 * 40, i % 10 * 60 + 58,
+                  i / 10 * 40 + 38);
+            if (k) poner(&t, "/V (%sc) /Opt %d 0 R >>", valor, 6 + i % LISTAS);
+            else poner(&t, "/V (lista %d) >>", i % LISTAS);
+        }
+        pdf_arbol(&o, 1, 3, 1);
+        pdf_objeto(&o, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Annots [%s] >>", t.b);
+        for (int i = 0; i < 2; i++) pdf_objeto(&o, "[(%s%c) (x)]", valor, 'a' + i);
+        for (int i = 0; i < LISTAS; i++) pdf_objeto(&o, "[%s[(%sc) (lista %d)]]", refs.b, valor, i);
+        pdf_acabar(&o);
+        bp_doc *d = pdf_abrir(&o);
+        const clock_t c0 = clock();
+        dibujar(d, 0, 300, 400, 1, px[k]);
+        cpu[k] = (double)(clock() - c0) / CLOCKS_PER_SEC;
+        bp_close(d);
+        pdf_liberar(&o);
+        free(t.b);
+        COMPROBAR(memcmp(px[k], px[0], sizeof(px[0])) == 0, "opciones repetidas, valor de %d bytes: no se ve el texto de su opción", largo + 1);
+    }
+    COMPROBAR(cpu[2] < 8.0 * cpu[1] + 0.3, "%d listas con dos opciones repetidas: %.2f s de procesador, y con un valor corto, %.2f", LISTAS, cpu[2],
+              cpu[1]);
+    free(refs.b);
+}
+
 int main(void) {
     const int n = (int)(sizeof(casos) / sizeof(casos[0]));
     pdf o = {0};
@@ -148,5 +260,7 @@ int main(void) {
     bp_close(d);
     pdf_liberar(&o);
     hostiles();
+    listas_largas();
+    opciones_repetidas();
     return resultado("campos_sin_apariencia");
 }
