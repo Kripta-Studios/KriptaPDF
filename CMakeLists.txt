@@ -177,8 +177,8 @@ if(PROJECT_IS_TOP_LEVEL)
             estandar grupos formularios reduccion medidas_pagina recortes contenido_grande recortes_curvos funciones
             objstm objstm_parte ciclos reparar guiones_largos guiones_lejanos mascaras_repetidas herencia_formulario
             color_inicial tintas_imagen recortes_varios recortes_pisos jbig2 jpx documentos fuentes mascara_fina
-            mascara_filas imagen_girada origen_sombreado mascara_imagen trazo_deformado cmyk cal guiones_esquinas
-            remates rectas_sueltas plano trazos_a_tope trazos_remates patron_moldes patron_fino tramas tramas_grandes
+            mascara_filas origen_sombreado mascara_imagen trazo_deformado cmyk cal guiones_esquinas remates
+            rectas_sueltas plano trazos_a_tope trazos_remates patron_moldes patron_fino tramas tramas_grandes
             trazos_limites patron_pisadas patron_moldes_coste trazo_bandas diccionarios_anchos limites_paginas
             jpx_tintas jbig2_pdf espacios_defecto tinta_none espacio_lab sombreado_funcion jpeg_espacios matte
             imagen_linea filtro_desconocido capas_recorte texturas_al_acabar type3_patron relleno_trazo caja_sin_area
@@ -212,7 +212,7 @@ if(PROJECT_IS_TOP_LEVEL)
             jbig2_globales imagen_adelantada papel_blanco trazo_columnas jbig2_hostil imagen_cuarto formularios_en_uso
             cuenta_heredada formularios_repetidos recorte_ventana textura_cajas ventanas_letras orden_paralelo
             franja_filas tipo4_recta formularios_pintado formularios_guardados lienzo_cajas formularios_envueltos
-            mascara_caja)
+            mascara_caja imagen_girada)
         kripta_prueba(${nombre} FUENTE_PRIVADA)
     endforeach()
     target_link_libraries(kripta_reduccion PRIVATE ZLIB::ZLIB)

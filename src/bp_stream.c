@@ -7076,7 +7076,7 @@ static int bp_pintar_imagen(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
         };
         const bool con_tabla = bp_tabla_bytes(doc, info.img_w, info.img_h, step_x, step_y, (uint64_t)mw * (uint64_t)mh) > 0;
         const bp_bucle bucle = con_tabla ? BP_BUCLE_TABLA : BP_BUCLE_MASCARA;
-        const bool filas = bp_imagen_filas(&comun, bucle, dy0, dy1, mt) || bp_imagen_girada(doc, &comun, bucle, dy0, dy1, mt);
+        const bool filas = bp_imagen_filas(&comun, bucle, dy0, dy1, mt) || bp_imagen_girada(&comun, bucle, dy0, dy1, mt);
         if (bp_img_captura) return bp_imagen_apartar(filas, &info, &m, pixels_len, &smask);
         /* La tabla de muestras ya enmascaradas, como en bp_render_normal_worker. */
         const bool sobra = filas || (bp_nitida_por_area(&info, step_x, step_y) && bp_mask_indices(&comun));
@@ -7129,7 +7129,7 @@ static int bp_pintar_imagen(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
     const bp_bits *bits = bp_reducida(step_x, step_y) && !bp_img_captura && bp_bits_iniciar(&sumas, &info, pixels_len, row_bytes) ? &sumas : NULL;
     const bool hecho = (bits && !dentro && !info.is_mask && bp_bits_reducida(&filas, bits, dy0, dy1, nthreads)) ||
                        bp_imagen_filas(&filas, BP_BUCLE_NORMAL, dy0, dy1, nthreads) ||
-                       bp_imagen_girada(doc, &filas, BP_BUCLE_NORMAL, dy0, dy1, nthreads) ||
+                       bp_imagen_girada(&filas, BP_BUCLE_NORMAL, dy0, dy1, nthreads) ||
                        (bp_img_captura && bp_cuarto_guardar(&filas, dy0, dy1));
     if (bp_img_captura) return bp_imagen_apartar(hecho, &info, &m, pixels_len, NULL);
     if (hecho) {
@@ -7262,6 +7262,13 @@ static bool bp_cuarto_vale(bp_doc *doc, bp_arena *arena, const bp_val *img_stm, 
     return !info->is_mask && !info->is_jpx && !info->transformacion && info->bpc > 1;
 }
 
+/* ¿Y girada o inclinada, sin reducir? Las que pinta bp_imagen_girada. */
+static bool bp_girada_vale(bp_doc *doc, bp_arena *arena, const bp_val *img_stm, const bp_image_info *info, double paso_x, double paso_y) {
+    const bp_val *clave = bp_dict_get_resolved(doc, arena, img_stm->u.stream.dict, "Mask");
+    if (info->is_jpx || bp_nitida_por_area(info, paso_x, paso_y)) return false;
+    return bp_ampliada_nitida(info) || (BP_SUMA4_ORDEN != 0 && !(clave && clave->type == BP_VAL_ARRAY));
+}
+
 /* Los bytes que guardará su plan, con lo que dicen los diccionarios: las muestras de la imagen y de su máscara; o, si va reducida con
  * máscara (bp_imagen_caja_mascara), los píxeles ya hechos. De un JPX, que puede salir reducido (bp_jpx), los que tendrá al menos. */
 static double bp_imagen_plan_espera(bp_doc *doc, bp_arena *arena, const bp_val *img_stm, const bp_image_info *info, bp_mat ctm, bp_mat inv,
@@ -7296,13 +7303,13 @@ bp_imagen_plan *bp_imagen_diferir(bp_doc *doc, bp_arena *arena, const bp_val *im
     bp_image_info info;
     /* lo que se sabe sin leerla: si no va a poder ser, no se lee dos veces. El diccionario, que puede llevar una paleta, una sola: se
      * cobra lo que da */
-    if (!bp_mat_de_cuartos(ctm) || !bp_mat_invert(ctm, &inv) || !bp_parse_image_info(doc, arena, img_stm, &info) ||
+    if (!bp_mat_invert(ctm, &inv) || !bp_parse_image_info(doc, arena, img_stm, &info) ||
         bp_se_lee_a_trozos(&info, img_stm, false)) return NULL;
     const bool cuarto = inv.a == 0.0 && inv.d == 0.0;
-    const double paso_x = fabs(cuarto ? inv.c : inv.a) * (double)info.img_w, paso_y = fabs(cuarto ? inv.b : inv.d) * (double)info.img_h;
+    const double paso_x = hypot(inv.a, inv.c) * (double)info.img_w, paso_y = hypot(inv.b, inv.d) * (double)info.img_h;
     const bool reducida = bp_reducida(paso_x, paso_y);
-    if (cuarto) {
-        if (!reducida || !bp_cuarto_vale(doc, arena, img_stm, &info)) return NULL;
+    if (inv.b != 0.0 || inv.c != 0.0) {
+        if (reducida ? !cuarto || !bp_cuarto_vale(doc, arena, img_stm, &info) : !bp_girada_vale(doc, arena, img_stm, &info, paso_x, paso_y)) return NULL;
     } else if (reducida ? !bp_caja_se_espera(doc, arena, img_stm, &info, ctm) : !bp_ampliada_nitida(&info)) {
         const bp_val *clave = bp_dict_get_resolved(doc, arena, img_stm->u.stream.dict, "Mask");
         if (reducida || BP_SUMA4_ORDEN == 0 || (clave && clave->type == BP_VAL_ARRAY)) return NULL;
@@ -7362,6 +7369,13 @@ void bp_imagen_plan_filas(const bp_imagen_plan *p, bp_surface *surf, float *mem,
                                  .alpha = t.w.alpha, .bm = t.w.bm, .surf = surf, .dx0 = t.w.dx0 + t.a, .dx1 = t.w.dx0 + t.b,
                                  .y_start = t.w.y_start, .y_end = t.w.y_end, .step_x = t.w.step_x, .step_y = t.w.step_y};
         bp_render_normal_worker(&n);
+        return;
+    }
+    if (p->girada) {
+        bp_girada_tarea g = {.w = t.w, .cerca = t.cerca, .bucle = t.bucle, .tabla = mem, .mem = mem + (p->por - (size_t)BP_GIRADA_LADO * 4u)};
+        g.w.dx0 = t.w.dx0 + t.a;
+        g.w.dx1 = t.w.dx0 + t.b;
+        bp_girada_obrero(&g);
         return;
     }
     if (p->caja) {

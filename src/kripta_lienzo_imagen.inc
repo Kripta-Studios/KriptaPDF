@@ -10,13 +10,29 @@
 
 static inline void *bp_fj_virtual(void *t, int y0, int cw, size_t bpp); /* kripta_formulario_franjas.inc */
 
+/* ¿Tapa toda la superficie surf una imagen con la matriz m, y le sobra? Entonces no se ve ningún borde suyo, ni aunque bp_ib_empezar
+ * mueva sus lados. */
+static bool bp_ld_imagen_tapa(bp_mat m, const bp_surface *surf) {
+    enum { SOBRA = 4 }; /* píxeles; bp_ib_empezar los mueve hasta BP_IB_ALARGA */
+    bp_mat inv;
+    if (!bp_mat_invert(m, &inv)) return false;
+    for (int k = 0; k < 4; k++) {
+        double u, v;
+        bp_mat_apply(inv, k & 1 ? surf->w + SOBRA : -SOBRA, k & 2 ? surf->h + SOBRA : -SOBRA, &u, &v);
+        if (!(u >= 0.0 && u <= 1.0 && v >= 0.0 && v <= 1.0)) return false;
+    }
+    return true;
+}
+
 /* Lo que bp_pintar_imagen pintaría con gs, a la lista. false, sin hacer nada, si no se puede. */
 static bool bp_ld_meter_imagen(bp_bg1_lienzo *ld, bp_doc *doc, bp_arena *arena, bp_func_cache *fc, const bp_val *resources,
                                const bp_gstate *gs, const bp_val *xobj, bp_surface *surf, int num_threads,
                                bp_mascara_imagen *mascara) {
     *mascara = BP_IM_SIN_MASCARA;
     /* aunque sea por muy poco, torcida: puede llevar bordes suaves (bp_ib_empezar), y eso se decide al pintarla */
-    if (gs->clip_mask || gs->smask_dict || !bp_mat_de_cuartos(gs->ctm)) return false;
+    const bool torcida = !bp_mat_de_cuartos(gs->ctm);
+    if (gs->clip_mask || gs->smask_dict) return false;
+    if (torcida && (ld->hijo || gs->aplazado || (bp_rs_tls && bp_rs_tls->n > 0) || !bp_ld_imagen_tapa(gs->ctm, surf))) return false;
     bp_val xobj_cs;
     xobj = bp_objeto_con_defecto(doc, arena, fc, resources, xobj, &xobj_cs);
     if (gs->fill_cs == BP_CS_PATTERN && gs->fill_pat_name[0]) {
@@ -27,10 +43,10 @@ static bool bp_ld_meter_imagen(bp_bg1_lienzo *ld, bp_doc *doc, bp_arena *arena, 
     const int64_t pagina = __atomic_load_n(&suya->dec_pagina, __ATOMIC_RELAXED), imagenes = __atomic_load_n(&suya->dec_imagenes, __ATOMIC_RELAXED);
     bp_cuenta otra = {.dec_pagina = pagina, .dec_imagenes = imagenes}, *const fuera = bp_cuenta_abrir(&otra);
     const bool opaca = gs->fill_alpha >= 1.0f && gs->bm == BP_BM_NORMAL;
-    if (!opaca) bp_tiras_olvidar(&fc->tiras);
-    const bp_mat ctm = opaca ? bp_imagen_fina(doc, arena, xobj, gs->ctm, &fc->tiras) : gs->ctm;
+    if (!opaca || torcida) bp_tiras_olvidar(&fc->tiras);
+    const bp_mat ctm = opaca && !torcida ? bp_imagen_fina(doc, arena, xobj, gs->ctm, &fc->tiras) : gs->ctm;
     bp_cuenta_abrir(fuera);
-    if (!bp_mat_de_cuartos(ctm)) return false;
+    if (!torcida && !bp_mat_de_cuartos(ctm)) return false;
     const bool aparte = gs->aplazado != NULL;
     int caja[4];
     if (aparte) {

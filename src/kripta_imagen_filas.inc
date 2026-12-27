@@ -775,6 +775,7 @@ struct bp_imagen_plan {
     float *px; /* o el color y la opacidad de cada píxel, px_w por fila desde (px_x, px_y): solo los pone bp_composite_pixel */
     int px_x, px_y, px_w;
     bool cuarto; /* girada un cuarto de vuelta y reducida: la pinta bp_render_normal_worker */
+    bool girada; /* girada o inclinada, sin reducir: la pinta bp_girada_obrero */
     bp_fina_plan fina;
     int dy0, dy1;
     size_t por, bytes; /* float de trabajo; lo que ocupa */
@@ -945,35 +946,112 @@ typedef struct bp_girada_tarea {
     bp_mask_worker_args w;
     bool cerca;            /* la muestra en la que cae, sin mezclar */
     bp_bucle bucle;
-    float *tabla;          /* las muestras [xa, xb) x [ya, yb), en RGBA */
+    float *tabla;          /* las muestras [xa, xb) x [ya, yb), en RGBA: las del cuadro que se está pintando */
     int64_t xa, xb, ya, yb;
-    int64_t de, hasta;     /* las filas de la tabla que llena este hilo */
     float *mem;            /* una fila de salida */
 } bp_girada_tarea;
 
-static void *bp_girada_tabla(void *arg) {
-    const bp_girada_tarea *t = (const bp_girada_tarea *)arg;
-    for (int64_t y = t->de; y < t->hasta; y++)
-        bp_fila_rgba(&t->w, y, t->xa, t->xb, t->tabla + (size_t)(y - t->ya) * (size_t)(t->xb - t->xa) * 4u);
-    return NULL;
+/* Se pinta por cuadros de este lado: sus muestras caben en la caché. */
+#define BP_GIRADA_LADO 128
+/* Lo que se añade por cada lado a las muestras en las que cae un cuadro: la vecina con que se mezcla, y el redondeo. */
+#define BP_GIRADA_ORILLA 2
+
+/* Las muestras, por ejes, en las que caen las esquinas del rectángulo de píxeles [x0, x1) x [y0, y1) de la superficie. */
+static void bp_girada_esquinas(const bp_mask_worker_args *w, int x0, int x1, int y0, int y1, double p[4][2]) {
+    for (int k = 0; k < 4; k++) { /* dando la vuelta */
+        double *q = p[k];
+        bp_mat_apply(w->inv_ctm, (k == 1 || k == 2 ? x1 : x0) + w->info->en_x, (k & 2 ? y1 : y0) + w->info->en_y, &q[0], &q[1]);
+        q[0] *= (double)w->native_w;
+        q[1] = (1.0 - q[1]) * (double)w->native_h;
+    }
 }
 
-/* Las coordenadas, con los redondeos de bp_mat_apply en esos bucles: lo que no depende de la columna se calcula fuera. */
-static void *bp_girada_obrero(void *arg) {
-    const bp_girada_tarea *t = (const bp_girada_tarea *)arg;
+/* Las muestras de [0, n) a las que llega lo que va de lo a hi. */
+static void bp_girada_tramo(double lo, double hi, int64_t n, int64_t *a, int64_t *b) {
+    *a = bp_sujetar((int64_t)floor(bp_clampd(lo, 0.0, (double)n)) - BP_GIRADA_ORILLA, n);
+    *b = bp_sujetar((int64_t)floor(bp_clampd(hi, 0.0, (double)n)) + BP_GIRADA_ORILLA, n) + 1;
+}
+
+/* Convierte las del cuadro de esquinas p: de cada fila, el tramo en el que cae. */
+static void bp_girada_tabla(bp_girada_tarea *t, double p[4][2]) {
+    double lo[2] = {INFINITY, INFINITY}, hi[2] = {-INFINITY, -INFINITY};
+    for (int k = 0; k < 4; k++) {
+        for (int e = 0; e < 2; e++) {
+            lo[e] = fmin(lo[e], p[k][e]);
+            hi[e] = fmax(hi[e], p[k][e]);
+        }
+    }
+    bp_girada_tramo(lo[0], hi[0], t->w.native_w, &t->xa, &t->xb);
+    bp_girada_tramo(lo[1], hi[1], t->w.native_h, &t->ya, &t->yb);
+    for (int64_t y = t->ya; y < t->yb; y++) {
+        /* las filas de los extremos valen por todas las que se sujetan a ellas */
+        const double de = y == 0 ? -INFINITY : (double)(y - BP_GIRADA_ORILLA), hasta = y == t->w.native_h - 1 ? INFINITY : (double)(y + BP_GIRADA_ORILLA + 1);
+        double a = INFINITY, b = -INFINITY;
+        for (int k = 0; k < 4; k++) { /* cada lado, entre las filas de y */
+            const double *q = p[k], *r = p[(k + 1) & 3];
+            if (fmax(q[1], r[1]) < de || fmin(q[1], r[1]) > hasta) continue;
+            const double alto = r[1] - q[1];
+            for (int e = 0; e < 2; e++) {
+                const double f = bp_clampd(e ? r[1] : q[1], de, hasta), x = alto == 0.0 ? (e ? r[0] : q[0]) : q[0] + (r[0] - q[0]) * ((f - q[1]) / alto);
+                a = fmin(a, x);
+                b = fmax(b, x);
+            }
+        }
+        if (a > b) continue;
+        int64_t xa, xb;
+        bp_girada_tramo(a, b, t->w.native_w, &xa, &xb);
+        if (xa < t->xa) xa = t->xa;
+        if (xb > t->xb) xb = t->xb;
+        if (xa < xb) bp_fila_rgba(&t->w, y, xa, xb, t->tabla + ((size_t)(y - t->ya) * (size_t)(t->xb - t->xa) + (size_t)(xa - t->xa)) * 4u);
+    }
+}
+
+/* Los píxeles [i0, i1) de la fila dy, que caen todos en la imagen y a más de una muestra de su borde: las mismas cuentas que en
+ * bp_girada_cuadro, sin sujetar nada. */
+static inline __attribute__((always_inline)) void bp_girada_dentro(const bp_girada_tarea *t, int i0, int i1, double ku, double kv, bp_bucle bucle) {
     const bp_mask_worker_args *w = &t->w;
     const bp_mat inv = w->inv_ctm;
-    const int n = w->dx1 - w->dx0;
+    const double iw = (double)w->native_w, ih = (double)w->native_h;
+    const ptrdiff_t paso = (ptrdiff_t)(t->xb - t->xa) * 4;
+    const float *const base = t->tabla - (ptrdiff_t)t->ya * paso - (ptrdiff_t)t->xa * 4;
+    float *o = t->mem;
+    for (int i = i0; i < i1; i++, o += 4) {
+        const double px = (double)(w->dx0 + w->info->en_x + i) + 0.5;
+        const double fx = bp_fija(bp_eje(inv.a, px, ku) * iw) - 0.5, fy = bp_fija((1.0 - bp_eje(inv.b, px, kv)) * ih) - 0.5;
+        const int32_t ix = (int32_t)fx, iy = (int32_t)fy; /* positivos: lo mismo que floor */
+        const float *const arriba = base + (ptrdiff_t)iy * paso + (ptrdiff_t)ix * 4, *const abajo = arriba + paso;
+        bp_v4f p00, p10, p01, p11;
+        memcpy(&p00, arriba, sizeof(p00));
+        memcpy(&p10, arriba + 4, sizeof(p10));
+        memcpy(&p01, abajo, sizeof(p01));
+        memcpy(&p11, abajo + 4, sizeof(p11));
+        const bp_v4f r = bp_bilineal4(p00, p10, p01, p11, (float)(fx - (double)ix), (float)(fy - (double)iy), bucle);
+        memcpy(o, &r, sizeof(r));
+    }
+}
+
+/* Las coordenadas, con los redondeos de bp_mat_apply en esos bucles: lo que no depende de la columna se calcula fuera. entero: el
+ * cuadro vale para bp_girada_dentro. */
+static void bp_girada_cuadro(const bp_girada_tarea *t, int i0, int i1, int y0, int y1, bool entero) {
+    const bp_mask_worker_args *w = &t->w;
+    const bp_mat inv = w->inv_ctm;
     const int64_t iw = w->native_w, ih = w->native_h;
     const size_t paso = (size_t)(t->xb - t->xa) * 4u;
-    for (int dy = w->y_start; dy < w->y_end; dy++) {
+    for (int dy = y0; dy < y1; dy++) {
         const double py = (double)(dy + w->info->en_y) + 0.5, ku = bp_eje(inv.c, py, inv.e), kv = bp_eje(inv.d, py, inv.f);
         const uint8_t *dentro = w->dentro ? w->dentro + (size_t)dy * (size_t)w->surf->w + (size_t)w->dx0 : NULL;
+        if (entero && !(dentro && memchr(dentro + i0, 0, (size_t)(i1 - i0)))) {
+            if (t->bucle == BP_BUCLE_NORMAL) bp_girada_dentro(t, i0, i1, ku, kv, BP_BUCLE_NORMAL);
+            else if (t->bucle == BP_BUCLE_MASCARA) bp_girada_dentro(t, i0, i1, ku, kv, BP_BUCLE_MASCARA);
+            else bp_girada_dentro(t, i0, i1, ku, kv, BP_BUCLE_TABLA);
+            bp_poner_fila(w, i0, dy, i1 - i0, t->mem);
+            continue;
+        }
         int hay = 0; /* los que ya están en mem, justo antes de i */
-        for (int i = 0; i <= n; i++) {
+        for (int i = i0; i <= i1; i++) {
             bool pinta = false;
             double u = 0.0, v = 0.0;
-            if (i < n && (!dentro || dentro[i])) {
+            if (i < i1 && (!dentro || dentro[i])) {
                 const double px = (double)(w->dx0 + w->info->en_x + i) + 0.5;
                 u = bp_eje(inv.a, px, ku);
                 v = bp_eje(inv.b, px, kv);
@@ -995,22 +1073,56 @@ static void *bp_girada_obrero(void *arg) {
             }
             const double sx = bp_fija(u * (double)iw), sy = bp_fija((1.0 - v) * (double)ih);
             const double fx = t->cerca ? sx : sx - 0.5, fy = t->cerca ? sy : sy - 0.5;
-            const int64_t x0 = (int64_t)floor(fx), y0 = (int64_t)floor(fy);
-            const float *arriba = t->tabla + (size_t)(bp_sujetar(y0, ih) - t->ya) * paso;
-            const size_t c0 = 4u * (size_t)(bp_sujetar(x0, iw) - t->xa);
+            const int64_t ix = (int64_t)floor(fx), iy = (int64_t)floor(fy);
+            const float *arriba = t->tabla + (size_t)(bp_sujetar(iy, ih) - t->ya) * paso;
+            const size_t c0 = 4u * (size_t)(bp_sujetar(ix, iw) - t->xa);
             bp_v4f r;
             memcpy(&r, arriba + c0, sizeof(r));
             if (!t->cerca) {
-                const float *abajo = t->tabla + (size_t)(bp_sujetar(y0 + 1, ih) - t->ya) * paso;
-                const size_t c1 = 4u * (size_t)(bp_sujetar(x0 + 1, iw) - t->xa);
+                const float *abajo = t->tabla + (size_t)(bp_sujetar(iy + 1, ih) - t->ya) * paso;
+                const size_t c1 = 4u * (size_t)(bp_sujetar(ix + 1, iw) - t->xa);
                 bp_v4f p10, p01, p11;
                 memcpy(&p10, arriba + c1, sizeof(p10));
                 memcpy(&p01, abajo + c0, sizeof(p01));
                 memcpy(&p11, abajo + c1, sizeof(p11));
-                r = bp_bilineal4(r, p10, p01, p11, (float)(fx - (double)x0), (float)(fy - (double)y0), t->bucle);
+                r = bp_bilineal4(r, p10, p01, p11, (float)(fx - (double)ix), (float)(fy - (double)iy), t->bucle);
             }
             if (w->fina && r[3] > 0.0f) r[3] *= mascara;
             memcpy(t->mem + 4 * (size_t)hay++, &r, sizeof(r));
+        }
+    }
+}
+
+/* ¿Pinta algo la imagen en ese cuadro, de esquinas p? */
+static bool bp_girada_toca(const bp_mask_worker_args *w, int i0, int i1, int y0, int y1, double p[4][2]) {
+    for (int dy = y0; w->dentro && dy < y1; dy++) {
+        const uint8_t *d = w->dentro + (size_t)dy * (size_t)w->surf->w + (size_t)w->dx0;
+        for (int i = i0; i < i1; i++) if (d[i]) return true;
+    }
+    if (w->dentro) return false;
+    const double n[2] = {(double)w->native_w, (double)w->native_h};
+    for (int e = 0; e < 2; e++) {
+        if (fmax(fmax(p[0][e], p[1][e]), fmax(p[2][e], p[3][e])) < -1.0 || fmin(fmin(p[0][e], p[1][e]), fmin(p[2][e], p[3][e])) > n[e] + 1.0) return false;
+    }
+    return true;
+}
+
+static void *bp_girada_obrero(void *arg) {
+    bp_girada_tarea *t = (bp_girada_tarea *)arg;
+    const bp_mask_worker_args *w = &t->w;
+    const int n = w->dx1 - w->dx0;
+    for (int y0 = w->y_start; y0 < w->y_end; y0 += BP_GIRADA_LADO) {
+        const int y1 = w->y_end - y0 < BP_GIRADA_LADO ? w->y_end : y0 + BP_GIRADA_LADO;
+        for (int i0 = 0; i0 < n; i0 += BP_GIRADA_LADO) {
+            const int i1 = n - i0 < BP_GIRADA_LADO ? n : i0 + BP_GIRADA_LADO;
+            double p[4][2];
+            bp_girada_esquinas(w, w->dx0 + i0, w->dx0 + i1, y0, y1, p);
+            if (!bp_girada_toca(w, i0, i1, y0, y1, p)) continue;
+            bp_girada_tabla(t, p);
+            bool entero = !t->cerca && !w->fina && w->native_w < INT32_MAX && w->native_h < INT32_MAX;
+            for (int k = 0; k < 4; k++)
+                entero = entero && p[k][0] >= 1.0 && p[k][0] <= (double)(w->native_w - 1) && p[k][1] >= 1.0 && p[k][1] <= (double)(w->native_h - 1);
+            bp_girada_cuadro(t, i0, i1, y0, y1, entero);
         }
     }
     return NULL;
@@ -1042,54 +1154,51 @@ static uint64_t bp_girada_ven(const bp_mask_worker_args *w, int dy0, int dy1) {
     return ven;
 }
 
-/* Lo de bp_imagen_filas para una imagen girada: las muestras que se ven, cada una una vez, en una tabla, y de ahí los cuatro
- * canales a la vez. false sin pintar nada si no se puede o no compensa (como en bp_tabla_bytes). */
-static bool bp_imagen_girada(const bp_doc *doc, const bp_mask_worker_args *comun, bp_bucle bucle, int dy0, int dy1, int nt) {
+/* Lo de bp_imagen_filas para una imagen girada: por cuadros, las muestras de cada uno en una tabla, y de ahí los cuatro canales a la
+ * vez. false sin pintar nada si no se puede o no compensa. */
+static bool bp_imagen_girada(const bp_mask_worker_args *comun, bp_bucle bucle, int dy0, int dy1, int nt) {
     const bp_mat inv = comun->inv_ctm;
     const bool cerca = bp_ampliada_nitida(comun->info);
     const int64_t w = comun->native_w, h = comun->native_h;
     const int n = comun->dx1 - comun->dx0;
-    if (bp_img_captura || (inv.b == 0.0 && inv.c == 0.0) || bp_reducida(comun->step_x, comun->step_y)) return false;
+    if ((inv.b == 0.0 && inv.c == 0.0) || bp_reducida(comun->step_x, comun->step_y)) return false;
     if ((BP_SUMA4_ORDEN == 0 || comun->colorkey) && !cerca) return false;
     if (bp_nitida_por_area(comun->info, comun->step_x, comun->step_y) || w <= 0 || h <= 0 || n <= 0 || dy1 <= dy0) return false;
-    double lo[2] = {1.0, 1.0}, hi[2] = {0.0, 0.0};
-    for (int k = 0; k < 4; k++) {
-        double p[2];
-        bp_mat_apply(inv, (k & 1 ? comun->dx1 : comun->dx0) + comun->info->en_x, (k & 2 ? dy1 : dy0) + comun->info->en_y, &p[0], &p[1]);
-        p[1] = 1.0 - p[1];
-        for (int e = 0; e < 2; e++) {
-            lo[e] = fmin(lo[e], bp_clampd(p[e], 0.0, 1.0));
-            hi[e] = fmax(hi[e], bp_clampd(p[e], 0.0, 1.0));
-        }
-    }
     bp_girada_tarea t = {.w = *comun, .cerca = cerca, .bucle = bucle};
-    t.xa = bp_sujetar((int64_t)floor(lo[0] * (double)w) - 2, w);
-    t.xb = bp_sujetar((int64_t)floor(hi[0] * (double)w) + 2, w) + 1;
-    t.ya = bp_sujetar((int64_t)floor(lo[1] * (double)h) - 2, h);
-    t.yb = bp_sujetar((int64_t)floor(hi[1] * (double)h) + 2, h) + 1;
-    const uint64_t muestras = (uint64_t)(t.xb - t.xa) * (uint64_t)(t.yb - t.ya);
-    /* sin la tabla, cada píxel convierte la suya o las cuatro que mezcla */
-    if (muestras > BP_TABLA_MAX_PX || muestras > (cerca ? 1u : 4u) * bp_girada_ven(comun, dy0, dy1)) return false;
-    const size_t tabla = (size_t)muestras * 4u, por = (size_t)n * 4u;
-    if (doc->mem_budget_bytes > 0 && tabla * sizeof(float) > doc->mem_budget_bytes / 8u) return false;
-    t.tabla = (float *)malloc((tabla + (size_t)nt * por) * sizeof(float));
-    if (!t.tabla) return false;
-    bp_girada_tarea ta[32];
-    int y0[32], y1[32];
-    const int m = bp_tabla_tareas((int)(t.yb - t.ya), (int64_t)muestras, nt, y0, y1);
-    for (int k = 0; k < m; k++) {
-        ta[k] = t;
-        ta[k].de = t.ya + y0[k];
-        ta[k].hasta = t.ya + y1[k];
+    double p[4][2], lo[2] = {(double)w, (double)h}, hi[2] = {0.0, 0.0}, muestras = 1.0;
+    bp_girada_esquinas(comun, comun->dx0, comun->dx1, dy0, dy1, p);
+    for (int e = 0; e < 2; e++) {
+        for (int k = 0; k < 4; k++) {
+            lo[e] = fmin(lo[e], bp_clampd(p[k][e], 0.0, e ? (double)h : (double)w));
+            hi[e] = fmax(hi[e], bp_clampd(p[k][e], 0.0, e ? (double)h : (double)w));
+        }
+        muestras *= hi[e] - lo[e] + 2.0 * BP_GIRADA_ORILLA;
     }
-    bp_lanzar(bp_girada_tabla, ta, sizeof(ta[0]), m);
+    /* sin la tabla, cada píxel convierte la suya o las cuatro que mezcla */
+    if (!bp_img_captura && muestras > (cerca ? 1.0 : 4.0) * (double)bp_girada_ven(comun, dy0, dy1)) return false;
+    /* las que coge un cuadro, en su sitio más alto y más ancho */
+    const double lado = BP_GIRADA_LADO, sobra = 2.0 * BP_GIRADA_ORILLA + 3.0;
+    const size_t cw = (size_t)fmin((fabs(inv.a) + fabs(inv.c)) * lado * (double)w + sobra, (double)w);
+    const size_t ch = (size_t)fmin((fabs(inv.b) + fabs(inv.d)) * lado * (double)h + sobra, (double)h);
+    const size_t tabla = cw * ch * 4u, por = tabla + (size_t)BP_GIRADA_LADO * 4u;
+    if (bp_img_captura) { /* cada franja pintará sus filas */
+        const bp_filas_tarea una = {.w = *comun, .cerca = cerca, .bucle = bucle, .a = 0, .b = n};
+        const bp_fina_plan fina = {0};
+        if (!bp_imagen_guardar(&una, NULL, &fina, dy0, dy1, por)) return false;
+        bp_img_captura->plan->girada = true;
+        return true;
+    }
+    float *const mem = (float *)malloc((size_t)nt * por * sizeof(float));
+    if (!mem) return false;
+    bp_girada_tarea ta[32];
     for (int k = 0; k < nt; k++) {
         ta[k] = t;
-        ta[k].mem = t.tabla + tabla + (size_t)k * por;
+        ta[k].tabla = mem + (size_t)k * por;
+        ta[k].mem = ta[k].tabla + tabla;
         ta[k].w.y_start = dy0 + (int)((int64_t)(dy1 - dy0) * k / nt);
         ta[k].w.y_end = dy0 + (int)((int64_t)(dy1 - dy0) * (k + 1) / nt);
     }
     bp_lanzar(bp_girada_obrero, ta, sizeof(ta[0]), nt);
-    free(t.tabla);
+    free(mem);
     return true;
 }

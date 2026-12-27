@@ -3,8 +3,10 @@
  * Cada una, girada un cuarto de vuelta, contra otra recta que ya trae las muestras giradas; inclinada una milmillonésima, contra la
  * recta; e inclinada tres grados, con 1, 2 y 8 hilos, igual. RGB, de paleta y de gris con máscara de su medida, opacas y con alfa y
  * modo de fusión, enteras y con la página cortada por una ventana. Con 1, 2 y 4 bits por muestra, recta e inclinada, igual que la misma
- * con 8. Y una que no cabe en la tabla y va por franjas: también igual que con 8, y a un nivel como mucho de la misma en cuatro trozos,
- * que sí caben. Sale con 0 si todo va bien. */
+ * con 8. Y una de más de cuatro millones de muestras: también igual que con 8, y a un nivel como mucho de la misma en cuatro trozos.
+ * Se guardan para el lienzo diferido, y sus filas, pintadas a trozos, dejan los mismos float que pintarlas enteras; en la página,
+ * con las que la tapan por mucho o por poco, o casi, sale lo mismo con más hilos, y en su orden. Sale con 0 si todo va bien. */
+#include "bp_internal.h"
 #include "prueba.h"
 
 enum { LADO = 120, IW = 37, IH = 26, NT = 3, NL = 3 };
@@ -132,6 +134,90 @@ static void grandes(void) {
     pdf_liberar(&p);
 }
 
+/* Una imagen de w x h, de comps componentes, y las matrices de m, en una página cada una, con algo debajo y algo encima. */
+enum { GRANDES = 4, TAPAN = 6 };
+static const struct { int w, h, comps; const char *resto; } fotos[GRANDES] = {
+    {200, 170, 3, "/ColorSpace /DeviceRGB"},
+    {190, 210, 1, "/ColorSpace /DeviceGray /Interpolate true"},
+    {180, 150, 4, "/ColorSpace /DeviceCMYK"},
+    {200, 170, 3, "/ColorSpace /DeviceRGB /SMask"}, /* de otra medida */
+};
+/* Tapan la página con lo que sobra por cada lado, en puntos; la última, sin llegar por una esquina. */
+static const double sobra[TAPAN] = {40.0, 5.0, 1.6, 0.4, 0.0, -1.2};
+
+static bp_mat tapa(double lado, double giro, double mas) {
+    const double c = cos(giro), s = sin(giro), l = lado * (fabs(c) + fabs(s)) + 2.0 * mas;
+    return (bp_mat){l * c, l * s, -l * s, l * c, 0.5 * (lado - l * (c - s)), 0.5 * (lado - l * (s + c))};
+}
+
+static void en_lista(void) {
+    enum { PX = 520, FILAS = 16 }; /* el lienzo diferido pide 2^18 píxeles */
+    static float base[PX * PX * 4], entera[PX * PX * 4], trozos[PX * PX * 4];
+    static uint8_t a[PX * PX * 4], b[PX * PX * 4], d[210 * 210 * 4];
+    static const double giros[] = {0.0104, -0.31, 0.7, 1.5707963267948966, -1.55, 0.0002};
+    static const float negro[3] = {0.0f, 0.0f, 0.0f};
+    enum { GIROS = sizeof(giros) / sizeof(giros[0]), HOJAS = GRANDES * TAPAN };
+    pdf p = {0};
+    pdf_arbol(&p, HOJAS, 3, 2);
+    const int primera = 3 + 2 * HOJAS;
+    for (int k = 0; k < HOJAS; k++) {
+        const bp_mat m = tapa(120.0, giros[k % GIROS], sobra[k / GRANDES]);
+        pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 120 120] /Contents %d 0 R /Resources << /XObject << /I %d 0 R >>"
+                       " /ExtGState << /G << /ca 0.6 %s >> >> >> >>", 4 + 2 * k, primera + k % GRANDES, k % 10 == 9 ? "/BM /Multiply" : "");
+        char c[400];
+        snprintf(c, sizeof(c), "0.8 0.9 1 rg 0 0 120 120 re f q %s %.6f %.6f %.6f %.6f %.6f %.6f cm /I Do Q 1 0 0 rg 20 20 50 30 re f 3 w 0 0 m 90 110 l S",
+                 k % 5 == 4 ? "/G gs" : "", m.a, m.b, m.c, m.d, m.e, m.f);
+        pdf_contenido(&p, c);
+    }
+    for (int k = 0; k <= GRANDES; k++) {
+        const int w = k < GRANDES ? fotos[k].w : 50, h = k < GRANDES ? fotos[k].h : 40, n = k < GRANDES ? fotos[k].comps : 1;
+        for (int i = 0; i < w * h * n; i++) d[i] = (uint8_t)(muestra(2, i / n % w, i / n / w, i % n) / 2 + i / n % w % 128);
+        char de[24] = "";
+        if (k == GRANDES - 1) snprintf(de, sizeof(de), " %d 0 R", primera + GRANDES);
+        pdf_flujo(&p, d, (size_t)(w * h * n), "/Type /XObject /Subtype /Image /Width %d /Height %d /BitsPerComponent 8 %s%s", w, h,
+                  k < GRANDES ? fotos[k].resto : "/ColorSpace /DeviceGray /Interpolate true", de);
+    }
+    pdf_acabar(&p);
+    bp_doc *doc = pdf_abrir(&p);
+    for (int k = 0; k < HOJAS; k++) {
+        for (int h = 1; h <= 8; h *= 2) {
+            dibujar(doc, k, PX, PX, h, h > 1 ? b : a);
+            COMPROBAR(h == 1 || memcmp(a, b, sizeof(a)) == 0, "tapa, hoja %d: con %d hilos sale otra cosa", k, h);
+        }
+        COMPROBAR(a[(PX * (PX - 100) + 100) * 4] == 255 && a[(PX * (PX - 100) + 100) * 4 + 1] == 0, "tapa, hoja %d: lo de encima no se ve", k);
+    }
+    bp_arena arena;
+    bp_arena_init(&arena, 4096);
+    for (int i = 0; i < PX * PX; i++) base[4 * i] = (float)(i % 17) / 16.0f, base[4 * i + 1] = 0.25f, base[4 * i + 2] = (float)(i % 29) / 28.0f, base[4 * i + 3] = i % 7 ? 1.0f : 0.5f;
+    for (int v = 0; v < GRANDES * GIROS; v++) {
+        const int k = v % GRANDES;
+        const bp_mat m = v % 3 ? tapa(PX, giros[v / GRANDES], v % 5 * 7.0) : tapa(PX, giros[v / GRANDES], -61.3);
+        const float alfa = v % 4 == 3 ? 0.4f : 1.0f;
+        const bp_blend_mode modo = v % 7 == 5 ? BP_BM_MULTIPLY : BP_BM_NORMAL;
+        const bp_val *im = bp_load_obj(doc, &arena, primera + k);
+        bp_surface s = {PX, PX, trozos, false, NULL, 0.0f};
+        bp_mascara_imagen mascara;
+        bool cabe = false;
+        memcpy(trozos, base, sizeof(base));
+        bp_imagen_plan *q = bp_imagen_diferir(doc, &arena, im, m, alfa, modo, &s, 4, negro, &mascara, NULL, (size_t)1 << 30, &cabe);
+        COMPROBAR(q && cabe, "girada %d: no se guarda", v);
+        if (!q) continue;
+        float *mem = (float *)malloc(bp_imagen_plan_memoria(q) * sizeof(float));
+        if (!mem) exit(2);
+        for (int y = PX; y > 0; y -= FILAS) bp_imagen_plan_filas(q, &s, mem, y - FILAS, y);
+        free(mem);
+        bp_imagen_plan_liberar(q);
+        memcpy(entera, base, sizeof(base));
+        s.rgba = entera;
+        COMPROBAR(bp_render_image_xobject_fill(doc, &arena, im, m, alfa, modo, &s, 1, negro, &mascara, NULL, NULL) == 0, "girada %d: no se pinta", v);
+        COMPROBAR(memcmp(entera, base, sizeof(base)) != 0, "girada %d: no se ve", v);
+        COMPROBAR(memcmp(entera, trozos, sizeof(base)) == 0, "girada %d: a trozos sale otra cosa", v);
+    }
+    bp_arena_free(&arena);
+    bp_close(doc);
+    pdf_liberar(&p);
+}
+
 int main(void) {
     static uint8_t a[700 * 700 * 4], b[700 * 700 * 4];
     static const int lado[NL] = {700, 120, 59};
@@ -161,5 +247,6 @@ int main(void) {
     pdf_liberar(&p);
     profundidades();
     grandes();
+    en_lista();
     return resultado("imagen_girada");
 }
