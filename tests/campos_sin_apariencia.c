@@ -227,6 +227,36 @@ static void opciones_repetidas(void) {
     free(refs.b);
 }
 
+/* 4.000 campos con el mismo /V, de medio millón de letras árabes: no se escribe ninguna, y no se lee entero en cada uno. */
+static void valor_compartido(void) {
+    enum { CAMPOS = 4000, LETRAS = 500000 };
+    static uint8_t px[2][300 * 400 * 4];
+    double cpu[2];
+    for (int k = 0; k < 2; k++) { /* con cuatro letras y con todas */
+        pdf o = {0};
+        texto t = {0}, v = {0};
+        for (int i = 0; i < CAMPOS; i++)
+            poner(&t, "<< /Type /Annot /Subtype /Widget /FT /Tx /Rect [%d %d %d %d] /DA (/Helv 5 Tf 0 g) /V 4 0 R >>", i % 40 * 15, i / 40 * 8, i % 40 * 15 + 14,
+                  i / 40 * 8 + 7);
+        for (int i = 0; i < (k ? LETRAS : 4); i++) anadir(&v, "0645", 4);
+        pdf_arbol(&o, 1, 3, 1);
+        pdf_objeto(&o, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Annots [%s] >>", t.b);
+        pdf_objeto(&o, "<FEFF%s>", v.b);
+        pdf_acabar(&o);
+        bp_doc *d = pdf_abrir(&o);
+        const clock_t c0 = clock();
+        dibujar(d, 0, 300, 400, 1, px[k]);
+        cpu[k] = (double)(clock() - c0) / CLOCKS_PER_SEC;
+        bp_close(d);
+        pdf_liberar(&o);
+        free(t.b);
+        free(v.b);
+    }
+    COMPROBAR(memcmp(px[0], px[1], sizeof(px[0])) == 0, "un valor largo en árabe pinta algo");
+    COMPROBAR(cpu[1] < 5.0 * cpu[0] + 0.5, "%d campos con un valor de %d letras: %.2f s de procesador, y con cuatro, %.2f", CAMPOS, LETRAS, cpu[1], cpu[0]);
+    if (getenv("PRUEBA_VER")) printf("valor compartido: %.2f s, y corto, %.2f\n", cpu[1], cpu[0]);
+}
+
 int main(void) {
     const int n = (int)(sizeof(casos) / sizeof(casos[0]));
     pdf o = {0};
@@ -271,5 +301,6 @@ int main(void) {
     hostiles();
     listas_largas();
     opciones_repetidas();
+    valor_compartido();
     return resultado("campos_sin_apariencia");
 }

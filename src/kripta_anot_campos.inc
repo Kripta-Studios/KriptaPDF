@@ -18,6 +18,7 @@ static const char *const bp_campo_nombre[BP_CAMPO_FUENTES] = {"KFh", "KFc", "KFt
 static const char *const bp_campo_base[BP_CAMPO_FUENTES] = {"Helvetica", "Courier", "Times-Roman", "ZapfDingbats"};
 
 #define BP_CAMPO_TEXTO 4096 /* bytes del valor que se escriben */
+#define BP_CAMPO_LEIDO ((size_t)4 * BP_CAMPO_TEXTO) /* y los que se miran: miles de campos pueden compartir uno de millones de letras que no se escriben */
 #define BP_CAMPO_LINEAS 512
 
 /* La entrada clave del campo: la suya o la del primer antepasado que la tenga (12.7.3.1). */
@@ -64,7 +65,7 @@ static size_t bp_campo_winansi(const bp_val *v, uint8_t *o, size_t cap) {
                                         0x0152, 0x0160, 0x0178, 0x017D, 0x0131, 0x0142, 0x0153, 0x0161, 0x017E, 0};
     if (!v || (v->type != BP_VAL_STR && v->type != BP_VAL_NAME) || !v->u.str.s) return 0;
     const uint8_t *s = (const uint8_t *)v->u.str.s;
-    const size_t n = v->u.str.len;
+    const size_t n = v->u.str.len < BP_CAMPO_LEIDO ? v->u.str.len : BP_CAMPO_LEIDO;
     size_t k = 0;
     int64_t letras = 0;
     if (n >= 2 && s[0] == 0xFE && s[1] == 0xFF) {
