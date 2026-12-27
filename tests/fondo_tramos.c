@@ -5,7 +5,7 @@
  * de ancho salen igual con cualquier número de hilos. */
 #include "prueba.h"
 
-enum { LADO = 600, PAGINAS = 2 };
+enum { LADO = 600, PAGINAS = 3 };
 
 static void ventana(bp_doc *d, int pagina, int x0, int w, int hilos, uint8_t *px) {
     bp_render_opts o;
@@ -28,6 +28,8 @@ int main(void) {
         /* rellenos con alfa que se salen de su recorte */
         ".5 g 0 0 600 600 re f q 130.2 110.3 308.5 306.7 re W n /A gs 1 0 0 rg 20 60 m 590 200 l 30 580 l h f 201.3 235.8 m 524.9 21.8 l S"
         " 0 .6 .2 rg 320 20 m 590 330 l 310 590 l 15 300 l h f Q",
+        /* una figura suelta, que la franja pinta directa (bp_ld_franja_directa), y otras con alfa en el borde derecho */
+        "0 0 1 rg 60 200 m 200 210 l 130 380 l h f /A gs 1 0 0 rg 597 200 m 602 300 l 596 380 l h f 0 .6 .2 rg 590 220 m 610 300 l 592 390 l h f",
     };
     pdf p = {0};
     pdf_arbol(&p, PAGINAS, 3, 2);
