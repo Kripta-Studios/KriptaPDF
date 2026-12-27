@@ -484,8 +484,14 @@ static void bp_gstate_init_default(bp_gstate *gs, bp_mat base_ctm) {
     gs->h_scale = 100.0;
 }
 
+/* La máscara que llevan operaciones del lienzo diferido sin pintar, o NULL (kripta_lienzo.inc): antes de que cambie o se suelte hay
+ * que pintarlas. */
+static _Thread_local const uint8_t *bp_ld_mascara_tls;
+static void bp_ld_ante_mascara(void);
+
 /* La máscara de gs, que es suya, va a cambiar: si era de un recorte guardado, ya no lo es. */
 static inline void bp_gstate_clip_cambia(const bp_gstate *gs) {
+    if (bp_ld_mascara_tls && bp_ld_mascara_tls == gs->clip_mask) bp_ld_ante_mascara();
     if (gs->clip_grupo && gs->clip_grupo->fija) gs->clip_grupo->fija->e.estado = BP_FIJA_ROTA;
 }
 
@@ -547,6 +553,7 @@ static bool bp_gstate_ensure_clip_owned(bp_gstate *gs, int w, int h) { return bp
 /* Suelta la máscara propia de gs, si tiene. */
 static void bp_gstate_clip_soltar(bp_gstate *gs) {
     if (!gs->clip_owned || !gs->clip_mask) return;
+    if (gs->clip_mask == bp_ld_mascara_tls) bp_ld_ante_mascara();
     if (gs->clip_grupo) bp_mascara_soltar(gs->clip_grupo);
     else free(gs->clip_mask);
 }
@@ -4147,6 +4154,7 @@ enum { BP_LD_LISO,   /* relleno liso de un trayecto o de un lote de rectángulos
 /* Vuelve a la lista apartada, con lo que el intérprete tenga a medias ya pintado. */
 #define BP_LD_VOLVER() (bp_v4_lote_vaciar(&v4l, surf, num_threads), bp_c1_vaciar_ctx(bp_c1_tls), bp_ld_volver())
 #else
+static void bp_ld_ante_mascara(void) {}
 static inline bool bp_sitio_lienzo(const bp_surface *surf, int de, int a) { return (void)surf, (void)de, (void)a, false; }
 static inline struct bp_bg1_lienzo *bp_sitio_sin_lienzo(const bp_surface *surf) { return (void)surf, NULL; }
 static inline void bp_sitio_con_lienzo(struct bp_bg1_lienzo *ld) { (void)ld; }
@@ -7452,11 +7460,14 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
                                         op_code == BP_OP2('s', 'h'))) {
             break;
         }
+        /* Un recorte sin nada a medias vuelve a abrir el lienzo, que lo apunta (bp_ld_recortar). */
+        if (pending_clip != 0 && !es_pieza && !ko && bp_op_acaba_ruta(op_code) && v4l.n == 0 && !bp_puntos_pendiente(&puntos) && jt->que == 0u)
+            bp_ld_reabrir(gs, surf, depth);
         /* BG1: con el lienzo pendiente, todo operador que no sea diferible lo vacía antes. */
         {
             bp_bg1_lienzo *bg1 = bp_bg1_activo(surf, depth);
             if (bg1) bg1->rec = bg1->visto = NULL;
-            if (bg1 && (es_pieza || !bp_bg1_diferible(gs, op_code) ||
+            if (bg1 && (es_pieza || !bp_bg1_diferible(gs, op_code) || (bp_ld_mascara_tls && bp_ld_pinta_figura(op_code)) ||
                         (gs->aplazado && op_code == BP_OP1('q') && gs_top + 2 >= BP_MAX_GSTATE))) {
                 bp_bg1_vaciar(bg1, false);
             } else if (bg1) {

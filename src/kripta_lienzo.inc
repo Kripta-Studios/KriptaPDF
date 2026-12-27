@@ -21,8 +21,8 @@
  *     caché), un lienzo hijo con el contenido del formulario.
  * Un recorte con un rectángulo de ejes no lo vacía ni crea su máscara: kripta_lienzo_recortes.inc.
  * Cualquier otro operador vacía antes el lienzo (bp_bg1_vaciar(ld, false)): fondo y operaciones guardadas por
- * franjas, y desde ahí todo sigue como sin BG1, hasta que una cadena de texto larga vuelve a abrirlo (bp_ld_texto) sobre
- * lo ya pintado, sin fondo. El final del contenido lo vacía con conversión
+ * franjas, y desde ahí todo sigue como sin BG1, hasta que una cadena de texto (bp_ld_texto) o un recorte (bp_ld_reabrir)
+ * vuelve a abrirlo sobre lo ya pintado, sin fondo. El final del contenido lo vacía con conversión
  * (bp_bg1_vaciar(ld, true)): cada franja, además, pasa a RGBA8 con bp_conv_worker, y bp_render_page no vuelve a
  * convertir. Entre el final del contenido y la conversión de K0 nadie toca la superficie.
  *
@@ -63,6 +63,7 @@ typedef struct bp_bg1_item {
     bp_bg1_tipo tipo;
     const bp_ld_recorte *rec; /* el recorte cuyo borde puede tocar, o NULL */
     bool listo;        /* sus aristas están hechas */
+    const uint8_t *clip; /* sin rec: la máscara de K0, con el lienzo abierto dentro de un recorte (bp_ld_mascara_tls), o NULL */
     int y0, y1;        /* filas a las que puede llegar */
     int x0, x1;        /* columnas a las que puede llegar */
     float r, g, b, a;  /* color y alfa (RECTS, PIXEL); alfa del grupo (GRUPO, SUPERFICIE) */
@@ -132,6 +133,8 @@ typedef struct bp_bg1_lienzo {
     size_t copias;     /* página: bytes de lo que guardan sus listas (y las de sus hijos) desde que se vació */
     bool con_grande;   /* página: hay en la lista una imagen que no cabía (bp_ld_cabe_grande) */
     bool sin_memoria;  /* página: una franja no tuvo memoria de trabajo y no se pintó */
+    int puntos;        /* de los rellenos de la lista; desde BP_LD_PTS_REPARTO deja de contar */
+    int vanas, saltar; /* veces seguidas que se ha vuelto a abrir para casi nada; las próximas que no se abre (bp_ld_reabre) */
     bp_ld_recorte *recortes; /* los apuntados desde que se vació */
     bp_ld_recorte *lote_de;  /* el recorte sobre el que K0 tendría abierto el lote de C1, o NULL */
     const bp_ld_recorte *lote; /* si es lote_de, la última operación es ese lote, aún abierto (kripta_lienzo_lote.inc) */
@@ -432,15 +435,49 @@ static bool bp_ld_contenido_leido(bool anotaciones) {
     return ld->pendiente || ld->convertido;
 }
 
+/* Puntos de contorno de texto desde los que compensa guardar una cadena: pintarla en un hilo cuesta más que repartir las franjas a
+ * las que llega. */
+#define BP_LD_PTS_REPARTO 8192
+/* Y, contando sus cajas, píxeles; un trazo cuenta como BP_LD_PX_TRAZO. */
+#define BP_LD_PX_REPARTO 65536.0
+#define BP_LD_PX_TRAZO   2048.0
+/* Veces seguidas que se puede volver a abrir para casi nada, y cuántas se dejan pasar, como mucho, después. */
+#define BP_LD_VANAS 4
+#define BP_LD_SALTOS 64
+
+/* ¿Vuelve a abrirse el lienzo? Abrirlo y vaciarlo cuesta lo suyo aunque guarde una letra: si la página alterna imágenes y palabras
+ * sueltas, tras BP_LD_VANAS veces se abre una de cada 2, 4, 8..., hasta que una compense (bp_ld_compensa). */
+static bool bp_ld_reabre(bp_bg1_lienzo *ld) {
+    if (ld->saltar > 0) {
+        ld->saltar--;
+        return false;
+    }
+    ld->pendiente = true;
+    return true;
+}
+
+/* Al vaciar un lienzo vuelto a abrir: ¿ha servido? */
+static void bp_ld_compensa(bp_bg1_lienzo *ld, bool ha_servido) {
+    if (ha_servido) {
+        ld->vanas = 0;
+        return;
+    }
+    if (ld->vanas < 30) ld->vanas++;
+    if (ld->vanas >= BP_LD_VANAS) {
+        const int n = ld->vanas - BP_LD_VANAS;
+        ld->saltar = n < 6 ? 1 << n : BP_LD_SALTOS;
+    }
+}
+
 /* LD1: relleno sólido sin recorte ni máscara suave (bp_paint_fill). true si ha quedado guardado o K0 no
  * pintaría nada; false: el llamador vacía el lienzo y sigue la ruta de K0. Las aristas se construyen al
  * vaciar, en paralelo (kripta_lienzo_franjas.inc); hasta entonces el relleno puede llegar a todas las filas. */
 static bool bp_ld_meter_relleno(bp_bg1_lienzo *ld, const bp_gstate *gs, const bp_path *path, bool even_odd,
                                 int num_threads) {
-    if (gs->clip_mask || gs->smask_dict) return false;
+    if (gs->clip_mask != bp_ld_mascara_tls || gs->smask_dict) return false;
     int px, py;
     float cov;
-    if (gs->fill_alpha > 1e-7f && bp_rast_un_pixel(path, gs->ctm, ld->surf->w, ld->surf->h, &px, &py, &cov) == 2) {
+    if (!gs->clip_mask && gs->fill_alpha > 1e-7f && bp_rast_un_pixel(path, gs->ctm, ld->surf->w, ld->surf->h, &px, &py, &cov) == 2) {
         return bp_ld_meter_pixel(ld, py * ld->surf->w + px, gs->fill_rgb[0], gs->fill_rgb[1], gs->fill_rgb[2], gs->fill_alpha * cov, gs->bm);
     }
     bp_bg1_item *it = bp_bg1_hueco(ld);
@@ -458,6 +495,8 @@ static bool bp_ld_meter_relleno(bp_bg1_lienzo *ld, const bp_gstate *gs, const bp
     }
     it->tipo = BP_LD_RELLENO;
     it->u.relleno = f;
+    it->clip = gs->clip_mask;
+    if (ld->puntos < BP_LD_PTS_REPARTO) ld->puntos += path->pt_len < BP_LD_PTS_REPARTO ? path->pt_len : BP_LD_PTS_REPARTO;
     it->x0 = x0;
     it->x1 = x1;
     ld->n++;
@@ -473,7 +512,7 @@ static bool bp_ld_contorno_filas(const bp_ld_contorno *c, bp_surface *surf, cons
 /* LD1: el trazo de grosor `grosor` del contorno de una cadena. true si ha quedado guardado o K0 no pintaría nada;
  * false: el llamador vacía el lienzo y sigue la ruta de K0. */
 static bool bp_ld_meter_contorno(bp_bg1_lienzo *ld, const bp_gstate *gs, const bp_path *path, double grosor) {
-    if (gs->clip_mask || gs->smask_dict || gs->dash_len > 0) return false;
+    if (gs->clip_mask != bp_ld_mascara_tls || gs->smask_dict || gs->dash_len > 0) return false;
     bp_ld_contorno c = {*path, gs->ctm, grosor, gs->miter_limit, gs->line_cap, gs->line_join,
                         gs->stroke_rgb[0], gs->stroke_rgb[1], gs->stroke_rgb[2], gs->stroke_alpha, gs->bm};
     double medio = 0.0;
@@ -504,6 +543,7 @@ static bool bp_ld_meter_contorno(bp_bg1_lienzo *ld, const bp_gstate *gs, const b
     memcpy(g->ruta.subs, path->subs, ns);
     it->tipo = BP_LD_CONTORNO;
     it->u.contorno = g;
+    it->clip = gs->clip_mask;
     it->x0 = (int)fmin(fmax(floor(x0 - pad), 0.0), w);
     it->y0 = (int)fmin(fmax(floor(y0 - pad), 0.0), h);
     it->x1 = (int)fmin(fmax(ceil(x1 + pad), 0.0), w);
@@ -555,22 +595,22 @@ static bool bp_ld_meter_linea(bp_bg1_lienzo *ld, const bp_gstate *gs, const bp_p
     return true;
 }
 
-/* Puntos del contorno de una cadena para volver a abrir el lienzo: pintarla en un hilo cuesta más que repartir las
- * franjas a las que llega. */
-#define BP_LD_REABRIR_PTS 2048
-
 /* LD1: una cadena de texto (bp_kf_pintar) con el lienzo pendiente, o que lo vuelve a abrir. Su relleno va a la lista
  * como cualquier relleno sólido, con los argumentos con que bp_kf_pintar llamaría a bp_rast_fill_path (no par, un
  * hilo), y su trazo, detrás; lo guardado queda en false. Si algo no se puede guardar, antes se vacía el lienzo.
  * Con recorta (Tr 4..7, o un recorte de texto que ET aún no ha aplicado) no se vuelve a abrir: lo que se pinta con ese
- * recorte no pasa por la lista y quedaría debajo de la cadena. */
+ * recorte no pasa por la lista y quedaría debajo de la cadena.
+ * Dentro de un recorte que ya tiene máscara también se abre: cada cadena lleva esa máscara, que K0 no cambia ni suelta sin pasar por
+ * bp_ld_ante_mascara. Mientras tanto a la lista solo va texto (bp_ld_pinta_figura). */
 static void bp_ld_texto(const bp_gstate *gs, const bp_path *ruta, bool *rellena, bool *traza, double grosor,
                         bool recorta, bp_surface *surf, int depth) {
     bp_bg1_lienzo *ld = bp_bg1_ld;
     if (!ld || depth != ld->prof || surf != ld->surf) return;
     if (!ld->pendiente) {
-        if (recorta || ld->hijo || gs->clip_mask || gs->smask_dict || ruta->pt_len < BP_LD_REABRIR_PTS) return;
-        ld->pendiente = true;
+        if (recorta || ld->hijo || gs->smask_dict || ruta->pt_len == 0) return;
+        if (ruta->pt_len >= BP_LD_PTS_REPARTO) ld->pendiente = true;
+        else if (!bp_ld_reabre(ld)) return;
+        bp_ld_mascara_tls = gs->clip_mask;
     }
     if (*rellena && bp_ld_meter_relleno(ld, gs, ruta, false, 1)) *rellena = false;
     if (*traza && !*rellena) {
@@ -600,6 +640,22 @@ static bool bp_ld_trazo(const bp_gstate *gs, bp_path *path, bp_surface *surf, in
     if (bp_ld_meter_linea(ld, gs, path, surf, num_threads, depth)) return true;
     bp_ld_vaciar_para(ld, gs);
     return false;
+}
+
+/* Lo que pinta, sin ser texto, de lo que admite bp_bg1_diferible: con el lienzo abierto dentro de una máscara, no se guarda. */
+static inline bool bp_ld_pinta_figura(uint32_t op) {
+    switch (op) {
+    case BP_OP1('S'): case BP_OP1('s'): case BP_OP1('f'): case BP_OP1('F'): case BP_OP2('f', '*'):
+    case BP_OP1('B'): case BP_OP2('B', '*'): case BP_OP1('b'): case BP_OP2('b', '*'):
+    case BP_OP2('D', 'o'): case BP_OP2('B', 'I'): case BP_OP2('s', 'h'):
+        return true;
+    default:
+        return false;
+    }
+}
+
+static void bp_ld_ante_mascara(void) {
+    if (bp_bg1_ld) bp_bg1_vaciar(bp_bg1_ld, false);
 }
 
 /* Pinta lo pendiente en surf: lo que sigue la lee. */

@@ -39,6 +39,8 @@ struct bp_ld_recorte {
     int nivel;    /* de la pila de estados */
     int largo;    /* cuántos hay hasta el de más fuera */
     int vivo[4], firme[4], entero[4];
+    int k0;       /* bp_rast_recorte_caja de su ruta, que no cambia: 0 sin hacer, 1 la caja k0_caja, 2 no la tiene */
+    int k0_caja[4];
     bp_ld_borde *borde;
 };
 
@@ -116,10 +118,16 @@ static bool bp_ld_recorte_cajas(const bp_path *path, bp_mat m, bool even_odd, in
     return true;
 }
 
+static bool bp_ld_recorte_caja(bp_ld_recorte *q, int w, int h, int caja[4]) {
+    if (!q->k0) q->k0 = bp_rast_recorte_caja(&q->ruta, q->ctm, w, h, q->k0_caja) ? 1 : 2;
+    memcpy(caja, q->k0_caja, sizeof(q->k0_caja));
+    return q->k0 == 1;
+}
+
 /* La caja que tendría en K0 (clip_caja) la máscara de una superficie de w x h con los recortes de r, como en bp_apply_pending_clip:
  * lo que se lee o se cobra según ella tiene que ser lo mismo. */
-static void bp_ld_caja_k0(const bp_ld_recorte *r, int w, int h, int caja[4]) {
-    const bp_ld_recorte *v[BP_LD_RECORTES_MAX];
+static void bp_ld_caja_k0(bp_ld_recorte *r, int w, int h, int caja[4]) {
+    bp_ld_recorte *v[BP_LD_RECORTES_MAX];
     int n = 0, libres = 0;
     for (; r; r = r->fuera) v[n++] = r;
     for (int i = 0; bp_mascaras_sirven(w, h) && i < BP_MASCARAS_MAX; i++) libres += !bp_mascaras_tls->m[i].tomada;
@@ -127,9 +135,9 @@ static void bp_ld_caja_k0(const bp_ld_recorte *r, int w, int h, int caja[4]) {
     caja[2] = w;
     caja[3] = h;
     while (n > 0) {
-        const bp_ld_recorte *q = v[--n];
+        bp_ld_recorte *q = v[--n];
         int c[4];
-        if (!(q->fuera && q->fuera->nivel == q->nivel) && libres > 0 && bp_rast_recorte_caja(&q->ruta, q->ctm, w, h, c) &&
+        if (!(q->fuera && q->fuera->nivel == q->nivel) && libres > 0 && bp_ld_recorte_caja(q, w, h, c) &&
             (size_t)(c[2] - c[0]) * (size_t)(c[3] - c[1]) <= (size_t)w * (size_t)h / 4u) { /* bp_gstate_clip_para */
             memcpy(caja, c, sizeof(c));
             libres--;
@@ -479,6 +487,7 @@ static bool bp_ld_mano_empezar(bp_ld_mano *a, const bp_gstate *actual, const bp_
     int k0[4];
     bp_ld_caja_k0(r, w, h, k0);
     bp_ld_caja_cortar(v, k0);
+    if (!ld->fondo && ld->n == 0) return false; /* vuelto a abrir y sin nada: cerrarlo cuesta menos que pintar aparte */
     if (r && !bp_ld_mano_reservar(ld, r)) return false;
     (void)bp_ld_usar(r);
     if (!bp_bg1_vaciar_filas(ld, v[1], v[3])) return false;
@@ -523,6 +532,18 @@ static void bp_ld_mano_acabar(const bp_ld_mano *a) {
     }
     memcpy(gs->clip_caja, a->caja, sizeof(a->caja));
     gs->clip_caja_de = a->caja_de;
+}
+
+static inline bool bp_op_acaba_ruta(uint32_t op) {
+    return op == BP_OP1('n') || op == BP_OP1('f') || op == BP_OP1('F') || op == BP_OP2('f', '*') || op == BP_OP1('S');
+}
+
+/* Vuelve a abrir el lienzo de la página, sobre lo ya pintado, si el estado gs no recorta y C1 no tiene nada sin pintar. */
+static void bp_ld_reabrir(const bp_gstate *gs, const bp_surface *surf, int depth) {
+    bp_bg1_lienzo *ld = bp_bg1_ld;
+    if (!ld || ld->pendiente || ld->hijo || depth != ld->prof || surf != ld->surf || gs->clip_mask || a70_tls || bp_kf_rec_tls.activo ||
+        (bp_c1_tls && bp_c1_abierto(bp_c1_tls->lote, NULL, NULL))) return;
+    (void)bp_ld_reabre(ld);
 }
 
 static inline bool bp_ld_pendiente(void) { return bp_bg1_ld && bp_bg1_ld->pendiente; }

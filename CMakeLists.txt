@@ -198,7 +198,8 @@ if(PROJECT_IS_TOP_LEVEL)
             imagen_una_vez jbig2_guardados formularios_pagina recorte_omitido knockout_opaco formulario_suelto
             patron_una_celda ramas_repetidas color_heredado memoria_estrenada capas_formulario pinturas_pequenas
             recorte_tandas listas_releidas recorte_capas pila_sin_memoria texto_fuentes campos_sin_apariencia
-            imagen_sobra flujos_sin_fin paginas_grandes recorte_nulo jpeg_por_filas imagen_bits_lista imagen_celdas)
+            imagen_sobra flujos_sin_fin paginas_grandes recorte_nulo jpeg_por_filas imagen_bits_lista imagen_celdas
+            lienzo_reabierto)
         kripta_prueba(${nombre})
     endforeach()
     foreach(nombre IN ITEMS
@@ -212,7 +213,7 @@ if(PROJECT_IS_TOP_LEVEL)
             jbig2_globales imagen_adelantada papel_blanco trazo_columnas jbig2_hostil imagen_cuarto formularios_en_uso
             cuenta_heredada formularios_repetidos recorte_ventana textura_cajas ventanas_letras orden_paralelo
             franja_filas tipo4_recta formularios_pintado formularios_guardados lienzo_cajas formularios_envueltos
-            mascara_caja imagen_girada lote_fuera_vano)
+            mascara_caja imagen_girada lote_fuera_vano texto_mascara)
         kripta_prueba(${nombre} FUENTE_PRIVADA)
     endforeach()
     target_link_libraries(kripta_reduccion PRIVATE ZLIB::ZLIB)

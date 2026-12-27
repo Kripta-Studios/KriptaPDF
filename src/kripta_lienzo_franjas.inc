@@ -225,7 +225,7 @@ static void *bp_ld_aristas_tarea(void *arg) {
     return NULL;
 }
 
-static void bp_ld_aristas(bp_bg1_lienzo *ld) {
+static void bp_ld_aristas(bp_bg1_lienzo *ld, int nt) {
     bp_ld_aristas_rep rep = {NULL, bp_ld_rellenos(ld, NULL, 0), 0};
     if (rep.n == 0) return;
     rep.v = (bp_bg1_item **)malloc((size_t)rep.n * sizeof(*rep.v));
@@ -233,12 +233,12 @@ static void bp_ld_aristas(bp_bg1_lienzo *ld) {
         for (int k = 0; k < ld->n; k++) {
             bp_bg1_item *it = &ld->it[k];
             if (it->tipo == BP_LD_RELLENO) bp_ld_item_aristas(it);
-            else if (it->tipo == BP_LD_GRUPO) bp_ld_aristas(it->u.grupo.hijo);
+            else if (it->tipo == BP_LD_GRUPO) bp_ld_aristas(it->u.grupo.hijo, 1);
         }
         return;
     }
     bp_ld_rellenos(ld, rep.v, 0);
-    int np = rep.n / 2 < ld->num_threads ? rep.n / 2 : ld->num_threads;
+    int np = rep.n / 2 < nt ? rep.n / 2 : nt;
     if (np > 16) np = 16;
     if (np < 1) np = 1;
     bp_v4_lanzar(bp_ld_aristas_tarea, &rep, 0, np);
@@ -599,7 +599,7 @@ static void bp_ld_pintar(bp_bg1_lienzo *ld, bp_surface *ts, int Y0, int Y1, int 
         }
         if (it->y1 <= Y0 || it->y0 >= Y1) continue;
         if (it->rec && (it->rec->vivo[3] <= Y0 || it->rec->vivo[1] >= Y1)) continue;
-        const uint8_t *clip = it->rec ? bp_ld_mascara(m, nivel, it->rec, w, Y0, Y1) : NULL;
+        const uint8_t *clip = it->rec ? bp_ld_mascara(m, nivel, it->rec, w, Y0, Y1) : it->clip;
         switch (it->tipo) {
         case BP_BG1_TRAZO:
             if (clip) bp_rast_v4_filas(ts, clip, NULL, &it->u.trazo.t, 1, Y0, Y1);
@@ -1047,6 +1047,33 @@ static void bp_ld_hacer_recortes(bp_bg1_lienzo *ld, bool sombra) {
     bp_puntos_tls = puntos;
 }
 
+/* Un lienzo vuelto a abrir con tan poco que se pinta antes de que llegue otro hilo. */
+static bool bp_ld_ligero(const bp_bg1_lienzo *ld) {
+    if (ld->fondo || ld->puntos >= BP_LD_PTS_REPARTO) return false;
+    double px = 0.0;
+    for (int k = 0; k < ld->n && px < BP_LD_PX_REPARTO; k++) {
+        const bp_bg1_item *it = &ld->it[k];
+        const double w = it->x1 - it->x0, h = it->y1 - it->y0;
+        switch (it->tipo) {
+        case BP_LD_RELLENO: px += w * fmin(w, ld->surf->h); break; /* aún no se saben sus filas */
+        case BP_LD_CONTORNO: case BP_LD_RECTS: case BP_LD_PIXEL: px += w * h; break;
+        case BP_BG1_TRAZO: px += BP_LD_PX_TRAZO; break;
+        default: return false;
+        }
+    }
+    return px < BP_LD_PX_REPARTO;
+}
+
+/* ¿Se ha ahorrado la máscara de algún recorte grande? Los que siguen puestos la van a tener, y las pequeñas cuestan poco. */
+static bool bp_ld_ahorra(const bp_bg1_lienzo *ld) {
+    const bp_ld_marco *mc = bp_ld_marco_tls;
+    if (!mc || mc->surf != ld->surf || mc->depth != ld->prof || mc->pila[*mc->tope].aplazado) return false;
+    for (const bp_ld_recorte *r = ld->recortes; r; r = r->otro) {
+        if (r->usado && (double)(r->vivo[2] - r->vivo[0]) * (r->vivo[3] - r->vivo[1]) >= BP_LD_PX_REPARTO) return true;
+    }
+    return false;
+}
+
 static bool bp_ld_lote_abierto(const bp_bg1_lienzo *ld);
 static bp_c1_lote *bp_ld_lote_sacar(bp_bg1_lienzo *ld);
 static void bp_ld_lote_pasar(bp_bg1_lienzo *ld, bp_c1_lote *l);
@@ -1105,7 +1132,7 @@ static bool bp_bg1_volcar(bp_bg1_lienzo *ld, bool final, const int parte[2]) {
     tb.fondo = ld->fondo; /* la superficie de un hijo ya está a cero, como en K0 */
     tb.final = final && ld->rgba_out != NULL;
     tb.parte = parte != NULL;
-    int nt = ld->num_threads;
+    int nt = !tb.final && !ld->hijo && bp_ld_ligero(ld) ? 1 : ld->num_threads;
     if (nt > 64) nt = 64; /* el tope de bp_v4_lanzar */
     if (nt > tb.nb) nt = tb.nb;
     if (nt < 1) nt = 1;
@@ -1113,7 +1140,7 @@ static bool bp_bg1_volcar(bp_bg1_lienzo *ld, bool final, const int parte[2]) {
     if (!parte) bp_ld_quitar_blancos(ld);
     const bool bordes = bp_ld_bordes(ld);
     /* Aristas de los rellenos, repartidas entre a lo sumo 16 tareas (dos rellenos por tarea como mínimo). */
-    bp_ld_aristas(ld);
+    bp_ld_aristas(ld, nt);
     bp_ld_lotes_aristas(ld);
 
     double *snaps = NULL; /* las sumas por fila de los trazos, en paralelo por trazos */
@@ -1201,14 +1228,19 @@ static bool bp_bg1_vaciar_filas(bp_bg1_lienzo *ld, int f0, int f1) {
 
 static void bp_bg1_vaciar(bp_bg1_lienzo *ld, bool final) {
     bp_ld_escribir(ld);
+    if (!ld->fondo && !ld->hijo) bp_ld_compensa(ld, !bp_ld_ligero(ld) || bp_ld_ahorra(ld));
+    if (!ld->hijo) bp_ld_mascara_tls = NULL;
+    /* vuelto a abrir, y sin nada que pintar */
+    const bool nada = ld->n == 0 && !ld->fondo && !(final && ld->rgba_out) && !ld->hechas && !bp_ld_lote_abierto(ld);
     const int n = ld->n;
     bp_c1_lote *abierto = final ? NULL : bp_ld_lote_sacar(ld);
     const bool sombra = !final && bp_ld_sombra_quitar(ld, n);
-    const bool pintada = bp_bg1_volcar(ld, final, NULL);
+    const bool pintada = nada || bp_bg1_volcar(ld, final, NULL);
     ld->trazos = 0;
     for (int k = 0; k < ld->n; k++) bp_bg1_item_liberar(ld, &ld->it[k]);
     ld->n = 0;
     ld->cubiertas = 0;
+    ld->puntos = 0;
     ld->clip_bytes = 0;
     if (ld->pagina == ld) {
         ld->copias = 0;
