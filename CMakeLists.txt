@@ -199,7 +199,7 @@ if(PROJECT_IS_TOP_LEVEL)
             patron_una_celda ramas_repetidas color_heredado memoria_estrenada capas_formulario pinturas_pequenas
             recorte_tandas listas_releidas recorte_capas pila_sin_memoria texto_fuentes campos_sin_apariencia
             imagen_sobra flujos_sin_fin paginas_grandes recorte_nulo jpeg_por_filas imagen_bits_lista imagen_celdas
-            lienzo_reabierto activar_sin_memoria numeros_menos)
+            lienzo_reabierto activar_sin_memoria numeros_menos trazo_patron_memoria)
         kripta_prueba(${nombre})
     endforeach()
     foreach(nombre IN ITEMS

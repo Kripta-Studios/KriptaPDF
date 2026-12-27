@@ -4743,36 +4743,94 @@ static void bp_paint_fill(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_fun
     }
 }
 
-/* La imagen plantilla delimita dónde se pinta: toda es la caja, en píxeles, de lo escrito en rgba. El patrón
- * conserva su espacio base y su transparencia se aplica una sola vez. */
-static void bp_patron_mascara(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_func_cache *fc,
+/* Las filas [y0, y1) de la máscara clip de un patrón: el alfa de rgba, que empieza en la fila y0, con lo que deja el recorte. En lim, la
+ * caja de lo que no se queda a cero. */
+static void bp_patron_mascara_filas(const bp_gstate *gs, const float *rgba, int w, int xa, int xb, int y0, int y1, uint8_t *clip, int lim[4]) {
+    for (int y = y0; y < y1; y++) {
+        for (int x = xa; x < xb; x++) {
+            const size_t i = (size_t)y * (size_t)w + (size_t)x;
+            const float cubre = rgba[((size_t)(y - y0) * (size_t)w + (size_t)x) * 4u + 3u];
+            if (!(cubre > 0.0f)) continue; /* casi toda la caja de un trazo */
+            float a = bp_clampf(cubre, 0.0f, 1.0f);
+            clip[i] = (uint8_t)(a * (gs->clip_mask ? gs->clip_mask[i] : 255) + 0.5f);
+            if (!clip[i]) continue;
+            if (x < lim[0]) lim[0] = x;
+            if (x >= lim[2]) lim[2] = x + 1;
+            if (y < lim[1]) lim[1] = y;
+            if (y >= lim[3]) lim[3] = y + 1;
+        }
+    }
+}
+
+/* Un trazo que se puede pintar por filas (bp_trazo_diferir), a la máscara de su patrón: cada hilo, de BP_TRAZO_FILAS en BP_TRAZO_FILAS en una
+ * superficie que solo tiene esas. */
+enum { BP_TRAZO_FILAS = 32 };
+typedef struct bp_trazo_mascara {
+    const bp_trazo_plan *plan;
+    const bp_gstate *gs;
+    const bp_surface *surf;
+    const int *caja;
+    uint8_t *clip;
+    int sig, hilo;
+    bool mal;
+    int lim[64][4];
+} bp_trazo_mascara;
+
+static void *bp_trazo_mascara_obrero(void *arg) {
+    bp_trazo_mascara *t = (bp_trazo_mascara *)arg;
+    const int w = t->surf->w, xa = t->caja[0], xb = t->caja[2];
+    int *lim = t->lim[__atomic_fetch_add(&t->hilo, 1, __ATOMIC_RELAXED)];
+    const int alto = t->caja[3] - t->caja[1] < BP_TRAZO_FILAS ? t->caja[3] - t->caja[1] : BP_TRAZO_FILAS;
+    float *px = (float *)malloc((size_t)alto * (size_t)w * 4u * sizeof(float));
+    for (int y0; px && (y0 = __atomic_fetch_add(&t->sig, BP_TRAZO_FILAS, __ATOMIC_RELAXED)) < t->caja[3];) {
+        const int y1 = t->caja[3] - y0 < BP_TRAZO_FILAS ? t->caja[3] : y0 + BP_TRAZO_FILAS;
+        for (int y = 0; y < y1 - y0; y++) memset(px + ((size_t)y * (size_t)w + (size_t)xa) * 4u, 0, (size_t)(xb - xa) * 4u * sizeof(float));
+        bp_surface vista = {w, t->surf->h, (float *)((uintptr_t)px - (uintptr_t)y0 * (uintptr_t)w * 4u * sizeof(float)), false, NULL, t->surf->muestras};
+        if (!bp_trazo_plan_filas(t->plan, &vista, NULL, y0, y1)) __atomic_store_n(&t->mal, true, __ATOMIC_RELAXED);
+        bp_patron_mascara_filas(t->gs, px, w, xa, xb, y0, y1, t->clip, lim);
+    }
+    if (!px) __atomic_store_n(&t->mal, true, __ATOMIC_RELAXED);
+    free(px);
+    return NULL;
+}
+
+/* La imagen plantilla, o el trazo, delimita dónde se pinta: toda es la caja, en píxeles, de lo escrito en rgba, o a lo que llega plan. El
+ * patrón conserva su espacio base y su transparencia se aplica una sola vez. false, sin pintar nada, si plan no tuvo memoria. */
+static bool bp_patron_mascara(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_func_cache *fc,
                               const bp_val *resources,
-                              const bp_gstate *gs, bp_mat base_ctm, const float *rgba,
+                              const bp_gstate *gs, bp_mat base_ctm, const float *rgba, const bp_trazo_plan *plan,
                               const int toda[4], bp_surface *surf, int num_threads, int depth) {
     size_t n = (size_t)surf->w * (size_t)surf->h;
     /* Como en bp_paint_fill: miles de trazos pequeños no piden ni borran miles de máscaras del tamaño de la página. */
     const bool cabe = toda[0] < toda[2] && toda[1] < toda[3] && (size_t)(toda[2] - toda[0]) * (size_t)(toda[3] - toda[1]) <= n / 4u;
     bp_mascara *prestada = cabe && bp_mascaras_sirven(surf->w, surf->h) ? bp_mascara_tomar(toda) : NULL;
     uint8_t *clip = prestada ? prestada->px : (uint8_t *)calloc(n, 1);
-    if (!clip) return;
-    int x0 = surf->w, y0 = surf->h, x1 = 0, y1 = 0;
-    for (int y = toda[1]; y < toda[3]; y++) {
-        for (int x = toda[0]; x < toda[2]; x++) {
-            size_t i = (size_t)y * (size_t)surf->w + (size_t)x;
-            if (!(rgba[i * 4 + 3] > 0.0f)) continue; /* casi toda la caja de un trazo */
-            float a = bp_clampf(rgba[i * 4 + 3], 0.0f, 1.0f);
-            clip[i] = (uint8_t)(a * (gs->clip_mask ? gs->clip_mask[i] : 255) + 0.5f);
-            if (!clip[i]) continue;
-            if (x < x0) x0 = x;
-            if (x >= x1) x1 = x + 1;
-            if (y < y0) y0 = y;
-            y1 = y + 1;
+    if (!clip) return !plan;
+    int lim[4] = {surf->w, surf->h, 0, 0};
+    bool bien = true;
+    if (plan) {
+        const int alto = toda[3] - toda[1];
+        int nt = (size_t)(toda[2] - toda[0]) * (size_t)alto < 65536u ? 1 : num_threads;
+        if (nt > (alto + BP_TRAZO_FILAS - 1) / BP_TRAZO_FILAS) nt = (alto + BP_TRAZO_FILAS - 1) / BP_TRAZO_FILAS;
+        nt = nt > 64 ? 64 : nt < 1 ? 1 : nt;
+        bp_trazo_mascara t = {.plan = plan, .gs = gs, .surf = surf, .caja = toda, .clip = clip, .sig = toda[1]};
+        for (int k = 0; k < nt; k++) memcpy(t.lim[k], lim, sizeof(lim));
+        if (nt > 1) bp_lanzar(bp_trazo_mascara_obrero, &t, 0, nt);
+        else (void)bp_trazo_mascara_obrero(&t);
+        bien = !t.mal;
+        for (int k = 0; k < nt; k++) {
+            for (int e = 0; e < 2; e++) {
+                if (t.lim[k][e] < lim[e]) lim[e] = t.lim[k][e];
+                if (t.lim[k][e + 2] > lim[e + 2]) lim[e + 2] = t.lim[k][e + 2];
+            }
         }
+    } else {
+        bp_patron_mascara_filas(gs, rgba + (size_t)toda[1] * (size_t)surf->w * 4u, surf->w, toda[0], toda[2], toda[1], toda[3], clip, lim);
     }
-    if (x0 < x1 && y0 < y1) {
+    if (bien && lim[0] < lim[2] && lim[1] < lim[3]) {
         bp_path caja;
         bp_path_init(&caja);
-        bp_path_rect(&caja, x0, y0, x1 - x0, y1 - y0);
+        bp_path_rect(&caja, lim[0], lim[1], lim[2] - lim[0], lim[3] - lim[1]);
         bp_gstate g = *gs;
         g.ctm = bp_mat_identity();
         g.clip_mask = clip;
@@ -4785,6 +4843,7 @@ static void bp_patron_mascara(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp
         bp_path_free(&caja);
     }
     bp_mascara_dejar(prestada, clip);
+    return bien;
 }
 
 static void bp_paint_stroke(bp_doc *doc, bp_arena *arena, bp_func_cache *fc,
@@ -4898,16 +4957,35 @@ static void bp_trazo_patron(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
                       (int)ceil(bp_clampd(x1 + margen, 0.0, surf->w)),
                       (int)ceil(bp_clampd(y1 + margen, 0.0, surf->h))};
     if (caja_px[0] >= caja_px[2] || caja_px[1] >= caja_px[3]) return;
+    /* Casi todos se pueden preparar y pintar por filas, sin una superficie del tamaño de la página. */
+    float ninguna[4];
+    bp_surface ts = {surf->w, surf->h, ninguna, false, NULL, surf->muestras};
+    bool cabe;
+    bp_trazo_plan *plan = bp_trazo_diferir(path, gs->ctm, gs->line_width, gs->line_cap, gs->line_join, gs->miter_limit, gs->dash_arr, gs->dash_len,
+                                           gs->dash_phase, gs->dash_largo, 0.0f, 0.0f, 0.0f, 1.0f, BP_BM_NORMAL, &ts, num_threads, &cabe);
+    if (cabe && !plan) return; /* no pinta nada */
+    if (plan) {
+        int suya[4];
+        bp_trazo_plan_caja(plan, suya);
+        for (int k = 0; k < 2; k++) {
+            if (suya[k] < caja_px[k]) suya[k] = caja_px[k];
+            if (suya[k + 2] > caja_px[k + 2]) suya[k + 2] = caja_px[k + 2];
+        }
+        const bool hecho = suya[0] >= suya[2] || suya[1] >= suya[3] ||
+                           bp_patron_mascara(doc, arena, rc, fc, resources, &g, base_ctm, NULL, plan, suya, surf, num_threads, depth);
+        bp_trazo_plan_liberar(plan);
+        if (hecho) return;
+    }
     size_t npx = (size_t)surf->w * (size_t)surf->h;
     float *rgba = (float *)malloc(npx * 4u * sizeof(float));
     if (!rgba) return;
     static const float transparente[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     bp_caja_poner(rgba, npx, surf->w, caja_px, transparente, num_threads);
-    bp_surface ts = {surf->w, surf->h, rgba, false, NULL, surf->muestras};
+    ts.rgba = rgba;
     bp_rast_stroke_path(path, gs->ctm, gs->line_width, gs->line_cap, gs->line_join, gs->miter_limit,
                         gs->dash_arr, gs->dash_len, gs->dash_phase, gs->dash_largo,
                         0.0f, 0.0f, 0.0f, 1.0f, BP_BM_NORMAL, NULL, &ts, num_threads);
-    bp_patron_mascara(doc, arena, rc, fc, resources, &g, base_ctm, rgba, caja_px, surf, num_threads, depth);
+    (void)bp_patron_mascara(doc, arena, rc, fc, resources, &g, base_ctm, rgba, NULL, caja_px, surf, num_threads, depth);
     free(rgba);
 }
 
@@ -5220,7 +5298,7 @@ static bp_mascara_imagen bp_pintar_imagen(bp_doc *doc, bp_arena *arena, bp_func_
         bp_surface isurf = {surf->w, surf->h, irgba, false, NULL, surf->muestras};
         bp_render_image_xobject_fill(doc, arena, xobj, ctm, 1.0f, BP_BM_NORMAL, &isurf, num_threads, gs->fill_rgb, NULL,
                                      caja, borde.dentro);
-        bp_patron_mascara(doc, arena, rc, fc, resources, gs, base_ctm, irgba, caja, surf, num_threads, depth);
+        (void)bp_patron_mascara(doc, arena, rc, fc, resources, gs, base_ctm, irgba, NULL, caja, surf, num_threads, depth);
         free(irgba);
     } else if (gs->clip_mask && !gs->smask_dict && surf->rgba && gs->fill_alpha > 1e-7f) {
         const bp_capa capa = {gs->clip_mask, gs->fill_alpha, gs->bm};
