@@ -798,7 +798,7 @@ static uint8_t *bp_form_cache_lookup(bp_doc *doc, int obj_num, int recursos, int
             bordes = con;
         }
         if (vale && (!vale->rgba || bordes)) {
-            const size_t n = (size_t)(vale->memo.n + vale->memo.nd + vale->memo.nu) * sizeof(int);
+            const size_t n = (size_t)(vale->memo.n + 2 * (vale->memo.nd + vale->memo.nu)) * sizeof(int);
             falta->memo = vale->memo;
             falta->memo.lista = (int *)malloc(n + 1u);
             if (falta->memo.lista) {
@@ -1082,8 +1082,9 @@ static uint8_t *bp_form_cache_insert(bp_doc *doc, int obj_num, int recursos, int
     e->huella = huella;
     e->fuera = fuera;
     e->pagina = en_todas ? 0u : bp_cupo.pagina;
+    memo.huella = huella;
     e->memo = memo;
-    if (memo.id) bp_memo_validar(memo.id, bp_memo_apunta(&memo) || memo.n > 0 || memo.nu > 0 || memo.lleno);
+    if (memo.id) bp_memo_validar(memo.id, huella, bp_memo_apunta(&memo) || memo.n > 0 || memo.nu > 0 || memo.lleno);
     e->rt_gasto = gasto;
     memcpy(e->bbox, bbox, 4 * sizeof(double));
     e->agotada = her->agotada;
@@ -1584,8 +1585,8 @@ static uint8_t *bp_form_guardar(bp_doc *doc, const bp_form_falta *f, bool repeti
     uint8_t *hay = f->id && her->guardar ? bp_form_cache_llenar(doc, f, cw, ch, t, her, &ficha) : NULL;
     *owns_out = !hay && (repetida || ficha);
     if (ficha && !repetida) {
-        for (int k = 0; k < f->memo.nd; k++) bp_memo_validar((unsigned)f->memo.lista[f->memo.n + k], true);
-        bp_memo_validar(f->id, bp_memo_apunta(&f->memo) || f->memo.n > 0 || f->memo.nu > 0 || f->memo.lleno);
+        bp_memo_validar_dentro(&f->memo);
+        bp_memo_validar(f->id, f->huella, bp_memo_apunta(&f->memo) || f->memo.n > 0 || f->memo.nu > 0 || f->memo.lleno);
     }
     if (hay || ficha || repetida) return hay ? hay : t;
     return bp_form_cache_insert(doc, obj_num, recursos, cw, ch, muestras, bbox, clave, n_clave, antes, t, sin_bordes, fuera, her, owns_out);

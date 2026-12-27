@@ -552,12 +552,13 @@ typedef struct bp_form_gasto {
 /* De qué formularios ya dibujados directos en la página dependió una textura, y cuáles apunta ella (kripta_formulario_memo.inc). */
 typedef struct bp_form_memo {
     unsigned id;     /* distinto en cada textura; 0: no depende de nada ni apunta nada */
+    unsigned huella; /* la de la textura (bp_form_huella): las versiones de la misma, cada una con su id, la comparten */
     int rep, tenia;  /* repeticiones que suma a las de la página, y cuántas había al empezar */
     int8_t tope;     /* se miró si la página llegaba a BP_FORM_REPETICIONES: 1, no llegaba; 2, ya las tenía; 3, llegó a la mitad; 0, no se miró */
     int lleno;       /* la lista de los que ya han salido (BP_FORM_DIRECTOS) se llenó: cuántos había al empezar, más uno; 0, no */
     int n, nd, nu;   /* los formularios, y las texturas que dependen de la página: las que pasan a valer con ella y las que ya valían */
     unsigned desde, hasta; /* si vale solo en una página, cuándo se dibujó (bp_memo_orden) */
-    int *lista;      /* de los formularios, número · 8 + (1: sin apuntar al empezar; 2: ya apuntado; 4: lo apunta); detrás, los id */
+    int *lista;      /* de los formularios, número · 8 + (1: sin apuntar al empezar; 2: ya apuntado; 4: lo apunta); detrás, los id, y las huellas en el mismo orden */
 } bp_form_memo;
 
 /* Lo que ha costado dibujar una textura con el estado heredado, sin lo de dentro (kripta_herencia_cuenta.inc). Los demás campos dicen cuál es,

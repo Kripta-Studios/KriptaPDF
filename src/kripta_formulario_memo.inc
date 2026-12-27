@@ -8,11 +8,12 @@ enum { BP_MEMO_NADA, BP_MEMO_VALE, BP_MEMO_LIBRE, BP_MEMO_YA, BP_MEMO_APUNTA, BP
 #define BP_MEMO_SUCESOS_MAX 65536 /* los que pasen de BP_MEMO_SUCESOS, en memoria aparte: 512 KB */
 #define BP_MEMO_REPETIR 4096 /* texturas que se rehacen por página; vaciando las cachés sin parar, unas 500 en los casos de la prueba */
 #define BP_MEMO_VALIDAS 512
-#define BP_MEMO_VALIDAS_MAX 16384 /* igual, con su tabla: 256 KB */
+#define BP_MEMO_VALIDAS_MAX 16384 /* igual, con su tabla: 352 KB */
 #define BP_MEMO_DENTRO 4096 /* las que se apuntan de una textura, si la página pasa de BP_MEMO_VALIDAS */
 typedef struct { int tipo, dato; } bp_memo_paso;
-typedef struct { unsigned id, orden; bool fuera, usa; } bp_memo_textura;
-/* Las que no caben en bp_memo.v: cabe, potencia de dos, y detrás su tabla, 2 · cabe sitios con el índice más uno por el id. */
+typedef struct { unsigned id, orden, huella; uint16_t sig; bool fuera, usa; } bp_memo_textura;
+/* Las que no caben en bp_memo.v: cabe, potencia de dos, y detrás sus tablas: 2 · cabe sitios con el índice más uno por el id, y cabe con el de
+ * la primera de cada huella; las demás, por sig. */
 typedef struct bp_memo_tabla { int cabe; bp_memo_textura v[]; } bp_memo_tabla;
 static _Thread_local struct {
     bp_memo_paso s[BP_MEMO_SUCESOS], *mas_s; /* mas_s, si no es NULL, en vez de s; caben_s */
@@ -88,21 +89,44 @@ static int bp_memo_valida(unsigned id) {
     return i >= 0 && !bp_memo_texturas()[i].fuera ? i : -1;
 }
 
+/* La primera de ese cubo de huellas. */
+static uint16_t *bp_memo_cubo(bp_memo_tabla *t, unsigned huella) {
+    return (uint16_t *)(void *)(t->v + t->cabe) + 2 * t->cabe + (huella * 2654435761u >> 16 & ((unsigned)t->cabe - 1u));
+}
+
+/* De una textura puede haber varias versiones, cada una con su id. La que se usaría en esta página es la que valió antes; -1, si no vale ninguna. */
+static int bp_memo_version(unsigned huella) {
+    const bp_memo_textura *const v = bp_memo_texturas();
+    int mejor = -1;
+    for (int i = bp_memo.mas_v ? (int)*bp_memo_cubo(bp_memo.mas_v, huella) - 1 : bp_memo.nv - 1; i >= 0; i = bp_memo.mas_v ? (int)v[i].sig - 1 : i - 1) {
+        if (v[i].huella == huella && !v[i].fuera && (mejor < 0 || (int)(v[i].orden - v[mejor].orden) < 0)) mejor = i;
+    }
+    return mejor;
+}
+
+/* Pone v[i] en las tablas. */
+static void bp_memo_colocar(bp_memo_tabla *t, int i) {
+    uint16_t *const cubo = bp_memo_cubo(t, t->v[i].huella);
+    *bp_memo_hueco(t, t->v[i].id) = (uint16_t)(i + 1);
+    t->v[i].sig = *cubo;
+    *cubo = (uint16_t)(i + 1);
+}
+
 static bool bp_memo_mas_texturas(void) {
     const int cabe = bp_memo.mas_v ? 2 * bp_memo.mas_v->cabe : 4 * BP_MEMO_VALIDAS;
     if (cabe > BP_MEMO_VALIDAS_MAX) return false;
-    bp_memo_tabla *t = (bp_memo_tabla *)calloc(1, sizeof(*t) + (size_t)cabe * (sizeof(t->v[0]) + 2u * sizeof(uint16_t)));
+    bp_memo_tabla *t = (bp_memo_tabla *)calloc(1, sizeof(*t) + (size_t)cabe * (sizeof(t->v[0]) + 3u * sizeof(uint16_t)));
     if (!t) return false;
     t->cabe = cabe;
     memcpy(t->v, bp_memo_texturas(), (size_t)bp_memo.nv * sizeof(t->v[0]));
-    for (int i = 0; i < bp_memo.nv; i++) *bp_memo_hueco(t, t->v[i].id) = (uint16_t)(i + 1);
+    for (int i = 0; i < bp_memo.nv; i++) bp_memo_colocar(t, i);
     free(bp_memo.mas_v);
     bp_memo.mas_v = t;
     return true;
 }
 
 /* apunta: ha apuntado algo, y volver a mirarla daría otra cosa. */
-static void bp_memo_validar(unsigned id, bool apunta) {
+static void bp_memo_validar(unsigned id, unsigned huella, bool apunta) {
     int i = bp_memo_donde(id);
     if (i >= 0 && !bp_memo_texturas()[i].fuera) return;
     if (i < 0) {
@@ -111,10 +135,18 @@ static void bp_memo_validar(unsigned id, bool apunta) {
             return;
         }
         i = bp_memo.nv++;
-        if (bp_memo.mas_v) *bp_memo_hueco(bp_memo.mas_v, id) = (uint16_t)bp_memo.nv;
+        bp_memo_texturas()[i] = (bp_memo_textura){.id = id, .huella = huella};
+        if (bp_memo.mas_v) bp_memo_colocar(bp_memo.mas_v, i);
     }
-    bp_memo_texturas()[i] = (bp_memo_textura){.id = id, .orden = bp_memo_orden()};
+    bp_memo_texturas()[i].orden = bp_memo_orden();
+    bp_memo_texturas()[i].fuera = false;
     bp_memo_suceso(apunta ? BP_MEMO_VALE : BP_MEMO_NADA, (int)id);
+}
+
+/* Las que lleva dentro la textura de m. */
+static void bp_memo_validar_dentro(const bp_form_memo *m) {
+    const int *const id = m->lista + m->n, *const huella = id + m->nd + m->nu;
+    for (int k = 0; k < m->nd; k++) bp_memo_validar((unsigned)id[k], (unsigned)huella[k], true);
 }
 
 /* Lo dibujado desde el orden desde no queda, o se va a dibujar otra vez: lo que valió entonces se mirará de nuevo. */
@@ -127,7 +159,7 @@ static void bp_memo_volver(unsigned desde) {
 static void bp_memo_recuperar(const bp_form_memo *m) {
     for (int i = 0; i < bp_memo.nv; i++) {
         const bp_memo_textura v = bp_memo_texturas()[i];
-        if (v.fuera && (int)(v.orden - m->desde) >= 0 && (int)(m->hasta - v.orden) > 0) bp_memo_validar(v.id, true);
+        if (v.fuera && (int)(v.orden - m->desde) >= 0 && (int)(m->hasta - v.orden) > 0) bp_memo_validar(v.id, v.huella, true);
     }
 }
 
@@ -216,12 +248,19 @@ static bool bp_memo_resumir(unsigned desde, int habia, bp_form_memo *m) {
     int *const muchas = bp_memo.nv > BP_MEMO_VALIDAS ? (int *)malloc(BP_MEMO_DENTRO * sizeof(int)) : NULL, *const dentro = muchas ? muchas : pocas;
     bool bien = bp_memo_leer(desde, habia, m, obj, dentro, muchas ? BP_MEMO_DENTRO : BP_MEMO_VALIDAS, usa);
     if (bien && m->n + m->nd + m->nu > 0) {
-        m->lista = (int *)malloc((size_t)(m->n + m->nd + m->nu) * sizeof(int));
+        m->lista = (int *)malloc((size_t)(m->n + 2 * (m->nd + m->nu)) * sizeof(int));
         bien = m->lista != NULL;
         if (bien) {
             memcpy(m->lista, obj, (size_t)m->n * sizeof(int));
             memcpy(m->lista + m->n, dentro, (size_t)m->nd * sizeof(int));
             memcpy(m->lista + m->n + m->nd, usa, (size_t)m->nu * sizeof(int));
+            int *const id = m->lista + m->n;
+            for (int k = 0; k < m->nd + m->nu; k++) {
+                const int i = bp_memo_donde((unsigned)id[k]);
+                bien = bien && i >= 0;
+                id[m->nd + m->nu + k] = i >= 0 ? (int)bp_memo_texturas()[i].huella : 0;
+            }
+            if (!bien) free(m->lista);
         }
     }
     free(muchas);
@@ -253,8 +292,9 @@ static bool bp_memo_cumple(const bp_form_memo *m) {
     if (m->id == 0) return true;
     if ((m->tope == 1 && bp_form_n_repetidos + m->rep >= BP_FORM_REPETICIONES) ||
         (m->tope == 2 && bp_form_n_repetidos < BP_FORM_REPETICIONES) || (m->tope == 3 && bp_form_n_repetidos != m->tenia)) return false;
-    for (int k = 0; k < m->nd + m->nu; k++) { /* las de dentro aún no han valido, y las de antes sí */
-        if ((bp_memo_valida((unsigned)m->lista[m->n + k]) >= 0) != (k >= m->nd)) return false;
+    for (int k = 0; k < m->nd + m->nu; k++) { /* las de dentro aún no han valido, en ninguna versión; de las de antes se usaría la misma */
+        const int *const id = &m->lista[m->n + k], v = bp_memo_version((unsigned)id[m->nd + m->nu]);
+        if (k < m->nd ? v >= 0 : v < 0 || bp_memo_texturas()[v].id != (unsigned)*id) return false;
     }
     if (m->lleno && bp_form_n_directos != m->lleno - 1) return false; /* se llenaría en otro */
     int nuevos = 0;
@@ -265,17 +305,16 @@ static bool bp_memo_cumple(const bp_form_memo *m) {
     return nuevos == 0 || m->lleno || bp_form_n_directos + nuevos < BP_FORM_DIRECTOS;
 }
 
-/* Se usa: si es la primera vez en la página, pasa lo mismo que al dibujarla. Si ya valía, no; y queda dicho cuál es: en otra página podría valer
- * otra versión, y se usaría aquella aunque esta también se cumpliera. */
+/* Se usa: si es la primera vez en la página, pasa lo mismo que al dibujarla. Si ya valía, no; y si ahora saldría de otra forma, queda dicho. */
 static void bp_memo_usar(const bp_form_memo *m) {
     if (m->id == 0) return;
     if (bp_memo_valida(m->id) >= 0) {
         bp_memo_suceso(BP_MEMO_USA, (int)m->id);
         return;
     }
-    for (int k = 0; k < m->nd; k++) bp_memo_validar((unsigned)m->lista[m->n + k], true);
+    bp_memo_validar_dentro(m);
     for (int k = 0; k < m->nu; k++) bp_memo_suceso(BP_MEMO_USA, m->lista[m->n + m->nd + k]);
-    bp_memo_validar(m->id, bp_memo_apunta(m) || m->n > 0 || m->nu > 0 || m->lleno);
+    bp_memo_validar(m->id, m->huella, bp_memo_apunta(m) || m->n > 0 || m->nu > 0 || m->lleno);
     if (m->tope) bp_memo_suceso(BP_MEMO_TOPE, 0);
     if (m->lleno) bp_memo_suceso(BP_MEMO_LLENO, 0);
     for (int k = 0; k < m->n; k++) {

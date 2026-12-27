@@ -378,6 +378,45 @@ static void cadena_expulsada(void) {
     pdf_liberar(&p);
 }
 
+/* /A lleva el largo /J, que con BP_FORM_REPETICIONES repeticiones de /L sale de una forma la primera vez en la página y de otra después, y /B lleva /A. En la primera página /J ya ha
+ * salido cuando se dibuja /B; en la segunda sale antes /A, y /B tiene que llevar esa misma, no la de la primera página. */
+static void dos_versiones(void) {
+    static const char *const paginas[] = {"q 1 0 0 1 200.3 5.6 cm /J Do Q q 1 0 0 1 10.3 20.6 cm /B Do Q",
+                                          "q 1 0 0 1 200.3 20.6 cm /A Do Q q 1 0 0 1 10.3 20.6 cm /B Do Q"};
+    static const char *const formas[] = {"0 .3 .6 rg 1.3 37.4 9.1 37.7 re f .5 w 0 53 m 13 162 l 0 274 l S",
+                                         ".6 .2 .1 rg 3 3 7 200 re f q .93 0 0 .93 14.37 3.61 cm /J Do Q",
+                                         ".8 .9 .7 rg 2 2 20 280 re f q 1 0 0 1 31.3 3.2 cm /A Do Q"};
+    enum { VECES = 300 };
+    static const int ancho[] = {13, 40, 88}, alto[] = {530, 290, 300};
+    static const char recursos[] = "/Resources << /XObject << /J 7 0 R /A 8 0 R /B 9 0 R /L 10 0 R >> >>";
+    pdf p = {0};
+    pdf_arbol(&p, 2, 3, 1);
+    for (int i = 0; i < 2; i++) pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 408 576] /Contents %d 0 R %s >>", 5 + i, recursos);
+    for (int i = 0; i < 2; i++) {
+        texto c = {0};
+        for (int k = 0; k < VECES; k++) poner(&c, "/L Do ");
+        poner(&c, "%s", paginas[i]);
+        pdf_contenido(&p, c.b);
+        free(c.b);
+    }
+    for (int i = 0; i < 3; i++)
+        pdf_flujo(&p, formas[i], strlen(formas[i]), "/Type /XObject /Subtype /Form /BBox [0 0 %d %d] %s", ancho[i], alto[i], recursos);
+    pdf_flujo(&p, "0 0 1 1 re f", 12, "/Type /XObject /Subtype /Form /BBox [0 0 7 1100]");
+    pdf_acabar(&p);
+    for (int hilos = 1; hilos <= 4; hilos *= 4) {
+        bp_doc *d = pdf_abrir(&p);
+        for (int i = 0; i < 4; i++) {
+            bp_doc *solo = pdf_abrir(&p);
+            dibujar(solo, i & 1, W, H, 1, una);
+            bp_close(solo);
+            dibujar(d, i & 1, W, H, hilos, otra);
+            iguales("una textura con dos versiones", hilos, i & 1 ? "la página en que sale antes la de dentro" : "la primera página");
+        }
+        bp_close(d);
+    }
+    pdf_liberar(&p);
+}
+
 /* /T lleva copias del largo /L, que van directas hasta BP_FORM_REPETICIONES en la página y después por su textura, y /O lleva /T. En la página 0 ya
  * se ha llegado: /T sale entera de texturas, y /O la usa. En la 1 se llega a la mitad de /T, y /O lleva esa otra versión, no la de la página 0. */
 static void otra_version(void) {
@@ -424,6 +463,7 @@ int main(void) {
     mas_de_los_que_caben();
     lista_llena();
     otra_version();
+    dos_versiones();
     muchas_texturas(400, false);
     muchas_texturas(900, true);
     expulsada();
