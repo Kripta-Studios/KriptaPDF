@@ -27,8 +27,8 @@ struct bp_ld_recorte {
     struct bp_ld_recorte *base;  /* el primero de los que comparten con él lote de C1, o él mismo */
     struct bp_ld_recorte *otro;  /* lista de los del lienzo, para liberarlos */
     bp_path ruta;
-    bp_pt pts[5];
-    bp_subpath sub;
+    bp_pt pts[10];
+    bp_subpath subs[2];
     bp_mat ctm;
     bool even_odd;
     bool con_c1;  /* K0 lo mete en el lote de C1 */
@@ -61,16 +61,26 @@ static void bp_ld_caja_cortar(int c[4], const int con[4]) {
     if (c[0] >= c[2] || c[1] >= c[3]) c[0] = c[1] = c[2] = c[3] = 0;
 }
 
+/* ¿Son dos trayectos iguales, punto por punto? Con la regla par-impar no encierran nada (ISO 32000-1, 8.5.3.3.3): lo que cruza uno lo
+ * cruza el otro. Muchos escaneos con OCR lo ponen antes del texto que no se ve (re re W* n). */
+static bool bp_ld_ruta_doble(const bp_path *path) {
+    if (path->sub_len != 2 || path->faltan_cajas || path->por_aplanar || path->resumida || path->pt_len > 10) return false;
+    const bp_subpath *s = path->subs;
+    const int n = BP_SUB_COUNT(&s[0]);
+    return s[0].start == 0 && s[1].start == n && BP_SUB_COUNT(&s[1]) == n && path->pt_len == 2 * n &&
+           memcmp(path->pts, path->pts + n, (size_t)n * sizeof(bp_pt)) == 0;
+}
+
 /* Las tres cajas del recorte con path, sin contar los de fuera; false si no es un rectángulo de ejes corriente. Una ruta vacía
  * (también la de un rectángulo que el intérprete descarta por caer fuera de la página) lo recorta todo. Los márgenes son para el
  * redondeo de las aristas, que van en float. Con una curva que en la ventana se queda en su cuerda tampoco: en la página no es un
  * rectángulo, y su borde lo hace kripta_recorte_suave.inc. */
-static bool bp_ld_recorte_cajas(const bp_path *path, bp_mat m, int w, int h, struct bp_ld_recorte *r) {
+static bool bp_ld_recorte_cajas(const bp_path *path, bp_mat m, bool even_odd, int w, int h, struct bp_ld_recorte *r) {
     memset(r->vivo, 0, sizeof(r->vivo));
     memset(r->firme, 0, sizeof(r->firme));
     memset(r->entero, 0, sizeof(r->entero));
     if (path->resumida && path->curva_fuera) return false; /* como bp_rs_de_ejes */
-    if (path->sub_len == 0) return true;
+    if (path->sub_len == 0 || (even_odd && bp_ld_ruta_doble(path))) return true;
     if (path->sub_len + path->faltan_cajas != 1 || path->por_aplanar || !((m.b == 0.0 && m.c == 0.0) || (m.a == 0.0 && m.d == 0.0))) return false;
     const bp_pt *p = &path->pts[path->subs[0].start];
     const int n = BP_SUB_COUNT(&path->subs[0]);
@@ -270,7 +280,7 @@ static bool bp_ld_recortar(bp_gstate *gs, const bp_path *path, bool even_odd, in
     const bool puede = !oculta && gs == &m->pila[*m->tope] && !gs->clip_mask && *m->tope + 1 < BP_MAX_GSTATE &&
                        !a70_tls && m->surf->muestras <= 1.0f && !bp_oc_activo(ld->doc) &&
                        (!gs->aplazado || gs->aplazado->largo < BP_LD_RECORTES_MAX);
-    const bool vale = puede && bp_ld_recorte_cajas(path, gs->ctm, w, h, &r);
+    const bool vale = puede && bp_ld_recorte_cajas(path, gs->ctm, even_odd, w, h, &r);
     bp_ld_recorte *f = gs->aplazado;
     bool cabe = vale;
     /* En el mismo lote C1 corta por áreas, no con la máscara: es lo mismo solo si los bordes no comparten píxeles. */
@@ -293,13 +303,13 @@ static bool bp_ld_recortar(bp_gstate *gs, const bp_path *path, bool even_odd, in
     n->ruta = *path;
     n->ruta.curvas = NULL;
     n->ruta.pts = n->pts;
-    n->ruta.subs = &n->sub;
-    n->ruta.pt_cap = 5;
-    n->ruta.sub_cap = 1;
+    n->ruta.subs = n->subs;
+    n->ruta.pt_cap = 10;
+    n->ruta.sub_cap = 2;
     n->ruta.pts_mmap_bytes = 0;
     if (path->sub_len > 0) {
         memcpy(n->pts, path->pts, (size_t)path->pt_len * sizeof(bp_pt));
-        n->sub = path->subs[0];
+        memcpy(n->subs, path->subs, (size_t)path->sub_len * sizeof(bp_subpath));
     } else {
         n->ruta.pt_len = 0;
     }
