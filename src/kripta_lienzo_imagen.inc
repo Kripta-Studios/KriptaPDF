@@ -10,6 +10,7 @@
  * lienzo. */
 
 static inline void *bp_fj_virtual(void *t, int y0, int cw, size_t bpp); /* kripta_formulario_franjas.inc */
+static void bp_ib_caja(bp_mat m, int w, int h, int caja[4]);            /* kripta_imagen_borde.inc */
 
 /* ¿Tapa toda la superficie surf una imagen con la matriz m, y le sobra? Entonces no se ve ningún borde suyo, ni aunque bp_ib_empezar
  * mueva sus lados. */
@@ -158,12 +159,8 @@ static bool bp_ld_imagen(bp_doc *doc, bp_arena *arena, bp_func_cache *fc, const 
     bp_bg1_lienzo *ld = bp_bg1_activo(surf, depth);
     if (!ld) return false;
     if (bp_ld_meter_imagen(ld, doc, arena, fc, resources, gs, xobj, surf, num_threads, mascara)) return true;
-    bp_path cuadro;
-    bp_path_init(&cuadro);
-    bp_path_rect(&cuadro, 0.0, 0.0, 1.0, 1.0);
     int caja[4];
-    bp_caja_ruta(&cuadro, gs->ctm, surf->w, surf->h, caja);
-    bp_path_free(&cuadro);
+    bp_ib_caja(gs->ctm, surf->w, surf->h, caja);
     bp_ld_mano mano;
     /* con una grande en la lista se vacía entera, que la suelta: no hay que tener las dos a la vez */
     if (!ld->pagina->con_grande && bp_ld_mano_empezar(&mano, gs, surf, depth, caja)) {

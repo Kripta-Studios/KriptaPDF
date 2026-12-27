@@ -270,6 +270,41 @@ static double bp_ib_ajuste(bp_mat m, double x, double y, double dx, double dy, d
     return fabs(dx) >= fabs(dy) ? (round(py + 0.5 * dy) - (py + 0.5 * dy)) / oy : (round(px + 0.5 * dx) - (px + 0.5 * dx)) / ox;
 }
 
+/* En u y v, entre dónde y dónde va una imagen con la matriz m, de área no nula: de 0 a 1, con sus lados rectos ajustados a la rejilla. */
+static void bp_ib_ajustar(bp_mat m, double u[2], double v[2]) {
+    u[0] = v[0] = 0.0;
+    u[1] = v[1] = 1.0;
+    if (bp_ib_recto(m.a, m.b)) {
+        const double q[2] = {bp_ib_ajuste(m, 0.0, 0.0, m.a, m.b, m.c, m.d), 1.0 + bp_ib_ajuste(m, 0.0, 1.0, m.a, m.b, m.c, m.d)};
+        if (q[1] > q[0] + 1e-6) memcpy(v, q, sizeof(q)); /* si no, es tan fina que por centros no se vería */
+    }
+    if (bp_ib_recto(m.c, m.d)) {
+        const double q[2] = {bp_ib_ajuste(m, 0.0, 0.0, m.c, m.d, m.a, m.b), 1.0 + bp_ib_ajuste(m, 1.0, 0.0, m.c, m.d, m.a, m.b)};
+        if (q[1] > q[0] + 1e-6) memcpy(u, q, sizeof(q));
+    }
+}
+
+/* En caja, los píxeles de una superficie de w x h en los que puede pintar una imagen con la matriz m. En una sesgada no basta la caja de su
+ * cuadrado: con sus lados rectos ajustados, los otros dos siguen en su recta, y si está casi aplastada llegan mucho más lejos. Por un lado
+ * que lleva su recorte se ve hasta él, que puede estar a BP_IB_JUNTOS. */
+static void bp_ib_caja(bp_mat m, int w, int h, int caja[4]) {
+    const double area = fabs(m.a * m.d - m.b * m.c);
+    double u[2] = {0.0, 1.0}, v[2] = {0.0, 1.0};
+    if (bp_ib_oblicua(m) && area > 1e-9) {
+        const double mu = BP_IB_JUNTOS * hypot(m.c, m.d) / area, mv = BP_IB_JUNTOS * hypot(m.a, m.b) / area;
+        bp_ib_ajustar(m, u, v);
+        u[0] = fmin(u[0], 0.0) - mu;
+        v[0] = fmin(v[0], 0.0) - mv;
+        u[1] = fmax(u[1], 1.0) + mu;
+        v[1] = fmax(v[1], 1.0) + mv;
+    }
+    bp_path cuadro;
+    bp_path_init(&cuadro);
+    bp_path_rect(&cuadro, u[0], v[0], u[1] - u[0], v[1] - v[0]);
+    bp_caja_ruta(&cuadro, m, w, h, caja);
+    bp_path_free(&cuadro);
+}
+
 /* Prepara el borde de la imagen xobj, que gs va a pintar en surf. false: por centros. Si da true, tras pintarla, bp_rs_patron_acabar. */
 static bool bp_ib_empezar(bp_doc *doc, bp_arena *arena, const bp_gstate *gs, const bp_val *xobj, bp_surface *surf, bp_ib_borde *b) {
     bp_rs_marco *m = bp_rs_tls;
@@ -292,15 +327,8 @@ static bool bp_ib_empezar(bp_doc *doc, bp_arena *arena, const bp_gstate *gs, con
     /* Los lados v = 0 y v = 1 son el 0 y el 2; los u = 0 y u = 1, el 3 y el 1. Si dos recortes piden lo contrario, manda el que la
      * deja al otro lado. */
     const double mu = lado_v / area, mv = lado_u / area; /* un píxel */
-    double u[2] = {0.0, 1.0}, v[2] = {0.0, 1.0};
-    if (u_recta) {
-        const double q[2] = {bp_ib_ajuste(t, 0.0, 0.0, t.a, t.b, t.c, t.d), 1.0 + bp_ib_ajuste(t, 0.0, 1.0, t.a, t.b, t.c, t.d)};
-        if (q[1] > q[0] + 1e-6) memcpy(v, q, sizeof(v)); /* si no, es tan fina que por centros no se vería */
-    }
-    if (v_recta) {
-        const double q[2] = {bp_ib_ajuste(t, 0.0, 0.0, t.c, t.d, t.a, t.b), 1.0 + bp_ib_ajuste(t, 1.0, 0.0, t.c, t.d, t.a, t.b)};
-        if (q[1] > q[0] + 1e-6) memcpy(u, q, sizeof(u));
-    }
+    double u[2], v[2];
+    bp_ib_ajustar(t, u, v);
     const unsigned comunes = l.fuera | l.dentro;
     if (comunes & 8u) u[0] = l.dentro & 8u ? l.encoge[3] * mu : -l.alarga[3] * mu;
     if (comunes & 2u) u[1] = 1.0 + (l.dentro & 2u ? -l.encoge[1] : l.alarga[1]) * mu;
