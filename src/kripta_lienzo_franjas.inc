@@ -738,6 +738,8 @@ typedef struct bp_ld_caja {
 typedef struct bp_ld_cajas_ya {
     bp_ld_caja *v;
     int n, orden, x0[BP_LD_CAJAS], x1[BP_LD_CAJAS], y0[BP_LD_CAJAS], y1[BP_LD_CAJAS]; /* las de v, por columnas, para mirarlas deprisa */
+    int vistas;             /* operaciones que ya han dado su caja */
+    bool dentro, sin_solas; /* se ha entrado en algún formulario; se ha dejado porque no compensa */
 } bp_ld_cajas_ya;
 
 /* Añade j a s, junto con las que pisa. false: no cabe. */
@@ -776,6 +778,16 @@ static bool bp_ld_caja_mas(bp_ld_cajas_ya *s, bp_ld_caja j) {
     return true;
 }
 
+/* ¿Se deja de mirar la franja? Cada BP_LD_CAJAS operaciones, si no queda ningún relleno solo en su caja: donde hay tanto encima no suele salir
+ * otro, y en un plano de miles de trazos mirarlos todos costaba más que lo que ahorra. */
+static bool bp_ld_cajas_deja(bp_ld_cajas_ya *s) {
+    if (++s->vistas % BP_LD_CAJAS != 0) return false;
+    for (int i = 0; i < s->n; i++) {
+        if (s->v[i].solo) return false;
+    }
+    return s->sin_solas = true;
+}
+
 /* Las cajas de las operaciones de ld desde la k0 en las filas [Y0, Y1) de la página, de w columnas. g: el formulario del que es ld, o NULL.
  * abrir: entrar en los de ld que se componen sin cambiar nada. */
 static bool bp_ld_cajas_de(bp_ld_cajas_ya *s, const bp_bg1_lienzo *ld, int k0, const bp_bg1_item *g, bool abrir, int w, int Y0, int Y1) {
@@ -795,6 +807,7 @@ static bool bp_ld_cajas_de(bp_ld_cajas_ya *s, const bp_bg1_lienzo *ld, int k0, c
             const int cy0 = Y0 > gy ? Y0 - gy : 0, cy1 = Y1 - gy < h->surf->h ? Y1 - gy : h->surf->h;
             if (!g && abrir && it->a == 1.0f && it->bm == BP_BM_NORMAL && !it->u.grupo.lum && !it->u.grupo.clip && !it->rec && gx >= 0 && gy >= 0 &&
                 gx + h->surf->w <= w && !h->surf->premul && !h->papel && bp_ld_cubierta(h, cy0, cy1) < 0 && !bp_ld_hay_hechas(h, cy0, cy1)) {
+                s->dentro = true;
                 if (!bp_ld_cajas_de(s, h, 0, it, false, w, Y0, Y1)) return false;
                 continue;
             }
@@ -809,17 +822,21 @@ static bool bp_ld_cajas_de(bp_ld_cajas_ya *s, const bp_bg1_lienzo *ld, int k0, c
                               !(g && ld->recortado && !bp_ld_recorte_dentro(&ld->recorte, x0, x1, y0, y1));
             if (!bp_ld_caja_mas(s, (bp_ld_caja){{x0 + dx, y0 + dy, x1 + dx, y1 + dy}, solo ? it : NULL, g, g ? s->orden++ : k})) return false;
         }
+        if (bp_ld_cajas_deja(s)) return false;
     }
     return true;
 }
 
 static int bp_ld_cajas(const bp_bg1_lienzo *ld, int k0, int w, int Y0, int Y1, bp_ld_caja v[BP_LD_CAJAS]) {
     bp_ld_cajas_ya s;
+    s.dentro = s.sin_solas = false;
     for (int abrir = 1; abrir >= 0; abrir--) { /* si no caben las de dentro de los formularios, cada uno en la suya */
+        s.vistas = 0;
         s.v = v;
         s.n = 0;
         s.orden = ld->n;
         if (bp_ld_cajas_de(&s, ld, k0, NULL, abrir, w, Y0, Y1)) return s.n;
+        if (s.sin_solas || !s.dentro) break;
     }
     return -1;
 }
