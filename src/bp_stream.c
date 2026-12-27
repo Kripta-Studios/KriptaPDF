@@ -1351,6 +1351,7 @@ typedef struct bp_image_info {
     const bp_ps_func *lut_tinta;
     float lut[256 * 4];
     const bp_capa *capa; /* si va con recorte (bp_render_image_xobject_capa) */
+    const void *jpeg;    /* los planos del JPEG que se lee por filas (stbi_kripta_planos), o NULL; con ellos no hay imagen entera */
 } bp_image_info;
 
 static void bp_cmyk_to_rgb(float c, float m, float y, float k, float *r, float *g, float *b) {
@@ -5268,7 +5269,7 @@ static bool bp_load_image_mask(bp_doc *doc, bp_arena *arena, const bp_val *mask_
     mi.cal.hay = false; /* una máscara no lleva color */
     bool use_stencil = stencil && mi.is_mask;
     bp_muestras m;
-    if (!bp_muestras_de(doc, arena, mask_stm, &mi, true, false, hilos, &m)) return false;
+    if (!bp_muestras_de(doc, arena, mask_stm, &mi, true, false, hilos, false, &m)) return false;
     if (mi.is_dct) {
         mi.img_w = m.w;
         mi.img_h = m.h;
@@ -5976,9 +5977,16 @@ static inline int bp_caja_canales(const bp_image_info *info) { return info->cs_t
 
 /* Lo que usa cada tarea: una fila de celdas, las sumas de las filas enteras de la imagen (enteras, en 16 bits) y de las partidas (por
  * su peso), y la fila en RGB si no lo está. Con lo que sobra al final para leer de cuatro en cuatro. */
+/* Las filas de un JPEG que se lee por filas (info->jpeg) se convierten de BP_CAJA_LOTE en BP_CAJA_LOTE, en el sitio de la tarea. */
+#define BP_CAJA_LOTE 16
+static size_t bp_caja_sitio_jpeg(const bp_image_info *info) {
+    if (!info->jpeg) return 0;
+    return (size_t)BP_CAJA_LOTE * (size_t)info->img_w * 3u + 8u + stbi_kripta_sitio((const stbi_kripta_planos *)info->jpeg);
+}
+
 static size_t bp_caja_sitio(const bp_image_info *info, int m, int dst_w) {
     const size_t n = ((size_t)m * (size_t)bp_caja_canales(info) + 19u) & ~(size_t)15u;
-    return (size_t)dst_w * 4u * sizeof(uint64_t) + n * (sizeof(uint32_t) + sizeof(uint16_t) + 1u);
+    return (size_t)dst_w * 4u * sizeof(uint64_t) + n * (sizeof(uint32_t) + sizeof(uint16_t) + 1u) + bp_caja_sitio_jpeg(info);
 }
 
 /* La media de cada celda es una suma de enteros: da lo mismo sumar antes las filas, que va de muchas en muchas muestras, y repartir
@@ -6049,6 +6057,11 @@ static void *bp_caja_obrero(void *arg) {
     memset(sumas, 0, n * (sizeof(uint32_t) + sizeof(uint16_t)));
     int cur = -1;
     uint32_t peso = 0; /* de lo sumado en cur */
+    /* Del JPEG que se lee por filas no hay más que los planos: las filas [ja, jb) se convierten aquí según se van sumando. Son los
+     * bytes que tendría la imagen entera, y la suma es de enteros: sale lo mismo. */
+    const stbi_kripta_planos *jpeg = (const stbi_kripta_planos *)t->info->jpeg;
+    uint8_t *lote = rgb + n, *jsitio = lote + (size_t)BP_CAJA_LOTE * t->row_bytes + 8u;
+    int64_t ja = 0, jb = 0;
     for (int64_t r = t->r0; r < t->r1; r++) {
         const int nd = t->dy[3 * r], *dy = t->dy + 3 * r + 1;
         const uint8_t *fila = NULL;
@@ -6061,6 +6074,14 @@ static void *bp_caja_obrero(void *arg) {
                 }
                 cur = dy[k];
                 peso = 0;
+            }
+            if (!fila && jpeg) {
+                if (r >= jb) {
+                    ja = r;
+                    jb = r + BP_CAJA_LOTE < t->r1 ? r + BP_CAJA_LOTE : t->r1;
+                    stbi_kripta_filas(jpeg, (int)ja, (int)jb, lote, jsitio);
+                }
+                fila = bp_caja_fila_rgb(t, lote + (size_t)(r - ja) * t->row_bytes, rgb, cmyk);
             }
             if (!fila) fila = bp_caja_fila_rgb(t, t->pixels + (size_t)r * t->row_bytes, rgb, cmyk);
             const uint32_t p = t->peso[2 * r + k];
@@ -6166,6 +6187,9 @@ static inline bool bp_caja_medida_vale(const bp_image_info *info, bp_mat ctm) {
     return BP_CTM_ALINEADA(ctm) && fabs(ctm.a) <= (double)info->img_w && fabs(ctm.d) <= (double)info->img_h &&
            bp_caja_paso_vale(info->img_w, info->img_h, ctm);
 }
+/* Desde cuántas muestras se lee por filas un JPEG que va a la caja: por debajo, entero son 12 MiB, y puede venir ya descodificado
+ * por otro hilo (kripta_imagen_adelantada.inc) o guardado. */
+#define BP_FILAS_MIN ((int64_t)4 << 20)
 static bool bp_imagen_caja_vale(const bp_image_info *info, size_t pixels_len, size_t row_bytes) {
     if (info->bpc != 8 || info->is_mask || info->transformacion || info->tinta || info->cal.hay) return false;
     if ((uint64_t)info->img_w * (uint64_t)info->img_h < BP_CAJA_MIN_MUESTRAS) return false;
@@ -6947,8 +6971,17 @@ static int bp_pintar_imagen(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
     __attribute__((cleanup(bp_jbig2_dejar))) bp_jbig2_previa previa = {0};
     if (has_smask && num_threads > 1 && (info.is_jpx || info.is_dct)) bp_jbig2_adelantar(doc, arena, smask_val, &previa);
     const int hilos = previa.dict && num_threads > 2 ? num_threads - 1 : num_threads; /* para la imagen */
+    /* El JPEG grande en gris o RGB, sin máscara, tinta ni Cal, reducido y con los ejes de la página es de bp_imagen_caja, que suma sus
+     * filas una a una: se le dan los planos y va pidiendo las filas (bp_caja_obrero), y la imagen entera, que son tres bytes por
+     * muestra, no llega a existir. Si al final no va por la caja, se convierte entera más abajo y sigue como siempre. */
+    const bool por_filas = info.is_dct && !has_smask && !has_colorkey && !info.is_mask && !info.transformacion && !info.cal.hay &&
+                           info.is_default_decode && (info.cs_type == BP_CS_RGB || info.cs_type == BP_CS_GRAY) &&
+                           info.comps == (info.cs_type == BP_CS_RGB ? 3 : 1) && info.img_w * info.img_h >= BP_FILAS_MIN &&
+                           bp_caja_medida_vale(&info, ctm) &&
+                           bp_reducida((double)info.img_w / fabs(ctm.a), (double)info.img_h / fabs(ctm.d));
     bp_muestras m;
-    if (!bp_muestras_de(doc, arena, img_stm, &info, false, has_colorkey, hilos, &m)) return -1;
+    if (!bp_muestras_de(doc, arena, img_stm, &info, false, has_colorkey, hilos, por_filas, &m)) return -1;
+    info.jpeg = m.jpeg;
     uint8_t *pixels = m.px;
     size_t pixels_len = m.n;
 
@@ -7119,6 +7152,18 @@ static int bp_pintar_imagen(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
         if (bp_img_captura) return bp_imagen_apartar(true, &info, &m, pixels_len, NULL);
         bp_muestras_soltar(&m);
         return 0;
+    }
+    if (m.jpeg) { /* no ha ido por la caja: la imagen entera, como si se hubiera leído así */
+        uint8_t *todo = (uint8_t *)malloc(pixels_len + 8u);
+        if (!todo || !stbi_kripta_todo((const stbi_kripta_planos *)m.jpeg, todo)) {
+            free(todo);
+            bp_muestras_soltar(&m);
+            return -1;
+        }
+        stbi_kripta_cerrar((stbi_kripta_planos *)m.jpeg);
+        m.jpeg = NULL;
+        info.jpeg = NULL;
+        m.px = pixels = todo;
     }
     bp_lut_muestras(&info, NULL, bp_imagen_conversiones(doc, &info, dst_w, dst_h, step_x, step_y, lecturas));
 

@@ -4366,19 +4366,18 @@ typedef struct
    stbi__jpeg *z;
    stbi_uc *output, *lineas; // for each band, decode_n upsampled rows and one of the output, in pieces of img_x + 3 bytes
    int n, decode_n, is_rgb, bandas;
+   unsigned int desde; // the row of the image that output starts at
    resample_row_func resample[4];
 } stbi__conversion;
 
-static void stbi__convertir(void *ctx, int banda)
+// KriptaPDF: the rows [j0, j1) of the output; row j goes to v->output + n * img_x * (j - v->desde).
+static void stbi__convertir_filas(const stbi__conversion *v, stbi_uc *lineas, const unsigned int j0, const unsigned int j1)
 {
-   const stbi__conversion *v = (const stbi__conversion *) ctx;
    stbi__jpeg *z = v->z;
    const int n = v->n, decode_n = v->decode_n, is_rgb = v->is_rgb;
    stbi_uc *output = v->output;
-   stbi_uc *lineas = v->lineas + (size_t) banda * (decode_n + n) * (z->s->img_x + 3);
    stbi_uc *aparte = lineas + (size_t) decode_n * (z->s->img_x + 3);
-   const unsigned int j0 = (unsigned int) ((stbi__uint64) z->s->img_y * banda / v->bandas);
-   const unsigned int j1 = (unsigned int) ((stbi__uint64) z->s->img_y * (banda + 1) / v->bandas);
+   const unsigned int desde = v->desde;
    int k;
    unsigned int i,j;
    stbi_uc *coutput[4] = { NULL, NULL, NULL, NULL };
@@ -4403,7 +4402,7 @@ static void stbi__convertir(void *ctx, int banda)
    for (j=j0; j < j1; ++j) {
       // the last pixel of a row may spill one byte, which here belongs to another band
       const int ultima = j + 1 == j1 && j1 < z->s->img_y;
-      stbi_uc *out = ultima ? aparte : output + n * z->s->img_x * j;
+      stbi_uc *out = ultima ? aparte : output + n * z->s->img_x * (j - desde);
       for (k=0; k < decode_n; ++k) {
          stbi__resample *r = &res_comp[k];
          int y_bot = r->ystep >= (r->vs >> 1);
@@ -4523,8 +4522,17 @@ static void stbi__convertir(void *ctx, int banda)
                for (i=0; i < z->s->img_x; ++i) { *out++ = y[i]; *out++ = 255; }
          }
       }
-      if (ultima) memcpy(output + n * z->s->img_x * j, aparte, (size_t) n * z->s->img_x);
+      if (ultima) memcpy(output + n * z->s->img_x * (j - desde), aparte, (size_t) n * z->s->img_x);
    }
+}
+
+static void stbi__convertir(void *ctx, int banda)
+{
+   const stbi__conversion *v = (const stbi__conversion *) ctx;
+   stbi__jpeg *z = v->z;
+   stbi__convertir_filas(v, v->lineas + (size_t) banda * (v->decode_n + v->n) * (z->s->img_x + 3),
+                         (unsigned int) ((stbi__uint64) z->s->img_y * banda / v->bandas),
+                         (unsigned int) ((stbi__uint64) z->s->img_y * (banda + 1) / v->bandas));
 }
 
 static stbi_uc *load_jpeg_image(stbi__jpeg *z, int *out_x, int *out_y, int *comp, int req_comp)
@@ -4568,6 +4576,7 @@ static stbi_uc *load_jpeg_image(stbi__jpeg *z, int *out_x, int *out_y, int *comp
       v.decode_n = decode_n;
       v.is_rgb = is_rgb;
       v.bandas = 1;
+      v.desde = 0;
 #ifdef STBI__REPARTIR
       if (z->hilos > 1 && (stbi__uint64) z->s->img_x * z->s->img_y >= 1 << 17) {
          v.bandas = 2 * z->hilos;
@@ -4620,6 +4629,131 @@ static void *stbi__jpeg_load(stbi__context *s, int *x, int *y, int *comp, int re
    result = load_jpeg_image(j, x,y,comp,req_comp);
    STBI_FREE(j);
    return result;
+}
+
+// KriptaPDF: a JPEG decoded down to its planes and no further. Whoever reduces the image asks for the rows of the output as it
+// needs them (stbi_kripta_filas), so the whole output never exists. The bytes are those of load_jpeg_image: it is the same loop
+// (stbi__convertir_filas), which already starts at any row for the bands of the threads.
+typedef struct
+{
+   stbi__context s;
+   stbi__jpeg *z;
+   stbi__conversion v;
+   int w, h, ch;
+} stbi_kripta_planos;
+
+static void stbi_kripta_cerrar(stbi_kripta_planos *p)
+{
+   if (!p) return;
+   if (p->z) { stbi__cleanup_jpeg(p->z); STBI_FREE(p->z); }
+   STBI_FREE(p);
+}
+
+// Would stbi_load_from_memory read it as a JPEG? None of the formats it tries before starts like one.
+static int stbi_kripta_es_jpeg(const stbi_uc *buffer, int len)
+{
+   stbi__context s;
+   stbi__start_mem(&s, buffer, len);
+   return len > 1 && buffer[0] == 0xFF && stbi__jpeg_test(&s);
+}
+
+// The planes of the JPEG in buffer, for an output of req_comp components, or NULL where stbi_load_from_memory gives NULL.
+// buffer is not needed afterwards.
+static stbi_kripta_planos *stbi_kripta_abrir(const stbi_uc *buffer, int len, int req_comp, int hilos)
+{
+   stbi_kripta_planos *p;
+   stbi__jpeg *z;
+   int k, x, y, c;
+   // load_jpeg_image decodes it and then gives NULL if the output does not fit in an int. The header already tells.
+   if (req_comp < 1 || req_comp > 4 || !stbi_info_from_memory(buffer, len, &x, &y, &c) || !stbi__mad3sizes_valid(req_comp, x, y, 1)) return NULL;
+   p = (stbi_kripta_planos *) stbi__malloc(sizeof(*p));
+   if (!p) return NULL;
+   memset(p, 0, sizeof(*p));
+   stbi__start_mem(&p->s, buffer, len);
+   p->z = z = (stbi__jpeg *) stbi__malloc(sizeof(stbi__jpeg));
+   if (!z) { STBI_FREE(p); return NULL; }
+   memset(z, 0, sizeof(stbi__jpeg));
+   z->s = &p->s;
+   stbi__setup_jpeg(z);
+#ifdef STBI__REPARTIR
+   z->hilos = hilos;
+#else
+   STBI_NOTUSED(hilos);
+#endif
+   z->s->img_n = 0; // make stbi__cleanup_jpeg safe
+   if (!stbi__decode_jpeg_image(z)) { stbi_kripta_cerrar(p); return NULL; }
+   // the coefficients of a progressive JPEG are in the planes already, and these are kept for as long as the image is drawn
+   for (k=0; k < 4; ++k) {
+      if (z->img_comp[k].raw_coeff) {
+         STBI_FREE(z->img_comp[k].raw_coeff);
+         z->img_comp[k].raw_coeff = 0;
+         z->img_comp[k].coeff = 0;
+      }
+   }
+   // from here on, as load_jpeg_image
+   if (stbi__color_transform_pdf >= 0 && z->app14_color_transform < 0) {
+      z->app14_color_transform = stbi__color_transform_pdf == 0 ? 0 : z->s->img_n == 4 ? 2 : 1;
+      if (stbi__color_transform_pdf == 0) z->jfif = 0;
+   }
+   p->v.z = z;
+   p->v.n = req_comp;
+   p->v.is_rgb = z->s->img_n == 3 && (z->rgb == 3 || (z->app14_color_transform == 0 && !z->jfif));
+   p->v.decode_n = (z->s->img_n == 3 && req_comp < 3 && !p->v.is_rgb) ? 1 : z->s->img_n;
+   p->v.bandas = 1;
+   if (p->v.decode_n <= 0) { stbi_kripta_cerrar(p); return NULL; }
+   for (k=0; k < p->v.decode_n; ++k) {
+      const int hs = z->img_h_max / z->img_comp[k].h, vs = z->img_v_max / z->img_comp[k].v;
+      if      (hs == 1 && vs == 1) p->v.resample[k] = resample_row_1;
+      else if (hs == 1 && vs == 2) p->v.resample[k] = stbi__resample_row_v_2;
+      else if (hs == 2 && vs == 1) p->v.resample[k] = stbi__resample_row_h_2;
+      else if (hs == 2 && vs == 2) p->v.resample[k] = z->resample_row_hv_2_kernel;
+      else                         p->v.resample[k] = stbi__resample_row_generic;
+   }
+   p->w = (int) z->s->img_x;
+   p->h = (int) z->s->img_y;
+   p->ch = (z->s->img_n == 4 && req_comp == 4) ? 4 : z->s->img_n >= 3 ? 3 : z->s->img_n;
+   return p;
+}
+
+// Bytes of work space stbi_kripta_filas needs: the upsampled rows and one of the output.
+static size_t stbi_kripta_sitio(const stbi_kripta_planos *p)
+{
+   return (size_t) (p->v.decode_n + p->v.n) * ((size_t) p->w + 3);
+}
+
+// The rows [j0, j1) into out, which holds n * w * (j1 - j0) bytes and four more; sitio: stbi_kripta_sitio bytes. The planes are
+// only read: several threads may ask at once, each with its own out and sitio.
+static void stbi_kripta_filas(const stbi_kripta_planos *p, int j0, int j1, stbi_uc *out, stbi_uc *sitio)
+{
+   stbi__conversion v = p->v;
+   v.output = out;
+   v.desde = (unsigned int) j0;
+   stbi__convertir_filas(&v, sitio, (unsigned int) j0, (unsigned int) j1);
+}
+
+// All the rows into out, which holds n * w * h bytes and four more, in bands and with the threads given to stbi_kripta_abrir, as
+// load_jpeg_image. 0 if there is no memory, and then out is untouched.
+static int stbi_kripta_todo(const stbi_kripta_planos *p, stbi_uc *out)
+{
+   stbi__conversion v = p->v;
+   stbi__jpeg *z = p->z;
+   v.output = out;
+   v.desde = 0;
+#ifdef STBI__REPARTIR
+   if (z->hilos > 1 && (stbi__uint64) z->s->img_x * z->s->img_y >= 1 << 17) {
+      v.bandas = 2 * z->hilos;
+      if (v.bandas > (int) (z->s->img_y / 16) + 1) v.bandas = (int) (z->s->img_y / 16) + 1;
+   }
+#endif
+   v.lineas = (stbi_uc *) stbi__malloc_mad3(v.bandas, v.decode_n + v.n, z->s->img_x + 3, 0);
+   if (!v.lineas) return 0;
+#ifdef STBI__REPARTIR
+   if (v.bandas > 1) STBI__REPARTIR(stbi__convertir, &v, v.bandas, z->hilos);
+   else
+#endif
+   stbi__convertir(&v, 0);
+   STBI_FREE(v.lineas);
+   return 1;
 }
 
 static int stbi__jpeg_test(stbi__context *s)

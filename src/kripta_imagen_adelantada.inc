@@ -110,10 +110,10 @@ static bool bp_adl_hacer(bp_doc *doc, bp_adl_uno *u, bp_img_guardada *k) {
         vale = u->m.px && u->m.n <= INT32_MAX && stbi_info_from_memory(u->m.px, (int)u->m.n, &w, &h, &info.comps) && w > 0 && h > 0 &&
                (uint64_t)w * (uint64_t)h * (u->k.mascara ? 1u : 4u) <= u->mide;
         if (u->k.comps == 4) info.comps = 4;
-        if (vale) vale = bp_muestras_jpeg(doc, &arena, stm, &info, u->k.mascara, false, 1, &u->m);
+        if (vale) vale = bp_muestras_jpeg(doc, &arena, stm, &info, u->k.mascara, false, 1, false, &u->m);
         else free(u->m.px);
     } else {
-        vale = vale && bp_muestras_leer(doc, &arena, stm, &info, u->k.mascara, false, 1, &u->m);
+        vale = vale && bp_muestras_leer(doc, &arena, stm, &info, u->k.mascara, false, 1, false, &u->m);
     }
     if (!bp_leer_todo() && vale) {
         free(u->m.px);
