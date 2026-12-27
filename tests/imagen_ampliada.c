@@ -68,15 +68,19 @@ static void pintar(bool tiras, const char *matriz, uint8_t *px) {
 static int lado = LADO;   /* píxeles de lado de la página de gris() */
 static double llega = 1; /* la parte del flujo que no se ha perdido */
 static double alfa = 1;
+static bool png = false; /* cada fila, menos la de antes (predictor Up) */
 
 /* Una imagen de w x h grises (muestra), con esa matriz y en `veces` tiras verticales que cubren la página. Los segundos de CPU de
  * dibujarla. */
 static double gris(int w, int h, uint8_t (*muestra)(int, int), bool comprimida, const char *matriz, int veces, int hilos, uint8_t *px) {
-    const size_t n = (size_t)w * (size_t)h;
+    const size_t fila = (size_t)w + (png ? 1u : 0u), n = fila * (size_t)h;
     uint8_t *llano = (uint8_t *)malloc(n);
     if (!llano) exit(2);
-    for (int y = 0; y < h; y++)
-        for (int x = 0; x < w; x++) llano[(size_t)y * (size_t)w + (size_t)x] = muestra(x, y);
+    for (int y = 0; y < h; y++) {
+        uint8_t *f = llano + (size_t)y * fila;
+        if (png) *f++ = 2;
+        for (int x = 0; x < w; x++) f[x] = (uint8_t)(muestra(x, y) - (png && y > 0 ? muestra(x, y - 1) : 0));
+    }
     texto z;
     if (comprimida) {
         uLongf largo = compressBound((uLong)n);
@@ -93,13 +97,15 @@ static double gris(int w, int h, uint8_t (*muestra)(int, int), bool comprimida, 
         const double ancho = (double)LADO / veces;
         poner(&c, "q /G gs %.4f 0 %.4f %d re W n %s cm /I Do Q\n", k * ancho, ancho, LADO, matriz);
     }
+    char columnas[80];
+    snprintf(columnas, sizeof(columnas), " /DecodeParms << /Predictor 12 /Columns %d >>", w);
     pdf p = {0};
     pdf_arbol(&p, 1, 3, 1);
     pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] /Contents 4 0 R /Resources << /XObject << /I 5 0 R >>"
                    " /ExtGState << /G << /ca %.2f >> >> >> >>", LADO, LADO, alfa);
     pdf_flujo(&p, c.b, c.n, "%s", "");
     pdf_flujo(&p, z.b, z.n, "/Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceGray /BitsPerComponent 8"
-                            " /Filter /FlateDecode", w, h);
+                            " /Filter /FlateDecode%s", w, h, png ? columnas : "");
     free(c.b);
     free(z.b);
     pdf_acabar(&p);
@@ -175,6 +181,25 @@ int main(void) {
         COMPROBAR(memcmp(entera, trozos, sizeof(entera)) == 0, "%s: distinta con 1 y con 8 hilos", giros[i]);
         COMPROBAR(lejos(entera, 100, 110) == 0, "%s: %d huecos", giros[i], lejos(entera, 100, 110));
     }
+    /* Y si ocupa poco en el fichero la infla un hilo y la pintan varios, por vueltas: también oblicua con las filas juntadas de
+     * muchas en muchas, con alfa, con predictor y cortada. */
+    static const char *const poco[] = {"9000 0 0 8000 -4000 -4000", "430 0 0 -4100 -10 4000", "0 9000 -8000 0 4000 -4000",
+                                       "5200 700 -600 4600 -2000 -2300", "900 60 -48 720 -230 -170"};
+    alfa = 0.5;
+    for (int i = 0; i < 10; i++) {
+        const int w = i % 5 == 4 ? 600 : 4800, h = i % 5 == 4 ? 30000 : 4000;
+        png = i >= 5;
+        llega = i % 5 == 1 ? 0.6 : 1;
+        gris(w, h, trama, true, poco[i % 5], 1, 1, entera);
+        COMPROBAR(llega < 1 || lejos(entera, 180, 60) == 0, "%s: %d huecos", poco[i % 5], lejos(entera, 180, 60));
+        for (int hilos = 2; hilos <= 8; hilos += 3) {
+            gris(w, h, trama, true, poco[i % 5], 1, hilos, trozos);
+            COMPROBAR(memcmp(entera, trozos, sizeof(entera)) == 0, "%s%s: distinta con 1 y con %d hilos", poco[i % 5],
+                      png ? ", con predictor" : "", hilos);
+        }
+    }
+    png = false;
+    llega = alfa = 1;
     /* 500 veces 18 MB: más de lo que se descodifica entero en una página. */
     gris(60000, 300, oscura, true, "400 0 0 400 0 0", 500, 1, entera);
     COMPROBAR(lejos(entera, 60, 0) == 0, "pintada 500 veces faltan %d píxeles", lejos(entera, 60, 0));

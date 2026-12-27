@@ -4191,6 +4191,37 @@ static void bp_serie_iniciar(bp_serie *s, int64_t filas, int nt, uint64_t *celda
     }
 }
 
+/* Lo mismo con una ampliada: las filas de cada vuelta, seguidas, entre las manos. Son sumas de enteros y cada fila de salida se pinta
+ * una vez, así que sale lo mismo con una mano que con varias. */
+typedef struct bp_amp_serie {
+    bp_ampliada *amp;
+    uint64_t *tmp; /* 4 enteros por cada uno de amp->largo y mano */
+    bp_amp_mano mano[16];
+    int manos, tareas;
+    const uint8_t **filas; /* las del anillo; la primera es la r0 de la imagen */
+    int64_t r0, n;
+} bp_amp_serie;
+
+static inline uint64_t *bp_amp_serie_tmp(const bp_amp_serie *s, int k) {
+    return s->tmp + (size_t)k * (size_t)s->amp->largo * 4u;
+}
+
+static void bp_amp_serie_tarea(void *arg, int k) {
+    bp_amp_serie *s = (bp_amp_serie *)arg;
+    const int64_t b = s->n * (k + 1) / s->tareas;
+    for (int64_t i = s->n * k / s->tareas; i < b; i++) bp_ampliada_fila(s->amp, s->r0 + i, s->filas[i], bp_amp_serie_tmp(s, k), &s->mano[k]);
+}
+
+/* La prepara para vueltas de hasta `filas` filas. false sin memoria. */
+static bool bp_amp_serie_iniciar(bp_amp_serie *s, bp_ampliada *amp, int64_t filas, int nt) {
+    s->amp = amp;
+    s->manos = nt < 1 ? 1 : nt > 16 ? 16 : nt;
+    s->filas = (const uint8_t **)malloc((size_t)filas * sizeof(*s->filas));
+    s->tmp = (uint64_t *)calloc((size_t)(amp->largo > 0 ? amp->largo : 1) * (size_t)s->manos * 4u, sizeof(uint64_t));
+    for (int k = 0; k < 16; k++) s->mano[k] = (bp_amp_mano)BP_AMP_MANO;
+    return s->filas && s->tmp;
+}
+
 /* La imagen, de fila en fila con un hilo que la infla. amp, si está ampliada; si no, NULL. decode, 256 bytes por componente
  * con lo que vale cada muestra, o NULL. Si el flujo está roto, sale lo que haya antes. */
 static int bp_render_giant_serie(bp_doc *doc, size_t off, size_t src_len, const bp_image_info *info,
@@ -4208,9 +4239,7 @@ static int bp_render_giant_serie(bp_doc *doc, size_t off, size_t src_len, const 
     uint64_t *row_acc_buf = NULL;
     bp_reparto reparto = {0};
     const int girada_n = info->img_w < dst_h ? (int)info->img_w : dst_h;
-    if (amp) {
-        row_acc_buf = (uint64_t *)calloc((size_t)(amp->largo > 0 ? amp->largo : 1) * 4u, sizeof(uint64_t));
-        if (!row_acc_buf) return -1;
+    if (amp) { /* bp_amp_serie */
     } else if (axis_aligned) {
         /* La fila de salida en curso y, detrás, la de la imagen. */
         row_acc_buf = (uint64_t *)calloc((size_t)dst_w * 8u, sizeof(uint64_t));
@@ -4305,14 +4334,23 @@ static int bp_render_giant_serie(bp_doc *doc, size_t off, size_t src_len, const 
     bp_serie serie = {.info = info, .reparto = &reparto, .surf = surf, .pintadas = pintadas, .alpha = alpha, .bm = bm,
                       .apply_decode = apply_decode, .dx0 = dx0, .dy0 = dy0, .dst_w = dst_w, .dst_h = dst_h};
     if (axis_aligned && !amp) bp_serie_iniciar(&serie, num_slots * chunk_rows, tight_mem ? 1 : num_threads, row_acc_buf);
+    bp_amp_serie varias = {0};
+    if (amp && !bp_amp_serie_iniciar(&varias, amp, num_slots * chunk_rows, tight_mem ? 1 : num_threads)) {
+        free(varias.filas); free(varias.tmp); free(ring_mem);
+        pthread_mutex_destroy(&ring.mu);
+        pthread_cond_destroy(&ring.can_push);
+        pthread_cond_destroy(&ring.can_pop);
+        return -1;
+    }
     /* Si pintan varios, el que infla no hace más; si no, deshace también el filtro. */
     uint8_t *const arriba = ring_mem + (size_t)num_slots * slot_bytes;
-    const bool filtro_aqui = png && serie.manos > 1;
+    const bool filtro_aqui = png && (serie.manos > 1 || varias.manos > 1);
     if (png && !filtro_aqui) pargs.arriba = arriba;
 
     pthread_t prod_tid;
     if (bp_hilo_crear(&prod_tid, NULL, bp_stream_producer_thread, &pargs) != 0) {
         bp_serie_soltar(&serie);
+        free(varias.filas); free(varias.tmp);
         free(span_s); free(span_e); free(ring_mem); free(accum); free(row_acc_buf); bp_reparto_soltar(&reparto);
         pthread_mutex_destroy(&ring.mu);
         pthread_cond_destroy(&ring.can_push);
@@ -4322,7 +4360,6 @@ static int bp_render_giant_serie(bp_doc *doc, size_t off, size_t src_len, const 
 
     int cur_dy = -1;
     int64_t r = 0;
-    bp_amp_mano mano = BP_AMP_MANO;
     const bp_girada girada = {info, span_s, span_e, dst_w, dst_h, girada_n, accum, NULL};
 
     /* Consumer loop on calling thread */
@@ -4354,7 +4391,7 @@ static int bp_render_giant_serie(bp_doc *doc, size_t off, size_t src_len, const 
                 for (size_t i = 0; decode && i < row_bytes; i++) /* la ranura es suya: quien la llena no vuelve a leerla */
                     row_ptr[i] = decode[i % (size_t)info->comps * 256u + row_ptr[i]];
                 if (amp) {
-                    bp_ampliada_fila(amp, r, row_ptr, row_acc_buf, &mano);
+                    varias.filas[r - serie.r0] = row_ptr;
                     continue;
                 }
                 if (serie.manos) {
@@ -4423,6 +4460,10 @@ static int bp_render_giant_serie(bp_doc *doc, size_t off, size_t src_len, const 
         }
 
         if (serie.manos) bp_serie_filas(&serie, r - serie.r0, &cur_dy);
+        varias.r0 = serie.r0;
+        varias.n = r - serie.r0;
+        varias.tareas = varias.n < varias.manos ? (int)varias.n : varias.manos;
+        if (amp && varias.n > 0) bp_p_repartir(bp_amp_serie_tarea, &varias, varias.tareas, varias.tareas);
 
         pthread_mutex_lock(&ring.mu);
         bool was_full = (ring.head - ring.tail) >= num_slots;
@@ -4435,7 +4476,9 @@ static int bp_render_giant_serie(bp_doc *doc, size_t off, size_t src_len, const 
     int prod_err = ring.error;
 
     if (transposed && !amp && cur_dy >= 0) bp_girada_volcar(&girada, cur_dy, row_acc_buf);
-    if (amp) bp_amp_entregar(amp, row_acc_buf, &mano);
+    for (int k = 0; amp && k < varias.manos; k++) bp_amp_entregar(amp, bp_amp_serie_tmp(&varias, k), &varias.mano[k]);
+    free(varias.filas);
+    free(varias.tmp);
     free(span_s);
     free(span_e);
     free(ring_mem);
@@ -4453,10 +4496,7 @@ static int bp_render_giant_serie(bp_doc *doc, size_t off, size_t src_len, const 
         return -1;
     }
 
-    if (amp) {
-        free(row_acc_buf);
-        return bp_ampliada_acabar(amp) ? 0 : -1;
-    }
+    if (amp) return bp_ampliada_acabar(amp) ? 0 : -1;
     if (axis_aligned) {
         if (cur_dy >= 0 && bp_fila_sin_pintar(pintadas, cur_dy)) {
             bp_composite_accum_row(surf, dy0 + cur_dy, dx0, dst_w, bp_reparto_celdas(&reparto, row_acc_buf, dst_w),
