@@ -4961,6 +4961,7 @@ static void bp_trazo_patron(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
     float ninguna[4];
     bp_surface ts = {surf->w, surf->h, ninguna, false, NULL, surf->muestras};
     bool cabe;
+    const double guiones = bp_cupo.guiones;
     bp_trazo_plan *plan = bp_trazo_diferir(path, gs->ctm, gs->line_width, gs->line_cap, gs->line_join, gs->miter_limit, gs->dash_arr, gs->dash_len,
                                            gs->dash_phase, gs->dash_largo, 0.0f, 0.0f, 0.0f, 1.0f, BP_BM_NORMAL, &ts, num_threads, &cabe);
     if (cabe && !plan) return; /* no pinta nada */
@@ -4976,6 +4977,7 @@ static void bp_trazo_patron(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
         bp_trazo_plan_liberar(plan);
         if (hecho) return;
     }
+    bp_cupo.guiones = guiones; /* se vuelven a cobrar al pintarlo */
     size_t npx = (size_t)surf->w * (size_t)surf->h;
     float *rgba = (float *)malloc(npx * 4u * sizeof(float));
     if (!rgba) return;
