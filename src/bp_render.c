@@ -4986,6 +4986,12 @@ static void bp_trazo_patron(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_f
     bp_trazo_plan *plan = bp_trazo_diferir(path, gs->ctm, gs->line_width, gs->line_cap, gs->line_join, gs->miter_limit, gs->dash_arr, gs->dash_len,
                                            gs->dash_phase, gs->dash_largo, 0.0f, 0.0f, 0.0f, 1.0f, BP_BM_NORMAL, &ts, num_threads, &cabe);
     if (cabe && !plan) return; /* no pinta nada */
+    float rgba_plan[4];
+    bp_blend_mode bm_plan;
+    if (plan && bp_trazo_plan_relleno(plan, rgba_plan, &bm_plan)) { /* solo un contorno, que se rellena entero: por filas saldría rayado */
+        bp_trazo_plan_liberar(plan);
+        plan = NULL;
+    }
     if (plan) {
         int suya[4];
         bp_trazo_plan_caja(plan, suya);

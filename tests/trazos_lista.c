@@ -39,7 +39,57 @@ static const caso casos[] = {
 };
 #define CASOS ((int)(sizeof(casos) / sizeof(casos[0])))
 
+/* El mismo trazo en negro y con un patrón que es todo negro, con pluma elíptica: tiene que verse igual. Un trazo con color de patrón se
+ * pinta por franjas en la máscara de su patrón, y el contorno que solo se sabe rellenar entero no puede ir por ahí: salía rayado. */
+static void con_patron(void) {
+    static const char *const formas[] = {"6 w 2 J 20.3 20.2 m 80.7 55.1 l S", "5 w 0 J 0 j 10 20 m 50 80 l 90 20 l S", "5 w 20 20 60 60 re S",
+                                         "9 w 1 J 50 50 m 50 50 l S", "7 w 1 J 1 j 15 20 m 50 85 l 85 20 l h S"};
+    enum { FORMAS = (int)(sizeof(formas) / sizeof(formas[0])), ANCHO = 1000, ALTO = 960 };
+    static const int hilos[] = {1, 4};
+    pdf o = {0};
+    texto hijas = {0};
+    for (int i = 0; i < 2 * FORMAS; i++) poner(&hijas, " %d 0 R", 3 + 2 * i);
+    pdf_objeto(&o, "<< /Type /Catalog /Pages 2 0 R >>");
+    pdf_objeto(&o, "<< /Type /Pages /Count %d /MediaBox [0 0 100 100] /Kids [%s ] /Resources << /Pattern << /P1 << /PatternType 2 /Shading << "
+               "/ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 100 0] /Extend [true true] /Function << /FunctionType 2 /Domain [0 1] "
+               "/C0 [0 0 0] /C1 [0 0 0] /N 1 >> >> >> >> >> >>", 2 * FORMAS, hijas.b);
+    free(hijas.b);
+    for (int i = 0; i < 2 * FORMAS; i++) {
+        texto t = {0};
+        poner(&t, "%s %s", i % 2 ? "/Pattern CS /P1 SCN" : "0 0 0 RG", formas[i / 2]);
+        pdf_objeto(&o, "<< /Type /Page /Parent 2 0 R /Contents %d 0 R >>", 4 + 2 * i);
+        pdf_contenido(&o, t.b);
+        free(t.b);
+    }
+    pdf_acabar(&o);
+    bp_doc *d = pdf_abrir(&o);
+    const size_t bytes = (size_t)ANCHO * (size_t)ALTO * 4u;
+    uint8_t *liso = (uint8_t *)malloc(bytes), *patron = (uint8_t *)malloc(bytes);
+    if (!liso || !patron) exit(2);
+    for (int i = 0; i < FORMAS; i++) {
+        for (size_t h = 0; h < sizeof(hilos) / sizeof(hilos[0]); h++) {
+            dibujar(d, 2 * i, ANCHO, ALTO, hilos[h], liso);
+            dibujar(d, 2 * i + 1, ANCHO, ALTO, hilos[h], patron);
+            size_t negros = 0, distintos = 0;
+            int peor = 0;
+            for (size_t q = 0; q < bytes; q += 4) {
+                const int e = abs((int)liso[q] - (int)patron[q]);
+                negros += liso[q] < 128;
+                distintos += e > 4;
+                if (e > peor) peor = e;
+            }
+            COMPROBAR(negros > 0 && distintos == 0, "con patrón, «%s», %d hilos: %zu píxeles distintos del trazo liso, hasta %d niveles (%zu negros)",
+                      formas[i], hilos[h], distintos, peor, negros);
+        }
+    }
+    free(liso);
+    free(patron);
+    bp_close(d);
+    pdf_liberar(&o);
+}
+
 int main(void) {
+    con_patron();
     pdf o = {0};
     texto hijas = {0};
     for (int i = 0; i < CASOS; i++) poner(&hijas, " %d 0 R", 3 + 2 * i);
