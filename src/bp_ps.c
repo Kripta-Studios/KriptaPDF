@@ -1879,6 +1879,7 @@ typedef struct bc_insn {
 } bc_insn;
 
 struct bp_ps_prog {
+    struct ps_recta *recta; /* kripta_ps_recta.inc; NULL, si no se puede */
     bc_insn *code;
     int code_len;
     int code_cap;
@@ -1918,6 +1919,7 @@ static void ps_prog_free(bp_ps_prog *p) {
 #endif
     }
     free(p->repeats);
+    free(p->recta);
     free(p);
 }
 
@@ -3213,6 +3215,7 @@ static void ps_prog_exec(const bp_ps_prog *prog, const double *in, int n_in, dou
     }
     ps_prog_exec_from(prog, 0, stack, is_bool, sp, out, n_out);
 }
+#include "kripta_ps_recta.inc" /* lo mismo, sin mover la pila, si el programa no tiene saltos */
 
 #if defined(__GNUC__) || defined(__clang__)
 
@@ -5262,6 +5265,7 @@ static bp_ps_func *func_compile_internal(bp_doc *doc, bp_arena *arena, bp_val *f
             bp_func_free(fn);
             return NULL;
         }
+        fn->u.t4.prog->recta = ps_recta_hacer(fn->u.t4.prog, fn->n_in, fn->n_out);
         return fn;
     }
 
@@ -5483,7 +5487,8 @@ void bp_func_eval(const bp_ps_func *fn, const double *in, int n_in, double *out,
             break;
         }
         case BP_FUNC_TYPE4: {
-            ps_prog_exec(fn->u.t4.prog, cin, m, cout, n);
+            if (fn->u.t4.prog->recta) ps_recta_eval(fn->u.t4.prog->recta, cin, cout);
+            else ps_prog_exec(fn->u.t4.prog, cin, m, cout, n);
             break;
         }
         case BP_FUNC_IDENTITY:
