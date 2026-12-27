@@ -212,7 +212,7 @@ if(PROJECT_IS_TOP_LEVEL)
             jbig2_globales imagen_adelantada papel_blanco trazo_columnas jbig2_hostil imagen_cuarto formularios_en_uso
             cuenta_heredada formularios_repetidos recorte_ventana textura_cajas ventanas_letras orden_paralelo
             franja_filas tipo4_recta formularios_pintado formularios_guardados lienzo_cajas formularios_envueltos
-            mascara_caja imagen_girada)
+            mascara_caja imagen_girada lote_fuera_vano)
         kripta_prueba(${nombre} FUENTE_PRIVADA)
     endforeach()
     target_link_libraries(kripta_reduccion PRIVATE ZLIB::ZLIB)

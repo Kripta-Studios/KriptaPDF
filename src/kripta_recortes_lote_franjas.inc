@@ -1162,9 +1162,9 @@ static void c1_fila_ruta(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int y, const 
     }
     size_t row_off = (size_t)y * (size_t)l->w;
     if (mx >= mn) {
-        for (int px = mn; px <= mx; px++) {
+        /* Solo el vano vivo: fuera el área es 0 y la máscara puede estar sin escribir (bp_c1_guardado_filas). */
+        for (int px = mn > lx0 ? mn : lx0; px <= mx && px < lx1; px++) {
             float cov = row_cov[px] * 0.25f;
-            row_cov[px] = 0.0f;
             if (cov <= 1e-6f) continue;
             if (cov > 1.0f) cov = 1.0f;
             size_t idx = row_off + (size_t)px;
@@ -1174,6 +1174,7 @@ static void c1_fila_ruta(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int y, const 
             composite_straight_px(&l->rgba[idx * 4], o->r, o->g, o->b, o->a * cov * am, o->bm);
             toca = true;
         }
+        memset(row_cov + mn, 0, (size_t)(mx - mn + 1) * sizeof(float));
     }
     if (toca) c1_desunificar(l, y);
 }
