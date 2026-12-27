@@ -2515,7 +2515,10 @@ int bp_par_flate_run(const bp_par_flate_opts *opts, uint64_t *total_out_bytes) {
             }
         }
         pool->k_act = k_act;
+        /* Con el cerrojo: un hilo sin tarea en la ola anterior puede despertar ahora y leer t_act. */
+        pthread_mutex_lock(&pool->mu);
         pool->t_act = (k_act < nthreads) ? k_act : nthreads;
+        pthread_mutex_unlock(&pool->mu);
 
         size_t wave_target_byte = t0_chunk + (size_t)(k_act - 1) * sub_chunk;
         if (wave_target_byte > rem_bytes) wave_target_byte = rem_bytes;
