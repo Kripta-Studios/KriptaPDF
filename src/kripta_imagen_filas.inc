@@ -128,6 +128,32 @@ static int bp_caja_tabla(const uint8_t *raw, size_t row_bytes, const bp_image_in
     return cnt;
 }
 
+/* La suma de la caja c, sin saltos, de una imagen de CMYK con todas sus filas y sus curvas en lut (bp_lut_muestras): lo mismo que
+ * muestra a muestra, y en su orden. Devuelve cuántas son. */
+static int bp_caja_cmyk(const uint8_t *raw, size_t row_bytes, const float *lut, bp_cmyk_visto *vistos, const bp_caja_muestras *c, float suma[4]) {
+    bp_v4f s = {0.0f, 0.0f, 0.0f, 0.0f}, l;
+    for (int64_t y = c->y0; y < c->y1; y++) {
+        const uint8_t *p = raw + (size_t)y * row_bytes + (size_t)c->x0 * 4u;
+        for (int64_t x = c->x0; x < c->x1; x++, p += 4) {
+            uint32_t de;
+            memcpy(&de, p, sizeof(de));
+            bp_cmyk_visto *const z = &vistos[de * 2654435769u >> 24];
+            if (z->de != de || z->rgba[3] == 0.0f) {
+                float v[4];
+                for (int k = 0; k < 4; k++) v[k] = lut[256 * k + p[k]];
+                bp_cmyk_color(v, z->rgba);
+                z->rgba[3] = 1.0f;
+                z->de = de;
+            }
+            memcpy(&l, z->rgba, sizeof(l));
+            s += l;
+            BP_FILAS_FIJAR(s);
+        }
+    }
+    memcpy(suma, &s, sizeof(s));
+    return (int)((c->x1 - c->x0) * (c->y1 - c->y0));
+}
+
 /* ¿Es RGB de 8 bits con un perfil de tablas, sin /Decode que valga, y están todas sus filas? No tiene tabla por canal (bp_lut_muestras). */
 static inline bool bp_muestras_con_perfil(const bp_image_info *info, const bp_ps_func *tinta, size_t raw_len, size_t row_bytes) {
     return info->cal_tabla && info->cal.tablas && !tinta && info->cs_type == BP_CS_RGB && info->comps == 3 && info->bpc == 8 &&

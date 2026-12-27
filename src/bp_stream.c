@@ -4550,6 +4550,10 @@ static void bp_pixel_muchas_tintas(const uint8_t *fila, size_t n, const bp_image
     bp_func_eval(tinta, v, info->comps, alt, info->n_alt);
 }
 
+/* El RGB de una muestra de CMYK con las curvas de la tabla. Una sola copia, para todos los que la suman o la mezclan: metida en otro
+ * bucle, el compilador agrupa la cuenta de otra forma y no redondea igual. */
+static __attribute__((noinline)) void bp_cmyk_color(const float lugar[4], float rgb[3]) { kripta_cmyk_nodos_rgb(lugar, rgb); }
+
 static inline void bp_pixel_con_tintas(const uint8_t *raw, size_t raw_len, size_t row_bytes,
                                        const bp_image_info *info, int64_t ix, int64_t iy,
                                        float *out_r, float *out_g, float *out_b, float *out_a,
@@ -4589,7 +4593,7 @@ static inline void bp_pixel_con_tintas(const uint8_t *raw, size_t raw_len, size_
             const size_t p = (size_t)ix * (size_t)n;
             float v[4], rgb[3];
             for (int c = 0; c < n; c++) v[c] = info->lut[256 * c + (p + (size_t)c < row_avail ? row[p + (size_t)c] : 0)];
-            if (n == 4) kripta_cmyk_nodos_rgb(v, rgb);
+            if (n == 4) bp_cmyk_color(v, rgb);
             else kripta_cal_tabla_de_lineal(info->cal_tabla, v, rgb);
             *out_r = rgb[0];
             *out_g = rgb[1];
@@ -5089,6 +5093,15 @@ static bool bp_indices_en_tabla(const bp_image_info *info, const bp_ps_func *tin
 static inline void bp_area_tabla(const uint8_t *raw, size_t row_bytes, const bp_image_info *info, const bp_area_caja *c,
                                  float *r, float *g, float *b, float *a);
 
+/* Los últimos colores de CMYK, cada uno en el sitio que le toca. Con alfa 0, el sitio está vacío. */
+typedef struct bp_cmyk_visto {
+    float rgba[4];
+    uint32_t de;
+} bp_cmyk_visto;
+enum { BP_CMYK_VISTOS = 256 };
+
+static int bp_caja_cmyk(const uint8_t *raw, size_t row_bytes, const float *lut, bp_cmyk_visto *vistos, const bp_caja_muestras *c, float suma[4]);
+
 static void *bp_render_normal_worker(void *arg) {
     bp_norm_worker_args *w = (bp_norm_worker_args *)arg;
     const bp_image_info *info = w->info;
@@ -5097,6 +5110,10 @@ static void *bp_render_normal_worker(void *arg) {
     bp_mat inv = w->inv_ctm;
     bool use_nearest = bp_ampliada_nitida(info);
     bool downsample = bp_reducida(w->step_x, w->step_y);
+    const bool cmyk = downsample && !w->bits && !w->tabla && info->lut_tipo == 4 && !info->lut_tinta && info->img_w > 0 &&
+                      w->row_bytes >= (size_t)info->img_w * 4u && (uint64_t)info->img_h <= w->raw_len / w->row_bytes;
+    bp_cmyk_visto vistos[BP_CMYK_VISTOS];
+    if (cmyk) memset(vistos, 0, sizeof(vistos));
     const bool por_area = bp_nitida_por_area(info, w->step_x, w->step_y);
     const bool indices = por_area && bp_indices_en_tabla(info, NULL, w->raw_len, w->row_bytes);
     const double dsx = inv.a * (double)info->img_w, dsy = -inv.b * (double)info->img_h;
@@ -5143,14 +5160,15 @@ static void *bp_render_normal_worker(void *arg) {
                 const bool salta = c.paso_x > 1 || c.paso_y > 1;
                 if (salta && !perfil) {
                     cnt = bp_norm_saltos(w, &c, &sr, &sg, &sb, &sa);
-                } else if (en_tabla) {
+                } else if (cmyk || en_tabla) {
                     float s[4];
-                    cnt = w->bits ? bp_bits_caja(w->bits, w->raw, w->row_bytes, &c, s)
+                    cnt = cmyk ? bp_caja_cmyk(w->raw, w->row_bytes, info->lut, vistos, &c, s)
+                          : w->bits ? bp_bits_caja(w->bits, w->raw, w->row_bytes, &c, s)
                           : perfil ? bp_caja_perfil(w->raw, w->row_bytes, info, NULL, &c, s)
                                   : bp_caja_tabla(w->raw, w->row_bytes, info, NULL, &c, s);
                     sr = s[0], sg = s[1], sb = s[2], sa = s[3];
                 }
-                for (int64_t iy = c.y0; !salta && !en_tabla && iy < c.y1; iy++) {
+                for (int64_t iy = c.y0; !salta && !cmyk && !en_tabla && iy < c.y1; iy++) {
                     for (int64_t ix = c.x0; ix < c.x1; ix++) {
                         float pr = 0.0f, pg = 0.0f, pb = 0.0f, pa = 0.0f;
                         bp_norm_sample(w, ix, iy, &pr, &pg, &pb, &pa);
