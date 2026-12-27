@@ -200,7 +200,7 @@ if(PROJECT_IS_TOP_LEVEL)
             recorte_tandas listas_releidas recorte_capas pila_sin_memoria texto_fuentes campos_sin_apariencia
             imagen_sobra flujos_sin_fin paginas_grandes recorte_nulo jpeg_por_filas imagen_bits_lista imagen_celdas
             lienzo_reabierto activar_sin_memoria numeros_menos trazo_patron_memoria perfil_sin_memoria
-            formularios_llenan mascara_releida)
+            formularios_llenan mascara_releida trazos_lista)
         kripta_prueba(${nombre})
     endforeach()
     foreach(nombre IN ITEMS

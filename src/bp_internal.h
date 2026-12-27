@@ -1788,6 +1788,9 @@ bp_trazo_plan *bp_trazo_diferir(const bp_path *path, bp_mat ctm, double line_wid
                                 const double *dash_arr, int dash_len, double dash_phase, const bp_guiones_largo *largo, float r, float g,
                                 float b, float a, bp_blend_mode bm, bp_surface *surf, int num_threads, bool *cabe);
 void bp_trazo_plan_caja(const bp_trazo_plan *p, int caja[4]);
+/* Si el plan es solo un contorno que no se sabe pintar por filas, ese contorno, en el dispositivo, con su color, su opacidad y su
+ * fusión: quien lo pidió lo rellena entero (bp_rast_fill_path, regla del número de vueltas) y bp_trazo_plan_filas no se usa. Si no, NULL. */
+const bp_path *bp_trazo_plan_relleno(const bp_trazo_plan *p, float rgba[4], bp_blend_mode *bm);
 size_t bp_trazo_plan_bytes(const bp_trazo_plan *p);
 bool bp_trazo_plan_filas(const bp_trazo_plan *p, bp_surface *surf, const uint8_t *clip_mask, int y0, int y1);
 void bp_trazo_plan_liberar(bp_trazo_plan *p);

@@ -5583,7 +5583,8 @@ static void trazo_pintar(const bp_path *path, bp_mat ctm,
         bp_mat_apply(ctm, sp0.x, sp0.y, &p0.x, &p0.y);
         bp_mat_apply(ctm, sp1.x, sp1.y, &p1.x, &p1.y);
         if (stroke_es_punto(&pt, path, &path->subs[0])) {
-            if (line_cap == 1 && !trazo_no_captura()) stroke_punto(&pt, surf, clip_mask, p0, half_w, 0, surf->h, r, g, b, eff_a, bm);
+            if (line_cap == 1 && trazo_cap) trazo_capturar_punto(surf, &pt, p0, half_w, r, g, b, eff_a, bm);
+            else if (line_cap == 1) stroke_punto(&pt, surf, clip_mask, p0, half_w, 0, surf->h, r, g, b, eff_a, bm);
             return;
         }
         bp_pt q0 = p0, q1 = p1;

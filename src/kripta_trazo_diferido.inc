@@ -17,6 +17,7 @@ struct bp_trazo_plan {
     int cortes;
     int caja[4]; /* píxeles a los que llega */
     bool tramos, finos;     /* tras el contorno, si lo hay, los tramos de tarea; finos: con trazo_fino_pintar */
+    bool punto;             /* un punto suelto, de centro p0: stroke_punto con pt */
     stroke_path_task tarea; /* sus punteros, a lo que sigue */
     bp_seg *segs;
     bp_path ruta;
@@ -69,7 +70,7 @@ static bp_trazo_plan *trazo_plan_nuevo(float r, float g, float b, float a, bp_bl
 /* El contorno out, que pasa a ser del plan. */
 static void trazo_capturar_contorno(bp_path *out, float r, float g, float b, float a, bp_blend_mode bm, const bp_surface *surf, int cortes) {
     double x0 = 1e300, y0 = 1e300, x1 = -1e300, y1 = -1e300;
-    bool finito = cortes > 0;
+    bool finito = true; /* con cortes == 0 no va por filas: lo rellena entero quien lo pidió (bp_trazo_plan_relleno) */
     for (int i = 0; i < out->pt_len; i++) {
         finito = finito && bp_finito(out->pts[i].x) && bp_finito(out->pts[i].y);
         x0 = fmin(x0, out->pts[i].x);
@@ -97,6 +98,24 @@ static void trazo_capturar_recta(const bp_surface *surf, bp_pt p0, bp_pt p1, dou
     trazo_plan_caja(p->caja, surf, fmin(p0.x, p1.x) - half_w, fmin(p0.y, p1.y) - half_w, fmax(p0.x, p1.x) + half_w, fmax(p0.y, p1.y) + half_w);
 }
 
+/* El punto de centro c (un subcamino de longitud cero con remate redondo), como lo pinta stroke_punto. */
+static void trazo_capturar_punto(const bp_surface *surf, const stroke_puntos *pt, bp_pt c, double half_w, float r, float g, float b, float a,
+                                 bp_blend_mode bm) {
+    if (!bp_finito(c.x) || !bp_finito(c.y) || !bp_finito(half_w)) {
+        trazo_cap->no = true;
+        return;
+    }
+    bp_trazo_plan *p = trazo_plan_nuevo(r, g, b, a, bm);
+    if (!p) return;
+    p->punto = true;
+    p->p0 = c;
+    p->half_w = half_w;
+    p->pt = *pt;
+    if (p->pt.forma) p->pt.forma = &p->pt.f;
+    const double m = fmax(half_w, p->pt.forma ? fmax(p->pt.f.ex, p->pt.f.ey) : 0.0) + 2.0; /* con lo que suaviza el borde */
+    trazo_plan_caja(p->caja, surf, c.x - m, c.y - m, c.x + m, c.y + m);
+}
+
 bp_trazo_plan *bp_trazo_diferir(const bp_path *path, bp_mat ctm, double line_width, int line_cap, int line_join, double miter_limit,
                                 const double *dash_arr, int dash_len, double dash_phase, const bp_guiones_largo *largo, float r, float g,
                                 float b, float a, bp_blend_mode bm, bp_surface *surf, int num_threads, bool *cabe) {
@@ -113,9 +132,20 @@ bp_trazo_plan *bp_trazo_diferir(const bp_path *path, bp_mat ctm, double line_wid
 
 void bp_trazo_plan_caja(const bp_trazo_plan *p, int caja[4]) { memcpy(caja, p->caja, sizeof(p->caja)); }
 
+const bp_path *bp_trazo_plan_relleno(const bp_trazo_plan *p, float rgba[4], bp_blend_mode *bm) {
+    if (p->contorno.pt_len <= 0 || p->cortes > 0 || p->tramos) return NULL;
+    rgba[0] = p->r;
+    rgba[1] = p->g;
+    rgba[2] = p->b;
+    rgba[3] = p->a;
+    *bm = p->bm;
+    return &p->contorno;
+}
+
 /* Los tramos de t: sus guiones, que pasan a ser del plan, o los de una copia de su trayecto. */
 static void trazo_capturar_tramos(const stroke_path_task *t, bp_seg *segs, bool finos, double alcance) {
-    bp_trazo_plan *p = trazo_cap->plan && !trazo_cap->no && !trazo_cap->plan->tramos && trazo_cap->plan->contorno.pt_len > 0
+    bp_trazo_plan *p = trazo_cap->plan && !trazo_cap->no && !trazo_cap->plan->tramos && trazo_cap->plan->contorno.pt_len > 0 &&
+                       trazo_cap->plan->cortes > 0 /* tras un contorno entero no va nada */
                            ? trazo_cap->plan : trazo_plan_nuevo(t->r, t->g, t->b, t->eff_a, t->bm);
     const bool junto = p && p->contorno.pt_len > 0;
     double x0 = 1e300, y0 = 1e300, x1 = -1e300, y1 = -1e300;
@@ -170,6 +200,10 @@ size_t bp_trazo_plan_bytes(const bp_trazo_plan *p) {
 }
 
 bool bp_trazo_plan_filas(const bp_trazo_plan *p, bp_surface *surf, const uint8_t *clip_mask, int y0, int y1) {
+    if (p->punto) {
+        stroke_punto(&p->pt, surf, clip_mask, p->p0, p->half_w, y0, y1, p->r, p->g, p->b, p->a, p->bm);
+        return true;
+    }
     if (p->contorno.pt_len > 0 && !trazo_area_pintar(&p->contorno, p->r, p->g, p->b, p->a, p->bm, clip_mask, surf, y0, y1, 1, p->cortes)) return false;
     if (p->tramos) {
         stroke_path_task t = p->tarea;

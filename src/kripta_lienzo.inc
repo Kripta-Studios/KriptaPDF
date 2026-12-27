@@ -169,6 +169,8 @@ typedef struct bp_bg1_lienzo {
  * formularios y superficies de los grupos), que K0 liberaría al acabar cada operación. Pasado el tope, la
  * operación vacía el lienzo y sigue la ruta de K0. */
 size_t bp_ld_copias_max = (size_t)256u * 1024u * 1024u; /* solo la cambian las pruebas */
+/* Veces que la lista de una página se ha pintado antes de acabar, con lo que su superficie se escribe entera. Solo lo miran las pruebas. */
+unsigned bp_ld_vaciados;
 
 /* ¿Quedan n bytes en el presupuesto de la página? Sin contarlos. */
 static inline bool bp_ld_quedan(const struct bp_bg1_lienzo *ld, size_t n) {
@@ -580,6 +582,20 @@ static bool bp_ld_meter_linea(bp_bg1_lienzo *ld, const bp_gstate *gs, const bp_p
     if (p && tapado) { /* no se ve, pero sus guiones se cobran */
         bp_trazo_plan_liberar(p);
         return true;
+    }
+    float entero_rgba[4];
+    bp_blend_mode entero_bm;
+    const bp_path *entero = p ? bp_trazo_plan_relleno(p, entero_rgba, &entero_bm) : NULL;
+    if (entero) { /* K0 rellena su contorno de una vez: a la lista como ese relleno, con los mismos argumentos */
+        bp_gstate g = *gs;
+        g.ctm = bp_mat_identity();
+        memcpy(g.fill_rgb, entero_rgba, 3u * sizeof(float));
+        g.fill_alpha = entero_rgba[3];
+        g.bm = entero_bm;
+        const bool guardado = bp_ld_meter_relleno(ld, &g, entero, false, num_threads, NULL);
+        bp_trazo_plan_liberar(p);
+        if (!guardado) bp_cupo.guiones = guiones; /* quien lo pinte lo vuelve a cobrar */
+        return guardado;
     }
     bp_bg1_item *it = p && bp_ld_cabe(ld, bp_trazo_plan_bytes(p)) ? bp_bg1_hueco(ld) : NULL;
     if (!it) {
