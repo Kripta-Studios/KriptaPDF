@@ -218,6 +218,7 @@ static bool bp_patron_pintar(bp_doc *doc, bp_arena *arena, const bp_patron_celda
                 memset(mascara, 255, npx);
                 bp_rast_clip_path(&borde, gs.ctm, false, mascara, s->w, s->h, num_threads);
                 gs.clip_mask = mascara;
+                gs.clip_otro = true;
             }
             bp_t3_semilla = &gs;
             const bp_vt_cajas cajas = c->una ? (bp_vt_cajas){{0.0}, {0.0}} : bp_vt_aparte(NULL); /* una: s es un trozo de ella, como en una ventana */
@@ -1052,6 +1053,7 @@ static bool bp_patron_fundido(bp_doc *doc, bp_arena *arena, const bp_patron_celd
                     memset(mascara, 255, (size_t)s.w * (size_t)s.h);
                     bp_rast_clip_path(&borde, mc, false, mascara, s.w, s.h, num_threads);
                     gs.clip_mask = mascara;
+                    gs.clip_otro = true;
                 }
             } else {
                 const double ex = cw / bw, ey = ch / bh;

@@ -438,6 +438,9 @@ typedef struct bp_gstate {
     struct bp_ld_recorte *aplazado;
     bool aplazado_suyo;
     double clip_ruta[4]; /* donde dejan pintar los recortes rectangulares, sin cortarlos a la superficie (bp_patron_una) */
+    int clip_px[4];  /* los píxeles que dejan vivos los rectangulares, y los que toca el que no deja ninguno (bp_recorte_vivos) */
+    bool clip_fino;  /* hay alguno de esos */
+    bool clip_otro;  /* y alguno que no es rectangular, o la máscara viene de fuera: no se sabe */
 
     /* Text state */
     char font_name[KF_NOMBRE_MAX + 1];
@@ -470,10 +473,13 @@ static inline void bp_caja_comun(double a[4], const double b[4]) {
     }
 }
 
+#define BP_PX_LEJOS (1 << 28)
 static void bp_gstate_init_default(bp_gstate *gs, bp_mat base_ctm) {
     memset(gs, 0, sizeof(*gs));
     gs->clip_ruta[0] = gs->clip_ruta[1] = -1e30;
     gs->clip_ruta[2] = gs->clip_ruta[3] = 1e30;
+    gs->clip_px[0] = gs->clip_px[1] = -BP_PX_LEJOS;
+    gs->clip_px[2] = gs->clip_px[3] = BP_PX_LEJOS;
     gs->ctm = base_ctm;
     gs->fill_cs = BP_CS_GRAY;
     gs->stroke_cs = BP_CS_GRAY;
@@ -5112,11 +5118,82 @@ static void bp_oc_recortar(const bp_gstate *gs, bp_path *path, bool even_odd, in
     f->ctm = ctm;
 }
 
+/* Los píxeles que deja vivos en la máscara el recorte de caja r: los que cubre a medias o más, a lo ancho, y en dos de sus cuatro subfilas, a lo
+ * alto. Uno más estrecho puede no cubrir así ninguno: entonces, los que toca, y gs queda con clip_fino. Repetirlo no cambia nada. Los lados
+ * caen a menudo justo en una subfila, y mover el origen, en una ventana, cambia su último bit: con float sale lo mismo que en la página. */
+static void bp_recorte_vivos(bp_gstate *gs, const double r[4]) {
+    for (int k = 0; k < 2; k++) {
+        const float a = (float)bp_clampd(r[k], -1e8, 1e8), b = (float)bp_clampd(r[k + 2], -1e8, 1e8); /* como las aristas de la máscara */
+        const double e = 1e-3;
+        int p0 = (int)ceil(a - (k ? 0.625 : 0.5)), p1 = k ? (int)ceil(b - 0.375) : (int)floor(b + 0.5);
+        if (b - a < 1.0) {
+            const int i0 = (int)floor(a);
+            p0 = p1 = i0;
+            for (int i = i0; i < i0 + 2 && b - a > e; i++) {
+                int subfilas = 0;
+                for (int j = 0; j < 4; j++) subfilas += a <= i + 0.125 + 0.25 * j && i + 0.125 + 0.25 * j < b;
+                if (!(k ? subfilas >= 2 : fmin(b, i + 1.0) - fmax(a, i) >= 0.5)) continue;
+                if (p0 == p1) p0 = i;
+                p1 = i + 1;
+            }
+            if (p0 == p1 && b - a > e) {
+                gs->clip_fino = true;
+                p0 = (int)floor(a + e);
+                p1 = (int)ceil(b - e);
+                if (p1 <= p0) p1 = p0 + 1;
+            }
+        }
+        if (gs->clip_px[k] < p0) gs->clip_px[k] = p0;
+        if (gs->clip_px[k + 2] > p1) gs->clip_px[k + 2] = p1;
+    }
+}
+
+/* Una recta de los ejes dentro de un recorte tan estrecho que no deja vivo ningún píxel de la máscara: el borde de una celda de una tabla,
+ * recortado a la mitad de su grosor, no se vería. Un recorte deja pintar en todo píxel que toca (ISO 32000-1, 10.6.5): path pasa a ser la parte
+ * de la recta que cae en ellos, y el estado, g, que ya no recorta. Devuelve g, o gs si no es el caso; tampoco lo es en una capa oculta, que no
+ * pinta porque su máscara está a cero (bp_oc_marca). */
+static const bp_gstate *bp_raya_en_fino(const bp_gstate *gs, bp_path *path, bp_gstate *g) {
+    const bp_mat m = gs->ctm;
+    if (!gs->clip_fino || gs->clip_otro || bp_mc.oc_mc != 0 || gs->dash_len > 0 || path->sub_len != 1 || path->pt_len != 2 || path->faltan_cajas ||
+        path->falta || path->por_aplanar || BP_SUB_CLOSED(&path->subs[0]) || !((m.b == 0.0 && m.c == 0.0) || (m.a == 0.0 && m.d == 0.0))) return gs;
+    double c[4];
+    bp_path_bbox_dev(path, m, &c[0], &c[1], &c[2], &c[3]);
+    const bool vertical = c[0] == c[2];
+    if (vertical == (c[1] == c[3])) return gs;
+    const double lado[2] = {fabs(m.a) + fabs(m.c), fabs(m.b) + fabs(m.d)};
+    for (int k = 0; k < 2; k++) {
+        const double medio = gs->line_width > 0.0 ? 0.5 * gs->line_width * lado[k] : 0.5;
+        const double sale = (k == 0) == vertical ? medio : gs->line_cap == 2 ? medio : gs->line_cap == 1 ? 0.25 * M_PI * medio : 0.0;
+        c[k] = fmax(c[k] - sale, (double)gs->clip_px[k]);
+        c[k + 2] = fmin(c[k + 2] + sale, (double)gs->clip_px[k + 2]);
+        if (!(c[k] < c[k + 2])) return gs;
+    }
+    *g = *gs;
+    g->clip_mask = NULL;
+    g->clip_owned = g->clip_fino = g->aplazado_suyo = false;
+    g->clip_grupo = NULL;
+    g->clip_caja_de = NULL;
+    g->aplazado = NULL;
+    g->ctm = bp_mat_identity();
+    g->line_cap = 0;
+    g->line_width = vertical ? c[2] - c[0] : c[3] - c[1];
+    const double x = 0.5 * (c[0] + c[2]), y = 0.5 * (c[1] + c[3]);
+    bp_path_reset(path);
+    bp_path_move(path, vertical ? x : c[0], vertical ? c[1] : y);
+    bp_path_line(path, vertical ? x : c[2], vertical ? c[3] : y);
+    return g;
+}
+
 /* Una ruta vacía (también la de un rectángulo que el intérprete descarta por caer fuera de la página) recorta todo. */
 static void bp_apply_pending_clip(bp_gstate *gs, bp_path *path, int pending_clip, int w, int h, int num_threads) {
     if (pending_clip == 0) return;
     double r[4];
-    if (bp_patron_rectangulo(path, gs->ctm, r)) bp_caja_comun(gs->clip_ruta, r);
+    if (bp_patron_rectangulo(path, gs->ctm, r)) {
+        bp_caja_comun(gs->clip_ruta, r);
+        bp_recorte_vivos(gs, r);
+    } else {
+        gs->clip_otro = true;
+    }
     if (bp_ld_pendiente()) {
         if (bp_puntos_tls) bp_puntos_ante_recorte(bp_puntos_tls, gs);
         bp_path_asentar(path);
@@ -7228,6 +7305,8 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
     if (bp_oc_activo(doc)) {
         mc_prev = bp_mc;
         memset(&bp_mc, 0, sizeof(bp_mc));
+        /* la máscara que hereda es la vacía de una capa oculta; sin ella pinta en su propia superficie, que se guarda y puede verse después */
+        if (mc_prev.oc_mc != 0 && gs_stack[0].clip_mask) gs_stack[0].clip_otro = true;
     }
 #if defined(KRIPTA_C1)
     /* C1: el lote es de lo que pinta en la página; los demás intérpretes anidados no lo ven. */
@@ -7866,33 +7945,35 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
             bp_rect_batch_flush_trazo(&rbatch, &path, pending_clip != 0 || gs->dash_len > 0);
             bp_path_asentar(&path);
             BP_FLUSH_STAG();
+            bp_gstate suyo;
+            const bp_gstate *const tg = pending_clip == 0 ? bp_raya_en_fino(gs, &path, &suyo) : gs;
             if (bp_puntos_pendiente(&puntos)) { /* el criterio de cierre, antes de que V4G o GU1 tomen el trazo */
                 bp_punto_forma pf;
-                bp_puntos_ante_trazo(&puntos, gs, &path, surf, &pf);
+                bp_puntos_ante_trazo(&puntos, tg, &path, surf, &pf);
             }
-            bool hecho = gs->stroke_alpha <= 1e-7f;
+            bool hecho = tg->stroke_alpha <= 1e-7f;
 #if defined(KRIPTA_GU1)
             bp_bg1_lienzo *bg1 = hecho ? NULL : bp_bg1_activo(surf, depth);
             if (bg1) {
                 /* GU1: con el lienzo pendiente, el trazo que V4G aceptaría va al lienzo; si no, se vacía y sigue como sin él: en un
                  * formulario, que no guarda trazos, el primero puede empezar una serie de rectas (kripta_trazo_trama.inc). */
-                hecho = (pending_clip == 0 && !gs->smask_dict && path.pt_len > 0 &&
-                         gs->stroke_cs != BP_CS_PATTERN && bp_bg1_meter_trazo(bg1, gs, &path, surf)) ||
-                        bp_trazo_nada(&puntos, gs, &path, surf) ||
-                        (pending_clip == 0 && bp_ld_meter_linea(bg1, gs, &path, surf, num_threads, depth));
+                hecho = (pending_clip == 0 && !tg->smask_dict && path.pt_len > 0 &&
+                         tg->stroke_cs != BP_CS_PATTERN && bp_bg1_meter_trazo(bg1, tg, &path, surf)) ||
+                        bp_trazo_nada(&puntos, tg, &path, surf) ||
+                        (pending_clip == 0 && bp_ld_meter_linea(bg1, tg, &path, surf, num_threads, depth));
                 if (!hecho) bp_bg1_vaciar(bg1, false);
             }
 #endif
 #if defined(KRIPTA_V4G)
             /* V4G: recta sin suavizar y sin recortes al lote; si no, K0 tras vaciarlo. */
-            if (!hecho && !(!ko && pending_clip == 0 && !gs->smask_dict && path.pt_len > 0 &&
-                            gs->stroke_cs != BP_CS_PATTERN && bp_v4_lote_meter(&v4l, gs, &path, surf))) {
-                if (v4l.n > 0 && !bp_trazo_nada(&puntos, gs, &path, surf)) bp_v4_lote_vaciar(&v4l, surf, num_threads);
-                bp_trazo_color(doc, arena, &rc, &fc, resources, gs, &path, &base_ctm, surf, num_threads, depth);
-                if (otros) bp_capas_trazar(otros, gs, &path, num_threads);
+            if (!hecho && !(!ko && pending_clip == 0 && !tg->smask_dict && path.pt_len > 0 &&
+                            tg->stroke_cs != BP_CS_PATTERN && bp_v4_lote_meter(&v4l, tg, &path, surf))) {
+                if (v4l.n > 0 && !bp_trazo_nada(&puntos, tg, &path, surf)) bp_v4_lote_vaciar(&v4l, surf, num_threads);
+                bp_trazo_color(doc, arena, &rc, &fc, resources, tg, &path, &base_ctm, surf, num_threads, depth);
+                if (otros) bp_capas_trazar(otros, tg, &path, num_threads);
             }
 #else
-            if (!hecho) bp_trazo_color(doc, arena, &rc, &fc, resources, gs, &path, &base_ctm, surf, num_threads, depth);
+            if (!hecho) bp_trazo_color(doc, arena, &rc, &fc, resources, tg, &path, &base_ctm, surf, num_threads, depth);
 #endif
             if (pending_clip != 0) {
                 bp_apply_pending_clip(gs, &path, pending_clip, surf->w, surf->h, num_threads);
@@ -8929,10 +9010,12 @@ static void bp_pbin_trazar(bp_pbin_ctx *ctx) {
     bp_rect_batch_flush_trazo(&ctx->rbatch, &ctx->path, ctx->pending_clip != 0 || gs->dash_len > 0);
     bp_pbin_flush_stag(ctx);
     bp_path_asentar(&ctx->path);
-    if (gs->stroke_alpha > 1e-7f && !bp_pbin_en_serie(ctx, gs)) {
-        if (ctx->serie.n > 0 && !bp_trazo_nada(&ctx->puntos, gs, &ctx->path, ctx->surf)) bp_pbin_serie_vaciar(ctx);
+    bp_gstate suyo;
+    const bp_gstate *const tg = ctx->pending_clip == 0 ? bp_raya_en_fino(gs, &ctx->path, &suyo) : gs;
+    if (tg->stroke_alpha > 1e-7f && !bp_pbin_en_serie(ctx, tg)) {
+        if (ctx->serie.n > 0 && !bp_trazo_nada(&ctx->puntos, tg, &ctx->path, ctx->surf)) bp_pbin_serie_vaciar(ctx);
         if (ctx->pending_clip == 0) bp_ruta_suelta = &ctx->path; /* con W o W*, aún hay que recortar con ella */
-        bp_trazo_color(ctx->doc, ctx->arena, &ctx->rc, &ctx->fc, ctx->resources, gs,
+        bp_trazo_color(ctx->doc, ctx->arena, &ctx->rc, &ctx->fc, ctx->resources, tg,
                        &ctx->path, &ctx->base_ctm, ctx->surf, ctx->num_threads, ctx->depth);
         bp_ruta_suelta = NULL;
     }
