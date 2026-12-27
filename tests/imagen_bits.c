@@ -1,8 +1,11 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
-/* Prueba de las imágenes de 1 bit reducidas (Kripta Studios): se pintan contando bits. La misma imagen con 16 bits por muestra
- * se suma muestra a muestra, así que los dos dibujos han de ser el mismo: byte a byte en gris y al revés (/Decode [1 0]), y con
- * un nivel de redondeo en algún byte con paleta y como plantilla blanca sobre negro (contar una muestra de más son diez); recta, reflejada, a 90 grados y torcida; con varias reducciones, también a saltos;
- * saliéndose de la página, con opacidad y fundida, y con uno y ocho hilos. Sale con 0 si todo va bien. */
+/* Prueba de las imágenes de 1 bit reducidas (Kripta Studios): cada píxel es la media de las muestras que pisa, cada una por la parte
+ * que pisa, contada aquí aparte con dobles; con dos niveles de margen, que es lo que da el redondeo (contar una muestra de más son
+ * diez o más). En gris y al revés (/Decode [1 0]), con paleta y como plantilla blanca sobre negro; recta, reflejada, a 90 grados y
+ * torcida; saliéndose de la página, con opacidad y fundida; por ventanas, y con uno y ocho hilos. Reducida más de 16 veces en un eje
+ * va a saltos, y ahí es la misma que la de 16 bits por muestra. Un ajedrez reducido entre 1,6 y 4,4 veces sale liso.
+ * Sale con 0 si todo va bien. */
+#include <math.h>
 #include "prueba.h"
 
 enum { LADO = 200, GRIS = 0, REVES, PALETA, PLANTILLA, CLASES };
@@ -48,6 +51,38 @@ static bp_doc *documento(pdf *p, int clase, bool bits, int w, int h, const char 
     return pdf_abrir(p);
 }
 
+/* Lo que se sale de lo esperado el píxel que peor sale; -1 si va a saltos. */
+static int modelo(const uint8_t *px, int clase, int estado, int w, int h, const char *cm) {
+    double a, b, c, d, e, f;
+    if (sscanf(cm, "%lf %lf %lf %lf %lf %lf", &a, &b, &c, &d, &e, &f) != 6) exit(2);
+    const double det = a * d - b * c, pasox = hypot(d, c) / fabs(det) * w, pasoy = hypot(b, a) / fabs(det) * h;
+    static const double colores[CLASES][2][3] = {{{0, 0, 0}, {1, 1, 1}}, {{1, 1, 1}, {0, 0, 0}}, {{0, 0, 0}, {1, 0, 0.2}}, {{0, 0, 0}, {1, 1, 1}}};
+    static const double papel[3] = {0.8, 0.9, 0.7};
+    if (pasox > 16.0 || pasoy > 16.0) return -1;
+    const bool torcida = a * b != 0; /* su borde se funde con el fondo */
+    const double mu = torcida ? pasox / w : 1e-6, mv = torcida ? pasoy / h : 1e-6;
+    double peor = 0;
+    for (int y = 0; y < LADO; y++) {
+        for (int x = 0; x < LADO; x++) {
+            const double X = x + 0.5 - e, Y = LADO - y - 0.5 - f, u = (d * X - c * Y) / det, v = (a * Y - b * X) / det;
+            if (!(u > mu && u < 1 - mu && v > mv && v < 1 - mv)) continue;
+            const double sx = u * w, sy = (1 - v) * h, x0 = fmax(sx - pasox / 2, 0), x1 = fmin(sx + pasox / 2, w),
+                         y0 = fmax(sy - pasoy / 2, 0), y1 = fmin(sy + pasoy / 2, h);
+            double unos = 0;
+            for (int j = (int)y0; j < y1; j++)
+                for (int i = (int)x0; i < x1; i++)
+                    if (bit(i, j, w)) unos += (fmin(i + 1, x1) - fmax(i, x0)) * (fmin(j + 1, y1) - fmax(j, y0));
+            unos /= (x1 - x0) * (y1 - y0);
+            for (int k = 0; k < 3; k++) {
+                const double q = colores[clase][0][k] * (1 - unos) + colores[clase][1][k] * unos, bajo = clase == PLANTILLA ? 0 : papel[k],
+                             sale = clase == PLANTILLA || estado == 0 ? q : estado == 1 ? bajo * 0.4 + q * 0.6 : bajo * q;
+                peor = fmax(peor, fabs(sale * 255 - px[(y * LADO + x) * 4 + k]));
+            }
+        }
+    }
+    return (int)ceil(peor);
+}
+
 int main(void) {
     static uint8_t px[LADO * LADO * 4], otra[LADO * LADO * 4];
     static const int medidas[][2] = {{333, 401}, {617, 700}, {1201, 900}, {2407, 2100}, {3600, 1500}};
@@ -66,6 +101,9 @@ int main(void) {
                 dibujar(a, 0, LADO, LADO, 8, otra);
                 COMPROBAR(memcmp(px, otra, sizeof(px)) == 0, "clase %d, %d x %d, matriz %d: con ocho hilos sale otra cosa", clase, medidas[t][0],
                           medidas[t][1], g);
+                comprobar_ventanas(a, 0, LADO, LADO);
+                const int sale = modelo(px, clase, e, medidas[t][0], medidas[t][1], matrices[g]);
+                COMPROBAR(sale <= 2, "clase %d, %d x %d, matriz %d: a %d niveles de la media", clase, medidas[t][0], medidas[t][1], g, sale);
                 dibujar(b, 0, LADO, LADO, 1, otra);
                 size_t distintos = 0, pintados = 0;
                 int peor = 0;
@@ -74,7 +112,7 @@ int main(void) {
                     distintos += dif != 0, pintados += px[i] != px[i % 4u];
                     if (dif > peor) peor = dif;
                 }
-                COMPROBAR(clase >= PALETA ? peor <= 1 && distintos < sizeof(px) / 100u : distintos == 0,
+                COMPROBAR(sale >= 0 || (clase >= PALETA ? peor <= 1 && distintos < sizeof(px) / 100u : distintos == 0),
                           "clase %d, %d x %d, matriz %d: %zu bytes distintos de los de 16 bits, hasta %d niveles", clase, medidas[t][0],
                           medidas[t][1], g, distintos, peor);
                 COMPROBAR(pintados > 1000, "clase %d, %d x %d, matriz %d: la imagen no se ve", clase, medidas[t][0], medidas[t][1], g);
@@ -83,6 +121,30 @@ int main(void) {
                 pdf_liberar(&p);
                 pdf_liberar(&q);
             }
+    /* El ajedrez de la tercera zona, a 1,6, 1,8… muestras por píxel: gris liso, y el suyo. */
+    for (int k = 0; k < 15; k++) {
+        const double paso = k == 14 ? 2.0 : 1.6 + 0.2137 * k;
+        char cm[80];
+        snprintf(cm, sizeof(cm), k % 2 ? "%.5f 0 0 %.5f 0 0" : "0 %.5f -%.5f 0 200 0", 800 / paso, 800 / paso);
+        pdf r = {0};
+        bp_doc *a = documento(&r, GRIS, true, 800, 800, cm, "/ca 1");
+        dibujar(a, 0, LADO, LADO, 1, px);
+        const double ancho = 800 / paso;
+        int peor = 0, vistos = 0;
+        for (int y = 0; y < LADO; y++)
+            for (int x = 0; x < LADO; x++) {
+                const double z = (k % 2 ? x : LADO - 1 - y) / ancho; /* por dónde va a lo ancho de la imagen */
+                if (z < 0.52 || z > 0.73 || (k % 2 ? LADO - 1 - y : LADO - 1 - x) > ancho - 2) continue;
+                const int dif = abs((int)px[(y * LADO + x) * 4] - 127);
+                vistos++;
+                if (dif > peor) peor = dif;
+            }
+        /* Un píxel de 1,6 muestras no puede quedar liso del todo con un ajedrez: la parte de más es de una muestra. */
+        const double sobra = fabs(paso - 2 * floor(paso / 2 + 0.5)), margen = 127.5 * sobra * sobra / (paso * paso) + 3;
+        COMPROBAR(vistos == 0 || peor <= margen, "ajedrez a %.4f: hasta %d niveles del gris (margen %.1f)", paso, peor, margen);
+        bp_close(a);
+        pdf_liberar(&r);
+    }
     /* Cajas vacías en el borde de una imagen enorme: con ASan se vería leer detrás de la última fila. */
     pdf p = {0};
     bp_doc *a = documento(&p, GRIS, true, 8, 512, "0 100000000000000000 100 0 0 -99999999999999968", "/ca 1");

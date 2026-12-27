@@ -5006,7 +5006,7 @@ typedef struct bp_norm_worker_args {
     int y_start, y_end;
     double step_x, step_y;
     const uint8_t *dentro; /* w x h de surf: los píxeles que se pintan; NULL, los de centro en la imagen */
-    const struct bp_bits *bits; /* las sumas de una imagen de 1 bit (kripta_imagen_bits.inc), o NULL */
+    const struct bp_bits *bits; /* los colores de una imagen de 1 bit reducida (kripta_imagen_bits.inc), o NULL */
 } bp_norm_worker_args;
 
 /* bp_sample_decoded_pixel, leído de la tabla si la hay: la misma sujeción de (ix, iy) y los mismos valores. */
@@ -5154,9 +5154,21 @@ static inline bool bp_muestras_con_perfil(const bp_image_info *info, const bp_ps
 static int bp_caja_perfil(const uint8_t *raw, size_t row_bytes, const bp_image_info *info, const bp_image_mask *mascara,
                           const bp_caja_muestras *c, float suma[4]);
 
-/* La suma de una caja sin saltos de una imagen de 1 bit (kripta_imagen_bits.inc). */
+/* Lo que pisa un píxel en un eje de una imagen de 1 bit reducida (kripta_imagen_bits.inc): n muestras desde i0, y lo que no pisa de
+ * la primera y de la última. */
+typedef struct bp_bits_eje {
+    int64_t i0;
+    int32_t n, falta0, falta1;
+} bp_bits_eje;
+/* El píxel de centro (sx, sy). Se guarda de uno a otro, como bp_area_caja; uno: lo que vale una fila entera. */
+typedef struct bp_bits_caja {
+    double sx, sy;
+    bp_bits_eje x, y;
+    int uno;
+} bp_bits_caja;
 typedef struct bp_bits bp_bits;
-static int bp_bits_caja(const bp_bits *t, const uint8_t *raw, size_t row_bytes, const bp_caja_muestras *c, float suma[4]);
+static void bp_bits_en(const bp_norm_worker_args *w, bp_bits_caja *caja, double sx, double sy, float *o);
+/* Los unos de una caja sin saltos, para las máscaras. */
 static int bp_bits_unos(const uint8_t *raw, size_t row_bytes, const bp_caja_muestras *c, int *unos);
 
 /* Las muestras que pisa un píxel de bp_nitida_por_area y lo que pesa cada una. Se guarda de un píxel a otro: en una imagen
@@ -5254,8 +5266,8 @@ static bool bp_cuarto_filas(const bp_norm_worker_args *n, bp_cmyk_visto *vistos,
 static void *bp_render_normal_worker(void *arg) {
     bp_norm_worker_args *w = (bp_norm_worker_args *)arg;
     const bp_image_info *info = w->info;
-    const bool perfil = !w->bits && !w->tabla && bp_muestras_con_perfil(info, NULL, w->raw_len, w->row_bytes);
-    const bool en_tabla = w->bits || perfil || (!w->tabla && bp_muestras_en_tabla(info, NULL, w->raw_len, w->row_bytes));
+    const bool perfil = !w->tabla && bp_muestras_con_perfil(info, NULL, w->raw_len, w->row_bytes);
+    const bool en_tabla = perfil || (!w->tabla && bp_muestras_en_tabla(info, NULL, w->raw_len, w->row_bytes));
     bp_mat inv = w->inv_ctm;
     bool use_nearest = bp_ampliada_nitida(info);
     bool downsample = bp_reducida(w->step_x, w->step_y);
@@ -5270,6 +5282,7 @@ static void *bp_render_normal_worker(void *arg) {
     const bool tramos = !downsample && indices && info->bpc == 1 && dsx > 0.05 && fabs(dsy) < fmin(0.05, 0.1 * dsx);
     bp_area_caja caja = {0};
     const int en_x = info->en_x, en_y = info->en_y;
+    bp_bits_caja pisa = {0};
     bp_pincel pincel;
     bp_pincel_iniciar(&pincel, w->surf, info);
 
@@ -5303,7 +5316,11 @@ static void *bp_render_normal_worker(void *arg) {
                 continue;
             }
 
-            if (downsample) {
+            if (w->bits) {
+                float o[4];
+                bp_bits_en(w, &pisa, sx, sy, o);
+                r = o[0], g = o[1], b = o[2], a = o[3];
+            } else if (downsample) {
                 bp_caja_muestras c = bp_caja_de(sx, sy, w->step_x, w->step_y, info->img_w, info->img_h);
                 float sr = 0, sg = 0, sb = 0, sa = 0;
                 int cnt = 0;
@@ -5313,7 +5330,6 @@ static void *bp_render_normal_worker(void *arg) {
                 } else if (cmyk || en_tabla) {
                     float s[4];
                     cnt = cmyk ? bp_caja_cmyk(w->raw, w->row_bytes, info, vistos, &c, s)
-                          : w->bits ? bp_bits_caja(w->bits, w->raw, w->row_bytes, &c, s)
                           : perfil ? bp_caja_perfil(w->raw, w->row_bytes, info, NULL, &c, s)
                                   : bp_caja_tabla(w->raw, w->row_bytes, info, NULL, &c, s);
                     sr = s[0], sg = s[1], sb = s[2], sa = s[3];
@@ -7490,12 +7506,12 @@ static int bp_pintar_imagen(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
     const bp_mask_worker_args filas = {.raw = pixels, .raw_len = pixels_len, .row_bytes = row_bytes, .info = &info,
                                        .native_w = info.img_w, .native_h = info.img_h, .dentro = dentro, .inv_ctm = inv_ctm, .alpha = alpha,
                                        .bm = bm, .surf = surf, .dx0 = dx0, .dx1 = dx1, .step_x = step_x, .step_y = step_y};
-    bp_bits sumas;
-    const bp_bits *bits = bp_reducida(step_x, step_y) && bp_bits_iniciar(&sumas, &info, pixels_len, row_bytes) ? &sumas : NULL;
-    const bool hecho = (bits && !dentro && !info.is_mask && bp_bits_reducida(&filas, bits, dy0, dy1, nthreads)) ||
+    bp_bits dos;
+    const bp_bits *bits = bp_reducida(step_x, step_y) && bp_bits_iniciar(&dos, &info, pixels_len, row_bytes, step_x, step_y) ? &dos : NULL;
+    const bool hecho = (bits && !dentro && bp_bits_reducida(&filas, bits, dy0, dy1, nthreads)) ||
                        bp_imagen_filas(&filas, BP_BUCLE_NORMAL, dy0, dy1, nthreads) ||
                        bp_imagen_girada(&filas, BP_BUCLE_NORMAL, dy0, dy1, nthreads) ||
-                       (bp_img_captura && bp_cuarto_guardar(&filas, dy0, dy1));
+                       (!bits && bp_img_captura && bp_cuarto_guardar(&filas, dy0, dy1));
     if (bp_img_captura) return bp_imagen_apartar(hecho, &info, &m, pixels_len, NULL);
     if (hecho) {
         bp_muestras_soltar(&m);
