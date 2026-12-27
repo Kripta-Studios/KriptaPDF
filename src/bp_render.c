@@ -1957,7 +1957,9 @@ static void bp_form_xobject_dibujar(bp_doc *doc, bp_arena *arena, const bp_val *
             return;
         }
 #endif
-        if (tw > 0 && th > 0) {
+        size_t flen = 0;
+        uint8_t *fdata = tw > 0 && th > 0 ? bp_sitio_leer(doc, arena, form_stm, her, &flen) : NULL;
+        if (flen > 0) { /* sin contenido no hay nada que componer */
             size_t sz = (size_t)tw * (size_t)th * 4u;
             const float muestras = hoja && !her ? BP_MUESTRAS_HOJA : surf->muestras;
             struct bp_bg1_lienzo *suelto = her && her->capa ? NULL : bp_ld_suelto_abrir(doc, surf, tw, th, muestras, num_threads, depth);
@@ -1974,37 +1976,32 @@ static void bp_form_xobject_dibujar(bp_doc *doc, bp_arena *arena, const bp_val *
                 sub_ctm.e -= (double)ix0;
                 sub_ctm.f -= (double)iy0;
                 bp_rs_memoria bordes = {.en_sitio = true, .x0 = ix0, .y0 = iy0, .bbox = caja, .bbox_ctm = sub_ctm};
-                size_t flen = 0;
-                uint8_t *fdata = bp_sitio_leer(doc, arena, form_stm, her, &flen);
-                if (flen > 0) {
-                    const int directos = bp_form_n_directos, repetidos = bp_form_n_repetidos;
-                    int *const antes_de = como_movido ? (int *)malloc(sizeof(bp_form_directos)) : NULL;
-                    if (antes_de) { /* como la copia movida (bp_vt_movidos) */
-                        memcpy(antes_de, bp_form_directos, sizeof(bp_form_directos));
-                        bp_form_n_directos = movido;
-                    } else {
-                        bp_memo_marcar(obj_num, en_textura);
-                    }
-                    if (her && her->cobrar && !primera) bp_her_cobrar(BP_HER_COSTE(flen, (size_t)tw * (size_t)th));
-                    const int alto = bp_form_alto;
-                    bp_form_alto = 0;
-                    bp_her_semilla = her;
-                    bp_rs_prestada = &bordes;
-                    if (f1 - f0 < th && bp_rs_pocas(doc, fdata, flen)) bp_utiles = (bp_filas_utiles){tmp->rgba, tw, th, f0, f1};
-                    bp_sitio_grupo(doc, arena, form_stm, fdata, flen, form_res, sub_ctm, tmp, surf, ix0, iy0, num_threads, depth + 1);
-                    bp_utiles = fuera;
-                    bp_rs_prestada = NULL;
-                    if (antes_de) {
-                        memcpy(bp_form_directos, antes_de, sizeof(bp_form_directos));
-                        bp_form_n_directos = directos;
-                        bp_form_n_repetidos = repetidos;
-                        free(antes_de);
-                        bp_memo_marcar(obj_num, en_textura);
-                    }
-                    bp_form_alto++;
-                    bp_form_subir_alto(alto);
+                const int directos = bp_form_n_directos, repetidos = bp_form_n_repetidos;
+                int *const antes_de = como_movido ? (int *)malloc(sizeof(bp_form_directos)) : NULL;
+                if (antes_de) { /* como la copia movida (bp_vt_movidos) */
+                    memcpy(antes_de, bp_form_directos, sizeof(bp_form_directos));
+                    bp_form_n_directos = movido;
+                } else {
+                    bp_memo_marcar(obj_num, en_textura);
                 }
-                free(fdata);
+                if (her && her->cobrar && !primera) bp_her_cobrar(BP_HER_COSTE(flen, (size_t)tw * (size_t)th));
+                const int alto = bp_form_alto;
+                bp_form_alto = 0;
+                bp_her_semilla = her;
+                bp_rs_prestada = &bordes;
+                if (f1 - f0 < th && bp_rs_pocas(doc, fdata, flen)) bp_utiles = (bp_filas_utiles){tmp->rgba, tw, th, f0, f1};
+                bp_sitio_grupo(doc, arena, form_stm, fdata, flen, form_res, sub_ctm, tmp, surf, ix0, iy0, num_threads, depth + 1);
+                bp_utiles = fuera;
+                bp_rs_prestada = NULL;
+                if (antes_de) {
+                    memcpy(bp_form_directos, antes_de, sizeof(bp_form_directos));
+                    bp_form_n_directos = directos;
+                    bp_form_n_repetidos = repetidos;
+                    free(antes_de);
+                    bp_memo_marcar(obj_num, en_textura);
+                }
+                bp_form_alto++;
+                bp_form_subir_alto(alto);
                 bp_recorte rec;
                 double borde[4];
                 memcpy(borde, caja, sizeof(borde));
@@ -2022,6 +2019,7 @@ static void bp_form_xobject_dibujar(bp_doc *doc, bp_arena *arena, const bp_val *
                 free(tmp_rgba);
             }
         }
+        free(fdata);
         free(combined_lum);
         return;
     }

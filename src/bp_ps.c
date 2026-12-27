@@ -5374,6 +5374,8 @@ void bp_func_eval(const bp_ps_func *fn, const double *in, int n_in, double *out,
 
     int m = fn->n_in;
     int n = fn->n_out;
+    /* Las de tipo 2 y 3 dan cada salida por separado: con miles en /C0, solo las que se piden. */
+    if ((fn->kind == BP_FUNC_TYPE2 || fn->kind == BP_FUNC_TYPE3) && n > n_out) n = n_out;
     double cin_buf[32];
     double *cin = (m <= 32) ? cin_buf : (double *)malloc((size_t)m * sizeof(double));
     if (!cin) {
