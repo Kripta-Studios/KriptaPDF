@@ -9,7 +9,10 @@
 enum { LADO = 1200, N = 3, VENTANA = LADO / N, TOPE = 1 };
 
 #define CURVO "150 20 m 320 40 260 290 150 280 c 10 270 10 40 150 20 c W n "
-#define CIERRA "q /S gs .8 .2 .1 rg 20 20 90 90 re f Q " /* con máscara suave, el lienzo se vacía */
+/* Cada recorte curvo pinta sus filas con la lista a medias; pasados 64 (BP_LD_PARTES_MAX), el lienzo se vacía y la lista queda cerrada. */
+#define PIEZA "q 9 9 m 9 99 99 99 99 9 c W n 9 9 90 90 re f Q "
+#define ONCE PIEZA PIEZA PIEZA PIEZA PIEZA PIEZA PIEZA PIEZA PIEZA PIEZA PIEZA
+#define CIERRA ".8 .2 .1 rg " ONCE ONCE ONCE ONCE ONCE ONCE
 #define ANTES "0 0 1 rg 5 5 290 30 re f 1 0 0 rg 10 268 250 25 re f "
 #define DESPUES "0 .7 0 rg 25 25 250 15 re f 0 0 0 RG 2 w 5 150 m 295 160 l S .2 .2 1 rg 20 115 45 45 re f 0 0 300 12 re f"
 
