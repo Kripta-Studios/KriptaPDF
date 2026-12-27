@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* Prueba de las imágenes reducidas que no van alineadas con los ejes (Kripta Studios). Con 8 bits, las muestras de cada píxel se
- * suman leyéndolas de una tabla; con 16, una a una. Las de 16 bits son aquí las de 8 repetidas (257 v / 65535 = v / 255), así que
- * los dos dibujos han de ser el mismo, byte a byte: en gris, RGB y CMYK, sin máscara, con una de la medida de la imagen, con otra
- * más fina, con una plantilla y con una mezclada con su color (/Matte), y con uno y ocho hilos. Sale con 0 si todo va bien. */
+ * suman leyéndolas de una tabla; con 16, una a una. Unas van inclinadas y otras giradas un cuarto de vuelta justo, que con 8 bits se
+ * pintan por teselas. Las de 16 bits son aquí las de 8 repetidas (257 v / 65535 = v / 255), así que los dos dibujos han de ser el
+ * mismo, byte a byte: en gris, RGB y CMYK, sin máscara, con una de la medida de la imagen, con otra más fina, con una plantilla y con
+ * una mezclada con su color (/Matte), y con uno y ocho hilos. Sale con 0 si todo va bien. */
 #include "prueba.h"
 
 enum { ANCHO = 300, ALTO = 260, LADO = 200 };
@@ -27,13 +28,13 @@ static void imagen(pdf *p, int clase, int w, int h, int n, int bits, const char 
 }
 
 /* mascara: 0, ninguna; 1, de la medida de la imagen; 2, más fina; 3, plantilla de 1 bit; 4, como la 1 y con /Matte. */
-static bp_doc *documento(pdf *p, int n, int mascara, int bits, double lado) {
+static bp_doc *documento(pdf *p, int n, int mascara, int bits, double lado, bool cuarto) {
     pdf_arbol(p, 1, 3, 1);
     pdf_objeto(p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] /Contents 4 0 R /Resources << /XObject << /I 5 0 R >> >> >>",
                LADO, LADO);
     char c[120], resto[120];
-    const int k = snprintf(c, sizeof(c), "0.8 0.9 0.7 rg 0 0 %d %d re f q %.3f %.3f %.3f %.3f 60 20 cm /I Do Q", LADO, LADO, lado,
-                           lado * 0.27, -lado * 0.31, lado * 0.9);
+    const int k = snprintf(c, sizeof(c), "0.8 0.9 0.7 rg 0 0 %d %d re f q %.3f %.3f %.3f %.3f %d %d cm /I Do Q", LADO, LADO, cuarto ? 0.0 : lado,
+                           cuarto ? lado : lado * 0.27, cuarto ? -lado * 0.83 : -lado * 0.31, cuarto ? 0.0 : lado * 0.9, cuarto ? 170 : 60, 20);
     pdf_flujo(p, c, (size_t)k, "%s", "");
     snprintf(resto, sizeof(resto), "/ColorSpace %s%s", n == 1 ? "/DeviceGray" : n == 3 ? "/DeviceRGB" : "/DeviceCMYK",
              mascara == 0 ? "" : mascara == 3 ? " /Mask 6 0 R" : " /SMask 6 0 R");
@@ -58,19 +59,21 @@ int main(void) {
     static const double lados[] = {60.0, 110.0, 150.0}; /* con saltos no, y de 1,7 a 4,5 muestras por píxel */
     for (int n = 1; n <= 4; n += n == 1 ? 2 : 1)
         for (int mascara = 0; mascara < 5; mascara++)
-            for (int l = 0; l < 3; l++) {
+            for (int l = 0; l < 6; l++) {
+                const double lado = lados[l % 3];
+                const char *giro = l < 3 ? "inclinada" : "un cuarto de vuelta";
                 pdf p = {0}, q = {0};
-                bp_doc *d = documento(&p, n, mascara, 8, lados[l]), *e = documento(&q, n, mascara, 16, lados[l]);
+                bp_doc *d = documento(&p, n, mascara, 8, lado, l >= 3), *e = documento(&q, n, mascara, 16, lado, l >= 3);
                 dibujar(d, 0, LADO, LADO, 1, px);
                 dibujar(d, 0, LADO, LADO, 8, otra);
-                COMPROBAR(memcmp(px, otra, sizeof(px)) == 0, "%d componentes, máscara %d, lado %.0f: con ocho hilos sale otra cosa", n,
-                          mascara, lados[l]);
+                COMPROBAR(memcmp(px, otra, sizeof(px)) == 0, "%d componentes, %s, máscara %d, lado %.0f: con ocho hilos sale otra cosa", n, giro,
+                          mascara, lado);
                 dibujar(e, 0, LADO, LADO, 1, otra);
                 size_t distintos = 0, pintados = 0;
                 for (size_t i = 0; i < sizeof(px); i++) distintos += px[i] != otra[i], pintados += px[i] != px[i % 4u];
-                COMPROBAR(distintos == 0, "%d componentes, máscara %d, lado %.0f: %zu bytes distintos de los de 16 bits", n, mascara,
-                          lados[l], distintos);
-                COMPROBAR(pintados > 1000, "%d componentes, máscara %d, lado %.0f: la imagen no se ve", n, mascara, lados[l]);
+                COMPROBAR(distintos == 0, "%d componentes, %s, máscara %d, lado %.0f: %zu bytes distintos de los de 16 bits", n, giro, mascara,
+                          lado, distintos);
+                COMPROBAR(pintados > 1000, "%d componentes, %s, máscara %d, lado %.0f: la imagen no se ve", n, giro, mascara, lado);
                 bp_close(d);
                 bp_close(e);
                 pdf_liberar(&p);

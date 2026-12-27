@@ -5112,6 +5112,9 @@ enum { BP_CMYK_VISTOS = 256 };
 
 static int bp_caja_cmyk(const uint8_t *raw, size_t row_bytes, const float *lut, bp_cmyk_visto *vistos, const bp_caja_muestras *c, float suma[4]);
 
+/* Las filas de un obrero de una imagen reducida y girada un cuarto de vuelta (kripta_imagen_filas.inc). false sin pintar nada si no se puede. */
+static bool bp_cuarto_filas(const bp_norm_worker_args *n, bp_cmyk_visto *vistos, bool perfil);
+
 static void *bp_render_normal_worker(void *arg) {
     bp_norm_worker_args *w = (bp_norm_worker_args *)arg;
     const bp_image_info *info = w->info;
@@ -5124,6 +5127,7 @@ static void *bp_render_normal_worker(void *arg) {
                       w->row_bytes >= (size_t)info->img_w * 4u && (uint64_t)info->img_h <= w->raw_len / w->row_bytes;
     bp_cmyk_visto vistos[BP_CMYK_VISTOS];
     if (cmyk) memset(vistos, 0, sizeof(vistos));
+    if (downsample && !w->bits && (cmyk || en_tabla) && bp_cuarto_filas(w, cmyk ? vistos : NULL, perfil)) return NULL;
     const bool por_area = bp_nitida_por_area(info, w->step_x, w->step_y);
     const bool indices = por_area && bp_indices_en_tabla(info, NULL, w->raw_len, w->row_bytes);
     const double dsx = inv.a * (double)info->img_w, dsy = -inv.b * (double)info->img_h;

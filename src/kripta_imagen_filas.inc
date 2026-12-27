@@ -1175,6 +1175,64 @@ static void *bp_girada_obrero(void *arg) {
     return NULL;
 }
 
+/* ==================== Giradas un cuarto de vuelta y reducidas ==================== */
+
+/* Lo que bp_render_normal_worker pinta de una imagen girada un cuarto de vuelta justo, con las mismas sumas. Las columnas de cada caja
+ * dependen solo de la fila de la hoja, y sus filas, solo de la columna: se calculan una vez. Y como una fila de la hoja baja por una
+ * columna de la imagen, va por teselas: así, las muestras de una fila de la imagen se leen juntas. */
+enum { BP_CUARTO_ALTO = 16, BP_CUARTO_ANCHO = 64 };
+
+static bool bp_cuarto_filas(const bp_norm_worker_args *n, bp_cmyk_visto *vistos, bool perfil) {
+    const bp_mat inv = n->inv_ctm;
+    const bp_image_info *info = n->info;
+    const int64_t iw = info->img_w, ih = info->img_h;
+    /* Con saltos, las cajas las lee bp_norm_saltos. Con /ca, bp_render_normal_worker: el compilador junta su media con la mezcla y por
+     * filas puede redondear distinto. Sin él, estas muestras son todas opacas y no hay mezcla. */
+    if (inv.a != 0.0 || inv.d != 0.0 || !(n->step_x < 14.0) || !(n->step_y < 14.0) || !(n->alpha >= 1.0f)) return false;
+    const bp_mask_worker_args w = {.info = info, .alpha = n->alpha, .bm = n->bm, .surf = n->surf, .dx0 = n->dx0};
+    for (int dy = n->y_start; dy < n->y_end; dy += BP_CUARTO_ALTO) {
+        const int alto = n->y_end - dy < BP_CUARTO_ALTO ? n->y_end - dy : BP_CUARTO_ALTO;
+        bp_caja_muestras c[BP_CUARTO_ALTO];
+        bool toca[BP_CUARTO_ALTO];
+        for (int j = 0; j < alto; j++) {
+            const double u = bp_eje(inv.c, (double)(dy + j + info->en_y) + 0.5, inv.e);
+            toca[j] = n->dentro || (u >= 0.0 && u <= 1.0);
+            c[j] = bp_caja_de(bp_fija(bp_clampd(u, 0.0, 1.0) * (double)iw), 0.0, n->step_x, n->step_y, iw, ih);
+        }
+        for (int dx = n->dx0; dx < n->dx1; dx += BP_CUARTO_ANCHO) {
+            const int ancho = n->dx1 - dx < BP_CUARTO_ANCHO ? n->dx1 - dx : BP_CUARTO_ANCHO;
+            float px[BP_CUARTO_ALTO][BP_CUARTO_ANCHO][4];
+            for (int i = 0; i < ancho; i++) {
+                const double v = bp_eje(inv.b, (double)(dx + i + info->en_x) + 0.5, inv.f);
+                const bool fuera = !n->dentro && !(v >= 0.0 && v <= 1.0);
+                const bp_caja_muestras f = bp_caja_de(0.0, bp_fija((1.0 - bp_clampd(v, 0.0, 1.0)) * (double)ih), n->step_x, n->step_y, iw, ih);
+                for (int j = 0; j < alto; j++) {
+                    px[j][i][3] = 0.0f;
+                    if (fuera || !toca[j] || (n->dentro && !n->dentro[(size_t)(dy + j) * (size_t)n->surf->w + (size_t)(dx + i)])) continue;
+                    c[j].y0 = f.y0;
+                    c[j].y1 = f.y1;
+                    c[j].paso_y = f.paso_y;
+                    bp_v4f s;
+                    float suma[4];
+                    const int cnt = vistos ? bp_caja_cmyk(n->raw, n->row_bytes, info->lut, vistos, &c[j], suma)
+                                    : perfil ? bp_caja_perfil(n->raw, n->row_bytes, info, NULL, &c[j], suma)
+                                             : bp_caja_tabla(n->raw, n->row_bytes, info, NULL, &c[j], suma);
+                    memcpy(&s, suma, sizeof(s));
+                    if (cnt > 0 && suma[3] > 0.0f) bp_media_fila(cnt, s, px[j][i], BP_BUCLE_NORMAL);
+                }
+            }
+            for (int j = 0; j < alto; j++) {
+                for (int i = 0, de; i < ancho; i++) {
+                    if (!(px[j][i][3] > 0.0f)) continue;
+                    for (de = i; i < ancho && px[j][i][3] > 0.0f; i++) {}
+                    bp_poner_fila(&w, dx - n->dx0 + de, dy + j, i - de, px[j][de]);
+                }
+            }
+        }
+    }
+    return true;
+}
+
 /* Cuántos píxeles de las filas [dy0, dy1) pinta bp_girada_obrero, más o menos: de una imagen girada puede asomar solo una esquina. */
 static uint64_t bp_girada_ven(const bp_mask_worker_args *w, int dy0, int dy1) {
     const bp_mat inv = w->inv_ctm;
