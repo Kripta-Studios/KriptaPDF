@@ -11311,7 +11311,68 @@ typedef struct bp_text_ctx {
     bool budget_hit;
     int no_text_forms[BP_TEXT_NO_TEXT_CACHE];
     int n_no_text;
+    bp_kf_lector *lector;
 } bp_text_ctx;
+
+/* Lo que se va leyendo de un Tj o un TJ: un trozo sale con su caja al acabar o cuando no cabe más. */
+typedef struct bp_tramo {
+    char b[4096];
+    size_t n;
+    bp_mat ini;    /* espacio de texto -> página, donde empieza */
+    double dx, dy; /* lo que ha avanzado, en espacio de texto */
+} bp_tramo;
+
+static void bp_tramo_empezar(bp_tramo *t, const bp_gstate *gs) {
+    t->n = 0;
+    t->ini = bp_mat_mul(gs->tm, gs->ctm);
+    t->dx = t->dy = 0.0;
+}
+
+static double bp_tramo_cuerpo(const bp_gstate *gs) { return fabs(gs->font_size) > 1e-6 ? gs->font_size : 12.0; }
+
+static void bp_tramo_soltar(bp_tramo *t, const bp_gstate *gs, bp_span_vec *vec) {
+    if (t->n > 0) {
+        const double fs = bp_tramo_cuerpo(gs);
+        double nx0, ny0, nx1, ny1;
+        if (bp_kf_es_vertical(gs->kf)) { /* las letras, centradas en la línea, y de arriba abajo */
+            bp_mat_apply(t->ini, -0.5 * fs, 0.0, &nx0, &ny0);
+            bp_mat_apply(t->ini, 0.5 * fs, t->dy, &nx1, &ny1);
+        } else {
+            bp_mat_apply(t->ini, 0.0, gs->text_rise + fs * 0.85, &nx0, &ny0);
+            bp_mat_apply(t->ini, t->dx, gs->text_rise - fs * 0.2, &nx1, &ny1);
+        }
+        bp_span_vec_push(vec, t->b, t->n, nx0, ny0, nx1, ny1, fabs(fs) * bp_mat_scale(gs->tm));
+    }
+    bp_tramo_empezar(t, gs);
+}
+
+/* Avanza d por la línea: a lo largo o, si la fuente es vertical, hacia abajo. */
+static void bp_tramo_avanzar(bp_tramo *t, bp_gstate *gs, double d) {
+    const bool vertical = bp_kf_es_vertical(gs->kf);
+    const double dx = vertical ? 0.0 : d * (gs->h_scale / 100.0), dy = vertical ? d : 0.0;
+    gs->tm = bp_mat_mul((bp_mat){1.0, 0.0, 0.0, 1.0, dx, dy}, gs->tm);
+    t->dx += dx;
+    t->dy += dy;
+}
+
+static void bp_tramo_cadena(bp_tramo *t, bp_gstate *gs, const uint8_t *s, size_t n, bp_span_vec *vec, bp_text_ctx *tctx) {
+    const double fs = bp_tramo_cuerpo(gs);
+    if (!gs->kf) { /* no se sabe la fuente: los bytes, como texto, y medio cuerpo por letra */
+        t->n += bp_pdf_str_to_utf8(s, n, t->b + t->n, sizeof(t->b) - t->n);
+        bp_tramo_avanzar(t, gs, 0.5 * fs * (double)n);
+        return;
+    }
+    for (size_t pos = 0; pos < n && vec->len < BP_TEXT_MAX_SPANS;) {
+        if (t->n + BP_KF_LEER_SITIO > sizeof(t->b)) bp_tramo_soltar(t, gs, vec);
+        bp_kf_avance av = {0};
+        t->n += bp_kf_leer(tctx->lector, gs->kf, s, n, &pos, t->b + t->n, sizeof(t->b) - t->n, &av);
+        bp_tramo_avanzar(t, gs, av.em * fs + (double)av.letras * gs->char_space + (double)av.espacios * gs->word_space);
+        if (bp_kf_lector_agotado(tctx->lector)) {
+            tctx->budget_hit = true;
+            return;
+        }
+    }
+}
 
 static bool bp_text_form_known_empty(const bp_text_ctx *tctx, int obj_num) {
     if (obj_num <= 0) return false;
@@ -11350,11 +11411,11 @@ static void bp_extract_stream_text(bp_doc *doc, bp_arena *arena,
     const uint8_t *p = stream_data;
     const uint8_t *end = stream_data + stream_len;
     char op[32];
-    char ubuf[4096];
+    bp_tramo tramo;
 
     for (;;) {
         bp_op_val tok = bp_next_token_cr(&p, &end, NULL, &tb, op);
-        if (tok.kind == TOK_NONE) break;
+        if (tok.kind == TOK_NONE || tctx->budget_hit) break;
         if (tok.kind != TOK_OP) {
             if (n_ops < BP_MAX_OPS) ops[n_ops++] = tok;
             continue;
@@ -11390,6 +11451,8 @@ static void bp_extract_stream_text(bp_doc *doc, bp_arena *arena,
             gs->leading = bp_op_num(ops, n_ops, n_ops - 1, 0.0);
         } else if (strcmp(op, "Tf") == 0 && n_ops >= 2) {
             gs->font_size = bp_op_num(ops, n_ops, n_ops - 1, 12.0);
+            gs->kf = ops[n_ops - 2].kind == TOK_NAME ? bp_kf_lector_fuente(tctx->lector, doc, arena, resources, bp_op_name(&tb, &ops[n_ops - 2])) : NULL;
+            if (bp_kf_lector_agotado(tctx->lector)) tctx->budget_hit = true;
         } else if (strcmp(op, "Ts") == 0) {
             gs->text_rise = bp_op_num(ops, n_ops, n_ops - 1, 0.0);
         } else if (strcmp(op, "Td") == 0 && n_ops >= 2) {
@@ -11428,52 +11491,27 @@ static void bp_extract_stream_text(bp_doc *doc, bp_arena *arena,
                 gs->tm = gs->tlm;
             }
             if (n_ops >= 1 && ops[n_ops - 1].kind == TOK_STR) {
-                const uint8_t *s = tb.str_buf + ops[n_ops - 1].u.str.off;
-                size_t slen = ops[n_ops - 1].u.str.len;
-                size_t ulen = bp_pdf_str_to_utf8(s, slen, ubuf, sizeof(ubuf));
-                double fs = fabs(gs->font_size) > 1e-6 ? fabs(gs->font_size) : 12.0;
-                double w_text = 0.5 * fs * (double)slen * (gs->h_scale / 100.0);
-                bp_mat text_to_norm = bp_mat_mul(gs->tm, gs->ctm);
-                double nx0, ny0, nx1, ny1;
-                bp_mat_apply(text_to_norm, 0.0, gs->text_rise + fs * 0.85, &nx0, &ny0);
-                bp_mat_apply(text_to_norm, w_text, gs->text_rise - fs * 0.2, &nx1, &ny1);
-                bp_span_vec_push(vec, ubuf, ulen, nx0, ny0, nx1, ny1, fs * bp_mat_scale(gs->tm));
-                bp_mat adv = {1.0, 0.0, 0.0, 1.0, w_text, 0.0};
-                gs->tm = bp_mat_mul(adv, gs->tm);
+                bp_tramo_empezar(&tramo, gs);
+                bp_tramo_cadena(&tramo, gs, tb.str_buf + ops[n_ops - 1].u.str.off, ops[n_ops - 1].u.str.len, vec, tctx);
+                bp_tramo_soltar(&tramo, gs, vec);
             }
         } else if (strcmp(op, "TJ") == 0) {
             if (n_ops >= 1 && ops[n_ops - 1].kind == TOK_ARRAY) {
                 size_t st = ops[n_ops - 1].u.arr.start;
                 size_t cnt = ops[n_ops - 1].u.arr.count;
-                size_t ulen = 0;
-                double start_x = 0.0;
-                double fs = fabs(gs->font_size) > 1e-6 ? fabs(gs->font_size) : 12.0;
-                bp_mat start_mat = bp_mat_mul(gs->tm, gs->ctm);
-                for (size_t k = 0; k < cnt; k++) {
-                    bp_op_val *it = &tb.arr_buf[st + k];
+                const double fs = bp_tramo_cuerpo(gs);
+                bp_tramo_empezar(&tramo, gs);
+                for (size_t k = 0; k < cnt && !tctx->budget_hit; k++) {
+                    const bp_op_val *it = &tb.arr_buf[st + k];
                     if (it->kind == TOK_STR) {
-                        const uint8_t *s = tb.str_buf + it->u.str.off;
-                        size_t slen = it->u.str.len;
-                        ulen += bp_pdf_str_to_utf8(s, slen, ubuf + ulen, sizeof(ubuf) - ulen);
-                        double w_text = 0.5 * fs * (double)slen * (gs->h_scale / 100.0);
-                        start_x += w_text;
-                        bp_mat adv = {1.0, 0.0, 0.0, 1.0, w_text, 0.0};
-                        gs->tm = bp_mat_mul(adv, gs->tm);
+                        bp_tramo_cadena(&tramo, gs, tb.str_buf + it->u.str.off, it->u.str.len, vec, tctx);
                     } else if (it->kind == TOK_NUM) {
-                        if (it->u.num < -150.0 && ulen + 2 < sizeof(ubuf)) {
-                            ubuf[ulen++] = ' ';
-                        }
-                        double tx = -(it->u.num / 1000.0) * fs * (gs->h_scale / 100.0);
-                        bp_mat adv = {1.0, 0.0, 0.0, 1.0, tx, 0.0};
-                        gs->tm = bp_mat_mul(adv, gs->tm);
+                        /* un hueco así es un espacio, si no lo había ya */
+                        if (it->u.num < -150.0 && tramo.n + 2 < sizeof(tramo.b) && (tramo.n == 0 || tramo.b[tramo.n - 1] != ' ')) tramo.b[tramo.n++] = ' ';
+                        bp_tramo_avanzar(&tramo, gs, -(it->u.num / 1000.0) * fs);
                     }
                 }
-                if (ulen > 0) {
-                    double nx0, ny0, nx1, ny1;
-                    bp_mat_apply(start_mat, 0.0, gs->text_rise + fs * 0.85, &nx0, &ny0);
-                    bp_mat_apply(start_mat, start_x, gs->text_rise - fs * 0.2, &nx1, &ny1);
-                    bp_span_vec_push(vec, ubuf, ulen, nx0, ny0, nx1, ny1, fs * bp_mat_scale(gs->tm));
-                }
+                bp_tramo_soltar(&tramo, gs, vec);
             }
         } else if (strcmp(op, "Do") == 0 && n_ops >= 1 && ops[n_ops - 1].kind == TOK_NAME) {
             if (tctx->forms_visited >= BP_TEXT_MAX_FORMS) {
@@ -11531,7 +11569,7 @@ static void bp_extract_stream_text(bp_doc *doc, bp_arena *arena,
     bp_tok_buf_free(&tb);
 }
 
-static int bp_extraer_texto(bp_doc *doc, int page_idx, bp_text_span **out_spans, int *out_count) {
+static int bp_extraer_texto(bp_doc *doc, bp_kf_lector *lector, int page_idx, bp_text_span **out_spans, int *out_count) {
     bp_arena arena;
     bp_arena_init(&arena, 32 * 1024);
 
@@ -11575,6 +11613,8 @@ static int bp_extraer_texto(bp_doc *doc, int page_idx, bp_text_span **out_spans,
     if (sdata && slen > 0) {
         bp_text_ctx tctx;
         memset(&tctx, 0, sizeof(tctx));
+        tctx.lector = lector;
+        bp_kf_lector_pagina(lector);
         bp_extract_stream_text(doc, &arena, sdata, slen, page.resources, norm_ctm, &vec, 0, &tctx);
     }
     free(sdata);
@@ -11585,11 +11625,11 @@ static int bp_extraer_texto(bp_doc *doc, int page_idx, bp_text_span **out_spans,
     return 0;
 }
 
-typedef struct { bp_doc *doc; int pagina; bp_text_span **spans; int *n, r; } bp_lectura_pedido;
+typedef struct { bp_doc *doc; bp_kf_lector *lector; int pagina; bp_text_span **spans; int *n, r; } bp_lectura_pedido;
 static void *bp_texto_leer(void *arg) {
     bp_lectura_pedido *t = arg;
     bp_cuenta cuenta = {0}, *const fuera = bp_cuenta_abrir(&cuenta);
-    t->r = bp_extraer_texto(t->doc, t->pagina, t->spans, t->n);
+    t->r = bp_extraer_texto(t->doc, t->lector, t->pagina, t->spans, t->n);
     bp_cuenta_abrir(fuera);
     if (cuenta.sin_pila) { /* a medias, no */
         bp_free_text_spans(*t->spans, *t->n);
@@ -11600,14 +11640,22 @@ static void *bp_texto_leer(void *arg) {
     return NULL;
 }
 
-int bp_extract_text(bp_doc *doc, int page_idx, bp_text_span **out_spans, int *out_count) {
-    if (!doc || !out_spans || !out_count) return -1;
+/* lector: lo leído de las fuentes en otras páginas, si es de una búsqueda. */
+static int bp_extraer_con(bp_doc *doc, bp_kf_lector *lector, int page_idx, bp_text_span **out_spans, int *out_count) {
     *out_spans = NULL;
     *out_count = 0;
-    if (page_idx < 0 || page_idx >= doc->page_count) return -1;
-    bp_lectura_pedido t = {doc, page_idx, out_spans, out_count, -1};
+    if (!lector || page_idx < 0 || page_idx >= doc->page_count) return -1;
+    bp_lectura_pedido t = {doc, lector, page_idx, out_spans, out_count, -1};
     (void)bp_con_pila(BP_PILA_DIBUJO, bp_texto_leer, &t); /* sin memoria, t.r queda en -1 */
     return t.r;
+}
+
+int bp_extract_text(bp_doc *doc, int page_idx, bp_text_span **out_spans, int *out_count) {
+    if (!doc || !out_spans || !out_count) return -1;
+    bp_kf_lector *lector = bp_kf_lector_nuevo();
+    const int r = bp_extraer_con(doc, lector, page_idx, out_spans, out_count);
+    bp_kf_lector_liberar(lector);
+    return r;
 }
 
 void bp_free_text_spans(bp_text_span *spans, int count) {
@@ -11637,6 +11685,7 @@ static void bp_buscar_texto(bp_doc *doc, const char *query, bp_search_hit **out_
     struct timespec ts0;
     clock_gettime(CLOCK_MONOTONIC, &ts0);
 
+    bp_kf_lector *const lector = bp_kf_lector_nuevo();
     bp_search_hit *hits = NULL;
     int hit_len = 0, hit_cap = 0;
 
@@ -11649,7 +11698,7 @@ static void bp_buscar_texto(bp_doc *doc, const char *query, bp_search_hit **out_
         }
         bp_text_span *spans = NULL;
         int n_spans = 0;
-        if (bp_extract_text(doc, p, &spans, &n_spans) != 0) continue;
+        if (bp_extraer_con(doc, lector, p, &spans, &n_spans) != 0) continue;
 
         for (int i = 0; i < n_spans && hit_len < max_hits; i++) {
             const char *m = bp_strcasestr_ascii(spans[i].text, query);
@@ -11674,6 +11723,7 @@ static void bp_buscar_texto(bp_doc *doc, const char *query, bp_search_hit **out_
         }
         bp_free_text_spans(spans, n_spans);
     }
+    bp_kf_lector_liberar(lector);
 
     *out_hits = hits;
     *out_count = hit_len;

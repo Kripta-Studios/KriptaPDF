@@ -134,4 +134,22 @@ size_t bp_kf_primer_codigo(const bp_kf_fuente *f, const uint8_t *bytes, size_t l
 void bp_kf_trazar(const bp_kf_fuente *f, const uint8_t *bytes, size_t len, const bp_kf_estado *e,
                   bp_path *ruta, double *dx, double *dy, bool *hubo);
 
+/* Lo que dicen las cadenas de una página (kripta_lectura.inc), para bp_extract_text. Un lector es de un solo hilo y no toca nada del
+ * documento ni de lo que gasta el dibujo. bp_kf_lector_pagina, al empezar cada página. La fuente que da bp_kf_lector_fuente vale hasta la
+ * página siguiente, y solo para bp_kf_leer, bp_kf_es_vertical y bp_kf_primer_codigo: no se dibuja con ella. */
+typedef struct bp_kf_lector bp_kf_lector;
+bp_kf_lector *bp_kf_lector_nuevo(void); /* NULL sin memoria */
+void bp_kf_lector_pagina(bp_kf_lector *lec);
+void bp_kf_lector_liberar(bp_kf_lector *lec);
+bool bp_kf_lector_agotado(const bp_kf_lector *lec); /* la página ha gastado su trabajo: lo que quede no se lee */
+const bp_kf_fuente *bp_kf_lector_fuente(bp_kf_lector *lec, bp_doc *doc, bp_arena *arena, const bp_val *resources, const char *nombre);
+typedef struct bp_kf_avance {
+    double em; /* lo que miden las letras, con cuerpo 1; de arriba abajo si la fuente es vertical */
+    int64_t letras, espacios; /* cuántas llevan Tc y cuántas, Tw */
+} bp_kf_avance;
+/* Escribe en o, en UTF-8, los códigos de s desde *pos mientras quede sitio para uno (BP_KF_LEER_SITIO), suma su avance en *av y deja
+ * *pos en el que sigue. Devuelve los bytes escritos. */
+#define BP_KF_LEER_SITIO 64u
+size_t bp_kf_leer(bp_kf_lector *lec, const bp_kf_fuente *f, const uint8_t *s, size_t n, size_t *pos, char *o, size_t cap, bp_kf_avance *av);
+
 #endif /* KRIPTA_FUENTES_H */

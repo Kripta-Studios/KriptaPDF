@@ -157,6 +157,7 @@ typedef struct kf_rango {
     uint32_t lo, hi, val; /* códigos lo..hi -> val, val + 1, ... */
     uint32_t orden; /* en que se añadió */
     uint8_t nbytes;
+    bool largo; /* val no es un Unicode, sino el sitio de un texto (kripta_lectura.inc) */
 } kf_rango;
 #define KF_N_COLECCIONES 4
 typedef struct kf_rangos {
@@ -923,6 +924,7 @@ static bool kf_rango_mas(kf_rangos *t, uint32_t lo, uint32_t hi, uint32_t val, i
     r->hi = hi;
     r->val = val;
     r->nbytes = (uint8_t)nb;
+    r->largo = false;
     return true;
 }
 
@@ -2970,3 +2972,5 @@ void bp_kf_trazar(const bp_kf_fuente *f, const uint8_t *bytes, size_t len, const
     if (dx) *dx = tx;
     if (dy) *dy = ty;
 }
+
+#include "kripta_lectura.inc"

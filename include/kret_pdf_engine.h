@@ -82,6 +82,8 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
                    const bp_render_opts *opts, uint8_t *rgba_out);
 
 /* Text extraction & search */
+/* One span per run of shown text (or more, if it is long), in the order of the page contents, as UTF-8. U+FFFD stands for a code whose
+ * character the file does not tell. The work on one page is limited: past the limit, the rest of its text is missing. */
 int bp_extract_text(bp_doc *doc, int page_idx, bp_text_span **out_spans, int *out_count);
 void bp_free_text_spans(bp_text_span *spans, int count);
 
