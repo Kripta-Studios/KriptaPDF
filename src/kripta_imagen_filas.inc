@@ -430,18 +430,18 @@ static inline __attribute__((always_inline)) bp_v4f bp_bilineal4(bp_v4f p00, bp_
 }
 
 /* bp_mask_fina de una fila entera. La máscara también va por filas: lo que toca de ella cada columna se calcula una vez por imagen,
- * y cada una de sus filas, el alfa de sus muestras, se lee una vez aunque la pisen muchas de la página. Reducida (bp_reducida), la
- * caja la suma bp_mask_fina, que ya la lee de su tabla. */
+ * y cada una de sus filas, el alfa de sus muestras, se lee una vez aunque la pisen muchas de la página. Reducida (bp_reducida) y de 8
+ * bits, bp_fina_cajas; las demás reducidas, bp_mask_fina en cada píxel. */
 typedef struct bp_fina_col {
     int32_t x, n;  /* la primera muestra, desde xa, y cuántas; en el bilineal, la primera y la segunda */
     float q[3];    /* lo que pesa cada una; en el bilineal, q[0] es tx */
 } bp_fina_col;
 typedef struct bp_fina_plan {
-    enum { BP_FINA_NO, BP_FINA_AREA, BP_FINA_UNA, BP_FINA_BILINEAL } clase;
+    enum { BP_FINA_NO, BP_FINA_AREA, BP_FINA_UNA, BP_FINA_BILINEAL, BP_FINA_CAJA } clase;
     int64_t xa, xb;
     int a, n;      /* los píxeles que lleva: n desde dx0 + a */
     double paso_y;
-    bp_fina_col *cols;
+    bp_fina_col *cols; /* n; detrás, en BP_FINA_CAJA, el alfa de cada valor de las muestras */
 } bp_fina_plan;
 typedef struct bp_fina_hilo {
     const bp_fina_plan *plan;
@@ -453,7 +453,7 @@ enum { BP_FINA_BLOQUE = 32 }; /* píxeles que se miran juntos para saltar los qu
 
 static inline size_t bp_fina_por(const bp_fina_plan *p) { return p->clase ? 3u * (size_t)(p->xb - p->xa) + (size_t)p->n : 0u; }
 
-/* El de los n píxeles desde dx0 + a, que se suelta con free(cols); de clase BP_FINA_NO si no hay máscara, va reducida o falta memoria. */
+/* El de los n píxeles desde dx0 + a, que se suelta con free(cols); de clase BP_FINA_NO si no hay máscara, falta memoria o hay que ir píxel a píxel. */
 static bp_fina_plan bp_fina_preparar(const bp_mask_worker_args *w, int a, int n) {
     bp_fina_plan p = {.clase = BP_FINA_NO, .a = a, .n = n};
     const bp_image_mask *m = w->fina;
@@ -461,10 +461,12 @@ static bp_fina_plan bp_fina_preparar(const bp_mask_worker_args *w, int a, int n)
     const int64_t mw = m->info.img_w, mh = m->info.img_h;
     const double paso_x = w->step_x * (double)mw / (double)w->native_w;
     p.paso_y = w->step_y * (double)mh / (double)w->native_h;
-    if (mw <= 0 || mh <= 0 || mw > INT32_MAX || bp_reducida(paso_x, p.paso_y)) return p;
-    const int clase = bp_nitida_por_area(&m->info, paso_x, p.paso_y) ? BP_FINA_AREA : bp_fina_escalones(w) ? BP_FINA_UNA : BP_FINA_BILINEAL;
-    if (BP_SUMA4_ORDEN == 0 && clase != BP_FINA_UNA) return p; /* no se sabe repetir la cuenta */
-    p.cols = (bp_fina_col *)malloc((size_t)n * sizeof(*p.cols));
+    if (mw <= 0 || mh <= 0 || mw > INT32_MAX) return p;
+    const bool reducida = bp_reducida(paso_x, p.paso_y);
+    if (reducida && (m->dos || !bp_mascara_en_tabla(m))) return p;
+    const int clase = reducida ? BP_FINA_CAJA : bp_nitida_por_area(&m->info, paso_x, p.paso_y) ? BP_FINA_AREA : bp_fina_escalones(w) ? BP_FINA_UNA : BP_FINA_BILINEAL;
+    if (BP_SUMA4_ORDEN == 0 && (clase == BP_FINA_AREA || clase == BP_FINA_BILINEAL)) return p; /* no se sabe repetir la cuenta */
+    p.cols = (bp_fina_col *)malloc((size_t)n * sizeof(*p.cols) + (reducida ? 256u * sizeof(float) : 0u));
     if (!p.cols) return p;
     p.xa = mw;
     for (int i = 0; i < n; i++) {
@@ -474,6 +476,15 @@ static bp_fina_plan bp_fina_preparar(const bp_mask_worker_args *w, int a, int n)
         if (clase == BP_FINA_AREA) {
             c->n = bp_area_eje(sx, paso_x, mw, &x0, c->q);
             x1 = x0 + c->n - 1;
+        } else if (clase == BP_FINA_CAJA) {
+            const bp_caja_muestras k = bp_caja_de(sx, 0.0, paso_x, p.paso_y, mw, mh);
+            if (k.paso_x > 1) { /* se salta muestras */
+                free(p.cols);
+                return (bp_fina_plan){.clase = BP_FINA_NO, .a = a, .n = n};
+            }
+            x0 = k.x0;
+            c->n = (int32_t)(k.x1 - k.x0);
+            x1 = k.x1 - 1;
         } else {
             const double fx = clase == BP_FINA_UNA ? sx : sx - 0.5;
             const int64_t x = (int64_t)floor(fx);
@@ -488,8 +499,10 @@ static bp_fina_plan bp_fina_preparar(const bp_mask_worker_args *w, int a, int n)
     }
     for (int i = 0; i < n; i++) {
         p.cols[i].x -= (int32_t)p.xa;
-        if (clase != BP_FINA_AREA) p.cols[i].n -= (int32_t)p.xa;
+        if (clase == BP_FINA_UNA || clase == BP_FINA_BILINEAL) p.cols[i].n -= (int32_t)p.xa;
     }
+    float *const alfa = (float *)(void *)(p.cols + n);
+    for (int k = 0; reducida && k < 256; k++) alfa[k] = bp_clampf(m->info.lut[4 * k + (m->stencil ? 3 : 0)], 0.0f, 1.0f);
     p.clase = clase;
     return p;
 }
@@ -566,6 +579,58 @@ static inline bool bp_fina_cero(const float *f, int n) {
     return !(suma > 0.0f);
 }
 
+/* El alfa de una máscara reducida: la media de la caja de cada píxel. De cada columna de muestras se mira de una vez si vale lo mismo
+ * en todas las filas de la caja; si las de un píxel son todas opacas o todas transparentes, la media es justo 1 o 0. Las demás se
+ * suman en el orden de bp_mask_fina. false si la caja se salta filas. */
+static bool bp_fina_cajas(bp_fina_hilo *h, const bp_image_mask *m, const bp_fina_col *c, int n, double sy, float *restrict o) {
+    const bp_fina_plan *p = h->plan;
+    const bp_caja_muestras k = bp_caja_de(0.0, sy, 1.0, p->paso_y, m->info.img_w, m->info.img_h);
+    if (k.paso_y > 1) return false;
+    const float *const alfa = (const float *)(const void *)(p->cols + p->n);
+    const size_t ancho = (size_t)(p->xb - p->xa);
+    const int64_t filas = k.y1 - k.y0;
+    if (filas <= 0) {
+        memset(o, 0, (size_t)n * sizeof(*o));
+        return true;
+    }
+    const uint8_t *const q = m->raw + (size_t)k.y0 * m->row_bytes + (size_t)p->xa;
+    uint8_t *const todas = (uint8_t *)h->mem, *const alguna = todas + ancho;
+    int32_t *const fin = (int32_t *)(void *)(h->mem + ancho); /* dónde acaba el tramo igual que empieza en cada columna */
+    memcpy(todas, q, ancho);
+    memcpy(alguna, q, ancho);
+    for (int64_t y = 1; y < filas; y++) {
+        const uint8_t *f = q + (size_t)y * m->row_bytes;
+        for (size_t x = 0; x < ancho; x++) {
+            todas[x] &= f[x];
+            alguna[x] |= f[x];
+        }
+    }
+    float antes = -1.0f;
+    for (size_t x = ancho; x-- > 0;) {
+        const float v = todas[x] == alguna[x] ? alfa[todas[x]] : -1.0f;
+        fin[x] = v != 0.0f && v != 1.0f ? (int32_t)x : v == antes ? fin[x + 1] : (int32_t)x + 1;
+        antes = v;
+    }
+    for (int i = 0; i < n; i++) {
+        const int32_t x = c[i].x, x1 = x + c[i].n;
+        if (x < x1 && fin[x] >= x1) {
+            o[i] = alfa[todas[x]];
+            continue;
+        }
+        float suma = 0.0f;
+        for (int64_t y = 0; y < filas; y++) {
+            const uint8_t *f = q + (size_t)y * m->row_bytes;
+            for (int32_t j = x; j < x1; j++) {
+                suma += alfa[f[j]];
+                BP_FILAS_FIJAR(suma);
+            }
+        }
+        const int cnt = c[i].n * (int)filas;
+        o[i] = cnt > 0 ? suma / (float)cnt : 0.0f;
+    }
+    return true;
+}
+
 /* bp_mask_fina(w, u, v) de los n píxeles desde dx0 + a, siempre los mismos en un hilo; NULL si se cuenta píxel a píxel. */
 static const float *bp_fina_alfa(bp_fina_hilo *h, const bp_mask_worker_args *w, int a, int n, double v) {
     const bp_fina_plan *p = h->plan;
@@ -575,6 +640,7 @@ static const float *bp_fina_alfa(bp_fina_hilo *h, const bp_mask_worker_args *w, 
     const double sy = bp_fija((1.0 - v) * (double)mh);
     float *alfa = h->mem + 3u * (size_t)(p->xb - p->xa);
     const bp_fina_col *c = p->cols + (a - p->a);
+    if (p->clase == BP_FINA_CAJA) return bp_fina_cajas(h, m, c, n, sy, alfa) ? alfa : NULL;
     if (p->clase == BP_FINA_BILINEAL) {
         const double fy = sy - 0.5;
         const int64_t y = (int64_t)floor(fy);
