@@ -1790,6 +1790,8 @@ static bp_surface *bp_ld_suelto_surf(struct bp_bg1_lienzo *c);
 static bool bp_ld_suelto_cerrar(struct bp_bg1_lienzo *c, bp_surface *dst, int x0, int y0, bool bordes, const bp_recorte *rec, const float *lum,
                                 const uint8_t *clip, float alpha, bp_blend_mode bm, int num_threads);
 static void bp_ld_suelto_liberar(struct bp_bg1_lienzo *c);
+static struct bp_bg1_lienzo *bp_ld_textura_abrir(bp_doc *doc, const bp_surface *textura, size_t contenido, int num_threads, int prof);
+static bool bp_ld_textura_cerrar(struct bp_bg1_lienzo *c);
 
 /* Lo que se pinta en la textura en curso de este hilo, rgba (kripta_formulario_pintado.inc). */
 typedef struct bp_pintado {
@@ -2316,8 +2318,13 @@ static void bp_form_xobject_dibujar(bp_doc *doc, bp_arena *arena, const bp_val *
                 bp_pintado_tls = &aqui;
                 bp_her_semilla = her;
                 bp_rs_prestada = &bordes;
+                struct bp_bg1_lienzo *lista = bp_ld_textura_abrir(doc, &fsurf, flen, num_threads, depth + 1);
                 bp_exec_content_stream(doc, arena, fdata, flen, form_res,
-                                       f_base, &fsurf, num_threads, depth + 1);
+                                       f_base, lista ? bp_ld_suelto_surf(lista) : &fsurf, num_threads, depth + 1);
+                if (lista) {
+                    if (!bp_ld_textura_cerrar(lista)) allow_cache = false; /* a medias: esta página ya sale mal, y no vale para otra */
+                    aqui.todo = true;
+                }
                 bp_rs_prestada = NULL;
                 bp_pintado_tls = fuera_de;
                 if (aqui.vistos != dentro) aqui.todo = true;
@@ -4343,6 +4350,10 @@ static bool bp_ld_suelto_cerrar(struct bp_bg1_lienzo *c, bp_surface *dst, int x0
     return false;
 }
 static void bp_ld_suelto_liberar(struct bp_bg1_lienzo *c) { (void)c; }
+static struct bp_bg1_lienzo *bp_ld_textura_abrir(bp_doc *doc, const bp_surface *textura, size_t contenido, int num_threads, int prof) {
+    return (void)doc, (void)textura, (void)contenido, (void)num_threads, (void)prof, NULL;
+}
+static bool bp_ld_textura_cerrar(struct bp_bg1_lienzo *c) { return (void)c, true; }
 static inline void bp_ld_sin_aplazar(const bp_gstate *gs, const bp_surface *surf, int depth) { (void)gs; (void)surf; (void)depth; }
 static inline bool bp_ld_ante(const bp_gstate *gs, const bp_surface *surf, int depth, const int c[4], int que) {
     return (void)gs, (void)surf, (void)depth, (void)c, (void)que, false;
@@ -6531,6 +6542,7 @@ static bp_mascara_imagen bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_ca
                 doc, arena, fc, resources, bp_res_lookup(rc, doc, arena, resources, "Shading", bp_op_name(tb, &ops[n_ops - 1])), &sh_cs);
             bp_ld_mano mano;
             const int toda[4] = {0, 0, surf->w, surf->h};
+            if (surf->muestras > 1.0f) bp_ld_sin_aplazar(gs, surf, depth); /* desde él, el recorte lleva su borde (bp_rs_ante_sombreado) */
             const bool a_mano = bp_ld_mano_empezar(&mano, gs, surf, depth, toda);
             if (!a_mano) bp_ld_leer(surf, depth);
             bp_rs_ante_sombreado(gs);
@@ -6554,6 +6566,7 @@ static bp_mascara_imagen bp_exec_cold_op(bp_doc *doc, bp_arena *arena, bp_res_ca
                     bp_tiras_olvidar(&fc->tiras);
                     bp_ld_soltar_grande(doc, arena, xobj, gs, surf, depth);
                 }
+                if (surf->muestras > 1.0f && bp_val_is_name(sub, "Form")) bp_ld_sin_aplazar(gs, surf, depth); /* puede llevar un sombreado */
                 if (bp_val_is_name(sub, "Image") &&
                     bp_ld_imagen(doc, arena, fc, resources, gs, xobj, surf, num_threads, depth, base_ctm, rc, &guardada)) return guardada;
                 const bool hoja = bp_val_is_name(sub, "Form") && bp_form_hoja_directa(doc, arena, xobj, gs, surf);

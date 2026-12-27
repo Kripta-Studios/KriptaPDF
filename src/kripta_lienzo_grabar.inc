@@ -264,6 +264,44 @@ static bool bp_ld_suelto_cerrar(bp_bg1_lienzo *c, bp_surface *dst, int x0, int y
     return true;
 }
 
+/* La textura de un formulario con mucho contenido (bytes): va a la lista, y al cerrar se pinta en ella por franjas entre los hilos. Es de quien
+ * llama, y está a cero. Dentro no se graba para quien la pide. NULL: como siempre. */
+#define BP_LD_TEXTURA_PX (256u * 256u)
+#define BP_LD_TEXTURA_BYTES 16384u
+static bp_bg1_lienzo *bp_ld_textura_abrir(bp_doc *doc, const bp_surface *textura, size_t contenido, int num_threads, int prof) {
+    if (num_threads < 2 || !bp_bg1_pagina || contenido < BP_LD_TEXTURA_BYTES || prof >= BP_LD_NIVELES ||
+        (size_t)textura->w * (size_t)textura->h < BP_LD_TEXTURA_PX) return NULL;
+    bp_bg1_lienzo *c = (bp_bg1_lienzo *)(calloc)(1, sizeof(*c));
+    if (!c) return NULL;
+    c->superficie_hijo = *textura;
+    c->surf = &c->superficie_hijo;
+    c->num_threads = num_threads;
+    c->pendiente = true;
+    c->doc = doc;
+    c->prof = prof;
+    c->hijo = true;
+    c->pagina = bp_bg1_pagina;
+    c->antes = bp_bg1_ld;
+    c->graba_antes = bp_fj_r;
+    c->textura = true;
+    c->copias = c->pagina->copias;
+    bp_bg1_ld = c;
+    bp_fj_r = NULL;
+    return c;
+}
+
+/* false: faltó memoria y no está entera. */
+static bool bp_ld_textura_cerrar(bp_bg1_lienzo *c) {
+    if (c->pendiente) bp_bg1_vaciar(c, false);
+    bp_bg1_ld = c->antes;
+    bp_fj_r = c->graba_antes;
+    c->pagina->copias = c->copias;
+    c->superficie_hijo.rgba = NULL;
+    const bool entera = !c->pagina->sin_memoria;
+    bp_ld_hijo_liberar(c);
+    return entera;
+}
+
 /* R->capturar: desde la ruta ajustada de bp_render_form_xobject_ex, cuando la grabadora R graba un Do para el lienzo
  * R->lienzo: en lugar de pintar el formulario en una superficie float de tw x th y componerla en (ix0, iy0) con alpha
  * y bm, su contenido llena un lienzo hijo, recortado a su /BBox (caja). La superficie se reserva como en K0, pero solo se escribe

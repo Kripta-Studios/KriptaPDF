@@ -119,6 +119,8 @@ typedef struct bp_bg1_lienzo {
     float *otra;       /* página: la superficie escrita de un hijo suelto que ya ha acabado, para el siguiente de sus bytes, otra_n */
     size_t otra_n;
     bool escrita;      /* hijo: algo se ha pintado ya en su superficie, que desde entonces cuenta en copias (bp_ld_escribir) */
+    bool textura; /* la abre bp_ld_textura_abrir */
+    struct bp_fj_rec *graba_antes; /* textura (bp_ld_textura_abrir): el bp_fj_r de quien la abre */
     struct bp_bg1_lienzo *antes; /* hijo suelto (bp_ld_suelto_abrir): el bp_bg1_ld de quien lo abre */
     struct { /* mientras está apartado (bp_ld_apartar) */
         const bp_ld_marco *marco; /* el contenido que lo ha apartado */

@@ -219,7 +219,7 @@ if(PROJECT_IS_TOP_LEVEL)
             cuenta_heredada formularios_repetidos recorte_ventana textura_cajas ventanas_letras orden_paralelo
             franja_filas tipo4_recta formularios_pintado formularios_guardados lienzo_cajas formularios_envueltos
             mascara_caja imagen_girada lote_fuera_vano texto_mascara mosaico_sin_memoria fondo_tramos caja_letras
-            primera_descompresion repeticiones_baratas imagen_aplastada sombreado_bordes type3_leido)
+            primera_descompresion repeticiones_baratas imagen_aplastada sombreado_bordes type3_leido textura_lista)
         kripta_prueba(${nombre} FUENTE_PRIVADA)
     endforeach()
     target_link_libraries(kripta_reduccion PRIVATE ZLIB::ZLIB)

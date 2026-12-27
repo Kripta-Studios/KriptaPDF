@@ -300,7 +300,7 @@ static bool bp_ld_recortar(bp_gstate *gs, const bp_path *path, bool even_odd, in
     bp_ld_recorte r;
     memset(&r, 0, sizeof(r));
     const bool puede = !oculta && gs == &m->pila[*m->tope] && !gs->clip_mask && *m->tope + 1 < BP_MAX_GSTATE &&
-                       !a70_tls && m->surf->muestras <= 1.0f && !bp_oc_activo(ld->doc) &&
+                       !a70_tls && (m->surf->muestras <= 1.0f || ld->textura) && !bp_oc_activo(ld->doc) &&
                        (!gs->aplazado || gs->aplazado->largo < BP_LD_RECORTES_MAX);
     const bool vale = puede && bp_ld_recorte_cajas(path, gs->ctm, even_odd, w, h, &r);
     bp_ld_recorte *f = gs->aplazado;
@@ -313,7 +313,7 @@ static bool bp_ld_recortar(bp_gstate *gs, const bp_path *path, bool even_odd, in
     if (!n) {
         if (!bp_ld_lote_suyo(gs)) ld->sombra_ini = -1; /* K0 cierra su lote antes de recortar: nada queda pendiente en él */
         /* con algo en sombra, a K0 hay que pasarle el lote: no vale dejar la lista quieta */
-        if (!puede || ld->sombra_ini >= 0 || !bp_ld_apartar(ld, gs, path, w, h)) bp_bg1_vaciar(ld, false);
+        if (!puede || ld->textura || ld->sombra_ini >= 0 || !bp_ld_apartar(ld, gs, path, w, h)) bp_bg1_vaciar(ld, false);
         return false;
     }
     if (f) {
