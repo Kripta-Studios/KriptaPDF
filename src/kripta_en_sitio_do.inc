@@ -16,6 +16,7 @@ static void bp_sitio_ejecutar(bp_doc *doc, bp_arena *arena, const bp_val **stms,
         (doc->mem_budget_bytes == 0 || doc->mem_budget_bytes >= 192u * 1024u * 1024u)) {
         const bool en_pagina_antes = bp_en_pagina;
         bp_sitio_lienzo(surf, depth, -1);
+        struct bp_bg1_lienzo *const ld = bp_sitio_sin_lienzo(surf);
 #ifdef KRIPTA_K5
         /* 0: dibujado; 1: rechazado antes de pintar nada. */
         const bool hecho = bp_k5_exec_contenido(doc, arena, stms, n_stms, sitio, surf, num_threads, depth) == 0;
@@ -23,6 +24,7 @@ static void bp_sitio_ejecutar(bp_doc *doc, bp_arena *arena, const bp_val **stms,
         const bool hecho = n_stms == 1 && depth == 0 &&
                            bp_try_exec_content_stream_parallel(doc, arena, stms[0], res, ctm, surf, num_threads, 0) == 0;
 #endif
+        bp_sitio_con_lienzo(ld);
         bp_en_pagina = en_pagina_antes;
         if (hecho) return;
     }

@@ -245,6 +245,18 @@ static bool bp_sitio_lienzo(const bp_surface *surf, int de, int a) {
     return ld != NULL;
 }
 
+/* Aparta el lienzo de surf, ya vacío, mientras un contenido pinta en ella directamente: si un texto o un formulario suyo lo volviera a
+ * abrir, lo que guardara quedaría encima de lo que se pinta después. Lo devuelve para bp_sitio_con_lienzo; NULL, si no hay. */
+static bp_bg1_lienzo *bp_sitio_sin_lienzo(const bp_surface *surf) {
+    bp_bg1_lienzo *ld = bp_bg1_ld;
+    if (!ld || ld->surf != surf) return NULL;
+    bp_bg1_ld = NULL;
+    return ld;
+}
+static void bp_sitio_con_lienzo(bp_bg1_lienzo *ld) {
+    if (ld) bp_bg1_ld = ld;
+}
+
 /* Tope de la lista de un lienzo: 512 MiB de operaciones. Lleno, bp_bg1_hueco da NULL y la operación vacía el lienzo
  * (pinta lo guardado) y sigue la ruta de K0, como sin memoria; la lista vuelve a llenarse desde cero. */
 #define BP_BG1_ITEMS_MAX ((size_t)512u * 1024u * 1024u)

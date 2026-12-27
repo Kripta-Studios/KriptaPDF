@@ -4012,6 +4012,8 @@ enum { BP_LD_LISO,   /* relleno liso de un trayecto o de un lote de rectángulos
 #define BP_LD_VOLVER() (bp_v4_lote_vaciar(&v4l, surf, num_threads), bp_c1_vaciar_ctx(bp_c1_tls), bp_ld_volver())
 #else
 static inline bool bp_sitio_lienzo(const bp_surface *surf, int de, int a) { return (void)surf, (void)de, (void)a, false; }
+static inline struct bp_bg1_lienzo *bp_sitio_sin_lienzo(const bp_surface *surf) { return (void)surf, NULL; }
+static inline void bp_sitio_con_lienzo(struct bp_bg1_lienzo *ld) { (void)ld; }
 /* Sin lienzo diferido, el texto se pinta siempre en su sitio. */
 static inline void bp_ld_texto(const bp_gstate *gs, const bp_path *ruta, bool *rellena, bool *traza, double grosor,
                                bool recorta, bp_surface *surf, int depth) {
