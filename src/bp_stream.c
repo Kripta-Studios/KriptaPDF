@@ -6543,7 +6543,7 @@ static int bp_cajam_tramos(const bp_cajam_tarea *t, int64_t r) {
         const bool cero = alfa[0] <= 0.0f;
         if (cero || alfa[4 * ultimo] <= 0.0f) {
             const uint8_t *q = m->raw + (size_t)r * m->row_bytes, nada = cero ? 0 : 255;
-            const uint64_t nadas = cero ? 0 : UINT64_MAX;
+            const uint64_t nadas = cero ? 0 : UINT64_MAX, unos = UINT64_MAX / 255u;
             const int fin = (xb - 1) / por + 1;
             int i = xa / por, hasta = -1;
             while (i < fin) {
@@ -6552,12 +6552,17 @@ static int bp_cajam_tramos(const bp_cajam_tarea *t, int64_t r) {
                     i += 8;
                     continue;
                 }
-                if (q[i] != nada) {
-                    if (n == 0 || i - hasta >= hueco) o[2 * n++] = i;
-                    hasta = i + 1;
-                    o[2 * n - 1] = hasta;
+                if (q[i] == nada) {
+                    i++;
+                    continue;
                 }
+                if (n > 0 && i - hasta < hueco) n--;
+                else o[2 * n] = i;
                 i++;
+                /* hasta el primero tapado; de ocho en ocho mientras ninguno lo esté */
+                while (i + 8 <= fin && (memcpy(&ocho, q + i, sizeof(ocho)), ocho ^= nadas, !((ocho - unos) & ~ocho & (unos << 7)))) i += 8;
+                while (i < fin && q[i] != nada) i++;
+                o[2 * n++ + 1] = hasta = i;
             }
             for (int k = 0; k < 2 * n; k++) o[k] *= por;
             if (n > 0 && o[0] < xa) o[0] = xa;
