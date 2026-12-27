@@ -4,7 +4,7 @@
  * pintadas, varios hilos con el mismo documento, y cerrándolo cuando aún queda alguna a medias. Y no se gasta en lo que no se sabe si
  * se usa: ni se infla un object stream para mirar una imagen que solo sale en un comentario, ni un flujo que da más de lo que dice.
  * Un JPEG de cuatro componentes se adelanta como lo va a pedir quien lo pinta, diga lo que diga su /ColorSpace, y no se lee dos veces.
- * El que va dentro de Flate se adelanta igual, si no se infla mucho más de lo que ocupa. */
+ * El que va dentro de Flate se adelanta igual, si no se infla mucho más de lo que ocupa. Muchas pequeñas, también. */
 #include "prueba.h"
 #include "bp_internal.h"
 #include <pthread.h>
@@ -242,6 +242,44 @@ static void comprobar_envuelto(void) {
     COMPROBAR(memcmp(primera + (LADO * 100 + 100) * 4, blanco, 3) != 0, "JPEG dentro de Flate: no sale la imagen");
 }
 
+/* Una página de muchas imágenes pequeñas: ninguna compensaría sola, y juntas sí. */
+static void comprobar_pequenas(void) {
+    enum { CUANTAS = 80, L = 64 };
+    static uint8_t una[LADO * LADO * 4], otra[LADO * LADO * 4];
+    static char o[60000], x[4000], px[L * L * 3];
+    size_t n = 0, nx = 0;
+    for (int i = 0; i < 1200; i++)
+        n += (size_t)snprintf(o + n, sizeof(o) - n, "%d.%d 0 0 rg %d %d 9 7 re f\n", i % 2, i % 9, i * 7 % 290, i * 13 % 290);
+    for (int i = 0; i < CUANTAS; i++) {
+        n += (size_t)snprintf(o + n, sizeof(o) - n, "q 26 0 0 26 %d %d cm /I%d Do Q\n", 6 + i % 10 * 29, 6 + i / 10 * 29, i);
+        nx += (size_t)snprintf(x + nx, sizeof(x) - nx, " /I%d %d 0 R", i, 5 + i);
+    }
+    pdf p = {0};
+    pdf_arbol(&p, 1, 3, 1);
+    pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] /Contents 4 0 R /Resources << /XObject <<%s >> >> >>", LADO, LADO, x);
+    pdf_flujo(&p, o, n, "%s", "");
+    for (int i = 0; i < CUANTAS; i++) {
+        for (size_t k = 0; k < sizeof(px); k++) px[k] = (char)(((k + 1) * (2u * (unsigned)i + 1u) * 2654435769u) >> 23);
+        const texto z = zlib_sin_comprimir(px, sizeof(px));
+        pdf_flujo(&p, z.b, z.n, "/Type /XObject /Subtype /Image /Width %d /Height %d /BitsPerComponent 8 /ColorSpace /DeviceRGB"
+                  " /Filter /FlateDecode", L, L);
+        free(z.b);
+    }
+    pdf_acabar(&p);
+    uint64_t cogidas = 0;
+    for (int v = 0; v < 15; v++) {
+        bp_doc *d = pdf_abrir(&p);
+        dibujar(d, 0, LADO, LADO, 1 + v % 8, v ? otra : una);
+        bp_adelanto_esperar(d);
+        cogidas += d->adl_cogidas;
+        COMPROBAR(d->adl_vivos == 0, "pequeñas: quedan %d bytes apartados", (int)d->adl_vivos);
+        COMPROBAR(v == 0 || memcmp(una, otra, sizeof(una)) == 0, "pequeñas: distinto con %d hilos", 1 + v % 8);
+        bp_close(d);
+    }
+    COMPROBAR(cogidas > 0, "pequeñas: no se adelanta ninguna");
+    pdf_liberar(&p);
+}
+
 static uint8_t sola[PAGINAS][LADO * LADO * 4];
 typedef struct { bp_doc *doc; int desde, mal; } quien;
 
@@ -298,5 +336,6 @@ int main(void) {
     static const char *const espacios[] = {"/DeviceCMYK", "/DeviceRGB", "/DeviceGray", "[/ICCBased 6 0 R]", "[/ICCBased 7 0 R]"};
     for (int i = 0; i < 5; i++) comprobar_cmyk(espacios[i]);
     comprobar_envuelto();
+    comprobar_pequenas();
     return resultado("imagen_adelantada");
 }

@@ -12,7 +12,7 @@
  * más de unas pocas, como al ver una página de fotos por ventanas, el documento deja de adelantar. Al acabar no se espera a quien siga
  * descodificando: lo hace bp_close. */
 
-#define BP_ADL_MAX 32                              /* flujos de un contenido */
+#define BP_ADL_MAX 128                             /* flujos de un contenido */
 #define BP_ADL_HILOS 3
 #define BP_ADL_HILOS_DOC 8
 #define BP_ADL_UNO ((uint64_t)12u * 1024u * 1024u) /* lo que da como mucho uno; y lo que hay a la vez sin coger, por documento */
@@ -22,6 +22,8 @@
 #define BP_ADL_DE_MAS 65536                        /* un flujo puede traer alguna fila más */
 #define BP_ADL_JPEG_FLATE 4u                       /* veces lo que ocupa: lo que se aparta para un JPEG que va dentro de Flate */
 #define BP_ADL_LEJOS 600u                          /* bytes de contenido; antes, quien dibuja llega enseguida */
+#define BP_ADL_BARATA 0.04                         /* ms: con menos, cuesta más pasarla de un hilo a otro */
+#define BP_ADL_MENUDA 0.15                         /* ms: con menos, para decidir si se arrancan hilos cuenta la mitad */
 
 typedef struct bp_adl_uno {
     bp_img_guardada k; /* qué es, cómo se ha leído y lo que ha costado */
@@ -249,8 +251,8 @@ static struct bp_adelanto *bp_adl_lanzar(bp_doc *doc, bp_arena *arena, const bp_
         const double solo = u->reparte ? u->ms / (hilos < 4 ? hilos : 4) : u->ms;
         const bool suyo = (i == 0 && u->lejos < BP_ADL_LEJOS) || (solo < u->ms && u->ms > cuando + solo + 0.5);
         if (suyo) llega += solo;
-        if (suyo || u->ms < 0.15) u->estado = BP_ADL_FUERA;
-        else ms += u->ms, m++;
+        if (suyo || u->ms < BP_ADL_BARATA) u->estado = BP_ADL_FUERA;
+        else ms += u->ms < BP_ADL_MENUDA ? u->ms / 2.0 : u->ms, m++;
     }
     if (m == 0 || ms < 0.6) return NULL;
     a = (struct bp_adelanto *)malloc(sizeof(*a));
