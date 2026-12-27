@@ -20,7 +20,8 @@
  * 2. Sumas fundidas escritas a mano. Con -ffast-math, clang y GCC funden a * b + c en una sola instrucción si la CPU
  *    de destino tiene FMA, cada uno a su manera, y el resultado cambia en el último bit según la CPU y el compilador.
  *    En las cuentas donde ese bit llega al píxel, x86-64 y arm64 con GCC funden siempre y en el orden de clang en
- *    arm64. Con clang en arm64 y en otras arquitecturas, las macros son la expresión corriente y decide el compilador.
+ *    arm64. Con clang en arm64 las macros hacen lo que clang elegía, salvo BP_LUMF, BP_SP4F y BP_FIJOF_GCC: en unos bucles
+ *    las ordena de una forma y en otros de otra, y ahí se queda la expresión corriente, como en las demás arquitecturas.
  *    Sin FMA en la CPU, GCC llama a libm en x86-64: más lento, pero con el mismo resultado; arm64 siempre tiene FMA. */
 #ifndef KRIPTA_X86_H
 #define KRIPTA_X86_H
@@ -93,7 +94,8 @@ static inline int bp_x86_v3(void) { return bp_x86_nivel >= 2; }
  * bp_stream.c lo define fundido. */
 #define BP_MAS4(s, p, w) ((s) += (p) * (w))
 
-#if (defined(__x86_64__) && defined(__GNUC__)) || (defined(__aarch64__) && defined(__GNUC__) && !defined(__clang__))
+#define BP_CLANG_A64 0 /* 1: clang en arm64 */
+#if (defined(__x86_64__) || defined(__aarch64__)) && defined(__GNUC__)
 /* El valor ya redondeado: el compilador no puede reasociarlo ni fundirlo con lo que sigue. */
 #if defined(__x86_64__)
 #define BP_FIJARF(x) __asm__("" : "+x"(x))
@@ -110,6 +112,21 @@ static inline double bp_fijo_d(double x) { BP_FIJARF(x); return x; }
 #define BP_ENTRE(n, d, inv) ((n) * (inv))
 #endif
 static inline float bp_fijo_f(float x) { BP_FIJARF(x); return x; }
+#if defined(__aarch64__) && defined(__clang__)
+#undef BP_CLANG_A64
+#define BP_CLANG_A64 1
+#undef BP_SUMA4_ORDEN
+#define BP_SUMA4_ORDEN 1
+#undef BP_PRODUCTO_SUELTO
+#define BP_PRODUCTO_SUELTO(v) __asm__("" : "+w"(v))
+#undef BP_INVERSO
+#define BP_INVERSO(d) (d)
+#undef BP_ENTRE
+#define BP_ENTRE(n, d, inv) ((void)(inv), (n) / (d))
+/* Las barreras sueltas de los .c son para GCC: clang da lo mismo sin ellas, y añaden instrucciones en el texto y en las transparencias */
+#undef BP_FIJARF
+#define BP_FIJARF(x) ((void)0)
+#endif
 #define BP_FIJOF(x) bp_fijo_f(x)
 #define BP_MASF(a, b, c) bp_fmaf((a), (b), (c))
 #define BP_MAS(a, b, c) bp_fma((a), (b), (c))
@@ -129,13 +146,19 @@ static inline float bp_fijo_f(float x) { BP_FIJARF(x); return x; }
 /* n / d para varios n, como lo deja cada compilador con -ffast-math: los float, por el inverso, salvo en clang para arm64; los double
  * (BP_INVERSO y BP_ENTRE), dividiendo, salvo en GCC para arm64. BP_PRODUCTO_SUELTO: el vector v no se funde con la suma que sigue; en
  * x86-64 nunca se funde. */
-#define BP_INVERSOF(d) bp_fijo_f(1.0f / (d))
-#define BP_ENTREF(n, inv) ((n) * (inv))
+#define BP_INVERSOF(d) (BP_CLANG_A64 ? (d) : bp_fijo_f(1.0f / (d)))
+#define BP_ENTREF(n, inv) (BP_CLANG_A64 ? (n) / (inv) : (n) * (inv))
 /* d * inv_a + s * a, con inv_a = 1 - a */
 #define BP_MEZCLAF(d, inv_a, s, a) BP_MASF(d, inv_a, (s) * (a))
+/* cb + cs - 2 * cb * cs: clang en arm64 redondea el producto antes de restarlo */
+#define BP_EXCLUSIONF(cb, cs) \
+    (BP_CLANG_A64 ? bp_fijo_f((cb) + (cs)) - bp_fijo_f(2.0f * (cb) * (cs)) : BP_RESTAF((cb) + (cs), 2.0f * (cb), cs))
 /* La luminosidad de p menos la de q: clang suma las diferencias de cada canal */
 #define BP_DIFLUMF(p, q) \
-    BP_LUMF(bp_fijo_f((p)[0] - (q)[0]), bp_fijo_f((p)[1] - (q)[1]), bp_fijo_f((p)[2] - (q)[2]))
+    BP_SP3F(0.30f, bp_fijo_f((p)[0] - (q)[0]), 0.59f, bp_fijo_f((p)[1] - (q)[1]), 0.11f, bp_fijo_f((p)[2] - (q)[2]))
+/* Lo mismo en Color y Luminosity: ahí clang en arm64 redondea los tres productos y suma verde, rojo y azul */
+#define BP_DIFLUM_SUELTAF(p, q) (BP_CLANG_A64 ? \
+    bp_fijo_f(bp_fijo_f(0.59f * ((p)[1] - (q)[1])) + bp_fijo_f(0.30f * ((p)[0] - (q)[0]))) + bp_fijo_f(0.11f * ((p)[2] - (q)[2])) : BP_DIFLUMF(p, q))
 /* Composición sobre un fondo no opaco: el alfa sa + ba * (1 - sa), con el producto sin fundir porque quien llama lo usa
  * otra vez, y d * wd + s * ws */
 #define BP_ALFAF(sa, ba) bp_fijo_f((sa) + bp_fijo_f((ba) * (1.0f - (sa))))
@@ -157,10 +180,12 @@ static inline float bp_fijo_f(float x) { BP_FIJARF(x); return x; }
 #define BP_INVERSO(d) (d)
 #define BP_ENTRE(n, d, inv) ((void)(inv), (n) / (d))
 #define BP_RESTOF(p, q) (1.0f - (p) - (q))
+#define BP_EXCLUSIONF(cb, cs) ((cb) + (cs) - 2.0f * (cb) * (cs))
 #define BP_AFIN(a, x, b, y, c) ((a) * (x) + (b) * (y) + (c))
 #define BP_SP23F(a, b, c, d, e) ((a) * (b) + (c) * (d) * (e))
 #define BP_MEZCLAF(d, inv_a, s, a) ((d) * (inv_a) + (s) * (a))
 #define BP_DIFLUMF(p, q) (BP_LUMF((p)[0], (p)[1], (p)[2]) - BP_LUMF((q)[0], (q)[1], (q)[2]))
+#define BP_DIFLUM_SUELTAF(p, q) BP_DIFLUMF(p, q)
 #define BP_ALFAF(sa, ba) ((sa) + (ba) * (1.0f - (sa)))
 #define BP_SOBREF(d, wd, s, ws) ((d) * (wd) + (s) * (ws))
 #endif
@@ -169,8 +194,12 @@ static inline float bp_fijo_f(float x) { BP_FIJARF(x); return x; }
 /* a0 * b0 + a1 * b1 (+ a2 * b2 (+ a3 * b3)) */
 #define BP_SP2F(a0, b0, a1, b1) BP_SUMAF((a0) * (b0), a1, b1)
 #define BP_SP3F(a0, b0, a1, b1, a2, b2) BP_SUMAF(BP_SP2F(a0, b0, a1, b1), a2, b2)
-#define BP_SP4F(a0, b0, a1, b1, a2, b2, a3, b3) BP_SUMAF(BP_SP3F(a0, b0, a1, b1, a2, b2), a3, b3)
-#define BP_LUMF(r, g, b) BP_SP3F(0.30f, r, 0.59f, g, 0.11f, b)
+#define BP_SP4F(a0, b0, a1, b1, a2, b2, a3, b3) \
+    (BP_CLANG_A64 ? (a0) * (b0) + (a1) * (b1) + (a2) * (b2) + (a3) * (b3) : BP_SUMAF(BP_SP3F(a0, b0, a1, b1, a2, b2), a3, b3))
+#define BP_LUMF(r, g, b) (BP_CLANG_A64 ? 0.30f * (r) + 0.59f * (g) + 0.11f * (b) : BP_SP3F(0.30f, r, 0.59f, g, 0.11f, b))
+
+/* BP_FIJOF, salvo con clang en arm64, que junta esa cuenta con las que siguen y con la barrera daría otro último bit */
+#define BP_FIJOF_GCC(x) (BP_CLANG_A64 ? (x) : BP_FIJOF(x))
 
 /* fmin y fmax. Con -fno-finite-math-only, GCC llama a libm en x86-64 (clang las integra, y arm64 tiene la instrucción).
  * Lo mismo que libm: con un NaN, el otro; con dos iguales, el segundo, también entre 0 y -0. */

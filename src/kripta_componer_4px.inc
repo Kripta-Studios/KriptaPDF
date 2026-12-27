@@ -3,12 +3,12 @@
  * con KRIPTA_Q1_TEXBIL en arm64 y x86-64.
  *
  * composite_straight_px sobre cuatro píxeles seguidos con NEON: las mismas operaciones con cada rama hecha máscara.
- * tests/composicion.c compara los dos caminos: los mismos bits, salvo en Luminosity en arm64, cuyas sumas ordena el
- * compilador a su manera en el camino de un píxel (unidades del último bit del float).
+ * tests/composicion.c compara los dos caminos: los mismos bits, salvo en Luminosity en arm64, que en los dos caminos
+ * agrupa las sumas de otra manera (unidades del último bit del float).
  *
  * x86-64 compila este mismo texto con las operaciones de NEON escritas con SSE2 (kripta_neon_x86.h). Las macros C4_*
- * son las expresiones corrientes con clang en arm64; con GCC y en x86-64, sus sumas fundidas escritas a mano, como las
- * de kripta_x86.h en composite_recto_px. */
+ * son sus sumas fundidas escritas a mano, como las de kripta_x86.h en composite_recto_px;
+ * menos C4_LUM con clang en arm64, que la ordena según dónde se integre. */
 #ifndef KRIPTA_COMP4_INC
 #define KRIPTA_COMP4_INC
 #define KRIPTA_COMP4 1
@@ -28,25 +28,16 @@ static inline float32x4_t c4_fijo(float32x4_t v) { __asm__("" : "+w"(v)); return
 #define c4_fijo nx_fijo
 #endif
 /* c + a * b, c - a * b, d * wd + s * ws, el alfa sa + ba * (1 - sa), la luminosidad y c + n / d */
-#if defined(__aarch64__) && defined(__clang__)
-#define C4_FIJAS 0 /* ¿está fijado a mano el orden de las cuentas? */
-#define C4_FIJO(v) (v)
-#define C4_SUMA(c, a, b) ((c) + (a) * (b))
-#define C4_RESTA(c, a, b) ((c) - (a) * (b))
-#define C4_MEZCLA(d, wd, s, ws) ((d) * (wd) + (s) * (ws))
-#define C4_ALFA(sa, ba) ((sa) + (ba) * (1.0f - (sa)))
-#define C4_LUM(r, g, b) (0.30f * (r) + 0.59f * (g) + 0.11f * (b))
-#define C4_SUMA_COC(c, n, d) ((c) + ((n) / (d)))
-#else
-#define C4_FIJAS 1
+#define C4_FIJAS (!BP_CLANG_A64) /* con clang en arm64, buscar los grupos vacíos cuesta más de lo que ahorra */
 #define C4_FIJO(v) c4_fijo(v)
 #define C4_SUMA(c, a, b) vfmaq_f32((c), (a), (b))
 #define C4_RESTA(c, a, b) vfmaq_f32((c), -(a), (b))
 #define C4_MEZCLA(d, wd, s, ws) vfmaq_f32((s) * (ws), (d), (wd))
 #define C4_ALFA(sa, ba) c4_fijo((sa) + c4_fijo((ba) * (1.0f - (sa))))
-#define C4_LUM(r, g, b) C4_SUMA(C4_SUMA(0.30f * (r), vdupq_n_f32(0.59f), g), vdupq_n_f32(0.11f), b)
+#define C4_LUM(r, g, b) \
+    (BP_CLANG_A64 ? (float32x4_t)(0.30f * (r) + 0.59f * (g) + 0.11f * (b)) : \
+                    C4_SUMA(C4_SUMA(0.30f * (r), vdupq_n_f32(0.59f), g), vdupq_n_f32(0.11f), b))
 #define C4_SUMA_COC(c, n, d) vfmaq_f32((c), (n), c4_fijo(1.0f / (d)))
-#endif
 /* a0 * b0 + a1 * b1 + a2 * b2, desde a1 * b1 */
 #define C4_SP3(a0, b0, a1, b1, a2, b2) vfmaq_f32(vfmaq_f32((a1) * (b1), a0, b0), a2, b2)
 

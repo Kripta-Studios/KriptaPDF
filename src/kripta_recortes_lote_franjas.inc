@@ -1322,10 +1322,10 @@ static void c1_fila_rects(bp_c1_lote *l, c1_tmp *t, const c1_op *o, int y, const
         size_t i = row_off + (size_t)px;
         uint16_t cv = cov[px - lx0];
         if (cv == 0u) continue;
-        float c = BP_FIJOF((float)cv * inv65535);
+        float c = BP_FIJOF_GCC((float)cv * inv65535);
         uint8_t cm = l->mask[i];
         if (cm == 0) continue;
-        c *= BP_FIJOF(c1_lleno(l, y, px, &q) ? (float)cm * (1.0f / 255.0f) : c1_area_viva(l, y, px, &q));
+        c *= BP_FIJOF_GCC(c1_lleno(l, y, px, &q) ? (float)cm * (1.0f / 255.0f) : c1_area_viva(l, y, px, &q));
         float sa = c * alpha;
         if (sa <= 0.0f) continue;
         toca = true;

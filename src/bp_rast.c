@@ -545,7 +545,19 @@ bp_blend_mode bp_parse_blend_mode(const bp_val *v) {
 }
 
 BP_X86_INTEGRAR static inline float blend_lum(const float c[3]) {
-    return BP_LUMF(c[0], c[1], c[2]);
+    return BP_SP3F(0.30f, c[0], 0.59f, c[1], 0.11f, c[2]);
+}
+
+/* c = l + (c - l) * m / d, para clang en arm64, que divide y luego suma: en un vector y con el divisor oculto, para que no
+ * pase por 1 / d */
+static inline void blend_acercar(float c[3], float l, float m, float d) {
+    typedef float cuatro __attribute__((vector_size(16)));
+    cuatro v = {c[0], c[1], c[2], l}, q = {d, d, d, d};
+    BP_PRODUCTO_SUELTO(q);
+    v = (v - l) * m / q;
+    BP_PRODUCTO_SUELTO(v);
+    v += l;
+    for (int k = 0; k < 3; k++) c[k] = v[k];
 }
 
 BP_X86_INTEGRAR static inline void blend_clip_color(float c[3]) {
@@ -555,9 +567,13 @@ BP_X86_INTEGRAR static inline void blend_clip_color(float c[3]) {
     if (n < 0.0f) {
         float d = l - n;
         if (d > 1e-7f) {
-            c[0] = BP_SUMA_COCF(l, (c[0] - l) * l, d);
-            c[1] = BP_SUMA_COCF(l, (c[1] - l) * l, d);
-            c[2] = BP_SUMA_COCF(l, (c[2] - l) * l, d);
+            if (BP_CLANG_A64) {
+                blend_acercar(c, l, l, d);
+            } else {
+                c[0] = BP_SUMA_COCF(l, (c[0] - l) * l, d);
+                c[1] = BP_SUMA_COCF(l, (c[1] - l) * l, d);
+                c[2] = BP_SUMA_COCF(l, (c[2] - l) * l, d);
+            }
         } else {
             c[0] = c[1] = c[2] = l;
         }
@@ -565,17 +581,21 @@ BP_X86_INTEGRAR static inline void blend_clip_color(float c[3]) {
     if (x > 1.0f) {
         float d = x - l;
         if (d > 1e-7f) {
-            c[0] = BP_SUMA_COCF(l, (c[0] - l) * (1.0f - l), d);
-            c[1] = BP_SUMA_COCF(l, (c[1] - l) * (1.0f - l), d);
-            c[2] = BP_SUMA_COCF(l, (c[2] - l) * (1.0f - l), d);
+            if (BP_CLANG_A64) {
+                blend_acercar(c, l, 1.0f - l, d);
+            } else {
+                c[0] = BP_SUMA_COCF(l, (c[0] - l) * (1.0f - l), d);
+                c[1] = BP_SUMA_COCF(l, (c[1] - l) * (1.0f - l), d);
+                c[2] = BP_SUMA_COCF(l, (c[2] - l) * (1.0f - l), d);
+            }
         } else {
             c[0] = c[1] = c[2] = l;
         }
     }
 }
 
-BP_X86_INTEGRAR static inline void blend_set_lum(float c[3], const float de[3]) {
-    float d = BP_DIFLUMF(de, c);
+BP_X86_INTEGRAR static inline void blend_set_lum(float c[3], const float de[3], bool suelta) {
+    float d = suelta ? BP_DIFLUM_SUELTAF(de, c) : BP_DIFLUMF(de, c);
     c[0] += d;
     c[1] += d;
     c[2] += d;
@@ -634,7 +654,7 @@ BP_X86_INTEGRAR static inline float blend_sep_chan(bp_blend_mode bm, float cb, f
     case BP_BM_DIFFERENCE:
         return fabsf(cb - cs);
     case BP_BM_EXCLUSION:
-        return BP_RESTAF(cb + cs, 2.0f * cb, cs);
+        return BP_EXCLUSIONF(cb, cs);
     default:
         return cs;
     }
@@ -669,20 +689,20 @@ BP_X86_INTEGRAR static inline void blend_rgb_inline(bp_blend_mode bm, float br, 
     case BP_BM_HUE:
         out[0] = cs[0]; out[1] = cs[1]; out[2] = cs[2];
         blend_set_sat(out, blend_sat(cb));
-        blend_set_lum(out, cb);
+        blend_set_lum(out, cb, false);
         break;
     case BP_BM_SATURATION:
         out[0] = cb[0]; out[1] = cb[1]; out[2] = cb[2];
         blend_set_sat(out, blend_sat(cs));
-        blend_set_lum(out, cb);
+        blend_set_lum(out, cb, false);
         break;
     case BP_BM_COLOR:
         out[0] = cs[0]; out[1] = cs[1]; out[2] = cs[2];
-        blend_set_lum(out, cb);
+        blend_set_lum(out, cb, true);
         break;
     case BP_BM_LUMINOSITY:
         out[0] = cb[0]; out[1] = cb[1]; out[2] = cb[2];
-        blend_set_lum(out, cs);
+        blend_set_lum(out, cs, true);
         break;
     default:
         out[0] = sr; out[1] = sg; out[2] = sb;

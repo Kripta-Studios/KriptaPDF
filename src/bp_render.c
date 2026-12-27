@@ -6614,7 +6614,8 @@ static void bp_rect_batch_composite(bp_surface *surf, const uint8_t *clip_mask,
             if (clip_mask) {
                 uint8_t cm = clip_mask[i];
                 if (cm == 0) continue;
-                c *= BP_FIJOF((float)cm * (1.0f / 255.0f)); /* y así 255 es como no llevar máscara */
+                if (BP_CLANG_A64) c = BP_FIJOF((float)cv * (inv65535 * (1.0f / 255.0f))) * (float)cm; /* clang en arm64 */
+                else c *= BP_FIJOF((float)cm * (1.0f / 255.0f)); /* y así 255 es como no llevar máscara */
             }
             float sa = c * alpha;
             if (sa <= 0.0f) continue;
