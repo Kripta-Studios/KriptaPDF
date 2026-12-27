@@ -191,11 +191,15 @@ static void bp_bg1_item_liberar(bp_bg1_lienzo *ld, bp_bg1_item *it) {
 static bp_bg1_lienzo *bp_ld_suelto_abrir(bp_doc *doc, const bp_surface *dst, int w, int h, float muestras, int num_threads, int depth) {
     if (!bp_bg1_pagina || !dst->rgba || bp_fj_r || (size_t)w * (size_t)h < BP_LD_REABRIR_PX || depth + 1 >= BP_LD_NIVELES) return NULL;
     bp_bg1_lienzo *c = (bp_bg1_lienzo *)calloc(1, sizeof(*c));
-    float *rgba = c ? (float *)bp_ceros_pedir(bp_ld_bytes(w, h)) : NULL;
+    if (!c) return NULL;
+    bp_bg1_lienzo *p = bp_bg1_pagina;
+    c->sucia = p->otra && p->otra_n == bp_ld_bytes(w, h);
+    float *rgba = c->sucia ? p->otra : (float *)bp_ceros_pedir(bp_ld_bytes(w, h));
     if (!rgba) {
         free(c);
         return NULL;
     }
+    if (c->sucia) p->otra = NULL;
     c->superficie_hijo = (bp_surface){w, h, rgba, false, NULL, muestras};
     c->surf = &c->superficie_hijo;
     c->num_threads = num_threads;
@@ -212,7 +216,13 @@ static bp_bg1_lienzo *bp_ld_suelto_abrir(bp_doc *doc, const bp_surface *dst, int
 
 static bp_surface *bp_ld_suelto_surf(bp_bg1_lienzo *c) { return c->surf; }
 static void bp_ld_suelto_liberar(bp_bg1_lienzo *c) {
-    c->pagina->copias = c->copias;
+    bp_bg1_lienzo *p = c->pagina;
+    p->copias = c->copias;
+    if ((c->escrita || c->sucia) && !p->otra) { /* estrenar otra costaría más que volver a escribir en esta */
+        p->otra = c->superficie_hijo.rgba;
+        p->otra_n = bp_ld_bytes(c->superficie_hijo.w, c->superficie_hijo.h);
+        c->superficie_hijo.rgba = NULL;
+    }
     bp_ld_hijo_liberar(c);
 }
 
@@ -222,7 +232,7 @@ static bool bp_ld_suelto_cerrar(bp_bg1_lienzo *c, bp_surface *dst, int x0, int y
                                 const uint8_t *clip, float alpha, bp_blend_mode bm, int num_threads) {
     bp_bg1_ld = c->antes;
     if (c->pendiente && bordes) bp_bg1_vaciar(c, false);
-    if (!c->pendiente) return false;
+    if (!c->pendiente || (c->escrita && c->n == 0)) return false;
     if (rec) c->recorte = *rec;
     c->recortado = rec != NULL;
     float *los_dos = lum && clip ? bp_form_lum_caja(lum, clip, dst->w, dst->h, x0, y0, x0 + c->surf->w, y0 + c->surf->h, num_threads) : NULL;

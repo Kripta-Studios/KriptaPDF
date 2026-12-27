@@ -114,6 +114,9 @@ typedef struct bp_bg1_lienzo {
     int prof;          /* profundidad del intérprete que lo llena */
     bool hijo;         /* lienzo de un formulario (BP_LD_GRUPO) */
     bp_surface superficie_hijo;
+    bool sucia;        /* hijo suelto: su superficie es de otro que ya ha acabado; se borra al escribir en ella (bp_ld_escribir) */
+    float *otra;       /* página: la superficie escrita de un hijo suelto que ya ha acabado, para el siguiente de sus bytes, otra_n */
+    size_t otra_n;
     bool escrita;      /* hijo: algo se ha pintado ya en su superficie, que desde entonces cuenta en copias (bp_ld_escribir) */
     struct bp_bg1_lienzo *antes; /* hijo suelto (bp_ld_suelto_abrir): el bp_bg1_ld de quien lo abre */
     struct { /* mientras está apartado (bp_ld_apartar) */
@@ -174,12 +177,24 @@ static inline bool bp_ld_cabe(struct bp_bg1_lienzo *ld, size_t n) {
     return true;
 }
 
+/* El trozo i de una superficie de un hijo que ya se ha usado, a cero. */
+#define BP_LD_BORRA ((size_t)1 << 20)
+static void bp_ld_borrar_trozo(void *arg, int i) {
+    const bp_surface *s = (const bp_surface *)arg;
+    const size_t n = (size_t)s->w * (size_t)s->h * 4u * sizeof(float), de = (size_t)i * BP_LD_BORRA;
+    memset((char *)s->rgba + de, 0, n - de < BP_LD_BORRA ? n - de : BP_LD_BORRA);
+}
+
 /* Se va a pintar en la superficie de ld. La de un hijo, hasta aquí solo reservada, ocupa memoria desde ahora, quepa o no: lo siguiente
  * ya no cabrá. */
 static inline void bp_ld_escribir(struct bp_bg1_lienzo *ld) {
     if (!ld->hijo || ld->escrita) return;
     ld->escrita = true;
-    ld->pagina->copias += (size_t)ld->surf->w * (size_t)ld->surf->h * 4u * sizeof(float);
+    const size_t n = (size_t)ld->surf->w * (size_t)ld->surf->h * 4u * sizeof(float);
+    ld->pagina->copias += n;
+    if (ld->sucia) bp_p_repartir(bp_ld_borrar_trozo, ld->surf, (int)((n + BP_LD_BORRA - 1u) / BP_LD_BORRA), ld->num_threads);
+    else bp_memoria_partir(ld->surf->rgba, n);
+    ld->sucia = false;
 }
 
 /* El lienzo que está llenando el intérprete de este hilo (lo fijan bp_render_page y la captura de un grupo). */

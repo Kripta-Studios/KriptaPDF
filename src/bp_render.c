@@ -11166,6 +11166,7 @@ int bp_render_page(bp_doc *doc, int page_idx, int wpx, int hpx,
 #if defined(KRIPTA_B1) || defined(KRIPTA_GU1)
     /* BG1: si las anotaciones no llegaron a vaciar el lienzo (vacías, o sin intérprete), ahora. */
     bp_bg1_ld = bp_bg1_pagina = NULL;
+    bp_ceros_soltar(bg1ld.otra, bg1ld.otra_n);
     if (bg1_on && bg1ld.pendiente) bp_bg1_vaciar(&bg1ld, true);
     free(bg1ld.it);
     if (bg1ld.sin_memoria) { /* alguna franja no tuvo memoria de trabajo: la página no está entera */
