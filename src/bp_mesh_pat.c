@@ -3603,7 +3603,7 @@ static bp_tok bp_next_tok(const uint8_t *buf, size_t len, size_t *pos) {
     /* Check if numeric */
     if ((tmp[0] >= '0' && tmp[0] <= '9') || tmp[0] == '-' || tmp[0] == '+' || tmp[0] == '.') {
         double v;
-        if (bp_leer_numero(buf + start, buf + p, &v, NULL) == buf + p) {
+        if (bp_numero_resto(bp_leer_numero(buf + start, buf + p, &v, NULL), buf + p) == buf + p) {
             t.kind = BP_TOK_NUM;
             t.num = v;
             return t;

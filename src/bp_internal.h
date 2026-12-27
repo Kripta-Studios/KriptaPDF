@@ -200,6 +200,9 @@ static inline void bp_arena_free(bp_arena *a) {
 /* Lee en p[0..end-p) un número `[+-]cifras[.cifras][e[+-]cifras]` y deja en *v el double más cercano: `12.34`, `+12.3400` y
  * `012.34` dan el mismo. Devuelve dónde acaba; *cifras (si no es NULL) dice si tenía alguna (sin ellas *v es 0). */
 const uint8_t *bp_leer_numero(const uint8_t *p, const uint8_t *end, double *v, bool *cifras);
+/* Un número con un menos dentro, como `0.00-408` o `30-5`, está mal escrito, y se lee como MuPDF y PDFium: vale lo de antes del menos y
+ * el resto se salta. q es donde lo deja bp_leer_numero; devuelve dónde acaba todo, o q si lo que sigue no es un menos. */
+const uint8_t *bp_numero_resto(const uint8_t *q, const uint8_t *end);
 
 /* ==================== 2D Double-Precision Affine Matrix ==================== */
 /* PDF matrix [a b c d e f]: x' = a*x + c*y + e, y' = b*x + d*y + f */

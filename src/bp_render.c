@@ -3992,6 +3992,7 @@ retry:
         bool has_digit;
         const uint8_t *q = bp_leer_numero(p, end, &val, &has_digit);
         if (has_digit) {
+            q = bp_numero_resto(q, end);
             if (q == end || (bp_cc[*q] & BP_CC_STOP)) {
                 tok.kind = TOK_NUM;
                 tok.u.num = val;

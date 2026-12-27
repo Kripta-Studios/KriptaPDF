@@ -329,6 +329,12 @@ const uint8_t *bp_leer_numero(const uint8_t *p, const uint8_t *end, double *v, b
     return p;
 }
 
+const uint8_t *bp_numero_resto(const uint8_t *q, const uint8_t *end) {
+    if (q == end || *q != '-') return q;
+    while (q < end && (*q == '-' || *q == '.' || (unsigned)*q - '0' < 10u)) q++;
+    return q;
+}
+
 static double safe_parse_double(const uint8_t *buf, size_t len, size_t *pos) {
     double v;
     *pos = (size_t)(bp_leer_numero(buf + *pos, buf + len, &v, NULL) - buf);
