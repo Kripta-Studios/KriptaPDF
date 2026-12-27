@@ -784,6 +784,7 @@ struct bp_imagen_plan {
 typedef struct bp_imagen_captura {
     bp_imagen_plan *plan;
     bool no;
+    size_t queda; /* los bytes que puede guardar */
 } bp_imagen_captura;
 static _Thread_local bp_imagen_captura *bp_img_captura;
 

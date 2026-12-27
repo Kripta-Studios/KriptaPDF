@@ -5269,7 +5269,7 @@ static bool bp_load_image_mask(bp_doc *doc, bp_arena *arena, const bp_val *mask_
     mi.cal.hay = false; /* una máscara no lleva color */
     bool use_stencil = stencil && mi.is_mask;
     bp_muestras m;
-    if (!bp_muestras_de(doc, arena, mask_stm, &mi, true, false, hilos, false, &m)) return false;
+    if (!bp_muestras_de(doc, arena, mask_stm, &mi, true, false, hilos, 0, &m)) return false;
     if (mi.is_dct) {
         mi.img_w = m.w;
         mi.img_h = m.h;
@@ -6190,6 +6190,13 @@ static inline bool bp_caja_medida_vale(const bp_image_info *info, bp_mat ctm) {
 /* Desde cuántas muestras se lee por filas un JPEG que va a la caja: por debajo, entero son 12 MiB, y puede venir ya descodificado
  * por otro hilo (kripta_imagen_adelantada.inc) o guardado. */
 #define BP_FILAS_MIN ((int64_t)4 << 20)
+/* ¿Es un JPEG que bp_pintar_imagen lee por filas, si no lleva máscara ni clave de color? */
+static bool bp_por_filas_vale(const bp_image_info *info, bp_mat ctm) {
+    return info->is_dct && !info->is_mask && !info->transformacion && !info->cal.hay && info->is_default_decode &&
+           (info->cs_type == BP_CS_RGB || info->cs_type == BP_CS_GRAY) && info->comps == (info->cs_type == BP_CS_RGB ? 3 : 1) &&
+           info->img_w * info->img_h >= BP_FILAS_MIN && bp_caja_medida_vale(info, ctm) &&
+           bp_reducida((double)info->img_w / fabs(ctm.a), (double)info->img_h / fabs(ctm.d));
+}
 static bool bp_imagen_caja_vale(const bp_image_info *info, size_t pixels_len, size_t row_bytes) {
     if (info->bpc != 8 || info->is_mask || info->transformacion || info->tinta || info->cal.hay) return false;
     if ((uint64_t)info->img_w * (uint64_t)info->img_h < BP_CAJA_MIN_MUESTRAS) return false;
@@ -6874,6 +6881,7 @@ static int bp_imagen_apartar(bool hecho, const bp_image_info *info, bp_muestras 
     bp_imagen_plan *p = bp_img_captura->plan;
     if (hecho && p) {
         p->pixeles = *m;
+        if (m->jpeg) len = stbi_kripta_ocupa((const stbi_kripta_planos *)m->jpeg);
         p->bytes += sizeof(*p) + len + p->mascara.raw_len + (size_t)(p->t.w.dx1 - p->t.w.dx0) * (p->t.pesos ? 20u : 12u) + bp_func_bytes(info->tinta) +
                     (p->fina.cols ? (size_t)p->fina.n * sizeof(*p->fina.cols) : 0u);
         return 0;
@@ -6974,13 +6982,12 @@ static int bp_pintar_imagen(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
     /* El JPEG grande en gris o RGB, sin máscara, tinta ni Cal, reducido y con los ejes de la página es de bp_imagen_caja, que suma sus
      * filas una a una: se le dan los planos y va pidiendo las filas (bp_caja_obrero), y la imagen entera, que son tres bytes por
      * muestra, no llega a existir. Si al final no va por la caja, se convierte entera más abajo y sigue como siempre. */
-    const bool por_filas = info.is_dct && !has_smask && !has_colorkey && !info.is_mask && !info.transformacion && !info.cal.hay &&
-                           info.is_default_decode && (info.cs_type == BP_CS_RGB || info.cs_type == BP_CS_GRAY) &&
-                           info.comps == (info.cs_type == BP_CS_RGB ? 3 : 1) && info.img_w * info.img_h >= BP_FILAS_MIN &&
-                           bp_caja_medida_vale(&info, ctm) &&
-                           bp_reducida((double)info.img_w / fabs(ctm.a), (double)info.img_h / fabs(ctm.d));
+    const size_t por_filas = has_smask || has_colorkey || !bp_por_filas_vale(&info, ctm) ? 0 : bp_img_captura ? bp_img_captura->queda : SIZE_MAX;
     bp_muestras m;
-    if (!bp_muestras_de(doc, arena, img_stm, &info, false, has_colorkey, hilos, por_filas, &m)) return -1;
+    if (!bp_muestras_de(doc, arena, img_stm, &info, false, has_colorkey, hilos, por_filas, &m)) {
+        if (m.no_cabe) bp_img_captura->no = true; /* solo se mide con una captura en marcha */
+        return -1;
+    }
     info.jpeg = m.jpeg;
     uint8_t *pixels = m.px;
     size_t pixels_len = m.n;
@@ -7331,6 +7338,8 @@ static double bp_imagen_plan_espera(bp_doc *doc, bp_arena *arena, const bp_val *
         w = fmin(w, 2.0 / fabs(inv.a));
         h = fmin(h, 2.0 / fabs(inv.d));
     }
+    /* con los planos de un JPEG basta: como poco un byte por muestra, y lo que miden lo dice su cabecera (bp_muestras_leer) */
+    if (!(sm && (sm->type == BP_VAL_STREAM || sm->type == BP_VAL_ARRAY)) && bp_por_filas_vale(info, ctm)) return w * h;
     const int comps = info->is_dct && info->cs_type == BP_CS_GRAY && !info->transformacion ? 3 : info->comps; /* sale en RGB */
     return w * h * (double)comps * (double)info->bpc / 8.0 + mascara;
 }
@@ -7361,7 +7370,7 @@ bp_imagen_plan *bp_imagen_diferir(bp_doc *doc, bp_arena *arena, const bp_val *im
     }
     /* si no va a caber, tampoco: quien la pinte la leería otra vez. Con holgura para lo que se guarda además de las muestras */
     if (bp_imagen_plan_espera(doc, arena, img_stm, &info, ctm, inv, reducida, surf) * (65.0 / 64.0) + 65536.0 > (double)queda) return NULL;
-    bp_imagen_captura c = {NULL, false};
+    bp_imagen_captura c = {NULL, false, queda - queda / 64u - 65536u};
     bp_img_captura = &c;
     bp_imagen_leida(doc, arena, img_stm, info, ctm, alpha, bm, NULL, surf, num_threads, fill_rgb, mascara, caja, NULL);
     bp_img_captura = NULL;

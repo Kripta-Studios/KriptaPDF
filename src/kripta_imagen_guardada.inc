@@ -33,6 +33,7 @@ typedef struct bp_muestras {
     int w, h, ch;  /* si es JPEG: sus medidas y las componentes que trae */
     bool propias;  /* las muestras del JPEG van como vienen, y no en RGB */
     bp_img_guardada *de;
+    bool no_cabe;  /* los planos medirían más de lo pedido: no se ha descodificado */
     void *jpeg;    /* los planos de un JPEG que se lee por filas (stbi_kripta_planos): entonces no hay px, y n es lo que mediría */
 } bp_muestras;
 
@@ -67,9 +68,9 @@ static int bp_color_transform(bp_doc *doc, bp_arena *arena, const bp_val *dict);
 
 /* Cambia el JPEG que hay en m, de la imagen stm, por sus muestras. Las de una máscara, en gris. Con filas, de uno que saldría en RGB
  * se dan sus planos (m->jpeg), y quien lo pinta pide las filas con stbi_kripta_filas: son las mismas muestras, sin que lleguen a estar
- * todas a la vez. */
+ * todas a la vez. filas son los bytes que pueden medir; con más, m->no_cabe. */
 static bool bp_muestras_jpeg(bp_doc *doc, bp_arena *arena, const bp_val *stm, const bp_image_info *info, bool mascara, bool clave,
-                             int hilos, bool filas, bp_muestras *m) {
+                             int hilos, size_t filas, bp_muestras *m) {
     uint8_t *const d = m->px;
     const int n = (int)m->n, comps = info->comps; /* los del /ColorSpace del diccionario */
     int pide = 1;
@@ -93,7 +94,8 @@ static bool bp_muestras_jpeg(bp_doc *doc, bp_arena *arena, const bp_val *stm, co
     }
     stbi__hilos = hilos;
     if (filas && !mascara && !m->propias && pide == 3 && stbi_kripta_es_jpeg(d, n)) {
-        stbi_kripta_planos *jp = stbi_kripta_abrir(d, n, pide, hilos);
+        m->no_cabe = stbi_kripta_miden(d, n) > filas;
+        stbi_kripta_planos *jp = m->no_cabe ? NULL : stbi_kripta_abrir(d, n, pide, hilos);
         stbi__color_transform_pdf = -1;
         stbi__hilos = 1;
         free(d);
@@ -127,7 +129,7 @@ static bool bp_muestras_jpeg(bp_doc *doc, bp_arena *arena, const bp_val *stm, co
 
 /* Descodifica el flujo stm, de info: las muestras o, si es JPEG 2000, su flujo. */
 static bool bp_muestras_leer(bp_doc *doc, bp_arena *arena, const bp_val *stm, const bp_image_info *info, bool mascara, bool clave,
-                             int hilos, bool filas, bp_muestras *m) {
+                             int hilos, size_t filas, bp_muestras *m) {
     *m = (bp_muestras){0};
     m->px = bp_decode_stream(doc, arena, stm, &m->n);
     if (!m->px || !info->is_dct) return m->px != NULL;
@@ -226,7 +228,7 @@ static void bp_img_guardar(bp_doc *doc, const bp_img_guardada *k, bp_muestras *m
 /* Las muestras de la imagen stm, de info; clave: con clave de color; mascara: es la de otra; filas: de un JPEG valen sus planos
  * (bp_muestras_leer), si no está guardada ni se va a guardar. false si no valen. */
 static bool bp_muestras_de(bp_doc *doc, bp_arena *arena, const bp_val *stm, const bp_image_info *info, bool mascara, bool clave,
-                           int hilos, bool filas, bp_muestras *m) {
+                           int hilos, size_t filas, bp_muestras *m) {
     const int num = stm->u.stream.obj_num;
     if (num <= 0 || stm->u.stream.en_memoria || info->is_raw || info->is_jpx)
         return bp_muestras_leer(doc, arena, stm, info, mascara, clave, hilos, filas, m);
@@ -252,7 +254,7 @@ static bool bp_muestras_de(bp_doc *doc, bp_arena *arena, const bp_val *stm, cons
         aparte.dec_pagina = g->de_pagina;
         aparte.dec_imagenes = g->de_imagenes;
         bp_dec_cobrar(doc, &aparte);
-        *m = (bp_muestras){g->px, g->n, g->w, g->h, g->ch, g->propias, g, NULL};
+        *m = (bp_muestras){g->px, g->n, g->w, g->h, g->ch, g->propias, g, false, NULL};
         return true;
     }
     bp_img_dejar(g);
@@ -265,12 +267,12 @@ static bool bp_muestras_de(bp_doc *doc, bp_arena *arena, const bp_val *stm, cons
     if (!cogida) {
         bp_cuenta *const antes = bp_cuenta_hilo;
         bp_cuenta_hilo = &aparte;
-        vale = bp_muestras_leer(doc, arena, stm, info, mascara, clave, hilos, false, m); /* para guardarla, entera */
+        vale = bp_muestras_leer(doc, arena, stm, info, mascara, clave, hilos, 0, m); /* para guardarla, entera */
         bp_cuenta_hilo = antes;
     }
     if (aparte.dec_pagina + aparte.dec_imagenes >= (int64_t)(BP_DEC_MIN / 2u)) {
         free(m->px);
-        return bp_muestras_leer(doc, arena, stm, info, mascara, clave, hilos, false, m);
+        return bp_muestras_leer(doc, arena, stm, info, mascara, clave, hilos, 0, m);
     }
     bp_dec_cobrar(doc, &aparte);
     k.de_pagina = aparte.dec_pagina;

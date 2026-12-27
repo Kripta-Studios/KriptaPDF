@@ -4657,6 +4657,38 @@ static int stbi_kripta_es_jpeg(const stbi_uc *buffer, int len)
    return len > 1 && buffer[0] == 0xFF && stbi__jpeg_test(&s);
 }
 
+// Bytes of the planes of z, whose frame header has been read (stbi__process_frame_header, which also takes a row of each).
+static size_t stbi__planos_miden(const stbi__jpeg *z)
+{
+   size_t n = 0, mx, my;
+   int i, h = 1, v = 1;
+   for (i=0; i < z->s->img_n; ++i) {
+      if (z->img_comp[i].h > h) h = z->img_comp[i].h;
+      if (z->img_comp[i].v > v) v = z->img_comp[i].v;
+   }
+   mx = ((size_t) z->s->img_x + 8*h - 1) / (8*h);
+   my = ((size_t) z->s->img_y + 8*v - 1) / (8*v);
+   for (i=0; i < z->s->img_n; ++i) n += mx * z->img_comp[i].h * 8 * (my * z->img_comp[i].v * 8 + 1) + 30;
+   return n;
+}
+
+// What the planes of the JPEG in buffer will take, from its header; 0 if it cannot be read.
+static size_t stbi_kripta_miden(const stbi_uc *buffer, int len)
+{
+   stbi__context s;
+   size_t n = 0;
+   stbi__jpeg *z = (stbi__jpeg *) stbi__malloc(sizeof(stbi__jpeg));
+   if (!z) return 0;
+   memset(z, 0, sizeof(stbi__jpeg));
+   stbi__start_mem(&s, buffer, len);
+   z->s = &s;
+   if (stbi__decode_jpeg_header(z, STBI__SCAN_header)) n = stbi__planos_miden(z);
+   STBI_FREE(z);
+   return n;
+}
+
+static size_t stbi_kripta_ocupa(const stbi_kripta_planos *p) { return sizeof(*p) + sizeof(stbi__jpeg) + stbi__planos_miden(p->z); }
+
 // The planes of the JPEG in buffer, for an output of req_comp components, or NULL where stbi_load_from_memory gives NULL.
 // buffer is not needed afterwards.
 static stbi_kripta_planos *stbi_kripta_abrir(const stbi_uc *buffer, int len, int req_comp, int hilos)

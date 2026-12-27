@@ -5,8 +5,15 @@
  * filas; la segunda, como ya se ha visto, entera para guardarla; y la tercera, de la guardada. Con 1, 2, 4 y 8 hilos, con cada nivel
  * de instrucciones, por ventanas (también cuando lo primero que se pide es una ventana), con el color submuestreado y sin
  * submuestrear, en gris, progresivo, en espejo, a media celda, medio fuera de la página y con el flujo cortado. Y la que no se pinta
- * leída entera, porque su RGB no cabe en un int, tampoco por filas. */
+ * leída entera, porque su RGB no cabe en un int, tampoco por filas. En la lista de la página cuenta por lo que miden sus planos: si
+ * caben, la página no se pinta aparte aunque su RGB no quepa; si no caben, se sabe antes de descodificarlo, y sale lo mismo. */
 #include "prueba.h"
+
+#if !defined(_WIN32)
+#include <sys/resource.h>
+#endif
+
+extern size_t bp_ld_copias_max; /* kripta_lienzo.inc: lo que puede guardar la lista */
 
 enum { MEDIDA = 2064, LADO = 600, PAGINAS = 7, IMAGENES = 5 }; /* 4,26 millones de muestras, 3,44 por píxel y eje */
 
@@ -204,9 +211,71 @@ static void sin_sitio(void) {
     }
 }
 
+static double pico_mib(void) {
+#if defined(_WIN32)
+    return 0.0;
+#else
+    struct rusage r;
+    getrusage(RUSAGE_SELF, &r);
+#if defined(__APPLE__)
+    return (double)r.ru_maxrss / 1048576.0;
+#else
+    return (double)r.ru_maxrss / 1024.0;
+#endif
+#endif
+}
+
+/* Un JPEG gris de 6.000 x 6.000: 34 MiB de planos, y su RGB, 103. Con sitio para 64, la página va por la lista, y su superficie
+ * de 2.600 x 2.600 en coma flotante, que son otros 103, no se escribe. Va lo primero: el pico es el de todo el proceso. */
+static void en_la_lista(void) {
+    enum { GRANDE = 2600 };
+    pdf p = {0};
+    pdf_arbol(&p, 1, 3, 2);
+    pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 600] /Contents 4 0 R /Resources << /XObject << /A 5 0 R >> >> >>");
+    pdf_contenido(&p, "600 0 0 600 0 0 cm /A Do");
+    texto j = jpeg_corto(6000);
+    pdf_flujo(&p, j.b, j.n, "/Type /XObject /Subtype /Image /ColorSpace /DeviceGray /Width 6000 /Height 6000 /BitsPerComponent 8 /Filter /DCTDecode");
+    free(j.b);
+    pdf_acabar(&p);
+    uint8_t *px = (uint8_t *)malloc((size_t)GRANDE * GRANDE * 4u);
+    if (!px) exit(2);
+    memset(px, 255, (size_t)GRANDE * GRANDE * 4u);
+    const size_t era = bp_ld_copias_max;
+    bp_ld_copias_max = (size_t)64 << 20;
+    const double antes = pico_mib();
+    bp_doc *d = pdf_abrir(&p);
+    dibujar(d, 0, GRANDE, GRANDE, 4, px);
+    bp_close(d);
+    const double mas = pico_mib() - antes;
+    COMPROBAR(mas < 90.0, "el JPEG de 6000 x 6000 pide %.0f MiB", mas);
+    COMPROBAR(px[0] != 255 && px[(size_t)GRANDE * GRANDE * 4u - 4u] != 255, "el JPEG de 6000 x 6000 no se pinta entero");
+    bp_ld_copias_max = era;
+    free(px);
+    pdf_liberar(&p);
+}
+
+/* Con sitio para 5 MiB caben los planos del gris (4,1) y no los otros (6,1 y 12,2). */
+static void con_poco_sitio(const pdf *p) {
+    static uint8_t px[LADO * LADO * 4], otra[LADO * LADO * 4];
+    const size_t era = bp_ld_copias_max;
+    for (int i = 0; i < PAGINAS; i++) {
+        bp_doc *d = pdf_abrir(p);
+        dibujar(d, i, LADO, LADO, 4, px);
+        bp_close(d);
+        bp_ld_copias_max = (size_t)5 << 20;
+        d = pdf_abrir(p);
+        dibujar(d, i, LADO, LADO, 4, otra);
+        bp_close(d);
+        bp_ld_copias_max = era;
+        COMPROBAR(memcmp(px, otra, sizeof(px)) == 0, "página %d: con poco sitio en la lista sale distinta", i + 1);
+    }
+}
+
 int main(void) {
+    en_la_lista();
     pdf p = documento();
     for (int i = 0; i < PAGINAS; i++) caso(&p, i);
+    con_poco_sitio(&p);
     pdf_liberar(&p);
     sin_sitio();
     return resultado("jpeg_por_filas");
