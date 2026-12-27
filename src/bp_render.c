@@ -6806,7 +6806,10 @@ static inline bool bp_caja_sin_ver(bp_path *path, const bp_surface *surf, double
         b[1] = una ? y0 : fmin(b[1], y0);
         b[2] = una ? x1 : fmax(b[2], x1);
         b[3] = una ? y1 : fmax(b[3], y1);
-        b[4] = (una ? 0.0 : b[4]) + (lejos ? INFINITY : y1 - y0);
+        /* con guiones puede empezar en vertical (bp_path_caja): entonces recorre sus dos lados altos, y el que cierra no cuenta */
+        const int k = abs(recorrido) - 1;
+        const double altos = recorrido != 1 && recorrido != -3 && ((k ^ (k >> 1)) & 1) != (recorrido < 0) ? 2.0 : 1.0;
+        b[4] = (una ? 0.0 : b[4]) + (lejos ? INFINITY : altos * (y1 - y0));
         path->faltan_cajas++;
         bp_path_fuera(path, dx0, dy0, dx1, dy1);
         path->cajas_sin_ver = bp_huella(path->cajas_sin_ver ^ (uint64_t)path->sub_len ^ (uint64_t)(recorrido + 8) << 32, u, 4 * sizeof(*u));

@@ -2921,7 +2921,7 @@ static inline bool bp_path_caro(const bp_path *path, bp_mat m, int h) { return (
 /* El polígono de como mucho 1,2 x 1,2 píxeles, que se pinta en un píxel: el del centro de su caja, con su área. 0: no lo es;
  * 1: lo es, o está fuera de la superficie, y no pinta nada; 2: pinta el píxel (*px, *py) con *cov. */
 int bp_rast_un_pixel(const bp_path *path, bp_mat ctm, int w, int h, int *px, int *py, float *cov) {
-    if (path->sub_len != 1 || BP_SUB_COUNT(&path->subs[0]) < 3 || BP_SUB_COUNT(&path->subs[0]) > 16) return 0;
+    if (path->sub_len != 1 || path->faltan_cajas > 0 || BP_SUB_COUNT(&path->subs[0]) < 3 || BP_SUB_COUNT(&path->subs[0]) > 16) return 0;
     const int n = BP_SUB_COUNT(&path->subs[0]);
     bp_pt dpts[16];
     double minx = 1e300, miny = 1e300, maxx = -1e300, maxy = -1e300;

@@ -82,6 +82,15 @@ static char *cajas_altas(void) {
     return t.b;
 }
 
+/* Con guiones, una caja que empieza en vertical cuenta por sus dos lados altos: con la mitad ya son demasiados. */
+static char *cajas_de_pie(void) {
+    texto t = {0};
+    poner(&t, "q [3 2] 0 d ");
+    for (int i = 0; i < 50; i++) poner(&t, "%.2f 1 m %.2f 99 l %.2f 99 l %.2f 1 l h ", 0.5 + 1.4 * i, 0.5 + 1.4 * i, 0.8 + 1.4 * i, 0.8 + 1.4 * i);
+    poner(&t, "75 3 m 91 97 l 97 3 l h W n " TODO "Q");
+    return t.b;
+}
+
 /* Una ventana estrecha con ese contenido, contra la página. */
 static void ventana_estrecha(const char *que, const char *contenido, int menos) {
     enum { LADO = 1200, X = 1080, ANCHO_V = 60 };
@@ -126,6 +135,7 @@ static void ventanas(void) {
         {"un relleno de una caja y un pico, antes de un recorte", "q " OTRA "5 90 m 9 91 l 7 95 l f " SUELTA "W n " SUELTA "f Q "},
         {"dos cajas rellenas, antes de un recorte", "q " OTRA COMUN "f " SUELTA "W n " SUELTA "f Q "},
         {"una curva y una caja con el borde a medio píxel, y su relleno", "q " JOROBA "W n " JOROBA "f Q "},
+        {"un polígono de un píxel, con una caja que no se ve", OTRA "15.11 15.2 m 15.49 15.22 l 15.3 15.55 l h f "},
         {"unas cajas trazadas, antes de un recorte", "q " OTRA COMUN "S " SUELTA "W n " SUELTA "f Q "},
         {"un círculo, y el mismo con una caja", "q " CIRCULO CIRCULO_RUTA OTRA "W n 30 w 0 0 m 100 100 l S Q "},
         {"una curva y una caja, con las dos reglas", "q " FRUTO OTRA "W n " FRUTO OTRA "W* n " TODO "Q "},
@@ -201,10 +211,12 @@ int main(void) {
     pares_correr("recorte_hilos", "/Shading << /Tono 3 0 R >> /Pattern << /Trama 4 0 R >> /Properties << /Oculta 5 0 R >>", objetos, 3,
                  pares, (int)(sizeof(pares) / sizeof(pares[0])));
     ventanas();
-    char *const juntas = peine(), *const altas = cajas_altas();
+    char *const juntas = peine(), *const altas = cajas_altas(), *const de_pie = cajas_de_pie();
     ventana_estrecha("siete púas", "q " PUAS "W n " TODO "Q", 50);
     ventana_estrecha("púas juntas y una caja lejos", juntas, 50);
     ventana_estrecha("cien cajas altas que no se ven", altas, 0);
+    ventana_estrecha("cincuenta de pie, con guiones", de_pie, 0);
+    free(de_pie);
     free(juntas);
     free(altas);
     free(largo);
