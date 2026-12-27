@@ -130,6 +130,7 @@ typedef struct bp_bg1_lienzo {
     bp_recorte recorte;
     struct bp_bg1_lienzo *pagina; /* el lienzo de la página (él mismo, si lo es) */
     size_t copias;     /* página: bytes de lo que guardan sus listas (y las de sus hijos) desde que se vació */
+    bool con_grande;   /* página: hay en la lista una imagen que no cabía (bp_ld_cabe_grande) */
     bool sin_memoria;  /* página: una franja no tuvo memoria de trabajo y no se pintó */
     bp_ld_recorte *recortes; /* los apuntados desde que se vació */
     bp_ld_recorte *lote_de;  /* el recorte sobre el que K0 tendría abierto el lote de C1, o NULL */
@@ -183,6 +184,19 @@ static void bp_ld_borrar_trozo(void *arg, int i) {
     const bp_surface *s = (const bp_surface *)arg;
     const size_t n = (size_t)s->w * (size_t)s->h * 4u * sizeof(float), de = (size_t)i * BP_LD_BORRA;
     memset((char *)s->rgba + de, 0, n - de < BP_LD_BORRA ? n - de : BP_LD_BORRA);
+}
+
+/* ¿Vale guardar en ld una imagen que no cabe? Pintarla a mano pide sus mismas muestras y, además, escribir la superficie de la página: si
+ * aún no se ha escrito y no hay otra así, en la lista ocupa menos. */
+static inline bool bp_ld_admite_grande(const struct bp_bg1_lienzo *ld) {
+    return ld->pagina == ld && ld->fondo && !ld->hechas && !ld->con_grande;
+}
+
+/* La cuenta. Para lo que venga detrás queda, como mucho, lo que ocuparía esa superficie. */
+static inline void bp_ld_cabe_grande(struct bp_bg1_lienzo *ld) {
+    const size_t s = (size_t)ld->surf->w * (size_t)ld->surf->h * 4u * sizeof(float);
+    ld->con_grande = true;
+    if (s < bp_ld_copias_max && ld->copias < bp_ld_copias_max - s) ld->copias = bp_ld_copias_max - s;
 }
 
 /* Se va a pintar en la superficie de ld. La de un hijo, hasta aquí solo reservada, ocupa memoria desde ahora, quepa o no: lo siguiente

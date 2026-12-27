@@ -6,7 +6,8 @@
  * (bp_imagen_diferir): cada franja pinta sus filas con el bucle de siempre (kripta_imagen_filas.inc), así que los bytes son los mismos. Con un recorte aplazado (kripta_lienzo_recortes.inc), como
  * bp_pintar_imagen: en una superficie aparte, transparente, que se compone con la máscara; aquí, de las filas de la franja. Lo que se
  * descodifica cuenta en la página como si la pintara él: se lee lo que él leería, aunque no se vea, y si al final no se guarda no se
- * cobra dos veces. Las demás vacían antes el lienzo. */
+ * cobra dos veces. Una que no cabe en lo que guarda la lista puede entrar si está sola (bp_ld_admite_grande). Las demás vacían antes el
+ * lienzo. */
 
 static inline void *bp_fj_virtual(void *t, int y0, int cw, size_t bpp); /* kripta_formulario_franjas.inc */
 
@@ -65,11 +66,13 @@ static bool bp_ld_meter_imagen(bp_bg1_lienzo *ld, bp_doc *doc, bp_arena *arena, 
             return true;
         }
     }
+    const bool grande = bp_ld_admite_grande(ld);
+    const size_t queda = ld->pagina->copias < bp_ld_copias_max ? bp_ld_copias_max - ld->pagina->copias : 0u;
     bool cabe;
     bp_cuenta_abrir(&otra);
     bp_imagen_plan *p = bp_imagen_diferir(doc, arena, xobj, ctm, aparte ? 1.0f : gs->fill_alpha, aparte ? BP_BM_NORMAL : gs->bm,
                                           surf, num_threads, gs->fill_rgb, mascara, aparte ? caja : NULL,
-                                          ld->pagina->copias < bp_ld_copias_max ? bp_ld_copias_max - ld->pagina->copias : 0u, &cabe);
+                                          grande ? SIZE_MAX : queda, &cabe);
     bp_cuenta_abrir(fuera);
     if (!cabe) return false;
     otra.dec_pagina -= pagina;
@@ -88,7 +91,9 @@ static bool bp_ld_meter_imagen(bp_bg1_lienzo *ld, bp_doc *doc, bp_arena *arena, 
         bp_dec_cobrar(doc, &otra);
         return true;
     }
-    bp_bg1_item *it = bp_ld_cabe(ld, bp_imagen_plan_bytes(p)) ? bp_bg1_hueco(ld) : NULL;
+    const bool entra = bp_ld_cabe(ld, bp_imagen_plan_bytes(p));
+    if (!entra && grande) bp_ld_cabe_grande(ld);
+    bp_bg1_item *it = entra || grande ? bp_bg1_hueco(ld) : NULL;
     if (!it) {
         bp_imagen_plan_liberar(p);
         *mascara = BP_IM_SIN_MASCARA;
@@ -127,7 +132,8 @@ static bool bp_ld_imagen(bp_doc *doc, bp_arena *arena, bp_func_cache *fc, const 
     bp_caja_ruta(&cuadro, gs->ctm, surf->w, surf->h, caja);
     bp_path_free(&cuadro);
     bp_ld_mano mano;
-    if (bp_ld_mano_empezar(&mano, gs, surf, depth, caja)) {
+    /* con una grande en la lista se vacía entera, que la suelta: no hay que tener las dos a la vez */
+    if (!ld->pagina->con_grande && bp_ld_mano_empezar(&mano, gs, surf, depth, caja)) {
         *mascara = bp_pintar_imagen(doc, arena, fc, resources, gs, xobj, surf, num_threads, depth, base_ctm, rc);
         bp_ld_mano_acabar(&mano);
         return true;

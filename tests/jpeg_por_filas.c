@@ -6,7 +6,7 @@
  * de instrucciones, por ventanas (también cuando lo primero que se pide es una ventana), con el color submuestreado y sin
  * submuestrear, en gris, progresivo, en espejo, a media celda, medio fuera de la página y con el flujo cortado. Y la que no se pinta
  * leída entera, porque su RGB no cabe en un int, tampoco por filas. En la lista de la página cuenta por lo que miden sus planos: si
- * caben, la página no se pinta aparte aunque su RGB no quepa; si no caben, se sabe antes de descodificarlo, y sale lo mismo. */
+ * caben, la página no se pinta aparte aunque su RGB no quepa; si no, puede entrar una sola, y de las demás se sabe antes de descodificarlas. */
 #include "prueba.h"
 
 #if !defined(_WIN32)
@@ -15,7 +15,7 @@
 
 extern size_t bp_ld_copias_max; /* kripta_lienzo.inc: lo que puede guardar la lista */
 
-enum { MEDIDA = 2064, LADO = 600, PAGINAS = 7, IMAGENES = 5 }; /* 4,26 millones de muestras, 3,44 por píxel y eje */
+enum { MEDIDA = 2064, LADO = 600, PAGINAS = 10, IMAGENES = 5 }; /* 4,26 millones de muestras, 3,44 por píxel y eje */
 
 typedef struct salida {
     texto t;
@@ -90,6 +90,10 @@ static pdf documento(void) {
         "0.3 0.6 0.2 rg 0 0 600 600 re f 1000 0 0 800 -220.5 -160.25 cm /A Do", /* medio fuera */
         "600 0 0 600 0 0 cm /D Do",                                             /* cortado */
         "600 0 0 600 0 0 cm /E Do",                                             /* progresivo */
+        /* varias, con algo entre medias: con poco sitio, la primera entra en la lista aunque no quepa, y la siguiente la vacía */
+        "q 400 0 0 400 0 200 cm /B Do Q 1 0 0 rg 50 250 300 60 re f q 380 0 0 380 150 20 cm /A Do Q 0 0.5 0 RG 5 w 20 20 m 580 560 l S",
+        "q 380 0 0 380 150 20 cm /C Do Q 0 0 1 rg 300 300 90 200 re f q 400 0 0 400 0 200 cm /B Do Q q 250 0 0 250 300 300 cm /E Do Q",
+        "q 600 0 0 600 0 0 cm /B Do Q q 100 100 m 500 200 l 300 550 l h W n 0.9 0.8 0.1 rg 0 0 600 600 re f 380 0 0 380 100 100 cm /A Do Q",
     };
     pdf p = {0};
     pdf_arbol(&p, PAGINAS, 3, 2);
@@ -225,9 +229,10 @@ static double pico_mib(void) {
 #endif
 }
 
-/* Un JPEG gris de 6.000 x 6.000: 34 MiB de planos, y su RGB, 103. Con sitio para 64, la página va por la lista, y su superficie
- * de 2.600 x 2.600 en coma flotante, que son otros 103, no se escribe. Va lo primero: el pico es el de todo el proceso. */
-static void en_la_lista(void) {
+/* Un JPEG gris de 6.000 x 6.000: 34 MiB de planos, y su RGB, 103. Con sitio para 64 en la lista, y también con 8, donde no caben ni
+ * los planos, la página va por ella, y su superficie de 2.600 x 2.600 en coma flotante, que son otros 103, no se escribe. Va lo
+ * primero: el pico es el de todo el proceso. */
+static void en_la_lista(int sitio) {
     enum { GRANDE = 2600 };
     pdf p = {0};
     pdf_arbol(&p, 1, 3, 2);
@@ -241,20 +246,20 @@ static void en_la_lista(void) {
     if (!px) exit(2);
     memset(px, 255, (size_t)GRANDE * GRANDE * 4u);
     const size_t era = bp_ld_copias_max;
-    bp_ld_copias_max = (size_t)64 << 20;
+    bp_ld_copias_max = (size_t)sitio << 20;
     const double antes = pico_mib();
     bp_doc *d = pdf_abrir(&p);
     dibujar(d, 0, GRANDE, GRANDE, 4, px);
     bp_close(d);
     const double mas = pico_mib() - antes;
-    COMPROBAR(mas < 90.0, "el JPEG de 6000 x 6000 pide %.0f MiB", mas);
+    COMPROBAR(mas < 90.0, "con sitio para %d MiB, el JPEG de 6000 x 6000 pide %.0f", sitio, mas);
     COMPROBAR(px[0] != 255 && px[(size_t)GRANDE * GRANDE * 4u - 4u] != 255, "el JPEG de 6000 x 6000 no se pinta entero");
     bp_ld_copias_max = era;
     free(px);
     pdf_liberar(&p);
 }
 
-/* Con sitio para 5 MiB caben los planos del gris (4,1) y no los otros (6,1 y 12,2). */
+/* Con sitio para 5 MiB caben los planos del gris (4,1) y no los otros (6,1 y 12,2), que entran de uno en uno. */
 static void con_poco_sitio(const pdf *p) {
     static uint8_t px[LADO * LADO * 4], otra[LADO * LADO * 4];
     const size_t era = bp_ld_copias_max;
@@ -272,7 +277,8 @@ static void con_poco_sitio(const pdf *p) {
 }
 
 int main(void) {
-    en_la_lista();
+    en_la_lista(64);
+    en_la_lista(8);
     pdf p = documento();
     for (int i = 0; i < PAGINAS; i++) caso(&p, i);
     con_poco_sitio(&p);
