@@ -742,6 +742,16 @@ static bp_form_cache_entry *bp_form_de(bp_doc *doc, const uint8_t *rgba) {
     return i >= 0 ? &doc->form_cache[i] : NULL;
 }
 
+/* n lectores más, o menos, de la textura de e, con doc->cache_mu. */
+static void bp_form_leer(bp_doc *doc, bp_form_cache_entry *e, int n) {
+    const bool leida = e->usos > 0;
+    e->usos += n;
+    if (leida == (e->usos > 0)) return;
+    if (leida) doc->form_leidas_bytes -= bp_form_bytes(e);
+    else doc->form_leidas_bytes += bp_form_bytes(e);
+    doc->form_leidas += leida ? -1 : 1;
+}
+
 /* La entrada i acaba de recibir su rgba. */
 static void bp_form_indice_px(bp_doc *doc, int i) {
     bp_form_indice *x = doc->form_indice;
@@ -751,6 +761,19 @@ static void bp_form_indice_px(bp_doc *doc, int i) {
     else doc->form_cache[x->fin[c]].sig_px = i;
     x->fin[c] = i;
     doc->form_llenas++;
+    if (i < doc->form_llena) doc->form_llena = i;
+}
+
+/* La entrada i va a perder su rgba. */
+static void bp_form_indice_px_quitar(bp_doc *doc, int i) {
+    bp_form_indice *x = doc->form_indice;
+    const int c = bp_form_cubo_px(doc->form_cache[i].rgba);
+    int antes = -1;
+    for (int k = x->ini[c]; k != i; k = doc->form_cache[k].sig_px) antes = k;
+    if (antes < 0) x->ini[c] = doc->form_cache[i].sig_px;
+    else doc->form_cache[antes].sig_px = doc->form_cache[i].sig_px;
+    if (x->fin[c] == i) x->fin[c] = antes;
+    doc->form_llenas--;
 }
 
 /* La entrada i es la última de form_cache. */
@@ -766,7 +789,7 @@ static void bp_form_indice_poner(bp_doc *doc, int i) {
 
 /* Las entradas se han movido, o alguna ha perdido su textura. */
 void bp_form_indice_rehacer(bp_doc *doc) {
-    doc->form_llenas = 0;
+    doc->form_llenas = doc->form_llena = 0;
     if (!doc->form_indice) return;
     memset(doc->form_indice, 0xff, sizeof(*doc->form_indice)); /* -1 */
     for (int i = 0; i < doc->form_cache_len; i++) bp_form_indice_poner(doc, i);
@@ -825,7 +848,7 @@ static uint8_t *bp_form_cache_lookup(bp_doc *doc, int obj_num, int recursos, int
     if (vale && vale->rgba && !bordes && bp_hc_vale(vale) && bp_rt_reutilizar(vale->rt_gasto)) {
         bp_memo_usar(&vale->memo);
         bp_hc_pagar(vale);
-        vale->usos++;
+        bp_form_leer(doc, vale, 1);
         bp_form_subir_alto(vale->alto);
         bp_form_pagar(doc, vale);
         uint8_t *rgba = vale->rgba;
@@ -865,7 +888,7 @@ static inline bp_form_antes bp_form_empezar(void) {
 static void bp_form_cache_soltar(bp_doc *doc, const uint8_t *rgba) {
     pthread_mutex_lock(&doc->cache_mu);
     bp_form_cache_entry *e = bp_form_de(doc, rgba);
-    if (e) e->usos--;
+    if (e) bp_form_leer(doc, e, -1);
     pthread_mutex_unlock(&doc->cache_mu);
 }
 
@@ -898,68 +921,63 @@ static bool bp_form_hacer_sitio(bp_doc *doc, size_t bytes, int nuevas) {
     int sobran = doc->form_cache_len + nuevas - BP_FORM_CACHE_FICHAS, llenas = nuevas - BP_FORM_CACHE_ENTRADAS; /* de más */
     /* Las que alguien lee no se pueden echar, y no cuentan: el lienzo diferido las tiene hasta que pinta, y si llenaran la caché ninguna otra
      * se guardaría; con formularios unos dentro de otros, cada nivel dibujaría otra vez todos los de dentro. Su tope es bp_form_en_uso_llenan. */
-    for (int i = 0; i < doc->form_cache_len; i++) {
-        const bp_form_cache_entry *e = &doc->form_cache[i];
-        if (e->rgba && e->usos > 0) max_total += bp_form_bytes(e);
-        else llenas += e->rgba != NULL;
-    }
+    int n_libres = doc->form_cache_len - doc->form_leidas, n_llenas = doc->form_llenas - doc->form_leidas;
+    max_total += doc->form_leidas_bytes;
+    llenas += n_llenas;
     if (sobran <= 0 && llenas <= 0 && doc->form_cache_bytes + bytes <= max_total) return true;
-    size_t libres = 0;
-    int n_libres = 0, n_llenas = 0, quedan = 0;
-    for (int i = 0; i < doc->form_cache_len; i++) {
-        const bp_form_cache_entry *e = &doc->form_cache[i];
-        if (e->usos > 0) continue;
-        if (e->rgba) {
-            libres += bp_form_bytes(e);
-            n_llenas++;
-        }
-        n_libres++;
-    }
-    if (n_libres < sobran || n_llenas < llenas || doc->form_cache_bytes - libres + bytes > max_total) return false;
+    if (n_libres < sobran || n_llenas < llenas || doc->form_leidas_bytes + bytes > max_total) return false;
     if (n_libres > BP_FORM_CACHE_TANDA) {
         if (sobran > 0) sobran = sobran + n_libres / 8 < n_libres ? sobran + n_libres / 8 : n_libres;
         if (n_llenas > BP_FORM_CACHE_TANDA) {
             if (llenas > 0) llenas = llenas + n_llenas / 8 < n_llenas ? llenas + n_llenas / 8 : n_llenas;
-            if (doc->form_cache_bytes + bytes > max_total) max_total -= max_total / 8 < max_total - bytes - (doc->form_cache_bytes - libres) ? max_total / 8 : 0;
+            if (doc->form_cache_bytes + bytes > max_total) max_total -= max_total / 8 < max_total - bytes - doc->form_leidas_bytes ? max_total / 8 : 0;
         }
     }
-    for (int i = 0; i < doc->form_cache_len; i++) {
-        bp_form_cache_entry *e = &doc->form_cache[i];
+    bp_form_cache_entry *const c = doc->form_cache;
+    int i = sobran > 0 ? 0 : doc->form_llena, quedan = i, llena = -1;
+    for (; i < doc->form_cache_len && (sobran > 0 || llenas > 0 || doc->form_cache_bytes + bytes > max_total); i++) {
+        bp_form_cache_entry *e = &c[i];
         const bool sobra = e->usos == 0 && sobran > 0;
-        if (e->rgba && e->usos == 0 && (sobra || llenas > 0 || doc->form_cache_bytes + bytes > max_total)) {
+        bool vaciada = false;
+        if (e->rgba && e->usos == 0) {
+            if (quedan == i) bp_form_indice_px_quitar(doc, i); /* si no, ya hay que rehacerlo entero */
             llenas--;
             doc->form_cache_bytes -= bp_form_bytes(e);
             free(e->rgba);
             bp_her_lista_soltar(e->lista);
             e->rgba = NULL;
             e->lista = NULL;
+            vaciada = true;
         }
-        if (sobra || (!e->rgba && (e->memo.id == 0 || e->rt_gasto != 0))) {
+        if (sobra || (vaciada && (e->memo.id == 0 || e->rt_gasto != 0))) {
             free(e->clave);
             free(e->directos);
             free(e->memo.lista);
             sobran--;
-        } else {
-            doc->form_cache[quedan++] = *e;
+            continue;
         }
+        if (e->rgba && llena < 0) llena = quedan;
+        if (quedan != i) c[quedan] = *e;
+        quedan++;
     }
-    doc->form_cache_len = quedan;
-    bp_form_indice_rehacer(doc);
+    if (quedan != i) {
+        memmove(&c[quedan], &c[i], (size_t)(doc->form_cache_len - i) * sizeof(*c));
+        doc->form_cache_len -= i - quedan;
+        bp_form_indice_rehacer(doc);
+    }
+    doc->form_llena = llena >= 0 ? llena : quedan;
     return true;
 }
 
 /* ¿Ocupan demasiado las texturas en uso? El lienzo diferido pinta entonces lo que tiene, y las suelta. */
 #define BP_FORM_EN_USO_MAX (64u * 1024u * 1024u)
 static bool bp_form_en_uso_llenan(bp_doc *doc) {
-    size_t tope = BP_FORM_EN_USO_MAX, n = 0;
+    size_t tope = BP_FORM_EN_USO_MAX;
     if (doc->mem_budget_bytes > 0 && doc->mem_budget_bytes / 4u < tope) tope = doc->mem_budget_bytes / 4u;
     pthread_mutex_lock(&doc->cache_mu);
-    for (int i = 0; doc->form_cache_bytes > tope && i < doc->form_cache_len; i++) {
-        const bp_form_cache_entry *e = &doc->form_cache[i];
-        if (e->rgba && e->usos > 0) n += bp_form_bytes(e);
-    }
+    const bool llenan = doc->form_leidas_bytes > tope;
     pthread_mutex_unlock(&doc->cache_mu);
-    return n > tope;
+    return llenan;
 }
 
 /* Dónde está la que falta, o -1. */
@@ -988,7 +1006,7 @@ static uint8_t *bp_form_cache_llenar(bp_doc *doc, const bp_form_falta *f, int cw
         hay = doc->form_cache[i].rgba;
         free(rgba);
     }
-    if (hay) doc->form_cache[i].usos++;
+    if (hay) bp_form_leer(doc, &doc->form_cache[i], 1);
     *ficha = i >= 0;
     pthread_mutex_unlock(&doc->cache_mu);
     return hay;
@@ -1025,7 +1043,7 @@ static uint8_t *bp_form_cache_insert(bp_doc *doc, int obj_num, int recursos, int
             (e->memo.id == 0 ? memo.id == 0 : bp_memo_valida(e->memo.id) >= 0) && bp_form_misma_pagina(e)) {
             uint8_t *existing = e->rgba;
             bp_memo_usar(&e->memo);
-            e->usos++;
+            bp_form_leer(doc, e, 1);
             pthread_mutex_unlock(&doc->cache_mu);
             free(memo.lista);
             free(rgba);
@@ -1072,7 +1090,6 @@ static uint8_t *bp_form_cache_insert(bp_doc *doc, int obj_num, int recursos, int
     e->w = cw;
     e->h = ch;
     e->muestras = muestras;
-    e->usos = 1;
     e->sin_bordes = sin_bordes;
     e->alto = bp_form_alto + 1;
     e->contexto = contexto;
@@ -1089,8 +1106,8 @@ static uint8_t *bp_form_cache_insert(bp_doc *doc, int obj_num, int recursos, int
         e->rgba = rgba;
         bp_form_con_pagos(e, her);
         doc->form_cache_bytes += bytes;
+        bp_form_leer(doc, e, 1);
     } else {
-        e->usos = 0;
         *owns_out = true;
     }
     bp_form_indice_poner(doc, doc->form_cache_len - 1);

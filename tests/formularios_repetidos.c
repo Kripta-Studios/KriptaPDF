@@ -519,7 +519,69 @@ static void descartada(void) {
     pdf_liberar(&p);
 }
 
+/* La caché se vacía de golpe mientras otra página lee una de cada LEIDAS texturas, que se quedan. Un formulario de cada dos lleva otro dentro: su ficha
+ * se queda sin textura, y la de los demás se borra; las que quedan se mueven a mitad de la vuelta. Si el índice se corrige entonces en su sitio, el
+ * dibujo no acaba (lo corta el tope de tiempo de CTest). */
+static void leidas_al_vaciar(void) {
+    enum { FORMAS = 2000, GRANDES = 10, LEIDAS = 7, OBJ = 5 };
+    pdf p = {0};
+    pdf_arbol(&p, 1, 3, 1);
+    texto xo = {0}, c = {0}, e = {0};
+    for (int i = 0; i < FORMAS; i++) poner(&xo, "/G%d %d 0 R ", i, OBJ + GRANDES + i);
+    for (int i = 0; i < GRANDES; i++) poner(&e, "/E%d %d 0 R ", i, OBJ + i);
+    pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 408 576] /Contents 4 0 R /Resources << /XObject << %s >> >> >>", xo.b);
+    for (int i = 0; i < FORMAS; i++) poner(&c, "q 1 0 0 1 %d.3 %d.%d cm /G%d Do Q ", i * 7 % 340, i * 11 % 510, i % 10, i);
+    pdf_contenido(&p, c.b);
+    for (int i = 0; i < GRANDES; i++) {
+        char g[60];
+        snprintf(g, sizeof(g), ".%d .4 .7 rg %d.3 1.4 3.1 12.7 re f", i, i * 2);
+        pdf_flujo(&p, g, strlen(g), "/Type /XObject /Subtype /Form /BBox [0 0 24 1100]");
+    }
+    for (int i = 0; i < FORMAS; i++) {
+        char g[100];
+        const int n = snprintf(g, sizeof(g), "0 .%d .%d rg %d.3 %d.4 3.1 2.7 re f", i % 10, i / 10 % 10, i * 7 % 55, i * 13 % 55);
+        if (i & 1) snprintf(g + n, sizeof(g) - (size_t)n, " /E%d Do", i % GRANDES);
+        pdf_flujo(&p, g, strlen(g), "/Type /XObject /Subtype /Form /BBox [0 0 60 60] /Resources << /XObject << %s >> >>", e.b);
+    }
+    free(xo.b);
+    free(c.b);
+    free(e.b);
+    pdf_acabar(&p);
+    for (int hilos = 1; hilos <= 4; hilos *= 4) {
+        bp_doc *d = pdf_abrir(&p);
+        dibujar(d, 0, W, H, hilos, otra);
+        int n = 0, leidas = 0;
+        for (int i = 0; i < d->form_cache_len; i++) {
+            bp_form_cache_entry *x = &d->form_cache[i];
+            if (!x->rgba || n++ % LEIDAS) continue;
+            x->usos = 1;
+            leidas++;
+            d->form_leidas_bytes += bp_form_bytes(x);
+        }
+        d->form_leidas = leidas;
+        const size_t bytes = d->form_leidas_bytes;
+        const int llenas = d->form_llenas;
+        /* Caben muchas menos: la primera que se guarde echa casi todas. Con otro tope la página se dibuja de otra forma, siempre la misma. */
+        d->mem_budget_bytes = 100u << 20;
+        for (int vez = 0; vez < 2; vez++) {
+            dibujar(d, 0, W, H, hilos, hilos == 1 && vez == 0 ? una : otra);
+            if (hilos > 1 || vez) iguales("con texturas que otra página lee", hilos, vez ? "la segunda vez" : "la primera vez");
+        }
+        int hay = 0, en_uso = 0;
+        for (int i = 0; i < d->form_cache_len; i++) {
+            hay += d->form_cache[i].rgba != NULL;
+            en_uso += d->form_cache[i].usos > 0;
+        }
+        COMPROBAR(leidas > 50 && hay < llenas, "con %d hilos no se ha vaciado nada: %d leídas, %d texturas de %d", hilos, leidas, hay, llenas);
+        COMPROBAR(hay == d->form_llenas && en_uso == leidas && d->form_leidas == leidas && d->form_leidas_bytes == bytes,
+                  "con %d hilos la cuenta no cuadra: %d texturas y dice %d; %d leídas de %d y dice %d", hilos, hay, d->form_llenas, en_uso, leidas, d->form_leidas);
+        bp_close(d);
+    }
+    pdf_liberar(&p);
+}
+
 int main(void) {
+    leidas_al_vaciar();
     descartada();
     mas_de_los_que_caben();
     lista_llena();

@@ -732,6 +732,9 @@ struct bp_doc {
     unsigned form_dibujadas; /* texturas de formularios dibujadas, guardadas o no; solo lo leen las pruebas */
     bp_form_indice *form_indice; /* o NULL: aún no hay ninguna */
     int form_llenas;         /* las que tienen textura */
+    int form_llena;          /* ninguna anterior a ella tiene textura */
+    int form_leidas;         /* de ellas, las que alguien lee ahora, que no se expulsan, y lo que ocupan */
+    size_t form_leidas_bytes;
     bool form_deben;         /* alguna puede deber (bp_form_cache_entry.debe) */
     bool form_cache_amplia; /* se han tenido que rehacer texturas expulsadas: caben más (bp_form_hacer_sitio) */
 
