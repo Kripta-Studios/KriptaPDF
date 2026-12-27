@@ -164,6 +164,106 @@ static bool bp_form_hoja_sencilla(const uint8_t *d, size_t n, bool *sh, bp_hoja_
     return pintados > 0;
 }
 
+#define BP_FORM_FOTO_BYTES 1024u /* colocar una imagen son unas decenas */
+#define BP_FORM_FOTO_LADO 4.0    /* píxeles: más estrecha, no hay de dónde tomar la orilla */
+#define BP_FORM_FOTO_PASO 1.5001 /* muestras por píxel desde las que se promedia la caja de cada uno (bp_reducida) */
+
+/* El grupo de una máscara suave, puesto con ctm en una superficie de un téxel por píxel, ¿es solo una imagen opaca, sin girar y con más
+ * muestras que píxeles en los dos ejes? La sombra de un programa de maquetación. Cada píxel promedia entonces su caja de la imagen, y
+ * pasar por una textura con más téxeles, que se tira al acabar, cuesta más y da menos exacto. Las giradas y las que se amplían toman
+ * una muestra por píxel: a esas la textura sí les sirve. En lados, dónde queda: x0, y0, x1, y1. Pintar la máscara sin textura es idea
+ * de goPDF (antooro, MIT; mascaraSuave). */
+static bool bp_form_una_foto(bp_doc *doc, bp_arena *arena, const bp_val *stm, const bp_val *res, bp_mat ctm, double lados[4]) {
+    if (stm->u.stream.data_len > BP_FORM_FOTO_BYTES || ctm.b != 0.0 || ctm.c != 0.0) return false;
+    size_t n = 0;
+    uint8_t *const d = bp_decode_stream(doc, arena, stm, &n);
+    char nombre[128] = "";
+    double v[6] = {0.0};
+    int nv = 0;
+    bool nombrado = false, vale = d && n <= BP_FORM_FOTO_BYTES;
+    const bp_val *foto = NULL;
+    for (size_t i = 0; vale && i < n;) {
+        const size_t i0 = i;
+        if (bp_hoja_separa(d[i]) && d[i] <= ' ') {
+            i++;
+        } else if (d[i] == '/') {
+            for (i++; i < n && !bp_hoja_separa(d[i]); i++) {}
+            vale = !nombrado && nv == 0 && bp_nombre_pdf(d + i0 + 1, i - i0 - 1, nombre, sizeof(nombre)) > 0;
+            nombrado = true;
+        } else if (!isalpha(d[i])) {
+            bool cifras = false;
+            const uint8_t *const q = nv < 6 && !nombrado ? bp_leer_numero(d + i, d + n, &v[nv++], &cifras) : d + i;
+            vale = cifras && (q == d + n || bp_hoja_separa(*q)) && fabs(v[nv - 1]) <= 1e9;
+            i = (size_t)(q - d);
+        } else {
+            while (i < n && !bp_hoja_separa(d[i])) i++;
+            const char a = (char)d[i0], b = i - i0 == 2 ? (char)d[i0 + 1] : i - i0 == 1 ? ' ' : '?';
+            const char *const de = a == 'D' ? "XObject" : "ExtGState";
+            const bool usa = (a == 'D' && b == 'o') || (a == 'g' && b == 's');
+            const bp_val *const t = usa && nombrado ? bp_dict_get_resolved(doc, arena, res, de) : NULL;
+            const bp_val *const x = t && t->type == BP_VAL_DICT ? bp_dict_get_resolved(doc, arena, t, nombre) : NULL;
+            if (foto) {
+                vale = a == 'Q' && b == ' ' && nv == 0 && !nombrado;
+            } else if (a == 'D' && b == 'o') {
+                vale = x && x->type == BP_VAL_STREAM;
+                foto = x;
+            } else if (a == 'g' && b == 's') { /* si lleva otra máscara, no es solo la imagen */
+                const bp_val *const m = x && x->type == BP_VAL_DICT ? bp_dict_get_resolved(doc, arena, x, "SMask") : NULL;
+                vale = x && x->type == BP_VAL_DICT && (!m || bp_val_is_name(m, "None"));
+            } else if (a == 'c' && b == 'm') {
+                vale = nv == 6 && !nombrado;
+                ctm = bp_mat_mul((bp_mat){v[0], v[1], v[2], v[3], v[4], v[5]}, ctm);
+            } else {
+                vale = a == 'q' && b == ' ' && nv == 0 && !nombrado;
+            }
+            nv = 0;
+            nombrado = false;
+        }
+    }
+    free(d);
+    if (!vale || !foto || nv > 0 || nombrado || ctm.b != 0.0 || ctm.c != 0.0) return false;
+    const bp_val *const f = foto->u.stream.dict;
+    if (!bp_val_is_name(bp_dict_get_resolved(doc, arena, f, "Subtype"), "Image") || bp_dict_get_resolved(doc, arena, f, "ImageMask") ||
+        bp_dict_get_resolved(doc, arena, f, "SMask") || bp_dict_get_resolved(doc, arena, f, "Mask") ||
+        bp_dict_get_resolved(doc, arena, f, "SMaskInData")) return false;
+    lados[0] = fmin(ctm.e, ctm.e + ctm.a);
+    lados[1] = fmin(ctm.f, ctm.f + ctm.d);
+    lados[2] = fmax(ctm.e, ctm.e + ctm.a);
+    lados[3] = fmax(ctm.f, ctm.f + ctm.d);
+    if (!(fabs(ctm.a) >= BP_FORM_FOTO_LADO && fabs(ctm.d) >= BP_FORM_FOTO_LADO)) return false;
+    return bp_val_num(bp_dict_get_resolved(doc, arena, f, "Width"), 0.0) > BP_FORM_FOTO_PASO * fabs(ctm.a) &&
+           bp_val_num(bp_dict_get_resolved(doc, arena, f, "Height"), 0.0) > BP_FORM_FOTO_PASO * fabs(ctm.d);
+}
+
+/* Las imágenes rectas van por centros: el píxel que la foto cubre en menos de la mitad queda sin pintar. Aquí toma la muestra de al lado,
+ * y el recorte a la foto le deja la parte que cubre, como la textura. */
+static void bp_form_foto_orilla(bp_surface *s, const double lados[4]) {
+    const ptrdiff_t paso[2] = {4, (ptrdiff_t)s->w * 4};
+    const int largo[2] = {s->w, s->h};
+    for (int i = 0; i < 4; i++) {
+        const int eje = i & 1, n = largo[eje];
+        const double l = bp_clampd(lados[i], -2.0, n + 2.0);
+        const int en = i < 2 ? (int)floor(l) : (int)ceil(l) - 1, al_lado = i < 2 ? en + 1 : en - 1;
+        if (en < 0 || en >= n || al_lado < 0 || al_lado >= n) continue;
+        for (int k = 0; k < largo[!eje]; k++) {
+            float *const p = s->rgba + en * paso[eje] + k * paso[!eje];
+            if (p[3] == 0.0f) memcpy(p, p + (al_lado - en) * paso[eje], 4u * sizeof(float));
+        }
+    }
+}
+
+/* Deja en s solo sus píxeles [c[0], c[2]) x [c[1], c[3]). */
+static void bp_form_foto_cortar(bp_surface *s, const int c[4]) {
+    const int w = c[2] - c[0], h = c[3] - c[1];
+    if (w == s->w && h == s->h) return;
+    for (int y = 0; y < h; y++) {
+        memmove(s->rgba + (size_t)y * (size_t)w * 4u, s->rgba + ((size_t)(y + c[1]) * (size_t)s->w + (size_t)c[0]) * 4u,
+                (size_t)w * 4u * sizeof(float));
+    }
+    s->w = w;
+    s->h = h;
+}
+
 /* ¿Son sus sombreados de los que se calculan por píxel (tipos 1 a 3)? Una malla puede tener millones de triángulos.
  * Han de ser suyos: sin recursos propios usa los de quien lo coloca, que en otra página son otros. */
 static bool bp_form_hoja_sin_mallas(bp_doc *doc, bp_arena *arena, const bp_val *stm) {

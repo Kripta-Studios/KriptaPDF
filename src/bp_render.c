@@ -2006,7 +2006,12 @@ static void bp_form_xobject_dibujar(bp_doc *doc, bp_arena *arena, const bp_val *
     /* Cada capa se muestrea igual en todas las apariciones que caben. Si los recortes de dos copias
      * no se solapan, da igual el orden en que se pinten. */
     const bool por_textura = her && her->capa && !sin_textura;
-    if (a_trozos || (sin_textura && !acotada) || (conviene_directo && !por_textura && !bp_form_ya_directo(obj_num)) || (hoja && !por_textura && !del_tamano)) {
+    /* Sin caché solo vienen los grupos de máscaras suaves grandes. Donde la textura lleva más muestras que píxeles: lo que alguna vez va
+     * directo depende de lo que ya ha salido, y en una ventana puede no ser lo mismo. */
+    double lados[4];
+    const bool foto = !allow_cache && !en_textura && !her && !conviene_directo && !sin_textura && !del_tamano &&
+                      bp_form_una_foto(doc, arena, form_stm, form_res, form_ctm, lados);
+    if (a_trozos || (sin_textura && !acotada) || (conviene_directo && !por_textura && !bp_form_ya_directo(obj_num)) || (hoja && !por_textura && !del_tamano) || foto) {
         int ix0 = (int)floor(bp_clampd(sx0, -2.0, surf->w + 2.0)) - 1;
         int iy0 = (int)floor(bp_clampd(sy0, -2.0, surf->h + 2.0)) - 1;
         int ix1 = (int)ceil(bp_clampd(sx1, -2.0, surf->w + 2.0)) + 1;
@@ -2040,9 +2045,17 @@ static void bp_form_xobject_dibujar(bp_doc *doc, bp_arena *arena, const bp_val *
         size_t flen = 0;
         uint8_t *fdata = tw > 0 && th > 0 ? bp_sitio_leer(doc, arena, form_stm, her, &flen) : NULL;
         if (flen > 0) { /* sin contenido no hay nada que componer */
+            /* La foto, con un píxel más donde la corta surf: su orilla puede estar ahí, y toma la muestra de al lado. */
+            const int visto[4] = {ix0, iy0, ix1, iy1};
+            if (foto) {
+                ix0 -= ix0 == 0;
+                iy0 -= iy0 == 0;
+                tw = ix1 + (ix1 == surf->w) - ix0;
+                th = iy1 + (iy1 == surf->h) - iy0;
+            }
             size_t sz = (size_t)tw * (size_t)th * 4u;
             const float muestras = hoja && !her ? BP_MUESTRAS_HOJA : surf->muestras;
-            struct bp_bg1_lienzo *suelto = her && her->capa ? NULL : bp_ld_suelto_abrir(doc, surf, tw, th, muestras, num_threads, depth);
+            struct bp_bg1_lienzo *suelto = foto || (her && her->capa) ? NULL : bp_ld_suelto_abrir(doc, surf, tw, th, muestras, num_threads, depth);
             float *tmp_rgba = suelto ? NULL : (float *)bp_calloc_grande(sz, sizeof(float));
             if (suelto || tmp_rgba) {
                 bp_surface propia = {tw, th, tmp_rgba, false, NULL, muestras}, *tmp = suelto ? bp_ld_suelto_surf(suelto) : &propia;
@@ -2086,13 +2099,30 @@ static void bp_form_xobject_dibujar(bp_doc *doc, bp_arena *arena, const bp_val *
                 double borde[4];
                 memcpy(borde, caja, sizeof(borde));
                 if (bordes.imagen && quien) bp_ib_ensanchar_bbox(quien->gs, &bordes, surf, borde);
-                const bool recorta = bp_recorte_de_caja(borde, sub_ctm, tw, th, &rec);
+                bp_mat borde_ctm = sub_ctm;
+                if (foto) { /* a lo que se ve de ella: sus lados y los de la /BBox suelen ser los mismos, y contarían dos veces */
+                    const double suya[4] = {sx0, sy0, sx1, sy1};
+                    for (int i = 0; i < 4; i++) {
+                        const double org = i & 1 ? iy0 : ix0;
+                        borde[i] = (i < 2 ? fmax(lados[i], suya[i]) : fmin(lados[i], suya[i])) - org;
+                        lados[i] -= org;
+                    }
+                    bp_form_foto_orilla(tmp, lados);
+                    borde_ctm = bp_mat_identity();
+                }
+                const bool recorta = bp_recorte_de_caja(borde, borde_ctm, tw, th, &rec);
                 if (recorta) rec.junto = hoja && !her; /* lo que hereda, una opacidad por ejemplo, puede cruzar la caja sin ser opaco */
                 if (suelto && bp_ld_suelto_cerrar(suelto, surf, ix0, iy0, bordes.imagen || bordes.n > 0, recorta ? &rec : NULL, smask_lum,
                                                   clip_mask, alpha, bm, num_threads)) {
                     bp_rs_memoria_soltar(&bordes);
                 } else {
                     if (recorta) bp_recorte_filas(tmp, &rec, 0, tw, f0, f1);
+                    if (foto) {
+                        bp_form_foto_cortar(tmp, (const int[4]){visto[0] - ix0, visto[1] - iy0, visto[2] - ix0, visto[3] - iy0});
+                        ix0 = visto[0];
+                        iy0 = visto[1];
+                        bordes.n = 0; /* recta y sin recortes dentro: no los hay */
+                    }
                     bp_form_componer(surf, tmp, ix0, iy0, &bordes, quien, smask_lum, clip_mask, alpha, bm, num_threads);
                 }
                 if (suelto) bp_ld_suelto_liberar(suelto);
