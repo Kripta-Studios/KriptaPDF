@@ -546,7 +546,10 @@ static bool bp_gstate_clip_propia(bp_gstate *gs, int w, int h, int nt) {
     }
     size_t sz = (size_t)w * (size_t)h;
     uint8_t *buf = (uint8_t *)malloc(sz);
-    if (!buf) return false;
+    if (!buf) { /* se vería lo que el recorte quita, o una capa oculta */
+        bp_pintura_perdida();
+        return false;
+    }
     bool caja = gs->clip_mask && gs->clip_caja_de == gs->clip_mask;
     bp_mascara_copiar(buf, gs->clip_mask, sz, nt);
     if (!gs->clip_mask) {

@@ -115,6 +115,7 @@ static int bp_flate_run(const uint8_t *src, size_t src_len, int window_bits,
             status = (window_bits == 0 && out_pos == 0) ? -2 : (out_pos > 0 ? 0 : -1);
             break;
         }
+        if (ret == Z_MEM_ERROR) bp_faltas++; /* la ventana de zlib */
         status = -1;
         break;
     }
@@ -7350,6 +7351,7 @@ static int bp_pintar_imagen(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
         const bool sobra = filas || (bp_nitida_por_area(&info, step_x, step_y) && bp_mask_indices(&comun));
         size_t tabla_bytes = sobra ? 0 : bp_tabla_bytes(doc, info.img_w, info.img_h, step_x, step_y, (uint64_t)mw * (uint64_t)mh);
         float *tabla = tabla_bytes ? (float *)malloc(tabla_bytes) : NULL;
+        if (tabla_bytes && !tabla) bp_pintura_dudosa();
         if (tabla) {
             int ty0[32], ty1[32];
             int nt = bp_tabla_tareas(info.img_h, (int64_t)info.img_w * info.img_h, mt, ty0, ty1);

@@ -336,7 +336,10 @@ static bool bp_ib_empezar(bp_doc *doc, bp_arena *arena, const bp_gstate *gs, con
     if (comunes & 4u) v[1] = 1.0 + (l.dentro & 4u ? -l.encoge[2] : l.alarga[2]) * mv;
     memset(b->caja, 0, sizeof(b->caja));
     if (!m->mem->dentro) m->mem->dentro = (uint8_t *)malloc((size_t)surf->w * (size_t)surf->h);
-    if (!m->mem->dentro) return false;
+    if (!m->mem->dentro) {
+        bp_pintura_dudosa(); /* con el borde duro */
+        return false;
+    }
     b->dentro = m->mem->dentro;
     if (!(u[0] < u[1] && v[0] < v[1])) return b->vacio = true; /* del otro lado de su recorte: no se ve nada */
     bp_path cuadro;

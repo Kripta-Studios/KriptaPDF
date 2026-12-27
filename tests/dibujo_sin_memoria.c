@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* Una página no se queda a medias sin decirlo cuando falta memoria para un plano (Kripta Studios): grupos, máscaras suaves, patrones,
- * sombreados, y relleno y trazo juntos con opacidad. Falla una reserva grande, o todas desde una, mientras se dibuja. Si bp_render_page da 0 y
+ * sombreados, relleno y trazo juntos con opacidad, capas ocultas, recortes e imágenes giradas. Falla una reserva grande, o todas desde una, mientras se dibuja. Si bp_render_page da 0 y
  * bp_render_incomplete también, el dibujo es el de siempre (sin guardar una textura en 8 bits, a dos niveles como mucho). Con varios hilos,
  * una sola que falle no se nota: la página se repite con uno. Después, ya con memoria, el mismo documento la dibuja bien. Como en sin_memoria.c, solo con glibc y sin los analizadores. Sale con 0 si todo va bien. */
 #if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
@@ -43,6 +43,11 @@ static const char *const PAGINAS[] = {
     "q 20 15 60 70 re W n /M gs /G Do Q q 10 10 70 70 re W n /M gs /S sh Q",
     "/Pattern cs /P scn 10 10 80 80 re f /Pattern CS /P SCN 6 w 5 95 m 95 5 l S /M gs 0 0 60 60 re f",
     "/A gs 1 0 0 rg 0 0.4 0 RG 9 w 20 20 60 60 re B /S sh",
+    "/OC /L BDC 1 0 0 rg 0 0 100 90 re f q 0 0 1 rg 9 9 50 50 re f Q EMC 0 0.5 0 rg 10 10 30 30 re f", /* una capa oculta */
+    "q /OC /L BDC 1 0 0 rg 0 0 100 90 re f Q 0 0 1 rg 9 9 50 50 re f EMC 0 0.5 0 rg 10 10 30 30 re f", /* el Q cierra su q dentro */
+    "10 10 m 90 20 l 60 90 l h W n 5 40 m 95 45 l 50 5 l h W n 1 0 0 rg 0 0 100 100 re f /S sh",
+    "10 10 m 90 20 l 60 90 l h W n q 60 20 -20 60 25 10 cm /I Do Q",
+    "q 60 20 -20 60 25 10 cm 0 0 1 1 re W n /I Do Q",
 };
 enum { N = sizeof(PAGINAS) / sizeof(PAGINAS[0]) };
 
@@ -51,9 +56,13 @@ static void formulario(pdf *p, const char *grupo, const char *contenido) {
 }
 
 static void hacer(pdf *p) {
-    const int n0 = 12;
-    pdf_arbol(p, N, n0, 2);
-    pdf_objeto(p, "<< /XObject << /G 4 0 R /H 5 0 R /K 6 0 R /F 7 0 R >> /Pattern << /P 9 0 R >> /Shading << /S 10 0 R >> "
+    const int n0 = 14;
+    texto k = {0};
+    for (int i = 0; i < N; i++) poner(&k, " %d 0 R", n0 + 2 * i);
+    pdf_objeto(p, "%s", "<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [12 0 R] /D << /OFF [12 0 R] >> >> >>");
+    pdf_objeto(p, "<< /Type /Pages /Count %d /Kids [%s ] >>", N, k.b);
+    free(k.b);
+    pdf_objeto(p, "<< /Properties << /L 12 0 R >> /XObject << /G 4 0 R /H 5 0 R /K 6 0 R /F 7 0 R /I 13 0 R >> /Pattern << /P 9 0 R >> /Shading << /S 10 0 R >> "
                   "/ExtGState << /M << /SMask << /S /Luminosity /G 8 0 R >> >> /N << /SMask /None >> /A << /ca 0.5 /CA 0.5 >> /X << /BM /Multiply /ca 0.7 >> >> >>");
     static const char dentro[] = "/X gs 1 0 0 rg 10 10 60 60 re f 0 0.7 0.3 rg 40 30 55 60 re f";
     formulario(p, "/Group << /S /Transparency /I true >>", dentro);
@@ -65,6 +74,10 @@ static void hacer(pdf *p) {
     pdf_flujo(p, celda, strlen(celda), "%s", "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 9 9] /XStep 10 /YStep 10 /Resources 3 0 R");
     pdf_objeto(p, "<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 100 0] /Extend [true true] /Function 11 0 R >>");
     pdf_objeto(p, "<< /FunctionType 2 /Domain [0 1] /C0 [1 1 0] /C1 [0 0 1] /N 1 >>");
+    pdf_objeto(p, "<< /Type /OCG /Name (oculta) >>");
+    uint8_t rgb[40 * 40 * 3];
+    for (int i = 0; i < (int)sizeof(rgb); i++) rgb[i] = (uint8_t)(i * 7 % 200);
+    pdf_flujo(p, rgb, sizeof(rgb), "/Type /XObject /Subtype /Image /Width 40 /Height 40 /ColorSpace /DeviceRGB /BitsPerComponent 8");
     for (int i = 0; i < N; i++) {
         pdf_objeto(p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents %d 0 R /Resources 3 0 R >>", n0 + 2 * i + 1);
         pdf_contenido(p, PAGINAS[i]);
