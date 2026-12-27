@@ -99,6 +99,7 @@ static bool bp_grupo_aislado(bp_doc *doc, bp_arena *arena, const bp_val *fdict) 
 /* Las tablas por número de objeto (doc->grupo_memo, grupo_hojas y grupo_gs), con elementos de tam bytes, se crean la primera
  * vez; NULL sin memoria. */
 static void *bp_grupo_tabla(bp_doc *doc, void **tabla, int *n, size_t tam) {
+    if (bp_leyendo_propia()) return NULL; /* como sin memoria: se mira otra vez, sin lo que hayan dejado otras páginas */
     void *m = __atomic_load_n(tabla, __ATOMIC_ACQUIRE);
     if (m || doc->xref_cap <= 0) return m;
     pthread_mutex_lock(&doc->cache_mu);

@@ -19,7 +19,7 @@ typedef struct q1_tex {
     const uint8_t *t; /* texels del nivel */
     int w, h;
     int64_t uw, vh;   /* tamaño de la textura en 16.16 de texel del nivel */
-    int64_t ru, rv;   /* con una muestra por píxel, la mitad de lo que mide su huella en cada eje; con varias, 0 */
+    int64_t ru, rv;   /* con una muestra por píxel, la mitad de lo que mide su huella en cada eje; con varias repartidas por él, 0 */
     int64_t u0, u1, v0, v1; /* dónde caen las muestras con los cuatro vecinos, y la huella, dentro */
 } q1_tex;
 
@@ -220,24 +220,32 @@ static bool q1_tex_fila(bp_surface *dst, const bp_surface *src, bp_mat m, const 
     if (!(fabs(m.a) < 65536.0 && fabs(m.b) < 65536.0)) return false;
     const int nt = red.nx * red.ny;
     const int64_t du = llrint(m.a * fu), dv = llrint(m.b * fu);
-    if (nt == 1) {
+    const bool juntas = red.sx > 0.0; /* varias, alrededor del centro: en el borde, como la única */
+    if (nt == 1 || juntas) {
         const double ru = bp_tex_huella(m.a, m.c) * fu, rv = bp_tex_huella(m.b, m.d) * fu;
         if (!(ru < 4.0e15 && rv < 4.0e15)) return false;
         q.ru = ru > 1.0 ? llrint(ru) : 1;
         q.rv = rv > 1.0 ? llrint(rv) : 1;
     }
     q1t_limites(&q);
-    int64_t u[BP_TEX_MUESTRAS_MAX], v[BP_TEX_MUESTRAS_MAX];
+    int64_t u[BP_TEX_MUESTRAS_MAX], v[BP_TEX_MUESTRAS_MAX], uc = 0, vc = 0;
     for (int j = 0, k = 0; j < red.ny; j++) {
-        const double cy = (double)py + ((double)j + 0.5) / (double)red.ny;
+        const double cy = (double)py + bp_tex_toma(j, red.ny, red.sy);
         const double sx_row = m.c * cy + m.e, sy_row = m.d * cy + m.f;
         for (int i = 0; i < red.nx; i++, k++) {
-            const double cx = (double)rx0 + ((double)i + 0.5) / (double)red.nx;
+            const double cx = (double)rx0 + bp_tex_toma(i, red.nx, red.sx);
             const double u0 = (m.a * cx + sx_row) * fu, v0 = (m.b * cx + sy_row) * fu;
             if (!(fabs(u0) < 4.0e15 && fabs(v0) < 4.0e15)) return false;
             u[k] = llrint(u0);
             v[k] = llrint(v0);
         }
+    }
+    if (juntas) { /* el centro del píxel */
+        const double u0 = (m.a * ((double)rx0 + 0.5) + m.c * ((double)py + 0.5) + m.e) * fu;
+        const double v0 = (m.b * ((double)rx0 + 0.5) + m.d * ((double)py + 0.5) + m.f) * fu;
+        if (!(fabs(u0) < 4.0e15 && fabs(v0) < 4.0e15)) return false;
+        uc = llrint(u0);
+        vc = llrint(v0);
     }
     if (solo) { /* de cuatro en cuatro desde rx0, y las coordenadas son enteras: las mismas muestras que sin él */
         const int salto = solo[0] > rx0 ? (solo[0] - rx0) & ~3 : 0;
@@ -247,6 +255,8 @@ static bool q1_tex_fila(bp_surface *dst, const bp_surface *src, bp_mat m, const 
             u[k] += salto * du;
             v[k] += salto * dv;
         }
+        uc += salto * du;
+        vc += salto * dv;
     }
     const float *lum = smask_lum ? smask_lum + (size_t)py * (size_t)dst->w : NULL;
     const float norma = 1.0f / ((float)nt * 255.0f * 65536.0f);
@@ -265,6 +275,31 @@ static bool q1_tex_fila(bp_surface *dst, const bp_surface *src, bp_mat m, const 
         if (nt == 1 && n == 4 && q1t_cuatro(&q, u[0], v[0], du, dv, p, &canales)) {
             u[0] += 4 * du;
             v[0] += 4 * dv;
+        } else if (juntas) {
+            bool dentro = n == 4;
+            for (int k = 0; dentro && k < nt; k++) {
+                dentro = q1t_interior(&q, u[k], v[k]) && q1t_interior(&q, u[k] + 3 * du, v[k] + 3 * dv);
+            }
+            for (int k = 0; dentro && k < nt; k++) {
+                uint32x4_t t[4];
+                if (q1t_cuatro(&q, u[k], v[k], du, dv, t, &canales)) {
+                    for (int i = 0; i < 4; i++) p[i] += t[i];
+                }
+            }
+            for (int i = 0; !dentro && i < n; i++) {
+                const int64_t ui = uc + i * du, vi = vc + i * dv;
+                if (q1t_interior(&q, ui, vi)) {
+                    for (int k = 0; k < nt; k++) p[i] += q1t_muestra(&q, u[k] + i * du, v[k] + i * dv, false);
+                } else {
+                    p[i] = q1t_borde(&q, ui, vi) * vdupq_n_u32((uint32_t)nt);
+                }
+            }
+            uc += 4 * du;
+            vc += 4 * dv;
+            for (int k = 0; k < nt; k++) {
+                u[k] += 4 * du;
+                v[k] += 4 * dv;
+            }
         } else {
             for (int k = 0; k < nt; k++) {
                 const bool dentro = q1t_interior(&q, u[k], v[k]) && q1t_interior(&q, u[k] + 3 * du, v[k] + 3 * dv);

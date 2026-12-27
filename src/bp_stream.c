@@ -1104,6 +1104,25 @@ static void bp_jbig2_adelantar(bp_doc *doc, bp_arena *arena, const bp_val *stm, 
     free(a->glob);
 }
 
+uint8_t *bp_decode_breve(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, size_t tope, size_t *out_len) {
+    *out_len = 0;
+    const size_t off = stm_val->u.stream.data_off, len = stm_val->u.stream.data_len;
+    if (len > tope || (!stm_val->u.stream.en_memoria && (off > doc->data_len || len > doc->data_len - off))) return NULL;
+    const uint8_t *datos = stm_val->u.stream.en_memoria ? (const uint8_t *)(uintptr_t)off : doc->data + off;
+    const bp_val *dic = stm_val->u.stream.dict, *f = bp_dict_get_resolved(doc, arena, dic, "Filter");
+    if (f && f->type == BP_VAL_ARRAY && f->u.arr.len == 1) f = bp_resolve(doc, arena, f->u.arr.items[0]);
+    if (bp_dict_get(dic, "DecodeParms") || bp_dict_get(dic, "DP")) return NULL;
+    uint8_t *d = NULL;
+    if (!f || f->type == BP_VAL_NULL || (f->type == BP_VAL_ARRAY && f->u.arr.len == 0)) {
+        d = (uint8_t *)malloc(len + 1);
+        if (d && len) memcpy(d, datos, len);
+        *out_len = d ? len : 0;
+    } else if (f->type == BP_VAL_NAME && bp_name_eq(f, "FlateDecode", "Fl")) {
+        if (bp_flate_decompress(datos, len, &d, out_len, tope) != 0) return NULL;
+    }
+    return d;
+}
+
 uint8_t *bp_decode_stream(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, size_t *out_len) {
     if (out_len) *out_len = 0;
     if (!doc || !stm_val || stm_val->type != BP_VAL_STREAM) return NULL;

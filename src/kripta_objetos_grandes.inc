@@ -154,7 +154,7 @@ static bp_val *cargar_objeto(bp_doc *doc, bp_arena *arena, int obj_num, bool num
     if (!doc || !arena || obj_num <= 0 || obj_num >= doc->xref_cap) return NULL;
     const bp_xref_entry e = bp_xref_get(doc, obj_num);
     bp_val *v = bp_leido_buscar(doc, arena, obj_num, e);
-    if (!v && !numero) v = bp_og_buscar(doc, obj_num, e);
+    if (!v && !numero && !bp_lee_propia) v = bp_og_buscar(doc, obj_num, e);
     if (v) return v;
     if (arena->lee) {
         bp_arena *const lee = arena->lee;
@@ -175,6 +175,6 @@ static bp_val *cargar_objeto(bp_doc *doc, bp_arena *arena, int obj_num, bool num
         return NULL;
     }
     if (!numero) bp_leido_apuntar(doc, arena, obj_num, e, v);
-    if (bp_lee == BP_LEE_TODO) bp_og_anotar(doc, obj_num, e, largo);
+    if (bp_lee == BP_LEE_TODO && !bp_lee_propia) bp_og_anotar(doc, obj_num, e, largo);
     return v;
 }

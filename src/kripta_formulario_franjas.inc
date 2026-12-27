@@ -80,11 +80,13 @@ static void bp_fj_op_caja(bp_fj_op *o) {
     }
 }
 
-/* Bytes de las texturas propias (no de la caché) de lo grabado en R. */
+/* Bytes de las texturas propias (no de la caché) de lo grabado en R. Las densas cuentan como con BP_FORM_HOLGURA: el
+ * grupo cabe en BP_FJ_PROPIAS_MAX o no con unas igual que con otras. */
 static size_t bp_fj_rec_propias(const bp_fj_rec *R);
 static size_t bp_fj_op_propias(const bp_fj_op *o) {
     if (o->sobre) return bp_fj_rec_propias(&o->sobre->R);
-    const size_t npx = (size_t)o->tex.w * (size_t)o->tex.h;
+    size_t npx = (size_t)o->tex.w * (size_t)o->tex.h;
+    if (o->tex.muestras >= BP_TEX_DENSA) npx = (size_t)((double)npx * (BP_FORM_HOLGURA * BP_FORM_HOLGURA) / (BP_FORM_HOLGURA_DENSA * BP_FORM_HOLGURA_DENSA));
     return (o->own_f ? npx * 4u * sizeof(float) : 0u) + (o->own_u8 ? npx * 4u : 0u);
 }
 static size_t bp_fj_rec_propias(const bp_fj_rec *R) {
@@ -110,7 +112,7 @@ static void bp_fj_grabar(bp_doc *doc, bp_fj_rec *R, int cw, int ch, float *temp_
                          const float *eff_lum, float alpha, bp_blend_mode bm, const int *solo) {
     bp_fj_op o;
     memset(&o, 0, sizeof(o));
-    o.tex = (bp_surface){cw, ch, temp_f32, is_premul, cached_u8, 0.0f};
+    o.tex = (bp_surface){cw, ch, temp_f32, is_premul, cached_u8, R->densa ? BP_TEX_DENSA : 0.0f};
     o.own_f = (temp_f32 != NULL);
     o.own_u8 = (cached_u8 != NULL && owns_u8);
     o.ident = is_identity;
@@ -679,7 +681,7 @@ static int bp_fj_aplazar(bp_doc *doc, bp_arena *arena, bp_fj_rec *R, const bp_va
     *t = (bp_fj_textura){.res = form_res, .datos = datos, .n = n, .duena = duena, .num = num,
                          .recursos = memchr(datos, '/', n) ? recursos : 0, .cw = cw, .ch = ch, .depth = depth,
                          .muestras = muestras, .her = *her, .coste = coste, .contexto = bp_form_contexto(),
-                         .objetos = bp_her_usa_pagina(doc, arena, form_stm) >> 16};
+                         .objetos = bp_fj_objetos(doc, arena, form_stm)};
     memcpy(t->region, region, sizeof(t->region));
     return R->naplazadas;
 }
@@ -964,6 +966,7 @@ static bool bp_fj_fusiona(bp_doc *doc, bp_arena *arena, const bp_val *res) {
 }
 
 static void *bp_grupo_tabla(bp_doc *doc, void **tabla, int *n, size_t tam);
+static bp_val *bp_grupo_dic(bp_doc *doc, bp_arena *arena, const bp_val *fdict);
 
 /* ¿Es el contenido del formulario lo que sobremuestrea bp_fj_sobremuestrear: varios Do de formularios, con fusiones? */
 static bool bp_fj_compone(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, const bp_val *form_res) {
@@ -984,6 +987,210 @@ static bool bp_fj_compone(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, 
     return si;
 }
 
+/* Los presupuestos de la página y del documento (grupos, máscaras anidadas, guiones, relleno y trazo, texto, imágenes en
+ * línea, patrones, herencia) se cobran por píxel. bp_fj_sencillo dice si un formulario se dibuja sin gastar de ninguno, a
+ * cualquier tamaño: él y los que pinta por dentro solo tienen trayectos sin guiones, colores, sombreados y, en un grupo que
+ * no necesita el fondo, otros formularios así con opacidad, fusión y máscara suave, que no hereden color ni trazo.
+ *
+ * Se pregunta al ir a grabar una copia, que se va a dibujar. De cada formulario se guarda una ficha con lo que dice su
+ * contenido y a cuáles llama; se lee una vez por documento, sin apuntarlo a la página, y no depende de quién lo llama. Con
+ * más de BP_FJ_OBJETOS formularios o texturas o de BP_FJ_LEER bytes entre todos, no es sencillo. Así la respuesta es siempre la
+ * misma, y leer cuesta poco al lado de dibujar.
+ *
+ * Lo que se guarda tiene que ser lo que el fichero dice, no lo que esta página pudo leer: que una copia vaya densa no puede
+ * depender de lo ya dibujado, gastado o guardado, ni de los hilos, la ventana o la memoria. Por eso la ficha trae ella el
+ * formulario, con una cuenta de descompresión propia de BP_FJ_GASTO bytes para sus object streams y sin lo que el documento
+ * recuerda (bp_leer_propia): no gasta ni mira lo de la página, y si no le basta lo suyo no es sencilla, en ninguna página. Si
+ * mientras se lee falla una reserva, lo leído puede estar a medias: no se guarda, esa copia no va densa y otra vez se leerá. No
+ * hay tope que se acumule al dibujar (una ventana pide menos que la página): cada copia mira BP_FJ_OBJETOS fichas como mucho, y
+ * cada ficha se lee una vez por documento. */
+enum { BP_FJ_OBJETOS = 24, BP_FJ_LEER = 64 * 1024, BP_FJ_GASTO = 128 * 1024 };
+typedef struct bp_fj_ficha {
+    struct bp_fj_ficha *otra; /* la siguiente de su lista; la primera del todo, que bp_close la busca ahí */
+    int num;
+    bool sencillo, mascaras; /* mascaras: usa alguna suave */
+    int bytes, texturas, n; /* texturas: en cuántas se dibuja, una por objeto si no lleva /Group */
+    unsigned usa;           /* lo que él, sin los que pinta, hereda y los objetos que tiene, como en bp_her_leer */
+    int hijos[BP_FJ_OBJETOS]; /* los números de objeto de los formularios que pinta y, en negativo, de los de sus máscaras */
+} bp_fj_ficha;
+
+static bool bp_fj_hijo(bp_fj_ficha *f, const bp_val *x, bool mascara) {
+    if (x->type != BP_VAL_STREAM || x->u.stream.obj_num <= 0) return false;
+    const int num = mascara ? -x->u.stream.obj_num : x->u.stream.obj_num;
+    for (int i = 0; i < f->n; i++) {
+        if (f->hijos[i] == num) return true;
+    }
+    if (f->n == BP_FJ_OBJETOS) return false;
+    f->hijos[f->n++] = num;
+    return true;
+}
+
+/* Apunta en f lo que pinta `nombre Do` o lo que usa `nombre gs` con los recursos res; false si no es sencillo. */
+static bool bp_fj_ficha_recurso(bp_doc *doc, bp_arena *arena, const bp_val *res, const char *nombre, bool gs, bp_fj_ficha *f) {
+    const bp_val *d = bp_dict_get_resolved(doc, arena, res, gs ? "ExtGState" : "XObject");
+    const bp_val *x = d && d->type == BP_VAL_DICT ? bp_dict_get_resolved(doc, arena, d, nombre) : NULL;
+    if (!x) return true; /* no hace nada */
+    if (!gs) {
+        return x->type == BP_VAL_STREAM &&
+               bp_val_is_name(bp_dict_get_resolved(doc, arena, x->u.stream.dict, "Subtype"), "Form") && bp_fj_hijo(f, x, false);
+    }
+    if (x->type != BP_VAL_DICT) return false;
+    for (int k = 0; k < x->u.dict.len; k++) { /* con otra cosa, lo de dentro heredaría */
+        static const char *const claves[] = {"Type", "ca", "CA", "BM", "SMask"};
+        int c = 0;
+        while (c < 5 && strcmp(x->u.dict.kvs[k].key, claves[c]) != 0) c++;
+        if (c == 5) return false;
+    }
+    const bp_val *m = bp_dict_get_resolved(doc, arena, x, "SMask");
+    if (!m || m->type != BP_VAL_DICT) return true;
+    f->mascaras = true;
+    const bp_val *g = bp_dict_get_resolved(doc, arena, m, "G");
+    return g && bp_fj_hijo(f, g, true);
+}
+
+/* Los operadores de un formulario sencillo. Sin /Group (res es NULL), además, no más objetos que los que tienen una textura
+ * cada uno (bp_her_leer): los demás se pintan sobre la página. */
+static bool bp_fj_ficha_ops(bp_doc *doc, bp_arena *arena, const uint8_t *d, size_t n, const bp_val *res, bp_fj_ficha *f) {
+    bp_op_val ops[BP_MAX_OPS];
+    bp_tok_buf tb;
+    bp_tok_buf_init(&tb);
+    const uint8_t *p = d, *fin = d + n;
+    char op[32];
+    int n_ops = 0, objetos = 0, hondo = 0;
+    uint64_t pila = 0; /* de los q abiertos, un bit cada uno: puesto */
+    bool si = true, puesto = false; /* puesto: hay color o trazo que un Do heredaría */
+    while (si) {
+        p = bp_her_saltar(p, fin, ops, &n_ops);
+        const bp_op_val tok = bp_next_token_cr(&p, &fin, NULL, &tb, op);
+        if (tok.kind == TOK_NONE) break;
+        if (n_ops >= BP_MAX_OPS) si = false;
+        else if (tok.kind != TOK_OP) ops[n_ops++] = tok;
+        if (!si || tok.kind != TOK_OP) continue;
+        const size_t l = strlen(op);
+        const uint32_t ultimo = n_ops >= 1 ? ops[n_ops - 1].kind : TOK_NONE;
+        switch (l > 3 ? 0 : (uint32_t)(uint8_t)op[0] | (l > 1 ? (uint32_t)(uint8_t)op[1] << 8 : 0) |
+                                (l > 2 ? (uint32_t)(uint8_t)op[2] << 16 : 0)) {
+        case BP_OP1('q'):
+            si = ++hondo <= 64;
+            pila = pila << 1 | (puesto ? 1u : 0u);
+            break;
+        case BP_OP1('Q'):
+            if (hondo == 0) break;
+            hondo--;
+            puesto = pila & 1u;
+            pila >>= 1;
+            break;
+        case BP_OP2('c', 'm'): case BP_OP1('i'): case BP_OP2('r', 'i'): case BP_OP1('m'): case BP_OP1('l'): case BP_OP1('c'):
+        case BP_OP1('v'): case BP_OP1('y'): case BP_OP1('h'): case BP_OP2('r', 'e'): case BP_OP1('W'): case BP_OP2('W', '*'):
+        case BP_OP1('n'): break;
+        case BP_OP1('w'): case BP_OP1('J'): case BP_OP1('j'): case BP_OP1('M'): case BP_OP1('g'): case BP_OP1('G'):
+        case BP_OP2('r', 'g'): case BP_OP2('R', 'G'): case BP_OP1('k'): case BP_OP1('K'): case BP_OP2('c', 's'):
+        case BP_OP2('C', 'S'): puesto = true; break;
+        case BP_OP1('f'): case BP_OP1('F'): case BP_OP2('f', '*'): case BP_OP1('S'): case BP_OP1('s'): case BP_OP2('s', 'h'):
+            objetos++;
+            break;
+        case BP_OP1('d'): si = n_ops < 2 || ops[n_ops - 2].kind != TOK_ARRAY || ops[n_ops - 2].u.arr.count == 0; break;
+        /* con un nombre, es un patrón */
+        case BP_OP2('s', 'c'): case BP_OP2('S', 'C'): case BP_OP3('s', 'c', 'n'): case BP_OP3('S', 'C', 'N'):
+            si = puesto = ultimo == TOK_NUM;
+            break;
+        case BP_OP2('g', 's'): case BP_OP2('D', 'o'):
+            si = res && ultimo == TOK_NAME && !(puesto && op[0] == 'D') &&
+                 bp_fj_ficha_recurso(doc, arena, res, bp_op_name(&tb, &ops[n_ops - 1]), op[0] == 'g', f);
+            break;
+        default: si = false; break;
+        }
+        n_ops = 0;
+        bp_tok_buf_reset(&tb);
+    }
+    bp_tok_buf_free(&tb);
+    f->texturas = res || objetos == 0 ? 1 : objetos;
+    return si && (res || objetos <= BP_HER_CAPAS);
+}
+
+static void bp_fj_ficha_leer(bp_doc *doc, bp_arena *arena, const bp_val *stm, bp_fj_ficha *f) {
+    const bp_val *dic = stm->u.stream.dict, *res = bp_dict_get_resolved(doc, arena, dic, "Resources");
+    const bool grupo = bp_dict_get(dic, "Group") != NULL;
+    if (res && res->type != BP_VAL_DICT) return;
+    if (grupo && (!res || !bp_grupo_dic(doc, arena, dic))) return; /* sin /Resources son los de quien lo dibuja */
+    size_t n = 0;
+    uint8_t *d = bp_decode_breve(doc, arena, stm, BP_FJ_LEER, &n);
+    if (!d) return;
+    f->bytes = (int)n;
+    const bp_val nada = {.type = BP_VAL_DICT};
+    bp_her_lectura l = {0, 0, true};
+    f->usa = bp_her_leer(doc, arena, d, n, &nada, 0, &l);
+    f->sencillo = bp_fj_ficha_ops(doc, arena, d, n, grupo ? res : NULL, f) && !bp_grupo_modo(doc, arena, stm, res);
+    free(d);
+}
+
+/* La ficha del formulario num; NULL si ha faltado memoria (y entonces no se guarda nada). */
+static const bp_fj_ficha *bp_fj_ficha_de(bp_doc *doc, int num) {
+    if (num <= 0) return NULL;
+    void **lista = &doc->fj_fichas[num % 1024], *primera = __atomic_load_n(lista, __ATOMIC_ACQUIRE);
+    for (const bp_fj_ficha *f = (const bp_fj_ficha *)primera; f; f = f->otra) {
+        if (f->num == num) return f;
+    }
+    bp_fj_ficha nueva = {.num = num};
+    /* Con su cuenta y sin lo que el documento recuerda: lo que salga solo depende del fichero. */
+    const unsigned faltas = bp_reserva_faltas();
+    bp_cuenta propia = {.dec_pagina = bp_dec_para(doc, BP_FJ_GASTO), .dec_objstm = bp_dec_para(doc, BP_FJ_GASTO)};
+    bp_cuenta *const fuera = bp_cuenta_abrir(&propia);
+    const bool antes = bp_leer_propia(true);
+    bp_arena t; /* lo que se lee para mirarlo no se queda en la memoria de la página */
+    bp_arena_init(&t, 4096);
+    bp_val ref = {.type = BP_VAL_REF, .u.ref = {num, 0}};
+    const bp_val *x = bp_resolve(doc, &t, &ref); /* no el que trajo la página: con su presupuesto gastado puede ser otro */
+    if (x && x->type == BP_VAL_STREAM) bp_fj_ficha_leer(doc, &t, x, &nueva);
+    const bool a_medias = t.falta;
+    bp_arena_free(&t);
+    const bool cabe = !bp_dec_agotada(doc) && !bp_propia_falto(); /* la suya, y todo lo que ha pedido */
+    bp_leer_propia(antes);
+    bp_cuenta_abrir(fuera);
+    bp_cuenta_pasar(&propia); /* lo que haya faltado leyéndola, también le falta a la página */
+    /* Con una reserva fallada lo leído puede estar a medias: no vale para otra vez. */
+    if (a_medias || bp_reserva_faltas() != faltas || propia.sin_pila || propia.dudosa) return NULL;
+    if (!cabe) nueva = (bp_fj_ficha){.num = num}; /* no le ha bastado lo suyo: no es sencilla */
+    bp_fj_ficha *f = (bp_fj_ficha *)malloc(sizeof(nueva));
+    if (!f) return NULL;
+    *f = nueva;
+    do { /* si otro hilo la ha leído a la vez habrá dos, iguales */
+        f->otra = (bp_fj_ficha *)primera;
+    } while (!__atomic_compare_exchange_n(lista, &primera, f, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE));
+    return f;
+}
+
+/* Los objetos de un formulario, como en bp_her_usa_pagina(...) >> 16. En una textura densa los dice su ficha, sin gastar de
+ * lo que la página puede leer y aunque ya no pueda más: sin ellos se pintaría uno a uno, y eso se cobra por píxel
+ * (bp_form_por_objetos). */
+static unsigned bp_fj_objetos(bp_doc *doc, bp_arena *arena, const bp_val *stm) {
+    const bp_fj_ficha *f = bp_fj_en_densa ? bp_fj_ficha_de(doc, stm->u.stream.obj_num) : NULL;
+    return f && f->sencillo ? f->usa >> 16 : bp_her_usa_pagina(doc, arena, stm) >> 16;
+}
+
+/* En *usa, lo que hereda entre él y los que pinta. */
+static bool bp_fj_sencillo(bp_doc *doc, const bp_val *stm, unsigned *usa) {
+    int cola[BP_FJ_OBJETOS] = {stm->u.stream.obj_num}, n = 1, bytes = 0, texturas = 0; /* en negativo, dentro de una máscara */
+    for (int i = 0; i < n; i++) {
+        const bool mascara = cola[i] < 0;
+        const bp_fj_ficha *f = bp_fj_ficha_de(doc, abs(cola[i]));
+        if (!f || !f->sencillo || (mascara && f->mascaras) || (bytes += f->bytes) > BP_FJ_LEER ||
+            (texturas += i ? f->texturas : 0) > BP_FJ_OBJETOS) return false;
+        *usa |= f->usa & BP_HER_TODO;
+        for (int k = 0; k < f->n; k++) {
+            const int h = mascara ? -abs(f->hijos[k]) : f->hijos[k];
+            int j = 0;
+            while (j < n && cola[j] != h) j++;
+            if (j < n) continue;
+            if (n == BP_FJ_OBJETOS) return false;
+            cola[n++] = h;
+        }
+    }
+    return true;
+}
+
+static _Thread_local const struct bp_patron_en_curso *bp_patron_pila; /* kripta_patron_mosaico.inc */
+
 /* Desde bp_render_form_xobject_ex, un formulario colocado sobre la página. Si su contenido son al menos dos Do de
  * formularios (y q Q cm gs) con fusiones, se graba en o (con alfa y modo de fusión por poner) para componerlo a
  * BP_FORM_SOBRE muestras por píxel; caja es su /BBox, px, los píxeles a los que llega, y entera, a los que llegaría en la página
@@ -1002,9 +1209,8 @@ static bool bp_fj_sobremuestrear(bp_doc *doc, bp_arena *arena, const bp_val *for
     size_t flen = 0;
     uint8_t *fdata = bp_her_contenido(doc, arena, form_stm, &flen);
     bp_fj_sobre *b = NULL;
-    if (fdata && flen > 0 && bp_fj_solo_ops(doc, arena, fdata, flen, form_res, false) >= 2) {
-        b = (bp_fj_sobre *)calloc(1, sizeof(*b));
-    }
+    const int copias = fdata && flen > 0 ? bp_fj_solo_ops(doc, arena, fdata, flen, form_res, false) : 0;
+    if (copias >= 2) b = (bp_fj_sobre *)calloc(1, sizeof(*b));
     if (!b) {
         free(fdata);
         return false;
@@ -1021,6 +1227,8 @@ static bool bp_fj_sobremuestrear(bp_doc *doc, bp_arena *arena, const bp_val *for
     b->R.lado = (ew > eh ? ew : eh) * s;
     b->R.ancho = w * s;
     b->R.alto = h * s;
+    /* dentro de una máscara, de un glifo Type3 o de la celda de un patrón, todo gasta */
+    b->R.densas = copias <= BP_FORM_DENSOS && bp_smask_n == 0 && bp_t3_nivel == 0 && !bp_patron_pila;
     b->R.aplaza = true;
     const bp_mat m = {form_ctm.a * s, form_ctm.b * s, form_ctm.c * s, form_ctm.d * s,
                       (form_ctm.e - px[0]) * s, (form_ctm.f - px[1]) * s};

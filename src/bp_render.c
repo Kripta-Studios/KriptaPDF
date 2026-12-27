@@ -917,9 +917,14 @@ static uint8_t *bp_form_cache_lookup(bp_doc *doc, int obj_num, int recursos, int
 /* Los grupos cuyo contenido funde otros formularios, colocados sobre la página, se componen a BP_FORM_SOBRE muestras por
  * píxel en cada eje y después se promedian (bp_fj_sobremuestrear): las fusiones no son lineales, así que fundir las medias
  * de cada píxel no da la media de lo fundido. Las texturas que se colocan ahí llevan BP_FORM_HOLGURA texels por muestra
- * (con uno justo, la muestra bilineal de una copia girada suaviza), hasta BP_FORM_SOBRE_LADO de lado. */
+ * (con uno justo, la muestra bilineal de una copia girada suaviza), hasta BP_FORM_SOBRE_LADO de lado; en los grupos de
+ * BP_FORM_DENSOS copias o menos, BP_FORM_HOLGURA_DENSA, y cada muestra lee el área que cubre (bp_tex_reduccion). Eso, si lo
+ * que lleva la copia no gasta de nada que esté contado para la página o el documento (bp_fj_sencillo): se cobra por píxel, y
+ * más texels dejarían sin ello a lo que viene detrás. */
 #define BP_FORM_SOBRE 4
 #define BP_FORM_HOLGURA 1.25
+#define BP_FORM_HOLGURA_DENSA 1.75
+#define BP_FORM_DENSOS 8
 #define BP_FORM_SOBRE_LADO 2048.0
 /* Trabajo de los grupos sobremuestreados de una página (sus muestras y las que componen sus copias); el que lo pase, y
  * los siguientes, se dibujan sin sobremuestrear. */
@@ -1369,6 +1374,8 @@ typedef struct bp_fj_rec {
     double todo[4];  /* lo que abarcaría la superficie con la página entera, x0 y0 x1 y1 en la suya; ceros si no hace falta */
     int lado;        /* el mayor de los dos con la página entera, si se dibuja una ventana */
     int ancho, alto; /* lo que mide la superficie; solo si aplaza (bp_fj_resolver) */
+    bool densas;     /* sus copias pueden llevar BP_FORM_HOLGURA_DENSA texels por muestra, y no BP_FORM_HOLGURA */
+    bool densa;      /* la que se está grabando los lleva */
     bool aplaza;     /* quien graba llama a bp_fj_resolver antes de componer */
     int naplazadas;
     struct bp_fj_textura *aplazadas; /* las texturas de un objeto que faltan por dibujar */
@@ -1427,6 +1434,7 @@ static float *bp_fj_mascara(bp_doc *doc, bp_arena *arena, bp_func_cache *fc, bp_
 static uint8_t *bp_fj_franjas(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, const bp_val *form_res,
                               bp_mat f_base, int cw, int ch, float muestras, int num_threads, int depth, int pintada[4], bool *poco);
 static bool bp_fj_compone(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, const bp_val *form_res);
+static bool bp_fj_sencillo(bp_doc *doc, const bp_val *stm, unsigned *usa);
 static bool bp_fj_sobremuestrear(bp_doc *doc, bp_arena *arena, const bp_val *form_stm, const bp_val *form_res,
                                  bp_mat form_ctm, const double caja[4], const int px[4], const int entera[4], bool no_aislado, int num_threads,
                                  int depth, bp_fj_op *o);
@@ -1453,6 +1461,7 @@ static int bp_fj_solo_ops(bp_doc *doc, bp_arena *arena, const uint8_t *d, size_t
 #define BP_FJ_LISTA(prof) (BP_FJ_GRABA(prof) && bp_fj_r->abrir)
 #define BP_FJ_ABRIR() (bp_fj_r->ok = false, bp_fj_r->abrir(bp_fj_r))
 #define BP_FJ_DESCARTAR() ((void)(bp_fj_r->ok = false))
+static unsigned bp_fj_objetos(bp_doc *doc, bp_arena *arena, const bp_val *stm);
 #else
 #define BP_FJ_LISTA(prof) false
 #define BP_FJ_ABRIR() NULL
@@ -1461,6 +1470,8 @@ static int bp_fj_solo_ops(bp_doc *doc, bp_arena *arena, const uint8_t *d, size_t
 #define bp_fj_dentro(surf, t) false
 #define BP_FJ_GRABA(prof) false
 #define BP_FJ_LADO(prof) 0
+/* sin FRANJAS no hay texturas densas ni fichas: los objetos, los de siempre */
+#define bp_fj_objetos(doc, arena, stm) (bp_her_usa_pagina(doc, arena, stm) >> 16)
 #endif
 
 /* Máscara de composición de un formulario con recorte: smask_lum × clip_mask (o solo el recorte) en
@@ -1676,6 +1687,8 @@ static uint8_t *bp_form_guardar(bp_doc *doc, const bp_form_falta *f, bool repeti
     return bp_form_cache_insert(doc, obj_num, recursos, cw, ch, muestras, bbox, clave, n_clave, antes, t, sin_bordes, fuera, her, owns_out);
 }
 static unsigned bp_her_usa_pagina(bp_doc *doc, bp_arena *arena, const bp_val *stm);
+static unsigned bp_her_distinto(const bp_gstate *g);
+static _Thread_local bool bp_fj_en_densa; /* se está dibujando una textura densa (bp_fj_objetos) */
 static const bp_herencia *bp_heredar(bp_doc *doc, bp_arena *arena, const bp_val *stm, bp_mat form_ctm,
                                      const bp_her_quien *q, bp_herencia *h);
 /* El contenido que bp_heredar acaba de descomprimir, para no volver a hacerlo al dibujar ese formulario: es de quien lo
@@ -1885,15 +1898,23 @@ static void bp_form_xobject_dibujar(bp_doc *doc, bp_arena *arena, const bp_val *
     ya = false;
     bp_herencia her_datos;
     const bp_herencia *her = bp_heredar(doc, arena, form_stm, form_ctm, quien, &her_datos);
-    const int num_cache = her && !her->guardable ? 0 : form_stm->u.stream.obj_num;
-    const uint8_t *clave = her ? her->clave : NULL;
-    const int n_clave = her ? her->n : 0;
 
     const double caja[4] = {bx0, by0, bx1, by1};
+    double holgura = BP_FORM_HOLGURA; /* con en_sobre */
 #if defined(KRIPTA_FIJO_FRANJAS)
     if (bp_fj_sin_pixeles(surf, bp_fj_r && bp_fj_r->depth == depth)) return; /* solo se graba a su profundidad */
     if (BP_FJ_GRABA(depth) && !bp_fj_r->ok) return; /* ya descartada */
     if (BP_FJ_GRABA(depth) && (clip_mask || grupo)) { bp_fj_r->ok = false; return; } /* FRANJAS: con recorte o con un grupo no aislado o knockout, K0 */
+    if (BP_FJ_GRABA(depth)) { /* con una textura para todos sus objetos y sin heredar nada, según su ficha: her puede llevar de más */
+        const bp_gstate *g = quien ? quien->gs : NULL;
+        unsigned usa = 0;
+        bp_fj_r->densa = bp_fj_r->densas && allow_cache && !(g && (quien->capa || g->sin_color || g->alfa_forma)) &&
+                         bp_fj_sencillo(doc, form_stm, &usa) && !(g && (bp_her_distinto(g) & usa));
+        if (bp_fj_r->densa) {
+            her = NULL;
+            holgura = BP_FORM_HOLGURA_DENSA;
+        }
+    }
     if (grupo && bp_fj_compone(doc, arena, form_stm, form_res)) {
         /* Sobre la página, con fondo o sin él, se sobremuestrea: lo que haya debajo no lo decide, porque en esta ventana puede
          * faltar. La textura de otro formulario lo abarca entero. */
@@ -1906,6 +1927,9 @@ static void bp_form_xobject_dibujar(bp_doc *doc, bp_arena *arena, const bp_val *
         }
     }
 #endif
+    const int num_cache = her && !her->guardable ? 0 : form_stm->u.stream.obj_num;
+    const uint8_t *clave = her ? her->clave : NULL;
+    const int n_clave = her ? her->n : 0;
     /* Con recorte, la máscara del compositor es smask_lum × clip_mask (bp_form_lum_caja). */
     float *combined_lum = NULL;
     const float *eff_lum = smask_lum;
@@ -1947,7 +1971,7 @@ static void bp_form_xobject_dibujar(bp_doc *doc, bp_arena *arena, const bp_val *
     const bool en_grande = surf->muestras > 0.0f && !en_sobre && max_dim > 1024;
     const bool del_tamano = !en_sobre && !en_grande && fabs(edge_w - (double)ent_w) <= 1.5 && fabs(edge_h - (double)ent_h) <= 1.5;
     if (en_sobre) cache_tier_max = BP_FORM_SOBRE_LADO + 0.5;
-    const double sobre = en_sobre ? BP_FORM_HOLGURA
+    const double sobre = en_sobre ? holgura
                          : dens < BP_FORM_MUESTRAS && !del_tamano ? BP_FORM_MUESTRAS / dens : 1.0;
     const double mayor = fmax(edge_w, edge_h);
     const double minimo = en_sobre ? 1.0 : sobre; /* la holgura, si cabe */
@@ -2186,8 +2210,10 @@ static void bp_form_xobject_dibujar(bp_doc *doc, bp_arena *arena, const bp_val *
     int pintada[4] = {0, 0, cw, ch};
     bool poco = false; /* la textura, transparente fuera de pintada */
 
+    const bool en_densa = bp_fj_en_densa;
     int aplazada = 0; /* no 0: la textura se dibuja al acabar de grabar (bp_fj_resolver) */
 #if defined(KRIPTA_FIJO_FRANJAS)
+    if (BP_FJ_GRABA(depth) && bp_fj_r->densa) bp_fj_en_densa = true;
     /* FRANJAS: la misma textura u8 que el bloque de abajo, por franjas y sin superficie float completa;
      * NULL si el contenido no es solo q Q cm gs Do de formularios o algo no encaja: entonces, K0. */
     if (!cached_u8 && allow_cache && num_cache > 0 && !(her && her->capa) &&
@@ -2217,6 +2243,7 @@ static void bp_form_xobject_dibujar(bp_doc *doc, bp_arena *arena, const bp_val *
         if (aplazada && abierta) cierre = bp_hc_cerrar(bp_fj_aplazada_recursos(bp_fj_r, aplazada));
     }
 #endif
+    if (cached_u8 || aplazada) bp_fj_en_densa = en_densa;
     if (!cached_u8 && !aplazada) {
         size_t fpx = (size_t)cw * (size_t)ch;
         if (her && her->cobrar) bp_her_cobrar(BP_HER_COSTE(0, fpx));
@@ -2227,6 +2254,7 @@ static void bp_form_xobject_dibujar(bp_doc *doc, bp_arena *arena, const bp_val *
             bp_hc_tirar(&cierre);
             bp_form_reponer(ahora, &cuenta, &falta);
             bp_form_subir_alto(alto);
+            bp_fj_en_densa = en_densa;
             free(combined_lum);
             return;
         }
@@ -2245,7 +2273,7 @@ static void bp_form_xobject_dibujar(bp_doc *doc, bp_arena *arena, const bp_val *
             if (her && her->cobrar) bp_her_cobrar(BP_HER_COSTE(flen, 0));
             const bp_vt_cajas cajas = bp_vt_aparte(&fsurf);
             if (!(her && her->capa < 0) ||
-                !bp_capas_dibujar(doc, arena, fdata, flen, form_res, f_base, her, bp_her_usa_pagina(doc, arena, form_stm) >> 16,
+                !bp_capas_dibujar(doc, arena, fdata, flen, form_res, f_base, her, bp_fj_objetos(doc, arena, form_stm),
                                   &fsurf, num_threads, depth + 1)) {
                 const bool abre = bp_fb_abrir();
                 int dentro = 0;
@@ -2266,6 +2294,7 @@ static void bp_form_xobject_dibujar(bp_doc *doc, bp_arena *arena, const bp_val *
             if (!memchr(fdata, '/', flen)) recursos = 0; /* no nombra ninguno: vale para todas las páginas */
         }
         free(fdata);
+        bp_fj_en_densa = en_densa;
         if (abierta) cierre = bp_hc_cerrar(recursos);
         if (con_bordes && (bordes.n > 0 || bordes.imagen) && !(en_textura && sin_bordes == 2)) {
             bp_surface *destino = en_lista ? BP_FJ_ABRIR() : surf;
@@ -2487,7 +2516,7 @@ static void bp_render_form_xobject(bp_doc *doc, bp_arena *arena, const bp_val *f
         !bp_dict_get(form_stm->u.stream.dict, "Group")) {
         /* Los de pocos objetos sencillos se guardan en la caché, con una textura por objeto; los demás se pintan sin ella. */
         if (q->gs->fill_cs != BP_CS_PATTERN && q->gs->stroke_cs != BP_CS_PATTERN)
-            objetos = bp_her_usa_pagina(doc, arena, form_stm) >> 16;
+            objetos = bp_fj_objetos(doc, arena, form_stm);
         if (!objetos) {
             bp_her_do = NULL;
             const bool hecho = bp_form_por_objetos(doc, arena, form_stm, parent_res, q, surf, num_threads, depth);

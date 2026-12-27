@@ -1392,6 +1392,7 @@ void bp_tex_piramide(uint8_t *tex, int w, int h) {
 #define BP_TEX_MUESTRAS_MAX 16
 typedef struct bp_reduccion {
     int nivel, nx, ny; /* nx * ny <= BP_TEX_MUESTRAS_MAX */
+    double sx, sy;     /* si no son 0, lo que separa las muestras en cada eje, en píxeles, alrededor del centro */
 } bp_reduccion;
 
 /* Muestras por eje para una huella de r texels: n muestras bilineales separadas r / n dan un filtro de varianza
@@ -1416,12 +1417,27 @@ static int bp_tex_muestras(double r) {
  * de nivel mientras la huella mide 4 texels o más, y queda entre 2 y 4 (de 2 a 4 muestras por eje). Solo dentro de
  * una textura sobremuestreada (dst->muestras > 1): sobre la página, la muestra única, que no suma otro
  * filtro al de la textura. En un grupo que se va a promediar (más de 2 muestras por píxel, bp_componer_media) también
- * basta la única mientras la huella mide menos de 2 texels: la media de sus muestras ya cubre los texels de en medio. */
+ * basta la única mientras la huella mide menos de 2 texels: la media de sus muestras ya cubre los texels de en medio. Las
+ * texturas densas se quedan por debajo a propósito: desde BP_TEX_JUNTAS la única se salta texels, y dos por eje repartidas por
+ * la huella emborronarían. Van más juntas, lo justo para que su varianza, s² / 4 + 1 / 6 si las separan s texels, sea la de la
+ * caja del píxel, (r² + 1) / 12. Con r = 2 es el reparto de siempre. */
+#define BP_TEX_JUNTAS 1.5
+static double bp_tex_separacion(double r) { return sqrt((r * r - 1.0) / 3.0) / r; }
 static bp_reduccion bp_tex_reduccion(const bp_surface *dst, const bp_surface *src, bp_mat m) {
-    bp_reduccion q = {0, 1, 1};
+    bp_reduccion q = {0, 1, 1, 0.0, 0.0};
     double rx = hypot(m.a, m.b), ry = hypot(m.c, m.d);
-    if (!(dst->muestras > 1.0f) || (dst->muestras > 2.0f && rx < 2.0 && ry < 2.0)) return q;
+    const bool grupo = dst->muestras > 2.0f, densa = grupo && src->muestras >= BP_TEX_DENSA;
+    const double una = densa ? BP_TEX_JUNTAS : 2.0;
+    if (!(dst->muestras > 1.0f) || (grupo && rx < una && ry < una)) return q;
     if (!(rx > 1.0 || ry > 1.0) || !(rx < 1e9 && ry < 1e9)) return q;
+    const int nx = bp_tex_muestras(rx), ny = bp_tex_muestras(ry);
+    if (densa && nx <= 2 && ny <= 2) {
+        q.nx = nx;
+        q.ny = ny;
+        q.sx = nx > 1 ? bp_tex_separacion(rx) : 1.0;
+        q.sy = ny > 1 ? bp_tex_separacion(ry) : 1.0;
+        return q;
+    }
     if (!src->rgba && src->premul && bp_tex_con_piramide(src->w, src->h)) {
         int w = src->w, h = src->h;
         while ((w > 1 || h > 1) && fmax(rx, ry) >= 4.0) {
@@ -1481,6 +1497,11 @@ static inline float bp_tex_borde(double *s, double r, double n) {
     return (float)((b - a) / (2.0 * r));
 }
 
+/* Dónde cae, en el píxel, la muestra i de las n de un eje, que separa s (0: repartidas por el píxel). */
+static inline double bp_tex_toma(int i, int n, double s) {
+    return s > 0.0 ? 0.5 + ((double)i - 0.5 * (double)(n - 1)) * s : ((double)i + 0.5) / (double)n;
+}
+
 static inline int bp_tex_lim(int v, int n) { return v < 0 ? 0 : (v >= n ? n - 1 : v); }
 
 #ifdef KRIPTA_Q1_TEXBIL
@@ -1521,7 +1542,8 @@ static inline void bp_tex_bilineal(const bp_surface *src, const uint8_t *t8, int
 static void comp_affine_fila_reducida(bp_surface *dst, const bp_surface *src, bp_mat m, const float *smask_lum,
                                       float alpha, bp_blend_mode bm, int py, int x0, int x1, bp_reduccion q) {
     int rx0, rx1;
-    if (!comp_affine_rango(m, src->w, src->h, py, x0, x1, false, &rx0, &rx1)) return;
+    const bool juntas = q.sx > 0.0; /* alrededor del centro: en el borde, como la muestra única */
+    if (!comp_affine_rango(m, src->w, src->h, py, x0, x1, juntas, &rx0, &rx1)) return;
     const uint8_t *t8 = (!src->rgba && src->premul) ? src->rgba8_direct : NULL;
     int lw = src->w, lh = src->h;
     for (int l = 0; l < q.nivel; l++) {
@@ -1535,8 +1557,8 @@ static void comp_affine_fila_reducida(bp_surface *dst, const bp_surface *src, bp
     double tx0[BP_TEX_MUESTRAS_MAX], ty0[BP_TEX_MUESTRAS_MAX];
     for (int j = 0, k = 0; j < q.ny; j++) {
         for (int i = 0; i < q.nx; i++, k++) {
-            double cx = (double)rx0 + ((double)i + 0.5) / (double)q.nx;
-            double cy = (double)py + ((double)j + 0.5) / (double)q.ny;
+            double cx = (double)rx0 + bp_tex_toma(i, q.nx, q.sx);
+            double cy = (double)py + bp_tex_toma(j, q.ny, q.sy);
             tx0[k] = (m.a * cx + m.c * cy + m.e) * esc;
             ty0[k] = (m.b * cx + m.d * cy + m.f) * esc;
         }
@@ -1544,15 +1566,24 @@ static void comp_affine_fila_reducida(bp_surface *dst, const bp_surface *src, bp
     const double sw = (double)src->w * esc, sh = (double)src->h * esc;
     const double du = m.a * esc, dv = m.b * esc;
     const float peso = 1.0f / (float)nt;
+    const double ru = juntas ? bp_tex_huella(m.a, m.c) : 0.0, rv = juntas ? bp_tex_huella(m.b, m.d) : 0.0;
     for (int px = rx0; px < rx1; px++) {
         float acc[4] = {0.0f, 0.0f, 0.0f, 0.0f};
         const double paso = (double)(px - rx0);
-        for (int k = 0; k < nt; k++) {
-            double u = tx0[k] + du * paso, v = ty0[k] + dv * paso;
-            if (!(u >= 0.0 && u < sw && v >= 0.0 && v < sh)) continue;
-            bp_tex_bilineal(src, t8, lw, lh, u, v, acc);
+        float pk = peso;
+        double uc = m.a * ((double)px + 0.5) + m.c * ((double)py + 0.5) + m.e, vc = m.b * ((double)px + 0.5) + m.d * ((double)py + 0.5) + m.f;
+        if (juntas && !(uc >= ru && uc <= sw - ru && vc >= rv && vc <= sh - rv)) {
+            pk = bp_tex_borde(&uc, ru, sw) * bp_tex_borde(&vc, rv, sh);
+            if (!(pk > 0.0f)) continue;
+            bp_tex_bilineal(src, t8, lw, lh, uc, vc, acc);
+        } else {
+            for (int k = 0; k < nt; k++) {
+                double u = tx0[k] + du * paso, v = ty0[k] + dv * paso;
+                if (!(u >= 0.0 && u < sw && v >= 0.0 && v < sh)) continue;
+                bp_tex_bilineal(src, t8, lw, lh, u, v, acc);
+            }
         }
-        float pa = acc[3] * peso;
+        float pa = acc[3] * pk;
         if (pa <= 1e-7f) continue;
         float inv_a = BP_FIJOF(1.0f / acc[3]);
         float sr = bp_clampf(acc[0] * inv_a, 0.0f, 1.0f);
@@ -1730,7 +1761,7 @@ static void *comp_affine_worker(void *arg) {
     if (!src->rgba && src_premul) {
         for (int py = t->y0; py < t->y1; py++) {
             int rx0, rx1;
-            if (!comp_affine_rango(m, src->w, src->h, py, t->x0, t->x1, q.nx * q.ny == 1, &rx0, &rx1) ||
+            if (!comp_affine_rango(m, src->w, src->h, py, t->x0, t->x1, q.nx * q.ny == 1 || q.sx > 0.0, &rx0, &rx1) ||
                 BP_X86_FN(q1_tex_fila)(dst, src, m, smask, alpha, bm, py, rx0, rx1, q, t->solo)) {
                 continue;
             }

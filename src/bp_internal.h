@@ -557,8 +557,10 @@ typedef struct bp_surface {
     float *rgba;               /* Straight RGBA float [0..1], 4 floats per pixel (or premultiplied during group compositing) */
     bool premul;
     uint8_t *rgba8_direct;     /* Optional direct-to-RGBA8888 output (zero float surface for giant images on tiny RAM) */
-    float muestras;            /* muestras por píxel de la página en cada eje (0 equivale a 1), o BP_MUESTRAS_HOJA */
+    float muestras;            /* muestras por píxel de la página en cada eje (0 equivale a 1), o BP_MUESTRAS_HOJA; en la textura que
+                                * se coloca en un grupo sobremuestreado, BP_TEX_DENSA o más si es densa */
 } bp_surface;
+#define BP_TEX_DENSA 4.0f /* la textura de una copia con BP_FORM_HOLGURA_DENSA texels por muestra (bp_tex_reduccion) */
 #define BP_MUESTRAS_HOJA (-1.0f) /* una por píxel, como 0, y es una hoja directa (bp_form_hoja_directa) */
 
 /* Mientras se dibuja una máscara suave de la que solo se van a mirar unas filas (bp_render_smask_lum_g): en la superficie de w x h
@@ -840,6 +842,7 @@ struct bp_doc {
     struct bp_t3_cache *t3;    /* CharProcs descodificados (kripta_fuente_type3.inc), con cache_mu; NULL hasta el primero */
     void *form_hojas;          /* por número de objeto: si un formulario es una hoja (bp_form_hoja_directa) */
     int form_hojas_n;
+    void *fj_fichas[1024];     /* listas de bp_fj_ficha, por número de objeto módulo 1024 (kripta_formulario_franjas.inc) */
     void *grupo_gs;            /* char * por número de objeto de un formulario: los nombres que pone con gs (bp_grupo_gs) */
     int grupo_gs_n;
     int pat_rechazados[4096];  /* patrones que el árbol de bp_mesh_pat.c no representa, por su número módulo 4096 */
@@ -1153,6 +1156,9 @@ size_t bp_sitio_libre(void); /* solo en Linux */
 
 /* bp_stream.c */
 uint8_t *bp_decode_stream(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, size_t *out_len);
+/* Lo mismo para mirar un flujo sin dibujarlo, y por eso sin apuntarlo a la página: NULL si da más de tope bytes o si lleva
+ * algo que no sea un FlateDecode sin parámetros. */
+uint8_t *bp_decode_breve(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, size_t tope, size_t *out_len);
 int bp_flate_decompress(const uint8_t *src, size_t src_len, uint8_t **dst_out, size_t *dst_len_out, size_t tope);
 void bp_dec_pagina(bp_doc *doc);
 /* La página ya no puede descodificar más: lo que lea desde ahora puede faltar, y no se recuerda para las demás. Lo que se guarda para
@@ -1178,6 +1184,15 @@ extern _Thread_local bp_cuenta *bp_cuenta_hilo;
  * siempre; si da false, faltaba algo y lo leído no vale. No se anidan. */
 void bp_leer_leido(void);
 bool bp_leer_todo(void);
+/* Para leer algo que se guarda para todo el documento, y que por eso no puede depender de lo que la página lleve gastado ni de lo
+ * que otras hayan leído: desde bp_leer_propia(true), este hilo no mira ni deja nada en lo que el documento recuerda (la caché de
+ * object streams, los objetos grandes, las tablas de los grupos) e infla por su cuenta los object streams que le hagan falta,
+ * quedándose con el último. Quien lo usa abre antes una cuenta suya (bp_cuenta_abrir, bp_dec_para): lo que cueste sale de ella.
+ * Devuelve lo que había; con false suelta lo inflado. */
+bool bp_leer_propia(bool si);
+bool bp_leyendo_propia(void);
+/* Desde el último bp_leer_propia(true): ¿ha hecho falta un object stream que no se ha podido inflar (no cabía en la cuenta, o está roto)? */
+bool bp_propia_falto(void);
 static inline bp_cuenta *bp_cuenta_abrir(bp_cuenta *c) {
     bp_cuenta *antes = bp_cuenta_hilo;
     bp_cuenta_hilo = c;

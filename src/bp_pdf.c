@@ -623,6 +623,8 @@ static bp_val *parse_array(bp_doc *doc, bp_arena *arena, const uint8_t *buf,
 static bp_val *cargar_objeto(bp_doc *doc, bp_arena *arena, int obj_num, bool numero);
 /* Entre bp_leer_leido y bp_leer_todo; y si ha faltado algo, no vale nada de lo que se esté leyendo. */
 static _Thread_local enum { BP_LEE_TODO, BP_LEE_LEIDO, BP_LEE_FALTA } bp_lee;
+/* bp_leer_propia: este hilo lee por su cuenta, sin lo que el documento recuerda. */
+static _Thread_local bool bp_lee_propia;
 /* kripta_cifrado.inc */
 static void bp_cifra_largo(const struct bp_cifra *c, size_t data_off, size_t *len);
 static void bp_cifra_cadenas(const struct bp_cifra *c, bp_val *v, int num, int gen);
@@ -1123,6 +1125,9 @@ static inline __attribute__((always_inline)) bp_objstm_slot *objstm_guardar(bp_d
  * /Filter) puede estar en otro, pero no en él mismo; un fichero roto que lo haga daría vueltas sin fin. */
 enum { BP_OBJSTM_NIVELES = 4 };
 static _Thread_local int objstm_nivel;
+static _Thread_local bp_objstm_slot bp_propio_objstm; /* el último object stream que ha inflado una lectura propia; sin buf, ninguno */
+static _Thread_local bool bp_propio_falta;   /* y si no ha podido inflar alguno que le hacía falta */
+static _Thread_local bool bp_propio_ocupado; /* se está leyendo de bp_propio_objstm: no se puede cambiar por otro */
 
 /* El objeto idx del object stream de s, en *res y *largo (NULL si no está o no vale). false si s es solo una parte y con
  * ella no se sabe: el análisis tiene que acabar, con lo que mira por delante, antes del final de lo inflado. */
@@ -1146,6 +1151,46 @@ static bool objstm_leer(bp_doc *doc, bp_arena *arena, const bp_objstm_slot *s, u
 static bp_val *load_from_objstm(bp_doc *doc, bp_arena *arena, int stm_num, uint32_t idx, size_t *largo) {
     bp_val *res = NULL;
     int hasta = idx <= (uint32_t)INT_MAX ? (int)idx : -1;
+    if (bp_lee_propia) { /* ni la caché de todos ni lo que deje el explorador: lo que infle esta lectura, que se queda con el último */
+        if (objstm_nivel >= BP_OBJSTM_NIVELES) {
+            bp_propio_falta = true;
+            return NULL;
+        }
+        if (bp_propio_ocupado) { /* se está leyendo del que guarda (un objeto suyo ha pedido este): va aparte, y se suelta */
+            bp_objstm_slot uno;
+            objstm_nivel++;
+            const bool leido = decode_objstm(doc, stm_num, -1, &uno);
+            objstm_nivel--;
+            if (!leido) {
+                bp_propio_falta = true;
+                return NULL;
+            }
+            (void)objstm_leer(doc, arena, &uno, idx, &res, largo);
+            free_objstm_slot(&uno);
+            return res;
+        }
+        bp_objstm_slot *const m = &bp_propio_objstm;
+        bool suyo = m->buf && m->stm_obj_num == stm_num;
+        for (int h = hasta;; h = -1) {
+            if (!suyo) {
+                bp_objstm_slot nuevo;
+                objstm_nivel++;
+                const bool leido = decode_objstm(doc, stm_num, h, &nuevo);
+                objstm_nivel--;
+                if (!leido) { /* no cabe en su cuenta, o está roto: en los dos casos, lo que se lea no es lo que hay */
+                    bp_propio_falta = true;
+                    return NULL;
+                }
+                if (m->buf) free_objstm_slot(m);
+                *m = nuevo;
+            }
+            bp_propio_ocupado = true;
+            const bool sabe = objstm_leer(doc, arena, m, idx, &res, largo);
+            bp_propio_ocupado = false;
+            if (sabe || (!suyo && h < 0)) return res;
+            suyo = false; /* lo guardado era solo el principio: entero */
+        }
+    }
     pthread_mutex_lock(&doc->cache_mu);
     for (int i = 0; i < BP_OBJSTM_CACHE_SLOTS; i++) {
         bp_objstm_slot *hit = &doc->objstm_cache[i];
@@ -1301,6 +1346,21 @@ bool bp_leer_todo(void) {
     const bool vale = bp_lee != BP_LEE_FALTA;
     bp_lee = BP_LEE_TODO;
     return vale;
+}
+
+bool bp_leyendo_propia(void) { return bp_lee_propia; }
+
+bool bp_propia_falto(void) { return bp_propio_falta; }
+
+bool bp_leer_propia(bool si) {
+    const bool antes = bp_lee_propia;
+    bp_lee_propia = si;
+    if (si && !antes) bp_propio_falta = false;
+    if (!si && bp_propio_objstm.buf) {
+        free_objstm_slot(&bp_propio_objstm);
+        memset(&bp_propio_objstm, 0, sizeof(bp_propio_objstm));
+    }
+    return antes;
 }
 
 bp_val *bp_dict_get_resolved(bp_doc *doc, bp_arena *arena, const bp_val *d, const char *key) {
@@ -3260,6 +3320,12 @@ void bp_close(bp_doc *doc) {
     free(doc->grupo_hojas);
     free(doc->form_hojas);
     bp_t3_cache_liberar(doc->t3);
+    for (int i = 0; i < 1024; i++) {
+        for (void *f = doc->fj_fichas[i], *otra; f; f = otra) {
+            memcpy(&otra, f, sizeof(otra)); /* bp_fj_ficha empieza por la siguiente */
+            free(f);
+        }
+    }
     for (int i = 0; doc->grupo_gs && i < doc->grupo_gs_n; i++) free(((char **)doc->grupo_gs)[i]);
     free(doc->grupo_gs);
     kripta_icc_liberar(doc->icc);
