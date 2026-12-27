@@ -183,13 +183,16 @@ enum { BP_T3_HUECOS = 8192, BP_T3_SONDEO = 16 };
 #define BP_T3_GUARDA (4u << 20)
 #define BP_T3_GUARDA_UNO (64u << 10)
 struct bp_t3_cache {
-    size_t bytes;
-    struct { int num; uint32_t n; uint8_t *d; } v[BP_T3_HUECOS]; /* num 0: libre */
+    size_t bytes, prog_bytes;
+    struct { int num; uint32_t n; uint8_t *d; bp_t3_prog *p; bool sin; } v[BP_T3_HUECOS]; /* num 0: libre; p, ya troceado, en vez de d; sin, no se puede */
 };
 
 void bp_t3_cache_liberar(struct bp_t3_cache *c) {
     if (!c) return;
-    for (int i = 0; i < BP_T3_HUECOS; i++) free(c->v[i].d);
+    for (int i = 0; i < BP_T3_HUECOS; i++) {
+        free(c->v[i].d);
+        if (c->v[i].p && --c->v[i].p->usos == 0) free(c->v[i].p);
+    }
     free(c);
 }
 
@@ -203,13 +206,87 @@ static int bp_t3_hueco(const struct bp_t3_cache *c, int num) {
     return -1;
 }
 
-/* Copia del CharProc num, si está; se libera con free. */
-static uint8_t *bp_t3_guardado(bp_doc *doc, int num, size_t *n) {
+/* Las órdenes de un trayecto y su pintura no miran más que sus números. Lo demás (nombres, cadenas, imágenes en línea) se lee del contenido. */
+static bool bp_t3_apuntar(bp_t3_toma *t, uint32_t op_code, const bp_op_val *ops, int n_ops) {
+    switch (op_code) {
+    case BP_OP1('m'): case BP_OP1('l'): case BP_OP1('c'): case BP_OP1('v'): case BP_OP1('y'): case BP_OP1('h'): case BP_OP2('r', 'e'):
+    case BP_OP1('f'): case BP_OP1('F'): case BP_OP2('f', '*'): case BP_OP1('S'): case BP_OP1('s'): case BP_OP1('B'): case BP_OP2('B', '*'):
+    case BP_OP1('b'): case BP_OP2('b', '*'): case BP_OP1('n'): case BP_OP1('W'): case BP_OP2('W', '*'): case BP_OP1('q'): case BP_OP1('Q'):
+    case BP_OP2('c', 'm'): case BP_OP1('w'): case BP_OP1('J'): case BP_OP1('j'): case BP_OP1('M'): case BP_OP2('d', '0'): case BP_OP2('d', '1'):
+        break;
+    default: t->no = true;
+    }
+    if (t->no || t->n == t->cabe_n || (uint32_t)n_ops > t->cabe_nums - t->nums) return !(t->no = true);
+    for (int k = 0; k < n_ops; k++) {
+        if (ops[k].kind != TOK_NUM) return !(t->no = true);
+        t->num[t->nums + (uint32_t)k] = ops[k].u.num;
+    }
+    t->nums += (uint32_t)n_ops;
+    t->orden[t->n++] = op_code | (uint32_t)n_ops << 24;
+    return true;
+}
+
+/* Para un contenido de clen bytes: cada orden y cada número ocupan al menos dos, con lo que los separa. */
+static bool bp_t3_toma_abrir(bp_t3_toma *t, size_t clen) {
+    memset(t, 0, sizeof(*t));
+    t->cabe_n = t->cabe_nums = (uint32_t)(clen / 2u + 1u);
+    t->num = (double *)(malloc)((size_t)t->cabe_nums * sizeof(double) + (size_t)t->cabe_n * sizeof(uint32_t));
+    if (t->num) t->orden = (uint32_t *)(void *)(t->num + t->cabe_nums);
+    return t->num != NULL;
+}
+
+/* Guarda lo apuntado de num, si está entero; si no se puede, no se vuelve a intentar. */
+static void bp_t3_toma_cerrar(bp_doc *doc, int num, bp_t3_toma *t, size_t clen) {
+    const size_t son = (size_t)t->nums * sizeof(double) + (size_t)t->n * sizeof(uint32_t);
+    bp_t3_prog *p = t->entera ? (bp_t3_prog *)(malloc)(sizeof(*p) + son) : NULL;
+    if (p) {
+        uint32_t *const orden = (uint32_t *)(void *)(p->num + t->nums);
+        *p = (bp_t3_prog){.usos = 1, .n = t->n, .nums = t->nums, .clen = (uint32_t)clen, .orden = orden};
+        memcpy(p->num, t->num, (size_t)t->nums * sizeof(double));
+        memcpy(orden, t->orden, (size_t)t->n * sizeof(uint32_t));
+    }
+    free(t->num);
+    pthread_mutex_lock(&doc->cache_mu);
+    struct bp_t3_cache *const c = doc->t3;
+    const int i = c ? bp_t3_hueco(c, num) : -1;
+    if (i >= 0 && c->v[i].num == num && c->v[i].n == clen && !c->v[i].p) {
+        if (p && c->prog_bytes + sizeof(*p) + son <= BP_T3_GUARDA) {
+            c->prog_bytes += sizeof(*p) + son;
+            c->v[i].p = p;
+            p = NULL;
+            free(c->v[i].d);
+            c->v[i].d = NULL;
+            c->bytes -= c->v[i].n;
+        } else if (p || t->no) {
+            c->v[i].sin = true;
+        }
+    }
+    pthread_mutex_unlock(&doc->cache_mu);
+    free(p);
+}
+
+static void bp_t3_prog_soltar(bp_doc *doc, bp_t3_prog *p) {
+    pthread_mutex_lock(&doc->cache_mu);
+    const bool nadie = --p->usos == 0;
+    pthread_mutex_unlock(&doc->cache_mu);
+    if (nadie) free(p);
+}
+
+/* El CharProc num, si está: ya troceado en *prog (se suelta con bp_t3_prog_soltar), o una copia de sus bytes, que se libera con free.
+ * *apuntable: aún no se ha intentado trocear. */
+static uint8_t *bp_t3_guardado(bp_doc *doc, int num, size_t *n, bp_t3_prog **prog, bool *apuntable) {
     uint8_t *d = NULL;
     pthread_mutex_lock(&doc->cache_mu);
     const int i = doc->t3 ? bp_t3_hueco(doc->t3, num) : -1;
-    if (i >= 0 && doc->t3->v[i].num == num) {
+    if (i >= 0 && doc->t3->v[i].num == num && doc->t3->v[i].p) {
+        if (bp_dec_repetir(doc, doc->t3->v[i].n)) {
+            *prog = doc->t3->v[i].p;
+            (*prog)->usos++;
+            *n = doc->t3->v[i].n;
+        }
+    } else if (i >= 0 && doc->t3->v[i].num == num) {
         *n = doc->t3->v[i].n;
+        *apuntable = !doc->t3->v[i].sin;
         d = (uint8_t *)malloc(*n);
         if (d && bp_dec_repetir(doc, *n)) { /* se cobra con la memoria ya en la mano: si no la hay, lo cobra quien lo descodifique */
             memcpy(d, doc->t3->v[i].d, *n);
@@ -248,12 +325,14 @@ static void bp_t3_guardar(bp_doc *doc, const bp_val *cp, int num, const uint8_t 
     free(q);
 }
 
-/* El CharProc de un nombre, descodificado (se libera con free), o NULL. */
-static uint8_t *bp_t3_leer(bp_doc *doc, bp_arena *arena, bp_val *charprocs, const char *name, size_t *n) {
-    const bp_val *ref = name && name[0] ? bp_dict_get(charprocs, name) : NULL;
+/* El CharProc de un nombre (ref, su valor en el diccionario), descodificado (se libera con free), o NULL. Si ya está troceado, NULL y *prog;
+ * si se puede trocear al ejecutarlo, *apunta es su número. */
+static uint8_t *bp_t3_leer(bp_doc *doc, bp_arena *arena, bp_val *charprocs, const char *name, const bp_val *ref, size_t *n, bp_t3_prog **prog, int *apunta) {
     const int num = ref && ref->type == BP_VAL_REF ? ref->u.ref.num : 0;
-    uint8_t *d = num > 0 ? bp_t3_guardado(doc, num, n) : NULL;
-    if (d) return d;
+    bool apuntable = false;
+    uint8_t *d = num > 0 ? bp_t3_guardado(doc, num, n, prog, &apuntable) : NULL;
+    if (d && apuntable) *apunta = num;
+    if (d || *prog) return d;
     *n = 0;
     const bp_val *cp = bp_t3_find_charproc(doc, arena, charprocs, name);
     if (!cp) return NULL;
@@ -282,6 +361,80 @@ static void bp_t3_tf(bp_doc *doc, bp_arena *arena, bp_gstate *gs, const bp_val *
     gs->t3_depth = depth;
 }
 
+/* Lo que hace falta de una fuente para pintar con ella, sin lo que depende del texto. */
+typedef struct bp_t3_fuente {
+    struct bp_t3_fuente *sig;
+    const bp_val *font; /* está en la arena del contenido o en otra que dura más: su dirección no se repite */
+    bp_val *charprocs;  /* NULL: no pinta ni avanza */
+    bp_mat fm;
+    const bp_val *gres; /* NULL: los del Tf */
+    bp_val *widths;
+    int first_char;
+    bool have_widths, cabales;
+    double missing_width;
+    const char *enc[256];
+    const bp_val *ref[256]; /* su CharProc, sin resolver; vale con visto */
+    bool visto[256];
+} bp_t3_fuente;
+enum { BP_T3_FUENTES = 16 }; /* por contenido */
+
+static void bp_t3_fuentes_soltar(bp_t3_fuente *f) {
+    while (f) {
+        bp_t3_fuente *const sig = f->sig;
+        free(f);
+        f = sig;
+    }
+}
+
+static void bp_t3_preparar(bp_doc *doc, bp_arena *arena, bp_val *font, bp_t3_fuente *f) {
+    f->sig = NULL;
+    f->font = font;
+    memset(f->visto, 0, sizeof(f->visto));
+    f->charprocs = bp_dict_get_resolved(doc, arena, font, "CharProcs");
+    if (!f->charprocs || f->charprocs->type != BP_VAL_DICT) {
+        f->charprocs = NULL;
+        return;
+    }
+    f->fm = (bp_mat){0.001, 0.0, 0.0, 0.001, 0.0, 0.0};
+    bp_val *fmv = bp_dict_get_resolved(doc, arena, font, "FontMatrix");
+    if (fmv && fmv->type == BP_VAL_ARRAY && fmv->u.arr.len == 6) {
+        bp_mat tmp;
+        bp_read_matrix(doc, arena, fmv, &tmp);
+        if (bp_mat_razonable(tmp, 1e12)) f->fm = tmp;
+    }
+    f->gres = bp_dict_get_resolved(doc, arena, font, "Resources");
+    if (f->gres && f->gres->type != BP_VAL_DICT) f->gres = NULL;
+    bp_t3_build_encoding(doc, arena, font, f->enc);
+    f->widths = bp_dict_get_resolved(doc, arena, font, "Widths");
+    f->have_widths = f->widths && f->widths->type == BP_VAL_ARRAY && f->widths->u.arr.len > 0;
+    const bp_val *primero = bp_dict_get_resolved(doc, arena, font, "FirstChar");
+    f->first_char = (int)bp_val_int(primero, 0);
+    f->cabales = primero && primero->type == BP_VAL_INT; /* sin /FirstChar no se sabe qué códigos quedan fuera */
+    f->missing_width = 0.0;
+    bp_val *fdsc = bp_dict_get_resolved(doc, arena, font, "FontDescriptor");
+    if (fdsc && fdsc->type == BP_VAL_DICT)
+        f->missing_width = bp_val_num(bp_dict_get_resolved(doc, arena, fdsc, "MissingWidth"), 0.0);
+}
+
+/* La fuente, preparada en este contenido; aqui es donde se prepara si no se guarda. Sus objetos quedan en la arena del contenido. */
+static bp_t3_fuente *bp_t3_fuente_de(bp_doc *doc, bp_arena *arena, const bp_relleno_ctx *rel, bp_val *font, bp_t3_fuente *aqui) {
+    int n = 0;
+    bp_t3_fuente **a = &rel->fc->t3;
+    for (; *a; a = &(*a)->sig, n++) {
+        bp_t3_fuente *const f = *a;
+        if (f->font != font) continue;
+        *a = f->sig; /* delante: la próxima cadena suele ser suya */
+        f->sig = rel->fc->t3;
+        rel->fc->t3 = f;
+        return f;
+    }
+    bp_t3_fuente *const f = n < BP_T3_FUENTES ? (bp_t3_fuente *)(malloc)(sizeof(*f)) : NULL;
+    bp_t3_preparar(doc, f ? rel->arena : arena, font, f ? f : aqui);
+    if (!f) return aqui;
+    f->sig = rel->fc->t3;
+    return rel->fc->t3 = f;
+}
+
 /* Pinta una cadena con la fuente Type3 de gs ejecutando el CharProc de cada código en el espacio del glifo:
  *   glifo -> dispositivo = FontMatrix * escala(Tfs) * traslación(pluma, 0) * [Th 0 0 1 0 Trise] * Tm * CTM.
  * El CharProc hereda todo el estado del texto salvo la CTM (color, alfa, fusión, máscara suave, recorte) y
@@ -296,32 +449,17 @@ static void bp_t3_show(bp_doc *doc, bp_gstate *gs, const bp_relleno_ctx *rel, co
     if (!font || !bytes || len == 0) return;
     bp_arena arena;
     bp_arena_init(&arena, 16 * 1024);
-    bp_val *charprocs = bp_dict_get_resolved(doc, &arena, font, "CharProcs");
-    if (!charprocs || charprocs->type != BP_VAL_DICT) {
+    bp_t3_fuente aqui, *const f = bp_t3_fuente_de(doc, &arena, rel, font, &aqui);
+    if (!f->charprocs) {
         bp_arena_free(&arena);
         return;
     }
-    bp_mat fm = {0.001, 0.0, 0.0, 0.001, 0.0, 0.0};
-    bp_val *fmv = bp_dict_get_resolved(doc, &arena, font, "FontMatrix");
-    if (fmv && fmv->type == BP_VAL_ARRAY && fmv->u.arr.len == 6) {
-        bp_mat tmp;
-        bp_read_matrix(doc, &arena, fmv, &tmp);
-        if (bp_mat_razonable(tmp, 1e12)) fm = tmp;
-    }
-    const bp_val *gres = bp_dict_get_resolved(doc, &arena, font, "Resources");
-    if (!gres || gres->type != BP_VAL_DICT) gres = gs->t3_res;
-
-    const char *enc[256];
-    bp_t3_build_encoding(doc, &arena, font, enc);
-    bp_val *widths = bp_dict_get_resolved(doc, &arena, font, "Widths");
-    bool have_widths = widths && widths->type == BP_VAL_ARRAY && widths->u.arr.len > 0;
-    const bp_val *primero = bp_dict_get_resolved(doc, &arena, font, "FirstChar");
-    int first_char = (int)bp_val_int(primero, 0);
-    const bool cabales = primero && primero->type == BP_VAL_INT; /* sin /FirstChar no se sabe qué códigos quedan fuera */
-    double missing_width = 0.0;
-    bp_val *fdsc = bp_dict_get_resolved(doc, &arena, font, "FontDescriptor");
-    if (fdsc && fdsc->type == BP_VAL_DICT)
-        missing_width = bp_val_num(bp_dict_get_resolved(doc, &arena, fdsc, "MissingWidth"), 0.0);
+    const bp_mat fm = f->fm;
+    const bp_val *const gres = f->gres ? f->gres : gs->t3_res;
+    bp_val *const widths = f->widths;
+    const bool have_widths = f->have_widths, cabales = f->cabales;
+    const int first_char = f->first_char;
+    const double missing_width = f->missing_width;
 
     bp_mat text_to_dev;
     if (gs->h_scale == 100.0 && gs->text_rise == 0.0) {
@@ -365,8 +503,14 @@ static void bp_t3_show(bp_doc *doc, bp_gstate *gs, const bp_relleno_ctx *rel, co
         bool anidado = bp_t3_nivel > 0;
         if (may_paint && (!anidado || budget->glifos > 0) && fs != 0.0 && bp_finito(fs) && bp_kf_queda(doc)) {
             size_t clen = 0;
-            uint8_t *cdata = bp_t3_leer(doc, &arena, charprocs, enc[code], &clen);
-            if (cdata) {
+            if (!f->visto[code]) {
+                f->ref[code] = f->enc[code] && f->enc[code][0] ? bp_dict_get(f->charprocs, f->enc[code]) : NULL;
+                f->visto[code] = true;
+            }
+            bp_t3_prog *prog = NULL;
+            int apunta = 0;
+            uint8_t *cdata = bp_t3_leer(doc, &arena, f->charprocs, f->enc[code], f->ref[code], &clen, &prog, &apunta);
+            if (cdata || prog) {
                 /* el glifo cuesta lo que se interpreta de su CharProc más el fijo de una cadena; lo que
                  * rellene o trace, aparte (bp_t3_gastar) */
                 if (clen > 0 && (!anidado || clen <= budget->bytes) &&
@@ -382,6 +526,7 @@ static void bp_t3_show(bp_doc *doc, bp_gstate *gs, const bp_relleno_ctx *rel, co
                     seed.ctm = bp_mat_mul(fm, bp_mat_mul(fs_m, origin));
                     if (!bp_mat_razonable(seed.ctm, 1e12)) { /* matriz desbocada: no se pinta */
                         free(cdata);
+                        if (prog) bp_t3_prog_soltar(doc, prog);
                         goto avance;
                     }
                     seed.tm = bp_mat_identity();
@@ -407,14 +552,20 @@ static void bp_t3_show(bp_doc *doc, bp_gstate *gs, const bp_relleno_ctx *rel, co
                     bp_t3_sin_color = false;
                     bp_t3_semilla = &seed;
                     bp_t3_nivel++;
+                    bp_t3_toma toma;
+                    const bool tomando = apunta > 0 && bp_t3_toma_abrir(&toma, clen);
+                    bp_t3_prog_semilla = prog;
+                    bp_t3_toma_semilla = tomando ? &toma : NULL;
                     bp_exec_content_stream_impl(doc, &arena, NULL, cdata, clen, gres, seed.ctm, surf, 1,
                                                 gs->t3_depth + 1);
+                    if (tomando) bp_t3_toma_cerrar(doc, apunta, &toma, clen);
                     bp_t3_nivel--;
                     bp_t3_semilla = NULL;
                     bp_t3_ancho = prev_w;
                     bp_t3_sin_color = prev_c;
                 }
                 free(cdata);
+                if (prog) bp_t3_prog_soltar(doc, prog);
             }
         }
     avance:;

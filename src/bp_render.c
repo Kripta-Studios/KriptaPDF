@@ -99,6 +99,7 @@ typedef struct bp_func_cache {
     struct bp_cs_defecto *defecto; /* espacios por defecto de los recursos (kripta_cs_defecto.inc) */
     struct bp_cs_cambios *mascaras_gs; /* la /SMask de cada nombre de ExtGState que la lleva dentro (bp_gs_mascara) */
     bp_tiras tiras;
+    struct bp_t3_fuente *t3; /* las fuentes Type 3 de este contenido, preparadas (kripta_fuente_type3.inc) */
 } bp_func_cache;
 
 static bp_ps_func *bp_func_cache_get(bp_func_cache *fc, bp_doc *doc, bp_arena *arena, bp_val *fn_val) {
@@ -116,7 +117,10 @@ static bp_ps_func *bp_func_cache_get(bp_func_cache *fc, bp_doc *doc, bp_arena *a
     return fn;
 }
 
+static void bp_t3_fuentes_soltar(struct bp_t3_fuente *f);
 static void bp_func_cache_destroy(bp_func_cache *fc) {
+    bp_t3_fuentes_soltar(fc->t3);
+    fc->t3 = NULL;
     for (int i = 0; i < BP_FUNC_CACHE_SLOTS; i++) {
         if (fc->slots[i].fn) {
             bp_func_free(fc->slots[i].fn);
@@ -5535,6 +5539,24 @@ static inline bool bp_text_is_subpixel(const bp_gstate *gs) {
 static void bp_t3_show(bp_doc *doc, bp_gstate *gs, const bp_relleno_ctx *rel, const uint8_t *bytes, size_t len, bp_surface *surf);
 /* Estado con que arranca el próximo intérprete (lo consume y lo borra), y anchura d0/d1 del CharProc en curso. */
 static _Thread_local double *bp_t3_ancho;
+/* Un contenido ya troceado (kripta_fuente_type3.inc): sus órdenes, con cuántos números lleva cada una en los 8 bits altos, y los números. */
+typedef struct bp_t3_prog {
+    int usos; /* con cache_mu */
+    uint32_t n, nums, clen;
+    const uint32_t *orden;
+    double num[];
+} bp_t3_prog;
+/* Lo que apunta el próximo intérprete mientras ejecuta su contenido. */
+typedef struct bp_t3_toma {
+    uint32_t n, nums, cabe_n, cabe_nums;
+    uint32_t *orden;
+    double *num;
+    bool entera; /* ha llegado al final */
+    bool no;     /* lleva algo que no se puede repetir */
+} bp_t3_toma;
+static _Thread_local const bp_t3_prog *bp_t3_prog_semilla;
+static _Thread_local bp_t3_toma *bp_t3_toma_semilla;
+static bool bp_t3_apuntar(bp_t3_toma *t, uint32_t op_code, const bp_op_val *ops, int n_ops);
 static void bp_t3_tf(bp_doc *doc, bp_arena *arena, bp_gstate *gs, const bp_val *fdict,
                      const bp_val *resources, int depth);
 
@@ -7519,9 +7541,13 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
     bp_her_semilla = NULL;
     const bp_sitio *const sitio = bp_sitio_semilla;
     bp_sitio_semilla = NULL;
+    const bp_t3_prog *const prog = bp_t3_prog_semilla;
+    bp_t3_prog_semilla = NULL;
+    bp_t3_toma *toma = bp_t3_toma_semilla;
+    bp_t3_toma_semilla = NULL;
     if (!doc || !surf || !surf->rgba) return -1;
     if (depth >= 48 || !bp_pila_para_otro(doc, BP_PILA_NIVEL)) return 0;
-    if (!cr && (!stream_data || stream_len == 0)) return 0;
+    if (!cr && !prog && (!stream_data || stream_len == 0)) return 0;
     if (depth == 0) bp_formularios_pagina();
     bp_cupo.trabajo += (int64_t)stream_len;
     bp_oc_revisar(doc, arena, resources);
@@ -7640,9 +7666,11 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
         end = cr->buf;
         bp_cr_refill(cr, &p, &end);
     } else {
-        p = stream_data;
-        end = stream_data + stream_len;
+        p = prog ? (const uint8_t *)"" : stream_data;
+        end = prog ? p : stream_data + stream_len;
     }
+    uint32_t prog_i = 0;
+    const double *prog_num = prog ? prog->num : NULL;
     /* Hasta fast_end se lee sin mirar el final: quedan más de 64 bytes, y más de BP_CR_REFILL_THRESH si aún hay que
      * rellenar el búfer. Se recalcula cada vez que otro mueve p o end. */
 #define BP_TOPES()                                                                                       \
@@ -7657,6 +7685,16 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
 
     for (;;) {
         uint32_t op_code = 0;
+        if (prog) {
+            if (prog_i == prog->n) break;
+            op_code = prog->orden[prog_i] & 0xffffffu;
+            n_ops = (int)(prog->orden[prog_i++] >> 24);
+            for (int k = 0; k < n_ops; k++) {
+                ops[k].kind = TOK_NUM;
+                ops[k].u.num = *prog_num++;
+            }
+            goto dispatch_op;
+        }
         if (p < fast_end && (*p == ' ' || *p == '\n')) p++;
         while (p < fast_end && (bp_cc[*p] & BP_CC_WS)) p++;
         if (p < fast_end) {
@@ -7822,7 +7860,10 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
     slow_tok:;
         bp_op_val tok = bp_next_token_cr(&p, &end, cr, &tb, op);
         BP_TOPES();
-        if (tok.kind == TOK_NONE) break;
+        if (tok.kind == TOK_NONE) {
+            if (toma) toma->entera = true;
+            break;
+        }
         if (tok.kind != TOK_OP) {
             if (n_ops < BP_MAX_OPS) {
                 ops[n_ops++] = tok;
@@ -7832,6 +7873,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
         op_code = tok.op_code;
 
     dispatch_op:;
+        if (toma && !bp_t3_apuntar(toma, op_code, ops, n_ops)) toma = NULL;
         if (capa && bp_ko_pinta(op_code) && ++ordinal != capa) {
             /* n termina un trayecto y aplica W aunque no se pinte. sh deja el trayecto intacto. */
             if (op_code == BP_OP2('s', 'h')) {
