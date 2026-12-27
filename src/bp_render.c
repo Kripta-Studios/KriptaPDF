@@ -959,18 +959,6 @@ static int bp_form_ficha(const bp_doc *doc, const bp_form_falta *f) {
     return i;
 }
 
-/* La entrada i pasa a ser la más nueva: si se quedara la primera, la siguiente que se guardara la expulsaría otra vez, y con formularios unos
- * dentro de otros habría que rehacerla por cada copia. Devuelve dónde queda. */
-static int bp_form_al_final(bp_doc *doc, int i) {
-    const int fin = doc->form_cache_len - 1;
-    if (i == fin) return i;
-    const bp_form_cache_entry e = doc->form_cache[i];
-    memmove(&doc->form_cache[i], &doc->form_cache[i + 1], (size_t)(fin - i) * sizeof(e));
-    doc->form_cache[fin] = e;
-    bp_form_indice_rehacer(doc);
-    return fin;
-}
-
 /* rgba es la textura expulsada f, dibujada otra vez: se queda en su ficha, en uso. NULL si no cabe o si ya no lo tiene (*ficha, false). */
 static uint8_t *bp_form_cache_llenar(bp_doc *doc, const bp_form_falta *f, int cw, int ch, uint8_t *rgba, bp_hc_cierre *her, bool *ficha) {
     const size_t bytes = bp_tex_bytes(cw, ch) + bp_hc_bytes(her->lista);
@@ -980,7 +968,6 @@ static uint8_t *bp_form_cache_llenar(bp_doc *doc, const bp_form_falta *f, int cw
     if (i >= 0 && !doc->form_cache[i].rgba && bp_form_hacer_sitio(doc, bytes, 0)) {
         i = bp_form_ficha(doc, f); /* las de antes se han podido mover */
         if (i >= 0) {
-            i = bp_form_al_final(doc, i);
             doc->form_cache[i].rgba = rgba;
             bp_form_indice_px(doc, i);
             bp_form_con_pagos(&doc->form_cache[i], her);

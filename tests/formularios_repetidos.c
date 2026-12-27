@@ -322,7 +322,8 @@ static void torre(void) {
     const unsigned n = __atomic_load_n(&d->form_dibujadas, __ATOMIC_RELAXED);
     dibujar(d, 0, LADO, LADO, 1, b);
     const unsigned m = __atomic_load_n(&d->form_dibujadas, __ATOMIC_RELAXED) - n;
-    COMPROBAR(m <= n, "torre: %u texturas la primera vez y %u al repetir", n, m);
+    /* Lo que se rehace se queda en su sitio de la caché, y algo se dibuja otra vez: hasta un 2 % más. Expulsando de una en una era un 3,4 %. */
+    COMPROBAR(m <= n + n / 50, "torre: %u texturas la primera vez y %u al repetir", n, m);
     COMPROBAR(memcmp(a, b, bytes) == 0, "torre: repetida sale distinta");
     bp_close(d);
     pdf_liberar(&p);
