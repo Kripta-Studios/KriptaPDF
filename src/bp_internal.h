@@ -610,6 +610,7 @@ bool bp_recorte_de(const double caja[4], bp_mat m, bp_recorte *r);
 bool bp_recorte_de_caja(const double caja[4], bp_mat m, int w, int h, bp_recorte *r);
 void bp_recorte_columnas(const bp_recorte *r, int y0, int y1, int *x0, int *x1);
 void bp_recorte_filas(bp_surface *s, const bp_recorte *r, int x0, int x1, int y0, int y1);
+bool bp_recorte_dentro(const bp_recorte *r, int x0, int x1, int y0, int y1);
 bp_recorte_px *bp_recorte_orilla(const bp_recorte *r, int w, int h, size_t *n);
 
 /* Las texturas u8 premultiplicadas de los formularios (bp_surface sin rgba y con premul) llevan detrás, si son pequeñas
@@ -1277,10 +1278,12 @@ void bp_imagen_plan_filas(const bp_imagen_plan *p, bp_surface *surf, float *mem,
  * imagen p y p tapa con alfa 1 todo lo que pinta: lo que bp_imagen_plan_filas dejaría en una superficie y `convertir` (la conversión a 8
  * bits de la página) sacaría de ella, sin pasar por la superficie. fondo: los 4 bytes de lo que hay debajo, para los píxeles de esas filas
  * a los que la imagen no llega; NULL si quien llama sabe que debajo no hay un color liso, y entonces la imagen tiene que llenarlas.
+ * (dx, dy): dónde cae en la página el primer píxel de la superficie para la que se preparó p (la de un grupo, o la página: 0, 0).
+ * rec: el recorte que se aplica luego a esa superficie (el de un grupo a su /BBox), o NULL: no puede cambiar ningún píxel de la imagen.
  * mem, como en bp_imagen_plan_filas; aparte, 8 float por píxel de ancho, o NULL. false, sin haber escrito nada, si la imagen no es de las
  * que valen (kripta_imagen_filas.inc) o no las llena sin fondo: sigue haciendo falta el camino de siempre. */
 bool bp_imagen_plan_directa(const bp_imagen_plan *p, uint8_t *bytes, int ancho, int y0, int y1, const uint8_t *fondo, float *mem, float *aparte,
-                            void (*convertir)(const float *rgba, uint8_t *bytes, size_t npx));
+                            void (*convertir)(const float *rgba, uint8_t *bytes, size_t npx), int dx, int dy, const bp_recorte *rec);
 void bp_imagen_plan_liberar(bp_imagen_plan *p);
 /* Deja de él lo que cae en caja; false si no queda nada. */
 bool bp_imagen_plan_cortar(bp_imagen_plan *p, const int caja[4]);

@@ -8,7 +8,9 @@
  *    sale de la cuenta de siempre.
  * 2. Páginas con imágenes: con 1 hilo no hay lista y se pinta por el camino de siempre; con 2, 4, 8 y 12, y en ventanas, sale lo mismo.
  *    Se cuenta en cuántas franjas ha ido la imagen directa: alguna donde tiene que ir, ninguna donde no puede (máscara suave, clave de
- *    color, plantilla, datos cortados, opacidad, otro modo de fusión, recorte, giro, algo encima). */
+ *    color, plantilla, datos cortados, opacidad, otro modo de fusión, recorte, giro, algo encima). También con la imagen dentro de un
+ *    formulario que es un grupo de transparencia: entra si el grupo no tiene efecto, y no si lleva opacidad, un recorte que
+ *    corte la imagen o algo encima. */
 #include "kripta_profile.h"
 #define _POSIX_C_SOURCE 200809L
 #include "bp_internal.h"
@@ -21,8 +23,8 @@
 
 static int directas;
 bool bp_imagen_plan_directa(const bp_imagen_plan *p, uint8_t *bytes, int ancho, int y0, int y1, const uint8_t *fondo, float *mem, float *aparte,
-                            void (*convertir)(const float *rgba, uint8_t *bytes, size_t npx)) {
-    const bool si = bp_imagen_plan_directa_de_verdad(p, bytes, ancho, y0, y1, fondo, mem, aparte, convertir);
+                            void (*convertir)(const float *rgba, uint8_t *bytes, size_t npx), int dx, int dy, const bp_recorte *rec) {
+    const bool si = bp_imagen_plan_directa_de_verdad(p, bytes, ancho, y0, y1, fondo, mem, aparte, convertir, dx, dy, rec);
     if (si) __atomic_add_fetch(&directas, 1, __ATOMIC_RELAXED);
     return si;
 }
@@ -138,7 +140,8 @@ enum { GW = 97, GH = 61, CW = 53, CH = 47, EW = 100, EH = 100 };
 
 typedef struct caso {
     const char *nombre, *dibujo;
-    int directa; /* 1: con varios hilos alguna franja va directa; 0: ninguna; -1: no se mira */
+    int directa; /* 1: con varios hilos alguna franja va directa; 2: alguna a 1000 px (más pequeño, el formulario va por su textura y no por la
+                  * lista); 0: ninguna; -1: no se mira */
     int funde;   /* la página nombra un modo de fusión: se pinta sobre transparente y el papel va debajo al final */
 } caso;
 
@@ -189,6 +192,22 @@ static void paginas(void) {
         {"RGB con márgenes, con papel debajo", DENTRO("C"), 1, 1},
         {"gris con márgenes y un rectángulo de otro modo debajo, con papel", "0.9 0.9 0.5 rg /X gs 20 20 100 260 re f /Y gs " DENTRO("G"), -1, 1},
         {"con un recorte que la corta", "q 40 40 200 200 re W n " TODA("G") "Q ", 0, 0},
+        {"dentro de un grupo del tamaño de la página", "/F Do ", 1, 0},
+        {"dentro de un grupo, con márgenes", "/H Do ", 2, 0},
+        {"dentro de un grupo movido", "q 1 0 0 1 20 10 cm /H Do Q ", -1, 0},
+        {"dentro de un grupo que va dentro de otro", "/N Do ", 1, 0},
+        {"dentro de un formulario que no es grupo", "/L Do ", -1, 0},
+        {"dentro de un grupo, con papel debajo", "/F Do ", 1, 1},
+        {"dentro de un grupo, sobre un fondo de color", "0.9 0.8 0.7 rg " PAGINA "/H Do ", 2, 0},
+        {"dentro de un grupo, con cosas debajo en la página", "1 0 0 rg 10 10 50 280 re f /F Do ", 1, 0},
+        {"dentro de un grupo, con algo debajo en el grupo", "/J Do ", 1, 0},
+        {"dentro de un grupo con márgenes y la caja a medio píxel", "/V Do ", 2, 0},
+        {"dentro de un grupo más pequeño que la imagen", "/W Do ", 0, 0},
+        {"dentro de un grupo con opacidad", "/A gs /F Do ", 0, 0},
+        {"dentro de un grupo con otro modo de fusión", "0.9 0.9 0.5 rg " PAGINA "/X gs /F Do ", 0, 1},
+        {"dentro de un grupo con un recorte que lo corta", "q 40 40 200 200 re W n /F Do Q ", 0, 0},
+        {"dentro de un grupo, con un rectángulo encima", "/F Do 0 0.5 0 rg 20 0 260 300 re f ", 0, 0},
+        {"dentro de un grupo, con un rectángulo encima en el grupo", "/U Do ", 0, 0},
         {"girada un cuarto de vuelta", "q 0 300 -300 0 300 0 cm /G Do Q ", 0, 0},
         {"reducida a menos de dos tercios", "0.8 g 0 0 300 300 re f q 15 0 0 10 100 100 cm /G Do Q ", 0, 0},
         {"reducida solo un poco", "0.8 g 0 0 300 300 re f q 30 0 0 20 100 100 cm /G Do Q ", -1, 0},
@@ -199,7 +218,8 @@ static void paginas(void) {
         pdf p = {0};
         pdf_arbol(&p, 1, 3, 1);
         pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Resources << /XObject << /G 5 0 R /C 6 0 R"
-                       " /E 7 0 R /P 8 0 R /M 9 0 R /K 11 0 R /S 12 0 R /T 13 0 R >>"
+                       " /E 7 0 R /P 8 0 R /M 9 0 R /K 11 0 R /S 12 0 R /T 13 0 R /F 14 0 R /H 15 0 R /N 16 0 R /L 17 0 R /J 18 0 R /U 19 0 R /V 20 0 R"
+                       " /W 21 0 R >>"
                        " /ExtGState << /A << /ca 0.5 >> %s >> >> >>", casos[k].funde ? "/X << /BM /Multiply >> /Y << /BM /Normal >>" : "");
         pdf_contenido(&p, casos[k].dibujo);
         char dic[400];
@@ -222,6 +242,21 @@ static void paginas(void) {
         objeto_imagen(&p, dic, 12, GH, 1, 3, 0); /* 12: 96 bits por fila */
         snprintf(dic, sizeof(dic), "/Type /XObject /Subtype /Image /Width %d /Height %d /BitsPerComponent 8 /ColorSpace /DeviceGray", GW, GH);
         objeto_imagen(&p, dic, GW, GH, 1, 0, (size_t)GW * 23u + 31u); /* 13: faltan filas */
+        /* 14 a 21: formularios con la imagen dentro; todos menos el 17, grupos de transparencia */
+        static const char *const formas[8][3] = {
+            {"/BBox [0 0 300 300] /Group << /S /Transparency >>", "/XObject << /G 5 0 R >>", TODA("G")},
+            {"/BBox [30 50 270 250] /Group << /S /Transparency >>", "/XObject << /C 6 0 R >>", DENTRO("C")},
+            {"/BBox [0 0 300 300] /Group << /S /Transparency >>", "/XObject << /F 14 0 R >>", "/F Do "},
+            {"/BBox [0 0 300 300]", "/XObject << /G 5 0 R >>", TODA("G")},
+            {"/BBox [0 0 300 300] /Group << /S /Transparency >>", "/XObject << /G 5 0 R >>", "0 0.6 0.9 rg 40 30 200 250 re f " TODA("G")},
+            {"/BBox [0 0 300 300] /Group << /S /Transparency >>", "/XObject << /G 5 0 R >>", TODA("G") "0.8 0.1 0.1 rg 20 0 260 300 re f "},
+            {"/BBox [30.2 50.3 270.4 250.6] /Group << /S /Transparency >>", "/XObject << /C 6 0 R >>", "q 240.2 0 0 200.3 30.2 50.3 cm /C Do Q "},
+            {"/BBox [30 50 270 250] /Group << /S /Transparency >>", "/XObject << /G 5 0 R >>", TODA("G")},
+        };
+        for (int f = 0; f < 8; f++) {
+            snprintf(dic, sizeof(dic), "/Type /XObject /Subtype /Form %s /Resources << %s >>", formas[f][0], formas[f][1]);
+            pdf_flujo(&p, formas[f][2], strlen(formas[f][2]), "%s", dic);
+        }
         pdf_acabar(&p);
         bp_doc *d = pdf_abrir(&p);
         for (int l = 0; l < 3; l++) {
@@ -237,7 +272,7 @@ static void paginas(void) {
                 directas = 0;
                 dibujar(d, 0, lado, lado, hilos[h], buf);
                 COMPROBAR(memcmp(ref, buf, bytes) == 0, "%s a %d: distinta con %d hilos", casos[k].nombre, lado, hilos[h]);
-                if (casos[k].directa > 0) COMPROBAR(directas > 0, "%s a %d con %d hilos: ninguna franja va directa", casos[k].nombre, lado, hilos[h]);
+                if (casos[k].directa == 1 || (casos[k].directa == 2 && lado == 1000)) COMPROBAR(directas > 0, "%s a %d con %d hilos: ninguna franja va directa", casos[k].nombre, lado, hilos[h]);
                 if (casos[k].directa == 0) COMPROBAR(directas == 0, "%s a %d con %d hilos: %d franjas van directas", casos[k].nombre, lado, hilos[h], directas);
                 for (int y = 0; y < lado; y += alto) {
                     bp_render_opts o = {0};

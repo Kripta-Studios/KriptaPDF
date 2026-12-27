@@ -1201,6 +1201,26 @@ void bp_recorte_filas(bp_surface *s, const bp_recorte *r, int x0, int x1, int y0
     }
 }
 
+/* ¿Deja bp_recorte_filas como están todos los píxeles [x0, x1) x [y0, y1)? Con su misma cuenta: los de dentro no los toca, y a los
+ * demás les multiplica el alfa por su cobertura (o lo deja en ella como mucho), que tiene que ser 1 justo. */
+bool bp_recorte_dentro(const bp_recorte *r, int x0, int x1, int y0, int y1) {
+    for (int y = y0; y < y1; y++) {
+        double k[4], a, b;
+        bp_recorte_tramo(r, y, 0.5, k, &a, &b);
+        for (int x = x0; x < x1; x++) {
+            if ((double)x >= a && (double)x < b) {
+                if (b >= (double)x1) break;
+                x = (int)b - 1;
+                continue;
+            }
+            double cob = 1.0;
+            for (int i = 0; i < 4; i++) cob *= bp_clampd(r->nx[i] * ((double)x + 0.5) + k[i] + 0.5, 0.0, 1.0);
+            if ((float)cob != 1.0f) return false;
+        }
+    }
+    return true;
+}
+
 /* Los píxeles de una superficie de w x h con el centro entre medio píxel hacia dentro de r y dos hacia fuera, y lo que cubre de
  * cada uno (bp_recorte_filas). NULL sin memoria; los suelta quien llama. */
 bp_recorte_px *bp_recorte_orilla(const bp_recorte *r, int w, int h, size_t *n) {

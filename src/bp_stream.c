@@ -7760,8 +7760,8 @@ size_t bp_imagen_plan_sumar(bp_imagen_plan *p, double tope, int num_threads) {
 }
 
 bool bp_imagen_plan_directa(const bp_imagen_plan *p, uint8_t *bytes, int ancho, int y0, int y1, const uint8_t *fondo, float *mem, float *aparte,
-                            void (*convertir)(const float *rgba, uint8_t *bytes, size_t npx)) {
-    return bp_imagen_directa(p, bytes, ancho, y0, y1, fondo, mem, aparte, convertir, BP_DIRECTA_UMBRAL, BP_DIRECTA_VECTOR);
+                            void (*convertir)(const float *rgba, uint8_t *bytes, size_t npx), int dx, int dy, const bp_recorte *rec) {
+    return bp_imagen_directa(p, bytes, ancho, y0, y1, fondo, mem, aparte, convertir, BP_DIRECTA_UMBRAL, BP_DIRECTA_VECTOR, dx, dy, rec);
 }
 
 void bp_imagen_plan_liberar(bp_imagen_plan *p) {

@@ -914,33 +914,58 @@ static bool bp_ld_franja_directa(bp_bg1_tub *tb, bp_ld_memoria *m, bp_surface *t
 
 /* La franja final [Y0, Y1), que parte del color liso col y pinta desde la operación k0: si lo último que la toca es una imagen opaca de la
  * lista (bp_imagen_plan_directa), sus filas van directas a la salida, sin rellenar la tesela, sin mezclar y sin la pasada de conversión.
+ * También si lo último es un grupo sin efecto (opacidad 1, modo Normal, sin máscara, sin nada pintado ya, con las muestras de la página
+ * y entero dentro de quien lo lleva) cuyo lienzo acaba, a su vez, en esa imagen: un píxel con alfa 1 del grupo llega a la página con su
+ * color tal cual (comp_surf_worker), así que sobra también la tesela del grupo. Si el lienzo del grupo lleva el recorte a su /BBox (su
+ * superficie tiene un píxel de más por cada lado), la imagen tiene que estar en él, y el recorte no cambiar ninguno de sus píxeles.
  * Si la imagen llena la franja, lo de debajo no se ve y no se pinta; si no la llena, vale solo cuando debajo no hay más que el color liso,
  * que se escribe ya convertido a los lados. El papel de la página, que va debajo de todo, no cuenta: no cambia un píxel con alfa 1
  * (bp_pagina_papel), y a los lados es él sobre el color liso, como en bp_ld_franja_lisa. Mismos bytes: en los píxeles de la imagen la
  * tesela tendría su color con alfa 1, y la conversión es la misma. false sin haber dejado nada que valga: la franja sigue por el camino
  * de siempre, que la escribe entera. */
 static bool bp_ld_franja_imagen(bp_bg1_tub *tb, bp_ld_memoria *m, int k0, const float col[4], int Y0, int Y1) {
-    const bp_bg1_lienzo *ld = tb->ld;
+    const bp_bg1_lienzo *ld = tb->ld, *c = ld;
     const int w = ld->surf->w;
     if (ld->surf->premul || !m->imagen) return false;
-    int j = ld->n - 1;
-    while (j >= k0 && (ld->it[j].tipo == BP_LD_PAPEL || ld->it[j].y1 <= Y0 || ld->it[j].y0 >= Y1)) j--;
-    if (j < k0) return false;
-    const bp_bg1_item *it = &ld->it[j];
-    if (it->tipo != BP_LD_IMAGEN || it->rec || it->u.imagen.aparte || it->a != 1.0f || it->bm != BP_BM_NORMAL) return false;
+    const bp_bg1_item *it = NULL;
+    const bp_recorte *rec = NULL;
+    int dx = 0, dy = 0, desde = k0;
+    bool sola = true; /* en ningún nivel hay nada más debajo: lo que la imagen no tape es el color liso */
+    for (int nivel = 0; nivel < BP_LD_NIVELES; nivel++) {
+        const int f0 = Y0 - dy, f1 = Y1 - dy; /* la franja, en las filas de c */
+        int j = c->n - 1;
+        while (j >= desde && (c->it[j].tipo == BP_LD_PAPEL || c->it[j].y1 <= f0 || c->it[j].y0 >= f1)) j--;
+        if (j < desde) return false;
+        it = &c->it[j];
+        if (it->rec || it->a != 1.0f || it->bm != BP_BM_NORMAL) return false;
+        for (int i = desde; sola && i < j; i++) sola = c->it[i].tipo == BP_LD_PAPEL || c->it[i].y1 <= f0 || c->it[i].y0 >= f1;
+        if (it->tipo != BP_LD_GRUPO) break;
+        const bp_bg1_lienzo *h = it->u.grupo.hijo;
+        int h0 = f0 - it->u.grupo.dy0, h1 = f1 - it->u.grupo.dy0; /* la franja, en las filas del hijo, como en bp_ld_pintar_grupo */
+        if (h0 < 0) h0 = 0;
+        if (h1 > h->surf->h) h1 = h->surf->h;
+        if (rec || h0 >= h1 || it->u.grupo.lum || it->u.grupo.clip || h->surf->premul ||
+            h->surf->muestras != ld->surf->muestras || bp_ld_hay_hechas(h, h0, h1)) return false;
+        /* entero dentro de quien lo lleva: si no, bp_ld_componer_filas lo corta, o no lo compone */
+        if (it->u.grupo.dx0 < 0 || it->u.grupo.dy0 < 0 || h->surf->w > c->surf->w - it->u.grupo.dx0 ||
+            h->surf->h > c->surf->h - it->u.grupo.dy0) return false;
+        if (h->recortado) rec = &h->recorte;
+        dx += it->u.grupo.dx0;
+        dy += it->u.grupo.dy0;
+        c = h;
+        desde = 0;
+    }
+    if (it->tipo != BP_LD_IMAGEN || it->u.imagen.aparte) return false;
     uint8_t c8[4];
     const uint8_t *fondo = NULL;
-    if (it->x0 > 0 || it->x1 < w || it->y0 > Y0 || it->y1 < Y1) { /* no la llena: debajo, solo el color liso */
-        for (int i = k0; i < j; i++) {
-            if (ld->it[i].tipo != BP_LD_PAPEL && ld->it[i].y1 > Y0 && ld->it[i].y0 < Y1) return false;
-        }
+    if (sola) { /* donde no llegue la imagen, el color liso, con el papel debajo */
         float liso[4];
         memcpy(liso, col, sizeof(liso));
         if (ld->papel) bp_pagina_papel(liso, ld->papel, 0, 1);
         bp_b2_conv8(liso, c8, 1);
         fondo = c8;
     }
-    return bp_imagen_plan_directa(it->u.imagen.plan, ld->rgba_out, w, Y0, Y1, fondo, m->imagen, m->tesela, bp_b2_conv8);
+    return bp_imagen_plan_directa(it->u.imagen.plan, ld->rgba_out, w, Y0, Y1, fondo, m->imagen, m->tesela, bp_b2_conv8, dx, dy, rec);
 }
 
 static void *bp_bg1_tub_franjas(void *arg) {

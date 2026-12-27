@@ -1013,21 +1013,30 @@ static bool bp_imagen_guardar(const bp_filas_tarea *t, int32_t *cols, const bp_f
     return true;
 }
 
+/* (dx, dy): el píxel de la página en que cae el primero de la superficie de la imagen; las filas [y0, y1) y `ancho` son de la página.
+ * rec: el recorte que se aplicaría luego a esa superficie, o NULL. */
 static bool bp_imagen_directa(const bp_imagen_plan *p, uint8_t *bytes, int ancho, int y0, int y1, const uint8_t *fondo, float *mem,
-                              float *aparte, bp_directa_conv conv, float umbral, bool vector) {
+                              float *aparte, bp_directa_conv conv, float umbral, bool vector, int dx, int dy, const bp_recorte *rec) {
     if (!p || !p->opaca || p->caja || p->px || p->cuarto || !bytes || !mem || !conv || y0 >= y1) return false;
     const bp_filas_tarea *t = &p->t;
     const bp_mask_worker_args *w = &t->w;
-    const int x0 = w->dx0 + t->a, n = t->b - t->a;
-    if (x0 < 0 || n < 1 || n > ancho - x0) return false;
+    const int64_t desde = (int64_t)w->dx0 + t->a + dx;
+    const int n = t->b - t->a;
+    if (desde < 0 || n < 1 || desde > ancho - n) return false;
+    const int x0 = (int)desde;
     const bp_mat inv = w->inv_ctm;
     /* Las filas que pinta bp_filas_obrero, con su misma cuenta. Si no las pinta todas de lado a lado, lo demás es el fondo. */
     bool todas = x0 == 0 && n == ancho;
     for (int y = y0; y < y1 && todas; y++) {
-        const double v = bp_eje(inv.d, (double)(y + w->info->en_y) + 0.5, inv.f);
-        todas = y >= p->dy0 && y < p->dy1 && !(v < 0.0 || v > 1.0);
+        const double v = bp_eje(inv.d, (double)(y - dy + w->info->en_y) + 0.5, inv.f);
+        todas = y - dy >= p->dy0 && y - dy < p->dy1 && !(v < 0.0 || v > 1.0);
     }
     if (!todas && !fondo) return false;
+    for (int y = y0; rec && y < y1; y++) { /* el recorte no puede cambiar ninguno de los píxeles que pinta: dejarían de tener alfa 1 */
+        const double v = bp_eje(inv.d, (double)(y - dy + w->info->en_y) + 0.5, inv.f);
+        if (y - dy < p->dy0 || y - dy >= p->dy1 || v < 0.0 || v > 1.0) continue;
+        if (!bp_recorte_dentro(rec, w->dx0 + t->a, w->dx0 + t->b, y - dy, y - dy + 1)) return false;
+    }
     const size_t m = (size_t)(t->xb - t->xa) * 4u;
     float *fila[2] = {mem, mem + m}, *sale = mem + 2u * m, *h[2] = {aparte, aparte ? aparte + 4u * (size_t)n : NULL};
     int64_t cual[2] = {-1, -1}, estirada[2] = {-1, -1};
@@ -1035,8 +1044,8 @@ static bool bp_imagen_directa(const bp_imagen_plan *p, uint8_t *bytes, int ancho
     unsigned cuenta[2] = {0, 0};
     for (int y = y0; y < y1; y++) {
         uint8_t *d = bytes + (size_t)y * (size_t)ancho * 4u;
-        const double v = bp_eje(inv.d, (double)(y + w->info->en_y) + 0.5, inv.f);
-        if (y < p->dy0 || y >= p->dy1 || v < 0.0 || v > 1.0) {
+        const double v = bp_eje(inv.d, (double)(y - dy + w->info->en_y) + 0.5, inv.f);
+        if (y - dy < p->dy0 || y - dy >= p->dy1 || v < 0.0 || v > 1.0) {
             for (int j = 0; j < ancho; j++) memcpy(d + 4 * (size_t)j, fondo, 4);
             continue;
         }
