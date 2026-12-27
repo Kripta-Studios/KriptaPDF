@@ -3,7 +3,8 @@
  * salir lo mismo que con un hilo, que no adelanta nada. Con máscaras, repetidas, dentro de un formulario, rotas, nombradas y no
  * pintadas, varios hilos con el mismo documento, y cerrándolo cuando aún queda alguna a medias. Y no se gasta en lo que no se sabe si
  * se usa: ni se infla un object stream para mirar una imagen que solo sale en un comentario, ni un flujo que da más de lo que dice.
- * Un JPEG de cuatro componentes se adelanta como lo va a pedir quien lo pinta, diga lo que diga su /ColorSpace, y no se lee dos veces. */
+ * Un JPEG de cuatro componentes se adelanta como lo va a pedir quien lo pinta, diga lo que diga su /ColorSpace, y no se lee dos veces.
+ * El que va dentro de Flate se adelanta igual, si no se infla mucho más de lo que ocupa. */
 #include "prueba.h"
 #include "bp_internal.h"
 #include <pthread.h>
@@ -170,6 +171,77 @@ static void comprobar_cmyk(const char *cs) {
     pdf_liberar(&p);
 }
 
+/* Los n bytes de c en formato zlib, sin comprimir, y detrás 1 + 258 * veces ceros, comprimidos. */
+static texto zlib_con_cola(const uint8_t *c, size_t n, int veces) {
+    texto z = {0};
+    const uint8_t cabecera[7] = {0x78, 0x01, 0, (uint8_t)n, (uint8_t)(n >> 8), (uint8_t)~n, (uint8_t)(~n >> 8)};
+    anadir(&z, cabecera, sizeof(cabecera));
+    anadir(&z, c, n);
+    uint64_t bits = 0;
+    int hay = 0;
+#define PON(v, k) do { bits |= (uint64_t)(v) << hay; hay += (k); while (hay >= 8) { anadir(&z, &(uint8_t){(uint8_t)bits}, 1); bits >>= 8; hay -= 8; } } while (0)
+    PON(3, 3);    /* el último bloque, con los códigos fijos */
+    PON(0x0C, 8); /* un cero */
+    for (int i = 0; i < veces; i++) PON(0xA3, 13); /* 258 bytes a distancia 1 */
+    PON(0, 7);    /* el final */
+    PON(0, 7);
+#undef PON
+    uint32_t a = 1, b = 0;
+    for (size_t i = 0; i < n + 1 + 258 * (size_t)veces; i++) {
+        a = (a + (i < n ? c[i] : 0)) % 65521u;
+        b = (b + a) % 65521u;
+    }
+    const uint8_t adler[4] = {(uint8_t)(b >> 8), (uint8_t)b, (uint8_t)(a >> 8), (uint8_t)a};
+    anadir(&z, adler, sizeof(adler));
+    return z;
+}
+
+/* Un JPEG dentro de Flate, y de máscara el mismo: se adelantan los dos. Con un mega de ceros detrás, no, y sale lo mismo. */
+static void comprobar_envuelto(void) {
+    static const char hex[] = /* el de mascara_adelantada.c */
+        "ffd8ffdb0043000101010101010101010101010101010101010101010101010101010101010101"
+        "0101010101010101010101010101010101010101010101010101010101010101ffc40026"
+        "000100000000000000000000000000000000100100000000000000000000000000000000"
+        "ffc00011080008001003011100021100031100ffdd00040001ffda000c03010002000300003f0003ffd003ffd9";
+    static uint8_t una[LADO * LADO * 4], otra[LADO * LADO * 4], primera[LADO * LADO * 4];
+    static char o[60000];
+    uint8_t jpg[512];
+    const size_t nj = de_hex(hex, jpg, sizeof(jpg));
+    size_t n = 0;
+    for (int i = 0; i < 1200; i++)
+        n += (size_t)snprintf(o + n, sizeof(o) - n, "%d.%d 0 0 rg %d %d 9 7 re f\n", i % 2, i % 9, i * 7 % 290, i * 13 % 290);
+    n += (size_t)snprintf(o + n, sizeof(o) - n, "q 200 0 0 200 20 20 cm /I Do Q\n");
+    for (int k = 0; k < 2; k++) {
+        const texto z = k ? zlib_con_cola(jpg, nj, 4096) : zlib_sin_comprimir((const char *)jpg, nj);
+        pdf p = {0};
+        pdf_arbol(&p, 1, 3, 1);
+        pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] /Contents 4 0 R /Resources << /XObject << /I 5 0 R >> >> >>", LADO, LADO);
+        pdf_flujo(&p, o, n, "%s", "");
+        for (int m = 0; m < 2; m++) /* con las medidas del diccionario, mayores, merece adelantarse */
+            pdf_flujo(&p, z.b, z.n, "/Type /XObject /Subtype /Image /Width %d /Height %d /BitsPerComponent 8 /ColorSpace /Device%s"
+                      " /Filter [/FlateDecode /DCTDecode]", W, H, m ? "Gray" : "RGB /SMask 6 0 R");
+        pdf_acabar(&p);
+        uint64_t cogidas = 0;
+        for (int v = 0; v < 13; v++) {
+            bp_doc *d = pdf_abrir(&p);
+            dibujar(d, 0, LADO, LADO, v ? 1 + v % 8 : 1, v ? otra : una);
+            bp_adelanto_esperar(d);
+            cogidas += d->adl_cogidas;
+            COMPROBAR(k == 1 || d->adl_tiradas == 0, "JPEG dentro de Flate: se lee dos veces con %d hilos", 1 + v % 8);
+            COMPROBAR(d->adl_vivos == 0, "JPEG dentro de Flate: quedan %d bytes apartados", (int)d->adl_vivos);
+            COMPROBAR(v == 0 || memcmp(una, otra, sizeof(una)) == 0, "JPEG dentro de Flate, %d: distinto con %d hilos", k, 1 + v % 8);
+            bp_close(d);
+        }
+        COMPROBAR((cogidas > 0) == (k == 0), "JPEG dentro de Flate, %d: se cogen %d adelantados", k, (int)cogidas);
+        if (k == 0) memcpy(primera, una, sizeof(una));
+        else COMPROBAR(memcmp(primera, una, sizeof(una)) == 0, "JPEG dentro de Flate: con ceros detrás sale otra cosa");
+        pdf_liberar(&p);
+        free(z.b);
+    }
+    const uint8_t blanco[3] = {255, 255, 255};
+    COMPROBAR(memcmp(primera + (LADO * 100 + 100) * 4, blanco, 3) != 0, "JPEG dentro de Flate: no sale la imagen");
+}
+
 static uint8_t sola[PAGINAS][LADO * LADO * 4];
 typedef struct { bp_doc *doc; int desde, mal; } quien;
 
@@ -225,5 +297,6 @@ int main(void) {
     comprobar_tiradas();
     static const char *const espacios[] = {"/DeviceCMYK", "/DeviceRGB", "/DeviceGray", "[/ICCBased 6 0 R]", "[/ICCBased 7 0 R]"};
     for (int i = 0; i < 5; i++) comprobar_cmyk(espacios[i]);
+    comprobar_envuelto();
     return resultado("imagen_adelantada");
 }

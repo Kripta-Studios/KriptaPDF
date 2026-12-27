@@ -62,12 +62,9 @@ static bool bp_muestras_propias(bp_muestras *m) {
 
 static int bp_color_transform(bp_doc *doc, bp_arena *arena, const bp_val *dict);
 
-/* Descodifica el flujo stm, de info: las muestras o, si es JPEG 2000, su flujo. Las de una máscara JPEG, en gris. */
-static bool bp_muestras_leer(bp_doc *doc, bp_arena *arena, const bp_val *stm, const bp_image_info *info, bool mascara, bool clave,
+/* Cambia el JPEG que hay en m, de la imagen stm, por sus muestras. Las de una máscara, en gris. */
+static bool bp_muestras_jpeg(bp_doc *doc, bp_arena *arena, const bp_val *stm, const bp_image_info *info, bool mascara, bool clave,
                              int hilos, bp_muestras *m) {
-    *m = (bp_muestras){0};
-    m->px = bp_decode_stream(doc, arena, stm, &m->n);
-    if (!m->px || !info->is_dct) return m->px != NULL;
     uint8_t *const d = m->px;
     const int n = (int)m->n, comps = info->comps; /* los del /ColorSpace del diccionario */
     int pide = 1;
@@ -93,6 +90,15 @@ static bool bp_muestras_leer(bp_doc *doc, bp_arena *arena, const bp_val *stm, co
     }
     m->n = m->px ? (size_t)m->w * (size_t)m->h * (size_t)pide : 0;
     return m->px != NULL;
+}
+
+/* Descodifica el flujo stm, de info: las muestras o, si es JPEG 2000, su flujo. */
+static bool bp_muestras_leer(bp_doc *doc, bp_arena *arena, const bp_val *stm, const bp_image_info *info, bool mascara, bool clave,
+                             int hilos, bp_muestras *m) {
+    *m = (bp_muestras){0};
+    m->px = bp_decode_stream(doc, arena, stm, &m->n);
+    if (!m->px || !info->is_dct) return m->px != NULL;
+    return bp_muestras_jpeg(doc, arena, stm, info, mascara, clave, hilos, m);
 }
 
 static size_t bp_img_tope(const bp_doc *doc) {

@@ -1,9 +1,10 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* Las imágenes de un contenido, por adelantado (Kripta Studios, 2026-12-26). Incluido por kripta_imagen_guardada.inc.
  *
- * Antes de ejecutar un contenido que ya está entero en memoria, unos hilos descodifican las imágenes Flate y JPEG que nombra, y sus
- * máscaras, en el orden en que salen, mientras el que dibuja hace lo demás. Al llegar a una, si está, la coge; si está a medias, la
- * espera; y si nadie ha empezado con ella, la descodifica él como siempre. Solo cambia quién descodifica y cuándo.
+ * Antes de ejecutar un contenido que ya está entero en memoria, unos hilos descodifican las imágenes Flate y JPEG que nombra, también el
+ * JPEG que va dentro de Flate, y sus máscaras, en el orden en que salen, mientras el que dibuja hace lo demás. Al llegar a una, si está,
+ * la coge; si está a medias, la espera; y si nadie ha empezado con ella, la descodifica él como siempre. Solo cambia quién descodifica
+ * y cuándo.
  *
  * Un contenido puede nombrar imágenes que luego no se ven, y un flujo dar mucho más de lo que dice su diccionario. Por eso aquí solo se
  * mira lo que ya está leído (bp_leer_leido); lo que da cada flujo se apunta en la cuenta de la página al cogerlo, y no si no se usa; el
@@ -19,6 +20,7 @@
 #define BP_ADL_MEMORIA ((size_t)1 << 30)           /* con menos en la máquina, no */
 #define BP_ADL_TIRADAS 3u                          /* y una más por cada ocho que se usan */
 #define BP_ADL_DE_MAS 65536                        /* un flujo puede traer alguna fila más */
+#define BP_ADL_JPEG_FLATE 4u                       /* veces lo que ocupa: lo que se aparta para un JPEG que va dentro de Flate */
 #define BP_ADL_LEJOS 600u                          /* bytes de contenido; antes, quien dibuja llega enseguida */
 
 typedef struct bp_adl_uno {
@@ -27,6 +29,7 @@ typedef struct bp_adl_uno {
     bool reparte;      /* quien dibuja lo descodificaría entre todos sus hilos */
     enum { BP_ADL_ESPERA, BP_ADL_EN_ELLO, BP_ADL_HECHO, BP_ADL_FUERA } estado;
     uint64_t mide;     /* lo que dará como mucho */
+    uint64_t dentro;   /* si es un JPEG dentro de Flate, lo que ocupará como mucho sin él; si no, 0 */
     uint64_t ocupa;    /* con lo que hay que leer; está en doc->adl_vivos de EN_ELLO a HECHO */
     double ms;         /* más o menos */
     size_t lejos;      /* dónde está su primer Do */
@@ -91,7 +94,7 @@ static int bp_adl_sof(const uint8_t *d, size_t n) {
 /* Descodifica u, que ya es de este hilo; en k, cómo se ha leído: en u lo pone quien llama, con mu, que otros lo miran. */
 static bool bp_adl_hacer(bp_doc *doc, bp_adl_uno *u, bp_img_guardada *k) {
     /* una cuenta a la que solo le queda lo apartado: el flujo que da más no se acaba de inflar */
-    const int64_t pagina = bp_dec_para(doc, BP_ADL_DE_MAS), imagenes = (int64_t)(BP_DEC_MAX - u->mide);
+    const int64_t pagina = bp_dec_para(doc, BP_ADL_DE_MAS + (int64_t)u->dentro), imagenes = (int64_t)(BP_DEC_MAX - u->mide);
     bp_cuenta cuenta = {.dec_pagina = pagina, .dec_imagenes = imagenes}, *const antes = bp_cuenta_abrir(&cuenta);
     bp_arena arena;
     bp_arena_init(&arena, 8 * 1024);
@@ -101,13 +104,17 @@ static bool bp_adl_hacer(bp_doc *doc, bp_adl_uno *u, bp_img_guardada *k) {
     bool vale = stm && stm->type == BP_VAL_STREAM && !stm->u.stream.en_memoria && stm->u.stream.data_len == u->k.len &&
                 stm->u.stream.data_off <= doc->data_len && u->k.len <= doc->data_len - stm->u.stream.data_off;
     if (vale && u->jpeg) { /* las medidas que valen son las del JPEG */
-        const uint8_t *d = doc->data + stm->u.stream.data_off;
         int w = 0, h = 0;
-        vale = stbi_info_from_memory(d, (int)u->k.len, &w, &h, &info.comps) && w > 0 && h > 0 &&
+        u->m = (bp_muestras){0};
+        u->m.px = bp_decode_stream(doc, &arena, stm, &u->m.n);
+        vale = u->m.px && u->m.n <= INT32_MAX && stbi_info_from_memory(u->m.px, (int)u->m.n, &w, &h, &info.comps) && w > 0 && h > 0 &&
                (uint64_t)w * (uint64_t)h * (u->k.mascara ? 1u : 4u) <= u->mide;
         if (u->k.comps == 4) info.comps = 4;
+        if (vale) vale = bp_muestras_jpeg(doc, &arena, stm, &info, u->k.mascara, false, 1, &u->m);
+        else free(u->m.px);
+    } else {
+        vale = vale && bp_muestras_leer(doc, &arena, stm, &info, u->k.mascara, false, 1, &u->m);
     }
-    vale = vale && bp_muestras_leer(doc, &arena, stm, &info, u->k.mascara, false, 1, &u->m);
     if (!bp_leer_todo() && vale) {
         free(u->m.px);
         vale = false;
@@ -179,7 +186,15 @@ static void bp_adl_apuntar(struct bp_adelanto *a, bp_arena *arena, const bp_val 
     if (a->n == BP_ADL_MAX || !stm || stm->type != BP_VAL_STREAM || !stm->u.stream.dict || stm->u.stream.obj_num <= 0) return;
     bp_doc *doc = a->doc;
     const bp_val *dict = stm->u.stream.dict, *f = bp_dict_get_resolved(doc, arena, dict, "Filter");
-    if (f && f->type == BP_VAL_ARRAY && f->u.arr.len == 1) f = bp_resolve(doc, arena, f->u.arr.items[0]);
+    bool dentro = false; /* de Flate */
+    if (f && f->type == BP_VAL_ARRAY && f->u.arr.len == 2) {
+        const bp_val *fuera = bp_resolve(doc, arena, f->u.arr.items[0]);
+        f = bp_resolve(doc, arena, f->u.arr.items[1]);
+        dentro = fuera && f && bp_name_eq(fuera, "FlateDecode", "Fl") && bp_name_eq(f, "DCTDecode", "DCT");
+        if (!dentro) return;
+    } else if (f && f->type == BP_VAL_ARRAY && f->u.arr.len == 1) {
+        f = bp_resolve(doc, arena, f->u.arr.items[0]);
+    }
     if (!f || !bp_val_is_name(bp_dict_get_resolved(doc, arena, dict, "Subtype"), "Image")) return;
     bp_adl_uno u = {.k = {.num = stm->u.stream.obj_num, .len = stm->u.stream.data_len, .mascara = mascara},
                     .jpeg = bp_name_eq(f, "DCTDecode", "DCT"), .lejos = lejos};
@@ -189,7 +204,8 @@ static void bp_adl_apuntar(struct bp_adelanto *a, bp_arena *arena, const bp_val 
                       bp_val_num(bp_dict_get_resolved(doc, arena, dict, "Height"), 0.0);
     if (!u.jpeg) u.mide = bp_dec_medida(doc, arena, dict);
     else if (px > 0.0 && px < 1e9) u.mide = (uint64_t)px * (mascara ? 1u : 4u);
-    u.ocupa = u.mide + u.k.len;
+    if (dentro) u.dentro = (uint64_t)u.k.len * BP_ADL_JPEG_FLATE;
+    u.ocupa = u.mide + u.k.len + u.dentro;
     if (u.mide == 0 || u.mide > BP_ADL_UNO || u.k.len > BP_ADL_UNO || bp_img_hay(doc, u.k.num)) return;
     if (u.jpeg && !mascara) { /* con estos no se piden las muestras corrientes */
         const bp_val *cs = bp_dict_get_resolved(doc, arena, dict, "ColorSpace");
@@ -201,7 +217,7 @@ static void bp_adl_apuntar(struct bp_adelanto *a, bp_arena *arena, const bp_val 
     u.ms = (double)stm->u.stream.data_len / 250e3 + (u.jpeg ? px / 200e3 : (double)u.mide / 4e6);
     const size_t off = stm->u.stream.data_off;
     u.reparte = u.jpeg && !mascara && !stm->u.stream.en_memoria && off <= doc->data_len && u.k.len <= doc->data_len - off &&
-                bp_adl_se_reparte(doc->data + off, u.k.len);
+                (dentro ? u.k.len >= 2u * JH_TROZO_BYTES : bp_adl_se_reparte(doc->data + off, u.k.len)); /* sin inflar no se ve si es progresivo */
     a->u[a->n++] = u;
 }
 
