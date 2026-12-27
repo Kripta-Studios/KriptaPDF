@@ -900,6 +900,7 @@ static bp_val *parse_num_or_ref(bp_arena *arena, const uint8_t *buf, size_t len,
 static bp_val *parse_obj_depth(bp_doc *doc, bp_arena *arena, const uint8_t *buf,
                                size_t len, size_t *pos, int depth, int cur_obj_num) {
     if (!arena || !buf || !pos || depth > 256) return NULL;
+    if (depth > 0 && depth % BP_PILA_CADA == 0 && !bp_pila_para_objetos()) return NULL;
     skip_ws_comments(buf, len, pos);
     size_t p = *pos;
     if (p >= len) return NULL;
@@ -2790,7 +2791,11 @@ static void bp_detect_hw_limits(int *threads_out, size_t *mem_budget_out) {
         (void)mallopt(M_TRIM_THRESHOLD, 64 * 1024);
     }
 #if defined(KRIPTA_KX)
-    else if (mem_limit >= ((size_t)1 << 30)) {
+    else if (mem_limit >= ((size_t)1 << 30) && bp_sitio_libre() < ((size_t)1 << 30)) {
+        /* Con un tope de memoria virtual cerca (ulimit -v), los 64 MiB de abajo no cabrían cuando aún hay sitio, y fallaría hasta una
+         * reserva de 1 KB. Muy cerca estorban también los 128 KiB que pide glibc de más: crece lo justo. */
+        if (bp_sitio_libre() < ((size_t)64 << 20)) (void)mallopt(M_TOP_PAD, 0);
+    } else if (mem_limit >= ((size_t)1 << 30)) {
         /* Con memoria de sobra, glibc no debe devolver al sistema cada búfer de trabajo en cuanto se libera: el
          * motor reserva y suelta bloques de cientos de KiB en cada tarea de cada reparto, y por omisión cada uno
          * es un mmap/munmap (o un brk/mprotect al crecer y recortar la arena) que detiene a todos los hilos del
@@ -2955,17 +2960,19 @@ static bp_doc *bp_abrir(bp_doc *doc, char *err_buf, size_t err_cap) {
     return doc;
 }
 
-typedef struct { bp_doc *doc; char *err; size_t cap; } bp_abrir_pedido;
+typedef struct { bp_doc *doc; char *err; size_t cap; bool corto; } bp_abrir_pedido;
 static void *bp_abrir_hacer(void *arg) {
     bp_abrir_pedido *a = arg;
+    (void)bp_pila_falto();
     a->doc = bp_abrir(a->doc, a->err, a->cap);
+    a->corto = bp_pila_falto();
     return NULL;
 }
 static bp_doc *open_common(bp_doc *doc, char *err_buf, size_t err_cap) {
-    bp_abrir_pedido a = {doc, err_buf, err_cap};
-    if (!bp_con_pila(BP_PILA_OBJETOS, bp_abrir_hacer, &a)) {
+    bp_abrir_pedido a = {doc, err_buf, err_cap, false};
+    if (!bp_con_pila(BP_PILA_OBJETOS, bp_abrir_hacer, &a) || a.corto) {
         set_err(err_buf, err_cap, "Out of memory");
-        bp_close(doc);
+        bp_close(a.doc); /* NULL si bp_abrir ya lo ha cerrado */
         return NULL;
     }
     return a.doc;
@@ -6049,6 +6056,15 @@ static void *bp_consultar(void *arg) {
     else if (c->que == BP_MARCADORES) c->r = bp_pagina_marcadores(c->doc, c->salida, c->n, c->num);
     else c->r = bp_pagina_anotaciones(c->doc, c->num, c->salida, c->n);
     bp_cuenta_abrir(fuera);
+    if (cuenta.sin_pila && c->r == 0) { /* a medias, no */
+        if (c->que == BP_MARCADORES) bp_free_outlines(*(bp_outline_item **)c->salida, *c->n);
+        else if (c->que == BP_ANOTACIONES) bp_free_annotations(*(bp_annot **)c->salida, *c->n);
+        if (c->n) {
+            *(void **)c->salida = NULL;
+            *c->n = 0;
+        }
+        c->r = -1;
+    }
     return NULL;
 }
 

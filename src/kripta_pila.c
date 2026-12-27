@@ -25,6 +25,7 @@ static void bp_pila_mirar(void) {}
 static bool bp_pila_crecer(size_t n) { return n > 0; }
 #elif defined(__linux__)
 #include <alloca.h>
+#include <stdio.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/syscall.h>
@@ -40,6 +41,19 @@ static void bp_pila_limites(uintptr_t *fondo, uintptr_t *alto) {
         *alto = *fondo + n;
     }
     pthread_attr_destroy(&a);
+}
+
+/* Lo que queda hasta el tope de memoria virtual (ulimit -v): SIZE_MAX si no hay tope, y 0 si no se sabe. */
+size_t bp_sitio_libre(void) {
+    struct rlimit r;
+    if (getrlimit(RLIMIT_AS, &r) != 0 || r.rlim_cur == RLIM_INFINITY) return SIZE_MAX;
+    unsigned long long paginas = 0;
+    FILE *f = fopen("/proc/self/statm", "r");
+    if (!f) return 0;
+    const bool leido = fscanf(f, "%llu", &paginas) == 1;
+    fclose(f);
+    const unsigned long long ocupa = paginas * (unsigned long long)sysconf(_SC_PAGESIZE), tope = (unsigned long long)r.rlim_cur;
+    return leido && tope > ocupa ? (size_t)(tope - ocupa) : 0;
 }
 
 /* Toca todas las páginas de los n bytes de debajo, de arriba abajo, y la pila crece hasta ahí. */
@@ -62,7 +76,13 @@ static bool bp_pila_crecer(size_t n) {
     static _Thread_local uintptr_t hasta; /* hasta dónde ha crecido ya: no vuelve atrás */
     const uintptr_t aqui = (uintptr_t)__builtin_frame_address(0);
     if (!bp_pila_tope || (hasta != 0 && aqui - n >= hasta)) return true;
-    const size_t prueba = n + ((size_t)256 << 10);
+    const uintptr_t pagina = (uintptr_t)sysconf(_SC_PAGESIZE);
+    unsigned char una;
+    if (mincore((void *)((aqui - n) & ~(pagina - 1u)), (size_t)pagina, &una) == 0) { /* ya existe: no hay que pedir nada */
+        hasta = aqui - n;
+        return true;
+    }
+    const size_t prueba = n + (n < (size_t)256 << 10 ? n : (size_t)256 << 10);
     void *p = mmap(NULL, prueba, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (p == MAP_FAILED) return false;
     munmap(p, prueba);
@@ -85,9 +105,23 @@ static size_t bp_pila_queda(void) {
     return aqui > fondo && aqui <= alto ? (size_t)(aqui - fondo) : 0;
 }
 
+static _Thread_local bool bp_pila_falta; /* bp_pila_falto */
 static bool bp_pila_cabe(size_t n) {
     const size_t queda = bp_pila_queda();
     return queda == 0 || (queda >= n + (size_t)BP_PILA_FINAL && bp_pila_crecer(n));
+}
+
+bool bp_pila_para_objetos(void) {
+    if (bp_pila_cabe(BP_PILA_HOJA)) return true;
+    bp_pila_falta = true;
+    if (bp_cuenta_hilo) __atomic_store_n(&bp_cuenta_hilo->sin_pila, true, __ATOMIC_RELAXED);
+    return false;
+}
+
+bool bp_pila_falto(void) {
+    const bool si = bp_pila_falta;
+    bp_pila_falta = false;
+    return si;
 }
 
 bool bp_pila_para_otro(bp_doc *doc, size_t n) {
@@ -97,7 +131,7 @@ bool bp_pila_para_otro(bp_doc *doc, size_t n) {
 }
 
 /* Hace f(arg) aquí o, si quedan menos de minimo bytes de pila, en un hilo propio, con menos si no hay memoria para tanta. Si tampoco se
- * puede crear, aquí, si hay para empezar. */
+ * puede crear, aquí, si hay para empezar: para leer objetos basta con lo de uno sin nada dentro, que casi siempre existe ya. */
 bool bp_con_pila(size_t minimo, void *(*f)(void *), void *arg) {
     const size_t queda = bp_pila_queda();
     for (size_t n = (size_t)BP_PILA_PROPIA; queda < minimo && n > queda && n >= (size_t)1 << 20; n /= 4) {
@@ -112,7 +146,7 @@ bool bp_con_pila(size_t minimo, void *(*f)(void *), void *arg) {
         }
     }
     bp_pila_mirar();
-    if (!bp_pila_cabe(BP_PILA_OBJETOS)) return false;
+    if (!bp_pila_cabe(minimo > BP_PILA_OBJETOS ? BP_PILA_OBJETOS : BP_PILA_HOJA)) return false;
     f(arg);
     return true;
 }

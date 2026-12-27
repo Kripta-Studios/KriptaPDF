@@ -1080,9 +1080,16 @@ bool kripta_jpx(const uint8_t *datos, size_t n, const kripta_jpx_op *op, int64_t
  * está dibujando o leyendo dará error (bp_cuenta.sin_pila). */
 #define BP_PILA_DIBUJO ((size_t)6 << 20)
 #define BP_PILA_OBJETOS ((size_t)384 << 10)
+#define BP_PILA_HOJA ((size_t)80 << 10) /* leer un objeto con hasta BP_PILA_CADA niveles dentro: 1,1 KB cada uno, y 41 el descompresor */
+#define BP_PILA_CADA 16
 #define BP_PILA_NIVEL ((size_t)640 << 10) /* un nivel, con lo que llama hasta el siguiente: unos 290 KB, y lo que se llama a sí mismo */
 bool bp_con_pila(size_t minimo, void *(*f)(void *), void *arg);
 bool bp_pila_para_otro(bp_doc *doc, size_t n);
+/* Al leer un objeto dentro de otros: ¿hay pila para BP_PILA_CADA niveles más? Si no la hay, lo leído queda a medias, y lo dicen
+ * bp_cuenta.sin_pila y, al abrir, que no tiene cuenta, bp_pila_falto: si ha pasado en este hilo desde la última vez que se preguntó. */
+bool bp_pila_para_objetos(void);
+bool bp_pila_falto(void);
+size_t bp_sitio_libre(void); /* solo en Linux */
 
 /* bp_stream.c */
 uint8_t *bp_decode_stream(bp_doc *doc, bp_arena *arena, const bp_val *stm_val, size_t *out_len);
