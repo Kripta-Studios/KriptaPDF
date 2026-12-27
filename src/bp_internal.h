@@ -143,6 +143,7 @@ typedef struct bp_arena {
     struct bp_arena *lee;     /* otra que dura más y donde se leen los objetos, o NULL si es en ella */
     struct bp_arena *sueltos; /* con lee: donde van las lecturas que no se recuerdan, para que en esta no quede nada que dependa de ellas */
     size_t leido;             /* bytes que se han leído en ella por ser la lee de otra */
+    bool falta;               /* alguna petición se quedó sin memoria */
 } bp_arena;
 
 static inline void bp_arena_init(bp_arena *a, size_t block_cap) {
@@ -151,6 +152,7 @@ static inline void bp_arena_init(bp_arena *a, size_t block_cap) {
     a->guiones = NULL;
     a->lee = a->sueltos = NULL;
     a->leido = 0;
+    a->falta = false;
     a->total = 0;
     a->default_cap = block_cap ? block_cap : (64 * 1024);
 }
@@ -162,7 +164,10 @@ static inline void *bp_arena_alloc(bp_arena *a, size_t size) {
         size_t cap = a->default_cap;
         if (size > cap) cap = size;
         b = (bp_arena_block *)malloc(sizeof(bp_arena_block) + cap);
-        if (!b) return NULL;
+        if (!b) {
+            a->falta = true;
+            return NULL;
+        }
         b->next = a->head;
         b->used = 0;
         b->cap = cap;

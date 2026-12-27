@@ -3250,13 +3250,14 @@ typedef struct bp_pat_cache {
     struct bp_pz_moldes *moldes;
     int formularios;  /* formularios leídos dentro de las celdas */
     bool rechazado;   /* alguna celda pinta algo que el árbol no representa: el patrón va por kripta_patron_mosaico.inc */
+    bool falta;       /* faltó memoria al leer alguna: si se rechaza, puede ser por eso, y no se recuerda */
 } bp_pat_cache;
 
 /* Lo que puede ocupar el árbol de un mosaico. Un formulario citado miles de veces en la celda, o un patrón sin color que se usa con miles
  * de colores, lo multiplican; con más, el patrón va por kripta_patron_mosaico.inc, que pinta la celda una vez. */
 #define BP_PAT_ARBOL_MAX ((size_t)64 << 20)
 
-/* ¿Es de este patrón, y no de quien lo usa, el motivo de que el árbol no lo represente? */
+/* ¿Es de este patrón, y no de quien lo usa ni de la memoria que había, el motivo de que el árbol no lo represente? */
 static bool bp_pat_culpa(const bp_pat_cache *c, const bp_arena *arena, int depth);
 
 static bp_pat_node *bp_pat_cache_find(const bp_pat_cache *c, int obj_num, const float color[3]) {
@@ -3303,6 +3304,7 @@ typedef struct bp_pat_path {
     int cur_len, cur_cap;
     double cur_x, cur_y;
     bool has_cur;
+    bool falta; /* le falta algo por memoria */
 } bp_pat_path;
 
 static void bp_pp_free(bp_pat_path *p) {
@@ -3324,7 +3326,10 @@ static void bp_pp_add_pt(bp_pat_path *p, double x, double y) {
     if (p->pt_len >= p->pt_cap) {
         int nc = p->pt_cap ? p->pt_cap * 2 : 64;
         bp_pt *np = (bp_pt *)realloc(p->pts, (size_t)nc * sizeof(bp_pt));
-        if (!np) return;
+        if (!np) {
+            p->falta = true;
+            return;
+        }
         p->pts = np;
         p->pt_cap = nc;
     }
@@ -3338,7 +3343,10 @@ static void bp_pp_move(bp_pat_path *p, double x, double y) {
     if (p->sub_len >= p->sub_cap) {
         int nc = p->sub_cap ? p->sub_cap * 2 : 16;
         bp_pat_subpath *ns = (bp_pat_subpath *)realloc(p->subs, (size_t)nc * sizeof(bp_pat_subpath));
-        if (!ns) return;
+        if (!ns) {
+            p->falta = true;
+            return;
+        }
         p->subs = ns;
         p->sub_cap = nc;
     }
@@ -4343,6 +4351,7 @@ static bool bp_pat_formulario(bp_pat_lector *L, bp_val *res, const char *nombre,
     memset(&caja, 0, sizeof(caja));
     bp_pp_rect(&caja, dentro.ctm, b[0], b[1], b[2] - b[0], b[3] - b[1]);
     bool bien = bp_pat_recortar(&caja, &dentro);
+    L->cache->falta |= caja.falta;
     bp_pp_free(&caja);
     if (!bien) return false;
 
@@ -4390,7 +4399,10 @@ static bool bp_pat_contenido(bp_pat_lector *L, const uint8_t *stm_data, size_t s
     bp_oc_revisar(doc, arena, res);
     /* en el montón: los patrones y formularios anidados llegan a mil niveles */
     struct { bp_pat_gstate gs[64]; bp_pat_operand ops[64]; } *pila = malloc(sizeof(*pila));
-    if (!pila) return false;
+    if (!pila) {
+        L->cache->falta = true;
+        return false;
+    }
     bp_pat_gstate *gs_stack = pila->gs;
     int gs_top = 0;
     gs_stack[0] = *ini;
@@ -4606,12 +4618,14 @@ static bool bp_pat_contenido(bp_pat_lector *L, const uint8_t *stm_data, size_t s
         arr_n = 0;
     }
 
+    L->cache->falta |= path.falta;
     bp_pp_free(&path);
     free(pila);
     return bien;
 }
 
 static bool bp_pat_culpa(const bp_pat_cache *c, const bp_arena *arena, int depth) {
+    if (c->falta || arena->falta || (arena->lee && arena->lee->falta) || (arena->sueltos && arena->sueltos->falta)) return false;
     return (c->formularios < BP_PAT_FORM_MAX && arena->total <= BP_PAT_ARBOL_MAX) || depth == 0;
 }
 
