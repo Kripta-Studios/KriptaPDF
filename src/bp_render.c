@@ -4838,7 +4838,7 @@ static void bp_paint_fill(bp_doc *doc, bp_arena *arena, bp_res_cache *rc, bp_fun
                 bp_mat pmat = bp_mat_identity();
                 bp_val *mval = bp_dict_get_resolved(doc, arena, pat_val, "Matrix");
                 if (mval) bp_read_matrix(doc, arena, mval, &pmat);
-                bp_mat sh_ctm = bp_mat_mul(pmat, base_ctm);
+                bp_mat sh_ctm = bp_vt_mul(pmat, base_ctm, false);
                 const int caja[4] = {(int)floor(rx0), (int)floor(ry0), (int)ceil(rx1), (int)ceil(ry1)};
                 if (!bp_patron_con_fondo(doc, arena, fc, sh_val, resources, sh_ctm, gs, pat_clip, surf,
                                          num_threads, depth))

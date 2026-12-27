@@ -2781,63 +2781,28 @@ static __attribute__((noinline)) void kp_sh1_junta(const sh_type1_ctx *ctx, kp_s
     const uint8_t *cm = ctx->clip_mask;
     int cw = ctx->clip_w;
     int ch = ctx->clip_h;
-    double du = ctx->inv.a;
-    double dv = ctx->inv.b;
     f1_pt *pts = s->pts;
     double *pu = s->pu, *pv = s->pv;
     int n = *pn;
-    double y_center = (double)py + 0.5;
-    sh1_duda duda = sh1_duda_fila(ctx, y_center);
+    sh1_fila f = sh1_fila_de(ctx, py);
     bool clip_y_ok = (!cm || py < ch);
     int px = x0;
     for (; px + 4 <= x1; px += 4) {
         uint8_t m4[4] = {255, 255, 255, 255};
         if (cm) {
             if (!clip_y_ok || px + 3 >= cw) {
-                for (int l = 0; l < 4; l++) f1_sh1_push(ctx, py, px + l, clip_y_ok, pts, pu, pv, &n);
+                for (int l = 0; l < 4; l++) f1_sh1_push(ctx, &f, py, px + l, clip_y_ok, pts, pu, pv, &n);
                 continue;
             }
             const uint8_t *mp = &cm[py * cw + px];
             m4[0] = mp[0]; m4[1] = mp[1]; m4[2] = mp[2]; m4[3] = mp[3];
             if ((m4[0] | m4[1] | m4[2] | m4[3]) == 0) continue;
-            if (m4[0] == 0 || m4[1] == 0 || m4[2] == 0 || m4[3] == 0) {
-                for (int l = 0; l < 4; l++) f1_sh1_push(ctx, py, px + l, clip_y_ok, pts, pu, pv, &n);
-                continue;
-            }
         }
-        double u0, v0;
-        bp_mat_apply(ctx->inv, (double)px + 0.5, y_center, &u0, &v0);
-        double uv4[2][4] = {
-            {u0, u0 + du, u0 + 2.0 * du, u0 + 3.0 * du},
-            {v0, v0 + dv, v0 + 2.0 * dv, v0 + 3.0 * dv}
-        };
-        sh1_origen4(ctx, &duda, px, py, uv4);
-        bool all_ok = true;
-        for (int l = 0; l < 4; l++) {
-            double u = uv4[0][l], v = uv4[1][l];
-            if (ctx->has_bbox) {
-                double sx, sy;
-                bp_mat_apply(ctx->sh_mat, u, v, &sx, &sy);
-                if (sx < ctx->bbox[0] || sx > ctx->bbox[2] || sy < ctx->bbox[1] || sy > ctx->bbox[3]) {
-                    all_ok = false; break;
-                }
-            }
-            if (u < ctx->dom[0] || u > ctx->dom[1] || v < ctx->dom[2] || v > ctx->dom[3]) {
-                all_ok = false; break;
-            }
-        }
-        if (!all_ok) {
-            for (int l = 0; l < 4; l++) f1_sh1_push(ctx, py, px + l, clip_y_ok, pts, pu, pv, &n);
-            continue;
-        }
-        for (int l = 0; l < 4; l++) {
-            pts[n] = (f1_pt){py * w + px + l, m4[l]};
-            pu[n] = uv4[0][l];
-            pv[n] = uv4[1][l];
-            n++;
-        }
+        double uv4[2][4];
+        sh1_cuatro(ctx, &f, px, py, uv4);
+        f1_sh1_cuatro(ctx, py, px, m4, uv4, pts, pu, pv, &n);
     }
-    if (x1 == w) for (; px < w; px++) f1_sh1_push(ctx, py, px, clip_y_ok, pts, pu, pv, &n);
+    if (x1 == w) for (; px < w; px++) f1_sh1_push(ctx, &f, py, px, clip_y_ok, pts, pu, pv, &n);
     *pn = n;
 }
 
@@ -2917,7 +2882,8 @@ static void kp_sh1_trozo(void *arg, int k) {
         /* sin memoria: el mismo segmento, píxel a píxel por la ruta escalar */
         bool fast_opaque = (ctx->alpha == 1.0f && ctx->bm == BP_BM_NORMAL);
         bool clip_y_ok = (!ctx->clip_mask || py < ctx->clip_h);
-        for (int px = x0; px < x1; px++) render_sh1_scalar_pixel(ctx, py, px, clip_y_ok, fast_opaque, SH_COMPS(ctx->cs_kind));
+        sh1_fila f = sh1_fila_de(ctx, py);
+        for (int px = x0; px < x1; px++) render_sh1_scalar_pixel(ctx, &f, py, px, clip_y_ok, fast_opaque, SH_COMPS(ctx->cs_kind));
     }
     __atomic_store_n(&J->ocupada[i], 0, __ATOMIC_RELEASE);
 }
@@ -2942,7 +2908,8 @@ static void kp_sh1_trozo16_junta(const sh_type1_ctx *ctx, kp_sh1_ranura *s, int 
         if (s) kp_sh1_junta(ctx, s, py, x0, x1, pn);
         else {
             bool clip_y_ok = (!ctx->clip_mask || py < ctx->clip_h);
-            for (int px = x0; px < x1; px++) render_sh1_scalar_pixel(ctx, py, px, clip_y_ok, fast_opaque, SH_COMPS(ctx->cs_kind));
+            sh1_fila f = sh1_fila_de(ctx, py);
+            for (int px = x0; px < x1; px++) render_sh1_scalar_pixel(ctx, &f, py, px, clip_y_ok, fast_opaque, SH_COMPS(ctx->cs_kind));
         }
         u += g1 - g0;
     }

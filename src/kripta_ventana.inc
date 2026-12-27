@@ -197,6 +197,14 @@ bool bp_vt_pagina(const bp_surface *surf, bp_mat *ctm, int *x, int *y) {
     return true;
 }
 
+/* En e, el ancho y el alto de surf o, si es una ventana, los de la página. */
+void bp_vt_medidas_de(const bp_surface *surf, bool ventana, int e[2]) {
+    int todo[4] = {0, 0, surf->w, surf->h};
+    if (ventana) bp_vt_entera(surf, todo);
+    e[0] = todo[2];
+    e[1] = todo[3];
+}
+
 static size_t bp_vt_area(const bp_surface *surf) {
     int e[4];
     bp_vt_entera(surf, e);

@@ -1355,28 +1355,41 @@ typedef struct f1_pt {
     uint8_t mask;
 } f1_pt;
 
-static void f1_sh1_push(const sh_type1_ctx *ctx, int py, int px, bool clip_y_ok,
-                        f1_pt *pts, double *pu, double *pv, int *n) {
-    const uint8_t *cm = ctx->clip_mask;
-    uint8_t mask_val = 255;
-    if (cm) {
-        if (!clip_y_ok || px >= ctx->clip_w) return;
-        mask_val = cm[py * ctx->clip_w + px];
-        if (mask_val == 0) return;
-    }
-    double u, v;
-    bp_mat_apply(ctx->inv, (double)px + 0.5, (double)py + 0.5, &u, &v);
-    sh1_origen(ctx, px, py, &u, &v);
-    if (ctx->has_bbox) {
-        double sx, sy;
-        bp_mat_apply(ctx->sh_mat, u, v, &sx, &sy);
-        if (sx < ctx->bbox[0] || sx > ctx->bbox[2] || sy < ctx->bbox[1] || sy > ctx->bbox[3]) return;
-    }
-    if (u < ctx->dom[0] || u > ctx->dom[1] || v < ctx->dom[2] || v > ctx->dom[3]) return;
-    pts[*n] = (f1_pt){py * ctx->surf->w + px, mask_val};
+/* El punto (u, v) del píxel px de la fila py, con su máscara, si se pinta: no lo tapa el recorte y cae en /BBox y en /Domain. */
+static inline void f1_sh1_punto(const sh_type1_ctx *ctx, int py, int px, uint8_t mask, double u, double v, f1_pt *pts, double *pu,
+                                double *pv, int *n) {
+    if (mask == 0 || !sh1_dentro(ctx, u, v)) return;
+    pts[*n] = (f1_pt){py * ctx->surf->w + px, mask};
     pu[*n] = u;
     pv[*n] = v;
     (*n)++;
+}
+
+/* Los de los cuatro píxeles desde px. */
+static inline __attribute__((always_inline)) void f1_sh1_cuatro(const sh_type1_ctx *ctx, int py, int px, const uint8_t m[4], double uv[2][4], f1_pt *pts, double *pu,
+                                 double *pv, int *np) {
+    if (!sh1_dentro4(ctx, m, uv)) {
+        for (int l = 0; l < 4; l++) f1_sh1_punto(ctx, py, px + l, m[l], uv[0][l], uv[1][l], pts, pu, pv, np);
+        return;
+    }
+    const int n = *np, i = py * ctx->surf->w + px;
+    for (int l = 0; l < 4; l++) {
+        pts[n + l].idx = i + l;
+        pts[n + l].mask = m[l];
+    }
+    memcpy(pu + n, uv[0], sizeof(uv[0]));
+    memcpy(pv + n, uv[1], sizeof(uv[1]));
+    *np = n + 4;
+}
+
+/* Lo mismo con un píxel suelto. */
+static void f1_sh1_push(const sh_type1_ctx *ctx, const sh1_fila *f, int py, int px, bool clip_y_ok,
+                        f1_pt *pts, double *pu, double *pv, int *n) {
+    const uint8_t *cm = ctx->clip_mask;
+    if (cm && (!clip_y_ok || px >= ctx->clip_w || cm[py * ctx->clip_w + px] == 0)) return;
+    double uv4[2][4];
+    sh1_sueltos(ctx, f, px, py, 1, uv4);
+    f1_sh1_punto(ctx, py, px, cm ? cm[py * ctx->clip_w + px] : 255, uv4[0][0], uv4[1][0], pts, pu, pv, n);
 }
 
 /* Memoria de trabajo de render_sh1_rows_f1 (una por llamada). */
@@ -1421,62 +1434,26 @@ static f1_sh1_buf *f1_sh1_buf_new(const sh_type1_ctx *ctx) {
 /* Puntos de los píxeles [px0, px1) de la fila py que se pintan (px0, múltiplo de 4): se añaden a pts, pu y pv. */
 static void f1_sh1_fila(const sh_type1_ctx *ctx, int py, int px0, int px1, f1_pt *pts, double *pu, double *pv, int *np) {
     const uint8_t *cm = ctx->clip_mask;
-    int w = ctx->surf->w, cw = ctx->clip_w, ch = ctx->clip_h;
-    double du = ctx->inv.a, dv = ctx->inv.b;
-    double y_center = (double)py + 0.5;
-    sh1_duda duda = sh1_duda_fila(ctx, y_center);
+    int cw = ctx->clip_w, ch = ctx->clip_h;
+    sh1_fila f = sh1_fila_de(ctx, py);
     bool clip_y_ok = (!cm || py < ch);
     int px = px0;
     for (; px + 4 <= px1; px += 4) {
         uint8_t m4[4] = {255, 255, 255, 255};
         if (cm) {
             if (!clip_y_ok || px + 3 >= cw) {
-                for (int l = 0; l < 4; l++) f1_sh1_push(ctx, py, px + l, clip_y_ok, pts, pu, pv, np);
+                for (int l = 0; l < 4; l++) f1_sh1_push(ctx, &f, py, px + l, clip_y_ok, pts, pu, pv, np);
                 continue;
             }
             const uint8_t *mp = &cm[py * cw + px];
             m4[0] = mp[0]; m4[1] = mp[1]; m4[2] = mp[2]; m4[3] = mp[3];
             if ((m4[0] | m4[1] | m4[2] | m4[3]) == 0) continue;
-            if (m4[0] == 0 || m4[1] == 0 || m4[2] == 0 || m4[3] == 0) {
-                for (int l = 0; l < 4; l++) f1_sh1_push(ctx, py, px + l, clip_y_ok, pts, pu, pv, np);
-                continue;
-            }
         }
-        double u0, v0;
-        bp_mat_apply(ctx->inv, (double)px + 0.5, y_center, &u0, &v0);
-        double uv4[2][4] = {
-            {u0, u0 + du, u0 + 2.0 * du, u0 + 3.0 * du},
-            {v0, v0 + dv, v0 + 2.0 * dv, v0 + 3.0 * dv}
-        };
-        sh1_origen4(ctx, &duda, px, py, uv4);
-        bool all_ok = true;
-        for (int l = 0; l < 4; l++) {
-            double u = uv4[0][l], v = uv4[1][l];
-            if (ctx->has_bbox) {
-                double sx, sy;
-                bp_mat_apply(ctx->sh_mat, u, v, &sx, &sy);
-                if (sx < ctx->bbox[0] || sx > ctx->bbox[2] || sy < ctx->bbox[1] || sy > ctx->bbox[3]) {
-                    all_ok = false; break;
-                }
-            }
-            if (u < ctx->dom[0] || u > ctx->dom[1] || v < ctx->dom[2] || v > ctx->dom[3]) {
-                all_ok = false; break;
-            }
-        }
-        if (!all_ok) {
-            for (int l = 0; l < 4; l++) f1_sh1_push(ctx, py, px + l, clip_y_ok, pts, pu, pv, np);
-            continue;
-        }
-        int n = *np;
-        for (int l = 0; l < 4; l++) {
-            pts[n] = (f1_pt){py * w + px + l, m4[l]};
-            pu[n] = uv4[0][l];
-            pv[n] = uv4[1][l];
-            n++;
-        }
-        *np = n;
+        double uv4[2][4];
+        sh1_cuatro(ctx, &f, px, py, uv4);
+        f1_sh1_cuatro(ctx, py, px, m4, uv4, pts, pu, pv, np);
     }
-    for (; px < px1; px++) f1_sh1_push(ctx, py, px, clip_y_ok, pts, pu, pv, np);
+    for (; px < px1; px++) f1_sh1_push(ctx, &f, py, px, clip_y_ok, pts, pu, pv, np);
 }
 
 static void f1_sh1_rows_buf(const sh_type1_ctx *ctx, f1_sh1_buf *B, int y0, int y1) {

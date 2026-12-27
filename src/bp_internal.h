@@ -1274,6 +1274,7 @@ void bp_img_vaciar(bp_doc *doc);
 bool bp_imagen_a_trozos(bp_doc *doc, bp_arena *arena, const bp_val *img_stm);
 /* kripta_ventana.inc: la matriz con que la página entera pinta lo que en su ventana surf va con ctm, y dónde empieza surf en ella. */
 bool bp_vt_pagina(const bp_surface *surf, bp_mat *ctm, int *x, int *y);
+void bp_vt_medidas_de(const bp_surface *surf, bool ventana, int e[2]);
 
 /* bp_render_image_xobject_fill en dos partes: la imagen leída y preparada, y sus filas, que se pueden pintar en cualquier orden y desde
  * varios hilos, cada uno con bp_imagen_plan_memoria float de trabajo. NULL con *cabe si no pinta nada; sin él, si no se puede, y si se

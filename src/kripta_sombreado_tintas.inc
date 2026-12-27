@@ -4,7 +4,7 @@
  * van por bp_render_shading_type1, que incluye este fichero y lo llama. */
 
 typedef struct sh1_tintas {
-    sh_type1_ctx c; /* solo lo de sh1_origen, la superficie y el recorte */
+    sh_type1_ctx c; /* solo su geometría, la superficie y el recorte */
     const struct bp_cs_info *cs;
     int comps, n_fn;
     bp_ps_func *fn[BP_CS_ESPECIAL_MAX];
@@ -20,14 +20,10 @@ static void sh1_tintas_filas(void *arg, int k) {
         for (int px = 0; px < c->surf->w; px++) {
             const uint8_t m = !c->clip_mask ? 255 : px < c->clip_w ? c->clip_mask[(size_t)py * (size_t)c->clip_w + (size_t)px] : 0;
             if (m == 0) continue;
-            double uv[2], x, y, comp[BP_CS_ESPECIAL_MAX] = {0.0};
-            bp_mat_apply(c->inv, (double)px + 0.5, (double)py + 0.5, &uv[0], &uv[1]);
-            sh1_origen(c, px, py, &uv[0], &uv[1]);
-            if (uv[0] < c->dom[0] || uv[0] > c->dom[1] || uv[1] < c->dom[2] || uv[1] > c->dom[3]) continue;
-            if (c->has_bbox) {
-                bp_mat_apply(c->sh_mat, uv[0], uv[1], &x, &y);
-                if (x < c->bbox[0] || x > c->bbox[2] || y < c->bbox[1] || y > c->bbox[3]) continue;
-            }
+            double uv[2], comp[BP_CS_ESPECIAL_MAX] = {0.0};
+            bp_mat_apply(c->inv, (double)(px + c->x0) + 0.5, (double)(py + c->y0) + 0.5, &uv[0], &uv[1]);
+            sh1_origen(c, px + c->x0, py + c->y0, &uv[0], &uv[1]);
+            if (!sh1_dentro(c, uv[0], uv[1])) continue;
             if (t->n_fn == 1) bp_func_eval(t->fn[0], uv, 2, comp, t->comps);
             else for (int i = 0; i < t->n_fn; i++) bp_func_eval(t->fn[i], uv, 2, &comp[i], 1);
             float rgb[3];
@@ -68,12 +64,8 @@ static int sh1_tintas_pintar(bp_doc *doc, bp_arena *arena, const bp_val *sh, con
     t.c.sh_mat = bp_mat_identity();
     bp_val *matriz = bp_dict_get_resolved(doc, arena, sh, "Matrix");
     if (matriz) bp_read_matrix(doc, arena, matriz, &t.c.sh_mat);
-    const bp_mat m = t.c.directa = bp_mat_mul(t.c.sh_mat, ctm);
-    if (!bp_mat_invert(m, &t.c.inv)) return 0;
-    const double sx = 8.0 * DBL_EPSILON * (surf->w + fabs(m.e)), sy = 8.0 * DBL_EPSILON * (surf->h + fabs(m.f));
-    t.c.tol_u = sx * fabs(t.c.inv.a) + sy * fabs(t.c.inv.c);
-    t.c.tol_v = sx * fabs(t.c.inv.b) + sy * fabs(t.c.inv.d);
-    t.c.det = sh1_dif_productos(m.a, m.d, m.b, m.c);
+    if (!sh1_geometria(&t.c, ctm)) return 0;
+    sh1_bordes(&t.c);
 
     bp_val *f = bp_dict_get_resolved(doc, arena, sh, "Function");
     if (!f) return -1;

@@ -541,6 +541,12 @@ static void puntos(double *u, double *v) {
     }
 }
 
+/* La fila py, de w píxeles, uno a uno. */
+static void punto_a_punto(const sh_type1_ctx *c, int py, int w) {
+    const sh1_fila f = sh1_fila_de(c, py);
+    for (int px = 0; px < w; px++) render_sh1_scalar_pixel(c, &f, py, px, true, true, NSAL);
+}
+
 static int fallos_internos = 0;
 
 /* Cobertura: programas en que se ha usado cada pieza (se mira en las estructuras compiladas). */
@@ -687,9 +693,9 @@ static void prueba_programa(int num) {
             c.dom[1] = c.dom[3] = LADO;
             c.n_funcs = 1;
             c.funcs[0] = &fr;
-            if (!bp_mat_invert(ctm, &c.inv)) fallos_internos++;
-            for (int py = 0; py < LADO; py++)
-                for (int px = 0; px < LADO; px++) render_sh1_scalar_pixel(&c, py, px, true, true, NSAL);
+            c.sh_mat = bp_mat_identity();
+            if (!sh1_geometria(&c, ctm)) fallos_internos++;
+            for (int py = 0; py < LADO; py++) punto_a_punto(&c, py, LADO);
             for (int hilos = 1; hilos <= 4; hilos += 3) {
                 for (int i = 0; i < LADO * LADO * 4; i++) s_mot[i] = 1.0f;
                 bp_surface sm = {LADO, LADO, s_mot, false, NULL, 0.0f};
@@ -973,6 +979,7 @@ static void prueba_directa(int n) {
             for (int i = 0; i < PUNTOS * 4; i++) pix[i] = esp[i] = 1.0f;
             sm.w = sr.w = PUNTOS - 3;
             ctx.inv = (bp_mat){1.0 / 16, -1.0 / 32, 1.0 / 8, 1.0, -2.0, 0.5};
+            sh1_pasos(&ctx);
             ctx.dom[0] = ctx.dom[2] = -1.875;
             ctx.dom[1] = ctx.dom[3] = 1.875;
             ctx.clip_mask = mask;
@@ -981,7 +988,7 @@ static void prueba_directa(int n) {
             sh_type1_ctx cr = ctx;
             cr.surf = &sr;
             cr.funcs[0] = &fr;
-            for (int i = 0; i < sr.w; i++) render_sh1_scalar_pixel(&cr, 0, i, true, true, NSAL);
+            punto_a_punto(&cr, 0, sr.w);
             if (P) kp3_pagina(P, 1);
             else if (!render_sh1_rows_f1(&ctx, 0, 1)) fallos_internos++;
             puntos += sr.w;
@@ -1144,12 +1151,12 @@ static void prueba_familia(int n) {
         sh_type1_ctx ctx = {.surf = &sm, .cs_kind = SH_CS_RGB, .n_funcs = 1, .funcs = {&fn}, .alpha = 1.0f,
                             .bm = BP_BM_NORMAL, .f1 = true, .clip_w = LADO, .clip_h = LADO, .dom = {-3.0, 3.0, -3.0, 3.0}};
         ctx.inv = (bp_mat){paso, 0.0, 0.0, -paso, cx, cy};
+        sh1_pasos(&ctx);
         sh_type1_ctx cr = ctx;
         cr.surf = &sr;
         cr.funcs[0] = &fr;
         for (int i = 0; i < LADO * LADO * 4; i++) esp[i] = 1.0f;
-        for (int py = 0; ok && py < LADO; py++)
-            for (int px = 0; px < LADO; px++) render_sh1_scalar_pixel(&cr, py, px, true, true, NSAL);
+        for (int py = 0; ok && py < LADO; py++) punto_a_punto(&cr, py, LADO);
         for (int via = vivos ? 2 : 0; ok && via < (vivos ? 3 : 4); via++) {
             for (int i = 0; i < LADO * LADO * 4; i++) pix[i] = 1.0f;
             bool sin_duda = true;
@@ -1331,9 +1338,9 @@ static void prueba_trozos(void) {
             bp_mat ctm = {256, 0, 0, -256, 0, LADO};
             sh_type1_ctx cr = {.surf = &sr, .cs_kind = SH_CS_RGB, .n_funcs = 1, .funcs = {&fr}, .alpha = 1.0f,
                                .bm = BP_BM_NORMAL, .dom = {0, LADO, 0, LADO}};
-            if (!bp_mat_invert(ctm, &cr.inv)) fallos_internos++;
-            for (int y = 0; y < LADO; y++) for (int x = 0; x < LADO; x++)
-                render_sh1_scalar_pixel(&cr, y, x, true, true, NSAL);
+            cr.sh_mat = bp_mat_identity();
+            if (!sh1_geometria(&cr, ctm)) fallos_internos++;
+            for (int y = 0; y < LADO; y++) punto_a_punto(&cr, y, LADO);
             int rc = bp_render_shading_type1(doc, &ar, sh, ctm, NULL, 0, 0, 1.0f, BP_BM_NORMAL, &sm, 1);
             if (rc != 0 || memcmp(esp, pix, sizeof(esp))) {
                 if (verboso) printf("FALLO trozos %d rc %d corto %d tramos %d, %.9g != %.9g\n", j, rc,

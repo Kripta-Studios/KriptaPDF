@@ -5585,6 +5585,8 @@ typedef struct sh_type1_ctx {
     bp_mat inv;
     bp_mat directa;
     double tol_u, tol_v, det;
+    int x0, y0, ancho; /* en una ventana: dónde empieza en la página, y el ancho de ésta. inv y directa son las de la página */
+    double du[4], dv[4]; /* de un píxel a los tres que le siguen */
     bp_mat sh_mat;
     bool has_bbox;
     double bbox[4];
@@ -5711,10 +5713,9 @@ static void sh1_duda_eje(double a, double u, double tol, int w, int *ini, int *f
     *fin = c > 0.0 ? (int)c + 3 : 3;
 }
 
-static sh1_duda sh1_duda_fila(const sh_type1_ctx *ctx, double y_center) {
-    double u, v;
-    bp_mat_apply(ctx->inv, 0.0, y_center, &u, &v);
-    int w = ctx->surf->w, iu, fu, iv, fv;
+/* De la fila que en x = 0 está en (u, v). */
+static sh1_duda sh1_duda_fila(const sh_type1_ctx *ctx, double u, double v) {
+    int w = ctx->ancho, iu, fu, iv, fv;
     sh1_duda_eje(ctx->inv.a, u, ctx->tol_u, w, &iu, &fu);
     sh1_duda_eje(ctx->inv.b, v, ctx->tol_v, w, &iv, &fv);
     return iu <= iv ? (sh1_duda){{iu, iv}, {fu, fv}} : (sh1_duda){{iv, iu}, {fv, fu}};
@@ -5738,26 +5739,142 @@ static inline void sh1_origen4(const sh_type1_ctx *ctx, sh1_duda *d, int px, int
     memcpy(uv, t, sizeof(t));
 }
 
-static void render_sh1_scalar_pixel(const sh_type1_ctx *ctx, int py, int px,
-                                    bool clip_y_ok, bool fast_opaque, int n_comp) {
-    bp_surface *surf = ctx->surf;
-    const uint8_t *cm = ctx->clip_mask;
-    uint8_t mask_val = 255;
-    if (cm) {
-        if (!clip_y_ok || px >= ctx->clip_w) return;
-        mask_val = cm[py * ctx->clip_w + px];
-        if (mask_val == 0) return;
-    }
+/* Una fila de la superficie, en la página: su centro y sus tramos de duda. */
+typedef struct sh1_fila {
+    double y;
+    sh1_duda duda;
+} sh1_fila;
+
+static inline sh1_fila sh1_fila_de(const sh_type1_ctx *ctx, int py) {
+    const double y = (double)(py + ctx->y0) + 0.5;
     double u, v;
-    bp_mat_apply(ctx->inv, (double)px + 0.5, (double)py + 0.5, &u, &v);
-    sh1_origen(ctx, px, py, &u, &v);
-    if (ctx->has_bbox) {
-        double sx, sy;
-        bp_mat_apply(ctx->sh_mat, u, v, &sx, &sy);
-        if (sx < ctx->bbox[0] || sx > ctx->bbox[2] || sy < ctx->bbox[1] || sy > ctx->bbox[3]) return;
+    bp_mat_apply(ctx->inv, 0.0, y, &u, &v);
+    return (sh1_fila){y, sh1_duda_fila(ctx, u, v)};
+}
+
+/* Una pareja (u, v). SH1_FIJAR: ya redondeada, el compilador no puede reordenar ni fundir lo que sigue (cada compilador tiene
+ * activa una de las dos barreras). */
+typedef double sh1_par __attribute__((vector_size(16)));
+#define SH1_FIJAR(p) do { BP_FIJARF(p); BP_PRODUCTO_SUELTO(p); } while (0)
+
+/* Los puntos de los píxeles x a x + 3 de la página, con x múltiplo de 4. Cada redondeo está escrito, para que todos los caminos
+ * entreguen los mismos bits; clang en arm64 funde la segunda suma. */
+static inline __attribute__((always_inline)) void sh1_grupo(const sh_type1_ctx *ctx, const sh1_fila *f, int x, double uv[2][4]) {
+    const bp_mat *i = &ctx->inv;
+    const double c = (double)x + 0.5, y = f->y;
+    sh1_par p = (sh1_par){i->a, i->b} * (sh1_par){c, c};
+    SH1_FIJAR(p);
+    if (BP_CLANG_A64) {
+        p = (sh1_par){bp_fma(i->c, y, p[0]), bp_fma(i->d, y, p[1])};
+    } else {
+        sh1_par q = (sh1_par){i->c, i->d} * (sh1_par){y, y};
+        SH1_FIJAR(q);
+        p += q;
     }
-    /* fuera de /Domain no se pinta: el /Background es del patrón (bp_patron_con_fondo), no del sombreado */
-    if (u < ctx->dom[0] || u > ctx->dom[1] || v < ctx->dom[2] || v > ctx->dom[3]) return;
+    SH1_FIJAR(p);
+    p += (sh1_par){i->e, i->f};
+    SH1_FIJAR(p);
+    const double u = p[0], v = p[1];
+    for (int l = 0; l < 4; l++) uv[0][l] = u + ctx->du[l];
+    for (int l = 0; l < 4; l++) uv[1][l] = v + ctx->dv[l];
+}
+
+/* Los de los n píxeles desde px, uno a uno: cada uno, del grupo de cuatro que le toca en la página. */
+static __attribute__((noinline)) void sh1_sueltos(const sh_type1_ctx *ctx, const sh1_fila *f, int px, int py, int n, double uv[2][4]) {
+    double t[2][4];
+    for (int l = 0; l < n; l++) {
+        const int x = px + l + ctx->x0;
+        if (l == 0 || (x & 3) == 0) sh1_grupo(ctx, f, x & ~3, t);
+        uv[0][l] = t[0][x & 3];
+        uv[1][l] = t[1][x & 3];
+        sh1_origen(ctx, x, py + ctx->y0, &uv[0][l], &uv[1][l]);
+    }
+}
+
+/* Los de los cuatro píxeles desde px, de izquierda a derecha. */
+static inline __attribute__((always_inline)) void sh1_cuatro(const sh_type1_ctx *ctx, sh1_fila *f, int px, int py, double uv[2][4]) {
+    const int x = px + ctx->x0;
+    if (__builtin_expect((x & 3) != 0, 0)) {
+        sh1_sueltos(ctx, f, px, py, 4, uv);
+        return;
+    }
+    sh1_grupo(ctx, f, x, uv);
+    sh1_origen4(ctx, &f->duda, x, py + ctx->y0, uv);
+}
+
+/* ¿Cae el punto en /BBox y en /Domain, ya ensanchados (sh1_bordes)? Fuera de /Domain no se pinta: el /Background es del patrón
+ * (bp_patron_con_fondo), no del sombreado. */
+static inline __attribute__((always_inline)) bool sh1_dentro(const sh_type1_ctx *ctx, double u, double v) {
+    if (ctx->has_bbox) {
+        double x, y;
+        bp_mat_apply(ctx->sh_mat, u, v, &x, &y);
+        if (x < ctx->bbox[0] || x > ctx->bbox[2] || y < ctx->bbox[1] || y > ctx->bbox[3]) return false;
+    }
+    return !(u < ctx->dom[0] || u > ctx->dom[1] || v < ctx->dom[2] || v > ctx->dom[3]);
+}
+
+/* ¿Se pintan los cuatro, sin que falte ninguno? */
+static inline __attribute__((always_inline)) bool sh1_dentro4(const sh_type1_ctx *ctx, const uint8_t m[4], double uv[2][4]) {
+    if (m[0] == 0 || m[1] == 0 || m[2] == 0 || m[3] == 0) return false;
+    if (ctx->has_bbox) {
+        for (int l = 0; l < 4; l++)
+            if (!sh1_dentro(ctx, uv[0][l], uv[1][l])) return false;
+        return true;
+    }
+    const double a = ctx->dom[0], b = ctx->dom[1], c = ctx->dom[2], d = ctx->dom[3];
+    long long fuera = 0;
+    for (int l = 0; l < 4; l++) fuera |= -(long long)(uv[0][l] < a) | -(long long)(uv[0][l] > b);
+    for (int l = 0; l < 4; l++) fuera |= -(long long)(uv[1][l] < c) | -(long long)(uv[1][l] > d);
+    return fuera == 0;
+}
+
+static void sh1_pasos(sh_type1_ctx *ctx) {
+    for (int l = 0; l < 4; l++) {
+        ctx->du[l] = l * ctx->inv.a;
+        ctx->dv[l] = l * ctx->inv.b;
+    }
+}
+
+/* La geometría: en una ventana, la de la página, para que cada píxel dé los mismos bits en las dos. sh_mat ya está. */
+static bool sh1_geometria(sh_type1_ctx *ctx, bp_mat ctm) {
+    int e[2];
+    const bool ventana = bp_vt_pagina(ctx->surf, &ctm, &ctx->x0, &ctx->y0);
+    bp_vt_medidas_de(ctx->surf, ventana, e);
+    const bp_mat m = ctx->directa = bp_mat_mul(ctx->sh_mat, ctm);
+    if (!bp_mat_invert(m, &ctx->inv)) return false;
+    ctx->ancho = e[0];
+    /* Margen para redondeos en los productos, las sumas de cada fila y los incrementos de los lotes. */
+    const double sx = 8.0 * DBL_EPSILON * (e[0] + fabs(m.e)), sy = 8.0 * DBL_EPSILON * (e[1] + fabs(m.f));
+    ctx->tol_u = sx * fabs(ctx->inv.a) + sy * fabs(ctx->inv.c);
+    ctx->tol_v = sx * fabs(ctx->inv.b) + sy * fabs(ctx->inv.d);
+    ctx->det = sh1_dif_productos(m.a, m.d, m.b, m.c);
+    sh1_pasos(ctx);
+    return true;
+}
+
+/* Los bordes de /Domain y de /BBox son del sombreado (ISO 32000-1, 8.7.4.3 y 8.7.4.5.2). Si uno pasa justo por centros de píxel, el
+ * redondeo de u y v lo dejaría fuera: los dos se ensanchan lo que mide ese error, y nunca más de 2^-10 píxeles.
+ * Menos en el cero de /Domain: ahí el lado del punto es exacto (sh1_origen). */
+static void sh1_bordes(sh_type1_ctx *ctx) {
+    const bp_mat i = ctx->inv, m = ctx->sh_mat;
+    const double pu = 0x1p-10 * (fabs(i.a) + fabs(i.c)), pv = 0x1p-10 * (fabs(i.b) + fabs(i.d));
+    const double tu = fmin(ctx->tol_u, pu), tv = fmin(ctx->tol_v, pv);
+    if (ctx->has_bbox) {
+        /* x e y vuelven de u y v: su error, y el de deshacer la traslación de la matriz */
+        const double *c = ctx->bbox;
+        const double tx = fabs(m.a) * tu + fabs(m.c) * tv + 8.0 * DBL_EPSILON * (fabs(m.e) + fmax(fabs(c[0]), fabs(c[2])));
+        const double ty = fabs(m.b) * tu + fabs(m.d) * tv + 8.0 * DBL_EPSILON * (fabs(m.f) + fmax(fabs(c[1]), fabs(c[3])));
+        const double px = fabs(m.a) * pu + fabs(m.c) * pv, py = fabs(m.b) * pu + fabs(m.d) * pv;
+        ctx->bbox[0] -= fmin(tx, px), ctx->bbox[2] += fmin(tx, px);
+        ctx->bbox[1] -= fmin(ty, py), ctx->bbox[3] += fmin(ty, py);
+    }
+    for (int i = 0; i < 4; i++)
+        if (ctx->dom[i] != 0.0) ctx->dom[i] += (i & 1 ? 1.0 : -1.0) * (i < 2 ? tu : tv);
+}
+
+static void render_sh1_punto(const sh_type1_ctx *ctx, int py, int px, uint8_t mask_val, double u, double v, bool fast_opaque,
+                             int n_comp) {
+    if (mask_val == 0 || !sh1_dentro(ctx, u, v)) return;
     double uv[2] = {u, v};
     double comp[4] = {0.0, 0.0, 0.0, 0.0};
     if (ctx->n_funcs == 1) {
@@ -5769,7 +5886,16 @@ static void render_sh1_scalar_pixel(const sh_type1_ctx *ctx, int py, int px,
     }
     float sr, sg, sb;
     sh_comp_to_rgb(ctx, comp, n_comp, &sr, &sg, &sb);
-    sh_write_pixel(surf, py * surf->w + px, sr, sg, sb, mask_val, fast_opaque, ctx->alpha, ctx->bm);
+    sh_write_pixel(ctx->surf, py * ctx->surf->w + px, sr, sg, sb, mask_val, fast_opaque, ctx->alpha, ctx->bm);
+}
+
+static void render_sh1_scalar_pixel(const sh_type1_ctx *ctx, const sh1_fila *f, int py, int px,
+                                    bool clip_y_ok, bool fast_opaque, int n_comp) {
+    const uint8_t *cm = ctx->clip_mask;
+    if (cm && (!clip_y_ok || px >= ctx->clip_w || cm[py * ctx->clip_w + px] == 0)) return;
+    double uv4[2][4];
+    sh1_sueltos(ctx, f, px, py, 1, uv4);
+    render_sh1_punto(ctx, py, px, cm ? cm[py * ctx->clip_w + px] : 255, uv4[0][0], uv4[1][0], fast_opaque, n_comp);
 }
 
 #if defined(KRIPTA_F1)
@@ -5789,12 +5915,9 @@ static void render_sh1_rows(const sh_type1_ctx *ctx, int y0, int y1) {
     int ch = ctx->clip_h;
     bool fast_opaque = (ctx->alpha == 1.0f && ctx->bm == BP_BM_NORMAL);
     int n_comp = SH_COMPS(ctx->cs_kind);
-    double du = ctx->inv.a;
-    double dv = ctx->inv.b;
 
     for (int py = y0; py < y1; py++) {
-        double y_center = (double)py + 0.5;
-        sh1_duda duda = sh1_duda_fila(ctx, y_center);
+        sh1_fila f = sh1_fila_de(ctx, py);
         int row_off = py * w;
         bool clip_y_ok = (!cm || py < ch);
         int px = 0;
@@ -5803,42 +5926,19 @@ static void render_sh1_rows(const sh_type1_ctx *ctx, int y0, int y1) {
             uint8_t m4[4] = {255, 255, 255, 255};
             if (cm) {
                 if (!clip_y_ok || px + 3 >= cw) {
-                    for (int l = 0; l < 4; l++) render_sh1_scalar_pixel(ctx, py, px + l, clip_y_ok, fast_opaque, n_comp);
+                    for (int l = 0; l < 4; l++) render_sh1_scalar_pixel(ctx, &f, py, px + l, clip_y_ok, fast_opaque, n_comp);
                     continue;
                 }
                 const uint8_t *mp = &cm[py * cw + px];
                 m4[0] = mp[0]; m4[1] = mp[1]; m4[2] = mp[2]; m4[3] = mp[3];
                 if ((m4[0] | m4[1] | m4[2] | m4[3]) == 0) continue;
-                if (m4[0] == 0 || m4[1] == 0 || m4[2] == 0 || m4[3] == 0) {
-                    for (int l = 0; l < 4; l++) render_sh1_scalar_pixel(ctx, py, px + l, clip_y_ok, fast_opaque, n_comp);
-                    continue;
-                }
             }
 
-            double u0, v0;
-            bp_mat_apply(ctx->inv, (double)px + 0.5, y_center, &u0, &v0);
-            double uv4[2][4] = {
-                {u0, u0 + du, u0 + 2.0 * du, u0 + 3.0 * du},
-                {v0, v0 + dv, v0 + 2.0 * dv, v0 + 3.0 * dv}
-            };
-
-            sh1_origen4(ctx, &duda, px, py, uv4);
-            bool all_ok = true;
-            for (int l = 0; l < 4; l++) {
-                double u = uv4[0][l], v = uv4[1][l];
-                if (ctx->has_bbox) {
-                    double sx, sy;
-                    bp_mat_apply(ctx->sh_mat, u, v, &sx, &sy);
-                    if (sx < ctx->bbox[0] || sx > ctx->bbox[2] || sy < ctx->bbox[1] || sy > ctx->bbox[3]) {
-                        all_ok = false; break;
-                    }
-                }
-                if (u < ctx->dom[0] || u > ctx->dom[1] || v < ctx->dom[2] || v > ctx->dom[3]) {
-                    all_ok = false; break;
-                }
-            }
-            if (!all_ok) {
-                for (int l = 0; l < 4; l++) render_sh1_scalar_pixel(ctx, py, px + l, clip_y_ok, fast_opaque, n_comp);
+            double uv4[2][4];
+            sh1_cuatro(ctx, &f, px, py, uv4);
+            if (!sh1_dentro4(ctx, m4, uv4)) {
+                for (int l = 0; l < 4; l++)
+                    render_sh1_punto(ctx, py, px + l, m4[l], uv4[0][l], uv4[1][l], fast_opaque, n_comp);
                 continue;
             }
 
@@ -5860,7 +5960,7 @@ static void render_sh1_rows(const sh_type1_ctx *ctx, int y0, int y1) {
         }
 
         for (; px < w; px++) {
-            render_sh1_scalar_pixel(ctx, py, px, clip_y_ok, fast_opaque, n_comp);
+            render_sh1_scalar_pixel(ctx, &f, py, px, clip_y_ok, fast_opaque, n_comp);
         }
     }
 }
@@ -5984,17 +6084,9 @@ int bp_render_shading_type1(bp_doc *doc, bp_arena *arena, const bp_val *sh_dict,
         bp_read_matrix(doc, arena, mat_val, &ctx.sh_mat);
     }
 
-    bp_mat full_mat = bp_mat_mul(ctx.sh_mat, ctm);
-    if (!bp_mat_invert(full_mat, &ctx.inv)) {
+    if (!sh1_geometria(&ctx, ctm)) {
         return 0;
     }
-    ctx.directa = full_mat;
-    /* Margen para redondeos en los productos, las sumas de cada fila y los incrementos de los lotes. */
-    double sx = 8.0 * DBL_EPSILON * (surf->w + fabs(full_mat.e));
-    double sy = 8.0 * DBL_EPSILON * (surf->h + fabs(full_mat.f));
-    ctx.tol_u = sx * fabs(ctx.inv.a) + sy * fabs(ctx.inv.c);
-    ctx.tol_v = sx * fabs(ctx.inv.b) + sy * fabs(ctx.inv.d);
-    ctx.det = sh1_dif_productos(full_mat.a, full_mat.d, full_mat.b, full_mat.c);
 
     bp_val *bbox_val = bp_dict_get_resolved(doc, arena, sh_dict, "BBox");
     if (bbox_val) {
@@ -6009,6 +6101,7 @@ int bp_render_shading_type1(bp_doc *doc, bp_arena *arena, const bp_val *sh_dict,
         }
         free(bb);
     }
+    sh1_bordes(&ctx);
 
     bp_val *fn_val = bp_dict_get_resolved(doc, arena, sh_dict, "Function");
     if (!fn_val) return -1;
