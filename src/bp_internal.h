@@ -538,6 +538,10 @@ bp_recorte_px *bp_recorte_orilla(const bp_recorte *r, int w, int h, size_t *n);
 static inline bool bp_tex_con_piramide(int w, int h) { return (size_t)w * (size_t)h <= 128u * 128u; }
 size_t bp_tex_bytes(int w, int h);
 void bp_tex_piramide(uint8_t *tex, int w, int h);
+/* Detrás de una textura de bp_tex_bytes va la caja [x0, y0, x1, y1) fuera de la que es transparente. La pone bp_tex_marcar: la que se sepa,
+ * o, con NULL, la que tenga; la lee bp_tex_caja, y es false si es toda. */
+void bp_tex_marcar(uint8_t *tex, int w, int h, const int *caja);
+bool bp_tex_caja(const uint8_t *tex, int w, int h, int caja[4]);
 
 /* Form XObject render cache entry */
 #define BP_FORM_AJENOS INT_MIN

@@ -1239,15 +1239,51 @@ static inline void fetch_premul_tap(const bp_surface *src, int x, int y, float o
  * en la textura o, si la huella pasa de 4 texels, en un nivel de su pirámide. Solo la llevan las pequeñas: las demás
  * se eligen con menos de 4 texels por píxel (bp_tex_lado). */
 
+#define BP_TEX_CAJA (4u * sizeof(int))
 size_t bp_tex_bytes(int w, int h) {
-    if (!bp_tex_con_piramide(w, h)) return (size_t)w * (size_t)h * 4u;
-    size_t n = 0;
+    if (!bp_tex_con_piramide(w, h)) return (size_t)w * (size_t)h * 4u + BP_TEX_CAJA;
+    size_t n = BP_TEX_CAJA;
     for (;;) {
         n += (size_t)w * (size_t)h * 4u;
         if (w <= 1 && h <= 1) return n;
         w = (w + 1) / 2;
         h = (h + 1) / 2;
     }
+}
+
+void bp_tex_marcar(uint8_t *tex, int w, int h, const int *caja) {
+    int y0 = 0, y1 = caja ? 0 : h, x0 = w, x1 = 0;
+    for (int lado = 0; lado < 2; lado++) {
+        uint32_t algo = 0;
+        while (y0 < y1 && algo == 0) {
+            const uint8_t *p = tex + (size_t)(lado ? y1 - 1 : y0) * (size_t)w * 4u;
+            for (int x = 0; x < w; x++) {
+                uint32_t v;
+                memcpy(&v, p + (size_t)x * 4u, 4);
+                algo |= v;
+            }
+            if (algo == 0) lado ? y1-- : y0++;
+        }
+    }
+    for (int y = y0; y < y1; y++) {
+        const uint8_t *p = tex + (size_t)y * (size_t)w * 4u;
+        uint32_t v = 0;
+        for (int x = 0; x < x0; x++) {
+            memcpy(&v, p + (size_t)x * 4u, 4);
+            if (v) x0 = x;
+        }
+        for (int x = w - 1; x >= x1; x--) {
+            memcpy(&v, p + (size_t)x * 4u, 4);
+            if (v) x1 = x + 1;
+        }
+    }
+    const int tiene[4] = {x0, y0, x1, y1};
+    memcpy(tex + bp_tex_bytes(w, h) - BP_TEX_CAJA, caja ? caja : tiene, BP_TEX_CAJA);
+}
+
+bool bp_tex_caja(const uint8_t *tex, int w, int h, int caja[4]) {
+    memcpy(caja, tex + bp_tex_bytes(w, h) - BP_TEX_CAJA, BP_TEX_CAJA);
+    return caja[0] > 0 || caja[1] > 0 || caja[2] < w || caja[3] < h;
 }
 
 void bp_tex_piramide(uint8_t *tex, int w, int h) {
@@ -1690,8 +1726,10 @@ void bp_textura_caja(bp_mat src_to_dst, const int caja[4], int w, int h, int d[4
     d[3] = h;
     bp_mat inv;
     if (!bp_mat_invert(src_to_dst, &inv)) return;
-    /* Lo más lejos que lee un píxel: su huella y el vecino de la muestra bilineal. */
-    const double mu = 2.0 + 2.0 * (fabs(inv.a) + fabs(inv.c)), mv = 2.0 + 2.0 * (fabs(inv.b) + fabs(inv.d));
+    /* Lo más lejos que lee un píxel: su huella y el vecino de la muestra bilineal, que en la pirámide mide lo que un texel del nivel
+     * (como mucho, media huella: bp_tex_reduccion). */
+    const double r = fmax(hypot(inv.a, inv.b), hypot(inv.c, inv.d));
+    const double mu = 2.0 + r + 2.0 * (fabs(inv.a) + fabs(inv.c)), mv = 2.0 + r + 2.0 * (fabs(inv.b) + fabs(inv.d));
     double x0 = 1e300, y0 = 1e300, x1 = -1e300, y1 = -1e300;
     for (int i = 0; i < 4; i++) {
         double x, y;

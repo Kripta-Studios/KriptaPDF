@@ -94,6 +94,16 @@ static size_t bp_fj_rec_propias(const bp_fj_rec *R) {
     return n;
 }
 
+/* Fuera de la caja solo la textura de o no pinta. */
+static void bp_fj_op_solo(bp_fj_op *o, const int solo[4]) {
+    const bool nada = solo[0] >= solo[2];
+    o->poco = true;
+    o->px0 = solo[0];
+    o->px1 = solo[2];
+    o->y0 = nada ? 0 : solo[1] > o->y0 ? solo[1] : o->y0;
+    o->y1 = nada ? 0 : solo[3] < o->y1 ? solo[3] : o->y1;
+}
+
 /* Desde bp_render_form_xobject_ex, en lugar de componer (hijo directo del contenido que se graba). */
 static void bp_fj_grabar(bp_doc *doc, bp_fj_rec *R, int cw, int ch, float *temp_f32, bool is_premul,
                          uint8_t *cached_u8, bool owns_u8, int aplazada, bool is_identity, bp_mat src_to_dst,
@@ -109,14 +119,7 @@ static void bp_fj_grabar(bp_doc *doc, bp_fj_rec *R, int cw, int ch, float *temp_
     o.alpha = alpha;
     o.bm = bm;
     bp_fj_op_caja(&o);
-    if (solo) { /* fuera de esa caja la textura no pinta */
-        const bool nada = solo[0] >= solo[2];
-        o.poco = true;
-        o.px0 = solo[0];
-        o.px1 = solo[2];
-        o.y0 = nada ? 0 : solo[1] > o.y0 ? solo[1] : o.y0;
-        o.y1 = nada ? 0 : solo[3] < o.y1 ? solo[3] : o.y1;
-    }
+    if (solo) bp_fj_op_solo(&o, solo);
     bp_fj_op_meter(doc, R, o, eff_lum);
 }
 
@@ -801,6 +804,7 @@ static void bp_fj_lienzos(bp_doc *doc, bp_fj_rec *R, int num_threads) {
             bp_p6_arg pa = {NULL, t->rgba, NULL, t->u8, NULL};
             bp_p6_mapa(BP_X86_FN(bp_p6_k_u8), &pa, (size_t)t->cw * (size_t)t->ch, num_threads);
             if (bp_tex_con_piramide(t->cw, t->ch)) bp_tex_piramide(t->u8, t->cw, t->ch);
+            bp_tex_marcar(t->u8, t->cw, t->ch, NULL);
         }
     }
     for (int i = 0; i < n; i++) free(T[i].rgba);
@@ -847,6 +851,11 @@ static void bp_fj_resolver(bp_doc *doc, bp_fj_rec *R, int num_threads) {
             usada = true;
             o->tex.rgba8_direct = p;
             o->own_u8 = suya && p;
+            int pinta[4], solo[4] = {0, 0, 0, 0};
+            if (p && !o->poco && !o->ident && bp_tex_caja(p, t->cw, t->ch, pinta)) { /* hasta ahora no estaban sus píxeles */
+                if (pinta[0] < pinta[2]) bp_textura_caja(o->s2d, pinta, R->ancho, R->alto, solo);
+                bp_fj_op_solo(o, solo);
+            }
             R->propias += bp_fj_op_propias(o);
             if (!p || R->propias > BP_FJ_PROPIAS_MAX) R->ok = false;
         }
@@ -884,6 +893,8 @@ static uint8_t *bp_fj_franjas(bp_doc *doc, bp_arena *arena, const bp_val *form_s
     memset(&R, 0, sizeof(R));
     R.depth = depth;
     R.ok = true;
+    R.ancho = cw;
+    R.alto = ch;
     R.aplaza = true;
     bp_fj_rec *prev = bp_fj_r;
     bp_fj_r = &R;
@@ -926,8 +937,9 @@ static uint8_t *bp_fj_franjas(bp_doc *doc, bp_arena *arena, const bp_val *form_s
             free(u8);
             u8 = NULL;
             *poco = false;
-        } else if (bp_tex_con_piramide(cw, ch)) {
-            bp_tex_piramide(u8, cw, ch);
+        } else {
+            if (bp_tex_con_piramide(cw, ch)) bp_tex_piramide(u8, cw, ch);
+            bp_tex_marcar(u8, cw, ch, sabe ? caja : NULL);
         }
     }
     /* Las fichas de máscara ya las liberó el operador Do (free(lum)). */

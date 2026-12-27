@@ -2203,6 +2203,7 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
                 if (aqui.todo) free(frgba);
                 else bp_ceros_dejar(frgba, cw, ch, aqui.caja[0] < aqui.caja[2] ? aqui.caja : (const int[4]){0, 0, 0, 0});
                 if (bp_tex_con_piramide(cw, ch)) bp_tex_piramide(u8, cw, ch);
+                bp_tex_marcar(u8, cw, ch, aqui.todo ? NULL : aqui.caja);
                 owns_u8 = con_bordes && bordes.fuera != 0; /* solo vale con estos recortes y en este sitio */
                 cached_u8 = owns_u8 ? u8 : bp_form_guardar(doc, &falta, ahora != NULL, num_cache, recursos, cw, ch, muestras, region, clave,
                                                            n_clave, antes, u8, sin_bordes, bordes.fuera, &cierre, &owns_u8);
@@ -2234,6 +2235,7 @@ static void bp_render_form_xobject_ex(bp_doc *doc, bp_arena *arena, const bp_val
     if (hecha) bp_form_alto++;
     bp_form_subir_alto(alto);
 
+    if (!poco && cached_u8 && !aplazada) poco = bp_tex_caja(cached_u8, cw, ch, pintada);
     int solo[4] = {0, 0, surf->w, surf->h};
     if (is_identity && (cw != surf->w || ch != surf->h)) poco = false;
     if (poco && is_identity) memcpy(solo, pintada, sizeof(solo));

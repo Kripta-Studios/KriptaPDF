@@ -210,7 +210,7 @@ if(PROJECT_IS_TOP_LEVEL)
             type3_guardado nombres_fuente jbig2_filas jpx_nucleos cifrado_flujos imagen_guardada ventanas_imagenes
             jbig2_globales imagen_adelantada papel_blanco trazo_columnas jbig2_hostil imagen_cuarto formularios_en_uso
             cuenta_heredada formularios_repetidos recorte_ventana textura_cajas ventanas_letras orden_paralelo
-            franja_filas tipo4_recta formularios_pintado)
+            franja_filas tipo4_recta formularios_pintado formularios_guardados)
         kripta_prueba(${nombre} FUENTE_PRIVADA)
     endforeach()
     target_link_libraries(kripta_reduccion PRIVATE ZLIB::ZLIB)
