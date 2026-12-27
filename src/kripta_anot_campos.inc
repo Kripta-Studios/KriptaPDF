@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* Campos de formulario que no traen apariencia (ISO 32000-1, 12.7.3.3 y 12.7.4): el valor de un campo de texto o de
  * elección, la marca de una casilla y el rótulo de un botón los pinta quien los enseña, con /DA (fuente, cuerpo y
- * color), /Q (alineación), /Ff (varias líneas, casillas de «peine», contraseña) y /MK (fondo, borde y rótulo). Kripta
+ * color), /Q (alineación), /Ff (varias líneas, casillas de «peine», contraseña) y /MK (fondo, borde, giro y rótulo). Kripta
  * Studios. Lo incluye kripta_anotaciones.inc.
  *
  * bp_anot_campo escribe ese contenido en el espacio de usuario de la página. La fuente es una de las catorce estándar,
@@ -10,7 +10,7 @@
  * esas fuentes. Con cuerpo 0 (automático) el texto se ajusta al alto de la caja y, si no cabe, al ancho. Una anotación
  * FreeText sin apariencia (12.5.6.6) se escribe igual, como un campo de varias líneas: /Contents con su /DA y su /Q, el
  * fondo de /C y el borde de /BS. No se hace:
- * texto enriquecido (/RV y /RC), giro de /MK /R, las listas con todas sus opciones a la vista (se escribe solo la elegida), estilos de borde biselado, ni la
+ * texto enriquecido (/RV y /RC), las listas con todas sus opciones a la vista (se escribe solo la elegida), estilos de borde biselado, ni la
  * línea de llamada (/CL) y los márgenes /RD de una FreeText. */
 
 enum { BP_CAMPO_HELV = 0, BP_CAMPO_COUR, BP_CAMPO_TIMES, BP_CAMPO_ZADB, BP_CAMPO_FUENTES };
@@ -391,11 +391,26 @@ static void bp_campo_da(const bp_val *da, int *fuente, double *cuerpo, char *col
     }
 }
 
+/* El giro de /MK /R (12.5.6.19, tabla 189): en contra de las agujas y de 90 en 90 grados; otro valor no es un giro. Escribe la matriz que
+ * lleva a r la caja [0 0 ancho alto] en la que se ve derecho lo escrito y la deja en caja, que es lo que devuelve; sin giro, r. */
+static const double *bp_campo_girar(bp_anot_texto *t, int64_t grados, const double r[4], double caja[4]) {
+    const int cuartos = grados % 90 ? 0 : (int)((grados / 90 % 4 + 4) % 4);
+    if (cuartos == 0) return r;
+    const double ancho = r[2] - r[0], alto = r[3] - r[1];
+    if (cuartos == 1) bp_anot_poner(t, "0 1 -1 0 %.9g %.9g cm ", r[2], r[1]);
+    else if (cuartos == 2) bp_anot_poner(t, "-1 0 0 -1 %.9g %.9g cm ", r[2], r[3]);
+    else bp_anot_poner(t, "0 -1 1 0 %.9g %.9g cm ", r[0], r[3]);
+    caja[0] = caja[1] = 0.0;
+    caja[2] = cuartos & 1 ? alto : ancho;
+    caja[3] = cuartos & 1 ? ancho : alto;
+    return caja;
+}
+
 /* Escribe el dibujo del campo an (un Widget sin /AP /N o, con libre, una FreeText), de rectángulo r (en orden); en *fuentes, las que usa. false
  * si no hay qué pintar. */
 static bool bp_anot_campo(bp_doc *doc, bp_anot_texto *t, const bp_val *an, const double r[4], unsigned *fuentes, bool libre) {
     bp_arena *ar = t->arena;
-    const double ancho = r[2] - r[0], alto = r[3] - r[1];
+    double ancho = r[2] - r[0], alto = r[3] - r[1];
     if (!(ancho > 0.5) || !(alto > 0.5) || !(ancho <= 1e6) || !(alto <= 1e6)) return false;
     const bp_val *ft = bp_campo_heredado(doc, ar, an, "FT");
     const bool texto = libre || bp_val_is_name(ft, "Tx"), eleccion = !libre && bp_val_is_name(ft, "Ch"), boton = !libre && bp_val_is_name(ft, "Btn");
@@ -481,6 +496,11 @@ static bool bp_anot_campo(bp_doc *doc, bp_anot_texto *t, const bp_val *an, const
         while (n > 0 && txt[n - 1] == ' ') n--;
     }
     if (n == 0) return algo;
+
+    double girada[4];
+    r = bp_campo_girar(t, mk ? bp_val_int(bp_dict_get_resolved(doc, ar, mk, "R"), 0) : 0, r, girada);
+    ancho = r[2] - r[0];
+    alto = r[3] - r[1];
 
     int fuente;
     double cuerpo;
