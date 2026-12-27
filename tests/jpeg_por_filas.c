@@ -267,45 +267,84 @@ static void en_la_lista(int sitio) {
 #endif
 #endif
 
-/* Dos grises de 9.000 x 9.000, de 77 MiB de planos, con sitio para 8 en la lista. Entra el primero, y antes de leer el otro
- * (suelto, tras un recorte, dentro de un grupo, en un mosaico o en una máscara suave) se suelta: no llegan a estar los dos. */
-static void dos_grandes(void) {
-    enum { GRANDE = 2600, LADO_JPEG = 9000, CASOS = 6 };
+/* Dos grises de 9.000 x 9.000, de 77 MiB de planos, con sitio para 8 en la lista. Entra el primero, y antes de leer el otro, llegue por
+ * donde llegue, se suelta: no están los dos a la vez. Un caso por camino; quien cambie la regla (bp_ld_admite_grande) o añada otro, aquí. */
 #define ROMBO "0.5 0 m 1 0.5 l 0.5 1 l 0 0.5 l h W n "
-    static const struct { const char *orden; double tope; } segundo[CASOS] = { /* de menos a más: el pico es el de todo el proceso */
-        {"/B Do", 300.0}, {ROMBO "/B Do", 300.0}, {"/F Do", 380.0}, {"/Pattern cs /P scn 0 0 1 1 re f", 390.0},
-        {ROMBO "/Pattern cs /P scn 0 0 1 1 re f", 400.0}, {"/G gs 0 0 1 1 re f", 680.0}};
+static const struct { const char *que, *orden; double tope; } GRANDES[] = { /* de menos a más: el pico es el de todo el proceso. Con -, sin la primera */
+    {"suelta", "/B Do", 300.0},
+    {"sombreado y suelta", "/S sh /B Do", 300.0},
+    {"tras un recorte girado", ROMBO "/B Do", 300.0},
+    {"tras un recorte de ejes", "0.1 0.1 0.8 0.8 re W n /B Do", 300.0},
+    {"letra Type 3", "BT /T 1 Tf (a) Tj ET", 300.0},
+    {"anotación", "", 385.0},
+    {"grupo", "/F Do", 385.0},
+    {"en línea en un grupo con alfa", "/H gs /L Do", 385.0},
+    {"grupo tras un recorte de ejes", "0.1 0.1 0.8 0.8 re W n /F Do", 385.0},
+    {"mosaico", "/Pattern cs /P scn 0 0 1 1 re f", 395.0},
+    {"mosaico tras un recorte de ejes", "0.1 0.1 0.8 0.8 re W n /Pattern cs /P scn 0 0 1 1 re f", 395.0},
+    {"mosaico tras un recorte girado", ROMBO "/Pattern cs /P scn 0 0 1 1 re f", 400.0},
+    {"trazo de mosaico", "/Pattern CS /P SCN 0.5 w 0.2 0.2 m 0.8 0.5 l 0.2 0.8 l S", 505.0},
+    {"relleno y trazo de mosaico", "/Pattern cs /P scn /Pattern CS /P SCN 0.1 w /H gs 0.2 0.2 0.6 0.6 re B", 625.0},
+    {"máscara suave", "/G gs 0 0 1 1 re f", 705.0},
+    {"grupo con máscara suave", "/G gs /V Do", 705.0},
+    {"con /SMask", "/M Do", 860.0},
+    {"tras una con /SMask", "-/M Do /B Do", 860.0},
+};
+static void dos_grandes(void) {
+    enum { GRANDE = 2600, LADO_JPEG = 9000, CASOS = sizeof(GRANDES) / sizeof(GRANDES[0]), A = 3 + 2 * CASOS, B, F, V, P, T, C, L, M, S };
     pdf p = {0};
     pdf_arbol(&p, CASOS, 3, 2);
     for (int i = 0; i < CASOS; i++) {
-        char c[240];
-        pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 600] /Contents %d 0 R /Resources << /XObject << /A 15 0 R /B 16 0 R /F 17 0 R >>"
-                       " /Pattern << /P 18 0 R >> /ExtGState << /G << /SMask << /S /Luminosity /G 17 0 R >> >> >> >> >>", 4 + 2 * i);
-        snprintf(c, sizeof(c), "600 0 0 600 0 0 cm /A Do 0.9 0 0 0.9 0.05 0.05 cm %s", segundo[i].orden);
+        const bool anotacion = !GRANDES[i].orden[0];
+        char c[240], notas[160] = "";
+        if (anotacion) snprintf(notas, sizeof(notas), "/Annots [<< /Type /Annot /Subtype /Stamp /F 4 /Rect [30 30 570 570] /AP << /N %d 0 R >> >>]", F);
+        pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 600] /Contents %d 0 R %s /Resources << /XObject << /A %d 0 R /B %d 0 R /F %d 0 R /V %d 0 R /L %d 0 R /M %d 0 R >>"
+                       " /Pattern << /P %d 0 R >> /Font << /T %d 0 R >> /ExtGState << /H << /ca 0.5 /CA 0.5 >> /G << /SMask << /S /Luminosity /G %d 0 R >> >> >>"
+                       " /Shading << /S << /ShadingType 2 /ColorSpace /DeviceGray /Coords [0 0 1 1] /Function << /FunctionType 2 /Domain [0 1] /N 1 >> >> >> >> >>",
+                   4 + 2 * i, notas, A, B, F, V, L, M, P, T, F);
+        const bool sola = GRANDES[i].orden[0] == '-';
+        snprintf(c, sizeof(c), "600 0 0 600 0 0 cm %s 0.9 0 0 0.9 0.05 0.05 cm %s", sola ? "" : "/A Do", GRANDES[i].orden + sola);
         pdf_contenido(&p, c);
     }
     texto j = jpeg_corto(LADO_JPEG);
     for (int i = 0; i < 2; i++)
         pdf_flujo(&p, j.b, j.n, "/Type /XObject /Subtype /Image /ColorSpace /DeviceGray /Width %d /Height %d /BitsPerComponent 8 /Filter /DCTDecode %s",
                   LADO_JPEG, LADO_JPEG, i ? "/Intent /Perceptual" : "");
+    pdf_flujo(&p, "/B Do", 5, "/Type /XObject /Subtype /Form /BBox [0 0 1 1] /Group << /S /Transparency /I true >> /Resources << /XObject << /B %d 0 R >> >>", B);
+    pdf_flujo(&p, "0 0 1 1 re f", 12, "%s", "/Type /XObject /Subtype /Form /BBox [0 0 1 1] /Group << /S /Transparency /I true >> /Resources << >>");
+    pdf_flujo(&p, "540 0 0 540 0 0 cm /B Do", 24, "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 540 540] /XStep 540 /YStep 540"
+              " /Resources << /XObject << /B %d 0 R >> >>", B);
+    pdf_objeto(&p, "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1 1] /FontMatrix [1 0 0 1 0 0] /CharProcs << /a %d 0 R >> /FirstChar 97 /LastChar 97 /Widths [1]"
+                   " /Encoding << /Type /Encoding /Differences [97 /a] >> /Resources << /XObject << /B %d 0 R >> >> >>", C, B);
+    pdf_contenido(&p, "1 0 d0 /B Do");
+    texto l = {0}; /* este JPEG no pesa nada: lo que pesaría uno de verdad (bp_ld_puede_llevar_imagen), en blancos */
+    poner(&l, "%70000s BI /W %d /H %d /BPC 8 /CS /G /F /DCT ID ", "", LADO_JPEG, LADO_JPEG);
+    anadir(&l, j.b, j.n);
+    poner(&l, "\nEI");
+    pdf_flujo(&p, l.b, l.n, "%s", "/Type /XObject /Subtype /Form /BBox [0 0 1 1] /Group << /S /Transparency /I true >> /Resources << >>");
+    free(l.b);
+    pdf_flujo(&p, j.b, j.n, "/Type /XObject /Subtype /Image /ColorSpace /DeviceGray /Width %d /Height %d /BitsPerComponent 8 /Filter /DCTDecode /SMask %d 0 R",
+              LADO_JPEG, LADO_JPEG, S);
     free(j.b);
-    pdf_flujo(&p, "/B Do", 5, "%s", "/Type /XObject /Subtype /Form /BBox [0 0 1 1] /Group << /S /Transparency /I true >> /Resources << /XObject << /B 16 0 R >> >>");
-    pdf_flujo(&p, "540 0 0 540 0 0 cm /B Do", 24, "%s", "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 540 540] /XStep 540 /YStep 540"
-              " /Resources << /XObject << /B 16 0 R >> >>");
+    pdf_flujo(&p, "\xff\x80\x40\xff", 4, "%s", "/Type /XObject /Subtype /Image /ColorSpace /DeviceGray /Width 2 /Height 2 /BitsPerComponent 8");
     pdf_acabar(&p);
     uint8_t *px = (uint8_t *)malloc((size_t)GRANDE * GRANDE * 4u);
     if (!px) exit(2);
     const size_t era = bp_ld_copias_max;
-    for (int i = 0; i < CASOS; i++) {
+    for (int i = -1; i < CASOS; i++) {
         bp_ld_copias_max = (size_t)8 << 20;
         bp_doc *d = pdf_abrir(&p);
-        dibujar(d, i, GRANDE, GRANDE, 4, px);
+        dibujar(d, i < 0 ? 0 : i, GRANDE, GRANDE, 4, px);
+        if (i < 0) dibujar(d, 1, GRANDE, GRANDE, 4, px); /* dos páginas seguidas */
         bp_close(d);
         bp_ld_copias_max = era;
-        printf("dos grandes, %s: %.0f MiB\n", segundo[i].orden, pico_mib());
+        const char *que = i < 0 ? "dos páginas" : GRANDES[i].que;
+        const double tope = i < 0 ? 300.0 : GRANDES[i].tope, pico = pico_mib();
+        printf("dos grandes, %s: %.0f MiB\n", que, pico);
 #ifndef CON_SANEADOR /* lo soltado sigue contando en la cuarentena de ASan */
-        COMPROBAR(pico_mib() < segundo[i].tope, "dos JPEG de 9000 x 9000, %s: %.0f MiB", segundo[i].orden, pico_mib());
+        COMPROBAR(pico < tope, "dos JPEG de 9000 x 9000, %s: %.0f MiB", que, pico);
 #endif
+        (void)tope;
     }
     free(px);
     pdf_liberar(&p);

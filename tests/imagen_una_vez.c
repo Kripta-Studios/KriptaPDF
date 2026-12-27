@@ -123,7 +123,7 @@ int main(void) {
         {"con su máscara", 9000, 7600, 0, 0, 1, 1}, /* 205 y 68: solo no caben juntas; reducida, guarda sus píxeles */
         {"con su máscara, sin reducir", 9000, 7600, 0, 0, 1, 1},
         {"la quinta", 5000, 4000, 0, 0, 0, 5},      /* de 60: caben cuatro */
-        {"JPEG", 10400, 9000, 10400, 9000, 0, 1},   /* 281 en RGB */
+        {"JPEG", 10400, 9000, 10400, 9000, 0, 1},   /* 281 en RGB; por filas, los 89 de sus planos */
         {"JPEG mayor de lo que dice", 10400, 9000, 200, 150, 0, 2},
         {"JPEG menor de lo que dice", 800, 600, 20000, 15000, 0, 2},
     };
@@ -162,7 +162,7 @@ int main(void) {
             }
             if (SE_CUENTA) printf("%s, %d hilos: %zu MB pedidos, %zu a la vez\n", casos[k].que, hilos[h], suyo / MB, suma / MB);
             COMPROBAR(h == 0 || memcmp(una, otra, sizeof(una)) == 0, "%s: con %d hilos no sale lo mismo que con uno", casos[k].que, hilos[h]);
-            COMPROBAR(!SE_CUENTA || dh > casos[k].h || con_uno > 200u * MB, "%s: solo se han contado %zu MB", casos[k].que, con_uno / MB);
+            COMPROBAR(!SE_CUENTA || dh > casos[k].h || con_uno > (dw ? 80u : 200u) * MB, "%s: solo se han contado %zu MB", casos[k].que, con_uno / MB);
             COMPROBAR(!SE_CUENTA || miente || suyo <= con_uno + con_uno / 10u, "%s: con %d hilos se piden %zu MB, y con uno %zu: se lee otra vez",
                       casos[k].que, hilos[h], suyo / MB, con_uno / MB);
             /* la lista guarda hasta 256 MB mientras se lee la siguiente */
