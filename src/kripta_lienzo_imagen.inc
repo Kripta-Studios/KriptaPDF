@@ -48,15 +48,22 @@ static void bp_ld_sumar_imagenes(bp_bg1_lienzo *ld, bp_doc *doc, bp_arena *arena
     }
 }
 
+/* ¿Está torcida solo por el redondeo de sus números? Entonces bp_ib_empezar la deja por centros, y ningún recorte comparte con ella un
+ * lado oblicuo (bp_rs_lados): se pinta como una con los ejes en los de la página. */
+static bool bp_ld_casi_recta(bp_mat m) {
+    const double u = fmin(fabs(m.a), fabs(m.b)), v = fmin(fabs(m.c), fabs(m.d));
+    return u <= 0.03125 && v <= 0.03125 && u * 8192.0 <= fmax(fabs(m.a), fabs(m.b)) && v * 8192.0 <= fmax(fabs(m.c), fabs(m.d));
+}
+
 /* Lo que bp_pintar_imagen pintaría con gs, a la lista. false, sin hacer nada, si no se puede. */
 static bool bp_ld_meter_imagen(bp_bg1_lienzo *ld, bp_doc *doc, bp_arena *arena, bp_func_cache *fc, const bp_val *resources,
                                const bp_gstate *gs, const bp_val *xobj, bp_surface *surf, int num_threads,
                                bp_mascara_imagen *mascara) {
     *mascara = BP_IM_SIN_MASCARA;
     /* aunque sea por muy poco, torcida: puede llevar bordes suaves (bp_ib_empezar), y eso se decide al pintarla */
-    const bool torcida = !bp_mat_de_cuartos(gs->ctm);
+    const bool torcida = !bp_mat_de_cuartos(gs->ctm), oblicua = torcida && !bp_ld_casi_recta(gs->ctm);
     if (gs->clip_mask || gs->smask_dict) return false;
-    if (torcida && (ld->hijo || gs->aplazado || (bp_rs_tls && bp_rs_tls->n > 0) || !bp_ld_imagen_tapa(gs->ctm, surf))) return false;
+    if (oblicua && (ld->hijo || gs->aplazado || (bp_rs_tls && bp_rs_tls->n > 0) || !bp_ld_imagen_tapa(gs->ctm, surf))) return false;
     bp_val xobj_cs;
     xobj = bp_objeto_con_defecto(doc, arena, fc, resources, xobj, &xobj_cs);
     if (gs->fill_cs == BP_CS_PATTERN && gs->fill_pat_name[0]) {
@@ -68,7 +75,7 @@ static bool bp_ld_meter_imagen(bp_bg1_lienzo *ld, bp_doc *doc, bp_arena *arena, 
     bp_cuenta otra = {.dec_pagina = pagina, .dec_imagenes = imagenes}, *const fuera = bp_cuenta_abrir(&otra);
     const bool opaca = gs->fill_alpha >= 1.0f && gs->bm == BP_BM_NORMAL;
     if (!opaca || torcida) bp_tiras_olvidar(&fc->tiras);
-    const bp_mat ctm = opaca && !torcida ? bp_imagen_fina(doc, arena, xobj, gs->ctm, &fc->tiras) : gs->ctm;
+    const bp_mat ctm = opaca && !oblicua ? bp_imagen_fina(doc, arena, xobj, gs->ctm, &fc->tiras) : gs->ctm;
     bp_cuenta_abrir(fuera);
     if (!torcida && !bp_mat_de_cuartos(ctm)) return false;
     const bool aparte = gs->aplazado != NULL;
