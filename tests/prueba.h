@@ -168,7 +168,7 @@ static inline void pdf_liberar(pdf *p) {
     *p = (pdf){0};
 }
 
-static struct { const bp_doc *d; const uint8_t *datos; size_t n; } ultimo_abierto;
+static _Thread_local struct { const bp_doc *d; const uint8_t *datos; size_t n; } ultimo_abierto; /* hay pruebas que abren desde dos hilos */
 
 static inline bp_doc *abrir_datos(const uint8_t *datos, size_t n) {
     char err[256] = "";
