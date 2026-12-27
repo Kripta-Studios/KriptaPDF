@@ -1853,7 +1853,7 @@ void bp_composite_surface_affine(bp_surface *dst, const bp_surface *src, bp_mat 
     int bw = solo ? solo[2] - solo[0] : x1 - x0;
     int nt = num_threads > 1 ? num_threads : 1;
     if (nt > bh) nt = bh;
-    if (bh < 64 || (size_t)bw * bh < 65536) nt = 1;
+    if (bh < 16 || (size_t)bw * bh < 16384) nt = 1;
 
     if (nt == 1) {
         comp_affine_task t = {dst, src, dst_to_src, smask_lum, alpha, bm, x0, x1, y0, y1, solo};

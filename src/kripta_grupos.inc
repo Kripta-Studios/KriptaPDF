@@ -733,7 +733,7 @@ static void bp_grupo_filas_trozo(void *arg, int k) {
 }
 
 static void bp_grupo_por_filas(bp_grupo_filas *f, int num_threads) {
-    const int nt = (size_t)f->tw * (size_t)f->th < 65536u ? 1 : num_threads;
+    const int nt = (size_t)f->tw * (size_t)f->th < 16384u ? 1 : num_threads;
     bp_p_repartir(bp_grupo_filas_trozo, f, (f->th + BP_GRUPO_TROZO - 1) / BP_GRUPO_TROZO, nt);
 }
 

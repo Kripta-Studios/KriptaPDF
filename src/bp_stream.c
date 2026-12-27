@@ -6075,7 +6075,7 @@ void bp_sumar_veces(double v[3], const double d[3], int n) {
  * de cada borde, dos imágenes que se tocan dejarían entre ellas una costura clara. */
 /* Desde cuántas muestras compensa repartirlas en hilos: aquí cada una son unas sumas de enteros, y arrancarlos cuesta como leer
  * decenas de miles. */
-#define BP_CAJA_MIN_HILOS (4.0 * 65536.0)
+#define BP_CAJA_MIN_HILOS 65536.0
 
 typedef struct bp_caja_tarea {
     const uint8_t *pixels;
