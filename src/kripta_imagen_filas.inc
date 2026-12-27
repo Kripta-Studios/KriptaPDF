@@ -774,8 +774,9 @@ struct bp_imagen_plan {
     struct bp_caja_plan *caja; /* reducida: la pinta bp_caja_obrero, y t no vale; o NULL */
     float *px; /* o el color y la opacidad de cada píxel, px_w por fila desde (px_x, px_y): solo los pone bp_composite_pixel */
     int px_x, px_y, px_w;
-    bool cuarto; /* girada un cuarto de vuelta y reducida: la pinta bp_render_normal_worker */
+    bool cuarto; /* girada un cuarto de vuelta y reducida, o de 1 bit y sin sumas: la pinta bp_render_normal_worker */
     bool girada; /* girada o inclinada, sin reducir: la pinta bp_girada_obrero */
+    struct bp_bits_plan *bits; /* de 1 bit y reducida: la pinta bp_bits_fila; o NULL */
     bp_fina_plan fina;
     int dy0, dy1;
     size_t por, bytes; /* float de trabajo; lo que ocupa */
@@ -815,7 +816,8 @@ static bool bp_imagen_guardar(const bp_filas_tarea *t, int32_t *cols, const bp_f
 /* Una reducida y girada un cuarto de vuelta, al plan: cada franja pintará sus filas con el bucle que la pintaría entera. */
 static bool bp_cuarto_guardar(const bp_mask_worker_args *comun, int dy0, int dy1) {
     const bp_mat inv = comun->inv_ctm;
-    if (inv.a != 0.0 || inv.d != 0.0 || !bp_reducida(comun->step_x, comun->step_y)) return false;
+    const bool recta = comun->info->bpc == 1 && inv.b == 0.0 && inv.c == 0.0; /* bp_bits_se_espera */
+    if (!(recta || (inv.a == 0.0 && inv.d == 0.0)) || !bp_reducida(comun->step_x, comun->step_y)) return false;
     const bp_filas_tarea t = {.w = *comun, .bucle = BP_BUCLE_NORMAL, .a = 0, .b = comun->dx1 - comun->dx0};
     const bp_fina_plan fina = {0};
     if (!bp_imagen_guardar(&t, NULL, &fina, dy0, dy1, 0)) return false;

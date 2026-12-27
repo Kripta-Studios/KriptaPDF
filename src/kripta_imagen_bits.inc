@@ -100,7 +100,7 @@ typedef struct bp_bits_trabajo {
     size_t b0, nb; /* los bytes de cada fila que se cuentan */
     size_t por;    /* lo que ocupa la memoria de un hilo */
     uint8_t *mem;
-    int dy0, dy1;
+    int dy0, dy1, a, b; /* las filas y las columnas que se pintan */
     atomic_int sig, hilo;
 } bp_bits_trabajo;
 
@@ -109,7 +109,6 @@ typedef struct bp_bits_trabajo {
 static void bp_bits_fila(const bp_bits_trabajo *j, int dy, uint64_t *cuenta, float *sale) {
     const bp_mask_worker_args *w = j->w;
     const int64_t iw = w->native_w, ih = w->native_h;
-    const int n = w->dx1 - w->dx0;
     const double v = bp_eje(w->inv_ctm.d, (double)(dy + w->info->en_y) + 0.5, w->inv_ctm.f);
     if (v < 0.0 || v > 1.0) return;
     const bp_caja_muestras c = bp_caja_de(0.0, bp_fija((1.0 - v) * (double)ih), w->step_x, w->step_y, iw, ih);
@@ -121,7 +120,7 @@ static void bp_bits_fila(const bp_bits_trabajo *j, int dy, uint64_t *cuenta, flo
     }
     const uint8_t *uno = (const uint8_t *)cuenta;
     int antes = -1, cajas = 0;
-    for (int i = 0; i < n; i++) {
+    for (int i = j->a; i < j->b; i++) {
         float *o = sale + 4 * (size_t)i;
         const int m = j->cols[i].n;
         if (m == 0) {
@@ -145,7 +144,7 @@ static void bp_bits_fila(const bp_bits_trabajo *j, int dy, uint64_t *cuenta, flo
         const bp_v4f s = bp_bits_suma(j->t, unos, m * filas - unos);
         if (s[3] > 0.0f) bp_media_fila(m * filas, s, o, BP_BUCLE_NORMAL);
     }
-    bp_poner_fila(w, 0, dy, n, sale);
+    bp_poner_fila(w, j->a, dy, j->b - j->a, sale + 4 * (size_t)j->a);
 }
 
 static void *bp_bits_obrero(void *arg) {
@@ -160,7 +159,42 @@ static void *bp_bits_obrero(void *arg) {
     }
 }
 
-/* Pinta la imagen de comun en las filas [dy0, dy1); false, sin pintar nada, si está girada o su caja va a saltos. */
+/* Lo que hace falta para pintarla más tarde por filas (bp_imagen_plan.bits). */
+struct bp_bits_plan {
+    bp_bits t;
+    bp_bits_col *cols;
+    size_t b0, nb;
+};
+
+static void bp_bits_plan_liberar(struct bp_bits_plan *b) {
+    if (b) free(b->cols);
+    free(b);
+}
+
+/* El trabajo j pasa a la captura, con sus columnas. false, sin quedarse nada, si no hay memoria. */
+static bool bp_bits_guardar(const bp_bits_trabajo *j, bp_bits_col *cols) {
+    const bp_filas_tarea t = {.w = *j->w, .bucle = BP_BUCLE_NORMAL, .a = j->a, .b = j->b};
+    const bp_fina_plan fina = {0};
+    struct bp_bits_plan *b = (struct bp_bits_plan *)malloc(sizeof(*b));
+    if (!b || !bp_imagen_guardar(&t, NULL, &fina, j->dy0, j->dy1, j->por / sizeof(float) + 4u)) {
+        free(b);
+        return false;
+    }
+    *b = (struct bp_bits_plan){*j->t, cols, j->b0, j->nb};
+    bp_img_captura->plan->bits = b;
+    bp_img_captura->plan->bytes += sizeof(*b) + (size_t)j->b * sizeof(*cols);
+    return true;
+}
+
+/* Las filas [y0, y1) y las columnas [a, b) de la imagen w; mem, los float que pidió. */
+static void bp_bits_plan_filas(const struct bp_bits_plan *p, const bp_mask_worker_args *w, int a, int b, float *mem, int y0, int y1) {
+    float *sale = (float *)(((uintptr_t)mem + 15u) & ~(uintptr_t)15u);
+    const bp_bits_trabajo j = {.w = w, .t = &p->t, .cols = p->cols, .b0 = p->b0, .nb = p->nb, .a = a, .b = b};
+    for (int dy = y0; dy < y1; dy++) bp_bits_fila(&j, dy, (uint64_t *)(void *)(sale + (size_t)(w->dx1 - w->dx0) * 4u), sale);
+}
+
+/* Pinta la imagen de comun en las filas [dy0, dy1), o la deja en la captura; false, sin hacer nada, si está girada o su caja va a
+ * saltos. */
 static bool bp_bits_reducida(const bp_mask_worker_args *comun, const bp_bits *t, int dy0, int dy1, int nt) {
     const uint16_t orden = 1;
     const int64_t w = comun->native_w;
@@ -184,10 +218,15 @@ static bool bp_bits_reducida(const bp_mask_worker_args *comun, const bp_bits *t,
         free(cols);
         return true;
     }
-    bp_bits_trabajo j = {.w = comun, .t = t, .cols = cols, .b0 = (size_t)(xa >> 3), .dy0 = dy0, .dy1 = dy1};
+    bp_bits_trabajo j = {.w = comun, .t = t, .cols = cols, .b0 = (size_t)(xa >> 3), .dy0 = dy0, .dy1 = dy1, .b = n};
     j.nb = (size_t)((xb + 7) >> 3) - j.b0;
     for (int i = 0; i < n; i++) cols[i].x -= cols[i].n ? (int32_t)(j.b0 * 8u) : 0;
     j.por = ((size_t)n * 4u * sizeof(float) + (j.nb + 2u) * 8u + 127u) & ~(size_t)127u;
+    if (bp_img_captura) {
+        const bool guardada = bp_bits_guardar(&j, cols);
+        if (!guardada) free(cols);
+        return guardada;
+    }
     const int trozos = (dy1 - dy0 + BP_BITS_FILAS - 1) / BP_BITS_FILAS;
     if (nt > trozos) nt = trozos;
     if (nt < 1) nt = 1;

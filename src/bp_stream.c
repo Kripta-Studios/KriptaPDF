@@ -7178,7 +7178,7 @@ static int bp_pintar_imagen(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
                                        .native_w = info.img_w, .native_h = info.img_h, .dentro = dentro, .inv_ctm = inv_ctm, .alpha = alpha,
                                        .bm = bm, .surf = surf, .dx0 = dx0, .dx1 = dx1, .step_x = step_x, .step_y = step_y};
     bp_bits sumas;
-    const bp_bits *bits = bp_reducida(step_x, step_y) && !bp_img_captura && bp_bits_iniciar(&sumas, &info, pixels_len, row_bytes) ? &sumas : NULL;
+    const bp_bits *bits = bp_reducida(step_x, step_y) && bp_bits_iniciar(&sumas, &info, pixels_len, row_bytes) ? &sumas : NULL;
     const bool hecho = (bits && !dentro && !info.is_mask && bp_bits_reducida(&filas, bits, dy0, dy1, nthreads)) ||
                        bp_imagen_filas(&filas, BP_BUCLE_NORMAL, dy0, dy1, nthreads) ||
                        bp_imagen_girada(&filas, BP_BUCLE_NORMAL, dy0, dy1, nthreads) ||
@@ -7321,6 +7321,13 @@ static bool bp_girada_vale(bp_doc *doc, bp_arena *arena, const bp_val *img_stm, 
     return bp_ampliada_nitida(info) || (BP_SUMA4_ORDEN != 0 && !(clave && clave->type == BP_VAL_ARRAY));
 }
 
+/* ¿Vale para el lienzo una de 1 bit reducida y con los ejes de la página? Sin máscara ni tintas, y que no sea una plantilla. */
+static bool bp_bits_se_espera(bp_doc *doc, bp_arena *arena, const bp_val *img_stm, const bp_image_info *info) {
+    const bp_val *dict = img_stm->u.stream.dict, *sm = bp_dict_get_resolved(doc, arena, dict, "SMask"), *ma = bp_dict_get_resolved(doc, arena, dict, "Mask");
+    if ((sm && sm->type == BP_VAL_STREAM) || (ma && (ma->type == BP_VAL_STREAM || ma->type == BP_VAL_ARRAY))) return false;
+    return info->bpc == 1 && info->comps == 1 && !info->is_mask && !info->is_jpx && !info->is_dct && !info->transformacion;
+}
+
 /* Los bytes que guardará su plan, con lo que dicen los diccionarios: las muestras de la imagen y de su máscara; o, si va reducida con
  * máscara (bp_imagen_caja_mascara), los píxeles ya hechos. De un JPX, que puede salir reducido (bp_jpx), los que tendrá al menos. */
 static double bp_imagen_plan_espera(bp_doc *doc, bp_arena *arena, const bp_val *img_stm, const bp_image_info *info, bp_mat ctm, bp_mat inv,
@@ -7364,7 +7371,7 @@ bp_imagen_plan *bp_imagen_diferir(bp_doc *doc, bp_arena *arena, const bp_val *im
     const bool reducida = bp_reducida(paso_x, paso_y);
     if (inv.b != 0.0 || inv.c != 0.0) {
         if (reducida ? !cuarto || !bp_cuarto_vale(doc, arena, img_stm, &info) : !bp_girada_vale(doc, arena, img_stm, &info, paso_x, paso_y)) return NULL;
-    } else if (reducida ? !bp_caja_se_espera(doc, arena, img_stm, &info, ctm) : !bp_ampliada_nitida(&info)) {
+    } else if (reducida ? !bp_caja_se_espera(doc, arena, img_stm, &info, ctm) && !bp_bits_se_espera(doc, arena, img_stm, &info) : !bp_ampliada_nitida(&info)) {
         const bp_val *clave = bp_dict_get_resolved(doc, arena, img_stm->u.stream.dict, "Mask");
         if (reducida || BP_SUMA4_ORDEN == 0 || (clave && clave->type == BP_VAL_ARRAY)) return NULL;
     }
@@ -7432,6 +7439,10 @@ void bp_imagen_plan_filas(const bp_imagen_plan *p, bp_surface *surf, float *mem,
         bp_girada_obrero(&g);
         return;
     }
+    if (p->bits) {
+        bp_bits_plan_filas(p->bits, &t.w, t.a, t.b, mem, t.w.y_start, t.w.y_end);
+        return;
+    }
     if (p->caja) {
         bp_caja_plan_filas(p->caja, surf, mem, t.w.y_start, t.w.y_end);
         return;
@@ -7447,6 +7458,7 @@ void bp_imagen_plan_liberar(bp_imagen_plan *p) {
     bp_func_free(p->info.tinta);
     bp_muestras_soltar(&p->pixeles);
     bp_caja_plan_liberar(p->caja);
+    bp_bits_plan_liberar(p->bits);
     free(p->px);
     free(p->cal);
     free(p->cols);
