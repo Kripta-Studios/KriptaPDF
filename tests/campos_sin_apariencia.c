@@ -36,6 +36,7 @@ static const struct caso {
      RECORTE "BT /Fh 20 Tf 0 g 22 43 Td (Zacznik) Tj ET"},
     {"marcas de dirección y espacios raros: no son letras que falten", W "/FT /Tx /V <FEFF200E200E200F0041200F2003> /DA (/Helv 20 Tf 0 g) /Q 0" CAJA,
      RECORTE "BT /Fh 20 Tf 0 g 22 43 Td (A) Tj ET"},
+    {"un octeto nulo no es una letra", W "/FT /Tx /V (A\\000B\\000) /DA (/Helv 20 Tf 0 g) /Q 0" CAJA, RECORTE "BT /Fh 20 Tf 0 g 22 43 Td (AB) Tj ET"},
     {"FreeText en árabe, con borde: solo el borde", "/Subtype /FreeText /Contents <FEFF0645063106620021002E002E> /DA (/Helv 10 Tf 0 g) /BS << /W 2 >>" CAJA,
      "0 G 2 w 21 31 158 38 re S"},
     {"casilla marcada", W "/FT /Btn /AS /Si /MK << /CA (8) >> /DA (/ZaDb 0 Tf 0 g) /Rect [80 30 120 70]",
@@ -229,16 +230,16 @@ static void opciones_repetidas(void) {
 
 /* 4.000 campos con el mismo /V, de medio millón de letras árabes: no se escribe ninguna, y no se lee entero en cada uno. */
 static void valor_compartido(void) {
-    enum { CAMPOS = 4000, LETRAS = 500000 };
+    enum { CAMPOS = 4000, CORTO = 8000, LETRAS = 500000 }; /* CORTO, algo menos de lo que se mira */
     static uint8_t px[2][300 * 400 * 4];
     double cpu[2];
-    for (int k = 0; k < 2; k++) { /* con cuatro letras y con todas */
+    for (int k = 0; k < 2; k++) {
         pdf o = {0};
         texto t = {0}, v = {0};
         for (int i = 0; i < CAMPOS; i++)
             poner(&t, "<< /Type /Annot /Subtype /Widget /FT /Tx /Rect [%d %d %d %d] /DA (/Helv 5 Tf 0 g) /V 4 0 R >>", i % 40 * 15, i / 40 * 8, i % 40 * 15 + 14,
                   i / 40 * 8 + 7);
-        for (int i = 0; i < (k ? LETRAS : 4); i++) anadir(&v, "0645", 4);
+        for (int i = 0; i < (k ? LETRAS : CORTO); i++) anadir(&v, "0645", 4);
         pdf_arbol(&o, 1, 3, 1);
         pdf_objeto(&o, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Annots [%s] >>", t.b);
         pdf_objeto(&o, "<FEFF%s>", v.b);
@@ -253,7 +254,7 @@ static void valor_compartido(void) {
         free(v.b);
     }
     COMPROBAR(memcmp(px[0], px[1], sizeof(px[0])) == 0, "un valor largo en árabe pinta algo");
-    COMPROBAR(cpu[1] < 5.0 * cpu[0] + 0.5, "%d campos con un valor de %d letras: %.2f s de procesador, y con cuatro, %.2f", CAMPOS, LETRAS, cpu[1], cpu[0]);
+    COMPROBAR(cpu[1] < 4.0 * cpu[0] + 0.3, "%d campos con un valor de %d letras: %.2f s de procesador, y con %d, %.2f", CAMPOS, LETRAS, cpu[1], CORTO, cpu[0]);
     if (getenv("PRUEBA_VER")) printf("valor compartido: %.2f s, y corto, %.2f\n", cpu[1], cpu[0]);
 }
 
