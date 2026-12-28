@@ -310,6 +310,7 @@ struct bp_cs_info *bp_cs_especial(bp_doc *doc, bp_arena *arena, bp_val *cs, int 
     bp_cs_info *esp = (bp_cs_info *)malloc(sizeof(*esp));
     if (!esp) return NULL;
     bp_cs_init(doc, arena, cs, esp);
+    bp_func_por_pixel(esp->tint_fn);
     if (esp->kind == BP_CS_TINT || esp->kind == BP_CS_INDEXED || esp->kind == BP_CS_LAB) {
         *comps = esp->n_comps;
         return esp;
@@ -2652,6 +2653,7 @@ static int bp_render_shading_type5_impl(bp_doc *doc, bp_arena *arena, const bp_v
 
     bp_cs_info cs;
     bp_cs_init(doc, arena, bp_dict_get_resolved(doc, arena, dict, "ColorSpace"), &cs);
+    bp_func_por_pixel(cs.tint_fn);
 
     bp_sh_func_set fn;
     bool has_func = false;

@@ -1329,6 +1329,9 @@ size_t bp_func_bytes(const bp_ps_func *fn); /* lo que ocupa, más o menos */
 int bp_func_entradas(const bp_ps_func *fn); /* pares de /Domain */
 void bp_func_dominio(const bp_ps_func *fn, double d[2]); /* el primero: fuera de él, la función vale lo que en el borde */
 void bp_func_eval(const bp_ps_func *fn, const double *in, int n_in, double *out, int n_out);
+/* Recién leída, y antes de repartirla en hilos: va a dar el color de cada píxel de una imagen, una malla o un sombreado del tipo 1. Una muestreada
+ * de más de doce entradas puede interpolar menos que en un relleno, para no costar más que una de doce. fn puede ser NULL. */
+void bp_func_por_pixel(bp_ps_func *fn);
 /* Separation, DeviceN, Indexed o Lab ya leído, para pasar muchos colores a RGB desde varios hilos; NULL si cs no es de
  * esos. comps es su número de componentes, y nunca pasa de BP_CS_ESPECIAL_MAX. */
 enum { BP_CS_ESPECIAL_MAX = 32 };

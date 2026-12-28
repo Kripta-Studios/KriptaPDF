@@ -7495,6 +7495,7 @@ static int bp_pintar_imagen(bp_doc *doc, bp_arena *arena, const bp_val *img_stm,
             bp_muestras_soltar(&m);
             return -1;
         }
+        bp_func_por_pixel(info.tinta);
     }
 
     if (has_colorkey && colorkey_n != info.comps) has_colorkey = false;

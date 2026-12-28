@@ -389,6 +389,7 @@ int bp_render_shading_mesh(bp_doc *doc, bp_arena *arena, const bp_val *sh_stm, b
 
     bp_cs_info cs; /* como en el tipo 5: un espacio que no se entiende queda en el de omisión */
     bp_cs_init(doc, arena, bp_dict_get_resolved(doc, arena, dict, "ColorSpace"), &cs);
+    bp_func_por_pixel(cs.tint_fn);
     bp_sh_func_set fn;
     bool has_fn = false;
     bp_val *fv = bp_dict_get_resolved(doc, arena, dict, "Function");

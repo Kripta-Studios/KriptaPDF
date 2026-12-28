@@ -96,6 +96,7 @@ struct bp_ps_func {
     bp_func_kind kind;
     int usos;           /* cuántas funciones del tipo 3 la llevan, además de quien la leyó primero */
     int alto;           /* niveles de funciones del tipo 3 que tiene debajo */
+    bool por_pixel;     /* bp_func_por_pixel */
     int n_in;
     int n_out;
     double *domain;     /* 2 * n_in */
@@ -4963,6 +4964,9 @@ static inline double lerp_domain(double x, double d0, double d1, double e0, doub
     return e0 + (x - d0) * (e1 - e0) / denom;
 }
 
+#define BP_FUNC_POCAS_ENTRADAS 12 /* hasta estas, todas las esquinas de la celda, aunque alguna no pese nada */
+#define BP_FUNC_ABIERTA ((size_t)1 << 24) /* bytes que pueden ocupar las muestras al pasarlas a 8 o 16 bits */
+static void bp_muestras_abrir(bp_ps_func *fn);
 #if defined(KRIPTA_E1)
 static bp_ps_prog *e1_ps_compile_bytes(const uint8_t *src, size_t len, const bp_ps_func *fn, int directo);
 #endif
@@ -5230,6 +5234,7 @@ static bp_ps_func *func_compile_internal(bp_doc *doc, bp_arena *arena, bp_val *f
         memcpy(fn->u.t0.samples, raw, raw_len);
         free(raw);
         fn->u.t0.samples_len = raw_len;
+        bp_muestras_abrir(fn);
         return fn;
     }
 
@@ -5355,6 +5360,159 @@ void bp_func_free(bp_ps_func *fn) {
  * PDF Function Evaluation (Thread-Safe, Stateless)
  * ========================================================================= */
 
+#define BP_FUNC_TROZO 4096          /* valores que se suman de una vez */
+#define BP_FUNC_SUELTAS 13          /* entradas que se interpolan de dos en dos trozos, como mucho */
+#define BP_FUNC_FUERA 32            /* las que pueden no interpolarse: más tintas no hay */
+#define BP_FUNC_EMPEZAR 128         /* empezar un trozo cuesta como sumar tantos valores */
+#define BP_FUNC_COLOR (1u << 21)    /* valores que se suman por color, como mucho */
+#define BP_FUNC_PIXEL (1u << 19)    /* y si es por píxel: no más de lo que cuesta un color de doce entradas */
+
+void bp_func_por_pixel(bp_ps_func *fn) {
+    if (fn) fn->por_pixel = true;
+}
+
+typedef struct {
+    const bp_ps_func *fn;
+    size_t n;                      /* valores de cada trozo */
+    size_t paso[BP_FUNC_SUELTAS];  /* de las entradas que se interpolan de dos en dos trozos: de una muestra a la siguiente */
+    double frac[BP_FUNC_SUELTAS];
+    float suma[BP_FUNC_TROZO];
+} bp_func_celda;
+
+/* Suma en c->suma los trozos que dejan libres las k primeras entradas sueltas, desde la muestra i y con el peso w. */
+static void bp_func_esquinas(bp_func_celda *c, int k, size_t i, double w) {
+    const bp_ps_func *fn = c->fn;
+    const size_t bps = (size_t)fn->u.t0.bits_per_sample, bit = i * (size_t)fn->n_out * bps, len = fn->u.t0.samples_len;
+    if (bit / 8u >= len) return; /* de aquí en adelante no hay datos: valen 0 */
+    if (k > 0) {
+        bp_func_esquinas(c, k - 1, i, w * (1.0 - c->frac[k - 1]));
+        bp_func_esquinas(c, k - 1, i + c->paso[k - 1], w * c->frac[k - 1]);
+        return;
+    }
+    const float uno = (float)(w / (double)((1ull << bps) - 1ull));
+    float *restrict suma = c->suma;
+    size_t n = c->n;
+    if (bps == 8) {
+        const uint8_t *restrict m = fn->u.t0.samples + bit / 8u;
+        if (n > len - bit / 8u) n = len - bit / 8u;
+        for (size_t j = 0; j < n; j++) suma[j] += uno * (float)m[j];
+    } else if (bps == 16) {
+        const uint8_t *restrict m = fn->u.t0.samples + bit / 8u;
+        if (n > (len - bit / 8u) / 2u) n = (len - bit / 8u) / 2u;
+        for (size_t j = 0; j < n; j++) suma[j] += uno * (float)(m[2 * j] << 8 | m[2 * j + 1]);
+    } else if (bps < 8) { /* 1, 2 o 4: ninguna pasa de un byte a otro */
+        const uint8_t *restrict m = fn->u.t0.samples;
+        const unsigned alto = (1u << bps) - 1u;
+        if (n > (len * 8u - bit) / bps) n = (len * 8u - bit) / bps;
+        for (size_t j = 0, b = bit; j < n; j++, b += bps) suma[j] += uno * (float)((unsigned)m[b / 8u] >> (8u - bps - b % 8u) & alto);
+    } else {
+        for (size_t j = 0; j < n; j++) suma[j] += uno * (float)read_sample_bits_be(fn->u.t0.samples, len, bit + j * bps, (int)bps);
+    }
+}
+
+/* Las muestras de una función de muchas entradas, en 8 bits (iguales, si son de 1, 2 o 4) o en 16: de otra manera habría que sacarlas bit a
+ * bit en cada color. Si no caben, se quedan como están. */
+static void bp_muestras_abrir(bp_ps_func *fn) {
+    const int bps = fn->u.t0.bits_per_sample, nuevos = bps < 8 ? 8 : 16;
+    if (fn->n_in <= BP_FUNC_POCAS_ENTRADAS || bps == 8 || bps == 16) return;
+    const size_t n = fn->u.t0.samples_len * 8u / (size_t)bps, bytes = n * (size_t)nuevos / 8u;
+    uint8_t *m = n > 0 && bytes <= BP_FUNC_ABIERTA ? (uint8_t *)malloc(bytes) : NULL;
+    if (!m) return;
+    const uint64_t tope = (1ull << bps) - 1ull, alto = (1ull << nuevos) - 1ull;
+    for (size_t i = 0; i < n; i++) {
+        const uint64_t v = ((uint64_t)read_sample_bits_be(fn->u.t0.samples, fn->u.t0.samples_len, i * (size_t)bps, bps) * alto + tope / 2u) / tope;
+        if (nuevos == 16) m[2 * i] = (uint8_t)(v >> 8);
+        m[nuevos == 16 ? 2 * i + 1 : i] = (uint8_t)v;
+    }
+    free(fn->u.t0.samples);
+    fn->u.t0.samples = m;
+    fn->u.t0.samples_len = bytes;
+    fn->u.t0.bits_per_sample = nuevos;
+}
+
+static uint32_t bp_muestra_de(const bp_ps_func *fn, size_t i, size_t salida) {
+    const size_t bps = (size_t)fn->u.t0.bits_per_sample;
+    return read_sample_bits_be(fn->u.t0.samples, fn->u.t0.samples_len, (i * (size_t)fn->n_out + salida) * bps, (int)bps);
+}
+
+/* Una función muestreada de muchas entradas (7.10.2), en sale de 0 a 1 y sin /Decode. Las primeras entradas van enteras en cada trozo, con
+ * todas sus muestras seguidas, y se interpolan al final: sobran las que no son vecinas del color, pero sumarlas cuesta menos que saltarlas.
+ * De las demás, se suman dos trozos por cada una que cae entre dos muestras. Si son más de las que caben en BP_FUNC_COLOR o BP_FUNC_PIXEL,
+ * las que más cerca están de una muestra se quedan con ella, y lo que falta hasta su valor se pone con lo que cambia la función en cada una
+ * de ellas, desde la muestra más cercana al color. Eso pide unas tres muestras en cada una de quince entradas, o dos en dieciocho. */
+static void bp_muchas_entradas(const bp_ps_func *fn, const double *cin, double *sale) {
+    const size_t salidas = (size_t)fn->n_out;
+    if (salidas > BP_FUNC_TROZO) return; /* un color no tiene tantas */
+    bp_func_celda c;
+    c.fn = fn;
+    c.n = salidas;
+    const int bps = fn->u.t0.bits_per_sample;
+    const size_t coste = bps == 8 || bps == 16 ? 1u : bps < 8 ? 8u : 64u; /* de sacar una muestra */
+    struct { size_t abajo, tramo; double f; } junta[32]; /* las del trozo: de cada una sale al menos el doble de valores */
+    int juntas = 0, k = 0, fuera = 0, sueltas = -1;
+    size_t i = 0, cerca = 0, paso_fuera[BP_FUNC_FUERA]; /* de las que se quedan fuera: hacia la muestra que no toman */
+    double falta[BP_FUNC_FUERA];
+    for (int d = 0; d < fn->n_in; d++) {
+        const size_t muestras = fn->u.t0.size[d] < 2 ? 1u : (size_t)fn->u.t0.size[d];
+        if (muestras < 2) continue;
+        const double *dom = fn->domain + 2 * d, *cod = fn->u.t0.encode + 2 * d;
+        const double e = bp_clampd(lerp_domain(cin[d], dom[0], dom[1], cod[0], cod[1]), 0.0, (double)(muestras - 1));
+        const double abajo = fmin(floor(e), (double)(muestras - 2));
+        double f = e - abajo;
+        size_t paso = fn->u.t0.stride[d];
+        if (sueltas < 0 && muestras <= BP_FUNC_TROZO / c.n && (muestras - 2u) * c.n * coste < BP_FUNC_EMPEZAR) {
+            junta[juntas].abajo = (size_t)abajo * c.n;
+            junta[juntas].tramo = c.n;
+            junta[juntas++].f = f;
+            c.n *= muestras;
+            cerca += ((size_t)abajo + (f >= 0.5)) * paso;
+            continue;
+        }
+        if (sueltas < 0) /* la primera que no va en el trozo: las siguientes tampoco */
+            for (sueltas = 0; sueltas < BP_FUNC_SUELTAS && (BP_FUNC_EMPEZAR + c.n * coste) << (sueltas + 1) <= (fn->por_pixel ? BP_FUNC_PIXEL : BP_FUNC_COLOR);) sueltas++;
+        i += (size_t)abajo * paso;
+        if (f > 0.0 && f < 1.0 && k == sueltas) { /* sale la que está más cerca de una muestra, que puede ser esta */
+            int q = 0;
+            for (int h = 1; h < k; h++) if (fabs(c.frac[h] - 0.5) > fabs(c.frac[q] - 0.5)) q = h;
+            if (k > 0 && fabs(c.frac[q] - 0.5) > fabs(f - 0.5)) {
+                const double f1 = c.frac[q];
+                const size_t p1 = c.paso[q];
+                c.frac[q] = f;
+                c.paso[q] = paso;
+                f = f1;
+                paso = p1;
+            }
+            const bool alta = f >= 0.5;
+            if (fuera < BP_FUNC_FUERA) {
+                paso_fuera[fuera] = alta ? (size_t)0 - paso : paso;
+                falta[fuera++] = alta ? 1.0 - f : f;
+            }
+            f = alta ? 1.0 : 0.0;
+        }
+        if (f == 1.0) i += paso;
+        if (f == 0.0 || f == 1.0) continue;
+        c.paso[k] = paso;
+        c.frac[k++] = f;
+    }
+    memset(c.suma, 0, c.n * sizeof(float));
+    bp_func_esquinas(&c, k, i, 1.0);
+    for (int h = juntas - 1; h >= 0; h--) {
+        const float f = (float)junta[h].f;
+        const size_t tramo = junta[h].tramo;
+        const float *a = c.suma + junta[h].abajo, *b = a + tramo; /* a no va por detrás de lo que se escribe */
+        for (size_t j = 0; j < tramo; j++) c.suma[j] = a[j] + f * (b[j] - a[j]);
+    }
+    for (size_t j = 0; j < salidas; j++) sale[j] = c.suma[j];
+    if (!fuera) return;
+    i += cerca;
+    for (int h = 0; h < k; h++) if (c.frac[h] >= 0.5) i += c.paso[h];
+    const double uno = 1.0 / (double)((1ull << bps) - 1ull);
+    for (size_t j = 0; j < salidas; j++) {
+        const double v = (double)bp_muestra_de(fn, i, j);
+        for (int h = 0; h < fuera; h++) sale[j] += falta[h] * uno * ((double)bp_muestra_de(fn, i + paso_fuera[h], j) - v);
+    }
+}
+
 void bp_func_eval(const bp_ps_func *fn, const double *in, int n_in, double *out, int n_out) {
     if (!out || n_out <= 0) return;
     if (!fn) {
@@ -5421,10 +5579,13 @@ void bp_func_eval(const bp_ps_func *fn, const double *in, int n_in, double *out,
             break;
         }
         case BP_FUNC_TYPE0: {
-            int i0[16], i1[16];
-            double frac[16];
-            int use_m = (m <= 16) ? m : 16;
-            for (int d = 0; d < use_m; d++) {
+            if (m > BP_FUNC_POCAS_ENTRADAS) {
+                bp_muchas_entradas(fn, cin, cout);
+                break;
+            }
+            int i0[BP_FUNC_POCAS_ENTRADAS], i1[BP_FUNC_POCAS_ENTRADAS];
+            double frac[BP_FUNC_POCAS_ENTRADAS];
+            for (int d = 0; d < m; d++) {
                 double e = lerp_domain(cin[d], fn->domain[2 * d], fn->domain[2 * d + 1],
                                        fn->u.t0.encode[2 * d], fn->u.t0.encode[2 * d + 1]);
                 int sz = fn->u.t0.size[d];
@@ -5440,39 +5601,25 @@ void bp_func_eval(const bp_ps_func *fn, const double *in, int n_in, double *out,
             int bps = fn->u.t0.bits_per_sample;
             double inv_max = 1.0 / (double)((1ULL << bps) - 1ULL);
 
-            if (use_m <= 12) {
-                int corners = 1 << use_m;
-                for (int mask = 0; mask < corners; mask++) {
-                    double w = 1.0;
-                    size_t sidx = 0;
-                    for (int d = 0; d < use_m; d++) {
-                        if (mask & (1 << d)) {
-                            w *= frac[d];
-                            sidx += (size_t)i1[d] * fn->u.t0.stride[d];
-                        } else {
-                            w *= (1.0 - frac[d]);
-                            sidx += (size_t)i0[d] * fn->u.t0.stride[d];
-                        }
-                    }
-                    if (w == 0.0) continue;
-                    size_t base_bit = sidx * (size_t)n * (size_t)bps;
-                    for (int j = 0; j < n; j++) {
-                        uint32_t raw = read_sample_bits_be(fn->u.t0.samples, fn->u.t0.samples_len,
-                                                           base_bit + (size_t)j * (size_t)bps, bps);
-                        cout[j] += w * ((double)raw * inv_max);
-                    }
-                }
-            } else {
+            int corners = 1 << m;
+            for (int mask = 0; mask < corners; mask++) {
+                double w = 1.0;
                 size_t sidx = 0;
-                for (int d = 0; d < use_m; d++) {
-                    int idx_d = (frac[d] >= 0.5) ? i1[d] : i0[d];
-                    sidx += (size_t)idx_d * fn->u.t0.stride[d];
+                for (int d = 0; d < m; d++) {
+                    if (mask & (1 << d)) {
+                        w *= frac[d];
+                        sidx += (size_t)i1[d] * fn->u.t0.stride[d];
+                    } else {
+                        w *= (1.0 - frac[d]);
+                        sidx += (size_t)i0[d] * fn->u.t0.stride[d];
+                    }
                 }
+                if (w == 0.0) continue;
                 size_t base_bit = sidx * (size_t)n * (size_t)bps;
                 for (int j = 0; j < n; j++) {
                     uint32_t raw = read_sample_bits_be(fn->u.t0.samples, fn->u.t0.samples_len,
                                                        base_bit + (size_t)j * (size_t)bps, bps);
-                    cout[j] = (double)raw * inv_max;
+                    cout[j] += w * ((double)raw * inv_max);
                 }
             }
 
