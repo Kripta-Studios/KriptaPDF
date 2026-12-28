@@ -3215,6 +3215,20 @@ void bp_hide_field_values(bp_doc *doc, int hide) {
     if (doc) __atomic_store_n(&doc->sin_valores, hide != 0, __ATOMIC_RELAXED);
 }
 
+/* Devuelve al sistema lo que el montón tiene libre (Kripta Studios). glibc prepara su malloc en la primera llamada y no hace esperar a los
+ * demás hilos: si nadie lo ha usado antes (con ASan o con otro gestor de memoria), dos documentos que se cierran a la vez lo encontraban a
+ * medias y el proceso se caía. Por eso la primera la hace un solo hilo. */
+#if defined(__linux__) && defined(__GLIBC__)
+static void bp_monton_recortar(void) { (void)malloc_trim(0); }
+static void bp_monton_devolver(void) {
+    static pthread_once_t una = PTHREAD_ONCE_INIT;
+    pthread_once(&una, bp_monton_recortar);
+    bp_monton_recortar();
+}
+#else
+static void bp_monton_devolver(void) {}
+#endif
+
 void bp_trim_caches(bp_doc *doc) {
     if (!doc) return;
     bp_img_vaciar(doc);
@@ -3262,9 +3276,7 @@ void bp_trim_caches(bp_doc *doc) {
     /* Fuera de cache_mu: cargar una fuente toma el cerrojo de la caché de fuentes y, dentro, cache_mu (al resolver
      * su diccionario o leer su programa); el orden es siempre ese. */
     bp_kf_cache_recortar(__atomic_load_n(&doc->kf, __ATOMIC_ACQUIRE));
-#if defined(__linux__) && defined(__GLIBC__)
-    (void)malloc_trim(0);
-#endif
+    bp_monton_devolver();
 }
 
 static void bp_indice_liberar(bp_page_tree_index *t) {
@@ -3341,9 +3353,7 @@ void bp_close(bp_doc *doc) {
     bp_soltar_fichero(doc);
     bp_cifra_liberar(doc->cifra);
     free(doc);
-#if defined(__linux__) && defined(__GLIBC__)
-    (void)malloc_trim(0);
-#endif
+    bp_monton_devolver();
 }
 
 int bp_page_count(const bp_doc *doc) {
