@@ -5860,10 +5860,14 @@ static void *bp_render_masked_worker(void *arg) {
 
     for (int dy = w->y_start; dy < w->y_end; dy++) {
         double py = (double)(dy + en_y) + 0.5;
+        /* Lo que no depende de la columna, ya redondeado: un borde que cae justo en el centro de una fila la pinta aquí
+         * si la pintan bp_imagen_filas y bp_paleta_reducida, que la calculan así. */
+        double ku = inv.c * py + inv.e, kv = inv.d * py + inv.f;
+        BP_FILAS_FIJAR(ku);
+        BP_FILAS_FIJAR(kv);
         for (int dx = w->dx0; dx < w->dx1; dx++) {
             double px = (double)(dx + en_x) + 0.5;
-            double u, v;
-            bp_mat_apply(inv, px, py, &u, &v);
+            double u = inv.a * px + ku, v = inv.b * px + kv;
             if (w->dentro) {
                 if (!w->dentro[(size_t)dy * (size_t)w->surf->w + (size_t)dx]) continue;
                 u = bp_clampd(u, 0.0, 1.0);
