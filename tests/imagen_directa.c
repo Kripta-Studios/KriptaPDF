@@ -145,6 +145,10 @@ typedef struct caso {
     int funde;   /* la página nombra un modo de fusión: se pinta sobre transparente y el papel va debajo al final */
 } caso;
 
+/* Donde no se sabe repetir la cuenta del bilineal (BP_SUMA4_ORDEN == 0 en src/kripta_x86.h: clang en x86-64), bp_imagen_filas no guarda la
+ * imagen ampliada y la pinta quien la pintaba: no hay plan, ninguna franja puede ir directa y el dibujo es el de siempre. */
+#define HAY_PLAN (BP_SUMA4_ORDEN != 0)
+
 #define PAGINA "0 0 300 300 re f "
 #define TODA(x) "q 300 0 0 300 0 0 cm /" x " Do Q "
 #define DENTRO(x) "q 240 0 0 200 30 50 cm /" x " Do Q "
@@ -273,7 +277,11 @@ static void paginas(void) {
                 directas = 0;
                 dibujar(d, 0, lado, lado, hilos[h], buf);
                 COMPROBAR(memcmp(ref, buf, bytes) == 0, "%s a %d: distinta con %d hilos", casos[k].nombre, lado, hilos[h]);
-                if (casos[k].directa == 1 || (casos[k].directa == 2 && lado == 1000)) COMPROBAR(directas > 0, "%s a %d con %d hilos: ninguna franja va directa", casos[k].nombre, lado, hilos[h]);
+                if (!HAY_PLAN) {
+                    COMPROBAR(directas == 0, "%s a %d con %d hilos: sin plan van %d franjas directas", casos[k].nombre, lado, hilos[h], directas);
+                } else if (casos[k].directa == 1 || (casos[k].directa == 2 && lado == 1000)) {
+                    COMPROBAR(directas > 0, "%s a %d con %d hilos: ninguna franja va directa", casos[k].nombre, lado, hilos[h]);
+                }
                 if (casos[k].directa == 0 || (casos[k].directa == 3 && lado == 1000)) COMPROBAR(directas == 0, "%s a %d con %d hilos: %d franjas van directas", casos[k].nombre, lado, hilos[h], directas);
                 for (int y = 0; y < lado; y += alto) {
                     bp_render_opts o = {0};
