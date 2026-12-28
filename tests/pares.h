@@ -13,6 +13,7 @@ typedef struct par {
 } par;
 
 static const char *pares_catalogo = ""; /* más entradas para el catálogo */
+static const char *pares_pagina = "";   /* y para cada página */
 
 enum { PARES_LARGO = 4 * 1024 * 1024 };
 
@@ -37,7 +38,7 @@ static pdf pares_pdf(const char *recursos, const par_objeto *objetos, int nobj, 
     }
     for (int i = 0; i < 2 * n; i++) {
         const char *c = i & 1 ? p[i / 2].b : p[i / 2].a;
-        pdf_objeto(&o, "<< /Type /Page /Parent 2 0 R /Contents %d 0 R >>", pag + 2 * i + 1);
+        pdf_objeto(&o, "<< /Type /Page /Parent 2 0 R /Contents %d 0 R %s >>", pag + 2 * i + 1, pares_pagina);
         if (strlen(c) < PARES_LARGO) {
             pdf_contenido(&o, c);
         } else { /* solo se lee en paralelo si va en Flate */

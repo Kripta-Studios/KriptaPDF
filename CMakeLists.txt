@@ -198,7 +198,7 @@ if(PROJECT_IS_TOP_LEVEL)
             imagen_capa mosaico_franjas lote_superficie trazos_formulario recorte_grande mosaicos_memoria color_tabla
             mascara_bits mascara_adelantada degradado_recorte cid_sin_memoria numeros_salteados grupo_imagenes
             lienzo_hijo trazos_tramos imagen_area imagen_una_vez jbig2_guardados formularios_pagina recorte_omitido
-            knockout_opaco formulario_suelto patron_una_celda ramas_repetidas color_heredado memoria_estrenada
+            knockout_opaco formulario_suelto formulario_dos_veces patron_una_celda ramas_repetidas color_heredado memoria_estrenada
             capas_formulario pinturas_pequenas recorte_tandas listas_releidas recorte_capas pila_sin_memoria
             texto_fuentes campos_sin_apariencia imagen_sobra flujos_sin_fin paginas_grandes recorte_nulo
             jpeg_por_filas imagen_bits_lista imagen_celdas lienzo_reabierto activar_sin_memoria numeros_menos

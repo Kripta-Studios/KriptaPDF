@@ -1255,9 +1255,10 @@ static bool bp_grupo_pintar(bp_doc *doc, bp_arena *arena, const bp_val *form_stm
                                quien, smask_lum, clip_mask, alpha, bm, surf, num_threads, depth, modo);
         if (!hecho && y > iy0) hecho = true; /* sin memoria a medias: lo ya pintado no se repite */
         for (int k = directos; tramos > 1 && k < bp_form_n_directos; k++) {
-            int j = 0;
-            while (j < n_salidos && salidos[j] != bp_form_directos[k]) j++;
-            if (j == n_salidos && directos + j < BP_FORM_DIRECTOS) salidos[n_salidos++] = bp_form_directos[k];
+            int veces = 0; /* alguno puede ir dos (bp_form_marcar_otra) */
+            for (int j = directos; j <= k; j++) veces += bp_form_directos[j] == bp_form_directos[k];
+            for (int j = 0; j < n_salidos; j++) veces -= salidos[j] == bp_form_directos[k];
+            if (veces > 0 && directos + n_salidos < BP_FORM_DIRECTOS) salidos[n_salidos++] = bp_form_directos[k];
         }
         if (bp_form_n_repetidos > reps) reps = bp_form_n_repetidos;
         if (cobra) {

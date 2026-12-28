@@ -18,6 +18,8 @@ static void bp_sitio_ejecutar(bp_doc *doc, bp_arena *arena, const bp_val **stms,
         const bp_mc_estado mc_antes = bp_mc_entrar();
         bp_sitio_lienzo(surf, depth, -1);
         struct bp_bg1_lienzo *const ld = bp_sitio_sin_lienzo(surf);
+        bp_contenido *const contenido = bp_contenido_tls;
+        bp_contenido_tls = NULL; /* en uno así no se cuentan los formularios, tampoco en serie (bp_form_dos_veces) */
 #ifdef KRIPTA_K5
         /* 0: dibujado; 1: rechazado antes de pintar nada. */
         const bool hecho = bp_k5_exec_contenido(doc, arena, stms, n_stms, sitio, surf, num_threads, depth) == 0;
@@ -25,6 +27,7 @@ static void bp_sitio_ejecutar(bp_doc *doc, bp_arena *arena, const bp_val **stms,
         const bool hecho = n_stms == 1 && depth == 0 &&
                            bp_try_exec_content_stream_parallel(doc, arena, stms[0], res, ctm, surf, num_threads, 0) == 0;
 #endif
+        bp_contenido_tls = contenido;
         bp_sitio_con_lienzo(ld);
         bp_en_pagina = en_pagina_antes;
         bp_mc_salir(mc_antes);

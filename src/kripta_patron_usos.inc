@@ -132,3 +132,78 @@ static bool bp_patron_uso_unico(bp_doc *doc, bp_arena *arena, const bp_val *reso
     }
     return u->t && bp_patron_uso_de(u->t, u->cap, obj)->n == 1;
 }
+
+/* Recorre el contenido [p, fin) y suma en usos los Do de cada objeto de dicc. false si algo no se entiende. */
+static bool bp_form_usos_contar(bp_doc *doc, bp_arena *arena, const uint8_t *p, const uint8_t *fin, const bp_val *dicc, bp_patron_uso *usos,
+                                uint32_t cap) {
+    uint32_t distintos = 0;
+    char nombre[KF_NOMBRE_MAX + 1] = "";
+    while (p < fin) {
+        const uint8_t c = *p;
+        if (c == '(') {
+            p = bp_patron_tras_cadena(p, fin);
+        } else if (c == '%') {
+            while (p < fin && *p != '\n' && *p != '\r') p++;
+        } else if (!bp_patron_regular(c) && c != '/') {
+            p++;
+        } else {
+            const uint8_t *q = c == '/' ? ++p : p;
+            while (p < fin && bp_patron_regular(*p)) p++;
+            const size_t k = (size_t)(p - q);
+            if (c == '/') {
+                const bool vale = k > 0 && k <= KF_NOMBRE_MAX && !memchr(q, '#', k);
+                if (vale) memcpy(nombre, q, k);
+                nombre[vale ? k : 0u] = '\0';
+            } else if (k == 2 && q[0] == 'B' && q[1] == 'I') {
+                return false; /* los datos de una imagen en línea no son órdenes */
+            } else if (k == 2 && q[0] == 'D' && q[1] == 'o') {
+                const bp_val *v = nombre[0] ? bp_dict_get_resolved(doc, arena, dicc, nombre) : NULL;
+                if (!v || v->type != BP_VAL_STREAM || v->u.stream.obj_num <= 0) return false;
+                bp_patron_uso *u = bp_patron_uso_de(usos, cap, v->u.stream.obj_num);
+                if (u->obj == 0 && ++distintos > cap / 2u) return false;
+                u->obj = v->u.stream.obj_num;
+                u->n++;
+            }
+        }
+    }
+    return true;
+}
+
+#define BP_FORM_USOS_BYTES ((size_t)BP_SITIO_PARALELO) /* desde ahí, como antes: con varios hilos no lo lee un solo intérprete */
+
+/* El formulario obj, de mayor píxeles de lado, ya ha salido directo en la página, y lo vuelve a pintar el contenido en curso, de recursos
+ * resources: ¿directo otra vez, y no por su textura, de tope de lado? Sí, si ese contenido lo pinta dos veces justas y las dos juntas son menos
+ * píxeles que la textura, que se dibuja entera. Se cuentan en el contenido y no según se dibujan. Como mucho, una vez más por página: con unos
+ * dentro de otros, cada uno dos veces, el trabajo crecería en exponencial. */
+static bool bp_form_dos_directas(bp_doc *doc, bp_arena *arena, const bp_val *resources, int obj, double mayor, double tope) {
+    return bp_form_n_directos < BP_FORM_DIRECTOS && bp_form_veces_directo(obj) == 1 && bp_form_dos_veces(doc, arena, resources, obj, mayor, tope);
+}
+
+/* Lo de esa cuenta que no depende de lo que ya ha salido. Con los recursos de un nodo del árbol de páginas, no: la textura la aprovechan las demás. */
+static bool bp_form_dos_veces(bp_doc *doc, bp_arena *arena, const bp_val *resources, int obj, double mayor, double tope) {
+    if (bp_form_de_varias || obj <= 0 || 2.0 * mayor * mayor > tope * tope ||
+        (doc->mem_budget_bytes > 0 && doc->mem_budget_bytes <= 96u * 1024u * 1024u)) return false; /* con poca memoria no lleva muestras de más */
+    bp_contenido *c = bp_contenido_tls;
+    if (!c || !c->res || c->res != resources) return false;
+    if (!c->hecho) {
+        c->hecho = true;
+        const bp_val *dicc = bp_dict_get_resolved(doc, arena, resources, "XObject");
+        size_t n = c->n, crudo = 0;
+        for (int i = 0; !c->datos && c->cr && i < c->cr->n_stms; i++) crudo += c->cr->stms[i] ? c->cr->stms[i]->u.stream.data_len : 0;
+        if (!dicc || dicc->type != BP_VAL_DICT || crudo >= BP_FORM_USOS_BYTES) return false;
+        uint8_t *leidos = crudo > 0 ? bp_unir_flujos(doc, arena, c->cr->stms, c->cr->n_stms, &n) : NULL;
+        const uint8_t *const datos = leidos ? leidos : c->datos;
+        uint32_t cap = 16;
+        while (cap < 65536u && cap < 4u * (uint32_t)dicc->u.dict.len) cap *= 2u;
+        bp_patron_uso *t = datos && n > 0 && n <= BP_FORM_USOS_BYTES ? (bp_patron_uso *)bp_arena_alloc(arena, cap * sizeof(*t)) : NULL;
+        if (t) {
+            memset(t, 0, cap * sizeof(*t));
+            if (bp_form_usos_contar(doc, arena, datos, datos + n, dicc, t, cap)) {
+                c->usos = t;
+                c->cap = cap;
+            }
+        }
+        free(leidos);
+    }
+    return c->usos && bp_patron_uso_de(c->usos, c->cap, obj)->n == 2;
+}

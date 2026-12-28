@@ -403,6 +403,7 @@ static bool bp_vt_giro(const bp_surface *surf) {
  * y su alto, y sus píxeles por cada uno de la página; si no, NULL. hereda: bp_vt_hereda_gs de quien lo pinta. */
 static void bp_vt_mirar(bp_vt_mira *m, const bp_val *stm, const bp_val *res, bp_mat ctm, bool apuntar, bool hoja, const double tex[3],
                         unsigned hereda, int hondo) {
+    const bp_val *const de = res; /* los recursos de quien lo pinta */
     double t[4] = {INFINITY, INFINITY, -INFINITY, -INFINITY}, caja[4] = {0.0, 0.0, 1000.0, 1000.0};
     const bp_val *dic = stm->u.stream.dict;
     const int *e = m->e, num = stm->u.stream.obj_num;
@@ -429,11 +430,13 @@ static void bp_vt_mirar(bp_vt_mira *m, const bp_val *stm, const bp_val *res, bp_
     }
     grupo &= ~BP_GRUPO_KNOCKOUT;
     const bool primera = num <= 0 || !bp_form_ya_directo(num);
-    apuntar = apuntar && num > 0 && primera;
     /* del tamaño de la página, o de la textura en la que está, que entonces no necesita más muestras */
     const bool igual = tex ? fabs(w * tex[2] - tex[0]) <= 1.5 && fabs(h * tex[2] - tex[1]) <= 1.5 : fabs(w - e[2]) <= 1.5 && fabs(h - e[3]) <= 1.5;
+    const bool dos = apuntar && !primera && !tex && !grupo && !por_objetos && !hoja && !igual && mayor <= tope && mayor * BP_FORM_MUESTRAS > tope &&
+                     mayor <= fmax(fmax(e[2], e[3]), 64.0) + 1.5 && bp_form_dos_directas(m->doc, m->arena, de, num, mayor, tope);
+    apuntar = apuntar && num > 0 && (primera || dos);
     const bool directo = grupo || hoja || (tex ? primera && !igual && mayor * BP_FORM_MUESTRAS > tope
-                                       : igual || mayor > tope || mayor > fmax(fmax(e[2], e[3]), 64.0) + 1.5 || (primera && mayor * BP_FORM_MUESTRAS > tope));
+                                       : igual || mayor > tope || mayor > fmax(fmax(e[2], e[3]), 64.0) + 1.5 || ((primera || dos) && mayor * BP_FORM_MUESTRAS > tope));
     double suya[3];
     int suya_e[4]; /* el grupo se dibuja en una superficie de su tamaño, y con ella se comparan los de dentro */
     if (por_objetos) {
@@ -445,7 +448,8 @@ static void bp_vt_mirar(bp_vt_mira *m, const bp_val *stm, const bp_val *res, bp_
         tex = suya;
     } else if (apuntar && !grupo) {
         if (igual && !tex && bp_form_de_varias && mayor <= tope && bp_vt_llena(caja, fm, e) != BP_FORM_IGUAL) bp_vt_mover(num);
-        bp_form_marcar_directo(num);
+        if (dos) bp_form_marcar_otra(num);
+        else bp_form_marcar_directo(num);
     }
     if (!tex && !por_objetos) {
         for (int k = 0; k < 2; k++) {
@@ -461,6 +465,7 @@ static void bp_vt_mirar(bp_vt_mira *m, const bp_val *stm, const bp_val *res, bp_
     const bp_val *xobj = bp_dict_get_resolved(m->doc, m->arena, res, "XObject");
     size_t n = 0;
     uint8_t *d = bp_decode_stream(m->doc, m->arena, stm, &n);
+    bp_contenido propio = {.res = res, .datos = d, .n = n};
     /* Uno vacío, o que no se puede leer, también cuesta. */
     const size_t coste = (n > stm->u.stream.data_len ? n : stm->u.stream.data_len) + 64;
     if (n > BP_VT_BYTES - bp_vt_mirado) n = BP_VT_BYTES - bp_vt_mirado;
@@ -517,7 +522,10 @@ static void bp_vt_mirar(bp_vt_mira *m, const bp_val *stm, const bp_val *res, bp_
                 if (s && m->doc->oc_hay && !bp_oc_visible(m->doc, m->arena, bp_dict_get(o->u.stream.dict, "OC"))) continue; /* en una capa apagada */
                 if (bp_val_is_name(s, "Form")) {
                     if (rec) m->fuera = &rec->m;
+                    bp_contenido *const contenido = bp_contenido_tls;
+                    bp_contenido_tls = &propio;
                     bp_vt_mirar(m, o, res, c, apuntar, false, tex, hereda, hondo + 1); /* en una hoja no hay otros */
+                    bp_contenido_tls = contenido;
                     m->fuera = fuera;
                 } else if (imagenes && bp_val_is_name(s, "Image") && !m->hay) m->hay = bp_ib_oblicua(c) && !bp_imagen_a_trozos(m->doc, m->arena, o);
             } else if (l == 2 && memcmp(d + i0, "BI", 2) == 0) {

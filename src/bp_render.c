@@ -713,6 +713,34 @@ static void bp_form_marcar_directo(int obj_num) {
     else bp_form_directos[bp_form_n_directos++] = obj_num;
 }
 
+static int bp_form_veces_directo(int obj_num) {
+    int veces = 0;
+    for (int i = 0; i < bp_form_n_directos; i++) veces += bp_form_directos[i] == obj_num;
+    return veces;
+}
+
+/* Uno que ya ha salido directo una vez, directo otra: queda apuntado dos. */
+static void bp_form_marcar_otra(int obj_num) {
+    if (bp_form_n_directos < BP_FORM_DIRECTOS) bp_form_directos[bp_form_n_directos++] = obj_num;
+}
+
+/* El contenido que interpreta el hilo, de la página, de un formulario, de una máscara o de una celda, y cuántas veces pinta cada formulario
+ * (kripta_patron_usos.inc). */
+struct bp_patron_uso;
+struct bp_content_reader;
+typedef struct bp_contenido {
+    const bp_val *res;
+    const uint8_t *datos; /* sin comprimir, n bytes; NULL: lo que lee cr */
+    size_t n;
+    const struct bp_content_reader *cr;
+    struct bp_patron_uso *usos; /* por objeto, de cap sitios; NULL si no se sabe */
+    uint32_t cap;
+    bool hecho;
+} bp_contenido;
+static _Thread_local bp_contenido *bp_contenido_tls;
+static bool bp_form_dos_directas(bp_doc *doc, bp_arena *arena, const bp_val *resources, int obj, double mayor, double tope);
+static bool bp_form_dos_veces(bp_doc *doc, bp_arena *arena, const bp_val *resources, int obj, double mayor, double tope);
+
 #include "kripta_formulario_memo.inc"
 
 /* ¿Vale la textura en la página en curso? Si es solo de ella, lo que se dibuje con ella también lo será. */
@@ -2114,7 +2142,10 @@ static void bp_form_xobject_dibujar(bp_doc *doc, bp_arena *arena, const bp_val *
     double lados[4];
     const bool foto = !allow_cache && !en_textura && !her && !conviene_directo && !sin_textura && !del_tamano &&
                       bp_form_una_foto(doc, arena, form_stm, form_res, form_ctm, lados);
-    if (a_trozos || (sin_textura && !acotada) || (conviene_directo && !por_textura && !bp_form_ya_directo(obj_num)) || (hoja && !por_textura && !del_tamano) || foto) {
+    const bool dos = !primera && conviene_directo && !por_textura && !sin_textura && !del_tamano && !en_textura && quien &&
+                     bp_form_dos_directas(doc, arena, parent_res, obj_num, mayor, cache_tier_max);
+    if (dos) bp_form_marcar_otra(obj_num);
+    if (a_trozos || (sin_textura && !acotada) || (conviene_directo && !por_textura && (dos || !bp_form_ya_directo(obj_num))) || (hoja && !por_textura && !del_tamano) || foto) {
         int ix0 = (int)floor(bp_clampd(sx0, -2.0, surf->w + 2.0)) - 1;
         int iy0 = (int)floor(bp_clampd(sy0, -2.0, surf->h + 2.0)) - 1;
         int ix1 = (int)ceil(bp_clampd(sx1, -2.0, surf->w + 2.0)) + 1;
@@ -3657,6 +3688,8 @@ typedef struct bp_cr_seg {
 
 typedef struct bp_content_reader {
     bp_doc *doc;
+    const bp_val **stms; /* los n_stms que lee, de quien lo abre */
+    int n_stms;
     bp_cr_seg *segs;
     int n_segs;
     int cur_idx;
@@ -3831,6 +3864,8 @@ static bool bp_cr_init(bp_content_reader *cr, bp_doc *doc, bp_arena *arena,
                        const bp_val **streams, int n_streams) {
     memset(cr, 0, sizeof(*cr));
     cr->doc = doc;
+    cr->stms = streams;
+    cr->n_stms = n_streams;
     cr->cap = BP_CR_BUF_SIZE;
     cr->bufs[0] = (uint8_t *)malloc(cr->cap);
     cr->bufs[1] = (uint8_t *)malloc(cr->cap);
@@ -7707,11 +7742,11 @@ __attribute__((noinline)) static void bp_ko_silueta(bp_ko *ko, bp_res_cache *rc,
     bp_ko_silueta_acabar(ko, &otra);
 }
 
-static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
-                                       bp_content_reader *cr,
-                                       const uint8_t *stream_data, size_t stream_len,
-                                       const bp_val *resources, bp_mat base_ctm,
-                                       bp_surface *surf, int num_threads, int depth) {
+static int bp_exec_contenido(bp_doc *doc, bp_arena *arena,
+                             bp_content_reader *cr,
+                             const uint8_t *stream_data, size_t stream_len,
+                             const bp_val *resources, bp_mat base_ctm,
+                             bp_surface *surf, int num_threads, int depth) {
     const bp_herencia *heredado = bp_her_semilla; /* antes de volver por nada: está en la pila de quien llama */
     bp_her_semilla = NULL;
     const bp_sitio *const sitio = bp_sitio_semilla;
@@ -8730,6 +8765,18 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
     bp_path_free(&path);
     bp_tok_buf_free(&tb);
     return 0;
+}
+
+static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
+                                       bp_content_reader *cr,
+                                       const uint8_t *stream_data, size_t stream_len,
+                                       const bp_val *resources, bp_mat base_ctm,
+                                       bp_surface *surf, int num_threads, int depth) {
+    bp_contenido suyo = {.res = resources, .datos = stream_data, .n = stream_len, .cr = cr}, *const fuera = bp_contenido_tls;
+    bp_contenido_tls = &suyo;
+    const int r = bp_exec_contenido(doc, arena, cr, stream_data, stream_len, resources, base_ctm, surf, num_threads, depth);
+    bp_contenido_tls = fuera;
+    return r;
 }
 
 #include "kripta_fuente_type3.inc" /* Type3 (procedencia: kret-pdf-engine arena-5f0974a) */
