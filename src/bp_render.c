@@ -12668,21 +12668,24 @@ static int bp_pagina_dibujar(bp_doc *doc, int page_idx, int wpx, int hpx,
     return *falta == 2 ? -1 : r;
 }
 
-/* Lo que puede tardar repetirla con un hilo, en segundos: la primera vez, por sus hilos. Si es más, se queda como está y se dice: un
- * documento hecho para tardar no cuesta el doble. */
+/* Lo que puede costar repetirla con un hilo, en segundos: lo que tardó la primera vez, por sus hilos, o la CPU que gastó el proceso, lo
+ * menor (con la máquina cargada, el reloj cuenta también lo que esperó). Si es más, o si tardó diez veces eso, se queda como está y se
+ * dice: un documento hecho para tardar no cuesta el doble. */
 #define BP_REPETIR_HASTA 2.0
-static double bp_reloj(void) {
+static double bp_reloj(clockid_t cual) { /* -1 si no se sabe */
     struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return (double)t.tv_sec + (double)t.tv_nsec * 1e-9;
+    return clock_gettime(cual, &t) ? -1 : (double)t.tv_sec + (double)t.tv_nsec * 1e-9;
+}
+static bool bp_repetir_vale(double tardo, double cpu, double cpu_ya) {
+    return tardo <= BP_REPETIR_HASTA || (tardo <= 10 * BP_REPETIR_HASTA && cpu >= 0 && cpu_ya >= cpu && cpu_ya - cpu <= BP_REPETIR_HASTA);
 }
 typedef struct { bp_doc *doc; int pagina, wpx, hpx; const bp_render_opts *opts; uint8_t *rgba; int r, falta; } bp_pagina_pedido;
 static void *bp_pagina_hacer(void *arg) {
     bp_pagina_pedido *p = arg;
-    const double empieza = bp_reloj();
+    const double empieza = bp_reloj(CLOCK_MONOTONIC), cpu = bp_reloj(CLOCK_PROCESS_CPUTIME_ID);
     p->r = bp_pagina_dibujar(p->doc, p->pagina, p->wpx, p->hpx, p->opts, p->rgba, &p->falta);
     const int hilos = p->falta ? bp_get_num_threads(p->doc, p->opts) : 1;
-    if (hilos > 1 && (bp_reloj() - empieza) * hilos <= BP_REPETIR_HASTA) { /* cada hilo pide lo suyo: con uno puede caber */
+    if (hilos > 1 && bp_repetir_vale((bp_reloj(CLOCK_MONOTONIC) - empieza) * hilos, cpu, bp_reloj(CLOCK_PROCESS_CPUTIME_ID))) { /* cada hilo pide lo suyo: con uno puede caber */
         bp_render_opts uno = {0};
         if (p->opts) uno = *p->opts;
         uno.num_threads = 1;

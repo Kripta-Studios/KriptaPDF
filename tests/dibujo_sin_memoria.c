@@ -16,6 +16,9 @@
 #if defined(__GLIBC__) && !defined(ANALIZADOR)
 #include <errno.h>
 #include <sys/resource.h>
+#include <sys/syscall.h>
+#include <time.h>
+#include <unistd.h>
 
 void *__libc_malloc(size_t n);
 void *__libc_calloc(size_t a, size_t b);
@@ -37,6 +40,22 @@ static bool falla(size_t n) {
 void *malloc(size_t n) { return falla(n) ? NULL : __libc_malloc(n); }
 void *calloc(size_t a, size_t b) { return falla(b && a > SIZE_MAX / b ? SIZE_MAX : a * b) ? NULL : __libc_calloc(a, b); }
 void *realloc(void *p, size_t n) { return falla(n) ? NULL : __libc_realloc(p, n); }
+
+/* Los relojes que mira el motor: el de pared avanza pared segundos cada vez que se le pregunta, y el de la CPU del proceso, cpu; si es
+ * negativo, no se sabe. Así da igual lo cargada que esté la máquina: con cuatro hilos, cada página tarda 4 x pared. */
+static int pared = 1, cpu;
+int clock_gettime(clockid_t c, struct timespec *t) {
+    static long pasado[2];
+    if (c != CLOCK_MONOTONIC && c != CLOCK_PROCESS_CPUTIME_ID) return (int)syscall(SYS_clock_gettime, c, t);
+    const int paso = c == CLOCK_MONOTONIC ? pared : cpu;
+    if (paso < 0) {
+        errno = EINVAL;
+        return -1;
+    }
+    t->tv_sec = 1000 + __atomic_add_fetch(&pasado[c == CLOCK_MONOTONIC], paso, __ATOMIC_RELAXED);
+    t->tv_nsec = 0;
+    return 0;
+}
 
 static const char *const PAGINAS[] = {
     "0.2 0.6 0.9 rg 0 0 100 60 re f /G Do /H Do", /* un grupo aislado y otro que no */
@@ -114,6 +133,39 @@ static int dibuja(bp_doc *d, int pagina, int hilos, uint8_t *px) {
     bp_render_opts o = {0};
     o.num_threads = hilos;
     return bp_render_page(d, pagina, LADO, LADO, &o, px);
+}
+
+/* La página se repite con un hilo si no es cara: que haya tardado por esperar no cuenta, salvo que sea mucho, y si la CPU no se sabe manda el reloj. */
+static void cuando_se_repite(void) {
+    static const struct { int pared, cpu; bool repite; } R[] = {{0, 0, true}, {0, 3, true}, {1, 0, true}, {1, 2, true}, {1, 3, false}, {1, -1, false}, {6, 0, false}};
+    static uint8_t px[LADO * LADO * 4];
+    enum { PAGINA = 4 };
+    pdf p = {0};
+    hacer(&p);
+    minimo = GRANDE;
+    seguidas = 0;
+    for (size_t k = 0; k < sizeof(R) / sizeof(R[0]); k++) {
+        pared = R[k].pared;
+        cpu = R[k].cpu;
+        int avisan = 0, fallan = 0;
+        for (cual = 0;; cual++) {
+            bp_doc *d = pdf_abrir(&p);
+            cuenta = 0;
+            __atomic_store_n(&activo, 1, __ATOMIC_RELAXED);
+            (void)dibuja(d, PAGINA, 4, px);
+            __atomic_store_n(&activo, 0, __ATOMIC_RELAXED);
+            const bool ya = cuenta <= cual;
+            fallan += !ya;
+            avisan += bp_render_incomplete() != 0;
+            bp_close(d);
+            if (ya) break;
+        }
+        COMPROBAR(R[k].repite ? avisan == 0 : avisan > 0, "%d s de reloj y %d de CPU: avisan %d de %d, y la página %s repetirse", 4 * pared, cpu, avisan, fallan,
+                  R[k].repite ? "tenía que" : "no tenía que");
+    }
+    pared = 1;
+    cpu = 0;
+    pdf_liberar(&p);
 }
 
 /* Lo que una página no pudo cargar no lo hereda la siguiente, aunque el objeto de su fuente se llame casi como una cara del sistema: falla
@@ -227,6 +279,7 @@ int main(void) {
         }
     }
     pdf_liberar(&p);
+    cuando_se_repite();
     seguidas_con_otra_fuente();
     sin_descriptores();
     printf("%d casos; %d dan error y %d avisan\n", casos, errores, dudosos);
