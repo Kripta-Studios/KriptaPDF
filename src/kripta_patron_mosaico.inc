@@ -1207,7 +1207,9 @@ static void bp_patron_general(bp_doc *doc, bp_arena *arena, bp_func_cache *fc, c
     for (int k = 0; rect && k < 4; k++) de_pagina[k] = rect[k] - e[k & 1];
     const int obj = pat_stm->u.stream.obj_num;
     for (const bp_patron_en_curso *p = bp_patron_pila; p && obj > 0; p = p->padre) {
-        if (p->obj_num == obj) return;
+        if (p->obj_num != obj) continue;
+        bp_form_cortar(doc);
+        return;
     }
 
     bp_patron_celda c;

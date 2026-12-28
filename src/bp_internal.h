@@ -791,7 +791,7 @@ struct bp_doc {
     size_t form_cache_bytes;
     unsigned form_dibujadas; /* texturas de formularios dibujadas, guardadas o no; solo lo leen las pruebas */
     bp_form_indice *form_indice; /* o NULL: aún no hay ninguna */
-    bool form_ciclos;        /* se ha cortado un formulario que se lleva a sí mismo dentro (bp_form_cortar) */
+    bool form_cortados;      /* algo no se ha dibujado por lo que tiene por fuera (bp_form_cortar) */
     int form_huecos;         /* entradas de las que la suya ha pasado al final: a cero, y fuera del índice */
     int form_llenas;         /* las que tienen textura */
     int form_llena;          /* ninguna anterior a ella tiene textura */

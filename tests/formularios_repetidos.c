@@ -289,8 +289,9 @@ static void por_turnos(void) {
 
 /* Formularios grandes uno dentro de otro, cada uno dos veces en el siguiente y con unas copias de otro (colores), que llegan al tope de lo que
  * hereda la página (kripta_herencia_cuenta.inc): al repetirla hay que rehacer los de debajo, que ya se han expulsado porque no caben. La que
- * se rehace no puede ser la primera que se expulse después, o se rehace por cada copia. */
-static void torre(int niveles, int colores, int copias, size_t memoria) {
+ * se rehace no puede ser la primera que se expulse después, o se rehace por cada copia. Con un patrón delante: uno que está dentro de otro va suelto
+ * después, y dentro, un patrón y diez formularios, el último de menos de un píxel; ninguno se lleva a sí mismo, y la torre no puede ir más despacio. */
+static void torre(int niveles, int colores, int copias, size_t memoria, bool patron, int hilos) {
     enum { LADO = 1000 };
     const size_t bytes = (size_t)LADO * LADO * 4;
     uint8_t *a = (uint8_t *)malloc(bytes), *b = (uint8_t *)malloc(bytes);
@@ -299,13 +300,16 @@ static void torre(int niveles, int colores, int copias, size_t memoria) {
     texto t = {0};
     pdf_arbol(&p, 1, 3, 1);
     pdf_objeto(&p, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 560] /Contents 4 0 R /Resources 5 0 R >>");
+    if (patron) poner(&t, "/G Do q .5 0 0 .5 0 0 cm /F Do Q\n");
     for (int i = 0; i < copias; i++) poner(&t, "q 1 0 0 1 %d %d cm /T%d Do Q\n", 7 * i, 3 * i, niveles - 1 - i % 3);
     pdf_contenido(&p, t.b);
     free(t.b);
     t = (texto){0};
     poner(&t, "<< /XObject << /B 6 0 R");
     for (int i = 0; i < niveles; i++) poner(&t, " /T%d %d 0 R", i, 7 + i);
-    poner(&t, " >> >>");
+    const int otros = 7 + niveles;
+    for (int i = 0; i < 10; i++) poner(&t, " /H%d %d 0 R", i, otros + 3 + i);
+    poner(&t, " /G %d 0 R /F %d 0 R >> /Pattern << /P %d 0 R >> >>", otros, otros + 1, otros + 2);
     pdf_objeto(&p, "%s", t.b);
     free(t.b);
     pdf_flujo(&p, "1 1 4 4 re f", 12, "/Type /XObject /Subtype /Form /BBox [0 0 8 8]");
@@ -316,15 +320,26 @@ static void torre(int niveles, int colores, int copias, size_t memoria) {
         pdf_flujo(&p, t.b, strlen(t.b), "/Type /XObject /Subtype /Form /BBox [0 0 200 200] /Resources 5 0 R");
         free(t.b);
     }
+#define FORMA "/Type /XObject /Subtype /Form /BBox [0 0 200 200] /Resources 5 0 R"
+    pdf_flujo(&p, "/F Do", 5, FORMA);
+    pdf_flujo(&p, "/Pattern cs /P scn 0 0 150 150 re f", 35, FORMA);
+    pdf_flujo(&p, ".2 .5 .7 rg 9 9 60 60 re f /H0 Do", 33,
+              "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 100 100] /XStep 100 /YStep 100 /Resources 5 0 R");
+    for (int i = 0; i < 10; i++) {
+        char g[60];
+        snprintf(g, sizeof(g), "2 3 4 5 re f q %s 1 1 cm /H%d Do Q", i < 8 ? ".9 0 0 .9" : ".00001 0 0 .00001", i + 1);
+        pdf_flujo(&p, g, i < 9 ? strlen(g) : 12, FORMA);
+    }
+#undef FORMA
     pdf_acabar(&p);
     bp_doc *d = pdf_abrir(&p);
     if (memoria) d->mem_budget_bytes = memoria;
-    dibujar(d, 0, LADO, LADO, 1, a);
+    dibujar(d, 0, LADO, LADO, hilos, a);
     const unsigned n = __atomic_load_n(&d->form_dibujadas, __ATOMIC_RELAXED);
-    dibujar(d, 0, LADO, LADO, 1, b);
+    dibujar(d, 0, LADO, LADO, hilos, b);
     const unsigned m = __atomic_load_n(&d->form_dibujadas, __ATOMIC_RELAXED) - n;
-    COMPROBAR(m <= n + n / 50, "torre de %d, %u MB: %u texturas la primera vez y %u al repetir", niveles, (unsigned)(memoria >> 20), n, m);
-    COMPROBAR(memcmp(a, b, bytes) == 0, "torre de %d, %u MB: repetida sale distinta", niveles, (unsigned)(memoria >> 20));
+    COMPROBAR(m <= n + n / 50, "torre de %d%s, %u MB, %d hilos: %u texturas la primera vez y %u al repetir", niveles, patron ? " con un patrón" : "", (unsigned)(memoria >> 20), hilos, n, m);
+    COMPROBAR(memcmp(a, b, bytes) == 0, "torre de %d%s, %u MB, %d hilos: repetida sale distinta", niveles, patron ? " con un patrón" : "", (unsigned)(memoria >> 20), hilos);
     bp_close(d);
     pdf_liberar(&p);
     free(a);
@@ -627,11 +642,12 @@ int main(void) {
     expulsada();
     cadena_expulsada();
     por_turnos();
-    torre(40, 400, 9, 0);
-    torre(12, 300, 32, 0);
-    torre(30, 200, 9, 0);
-    torre(100, 100, 5, 0);
-    torre(12, 100, 6, (size_t)200 << 20);
+    torre(40, 400, 9, 0, false, 1);
+    torre(12, 300, 32, 0, false, 1);
+    torre(30, 200, 9, 0, false, 1);
+    torre(100, 100, 5, 0, false, 1);
+    torre(12, 100, 6, (size_t)200 << 20, false, 1);
+    for (int h = 1; h <= 8; h *= 2) torre(12, 300, 32, 0, true, h);
     ciclo(1);
     ciclo(8);
     return resultado("formularios_repetidos");

@@ -1048,22 +1048,14 @@ static int bp_form_ficha(const bp_doc *doc, const bp_form_falta *f) {
     return i;
 }
 
-/* Los formularios que se están dibujando, unos dentro de otros, por profundidad. */
-#define BP_FORM_NIVELES 48
-static _Thread_local int bp_form_cadena[BP_FORM_NIVELES];
+#define BP_FORM_NIVELES 48 /* lo que hay a más profundidad no se dibuja */
 
-/* No se dibuja lo que hay a esa profundidad, por estar muy dentro. Si es porque un formulario se lleva a sí mismo dentro, lo que sale de él depende
- * del nivel en el que empieza, y la textura guardada no lo dice: con las rehechas entre las más nuevas quedaban otras al volver a la página, y salía
- * distinta. Desde aquí, en ese documento se quedan en su sitio. */
-static void bp_form_cortar(bp_doc *doc, int depth) {
-    if (__atomic_load_n(&doc->form_ciclos, __ATOMIC_RELAXED)) return;
-    for (int i = 1; i < depth && i < BP_FORM_NIVELES; i++) {
-        for (int k = 0; k < i && bp_form_cadena[i] > 0; k++) {
-            if (bp_form_cadena[k] != bp_form_cadena[i]) continue;
-            __atomic_store_n(&doc->form_ciclos, true, __ATOMIC_RELAXED);
-            return;
-        }
-    }
+/* Algo no se dibuja por lo que tiene por fuera: está a esa profundidad, o es un patrón, una máscara o una letra Type 3 que se lleva a sí mismo. La
+ * textura del formulario que lo lleva depende de dónde se dibujó, y no lo dice: con las rehechas entre las más nuevas quedaban otras al volver a la
+ * página, y salía distinta. Desde aquí, en ese documento se quedan en su sitio. Cuando se guarda una de esas ya está marcado: se acaba después de lo
+ * que lleva dentro. */
+static void bp_form_cortar(bp_doc *doc) {
+    __atomic_store_n(&doc->form_cortados, true, __ATOMIC_RELAXED);
 }
 
 /* rgba es la textura expulsada f, dibujada otra vez: se queda en su ficha, en uso, y la más nueva. NULL si no cabe o si ya no lo tiene (*ficha, false). */
@@ -1075,7 +1067,7 @@ static uint8_t *bp_form_cache_llenar(bp_doc *doc, const bp_form_falta *f, int cw
     if (i >= 0 && !doc->form_cache[i].rgba && bp_form_hacer_sitio(doc, bytes, 0)) {
         i = bp_form_ficha(doc, f); /* las de antes se han podido mover */
         if (i >= 0) {
-            if (!__atomic_load_n(&doc->form_ciclos, __ATOMIC_RELAXED)) i = bp_form_al_final(doc, i);
+            if (!__atomic_load_n(&doc->form_cortados, __ATOMIC_RELAXED)) i = bp_form_al_final(doc, i);
             doc->form_cache[i].rgba = rgba;
             bp_form_indice_px(doc, i);
             bp_form_con_pagos(&doc->form_cache[i], her);
@@ -1849,10 +1841,9 @@ static void bp_form_xobject_dibujar(bp_doc *doc, bp_arena *arena, const bp_val *
     bp_pintado *const en = bp_pintado_en(surf);
     if (!form_stm || form_stm->type != BP_VAL_STREAM) return;
     if (depth >= BP_FORM_NIVELES) {
-        bp_form_cortar(doc, depth);
+        bp_form_cortar(doc);
         return;
     }
-    bp_form_cadena[depth] = form_stm->u.stream.obj_num;
     bp_val *fdict = form_stm->u.stream.dict;
 
     /* Antes de cobrar el grupo: la textura que lo sustituye cuando ya no cabe en el presupuesto es solo de esta página. */
@@ -1876,10 +1867,7 @@ static void bp_form_xobject_dibujar(bp_doc *doc, bp_arena *arena, const bp_val *
     double edge_w = hypot(form_ctm.a * bw, form_ctm.b * bw);
     double edge_h = hypot(form_ctm.c * bh, form_ctm.d * bh);
     if (edge_w <= 0.0 || edge_h <= 0.0) return;
-    if (depth > 8 && edge_w < 0.05 && edge_h < 0.05) {
-        bp_form_cortar(doc, depth);
-        return;
-    }
+    if (depth > 8 && edge_w < 0.05 && edge_h < 0.05) return;
 
     /* Exact viewport culling: a Form XObject is clipped to its /BBox per ISO 32000-2,
      * so if its transformed /BBox misses [0, surf->w] x [0, surf->h] it contributes nothing. */
@@ -3046,9 +3034,11 @@ static float *bp_render_smask_lum(bp_doc *doc, bp_arena *arena, bp_func_cache *f
                               ? bp_dict_get_resolved(doc, arena, smask_dict, "G") : NULL;
     if (g_stm && g_stm->type != BP_VAL_STREAM) g_stm = NULL;
     const int obj = g_stm ? g_stm->u.stream.obj_num : 0;
-    if (bp_smask_n >= BP_SMASK_NIVELES) g_stm = NULL;
-    for (int i = 0; i < bp_smask_n && g_stm; i++) {
-        if (obj > 0 && bp_smask_pila[i] == obj) g_stm = NULL;
+    bool cabe = bp_smask_n < BP_SMASK_NIVELES;
+    for (int i = 0; i < bp_smask_n && cabe && obj > 0; i++) cabe = bp_smask_pila[i] != obj;
+    if (g_stm && !cabe) {
+        bp_form_cortar(doc);
+        g_stm = NULL;
     }
     const int64_t npx = (int64_t)surf->w * (int64_t)surf->h, coste = npx > 16384 ? npx : 16384;
     if (g_stm && bp_smask_n == 0) {
@@ -7586,7 +7576,7 @@ static int bp_exec_content_stream_impl(bp_doc *doc, bp_arena *arena,
     bp_t3_toma_semilla = NULL;
     if (!doc || !surf || !surf->rgba) return -1;
     if (depth >= BP_FORM_NIVELES || !bp_pila_para_otro(doc, BP_PILA_NIVEL)) {
-        bp_form_cortar(doc, depth);
+        bp_form_cortar(doc);
         return 0;
     }
     if (!cr && !prog && (!stream_data || stream_len == 0)) return 0;

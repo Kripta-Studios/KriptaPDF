@@ -475,6 +475,7 @@ static void bp_t3_show(bp_doc *doc, bp_gstate *gs, const bp_relleno_ctx *rel, co
     bp_t3_presupuesto = budget;
     bool may_paint = bp_t3_nivel < BP_T3_ANIDA && gs->t3_depth < 46 &&
                      gs->render_mode != 3;
+    if (bp_t3_nivel >= BP_T3_ANIDA) bp_form_cortar(doc);
 #if defined(KRIPTA_C1)
     /* C1: lo que el lote de la página tenga guardado va antes que los glifos. */
     if (may_paint && bp_c1_tls && bp_c1_tls->lote && bp_c1_abierto(bp_c1_tls->lote, NULL, NULL))
