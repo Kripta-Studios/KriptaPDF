@@ -257,6 +257,7 @@ if(PROJECT_IS_TOP_LEVEL)
     if(CMAKE_SIZEOF_VOID_P EQUAL 8) # prueban rutas que en 32 bits no se compilan (src/kripta_profile.h)
         kripta_prueba(tipo4_diferencial FUENTE_PRIVADA)
         kripta_prueba(tipo4_cadenas16 FUENTE_PRIVADA)
+        kripta_prueba(tipo4_sin_memoria FUENTE_PRIVADA)
         add_test(NAME tipo4_diferencial_ceros COMMAND kripta_tipo4_diferencial 1200 7) # floor, ceiling, truncate y cvi que dan -0
     endif()
     # dibujar_igual ya compara lo dibujado con cada nivel de instrucciones de x86-64. Estas, que prueban cuentas o lo que

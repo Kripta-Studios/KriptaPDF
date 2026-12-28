@@ -1431,39 +1431,34 @@ typedef struct sym_state {
     int base_depth;     /* Number of initial S[0..base_depth-1] slots materialized */
 } sym_state;
 
-static void sym_init(sym_state *st, sym_dag *dag, int initial_depth) {
-    st->dag = dag;
-    st->base_depth = initial_depth;
-    st->sp = initial_depth;
-    for (int i = 0; i < initial_depth; i++) {
-        st->stk[i] = dag_slot(dag, initial_depth - 1 - i);
-    }
-}
+/* Todo lo que hay en stk[0..sp) es un nodo del DAG. Los constructores dan -1 si falta memoria, y eso no entra: la función que lo
+ * encuentra devuelve false, el bloque se queda sin resumen y se compila en código plano, que calcula lo mismo. */
 
-static bool sym_ensure(sym_state *st, int need_sp) {
-    if (need_sp <= st->sp) return true;
-    int add = need_sp - st->sp;
+/* add huecos más por debajo de la pila. */
+static bool sym_hondar(sym_state *st, int add) {
     if (st->sp + add > BP_PS_STACK_MAX) return false;
     memmove(st->stk + add, st->stk, (size_t)st->sp * sizeof(int));
     for (int i = 0; i < add; i++) {
-        st->stk[i] = dag_slot(st->dag, st->base_depth + add - 1 - i);
+        if ((st->stk[i] = dag_slot(st->dag, st->base_depth + add - 1 - i)) < 0) return false;
     }
     st->base_depth += add;
     st->sp += add;
     return true;
 }
 
+static bool sym_init(sym_state *st, sym_dag *dag, int initial_depth) {
+    st->dag = dag;
+    st->base_depth = 0;
+    st->sp = 0;
+    return sym_hondar(st, initial_depth);
+}
+
+static bool sym_ensure(sym_state *st, int need_sp) {
+    return need_sp <= st->sp || sym_hondar(st, need_sp - st->sp);
+}
+
 static bool sym_sync_base(sym_state *st, int target_base) {
-    if (target_base <= st->base_depth) return true;
-    int add = target_base - st->base_depth;
-    if (st->sp + add > BP_PS_STACK_MAX) return false;
-    memmove(st->stk + add, st->stk, (size_t)st->sp * sizeof(int));
-    for (int i = 0; i < add; i++) {
-        st->stk[i] = dag_slot(st->dag, st->base_depth + add - 1 - i);
-    }
-    st->base_depth = target_base;
-    st->sp += add;
-    return true;
+    return target_base <= st->base_depth || sym_hondar(st, target_base - st->base_depth);
 }
 
 static bool sym_exec_items(sym_state *st, const ps_ast_node *items, int len, int depth) {
@@ -1472,12 +1467,14 @@ static bool sym_exec_items(sym_state *st, const ps_ast_node *items, int len, int
         const ps_ast_node *it = &items[i];
         if (it->kind == PS_AST_NUM) {
             if (st->sp >= BP_PS_STACK_MAX) return false;
-            st->stk[st->sp++] = dag_const(st->dag, it->u.num, false);
+            if ((st->stk[st->sp] = dag_const(st->dag, it->u.num, false)) < 0) return false;
+            st->sp++;
             continue;
         }
         if (it->kind == PS_AST_BOOL) {
             if (st->sp >= BP_PS_STACK_MAX) return false;
-            st->stk[st->sp++] = dag_const(st->dag, it->u.bval ? 1.0 : 0.0, true);
+            if ((st->stk[st->sp] = dag_const(st->dag, it->u.bval ? 1.0 : 0.0, true)) < 0) return false;
+            st->sp++;
             continue;
         }
         if (it->kind == PS_AST_PROC) {
@@ -1714,8 +1711,7 @@ static bool try_summarize_if(sym_dag *dag,
                              if_summary *out) {
     if (cond_len <= 0) return false;
     sym_state cst;
-    sym_init(&cst, dag, 8);
-    if (!sym_exec_items(&cst, cond_items, cond_len, 0)) return false;
+    if (!sym_init(&cst, dag, 8) || !sym_exec_items(&cst, cond_items, cond_len, 0)) return false;
     if (cst.sp != cst.base_depth + 1) return false;
     /* Verify underlying stack slots are completely unchanged */
     for (int i = 0; i < cst.base_depth; i++) {
@@ -1725,14 +1721,14 @@ static bool try_summarize_if(sym_dag *dag,
     int cond_expr = cst.stk[cst.sp - 1];
 
     sym_state bst;
-    sym_init(&bst, dag, 8);
-    if (!sym_exec_items(&bst, body_items, body_len, 0)) return false;
+    if (!sym_init(&bst, dag, 8) || !sym_exec_items(&bst, body_items, body_len, 0)) return false;
     if (bst.sp != bst.base_depth) return false;
 
     /* Find minimal modified top-of-stack depth K */
     int K = 0;
     for (int j = 0; j < bst.base_depth; j++) {
         int expected = dag_slot(dag, j);
+        if (expected < 0) return false;
         int actual = bst.stk[bst.sp - 1 - j];
         if (actual != expected) K = j + 1;
     }

@@ -247,12 +247,12 @@ static bool f1_guardas_resumen(const sym_dag *dag, if_summary *sum) {
  * trozo neutro, como true {} if) y 0 si no es ni lo uno ni lo otro. */
 static int f1_resumen_tramo(sym_dag *dag, const ps_ast_node *items, int len, if_summary *out) {
     sym_state st;
-    sym_init(&st, dag, 8);
-    if (!sym_exec_items(&st, items, len, 0) || st.sp != st.base_depth) return 0;
+    if (!sym_init(&st, dag, 8) || !sym_exec_items(&st, items, len, 0) || st.sp != st.base_depth) return 0;
     int cond = -1, K = 0;
     bool neg = false;
     for (int j = 0; j < st.base_depth; j++) {
         int x = st.stk[st.sp - 1 - j], h = dag_slot(dag, j);
+        if (h < 0) return 0;
         if (x == h) continue;
         const dag_node *n = &dag->nodes[x];
         if (n->op != DAG_SELECT || j >= BP_PS_SLOT_MAX || (n->b != h && n->c != h)) return 0;
@@ -268,6 +268,7 @@ static int f1_resumen_tramo(sym_dag *dag, const ps_ast_node *items, int len, if_
     if (cond < 0) return 2;
     for (int j = 0; j < K; j++) {
         int x = st.stk[st.sp - 1 - j], h = dag_slot(dag, j);
+        if (h < 0) return 0;
         out->out_exprs[j] = (x == h) ? h : neg ? dag->nodes[x].c : dag->nodes[x].b;
         if (dag->nodes[out->out_exprs[j]].tiene_sel) return 0;
     }
