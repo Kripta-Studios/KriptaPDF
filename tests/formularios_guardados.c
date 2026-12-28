@@ -91,7 +91,7 @@ int main(void) {
                 pdf a = {0}, b = {0};
                 hacer(&a, fuera[f], dentro[c], claves[k], true);
                 hacer(&b, fuera[f], dentro[c], claves[k], false);
-                for (int hilos = 1; hilos <= 8; hilos *= 2) {
+                for (int hilos = 1; hilos <= 8; hilos *= SEGUN_SANEADOR(2, 2, 8)) { /* con TSan, 1 y 8 */
                     bp_doc *da = pdf_abrir(&a), *db = pdf_abrir(&b);
                     for (int vez = 0; vez < 2; vez++) {
                         dibujar(da, 0, W, H, hilos, entera);
@@ -111,6 +111,6 @@ int main(void) {
     }
     const double e = coste(true), s = coste(false);
     COMPROBAR(memcmp(entera, caja, BYTES) == 0, "las 300 veces no salen iguales con marcas y sin ellas");
-    COMPROBAR(s * 2.0 < e, "colocar una textura casi vacía cuesta %.4f s, y entera, %.4f", s, e);
+    COMPROBAR(s * SEGUN_SANEADOR(2.0, 2.0, 1.5) < e, "colocar una textura casi vacía cuesta %.4f s, y entera, %.4f", s, e);
     return resultado("formularios_guardados");
 }

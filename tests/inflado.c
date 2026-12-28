@@ -385,7 +385,7 @@ int main(int argc, char **argv) {
     COMPROBAR(errores_vistos > 1000 && enteros > 300, "la prueba no ha llegado a los casos que quiere");
     const double con_zlib = vacios(c, false), propio = vacios(c, true);
     printf("bloques vacíos: %.1f ms, y %.1f con zlib\n", 1e3 * propio, 1e3 * con_zlib);
-#if !defined(__SANITIZE_ADDRESS__) && defined(__OPTIMIZE__) /* con ASan, la zlib del sistema no va instrumentada */
+#if SEGUN_SANEADOR(1, 0, 0) && defined(__OPTIMIZE__) /* con un saneador, la zlib del sistema no va instrumentada */
     COMPROBAR(propio <= 4 * con_zlib, "bloques vacíos: %.1f ms, y %.1f con zlib", 1e3 * propio, 1e3 * con_zlib);
 #endif
     free(sal_a);

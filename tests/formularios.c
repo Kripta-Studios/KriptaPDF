@@ -4,8 +4,8 @@
  *  1. Un contenido envuelto en un formulario del tamaño de la página da los mismos bytes que sin envolver.
  *  2. Un formulario se recorta a su /BBox: grande y girado, no a la caja que la rodea; sin girar, sin pasarse un píxel.
  *  3. Formularios de unos pocos píxeles, con fusión y máscara suave, dentro de otro grande.
- *  4. Cadenas de 20 formularios donde cada uno dibuja seis veces el siguiente, a su tamaño, algo menor, girado o mayor
- *     que la caché, y una máscara suave que se usa a sí misma: terminan (sin texturas serían 6^20 dibujos).
+ *  4. Cadenas de NIVELES formularios donde cada uno dibuja seis veces el siguiente, a su tamaño, algo menor, girado o mayor
+ *     que la caché, y una máscara suave que se usa a sí misma: terminan (sin texturas serían 6^NIVELES dibujos).
  *  5. Un grupo que funde dos veces las mismas rayas de medio píxel con Difference: se funden y después se promedian.
  *  6. Un formulario con un giro casi nulo se pinta entero.
  *  7. Un formulario sin /Resources, que toma los de cada página: cada página sale igual sola que después de las demás,
@@ -15,7 +15,7 @@
 
 #include "prueba.h"
 
-enum { LADO = 700, NIVELES = 20 };
+enum { LADO = 700, NIVELES = SEGUN_SANEADOR(20, 8, 5) }; /* el tiempo va con los niveles; con saneador, menos */
 
 static void flujo(pdf *p, const char *dic, const char *contenido) {
     pdf_flujo(p, contenido, strlen(contenido), "%s", dic);
@@ -167,7 +167,8 @@ int main(void) {
             snprintf(cont + n, sizeof(cont) - n, "q /G%d gs %s cm /F Do Q ", j % 3, pasos[i]);
         }
         snprintf(pagina, sizeof(pagina), "0 0 1 rg 5 5 9 9 re f %s cm /F Do", primero[i]);
-        empezar(&p, "/XObject << /F 26 0 R >>", pagina);
+        snprintf(res, sizeof(res), "/XObject << /F %d 0 R >>", 6 + NIVELES);
+        empezar(&p, res, pagina);
         flujo(&p, GRUPO "/BBox [0 0 700 700] /Resources << >>", "0.2 0.6 0.3 rg 90 80 500 400 re f");
         /* la máscara de /G2 se dibuja con /G2 */
         flujo(&p, GRUPO "/BBox [0 0 700 700] /Resources << /XObject << /H 5 0 R >> " ESTADOS ">>", "/G2 gs /H Do 0.7 g /H Do");

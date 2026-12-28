@@ -17,16 +17,7 @@
 
 #define LARGA 9000
 
-#if defined(__SANITIZE_ADDRESS__)
-#define CON_ASAN 1
-#elif defined(__has_feature)
-#if __has_feature(address_sanitizer)
-#define CON_ASAN 1
-#endif
-#endif
-#ifndef CON_ASAN
-#define CON_ASAN 0 /* con ASan, lo liberado se queda en cuarentena y el pico no dice nada */
-#endif
+#define SIN_PICO SEGUN_SANEADOR(0, 1, 1) /* ASan deja lo liberado en cuarentena y TSan suma su propia memoria: el pico no dice nada */
 
 static size_t pico_mb(void) {
     struct rusage r;
@@ -78,7 +69,7 @@ static void medir(const caso *c) {
     dibujar(d, 0, 100, 100, 4, px);
     const size_t mas = pico_mb() - antes;
     if (getenv("VERLO")) fprintf(stderr, "%s: %zu -> +%zu MB\n", c->nombre, antes, mas);
-    COMPROBAR(CON_ASAN || mas <= (size_t)c->tope_mb, "%s: el pico de memoria crece %zu MB (tope %d)", c->nombre, mas, c->tope_mb);
+    COMPROBAR(SIN_PICO || mas <= (size_t)c->tope_mb, "%s: el pico de memoria crece %zu MB (tope %d)", c->nombre, mas, c->tope_mb);
     static const uint8_t rojo[3] = {255, 0, 0};
     comprobar_punto(px, 100, 0, 75, 75, rojo, 0);
     bp_close(d);
@@ -153,7 +144,7 @@ static void grabados(void) {
     dibujar(d, 0, LADO, LADO, 4, px);
     const size_t mas = pico_mb() - antes;
     if (getenv("VERLO")) fprintf(stderr, "mosaicos grabados: %zu -> +%zu MB\n", antes, mas);
-    COMPROBAR(CON_ASAN || mas <= 200, "mosaicos grabados: el pico de memoria crece %zu MB (tope 200)", mas);
+    COMPROBAR(SIN_PICO || mas <= 200, "mosaicos grabados: el pico de memoria crece %zu MB (tope 200)", mas);
     static const uint8_t rojo[3] = {255, 0, 0};
     comprobar_punto(px, LADO, 0, 310, 70, rojo, 0);
     bp_close(d);

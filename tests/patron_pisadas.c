@@ -7,7 +7,7 @@
 #include "prueba.h"
 
 enum { LADO = 400, NIVELES = 3 };
-#define CPU_MAX 2.0 /* segundos por página; sin acotar, más de 8 con dos niveles y mucho más con tres */
+#define CPU_MAX SEGUN_SANEADOR(2.0, 6.0, 8.0) /* segundos por página; sin acotar, más de 8 con dos niveles y mucho más con tres */
 
 static uint8_t mosaico[LADO * LADO * 4], directo[LADO * LADO * 4];
 

@@ -11,7 +11,7 @@
 
 #include "prueba.h"
 
-enum { LADO = 120, VECES = 12, IMG = 8000 };
+enum { LADO = 120, VECES = 12, IMG = SEGUN_SANEADOR(8000, 8000, 2000) }; /* con TSan, a 8000 son más de veinte minutos */
 
 /* Un flujo zlib que da n bytes c. */
 static uint8_t *repetido(uint8_t c, size_t n, uLongf *largo) {
@@ -282,6 +282,23 @@ static void por_franjas(void) {
     free(t.b);
 }
 
+/* Lo que se dibuja con un solo hilo. */
+static void con_un_hilo(void) {
+    /* de las treinta y dos veces se inflan cuatro, los 2 GiB de la página; sin contarlo bien, dieciséis o todas */
+    for (int cadena = 0; cadena < 2; cadena++) {
+        const double una = bomba(cadena, 1), todas = bomba(cadena, 32);
+        COMPROBAR(todas <= 10 * una + 0.05, "%s: %.2f s de CPU pintada 32 veces y %.2f una", cadena ? "cadena" : "imagen", todas, una);
+    }
+    const double una = bomba_fax(1), todas = bomba_fax(32);
+    COMPROBAR(todas <= 8 * una + 0.05, "fax: %.2f s de CPU pintada 32 veces y %.2f una", todas, una);
+    /* en los 2 GiB de la página caben 268 */
+    const double cien = a85_sin_flate(100), mil = a85_sin_flate(1000);
+    COMPROBAR(mil <= 5 * cien + 0.05, "ASCII85 sin Flate: %.2f s de CPU pintada 1000 veces y %.2f 100", mil, cien);
+    tras_agotar();
+    tras_crypt();
+    a85_y_flate();
+}
+
 int main(void) {
     pdf p = {0};
     pdf_arbol(&p, 2, 3, 1);
@@ -322,19 +339,7 @@ int main(void) {
     }
     bp_close(d);
     pdf_liberar(&p);
-    /* de las treinta y dos veces se inflan cuatro, los 2 GiB de la página; sin contarlo bien, dieciséis o todas */
-    for (int cadena = 0; cadena < 2; cadena++) {
-        const double una = bomba(cadena, 1), todas = bomba(cadena, 32);
-        COMPROBAR(todas <= 10 * una + 0.05, "%s: %.2f s de CPU pintada 32 veces y %.2f una", cadena ? "cadena" : "imagen", todas, una);
-    }
-    const double una = bomba_fax(1), todas = bomba_fax(32);
-    COMPROBAR(todas <= 8 * una + 0.05, "fax: %.2f s de CPU pintada 32 veces y %.2f una", todas, una);
-    /* en los 2 GiB de la página caben 268 */
-    const double cien = a85_sin_flate(100), mil = a85_sin_flate(1000);
-    COMPROBAR(mil <= 5 * cien + 0.05, "ASCII85 sin Flate: %.2f s de CPU pintada 1000 veces y %.2f 100", mil, cien);
-    tras_agotar();
-    tras_crypt();
-    a85_y_flate();
+    if (SEGUN_SANEADOR(1, 1, 0)) con_un_hilo(); /* TSan busca carreras, y ahí no puede haberlas */
     por_franjas();
     return resultado("tope_imagenes");
 }

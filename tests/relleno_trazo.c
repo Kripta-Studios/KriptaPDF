@@ -189,7 +189,7 @@ static void probar_casos(bool largo) {
     for (int e = 1; e <= 8; e += 7) {
         uint8_t *px = (uint8_t *)malloc((size_t)(LADO * e) * (size_t)(LADO * e) * 4u);
         if (!px) exit(2);
-        for (int i = 0; i < NCASOS; i++) {
+        for (int i = 0; i < NCASOS; i += largo ? SEGUN_SANEADOR(1, 1, 5) : 1) { /* con TSan, uno de cada cinco: cada dibujo lee 16 MiB */
             const caso *c = &casos[i];
             dibujar_igual(d, i, LADO * e, px);
             const color relleno = sobre(B, F, c->f, c->mult), trazo = sobre(B, S, c->s, c->mult);
@@ -251,7 +251,7 @@ static void probar_pendientes(bool largo) {
     for (int k = 0; k < 2; k++) {
         if (!(px[k] = (uint8_t *)malloc((size_t)L * L * 4u))) exit(2);
     }
-    for (int i = 0; i < N; i += 2) {
+    for (int i = 0; i < N; i += 2 * SEGUN_SANEADOR(1, 1, 5)) { /* con TSan, uno de cada cinco pares: salen todos los de pendientes y todos los de encima */
         for (int k = 0; k < 2; k++) dibujar_igual(d, i + k, L, px[k]);
         COMPROBAR(memcmp(px[0], px[1], (size_t)L * L * 4u) == 0, "%s sin pintar y encima %s: distinto de ya pintado%s",
                   pendientes[i / 2 / NENC].nombre, encima[i / 2 % NENC], largo ? ", con contenido grande" : "");
@@ -299,7 +299,7 @@ static void probar_presupuesto(void) {
     /* En la esquina de cada objeto se solapan relleno y trazo: el primero, bien; el último, ya sin presupuesto. */
     mirar(sola[0], 1, &primero, "primer objeto", 3, 97, sobre(B, S, 0.25, false));
     mirar(sola[0], 1, &primero, "último objeto", 93, 17, sobre(sobre(B, F, 0.5, false), S, 0.25, false));
-    for (int primera = 0; primera < 2; primera++) {
+    for (int primera = 0; primera < SEGUN_SANEADOR(2, 2, 0); primera++) { /* con TSan no: es con un solo hilo */
         bp_doc *d = pdf_abrir(&doc);
         for (int i = 0; i < 4; i++) {
             const int p = (primera + i) % 2;
@@ -315,7 +315,7 @@ static void probar_presupuesto(void) {
  * el presupuesto, que se acaba en medio de los demás. Dónde, no depende de los hilos (con varios, los formularios van a la
  * lista del lienzo, que retiene texturas), ni de lo que las páginas anteriores hayan dejado en la caché. */
 static void probar_formularios(void) {
-    enum { L = 520, SUELTOS = 560, DENTRO = 40, PAGINAS = 2, PRIMERO = 3 + 2 * PAGINAS, COLOCADOS = 1400 };
+    enum { L = 520, SUELTOS = 560, DENTRO = 40, PAGINAS = SEGUN_SANEADOR(2, 2, 1), PRIMERO = 3 + 2 * PAGINAS, COLOCADOS = 1400 };
     static const int hilos[] = {1, 2, 8, 3, 8};
     static uint8_t sola[PAGINAS][L * L * 4], px[L * L * 4];
     pdf p = {0};
@@ -357,7 +357,7 @@ static void probar_formularios(void) {
     pdf_acabar(&p);
     bp_doc *usado = pdf_abrir(&p);
     for (int i = 0; i < 2 * PAGINAS; i++) {
-        for (int k = 0; k < (int)(sizeof(hilos) / sizeof(hilos[0])); k++) {
+        for (int k = 0; k < (int)(sizeof(hilos) / sizeof(hilos[0])); k += SEGUN_SANEADOR(1, 1, 2)) { /* con TSan, 1, 8 y 8 */
             bp_doc *d = i < PAGINAS ? pdf_abrir(&p) : usado;
             const bool primera = i < PAGINAS && k == 0;
             dibujar(d, i % PAGINAS, L, L, hilos[k], primera ? sola[i] : px);

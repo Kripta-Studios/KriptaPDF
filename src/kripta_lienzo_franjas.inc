@@ -1276,6 +1276,7 @@ static void bp_bg1_filas(bp_bg1_lienzo *ld, int f0, int f1) {
     if (f1 > ld->surf->h) f1 = ld->surf->h;
     if (f0 >= f1) return;
     ld->partes++;
+    if (ld->n > 0) __atomic_add_fetch(&bp_ld_repasos, 1u, __ATOMIC_RELAXED);
     ld->repaso += (size_t)ld->n;
     (void)bp_bg1_volcar(ld, false, (const int[2]){f0, f1});
 }

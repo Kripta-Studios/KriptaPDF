@@ -2,16 +2,10 @@
 /* Un formulario con miles de trazos usado muchas veces (Kripta Studios; bp_ld_cabe, bp_ld_mano_empezar): cuando la lista de la página se llena, se
  * vacía una vez y sigue; no se repasa entera con cada uso. La página es la misma con 1 hilo, que no lleva lista, y con más. */
 #include "prueba.h"
-#include <time.h>
 
 enum { LADO = 1000, TRAZOS = 5000, USOS = 250 };
 static uint8_t uno[LADO * LADO * 4], otra[LADO * LADO * 4];
-
-static double cpu(void) {
-    struct timespec t;
-    clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &t);
-    return (double)t.tv_sec * 1e3 + (double)t.tv_nsec / 1e6;
-}
+extern unsigned bp_ld_vaciados, bp_ld_repasos; /* kripta_lienzo.inc: veces que se vacía entera, y que se repasa para pintar unas filas */
 
 int main(void) {
     for (int c = 0; c < 2; c++) { /* sin fusión y con ella */
@@ -30,19 +24,14 @@ int main(void) {
         pdf_acabar(&p);
         bp_doc *d = pdf_abrir(&p);
         dibujar(d, 0, LADO, LADO, 1, uno);
-        double t0 = cpu();
-        dibujar(d, 0, LADO, LADO, 1, uno);
-        const double con_uno = cpu() - t0;
         for (int hilos = 2; hilos <= 8; hilos *= 2) {
-            double menor = 1e30;
-            for (int i = 0; i < 3 && menor >= 3.0 * con_uno + 20.0; i++) {
-                t0 = cpu();
-                dibujar(d, 0, LADO, LADO, hilos, otra);
-                if (cpu() - t0 < menor) menor = cpu() - t0;
-            }
-            printf("%s, %d hilos: %.0f ms de CPU; con uno, %.0f\n", c ? "con fusión" : "sin fusión", hilos, menor, con_uno);
+            const unsigned v = bp_ld_vaciados, r = bp_ld_repasos;
+            dibujar(d, 0, LADO, LADO, hilos, otra);
+            const unsigned vaciados = bp_ld_vaciados - v, repasos = bp_ld_repasos - r;
+            printf("%s, %d hilos: la lista se vacía %u veces y se repasa %u\n", c ? "con fusión" : "sin fusión", hilos, vaciados, repasos);
             COMPROBAR(memcmp(uno, otra, sizeof(uno)) == 0, "distinta con %d hilos", hilos);
-            COMPROBAR(menor < 3.0 * con_uno + 20.0, "%d hilos: %.0f ms de CPU, y con uno %.0f", hilos, menor, con_uno);
+            COMPROBAR(vaciados > 0, "%d hilos: la lista no se ha llenado", hilos);
+            COMPROBAR(repasos <= vaciados, "%d hilos: la lista se repasa %u veces y se vacía %u", hilos, repasos, vaciados);
         }
         bp_close(d);
         pdf_liberar(&p);

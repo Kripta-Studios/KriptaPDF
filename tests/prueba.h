@@ -19,6 +19,23 @@
 #define COMO_PRINTF(formato, datos)
 #endif
 
+/* SEGUN_SANEADOR(n, a, t): n en un build normal, a con ASan y t con TSan. Ahí todo va varias veces más lento, y cada cosa a su paso: una
+ * prueba de coste tiene otro tope, que sigue separando lo que tarda de lo que tardaría con el fallo que vigila, o repite menos. */
+#if defined(__has_feature)
+#if __has_feature(thread_sanitizer)
+#define PRUEBA_TSAN 1
+#elif __has_feature(address_sanitizer)
+#define PRUEBA_ASAN 1
+#endif
+#endif
+#if defined(__SANITIZE_THREAD__) || defined(PRUEBA_TSAN)
+#define SEGUN_SANEADOR(n, a, t) t
+#elif defined(__SANITIZE_ADDRESS__) || defined(PRUEBA_ASAN)
+#define SEGUN_SANEADOR(n, a, t) a
+#else
+#define SEGUN_SANEADOR(n, a, t) n
+#endif
+
 static int fallos = 0;
 #define COMPROBAR(c, ...) do { if (!(c)) { fprintf(stderr, "FALLO: " __VA_ARGS__); fputc('\n', stderr); fallos++; } } while (0)
 

@@ -65,7 +65,7 @@ int main(void) {
         const clock_t t0 = clock();
         dibujar_igual(d, i, LADO, px);
         const double s = (double)(clock() - t0) / CLOCKS_PER_SEC;
-        COMPROBAR(s < 60.0, "página %d: %.1f s de CPU", i + 1, s);
+        COMPROBAR(s < (i == 2 ? SEGUN_SANEADOR(60.0, 60.0, 200.0) : 60.0), "página %d: %.1f s de CPU", i + 1, s);
         printf("página %d: %.2f s\n", i + 1, s);
     }
     bp_close(d);

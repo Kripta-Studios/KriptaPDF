@@ -112,9 +112,9 @@ static void hostil(void) {
     d = pdf_abrir(&p);
     dibujar(d, 0, LADO, LADO, 8, ocho);
     bp_close(d);
-    const double mas = pico() - antes;
+    const double mas = pico() - antes; /* con TSan, su propia memoria cuenta como del proceso */
     COMPROBAR(memcmp(uno, ocho, sizeof(uno)) == 0, "hostil: con 8 hilos no sale como con 1");
-    COMPROBAR(mas <= 400.0, "hostil: con 8 hilos gasta %.0f MiB más que con 1", mas);
+    COMPROBAR(SEGUN_SANEADOR(0, 0, 1) || mas <= 400.0, "hostil: con 8 hilos gasta %.0f MiB más que con 1", mas);
     pdf_liberar(&p);
 }
 
@@ -190,8 +190,9 @@ int main(void) {
     }
     free(r.b);
     pdf_acabar(&p);
-    int con_tinta = 0;
-    for (int k = 0; k < PAGINAS; k++) {
+    int con_tinta = 0, dibujadas = 0;
+    for (int k = SEGUN_SANEADOR(0, 0, 5); k < PAGINAS; k += SEGUN_SANEADOR(1, 1, 9)) { /* con TSan, tres: de los dos tamaños, y una girada */
+        dibujadas++;
         static const int hilos[] = {1, 2, 4, 8};
         const bool girada = k % 8 == 5;
         int w = k % 2 ? PX : ANCHO, h = k % 2 ? PY : ALTO; /* a su tamaño y más grande que una textura */
@@ -209,7 +210,7 @@ int main(void) {
         ventanas(d, k, w, h, uno, varios);
         bp_close(d);
     }
-    COMPROBAR(con_tinta == PAGINAS, "solo %d páginas de %d tienen algo pintado", con_tinta, PAGINAS);
+    COMPROBAR(con_tinta == dibujadas, "solo %d páginas de %d tienen algo pintado", con_tinta, dibujadas);
     pdf_liberar(&p);
     hostil();
     return resultado("grupo_imagenes");

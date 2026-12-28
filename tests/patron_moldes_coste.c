@@ -7,7 +7,7 @@
 #include "prueba.h"
 
 enum { LADO = 120, PATRONES = 144, PUNTOS = 4000 };
-#define CPU_MAX 2.0 /* segundos; sale en 0,2, y sin acotar la búsqueda en más de 4 */
+#define CPU_MAX SEGUN_SANEADOR(2.0, 12.0, 15.0) /* segundos; sale en 0,2, y sin acotar la búsqueda en más de 4 */
 
 int main(void) {
     pdf p = {0};

@@ -6,16 +6,7 @@
 #include <math.h>
 #include <time.h>
 
-#if defined(__has_feature)
-#if __has_feature(address_sanitizer)
-#define CON_ASAN 1
-#endif
-#endif
-#if defined(__SANITIZE_ADDRESS__) || defined(CON_ASAN)
-#define VECES 6.0 /* con gcc sale en cuatro: lo que cuesta pedir memoria para cada una */
-#else
-#define VECES 2.0
-#endif
+#define VECES SEGUN_SANEADOR(2.0, 15.0, 15.0) /* con saneador cuesta pedir memoria para cada una: sale hasta en 6,3; recorriendo la página, en 51 */
 
 enum { LADO = 64, GRANDE = 3000, MALLAS = 3000 };
 

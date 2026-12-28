@@ -7,16 +7,7 @@
 
 #include "prueba.h"
 
-#if defined(__has_feature)
-#if __has_feature(address_sanitizer)
-#define CON_ASAN 1
-#endif
-#endif
-#if defined(__SANITIZE_ADDRESS__) || defined(CON_ASAN)
-#define CPU_MAX 40.0
-#else
-#define CPU_MAX 4.0 /* sale en 0,3; sumando cada fila en todas las celdas, en más de 5 */
-#endif
+#define CPU_MAX SEGUN_SANEADOR(4.0, 40.0, 20.0) /* sale en 0,3; sumando cada fila en todas las celdas, en más de 5 */
 
 enum { LADO = 240 };
 

@@ -58,7 +58,8 @@ int main(void) {
         }
         recorte(m, total);
         for (size_t i = 0; i < total; i++) {
-            const float c = (float)m[i] * (1.0f / 255.0f);
+            /* ya redondeado, como en comp_surf_filas: con -ffast-math son tres factores que el compilador puede multiplicar en otro orden */
+            const volatile float c = (float)m[i] * (1.0f / 255.0f);
             suave[i] = parte();
             lum[i] = con_suave ? suave[i] * c : c;
         }

@@ -6,16 +6,8 @@
 
 #include "pares.h"
 
-#if defined(__has_feature)
-#if __has_feature(address_sanitizer)
-#define CON_ASAN 1
-#endif
-#endif
-#if defined(__SANITIZE_ADDRESS__) || defined(CON_ASAN)
-#define CPU_MAX 400.0 /* con ASan sale en 116 con la máquina tranquila, y en 190 si está cargada */
-#else
-#define CPU_MAX 120.0
-#endif
+#define CPU_MAX SEGUN_SANEADOR(120.0, 400.0, 400.0)
+#define OBJETOS SEGUN_SANEADOR(5000, 1000, 500) /* con saneador, menos: calculando la máscara en cada uno, siguen pasando del tope */
 
 #define GRUPO "/Type /XObject /Subtype /Form /Group << /S /Transparency /CS /DeviceGray >> /BBox "
 #define MASCARA(g, resto) "/SMask << /Type /Mask /S /Luminosity /G " g " 0 R " resto " >>"
@@ -34,7 +26,7 @@
 /* n veces f, corrida cada vez a otro sitio. */
 static char *muchas(const char *antes, const char *f, int n) {
     texto o = {0};
-    poner(&o, "%s", antes);
+    poner(&o, "%s\n", antes);
     for (int i = 0; i < n; i++) poner(&o, "q 1 0 0 1 %d %d cm %s Q\n", i * 7 % 97, i * 13 % 97, f);
     return o.b;
 }
@@ -85,23 +77,55 @@ int main(void) {
      * sola. */
     static const char ultima[] = "1 g 0 0 100 100 re f q /P gs 0 g 10 10 80 80 re f Q";
     texto varias = {0};
-    for (int i = 0; i < 200; i++) poner(&varias, "q 1 0 0 1 0.%d 0 cm /P gs 0 0 9 9 re f Q\n", 100 + i);
+    for (int i = 0; i < SEGUN_SANEADOR(200, 200, 50); i++) poner(&varias, "q 1 0 0 1 0.%d 0 cm /P gs 0 0 9 9 re f Q\n", 100 + i);
     poner(&varias, "%s", ultima);
     const par dentro[] = {{"con otra dentro", varias.b, ultima, 1000, 0}};
     pares_correr("mascaras_repetidas, con otra dentro", recursos, objetos, (int)(sizeof(objetos) / sizeof(objetos[0])),
                  dentro, 1);
     free(varias.b);
 
-    /* 20.000 objetos con la máscara de una página de un megapíxel: calcularla en cada uno serían 20 gigapíxeles. */
-    char *a = muchas("/M gs", "1 1 2 2 re f 0 0 m 3 1 l S", 5000), *b = muchas(TRIANGULO "/N gs", "3 0 0 3 0 0 cm /I Do 0 0 1 1 re W n /S sh", 5000);
-    const par muchos[] = {{"muchos", a, a, 1000, 0}, {"imágenes y sombreados", b, b, 1000, 0},
-                          {"anidadas", "/A gs 0 0 100 100 re f 0 g 0 0 9 9 re f /Z gs 0 0 9 9 re f", "/A gs 0 0 100 100 re f 0 g 0 0 9 9 re f /Z gs 0 0 9 9 re f", 400, 0}};
-    const clock_t t0 = clock();
-    pares_correr("mascaras_repetidas, hostil", recursos, objetos, (int)(sizeof(objetos) / sizeof(objetos[0])), muchos, 3);
-    const double t = (double)(clock() - t0) / CLOCKS_PER_SEC;
-    fprintf(stderr, "hostil: %.2f s de CPU en doce dibujos\n", t);
-    COMPROBAR(t < CPU_MAX, "%.1f s de CPU en doce dibujos", t);
+    /* La máscara de una página de un megapíxel, pedida hasta 10.000 veces por dibujo: calcularla cada vez serían 10 gigapíxeles. */
+    enum { NOBJ = sizeof(objetos) / sizeof(objetos[0]), CON_LADO = 100, ANIDADAS = 400 };
+    static const char *const antes[] = {"/M gs", TRIANGULO "/N gs"}, *const sin[] = {"", TRIANGULO},
+                      *const cosas[] = {"1 1 2 2 re f 0 0 m 3 1 l S", "3 0 0 3 0 0 cm /I Do 0 0 1 1 re W n /S sh"};
+    static uint8_t una[ANIDADAS * ANIDADAS * 4], otra[ANIDADAS * ANIDADAS * 4];
+    char *a = muchas(antes[0], cosas[0], OBJETOS), *b = muchas(antes[1], cosas[1], OBJETOS);
+    const par muchos[] = {{"muchos", a, a, 1000, 0}, {"imágenes y sombreados", b, b, 1000, 0}};
+    clock_t t0 = clock();
+    pares_correr("mascaras_repetidas, hostil", recursos, objetos, NOBJ, muchos, 2);
+    double t = (double)(clock() - t0) / CLOCKS_PER_SEC;
+    fprintf(stderr, "hostil: %.2f s de CPU en ocho dibujos\n", t);
+    COMPROBAR(t < CPU_MAX, "%.1f s de CPU en ocho dibujos", t);
+    for (int i = 0; i < 2; i++) { /* y la máscara se nota */
+        char *s = muchas(sin[i], cosas[i], OBJETOS);
+        const par p = {"", muchos[i].a, s, CON_LADO, 0};
+        pdf doc = pares_pdf(recursos, objetos, NOBJ, &p, 1);
+        bp_doc *d = pdf_abrir(&doc);
+        dibujar(d, 0, CON_LADO, CON_LADO, 1, una);
+        dibujar(d, 1, CON_LADO, CON_LADO, 1, otra);
+        COMPROBAR(memcmp(una, otra, CON_LADO * CON_LADO * 4) != 0, "%s: igual sin la máscara", muchos[i].nombre);
+        bp_close(d);
+        pdf_liberar(&doc);
+        free(s);
+    }
     free(a);
     free(b);
+
+#if SEGUN_SANEADOR(1, 1, 0) /* con TSan serían casi 2.000 s con la máquina cargada */
+    const char *const c = "/A gs 0 0 100 100 re f 0 g 0 0 9 9 re f /Z gs 0 0 9 9 re f";
+    const par anidadas = {"anidadas", c, c, ANIDADAS, 0};
+    pdf doc = pares_pdf(recursos, objetos, NOBJ, &anidadas, 1);
+    bp_doc *d = pdf_abrir(&doc);
+    t0 = clock();
+    dibujar(d, 0, ANIDADAS, ANIDADAS, 1, una);
+    dibujar(d, 0, ANIDADAS, ANIDADAS, 8, otra);
+    t = (double)(clock() - t0) / CLOCKS_PER_SEC;
+    fprintf(stderr, "anidadas: %.2f s de CPU en dos dibujos\n", t);
+    COMPROBAR(memcmp(una, otra, sizeof(una)) == 0, "anidadas: distinta con 1 y con %d hilos", 8);
+    COMPROBAR(una[(ANIDADAS - 1) * ANIDADAS * 4] < 128, "anidadas: falta el cuadro de la esquina, %d", una[(ANIDADAS - 1) * ANIDADAS * 4]);
+    COMPROBAR(t < CPU_MAX, "anidadas: %.1f s de CPU en dos dibujos", t);
+    bp_close(d);
+    pdf_liberar(&doc);
+#endif
     return fallos != 0;
 }

@@ -260,8 +260,11 @@ if(PROJECT_IS_TOP_LEVEL)
             endforeach()
         endforeach()
     endif()
-    set_tests_properties(formularios PROPERTIES TIMEOUT 300)
-    set_tests_properties(diccionarios_anchos PROPERTIES TIMEOUT 60)
+    # El fallo que buscan es que no acaben. Con un saneador, sin fallo, ya pasan de esto: les queda el tope de las demás.
+    if(NOT CMAKE_C_FLAGS MATCHES "-fsanitize=")
+        set_tests_properties(formularios PROPERTIES TIMEOUT 300)
+        set_tests_properties(diccionarios_anchos PROPERTIES TIMEOUT 60)
+    endif()
     # Con ASan, que lo liberado se rellene entero: la malla de la caché se lee con instrucciones que ASan no mira.
     set_tests_properties(mallas5 PROPERTIES ENVIRONMENT "ASAN_OPTIONS=$ENV{ASAN_OPTIONS}:max_free_fill_size=100000000")
     # Escribe sus caras en la carpeta de trabajo: en una suya, que la prueba «fuentes» usa otras con los mismos nombres.

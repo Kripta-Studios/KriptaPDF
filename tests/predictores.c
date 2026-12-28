@@ -14,16 +14,7 @@
 #include "prueba.h"
 #include "kripta_predictor_png.inc"
 
-#if defined(__has_feature)
-#if __has_feature(address_sanitizer)
-#define CON_ASAN 1
-#endif
-#endif
-#if defined(__SANITIZE_ADDRESS__) || defined(CON_ASAN)
-#define CPU_MAX 40.0
-#else
-#define CPU_MAX 6.0 /* sale en menos de 1; volcando la columna en cada fila, en más de 20 */
-#endif
+#define CPU_MAX SEGUN_SANEADOR(6.0, 40.0, 60.0) /* sale en menos de 1; volcando la columna en cada fila, en más de 20 */
 
 enum { LADO = 100 };
 enum { AZAR = -1, SIN_CORTE = -2, TIFF = -3 };              /* si no, el filtro de todas las filas */

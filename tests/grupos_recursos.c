@@ -8,7 +8,7 @@
 #include "prueba.h"
 
 enum { LADO = 100, FORMULARIOS = 400, FUENTES = 400 };
-#define CPU_MAX 1.5 /* segundos; sale en menos de 0,1, y releyendo la lista en más de 4 */
+#define CPU_MAX SEGUN_SANEADOR(1.5, 6.0, 15.0) /* segundos; sale en menos de 0,1, y releyendo la lista en más de 4 */
 
 int main(void) {
     pdf p = {0};

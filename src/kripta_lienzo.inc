@@ -171,6 +171,7 @@ typedef struct bp_bg1_lienzo {
 size_t bp_ld_copias_max = (size_t)256u * 1024u * 1024u; /* solo la cambian las pruebas */
 /* Veces que la lista de una página se ha pintado antes de acabar, con lo que su superficie se escribe entera. Solo lo miran las pruebas. */
 unsigned bp_ld_vaciados;
+unsigned bp_ld_repasos; /* y veces que se ha recorrido para pintar solo unas filas, sin vaciarla */
 
 /* ¿Quedan n bytes en el presupuesto de la página? Sin contarlos. */
 static inline bool bp_ld_quedan(const struct bp_bg1_lienzo *ld, size_t n) {
